@@ -2,8 +2,8 @@
 # Hosts run a command's shell blocks in the user's login shell: Claude Code's
 # Bash tool uses zsh on macOS. Libraries that need bash refuse any other shell,
 # and every block that loads one, or calls one of its functions, runs itself
-# under bash through one fixed wrapper. Under bash the wrapper evaluates the
-# block in place, so state shared with neighbouring blocks is unchanged.
+# under bash. Blocks that share shell state use an in-place wrapper under
+# Bash. Standalone blocks can start a fresh Bash process.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -75,6 +75,7 @@ import textwrap
 root = pathlib.Path(sys.argv[1])
 libs = [root / lib for lib in sys.argv[2:]]
 wrapper = 'if [ -n "${BASH_VERSION:-}" ]; then eval "$(cat)"; else env "OCTO_ALLOWED_PROVIDERS=${OCTO_ALLOWED_PROVIDERS:-}" bash -c "$(cat)"; fi <<\'OCTO_BASH\''
+standalone_wrapper = 'OCTO_ALLOWED_PROVIDERS="${OCTO_ALLOWED_PROVIDERS:-}" bash <<\'OCTO_BASH\''
 
 lib_names = {lib.name for lib in libs}
 functions = {}
@@ -110,11 +111,12 @@ environment = {'HOME', 'TMPDIR', 'PATH'}
 environment_prefixes = ('CLAUDE_', 'CODEX_', 'OCTOPUS_', 'OCTO_')
 
 
-def unset_inputs(block):
-    body = block.split(wrapper, 1)[1].rsplit('OCTO_BASH', 1)[0]
+def unset_inputs(block, wrapper_line):
+    prefix, body = block.split(wrapper_line, 1)
+    body = body.rsplit('OCTO_BASH', 1)[0]
     body = nested_heredoc_re.sub('\n', body)
     assigned = set(assigned_re.findall(body)) | set(loop_re.findall(body))
-    assigned |= set(re.findall(r'(?m)^export ([A-Za-z_][A-Za-z0-9_]*)=', block.split(wrapper, 1)[0]))
+    assigned |= set(re.findall(r'(?m)^export ([A-Za-z_][A-Za-z0-9_]*)=', prefix))
     for names in read_re.findall(body):
         assigned |= {name for name in names.split()
                      if re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', name)}
@@ -145,14 +147,15 @@ for document in documents:
         where = f'{document.relative_to(root)}:{start + 1}'
         code = [line for line in block.split('\n')
                 if line.strip() and not line.lstrip().startswith('#')]
-        prefix = block.split(wrapper, 1)[0] if wrapper in block else ''
+        wrapper_line = next((line for line in (wrapper, standalone_wrapper) if line in code), None)
+        prefix = block.split(wrapper_line, 1)[0] if wrapper_line else ''
         prefix_code = [line for line in prefix.splitlines()
                        if line.strip() and not line.lstrip().startswith('#')]
-        wrapped = (wrapper in code and code[-1] == 'OCTO_BASH'
+        wrapped = (wrapper_line is not None and code[-1] == 'OCTO_BASH'
                    and all(re.match(r'^export [A-Za-z_][A-Za-z0-9_]*=', line)
                            for line in prefix_code))
         if wrapped:
-            missing = [name for name in unset_inputs(block)
+            missing = [name for name in unset_inputs(block, wrapper_line)
                        if 'Export' not in prose or f'`{name}`' not in prose]
             if missing:
                 problems.append(f'input: {where}: uses {", ".join(missing)} without setting it '
