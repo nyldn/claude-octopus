@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [11.30.7] - 2026-11-28
+
 ### Fixed
 
 - Develop reviews a plan explicitly stored outside the project and checks that
