@@ -85,6 +85,11 @@ Ship reviews the committed delivery diff. Spec carries the same research run
 across shell calls, and Codex Knowledge Work mode saves overrides on older
 configurations.
 
+Develop can use an explicitly named plan outside the project and checks
+that the reviewed plan stays the same before implementation. It accepts
+provider task plans with omitted empty scope lists. Work Slicing uses the
+project's tracker and preserves the remaining work if filing stops partway.
+
 <!-- BEGIN CURRENT RELEASE -->
 > 🆕 **v11.30.6 — Keep Ship audits on the committed diff, carry Spec research across shell calls, and persist Codex Knowledge Work mode.**
 >

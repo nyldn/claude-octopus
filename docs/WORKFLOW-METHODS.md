@@ -196,6 +196,13 @@ work out of ready state. Claims use the configured tracker's atomic operation an
 are read back before editing. If the tracker fails, Octopus saves an explicitly
 unfiled proposal rather than inventing IDs.
 
+## Work Slicing trackers
+
+Work Slicing uses the tracker you select or the one configured for the current
+project. It confirms the destination before filing. If filing stops after
+creating some tickets, the proposal retains their IDs and records which blocker
+links or tickets still need to be filed.
+
 ## Bounded prototypes
 
 `skill-prototype` answers one question within a deadline. It records the
@@ -205,6 +212,14 @@ or launch one. A prototype choice does not authorize provider calls, deployment,
 browser login, or repository rewrites.
 
 ## Tangle provider and write-scope checks
+
+Use an absolute `plan:` path for an explicit plan outside the project.
+Develop reviews that plan and checks that it still matches before launching
+implementation. An Embrace resume reuses the Grasp result recorded in its
+checkpoint, including when the results directory changes between sessions.
+
+Structured task plans may omit empty scope lists. Coding tasks still need at
+least one declared file to change or create.
 
 Develop can try the next allowed provider when a subtask's assigned provider
 is unavailable before launch. A launch without a confirmed worker ID stops
