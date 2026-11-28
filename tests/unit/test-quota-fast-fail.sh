@@ -196,23 +196,41 @@ test_post_exit_reset_refines_default_mark() {
 }
 
 test_quota_metadata_failure_preserves_membership() {
-    test_case "a sidecar publication failure retains the provider marker and returns an error"
+    test_case "a sidecar publication failure records a fresh default without renewing legacy marks"
     if (
-        WORKSPACE_DIR="$FIXTURE/sidecar-failure"
-        local f meta
+        WORKSPACE_DIR="$FIXTURE/sidecar failure's cache"
+        local f primary_meta fail_meta=1
         f="$(octo_quota_dead_file)"
-        meta="$(octo_quota_dead_meta_file)"
+        primary_meta="$(octo_quota_dead_meta_file)"
+        octo_quota_mark_dead codex 1 || exit 1
+        printf 'codex\t1\t1\n' > "$primary_meta"
+        printf 'legacy\n' >> "$f"
+        touch -t 202001010000 "$f"
+        octo_quota_is_dead codex && exit 1
         mv() {
-            [[ "$2" != "$meta" ]] || return 1
+            [[ "$fail_meta" == 0 || "$2" != "$primary_meta" ]] || return 1
             command mv "$@"
         }
-        ! octo_quota_mark_dead codex 120 2> "$FIXTURE/sidecar-error" &&
-            grep -qxF codex "$f" && octo_quota_is_dead codex &&
-            grep -Fq 'could not update expiry metadata' "$FIXTURE/sidecar-error"
+        ! octo_quota_mark_dead codex 120 2> "$FIXTURE/sidecar-error" || exit 1
+        grep -qxF codex "$f" && octo_quota_is_dead codex && ! octo_quota_is_dead legacy &&
+            [[ "$(octo_quota_dead_marked_at codex)" =~ ^[0-9]{10,}$ && ! -e "$primary_meta.lock" ]] &&
+            grep -Fq 'could not update expiry metadata' "$FIXTURE/sidecar-error" || exit 1
+        fail_meta=0
+        octo_quota_mark_dead codex 120 && octo_quota_is_dead codex &&
+            grep -q $'^codex\t[0-9]*\t120$' "$primary_meta" &&
+            ! grep -q $'^codex\t' "$primary_meta.fallback" || exit 1
+
+        # Clear removes an active fallback as well as the compatibility marker.
+        fail_meta=1
+        ! octo_quota_mark_dead newprov 120 2> "$FIXTURE/sidecar-error" &&
+            octo_quota_is_dead newprov || exit 1
+        fail_meta=0
+        octo_quota_clear_dead newprov && ! octo_quota_is_dead newprov &&
+            ! grep -q $'^newprov\t' "$primary_meta.fallback" && [[ ! -e "$primary_meta.lock" ]]
     ); then
         test_pass
     else
-        test_fail "a sidecar failure lost the compatibility marker or its diagnostic"
+        test_fail "fallback expiry, legacy isolation or cache recovery was incorrect"
     fi
 }
 
