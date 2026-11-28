@@ -43,27 +43,64 @@ octo_quota_dead_meta_file() {
     printf '%s\n' "$(octo_quota_dead_file).meta"
 }
 
+# Serialize all writers to the compatibility marker and expiry sidecar.
+_octo_quota_with_lock() (
+    local f="$1" meta="$1.meta" operation="$2" provider="$3"
+    [[ -d "${f%/*}" ]] || return 0
+    if ! declare -F _octo_event_lock >/dev/null; then
+        # shellcheck source=/dev/null
+        source "${BASH_SOURCE[0]%/*}/events.sh" || return 0
+    fi
+    _octo_event_lock "$meta" || return 0
+    trap '_octo_event_unlock "$meta"' EXIT
+    trap 'exit 143' TERM
+    trap 'exit 130' INT
+    case "$operation" in
+        mark) _octo_quota_mark_persisted "$provider" "${4:-}" "$f" "$meta" ;;
+        clear) _octo_quota_clear_persisted "$provider" "$f" "$meta" ;;
+    esac
+)
+
+# A numeric timestamp replaces the provider's row. An empty timestamp only
+# removes it. Callers hold the quota lock across this read and publication.
+_octo_quota_replace_meta() {
+    local meta="$1" provider="$2" now="${3:-}" ttl="${4:-}" tmp
+    tmp="$(mktemp "${meta}.XXXXXX")" || return 1
+    if { [[ ! -f "$meta" ]] || LC_ALL=C awk -F '\t' -v provider="$provider" '$1 != provider' "$meta"; } > "$tmp" &&
+       { [[ -z "$now" ]] || printf '%s\t%s\t%s\n' "$provider" "$now" "$ttl" >> "$tmp"; } &&
+       mv "$tmp" "$meta"; then
+        return 0
+    fi
+    rm -f "$tmp"
+    return 1
+}
+
 # octo_quota_mark_dead <provider> [ttl_seconds]
 # ttl_seconds: omit for the OCTOPUS_QUOTA_DEAD_TTL default, 0 for permanent, or a
 # provider-supplied window (e.g. agy's "Resets in 156h13m").
 octo_quota_mark_dead() {
-    local provider="$1" ttl="${2:-}"
+    local provider="$1" f
     [[ -n "$provider" ]] || return 0
-    local f dir meta now tmp
-    f="$(octo_quota_dead_file)"; dir="$(dirname "$f")"
-    mkdir -p "$dir" 2>/dev/null || return 0
-    grep -qxF "$provider" "$f" 2>/dev/null || printf '%s\n' "$provider" >> "$f"
+    f="$(octo_quota_dead_file)"
+    mkdir -p "${f%/*}" 2>/dev/null || return 0
+    _octo_quota_with_lock "$f" mark "$provider" "${2:-}"
+}
 
-    [[ "$ttl" =~ ^[0-9]+$ ]] || return 0
-    meta="$(octo_quota_dead_meta_file)"
-    now="$(date +%s 2>/dev/null)" || return 0
-    [[ "$now" =~ ^[0-9]+$ ]] || return 0
-    tmp="$(mktemp "${meta}.XXXXXX")" 2>/dev/null || return 0
-    if [[ -f "$meta" ]]; then
-        grep -v "^${provider}	" "$meta" > "$tmp" 2>/dev/null || true
+_octo_quota_mark_persisted() {
+    local provider="$1" ttl="$2" f="$3" meta="$4" now
+    if [[ "$ttl" =~ ^[0-9]+$ ]]; then
+        now="$(date +%s 2>/dev/null)" || return 0
+        [[ "$now" =~ ^[0-9]+$ ]] || return 0
+        _octo_quota_replace_meta "$meta" "$provider" "$now" "$ttl" 2>/dev/null || return 0
+    else
+        # Keep a reset that is still active. A hintless failure after expiry
+        # starts a new default window, including when the old marker is present.
+        touch "$f" 2>/dev/null || return 0
+        if _octo_quota_meta_expired "$provider"; then
+            _octo_quota_replace_meta "$meta" "$provider" 2>/dev/null || return 0
+        fi
     fi
-    printf '%s\t%s\t%s\n' "$provider" "$now" "$ttl" >> "$tmp"
-    mv "$tmp" "$meta" 2>/dev/null || rm -f "$tmp" 2>/dev/null
+    grep -qxF "$provider" "$f" 2>/dev/null || printf '%s\n' "$provider" >> "$f"
     return 0
 }
 
@@ -127,19 +164,22 @@ octo_quota_clear_dead() {
     _OCTO_QUOTA_RUN_DEAD="${_OCTO_QUOTA_RUN_DEAD// ${provider} / }"
     _OCTO_QUOTA_RUN_RECHECK="${_OCTO_QUOTA_RUN_RECHECK// ${provider} / }"
 
-    local f meta tmp
-    f="$(octo_quota_dead_file)"
+    _octo_quota_with_lock "$(octo_quota_dead_file)" clear "$provider"
+}
+
+_octo_quota_clear_persisted() {
+    local provider="$1" f="$2" meta="$3" tmp
     if [[ -f "$f" ]]; then
         tmp="$(mktemp "${f}.XXXXXX")" 2>/dev/null || return 0
-        grep -vxF "$provider" "$f" > "$tmp" 2>/dev/null || true
-        mv "$tmp" "$f" 2>/dev/null || rm -f "$tmp" 2>/dev/null
+        if ! { grep -vxF "$provider" "$f" > "$tmp" 2>/dev/null || [[ "$?" == 1 ]]; } ||
+           ! mv "$tmp" "$f" 2>/dev/null; then
+            rm -f "$tmp" 2>/dev/null
+            return 0
+        fi
     fi
 
-    meta="$(octo_quota_dead_meta_file)"
     if [[ -f "$meta" ]]; then
-        tmp="$(mktemp "${meta}.XXXXXX")" 2>/dev/null || return 0
-        grep -v "^${provider}	" "$meta" > "$tmp" 2>/dev/null || true
-        mv "$tmp" "$meta" 2>/dev/null || rm -f "$tmp" 2>/dev/null
+        _octo_quota_replace_meta "$meta" "$provider" 2>/dev/null || true
     fi
     return 0
 }
@@ -300,7 +340,11 @@ octo_quota_reset_ttl() {
         "in "*) secs="$(_octo_quota_duration_seconds "${hint#in }")" ;;
         "at "*) secs="$(_octo_quota_seconds_until "${hint#at }" "${2:-}")" ;;
     esac
-    [[ "$secs" =~ ^[0-9]+$ ]] && printf '%s\n' "$(( secs + 60 ))"
+    # Keep legitimate weekly and monthly windows without letting arbitrary
+    # output pin a provider out of routing for longer than a month.
+    if [[ "$secs" =~ ^[0-9]+$ ]] && (( secs <= 31 * 86400 )); then
+        printf '%s\n' "$(( secs + 60 ))"
+    fi
     return 0
 }
 
@@ -323,8 +367,8 @@ _octo_quota_duration_seconds() {
 }
 
 _octo_quota_seconds_until() {
-    local spec="${1:-}" now="${2:-}" month="" day=0 year=0 hour minute ampm clock delta
-    local now_y now_m now_d now_h now_min now_s
+    local spec="${1:-}" now="${2:-}" month="" day=0 year=0 hour minute ampm
+    local local_date clock target delta
     local re_date='^([A-Z][a-z]{2})[a-z]* ([0-9]{1,2})(st|nd|rd|th)?, ([0-9]{4}) (.+)$'
     local re_time='^([0-9]{1,2})(:([0-9]{2}))?[[:space:]]*([AaPp][Mm])?$'
     if [[ "$spec" =~ $re_date ]]; then
@@ -355,32 +399,37 @@ _octo_quota_seconds_until() {
 
     [[ "$now" =~ ^[0-9]+$ ]] || now="$(date +%s 2>/dev/null)"
     [[ "$now" =~ ^[0-9]+$ ]] || return 0
-    clock="$(date -d "@$now" '+%Y %m %d %H %M %S' 2>/dev/null)" || clock=""
-    [[ "$clock" =~ ^[0-9]{4}( [0-9]{2}){5}$ ]] || clock="$(date -r "$now" '+%Y %m %d %H %M %S' 2>/dev/null)" || clock=""
-    [[ "$clock" =~ ^[0-9]{4}( [0-9]{2}){5}$ ]] || return 0
-    read -r now_y now_m now_d now_h now_min now_s <<<"$clock"
-
-    # The clock time names a whole minute, so "now" is any second inside it.
-    delta=$(( hour * 3600 + minute * 60 - (10#$now_h * 3600 + 10#$now_min * 60 + 10#$now_s) ))
+    printf -v clock '%02d:%02d:00' "$hour" "$minute"
     if [[ -n "$month" ]]; then
-        delta=$(( delta + 86400 * ( $(_octo_quota_civil_days "$year" "$month" "$day") -
-            $(_octo_quota_civil_days "$(( 10#$now_y ))" "$(( 10#$now_m ))" "$(( 10#$now_d ))") ) ))
-        (( delta > -60 )) || return 0
-    elif (( delta <= -60 )); then
-        delta=$(( delta + 86400 ))
+        printf -v local_date '%04d-%02d-%02d' "$year" "$month" "$day"
+    else
+        local_date="$(date -d "@$now" '+%F' 2>/dev/null)" ||
+            local_date="$(date -r "$now" '+%F' 2>/dev/null)" || return 0
     fi
+    target="$(_octo_quota_local_epoch "$local_date $clock")" || return 0
+    delta=$(( target - now ))
+    # The reset time names a whole minute, so any second in it is current.
+    if (( delta <= -60 )); then
+        [[ -z "$month" ]] || return 0
+        local_date="$(date -d "$local_date +1 day" '+%F' 2>/dev/null)" ||
+            local_date="$(date -r "$now" -v+1d '+%F' 2>/dev/null)" || return 0
+        target="$(_octo_quota_local_epoch "$local_date $clock")" || return 0
+        delta=$(( target - now ))
+    fi
+
     (( delta < 0 )) && delta=0
     printf '%s\n' "$delta"
 }
 
-# Days since 1970-01-01 for a proleptic Gregorian date.
-_octo_quota_civil_days() {
-    local y="$1" m="$2" d="$3" era yoe doy
-    (( m <= 2 )) && y=$(( y - 1 ))
-    era=$(( (y >= 0 ? y : y - 399) / 400 ))
-    yoe=$(( y - era * 400 ))
-    doy=$(( (153 * (m > 2 ? m - 3 : m + 9) + 2) / 5 + d - 1 ))
-    printf '%s\n' "$(( era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468 ))"
+# Translate local date and time with GNU or BSD date. The round trip rejects
+# normalized dates and local times skipped by daylight-saving transitions.
+_octo_quota_local_epoch() {
+    local spec="$1" parsed epoch
+    parsed="$(date -d "$spec" '+%s %F %T' 2>/dev/null)" ||
+        parsed="$(date -j -f '%Y-%m-%d %H:%M:%S' "$spec" '+%s %F %T' 2>/dev/null)" || return 1
+    epoch="${parsed%% *}"
+    [[ "$epoch" =~ ^-?[0-9]+$ && "${parsed#* }" == "$spec" ]] || return 1
+    printf '%s\n' "$epoch"
 }
 
 start_quota_watcher() {

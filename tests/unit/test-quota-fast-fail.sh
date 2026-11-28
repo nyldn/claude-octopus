@@ -123,15 +123,19 @@ test_reset_ttl_counts_to_the_named_reset() {
         "ERROR: You've hit your usage limit. Try again in 2h13m."
         "Error: Individual quota reached. Resets in 156h9m1s."
         "ERROR: You've hit your usage limit. Try again at Nov 27th, 2026 9:05 AM."
+        "ERROR: You've hit your usage limit. Try again at Feb 30th, 2027 9:05 AM."
+        "ERROR: You've hit your usage limit. Try again in 32 days."
         "ERROR: You've hit your usage limit. Try again later."
         "HTTP 401 Unauthorized"
     )
-    want_ttls=(720 39900 86400 46080 5580 41880 164280 8040 562201 "" "" "")
+    want_ttls=(720 39900 86400 46080 5580 41880 164280 8040 562201 "" "" "" "" "")
     for line in "${lines[@]}"; do
         got_ttls+=("$(TZ=UTC octo_quota_reset_ttl "$line" "$now")")
     done
     got_ttls+=("$(TZ=UTC octo_quota_reset_ttl "ERROR: You've hit your usage limit. Try again at 11:28 AM." "$(( now + 30 ))")")
     want_ttls+=(60)
+    got_ttls+=("$(TZ=America/New_York octo_quota_reset_ttl "ERROR: You've hit your usage limit. Try again at 3 AM." 1772949600)")
+    want_ttls+=(3660)
     for i in "${!want_ttls[@]}"; do
         if [[ "${got_ttls[$i]}" != "${want_ttls[$i]}" ]]; then
             test_fail "case $i: expected '${want_ttls[$i]}', got '${got_ttls[$i]}'"
@@ -159,6 +163,68 @@ test_mark_after_exit_uses_the_reset_window() {
         test_pass
     else
         test_fail "relative ttl='$ttl_relative' no-hint meta lines='$ttl_none'"
+    fi
+}
+
+test_hintless_failure_replaces_expired_reset() {
+    test_case "a new hintless failure refreshes an expired quota mark"
+    local f meta errf="$FIXTURE/expired.err"
+    f="$(octo_quota_dead_file)"
+    meta="$(octo_quota_dead_meta_file)"
+    octo_quota_mark_dead expiredprov 1
+    printf 'expiredprov\t1\t1\n' > "$meta"
+    touch -t 202001010000 "$f"
+    if octo_quota_is_dead expiredprov; then
+        test_fail "expired reset was still active"
+        return
+    fi
+    printf 'HTTP 401 Unauthorized\n' > "$errf"
+    quota_watcher_mark_after_exit 1 "$errf" /dev/null expiredprov
+    if octo_quota_is_dead expiredprov && ! grep -q "^expiredprov	" "$meta"; then
+        test_pass
+    else
+        test_fail "the new failure did not replace the expired reset with a fresh default mark"
+    fi
+}
+
+test_concurrent_marks_keep_both_reset_windows() {
+    test_case "concurrent marks preserve both reset windows"
+    local meta barrier="$FIXTURE/quota-writers" first
+    meta="$(octo_quota_dead_meta_file)"
+    mkdir -p "$barrier"
+    (
+        mv() {
+            if [[ "${2:-}" == "$meta" ]]; then
+                : > "$barrier/first-ready"
+                local i
+                for (( i=0; i<25; i++ )); do
+                    [[ ! -f "$barrier/second-done" ]] || break
+                    sleep 0.02
+                done
+            fi
+            command mv "$@"
+        }
+        octo_quota_mark_dead firstwriter 111
+    ) &
+    first=$!
+    local i
+    for (( i=0; i<100; i++ )); do
+        [[ ! -f "$barrier/first-ready" ]] || break
+        sleep 0.02
+    done
+    if [[ ! -f "$barrier/first-ready" ]]; then
+        wait "$first" || true
+        test_fail "first writer failed to reach the publication barrier"
+        return
+    fi
+    octo_quota_mark_dead secondwriter 222
+    : > "$barrier/second-done"
+    wait "$first"
+    if grep -q $'^firstwriter\t[0-9]*\t111$' "$meta" &&
+       grep -q $'^secondwriter\t[0-9]*\t222$' "$meta"; then
+        test_pass
+    else
+        test_fail "a concurrent writer lost a reset window"
     fi
 }
 
@@ -563,6 +629,8 @@ test_watcher_records_the_line_it_fast_failed_on
 test_reset_hint_reads_provider_windows
 test_reset_ttl_counts_to_the_named_reset
 test_mark_after_exit_uses_the_reset_window
+test_hintless_failure_replaces_expired_reset
+test_concurrent_marks_keep_both_reset_windows
 test_is_agent_available_skips_dead
 test_retired_gemini_timeout_override_absent
 test_pattern_matches_agy_and_gemini_terminal_errors
