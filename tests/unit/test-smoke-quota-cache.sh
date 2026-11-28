@@ -157,7 +157,8 @@ fi
 test_case "a cached mark without its own timestamp is labelled cached with no time"
 reset_cache
 octo_quota_mark_dead agy 3600
-octo_quota_mark_dead codex
+# Simulate a provider marked by a version that only wrote the membership file.
+printf '%s\n' codex >> "$(octo_quota_dead_file)"
 readiness="$(
     log() { :; }
     source "$PROJECT_ROOT/scripts/lib/preflight.sh" 2>/dev/null

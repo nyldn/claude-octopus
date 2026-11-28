@@ -74,7 +74,7 @@ test_watcher_records_the_line_it_fast_failed_on() {
     ( sleep 1; printf '%s\n' "loading" "ERROR: You've hit your usage limit. Try again at 10:32 PM." >> "$errf"; sleep 6 ) &
     local target=$!
     local wpid
-    wpid=$(start_quota_watcher "$target" "$errf" "$outf" _noop_kill "test" "firedprov" "$fired")
+    wpid=$(TZ=UTC start_quota_watcher "$target" "$errf" "$outf" _noop_kill "test" "firedprov" "$fired")
     local i
     for i in $(seq 1 16); do
         kill -0 "$target" 2>/dev/null || break
@@ -163,6 +163,51 @@ test_mark_after_exit_uses_the_reset_window() {
         test_pass
     else
         test_fail "relative ttl='$ttl_relative' no-hint ttl='$ttl_none'"
+    fi
+}
+
+test_post_exit_reset_refines_default_mark() {
+    test_case "a post-exit reset replaces a default mark and preserves a known window"
+    if (
+        WORKSPACE_DIR="$FIXTURE/refine-default"
+        local errf="$FIXTURE/refine.err" meta
+        meta="$(octo_quota_dead_meta_file)"
+        printf 'HTTP 401 Unauthorized\n' > "$errf"
+        quota_watcher_mark_after_exit 1 "$errf" /dev/null codex &&
+            grep -q $'^codex\t[0-9]*\tdefault$' "$meta" || exit 1
+
+        printf "ERROR: You've hit your usage limit. Try again in 2 minutes.\n" > "$errf"
+        quota_watcher_mark_after_exit 1 "$errf" /dev/null codex &&
+            grep -q $'^codex\t[0-9]*\t180$' "$meta" || exit 1
+
+        printf "ERROR: You've hit your usage limit. Try again in 3 minutes.\n" > "$errf"
+        quota_watcher_mark_after_exit 1 "$errf" /dev/null codex &&
+            grep -q $'^codex\t[0-9]*\t180$' "$meta"
+    ); then
+        test_pass
+    else
+        test_fail "post-exit evidence did not retain the most precise active reset"
+    fi
+}
+
+test_quota_metadata_failure_preserves_membership() {
+    test_case "a sidecar publication failure retains the provider marker and returns an error"
+    if (
+        WORKSPACE_DIR="$FIXTURE/sidecar-failure"
+        local f meta
+        f="$(octo_quota_dead_file)"
+        meta="$(octo_quota_dead_meta_file)"
+        mv() {
+            [[ "$2" != "$meta" ]] || return 1
+            command mv "$@"
+        }
+        ! octo_quota_mark_dead codex 120 2> "$FIXTURE/sidecar-error" &&
+            grep -qxF codex "$f" && octo_quota_is_dead codex &&
+            grep -Fq 'could not update expiry metadata' "$FIXTURE/sidecar-error"
+    ); then
+        test_pass
+    else
+        test_fail "a sidecar failure lost the compatibility marker or its diagnostic"
     fi
 }
 
@@ -667,6 +712,8 @@ test_watcher_records_the_line_it_fast_failed_on
 test_reset_hint_reads_provider_windows
 test_reset_ttl_counts_to_the_named_reset
 test_mark_after_exit_uses_the_reset_window
+test_post_exit_reset_refines_default_mark
+test_quota_metadata_failure_preserves_membership
 test_hintless_failure_replaces_expired_reset
 test_hintless_mark_preserves_other_windows
 test_quota_lock_failure_is_reported

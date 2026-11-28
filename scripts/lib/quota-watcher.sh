@@ -60,7 +60,9 @@ _octo_quota_with_lock() (
     trap 'exit 143' TERM
     trap 'exit 130' INT
     case "$operation" in
-        mark) _octo_quota_mark_persisted "$provider" "${4:-}" "$f" "$meta" ;;
+        mark|mark-after-exit)
+            _octo_quota_mark_persisted "$provider" "${4:-}" "$f" "$meta" "$operation"
+            ;;
         clear) _octo_quota_clear_persisted "$provider" "$f" "$meta" ;;
     esac
 )
@@ -69,6 +71,7 @@ _octo_quota_with_lock() (
 # removes it. Callers hold the quota lock across this read and publication.
 _octo_quota_replace_meta() {
     local meta="$1" provider="$2" now="${3:-}" ttl="${4:-}" tmp
+    [[ ! -d "$meta" ]] || return 1
     tmp="$(mktemp "${meta}.XXXXXX")" || return 1
     if { [[ ! -f "$meta" ]] || LC_ALL=C awk -F '\t' -v provider="$provider" '$1 != provider' "$meta"; } > "$tmp" &&
        { [[ -z "$now" ]] || printf '%s\t%s\t%s\n' "$provider" "$now" "$ttl" >> "$tmp"; } &&
@@ -89,17 +92,30 @@ _octo_quota_meta_row() {
 # ttl_seconds: omit for the OCTOPUS_QUOTA_DEAD_TTL default, 0 for permanent, or a
 # provider-supplied window (e.g. agy's "Resets in 156h13m").
 octo_quota_mark_dead() {
-    local provider="$1" f
+    _octo_quota_mark "$1" "${2:-}" mark
+}
+
+_octo_quota_mark() {
+    local provider="$1" ttl="$2" operation="$3" f
     [[ -n "$provider" ]] || return 0
     f="$(octo_quota_dead_file)"
     mkdir -p "${f%/*}" || return 1
-    _octo_quota_with_lock "$f" mark "$provider" "${2:-}"
+    _octo_quota_with_lock "$f" "$operation" "$provider" "$ttl"
 }
 
 _octo_quota_mark_persisted() {
-    local provider="$1" ttl="$2" f="$3" meta="$4" now row expiry=0
+    local provider="$1" ttl="$2" f="$3" meta="$4" operation="$5" now row expiry=0 meta_status=0
+    if [[ "$operation" == mark-after-exit ]] && octo_quota_is_dead "$provider"; then
+        [[ -n "$ttl" ]] || return 0
+        row="$(_octo_quota_meta_row "$meta" "$provider")" || row=""
+        # A parsed post-exit reset can refine a default or legacy mark, but
+        # repeated handling of the same exit must not extend a known window.
+        if [[ "${row##*$'\t'}" =~ ^[0-9]+$ ]]; then
+            return 0
+        fi
+    fi
     if [[ ! "$ttl" =~ ^[0-9]+$ ]]; then
-        row="$(_octo_quota_meta_row "$meta" "$provider")" || return 1
+        row="$(_octo_quota_meta_row "$meta" "$provider")" || row=""
         # Hintless diagnostics cannot shorten a known active reset window.
         if [[ "${row##*$'\t'}" =~ ^[0-9]+$ ]]; then
             _octo_quota_meta_expired "$provider" || expiry=$?
@@ -112,8 +128,12 @@ _octo_quota_mark_persisted() {
     fi
     now="$(date +%s)" || return 1
     [[ "$now" =~ ^[0-9]+$ ]] || return 1
-    _octo_quota_replace_meta "$meta" "$provider" "$now" "$ttl" &&
-        _octo_quota_add_membership "$f" "$provider"
+    if ! _octo_quota_replace_meta "$meta" "$provider" "$now" "$ttl"; then
+        printf 'Quota cache mark failed for %s: could not update expiry metadata\n' "$provider" >&2
+        meta_status=1
+    fi
+    _octo_quota_add_membership "$f" "$provider" || return 1
+    return "$meta_status"
 }
 
 _octo_quota_add_membership() {
@@ -536,11 +556,10 @@ stop_quota_watcher() {
 quota_watcher_mark_after_exit() {
     local exit_code="$1" temp_err="$2" temp_out="$3" provider="${4:-}"
     [[ -n "$provider" && "$exit_code" =~ ^[0-9]+$ && "$exit_code" -ne 0 ]] || return 0
-    octo_quota_is_dead "$provider" && return 0
     local line
     line="$(quota_watcher_match_line "$temp_err" "$temp_out")" || return 0
-    log "WARN" "[$provider] quota/terminal error in output after exit $exit_code; marking quota-dead for this session"
-    octo_quota_mark_dead "$provider" "$(octo_quota_reset_ttl "$line")"
+    log "WARN" "[$provider] quota/terminal error in output after exit $exit_code"
+    _octo_quota_mark "$provider" "$(octo_quota_reset_ttl "$line")" mark-after-exit
 }
 
 # octo_provider_probe <provider>
