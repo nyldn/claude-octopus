@@ -136,6 +136,11 @@ test_reset_ttl_counts_to_the_named_reset() {
     want_ttls+=(60)
     got_ttls+=("$(TZ=America/New_York octo_quota_reset_ttl "ERROR: You've hit your usage limit. Try again at 3 AM." 1772949600)")
     want_ttls+=(3660)
+    # 01:10 EDT, 01:45 EDT, and 01:10 EST on the fall-back day.
+    for now in 1793509800 1793511900 1793513400; do
+        got_ttls+=("$(TZ=America/New_York octo_quota_reset_ttl "ERROR: You've hit your usage limit. Try again at 1:30 AM." "$now")")
+    done
+    want_ttls+=(1260 2760 1260)
     for i in "${!want_ttls[@]}"; do
         if [[ "${got_ttls[$i]}" != "${want_ttls[$i]}" ]]; then
             test_fail "case $i: expected '${want_ttls[$i]}', got '${got_ttls[$i]}'"

@@ -420,7 +420,7 @@ _octo_quota_duration_seconds() {
 
 _octo_quota_seconds_until() {
     local spec="${1:-}" now="${2:-}" month="" day=0 year=0 hour minute ampm
-    local local_date clock target delta
+    local local_date clock target next_target delta
     local re_date='^([A-Z][a-z]{2})[a-z]* ([0-9]{1,2})(st|nd|rd|th)?, ([0-9]{4}) (.+)$'
     local re_time='^([0-9]{1,2})(:([0-9]{2}))?[[:space:]]*([AaPp][Mm])?$'
     if [[ "$spec" =~ $re_date ]]; then
@@ -459,6 +459,12 @@ _octo_quota_seconds_until() {
             local_date="$(date -r "$now" '+%F' 2>/dev/null)" || return 0
     fi
     target="$(_octo_quota_local_epoch "$local_date $clock")" || return 0
+    if [[ -z "$month" ]]; then
+        next_target="$(_octo_quota_next_local_epoch "$local_date $clock" "$now" "$target" 2>/dev/null)" || next_target=""
+        if [[ "$next_target" =~ ^-?[0-9]+$ ]]; then
+            target="$next_target"
+        fi
+    fi
     delta=$(( target - now ))
     # The reset time names a whole minute, so any second in it is current.
     if (( delta <= -60 )); then
@@ -471,6 +477,29 @@ _octo_quota_seconds_until() {
 
     (( delta < 0 )) && delta=0
     printf '%s\n' "$delta"
+}
+
+# A bare clock time may occur twice when local clocks go backward. Check both
+# daylight-saving states and keep only epochs that round-trip to the same time.
+_octo_quota_next_local_epoch() {
+    python3 -I - "$1" "$2" "$3" <<'PY'
+import sys
+import time
+
+wall = time.strptime(sys.argv[1], "%Y-%m-%d %H:%M:%S")
+now, fallback = map(int, sys.argv[2:])
+candidates = {fallback}
+for is_dst in (0, 1):
+    try:
+        candidate = int(time.mktime((*wall[:8], is_dst)))
+        if time.localtime(candidate)[:6] == wall[:6]:
+            candidates.add(candidate)
+    except (OverflowError, OSError, ValueError):
+        continue
+
+# A reset names a minute, so a timestamp within that minute is still current.
+print(min((candidate for candidate in candidates if candidate + 60 > now), default=fallback))
+PY
 }
 
 # Translate local date and time with GNU or BSD date. The round trip rejects
