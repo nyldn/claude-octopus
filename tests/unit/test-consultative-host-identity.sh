@@ -88,13 +88,20 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                             (codex, 'unavailable')):
         env = dict(base_env, **markers)
         env['CLAUDE_PLUGIN_ROOT'] = str(plugin)
-        result = subprocess.run(['sh', '-c', preflight], env=env, text=True,
-                                capture_output=True, timeout=10)
-        assert result.returncode == 0, (tree, result.stderr)
-        assert result.stdout.splitlines() == [
-            'offline provider check', f'SONNET_STATUS={status}',
-        ], (tree, markers, result.stdout)
-        checks += 1
+        # A sh caller can advertise BASH_VERSION without supporting Bash-specific
+        # sourcing. The production block must still run in a real Bash child.
+        for shell, script, environment in (
+            ('bash', preflight, env),
+            ('sh', 'source() { return 127; }\n' + preflight,
+             dict(env, BASH_VERSION='sh fixture')),
+        ):
+            result = subprocess.run([shell, '-c', script], env=environment, text=True,
+                                    capture_output=True, timeout=10)
+            assert result.returncode == 0, (tree, shell, result.stderr)
+            assert result.stdout.splitlines() == [
+                'offline provider check', f'SONNET_STATUS={status}',
+            ], (tree, shell, markers, result.stdout, result.stderr)
+            checks += 1
     assert '🟠 Sonnet: [status from SONNET_STATUS]' in text, tree
     assert 'Sonnet 5: Available' not in text and 'Sonnet 5 - Pragmatic' not in text, tree
     checks += 2
