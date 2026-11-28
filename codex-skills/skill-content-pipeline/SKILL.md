@@ -112,9 +112,14 @@ Please provide an alternative URL or paste the content directly.
 Use WebFetch tool for each validated URL.
 
 **For Local PDFs:**
-Use `read_file` with the `pages` parameter for specific sections.
-- **Large PDFs:** Ask user for relevant page ranges (e.g., "pages 10-25") to avoid token limits.
-- **Full PDFs:** Only read full content if < 50 pages.
+In Claude Code, use `Read` with the `pages` parameter for specific page ranges.
+On other hosts, use a local document reader exposed by the current host and
+follow its page-range syntax. If the reader cannot extract the requested pages,
+ask for the relevant pages as text before continuing.
+
+For large PDFs, ask which pages the user needs and read those ranges in batches
+that fit the reader's limits. Read the whole document only if it has fewer than
+50 pages and the reader supports it.
 
 ### Apply Security Frame
 
