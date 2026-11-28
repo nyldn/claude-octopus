@@ -16,6 +16,10 @@
 - Develop treats omitted empty read, write, or create lists in structured task
   plans as empty. Coding tasks still require a write or create target.
   ([#1474](https://github.com/nyldn/claude-octopus/pull/1474))
+- Content Pipeline uses the host's PDF reader for page ranges and asks for text
+  when the requested pages cannot be extracted.
+  ([#1479](https://github.com/nyldn/claude-octopus/pull/1479),
+  part of [#1304](https://github.com/nyldn/claude-octopus/issues/1304))
 
 ## [11.30.6] - 2026-11-28
 

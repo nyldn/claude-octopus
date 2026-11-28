@@ -89,6 +89,8 @@ Develop can use an explicitly named plan outside the project and checks
 that the reviewed plan stays the same before implementation. It accepts
 provider task plans with omitted empty scope lists. Work Slicing uses the
 project's tracker and preserves the remaining work if filing stops partway.
+Content Pipeline reads PDF page ranges with the host's document reader and
+asks for text when it cannot extract those pages.
 
 <!-- BEGIN CURRENT RELEASE -->
 > 🆕 **v11.30.6 — Keep Ship audits on the committed diff, carry Spec research across shell calls, and persist Codex Knowledge Work mode.**
