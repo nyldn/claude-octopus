@@ -414,7 +414,10 @@ octo_fallback_save_rejected_output() {
     local max_bytes="${OCTOPUS_AGENT_MAX_OUTPUT_BYTES:-262144}"
     [[ -n "$dir" ]] || return 1
     [[ "$max_bytes" =~ ^[0-9]+$ && "$max_bytes" -gt 0 ]] || max_bytes=262144
-    mkdir -p "$dir" 2>/dev/null || return 1
+    # Delivery reads top-level Markdown results. Keep debug copies out of that input.
+    dir="$dir/.fallback-debug"
+    [[ ! -L "$dir" ]] || return 1
+    (umask 077; mkdir -p "$dir") 2>/dev/null || return 1
     if declare -F octo_agent_spec_slug >/dev/null 2>&1; then
         slug="$(octo_agent_spec_slug "$spec")"
     else

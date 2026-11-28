@@ -12,7 +12,7 @@ RESULTS_DIR="$TEST_TMP_DIR/results"
 DRY_RUN=false
 OCTOPUS_RESULT_RETENTION_HOURS=24
 log() { :; }
-mkdir -p "$RESULTS_DIR/nested space"
+mkdir -p "$RESULTS_DIR/nested space" "$RESULTS_DIR/.fallback-debug"
 
 # Set explicit ages portably, without depending on GNU touch or BSD date flags.
 python3 - "$RESULTS_DIR" <<'PY'
@@ -31,6 +31,9 @@ for name, age in [
     ("linked.md", 90000), ("victim", 0),
     ("expired.marker", 90000), ("dry-run.md", 90000),
     ("dry-run.stderr.log", 90000),
+    (".fallback-debug/.fallback-rejected.abc123", 90000),
+    (".fallback-debug/.fallback-rejected.def456", 0),
+    (".fallback-debug/fallback-rejected-old.md", 90000),
 ]:
     path = root / name
     path.write_text("fixture\n")
@@ -70,6 +73,15 @@ if [[ ! -L "$RESULTS_DIR/linked.stderr.log" && -f "$RESULTS_DIR/victim" ]]; then
     test_pass
 else
     test_fail "transcript symlink survived or its target was deleted"
+fi
+
+test_case "fallback debug copies and abandoned staging files expire without touching active writes"
+if [[ ! -e "$RESULTS_DIR/.fallback-debug/fallback-rejected-old.md" &&
+      ! -e "$RESULTS_DIR/.fallback-debug/.fallback-rejected.abc123" &&
+      -f "$RESULTS_DIR/.fallback-debug/.fallback-rejected.def456" ]]; then
+    test_pass
+else
+    test_fail "fallback debug artifact retention did not preserve the expected files"
 fi
 
 test_summary

@@ -447,10 +447,13 @@ if (
     out=$(OCTOPUS_DEBUG=true run_agent_sync_fallback_chain codex:gpt-5.6-luna 'plan it' 30 researcher tangle tangle_decomposition_output_usable default)
     warn=$(grep '^WARN ' "$REJECT_LOG")
     saved=$(printf '%s\n' "$warn" | sed -nE 's/.*; output saved to ([^)]*)\).*/\1/p')
+    printf '%s\n' 'accepted result fixture' > "$RESULTS_DIR/accepted.md"
+    context=$(build_ink_delivery_context "")
     [[ "$out" == *'"src/a.sh"'* ]] && \
         [[ "$warn" == "$reason; output saved to "*"); trying next candidate" ]] && \
-        [[ "$saved" == "$RESULTS_DIR"/fallback-rejected-*-codex_gpt-5.6-luna.md && -f "$saved" ]] && \
+        [[ "$saved" == "$RESULTS_DIR"/.fallback-debug/fallback-rejected-*-codex_gpt-5.6-luna.md && -f "$saved" ]] && \
         [[ "$(cat "$saved")" == "$rejected" ]] && \
+        [[ "$context" == *'accepted result fixture'* && "$context" != *"$rejected"* ]] && \
         [[ "$(stat -c %a "$saved" 2>/dev/null || stat -f %Lp "$saved")" == 600 ]]
 ); then
     test_pass
@@ -488,7 +491,7 @@ if (
     RESULTS_DIR="$TMP_ROOT/reject-write-failure"
     head() { return 74; }
     ! octo_fallback_save_rejected_output codex rejected && \
-        [[ -d "$RESULTS_DIR" && -z "$(ls -A "$RESULTS_DIR")" ]]
+        [[ -d "$RESULTS_DIR/.fallback-debug" && -z "$(ls -A "$RESULTS_DIR/.fallback-debug")" ]]
 ); then
     test_pass
 else
