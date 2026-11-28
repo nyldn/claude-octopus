@@ -141,9 +141,9 @@ r_unsafe="$(reason_of "$unsafe")"
 r_prose="$(reason_of "I will look at the repository first.")"
 r_valid="$({ tangle_decomposition_output_usable "$valid" >/dev/null; } 2>&1)"
 if [[ "$r_missing" == "Tangle decomposition JSON v1 rejected: subtask 1 is missing task" && \
-      "$r_unknown" == "Tangle decomposition JSON v1 rejected: subtask 2 has unknown keys writes" && \
+      "$r_unknown" == "Tangle decomposition JSON v1 rejected: subtask 2 has unknown keys" && \
       "$r_scope" == "Tangle decomposition JSON v1 rejected: subtask 2 is coding with no files or creates entry" && \
-      "$r_unsafe" == "Tangle decomposition JSON v1 rejected: subtask 1 write scope ../out.ts is not a safe relative path" && \
+      "$r_unsafe" == "Tangle decomposition JSON v1 rejected: subtask 1 has a write scope that is not a safe relative path" && \
       "$r_prose" == "Tangle decomposition rejected: no single JSON v1 object"* && \
       -z "$r_valid" ]]; then
   test_pass

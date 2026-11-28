@@ -422,7 +422,8 @@ octo_fallback_save_rejected_output() {
     fi
     tmp="$(mktemp "${dir}/.fallback-rejected.XXXXXX" 2>/dev/null)" || return 1
     path="${dir}/fallback-rejected-$(date +%s)-${tmp##*.}-${slug:-unknown}.md"
-    if ! (umask 077; printf '%s' "$output" | head -c "$max_bytes" > "$tmp") 2>/dev/null || \
+    # Drain the pipe so intentional truncation cannot fail the producer under pipefail.
+    if ! (printf '%s' "$output" | { head -c "$max_bytes" > "$tmp" && cat >/dev/null; }) 2>/dev/null || \
        ! mv "$tmp" "$path" 2>/dev/null; then
         rm -f "$tmp" 2>/dev/null || true
         return 1
@@ -476,7 +477,8 @@ run_agent_sync_fallback_chain() {
             reason="semantic-invalid"
             detail="$(octo_fallback_rejection_summary "${OCTO_FALLBACK_REJECTION:-}")"
             [[ -n "$detail" ]] && reason+=": $detail"
-            if [[ -n "${output//[[:space:]]/}" ]] && \
+            # The sync runner already retains its result. Save another copy only for debugging.
+            if [[ "${OCTOPUS_DEBUG:-false}" == true && -n "${output//[[:space:]]/}" ]] && \
                rejected_file="$(octo_fallback_save_rejected_output "$spec" "$output")"; then
                 reason+="; output saved to $rejected_file"
             fi

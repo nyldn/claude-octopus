@@ -2283,13 +2283,13 @@ tangle_decomposition_json_rejection_reason() {
       def strarr: type == "array" and all(.[]; pathstr) and ((unique|length) == length);
       def subtask_keys: ["creates","files","id","kind","reads","task","title"];
       def subtask_reason($n):
-        (if type == "object" and (.id|type) == "number" then "subtask \(.id)" else "subtask #\($n)" end) as $label
+        "subtask \($n)" as $label
         | if type != "object" then "\($label) is not an object"
           elif (keys|sort) != subtask_keys then
             (subtask_keys - keys) as $missing | (keys - subtask_keys) as $unknown
             | "\($label) " + ([
                 (if ($missing|length) > 0 then "is missing " + ($missing|join(", ")) else empty end),
-                (if ($unknown|length) > 0 then "has unknown keys " + ($unknown|join(", ")) else empty end)
+                (if ($unknown|length) > 0 then "has unknown keys" else empty end)
               ] | join(" and "))
           elif (.id|type == "number" and floor == . and . >= 1) | not then "\($label) id is not a positive integer"
           elif (.kind == "coding" or .kind == "reasoning") | not then "\($label) kind is not coding or reasoning"
@@ -2305,7 +2305,7 @@ tangle_decomposition_json_rejection_reason() {
       elif (keys|sort) != ["schema_version","subtasks"] then "top-level keys are not exactly schema_version and subtasks"
       elif .schema_version != 1 then "schema_version is not 1"
       elif (.subtasks|type == "array" and length >= 1 and length <= 6) | not then "subtasks is not an array of 1-6 items"
-      elif [.subtasks[] | if type == "object" then .id else null end] != [range(1; (.subtasks|length)+1)] then "subtask ids are not 1..N in order (got \([.subtasks[] | if type == "object" then .id else null end] | tojson | .[0:80]))"
+      elif [.subtasks[] | if type == "object" then .id else null end] != [range(1; (.subtasks|length)+1)] then "subtask ids are not 1..N in order"
       else first((.subtasks | to_entries[] | .key as $i | .value | subtask_reason($i + 1)),
                  (if any(.subtasks[]; .kind == "coding") then empty else "no subtask is coding" end))
       end
@@ -2324,7 +2324,7 @@ tangle_decomposition_json_rejection_reason() {
     while IFS=$'\t' read -r id scope; do
         [[ -n "$scope" ]] || continue
         if ! tangle_scope_is_safe_relative_path "$scope"; then
-            printf 'subtask %s write scope %s is not a safe relative path\n' "$id" "${scope:0:120}"
+            printf 'subtask %s has a write scope that is not a safe relative path\n' "$id"
             return 0
         fi
     done < <(printf '%s\n' "$payload" | jq -r '.subtasks[] | .id as $id | (.files[], .creates[]) | "\($id)\t\(.)"')

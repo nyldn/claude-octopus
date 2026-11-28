@@ -426,7 +426,7 @@ else
     test_fail "standalone fallback admitted Claude SDK under a Claude-only allowlist"
 fi
 
-test_case "a semantic-invalid rejection logs the validator reason and saves the candidate"
+test_case "a semantic-invalid rejection logs the reason and saves the candidate only in debug mode"
 if (
     REJECT_LOG="$TMP_ROOT/reject.log"
     export RESULTS_DIR="$TMP_ROOT/reject-results"
@@ -440,14 +440,18 @@ if (
             *) printf '%s\n' '{"schema_version":1,"subtasks":[{"id":1,"kind":"coding","title":"Fix","reads":[],"files":["src/a.sh"],"creates":[],"task":"Fix it"}]}' ;;
         esac
     }
-    out=$(run_agent_sync_fallback_chain codex:gpt-5.6-luna 'plan it' 30 researcher tangle tangle_decomposition_output_usable default)
+    reason="WARN Fallback chain 'default': codex:gpt-5.6-luna failed (semantic-invalid: Tangle decomposition JSON v1 rejected: subtask 2 is coding with no files or creates entry"
+    OCTOPUS_DEBUG=false run_agent_sync_fallback_chain codex:gpt-5.6-luna 'plan it' 30 researcher tangle tangle_decomposition_output_usable default >/dev/null || exit 1
+    [[ "$(cat "$REJECT_LOG")" == "$reason); trying next candidate" && ! -e "$RESULTS_DIR" ]] || exit 1
+    : > "$REJECT_LOG"
+    out=$(OCTOPUS_DEBUG=true run_agent_sync_fallback_chain codex:gpt-5.6-luna 'plan it' 30 researcher tangle tangle_decomposition_output_usable default)
     warn=$(grep '^WARN ' "$REJECT_LOG")
     saved=$(printf '%s\n' "$warn" | sed -nE 's/.*; output saved to ([^)]*)\).*/\1/p')
     [[ "$out" == *'"src/a.sh"'* ]] && \
-        [[ "$warn" == "WARN Fallback chain 'default': codex:gpt-5.6-luna failed (semantic-invalid: Tangle decomposition JSON v1 rejected: subtask 2 is coding with no files or creates entry; output saved to "*"); trying next candidate" ]] && \
+        [[ "$warn" == "$reason; output saved to "*"); trying next candidate" ]] && \
         [[ "$saved" == "$RESULTS_DIR"/fallback-rejected-*-codex_gpt-5.6-luna.md && -f "$saved" ]] && \
         [[ "$(cat "$saved")" == "$rejected" ]] && \
-        [[ "$(stat -f %Lp "$saved" 2>/dev/null || stat -c %a "$saved")" == 600 ]]
+        [[ "$(stat -c %a "$saved" 2>/dev/null || stat -f %Lp "$saved")" == 600 ]]
 ); then
     test_pass
 else
@@ -459,11 +463,12 @@ if (
     REJECT_LOG="$TMP_ROOT/reject-long.log"
     export RESULTS_DIR="$TMP_ROOT/reject-long-results"
     export OCTOPUS_AGENT_MAX_OUTPUT_BYTES=64
+    export OCTOPUS_DEBUG=true
     : > "$REJECT_LOG"
     log() { printf '%s %s\n' "$1" "$2" >> "$REJECT_LOG"; }
     octo_fallback_chain_agent_specs() { :; }
     noisy_validator() { printf 'line one\n%s\n' "$(printf '%2000s' '' | tr ' ' x)" >&2; return 1; }
-    run_agent_sync() { printf '%4000s\n' '' | tr ' ' y; }
+    run_agent_sync() { printf '%01048576d\n' 0; }
     rc=0
     run_agent_sync_fallback_chain codex:gpt-5.6-luna 'plan it' 30 researcher tangle noisy_validator default >/dev/null || rc=$?
     warn=$(grep '^WARN ' "$REJECT_LOG")
@@ -471,17 +476,30 @@ if (
     saved=$(printf '%s\n' "$warn" | sed -nE 's/.*; output saved to ([^)]*)\).*/\1/p')
     [[ "$rc" -ne 0 && "$(printf '%s\n' "$warn" | wc -l | tr -d ' ')" == 1 ]] && \
         [[ "$detail" == "line one xxx"*"..." && "${#detail}" -le 303 ]] && \
-        [[ -f "$saved" && "$(wc -c < "$saved" | tr -d ' ')" == 64 ]]
+        [[ -f "$saved" && "$(cat "$saved")" == "$(printf '%064d' 0)" ]]
 ); then
     test_pass
 else
     test_fail "unbounded rejection reason or candidate: log=[$(cat "$TMP_ROOT/reject-long.log")]"
 fi
 
+test_case "a failed debug write leaves no published or temporary rejection file"
+if (
+    RESULTS_DIR="$TMP_ROOT/reject-write-failure"
+    head() { return 74; }
+    ! octo_fallback_save_rejected_output codex rejected && \
+        [[ -d "$RESULTS_DIR" && -z "$(ls -A "$RESULTS_DIR")" ]]
+); then
+    test_pass
+else
+    test_fail "rejection save succeeded or leaked a file after a failed write"
+fi
+
 test_case "an empty candidate is reported as empty and not saved"
 if (
     REJECT_LOG="$TMP_ROOT/reject-empty.log"
     export RESULTS_DIR="$TMP_ROOT/reject-empty-results"
+    export OCTOPUS_DEBUG=true
     : > "$REJECT_LOG"
     log() { printf '%s %s\n' "$1" "$2" >> "$REJECT_LOG"; }
     octo_fallback_chain_agent_specs() { :; }
