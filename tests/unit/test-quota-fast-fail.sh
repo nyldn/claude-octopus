@@ -8,9 +8,9 @@ source "$SCRIPT_DIR/../helpers/test-framework.sh"
 test_suite "Quota fast-fail + quota-dead cache (oco-2kw/48z/cbb)"
 
 # Isolate the session cache to a tmp workspace.
-FIXTURE="$(mktemp -d)"
+FIXTURE="$TEST_TMP_DIR/quota"
+mkdir -p "$FIXTURE"
 export WORKSPACE_DIR="$FIXTURE"
-trap 'rm -rf "$FIXTURE"' EXIT
 
 # shellcheck disable=SC1091
 source "$PROJECT_ROOT/scripts/lib/quota-watcher.sh"
@@ -106,6 +106,58 @@ test_reset_hint_reads_provider_windows() {
         test_pass
     else
         test_fail "codex='$codex' agy='$agy' days='$days' none='$none' hostile='$hostile'"
+    fi
+}
+
+test_watcher_uses_one_diagnostic() {
+    test_case "stop attribution and expiry use the same watcher diagnostic"
+    if (
+        local errf="$FIXTURE/matching.err" fired="$FIXTURE/matching.fired" target watcher i
+        local original="ERROR: You've hit your usage limit. Try again in 2m."
+        log() { printf "%s\n" "ERROR: You've hit your usage limit. Try again in 20m." >> "$errf"; }
+        stop_test_target() { kill "$1"; }
+        ( sleep 1; printf '%s\n' "$original" >> "$errf"; sleep 7 ) &
+        target=$!
+        watcher="$(start_quota_watcher "$target" "$errf" "$FIXTURE/matching.out" stop_test_target "test" one-line "$fired")"
+        for (( i=0; i<18; i++ )); do
+            kill -0 "$target" 2>/dev/null || break
+            sleep 0.5
+        done
+        kill "$target" 2>/dev/null || true
+        wait "$target" 2>/dev/null || true
+        stop_quota_watcher "$watcher"
+        [[ -f "$fired" && "$(cat "$fired")" == "$original" ]] &&
+            grep -q $'^one-line\t[0-9]*\t180$' "$(octo_quota_dead_meta_file)"
+    ); then
+        test_pass
+    else
+        test_fail "the later diagnostic changed the cache deadline"
+    fi
+}
+
+test_reset_deadline_survives_lock_delay() {
+    test_case "an absolute reset deadline stays anchored across a cache lock delay"
+    if (
+        WORKSPACE_DIR="$FIXTURE/clock"
+        local clock_file="$FIXTURE/clock-epoch"
+        printf '%s\n' 1795865280 > "$clock_file"
+        date() {
+            if [[ "$*" == +%s ]]; then
+                cat "$clock_file"
+            else
+                command date "$@"
+            fi
+        }
+        _octo_event_lock() { printf '%s\n' 1795865285 > "$clock_file"; }
+        _octo_event_unlock() { :; }
+        local errf="$FIXTURE/clock.err"
+        printf "ERROR: You've hit your usage limit. Try again at 11:39 AM.\n" > "$errf"
+        TZ=UTC quota_watcher_mark_after_exit 1 "$errf" /dev/null codex &&
+            grep -qxF $'codex\t1795865280\t720' "$(octo_quota_dead_meta_file)"
+    ); then
+        test_pass
+    else
+        test_fail "the lock delay extended the observed reset deadline"
     fi
 }
 
@@ -295,18 +347,19 @@ test_quota_lock_failure_is_reported() {
 
 test_concurrent_marks_keep_both_reset_windows() {
     test_case "concurrent marks preserve both reset windows"
-    local meta barrier="$FIXTURE/quota-writers" first
-    meta="$(octo_quota_dead_meta_file)"
+    local cache_meta barrier="$FIXTURE/quota-writers" first second
+    cache_meta="$(octo_quota_dead_meta_file)"
     mkdir -p "$barrier"
     (
         mv() {
-            if [[ "${2:-}" == "$meta" ]]; then
+            if [[ "${2:-}" == "$cache_meta" ]]; then
                 : > "$barrier/first-ready"
                 local i
-                for (( i=0; i<25; i++ )); do
-                    [[ ! -f "$barrier/second-done" ]] || break
+                for (( i=0; i<150; i++ )); do
+                    [[ ! -f "$barrier/second-blocked" ]] || break
                     sleep 0.02
                 done
+                [[ -f "$barrier/second-blocked" ]] || return 1
             fi
             command mv "$@"
         }
@@ -323,15 +376,44 @@ test_concurrent_marks_keep_both_reset_windows() {
         test_fail "first writer failed to reach the publication barrier"
         return
     fi
-    octo_quota_mark_dead secondwriter 222
-    : > "$barrier/second-done"
-    wait "$first"
-    if grep -q $'^firstwriter\t[0-9]*\t111$' "$meta" &&
-       grep -q $'^secondwriter\t[0-9]*\t222$' "$meta"; then
+    (
+        python3() {
+            local status=0
+            command python3 "$@" || status=$?
+            if [[ "$status" == 75 && "${2:-}" == "$cache_meta.lock" ]]; then
+                : > "$barrier/second-blocked"
+            fi
+            return "$status"
+        }
+        octo_quota_mark_dead secondwriter 222
+    ) &
+    second=$!
+    local status=0
+    wait "$first" || status=1
+    wait "$second" || status=1
+    if [[ "$status" == 0 && -f "$barrier/second-blocked" ]] &&
+       grep -q $'^firstwriter\t[0-9]*\t111$' "$cache_meta" &&
+       grep -q $'^secondwriter\t[0-9]*\t222$' "$cache_meta"; then
         test_pass
     else
         test_fail "a concurrent writer lost a reset window"
     fi
+}
+
+test_codex_env_retains_timezone() {
+    test_case "Codex's isolated process sees the quota parser timezone"
+    local received
+    received="$(CODEX_HOME="$FIXTURE/empty-codex" bash -c '
+        cd "$1" || exit 1
+        source scripts/lib/validation.sh
+        source scripts/lib/provider-routing.sh
+        resolve_provider_env() { :; }
+        TZ=Pacific/Honolulu
+        build_provider_env codex
+        "${PROVIDER_ENV_ARRAY[@]}" bash -c '\''printf "%s\n" "${TZ:-unset}"'\''
+    ' _ "$PROJECT_ROOT")"
+    if [[ "$received" == Pacific/Honolulu ]]; then test_pass
+    else test_fail "Codex received the timezone '$received'"; fi
 }
 
 test_is_agent_available_skips_dead() {
@@ -679,7 +761,7 @@ test_quota_cleanup_retries_refusal() {
                 [[ "$mode" == recover && "$(wc -l < "$retry_dir/attempts")" -ge 3 ]] || return 1
                 kill "$1"
             }
-            octo_quota_mark_dead() { printf 'dead\n' >> "$retry_dir/dead"; }
+            _octo_quota_mark() { printf 'dead\n' >> "$retry_dir/dead"; }
             log() { printf '%s\n' "$1" >> "$retry_dir/log"; }
             command sleep 30 &
             target=$!
@@ -733,6 +815,8 @@ test_pattern_matches_terminal_errors
 test_watcher_marks_dead_on_match
 test_watcher_records_the_line_it_fast_failed_on
 test_reset_hint_reads_provider_windows
+test_watcher_uses_one_diagnostic
+test_reset_deadline_survives_lock_delay
 test_reset_ttl_counts_to_the_named_reset
 test_mark_after_exit_uses_the_reset_window
 test_post_exit_reset_refines_default_mark
@@ -741,6 +825,7 @@ test_hintless_failure_replaces_expired_reset
 test_hintless_mark_preserves_other_windows
 test_quota_lock_failure_is_reported
 test_concurrent_marks_keep_both_reset_windows
+test_codex_env_retains_timezone
 test_is_agent_available_skips_dead
 test_retired_gemini_timeout_override_absent
 test_pattern_matches_agy_and_gemini_terminal_errors

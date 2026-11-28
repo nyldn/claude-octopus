@@ -64,7 +64,7 @@ _octo_quota_with_lock() (
     trap 'exit 130' INT
     case "$operation" in
         mark|mark-after-exit)
-            _octo_quota_mark_persisted "$provider" "${4:-}" "$f" "$meta" "$operation"
+            _octo_quota_mark_persisted "$provider" "${4:-}" "$f" "$meta" "$operation" "${5:-}"
             ;;
         clear) _octo_quota_clear_persisted "$provider" "$f" "$meta" ;;
     esac
@@ -128,11 +128,11 @@ _octo_quota_mark() {
     [[ -n "$provider" ]] || return 0
     f="$(octo_quota_dead_file)"
     mkdir -p "${f%/*}" || return 1
-    _octo_quota_with_lock "$f" "$operation" "$provider" "$ttl"
+    _octo_quota_with_lock "$f" "$operation" "$provider" "$ttl" "${4:-}"
 }
 
 _octo_quota_mark_persisted() {
-    local provider="$1" ttl="$2" f="$3" meta="$4" operation="$5" now row expiry=0 meta_status=0
+    local provider="$1" ttl="$2" f="$3" meta="$4" operation="$5" now="${6:-}" row expiry=0 meta_status=0
     if [[ "$operation" == mark-after-exit ]] && octo_quota_is_dead "$provider"; then
         [[ -n "$ttl" ]] || return 0
         row="$(_octo_quota_effective_row "$meta" "$provider")" || row=""
@@ -154,7 +154,7 @@ _octo_quota_mark_persisted() {
         fi
         ttl=default
     fi
-    now="$(date +%s)" || return 1
+    [[ -n "$now" ]] || now="$(date +%s)" || return 1
     [[ "$now" =~ ^[0-9]+$ ]] || return 1
     if _octo_quota_replace_meta "$meta" "$provider" "$now" "$ttl"; then
         _octo_quota_clear_fallback "$meta" "$provider" || meta_status=1
@@ -424,7 +424,12 @@ octo_quota_reset_ttl() {
     hint="$(octo_quota_reset_hint "${1:-}")"
     case "$hint" in
         "in "*) secs="$(_octo_quota_duration_seconds "${hint#in }")" ;;
-        "at "*) secs="$(_octo_quota_seconds_until "${hint#at }" "${2:-}")" ;;
+        "at "*)
+            secs="$(
+                [[ -z "${TZ+x}" ]] || export TZ
+                _octo_quota_seconds_until "${hint#at }" "${2:-}"
+            )"
+            ;;
     esac
     # Keep legitimate weekly and monthly windows without letting arbitrary
     # output pin a provider out of routing for longer than a month.
@@ -432,6 +437,18 @@ octo_quota_reset_ttl() {
         printf '%s\n' "$(( secs + 60 ))"
     fi
     return 0
+}
+
+# Anchor a parsed reset and the corresponding cache row to the same clock
+# observation. Taking the timestamp after getting the lock extends the window.
+octo_quota_mark_diagnostic() {
+    local provider="$1" line="$2" operation="${3:-mark}" observed ttl
+    [[ -n "$provider" ]] || return 0
+    observed="$(date +%s)" || return 1
+    [[ "$observed" =~ ^[0-9]+$ ]] || return 1
+    ttl="$(octo_quota_reset_ttl "$line" "$observed")"
+    [[ -n "$ttl" ]] || observed=""
+    _octo_quota_mark "$provider" "$ttl" "$operation" "$observed"
 }
 
 _octo_quota_duration_seconds() {
@@ -567,9 +584,10 @@ start_quota_watcher() {
     (
         _consecutive=0
         _kill_attempts=0
+        local quota_line
         while kill -0 "$target_pid" 2>/dev/null; do
             sleep 2
-            if [[ $_kill_attempts -gt 0 ]] || quota_watcher_has_match "$temp_err" "$temp_out" stream; then
+            if [[ $_kill_attempts -gt 0 ]] || quota_line="$(quota_watcher_match_line "$temp_err" "$temp_out" stream)"; then
                 _consecutive=$((_consecutive + 1))
                 # Require the pattern to persist across two polls (~4 s) before killing.
                 # This lets provider CLIs with their own backoff (e.g. Gemini free-tier
@@ -580,11 +598,10 @@ start_quota_watcher() {
                         if [[ -n "$fired_file" ]]; then
                             # Keep stop attribution independent of optional diagnostics.
                             : > "${fired_file}.stop" 2>/dev/null || true
-                            quota_watcher_match_line "$temp_err" "$temp_out" stream > "$fired_file" 2>/dev/null || true
+                            printf '%s\n' "$quota_line" 2>/dev/null > "$fired_file" || true
                         fi
                         log "WARN" "$warning_message"
-                        octo_quota_mark_dead "$provider" "$(octo_quota_reset_ttl \
-                            "$(quota_watcher_match_line "$temp_err" "$temp_out" stream 2>/dev/null)")" || true
+                        octo_quota_mark_diagnostic "$provider" "$quota_line" || true
                     fi
                     _kill_attempts=$((_kill_attempts + 1))
                     if "$kill_callback" "$target_pid" "$target_identity"; then
@@ -622,7 +639,7 @@ quota_watcher_mark_after_exit() {
     local line
     line="$(quota_watcher_match_line "$temp_err" "$temp_out")" || return 0
     log "WARN" "[$provider] quota/terminal error in output after exit $exit_code"
-    _octo_quota_mark "$provider" "$(octo_quota_reset_ttl "$line")" mark-after-exit
+    octo_quota_mark_diagnostic "$provider" "$line" mark-after-exit
 }
 
 # octo_provider_probe <provider>
