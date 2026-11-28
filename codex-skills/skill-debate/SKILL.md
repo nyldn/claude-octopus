@@ -29,7 +29,7 @@ disable-model-invocation: true
 
 ## ⚠️ MANDATORY: Visual Indicators Protocol
 
-**BEFORE starting ANY debate, you MUST output this banner:**
+**Before starting a debate, run the Step 1 provider check and show the banner.** Include Sonnet in the participant roster only when that check reports `SONNET_STATUS=available`.
 
 ```
 🐙 **CLAUDE OCTOPUS ACTIVATED** - AI Debate Hub
@@ -38,7 +38,7 @@ disable-model-invocation: true
 Participants:
 🔴 Codex CLI - Technical implementation perspective
 🟡 Antigravity CLI - Ecosystem and strategic perspective
-🟠 Sonnet 5 - Pragmatic implementer perspective if host subagents are available
+🟠 Sonnet - Pragmatic implementer perspective (if available)
 🐙 current host model - Moderator and synthesis
 🟢 Copilot CLI - GitHub-native perspective (if available)
 🟤 Qwen CLI - Alternative model perspective (if available)
@@ -269,7 +269,15 @@ When the user invokes `$skill-debate`:
 For provider checks, never use `grep -P`; use portable `grep -E`/`case` checks and capture the exit code so missing optional CLIs do not fail open or abort the command.
 
 ```bash
-bash "${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/helpers/check-providers.sh"
+if [ -n "${BASH_VERSION:-}" ]; then eval "$(cat)"; else env "OCTO_ALLOWED_PROVIDERS=${OCTO_ALLOWED_PROVIDERS:-}" bash -c "$(cat)"; fi <<'OCTO_BASH'
+plugin_root="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
+bash "$plugin_root/scripts/helpers/check-providers.sh" || exit "$?"
+if source "$plugin_root/scripts/lib/consultative-advisors.sh" && octo_consultative_host_allowed; then
+    printf 'SONNET_STATUS=available\n'
+else
+    printf 'SONNET_STATUS=unavailable\n'
+fi
+OCTO_BASH
 ```
 
 **Use the ACTUAL results below. PROHIBITED: Showing only "🔵 Claude: Available ✓" without listing all providers.**
@@ -284,9 +292,13 @@ Provider Availability:
 🟡 Antigravity CLI: [Available ✓ / Not installed ✗]
 🧭 Antigravity CLI: [Available ✓ / Not installed ✗]
 🤖 Grok CLI (xAI): [Available ✓ / Not installed ✗]
-🟠 Sonnet 5: available only when this Codex session exposes a compatible host subagent tool
+🟠 Sonnet: [status from SONNET_STATUS]
 🐙 current host model: Available ✓ (Moderator and participant)
 ```
+
+For Sonnet, show `Available via the native host subagent tool` only when the check
+prints `SONNET_STATUS=available`. Otherwise show `Unavailable for this host or
+provider allowlist` and omit Sonnet from the participant roster.
 
 > **🧭 Antigravity availability:** Antigravity CLI = the `agy` binary; judge availability only via `command -v agy` (as `check-providers.sh` does), never from the `antigravity` desktop shortcut.
 

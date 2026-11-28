@@ -71,6 +71,34 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                          SUCCESSFUL_EXTERNAL_ADVISORS='1', HOST_ADVISOR_SUCCESS='1')).returncode != 0
     response.write_text('completed native Sonnet answer\n')
     checks += 1
+# Run the shipped pre-banner recipe with inert provider discovery and the
+# actual admission library. Native and generated adapters must agree.
+plugin = temporary / 'plugin with spaces'
+(plugin / 'scripts/helpers').mkdir(parents=True)
+(plugin / 'scripts/lib').symlink_to(root / 'scripts/lib', target_is_directory=True)
+(plugin / 'scripts/helpers/check-providers.sh').write_text(
+    'printf "%s\\n" "offline provider check"\n')
+
+for tree in ('.claude/skills', 'skills', 'codex-skills'):
+    text = (root / tree / 'skill-debate/SKILL.md').read_text()
+    preflight = next(block for block in re.findall(r'```bash\n(.*?)\n```', text, re.S)
+                     if 'check-providers.sh' in block)
+    for markers, status in ((claude, 'available'),
+                            (dict(claude, OCTO_ALLOWED_PROVIDERS='codex'), 'unavailable'),
+                            (codex, 'unavailable')):
+        env = dict(base_env, **markers)
+        env['CLAUDE_PLUGIN_ROOT'] = str(plugin)
+        result = subprocess.run(['sh', '-c', preflight], env=env, text=True,
+                                capture_output=True, timeout=10)
+        assert result.returncode == 0, (tree, result.stderr)
+        assert result.stdout.splitlines() == [
+            'offline provider check', f'SONNET_STATUS={status}',
+        ], (tree, markers, result.stdout)
+        checks += 1
+    assert '🟠 Sonnet: [status from SONNET_STATUS]' in text, tree
+    assert 'Sonnet 5: Available' not in text and 'Sonnet 5 - Pragmatic' not in text, tree
+    checks += 2
+
 print(f'{checks} host admission, artifact and production gate checks passed')
 PY
 then test_pass; else test_fail "unverified host identity or result admitted"; fi
