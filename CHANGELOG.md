@@ -2,6 +2,27 @@
 
 ## [Unreleased]
 
+## [11.30.7] - 2026-11-28
+
+### Fixed
+
+- Develop reviews a plan explicitly stored outside the project and checks that
+  its contents match before implementation. Embrace restores the Grasp result
+  and its original results directory together when resuming.
+  ([#1466](https://github.com/nyldn/claude-octopus/pull/1466))
+- Work Slicing files and resumes work in the confirmed project tracker.
+  If filing stops partway, it keeps existing ticket IDs and distinguishes
+  missing dependencies from work already filed.
+  ([#1472](https://github.com/nyldn/claude-octopus/pull/1472),
+  part of [#1304](https://github.com/nyldn/claude-octopus/issues/1304))
+- Develop treats omitted empty read, write, or create lists in structured task
+  plans as empty. Coding tasks still require a write or create target.
+  ([#1474](https://github.com/nyldn/claude-octopus/pull/1474))
+- Content Pipeline uses the host's PDF reader for page ranges and asks for text
+  when the requested pages cannot be extracted.
+  ([#1479](https://github.com/nyldn/claude-octopus/pull/1479),
+  part of [#1304](https://github.com/nyldn/claude-octopus/issues/1304))
+
 ## [11.30.6] - 2026-11-28
 
 ### Fixed
