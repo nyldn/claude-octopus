@@ -157,12 +157,12 @@ test_mark_after_exit_uses_the_reset_window() {
     octo_quota_clear_dead nohintprov
     printf '%s\n' "ERROR: You've hit your usage limit." > "$errf"
     quota_watcher_mark_after_exit 1 "$errf" "$outf" nohintprov
-    ttl_none="$(grep -c "^nohintprov	" "$meta" 2>/dev/null)" || true
-    if [[ "$ttl_relative" == 8040 && "$ttl_none" == 0 ]] && \
+    ttl_none="$(grep "^nohintprov	" "$meta" 2>/dev/null | cut -f3)" || ttl_none=""
+    if [[ "$ttl_relative" == 8040 && "$ttl_none" == default ]] && \
        octo_quota_is_dead relprov && octo_quota_is_dead nohintprov; then
         test_pass
     else
-        test_fail "relative ttl='$ttl_relative' no-hint meta lines='$ttl_none'"
+        test_fail "relative ttl='$ttl_relative' no-hint ttl='$ttl_none'"
     fi
 }
 
@@ -180,10 +180,48 @@ test_hintless_failure_replaces_expired_reset() {
     fi
     printf 'HTTP 401 Unauthorized\n' > "$errf"
     quota_watcher_mark_after_exit 1 "$errf" /dev/null expiredprov
-    if octo_quota_is_dead expiredprov && ! grep -q "^expiredprov	" "$meta"; then
+    if octo_quota_is_dead expiredprov && grep -q $'^expiredprov\t[0-9]*\tdefault$' "$meta"; then
         test_pass
     else
         test_fail "the new failure did not replace the expired reset with a fresh default mark"
+    fi
+}
+
+test_hintless_mark_preserves_other_windows() {
+    test_case "a hintless mark leaves an expired legacy provider eligible and preserves an active reset"
+    if (
+        WORKSPACE_DIR="$FIXTURE/legacy"
+        local f meta
+        f="$(octo_quota_dead_file)"
+        meta="$(octo_quota_dead_meta_file)"
+        mkdir -p "${f%/*}"
+        printf '%s\n' legacy > "$f"
+        touch -t 202001010000 "$f"
+        octo_quota_mark_dead active 0 && octo_quota_mark_dead active && octo_quota_mark_dead recent &&
+            octo_quota_is_dead active && octo_quota_is_dead recent && ! octo_quota_is_dead legacy &&
+            grep -q $'^active\t[0-9]*\t0$' "$meta"
+    ); then
+        test_pass
+    else
+        test_fail "a fresh mark changed another provider's eligibility or shortened an active reset"
+    fi
+}
+
+test_quota_lock_failure_is_reported() {
+    test_case "mark and clear report lock failure without changing the cache"
+    if (
+        WORKSPACE_DIR="$FIXTURE/lock-failure"
+        octo_quota_mark_dead original 0 || exit 1
+        _octo_event_lock() { return 75; }
+        ! octo_quota_mark_dead blocked 120 2> "$FIXTURE/mark-error" &&
+            ! octo_quota_clear_dead original 2> "$FIXTURE/clear-error" &&
+            grep -Fq 'could not acquire the cache lock' "$FIXTURE/mark-error" &&
+            grep -Fq 'could not acquire the cache lock' "$FIXTURE/clear-error" &&
+            octo_quota_is_dead original && ! octo_quota_is_dead blocked
+    ); then
+        test_pass
+    else
+        test_fail "lock refusal must be visible and leave persisted marks alone"
     fi
 }
 
@@ -283,8 +321,8 @@ test_quota_dead_mark_expires() {
         test_fail "fresh mark should read as dead"
         return
     fi
-    # Age the marker well past the default TTL.
-    touch -t 202001010000 "$f"
+    # Age this provider's row well past the default TTL.
+    printf 'ttl-probe\t1\tdefault\n' > "$(octo_quota_dead_meta_file)"
     if octo_quota_is_dead "ttl-probe"; then
         test_fail "stale mark still reads as dead — provider would never recover"
         return
@@ -630,6 +668,8 @@ test_reset_hint_reads_provider_windows
 test_reset_ttl_counts_to_the_named_reset
 test_mark_after_exit_uses_the_reset_window
 test_hintless_failure_replaces_expired_reset
+test_hintless_mark_preserves_other_windows
+test_quota_lock_failure_is_reported
 test_concurrent_marks_keep_both_reset_windows
 test_is_agent_available_skips_dead
 test_retired_gemini_timeout_override_absent

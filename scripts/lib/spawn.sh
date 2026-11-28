@@ -1871,7 +1871,7 @@ ${heuristic_ctx}"
                 # terminal error. Use the same matcher before considering retry.
                 _quota_fast_fail_line="$(quota_watcher_match_line "$temp_errors" "$raw_output")" || _quota_fast_fail_line=""
                 if [[ -n "$_quota_fast_fail_line" ]]; then
-                    octo_quota_mark_dead "$_provider_prefix" "$(octo_quota_reset_ttl "$_quota_fast_fail_line")"
+                    octo_quota_mark_dead "$_provider_prefix" "$(octo_quota_reset_ttl "$_quota_fast_fail_line")" || true
                     exit_code=75
                 fi
             fi
@@ -1906,7 +1906,7 @@ ${heuristic_ctx}"
         done
 
         [[ "$boundary_refused" == "true" ]] || \
-            quota_watcher_mark_after_exit "$exit_code" "$temp_errors" "$raw_output" "${_provider_prefix:-}"
+            quota_watcher_mark_after_exit "$exit_code" "$temp_errors" "$raw_output" "${_provider_prefix:-}" || true
 
         if [[ $exit_code -ne 0 && -s "$temp_errors" ]]; then
             local stderr_excerpt=""

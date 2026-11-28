@@ -38,7 +38,8 @@ octo_quota_dead_file() {
 # plain list of provider names (its on-disk format is depended on by callers and
 # tests that grep it directly).
 # Format: one "provider<TAB>marked_at_epoch<TAB>ttl_seconds" line per provider.
-# ttl_seconds of 0 means "never expires".
+# ttl_seconds of 0 means "never expires". A value of "default" uses the
+# configured default at read time, but starts its window at this row's time.
 octo_quota_dead_meta_file() {
     printf '%s\n' "$(octo_quota_dead_file).meta"
 }
@@ -49,9 +50,12 @@ _octo_quota_with_lock() (
     [[ -d "${f%/*}" ]] || return 0
     if ! declare -F _octo_event_lock >/dev/null; then
         # shellcheck source=/dev/null
-        source "${BASH_SOURCE[0]%/*}/events.sh" || return 0
+        source "${BASH_SOURCE[0]%/*}/events.sh" || return 1
     fi
-    _octo_event_lock "$meta" || return 0
+    if ! _octo_event_lock "$meta"; then
+        printf 'Quota cache %s failed for %s: could not acquire the cache lock\n' "$operation" "$provider" >&2
+        return 1
+    fi
     trap '_octo_event_unlock "$meta"' EXIT
     trap 'exit 143' TERM
     trap 'exit 130' INT
@@ -75,6 +79,12 @@ _octo_quota_replace_meta() {
     return 1
 }
 
+_octo_quota_meta_row() {
+    local meta="$1" provider="$2"
+    [[ -f "$meta" ]] || return 0
+    LC_ALL=C awk -F '\t' -v provider="$provider" '$1 == provider { row = $0 } END { print row }' "$meta"
+}
+
 # octo_quota_mark_dead <provider> [ttl_seconds]
 # ttl_seconds: omit for the OCTOPUS_QUOTA_DEAD_TTL default, 0 for permanent, or a
 # provider-supplied window (e.g. agy's "Resets in 156h13m").
@@ -82,26 +92,46 @@ octo_quota_mark_dead() {
     local provider="$1" f
     [[ -n "$provider" ]] || return 0
     f="$(octo_quota_dead_file)"
-    mkdir -p "${f%/*}" 2>/dev/null || return 0
+    mkdir -p "${f%/*}" || return 1
     _octo_quota_with_lock "$f" mark "$provider" "${2:-}"
 }
 
 _octo_quota_mark_persisted() {
-    local provider="$1" ttl="$2" f="$3" meta="$4" now
-    if [[ "$ttl" =~ ^[0-9]+$ ]]; then
-        now="$(date +%s 2>/dev/null)" || return 0
-        [[ "$now" =~ ^[0-9]+$ ]] || return 0
-        _octo_quota_replace_meta "$meta" "$provider" "$now" "$ttl" 2>/dev/null || return 0
-    else
-        # Keep a reset that is still active. A hintless failure after expiry
-        # starts a new default window, including when the old marker is present.
-        touch "$f" 2>/dev/null || return 0
-        if _octo_quota_meta_expired "$provider"; then
-            _octo_quota_replace_meta "$meta" "$provider" 2>/dev/null || return 0
+    local provider="$1" ttl="$2" f="$3" meta="$4" now row expiry=0
+    if [[ ! "$ttl" =~ ^[0-9]+$ ]]; then
+        row="$(_octo_quota_meta_row "$meta" "$provider")" || return 1
+        # Hintless diagnostics cannot shorten a known active reset window.
+        if [[ "${row##*$'\t'}" =~ ^[0-9]+$ ]]; then
+            _octo_quota_meta_expired "$provider" || expiry=$?
+            if [[ "$expiry" == 1 ]]; then
+                _octo_quota_add_membership "$f" "$provider"
+                return $?
+            fi
         fi
+        ttl=default
     fi
-    grep -qxF "$provider" "$f" 2>/dev/null || printf '%s\n' "$provider" >> "$f"
-    return 0
+    now="$(date +%s)" || return 1
+    [[ "$now" =~ ^[0-9]+$ ]] || return 1
+    _octo_quota_replace_meta "$meta" "$provider" "$now" "$ttl" &&
+        _octo_quota_add_membership "$f" "$provider"
+}
+
+_octo_quota_add_membership() {
+    local f="$1" provider="$2" tmp
+    if [[ ! -f "$f" ]]; then
+        printf '%s\n' "$provider" > "$f"
+        return $?
+    fi
+    grep -qxF -- "$provider" "$f" && return 0
+    tmp="$(mktemp "${f}.XXXXXX")" || return 1
+    # Older records can still depend on the shared mtime. Preserve it when
+    # changing membership so an unrelated failure cannot renew their window.
+    if { cat "$f" && printf '%s\n' "$provider"; } > "$tmp" &&
+       touch -r "$f" "$tmp" && mv "$tmp" "$f"; then
+        return 0
+    fi
+    rm -f "$tmp"
+    return 1
 }
 
 # Providers that failed a check in this process for a reason that says nothing
@@ -147,8 +177,7 @@ octo_quota_in_sandbox() {
 octo_quota_dead_marked_at() {
     local provider="$1" meta line marked
     meta="$(octo_quota_dead_meta_file)"
-    [[ -f "$meta" ]] || return 0
-    line="$(grep "^${provider}	" "$meta" 2>/dev/null | tail -1)" || line=""
+    line="$(_octo_quota_meta_row "$meta" "$provider")" || return 0
     marked="$(printf '%s\n' "$line" | cut -f2)"
     [[ "$marked" =~ ^[0-9]+$ ]] && printf '%s\n' "$marked"
     return 0
@@ -170,16 +199,16 @@ octo_quota_clear_dead() {
 _octo_quota_clear_persisted() {
     local provider="$1" f="$2" meta="$3" tmp
     if [[ -f "$f" ]]; then
-        tmp="$(mktemp "${f}.XXXXXX")" 2>/dev/null || return 0
-        if ! { grep -vxF "$provider" "$f" > "$tmp" 2>/dev/null || [[ "$?" == 1 ]]; } ||
-           ! mv "$tmp" "$f" 2>/dev/null; then
-            rm -f "$tmp" 2>/dev/null
-            return 0
+        tmp="$(mktemp "${f}.XXXXXX")" || return 1
+        if ! { grep -vxF -- "$provider" "$f" > "$tmp" || [[ "$?" == 1 ]]; } ||
+           ! touch -r "$f" "$tmp" || ! mv "$tmp" "$f"; then
+            rm -f "$tmp"
+            return 1
         fi
     fi
 
     if [[ -f "$meta" ]]; then
-        _octo_quota_replace_meta "$meta" "$provider" 2>/dev/null || true
+        _octo_quota_replace_meta "$meta" "$provider" || return 1
     fi
     return 0
 }
@@ -190,12 +219,16 @@ _octo_quota_clear_persisted() {
 _octo_quota_meta_expired() {
     local provider="$1" meta line marked ttl now
     meta="$(octo_quota_dead_meta_file)"
-    [[ -f "$meta" ]] || return 2
-    line="$(grep "^${provider}	" "$meta" 2>/dev/null | tail -1)" || return 2
+    line="$(_octo_quota_meta_row "$meta" "$provider")" || return 2
     [[ -n "$line" ]] || return 2
     marked="$(printf '%s\n' "$line" | cut -f2)"
     ttl="$(printf '%s\n' "$line" | cut -f3)"
-    [[ "$marked" =~ ^[0-9]+$ && "$ttl" =~ ^[0-9]+$ ]] || return 2
+    [[ "$marked" =~ ^[0-9]+$ ]] || return 2
+    if [[ "$ttl" == default ]]; then
+        ttl="$OCTOPUS_QUOTA_DEAD_TTL"
+        [[ "$ttl" =~ ^[0-9]+$ ]] || return 1
+    fi
+    [[ "$ttl" =~ ^[0-9]+$ ]] || return 2
     # ttl 0 = permanent (e.g. gemini's IneligibleTierError, which is not a quota
     # window at all but the sunset of an auth mode).
     (( ttl == 0 )) && return 1
@@ -212,9 +245,8 @@ _octo_quota_meta_expired() {
 # it to every provider, a stale mark would silently retire a working seat.
 # Expire on the file's mtime (coarse but portable, and it keeps the on-disk
 # format as bare provider names, which existing tests and files depend on).
-# Note the mtime is per-file, so marking any provider refreshes the window for
-# all of them — acceptable for a "don't re-dispatch into the same failure right
-# now" guard, and it always fails toward retrying rather than suppressing.
+# New marks carry their own timestamp. The file mtime is only a fallback for
+# records written before per-provider timestamps were available.
 OCTOPUS_QUOTA_DEAD_TTL=${OCTOPUS_QUOTA_DEAD_TTL:-3600}
 
 # Portable mtime-in-epoch-seconds. Probe the GNU form FIRST and validate that
@@ -469,7 +501,7 @@ start_quota_watcher() {
                         fi
                         log "WARN" "$warning_message"
                         octo_quota_mark_dead "$provider" "$(octo_quota_reset_ttl \
-                            "$(quota_watcher_match_line "$temp_err" "$temp_out" stream 2>/dev/null)")"
+                            "$(quota_watcher_match_line "$temp_err" "$temp_out" stream 2>/dev/null)")" || true
                     fi
                     _kill_attempts=$((_kill_attempts + 1))
                     if "$kill_callback" "$target_pid" "$target_identity"; then
