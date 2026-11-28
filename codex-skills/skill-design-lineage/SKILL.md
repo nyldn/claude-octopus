@@ -307,10 +307,78 @@ Downstream skills should check for designs before starting work:
 - **skill-brainstorm**: Surface prior designs as starting context
 
 
+## Step 5: Drift Check
+
+Use when the user asks whether the code still matches the saved designs. The
+check is read-only: never edit code or designs while running it.
+
+List the current design of each revision chain, newest first. A design named
+in another design's `supersedes` field is history and is skipped. At most ten
+designs are checked per run.
+
+```bash
+SLUG=$(basename "$(git rev-parse --show-toplevel 2>/dev/null || pwd)")
+DESIGNS_DIR="${HOME}/.claude-octopus/designs/${SLUG}"
+
+DRIFT_DESIGNS=$(python3 -I - "$DESIGNS_DIR" <<'PY_DRIFT'
+from pathlib import Path
+import sys
+
+designs, superseded = [], set()
+for design in Path(sys.argv[1]).glob("*-design-*.md"):
+    try:
+        if not design.is_file() or "\n" in design.name:
+            continue
+        with design.open(encoding="utf-8") as document:
+            if document.readline().rstrip("\n") != "---":
+                continue
+            for line in document:
+                line = line.rstrip("\n")
+                if line == "---":
+                    break
+                if line.startswith("supersedes:"):
+                    superseded.add(line.split(":", 1)[1].strip())
+        designs.append((design.stat().st_mtime_ns, design.name))
+    except (OSError, UnicodeError):
+        continue
+
+current = [name for _, name in sorted(designs, reverse=True) if name not in superseded]
+for name in current[:10]:
+    print(name)
+if len(current) > 10:
+    print(f"Drift check skipped {len(current) - 10} older designs", file=sys.stderr)
+PY_DRIFT
+) || exit 1
+printf '%s\n' "$DRIFT_DESIGNS"
+```
+
+Then, one design at a time:
+
+1. List the files, symbols, fields, commands and settings the design names. Use
+   search for any without a path, and note them so the next revision can add the
+   paths.
+2. Read the current code. Do not rely on memory or earlier summaries.
+3. Report only differences:
+   - behavior the design describes that the code lacks
+   - data shapes missing fields the design specifies
+   - fixed values where the design asks for computed or configurable ones
+   - a different pattern, library or boundary from the one the design recommends
+   - code inside the design's scope that the design does not cover
+4. If the design or a source file cannot be read, mark the design `Incomplete`,
+   never `No drift found`.
+
+Write the report to `${DESIGNS_DIR}/drift/drift-<UTC timestamp>.md`, one section
+per design: its filename, then each difference with `file:line` evidence, or
+`No drift found`. Give the user the path. The user decides, per difference,
+whether the code or the design should change. A design change is a new revision
+(see the Immutability Rule), not an edit.
+
+
 ## Caps and Limits
 
 - **Max 50 design docs per project slug** -- when the limit is reached, warn the user and suggest archiving old designs
 - **Keyword search limited to 10 results** -- prevents context overload
+- **Drift check limited to 10 designs per run** -- the newest of each revision chain
 - **Design doc template max 500 lines** -- encourages concise, actionable designs
 
 Cap enforcement:

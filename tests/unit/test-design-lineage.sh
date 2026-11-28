@@ -308,6 +308,23 @@ for tree in skills .claude/skills codex-skills; do
     else
         test_fail "workflow context included the wrong designs"
     fi
+
+    test_case "$tree drift check lists only the newest design of each chain"
+    drift=$(design_recipe "$skill" 5)
+    drift_dir="$fixture/$tree-drift-home/.claude-octopus/designs/project"
+    mkdir -p "$drift_dir"
+    printf '%s\n' '---' 'branch: a' '---' > "$drift_dir/r-a-design-1.md"
+    printf '%s\n' '---' 'branch: a' 'supersedes: r-a-design-1.md' '---' > "$drift_dir/r-a-design-2.md"
+    printf '%s\n' '---' 'branch: b' '---' 'supersedes: r-b-design-0.md' > "$drift_dir/r-b-design-1.md"
+    touch -t 202601010101 "$drift_dir/r-a-design-1.md"
+    touch -t 202601020101 "$drift_dir/r-b-design-1.md"
+    touch -t 202601030101 "$drift_dir/r-a-design-2.md"
+    if listed=$(cd "$fixture/project" && HOME="$fixture/$tree-drift-home" bash -c "$drift") &&
+        [[ "$listed" == $'r-a-design-2.md\nr-b-design-1.md' ]]; then
+        test_pass
+    else
+        test_fail "expected the two chain heads newest first, got: ${listed:-<none>}"
+    fi
 done
 
 test_summary

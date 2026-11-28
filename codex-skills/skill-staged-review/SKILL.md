@@ -55,6 +55,15 @@ success criteria — the contract must exist from a prior workflow.
 
 ### Step 2: Validate Success Criteria
 
+**Run Steps 2 and 3 in a fresh reviewer.** The session that wrote the code knows
+what it meant, and tends to read that intent into the code. Spawn a subagent with
+the intent contract path and the repository root only. Do not pass your own
+summary of the change. The subagent reads the code itself and returns the Step 2
+and Step 3 lists with file and line evidence. If it cannot read the contract or
+the code, it reports Stage 1 as incomplete instead of passing it. Present its
+findings unchanged and label any notes of your own as the author's. If the host
+has no subagent tool, run the steps yourself and label Stage 1 a self-review.
+
 For each success criterion in the intent contract:
 
 1. **Read the criterion** from the `## Success Criteria` section
