@@ -83,11 +83,13 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
     text = (root / tree / 'skill-debate/SKILL.md').read_text()
     preflight = next(block for block in re.findall(r'```bash\n(.*?)\n```', text, re.S)
                      if 'check-providers.sh' in block)
-    for markers, status in ((claude, 'available'),
-                            (dict(claude, OCTO_ALLOWED_PROVIDERS='codex'), 'unavailable'),
-                            (codex, 'unavailable')):
+    native_claude = {'CLAUDECODE': '1', 'CLAUDE_PLUGIN_ROOT': str(plugin)}
+    native_codex = {'CODEX_THREAD_ID': 'fixture', 'CODEX_PLUGIN_ROOT': str(plugin)}
+    for markers, status in ((native_claude, 'available'),
+                            (dict(native_claude, OCTO_ALLOWED_PROVIDERS='claude'), 'available'),
+                            (dict(native_claude, OCTO_ALLOWED_PROVIDERS='codex'), 'unavailable'),
+                            (dict(native_codex, OCTO_ALLOWED_PROVIDERS='claude'), 'unavailable')):
         env = dict(base_env, **markers)
-        env['CLAUDE_PLUGIN_ROOT'] = str(plugin)
         # A sh caller can advertise BASH_VERSION without supporting Bash-specific
         # sourcing. The production block must still run in a real Bash child.
         for shell, script, environment in (
