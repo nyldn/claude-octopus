@@ -52,6 +52,18 @@ else
     test_fail "Post-Development must require fresh targeted tests and a checkpoint before update_state"
 fi
 
+for skill_root in .claude/skills skills codex-skills; do
+    test_case "$skill_root Visual Feedback routes new components to Develop"
+    feedback="$PROJECT_ROOT/$skill_root/skill-visual-feedback/SKILL.md"
+    continuation=$(sed -n 's/^→ Use \(flow-[a-z-]*\) to implement the component$/\1/p' "$feedback")
+    if [[ "$continuation" == flow-develop && -f "$PROJECT_ROOT/$skill_root/$continuation/SKILL.md" ]] &&
+        grep -Fxq "### With $continuation" "$feedback"; then
+        test_pass
+    else
+        test_fail "Visual Feedback points to a missing or incorrect development workflow: $continuation"
+    fi
+done
+
 discover_block=$(sed -n '/^## Post-Discovery: State Update/,/^## /p' "$DISCOVER")
 
 extract_bash_fence() {
