@@ -272,6 +272,11 @@ get_current_workflow() {
 # Atomic write helper (prevents corruption)
 atomic_write() {
     local content="$1" temp_file
+    if [[ -f "$STATE_FILE" && ( -e "$BACKUP_FILE" || -L "$BACKUP_FILE" ) && ! -f "$BACKUP_FILE" ]]; then
+        printf 'ERROR: State backup destination is not a regular file: %s\n' "$BACKUP_FILE" >&2
+        return 1
+    fi
+
     temp_file="$(mktemp "${STATE_FILE}.tmp.XXXXXX")" || return 1
     if ! printf '%s\n' "$content" > "$temp_file" ||
        ! validate_state_json "$temp_file"; then
