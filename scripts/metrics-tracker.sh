@@ -534,7 +534,7 @@ display_per_phase_cost_table() {
 # sourcing process. Keep the metrics-session writer instead of sourcing cost.sh
 # in the child, which would replace it with the usage-ledger implementation.
 for _octo_metrics_pricing_function in get_model_pricing octo_effective_model_pricing \
-    octo_model_canonical_id _octo_get_model_catalog_raw _octo_openai_snapshot_base; do
+    octo_model_pricing_id octo_model_canonical_id _octo_get_model_catalog_raw _octo_openai_snapshot_base; do
     if declare -f "$_octo_metrics_pricing_function" >/dev/null 2>&1; then
         export -f "${_octo_metrics_pricing_function?}"
     fi

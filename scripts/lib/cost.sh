@@ -104,8 +104,8 @@ estimate_tokens() {
 octo_effective_model_pricing() {
     local model="$1" input_tokens="$2" input_price="$3" output_price="$4"
     local rule="" threshold="" input_multiplier="" output_multiplier=""
-    if declare -f octo_model_canonical_id >/dev/null 2>&1; then
-        model="$(octo_model_canonical_id "$model")" || return 1
+    if declare -f octo_model_pricing_id >/dev/null 2>&1; then
+        model="$(octo_model_pricing_id "$model")" || return 1
     fi
     rule="$(awk -F'\t' -v model="$model" '$1 == "request-rule" && $2 == model {print $3 ":" $4 ":" $5; exit}' "$OCTOPUS_MODEL_PRICING_FILE" 2>/dev/null || true)"
     if [[ -n "$rule" ]]; then
@@ -833,8 +833,8 @@ get_model_pricing() {
     local provider="${2:-}" kind="" id="" input_price="" output_price="" _notes=""
     local model_price="" provider_price="" provider_override="" default_price="1.00:5.00"
 
-    if declare -f octo_model_canonical_id >/dev/null 2>&1; then
-        model="$(octo_model_canonical_id "$model")" || return 1
+    if declare -f octo_model_pricing_id >/dev/null 2>&1; then
+        model="$(octo_model_pricing_id "$model")" || return 1
     fi
 
     case "$provider" in

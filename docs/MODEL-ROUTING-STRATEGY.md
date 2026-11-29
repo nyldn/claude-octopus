@@ -64,7 +64,8 @@ budget, the transport ceiling and the model context, then subtracts the
 output and overhead reserves.
 
 The published dated IDs for these models share their base model's capability
-and price metadata. Dispatch preserves the exact snapshot ID when you pin one.
+and price metadata. Use a dated ID as an explicit pin to dispatch that exact
+snapshot. Automatic routes use the existing base IDs.
 
 GPT-5.5 Pro costs $30 per million input tokens and $180 per million
 output tokens through 272,000 input tokens. Above that threshold, the

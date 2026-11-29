@@ -148,6 +148,13 @@ octo_model_canonical_id() {
         fi
     fi
 
+    printf '%s\n' "$model"
+}
+
+# Share tariffs without changing the canonical identity used by routing.
+octo_model_pricing_id() {
+    local model
+    model="$(octo_model_canonical_id "$1")" || return 1
     _octo_openai_snapshot_base "$model"
 }
 
@@ -189,6 +196,14 @@ get_model_catalog() {
 get_model_policy() {
     local model
     model="$(octo_model_canonical_id "$1")" || return 1
+    case "$model" in
+        gpt-5.4-*-*-*|gpt-5.5-*-*-*)
+            if [[ "$model" != "$(_octo_openai_snapshot_base "$model")" ]]; then
+                echo "explicit|no|0|0|general"
+                return 0
+            fi
+            ;;
+    esac
     case "$model" in
         claude-fable-5-2) echo "explicit|no|0|0|general" ;;
         claude-fable-5-1) echo "explicit|no|0|1|general" ;;
