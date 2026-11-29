@@ -101,6 +101,24 @@ while True:
 LOCK
 }
 
+# Read the file as one document. An invalid document yields false, while an
+# error opening the file or running jq retains its separate failure status.
+validate_state_json() {
+    jq -eRs '(try fromjson catch null) | type == "object"' "$1" >/dev/null
+}
+
+# The caller holds the state-directory lock from name selection through the move.
+archive_corrupt_state() {
+    local backup_timestamp recovery_file archive_number=0
+    backup_timestamp="$(date +%s)" || return 1
+    recovery_file="${STATE_FILE}.corrupt.${backup_timestamp}"
+    while [[ -e "$recovery_file" || -L "$recovery_file" ]]; do
+        archive_number=$((archive_number + 1))
+        recovery_file="${STATE_FILE}.corrupt.${backup_timestamp}.${archive_number}"
+    done
+    mv "$STATE_FILE" "$recovery_file"
+}
+
 # Initialize state file with default structure
 init_state() (
     mkdir -p "$STATE_DIR" || return 1
@@ -113,21 +131,14 @@ init_state() (
 
     # If state file already exists, validate it
     if [ -f "$STATE_FILE" ]; then
-        if jq empty "$STATE_FILE" 2>/dev/null; then
+        if validate_state_json "$STATE_FILE"; then
             success "State file already exists and is valid"
             return 0
-        else
-            warning "State file is corrupted, backing up and recreating"
-            local backup_timestamp recovery_file archive_number=0
-            backup_timestamp="$(date +%s)" || return 1
-            recovery_file="${STATE_FILE}.corrupt.${backup_timestamp}"
-            # The state-directory lock protects name selection through the move.
-            while [[ -e "$recovery_file" || -L "$recovery_file" ]]; do
-                archive_number=$((archive_number + 1))
-                recovery_file="${STATE_FILE}.corrupt.${backup_timestamp}.${archive_number}"
-            done
-            mv "$STATE_FILE" "$recovery_file" || return 1
+        elif [[ "$?" -ne 1 ]]; then
+            error "Could not validate workflow state: $STATE_FILE"
         fi
+        warning "State file is corrupted, backing up and recreating"
+        archive_corrupt_state || return 1
     fi
 
     # Generate a stable project ID without assuming GNU md5sum is installed.
@@ -176,11 +187,13 @@ read_state() {
         error "State file not found. Run 'init_state' first."
     fi
 
-    if ! jq empty "$STATE_FILE" 2>/dev/null; then
+    if validate_state_json "$STATE_FILE"; then
+        cat "$STATE_FILE"
+    elif [[ "$?" -eq 1 ]]; then
         error "State file is corrupted"
+    else
+        error "Could not validate workflow state: $STATE_FILE"
     fi
-
-    cat "$STATE_FILE"
 }
 
 # Get current phase
@@ -208,7 +221,7 @@ atomic_write() {
     local content="$1" temp_file
     temp_file="$(mktemp "${STATE_FILE}.tmp.XXXXXX")" || return 1
     if ! printf '%s\n' "$content" > "$temp_file" ||
-       ! jq -es 'length == 1 and (.[0] | type == "object")' "$temp_file" >/dev/null; then
+       ! validate_state_json "$temp_file"; then
         rm -f "$temp_file"
         printf '%s\n' 'ERROR: Could not prepare valid workflow state JSON' >&2
         return 1

@@ -345,6 +345,41 @@ else
     test_fail "recovery replaced an earlier corrupt-state archive or failed to restore valid state"
 fi
 
+state_manager="$PROJECT_ROOT/scripts/state-manager.sh"
+for invalid_sample in '' 'null' '42' '[]' $'{}\n{}' '{'; do
+    test_case "JSON state rejects and archives $(printf '%q' "$invalid_sample")"
+    invalid_state="$(mktemp -d "$TEST_TMP_DIR/invalid-json.XXXXXX")"
+    printf '%s' "$invalid_sample" > "$invalid_state/state.json"
+    cp "$invalid_state/state.json" "$invalid_state/original"
+    invalid_state_cli=(env "OCTOPUS_WORKFLOW_STATE_DIR=$invalid_state" "$state_manager")
+    if (
+        if "${invalid_state_cli[@]}" read_state > "$invalid_state/output" 2>/dev/null; then
+            exit 1
+        fi
+        [[ ! -s "$invalid_state/output" ]] &&
+            "${invalid_state_cli[@]}" init_state >/dev/null 2>&1 &&
+            cmp -s "$invalid_state/original" "$invalid_state"/state.json.corrupt.* &&
+            "${invalid_state_cli[@]}" read_state | jq -es 'length == 1 and .[0].metrics.phases_completed == 0' >/dev/null
+    ); then test_pass; else test_fail "invalid state was returned or recovery lost its original bytes"; fi
+done
+
+test_case "JSON state preserves an existing object and refuses to archive it if validation cannot run"
+valid_state="$TEST_TMP_DIR/valid-json-state"
+mkdir -p "$valid_state"
+printf '\n{ "legacy": 9223372036854775809 }\n' > "$valid_state/state.json"
+cp "$valid_state/state.json" "$valid_state/original"
+if (
+    if OCTOPUS_WORKFLOW_STATE_DIR="$valid_state" bash -c 'source "$1"; jq() { return 2; }; init_state' \
+        test "$state_manager" >/dev/null 2>&1; then
+        exit 1
+    fi
+    OCTOPUS_WORKFLOW_STATE_DIR="$valid_state" "$state_manager" init_state >/dev/null &&
+        OCTOPUS_WORKFLOW_STATE_DIR="$valid_state" "$state_manager" read_state > "$valid_state/output" &&
+        cmp -s "$valid_state/original" "$valid_state/state.json" &&
+        cmp -s "$valid_state/original" "$valid_state/output" &&
+        [[ -z "$(find "$valid_state" -name 'state.json.corrupt.*' -print)" ]]
+); then test_pass; else test_fail "a valid existing state object was changed or archived"; fi
+
 test_case "overlapping JSON state mutations preserve both increments"
 if python3 - "$PROJECT_ROOT/scripts/state-manager.sh" "$TEST_TMP_DIR" <<'PYTEST'
 import fcntl
