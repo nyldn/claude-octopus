@@ -104,8 +104,10 @@ LOCK
 # Status 1 means corrupt data. Other failures leave the saved file in place.
 # Validate and optionally emit the same bytes, even if a writer replaces the path.
 validate_state_json() {
-    python3 -I - "$1" "${2:-}" <<'PY'
+    local validator_status=0
+    python3 -I - "$1" "${2:-}" <<'PY' || validator_status=$?
 import json
+import os
 import subprocess
 import sys
 
@@ -128,17 +130,27 @@ try:
     result = subprocess.run(
         ["jq", "-eRs", '(try fromjson catch null) | type == "object"'],
         input=data,
-        stdout=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
     )
-    if result.returncode == 0 and sys.argv[2] == "print":
+    if result.returncode == 1 and result.stdout == b"false\n":
+        sys.exit(os.EX_DATAERR)
+    if result.returncode != 0 or result.stdout != b"true\n":
+        sys.exit(2)
+    if sys.argv[2] == "print":
         sys.stdout.buffer.write(data)
         sys.stdout.buffer.flush()
 except ValueError:
-    sys.exit(1)
-except (OSError, RecursionError):
+    sys.exit(os.EX_DATAERR)
+except (OSError, RecursionError, MemoryError):
     sys.exit(2)
-sys.exit(result.returncode if result.returncode in (0, 1) else 2)
 PY
+    # Only EX_DATAERR is an explicit corruption verdict. A crashed interpreter
+    # can also exit 1, so propagate it as a validator failure instead.
+    case "$validator_status" in
+        0) return 0 ;;
+        65) return 1 ;;
+        *) return 2 ;;
+    esac
 }
 
 # The caller holds the state-directory lock from name selection through the move.

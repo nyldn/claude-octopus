@@ -370,8 +370,16 @@ mkdir -p "$valid_state"
 printf '\n{ "legacy": 9223372036854775809, "label": "caf\303\251" }\n\n' > "$valid_state/state.json"
 cp "$valid_state/state.json" "$valid_state/original"
 if (
-    if OCTOPUS_WORKFLOW_STATE_DIR="$valid_state" bash -c 'source "$1"; validate_state_json() { return 2; }; init_state' \
-        test "$state_manager" >/dev/null 2>&1; then
+    if OCTOPUS_WORKFLOW_STATE_DIR="$valid_state" bash -c '
+        source "$1"
+        python3() {
+            # An unhandled Python exception exits 1, including a MemoryError
+            # while opening or decoding the live file.
+            if [[ "${3:-}" == "$STATE_FILE" ]]; then return 1; fi
+            command python3 "$@"
+        }
+        init_state
+    ' test "$state_manager" >/dev/null 2>&1; then
         exit 1
     fi
     OCTOPUS_WORKFLOW_STATE_DIR="$valid_state" "$state_manager" init_state >/dev/null &&
