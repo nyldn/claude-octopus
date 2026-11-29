@@ -278,6 +278,40 @@ PY
 then test_pass; else test_fail "public-PID cancellation failed to preserve the roadmap"; fi
 
 
+test_case "Markdown state export preserves the previous report when saved JSON is invalid"
+if (
+    export OCTOPUS_WORKFLOW_STATE_DIR="$TEST_TMP_DIR/markdown-state"
+    mkdir -p "$OCTOPUS_WORKFLOW_STATE_DIR"
+    manager="$PROJECT_ROOT/scripts/state-manager.sh"
+    saved="$OCTOPUS_WORKFLOW_STATE_DIR/state.json"
+    report="$OCTOPUS_WORKFLOW_STATE_DIR/STATE.md"
+    "$manager" write_state_md && [[ ! -e "$report" ]] || exit 1
+
+    "$manager" init_state >/dev/null &&
+    "$manager" set_current_workflow develop 3 >/dev/null &&
+    "$manager" write_state_md &&
+    grep -Fxq -- '- **Workflow:** develop' "$report" &&
+    grep -Fxq -- '- **Phase:** 3' "$report" || exit 1
+    cp "$report" "$TEST_TMP_DIR/state-report-before"
+
+    failures=0
+    for invalid in $'{"current_workflow":"first"}\n{"current_workflow":"second"}' \
+        '{"current_workflow":"new","legacy":NaN}' $'{"current_workflow":"\377"}' \
+        '{"current_workflow":"unterminated'; do
+        printf '%s\n' "$invalid" > "$saved"
+        cp "$saved" "$TEST_TMP_DIR/state-json-before"
+        if "$manager" write_state_md > "$TEST_TMP_DIR/state-export-stdout" 2> "$TEST_TMP_DIR/state-export-stderr" ||
+           [[ -s "$TEST_TMP_DIR/state-export-stdout" ]] ||
+           ! grep -Fq 'State file is corrupted' "$TEST_TMP_DIR/state-export-stderr" ||
+           ! cmp -s "$TEST_TMP_DIR/state-report-before" "$report" ||
+           ! cmp -s "$TEST_TMP_DIR/state-json-before" "$saved"; then
+            printf 'Markdown export did not preserve saved state and report for %q\n' "$invalid"
+            failures=$((failures + 1))
+        fi
+    done
+    [[ "$failures" -eq 0 ]]
+); then test_pass; else test_fail "invalid saved data reached the state report"; fi
+
 test_case "JSON state initialization reports a blocked destination as a failure"
 blocked_state="$TEST_TMP_DIR/blocked-json-state"
 mkdir -p "$blocked_state/state.json"
