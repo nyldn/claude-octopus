@@ -346,7 +346,7 @@ else
 fi
 
 state_manager="$PROJECT_ROOT/scripts/state-manager.sh"
-for invalid_sample in '' 'null' '42' '[]' $'{}\n{}' '{'; do
+for invalid_sample in '' 'null' '42' '[]' $'{}\n{}' '{' $'{"legacy":"\377"}'; do
     test_case "JSON state rejects and archives $(printf '%q' "$invalid_sample")"
     invalid_state="$(mktemp -d "$TEST_TMP_DIR/invalid-json.XXXXXX")"
     printf '%s' "$invalid_sample" > "$invalid_state/state.json"
@@ -366,10 +366,10 @@ done
 test_case "JSON state preserves an existing object and refuses to archive it if validation cannot run"
 valid_state="$TEST_TMP_DIR/valid-json-state"
 mkdir -p "$valid_state"
-printf '\n{ "legacy": 9223372036854775809 }\n' > "$valid_state/state.json"
+printf '\n{ "legacy": 9223372036854775809, "label": "caf\303\251" }\n\n' > "$valid_state/state.json"
 cp "$valid_state/state.json" "$valid_state/original"
 if (
-    if OCTOPUS_WORKFLOW_STATE_DIR="$valid_state" bash -c 'source "$1"; jq() { return 2; }; init_state' \
+    if OCTOPUS_WORKFLOW_STATE_DIR="$valid_state" bash -c 'source "$1"; validate_state_json() { return 2; }; init_state' \
         test "$state_manager" >/dev/null 2>&1; then
         exit 1
     fi

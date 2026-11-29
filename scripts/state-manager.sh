@@ -101,10 +101,32 @@ while True:
 LOCK
 }
 
-# Read the file as one document. An invalid document yields false, while an
-# error opening the file or running jq retains its separate failure status.
+# Status 1 means corrupt data. Other failures leave the saved file in place.
+# Validate and optionally emit the same bytes, even if a writer replaces the path.
 validate_state_json() {
-    jq -eRs '(try fromjson catch null) | type == "object"' "$1" >/dev/null
+    python3 -I - "$1" "${2:-}" <<'PY'
+import subprocess
+import sys
+
+try:
+    with open(sys.argv[1], "rb") as state:
+        data = state.read()
+    # jq replaces malformed UTF-8 before parsing. Reject it before that can happen.
+    data.decode("utf-8")
+    result = subprocess.run(
+        ["jq", "-eRs", '(try fromjson catch null) | type == "object"'],
+        input=data,
+        stdout=subprocess.DEVNULL,
+    )
+    if result.returncode == 0 and sys.argv[2] == "print":
+        sys.stdout.buffer.write(data)
+        sys.stdout.buffer.flush()
+except UnicodeDecodeError:
+    sys.exit(1)
+except OSError:
+    sys.exit(2)
+sys.exit(result.returncode if result.returncode in (0, 1) else 2)
+PY
 }
 
 # The caller holds the state-directory lock from name selection through the move.
@@ -187,8 +209,8 @@ read_state() {
         error "State file not found. Run 'init_state' first."
     fi
 
-    if validate_state_json "$STATE_FILE"; then
-        cat "$STATE_FILE"
+    if validate_state_json "$STATE_FILE" print; then
+        return 0
     elif [[ "$?" -eq 1 ]]; then
         error "State file is corrupted"
     else
