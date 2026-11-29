@@ -50,6 +50,63 @@ else
   test_fail "GPT-6.2 request estimates did not use the published threshold and tariffs"
 fi
 
+test_case "GPT-5.4 and GPT-5.5 flagship metadata matches OpenAI API context and reasoning"
+if (
+    for model in gpt-5.4 gpt-5.4-pro gpt-5.5 gpt-5.5-pro; do
+        [[ "$(get_model_capability "$model" context_k)" == 1050 ]] &&
+        [[ "$(get_model_capability "$model" reasoning)" == yes ]] || exit 1
+    done
+); then
+    test_pass
+else
+    test_fail "a flagship model has a stale context or reasoning flag"
+fi
+
+test_case "GPT-5.5 Pro estimates apply the whole-request long-context rates"
+if [[ "$(get_model_pricing gpt-5.5-pro codex-api 272000)" == "30.00:180.00" &&
+      "$(get_model_pricing gpt-5.5-pro codex-api 272001)" == "60.000000:270.000000" ]]; then
+    test_pass
+else
+    test_fail "GPT-5.5 Pro request estimates did not use the published tariff"
+fi
+
+test_case "published GPT-5.4 and GPT-5.5 snapshots share metadata and tariffs but keep their pin identity"
+if (
+    for mapping in \
+        'gpt-5.4-2026-03-05 gpt-5.4 5.000000:22.500000' \
+        'gpt-5.4-pro-2026-03-05 gpt-5.4-pro 60.000000:270.000000' \
+        'gpt-5.5-2026-04-23 gpt-5.5 10.000000:45.000000' \
+        'gpt-5.5-pro-2026-04-23 gpt-5.5-pro 60.000000:270.000000'; do
+        read -r snapshot model tariff <<< "$mapping"
+        for spelling in "$snapshot" "openai/$snapshot" "codex:$snapshot"; do
+            [[ "$(octo_model_canonical_id "$spelling")" == "$snapshot" &&
+               "$(octo_model_pricing_id "$spelling")" == "$model" &&
+               "$(get_model_capability "$spelling" context_k)" == 1050 &&
+               "$(get_model_capability "$spelling" reasoning)" == yes &&
+               "$(get_model_pricing "$spelling" codex-api 272001)" == "$tariff" ]] || exit 1
+            if octo_model_automatic_target_allowed "$spelling" codex; then
+                exit 1
+            fi
+        done
+        octo_model_automatic_target_allowed "$model" codex || exit 1
+    done
+    [[ "$(octo_model_canonical_id 'openai/gpt-5.5-pro-2026-01-01')" == 'openai/gpt-5.5-pro-2026-01-01' ]]
+); then
+    test_pass
+else
+    test_fail "a snapshot changed identity, capabilities, tariff, or routing policy"
+fi
+
+test_case "model-config still refuses to save a dated OpenAI pin as an automatic default"
+if HOME="$TEST_TMP_DIR/snapshot-home" bash "$PROJECT_ROOT/scripts/helpers/octo-model-config.sh" \
+    set codex gpt-5.5-2026-04-23 > "$TEST_TMP_DIR/snapshot-config.log" 2>&1; then
+    test_fail "a published snapshot became an automatic provider default"
+elif grep -Fq 'is explicit-only' "$TEST_TMP_DIR/snapshot-config.log"; then
+    test_pass
+else
+    test_fail "model-config did not report the explicit-only policy"
+fi
+
 test_case "native metrics parser keeps cache and reasoning fields"
 SUPPORTS_NATIVE_TASK_METRICS=true
 SUPPORTS_OTEL_SPEED=false
@@ -174,7 +231,7 @@ if (
         expected=0
         [[ "$provider" != grok-agent ]] || expected=0.915
         [[ "$provider" != codex-api ]] || expected=3.045
-        for model in gpt-5.5 openai/gpt-5.5; do
+        for model in gpt-5.5 openai/gpt-5.5 openai/gpt-5.5-2026-04-23; do
             for mode in direct child; do
                 init_metrics_tracking || exit 1
                 if [[ "$mode" == child ]]; then

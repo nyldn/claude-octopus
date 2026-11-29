@@ -12,10 +12,23 @@ _OCTOPUS_MODELS_LOADED=true
 # Format: context_k|tools|images|reasoning|provider|tier|status
 # ═══════════════════════════════════════════════════════════════════════════════
 
+# Published snapshots share the base model's metadata and pricing. Match exact
+# IDs so an unknown date or custom model keeps its own identity.
+_octo_openai_snapshot_base() {
+    case "$1" in
+        gpt-5.4-2026-03-05|gpt-5.4-pro-2026-03-05) printf '%s\n' "${1%-2026-03-05}" ;;
+        gpt-5.5-2026-04-23|gpt-5.5-pro-2026-04-23) printf '%s\n' "${1%-2026-04-23}" ;;
+        *) printf '%s\n' "$1" ;;
+    esac
+}
+
 # Get model capabilities metadata
 # Returns: context_k|tools|images|reasoning|provider|tier|status
 _octo_get_model_catalog_raw() {
     local model="$1"
+    case "$model" in
+        gpt-5.4-*-*-*|gpt-5.5-*-*-*) model="$(_octo_openai_snapshot_base "$model")" ;;
+    esac
     case "$model" in
         # OpenAI GPT-6 and GPT-5.x. Context values describe API model limits;
         # dispatch applies the configured transport ceiling separately.
@@ -29,10 +42,10 @@ _octo_get_model_catalog_raw() {
         gpt-5.6|gpt-5.6-sol)    echo "1050|yes|yes|yes|codex|premium|active" ;;
         gpt-5.6-terra)          echo "1050|yes|yes|yes|codex|standard|active" ;;
         gpt-5.6-luna)           echo "1050|yes|yes|yes|codex|budget|active" ;;
-        gpt-5.5)                echo "400|yes|yes|no|codex|premium|active" ;;
-        gpt-5.5-pro)            echo "400|yes|yes|no|codex|premium|active" ;;
-        gpt-5.4)                echo "400|yes|yes|no|codex|premium|active" ;;
-        gpt-5.4-pro)            echo "400|yes|yes|no|codex|premium|active" ;;
+        gpt-5.5)                echo "1050|yes|yes|yes|codex|premium|active" ;;
+        gpt-5.5-pro)            echo "1050|yes|yes|yes|codex|premium|active" ;;
+        gpt-5.4)                echo "1050|yes|yes|yes|codex|premium|active" ;;
+        gpt-5.4-pro)            echo "1050|yes|yes|yes|codex|premium|active" ;;
         gpt-5.3-codex)          echo "400|yes|yes|no|codex|standard|active" ;;
         gpt-5.3-codex-spark)    echo "128|yes|no|no|codex|standard|active" ;;
         gpt-5.2-codex)          echo "400|yes|yes|no|codex|standard|active" ;;
@@ -138,6 +151,13 @@ octo_model_canonical_id() {
     printf '%s\n' "$model"
 }
 
+# Share tariffs without changing the canonical identity used by routing.
+octo_model_pricing_id() {
+    local model
+    model="$(octo_model_canonical_id "$1")" || return 1
+    _octo_openai_snapshot_base "$model"
+}
+
 get_model_catalog() {
     local model raw
     model="${1:-}"
@@ -176,6 +196,14 @@ get_model_catalog() {
 get_model_policy() {
     local model
     model="$(octo_model_canonical_id "$1")" || return 1
+    case "$model" in
+        gpt-5.4-*-*-*|gpt-5.5-*-*-*)
+            if [[ "$model" != "$(_octo_openai_snapshot_base "$model")" ]]; then
+                echo "explicit|no|0|0|general"
+                return 0
+            fi
+            ;;
+    esac
     case "$model" in
         claude-fable-5-2) echo "explicit|no|0|0|general" ;;
         claude-fable-5-1) echo "explicit|no|0|1|general" ;;
