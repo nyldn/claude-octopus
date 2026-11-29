@@ -315,7 +315,7 @@ for tree in skills .claude/skills codex-skills; do
     mkdir -p "$drift_dir"
     printf '%s\n' '---' 'branch: a' '---' > "$drift_dir/r-a-design-1.md"
     printf '%s\n' '---' 'branch: a' 'supersedes: r-a-design-1.md' '---' > "$drift_dir/r-a-design-2.md"
-    printf '%s\n' '---' 'branch: b' '---' 'supersedes: r-b-design-0.md' > "$drift_dir/r-b-design-1.md"
+    printf '%s\n' '---' 'branch: b' '---' 'supersedes: r-a-design-2.md' > "$drift_dir/r-b-design-1.md"
     touch -t 202601010101 "$drift_dir/r-a-design-1.md"
     touch -t 202601020101 "$drift_dir/r-b-design-1.md"
     touch -t 202601030101 "$drift_dir/r-a-design-2.md"
@@ -347,6 +347,18 @@ for tree in skills .claude/skills codex-skills; do
         test_pass
     else
         test_fail "expected an incomplete revision diagnostic and no candidates"
+    fi
+
+    test_case "$tree drift report creates its directory and reserves unique paths"
+    report_recipe=$(design_recipe "$skill" 5 2)
+    if first_report=$(DESIGNS_DIR="$drift_dir" bash -c "$report_recipe") &&
+        second_report=$(DESIGNS_DIR="$drift_dir" bash -c "$report_recipe") &&
+        [[ "$first_report" == "$drift_dir/drift/"* && -f "$first_report" &&
+           "$second_report" == "$drift_dir/drift/"* && -f "$second_report" &&
+           "$first_report" != "$second_report" ]]; then
+        test_pass
+    else
+        test_fail "drift reports did not reserve separate files under the design directory"
     fi
 done
 

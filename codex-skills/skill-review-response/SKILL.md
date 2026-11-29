@@ -115,8 +115,9 @@ When a reviewer flags an issue and you fix it:
 4. If the reviewer re-reviews and finds new issues, that's normal — don't get frustrated
 5. Each round should have FEWER issues, not different ones
 
-Allow one re-review round on the same findings. Anything still disputed after
-that goes to the user as Escalate instead of another round.
+For a disputed finding, request one re-review when a reviewer is available.
+Escalate to the user if the finding remains disputed after that round or if
+re-review is unavailable.
 
 If the same issue keeps coming back:
 - You're fixing symptoms, not the root cause

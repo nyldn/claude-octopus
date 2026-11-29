@@ -396,6 +396,11 @@ When the host can launch a fresh subagent, give it only the draft path. Omit
 the author summary, research and conversation history. If a fresh subagent is
 unavailable, record the cold read as skipped.
 
+Before each cold read, write the current NLSpec to
+`$FEATURE_RUNTIME_DIR/spec-draft.md`. Do this even when Step 6.5 was skipped
+and again after any edits. Launch the reader only after the write succeeds.
+If the write fails, record the cold read as incomplete and continue to Step 7.
+
 ```
 Read <absolute path to $FEATURE_RUNTIME_DIR/spec-draft.md>. You may read the
 repository to check names the spec mentions. Do not edit anything.

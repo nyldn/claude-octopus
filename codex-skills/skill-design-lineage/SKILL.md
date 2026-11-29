@@ -395,12 +395,18 @@ revision could supersede a readable one. Otherwise, proceed one design at a time
 4. If the design or a source file cannot be read, mark the design `Incomplete`,
    never `No drift found`.
 
-Write the report to a unique file in `${DESIGNS_DIR}/drift/` using
-`mktemp "${DESIGNS_DIR}/drift/drift-$(date -u +%Y%m%dT%H%M%SZ)-XXXXXX"`. Include one section
-per design: its filename, then each difference with `file:line` evidence, or
-`No drift found`. Give the user the path. The user decides, per difference,
-whether the code or the design should change. A design change is a new revision
-(see the Immutability Rule), not an edit.
+After confirming checkout ownership, create a unique report file:
+
+```bash
+mkdir -p -- "${DESIGNS_DIR}/drift" || exit 1
+DRIFT_REPORT=$(mktemp "${DESIGNS_DIR}/drift/drift-$(date -u +%Y%m%dT%H%M%SZ)-XXXXXX") || exit 1
+printf '%s\n' "$DRIFT_REPORT"
+```
+
+Include one section per design with its filename, then each difference with
+`file:line` evidence, `No drift found` or `Incomplete`. Give the user the path.
+The user decides whether the code or the design should change. Save design
+changes as new revisions.
 
 
 ## Caps and Limits

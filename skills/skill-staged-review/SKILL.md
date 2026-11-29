@@ -31,19 +31,19 @@ Validates the implementation against the intent contract.
 
 ```bash
 PLAN_STORAGE="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/plan-storage.sh"
-OCTO_PLAN_DIR="$("$PLAN_STORAGE" current "$PWD" 2>/dev/null || true)"
+OCTO_PLAN_DIR="$("$PLAN_STORAGE" current "$PWD" 2>/dev/null)" || {
+  printf '%s\n' 'Stage 1 incomplete: no current intent contract could be resolved.' >&2
+  exit 1
+}
 INTENT_FILE="${OCTO_PLAN_DIR:+${OCTO_PLAN_DIR}/session-intent.md}"
-if [[ -f "$INTENT_FILE" ]]; then
-  echo "Intent contract found: $INTENT_FILE"
-  cat "$INTENT_FILE"
-else
-  echo "WARNING: No current resolved intent contract found for this workspace"
-  echo "Skipping Stage 1 — proceeding to Stage 2 (code quality) only."
+if [[ ! -f "$INTENT_FILE" ]] || ! cat -- "$INTENT_FILE"; then
+  printf 'Stage 1 incomplete: cannot read the intent contract at %s.\n' "$INTENT_FILE" >&2
+  exit 1
 fi
 ```
 
-**If no intent contract exists:** Warn the user and skip to Stage 2. Do NOT fabricate
-success criteria — the contract must exist from a prior workflow.
+If the contract is missing or unreadable, stop at the incomplete gate. To
+review code quality alone, use the code-review skill.
 
 ### Step 2: Validate Success Criteria
 
