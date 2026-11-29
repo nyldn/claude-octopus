@@ -16,6 +16,8 @@ for tree in .claude/skills skills codex-skills; do
     ' "$PROJECT_ROOT/$tree/skill-staged-review/SKILL.md")
     fixture="$TEST_TMP_DIR/$tree-stage-one"
     mkdir -p "$fixture/home" "$fixture/project"
+    # plan-storage requires a physical path, including on macOS with /var.
+    fixture=$(cd "$fixture" && pwd -P)
     (
         cd "$fixture/project" || exit 1
         export HOME="$fixture/home" CLAUDE_PLUGIN_ROOT="$PROJECT_ROOT"
