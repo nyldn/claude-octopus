@@ -103,6 +103,12 @@ the original beside `state.json` as `state.json.corrupt.<timestamp>` before
 creating fresh state. Recoveries in the same second use numbered suffixes so
 earlier copies remain available for inspection.
 
+Octopus expects one UTF-8 JSON object in `state.json`. Workflow updates stop
+when validation fails and preserve the saved file and its backup. If Octopus
+cannot complete validation during initialization, it leaves the file in place
+and reports the error. When you see that error, check that the state file is
+readable and that Python 3 and `jq` are available before retrying.
+
 ## Learned file hints and provider history
 
 Heuristic file hints and provider history are scoped to the current Git

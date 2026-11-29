@@ -77,8 +77,10 @@ progress with project persistence disabled. Debate asks an advisor to expand a
 thin answer once and checks the reply before using it in synthesis.
 
 Workflow state recovery keeps separate backups when multiple recoveries happen
-in the same second. Design critiques respect your provider allowlist. Code Review
-uses the selected reviewer route and credits only providers that contributed.
+in the same second. See [workflow state recovery](docs/TROUBLESHOOTING.md#workflow-state-recovery)
+for what Octopus preserves when it finds invalid saved data. Design critiques
+respect your provider allowlist. Code Review uses the selected reviewer route
+and credits only providers that contributed.
 Fable reports whether retries are enabled and shows the effective effort ceiling.
 
 Ship reviews the committed delivery diff. Spec carries the same research run
