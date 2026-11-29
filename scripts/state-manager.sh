@@ -249,7 +249,7 @@ get_current_phase() {
         return
     fi
 
-    jq -r '.current_phase // "null"' "$STATE_FILE"
+    read_state | jq -r '.current_phase // "null"'
 }
 
 # Get current workflow
@@ -259,7 +259,7 @@ get_current_workflow() {
         return
     fi
 
-    jq -r '.current_workflow // "null"' "$STATE_FILE"
+    read_state | jq -r '.current_workflow // "null"'
 }
 
 # Atomic write helper (prevents corruption)
@@ -408,7 +408,7 @@ get_context() {
         return
     fi
 
-    jq -r --arg phase "$phase" '.context[$phase] // "null"' "$STATE_FILE"
+    read_state | jq -r --arg phase "$phase" '.context[$phase] // "null"'
 }
 
 # Update metrics
@@ -456,9 +456,9 @@ get_decisions() {
     fi
 
     if [ "$phase" = "all" ]; then
-        jq -r '.decisions' "$STATE_FILE"
+        read_state | jq -r '.decisions'
     else
-        jq -r --arg phase "$phase" '.decisions[] | select(.phase == $phase)' "$STATE_FILE"
+        read_state | jq -r --arg phase "$phase" '.decisions[] | select(.phase == $phase)'
     fi
 }
 
@@ -469,18 +469,13 @@ get_active_blockers() {
         return
     fi
 
-    jq -r '.blockers[] | select(.status == "active")' "$STATE_FILE"
+    read_state | jq -r '.blockers[] | select(.status == "active")'
 }
 
 # Display state summary
 show_summary() {
-    if [ ! -f "$STATE_FILE" ]; then
-        error "State file not found. Run 'init_state' first."
-    fi
-
     local summary
-    summary=$(jq -ser '
-        if length != 1 then error("Expected one state document") else .[0] end |
+    summary=$(read_state | jq -er '
         if (.blockers | type) != "array" then error("Expected a blocker array") else . end |
         [
         "=== Claude Octopus State Summary ===", "",
@@ -498,7 +493,7 @@ show_summary() {
         "    - Claude: \(.metrics.provider_usage.claude)", "",
         "Decisions: \(.decisions | length)",
         "Active Blockers: \([.blockers[] | select(.status == "active")] | length)"
-    ] | .[]' "$STATE_FILE") || return 1
+    ] | .[]') || return 1
     printf '%s\n' "$summary"
 }
 

@@ -479,4 +479,47 @@ else
     test_fail "JSON state mutations lost an overlapping write"
 fi
 
+test_case "JSON state queries reject corrupted input without displaying partial results"
+if (
+    query_state="$TEST_TMP_DIR/state-queries"
+    mkdir -p "$query_state"
+    query=(env "OCTOPUS_WORKFLOW_STATE_DIR=$query_state" "$PROJECT_ROOT/scripts/state-manager.sh")
+    [[ "$("${query[@]}" get_current_phase)" == null &&
+       "$("${query[@]}" get_context develop)" == null &&
+       "$("${query[@]}" get_decisions)" == '[]' &&
+       "$("${query[@]}" get_active_blockers)" == '[]' ]] || exit 1
+
+    valid='{"current_workflow":"develop","current_phase":"3","context":{"develop":"saved"},"decisions":[{"phase":"3"}],"blockers":[{"status":"active"}]}'
+    printf '%s\n' "$valid" > "$query_state/state.json"
+    [[ "$("${query[@]}" get_current_workflow)" == develop &&
+       "$("${query[@]}" get_current_phase)" == 3 &&
+       "$("${query[@]}" get_context develop)" == saved ]] &&
+    "${query[@]}" get_decisions all | jq -e 'length == 1' >/dev/null &&
+    "${query[@]}" get_decisions 3 | jq -e '.phase == "3"' >/dev/null &&
+    "${query[@]}" get_active_blockers | jq -e '.status == "active"' >/dev/null &&
+    "${query[@]}" show_summary | grep -Fx 'Active Blockers: 1' >/dev/null || exit 1
+
+    failures=0
+    for suffix in ',"legacy":NaN}' $',"legacy":"\377"}' $'}\n{}'; do
+        printf '%s%s\n' "${valid%\}}" "$suffix" > "$query_state/original"
+        cp "$query_state/original" "$query_state/state.json"
+        for operation in get_current_workflow get_current_phase get_context \
+            get_decisions get_active_blockers show_summary; do
+            case "$operation" in
+                get_context) args=(develop) ;;
+                get_decisions) args=(3) ;;
+                *) args=() ;;
+            esac
+            if "${query[@]}" "$operation" "${args[@]}" > "$query_state/stdout" 2> "$query_state/stderr" ||
+               [[ -s "$query_state/stdout" ]] ||
+               ! grep -Fq 'State file is corrupted' "$query_state/stderr"; then
+                printf 'State query %s did not reject %q\n' "$operation" "$suffix"
+                failures=$((failures + 1))
+            fi
+        done
+        cmp -s "$query_state/original" "$query_state/state.json" || exit 1
+    done
+    [[ "$failures" -eq 0 ]]
+); then test_pass; else test_fail "a state query accepted invalid saved data"; fi
+
 test_summary
