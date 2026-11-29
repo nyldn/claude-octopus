@@ -307,10 +307,113 @@ Downstream skills should check for designs before starting work:
 - **skill-brainstorm**: Surface prior designs as starting context
 
 
+## Step 5: Drift Check
+
+Use when the user asks whether the code still matches the saved designs. The
+check is read-only: never edit code or designs while running it.
+
+List the current design of each revision chain, newest first. A design named
+in another design's `supersedes` field is history and is skipped. At most ten
+designs are checked per run.
+
+The store is keyed by directory basename. Before comparing or writing a report,
+confirm that the selected designs belong to the current checkout. If their
+ownership is unclear, ask the user to confirm the design paths. If ownership
+cannot be confirmed, stop and report the affected paths as incomplete.
+
+```bash
+SLUG=$(basename "$(git rev-parse --show-toplevel 2>/dev/null || pwd)")
+DESIGNS_DIR="${HOME}/.claude-octopus/designs/${SLUG}"
+
+DRIFT_DESIGNS=$(python3 -I - "$DESIGNS_DIR" <<'PY_DRIFT'
+from pathlib import Path
+import stat
+import sys
+
+root = Path(sys.argv[1])
+designs, superseded, incomplete = [], set(), []
+try:
+    candidates = sorted(path for path in root.iterdir() if path.match("*-design-*.md"))
+except FileNotFoundError:
+    candidates = []
+except OSError:
+    sys.exit(f"Revision chain selection incomplete: cannot list {str(root)!r}")
+
+for design in candidates:
+    try:
+        metadata = design.lstat()
+        if not stat.S_ISREG(metadata.st_mode) or "\n" in design.name:
+            raise ValueError("invalid design file")
+        # Decode one line at a time so unreadable body text does not hide
+        # otherwise readable revision links.
+        with design.open("rb") as document:
+            if document.readline().rstrip(b"\r\n") != b"---":
+                raise ValueError("missing frontmatter")
+            previous = []
+            for raw_line in document:
+                line = raw_line.decode("utf-8").rstrip("\r\n")
+                if line == "---":
+                    break
+                if line.startswith("supersedes:"):
+                    previous.append(line.split(":", 1)[1].strip())
+            else:
+                raise ValueError("unclosed frontmatter")
+        superseded.update(previous)
+        designs.append((metadata.st_mtime_ns, design.name))
+    except (OSError, ValueError):
+        incomplete.append(design.name)
+
+if incomplete:
+    for name in incomplete:
+        print(f"Incomplete: cannot read design metadata for {name!r}", file=sys.stderr)
+    sys.exit("Revision chain selection incomplete; no designs compared.")
+
+current = [name for _, name in sorted(designs, reverse=True) if name not in superseded]
+for name in current[:10]:
+    print(name)
+if len(current) > 10:
+    print(f"Drift check skipped {len(current) - 10} older designs", file=sys.stderr)
+PY_DRIFT
+) || exit 1
+printf '%s\n' "$DRIFT_DESIGNS"
+```
+
+If selection fails, include its diagnostics in the report once checkout ownership
+is confirmed. Stop the check without comparing designs, since an unreadable
+revision could supersede a readable one. Otherwise, proceed one design at a time:
+
+1. List the files, symbols, fields, commands and settings the design names. Use
+   search for any without a path, and note them so the next revision can add the
+   paths.
+2. Read the current code. Do not rely on memory or earlier summaries.
+3. Report only differences:
+   - behavior the design describes that the code lacks
+   - data shapes missing fields the design specifies
+   - fixed values where the design asks for computed or configurable ones
+   - a different pattern, library or boundary from the one the design recommends
+   - code inside the design's scope that the design does not cover
+4. If the design or a source file cannot be read, mark the design `Incomplete`,
+   never `No drift found`.
+
+After confirming checkout ownership, create a unique report file:
+
+```bash
+mkdir -p -- "${DESIGNS_DIR}/drift" || exit 1
+DRIFT_REPORT=$(mktemp "${DESIGNS_DIR}/drift/drift-$(date -u +%Y%m%dT%H%M%SZ)-XXXXXX") || exit 1
+printf '%s\n' "$DRIFT_REPORT"
+```
+
+Include one section per design with its filename, then each difference with
+`file:line` evidence, `No drift found` or `Incomplete`. Give the user the path.
+The user decides whether the code or the design should change. Save design
+changes as new revisions.
+
+
 ## Caps and Limits
 
 - **Max 50 design docs per project slug** -- when the limit is reached, warn the user and suggest archiving old designs
 - **Keyword search limited to 10 results** -- prevents context overload
+- **Drift check limited to 10 designs per run** -- the newest of each revision chain
 - **Design doc template max 500 lines** -- encourages concise, actionable designs
 
 Cap enforcement:

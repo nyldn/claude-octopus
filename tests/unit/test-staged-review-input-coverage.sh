@@ -5,6 +5,36 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 source "$SCRIPT_DIR/../helpers/test-framework.sh"
 test_suite "Staged review input coverage"
+
+for tree in .claude/skills skills codex-skills; do
+    test_case "$tree requires a readable Stage 1 intent contract"
+    stage_one=$(awk '
+        /^### Step 1: Load Intent Contract/ { step = 1 }
+        step && /^```bash$/ { code = 1; next }
+        code && /^```$/ { exit }
+        code { print }
+    ' "$PROJECT_ROOT/$tree/skill-staged-review/SKILL.md")
+    fixture="$TEST_TMP_DIR/$tree-stage-one"
+    mkdir -p "$fixture/home" "$fixture/project"
+    # plan-storage requires a physical path, including on macOS with /var.
+    fixture=$(cd "$fixture" && pwd -P)
+    (
+        cd "$fixture/project" || exit 1
+        export HOME="$fixture/home" CLAUDE_PLUGIN_ROOT="$PROJECT_ROOT"
+        export OCTOPUS_SESSION_PLANS="$fixture/plans" CLAUDE_CODE_SESSION_ID=staged-review-fixture
+        if output=$(bash -c "$stage_one" 2>&1) || [[ "$output" != *"Stage 1 incomplete:"* ]]; then
+            exit 1
+        fi
+        plan_dir=$("$PROJECT_ROOT/scripts/plan-storage.sh" create "$PWD") || exit 1
+        [[ "$plan_dir" == "$fixture/plans/"* ]] || exit 1
+        if output=$(bash -c "$stage_one" 2>&1) || [[ "$output" != *"$plan_dir/session-intent.md"* ]]; then
+            exit 1
+        fi
+        printf '%s\n' '## Success Criteria' > "$plan_dir/session-intent.md" || exit 1
+        [[ "$(bash -c "$stage_one")" == '## Success Criteria' ]]
+    ) && test_pass || test_fail "Stage 1 did not distinguish missing and readable intent inputs"
+done
+
 test_case "only complete staged text reaches the quick review"
 if python3 -I - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_CONTROLS'
 import os

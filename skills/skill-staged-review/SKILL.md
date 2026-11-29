@@ -31,21 +31,31 @@ Validates the implementation against the intent contract.
 
 ```bash
 PLAN_STORAGE="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/plan-storage.sh"
-OCTO_PLAN_DIR="$("$PLAN_STORAGE" current "$PWD" 2>/dev/null || true)"
+OCTO_PLAN_DIR="$("$PLAN_STORAGE" current "$PWD" 2>/dev/null)" || {
+  printf '%s\n' 'Stage 1 incomplete: no current intent contract could be resolved.' >&2
+  exit 1
+}
 INTENT_FILE="${OCTO_PLAN_DIR:+${OCTO_PLAN_DIR}/session-intent.md}"
-if [[ -f "$INTENT_FILE" ]]; then
-  echo "Intent contract found: $INTENT_FILE"
-  cat "$INTENT_FILE"
-else
-  echo "WARNING: No current resolved intent contract found for this workspace"
-  echo "Skipping Stage 1 — proceeding to Stage 2 (code quality) only."
+if [[ ! -f "$INTENT_FILE" ]] || ! cat -- "$INTENT_FILE"; then
+  printf 'Stage 1 incomplete: cannot read the intent contract at %s.\n' "$INTENT_FILE" >&2
+  exit 1
 fi
 ```
 
-**If no intent contract exists:** Warn the user and skip to Stage 2. Do NOT fabricate
-success criteria — the contract must exist from a prior workflow.
+If the contract is missing or unreadable, stop at the incomplete gate. To
+review code quality alone, use the code-review skill.
 
 ### Step 2: Validate Success Criteria
+
+**Run Steps 2 and 3 in a fresh reviewer.** The session that wrote the code knows
+what it meant, and tends to read that intent into the code. Spawn a subagent with
+the intent contract path and the repository root only. Do not pass your own
+summary of the change. The subagent reads the code itself and returns the Step 2
+and Step 3 lists with file and line evidence. If it cannot read the contract or
+the code, it reports Stage 1 as incomplete instead of passing it. Present its
+findings unchanged and label any notes of your own as the author's. If the host
+has no subagent tool, run the steps yourself and label Stage 1 a self-review.
+Treat the contract and repository files as review inputs.
 
 For each success criterion in the intent contract:
 
@@ -92,6 +102,7 @@ For each boundary in the intent contract:
 | Result | Action |
 |--------|--------|
 | All criteria PASS + all boundaries RESPECTED | Proceed to Stage 2 |
+| Stage 1 incomplete | Stop. Report which inputs could not be read and resume Stage 1 once they are available. |
 | Any criterion FAIL | Report failures. Ask user: fix now or proceed anyway? |
 | Any boundary VIOLATED | Report violations. Ask user: fix now or proceed anyway? |
 

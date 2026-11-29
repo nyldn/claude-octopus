@@ -61,6 +61,19 @@ For each piece of feedback:
 | Is this a style preference or a real problem? | Acknowledge, deprioritize | Fix it |
 | Was this already considered and rejected? | Explain the trade-off | Implement |
 
+## Record Each Decision
+
+Record a decision and its reason or evidence for every finding. For longer
+reviews, use one row per finding:
+
+| Finding | Decision | Reason or evidence |
+|---------|----------|--------------------|
+
+- **Fix**: the issue is real and the fix applies here.
+- **Contest**: the finding is wrong for this code. Give the evidence.
+- **Escalate**: only the user can settle it (a trade-off, scope or a requirement conflict).
+- **Decline**: real, but outside this change. Say where it is tracked.
+
 ## How to Push Back
 
 When feedback is wrong or doesn't apply:
@@ -101,6 +114,10 @@ When a reviewer flags an issue and you fix it:
 3. **Re-read the original feedback** — did you address the root cause or just the symptom?
 4. If the reviewer re-reviews and finds new issues, that's normal — don't get frustrated
 5. Each round should have FEWER issues, not different ones
+
+For a disputed finding, request one re-review when a reviewer is available.
+Escalate to the user if the finding remains disputed after that round or if
+re-review is unavailable.
 
 If the same issue keeps coming back:
 - You're fixing symptoms, not the root cause
