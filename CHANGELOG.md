@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [11.31.1] - 2026-11-29
+
 ### Fixed
 
 - Workflow state recovery validates the saved UTF-8 file before archiving it.

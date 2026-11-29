@@ -1,7 +1,7 @@
 {
   "name": "octo",
-  "version": "11.31.0",
-  "description": "v11.31.0 \u2014 Review specs and design drift with fresh readers, and resume saved project work. Run /octo:setup.",
+  "version": "11.31.1",
+  "description": "v11.31.1 \u2014 Reject invalid saved workflow state and correct GPT-5.4 and GPT-5.5 API estimates. Run /octo:setup.",
   "author": {
     "name": "nyldn",
     "url": "https://github.com/nyldn"
