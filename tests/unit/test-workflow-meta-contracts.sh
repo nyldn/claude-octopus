@@ -338,18 +338,22 @@ else
     test_fail "UI/UX dial or preflight branches are incomplete"
 fi
 
-test_case "UI/UX examples and critique obey the design-taste contract"
+test_case "UI/UX comparison only offers completed variants and critique covers the design-taste dimensions"
 variant_contract_ok=true
-for ui_skill in "${UI_UX_DESIGNS[@]}"; do
-    comparison=$(sed -n '/comparison board using those actual values:/,/^\*\*Then ask the user/p' "$ui_skill")
+for ui_skill in "${UI_UX_DESIGNS[@]}" "$PROJECT_ROOT/codex-skills/octopus-ui-ux-design/SKILL.md"; do
+    variants=$(sed -n '/^### STEP 4b:/,/^### STEP 5:/p' "$ui_skill")
+    comparison=$(sed -n '/^For the comparison board,/,/^Offer one choice/p' <<< "$variants")
     critique=$(sed -n '/^Critique dimensions:/,/^For each issue found/p' "$ui_skill")
-    if grep -qE 'Alpine Signal|Bold Industrial|Cobalt Editorial|#EDF6F3|Azeret Mono' <<< "$comparison" ||
-       ! grep -q 'VARIANT_A_PROVIDER' <<< "$comparison" ||
-       ! grep -q 'VARIANT_B_PROVIDER' <<< "$comparison" ||
-       ! grep -q 'VARIANT_C_PROVIDER' <<< "$comparison" ||
-       ! grep -q 'VARIANT_A_RESULT' <<< "$comparison" ||
-       ! grep -q 'VARIANT_B_RESULT' <<< "$comparison" ||
-       ! grep -q 'VARIANT_C_RESULT' <<< "$comparison" ||
+    if grep -Eq '3 Variants|VARIANT_[ABC]_|label: "Variant [ABC]"' <<< "$variants" ||
+       grep -Eq 'Alpine Signal|Bold Industrial|Cobalt Editorial|#EDF6F3|Azeret Mono' <<< "$comparison" ||
+       ! grep -Fq '${VARIANT_COUNT} Variants' <<< "$comparison" ||
+       ! grep -Fq 'Variant ${VARIANT_NUMBER} (${VARIANT_PROVIDER})' <<< "$comparison" ||
+       ! grep -Fxq '${VARIANT_RESULT}' <<< "$comparison" ||
+       ! grep -Fq 'Omit failed, timed-out, or still-incomplete results.' <<< "$variants" ||
+       ! grep -Eq '^\| 0 \|.*Step 5 in standard single-direction mode' <<< "$variants" ||
+       ! grep -Eq '^\| 1 \|.*without opening a comparison menu' <<< "$variants" ||
+       ! grep -Eq '^\| 2 or more \|.*choose from the usable variants' <<< "$variants" ||
+       ! grep -Fq 'Offer one choice per displayed variant' <<< "$variants" ||
        ! grep -q '^```text$' <<< "$comparison" ||
        ! grep -q 'all five dimensions' "$ui_skill" ||
        [[ "$(grep -cE '^[1-5]\. (ACCESSIBILITY|PRACTICALITY|FIT|GAPS|SLOP)' <<< "$critique")" -ne 5 ]]; then
@@ -360,7 +364,7 @@ done
 if [[ "$variant_contract_ok" == true ]]; then
     test_pass
 else
-    test_fail "UI/UX example or five-dimension critique contradicts its hard constraints"
+    test_fail "UI/UX comparison or five-dimension critique is incomplete in ${ui_skill#"$PROJECT_ROOT/"}"
 fi
 
 critique_fixture="$TEST_TMP_DIR/design critique"
