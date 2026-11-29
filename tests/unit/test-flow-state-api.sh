@@ -505,12 +505,12 @@ if (
         cp "$query_state/original" "$query_state/state.json"
         for operation in get_current_workflow get_current_phase get_context \
             get_decisions get_active_blockers show_summary; do
+            args=("$operation")
             case "$operation" in
-                get_context) args=(develop) ;;
-                get_decisions) args=(3) ;;
-                *) args=() ;;
+                get_context) args+=(develop) ;;
+                get_decisions) args+=(3) ;;
             esac
-            if "${query[@]}" "$operation" "${args[@]}" > "$query_state/stdout" 2> "$query_state/stderr" ||
+            if "${query[@]}" "${args[@]}" > "$query_state/stdout" 2> "$query_state/stderr" ||
                [[ -s "$query_state/stdout" ]] ||
                ! grep -Fq 'State file is corrupted' "$query_state/stderr"; then
                 printf 'State query %s did not reject %q\n' "$operation" "$suffix"
