@@ -498,6 +498,63 @@ else
     test_fail "rejection save succeeded or leaked a file after a failed write"
 fi
 
+test_case "TERM during validation removes its private stderr capture"
+validator_tmp="$TMP_ROOT/interrupted-validator"
+mkdir "$validator_tmp"
+validator_rc=0
+TMPDIR="$validator_tmp" "$BASH" -c '
+    source "$1"
+    interrupted_validator() {
+        printf "partial validation diagnostic\n" >&2
+        sh -c '\''kill -TERM "$PPID"; :'\''
+        return 1
+    }
+    octo_fallback_output_usable rejected interrupted_validator
+' bash "$PROJECT_ROOT/scripts/lib/fallback-chain.sh" >/dev/null 2>&1 || validator_rc=$?
+if [[ "$validator_rc" != 143 ]]; then
+    test_fail "interrupted validator returned $validator_rc instead of 143"
+elif [[ -n "$(ls -A "$validator_tmp")" ]]; then
+    test_fail "interrupted validator left its stderr capture behind"
+else
+    test_pass
+fi
+
+test_case "TERM before publishing a debug copy removes its staging file"
+interrupted_results="$TMP_ROOT/interrupted-debug"
+debug_rc=0
+RESULTS_DIR="$interrupted_results" "$BASH" -c '
+    source "$1"
+    mv() {
+        sh -c '\''kill -TERM "$PPID"; :'\''
+        return 1
+    }
+    saved="$(octo_fallback_save_rejected_output codex rejected)"
+' bash "$PROJECT_ROOT/scripts/lib/fallback-chain.sh" >/dev/null 2>&1 || debug_rc=$?
+if [[ "$debug_rc" != 143 ]]; then
+    test_fail "interrupted debug save returned $debug_rc instead of 143"
+elif [[ ! -d "$interrupted_results/.fallback-debug" || -n "$(ls -A "$interrupted_results/.fallback-debug")" ]]; then
+    test_fail "interrupted debug save left its staging file behind"
+else
+    test_pass
+fi
+
+test_case "accepted validator stderr and caller traps are preserved"
+if (
+    trap ':' HUP INT TERM
+    trap 'true' EXIT
+    trap -p > "$TMP_ROOT/caller-traps-before"
+    accepted_validator() { printf 'suppressed\n'; printf 'accepted diagnostic\n\n' >&2; }
+    octo_fallback_output_usable accepted accepted_validator > "$TMP_ROOT/validator-stdout" 2> "$TMP_ROOT/validator-stderr" &&
+        [[ -z "$OCTO_FALLBACK_REJECTION" && ! -s "$TMP_ROOT/validator-stdout" ]] &&
+        printf 'accepted diagnostic\n\n' | cmp -s - "$TMP_ROOT/validator-stderr" &&
+        trap -p > "$TMP_ROOT/caller-traps-after" &&
+        cmp -s "$TMP_ROOT/caller-traps-before" "$TMP_ROOT/caller-traps-after"
+); then
+    test_pass
+else
+    test_fail "validation changed caller traps or diagnostic output"
+fi
+
 test_case "an empty candidate is reported as empty and not saved"
 if (
     REJECT_LOG="$TMP_ROOT/reject-empty.log"

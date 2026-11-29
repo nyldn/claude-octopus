@@ -367,10 +367,32 @@ octo_fallback_first_available() {
     return 1
 }
 
+octo_fallback_run_validator() (
+    local output="$1" validator="$2" err_file cleanup rc=0
+    if ! err_file="$(mktemp "${TMPDIR:-/tmp}/octo-fallback-validator.XXXXXX" 2>/dev/null)"; then
+        "$validator" "$output" >/dev/null
+        exit $?
+    fi
+    # Bash 3.2 can unwind function locals before the subshell's EXIT trap.
+    printf -v cleanup 'rm -f -- %q 2>/dev/null || true' "$err_file"
+    # shellcheck disable=SC2064
+    trap "$cleanup" EXIT
+    trap 'exit 129' HUP
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    "$validator" "$output" >/dev/null 2>"$err_file" || rc=$?
+    if [[ "$rc" -eq 0 ]]; then
+        cat "$err_file" >&2 2>/dev/null || true
+    else
+        head -c 4096 "$err_file" 2>/dev/null || true
+    fi
+    exit "$rc"
+)
+
 # Sets OCTO_FALLBACK_REJECTION to why the output was refused: "empty output",
 # or the validator's stderr. A validator that accepts keeps its stderr.
 octo_fallback_output_usable() {
-    local output="${1:-}" validator="${2:-}" err_file="" rc=0
+    local output="${1:-}" validator="${2:-}"
     OCTO_FALLBACK_REJECTION=""
     if [[ -z "${output//[[:space:]]/}" ]]; then
         OCTO_FALLBACK_REJECTION="empty output"
@@ -381,19 +403,8 @@ octo_fallback_output_usable() {
             OCTO_FALLBACK_REJECTION="validator $validator is not defined"
             return 2
         fi
-        err_file="$(mktemp "${TMPDIR:-/tmp}/octo-fallback-validator.XXXXXX" 2>/dev/null)" || err_file=""
-        if [[ -z "$err_file" ]]; then
-            "$validator" "$output" >/dev/null
-            return $?
-        fi
-        "$validator" "$output" >/dev/null 2>"$err_file" || rc=$?
-        if [[ "$rc" -eq 0 ]]; then
-            cat "$err_file" >&2 2>/dev/null || true
-        else
-            OCTO_FALLBACK_REJECTION="$(head -c 4096 "$err_file" 2>/dev/null)"
-        fi
-        rm -f "$err_file" 2>/dev/null || true
-        return "$rc"
+        OCTO_FALLBACK_REJECTION="$(octo_fallback_run_validator "$output" "$validator")"
+        return $?
     fi
     return 0
 }
@@ -409,8 +420,8 @@ octo_fallback_rejection_summary() {
     printf '%s\n' "$text"
 }
 
-octo_fallback_save_rejected_output() {
-    local spec="${1:-unknown}" output="${2:-}" dir="${RESULTS_DIR:-}" slug tmp path
+octo_fallback_save_rejected_output() (
+    local spec="${1:-unknown}" output="${2:-}" dir="${RESULTS_DIR:-}" slug tmp path cleanup
     local max_bytes="${OCTOPUS_AGENT_MAX_OUTPUT_BYTES:-262144}"
     [[ -n "$dir" ]] || return 1
     [[ "$max_bytes" =~ ^[0-9]+$ && "$max_bytes" -gt 0 ]] || max_bytes=262144
@@ -424,15 +435,21 @@ octo_fallback_save_rejected_output() {
         slug="$(printf '%s' "$spec" | sed -E 's/[^A-Za-z0-9._-]+/_/g; s/^_+//; s/_+$//')"
     fi
     tmp="$(mktemp "${dir}/.fallback-rejected.XXXXXX" 2>/dev/null)" || return 1
+    printf -v cleanup 'rm -f -- %q 2>/dev/null || true' "$tmp"
+    # shellcheck disable=SC2064
+    trap "$cleanup" EXIT
+    trap 'exit 129' HUP
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
     path="${dir}/fallback-rejected-$(date +%s)-${tmp##*.}-${slug:-unknown}.md"
     # Drain the pipe so intentional truncation cannot fail the producer under pipefail.
     if ! (printf '%s' "$output" | { head -c "$max_bytes" > "$tmp" && cat >/dev/null; }) 2>/dev/null || \
        ! mv "$tmp" "$path" 2>/dev/null; then
-        rm -f "$tmp" 2>/dev/null || true
-        return 1
+        exit 1
     fi
+    trap - EXIT
     printf '%s\n' "$path"
-}
+)
 
 run_agent_sync_fallback_chain() {
     local primary_agent="$1" prompt="$2" timeout_secs="${3:-120}" semantic_role="${4:-}" phase="${5:-}"
