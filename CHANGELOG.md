@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [11.30.8] - 2026-11-28
+
 ### Fixed
 
 - Debate reports whether Sonnet can join before dispatch and names the host or
