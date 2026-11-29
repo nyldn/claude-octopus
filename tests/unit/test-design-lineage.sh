@@ -300,6 +300,57 @@ for tree in skills .claude/skills codex-skills; do
         test_fail "expected $current, got ${chosen:-<none>}"
     fi
 
+    history_dir="$fixture/$tree-history"
+    mkdir -p "$history_dir"
+    history_head=reviewer-feature-auth-design-20260103-010101.md
+    history_parent=reviewer-feature-auth-design-20260102-010101.md
+    history_other=reviewer-feature-auth-design-20260101-010101.md
+    printf '%s\n' '---' 'branch: feature/auth' '---' > "$history_dir/$history_other"
+    printf '%s\n' '---' 'branch: feature/auth' '---' \
+        "supersedes: $history_other" > "$history_dir/$history_parent"
+    printf '%s\n' '---' "supersedes: $history_parent" '---' \
+        "supersedes: $history_other" > "$history_dir/$history_head"
+
+    test_case "$tree history follows frontmatter links and ignores body text"
+    if history=$(DESIGNS_DIR="$history_dir" FILENAME="$history_head" bash -c "$walk") &&
+        [[ "$history" == "$history_head"$'\n'"$history_parent" ]]; then
+        test_pass
+    else
+        test_fail "expected the head and its metadata predecessor, got ${history:-<none>}"
+    fi
+
+    test_case "$tree history reports a revision cycle and stops"
+    printf '%s\n' '---' "supersedes: $history_head" '---' > "$history_dir/$history_parent"
+    printf '%s\n' '---' "supersedes: $history_parent" '---' > "$history_dir/$history_head"
+    if DESIGNS_DIR="$history_dir" FILENAME="$history_head" python3 -I -c '
+import subprocess
+import sys
+
+try:
+    result = subprocess.run(["bash", "-c", sys.argv[1]], stdout=subprocess.DEVNULL, timeout=2)
+except subprocess.TimeoutExpired:
+    sys.exit("Revision history timed out")
+sys.exit(result.returncode)
+' "$walk" 2> "$fixture/history-error"; then
+        test_fail "expected a failed history lookup for a cycle"
+    elif grep -Fq 'Revision history incomplete: cycle' "$fixture/history-error"; then
+        test_pass
+    else
+        test_fail "expected a cycle diagnostic before the timeout"
+    fi
+
+    test_case "$tree history reports a missing predecessor"
+    rm "$history_dir/$history_parent"
+    if DESIGNS_DIR="$history_dir" FILENAME="$history_head" bash -c "$walk" \
+        > "$fixture/history-out" 2> "$fixture/history-error"; then
+        test_fail "expected an incomplete history when a predecessor is missing"
+    elif [[ ! -s "$fixture/history-out" ]] &&
+        grep -Fq "Revision history incomplete: '$history_parent':" "$fixture/history-error"; then
+        test_pass
+    else
+        test_fail "expected a diagnostic naming the missing predecessor and no complete history"
+    fi
+
     test_case "$tree reads only same-branch design context in newest-first order"
     if discovered=$(cd "$fixture/project" &&
         HOME="$fixture/home" bash -c "$lookup"$'\n'"$discovery"$'\nprintf "%s" "${DESIGN_CONTEXT:-}"') &&
