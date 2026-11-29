@@ -227,7 +227,8 @@ EOF
     success "Initialized state file at $STATE_FILE"
 )
 
-# Read and display current state
+# Emit the validated bytes. Writers consume these bytes under the directory
+# lock so jq cannot silently normalize invalid input during an update.
 read_state() {
     if [ ! -f "$STATE_FILE" ]; then
         error "State file not found. Run 'init_state' first."
@@ -288,14 +289,10 @@ set_current_workflow() (
     local phase="${2:-null}"
 
     state_writer_lock || return 1
-    if [ ! -f "$STATE_FILE" ]; then
-        error "State file not found. Run 'init_state' first."
-    fi
 
     local updated
-    updated=$(jq --arg workflow "$workflow" --arg phase "$phase" \
-        '.current_workflow = $workflow | .current_phase = $phase' \
-        "$STATE_FILE") || return 1
+    updated=$(read_state | jq --arg workflow "$workflow" --arg phase "$phase" \
+        '.current_workflow = $workflow | .current_phase = $phase') || return 1
 
     atomic_write "$updated" || return 1
     success "Set current workflow to '$workflow', phase to '$phase'"
@@ -309,9 +306,6 @@ write_decision() (
     local commit="${4:-$(git rev-parse HEAD 2>/dev/null || echo 'none')}"
 
     state_writer_lock || return 1
-    if [ ! -f "$STATE_FILE" ]; then
-        error "State file not found. Run 'init_state' first."
-    fi
 
     local decision_obj day
     day="$(date -u +%Y-%m-%d)" || return 1
@@ -324,9 +318,8 @@ write_decision() (
         '{phase: $phase, decision: $decision, rationale: $rationale, date: $date, commit: $commit}') || return 1
 
     local updated
-    updated=$(jq --argjson decision "$decision_obj" \
-        '.decisions += [$decision]' \
-        "$STATE_FILE") || return 1
+    updated=$(read_state | jq --argjson decision "$decision_obj" \
+        '.decisions += [$decision]') || return 1
 
     atomic_write "$updated" || return 1
     success "Recorded decision for phase '$phase'"
@@ -339,9 +332,6 @@ write_blocker() (
     local status="${3:-active}"
 
     state_writer_lock || return 1
-    if [ ! -f "$STATE_FILE" ]; then
-        error "State file not found. Run 'init_state' first."
-    fi
 
     local blocker_obj day
     day="$(date -u +%Y-%m-%d)" || return 1
@@ -353,9 +343,8 @@ write_blocker() (
         '{description: $description, phase: $phase, status: $status, created: $created}') || return 1
 
     local updated
-    updated=$(jq --argjson blocker "$blocker_obj" \
-        '.blockers += [$blocker]' \
-        "$STATE_FILE") || return 1
+    updated=$(read_state | jq --argjson blocker "$blocker_obj" \
+        '.blockers += [$blocker]') || return 1
 
     atomic_write "$updated" || return 1
     success "Recorded blocker for phase '$phase'"
@@ -367,14 +356,10 @@ update_blocker_status() (
     local new_status="$2"
 
     state_writer_lock || return 1
-    if [ ! -f "$STATE_FILE" ]; then
-        error "State file not found. Run 'init_state' first."
-    fi
 
     local updated
-    updated=$(jq --arg desc "$description" --arg status "$new_status" \
-        '(.blockers[] | select(.description == $desc) | .status) = $status' \
-        "$STATE_FILE") || return 1
+    updated=$(read_state | jq --arg desc "$description" --arg status "$new_status" \
+        '(.blockers[] | select(.description == $desc) | .status) = $status') || return 1
 
     atomic_write "$updated" || return 1
     success "Updated blocker status to '$new_status'"
@@ -386,14 +371,10 @@ update_context() (
     local context="$2"
 
     state_writer_lock || return 1
-    if [ ! -f "$STATE_FILE" ]; then
-        error "State file not found. Run 'init_state' first."
-    fi
 
     local updated
-    updated=$(jq --arg phase "$phase" --arg context "$context" \
-        '.context[$phase] = $context' \
-        "$STATE_FILE") || return 1
+    updated=$(read_state | jq --arg phase "$phase" --arg context "$context" \
+        '.context[$phase] = $context') || return 1
 
     atomic_write "$updated" || return 1
     success "Updated context for phase '$phase'"
@@ -417,25 +398,20 @@ update_metrics() (
     local value="$2"
 
     state_writer_lock || return 1
-    if [ ! -f "$STATE_FILE" ]; then
-        error "State file not found. Run 'init_state' first."
-    fi
 
     local updated
     case "$metric_type" in
         "phases_completed")
-            updated=$(jq '.metrics.phases_completed += 1' "$STATE_FILE") || return 1
+            updated=$(read_state | jq '.metrics.phases_completed += 1') || return 1
             ;;
         "execution_time")
-            updated=$(jq --argjson time "$value" \
-                '.metrics.total_execution_time_minutes += $time' \
-                "$STATE_FILE") || return 1
+            updated=$(read_state | jq --argjson time "$value" \
+                '.metrics.total_execution_time_minutes += $time') || return 1
             ;;
         "provider")
             local provider="$value"
-            updated=$(jq --arg provider "$provider" \
-                '.metrics.provider_usage[$provider] += 1' \
-                "$STATE_FILE") || return 1
+            updated=$(read_state | jq --arg provider "$provider" \
+                '.metrics.provider_usage[$provider] += 1') || return 1
             ;;
         *)
             error "Unknown metric type: $metric_type"
