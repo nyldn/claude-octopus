@@ -133,9 +133,9 @@ try:
     if result.returncode == 0 and sys.argv[2] == "print":
         sys.stdout.buffer.write(data)
         sys.stdout.buffer.flush()
-except (ValueError, RecursionError):
+except ValueError:
     sys.exit(1)
-except OSError:
+except (OSError, RecursionError):
     sys.exit(2)
 sys.exit(result.returncode if result.returncode in (0, 1) else 2)
 PY

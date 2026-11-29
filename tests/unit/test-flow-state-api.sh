@@ -381,6 +381,21 @@ if (
         [[ -z "$(find "$valid_state" -name 'state.json.corrupt.*' -print)" ]]
 ); then test_pass; else test_fail "a valid existing state object was changed or archived"; fi
 
+test_case "JSON state preserves valid data beyond the validator nesting limit"
+deep_state="$TEST_TMP_DIR/deep-json-state"
+mkdir -p "$deep_state"
+python3 -c 'print("{\"legacy\":" + "[" * 2000 + "0" + "]" * 2000 + "}")' > "$deep_state/original"
+cp "$deep_state/original" "$deep_state/state.json"
+if ! jq empty "$deep_state/original" >/dev/null 2>&1; then
+    test_skip "installed jq does not accept this nesting depth"
+elif (
+    if ! OCTOPUS_WORKFLOW_STATE_DIR="$deep_state" "$state_manager" init_state > "$deep_state/init.log" 2>&1; then
+        grep -Fq 'Could not validate workflow state' "$deep_state/init.log" || exit 1
+    fi
+    cmp -s "$deep_state/original" "$deep_state/state.json" &&
+        [[ -z "$(find "$deep_state" -name 'state.json.corrupt.*' -print)" ]]
+); then test_pass; else test_fail "a decoder depth limit triggered corrupt-state recovery"; fi
+
 test_case "overlapping JSON state mutations preserve both increments"
 if python3 - "$PROJECT_ROOT/scripts/state-manager.sh" "$TEST_TMP_DIR" <<'PYTEST'
 import fcntl
