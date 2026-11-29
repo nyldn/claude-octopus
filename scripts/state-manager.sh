@@ -227,12 +227,18 @@ EOF
     success "Initialized state file at $STATE_FILE"
 )
 
+# Only an absent path qualifies for the missing-state defaults.
+state_file_missing() {
+    [[ ! -e "$STATE_FILE" && ! -L "$STATE_FILE" ]]
+}
+
 # Emit the validated bytes. Writers consume these bytes under the directory
 # lock so jq cannot silently normalize invalid input during an update.
 read_state() {
-    if [ ! -f "$STATE_FILE" ]; then
+    if state_file_missing; then
         error "State file not found. Run 'init_state' first."
     fi
+    [[ -f "$STATE_FILE" ]] || error "State destination is not a regular file: $STATE_FILE"
 
     if validate_state_json "$STATE_FILE" print; then
         return 0
@@ -245,22 +251,22 @@ read_state() {
 
 # Get current phase
 get_current_phase() {
-    if [ ! -f "$STATE_FILE" ]; then
+    if state_file_missing; then
         echo "null"
         return
     fi
 
-    jq -r '.current_phase // "null"' "$STATE_FILE"
+    read_state | jq -r '.current_phase // "null"'
 }
 
 # Get current workflow
 get_current_workflow() {
-    if [ ! -f "$STATE_FILE" ]; then
+    if state_file_missing; then
         echo "null"
         return
     fi
 
-    jq -r '.current_workflow // "null"' "$STATE_FILE"
+    read_state | jq -r '.current_workflow // "null"'
 }
 
 # Atomic write helper (prevents corruption)
@@ -384,12 +390,12 @@ update_context() (
 get_context() {
     local phase="$1"
 
-    if [ ! -f "$STATE_FILE" ]; then
+    if state_file_missing; then
         echo "null"
         return
     fi
 
-    jq -r --arg phase "$phase" '.context[$phase] // "null"' "$STATE_FILE"
+    read_state | jq -r --arg phase "$phase" '.context[$phase] // "null"'
 }
 
 # Update metrics
@@ -426,37 +432,32 @@ update_metrics() (
 get_decisions() {
     local phase="${1:-all}"
 
-    if [ ! -f "$STATE_FILE" ]; then
+    if state_file_missing; then
         echo "[]"
         return
     fi
 
     if [ "$phase" = "all" ]; then
-        jq -r '.decisions' "$STATE_FILE"
+        read_state | jq -r '.decisions'
     else
-        jq -r --arg phase "$phase" '.decisions[] | select(.phase == $phase)' "$STATE_FILE"
+        read_state | jq -r --arg phase "$phase" '.decisions[] | select(.phase == $phase)'
     fi
 }
 
 # Get active blockers
 get_active_blockers() {
-    if [ ! -f "$STATE_FILE" ]; then
+    if state_file_missing; then
         echo "[]"
         return
     fi
 
-    jq -r '.blockers[] | select(.status == "active")' "$STATE_FILE"
+    read_state | jq -r '.blockers[] | select(.status == "active")'
 }
 
 # Display state summary
 show_summary() {
-    if [ ! -f "$STATE_FILE" ]; then
-        error "State file not found. Run 'init_state' first."
-    fi
-
     local summary
-    summary=$(jq -ser '
-        if length != 1 then error("Expected one state document") else .[0] end |
+    summary=$(read_state | jq -er '
         if (.blockers | type) != "array" then error("Expected a blocker array") else . end |
         [
         "=== Claude Octopus State Summary ===", "",
@@ -474,7 +475,7 @@ show_summary() {
         "    - Claude: \(.metrics.provider_usage.claude)", "",
         "Decisions: \(.decisions | length)",
         "Active Blockers: \([.blockers[] | select(.status == "active")] | length)"
-    ] | .[]' "$STATE_FILE") || return 1
+    ] | .[]') || return 1
     printf '%s\n' "$summary"
 }
 
