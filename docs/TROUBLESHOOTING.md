@@ -45,6 +45,14 @@ persistent quota mark. Preflight labels these failures `not cached`. An unknown
 failure also prevents caching a successful overall check, so the next run tests
 the provider again. Timeouts retain the existing slow-provider pass-cache policy.
 
+When a provider reports a reset that Octopus can parse, it makes that provider
+eligible again one minute after the reset. Without a usable reset hint, the
+mark uses the configured quota cooldown, which defaults to one hour.
+
+**Develop rejects a fallback plan**. The fallback warning identifies the
+rejected rule or subtask when available. Debug mode saves a size-limited copy
+of the rejected output in a private directory under the run results.
+
 **Sandbox denied a provider check**: `Operation not permitted` and recognized
 sandbox denials identify a restriction on the check. Run preflight outside that
 sandbox before treating the provider as unavailable. Smoke-test failures inside

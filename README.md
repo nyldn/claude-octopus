@@ -92,6 +92,11 @@ project's tracker and preserves the remaining work if filing stops partway.
 Content Pipeline reads PDF page ranges with the host's document reader and
 asks for text when it cannot extract those pages.
 
+Octopus uses the provider's reported quota reset to decide when to retry.
+Debate checks whether Sonnet can join before dispatch, and the Council verdict
+starter reads the run you select. Develop explains why it rejected a fallback
+task plan, and Visual Feedback sends new component work to Develop.
+
 <!-- BEGIN CURRENT RELEASE -->
 > 🆕 **v11.30.7 — Use reviewed Develop plans, file Work Slicing in the chosen tracker, and read PDF page ranges.**
 >
