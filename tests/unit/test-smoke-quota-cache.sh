@@ -77,13 +77,30 @@ for result in "AUTH_FAILURE:model" "RATE_LIMITED:model"; do
     reset_cache
     _smoke_tally_result "agy" "$result"
     if grep -qxF agy "$(octo_quota_dead_file)" 2>/dev/null &&
-       grep -qE '^agy	[0-9]+	[0-9]+$' "$(octo_quota_dead_meta_file)" 2>/dev/null &&
+       grep -qE '^agy	[0-9]+	default$' "$(octo_quota_dead_meta_file)" 2>/dev/null &&
        next_run_is_dead agy; then
         test_pass
     else
         test_fail "${result%%:*} was not cached per provider: file=$(cat "$(octo_quota_dead_file)" 2>/dev/null) meta=$(cat "$(octo_quota_dead_meta_file)" 2>/dev/null)"
     fi
 done
+
+test_case "a smoke default and a provider reset retain the explicit window in either order"
+reset_cache
+reset_line="$TEST_TMP_DIR/reset.err"
+printf "ERROR: You've hit your usage limit. Try again in 2m.\n" > "$reset_line"
+_smoke_tally_result codex RATE_LIMITED:model
+quota_watcher_mark_after_exit 1 "$reset_line" /dev/null codex
+if grep -q $'^codex\t[0-9]*\t180$' "$(octo_quota_dead_meta_file)"; then
+    _smoke_tally_result codex AUTH_FAILURE:model
+    if grep -q $'^codex\t[0-9]*\t180$' "$(octo_quota_dead_meta_file)"; then
+        test_pass
+    else
+        test_fail "the later smoke result replaced the provider reset"
+    fi
+else
+    test_fail "the earlier smoke result prevented a provider reset"
+fi
 
 test_case "nothing is cached while running inside a Codex sandbox"
 reset_cache
@@ -157,7 +174,8 @@ fi
 test_case "a cached mark without its own timestamp is labelled cached with no time"
 reset_cache
 octo_quota_mark_dead agy 3600
-octo_quota_mark_dead codex
+# Simulate a provider marked by a version that only wrote the membership file.
+printf '%s\n' codex >> "$(octo_quota_dead_file)"
 readiness="$(
     log() { :; }
     source "$PROJECT_ROOT/scripts/lib/preflight.sh" 2>/dev/null

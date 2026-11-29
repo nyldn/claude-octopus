@@ -20,7 +20,8 @@ def state():
             location = Path(value)
             paths.extend(location.rglob("*") if location.is_dir() else [location])
     workspace = Path(os.environ.get("WORKSPACE_DIR", str(home)))
-    paths.extend([workspace / "state/.provider-quota-dead", workspace / "state/.provider-quota-dead.meta"])
+    quota = workspace / "state/.provider-quota-dead"
+    paths.extend([quota, quota.with_suffix(".meta"), quota.with_suffix(".meta.fallback")])
     for directory in (home / "config", home / "quota"):
         if directory.exists():
             paths.extend(directory.rglob("*"))

@@ -8,9 +8,9 @@ source "$SCRIPT_DIR/../helpers/test-framework.sh"
 test_suite "Quota fast-fail + quota-dead cache (oco-2kw/48z/cbb)"
 
 # Isolate the session cache to a tmp workspace.
-FIXTURE="$(mktemp -d)"
+FIXTURE="$TEST_TMP_DIR/quota"
+mkdir -p "$FIXTURE"
 export WORKSPACE_DIR="$FIXTURE"
-trap 'rm -rf "$FIXTURE"' EXIT
 
 # shellcheck disable=SC1091
 source "$PROJECT_ROOT/scripts/lib/quota-watcher.sh"
@@ -74,7 +74,7 @@ test_watcher_records_the_line_it_fast_failed_on() {
     ( sleep 1; printf '%s\n' "loading" "ERROR: You've hit your usage limit. Try again at 10:32 PM." >> "$errf"; sleep 6 ) &
     local target=$!
     local wpid
-    wpid=$(start_quota_watcher "$target" "$errf" "$outf" _noop_kill "test" "firedprov" "$fired")
+    wpid=$(TZ=UTC start_quota_watcher "$target" "$errf" "$outf" _noop_kill "test" "firedprov" "$fired")
     local i
     for i in $(seq 1 16); do
         kill -0 "$target" 2>/dev/null || break
@@ -83,10 +83,13 @@ test_watcher_records_the_line_it_fast_failed_on() {
     kill "$target" 2>/dev/null || true
     wait "$target" 2>/dev/null || true
     stop_quota_watcher "$wpid"
-    if [[ "$(cat "$fired" 2>/dev/null)" == "ERROR: You've hit your usage limit. Try again at 10:32 PM." ]]; then
+    local ttl
+    ttl="$(grep "^firedprov	" "$(octo_quota_dead_meta_file)" 2>/dev/null | cut -f3)" || ttl=""
+    if [[ "$(cat "$fired" 2>/dev/null)" == "ERROR: You've hit your usage limit. Try again at 10:32 PM." ]] && \
+       [[ "$ttl" =~ ^[0-9]+$ ]] && (( ttl >= 60 && ttl <= 86460 )); then
         test_pass
     else
-        test_fail "fired file holds '$(cat "$fired" 2>/dev/null)'"
+        test_fail "fired file holds '$(cat "$fired" 2>/dev/null)', ttl '$ttl'"
     fi
 }
 
@@ -104,6 +107,313 @@ test_reset_hint_reads_provider_windows() {
     else
         test_fail "codex='$codex' agy='$agy' days='$days' none='$none' hostile='$hostile'"
     fi
+}
+
+test_watcher_uses_one_diagnostic() {
+    test_case "stop attribution and expiry use the same watcher diagnostic"
+    if (
+        local errf="$FIXTURE/matching.err" fired="$FIXTURE/matching.fired" target watcher i
+        local original="ERROR: You've hit your usage limit. Try again in 2m."
+        log() { printf "%s\n" "ERROR: You've hit your usage limit. Try again in 20m." >> "$errf"; }
+        stop_test_target() { kill "$1"; }
+        ( sleep 1; printf '%s\n' "$original" >> "$errf"; sleep 7 ) &
+        target=$!
+        watcher="$(start_quota_watcher "$target" "$errf" "$FIXTURE/matching.out" stop_test_target "test" one-line "$fired")"
+        for (( i=0; i<18; i++ )); do
+            kill -0 "$target" 2>/dev/null || break
+            sleep 0.5
+        done
+        kill "$target" 2>/dev/null || true
+        wait "$target" 2>/dev/null || true
+        stop_quota_watcher "$watcher"
+        [[ -f "$fired" && "$(cat "$fired")" == "$original" ]] &&
+            grep -q $'^one-line\t[0-9]*\t180$' "$(octo_quota_dead_meta_file)"
+    ); then
+        test_pass
+    else
+        test_fail "the later diagnostic changed the cache deadline"
+    fi
+}
+
+test_reset_deadline_survives_lock_delay() {
+    test_case "an absolute reset deadline stays anchored across a cache lock delay"
+    if (
+        WORKSPACE_DIR="$FIXTURE/clock"
+        local clock_file="$FIXTURE/clock-epoch"
+        printf '%s\n' 1795865280 > "$clock_file"
+        date() {
+            if [[ "$*" == +%s ]]; then
+                cat "$clock_file"
+            else
+                command date "$@"
+            fi
+        }
+        _octo_event_lock() { printf '%s\n' 1795865285 > "$clock_file"; }
+        _octo_event_unlock() { :; }
+        local errf="$FIXTURE/clock.err"
+        printf "ERROR: You've hit your usage limit. Try again at 11:39 AM.\n" > "$errf"
+        TZ=UTC quota_watcher_mark_after_exit 1 "$errf" /dev/null codex &&
+            grep -qxF $'codex\t1795865280\t720' "$(octo_quota_dead_meta_file)"
+    ); then
+        test_pass
+    else
+        test_fail "the lock delay extended the observed reset deadline"
+    fi
+}
+
+test_reset_ttl_counts_to_the_named_reset() {
+    test_case "reset TTL counts to the named reset time plus a minute"
+    local now=1795865280 got_ttls=() want_ttls=() line i
+    local -a lines=(
+        "ERROR: You've hit your usage limit. Upgrade to Pro or try again at 11:39 AM."
+        "ERROR: You've hit your usage limit. Try again at 10:32 PM."
+        "ERROR: You've hit your usage limit. Try again at 11:27 AM."
+        "ERROR: You've hit your usage limit. Try again at 12:15 AM."
+        "ERROR: You've hit your usage limit. Try again at 1 PM."
+        "ERROR: You've hit your usage limit. Try again at 23:05."
+        "ERROR: You've hit your usage limit. Try again at Nov 30th, 2026 9:05 AM."
+        "ERROR: You've hit your usage limit. Try again in 2h13m."
+        "Error: Individual quota reached. Resets in 156h9m1s."
+        "ERROR: You've hit your usage limit. Try again at Nov 27th, 2026 9:05 AM."
+        "ERROR: You've hit your usage limit. Try again at Feb 30th, 2027 9:05 AM."
+        "ERROR: You've hit your usage limit. Try again in 32 days."
+        "ERROR: You've hit your usage limit. Try again later."
+        "HTTP 401 Unauthorized"
+    )
+    want_ttls=(720 39900 86400 46080 5580 41880 164280 8040 562201 "" "" "" "" "")
+    for line in "${lines[@]}"; do
+        got_ttls+=("$(TZ=UTC octo_quota_reset_ttl "$line" "$now")")
+    done
+    got_ttls+=("$(TZ=UTC octo_quota_reset_ttl "ERROR: You've hit your usage limit. Try again at 11:28 AM." "$(( now + 30 ))")")
+    want_ttls+=(60)
+    got_ttls+=("$(TZ=America/New_York octo_quota_reset_ttl "ERROR: You've hit your usage limit. Try again at 3 AM." 1772949600)")
+    want_ttls+=(3660)
+    # 01:10 EDT, 01:45 EDT, and 01:10 EST on the fall-back day.
+    for now in 1793509800 1793511900 1793513400; do
+        got_ttls+=("$(TZ=America/New_York octo_quota_reset_ttl "ERROR: You've hit your usage limit. Try again at 1:30 AM." "$now")")
+    done
+    want_ttls+=(1260 2760 1260)
+    for i in "${!want_ttls[@]}"; do
+        if [[ "${got_ttls[$i]}" != "${want_ttls[$i]}" ]]; then
+            test_fail "case $i: expected '${want_ttls[$i]}', got '${got_ttls[$i]}'"
+            return
+        fi
+    done
+    test_pass
+}
+
+test_mark_after_exit_uses_the_reset_window() {
+    test_case "a quota mark after exit expires with the named window, else the default"
+    local errf="$FIXTURE/x-err.txt" outf="$FIXTURE/x-out.txt" meta ttl_relative ttl_none
+    meta="$(octo_quota_dead_meta_file)"
+    : > "$outf"
+    octo_quota_clear_dead relprov
+    printf '%s\n' "ERROR: You've hit your usage limit. Try again in 2h13m." > "$errf"
+    quota_watcher_mark_after_exit 1 "$errf" "$outf" relprov
+    ttl_relative="$(grep "^relprov	" "$meta" 2>/dev/null | cut -f3)" || ttl_relative=""
+    octo_quota_clear_dead nohintprov
+    printf '%s\n' "ERROR: You've hit your usage limit." > "$errf"
+    quota_watcher_mark_after_exit 1 "$errf" "$outf" nohintprov
+    ttl_none="$(grep "^nohintprov	" "$meta" 2>/dev/null | cut -f3)" || ttl_none=""
+    if [[ "$ttl_relative" == 8040 && "$ttl_none" == default ]] && \
+       octo_quota_is_dead relprov && octo_quota_is_dead nohintprov; then
+        test_pass
+    else
+        test_fail "relative ttl='$ttl_relative' no-hint ttl='$ttl_none'"
+    fi
+}
+
+test_post_exit_reset_refines_default_mark() {
+    test_case "a post-exit reset replaces a default mark and preserves a known window"
+    if (
+        WORKSPACE_DIR="$FIXTURE/refine-default"
+        local errf="$FIXTURE/refine.err" meta
+        meta="$(octo_quota_dead_meta_file)"
+        printf 'HTTP 401 Unauthorized\n' > "$errf"
+        quota_watcher_mark_after_exit 1 "$errf" /dev/null codex &&
+            grep -q $'^codex\t[0-9]*\tdefault$' "$meta" || exit 1
+
+        printf "ERROR: You've hit your usage limit. Try again in 2 minutes.\n" > "$errf"
+        quota_watcher_mark_after_exit 1 "$errf" /dev/null codex &&
+            grep -q $'^codex\t[0-9]*\t180$' "$meta" || exit 1
+
+        printf "ERROR: You've hit your usage limit. Try again in 3 minutes.\n" > "$errf"
+        quota_watcher_mark_after_exit 1 "$errf" /dev/null codex &&
+            grep -q $'^codex\t[0-9]*\t180$' "$meta"
+    ); then
+        test_pass
+    else
+        test_fail "post-exit evidence did not retain the most precise active reset"
+    fi
+}
+
+test_quota_metadata_failure_preserves_membership() {
+    test_case "a sidecar publication failure records a fresh default without renewing legacy marks"
+    if (
+        WORKSPACE_DIR="$FIXTURE/sidecar failure's cache"
+        local f primary_meta fail_meta=1
+        f="$(octo_quota_dead_file)"
+        primary_meta="$(octo_quota_dead_meta_file)"
+        octo_quota_mark_dead codex 1 || exit 1
+        printf 'codex\t1\t1\n' > "$primary_meta"
+        printf 'legacy\n' >> "$f"
+        touch -t 202001010000 "$f"
+        octo_quota_is_dead codex && exit 1
+        mv() {
+            [[ "$fail_meta" == 0 || "$2" != "$primary_meta" ]] || return 1
+            command mv "$@"
+        }
+        ! octo_quota_mark_dead codex 120 2> "$FIXTURE/sidecar-error" || exit 1
+        grep -qxF codex "$f" && octo_quota_is_dead codex && ! octo_quota_is_dead legacy &&
+            [[ "$(octo_quota_dead_marked_at codex)" =~ ^[0-9]{10,}$ && ! -e "$primary_meta.lock" ]] &&
+            grep -Fq 'could not update expiry metadata' "$FIXTURE/sidecar-error" || exit 1
+        fail_meta=0
+        octo_quota_mark_dead codex 120 && octo_quota_is_dead codex &&
+            grep -q $'^codex\t[0-9]*\t120$' "$primary_meta" &&
+            ! grep -q $'^codex\t' "$primary_meta.fallback" || exit 1
+
+        # Clear removes an active fallback as well as the compatibility marker.
+        fail_meta=1
+        ! octo_quota_mark_dead newprov 120 2> "$FIXTURE/sidecar-error" &&
+            octo_quota_is_dead newprov || exit 1
+        fail_meta=0
+        octo_quota_clear_dead newprov && ! octo_quota_is_dead newprov &&
+            ! grep -q $'^newprov\t' "$primary_meta.fallback" && [[ ! -e "$primary_meta.lock" ]]
+    ); then
+        test_pass
+    else
+        test_fail "fallback expiry, legacy isolation or cache recovery was incorrect"
+    fi
+}
+
+test_hintless_failure_replaces_expired_reset() {
+    test_case "a new hintless failure refreshes an expired quota mark"
+    local f meta errf="$FIXTURE/expired.err"
+    f="$(octo_quota_dead_file)"
+    meta="$(octo_quota_dead_meta_file)"
+    octo_quota_mark_dead expiredprov 1
+    printf 'expiredprov\t1\t1\n' > "$meta"
+    touch -t 202001010000 "$f"
+    if octo_quota_is_dead expiredprov; then
+        test_fail "expired reset was still active"
+        return
+    fi
+    printf 'HTTP 401 Unauthorized\n' > "$errf"
+    quota_watcher_mark_after_exit 1 "$errf" /dev/null expiredprov
+    if octo_quota_is_dead expiredprov && grep -q $'^expiredprov\t[0-9]*\tdefault$' "$meta"; then
+        test_pass
+    else
+        test_fail "the new failure did not replace the expired reset with a fresh default mark"
+    fi
+}
+
+test_hintless_mark_preserves_other_windows() {
+    test_case "a hintless mark leaves an expired legacy provider eligible and preserves an active reset"
+    if (
+        WORKSPACE_DIR="$FIXTURE/legacy"
+        local f meta
+        f="$(octo_quota_dead_file)"
+        meta="$(octo_quota_dead_meta_file)"
+        mkdir -p "${f%/*}"
+        printf '%s\n' legacy > "$f"
+        touch -t 202001010000 "$f"
+        octo_quota_mark_dead active 0 && octo_quota_mark_dead active && octo_quota_mark_dead recent &&
+            octo_quota_is_dead active && octo_quota_is_dead recent && ! octo_quota_is_dead legacy &&
+            grep -q $'^active\t[0-9]*\t0$' "$meta"
+    ); then
+        test_pass
+    else
+        test_fail "a fresh mark changed another provider's eligibility or shortened an active reset"
+    fi
+}
+
+test_quota_lock_failure_is_reported() {
+    test_case "mark and clear report lock failure without changing the cache"
+    if (
+        WORKSPACE_DIR="$FIXTURE/lock-failure"
+        octo_quota_mark_dead original 0 || exit 1
+        _octo_event_lock() { return 75; }
+        ! octo_quota_mark_dead blocked 120 2> "$FIXTURE/mark-error" &&
+            ! octo_quota_clear_dead original 2> "$FIXTURE/clear-error" &&
+            grep -Fq 'could not acquire the cache lock' "$FIXTURE/mark-error" &&
+            grep -Fq 'could not acquire the cache lock' "$FIXTURE/clear-error" &&
+            octo_quota_is_dead original && ! octo_quota_is_dead blocked
+    ); then
+        test_pass
+    else
+        test_fail "lock refusal must be visible and leave persisted marks alone"
+    fi
+}
+
+test_concurrent_marks_keep_both_reset_windows() {
+    test_case "concurrent marks preserve both reset windows"
+    local cache_meta barrier="$FIXTURE/quota-writers" first second
+    cache_meta="$(octo_quota_dead_meta_file)"
+    mkdir -p "$barrier"
+    (
+        mv() {
+            if [[ "${2:-}" == "$cache_meta" ]]; then
+                : > "$barrier/first-ready"
+                local i
+                for (( i=0; i<150; i++ )); do
+                    [[ ! -f "$barrier/second-blocked" ]] || break
+                    sleep 0.02
+                done
+                [[ -f "$barrier/second-blocked" ]] || return 1
+            fi
+            command mv "$@"
+        }
+        octo_quota_mark_dead firstwriter 111
+    ) &
+    first=$!
+    local i
+    for (( i=0; i<100; i++ )); do
+        [[ ! -f "$barrier/first-ready" ]] || break
+        sleep 0.02
+    done
+    if [[ ! -f "$barrier/first-ready" ]]; then
+        wait "$first" || true
+        test_fail "first writer failed to reach the publication barrier"
+        return
+    fi
+    (
+        python3() {
+            local status=0
+            command python3 "$@" || status=$?
+            if [[ "$status" == 75 && "${2:-}" == "$cache_meta.lock" ]]; then
+                : > "$barrier/second-blocked"
+            fi
+            return "$status"
+        }
+        octo_quota_mark_dead secondwriter 222
+    ) &
+    second=$!
+    local status=0
+    wait "$first" || status=1
+    wait "$second" || status=1
+    if [[ "$status" == 0 && -f "$barrier/second-blocked" ]] &&
+       grep -q $'^firstwriter\t[0-9]*\t111$' "$cache_meta" &&
+       grep -q $'^secondwriter\t[0-9]*\t222$' "$cache_meta"; then
+        test_pass
+    else
+        test_fail "a concurrent writer lost a reset window"
+    fi
+}
+
+test_codex_env_retains_timezone() {
+    test_case "Codex's isolated process sees the quota parser timezone"
+    local received
+    received="$(CODEX_HOME="$FIXTURE/empty-codex" bash -c '
+        cd "$1" || exit 1
+        source scripts/lib/validation.sh
+        source scripts/lib/provider-routing.sh
+        resolve_provider_env() { :; }
+        TZ=Pacific/Honolulu
+        build_provider_env codex
+        "${PROVIDER_ENV_ARRAY[@]}" bash -c '\''printf "%s\n" "${TZ:-unset}"'\''
+    ' _ "$PROJECT_ROOT")"
+    if [[ "$received" == Pacific/Honolulu ]]; then test_pass
+    else test_fail "Codex received the timezone '$received'"; fi
 }
 
 test_is_agent_available_skips_dead() {
@@ -161,8 +471,8 @@ test_quota_dead_mark_expires() {
         test_fail "fresh mark should read as dead"
         return
     fi
-    # Age the marker well past the default TTL.
-    touch -t 202001010000 "$f"
+    # Age this provider's row well past the default TTL.
+    printf 'ttl-probe\t1\tdefault\n' > "$(octo_quota_dead_meta_file)"
     if octo_quota_is_dead "ttl-probe"; then
         test_fail "stale mark still reads as dead — provider would never recover"
         return
@@ -451,7 +761,7 @@ test_quota_cleanup_retries_refusal() {
                 [[ "$mode" == recover && "$(wc -l < "$retry_dir/attempts")" -ge 3 ]] || return 1
                 kill "$1"
             }
-            octo_quota_mark_dead() { printf 'dead\n' >> "$retry_dir/dead"; }
+            _octo_quota_mark() { printf 'dead\n' >> "$retry_dir/dead"; }
             log() { printf '%s\n' "$1" >> "$retry_dir/log"; }
             command sleep 30 &
             target=$!
@@ -505,6 +815,17 @@ test_pattern_matches_terminal_errors
 test_watcher_marks_dead_on_match
 test_watcher_records_the_line_it_fast_failed_on
 test_reset_hint_reads_provider_windows
+test_watcher_uses_one_diagnostic
+test_reset_deadline_survives_lock_delay
+test_reset_ttl_counts_to_the_named_reset
+test_mark_after_exit_uses_the_reset_window
+test_post_exit_reset_refines_default_mark
+test_quota_metadata_failure_preserves_membership
+test_hintless_failure_replaces_expired_reset
+test_hintless_mark_preserves_other_windows
+test_quota_lock_failure_is_reported
+test_concurrent_marks_keep_both_reset_windows
+test_codex_env_retains_timezone
 test_is_agent_available_skips_dead
 test_retired_gemini_timeout_override_absent
 test_pattern_matches_agy_and_gemini_terminal_errors
