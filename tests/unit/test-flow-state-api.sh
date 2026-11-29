@@ -312,6 +312,25 @@ if (
     [[ "$failures" -eq 0 ]]
 ); then test_pass; else test_fail "invalid saved data reached the state report"; fi
 
+test_case "Conditional Markdown export preserves the previous report when required fields cannot render"
+if (
+    export OCTOPUS_WORKFLOW_STATE_DIR="$TEST_TMP_DIR/markdown-render-failure"
+    mkdir -p "$OCTOPUS_WORKFLOW_STATE_DIR"
+    printf '{"metrics":"invalid"}\n' > "$OCTOPUS_WORKFLOW_STATE_DIR/state.json"
+    printf 'Previous report\n' > "$TEST_TMP_DIR/previous-render.md"
+    cp "$TEST_TMP_DIR/previous-render.md" "$OCTOPUS_WORKFLOW_STATE_DIR/STATE.md"
+
+    rc=0
+    bash -c '
+        source "$1"
+        if write_state_md; then exit 0; else exit $?; fi
+    ' test "$PROJECT_ROOT/scripts/state-manager.sh" > "$TEST_TMP_DIR/render.out" 2> "$TEST_TMP_DIR/render.err" || rc=$?
+
+    [[ "$rc" -ne 0 && ! -s "$TEST_TMP_DIR/render.out" ]] &&
+        grep -Fq 'phases_completed' "$TEST_TMP_DIR/render.err" &&
+        cmp -s "$TEST_TMP_DIR/previous-render.md" "$OCTOPUS_WORKFLOW_STATE_DIR/STATE.md"
+); then test_pass; else test_fail "a failed render replaced the previous report"; fi
+
 test_case "JSON state initialization reports a blocked destination as a failure"
 blocked_state="$TEST_TMP_DIR/blocked-json-state"
 mkdir -p "$blocked_state/state.json"

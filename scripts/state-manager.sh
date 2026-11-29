@@ -489,11 +489,11 @@ write_state_md() {
     state_json=$(read_state) || return 1
     local wf ph start pc et
 
-    wf=$(jq -r '.current_workflow // "none"' <<< "$state_json")
-    ph=$(jq -r '.current_phase // "none"' <<< "$state_json")
-    start=$(jq -r '.session_start // "unknown"' <<< "$state_json")
-    pc=$(jq -r '.metrics.phases_completed // 0' <<< "$state_json")
-    et=$(jq -r '.metrics.total_execution_time_minutes // 0' <<< "$state_json")
+    wf=$(jq -r '.current_workflow // "none"' <<< "$state_json") || return 1
+    ph=$(jq -r '.current_phase // "none"' <<< "$state_json") || return 1
+    start=$(jq -r '.session_start // "unknown"' <<< "$state_json") || return 1
+    pc=$(jq -r '.metrics.phases_completed // 0' <<< "$state_json") || return 1
+    et=$(jq -r '.metrics.total_execution_time_minutes // 0' <<< "$state_json") || return 1
 
     local provider_usage decisions active_blockers phase_context
 
