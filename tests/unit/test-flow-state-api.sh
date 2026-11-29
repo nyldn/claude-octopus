@@ -346,7 +346,8 @@ else
 fi
 
 state_manager="$PROJECT_ROOT/scripts/state-manager.sh"
-for invalid_sample in '' 'null' '42' '[]' $'{}\n{}' '{' $'{"legacy":"\377"}'; do
+for invalid_sample in '' 'null' '42' '[]' $'{}\n{}' '{' $'{"legacy":"\377"}' \
+    '{"legacy":NaN}' '{"legacy":Infinity}'; do
     test_case "JSON state rejects and archives $(printf '%q' "$invalid_sample")"
     invalid_state="$(mktemp -d "$TEST_TMP_DIR/invalid-json.XXXXXX")"
     printf '%s' "$invalid_sample" > "$invalid_state/state.json"

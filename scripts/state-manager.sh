@@ -105,14 +105,26 @@ LOCK
 # Validate and optionally emit the same bytes, even if a writer replaces the path.
 validate_state_json() {
     python3 -I - "$1" "${2:-}" <<'PY'
+import json
 import subprocess
 import sys
+
+
+def reject_non_json_number(value):
+    raise ValueError(value)
+
 
 try:
     with open(sys.argv[1], "rb") as state:
         data = state.read()
-    # jq replaces malformed UTF-8 before parsing. Reject it before that can happen.
-    data.decode("utf-8")
+    # jq replaces malformed UTF-8 and accepts some non-JSON number literals.
+    # Validate the document syntax before checking the shape with jq.
+    json.loads(
+        data.decode("utf-8-sig"),
+        parse_constant=reject_non_json_number,
+        parse_int=str,
+        parse_float=str,
+    )
     result = subprocess.run(
         ["jq", "-eRs", '(try fromjson catch null) | type == "object"'],
         input=data,
@@ -121,7 +133,7 @@ try:
     if result.returncode == 0 and sys.argv[2] == "print":
         sys.stdout.buffer.write(data)
         sys.stdout.buffer.flush()
-except UnicodeDecodeError:
+except (ValueError, RecursionError):
     sys.exit(1)
 except OSError:
     sys.exit(2)
