@@ -2,10 +2,29 @@
 
 ## [Unreleased]
 
+### Added
+
+- Spec asks a fresh reader to restate the draft and flag gaps before handoff.
+  Staged Review assigns its spec check to a separate reader. Design Lineage
+  can compare the latest saved design in each chain with the current code.
+  Review Response records a decision for each finding and escalates after
+  one re-review round. ([#1477](https://github.com/nyldn/claude-octopus/pull/1477))
+
 ### Fixed
 
+- Design Shotgun counts usable design directions and keeps the run incomplete
+  when fewer than the requested number arrived.
+  ([#1484](https://github.com/nyldn/claude-octopus/pull/1484))
 - Design Lineage reads revision links from frontmatter and reports missing or
   cyclic revisions as incomplete history.
+  ([#1485](https://github.com/nyldn/claude-octopus/pull/1485))
+- Resume uses the installed project-state helper on Claude Code and Codex.
+  ([#1486](https://github.com/nyldn/claude-octopus/pull/1486))
+- Define leaves the phase incomplete if it cannot read the validated report.
+  ([#1487](https://github.com/nyldn/claude-octopus/pull/1487))
+
+These fixes address parts of
+[#1304](https://github.com/nyldn/claude-octopus/issues/1304).
 
 ## [11.30.8] - 2026-11-28
 

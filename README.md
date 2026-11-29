@@ -97,6 +97,12 @@ Debate checks whether Sonnet can join before dispatch, and the Council verdict
 starter reads the run you select. Develop explains why it rejected a fallback
 task plan, and Visual Feedback sends new component work to Develop.
 
+Spec and Staged Review use fresh readers for key checks. Design Lineage can
+compare saved designs with current code and flags incomplete revision history.
+Design Shotgun counts usable directions. Resume reads saved project state
+through the installed helper, and Define checks its validated report before
+recording completion.
+
 <!-- BEGIN CURRENT RELEASE -->
 > 🆕 **v11.30.8 — Honor provider quota resets, explain rejected fallback plans, and use the selected Council result.**
 >
