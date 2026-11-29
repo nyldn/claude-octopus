@@ -104,10 +104,11 @@ creating fresh state. Recoveries in the same second use numbered suffixes so
 earlier copies remain available for inspection.
 
 Octopus expects one UTF-8 JSON object in `state.json`. Workflow updates stop
-when validation fails and preserve the saved file and its backup. If Octopus
-cannot complete validation during initialization, it leaves the file in place
-and reports the error. When you see that error, check that the state file is
-readable and that Python 3 and `jq` are available before retrying.
+when validation fails and preserve the saved file and its backup. State
+queries also report an error if the file is corrupt or the path points to
+a directory or broken link. If Octopus cannot complete validation during
+initialization, it leaves the file in place. In that case, check that the state
+file is readable and that Python 3 and `jq` are available before retrying.
 
 ## Learned file hints and provider history
 

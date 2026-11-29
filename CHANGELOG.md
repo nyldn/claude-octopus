@@ -10,6 +10,9 @@
 - Workflow updates report invalid saved state and preserve the original file
   and its backup.
   ([#1491](https://github.com/nyldn/claude-octopus/pull/1491))
+- Workflow queries report corrupt or unusable saved state before returning
+  phase, decision, or summary data.
+  ([#1492](https://github.com/nyldn/claude-octopus/pull/1492))
 - Context checks and cost estimates use corrected OpenAI API metadata for
   GPT-5.4 and GPT-5.5, including their Pro versions. Dated snapshots keep their
   exact model ID when explicitly selected. GPT-5.5 Pro estimates account for
