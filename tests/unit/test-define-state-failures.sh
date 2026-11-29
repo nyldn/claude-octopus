@@ -86,6 +86,73 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
 print(f'{checked}/{checked} production recipe controls passed')
 PY_CONTROLS
 then test_pass; else test_fail "Define continued after a failed state operation"; fi
+
+test_case "a fresh shell cannot save Define state without the validated report"
+if python3 -I - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_REPORT'
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+root = Path(sys.argv[1])
+failures = []
+checked = 0
+for tree in ('.claude/skills', 'skills', 'codex-skills'):
+    entry = root / tree / 'flow-define/SKILL.md'
+    if not entry.exists() and tree == 'codex-skills':
+        continue
+    skill = entry.read_text()
+    for step in ('### STEP 6:', '## Post-Definition: State Update'):
+        section = skill.split(step, 1)[1]
+        recipe = re.search(r'```bash\n(.*?)\n```', section, re.S)[1]
+        for report in ('unset', 'missing', 'empty', 'directory', 'valid'):
+            with tempfile.TemporaryDirectory(dir=sys.argv[2]) as temporary:
+                directory = Path(temporary)
+                scripts = directory / 'scripts'
+                scripts.mkdir()
+                calls = directory / 'calls'
+                helper = ('#!/bin/sh\n'
+                          'if [ "$1" = update_roadmap ]; then\n'
+                          '  [ "$2" = --from-synthesis ] && [ "$3" = "$SYNTHESIS_FILE" ] &&\n'
+                          '    [ -f "$3" ] && [ -r "$3" ] && [ -s "$3" ] || exit 1\n'
+                          'fi\n'
+                          'printf "%s\\n" "$1" >> "$STATE_CALLS"\n')
+                for script in ('state-manager.sh', 'octo-state.sh'):
+                    (scripts / script).write_text(helper)
+                    (scripts / script).chmod(0o755)
+                source = directory / 'validated report.md'
+                if report == 'directory':
+                    source.mkdir()
+                elif report == 'empty':
+                    source.touch()
+                elif report == 'valid':
+                    source.write_text('## Problem Definition\nPersist requirements.\n')
+                env = dict(os.environ, CLAUDE_PLUGIN_ROOT=str(directory),
+                           CODEX_PLUGIN_ROOT=str(directory), STATE_CALLS=str(calls))
+                env.pop('SYNTHESIS_FILE', None)
+                if report != 'unset':
+                    env['SYNTHESIS_FILE'] = str(source)
+                for shell_options in ([], ['-euo', 'pipefail']):
+                    calls.unlink(missing_ok=True)
+                    result = subprocess.run(['bash', *shell_options, '-c', recipe], cwd=directory, env=env,
+                                            capture_output=True, text=True, timeout=10)
+                    expected = []
+                    if report == 'valid':
+                        expected = (['update_context', 'update_metrics'] if step.startswith('###')
+                                    else ['update_roadmap', 'update_state'])
+                    actual = calls.read_text().splitlines() if calls.exists() else []
+                    if actual != expected or (result.returncode == 0) != (report == 'valid'):
+                        failures.append(f'{tree}, {step}, {report}, {shell_options}: '
+                                        f'exit={result.returncode}, writes={actual}, stderr={result.stderr.strip()}')
+                    checked += 1
+if failures:
+    raise SystemExit(f'{len(failures)}/{checked} controls failed:\n' + '\n'.join(failures))
+print(f'{checked}/{checked} report readback controls passed')
+PY_REPORT
+then test_pass; else test_fail "Define saved state after losing its validated report"; fi
+
 test_case "real oversized context does not increment completion; ordinary context persists"
 if python3 -I - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_REAL'
 import json
