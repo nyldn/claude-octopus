@@ -101,6 +101,70 @@ while True:
 LOCK
 }
 
+# Status 1 means corrupt data. Other failures leave the saved file in place.
+# Validate and optionally emit the same bytes, even if a writer replaces the path.
+validate_state_json() {
+    local validator_status=0
+    python3 -I - "$1" "${2:-}" <<'PY' || validator_status=$?
+import json
+import os
+import subprocess
+import sys
+
+
+def reject_non_json_number(value):
+    raise ValueError(value)
+
+
+try:
+    with open(sys.argv[1], "rb") as state:
+        data = state.read()
+    # jq replaces malformed UTF-8 and accepts some non-JSON number literals.
+    # Validate the document syntax before checking the shape with jq.
+    json.loads(
+        data.decode("utf-8-sig"),
+        parse_constant=reject_non_json_number,
+        parse_int=str,
+        parse_float=str,
+    )
+    result = subprocess.run(
+        ["jq", "-eRs", '(try fromjson catch null) | type == "object"'],
+        input=data,
+        stdout=subprocess.PIPE,
+    )
+    if result.returncode == 1 and result.stdout == b"false\n":
+        sys.exit(os.EX_DATAERR)
+    if result.returncode != 0 or result.stdout != b"true\n":
+        sys.exit(2)
+    if sys.argv[2] == "print":
+        sys.stdout.buffer.write(data)
+        sys.stdout.buffer.flush()
+except ValueError:
+    sys.exit(os.EX_DATAERR)
+except (OSError, RecursionError, MemoryError):
+    sys.exit(2)
+PY
+    # Only EX_DATAERR is an explicit corruption verdict. A crashed interpreter
+    # can also exit 1, so propagate it as a validator failure instead.
+    case "$validator_status" in
+        0) return 0 ;;
+        65) return 1 ;;
+        *) return 2 ;;
+    esac
+}
+
+# The caller holds the state-directory lock from name selection through the move.
+archive_corrupt_state() {
+    local backup_timestamp recovery_file archive_number=0
+    backup_timestamp="$(date +%s)" || return 1
+    recovery_file="${STATE_FILE}.corrupt.${backup_timestamp}"
+    while [[ -e "$recovery_file" || -L "$recovery_file" ]]; do
+        archive_number=$((archive_number + 1))
+        recovery_file="${STATE_FILE}.corrupt.${backup_timestamp}.${archive_number}"
+    done
+    mv "$STATE_FILE" "$recovery_file"
+}
+
 # Initialize state file with default structure
 init_state() (
     mkdir -p "$STATE_DIR" || return 1
@@ -113,21 +177,14 @@ init_state() (
 
     # If state file already exists, validate it
     if [ -f "$STATE_FILE" ]; then
-        if jq empty "$STATE_FILE" 2>/dev/null; then
+        if validate_state_json "$STATE_FILE"; then
             success "State file already exists and is valid"
             return 0
-        else
-            warning "State file is corrupted, backing up and recreating"
-            local backup_timestamp recovery_file archive_number=0
-            backup_timestamp="$(date +%s)" || return 1
-            recovery_file="${STATE_FILE}.corrupt.${backup_timestamp}"
-            # The state-directory lock protects name selection through the move.
-            while [[ -e "$recovery_file" || -L "$recovery_file" ]]; do
-                archive_number=$((archive_number + 1))
-                recovery_file="${STATE_FILE}.corrupt.${backup_timestamp}.${archive_number}"
-            done
-            mv "$STATE_FILE" "$recovery_file" || return 1
+        elif [[ "$?" -ne 1 ]]; then
+            error "Could not validate workflow state: $STATE_FILE"
         fi
+        warning "State file is corrupted, backing up and recreating"
+        archive_corrupt_state || return 1
     fi
 
     # Generate a stable project ID without assuming GNU md5sum is installed.
@@ -176,11 +233,13 @@ read_state() {
         error "State file not found. Run 'init_state' first."
     fi
 
-    if ! jq empty "$STATE_FILE" 2>/dev/null; then
+    if validate_state_json "$STATE_FILE" print; then
+        return 0
+    elif [[ "$?" -eq 1 ]]; then
         error "State file is corrupted"
+    else
+        error "Could not validate workflow state: $STATE_FILE"
     fi
-
-    cat "$STATE_FILE"
 }
 
 # Get current phase
@@ -208,7 +267,7 @@ atomic_write() {
     local content="$1" temp_file
     temp_file="$(mktemp "${STATE_FILE}.tmp.XXXXXX")" || return 1
     if ! printf '%s\n' "$content" > "$temp_file" ||
-       ! jq -es 'length == 1 and (.[0] | type == "object")' "$temp_file" >/dev/null; then
+       ! validate_state_json "$temp_file"; then
         rm -f "$temp_file"
         printf '%s\n' 'ERROR: Could not prepare valid workflow state JSON' >&2
         return 1
