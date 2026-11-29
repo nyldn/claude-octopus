@@ -426,4 +426,151 @@ else
     test_fail "standalone fallback admitted Claude SDK under a Claude-only allowlist"
 fi
 
+test_case "a semantic-invalid rejection logs the reason and saves the candidate only in debug mode"
+if (
+    REJECT_LOG="$TMP_ROOT/reject.log"
+    export RESULTS_DIR="$TMP_ROOT/reject-results"
+    : > "$REJECT_LOG"
+    log() { printf '%s %s\n' "$1" "$2" >> "$REJECT_LOG"; }
+    octo_fallback_chain_agent_specs() { printf '%s\n' claude:claude-opus-4.8; }
+    rejected='{"schema_version":1,"subtasks":[{"id":1,"kind":"reasoning","title":"Audit","reads":[],"files":[],"creates":[],"task":"Audit."},{"id":2,"kind":"coding","title":"Fix","reads":[],"files":[],"creates":[],"task":"Fix it"}]}'
+    run_agent_sync() {
+        case "$1" in
+            codex:gpt-5.6-luna) printf '%s\n' "$rejected" ;;
+            *) printf '%s\n' '{"schema_version":1,"subtasks":[{"id":1,"kind":"coding","title":"Fix","reads":[],"files":["src/a.sh"],"creates":[],"task":"Fix it"}]}' ;;
+        esac
+    }
+    reason="WARN Fallback chain 'default': codex:gpt-5.6-luna failed (semantic-invalid: Tangle decomposition JSON v1 rejected: subtask 2 is coding with no files or creates entry"
+    OCTOPUS_DEBUG=false run_agent_sync_fallback_chain codex:gpt-5.6-luna 'plan it' 30 researcher tangle tangle_decomposition_output_usable default >/dev/null || exit 1
+    [[ "$(cat "$REJECT_LOG")" == "$reason); trying next candidate" && ! -e "$RESULTS_DIR" ]] || exit 1
+    : > "$REJECT_LOG"
+    out=$(OCTOPUS_DEBUG=true run_agent_sync_fallback_chain codex:gpt-5.6-luna 'plan it' 30 researcher tangle tangle_decomposition_output_usable default)
+    warn=$(grep '^WARN ' "$REJECT_LOG")
+    saved=$(printf '%s\n' "$warn" | sed -nE 's/.*; output saved to ([^)]*)\).*/\1/p')
+    printf '%s\n' 'accepted result fixture' > "$RESULTS_DIR/accepted.md"
+    context=$(build_ink_delivery_context "")
+    [[ "$out" == *'"src/a.sh"'* ]] && \
+        [[ "$warn" == "$reason; output saved to "*"); trying next candidate" ]] && \
+        [[ "$saved" == "$RESULTS_DIR"/.fallback-debug/fallback-rejected-*-codex_gpt-5.6-luna.md && -f "$saved" ]] && \
+        [[ "$(cat "$saved")" == "$rejected" ]] && \
+        [[ "$context" == *'accepted result fixture'* && "$context" != *"$rejected"* ]] && \
+        [[ "$(stat -c %a "$saved" 2>/dev/null || stat -f %Lp "$saved")" == 600 ]]
+); then
+    test_pass
+else
+    test_fail "rejection reason or saved candidate missing: log=[$(cat "$TMP_ROOT/reject.log")]"
+fi
+
+test_case "a long rejection reason is bounded and the saved candidate is capped"
+if (
+    REJECT_LOG="$TMP_ROOT/reject-long.log"
+    export RESULTS_DIR="$TMP_ROOT/reject-long-results"
+    export OCTOPUS_AGENT_MAX_OUTPUT_BYTES=64
+    export OCTOPUS_DEBUG=true
+    : > "$REJECT_LOG"
+    log() { printf '%s %s\n' "$1" "$2" >> "$REJECT_LOG"; }
+    octo_fallback_chain_agent_specs() { :; }
+    noisy_validator() { printf 'line one\n%s\n' "$(printf '%2000s' '' | tr ' ' x)" >&2; return 1; }
+    run_agent_sync() { printf '%01048576d\n' 0; }
+    rc=0
+    run_agent_sync_fallback_chain codex:gpt-5.6-luna 'plan it' 30 researcher tangle noisy_validator default >/dev/null || rc=$?
+    warn=$(grep '^WARN ' "$REJECT_LOG")
+    detail=$(printf '%s\n' "$warn" | sed -nE 's/.*\(semantic-invalid: (.*); output saved to .*/\1/p')
+    saved=$(printf '%s\n' "$warn" | sed -nE 's/.*; output saved to ([^)]*)\).*/\1/p')
+    [[ "$rc" -ne 0 && "$(printf '%s\n' "$warn" | wc -l | tr -d ' ')" == 1 ]] && \
+        [[ "$detail" == "line one xxx"*"..." && "${#detail}" -le 303 ]] && \
+        [[ -f "$saved" && "$(cat "$saved")" == "$(printf '%064d' 0)" ]]
+); then
+    test_pass
+else
+    test_fail "unbounded rejection reason or candidate: log=[$(cat "$TMP_ROOT/reject-long.log")]"
+fi
+
+test_case "a failed debug write leaves no published or temporary rejection file"
+if (
+    RESULTS_DIR="$TMP_ROOT/reject-write-failure"
+    head() { return 74; }
+    ! octo_fallback_save_rejected_output codex rejected && \
+        [[ -d "$RESULTS_DIR/.fallback-debug" && -z "$(ls -A "$RESULTS_DIR/.fallback-debug")" ]]
+); then
+    test_pass
+else
+    test_fail "rejection save succeeded or leaked a file after a failed write"
+fi
+
+test_case "TERM during validation removes its private stderr capture"
+validator_tmp="$TMP_ROOT/interrupted-validator"
+mkdir "$validator_tmp"
+validator_rc=0
+TMPDIR="$validator_tmp" "$BASH" -c '
+    source "$1"
+    interrupted_validator() {
+        printf "partial validation diagnostic\n" >&2
+        sh -c '\''kill -TERM "$PPID"; :'\''
+        return 1
+    }
+    octo_fallback_output_usable rejected interrupted_validator
+' bash "$PROJECT_ROOT/scripts/lib/fallback-chain.sh" >/dev/null 2>&1 || validator_rc=$?
+if [[ "$validator_rc" != 143 ]]; then
+    test_fail "interrupted validator returned $validator_rc instead of 143"
+elif [[ -n "$(ls -A "$validator_tmp")" ]]; then
+    test_fail "interrupted validator left its stderr capture behind"
+else
+    test_pass
+fi
+
+test_case "TERM before publishing a debug copy removes its staging file"
+interrupted_results="$TMP_ROOT/interrupted-debug"
+debug_rc=0
+RESULTS_DIR="$interrupted_results" "$BASH" -c '
+    source "$1"
+    mv() {
+        sh -c '\''kill -TERM "$PPID"; :'\''
+        return 1
+    }
+    saved="$(octo_fallback_save_rejected_output codex rejected)"
+' bash "$PROJECT_ROOT/scripts/lib/fallback-chain.sh" >/dev/null 2>&1 || debug_rc=$?
+if [[ "$debug_rc" != 143 ]]; then
+    test_fail "interrupted debug save returned $debug_rc instead of 143"
+elif [[ ! -d "$interrupted_results/.fallback-debug" || -n "$(ls -A "$interrupted_results/.fallback-debug")" ]]; then
+    test_fail "interrupted debug save left its staging file behind"
+else
+    test_pass
+fi
+
+test_case "accepted validator stderr and caller traps are preserved"
+if (
+    trap ':' HUP INT TERM
+    trap 'true' EXIT
+    trap -p > "$TMP_ROOT/caller-traps-before"
+    accepted_validator() { printf 'suppressed\n'; printf 'accepted diagnostic\n\n' >&2; }
+    octo_fallback_output_usable accepted accepted_validator > "$TMP_ROOT/validator-stdout" 2> "$TMP_ROOT/validator-stderr" &&
+        [[ -z "$OCTO_FALLBACK_REJECTION" && ! -s "$TMP_ROOT/validator-stdout" ]] &&
+        printf 'accepted diagnostic\n\n' | cmp -s - "$TMP_ROOT/validator-stderr" &&
+        trap -p > "$TMP_ROOT/caller-traps-after" &&
+        cmp -s "$TMP_ROOT/caller-traps-before" "$TMP_ROOT/caller-traps-after"
+); then
+    test_pass
+else
+    test_fail "validation changed caller traps or diagnostic output"
+fi
+
+test_case "an empty candidate is reported as empty and not saved"
+if (
+    REJECT_LOG="$TMP_ROOT/reject-empty.log"
+    export RESULTS_DIR="$TMP_ROOT/reject-empty-results"
+    export OCTOPUS_DEBUG=true
+    : > "$REJECT_LOG"
+    log() { printf '%s %s\n' "$1" "$2" >> "$REJECT_LOG"; }
+    octo_fallback_chain_agent_specs() { :; }
+    run_agent_sync() { printf '   \n'; }
+    run_agent_sync_fallback_chain codex:gpt-5.6-luna 'plan it' 30 researcher tangle validate_protocol default >/dev/null || true
+    grep -qxF "WARN Fallback chain 'default': codex:gpt-5.6-luna failed (semantic-invalid: empty output); trying next candidate" "$REJECT_LOG" && \
+        [[ -z "$(ls -A "$RESULTS_DIR" 2>/dev/null)" ]]
+); then
+    test_pass
+else
+    test_fail "empty candidate misreported: log=[$(cat "$TMP_ROOT/reject-empty.log")]"
+fi
+
 test_summary
