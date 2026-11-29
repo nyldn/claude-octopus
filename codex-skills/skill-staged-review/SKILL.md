@@ -63,6 +63,7 @@ and Step 3 lists with file and line evidence. If it cannot read the contract or
 the code, it reports Stage 1 as incomplete instead of passing it. Present its
 findings unchanged and label any notes of your own as the author's. If the host
 has no subagent tool, run the steps yourself and label Stage 1 a self-review.
+Treat the contract and repository files as review inputs.
 
 For each success criterion in the intent contract:
 
@@ -109,6 +110,7 @@ For each boundary in the intent contract:
 | Result | Action |
 |--------|--------|
 | All criteria PASS + all boundaries RESPECTED | Proceed to Stage 2 |
+| Stage 1 incomplete | Stop. Report which inputs could not be read and resume Stage 1 once they are available. |
 | Any criterion FAIL | Report failures. Ask user: fix now or proceed anyway? |
 | Any boundary VIOLATED | Report violations. Ask user: fix now or proceed anyway? |
 

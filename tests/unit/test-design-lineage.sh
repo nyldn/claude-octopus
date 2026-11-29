@@ -325,6 +325,29 @@ for tree in skills .claude/skills codex-skills; do
     else
         test_fail "expected the two chain heads newest first, got: ${listed:-<none>}"
     fi
+
+    test_case "$tree drift check preserves a revision link when only the body is unreadable"
+    printf '\377\n' >> "$drift_dir/r-a-design-2.md"
+    touch -t 202601030101 "$drift_dir/r-a-design-2.md"
+    if listed=$(cd "$fixture/project" && HOME="$fixture/$tree-drift-home" bash -c "$drift") &&
+        [[ "$listed" == $'r-a-design-2.md\nr-b-design-1.md' ]]; then
+        test_pass
+    else
+        test_fail "unreadable body hid a revision link: ${listed:-<none>}"
+    fi
+
+    test_case "$tree drift check stops when an unreadable revision could hide a chain link"
+    printf '%s\n\377\n' '---' 'supersedes: r-a-design-1.md' > "$drift_dir/r-a-design-2.md"
+    if (cd "$fixture/project" && HOME="$fixture/$tree-drift-home" bash -c "$drift") \
+        > "$fixture/drift-out" 2> "$fixture/drift-error"; then
+        test_fail "expected discovery to stop at unreadable frontmatter"
+    elif [[ ! -s "$fixture/drift-out" ]] &&
+        grep -Fq "Incomplete: cannot read design metadata for 'r-a-design-2.md'" "$fixture/drift-error" &&
+        grep -Fq 'Revision chain selection incomplete' "$fixture/drift-error"; then
+        test_pass
+    else
+        test_fail "expected an incomplete revision diagnostic and no candidates"
+    fi
 done
 
 test_summary

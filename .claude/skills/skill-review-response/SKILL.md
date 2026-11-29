@@ -61,8 +61,8 @@ For each piece of feedback:
 
 ## Record Each Decision
 
-When a review has more than a couple of findings, keep one row per finding so
-none is dropped silently:
+Record a decision and its reason or evidence for every finding. For longer
+reviews, use one row per finding:
 
 | Finding | Decision | Reason or evidence |
 |---------|----------|--------------------|

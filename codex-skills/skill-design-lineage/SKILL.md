@@ -316,31 +316,57 @@ List the current design of each revision chain, newest first. A design named
 in another design's `supersedes` field is history and is skipped. At most ten
 designs are checked per run.
 
+The store is keyed by directory basename. Before comparing or writing a report,
+confirm that the selected designs belong to the current checkout. If their
+ownership is unclear, ask the user to confirm the design paths. If ownership
+cannot be confirmed, stop and report the affected paths as incomplete.
+
 ```bash
 SLUG=$(basename "$(git rev-parse --show-toplevel 2>/dev/null || pwd)")
 DESIGNS_DIR="${HOME}/.claude-octopus/designs/${SLUG}"
 
 DRIFT_DESIGNS=$(python3 -I - "$DESIGNS_DIR" <<'PY_DRIFT'
 from pathlib import Path
+import stat
 import sys
 
-designs, superseded = [], set()
-for design in Path(sys.argv[1]).glob("*-design-*.md"):
+root = Path(sys.argv[1])
+designs, superseded, incomplete = [], set(), []
+try:
+    candidates = sorted(path for path in root.iterdir() if path.match("*-design-*.md"))
+except FileNotFoundError:
+    candidates = []
+except OSError:
+    sys.exit(f"Revision chain selection incomplete: cannot list {str(root)!r}")
+
+for design in candidates:
     try:
-        if not design.is_file() or "\n" in design.name:
-            continue
-        with design.open(encoding="utf-8") as document:
-            if document.readline().rstrip("\n") != "---":
-                continue
-            for line in document:
-                line = line.rstrip("\n")
+        metadata = design.lstat()
+        if not stat.S_ISREG(metadata.st_mode) or "\n" in design.name:
+            raise ValueError("invalid design file")
+        # Decode one line at a time so unreadable body text does not hide
+        # otherwise readable revision links.
+        with design.open("rb") as document:
+            if document.readline().rstrip(b"\r\n") != b"---":
+                raise ValueError("missing frontmatter")
+            previous = []
+            for raw_line in document:
+                line = raw_line.decode("utf-8").rstrip("\r\n")
                 if line == "---":
                     break
                 if line.startswith("supersedes:"):
-                    superseded.add(line.split(":", 1)[1].strip())
-        designs.append((design.stat().st_mtime_ns, design.name))
-    except (OSError, UnicodeError):
-        continue
+                    previous.append(line.split(":", 1)[1].strip())
+            else:
+                raise ValueError("unclosed frontmatter")
+        superseded.update(previous)
+        designs.append((metadata.st_mtime_ns, design.name))
+    except (OSError, ValueError):
+        incomplete.append(design.name)
+
+if incomplete:
+    for name in incomplete:
+        print(f"Incomplete: cannot read design metadata for {name!r}", file=sys.stderr)
+    sys.exit("Revision chain selection incomplete; no designs compared.")
 
 current = [name for _, name in sorted(designs, reverse=True) if name not in superseded]
 for name in current[:10]:
@@ -352,7 +378,9 @@ PY_DRIFT
 printf '%s\n' "$DRIFT_DESIGNS"
 ```
 
-Then, one design at a time:
+If selection fails, include its diagnostics in the report once checkout ownership
+is confirmed. Stop the check without comparing designs, since an unreadable
+revision could supersede a readable one. Otherwise, proceed one design at a time:
 
 1. List the files, symbols, fields, commands and settings the design names. Use
    search for any without a path, and note them so the next revision can add the
@@ -367,7 +395,8 @@ Then, one design at a time:
 4. If the design or a source file cannot be read, mark the design `Incomplete`,
    never `No drift found`.
 
-Write the report to `${DESIGNS_DIR}/drift/drift-<UTC timestamp>.md`, one section
+Write the report to a unique file in `${DESIGNS_DIR}/drift/` using
+`mktemp "${DESIGNS_DIR}/drift/drift-$(date -u +%Y%m%dT%H%M%SZ)-XXXXXX"`. Include one section
 per design: its filename, then each difference with `file:line` evidence, or
 `No drift found`. Give the user the path. The user decides, per difference,
 whether the code or the design should change. A design change is a new revision
