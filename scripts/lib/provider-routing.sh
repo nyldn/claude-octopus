@@ -297,6 +297,10 @@ _octo_build_provider_env_impl() {
             if [[ -n "${CODEX_HOME:-}" ]]; then
                 PROVIDER_ENV_ARRAY+=("CODEX_HOME=${CODEX_HOME}")
             fi
+            # Use the same local zone for Codex's reset message and its parser.
+            if [[ -n "${TZ+x}" ]]; then
+                PROVIDER_ENV_ARRAY+=("TZ=${TZ}")
+            fi
             if [[ -n "$_codex_env_key" && -n "${!_codex_env_key:-}" ]]; then
                 PROVIDER_ENV_ARRAY+=("${_codex_env_key}=${!_codex_env_key}")
             fi

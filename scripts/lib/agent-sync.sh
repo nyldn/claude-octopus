@@ -1864,7 +1864,7 @@ ${provider_ctx}"
         _status_stdout=/dev/null
         [[ "$exit_code" -ne 0 ]] || exit_code=1
     fi
-    quota_watcher_mark_after_exit "$_provider_exit_code" "$temp_err" "$_status_stdout" "${_provider_for_health:-}"
+    quota_watcher_mark_after_exit "$_provider_exit_code" "$temp_err" "$_status_stdout" "${_provider_for_health:-}" || true
     local _sync_output_truncated=false
 
     local _elapsed_ms

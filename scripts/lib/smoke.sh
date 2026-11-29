@@ -1156,7 +1156,7 @@ _smoke_tally_result() {
                 persist=false
             fi
             if [[ "$persist" == true ]] && declare -f octo_quota_mark_dead >/dev/null 2>&1; then
-                octo_quota_mark_dead "$provider" "${OCTOPUS_QUOTA_DEAD_TTL:-3600}"
+                octo_quota_mark_dead "$provider"
             elif declare -f octo_quota_mark_failed_this_run >/dev/null 2>&1; then
                 # A timeout is slow, not dead: excluded in this run, but it does
                 # not stop a pass from being cached.

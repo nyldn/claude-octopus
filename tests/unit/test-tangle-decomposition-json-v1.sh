@@ -82,6 +82,35 @@ test_case "root-level JSON write scopes remain valid"
 valid_root='{"schema_version":1,"subtasks":[{"id":1,"kind":"coding","title":"Update README","reads":[],"files":["README.md"],"creates":[],"task":"Update the root README."}]}'
 if tangle_decomposition_json_output_usable "$valid_root"; then test_pass; else test_fail "root-level write scope rejected"; fi
 
+test_case "an omitted empty scope array is read as []"
+omitted="$(cat "$ROOT/tests/fixtures/tangle-decomposition-omitted-creates.json")"
+omitted_wire="$(tangle_render_json_decomposition_output "$omitted" || true)"
+if tangle_decomposition_json_output_usable "$omitted" && \
+   [[ "$(tangle_decomposition_source_format "$omitted")" == json-v1 ]] && \
+   [[ "$(tangle_parseable_subtask_count "$omitted_wire")" == 4 ]] && \
+   [[ "$(printf '%s\n' "$omitted_wire" | sed -n 2p)" == "2. [CODING] "*" — Files: .docs/current/query/resolve-structure-cache.md, .docs/current/query/resolve-and-caching.md — Task: "* ]]; then
+  test_pass
+else
+  test_fail "decomposition with an omitted creates array rejected: $omitted_wire"
+fi
+
+test_case "an omitted key with no default still fails closed"
+bad="$(printf '%s\n' "$omitted" | jq -c 'del(.subtasks[1].task)')"
+tangle_decomposition_json_output_usable "$bad" && test_fail "omitted task accepted" || test_pass
+
+test_case "a coding subtask that omits both files and creates still fails closed"
+bad="$(printf '%s\n' "$omitted" | jq -c 'del(.subtasks[1].files)')"
+tangle_decomposition_json_output_usable "$bad" && test_fail "coding subtask without write scope accepted" || test_pass
+
+test_case "a null or unknown scope key still fails closed"
+null_scope="$(printf '%s\n' "$omitted" | jq -c '.subtasks[1].creates = null')"
+unknown_key="$(printf '%s\n' "$omitted" | jq -c '.subtasks[1].writes = []')"
+if tangle_decomposition_json_output_usable "$null_scope" || tangle_decomposition_json_output_usable "$unknown_key"; then
+  test_fail "null creates or unknown key accepted"
+else
+  test_pass
+fi
+
 test_case "legacy wire is classified deprecated"
 legacy='1. [CODING] Legacy — Files: src/a.ts — Task: edit it'
 [[ "$(tangle_decomposition_source_format "$legacy")" == legacy-wire ]] && test_pass || test_fail "legacy wire classification wrong"
@@ -98,5 +127,28 @@ octo_fallback_canonical_agent_spec() { printf "%s\n" "$1"; }
 run_agent_sync_fallback_chain() { local validator="${6:-}"; if "$validator" "$valid"; then printf "%s\n" "$valid"; return 0; fi; : > "$marker"; return 1; }
 out="$(tangle_run_decomposition_fallbacks primary fallback prompt 0)"
 if [[ ! -e "$marker" ]] && tangle_decomposition_wire_output_usable "$out"; then test_pass; else test_fail "JSON contract did not stop fallback"; fi
+
+test_case "a rejected decomposition names the rule and subtask on stderr"
+reason_of() { { tangle_decomposition_output_usable "$1" >/dev/null; } 2>&1 || true; }
+missing_task='{"schema_version":1,"subtasks":[{"id":1,"kind":"coding","title":"Bad","reads":[],"files":["src/a.ts"],"creates":[]}]}'
+unknown_key='{"schema_version":1,"subtasks":[{"id":1,"kind":"coding","title":"Ok","reads":[],"files":["src/a.ts"],"creates":[],"task":"Edit."},{"id":2,"kind":"coding","title":"Bad","reads":[],"files":["src/b.ts"],"creates":[],"writes":[],"task":"Edit."}]}'
+no_scope='{"schema_version":1,"subtasks":[{"id":1,"kind":"reasoning","title":"Audit","reads":[],"files":[],"creates":[],"task":"Audit."},{"id":2,"kind":"coding","title":"Bad","reads":[],"files":[],"creates":[],"task":"Edit."}]}'
+unsafe='{"schema_version":1,"subtasks":[{"id":1,"kind":"coding","title":"Bad","reads":[],"files":["../out.ts"],"creates":[],"task":"Edit."}]}'
+r_missing="$(reason_of "$missing_task")"
+r_unknown="$(reason_of "$unknown_key")"
+r_scope="$(reason_of "$no_scope")"
+r_unsafe="$(reason_of "$unsafe")"
+r_prose="$(reason_of "I will look at the repository first.")"
+r_valid="$({ tangle_decomposition_output_usable "$valid" >/dev/null; } 2>&1)"
+if [[ "$r_missing" == "Tangle decomposition JSON v1 rejected: subtask 1 is missing task" && \
+      "$r_unknown" == "Tangle decomposition JSON v1 rejected: subtask 2 has unknown keys" && \
+      "$r_scope" == "Tangle decomposition JSON v1 rejected: subtask 2 is coding with no files or creates entry" && \
+      "$r_unsafe" == "Tangle decomposition JSON v1 rejected: subtask 1 has a write scope that is not a safe relative path" && \
+      "$r_prose" == "Tangle decomposition rejected: no single JSON v1 object"* && \
+      -z "$r_valid" ]]; then
+  test_pass
+else
+  test_fail "unexpected reasons: missing=[$r_missing] unknown=[$r_unknown] scope=[$r_scope] unsafe=[$r_unsafe] prose=[$r_prose] valid=[$r_valid]"
+fi
 
 test_summary

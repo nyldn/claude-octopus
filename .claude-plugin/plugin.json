@@ -1,7 +1,7 @@
 {
   "name": "octo",
-  "version": "11.30.6",
-  "description": "v11.30.6 \u2014 Keep Ship audits on the committed diff, carry Spec research across shell calls, and persist Codex Knowledge Work mode. Run /octo:setup.",
+  "version": "11.30.8",
+  "description": "v11.30.8 \u2014 Honor provider quota resets, explain rejected fallback plans, and use the selected Council result. Run /octo:setup.",
   "author": {
     "name": "nyldn",
     "url": "https://github.com/nyldn"

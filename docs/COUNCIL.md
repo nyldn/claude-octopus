@@ -39,6 +39,10 @@ failed-seat diagnostics remain in the run directory after cancellation.
 prints its `summary.json` path. Exit 0 means the artifacts are ready; read the
 summary to distinguish success, partial results and failure.
 
+If you ask the Council verdict starter to interpret a result, pass that run's
+`summary.json` path. It reads the selected run and its seat files even if
+another run finished later.
+
 For repeated rounds, use `--pool DIR --supersede-key KEY` to follow the latest
 matching round across session pools. Different runs created in the same UTC
 second across session pools are ambiguous: the wait times out with exit 2, and

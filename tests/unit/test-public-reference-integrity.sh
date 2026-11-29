@@ -133,6 +133,16 @@ for skill_tree in skills .claude/skills codex-skills; do
     else
         test_fail "Content Pipeline references unavailable skills or omits its interview stage or output"
     fi
+    test_case "$skill_tree Content Pipeline uses the host's PDF reader"
+    pdf_section="$(sed -n '/^\*\*For Local PDFs:\*\*$/,/^### /p' "$pipeline")"
+    if [[ "$pdf_section" != *'read_file'* &&
+          "$pdf_section" == *'Claude Code'*'`Read`'*'`pages`'* &&
+          "$pdf_section" == *'document reader exposed by the current host'* &&
+          "$pdf_section" == *'ask for the relevant pages as text'* ]]; then
+        test_pass
+    else
+        test_fail "PDF guidance must name the native Claude tool and provide a fallback for other hosts"
+    fi
 done
 
 test_case "Installed-root script and skill references resolve"
