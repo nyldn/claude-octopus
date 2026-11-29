@@ -485,21 +485,22 @@ write_state_md() {
         return 0
     fi
 
-    local state_md="$STATE_DIR/STATE.md"
+    local state_json state_md="$STATE_DIR/STATE.md"
+    state_json=$(read_state) || return 1
     local wf ph start pc et
 
-    wf=$(jq -r '.current_workflow // "none"' "$STATE_FILE")
-    ph=$(jq -r '.current_phase // "none"' "$STATE_FILE")
-    start=$(jq -r '.session_start // "unknown"' "$STATE_FILE")
-    pc=$(jq -r '.metrics.phases_completed // 0' "$STATE_FILE")
-    et=$(jq -r '.metrics.total_execution_time_minutes // 0' "$STATE_FILE")
+    wf=$(jq -r '.current_workflow // "none"' <<< "$state_json")
+    ph=$(jq -r '.current_phase // "none"' <<< "$state_json")
+    start=$(jq -r '.session_start // "unknown"' <<< "$state_json")
+    pc=$(jq -r '.metrics.phases_completed // 0' <<< "$state_json")
+    et=$(jq -r '.metrics.total_execution_time_minutes // 0' <<< "$state_json")
 
     local provider_usage decisions active_blockers phase_context
 
-    provider_usage=$(jq -r '.metrics.provider_usage | to_entries[] | "- **\(.key):** \(.value) calls"' "$STATE_FILE" 2>/dev/null || echo "None tracked.")
-    decisions=$(jq -r '.decisions[] | "- [\(.phase)] \(.decision) — \(.rationale) (\(.date))"' "$STATE_FILE" 2>/dev/null || echo "None yet.")
-    active_blockers=$(jq -r '.blockers[] | select(.status == "active") | "- [\(.phase)] \(.description) (since \(.created))"' "$STATE_FILE" 2>/dev/null || echo "None.")
-    phase_context=$(jq -r '.context | to_entries[] | select(.value != null) | "### \(.key | ascii_upcase)\n\(.value)\n"' "$STATE_FILE" 2>/dev/null || echo "No context captured yet.")
+    provider_usage=$(jq -r '.metrics.provider_usage | to_entries[] | "- **\(.key):** \(.value) calls"' <<< "$state_json" 2>/dev/null || echo "None tracked.")
+    decisions=$(jq -r '.decisions[] | "- [\(.phase)] \(.decision) — \(.rationale) (\(.date))"' <<< "$state_json" 2>/dev/null || echo "None yet.")
+    active_blockers=$(jq -r '.blockers[] | select(.status == "active") | "- [\(.phase)] \(.description) (since \(.created))"' <<< "$state_json" 2>/dev/null || echo "None.")
+    phase_context=$(jq -r '.context | to_entries[] | select(.value != null) | "### \(.key | ascii_upcase)\n\(.value)\n"' <<< "$state_json" 2>/dev/null || echo "No context captured yet.")
 
     cat > "$state_md" << STATEMD
 # Project State
