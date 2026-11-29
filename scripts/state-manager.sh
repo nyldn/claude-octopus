@@ -227,12 +227,18 @@ EOF
     success "Initialized state file at $STATE_FILE"
 )
 
+# Only an absent path qualifies for the missing-state defaults.
+state_file_missing() {
+    [[ ! -e "$STATE_FILE" && ! -L "$STATE_FILE" ]]
+}
+
 # Emit the validated bytes. Writers consume these bytes under the directory
 # lock so jq cannot silently normalize invalid input during an update.
 read_state() {
-    if [ ! -f "$STATE_FILE" ]; then
+    if state_file_missing; then
         error "State file not found. Run 'init_state' first."
     fi
+    [[ -f "$STATE_FILE" ]] || error "State destination is not a regular file: $STATE_FILE"
 
     if validate_state_json "$STATE_FILE" print; then
         return 0
@@ -245,7 +251,7 @@ read_state() {
 
 # Get current phase
 get_current_phase() {
-    if [ ! -f "$STATE_FILE" ]; then
+    if state_file_missing; then
         echo "null"
         return
     fi
@@ -255,7 +261,7 @@ get_current_phase() {
 
 # Get current workflow
 get_current_workflow() {
-    if [ ! -f "$STATE_FILE" ]; then
+    if state_file_missing; then
         echo "null"
         return
     fi
@@ -384,7 +390,7 @@ update_context() (
 get_context() {
     local phase="$1"
 
-    if [ ! -f "$STATE_FILE" ]; then
+    if state_file_missing; then
         echo "null"
         return
     fi
@@ -426,7 +432,7 @@ update_metrics() (
 get_decisions() {
     local phase="${1:-all}"
 
-    if [ ! -f "$STATE_FILE" ]; then
+    if state_file_missing; then
         echo "[]"
         return
     fi
@@ -440,7 +446,7 @@ get_decisions() {
 
 # Get active blockers
 get_active_blockers() {
-    if [ ! -f "$STATE_FILE" ]; then
+    if state_file_missing; then
         echo "[]"
         return
     fi
