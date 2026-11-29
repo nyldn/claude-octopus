@@ -2,6 +2,26 @@
 
 ## [Unreleased]
 
+## [11.30.8] - 2026-11-28
+
+### Fixed
+
+- Debate reports whether Sonnet can join before dispatch and names the host or
+  provider allowlist when it cannot. ([#1478](https://github.com/nyldn/claude-octopus/pull/1478))
+- The Council verdict starter reads the summary you select, even when there is
+  a newer run. ([#1481](https://github.com/nyldn/claude-octopus/pull/1481))
+- Octopus retries providers after their reported quota reset, with a one-minute
+  buffer. When the reset time is unavailable, the configured quota cooldown
+  applies. ([#1476](https://github.com/nyldn/claude-octopus/pull/1476))
+- Develop identifies the rule or subtask that caused it to reject a fallback
+  task plan. Debug mode retains a size-limited local copy of rejected output.
+  ([#1475](https://github.com/nyldn/claude-octopus/pull/1475))
+- Visual Feedback hands off new component work to Develop on Claude Code and
+  Codex. ([#1482](https://github.com/nyldn/claude-octopus/pull/1482))
+
+The Debate, Council, and Visual Feedback fixes address parts of
+[#1304](https://github.com/nyldn/claude-octopus/issues/1304).
+
 ## [11.30.7] - 2026-11-28
 
 ### Fixed
