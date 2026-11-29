@@ -12,10 +12,23 @@ _OCTOPUS_MODELS_LOADED=true
 # Format: context_k|tools|images|reasoning|provider|tier|status
 # ═══════════════════════════════════════════════════════════════════════════════
 
+# Published snapshots share the base model's metadata and pricing. Match exact
+# IDs so an unknown date or custom model keeps its own identity.
+_octo_openai_snapshot_base() {
+    case "$1" in
+        gpt-5.4-2026-03-05|gpt-5.4-pro-2026-03-05) printf '%s\n' "${1%-2026-03-05}" ;;
+        gpt-5.5-2026-04-23|gpt-5.5-pro-2026-04-23) printf '%s\n' "${1%-2026-04-23}" ;;
+        *) printf '%s\n' "$1" ;;
+    esac
+}
+
 # Get model capabilities metadata
 # Returns: context_k|tools|images|reasoning|provider|tier|status
 _octo_get_model_catalog_raw() {
     local model="$1"
+    case "$model" in
+        gpt-5.4-*-*-*|gpt-5.5-*-*-*) model="$(_octo_openai_snapshot_base "$model")" ;;
+    esac
     case "$model" in
         # OpenAI GPT-6 and GPT-5.x. Context values describe API model limits;
         # dispatch applies the configured transport ceiling separately.
@@ -135,7 +148,7 @@ octo_model_canonical_id() {
         fi
     fi
 
-    printf '%s\n' "$model"
+    _octo_openai_snapshot_base "$model"
 }
 
 get_model_catalog() {

@@ -59,8 +59,12 @@ rewritten.
 
 GPT-5.4, GPT-5.4 Pro, GPT-5.5 and GPT-5.5 Pro accept text and images and
 support reasoning. Each has a 1,050,000-token API context window and a
-128,000-token output limit. Octopus still uses the lowest of the configured
-budget, the transport ceiling and the model context when sizing requests.
+128,000-token output limit. Octopus starts with the lowest of the configured
+budget, the transport ceiling and the model context, then subtracts the
+output and overhead reserves.
+
+The published dated IDs for these models share their base model's capability
+and price metadata. Dispatch preserves the exact snapshot ID when you pin one.
 
 GPT-5.5 Pro costs $30 per million input tokens and $180 per million
 output tokens through 272,000 input tokens. Above that threshold, the
@@ -78,7 +82,7 @@ Sources checked November 29, 2026.
 [GPT-5.4 Pro](https://developers.openai.com/api/docs/models/gpt-5.4-pro),
 [GPT-5.5](https://developers.openai.com/api/docs/models/gpt-5.5),
 [GPT-5.5 Pro](https://developers.openai.com/api/docs/models/gpt-5.5-pro),
-[OpenAI API pricing](https://developers.openai.com/api/docs/pricing).
+[OpenAI API pricing table](https://developers.openai.com/api/docs/pricing.md).
 
 ## OpenCode and OpenRouter catalog refresh, 2026-11-24
 

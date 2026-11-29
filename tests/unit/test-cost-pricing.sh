@@ -70,6 +70,28 @@ else
     test_fail "GPT-5.5 Pro request estimates did not use the published tariff"
 fi
 
+test_case "published GPT-5.4 and GPT-5.5 snapshots use their flagship metadata and tariffs"
+if (
+    for mapping in \
+        'gpt-5.4-2026-03-05 gpt-5.4 5.000000:22.500000' \
+        'gpt-5.4-pro-2026-03-05 gpt-5.4-pro 60.000000:270.000000' \
+        'gpt-5.5-2026-04-23 gpt-5.5 10.000000:45.000000' \
+        'gpt-5.5-pro-2026-04-23 gpt-5.5-pro 60.000000:270.000000'; do
+        read -r snapshot model tariff <<< "$mapping"
+        for spelling in "$snapshot" "openai/$snapshot" "codex:$snapshot"; do
+            [[ "$(octo_model_canonical_id "$spelling")" == "$model" &&
+               "$(get_model_capability "$spelling" context_k)" == 1050 &&
+               "$(get_model_capability "$spelling" reasoning)" == yes &&
+               "$(get_model_pricing "$spelling" codex-api 272001)" == "$tariff" ]] || exit 1
+        done
+    done
+    [[ "$(octo_model_canonical_id 'openai/gpt-5.5-pro-2026-01-01')" == 'openai/gpt-5.5-pro-2026-01-01' ]]
+); then
+    test_pass
+else
+    test_fail "a published snapshot lost its metadata or used an incorrect tariff"
+fi
+
 test_case "native metrics parser keeps cache and reasoning fields"
 SUPPORTS_NATIVE_TASK_METRICS=true
 SUPPORTS_OTEL_SPEED=false
@@ -194,7 +216,7 @@ if (
         expected=0
         [[ "$provider" != grok-agent ]] || expected=0.915
         [[ "$provider" != codex-api ]] || expected=3.045
-        for model in gpt-5.5 openai/gpt-5.5; do
+        for model in gpt-5.5 openai/gpt-5.5 openai/gpt-5.5-2026-04-23; do
             for mode in direct child; do
                 init_metrics_tracking || exit 1
                 if [[ "$mode" == child ]]; then
