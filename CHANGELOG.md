@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [11.31.0] - 2026-11-29
+
 ### Added
 
 - Spec asks a fresh reader to restate the draft and flag gaps before handoff.
