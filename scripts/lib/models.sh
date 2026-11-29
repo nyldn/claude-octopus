@@ -29,10 +29,10 @@ _octo_get_model_catalog_raw() {
         gpt-5.6|gpt-5.6-sol)    echo "1050|yes|yes|yes|codex|premium|active" ;;
         gpt-5.6-terra)          echo "1050|yes|yes|yes|codex|standard|active" ;;
         gpt-5.6-luna)           echo "1050|yes|yes|yes|codex|budget|active" ;;
-        gpt-5.5)                echo "400|yes|yes|no|codex|premium|active" ;;
-        gpt-5.5-pro)            echo "400|yes|yes|no|codex|premium|active" ;;
-        gpt-5.4)                echo "400|yes|yes|no|codex|premium|active" ;;
-        gpt-5.4-pro)            echo "400|yes|yes|no|codex|premium|active" ;;
+        gpt-5.5)                echo "1050|yes|yes|yes|codex|premium|active" ;;
+        gpt-5.5-pro)            echo "1050|yes|yes|yes|codex|premium|active" ;;
+        gpt-5.4)                echo "1050|yes|yes|yes|codex|premium|active" ;;
+        gpt-5.4-pro)            echo "1050|yes|yes|yes|codex|premium|active" ;;
         gpt-5.3-codex)          echo "400|yes|yes|no|codex|standard|active" ;;
         gpt-5.3-codex-spark)    echo "128|yes|no|no|codex|standard|active" ;;
         gpt-5.2-codex)          echo "400|yes|yes|no|codex|standard|active" ;;

@@ -50,6 +50,26 @@ else
   test_fail "GPT-6.2 request estimates did not use the published threshold and tariffs"
 fi
 
+test_case "GPT-5.4 and GPT-5.5 flagship metadata matches OpenAI API context and reasoning"
+if (
+    for model in gpt-5.4 gpt-5.4-pro gpt-5.5 gpt-5.5-pro; do
+        [[ "$(get_model_capability "$model" context_k)" == 1050 ]] &&
+        [[ "$(get_model_capability "$model" reasoning)" == yes ]] || exit 1
+    done
+); then
+    test_pass
+else
+    test_fail "a flagship model has a stale context or reasoning flag"
+fi
+
+test_case "GPT-5.5 Pro estimates apply the whole-request long-context rates"
+if [[ "$(get_model_pricing gpt-5.5-pro codex-api 272000)" == "30.00:180.00" &&
+      "$(get_model_pricing gpt-5.5-pro codex-api 272001)" == "60.000000:270.000000" ]]; then
+    test_pass
+else
+    test_fail "GPT-5.5 Pro request estimates did not use the published tariff"
+fi
+
 test_case "native metrics parser keeps cache and reasoning fields"
 SUPPORTS_NATIVE_TASK_METRICS=true
 SUPPORTS_OTEL_SPEED=false
