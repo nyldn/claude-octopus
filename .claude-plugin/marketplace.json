@@ -6,7 +6,7 @@
   },
   "metadata": {
     "description": "nyldn plugins for Claude Code workflows.",
-    "version": "11.31.0"
+    "version": "11.31.1"
   },
   "plugins": [
     {
@@ -15,8 +15,8 @@
         "source": "url",
         "url": "https://github.com/nyldn/claude-octopus.git"
       },
-      "description": "v11.31.0 - Review specs and design drift with fresh readers, and resume saved project work. 31 personas, 56 commands, 64 skills. Run /octo:setup.",
-      "version": "11.31.0",
+      "description": "v11.31.1 - Reject invalid saved workflow state and correct GPT-5.4 and GPT-5.5 API estimates. 31 personas, 56 commands, 64 skills. Run /octo:setup.",
+      "version": "11.31.1",
       "author": {
         "name": "nyldn",
         "url": "https://github.com/nyldn"

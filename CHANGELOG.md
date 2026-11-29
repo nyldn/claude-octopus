@@ -2,6 +2,31 @@
 
 ## [Unreleased]
 
+## [11.31.1] - 2026-11-29
+
+### Fixed
+
+- Workflow state recovery validates the saved UTF-8 file before archiving it.
+  If validation cannot run, the original stays in place.
+  ([#1488](https://github.com/nyldn/claude-octopus/pull/1488))
+- Workflow updates report invalid saved state and preserve the original file
+  and its backup.
+  ([#1491](https://github.com/nyldn/claude-octopus/pull/1491))
+- Workflow queries report corrupt or unusable saved state before returning
+  phase, decision, or summary data.
+  ([#1492](https://github.com/nyldn/claude-octopus/pull/1492))
+- Markdown export preserves the last `STATE.md` report when it cannot validate
+  the saved JSON.
+  ([#1493](https://github.com/nyldn/claude-octopus/pull/1493))
+- Context checks and cost estimates use corrected OpenAI API metadata for
+  GPT-5.4 and GPT-5.5, including their Pro versions. Dated snapshots keep their
+  exact model ID when explicitly selected. GPT-5.5 Pro estimates account for
+  the higher rates on requests above 272,000 input tokens.
+  ([#1489](https://github.com/nyldn/claude-octopus/pull/1489))
+
+The workflow state fixes address parts of
+[#1304](https://github.com/nyldn/claude-octopus/issues/1304).
+
 ## [11.31.0] - 2026-11-29
 
 ### Added
