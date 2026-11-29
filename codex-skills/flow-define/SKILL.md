@@ -377,17 +377,25 @@ or rerun the workflow to recover a shell variable.
 **After synthesis is verified, record findings and decisions in state:**
 
 ```bash
+: "${SYNTHESIS_FILE:?Restore the validated report path printed by Step 4}"
+if [[ ! -f "$SYNTHESIS_FILE" || ! -r "$SYNTHESIS_FILE" || ! -s "$SYNTHESIS_FILE" ]]; then
+  printf 'Define report is missing, unreadable, or empty: %s\n' "$SYNTHESIS_FILE" >&2
+  exit 1
+fi
+
 # Extract key definition from synthesis
-key_definition=$(head -50 "$SYNTHESIS_FILE" | grep -A 3 "## Problem Definition\|## Summary" | tail -3 | tr '\n' ' ')
+report_excerpt=$(head -n 50 < "$SYNTHESIS_FILE") || exit 1
+key_definition=$(printf '%s\n' "$report_excerpt" |
+  { grep -E -A 3 '## Problem Definition|## Summary' || [[ $? == 1 ]]; } |
+  tail -n 3 | tr '\n' ' ') || exit 1
 
 # Record any architectural decisions made
 # (You should identify these from the synthesis - e.g., tech stack, approach, patterns)
-decision_made=$(echo "$key_definition" | grep -o "decided to\|chose to\|selected\|using [A-Za-z0-9 ]*" | head -1)
-
-if [[ -n "$decision_made" ]]; then
+decision_pattern='decided to|chose to|selected|using [A-Za-z0-9 ]*'
+if [[ "$key_definition" =~ $decision_pattern ]]; then
   "${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/state-manager.sh" write_decision \
     "define" \
-    "$decision_made" \
+    "${BASH_REMATCH[0]}" \
     "Consensus from multi-AI definition phase" || exit 1
 fi
 
@@ -774,21 +782,21 @@ Grasp workflows typically cost 0.01-0.05 USD per task depending on complexity.
 ## Post-Definition: State Update
 
 After definition completes:
-1. Update `.octo/STATE.md` with completion
-2. Populate `.octo/ROADMAP.md` with defined phases and success criteria
+1. Restore the exact report path printed by Step 4 if this is a fresh shell.
+2. Populate `.octo/ROADMAP.md` with defined phases and success criteria.
+3. Record completion in `.octo/STATE.md` after the roadmap saves.
 
 ```bash
+: "${SYNTHESIS_FILE:?Restore the validated report path printed by Step 4}"
+
+# The roadmap helper requires a readable, nonempty synthesis file.
+"${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/octo-state.sh" update_roadmap \
+  --from-synthesis "$SYNTHESIS_FILE" || exit 1
+
 # Update state after Definition completion
 "${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/octo-state.sh" update_state \
   --status "complete" \
-  --history "Define phase completed"
-
-# Populate ROADMAP.md with defined requirements
-if [[ -f "$SYNTHESIS_FILE" ]]; then
-  echo "📝 Updating .octo/ROADMAP.md with defined phases..."
-  "${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/octo-state.sh" update_roadmap \
-    --from-synthesis "$SYNTHESIS_FILE"
-fi
+  --history "Define phase completed" || exit 1
 ```
 
 
