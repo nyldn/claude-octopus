@@ -481,7 +481,7 @@ show_summary() {
 
 # v8.14.0: Generate human-readable STATE.md from state.json
 write_state_md() {
-    if [ ! -f "$STATE_FILE" ]; then
+    if state_file_missing; then
         return 0
     fi
 

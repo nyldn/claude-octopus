@@ -587,27 +587,31 @@ if (
     [[ "$failures" -eq 0 ]]
 ); then test_pass; else test_fail "a state query accepted invalid saved data"; fi
 
-test_case "JSON state queries reject a non-file at the saved state path"
+test_case "JSON state queries and Markdown export reject a non-file at the saved state path"
 if (
     query_state="$TEST_TMP_DIR/non-file-state"
     mkdir -p "$query_state/state.json"
     query=(env "OCTOPUS_WORKFLOW_STATE_DIR=$query_state" "$PROJECT_ROOT/scripts/state-manager.sh")
+    printf 'Previous report\n' > "$query_state/previous-report"
+    cp "$query_state/previous-report" "$query_state/STATE.md"
+    failures=0
     for path_type in directory dangling-link; do
         for operation in get_current_workflow get_current_phase get_context \
-            get_decisions get_active_blockers show_summary read_state; do
+            get_decisions get_active_blockers show_summary read_state write_state_md; do
             if "${query[@]}" "$operation" > "$query_state/stdout" 2> "$query_state/stderr" ||
                [[ -s "$query_state/stdout" ]] ||
                ! grep -Fq 'State destination is not a regular file' "$query_state/stderr"; then
                 printf 'State command %s did not reject %s\n' "$operation" "$path_type"
-                exit 1
+                failures=$((failures + 1))
             fi
         done
+        cmp -s "$query_state/previous-report" "$query_state/STATE.md" || exit 1
         if [[ "$path_type" == directory ]]; then
             rmdir "$query_state/state.json"
             ln -s missing.json "$query_state/state.json"
         fi
     done
-    [[ -L "$query_state/state.json" && ! -e "$query_state/state.json" ]]
+    [[ "$failures" -eq 0 && -L "$query_state/state.json" && ! -e "$query_state/state.json" ]]
 ); then test_pass; else test_fail "an unusable state file was treated as missing"; fi
 
 test_summary
