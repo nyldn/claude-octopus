@@ -285,14 +285,51 @@ v3 (supersedes: v2) -> v2 (supersedes: v1) -> v1 (no supersedes)
 
 To walk the full revision history, start with the design just saved. In a fresh
 shell, set `FILENAME` to the basename of the printed path and `DESIGNS_DIR` to
-the design directory from Step 1.
+the design directory from Step 1. Follow `supersedes` only in the frontmatter.
+If a revision is missing, unreadable, or part of a cycle, report the history as
+incomplete.
 
 ```bash
-current="$FILENAME"
-while [[ -n "$current" ]]; do
-  echo "$current"
-  current=$(grep '^supersedes:' "${DESIGNS_DIR}/${current}" 2>/dev/null | sed 's/supersedes: *//' || true)
-done
+python3 -I - "${DESIGNS_DIR:?}" "${FILENAME:?}" <<'PY_HISTORY'
+from pathlib import Path
+import stat
+import sys
+
+root, current = Path(sys.argv[1]), sys.argv[2]
+history = []
+while current:
+    if current in history:
+        sys.exit(f"Revision history incomplete: cycle at {current!r}")
+    name = Path(current)
+    if name.name != current or not name.match("*-design-*.md") or "\n" in current:
+        sys.exit(f"Revision history incomplete: invalid filename {current!r}")
+
+    design = root / name
+    try:
+        if not stat.S_ISREG(design.lstat().st_mode):
+            raise ValueError("expected a regular design file")
+        with design.open("rb") as document:
+            if document.readline().rstrip(b"\r\n") != b"---":
+                raise ValueError("missing frontmatter")
+            predecessors = []
+            for raw_line in document:
+                line = raw_line.decode("utf-8").rstrip("\r\n")
+                if line == "---":
+                    break
+                if line.startswith("supersedes:"):
+                    predecessors.append(line.split(":", 1)[1].strip())
+            else:
+                raise ValueError("unclosed frontmatter")
+        if len(predecessors) > 1:
+            raise ValueError("multiple supersedes fields")
+    except (OSError, ValueError) as error:
+        sys.exit(f"Revision history incomplete: {current!r}: {error}")
+
+    history.append(current)
+    current = predecessors[0] if predecessors else ""
+
+print("\n".join(history))
+PY_HISTORY
 ```
 
 ---

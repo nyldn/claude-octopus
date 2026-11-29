@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Design Lineage reads revision links from frontmatter and reports missing or
+  cyclic revisions as incomplete history.
+
 ## [11.30.8] - 2026-11-28
 
 ### Fixed
