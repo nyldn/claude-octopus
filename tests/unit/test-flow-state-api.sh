@@ -364,6 +364,37 @@ for invalid_sample in '' 'null' '42' '[]' $'{}\n{}' '{' $'{"legacy":"\377"}' \
     ); then test_pass; else test_fail "invalid state was returned or recovery lost its original bytes"; fi
 done
 
+test_case "JSON state mutations refuse malformed input and preserve the current backup"
+if (
+    mutation_state="$TEST_TMP_DIR/invalid-json-mutation"
+    mkdir -p "$mutation_state"
+    mutation_cli=(env "OCTOPUS_WORKFLOW_STATE_DIR=$mutation_state" "$state_manager")
+    printf 'previous backup\n' > "$mutation_state/original-backup"
+    for invalid_sample in $'{"legacy":"\377","blockers":[]}' '{"legacy":NaN,"blockers":[]}'; do
+        printf '%s\n' "$invalid_sample" > "$mutation_state/original"
+        for operation in set_current_workflow write_decision write_blocker \
+            update_blocker_status update_context update_metrics; do
+            cp "$mutation_state/original" "$mutation_state/state.json"
+            cp "$mutation_state/original-backup" "$mutation_state/state.json.backup"
+            case "$operation" in
+                set_current_workflow) args=(develop 3) ;;
+                write_decision) args=(3 decision rationale) ;;
+                write_blocker) args=(description 3) ;;
+                update_blocker_status) args=(description resolved) ;;
+                update_context) args=(3 context) ;;
+                update_metrics) args=(phases_completed 1) ;;
+            esac
+            if "${mutation_cli[@]}" "$operation" "${args[@]}" > "$mutation_state/output" 2>&1 ||
+               ! grep -Fq 'State file is corrupted' "$mutation_state/output" ||
+               ! cmp -s "$mutation_state/original" "$mutation_state/state.json" ||
+               ! cmp -s "$mutation_state/original-backup" "$mutation_state/state.json.backup"; then
+                printf 'Mutation %s did not preserve invalid state and its backup\n' "$operation"
+                exit 1
+            fi
+        done
+    done
+); then test_pass; else test_fail "a mutation bypassed state document validation"; fi
+
 test_case "JSON state preserves an existing object and refuses to archive it if validation cannot run"
 valid_state="$TEST_TMP_DIR/valid-json-state"
 mkdir -p "$valid_state"
