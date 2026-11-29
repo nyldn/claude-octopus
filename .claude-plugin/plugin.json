@@ -1,7 +1,7 @@
 {
   "name": "octo",
-  "version": "11.30.8",
-  "description": "v11.30.8 \u2014 Honor provider quota resets, explain rejected fallback plans, and use the selected Council result. Run /octo:setup.",
+  "version": "11.31.0",
+  "description": "v11.31.0 \u2014 Review specs and design drift with fresh readers, and resume saved project work. Run /octo:setup.",
   "author": {
     "name": "nyldn",
     "url": "https://github.com/nyldn"

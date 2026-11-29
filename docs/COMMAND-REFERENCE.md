@@ -563,6 +563,7 @@ Definition phase — Clarify requirements and scope with multi-AI consensus.
 - Multi-AI consensus on problem definition
 - Identifies success criteria, constraints, and non-goals
 - Credits the provider that wrote the consensus in the report and summary
+- Requires the validated report to remain readable before recording completion
 - Optional multi-LLM debate gate before finalizing
 - Shows visual indicator: 🐙 🎯
 
@@ -876,6 +877,7 @@ NLSpec authoring — structured specification from multi-AI research.
 - Multi-AI research (Claude + Antigravity + Codex) on the domain
 - Generates structured NLSpec: behaviors, actors, constraints, acceptance criteria
 - Completeness validation with scoring
+- Gives a fresh reader the draft to flag missing references, unclear requirements, or first-step questions
 - Saves specification file for downstream workflows (e.g., `/octo:factory`)
 
 Spec shows whether Codex and Antigravity are available, need setup, or are
@@ -1687,7 +1689,7 @@ Pick up where you left off from a previous session.
 **Invocation:** Skill-based — triggered by: "resume", "continue", "pick up where I left off", "what was I doing", "restore session"
 
 **Behavior:**
-1. Reads `.octo/STATE.md` for current position
+1. Uses the installed project-state helper to read `.octo/STATE.md` when available
 2. Loads context using adaptive tier
 3. Shows restoration summary
 4. Suggests next action
