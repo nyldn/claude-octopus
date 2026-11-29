@@ -316,5 +316,40 @@ for skill_file in "$RESUME_SKILL" "$GENERATED_RESUME_SKILL" "$CODEX_RESUME_SKILL
     else
         test_fail "initialized project state produced: $project_output"
     fi
+
+    case "$skill_file" in
+        "$CODEX_RESUME_SKILL") plugin_root_var=CODEX_PLUGIN_ROOT ;;
+        *) plugin_root_var=CLAUDE_PLUGIN_ROOT ;;
+    esac
+    mkdir -p "$legacy_root/home/.claude-octopus"
+    ln -s "$PROJECT_ROOT" "$legacy_root/home/.claude-octopus/plugin"
+    printf '%s\n' '# Octo State' '**Status:** ready' > "$legacy_root/project/.octo/STATE.md"
+    printf '%s\n' '# Saved resume project' > "$legacy_root/project/.octo/PROJECT.md"
+    for phase in 'Read Current State' 'Load Adaptive Context'; do
+        recipe="$(awk -v phase="$phase" '
+            /^### Phase / { in_phase = index($0, phase) > 0 }
+            in_phase && /^```bash$/ { capture = 1; next }
+            capture && /^```$/ { exit }
+            capture { print }
+        ' "$skill_file")"
+        case "$phase" in
+            'Read Current State') expected='status=ready' ;;
+            'Load Adaptive Context') expected='Saved resume project' ;;
+        esac
+        for root_mode in host fallback; do
+            plugin_env=(env -u CLAUDE_PLUGIN_ROOT -u CODEX_PLUGIN_ROOT)
+            if [[ "$root_mode" == host ]]; then
+                plugin_env+=("$plugin_root_var=$PROJECT_ROOT")
+            fi
+            test_case "$label runs $phase from the installed helper using the $root_mode root"
+            if project_output="$(run_as_session_shell "$legacy_root/project" "$legacy_root/home" \
+                "${plugin_env[@]}" bash -e -c "$recipe" 2>&1)" &&
+               [[ "$project_output" == *"$expected"* ]]; then
+                test_pass
+            else
+                test_fail "saved project recovery produced: $project_output"
+            fi
+        done
+    done
 done
 test_summary

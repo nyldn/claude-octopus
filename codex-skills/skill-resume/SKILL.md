@@ -130,8 +130,15 @@ This will:
 
 #### Step 1: Execute octo-state.sh read_state
 
+Run the bundled helper from the project directory so it reads that project's
+`.octo/STATE.md`. If neither plugin-root variable is set and the plugin is
+installed elsewhere, replace the fallback with the installed plugin root.
+Resolve the root in each shell call. If a state or context read fails, report
+the error before attempting to restore the session.
+
 ```bash
-./scripts/octo-state.sh read_state
+OCTO_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
+bash "$OCTO_ROOT/scripts/octo-state.sh" read_state
 ```
 
 **Expected output format:**
@@ -157,7 +164,8 @@ Extract these key values:
 #### Step 1: Get Context Tier (Auto Mode)
 
 ```bash
-./scripts/octo-state.sh get_context_tier auto
+OCTO_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
+bash "$OCTO_ROOT/scripts/octo-state.sh" get_context_tier auto
 ```
 
 This automatically selects the appropriate context tier based on current status:
@@ -420,8 +428,9 @@ When ready to continue:
 
 **Good:**
 ```bash
-./scripts/octo-state.sh read_state
-./scripts/octo-state.sh get_context_tier auto
+OCTO_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
+bash "$OCTO_ROOT/scripts/octo-state.sh" read_state
+bash "$OCTO_ROOT/scripts/octo-state.sh" get_context_tier auto
 ```
 
 **Poor:**
