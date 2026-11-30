@@ -2,6 +2,21 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Workflow updates report an unusable backup path and preserve the saved state
+  so you can correct the path and retry.
+  ([#1496](https://github.com/nyldn/claude-octopus/pull/1496))
+- Spec stops when it cannot publish the draft or record required workflow state.
+  If the draft was already published, Spec reports its location and the failed
+  operation. ([#1497](https://github.com/nyldn/claude-octopus/pull/1497))
+- Writing Plans resolves a draft path on Claude Code and Codex. It reports the
+  absolute path after saving and shows the draft in the conversation when
+  saving fails. ([#1498](https://github.com/nyldn/claude-octopus/pull/1498))
+
+These fixes address parts of
+[#1304](https://github.com/nyldn/claude-octopus/issues/1304).
+
 ## [11.31.1] - 2026-11-29
 
 ### Fixed

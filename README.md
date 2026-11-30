@@ -105,6 +105,11 @@ Design Shotgun counts usable directions. Resume reads saved project state
 through the installed helper, and Define checks its validated report before
 recording completion.
 
+Workflow updates preserve saved state when the backup path is unusable. Spec
+reports failed saves and tells you where to find an already published draft.
+Writing Plans shows the absolute path of a saved draft on Claude Code and
+Codex.
+
 <!-- BEGIN CURRENT RELEASE -->
 > 🆕 **v11.31.1 — Reject invalid saved workflow state and correct GPT-5.4 and GPT-5.5 API estimates.**
 >
