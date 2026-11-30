@@ -618,11 +618,12 @@ write_state_md() (
         elif type != "object" then error("Expected a workflow phase context object")
         else to_entries[] | select(.value != null) | "### \(.key | ascii_upcase)\n\(.value)\n" end' <<< "$state_json") || return 1
 
-    local rendered_report
+    local rendered_report updated_at
+    updated_at=$(date -u +%Y-%m-%dT%H:%M:%SZ) || return 1
     if ! rendered_report=$(cat << STATEMD
 # Project State
 
-**Last updated:** $(date -u +%Y-%m-%dT%H:%M:%SZ)
+**Last updated:** $updated_at
 
 ## Current Position
 

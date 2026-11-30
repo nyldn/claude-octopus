@@ -388,6 +388,29 @@ if (
         grep -Fxq 'No context captured yet.' "$report"
 ); then test_pass; else test_fail "Markdown export rejected legacy state or lost its defaults"; fi
 
+test_case "Markdown export preserves the previous report when its clock fails"
+if (
+    export OCTOPUS_WORKFLOW_STATE_DIR="$TEST_TMP_DIR/markdown-clock-failure"
+    manager="$PROJECT_ROOT/scripts/state-manager.sh"
+    report="$OCTOPUS_WORKFLOW_STATE_DIR/STATE.md"
+    "$manager" init_state >/dev/null || exit 1
+    printf 'Previous report\n' > "$report" || exit 1
+    cp "$report" "$TEST_TMP_DIR/report-before-clock-failure" || exit 1
+
+    if bash -c '
+        source "$1"
+        date() { printf "Fixture clock unavailable\n" >&2; return 1; }
+        if write_state_md; then exit 0; else exit $?; fi
+    ' test "$manager" > "$TEST_TMP_DIR/clock.out" 2> "$TEST_TMP_DIR/clock.err"; then
+        exit 1
+    fi
+    [[ ! -s "$TEST_TMP_DIR/clock.out" ]] &&
+        grep -Fxq 'Fixture clock unavailable' "$TEST_TMP_DIR/clock.err" &&
+        cmp -s "$TEST_TMP_DIR/report-before-clock-failure" "$report" &&
+        "$manager" write_state_md &&
+        grep -Eq '^\*\*Last updated:\*\* [0-9]{4}-[0-9]{2}-[0-9]{2}T' "$report"
+); then test_pass; else test_fail "a failed clock replaced the previous report or prevented retry"; fi
+
 test_case "Markdown export retains the last report after a partial render"
 if (
     export OCTOPUS_WORKFLOW_STATE_DIR="$TEST_TMP_DIR/markdown-write-failure"
