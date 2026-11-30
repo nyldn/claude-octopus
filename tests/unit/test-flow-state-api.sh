@@ -427,6 +427,118 @@ if (
         [[ "$("$manager" get_current_workflow)" == deliver ]]
 ); then test_pass; else test_fail "the update did not preserve state and retry after the backup path was cleared"; fi
 
+test_case "A partial backup copy preserves the last good backup and active workflow state"
+if (
+    export OCTOPUS_WORKFLOW_STATE_DIR="$TEST_TMP_DIR/partial-backup"
+    manager="$PROJECT_ROOT/scripts/state-manager.sh"
+    saved="$OCTOPUS_WORKFLOW_STATE_DIR/state.json"
+    backup="$saved.backup"
+    "$manager" init_state >/dev/null &&
+        "$manager" set_current_workflow develop 3 >/dev/null &&
+        cp "$saved" "$TEST_TMP_DIR/state-before-copy-failure.json" &&
+        cp "$backup" "$TEST_TMP_DIR/backup-before-copy-failure.json" || exit 1
+
+    if bash -c '
+        source "$1"
+        cp() {
+            case "$2" in
+                "$BACKUP_FILE"|"$BACKUP_FILE".tmp.*)
+                    printf "partial copy\n" > "$2"
+                    printf "simulated backup copy failure\n" >&2
+                    return 1
+                    ;;
+            esac
+            command cp "$@"
+        }
+        set_current_workflow deliver 4
+    ' test "$manager" > "$TEST_TMP_DIR/partial-backup.out" 2> "$TEST_TMP_DIR/partial-backup.err"; then
+        exit 1
+    fi
+    [[ ! -s "$TEST_TMP_DIR/partial-backup.out" ]] &&
+        grep -Fq 'simulated backup copy failure' "$TEST_TMP_DIR/partial-backup.err" &&
+        cmp -s "$TEST_TMP_DIR/state-before-copy-failure.json" "$saved" &&
+        cmp -s "$TEST_TMP_DIR/backup-before-copy-failure.json" "$backup" &&
+        [[ -z "$(find "$OCTOPUS_WORKFLOW_STATE_DIR" -name 'state.json*.tmp.*' -print)" ]] &&
+        "$manager" set_current_workflow deliver 4 >/dev/null &&
+        cmp -s "$TEST_TMP_DIR/state-before-copy-failure.json" "$backup" &&
+        [[ "$("$manager" get_current_workflow)" == deliver ]]
+); then test_pass; else test_fail "a failed backup copy damaged recovery data or could not be retried"; fi
+
+test_case "JSON state updates preserve a backup that is read-only at publication"
+if (
+    export OCTOPUS_WORKFLOW_STATE_DIR="$TEST_TMP_DIR/read-only-backup"
+    manager="$PROJECT_ROOT/scripts/state-manager.sh"
+    saved="$OCTOPUS_WORKFLOW_STATE_DIR/state.json"
+    backup="$saved.backup"
+    "$manager" init_state >/dev/null &&
+        "$manager" set_current_workflow develop 3 >/dev/null &&
+        cp "$backup" "$TEST_TMP_DIR/backup-before-read-only.json" &&
+        chmod 400 "$backup" || exit 1
+
+    if "$manager" set_current_workflow deliver 4 > "$TEST_TMP_DIR/read-only-backup.out" 2>&1; then
+        exit 1
+    fi
+    grep -Fq 'State backup destination is not writable' "$TEST_TMP_DIR/read-only-backup.out" &&
+        cmp -s "$TEST_TMP_DIR/backup-before-read-only.json" "$backup" &&
+        [[ "$("$manager" get_current_workflow)" == develop ]] &&
+        chmod 600 "$backup" || exit 1
+
+    if bash -c '
+        source "$1"
+        cp() {
+            command cp "$@" || return 1
+            chmod 400 "$BACKUP_FILE"
+        }
+        set_current_workflow deliver 4
+    ' test "$manager" > "$TEST_TMP_DIR/read-only-after-staging.out" 2>&1; then
+        exit 1
+    fi
+    grep -Fq 'State backup destination is not writable' "$TEST_TMP_DIR/read-only-after-staging.out" &&
+        cmp -s "$TEST_TMP_DIR/backup-before-read-only.json" "$backup" &&
+        [[ "$("$manager" get_current_workflow)" == develop ]]
+); then test_pass; else test_fail "the update replaced a read-only backup"; fi
+
+test_case "A privileged workflow writer honors the backup owner's write bit"
+if (
+    export OCTOPUS_WORKFLOW_STATE_DIR="$TEST_TMP_DIR/privileged-backup"
+    manager="$PROJECT_ROOT/scripts/state-manager.sh"
+    saved="$OCTOPUS_WORKFLOW_STATE_DIR/state.json"
+    backup="$saved.backup"
+    "$manager" init_state >/dev/null &&
+        "$manager" set_current_workflow develop 3 >/dev/null &&
+        cp "$saved" "$TEST_TMP_DIR/state-before-privileged-write.json" &&
+        cp "$backup" "$TEST_TMP_DIR/backup-before-privileged-write.json" || exit 1
+
+    if bash -c '
+        source "$1"
+        cp() {
+            command cp "$@" || return 1
+            chmod 460 "$BACKUP_FILE"
+        }
+        python3() {
+            if [[ "${4:-}" == "$BACKUP_FILE" ]]; then
+                # Model root access for this call without requiring a privileged runner.
+                command python3 -I -c "
+import os
+import sys
+os.geteuid = lambda: 0
+os.access = lambda *args: True
+exec(compile(sys.stdin.read(), \"backup publication\", \"exec\"))
+" "$3" "$4"
+            else
+                command python3 "$@"
+            fi
+        }
+        set_current_workflow deliver 4
+    ' test "$manager" > "$TEST_TMP_DIR/privileged-backup.out" 2>&1; then
+        exit 1
+    fi
+    grep -Fq 'State backup destination is not writable' "$TEST_TMP_DIR/privileged-backup.out" &&
+        cmp -s "$TEST_TMP_DIR/backup-before-privileged-write.json" "$backup" &&
+        cmp -s "$TEST_TMP_DIR/state-before-privileged-write.json" "$saved" &&
+        [[ -z "$(find "$OCTOPUS_WORKFLOW_STATE_DIR" -name 'state.json*.tmp.*' -print)" ]]
+); then test_pass; else test_fail "a privileged state update replaced an owner-read-only backup"; fi
+
 test_case "JSON state mutations refuse malformed input and preserve the current backup"
 if (
     mutation_state="$TEST_TMP_DIR/invalid-json-mutation"
