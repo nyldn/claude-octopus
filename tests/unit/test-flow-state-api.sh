@@ -458,6 +458,56 @@ if (
     done
 ); then test_pass; else test_fail "a mutation bypassed state document validation"; fi
 
+test_case "Execution-time metrics reject invalid values and preserve legacy counters"
+if (
+    export OCTOPUS_WORKFLOW_STATE_DIR="$TEST_TMP_DIR/execution-time"
+    mkdir -p "$OCTOPUS_WORKFLOW_STATE_DIR" || exit 1
+    saved="$OCTOPUS_WORKFLOW_STATE_DIR/state.json"
+    backup="$saved.backup"
+    printf '{"legacy":true}\n' > "$saved"
+    printf '{"older":true}\n' > "$backup"
+    cp "$saved" "$TEST_TMP_DIR/execution-time-original" &&
+        cp "$backup" "$TEST_TMP_DIR/execution-time-backup" || exit 1
+
+    failures=0
+    for value in null true '"late"' '[]' '{}' NaN Infinity; do
+        cp "$TEST_TMP_DIR/execution-time-original" "$saved" &&
+            cp "$TEST_TMP_DIR/execution-time-backup" "$backup" || exit 1
+        if "$state_manager" update_metrics execution_time "$value" > "$TEST_TMP_DIR/execution-time.out" 2>&1 ||
+           ! grep -Fq 'Expected finite minutes' "$TEST_TMP_DIR/execution-time.out" ||
+           ! cmp -s "$TEST_TMP_DIR/execution-time-original" "$saved" ||
+           ! cmp -s "$TEST_TMP_DIR/execution-time-backup" "$backup"; then
+            printf 'Execution time accepted invalid value %s or changed saved data\n' "$value"
+            failures=$((failures + 1))
+        fi
+    done
+    [[ "$failures" -eq 0 ]] &&
+        "$state_manager" update_metrics execution_time 1.25 >/dev/null &&
+        cmp -s "$TEST_TMP_DIR/execution-time-original" "$backup" &&
+        "$state_manager" update_metrics execution_time -0.25 >/dev/null &&
+        jq -e '.legacy and .metrics.total_execution_time_minutes == 1' "$saved" >/dev/null &&
+        jq -e '.metrics.total_execution_time_minutes == 1.25' "$backup" >/dev/null
+); then test_pass; else test_fail "execution-time metric validation or numeric accumulation failed"; fi
+
+test_case "An overflowing execution-time total preserves the saved state and backup"
+if (
+    export OCTOPUS_WORKFLOW_STATE_DIR="$TEST_TMP_DIR/execution-time-overflow"
+    mkdir -p "$OCTOPUS_WORKFLOW_STATE_DIR" || exit 1
+    saved="$OCTOPUS_WORKFLOW_STATE_DIR/state.json"
+    backup="$saved.backup"
+    printf '{"metrics":{"total_execution_time_minutes":1e308}}\n' > "$saved"
+    printf '{}\n' > "$backup"
+    cp "$saved" "$TEST_TMP_DIR/overflow-original" &&
+        cp "$backup" "$TEST_TMP_DIR/overflow-backup" || exit 1
+
+    if "$state_manager" update_metrics execution_time 1e308 > "$TEST_TMP_DIR/overflow.out" 2>&1; then
+        exit 1
+    fi
+    grep -Fq 'Execution time total is out of range' "$TEST_TMP_DIR/overflow.out" &&
+        cmp -s "$TEST_TMP_DIR/overflow-original" "$saved" &&
+        cmp -s "$TEST_TMP_DIR/overflow-backup" "$backup"
+); then test_pass; else test_fail "an overflowing execution-time total changed saved data"; fi
+
 test_case "JSON state preserves an existing object and refuses to archive it if validation cannot run"
 valid_state="$TEST_TMP_DIR/valid-json-state"
 mkdir -p "$valid_state"
