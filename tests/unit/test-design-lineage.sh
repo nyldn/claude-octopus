@@ -435,6 +435,25 @@ sys.exit(result.returncode)
     else
         test_fail "drift reports did not reserve separate files under the design directory"
     fi
+
+    test_case "$tree drift report stops before creating a file when the clock fails"
+    if (
+        export DESIGNS_DIR="$fixture/$tree-drift-clock-failure"
+        date() {
+            printf '%s\n' 'fixture clock unavailable' >&2
+            return 23
+        }
+        export -f date
+        if bash -c "$report_recipe" > "$fixture/drift-clock-out" 2> "$fixture/drift-clock-error"; then
+            exit 1
+        fi
+        grep -Fxq 'fixture clock unavailable' "$fixture/drift-clock-error" &&
+            [[ ! -s "$fixture/drift-clock-out" && ! -e "$DESIGNS_DIR/drift" ]]
+    ); then
+        test_pass
+    else
+        test_fail "a failed date command allowed the drift report to report success or create a file"
+    fi
 done
 
 test_summary
