@@ -602,11 +602,17 @@ write_state_md() (
     decisions=$(jq -r '.decisions |
         if . == null then "None yet."
         elif type != "array" then error("Expected a workflow decision array")
-        else .[] | "- [\(.phase)] \(.decision) — \(.rationale) (\(.date))" end' <<< "$state_json") || return 1
+        else .[] |
+            if type != "object" then error("Expected a workflow decision object")
+            else "- [\(.phase)] \(.decision) — \(.rationale) (\(.date))" end
+        end' <<< "$state_json") || return 1
     active_blockers=$(jq -r '.blockers |
         if . == null then "None."
         elif type != "array" then error("Expected a workflow blocker array")
-        else .[] | select(.status == "active") | "- [\(.phase)] \(.description) (since \(.created))" end' <<< "$state_json") || return 1
+        else .[] |
+            if type != "object" then error("Expected a workflow blocker object")
+            else select(.status == "active") | "- [\(.phase)] \(.description) (since \(.created))" end
+        end' <<< "$state_json") || return 1
     phase_context=$(jq -r '.context |
         if . == null then "No context captured yet."
         elif type != "object" then error("Expected a workflow phase context object")

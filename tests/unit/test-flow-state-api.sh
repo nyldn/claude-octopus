@@ -359,6 +359,7 @@ if (
     for invalid in '{"metrics":{"provider_usage":[]}}' \
         '{"decisions":{"unexpected":{}}}' \
         '{"decisions":[{"decision":"partial output"},"invalid"]}' \
+        '{"decisions":[null]}' '{"blockers":[null]}' \
         '{"blockers":"invalid"}' '{"context":false}'; do
         printf '%s\n' "$invalid" > "$saved" || exit 1
         if "$manager" write_state_md > "$TEST_TMP_DIR/section.out" 2> "$TEST_TMP_DIR/section.err" ||
