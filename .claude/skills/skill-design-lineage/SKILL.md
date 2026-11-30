@@ -79,7 +79,7 @@ Resolution:
 ```bash
 BRANCH=$(git rev-parse --abbrev-ref HEAD 2>/dev/null) || BRANCH=no-branch
 BRANCH_SLUG=${BRANCH//\//-}
-DATETIME=$(date -u +"%Y%m%d-%H%M%S")
+DATETIME=$(date -u +"%Y%m%d-%H%M%S") || exit 1
 FILENAME="${USER}-${BRANCH_SLUG}-design-${DATETIME}.md"
 ```
 
@@ -142,11 +142,12 @@ After a brainstorm, planning, or define workflow produces design output, save it
 ```bash
 SLUG=$(basename "$(git rev-parse --show-toplevel 2>/dev/null || pwd)")
 DESIGNS_DIR="${HOME}/.claude-octopus/designs/${SLUG}"
-mkdir -p "$DESIGNS_DIR" || exit 1
 
 BRANCH=$(git rev-parse --abbrev-ref HEAD 2>/dev/null) || BRANCH=no-branch
 BRANCH_SLUG=${BRANCH//\//-}
-DATETIME=$(date -u +"%Y%m%d-%H%M%S")
+timestamps=$(date -u "+%Y%m%d-%H%M%S %Y-%m-%dT%H:%M:%SZ") || exit 1
+IFS=' ' read -r DATETIME CREATED <<< "$timestamps"
+mkdir -p "$DESIGNS_DIR" || exit 1
 FILENAME="${USER}-${BRANCH_SLUG}-design-${DATETIME}.md"
 FRONTMATTER_DELIMITER=---
 
@@ -173,7 +174,7 @@ print(destination)
 ${FRONTMATTER_DELIMITER}
 branch: ${BRANCH}
 user: ${USER}
-created: $(date -u +"%Y-%m-%dT%H:%M:%SZ")
+created: ${CREATED}
 ${SUPERSEDES:+supersedes: ${SUPERSEDES}}
 ${FRONTMATTER_DELIMITER}
 
