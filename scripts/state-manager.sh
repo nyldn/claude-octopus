@@ -418,12 +418,16 @@ update_metrics() (
         "execution_time")
             updated=$(read_state | jq --arg time "$value" '
                 def finite_number: type == "number" and isfinite and (isnan | not);
-                (try ($time | fromjson) catch null) as $minutes
-                | if ($minutes | finite_number) then
+                # fromjson accepts forms such as +1 and .5 outside the JSON grammar.
+                def json_number: test("\\A[ \t\r\n]*-?(0|[1-9][0-9]*)(\\.[0-9]+)?([eE][+-]?[0-9]+)?[ \t\r\n]*\\z");
+                ($time | if json_number then fromjson else null end) as $minutes
+                | if ($minutes | finite_number | not) then
+                    error("Expected finite minutes for execution time")
+                  else
                     .metrics.total_execution_time_minutes += $minutes
                     | if (.metrics.total_execution_time_minutes | finite_number) then .
                       else error("Execution time total is out of range") end
-                  else error("Expected finite minutes for execution time") end
+                  end
             ') || return 1
             ;;
         "provider")

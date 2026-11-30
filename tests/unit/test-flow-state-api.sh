@@ -470,7 +470,7 @@ if (
         cp "$backup" "$TEST_TMP_DIR/execution-time-backup" || exit 1
 
     failures=0
-    for value in null true '"late"' '[]' '{}' NaN Infinity; do
+    for value in null true '"late"' '[]' '{}' NaN Infinity +12 012 .5 12. 1e 1e309; do
         cp "$TEST_TMP_DIR/execution-time-original" "$saved" &&
             cp "$TEST_TMP_DIR/execution-time-backup" "$backup" || exit 1
         if "$state_manager" update_metrics execution_time "$value" > "$TEST_TMP_DIR/execution-time.out" 2>&1 ||
@@ -482,7 +482,7 @@ if (
         fi
     done
     [[ "$failures" -eq 0 ]] &&
-        "$state_manager" update_metrics execution_time 1.25 >/dev/null &&
+        "$state_manager" update_metrics execution_time $' \t1.25e+0\r\n' >/dev/null &&
         cmp -s "$TEST_TMP_DIR/execution-time-original" "$backup" &&
         "$state_manager" update_metrics execution_time -0.25 >/dev/null &&
         jq -e '.legacy and .metrics.total_execution_time_minutes == 1' "$saved" >/dev/null &&
