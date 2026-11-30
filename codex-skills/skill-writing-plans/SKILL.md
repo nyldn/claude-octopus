@@ -269,29 +269,22 @@ Research → Define → Implement → Deliver:
 ```
 ```
 
-### Plan Storage (Claude Code v2.1.10)
+### Plan Storage
 
-Claude Octopus uses session-aware plan storage. Plans are automatically saved to:
-
-```
-~/.claude-octopus/plans/${CLAUDE_SESSION_ID}/YYYY-MM-DD-feature-name.md
-```
-
-This integrates with Claude Code's `plansDirectory` setting. To customize:
-
-```json
-// settings.json
-{
-  "plansDirectory": "~/.claude-octopus/plans"
-}
-```
-
-For project-local plans, save to `docs/plans/`:
+If the calling workflow already resolved a destination, use it and follow
+that workflow's publication steps. For a standalone Writing Plans invocation,
+resolve a new draft path through the installed Octopus helper.
 
 ```bash
-mkdir -p docs/plans
-# docs/plans/2026-01-17-user-authentication.md
+OCTO_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
+OCTO_PLAN_DIR="$("$OCTO_ROOT/scripts/plan-storage.sh" create "$PWD")" || exit 1
+printf '%s\n' "$OCTO_PLAN_DIR/session-plan.md"
 ```
+
+Write the draft to the returned path with the host's file-writing tool. Give
+the user the absolute path after a successful write. If the host is in
+read-only planning mode, or storage resolution or writing fails, show the
+draft in the conversation and say that it was not saved.
 
 
 ## Checklist for Good Plans
