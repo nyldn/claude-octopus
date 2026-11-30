@@ -370,7 +370,49 @@ if command -v setfacl >/dev/null 2>&1 && command -v getfacl >/dev/null 2>&1; the
             getfacl -cn "$report" > "$TEST_TMP_DIR/report-acl-after" &&
             cmp -s "$TEST_TMP_DIR/report-acl-before" "$TEST_TMP_DIR/report-acl-after"
     ); then test_pass; else test_fail "Markdown export changed the report's access ACL"; fi
+
+    test_case "The first Markdown export honors the state directory's default ACL"
+    if (
+        export OCTOPUS_WORKFLOW_STATE_DIR="$TEST_TMP_DIR/markdown-default-acl"
+        manager="$PROJECT_ROOT/scripts/state-manager.sh"
+        "$manager" init_state >/dev/null || exit 1
+        setfacl -d -m u::rwx,g::---,o::--- "$OCTOPUS_WORKFLOW_STATE_DIR" || exit 1
+        umask 022
+        printf 'Direct write\n' > "$OCTOPUS_WORKFLOW_STATE_DIR/direct.md" || exit 1
+
+        "$manager" write_state_md &&
+            getfacl -cn "$OCTOPUS_WORKFLOW_STATE_DIR/direct.md" > "$TEST_TMP_DIR/default-acl-direct" &&
+            getfacl -cn "$OCTOPUS_WORKFLOW_STATE_DIR/STATE.md" > "$TEST_TMP_DIR/default-acl-report" &&
+            cmp -s "$TEST_TMP_DIR/default-acl-direct" "$TEST_TMP_DIR/default-acl-report"
+    ); then test_pass; else test_fail "the first report broadened the inherited access ACL"; fi
 fi
+
+test_case "Markdown export leaves a report in place if its permissions change during staging"
+if (
+    export OCTOPUS_WORKFLOW_STATE_DIR="$TEST_TMP_DIR/markdown-permission-change"
+    manager="$PROJECT_ROOT/scripts/state-manager.sh"
+    report="$OCTOPUS_WORKFLOW_STATE_DIR/STATE.md"
+    "$manager" init_state >/dev/null || exit 1
+    printf 'Previous report\n' > "$report" || exit 1
+    chmod 644 "$report" || exit 1
+    OCTO_TEST_REAL_CP=$(command -v cp) || exit 1
+    export OCTO_TEST_REAL_CP
+    mkdir "$TEST_TMP_DIR/permission-bin" || exit 1
+    cat > "$TEST_TMP_DIR/permission-bin/cp" <<'SCRIPT'
+#!/usr/bin/env bash
+"$OCTO_TEST_REAL_CP" "$@" || exit 1
+chmod 600 "$2"
+SCRIPT
+    chmod +x "$TEST_TMP_DIR/permission-bin/cp" || exit 1
+
+    if env "PATH=$TEST_TMP_DIR/permission-bin:$PATH" "$manager" write_state_md \
+        > "$TEST_TMP_DIR/permission.out" 2> "$TEST_TMP_DIR/permission.err"; then
+        exit 1
+    fi
+    grep -Fq 'State report changed during publication' "$TEST_TMP_DIR/permission.err" &&
+        grep -Fxq 'Previous report' "$report" &&
+        python3 -I -c 'import os, sys; assert os.stat(sys.argv[1]).st_mode & 0o777 == 0o600' "$report"
+); then test_pass; else test_fail "Markdown export replaced a report after its permissions changed"; fi
 
 test_case "Markdown export refuses a directory at the report destination"
 if (

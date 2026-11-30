@@ -480,7 +480,6 @@ show_summary() {
 }
 
 publish_state_md() {
-    # Publish to the exact path. Unlike mv, replace never moves into a directory.
     python3 -I - "$1" "$2" <<'PY'
 import os
 from pathlib import Path
@@ -492,12 +491,12 @@ import sys
 staging_dir, report = map(Path, sys.argv[1:])
 staging_dir, report = Path.cwd() / staging_dir, Path.cwd() / report
 rendered = staging_dir / "rendered"
-candidate = rendered
 try:
     try:
         previous = report.lstat()
     except FileNotFoundError:
-        candidate.chmod(0o666 & ~os.umask(0))
+        # Keep the inherited permissions and leave a concurrently created report in place.
+        os.link(rendered, report)
     else:
         if not stat.S_ISREG(previous.st_mode) or not os.access(report, os.W_OK):
             sys.exit(f"ERROR: State report destination is not a writable regular file: {report}")
@@ -512,7 +511,10 @@ try:
         shutil.copyfile(rendered, candidate)
         if candidate.stat().st_mode != previous.st_mode:
             sys.exit(f"ERROR: Could not preserve workflow state report mode: {report}")
-    os.replace(candidate, report)
+        current = report.lstat()
+        if not os.path.samestat(current, previous) or current.st_ctime_ns != previous.st_ctime_ns:
+            sys.exit(f"ERROR: State report changed during publication: {report}")
+        os.replace(candidate, report)
 except (OSError, subprocess.CalledProcessError) as exc:
     sys.exit(f"ERROR: Could not publish workflow state report: {exc}")
 PY
