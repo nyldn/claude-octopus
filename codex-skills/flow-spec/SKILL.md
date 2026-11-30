@@ -471,9 +471,12 @@ Stage the draft in runtime, then publish through the shared writer. Every reposi
 
 ```bash
 # Write/Edit the runtime draft, never the repository artifact directly.
-bash "$OCTO_ROOT/scripts/helpers/feature-workflow.sh" save spec \
+if ! bash "$OCTO_ROOT/scripts/helpers/feature-workflow.sh" save spec \
   "$FEATURE_RUNTIME_DIR/spec-draft.md" "<actual host provider>" "<actual model or unknown>" \
-  "$SPEC_RESEARCH_RUN" "$FEATURE_SELECTOR" "$FEATURE_RUNTIME_DIR/challenge-answer.md"
+  "$SPEC_RESEARCH_RUN" "$FEATURE_SELECTOR" "$FEATURE_RUNTIME_DIR/challenge-answer.md"; then
+  printf '%s\n' 'Could not publish the NLSpec. The draft remains in the runtime directory.' >&2
+  exit 1
+fi
 # Publish distilled decisions through save decisions with the same selector.
 ```
 
@@ -485,16 +488,23 @@ The writer redacts and scans before every repository write. If it cannot certify
 # Extract summary for state
 spec_summary="NLSpec generated for [project name] with [N] behaviors, complexity: [class]"
 
-# Update spec phase context
-"${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/state-manager.sh" update_context \
-  "spec" \
-  "$spec_summary"
+spec_plugin_root="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
+state_manager="$spec_plugin_root/scripts/state-manager.sh"
 
-# Update metrics
-"${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/state-manager.sh" update_metrics "phases_completed" "1"
-# Track actual providers used (dynamic — not hardcoded)
-for _provider in $(bash "${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/helpers/check-providers.sh" | grep ":available" | cut -d: -f1) claude; do
-  "${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/state-manager.sh" update_metrics "provider" "$_provider"
+if ! "$state_manager" update_context spec "$spec_summary"; then
+  printf '%s\n' 'Spec publication finished, but saving its workflow context failed.' >&2
+  exit 1
+fi
+if ! "$state_manager" update_metrics phases_completed 1; then
+  printf '%s\n' 'Spec publication finished, but recording phase completion failed.' >&2
+  exit 1
+fi
+
+# Provider usage is supplementary. Try each entry even if another fails.
+for _provider in $(bash "$spec_plugin_root/scripts/helpers/check-providers.sh" | grep ":available" | cut -d: -f1) claude; do
+  if ! "$state_manager" update_metrics provider "$_provider"; then
+    printf 'Could not record Spec provider usage for %s\n' "$_provider" >&2
+  fi
 done
 ```
 
@@ -532,7 +542,7 @@ If any step fails:
 - **Step 5 (Validation)**: If synthesis missing, show orchestrate.sh logs, DO NOT proceed
 - **Step 6 (Synthesis)**: If research is thin, generate NLSpec with what's available and flag weak sections
 - **Step 7 (Completeness)**: Always report score, even if low
-- **Step 8 (Save)**: If write fails, output NLSpec to chat so user can copy it
+- **Step 8 (Save)**: If publication fails, report the error and offer the retained draft for copying. If publication finishes but a required state write fails, report the artifact or pointer returned by the writer and the failed state operation. Stop before the completion summary. Inspect the saved state before retrying.
 
 
 ## Prohibited Actions
