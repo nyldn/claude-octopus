@@ -298,7 +298,29 @@ atomic_write() {
         }
         # A failed copy must leave the previous recovery file intact.
         if ! cp "$STATE_FILE" "$backup_temp" ||
-           ! python3 -I -c 'import os, sys; os.replace(sys.argv[1], sys.argv[2])' "$backup_temp" "$BACKUP_FILE"; then
+           ! python3 -I - "$backup_temp" "$BACKUP_FILE" <<'PY'
+import os
+import stat
+import sys
+
+candidate, backup = sys.argv[1:]
+try:
+    try:
+        mode = os.lstat(backup).st_mode
+    except FileNotFoundError:
+        pass
+    else:
+        if not stat.S_ISREG(mode):
+            sys.exit(f"ERROR: State backup destination is not a regular file: {backup}")
+        # Effective write access alone can allow privileged replacement of a read-only file.
+        write_bits = stat.S_IWUSR | stat.S_IWGRP | stat.S_IWOTH
+        if not mode & write_bits or not os.access(backup, os.W_OK):
+            sys.exit(f"ERROR: State backup destination is not writable: {backup}")
+    os.replace(candidate, backup)
+except OSError as exc:
+    sys.exit(f"ERROR: Could not publish workflow state backup: {exc}")
+PY
+        then
             rm -f "$backup_temp" "$temp_file"
             return 1
         fi
