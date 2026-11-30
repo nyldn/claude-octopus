@@ -71,6 +71,7 @@ Discover shows provider availability once and keeps the session ID visible.
 Research lists Antigravity once and reports the depth actually used. On Linux, the
 scoped Codex refinement judge can start from both native and npm installs.
 Workflow state saves report write failures and preserve concurrent updates.
+If a save fails to refresh the backup, Octopus keeps the last good copy.
 
 Define names the provider that wrote its consensus. Status shows saved workflow
 progress with project persistence disabled. Debate asks an advisor to expand a

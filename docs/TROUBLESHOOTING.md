@@ -111,6 +111,17 @@ when JSON validation fails. If Octopus cannot complete validation during
 initialization, it leaves the file in place. In that case, check that the
 state file is readable and that Python 3 and `jq` are available before retrying.
 
+If copying the current state fails during a save, Octopus leaves the saved
+state and the last good `state.json.backup` in place. Check the state
+directory and backup permissions before retrying. For a blocker status update,
+use the exact saved blocker description. Execution-time updates take a finite
+number of minutes and reject an out-of-range total.
+
+If a session warns that it could not refresh `STATE.md`, check whether
+the report and saved state are usable. You can regenerate Markdown from the
+saved JSON after correcting the error. Refreshing an existing report preserves
+its ownership and access controls.
+
 ## Learned file hints and provider history
 
 Heuristic file hints and provider history are scoped to the current Git
