@@ -312,6 +312,142 @@ if (
     [[ "$failures" -eq 0 ]]
 ); then test_pass; else test_fail "invalid saved data reached the state report"; fi
 
+test_case "Conditional Markdown export preserves the previous report when required fields cannot render"
+if (
+    export OCTOPUS_WORKFLOW_STATE_DIR="$TEST_TMP_DIR/markdown-render-failure"
+    mkdir -p "$OCTOPUS_WORKFLOW_STATE_DIR"
+    printf '{"metrics":"invalid"}\n' > "$OCTOPUS_WORKFLOW_STATE_DIR/state.json"
+    printf 'Previous report\n' > "$TEST_TMP_DIR/previous-render.md"
+    cp "$TEST_TMP_DIR/previous-render.md" "$OCTOPUS_WORKFLOW_STATE_DIR/STATE.md"
+
+    rc=0
+    bash -c '
+        source "$1"
+        if write_state_md; then exit 0; else exit $?; fi
+    ' test "$PROJECT_ROOT/scripts/state-manager.sh" > "$TEST_TMP_DIR/render.out" 2> "$TEST_TMP_DIR/render.err" || rc=$?
+
+    [[ "$rc" -ne 0 && ! -s "$TEST_TMP_DIR/render.out" ]] &&
+        grep -Fq 'phases_completed' "$TEST_TMP_DIR/render.err" &&
+        cmp -s "$TEST_TMP_DIR/previous-render.md" "$OCTOPUS_WORKFLOW_STATE_DIR/STATE.md"
+); then test_pass; else test_fail "a failed render replaced the previous report"; fi
+
+test_case "Markdown export retains the last report after a partial render"
+if (
+    export OCTOPUS_WORKFLOW_STATE_DIR="$TEST_TMP_DIR/markdown-write-failure"
+    manager="$PROJECT_ROOT/scripts/state-manager.sh"
+    report="$OCTOPUS_WORKFLOW_STATE_DIR/STATE.md"
+    "$manager" init_state >/dev/null || exit 1
+    printf 'Previous report\n' > "$report" || exit 1
+    chmod 640 "$report" || exit 1
+
+    if bash -c '
+        source "$1"
+        cat() { printf "Incomplete report\n"; return 1; }
+        if write_state_md; then exit 0; else exit $?; fi
+    ' test "$manager"; then
+        exit 1
+    fi
+    grep -Fxq 'Previous report' "$report" &&
+        [[ -z "$(find "$OCTOPUS_WORKFLOW_STATE_DIR" -name 'STATE.md.tmp.*' -print)" ]] &&
+        "$manager" write_state_md &&
+        grep -Fxq '# Project State' "$report" &&
+        python3 -I -c 'import os, sys; assert os.stat(sys.argv[1]).st_mode & 0o777 == 0o640' "$report"
+); then test_pass; else test_fail "Markdown export damaged the existing report or failed to retry"; fi
+
+if command -v setfacl >/dev/null 2>&1 && command -v getfacl >/dev/null 2>&1; then
+    test_case "Markdown refresh preserves access ACLs on an existing report"
+    if (
+        export OCTOPUS_WORKFLOW_STATE_DIR="$TEST_TMP_DIR/markdown-report-acl"
+        manager="$PROJECT_ROOT/scripts/state-manager.sh"
+        report="$OCTOPUS_WORKFLOW_STATE_DIR/STATE.md"
+        "$manager" init_state >/dev/null || exit 1
+        printf 'Previous report\n' > "$report" || exit 1
+        setfacl -m "u:$(id -u):r--" "$report" || exit 1
+        getfacl -cn "$report" > "$TEST_TMP_DIR/report-acl-before" || exit 1
+
+        "$manager" write_state_md &&
+            grep -Fxq '# Project State' "$report" &&
+            getfacl -cn "$report" > "$TEST_TMP_DIR/report-acl-after" &&
+            cmp -s "$TEST_TMP_DIR/report-acl-before" "$TEST_TMP_DIR/report-acl-after"
+    ); then test_pass; else test_fail "Markdown export changed the report's access ACL"; fi
+
+    test_case "The first Markdown export honors the state directory's default ACL"
+    if (
+        export OCTOPUS_WORKFLOW_STATE_DIR="$TEST_TMP_DIR/markdown-default-acl"
+        manager="$PROJECT_ROOT/scripts/state-manager.sh"
+        "$manager" init_state >/dev/null || exit 1
+        setfacl -d -m u::rwx,g::---,o::--- "$OCTOPUS_WORKFLOW_STATE_DIR" || exit 1
+        umask 022
+        printf 'Direct write\n' > "$OCTOPUS_WORKFLOW_STATE_DIR/direct.md" || exit 1
+
+        "$manager" write_state_md &&
+            getfacl -cn "$OCTOPUS_WORKFLOW_STATE_DIR/direct.md" > "$TEST_TMP_DIR/default-acl-direct" &&
+            getfacl -cn "$OCTOPUS_WORKFLOW_STATE_DIR/STATE.md" > "$TEST_TMP_DIR/default-acl-report" &&
+            cmp -s "$TEST_TMP_DIR/default-acl-direct" "$TEST_TMP_DIR/default-acl-report"
+    ); then test_pass; else test_fail "the first report broadened the inherited access ACL"; fi
+fi
+
+test_case "Markdown refresh keeps the existing report inode and works with write-only access"
+if (
+    export OCTOPUS_WORKFLOW_STATE_DIR="$TEST_TMP_DIR/markdown-existing-inode"
+    manager="$PROJECT_ROOT/scripts/state-manager.sh"
+    report="$OCTOPUS_WORKFLOW_STATE_DIR/STATE.md"
+    "$manager" init_state >/dev/null || exit 1
+    printf '%4096s\n' 'Previous report' > "$report" || exit 1
+    chmod 200 "$report" || exit 1
+
+    python3 -I - "$manager" "$report" <<'PY'
+import os
+from pathlib import Path
+import stat
+import subprocess
+import sys
+
+manager, report = sys.argv[1], Path(sys.argv[2])
+before = report.stat()
+subprocess.run([manager, 'write_state_md'], check=True)
+after = report.stat()
+assert os.path.samestat(before, after), 'refresh replaced the report inode'
+assert stat.S_IMODE(after.st_mode) == 0o200, 'refresh changed the report mode'
+report.chmod(0o600)
+assert report.read_text().startswith('# Project State\n')
+assert after.st_size < before.st_size, 'refresh left a stale tail'
+PY
+); then test_pass; else test_fail "Markdown refresh replaced the existing report or changed its access"; fi
+
+test_case "Markdown export refuses a directory at the report destination"
+if (
+    export OCTOPUS_WORKFLOW_STATE_DIR="$TEST_TMP_DIR/markdown-blocked-report"
+    manager="$PROJECT_ROOT/scripts/state-manager.sh"
+    report="$OCTOPUS_WORKFLOW_STATE_DIR/STATE.md"
+    "$manager" init_state >/dev/null && mkdir "$report" || exit 1
+    printf 'Keep this file\n' > "$report/keep" || exit 1
+
+    if "$manager" write_state_md > "$TEST_TMP_DIR/blocked-report.out" 2> "$TEST_TMP_DIR/blocked-report.err"; then
+        exit 1
+    fi
+    [[ ! -s "$TEST_TMP_DIR/blocked-report.out" ]] &&
+        grep -Fq 'State report destination is not a writable regular file' "$TEST_TMP_DIR/blocked-report.err" &&
+        grep -Fxq 'Keep this file' "$report/keep" &&
+        [[ -z "$(find "$OCTOPUS_WORKFLOW_STATE_DIR" -name 'STATE.md.tmp.*' -print)" ]]
+); then test_pass; else test_fail "Markdown export accepted or modified a blocked destination"; fi
+
+test_case "A failed sourced Markdown export reports the error under strict process substitution"
+if (
+    export OCTOPUS_WORKFLOW_STATE_DIR="$TEST_TMP_DIR/markdown-process-substitution"
+    manager="$PROJECT_ROOT/scripts/state-manager.sh"
+    "$manager" init_state >/dev/null &&
+        mkdir "$OCTOPUS_WORKFLOW_STATE_DIR/STATE.md" || exit 1
+
+    bash -u -c '
+        source "$1"
+        cat <(write_state_md 2>&1)
+    ' test "$manager" > "$TEST_TMP_DIR/markdown-substitution.out" 2>&1 || exit 1
+    grep -Fq 'State report destination is not a writable regular file' "$TEST_TMP_DIR/markdown-substitution.out" &&
+        ! grep -Fq 'unbound variable' "$TEST_TMP_DIR/markdown-substitution.out" &&
+        [[ -z "$(find "$OCTOPUS_WORKFLOW_STATE_DIR" -name 'STATE.md.tmp.*' -print)" ]]
+); then test_pass; else test_fail "strict Bash left temporary Markdown report files after an export failure"; fi
+
 test_case "JSON state initialization reports a blocked destination as a failure"
 blocked_state="$TEST_TMP_DIR/blocked-json-state"
 mkdir -p "$blocked_state/state.json"
@@ -805,27 +941,31 @@ if (
     [[ "$failures" -eq 0 ]]
 ); then test_pass; else test_fail "a state query accepted invalid saved data"; fi
 
-test_case "JSON state queries reject a non-file at the saved state path"
+test_case "JSON state queries and Markdown export reject a non-file at the saved state path"
 if (
     query_state="$TEST_TMP_DIR/non-file-state"
     mkdir -p "$query_state/state.json"
     query=(env "OCTOPUS_WORKFLOW_STATE_DIR=$query_state" "$PROJECT_ROOT/scripts/state-manager.sh")
+    printf 'Previous report\n' > "$query_state/previous-report"
+    cp "$query_state/previous-report" "$query_state/STATE.md"
+    failures=0
     for path_type in directory dangling-link; do
         for operation in get_current_workflow get_current_phase get_context \
-            get_decisions get_active_blockers show_summary read_state; do
+            get_decisions get_active_blockers show_summary read_state write_state_md; do
             if "${query[@]}" "$operation" > "$query_state/stdout" 2> "$query_state/stderr" ||
                [[ -s "$query_state/stdout" ]] ||
                ! grep -Fq 'State destination is not a regular file' "$query_state/stderr"; then
                 printf 'State command %s did not reject %s\n' "$operation" "$path_type"
-                exit 1
+                failures=$((failures + 1))
             fi
         done
+        cmp -s "$query_state/previous-report" "$query_state/STATE.md" || exit 1
         if [[ "$path_type" == directory ]]; then
             rmdir "$query_state/state.json"
             ln -s missing.json "$query_state/state.json"
         fi
     done
-    [[ -L "$query_state/state.json" && ! -e "$query_state/state.json" ]]
+    [[ "$failures" -eq 0 && -L "$query_state/state.json" && ! -e "$query_state/state.json" ]]
 ); then test_pass; else test_fail "an unusable state file was treated as missing"; fi
 
 test_summary

@@ -539,21 +539,58 @@ show_summary() {
     printf '%s\n' "$summary"
 }
 
+publish_state_md() {
+    python3 -I - "$1" 3<&0 <<'PY'
+import os
+from pathlib import Path
+import stat
+import sys
+from tempfile import TemporaryDirectory
+
+report = Path(sys.argv[1])
+try:
+    with os.fdopen(3, "rb") as rendered:
+        content = rendered.read()
+    try:
+        previous = report.lstat()
+    except FileNotFoundError:
+        # Stage under the state directory so its default ACL reaches the new report.
+        with TemporaryDirectory(prefix=f"{report.name}.tmp.", dir=report.parent) as staging:
+            candidate = Path(staging) / "report"
+            candidate.write_bytes(content)
+            os.link(candidate, report)
+    else:
+        if not stat.S_ISREG(previous.st_mode):
+            sys.exit(f"ERROR: State report destination is not a writable regular file: {report}")
+        # Refresh the existing inode so permission changes stay with the report.
+        fd = os.open(report, os.O_WRONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "wb") as current:
+            if not os.path.samestat(os.fstat(fd), previous):
+                sys.exit(f"ERROR: State report changed during publication: {report}")
+            current.write(content)
+            current.truncate()
+except OSError as exc:
+    sys.exit(f"ERROR: Could not publish workflow state report: {exc}")
+PY
+}
+
 # v8.14.0: Generate human-readable STATE.md from state.json
-write_state_md() {
-    if [ ! -f "$STATE_FILE" ]; then
+write_state_md() (
+    if state_file_missing; then
         return 0
     fi
+
+    state_writer_lock || return 1
 
     local state_json state_md="$STATE_DIR/STATE.md"
     state_json=$(read_state) || return 1
     local wf ph start pc et
 
-    wf=$(jq -r '.current_workflow // "none"' <<< "$state_json")
-    ph=$(jq -r '.current_phase // "none"' <<< "$state_json")
-    start=$(jq -r '.session_start // "unknown"' <<< "$state_json")
-    pc=$(jq -r '.metrics.phases_completed // 0' <<< "$state_json")
-    et=$(jq -r '.metrics.total_execution_time_minutes // 0' <<< "$state_json")
+    wf=$(jq -r '.current_workflow // "none"' <<< "$state_json") || return 1
+    ph=$(jq -r '.current_phase // "none"' <<< "$state_json") || return 1
+    start=$(jq -r '.session_start // "unknown"' <<< "$state_json") || return 1
+    pc=$(jq -r '.metrics.phases_completed // 0' <<< "$state_json") || return 1
+    et=$(jq -r '.metrics.total_execution_time_minutes // 0' <<< "$state_json") || return 1
 
     local provider_usage decisions active_blockers phase_context
 
@@ -562,7 +599,8 @@ write_state_md() {
     active_blockers=$(jq -r '.blockers[] | select(.status == "active") | "- [\(.phase)] \(.description) (since \(.created))"' <<< "$state_json" 2>/dev/null || echo "None.")
     phase_context=$(jq -r '.context | to_entries[] | select(.value != null) | "### \(.key | ascii_upcase)\n\(.value)\n"' <<< "$state_json" 2>/dev/null || echo "No context captured yet.")
 
-    cat > "$state_md" << STATEMD
+    local rendered_report
+    if ! rendered_report=$(cat << STATEMD
 # Project State
 
 **Last updated:** $(date -u +%Y-%m-%dT%H:%M:%SZ)
@@ -594,7 +632,12 @@ $(echo -e "$phase_context")
 ## Recent Structured Decisions
 $(if [[ -f "${STATE_DIR}/../.octo/decisions.md" ]]; then tail -60 "${STATE_DIR}/../.octo/decisions.md" 2>/dev/null || echo "No structured decisions recorded."; else echo "No structured decisions recorded."; fi)
 STATEMD
-}
+    ); then
+        return 1
+    fi
+
+    publish_state_md "$state_md" <<< "$rendered_report"
+)
 
 # Main command dispatcher
 main() {
