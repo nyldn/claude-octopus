@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [11.31.2] - 2026-11-29
+
 ### Fixed
 
 - Workflow updates report an unusable backup path and preserve the saved state
