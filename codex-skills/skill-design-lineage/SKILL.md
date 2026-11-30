@@ -436,8 +436,9 @@ revision could supersede a readable one. Otherwise, proceed one design at a time
 After confirming checkout ownership, create a unique report file:
 
 ```bash
+DRIFT_TIMESTAMP=$(date -u +%Y%m%dT%H%M%SZ) || exit 1
 mkdir -p -- "${DESIGNS_DIR}/drift" || exit 1
-DRIFT_REPORT=$(mktemp "${DESIGNS_DIR}/drift/drift-$(date -u +%Y%m%dT%H%M%SZ)-XXXXXX") || exit 1
+DRIFT_REPORT=$(mktemp "${DESIGNS_DIR}/drift/drift-${DRIFT_TIMESTAMP}-XXXXXX") || exit 1
 printf '%s\n' "$DRIFT_REPORT"
 ```
 
