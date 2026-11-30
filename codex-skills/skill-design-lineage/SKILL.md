@@ -352,7 +352,8 @@ check is read-only: never edit code or designs while running it.
 
 List the current design of each revision chain, newest first. A design named
 in another design's `supersedes` field is history and is skipped. At most ten
-designs are checked per run.
+designs are checked per run. Incomplete revision chains stop selection before
+any designs are compared.
 
 The store is keyed by directory basename. Before comparing or writing a report,
 confirm that the selected designs belong to the current checkout. If their
@@ -369,7 +370,7 @@ import stat
 import sys
 
 root = Path(sys.argv[1])
-designs, superseded, incomplete = [], set(), []
+designs, predecessors, incomplete = [], {}, []
 try:
     candidates = sorted(path for path in root.iterdir() if path.match("*-design-*.md"))
 except FileNotFoundError:
@@ -396,7 +397,9 @@ for design in candidates:
                     previous.append(line.split(":", 1)[1].strip())
             else:
                 raise ValueError("unclosed frontmatter")
-        superseded.update(previous)
+        if len(previous) > 1:
+            sys.exit(f"Revision chain selection incomplete: {design.name!r} has multiple supersedes fields.")
+        predecessors[design.name] = previous[0] if previous else ""
         designs.append((metadata.st_mtime_ns, design.name))
     except (OSError, ValueError):
         incomplete.append(design.name)
@@ -406,6 +409,19 @@ if incomplete:
         print(f"Incomplete: cannot read design metadata for {name!r}", file=sys.stderr)
     sys.exit("Revision chain selection incomplete; no designs compared.")
 
+checked = set()
+for name in predecessors:
+    revision, chain = name, set()
+    while revision and revision not in checked:
+        if revision in chain:
+            sys.exit(f"Revision chain selection incomplete: cycle at {revision!r}.")
+        if revision not in predecessors:
+            sys.exit(f"Revision chain selection incomplete: missing predecessor {revision!r} in the chain for {name!r}.")
+        chain.add(revision)
+        revision = predecessors[revision]
+    checked.update(chain)
+
+superseded = set(predecessors.values())
 current = [name for _, name in sorted(designs, reverse=True) if name not in superseded]
 for name in current[:10]:
     print(name)

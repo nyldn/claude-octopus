@@ -424,6 +424,40 @@ sys.exit(result.returncode)
         test_fail "expected an incomplete revision diagnostic and no candidates"
     fi
 
+    for case_name in missing-predecessor cycle duplicate-link; do
+        test_case "$tree drift check stops for a $case_name"
+        chain_home="$fixture/$tree-drift-$case_name"
+        chain_dir="$chain_home/.claude-octopus/designs/project"
+        mkdir -p "$chain_dir"
+        printf '%s\n' '---' 'branch: independent' '---' > "$chain_dir/r-independent-design-1.md"
+        case "$case_name" in
+            missing-predecessor)
+                printf '%s\n' '---' 'supersedes: r-missing-design-1.md' '---' > "$chain_dir/r-a-design-1.md"
+                expected='missing predecessor'
+                ;;
+            cycle)
+                printf '%s\n' '---' 'supersedes: r-b-design-1.md' '---' > "$chain_dir/r-a-design-1.md"
+                printf '%s\n' '---' 'supersedes: r-a-design-1.md' '---' > "$chain_dir/r-b-design-1.md"
+                expected='cycle'
+                ;;
+            duplicate-link)
+                printf '%s\n' '---' 'supersedes:' 'supersedes:' '---' > "$chain_dir/r-a-design-1.md"
+                expected='multiple supersedes fields'
+                ;;
+        esac
+        if (cd "$fixture/project" && HOME="$chain_home" bash -c "$drift") \
+            > "$fixture/drift-out" 2> "$fixture/drift-error"; then
+            test_fail "expected invalid revision links to stop drift selection"
+        elif [[ ! -s "$fixture/drift-out" ]] &&
+            grep -Fq 'Revision chain selection incomplete' "$fixture/drift-error" &&
+            grep -Fq "$expected" "$fixture/drift-error" &&
+            grep -Fq 'r-a-design-1.md' "$fixture/drift-error"; then
+            test_pass
+        else
+            test_fail "expected a diagnostic naming the affected design and no candidates"
+        fi
+    done
+
     test_case "$tree drift report creates its directory and reserves unique paths"
     report_recipe=$(design_recipe "$skill" 5 2)
     if first_report=$(DESIGNS_DIR="$drift_dir" bash -c "$report_recipe") &&
