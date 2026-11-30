@@ -411,6 +411,36 @@ if (
         grep -Eq '^\*\*Last updated:\*\* [0-9]{4}-[0-9]{2}-[0-9]{2}T' "$report"
 ); then test_pass; else test_fail "a failed clock replaced the previous report or prevented retry"; fi
 
+test_case "Markdown export preserves the previous report when reading structured decisions fails"
+if (
+    project="$TEST_TMP_DIR/markdown-structured-decisions"
+    export OCTOPUS_WORKFLOW_STATE_DIR="$project/state"
+    manager="$PROJECT_ROOT/scripts/state-manager.sh"
+    report="$OCTOPUS_WORKFLOW_STATE_DIR/STATE.md"
+    "$manager" init_state >/dev/null && "$manager" write_state_md &&
+        grep -Fxq 'No structured decisions recorded.' "$report" || exit 1
+    mkdir -p "$project/.octo" &&
+        printf 'Saved structured decision\n' > "$project/.octo/decisions.md" &&
+        "$manager" write_state_md && grep -Fxq 'Saved structured decision' "$report" &&
+        cp "$report" "$project/previous.md" || exit 1
+
+    if bash -c '
+        source "$1"
+        tail() {
+            printf "Incomplete decision output\n"
+            printf "Fixture decisions read failed\n" >&2
+            return 1
+        }
+        if write_state_md; then exit 0; else exit $?; fi
+    ' test "$manager" > "$project/export.out" 2> "$project/export.err"; then
+        exit 1
+    fi
+    [[ ! -s "$project/export.out" ]] &&
+        grep -Fxq 'Fixture decisions read failed' "$project/export.err" &&
+        cmp -s "$project/previous.md" "$report" &&
+        "$manager" write_state_md && grep -Fxq 'Saved structured decision' "$report"
+); then test_pass; else test_fail "a failed decisions read replaced the previous report or prevented retry"; fi
+
 test_case "Markdown export retains the last report after a partial render"
 if (
     export OCTOPUS_WORKFLOW_STATE_DIR="$TEST_TMP_DIR/markdown-write-failure"

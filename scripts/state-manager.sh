@@ -618,7 +618,12 @@ write_state_md() (
         elif type != "object" then error("Expected a workflow phase context object")
         else to_entries[] | select(.value != null) | "### \(.key | ascii_upcase)\n\(.value)\n" end' <<< "$state_json") || return 1
 
-    local rendered_report updated_at
+    local rendered_report updated_at structured_decisions="No structured decisions recorded."
+    local structured_decisions_file="$STATE_DIR/../.octo/decisions.md"
+    if [[ -f "$structured_decisions_file" ]]; then
+        structured_decisions=$(tail -n 60 < "$structured_decisions_file") || return 1
+    fi
+
     updated_at=$(date -u +%Y-%m-%dT%H:%M:%SZ) || return 1
     if ! rendered_report=$(cat << STATEMD
 # Project State
@@ -650,7 +655,7 @@ $active_blockers
 $phase_context
 
 ## Recent Structured Decisions
-$(if [[ -f "${STATE_DIR}/../.octo/decisions.md" ]]; then tail -60 "${STATE_DIR}/../.octo/decisions.md" 2>/dev/null || echo "No structured decisions recorded."; else echo "No structured decisions recorded."; fi)
+$structured_decisions
 STATEMD
     ); then
         return 1
