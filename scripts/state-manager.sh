@@ -480,12 +480,12 @@ show_summary() {
 }
 
 # v8.14.0: Generate human-readable STATE.md from state.json
-write_state_md() {
+write_state_md() (
     if state_file_missing; then
         return 0
     fi
 
-    local state_json state_md="$STATE_DIR/STATE.md"
+    local state_json state_md="$STATE_DIR/STATE.md" temp_file
     state_json=$(read_state) || return 1
     local wf ph start pc et
 
@@ -502,7 +502,9 @@ write_state_md() {
     active_blockers=$(jq -r '.blockers[] | select(.status == "active") | "- [\(.phase)] \(.description) (since \(.created))"' <<< "$state_json" 2>/dev/null || echo "None.")
     phase_context=$(jq -r '.context | to_entries[] | select(.value != null) | "### \(.key | ascii_upcase)\n\(.value)\n"' <<< "$state_json" 2>/dev/null || echo "No context captured yet.")
 
-    cat > "$state_md" << STATEMD
+    temp_file=$(mktemp "${state_md}.tmp.XXXXXX") || return 1
+    trap 'rm -f -- "$temp_file"' EXIT
+    if ! cat > "$temp_file" << STATEMD
 # Project State
 
 **Last updated:** $(date -u +%Y-%m-%dT%H:%M:%SZ)
@@ -534,7 +536,32 @@ $(echo -e "$phase_context")
 ## Recent Structured Decisions
 $(if [[ -f "${STATE_DIR}/../.octo/decisions.md" ]]; then tail -60 "${STATE_DIR}/../.octo/decisions.md" 2>/dev/null || echo "No structured decisions recorded."; else echo "No structured decisions recorded."; fi)
 STATEMD
-}
+    then
+        return 1
+    fi
+
+    # Publish to the exact path. Unlike mv, replace never moves into a directory.
+    python3 -I - "$temp_file" "$state_md" <<'PY'
+import os
+import stat
+import sys
+
+candidate, report = sys.argv[1:]
+try:
+    try:
+        previous = os.lstat(report)
+    except FileNotFoundError:
+        mode = 0o666 & ~os.umask(0)
+    else:
+        if not stat.S_ISREG(previous.st_mode) or not os.access(report, os.W_OK):
+            sys.exit(f"ERROR: State report destination is not a writable regular file: {report}")
+        mode = stat.S_IMODE(previous.st_mode)
+    os.chmod(candidate, mode)
+    os.replace(candidate, report)
+except OSError as exc:
+    sys.exit(f"ERROR: Could not publish workflow state report: {exc}")
+PY
+)
 
 # Main command dispatcher
 main() {

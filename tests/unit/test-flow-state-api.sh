@@ -331,6 +331,46 @@ if (
         cmp -s "$TEST_TMP_DIR/previous-render.md" "$OCTOPUS_WORKFLOW_STATE_DIR/STATE.md"
 ); then test_pass; else test_fail "a failed render replaced the previous report"; fi
 
+test_case "Markdown export retains the last report after a partial write"
+if (
+    export OCTOPUS_WORKFLOW_STATE_DIR="$TEST_TMP_DIR/markdown-write-failure"
+    manager="$PROJECT_ROOT/scripts/state-manager.sh"
+    report="$OCTOPUS_WORKFLOW_STATE_DIR/STATE.md"
+    "$manager" init_state >/dev/null || exit 1
+    printf 'Previous report\n' > "$report" || exit 1
+    chmod 640 "$report" || exit 1
+
+    if bash -c '
+        source "$1"
+        cat() { printf "Incomplete report\n"; return 1; }
+        if write_state_md; then exit 0; else exit $?; fi
+    ' test "$manager"; then
+        exit 1
+    fi
+    grep -Fxq 'Previous report' "$report" &&
+        [[ -z "$(find "$OCTOPUS_WORKFLOW_STATE_DIR" -name 'STATE.md.tmp.*' -print)" ]] &&
+        "$manager" write_state_md &&
+        grep -Fxq '# Project State' "$report" &&
+        python3 -I -c 'import os, sys; assert os.stat(sys.argv[1]).st_mode & 0o777 == 0o640' "$report"
+); then test_pass; else test_fail "Markdown export damaged the existing report or failed to retry"; fi
+
+test_case "Markdown export refuses a directory at the report destination"
+if (
+    export OCTOPUS_WORKFLOW_STATE_DIR="$TEST_TMP_DIR/markdown-blocked-report"
+    manager="$PROJECT_ROOT/scripts/state-manager.sh"
+    report="$OCTOPUS_WORKFLOW_STATE_DIR/STATE.md"
+    "$manager" init_state >/dev/null && mkdir "$report" || exit 1
+    printf 'Keep this file\n' > "$report/keep" || exit 1
+
+    if "$manager" write_state_md > "$TEST_TMP_DIR/blocked-report.out" 2> "$TEST_TMP_DIR/blocked-report.err"; then
+        exit 1
+    fi
+    [[ ! -s "$TEST_TMP_DIR/blocked-report.out" ]] &&
+        grep -Fq 'State report destination is not a writable regular file' "$TEST_TMP_DIR/blocked-report.err" &&
+        grep -Fxq 'Keep this file' "$report/keep" &&
+        [[ -z "$(find "$OCTOPUS_WORKFLOW_STATE_DIR" -name 'STATE.md.tmp.*' -print)" ]]
+); then test_pass; else test_fail "Markdown export accepted or modified a blocked destination"; fi
+
 test_case "JSON state initialization reports a blocked destination as a failure"
 blocked_state="$TEST_TMP_DIR/blocked-json-state"
 mkdir -p "$blocked_state/state.json"
