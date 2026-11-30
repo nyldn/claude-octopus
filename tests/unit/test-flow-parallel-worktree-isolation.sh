@@ -36,7 +36,8 @@ for skill in "${SKILL_FILES[@]}"; do
     wbs="$fixture/.octo/parallel/wbs.json"
     rm -f "$wbs"
 
-    for state in missing malformed invalid-utf8 NaN Infinity -Infinity valid; do
+    for state in missing malformed invalid-utf8 NaN Infinity -Infinity null missing-packages object-packages \
+        empty-packages non-object-package missing-id malformed-id duplicate-id valid; do
         test_case "${skill#"$PROJECT_ROOT"/} WBS validation with $state input"
         case "$state" in
             missing) expected=1; message='WBS validation: FAILED - file not found' ;;
@@ -55,8 +56,32 @@ for skill in "${SKILL_FILES[@]}"; do
                 expected=1
                 message='WBS validation: FAILED - could not read valid JSON'
                 ;;
+            null|missing-packages|object-packages|empty-packages)
+                case "$state" in
+                    null) printf '%s\n' 'null' ;;
+                    missing-packages) printf '%s\n' '{}' ;;
+                    object-packages) printf '%s\n' '{"work_packages":{"id":"WP-1"}}' ;;
+                    empty-packages) printf '%s\n' '{"work_packages":[]}' ;;
+                esac > "$wbs"
+                expected=1
+                message='WBS validation: FAILED - work_packages must be a nonempty list'
+                ;;
+            non-object-package|missing-id|malformed-id)
+                case "$state" in
+                    non-object-package) printf '%s\n' '{"work_packages":["WP-1"]}' ;;
+                    missing-id) printf '%s\n' '{"work_packages":[{}]}' ;;
+                    malformed-id) printf '%s\n' '{"work_packages":[{"id":"WP-0"}]}' ;;
+                esac > "$wbs"
+                expected=1
+                message='WBS validation: FAILED - each work package needs a WP-N ID'
+                ;;
+            duplicate-id)
+                printf '%s\n' '{"work_packages":[{"id":"WP-1"},{"id":"WP-1"}]}' > "$wbs"
+                expected=1
+                message='WBS validation: FAILED - duplicate package ID WP-1'
+                ;;
             valid)
-                printf '%s\n' '{"work_packages":[{"id":"WP-1"}]}' > "$wbs"
+                printf '%s\n' '{"work_packages":[{"id":"WP-1"},{"id":"WP-2","dependencies":["WP-1"]}]}' > "$wbs"
                 expected=0
                 message='WBS validation: PASSED'
                 ;;
