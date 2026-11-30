@@ -312,8 +312,11 @@ try:
     else:
         if not stat.S_ISREG(mode):
             sys.exit(f"ERROR: State backup destination is not a regular file: {backup}")
-        # Effective write access alone can allow privileged replacement of a read-only file.
-        write_bits = stat.S_IWUSR | stat.S_IWGRP | stat.S_IWOTH
+        # Root can bypass mode checks, so require explicit permission from the owner.
+        # Non-root users can still write through group or other permissions.
+        write_bits = stat.S_IWUSR
+        if os.geteuid() != 0:
+            write_bits |= stat.S_IWGRP | stat.S_IWOTH
         if not mode & write_bits or not os.access(backup, os.W_OK):
             sys.exit(f"ERROR: State backup destination is not writable: {backup}")
     os.replace(candidate, backup)
