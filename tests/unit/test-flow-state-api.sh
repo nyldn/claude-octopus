@@ -331,7 +331,7 @@ if (
         cmp -s "$TEST_TMP_DIR/previous-render.md" "$OCTOPUS_WORKFLOW_STATE_DIR/STATE.md"
 ); then test_pass; else test_fail "a failed render replaced the previous report"; fi
 
-test_case "Markdown export retains the last report after a partial write"
+test_case "Markdown export retains the last report after a partial render"
 if (
     export OCTOPUS_WORKFLOW_STATE_DIR="$TEST_TMP_DIR/markdown-write-failure"
     manager="$PROJECT_ROOT/scripts/state-manager.sh"
@@ -355,7 +355,7 @@ if (
 ); then test_pass; else test_fail "Markdown export damaged the existing report or failed to retry"; fi
 
 if command -v setfacl >/dev/null 2>&1 && command -v getfacl >/dev/null 2>&1; then
-    test_case "Atomic Markdown export preserves access ACLs on an existing report"
+    test_case "Markdown refresh preserves access ACLs on an existing report"
     if (
         export OCTOPUS_WORKFLOW_STATE_DIR="$TEST_TMP_DIR/markdown-report-acl"
         manager="$PROJECT_ROOT/scripts/state-manager.sh"
@@ -387,85 +387,33 @@ if command -v setfacl >/dev/null 2>&1 && command -v getfacl >/dev/null 2>&1; the
     ); then test_pass; else test_fail "the first report broadened the inherited access ACL"; fi
 fi
 
-test_case "Markdown export leaves a report in place if its permissions change during staging"
+test_case "Markdown refresh keeps the existing report inode and works with write-only access"
 if (
-    export OCTOPUS_WORKFLOW_STATE_DIR="$TEST_TMP_DIR/markdown-permission-change"
+    export OCTOPUS_WORKFLOW_STATE_DIR="$TEST_TMP_DIR/markdown-existing-inode"
     manager="$PROJECT_ROOT/scripts/state-manager.sh"
     report="$OCTOPUS_WORKFLOW_STATE_DIR/STATE.md"
     "$manager" init_state >/dev/null || exit 1
-    printf 'Previous report\n' > "$report" || exit 1
-    chmod 644 "$report" || exit 1
-    OCTO_TEST_REAL_CP=$(command -v cp) || exit 1
-    export OCTO_TEST_REAL_CP
-    mkdir "$TEST_TMP_DIR/permission-bin" || exit 1
-    cat > "$TEST_TMP_DIR/permission-bin/cp" <<'SCRIPT'
-#!/usr/bin/env bash
-"$OCTO_TEST_REAL_CP" "$@" || exit 1
-chmod 600 "$2"
-SCRIPT
-    chmod +x "$TEST_TMP_DIR/permission-bin/cp" || exit 1
+    printf '%4096s\n' 'Previous report' > "$report" || exit 1
+    chmod 200 "$report" || exit 1
 
-    if env "PATH=$TEST_TMP_DIR/permission-bin:$PATH" "$manager" write_state_md \
-        > "$TEST_TMP_DIR/permission.out" 2> "$TEST_TMP_DIR/permission.err"; then
-        exit 1
-    fi
-    grep -Fq 'State report changed during publication' "$TEST_TMP_DIR/permission.err" &&
-        grep -Fxq 'Previous report' "$report" &&
-        python3 -I -c 'import os, sys; assert os.stat(sys.argv[1]).st_mode & 0o777 == 0o600' "$report"
-); then test_pass; else test_fail "Markdown export replaced a report after its permissions changed"; fi
-
-test_case "Markdown publication detects a permission change at the same metadata timestamp"
-if (
-    manager="$PROJECT_ROOT/scripts/state-manager.sh"
-    report="$TEST_TMP_DIR/markdown-same-timestamp.md"
-    staging="$TEST_TMP_DIR/markdown-same-timestamp"
-    mkdir "$staging" || exit 1
-    printf 'Previous report\n' > "$report"
-    chmod 644 "$report" || exit 1
-    printf 'Rendered report\n' > "$staging/rendered"
-
-    cat > "$staging/coarse-lstat.py" <<'PY'
+    python3 -I - "$manager" "$report" <<'PY'
+import os
 from pathlib import Path
 import stat
+import subprocess
 import sys
-from types import SimpleNamespace
-from unittest.mock import patch
 
-report = Path(sys.argv[2])
-original_lstat = Path.lstat
-report_reads = 0
-
-
-def lstat(path):
-    global report_reads
-    info = original_lstat(path)
-    if path != report:
-        return info
-    report_reads += 1
-    if report_reads == 1:
-        return info
-    return SimpleNamespace(
-        st_dev=info.st_dev, st_ino=info.st_ino, st_uid=info.st_uid, st_gid=info.st_gid,
-        st_mode=stat.S_IFREG | 0o600, st_ctime_ns=info.st_ctime_ns,
-    )
-
-
-with patch.object(Path, "lstat", lstat):
-    exec(compile(sys.stdin.read(), "publish_state_md", "exec"))
+manager, report = sys.argv[1], Path(sys.argv[2])
+before = report.stat()
+subprocess.run([manager, 'write_state_md'], check=True)
+after = report.stat()
+assert os.path.samestat(before, after), 'refresh replaced the report inode'
+assert stat.S_IMODE(after.st_mode) == 0o200, 'refresh changed the report mode'
+report.chmod(0o600)
+assert report.read_text().startswith('# Project State\n')
+assert after.st_size < before.st_size, 'refresh left a stale tail'
 PY
-
-    if bash -c '
-        source "$1"
-        python3() {
-            command python3 -I -c "$(cat "$3/coarse-lstat.py")" "$3" "$4"
-        }
-        publish_state_md "$2" "$3"
-    ' test "$manager" "$staging" "$report" > "$staging/out" 2> "$staging/err"; then
-        exit 1
-    fi
-    grep -Fq 'State report changed during publication' "$staging/err" &&
-        grep -Fxq 'Previous report' "$report"
-); then test_pass; else test_fail "the report changed after a permission change shared its earlier timestamp"; fi
+); then test_pass; else test_fail "Markdown refresh replaced the existing report or changed its access"; fi
 
 test_case "Markdown export refuses a directory at the report destination"
 if (
@@ -484,7 +432,7 @@ if (
         [[ -z "$(find "$OCTOPUS_WORKFLOW_STATE_DIR" -name 'STATE.md.tmp.*' -print)" ]]
 ); then test_pass; else test_fail "Markdown export accepted or modified a blocked destination"; fi
 
-test_case "A failed sourced Markdown export cleans up after process substitution"
+test_case "A failed sourced Markdown export reports the error under strict process substitution"
 if (
     export OCTOPUS_WORKFLOW_STATE_DIR="$TEST_TMP_DIR/markdown-process-substitution"
     manager="$PROJECT_ROOT/scripts/state-manager.sh"

@@ -536,46 +536,36 @@ show_summary() {
 }
 
 publish_state_md() {
-    python3 -I - "$1" "$2" <<'PY'
+    python3 -I - "$1" 3<&0 <<'PY'
 import os
 from pathlib import Path
-import shutil
 import stat
-import subprocess
 import sys
+from tempfile import TemporaryDirectory
 
-staging_dir, report = map(Path, sys.argv[1:])
-staging_dir, report = Path.cwd() / staging_dir, Path.cwd() / report
-rendered = staging_dir / "rendered"
+report = Path(sys.argv[1])
 try:
+    with os.fdopen(3, "rb") as rendered:
+        content = rendered.read()
     try:
         previous = report.lstat()
     except FileNotFoundError:
-        # Keep the inherited permissions and leave a concurrently created report in place.
-        os.link(rendered, report)
+        # Stage under the state directory so its default ACL reaches the new report.
+        with TemporaryDirectory(prefix=f"{report.name}.tmp.", dir=report.parent) as staging:
+            candidate = Path(staging) / "report"
+            candidate.write_bytes(content)
+            os.link(candidate, report)
     else:
-        if not stat.S_ISREG(previous.st_mode) or not os.access(report, os.W_OK):
+        if not stat.S_ISREG(previous.st_mode):
             sys.exit(f"ERROR: State report destination is not a writable regular file: {report}")
-        # Native cp preserves access ACLs as well as mode bits. Keep the copy
-        # private until publication even if the report grants shared access.
-        candidate = staging_dir / "report"
-        subprocess.run(["cp", "-pP", str(report), str(candidate)], check=True)
-        copied = candidate.lstat()
-        permissions = (previous.st_uid, previous.st_gid, previous.st_mode)
-        if (copied.st_uid, copied.st_gid, copied.st_mode) != permissions:
-            sys.exit(f"ERROR: Could not preserve workflow state report permissions: {report}")
-        shutil.copyfile(rendered, candidate)
-        if candidate.stat().st_mode != previous.st_mode:
-            sys.exit(f"ERROR: Could not preserve workflow state report mode: {report}")
-        current = report.lstat()
-        if (
-            not os.path.samestat(current, previous)
-            or current.st_ctime_ns != previous.st_ctime_ns
-            or (current.st_uid, current.st_gid, current.st_mode) != permissions
-        ):
-            sys.exit(f"ERROR: State report changed during publication: {report}")
-        os.replace(candidate, report)
-except (OSError, subprocess.CalledProcessError) as exc:
+        # Refresh the existing inode so permission changes stay with the report.
+        fd = os.open(report, os.O_WRONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "wb") as current:
+            if not os.path.samestat(os.fstat(fd), previous):
+                sys.exit(f"ERROR: State report changed during publication: {report}")
+            current.write(content)
+            current.truncate()
+except OSError as exc:
     sys.exit(f"ERROR: Could not publish workflow state report: {exc}")
 PY
 }
@@ -585,6 +575,8 @@ write_state_md() (
     if state_file_missing; then
         return 0
     fi
+
+    state_writer_lock || return 1
 
     local state_json state_md="$STATE_DIR/STATE.md"
     state_json=$(read_state) || return 1
@@ -603,10 +595,8 @@ write_state_md() (
     active_blockers=$(jq -r '.blockers[] | select(.status == "active") | "- [\(.phase)] \(.description) (since \(.created))"' <<< "$state_json" 2>/dev/null || echo "None.")
     phase_context=$(jq -r '.context | to_entries[] | select(.value != null) | "### \(.key | ascii_upcase)\n\(.value)\n"' <<< "$state_json" 2>/dev/null || echo "No context captured yet.")
 
-    # Keep the path in the subshell when Bash unwinds function locals before EXIT.
-    state_md_staging_dir=$(mktemp -d "${state_md}.tmp.XXXXXX") || return 1
-    trap 'rm -rf -- "$state_md_staging_dir"' EXIT
-    if ! cat > "$state_md_staging_dir/rendered" << STATEMD
+    local rendered_report
+    if ! rendered_report=$(cat << STATEMD
 # Project State
 
 **Last updated:** $(date -u +%Y-%m-%dT%H:%M:%SZ)
@@ -638,11 +628,11 @@ $(echo -e "$phase_context")
 ## Recent Structured Decisions
 $(if [[ -f "${STATE_DIR}/../.octo/decisions.md" ]]; then tail -60 "${STATE_DIR}/../.octo/decisions.md" 2>/dev/null || echo "No structured decisions recorded."; else echo "No structured decisions recorded."; fi)
 STATEMD
-    then
+    ); then
         return 1
     fi
 
-    publish_state_md "$state_md_staging_dir" "$state_md"
+    publish_state_md "$state_md" <<< "$rendered_report"
 )
 
 # Main command dispatcher
