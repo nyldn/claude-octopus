@@ -517,7 +517,11 @@ try:
         if candidate.stat().st_mode != previous.st_mode:
             sys.exit(f"ERROR: Could not preserve workflow state report mode: {report}")
         current = report.lstat()
-        if not os.path.samestat(current, previous) or current.st_ctime_ns != previous.st_ctime_ns:
+        if (
+            not os.path.samestat(current, previous)
+            or current.st_ctime_ns != previous.st_ctime_ns
+            or (current.st_uid, current.st_gid, current.st_mode) != permissions
+        ):
             sys.exit(f"ERROR: State report changed during publication: {report}")
         os.replace(candidate, report)
 except (OSError, subprocess.CalledProcessError) as exc:
@@ -531,7 +535,7 @@ write_state_md() (
         return 0
     fi
 
-    local state_json state_md="$STATE_DIR/STATE.md" staging_dir
+    local state_json state_md="$STATE_DIR/STATE.md"
     state_json=$(read_state) || return 1
     local wf ph start pc et
 
@@ -548,9 +552,10 @@ write_state_md() (
     active_blockers=$(jq -r '.blockers[] | select(.status == "active") | "- [\(.phase)] \(.description) (since \(.created))"' <<< "$state_json" 2>/dev/null || echo "None.")
     phase_context=$(jq -r '.context | to_entries[] | select(.value != null) | "### \(.key | ascii_upcase)\n\(.value)\n"' <<< "$state_json" 2>/dev/null || echo "No context captured yet.")
 
-    staging_dir=$(mktemp -d "${state_md}.tmp.XXXXXX") || return 1
-    trap 'rm -rf -- "$staging_dir"' EXIT
-    if ! cat > "$staging_dir/rendered" << STATEMD
+    # Keep the path in the subshell when Bash unwinds function locals before EXIT.
+    state_md_staging_dir=$(mktemp -d "${state_md}.tmp.XXXXXX") || return 1
+    trap 'rm -rf -- "$state_md_staging_dir"' EXIT
+    if ! cat > "$state_md_staging_dir/rendered" << STATEMD
 # Project State
 
 **Last updated:** $(date -u +%Y-%m-%dT%H:%M:%SZ)
@@ -586,7 +591,7 @@ STATEMD
         return 1
     fi
 
-    publish_state_md "$staging_dir" "$state_md"
+    publish_state_md "$state_md_staging_dir" "$state_md"
 )
 
 # Main command dispatcher

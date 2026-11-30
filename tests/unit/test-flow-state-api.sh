@@ -414,6 +414,59 @@ SCRIPT
         python3 -I -c 'import os, sys; assert os.stat(sys.argv[1]).st_mode & 0o777 == 0o600' "$report"
 ); then test_pass; else test_fail "Markdown export replaced a report after its permissions changed"; fi
 
+test_case "Markdown publication detects a permission change at the same metadata timestamp"
+if (
+    manager="$PROJECT_ROOT/scripts/state-manager.sh"
+    report="$TEST_TMP_DIR/markdown-same-timestamp.md"
+    staging="$TEST_TMP_DIR/markdown-same-timestamp"
+    mkdir "$staging" || exit 1
+    printf 'Previous report\n' > "$report"
+    chmod 644 "$report" || exit 1
+    printf 'Rendered report\n' > "$staging/rendered"
+
+    cat > "$staging/coarse-lstat.py" <<'PY'
+from pathlib import Path
+import stat
+import sys
+from types import SimpleNamespace
+from unittest.mock import patch
+
+report = Path(sys.argv[2])
+original_lstat = Path.lstat
+report_reads = 0
+
+
+def lstat(path):
+    global report_reads
+    info = original_lstat(path)
+    if path != report:
+        return info
+    report_reads += 1
+    if report_reads == 1:
+        return info
+    return SimpleNamespace(
+        st_dev=info.st_dev, st_ino=info.st_ino, st_uid=info.st_uid, st_gid=info.st_gid,
+        st_mode=stat.S_IFREG | 0o600, st_ctime_ns=info.st_ctime_ns,
+    )
+
+
+with patch.object(Path, "lstat", lstat):
+    exec(compile(sys.stdin.read(), "publish_state_md", "exec"))
+PY
+
+    if bash -c '
+        source "$1"
+        python3() {
+            command python3 -I -c "$(cat "$3/coarse-lstat.py")" "$3" "$4"
+        }
+        publish_state_md "$2" "$3"
+    ' test "$manager" "$staging" "$report" > "$staging/out" 2> "$staging/err"; then
+        exit 1
+    fi
+    grep -Fq 'State report changed during publication' "$staging/err" &&
+        grep -Fxq 'Previous report' "$report"
+); then test_pass; else test_fail "the report changed after a permission change shared its earlier timestamp"; fi
+
 test_case "Markdown export refuses a directory at the report destination"
 if (
     export OCTOPUS_WORKFLOW_STATE_DIR="$TEST_TMP_DIR/markdown-blocked-report"
@@ -430,6 +483,22 @@ if (
         grep -Fxq 'Keep this file' "$report/keep" &&
         [[ -z "$(find "$OCTOPUS_WORKFLOW_STATE_DIR" -name 'STATE.md.tmp.*' -print)" ]]
 ); then test_pass; else test_fail "Markdown export accepted or modified a blocked destination"; fi
+
+test_case "A failed sourced Markdown export cleans up after process substitution"
+if (
+    export OCTOPUS_WORKFLOW_STATE_DIR="$TEST_TMP_DIR/markdown-process-substitution"
+    manager="$PROJECT_ROOT/scripts/state-manager.sh"
+    "$manager" init_state >/dev/null &&
+        mkdir "$OCTOPUS_WORKFLOW_STATE_DIR/STATE.md" || exit 1
+
+    bash -u -c '
+        source "$1"
+        cat <(write_state_md 2>&1)
+    ' test "$manager" > "$TEST_TMP_DIR/markdown-substitution.out" 2>&1 || exit 1
+    grep -Fq 'State report destination is not a writable regular file' "$TEST_TMP_DIR/markdown-substitution.out" &&
+        ! grep -Fq 'unbound variable' "$TEST_TMP_DIR/markdown-substitution.out" &&
+        [[ -z "$(find "$OCTOPUS_WORKFLOW_STATE_DIR" -name 'STATE.md.tmp.*' -print)" ]]
+); then test_pass; else test_fail "strict Bash left temporary Markdown report files after an export failure"; fi
 
 test_case "JSON state initialization reports a blocked destination as a failure"
 blocked_state="$TEST_TMP_DIR/blocked-json-state"
