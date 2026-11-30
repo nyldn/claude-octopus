@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Parallel stops before cross-checking a work breakdown with no work packages
+  or with missing, invalid, or duplicate package IDs.
+
 ## [11.31.2] - 2026-11-29
 
 ### Fixed

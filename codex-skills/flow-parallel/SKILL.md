@@ -158,7 +158,7 @@ WBSEOF
 
 **You MUST write actual WBS content** based on your analysis of the compound task. The JSON above is a template — populate it with real decomposition. Template or placeholder WBS produces vague instructions that agents interpret differently, causing duplicate work or missed scope.
 
-**Validation gate: `wbs_generated`** — Verify `.octo/parallel/wbs.json` exists and contains valid JSON:
+**Validation gate: `wbs_generated`** — Verify `.octo/parallel/wbs.json` has a nonempty list of uniquely identified work packages:
 
 ```bash
 # Validate WBS was created
@@ -166,25 +166,39 @@ if [[ ! -f ".octo/parallel/wbs.json" ]]; then
   printf '%s\n' 'WBS validation: FAILED - file not found' >&2
   exit 1
 fi
-if ! python3 -I - 2>/dev/null <<'PY_WBS'
+python3 -I - <<'PY_WBS' || exit 1
 import json
+import re
+import sys
 
 
 def reject_constant(value):
     raise ValueError(f"{value} is not a valid JSON value")
 
 
-with open(".octo/parallel/wbs.json", encoding="utf-8") as wbs:
-    json.load(wbs, parse_constant=reject_constant)
+try:
+    with open(".octo/parallel/wbs.json", encoding="utf-8") as wbs:
+        document = json.load(wbs, parse_constant=reject_constant)
+except (OSError, RecursionError, ValueError):
+    sys.exit("WBS validation: FAILED - could not read valid JSON")
+
+packages = document.get("work_packages") if isinstance(document, dict) else None
+if not isinstance(packages, list) or not packages:
+    sys.exit("WBS validation: FAILED - work_packages must be a nonempty list")
+
+package_ids = set()
+for package in packages:
+    package_id = package.get("id") if isinstance(package, dict) else None
+    if not isinstance(package_id, str) or not re.fullmatch(r"WP-[1-9][0-9]*", package_id):
+        sys.exit("WBS validation: FAILED - each work package needs a WP-N ID")
+    if package_id in package_ids:
+        sys.exit(f"WBS validation: FAILED - duplicate package ID {package_id}")
+    package_ids.add(package_id)
 PY_WBS
-then
-  printf '%s\n' 'WBS validation: FAILED - could not read valid JSON' >&2
-  exit 1
-fi
 printf '%s\n' 'WBS validation: PASSED'
 ```
 
-**DO NOT PROCEED TO STEP 5 until WBS validated.**
+**Stop before Step 4.5 if WBS validation fails.**
 
 
 ### STEP 4.5: Adversarial WBS Cross-Check (RECOMMENDED)
