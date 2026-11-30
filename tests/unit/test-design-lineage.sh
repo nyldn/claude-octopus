@@ -246,6 +246,29 @@ for tree in skills .claude/skills codex-skills; do
         fi
     done
 
+    test_case "$tree stops before publishing when the design clock fails"
+    if (
+        cd "$fixture/project" || exit 1
+        export HOME="$fixture/$tree-clock-failure-home" USER=reviewer
+        mkdir -p "$HOME" || exit 1
+        date() {
+            printf '%s\n' 'fixture clock unavailable' >&2
+            return 23
+        }
+        export -f date
+        if bash -c "$save" > "$HOME/clock-out" 2> "$HOME/clock-error"; then
+            exit 1
+        fi
+        grep -Fxq 'fixture clock unavailable' "$HOME/clock-error" || exit 1
+        [[ ! -s "$HOME/clock-out" ]] || exit 1
+        set -- "$HOME/.claude-octopus/designs/project/"*.md
+        [[ ! -e "$1" ]]
+    ); then
+        test_pass
+    else
+        test_fail "a failed date command allowed the design save to report success or publish"
+    fi
+
     test_case "$tree preserves all designs when saves share a timestamp"
     if (
         cd "$fixture/project" || exit 1
@@ -254,14 +277,15 @@ for tree in skills .claude/skills codex-skills; do
         first="$DESIGNS_DIR/reviewer-feature-auth-design-20260401-010101.md"
         date() {
             case "$2" in
-                +%Y%m%d-%H%M%S) printf '%s\n' '20260401-010101' ;;
-                +%Y-%m-%dT%H:%M:%SZ) printf '%s\n' '2026-04-01T01:01:01Z' ;;
-                *) command date "$@" ;;
+                '+%Y%m%d-%H%M%S %Y-%m-%dT%H:%M:%SZ')
+                    printf '%s\n' '20260401-010101 2026-04-01T01:01:01Z' ;;
+                *) return 23 ;;
             esac
         }
         export -f date
         output=$(bash -c "$save") || exit 1
         [[ "$output" == "Design saved to $first" ]] || exit 1
+        grep -Fxq 'created: 2026-04-01T01:01:01Z' "$first" || exit 1
         original=$(cat "$first") || exit 1
         save_and_walk="$save"$'\n'"$walk"
         SUPERSEDES="${first##*/}" bash -c "$save_and_walk" > "$HOME/first-history" &
