@@ -398,6 +398,35 @@ for invalid_sample in '' 'null' '42' '[]' $'{}\n{}' '{' $'{"legacy":"\377"}' \
     ); then test_pass; else test_fail "invalid state was returned or recovery lost its original bytes"; fi
 done
 
+test_case "JSON state updates preserve current state and contents of a blocked backup path"
+if (
+    export OCTOPUS_WORKFLOW_STATE_DIR="$TEST_TMP_DIR/blocked-backup"
+    manager="$PROJECT_ROOT/scripts/state-manager.sh"
+    saved="$OCTOPUS_WORKFLOW_STATE_DIR/state.json"
+    backup="$saved.backup"
+    previous="$TEST_TMP_DIR/before-backup-update.json"
+    "$manager" init_state >/dev/null && cp "$saved" "$previous" || exit 1
+    mkdir "$backup" || exit 1
+    printf 'existing entry\n' > "$backup/state.json" || exit 1
+
+    if "$manager" set_current_workflow develop 3 > "$TEST_TMP_DIR/backup.out" 2> "$TEST_TMP_DIR/backup.err"; then
+        exit 1
+    fi
+    [[ ! -s "$TEST_TMP_DIR/backup.out" ]] &&
+        grep -Fq 'State backup destination is not a regular file' "$TEST_TMP_DIR/backup.err" &&
+        cmp -s "$previous" "$saved" &&
+        grep -Fxq 'existing entry' "$backup/state.json" &&
+        [[ -z "$(find "$OCTOPUS_WORKFLOW_STATE_DIR" -name 'state.json.tmp.*' -print)" ]] || exit 1
+
+    mv "$backup" "$TEST_TMP_DIR/previous-backup-directory" &&
+        "$manager" set_current_workflow develop 3 >/dev/null &&
+        cmp -s "$previous" "$backup" &&
+        cp "$saved" "$previous" &&
+        "$manager" set_current_workflow deliver 4 >/dev/null &&
+        cmp -s "$previous" "$backup" &&
+        [[ "$("$manager" get_current_workflow)" == deliver ]]
+); then test_pass; else test_fail "the update did not preserve state and retry after the backup path was cleared"; fi
+
 test_case "JSON state mutations refuse malformed input and preserve the current backup"
 if (
     mutation_state="$TEST_TMP_DIR/invalid-json-mutation"
