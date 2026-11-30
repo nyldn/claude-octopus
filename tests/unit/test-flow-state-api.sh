@@ -464,6 +464,27 @@ if (
         [[ "$("$manager" get_current_workflow)" == deliver ]]
 ); then test_pass; else test_fail "a failed backup copy damaged recovery data or could not be retried"; fi
 
+if [[ "$(id -u)" -ne 0 ]]; then
+    test_case "JSON state updates preserve a read-only backup"
+    if (
+        export OCTOPUS_WORKFLOW_STATE_DIR="$TEST_TMP_DIR/read-only-backup"
+        manager="$PROJECT_ROOT/scripts/state-manager.sh"
+        saved="$OCTOPUS_WORKFLOW_STATE_DIR/state.json"
+        backup="$saved.backup"
+        "$manager" init_state >/dev/null &&
+            "$manager" set_current_workflow develop 3 >/dev/null &&
+            cp "$backup" "$TEST_TMP_DIR/backup-before-read-only.json" &&
+            chmod 400 "$backup" || exit 1
+
+        if "$manager" set_current_workflow deliver 4 > "$TEST_TMP_DIR/read-only-backup.out" 2>&1; then
+            exit 1
+        fi
+        grep -Fq 'State backup destination is not writable' "$TEST_TMP_DIR/read-only-backup.out" &&
+            cmp -s "$TEST_TMP_DIR/backup-before-read-only.json" "$backup" &&
+            [[ "$("$manager" get_current_workflow)" == develop ]]
+    ); then test_pass; else test_fail "the update replaced a read-only backup"; fi
+fi
+
 test_case "JSON state mutations refuse malformed input and preserve the current backup"
 if (
     mutation_state="$TEST_TMP_DIR/invalid-json-mutation"
