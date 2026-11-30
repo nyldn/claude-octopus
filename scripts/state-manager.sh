@@ -370,7 +370,11 @@ update_blocker_status() (
 
     local updated
     updated=$(read_state | jq --arg desc "$description" --arg status "$new_status" \
-        '(.blockers[] | select(.description == $desc) | .status) = $status') || return 1
+        'if any(.blockers[]; .description == $desc) then
+             (.blockers[] | select(.description == $desc) | .status) = $status
+         else
+             error("No workflow blocker matches that description")
+         end') || return 1
 
     atomic_write "$updated" || return 1
     success "Updated blocker status to '$new_status'"
