@@ -72,6 +72,49 @@ else
     test_fail "unexpected marker plan directory: $marker_plan_dir"
 fi
 
+test_case "each Writing Plans skill resolves a real destination before the host saves"
+if (
+    for tree in .claude/skills skills codex-skills; do
+        skill="$PROJECT_ROOT/$tree/skill-writing-plans/SKILL.md"
+        recipe=$(awk '
+            /^### Plan Storage/ { section = 1 }
+            section && /^\x60\x60\x60bash$/ { code = 1; next }
+            code && /^\x60\x60\x60$/ { exit }
+            code { print }
+        ' "$skill")
+        fixture=(env "HOME=$test_home")
+        if [[ "$tree" == codex-skills ]]; then
+            fixture+=("OCTOPUS_HOST=codex" "CLAUDE_PLUGIN_ROOT=" "CODEX_PLUGIN_ROOT=$PROJECT_ROOT"
+                "CODEX_SESSION_ID=writing-plans")
+        else
+            fixture+=("OCTOPUS_HOST=claude" "CLAUDE_PLUGIN_ROOT=$PROJECT_ROOT" "CODEX_PLUGIN_ROOT="
+                "CLAUDE_CODE_SESSION_ID=writing-plans")
+        fi
+        cd "$project/subdir" || exit 1
+
+        custom_root="$case_root/custom writing plans"
+        for storage_root in "" "$custom_root"; do
+            plan_path=$("${fixture[@]}" "OCTOPUS_SESSION_PLANS=$storage_root" bash -c "$recipe") || exit 1
+            current=$("${fixture[@]}" "OCTOPUS_SESSION_PLANS=$storage_root" "$RESOLVER" current "$PWD") || exit 1
+            expected_root="${storage_root:-$project/.octo/plans}"
+            if [[ "$plan_path" != "$current/session-plan.md" ||
+                  "$current" != "$expected_root/"* || -e "$plan_path" ]]; then
+                printf '%s returned an unusable destination: %s\n' "$tree" "$plan_path" >&2
+                exit 1
+            fi
+            printf '# Example plan\n' > "$plan_path" || exit 1
+            grep -Fxq '# Example plan' "$plan_path" || exit 1
+        done
+        if "${fixture[@]}" "OCTOPUS_SESSION_PLANS=relative/path" bash -c "$recipe" \
+            > "$case_root/writing-plan.out" 2> "$case_root/writing-plan.err"; then
+            printf '%s accepted invalid plan storage\n' "$tree" >&2
+            exit 1
+        fi
+        [[ ! -s "$case_root/writing-plan.out" ]] &&
+            grep -Fq 'must be an absolute path' "$case_root/writing-plan.err" || exit 1
+    done
+); then test_pass; else test_fail "Writing Plans did not use the resolver before saving"; fi
+
 test_case "home-directory marker files cannot redirect plans into global Claude config"
 : > "$test_home/package.json"
 guarded_home_dir="$(env "HOME=$test_home" "CLAUDE_CODE_SESSION_ID=guard-session" \
