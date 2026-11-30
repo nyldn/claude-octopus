@@ -6,7 +6,7 @@
   },
   "metadata": {
     "description": "nyldn plugins for Claude Code workflows.",
-    "version": "11.31.2"
+    "version": "11.31.3"
   },
   "plugins": [
     {
@@ -15,8 +15,8 @@
         "source": "url",
         "url": "https://github.com/nyldn/claude-octopus.git"
       },
-      "description": "v11.31.2 - Preserve workflow state, report failed Spec saves, and show saved plan paths. 31 personas, 56 commands, 64 skills. Run /octo:setup.",
-      "version": "11.31.2",
+      "description": "v11.31.3 - Preserve workflow backups and report permissions, flag invalid timing and unknown blockers, and catch incomplete Parallel plans. 31 personas, 56 commands, 64 skills. Run /octo:setup.",
+      "version": "11.31.3",
       "author": {
         "name": "nyldn",
         "url": "https://github.com/nyldn"

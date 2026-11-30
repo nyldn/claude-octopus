@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [11.31.3] - 2026-11-30
+
 ### Fixed
 
 - Workflow saves keep the last good backup if copying the current state fails.
