@@ -380,6 +380,33 @@ else
 fi
 
 state_manager="$PROJECT_ROOT/scripts/state-manager.sh"
+
+test_case "Updating an unknown blocker fails without replacing the state or backup"
+if (
+    export OCTOPUS_WORKFLOW_STATE_DIR="$TEST_TMP_DIR/unknown-blocker"
+    saved="$OCTOPUS_WORKFLOW_STATE_DIR/state.json"
+    backup="$saved.backup"
+    description='Waiting for "review"'
+    "$state_manager" init_state >/dev/null &&
+        "$state_manager" write_blocker "$description" 2 >/dev/null &&
+        cp "$saved" "$TEST_TMP_DIR/blocker-state-before" &&
+        cp "$backup" "$TEST_TMP_DIR/blocker-backup-before" || exit 1
+
+    if "$state_manager" update_blocker_status 'Waiting for review' resolved \
+        > "$TEST_TMP_DIR/blocker.out" 2> "$TEST_TMP_DIR/blocker.err"; then
+        exit 1
+    fi
+    [[ ! -s "$TEST_TMP_DIR/blocker.out" ]] &&
+        grep -Fq 'No workflow blocker matches that description' "$TEST_TMP_DIR/blocker.err" &&
+        cmp -s "$TEST_TMP_DIR/blocker-state-before" "$saved" &&
+        cmp -s "$TEST_TMP_DIR/blocker-backup-before" "$backup" &&
+        "$state_manager" update_blocker_status "$description" resolved >/dev/null &&
+        jq -e --arg desc "$description" \
+            '.blockers | length == 1 and (.[0] | .description == $desc and .status == "resolved")' \
+            "$saved" >/dev/null &&
+        cmp -s "$TEST_TMP_DIR/blocker-state-before" "$backup"
+); then test_pass; else test_fail "unknown blocker was accepted or the valid retry failed"; fi
+
 for invalid_sample in '' 'null' '42' '[]' $'{}\n{}' '{' $'{"legacy":"\377"}' \
     '{"legacy":NaN}' '{"legacy":Infinity}'; do
     test_case "JSON state rejects and archives $(printf '%q' "$invalid_sample")"
@@ -457,32 +484,6 @@ if (
         done
     done
 ); then test_pass; else test_fail "a mutation bypassed state document validation"; fi
-
-test_case "Updating an unknown blocker fails without replacing the state or backup"
-if (
-    export OCTOPUS_WORKFLOW_STATE_DIR="$TEST_TMP_DIR/unknown-blocker"
-    saved="$OCTOPUS_WORKFLOW_STATE_DIR/state.json"
-    backup="$saved.backup"
-    description='Waiting for "review"'
-    "$state_manager" init_state >/dev/null &&
-        "$state_manager" write_blocker "$description" 2 >/dev/null &&
-        cp "$saved" "$TEST_TMP_DIR/blocker-state-before" &&
-        cp "$backup" "$TEST_TMP_DIR/blocker-backup-before" || exit 1
-
-    if "$state_manager" update_blocker_status 'Waiting for review' resolved \
-        > "$TEST_TMP_DIR/blocker.out" 2> "$TEST_TMP_DIR/blocker.err"; then
-        exit 1
-    fi
-    [[ ! -s "$TEST_TMP_DIR/blocker.out" ]] &&
-        grep -Fq 'No workflow blocker matches that description' "$TEST_TMP_DIR/blocker.err" &&
-        cmp -s "$TEST_TMP_DIR/blocker-state-before" "$saved" &&
-        cmp -s "$TEST_TMP_DIR/blocker-backup-before" "$backup" &&
-        "$state_manager" update_blocker_status "$description" resolved >/dev/null &&
-        jq -e --arg desc "$description" \
-            '.blockers | length == 1 and (.[0] | .description == $desc and .status == "resolved")' \
-            "$saved" >/dev/null &&
-        cmp -s "$TEST_TMP_DIR/blocker-state-before" "$backup"
-); then test_pass; else test_fail "unknown blocker was accepted or the valid retry failed"; fi
 
 test_case "JSON state preserves an existing object and refuses to archive it if validation cannot run"
 valid_state="$TEST_TMP_DIR/valid-json-state"
