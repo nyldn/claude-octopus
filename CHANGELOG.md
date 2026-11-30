@@ -2,10 +2,26 @@
 
 ## [Unreleased]
 
+## [11.31.3] - 2026-11-30
+
 ### Fixed
 
+- Workflow saves keep the last good backup if copying the current state fails.
+  ([#1500](https://github.com/nyldn/claude-octopus/pull/1500))
+- Workflow execution-time updates reject invalid numbers and totals that are
+  out of range. ([#1501](https://github.com/nyldn/claude-octopus/pull/1501))
+- Updating a blocker with an unknown description reports the error and
+  preserves both the saved state and its backup.
+  ([#1502](https://github.com/nyldn/claude-octopus/pull/1502))
 - Parallel stops before cross-checking a work breakdown with no work packages
   or with missing, invalid, or duplicate package IDs.
+  ([#1503](https://github.com/nyldn/claude-octopus/pull/1503))
+- Markdown state export reports unusable saved state paths and preserves the
+  existing report's access controls during refresh. Sessions warn when a
+  report cannot refresh. ([#1495](https://github.com/nyldn/claude-octopus/pull/1495))
+
+These fixes address parts of
+[#1304](https://github.com/nyldn/claude-octopus/issues/1304).
 
 ## [11.31.2] - 2026-11-29
 
