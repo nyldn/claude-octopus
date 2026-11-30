@@ -479,13 +479,52 @@ show_summary() {
     printf '%s\n' "$summary"
 }
 
+publish_state_md() {
+    # Publish to the exact path. Unlike mv, replace never moves into a directory.
+    python3 -I - "$1" "$2" <<'PY'
+import os
+from pathlib import Path
+import shutil
+import stat
+import subprocess
+import sys
+
+staging_dir, report = map(Path, sys.argv[1:])
+staging_dir, report = Path.cwd() / staging_dir, Path.cwd() / report
+rendered = staging_dir / "rendered"
+candidate = rendered
+try:
+    try:
+        previous = report.lstat()
+    except FileNotFoundError:
+        candidate.chmod(0o666 & ~os.umask(0))
+    else:
+        if not stat.S_ISREG(previous.st_mode) or not os.access(report, os.W_OK):
+            sys.exit(f"ERROR: State report destination is not a writable regular file: {report}")
+        # Native cp preserves access ACLs as well as mode bits. Keep the copy
+        # private until publication even if the report grants shared access.
+        candidate = staging_dir / "report"
+        subprocess.run(["cp", "-pP", str(report), str(candidate)], check=True)
+        copied = candidate.lstat()
+        permissions = (previous.st_uid, previous.st_gid, previous.st_mode)
+        if (copied.st_uid, copied.st_gid, copied.st_mode) != permissions:
+            sys.exit(f"ERROR: Could not preserve workflow state report permissions: {report}")
+        shutil.copyfile(rendered, candidate)
+        if candidate.stat().st_mode != previous.st_mode:
+            sys.exit(f"ERROR: Could not preserve workflow state report mode: {report}")
+    os.replace(candidate, report)
+except (OSError, subprocess.CalledProcessError) as exc:
+    sys.exit(f"ERROR: Could not publish workflow state report: {exc}")
+PY
+}
+
 # v8.14.0: Generate human-readable STATE.md from state.json
 write_state_md() (
     if state_file_missing; then
         return 0
     fi
 
-    local state_json state_md="$STATE_DIR/STATE.md" temp_file
+    local state_json state_md="$STATE_DIR/STATE.md" staging_dir
     state_json=$(read_state) || return 1
     local wf ph start pc et
 
@@ -502,9 +541,9 @@ write_state_md() (
     active_blockers=$(jq -r '.blockers[] | select(.status == "active") | "- [\(.phase)] \(.description) (since \(.created))"' <<< "$state_json" 2>/dev/null || echo "None.")
     phase_context=$(jq -r '.context | to_entries[] | select(.value != null) | "### \(.key | ascii_upcase)\n\(.value)\n"' <<< "$state_json" 2>/dev/null || echo "No context captured yet.")
 
-    temp_file=$(mktemp "${state_md}.tmp.XXXXXX") || return 1
-    trap 'rm -f -- "$temp_file"' EXIT
-    if ! cat > "$temp_file" << STATEMD
+    staging_dir=$(mktemp -d "${state_md}.tmp.XXXXXX") || return 1
+    trap 'rm -rf -- "$staging_dir"' EXIT
+    if ! cat > "$staging_dir/rendered" << STATEMD
 # Project State
 
 **Last updated:** $(date -u +%Y-%m-%dT%H:%M:%SZ)
@@ -540,27 +579,7 @@ STATEMD
         return 1
     fi
 
-    # Publish to the exact path. Unlike mv, replace never moves into a directory.
-    python3 -I - "$temp_file" "$state_md" <<'PY'
-import os
-import stat
-import sys
-
-candidate, report = sys.argv[1:]
-try:
-    try:
-        previous = os.lstat(report)
-    except FileNotFoundError:
-        mode = 0o666 & ~os.umask(0)
-    else:
-        if not stat.S_ISREG(previous.st_mode) or not os.access(report, os.W_OK):
-            sys.exit(f"ERROR: State report destination is not a writable regular file: {report}")
-        mode = stat.S_IMODE(previous.st_mode)
-    os.chmod(candidate, mode)
-    os.replace(candidate, report)
-except OSError as exc:
-    sys.exit(f"ERROR: Could not publish workflow state report: {exc}")
-PY
+    publish_state_md "$staging_dir" "$state_md"
 )
 
 # Main command dispatcher

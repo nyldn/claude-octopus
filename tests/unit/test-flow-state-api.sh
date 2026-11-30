@@ -354,6 +354,24 @@ if (
         python3 -I -c 'import os, sys; assert os.stat(sys.argv[1]).st_mode & 0o777 == 0o640' "$report"
 ); then test_pass; else test_fail "Markdown export damaged the existing report or failed to retry"; fi
 
+if command -v setfacl >/dev/null 2>&1 && command -v getfacl >/dev/null 2>&1; then
+    test_case "Atomic Markdown export preserves access ACLs on an existing report"
+    if (
+        export OCTOPUS_WORKFLOW_STATE_DIR="$TEST_TMP_DIR/markdown-report-acl"
+        manager="$PROJECT_ROOT/scripts/state-manager.sh"
+        report="$OCTOPUS_WORKFLOW_STATE_DIR/STATE.md"
+        "$manager" init_state >/dev/null || exit 1
+        printf 'Previous report\n' > "$report" || exit 1
+        setfacl -m "u:$(id -u):r--" "$report" || exit 1
+        getfacl -cn "$report" > "$TEST_TMP_DIR/report-acl-before" || exit 1
+
+        "$manager" write_state_md &&
+            grep -Fxq '# Project State' "$report" &&
+            getfacl -cn "$report" > "$TEST_TMP_DIR/report-acl-after" &&
+            cmp -s "$TEST_TMP_DIR/report-acl-before" "$TEST_TMP_DIR/report-acl-after"
+    ); then test_pass; else test_fail "Markdown export changed the report's access ACL"; fi
+fi
+
 test_case "Markdown export refuses a directory at the report destination"
 if (
     export OCTOPUS_WORKFLOW_STATE_DIR="$TEST_TMP_DIR/markdown-blocked-report"
