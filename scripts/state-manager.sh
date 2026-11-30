@@ -272,9 +272,15 @@ get_current_workflow() {
 # Atomic write helper (prevents corruption)
 atomic_write() {
     local content="$1" temp_file
-    if [[ -f "$STATE_FILE" && ( -e "$BACKUP_FILE" || -L "$BACKUP_FILE" ) && ! -f "$BACKUP_FILE" ]]; then
-        printf 'ERROR: State backup destination is not a regular file: %s\n' "$BACKUP_FILE" >&2
-        return 1
+    if [[ -f "$STATE_FILE" && ( -e "$BACKUP_FILE" || -L "$BACKUP_FILE" ) ]]; then
+        if [[ -L "$BACKUP_FILE" || ! -f "$BACKUP_FILE" ]]; then
+            printf 'ERROR: State backup destination is not a regular file: %s\n' "$BACKUP_FILE" >&2
+            return 1
+        fi
+        if [[ ! -w "$BACKUP_FILE" ]]; then
+            printf 'ERROR: State backup destination is not writable: %s\n' "$BACKUP_FILE" >&2
+            return 1
+        fi
     fi
 
     temp_file="$(mktemp "${STATE_FILE}.tmp.XXXXXX")" || return 1
@@ -284,9 +290,43 @@ atomic_write() {
         printf '%s\n' 'ERROR: Could not prepare valid workflow state JSON' >&2
         return 1
     fi
-    if [ -f "$STATE_FILE" ] && ! cp "$STATE_FILE" "$BACKUP_FILE"; then
-        rm -f "$temp_file"
-        return 1
+    if [[ -f "$STATE_FILE" ]]; then
+        local backup_temp
+        backup_temp="$(mktemp "${BACKUP_FILE}.tmp.XXXXXX")" || {
+            rm -f "$temp_file"
+            return 1
+        }
+        # A failed copy must leave the previous recovery file intact.
+        if ! cp "$STATE_FILE" "$backup_temp" ||
+           ! python3 -I - "$backup_temp" "$BACKUP_FILE" <<'PY'
+import os
+import stat
+import sys
+
+candidate, backup = sys.argv[1:]
+try:
+    try:
+        mode = os.lstat(backup).st_mode
+    except FileNotFoundError:
+        pass
+    else:
+        if not stat.S_ISREG(mode):
+            sys.exit(f"ERROR: State backup destination is not a regular file: {backup}")
+        # Root can bypass mode checks, so require explicit permission from the owner.
+        # Non-root users can still write through group or other permissions.
+        write_bits = stat.S_IWUSR
+        if os.geteuid() != 0:
+            write_bits |= stat.S_IWGRP | stat.S_IWOTH
+        if not mode & write_bits or not os.access(backup, os.W_OK):
+            sys.exit(f"ERROR: State backup destination is not writable: {backup}")
+    os.replace(candidate, backup)
+except OSError as exc:
+    sys.exit(f"ERROR: Could not publish workflow state backup: {exc}")
+PY
+        then
+            rm -f "$backup_temp" "$temp_file"
+            return 1
+        fi
     fi
     if ! mv "$temp_file" "$STATE_FILE"; then
         rm -f "$temp_file"
@@ -416,8 +456,19 @@ update_metrics() (
             updated=$(read_state | jq '.metrics.phases_completed += 1') || return 1
             ;;
         "execution_time")
-            updated=$(read_state | jq --argjson time "$value" \
-                '.metrics.total_execution_time_minutes += $time') || return 1
+            updated=$(read_state | jq --arg time "$value" '
+                def finite_number: type == "number" and isfinite and (isnan | not);
+                # fromjson accepts forms such as +1 and .5 outside the JSON grammar.
+                def json_number: test("\\A[ \t\r\n]*-?(0|[1-9][0-9]*)(\\.[0-9]+)?([eE][+-]?[0-9]+)?[ \t\r\n]*\\z");
+                ($time | if json_number then fromjson else null end) as $minutes
+                | if ($minutes | finite_number | not) then
+                    error("Expected finite minutes for execution time")
+                  else
+                    .metrics.total_execution_time_minutes += $minutes
+                    | if (.metrics.total_execution_time_minutes | finite_number) then .
+                      else error("Execution time total is out of range") end
+                  end
+            ') || return 1
             ;;
         "provider")
             local provider="$value"
@@ -680,6 +731,7 @@ Commands:
   get_context <phase>                         Get phase context
   update_metrics <type> <value>               Update metrics
                                               Types: phases_completed, execution_time, provider
+                                              execution_time takes finite JSON minutes
   get_decisions [phase]                       Get decisions (all or by phase)
   get_active_blockers                         Get active blockers
   show_summary                                Display state summary
