@@ -132,4 +132,31 @@ else
     test_fail "fixed temporary paths let concurrent writers corrupt session.json:\n${fixed_tmp_writers}"
 fi
 
+test_case "Session checkpoint and completion report failed Markdown refreshes"
+if (
+    set -e
+    export OCTOPUS_WORKFLOW_STATE_DIR="$sandbox/workflow-state"
+    SESSION_FILE="$sandbox/markdown-session.json"
+    source "$PROJECT_ROOT/scripts/state-manager.sh"
+    source "$PROJECT_ROOT/scripts/lib/session.sh"
+    log() { printf '%s: %s\n' "$1" "$2" >&2; }
+    memory_available() { printf 'false\n'; }
+
+    init_state >/dev/null || exit 1
+    printf '{"workflow":"embrace","status":"in_progress","phases":{}}\n' > "$SESSION_FILE"
+    mkdir "$OCTOPUS_WORKFLOW_STATE_DIR/STATE.md" || exit 1
+
+    save_session_checkpoint probe completed result.md >"$sandbox/checkpoint.out" 2>"$sandbox/checkpoint.err" || exit 1
+    complete_session >"$sandbox/complete.out" 2>"$sandbox/complete.err" || exit 1
+
+    jq -e '.status == "completed" and .phases.probe.output == "result.md"' "$SESSION_FILE" >/dev/null &&
+        jq -e '.current_workflow == "completed" and .metrics.phases_completed == 1' "$STATE_FILE" >/dev/null &&
+        grep -Fq 'WARN: Could not refresh the workflow state report (STATE.md).' "$sandbox/checkpoint.err" &&
+        grep -Fq 'WARN: Could not refresh the workflow state report (STATE.md).' "$sandbox/complete.err"
+); then
+    test_pass
+else
+    test_fail "a failed Markdown refresh went unreported or prevented the session from being saved"
+fi
+
 test_summary

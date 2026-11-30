@@ -516,7 +516,7 @@ save_session_checkpoint() {
     # v8.14.0: Sync to persistent state
     set_current_workflow "$(jq -r '.workflow // ""' "$SESSION_FILE" 2>/dev/null)" "$phase" 2>/dev/null || true
     update_metrics "phases_completed" "1" 2>/dev/null || true
-    write_state_md 2>/dev/null || true
+    write_state_md 2>/dev/null || log WARN "Could not refresh the workflow state report (STATE.md)." || true
 
     # Route through memory contract so any enabled backend picks it up (#220).
     if [[ "$(memory_available 2>/dev/null)" == "true" ]]; then
@@ -676,7 +676,7 @@ complete_session() {
 
     # v8.14.0: Mark persistent state as completed
     set_current_workflow "completed" "done" 2>/dev/null || true
-    write_state_md 2>/dev/null || true
+    write_state_md 2>/dev/null || log WARN "Could not refresh the workflow state report (STATE.md)." || true
 }
 
 # ═══════════════════════════════════════════════════════════════════════════════
