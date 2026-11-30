@@ -347,6 +347,46 @@ if (
         cmp -s "$TEST_TMP_DIR/previous-render.md" "$OCTOPUS_WORKFLOW_STATE_DIR/STATE.md"
 ); then test_pass; else test_fail "a failed render replaced the previous report"; fi
 
+test_case "Markdown export preserves the previous report when a saved section cannot render"
+if (
+    export OCTOPUS_WORKFLOW_STATE_DIR="$TEST_TMP_DIR/markdown-section-failure"
+    manager="$PROJECT_ROOT/scripts/state-manager.sh"
+    saved="$OCTOPUS_WORKFLOW_STATE_DIR/state.json"
+    report="$OCTOPUS_WORKFLOW_STATE_DIR/STATE.md"
+    "$manager" init_state >/dev/null && "$manager" write_state_md || exit 1
+    cp "$report" "$TEST_TMP_DIR/report-before-section-failure" || exit 1
+
+    for invalid in '{"metrics":{"provider_usage":[]}}' \
+        '{"decisions":{"unexpected":{}}}' \
+        '{"decisions":[{"decision":"partial output"},"invalid"]}' \
+        '{"blockers":"invalid"}' '{"context":false}'; do
+        printf '%s\n' "$invalid" > "$saved" || exit 1
+        if "$manager" write_state_md > "$TEST_TMP_DIR/section.out" 2> "$TEST_TMP_DIR/section.err" ||
+           [[ -s "$TEST_TMP_DIR/section.out" || ! -s "$TEST_TMP_DIR/section.err" ]] ||
+           ! cmp -s "$TEST_TMP_DIR/report-before-section-failure" "$report" ||
+           [[ "$(cat "$saved")" != "$invalid" ]]; then
+            printf 'Could not preserve the report after a section render error for %s\n' "$invalid"
+            exit 1
+        fi
+    done
+); then test_pass; else test_fail "a failed section render replaced the previous report"; fi
+
+test_case "Markdown export still accepts missing and null sections in legacy state"
+if (
+    export OCTOPUS_WORKFLOW_STATE_DIR="$TEST_TMP_DIR/markdown-legacy-sections"
+    manager="$PROJECT_ROOT/scripts/state-manager.sh"
+    report="$OCTOPUS_WORKFLOW_STATE_DIR/STATE.md"
+    mkdir -p "$OCTOPUS_WORKFLOW_STATE_DIR" || exit 1
+    printf '%s\n' '{"current_workflow":"develop","context":null,"blockers":null}' \
+        > "$OCTOPUS_WORKFLOW_STATE_DIR/state.json" || exit 1
+    "$manager" write_state_md &&
+        grep -Fxq -- '- **Workflow:** develop' "$report" &&
+        grep -Fxq 'None tracked.' "$report" &&
+        grep -Fxq 'None yet.' "$report" &&
+        grep -Fxq 'None.' "$report" &&
+        grep -Fxq 'No context captured yet.' "$report"
+); then test_pass; else test_fail "Markdown export rejected legacy state or lost its defaults"; fi
+
 test_case "Markdown export retains the last report after a partial render"
 if (
     export OCTOPUS_WORKFLOW_STATE_DIR="$TEST_TMP_DIR/markdown-write-failure"

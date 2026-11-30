@@ -594,10 +594,23 @@ write_state_md() (
 
     local provider_usage decisions active_blockers phase_context
 
-    provider_usage=$(jq -r '.metrics.provider_usage | to_entries[] | "- **\(.key):** \(.value) calls"' <<< "$state_json" 2>/dev/null || echo "None tracked.")
-    decisions=$(jq -r '.decisions[] | "- [\(.phase)] \(.decision) — \(.rationale) (\(.date))"' <<< "$state_json" 2>/dev/null || echo "None yet.")
-    active_blockers=$(jq -r '.blockers[] | select(.status == "active") | "- [\(.phase)] \(.description) (since \(.created))"' <<< "$state_json" 2>/dev/null || echo "None.")
-    phase_context=$(jq -r '.context | to_entries[] | select(.value != null) | "### \(.key | ascii_upcase)\n\(.value)\n"' <<< "$state_json" 2>/dev/null || echo "No context captured yet.")
+    # Missing legacy sections have defaults. A render error must stop publication.
+    provider_usage=$(jq -r '.metrics.provider_usage |
+        if . == null then "None tracked."
+        elif type != "object" then error("Expected a provider usage object")
+        else to_entries[] | "- **\(.key):** \(.value) calls" end' <<< "$state_json") || return 1
+    decisions=$(jq -r '.decisions |
+        if . == null then "None yet."
+        elif type != "array" then error("Expected a workflow decision array")
+        else .[] | "- [\(.phase)] \(.decision) — \(.rationale) (\(.date))" end' <<< "$state_json") || return 1
+    active_blockers=$(jq -r '.blockers |
+        if . == null then "None."
+        elif type != "array" then error("Expected a workflow blocker array")
+        else .[] | select(.status == "active") | "- [\(.phase)] \(.description) (since \(.created))" end' <<< "$state_json") || return 1
+    phase_context=$(jq -r '.context |
+        if . == null then "No context captured yet."
+        elif type != "object" then error("Expected a workflow phase context object")
+        else to_entries[] | select(.value != null) | "### \(.key | ascii_upcase)\n\(.value)\n" end' <<< "$state_json") || return 1
 
     local rendered_report
     if ! rendered_report=$(cat << STATEMD
