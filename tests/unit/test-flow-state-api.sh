@@ -427,6 +427,43 @@ if (
         [[ "$("$manager" get_current_workflow)" == deliver ]]
 ); then test_pass; else test_fail "the update did not preserve state and retry after the backup path was cleared"; fi
 
+test_case "A partial backup copy preserves the last good backup and active workflow state"
+if (
+    export OCTOPUS_WORKFLOW_STATE_DIR="$TEST_TMP_DIR/partial-backup"
+    manager="$PROJECT_ROOT/scripts/state-manager.sh"
+    saved="$OCTOPUS_WORKFLOW_STATE_DIR/state.json"
+    backup="$saved.backup"
+    "$manager" init_state >/dev/null &&
+        "$manager" set_current_workflow develop 3 >/dev/null &&
+        cp "$saved" "$TEST_TMP_DIR/state-before-copy-failure.json" &&
+        cp "$backup" "$TEST_TMP_DIR/backup-before-copy-failure.json" || exit 1
+
+    if bash -c '
+        source "$1"
+        cp() {
+            case "$2" in
+                "$BACKUP_FILE"|"$BACKUP_FILE".tmp.*)
+                    printf "partial copy\n" > "$2"
+                    printf "simulated backup copy failure\n" >&2
+                    return 1
+                    ;;
+            esac
+            command cp "$@"
+        }
+        set_current_workflow deliver 4
+    ' test "$manager" > "$TEST_TMP_DIR/partial-backup.out" 2> "$TEST_TMP_DIR/partial-backup.err"; then
+        exit 1
+    fi
+    [[ ! -s "$TEST_TMP_DIR/partial-backup.out" ]] &&
+        grep -Fq 'simulated backup copy failure' "$TEST_TMP_DIR/partial-backup.err" &&
+        cmp -s "$TEST_TMP_DIR/state-before-copy-failure.json" "$saved" &&
+        cmp -s "$TEST_TMP_DIR/backup-before-copy-failure.json" "$backup" &&
+        [[ -z "$(find "$OCTOPUS_WORKFLOW_STATE_DIR" -name 'state.json*.tmp.*' -print)" ]] &&
+        "$manager" set_current_workflow deliver 4 >/dev/null &&
+        cmp -s "$TEST_TMP_DIR/state-before-copy-failure.json" "$backup" &&
+        [[ "$("$manager" get_current_workflow)" == deliver ]]
+); then test_pass; else test_fail "a failed backup copy damaged recovery data or could not be retried"; fi
+
 test_case "JSON state mutations refuse malformed input and preserve the current backup"
 if (
     mutation_state="$TEST_TMP_DIR/invalid-json-mutation"
