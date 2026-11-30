@@ -312,6 +312,22 @@ if (
     [[ "$failures" -eq 0 ]]
 ); then test_pass; else test_fail "invalid saved data reached the state report"; fi
 
+test_case "Markdown export preserves literal backslashes and subsequent phase context"
+if (
+    export OCTOPUS_WORKFLOW_STATE_DIR="$TEST_TMP_DIR/markdown-context"
+    manager="$PROJECT_ROOT/scripts/state-manager.sh"
+    report="$OCTOPUS_WORKFLOW_STATE_DIR/STATE.md"
+    context=$'Path: C:\\new\\team\\cache\nLiteral escapes: \\n \\t \\x41'
+    "$manager" init_state >/dev/null &&
+        "$manager" update_context discover "$context" >/dev/null &&
+        "$manager" update_context define 'Definition on the next phase' >/dev/null &&
+        "$manager" write_state_md &&
+        grep -Fxq 'Path: C:\new\team\cache' "$report" &&
+        grep -Fxq 'Literal escapes: \n \t \x41' "$report" &&
+        grep -Fxq '### DEFINE' "$report" &&
+        grep -Fxq 'Definition on the next phase' "$report"
+); then test_pass; else test_fail "Markdown export reinterpreted saved phase context"; fi
+
 test_case "Conditional Markdown export preserves the previous report when required fields cannot render"
 if (
     export OCTOPUS_WORKFLOW_STATE_DIR="$TEST_TMP_DIR/markdown-render-failure"
