@@ -924,6 +924,47 @@ else
     test_fail "recovery replaced an earlier corrupt-state archive or failed to restore valid state"
 fi
 
+test_case "failed corrupt-state preparation or publication leaves the active file in place"
+if (
+    manager="$PROJECT_ROOT/scripts/state-manager.sh"
+    export OCTOPUS_WORKFLOW_STATE_DIR="$TEST_TMP_DIR/failed-state-recovery"
+    mkdir -p "$OCTOPUS_WORKFLOW_STATE_DIR" || exit 1
+    printf '%s\n' 'corrupt state to preserve' > "$TEST_TMP_DIR/corrupt-original" || exit 1
+    printf '%s\n' '{"last_good":true}' > "$TEST_TMP_DIR/backup-original" || exit 1
+    for stage in prepare publish; do
+        saved="$OCTOPUS_WORKFLOW_STATE_DIR/state.json"
+        cp "$TEST_TMP_DIR/corrupt-original" "$saved" || exit 1
+        cp "$TEST_TMP_DIR/backup-original" "$saved.backup" || exit 1
+        if RECOVERY_FAILURE="$stage" bash -c '
+            source "$1"
+            mktemp() {
+                if [[ "$RECOVERY_FAILURE" == prepare && "$1" == "$STATE_FILE".tmp.* ]]; then
+                    return 1
+                fi
+                command mktemp "$@"
+            }
+            mv() {
+                if [[ "$RECOVERY_FAILURE" == publish && "$2" == "$STATE_FILE" ]]; then
+                    return 1
+                fi
+                command mv "$@"
+            }
+            init_state
+        ' test "$manager" > "$TEST_TMP_DIR/recovery-$stage.out" 2>&1; then
+            exit 1
+        fi
+        cmp -s "$TEST_TMP_DIR/corrupt-original" "$saved" || exit 1
+        cmp -s "$TEST_TMP_DIR/backup-original" "$saved.backup" || exit 1
+        ! grep -q 'SUCCESS:' "$TEST_TMP_DIR/recovery-$stage.out" || exit 1
+        [[ -z "$(find "$OCTOPUS_WORKFLOW_STATE_DIR" -name '*.tmp.*' -print)" ]] || exit 1
+        if [[ "$stage" == prepare ]]; then
+            [[ -z "$(find "$OCTOPUS_WORKFLOW_STATE_DIR" -name 'state.json.corrupt.*' -print)" ]] || exit 1
+        else
+            cmp -s "$TEST_TMP_DIR/corrupt-original" "$saved".corrupt.* || exit 1
+        fi
+    done
+); then test_pass; else test_fail "failed recovery changed the active state or its last good backup"; fi
+
 state_manager="$PROJECT_ROOT/scripts/state-manager.sh"
 
 test_case "Updating an unknown blocker fails without replacing the state or backup"

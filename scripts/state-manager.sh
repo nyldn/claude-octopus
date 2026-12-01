@@ -184,16 +184,20 @@ PY
     esac
 }
 
-# The caller holds the state-directory lock from name selection through the move.
+# The caller holds the state-directory lock through archive and state publication.
 archive_corrupt_state() {
-    local backup_timestamp recovery_file archive_number=0
+    local backup_timestamp recovery_file archive_temp archive_number=0
     backup_timestamp="$(date +%s)" || return 1
     recovery_file="${STATE_FILE}.corrupt.${backup_timestamp}"
     while [[ -e "$recovery_file" || -L "$recovery_file" ]]; do
         archive_number=$((archive_number + 1))
         recovery_file="${STATE_FILE}.corrupt.${backup_timestamp}.${archive_number}"
     done
-    mv "$STATE_FILE" "$recovery_file"
+    archive_temp="$(mktemp "${STATE_FILE}.archive.tmp.XXXXXX")" || return 1
+    if ! cp -pP "$STATE_FILE" "$archive_temp" || ! mv "$archive_temp" "$recovery_file"; then
+        rm -f "$archive_temp"
+        return 1
+    fi
 }
 
 # Initialize state file with default structure
@@ -226,7 +230,7 @@ init_state() (
     fi
     session_start="$(date -u +%Y-%m-%dT%H:%M:%SZ)" || return 1
 
-    # Build the replacement before moving any corrupt state out of the way.
+    # Build the replacement before archiving any corrupt state.
     local initial_state
     initial_state="$(cat <<EOF
 {
@@ -256,11 +260,7 @@ init_state() (
 }
 EOF
 )" || return 1
-    if [[ "$corrupt_state" == true ]]; then
-        warning "State file is corrupted, backing up and recreating"
-        archive_corrupt_state || return 1
-    fi
-    atomic_write "$initial_state" || return 1
+    atomic_write "$initial_state" "$corrupt_state" || return 1
     success "Initialized state file at $STATE_FILE"
 )
 
@@ -306,36 +306,12 @@ get_current_workflow() {
     read_state | jq -r '.current_workflow // "null"'
 }
 
-# Atomic write helper (prevents corruption)
-atomic_write() {
-    local content="$1" temp_file
-    if [[ -f "$STATE_FILE" && ( -e "$BACKUP_FILE" || -L "$BACKUP_FILE" ) ]]; then
-        if [[ -L "$BACKUP_FILE" || ! -f "$BACKUP_FILE" ]]; then
-            printf 'ERROR: State backup destination is not a regular file: %s\n' "$BACKUP_FILE" >&2
-            return 1
-        fi
-        if [[ ! -w "$BACKUP_FILE" ]]; then
-            printf 'ERROR: State backup destination is not writable: %s\n' "$BACKUP_FILE" >&2
-            return 1
-        fi
-    fi
-
-    temp_file="$(mktemp "${STATE_FILE}.tmp.XXXXXX")" || return 1
-    if ! printf '%s\n' "$content" > "$temp_file" ||
-       ! validate_state_json "$temp_file"; then
-        rm -f "$temp_file"
-        printf '%s\n' 'ERROR: Could not prepare valid workflow state JSON' >&2
-        return 1
-    fi
-    if [[ -f "$STATE_FILE" ]]; then
-        local backup_temp
-        backup_temp="$(mktemp "${BACKUP_FILE}.tmp.XXXXXX")" || {
-            rm -f "$temp_file"
-            return 1
-        }
-        # A failed copy must leave the previous recovery file intact.
-        if ! cp "$STATE_FILE" "$backup_temp" ||
-           ! python3 -I - "$backup_temp" "$BACKUP_FILE" <<'PY'
+# A failed copy must leave the previous recovery file intact.
+save_state_backup() {
+    local backup_temp
+    backup_temp="$(mktemp "${BACKUP_FILE}.tmp.XXXXXX")" || return 1
+    if ! cp "$STATE_FILE" "$backup_temp" ||
+       ! python3 -I - "$backup_temp" "$BACKUP_FILE" <<'PY'
 import os
 import stat
 import sys
@@ -360,10 +336,42 @@ try:
 except OSError as exc:
     sys.exit(f"ERROR: Could not publish workflow state backup: {exc}")
 PY
-        then
-            rm -f "$backup_temp" "$temp_file"
+    then
+        rm -f "$backup_temp"
+        return 1
+    fi
+}
+
+# Atomic write helper (prevents corruption)
+atomic_write() {
+    local content="$1" corrupt_state="${2:-false}" temp_file
+    if [[ "$corrupt_state" != true && -f "$STATE_FILE" && ( -e "$BACKUP_FILE" || -L "$BACKUP_FILE" ) ]]; then
+        if [[ -L "$BACKUP_FILE" || ! -f "$BACKUP_FILE" ]]; then
+            printf 'ERROR: State backup destination is not a regular file: %s\n' "$BACKUP_FILE" >&2
             return 1
         fi
+        if [[ ! -w "$BACKUP_FILE" ]]; then
+            printf 'ERROR: State backup destination is not writable: %s\n' "$BACKUP_FILE" >&2
+            return 1
+        fi
+    fi
+
+    temp_file="$(mktemp "${STATE_FILE}.tmp.XXXXXX")" || return 1
+    if ! printf '%s\n' "$content" > "$temp_file" ||
+       ! validate_state_json "$temp_file"; then
+        rm -f "$temp_file"
+        printf '%s\n' 'ERROR: Could not prepare valid workflow state JSON' >&2
+        return 1
+    fi
+    if [[ "$corrupt_state" == true ]]; then
+        warning "State file is corrupted, backing up and recreating"
+        if ! archive_corrupt_state; then
+            rm -f "$temp_file"
+            return 1
+        fi
+    elif [[ -f "$STATE_FILE" ]] && ! save_state_backup; then
+        rm -f "$temp_file"
+        return 1
     fi
     if ! mv "$temp_file" "$STATE_FILE"; then
         rm -f "$temp_file"
