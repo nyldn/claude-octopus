@@ -885,8 +885,19 @@ init_workflow_capture_diagnostics() {
     printf '%s' "$plugin_root_warning" >&2 || true
 }
 
-init_workflow_replay_diagnostics() {
-    python3 -I - "$1" >&8 2>/dev/null <<'PY' || true
+init_workflow_finish_diagnostics() {
+    local diagnostic_log="$1"
+    if ! { exec 9<"$diagnostic_log"; } 2>/dev/null; then
+        octopus_cleanup_tmp
+        return 0
+    fi
+    # Keep the spool open while removing its directory so interruption
+    # during stderr delivery cannot leave diagnostic files behind.
+    octopus_cleanup_tmp
+    if [[ "${_octo_init_signal_cleanup:-false}" == true ]]; then
+        trap - INT TERM
+    fi
+    python3 -I - 9 >&8 2>/dev/null <<'PY' || true
 import subprocess
 import sys
 
@@ -895,6 +906,7 @@ try:
 except subprocess.TimeoutExpired:
     pass
 PY
+    exec 9<&-
 }
 
 check_first_run() {

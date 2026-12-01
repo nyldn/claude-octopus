@@ -665,6 +665,7 @@ fi
 OCTOPUS_TMP_DIR=$(mktemp -d "${TMPDIR:-/tmp}/claude-octopus.XXXXXX")
 _octo_init_output_fd=1
 _octo_init_diagnostics_log=""
+_octo_init_signal_cleanup=false
 # Subshells can re-arm these handlers: `$(trap -p TERM)` inside a subshell
 # reports the parent's trap, and helpers that save and restore traps install
 # it there. Only the orchestrator process itself may cancel the run and remove
@@ -701,13 +702,8 @@ octopus_orchestrator_handle_exit() {
     trap - EXIT
     octopus_in_orchestrator_process || return "$exit_code"
     octopus_orchestrator_cancel_active TERM
-    if [[ -n "$diagnostics_log" && -s "$diagnostics_log" ]] &&
-        { exec 9<"$diagnostics_log"; } 2>/dev/null; then
-        # Keep the spool open while removing its directory so interruption
-        # during stderr delivery cannot leave diagnostic files behind.
-        octopus_cleanup_tmp
-        init_workflow_replay_diagnostics 9
-        exec 9<&-
+    if [[ -n "$diagnostics_log" && -s "$diagnostics_log" ]]; then
+        init_workflow_finish_diagnostics "$diagnostics_log"
     else
         octopus_cleanup_tmp
     fi
@@ -718,7 +714,13 @@ octopus_orchestrator_handle_signal() {
     local signal_name="${1:-TERM}"
     local exit_code=143
     [[ "$signal_name" == "INT" ]] && exit_code=130
-    trap - INT TERM
+    if [[ -n "${_octo_init_diagnostics_log:-}" ]]; then
+        # A second signal may interrupt replay after EXIT removes the private spool.
+        trap '' INT TERM
+        _octo_init_signal_cleanup=true
+    else
+        trap - INT TERM
+    fi
     octopus_in_orchestrator_process || exit "$exit_code"
 
     octopus_orchestrator_cancel_active "$signal_name"
