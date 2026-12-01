@@ -136,6 +136,34 @@ printf '%s' "${FEATURE_RUNTIME_DIR:-}"
         self.assertEqual(Path(json.loads(result.stdout)['runtime_dir']), explicit / 'feature-contract')
         self.assertEqual(list(shared.iterdir()), [stale])
 
+    def test_feature_mutations_require_bound_state(self):
+        startup = self.base / 'block-feature-binding.sh'
+        startup.write_text('''state_project_id() { return 1; }
+mktemp() {
+    case "${1:-}" in
+        /answers.*) printf 'unbound answer path attempted\\n' >&2; return 1 ;;
+        *) command mktemp "$@" ;;
+    esac
+}
+''')
+        workspace = Path(self.env['CLAUDE_OCTOPUS_WORKSPACE'])
+        before = set(self.root.rglob('*'))
+        env = dict(self.env, BASH_ENV=str(startup))
+        for runtime in ({}, {'FEATURE_RUNTIME_DIR': ''}):
+            for operation in (
+                ('save', 'spec', str(self.spec), 'claude', 'unknown', 'failed-binding', 'spec.md'),
+                ('answer', str(self.base / 'answers.json'), 'spec.md'),
+            ):
+                with self.subTest(operation=operation[0], explicit_empty=bool(runtime)):
+                    result = subprocess.run(['/bin/bash', str(ADAPTER), *operation], cwd=self.root,
+                                            env=dict(env, **runtime), capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertEqual(result.stdout, '')
+                    self.assertIn('feature context unavailable; cannot update feature state', result.stderr)
+                    self.assertNotIn('unbound', result.stderr)
+                    self.assertFalse(workspace.exists())
+                    self.assertEqual(set(self.root.rglob('*')), before)
+
     def test_blocked_boundary_emits_native_questions_before_failure(self):
         context = self.adapter('prepare', 'spec', 'export')
         self.spec.write_text(self.spec.read_text() + '\n```octopus-clarifications\n' + json.dumps([{

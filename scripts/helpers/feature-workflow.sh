@@ -13,7 +13,19 @@ case "$operation" in
         unset FEATURE_SELECTION FEATURE_RUNTIME_DIR FEATURE_SOURCE_ROOT FEATURE_POLICY_SNAPSHOT \
             FEATURE_ACTIVE FEATURE_AMBIGUOUS FEATURE_SELECTED FEATURE_SPEC_PATH FEATURE_ID FEATURE_TASK_CONTRACT
         ;;
+    save|answer)
+        unset FEATURE_SELECTION
+        ;;
 esac
+
+require_feature_mutation_context() {
+    if [[ -n "${FEATURE_RUNTIME_DIR:-}" && -n "${FEATURE_SOURCE_ROOT:-}" &&
+          -f "${FEATURE_SELECTION:-}" ]]; then
+        return 0
+    fi
+    feature_workflow_warning 'feature context unavailable; cannot update feature state'
+    return 1
+}
 
 case "$operation" in
     prepare)
@@ -55,6 +67,7 @@ case "$operation" in
         kind="$1" draft="$2" provider="$3" model="$4" run_id="$5"
         OCTOPUS_FEATURE="$6"
         feature_workflow_begin "$kind" feature false
+        require_feature_mutation_context
         local_target=""
         [[ "$kind" != spec ]] || local_target="${FEATURE_SPEC_PATH:-spec.md}"
         args=(publish --root "$FEATURE_SOURCE_ROOT" --feature "$FEATURE_SELECTED" --kind "$kind" --input "$draft" --provider "$provider" --model "$model" --run-id "$run_id")
@@ -71,6 +84,7 @@ case "$operation" in
         answers="$1"
         OCTOPUS_FEATURE="$2"
         feature_workflow_begin plan feature false
+        require_feature_mutation_context
         feature_workflow_refresh_clarifications || true
         previous="${FEATURE_RUNTIME_DIR}/clarifications.json"
         answered="$(mktemp "${FEATURE_RUNTIME_DIR}/answers.XXXXXX")"
