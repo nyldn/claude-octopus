@@ -664,13 +664,7 @@ fi
 # Secure temporary directory (cleaned up on exit)
 OCTOPUS_TMP_DIR=$(mktemp -d "${TMPDIR:-/tmp}/claude-octopus.XXXXXX")
 _octo_init_output_fd=1
-if [[ "$_octo_capture_init_diagnostics" == true ]]; then
-    exec 7>&1
-    exec 8>&2 || exec 8>/dev/null
-    exec >"$OCTOPUS_TMP_DIR/init-workflow.log" 2>&1
-    _octo_init_output_fd=7
-    printf '%s' "$_octo_plugin_root_warning" >&2 || true
-fi
+_octo_init_diagnostics_log=""
 # Subshells can re-arm these handlers: `$(trap -p TERM)` inside a subshell
 # reports the parent's trap, and helpers that save and restore traps install
 # it there. Only the orchestrator process itself may cancel the run and remove
@@ -703,12 +697,12 @@ octopus_orchestrator_cancel_active() {
 }
 
 octopus_orchestrator_handle_exit() {
-    local exit_code="${1:-0}"
+    local exit_code="${1:-0}" diagnostics_log="${_octo_init_diagnostics_log:-}"
     trap - EXIT
     octopus_in_orchestrator_process || return "$exit_code"
     octopus_orchestrator_cancel_active TERM
-    if [[ "$_octo_capture_init_diagnostics" == true && -s "$OCTOPUS_TMP_DIR/init-workflow.log" ]]; then
-        python3 -I - "$OCTOPUS_TMP_DIR/init-workflow.log" >&8 2>/dev/null <<'PY' || true
+    if [[ -n "$diagnostics_log" && -s "$diagnostics_log" ]]; then
+        python3 -I - "$diagnostics_log" >&8 2>/dev/null <<'PY' || true
 import subprocess
 import sys
 
@@ -740,6 +734,10 @@ octopus_orchestrator_handle_signal() {
 trap 'octopus_orchestrator_handle_exit "$?"' EXIT
 trap 'octopus_orchestrator_handle_signal INT' INT
 trap 'octopus_orchestrator_handle_signal TERM' TERM
+
+if [[ "$_octo_capture_init_diagnostics" == true ]]; then
+    init_workflow_capture_diagnostics "$OCTOPUS_TMP_DIR/init-workflow.log" "$_octo_plugin_root_warning"
+fi
 
 # Performance: Preflight check cache (avoids repeated CLI checks)
 PREFLIGHT_CACHE_FILE="${WORKSPACE_DIR}/.preflight-cache"

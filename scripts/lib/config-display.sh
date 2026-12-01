@@ -869,6 +869,22 @@ setup_wizard() {
 # FIRST-RUN CHECK & PREFLIGHT CACHE
 # ═══════════════════════════════════════════════════════════════════════════════
 
+init_workflow_capture_diagnostics() {
+    local diagnostic_log="$1" plugin_root_warning="$2"
+    exec 7>&1
+    exec 8>&2 || exec 8>/dev/null
+    _octo_init_output_fd=7
+    # Keep incidental output away from the response even if the spool fails.
+    # Suppress the open error locally so it cannot block on caller stderr.
+    if { exec >"$diagnostic_log"; } 2>/dev/null; then
+        _octo_init_diagnostics_log="$diagnostic_log"
+        exec 2>&1
+    else
+        exec >/dev/null 2>&1
+    fi
+    printf '%s' "$plugin_root_warning" >&2 || true
+}
+
 check_first_run() {
     if [[ ! -f "$SETUP_CONFIG_FILE" ]]; then
         # Check if any required component is missing

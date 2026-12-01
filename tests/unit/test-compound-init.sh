@@ -230,6 +230,7 @@ if [[ ! -c /dev/full ]]; then
     test_skip "requires /dev/full"
 elif (
     unset CI GITHUB_ACTIONS GITLAB_CI JENKINS_URL CLAUDE_CODE_DISABLE_BACKGROUND_TASKS
+    hide_local_providers
     export HOME="$TEST_TMP_DIR/unwritable-log-home"
     export CLAUDE_PLUGIN_DATA="$HOME/plugin-data"
     export OCTOPUS_WORKFLOW_STATE_DIR="$HOME/workflow"
@@ -250,5 +251,37 @@ elif (
         jq -e 'type == "object"' "$OCTOPUS_WORKFLOW_STATE_DIR/state.json" >/dev/null &&
         [[ ! -e "$marker" ]]
 ); then test_pass; else test_fail "a local diagnostic write prevented the bundle or config reload"; fi
+
+test_case "init-workflow continues and cleans up when the diagnostic log cannot be opened"
+if (
+    hide_local_providers
+    export HOME="$TEST_TMP_DIR/unopenable-log-home"
+    export CLAUDE_PLUGIN_DATA="$HOME/plugin-data"
+    export OCTOPUS_WORKFLOW_STATE_DIR="$HOME/workflow"
+    export TMPDIR="$HOME/tmp"
+    mkdir -p "$TMPDIR" || exit 1
+    mktemp() {
+        local temp_path
+        temp_path="$(command mktemp "$@")" || return 1
+        if [[ "${1:-}" == -d && "${2:-}" == "$TMPDIR"/claude-octopus.XXXXXX ]]; then
+            mkdir "$temp_path/init-workflow.log" || return 1
+        fi
+        printf '%s\n' "$temp_path"
+    }
+    export -f mktemp
+    cd "$HOME" || exit 1
+    orchestrator="$PROJECT_ROOT/scripts/orchestrate.sh"
+    "$BASH" "$orchestrator" init-workflow --help > "$HOME/help" 2> "$HOME/help.err" &&
+        grep -Fq 'init-workflow [workflow]' "$HOME/help" &&
+        "$BASH" "$orchestrator" init-workflow tangle > "$HOME/bundle.json" 2> "$HOME/bundle.err" &&
+        jq -es 'length == 1 and .[0].workflow == "tangle"' "$HOME/bundle.json" >/dev/null &&
+        jq -e 'type == "object"' "$OCTOPUS_WORKFLOW_STATE_DIR/state.json" >/dev/null || exit 1
+    rm "$OCTOPUS_WORKFLOW_STATE_DIR/state.json" && mkdir "$OCTOPUS_WORKFLOW_STATE_DIR/state.json" || exit 1
+    status=0
+    "$BASH" "$orchestrator" init-workflow tangle > "$HOME/blocked.json" 2> "$HOME/blocked.err" || status=$?
+    shopt -s nullglob
+    remaining=("$TMPDIR"/claude-octopus.*)
+    [[ "$status" == 1 && ! -s "$HOME/blocked.json" && "${#remaining[@]}" == 0 ]]
+); then test_pass; else test_fail "a diagnostic log open failure changed the response or leaked temporary files"; fi
 
 test_summary
