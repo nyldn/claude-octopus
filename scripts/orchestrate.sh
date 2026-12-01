@@ -2383,9 +2383,8 @@ if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
             ;;
     esac
 
-# Check for first-run on commands that need setup. Doctor is read-only and its
-# JSON stdout must never be contaminated by setup hints.
-if [[ "$OCTOPUS_ARTIFACT_READ_ONLY" != "true" && "$COMMAND" != "help" && "$COMMAND" != "setup" && "$COMMAND" != "preflight" && "$COMMAND" != "doctor" && "$COMMAND" != "-h" && "$COMMAND" != "--help" ]]; then
+# Check for first-run on commands that need setup. Keep JSON stdout clear.
+if [[ "$OCTOPUS_ARTIFACT_READ_ONLY" != "true" && "$COMMAND" != "help" && "$COMMAND" != "setup" && "$COMMAND" != "preflight" && "$COMMAND" != "doctor" && "$COMMAND" != "init-workflow" && "$COMMAND" != "-h" && "$COMMAND" != "--help" ]]; then
     check_first_run || true  # Show hint but don't block
 fi
 
@@ -2411,7 +2410,16 @@ if [[ "$OCTOPUS_ARTIFACT_READ_ONLY" != "true" && "$COMMAND" != "help" && "$COMMA
         configure_state_paths "$OCTOPUS_WORKFLOW_STATE_DIR"
     fi
     export OCTOPUS_STATE_PROJECT_ROOT OCTOPUS_WORKFLOW_STATE_DIR
-    init_state 2>/dev/null || true
+    if [[ "$COMMAND" == "init-workflow" && "${1:-}" != "--help" && "${1:-}" != "-h" ]]; then
+        check_first_run >&2 || true
+        # The compound bundle signals that the workflow is ready to proceed.
+        if ! init_state >&2; then
+            log ERROR "Could not initialize workflow state in $STATE_DIR"
+            exit 1
+        fi
+    else
+        init_state 2>/dev/null || true
+    fi
 
     # v8.29.0: Check if ConfigChange hook signaled settings were modified
     RELOAD_SIGNAL="${HOME}/.claude-octopus/.config-reload-signal"

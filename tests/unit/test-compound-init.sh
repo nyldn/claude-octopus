@@ -46,4 +46,36 @@ assert_models "unresolvable provider is reported as unknown" \
 assert_models "develop alias honors Tangle coding and reasoning overrides" \
     '.models.implementer == "claude-opus-5" and .models.researcher == "claude-sonnet-5"' \
     "$(OCTOPUS_TANGLE_CODING_AGENT=claude-opus OCTOPUS_TANGLE_REASONING_AGENT=claude-sonnet bundle develop)"
+
+test_case "the init-workflow command refuses to return a bundle when state initialization fails"
+if (
+    export HOME="$TEST_TMP_DIR/blocked-home"
+    export CLAUDE_PLUGIN_DATA="$HOME/plugin-data"
+    export OCTOPUS_WORKFLOW_STATE_DIR="$HOME/workflow"
+    saved="$OCTOPUS_WORKFLOW_STATE_DIR/state.json"
+    mkdir -p "$saved" || exit 1
+    printf '%s\n' 'keep this file' > "$saved/sentinel" || exit 1
+    if "$BASH" "$PROJECT_ROOT/scripts/orchestrate.sh" --dry-run --dir "$HOME" init-workflow tangle \
+        > "$HOME/bundle.json" 2> "$HOME/bundle.err"; then
+        exit 1
+    fi
+    [[ ! -s "$HOME/bundle.json" ]] &&
+        grep -Fq 'State destination is not a regular file:' "$HOME/bundle.err" &&
+        grep -Fxq 'keep this file' "$saved/sentinel"
+); then test_pass; else test_fail "the command hid a state initialization failure or returned a bundle"; fi
+
+test_case "the init-workflow command emits one JSON bundle for new and existing state"
+if (
+    export HOME="$TEST_TMP_DIR/working-home"
+    export CLAUDE_PLUGIN_DATA="$HOME/plugin-data"
+    export OCTOPUS_WORKFLOW_STATE_DIR="$HOME/workflow"
+    mkdir -p "$HOME" || exit 1
+    for state in new existing; do
+        "$BASH" "$PROJECT_ROOT/scripts/orchestrate.sh" --dry-run --dir "$HOME" init-workflow tangle \
+            > "$HOME/$state.json" 2> "$HOME/$state.err" &&
+            jq -es 'length == 1 and .[0].workflow == "tangle"' "$HOME/$state.json" >/dev/null &&
+            jq -e 'type == "object"' "$OCTOPUS_WORKFLOW_STATE_DIR/state.json" >/dev/null || exit 1
+    done
+); then test_pass; else test_fail "workflow initialization did not leave valid state and clean JSON output"; fi
+
 test_summary
