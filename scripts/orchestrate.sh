@@ -697,10 +697,9 @@ octopus_orchestrator_cancel_active() {
 }
 
 octopus_orchestrator_handle_exit() {
-    local exit_code="${1:-0}" diagnostics_log="${_octo_init_diagnostics_log:-}"
+    local exit_code="${1:-0}" diagnostics_log="${_octo_init_diagnostics_log:-}" _octo_init_diagnostics_log=""
     trap - EXIT
     octopus_in_orchestrator_process || return "$exit_code"
-    _octo_init_diagnostics_log=""
     octopus_orchestrator_cancel_active TERM
     if [[ -n "$diagnostics_log" && -s "$diagnostics_log" ]]; then
         python3 -I - "$diagnostics_log" >&8 2>/dev/null <<'PY' || true

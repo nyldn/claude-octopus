@@ -191,7 +191,7 @@ BASH_FIXTURE
         ! compgen -G "$TMPDIR/claude-octopus.*" >/dev/null
 ); then test_pass; else test_fail "the signal discarded diagnostics, emitted a bundle, or leaked temporary files"; fi
 
-test_case "init-workflow cleans up when interrupted during diagnostic replay"
+test_case "init-workflow cleans up when interrupted at diagnostic handoff or during replay"
 if (
     unset OCTOPUS_PROJECT_DIR CLAUDE_PROJECT_DIR
     export HOME="$TEST_TMP_DIR/interrupted-replay-home"
@@ -200,23 +200,37 @@ if (
     export TMPDIR="$HOME/tmp"
     mkdir -p "$TMPDIR" || exit 1
     cat > "$HOME/cancel-replay.sh" <<'BASH_FIXTURE'
+interrupt_diagnostics() {
+    touch "$HOME/replay-interrupted"
+    kill -TERM "$$"
+}
+trap() {
+    builtin trap "$@"
+    if [[ "$INTERRUPT_AT" == handoff && "$#" == 2 && "$1" == - && "$2" == EXIT &&
+          -s "${OCTOPUS_TMP_DIR:-}/init-workflow.log" ]]; then
+        interrupt_diagnostics
+    fi
+}
 python3() {
-    if [[ "$#" == 3 && "$1" == -I && "$2" == - && "$3" == "$OCTOPUS_TMP_DIR/init-workflow.log" ]]; then
-        touch "$HOME/replay-started"
-        kill -TERM "$$"
+    if [[ "$INTERRUPT_AT" == replay && "$#" == 3 && "$1" == -I && "$2" == - &&
+          "$3" == "$OCTOPUS_TMP_DIR/init-workflow.log" ]]; then
+        interrupt_diagnostics
         return 0
     fi
     command python3 "$@"
 }
 BASH_FIXTURE
     cd "$PROJECT_ROOT" || exit 1
-    status=0
-    BASH_ENV="$HOME/cancel-replay.sh" \
-        "$BASH" "$PROJECT_ROOT/scripts/orchestrate.sh" --dry-run init-workflow tangle \
-        > "$HOME/bundle.json" 2> "$HOME/bundle.err" || status=$?
-    [[ "$status" == 143 && -f "$HOME/replay-started" ]] &&
-        jq -es 'length == 1 and .[0].workflow == "tangle"' "$HOME/bundle.json" >/dev/null &&
-        ! compgen -G "$TMPDIR/claude-octopus.*" >/dev/null
+    for interrupt_at in handoff replay; do
+        rm -f "$HOME/replay-interrupted"
+        status=0
+        INTERRUPT_AT="$interrupt_at" BASH_ENV="$HOME/cancel-replay.sh" \
+            "$BASH" "$PROJECT_ROOT/scripts/orchestrate.sh" --dry-run init-workflow tangle \
+            > "$HOME/bundle.json" 2> "$HOME/bundle.err" || status=$?
+        [[ "$status" == 143 && -f "$HOME/replay-interrupted" ]] &&
+            jq -es 'length == 1 and .[0].workflow == "tangle"' "$HOME/bundle.json" >/dev/null &&
+            ! compgen -G "$TMPDIR/claude-octopus.*" >/dev/null || exit 1
+    done
 ); then test_pass; else test_fail "interrupting diagnostic replay lost the bundle or leaked temporary files"; fi
 
 test_case "init-workflow completes with a full stderr pipe in CI"
