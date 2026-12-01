@@ -98,6 +98,16 @@ probe_single_cli() {
 # that frequently exceeds the 120s Bash tool timeout. By exposing each agent as a
 # standalone command, the skill layer can launch them via Agent(run_in_background=true)
 # with no timeout constraint, and Claude synthesizes in-conversation.
+# Tell the refinement pair helper that this judge seat stopped before its
+# judge model was called. The helper keeps the run open instead of treating
+# the refusal as a provider failure. Only call this on paths that cannot have
+# dispatched the judge.
+octo_refinement_admission_refused() {
+    local reason="$1" file="${OCTOPUS_REFINEMENT_ADMISSION_FILE:-}"
+    [[ "${OCTOPUS_REFINEMENT_JUDGE:-false}" == true && -n "$file" ]] || return 0
+    printf '%s\n' "$reason" > "$file.tmp" 2>/dev/null && mv "$file.tmp" "$file" 2>/dev/null || true
+}
+
 probe_single_agent() {
     local _ts; _ts=$(date +%s)
     local agent_type="$1"
@@ -216,6 +226,7 @@ IMPORTANT: If you find yourself searching or grepping more than 3 times in a row
         if declare -F research_probe_single_record >/dev/null 2>&1; then
             research_probe_single_record "$task_id" "$agent_type" failed || true
         fi
+        octo_refinement_admission_refused "the judge request exceeds the $agent_type context budget; raise OCTOPUS_REFINEMENT_CONTEXT_BUDGET or shrink the candidate snapshot"
         return "$_budget_rc"
     fi
     if [[ "${OCTOPUS_REFINEMENT_JUDGE:-false}" == true && "$enhanced_prompt" != "$perspective" ]]; then
@@ -223,6 +234,7 @@ IMPORTANT: If you find yourself searching or grepping more than 3 times in a row
         if declare -F research_probe_single_record >/dev/null 2>&1; then
             research_probe_single_record "$task_id" "$agent_type" failed || true
         fi
+        octo_refinement_admission_refused "the $agent_type context budget altered the frozen judge request"
         return 2
     fi
     _budget_final_chars=${#enhanced_prompt}

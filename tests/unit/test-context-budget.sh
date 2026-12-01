@@ -381,4 +381,84 @@ else
 fi
 unset OCTOPUS_CONTEXT_SUMMARY_TRIGGER_RATIO OCTOPUS_OVERSIZE_STRATEGY
 
+# Refinement judges read a frozen, hashed request. The generic 12k workflow
+# budget and role shares cut a 54,689-character judge request in half in a real
+# run, which then stopped the whole refinement run before either model scored.
+unset OCTOPUS_CONTEXT_OUTPUT_RESERVE_TOKENS OCTOPUS_CONTEXT_OVERHEAD_TOKENS \
+  OCTOPUS_CLAUDE_CONTEXT_BUDGET OCTOPUS_REFINEMENT_CONTEXT_BUDGET OCTOPUS_REFINEMENT_JUDGE
+
+test_case "refinement judges use the judge budget instead of the workflow default"
+OCTOPUS_CONTEXT_BUDGET=12000
+ordinary="$(get_provider_context_limit 'claude-opus:claude-opus-5-5' probe researcher)"
+claude_judge="$(OCTOPUS_REFINEMENT_JUDGE=true get_provider_context_limit 'claude-opus:claude-opus-5-5' probe researcher)"
+codex_judge="$(OCTOPUS_REFINEMENT_JUDGE=true get_provider_context_limit 'codex:gpt-6.2-sol' probe researcher)"
+if [[ "$ordinary" == 10464 && "$claude_judge" == 198464 && "$codex_judge" == 198464 ]]; then
+  test_pass
+else
+  test_fail "ordinary=$ordinary claude_judge=$claude_judge codex_judge=$codex_judge (want 10464/198464/198464)"
+fi
+
+test_case "the judge budget override stays capped by the pinned model window"
+raised="$(OCTOPUS_REFINEMENT_JUDGE=true OCTOPUS_REFINEMENT_CONTEXT_BUDGET=5000000 get_provider_context_limit 'claude-opus:claude-opus-5-5' probe researcher)"
+lowered="$(OCTOPUS_REFINEMENT_JUDGE=true OCTOPUS_REFINEMENT_CONTEXT_BUDGET=50000 get_provider_context_limit 'codex:gpt-6.2-sol' probe researcher)"
+if [[ "$raised" == 998464 && "$lowered" == 48464 ]]; then
+  test_pass
+else
+  test_fail "raised=$raised lowered=$lowered (want 998464/48464)"
+fi
+
+test_case "a judge request keeps its full budget and refuses rather than summarizing"
+judge_summarizer_called="$TEST_TMP_DIR/judge-summarizer-called"
+run_agent_sync() { : > "$judge_summarizer_called"; printf 'summary'; }
+judge_prompt="Score this frozen request. $(printf 'j%.0s' {1..60000})"
+OCTOPUS_OVERSIZE_STRATEGY=summarize
+set +e
+admitted_judge="$(OCTOPUS_REFINEMENT_JUDGE=true enforce_context_budget "$judge_prompt" researcher 'claude-opus:claude-opus-5-5' probe 2>/dev/null)"
+admitted_rc=$?
+OCTOPUS_REFINEMENT_JUDGE=true OCTOPUS_REFINEMENT_CONTEXT_BUDGET=8000 enforce_context_budget "$judge_prompt" researcher 'claude-opus:claude-opus-5-5' probe >/dev/null 2>&1
+refused_rc=$?
+OCTOPUS_REFINEMENT_JUDGE=true OCTOPUS_REFINEMENT_CONTEXT_BUDGET=8000 OCTOPUS_OVERSIZE_STRATEGY=truncate \
+  enforce_context_budget "$judge_prompt" researcher 'claude-opus:claude-opus-5-5' probe >/dev/null 2>&1
+truncate_rc=$?
+set -e
+if [[ "$admitted_rc" -eq 0 && "$admitted_judge" == "$judge_prompt" && "$refused_rc" -eq 78 &&
+      "$truncate_rc" -eq 78 && ! -e "$judge_summarizer_called" ]]; then
+  test_pass
+else
+  test_fail "admitted_rc=$admitted_rc refused_rc=$refused_rc truncate_rc=$truncate_rc summarizer_called=$([[ -e $judge_summarizer_called ]] && echo yes || echo no)"
+fi
+unset OCTOPUS_OVERSIZE_STRATEGY
+unset -f run_agent_sync
+
+test_case "the admission helper reports the same verdict without calling a model"
+admission_prompt="$TEST_TMP_DIR/admission-request"
+printf '%s' "$judge_prompt" > "$admission_prompt"
+fits="$(bash "$PROJECT_ROOT/scripts/helpers/refinement-admission.sh" 'codex:gpt-6.2-sol' "$admission_prompt")"; fits_rc=$?
+set +e
+too_big="$(OCTOPUS_REFINEMENT_CONTEXT_BUDGET=8000 bash "$PROJECT_ROOT/scripts/helpers/refinement-admission.sh" 'codex:gpt-6.2-sol' "$admission_prompt")"
+too_big_rc=$?
+set -e
+if [[ "$fits_rc" -eq 0 && "$fits" == *'"admitted": true'* && "$too_big_rc" -eq 3 &&
+      "$too_big" == *'"admitted": false'* && "$too_big" == *'"budget": 6464'* ]]; then
+  test_pass
+else
+  test_fail "fits=$fits ($fits_rc) too_big=$too_big ($too_big_rc)"
+fi
+
+test_case "only a judge seat writes the refusal marker"
+source "$PROJECT_ROOT/scripts/lib/workflows.sh" >/dev/null 2>&1 || true
+marker="$TEST_TMP_DIR/admission-refused"
+if declare -F octo_refinement_admission_refused >/dev/null; then
+  OCTOPUS_REFINEMENT_ADMISSION_FILE="$marker" octo_refinement_admission_refused "ordinary seat"
+  ordinary_marker=$([[ -e "$marker" ]] && echo yes || echo no)
+  OCTOPUS_REFINEMENT_JUDGE=true OCTOPUS_REFINEMENT_ADMISSION_FILE="$marker" octo_refinement_admission_refused "judge seat"
+  if [[ "$ordinary_marker" == no && "$(cat "$marker")" == "judge seat" ]]; then
+    test_pass
+  else
+    test_fail "ordinary_marker=$ordinary_marker content=$(cat "$marker" 2>/dev/null)"
+  fi
+else
+  test_fail "octo_refinement_admission_refused is not defined"
+fi
+
 test_summary

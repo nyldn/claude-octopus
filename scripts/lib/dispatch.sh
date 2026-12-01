@@ -979,7 +979,7 @@ get_provider_context_limit() {
     local phase="${2:-}" role="${3:-}"
     local provider executor registry_default model_env context_env
     local configured_limit transport_limit model_limit="" explicit_model model=""
-    local transport_env=""
+    local transport_env="" transport_from_budget=false
     provider="$(octo_agent_spec_provider "$agent_type")"
     executor="$(octo_agent_spec_executor "$agent_type")"
     local default_budget="${OCTOPUS_CONTEXT_BUDGET:-12000}"
@@ -1017,9 +1017,20 @@ get_provider_context_limit() {
                 transport_limit="${!transport_env}"
             else
                 transport_limit="$configured_limit"
+                transport_from_budget=true
             fi
             ;;
     esac
+
+    # A refinement judge must read the complete frozen request, so the
+    # ordinary workflow budget does not apply. Use the judge budget, still
+    # bounded by the transport and the pinned model's catalog window. The
+    # 200000-token default stays below the 272K-token threshold where some
+    # models bill the whole request at a higher rate.
+    if [[ "${OCTOPUS_REFINEMENT_JUDGE:-false}" == true ]]; then
+        configured_limit="${OCTOPUS_REFINEMENT_CONTEXT_BUDGET:-200000}"
+        [[ "$transport_from_budget" == true ]] && transport_limit="$configured_limit"
+    fi
 
     configured_limit="$(octo_normalize_context_budget "$configured_limit" "configured context budget")" || return 2
     transport_limit="$(octo_normalize_context_budget "$transport_limit" "effective transport context limit")" || return 2
@@ -1525,8 +1536,14 @@ enforce_context_budget() {
     budget=$(octo_normalize_context_budget "$budget" "provider context budget") || return 2
     provider_budget="$budget"
 
+    # A refinement judge's request is frozen and hashed. Routing may still
+    # assign it a role, but no role share may shrink it, and the prompt must
+    # never be summarized (an extra model call) or truncated. Refuse instead.
+    local judge=false
+    [[ "${OCTOPUS_REFINEMENT_JUDGE:-false}" == true ]] && judge=true
+
     # v9.3.0: Scale budget by role proportion
-    if [[ -n "$role" ]]; then
+    if [[ -n "$role" && "$judge" == false ]]; then
         local proportion budget_whole budget_remainder
         proportion=$(get_role_budget_proportion "$role")
         if [[ "$phase" == "tangle" && "$role" == "architect" && -n "${OCTOPUS_TANGLE_ADEQUACY_CONTEXT_BUDGET_RATIO:-}" ]]; then
@@ -1564,6 +1581,7 @@ enforce_context_budget() {
     local estimated_tokens summary_trigger_budget strategy admission_limit
     estimated_tokens="$(octo_estimate_prompt_tokens "$prompt")"
     strategy="${OCTOPUS_OVERSIZE_STRATEGY:-summarize}"
+    [[ "$judge" == true ]] && strategy=fail
     admission_limit="$budget"
     summary_trigger_budget="$budget"
     if [[ "$strategy" == "summarize" ]]; then
@@ -1578,7 +1596,7 @@ enforce_context_budget() {
 
         case "$strategy" in
             fail)
-                log "ERROR" "Context budget: prompt for $target is ${original_chars} chars; limit is $char_budget chars (~$budget tokens)"
+                log "ERROR" "Context budget: prompt for $target is ${original_chars} chars (~$estimated_tokens tokens); limit is $char_budget chars (~$budget tokens)"
                 type record_oversize_event >/dev/null 2>&1 && record_oversize_event "$target" "$original_chars" "$original_chars" "failed" "$role" "$phase" "$budget" || true
                 type write_agent_status >/dev/null 2>&1 && write_agent_status "$target" "failed" "$((original_chars / 4))" 0 "Prompt exceeded context budget" 0 "" "$role" "$seat_id" || true
                 return 78

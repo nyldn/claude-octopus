@@ -53,6 +53,44 @@ def terminate_owned_children(children):
         child.wait(timeout=1)
 
 
+def check_admission(prompt, seats):
+    """Refuse an oversized request before any reservation or model call.
+
+    Runs the same context-budget code that judge dispatch applies, so a
+    request that would be truncated fails here with the numbers to fix it.
+    """
+    helper = Path(__file__).with_name("helpers") / "refinement-admission.sh"
+    refusals = []
+    for provider in seats:
+        result = subprocess.run(["bash", str(helper), provider, str(prompt)],
+                                capture_output=True, text=True, timeout=60)
+        if result.returncode == 0:
+            continue
+        try:
+            report = json.loads(result.stdout)
+        except ValueError:
+            raise ValueError(f"cannot check the {provider} judge context budget; nothing was reserved") from None
+        refusals.append(f"{provider} needs about {report['estimated_tokens']} tokens but its judge "
+                        f"budget is {report['budget']}")
+    if refusals:
+        raise ValueError("judge request does not fit: " + "; ".join(refusals) +
+                         ". Raise OCTOPUS_REFINEMENT_CONTEXT_BUDGET (still capped by each model's"
+                         " context window) or shrink the candidate snapshot. Nothing was reserved"
+                         " and the run is unchanged.")
+
+
+def seat_failures(output, codes):
+    """Describe failed seats from controlled refusal markers, never raw stderr."""
+    refused, failed = [], []
+    for index, code in enumerate(codes):
+        marker = output / str(index) / "admission-refused"
+        if marker.is_file():
+            refused.append(f"seat {index} refused before launch: {marker.read_text().strip()[:500]}")
+        elif code is not None and code != 0:
+            failed.append(f"seat {index} exited {code}; see {output / str(index) / 'stderr'}")
+    return refused, failed
+
+
 def rubric_transition(entries, frozen, correction):
     """Require an explicit correction and rescore the original at a new version."""
     scored = [entry for entry in entries if entry.get("hashes", {}).get("rubric")]
@@ -101,6 +139,7 @@ def main():
     if ce not in ("low", "medium", "high", "xhigh", "max") or xe not in ("low", "medium", "high", "xhigh", "max"):
         raise ValueError("explicit supported efforts required")
     frozen = {"prompt": digest(prompt), "candidate": digest(candidate), "rubric": digest(rubric)}
+    check_admission(prompt, (claude, codex))
     control_spec = importlib.util.spec_from_file_location("refinement_run", Path(__file__).with_name("refinement-run.py"))
     control = importlib.util.module_from_spec(control_spec)
     control_spec.loader.exec_module(control)
@@ -118,7 +157,9 @@ def main():
             raise ValueError("resume cannot change panel, models, or efforts")
         if any(e["deadline"] != deadline or e["max_calls"] != budget for e in entries):
             raise ValueError("resume cannot reset run budget or deadline")
-        revision = rubric_transition(entries, frozen, correction)
+        # Pairs refused before launch scored nothing; skip them for versioning.
+        refused_pairs = set(run_state["pending"].get("refused_pairs", []))
+        revision = rubric_transition([e for e in entries if e["pair_id"] not in refused_pairs], frozen, correction)
         required_calls = 4 if correction is not None else 2
         if any(type(e["calls"]) is not int or e["calls"] < 1 for e in entries) or sum(e["calls"] for e in entries) + required_calls > budget:
             raise ValueError("call budget exhausted or malformed")
@@ -172,6 +213,7 @@ def main():
             status = seat / "exit-status"
             statuses.append(status)
             env["OCTOPUS_REFINEMENT_EXIT_FILE"] = str(status)
+            env["OCTOPUS_REFINEMENT_ADMISSION_FILE"] = str(seat / "admission-refused")
             # The session leader stays alive after publishing its result.
             # This also avoids macOS rejecting signals to zombie-only groups.
             # Arguments remain separate argv entries, never shell source.
@@ -192,9 +234,15 @@ def main():
             time.sleep(min(0.05, max(0.001, deadline - time.time())))
         manifest.update(state="raw-results" if codes == [0, 0] else "failed", exit_codes=codes)
         if codes != [0, 0]:
-            raise RuntimeError("both judge calls must complete; no passing pair exists")
+            refused, failed = seat_failures(output, codes)
+            if refused and not failed:
+                manifest["state"] = "refused"
+                manifest["refusals"] = refused
+            raise RuntimeError("both judge calls must complete; no passing pair exists. " +
+                               " ".join(refused + failed))
     except BaseException:
-        manifest["state"] = "failed"
+        if manifest["state"] != "refused":
+            manifest["state"] = "failed"
         raise
     finally:
         for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
@@ -208,7 +256,11 @@ def main():
             for stream in streams:
                 stream.close()
             save(output / "manifest.json", manifest)
-            if manifest["state"] == "failed":
+            if manifest["state"] == "refused":
+                if control.refuse(run, pair, " ".join(manifest["refusals"])):
+                    print("Run kept open: fix the cause, then dispatch the same prepared candidate "
+                          "with a new pair ID. The 2 reserved calls stay counted.", file=sys.stderr)
+            elif manifest["state"] == "failed":
                 control.abort(run, "required provider failure or cancellation")
     print(output / "manifest.json")
 

@@ -119,8 +119,16 @@ print(json.dumps({"argv":sys.argv[1:], "judge":os.environ["OCTOPUS_REFINEMENT_JU
                             "--perspective-file", str(Path(data["cwd"])/"request.txt"), "round-0", "--output-dir", str(fixture.resolve())], data
     assert data["request"] == prompt.read_text()
     assert not Path(data["cwd"]).exists(), "staged input leaked after completion"
-    denied = subprocess.run(args, env=dict(environment, TEST_BOUNDARY_FAILURE="1"), capture_output=True, text=True)
+    marker = fixture / "admission-refused"
+    denied = subprocess.run(args, env=dict(environment, TEST_BOUNDARY_FAILURE="1",
+                            OCTOPUS_REFINEMENT_ADMISSION_FILE=str(marker)), capture_output=True, text=True)
     assert denied.returncode == 2 and not denied.stdout, denied
+    # A boundary failure happens before orchestration, so it is marked as a refusal.
+    assert marker.read_text().startswith("the judge input boundary could not be established"), marker
+    marker.unlink()
+    subprocess.run(args, env=dict(environment, OCTOPUS_REFINEMENT_ADMISSION_FILE=str(marker)),
+                   capture_output=True, text=True, check=True)
+    assert not marker.exists(), "a dispatched judge was marked as refused"
     for ambient_timeout in ["600", "0"]:
         result = subprocess.run(args, env=dict(environment, OCTOPUS_AGENT_TIMEOUT=ambient_timeout),
                                 capture_output=True, text=True, check=True)

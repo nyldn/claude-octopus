@@ -33,7 +33,11 @@ class RunControlTest(unittest.TestCase):
         os.environ['PATH'] = binaries + os.pathsep + original_path
         self.addCleanup(os.environ.__setitem__, 'PATH', original_path)
         backend = self.scripts/'orchestrate.sh'
-        backend.write_text('#!/bin/sh\ncase "$*" in *codex:codex-fixed*) [ "${FAIL_CODEX:-0}" != 1 ] || exit 1;; esac\nprintf "inert judge result\\n"\n')
+        backend.write_text('#!/bin/sh\n'
+            '# REFUSE_ALL imitates a seat stopped by the context budget before the judge model is called.\n'
+            'if [ "${REFUSE_ALL:-0}" = 1 ]; then printf "budget refused\\n" > "$OCTOPUS_REFINEMENT_ADMISSION_FILE"; exit 2; fi\n'
+            'case "$*" in *claude:claude-fixed*) [ "${SLOW_CLAUDE_REFUSAL:-0}" != 1 ] || { sleep 3; printf "late\\n" > "$OCTOPUS_REFINEMENT_ADMISSION_FILE"; exit 2; };; esac\n'
+            'case "$*" in *codex:codex-fixed*) [ "${FAIL_CODEX:-0}" != 1 ] || exit 1;; esac\nprintf "inert judge result\\n"\n')
         backend.chmod(0o755)
         self.run = self.base/'run'; self.run.mkdir()
         self.original = self.base/'original'; self.original.write_text('original')
@@ -350,5 +354,58 @@ class RunControlTest(unittest.TestCase):
         self.assertNotEqual(result.returncode,0)
         self.assertIn('provider',self.cli('status',self.run)['stop_reason'])
         self.cli('begin',self.run,'retry',ok=False)
+
+    def test_oversized_request_is_refused_before_any_reservation(self):
+        self.cli('begin',self.run,'baseline'); self.cli('prepare',self.run,self.original,self.guards)
+        self.prompt.write_text('judge request ' * 2000)
+        before = (self.run/'iterations.jsonl').read_bytes()
+        result = self.pair('baseline',self.original,OCTOPUS_REFINEMENT_CONTEXT_BUDGET='3000')
+        self.assertNotEqual(result.returncode,0)
+        self.assertIn('judge request does not fit',result.stderr)
+        self.assertIn('OCTOPUS_REFINEMENT_CONTEXT_BUDGET',result.stderr)
+        self.assertIn('Nothing was reserved',result.stderr)
+        self.assertFalse((self.run/'calls.jsonl').exists())
+        self.assertFalse((self.run/'baseline').exists())
+        self.assertEqual((self.run/'iterations.jsonl').read_bytes(),before)
+        # The default judge budget admits the same request under the same pair ID.
+        result = self.pair('baseline',self.original)
+        self.assertEqual(result.returncode,0,result.stderr)
+
+    def test_refusal_before_launch_keeps_run_open_for_a_new_pair(self):
+        self.cli('begin',self.run,'baseline'); self.cli('prepare',self.run,self.original,self.guards)
+        result = self.pair('baseline',self.original,REFUSE_ALL='1')
+        self.assertNotEqual(result.returncode,0)
+        self.assertIn('refused before launch: budget refused',result.stderr)
+        self.assertIn('new pair ID',result.stderr)
+        manifest = json.loads((self.run/'baseline'/'manifest.json').read_text())
+        self.assertEqual(manifest['state'],'refused')
+        status = self.cli('status',self.run)
+        self.assertIsNone(status['stop_reason'])
+        self.assertEqual(status['pending']['phase'],'prepared')
+        self.assertEqual(status['pending']['refused_pairs'],['baseline'])
+        self.assertEqual(status['stalls'],0)
+        # The refused reservation stays spent and its pair ID is never reused.
+        self.assertEqual(sum(json.loads(l)['calls'] for l in (self.run/'calls.jsonl').read_text().splitlines()),2)
+        self.assertNotEqual(self.pair('baseline',self.original).returncode,0)
+        result = self.pair('baseline-2',self.original)
+        self.assertEqual(result.returncode,0,result.stderr)
+        manifest = json.loads((self.run/'baseline-2'/'manifest.json').read_text())
+        self.assertEqual(manifest['rubric_version'],1)
+        assessment = {'artifact_sha256':manifest['hashes']['candidate'],'guards':json.loads(self.guards.read_text()),'judges':[
+            {'provider':provider,'model':provider+'-fixed','effort':'high','rubric_sha256':manifest['hashes']['rubric'],
+             'artifact_sha256':manifest['hashes']['candidate'],'criteria':[{'id':'correctness','score':3.2,'evidence':'inert'}],'blockers':[]}
+            for provider in ('claude','codex')]}
+        path = self.base/'assessment.json'; path.write_text(json.dumps(assessment))
+        status = self.cli('record',self.run,path)
+        self.assertEqual(status['rounds'][-1]['pair_id'],'baseline-2')
+        self.assertEqual(status['rounds'][-1]['calls_consumed'],4)
+        self.assertEqual(status['best']['round'],0)
+
+    def test_refusal_mixed_with_provider_failure_still_stops_run(self):
+        self.cli('begin',self.run,'baseline'); self.cli('prepare',self.run,self.original,self.guards)
+        result = self.pair('baseline',self.original,FAIL_CODEX='1',SLOW_CLAUDE_REFUSAL='1')
+        self.assertNotEqual(result.returncode,0)
+        self.assertIn('seat 1 exited 1',result.stderr)
+        self.assertIn('provider',self.cli('status',self.run)['stop_reason'])
 
 if __name__ == '__main__': unittest.main()

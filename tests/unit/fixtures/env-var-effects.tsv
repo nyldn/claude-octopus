@@ -55,6 +55,7 @@ OCTOPUS_COMMANDCODE_BIN	covered-by	test-commandcode-harness.sh
 OCTOPUS_COMMANDCODE_HEARTBEAT_SECS	covered-by	test-commandcode-harness.sh
 OCTOPUS_COMMANDCODE_MODEL	covered-by	test-commandcode-harness.sh
 OCTOPUS_COMPACT_BANNERS	skip	changes banner prose only; asserting it would pin cosmetic output
+OCTOPUS_CONTEXT_BUDGET	covered-by	test-context-budget.sh
 OCTOPUS_CONTEXT_SUMMARY_TRIGGER_RATIO	covered-by	test-context-budget.sh
 OCTOPUS_COST_MODE	covered-by	test-cost-mode-toggle.sh
 OCTOPUS_COUNCIL_CONTENT_MATCH_PROXIMITY_CHARS	covered-by	test-council-content-match-proximity.sh
@@ -152,4 +153,5 @@ OCTOPUS_COUNCIL_PROVIDER_MAX_PARALLEL	covered-by	test-council-workers.sh
 OCTOPUS_PREFLIGHT_PROVIDERS	covered-by	test-refinement-efficiency.py
 OCTOPUS_PREFLIGHT_REPORT	covered-by	test-refinement-efficiency.py
 OCTOPUS_PREFLIGHT_RUN_ID	covered-by	test-refinement-efficiency.py
+OCTOPUS_REFINEMENT_CONTEXT_BUDGET	covered-by	test-context-budget.sh
 OCTOPUS_RESEARCH_WEB_SEARCH	covered-by	test-probe-web-research-allowlist.sh

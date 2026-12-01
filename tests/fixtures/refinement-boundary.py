@@ -6,8 +6,11 @@ from pathlib import Path
 def install(root, scripts):
     helpers = scripts / "helpers"
     helpers.mkdir(exist_ok=True)
-    for name in ("refinement-input-boundary.py", "refinement-codex-policy.py"):
+    for name in ("refinement-input-boundary.py", "refinement-codex-policy.py", "refinement-admission.sh"):
         shutil.copy2(root / "scripts/helpers" / name, helpers / name)
+    # The admission check reads the real context-budget libraries.
+    if not (scripts / "lib").exists():
+        (scripts / "lib").symlink_to(root / "scripts/lib")
     binaries = scripts / "fake-clients"
     binaries.mkdir()
     for name in ("codex", "claude", "custom-claude"):
