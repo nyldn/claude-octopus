@@ -241,6 +241,47 @@ printf '%s\n' "$FEATURE_RUNTIME_DIR"
                 self.assertEqual(list(previous_runtime.iterdir()), [sentinel])
                 self.assertEqual(sentinel.read_text(), '{"batch":["previous project"]}\n')
 
+    def test_project_switch_drops_old_state_for_retries_and_child_adapters(self):
+        previous_root = self.base / 'previous-repo'
+        previous_root.mkdir()
+        previous_state = self.base / 'previous-state'
+        previous_runtime = previous_state / 'feature-contract'
+        previous_runtime.mkdir(parents=True)
+        (self.root / 'spec.md').write_text(self.spec.read_text())
+        explicit_state = self.base / 'explicit-state'
+        script = '''set -euo pipefail
+source "$LIB"
+if [[ "$PREVIOUS_ATTEMPT" == failed ]]; then
+    PROJECT_ROOT="$PWD/unavailable"
+    feature_workflow_begin deliver feature false
+    test -z "${FEATURE_SOURCE_ROOT:-}${FEATURE_RUNTIME_DIR:-}"
+    PROJECT_ROOT="$PWD"
+    if [[ -n "$EXPLICIT_STATE" ]]; then
+        export OCTOPUS_WORKFLOW_STATE_DIR="$EXPLICIT_STATE"
+    fi
+fi
+feature_workflow_begin deliver feature false
+printf '%s\\n' "$FEATURE_RUNTIME_DIR"
+bash "$ADAPTER" prepare plan feature spec.md
+'''
+        workspace = Path(self.env['CLAUDE_OCTOPUS_WORKSPACE'])
+        project_id = hashlib.sha256(f'|{self.root}'.encode()).hexdigest()
+        default_runtime = workspace / 'projects' / project_id / 'feature-contract'
+        env = dict(self.env, LIB=str(LIB), ADAPTER=str(ADAPTER), FEATURE_SOURCE_ROOT=str(previous_root),
+                   FEATURE_RUNTIME_DIR=str(previous_runtime), OCTOPUS_WORKFLOW_STATE_DIR=str(previous_state))
+        for attempt, override, expected in (('none', '', default_runtime), ('failed', '', default_runtime),
+                                            ('failed', str(explicit_state), explicit_state / 'feature-contract')):
+            with self.subTest(attempt=attempt, override=override):
+                previous_files = set(previous_runtime.iterdir())
+                result = subprocess.run(['/bin/bash', '-c', script], cwd=self.root,
+                                        env=dict(env, PREVIOUS_ATTEMPT=attempt, EXPLICIT_STATE=override),
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                runtime, prepared = result.stdout.splitlines()
+                self.assertEqual(Path(runtime), expected)
+                self.assertEqual(Path(json.loads(prepared)['runtime_dir']), expected)
+                self.assertEqual(set(previous_runtime.iterdir()), previous_files)
+
     def test_prepare_does_not_allocate_feature_without_runtime_files(self):
         startup = self.base / 'block-runtime-file.sh'
         startup.write_text('''mktemp() {
@@ -286,6 +327,25 @@ printf '%s\n' "$FEATURE_RUNTIME_DIR"
         runtime = Path(context['runtime_dir'])
         self.assertEqual(list(runtime.glob('selection-update.*')), [])
         self.assertEqual(list((self.root / 'specs').glob('[0-9]*')), [self.root / context['feature']])
+
+    def test_unavailable_policy_reference_leaves_no_partial_feature_binding(self):
+        (self.root / 'spec.md').write_text(self.spec.read_text())
+        script = '''set -euo pipefail
+source "$LIB"
+mktemp() {
+    case "${1##*/}" in policy-reference.*) return 1 ;; esac
+    command mktemp "$@"
+}
+if feature_workflow_bind_command develop feature; then exit 1; fi
+feature_workflow_refresh_clarifications
+feature_workflow_prompt develop 'plain prompt'
+'''
+        result = subprocess.run(['/bin/bash', '-c', script], cwd=self.root,
+                                env=dict(self.env, LIB=str(LIB)), capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, 'plain prompt')
+        self.assertIn('feature policy reference unavailable', result.stderr)
+        self.assertFalse((self.root / '.octopus-feature.json').exists())
 
     def test_prepare_retries_from_committed_identity_after_selection_refresh_failure(self):
         (self.root / 'spec.md').write_text(self.spec.read_text())
