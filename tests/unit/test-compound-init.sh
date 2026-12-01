@@ -78,9 +78,7 @@ if (
     done
 ); then test_pass; else test_fail "workflow initialization did not leave valid state and clean JSON output"; fi
 
-test_case "init-workflow keeps its exit status and stdout contract when diagnostics cannot be written"
-if (
-    unset CI GITHUB_ACTIONS GITLAB_CI JENKINS_URL CLAUDE_CODE_DISABLE_BACKGROUND_TASKS
+hide_local_providers() {
     command() {
         if [[ "$#" == 2 && "$1" == -v ]]; then
             case "$2" in
@@ -90,6 +88,12 @@ if (
         builtin command "$@"
     }
     export -f command
+}
+
+test_case "init-workflow keeps its exit status and stdout contract when diagnostics cannot be written"
+if (
+    unset CI GITHUB_ACTIONS GITLAB_CI JENKINS_URL CLAUDE_CODE_DISABLE_BACKGROUND_TASKS
+    hide_local_providers
     python3 -I - "$TEST_TMP_DIR" "$BASH" "$PROJECT_ROOT/scripts/orchestrate.sh" <<'PYTEST'
 import json
 import os
@@ -147,6 +151,7 @@ PYTEST
 
 test_case "a full diagnostics pipe does not hold up workflow state publication"
 if (
+    hide_local_providers
     export HOME="$TEST_TMP_DIR/full-stderr"
     export CLAUDE_PLUGIN_DATA="$HOME/plugin-data"
     export OCTOPUS_WORKFLOW_STATE_DIR="$HOME/workflow"
