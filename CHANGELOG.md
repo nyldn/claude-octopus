@@ -2,6 +2,25 @@
 
 ## [Unreleased]
 
+### Added
+
+- `OCTOPUS_REFINEMENT_CONTEXT_BUDGET` sets the input budget for Refine judges.
+  The default is 200,000 tokens, capped by each pinned model's context window.
+  ([#1511](https://github.com/nyldn/claude-octopus/pull/1511))
+
+### Fixed
+
+- Refine no longer stops a run when the judge request is larger than the
+  general workflow budget. Judges read the complete request and are never
+  given a summarized or truncated copy.
+  ([#1511](https://github.com/nyldn/claude-octopus/pull/1511))
+- Refine checks that a judge request fits before reserving any calls. If it
+  does not, it reports each judge's estimated size and budget and leaves the
+  run unchanged. ([#1511](https://github.com/nyldn/claude-octopus/pull/1511))
+- A judge refused before its model is called no longer ends the run. The round
+  reopens for another attempt under a new pair ID, and the reserved calls
+  still count. ([#1511](https://github.com/nyldn/claude-octopus/pull/1511))
+
 ## [11.31.3] - 2026-11-30
 
 ### Fixed
