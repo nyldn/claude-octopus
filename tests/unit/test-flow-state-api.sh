@@ -967,11 +967,11 @@ if (
 
     if "$BASH" -c '
         source "$1"
-        mv() {
-            if [[ "$2" == "$STATE_FILE" ]]; then
+        python3() {
+            if [[ "$#" == 4 && "$3" == "$STATE_FILE".tmp.* && "$4" == "$STATE_FILE" ]]; then
                 return 1
             fi
-            command mv "$@"
+            command python3 "$@"
         }
         init_state
     ' test "$manager" > "$TEST_TMP_DIR/recovery-retry-failure.out" 2>&1; then
@@ -985,6 +985,46 @@ if (
         [[ ! "$saved" -ef "$archive" ]] &&
         [[ $(find "$OCTOPUS_WORKFLOW_STATE_DIR" -name 'state.json.corrupt.*' -print | wc -l) -eq 1 ]]
 ); then test_pass; else test_fail "retry duplicated or changed the interrupted recovery archive"; fi
+
+for recovery_stage in empty corrupt; do
+    test_case "state publication refuses a directory introduced during $recovery_stage initialization"
+    if (
+        manager="$PROJECT_ROOT/scripts/state-manager.sh"
+        export OCTOPUS_WORKFLOW_STATE_DIR="$TEST_TMP_DIR/publication-directory-$recovery_stage"
+        mkdir -p "$OCTOPUS_WORKFLOW_STATE_DIR" || exit 1
+        saved="$OCTOPUS_WORKFLOW_STATE_DIR/state.json"
+        printf '%s\n' '{"last_good":true}' > "$saved.backup" || exit 1
+        if [[ "$recovery_stage" == corrupt ]]; then
+            printf '%s\n' 'keep corrupt bytes' > "$saved" || exit 1
+        fi
+
+        if "$BASH" -c '
+            source "$1"
+            insert_destination_directory() {
+                if [[ -f "$STATE_FILE" ]]; then
+                    command mv "$STATE_FILE" "$STATE_FILE.displaced" || return 1
+                fi
+                mkdir "$STATE_FILE" && printf "%s\n" keep > "$STATE_FILE/sentinel"
+            }
+            python3() {
+                if [[ "$#" == 4 && "$3" == "$STATE_FILE".tmp.* && "$4" == "$STATE_FILE" ]]; then
+                    insert_destination_directory || return 1
+                fi
+                command python3 "$@"
+            }
+            init_state
+        ' test "$manager" > "$TEST_TMP_DIR/publication-$recovery_stage.out" 2> "$TEST_TMP_DIR/publication-$recovery_stage.err"; then
+            exit 1
+        fi
+        grep -Fq 'Could not publish workflow state:' "$TEST_TMP_DIR/publication-$recovery_stage.err" &&
+            grep -Fxq keep "$saved/sentinel" &&
+            [[ -z "$(find "$OCTOPUS_WORKFLOW_STATE_DIR" -name 'state.json.tmp.*' -print)" ]] &&
+            grep -Fxq '{"last_good":true}' "$saved.backup" || exit 1
+        if [[ "$recovery_stage" == corrupt ]]; then
+            grep -Fxq 'keep corrupt bytes' "$saved".corrupt.*
+        fi
+    ); then test_pass; else test_fail "publication accepted the directory or changed recovery files"; fi
+done
 
 test_case "failed corrupt-state preparation or publication leaves the active file in place"
 if (
@@ -1007,11 +1047,11 @@ if (
                 fi
                 command mktemp "$@"
             }
-            mv() {
-                if [[ "$RECOVERY_FAILURE" == publish && "$2" == "$STATE_FILE" ]]; then
+            python3() {
+                if [[ "$RECOVERY_FAILURE" == publish && "$#" == 4 && "$3" == "$STATE_FILE".tmp.* && "$4" == "$STATE_FILE" ]]; then
                     return 1
                 fi
-                command mv "$@"
+                command python3 "$@"
             }
             init_state
         ' test "$manager" > "$TEST_TMP_DIR/recovery-$stage.out" 2>&1; then

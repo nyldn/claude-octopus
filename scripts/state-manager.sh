@@ -402,7 +402,16 @@ atomic_write() {
         rm -f "$temp_file"
         return 1
     fi
-    if ! mv "$temp_file" "$STATE_FILE"; then
+    if ! python3 -I - "$temp_file" "$STATE_FILE" <<'PYPUBLISH'
+import os
+import sys
+
+try:
+    os.replace(*sys.argv[1:])
+except OSError as exc:
+    sys.exit(f"ERROR: Could not publish workflow state: {exc}")
+PYPUBLISH
+    then
         rm -f "$temp_file"
         # A retry needs only the original if publication left it in place.
         if [[ -n "$archived_state" ]] && cmp -s "$STATE_FILE" "$archived_state"; then
