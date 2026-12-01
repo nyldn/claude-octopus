@@ -169,6 +169,28 @@ if (
         grep -Fq 'orchestrate.sh invoked from inside the plugin install' "$HOME/bundle.err"
 ); then test_pass; else test_fail "the plugin directory warning was missing or polluted stdout"; fi
 
+test_case "init-workflow forwards captured diagnostics on termination"
+if (
+    unset OCTOPUS_PROJECT_DIR CLAUDE_PROJECT_DIR
+    export HOME="$TEST_TMP_DIR/terminated-init-home"
+    export CLAUDE_PLUGIN_DATA="$HOME/plugin-data"
+    export OCTOPUS_WORKFLOW_STATE_DIR="$HOME/workflow"
+    export TMPDIR="$HOME/tmp"
+    mkdir -p "$TMPDIR" || exit 1
+    cat > "$HOME/cancel-before-bundle.sh" <<'BASH_FIXTURE'
+trap 'case "$BASH_COMMAND" in *"<<INIT_JSON"*) kill -TERM "$$" ;; esac' DEBUG
+BASH_FIXTURE
+    cd "$PROJECT_ROOT" || exit 1
+    status=0
+    BASH_ENV="$HOME/cancel-before-bundle.sh" \
+        "$BASH" "$PROJECT_ROOT/scripts/orchestrate.sh" --dry-run init-workflow tangle \
+        > "$HOME/bundle.json" 2> "$HOME/bundle.err" || status=$?
+    [[ "$status" == 143 && ! -s "$HOME/bundle.json" ]] &&
+        grep -Fq 'orchestrate.sh invoked from inside the plugin install' "$HOME/bundle.err" &&
+        jq -e 'type == "object"' "$OCTOPUS_WORKFLOW_STATE_DIR/state.json" >/dev/null &&
+        ! compgen -G "$TMPDIR/claude-octopus.*" >/dev/null
+); then test_pass; else test_fail "the signal discarded diagnostics, emitted a bundle, or leaked temporary files"; fi
+
 test_case "init-workflow completes with a full stderr pipe in CI"
 if (
     unset OCTOPUS_PROJECT_DIR CLAUDE_PROJECT_DIR

@@ -727,7 +727,8 @@ octopus_orchestrator_handle_signal() {
     if declare -F review_kill_descendants_frozen >/dev/null 2>&1; then
         review_kill_descendants_frozen "$$" || true
     fi
-    octopus_cleanup_tmp
+    # Let the EXIT handler forward captured diagnostics before cleanup.
+    [[ -n "${_octo_init_diagnostics_log:-}" ]] || octopus_cleanup_tmp
     exit "$exit_code"
 }
 
