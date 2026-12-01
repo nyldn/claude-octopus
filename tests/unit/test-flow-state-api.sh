@@ -955,7 +955,7 @@ if (
         [[ $(find "$OCTOPUS_WORKFLOW_STATE_DIR" -name 'state.json.corrupt.*' -perm 640 -print | wc -l) -eq 1 ]]
 ); then test_pass; else test_fail "initialization required a full copy of the corrupt state"; fi
 
-test_case "corrupt-state recovery reuses an archive already linked to the active file"
+test_case "corrupt-state recovery preserves and reuses a prior archive of the active file"
 if (
     manager="$PROJECT_ROOT/scripts/state-manager.sh"
     export OCTOPUS_WORKFLOW_STATE_DIR="$TEST_TMP_DIR/recovery-after-interruption"
@@ -964,6 +964,20 @@ if (
     archive="$saved.corrupt.1700000000"
     printf '%s\n' 'interrupted recovery bytes' > "$saved" || exit 1
     ln "$saved" "$archive" || exit 1
+
+    if "$BASH" -c '
+        source "$1"
+        mv() {
+            if [[ "$2" == "$STATE_FILE" ]]; then
+                return 1
+            fi
+            command mv "$@"
+        }
+        init_state
+    ' test "$manager" > "$TEST_TMP_DIR/recovery-retry-failure.out" 2>&1; then
+        exit 1
+    fi
+    [[ "$saved" -ef "$archive" ]] || exit 1
 
     "$BASH" "$manager" init_state > "$TEST_TMP_DIR/recovery-retry.out" 2>&1 &&
         jq -e 'type == "object"' "$saved" >/dev/null &&

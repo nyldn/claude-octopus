@@ -186,7 +186,7 @@ PY
 
 # The caller holds the state-directory lock through archive and state publication.
 archive_corrupt_state() (
-    local backup_timestamp recovery_file linked_archive archive_temp="" archive_number=0
+    local backup_timestamp recovery_file new_archive archive_temp="" archive_number=0
     backup_timestamp="$(date +%s)" || return 1
     recovery_file="${STATE_FILE}.corrupt.${backup_timestamp}"
     while [[ -e "$recovery_file" || -L "$recovery_file" ]]; do
@@ -195,7 +195,7 @@ archive_corrupt_state() (
     done
     # Retain the original inode until publication, without copying its bytes.
     # An interrupted publication may already have linked the same inode.
-    if linked_archive="$(python3 -I - "$STATE_FILE" "$recovery_file" 2>/dev/null <<'PYARCHIVE'
+    if new_archive="$(python3 -I - "$STATE_FILE" "$recovery_file" 2>/dev/null <<'PYARCHIVE'
 import os
 from pathlib import Path
 import sys
@@ -207,7 +207,7 @@ if active.st_nlink > 1:
     for previous in state.parent.glob(state.name + ".corrupt.*"):
         try:
             if os.path.samestat(active, previous.lstat()):
-                print(previous)
+                # Only a newly created archive is eligible for failure cleanup.
                 sys.exit(0)
         except FileNotFoundError:
             continue
@@ -215,7 +215,7 @@ os.link(state, archive, follow_symlinks=False)
 print(archive)
 PYARCHIVE
 )"; then
-        printf '%s\n' "$linked_archive"
+        printf '%s\n' "$new_archive"
         return 0
     fi
 
