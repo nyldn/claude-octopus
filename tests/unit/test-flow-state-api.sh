@@ -10,15 +10,17 @@ mkdir -p "$TEST_TMP_DIR/project"
 cd "$TEST_TMP_DIR/project"
 "$STATE" init_project >/dev/null
 
-test_case "workflow state rejects failed, empty, or partial project hashes before selecting a namespace"
+test_case "workflow state rejects failed, empty, partial, or malformed project hashes before selecting a namespace"
 if (
     manager="$PROJECT_ROOT/scripts/state-manager.sh"
     export CLAUDE_PLUGIN_DATA="$TEST_TMP_DIR/workflow-namespace"
     unset OCTOPUS_WORKFLOW_STATE_DIR
     shared="$CLAUDE_PLUGIN_DATA/projects"
-    mkdir -p "$shared/partial" || exit 1
+    truncated_id='abc123'
+    mkdir -p "$shared/partial" "$shared/$truncated_id" || exit 1
     printf '%s\n' '{"context":{"define":"preserved"}}' > "$shared/state.json" || exit 1
     cp "$shared/state.json" "$shared/partial/state.json" || exit 1
+    cp "$shared/state.json" "$shared/$truncated_id/state.json" || exit 1
     cp "$shared/state.json" "$TEST_TMP_DIR/namespace-before.json" || exit 1
 
     sha256sum() {
@@ -27,17 +29,22 @@ if (
             failed) return 23 ;;
             empty) return 0 ;;
             partial) printf 'partial  -\n'; return 23 ;;
+            truncated) printf '%s  -\n' "$truncated_id" ;;
+            malformed) printf 'zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz  -\n' ;;
         esac
     }
+    export truncated_id
     export -f sha256sum
-    for OCTO_TEST_HASH_MODE in failed empty partial; do
+    for OCTO_TEST_HASH_MODE in failed empty partial truncated malformed; do
         export OCTO_TEST_HASH_MODE
         if "$BASH" "$manager" update_context define wrong > "$TEST_TMP_DIR/namespace.out" 2> "$TEST_TMP_DIR/namespace.err" ||
            [[ -s "$TEST_TMP_DIR/namespace.out" ]] ||
            ! grep -Fq 'Cannot identify the project for workflow state.' "$TEST_TMP_DIR/namespace.err" ||
            ! cmp -s "$shared/state.json" "$TEST_TMP_DIR/namespace-before.json" ||
            ! cmp -s "$shared/partial/state.json" "$TEST_TMP_DIR/namespace-before.json" ||
-           [[ -e "$shared/state.json.backup" || -e "$shared/partial/state.json.backup" ]]; then
+           ! cmp -s "$shared/$truncated_id/state.json" "$TEST_TMP_DIR/namespace-before.json" ||
+           [[ -e "$shared/state.json.backup" || -e "$shared/partial/state.json.backup" ||
+              -e "$shared/$truncated_id/state.json.backup" ]]; then
             exit 1
         fi
     done
@@ -104,7 +111,7 @@ if (
             printf '%s\n' "${identity##*|}" > "$HOME/hash-failure"
             return 23
         fi
-        printf 'fixed-test-hash  -\n'
+        printf '%064x  -\n' 1
     }
     export -f sha256sum
     orchestrate="$PROJECT_ROOT/scripts/orchestrate.sh"
@@ -120,9 +127,11 @@ if (
 
     rm "$HOME/hash-failure" || exit 1
     OCTO_TEST_FAIL_PROJECT="$(pwd -P)" || exit 1
+    expected_id="$(printf '%064x' 1)"
     "$BASH" "$orchestrate" --dry-run --dir "$HOME/target" init-workflow --help > "$HOME/status.out" 2> "$HOME/status.err" &&
         [[ ! -e "$HOME/hash-failure" ]] &&
-        jq -e '.project_id == "fixed-test-hash"' "$CLAUDE_PLUGIN_DATA/projects/fixed-test-hash/state.json" >/dev/null || exit 1
+        jq -e --arg id "$expected_id" '.project_id == $id' \
+            "$CLAUDE_PLUGIN_DATA/projects/$expected_id/state.json" >/dev/null || exit 1
 
     if "$BASH" "$orchestrate" status --run missing-run --json > "$HOME/status.out" 2> "$HOME/status.err"; then
         exit 1
@@ -218,15 +227,16 @@ if (
     sha256sum() {
         cat >/dev/null || return 1
         if [[ -e "$OCTO_TEST_HASH_MARKER" ]]; then
-            printf 'second-identity  -\n'
+            printf '%064x  -\n' 2
         else
             touch "$OCTO_TEST_HASH_MARKER" || return 1
-            printf 'first-identity  -\n'
+            printf '%064x  -\n' 1
         fi
     }
     export -f sha256sum
+    first_id="$(printf '%064x' 1)"
     "$BASH" "$manager" init_state >/dev/null &&
-        jq -e '.project_id == "first-identity"' "$CLAUDE_PLUGIN_DATA/projects/first-identity/state.json" >/dev/null
+        jq -e --arg id "$first_id" '.project_id == $id' "$CLAUDE_PLUGIN_DATA/projects/$first_id/state.json" >/dev/null
 ); then test_pass; else test_fail "the saved project ID disagreed with the selected namespace"; fi
 
 test_case "workflow update_state command records phase and history"

@@ -55,11 +55,18 @@ state_project_id() {
     digest="$(printf '%s' "$identity" | "${hash_command[@]}")" || return 1
     [[ "$digest" != *$'\n'* ]] || return 1
     IFS=$' \t' read -r digest byte_count _ <<< "$digest"
-    if [[ "${hash_command[0]}" == cksum ]]; then
-        [[ "$digest" =~ ^[0-9]+$ && "$byte_count" =~ ^[0-9]+$ ]] || return 1
-        digest="$digest-$byte_count"
-    fi
-    [[ -n "$digest" ]] || return 1
+    case "${hash_command[0]}" in
+        sha256sum|shasum)
+            [[ "$digest" =~ ^[[:xdigit:]]{64}$ ]] || return 1
+            ;;
+        md5sum|md5)
+            [[ "$digest" =~ ^[[:xdigit:]]{32}$ ]] || return 1
+            ;;
+        cksum)
+            [[ "$digest" =~ ^[0-9]+$ && "$byte_count" =~ ^[0-9]+$ ]] || return 1
+            digest="$digest-$byte_count"
+            ;;
+    esac
     printf '%s\n' "$digest"
 }
 
