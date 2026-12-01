@@ -66,10 +66,12 @@ resolve_orchestrator_project_root() {
         "$PLUGIN_DIR"|"$PLUGIN_DIR"/*)
             if [[ -n "${CLAUDE_PROJECT_DIR:-}" && -d "$CLAUDE_PROJECT_DIR" ]]; then
                 PROJECT_ROOT="$CLAUDE_PROJECT_DIR"
-            elif [[ "${1:-}" == warn && "${_octo_capture_init_diagnostics:-false}" != true ]]; then
-                printf 'WARN: orchestrate.sh invoked from inside the plugin install (%s).\n' "$physical_pwd" >&2
-                printf 'WARN: dispatched providers will be sandboxed here and cannot read your project files.\n' >&2
-                printf 'WARN: run from your project directory, or pass -d <project-dir> / set OCTOPUS_PROJECT_DIR.\n' >&2
+            elif [[ "${1:-}" == warn ]]; then
+                printf -v _octo_plugin_root_warning '%s\n' \
+                    "WARN: orchestrate.sh invoked from inside the plugin install ($physical_pwd)." \
+                    'WARN: dispatched providers will be sandboxed here and cannot read your project files.' \
+                    'WARN: run from your project directory, or pass -d <project-dir> / set OCTOPUS_PROJECT_DIR.'
+                [[ "$_octo_capture_init_diagnostics" == true ]] || printf '%s' "$_octo_plugin_root_warning" >&2
             fi
             ;;
     esac
@@ -133,6 +135,7 @@ if [[ "${BASH_SOURCE[0]}" == "${0}" && "$_octo_early_index" -eq 0 ]]; then
     unset _octo_early_tail
 fi
 _octo_capture_init_diagnostics=false
+_octo_plugin_root_warning=""
 if [[ "${BASH_SOURCE[0]}" == "$0" && "$_octo_early_command" == init-workflow ]]; then
     _octo_capture_init_diagnostics=true
 fi
@@ -666,6 +669,7 @@ if [[ "$_octo_capture_init_diagnostics" == true ]]; then
     exec 8>&2 || exec 8>/dev/null
     exec >"$OCTOPUS_TMP_DIR/init-workflow.log" 2>&1
     _octo_init_output_fd=7
+    printf '%s' "$_octo_plugin_root_warning" >&2
 fi
 # Subshells can re-arm these handlers: `$(trap -p TERM)` inside a subshell
 # reports the parent's trap, and helpers that save and restore traps install
@@ -3306,14 +3310,11 @@ case "$COMMAND" in
         # v9.5.0: Compound initialization — returns full environment bundle as JSON
         # Avoids N sequential Bash calls for providers, models, config, capabilities.
         if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
-            {
-                echo "Init Workflow — Return full environment bundle as JSON"
-                echo ""
-                echo "Usage: $(basename "$0") init-workflow [workflow]"
-                echo ""
-                echo "Returns JSON with providers, models, config, capabilities, and paths."
-                echo "Designed to be called once at workflow start to reduce sequential Bash calls."
-            } >&"${_octo_init_output_fd:-1}"
+            printf '%s\n\n%s\n\n%s\n%s\n' \
+                'Init Workflow — Return full environment bundle as JSON' \
+                "Usage: $(basename "$0") init-workflow [workflow]" \
+                'Returns JSON with providers, models, config, capabilities, and paths.' \
+                'Designed to be called once at workflow start to reduce sequential Bash calls.' >&"${_octo_init_output_fd:-1}"
             exit 0
         fi
 

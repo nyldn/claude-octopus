@@ -156,6 +156,19 @@ for name, mode, corrupt, blocked in (
 PYTEST
 ); then test_pass; else test_fail "a diagnostics sink changed initialization or its response"; fi
 
+test_case "init-workflow keeps the plugin directory warning on stderr"
+if (
+    unset OCTOPUS_PROJECT_DIR CLAUDE_PROJECT_DIR
+    export HOME="$TEST_TMP_DIR/plugin-directory-home"
+    export CLAUDE_PLUGIN_DATA="$HOME/plugin-data"
+    export OCTOPUS_WORKFLOW_STATE_DIR="$HOME/workflow"
+    mkdir -p "$HOME" && cd "$PROJECT_ROOT" &&
+        "$BASH" "$PROJECT_ROOT/scripts/orchestrate.sh" --dry-run init-workflow tangle \
+            > "$HOME/bundle.json" 2> "$HOME/bundle.err" &&
+        jq -es 'length == 1 and .[0].workflow == "tangle"' "$HOME/bundle.json" >/dev/null &&
+        grep -Fq 'orchestrate.sh invoked from inside the plugin install' "$HOME/bundle.err"
+); then test_pass; else test_fail "the plugin directory warning was missing or polluted stdout"; fi
+
 test_case "init-workflow completes with a full stderr pipe in CI"
 if (
     hide_local_providers
@@ -168,6 +181,7 @@ import sys
 
 root = Path(sys.argv[1])
 bash, orchestrator = sys.argv[2:]
+plugin_root = Path(orchestrator).parent.parent
 for blocked in (False, True):
     home = root / ("full-stderr-blocked" if blocked else "full-stderr-recovery")
     state = home / "workflow" / "state.json"
@@ -192,7 +206,8 @@ for blocked in (False, True):
         os.set_blocking(writer, True)
         result = subprocess.run(
             [bash, orchestrator, "--dir", str(home), "init-workflow", "tangle"],
-            cwd=home, env=env, stderr=writer, stdout=subprocess.PIPE, timeout=20,
+            cwd=home if blocked else plugin_root, env=env, stderr=writer,
+            stdout=subprocess.PIPE, timeout=20,
         )
         assert result.returncode == int(blocked), (blocked, result.returncode)
         if blocked:
