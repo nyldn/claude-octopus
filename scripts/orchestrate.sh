@@ -700,6 +700,7 @@ octopus_orchestrator_handle_exit() {
     local exit_code="${1:-0}" diagnostics_log="${_octo_init_diagnostics_log:-}"
     trap - EXIT
     octopus_in_orchestrator_process || return "$exit_code"
+    _octo_init_diagnostics_log=""
     octopus_orchestrator_cancel_active TERM
     if [[ -n "$diagnostics_log" && -s "$diagnostics_log" ]]; then
         python3 -I - "$diagnostics_log" >&8 2>/dev/null <<'PY' || true
@@ -727,7 +728,7 @@ octopus_orchestrator_handle_signal() {
     if declare -F review_kill_descendants_frozen >/dev/null 2>&1; then
         review_kill_descendants_frozen "$$" || true
     fi
-    # Let the EXIT handler forward captured diagnostics before cleanup.
+    # The EXIT handler clears this marker before replay and then we own cleanup.
     [[ -n "${_octo_init_diagnostics_log:-}" ]] || octopus_cleanup_tmp
     exit "$exit_code"
 }

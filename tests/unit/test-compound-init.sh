@@ -191,6 +191,34 @@ BASH_FIXTURE
         ! compgen -G "$TMPDIR/claude-octopus.*" >/dev/null
 ); then test_pass; else test_fail "the signal discarded diagnostics, emitted a bundle, or leaked temporary files"; fi
 
+test_case "init-workflow cleans up when interrupted during diagnostic replay"
+if (
+    unset OCTOPUS_PROJECT_DIR CLAUDE_PROJECT_DIR
+    export HOME="$TEST_TMP_DIR/interrupted-replay-home"
+    export CLAUDE_PLUGIN_DATA="$HOME/plugin-data"
+    export OCTOPUS_WORKFLOW_STATE_DIR="$HOME/workflow"
+    export TMPDIR="$HOME/tmp"
+    mkdir -p "$TMPDIR" || exit 1
+    cat > "$HOME/cancel-replay.sh" <<'BASH_FIXTURE'
+python3() {
+    if [[ "$#" == 3 && "$1" == -I && "$2" == - && "$3" == "$OCTOPUS_TMP_DIR/init-workflow.log" ]]; then
+        touch "$HOME/replay-started"
+        kill -TERM "$$"
+        return 0
+    fi
+    command python3 "$@"
+}
+BASH_FIXTURE
+    cd "$PROJECT_ROOT" || exit 1
+    status=0
+    BASH_ENV="$HOME/cancel-replay.sh" \
+        "$BASH" "$PROJECT_ROOT/scripts/orchestrate.sh" --dry-run init-workflow tangle \
+        > "$HOME/bundle.json" 2> "$HOME/bundle.err" || status=$?
+    [[ "$status" == 143 && -f "$HOME/replay-started" ]] &&
+        jq -es 'length == 1 and .[0].workflow == "tangle"' "$HOME/bundle.json" >/dev/null &&
+        ! compgen -G "$TMPDIR/claude-octopus.*" >/dev/null
+); then test_pass; else test_fail "interrupting diagnostic replay lost the bundle or leaked temporary files"; fi
+
 test_case "init-workflow completes with a full stderr pipe in CI"
 if (
     unset OCTOPUS_PROJECT_DIR CLAUDE_PROJECT_DIR
