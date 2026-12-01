@@ -19,7 +19,7 @@ case "$operation" in
 esac
 
 require_feature_mutation_context() {
-    if [[ -n "${FEATURE_RUNTIME_DIR:-}" && -n "${FEATURE_SOURCE_ROOT:-}" &&
+    if [[ "${FEATURE_ACTIVE:-false}" == true && -n "${FEATURE_RUNTIME_DIR:-}" && -n "${FEATURE_SOURCE_ROOT:-}" &&
           -f "${FEATURE_SELECTION:-}" ]]; then
         return 0
     fi

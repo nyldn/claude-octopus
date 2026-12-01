@@ -18,25 +18,24 @@ feature_workflow_begin() {
     root="${FEATURE_SOURCE_ROOT:-${PROJECT_ROOT:-$PWD}}"
     root="$(git -C "$root" rev-parse --show-toplevel 2>/dev/null || printf '%s' "$root")"
     root="$(cd "$root" && pwd -P)" || return 0
-    if [[ -z "${FEATURE_RUNTIME_DIR:-}" ]]; then
-        local state_dir="${OCTOPUS_WORKFLOW_STATE_DIR:-}" tag
-        if [[ -z "$state_dir" ]]; then
-            if declare -F state_project_id >/dev/null 2>&1; then
-                tag="$(state_project_id "$root")" || tag=""
-            else
-                local remote
-                remote="$(git -C "$root" config --get remote.origin.url 2>/dev/null || true)"
-                tag="$(printf '%s' "$remote|$root" | python3 -c 'import hashlib,sys;print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())')" || tag=""
-            fi
-            if [[ -z "$tag" ]]; then
-                feature_workflow_warning 'project identity unavailable; continuing legacy workflow'
-                return 0
-            fi
-            state_dir="${WORKSPACE_DIR:-${CLAUDE_OCTOPUS_WORKSPACE:-${HOME}/.claude-octopus}}/projects/$tag"
+    local state_dir="${OCTOPUS_WORKFLOW_STATE_DIR:-}" tag
+    # A feature runtime directory can be inherited from a previous binding.
+    if [[ -z "$state_dir" || -n "${FEATURE_RUNTIME_DIR:-}" ]]; then
+        if declare -F state_project_id >/dev/null 2>&1; then
+            tag="$(state_project_id "$root")" || tag=""
+        else
+            local remote
+            remote="$(git -C "$root" config --get remote.origin.url 2>/dev/null || true)"
+            tag="$(printf '%s' "$remote|$root" | python3 -c 'import hashlib,sys;print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())')" || tag=""
         fi
-        FEATURE_RUNTIME_DIR="$state_dir/feature-contract"
+        if [[ -z "$tag" ]]; then
+            feature_workflow_warning 'project identity unavailable'
+            return 1
+        fi
+        state_dir="${state_dir:-${WORKSPACE_DIR:-${CLAUDE_OCTOPUS_WORKSPACE:-${HOME}/.claude-octopus}}/projects/$tag}"
     fi
     FEATURE_SOURCE_ROOT="$root"
+    FEATURE_RUNTIME_DIR="${FEATURE_RUNTIME_DIR:-$state_dir/feature-contract}"
     (umask 077; mkdir -p "$FEATURE_RUNTIME_DIR") || {
         feature_workflow_warning 'runtime context unavailable; continuing legacy workflow'
         return 0
@@ -50,7 +49,10 @@ feature_workflow_begin() {
         FEATURE_POLICY_SNAPSHOT=""
         feature_workflow_warning 'policy discovery unavailable; continuing'
     fi
-    selection="$(feature_contract_resolve "$root" "$name" "${OCTOPUS_FEATURE:-}" "$create")" || selection='{}'
+    if ! selection="$(feature_contract_resolve "$root" "$name" "${OCTOPUS_FEATURE:-}" "$create")"; then
+        feature_workflow_warning 'feature selection unavailable'
+        return 1
+    fi
     FEATURE_SELECTION="$(mktemp "${FEATURE_RUNTIME_DIR}/selection.XXXXXX")" || return 0
     printf '%s\n' "$selection" > "$FEATURE_SELECTION"
     FEATURE_SELECTED="$(jq -r '.feature // empty' <<< "$selection")"
@@ -243,7 +245,7 @@ feature_workflow_bind_command() {
     local command="$1" name="${2:-feature}"
     case "$command" in
         define|grasp|develop|tangle|embrace)
-            feature_workflow_begin "$command" "$name" false || true
+            feature_workflow_begin "$command" "$name" false || return 1
             [[ "${FEATURE_AMBIGUOUS:-false}" != true ]] || return 1
             ;;
         probe|probe-single|discover|research|deliver|ink|review|code-review|council|verify|verification-only)
@@ -432,7 +434,7 @@ feature_workflow_resume_command() {
             OCTOPUS_FEATURE="$(jq -r '.feature // .artifacts.spec.path' <<< "$_portable_resume")"
             [[ -n "$OCTOPUS_FEATURE" ]] || OCTOPUS_FEATURE=spec.md
             export OCTOPUS_FEATURE
-            feature_workflow_begin develop 'Resume repository feature' false || true
+            feature_workflow_begin develop 'Resume repository feature' false || exit 1
             echo 'Recovered repository feature context. Historical completion needs fresh verification.'
             if jq -e '.artifacts.plan != null or .artifacts.tasks != null' <<< "$_portable_resume" >/dev/null; then
                 tangle_develop "Resume the pending tasks in ${OCTOPUS_FEATURE}. ${2:-}" "${PROJECT_ROOT}/${FEATURE_SELECTED:+${FEATURE_SELECTED}/}plan.md"

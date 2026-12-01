@@ -110,21 +110,18 @@ printf '%s' "${FEATURE_RUNTIME_DIR:-}"
         result = subprocess.run(['/bin/bash', '-c', script], cwd=self.root,
                                 env=dict(env, LIB=str(LIB), IDENTITY_RESULT='failed'),
                                 capture_output=True, text=True)
-        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.returncode, 1, result.stderr)
         self.assertEqual(result.stdout, '')
         self.assertIn('project identity unavailable', result.stderr)
         self.assertEqual(list(shared.iterdir()), [stale])
 
         for outcome in ('failed', 'empty'):
-            for args, expected in (
-                (('prepare', 'spec', 'export'), {'schema_version': 1, 'feature': None, 'feature_context': False}),
-                (('boundary', 'develop'), {'feature_context': False, 'batch': []}),
-            ):
+            for args in (('prepare', 'spec', 'export'), ('boundary', 'develop')):
                 with self.subTest(outcome=outcome, operation=args[0]):
                     result = subprocess.run(['/bin/bash', str(ADAPTER), *args], cwd=self.root,
                                             env=dict(env, IDENTITY_RESULT=outcome), capture_output=True, text=True)
-                    self.assertEqual(result.returncode, 0, result.stderr)
-                    self.assertEqual(json.loads(result.stdout), expected)
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertEqual(result.stdout, '')
                     self.assertIn('project identity unavailable', result.stderr)
                     self.assertEqual(list(shared.iterdir()), [stale])
 
@@ -149,20 +146,33 @@ mktemp() {
         workspace = Path(self.env['CLAUDE_OCTOPUS_WORKSPACE'])
         before = set(self.root.rglob('*'))
         env = dict(self.env, BASH_ENV=str(startup))
-        for runtime in ({}, {'FEATURE_RUNTIME_DIR': ''}):
+        for runtime in ({}, {'FEATURE_RUNTIME_DIR': ''}, {'FEATURE_RUNTIME_DIR': str(self.base / 'unrelated')}):
             for operation in (
                 ('save', 'spec', str(self.spec), 'claude', 'unknown', 'failed-binding', 'spec.md'),
                 ('answer', str(self.base / 'answers.json'), 'spec.md'),
             ):
-                with self.subTest(operation=operation[0], explicit_empty=bool(runtime)):
+                with self.subTest(operation=operation[0], runtime=runtime):
                     result = subprocess.run(['/bin/bash', str(ADAPTER), *operation], cwd=self.root,
                                             env=dict(env, **runtime), capture_output=True, text=True)
                     self.assertEqual(result.returncode, 1, result.stderr)
                     self.assertEqual(result.stdout, '')
-                    self.assertIn('feature context unavailable; cannot update feature state', result.stderr)
+                    self.assertIn('project identity unavailable', result.stderr)
                     self.assertNotIn('unbound', result.stderr)
                     self.assertFalse(workspace.exists())
+                    self.assertFalse((self.base / 'unrelated').exists())
                     self.assertEqual(set(self.root.rglob('*')), before)
+
+    def test_save_rejects_missing_explicit_feature_without_replacing_root_spec(self):
+        root_spec = self.root / 'spec.md'
+        root_spec.write_text('keep the root specification\n')
+        result = subprocess.run(
+            ['/bin/bash', str(ADAPTER), 'save', 'spec', str(self.spec), 'claude', 'unknown',
+             'missing-feature', 'specs/001-missing'],
+            cwd=self.root, env=self.env, capture_output=True, text=True,
+        )
+        self.assertEqual(root_spec.read_text(), 'keep the root specification\n')
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn('feature selection unavailable', result.stderr)
 
     def test_blocked_boundary_emits_native_questions_before_failure(self):
         context = self.adapter('prepare', 'spec', 'export')
