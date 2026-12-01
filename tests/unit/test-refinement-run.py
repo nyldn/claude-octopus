@@ -37,6 +37,8 @@ class RunControlTest(unittest.TestCase):
             '# REFUSE_ALL imitates a seat stopped by the context budget before the judge model is called.\n'
             'if [ "${REFUSE_ALL:-0}" = 1 ]; then printf "budget refused\\n" > "$OCTOPUS_REFINEMENT_ADMISSION_FILE"; exit 2; fi\n'
             'case "$*" in *claude:claude-fixed*) [ "${SLOW_CLAUDE_REFUSAL:-0}" != 1 ] || { sleep 3; printf "late\\n" > "$OCTOPUS_REFINEMENT_ADMISSION_FILE"; exit 2; };; esac\n'
+            'case "$*" in *claude:claude-fixed*) [ "${REFUSE_CLAUDE:-0}" != 1 ] || { printf "budget refused\\n" > "$OCTOPUS_REFINEMENT_ADMISSION_FILE"; exit 2; };; esac\n'
+            'case "$*" in *codex:codex-fixed*) [ -z "${SLOW_CODEX:-}" ] || { sleep 2; exit "$SLOW_CODEX"; };; esac\n'
             'case "$*" in *codex:codex-fixed*) [ "${FAIL_CODEX:-0}" != 1 ] || exit 1;; esac\nprintf "inert judge result\\n"\n')
         backend.chmod(0o755)
         self.run = self.base/'run'; self.run.mkdir()
@@ -407,5 +409,25 @@ class RunControlTest(unittest.TestCase):
         self.assertNotEqual(result.returncode,0)
         self.assertIn('seat 1 exited 1',result.stderr)
         self.assertIn('provider',self.cli('status',self.run)['stop_reason'])
+
+    def test_refusal_waits_for_a_launched_sibling_before_deciding(self):
+        """A sibling that already launched decides the outcome, never a cancellation."""
+        self.cli('begin',self.run,'baseline'); self.cli('prepare',self.run,self.original,self.guards)
+        result = self.pair('baseline',self.original,REFUSE_CLAUDE='1',SLOW_CODEX='1')
+        self.assertNotEqual(result.returncode,0)
+        manifest = json.loads((self.run/'baseline'/'manifest.json').read_text())
+        self.assertEqual((manifest['state'],manifest['exit_codes']),('failed',[2,1]))
+        self.assertIn('seat 1 exited 1',result.stderr)
+        self.assertIn('provider',self.cli('status',self.run)['stop_reason'])
+
+    def test_refusal_with_a_finished_sibling_keeps_run_open(self):
+        self.cli('begin',self.run,'baseline'); self.cli('prepare',self.run,self.original,self.guards)
+        result = self.pair('baseline',self.original,REFUSE_CLAUDE='1',SLOW_CODEX='0')
+        self.assertNotEqual(result.returncode,0)
+        manifest = json.loads((self.run/'baseline'/'manifest.json').read_text())
+        self.assertEqual((manifest['state'],manifest['exit_codes']),('refused',[2,0]))
+        status = self.cli('status',self.run)
+        self.assertIsNone(status['stop_reason'])
+        self.assertEqual(status['pending']['phase'],'prepared')
 
 if __name__ == '__main__': unittest.main()

@@ -292,8 +292,9 @@ smaller deterministic candidate snapshot, then dispatch the same pair ID.
 
 If a seat still refuses its request before its judge model is called, for
 example because the environment changed after the check or the read boundary
-could not be established, the seat writes a controlled `admission-refused` marker. When every
-failed seat was refused that way, the helper sets the manifest state to `refused`,
+could not be established, the seat writes a controlled `admission-refused` marker. The helper
+then waits for the other seat to finish, because it may already be judging.
+When every failed seat was refused that way, the helper sets the manifest state to `refused`,
 returns the round to `prepared`, and keeps the run open. The two reserved calls
 stay counted, because a local marker file must not be able to return budget.
 Dispatch the same prepared candidate under a new pair ID; refused pair IDs are

@@ -86,7 +86,9 @@ def seat_failures(output, codes):
         marker = output / str(index) / "admission-refused"
         if marker.is_file():
             refused.append(f"seat {index} refused before launch: {marker.read_text().strip()[:500]}")
-        elif code is not None and code != 0:
+        elif code is None:
+            failed.append(f"seat {index} was cancelled before finishing")
+        elif code != 0:
             failed.append(f"seat {index} exited {code}; see {output / str(index) / 'stderr'}")
     return refused, failed
 
@@ -227,7 +229,13 @@ def main():
                 stdout=stdout, stderr=stderr, start_new_session=True))
         while True:
             codes = [int(path.read_text()) if path.exists() else None for path in statuses]
-            if any(code is not None and code != 0 for code in codes) or all(code is not None for code in codes):
+            # A real failure ends the pair at once. A seat refused before its
+            # judge model was called does not: the other seat may already be
+            # judging, and only its own outcome shows whether it failed too.
+            hard_failure = any(code is not None and code != 0 and
+                               not (output / str(index) / "admission-refused").is_file()
+                               for index, code in enumerate(codes))
+            if hard_failure or all(code is not None for code in codes):
                 break
             if time.time() >= deadline:
                 raise TimeoutError("shared judge deadline exhausted")
