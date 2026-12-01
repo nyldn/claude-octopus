@@ -88,6 +88,54 @@ Then an artifact exists.
                 self.assertEqual(set(self.root.rglob('*')), before)
                 self.assertFalse((self.base / 'runtime').exists())
 
+    def test_feature_setup_does_not_use_shared_state_after_identity_failure(self):
+        workspace = Path(self.env['CLAUDE_OCTOPUS_WORKSPACE'])
+        shared = workspace / 'projects' / 'feature-contract'
+        shared.mkdir(parents=True)
+        stale = shared / 'clarifications.json'
+        stale.write_text('{"batch":["unrelated feature"]}\n')
+        startup = self.base / 'state-identity.sh'
+        startup.write_text('''_octo_defer_workflow_state_paths=true
+source "$STATE_MANAGER"
+sha256sum() {
+    if [[ "$IDENTITY_RESULT" == failed ]]; then return 1; fi
+    return 0
+}
+''')
+        env = dict(self.env, BASH_ENV=str(startup), STATE_MANAGER=str(REPO / 'scripts/state-manager.sh'))
+        script = '''source "$LIB"
+feature_workflow_bind_command develop export || exit 1
+printf '%s' "${FEATURE_RUNTIME_DIR:-}"
+'''
+        result = subprocess.run(['/bin/bash', '-c', script], cwd=self.root,
+                                env=dict(env, LIB=str(LIB), IDENTITY_RESULT='failed'),
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, '')
+        self.assertIn('project identity unavailable', result.stderr)
+        self.assertEqual(list(shared.iterdir()), [stale])
+
+        for outcome in ('failed', 'empty'):
+            for args, expected in (
+                (('prepare', 'spec', 'export'), {'schema_version': 1, 'feature': None, 'feature_context': False}),
+                (('boundary', 'develop'), {'feature_context': False, 'batch': []}),
+            ):
+                with self.subTest(outcome=outcome, operation=args[0]):
+                    result = subprocess.run(['/bin/bash', str(ADAPTER), *args], cwd=self.root,
+                                            env=dict(env, IDENTITY_RESULT=outcome), capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(json.loads(result.stdout), expected)
+                    self.assertIn('project identity unavailable', result.stderr)
+                    self.assertEqual(list(shared.iterdir()), [stale])
+
+        explicit = self.base / 'explicit-state'
+        result = subprocess.run(['/bin/bash', str(ADAPTER), 'prepare', 'spec', 'export'], cwd=self.root,
+                                env=dict(env, IDENTITY_RESULT='failed', OCTOPUS_WORKFLOW_STATE_DIR=str(explicit)),
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(Path(json.loads(result.stdout)['runtime_dir']), explicit / 'feature-contract')
+        self.assertEqual(list(shared.iterdir()), [stale])
+
     def test_blocked_boundary_emits_native_questions_before_failure(self):
         context = self.adapter('prepare', 'spec', 'export')
         self.spec.write_text(self.spec.read_text() + '\n```octopus-clarifications\n' + json.dumps([{

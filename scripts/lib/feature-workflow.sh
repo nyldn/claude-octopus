@@ -12,22 +12,31 @@ feature_workflow_warning() {
 }
 
 feature_workflow_begin() {
-    local phase="${1:-}" name="${2:-feature}" create="${3:-false}" root selection tag policy_tmp
+    local phase="${1:-}" name="${2:-feature}" create="${3:-false}" root selection policy_tmp
     [[ "${DRY_RUN:-false}" != true ]] || return 0
     command -v python3 >/dev/null 2>&1 && command -v jq >/dev/null 2>&1 || return 0
     root="${FEATURE_SOURCE_ROOT:-${PROJECT_ROOT:-$PWD}}"
     root="$(git -C "$root" rev-parse --show-toplevel 2>/dev/null || printf '%s' "$root")"
     root="$(cd "$root" && pwd -P)" || return 0
-    if declare -F state_project_id >/dev/null 2>&1; then
-        tag="$(state_project_id "$root")"
-    else
-        local remote identity
-        remote="$(git -C "$root" config --get remote.origin.url 2>/dev/null || true)"
-        identity="${remote}|${root}"
-        tag="$(printf '%s' "$identity" | python3 -c 'import hashlib,sys;print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())')"
+    if [[ -z "${FEATURE_RUNTIME_DIR:-}" ]]; then
+        local state_dir="${OCTOPUS_WORKFLOW_STATE_DIR:-}" tag
+        if [[ -z "$state_dir" ]]; then
+            if declare -F state_project_id >/dev/null 2>&1; then
+                tag="$(state_project_id "$root")" || tag=""
+            else
+                local remote
+                remote="$(git -C "$root" config --get remote.origin.url 2>/dev/null || true)"
+                tag="$(printf '%s' "$remote|$root" | python3 -c 'import hashlib,sys;print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())')" || tag=""
+            fi
+            if [[ -z "$tag" ]]; then
+                feature_workflow_warning 'project identity unavailable; continuing legacy workflow'
+                return 0
+            fi
+            state_dir="${WORKSPACE_DIR:-${CLAUDE_OCTOPUS_WORKSPACE:-${HOME}/.claude-octopus}}/projects/$tag"
+        fi
+        FEATURE_RUNTIME_DIR="$state_dir/feature-contract"
     fi
     FEATURE_SOURCE_ROOT="$root"
-    FEATURE_RUNTIME_DIR="${FEATURE_RUNTIME_DIR:-${OCTOPUS_WORKFLOW_STATE_DIR:-${WORKSPACE_DIR:-${CLAUDE_OCTOPUS_WORKSPACE:-${HOME}/.claude-octopus}}/projects/${tag}}/feature-contract}"
     (umask 077; mkdir -p "$FEATURE_RUNTIME_DIR") || {
         feature_workflow_warning 'runtime context unavailable; continuing legacy workflow'
         return 0
