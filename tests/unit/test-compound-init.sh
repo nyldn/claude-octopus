@@ -217,6 +217,12 @@ trap() {
     fi
 }
 rm() {
+    if [[ "$INTERRUPT_AT" == process-group && "$#" == 2 && "$1" == -rf &&
+          "$2" == "${OCTOPUS_TMP_DIR:-}" ]]; then
+        touch "$HOME/replay-interrupted"
+        "$BASH" -c 'kill -TERM -- "-$1"; shift; command rm "$@"' cleanup "$$" "$@"
+        return
+    fi
     if [[ "$INTERRUPT_AT" == repeat-at-exit && "$#" == 2 && "$1" == -rf &&
           "$2" == "${OCTOPUS_TMP_DIR:-}" && -f "$HOME/replay-interrupted" ]]; then
         interrupt_diagnostics
@@ -234,11 +240,17 @@ python3() {
 }
 BASH_FIXTURE
     cd "$PROJECT_ROOT" || exit 1
-    for interrupt_at in handoff replay repeat before-cleanup repeat-at-exit; do
+    for interrupt_at in handoff replay repeat before-cleanup repeat-at-exit process-group; do
         rm -f "$HOME/replay-interrupted"
         status=0
-        INTERRUPT_AT="$interrupt_at" BASH_ENV="$HOME/cancel-replay.sh" \
-            "$BASH" "$PROJECT_ROOT/scripts/orchestrate.sh" --dry-run init-workflow tangle \
+        run=("$BASH" "$PROJECT_ROOT/scripts/orchestrate.sh" --dry-run init-workflow tangle)
+        if [[ "$interrupt_at" == process-group ]]; then
+            # Only the disposable orchestrator session receives the group signal.
+            run=(python3 -I -c 'import subprocess, sys
+result = subprocess.run(sys.argv[1:], start_new_session=True, timeout=30)
+sys.exit(result.returncode if result.returncode >= 0 else 128 - result.returncode)' "${run[@]}")
+        fi
+        INTERRUPT_AT="$interrupt_at" BASH_ENV="$HOME/cancel-replay.sh" "${run[@]}" \
             > "$HOME/bundle.json" 2> "$HOME/bundle.err" || status=$?
         [[ "$status" == 143 && -f "$HOME/replay-interrupted" ]] || exit 1
         if [[ "$interrupt_at" == repeat || "$interrupt_at" == before-cleanup ]]; then

@@ -893,15 +893,21 @@ init_workflow_protect_diagnostic_cleanup() {
     trap 'cleanup_signal=143; trap "" INT TERM' TERM
 }
 
+init_workflow_cleanup_diagnostics() (
+    # The removal command inherits ignored signals in this private subshell.
+    trap '' INT TERM
+    octopus_cleanup_tmp
+)
+
 init_workflow_finish_diagnostics() {
     local diagnostic_log="$1"
     if ! { exec 9<"$diagnostic_log"; } 2>/dev/null; then
-        octopus_cleanup_tmp
+        init_workflow_cleanup_diagnostics
         return 0
     fi
     # Keep the spool open while removing its directory so interruption
     # during stderr delivery cannot leave diagnostic files behind.
-    octopus_cleanup_tmp
+    init_workflow_cleanup_diagnostics
     trap - INT TERM
     python3 -I - 9 >&8 2>/dev/null <<'PY' || true
 import subprocess
