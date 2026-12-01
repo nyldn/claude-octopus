@@ -620,7 +620,11 @@ write_state_md() (
 
     local rendered_report updated_at structured_decisions="No structured decisions recorded."
     local structured_decisions_file="$STATE_DIR/../.octo/decisions.md"
-    if [[ -f "$structured_decisions_file" ]]; then
+    if [[ -e "$structured_decisions_file" || -L "$structured_decisions_file" ]]; then
+        if [[ ! -f "$structured_decisions_file" ]]; then
+            printf 'ERROR: Structured decisions path is not a regular file: %s\n' "$structured_decisions_file" >&2
+            return 1
+        fi
         structured_decisions=$(tail -n 60 < "$structured_decisions_file") || return 1
     fi
 

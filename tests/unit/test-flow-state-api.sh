@@ -441,6 +441,35 @@ if (
         "$manager" write_state_md && grep -Fxq 'Saved structured decision' "$report"
 ); then test_pass; else test_fail "a failed decisions read replaced the previous report or prevented retry"; fi
 
+test_case "Markdown export preserves the previous report when the decisions path is unusable"
+if (
+    project="$TEST_TMP_DIR/markdown-unusable-decisions"
+    export OCTOPUS_WORKFLOW_STATE_DIR="$project/state"
+    manager="$PROJECT_ROOT/scripts/state-manager.sh"
+    report="$OCTOPUS_WORKFLOW_STATE_DIR/STATE.md"
+    decisions="$project/.octo/decisions.md"
+    "$manager" init_state >/dev/null && mkdir -p "$project/.octo" &&
+        printf 'Saved structured decision\n' > "$decisions" &&
+        "$manager" write_state_md && cp "$report" "$project/previous.md" &&
+        mv "$decisions" "$project/saved.md" || exit 1
+
+    mkdir "$decisions" || exit 1
+    for invalid_path in directory dangling-link; do
+        if [[ "$invalid_path" == dangling-link ]]; then
+            rmdir "$decisions" && ln -s missing.md "$decisions" || exit 1
+        fi
+        if "$manager" write_state_md > "$project/export.out" 2> "$project/export.err" ||
+           [[ -s "$project/export.out" ]] ||
+           ! grep -Fq 'Structured decisions path is not a regular file:' "$project/export.err" ||
+           ! cmp -s "$project/previous.md" "$report"; then
+            exit 1
+        fi
+    done
+
+    rm "$decisions" && mv "$project/saved.md" "$decisions" &&
+        "$manager" write_state_md && grep -Fxq 'Saved structured decision' "$report"
+); then test_pass; else test_fail "an unusable decisions path replaced the previous report or prevented retry"; fi
+
 test_case "Markdown export retains the last report after a partial render"
 if (
     export OCTOPUS_WORKFLOW_STATE_DIR="$TEST_TMP_DIR/markdown-write-failure"
