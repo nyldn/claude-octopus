@@ -22,6 +22,7 @@ if (
     cp "$shared/state.json" "$TEST_TMP_DIR/namespace-before.json" || exit 1
 
     sha256sum() {
+        cat >/dev/null || return 1
         case "$OCTO_TEST_HASH_MODE" in
             failed) return 23 ;;
             empty) return 0 ;;
@@ -58,7 +59,10 @@ if (
     manager="$PROJECT_ROOT/scripts/state-manager.sh"
     fallback_bin="$TEST_TMP_DIR/checksum-bin"
     mkdir -p "$fallback_bin" || exit 1
-    cksum() { printf '%s\n' "$OCTO_TEST_CHECKSUM"; }
+    cksum() {
+        IFS= read -r -d '' _ || true
+        printf '%s\n' "$OCTO_TEST_CHECKSUM"
+    }
     export -f cksum
     for OCTO_TEST_CHECKSUM in '' '123' '123 invalid' $'123 45\n678 90'; do
         export OCTO_TEST_CHECKSUM
@@ -76,6 +80,15 @@ test_case "the orchestrator hashes only the project selected for workflow state"
 if (
     export HOME="$TEST_TMP_DIR/orchestrator-namespace-home"
     export CLAUDE_PLUGIN_DATA="$HOME/plugin-data"
+    export OCTOPUS_SKIP_PROVIDER_PROBES=true
+    mock_command claude '
+        if [[ "${1:-}" == --version ]]; then
+            printf "2.1.280 (fixture)\n"
+        else
+            touch "$HOME/unexpected-provider-call"
+            exit 99
+        fi
+    ' || exit 1
     unset OCTOPUS_WORKFLOW_STATE_DIR OCTOPUS_STATE_PROJECT_ROOT
     shared="$CLAUDE_PLUGIN_DATA/projects/state.json"
     mkdir -p "$HOME/target" "$(dirname "$shared")" || exit 1
@@ -115,6 +128,7 @@ if (
         exit 1
     fi
     [[ ! -e "$HOME/hash-failure" ]] &&
+        [[ ! -e "$HOME/unexpected-provider-call" ]] &&
         ! grep -Fq 'Cannot identify the project for workflow state.' "$HOME/status.err"
 ); then test_pass; else test_fail "the orchestrator hashed the wrong project before using workflow state"; fi
 
@@ -202,6 +216,7 @@ if (
     manager="$PROJECT_ROOT/scripts/state-manager.sh"
     export OCTO_TEST_HASH_MARKER="$TEST_TMP_DIR/workflow-hash-called"
     sha256sum() {
+        cat >/dev/null || return 1
         if [[ -e "$OCTO_TEST_HASH_MARKER" ]]; then
             printf 'second-identity  -\n'
         else
