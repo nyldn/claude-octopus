@@ -74,9 +74,10 @@ def check_admission(prompt, seats):
                         f"budget is {report['budget']}")
     if refusals:
         raise ValueError("judge request does not fit: " + "; ".join(refusals) +
-                         ". Raise OCTOPUS_REFINEMENT_CONTEXT_BUDGET (still capped by each model's"
-                         " context window) or shrink the candidate snapshot. Nothing was reserved"
-                         " and the run is unchanged.")
+                         ". Keep the prepared candidate, raise OCTOPUS_REFINEMENT_CONTEXT_BUDGET"
+                         " (still capped by each model's context window) and dispatch the same"
+                         " pair ID. A candidate that cannot fit at the cap cannot be scored in"
+                         " this run. Nothing was reserved and the run is unchanged.")
 
 
 def seat_failures(output, codes):

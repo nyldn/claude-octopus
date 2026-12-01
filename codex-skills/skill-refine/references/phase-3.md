@@ -73,12 +73,16 @@ the remaining budget. A stale lock requires inspection, never automatic deletion
 
 Before reserving, the helper checks that the frozen request fits both judges'
 context budgets with the same code dispatch uses, and calls no model. A refusal
-names each seat's estimated tokens and budget and leaves the run unchanged; fix
-the cause and run the same command again. If every failing seat still refuses
+names each seat's estimated tokens and budget and leaves the run unchanged.
+Keep the prepared candidate, raise the budget within the model windows, and run
+the same command again. A candidate that cannot fit at those caps cannot be
+scored in this run. If every failing seat still refuses
 before launch, the manifest state is `refused`, the round returns to
 `prepared`, and the run stays open with both reserved calls counted. Confirm
 the cause in the refusal text, fix it, and dispatch the same prepared candidate
-under a new pair ID. Any other seat failure stops the managed run.
+under a new pair ID. If finalization was interrupted, `status` reopens a
+judging round whose manifest says `refused`. Any other seat failure stops the
+managed run.
 
 Both calls overlap and share the remaining deadline. Wait for both. The manifest
 contains raw output paths only; `raw-results` is not a valid score. Inspect both

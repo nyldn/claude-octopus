@@ -226,7 +226,7 @@ IMPORTANT: If you find yourself searching or grepping more than 3 times in a row
         if declare -F research_probe_single_record >/dev/null 2>&1; then
             research_probe_single_record "$task_id" "$agent_type" failed || true
         fi
-        octo_refinement_admission_refused "the judge request exceeds the $agent_type context budget; raise OCTOPUS_REFINEMENT_CONTEXT_BUDGET or shrink the candidate snapshot"
+        octo_refinement_admission_refused "the judge request exceeds the $agent_type context budget; keep the prepared candidate and raise OCTOPUS_REFINEMENT_CONTEXT_BUDGET within the model window"
         return "$_budget_rc"
     fi
     if [[ "${OCTOPUS_REFINEMENT_JUDGE:-false}" == true && "$enhanced_prompt" != "$perspective" ]]; then

@@ -287,8 +287,11 @@ A judge request is never summarized or truncated. Before it reserves any calls,
 the pair helper runs `scripts/helpers/refinement-admission.sh` for both seats.
 That helper uses the same context-budget code as dispatch and calls no model.
 If the request does not fit, the helper names each seat's estimated tokens and
-budget, and nothing is reserved or journaled. Raise the budget or choose a
-smaller deterministic candidate snapshot, then dispatch the same pair ID.
+budget, and nothing is reserved or journaled. Keep the prepared candidate,
+because `prepare` froze its hash. Raise the budget within the model windows and
+dispatch the same pair ID. A candidate that cannot fit at those caps cannot be
+scored in this run. Choose any deterministic projection before initializing a
+run, as phase 2 describes.
 
 If a seat still refuses its request before its judge model is called, for
 example because the environment changed after the check or the read boundary
@@ -298,7 +301,9 @@ When every failed seat was refused that way, the helper sets the manifest state 
 returns the round to `prepared`, and keeps the run open. The two reserved calls
 stay counted, because a local marker file must not be able to return budget.
 Dispatch the same prepared candidate under a new pair ID; refused pair IDs are
-never reused. Any seat that failed without a marker still stops the run as a
+never reused. If finalization was interrupted before the round reopened, run
+`refinement-run.py status RUN_DIR`: it reopens a judging round whose saved
+manifest says `refused`. Any seat that failed without a marker still stops the run as a
 required provider failure. Failure messages quote only refusal markers, never
 raw seat output; inspect `PAIR/N/stderr` for other failures.
 

@@ -430,4 +430,24 @@ class RunControlTest(unittest.TestCase):
         self.assertIsNone(status['stop_reason'])
         self.assertEqual(status['pending']['phase'],'prepared')
 
+    def test_status_reopens_a_refusal_interrupted_before_its_journal_step(self):
+        """A saved refused manifest with the round still judging must stay resumable."""
+        self.cli('begin',self.run,'baseline'); self.cli('prepare',self.run,self.original,self.guards)
+        module = self.controller()
+        state = module.load(self.run)
+        frozen = {'candidate':state['pending']['candidate_hash'], 'rubric':state['pending']['rubric_hash']}
+        with module.locked(self.run):
+            state = module.admit(self.run,'baseline',frozen,self.deadline,14,state['seats'])
+            module.dispatched(self.run,state,{})
+        (self.run/'baseline').mkdir()
+        manifest = self.run/'baseline'/'manifest.json'
+        manifest.write_text(json.dumps({'pair_id':'baseline','state':'failed'}))
+        self.assertEqual(self.cli('status',self.run)['pending']['phase'],'judging')
+        manifest.write_text(json.dumps({'pair_id':'baseline','state':'refused','refusals':['seat 0 refused before launch: budget']}))
+        status = self.cli('status',self.run)
+        self.assertEqual(status['pending']['phase'],'prepared')
+        self.assertEqual(status['pending']['refused_pairs'],['baseline'])
+        self.assertIsNone(status['stop_reason'])
+        self.assertEqual(self.pair('baseline-2',self.original).returncode,0)
+
 if __name__ == '__main__': unittest.main()

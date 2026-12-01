@@ -48,10 +48,18 @@ def require(condition, message):
 
 
 @contextmanager
-def locked(run):
+def locked(run, wait=0.0):
     """Serialize admission and journal changes with the pair dispatch lock."""
     lock = run / ".dispatch-lock"
-    lock.mkdir()
+    give_up = time.time() + wait
+    while True:
+        try:
+            lock.mkdir()
+            break
+        except FileExistsError:
+            if time.time() >= give_up:
+                raise
+            time.sleep(0.1)
     try:
         yield
     finally:
@@ -300,7 +308,8 @@ def refuse(run, pair, reason):
     the cause and dispatch the same prepared candidate under a new pair ID.
     Any other state falls back to the ordinary provider-failure stop.
     """
-    with locked(run):
+    # Wait briefly: a concurrent status call must not strand the round in judging.
+    with locked(run, wait=10):
         state = load(run)
         pending = state["pending"]
         if stop_reason(state) or not pending or pending["pair_id"] != pair or pending["phase"] != "judging":
@@ -310,11 +319,31 @@ def refuse(run, pair, reason):
             else:
                 persist(run, state, state["stop_reason"])
             return False
-        pending["phase"] = "prepared"
-        pending["refused_pairs"] = pending.get("refused_pairs", []) + [pair]
-        pending["last_refusal"] = reason[:2000]
-        persist(run, state, "pair refused before launch")
+        reopen(run, state, pair, reason)
         return True
+
+
+def reopen(run, state, pair, reason):
+    """Journal a refused pair's round back to prepared; the caller holds the lock."""
+    pending = state["pending"]
+    pending["phase"] = "prepared"
+    pending["refused_pairs"] = pending.get("refused_pairs", []) + [pair]
+    pending["last_refusal"] = reason[:2000]
+    persist(run, state, "pair refused before launch")
+
+
+def reconcile_refusal(run, state):
+    """Finish a refusal whose manifest was saved but whose journal step was interrupted."""
+    pending = state["pending"]
+    if stop_reason(state) or not pending or pending["phase"] != "judging":
+        return state
+    try:
+        manifest = json.loads((run / pending["pair_id"] / "manifest.json").read_text())
+    except (OSError, ValueError):
+        return state
+    if manifest.get("state") == "refused" and manifest.get("pair_id") == pending["pair_id"]:
+        reopen(run, state, pending["pair_id"], " ".join(manifest.get("refusals", [])) or "refused before launch")
+    return state
 
 
 def abort(run, reason):
@@ -398,7 +427,9 @@ def main(argv=None):
             if args.command == "begin": state = begin(run, state, args.pair)
             elif args.command == "prepare": state = prepare(run, state, args.candidate, args.guards, args.rubric)
             elif args.command == "record": state = record(run, state, args.assessment)
-            elif args.command == "status": write_trajectory(run, state)
+            elif args.command == "status":
+                state = reconcile_refusal(run, state)
+                write_trajectory(run, state)
             elif args.command == "stop":
                 require(bool(args.reason.strip()), "stop reason is required")
                 apply_stop(state, stop_reason(state) or args.reason)
