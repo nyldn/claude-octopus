@@ -10,15 +10,17 @@ mkdir -p "$TEST_TMP_DIR/project"
 cd "$TEST_TMP_DIR/project"
 "$STATE" init_project >/dev/null
 
-test_case "workflow state rejects failed, empty, or partial project hashes before selecting a namespace"
+test_case "workflow state rejects failed, empty, partial, or malformed project hashes before selecting a namespace"
 if (
     manager="$PROJECT_ROOT/scripts/state-manager.sh"
     export CLAUDE_PLUGIN_DATA="$TEST_TMP_DIR/workflow-namespace"
     unset OCTOPUS_WORKFLOW_STATE_DIR
     shared="$CLAUDE_PLUGIN_DATA/projects"
-    mkdir -p "$shared/partial" || exit 1
+    truncated_id='abc123'
+    mkdir -p "$shared/partial" "$shared/$truncated_id" || exit 1
     printf '%s\n' '{"context":{"define":"preserved"}}' > "$shared/state.json" || exit 1
     cp "$shared/state.json" "$shared/partial/state.json" || exit 1
+    cp "$shared/state.json" "$shared/$truncated_id/state.json" || exit 1
     cp "$shared/state.json" "$TEST_TMP_DIR/namespace-before.json" || exit 1
 
     sha256sum() {
@@ -27,17 +29,22 @@ if (
             failed) return 23 ;;
             empty) return 0 ;;
             partial) printf 'partial  -\n'; return 23 ;;
+            truncated) printf '%s  -\n' "$truncated_id" ;;
+            malformed) printf 'zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz  -\n' ;;
         esac
     }
+    export truncated_id
     export -f sha256sum
-    for OCTO_TEST_HASH_MODE in failed empty partial; do
+    for OCTO_TEST_HASH_MODE in failed empty partial truncated malformed; do
         export OCTO_TEST_HASH_MODE
         if "$BASH" "$manager" update_context define wrong > "$TEST_TMP_DIR/namespace.out" 2> "$TEST_TMP_DIR/namespace.err" ||
            [[ -s "$TEST_TMP_DIR/namespace.out" ]] ||
            ! grep -Fq 'Cannot identify the project for workflow state.' "$TEST_TMP_DIR/namespace.err" ||
            ! cmp -s "$shared/state.json" "$TEST_TMP_DIR/namespace-before.json" ||
            ! cmp -s "$shared/partial/state.json" "$TEST_TMP_DIR/namespace-before.json" ||
-           [[ -e "$shared/state.json.backup" || -e "$shared/partial/state.json.backup" ]]; then
+           ! cmp -s "$shared/$truncated_id/state.json" "$TEST_TMP_DIR/namespace-before.json" ||
+           [[ -e "$shared/state.json.backup" || -e "$shared/partial/state.json.backup" ||
+              -e "$shared/$truncated_id/state.json.backup" ]]; then
             exit 1
         fi
     done
@@ -51,6 +58,23 @@ if (
     fi
     [[ -z "${STATE_DIR:-}${STATE_FILE:-}${BACKUP_FILE:-}" ]]
 ); then test_pass; else test_fail "a bad project hash selected workflow state or overrode an explicit directory"; fi
+
+test_case "an invalid project hash preserves corrupt state at an explicit directory"
+if (
+    manager="$PROJECT_ROOT/scripts/state-manager.sh"
+    export OCTOPUS_WORKFLOW_STATE_DIR="$TEST_TMP_DIR/explicit-corrupt-state"
+    mkdir -p "$OCTOPUS_WORKFLOW_STATE_DIR" || exit 1
+    printf '{corrupt state\n' > "$OCTOPUS_WORKFLOW_STATE_DIR/state.json" || exit 1
+    sha256sum() { cat >/dev/null && printf 'abc123  -\n'; }
+    export -f sha256sum
+    if "$BASH" "$manager" init_state > "$TEST_TMP_DIR/explicit-corrupt.out" 2> "$TEST_TMP_DIR/explicit-corrupt.err"; then
+        exit 1
+    fi
+    grep -Fxq '{corrupt state' "$OCTOPUS_WORKFLOW_STATE_DIR/state.json" &&
+        grep -Fxq 'ERROR: Cannot identify the project for workflow state.' "$TEST_TMP_DIR/explicit-corrupt.err" &&
+        [[ ! -s "$TEST_TMP_DIR/explicit-corrupt.out" ]] &&
+        [[ -z "$(find "$OCTOPUS_WORKFLOW_STATE_DIR" -name 'state.json.corrupt.*' -print)" ]]
+); then test_pass; else test_fail "invalid recovery identity moved the original corrupt state"; fi
 
 test_case "the fallback checksum requires both a checksum and byte count"
 if (
@@ -104,7 +128,7 @@ if (
             printf '%s\n' "${identity##*|}" > "$HOME/hash-failure"
             return 23
         fi
-        printf 'fixed-test-hash  -\n'
+        printf '%064x  -\n' 1
     }
     export -f sha256sum
     orchestrate="$PROJECT_ROOT/scripts/orchestrate.sh"
@@ -120,9 +144,11 @@ if (
 
     rm "$HOME/hash-failure" || exit 1
     OCTO_TEST_FAIL_PROJECT="$(pwd -P)" || exit 1
+    expected_id="$(printf '%064x' 1)"
     "$BASH" "$orchestrate" --dry-run --dir "$HOME/target" init-workflow --help > "$HOME/status.out" 2> "$HOME/status.err" &&
         [[ ! -e "$HOME/hash-failure" ]] &&
-        jq -e '.project_id == "fixed-test-hash"' "$CLAUDE_PLUGIN_DATA/projects/fixed-test-hash/state.json" >/dev/null || exit 1
+        jq -e --arg id "$expected_id" '.project_id == $id' \
+            "$CLAUDE_PLUGIN_DATA/projects/$expected_id/state.json" >/dev/null || exit 1
 
     if "$BASH" "$orchestrate" status --run missing-run --json > "$HOME/status.out" 2> "$HOME/status.err"; then
         exit 1
@@ -218,15 +244,16 @@ if (
     sha256sum() {
         cat >/dev/null || return 1
         if [[ -e "$OCTO_TEST_HASH_MARKER" ]]; then
-            printf 'second-identity  -\n'
+            printf '%064x  -\n' 2
         else
             touch "$OCTO_TEST_HASH_MARKER" || return 1
-            printf 'first-identity  -\n'
+            printf '%064x  -\n' 1
         fi
     }
     export -f sha256sum
+    first_id="$(printf '%064x' 1)"
     "$BASH" "$manager" init_state >/dev/null &&
-        jq -e '.project_id == "first-identity"' "$CLAUDE_PLUGIN_DATA/projects/first-identity/state.json" >/dev/null
+        jq -e --arg id "$first_id" '.project_id == $id' "$CLAUDE_PLUGIN_DATA/projects/$first_id/state.json" >/dev/null
 ); then test_pass; else test_fail "the saved project ID disagreed with the selected namespace"; fi
 
 test_case "workflow update_state command records phase and history"
@@ -854,6 +881,13 @@ printf 'preserve corrupt bytes\n' > "$corrupt_state/state.json"
 rc=0
 OCTOPUS_WORKFLOW_STATE_DIR="$corrupt_state" bash -c '
     source "$1"
+    python3() {
+        if [[ "$#" -eq 4 && "$3" == "$STATE_FILE" && "$4" == "$STATE_FILE".corrupt.* ]]; then
+            # Emulate a filesystem that needs the copy fallback.
+            return 1
+        fi
+        command python3 "$@"
+    }
     mv() {
         if [[ -e "$2" || -L "$2" ]]; then
             printf "%s\n" "archive already visible at move"
@@ -896,6 +930,144 @@ if OCTOPUS_WORKFLOW_STATE_DIR="$repeated_state" bash -c '
 else
     test_fail "recovery replaced an earlier corrupt-state archive or failed to restore valid state"
 fi
+
+test_case "corrupt-state recovery does not need a second copy on a hard-link filesystem"
+if (
+    manager="$PROJECT_ROOT/scripts/state-manager.sh"
+    export OCTOPUS_WORKFLOW_STATE_DIR="$TEST_TMP_DIR/recovery-no-copy"
+    mkdir -p "$OCTOPUS_WORKFLOW_STATE_DIR" || exit 1
+    saved="$OCTOPUS_WORKFLOW_STATE_DIR/state.json"
+    printf '%s\n' 'corrupt state' > "$saved" || exit 1
+    chmod 640 "$saved" || exit 1
+
+    bash -c '
+        source "$1"
+        cp() {
+            if [[ "$*" == *".archive.tmp."* ]]; then
+                return 1
+            fi
+            command cp "$@"
+        }
+        init_state
+    ' test "$manager" > "$TEST_TMP_DIR/recovery-no-copy.out" 2>&1 &&
+        jq -e 'type == "object"' "$saved" >/dev/null &&
+        grep -Fxq 'corrupt state' "$saved".corrupt.* &&
+        [[ $(find "$OCTOPUS_WORKFLOW_STATE_DIR" -name 'state.json.corrupt.*' -perm 640 -print | wc -l) -eq 1 ]]
+); then test_pass; else test_fail "initialization required a full copy of the corrupt state"; fi
+
+test_case "corrupt-state recovery preserves and reuses a prior archive of the active file"
+if (
+    manager="$PROJECT_ROOT/scripts/state-manager.sh"
+    export OCTOPUS_WORKFLOW_STATE_DIR="$TEST_TMP_DIR/recovery-after-interruption"
+    mkdir -p "$OCTOPUS_WORKFLOW_STATE_DIR" || exit 1
+    saved="$OCTOPUS_WORKFLOW_STATE_DIR/state.json"
+    archive="$saved.corrupt.1700000000"
+    printf '%s\n' 'interrupted recovery bytes' > "$saved" || exit 1
+    ln "$saved" "$archive" || exit 1
+
+    if "$BASH" -c '
+        source "$1"
+        python3() {
+            if [[ "$#" == 4 && "$3" == "$STATE_FILE".tmp.* && "$4" == "$STATE_FILE" ]]; then
+                return 1
+            fi
+            command python3 "$@"
+        }
+        init_state
+    ' test "$manager" > "$TEST_TMP_DIR/recovery-retry-failure.out" 2>&1; then
+        exit 1
+    fi
+    [[ "$saved" -ef "$archive" ]] || exit 1
+
+    "$BASH" "$manager" init_state > "$TEST_TMP_DIR/recovery-retry.out" 2>&1 &&
+        jq -e 'type == "object"' "$saved" >/dev/null &&
+        grep -Fxq 'interrupted recovery bytes' "$archive" &&
+        [[ ! "$saved" -ef "$archive" ]] &&
+        [[ $(find "$OCTOPUS_WORKFLOW_STATE_DIR" -name 'state.json.corrupt.*' -print | wc -l) -eq 1 ]]
+); then test_pass; else test_fail "retry duplicated or changed the interrupted recovery archive"; fi
+
+for recovery_stage in empty corrupt; do
+    test_case "state publication refuses a directory introduced during $recovery_stage initialization"
+    if (
+        manager="$PROJECT_ROOT/scripts/state-manager.sh"
+        export OCTOPUS_WORKFLOW_STATE_DIR="$TEST_TMP_DIR/publication-directory-$recovery_stage"
+        mkdir -p "$OCTOPUS_WORKFLOW_STATE_DIR" || exit 1
+        saved="$OCTOPUS_WORKFLOW_STATE_DIR/state.json"
+        printf '%s\n' '{"last_good":true}' > "$saved.backup" || exit 1
+        if [[ "$recovery_stage" == corrupt ]]; then
+            printf '%s\n' 'keep corrupt bytes' > "$saved" || exit 1
+        fi
+
+        if "$BASH" -c '
+            source "$1"
+            insert_destination_directory() {
+                if [[ -f "$STATE_FILE" ]]; then
+                    command mv "$STATE_FILE" "$STATE_FILE.displaced" || return 1
+                fi
+                mkdir "$STATE_FILE" && printf "%s\n" keep > "$STATE_FILE/sentinel"
+            }
+            python3() {
+                if [[ "$#" == 4 && "$3" == "$STATE_FILE".tmp.* && "$4" == "$STATE_FILE" ]]; then
+                    insert_destination_directory || return 1
+                fi
+                command python3 "$@"
+            }
+            init_state
+        ' test "$manager" > "$TEST_TMP_DIR/publication-$recovery_stage.out" 2> "$TEST_TMP_DIR/publication-$recovery_stage.err"; then
+            exit 1
+        fi
+        grep -Fq 'Could not publish workflow state:' "$TEST_TMP_DIR/publication-$recovery_stage.err" &&
+            grep -Fxq keep "$saved/sentinel" &&
+            [[ -z "$(find "$OCTOPUS_WORKFLOW_STATE_DIR" -name 'state.json.tmp.*' -print)" ]] &&
+            grep -Fxq '{"last_good":true}' "$saved.backup" || exit 1
+        if [[ "$recovery_stage" == corrupt ]]; then
+            grep -Fxq 'keep corrupt bytes' "$saved".corrupt.*
+        fi
+    ); then test_pass; else test_fail "publication accepted the directory or changed recovery files"; fi
+done
+
+test_case "failed corrupt-state preparation or publication leaves the active file in place"
+if (
+    manager="$PROJECT_ROOT/scripts/state-manager.sh"
+    export OCTOPUS_WORKFLOW_STATE_DIR="$TEST_TMP_DIR/failed-state-recovery"
+    mkdir -p "$OCTOPUS_WORKFLOW_STATE_DIR" || exit 1
+    printf '%s\n' 'corrupt state to preserve' > "$TEST_TMP_DIR/corrupt-original" || exit 1
+    printf '%s\n' '{"last_good":true}' > "$TEST_TMP_DIR/backup-original" || exit 1
+    for stage in prepare publish publish; do
+        saved="$OCTOPUS_WORKFLOW_STATE_DIR/state.json"
+        if [[ ! -e "$saved" ]]; then
+            cp "$TEST_TMP_DIR/corrupt-original" "$saved" || exit 1
+        fi
+        cp "$TEST_TMP_DIR/backup-original" "$saved.backup" || exit 1
+        if RECOVERY_FAILURE="$stage" bash -c '
+            source "$1"
+            mktemp() {
+                if [[ "$RECOVERY_FAILURE" == prepare && "$1" == "$STATE_FILE".tmp.* ]]; then
+                    return 1
+                fi
+                command mktemp "$@"
+            }
+            python3() {
+                if [[ "$RECOVERY_FAILURE" == publish && "$#" == 4 && "$3" == "$STATE_FILE".tmp.* && "$4" == "$STATE_FILE" ]]; then
+                    return 1
+                fi
+                command python3 "$@"
+            }
+            init_state
+        ' test "$manager" > "$TEST_TMP_DIR/recovery-$stage.out" 2>&1; then
+            exit 1
+        fi
+        cmp -s "$TEST_TMP_DIR/corrupt-original" "$saved" || exit 1
+        cmp -s "$TEST_TMP_DIR/backup-original" "$saved.backup" || exit 1
+        ! grep -q 'SUCCESS:' "$TEST_TMP_DIR/recovery-$stage.out" || exit 1
+        [[ -z "$(find "$OCTOPUS_WORKFLOW_STATE_DIR" -name '*.tmp.*' -print)" ]] || exit 1
+        [[ -z "$(find "$OCTOPUS_WORKFLOW_STATE_DIR" -name 'state.json.corrupt.*' -print)" ]] || exit 1
+    done
+    "$BASH" "$manager" init_state > "$TEST_TMP_DIR/recovery-success.out" 2>&1 &&
+        jq -e 'type == "object"' "$saved" >/dev/null &&
+        cmp -s "$TEST_TMP_DIR/corrupt-original" "$saved".corrupt.* &&
+        cmp -s "$TEST_TMP_DIR/backup-original" "$saved.backup"
+); then test_pass; else test_fail "failed recovery changed the active state or its last good backup"; fi
 
 state_manager="$PROJECT_ROOT/scripts/state-manager.sh"
 

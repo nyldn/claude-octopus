@@ -55,11 +55,18 @@ state_project_id() {
     digest="$(printf '%s' "$identity" | "${hash_command[@]}")" || return 1
     [[ "$digest" != *$'\n'* ]] || return 1
     IFS=$' \t' read -r digest byte_count _ <<< "$digest"
-    if [[ "${hash_command[0]}" == cksum ]]; then
-        [[ "$digest" =~ ^[0-9]+$ && "$byte_count" =~ ^[0-9]+$ ]] || return 1
-        digest="$digest-$byte_count"
-    fi
-    [[ -n "$digest" ]] || return 1
+    case "${hash_command[0]}" in
+        sha256sum|shasum)
+            [[ "$digest" =~ ^[[:xdigit:]]{64}$ ]] || return 1
+            ;;
+        md5sum|md5)
+            [[ "$digest" =~ ^[[:xdigit:]]{32}$ ]] || return 1
+            ;;
+        cksum)
+            [[ "$digest" =~ ^[0-9]+$ && "$byte_count" =~ ^[0-9]+$ ]] || return 1
+            digest="$digest-$byte_count"
+            ;;
+    esac
     printf '%s\n' "$digest"
 }
 
@@ -177,17 +184,50 @@ PY
     esac
 }
 
-# The caller holds the state-directory lock from name selection through the move.
-archive_corrupt_state() {
-    local backup_timestamp recovery_file archive_number=0
+# The caller holds the state-directory lock through archive and state publication.
+archive_corrupt_state() (
+    local backup_timestamp recovery_file new_archive archive_temp="" archive_number=0
     backup_timestamp="$(date +%s)" || return 1
     recovery_file="${STATE_FILE}.corrupt.${backup_timestamp}"
     while [[ -e "$recovery_file" || -L "$recovery_file" ]]; do
         archive_number=$((archive_number + 1))
         recovery_file="${STATE_FILE}.corrupt.${backup_timestamp}.${archive_number}"
     done
-    mv "$STATE_FILE" "$recovery_file"
-}
+    # Retain the original inode until publication, without copying its bytes.
+    # An interrupted publication may already have linked the same inode.
+    if new_archive="$(python3 -I - "$STATE_FILE" "$recovery_file" 2>/dev/null <<'PYARCHIVE'
+import os
+from pathlib import Path
+import sys
+
+state, archive = map(Path, sys.argv[1:])
+active = state.lstat()
+if active.st_nlink > 1:
+    # Compare directory entries so two symlinks to one target stay distinct.
+    for previous in state.parent.glob(state.name + ".corrupt.*"):
+        try:
+            if os.path.samestat(active, previous.lstat()):
+                # Only a newly created archive is eligible for failure cleanup.
+                sys.exit(0)
+        except FileNotFoundError:
+            continue
+os.link(state, archive, follow_symlinks=False)
+print(archive)
+PYARCHIVE
+)"; then
+        printf '%s\n' "$new_archive"
+        return 0
+    fi
+
+    # Some state directories are on filesystems without hard-link support.
+    trap '[[ -z "$archive_temp" ]] || rm -f "$archive_temp"' EXIT
+    trap 'exit 129' HUP
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    archive_temp="$(mktemp "${STATE_FILE}.archive.tmp.XXXXXX")" || return 1
+    cp -pP "$STATE_FILE" "$archive_temp" && mv "$archive_temp" "$recovery_file" || return 1
+    printf '%s\n' "$recovery_file"
+)
 
 # Initialize state file with default structure
 init_state() (
@@ -199,7 +239,7 @@ init_state() (
     fi
     mkdir -p "$STATE_DIR/context" "$STATE_DIR/summaries" "$STATE_DIR/quick" || return 1
 
-    # If state file already exists, validate it
+    local corrupt_state=false
     if [ -f "$STATE_FILE" ]; then
         if validate_state_json "$STATE_FILE"; then
             success "State file already exists and is valid"
@@ -207,19 +247,19 @@ init_state() (
         elif [[ "$?" -ne 1 ]]; then
             error "Could not validate workflow state: $STATE_FILE"
         fi
-        warning "State file is corrupted, backing up and recreating"
-        archive_corrupt_state || return 1
+        corrupt_state=true
     fi
 
     # Generate a stable project ID without assuming GNU md5sum is installed.
     local project_id session_start
     project_id="${_octopus_workflow_project_id:-}"
-    if [[ -z "$project_id" ]]; then
-        project_id="$(state_project_id "${OCTOPUS_STATE_PROJECT_ROOT:-$PWD}")" || return 1
+    if [[ -z "$project_id" ]] && ! project_id="$(state_project_id "${OCTOPUS_STATE_PROJECT_ROOT:-$PWD}")"; then
+        printf 'ERROR: Cannot identify the project for workflow state.\n' >&2
+        return 1
     fi
     session_start="$(date -u +%Y-%m-%dT%H:%M:%SZ)" || return 1
 
-    # Prepare the JSON before publishing it so readers see a complete file.
+    # Build the replacement before archiving any corrupt state.
     local initial_state
     initial_state="$(cat <<EOF
 {
@@ -249,7 +289,7 @@ init_state() (
 }
 EOF
 )" || return 1
-    atomic_write "$initial_state" || return 1
+    atomic_write "$initial_state" "$corrupt_state" || return 1
     success "Initialized state file at $STATE_FILE"
 )
 
@@ -295,36 +335,12 @@ get_current_workflow() {
     read_state | jq -r '.current_workflow // "null"'
 }
 
-# Atomic write helper (prevents corruption)
-atomic_write() {
-    local content="$1" temp_file
-    if [[ -f "$STATE_FILE" && ( -e "$BACKUP_FILE" || -L "$BACKUP_FILE" ) ]]; then
-        if [[ -L "$BACKUP_FILE" || ! -f "$BACKUP_FILE" ]]; then
-            printf 'ERROR: State backup destination is not a regular file: %s\n' "$BACKUP_FILE" >&2
-            return 1
-        fi
-        if [[ ! -w "$BACKUP_FILE" ]]; then
-            printf 'ERROR: State backup destination is not writable: %s\n' "$BACKUP_FILE" >&2
-            return 1
-        fi
-    fi
-
-    temp_file="$(mktemp "${STATE_FILE}.tmp.XXXXXX")" || return 1
-    if ! printf '%s\n' "$content" > "$temp_file" ||
-       ! validate_state_json "$temp_file"; then
-        rm -f "$temp_file"
-        printf '%s\n' 'ERROR: Could not prepare valid workflow state JSON' >&2
-        return 1
-    fi
-    if [[ -f "$STATE_FILE" ]]; then
-        local backup_temp
-        backup_temp="$(mktemp "${BACKUP_FILE}.tmp.XXXXXX")" || {
-            rm -f "$temp_file"
-            return 1
-        }
-        # A failed copy must leave the previous recovery file intact.
-        if ! cp "$STATE_FILE" "$backup_temp" ||
-           ! python3 -I - "$backup_temp" "$BACKUP_FILE" <<'PY'
+# A failed copy must leave the previous recovery file intact.
+save_state_backup() {
+    local backup_temp
+    backup_temp="$(mktemp "${BACKUP_FILE}.tmp.XXXXXX")" || return 1
+    if ! cp "$STATE_FILE" "$backup_temp" ||
+       ! python3 -I - "$backup_temp" "$BACKUP_FILE" <<'PY'
 import os
 import stat
 import sys
@@ -349,13 +365,58 @@ try:
 except OSError as exc:
     sys.exit(f"ERROR: Could not publish workflow state backup: {exc}")
 PY
-        then
-            rm -f "$backup_temp" "$temp_file"
+    then
+        rm -f "$backup_temp"
+        return 1
+    fi
+}
+
+# Atomic write helper (prevents corruption)
+atomic_write() {
+    local content="$1" corrupt_state="${2:-false}" temp_file archived_state=""
+    if [[ "$corrupt_state" != true && -f "$STATE_FILE" && ( -e "$BACKUP_FILE" || -L "$BACKUP_FILE" ) ]]; then
+        if [[ -L "$BACKUP_FILE" || ! -f "$BACKUP_FILE" ]]; then
+            printf 'ERROR: State backup destination is not a regular file: %s\n' "$BACKUP_FILE" >&2
+            return 1
+        fi
+        if [[ ! -w "$BACKUP_FILE" ]]; then
+            printf 'ERROR: State backup destination is not writable: %s\n' "$BACKUP_FILE" >&2
             return 1
         fi
     fi
-    if ! mv "$temp_file" "$STATE_FILE"; then
+
+    temp_file="$(mktemp "${STATE_FILE}.tmp.XXXXXX")" || return 1
+    if ! printf '%s\n' "$content" > "$temp_file" ||
+       ! validate_state_json "$temp_file"; then
         rm -f "$temp_file"
+        printf '%s\n' 'ERROR: Could not prepare valid workflow state JSON' >&2
+        return 1
+    fi
+    if [[ "$corrupt_state" == true ]]; then
+        warning "State file is corrupted, backing up and recreating"
+        if ! archived_state="$(archive_corrupt_state)"; then
+            rm -f "$temp_file"
+            return 1
+        fi
+    elif [[ -f "$STATE_FILE" ]] && ! save_state_backup; then
+        rm -f "$temp_file"
+        return 1
+    fi
+    if ! python3 -I - "$temp_file" "$STATE_FILE" <<'PYPUBLISH'
+import os
+import sys
+
+try:
+    os.replace(*sys.argv[1:])
+except OSError as exc:
+    sys.exit(f"ERROR: Could not publish workflow state: {exc}")
+PYPUBLISH
+    then
+        rm -f "$temp_file"
+        # A retry needs only the original if publication left it in place.
+        if [[ -n "$archived_state" ]] && cmp -s "$STATE_FILE" "$archived_state"; then
+            rm -f "$archived_state"
+        fi
         return 1
     fi
 }
