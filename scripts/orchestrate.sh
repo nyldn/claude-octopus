@@ -66,7 +66,7 @@ resolve_orchestrator_project_root() {
         "$PLUGIN_DIR"|"$PLUGIN_DIR"/*)
             if [[ -n "${CLAUDE_PROJECT_DIR:-}" && -d "$CLAUDE_PROJECT_DIR" ]]; then
                 PROJECT_ROOT="$CLAUDE_PROJECT_DIR"
-            elif [[ "${1:-}" == warn ]]; then
+            elif [[ "${1:-}" == warn && "${_octo_capture_init_diagnostics:-false}" != true ]]; then
                 printf 'WARN: orchestrate.sh invoked from inside the plugin install (%s).\n' "$physical_pwd" >&2
                 printf 'WARN: dispatched providers will be sandboxed here and cannot read your project files.\n' >&2
                 printf 'WARN: run from your project directory, or pass -d <project-dir> / set OCTOPUS_PROJECT_DIR.\n' >&2
@@ -131,6 +131,10 @@ if [[ "${BASH_SOURCE[0]}" == "${0}" && "$_octo_early_index" -eq 0 ]]; then
             ;;
     esac
     unset _octo_early_tail
+fi
+_octo_capture_init_diagnostics=false
+if [[ "${BASH_SOURCE[0]}" == "$0" && "$_octo_early_command" == init-workflow ]]; then
+    _octo_capture_init_diagnostics=true
 fi
 unset _octo_early_args _octo_early_index _octo_early_arg _octo_early_command
 # Self-heal the stable symlink for LLM Bash tool access when the SessionStart
@@ -656,6 +660,13 @@ fi
 
 # Secure temporary directory (cleaned up on exit)
 OCTOPUS_TMP_DIR=$(mktemp -d "${TMPDIR:-/tmp}/claude-octopus.XXXXXX")
+_octo_init_output_fd=1
+if [[ "$_octo_capture_init_diagnostics" == true ]]; then
+    exec 7>&1
+    exec 8>&2 || exec 8>/dev/null
+    exec >"$OCTOPUS_TMP_DIR/init-workflow.log" 2>&1
+    _octo_init_output_fd=7
+fi
 # Subshells can re-arm these handlers: `$(trap -p TERM)` inside a subshell
 # reports the parent's trap, and helpers that save and restore traps install
 # it there. Only the orchestrator process itself may cancel the run and remove
@@ -692,6 +703,17 @@ octopus_orchestrator_handle_exit() {
     trap - EXIT
     octopus_in_orchestrator_process || return "$exit_code"
     octopus_orchestrator_cancel_active TERM
+    if [[ "$_octo_capture_init_diagnostics" == true && -s "$OCTOPUS_TMP_DIR/init-workflow.log" ]]; then
+        python3 -I - "$OCTOPUS_TMP_DIR/init-workflow.log" >&8 2>/dev/null <<'PY' || true
+import subprocess
+import sys
+
+try:
+    subprocess.run(["cat", sys.argv[1]], timeout=1, check=False)
+except subprocess.TimeoutExpired:
+    pass
+PY
+    fi
     octopus_cleanup_tmp
     return "$exit_code"
 }
@@ -2411,23 +2433,11 @@ if [[ "$OCTOPUS_ARTIFACT_READ_ONLY" != "true" && "$COMMAND" != "help" && "$COMMA
     fi
     export OCTOPUS_STATE_PROJECT_ROOT OCTOPUS_WORKFLOW_STATE_DIR
     if [[ "$COMMAND" == "init-workflow" && "${1:-}" != "--help" && "${1:-}" != "-h" ]]; then
-        # The compound bundle signals that the workflow is ready to proceed.
-        if ! (
-            # Release the state lock before writing to the caller's stderr.
-            state_init_status=0
-            state_init_diagnostics="$(init_state 2>&1 >/dev/null)" || state_init_status=$?
-
-            # Diagnostic writes must not change the initialization exit status.
-            trap '' PIPE
-            check_first_run >&2 || true
-            if [[ -n "$state_init_diagnostics" ]]; then
-                printf '%s\n' "$state_init_diagnostics" >&2 || true
-            fi
-            if [[ "$state_init_status" -ne 0 ]]; then
-                log ERROR "Could not initialize workflow state in $STATE_DIR" || true
-                exit 1
-            fi
-        ); then
+        state_init_status=0
+        init_state >/dev/null || state_init_status=$?
+        check_first_run >&2 || true
+        if [[ "$state_init_status" -ne 0 ]]; then
+            log ERROR "Could not initialize workflow state in $STATE_DIR"
             exit 1
         fi
     else
@@ -3296,12 +3306,14 @@ case "$COMMAND" in
         # v9.5.0: Compound initialization — returns full environment bundle as JSON
         # Avoids N sequential Bash calls for providers, models, config, capabilities.
         if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
-            echo "Init Workflow — Return full environment bundle as JSON"
-            echo ""
-            echo "Usage: $(basename "$0") init-workflow [workflow]"
-            echo ""
-            echo "Returns JSON with providers, models, config, capabilities, and paths."
-            echo "Designed to be called once at workflow start to reduce sequential Bash calls."
+            {
+                echo "Init Workflow — Return full environment bundle as JSON"
+                echo ""
+                echo "Usage: $(basename "$0") init-workflow [workflow]"
+                echo ""
+                echo "Returns JSON with providers, models, config, capabilities, and paths."
+                echo "Designed to be called once at workflow start to reduce sequential Bash calls."
+            } >&"${_octo_init_output_fd:-1}"
             exit 0
         fi
 
@@ -3334,7 +3346,7 @@ case "$COMMAND" in
         _session_file="${HOME}/.claude-octopus/session.json"
         _has_session="false"; [[ -f "$_session_file" ]] && _has_session="true"
 
-        cat <<INIT_JSON
+        cat >&"${_octo_init_output_fd:-1}" <<INIT_JSON
 {
   "workflow": "$_init_workflow",
   "providers": {

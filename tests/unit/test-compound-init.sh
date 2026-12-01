@@ -106,6 +106,7 @@ bash, orchestrator = sys.argv[2:]
 for name, mode, corrupt, blocked in (
     ("first-run-hint", "writable", False, False),
     ("read-only-stderr", "read-only", False, False),
+    ("closed-stderr", "closed-fd", False, False),
     ("closed-recovery-pipe", "closed-pipe", True, False),
     ("closed-failure-pipe", "closed-pipe", False, True),
 ):
@@ -129,17 +130,23 @@ for name, mode, corrupt, blocked in (
         diagnostics = diagnostic_path.open("r")
     else:
         diagnostics = diagnostic_path.open("w")
+    command = [bash, orchestrator, "--dir", str(home), "init-workflow", "tangle"]
+    if mode == "closed-fd":
+        command = [bash, "-c", 'exec 2>&-; exec "$@"', "test", *command]
     with diagnostics:
         result = subprocess.run(
-            [bash, orchestrator, "--dir", str(home), "init-workflow", "tangle"],
-            cwd=home, env=env, stderr=diagnostics, stdout=subprocess.PIPE, timeout=30,
+            command, cwd=home, env=env, stderr=diagnostics, stdout=subprocess.PIPE, timeout=30,
         )
     assert result.returncode == int(blocked), f"{name}: exit {result.returncode}"
     if blocked:
         assert not result.stdout, f"{name}: unexpected bundle"
         assert (state / "sentinel").read_text() == "keep", name
         continue
-    assert json.loads(result.stdout)["workflow"] == "tangle", name
+    try:
+        bundle = json.loads(result.stdout)
+    except (UnicodeDecodeError, ValueError) as exc:
+        raise AssertionError(f"{name}: invalid bundle prefix {result.stdout[:160]!r}") from exc
+    assert bundle["workflow"] == "tangle", name
     assert isinstance(json.loads(state.read_text()), dict), name
     if mode == "writable":
         assert "First time?" in (home / "diagnostics").read_text(), name
@@ -149,67 +156,57 @@ for name, mode, corrupt, blocked in (
 PYTEST
 ); then test_pass; else test_fail "a diagnostics sink changed initialization or its response"; fi
 
-test_case "a full diagnostics pipe does not hold up workflow state publication"
+test_case "init-workflow completes with a full stderr pipe in CI"
 if (
     hide_local_providers
-    export HOME="$TEST_TMP_DIR/full-stderr"
-    export CLAUDE_PLUGIN_DATA="$HOME/plugin-data"
-    export OCTOPUS_WORKFLOW_STATE_DIR="$HOME/workflow"
-    mkdir -p "$OCTOPUS_WORKFLOW_STATE_DIR" || exit 1
-    printf '%s\n' 'corrupt state' > "$OCTOPUS_WORKFLOW_STATE_DIR/state.json" || exit 1
-    python3 -I - "$BASH" "$PROJECT_ROOT/scripts/orchestrate.sh" <<'PYTEST'
+    python3 -I - "$TEST_TMP_DIR" "$BASH" "$PROJECT_ROOT/scripts/orchestrate.sh" <<'PYTEST'
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
-import time
 
-state = Path(os.environ["OCTOPUS_WORKFLOW_STATE_DIR"]) / "state.json"
-reader, writer = os.pipe()
-try:
-    os.set_blocking(writer, False)
-    for chunk in (b"x" * 4096, b"x"):
-        try:
-            while True:
-                os.write(writer, chunk)
-        except BlockingIOError:
-            pass
-    os.set_blocking(writer, True)
-    with subprocess.Popen(
-        [*sys.argv[1:], "--dir", os.environ["HOME"], "init-workflow", "tangle"],
-        cwd=os.environ["HOME"], stderr=writer, stdout=subprocess.PIPE,
-    ) as process:
-        try:
-            deadline = time.monotonic() + 15
-            while True:
-                try:
-                    content = state.read_bytes()
-                except FileNotFoundError:
-                    content = b""
-                if content and content != b"corrupt state\n":
-                    assert isinstance(json.loads(content), dict)
-                    break
-                assert process.poll() is None, f"early exit {process.returncode}"
-                assert time.monotonic() < deadline, "state publication waited for diagnostics"
-                time.sleep(0.05)
-        finally:
-            # Release the writer even if a test assertion fails.
-            os.close(reader)
-            reader = None
+root = Path(sys.argv[1])
+bash, orchestrator = sys.argv[2:]
+for blocked in (False, True):
+    home = root / ("full-stderr-blocked" if blocked else "full-stderr-recovery")
+    state = home / "workflow" / "state.json"
+    state.parent.mkdir(parents=True)
+    if blocked:
+        state.mkdir()
+        (state / "sentinel").write_text("keep")
+    else:
+        state.write_text("corrupt state\n")
+    env = dict(os.environ, CI="true", GITHUB_ACTIONS="true", HOME=str(home),
+               CLAUDE_PLUGIN_DATA=str(home / "plugin-data"),
+               OCTOPUS_WORKFLOW_STATE_DIR=str(state.parent))
+    reader, writer = os.pipe()
+    try:
+        os.set_blocking(writer, False)
+        for chunk in (b"x" * 4096, b"x"):
             try:
-                output, _ = process.communicate(timeout=15)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.communicate()
-                raise
-        assert process.returncode == 0, process.returncode
-        assert json.loads(output)["workflow"] == "tangle"
-finally:
-    if reader is not None:
+                while True:
+                    os.write(writer, chunk)
+            except BlockingIOError:
+                pass
+        os.set_blocking(writer, True)
+        result = subprocess.run(
+            [bash, orchestrator, "--dir", str(home), "init-workflow", "tangle"],
+            cwd=home, env=env, stderr=writer, stdout=subprocess.PIPE, timeout=20,
+        )
+        assert result.returncode == int(blocked), (blocked, result.returncode)
+        if blocked:
+            assert not result.stdout
+            assert (state / "sentinel").read_text() == "keep"
+        else:
+            assert json.loads(result.stdout)["workflow"] == "tangle"
+            assert isinstance(json.loads(state.read_text()), dict)
+            archives = list(state.parent.glob("state.json.corrupt.*"))
+            assert len(archives) == 1 and archives[0].read_text() == "corrupt state\n"
+    finally:
         os.close(reader)
-    os.close(writer)
+        os.close(writer)
 PYTEST
-); then test_pass; else test_fail "diagnostics prevented publishing recovered state"; fi
+); then test_pass; else test_fail "a full diagnostics pipe prevented initialization or its response"; fi
 
 test_summary
