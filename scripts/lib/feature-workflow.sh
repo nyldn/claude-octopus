@@ -17,10 +17,11 @@ feature_workflow_begin() {
     local bound_root="${FEATURE_SOURCE_ROOT:-}" reuse_runtime="${4:-true}" configured_runtime
     local bound_runtime="$runtime_dir"
     local selected spec_path="" feature_id="" active=false ambiguous=false
+    local update_tmp="" update_result selection_tmp updated_feature_id
     # Keep the last binding only for identifying inherited state on retry.
     if [[ -n "$bound_root" && -n "$bound_runtime" ]]; then
-        _octo_feature_previous_root="$bound_root"
-        _octo_feature_previous_runtime="$bound_runtime"
+        export _octo_feature_previous_root="$bound_root"
+        export _octo_feature_previous_runtime="$bound_runtime"
     else
         bound_root="${_octo_feature_previous_root:-}"
         bound_runtime="${_octo_feature_previous_runtime:-}"
@@ -75,13 +76,19 @@ feature_workflow_begin() {
         policy_tmp=""
         feature_workflow_warning 'policy discovery unavailable; continuing'
     fi
-    if ! selection="$(feature_contract_resolve "$root" "$name" "${OCTOPUS_FEATURE:-}" "$create")"; then
+    if [[ "$create" == true && "$phase" != ink && "$phase" != deliver ]] &&
+        ! update_tmp="$(mktemp "$runtime_dir/policy-reference.XXXXXX")"; then
         rm -f "$selection_file" "$policy_tmp"
+        feature_workflow_warning 'feature policy reference unavailable; retry the feature command'
+        return 1
+    fi
+    if ! selection="$(feature_contract_resolve "$root" "$name" "${OCTOPUS_FEATURE:-}" "$create")"; then
+        rm -f "$selection_file" "$policy_tmp" "$update_tmp"
         feature_workflow_warning 'feature selection unavailable'
         return 1
     fi
     if ! printf '%s\n' "$selection" > "$selection_file"; then
-        rm -f "$selection_file" "$policy_tmp"
+        rm -f "$selection_file" "$policy_tmp" "$update_tmp"
         return 1
     fi
     selected="$(jq -r '.feature // empty' <<< "$selection")"
@@ -99,8 +106,7 @@ feature_workflow_begin() {
     # Other phases persist the feature identity before deriving task identities.
     # Policy provenance contains only a relative source and digest.
     if [[ "$active" == true && "$phase" != ink && "$phase" != deliver ]]; then
-        local update_tmp update_result selection_tmp updated_feature_id
-        if ! update_tmp="$(mktemp "$runtime_dir/policy-reference.XXXXXX")"; then
+        if [[ -z "$update_tmp" ]] && ! update_tmp="$(mktemp "$runtime_dir/policy-reference.XXXXXX")"; then
             rm -f "$selection_file" "$policy_tmp"
             feature_workflow_warning 'feature policy reference unavailable; retry the feature command'
             return 1
@@ -128,6 +134,8 @@ feature_workflow_begin() {
             feature_id=""
             feature_workflow_warning 'persistent task identity unavailable; using existing safe planner'
         fi
+    elif [[ -n "$update_tmp" ]]; then
+        rm -f "$update_tmp"
     fi
     FEATURE_POLICY_SNAPSHOT="$policy_tmp"
     FEATURE_SOURCE_ROOT="$root"

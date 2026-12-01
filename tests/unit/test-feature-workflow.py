@@ -251,7 +251,7 @@ printf '%s\n' "$FEATURE_RUNTIME_DIR"
         explicit_state = self.base / 'explicit-state'
         script = '''set -euo pipefail
 source "$LIB"
-if [[ "$PREVIOUS_ATTEMPT" == failed ]]; then
+if [[ "$PREVIOUS_ATTEMPT" != none ]]; then
     PROJECT_ROOT="$PWD/unavailable"
     feature_workflow_begin deliver feature false
     test -z "${FEATURE_SOURCE_ROOT:-}${FEATURE_RUNTIME_DIR:-}"
@@ -260,8 +260,10 @@ if [[ "$PREVIOUS_ATTEMPT" == failed ]]; then
         export OCTOPUS_WORKFLOW_STATE_DIR="$EXPLICIT_STATE"
     fi
 fi
-feature_workflow_begin deliver feature false
-printf '%s\\n' "$FEATURE_RUNTIME_DIR"
+if [[ "$PREVIOUS_ATTEMPT" != child-first ]]; then
+    feature_workflow_begin deliver feature false
+    printf '%s\\n' "$FEATURE_RUNTIME_DIR"
+fi
 bash "$ADAPTER" prepare plan feature spec.md
 '''
         workspace = Path(self.env['CLAUDE_OCTOPUS_WORKSPACE'])
@@ -270,16 +272,19 @@ bash "$ADAPTER" prepare plan feature spec.md
         env = dict(self.env, LIB=str(LIB), ADAPTER=str(ADAPTER), FEATURE_SOURCE_ROOT=str(previous_root),
                    FEATURE_RUNTIME_DIR=str(previous_runtime), OCTOPUS_WORKFLOW_STATE_DIR=str(previous_state))
         for attempt, override, expected in (('none', '', default_runtime), ('failed', '', default_runtime),
-                                            ('failed', str(explicit_state), explicit_state / 'feature-contract')):
+                                            ('failed', str(explicit_state), explicit_state / 'feature-contract'),
+                                            ('child-first', '', default_runtime),
+                                            ('child-first', str(explicit_state), explicit_state / 'feature-contract')):
             with self.subTest(attempt=attempt, override=override):
                 previous_files = set(previous_runtime.iterdir())
                 result = subprocess.run(['/bin/bash', '-c', script], cwd=self.root,
                                         env=dict(env, PREVIOUS_ATTEMPT=attempt, EXPLICIT_STATE=override),
                                         capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stderr)
-                runtime, prepared = result.stdout.splitlines()
-                self.assertEqual(Path(runtime), expected)
-                self.assertEqual(Path(json.loads(prepared)['runtime_dir']), expected)
+                lines = result.stdout.splitlines()
+                if attempt != 'child-first':
+                    self.assertEqual(Path(lines[0]), expected)
+                self.assertEqual(Path(json.loads(lines[-1])['runtime_dir']), expected)
                 self.assertEqual(set(previous_runtime.iterdir()), previous_files)
 
     def test_prepare_does_not_allocate_feature_without_runtime_files(self):
@@ -290,7 +295,7 @@ bash "$ADAPTER" prepare plan feature spec.md
 }
 ''')
         before = set(self.root.rglob('*'))
-        for blocked in ('policy.XXXXXX', 'selection.XXXXXX'):
+        for blocked in ('policy.XXXXXX', 'selection.XXXXXX', 'policy-reference.XXXXXX'):
             with self.subTest(blocked=blocked):
                 result = subprocess.run(
                     ['/bin/bash', str(ADAPTER), 'prepare', 'spec', 'export'], cwd=self.root,
