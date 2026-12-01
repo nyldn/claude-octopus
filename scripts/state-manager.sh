@@ -206,7 +206,7 @@ init_state() (
     fi
     mkdir -p "$STATE_DIR/context" "$STATE_DIR/summaries" "$STATE_DIR/quick" || return 1
 
-    # If state file already exists, validate it
+    local corrupt_state=false
     if [ -f "$STATE_FILE" ]; then
         if validate_state_json "$STATE_FILE"; then
             success "State file already exists and is valid"
@@ -214,19 +214,19 @@ init_state() (
         elif [[ "$?" -ne 1 ]]; then
             error "Could not validate workflow state: $STATE_FILE"
         fi
-        warning "State file is corrupted, backing up and recreating"
-        archive_corrupt_state || return 1
+        corrupt_state=true
     fi
 
     # Generate a stable project ID without assuming GNU md5sum is installed.
     local project_id session_start
     project_id="${_octopus_workflow_project_id:-}"
-    if [[ -z "$project_id" ]]; then
-        project_id="$(state_project_id "${OCTOPUS_STATE_PROJECT_ROOT:-$PWD}")" || return 1
+    if [[ -z "$project_id" ]] && ! project_id="$(state_project_id "${OCTOPUS_STATE_PROJECT_ROOT:-$PWD}")"; then
+        printf 'ERROR: Cannot identify the project for workflow state.\n' >&2
+        return 1
     fi
     session_start="$(date -u +%Y-%m-%dT%H:%M:%SZ)" || return 1
 
-    # Prepare the JSON before publishing it so readers see a complete file.
+    # Build the replacement before moving any corrupt state out of the way.
     local initial_state
     initial_state="$(cat <<EOF
 {
@@ -256,6 +256,10 @@ init_state() (
 }
 EOF
 )" || return 1
+    if [[ "$corrupt_state" == true ]]; then
+        warning "State file is corrupted, backing up and recreating"
+        archive_corrupt_state || return 1
+    fi
     atomic_write "$initial_state" || return 1
     success "Initialized state file at $STATE_FILE"
 )

@@ -59,6 +59,23 @@ if (
     [[ -z "${STATE_DIR:-}${STATE_FILE:-}${BACKUP_FILE:-}" ]]
 ); then test_pass; else test_fail "a bad project hash selected workflow state or overrode an explicit directory"; fi
 
+test_case "an invalid project hash preserves corrupt state at an explicit directory"
+if (
+    manager="$PROJECT_ROOT/scripts/state-manager.sh"
+    export OCTOPUS_WORKFLOW_STATE_DIR="$TEST_TMP_DIR/explicit-corrupt-state"
+    mkdir -p "$OCTOPUS_WORKFLOW_STATE_DIR" || exit 1
+    printf '{corrupt state\n' > "$OCTOPUS_WORKFLOW_STATE_DIR/state.json" || exit 1
+    sha256sum() { cat >/dev/null && printf 'abc123  -\n'; }
+    export -f sha256sum
+    if "$BASH" "$manager" init_state > "$TEST_TMP_DIR/explicit-corrupt.out" 2> "$TEST_TMP_DIR/explicit-corrupt.err"; then
+        exit 1
+    fi
+    grep -Fxq '{corrupt state' "$OCTOPUS_WORKFLOW_STATE_DIR/state.json" &&
+        grep -Fxq 'ERROR: Cannot identify the project for workflow state.' "$TEST_TMP_DIR/explicit-corrupt.err" &&
+        [[ ! -s "$TEST_TMP_DIR/explicit-corrupt.out" ]] &&
+        [[ -z "$(find "$OCTOPUS_WORKFLOW_STATE_DIR" -name 'state.json.corrupt.*' -print)" ]]
+); then test_pass; else test_fail "invalid recovery identity moved the original corrupt state"; fi
+
 test_case "the fallback checksum requires both a checksum and byte count"
 if (
     export CLAUDE_PLUGIN_DATA="$TEST_TMP_DIR/checksum-namespace"
