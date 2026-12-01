@@ -292,7 +292,8 @@ bash "$ADAPTER" prepare plan feature spec.md
         previous_root.mkdir()
         subprocess.run(['git', 'init', '-q', str(previous_root)], check=True)
         previous_state = self.base / 'previous-state'
-        previous_runtime = self.base / 'previous-runtime'
+        override_state = self.base / 'previous-runtime-state'
+        previous_runtime = override_state / 'feature-contract'
         previous_state.mkdir()
         alias = self.base / 'previous-state-alias'
         alias.symlink_to(previous_state, target_is_directory=True)
@@ -304,8 +305,10 @@ bash "$ADAPTER" prepare plan feature spec.md
         script = '''set -euo pipefail
 source "$LIB"
 PROJECT_ROOT="$PREVIOUS_ROOT"
+cd "$PROJECT_ROOT"
 feature_workflow_begin deliver feature false
 test "$FEATURE_RUNTIME_DIR" = "$PREVIOUS_RUNTIME"
+cd "$OCTOPUS_PROJECT_DIR"
 export OCTOPUS_WORKFLOW_STATE_DIR="$NEXT_STATE"
 bash "$ADAPTER" prepare plan feature spec.md
 '''
@@ -313,17 +316,22 @@ bash "$ADAPTER" prepare plan feature spec.md
         default_state = Path(self.env['CLAUDE_OCTOPUS_WORKSPACE']) / 'projects' / project_id
         explicit_state = self.base / 'explicit-state'
         env = dict(self.env, LIB=str(LIB), ADAPTER=str(ADAPTER), PREVIOUS_ROOT=str(previous_root),
-                   PREVIOUS_RUNTIME=str(previous_runtime), FEATURE_RUNTIME_DIR=str(previous_runtime),
-                   OCTOPUS_WORKFLOW_STATE_DIR=str(previous_state))
-        for next_state, expected_state in (
-            (explicit_state, explicit_state), (previous_state, default_state), (alias, default_state),
+                   PREVIOUS_RUNTIME=str(previous_runtime), FEATURE_RUNTIME_DIR=str(previous_runtime))
+        for bound_state, next_state, expected_state in (
+            (previous_state, explicit_state, explicit_state),
+            (previous_state, previous_state, default_state),
+            (previous_state, alias, default_state),
+            (previous_state, override_state, default_state),
+            ('.workflow-state', '.workflow-state', self.root / '.workflow-state'),
         ):
             with self.subTest(next_state=next_state):
                 result = subprocess.run(['/bin/bash', '-c', script], cwd=self.root,
-                                        env=dict(env, NEXT_STATE=str(next_state)),
+                                        env=dict(env, OCTOPUS_WORKFLOW_STATE_DIR=str(bound_state),
+                                                 NEXT_STATE=str(next_state)),
                                         capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(Path(json.loads(result.stdout)['runtime_dir']), expected_state / 'feature-contract')
+                actual_runtime = self.root / json.loads(result.stdout)['runtime_dir']
+                self.assertEqual(actual_runtime, expected_state / 'feature-contract')
                 self.assertEqual(list(sentinel.parent.iterdir()), [sentinel])
                 self.assertEqual(sentinel.read_text(), '{"batch":["previous project"]}\n')
 

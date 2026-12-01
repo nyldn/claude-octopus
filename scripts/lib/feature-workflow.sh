@@ -11,6 +11,17 @@ feature_workflow_warning() {
     printf 'Feature context: %s\n' "$*" >&2
 }
 
+feature_workflow_paths_match() {
+    [[ -n "$1" ]] && {
+        [[ "$1" == "$2" || "$1" -ef "$2" ]] ||
+            python3 -I -c 'import os, sys; sys.exit(os.path.realpath(sys.argv[1]) != os.path.realpath(sys.argv[2]))' "$1" "$2"
+    }
+}
+
+feature_workflow_realpath() {
+    python3 -I -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$1"
+}
+
 feature_workflow_stage_policy_reference() {
     local runtime_dir="$1" snapshot="$2" reference
     reference="$(mktemp "$runtime_dir/policy-reference.XXXXXX")" || return 1
@@ -31,18 +42,15 @@ feature_workflow_stage_policy_reference() {
 feature_workflow_begin() {
     local phase="${1:-}" name="${2:-feature}" create="${3:-false}" root selection policy_tmp=""
     local state_dir="${OCTOPUS_WORKFLOW_STATE_DIR:-}" runtime_dir="${FEATURE_RUNTIME_DIR:-}" tag selection_file
-    local bound_root="${FEATURE_SOURCE_ROOT:-}" reuse_runtime="${4:-true}"
-    local bound_runtime="$runtime_dir"
-    local bound_path="${_octo_feature_previous_state_dir:-}" configured_path="$state_dir"
+    local bound_root="${_octo_feature_previous_root:-${FEATURE_SOURCE_ROOT:-}}" reuse_runtime="${4:-true}"
+    local bound_runtime="${_octo_feature_previous_runtime:-$runtime_dir}"
+    local bound_state="${_octo_feature_previous_state_dir:-}" state_path runtime_path
     local selected spec_path="" feature_id="" active=false ambiguous=false
     local update_tmp="" update_result selection_tmp updated_feature_id
-    # Keep the last binding only for identifying inherited state on retry.
-    if [[ -n "$bound_root" && -n "$bound_runtime" ]]; then
+    # Keep a runtime-only binding from older callers for failed-bind retries.
+    if [[ -z "$bound_state" && -n "$bound_root" && -n "$bound_runtime" ]]; then
         export _octo_feature_previous_root="$bound_root"
         export _octo_feature_previous_runtime="$bound_runtime"
-    else
-        bound_root="${_octo_feature_previous_root:-}"
-        bound_runtime="${_octo_feature_previous_runtime:-}"
     fi
     unset FEATURE_SOURCE_ROOT FEATURE_RUNTIME_DIR FEATURE_POLICY_SNAPSHOT FEATURE_SELECTION \
         FEATURE_SELECTED FEATURE_SPEC_PATH FEATURE_ID FEATURE_ACTIVE FEATURE_AMBIGUOUS \
@@ -53,16 +61,10 @@ feature_workflow_begin() {
     root="$(git -C "$root" rev-parse --show-toplevel 2>/dev/null || printf '%s' "$root")"
     root="$(cd "$root" && pwd -P)" || return 0
     if [[ -n "$bound_root" && "$bound_root" != "$root" && ! "$bound_root" -ef "$root" ]]; then
-        # Older callers may supply a runtime binding without its state path.
-        if [[ -z "$bound_path" ]]; then
-            bound_path="$bound_runtime"
-            configured_path="$state_dir/feature-contract"
-        fi
-        # Drop the inherited path for later calls in this process tree too.
-        if [[ -n "$state_dir" && -n "$bound_path" ]] && {
-            [[ "$bound_path" == "$configured_path" || "$bound_path" -ef "$configured_path" ]] ||
-                python3 -I -c 'import os, sys; sys.exit(os.path.realpath(sys.argv[1]) != os.path.realpath(sys.argv[2]))' \
-                    "$bound_path" "$configured_path"
+        # Reject both the prior state directory and paths into its runtime override.
+        if [[ -n "$state_dir" ]] && {
+            feature_workflow_paths_match "$bound_state" "$state_dir" ||
+                feature_workflow_paths_match "$bound_runtime" "$state_dir/feature-contract"
         }; then
             unset OCTOPUS_WORKFLOW_STATE_DIR || return 1
             state_dir=""
@@ -84,6 +86,8 @@ feature_workflow_begin() {
     [[ "$reuse_runtime" == true ]] || runtime_dir=""
     state_dir="${state_dir:-${WORKSPACE_DIR:-${CLAUDE_OCTOPUS_WORKSPACE:-${HOME}/.claude-octopus}}/projects/$tag}"
     runtime_dir="${runtime_dir:-$state_dir/feature-contract}"
+    state_path="$(feature_workflow_realpath "$state_dir")" || return 1
+    runtime_path="$(feature_workflow_realpath "$runtime_dir")" || return 1
     # Reserve the runtime files before the resolver can allocate a new feature.
     if ! (umask 077; mkdir -p "$runtime_dir") ||
         ! policy_tmp="$(mktemp "$runtime_dir/policy.XXXXXX")" ||
@@ -167,8 +171,8 @@ feature_workflow_begin() {
     FEATURE_ID="$feature_id"
     FEATURE_TASK_CONTRACT=""
     export _octo_feature_previous_root="$root"
-    export _octo_feature_previous_runtime="$runtime_dir"
-    export _octo_feature_previous_state_dir="$state_dir"
+    export _octo_feature_previous_runtime="$runtime_path"
+    export _octo_feature_previous_state_dir="$state_path"
     if [[ "$FEATURE_ACTIVE" == true && -n "$FEATURE_ID" && -f "${_octo_feature_lib}/../helpers/feature-tasks.py" ]]; then
         local task_path="${root}/${FEATURE_SELECTED:+${FEATURE_SELECTED}/}tasks.md" task_tmp
         if [[ -f "$task_path" ]]; then
