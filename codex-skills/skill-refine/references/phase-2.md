@@ -39,6 +39,15 @@ After selecting a provisional profile and guards, initialize the run before
 external research or judging. The candidate argument is the exact original
 file or deterministic manifest. Select the fixed explicit panel first.
 
+The candidate goes inside the blind request, so size it before you initialize.
+Judges get `OCTOPUS_REFINEMENT_CONTEXT_BUDGET` input tokens, default 200,000,
+capped by each pinned model's window. For a large rendered artifact such as an
+exported HTML report, choose a deterministic projection (for example visible
+text plus link targets) produced by a recorded command, and use that projection
+as the original snapshot for the whole run. Never cut content to fit after
+freezing. If a faithful projection still does not fit, raise the budget before
+the baseline and record the value; the panel's cost grows with request size.
+
 ```bash
 python3 "$OCTO_ROOT/scripts/refinement-run.py" init "$RUN_DIR" \
   "$ORIGINAL_SNAPSHOT" "$RUN_DIR/rubric.json" \

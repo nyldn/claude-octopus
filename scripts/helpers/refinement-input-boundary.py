@@ -30,12 +30,26 @@ def codex_boundary(directory, helper):
             raise ValueError("Codex cannot enforce the scoped judge read boundary")
 
 
+def refused(reason):
+    """Record a refusal that happened before the judge model could be called."""
+    marker = os.environ.get("OCTOPUS_REFINEMENT_ADMISSION_FILE")
+    if not marker:
+        return
+    try:
+        temporary = Path(marker + ".tmp")
+        temporary.write_text(reason + "\n")
+        temporary.replace(marker)
+    except OSError:
+        pass
+
+
 def main():
     scripts, provider, timeout, prompt, task, output = sys.argv[1:]
     scripts = Path(scripts).resolve(strict=True)
     prompt = Path(prompt).resolve(strict=True)
     output = Path(output).resolve(strict=True)
     staged = None
+    launched = False
 
     def interrupted(signum, _frame):
         # Clean before unwinding subprocess.run: its child may ignore TERM and
@@ -66,6 +80,7 @@ def main():
                                              text=True, timeout=15, check=True)
                 if not all(flag in help_result.stdout for flag in ("--restricted", "--safe-mode")):
                     raise ValueError("Claude requires --restricted and --safe-mode for judging")
+            launched = True
             return subprocess.run(
                 [str(scripts / "orchestrate.sh"), "--timeout", timeout,
                  "probe-single", provider, "--perspective-file", str(request), task,
@@ -74,6 +89,8 @@ def main():
         # Provider diagnostics or configuration may contain sensitive data.
         print("ERROR: cannot establish the refinement input boundary; no judge dispatched",
               file=sys.stderr)
+        if not launched:
+            refused("the judge input boundary could not be established for " + provider)
         return 2
 
 

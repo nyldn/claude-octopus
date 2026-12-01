@@ -226,6 +226,8 @@ unchanged and guard-failed candidates count toward the two-round stall limit.
 The baseline is round zero and does not consume an improvement round. Pending
 rounds must be closed before another begins. Target success, elapsed time,
 round limits, stalls and required provider failures stop further admission.
+A pair that every failing seat refused before launch reopens its prepared round
+instead; see [judge request size](#judge-request-size).
 
 `record` verifies both successful pair exits, input hashes, fixed identities and
 prepared guards. It recomputes the score from the assessment. Improvements need
@@ -269,6 +271,41 @@ The pair helper waits for both seats under one deadline and cancels only its own
 process groups. It produces raw responses, never valid-score claims. The host
 must inspect both result identities, assemble the assessment, and run the score
 validator. One successful seat cannot become a passing pair.
+
+### Judge request size
+
+The candidate travels inside the frozen request, so the whole request must fit
+each judge's input budget. Judges do not use the ordinary workflow budget
+(`OCTOPUS_CONTEXT_BUDGET`, 12,000 tokens by default) or any role share. Their
+budget is `OCTOPUS_REFINEMENT_CONTEXT_BUDGET`, default 200,000 tokens, capped by
+the transport limit and the pinned model's context window, less the output and
+overhead reserves. The default stays below the 272,000-token threshold where
+some models bill the whole request at a higher rate. Set the override in the
+environment that runs the pair helper, and keep it the same for the whole run.
+
+A judge request is never summarized or truncated. Before it reserves any calls,
+the pair helper runs `scripts/helpers/refinement-admission.sh` for both seats.
+That helper uses the same context-budget code as dispatch and calls no model.
+If the request does not fit, the helper names each seat's estimated tokens and
+budget, and nothing is reserved or journaled. Keep the prepared candidate,
+because `prepare` froze its hash. Raise the budget within the model windows and
+dispatch the same pair ID. A candidate that cannot fit at those caps cannot be
+scored in this run. Choose any deterministic projection before initializing a
+run, as phase 2 describes.
+
+If a seat still refuses its request before its judge model is called, for
+example because the environment changed after the check or the read boundary
+could not be established, the seat writes a controlled `admission-refused` marker. The helper
+then waits for the other seat to finish, because it may already be judging.
+When every failed seat was refused that way, the helper sets the manifest state to `refused`,
+returns the round to `prepared`, and keeps the run open. The two reserved calls
+stay counted, because a local marker file must not be able to return budget.
+Dispatch the same prepared candidate under a new pair ID; refused pair IDs are
+never reused. If finalization was interrupted before the round reopened, run
+`refinement-run.py status RUN_DIR`: it reopens a judging round whose saved
+manifest says `refused`. Any seat that failed without a marker still stops the run as a
+required provider failure. Failure messages quote only refusal markers, never
+raw seat output; inspect `PAIR/N/stderr` for other failures.
 
 A material rubric correction uses the same run and ledger. Append
 `--rubric-correction PREVIOUS_SHA256 REASON` to the first pair command under

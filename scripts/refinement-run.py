@@ -48,10 +48,18 @@ def require(condition, message):
 
 
 @contextmanager
-def locked(run):
+def locked(run, wait=0.0):
     """Serialize admission and journal changes with the pair dispatch lock."""
     lock = run / ".dispatch-lock"
-    lock.mkdir()
+    give_up = time.time() + wait
+    while True:
+        try:
+            lock.mkdir()
+            break
+        except FileExistsError:
+            if time.time() >= give_up:
+                raise
+            time.sleep(0.1)
     try:
         yield
     finally:
@@ -268,7 +276,17 @@ def admit(run, pair, frozen, deadline, budget, seats, correction=None):
     available(state)
     require(deadline == state["deadline"] and budget == state["max_calls"] and seats == state["seats"], "dispatch differs from frozen run limits or panel")
     pending = state["pending"]
-    require(pending and pending["pair_id"] == pair and pending["phase"] == "prepared", "prepare and close rounds through refinement-run.py before dispatch")
+    # After a refusal before launch, the prepared round is redispatched under
+    # a new pair ID. Pair IDs are never reused, so the refused evidence stays.
+    redispatch = bool(pending and pending.get("refused_pairs") and pending["pair_id"] in pending["refused_pairs"])
+    require(pending and pending["phase"] == "prepared" and (pending["pair_id"] == pair or redispatch),
+            "prepare and close rounds through refinement-run.py before dispatch")
+    if pending["pair_id"] != pair:
+        require(re.fullmatch(r"[A-Za-z0-9_-]+", pair) and pair not in pending["refused_pairs"] and
+                not any(r["pair_id"] == pair for r in state["rounds"]) and
+                not any(e["pair_id"] == pair for e in calls(run, state)) and not (run / pair).exists(),
+                "redispatch after a refusal needs a new unused pair ID")
+        pending["pair_id"] = pair
     require(bool(correction) == (pending.get("purpose") == "correction-original"), "rubric correction must prepare the original candidate explicitly")
     require(frozen["candidate"] == pending["candidate_hash"] and frozen["rubric"] == pending["rubric_hash"], "prepared candidate or rubric changed")
     return state
@@ -280,6 +298,58 @@ def dispatched(run, state, manifest):
         state["correction"] = dict(phase="original", best=state["best"].copy(), rubric_hash=manifest["hashes"]["rubric"])
     state["pending"]["phase"] = "judging"
     persist(run, state, "pair-reserved")
+
+
+def refuse(run, pair, reason):
+    """Reopen a pair that every failing seat refused before calling its judge model.
+
+    The reserved calls stay spent: the refusal marker is a local file, so it
+    must not be able to return budget. The run stays open so the host can fix
+    the cause and dispatch the same prepared candidate under a new pair ID.
+    Any other state falls back to the ordinary provider-failure stop.
+    """
+    # Wait briefly: a concurrent status call must not strand the round in judging.
+    with locked(run, wait=10):
+        state = load(run)
+        pending = state["pending"]
+        # status may already have reopened this pair from its saved manifest,
+        # and the host may have redispatched or even recorded the round since.
+        # The run-level list survives round closure, so both paths agree.
+        if pair in state.get("refused_pairs", []):
+            return True
+        if stop_reason(state) or not pending or pending["pair_id"] != pair or pending["phase"] != "judging":
+            apply_stop(state, stop_reason(state) or "required provider failure or cancellation")
+            if state["pending"]:
+                close(run, state, state["stop_reason"])
+            else:
+                persist(run, state, state["stop_reason"])
+            return False
+        reopen(run, state, pair, reason)
+        return True
+
+
+def reopen(run, state, pair, reason):
+    """Journal a refused pair's round back to prepared; the caller holds the lock."""
+    pending = state["pending"]
+    pending["phase"] = "prepared"
+    pending["refused_pairs"] = pending.get("refused_pairs", []) + [pair]
+    state["refused_pairs"] = state.get("refused_pairs", []) + [pair]
+    pending["last_refusal"] = reason[:2000]
+    persist(run, state, "pair refused before launch")
+
+
+def reconcile_refusal(run, state):
+    """Finish a refusal whose manifest was saved but whose journal step was interrupted."""
+    pending = state["pending"]
+    if stop_reason(state) or not pending or pending["phase"] != "judging":
+        return state
+    try:
+        manifest = json.loads((run / pending["pair_id"] / "manifest.json").read_text())
+    except (OSError, ValueError):
+        return state
+    if manifest.get("state") == "refused" and manifest.get("pair_id") == pending["pair_id"]:
+        reopen(run, state, pending["pair_id"], " ".join(manifest.get("refusals", [])) or "refused before launch")
+    return state
 
 
 def abort(run, reason):
@@ -363,7 +433,9 @@ def main(argv=None):
             if args.command == "begin": state = begin(run, state, args.pair)
             elif args.command == "prepare": state = prepare(run, state, args.candidate, args.guards, args.rubric)
             elif args.command == "record": state = record(run, state, args.assessment)
-            elif args.command == "status": write_trajectory(run, state)
+            elif args.command == "status":
+                state = reconcile_refusal(run, state)
+                write_trajectory(run, state)
             elif args.command == "stop":
                 require(bool(args.reason.strip()), "stop reason is required")
                 apply_stop(state, stop_reason(state) or args.reason)
