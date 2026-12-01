@@ -51,32 +51,50 @@ if (
     [[ -z "${STATE_DIR:-}${STATE_FILE:-}${BACKUP_FILE:-}" ]]
 ); then test_pass; else test_fail "a bad project hash selected workflow state or overrode an explicit directory"; fi
 
-test_case "the orchestrator rejects an invalid identity for the project selected by --dir"
+test_case "the orchestrator hashes only the project selected for workflow state"
 if (
     export HOME="$TEST_TMP_DIR/orchestrator-namespace-home"
-    export CLAUDE_PLUGIN_DATA="$HOME/plugin-data" OCTO_TEST_PROJECT="$HOME/target"
+    export CLAUDE_PLUGIN_DATA="$HOME/plugin-data"
     unset OCTOPUS_WORKFLOW_STATE_DIR OCTOPUS_STATE_PROJECT_ROOT
     shared="$CLAUDE_PLUGIN_DATA/projects/state.json"
-    mkdir -p "$OCTO_TEST_PROJECT" "$(dirname "$shared")" || exit 1
+    mkdir -p "$HOME/target" "$(dirname "$shared")" || exit 1
     printf '%s\n' '{"context":{"define":"preserved"}}' > "$shared" || exit 1
     cp "$shared" "$HOME/before.json" || exit 1
+    export OCTO_TEST_PROJECT
+    OCTO_TEST_PROJECT="$(cd "$HOME/target" && pwd -P)" || exit 1
 
     sha256sum() {
         local identity
         identity=$(cat) || return 1
-        if [[ "$identity" == *"|$OCTO_TEST_PROJECT" ]]; then
+        if [[ "$identity" == *"|$OCTO_TEST_FAIL_PROJECT" ]]; then
+            printf '%s\n' "${identity##*|}" > "$HOME/hash-failure"
             return 23
         fi
-        printf '%s' "$identity" | command sha256sum
+        printf 'fixed-test-hash  -\n'
     }
     export -f sha256sum
-    if bash "$PROJECT_ROOT/scripts/orchestrate.sh" --dry-run --dir "$OCTO_TEST_PROJECT" status \
+    orchestrate="$PROJECT_ROOT/scripts/orchestrate.sh"
+    export OCTO_TEST_FAIL_PROJECT="$OCTO_TEST_PROJECT"
+    if bash "$orchestrate" --dry-run --dir "$HOME/target" status \
         > "$HOME/status.out" 2> "$HOME/status.err"; then
         exit 1
     fi
     grep -Fq 'Cannot identify the project for workflow state.' "$HOME/status.err" &&
-        cmp -s "$shared" "$HOME/before.json" && [[ ! -e "$shared.backup" ]]
-); then test_pass; else test_fail "the orchestrator accepted a failed selected-project hash"; fi
+        grep -Fxq "$OCTO_TEST_PROJECT" "$HOME/hash-failure" &&
+        cmp -s "$shared" "$HOME/before.json" && [[ ! -e "$shared.backup" ]] || exit 1
+
+    rm "$HOME/hash-failure" || exit 1
+    OCTO_TEST_FAIL_PROJECT="$(pwd -P)" || exit 1
+    bash "$orchestrate" --dry-run --dir "$HOME/target" status > "$HOME/status.out" 2> "$HOME/status.err" &&
+        [[ ! -e "$HOME/hash-failure" ]] &&
+        jq -e '.project_id == "fixed-test-hash"' "$CLAUDE_PLUGIN_DATA/projects/fixed-test-hash/state.json" >/dev/null || exit 1
+
+    if bash "$orchestrate" status --run missing-run --json > "$HOME/status.out" 2> "$HOME/status.err"; then
+        exit 1
+    fi
+    [[ ! -e "$HOME/hash-failure" ]] &&
+        ! grep -Fq 'Cannot identify the project for workflow state.' "$HOME/status.err"
+); then test_pass; else test_fail "the orchestrator hashed the wrong project before using workflow state"; fi
 
 test_case "initial workflow state uses the project hash selected for its namespace"
 if (

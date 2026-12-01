@@ -173,8 +173,10 @@ else
     unset _octo_pwd_phys
 fi
 
-# Source state manager utilities
+# Source state manager utilities before selecting a state path.
+_octo_defer_workflow_state_paths=true
 source "${SCRIPT_DIR}/state-manager.sh"
+unset _octo_defer_workflow_state_paths
 
 # Source metrics tracker (v7.25.0)
 source "${SCRIPT_DIR}/metrics-tracker.sh"

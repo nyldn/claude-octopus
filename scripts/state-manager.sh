@@ -64,7 +64,10 @@ configure_project_state_paths() {
     configure_state_paths "$workspace/projects/$project_id" "$project_id"
 }
 
-if [[ -n "${OCTOPUS_WORKFLOW_STATE_DIR:-}" ]]; then
+if [[ "${BASH_SOURCE[0]}" != "$0" && "${_octo_defer_workflow_state_paths:-false}" == true ]]; then
+    # The orchestrator selects the project after parsing its arguments.
+    unset STATE_DIR STATE_FILE BACKUP_FILE _octopus_workflow_project_id
+elif [[ -n "${OCTOPUS_WORKFLOW_STATE_DIR:-}" ]]; then
     configure_state_paths "$OCTOPUS_WORKFLOW_STATE_DIR"
 else
     configure_project_state_paths "$(resolve_octopus_workspace)" "${OCTOPUS_STATE_PROJECT_ROOT:-$PWD}" ||
