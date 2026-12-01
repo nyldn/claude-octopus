@@ -120,18 +120,60 @@ printf '%s' "${FEATURE_RUNTIME_DIR:-}"
                 with self.subTest(outcome=outcome, operation=args[0]):
                     result = subprocess.run(['/bin/bash', str(ADAPTER), *args], cwd=self.root,
                                             env=dict(env, IDENTITY_RESULT=outcome), capture_output=True, text=True)
-                    self.assertEqual(result.returncode, 1, result.stderr)
-                    self.assertEqual(result.stdout, '')
+                    if args[0] == 'prepare':
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        self.assertEqual(json.loads(result.stdout),
+                                         {'schema_version': 1, 'feature': None, 'feature_context': False})
+                    else:
+                        self.assertEqual(result.returncode, 1, result.stderr)
+                        self.assertEqual(result.stdout, '')
                     self.assertIn('project identity unavailable', result.stderr)
                     self.assertEqual(list(shared.iterdir()), [stale])
 
         explicit = self.base / 'explicit-state'
+        explicit.mkdir()
+        explicit_before = set(explicit.iterdir())
+        for args in (('prepare', 'spec', 'export'),
+                     ('save', 'spec', str(self.spec), 'claude', 'unknown', 'failed-binding', 'spec.md')):
+            with self.subTest(operation=args[0], configured_state=True):
+                result = subprocess.run(['/bin/bash', str(ADAPTER), *args], cwd=self.root,
+                                        env=dict(env, IDENTITY_RESULT='failed', OCTOPUS_WORKFLOW_STATE_DIR=str(explicit)),
+                                        capture_output=True, text=True)
+                self.assertIn('project identity unavailable', result.stderr)
+                if args[0] == 'prepare':
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(json.loads(result.stdout),
+                                     {'schema_version': 1, 'feature': None, 'feature_context': False})
+                else:
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertEqual(set(explicit.iterdir()), explicit_before)
+
         result = subprocess.run(['/bin/bash', str(ADAPTER), 'prepare', 'spec', 'export'], cwd=self.root,
-                                env=dict(env, IDENTITY_RESULT='failed', OCTOPUS_WORKFLOW_STATE_DIR=str(explicit)),
+                                env=dict(self.env, OCTOPUS_WORKFLOW_STATE_DIR=str(explicit)),
                                 capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(Path(json.loads(result.stdout)['runtime_dir']), explicit / 'feature-contract')
         self.assertEqual(list(shared.iterdir()), [stale])
+
+    def test_optional_verification_discards_previous_binding_after_failed_selection(self):
+        spec = self.root / 'spec.md'
+        spec.write_text(self.spec.read_text())
+        script = '''set -euo pipefail
+source "$LIB"
+feature_workflow_begin plan example false
+test "$FEATURE_ACTIVE" = true
+previous_runtime="$FEATURE_RUNTIME_DIR"
+export OCTOPUS_FEATURE=specs/001-missing
+feature_workflow_bind_command verification-only
+feature_workflow_refresh_clarifications
+test "${FEATURE_ACTIVE:-false}" = false
+test -z "${FEATURE_RUNTIME_DIR:-}${FEATURE_SELECTION:-}${FEATURE_POLICY_SNAPSHOT:-}"
+test ! -e "$previous_runtime/clarifications.json"
+'''
+        result = subprocess.run(['/bin/bash', '-c', script], cwd=self.root,
+                                env=dict(self.env, LIB=str(LIB)), capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('feature selection unavailable', result.stderr)
 
     def test_feature_mutations_require_bound_state(self):
         startup = self.base / 'block-feature-binding.sh'

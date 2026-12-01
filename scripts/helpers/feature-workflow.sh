@@ -7,16 +7,8 @@ PROJECT_ROOT="${OCTOPUS_PROJECT_DIR:-$PWD}"
 operation="${1:-}"
 shift || true
 
-# These values describe one binding, not input configuration for a new host call.
-case "$operation" in
-    prepare|boundary)
-        unset FEATURE_SELECTION FEATURE_RUNTIME_DIR FEATURE_SOURCE_ROOT FEATURE_POLICY_SNAPSHOT \
-            FEATURE_ACTIVE FEATURE_AMBIGUOUS FEATURE_SELECTED FEATURE_SPEC_PATH FEATURE_ID FEATURE_TASK_CONTRACT
-        ;;
-    save|answer)
-        unset FEATURE_SELECTION
-        ;;
-esac
+# Each adapter call binds the current project and its configured workflow state.
+unset FEATURE_RUNTIME_DIR
 
 require_feature_mutation_context() {
     if [[ "${FEATURE_ACTIVE:-false}" == true && -n "${FEATURE_RUNTIME_DIR:-}" && -n "${FEATURE_SOURCE_ROOT:-}" &&
@@ -34,8 +26,8 @@ case "$operation" in
         OCTOPUS_FEATURE="${3:-${OCTOPUS_FEATURE:-}}"
         create=false
         [[ "$phase" != spec ]] || create=true
-        feature_workflow_begin "$phase" "$name" "$create"
-        if [[ -z "${FEATURE_SELECTION:-}" || ! -f "$FEATURE_SELECTION" || -z "${FEATURE_RUNTIME_DIR:-}" ]]; then
+        if ! feature_workflow_begin "$phase" "$name" "$create" ||
+            [[ -z "${FEATURE_SELECTION:-}" || ! -f "$FEATURE_SELECTION" || -z "${FEATURE_RUNTIME_DIR:-}" ]]; then
             feature_workflow_warning 'feature context unavailable; continuing legacy workflow'
             printf '{"schema_version":1,"feature":null,"feature_context":false}\n'
             exit 0

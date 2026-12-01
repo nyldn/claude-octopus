@@ -13,34 +13,42 @@ feature_workflow_warning() {
 
 feature_workflow_begin() {
     local phase="${1:-}" name="${2:-feature}" create="${3:-false}" root selection policy_tmp
+    local state_dir="${OCTOPUS_WORKFLOW_STATE_DIR:-}" runtime_dir="${FEATURE_RUNTIME_DIR:-}" tag selection_file
+    unset FEATURE_SOURCE_ROOT FEATURE_RUNTIME_DIR FEATURE_POLICY_SNAPSHOT FEATURE_SELECTION \
+        FEATURE_SELECTED FEATURE_SPEC_PATH FEATURE_ID FEATURE_ACTIVE FEATURE_AMBIGUOUS \
+        FEATURE_TASK_CONTRACT FEATURE_TASK_HISTORY_COMPLETION FEATURE_RESUME_BASELINE
     [[ "${DRY_RUN:-false}" != true ]] || return 0
     command -v python3 >/dev/null 2>&1 && command -v jq >/dev/null 2>&1 || return 0
-    root="${FEATURE_SOURCE_ROOT:-${PROJECT_ROOT:-$PWD}}"
+    root="${PROJECT_ROOT:-$PWD}"
     root="$(git -C "$root" rev-parse --show-toplevel 2>/dev/null || printf '%s' "$root")"
     root="$(cd "$root" && pwd -P)" || return 0
-    local state_dir="${OCTOPUS_WORKFLOW_STATE_DIR:-}" tag
-    # A feature runtime directory can be inherited from a previous binding.
-    if [[ -z "$state_dir" || -n "${FEATURE_RUNTIME_DIR:-}" ]]; then
-        if declare -F state_project_id >/dev/null 2>&1; then
-            tag="$(state_project_id "$root")" || tag=""
-        else
-            local remote
-            remote="$(git -C "$root" config --get remote.origin.url 2>/dev/null || true)"
-            tag="$(printf '%s' "$remote|$root" | python3 -c 'import hashlib,sys;print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())')" || tag=""
-        fi
-        if [[ -z "$tag" ]]; then
-            feature_workflow_warning 'project identity unavailable'
-            return 1
-        fi
-        state_dir="${state_dir:-${WORKSPACE_DIR:-${CLAUDE_OCTOPUS_WORKSPACE:-${HOME}/.claude-octopus}}/projects/$tag}"
+    if declare -F state_project_id >/dev/null 2>&1; then
+        tag="$(state_project_id "$root")" || tag=""
+    else
+        local remote
+        remote="$(git -C "$root" config --get remote.origin.url 2>/dev/null || true)"
+        tag="$(printf '%s' "$remote|$root" | python3 -c 'import hashlib,sys;print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())')" || tag=""
     fi
-    FEATURE_SOURCE_ROOT="$root"
-    FEATURE_RUNTIME_DIR="${FEATURE_RUNTIME_DIR:-$state_dir/feature-contract}"
-    (umask 077; mkdir -p "$FEATURE_RUNTIME_DIR") || {
+    if [[ -z "$tag" ]]; then
+        feature_workflow_warning 'project identity unavailable'
+        return 1
+    fi
+    state_dir="${state_dir:-${WORKSPACE_DIR:-${CLAUDE_OCTOPUS_WORKSPACE:-${HOME}/.claude-octopus}}/projects/$tag}"
+    runtime_dir="${runtime_dir:-$state_dir/feature-contract}"
+    (umask 077; mkdir -p "$runtime_dir") || {
         feature_workflow_warning 'runtime context unavailable; continuing legacy workflow'
         return 0
     }
-    policy_tmp="$(mktemp "${FEATURE_RUNTIME_DIR}/policy.XXXXXX")" || return 0
+    if ! selection="$(feature_contract_resolve "$root" "$name" "${OCTOPUS_FEATURE:-}" "$create")"; then
+        feature_workflow_warning 'feature selection unavailable'
+        return 1
+    fi
+    selection_file="$(mktemp "$runtime_dir/selection.XXXXXX")" || return 0
+    if ! printf '%s\n' "$selection" > "$selection_file"; then
+        rm -f "$selection_file"
+        return 1
+    fi
+    policy_tmp="$(mktemp "$runtime_dir/policy.XXXXXX")" || { rm -f "$selection_file"; return 0; }
     if feature_policy_bind "$root" "${OCTOPUS_PROJECT_POLICY:-}" > "$policy_tmp"; then
         FEATURE_POLICY_SNAPSHOT="$policy_tmp"
         jq -r '.warnings[]? | "Project policy: " + .' "$policy_tmp" >&2
@@ -49,12 +57,9 @@ feature_workflow_begin() {
         FEATURE_POLICY_SNAPSHOT=""
         feature_workflow_warning 'policy discovery unavailable; continuing'
     fi
-    if ! selection="$(feature_contract_resolve "$root" "$name" "${OCTOPUS_FEATURE:-}" "$create")"; then
-        feature_workflow_warning 'feature selection unavailable'
-        return 1
-    fi
-    FEATURE_SELECTION="$(mktemp "${FEATURE_RUNTIME_DIR}/selection.XXXXXX")" || return 0
-    printf '%s\n' "$selection" > "$FEATURE_SELECTION"
+    FEATURE_SOURCE_ROOT="$root"
+    FEATURE_RUNTIME_DIR="$runtime_dir"
+    FEATURE_SELECTION="$selection_file"
     FEATURE_SELECTED="$(jq -r '.feature // empty' <<< "$selection")"
     FEATURE_ACTIVE=false
     FEATURE_AMBIGUOUS=false
