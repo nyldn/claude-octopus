@@ -11,11 +11,29 @@ feature_workflow_warning() {
     printf 'Feature context: %s\n' "$*" >&2
 }
 
+feature_workflow_stage_policy_reference() {
+    local runtime_dir="$1" snapshot="$2" reference
+    reference="$(mktemp "$runtime_dir/policy-reference.XXXXXX")" || return 1
+    if {
+        if [[ -n "$snapshot" ]]; then
+            jq '{policy:{source:.source,digest:.digest}}' "$snapshot"
+        else
+            printf '{}\n'
+        fi
+    } > "$reference"; then
+        printf '%s\n' "$reference"
+        return 0
+    fi
+    rm -f "$reference"
+    return 1
+}
+
 feature_workflow_begin() {
     local phase="${1:-}" name="${2:-feature}" create="${3:-false}" root selection policy_tmp=""
     local state_dir="${OCTOPUS_WORKFLOW_STATE_DIR:-}" runtime_dir="${FEATURE_RUNTIME_DIR:-}" tag selection_file
-    local bound_root="${FEATURE_SOURCE_ROOT:-}" reuse_runtime="${4:-true}" configured_runtime
+    local bound_root="${FEATURE_SOURCE_ROOT:-}" reuse_runtime="${4:-true}"
     local bound_runtime="$runtime_dir"
+    local bound_path="${_octo_feature_previous_state_dir:-}" configured_path="$state_dir"
     local selected spec_path="" feature_id="" active=false ambiguous=false
     local update_tmp="" update_result selection_tmp updated_feature_id
     # Keep the last binding only for identifying inherited state on retry.
@@ -35,15 +53,19 @@ feature_workflow_begin() {
     root="$(git -C "$root" rev-parse --show-toplevel 2>/dev/null || printf '%s' "$root")"
     root="$(cd "$root" && pwd -P)" || return 0
     if [[ -n "$bound_root" && "$bound_root" != "$root" && ! "$bound_root" -ef "$root" ]]; then
+        # Older callers may supply a runtime binding without its state path.
+        if [[ -z "$bound_path" ]]; then
+            bound_path="$bound_runtime"
+            configured_path="$state_dir/feature-contract"
+        fi
         # Drop the inherited path for later calls in this process tree too.
-        if [[ -n "$state_dir" && -n "$bound_runtime" ]]; then
-            configured_runtime="$state_dir/feature-contract"
-            if [[ "$bound_runtime" == "$configured_runtime" || "$bound_runtime" -ef "$configured_runtime" ]] ||
+        if [[ -n "$state_dir" && -n "$bound_path" ]] && {
+            [[ "$bound_path" == "$configured_path" || "$bound_path" -ef "$configured_path" ]] ||
                 python3 -I -c 'import os, sys; sys.exit(os.path.realpath(sys.argv[1]) != os.path.realpath(sys.argv[2]))' \
-                    "$bound_runtime" "$configured_runtime"; then
-                unset OCTOPUS_WORKFLOW_STATE_DIR || return 1
-                state_dir=""
-            fi
+                    "$bound_path" "$configured_path"
+        }; then
+            unset OCTOPUS_WORKFLOW_STATE_DIR || return 1
+            state_dir=""
         fi
         runtime_dir=""
     fi
@@ -78,7 +100,7 @@ feature_workflow_begin() {
         feature_workflow_warning 'policy discovery unavailable; continuing'
     fi
     if [[ "$create" == true && "$phase" != ink && "$phase" != deliver ]] &&
-        ! update_tmp="$(mktemp "$runtime_dir/policy-reference.XXXXXX")"; then
+        ! update_tmp="$(feature_workflow_stage_policy_reference "$runtime_dir" "$policy_tmp")"; then
         rm -f "$selection_file" "$policy_tmp"
         feature_workflow_warning 'feature policy reference unavailable; retry the feature command'
         return 1
@@ -107,15 +129,11 @@ feature_workflow_begin() {
     # Other phases persist the feature identity before deriving task identities.
     # Policy provenance contains only a relative source and digest.
     if [[ "$active" == true && "$phase" != ink && "$phase" != deliver ]]; then
-        if [[ -z "$update_tmp" ]] && ! update_tmp="$(mktemp "$runtime_dir/policy-reference.XXXXXX")"; then
+        if [[ -z "$update_tmp" ]] &&
+            ! update_tmp="$(feature_workflow_stage_policy_reference "$runtime_dir" "$policy_tmp")"; then
             rm -f "$selection_file" "$policy_tmp"
             feature_workflow_warning 'feature policy reference unavailable; retry the feature command'
             return 1
-        fi
-        if [[ -n "$policy_tmp" ]]; then
-            jq '{policy:{source:.source,digest:.digest}}' "$policy_tmp" > "$update_tmp"
-        else
-            printf '{}\n' > "$update_tmp"
         fi
         update_result="$(feature_contract update --root "$root" --feature "$selected" --input "$update_tmp")" || update_result='{}'
         rm -f "$update_tmp"
@@ -148,6 +166,9 @@ feature_workflow_begin() {
     FEATURE_SPEC_PATH="$spec_path"
     FEATURE_ID="$feature_id"
     FEATURE_TASK_CONTRACT=""
+    export _octo_feature_previous_root="$root"
+    export _octo_feature_previous_runtime="$runtime_dir"
+    export _octo_feature_previous_state_dir="$state_dir"
     if [[ "$FEATURE_ACTIVE" == true && -n "$FEATURE_ID" && -f "${_octo_feature_lib}/../helpers/feature-tasks.py" ]]; then
         local task_path="${root}/${FEATURE_SELECTED:+${FEATURE_SELECTED}/}tasks.md" task_tmp
         if [[ -f "$task_path" ]]; then

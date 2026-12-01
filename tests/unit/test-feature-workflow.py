@@ -287,15 +287,63 @@ bash "$ADAPTER" prepare plan feature spec.md
                 self.assertEqual(Path(json.loads(lines[-1])['runtime_dir']), expected)
                 self.assertEqual(set(previous_runtime.iterdir()), previous_files)
 
+    def test_project_switch_rebinds_state_even_when_previous_runtime_was_overridden(self):
+        previous_root = self.base / 'previous-repo'
+        previous_root.mkdir()
+        subprocess.run(['git', 'init', '-q', str(previous_root)], check=True)
+        previous_state = self.base / 'previous-state'
+        previous_runtime = self.base / 'previous-runtime'
+        previous_state.mkdir()
+        alias = self.base / 'previous-state-alias'
+        alias.symlink_to(previous_state, target_is_directory=True)
+        sentinel = previous_state / 'feature-contract' / 'clarifications.json'
+        sentinel.parent.mkdir()
+        sentinel.write_text('{"batch":["previous project"]}\n')
+        for root in (previous_root, self.root):
+            (root / 'spec.md').write_text(self.spec.read_text())
+        script = '''set -euo pipefail
+source "$LIB"
+PROJECT_ROOT="$PREVIOUS_ROOT"
+feature_workflow_begin deliver feature false
+test "$FEATURE_RUNTIME_DIR" = "$PREVIOUS_RUNTIME"
+export OCTOPUS_WORKFLOW_STATE_DIR="$NEXT_STATE"
+bash "$ADAPTER" prepare plan feature spec.md
+'''
+        project_id = hashlib.sha256(f'|{self.root}'.encode()).hexdigest()
+        default_state = Path(self.env['CLAUDE_OCTOPUS_WORKSPACE']) / 'projects' / project_id
+        explicit_state = self.base / 'explicit-state'
+        env = dict(self.env, LIB=str(LIB), ADAPTER=str(ADAPTER), PREVIOUS_ROOT=str(previous_root),
+                   PREVIOUS_RUNTIME=str(previous_runtime), FEATURE_RUNTIME_DIR=str(previous_runtime),
+                   OCTOPUS_WORKFLOW_STATE_DIR=str(previous_state))
+        for next_state, expected_state in (
+            (explicit_state, explicit_state), (previous_state, default_state), (alias, default_state),
+        ):
+            with self.subTest(next_state=next_state):
+                result = subprocess.run(['/bin/bash', '-c', script], cwd=self.root,
+                                        env=dict(env, NEXT_STATE=str(next_state)),
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(Path(json.loads(result.stdout)['runtime_dir']), expected_state / 'feature-contract')
+                self.assertEqual(list(sentinel.parent.iterdir()), [sentinel])
+                self.assertEqual(sentinel.read_text(), '{"batch":["previous project"]}\n')
+
     def test_prepare_does_not_allocate_feature_without_runtime_files(self):
         startup = self.base / 'block-runtime-file.sh'
         startup.write_text('''mktemp() {
     if [[ "${1##*/}" == "$BLOCKED_RUNTIME_FILE" ]]; then return 1; fi
     command mktemp "$@"
 }
+jq() {
+    if [[ "$BLOCKED_RUNTIME_FILE" == policy-encoding &&
+          "${1:-}" == '{policy:{source:.source,digest:.digest}}' ]]; then
+        printf 'partial JSON'
+        return 1
+    fi
+    command jq "$@"
+}
 ''')
         before = set(self.root.rglob('*'))
-        for blocked in ('policy.XXXXXX', 'selection.XXXXXX', 'policy-reference.XXXXXX'):
+        for blocked in ('policy.XXXXXX', 'selection.XXXXXX', 'policy-reference.XXXXXX', 'policy-encoding'):
             with self.subTest(blocked=blocked):
                 result = subprocess.run(
                     ['/bin/bash', str(ADAPTER), 'prepare', 'spec', 'export'], cwd=self.root,
@@ -303,6 +351,9 @@ bash "$ADAPTER" prepare plan feature spec.md
                     capture_output=True, text=True,
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
+                expected_warning = ('feature policy reference unavailable' if blocked.startswith('policy-')
+                                    else 'runtime context unavailable')
+                self.assertIn(expected_warning, result.stderr)
                 self.assertEqual(json.loads(result.stdout),
                                  {'schema_version': 1, 'feature': None, 'feature_context': False})
                 self.assertEqual(set(self.root.rglob('*')), before)
