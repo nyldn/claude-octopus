@@ -931,9 +931,11 @@ if (
     mkdir -p "$OCTOPUS_WORKFLOW_STATE_DIR" || exit 1
     printf '%s\n' 'corrupt state to preserve' > "$TEST_TMP_DIR/corrupt-original" || exit 1
     printf '%s\n' '{"last_good":true}' > "$TEST_TMP_DIR/backup-original" || exit 1
-    for stage in prepare publish; do
+    for stage in prepare publish publish; do
         saved="$OCTOPUS_WORKFLOW_STATE_DIR/state.json"
-        cp "$TEST_TMP_DIR/corrupt-original" "$saved" || exit 1
+        if [[ ! -e "$saved" ]]; then
+            cp "$TEST_TMP_DIR/corrupt-original" "$saved" || exit 1
+        fi
         cp "$TEST_TMP_DIR/backup-original" "$saved.backup" || exit 1
         if RECOVERY_FAILURE="$stage" bash -c '
             source "$1"
@@ -957,12 +959,12 @@ if (
         cmp -s "$TEST_TMP_DIR/backup-original" "$saved.backup" || exit 1
         ! grep -q 'SUCCESS:' "$TEST_TMP_DIR/recovery-$stage.out" || exit 1
         [[ -z "$(find "$OCTOPUS_WORKFLOW_STATE_DIR" -name '*.tmp.*' -print)" ]] || exit 1
-        if [[ "$stage" == prepare ]]; then
-            [[ -z "$(find "$OCTOPUS_WORKFLOW_STATE_DIR" -name 'state.json.corrupt.*' -print)" ]] || exit 1
-        else
-            cmp -s "$TEST_TMP_DIR/corrupt-original" "$saved".corrupt.* || exit 1
-        fi
+        [[ -z "$(find "$OCTOPUS_WORKFLOW_STATE_DIR" -name 'state.json.corrupt.*' -print)" ]] || exit 1
     done
+    "$BASH" "$manager" init_state > "$TEST_TMP_DIR/recovery-success.out" 2>&1 &&
+        jq -e 'type == "object"' "$saved" >/dev/null &&
+        cmp -s "$TEST_TMP_DIR/corrupt-original" "$saved".corrupt.* &&
+        cmp -s "$TEST_TMP_DIR/backup-original" "$saved.backup"
 ); then test_pass; else test_fail "failed recovery changed the active state or its last good backup"; fi
 
 state_manager="$PROJECT_ROOT/scripts/state-manager.sh"

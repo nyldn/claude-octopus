@@ -185,20 +185,22 @@ PY
 }
 
 # The caller holds the state-directory lock through archive and state publication.
-archive_corrupt_state() {
-    local backup_timestamp recovery_file archive_temp archive_number=0
+archive_corrupt_state() (
+    local backup_timestamp recovery_file archive_temp="" archive_number=0
     backup_timestamp="$(date +%s)" || return 1
     recovery_file="${STATE_FILE}.corrupt.${backup_timestamp}"
     while [[ -e "$recovery_file" || -L "$recovery_file" ]]; do
         archive_number=$((archive_number + 1))
         recovery_file="${STATE_FILE}.corrupt.${backup_timestamp}.${archive_number}"
     done
+    trap '[[ -z "$archive_temp" ]] || rm -f "$archive_temp"' EXIT
+    trap 'exit 129' HUP
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
     archive_temp="$(mktemp "${STATE_FILE}.archive.tmp.XXXXXX")" || return 1
-    if ! cp -pP "$STATE_FILE" "$archive_temp" || ! mv "$archive_temp" "$recovery_file"; then
-        rm -f "$archive_temp"
-        return 1
-    fi
-}
+    cp -pP "$STATE_FILE" "$archive_temp" && mv "$archive_temp" "$recovery_file" || return 1
+    printf '%s\n' "$recovery_file"
+)
 
 # Initialize state file with default structure
 init_state() (
@@ -344,7 +346,7 @@ PY
 
 # Atomic write helper (prevents corruption)
 atomic_write() {
-    local content="$1" corrupt_state="${2:-false}" temp_file
+    local content="$1" corrupt_state="${2:-false}" temp_file archived_state=""
     if [[ "$corrupt_state" != true && -f "$STATE_FILE" && ( -e "$BACKUP_FILE" || -L "$BACKUP_FILE" ) ]]; then
         if [[ -L "$BACKUP_FILE" || ! -f "$BACKUP_FILE" ]]; then
             printf 'ERROR: State backup destination is not a regular file: %s\n' "$BACKUP_FILE" >&2
@@ -365,7 +367,7 @@ atomic_write() {
     fi
     if [[ "$corrupt_state" == true ]]; then
         warning "State file is corrupted, backing up and recreating"
-        if ! archive_corrupt_state; then
+        if ! archived_state="$(archive_corrupt_state)"; then
             rm -f "$temp_file"
             return 1
         fi
@@ -375,6 +377,10 @@ atomic_write() {
     fi
     if ! mv "$temp_file" "$STATE_FILE"; then
         rm -f "$temp_file"
+        # A retry needs only the original if publication left it in place.
+        if [[ -n "$archived_state" ]] && cmp -s "$STATE_FILE" "$archived_state"; then
+            rm -f "$archived_state"
+        fi
         return 1
     fi
 }
