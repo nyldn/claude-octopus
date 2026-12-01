@@ -6,7 +6,7 @@
   },
   "metadata": {
     "description": "nyldn plugins for Claude Code workflows.",
-    "version": "11.31.3"
+    "version": "11.32.0"
   },
   "plugins": [
     {
@@ -15,8 +15,8 @@
         "source": "url",
         "url": "https://github.com/nyldn/claude-octopus.git"
       },
-      "description": "v11.31.3 - Preserve workflow backups and report permissions, flag invalid timing and unknown blockers, and catch incomplete Parallel plans. 31 personas, 56 commands, 64 skills. Run /octo:setup.",
-      "version": "11.31.3",
+      "description": "v11.32.0 - Refine judges read the full request with their own context budget, check size before spending calls, and keep runs open after a refusal. 31 personas, 56 commands, 64 skills. Run /octo:setup.",
+      "version": "11.32.0",
       "author": {
         "name": "nyldn",
         "url": "https://github.com/nyldn"

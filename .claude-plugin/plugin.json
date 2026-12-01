@@ -1,7 +1,7 @@
 {
   "name": "octo",
-  "version": "11.31.3",
-  "description": "v11.31.3 \u2014 Preserve workflow backups and report permissions, flag invalid timing and unknown blockers, and catch incomplete Parallel plans. Run /octo:setup.",
+  "version": "11.32.0",
+  "description": "v11.32.0 \u2014 Refine judges read the full request with their own context budget, check size before spending calls, and keep runs open after a refusal. Run /octo:setup.",
   "author": {
     "name": "nyldn",
     "url": "https://github.com/nyldn"
