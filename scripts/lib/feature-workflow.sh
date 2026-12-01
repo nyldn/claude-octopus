@@ -14,6 +14,7 @@ feature_workflow_warning() {
 feature_workflow_begin() {
     local phase="${1:-}" name="${2:-feature}" create="${3:-false}" root selection policy_tmp
     local state_dir="${OCTOPUS_WORKFLOW_STATE_DIR:-}" runtime_dir="${FEATURE_RUNTIME_DIR:-}" tag selection_file
+    local bound_root="${FEATURE_SOURCE_ROOT:-}"
     unset FEATURE_SOURCE_ROOT FEATURE_RUNTIME_DIR FEATURE_POLICY_SNAPSHOT FEATURE_SELECTION \
         FEATURE_SELECTED FEATURE_SPEC_PATH FEATURE_ID FEATURE_ACTIVE FEATURE_AMBIGUOUS \
         FEATURE_TASK_CONTRACT FEATURE_TASK_HISTORY_COMPLETION FEATURE_RESUME_BASELINE
@@ -32,6 +33,9 @@ feature_workflow_begin() {
     if [[ -z "$tag" ]]; then
         feature_workflow_warning 'project identity unavailable'
         return 1
+    fi
+    if [[ -n "$bound_root" && "$bound_root" != "$root" ]]; then
+        runtime_dir=""
     fi
     state_dir="${state_dir:-${WORKSPACE_DIR:-${CLAUDE_OCTOPUS_WORKSPACE:-${HOME}/.claude-octopus}}/projects/$tag}"
     runtime_dir="${runtime_dir:-$state_dir/feature-contract}"
@@ -81,7 +85,7 @@ feature_workflow_begin() {
     # Other phases persist the feature identity before deriving task identities.
     # Policy provenance contains only a relative source and digest.
     if [[ "$FEATURE_ACTIVE" == true && "$phase" != ink && "$phase" != deliver ]]; then
-        local update_tmp update_result selection_tmp
+        local update_tmp update_result selection_tmp updated_feature_id
         update_tmp="$(mktemp "${FEATURE_RUNTIME_DIR}/policy-reference.XXXXXX")" || return 0
         if [[ -n "$FEATURE_POLICY_SNAPSHOT" ]]; then
             jq '{policy:{source:.source,digest:.digest}}' "$FEATURE_POLICY_SNAPSHOT" > "$update_tmp"
@@ -90,11 +94,15 @@ feature_workflow_begin() {
         fi
         update_result="$(feature_contract update --root "$root" --feature "$FEATURE_SELECTED" --input "$update_tmp")" || update_result='{}'
         if jq -e '.feature_id != null' <<< "$update_result" >/dev/null 2>&1; then
-            FEATURE_ID="$(jq -r '.feature_id' <<< "$update_result")"
-            export FEATURE_ID
-            selection_tmp="$(mktemp "${FEATURE_RUNTIME_DIR}/selection-update.XXXXXX")" || return 0
-            jq --arg identity "$FEATURE_ID" '.feature_id=$identity' "$FEATURE_SELECTION" > "$selection_tmp"
-            mv "$selection_tmp" "$FEATURE_SELECTION"
+            updated_feature_id="$(jq -r '.feature_id' <<< "$update_result")"
+            if selection_tmp="$(mktemp "${FEATURE_RUNTIME_DIR}/selection-update.XXXXXX")" &&
+                jq --arg identity "$updated_feature_id" '.feature_id=$identity' "$FEATURE_SELECTION" > "$selection_tmp" &&
+                mv "$selection_tmp" "$FEATURE_SELECTION"; then
+                FEATURE_ID="$updated_feature_id"
+            else
+                [[ -z "$selection_tmp" ]] || rm -f "$selection_tmp"
+                feature_workflow_warning 'selection identity could not be refreshed'
+            fi
         else
             FEATURE_ID=""
             feature_workflow_warning 'persistent task identity unavailable; using existing safe planner'
