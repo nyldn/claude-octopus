@@ -312,6 +312,10 @@ def refuse(run, pair, reason):
     with locked(run, wait=10):
         state = load(run)
         pending = state["pending"]
+        # status may already have reopened this pair from its saved manifest,
+        # and the host may even have redispatched it. Both paths must agree.
+        if pending and pair in pending.get("refused_pairs", []):
+            return True
         if stop_reason(state) or not pending or pending["pair_id"] != pair or pending["phase"] != "judging":
             apply_stop(state, stop_reason(state) or "required provider failure or cancellation")
             if state["pending"]:

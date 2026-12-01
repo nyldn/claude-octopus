@@ -448,6 +448,14 @@ class RunControlTest(unittest.TestCase):
         self.assertEqual(status['pending']['phase'],'prepared')
         self.assertEqual(status['pending']['refused_pairs'],['baseline'])
         self.assertIsNone(status['stop_reason'])
+        # The pair helper's own finalizer may run after status reopened the round.
+        self.assertTrue(module.refuse(self.run,'baseline','seat 0 refused before launch: budget'))
+        status = self.cli('status',self.run)
+        self.assertIsNone(status['stop_reason'])
+        self.assertEqual((status['pending']['phase'],status['pending']['refused_pairs']),('prepared',['baseline']))
         self.assertEqual(self.pair('baseline-2',self.original).returncode,0)
+        # A late finalizer after redispatch must not stop the run either.
+        self.assertTrue(module.refuse(self.run,'baseline','late finalizer'))
+        self.assertIsNone(self.cli('status',self.run)['stop_reason'])
 
 if __name__ == '__main__': unittest.main()
