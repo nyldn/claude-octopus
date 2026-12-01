@@ -39,16 +39,18 @@ feature_workflow_begin() {
         feature_workflow_warning 'runtime context unavailable; continuing legacy workflow'
         return 0
     }
+    # Reserve the runtime files before the resolver can allocate a new feature.
+    policy_tmp="$(mktemp "$runtime_dir/policy.XXXXXX")" || return 0
+    selection_file="$(mktemp "$runtime_dir/selection.XXXXXX")" || { rm -f "$policy_tmp"; return 0; }
     if ! selection="$(feature_contract_resolve "$root" "$name" "${OCTOPUS_FEATURE:-}" "$create")"; then
+        rm -f "$selection_file" "$policy_tmp"
         feature_workflow_warning 'feature selection unavailable'
         return 1
     fi
-    selection_file="$(mktemp "$runtime_dir/selection.XXXXXX")" || return 0
     if ! printf '%s\n' "$selection" > "$selection_file"; then
-        rm -f "$selection_file"
+        rm -f "$selection_file" "$policy_tmp"
         return 1
     fi
-    policy_tmp="$(mktemp "$runtime_dir/policy.XXXXXX")" || { rm -f "$selection_file"; return 0; }
     if feature_policy_bind "$root" "${OCTOPUS_PROJECT_POLICY:-}" > "$policy_tmp"; then
         FEATURE_POLICY_SNAPSHOT="$policy_tmp"
         jq -r '.warnings[]? | "Project policy: " + .' "$policy_tmp" >&2

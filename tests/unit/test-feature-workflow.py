@@ -175,6 +175,27 @@ test ! -e "$previous_runtime/clarifications.json"
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('feature selection unavailable', result.stderr)
 
+    def test_prepare_does_not_allocate_feature_without_runtime_files(self):
+        startup = self.base / 'block-runtime-file.sh'
+        startup.write_text('''mktemp() {
+    if [[ "${1##*/}" == "$BLOCKED_RUNTIME_FILE" ]]; then return 1; fi
+    command mktemp "$@"
+}
+''')
+        before = set(self.root.rglob('*'))
+        for blocked in ('policy.XXXXXX', 'selection.XXXXXX'):
+            with self.subTest(blocked=blocked):
+                result = subprocess.run(
+                    ['/bin/bash', str(ADAPTER), 'prepare', 'spec', 'export'], cwd=self.root,
+                    env=dict(self.env, BASH_ENV=str(startup), BLOCKED_RUNTIME_FILE=blocked),
+                    capture_output=True, text=True,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(json.loads(result.stdout),
+                                 {'schema_version': 1, 'feature': None, 'feature_context': False})
+                self.assertEqual(set(self.root.rglob('*')), before)
+                self.assertFalse(any(path.is_file() for path in (self.base / 'runtime').rglob('*')))
+
     def test_feature_mutations_require_bound_state(self):
         startup = self.base / 'block-feature-binding.sh'
         startup.write_text('''state_project_id() { return 1; }
