@@ -868,8 +868,14 @@ doctor_check_updates() {
 doctor_check_state() {
     local workflow_state_file="${STATE_FILE:-}"
     local workspace_dir; workspace_dir="$(_doctor_resolve_workspace_dir)"
-    # state.json integrity
-    if [[ -f "$workflow_state_file" ]]; then
+    # Resolve the selected path without initializing or recovering state.
+    if [[ -z "$workflow_state_file" ]] && ! workflow_state_file="$(
+        OCTOPUS_STATE_PROJECT_ROOT="${OCTOPUS_STATE_PROJECT_ROOT:-${PROJECT_ROOT:-$PWD}}" \
+            "${BASH_SOURCE[0]%/*}/../state-manager.sh" state_path 2>/dev/null
+    )"; then
+        doctor_add "state-json" "state" "fail" \
+            "Could not identify the project for workflow state" ""
+    elif [[ -f "$workflow_state_file" ]]; then
         if jq empty "$workflow_state_file" 2>/dev/null; then
             doctor_add "state-json" "state" "pass" \
                 "state.json valid" "$workflow_state_file"

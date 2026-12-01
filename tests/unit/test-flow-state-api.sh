@@ -96,6 +96,27 @@ if (
         ! grep -Fq 'Cannot identify the project for workflow state.' "$HOME/status.err"
 ); then test_pass; else test_fail "the orchestrator hashed the wrong project before using workflow state"; fi
 
+test_case "doctor checks the selected state path without attempting recovery"
+if (
+    orch="$PROJECT_ROOT/scripts/orchestrate.sh"
+    export HOME="$TEST_TMP_DIR/doctor-state-path"
+    export CLAUDE_PLUGIN_DATA="$HOME/plugin-data" OCTOPUS_WORKFLOW_STATE_DIR="$HOME/state"
+    mkdir -p "$OCTOPUS_WORKFLOW_STATE_DIR" || exit 1
+    saved="$OCTOPUS_WORKFLOW_STATE_DIR/state.json"
+    printf '{broken}\n' > "$saved" || exit 1
+    cp "$saved" "$HOME/before.json" || exit 1
+    for entry in direct flagged; do
+        args=()
+        if [[ "$entry" == flagged ]]; then args=(--dry-run); fi
+        if bash "$orch" "${args[@]}" doctor state --json > "$HOME/doctor.json" 2> "$HOME/doctor.err" ||
+           ! jq -e 'any(.results[]; .name == "state-json" and .status == "fail")' "$HOME/doctor.json" >/dev/null ||
+           ! cmp -s "$saved" "$HOME/before.json" ||
+           [[ -n "$(find "$OCTOPUS_WORKFLOW_STATE_DIR" -name 'state.json.corrupt.*' -print)" ]]; then
+            exit 1
+        fi
+    done
+); then test_pass; else test_fail "doctor skipped the selected state file or attempted recovery"; fi
+
 test_case "initial workflow state uses the project hash selected for its namespace"
 if (
     export CLAUDE_PLUGIN_DATA="$TEST_TMP_DIR/workflow-identity"
