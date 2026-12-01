@@ -424,15 +424,15 @@ if (
         "$manager" write_state_md && grep -Fxq 'Saved structured decision' "$report" &&
         cp "$report" "$project/previous.md" || exit 1
 
-    if bash -c '
-        source "$1"
-        tail() {
-            printf "Incomplete decision output\n"
-            printf "Fixture decisions read failed\n" >&2
-            return 1
-        }
-        if write_state_md; then exit 0; else exit $?; fi
-    ' test "$manager" > "$project/export.out" 2> "$project/export.err"; then
+    mkdir "$project/bin" || exit 1
+    cat > "$project/bin/tail" <<'EOF' || exit 1
+#!/bin/sh
+printf 'Incomplete decision output\n'
+printf 'Fixture decisions read failed\n' >&2
+exit 1
+EOF
+    chmod +x "$project/bin/tail" || exit 1
+    if PATH="$project/bin:$PATH" "$manager" write_state_md > "$project/export.out" 2> "$project/export.err"; then
         exit 1
     fi
     [[ ! -s "$project/export.out" ]] &&
@@ -460,7 +460,7 @@ if (
         fi
         if "$manager" write_state_md > "$project/export.out" 2> "$project/export.err" ||
            [[ -s "$project/export.out" ]] ||
-           ! grep -Fq 'Structured decisions path is not a regular file:' "$project/export.err" ||
+           ! grep -Fq 'Could not read structured decisions' "$project/export.err" ||
            ! cmp -s "$project/previous.md" "$report"; then
             exit 1
         fi
@@ -469,6 +469,30 @@ if (
     rm "$decisions" && mv "$project/saved.md" "$decisions" &&
         "$manager" write_state_md && grep -Fxq 'Saved structured decision' "$report"
 ); then test_pass; else test_fail "an unusable decisions path replaced the previous report or prevented retry"; fi
+
+test_case "Markdown export preserves the previous report when the decisions lookup is denied"
+if [[ "$(id -u)" == 0 ]]; then
+    test_skip "Root can search the fixture directory"
+elif (
+    project="$TEST_TMP_DIR/markdown-denied-decisions"
+    export OCTOPUS_WORKFLOW_STATE_DIR="$project/state"
+    manager="$PROJECT_ROOT/scripts/state-manager.sh"
+    report="$OCTOPUS_WORKFLOW_STATE_DIR/STATE.md"
+    "$manager" init_state >/dev/null && mkdir -p "$project/.octo" &&
+        printf 'Saved structured decision\n' > "$project/.octo/decisions.md" &&
+        "$manager" write_state_md && cp "$report" "$project/previous.md" || exit 1
+
+    trap 'chmod u+x "$project/.octo"' EXIT
+    chmod a-x "$project/.octo" || exit 1
+    if "$manager" write_state_md > "$project/export.out" 2> "$project/export.err"; then
+        exit 1
+    fi
+    [[ ! -s "$project/export.out" ]] &&
+        grep -Fq 'Could not read structured decisions' "$project/export.err" &&
+        cmp -s "$project/previous.md" "$report" &&
+        chmod u+x "$project/.octo" &&
+        "$manager" write_state_md && grep -Fxq 'Saved structured decision' "$report"
+); then test_pass; else test_fail "a failed decisions lookup replaced the previous report or prevented retry"; fi
 
 test_case "Markdown export retains the last report after a partial render"
 if (

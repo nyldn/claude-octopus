@@ -574,6 +574,39 @@ except OSError as exc:
 PY
 }
 
+read_structured_decisions() {
+    python3 -I - "$1" <<'PY_DECISIONS'
+import os
+from pathlib import Path
+import stat
+import subprocess
+import sys
+
+path = Path(sys.argv[1])
+try:
+    try:
+        # A FIFO must not block before the type of the open file can be checked.
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    except FileNotFoundError:
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            # A missing entry is normal. A broken link is a read failure.
+            if path.parent.is_symlink():
+                path.parent.stat()
+            print("No structured decisions recorded.")
+            sys.exit(0)
+        raise
+
+    with os.fdopen(fd, "rb") as decisions:
+        if not stat.S_ISREG(os.fstat(decisions.fileno()).st_mode):
+            raise OSError("path is not a regular file")
+        subprocess.run(["tail", "-n", "60"], stdin=decisions, check=True)
+except (OSError, subprocess.CalledProcessError) as error:
+    sys.exit(f"ERROR: Could not read structured decisions at {path}: {error}")
+PY_DECISIONS
+}
+
 # v8.14.0: Generate human-readable STATE.md from state.json
 write_state_md() (
     if state_file_missing; then
@@ -618,16 +651,8 @@ write_state_md() (
         elif type != "object" then error("Expected a workflow phase context object")
         else to_entries[] | select(.value != null) | "### \(.key | ascii_upcase)\n\(.value)\n" end' <<< "$state_json") || return 1
 
-    local rendered_report updated_at structured_decisions="No structured decisions recorded."
-    local structured_decisions_file="$STATE_DIR/../.octo/decisions.md"
-    if [[ -e "$structured_decisions_file" || -L "$structured_decisions_file" ]]; then
-        if [[ ! -f "$structured_decisions_file" ]]; then
-            printf 'ERROR: Structured decisions path is not a regular file: %s\n' "$structured_decisions_file" >&2
-            return 1
-        fi
-        structured_decisions=$(tail -n 60 < "$structured_decisions_file") || return 1
-    fi
-
+    local rendered_report updated_at structured_decisions
+    structured_decisions=$(read_structured_decisions "$STATE_DIR/../.octo/decisions.md") || return 1
     updated_at=$(date -u +%Y-%m-%dT%H:%M:%SZ) || return 1
     if ! rendered_report=$(cat << STATEMD
 # Project State
