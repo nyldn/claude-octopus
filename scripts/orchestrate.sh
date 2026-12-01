@@ -2413,7 +2413,7 @@ if [[ "$OCTOPUS_ARTIFACT_READ_ONLY" != "true" && "$COMMAND" != "help" && "$COMMA
     if [[ "$COMMAND" == "init-workflow" && "${1:-}" != "--help" && "${1:-}" != "-h" ]]; then
         check_first_run >&2 || true
         # The compound bundle signals that the workflow is ready to proceed.
-        if ! init_state >&2; then
+        if ! init_state >/dev/null; then
             log ERROR "Could not initialize workflow state in $STATE_DIR"
             exit 1
         fi
