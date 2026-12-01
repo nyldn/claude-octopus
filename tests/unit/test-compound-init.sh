@@ -171,6 +171,7 @@ if (
 
 test_case "init-workflow completes with a full stderr pipe in CI"
 if (
+    unset OCTOPUS_PROJECT_DIR CLAUDE_PROJECT_DIR
     hide_local_providers
     python3 -I - "$TEST_TMP_DIR" "$BASH" "$PROJECT_ROOT/scripts/orchestrate.sh" <<'PYTEST'
 import json
@@ -223,5 +224,31 @@ for blocked in (False, True):
         os.close(writer)
 PYTEST
 ); then test_pass; else test_fail "a full diagnostics pipe prevented initialization or its response"; fi
+
+test_case "init-workflow completes when its local diagnostic log cannot be written"
+if [[ ! -c /dev/full ]]; then
+    test_skip "requires /dev/full"
+elif (
+    unset CI GITHUB_ACTIONS GITLAB_CI JENKINS_URL CLAUDE_CODE_DISABLE_BACKGROUND_TASKS
+    export HOME="$TEST_TMP_DIR/unwritable-log-home"
+    export CLAUDE_PLUGIN_DATA="$HOME/plugin-data"
+    export OCTOPUS_WORKFLOW_STATE_DIR="$HOME/workflow"
+    marker="$HOME/.claude-octopus/.config-reload-signal"
+    mkdir -p "${marker%/*}" && touch "$marker" || exit 1
+    mktemp() {
+        local temp_path
+        temp_path="$(command mktemp "$@")" || return 1
+        if [[ "${1:-}" == -d && "${2:-}" == */claude-octopus.XXXXXX ]]; then
+            ln -s /dev/full "$temp_path/init-workflow.log" || return 1
+        fi
+        printf '%s\n' "$temp_path"
+    }
+    export -f mktemp
+    cd "$HOME" &&
+        "$BASH" "$PROJECT_ROOT/scripts/orchestrate.sh" init-workflow tangle > "$HOME/bundle.json" 2> "$HOME/bundle.err" &&
+        jq -es 'length == 1 and .[0].workflow == "tangle"' "$HOME/bundle.json" >/dev/null &&
+        jq -e 'type == "object"' "$OCTOPUS_WORKFLOW_STATE_DIR/state.json" >/dev/null &&
+        [[ ! -e "$marker" ]]
+); then test_pass; else test_fail "a local diagnostic write prevented the bundle or config reload"; fi
 
 test_summary

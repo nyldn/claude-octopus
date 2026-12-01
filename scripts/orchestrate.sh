@@ -669,7 +669,7 @@ if [[ "$_octo_capture_init_diagnostics" == true ]]; then
     exec 8>&2 || exec 8>/dev/null
     exec >"$OCTOPUS_TMP_DIR/init-workflow.log" 2>&1
     _octo_init_output_fd=7
-    printf '%s' "$_octo_plugin_root_warning" >&2
+    printf '%s' "$_octo_plugin_root_warning" >&2 || true
 fi
 # Subshells can re-arm these handlers: `$(trap -p TERM)` inside a subshell
 # reports the parent's trap, and helpers that save and restore traps install
@@ -1111,7 +1111,7 @@ log() {
         WARN)  printf '%b[%s]%b %bWARN%b: %s\n' "$BLUE" "$_LOG_TS" "$NC" "$YELLOW" "$NC" "$*" >&2 ;;
         ERROR) printf '%b[%s]%b %bERROR%b: %s\n' "$BLUE" "$_LOG_TS" "$NC" "$RED" "$NC" "$*" >&2 ;;
         DEBUG) printf '%b[%s]%b %bDEBUG%b: %s\n' "$BLUE" "$_LOG_TS" "$NC" "$CYAN" "$NC" "$*" >&2 ;;
-    esac
+    esac || [[ "${_octo_capture_init_diagnostics:-false}" == true ]]
 }
 
 # Standard error handling functions
