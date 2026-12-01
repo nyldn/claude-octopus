@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [11.32.0] - 2026-12-01
+
 ### Added
 
 - `OCTOPUS_REFINEMENT_CONTEXT_BUDGET` sets the input budget for Refine judges.
