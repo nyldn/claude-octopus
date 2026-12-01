@@ -51,6 +51,30 @@ if declare -f octo_require_supported_workflow_host >/dev/null 2>&1; then
     octo_require_supported_workflow_host "$_octo_early_command" "${_octo_early_args[$((_octo_early_index + 1))]:-}" || exit $?
 fi
 
+# Resolve the project for both diagnostics and workflows. The argument parser
+# can still override this selection with -d/--dir.
+resolve_orchestrator_project_root() {
+    PROJECT_ROOT="$PWD"
+    if [[ -n "${OCTOPUS_PROJECT_DIR:-}" ]]; then
+        PROJECT_ROOT="$OCTOPUS_PROJECT_DIR"
+        return
+    fi
+
+    local physical_pwd
+    physical_pwd="$(pwd -P)" || return 1
+    case "$physical_pwd" in
+        "$PLUGIN_DIR"|"$PLUGIN_DIR"/*)
+            if [[ -n "${CLAUDE_PROJECT_DIR:-}" && -d "$CLAUDE_PROJECT_DIR" ]]; then
+                PROJECT_ROOT="$CLAUDE_PROJECT_DIR"
+            elif [[ "${1:-}" == warn ]]; then
+                printf 'WARN: orchestrate.sh invoked from inside the plugin install (%s).\n' "$physical_pwd" >&2
+                printf 'WARN: dispatched providers will be sandboxed here and cannot read your project files.\n' >&2
+                printf 'WARN: run from your project directory, or pass -d <project-dir> / set OCTOPUS_PROJECT_DIR.\n' >&2
+            fi
+            ;;
+    esac
+}
+
 # Diagnostics and repair do not need the 70+ workflow libraries loaded below.
 # Dispatch them before those libraries initialize state, event logs, or probes.
 if [[ "${BASH_SOURCE[0]}" == "${0}" && "$_octo_early_index" -eq 0 ]]; then
@@ -75,7 +99,13 @@ if [[ "${BASH_SOURCE[0]}" == "${0}" && "$_octo_early_index" -eq 0 ]]; then
                 esac
             fi
             ;;
-        doctor) exec bash "${SCRIPT_DIR}/doctor.sh" "${_octo_early_tail[@]}" ;;
+        doctor)
+            if [[ -z "${OCTOPUS_STATE_PROJECT_ROOT:-}" ]]; then
+                resolve_orchestrator_project_root
+                export OCTOPUS_STATE_PROJECT_ROOT="$PROJECT_ROOT"
+            fi
+            exec bash "${SCRIPT_DIR}/doctor.sh" "${_octo_early_tail[@]}"
+            ;;
         capabilities) exec bash "${SCRIPT_DIR}/capabilities.sh" "${_octo_early_tail[@]}" ;;
         cache-check|check-cache) exec bash "${SCRIPT_DIR}/cache-check.sh" "${_octo_early_tail[@]}" ;;
         security-audit) exec bash "${SCRIPT_DIR}/security-audit.sh" "${_octo_early_tail[@]}" ;;
@@ -148,30 +178,7 @@ OCTOPUS_TANGLE_REQUIRE_CLEAN_BASELINE="${OCTOPUS_TANGLE_REQUIRE_CLEAN_BASELINE:-
 OCTOPUS_TANGLE_RUN_WORKTREE="${OCTOPUS_TANGLE_RUN_WORKTREE:-true}"
 export OCTOPUS_TANGLE_REQUIRE_CLEAN_BASELINE OCTOPUS_TANGLE_RUN_WORKTREE
 
-# Workspace location — the directory whose files dispatched providers must read.
-# Callers historically `cd` into the plugin install before invoking orchestrate.sh,
-# which sandboxed providers to the plugin
-# checkout instead of the user's project, so no provider could read project files.
-# Resolution order: OCTOPUS_PROJECT_DIR > CLAUDE_PROJECT_DIR (when PWD is inside
-# the plugin install) > PWD. The -d/--dir flag still overrides at arg parse.
-PROJECT_ROOT="${PWD}"
-if [[ -n "${OCTOPUS_PROJECT_DIR:-}" ]]; then
-    PROJECT_ROOT="${OCTOPUS_PROJECT_DIR}"
-else
-    _octo_pwd_phys="$(pwd -P)"
-    case "${_octo_pwd_phys}" in
-        "${PLUGIN_DIR}"|"${PLUGIN_DIR}"/*)
-            if [[ -n "${CLAUDE_PROJECT_DIR:-}" && -d "${CLAUDE_PROJECT_DIR}" ]]; then
-                PROJECT_ROOT="${CLAUDE_PROJECT_DIR}"
-            else
-                printf 'WARN: orchestrate.sh invoked from inside the plugin install (%s).\n' "${_octo_pwd_phys}" >&2
-                printf 'WARN: dispatched providers will be sandboxed here and cannot read your project files.\n' >&2
-                printf 'WARN: run from your project directory, or pass -d <project-dir> / set OCTOPUS_PROJECT_DIR.\n' >&2
-            fi
-            ;;
-    esac
-    unset _octo_pwd_phys
-fi
+resolve_orchestrator_project_root warn
 
 # Source state manager utilities before selecting a state path.
 _octo_defer_workflow_state_paths=true

@@ -159,6 +159,42 @@ if (
         [[ -z "$(find "$WORKSPACE_DIR" -name 'state.json.corrupt.*' -print)" ]]
 ); then test_pass; else test_fail "doctor used different workspaces for diagnostics or modified corrupt state"; fi
 
+test_case "both Doctor entry points honor the selected project directory"
+if (
+    orch="$PROJECT_ROOT/scripts/orchestrate.sh"
+    manager="$PROJECT_ROOT/scripts/state-manager.sh"
+    export HOME="$TEST_TMP_DIR/doctor-selected-project"
+    export CLAUDE_PLUGIN_DATA="$HOME/plugin-data"
+    unset OCTOPUS_STATE_PROJECT_ROOT OCTOPUS_WORKFLOW_STATE_DIR STATE_FILE
+    mkdir -p "$HOME/selected" "$HOME/other" || exit 1
+    saved="$(OCTOPUS_STATE_PROJECT_ROOT="$HOME/selected" "$BASH" "$manager" state_path)" || exit 1
+    mkdir -p "$(dirname "$saved")" || exit 1
+    printf '{broken}\n' > "$saved" || exit 1
+    cp "$saved" "$HOME/before.json" || exit 1
+    cd "$PROJECT_ROOT" || exit 1
+
+    for project_source in explicit host; do
+        if [[ "$project_source" == explicit ]]; then
+            export OCTOPUS_PROJECT_DIR="$HOME/selected" CLAUDE_PROJECT_DIR="$HOME/other"
+        else
+            unset OCTOPUS_PROJECT_DIR
+            export CLAUDE_PROJECT_DIR="$HOME/selected"
+        fi
+        for entry in direct flagged; do
+            args=("$orch")
+            if [[ "$entry" == flagged ]]; then args+=(--dry-run); fi
+            if "$BASH" "${args[@]}" doctor state --json > "$HOME/doctor.json" 2> "$HOME/doctor.err" ||
+               ! jq -e --arg saved "$saved" '
+                   any(.results[]; .name == "state-json" and .status == "fail" and (.detail | startswith($saved)))
+               ' "$HOME/doctor.json" >/dev/null; then
+                exit 1
+            fi
+        done
+    done
+    cmp -s "$saved" "$HOME/before.json" &&
+        [[ -z "$(find "$CLAUDE_PLUGIN_DATA" -name 'state.json.corrupt.*' -print)" ]]
+); then test_pass; else test_fail "Doctor ignored the selected project directory or modified corrupt state"; fi
+
 test_case "initial workflow state uses the project hash selected for its namespace"
 if (
     export CLAUDE_PLUGIN_DATA="$TEST_TMP_DIR/workflow-identity"
