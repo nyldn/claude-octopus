@@ -78,14 +78,9 @@ if (
     done
 ); then test_pass; else test_fail "workflow initialization did not leave valid state and clean JSON output"; fi
 
-test_case "init-workflow returns its bundle with read-only stderr or a broken diagnostics pipe"
+test_case "init-workflow keeps its exit status and stdout contract when diagnostics cannot be written"
 if (
-    export HOME="$TEST_TMP_DIR/read-only-stderr-home"
-    export CLAUDE_PLUGIN_DATA="$HOME/plugin-data"
-    export OCTOPUS_WORKFLOW_STATE_DIR="$HOME/workflow"
     unset CI GITHUB_ACTIONS GITLAB_CI JENKINS_URL CLAUDE_CODE_DISABLE_BACKGROUND_TASKS
-    mkdir -p "$HOME" || exit 1
-    cd "$HOME" || exit 1
     command() {
         if [[ "$#" == 2 && "$1" == -v ]]; then
             case "$2" in
@@ -95,26 +90,121 @@ if (
         builtin command "$@"
     }
     export -f command
-    "$BASH" "$PROJECT_ROOT/scripts/orchestrate.sh" init-workflow tangle \
-        > "$HOME/bundle.json" 2< /dev/null &&
-        jq -es 'length == 1 and .[0].workflow == "tangle"' "$HOME/bundle.json" >/dev/null &&
-        jq -e 'type == "object"' "$OCTOPUS_WORKFLOW_STATE_DIR/state.json" >/dev/null || exit 1
-
-    printf '%s\n' 'corrupt state' > "$OCTOPUS_WORKFLOW_STATE_DIR/state.json" || exit 1
-    python3 -I - "$BASH" "$PROJECT_ROOT/scripts/orchestrate.sh" init-workflow tangle \
-        > "$HOME/recovery.json" <<'PY' || exit 1
+    python3 -I - "$TEST_TMP_DIR" "$BASH" "$PROJECT_ROOT/scripts/orchestrate.sh" <<'PYTEST'
+import json
 import os
+from pathlib import Path
 import subprocess
 import sys
 
+root = Path(sys.argv[1])
+bash, orchestrator = sys.argv[2:]
+for name, mode, corrupt, blocked in (
+    ("first-run-hint", "writable", False, False),
+    ("read-only-stderr", "read-only", False, False),
+    ("closed-recovery-pipe", "closed-pipe", True, False),
+    ("closed-failure-pipe", "closed-pipe", False, True),
+):
+    home = root / name
+    state = home / "workflow" / "state.json"
+    state.parent.mkdir(parents=True)
+    if corrupt:
+        state.write_text("corrupt state\n")
+    if blocked:
+        state.mkdir()
+        (state / "sentinel").write_text("keep")
+    env = dict(os.environ, HOME=str(home), CLAUDE_PLUGIN_DATA=str(home / "plugin-data"),
+               OCTOPUS_WORKFLOW_STATE_DIR=str(state.parent))
+    diagnostic_path = home / "diagnostics"
+    if mode == "closed-pipe":
+        reader, writer = os.pipe()
+        os.close(reader)
+        diagnostics = os.fdopen(writer, "wb")
+    elif mode == "read-only":
+        diagnostic_path.touch()
+        diagnostics = diagnostic_path.open("r")
+    else:
+        diagnostics = diagnostic_path.open("w")
+    with diagnostics:
+        result = subprocess.run(
+            [bash, orchestrator, "--dir", str(home), "init-workflow", "tangle"],
+            cwd=home, env=env, stderr=diagnostics, stdout=subprocess.PIPE, timeout=30,
+        )
+    assert result.returncode == int(blocked), f"{name}: exit {result.returncode}"
+    if blocked:
+        assert not result.stdout, f"{name}: unexpected bundle"
+        assert (state / "sentinel").read_text() == "keep", name
+        continue
+    assert json.loads(result.stdout)["workflow"] == "tangle", name
+    assert isinstance(json.loads(state.read_text()), dict), name
+    if mode == "writable":
+        assert "First time?" in (home / "diagnostics").read_text(), name
+    if corrupt:
+        archives = list(state.parent.glob("state.json.corrupt.*"))
+        assert len(archives) == 1 and archives[0].read_text() == "corrupt state\n", name
+PYTEST
+); then test_pass; else test_fail "a diagnostics sink changed initialization or its response"; fi
+
+test_case "a full diagnostics pipe does not hold up workflow state publication"
+if (
+    export HOME="$TEST_TMP_DIR/full-stderr"
+    export CLAUDE_PLUGIN_DATA="$HOME/plugin-data"
+    export OCTOPUS_WORKFLOW_STATE_DIR="$HOME/workflow"
+    mkdir -p "$OCTOPUS_WORKFLOW_STATE_DIR" || exit 1
+    printf '%s\n' 'corrupt state' > "$OCTOPUS_WORKFLOW_STATE_DIR/state.json" || exit 1
+    python3 -I - "$BASH" "$PROJECT_ROOT/scripts/orchestrate.sh" <<'PYTEST'
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+
+state = Path(os.environ["OCTOPUS_WORKFLOW_STATE_DIR"]) / "state.json"
 reader, writer = os.pipe()
-os.close(reader)
-with os.fdopen(writer, "wb") as stderr:
-    subprocess.run(sys.argv[1:], stderr=stderr, check=True, timeout=15)
-PY
-    jq -es 'length == 1 and .[0].workflow == "tangle"' "$HOME/recovery.json" >/dev/null &&
-        jq -e 'type == "object"' "$OCTOPUS_WORKFLOW_STATE_DIR/state.json" >/dev/null &&
-        grep -Fxq 'corrupt state' "$OCTOPUS_WORKFLOW_STATE_DIR"/state.json.corrupt.*
-); then test_pass; else test_fail "unwritable diagnostics turned a valid initialization into failure"; fi
+try:
+    os.set_blocking(writer, False)
+    for chunk in (b"x" * 4096, b"x"):
+        try:
+            while True:
+                os.write(writer, chunk)
+        except BlockingIOError:
+            pass
+    os.set_blocking(writer, True)
+    with subprocess.Popen(
+        [*sys.argv[1:], "--dir", os.environ["HOME"], "init-workflow", "tangle"],
+        cwd=os.environ["HOME"], stderr=writer, stdout=subprocess.PIPE,
+    ) as process:
+        try:
+            deadline = time.monotonic() + 15
+            while True:
+                try:
+                    content = state.read_bytes()
+                except FileNotFoundError:
+                    content = b""
+                if content and content != b"corrupt state\n":
+                    assert isinstance(json.loads(content), dict)
+                    break
+                assert process.poll() is None, f"early exit {process.returncode}"
+                assert time.monotonic() < deadline, "state publication waited for diagnostics"
+                time.sleep(0.05)
+        finally:
+            # Release the writer even if a test assertion fails.
+            os.close(reader)
+            reader = None
+            try:
+                output, _ = process.communicate(timeout=15)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.communicate()
+                raise
+        assert process.returncode == 0, process.returncode
+        assert json.loads(output)["workflow"] == "tangle"
+finally:
+    if reader is not None:
+        os.close(reader)
+    os.close(writer)
+PYTEST
+); then test_pass; else test_fail "diagnostics prevented publishing recovered state"; fi
 
 test_summary
