@@ -473,6 +473,153 @@ if (
         cmp -s "$TEST_TMP_DIR/previous-render.md" "$OCTOPUS_WORKFLOW_STATE_DIR/STATE.md"
 ); then test_pass; else test_fail "a failed render replaced the previous report"; fi
 
+test_case "Markdown export preserves the previous report when a saved section cannot render"
+if (
+    export OCTOPUS_WORKFLOW_STATE_DIR="$TEST_TMP_DIR/markdown-section-failure"
+    manager="$PROJECT_ROOT/scripts/state-manager.sh"
+    saved="$OCTOPUS_WORKFLOW_STATE_DIR/state.json"
+    report="$OCTOPUS_WORKFLOW_STATE_DIR/STATE.md"
+    "$manager" init_state >/dev/null && "$manager" write_state_md || exit 1
+    cp "$report" "$TEST_TMP_DIR/report-before-section-failure" || exit 1
+
+    for invalid in '{"metrics":{"provider_usage":[]}}' \
+        '{"decisions":{"unexpected":{}}}' \
+        '{"decisions":[{"decision":"partial output"},"invalid"]}' \
+        '{"decisions":[null]}' '{"blockers":[null]}' \
+        '{"blockers":"invalid"}' '{"context":false}'; do
+        printf '%s\n' "$invalid" > "$saved" || exit 1
+        if "$manager" write_state_md > "$TEST_TMP_DIR/section.out" 2> "$TEST_TMP_DIR/section.err" ||
+           [[ -s "$TEST_TMP_DIR/section.out" || ! -s "$TEST_TMP_DIR/section.err" ]] ||
+           ! cmp -s "$TEST_TMP_DIR/report-before-section-failure" "$report" ||
+           [[ "$(cat "$saved")" != "$invalid" ]]; then
+            printf 'Could not preserve the report after a section render error for %s\n' "$invalid"
+            exit 1
+        fi
+    done
+); then test_pass; else test_fail "a failed section render replaced the previous report"; fi
+
+test_case "Markdown export still accepts missing and null sections in legacy state"
+if (
+    export OCTOPUS_WORKFLOW_STATE_DIR="$TEST_TMP_DIR/markdown-legacy-sections"
+    manager="$PROJECT_ROOT/scripts/state-manager.sh"
+    report="$OCTOPUS_WORKFLOW_STATE_DIR/STATE.md"
+    mkdir -p "$OCTOPUS_WORKFLOW_STATE_DIR" || exit 1
+    printf '%s\n' '{"current_workflow":"develop","context":null,"blockers":null}' \
+        > "$OCTOPUS_WORKFLOW_STATE_DIR/state.json" || exit 1
+    "$manager" write_state_md &&
+        grep -Fxq -- '- **Workflow:** develop' "$report" &&
+        grep -Fxq 'None tracked.' "$report" &&
+        grep -Fxq 'None yet.' "$report" &&
+        grep -Fxq 'None.' "$report" &&
+        grep -Fxq 'No context captured yet.' "$report"
+); then test_pass; else test_fail "Markdown export rejected legacy state or lost its defaults"; fi
+
+test_case "Markdown export preserves the previous report when its clock fails"
+if (
+    export OCTOPUS_WORKFLOW_STATE_DIR="$TEST_TMP_DIR/markdown-clock-failure"
+    manager="$PROJECT_ROOT/scripts/state-manager.sh"
+    report="$OCTOPUS_WORKFLOW_STATE_DIR/STATE.md"
+    "$manager" init_state >/dev/null || exit 1
+    printf 'Previous report\n' > "$report" || exit 1
+    cp "$report" "$TEST_TMP_DIR/report-before-clock-failure" || exit 1
+
+    if bash -c '
+        source "$1"
+        date() { printf "Fixture clock unavailable\n" >&2; return 1; }
+        if write_state_md; then exit 0; else exit $?; fi
+    ' test "$manager" > "$TEST_TMP_DIR/clock.out" 2> "$TEST_TMP_DIR/clock.err"; then
+        exit 1
+    fi
+    [[ ! -s "$TEST_TMP_DIR/clock.out" ]] &&
+        grep -Fxq 'Fixture clock unavailable' "$TEST_TMP_DIR/clock.err" &&
+        cmp -s "$TEST_TMP_DIR/report-before-clock-failure" "$report" &&
+        "$manager" write_state_md &&
+        grep -Eq '^\*\*Last updated:\*\* [0-9]{4}-[0-9]{2}-[0-9]{2}T' "$report"
+); then test_pass; else test_fail "a failed clock replaced the previous report or prevented retry"; fi
+
+test_case "Markdown export preserves the previous report when reading structured decisions fails"
+if (
+    project="$TEST_TMP_DIR/markdown-structured-decisions"
+    export OCTOPUS_WORKFLOW_STATE_DIR="$project/state"
+    manager="$PROJECT_ROOT/scripts/state-manager.sh"
+    report="$OCTOPUS_WORKFLOW_STATE_DIR/STATE.md"
+    "$manager" init_state >/dev/null && "$manager" write_state_md &&
+        grep -Fxq 'No structured decisions recorded.' "$report" || exit 1
+    mkdir -p "$project/.octo" &&
+        printf 'Saved structured decision\n' > "$project/.octo/decisions.md" &&
+        "$manager" write_state_md && grep -Fxq 'Saved structured decision' "$report" &&
+        cp "$report" "$project/previous.md" || exit 1
+
+    mkdir "$project/bin" || exit 1
+    cat > "$project/bin/tail" <<'EOF' || exit 1
+#!/bin/sh
+printf 'Incomplete decision output\n'
+printf 'Fixture decisions read failed\n' >&2
+exit 1
+EOF
+    chmod +x "$project/bin/tail" || exit 1
+    if PATH="$project/bin:$PATH" "$manager" write_state_md > "$project/export.out" 2> "$project/export.err"; then
+        exit 1
+    fi
+    [[ ! -s "$project/export.out" ]] &&
+        grep -Fxq 'Fixture decisions read failed' "$project/export.err" &&
+        cmp -s "$project/previous.md" "$report" &&
+        "$manager" write_state_md && grep -Fxq 'Saved structured decision' "$report"
+); then test_pass; else test_fail "a failed decisions read replaced the previous report or prevented retry"; fi
+
+test_case "Markdown export preserves the previous report when the decisions path is unusable"
+if (
+    project="$TEST_TMP_DIR/markdown-unusable-decisions"
+    export OCTOPUS_WORKFLOW_STATE_DIR="$project/state"
+    manager="$PROJECT_ROOT/scripts/state-manager.sh"
+    report="$OCTOPUS_WORKFLOW_STATE_DIR/STATE.md"
+    decisions="$project/.octo/decisions.md"
+    "$manager" init_state >/dev/null && mkdir -p "$project/.octo" &&
+        printf 'Saved structured decision\n' > "$decisions" &&
+        "$manager" write_state_md && cp "$report" "$project/previous.md" &&
+        mv "$decisions" "$project/saved.md" || exit 1
+
+    mkdir "$decisions" || exit 1
+    for invalid_path in directory dangling-link; do
+        if [[ "$invalid_path" == dangling-link ]]; then
+            rmdir "$decisions" && ln -s missing.md "$decisions" || exit 1
+        fi
+        if "$manager" write_state_md > "$project/export.out" 2> "$project/export.err" ||
+           [[ -s "$project/export.out" ]] ||
+           ! grep -Fq 'Could not read structured decisions' "$project/export.err" ||
+           ! cmp -s "$project/previous.md" "$report"; then
+            exit 1
+        fi
+    done
+
+    rm "$decisions" && mv "$project/saved.md" "$decisions" &&
+        "$manager" write_state_md && grep -Fxq 'Saved structured decision' "$report"
+); then test_pass; else test_fail "an unusable decisions path replaced the previous report or prevented retry"; fi
+
+test_case "Markdown export preserves the previous report when the decisions lookup is denied"
+if [[ "$(id -u)" == 0 ]]; then
+    test_skip "Root can search the fixture directory"
+elif (
+    project="$TEST_TMP_DIR/markdown-denied-decisions"
+    export OCTOPUS_WORKFLOW_STATE_DIR="$project/state"
+    manager="$PROJECT_ROOT/scripts/state-manager.sh"
+    report="$OCTOPUS_WORKFLOW_STATE_DIR/STATE.md"
+    "$manager" init_state >/dev/null && mkdir -p "$project/.octo" &&
+        printf 'Saved structured decision\n' > "$project/.octo/decisions.md" &&
+        "$manager" write_state_md && cp "$report" "$project/previous.md" || exit 1
+
+    trap 'chmod u+x "$project/.octo"' EXIT
+    chmod a-x "$project/.octo" || exit 1
+    if "$manager" write_state_md > "$project/export.out" 2> "$project/export.err"; then
+        exit 1
+    fi
+    [[ ! -s "$project/export.out" ]] &&
+        grep -Fq 'Could not read structured decisions' "$project/export.err" &&
+        cmp -s "$project/previous.md" "$report" &&
+        chmod u+x "$project/.octo" &&
+        "$manager" write_state_md && grep -Fxq 'Saved structured decision' "$report"
+); then test_pass; else test_fail "a failed decisions lookup replaced the previous report or prevented retry"; fi
+
 test_case "Markdown export retains the last report after a partial render"
 if (
     export OCTOPUS_WORKFLOW_STATE_DIR="$TEST_TMP_DIR/markdown-write-failure"
