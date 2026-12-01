@@ -10,6 +10,93 @@ mkdir -p "$TEST_TMP_DIR/project"
 cd "$TEST_TMP_DIR/project"
 "$STATE" init_project >/dev/null
 
+test_case "workflow state rejects failed, empty, or partial project hashes before selecting a namespace"
+if (
+    manager="$PROJECT_ROOT/scripts/state-manager.sh"
+    export CLAUDE_PLUGIN_DATA="$TEST_TMP_DIR/workflow-namespace"
+    unset OCTOPUS_WORKFLOW_STATE_DIR
+    shared="$CLAUDE_PLUGIN_DATA/projects"
+    mkdir -p "$shared/partial" || exit 1
+    printf '%s\n' '{"context":{"define":"preserved"}}' > "$shared/state.json" || exit 1
+    cp "$shared/state.json" "$shared/partial/state.json" || exit 1
+    cp "$shared/state.json" "$TEST_TMP_DIR/namespace-before.json" || exit 1
+
+    sha256sum() {
+        case "$OCTO_TEST_HASH_MODE" in
+            failed) return 23 ;;
+            empty) return 0 ;;
+            partial) printf 'partial  -\n'; return 23 ;;
+        esac
+    }
+    export -f sha256sum
+    for OCTO_TEST_HASH_MODE in failed empty partial; do
+        export OCTO_TEST_HASH_MODE
+        if bash "$manager" update_context define wrong > "$TEST_TMP_DIR/namespace.out" 2> "$TEST_TMP_DIR/namespace.err" ||
+           [[ -s "$TEST_TMP_DIR/namespace.out" ]] ||
+           ! grep -Fq 'Cannot identify the project for workflow state.' "$TEST_TMP_DIR/namespace.err" ||
+           ! cmp -s "$shared/state.json" "$TEST_TMP_DIR/namespace-before.json" ||
+           ! cmp -s "$shared/partial/state.json" "$TEST_TMP_DIR/namespace-before.json" ||
+           [[ -e "$shared/state.json.backup" || -e "$shared/partial/state.json.backup" ]]; then
+            exit 1
+        fi
+    done
+
+    explicit="$TEST_TMP_DIR/explicit-state"
+    [[ "$(OCTOPUS_WORKFLOW_STATE_DIR="$explicit" bash "$manager" state_path)" == "$explicit/state.json" ]] || exit 1
+    OCTOPUS_WORKFLOW_STATE_DIR="$explicit" source "$manager" || exit 1
+    unset OCTOPUS_WORKFLOW_STATE_DIR
+    if source "$manager"; then
+        exit 1
+    fi
+    [[ -z "${STATE_DIR:-}${STATE_FILE:-}${BACKUP_FILE:-}" ]]
+); then test_pass; else test_fail "a bad project hash selected workflow state or overrode an explicit directory"; fi
+
+test_case "the orchestrator rejects an invalid identity for the project selected by --dir"
+if (
+    export HOME="$TEST_TMP_DIR/orchestrator-namespace-home"
+    export CLAUDE_PLUGIN_DATA="$HOME/plugin-data" OCTO_TEST_PROJECT="$HOME/target"
+    unset OCTOPUS_WORKFLOW_STATE_DIR OCTOPUS_STATE_PROJECT_ROOT
+    shared="$CLAUDE_PLUGIN_DATA/projects/state.json"
+    mkdir -p "$OCTO_TEST_PROJECT" "$(dirname "$shared")" || exit 1
+    printf '%s\n' '{"context":{"define":"preserved"}}' > "$shared" || exit 1
+    cp "$shared" "$HOME/before.json" || exit 1
+
+    sha256sum() {
+        local identity
+        identity=$(cat) || return 1
+        if [[ "$identity" == *"|$OCTO_TEST_PROJECT" ]]; then
+            return 23
+        fi
+        printf '%s' "$identity" | command sha256sum
+    }
+    export -f sha256sum
+    if bash "$PROJECT_ROOT/scripts/orchestrate.sh" --dry-run --dir "$OCTO_TEST_PROJECT" status \
+        > "$HOME/status.out" 2> "$HOME/status.err"; then
+        exit 1
+    fi
+    grep -Fq 'Cannot identify the project for workflow state.' "$HOME/status.err" &&
+        cmp -s "$shared" "$HOME/before.json" && [[ ! -e "$shared.backup" ]]
+); then test_pass; else test_fail "the orchestrator accepted a failed selected-project hash"; fi
+
+test_case "initial workflow state uses the project hash selected for its namespace"
+if (
+    export CLAUDE_PLUGIN_DATA="$TEST_TMP_DIR/workflow-identity"
+    unset OCTOPUS_WORKFLOW_STATE_DIR
+    manager="$PROJECT_ROOT/scripts/state-manager.sh"
+    export OCTO_TEST_HASH_MARKER="$TEST_TMP_DIR/workflow-hash-called"
+    sha256sum() {
+        if [[ -e "$OCTO_TEST_HASH_MARKER" ]]; then
+            printf 'second-identity  -\n'
+        else
+            touch "$OCTO_TEST_HASH_MARKER" || return 1
+            printf 'first-identity  -\n'
+        fi
+    }
+    export -f sha256sum
+    bash "$manager" init_state >/dev/null &&
+        jq -e '.project_id == "first-identity"' "$CLAUDE_PLUGIN_DATA/projects/first-identity/state.json" >/dev/null
+); then test_pass; else test_fail "the saved project ID disagreed with the selected namespace"; fi
+
 test_case "workflow update_state command records phase and history"
 if "$STATE" update_state --phase 1 --position Discovery --status complete --history 'Discover phase completed' >/dev/null 2>&1 &&
    [[ "$("$STATE" get_phase_status 1)" == complete ]] &&

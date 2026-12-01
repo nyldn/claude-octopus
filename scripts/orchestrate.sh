@@ -2396,10 +2396,12 @@ if [[ "$OCTOPUS_ARTIFACT_READ_ONLY" != "true" && "$COMMAND" != "help" && "$COMMA
     # Project-local persistence remains an explicit opt-in.
     OCTOPUS_STATE_PROJECT_ROOT="$PROJECT_ROOT"
     if [[ -z "${OCTOPUS_WORKFLOW_STATE_DIR:-}" ]]; then
-        OCTOPUS_WORKFLOW_STATE_DIR="${WORKSPACE_DIR}/projects/$(state_project_id "$PROJECT_ROOT")"
+        configure_project_state_paths "$WORKSPACE_DIR" "$PROJECT_ROOT" || exit 1
+        OCTOPUS_WORKFLOW_STATE_DIR="$STATE_DIR"
+    else
+        configure_state_paths "$OCTOPUS_WORKFLOW_STATE_DIR"
     fi
     export OCTOPUS_STATE_PROJECT_ROOT OCTOPUS_WORKFLOW_STATE_DIR
-    configure_state_paths "$OCTOPUS_WORKFLOW_STATE_DIR"
     init_state 2>/dev/null || true
 
     # v8.29.0: Check if ConfigChange hook signaled settings were modified

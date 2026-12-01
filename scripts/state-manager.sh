@@ -15,6 +15,7 @@ configure_state_paths() {
     STATE_DIR="${1:-.claude-octopus}"
     STATE_FILE="$STATE_DIR/state.json"
     BACKUP_FILE="$STATE_DIR/state.json.backup"
+    _octopus_workflow_project_id="${2:-}"
 }
 
 # Resolve the persistent host workspace identically for standalone commands and
@@ -38,26 +39,36 @@ state_project_id() {
     identity="${remote}|${resolved_root}"
 
     if command -v sha256sum >/dev/null 2>&1; then
-        digest="$(printf '%s' "$identity" | sha256sum | awk '{print $1}')"
+        digest="$(printf '%s' "$identity" | sha256sum | awk '{print $1}')" || return 1
     elif command -v shasum >/dev/null 2>&1; then
-        digest="$(printf '%s' "$identity" | shasum -a 256 | awk '{print $1}')"
+        digest="$(printf '%s' "$identity" | shasum -a 256 | awk '{print $1}')" || return 1
     elif command -v md5sum >/dev/null 2>&1; then
-        digest="$(printf '%s' "$identity" | md5sum | awk '{print $1}')"
+        digest="$(printf '%s' "$identity" | md5sum | awk '{print $1}')" || return 1
     elif command -v md5 >/dev/null 2>&1; then
-        digest="$(printf '%s' "$identity" | md5 -q)"
+        digest="$(printf '%s' "$identity" | md5 -q)" || return 1
     else
-        digest="$(printf '%s' "$identity" | cksum | awk '{print $1 "-" $2}')"
+        digest="$(printf '%s' "$identity" | cksum | awk '{print $1 "-" $2}')" || return 1
     fi
+    [[ -n "$digest" ]] || return 1
     printf '%s\n' "$digest"
+}
+
+# Only select the default namespace once its project hash is available.
+configure_project_state_paths() {
+    local workspace="$1" project_root="$2" project_id
+    if ! project_id="$(state_project_id "$project_root")"; then
+        unset STATE_DIR STATE_FILE BACKUP_FILE _octopus_workflow_project_id
+        printf 'ERROR: Cannot identify the project for workflow state.\n' >&2
+        return 1
+    fi
+    configure_state_paths "$workspace/projects/$project_id" "$project_id"
 }
 
 if [[ -n "${OCTOPUS_WORKFLOW_STATE_DIR:-}" ]]; then
     configure_state_paths "$OCTOPUS_WORKFLOW_STATE_DIR"
 else
-    _octopus_workflow_project_root="${OCTOPUS_STATE_PROJECT_ROOT:-$PWD}"
-    _octopus_workflow_state_base="$(resolve_octopus_workspace)"
-    configure_state_paths "${_octopus_workflow_state_base}/projects/$(state_project_id "$_octopus_workflow_project_root")"
-    unset _octopus_workflow_project_root _octopus_workflow_state_base
+    configure_project_state_paths "$(resolve_octopus_workspace)" "${OCTOPUS_STATE_PROJECT_ROOT:-$PWD}" ||
+        { return 1 2>/dev/null || exit 1; }
 fi
 
 # Colors for output
@@ -189,8 +200,10 @@ init_state() (
 
     # Generate a stable project ID without assuming GNU md5sum is installed.
     local project_id session_start
-    project_id="$(state_project_id "${OCTOPUS_STATE_PROJECT_ROOT:-$PWD}")" || return 1
-    [[ -n "$project_id" ]] || return 1
+    project_id="${_octopus_workflow_project_id:-}"
+    if [[ -z "$project_id" ]]; then
+        project_id="$(state_project_id "${OCTOPUS_STATE_PROJECT_ROOT:-$PWD}")" || return 1
+    fi
     session_start="$(date -u +%Y-%m-%dT%H:%M:%SZ)" || return 1
 
     # Prepare the JSON before publishing it so readers see a complete file.
