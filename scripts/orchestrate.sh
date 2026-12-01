@@ -4,6 +4,7 @@
 # https://github.com/nyldn/claude-octopus
 
 set -eo pipefail
+_octo_orchestrator_source="${BASH_SOURCE[0]}"
 
 # Detect artifact-only run inspection before any persistent self-healing or
 # workspace probing. This is intentionally a small parser for global options;
@@ -79,7 +80,7 @@ resolve_orchestrator_project_root() {
 
 # Diagnostics and repair do not need the 70+ workflow libraries loaded below.
 # Dispatch them before those libraries initialize state, event logs, or probes.
-if [[ "${BASH_SOURCE[0]}" == "${0}" && "$_octo_early_index" -eq 0 ]]; then
+if [[ "$_octo_orchestrator_source" == "${0}" && "$_octo_early_index" -eq 0 ]]; then
     _octo_early_tail=("${_octo_early_args[@]:1}")
     case "$_octo_early_command" in
         help|-h|--help)
@@ -136,7 +137,7 @@ if [[ "${BASH_SOURCE[0]}" == "${0}" && "$_octo_early_index" -eq 0 ]]; then
 fi
 _octo_capture_init_diagnostics=false
 _octo_plugin_root_warning=""
-if [[ "${BASH_SOURCE[0]}" == "$0" && "$_octo_early_command" == init-workflow ]]; then
+if [[ "$_octo_orchestrator_source" == "$0" && "$_octo_early_command" == init-workflow ]]; then
     _octo_capture_init_diagnostics=true
 fi
 unset _octo_early_args _octo_early_index _octo_early_arg _octo_early_command
@@ -2333,7 +2334,7 @@ fi
 # ═══════════════════════════════════════════════════════════════════════════════
 # MAIN EXECUTION ENTRY POINT
 # ═══════════════════════════════════════════════════════════════════════════════
-if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
+if [[ "$_octo_orchestrator_source" == "${0}" ]]; then
     # Cleanup old progress files (v7.16.0)
     cleanup_old_progress_files 2>/dev/null || true
 
