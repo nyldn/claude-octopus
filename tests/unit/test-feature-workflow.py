@@ -333,6 +333,36 @@ bash "$ADAPTER" prepare plan feature spec.md
         self.assertEqual(list(runtime.glob('selection-update.*')), [])
         self.assertEqual(list((self.root / 'specs').glob('[0-9]*')), [self.root / context['feature']])
 
+    def test_develop_boundary_rejects_unavailable_feature_runtime(self):
+        (self.root / 'spec.md').write_text(self.spec.read_text())
+        startup = self.base / 'block-runtime-file.sh'
+        startup.write_text('''mktemp() {
+    if [[ "${1##*/}" == "$BLOCKED_RUNTIME_FILE" ]]; then return 1; fi
+    command mktemp "$@"
+}
+''')
+        state = self.base / 'state'
+        state.mkdir()
+        runtime = state / 'feature-contract'
+        runtime.write_text('keep this file\n')
+        before = set(self.root.rglob('*'))
+        env = dict(self.env, OCTOPUS_WORKFLOW_STATE_DIR=str(state), BASH_ENV=str(startup))
+        for blocked in ('directory', 'policy.XXXXXX', 'selection.XXXXXX'):
+            with self.subTest(blocked=blocked):
+                result = subprocess.run(
+                    ['/bin/bash', str(ADAPTER), 'boundary', 'develop', 'spec.md'], cwd=self.root,
+                    env=dict(env, BLOCKED_RUNTIME_FILE=blocked), capture_output=True, text=True,
+                )
+                if blocked == 'directory':
+                    self.assertEqual(runtime.read_text(), 'keep this file\n')
+                    runtime.unlink()
+                else:
+                    self.assertEqual(list(runtime.iterdir()), [])
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertEqual(result.stdout, '')
+                self.assertIn('runtime context unavailable', result.stderr)
+                self.assertEqual(set(self.root.rglob('*')), before)
+
     def test_unavailable_policy_reference_leaves_no_partial_feature_binding(self):
         (self.root / 'spec.md').write_text(self.spec.read_text())
         script = '''set -euo pipefail

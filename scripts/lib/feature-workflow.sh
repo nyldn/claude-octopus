@@ -12,7 +12,7 @@ feature_workflow_warning() {
 }
 
 feature_workflow_begin() {
-    local phase="${1:-}" name="${2:-feature}" create="${3:-false}" root selection policy_tmp
+    local phase="${1:-}" name="${2:-feature}" create="${3:-false}" root selection policy_tmp=""
     local state_dir="${OCTOPUS_WORKFLOW_STATE_DIR:-}" runtime_dir="${FEATURE_RUNTIME_DIR:-}" tag selection_file
     local bound_root="${FEATURE_SOURCE_ROOT:-}" reuse_runtime="${4:-true}" configured_runtime
     local bound_runtime="$runtime_dir"
@@ -62,13 +62,14 @@ feature_workflow_begin() {
     [[ "$reuse_runtime" == true ]] || runtime_dir=""
     state_dir="${state_dir:-${WORKSPACE_DIR:-${CLAUDE_OCTOPUS_WORKSPACE:-${HOME}/.claude-octopus}}/projects/$tag}"
     runtime_dir="${runtime_dir:-$state_dir/feature-contract}"
-    (umask 077; mkdir -p "$runtime_dir") || {
-        feature_workflow_warning 'runtime context unavailable; continuing legacy workflow'
-        return 0
-    }
     # Reserve the runtime files before the resolver can allocate a new feature.
-    policy_tmp="$(mktemp "$runtime_dir/policy.XXXXXX")" || return 0
-    selection_file="$(mktemp "$runtime_dir/selection.XXXXXX")" || { rm -f "$policy_tmp"; return 0; }
+    if ! (umask 077; mkdir -p "$runtime_dir") ||
+        ! policy_tmp="$(mktemp "$runtime_dir/policy.XXXXXX")" ||
+        ! selection_file="$(mktemp "$runtime_dir/selection.XXXXXX")"; then
+        rm -f "$policy_tmp"
+        feature_workflow_warning 'runtime context unavailable'
+        return 1
+    fi
     if feature_policy_bind "$root" "${OCTOPUS_PROJECT_POLICY:-}" > "$policy_tmp"; then
         jq -r '.warnings[]? | "Project policy: " + .' "$policy_tmp" >&2
     else
