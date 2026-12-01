@@ -885,6 +885,18 @@ init_workflow_capture_diagnostics() {
     printf '%s' "$plugin_root_warning" >&2 || true
 }
 
+init_workflow_replay_diagnostics() {
+    python3 -I - "$1" >&8 2>/dev/null <<'PY' || true
+import subprocess
+import sys
+
+try:
+    subprocess.run(["cat"], stdin=int(sys.argv[1]), timeout=1, check=False)
+except subprocess.TimeoutExpired:
+    pass
+PY
+}
+
 check_first_run() {
     if [[ ! -f "$SETUP_CONFIG_FILE" ]]; then
         # Check if any required component is missing

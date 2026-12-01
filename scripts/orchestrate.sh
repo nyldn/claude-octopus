@@ -701,18 +701,16 @@ octopus_orchestrator_handle_exit() {
     trap - EXIT
     octopus_in_orchestrator_process || return "$exit_code"
     octopus_orchestrator_cancel_active TERM
-    if [[ -n "$diagnostics_log" && -s "$diagnostics_log" ]]; then
-        python3 -I - "$diagnostics_log" >&8 2>/dev/null <<'PY' || true
-import subprocess
-import sys
-
-try:
-    subprocess.run(["cat", sys.argv[1]], timeout=1, check=False)
-except subprocess.TimeoutExpired:
-    pass
-PY
+    if [[ -n "$diagnostics_log" && -s "$diagnostics_log" ]] &&
+        { exec 9<"$diagnostics_log"; } 2>/dev/null; then
+        # Keep the spool open while removing its directory so interruption
+        # during stderr delivery cannot leave diagnostic files behind.
+        octopus_cleanup_tmp
+        init_workflow_replay_diagnostics 9
+        exec 9<&-
+    else
+        octopus_cleanup_tmp
     fi
-    octopus_cleanup_tmp
     return "$exit_code"
 }
 

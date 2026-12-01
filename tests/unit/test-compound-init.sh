@@ -204,6 +204,9 @@ interrupt_diagnostics() {
     touch "$HOME/replay-interrupted"
     kill -TERM "$$"
 }
+builtin trap 'if [[ "$INTERRUPT_AT" == repeat && "$BASH_COMMAND" == *"<<INIT_JSON"* ]]; then
+    kill -TERM "$$"
+fi' DEBUG
 trap() {
     builtin trap "$@"
     if [[ "$INTERRUPT_AT" == handoff && "$#" == 2 && "$1" == - && "$2" == EXIT &&
@@ -212,8 +215,8 @@ trap() {
     fi
 }
 python3() {
-    if [[ "$INTERRUPT_AT" == replay && "$#" == 3 && "$1" == -I && "$2" == - &&
-          "$3" == "$OCTOPUS_TMP_DIR/init-workflow.log" ]]; then
+    if [[ "$INTERRUPT_AT" != handoff && "$#" == 3 && "$1" == -I && "$2" == - &&
+          "$3" == 9 ]]; then
         interrupt_diagnostics
         return 0
     fi
@@ -221,15 +224,22 @@ python3() {
 }
 BASH_FIXTURE
     cd "$PROJECT_ROOT" || exit 1
-    for interrupt_at in handoff replay; do
+    for interrupt_at in handoff replay repeat; do
         rm -f "$HOME/replay-interrupted"
         status=0
         INTERRUPT_AT="$interrupt_at" BASH_ENV="$HOME/cancel-replay.sh" \
             "$BASH" "$PROJECT_ROOT/scripts/orchestrate.sh" --dry-run init-workflow tangle \
             > "$HOME/bundle.json" 2> "$HOME/bundle.err" || status=$?
-        [[ "$status" == 143 && -f "$HOME/replay-interrupted" ]] &&
-            jq -es 'length == 1 and .[0].workflow == "tangle"' "$HOME/bundle.json" >/dev/null &&
-            ! compgen -G "$TMPDIR/claude-octopus.*" >/dev/null || exit 1
+        [[ "$status" == 143 && -f "$HOME/replay-interrupted" ]] || exit 1
+        if [[ "$interrupt_at" == repeat ]]; then
+            [[ ! -s "$HOME/bundle.json" ]] || exit 1
+        else
+            jq -es 'length == 1 and .[0].workflow == "tangle"' "$HOME/bundle.json" >/dev/null || exit 1
+        fi
+        if compgen -G "$TMPDIR/claude-octopus.*" >/dev/null; then
+            printf 'diagnostic spool remained after %s interruption\n' "$interrupt_at" >&2
+            exit 1
+        fi
     done
 ); then test_pass; else test_fail "interrupting diagnostic replay lost the bundle or leaked temporary files"; fi
 
