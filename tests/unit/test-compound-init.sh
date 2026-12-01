@@ -78,17 +78,43 @@ if (
     done
 ); then test_pass; else test_fail "workflow initialization did not leave valid state and clean JSON output"; fi
 
-test_case "the init-workflow command still returns its bundle when stderr cannot be written"
+test_case "init-workflow returns its bundle with read-only stderr or a broken diagnostics pipe"
 if (
     export HOME="$TEST_TMP_DIR/read-only-stderr-home"
     export CLAUDE_PLUGIN_DATA="$HOME/plugin-data"
     export OCTOPUS_WORKFLOW_STATE_DIR="$HOME/workflow"
+    unset CI GITHUB_ACTIONS GITLAB_CI JENKINS_URL CLAUDE_CODE_DISABLE_BACKGROUND_TASKS
     mkdir -p "$HOME" || exit 1
     cd "$HOME" || exit 1
+    command() {
+        if [[ "$#" == 2 && "$1" == -v ]]; then
+            case "$2" in
+                codex|agy|claude) return 1 ;;
+            esac
+        fi
+        builtin command "$@"
+    }
+    export -f command
     "$BASH" "$PROJECT_ROOT/scripts/orchestrate.sh" init-workflow tangle \
         > "$HOME/bundle.json" 2< /dev/null &&
         jq -es 'length == 1 and .[0].workflow == "tangle"' "$HOME/bundle.json" >/dev/null &&
-        jq -e 'type == "object"' "$OCTOPUS_WORKFLOW_STATE_DIR/state.json" >/dev/null
+        jq -e 'type == "object"' "$OCTOPUS_WORKFLOW_STATE_DIR/state.json" >/dev/null || exit 1
+
+    printf '%s\n' 'corrupt state' > "$OCTOPUS_WORKFLOW_STATE_DIR/state.json" || exit 1
+    python3 -I - "$BASH" "$PROJECT_ROOT/scripts/orchestrate.sh" init-workflow tangle \
+        > "$HOME/recovery.json" <<'PY' || exit 1
+import os
+import subprocess
+import sys
+
+reader, writer = os.pipe()
+os.close(reader)
+with os.fdopen(writer, "wb") as stderr:
+    subprocess.run(sys.argv[1:], stderr=stderr, check=True, timeout=15)
+PY
+    jq -es 'length == 1 and .[0].workflow == "tangle"' "$HOME/recovery.json" >/dev/null &&
+        jq -e 'type == "object"' "$OCTOPUS_WORKFLOW_STATE_DIR/state.json" >/dev/null &&
+        grep -Fxq 'corrupt state' "$OCTOPUS_WORKFLOW_STATE_DIR"/state.json.corrupt.*
 ); then test_pass; else test_fail "unwritable diagnostics turned a valid initialization into failure"; fi
 
 test_summary

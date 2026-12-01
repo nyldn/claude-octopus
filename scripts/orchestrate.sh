@@ -2411,9 +2411,13 @@ if [[ "$OCTOPUS_ARTIFACT_READ_ONLY" != "true" && "$COMMAND" != "help" && "$COMMA
     fi
     export OCTOPUS_STATE_PROJECT_ROOT OCTOPUS_WORKFLOW_STATE_DIR
     if [[ "$COMMAND" == "init-workflow" && "${1:-}" != "--help" && "${1:-}" != "-h" ]]; then
-        check_first_run >&2 || true
         # The compound bundle signals that the workflow is ready to proceed.
-        if ! init_state >/dev/null; then
+        if ! (
+            # A closed diagnostics pipe should not interrupt state initialization.
+            trap '' PIPE
+            check_first_run >&2 || true
+            init_state >/dev/null
+        ); then
             log ERROR "Could not initialize workflow state in $STATE_DIR"
             exit 1
         fi
