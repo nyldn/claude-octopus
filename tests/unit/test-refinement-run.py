@@ -38,7 +38,9 @@ class RunControlTest(unittest.TestCase):
             'if [ "${REFUSE_ALL:-0}" = 1 ]; then printf "budget refused\\n" > "$OCTOPUS_REFINEMENT_ADMISSION_FILE"; exit 2; fi\n'
             'case "$*" in *claude:claude-fixed*) [ "${SLOW_CLAUDE_REFUSAL:-0}" != 1 ] || { sleep 3; printf "late\\n" > "$OCTOPUS_REFINEMENT_ADMISSION_FILE"; exit 2; };; esac\n'
             'case "$*" in *claude:claude-fixed*) [ "${REFUSE_CLAUDE:-0}" != 1 ] || { printf "budget refused\\n" > "$OCTOPUS_REFINEMENT_ADMISSION_FILE"; exit 2; };; esac\n'
-            'case "$*" in *codex:codex-fixed*) [ -z "${SLOW_CODEX:-}" ] || { sleep 2; exit "$SLOW_CODEX"; };; esac\n'
+            '# SLOW_CODEX exits only after the Claude seat has published its own exit status.\n'
+            'case "$*" in *codex:codex-fixed*) [ -z "${SLOW_CODEX:-}" ] || { sibling="${OCTOPUS_REFINEMENT_EXIT_FILE%/1/exit-status}/0/exit-status"; '
+            'i=0; while [ ! -f "$sibling" ] && [ $i -lt 200 ]; do sleep 0.05; i=$((i+1)); done; exit "$SLOW_CODEX"; };; esac\n'
             'case "$*" in *codex:codex-fixed*) [ "${FAIL_CODEX:-0}" != 1 ] || exit 1;; esac\nprintf "inert judge result\\n"\n')
         backend.chmod(0o755)
         self.run = self.base/'run'; self.run.mkdir()
@@ -457,5 +459,17 @@ class RunControlTest(unittest.TestCase):
         # A late finalizer after redispatch must not stop the run either.
         self.assertTrue(module.refuse(self.run,'baseline','late finalizer'))
         self.assertIsNone(self.cli('status',self.run)['stop_reason'])
+        # Nor after the replacement pair has been recorded and the round closed.
+        manifest = json.loads((self.run/'baseline-2'/'manifest.json').read_text())
+        assessment = {'artifact_sha256':manifest['hashes']['candidate'],'guards':json.loads(self.guards.read_text()),'judges':[
+            {'provider':provider,'model':provider+'-fixed','effort':'high','rubric_sha256':manifest['hashes']['rubric'],
+             'artifact_sha256':manifest['hashes']['candidate'],'criteria':[{'id':'correctness','score':3.2,'evidence':'inert'}],'blockers':[]}
+            for provider in ('claude','codex')]}
+        path = self.base/'assessment.json'; path.write_text(json.dumps(assessment))
+        self.assertIsNone(self.cli('record',self.run,path)['pending'])
+        self.assertTrue(module.refuse(self.run,'baseline','delayed finalizer'))
+        status = self.cli('status',self.run)
+        self.assertIsNone(status['stop_reason'])
+        self.assertEqual(status['best']['round'],0)
 
 if __name__ == '__main__': unittest.main()

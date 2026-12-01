@@ -313,8 +313,9 @@ def refuse(run, pair, reason):
         state = load(run)
         pending = state["pending"]
         # status may already have reopened this pair from its saved manifest,
-        # and the host may even have redispatched it. Both paths must agree.
-        if pending and pair in pending.get("refused_pairs", []):
+        # and the host may have redispatched or even recorded the round since.
+        # The run-level list survives round closure, so both paths agree.
+        if pair in state.get("refused_pairs", []):
             return True
         if stop_reason(state) or not pending or pending["pair_id"] != pair or pending["phase"] != "judging":
             apply_stop(state, stop_reason(state) or "required provider failure or cancellation")
@@ -332,6 +333,7 @@ def reopen(run, state, pair, reason):
     pending = state["pending"]
     pending["phase"] = "prepared"
     pending["refused_pairs"] = pending.get("refused_pairs", []) + [pair]
+    state["refused_pairs"] = state.get("refused_pairs", []) + [pair]
     pending["last_refusal"] = reason[:2000]
     persist(run, state, "pair refused before launch")
 
