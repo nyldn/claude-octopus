@@ -198,6 +198,7 @@ printf '%s\n' "$FEATURE_RUNTIME_DIR"
         cases = (
             (previous_root, '', workspace / 'projects' / project_id / 'feature-contract'),
             (previous_root, str(previous_state), workspace / 'projects' / project_id / 'feature-contract'),
+            (previous_root, str(previous_state) + '///', workspace / 'projects' / project_id / 'feature-contract'),
             (previous_root, str(state), state / 'feature-contract'),
             (self.root, str(state), previous_runtime),
             ('', str(state), previous_runtime),
@@ -214,6 +215,31 @@ printf '%s\n' "$FEATURE_RUNTIME_DIR"
                 self.assertEqual(sentinel.read_text(), '{"batch":["previous project"]}\n')
                 if expected_runtime != previous_runtime:
                     self.assertEqual(list(previous_runtime.iterdir()), [sentinel])
+
+    def test_adapter_rebinds_aliased_state_before_save_and_answer(self):
+        previous_root = self.base / 'previous-repo'
+        previous_root.mkdir()
+        previous_state = self.base / 'previous-state'
+        previous_runtime = previous_state / 'feature-contract'
+        previous_runtime.mkdir(parents=True)
+        alias = self.base / 'state-alias'
+        alias.symlink_to(previous_state, target_is_directory=True)
+        sentinel = previous_runtime / 'clarifications.json'
+        sentinel.write_text('{"batch":["previous project"]}\n')
+        spec = self.root / 'spec.md'
+        spec.write_text(self.spec.read_text())
+        answers = self.base / 'answers.json'
+        answers.write_text('[]\n')
+        env = dict(self.env, FEATURE_SOURCE_ROOT=str(previous_root),
+                   FEATURE_RUNTIME_DIR=str(previous_runtime), OCTOPUS_WORKFLOW_STATE_DIR=str(alias))
+        for args in (('save', 'spec', str(self.spec), 'claude', 'unknown', 'new-project', 'spec.md'),
+                     ('answer', str(answers), 'spec.md')):
+            with self.subTest(operation=args[0]):
+                result = subprocess.run(['/bin/bash', str(ADAPTER), *args], cwd=self.root,
+                                        env=env, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(list(previous_runtime.iterdir()), [sentinel])
+                self.assertEqual(sentinel.read_text(), '{"batch":["previous project"]}\n')
 
     def test_prepare_does_not_allocate_feature_without_runtime_files(self):
         startup = self.base / 'block-runtime-file.sh'
@@ -236,7 +262,7 @@ printf '%s\n' "$FEATURE_RUNTIME_DIR"
                 self.assertEqual(set(self.root.rglob('*')), before)
                 self.assertFalse(any(path.is_file() for path in (self.base / 'runtime').rglob('*')))
 
-    def test_prepare_preserves_selection_if_identity_rewrite_fails(self):
+    def test_prepare_preserves_selection_without_rewriting_an_unchanged_identity(self):
         startup = self.base / 'fail-selection-rewrite.sh'
         startup.write_text('''jq() {
     if [[ "${1:-}" == --arg && "${2:-}" == identity ]]; then
@@ -254,10 +280,37 @@ printf '%s\n' "$FEATURE_RUNTIME_DIR"
         context = json.loads(result.stdout)
         self.assertEqual(context['feature'], 'specs/001-export')
         self.assertEqual(context['spec_path'], 'specs/001-export/spec.md')
-        self.assertIn('selection identity could not be refreshed', result.stderr)
+        manifest = json.loads((self.root / context['feature'] / 'feature.json').read_text())
+        self.assertEqual(context['feature_id'], manifest['feature_id'])
+        self.assertNotIn('selection identity could not be refreshed', result.stderr)
         runtime = Path(context['runtime_dir'])
         self.assertEqual(list(runtime.glob('selection-update.*')), [])
         self.assertEqual(list((self.root / 'specs').glob('[0-9]*')), [self.root / context['feature']])
+
+    def test_prepare_retries_from_committed_identity_after_selection_refresh_failure(self):
+        (self.root / 'spec.md').write_text(self.spec.read_text())
+        (self.root / 'tasks.md').write_text('- [ ] T001 [P] [FR-001] Implement `src/export.py`\n')
+        startup = self.base / 'fail-selection-rename.sh'
+        startup.write_text('''mv() {
+    case "${1##*/}" in selection-update.*) return 1 ;; esac
+    command mv "$@"
+}
+''')
+        result = subprocess.run(
+            ['/bin/bash', str(ADAPTER), 'prepare', 'plan', 'export', 'spec.md'], cwd=self.root,
+            env=dict(self.env, BASH_ENV=str(startup)), capture_output=True, text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout),
+                         {'schema_version': 1, 'feature': None, 'feature_context': False})
+        self.assertIn('selection identity could not be refreshed', result.stderr)
+        manifest = json.loads((self.root / '.octopus-feature.json').read_text())
+        context = self.adapter('prepare', 'plan', 'export', 'spec.md')
+        self.assertEqual(context['feature_id'], manifest['feature_id'])
+        runtime = Path(context['runtime_dir'])
+        self.assertEqual(len(list(runtime.glob('selection.*'))), 1)
+        task_contracts = [json.loads(path.read_text()) for path in runtime.glob('tasks.*')]
+        self.assertEqual([contract['feature_id'] for contract in task_contracts], [manifest['feature_id']])
 
     def test_interrupted_policy_binding_does_not_allocate_feature(self):
         startup = self.base / 'interrupt-policy.sh'

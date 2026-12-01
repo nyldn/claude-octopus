@@ -7,9 +7,6 @@ PROJECT_ROOT="${OCTOPUS_PROJECT_DIR:-$PWD}"
 operation="${1:-}"
 shift || true
 
-# Each adapter call binds the current project and its configured workflow state.
-unset FEATURE_RUNTIME_DIR
-
 require_feature_mutation_context() {
     if [[ "${FEATURE_ACTIVE:-false}" == true && -n "${FEATURE_RUNTIME_DIR:-}" && -n "${FEATURE_SOURCE_ROOT:-}" &&
           -f "${FEATURE_SELECTION:-}" ]]; then
@@ -26,7 +23,7 @@ case "$operation" in
         OCTOPUS_FEATURE="${3:-${OCTOPUS_FEATURE:-}}"
         create=false
         [[ "$phase" != spec ]] || create=true
-        if ! feature_workflow_begin "$phase" "$name" "$create" ||
+        if ! feature_workflow_begin "$phase" "$name" "$create" false ||
             [[ -z "${FEATURE_SELECTION:-}" || ! -f "$FEATURE_SELECTION" || -z "${FEATURE_RUNTIME_DIR:-}" ]]; then
             feature_workflow_warning 'feature context unavailable; continuing legacy workflow'
             printf '{"schema_version":1,"feature":null,"feature_context":false}\n'
@@ -38,7 +35,7 @@ case "$operation" in
     boundary)
         phase="${1:-develop}"
         OCTOPUS_FEATURE="${2:-${OCTOPUS_FEATURE:-}}"
-        feature_workflow_begin "$phase" feature false
+        feature_workflow_begin "$phase" feature false false
         [[ "${FEATURE_AMBIGUOUS:-false}" != true ]] || exit 1
         feature_workflow_refresh_clarifications || true
         rc=0
@@ -58,7 +55,7 @@ case "$operation" in
         [[ $# -ge 6 ]] || exit 64
         kind="$1" draft="$2" provider="$3" model="$4" run_id="$5"
         OCTOPUS_FEATURE="$6"
-        feature_workflow_begin "$kind" feature false
+        feature_workflow_begin "$kind" feature false false
         require_feature_mutation_context
         local_target=""
         [[ "$kind" != spec ]] || local_target="${FEATURE_SPEC_PATH:-spec.md}"
@@ -75,7 +72,7 @@ case "$operation" in
         [[ $# -ge 2 ]] || exit 64
         answers="$1"
         OCTOPUS_FEATURE="$2"
-        feature_workflow_begin plan feature false
+        feature_workflow_begin plan feature false false
         require_feature_mutation_context
         feature_workflow_refresh_clarifications || true
         previous="${FEATURE_RUNTIME_DIR}/clarifications.json"
