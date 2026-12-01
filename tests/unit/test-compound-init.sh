@@ -47,6 +47,18 @@ assert_models "develop alias honors Tangle coding and reasoning overrides" \
     '.models.implementer == "claude-opus-5" and .models.researcher == "claude-sonnet-5"' \
     "$(OCTOPUS_TANGLE_CODING_AGENT=claude-opus OCTOPUS_TANGLE_REASONING_AGENT=claude-sonnet bundle develop)"
 
+# Keep every standalone orchestrator fixture independent of local providers.
+export OCTOPUS_SKIP_PROVIDER_PROBES=true
+command() {
+    if [[ "$#" == 2 && "$1" == -v ]]; then
+        case "$2" in
+            codex|agy|claude) return 1 ;;
+        esac
+    fi
+    builtin command "$@"
+}
+export -f command
+
 test_case "the init-workflow command refuses to return a bundle when state initialization fails"
 if (
     export HOME="$TEST_TMP_DIR/blocked-home"
@@ -78,22 +90,9 @@ if (
     done
 ); then test_pass; else test_fail "workflow initialization did not leave valid state and clean JSON output"; fi
 
-hide_local_providers() {
-    command() {
-        if [[ "$#" == 2 && "$1" == -v ]]; then
-            case "$2" in
-                codex|agy|claude) return 1 ;;
-            esac
-        fi
-        builtin command "$@"
-    }
-    export -f command
-}
-
 test_case "init-workflow keeps its exit status and stdout contract when diagnostics cannot be written"
 if (
     unset CI GITHUB_ACTIONS GITLAB_CI JENKINS_URL CLAUDE_CODE_DISABLE_BACKGROUND_TASKS
-    hide_local_providers
     python3 -I - "$TEST_TMP_DIR" "$BASH" "$PROJECT_ROOT/scripts/orchestrate.sh" <<'PYTEST'
 import json
 import os
@@ -210,11 +209,19 @@ builtin trap 'if [[ "$INTERRUPT_AT" == repeat || "$INTERRUPT_AT" == before-clean
 fi' DEBUG
 trap() {
     builtin trap "$@"
-    if [[ "$INTERRUPT_AT" == handoff || "$INTERRUPT_AT" == before-cleanup ]] &&
+    if [[ "$INTERRUPT_AT" == handoff || "$INTERRUPT_AT" == before-cleanup ||
+          "$INTERRUPT_AT" == repeat-at-exit ]] &&
         [[ "$#" == 2 && "$1" == - && "$2" == EXIT &&
           -s "${OCTOPUS_TMP_DIR:-}/init-workflow.log" ]]; then
         interrupt_diagnostics
     fi
+}
+rm() {
+    if [[ "$INTERRUPT_AT" == repeat-at-exit && "$#" == 2 && "$1" == -rf &&
+          "$2" == "${OCTOPUS_TMP_DIR:-}" && -f "$HOME/replay-interrupted" ]]; then
+        interrupt_diagnostics
+    fi
+    command rm "$@"
 }
 python3() {
     if [[ "$INTERRUPT_AT" == replay || "$INTERRUPT_AT" == repeat ]] &&
@@ -227,7 +234,7 @@ python3() {
 }
 BASH_FIXTURE
     cd "$PROJECT_ROOT" || exit 1
-    for interrupt_at in handoff replay repeat before-cleanup; do
+    for interrupt_at in handoff replay repeat before-cleanup repeat-at-exit; do
         rm -f "$HOME/replay-interrupted"
         status=0
         INTERRUPT_AT="$interrupt_at" BASH_ENV="$HOME/cancel-replay.sh" \
@@ -249,7 +256,6 @@ BASH_FIXTURE
 test_case "init-workflow completes with a full stderr pipe in CI"
 if (
     unset OCTOPUS_PROJECT_DIR CLAUDE_PROJECT_DIR
-    hide_local_providers
     python3 -I - "$TEST_TMP_DIR" "$BASH" "$PROJECT_ROOT/scripts/orchestrate.sh" <<'PYTEST'
 import json
 import os
@@ -307,7 +313,6 @@ if [[ ! -c /dev/full ]]; then
     test_skip "requires /dev/full"
 elif (
     unset CI GITHUB_ACTIONS GITLAB_CI JENKINS_URL CLAUDE_CODE_DISABLE_BACKGROUND_TASKS
-    hide_local_providers
     export HOME="$TEST_TMP_DIR/unwritable-log-home"
     export CLAUDE_PLUGIN_DATA="$HOME/plugin-data"
     export OCTOPUS_WORKFLOW_STATE_DIR="$HOME/workflow"
@@ -331,7 +336,6 @@ elif (
 
 test_case "init-workflow continues and cleans up when the diagnostic log cannot be opened"
 if (
-    hide_local_providers
     export HOME="$TEST_TMP_DIR/unopenable-log-home"
     export CLAUDE_PLUGIN_DATA="$HOME/plugin-data"
     export OCTOPUS_WORKFLOW_STATE_DIR="$HOME/workflow"

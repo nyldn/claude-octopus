@@ -664,9 +664,7 @@ fi
 
 # Secure temporary directory (cleaned up on exit)
 OCTOPUS_TMP_DIR=$(mktemp -d "${TMPDIR:-/tmp}/claude-octopus.XXXXXX")
-_octo_init_output_fd=1
-_octo_init_diagnostics_log=""
-_octo_init_signal_cleanup=false
+_octo_init_output_fd=1 _octo_init_diagnostics_log=""
 # Subshells can re-arm these handlers: `$(trap -p TERM)` inside a subshell
 # reports the parent's trap, and helpers that save and restore traps install
 # it there. Only the orchestrator process itself may cancel the run and remove
@@ -699,7 +697,8 @@ octopus_orchestrator_cancel_active() {
 }
 
 octopus_orchestrator_handle_exit() {
-    local exit_code="${1:-0}" diagnostics_log="${_octo_init_diagnostics_log:-}" _octo_init_diagnostics_log=""
+    local exit_code="${1:-0}" diagnostics_log="${_octo_init_diagnostics_log:-}" cleanup_signal=0
+    [[ -z "$diagnostics_log" ]] || init_workflow_protect_diagnostic_cleanup
     trap - EXIT
     octopus_in_orchestrator_process || return "$exit_code"
     octopus_orchestrator_cancel_active TERM
@@ -708,6 +707,7 @@ octopus_orchestrator_handle_exit() {
     else
         octopus_cleanup_tmp
     fi
+    [[ "$cleanup_signal" == 0 ]] || exit "$cleanup_signal"
     return "$exit_code"
 }
 
@@ -728,7 +728,7 @@ octopus_orchestrator_handle_signal() {
     if declare -F review_kill_descendants_frozen >/dev/null 2>&1; then
         review_kill_descendants_frozen "$$" || true
     fi
-    # The EXIT handler clears this marker before replay and then we own cleanup.
+    # When diagnostics are captured, the EXIT handler owns spool removal.
     [[ -n "${_octo_init_diagnostics_log:-}" ]] || octopus_cleanup_tmp
     exit "$exit_code"
 }

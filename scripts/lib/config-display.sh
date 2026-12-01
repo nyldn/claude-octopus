@@ -871,6 +871,7 @@ setup_wizard() {
 
 init_workflow_capture_diagnostics() {
     local diagnostic_log="$1" plugin_root_warning="$2"
+    _octo_init_signal_cleanup=false
     exec 7>&1
     exec 8>&2 || exec 8>/dev/null
     _octo_init_output_fd=7
@@ -885,6 +886,13 @@ init_workflow_capture_diagnostics() {
     printf '%s' "$plugin_root_warning" >&2 || true
 }
 
+init_workflow_protect_diagnostic_cleanup() {
+    [[ "${_octo_init_signal_cleanup:-false}" != true ]] || return 0
+    # Update the EXIT handler's local status without aborting spool removal.
+    trap 'cleanup_signal=130; trap "" INT TERM' INT
+    trap 'cleanup_signal=143; trap "" INT TERM' TERM
+}
+
 init_workflow_finish_diagnostics() {
     local diagnostic_log="$1"
     if ! { exec 9<"$diagnostic_log"; } 2>/dev/null; then
@@ -894,9 +902,7 @@ init_workflow_finish_diagnostics() {
     # Keep the spool open while removing its directory so interruption
     # during stderr delivery cannot leave diagnostic files behind.
     octopus_cleanup_tmp
-    if [[ "${_octo_init_signal_cleanup:-false}" == true ]]; then
-        trap - INT TERM
-    fi
+    trap - INT TERM
     python3 -I - 9 >&8 2>/dev/null <<'PY' || true
 import subprocess
 import sys
