@@ -870,7 +870,9 @@ doctor_check_state() {
     local workspace_dir; workspace_dir="$(_doctor_resolve_workspace_dir)"
     # Resolve the selected path without initializing or recovering state.
     if [[ -z "$workflow_state_file" ]] && ! workflow_state_file="$(
-        OCTOPUS_STATE_PROJECT_ROOT="${OCTOPUS_STATE_PROJECT_ROOT:-${PROJECT_ROOT:-$PWD}}" \
+        CLAUDE_PLUGIN_DATA="$workspace_dir" \
+            OCTOPUS_WORKFLOW_STATE_DIR="${OCTOPUS_WORKFLOW_STATE_DIR:-}" \
+            OCTOPUS_STATE_PROJECT_ROOT="${OCTOPUS_STATE_PROJECT_ROOT:-${PROJECT_ROOT:-$PWD}}" \
             "${BASH_SOURCE[0]%/*}/../state-manager.sh" state_path 2>/dev/null
     )"; then
         doctor_add "state-json" "state" "fail" \

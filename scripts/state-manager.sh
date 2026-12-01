@@ -33,21 +33,31 @@ resolve_octopus_workspace() {
 
 state_project_id() {
     local project_root="${1:-$PWD}"
-    local identity digest remote resolved_root
+    local identity digest byte_count remote resolved_root
+    local -a hash_command
     remote="$(git -C "$project_root" config --get remote.origin.url 2>/dev/null || true)"
     resolved_root="$(cd "$project_root" 2>/dev/null && pwd -P || printf '%s' "$project_root")"
     identity="${remote}|${resolved_root}"
 
     if command -v sha256sum >/dev/null 2>&1; then
-        digest="$(printf '%s' "$identity" | sha256sum | awk '{print $1}')" || return 1
+        hash_command=(sha256sum)
     elif command -v shasum >/dev/null 2>&1; then
-        digest="$(printf '%s' "$identity" | shasum -a 256 | awk '{print $1}')" || return 1
+        hash_command=(shasum -a 256)
     elif command -v md5sum >/dev/null 2>&1; then
-        digest="$(printf '%s' "$identity" | md5sum | awk '{print $1}')" || return 1
+        hash_command=(md5sum)
     elif command -v md5 >/dev/null 2>&1; then
-        digest="$(printf '%s' "$identity" | md5 -q)" || return 1
+        hash_command=(md5 -q)
     else
-        digest="$(printf '%s' "$identity" | cksum | awk '{print $1 "-" $2}')" || return 1
+        hash_command=(cksum)
+    fi
+
+    # Capture the hash command's status before parsing its output.
+    digest="$(printf '%s' "$identity" | "${hash_command[@]}")" || return 1
+    [[ "$digest" != *$'\n'* ]] || return 1
+    IFS=$' \t' read -r digest byte_count _ <<< "$digest"
+    if [[ "${hash_command[0]}" == cksum ]]; then
+        [[ "$digest" =~ ^[0-9]+$ && "$byte_count" =~ ^[0-9]+$ ]] || return 1
+        digest="$digest-$byte_count"
     fi
     [[ -n "$digest" ]] || return 1
     printf '%s\n' "$digest"

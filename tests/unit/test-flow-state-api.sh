@@ -31,7 +31,7 @@ if (
     export -f sha256sum
     for OCTO_TEST_HASH_MODE in failed empty partial; do
         export OCTO_TEST_HASH_MODE
-        if bash "$manager" update_context define wrong > "$TEST_TMP_DIR/namespace.out" 2> "$TEST_TMP_DIR/namespace.err" ||
+        if "$BASH" "$manager" update_context define wrong > "$TEST_TMP_DIR/namespace.out" 2> "$TEST_TMP_DIR/namespace.err" ||
            [[ -s "$TEST_TMP_DIR/namespace.out" ]] ||
            ! grep -Fq 'Cannot identify the project for workflow state.' "$TEST_TMP_DIR/namespace.err" ||
            ! cmp -s "$shared/state.json" "$TEST_TMP_DIR/namespace-before.json" ||
@@ -42,7 +42,7 @@ if (
     done
 
     explicit="$TEST_TMP_DIR/explicit-state"
-    [[ "$(OCTOPUS_WORKFLOW_STATE_DIR="$explicit" bash "$manager" state_path)" == "$explicit/state.json" ]] || exit 1
+    [[ "$(OCTOPUS_WORKFLOW_STATE_DIR="$explicit" "$BASH" "$manager" state_path)" == "$explicit/state.json" ]] || exit 1
     OCTOPUS_WORKFLOW_STATE_DIR="$explicit" source "$manager" || exit 1
     unset OCTOPUS_WORKFLOW_STATE_DIR
     if source "$manager"; then
@@ -50,6 +50,27 @@ if (
     fi
     [[ -z "${STATE_DIR:-}${STATE_FILE:-}${BACKUP_FILE:-}" ]]
 ); then test_pass; else test_fail "a bad project hash selected workflow state or overrode an explicit directory"; fi
+
+test_case "the fallback checksum requires both a checksum and byte count"
+if (
+    export CLAUDE_PLUGIN_DATA="$TEST_TMP_DIR/checksum-namespace"
+    unset OCTOPUS_WORKFLOW_STATE_DIR
+    manager="$PROJECT_ROOT/scripts/state-manager.sh"
+    fallback_bin="$TEST_TMP_DIR/checksum-bin"
+    mkdir -p "$fallback_bin" || exit 1
+    cksum() { printf '%s\n' "$OCTO_TEST_CHECKSUM"; }
+    export -f cksum
+    for OCTO_TEST_CHECKSUM in '' '123' '123 invalid' $'123 45\n678 90'; do
+        export OCTO_TEST_CHECKSUM
+        if PATH="$fallback_bin" "$BASH" "$manager" state_path > "$TEST_TMP_DIR/checksum.out" 2> "$TEST_TMP_DIR/checksum.err" ||
+           [[ -s "$TEST_TMP_DIR/checksum.out" ]] ||
+           ! grep -Fq 'Cannot identify the project for workflow state.' "$TEST_TMP_DIR/checksum.err"; then
+            exit 1
+        fi
+    done
+    OCTO_TEST_CHECKSUM='123 45'
+    [[ "$(PATH="$fallback_bin" "$BASH" "$manager" state_path)" == "$CLAUDE_PLUGIN_DATA/projects/123-45/state.json" ]]
+); then test_pass; else test_fail "workflow state accepted an incomplete checksum or changed a valid fallback path"; fi
 
 test_case "the orchestrator hashes only the project selected for workflow state"
 if (
@@ -75,7 +96,8 @@ if (
     export -f sha256sum
     orchestrate="$PROJECT_ROOT/scripts/orchestrate.sh"
     export OCTO_TEST_FAIL_PROJECT="$OCTO_TEST_PROJECT"
-    if bash "$orchestrate" --dry-run --dir "$HOME/target" status \
+    # This command reaches workflow state setup without needing a provider.
+    if "$BASH" "$orchestrate" --dry-run --dir "$HOME/target" init-workflow --help \
         > "$HOME/status.out" 2> "$HOME/status.err"; then
         exit 1
     fi
@@ -85,11 +107,11 @@ if (
 
     rm "$HOME/hash-failure" || exit 1
     OCTO_TEST_FAIL_PROJECT="$(pwd -P)" || exit 1
-    bash "$orchestrate" --dry-run --dir "$HOME/target" status > "$HOME/status.out" 2> "$HOME/status.err" &&
+    "$BASH" "$orchestrate" --dry-run --dir "$HOME/target" init-workflow --help > "$HOME/status.out" 2> "$HOME/status.err" &&
         [[ ! -e "$HOME/hash-failure" ]] &&
         jq -e '.project_id == "fixed-test-hash"' "$CLAUDE_PLUGIN_DATA/projects/fixed-test-hash/state.json" >/dev/null || exit 1
 
-    if bash "$orchestrate" status --run missing-run --json > "$HOME/status.out" 2> "$HOME/status.err"; then
+    if "$BASH" "$orchestrate" status --run missing-run --json > "$HOME/status.out" 2> "$HOME/status.err"; then
         exit 1
     fi
     [[ ! -e "$HOME/hash-failure" ]] &&
@@ -106,9 +128,9 @@ if (
     printf '{broken}\n' > "$saved" || exit 1
     cp "$saved" "$HOME/before.json" || exit 1
     for entry in direct flagged; do
-        args=()
-        if [[ "$entry" == flagged ]]; then args=(--dry-run); fi
-        if bash "$orch" "${args[@]}" doctor state --json > "$HOME/doctor.json" 2> "$HOME/doctor.err" ||
+        args=("$orch")
+        if [[ "$entry" == flagged ]]; then args+=(--dry-run); fi
+        if "$BASH" "${args[@]}" doctor state --json > "$HOME/doctor.json" 2> "$HOME/doctor.err" ||
            ! jq -e 'any(.results[]; .name == "state-json" and .status == "fail")' "$HOME/doctor.json" >/dev/null ||
            ! cmp -s "$saved" "$HOME/before.json" ||
            [[ -n "$(find "$OCTOPUS_WORKFLOW_STATE_DIR" -name 'state.json.corrupt.*' -print)" ]]; then
@@ -116,6 +138,26 @@ if (
         fi
     done
 ); then test_pass; else test_fail "doctor skipped the selected state file or attempted recovery"; fi
+
+test_case "doctor checks workflow state in the same workspace as its other diagnostics"
+if (
+    export HOME="$TEST_TMP_DIR/doctor-alternate-workspace"
+    export WORKSPACE_DIR="$HOME/workspace"
+    unset CLAUDE_PLUGIN_DATA CLAUDE_OCTOPUS_WORKSPACE OCTOPUS_WORKFLOW_STATE_DIR OCTOPUS_STATE_PROJECT_ROOT STATE_FILE
+    saved="$(CLAUDE_PLUGIN_DATA="$WORKSPACE_DIR" bash "$PROJECT_ROOT/scripts/state-manager.sh" state_path)" || exit 1
+    mkdir -p "$(dirname "$saved")" || exit 1
+    printf '{broken}\n' > "$saved" || exit 1
+    cp "$saved" "$HOME/before.json" || exit 1
+    if bash "$PROJECT_ROOT/scripts/orchestrate.sh" doctor state --json > "$HOME/doctor.json" 2> "$HOME/doctor.err"; then
+        exit 1
+    fi
+    jq -e --arg workspace "$WORKSPACE_DIR" --arg saved "$saved" '
+        any(.results[]; .name == "workspace-writable" and .status == "pass" and .detail == $workspace)
+        and any(.results[]; .name == "state-json" and .status == "fail" and (.detail | startswith($saved)))
+    ' "$HOME/doctor.json" >/dev/null &&
+        cmp -s "$saved" "$HOME/before.json" &&
+        [[ -z "$(find "$WORKSPACE_DIR" -name 'state.json.corrupt.*' -print)" ]]
+); then test_pass; else test_fail "doctor used different workspaces for diagnostics or modified corrupt state"; fi
 
 test_case "initial workflow state uses the project hash selected for its namespace"
 if (
@@ -132,7 +174,7 @@ if (
         fi
     }
     export -f sha256sum
-    bash "$manager" init_state >/dev/null &&
+    "$BASH" "$manager" init_state >/dev/null &&
         jq -e '.project_id == "first-identity"' "$CLAUDE_PLUGIN_DATA/projects/first-identity/state.json" >/dev/null
 ); then test_pass; else test_fail "the saved project ID disagreed with the selected namespace"; fi
 
