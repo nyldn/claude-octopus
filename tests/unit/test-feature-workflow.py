@@ -178,8 +178,9 @@ test ! -e "$previous_runtime/clarifications.json"
     def test_runtime_override_stays_with_its_bound_project(self):
         previous_root = self.base / 'previous-repo'
         previous_root.mkdir()
-        previous_runtime = self.base / 'previous-runtime'
-        previous_runtime.mkdir()
+        previous_state = self.base / 'previous-state'
+        previous_runtime = previous_state / 'feature-contract'
+        previous_runtime.mkdir(parents=True)
         sentinel = previous_runtime / 'clarifications.json'
         sentinel.write_text('{"batch":["previous project"]}\n')
         (self.root / 'spec.md').write_text(self.spec.read_text())
@@ -196,6 +197,7 @@ printf '%s\n' "$FEATURE_RUNTIME_DIR"
         env = dict(self.env, LIB=str(LIB), FEATURE_RUNTIME_DIR=str(previous_runtime))
         cases = (
             (previous_root, '', workspace / 'projects' / project_id / 'feature-contract'),
+            (previous_root, str(previous_state), workspace / 'projects' / project_id / 'feature-contract'),
             (previous_root, str(state), state / 'feature-contract'),
             (self.root, str(state), previous_runtime),
             ('', str(state), previous_runtime),
@@ -256,6 +258,27 @@ printf '%s\n' "$FEATURE_RUNTIME_DIR"
         runtime = Path(context['runtime_dir'])
         self.assertEqual(list(runtime.glob('selection-update.*')), [])
         self.assertEqual(list((self.root / 'specs').glob('[0-9]*')), [self.root / context['feature']])
+
+    def test_interrupted_policy_binding_does_not_allocate_feature(self):
+        startup = self.base / 'interrupt-policy.sh'
+        marker = self.base / 'policy-started'
+        startup.write_text('''python3() {
+    if [[ "${1:-}" == */feature-policy.py && "${2:-}" == bind ]]; then
+        touch "$POLICY_STARTED"
+        kill -TERM "$$"
+        return 143
+    fi
+    command python3 "$@"
+}
+''')
+        result = subprocess.run(
+            ['/bin/bash', str(ADAPTER), 'prepare', 'spec', 'export'],
+            cwd=self.root, env=dict(self.env, BASH_ENV=str(startup), POLICY_STARTED=str(marker)),
+            capture_output=True, text=True,
+        )
+        self.assertEqual(result.returncode, -15, result.stderr)
+        self.assertTrue(marker.is_file())
+        self.assertFalse((self.root / 'specs').exists())
 
     def test_feature_mutations_require_bound_state(self):
         startup = self.base / 'block-feature-binding.sh'

@@ -35,6 +35,8 @@ feature_workflow_begin() {
         return 1
     fi
     if [[ -n "$bound_root" && "$bound_root" != "$root" ]]; then
+        # The state directory may have traveled with the previous binding.
+        [[ "$runtime_dir" != "$state_dir/feature-contract" ]] || state_dir=""
         runtime_dir=""
     fi
     state_dir="${state_dir:-${WORKSPACE_DIR:-${CLAUDE_OCTOPUS_WORKSPACE:-${HOME}/.claude-octopus}}/projects/$tag}"
@@ -46,6 +48,13 @@ feature_workflow_begin() {
     # Reserve the runtime files before the resolver can allocate a new feature.
     policy_tmp="$(mktemp "$runtime_dir/policy.XXXXXX")" || return 0
     selection_file="$(mktemp "$runtime_dir/selection.XXXXXX")" || { rm -f "$policy_tmp"; return 0; }
+    if feature_policy_bind "$root" "${OCTOPUS_PROJECT_POLICY:-}" > "$policy_tmp"; then
+        jq -r '.warnings[]? | "Project policy: " + .' "$policy_tmp" >&2
+    else
+        rm -f "$policy_tmp"
+        policy_tmp=""
+        feature_workflow_warning 'policy discovery unavailable; continuing'
+    fi
     if ! selection="$(feature_contract_resolve "$root" "$name" "${OCTOPUS_FEATURE:-}" "$create")"; then
         rm -f "$selection_file" "$policy_tmp"
         feature_workflow_warning 'feature selection unavailable'
@@ -55,14 +64,7 @@ feature_workflow_begin() {
         rm -f "$selection_file" "$policy_tmp"
         return 1
     fi
-    if feature_policy_bind "$root" "${OCTOPUS_PROJECT_POLICY:-}" > "$policy_tmp"; then
-        FEATURE_POLICY_SNAPSHOT="$policy_tmp"
-        jq -r '.warnings[]? | "Project policy: " + .' "$policy_tmp" >&2
-    else
-        rm -f "$policy_tmp"
-        FEATURE_POLICY_SNAPSHOT=""
-        feature_workflow_warning 'policy discovery unavailable; continuing'
-    fi
+    FEATURE_POLICY_SNAPSHOT="$policy_tmp"
     FEATURE_SOURCE_ROOT="$root"
     FEATURE_RUNTIME_DIR="$runtime_dir"
     FEATURE_SELECTION="$selection_file"
