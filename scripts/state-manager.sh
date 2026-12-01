@@ -186,13 +186,40 @@ PY
 
 # The caller holds the state-directory lock through archive and state publication.
 archive_corrupt_state() (
-    local backup_timestamp recovery_file archive_temp="" archive_number=0
+    local backup_timestamp recovery_file linked_archive archive_temp="" archive_number=0
     backup_timestamp="$(date +%s)" || return 1
     recovery_file="${STATE_FILE}.corrupt.${backup_timestamp}"
     while [[ -e "$recovery_file" || -L "$recovery_file" ]]; do
         archive_number=$((archive_number + 1))
         recovery_file="${STATE_FILE}.corrupt.${backup_timestamp}.${archive_number}"
     done
+    # Retain the original inode until publication, without copying its bytes.
+    # An interrupted publication may already have linked the same inode.
+    if linked_archive="$(python3 -I - "$STATE_FILE" "$recovery_file" 2>/dev/null <<'PYARCHIVE'
+import os
+from pathlib import Path
+import sys
+
+state, archive = map(Path, sys.argv[1:])
+active = state.lstat()
+if active.st_nlink > 1:
+    # Compare directory entries so two symlinks to one target stay distinct.
+    for previous in state.parent.glob(state.name + ".corrupt.*"):
+        try:
+            if os.path.samestat(active, previous.lstat()):
+                print(previous)
+                sys.exit(0)
+        except FileNotFoundError:
+            continue
+os.link(state, archive, follow_symlinks=False)
+print(archive)
+PYARCHIVE
+)"; then
+        printf '%s\n' "$linked_archive"
+        return 0
+    fi
+
+    # Some state directories are on filesystems without hard-link support.
     trap '[[ -z "$archive_temp" ]] || rm -f "$archive_temp"' EXIT
     trap 'exit 129' HUP
     trap 'exit 130' INT
