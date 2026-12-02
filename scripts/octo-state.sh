@@ -93,19 +93,20 @@ get_timestamp() {
     date -u +"%Y-%m-%dT%H:%M:%SZ"
 }
 
-project_root() {
-    local result here directory root=""
+project_root() (
+    local diagnostics here directory root=""
     here=$(pwd -P) || return 1
-    if result=$(LC_ALL=C git rev-parse --show-toplevel 2>&1); then
-        root="$result"
+    diagnostics=$(mktemp "${TMPDIR:-/tmp}/octo-project-root.XXXXXX") || return 1
+    trap 'rm -f -- "$diagnostics"' EXIT
+    if root=$(LC_ALL=C git rev-parse --show-toplevel 2>"$diagnostics"); then
         if [[ "$root" != /* || ( "$here" != "$root" && "$here" != "${root%/}/"* ) ]]; then
-            error "Cannot resolve the project root from the current directory: $result"
+            error "Cannot resolve the project root from the current directory: $root"
         fi
     else
-        case "$result" in
-            'fatal: not a git repository (or any of the parent directories): .git'|\
-            'fatal: not a git repository (or any parent up to mount point '*) ;;
-            *) error "Cannot resolve the project root: $result" ;;
+        case "$(sed -n 's/^fatal: //p' "$diagnostics")" in
+            'not a git repository (or any of the parent directories): .git'|\
+            'not a git repository (or any parent up to mount point '*) ;;
+            *) error "Cannot resolve the project root: $(cat "$diagnostics")" ;;
         esac
     fi
 
@@ -122,7 +123,7 @@ project_root() {
         directory=${directory:-/}
     done
     printf '%s\n' "${root:-$here}"
-}
+)
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # ATOMIC WRITE

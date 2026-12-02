@@ -18,7 +18,7 @@ import tempfile
 root = Path(sys.argv[1])
 failures = []
 checked = 0
-scenarios = ('host only', 'existing state', 'opted in', 'unborn', 'tag collision',
+scenarios = ('host only', 'existing state', 'Git trace', 'opted in', 'unborn', 'tag collision',
              'missing state', 'roadmap only', 'unsupported history', 'later phase',
              'phase advances after tag', 'root lookup failure', 'invalid nested checkout')
 for tree in ('.claude/skills', 'skills', 'codex-skills'):
@@ -54,6 +54,8 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                                CLAUDE_PLUGIN_ROOT=str(root), CODEX_PLUGIN_ROOT=str(root),
                                OCTOPUS_PROJECT_PERSISTENCE='true' if scenario in ('opted in', 'missing state') else 'false',
                                PATH=str(binaries) + os.pathsep + env['PATH'])
+                    if scenario == 'Git trace':
+                        env['GIT_TRACE'] = '1'
                     if scenario == 'invalid nested checkout':
                         checkout = project / 'incomplete checkout'
                         (checkout / '.git').mkdir(parents=True)
@@ -106,7 +108,7 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                     initial_state = ('# Octo State\n\n**Schema:** 2.0\n**Current Phase:** 2\n'
                                      '**Current Position:** Definition\n**Status:** in_progress\n'
                                      '\n## History\n\n- earlier note\n')
-                    if scenario in ('existing state', 'opted in', 'unsupported history', 'later phase',
+                    if scenario in ('existing state', 'Git trace', 'opted in', 'unsupported history', 'later phase',
                                     'phase advances after tag'):
                         state.parent.mkdir()
                         if scenario == 'unsupported history':
@@ -123,7 +125,7 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                     result = subprocess.run(['bash', '-euc' if strict else '-c',
                                              recipe + '\nprintf "recipe completed\\n"'],
                                             cwd=cwd, env=env, capture_output=True, text=True, timeout=10)
-                    completes = scenario in ('host only', 'existing state', 'opted in')
+                    completes = scenario in ('host only', 'existing state', 'Git trace', 'opted in')
                     valid = ((result.returncode == 0) == completes
                              and ('recipe completed' in result.stdout) == completes)
                     if completes or scenario in ('unsupported history', 'phase advances after tag'):
@@ -132,7 +134,7 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                     else:
                         valid = valid and 'Created checkpoint:' not in result.stdout
                         valid = valid and (git('show-ref', '--tags') == before_tags if before_tags else git('tag') == '')
-                    if scenario in ('existing state', 'opted in'):
+                    if scenario in ('existing state', 'Git trace', 'opted in'):
                         updated = state.read_text()
                         valid = valid and all(text in updated for text in (
                             '**Current Phase:** 3', '**Current Position:** Development', '**Status:** complete',
@@ -201,7 +203,7 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
     section = entry.read_text().split('## Pre-Delivery: State Check', 1)[1]
     recipe = re.search(r'```bash\n(.*?)\n```', section, re.S)[1]
     for shell in ('-c', '-euc'):
-        for scenario in ('host only', 'opted in', 'roadmap only', 'state directory',
+        for scenario in ('host only', 'traced host only', 'opted in', 'roadmap only', 'state directory',
                          'dangling state', 'complete Develop', 'invalid Develop status',
                          'missing phase', 'later phase', 'nested Develop', 'nested roadmap',
                          'broken repository', 'incomplete git directory', 'incomplete nested checkout'):
@@ -225,7 +227,7 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                     (cwd / '.octo').mkdir()
                     (cwd / '.octo/ROADMAP.md').write_text('nested project roadmap\n')
                 state = project / '.octo/STATE.md'
-                if scenario not in ('host only', 'opted in', 'broken repository',
+                if scenario not in ('host only', 'traced host only', 'opted in', 'broken repository',
                                     'incomplete git directory', 'incomplete nested checkout'):
                     state.parent.mkdir()
                 if scenario in ('roadmap only', 'nested roadmap'):
@@ -245,13 +247,14 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                                      f'**Status:** {status}\n\n## History\n')
                     initial = state.read_bytes()
                 env['OCTOPUS_PROJECT_PERSISTENCE'] = str(scenario == 'opted in').lower()
+                recipe_env = dict(env, GIT_TRACE='1') if scenario == 'traced host only' else env
                 result = subprocess.run(['bash', shell, recipe + '\nprintf "delivery entered\\n"'],
-                                        cwd=cwd, env=env, capture_output=True, text=True, timeout=10)
-                enters = scenario in ('host only', 'complete Develop', 'nested Develop')
+                                        cwd=cwd, env=recipe_env, capture_output=True, text=True, timeout=10)
+                enters = scenario in ('host only', 'traced host only', 'complete Develop', 'nested Develop')
                 checked += 1
                 valid = ((result.returncode == 0) == enters
                          and ('delivery entered' in result.stdout) == enters)
-                if scenario == 'host only':
+                if scenario in ('host only', 'traced host only'):
                     valid = valid and not state.parent.exists()
                 elif scenario in ('complete Develop', 'nested Develop'):
                     valid = valid and '**Current Phase:** 4' in state.read_text()
