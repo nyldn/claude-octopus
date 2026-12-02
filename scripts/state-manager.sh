@@ -598,14 +598,26 @@ get_active_blockers() {
         return
     fi
 
-    read_state | jq -r '.blockers[] | select(.status == "active")'
+    read_state | jq -r '
+        .blockers
+        | if . == null then []
+          elif type != "array" then error("Expected a workflow blocker array")
+          elif any(.[]; type != "object") then error("Expected a workflow blocker object")
+          else . end
+        | .[] | select(.status == "active")
+    '
 }
 
 # Display state summary
 show_summary() {
     local summary
     summary=$(read_state | jq -er '
-        if (.blockers | type) != "array" then error("Expected a blocker array") else . end |
+        def records($name):
+            if type != "array" then error("Expected workflow \($name) array")
+            elif any(.[]; type != "object") then error("Expected workflow \($name) objects")
+            else . end;
+        (.decisions | if . == null then [] else records("decision") end) as $decisions |
+        (.blockers | records("blocker")) as $blockers |
         [
         "=== Claude Octopus State Summary ===", "",
         "Project ID: \(.project_id)",
@@ -620,8 +632,8 @@ show_summary() {
         "    - Antigravity: \(.metrics.provider_usage.agy // 0)",
         "    - Perplexity: \(.metrics.provider_usage.perplexity // 0)",
         "    - Claude: \(.metrics.provider_usage.claude)", "",
-        "Decisions: \(.decisions | length)",
-        "Active Blockers: \([.blockers[] | select(.status == "active")] | length)"
+        "Decisions: \($decisions | length)",
+        "Active Blockers: \([$blockers[] | select(.status == "active")] | length)"
     ] | .[]') || return 1
     printf '%s\n' "$summary"
 }
@@ -652,8 +664,11 @@ try:
         # Refresh the existing inode so permission changes stay with the report.
         fd = os.open(report, os.O_WRONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         with os.fdopen(fd, "wb") as current:
-            if not os.path.samestat(os.fstat(fd), previous):
+            opened = os.fstat(fd)
+            if not os.path.samestat(opened, previous):
                 sys.exit(f"ERROR: State report changed during publication: {report}")
+            if opened.st_nlink != 1:
+                sys.exit(f"ERROR: State report must have exactly one hard link: {report}")
             current.write(content)
             current.truncate()
 except OSError as exc:

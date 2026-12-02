@@ -824,6 +824,29 @@ assert after.st_size < before.st_size, 'refresh left a stale tail'
 PY
 ); then test_pass; else test_fail "Markdown refresh replaced the existing report or changed its access"; fi
 
+test_case "Markdown export preserves both paths when the report has a hard link"
+if (
+    project="$TEST_TMP_DIR/markdown-linked-report"
+    export OCTOPUS_WORKFLOW_STATE_DIR="$project/state"
+    manager="$PROJECT_ROOT/scripts/state-manager.sh"
+    report="$OCTOPUS_WORKFLOW_STATE_DIR/STATE.md"
+    saved="$project/saved.md"
+    "$manager" init_state >/dev/null &&
+        printf 'Keep this saved report\n' > "$saved" &&
+        ln "$saved" "$report" || exit 1
+
+    if "$manager" write_state_md > "$project/export.out" 2> "$project/export.err"; then
+        exit 1
+    fi
+    [[ ! -s "$project/export.out" && "$report" -ef "$saved" ]] &&
+        grep -Fq 'State report must have exactly one hard link' "$project/export.err" &&
+        grep -Fxq 'Keep this saved report' "$saved" &&
+        rm "$report" &&
+        "$manager" write_state_md &&
+        grep -Fxq '# Project State' "$report" &&
+        grep -Fxq 'Keep this saved report' "$saved"
+); then test_pass; else test_fail "Markdown export modified a linked report or could not retry"; fi
+
 test_case "Markdown export refuses a directory at the report destination"
 if (
     export OCTOPUS_WORKFLOW_STATE_DIR="$TEST_TMP_DIR/markdown-blocked-report"
@@ -1096,6 +1119,38 @@ if (
             "$saved" >/dev/null &&
         cmp -s "$TEST_TMP_DIR/blocker-state-before" "$backup"
 ); then test_pass; else test_fail "unknown blocker was accepted or the valid retry failed"; fi
+
+test_case "Active blocker queries reject malformed records before printing any results"
+if (
+    query_state="$TEST_TMP_DIR/blocker-queries"
+    mkdir -p "$query_state" || exit 1
+    export OCTOPUS_WORKFLOW_STATE_DIR="$query_state"
+    manager="$PROJECT_ROOT/scripts/state-manager.sh"
+    saved="$query_state/state.json"
+    for invalid in '{"blockers":{"entry":{"status":"active"}}}' '{"blockers":false}' \
+        '{"blockers":[{"status":"active","description":"partial"},"invalid"]}' \
+        '{"blockers":[null]}'; do
+        printf '%s\n' "$invalid" > "$query_state/before.json" &&
+            cp "$query_state/before.json" "$saved" || exit 1
+        if "$manager" get_active_blockers > "$query_state/out" 2> "$query_state/err" ||
+            [[ -s "$query_state/out" ]] ||
+            ! grep -Fq 'Expected a workflow blocker' "$query_state/err" ||
+            ! cmp -s "$saved" "$query_state/before.json"; then
+            printf 'Active blocker query accepted or partially emitted %s\n' "$invalid"
+            exit 1
+        fi
+    done
+
+    for empty in '{}' '{"blockers":null}' '{"blockers":[]}'; do
+        printf '%s\n' "$empty" > "$saved" &&
+            "$manager" get_active_blockers > "$query_state/out" &&
+            [[ ! -s "$query_state/out" ]] || exit 1
+    done
+
+    printf '%s\n' '{"blockers":[{"status":"active","description":"first"},{"status":"resolved"},{"status":"active","description":"second"}]}' > "$saved" &&
+        "$manager" get_active_blockers > "$query_state/out" &&
+        jq -es 'map(.description) == ["first", "second"]' "$query_state/out" >/dev/null
+); then test_pass; else test_fail "active blocker queries did not preserve their output contract"; fi
 
 for invalid_sample in '' 'null' '42' '[]' $'{}\n{}' '{' $'{"legacy":"\377"}' \
     '{"legacy":NaN}' '{"legacy":Infinity}'; do
