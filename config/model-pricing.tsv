@@ -44,6 +44,7 @@ model	gpt-5.2	1.75	14.00	OpenAI legacy
 model	gpt-5.1	1.25	10.00	OpenAI legacy
 model	gpt-5-codex	1.25	10.00	OpenAI legacy
 model	o3	2.00	8.00	OpenAI reasoning
+model	o3-pro	20.00	80.00	OpenAI reasoning Pro
 model	o3-mini	1.10	4.40	OpenAI reasoning budget
 model	agy/default	0.00	0.00	Antigravity access
 model	auto	0.00	0.00	Copilot subscription auto selector

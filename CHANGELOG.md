@@ -12,7 +12,8 @@
 
 ### Removed
 
-- `o3-pro`, which OpenAI shuts down on 2026-12-11.
+- `o3-pro` from the model catalog ahead of OpenAI's December 11 shutdown.
+  Cost estimates still use the published tariff for existing pins.
 
 ## [11.32.1] - 2026-12-02
 

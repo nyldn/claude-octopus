@@ -106,12 +106,39 @@ test_qwen_dispatch_model_flag() {
 }
 
 test_qwen_resolver_default() {
-    test_case "qwen falls back to the CLI's configured default, not a bare model name"
+    test_case "qwen ignores the previous default cached in memory or on disk and keeps user pins"
 
-    if grep -q 'qwen\*) *resolved_model="default"' "$PROJECT_ROOT/scripts/lib/model-resolver.sh"; then
+    if (
+        export TMPDIR="$TEST_TMP_DIR/qwen-cache"
+        export CLAUDE_CODE_SESSION="qwen-upgrade"
+        export OCTOPUS_PROVIDERS_CONFIG="$TEST_TMP_DIR/providers.json"
+        export OCTOPUS_COST_MODE=standard OCTOPUS_ROUTING_POLICY=off OCTOPUS_TASK_CLASS=none
+        export OCTOPUS_MODEL_READ_ONLY=false
+        unset OCTOPUS_QWEN_MODEL
+        source "$PROJECT_ROOT/scripts/lib/model-resolver.sh"
+        log() { :; }
+
+        local legacy_key="MC_V2_qwen_A_qwen_P__R__M_standard_RP_off_TC_none_C_no_config"
+        local cached_var="_OCTO_MODEL_CACHE_${legacy_key}" cache_file failed=0
+        cache_file=$(octo_model_cache_file) || exit 1
+
+        printf -v "$cached_var" '%s' qwen3-coder
+        [[ "$(resolve_octopus_model qwen qwen)" == default ]] || {
+            printf '%s\n' "Legacy in-memory cache still selected qwen3-coder"
+            failed=1
+        }
+        unset "$cached_var"
+
+        jq -n --arg key "$legacy_key" '{($key): "qwen3-coder"}' > "$cache_file" || exit 1
+        [[ "$(resolve_octopus_model qwen qwen)" == default ]] || {
+            printf '%s\n' "Legacy persistent cache still selected qwen3-coder"
+            failed=1
+        }
+        [[ "$failed" -eq 0 && "$(OCTOPUS_QWEN_MODEL=qwen3-coder resolve_octopus_model qwen qwen)" == qwen3-coder ]]
+    ); then
         test_pass
     else
-        test_fail "model-resolver.sh should resolve qwen to default"
+        test_fail "Qwen ignored the configured CLI default or a model pin"
     fi
 }
 

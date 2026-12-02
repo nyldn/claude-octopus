@@ -40,6 +40,13 @@ else
   test_fail "unknown cached-token tariff was fabricated"
 fi
 
+test_case "existing o3-pro pins retain their published API cost estimate"
+if [[ "$(get_model_pricing o3-pro codex-api)" == "20.00:80.00" ]]; then
+    test_pass
+else
+    test_fail "the o3-pro pin used the generic Codex tariff"
+fi
+
 test_case "explicit GPT-6.2 estimates apply the standard and whole-request long-context rates"
 if [[ "$(get_model_pricing gpt-6.2-sol codex-api 272000)" == "2.00:10.00" &&
       "$(get_model_pricing gpt-6.2-sol codex-api 272001)" == "4.000000:15.000000" &&
