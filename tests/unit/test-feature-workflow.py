@@ -88,6 +88,446 @@ Then an artifact exists.
                 self.assertEqual(set(self.root.rglob('*')), before)
                 self.assertFalse((self.base / 'runtime').exists())
 
+    def test_feature_setup_does_not_use_shared_state_after_identity_failure(self):
+        workspace = Path(self.env['CLAUDE_OCTOPUS_WORKSPACE'])
+        shared = workspace / 'projects' / 'feature-contract'
+        shared.mkdir(parents=True)
+        stale = shared / 'clarifications.json'
+        stale.write_text('{"batch":["unrelated feature"]}\n')
+        startup = self.base / 'state-identity.sh'
+        startup.write_text('''_octo_defer_workflow_state_paths=true
+source "$STATE_MANAGER"
+sha256sum() {
+    if [[ "$IDENTITY_RESULT" == failed ]]; then return 1; fi
+    return 0
+}
+''')
+        env = dict(self.env, BASH_ENV=str(startup), STATE_MANAGER=str(REPO / 'scripts/state-manager.sh'))
+        script = '''source "$LIB"
+feature_workflow_bind_command develop export || exit 1
+printf '%s' "${FEATURE_RUNTIME_DIR:-}"
+'''
+        result = subprocess.run(['/bin/bash', '-c', script], cwd=self.root,
+                                env=dict(env, LIB=str(LIB), IDENTITY_RESULT='failed'),
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(result.stdout, '')
+        self.assertIn('project identity unavailable', result.stderr)
+        self.assertEqual(list(shared.iterdir()), [stale])
+
+        for outcome in ('failed', 'empty'):
+            for args in (('prepare', 'spec', 'export'), ('boundary', 'develop')):
+                with self.subTest(outcome=outcome, operation=args[0]):
+                    result = subprocess.run(['/bin/bash', str(ADAPTER), *args], cwd=self.root,
+                                            env=dict(env, IDENTITY_RESULT=outcome), capture_output=True, text=True)
+                    if args[0] == 'prepare':
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        self.assertEqual(json.loads(result.stdout),
+                                         {'schema_version': 1, 'feature': None, 'feature_context': False})
+                    else:
+                        self.assertEqual(result.returncode, 1, result.stderr)
+                        self.assertEqual(result.stdout, '')
+                    self.assertIn('project identity unavailable', result.stderr)
+                    self.assertEqual(list(shared.iterdir()), [stale])
+
+        explicit = self.base / 'explicit-state'
+        explicit.mkdir()
+        explicit_before = set(explicit.iterdir())
+        for args in (('prepare', 'spec', 'export'),
+                     ('save', 'spec', str(self.spec), 'claude', 'unknown', 'failed-binding', 'spec.md')):
+            with self.subTest(operation=args[0], configured_state=True):
+                result = subprocess.run(['/bin/bash', str(ADAPTER), *args], cwd=self.root,
+                                        env=dict(env, IDENTITY_RESULT='failed', OCTOPUS_WORKFLOW_STATE_DIR=str(explicit)),
+                                        capture_output=True, text=True)
+                self.assertIn('project identity unavailable', result.stderr)
+                if args[0] == 'prepare':
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(json.loads(result.stdout),
+                                     {'schema_version': 1, 'feature': None, 'feature_context': False})
+                else:
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertEqual(set(explicit.iterdir()), explicit_before)
+
+        result = subprocess.run(['/bin/bash', str(ADAPTER), 'prepare', 'spec', 'export'], cwd=self.root,
+                                env=dict(self.env, OCTOPUS_WORKFLOW_STATE_DIR=str(explicit)),
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(Path(json.loads(result.stdout)['runtime_dir']), explicit / 'feature-contract')
+        self.assertEqual(list(shared.iterdir()), [stale])
+
+    def test_optional_verification_discards_previous_binding_after_failed_selection(self):
+        spec = self.root / 'spec.md'
+        spec.write_text(self.spec.read_text())
+        script = '''set -euo pipefail
+source "$LIB"
+feature_workflow_begin plan example false
+test "$FEATURE_ACTIVE" = true
+previous_runtime="$FEATURE_RUNTIME_DIR"
+export OCTOPUS_FEATURE=specs/001-missing
+feature_workflow_bind_command verification-only
+feature_workflow_refresh_clarifications
+test "${FEATURE_ACTIVE:-false}" = false
+test -z "${FEATURE_RUNTIME_DIR:-}${FEATURE_SELECTION:-}${FEATURE_POLICY_SNAPSHOT:-}"
+test ! -e "$previous_runtime/clarifications.json"
+'''
+        result = subprocess.run(['/bin/bash', '-c', script], cwd=self.root,
+                                env=dict(self.env, LIB=str(LIB)), capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('feature selection unavailable', result.stderr)
+
+    def test_runtime_override_stays_with_its_bound_project(self):
+        previous_root = self.base / 'previous-repo'
+        previous_root.mkdir()
+        previous_state = self.base / 'previous-state'
+        previous_runtime = previous_state / 'feature-contract'
+        previous_runtime.mkdir(parents=True)
+        sentinel = previous_runtime / 'clarifications.json'
+        sentinel.write_text('{"batch":["previous project"]}\n')
+        (self.root / 'spec.md').write_text(self.spec.read_text())
+        state = self.base / 'explicit-state'
+        script = '''set -euo pipefail
+source "$LIB"
+feature_workflow_bind_command deliver
+test "$FEATURE_SOURCE_ROOT" = "$PWD"
+test "$FEATURE_ACTIVE" = true
+printf '%s\n' "$FEATURE_RUNTIME_DIR"
+'''
+        workspace = Path(self.env['CLAUDE_OCTOPUS_WORKSPACE'])
+        project_id = hashlib.sha256(f'|{self.root}'.encode()).hexdigest()
+        env = dict(self.env, LIB=str(LIB), FEATURE_RUNTIME_DIR=str(previous_runtime))
+        cases = (
+            (previous_root, '', workspace / 'projects' / project_id / 'feature-contract'),
+            (previous_root, str(previous_state), workspace / 'projects' / project_id / 'feature-contract'),
+            (previous_root, str(previous_state) + '///', workspace / 'projects' / project_id / 'feature-contract'),
+            (previous_root, str(state), state / 'feature-contract'),
+            (self.root, str(state), previous_runtime),
+            ('', str(state), previous_runtime),
+        )
+        for bound_root, state_dir, expected_runtime in cases:
+            with self.subTest(bound_root=bound_root, state_dir=state_dir):
+                result = subprocess.run(
+                    ['/bin/bash', '-c', script], cwd=self.root,
+                    env=dict(env, FEATURE_SOURCE_ROOT=str(bound_root), OCTOPUS_WORKFLOW_STATE_DIR=state_dir),
+                    capture_output=True, text=True,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(Path(result.stdout.strip()), expected_runtime)
+                self.assertEqual(sentinel.read_text(), '{"batch":["previous project"]}\n')
+                if expected_runtime != previous_runtime:
+                    self.assertEqual(list(previous_runtime.iterdir()), [sentinel])
+
+    def test_adapter_rebinds_aliased_state_before_save_and_answer(self):
+        previous_root = self.base / 'previous-repo'
+        previous_root.mkdir()
+        previous_state = self.base / 'previous-state'
+        previous_runtime = previous_state / 'feature-contract'
+        previous_runtime.mkdir(parents=True)
+        alias = self.base / 'state-alias'
+        alias.symlink_to(previous_state, target_is_directory=True)
+        sentinel = previous_runtime / 'clarifications.json'
+        sentinel.write_text('{"batch":["previous project"]}\n')
+        spec = self.root / 'spec.md'
+        spec.write_text(self.spec.read_text())
+        answers = self.base / 'answers.json'
+        answers.write_text('[]\n')
+        env = dict(self.env, FEATURE_SOURCE_ROOT=str(previous_root),
+                   FEATURE_RUNTIME_DIR=str(previous_runtime), OCTOPUS_WORKFLOW_STATE_DIR=str(alias))
+        for args in (('save', 'spec', str(self.spec), 'claude', 'unknown', 'new-project', 'spec.md'),
+                     ('answer', str(answers), 'spec.md')):
+            with self.subTest(operation=args[0]):
+                result = subprocess.run(['/bin/bash', str(ADAPTER), *args], cwd=self.root,
+                                        env=env, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(list(previous_runtime.iterdir()), [sentinel])
+                self.assertEqual(sentinel.read_text(), '{"batch":["previous project"]}\n')
+
+    def test_project_switch_drops_old_state_for_retries_and_child_adapters(self):
+        previous_root = self.base / 'previous-repo'
+        previous_root.mkdir()
+        previous_state = self.base / 'previous-state'
+        previous_runtime = previous_state / 'feature-contract'
+        previous_runtime.mkdir(parents=True)
+        (self.root / 'spec.md').write_text(self.spec.read_text())
+        explicit_state = self.base / 'explicit-state'
+        script = '''set -euo pipefail
+source "$LIB"
+if [[ "$PREVIOUS_ATTEMPT" != none ]]; then
+    PROJECT_ROOT="$PWD/unavailable"
+    feature_workflow_begin deliver feature false
+    test -z "${FEATURE_SOURCE_ROOT:-}${FEATURE_RUNTIME_DIR:-}"
+    PROJECT_ROOT="$PWD"
+    if [[ -n "$EXPLICIT_STATE" ]]; then
+        export OCTOPUS_WORKFLOW_STATE_DIR="$EXPLICIT_STATE"
+    fi
+fi
+if [[ "$PREVIOUS_ATTEMPT" != child-first ]]; then
+    feature_workflow_begin deliver feature false
+    printf '%s\\n' "$FEATURE_RUNTIME_DIR"
+fi
+bash "$ADAPTER" prepare plan feature spec.md
+'''
+        workspace = Path(self.env['CLAUDE_OCTOPUS_WORKSPACE'])
+        project_id = hashlib.sha256(f'|{self.root}'.encode()).hexdigest()
+        default_runtime = workspace / 'projects' / project_id / 'feature-contract'
+        env = dict(self.env, LIB=str(LIB), ADAPTER=str(ADAPTER), FEATURE_SOURCE_ROOT=str(previous_root),
+                   FEATURE_RUNTIME_DIR=str(previous_runtime), OCTOPUS_WORKFLOW_STATE_DIR=str(previous_state))
+        for attempt, override, expected in (('none', '', default_runtime), ('failed', '', default_runtime),
+                                            ('failed', str(explicit_state), explicit_state / 'feature-contract'),
+                                            ('child-first', '', default_runtime),
+                                            ('child-first', str(explicit_state), explicit_state / 'feature-contract')):
+            with self.subTest(attempt=attempt, override=override):
+                previous_files = set(previous_runtime.iterdir())
+                result = subprocess.run(['/bin/bash', '-c', script], cwd=self.root,
+                                        env=dict(env, PREVIOUS_ATTEMPT=attempt, EXPLICIT_STATE=override),
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                lines = result.stdout.splitlines()
+                if attempt != 'child-first':
+                    self.assertEqual(Path(lines[0]), expected)
+                self.assertEqual(Path(json.loads(lines[-1])['runtime_dir']), expected)
+                self.assertEqual(set(previous_runtime.iterdir()), previous_files)
+
+    def test_project_switch_rebinds_state_even_when_previous_runtime_was_overridden(self):
+        previous_root = self.base / 'previous-repo'
+        previous_root.mkdir()
+        subprocess.run(['git', 'init', '-q', str(previous_root)], check=True)
+        previous_state = self.base / 'previous-state'
+        override_state = self.base / 'previous-runtime-state'
+        previous_runtime = override_state / 'feature-contract'
+        previous_state.mkdir()
+        alias = self.base / 'previous-state-alias'
+        alias.symlink_to(previous_state, target_is_directory=True)
+        sentinel = previous_state / 'feature-contract' / 'clarifications.json'
+        sentinel.parent.mkdir()
+        sentinel.write_text('{"batch":["previous project"]}\n')
+        for root in (previous_root, self.root):
+            (root / 'spec.md').write_text(self.spec.read_text())
+        script = '''set -euo pipefail
+source "$LIB"
+PROJECT_ROOT="$PREVIOUS_ROOT"
+cd "$PROJECT_ROOT"
+feature_workflow_begin deliver feature false
+test "$FEATURE_RUNTIME_DIR" = "$PREVIOUS_RUNTIME"
+cd "$OCTOPUS_PROJECT_DIR"
+export OCTOPUS_WORKFLOW_STATE_DIR="$NEXT_STATE"
+bash "$ADAPTER" prepare plan feature spec.md
+'''
+        project_id = hashlib.sha256(f'|{self.root}'.encode()).hexdigest()
+        default_state = Path(self.env['CLAUDE_OCTOPUS_WORKSPACE']) / 'projects' / project_id
+        explicit_state = self.base / 'explicit-state'
+        env = dict(self.env, LIB=str(LIB), ADAPTER=str(ADAPTER), PREVIOUS_ROOT=str(previous_root),
+                   PREVIOUS_RUNTIME=str(previous_runtime), FEATURE_RUNTIME_DIR=str(previous_runtime))
+        for bound_state, next_state, expected_state in (
+            (previous_state, explicit_state, explicit_state),
+            (previous_state, previous_state, default_state),
+            (previous_state, alias, default_state),
+            (previous_state, override_state, default_state),
+            ('.workflow-state', '.workflow-state', self.root / '.workflow-state'),
+        ):
+            with self.subTest(next_state=next_state):
+                result = subprocess.run(['/bin/bash', '-c', script], cwd=self.root,
+                                        env=dict(env, OCTOPUS_WORKFLOW_STATE_DIR=str(bound_state),
+                                                 NEXT_STATE=str(next_state)),
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                actual_runtime = self.root / json.loads(result.stdout)['runtime_dir']
+                self.assertEqual(actual_runtime, expected_state / 'feature-contract')
+                self.assertEqual(list(sentinel.parent.iterdir()), [sentinel])
+                self.assertEqual(sentinel.read_text(), '{"batch":["previous project"]}\n')
+
+    def test_prepare_does_not_allocate_feature_without_runtime_files(self):
+        startup = self.base / 'block-runtime-file.sh'
+        startup.write_text('''mktemp() {
+    if [[ "${1##*/}" == "$BLOCKED_RUNTIME_FILE" ]]; then return 1; fi
+    command mktemp "$@"
+}
+jq() {
+    if [[ "$BLOCKED_RUNTIME_FILE" == policy-encoding &&
+          "${1:-}" == '{policy:{source:.source,digest:.digest}}' ]]; then
+        printf 'partial JSON'
+        return 1
+    fi
+    command jq "$@"
+}
+''')
+        before = set(self.root.rglob('*'))
+        for blocked in ('policy.XXXXXX', 'selection.XXXXXX', 'policy-reference.XXXXXX', 'policy-encoding'):
+            with self.subTest(blocked=blocked):
+                result = subprocess.run(
+                    ['/bin/bash', str(ADAPTER), 'prepare', 'spec', 'export'], cwd=self.root,
+                    env=dict(self.env, BASH_ENV=str(startup), BLOCKED_RUNTIME_FILE=blocked),
+                    capture_output=True, text=True,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                expected_warning = ('feature policy reference unavailable' if blocked.startswith('policy-')
+                                    else 'runtime context unavailable')
+                self.assertIn(expected_warning, result.stderr)
+                self.assertEqual(json.loads(result.stdout),
+                                 {'schema_version': 1, 'feature': None, 'feature_context': False})
+                self.assertEqual(set(self.root.rglob('*')), before)
+                self.assertFalse(any(path.is_file() for path in (self.base / 'runtime').rglob('*')))
+
+    def test_prepare_preserves_selection_without_rewriting_an_unchanged_identity(self):
+        startup = self.base / 'fail-selection-rewrite.sh'
+        startup.write_text('''jq() {
+    if [[ "${1:-}" == --arg && "${2:-}" == identity ]]; then
+        printf 'partial output'
+        return 1
+    fi
+    command jq "$@"
+}
+''')
+        result = subprocess.run(
+            ['/bin/bash', str(ADAPTER), 'prepare', 'spec', 'export'],
+            cwd=self.root, env=dict(self.env, BASH_ENV=str(startup)), capture_output=True, text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        context = json.loads(result.stdout)
+        self.assertEqual(context['feature'], 'specs/001-export')
+        self.assertEqual(context['spec_path'], 'specs/001-export/spec.md')
+        manifest = json.loads((self.root / context['feature'] / 'feature.json').read_text())
+        self.assertEqual(context['feature_id'], manifest['feature_id'])
+        self.assertNotIn('selection identity could not be refreshed', result.stderr)
+        runtime = Path(context['runtime_dir'])
+        self.assertEqual(list(runtime.glob('selection-update.*')), [])
+        self.assertEqual(list((self.root / 'specs').glob('[0-9]*')), [self.root / context['feature']])
+
+    def test_develop_boundary_rejects_unavailable_feature_runtime(self):
+        (self.root / 'spec.md').write_text(self.spec.read_text())
+        startup = self.base / 'block-runtime-file.sh'
+        startup.write_text('''mktemp() {
+    if [[ "${1##*/}" == "$BLOCKED_RUNTIME_FILE" ]]; then return 1; fi
+    command mktemp "$@"
+}
+''')
+        state = self.base / 'state'
+        state.mkdir()
+        runtime = state / 'feature-contract'
+        runtime.write_text('keep this file\n')
+        before = set(self.root.rglob('*'))
+        env = dict(self.env, OCTOPUS_WORKFLOW_STATE_DIR=str(state), BASH_ENV=str(startup))
+        for blocked in ('directory', 'policy.XXXXXX', 'selection.XXXXXX'):
+            with self.subTest(blocked=blocked):
+                result = subprocess.run(
+                    ['/bin/bash', str(ADAPTER), 'boundary', 'develop', 'spec.md'], cwd=self.root,
+                    env=dict(env, BLOCKED_RUNTIME_FILE=blocked), capture_output=True, text=True,
+                )
+                if blocked == 'directory':
+                    self.assertEqual(runtime.read_text(), 'keep this file\n')
+                    runtime.unlink()
+                else:
+                    self.assertEqual(list(runtime.iterdir()), [])
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertEqual(result.stdout, '')
+                self.assertIn('runtime context unavailable', result.stderr)
+                self.assertEqual(set(self.root.rglob('*')), before)
+
+    def test_unavailable_policy_reference_leaves_no_partial_feature_binding(self):
+        (self.root / 'spec.md').write_text(self.spec.read_text())
+        script = '''set -euo pipefail
+source "$LIB"
+mktemp() {
+    case "${1##*/}" in policy-reference.*) return 1 ;; esac
+    command mktemp "$@"
+}
+if feature_workflow_bind_command develop feature; then exit 1; fi
+feature_workflow_refresh_clarifications
+feature_workflow_prompt develop 'plain prompt'
+'''
+        result = subprocess.run(['/bin/bash', '-c', script], cwd=self.root,
+                                env=dict(self.env, LIB=str(LIB)), capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, 'plain prompt')
+        self.assertIn('feature policy reference unavailable', result.stderr)
+        self.assertFalse((self.root / '.octopus-feature.json').exists())
+
+    def test_prepare_retries_from_committed_identity_after_selection_refresh_failure(self):
+        (self.root / 'spec.md').write_text(self.spec.read_text())
+        (self.root / 'tasks.md').write_text('- [ ] T001 [P] [FR-001] Implement `src/export.py`\n')
+        startup = self.base / 'fail-selection-rename.sh'
+        startup.write_text('''mv() {
+    case "${1##*/}" in selection-update.*) return 1 ;; esac
+    command mv "$@"
+}
+''')
+        result = subprocess.run(
+            ['/bin/bash', str(ADAPTER), 'prepare', 'plan', 'export', 'spec.md'], cwd=self.root,
+            env=dict(self.env, BASH_ENV=str(startup)), capture_output=True, text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout),
+                         {'schema_version': 1, 'feature': None, 'feature_context': False})
+        self.assertIn('selection identity could not be refreshed', result.stderr)
+        manifest = json.loads((self.root / '.octopus-feature.json').read_text())
+        context = self.adapter('prepare', 'plan', 'export', 'spec.md')
+        self.assertEqual(context['feature_id'], manifest['feature_id'])
+        runtime = Path(context['runtime_dir'])
+        self.assertEqual(len(list(runtime.glob('selection.*'))), 1)
+        task_contracts = [json.loads(path.read_text()) for path in runtime.glob('tasks.*')]
+        self.assertEqual([contract['feature_id'] for contract in task_contracts], [manifest['feature_id']])
+
+    def test_interrupted_policy_binding_does_not_allocate_feature(self):
+        startup = self.base / 'interrupt-policy.sh'
+        marker = self.base / 'policy-started'
+        startup.write_text('''python3() {
+    if [[ "${1:-}" == */feature-policy.py && "${2:-}" == bind ]]; then
+        touch "$POLICY_STARTED"
+        kill -TERM "$$"
+        return 143
+    fi
+    command python3 "$@"
+}
+''')
+        result = subprocess.run(
+            ['/bin/bash', str(ADAPTER), 'prepare', 'spec', 'export'],
+            cwd=self.root, env=dict(self.env, BASH_ENV=str(startup), POLICY_STARTED=str(marker)),
+            capture_output=True, text=True,
+        )
+        self.assertEqual(result.returncode, -15, result.stderr)
+        self.assertTrue(marker.is_file())
+        self.assertFalse((self.root / 'specs').exists())
+
+    def test_feature_mutations_require_bound_state(self):
+        startup = self.base / 'block-feature-binding.sh'
+        startup.write_text('''state_project_id() { return 1; }
+mktemp() {
+    case "${1:-}" in
+        /answers.*) printf 'unbound answer path attempted\\n' >&2; return 1 ;;
+        *) command mktemp "$@" ;;
+    esac
+}
+''')
+        workspace = Path(self.env['CLAUDE_OCTOPUS_WORKSPACE'])
+        before = set(self.root.rglob('*'))
+        env = dict(self.env, BASH_ENV=str(startup))
+        for runtime in ({}, {'FEATURE_RUNTIME_DIR': ''}, {'FEATURE_RUNTIME_DIR': str(self.base / 'unrelated')}):
+            for operation in (
+                ('save', 'spec', str(self.spec), 'claude', 'unknown', 'failed-binding', 'spec.md'),
+                ('answer', str(self.base / 'answers.json'), 'spec.md'),
+            ):
+                with self.subTest(operation=operation[0], runtime=runtime):
+                    result = subprocess.run(['/bin/bash', str(ADAPTER), *operation], cwd=self.root,
+                                            env=dict(env, **runtime), capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertEqual(result.stdout, '')
+                    self.assertIn('project identity unavailable', result.stderr)
+                    self.assertNotIn('unbound', result.stderr)
+                    self.assertFalse(workspace.exists())
+                    self.assertFalse((self.base / 'unrelated').exists())
+                    self.assertEqual(set(self.root.rglob('*')), before)
+
+    def test_save_rejects_missing_explicit_feature_without_replacing_root_spec(self):
+        root_spec = self.root / 'spec.md'
+        root_spec.write_text('keep the root specification\n')
+        result = subprocess.run(
+            ['/bin/bash', str(ADAPTER), 'save', 'spec', str(self.spec), 'claude', 'unknown',
+             'missing-feature', 'specs/001-missing'],
+            cwd=self.root, env=self.env, capture_output=True, text=True,
+        )
+        self.assertEqual(root_spec.read_text(), 'keep the root specification\n')
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn('feature selection unavailable', result.stderr)
+
     def test_blocked_boundary_emits_native_questions_before_failure(self):
         context = self.adapter('prepare', 'spec', 'export')
         self.spec.write_text(self.spec.read_text() + '\n```octopus-clarifications\n' + json.dumps([{
