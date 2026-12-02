@@ -322,7 +322,12 @@ get_current_phase() {
         return
     fi
 
-    read_state | jq -r '.current_phase // "null"'
+    read_state | jq -r '
+        .current_phase
+        | if . == null or type == "string" or type == "number" then .
+          else error("Expected saved workflow phase to be text or a number")
+          end
+    '
 }
 
 # Get current workflow
@@ -332,7 +337,12 @@ get_current_workflow() {
         return
     fi
 
-    read_state | jq -r '.current_workflow // "null"'
+    read_state | jq -r '
+        .current_workflow
+        | if . == null or type == "string" then .
+          else error("Expected saved workflow name to be text")
+          end
+    '
 }
 
 # A failed copy must leave the previous recovery file intact.

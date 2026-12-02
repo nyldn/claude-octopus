@@ -1625,6 +1625,43 @@ print('36 actual workflow recipe controls passed')
 PY_CONTEXT_RECIPES
 then test_pass; else test_fail "a workflow continued after a failed context read"; fi
 
+test_case "saved workflow and phase queries only emit supported scalar values"
+if (
+    query_state="$TEST_TMP_DIR/state-position"
+    mkdir -p "$query_state"
+    query=(env "OCTOPUS_WORKFLOW_STATE_DIR=$query_state" "$PROJECT_ROOT/scripts/state-manager.sh")
+    saved="$query_state/state.json"
+    printf '%s\n' '{}' > "$saved"
+    [[ "$("${query[@]}" get_current_workflow)" == null &&
+       "$("${query[@]}" get_current_phase)" == null ]] || exit 1
+    printf '%s\n' '{"current_workflow":null,"current_phase":null}' > "$saved"
+    [[ "$("${query[@]}" get_current_workflow)" == null &&
+       "$("${query[@]}" get_current_phase)" == null ]] || exit 1
+    printf '%s\n' '{"current_workflow":"flow-develop","current_phase":"develop"}' > "$saved"
+    [[ "$("${query[@]}" get_current_workflow)" == flow-develop &&
+       "$("${query[@]}" get_current_phase)" == develop ]] || exit 1
+    printf '%s\n' '{"current_phase":3}' > "$saved"
+    [[ "$("${query[@]}" get_current_phase)" == 3 ]] || exit 1
+
+    failures=0
+    for field in current_workflow current_phase; do
+        bad_values=('{}' '[]' 'true' 'false')
+        [[ "$field" == current_workflow ]] && bad_values+=(3)
+        for bad_value in "${bad_values[@]}"; do
+            printf '{"%s":%s}\n' "$field" "$bad_value" > "$query_state/original"
+            cp "$query_state/original" "$saved"
+            if "${query[@]}" "get_$field" > "$query_state/stdout" 2> "$query_state/stderr" ||
+               [[ -s "$query_state/stdout" ]] ||
+               ! grep -Fq 'Expected saved workflow' "$query_state/stderr"; then
+                printf 'State query %s did not reject %s\n' "$field" "$bad_value"
+                failures=$((failures + 1))
+            fi
+            cmp -s "$query_state/original" "$saved" || exit 1
+        done
+    done
+    [[ "$failures" -eq 0 ]]
+); then test_pass; else test_fail "a state position query accepted malformed data"; fi
+
 test_case "JSON state queries and Markdown export reject a non-file at the saved state path"
 if (
     query_state="$TEST_TMP_DIR/non-file-state"
