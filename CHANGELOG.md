@@ -22,6 +22,10 @@
   merged locally. It reports the failed step and preserves the feature branch
   and worktree for recovery. ([#1520](https://github.com/nyldn/claude-octopus/pull/1520))
 
+- Define, Develop, and Deliver stop if saved phase context is malformed.
+  Context queries preserve saved text, including empty and multiline values.
+  ([#1522](https://github.com/nyldn/claude-octopus/pull/1522))
+
 These fixes address parts of
 [#1304](https://github.com/nyldn/claude-octopus/issues/1304).
 

@@ -133,6 +133,10 @@ saved JSON after correcting the error. Refreshing an existing report preserves
 its ownership and access controls. If the report has multiple hard links, keep
 the existing report and unlink the export path before regenerating it.
 
+If Define, Develop, or Deliver reports malformed saved phase context,
+check the relevant phase entry in the host state file. Phase context can be
+text or null. Keep a copy of the saved state before correcting it.
+
 ## Local branch merge recovery
 
 If Finish Branch reports a failed checkout, update, or merge, follow the
