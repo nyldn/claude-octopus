@@ -131,6 +131,9 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                     source.write_text('## Problem Definition\nPersist requirements.\n')
                 env = dict(os.environ, CLAUDE_PLUGIN_ROOT=str(directory),
                            CODEX_PLUGIN_ROOT=str(directory), STATE_CALLS=str(calls))
+                if step.startswith('## Post-Definition'):
+                    (directory / '.octo').mkdir()
+                    (directory / '.octo/STATE.md').touch()
                 env.pop('SYNTHESIS_FILE', None)
                 if report != 'unset':
                     env['SYNTHESIS_FILE'] = str(source)
@@ -191,4 +194,67 @@ with tempfile.TemporaryDirectory(dir=sys.argv[2]) as temporary:
 print('Real failure leaves completion unchanged; successful retry persists context and decision once.')
 PY_REAL
 then test_pass; else test_fail "Define hid a real context failure or broke successful persistence"; fi
+test_case "Define completes without project Markdown and records the correct phase when present"
+if python3 -I - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_MARKDOWN'
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+root = Path(sys.argv[1])
+state_helper = root / 'scripts/octo-state.sh'
+failures = []
+checked = 0
+for tree in ('.claude/skills', 'skills', 'codex-skills'):
+    skill = (root / tree / 'flow-define/SKILL.md').read_text()
+    section = skill.split('## Post-Definition: State Update', 1)[1]
+    recipe = re.search(r'```bash\n(.*?)\n```', section, re.S)[1]
+    for scenario in ('disabled', 'unrelated .octo', 'stale phase', 'bad roadmap', 'enabled but missing'):
+        with tempfile.TemporaryDirectory(dir=sys.argv[2]) as temporary:
+            project = Path(temporary)
+            synthesis = project / 'validated report.md'
+            synthesis.write_text('## Problem Definition\nPersist this definition.\n')
+            env = dict(os.environ, CLAUDE_PLUGIN_ROOT=str(root), CODEX_PLUGIN_ROOT=str(root),
+                       SYNTHESIS_FILE=str(synthesis),
+                       OCTOPUS_PROJECT_PERSISTENCE='true' if scenario == 'enabled but missing' else 'false')
+            state = project / '.octo/STATE.md'
+            roadmap = project / '.octo/ROADMAP.md'
+            if scenario == 'unrelated .octo':
+                state.parent.mkdir()
+                (state.parent / 'notes.md').write_text('Keep these notes.\n')
+            elif scenario in ('stale phase', 'bad roadmap'):
+                subprocess.run([state_helper, 'init_project'], cwd=project, env=env,
+                               capture_output=True, check=True, timeout=10)
+                subprocess.run([state_helper, 'update_state', '--phase', '1', '--status', 'in_progress'],
+                               cwd=project, env=env, capture_output=True, check=True, timeout=10)
+                if scenario == 'bad roadmap':
+                    with roadmap.open('a') as output:
+                        output.write('\n<!-- octopus:definition-synthesis:start -->\n')
+            original = state.read_bytes() if state.exists() else None
+            result = subprocess.run(['bash', '-euc', recipe], cwd=project, env=env,
+                                    capture_output=True, text=True, timeout=10)
+            if scenario == 'stale phase':
+                status = subprocess.check_output([state_helper, 'get_phase_status', '2'],
+                                                 cwd=project, env=env, text=True, timeout=10).strip()
+                valid = (result.returncode == 0 and status == 'complete'
+                         and 'Persist this definition.' in roadmap.read_text())
+            elif scenario == 'bad roadmap':
+                valid = result.returncode != 0 and state.read_bytes() == original
+            else:
+                valid = ((result.returncode == 0) == (scenario != 'enabled but missing')
+                         and not state.exists() and not roadmap.exists())
+                if scenario == 'unrelated .octo':
+                    valid = valid and (state.parent / 'notes.md').read_text() == 'Keep these notes.\n'
+                else:
+                    valid = valid and not state.parent.exists()
+            if not valid:
+                failures.append(f'{tree}: {scenario}: exit={result.returncode}, {result.stderr.strip()}')
+            checked += 1
+print(f'{checked - len(failures)}/{checked} Define Markdown completion controls passed')
+if failures:
+    raise SystemExit('\n'.join(failures))
+PY_MARKDOWN
+then test_pass; else test_fail "Define required absent Markdown or recorded the wrong phase"; fi
 test_summary

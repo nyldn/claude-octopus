@@ -782,22 +782,30 @@ Grasp workflows typically cost 0.01-0.05 USD per task depending on complexity.
 
 ## Post-Definition: State Update
 
-After definition completes:
-1. Restore the exact report path printed by Step 4 if this is a fresh shell.
-2. Populate `.octo/ROADMAP.md` with defined phases and success criteria.
-3. Record completion in `.octo/STATE.md` after the roadmap saves.
+Restore the exact report path printed by Step 4 if this is a fresh shell.
+When project Markdown already exists or project persistence is enabled, save
+the roadmap before marking phase 2 complete. Projects using host-workspace
+state alone have already saved their definition in Step 6.
 
 ```bash
 : "${SYNTHESIS_FILE:?Restore the validated report path printed by Step 4}"
+if [[ ! -f "$SYNTHESIS_FILE" || ! -r "$SYNTHESIS_FILE" || ! -s "$SYNTHESIS_FILE" ]]; then
+  printf 'Define report is missing, unreadable, or empty: %s\n' "$SYNTHESIS_FILE" >&2
+  exit 1
+fi
 
-# The roadmap helper requires a readable, nonempty synthesis file.
-"${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/octo-state.sh" update_roadmap \
-  --from-synthesis "$SYNTHESIS_FILE" || exit 1
+if [[ "${OCTOPUS_PROJECT_PERSISTENCE:-false}" == true ||
+      -e ".octo/STATE.md" || -L ".octo/STATE.md" ||
+      -e ".octo/ROADMAP.md" || -L ".octo/ROADMAP.md" ]]; then
+  "${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/octo-state.sh" update_roadmap \
+    --from-synthesis "$SYNTHESIS_FILE" || exit 1
 
-# Update state after Definition completion
-"${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/octo-state.sh" update_state \
-  --status "complete" \
-  --history "Define phase completed" || exit 1
+  "${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/octo-state.sh" update_state \
+    --phase 2 \
+    --position "Definition" \
+    --status "complete" \
+    --history "Define phase completed" || exit 1
+fi
 ```
 
 
