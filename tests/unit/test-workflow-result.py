@@ -600,6 +600,35 @@ synthesize_probe_results fixture 'Current question' 1
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(json.loads(capture.read_text())['path'], '')
 
+    def test_bootstrap_preserves_completed_discovery_when_saved_decisions_are_invalid(self):
+        """A rejected new discovery leaves the previous research available."""
+        artifact = self.home / '.claude-octopus/results/probe-synthesis-discovery-a.md'
+        artifact.parent.mkdir(parents=True)
+        artifact.write_text('previous research')
+        self.bind_discovery(artifact)
+        state = Path(self.state_command('state_path').stdout.strip())
+        sidecar = Path(self.state_command('handoff_path').stdout.strip()).parent / 'discovery-handoff.json'
+        prior_binding = sidecar.read_bytes()
+        valid_state = json.loads(state.read_text())
+        state.write_text(json.dumps(dict(valid_state, decisions=[{'phase': 'discover'}])))
+        invalid_state = state.read_bytes()
+        env = dict(self.env, OCTO_ROOT=str(self.engine.parents[1]), OCTOPUS_PROJECT_PERSISTENCE='true')
+
+        for tree in ('.claude/skills', 'skills', 'codex-skills'):
+            with self.subTest(tree=tree):
+                sidecar.write_bytes(prior_binding)
+                text = (ROOT / tree / 'flow-discover/SKILL.md').read_text()
+                bootstrap = next(b for b in re.findall(r'```bash\n(.*?)\n```', text, re.S)
+                                 if 'discovery-handoff.py" begin' in b)
+                result = subprocess.run(['bash', '-c', bootstrap], cwd=self.home, env=env,
+                                        text=True, capture_output=True, timeout=15)
+                self.assertEqual(sidecar.read_bytes(), prior_binding)
+                self.assertEqual(state.read_bytes(), invalid_state)
+                self.assertFalse((self.home / '.octo').exists())
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('Expected workflow decision objects', result.stderr)
+                self.assertEqual(result.stdout, '')
+
     def test_bootstrap_identity_survives_separate_completion(self):
         """Printed identity is restored in a fresh completion shell without guessing."""
         text = (ROOT / 'skills/flow-discover/SKILL.md').read_text()
