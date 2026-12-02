@@ -803,10 +803,10 @@ After development completes:
 3. If project persistence is enabled or its state or roadmap already exists,
    record phase 3 completion and the modified files in `.octo/STATE.md`.
 
-Stop before creating the checkpoint if required project state is missing or
-already records a later phase.
-The state update checks the phase again when writing. If it fails after
-tagging, preserve the checkpoint and inspect the project state before retrying.
+Stop before creating the checkpoint if required project state is missing, its
+saved phase is invalid, or it already records a later phase. The state update
+checks the phase again while holding the writer lock. If it fails after tagging,
+preserve the checkpoint and inspect the project state before retrying.
 
 ```bash
 # Enter this block only after fresh targeted tests pass.
@@ -821,11 +821,7 @@ if [[ "${OCTOPUS_PROJECT_PERSISTENCE:-false}" == true ||
     printf '%s\n' 'Develop project state is missing or is not a regular file: .octo/STATE.md' >&2
     exit 1
   fi
-  saved_phase=$(sed -n 's/^\*\*Current Phase:\*\* //p' .octo/STATE.md) || exit 1
-  if [[ "$saved_phase" =~ ^0*([4-9]|[1-9][0-9]+)$ ]]; then
-    printf '%s\n' 'Develop checkpoint stopped because project state already records a later phase.' >&2
-    exit 1
-  fi
+  "$project_state_tool" check_current_phase 3 || exit 1
   project_state_required=true
 fi
 

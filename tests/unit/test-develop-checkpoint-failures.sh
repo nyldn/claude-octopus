@@ -20,7 +20,13 @@ failures = []
 checked = 0
 scenarios = ('host only', 'existing state', 'Git trace', 'opted in', 'unborn', 'tag collision',
              'missing state', 'roadmap only', 'unsupported history', 'later phase',
+             'missing phase', 'invalid phase', 'duplicate phase',
              'phase advances after tag', 'root lookup failure', 'invalid nested checkout')
+bad_phase_headers = {
+    'missing phase': '',
+    'invalid phase': '**Current Phase:** unknown\n',
+    'duplicate phase': '**Current Phase:** 2\n**Current Phase:** 3\n',
+}
 for tree in ('.claude/skills', 'skills', 'codex-skills'):
     entry = root / tree / 'flow-develop/SKILL.md'
     if not entry.exists():
@@ -109,8 +115,10 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                                      '**Current Position:** Definition\n**Status:** in_progress\n'
                                      '\n## History\n\n- earlier note\n')
                     if scenario in ('existing state', 'Git trace', 'opted in', 'unsupported history', 'later phase',
-                                    'phase advances after tag'):
+                                    'phase advances after tag') or scenario in bad_phase_headers:
                         state.parent.mkdir()
+                        if scenario in bad_phase_headers:
+                            initial_state = initial_state.replace('**Current Phase:** 2\n', bad_phase_headers[scenario])
                         if scenario == 'unsupported history':
                             initial_state += '**History Format:** unknown\n'
                         if scenario == 'later phase':
@@ -144,6 +152,9 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                         valid = valid and lock.is_file()
                     elif scenario in ('unsupported history', 'later phase'):
                         valid = valid and state.read_text() == initial_state
+                    elif scenario in bad_phase_headers:
+                        valid = (valid and state.read_text() == initial_state
+                                 and 'Cannot verify the current project phase' in result.stderr)
                     elif scenario == 'phase advances after tag':
                         snapshot = project / 'state-after-deliver.md'
                         later_state = snapshot.read_bytes() if snapshot.is_file() else b''

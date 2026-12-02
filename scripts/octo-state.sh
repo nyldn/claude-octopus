@@ -516,6 +516,17 @@ require_phase_at_most() {
     fi
 }
 
+read_current_phase_at_most() {
+    [[ $# -eq 1 ]] || error "Usage: check_current_phase <maximum phase>"
+    [[ -f "$STATE_FILE" ]] || error "State file not found. Run 'init_project' first."
+    local header phase
+    header=$(sed -n '/^## History/q; /^\*\*Current Phase:\*\*/p' "$STATE_FILE") || return 1
+    [[ "$header" == '**Current Phase:** '* ]] || error "Cannot verify the current project phase"
+    phase=${header#'**Current Phase:** '}
+    require_phase_at_most "$phase" "$1"
+    printf '%s\n' "$phase"
+}
+
 write_state() {
     [[ -f "$STATE_FILE" ]] || error "State file not found. Run 'init_project' first."
     local script_dir
@@ -577,8 +588,7 @@ write_state_locked() {
     local current_schema current_phase_val current_position_val current_status current_history_format
     current_schema=$(grep -E "^\*\*Schema:\*\*" "$STATE_FILE" | sed 's/\*\*Schema:\*\* //' || echo "2.0")
     if [[ -n "$max_current_phase" ]]; then
-        current_phase_val=$(sed -n '/^## History/q; s/^\*\*Current Phase:\*\* //p' "$STATE_FILE") || return 1
-        require_phase_at_most "$current_phase_val" "$max_current_phase"
+        current_phase_val=$(read_current_phase_at_most "$max_current_phase") || return 1
     else
         current_phase_val=$(grep -E "^\*\*Current Phase:\*\*" "$STATE_FILE" | sed 's/\*\*Current Phase:\*\* //' || echo "1")
     fi
@@ -956,6 +966,7 @@ Usage: octo-state.sh <command> [options]
 
 Commands:
   project_root                       Find the Git worktree or a non-Git project directory
+  check_current_phase <maximum>      Verify the saved project phase without writing
   init_project [--dry-run]           Initialize .octo/ directory with template files
                                      --dry-run: Show what would be created without making changes
 
@@ -1033,6 +1044,9 @@ main() {
     case "$command" in
         project_root)
             project_root
+            ;;
+        check_current_phase)
+            read_current_phase_at_most "$@" >/dev/null
             ;;
         init_project)
             init_project "$@"
