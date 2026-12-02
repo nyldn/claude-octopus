@@ -173,19 +173,45 @@ with tempfile.TemporaryDirectory(dir=sys.argv[2]) as temporary:
     original = state_file.read_text()
     good = subprocess.run([str(helper), 'show_summary'], env=env, capture_output=True, text=True)
     assert good.returncode == 0 and 'Active Blockers: 0' in good.stdout
+    baseline = json.loads(original)
+    malformed_records = (
+        {"decisions": "three"},
+        {"decisions": {"one": {}}},
+        {"decisions": [{}, None]},
+        {"decisions": [{}, True]},
+        {"blockers": [{"status": "active"}, None]},
+        {"blockers": [{"status": "active"}, False]},
+    )
+    for sections in malformed_records:
+        saved = json.dumps(dict(baseline, **sections))
+        state_file.write_text(saved)
+        result = subprocess.run([str(helper), "show_summary"], env=env, capture_output=True, text=True)
+        assert result.returncode != 0 and not result.stdout, (sections, result.returncode, result.stdout)
+        assert "Expected workflow " in result.stderr, result.stderr
+        assert state_file.read_text() == saved
     corruptions = ('', ' \n\t', 'invalid JSON', original + original,
-                      json.dumps(dict(json.loads(original), blockers={})),
-                      json.dumps(dict(json.loads(original), blockers='active')),
-                      json.dumps(dict(json.loads(original), blockers=None)),
-                      json.dumps({key: value for key, value in json.loads(original).items() if key != 'blockers'}))
+                   json.dumps(dict(baseline, blockers={})),
+                   json.dumps(dict(baseline, blockers='active')),
+                   json.dumps(dict(baseline, blockers=None)),
+                   json.dumps({key: value for key, value in baseline.items() if key != 'blockers'}))
     for corrupted in corruptions:
         state_file.write_text(corrupted)
         result = subprocess.run([str(helper), 'show_summary'], env=env, capture_output=True, text=True)
         assert result.returncode != 0 and not result.stdout, (result.returncode, result.stdout)
+    legacy = {key: value for key, value in baseline.items() if key != "decisions"}
+    for sections in (legacy, dict(legacy, decisions=None)):
+        state_file.write_text(json.dumps(sections))
+        empty = subprocess.run([str(helper), "show_summary"], env=env, capture_output=True, text=True, check=True)
+        assert empty.stdout == good.stdout, empty.stdout
+    state_file.write_text(json.dumps(dict(baseline, decisions=[{}, {}],
+                                         blockers=[{"status": "active"}, {"status": "resolved"}])))
+    counted = subprocess.run([str(helper), "show_summary"], env=env, capture_output=True, text=True, check=True)
+    assert "Decisions: 2" in counted.stdout and "Active Blockers: 1" in counted.stdout, counted.stdout
     state_file.write_text(original)
     restored = subprocess.run([str(helper), 'show_summary'], env=env, capture_output=True, text=True)
     assert restored.returncode == 0 and restored.stdout == good.stdout
-print(f'{len(corruptions) + 2}/{len(corruptions) + 2} production summary controls passed')
+    total = len(corruptions) + len(malformed_records) + 5
+    print(f'{total}/{total} production summary controls passed')
 PY_SUMMARY
 then test_pass; else test_fail "summary read failure was hidden"; fi
 test_case "resume a failed summary without repeating successful metrics writes"
