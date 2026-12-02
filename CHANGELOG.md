@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [11.32.1] - 2026-12-02
+
 ### Fixed
 
 - Workflow state recovery rejects malformed project identifiers and keeps the
