@@ -901,6 +901,8 @@ init_workflow_cleanup_diagnostics() (
 
 init_workflow_finish_diagnostics() {
     local diagnostic_log="$1"
+    # The response is complete. Let stdout readers reach EOF before replay.
+    exec 7>&-
     if ! { exec 9<"$diagnostic_log"; } 2>/dev/null; then
         init_workflow_cleanup_diagnostics
         return 0

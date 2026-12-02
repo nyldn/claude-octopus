@@ -233,6 +233,9 @@ python3() {
     if [[ "$INTERRUPT_AT" == replay || "$INTERRUPT_AT" == repeat ]] &&
         [[ "$#" == 3 && "$1" == -I && "$2" == - &&
           "$3" == 9 ]]; then
+        if { : >&7; } 2>/dev/null; then
+            touch "$HOME/response-still-open"
+        fi
         interrupt_diagnostics
         return 0
     fi
@@ -253,6 +256,10 @@ sys.exit(result.returncode if result.returncode >= 0 else 128 - result.returncod
         INTERRUPT_AT="$interrupt_at" BASH_ENV="$HOME/cancel-replay.sh" "${run[@]}" \
             > "$HOME/bundle.json" 2> "$HOME/bundle.err" || status=$?
         [[ "$status" == 143 && -f "$HOME/replay-interrupted" ]] || exit 1
+        if [[ -e "$HOME/response-still-open" ]]; then
+            printf 'stdout remained open at diagnostic replay\n' >&2
+            exit 1
+        fi
         if [[ "$interrupt_at" == repeat || "$interrupt_at" == before-cleanup ]]; then
             [[ ! -s "$HOME/bundle.json" ]] || exit 1
         else
