@@ -161,4 +161,107 @@ else
     test_case "production publication controls"
     test_fail "recipe continued after failed admission or publication"
 fi
+
+test_case "local merge stops on failure and retains the feature branch"
+if python3 -I - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_MERGE'
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+root = Path(sys.argv[1])
+env = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
+env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1',
+           GIT_AUTHOR_NAME='Fixture', GIT_AUTHOR_EMAIL='fixture@example.invalid',
+           GIT_COMMITTER_NAME='Fixture', GIT_COMMITTER_EMAIL='fixture@example.invalid')
+
+failures = []
+for tree in ('skills', '.claude/skills', 'codex-skills'):
+    text = (root / tree / 'skill-finish-branch/SKILL.md').read_text()
+    local_merge = text.split('#### Option 2: Merge Locally', 1)[1]
+    recipe = re.search(r'```bash\n(.*?)\n```', local_merge, re.S)[1]
+    for scenario in ('detached', 'already on base', 'checkout failed', 'pull failed',
+                     'merge conflict', 'tests failed', 'success'):
+        with tempfile.TemporaryDirectory(prefix='branch-merge-', dir=sys.argv[2]) as tmp:
+            temporary = Path(tmp)
+            project = temporary / 'project'
+            project.mkdir()
+            remote = temporary / 'remote.git'
+
+            def git(*args, check=True):
+                return subprocess.run(['git', *args], cwd=project, env=env, check=check,
+                                      text=True, capture_output=True, timeout=15)
+
+            git('init', '-q', '--bare', str(remote))
+            git('init', '-q', '-b', 'main')
+            git('config', 'core.hooksPath', os.devnull)
+            source = project / 'source.txt'
+            source.write_text('base\n')
+            git('add', 'source.txt')
+            git('commit', '-qm', 'base')
+            base = git('rev-parse', 'HEAD').stdout.strip()
+            git('remote', 'add', 'origin', str(remote))
+            git('push', '-qu', 'origin', 'main')
+            git('checkout', '-qb', 'feature')
+            source.write_text('feature\n')
+            git('commit', '-qam', 'feature')
+            feature = git('rev-parse', 'HEAD').stdout.strip()
+            if scenario == 'detached':
+                git('checkout', '-q', '--detach')
+            elif scenario == 'already on base':
+                git('checkout', '-q', 'main')
+            elif scenario == 'checkout failed':
+                source.write_text('unsaved feature edit\n')
+            elif scenario == 'pull failed':
+                git('remote', 'set-url', 'origin', str(temporary / 'missing.git'))
+            elif scenario == 'merge conflict':
+                git('checkout', '-q', 'main')
+                source.write_text('other change\n')
+                git('commit', '-qam', 'diverging base')
+                base = git('rev-parse', 'HEAD').stdout.strip()
+                git('checkout', '-q', 'feature')
+
+            before = git('rev-parse', 'HEAD').stdout.strip()
+            test_status = 17 if scenario == 'tests failed' else 0
+            stub = f'npm() {{ printf "ran-tests\\n"; return {test_status}; }}'
+            result = subprocess.run(['bash', '-c', stub + '\n' + recipe + '\nprintf "completed\\n"'],
+                                    cwd=project, env=env, text=True, capture_output=True, timeout=15)
+            current = git('rev-parse', 'HEAD').stdout.strip()
+            current_branch = git('branch', '--show-current').stdout.strip()
+            saved_feature = git('rev-parse', '--verify', 'refs/heads/feature', check=False).stdout.strip()
+            ran_tests = 'ran-tests' in result.stdout
+            completed = 'completed' in result.stdout
+
+            if scenario == 'success':
+                valid = result.returncode == 0 and ran_tests and completed and not saved_feature
+                valid = valid and current_branch == 'main' and current == feature
+            else:
+                valid = result.returncode != 0 and not completed and saved_feature == feature
+                valid = valid and ran_tests == (scenario == 'tests failed')
+                if scenario in ('detached', 'already on base', 'checkout failed'):
+                    expected = {'detached': '', 'already on base': 'main', 'checkout failed': 'feature'}
+                    valid = valid and current == before and current_branch == expected[scenario]
+                    if scenario == 'checkout failed':
+                        valid = valid and source.read_text() == 'unsaved feature edit\n'
+                else:
+                    valid = valid and current_branch == 'main'
+                    valid = valid and current == (feature if scenario == 'tests failed' else base)
+                    if scenario == 'merge conflict':
+                        valid = valid and git('rev-parse', '--verify', 'MERGE_HEAD').stdout.strip() == feature
+            if not valid:
+                failures.append(f'{tree}: {scenario}: rc={result.returncode}, '
+                                f'branch={current_branch!r}, tested={ran_tests}, continued={completed}')
+if failures:
+    print('\n'.join(failures), file=sys.stderr)
+    sys.exit(1)
+print('21 production local merge controls passed')
+PY_MERGE
+then
+    test_pass
+else
+    test_fail "local merge continued after a failed step"
+fi
+
 test_summary
