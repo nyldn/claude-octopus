@@ -1097,6 +1097,38 @@ if (
         cmp -s "$TEST_TMP_DIR/blocker-state-before" "$backup"
 ); then test_pass; else test_fail "unknown blocker was accepted or the valid retry failed"; fi
 
+test_case "Active blocker queries reject malformed records before printing any results"
+if (
+    query_state="$TEST_TMP_DIR/blocker-queries"
+    mkdir -p "$query_state" || exit 1
+    export OCTOPUS_WORKFLOW_STATE_DIR="$query_state"
+    manager="$PROJECT_ROOT/scripts/state-manager.sh"
+    saved="$query_state/state.json"
+    for invalid in '{"blockers":{"entry":{"status":"active"}}}' '{"blockers":false}' \
+        '{"blockers":[{"status":"active","description":"partial"},"invalid"]}' \
+        '{"blockers":[null]}'; do
+        printf '%s\n' "$invalid" > "$query_state/before.json" &&
+            cp "$query_state/before.json" "$saved" || exit 1
+        if "$manager" get_active_blockers > "$query_state/out" 2> "$query_state/err" ||
+            [[ -s "$query_state/out" ]] ||
+            ! grep -Fq 'Expected a workflow blocker' "$query_state/err" ||
+            ! cmp -s "$saved" "$query_state/before.json"; then
+            printf 'Active blocker query accepted or partially emitted %s\n' "$invalid"
+            exit 1
+        fi
+    done
+
+    for empty in '{}' '{"blockers":null}' '{"blockers":[]}'; do
+        printf '%s\n' "$empty" > "$saved" &&
+            "$manager" get_active_blockers > "$query_state/out" &&
+            [[ ! -s "$query_state/out" ]] || exit 1
+    done
+
+    printf '%s\n' '{"blockers":[{"status":"active","description":"first"},{"status":"resolved"},{"status":"active","description":"second"}]}' > "$saved" &&
+        "$manager" get_active_blockers > "$query_state/out" &&
+        jq -es 'map(.description) == ["first", "second"]' "$query_state/out" >/dev/null
+); then test_pass; else test_fail "active blocker queries did not preserve their output contract"; fi
+
 for invalid_sample in '' 'null' '42' '[]' $'{}\n{}' '{' $'{"legacy":"\377"}' \
     '{"legacy":NaN}' '{"legacy":Infinity}'; do
     test_case "JSON state rejects and archives $(printf '%q' "$invalid_sample")"

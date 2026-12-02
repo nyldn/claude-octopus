@@ -598,7 +598,14 @@ get_active_blockers() {
         return
     fi
 
-    read_state | jq -r '.blockers[] | select(.status == "active")'
+    read_state | jq -r '
+        .blockers
+        | if . == null then []
+          elif type != "array" then error("Expected a workflow blocker array")
+          elif any(.[]; type != "object") then error("Expected a workflow blocker object")
+          else . end
+        | .[] | select(.status == "active")
+    '
 }
 
 # Display state summary
