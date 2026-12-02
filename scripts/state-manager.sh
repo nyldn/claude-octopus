@@ -531,7 +531,16 @@ get_context() {
         return
     fi
 
-    read_state | jq -r --arg phase "$phase" '.context[$phase] // "null"'
+    read_state | jq -r --arg phase "$phase" '
+        .context
+        | if . == null then null
+          elif type == "object" then .[$phase]
+          else error("Expected saved workflow context to be an object")
+          end
+        | if . == null or type == "string" then .
+          else error("Expected saved workflow context for the requested phase to be text")
+          end
+    '
 }
 
 # Update metrics
