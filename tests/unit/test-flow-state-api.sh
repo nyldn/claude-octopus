@@ -1545,6 +1545,7 @@ if (
     export CLAUDE_PLUGIN_ROOT="$PROJECT_ROOT" CODEX_PLUGIN_ROOT="$PROJECT_ROOT" OCTO_ROOT="$PROJECT_ROOT"
     saved="$OCTOPUS_WORKFLOW_STATE_DIR/state.json"
     invalid='{"current_phase":"previous","decisions":[{"phase":"define"},"invalid"]}'
+    corrupt='{"current_phase":"previous","decisions":[{"phase":"define"}]'
     valid='{"current_phase":"previous","decisions":[{"phase":"define","decision":"keep","rationale":"recorded"}]}'
     for host in skills codex-skills; do
         for phase in discover define spec develop deliver; do
@@ -1573,18 +1574,25 @@ if (
             ' "$resource" > "$fixture/recipe.sh" || exit 1
             [[ -s "$fixture/recipe.sh" ]] || exit 1
 
-            cp "$fixture/before.md" .octo/STATE.md &&
-                printf '%s\n' "$invalid" > "$saved" || exit 1
-            if [[ -n "$expected_markdown_phase" ]]; then
-                "$BASH" "$fixture/preamble.sh" > "$fixture/out" 2> "$fixture/err" || exit 1
-            fi
-            if "$BASH" "$fixture/recipe.sh" > "$fixture/out" 2> "$fixture/err" ||
-                [[ "$(cat "$saved")" != "$invalid" ]] ||
-                ! cmp -s "$fixture/before.md" .octo/STATE.md ||
-                ! grep -Fq 'Expected workflow decision objects' "$fixture/err"; then
-                printf '%s %s recipe failed to stop before changing the phase\n' "$host" "$phase"
-                exit 1
-            fi
+            for broken in "$invalid" "$corrupt"; do
+                expected_error='Expected workflow decision objects'
+                [[ "$broken" != "$corrupt" ]] || expected_error='State file is corrupted'
+                cp "$fixture/before.md" .octo/STATE.md &&
+                    printf '%s\n' "$broken" > "$fixture/before.json" &&
+                    cp "$fixture/before.json" "$saved" || exit 1
+                if [[ -n "$expected_markdown_phase" ]]; then
+                    "$BASH" "$fixture/preamble.sh" > "$fixture/out" 2> "$fixture/err" || exit 1
+                fi
+                if "$BASH" "$fixture/recipe.sh" > "$fixture/out" 2> "$fixture/err" ||
+                    ! cmp -s "$fixture/before.json" "$saved" ||
+                    ! cmp -s "$fixture/before.md" .octo/STATE.md ||
+                    compgen -G "$saved.corrupt.*" >/dev/null ||
+                    ! grep -Fq "$expected_error" "$fixture/err"; then
+                    printf '%s %s recipe failed to preserve invalid saved state (%s)\n' "$host" "$phase" "$expected_error"
+                    cat "$fixture/err" >&2
+                    exit 1
+                fi
+            done
 
             cp "$fixture/before.md" .octo/STATE.md &&
                 printf '%s\n' "$valid" > "$saved" &&
@@ -1598,6 +1606,18 @@ if (
                 exit 1
             fi
             rmdir "$saved.backup" || exit 1
+
+            if ! (
+                cd "$fixture/json-only" &&
+                    OCTOPUS_WORKFLOW_STATE_DIR="$fixture/new-$host-$phase" "$BASH" "$fixture/recipe.sh" &&
+                    [[ ! -e .octo ]] &&
+                    jq -e --arg phase "$phase" '.current_phase == $phase and .decisions == []' \
+                        "$fixture/new-$host-$phase/state.json" >/dev/null
+            ) > "$fixture/out" 2> "$fixture/err"; then
+                printf '%s %s recipe could not start with no saved state\n' "$host" "$phase"
+                cat "$fixture/err" >&2
+                exit 1
+            fi
 
             printf '%s\n' "$valid" > "$saved" &&
                 "$BASH" "$fixture/recipe.sh" > "$fixture/out" 2> "$fixture/err" &&
