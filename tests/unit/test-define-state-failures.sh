@@ -211,7 +211,8 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
     skill = (root / tree / 'flow-define/SKILL.md').read_text()
     section = skill.split('## Post-Definition: State Update', 1)[1]
     recipe = re.search(r'```bash\n(.*?)\n```', section, re.S)[1]
-    for scenario in ('disabled', 'unrelated .octo', 'stale phase', 'bad roadmap', 'enabled but missing'):
+    for scenario in ('disabled', 'unrelated .octo', 'stale phase', 'bad roadmap',
+                     'roadmap only', 'enabled but missing'):
         with tempfile.TemporaryDirectory(dir=sys.argv[2]) as temporary:
             project = Path(temporary)
             synthesis = project / 'validated report.md'
@@ -224,7 +225,7 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
             if scenario == 'unrelated .octo':
                 state.parent.mkdir()
                 (state.parent / 'notes.md').write_text('Keep these notes.\n')
-            elif scenario in ('stale phase', 'bad roadmap'):
+            elif scenario in ('stale phase', 'bad roadmap', 'roadmap only'):
                 subprocess.run([state_helper, 'init_project'], cwd=project, env=env,
                                capture_output=True, check=True, timeout=10)
                 subprocess.run([state_helper, 'update_state', '--phase', '1', '--status', 'in_progress'],
@@ -232,7 +233,10 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                 if scenario == 'bad roadmap':
                     with roadmap.open('a') as output:
                         output.write('\n<!-- octopus:definition-synthesis:start -->\n')
+                if scenario == 'roadmap only':
+                    state.unlink()
             original = state.read_bytes() if state.exists() else None
+            original_roadmap = roadmap.read_bytes() if roadmap.exists() else None
             result = subprocess.run(['bash', '-euc', recipe], cwd=project, env=env,
                                     capture_output=True, text=True, timeout=10)
             if scenario == 'stale phase':
@@ -242,6 +246,9 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                          and 'Persist this definition.' in roadmap.read_text())
             elif scenario == 'bad roadmap':
                 valid = result.returncode != 0 and state.read_bytes() == original
+            elif scenario == 'roadmap only':
+                valid = (result.returncode != 0 and not state.exists()
+                         and roadmap.read_bytes() == original_roadmap)
             else:
                 valid = ((result.returncode == 0) == (scenario != 'enabled but missing')
                          and not state.exists() and not roadmap.exists())

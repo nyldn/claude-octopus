@@ -797,6 +797,11 @@ fi
 if [[ "${OCTOPUS_PROJECT_PERSISTENCE:-false}" == true ||
       -e ".octo/STATE.md" || -L ".octo/STATE.md" ||
       -e ".octo/ROADMAP.md" || -L ".octo/ROADMAP.md" ]]; then
+  if [[ ! -f ".octo/STATE.md" ]]; then
+    printf 'Define project state is missing or is not a regular file: .octo/STATE.md\n' >&2
+    exit 1
+  fi
+
   "${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/octo-state.sh" update_roadmap \
     --from-synthesis "$SYNTHESIS_FILE" || exit 1
 
