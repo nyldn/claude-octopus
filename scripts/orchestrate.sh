@@ -3347,39 +3347,27 @@ case "$COMMAND" in
         _session_file="${HOME}/.claude-octopus/session.json"
         _has_session="false"; [[ -f "$_session_file" ]] && _has_session="true"
 
-        cat >&"${_octo_init_output_fd:-1}" <<INIT_JSON
-{
-  "workflow": "$_init_workflow",
-  "providers": {
-    "codex": $_codex_ok,
-    "agy": $_agy_ok,
-    "claude": $_claude_ok,
-    "perplexity": $_perplexity_ok
-  },
-  "models": {
-    "researcher": "$_model_researcher",
-    "implementer": "$_model_implementer",
-    "reviewer": "$_model_reviewer",
-    "synthesizer": "$_model_synthesizer"
-  },
-  "capabilities": {
-    "agent_teams": $_agent_teams,
-    "continuation": $_continuation,
-    "worktree": $_worktree
-  },
-  "files": {
-    "review_md": $_has_review_md,
-    "claude_md": $_has_claude_md,
-    "octo_config": $_has_octo_config,
-    "session": $_has_session
-  },
-  "paths": {
-    "workspace": "${OCTOPUS_WORKSPACE:-${HOME}/.claude-octopus}",
-    "results": "${RESULTS_DIR:-${HOME}/.claude-octopus/results}"
-  },
-  "ts": $_init_ts
-}
-INIT_JSON
+        jq -n --arg workflow "$_init_workflow" \
+            --argjson codex "$_codex_ok" --argjson agy "$_agy_ok" \
+            --argjson claude "$_claude_ok" --argjson perplexity "$_perplexity_ok" \
+            --arg researcher "$_model_researcher" --arg implementer "$_model_implementer" \
+            --arg reviewer "$_model_reviewer" --arg synthesizer "$_model_synthesizer" \
+            --argjson agent_teams "$_agent_teams" --argjson continuation "$_continuation" \
+            --argjson worktree "$_worktree" --argjson review_md "$_has_review_md" \
+            --argjson claude_md "$_has_claude_md" --argjson octo_config "$_has_octo_config" \
+            --argjson session "$_has_session" --argjson ts "$_init_ts" \
+            --arg workspace "${OCTOPUS_WORKSPACE:-${HOME}/.claude-octopus}" \
+            --arg results "${RESULTS_DIR:-${HOME}/.claude-octopus/results}" '
+            {
+                workflow: $workflow,
+                providers: {$codex, $agy, $claude, $perplexity},
+                models: {$researcher, $implementer, $reviewer, $synthesizer},
+                capabilities: {$agent_teams, $continuation, $worktree},
+                files: {$review_md, $claude_md, $octo_config, $session},
+                paths: {$workspace, $results},
+                ts: $ts
+            }
+        ' >&"${_octo_init_output_fd:-1}"
         ;;
     help)
         usage "$@"

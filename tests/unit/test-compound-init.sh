@@ -78,14 +78,19 @@ if (
 
 test_case "the init-workflow command emits one JSON bundle for new and existing state"
 if (
-    export HOME="$TEST_TMP_DIR/working-home"
+    export HOME="$TEST_TMP_DIR/"'working "home"\path'
     export CLAUDE_PLUGIN_DATA="$HOME/plugin-data"
     export OCTOPUS_WORKFLOW_STATE_DIR="$HOME/workflow"
+    export OCTOPUS_WORKSPACE="$HOME/workspace"
     mkdir -p "$HOME" || exit 1
     for state in new existing; do
         "$BASH" "$PROJECT_ROOT/scripts/orchestrate.sh" --dry-run --dir "$HOME" init-workflow tangle \
             > "$HOME/$state.json" 2> "$HOME/$state.err" &&
-            jq -es 'length == 1 and .[0].workflow == "tangle"' "$HOME/$state.json" >/dev/null &&
+            jq -es --arg workspace "$OCTOPUS_WORKSPACE" --arg data "$CLAUDE_PLUGIN_DATA" '
+                length == 1 and .[0].workflow == "tangle" and
+                .[0].paths.workspace == $workspace and
+                (.[0].paths.results | startswith($data + "/"))
+            ' "$HOME/$state.json" >/dev/null &&
             jq -e 'type == "object"' "$OCTOPUS_WORKFLOW_STATE_DIR/state.json" >/dev/null || exit 1
     done
 ); then test_pass; else test_fail "workflow initialization did not leave valid state and clean JSON output"; fi
@@ -177,7 +182,7 @@ if (
     export TMPDIR="$HOME/tmp"
     mkdir -p "$TMPDIR" || exit 1
     cat > "$HOME/cancel-before-bundle.sh" <<'BASH_FIXTURE'
-trap 'case "$BASH_COMMAND" in *"<<INIT_JSON"*) kill -TERM "$$" ;; esac' DEBUG
+trap 'case "$BASH_COMMAND" in "jq -n --arg workflow "*) kill -TERM "$$" ;; esac' DEBUG
 BASH_FIXTURE
     cd "$PROJECT_ROOT" || exit 1
     status=0
@@ -204,7 +209,7 @@ interrupt_diagnostics() {
     kill -TERM "$$"
 }
 builtin trap 'if [[ "$INTERRUPT_AT" == repeat || "$INTERRUPT_AT" == before-cleanup ]] &&
-    [[ "$BASH_COMMAND" == *"<<INIT_JSON"* ]]; then
+    [[ "$BASH_COMMAND" == "jq -n --arg workflow "* ]]; then
     kill -TERM "$$"
 fi' DEBUG
 trap() {
