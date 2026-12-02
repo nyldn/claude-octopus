@@ -52,16 +52,17 @@ If the project root has Markdown state, check it before starting development:
    records a later phase.
 
 ```bash
-project_dir=$(git rev-parse --show-toplevel 2>/dev/null) || project_dir=.
+project_state_tool="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/octo-state.sh"
+project_dir=$("$project_state_tool" project_root) || exit 1
 cd -- "$project_dir" || exit 1
 # Verify Define phase is complete
 if [[ -f ".octo/STATE.md" ]]; then
-  define_status=$("${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/octo-state.sh" get_phase_status 2)
+  define_status=$("$project_state_tool" get_phase_status 2)
   if [[ "$define_status" != "complete" ]]; then
     echo "⚠️ Warning: Define phase not marked complete. Consider running definition first."
   fi
 
-  "${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/octo-state.sh" update_state \
+  "$project_state_tool" update_state \
     --phase 3 \
     --max-current-phase 3 \
     --position "Development" \
@@ -809,7 +810,8 @@ tagging, preserve the checkpoint and inspect the project state before retrying.
 
 ```bash
 # Enter this block only after fresh targeted tests pass.
-project_dir=$(git rev-parse --show-toplevel 2>/dev/null) || project_dir=.
+project_state_tool="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/octo-state.sh"
+project_dir=$("$project_state_tool" project_root) || exit 1
 cd -- "$project_dir" || exit 1
 project_state_required=false
 if [[ "${OCTOPUS_PROJECT_PERSISTENCE:-false}" == true ||
@@ -833,7 +835,7 @@ echo "📌 Created checkpoint: $checkpoint_tag"
 
 if [[ "$project_state_required" == true ]]; then
   modified_files=$(git diff --name-only HEAD~1 2>/dev/null || echo "See git log")
-  "${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/octo-state.sh" update_state \
+  "$project_state_tool" update_state \
     --phase 3 \
     --max-current-phase 3 \
     --position "Development" \

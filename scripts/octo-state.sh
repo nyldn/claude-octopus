@@ -93,6 +93,34 @@ get_timestamp() {
     date -u +"%Y-%m-%dT%H:%M:%SZ"
 }
 
+project_root() {
+    local result directory
+    if result=$(LC_ALL=C git rev-parse --show-toplevel 2>&1); then
+        printf '%s\n' "$result"
+        return
+    fi
+
+    case "$result" in
+        'fatal: not a git repository (or any of the parent directories): .git'|\
+        'fatal: not a git repository (or any parent up to mount point '*) ;;
+        *) error "Cannot resolve the project root: $result" ;;
+    esac
+
+    # Git can report an unusable .git directory as though it were absent.
+    directory=$(pwd -P) || return 1
+    while :; do
+        if [[ ! -x "$directory" || -f "$directory/.git" || -L "$directory/.git" ||
+              -e "$directory/.git/HEAD" || -e "$directory/.git/config" ||
+              -d "$directory/.git/objects" ]]; then
+            error "Cannot resolve the project root: $result"
+        fi
+        [[ "$directory" != / ]] || break
+        directory=${directory%/*}
+        directory=${directory:-/}
+    done
+    pwd -P
+}
+
 # ═══════════════════════════════════════════════════════════════════════════════
 # ATOMIC WRITE
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -923,6 +951,7 @@ Octo State Manager - Project-level state management for Claude Octopus
 Usage: octo-state.sh <command> [options]
 
 Commands:
+  project_root                       Find the Git worktree or a non-Git project directory
   init_project [--dry-run]           Initialize .octo/ directory with template files
                                      --dry-run: Show what would be created without making changes
 
@@ -998,6 +1027,9 @@ main() {
     shift || true
     
     case "$command" in
+        project_root)
+            project_root
+            ;;
         init_project)
             init_project "$@"
             ;;

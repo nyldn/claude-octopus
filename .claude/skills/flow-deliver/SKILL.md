@@ -48,10 +48,10 @@ continue without project Markdown. Projects that enable persistence or have
 a roadmap must restore missing project state before continuing.
 
 ```bash
-project_dir=$(git rev-parse --show-toplevel 2>/dev/null) || project_dir=.
+project_state_tool="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/octo-state.sh"
+project_dir=$("$project_state_tool" project_root) || exit 1
 cd -- "$project_dir" || exit 1
 if [[ -f ".octo/STATE.md" ]]; then
-  project_state_tool="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/octo-state.sh"
   develop_status=$("$project_state_tool" get_phase_status 3) || exit 1
   if [[ "$develop_status" != "complete" ]]; then
     echo "⚠️ Warning: Develop phase not marked complete. Consider completing development first."

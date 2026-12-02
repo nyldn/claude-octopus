@@ -20,7 +20,7 @@ failures = []
 checked = 0
 scenarios = ('host only', 'existing state', 'opted in', 'unborn', 'tag collision',
              'missing state', 'roadmap only', 'unsupported history', 'later phase',
-             'phase advances after tag')
+             'phase advances after tag', 'root lookup failure')
 for tree in ('.claude/skills', 'skills', 'codex-skills'):
     entry = root / tree / 'flow-develop/SKILL.md'
     if not entry.exists():
@@ -67,6 +67,17 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                             '--phase 4 --position Delivery --status in_progress || exit $?\n'
                             '  cp .octo/STATE.md state-after-deliver.md\n'
                             'fi\n')
+                        git_wrapper.chmod(0o755)
+                    if scenario == 'root lookup failure':
+                        env['FIXTURE_GIT'] = shutil.which('git')
+                        git_wrapper = binaries / 'git'
+                        git_wrapper.write_text(
+                            '#!/bin/sh\n'
+                            'if [ "$1" = rev-parse ] && [ "$2" = --show-toplevel ]; then\n'
+                            '  printf "%s\\n" "fatal: cannot resolve worktree" >&2\n'
+                            '  exit 128\n'
+                            'fi\n'
+                            'exec "$FIXTURE_GIT" "$@"\n')
                         git_wrapper.chmod(0o755)
 
                     def git(*args):
@@ -142,6 +153,12 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                                                cwd=cwd, env=env, capture_output=True, text=True, timeout=10)
                         valid = (valid and retry.returncode != 0 and state.read_text() == initial_state
                                  and git('tag') == '')
+                    if scenario == 'root lookup failure':
+                        for phase_recipe in (start, handoff):
+                            stopped = subprocess.run(['bash', '-euc' if strict else '-c', phase_recipe],
+                                                     cwd=cwd, env=env, capture_output=True, text=True, timeout=10)
+                            valid = (valid and stopped.returncode != 0
+                                     and 'cannot resolve worktree' in stopped.stderr)
                     if scenario == 'roadmap only':
                         valid = valid and (state.parent / 'ROADMAP.md').read_text() == 'existing roadmap\n'
                     if not valid:
@@ -177,7 +194,8 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
     for shell in ('-c', '-euc'):
         for scenario in ('host only', 'opted in', 'roadmap only', 'state directory',
                          'dangling state', 'complete Develop', 'invalid Develop status',
-                         'missing phase', 'later phase', 'nested Develop', 'nested roadmap'):
+                         'missing phase', 'later phase', 'nested Develop', 'nested roadmap',
+                         'broken repository', 'incomplete git directory'):
             with tempfile.TemporaryDirectory(dir=sys.argv[2]) as temporary:
                 project = Path(temporary)
                 cwd = project
@@ -185,8 +203,14 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                     subprocess.run(['git', 'init', '-q', str(project)], check=True)
                     cwd = project / 'nested path'
                     cwd.mkdir()
+                if scenario == 'broken repository':
+                    (project / '.git').write_text('gitdir: missing-worktree-metadata\n')
+                if scenario == 'incomplete git directory':
+                    (project / '.git').mkdir()
+                    (project / '.git/HEAD').write_text('ref: refs/heads/main\n')
                 state = project / '.octo/STATE.md'
-                if scenario not in ('host only', 'opted in'):
+                if scenario not in ('host only', 'opted in', 'broken repository',
+                                    'incomplete git directory'):
                     state.parent.mkdir()
                 if scenario in ('roadmap only', 'nested roadmap'):
                     (state.parent / 'ROADMAP.md').write_text('existing roadmap\n')
@@ -221,6 +245,8 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                     error = ('Cannot verify the current project phase' if scenario == 'missing phase'
                              else 'Project state already records phase 5')
                     valid = valid and state.read_bytes() == initial and error in result.stderr
+                elif scenario in ('broken repository', 'incomplete git directory'):
+                    valid = valid and 'resolve the project root' in result.stderr and not state.parent.exists()
                 else:
                     valid = valid and 'Delivery project state' in result.stderr
                 if not valid:
