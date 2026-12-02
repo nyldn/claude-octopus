@@ -30,6 +30,8 @@ class WorkflowResultTest(unittest.TestCase):
         (plugin / 'scripts/helpers').mkdir(parents=True)
         (plugin / 'scripts/helpers/discovery-handoff.py').symlink_to(ROOT / 'scripts/helpers/discovery-handoff.py')
         (plugin / 'scripts/helpers/discovery-project-complete.sh').symlink_to(ROOT / 'scripts/helpers/discovery-project-complete.sh')
+        (plugin / 'scripts/helpers/project-state-lock.py').symlink_to(
+            ROOT / 'scripts/helpers/project-state-lock.py')
         (plugin / 'scripts/helpers/workflow-result.sh').symlink_to(
             ROOT / 'scripts/helpers/workflow-result.sh')
         # The validator resolves its own root, so copy the source-safe libraries
