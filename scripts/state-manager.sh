@@ -114,9 +114,22 @@ success() {
 # All JSON mutations hold the same directory lock through publication. The
 # writer's subshell owns descriptor 9, so every exit releases the lock.
 state_writer_lock() {
-    # shellcheck source=scripts/lib/state-writer-lock.sh
-    source "$(dirname "${BASH_SOURCE[0]}")/lib/state-writer-lock.sh" || return 1
-    octo_lock_state_writer_directory "$STATE_DIR" workflow
+    exec 9< "$STATE_DIR" || return 1
+    python3 -I - <<'LOCK'
+import fcntl
+import sys
+import time
+
+deadline = time.monotonic() + 10
+while True:
+    try:
+        fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        break
+    except BlockingIOError:
+        if time.monotonic() >= deadline:
+            sys.exit("ERROR: Timed out waiting for the workflow state writer")
+        time.sleep(0.05)
+LOCK
 }
 
 # Status 1 means corrupt data. Other failures leave the saved file in place.

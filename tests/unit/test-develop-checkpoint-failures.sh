@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -117,6 +118,8 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                             '**Current Phase:** 3', '**Current Position:** Development', '**Status:** complete',
                             'Phase 3: [complete] Development', 'Develop phase completed', 'Files modified: source.txt',
                             '- earlier note'))
+                        lock = state.parent / '.state-writer.lock'
+                        valid = valid and lock.is_file() and stat.S_IMODE(lock.stat().st_mode) == 0o600
                     elif scenario in ('unsupported history', 'later phase'):
                         valid = valid and state.read_text() == initial_state
                     elif scenario == 'phase advances after tag':
@@ -149,4 +152,53 @@ for failure in failures:
 sys.exit(bool(failures))
 PY_CONTROLS
 then test_pass; else test_fail "development recorded incorrect checkpoint or phase state"; fi
+
+test_case "project updates use a writable lock file and reject linked locks"
+if python3 -I - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_LOCK'
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+root = Path(sys.argv[1])
+with tempfile.TemporaryDirectory(dir=sys.argv[2]) as temporary:
+    fixture = Path(temporary)
+    state_tool = root / 'scripts/octo-state.sh'
+    subprocess.run([state_tool, 'init_project'], cwd=fixture, check=True, capture_output=True, timeout=5)
+    lock = fixture / '.octo/.state-writer.lock'
+    state = fixture / '.octo/STATE.md'
+    initial = state.read_bytes()
+    target = fixture / 'other-file'
+    target.write_text('preserve\n')
+    for make_link in (lock.symlink_to, lambda source: os.link(source, lock)):
+        make_link(target)
+        result = subprocess.run([state_tool, 'update_state', '--phase', '3'], cwd=fixture,
+                                capture_output=True, timeout=5)
+        assert result.returncode != 0 and state.read_bytes() == initial
+        assert target.read_text() == 'preserve\n'
+        lock.unlink()
+
+    check_descriptor = """
+import fcntl
+import os
+import sys
+
+target = os.stat(sys.argv[1])
+for descriptor in range(3, 64):
+    try:
+        if not os.path.samestat(target, os.fstat(descriptor)):
+            continue
+    except OSError:
+        continue
+    assert (fcntl.fcntl(descriptor, fcntl.F_GETFL) & os.O_ACCMODE) == os.O_RDWR
+    break
+else:
+    sys.exit('Project state writer did not inherit the lock descriptor')
+"""
+    subprocess.run([sys.executable, '-I', root / 'scripts/helpers/project-state-lock.py',
+                    lock, sys.executable, '-I', '-c', check_descriptor, lock],
+                   cwd=fixture, check=True, timeout=5)
+PY_LOCK
+then test_pass; else test_fail "project lock was unsafe or not opened for writing"; fi
 test_summary

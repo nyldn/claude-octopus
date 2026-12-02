@@ -484,7 +484,15 @@ require_phase_at_most() {
     fi
 }
 
-write_state() (
+write_state() {
+    [[ -f "$STATE_FILE" ]] || error "State file not found. Run 'init_project' first."
+    local script_dir
+    script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P) || return 1
+    python3 -I "$script_dir/helpers/project-state-lock.py" "$OCTO_DIR/.state-writer.lock" \
+        "$BASH" -c 'source "$1"; shift; write_state_locked "$@"' _ "$script_dir/octo-state.sh" "$@"
+}
+
+write_state_locked() {
     local phase=""
     local max_current_phase=""
     local position=""
@@ -529,10 +537,6 @@ write_state() (
         esac
     done
     
-    [[ -d "$OCTO_DIR" ]] || error "State file not found. Run 'init_project' first."
-    # shellcheck source=scripts/lib/state-writer-lock.sh
-    source "$(dirname "${BASH_SOURCE[0]}")/lib/state-writer-lock.sh" || return 1
-    octo_lock_state_writer_directory "$OCTO_DIR" project || return 1
     if [[ ! -f "$STATE_FILE" ]]; then
         error "State file not found. Run 'init_project' first."
     fi
@@ -637,7 +641,7 @@ EOF
     
     atomic_write "$STATE_FILE" "$new_content"
     success "Updated STATE.md (phase=$new_phase, status=$new_status)"
-)
+}
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # UPDATE_PHASE
