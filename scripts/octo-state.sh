@@ -93,6 +93,38 @@ get_timestamp() {
     date -u +"%Y-%m-%dT%H:%M:%SZ"
 }
 
+project_root() (
+    local diagnostics here directory root=""
+    here=$(pwd -P) || return 1
+    diagnostics=$(mktemp "${TMPDIR:-/tmp}/octo-project-root.XXXXXX") || return 1
+    trap 'rm -f -- "$diagnostics"' EXIT
+    if root=$(LC_ALL=C git rev-parse --show-toplevel 2>"$diagnostics"); then
+        if [[ "$root" != /* || ( "$here" != "$root" && "$here" != "${root%/}/"* ) ]]; then
+            error "Cannot resolve the project root from the current directory: $root"
+        fi
+    else
+        case "$(sed -n 's/^fatal: //p' "$diagnostics")" in
+            'not a git repository (or any of the parent directories): .git'|\
+            'not a git repository (or any parent up to mount point '*) ;;
+            *) error "Cannot resolve the project root: $(cat "$diagnostics")" ;;
+        esac
+    fi
+
+    # Git may skip incomplete metadata and select an enclosing checkout.
+    directory="$here"
+    while [[ "$directory" != "$root" ]]; do
+        if [[ ! -x "$directory" || -f "$directory/.git" || -L "$directory/.git" ||
+              -e "$directory/.git/HEAD" || -e "$directory/.git/config" ||
+              -d "$directory/.git/objects" ]]; then
+            error "Cannot resolve the project root: Git did not select the checkout at $directory"
+        fi
+        [[ "$directory" != / ]] || break
+        directory=${directory%/*}
+        directory=${directory:-/}
+    done
+    printf '%s\n' "${root:-$here}"
+)
+
 # ═══════════════════════════════════════════════════════════════════════════════
 # ATOMIC WRITE
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -472,8 +504,40 @@ read_state() {
 # WRITE_STATE
 # ═══════════════════════════════════════════════════════════════════════════════
 
+require_phase_at_most() {
+    local raw_phase="$1" raw_limit="$2" phase limit LC_ALL=C
+    [[ "$raw_phase" =~ ^0*([1-9][0-9]*)$ ]] || error "Cannot verify the current project phase"
+    phase="${BASH_REMATCH[1]}"
+    [[ "$raw_limit" =~ ^0*([1-9][0-9]*)$ ]] || error "Expected a positive maximum project phase"
+    limit="${BASH_REMATCH[1]}"
+    if (( ${#phase} > ${#limit} )) ||
+       { (( ${#phase} == ${#limit} )) && [[ "$phase" > "$limit" ]]; }; then
+        error "Project state already records phase $phase, later than phase $limit"
+    fi
+}
+
+read_current_phase_at_most() {
+    [[ $# -eq 1 ]] || error "Usage: check_current_phase <maximum phase>"
+    [[ -f "$STATE_FILE" ]] || error "State file not found. Run 'init_project' first."
+    local header phase
+    header=$(sed -n '/^## History/q; /^\*\*Current Phase:\*\*/p' "$STATE_FILE") || return 1
+    [[ "$header" == '**Current Phase:** '* ]] || error "Cannot verify the current project phase"
+    phase=${header#'**Current Phase:** '}
+    require_phase_at_most "$phase" "$1"
+    printf '%s\n' "$phase"
+}
+
 write_state() {
+    [[ -f "$STATE_FILE" ]] || error "State file not found. Run 'init_project' first."
+    local script_dir
+    script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P) || return 1
+    python3 -I "$script_dir/helpers/project-state-lock.py" "$OCTO_DIR/.state-writer.lock" \
+        "$BASH" -c 'source "$1"; shift; write_state_locked "$@"' _ "$script_dir/octo-state.sh" "$@"
+}
+
+write_state_locked() {
     local phase=""
+    local max_current_phase=""
     local position=""
     local status=""
     local blocker=""
@@ -486,6 +550,11 @@ write_state() {
             --phase)
                 validate_phase "$2"
                 phase="$2"
+                shift 2
+                ;;
+            --max-current-phase)
+                [[ -n "$2" ]] || error "Expected a positive maximum project phase"
+                max_current_phase="$2"
                 shift 2
                 ;;
             --position)
@@ -518,7 +587,11 @@ write_state() {
     # Read current state
     local current_schema current_phase_val current_position_val current_status current_history_format
     current_schema=$(grep -E "^\*\*Schema:\*\*" "$STATE_FILE" | sed 's/\*\*Schema:\*\* //' || echo "2.0")
-    current_phase_val=$(grep -E "^\*\*Current Phase:\*\*" "$STATE_FILE" | sed 's/\*\*Current Phase:\*\* //' || echo "1")
+    if [[ -n "$max_current_phase" ]]; then
+        current_phase_val=$(read_current_phase_at_most "$max_current_phase") || return 1
+    else
+        current_phase_val=$(grep -E "^\*\*Current Phase:\*\*" "$STATE_FILE" | sed 's/\*\*Current Phase:\*\* //' || echo "1")
+    fi
     current_position_val=$(grep -E "^\*\*Current Position:\*\*" "$STATE_FILE" | sed 's/\*\*Current Position:\*\* //' || echo "unknown")
     current_status=$(read_current_status || echo "ready")
     current_status="${current_status:-ready}"
@@ -892,6 +965,8 @@ Octo State Manager - Project-level state management for Claude Octopus
 Usage: octo-state.sh <command> [options]
 
 Commands:
+  project_root                       Find the Git worktree or a non-Git project directory
+  check_current_phase <maximum>      Verify the saved project phase without writing
   init_project [--dry-run]           Initialize .octo/ directory with template files
                                      --dry-run: Show what would be created without making changes
 
@@ -899,6 +974,7 @@ Commands:
                                      Returns key=value pairs for easy scripting
 
   write_state [options]              Update .octo/STATE.md with atomic write
+                                     --max-current-phase <N>  Reject a later saved phase
                                      --phase <N>        Set current phase (positive integer)
                                      --position <text>  Set current position description
                                      --status <status>  Set status (see valid values below)
@@ -966,6 +1042,12 @@ main() {
     shift || true
     
     case "$command" in
+        project_root)
+            project_root
+            ;;
+        check_current_phase)
+            read_current_phase_at_most "$@" >/dev/null
+            ;;
         init_project)
             init_project "$@"
             ;;
