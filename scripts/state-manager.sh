@@ -588,7 +588,8 @@ get_decisions() {
         .decisions
         | if . == null then []
           elif type != "array" then error("Expected a workflow decision array")
-          elif any(.[]; type != "object") then error("Expected workflow decision objects")
+          elif any(.[]; type != "object" or (.decision | type) != "string") then
+              error("Expected workflow decision objects with string decision text")
           else . end
         | if $phase == "all" then . else .[] | select(.phase == $phase) end
     '

@@ -1462,7 +1462,7 @@ if (
        "$("${query[@]}" get_decisions)" == '[]' &&
        "$("${query[@]}" get_active_blockers)" == '[]' ]] || exit 1
 
-    valid='{"current_workflow":"develop","current_phase":"3","context":{"develop":"saved"},"decisions":[{"phase":"3"}],"blockers":[{"status":"active"}]}'
+    valid='{"current_workflow":"develop","current_phase":"3","context":{"develop":"saved"},"decisions":[{"phase":"3","decision":"keep"}],"blockers":[{"status":"active"}]}'
     printf '%s\n' "$valid" > "$query_state/state.json"
     [[ "$("${query[@]}" get_current_workflow)" == develop &&
        "$("${query[@]}" get_current_phase)" == 3 &&
@@ -1504,6 +1504,9 @@ if (
     saved="$query_state/state.json"
     for invalid in '{"decisions":{"phase":"define"}}' '{"decisions":false}' \
         '{"decisions":[{"phase":"define","decision":"partial"},"invalid"]}' \
+        '{"decisions":[{"phase":"define","decision":"partial"},{"phase":"deliver"}]}' \
+        '{"decisions":[{"phase":"define","decision":null}]}' \
+        '{"decisions":[{"phase":"define","decision":42}]}' \
         '{"decisions":[null]}'; do
         printf '%s\n' "$invalid" > "$saved" || exit 1
         for phase in all define; do
@@ -1525,8 +1528,8 @@ if (
             [[ ! -s "$query_state/out" ]] || exit 1
     done
 
-    printf '%s\n' '{"decisions":[{"phase":"define","decision":"keep"},{"phase":"deliver"}]}' > "$saved" &&
-        "$manager" get_decisions all | jq -e 'length == 2' >/dev/null &&
+    printf '%s\n' '{"decisions":[{"phase":"define","decision":"keep"},{"phase":"deliver","decision":""}]}' > "$saved" &&
+        "$manager" get_decisions all | jq -e 'length == 2 and .[1].decision == ""' >/dev/null &&
         "$manager" get_decisions define | jq -es 'length == 1 and .[0].decision == "keep"' >/dev/null &&
         "$manager" get_decisions discover > "$query_state/out" &&
         [[ ! -s "$query_state/out" ]]
@@ -1544,7 +1547,7 @@ if (
     export OCTOPUS_WORKFLOW_STATE_DIR="$fixture/state"
     export CLAUDE_PLUGIN_ROOT="$PROJECT_ROOT" CODEX_PLUGIN_ROOT="$PROJECT_ROOT" OCTO_ROOT="$PROJECT_ROOT"
     saved="$OCTOPUS_WORKFLOW_STATE_DIR/state.json"
-    invalid='{"current_phase":"previous","decisions":[{"phase":"define"},"invalid"]}'
+    invalid='{"current_phase":"previous","decisions":[{"phase":"define"}]}'
     corrupt='{"current_phase":"previous","decisions":[{"phase":"define"}]'
     valid='{"current_phase":"previous","decisions":[{"phase":"define","decision":"keep","rationale":"recorded"}]}'
     for host in skills codex-skills; do
@@ -1575,7 +1578,7 @@ if (
             [[ -s "$fixture/recipe.sh" ]] || exit 1
 
             for broken in "$invalid" "$corrupt"; do
-                expected_error='Expected workflow decision objects'
+                expected_error='Expected workflow decision objects with string decision text'
                 [[ "$broken" != "$corrupt" ]] || expected_error='State file is corrupted'
                 cp "$fixture/before.md" .octo/STATE.md &&
                     printf '%s\n' "$broken" > "$fixture/before.json" &&
