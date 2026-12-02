@@ -41,26 +41,28 @@ codex_short_description: "Review changes and assess readiness for delivery"
 
 ## Pre-Delivery: State Check
 
-If this project has Markdown state, check it before starting delivery:
-1. Read `.octo/STATE.md` to verify Develop phase complete
-2. Update STATE.md:
-   - current_phase: 4
-   - phase_position: "Delivery"
-   - status: "in_progress"
+If `.octo/STATE.md` exists, check Develop's status and mark phase 4 in
+progress. Stop if either operation fails. Projects using only host state can
+continue without project Markdown. Projects that enable persistence or have
+a roadmap must restore missing project state before continuing.
 
 ```bash
-# Verify Develop phase is complete
 if [[ -f ".octo/STATE.md" ]]; then
-  develop_status=$("${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/octo-state.sh" get_phase_status 3)
+  project_state_tool="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/octo-state.sh"
+  develop_status=$("$project_state_tool" get_phase_status 3) || exit 1
   if [[ "$develop_status" != "complete" ]]; then
     echo "⚠️ Warning: Develop phase not marked complete. Consider completing development first."
   fi
 
-  # Update state for Delivery phase
-  "${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/octo-state.sh" update_state \
+  "$project_state_tool" update_state \
     --phase 4 \
     --position "Delivery" \
-    --status "in_progress"
+    --status "in_progress" || exit 1
+elif [[ "${OCTOPUS_PROJECT_PERSISTENCE:-false}" == true ||
+        -e ".octo/STATE.md" || -L ".octo/STATE.md" ||
+        -e ".octo/ROADMAP.md" || -L ".octo/ROADMAP.md" ]]; then
+  printf '%s\n' 'Delivery project state is missing or is not a regular file: .octo/STATE.md' >&2
+  exit 1
 fi
 ```
 

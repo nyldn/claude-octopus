@@ -153,6 +153,69 @@ sys.exit(bool(failures))
 PY_CONTROLS
 then test_pass; else test_fail "development recorded incorrect checkpoint or phase state"; fi
 
+test_case "delivery entry rejects missing or unusable required Markdown state"
+if python3 -I - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_DELIVERY'
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+root = Path(sys.argv[1])
+env = dict(os.environ, CLAUDE_PLUGIN_ROOT=str(root), CODEX_PLUGIN_ROOT=str(root))
+failures = []
+checked = 0
+for tree in ('.claude/skills', 'skills', 'codex-skills'):
+    entry = root / tree / 'flow-deliver/SKILL.md'
+    if not entry.exists():
+        continue
+    section = entry.read_text().split('## Pre-Delivery: State Check', 1)[1]
+    recipe = re.search(r'```bash\n(.*?)\n```', section, re.S)[1]
+    for shell in ('-c', '-euc'):
+        for scenario in ('host only', 'opted in', 'roadmap only', 'state directory',
+                         'dangling state', 'complete Develop', 'invalid Develop status'):
+            with tempfile.TemporaryDirectory(dir=sys.argv[2]) as temporary:
+                project = Path(temporary)
+                state = project / '.octo/STATE.md'
+                if scenario not in ('host only', 'opted in'):
+                    state.parent.mkdir()
+                if scenario == 'roadmap only':
+                    (state.parent / 'ROADMAP.md').write_text('existing roadmap\n')
+                if scenario == 'state directory':
+                    state.mkdir()
+                if scenario == 'dangling state':
+                    state.symlink_to('missing.md')
+                if scenario in ('complete Develop', 'invalid Develop status'):
+                    status = 'complete' if scenario == 'complete Develop' else 'invalid'
+                    state.write_text('# Octo State\n\n**Schema:** 2.0\n**Current Phase:** 3\n'
+                                     '**Current Position:** Development\n'
+                                     f'**Status:** {status}\n\n## History\n')
+                    initial = state.read_bytes()
+                env['OCTOPUS_PROJECT_PERSISTENCE'] = str(scenario == 'opted in').lower()
+                result = subprocess.run(['bash', shell, recipe + '\nprintf "delivery entered\\n"'],
+                                        cwd=project, env=env, capture_output=True, text=True, timeout=10)
+                enters = scenario in ('host only', 'complete Develop')
+                checked += 1
+                valid = ((result.returncode == 0) == enters
+                         and ('delivery entered' in result.stdout) == enters)
+                if scenario == 'host only':
+                    valid = valid and not state.parent.exists()
+                elif scenario == 'complete Develop':
+                    valid = valid and '**Current Phase:** 4' in state.read_text()
+                elif scenario == 'invalid Develop status':
+                    valid = valid and state.read_bytes() == initial and 'Invalid status' in result.stderr
+                else:
+                    valid = valid and 'Delivery project state' in result.stderr
+                if not valid:
+                    failures.append(f'{tree}: {scenario}, {shell}, exit={result.returncode}')
+print(f'{checked - len(failures)}/{checked} actual delivery entry controls passed')
+for failure in failures:
+    print(failure, file=sys.stderr)
+sys.exit(bool(failures))
+PY_DELIVERY
+then test_pass; else test_fail "delivery entered without required Markdown state"; fi
+
 test_case "project updates use a writable lock file and reject linked locks"
 if python3 -I - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_LOCK'
 import os
