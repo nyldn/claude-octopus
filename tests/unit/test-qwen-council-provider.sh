@@ -81,7 +81,43 @@ test_qwen_syntax() {
     fi
 }
 
+test_qwen_dispatch_model_flag() {
+    test_case "qwen omits -m for its own default and passes an explicit pin"
+
+    local default_cmd pinned_cmd
+    default_cmd=$(
+        source "$PROJECT_ROOT/scripts/lib/model-resolver.sh"
+        source "$PROJECT_ROOT/scripts/lib/dispatch.sh"
+        get_agent_model() { echo default; }
+        get_agent_command qwen review code-reviewer 2>/dev/null
+    )
+    pinned_cmd=$(
+        source "$PROJECT_ROOT/scripts/lib/model-resolver.sh"
+        source "$PROJECT_ROOT/scripts/lib/dispatch.sh"
+        get_agent_model() { echo qwen3-coder-plus; }
+        get_agent_command qwen review code-reviewer 2>/dev/null
+    )
+    if [[ "$default_cmd" == *"qwen -o text"* && "$default_cmd" != *" -m "* &&
+          "$pinned_cmd" == *" -m qwen3-coder-plus"* ]]; then
+        test_pass
+    else
+        test_fail "default: '$default_cmd' pinned: '$pinned_cmd'"
+    fi
+}
+
+test_qwen_resolver_default() {
+    test_case "qwen falls back to the CLI's configured default, not a bare model name"
+
+    if grep -q 'qwen\*) *resolved_model="default"' "$PROJECT_ROOT/scripts/lib/model-resolver.sh"; then
+        test_pass
+    else
+        test_fail "model-resolver.sh should resolve qwen to default"
+    fi
+}
+
 test_qwen_in_auto_list
+test_qwen_dispatch_model_flag
+test_qwen_resolver_default
 test_qwen_no_stale_list
 test_qwen_validates
 test_qwen_persona_seat

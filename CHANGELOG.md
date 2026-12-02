@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Perplexity requests send the Agent API `effort` field in place of the renamed
+  `preset` field. `sonar` and `sonar-pro` still map to `fast`.
+- Qwen uses the model configured in Qwen Code when none is pinned. It no longer
+  passes the bare `qwen3-coder` name, which Qwen Code rejects unless the user
+  has defined it.
+
+### Removed
+
+- `o3-pro`, which OpenAI shuts down on 2026-12-11.
+
 ## [11.32.1] - 2026-12-02
 
 ### Fixed

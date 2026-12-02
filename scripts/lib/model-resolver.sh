@@ -894,7 +894,7 @@ resolve_octopus_model() {
                 fi
                 ;;
             copilot*)        resolved_model="auto" ;; # Let the current Copilot CLI choose its supported default.
-            qwen*)           resolved_model="qwen3-coder" ;;
+            qwen*)           resolved_model="default" ;; # Qwen Code's own model.name; dispatch omits -m for "default"
             cursor-agent*)   resolved_model="auto" ;; # Cursor's service-side pick; pin any `agent models` ID via OCTOPUS_CURSOR_AGENT_MODEL
             opencode-research*) resolved_model="opencode/glm-5.3" ;;
             opencode-fast*)  resolved_model="opencode/deepseek-v4.1-flash-free" ;;

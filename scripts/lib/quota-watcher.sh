@@ -673,7 +673,7 @@ octo_provider_probe() {
                 -X POST "https://api.perplexity.ai/v1/agent" \
                 -H "Authorization: Bearer ${PERPLEXITY_API_KEY}" \
                 -H "Content-Type: application/json" \
-                -d '{"preset":"fast","input":"hi","max_output_tokens":1,"max_tool_calls":0}' \
+                -d '{"effort":"fast","input":"hi","max_output_tokens":1,"max_tool_calls":0}' \
                 2>/dev/null) || curl_exit=$?
             ;;
         openrouter)
