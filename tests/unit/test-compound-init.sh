@@ -218,6 +218,11 @@ trap() {
         builtin trap 'early_exit_status=$?; interrupt_diagnostics; octopus_orchestrator_handle_exit "$early_exit_status"' EXIT
         return
     fi
+    if [[ "$INTERRUPT_AT" == process-group-empty && "$#" == 2 && "$2" == EXIT &&
+          "$1" == 'octopus_orchestrator_handle_exit "$?"' ]]; then
+        builtin trap 'early_exit_status=$?; : > "$_octo_init_diagnostics_log"; octopus_orchestrator_handle_exit "$early_exit_status"' EXIT
+        return
+    fi
     builtin trap "$@"
     if [[ "$INTERRUPT_AT" == handoff || "$INTERRUPT_AT" == before-cleanup ||
           "$INTERRUPT_AT" == repeat-at-exit ]] &&
@@ -227,7 +232,7 @@ trap() {
     fi
 }
 rm() {
-    if [[ "$INTERRUPT_AT" == process-group && "$#" == 2 && "$1" == -rf &&
+    if [[ "$INTERRUPT_AT" == process-group* && "$#" == 2 && "$1" == -rf &&
           "$2" == "${OCTOPUS_TMP_DIR:-}" ]]; then
         touch "$HOME/replay-interrupted"
         "$BASH" -c 'kill -TERM -- "-$1"; shift; command rm "$@"' cleanup "$$" "$@"
@@ -253,11 +258,11 @@ python3() {
 }
 BASH_FIXTURE
     cd "$PROJECT_ROOT" || exit 1
-    for interrupt_at in early-handoff handoff replay repeat before-cleanup repeat-at-exit process-group; do
+    for interrupt_at in early-handoff handoff replay repeat before-cleanup repeat-at-exit process-group process-group-empty; do
         rm -f "$HOME/replay-interrupted"
         status=0
         run=("$BASH" "$PROJECT_ROOT/scripts/orchestrate.sh" --dry-run init-workflow tangle)
-        if [[ "$interrupt_at" == process-group ]]; then
+        if [[ "$interrupt_at" == process-group* ]]; then
             # Only the disposable orchestrator session receives the group signal.
             run=(python3 -I -c 'import subprocess, sys
 result = subprocess.run(sys.argv[1:], start_new_session=True, timeout=30)

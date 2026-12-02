@@ -702,10 +702,12 @@ octopus_orchestrator_handle_exit() {
     trap - EXIT
     octopus_in_orchestrator_process || return "$exit_code"
     octopus_orchestrator_cancel_active TERM
-    if [[ -n "$diagnostics_log" && -s "$diagnostics_log" ]]; then
+    if [[ -z "$diagnostics_log" ]]; then
+        octopus_cleanup_tmp
+    elif [[ -s "$diagnostics_log" ]]; then
         init_workflow_finish_diagnostics "$diagnostics_log"
     else
-        octopus_cleanup_tmp
+        init_workflow_cleanup_diagnostics
     fi
     [[ "$cleanup_signal" == 0 ]] || exit "$cleanup_signal"
     return "$exit_code"
