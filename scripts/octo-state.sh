@@ -94,31 +94,34 @@ get_timestamp() {
 }
 
 project_root() {
-    local result directory
+    local result here directory root=""
+    here=$(pwd -P) || return 1
     if result=$(LC_ALL=C git rev-parse --show-toplevel 2>&1); then
-        printf '%s\n' "$result"
-        return
+        root="$result"
+        if [[ "$root" != /* || ( "$here" != "$root" && "$here" != "${root%/}/"* ) ]]; then
+            error "Cannot resolve the project root from the current directory: $result"
+        fi
+    else
+        case "$result" in
+            'fatal: not a git repository (or any of the parent directories): .git'|\
+            'fatal: not a git repository (or any parent up to mount point '*) ;;
+            *) error "Cannot resolve the project root: $result" ;;
+        esac
     fi
 
-    case "$result" in
-        'fatal: not a git repository (or any of the parent directories): .git'|\
-        'fatal: not a git repository (or any parent up to mount point '*) ;;
-        *) error "Cannot resolve the project root: $result" ;;
-    esac
-
-    # Git can report an unusable .git directory as though it were absent.
-    directory=$(pwd -P) || return 1
-    while :; do
+    # Git may skip incomplete metadata and select an enclosing checkout.
+    directory="$here"
+    while [[ "$directory" != "$root" ]]; do
         if [[ ! -x "$directory" || -f "$directory/.git" || -L "$directory/.git" ||
               -e "$directory/.git/HEAD" || -e "$directory/.git/config" ||
               -d "$directory/.git/objects" ]]; then
-            error "Cannot resolve the project root: $result"
+            error "Cannot resolve the project root: Git did not select the checkout at $directory"
         fi
         [[ "$directory" != / ]] || break
         directory=${directory%/*}
         directory=${directory:-/}
     done
-    pwd -P
+    printf '%s\n' "${root:-$here}"
 }
 
 # ═══════════════════════════════════════════════════════════════════════════════

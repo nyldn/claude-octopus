@@ -20,7 +20,7 @@ failures = []
 checked = 0
 scenarios = ('host only', 'existing state', 'opted in', 'unborn', 'tag collision',
              'missing state', 'roadmap only', 'unsupported history', 'later phase',
-             'phase advances after tag', 'root lookup failure')
+             'phase advances after tag', 'root lookup failure', 'invalid nested checkout')
 for tree in ('.claude/skills', 'skills', 'codex-skills'):
     entry = root / tree / 'flow-develop/SKILL.md'
     if not entry.exists():
@@ -54,6 +54,14 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                                CLAUDE_PLUGIN_ROOT=str(root), CODEX_PLUGIN_ROOT=str(root),
                                OCTOPUS_PROJECT_PERSISTENCE='true' if scenario in ('opted in', 'missing state') else 'false',
                                PATH=str(binaries) + os.pathsep + env['PATH'])
+                    if scenario == 'invalid nested checkout':
+                        checkout = project / 'incomplete checkout'
+                        (checkout / '.git').mkdir(parents=True)
+                        (checkout / '.git/HEAD').write_text('ref: refs/heads/main\n')
+                        (checkout / '.octo').mkdir()
+                        (checkout / '.octo/ROADMAP.md').write_text('nested project roadmap\n')
+                        cwd = checkout / 'nested' if nested else checkout
+                        cwd.mkdir(exist_ok=True)
                     if scenario == 'phase advances after tag':
                         env['FIXTURE_GIT'] = shutil.which('git')
                         git_wrapper = binaries / 'git'
@@ -153,12 +161,13 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                                                cwd=cwd, env=env, capture_output=True, text=True, timeout=10)
                         valid = (valid and retry.returncode != 0 and state.read_text() == initial_state
                                  and git('tag') == '')
-                    if scenario == 'root lookup failure':
+                    if scenario in ('root lookup failure', 'invalid nested checkout'):
                         for phase_recipe in (start, handoff):
                             stopped = subprocess.run(['bash', '-euc' if strict else '-c', phase_recipe],
                                                      cwd=cwd, env=env, capture_output=True, text=True, timeout=10)
-                            valid = (valid and stopped.returncode != 0
-                                     and 'cannot resolve worktree' in stopped.stderr)
+                            message = ('cannot resolve worktree' if scenario == 'root lookup failure'
+                                       else 'Cannot resolve the project root')
+                            valid = valid and stopped.returncode != 0 and message in stopped.stderr
                     if scenario == 'roadmap only':
                         valid = valid and (state.parent / 'ROADMAP.md').read_text() == 'existing roadmap\n'
                     if not valid:
@@ -195,7 +204,7 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
         for scenario in ('host only', 'opted in', 'roadmap only', 'state directory',
                          'dangling state', 'complete Develop', 'invalid Develop status',
                          'missing phase', 'later phase', 'nested Develop', 'nested roadmap',
-                         'broken repository', 'incomplete git directory'):
+                         'broken repository', 'incomplete git directory', 'incomplete nested checkout'):
             with tempfile.TemporaryDirectory(dir=sys.argv[2]) as temporary:
                 project = Path(temporary)
                 cwd = project
@@ -208,9 +217,16 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                 if scenario == 'incomplete git directory':
                     (project / '.git').mkdir()
                     (project / '.git/HEAD').write_text('ref: refs/heads/main\n')
+                if scenario == 'incomplete nested checkout':
+                    subprocess.run(['git', 'init', '-q', str(project)], check=True)
+                    cwd = project / 'incomplete checkout'
+                    (cwd / '.git').mkdir(parents=True)
+                    (cwd / '.git/HEAD').write_text('ref: refs/heads/main\n')
+                    (cwd / '.octo').mkdir()
+                    (cwd / '.octo/ROADMAP.md').write_text('nested project roadmap\n')
                 state = project / '.octo/STATE.md'
                 if scenario not in ('host only', 'opted in', 'broken repository',
-                                    'incomplete git directory'):
+                                    'incomplete git directory', 'incomplete nested checkout'):
                     state.parent.mkdir()
                 if scenario in ('roadmap only', 'nested roadmap'):
                     (state.parent / 'ROADMAP.md').write_text('existing roadmap\n')
@@ -245,7 +261,7 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                     error = ('Cannot verify the current project phase' if scenario == 'missing phase'
                              else 'Project state already records phase 5')
                     valid = valid and state.read_bytes() == initial and error in result.stderr
-                elif scenario in ('broken repository', 'incomplete git directory'):
+                elif scenario in ('broken repository', 'incomplete git directory', 'incomplete nested checkout'):
                     valid = valid and 'resolve the project root' in result.stderr and not state.parent.exists()
                 else:
                     valid = valid and 'Delivery project state' in result.stderr
