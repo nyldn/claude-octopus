@@ -1535,7 +1535,10 @@ if (
 test_case "Workflow recipes stop before changing the phase when decisions are malformed"
 if (
     fixture="$TEST_TMP_DIR/decision-recipes"
-    mkdir -p "$fixture/state" || exit 1
+    mkdir -p "$fixture/state" "$fixture/project" || exit 1
+    cd "$fixture/project" || exit 1
+    "$STATE" init_project >/dev/null || exit 1
+    cp .octo/STATE.md "$fixture/before.md" || exit 1
     export OCTOPUS_WORKFLOW_STATE_DIR="$fixture/state"
     export CLAUDE_PLUGIN_ROOT="$PROJECT_ROOT" CODEX_PLUGIN_ROOT="$PROJECT_ROOT" OCTO_ROOT="$PROJECT_ROOT"
     saved="$OCTOPUS_WORKFLOW_STATE_DIR/state.json"
@@ -1545,6 +1548,21 @@ if (
         for phase in discover define spec develop deliver; do
             resource="$PROJECT_ROOT/$host/flow-$phase/SKILL.md"
             [[ "$phase" != discover ]] || resource="$PROJECT_ROOT/$host/flow-discover/references/prepare.md"
+            expected_markdown_phase=
+            case "$phase" in
+                define) expected_markdown_phase=2 ;;
+                develop) expected_markdown_phase=3 ;;
+                deliver) expected_markdown_phase=4 ;;
+            esac
+            if [[ -n "$expected_markdown_phase" ]]; then
+                awk '
+                    /^## Pre-.*: State Check$/ { section = 1 }
+                    section && /^```bash$/ { code = 1; next }
+                    code && /^```$/ { exit }
+                    code { print }
+                ' "$resource" > "$fixture/preamble.sh" || exit 1
+                [[ -s "$fixture/preamble.sh" ]] || exit 1
+            fi
             awk '
                 /^### STEP [0-9]+: Read Prior State/ { section = 1 }
                 section && /^```bash$/ { code = 1; next }
@@ -1553,9 +1571,14 @@ if (
             ' "$resource" > "$fixture/recipe.sh" || exit 1
             [[ -s "$fixture/recipe.sh" ]] || exit 1
 
-            printf '%s\n' "$invalid" > "$saved" || exit 1
+            cp "$fixture/before.md" .octo/STATE.md &&
+                printf '%s\n' "$invalid" > "$saved" || exit 1
+            if [[ -n "$expected_markdown_phase" ]]; then
+                "$BASH" "$fixture/preamble.sh" > "$fixture/out" 2> "$fixture/err" || exit 1
+            fi
             if "$BASH" "$fixture/recipe.sh" > "$fixture/out" 2> "$fixture/err" ||
                 [[ "$(cat "$saved")" != "$invalid" ]] ||
+                ! cmp -s "$fixture/before.md" .octo/STATE.md ||
                 ! grep -Fq 'Expected workflow decision objects' "$fixture/err"; then
                 printf '%s %s recipe failed to stop before changing the phase\n' "$host" "$phase"
                 exit 1
@@ -1565,6 +1588,10 @@ if (
                 "$BASH" "$fixture/recipe.sh" > "$fixture/out" 2> "$fixture/err" &&
                 jq -e --arg phase "$phase" '.current_phase == $phase and .decisions[0].decision == "keep"' "$saved" >/dev/null ||
                 exit 1
+            if [[ -n "$expected_markdown_phase" ]]; then
+                grep -Fxq "**Current Phase:** $expected_markdown_phase" .octo/STATE.md &&
+                    grep -Fxq '**Status:** in_progress' .octo/STATE.md || exit 1
+            fi
         done
     done
 ); then test_pass; else test_fail "a workflow recipe mishandled saved decision state"; fi

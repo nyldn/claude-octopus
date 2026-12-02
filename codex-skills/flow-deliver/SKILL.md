@@ -19,12 +19,9 @@ disable-model-invocation: true
 
 ## Pre-Delivery: State Check
 
-Before starting delivery:
-1. Read `.octo/STATE.md` to verify Develop phase complete
-2. Update STATE.md:
-   - current_phase: 4
-   - phase_position: "Delivery"
-   - status: "in_progress"
+Check whether `.octo/STATE.md` marks the Develop phase complete.
+The Read Prior State step records Delivery as in progress after the saved
+decisions are read successfully.
 
 ```bash
 # Verify Develop phase is complete
@@ -34,12 +31,6 @@ if [[ -f ".octo/STATE.md" ]]; then
     echo "⚠️ Warning: Develop phase not marked complete. Consider completing development first."
   fi
 fi
-
-# Update state for Delivery phase
-"${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/octo-state.sh" update_state \
-  --phase 4 \
-  --position "Delivery" \
-  --status "in_progress"
 ```
 
 
@@ -142,6 +133,12 @@ Provider Availability:
 
 # Get all prior decisions (critical for validation)
 prior_decisions=$("${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/state-manager.sh" get_decisions "all") || exit 1
+
+# Update state for Delivery phase
+"${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/octo-state.sh" update_state \
+  --phase 4 \
+  --position "Delivery" \
+  --status "in_progress" || exit 1
 
 # Set current workflow
 "${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/state-manager.sh" set_current_workflow "flow-deliver" "deliver"

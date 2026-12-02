@@ -32,12 +32,9 @@ contribution, and vote distinct.
 
 ## Pre-Definition: State Check
 
-Before starting definition:
-1. Read `.octo/STATE.md` to verify Discover phase complete
-2. Update STATE.md:
-   - current_phase: 2
-   - phase_position: "Definition"
-   - status: "in_progress"
+Check whether `.octo/STATE.md` marks the Discover phase complete.
+The Read Prior State step records Definition as in progress after the saved
+decisions are read successfully.
 
 ```bash
 # Verify Discover phase is complete
@@ -47,12 +44,6 @@ if [[ -f ".octo/STATE.md" ]]; then
     echo "⚠️ Warning: Discover phase not marked complete. Consider running discovery first."
   fi
 fi
-
-# Update state for Definition phase
-"${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/octo-state.sh" update_state \
-  --phase 2 \
-  --position "Definition" \
-  --status "in_progress"
 ```
 
 
@@ -146,6 +137,12 @@ ${provider_availability}
 
 # Get prior decisions (if any)
 prior_decisions=$("${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/state-manager.sh" get_decisions "all") || exit 1
+
+# Update state for Definition phase
+"${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/octo-state.sh" update_state \
+  --phase 2 \
+  --position "Definition" \
+  --status "in_progress" || exit 1
 
 # Set current workflow
 "${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/state-manager.sh" set_current_workflow "flow-define" "define"
