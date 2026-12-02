@@ -1495,6 +1495,43 @@ if (
     [[ "$failures" -eq 0 ]]
 ); then test_pass; else test_fail "a state query accepted invalid saved data"; fi
 
+test_case "Decision queries validate the whole section before emitting results"
+if (
+    query_state="$TEST_TMP_DIR/decision-queries"
+    mkdir -p "$query_state" || exit 1
+    manager="$PROJECT_ROOT/scripts/state-manager.sh"
+    export OCTOPUS_WORKFLOW_STATE_DIR="$query_state"
+    saved="$query_state/state.json"
+    for invalid in '{"decisions":{"phase":"define"}}' '{"decisions":false}' \
+        '{"decisions":[{"phase":"define","decision":"partial"},"invalid"]}' \
+        '{"decisions":[null]}'; do
+        printf '%s\n' "$invalid" > "$saved" || exit 1
+        for phase in all define; do
+            if "$manager" get_decisions "$phase" > "$query_state/out" 2> "$query_state/err" ||
+                [[ -s "$query_state/out" ]] ||
+                ! grep -Fq 'Expected' "$query_state/err"; then
+                printf 'Decision query %s accepted or partially emitted %s\n' "$phase" "$invalid"
+                exit 1
+            fi
+        done
+        [[ "$(cat "$saved")" == "$invalid" ]] || exit 1
+    done
+
+    for legacy in '{}' '{"decisions":null}' '{"decisions":[]}'; do
+        printf '%s\n' "$legacy" > "$saved" || exit 1
+        "$manager" get_decisions all > "$query_state/out" &&
+            grep -Fxq '[]' "$query_state/out" &&
+            "$manager" get_decisions define > "$query_state/out" &&
+            [[ ! -s "$query_state/out" ]] || exit 1
+    done
+
+    printf '%s\n' '{"decisions":[{"phase":"define","decision":"keep"},{"phase":"deliver"}]}' > "$saved" &&
+        "$manager" get_decisions all | jq -e 'length == 2' >/dev/null &&
+        "$manager" get_decisions define | jq -es 'length == 1 and .[0].decision == "keep"' >/dev/null &&
+        "$manager" get_decisions discover > "$query_state/out" &&
+        [[ ! -s "$query_state/out" ]]
+); then test_pass; else test_fail "decision queries did not preserve their output contract"; fi
+
 test_case "JSON state queries and Markdown export reject a non-file at the saved state path"
 if (
     query_state="$TEST_TMP_DIR/non-file-state"

@@ -584,11 +584,14 @@ get_decisions() {
         return
     fi
 
-    if [ "$phase" = "all" ]; then
-        read_state | jq -r '.decisions'
-    else
-        read_state | jq -r --arg phase "$phase" '.decisions[] | select(.phase == $phase)'
-    fi
+    read_state | jq -r --arg phase "$phase" '
+        .decisions
+        | if . == null then []
+          elif type != "array" then error("Expected a workflow decision array")
+          elif any(.[]; type != "object") then error("Expected workflow decision objects")
+          else . end
+        | if $phase == "all" then . else .[] | select(.phase == $phase) end
+    '
 }
 
 # Get active blockers
