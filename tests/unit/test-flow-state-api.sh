@@ -1550,6 +1550,38 @@ if (
     [[ "$failures" -eq 0 ]]
 ); then test_pass; else test_fail "a state query accepted invalid saved data"; fi
 
+test_case "Saved workflow context exposes only the requested phase text"
+if (
+    fixture="$TEST_TMP_DIR/context-query"
+    mkdir -p "$fixture"
+    query=(env "OCTOPUS_WORKFLOW_STATE_DIR=$fixture" "$PROJECT_ROOT/scripts/state-manager.sh" get_context develop)
+
+    for saved in '{}' '{"context":null}' '{"context":{}}' '{"context":{"develop":null}}'; do
+        printf '%s\n' "$saved" > "$fixture/state.json"
+        [[ "$("${query[@]}")" == null ]] || exit 1
+    done
+
+    printf '%s\n' '{"context":{"develop":"line one\nline two \\","define":false}}' > "$fixture/state.json"
+    [[ "$("${query[@]}")" == $'line one\nline two \\' ]] || exit 1
+    printf '%s\n' '{"context":{"develop":""}}' > "$fixture/state.json"
+    "${query[@]}" > "$fixture/stdout" || exit 1
+    printf '\n' | cmp -s - "$fixture/stdout" || exit 1
+
+    failures=0
+    for context in 'false' '[]' '"text"' '{"develop":false}' '{"develop":1}' '{"develop":["text"]}' '{"develop":{"note":"text"}}'; do
+        printf '{"context":%s}\n' "$context" > "$fixture/original"
+        cp "$fixture/original" "$fixture/state.json"
+        if "${query[@]}" > "$fixture/stdout" 2> "$fixture/stderr" ||
+           [[ -s "$fixture/stdout" ]] ||
+           ! grep -Fq 'Expected saved workflow context' "$fixture/stderr"; then
+            printf 'Incorrect result for saved context %s\n' "$context"
+            failures=$((failures + 1))
+        fi
+        cmp -s "$fixture/original" "$fixture/state.json" || exit 1
+    done
+    [[ "$failures" -eq 0 ]]
+); then test_pass; else test_fail "get_context accepted malformed saved context"; fi
+
 test_case "JSON state queries and Markdown export reject a non-file at the saved state path"
 if (
     query_state="$TEST_TMP_DIR/non-file-state"
