@@ -472,8 +472,21 @@ read_state() {
 # WRITE_STATE
 # ═══════════════════════════════════════════════════════════════════════════════
 
-write_state() {
+require_phase_at_most() {
+    local raw_phase="$1" raw_limit="$2" phase limit LC_ALL=C
+    [[ "$raw_phase" =~ ^0*([1-9][0-9]*)$ ]] || error "Cannot verify the current project phase"
+    phase="${BASH_REMATCH[1]}"
+    [[ "$raw_limit" =~ ^0*([1-9][0-9]*)$ ]] || error "Expected a positive maximum project phase"
+    limit="${BASH_REMATCH[1]}"
+    if (( ${#phase} > ${#limit} )) ||
+       { (( ${#phase} == ${#limit} )) && [[ "$phase" > "$limit" ]]; }; then
+        error "Project state already records phase $phase, later than phase $limit"
+    fi
+}
+
+write_state() (
     local phase=""
+    local max_current_phase=""
     local position=""
     local status=""
     local blocker=""
@@ -486,6 +499,11 @@ write_state() {
             --phase)
                 validate_phase "$2"
                 phase="$2"
+                shift 2
+                ;;
+            --max-current-phase)
+                [[ -n "$2" ]] || error "Expected a positive maximum project phase"
+                max_current_phase="$2"
                 shift 2
                 ;;
             --position)
@@ -511,6 +529,10 @@ write_state() {
         esac
     done
     
+    [[ -d "$OCTO_DIR" ]] || error "State file not found. Run 'init_project' first."
+    # shellcheck source=scripts/lib/state-writer-lock.sh
+    source "$(dirname "${BASH_SOURCE[0]}")/lib/state-writer-lock.sh" || return 1
+    octo_lock_state_writer_directory "$OCTO_DIR" project || return 1
     if [[ ! -f "$STATE_FILE" ]]; then
         error "State file not found. Run 'init_project' first."
     fi
@@ -518,7 +540,12 @@ write_state() {
     # Read current state
     local current_schema current_phase_val current_position_val current_status current_history_format
     current_schema=$(grep -E "^\*\*Schema:\*\*" "$STATE_FILE" | sed 's/\*\*Schema:\*\* //' || echo "2.0")
-    current_phase_val=$(grep -E "^\*\*Current Phase:\*\*" "$STATE_FILE" | sed 's/\*\*Current Phase:\*\* //' || echo "1")
+    if [[ -n "$max_current_phase" ]]; then
+        current_phase_val=$(sed -n '/^## History/q; s/^\*\*Current Phase:\*\* //p' "$STATE_FILE") || return 1
+        require_phase_at_most "$current_phase_val" "$max_current_phase"
+    else
+        current_phase_val=$(grep -E "^\*\*Current Phase:\*\*" "$STATE_FILE" | sed 's/\*\*Current Phase:\*\* //' || echo "1")
+    fi
     current_position_val=$(grep -E "^\*\*Current Position:\*\*" "$STATE_FILE" | sed 's/\*\*Current Position:\*\* //' || echo "unknown")
     current_status=$(read_current_status || echo "ready")
     current_status="${current_status:-ready}"
@@ -610,7 +637,7 @@ EOF
     
     atomic_write "$STATE_FILE" "$new_content"
     success "Updated STATE.md (phase=$new_phase, status=$new_status)"
-}
+)
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # UPDATE_PHASE
@@ -899,6 +926,7 @@ Commands:
                                      Returns key=value pairs for easy scripting
 
   write_state [options]              Update .octo/STATE.md with atomic write
+                                     --max-current-phase <N>  Reject a later saved phase
                                      --phase <N>        Set current phase (positive integer)
                                      --position <text>  Set current position description
                                      --status <status>  Set status (see valid values below)

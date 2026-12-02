@@ -66,12 +66,10 @@ Use stable task IDs and metadata when present. The parent resolves paths, depend
 
 ## Pre-Development: State Check
 
-Before starting development:
+If this project has Markdown state, check it before starting development:
 1. Read `.octo/STATE.md` to verify Define phase complete
-2. Update STATE.md:
-   - current_phase: 3
-   - phase_position: "Development"
-   - status: "in_progress"
+2. Mark phase 3 in progress. Stop if the update fails or the state already
+   records a later phase.
 
 ```bash
 # Verify Define phase is complete
@@ -80,13 +78,13 @@ if [[ -f ".octo/STATE.md" ]]; then
   if [[ "$define_status" != "complete" ]]; then
     echo "⚠️ Warning: Define phase not marked complete. Consider running definition first."
   fi
-fi
 
-# Update state for Development phase
-"${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/octo-state.sh" update_state \
-  --phase 3 \
-  --position "Development" \
-  --status "in_progress"
+  "${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/octo-state.sh" update_state \
+    --phase 3 \
+    --max-current-phase 3 \
+    --position "Development" \
+    --status "in_progress" || exit 1
+fi
 ```
 
 ---
@@ -846,8 +844,8 @@ After development completes:
 
 Stop before creating the checkpoint if required project state is missing or
 already records a later phase.
-If the state update fails after tagging, preserve the checkpoint and inspect
-the project state before retrying.
+The state update checks the phase again when writing. If it fails after
+tagging, preserve the checkpoint and inspect the project state before retrying.
 
 ```bash
 # Enter this block only after fresh targeted tests pass.
@@ -875,6 +873,7 @@ if [[ "$project_state_required" == true ]]; then
   modified_files=$(git diff --name-only HEAD~1 2>/dev/null || echo "See git log")
   "${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/octo-state.sh" update_state \
     --phase 3 \
+    --max-current-phase 3 \
     --position "Development" \
     --status "complete" \
     --history "$(printf 'Develop phase completed\nFiles modified: %s' "$modified_files")" || exit 1

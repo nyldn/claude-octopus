@@ -10,6 +10,7 @@ if python3 -I - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_CONTROLS'
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -18,13 +19,16 @@ root = Path(sys.argv[1])
 failures = []
 checked = 0
 scenarios = ('host only', 'existing state', 'opted in', 'unborn', 'tag collision',
-             'missing state', 'roadmap only', 'unsupported history', 'later phase')
+             'missing state', 'roadmap only', 'unsupported history', 'later phase',
+             'phase advances after tag')
 for tree in ('.claude/skills', 'skills', 'codex-skills'):
     entry = root / tree / 'flow-develop/SKILL.md'
     if not entry.exists():
         continue
     section = entry.read_text().split('## Post-Development: Checkpoint', 1)[1]
     recipe = re.search(r'```bash\n(.*?)\n```', section, re.S)[1]
+    pre_develop = entry.read_text().split('## Pre-Development: State Check', 1)[1]
+    start = re.search(r'```bash\n(.*?)\n```', pre_develop, re.S)[1]
     deliver = (entry.parent.parent / 'flow-deliver/SKILL.md').read_text()
     deliver_check = deliver.split('## Pre-Delivery: State Check', 1)[1]
     handoff = re.search(r'```bash\n(.*?)\n```', deliver_check, re.S)[1]
@@ -50,9 +54,21 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                                CLAUDE_PLUGIN_ROOT=str(root), CODEX_PLUGIN_ROOT=str(root),
                                OCTOPUS_PROJECT_PERSISTENCE='true' if scenario in ('opted in', 'missing state') else 'false',
                                PATH=str(binaries) + os.pathsep + env['PATH'])
+                    if scenario == 'phase advances after tag':
+                        env['FIXTURE_GIT'] = shutil.which('git')
+                        git_wrapper = binaries / 'git'
+                        git_wrapper.write_text(
+                            '#!/bin/sh\n'
+                            '"$FIXTURE_GIT" "$@" || exit $?\n'
+                            'if [ "$1" = tag ] && [ "$#" -gt 1 ]; then\n'
+                            '  "$CLAUDE_PLUGIN_ROOT/scripts/octo-state.sh" update_state '
+                            '--phase 4 --position Delivery --status in_progress || exit $?\n'
+                            '  cp .octo/STATE.md state-after-deliver.md\n'
+                            'fi\n')
+                        git_wrapper.chmod(0o755)
 
                     def git(*args):
-                        return subprocess.check_output(['git', *args], cwd=project, env=env,
+                        return subprocess.check_output([shutil.which('git'), *args], cwd=project, env=env,
                                                        stderr=subprocess.DEVNULL, text=True).strip()
 
                     git('init', '-q', '-b', 'main')
@@ -69,7 +85,8 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                     initial_state = ('# Octo State\n\n**Schema:** 2.0\n**Current Phase:** 2\n'
                                      '**Current Position:** Definition\n**Status:** in_progress\n'
                                      '\n## History\n\n- earlier note\n')
-                    if scenario in ('existing state', 'opted in', 'unsupported history', 'later phase'):
+                    if scenario in ('existing state', 'opted in', 'unsupported history', 'later phase',
+                                    'phase advances after tag'):
                         state.parent.mkdir()
                         if scenario == 'unsupported history':
                             initial_state += '**History Format:** unknown\n'
@@ -88,7 +105,7 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                     completes = scenario in ('host only', 'existing state', 'opted in')
                     valid = ((result.returncode == 0) == completes
                              and ('recipe completed' in result.stdout) == completes)
-                    if completes or scenario == 'unsupported history':
+                    if completes or scenario in ('unsupported history', 'phase advances after tag'):
                         valid = valid and git('tag') == tag
                         valid = valid and git('rev-parse', tag + '^{}') == git('rev-parse', 'HEAD')
                     else:
@@ -102,12 +119,24 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                             '- earlier note'))
                     elif scenario in ('unsupported history', 'later phase'):
                         valid = valid and state.read_text() == initial_state
+                    elif scenario == 'phase advances after tag':
+                        later_state = (cwd / 'state-after-deliver.md').read_bytes()
+                        valid = (valid and b'**Current Phase:** 4' in later_state
+                                 and state.read_bytes() == later_state)
                     else:
                         valid = valid and not state.exists()
                     if scenario == 'host only':
+                        development = subprocess.run(['bash', '-euc' if strict else '-c', start],
+                                                     cwd=cwd, env=env, capture_output=True, text=True, timeout=10)
                         delivery = subprocess.run(['bash', '-euc' if strict else '-c', handoff],
                                                   cwd=cwd, env=env, capture_output=True, text=True, timeout=10)
-                        valid = valid and delivery.returncode == 0 and not state.parent.exists()
+                        valid = (valid and development.returncode == delivery.returncode == 0
+                                 and not state.parent.exists())
+                    if scenario == 'later phase':
+                        retry = subprocess.run(['bash', '-euc' if strict else '-c', start],
+                                               cwd=cwd, env=env, capture_output=True, text=True, timeout=10)
+                        valid = (valid and retry.returncode != 0 and state.read_text() == initial_state
+                                 and git('tag') == '')
                     if scenario == 'roadmap only':
                         valid = valid and (state.parent / 'ROADMAP.md').read_text() == 'existing roadmap\n'
                     if not valid:
