@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Execute authored/generated checkpoint recipes through success and write failures.
+# Execute authored/generated checkpoint recipes against real Git and Markdown state.
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 source "$SCRIPT_DIR/../helpers/test-framework.sh"
 test_suite "Develop checkpoint failures"
-test_case "checkpoint and state failures stop development completion"
+test_case "checkpoint completion respects project persistence and records Development"
 if python3 -I - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_CONTROLS'
 import os
 from pathlib import Path
@@ -17,6 +17,8 @@ import tempfile
 root = Path(sys.argv[1])
 failures = []
 checked = 0
+scenarios = ('host only', 'existing state', 'opted in', 'unborn', 'tag collision',
+             'missing state', 'roadmap only', 'unsupported history')
 for tree in ('.claude/skills', 'skills', 'codex-skills'):
     entry = root / tree / 'flow-develop/SKILL.md'
     if not entry.exists():
@@ -25,32 +27,25 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
     recipe = re.search(r'```bash\n(.*?)\n```', section, re.S)[1]
     for strict in (False, True):
         for nested in (False, True):
-            for scenario in ('success', 'unborn', 'tag collision', 'state failure', 'history failure'):
+            for scenario in scenarios:
                 with tempfile.TemporaryDirectory(dir=sys.argv[2]) as temporary:
-                    temporary = Path(temporary)
-                    project = temporary / 'project'
+                    project = Path(temporary) / 'project'
                     project.mkdir()
-                    plugin = temporary / 'plugin'
-                    (plugin / 'scripts').mkdir(parents=True)
-                    state_calls = temporary / 'state-calls'
-                    state = plugin / 'scripts/octo-state.sh'
-                    state.write_text('#!/usr/bin/env bash\n'
-                                     'printf "%s\\n" "$*" >> "$STATE_CALLS"\n'
-                                     'if [[ "$FAIL_STATE" == yes && "$*" == *--status* ]]; then exit 23; fi\n'
-                                     'if [[ "$FAIL_HISTORY" == yes && "$*" == *"Files modified:"* ]]; then exit 24; fi\n')
-                    state.chmod(0o755)
-                    binaries = temporary / 'bin'
+                    cwd = project / 'nested' if nested else project
+                    cwd.mkdir(exist_ok=True)
+                    binaries = Path(temporary) / 'bin'
                     binaries.mkdir()
                     date = binaries / 'date'
-                    date.write_text('#!/bin/sh\nprintf "20261117-071700\\n"\n')
+                    date.write_text('#!/bin/sh\n'
+                                    'if [ "$1" = -u ]; then printf "2026-11-17T07:17:00Z\\n"; '
+                                    'else printf "20261117-071700\\n"; fi\n')
                     date.chmod(0o755)
                     env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
                     env.update(GIT_CONFIG_GLOBAL='/dev/null', GIT_CONFIG_NOSYSTEM='1',
                                GIT_AUTHOR_NAME='Fixture', GIT_AUTHOR_EMAIL='fixture@example.invalid',
                                GIT_COMMITTER_NAME='Fixture', GIT_COMMITTER_EMAIL='fixture@example.invalid',
-                               CLAUDE_PLUGIN_ROOT=str(plugin), CODEX_PLUGIN_ROOT=str(plugin),
-                               STATE_CALLS=str(state_calls), FAIL_STATE='yes' if scenario == 'state failure' else 'no',
-                               FAIL_HISTORY='yes' if scenario == 'history failure' else 'no',
+                               CLAUDE_PLUGIN_ROOT=str(root), CODEX_PLUGIN_ROOT=str(root),
+                               OCTOPUS_PROJECT_PERSISTENCE='true' if scenario in ('opted in', 'missing state') else 'false',
                                PATH=str(binaries) + os.pathsep + env['PATH'])
 
                     def git(*args):
@@ -60,37 +55,60 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                     git('init', '-q', '-b', 'main')
                     tag = 'octo-checkpoint-post-develop-20261117-071700'
                     if scenario != 'unborn':
+                        git('commit', '--allow-empty', '-qm', 'base')
                         (project / 'source.txt').write_text('committed source\n')
                         git('add', 'source.txt')
                         git('commit', '-qm', 'source')
                     if scenario == 'tag collision':
                         git('tag', '-a', tag, '-m', 'preserve existing checkpoint')
                     before_tags = git('show-ref', '--tags') if scenario == 'tag collision' else ''
-                    cwd = project / 'nested' if nested else project
-                    cwd.mkdir(exist_ok=True)
-                    result = subprocess.run(['bash', '-eu' if strict else '-c'] +
-                                            (['-c'] if strict else []) +
-                                            [recipe + '\nprintf "recipe completed\\n"'],
+                    state = cwd / '.octo/STATE.md'
+                    initial_state = ('# Octo State\n\n**Schema:** 2.0\n**Current Phase:** 2\n'
+                                     '**Current Position:** Definition\n**Status:** in_progress\n'
+                                     '\n## History\n\n- earlier note\n')
+                    if scenario in ('existing state', 'opted in', 'unsupported history'):
+                        state.parent.mkdir()
+                        if scenario == 'unsupported history':
+                            initial_state += '**History Format:** unknown\n'
+                        state.write_text(initial_state)
+                    if scenario == 'roadmap only':
+                        state.parent.mkdir()
+                        (state.parent / 'ROADMAP.md').write_text('existing roadmap\n')
+
+                    result = subprocess.run(['bash', '-euc' if strict else '-c',
+                                             recipe + '\nprintf "recipe completed\\n"'],
                                             cwd=cwd, env=env, capture_output=True, text=True, timeout=10)
-                    calls = state_calls.read_text().splitlines() if state_calls.exists() else []
-                    expected_calls = (0 if scenario in ('unborn', 'tag collision') else
-                                      1 if scenario == 'state failure' else 2)
-                    valid = ((result.returncode == 0) == (scenario == 'success')
-                             and ('recipe completed' in result.stdout) == (scenario == 'success')
-                             and len(calls) == expected_calls)
-                    if scenario in ('unborn', 'tag collision'):
+                    completes = scenario in ('host only', 'existing state', 'opted in')
+                    valid = ((result.returncode == 0) == completes
+                             and ('recipe completed' in result.stdout) == completes)
+                    if completes or scenario == 'unsupported history':
+                        valid = valid and git('tag') == tag
+                        valid = valid and git('rev-parse', tag + '^{}') == git('rev-parse', 'HEAD')
+                    else:
                         valid = valid and 'Created checkpoint:' not in result.stdout
                         valid = valid and (git('show-ref', '--tags') == before_tags if before_tags else git('tag') == '')
+                    if scenario in ('existing state', 'opted in'):
+                        updated = state.read_text()
+                        valid = valid and all(text in updated for text in (
+                            '**Current Phase:** 3', '**Current Position:** Development', '**Status:** complete',
+                            'Phase 3: [complete] Development', 'Develop phase completed', 'Files modified: source.txt',
+                            '- earlier note'))
+                    elif scenario == 'unsupported history':
+                        valid = valid and state.read_text() == initial_state
                     else:
-                        valid = valid and git('rev-parse', tag + '^{}') == git('rev-parse', 'HEAD')
+                        valid = valid and not state.exists()
+                    if scenario == 'host only':
+                        valid = valid and not state.parent.exists()
+                    if scenario == 'roadmap only':
+                        valid = valid and (state.parent / 'ROADMAP.md').read_text() == 'existing roadmap\n'
                     if not valid:
                         failures.append(f'{tree}: {scenario}, nested={nested}, strict={strict}, '
-                                        f'exit={result.returncode}, state writes={len(calls)}')
+                                        f'exit={result.returncode}, tags={git("tag")!r}')
                     checked += 1
 print(f'{checked - len(failures)}/{checked} actual checkpoint controls passed')
 for failure in failures:
     print(failure, file=sys.stderr)
 sys.exit(bool(failures))
 PY_CONTROLS
-then test_pass; else test_fail "development continued after checkpoint or state failure"; fi
+then test_pass; else test_fail "development recorded incorrect checkpoint or phase state"; fi
 test_summary

@@ -841,25 +841,38 @@ After development completes:
 1. Run fresh targeted tests for the changed behavior through
    `skill-verification-gate`; stop if they fail.
 2. Create checkpoint: `git tag octo-checkpoint-post-develop-$(date +%Y%m%d-%H%M%S)`
-3. Update `.octo/STATE.md` with completion and add a history entry with files modified.
-Stop this block if checkpoint creation or either state write fails. Preserve any
-created tag and inspect the recorded state before retrying.
+3. If project persistence is enabled or its state or roadmap already exists,
+   record phase 3 completion and the modified files in `.octo/STATE.md`.
+
+If project state is required but missing, stop before creating the checkpoint.
+If the state update fails after tagging, preserve the checkpoint and inspect
+the project state before retrying.
 
 ```bash
 # Enter this block only after fresh targeted tests pass.
+project_state_required=false
+if [[ "${OCTOPUS_PROJECT_PERSISTENCE:-false}" == true ||
+      -e ".octo/STATE.md" || -L ".octo/STATE.md" ||
+      -e ".octo/ROADMAP.md" || -L ".octo/ROADMAP.md" ]]; then
+  if [[ ! -f ".octo/STATE.md" ]]; then
+    printf '%s\n' 'Develop project state is missing or is not a regular file: .octo/STATE.md' >&2
+    exit 1
+  fi
+  project_state_required=true
+fi
+
 checkpoint_tag="octo-checkpoint-post-develop-$(date +%Y%m%d-%H%M%S)"
 git tag "$checkpoint_tag" -m "Post-develop checkpoint from embrace workflow" || exit 1
 echo "📌 Created checkpoint: $checkpoint_tag"
 
-# Update state only after verification and checkpoint creation succeed.
-"${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/octo-state.sh" update_state \
-  --status "complete" \
-  --history "Develop phase completed" || exit 1
-
-# Record files modified in this phase
-modified_files=$(git diff --name-only HEAD~1 2>/dev/null || echo "See git log")
-"${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/octo-state.sh" update_state \
-  --history "Files modified: $modified_files" || exit 1
+if [[ "$project_state_required" == true ]]; then
+  modified_files=$(git diff --name-only HEAD~1 2>/dev/null || echo "See git log")
+  "${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/octo-state.sh" update_state \
+    --phase 3 \
+    --position "Development" \
+    --status "complete" \
+    --history "$(printf 'Develop phase completed\nFiles modified: %s' "$modified_files")" || exit 1
+fi
 ```
 
 ---
@@ -867,7 +880,8 @@ modified_files=$(git diff --name-only HEAD~1 2>/dev/null || echo "See git log")
 ## Terminal State
 
 The Develop phase is complete ONLY when the implementation exists, the post-develop
-checkpoint tag is created, and targeted tests pass fresh (see `skill-verification-gate`).
+checkpoint tag is created, targeted tests pass fresh (see `skill-verification-gate`),
+and any required Markdown state update succeeds.
 Then invoke `flow-deliver` for validation. Do NOT declare the work done from here —
 completion claims belong to the Deliver phase after review.
 
