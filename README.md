@@ -72,6 +72,9 @@ Research lists Antigravity once and reports the depth actually used. On Linux, t
 scoped Codex refinement judge can start from both native and npm installs.
 Workflow state saves report write failures and preserve concurrent updates.
 If a save fails to refresh the backup, Octopus keeps the last good copy.
+Workflow initialization reports failures, and feature context stays scoped to
+the current project. State summaries and active-blocker queries report malformed
+saved records. Markdown export preserves hard-linked reports.
 
 Define names the provider that wrote its consensus. Status shows saved workflow
 progress with project persistence disabled. Debate asks an advisor to expand a
@@ -110,6 +113,9 @@ Workflow updates preserve saved state when the backup path is unusable. Spec
 reports failed saves and tells you where to find an already published draft.
 Writing Plans shows the absolute path of a saved draft on Claude Code and
 Codex.
+
+Finish Branch reports a failed local merge step and retains the feature branch
+and worktree so you can recover.
 
 <!-- BEGIN CURRENT RELEASE -->
 > 🆕 **v11.32.0 — Refine judges read the full request with their own context budget, check size before spending calls, and keep runs open after a refusal.**
