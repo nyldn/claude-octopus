@@ -11,7 +11,6 @@ import os
 from pathlib import Path
 import re
 import shutil
-import stat
 import subprocess
 import sys
 import tempfile
@@ -62,6 +61,8 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                             '#!/bin/sh\n'
                             '"$FIXTURE_GIT" "$@" || exit $?\n'
                             'if [ "$1" = tag ] && [ "$#" -gt 1 ]; then\n'
+                            '  root=$("$FIXTURE_GIT" rev-parse --show-toplevel) || exit $?\n'
+                            '  cd "$root" || exit $?\n'
                             '  "$CLAUDE_PLUGIN_ROOT/scripts/octo-state.sh" update_state '
                             '--phase 4 --position Delivery --status in_progress || exit $?\n'
                             '  cp .octo/STATE.md state-after-deliver.md\n'
@@ -82,7 +83,7 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                     if scenario == 'tag collision':
                         git('tag', '-a', tag, '-m', 'preserve existing checkpoint')
                     before_tags = git('show-ref', '--tags') if scenario == 'tag collision' else ''
-                    state = cwd / '.octo/STATE.md'
+                    state = project / '.octo/STATE.md'
                     initial_state = ('# Octo State\n\n**Schema:** 2.0\n**Current Phase:** 2\n'
                                      '**Current Position:** Definition\n**Status:** in_progress\n'
                                      '\n## History\n\n- earlier note\n')
@@ -119,11 +120,12 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                             'Phase 3: [complete] Development', 'Develop phase completed', 'Files modified: source.txt',
                             '- earlier note'))
                         lock = state.parent / '.state-writer.lock'
-                        valid = valid and lock.is_file() and stat.S_IMODE(lock.stat().st_mode) == 0o600
+                        valid = valid and lock.is_file()
                     elif scenario in ('unsupported history', 'later phase'):
                         valid = valid and state.read_text() == initial_state
                     elif scenario == 'phase advances after tag':
-                        later_state = (cwd / 'state-after-deliver.md').read_bytes()
+                        snapshot = project / 'state-after-deliver.md'
+                        later_state = snapshot.read_bytes() if snapshot.is_file() else b''
                         valid = (valid and b'**Current Phase:** 4' in later_state
                                  and state.read_bytes() == later_state)
                     else:
@@ -174,37 +176,51 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
     recipe = re.search(r'```bash\n(.*?)\n```', section, re.S)[1]
     for shell in ('-c', '-euc'):
         for scenario in ('host only', 'opted in', 'roadmap only', 'state directory',
-                         'dangling state', 'complete Develop', 'invalid Develop status'):
+                         'dangling state', 'complete Develop', 'invalid Develop status',
+                         'missing phase', 'later phase', 'nested Develop', 'nested roadmap'):
             with tempfile.TemporaryDirectory(dir=sys.argv[2]) as temporary:
                 project = Path(temporary)
+                cwd = project
+                if scenario.startswith('nested'):
+                    subprocess.run(['git', 'init', '-q', str(project)], check=True)
+                    cwd = project / 'nested path'
+                    cwd.mkdir()
                 state = project / '.octo/STATE.md'
                 if scenario not in ('host only', 'opted in'):
                     state.parent.mkdir()
-                if scenario == 'roadmap only':
+                if scenario in ('roadmap only', 'nested roadmap'):
                     (state.parent / 'ROADMAP.md').write_text('existing roadmap\n')
                 if scenario == 'state directory':
                     state.mkdir()
                 if scenario == 'dangling state':
                     state.symlink_to('missing.md')
-                if scenario in ('complete Develop', 'invalid Develop status'):
-                    status = 'complete' if scenario == 'complete Develop' else 'invalid'
-                    state.write_text('# Octo State\n\n**Schema:** 2.0\n**Current Phase:** 3\n'
+                if scenario in ('complete Develop', 'invalid Develop status',
+                                'missing phase', 'later phase', 'nested Develop'):
+                    status = 'invalid' if scenario == 'invalid Develop status' else 'complete'
+                    phase = '**Current Phase:** 5\n' if scenario == 'later phase' else '**Current Phase:** 3\n'
+                    if scenario == 'missing phase':
+                        phase = 'Preserve this report\n'
+                    state.write_text(f'# Octo State\n\n**Schema:** 2.0\n{phase}'
                                      '**Current Position:** Development\n'
                                      f'**Status:** {status}\n\n## History\n')
                     initial = state.read_bytes()
                 env['OCTOPUS_PROJECT_PERSISTENCE'] = str(scenario == 'opted in').lower()
                 result = subprocess.run(['bash', shell, recipe + '\nprintf "delivery entered\\n"'],
-                                        cwd=project, env=env, capture_output=True, text=True, timeout=10)
-                enters = scenario in ('host only', 'complete Develop')
+                                        cwd=cwd, env=env, capture_output=True, text=True, timeout=10)
+                enters = scenario in ('host only', 'complete Develop', 'nested Develop')
                 checked += 1
                 valid = ((result.returncode == 0) == enters
                          and ('delivery entered' in result.stdout) == enters)
                 if scenario == 'host only':
                     valid = valid and not state.parent.exists()
-                elif scenario == 'complete Develop':
+                elif scenario in ('complete Develop', 'nested Develop'):
                     valid = valid and '**Current Phase:** 4' in state.read_text()
                 elif scenario == 'invalid Develop status':
                     valid = valid and state.read_bytes() == initial and 'Invalid status' in result.stderr
+                elif scenario in ('missing phase', 'later phase'):
+                    error = ('Cannot verify the current project phase' if scenario == 'missing phase'
+                             else 'Project state already records phase 5')
+                    valid = valid and state.read_bytes() == initial and error in result.stderr
                 else:
                     valid = valid and 'Delivery project state' in result.stderr
                 if not valid:
@@ -220,6 +236,7 @@ test_case "project updates use a writable lock file and reject linked locks"
 if python3 -I - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_LOCK'
 import os
 from pathlib import Path
+import stat
 import subprocess
 import sys
 import tempfile
@@ -262,6 +279,12 @@ else:
     subprocess.run([sys.executable, '-I', root / 'scripts/helpers/project-state-lock.py',
                     lock, sys.executable, '-I', '-c', check_descriptor, lock],
                    cwd=fixture, check=True, timeout=5)
+    lock.unlink()
+    for mask, expected_mode in ((0o077, 0o600), (0o007, 0o660)):
+        subprocess.run([state_tool, 'update_state', '--phase', '3'], cwd=fixture,
+                       check=True, capture_output=True, timeout=5, umask=mask)
+        assert stat.S_IMODE(lock.stat().st_mode) == expected_mode
+        lock.unlink()
 PY_LOCK
 then test_pass; else test_fail "project lock was unsafe or not opened for writing"; fi
 test_summary

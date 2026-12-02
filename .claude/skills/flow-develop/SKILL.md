@@ -66,12 +66,14 @@ Use stable task IDs and metadata when present. The parent resolves paths, depend
 
 ## Pre-Development: State Check
 
-If this project has Markdown state, check it before starting development:
+If the project root has Markdown state, check it before starting development:
 1. Read `.octo/STATE.md` to verify Define phase complete
 2. Mark phase 3 in progress. Stop if the update fails or the state already
    records a later phase.
 
 ```bash
+project_dir=$(git rev-parse --show-toplevel 2>/dev/null) || project_dir=.
+cd -- "$project_dir" || exit 1
 # Verify Define phase is complete
 if [[ -f ".octo/STATE.md" ]]; then
   define_status=$("${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/octo-state.sh" get_phase_status 2)
@@ -849,6 +851,8 @@ tagging, preserve the checkpoint and inspect the project state before retrying.
 
 ```bash
 # Enter this block only after fresh targeted tests pass.
+project_dir=$(git rev-parse --show-toplevel 2>/dev/null) || project_dir=.
+cd -- "$project_dir" || exit 1
 project_state_required=false
 if [[ "${OCTOPUS_PROJECT_PERSISTENCE:-false}" == true ||
       -e ".octo/STATE.md" || -L ".octo/STATE.md" ||

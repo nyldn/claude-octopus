@@ -19,12 +19,15 @@ disable-model-invocation: true
 
 ## Pre-Delivery: State Check
 
-If `.octo/STATE.md` exists, check Develop's status and mark phase 4 in
-progress. Stop if either operation fails. Projects using only host state can
+If `.octo/STATE.md` exists at the project root, check Develop's status and
+mark phase 4 in progress. Stop if either operation fails or the saved phase
+is missing, invalid or past phase 4. Projects using only host state can
 continue without project Markdown. Projects that enable persistence or have
 a roadmap must restore missing project state before continuing.
 
 ```bash
+project_dir=$(git rev-parse --show-toplevel 2>/dev/null) || project_dir=.
+cd -- "$project_dir" || exit 1
 if [[ -f ".octo/STATE.md" ]]; then
   project_state_tool="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/octo-state.sh"
   develop_status=$("$project_state_tool" get_phase_status 3) || exit 1
@@ -33,6 +36,7 @@ if [[ -f ".octo/STATE.md" ]]; then
   fi
 
   "$project_state_tool" update_state \
+    --max-current-phase 4 \
     --phase 4 \
     --position "Delivery" \
     --status "in_progress" || exit 1

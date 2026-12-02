@@ -11,8 +11,9 @@ import time
 def main():
     path, *command = sys.argv[1:]
     try:
-        # An exclusive NFS lock requires a writable descriptor.
-        descriptor = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+        # An exclusive NFS lock requires a writable descriptor. Honor the
+        # workspace's umask or default ACL so a shared group can use one lock.
+        descriptor = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o660)
         locked_file = os.fstat(descriptor)
         if not stat.S_ISREG(locked_file.st_mode) or locked_file.st_nlink != 1:
             sys.exit("ERROR: Project state lock must be a regular file with one link")
