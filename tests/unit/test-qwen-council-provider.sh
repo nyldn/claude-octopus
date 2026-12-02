@@ -82,26 +82,30 @@ test_qwen_syntax() {
 }
 
 test_qwen_dispatch_model_flag() {
-    test_case "qwen omits -m for its own default and passes an explicit pin"
+    test_case "qwen defers to its CLI default only with no model allowlist"
 
-    local default_cmd pinned_cmd
-    default_cmd=$(
+    if (
+        export TMPDIR="$TEST_TMP_DIR/qwen-dispatch-cache"
+        export OCTOPUS_PROVIDERS_CONFIG="$TEST_TMP_DIR/no-dispatch-config.json"
+        unset OCTOPUS_QWEN_MODEL OCTOPUS_QWEN_ALLOWED_MODELS
         source "$PROJECT_ROOT/scripts/lib/model-resolver.sh"
         source "$PROJECT_ROOT/scripts/lib/dispatch.sh"
-        get_agent_model() { echo default; }
-        get_agent_command qwen review code-reviewer 2>/dev/null
-    )
-    pinned_cmd=$(
-        source "$PROJECT_ROOT/scripts/lib/model-resolver.sh"
-        source "$PROJECT_ROOT/scripts/lib/dispatch.sh"
-        get_agent_model() { echo qwen3-coder-plus; }
-        get_agent_command qwen review code-reviewer 2>/dev/null
-    )
-    if [[ "$default_cmd" == *"qwen -o text"* && "$default_cmd" != *" -m "* &&
-          "$pinned_cmd" == *" -m qwen3-coder-plus"* ]]; then
+        log() { :; }
+
+        local default_cmd pinned_cmd restricted_cmd literal_cmd
+        default_cmd=$(get_agent_command qwen review code-reviewer) || exit 1
+        pinned_cmd=$(OCTOPUS_QWEN_MODEL=qwen3-coder-plus get_agent_command qwen review code-reviewer) || exit 1
+        restricted_cmd=$(OCTOPUS_QWEN_ALLOWED_MODELS=qwen3-coder-plus get_agent_command qwen review code-reviewer) || exit 1
+        literal_cmd=$(OCTOPUS_QWEN_ALLOWED_MODELS=default,qwen3-coder-plus get_agent_command qwen review code-reviewer) || exit 1
+
+        [[ "$default_cmd" == *"qwen -o text"* && "$default_cmd" != *" -m "* &&
+           "$pinned_cmd" == *" -m qwen3-coder-plus"* &&
+           "$restricted_cmd" == *" -m qwen3-coder-plus"* &&
+           "$literal_cmd" == *" -m default "* ]]
+    ); then
         test_pass
     else
-        test_fail "default: '$default_cmd' pinned: '$pinned_cmd'"
+        test_fail "Qwen delegated model selection or lost an explicit model when dispatch needed a model ID"
     fi
 }
 

@@ -760,10 +760,10 @@ get_agent_command() {
             if declare -f qwen_auth_method >/dev/null 2>&1 && [[ "$(qwen_auth_method)" == "env:OPENAI_COMPAT" ]]; then
                 qwen_auth_flag="--auth-type openai"
             fi
-            # Qwen Code only accepts IDs from the user's modelProviders, so
-            # "default" leaves the choice to its configured model.name.
+            # With an allowlist, pass the checked model ID to Qwen explicitly.
+            # Otherwise "default" lets Qwen use its configured model.name.
             local qwen_model_flag=""
-            if [[ -n "$model" && "$model" != "default" ]]; then
+            if [[ -n "$model" && ( "$model" != "default" || -n "${OCTOPUS_QWEN_ALLOWED_MODELS:-}" ) ]]; then
                 qwen_model_flag="-m ${model}"
             fi
             echo "env NODE_NO_WARNINGS=1 NO_BROWSER=1 qwen -o text --approval-mode yolo ${qwen_model_flag} ${qwen_auth_flag}"
