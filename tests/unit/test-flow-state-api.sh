@@ -1532,6 +1532,43 @@ if (
         [[ ! -s "$query_state/out" ]]
 ); then test_pass; else test_fail "decision queries did not preserve their output contract"; fi
 
+test_case "Workflow recipes stop before changing the phase when decisions are malformed"
+if (
+    fixture="$TEST_TMP_DIR/decision-recipes"
+    mkdir -p "$fixture/state" || exit 1
+    export OCTOPUS_WORKFLOW_STATE_DIR="$fixture/state"
+    export CLAUDE_PLUGIN_ROOT="$PROJECT_ROOT" CODEX_PLUGIN_ROOT="$PROJECT_ROOT" OCTO_ROOT="$PROJECT_ROOT"
+    saved="$OCTOPUS_WORKFLOW_STATE_DIR/state.json"
+    invalid='{"current_phase":"previous","decisions":[{"phase":"define"},"invalid"]}'
+    valid='{"current_phase":"previous","decisions":[{"phase":"define","decision":"keep","rationale":"recorded"}]}'
+    for host in skills codex-skills; do
+        for phase in discover define spec develop deliver; do
+            resource="$PROJECT_ROOT/$host/flow-$phase/SKILL.md"
+            [[ "$phase" != discover ]] || resource="$PROJECT_ROOT/$host/flow-discover/references/prepare.md"
+            awk '
+                /^### STEP [0-9]+: Read Prior State/ { section = 1 }
+                section && /^```bash$/ { code = 1; next }
+                code && /^```$/ { exit }
+                code { print }
+            ' "$resource" > "$fixture/recipe.sh" || exit 1
+            [[ -s "$fixture/recipe.sh" ]] || exit 1
+
+            printf '%s\n' "$invalid" > "$saved" || exit 1
+            if "$BASH" "$fixture/recipe.sh" > "$fixture/out" 2> "$fixture/err" ||
+                [[ "$(cat "$saved")" != "$invalid" ]] ||
+                ! grep -Fq 'Expected workflow decision objects' "$fixture/err"; then
+                printf '%s %s recipe failed to stop before changing the phase\n' "$host" "$phase"
+                exit 1
+            fi
+
+            printf '%s\n' "$valid" > "$saved" &&
+                "$BASH" "$fixture/recipe.sh" > "$fixture/out" 2> "$fixture/err" &&
+                jq -e --arg phase "$phase" '.current_phase == $phase and .decisions[0].decision == "keep"' "$saved" >/dev/null ||
+                exit 1
+        done
+    done
+); then test_pass; else test_fail "a workflow recipe mishandled saved decision state"; fi
+
 test_case "JSON state queries and Markdown export reject a non-file at the saved state path"
 if (
     query_state="$TEST_TMP_DIR/non-file-state"

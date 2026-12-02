@@ -132,11 +132,11 @@ Provider Availability:
 # Initialize state if needed
 "${OCTO_ROOT:?}/scripts/state-manager.sh" init_state
 
+# Get prior decisions (if any)
+prior_decisions=$("${OCTO_ROOT:?}/scripts/state-manager.sh" get_decisions "all") || exit 1
+
 # Set current workflow
 "${OCTO_ROOT:?}/scripts/state-manager.sh" set_current_workflow "flow-discover" "discover"
-
-# Get prior decisions (if any)
-prior_decisions=$("${OCTO_ROOT:?}/scripts/state-manager.sh" get_decisions "all")
 
 # Get context from previous phases
 prior_context=$("${OCTO_ROOT:?}/scripts/state-manager.sh" read_state | jq -r '.context')
