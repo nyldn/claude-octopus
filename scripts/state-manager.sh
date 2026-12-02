@@ -612,7 +612,12 @@ get_active_blockers() {
 show_summary() {
     local summary
     summary=$(read_state | jq -er '
-        if (.blockers | type) != "array" then error("Expected a blocker array") else . end |
+        def records($name):
+            if type != "array" then error("Expected workflow \($name) array")
+            elif any(.[]; type != "object") then error("Expected workflow \($name) objects")
+            else . end;
+        (.decisions | if . == null then [] else records("decision") end) as $decisions |
+        (.blockers | records("blocker")) as $blockers |
         [
         "=== Claude Octopus State Summary ===", "",
         "Project ID: \(.project_id)",
@@ -627,8 +632,8 @@ show_summary() {
         "    - Antigravity: \(.metrics.provider_usage.agy // 0)",
         "    - Perplexity: \(.metrics.provider_usage.perplexity // 0)",
         "    - Claude: \(.metrics.provider_usage.claude)", "",
-        "Decisions: \(.decisions | length)",
-        "Active Blockers: \([.blockers[] | select(.status == "active")] | length)"
+        "Decisions: \($decisions | length)",
+        "Active Blockers: \([$blockers[] | select(.status == "active")] | length)"
     ] | .[]') || return 1
     printf '%s\n' "$summary"
 }
