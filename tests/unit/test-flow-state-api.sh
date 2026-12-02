@@ -622,6 +622,36 @@ if (
     done
 ); then test_pass; else test_fail "a failed section render replaced the previous report"; fi
 
+test_case "Markdown export preserves the previous report when a provider count is invalid"
+if (
+    export OCTOPUS_WORKFLOW_STATE_DIR="$TEST_TMP_DIR/markdown-provider-counts"
+    manager="$PROJECT_ROOT/scripts/state-manager.sh"
+    saved="$OCTOPUS_WORKFLOW_STATE_DIR/state.json"
+    report="$OCTOPUS_WORKFLOW_STATE_DIR/STATE.md"
+    mkdir -p "$OCTOPUS_WORKFLOW_STATE_DIR" || exit 1
+    printf '%s\n' '{"metrics":{"provider_usage":{"codex":0,"custom":12}}}' > "$saved" || exit 1
+    "$manager" write_state_md &&
+        grep -Fxq -- '- **codex:** 0 calls' "$report" &&
+        grep -Fxq -- '- **custom:** 12 calls' "$report" &&
+        cp "$report" "$TEST_TMP_DIR/report-before-provider-error" || exit 1
+
+    failed=0
+    for count in '"12"' 'false' 'null' '[]' '{}' '-1' '1.5' '1e9999'; do
+        printf '{"metrics":{"provider_usage":{"codex":0,"custom":%s}}}\n' "$count" > "$saved" || exit 1
+        cp "$saved" "$TEST_TMP_DIR/json-before-provider-error" || exit 1
+        cp "$TEST_TMP_DIR/report-before-provider-error" "$report" || exit 1
+        if "$manager" write_state_md > "$TEST_TMP_DIR/provider.out" 2> "$TEST_TMP_DIR/provider.err" ||
+           [[ -s "$TEST_TMP_DIR/provider.out" ]] ||
+           ! grep -Fq 'Expected a non-negative integer provider call count' "$TEST_TMP_DIR/provider.err" ||
+           ! cmp -s "$TEST_TMP_DIR/report-before-provider-error" "$report" ||
+           ! cmp -s "$TEST_TMP_DIR/json-before-provider-error" "$saved"; then
+            printf 'Could not preserve the report with provider count %s\n' "$count"
+            failed=1
+        fi
+    done
+    exit "$failed"
+); then test_pass; else test_fail "an invalid provider count replaced the previous report"; fi
+
 test_case "Markdown export still accepts missing and null sections in legacy state"
 if (
     export OCTOPUS_WORKFLOW_STATE_DIR="$TEST_TMP_DIR/markdown-legacy-sections"

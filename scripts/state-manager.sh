@@ -742,6 +742,8 @@ write_state_md() (
     provider_usage=$(jq -r '.metrics.provider_usage |
         if . == null then "None tracked."
         elif type != "object" then error("Expected a provider usage object")
+        elif any(.[]; (type == "number" and isfinite and . >= 0 and floor == .) | not) then
+            error("Expected a non-negative integer provider call count")
         else to_entries[] | "- **\(.key):** \(.value) calls" end' <<< "$state_json") || return 1
     decisions=$(jq -r '.decisions |
         if . == null then "None yet."
