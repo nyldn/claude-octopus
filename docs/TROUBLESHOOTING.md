@@ -101,7 +101,8 @@ results keep theirs.
 If workflow initialization finds a corrupt JSON state document, it saves
 the original beside `state.json` as `state.json.corrupt.<timestamp>` before
 creating fresh state. Recoveries in the same second use numbered suffixes so
-earlier copies remain available for inspection.
+earlier copies remain available for inspection. If Octopus cannot prepare or
+save replacement state, the original stays in place.
 
 Octopus expects one UTF-8 JSON object in `state.json`. Workflow updates stop
 when validation fails and preserve the saved file and its backup. State
@@ -111,16 +112,37 @@ when JSON validation fails. If Octopus cannot complete validation during
 initialization, it leaves the file in place. In that case, check that the
 state file is readable and that Python 3 and `jq` are available before retrying.
 
+`init-workflow` reports state initialization errors on stderr. Its stdout
+contains the JSON response on success. If a feature workflow reports that it
+cannot identify the project, check which project directory the host selected
+before retrying a feature write.
+
 If copying the current state fails during a save, Octopus leaves the saved
 state and the last good `state.json.backup` in place. Check the state
 directory and backup permissions before retrying. For a blocker status update,
 use the exact saved blocker description. Execution-time updates take a finite
 number of minutes and reject an out-of-range total.
 
+If active blockers or workflow summary counts fail to display, inspect the
+reported section in the saved state. These commands validate the relevant
+records before printing results.
+
 If a session warns that it could not refresh `STATE.md`, check whether
 the report and saved state are usable. You can regenerate Markdown from the
 saved JSON after correcting the error. Refreshing an existing report preserves
-its ownership and access controls.
+its ownership and access controls. If the report has multiple hard links, keep
+the existing report and unlink the export path before regenerating it.
+
+If Define, Develop, or Deliver reports malformed saved phase context,
+check the relevant phase entry in the host state file. Phase context can be
+text or null. Keep a copy of the saved state before correcting it.
+
+## Local branch merge recovery
+
+If Finish Branch reports a failed checkout, update, or merge, follow the
+recovery instructions it gives for that step. The feature branch and its
+worktree are kept. Check the current Git status before retrying, especially
+if a merge left conflicts.
 
 ## Learned file hints and provider history
 
