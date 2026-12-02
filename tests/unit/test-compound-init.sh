@@ -213,6 +213,11 @@ builtin trap 'if [[ "$INTERRUPT_AT" == repeat || "$INTERRUPT_AT" == before-clean
     kill -TERM "$$"
 fi' DEBUG
 trap() {
+    if [[ "$INTERRUPT_AT" == early-handoff && "$#" == 2 && "$2" == EXIT &&
+          "$1" == 'octopus_orchestrator_handle_exit "$?"' ]]; then
+        builtin trap 'early_exit_status=$?; interrupt_diagnostics; octopus_orchestrator_handle_exit "$early_exit_status"' EXIT
+        return
+    fi
     builtin trap "$@"
     if [[ "$INTERRUPT_AT" == handoff || "$INTERRUPT_AT" == before-cleanup ||
           "$INTERRUPT_AT" == repeat-at-exit ]] &&
@@ -248,7 +253,7 @@ python3() {
 }
 BASH_FIXTURE
     cd "$PROJECT_ROOT" || exit 1
-    for interrupt_at in handoff replay repeat before-cleanup repeat-at-exit process-group; do
+    for interrupt_at in early-handoff handoff replay repeat before-cleanup repeat-at-exit process-group; do
         rm -f "$HOME/replay-interrupted"
         status=0
         run=("$BASH" "$PROJECT_ROOT/scripts/orchestrate.sh" --dry-run init-workflow tangle)

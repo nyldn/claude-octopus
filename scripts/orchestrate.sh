@@ -728,8 +728,13 @@ octopus_orchestrator_handle_signal() {
     if declare -F review_kill_descendants_frozen >/dev/null 2>&1; then
         review_kill_descendants_frozen "$$" || true
     fi
-    # When diagnostics are captured, the EXIT handler owns spool removal.
-    [[ -n "${_octo_init_diagnostics_log:-}" ]] || octopus_cleanup_tmp
+    if [[ -n "${_octo_init_diagnostics_log:-}" ]]; then
+        # A signal can arrive after Bash enters EXIT but before its handler
+        # protects cleanup. Finish it here because Bash will not run EXIT again.
+        octopus_orchestrator_handle_exit "$exit_code" || exit "$?"
+    else
+        octopus_cleanup_tmp
+    fi
     exit "$exit_code"
 }
 
