@@ -770,6 +770,8 @@ write_state_md() (
     phase_context=$(jq -r '.context |
         if . == null then "No context captured yet."
         elif type != "object" then error("Expected a workflow phase context object")
+        elif any(.[]; . != null and type != "string") then
+            error("Expected saved workflow phase context values to be text or null")
         else to_entries[] | select(.value != null) | "### \(.key | ascii_upcase)\n\(.value)\n" end' <<< "$state_json") || return 1
 
     local rendered_report updated_at structured_decisions
