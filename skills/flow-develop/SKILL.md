@@ -67,8 +67,8 @@ Use stable task IDs and metadata when present. The parent resolves paths, depend
 ## Pre-Development: State Check
 
 Check whether `.octo/STATE.md` marks the Define phase complete.
-The Read Prior State step records Development as in progress after the saved
-decisions are read successfully.
+If the Markdown state file exists, Read Prior State records Development
+as in progress after saved decisions are read successfully.
 
 ```bash
 # Verify Define phase is complete
@@ -216,11 +216,13 @@ Provider Availability:
 # Get prior decisions (critical for implementation)
 prior_decisions=$("${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/state-manager.sh" get_decisions "all") || exit 1
 
-# Update state for Development phase
-"${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/octo-state.sh" update_state \
-  --phase 3 \
-  --position "Development" \
-  --status "in_progress" || exit 1
+# Update the optional project-local phase record
+if [[ -f ".octo/STATE.md" ]]; then
+  "${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/octo-state.sh" update_state \
+    --phase 3 \
+    --position "Development" \
+    --status "in_progress" || exit 1
+fi
 
 # Set current workflow
 "${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/state-manager.sh" set_current_workflow "flow-develop" "develop"

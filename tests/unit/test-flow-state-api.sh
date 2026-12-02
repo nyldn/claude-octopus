@@ -1535,7 +1535,7 @@ if (
 test_case "Workflow recipes stop before changing the phase when decisions are malformed"
 if (
     fixture="$TEST_TMP_DIR/decision-recipes"
-    mkdir -p "$fixture/state" "$fixture/project" || exit 1
+    mkdir -p "$fixture/state" "$fixture/project" "$fixture/json-only" || exit 1
     cd "$fixture/project" || exit 1
     "$STATE" init_project >/dev/null || exit 1
     cp .octo/STATE.md "$fixture/before.md" || exit 1
@@ -1591,6 +1591,19 @@ if (
             if [[ -n "$expected_markdown_phase" ]]; then
                 grep -Fxq "**Current Phase:** $expected_markdown_phase" .octo/STATE.md &&
                     grep -Fxq '**Status:** in_progress' .octo/STATE.md || exit 1
+
+                printf '%s\n' "$valid" > "$saved" || exit 1
+                if ! (
+                    cd "$fixture/json-only" &&
+                        "$BASH" "$fixture/preamble.sh" &&
+                        "$BASH" "$fixture/recipe.sh" &&
+                        [[ ! -e .octo ]] &&
+                        jq -e --arg phase "$phase" '.current_phase == $phase' "$saved" >/dev/null
+                ) > "$fixture/out" 2> "$fixture/err"; then
+                    printf '%s %s recipe required optional Markdown state\n' "$host" "$phase"
+                    cat "$fixture/err" >&2
+                    exit 1
+                fi
             fi
         done
     done

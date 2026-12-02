@@ -33,8 +33,8 @@ contribution, and vote distinct.
 ## Pre-Definition: State Check
 
 Check whether `.octo/STATE.md` marks the Discover phase complete.
-The Read Prior State step records Definition as in progress after the saved
-decisions are read successfully.
+If the Markdown state file exists, Read Prior State records Definition
+as in progress after saved decisions are read successfully.
 
 ```bash
 # Verify Discover phase is complete
@@ -138,11 +138,13 @@ ${provider_availability}
 # Get prior decisions (if any)
 prior_decisions=$("${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/state-manager.sh" get_decisions "all") || exit 1
 
-# Update state for Definition phase
-"${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/octo-state.sh" update_state \
-  --phase 2 \
-  --position "Definition" \
-  --status "in_progress" || exit 1
+# Update the optional project-local phase record
+if [[ -f ".octo/STATE.md" ]]; then
+  "${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/octo-state.sh" update_state \
+    --phase 2 \
+    --position "Definition" \
+    --status "in_progress" || exit 1
+fi
 
 # Set current workflow
 "${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/state-manager.sh" set_current_workflow "flow-define" "define"
