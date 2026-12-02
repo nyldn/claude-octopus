@@ -606,7 +606,11 @@ if (
         '{"decisions":{"unexpected":{}}}' \
         '{"decisions":[{"decision":"partial output"},"invalid"]}' \
         '{"decisions":[null]}' '{"blockers":[null]}' \
-        '{"blockers":"invalid"}' '{"context":false}'; do
+        '{"blockers":"invalid"}' '{"context":false}' \
+        '{"context":{"discover":"valid text","define":false}}' \
+        '{"context":{"discover":"valid text","define":72}}' \
+        '{"context":{"discover":"valid text","define":["legacy"]}}' \
+        '{"context":{"discover":"valid text","define":{"note":"legacy"}}}'; do
         printf '%s\n' "$invalid" > "$saved" || exit 1
         if "$manager" write_state_md > "$TEST_TMP_DIR/section.out" 2> "$TEST_TMP_DIR/section.err" ||
            [[ -s "$TEST_TMP_DIR/section.out" || ! -s "$TEST_TMP_DIR/section.err" ]] ||
