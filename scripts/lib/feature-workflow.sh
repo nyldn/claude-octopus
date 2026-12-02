@@ -11,79 +11,168 @@ feature_workflow_warning() {
     printf 'Feature context: %s\n' "$*" >&2
 }
 
+feature_workflow_paths_match() {
+    [[ -n "$1" ]] && {
+        [[ "$1" == "$2" || "$1" -ef "$2" ]] ||
+            python3 -I -c 'import os, sys; sys.exit(os.path.realpath(sys.argv[1]) != os.path.realpath(sys.argv[2]))' "$1" "$2"
+    }
+}
+
+feature_workflow_realpath() {
+    python3 -I -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$1"
+}
+
+feature_workflow_stage_policy_reference() {
+    local runtime_dir="$1" snapshot="$2" reference
+    reference="$(mktemp "$runtime_dir/policy-reference.XXXXXX")" || return 1
+    if {
+        if [[ -n "$snapshot" ]]; then
+            jq '{policy:{source:.source,digest:.digest}}' "$snapshot"
+        else
+            printf '{}\n'
+        fi
+    } > "$reference"; then
+        printf '%s\n' "$reference"
+        return 0
+    fi
+    rm -f "$reference"
+    return 1
+}
+
 feature_workflow_begin() {
-    local phase="${1:-}" name="${2:-feature}" create="${3:-false}" root selection tag policy_tmp
+    local phase="${1:-}" name="${2:-feature}" create="${3:-false}" root selection policy_tmp=""
+    local state_dir="${OCTOPUS_WORKFLOW_STATE_DIR:-}" runtime_dir="${FEATURE_RUNTIME_DIR:-}" tag selection_file
+    local bound_root="${_octo_feature_previous_root:-${FEATURE_SOURCE_ROOT:-}}" reuse_runtime="${4:-true}"
+    local bound_runtime="${_octo_feature_previous_runtime:-$runtime_dir}"
+    local bound_state="${_octo_feature_previous_state_dir:-}" state_path runtime_path
+    local selected spec_path="" feature_id="" active=false ambiguous=false
+    local update_tmp="" update_result selection_tmp updated_feature_id
+    # Keep a runtime-only binding from older callers for failed-bind retries.
+    if [[ -z "$bound_state" && -n "$bound_root" && -n "$bound_runtime" ]]; then
+        export _octo_feature_previous_root="$bound_root"
+        export _octo_feature_previous_runtime="$bound_runtime"
+    fi
+    unset FEATURE_SOURCE_ROOT FEATURE_RUNTIME_DIR FEATURE_POLICY_SNAPSHOT FEATURE_SELECTION \
+        FEATURE_SELECTED FEATURE_SPEC_PATH FEATURE_ID FEATURE_ACTIVE FEATURE_AMBIGUOUS \
+        FEATURE_TASK_CONTRACT FEATURE_TASK_HISTORY_COMPLETION FEATURE_RESUME_BASELINE
     [[ "${DRY_RUN:-false}" != true ]] || return 0
     command -v python3 >/dev/null 2>&1 && command -v jq >/dev/null 2>&1 || return 0
-    root="${FEATURE_SOURCE_ROOT:-${PROJECT_ROOT:-$PWD}}"
+    root="${PROJECT_ROOT:-$PWD}"
     root="$(git -C "$root" rev-parse --show-toplevel 2>/dev/null || printf '%s' "$root")"
     root="$(cd "$root" && pwd -P)" || return 0
-    if declare -F state_project_id >/dev/null 2>&1; then
-        tag="$(state_project_id "$root")"
-    else
-        local remote identity
-        remote="$(git -C "$root" config --get remote.origin.url 2>/dev/null || true)"
-        identity="${remote}|${root}"
-        tag="$(printf '%s' "$identity" | python3 -c 'import hashlib,sys;print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())')"
+    if [[ -n "$bound_root" && "$bound_root" != "$root" && ! "$bound_root" -ef "$root" ]]; then
+        # Reject both the prior state directory and paths into its runtime override.
+        if [[ -n "$state_dir" ]] && {
+            feature_workflow_paths_match "$bound_state" "$state_dir" ||
+                feature_workflow_paths_match "$bound_runtime" "$state_dir/feature-contract"
+        }; then
+            unset OCTOPUS_WORKFLOW_STATE_DIR || return 1
+            state_dir=""
+        fi
+        runtime_dir=""
     fi
-    FEATURE_SOURCE_ROOT="$root"
-    FEATURE_RUNTIME_DIR="${FEATURE_RUNTIME_DIR:-${OCTOPUS_WORKFLOW_STATE_DIR:-${WORKSPACE_DIR:-${CLAUDE_OCTOPUS_WORKSPACE:-${HOME}/.claude-octopus}}/projects/${tag}}/feature-contract}"
-    (umask 077; mkdir -p "$FEATURE_RUNTIME_DIR") || {
-        feature_workflow_warning 'runtime context unavailable; continuing legacy workflow'
-        return 0
-    }
-    policy_tmp="$(mktemp "${FEATURE_RUNTIME_DIR}/policy.XXXXXX")" || return 0
+    if declare -F state_project_id >/dev/null 2>&1; then
+        tag="$(state_project_id "$root")" || tag=""
+    else
+        local remote
+        remote="$(git -C "$root" config --get remote.origin.url 2>/dev/null || true)"
+        tag="$(printf '%s' "$remote|$root" | python3 -c 'import hashlib,sys;print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())')" || tag=""
+    fi
+    if [[ -z "$tag" ]]; then
+        feature_workflow_warning 'project identity unavailable'
+        return 1
+    fi
+    # Standalone adapter calls use the binding only to identify inherited state.
+    [[ "$reuse_runtime" == true ]] || runtime_dir=""
+    state_dir="${state_dir:-${WORKSPACE_DIR:-${CLAUDE_OCTOPUS_WORKSPACE:-${HOME}/.claude-octopus}}/projects/$tag}"
+    runtime_dir="${runtime_dir:-$state_dir/feature-contract}"
+    state_path="$(feature_workflow_realpath "$state_dir")" || return 1
+    runtime_path="$(feature_workflow_realpath "$runtime_dir")" || return 1
+    # Reserve the runtime files before the resolver can allocate a new feature.
+    if ! (umask 077; mkdir -p "$runtime_dir") ||
+        ! policy_tmp="$(mktemp "$runtime_dir/policy.XXXXXX")" ||
+        ! selection_file="$(mktemp "$runtime_dir/selection.XXXXXX")"; then
+        rm -f "$policy_tmp"
+        feature_workflow_warning 'runtime context unavailable'
+        return 1
+    fi
     if feature_policy_bind "$root" "${OCTOPUS_PROJECT_POLICY:-}" > "$policy_tmp"; then
-        FEATURE_POLICY_SNAPSHOT="$policy_tmp"
         jq -r '.warnings[]? | "Project policy: " + .' "$policy_tmp" >&2
     else
         rm -f "$policy_tmp"
-        FEATURE_POLICY_SNAPSHOT=""
+        policy_tmp=""
         feature_workflow_warning 'policy discovery unavailable; continuing'
     fi
-    selection="$(feature_contract_resolve "$root" "$name" "${OCTOPUS_FEATURE:-}" "$create")" || selection='{}'
-    FEATURE_SELECTION="$(mktemp "${FEATURE_RUNTIME_DIR}/selection.XXXXXX")" || return 0
-    printf '%s\n' "$selection" > "$FEATURE_SELECTION"
-    FEATURE_SELECTED="$(jq -r '.feature // empty' <<< "$selection")"
-    FEATURE_ACTIVE=false
-    FEATURE_AMBIGUOUS=false
-    FEATURE_SPEC_PATH=""
-    FEATURE_ID=""
+    if [[ "$create" == true && "$phase" != ink && "$phase" != deliver ]] &&
+        ! update_tmp="$(feature_workflow_stage_policy_reference "$runtime_dir" "$policy_tmp")"; then
+        rm -f "$selection_file" "$policy_tmp"
+        feature_workflow_warning 'feature policy reference unavailable; retry the feature command'
+        return 1
+    fi
+    if ! selection="$(feature_contract_resolve "$root" "$name" "${OCTOPUS_FEATURE:-}" "$create")"; then
+        rm -f "$selection_file" "$policy_tmp" "$update_tmp"
+        feature_workflow_warning 'feature selection unavailable'
+        return 1
+    fi
+    if ! printf '%s\n' "$selection" > "$selection_file"; then
+        rm -f "$selection_file" "$policy_tmp" "$update_tmp"
+        return 1
+    fi
+    selected="$(jq -r '.feature // empty' <<< "$selection")"
     if jq -e 'has("spec_path")' <<< "$selection" >/dev/null 2>&1; then
-        FEATURE_ACTIVE=true
-        FEATURE_SPEC_PATH="$(jq -r '.spec_path' <<< "$selection")"
-        FEATURE_ID="$(jq -r '.feature_id // empty' <<< "$selection")"
+        active=true
+        spec_path="$(jq -r '.spec_path' <<< "$selection")"
+        feature_id="$(jq -r '.feature_id // empty' <<< "$selection")"
     fi
     jq -r '.warnings[]?' <<< "$selection" >&2
     if jq -e '.ambiguous == true' <<< "$selection" >/dev/null 2>&1; then
-        FEATURE_AMBIGUOUS=true
+        ambiguous=true
         feature_workflow_warning 'multiple features found; select one with OCTOPUS_FEATURE'
     fi
     # Delivery reads the pinned source without creating or updating its metadata.
     # Other phases persist the feature identity before deriving task identities.
     # Policy provenance contains only a relative source and digest.
-    if [[ "$FEATURE_ACTIVE" == true && "$phase" != ink && "$phase" != deliver ]]; then
-        local update_tmp update_result selection_tmp
-        update_tmp="$(mktemp "${FEATURE_RUNTIME_DIR}/policy-reference.XXXXXX")" || return 0
-        if [[ -n "$FEATURE_POLICY_SNAPSHOT" ]]; then
-            jq '{policy:{source:.source,digest:.digest}}' "$FEATURE_POLICY_SNAPSHOT" > "$update_tmp"
-        else
-            printf '{}\n' > "$update_tmp"
+    if [[ "$active" == true && "$phase" != ink && "$phase" != deliver ]]; then
+        if [[ -z "$update_tmp" ]] &&
+            ! update_tmp="$(feature_workflow_stage_policy_reference "$runtime_dir" "$policy_tmp")"; then
+            rm -f "$selection_file" "$policy_tmp"
+            feature_workflow_warning 'feature policy reference unavailable; retry the feature command'
+            return 1
         fi
-        update_result="$(feature_contract update --root "$root" --feature "$FEATURE_SELECTED" --input "$update_tmp")" || update_result='{}'
+        update_result="$(feature_contract update --root "$root" --feature "$selected" --input "$update_tmp")" || update_result='{}'
+        rm -f "$update_tmp"
         if jq -e '.feature_id != null' <<< "$update_result" >/dev/null 2>&1; then
-            FEATURE_ID="$(jq -r '.feature_id' <<< "$update_result")"
-            export FEATURE_ID
-            selection_tmp="$(mktemp "${FEATURE_RUNTIME_DIR}/selection-update.XXXXXX")" || return 0
-            jq --arg identity "$FEATURE_ID" '.feature_id=$identity' "$FEATURE_SELECTION" > "$selection_tmp"
-            mv "$selection_tmp" "$FEATURE_SELECTION"
+            updated_feature_id="$(jq -r '.feature_id' <<< "$update_result")"
+            if [[ "$feature_id" != "$updated_feature_id" ]]; then
+                if ! selection_tmp="$(mktemp "$runtime_dir/selection-update.XXXXXX")" ||
+                    ! jq --arg identity "$updated_feature_id" '.feature_id=$identity' "$selection_file" > "$selection_tmp" ||
+                    ! mv "$selection_tmp" "$selection_file"; then
+                    rm -f "$selection_tmp" "$selection_file" "$policy_tmp"
+                    feature_workflow_warning 'selection identity could not be refreshed; retry the feature command'
+                    return 1
+                fi
+            fi
+            feature_id="$updated_feature_id"
         else
-            FEATURE_ID=""
+            feature_id=""
             feature_workflow_warning 'persistent task identity unavailable; using existing safe planner'
         fi
+    elif [[ -n "$update_tmp" ]]; then
         rm -f "$update_tmp"
     fi
+    FEATURE_POLICY_SNAPSHOT="$policy_tmp"
+    FEATURE_SOURCE_ROOT="$root"
+    FEATURE_RUNTIME_DIR="$runtime_dir"
+    FEATURE_SELECTION="$selection_file"
+    FEATURE_SELECTED="$selected"
+    FEATURE_ACTIVE="$active"
+    FEATURE_AMBIGUOUS="$ambiguous"
+    FEATURE_SPEC_PATH="$spec_path"
+    FEATURE_ID="$feature_id"
     FEATURE_TASK_CONTRACT=""
+    export _octo_feature_previous_root="$root"
+    export _octo_feature_previous_runtime="$runtime_path"
+    export _octo_feature_previous_state_dir="$state_path"
     if [[ "$FEATURE_ACTIVE" == true && -n "$FEATURE_ID" && -f "${_octo_feature_lib}/../helpers/feature-tasks.py" ]]; then
         local task_path="${root}/${FEATURE_SELECTED:+${FEATURE_SELECTED}/}tasks.md" task_tmp
         if [[ -f "$task_path" ]]; then
@@ -234,7 +323,7 @@ feature_workflow_bind_command() {
     local command="$1" name="${2:-feature}"
     case "$command" in
         define|grasp|develop|tangle|embrace)
-            feature_workflow_begin "$command" "$name" false || true
+            feature_workflow_begin "$command" "$name" false || return 1
             [[ "${FEATURE_AMBIGUOUS:-false}" != true ]] || return 1
             ;;
         probe|probe-single|discover|research|deliver|ink|review|code-review|council|verify|verification-only)
@@ -423,7 +512,7 @@ feature_workflow_resume_command() {
             OCTOPUS_FEATURE="$(jq -r '.feature // .artifacts.spec.path' <<< "$_portable_resume")"
             [[ -n "$OCTOPUS_FEATURE" ]] || OCTOPUS_FEATURE=spec.md
             export OCTOPUS_FEATURE
-            feature_workflow_begin develop 'Resume repository feature' false || true
+            feature_workflow_begin develop 'Resume repository feature' false || exit 1
             echo 'Recovered repository feature context. Historical completion needs fresh verification.'
             if jq -e '.artifacts.plan != null or .artifacts.tasks != null' <<< "$_portable_resume" >/dev/null; then
                 tangle_develop "Resume the pending tasks in ${OCTOPUS_FEATURE}. ${2:-}" "${PROJECT_ROOT}/${FEATURE_SELECTED:+${FEATURE_SELECTED}/}plan.md"
