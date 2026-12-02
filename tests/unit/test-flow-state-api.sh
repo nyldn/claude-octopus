@@ -824,6 +824,29 @@ assert after.st_size < before.st_size, 'refresh left a stale tail'
 PY
 ); then test_pass; else test_fail "Markdown refresh replaced the existing report or changed its access"; fi
 
+test_case "Markdown export preserves both paths when the report has a hard link"
+if (
+    project="$TEST_TMP_DIR/markdown-linked-report"
+    export OCTOPUS_WORKFLOW_STATE_DIR="$project/state"
+    manager="$PROJECT_ROOT/scripts/state-manager.sh"
+    report="$OCTOPUS_WORKFLOW_STATE_DIR/STATE.md"
+    saved="$project/saved.md"
+    "$manager" init_state >/dev/null &&
+        printf 'Keep this saved report\n' > "$saved" &&
+        ln "$saved" "$report" || exit 1
+
+    if "$manager" write_state_md > "$project/export.out" 2> "$project/export.err"; then
+        exit 1
+    fi
+    [[ ! -s "$project/export.out" && "$report" -ef "$saved" ]] &&
+        grep -Fq 'State report must have exactly one hard link' "$project/export.err" &&
+        grep -Fxq 'Keep this saved report' "$saved" &&
+        rm "$report" &&
+        "$manager" write_state_md &&
+        grep -Fxq '# Project State' "$report" &&
+        grep -Fxq 'Keep this saved report' "$saved"
+); then test_pass; else test_fail "Markdown export modified a linked report or could not retry"; fi
+
 test_case "Markdown export refuses a directory at the report destination"
 if (
     export OCTOPUS_WORKFLOW_STATE_DIR="$TEST_TMP_DIR/markdown-blocked-report"
