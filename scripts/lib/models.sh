@@ -208,7 +208,7 @@ get_model_policy() {
         claude-fable-5-2) echo "explicit|no|0|0|general" ;;
         claude-fable-5-1) echo "explicit|no|0|1|general" ;;
         claude-fable-5)   echo "explicit|no|0|0|general" ;;
-        gpt-6.2-astra|gpt-6.2-sol|o3-pro) echo "explicit|no|0|0|general" ;;
+        gpt-6.2-astra|gpt-6.2-sol) echo "explicit|no|0|0|general" ;;
         gpt-6-astra)      echo "explicit|no|0|1|limited" ;;
         *)
             if [[ "$(get_model_catalog "$model")" == *"|unknown" ]]; then

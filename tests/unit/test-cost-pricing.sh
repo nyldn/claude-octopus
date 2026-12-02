@@ -45,15 +45,13 @@ if (
     for model in o3-pro openai/o3-pro codex:o3-pro; do
         [[ "$(get_model_pricing "$model" codex-api)" == "20.00:80.00" &&
            "$(get_model_capability "$model" context_k)" == 200 ]] || exit 1
-        if octo_model_automatic_target_allowed "$model" codex; then
-            exit 1
-        fi
+        octo_model_automatic_target_allowed "$model" codex || exit 1
     done
     ! grep -Fxq o3-pro < <(octo_model_ids)
 ); then
     test_pass
 else
-    test_fail "a legacy o3-pro pin lost its metadata or became an automatic choice"
+    test_fail "a saved o3-pro pin lost its metadata, admission, or listing status"
 fi
 
 test_case "explicit GPT-6.2 estimates apply the standard and whole-request long-context rates"

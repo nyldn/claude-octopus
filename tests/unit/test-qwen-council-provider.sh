@@ -91,6 +91,7 @@ test_qwen_dispatch_model_flag() {
         source "$PROJECT_ROOT/scripts/lib/model-resolver.sh"
         source "$PROJECT_ROOT/scripts/lib/dispatch.sh"
         log() { :; }
+        qwen_auth_method() { printf '%s\n' none; }
 
         local default_cmd pinned_cmd restricted_cmd literal_cmd
         default_cmd=$(get_agent_command qwen review code-reviewer) || exit 1
