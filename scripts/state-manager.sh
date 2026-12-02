@@ -652,8 +652,11 @@ try:
         # Refresh the existing inode so permission changes stay with the report.
         fd = os.open(report, os.O_WRONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         with os.fdopen(fd, "wb") as current:
-            if not os.path.samestat(os.fstat(fd), previous):
+            opened = os.fstat(fd)
+            if not os.path.samestat(opened, previous):
                 sys.exit(f"ERROR: State report changed during publication: {report}")
+            if opened.st_nlink != 1:
+                sys.exit(f"ERROR: State report must have exactly one hard link: {report}")
             current.write(content)
             current.truncate()
 except OSError as exc:
