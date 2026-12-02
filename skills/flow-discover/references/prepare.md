@@ -127,16 +127,18 @@ Provider Availability:
 ### STEP 3: Read Prior State (MANDATORY - State Management)
 
 **Before executing the workflow, read any prior context:**
+If state initialization, reading decisions, or saving the current phase fails,
+report the error and stop the workflow.
 
 ```bash
 # Initialize state if needed
-"${OCTO_ROOT:?}/scripts/state-manager.sh" init_state
+"${OCTO_ROOT:?}/scripts/state-manager.sh" init_state || exit 1
 
 # Get prior decisions (if any)
 prior_decisions=$("${OCTO_ROOT:?}/scripts/state-manager.sh" get_decisions "all") || exit 1
 
 # Set current workflow
-"${OCTO_ROOT:?}/scripts/state-manager.sh" set_current_workflow "flow-discover" "discover"
+"${OCTO_ROOT:?}/scripts/state-manager.sh" set_current_workflow "flow-discover" "discover" || exit 1
 
 # Get context from previous phases
 prior_context=$("${OCTO_ROOT:?}/scripts/state-manager.sh" read_state | jq -r '.context')

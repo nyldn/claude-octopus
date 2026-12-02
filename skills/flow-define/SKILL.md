@@ -54,7 +54,7 @@ contribution, and vote distinct.
 
 Check whether `.octo/STATE.md` marks the Discover phase complete.
 If the Markdown state file exists, Read Prior State records Definition
-as in progress after saved decisions are read successfully.
+as in progress after the JSON phase record is saved.
 
 ```bash
 # Verify Discover phase is complete
@@ -152,13 +152,18 @@ ${provider_availability}
 ### STEP 2: Read Prior State
 
 **Before executing the workflow, read any prior context:**
+If state initialization, reading decisions, or saving the current phase fails,
+report the error and stop the workflow.
 
 ```bash
 # Initialize state if needed
-"${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/state-manager.sh" init_state
+"${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/state-manager.sh" init_state || exit 1
 
 # Get prior decisions (if any)
 prior_decisions=$("${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/state-manager.sh" get_decisions "all") || exit 1
+
+# Set current workflow
+"${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/state-manager.sh" set_current_workflow "flow-define" "define" || exit 1
 
 # Update the optional phase record. The helper reports any write error.
 if [[ -f ".octo/STATE.md" ]]; then
@@ -167,9 +172,6 @@ if [[ -f ".octo/STATE.md" ]]; then
     --position "Definition" \
     --status "in_progress" || true
 fi
-
-# Set current workflow
-"${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/state-manager.sh" set_current_workflow "flow-define" "define"
 
 # Get context from discover phase
 discover_context=$("${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/state-manager.sh" get_context "discover")

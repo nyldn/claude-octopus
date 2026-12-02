@@ -1532,7 +1532,7 @@ if (
         [[ ! -s "$query_state/out" ]]
 ); then test_pass; else test_fail "decision queries did not preserve their output contract"; fi
 
-test_case "Workflow recipes stop before changing the phase when decisions are malformed"
+test_case "Workflow recipes validate decisions and save JSON before advancing the phase"
 if (
     fixture="$TEST_TMP_DIR/decision-recipes"
     mkdir -p "$fixture/state" "$fixture/project" "$fixture/json-only" || exit 1
@@ -1586,9 +1586,25 @@ if (
                 exit 1
             fi
 
+            cp "$fixture/before.md" .octo/STATE.md &&
+                printf '%s\n' "$valid" > "$saved" &&
+                rm -f "$saved.backup" && mkdir "$saved.backup" || exit 1
+            if "$BASH" "$fixture/recipe.sh" > "$fixture/out" 2> "$fixture/err" ||
+                [[ "$(cat "$saved")" != "$valid" ]] ||
+                ! cmp -s "$fixture/before.md" .octo/STATE.md ||
+                ! grep -Fq 'State backup destination is not a regular file' "$fixture/err"; then
+                printf '%s %s recipe continued after the JSON phase write failed\n' "$host" "$phase"
+                cat "$fixture/err" >&2
+                exit 1
+            fi
+            rmdir "$saved.backup" || exit 1
+
             printf '%s\n' "$valid" > "$saved" &&
                 "$BASH" "$fixture/recipe.sh" > "$fixture/out" 2> "$fixture/err" &&
-                jq -e --arg phase "$phase" '.current_phase == $phase and .decisions[0].decision == "keep"' "$saved" >/dev/null ||
+                jq -e --arg phase "$phase" '
+                    .current_workflow == ("flow-" + $phase) and .current_phase == $phase and
+                    .decisions[0].decision == "keep"
+                ' "$saved" >/dev/null ||
                 exit 1
             if [[ -n "$expected_markdown_phase" ]]; then
                 grep -Fxq "**Current Phase:** $expected_markdown_phase" .octo/STATE.md &&
@@ -1619,7 +1635,7 @@ if (
             fi
         done
     done
-); then test_pass; else test_fail "a workflow recipe mishandled saved decision state"; fi
+); then test_pass; else test_fail "a workflow recipe mishandled phase entry state"; fi
 
 test_case "JSON state queries and Markdown export reject a non-file at the saved state path"
 if (
