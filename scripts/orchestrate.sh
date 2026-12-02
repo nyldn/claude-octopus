@@ -4,6 +4,7 @@
 # https://github.com/nyldn/claude-octopus
 
 set -eo pipefail
+_octo_orchestrator_source="${BASH_SOURCE[0]}"
 
 # Detect artifact-only run inspection before any persistent self-healing or
 # workspace probing. This is intentionally a small parser for global options;
@@ -67,9 +68,11 @@ resolve_orchestrator_project_root() {
             if [[ -n "${CLAUDE_PROJECT_DIR:-}" && -d "$CLAUDE_PROJECT_DIR" ]]; then
                 PROJECT_ROOT="$CLAUDE_PROJECT_DIR"
             elif [[ "${1:-}" == warn ]]; then
-                printf 'WARN: orchestrate.sh invoked from inside the plugin install (%s).\n' "$physical_pwd" >&2
-                printf 'WARN: dispatched providers will be sandboxed here and cannot read your project files.\n' >&2
-                printf 'WARN: run from your project directory, or pass -d <project-dir> / set OCTOPUS_PROJECT_DIR.\n' >&2
+                printf -v _octo_plugin_root_warning '%s\n' \
+                    "WARN: orchestrate.sh invoked from inside the plugin install ($physical_pwd)." \
+                    'WARN: dispatched providers will be sandboxed here and cannot read your project files.' \
+                    'WARN: run from your project directory, or pass -d <project-dir> / set OCTOPUS_PROJECT_DIR.'
+                [[ "$_octo_capture_init_diagnostics" == true ]] || printf '%s' "$_octo_plugin_root_warning" >&2
             fi
             ;;
     esac
@@ -77,7 +80,7 @@ resolve_orchestrator_project_root() {
 
 # Diagnostics and repair do not need the 70+ workflow libraries loaded below.
 # Dispatch them before those libraries initialize state, event logs, or probes.
-if [[ "${BASH_SOURCE[0]}" == "${0}" && "$_octo_early_index" -eq 0 ]]; then
+if [[ "$_octo_orchestrator_source" == "${0}" && "$_octo_early_index" -eq 0 ]]; then
     _octo_early_tail=("${_octo_early_args[@]:1}")
     case "$_octo_early_command" in
         help|-h|--help)
@@ -131,6 +134,11 @@ if [[ "${BASH_SOURCE[0]}" == "${0}" && "$_octo_early_index" -eq 0 ]]; then
             ;;
     esac
     unset _octo_early_tail
+fi
+_octo_capture_init_diagnostics=false
+_octo_plugin_root_warning=""
+if [[ "$_octo_orchestrator_source" == "$0" && "$_octo_early_command" == init-workflow ]]; then
+    _octo_capture_init_diagnostics=true
 fi
 unset _octo_early_args _octo_early_index _octo_early_arg _octo_early_command
 # Self-heal the stable symlink for LLM Bash tool access when the SessionStart
@@ -656,6 +664,7 @@ fi
 
 # Secure temporary directory (cleaned up on exit)
 OCTOPUS_TMP_DIR=$(mktemp -d "${TMPDIR:-/tmp}/claude-octopus.XXXXXX")
+_octo_init_output_fd=1 _octo_init_diagnostics_log=""
 # Subshells can re-arm these handlers: `$(trap -p TERM)` inside a subshell
 # reports the parent's trap, and helpers that save and restore traps install
 # it there. Only the orchestrator process itself may cancel the run and remove
@@ -688,11 +697,19 @@ octopus_orchestrator_cancel_active() {
 }
 
 octopus_orchestrator_handle_exit() {
-    local exit_code="${1:-0}"
+    local exit_code="${1:-0}" diagnostics_log="${_octo_init_diagnostics_log:-}" cleanup_signal=0
+    [[ -z "$diagnostics_log" ]] || init_workflow_protect_diagnostic_cleanup
     trap - EXIT
     octopus_in_orchestrator_process || return "$exit_code"
     octopus_orchestrator_cancel_active TERM
-    octopus_cleanup_tmp
+    if [[ -z "$diagnostics_log" ]]; then
+        octopus_cleanup_tmp
+    elif [[ -s "$diagnostics_log" ]]; then
+        init_workflow_finish_diagnostics "$diagnostics_log"
+    else
+        init_workflow_cleanup_diagnostics
+    fi
+    [[ "$cleanup_signal" == 0 ]] || exit "$cleanup_signal"
     return "$exit_code"
 }
 
@@ -700,20 +717,36 @@ octopus_orchestrator_handle_signal() {
     local signal_name="${1:-TERM}"
     local exit_code=143
     [[ "$signal_name" == "INT" ]] && exit_code=130
-    trap - INT TERM
+    if [[ -n "${_octo_init_diagnostics_log:-}" ]]; then
+        # A second signal may interrupt replay after EXIT removes the private spool.
+        trap '' INT TERM
+        _octo_init_signal_cleanup=true
+    else
+        trap - INT TERM
+    fi
     octopus_in_orchestrator_process || exit "$exit_code"
 
     octopus_orchestrator_cancel_active "$signal_name"
     if declare -F review_kill_descendants_frozen >/dev/null 2>&1; then
         review_kill_descendants_frozen "$$" || true
     fi
-    octopus_cleanup_tmp
+    if [[ -n "${_octo_init_diagnostics_log:-}" ]]; then
+        # A signal can arrive after Bash enters EXIT but before its handler
+        # protects cleanup. Finish it here because Bash will not run EXIT again.
+        octopus_orchestrator_handle_exit "$exit_code" || exit "$?"
+    else
+        octopus_cleanup_tmp
+    fi
     exit "$exit_code"
 }
 
 trap 'octopus_orchestrator_handle_exit "$?"' EXIT
 trap 'octopus_orchestrator_handle_signal INT' INT
 trap 'octopus_orchestrator_handle_signal TERM' TERM
+
+if [[ "$_octo_capture_init_diagnostics" == true ]]; then
+    init_workflow_capture_diagnostics "$OCTOPUS_TMP_DIR/init-workflow.log" "$_octo_plugin_root_warning"
+fi
 
 # Performance: Preflight check cache (avoids repeated CLI checks)
 PREFLIGHT_CACHE_FILE="${WORKSPACE_DIR}/.preflight-cache"
@@ -1085,7 +1118,7 @@ log() {
         WARN)  printf '%b[%s]%b %bWARN%b: %s\n' "$BLUE" "$_LOG_TS" "$NC" "$YELLOW" "$NC" "$*" >&2 ;;
         ERROR) printf '%b[%s]%b %bERROR%b: %s\n' "$BLUE" "$_LOG_TS" "$NC" "$RED" "$NC" "$*" >&2 ;;
         DEBUG) printf '%b[%s]%b %bDEBUG%b: %s\n' "$BLUE" "$_LOG_TS" "$NC" "$CYAN" "$NC" "$*" >&2 ;;
-    esac
+    esac || [[ "${_octo_capture_init_diagnostics:-false}" == true ]]
 }
 
 # Standard error handling functions
@@ -2308,7 +2341,7 @@ fi
 # ═══════════════════════════════════════════════════════════════════════════════
 # MAIN EXECUTION ENTRY POINT
 # ═══════════════════════════════════════════════════════════════════════════════
-if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
+if [[ "$_octo_orchestrator_source" == "${0}" ]]; then
     # Cleanup old progress files (v7.16.0)
     cleanup_old_progress_files 2>/dev/null || true
 
@@ -2383,9 +2416,8 @@ if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
             ;;
     esac
 
-# Check for first-run on commands that need setup. Doctor is read-only and its
-# JSON stdout must never be contaminated by setup hints.
-if [[ "$OCTOPUS_ARTIFACT_READ_ONLY" != "true" && "$COMMAND" != "help" && "$COMMAND" != "setup" && "$COMMAND" != "preflight" && "$COMMAND" != "doctor" && "$COMMAND" != "-h" && "$COMMAND" != "--help" ]]; then
+# Check for first-run on commands that need setup. Keep JSON stdout clear.
+if [[ "$OCTOPUS_ARTIFACT_READ_ONLY" != "true" && "$COMMAND" != "help" && "$COMMAND" != "setup" && "$COMMAND" != "preflight" && "$COMMAND" != "doctor" && "$COMMAND" != "init-workflow" && "$COMMAND" != "-h" && "$COMMAND" != "--help" ]]; then
     check_first_run || true  # Show hint but don't block
 fi
 
@@ -2411,7 +2443,17 @@ if [[ "$OCTOPUS_ARTIFACT_READ_ONLY" != "true" && "$COMMAND" != "help" && "$COMMA
         configure_state_paths "$OCTOPUS_WORKFLOW_STATE_DIR"
     fi
     export OCTOPUS_STATE_PROJECT_ROOT OCTOPUS_WORKFLOW_STATE_DIR
-    init_state 2>/dev/null || true
+    if [[ "$COMMAND" == "init-workflow" && "${1:-}" != "--help" && "${1:-}" != "-h" ]]; then
+        state_init_status=0
+        init_state >/dev/null || state_init_status=$?
+        check_first_run >&2 || true
+        if [[ "$state_init_status" -ne 0 ]]; then
+            log ERROR "Could not initialize workflow state in $STATE_DIR"
+            exit 1
+        fi
+    else
+        init_state 2>/dev/null || true
+    fi
 
     # v8.29.0: Check if ConfigChange hook signaled settings were modified
     RELOAD_SIGNAL="${HOME}/.claude-octopus/.config-reload-signal"
@@ -3275,12 +3317,11 @@ case "$COMMAND" in
         # v9.5.0: Compound initialization — returns full environment bundle as JSON
         # Avoids N sequential Bash calls for providers, models, config, capabilities.
         if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
-            echo "Init Workflow — Return full environment bundle as JSON"
-            echo ""
-            echo "Usage: $(basename "$0") init-workflow [workflow]"
-            echo ""
-            echo "Returns JSON with providers, models, config, capabilities, and paths."
-            echo "Designed to be called once at workflow start to reduce sequential Bash calls."
+            printf '%s\n\n%s\n\n%s\n%s\n' \
+                'Init Workflow — Return full environment bundle as JSON' \
+                "Usage: $(basename "$0") init-workflow [workflow]" \
+                'Returns JSON with providers, models, config, capabilities, and paths.' \
+                'Designed to be called once at workflow start to reduce sequential Bash calls.' >&"${_octo_init_output_fd:-1}"
             exit 0
         fi
 
@@ -3313,39 +3354,27 @@ case "$COMMAND" in
         _session_file="${HOME}/.claude-octopus/session.json"
         _has_session="false"; [[ -f "$_session_file" ]] && _has_session="true"
 
-        cat <<INIT_JSON
-{
-  "workflow": "$_init_workflow",
-  "providers": {
-    "codex": $_codex_ok,
-    "agy": $_agy_ok,
-    "claude": $_claude_ok,
-    "perplexity": $_perplexity_ok
-  },
-  "models": {
-    "researcher": "$_model_researcher",
-    "implementer": "$_model_implementer",
-    "reviewer": "$_model_reviewer",
-    "synthesizer": "$_model_synthesizer"
-  },
-  "capabilities": {
-    "agent_teams": $_agent_teams,
-    "continuation": $_continuation,
-    "worktree": $_worktree
-  },
-  "files": {
-    "review_md": $_has_review_md,
-    "claude_md": $_has_claude_md,
-    "octo_config": $_has_octo_config,
-    "session": $_has_session
-  },
-  "paths": {
-    "workspace": "${OCTOPUS_WORKSPACE:-${HOME}/.claude-octopus}",
-    "results": "${RESULTS_DIR:-${HOME}/.claude-octopus/results}"
-  },
-  "ts": $_init_ts
-}
-INIT_JSON
+        jq -n --arg workflow "$_init_workflow" \
+            --argjson codex "$_codex_ok" --argjson agy "$_agy_ok" \
+            --argjson claude "$_claude_ok" --argjson perplexity "$_perplexity_ok" \
+            --arg researcher "$_model_researcher" --arg implementer "$_model_implementer" \
+            --arg reviewer "$_model_reviewer" --arg synthesizer "$_model_synthesizer" \
+            --argjson agent_teams "$_agent_teams" --argjson continuation "$_continuation" \
+            --argjson worktree "$_worktree" --argjson review_md "$_has_review_md" \
+            --argjson claude_md "$_has_claude_md" --argjson octo_config "$_has_octo_config" \
+            --argjson session "$_has_session" --argjson ts "$_init_ts" \
+            --arg workspace "${OCTOPUS_WORKSPACE:-${HOME}/.claude-octopus}" \
+            --arg results "${RESULTS_DIR:-${HOME}/.claude-octopus/results}" '
+            {
+                workflow: $workflow,
+                providers: {$codex, $agy, $claude, $perplexity},
+                models: {$researcher, $implementer, $reviewer, $synthesizer},
+                capabilities: {$agent_teams, $continuation, $worktree},
+                files: {$review_md, $claude_md, $octo_config, $session},
+                paths: {$workspace, $results},
+                ts: $ts
+            }
+        ' >&"${_octo_init_output_fd:-1}"
         ;;
     help)
         usage "$@"
