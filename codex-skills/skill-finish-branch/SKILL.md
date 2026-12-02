@@ -287,28 +287,33 @@ Branch preserved for review process.
 
 #### Option 2: Merge Locally
 
+Use the base branch selected in Step 3 and the project test command from Step 1.
+If this runs in a fresh shell, set `BASE_BRANCH` to the selected base first.
+
 ```bash
-# Get current branch name
-FEATURE_BRANCH=$(git branch --show-current)
-BASE_BRANCH="main"  # or detected base
+BASE_BRANCH=${BASE_BRANCH:-main}
+FEATURE_BRANCH=$(git branch --show-current) || {
+  echo "Local merge stopped: cannot determine the current branch." >&2
+  return 1 2>/dev/null || exit 1
+}
+if [[ -z "$FEATURE_BRANCH" || "$FEATURE_BRANCH" == "$BASE_BRANCH" ]]; then
+  echo "Local merge stopped: check out the reviewed feature branch first." >&2
+  return 1 2>/dev/null || exit 1
+fi
 
-# Switch to base branch
-git checkout $BASE_BRANCH
+git switch -- "$BASE_BRANCH" || { return 1 2>/dev/null || exit 1; }
+git pull origin "$BASE_BRANCH" || { return 1 2>/dev/null || exit 1; }
+git merge "refs/heads/$FEATURE_BRANCH" || { return 1 2>/dev/null || exit 1; }
 
-# Pull latest
-git pull origin $BASE_BRANCH
-
-# Merge feature branch
-git merge $FEATURE_BRANCH
-
-# Verify tests on merged result
-npm test  # or appropriate test command
-
-# If tests pass, delete feature branch
-git branch -d $FEATURE_BRANCH
+npm test || { return 1 2>/dev/null || exit 1; }  # Or the test command from Step 1.
+git branch -d -- "$FEATURE_BRANCH" || { return 1 2>/dev/null || exit 1; }
 ```
 
-**Report:**
+If a command fails, report the current branch and Git status. Keep the feature
+branch and leave any in-progress merge or local merge commit available for recovery.
+If only deletion failed, report the completed merge and the retained branch.
+
+**Report after merge, tests, and branch deletion succeed:**
 ```
 ✅ Merged $FEATURE_BRANCH into $BASE_BRANCH
 ✅ Tests pass on merged result
