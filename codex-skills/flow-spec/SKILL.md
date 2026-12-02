@@ -537,7 +537,7 @@ Providers: Codex | Antigravity | Claude
 If any step fails:
 - **Step 1 (Questions)**: If user declines all questions, proceed with best-effort assumptions and note them
 - **Step 2 (Providers)**: If all external providers are unavailable, suggest `$sys-configure` and STOP
-- **Step 3 (State)**: If state-manager.sh fails, continue without prior state (warn user)
+- **Step 3 (State)**: If saved decisions cannot be read, report the error and stop before starting research. Retry after the saved state is repaired.
 - **Step 4 (orchestrate.sh)**: Show bash error, check logs, report to user. DO NOT substitute with direct research
 - **Step 5 (Validation)**: If synthesis missing, show orchestrate.sh logs, DO NOT proceed
 - **Step 6 (Synthesis)**: If research is thin, generate NLSpec with what's available and flag weak sections

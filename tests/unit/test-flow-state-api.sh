@@ -1539,6 +1539,8 @@ if (
     cd "$fixture/project" || exit 1
     "$STATE" init_project >/dev/null || exit 1
     cp .octo/STATE.md "$fixture/before.md" || exit 1
+    sed 's/^\*\*History Format:\*\* .*/**History Format:** newer-format/' \
+        "$fixture/before.md" > "$fixture/unsupported.md" || exit 1
     export OCTOPUS_WORKFLOW_STATE_DIR="$fixture/state"
     export CLAUDE_PLUGIN_ROOT="$PROJECT_ROOT" CODEX_PLUGIN_ROOT="$PROJECT_ROOT" OCTO_ROOT="$PROJECT_ROOT"
     saved="$OCTOPUS_WORKFLOW_STATE_DIR/state.json"
@@ -1602,6 +1604,16 @@ if (
                 ) > "$fixture/out" 2> "$fixture/err"; then
                     printf '%s %s recipe required optional Markdown state\n' "$host" "$phase"
                     cat "$fixture/err" >&2
+                    exit 1
+                fi
+
+                cp "$fixture/unsupported.md" .octo/STATE.md &&
+                    printf '%s\n' "$valid" > "$saved" || exit 1
+                if ! "$BASH" "$fixture/recipe.sh" > "$fixture/out" 2> "$fixture/err" ||
+                    ! grep -Fq 'Unsupported history format: newer-format' "$fixture/err" ||
+                    ! cmp -s "$fixture/unsupported.md" .octo/STATE.md ||
+                    ! jq -e --arg phase "$phase" '.current_phase == $phase' "$saved" >/dev/null; then
+                    printf '%s %s recipe mishandled an optional Markdown write failure\n' "$host" "$phase"
                     exit 1
                 fi
             fi

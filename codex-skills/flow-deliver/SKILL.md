@@ -134,12 +134,12 @@ Provider Availability:
 # Get all prior decisions (critical for validation)
 prior_decisions=$("${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/state-manager.sh" get_decisions "all") || exit 1
 
-# Update the optional project-local phase record
+# Update the optional phase record. The helper reports any write error.
 if [[ -f ".octo/STATE.md" ]]; then
   "${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/octo-state.sh" update_state \
     --phase 4 \
     --position "Delivery" \
-    --status "in_progress" || exit 1
+    --status "in_progress" || true
 fi
 
 # Set current workflow
