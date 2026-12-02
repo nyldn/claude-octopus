@@ -19,7 +19,7 @@ disable-model-invocation: true
 
 ## Pre-Delivery: State Check
 
-Before starting delivery:
+If this project has Markdown state, check it before starting delivery:
 1. Read `.octo/STATE.md` to verify Develop phase complete
 2. Update STATE.md:
    - current_phase: 4
@@ -33,13 +33,13 @@ if [[ -f ".octo/STATE.md" ]]; then
   if [[ "$develop_status" != "complete" ]]; then
     echo "⚠️ Warning: Develop phase not marked complete. Consider completing development first."
   fi
-fi
 
-# Update state for Delivery phase
-"${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/octo-state.sh" update_state \
-  --phase 4 \
-  --position "Delivery" \
-  --status "in_progress"
+  # Update state for Delivery phase
+  "${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/octo-state.sh" update_state \
+    --phase 4 \
+    --position "Delivery" \
+    --status "in_progress"
+fi
 ```
 
 

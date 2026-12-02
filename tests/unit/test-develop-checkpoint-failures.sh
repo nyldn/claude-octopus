@@ -18,13 +18,16 @@ root = Path(sys.argv[1])
 failures = []
 checked = 0
 scenarios = ('host only', 'existing state', 'opted in', 'unborn', 'tag collision',
-             'missing state', 'roadmap only', 'unsupported history')
+             'missing state', 'roadmap only', 'unsupported history', 'later phase')
 for tree in ('.claude/skills', 'skills', 'codex-skills'):
     entry = root / tree / 'flow-develop/SKILL.md'
     if not entry.exists():
         continue
     section = entry.read_text().split('## Post-Development: Checkpoint', 1)[1]
     recipe = re.search(r'```bash\n(.*?)\n```', section, re.S)[1]
+    deliver = (entry.parent.parent / 'flow-deliver/SKILL.md').read_text()
+    deliver_check = deliver.split('## Pre-Delivery: State Check', 1)[1]
+    handoff = re.search(r'```bash\n(.*?)\n```', deliver_check, re.S)[1]
     for strict in (False, True):
         for nested in (False, True):
             for scenario in scenarios:
@@ -66,10 +69,14 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                     initial_state = ('# Octo State\n\n**Schema:** 2.0\n**Current Phase:** 2\n'
                                      '**Current Position:** Definition\n**Status:** in_progress\n'
                                      '\n## History\n\n- earlier note\n')
-                    if scenario in ('existing state', 'opted in', 'unsupported history'):
+                    if scenario in ('existing state', 'opted in', 'unsupported history', 'later phase'):
                         state.parent.mkdir()
                         if scenario == 'unsupported history':
                             initial_state += '**History Format:** unknown\n'
+                        if scenario == 'later phase':
+                            initial_state = initial_state.replace('**Current Phase:** 2', '**Current Phase:** 4')
+                            initial_state = initial_state.replace('**Current Position:** Definition',
+                                                                  '**Current Position:** Delivery')
                         state.write_text(initial_state)
                     if scenario == 'roadmap only':
                         state.parent.mkdir()
@@ -93,12 +100,14 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                             '**Current Phase:** 3', '**Current Position:** Development', '**Status:** complete',
                             'Phase 3: [complete] Development', 'Develop phase completed', 'Files modified: source.txt',
                             '- earlier note'))
-                    elif scenario == 'unsupported history':
+                    elif scenario in ('unsupported history', 'later phase'):
                         valid = valid and state.read_text() == initial_state
                     else:
                         valid = valid and not state.exists()
                     if scenario == 'host only':
-                        valid = valid and not state.parent.exists()
+                        delivery = subprocess.run(['bash', '-euc' if strict else '-c', handoff],
+                                                  cwd=cwd, env=env, capture_output=True, text=True, timeout=10)
+                        valid = valid and delivery.returncode == 0 and not state.parent.exists()
                     if scenario == 'roadmap only':
                         valid = valid and (state.parent / 'ROADMAP.md').read_text() == 'existing roadmap\n'
                     if not valid:
