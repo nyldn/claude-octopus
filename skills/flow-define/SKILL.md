@@ -507,17 +507,70 @@ fi
 "${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/state-manager.sh" update_context \
   "define" \
   "$key_definition" || exit 1
+```
 
-# Update metrics
+If either write fails, stop and resume at that operation after correcting the
+cause. An oversized context may need shortening before retrying.
+
+#### Save project state and record completion
+
+Restore the exact report path printed by Step 4 if this is a fresh shell.
+Restore all four `DEFINE_*` values printed by Step 2, including an empty
+`DEFINE_WORKFLOW_STATE_DIR` if printed. If project Markdown applies, save the
+roadmap and mark phase 2 complete before incrementing the host completion
+count. If the project has advanced past Define, stop and retain the later phase.
+
+```bash
+: "${SYNTHESIS_FILE:?Restore the validated report path printed by Step 4}"
+if [[ ! -f "$SYNTHESIS_FILE" || ! -r "$SYNTHESIS_FILE" || ! -s "$SYNTHESIS_FILE" ]]; then
+  printf 'Define report is missing, unreadable, or empty: %s\n' "$SYNTHESIS_FILE" >&2
+  exit 1
+fi
+
+if [[ "$SYNTHESIS_FILE" != /* ]]; then
+  SYNTHESIS_FILE="$PWD/$SYNTHESIS_FILE"
+fi
+project_state_tool="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/octo-state.sh"
+cd -- "${DEFINE_PROJECT_DIR:?Restore the project directory printed by Step 2}" || exit 1
+
+: "${DEFINE_STATE_PROJECT_ROOT:?Restore the state project root printed by Step 2}"
+: "${DEFINE_WORKFLOW_STATE_DIR?Restore the state directory override printed by Step 2}"
+export OCTOPUS_STATE_PROJECT_ROOT="$DEFINE_STATE_PROJECT_ROOT"
+export OCTOPUS_WORKFLOW_STATE_DIR="$DEFINE_WORKFLOW_STATE_DIR"
+
+if [[ "${DEFINE_PROJECT_PERSISTENCE:-}" != true && "${DEFINE_PROJECT_PERSISTENCE:-}" != false ]]; then
+  printf '%s\n' 'Restore DEFINE_PROJECT_PERSISTENCE from Define Step 2.' >&2
+  exit 1
+fi
+
+if [[ "$DEFINE_PROJECT_PERSISTENCE" == true || "${OCTOPUS_PROJECT_PERSISTENCE:-false}" == true ||
+      -e ".octo/STATE.md" || -L ".octo/STATE.md" ||
+      -e ".octo/ROADMAP.md" || -L ".octo/ROADMAP.md" ]]; then
+  if [[ ! -f ".octo/STATE.md" ]]; then
+    printf 'Define project state is missing or is not a regular file: .octo/STATE.md\n' >&2
+    exit 1
+  fi
+
+  "$project_state_tool" check_current_phase 2 || exit 1
+
+  "$project_state_tool" update_roadmap \
+    --from-synthesis "$SYNTHESIS_FILE" --max-current-phase 2 || exit 1
+
+  "$project_state_tool" update_state \
+    --max-current-phase 2 \
+    --phase 2 \
+    --position "Definition" \
+    --status "complete" \
+    --history "Define phase completed" || exit 1
+fi
+
 "${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/state-manager.sh" update_metrics "phases_completed" "1" || exit 1
 ```
 
-**DO NOT PROCEED TO STEP 7 until state updated.**
-
-If a required write fails, report the failure and resume at that operation after
-repairing the cause. Do not repeat successful decision or context writes. An
-oversized context may need shortening before retrying. Do not increment completion
-or present the definition as saved while a required write is still failing.
+If a required operation fails, stop before Step 7. After correcting the
+failure, resume at the failed operation with the same Step 2 values. Reuse
+successful context, decision, and project writes. If only the host completion
+count failed to save, retry that command alone after confirming the saved count.
 
 ---
 
@@ -892,58 +945,6 @@ Before completing grasp workflow, ensure:
 - 🔵 Claude analysis included with Claude Code
 
 Grasp workflows typically cost 0.01-0.05 USD per task depending on complexity.
-
----
-
-## Post-Definition: State Update
-
-Restore the exact report path printed by Step 4 if this is a fresh shell.
-Restore the `DEFINE_PROJECT_PERSISTENCE` and `DEFINE_PROJECT_DIR` values
-printed by Step 2 before checking project Markdown.
-When the run requires project Markdown or those files are now present, save
-the roadmap before marking phase 2 complete. Projects using host-workspace
-state alone have already saved their definition in Step 6. If project state
-has advanced past Define, stop and retain the later phase.
-
-```bash
-: "${SYNTHESIS_FILE:?Restore the validated report path printed by Step 4}"
-if [[ ! -f "$SYNTHESIS_FILE" || ! -r "$SYNTHESIS_FILE" || ! -s "$SYNTHESIS_FILE" ]]; then
-  printf 'Define report is missing, unreadable, or empty: %s\n' "$SYNTHESIS_FILE" >&2
-  exit 1
-fi
-
-if [[ "$SYNTHESIS_FILE" != /* ]]; then
-  SYNTHESIS_FILE="$PWD/$SYNTHESIS_FILE"
-fi
-project_state_tool="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/octo-state.sh"
-cd -- "${DEFINE_PROJECT_DIR:?Restore the project directory printed by Step 2}" || exit 1
-
-if [[ "${DEFINE_PROJECT_PERSISTENCE:-}" != true && "${DEFINE_PROJECT_PERSISTENCE:-}" != false ]]; then
-  printf '%s\n' 'Restore DEFINE_PROJECT_PERSISTENCE from Define Step 2.' >&2
-  exit 1
-fi
-
-if [[ "$DEFINE_PROJECT_PERSISTENCE" == true || "${OCTOPUS_PROJECT_PERSISTENCE:-false}" == true ||
-      -e ".octo/STATE.md" || -L ".octo/STATE.md" ||
-      -e ".octo/ROADMAP.md" || -L ".octo/ROADMAP.md" ]]; then
-  if [[ ! -f ".octo/STATE.md" ]]; then
-    printf 'Define project state is missing or is not a regular file: .octo/STATE.md\n' >&2
-    exit 1
-  fi
-
-  "$project_state_tool" check_current_phase 2 || exit 1
-
-  "$project_state_tool" update_roadmap \
-    --from-synthesis "$SYNTHESIS_FILE" --max-current-phase 2 || exit 1
-
-  "$project_state_tool" update_state \
-    --max-current-phase 2 \
-    --phase 2 \
-    --position "Definition" \
-    --status "complete" \
-    --history "Define phase completed" || exit 1
-fi
-```
 
 ---
 

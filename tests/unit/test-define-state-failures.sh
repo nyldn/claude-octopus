@@ -51,7 +51,7 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
     if not entry.exists() and tree == 'codex-skills':
         continue
     section = entry.read_text().split('### STEP 6:', 1)[1].split('### STEP 7:', 1)[0]
-    recipe = re.search(r'```bash\n(.*?)\n```', section, re.S)[1]
+    recipe = '\n'.join(re.findall(r'```bash\n(.*?)\n```', section, re.S))
     for strict in (False, True):
         for conditional in (False, True):
             for failing in ['none'] + operations:
@@ -107,7 +107,7 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
     if not entry.exists() and tree == 'codex-skills':
         continue
     skill = entry.read_text()
-    for step in ('### STEP 6:', '## Post-Definition: State Update'):
+    for step in ('### STEP 6:', '#### Save project state and record completion'):
         section = skill.split(step, 1)[1]
         recipe = re.search(r'```bash\n(.*?)\n```', section, re.S)[1]
         for report in ('unset', 'missing', 'empty', 'directory', 'valid'):
@@ -137,7 +137,7 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                            CODEX_PLUGIN_ROOT=str(directory), STATE_CALLS=str(calls),
                            DEFINE_PROJECT_PERSISTENCE="false", DEFINE_PROJECT_DIR=str(directory),
                            DEFINE_STATE_PROJECT_ROOT=str(directory), DEFINE_WORKFLOW_STATE_DIR="")
-                if step.startswith('## Post-Definition'):
+                if step == '#### Save project state and record completion':
                     (directory / '.octo').mkdir()
                     (directory / '.octo/STATE.md').touch()
                 env.pop('SYNTHESIS_FILE', None)
@@ -149,8 +149,8 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                                             capture_output=True, text=True, timeout=10)
                     expected = []
                     if report == 'valid':
-                        expected = (['update_context', 'update_metrics'] if step.startswith('###')
-                                    else ['check_current_phase', 'update_roadmap', 'update_state'])
+                        expected = (['update_context'] if step == '### STEP 6:'
+                                    else ['check_current_phase', 'update_roadmap', 'update_state', 'update_metrics'])
                     actual = calls.read_text().splitlines() if calls.exists() else []
                     if actual != expected or (result.returncode == 0) != (report == 'valid'):
                         failures.append(f'{tree}, {step}, {report}, {shell_options}: '
@@ -173,8 +173,8 @@ import sys
 import tempfile
 
 root = Path(sys.argv[1])
-section = (root / '.claude/skills/flow-define/SKILL.md').read_text().split('### STEP 6:', 1)[1]
-recipe = re.search(r'```bash\n(.*?)\n```', section, re.S)[1]
+section = (root / '.claude/skills/flow-define/SKILL.md').read_text().split('### STEP 6:', 1)[1].split('### STEP 7:', 1)[0]
+recipe = '\n'.join(re.findall(r'```bash\n(.*?)\n```', section, re.S))
 with tempfile.TemporaryDirectory(dir=sys.argv[2]) as temporary:
     directory = Path(temporary)
     synthesis = directory / 'synthesis.md'
@@ -205,6 +205,55 @@ print('Real failure leaves completion unchanged; successful retry persists conte
 PY_REAL
 then test_pass; else test_fail "Define hid a real context failure or broke successful persistence"; fi
 
+test_case "Define records completion only after the project writes succeed"
+if python3 -I - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_COMPLETION'
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+root = Path(sys.argv[1])
+for tree in ('skills', '.claude/skills', 'codex-skills'):
+    skill = (root / tree / 'flow-define/SKILL.md').read_text()
+    context, completion = (
+        re.search(r'```bash\n(.*?)\n```', skill.split(heading, 1)[1], re.S)[1]
+        for heading in ('### STEP 6:', '#### Save project state and record completion')
+    )
+    with tempfile.TemporaryDirectory(dir=sys.argv[2]) as temporary:
+        project = Path(temporary)
+        report = project / 'definition.md'
+        report.write_text('## Problem Definition\nusing PostgreSQL\nPersist requirements.\n')
+        host_dir = project / 'host-state'
+        env = dict(os.environ, CLAUDE_PLUGIN_ROOT=str(root), CODEX_PLUGIN_ROOT=str(root),
+                   SYNTHESIS_FILE=str(report), DEFINE_PROJECT_PERSISTENCE='true',
+                   DEFINE_PROJECT_DIR=str(project), DEFINE_STATE_PROJECT_ROOT=str(project),
+                   DEFINE_WORKFLOW_STATE_DIR=str(host_dir), OCTOPUS_WORKFLOW_STATE_DIR=str(host_dir))
+        def run(*args, check=True):
+            return subprocess.run(args, cwd=project, env=env, check=check,
+                                  capture_output=True, text=True, timeout=15)
+
+        run(root / 'scripts/octo-state.sh', 'init_project')
+        run(root / 'scripts/octo-state.sh', 'update_state', '--phase', '2', '--status', 'in_progress')
+        run(root / 'scripts/state-manager.sh', 'init_state')
+        roadmap = project / '.octo/ROADMAP.md'
+        original = roadmap.read_text()
+        roadmap.write_text(original + '\n<!-- octopus:definition-synthesis:start -->\n')
+        run('bash', '-euc', context)
+        failed = run('bash', '-euc', completion, check=False)
+        assert failed.returncode != 0 and 'malformed synthesis markers' in failed.stderr, (tree, failed)
+        host_state = host_dir / 'state.json'
+        assert json.loads(host_state.read_text())['metrics']['phases_completed'] == 0, tree
+        roadmap.write_text(original)
+        run('bash', '-euc', completion)
+        saved = json.loads(host_state.read_text())
+        assert saved['metrics']['phases_completed'] == 1 and len(saved['decisions']) == 1, tree
+        assert run(root / 'scripts/octo-state.sh', 'get_phase_status', '2').stdout.strip() == 'complete'
+PY_COMPLETION
+then test_pass; else test_fail "Define recorded host completion after a failed project write"; fi
+
 test_case "Define uses the entry namespace for legacy decisions and fresh-shell completion"
 if python3 -I - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_NAMESPACE'
 import json
@@ -222,7 +271,7 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
     skill = (root / tree / 'flow-define/SKILL.md').read_text()
     entry, completion, markdown = (
         re.search(r'```bash\n(.*?)\n```', skill.split(heading, 1)[1], re.S)[1]
-        for heading in ('### STEP 2:', '### STEP 6:', '## Post-Definition: State Update')
+        for heading in ('### STEP 2:', '### STEP 6:', '#### Save project state and record completion')
     )
     for namespace in ('legacy caller', 'explicit project root', 'explicit state directory'):
         with tempfile.TemporaryDirectory(dir=sys.argv[2]) as temporary:
@@ -301,7 +350,7 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
     entry_recipe = re.search(r'```bash\n(.*?)\n```', entry_section, re.S)[1]
     host_section = skill.split('### STEP 6: Update State', 1)[1]
     host_recipe = re.search(r'```bash\n(.*?)\n```', host_section, re.S)[1]
-    section = skill.split('## Post-Definition: State Update', 1)[1]
+    section = skill.split('#### Save project state and record completion', 1)[1]
     recipe = re.search(r'```bash\n(.*?)\n```', section, re.S)[1]
     for scenario in ('disabled', 'unrelated .octo', 'stale phase', 'bad roadmap',
                      'roadmap only', 'enabled but missing', 'state directory', 'later phase', 'nested', 'nested opted in',
@@ -380,6 +429,9 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                 elif host.returncode != 0:
                     failures.append(f'{tree}: host-only completion stopped: {host.stderr.strip()}')
                 checked += 1
+            elif scenario in ('unrelated .octo', 'stale phase', 'nested', 'nested opted in'):
+                subprocess.run([root / 'scripts/state-manager.sh', 'init_state'], cwd=cwd, env=env,
+                               capture_output=True, check=True, timeout=10)
             original = state.read_bytes() if state.is_file() else None
             original_roadmap = roadmap.read_bytes() if roadmap.exists() else None
             result = subprocess.run(['bash', '-euc', recipe], cwd=cwd, env=env,
@@ -393,7 +445,7 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                 valid = (result.returncode != 0 and 'later than phase 2' in result.stderr
                          and state.read_bytes() == original and roadmap.read_bytes() == original_roadmap)
                 host_state = project / 'workflow-state/state.json'
-                host_state.parent.mkdir()
+                host_state.parent.mkdir(exist_ok=True)
                 host_state.write_text('{"current_phase":"develop","decisions":[]}')
                 saved_host_state = host_state.read_bytes()
                 entry = subprocess.run(['bash', '-euc', entry_recipe], cwd=cwd, env=env,
@@ -420,7 +472,7 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
             checked += 1
             if scenario in ('enabled but missing', 'roadmap only', 'state directory'):
                 host_state = project / 'workflow-state/state.json'
-                host_state.parent.mkdir()
+                host_state.parent.mkdir(exist_ok=True)
                 host_state.write_text('{"current_phase":"discover","decisions":[]}\n')
                 saved_host_state = host_state.read_bytes()
                 entry = subprocess.run(['bash', '-euc', entry_recipe], cwd=cwd, env=env,
@@ -503,7 +555,7 @@ state_helper = root / 'scripts/octo-state.sh'
 failures = []
 for tree in ('skills', '.claude/skills', 'codex-skills'):
     skill = (root / tree / 'flow-define/SKILL.md').read_text()
-    section = skill.split('## Post-Definition: State Update', 1)[1]
+    section = skill.split('#### Save project state and record completion', 1)[1]
     recipe = re.search(r'```bash\n(.*?)\n```', section, re.S)[1]
     with tempfile.TemporaryDirectory(dir=sys.argv[2]) as temporary:
         project = Path(temporary)
@@ -529,6 +581,7 @@ for tree in ('skills', '.claude/skills', 'codex-skills'):
         env = dict(os.environ, CLAUDE_PLUGIN_ROOT=str(scripts.parent),
                    CODEX_PLUGIN_ROOT=str(scripts.parent), REAL_STATE_HELPER=str(state_helper),
                    DEFINE_PROJECT_PERSISTENCE='true', DEFINE_PROJECT_DIR=str(project),
+                   DEFINE_STATE_PROJECT_ROOT=str(project), DEFINE_WORKFLOW_STATE_DIR='',
                    SYNTHESIS_FILE=str(synthesis))
         result = subprocess.run(['bash', '-euc', recipe], cwd=project, env=env,
                                 capture_output=True, text=True, timeout=10)
