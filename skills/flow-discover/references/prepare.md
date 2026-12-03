@@ -112,28 +112,29 @@ Provider Availability:
 ### STEP 3: Read Prior State (MANDATORY - State Management)
 
 **Before executing the workflow, read any prior context:**
-Restore the literal `OCTO_ROOT` and `RUN_ID` from bootstrap. If host state
-setup fails, mark this handoff failed and stop. Start project Markdown only
-after host setup succeeds and only when `OCTOPUS_PROJECT_PERSISTENCE=true`.
+Restore the literal `OCTO_ROOT` and `RUN_ID` from bootstrap. If setup fails,
+stop and mark this handoff failed if it still belongs to this run. When
+`OCTOPUS_PROJECT_PERSISTENCE=true`, save the host phase only after the current
+run has successfully started project Markdown.
 
 ```bash
 state_manager="${OCTO_ROOT:?}/scripts/state-manager.sh"
+workflow_args=(flow-discover discover)
+if [[ "${OCTOPUS_PROJECT_PERSISTENCE:-false}" == true ]]; then
+  workflow_args+=(--start-discovery "${RUN_ID:?Restore the discovery run ID}")
+fi
+
 # Read saved decisions before initialization can replace corrupt state.
 if ! prior_decisions=$("$state_manager" get_decisions all) ||
    ! "$state_manager" init_state ||
    ! prior_state=$("$state_manager" read_state) ||
    ! prior_context=$(jq -r '.context' <<< "$prior_state") ||
-   ! "$state_manager" set_current_workflow "flow-discover" "discover"; then
+   ! "$state_manager" set_current_workflow "${workflow_args[@]}"; then
   if [[ -n "${RUN_ID:-}" ]] && HANDOFF_STATE_FILE=$("$state_manager" handoff_path); then
     python3 "$OCTO_ROOT/scripts/helpers/discovery-handoff.py" fail-setup "$HANDOFF_STATE_FILE" "$RUN_ID" ||
       printf '%s\n' 'Could not mark the discovery setup failed.' >&2
   fi
   exit 1
-fi
-
-if [[ "${OCTOPUS_PROJECT_PERSISTENCE:-false}" == "true" ]]; then
-  HANDOFF_STATE_FILE=$("$state_manager" handoff_path) || exit 1
-  python3 "$OCTO_ROOT/scripts/helpers/discovery-handoff.py" prepare "$HANDOFF_STATE_FILE" "${RUN_ID:?Restore the discovery run ID}" || exit 1
 fi
 
 # Display what you found (if any)

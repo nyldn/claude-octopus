@@ -155,8 +155,8 @@ ${provider_availability}
 If reading decisions, initializing state, or saving either phase record fails,
 report the error and stop the workflow. If project Markdown already records
 a later phase, keep that phase and stop before writing host state.
-When project persistence applies, restore a missing or unusable `.octo/STATE.md`
-before starting Definition.
+When project persistence applies, restore usable `.octo/STATE.md` and
+`.octo/ROADMAP.md` files before starting Definition.
 Keep the printed `DEFINE_PROJECT_PERSISTENCE` value with this run. Restore
 that exact value in later shell calls, even if the project files change.
 
@@ -173,6 +173,10 @@ if [[ "${OCTOPUS_PROJECT_PERSISTENCE:-false}" == true ||
       -e ".octo/ROADMAP.md" || -L ".octo/ROADMAP.md" ]]; then
   if [[ ! -f ".octo/STATE.md" ]]; then
     printf '%s\n' 'Define project state is missing or is not a regular file: .octo/STATE.md' >&2
+    exit 1
+  fi
+  if [[ ! -f ".octo/ROADMAP.md" || -L ".octo/ROADMAP.md" || ! -r ".octo/ROADMAP.md" ]]; then
+    printf '%s\n' 'Define project roadmap must be a readable regular file: .octo/ROADMAP.md' >&2
     exit 1
   fi
   DEFINE_PROJECT_PERSISTENCE=true

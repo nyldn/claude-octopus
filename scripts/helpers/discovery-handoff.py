@@ -239,10 +239,12 @@ def begin(state_file, run_id):
                     'status': 'discarded' if run_id is None else 'running', 'artifact': None})
 
 
-def project_prepare(state_file, run_id):
-    """Initialize opted-in project state only while this discovery is current."""
+def project_prepare(state_file, run_id, host_publication=None):
+    """Prepare project state and publish the staged host phase under one handoff lock."""
     with locked(state_file) as (path, lock_fd):
         state = current(path, run_id)
+        if host_publication is not None and state['status'] != 'running':
+            raise ValueError('discovery setup requires a running handoff')
         try:
             # Validate .octo before invoking the existing lifecycle API.
             backup_project('.octo/STATE.md')
@@ -253,7 +255,10 @@ def project_prepare(state_file, run_id):
                             'Discovery', '--status', 'in_progress'], cwd=project_root(), check=True, pass_fds=(lock_fd,))
             state['project_prepared'] = True
             save(path, state)
+            if host_publication is not None:
+                os.replace(*host_publication)
         except Exception:
+            state.pop('project_prepared', None)
             state.update(status='failed', artifact=None)
             save(path, state)
             raise
@@ -359,6 +364,8 @@ def main():
             begin(args[1], args[2])
         elif len(args) == 3 and args[0] == 'prepare':
             project_prepare(args[1], args[2])
+        elif len(args) == 5 and args[0] == 'start':
+            project_prepare(args[1], args[2], args[3:])
         elif len(args) == 3 and args[0] == 'fail-setup':
             fail_setup(args[1], args[2])
         elif len(args) == 4 and args[0] == 'publish':
@@ -368,7 +375,9 @@ def main():
         elif len(args) == 2 and args[0] == 'discard':
             begin(args[1], None)
         else:
-            raise ValueError('expected locate WORKSPACE [LEGACY_STATE], begin/prepare/fail-setup STATE RUN, publish STATE RUN FILE, snapshot STATE DIRECTORY, or discard STATE')
+            raise ValueError('expected locate WORKSPACE [LEGACY_STATE], begin/prepare/fail-setup STATE RUN, '
+                             'start STATE RUN STAGED_HOST_JSON HOST_JSON, publish STATE RUN FILE, '
+                             'snapshot STATE DIRECTORY, or discard STATE')
     except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.CalledProcessError) as error:
         print('Discovery handoff rejected: ' + str(error), file=sys.stderr)
         return 1

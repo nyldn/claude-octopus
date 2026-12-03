@@ -794,7 +794,7 @@ update_roadmap_locked() {
 }
 
 import_roadmap() {
-    local source_file="$1" content_bytes temp_file roadmap_mode
+    local source_file="$1" content_bytes temp_file roadmap_mode cleanup
     [[ ! -L "$ROADMAP_FILE" ]] || error "Roadmap file must not be a symlink"
     [[ -f "$ROADMAP_FILE" ]] || error "Roadmap file not found. Run 'init_project' first."
     roadmap_mode=$(stat -c '%a' "$ROADMAP_FILE" 2>/dev/null || stat -f '%Lp' "$ROADMAP_FILE" 2>/dev/null) || error "Failed to read roadmap permissions"
@@ -807,7 +807,9 @@ import_roadmap() {
         error "Synthesis contains reserved roadmap markers"
     fi
     temp_file=$(mktemp "${ROADMAP_FILE}.tmp.XXXXXX") || error "Failed to allocate temporary roadmap"
-    trap 'rm -f -- "$temp_file"' EXIT
+    # EXIT can run after Bash has unwound this function's local variables.
+    printf -v cleanup 'rm -f -- %q' "$temp_file"
+    trap "$cleanup" EXIT
     trap 'exit 130' INT
     trap 'exit 143' TERM
     trap 'exit 129' HUP

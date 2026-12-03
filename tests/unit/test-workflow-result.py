@@ -686,6 +686,38 @@ synthesize_probe_results fixture 'Current question' 1
                              'another discovery superseded this run')
         self.assertEqual(handoff.read_bytes(), current)
 
+    def test_discovery_setup_keeps_host_phase_when_project_entry_is_rejected(self):
+        self.state_command('init_state')
+        self.state_command('set_current_workflow', 'flow-define', 'define')
+        host = Path(self.state_command('state_path').stdout.strip())
+        before = host.read_bytes()
+        handoff = Path(self.state_command('handoff_path').stdout.strip()).parent / 'discovery-handoff.json'
+        helper = self.engine.parent / 'octo-state.sh'
+        helper.write_text('#!/bin/sh\nexit 42\n')
+        helper.chmod(0o755)
+        for tree in ('skills', 'codex-skills'):
+            prepare = (ROOT / tree / 'flow-discover/references/prepare.md').read_text()
+            section = prepare.split('### STEP 3: Read Prior State', 1)[1]
+            recipe = re.search(r'```bash\n(.*?)\n```', section, re.S)[1]
+            for outcome in ('project failure', 'superseded'):
+                with self.subTest(tree=tree, outcome=outcome):
+                    host.write_bytes(before)
+                    self.handoff_command('begin', 'discovery-setup')
+                    if outcome == 'superseded':
+                        self.handoff_command('begin', 'discovery-new')
+                    prior_binding = handoff.read_bytes()
+                    env = dict(self.env, OCTO_ROOT=str(self.engine.parents[1]), RUN_ID='discovery-setup',
+                               OCTOPUS_PROJECT_PERSISTENCE='true')
+                    result = subprocess.run(['bash', '-c', recipe], cwd=self.home, env=env,
+                                            text=True, capture_output=True, timeout=15)
+                    self.assertNotEqual(result.returncode, 0, result.stdout)
+                    self.assertEqual(host.read_bytes(), before)
+                    if outcome == 'superseded':
+                        self.assertIn('another discovery superseded this run', result.stderr)
+                        self.assertEqual(handoff.read_bytes(), prior_binding)
+                    else:
+                        self.assertEqual(json.loads(handoff.read_text())['status'], 'failed')
+
     def test_begin_invalidates_research_before_opt_in_preparation_failure(self):
         """A failed project write cannot leave the preceding research selectable."""
         artifact = self.home / '.claude-octopus/results/probe-synthesis-discovery-a.md'

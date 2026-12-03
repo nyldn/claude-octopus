@@ -348,6 +348,60 @@ if failures:
 PY_MARKDOWN
 then test_pass; else test_fail "Define required absent Markdown or recorded the wrong phase"; fi
 
+test_case "Define entry rejects an unusable roadmap before writing either phase"
+if python3 -I - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_ROADMAP_ENTRY'
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+root = Path(sys.argv[1])
+for tree in ('skills', '.claude/skills', 'codex-skills'):
+    skill = (root / tree / 'flow-define/SKILL.md').read_text()
+    section = skill.split('### STEP 2: Read Prior State', 1)[1]
+    recipe = re.search(r'```bash\n(.*?)\n```', section, re.S)[1]
+    for unusable in ('missing', 'directory', 'symlink'):
+        with tempfile.TemporaryDirectory(dir=sys.argv[2]) as temporary:
+            project = Path(temporary)
+            host = project / 'host'
+            env = dict(os.environ, CLAUDE_PLUGIN_ROOT=str(root), CODEX_PLUGIN_ROOT=str(root),
+                       OCTOPUS_WORKFLOW_STATE_DIR=str(host))
+            subprocess.run([root / 'scripts/octo-state.sh', 'init_project'],
+                           cwd=project, env=env, check=True, capture_output=True, timeout=10)
+            host.mkdir()
+            saved = host / 'state.json'
+            saved.write_text('{"current_phase":"discover","decisions":[]}\n')
+            state = project / '.octo/STATE.md'
+            roadmap = project / '.octo/ROADMAP.md'
+            original_saved, original_state, original_roadmap = (
+                saved.read_bytes(), state.read_bytes(), roadmap.read_bytes()
+            )
+            roadmap.unlink()
+            if unusable == 'directory':
+                roadmap.mkdir()
+            elif unusable == 'symlink':
+                target = project / 'roadmap-target'
+                target.write_bytes(original_roadmap)
+                roadmap.symlink_to(target)
+            result = subprocess.run(['bash', '-euc', recipe], cwd=project, env=env,
+                                    capture_output=True, text=True, timeout=10)
+            assert result.returncode and 'Define project roadmap' in result.stderr, (tree, unusable, result)
+            assert saved.read_bytes() == original_saved and state.read_bytes() == original_state
+            if unusable == 'directory':
+                roadmap.rmdir()
+            elif unusable == 'symlink':
+                roadmap.unlink()
+                assert target.read_bytes() == original_roadmap
+            roadmap.write_bytes(original_roadmap)
+            retry = subprocess.run(['bash', '-euc', recipe], cwd=project, env=env,
+                                   capture_output=True, text=True, timeout=10)
+            assert retry.returncode == 0 and 'DEFINE_PROJECT_PERSISTENCE=true' in retry.stdout, (tree, retry)
+            assert '**Current Phase:** 2' in state.read_text()
+PY_ROADMAP_ENTRY
+then test_pass; else test_fail "Define started without a usable project roadmap"; fi
+
 test_case "a later project phase blocks Define roadmap publication"
 if python3 -I - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_ROADMAP_PHASE'
 import os

@@ -1605,6 +1605,7 @@ if (
         '{"decisions":[{"phase":"define","decision":"partial"},{"phase":"deliver"}]}' \
         '{"decisions":[{"phase":"define","decision":null}]}' \
         '{"decisions":[{"phase":"define","decision":42}]}' \
+        '{"decisions":[{"phase":"define","decision":"partial"},{"phase":false,"decision":"wrong phase type"}]}' \
         '{"decisions":[null]}'; do
         printf '%s\n' "$invalid" > "$saved" || exit 1
         for phase in all define; do
@@ -1626,8 +1627,8 @@ if (
             [[ ! -s "$query_state/out" ]] || exit 1
     done
 
-    printf '%s\n' '{"decisions":[{"phase":"define","decision":"keep"},{"phase":"deliver","decision":""}]}' > "$saved" &&
-        "$manager" get_decisions all | jq -e 'length == 2 and .[1].decision == ""' >/dev/null &&
+    printf '%s\n' '{"decisions":[{"phase":"define","decision":"keep"},{"phase":"deliver","decision":""},{"decision":"legacy"}]}' > "$saved" &&
+        "$manager" get_decisions all | jq -e 'length == 3 and .[1].decision == "" and .[2].decision == "legacy"' >/dev/null &&
         "$manager" get_decisions define | jq -es 'length == 1 and .[0].decision == "keep"' >/dev/null &&
         "$manager" get_decisions discover > "$query_state/out" &&
         [[ ! -s "$query_state/out" ]]
