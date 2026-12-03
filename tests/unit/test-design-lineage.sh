@@ -82,7 +82,7 @@ assert_contains "$FRONTMATTER" "find prior designs" "frontmatter: trigger mentio
 
 assert_contains "$SKILL_CONTENT" "~/.claude-octopus/designs/" "storage: ~/.claude-octopus/designs/ location documented"
 
-assert_contains "$SKILL_CONTENT" "project.slug" "storage: project-scoped via slug"
+assert_contains "$SKILL_CONTENT" "physical Git checkout root" "storage: scoped to the physical checkout"
 
 # ── Filename format documented ───────────────────────────────────────────────
 
@@ -180,6 +180,10 @@ assert_not_contains "$SKILL_CONTENT" "github\.com/[a-z].*source" "no attribution
 # whose legacy filename slugs are identical.
 fixture="$TEST_TMP_DIR/branch-identity"
 mkdir -p "$fixture/project" "$fixture/home"
+export CLAUDE_PLUGIN_ROOT="$PROJECT_ROOT"
+design_store() {
+    (cd "$1" && env "HOME=$2" bash "$PROJECT_ROOT/scripts/helpers/design-storage-path.sh")
+}
 git -C "$fixture/project" init -q
 git -C "$fixture/project" symbolic-ref HEAD refs/heads/feature/auth
 git -C "$fixture/project" -c user.name=Test -c user.email=test@example.invalid \
@@ -187,7 +191,7 @@ git -C "$fixture/project" -c user.name=Test -c user.email=test@example.invalid \
     commit -q --allow-empty -m "Initial commit"
 mkdir -p "$fixture/plain" "$fixture/unborn"
 git -C "$fixture/unborn" init -q
-designs_dir="$fixture/home/.claude-octopus/designs/project"
+designs_dir=$(design_store "$fixture/project" "$fixture/home")
 mkdir -p "$designs_dir"
 write_design() {
     printf '%s\n' '---' "branch: $2" '---' "$3" > "$designs_dir/$1"
@@ -220,6 +224,68 @@ for tree in skills .claude/skills codex-skills; do
     lookup=$(design_recipe "$skill" 3)
     walk=$(design_recipe "$skill" 3 2)
     discovery=$(design_recipe "$skill" 4)
+    drift=$(design_recipe "$skill" 5)
+    search=$(design_recipe "$skill" 2)
+    ui_skill="$PROJECT_ROOT/$tree/octopus-ui-ux-design/SKILL.md"
+    if [[ "$tree" == .claude/skills ]]; then
+        ui_skill="$PROJECT_ROOT/$tree/skill-ui-ux-design/SKILL.md"
+    fi
+    ui_save=$(awk '
+        /^### STEP 8: Present Results and Persist$/ { section = 1 }
+        section && /^```bash$/ { block = 1; next }
+        block && /^```$/ { exit }
+        block { print }
+    ' "$ui_skill")
+
+    test_case "$tree isolates design storage for same-named checkouts"
+    if (
+        export HOME="$fixture/$tree-isolation-home" USER=reviewer
+        other_checkout="$fixture/$tree-other/project"
+        git clone --quiet "$fixture/project" "$other_checkout" || exit 1
+        legacy_dir="$HOME/.claude-octopus/designs/project"
+        mkdir -p "$legacy_dir" || exit 1
+        printf '%s\n' '---' 'branch: feature/auth' '---' 'Legacy auth refactor design' > "$legacy_dir/legacy-design-1.md"
+        first_output=$(cd "$fixture/project" && bash -c "$save") || exit 1
+        first_path=${first_output#Design saved to }
+        printf '%s\n' 'First checkout auth refactor design' >> "$first_path" || exit 1
+        second_before=$(cd "$other_checkout" && bash -c "$lookup"$'\nprintf "%s" "$SUPERSEDES"') || exit 1
+        [[ -z "$second_before" ]] || exit 1
+        first_search=$(cd "$fixture/project" && bash -c "$search") || exit 1
+        [[ "$first_search" == "$first_path" ]] || exit 1
+        second_search=$(cd "$other_checkout" && bash -c "$search") || exit 1
+        [[ -z "$second_search" ]] || exit 1
+        second_drift=$(cd "$other_checkout" && bash -c "$drift") || exit 1
+        [[ -z "$second_drift" ]] || exit 1
+        second_output=$(cd "$other_checkout" && bash -c "$save") || exit 1
+        second_path=${second_output#Design saved to }
+        [[ "${first_path%/*}" != "${second_path%/*}" && -f "$first_path" && -f "$second_path" ]] || exit 1
+        [[ -f "$legacy_dir/legacy-design-1.md" ]] || exit 1
+        grep -Fxq 'Legacy auth refactor design' "$legacy_dir/legacy-design-1.md" || exit 1
+        # An explicitly selected and copied legacy design is visible in its chosen store.
+        cp "$legacy_dir/legacy-design-1.md" "${second_path%/*}/" || exit 1
+        [[ $(cd "$other_checkout" && bash -c "$search") == "${second_path%/*}/legacy-design-1.md" ]]
+    ); then
+        test_pass
+    else
+        test_fail "a same-named checkout selected an unrelated design or shared its storage"
+    fi
+
+    test_case "$tree finds a UI design from the enclosing checkout"
+    if (
+        export HOME="$fixture/$tree-ui-home" USER=reviewer DESIGN_BODY='UI design fixture'
+        mkdir -p "$fixture/project/nested" || exit 1
+        [[ -n "$ui_save" ]] || exit 1
+        ui_output=$(cd "$fixture/project/nested" && bash -c "$ui_save") || exit 1
+        ui_path=${ui_output#Persisted design: }
+        [[ -f "$ui_path" ]] || exit 1
+        grep -Fq "$DESIGN_BODY" "$ui_path" || exit 1
+        chosen=$(cd "$fixture/project" && bash -c "$lookup"$'\nprintf "%s" "$SUPERSEDES"') || exit 1
+        [[ "$chosen" == "${ui_path##*/}" ]]
+    ); then
+        test_pass
+    else
+        test_fail "the UI recipe wrote outside the checkout's Design Lineage store"
+    fi
 
     for project in plain unborn project; do
         expected_branch=no-branch
@@ -234,7 +300,8 @@ for tree in skills .claude/skills codex-skills; do
             export GIT_CEILING_DIRECTORIES="$fixture"
             output=$(bash -c "$save") || exit 1
             saved_path=${output#Design saved to }
-            expected_prefix="$HOME/.claude-octopus/designs/$project/reviewer-$expected_slug-design-"
+            expected_store=$(design_store "$fixture/$project" "$HOME") || exit 1
+            expected_prefix="$expected_store/reviewer-$expected_slug-design-"
             [[ "$saved_path" == "$expected_prefix"*.md ]] || exit 1
             grep -Fxq "branch: $expected_branch" "$saved_path" || exit 1
             chosen=$(bash -c "$lookup"$'\nprintf "%s" "$SUPERSEDES"') || exit 1
@@ -261,7 +328,8 @@ for tree in skills .claude/skills codex-skills; do
         fi
         grep -Fxq 'fixture clock unavailable' "$HOME/clock-error" || exit 1
         [[ ! -s "$HOME/clock-out" ]] || exit 1
-        set -- "$HOME/.claude-octopus/designs/project/"*.md
+        failed_store=$(design_store "$fixture/project" "$HOME") || exit 1
+        set -- "$failed_store/"*.md
         [[ ! -e "$1" ]]
     ); then
         test_pass
@@ -273,7 +341,8 @@ for tree in skills .claude/skills codex-skills; do
     if (
         cd "$fixture/project" || exit 1
         export HOME="$fixture/$tree-save-home" USER=reviewer
-        export DESIGNS_DIR="$HOME/.claude-octopus/designs/project"
+        DESIGNS_DIR=$(design_store "$fixture/project" "$HOME") || exit 1
+        export DESIGNS_DIR
         first="$DESIGNS_DIR/reviewer-feature-auth-design-20260401-010101.md"
         date() {
             case "$2" in
@@ -385,8 +454,7 @@ sys.exit(result.returncode)
     fi
 
     test_case "$tree drift check lists only the newest design of each chain"
-    drift=$(design_recipe "$skill" 5)
-    drift_dir="$fixture/$tree-drift-home/.claude-octopus/designs/project"
+    drift_dir=$(design_store "$fixture/project" "$fixture/$tree-drift-home")
     mkdir -p "$drift_dir"
     printf '%s\n' '---' 'branch: a' '---' > "$drift_dir/r-a-design-1.md"
     printf '%s\n' '---' 'branch: a' 'supersedes: r-a-design-1.md' '---' > "$drift_dir/r-a-design-2.md"
@@ -427,7 +495,7 @@ sys.exit(result.returncode)
     for case_name in missing-predecessor cycle duplicate-link; do
         test_case "$tree drift check stops for a $case_name"
         chain_home="$fixture/$tree-drift-$case_name"
-        chain_dir="$chain_home/.claude-octopus/designs/project"
+        chain_dir=$(design_store "$fixture/project" "$chain_home")
         mkdir -p "$chain_dir"
         printf '%s\n' '---' 'branch: independent' '---' > "$chain_dir/r-independent-design-1.md"
         case "$case_name" in

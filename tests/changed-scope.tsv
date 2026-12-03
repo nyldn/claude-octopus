@@ -144,6 +144,7 @@ config/*	@full
 scripts/helpers/feature-*.py	@full
 scripts/helpers/feature-workflow.sh	@full
 scripts/helpers/artifact-safety.py	tests/unit/test-feature-artifacts.sh tests/unit/test-safe-github-comments.sh
+scripts/helpers/design-storage-path.sh	tests/unit/test-design-lineage.sh tests/unit/test-workflow-meta-contracts.sh tests/smoke/test-packaging-integrity.sh
 scripts/lib/feature-*.sh	@full
 scripts/lib/engineering-methods.sh	@full
 scripts/safe-gh-comment.sh	tests/unit/test-safe-github-comments.sh tests/unit/test-feature-artifacts.sh

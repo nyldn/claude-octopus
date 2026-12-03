@@ -468,7 +468,8 @@ Format the final design system as a structured document with:
 **Persist the design system so it survives the session** (contract: `skill-design-lineage`):
 
 ```bash
-SLUG=$(basename "$(git rev-parse --show-toplevel 2>/dev/null || pwd)")
+OCTO_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
+DESIGNS_DIR=$(bash "$OCTO_ROOT/scripts/helpers/design-storage-path.sh") || exit 1
 RAW_BRANCH=$(git branch --show-current 2>/dev/null || true)
 REVISION=$(git rev-parse HEAD 2>/dev/null || printf 'unborn')
 if [[ -n "$RAW_BRANCH" ]]; then
@@ -478,8 +479,7 @@ else
   BRANCH_KEY="detached-${REVISION}"
 fi
 DATETIME=$(date -u +"%Y%m%d-%H%M%S")
-DESIGNS_DIR="${HOME}/.claude-octopus/designs/${SLUG}"
-mkdir -p "$DESIGNS_DIR"
+mkdir -p "$DESIGNS_DIR" || exit 1
 
 # DESIGN_BODY must contain the complete structured design system from this step.
 if [[ -z "${DESIGN_BODY:-}" ]]; then
@@ -602,10 +602,11 @@ trap - EXIT HUP INT TERM
 printf 'Persisted design: %s\n' "$PUBLISHED_PATH"
 ```
 
-Later sessions (and `flow-develop` / `frontend-developer` handoffs) MUST filter
-`~/.claude-octopus/designs/<slug>/` to documents whose `branch:` matches the current Git
-branch before selecting the newest revision. Under detached HEAD, use the
-`detached:<full-commit>` branch value and only select documents for that exact revision.
+Later sessions and `flow-develop` or `frontend-developer` handoffs use the same
+path helper from the checkout. Filter that store to documents whose `branch:`
+matches the current Git branch before selecting the newest revision. Under
+detached HEAD, use the `detached:<full-commit>` branch value and select documents
+for that exact revision.
 Follow `supersedes` only within the filtered set. A revision supersedes rather than edits
 the prior document.
 
