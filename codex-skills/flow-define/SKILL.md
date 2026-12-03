@@ -133,6 +133,8 @@ ${provider_availability}
 If reading decisions, initializing state, or saving either phase record fails,
 report the error and stop the workflow. If project Markdown already records
 a later phase, keep that phase and stop before writing host state.
+When project persistence applies, restore a missing or unusable `.octo/STATE.md`
+before starting Definition.
 Keep the printed `DEFINE_PROJECT_PERSISTENCE` value with this run. Restore
 that exact value in later shell calls, even if the project files change.
 
@@ -147,6 +149,10 @@ DEFINE_PROJECT_PERSISTENCE=false
 if [[ "${OCTOPUS_PROJECT_PERSISTENCE:-false}" == true ||
       -e ".octo/STATE.md" || -L ".octo/STATE.md" ||
       -e ".octo/ROADMAP.md" || -L ".octo/ROADMAP.md" ]]; then
+  if [[ ! -f ".octo/STATE.md" ]]; then
+    printf '%s\n' 'Define project state is missing or is not a regular file: .octo/STATE.md' >&2
+    exit 1
+  fi
   DEFINE_PROJECT_PERSISTENCE=true
 fi
 
@@ -156,14 +162,14 @@ prior_decisions=$("$state_manager" get_decisions "all") || exit 1
 # Get context from discover phase
 discover_context=$("$state_manager" get_context "discover") || exit 1
 
-if [[ -f ".octo/STATE.md" ]]; then
+if [[ "$DEFINE_PROJECT_PERSISTENCE" == true ]]; then
   "$project_state_tool" check_current_phase 2 || exit 1
 fi
 
 # Initialize state if needed
 "$state_manager" init_state || exit 1
 
-if [[ -f ".octo/STATE.md" ]]; then
+if [[ "$DEFINE_PROJECT_PERSISTENCE" == true ]]; then
   "$state_manager" set_current_workflow "flow-define" "define" --start-project-phase || exit 1
 else
   "$state_manager" set_current_workflow "flow-define" "define" || exit 1

@@ -220,7 +220,7 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
     section = skill.split('## Post-Definition: State Update', 1)[1]
     recipe = re.search(r'```bash\n(.*?)\n```', section, re.S)[1]
     for scenario in ('disabled', 'unrelated .octo', 'stale phase', 'bad roadmap',
-                     'roadmap only', 'enabled but missing', 'later phase', 'nested', 'nested opted in',
+                     'roadmap only', 'enabled but missing', 'state directory', 'later phase', 'nested', 'nested opted in',
                      'nested later phase', 'lost project Markdown'):
         later = scenario.endswith('later phase')
         with tempfile.TemporaryDirectory(dir=sys.argv[2]) as temporary:
@@ -243,6 +243,8 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
             if scenario == 'unrelated .octo':
                 state.parent.mkdir()
                 (state.parent / 'notes.md').write_text('Keep these notes.\n')
+            elif scenario == 'state directory':
+                state.mkdir(parents=True)
             elif later or scenario in ('stale phase', 'bad roadmap', 'roadmap only', 'nested', 'nested opted in'):
                 subprocess.run([state_helper, 'init_project'], cwd=project, env=env,
                                capture_output=True, check=True, timeout=10)
@@ -291,7 +293,7 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                 elif host.returncode != 0:
                     failures.append(f'{tree}: host-only completion stopped: {host.stderr.strip()}')
                 checked += 1
-            original = state.read_bytes() if state.exists() else None
+            original = state.read_bytes() if state.is_file() else None
             original_roadmap = roadmap.read_bytes() if roadmap.exists() else None
             result = subprocess.run(['bash', '-euc', recipe], cwd=cwd, env=env,
                                     capture_output=True, text=True, timeout=10)
@@ -315,9 +317,10 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                 checked += 1
             elif scenario == 'bad roadmap':
                 valid = result.returncode != 0 and state.read_bytes() == original
-            elif scenario == 'roadmap only':
-                valid = (result.returncode != 0 and not state.exists()
-                         and roadmap.read_bytes() == original_roadmap)
+            elif scenario in ('roadmap only', 'state directory'):
+                valid = (result.returncode != 0 and state.is_dir() == (scenario == 'state directory')
+                         and not state.is_file()
+                         and (roadmap.read_bytes() if roadmap.exists() else None) == original_roadmap)
             else:
                 valid = ((result.returncode == 0) == (scenario != 'enabled but missing')
                          and not state.exists() and not roadmap.exists())
@@ -328,6 +331,17 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
             if not valid:
                 failures.append(f'{tree}: {scenario}: exit={result.returncode}, {result.stderr.strip()}')
             checked += 1
+            if scenario in ('enabled but missing', 'roadmap only', 'state directory'):
+                host_state = project / 'workflow-state/state.json'
+                host_state.parent.mkdir()
+                host_state.write_text('{"current_phase":"discover","decisions":[]}\n')
+                saved_host_state = host_state.read_bytes()
+                entry = subprocess.run(['bash', '-euc', entry_recipe], cwd=cwd, env=env,
+                                       capture_output=True, text=True, timeout=10)
+                if (entry.returncode == 0 or 'Define project state is missing' not in entry.stderr
+                        or host_state.read_bytes() != saved_host_state):
+                    failures.append(f'{tree}: {scenario} entry: exit={entry.returncode}, {entry.stderr.strip()}')
+                checked += 1
 print(f'{checked - len(failures)}/{checked} Define Markdown completion controls passed')
 if failures:
     raise SystemExit('\n'.join(failures))
