@@ -133,6 +133,8 @@ ${provider_availability}
 If reading decisions, initializing state, or saving the current phase fails,
 report the error and stop the workflow. If project Markdown already records
 a later phase, keep that phase and stop before writing host state.
+Keep the printed `DEFINE_PROJECT_PERSISTENCE` value with this run. Restore
+that exact value in later shell calls, even if the project files change.
 
 ```bash
 plugin_root="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
@@ -140,6 +142,13 @@ project_state_tool="$plugin_root/scripts/octo-state.sh"
 state_manager="$plugin_root/scripts/state-manager.sh"
 project_dir=$("$project_state_tool" project_root) || exit 1
 cd -- "$project_dir" || exit 1
+
+DEFINE_PROJECT_PERSISTENCE=false
+if [[ "${OCTOPUS_PROJECT_PERSISTENCE:-false}" == true ||
+      -e ".octo/STATE.md" || -L ".octo/STATE.md" ||
+      -e ".octo/ROADMAP.md" || -L ".octo/ROADMAP.md" ]]; then
+  DEFINE_PROJECT_PERSISTENCE=true
+fi
 
 # Read saved decisions before initialization can replace corrupt state.
 prior_decisions=$("$state_manager" get_decisions "all") || exit 1
@@ -165,6 +174,8 @@ if [[ -f ".octo/STATE.md" ]]; then
     --position "Definition" \
     --status "in_progress" || true
 fi
+
+printf 'DEFINE_PROJECT_PERSISTENCE=%s\n' "$DEFINE_PROJECT_PERSISTENCE"
 
 # Display what you found (if any)
 if [[ "$discover_context" != "null" ]]; then
@@ -387,7 +398,10 @@ or rerun the workflow to recover a shell variable.
 
 ### STEP 6: Update State
 
-**After synthesis is verified, record findings and decisions in state:**
+**After synthesis is verified, record findings and decisions in state.**
+Restore the `DEFINE_PROJECT_PERSISTENCE` value printed by Step 2. If the run
+requires project Markdown, both saved files must be present before recording
+host completion.
 
 ```bash
 : "${SYNTHESIS_FILE:?Restore the validated report path printed by Step 4}"
@@ -395,6 +409,21 @@ if [[ ! -f "$SYNTHESIS_FILE" || ! -r "$SYNTHESIS_FILE" || ! -s "$SYNTHESIS_FILE"
   printf 'Define report is missing, unreadable, or empty: %s\n' "$SYNTHESIS_FILE" >&2
   exit 1
 fi
+
+case "${DEFINE_PROJECT_PERSISTENCE:-}" in
+  true)
+    project_dir=$("${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/octo-state.sh" project_root) || exit 1
+    if [[ ! -f "$project_dir/.octo/STATE.md" || ! -f "$project_dir/.octo/ROADMAP.md" ]]; then
+      printf '%s\n' 'Define requires .octo/STATE.md and .octo/ROADMAP.md from workflow entry.' >&2
+      exit 1
+    fi
+    ;;
+  false) ;;
+  *)
+    printf '%s\n' 'Restore DEFINE_PROJECT_PERSISTENCE from Define Step 2.' >&2
+    exit 1
+    ;;
+esac
 
 # Extract key definition from synthesis
 report_excerpt=$(head -n 50 < "$SYNTHESIS_FILE") || exit 1
@@ -795,8 +824,9 @@ Grasp workflows typically cost 0.01-0.05 USD per task depending on complexity.
 ## Post-Definition: State Update
 
 Restore the exact report path printed by Step 4 if this is a fresh shell.
+Restore the `DEFINE_PROJECT_PERSISTENCE` value printed by Step 2.
 Resolve the checkout root before checking project Markdown.
-When project Markdown already exists or project persistence is enabled, save
+When the run requires project Markdown or those files are now present, save
 the roadmap before marking phase 2 complete. Projects using host-workspace
 state alone have already saved their definition in Step 6. If project state
 has advanced past Define, stop and retain the later phase.
@@ -815,7 +845,12 @@ project_state_tool="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-o
 project_dir=$("$project_state_tool" project_root) || exit 1
 cd -- "$project_dir" || exit 1
 
-if [[ "${OCTOPUS_PROJECT_PERSISTENCE:-false}" == true ||
+if [[ "${DEFINE_PROJECT_PERSISTENCE:-}" != true && "${DEFINE_PROJECT_PERSISTENCE:-}" != false ]]; then
+  printf '%s\n' 'Restore DEFINE_PROJECT_PERSISTENCE from Define Step 2.' >&2
+  exit 1
+fi
+
+if [[ "$DEFINE_PROJECT_PERSISTENCE" == true || "${OCTOPUS_PROJECT_PERSISTENCE:-false}" == true ||
       -e ".octo/STATE.md" || -L ".octo/STATE.md" ||
       -e ".octo/ROADMAP.md" || -L ".octo/ROADMAP.md" ]]; then
   if [[ ! -f ".octo/STATE.md" ]]; then

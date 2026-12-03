@@ -70,6 +70,7 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                     calls, saved = directory / 'calls', directory / 'saved'
                     env = dict(os.environ, CLAUDE_PLUGIN_ROOT=str(plugin), CODEX_PLUGIN_ROOT=str(plugin),
                                SYNTHESIS_FILE=str(synthesis), STATE_CALLS=str(calls),
+                               DEFINE_PROJECT_PERSISTENCE="false",
                                STATE_SAVED=str(saved), FAIL_OPERATION=failing)
                     program = recipe + '\nprintf "presentation reached\\n"'
                     if conditional:
@@ -131,7 +132,8 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                 elif report == 'valid':
                     source.write_text('## Problem Definition\nPersist requirements.\n')
                 env = dict(os.environ, CLAUDE_PLUGIN_ROOT=str(directory),
-                           CODEX_PLUGIN_ROOT=str(directory), STATE_CALLS=str(calls))
+                           CODEX_PLUGIN_ROOT=str(directory), STATE_CALLS=str(calls),
+                           DEFINE_PROJECT_PERSISTENCE="false")
                 if step.startswith('## Post-Definition'):
                     (directory / '.octo').mkdir()
                     (directory / '.octo/STATE.md').touch()
@@ -174,7 +176,8 @@ with tempfile.TemporaryDirectory(dir=sys.argv[2]) as temporary:
     directory = Path(temporary)
     synthesis = directory / 'synthesis.md'
     env = dict(os.environ, CLAUDE_PLUGIN_ROOT=str(root), CODEX_PLUGIN_ROOT=str(root),
-               SYNTHESIS_FILE=str(synthesis), OCTOPUS_WORKFLOW_STATE_DIR=str(directory / 'state'))
+               SYNTHESIS_FILE=str(synthesis), DEFINE_PROJECT_PERSISTENCE='false',
+               OCTOPUS_WORKFLOW_STATE_DIR=str(directory / 'state'))
     subprocess.run([str(root / 'scripts/state-manager.sh'), 'init_state'], env=env,
                    cwd=directory, capture_output=True, check=True)
     state_file = directory / 'state/state.json'
@@ -212,11 +215,13 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
     skill = (root / tree / 'flow-define/SKILL.md').read_text()
     entry_section = skill.split('### STEP 2: Read Prior State', 1)[1]
     entry_recipe = re.search(r'```bash\n(.*?)\n```', entry_section, re.S)[1]
+    host_section = skill.split('### STEP 6: Update State', 1)[1]
+    host_recipe = re.search(r'```bash\n(.*?)\n```', host_section, re.S)[1]
     section = skill.split('## Post-Definition: State Update', 1)[1]
     recipe = re.search(r'```bash\n(.*?)\n```', section, re.S)[1]
     for scenario in ('disabled', 'unrelated .octo', 'stale phase', 'bad roadmap',
                      'roadmap only', 'enabled but missing', 'later phase', 'nested', 'nested opted in',
-                     'nested later phase'):
+                     'nested later phase', 'lost project Markdown'):
         later = scenario.endswith('later phase')
         with tempfile.TemporaryDirectory(dir=sys.argv[2]) as temporary:
             project = Path(temporary)
@@ -231,6 +236,7 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
             env = dict(os.environ, CLAUDE_PLUGIN_ROOT=str(root), CODEX_PLUGIN_ROOT=str(root),
                        SYNTHESIS_FILE=str(synthesis) if cwd == project else '../validated report.md',
                        OCTOPUS_WORKFLOW_STATE_DIR=str(project / 'workflow-state'),
+                       DEFINE_PROJECT_PERSISTENCE='false',
                        OCTOPUS_PROJECT_PERSISTENCE=str(scenario in ('enabled but missing', 'nested opted in')).lower())
             state = project / '.octo/STATE.md'
             roadmap = project / '.octo/ROADMAP.md'
@@ -248,11 +254,48 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                         output.write('\n<!-- octopus:definition-synthesis:start -->\n')
                 if scenario == 'roadmap only':
                     state.unlink()
+            if scenario in ('lost project Markdown', 'disabled'):
+                if scenario == 'lost project Markdown':
+                    subprocess.run([state_helper, 'init_project'], cwd=project, env=env,
+                                   capture_output=True, check=True, timeout=10)
+                entry = subprocess.run(['bash', '-euc', entry_recipe], cwd=cwd, env=env,
+                                       capture_output=True, text=True, check=True, timeout=10)
+                recorded = re.search(r'^DEFINE_PROJECT_PERSISTENCE=(true|false)$', entry.stdout, re.M)
+                expected = 'true' if scenario == 'lost project Markdown' else 'false'
+                if recorded is None or recorded[1] != expected:
+                    failures.append(f'{tree}: {scenario} did not record {expected} at entry')
+                checked += 1
+                env['DEFINE_PROJECT_PERSISTENCE'] = recorded[1] if recorded else expected
+
+                host_state = project / 'workflow-state/state.json'
+                saved_host_state = host_state.read_bytes()
+                if scenario == 'lost project Markdown':
+                    saved_project_state, saved_roadmap = state.read_bytes(), roadmap.read_bytes()
+                    state.unlink()
+                    roadmap.unlink()
+                host = subprocess.run(['bash', '-euc', host_recipe], cwd=cwd, env=env,
+                                      capture_output=True, text=True, timeout=10)
+                if scenario == 'lost project Markdown':
+                    if (host.returncode == 0 or 'from workflow entry' not in host.stderr
+                            or host_state.read_bytes() != saved_host_state):
+                        failures.append(f'{tree}: missing Markdown changed host state: {host.stderr.strip()}')
+                    completion = subprocess.run(['bash', '-euc', recipe], cwd=cwd, env=env,
+                                                capture_output=True, text=True, timeout=10)
+                    if completion.returncode == 0 or state.exists() or roadmap.exists():
+                        failures.append(f'{tree}: missing Markdown allowed project completion')
+                    checked += 1
+                    state.write_bytes(saved_project_state)
+                    roadmap.write_bytes(saved_roadmap)
+                    subprocess.run(['bash', '-euc', host_recipe], cwd=cwd, env=env,
+                                   capture_output=True, check=True, timeout=10)
+                elif host.returncode != 0:
+                    failures.append(f'{tree}: host-only completion stopped: {host.stderr.strip()}')
+                checked += 1
             original = state.read_bytes() if state.exists() else None
             original_roadmap = roadmap.read_bytes() if roadmap.exists() else None
             result = subprocess.run(['bash', '-euc', recipe], cwd=cwd, env=env,
                                     capture_output=True, text=True, timeout=10)
-            if scenario in ('stale phase', 'nested', 'nested opted in'):
+            if scenario in ('stale phase', 'nested', 'nested opted in', 'lost project Markdown'):
                 status = subprocess.check_output([state_helper, 'get_phase_status', '2'],
                                                  cwd=project, env=env, text=True, timeout=10).strip()
                 valid = (result.returncode == 0 and status == 'complete'
