@@ -275,8 +275,10 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
             assert 'using PostgreSQL' in updated['context']['define']
             assert [decision['phase'] for decision in updated['decisions']] == ['discover', 'define']
             assert updated['metrics']['phases_completed'] == 1
-            generated = list((Path(env['CLAUDE_PLUGIN_DATA']) / 'projects').glob('*/state.json'))
-            assert generated == ([] if namespace == 'explicit state directory' else [saved])
+            namespaces = Path(env['CLAUDE_PLUGIN_DATA']) / 'projects'
+            generated = [state_file.resolve() for state_file in namespaces.glob('*/state.json')]
+            expected = [] if namespace == 'explicit state directory' else [saved]
+            assert generated == expected, (tree, namespace, generated, expected)
 PY_NAMESPACE
 then test_pass; else test_fail "Define split or lost saved decisions across shell calls"; fi
 
