@@ -823,7 +823,8 @@ Grasp workflows typically cost 0.01-0.05 USD per task depending on complexity.
 Restore the exact report path printed by Step 4 if this is a fresh shell.
 When project Markdown already exists or project persistence is enabled, save
 the roadmap before marking phase 2 complete. Projects using host-workspace
-state alone have already saved their definition in Step 6.
+state alone have already saved their definition in Step 6. If project state
+has advanced past Define, stop and retain the later phase.
 
 ```bash
 : "${SYNTHESIS_FILE:?Restore the validated report path printed by Step 4}"
@@ -840,10 +841,14 @@ if [[ "${OCTOPUS_PROJECT_PERSISTENCE:-false}" == true ||
     exit 1
   fi
 
-  "${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/octo-state.sh" update_roadmap \
+  project_state_tool="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/octo-state.sh"
+  "$project_state_tool" check_current_phase 2 || exit 1
+
+  "$project_state_tool" update_roadmap \
     --from-synthesis "$SYNTHESIS_FILE" || exit 1
 
-  "${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/octo-state.sh" update_state \
+  "$project_state_tool" update_state \
+    --max-current-phase 2 \
     --phase 2 \
     --position "Definition" \
     --status "complete" \

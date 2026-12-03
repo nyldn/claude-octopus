@@ -144,7 +144,7 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                     expected = []
                     if report == 'valid':
                         expected = (['update_context', 'update_metrics'] if step.startswith('###')
-                                    else ['update_roadmap', 'update_state'])
+                                    else ['check_current_phase', 'update_roadmap', 'update_state'])
                     actual = calls.read_text().splitlines() if calls.exists() else []
                     if actual != expected or (result.returncode == 0) != (report == 'valid'):
                         failures.append(f'{tree}, {step}, {report}, {shell_options}: '
@@ -212,7 +212,7 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
     section = skill.split('## Post-Definition: State Update', 1)[1]
     recipe = re.search(r'```bash\n(.*?)\n```', section, re.S)[1]
     for scenario in ('disabled', 'unrelated .octo', 'stale phase', 'bad roadmap',
-                     'roadmap only', 'enabled but missing'):
+                     'roadmap only', 'enabled but missing', 'later phase'):
         with tempfile.TemporaryDirectory(dir=sys.argv[2]) as temporary:
             project = Path(temporary)
             synthesis = project / 'validated report.md'
@@ -225,10 +225,11 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
             if scenario == 'unrelated .octo':
                 state.parent.mkdir()
                 (state.parent / 'notes.md').write_text('Keep these notes.\n')
-            elif scenario in ('stale phase', 'bad roadmap', 'roadmap only'):
+            elif scenario in ('stale phase', 'bad roadmap', 'roadmap only', 'later phase'):
                 subprocess.run([state_helper, 'init_project'], cwd=project, env=env,
                                capture_output=True, check=True, timeout=10)
-                subprocess.run([state_helper, 'update_state', '--phase', '1', '--status', 'in_progress'],
+                phase = '3' if scenario == 'later phase' else '1'
+                subprocess.run([state_helper, 'update_state', '--phase', phase, '--status', 'in_progress'],
                                cwd=project, env=env, capture_output=True, check=True, timeout=10)
                 if scenario == 'bad roadmap':
                     with roadmap.open('a') as output:
@@ -244,6 +245,9 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                                                  cwd=project, env=env, text=True, timeout=10).strip()
                 valid = (result.returncode == 0 and status == 'complete'
                          and 'Persist this definition.' in roadmap.read_text())
+            elif scenario == 'later phase':
+                valid = (result.returncode != 0 and 'later than phase 2' in result.stderr
+                         and state.read_bytes() == original and roadmap.read_bytes() == original_roadmap)
             elif scenario == 'bad roadmap':
                 valid = result.returncode != 0 and state.read_bytes() == original
             elif scenario == 'roadmap only':
