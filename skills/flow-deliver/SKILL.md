@@ -912,7 +912,7 @@ The doc-sync skill will:
 After delivery validation and doc-sync complete, route according to the user's explicit
 request:
 
-- **Ship requested:** update `.octo/STATE.md`, then read and follow
+- **Ship requested:** mark the recorded Deliver phase complete in `.octo/STATE.md`, then read and follow
   `.claude/skills/skill-ship/SKILL.md` from the stable plugin root.
 - **Branch wrap-up requested:** read and follow
   `.claude/skills/skill-finish-branch/SKILL.md` from the stable plugin root.
@@ -922,6 +922,7 @@ request:
 ```bash
 # Run this block only when the user explicitly requested shipping.
 "${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/octo-state.sh" update_state \
+  --require-current-phase 4 \
   --status "complete" \
   --history "All phases complete, ready to ship" || exit 1
 
