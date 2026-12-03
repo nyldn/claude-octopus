@@ -10,6 +10,8 @@ source "$SCRIPT_DIR/../helpers/test-framework.sh"
 test_suite "Structured Decision Format"
 
 TEST_WORKSPACE="/tmp/octopus-test-decisions-$$"
+WORKSPACE_DIR="$TEST_WORKSPACE"
+source "$PROJECT_ROOT/scripts/lib/quality.sh" || exit 1
 
 setup_decision_env() {
     rm -rf "$TEST_WORKSPACE"
@@ -20,38 +22,6 @@ setup_decision_env() {
 
 cleanup_decision_env() {
     rm -rf "$TEST_WORKSPACE"
-}
-
-# Define function inline for unit testing
-write_structured_decision() {
-    local type="$1"
-    local source="$2"
-    local summary="$3"
-    local scope="${4:-}"
-    local confidence="${5:-medium}"
-    local rationale="${6:-}"
-    local related="${7:-}"
-
-    local decisions_dir="${WORKSPACE_DIR}/.octo"
-    local decisions_file="$decisions_dir/decisions.md"
-    mkdir -p "$decisions_dir"
-
-    local timestamp
-    timestamp=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-    local decision_id
-    decision_id="D-$(date +%s)-$$"
-
-    cat >> "$decisions_file" << DECEOF
-
-### type: ${type} | timestamp: ${timestamp} | source: ${source}
-**ID:** ${decision_id}
-**Summary:** ${summary}
-**Scope:** ${scope:-project-wide}
-**Confidence:** ${confidence}
-**Rationale:** ${rationale:-No rationale provided}
-${related:+**Related:** ${related}}
----
-DECEOF
 }
 
 # ── Tests ──
@@ -138,6 +108,37 @@ test_timestamp_present() {
     cleanup_decision_env
 }
 
+test_machine_readable_decision() {
+    test_case "Production writer stores one timestamped JSON record per decision"
+    setup_decision_env
+
+    local summary=$'Check "quoted" work\nWindows path C:\\notes\t✓'
+    local scope=$'src\\review\nnotes'
+    local rationale=$'Keep "quoted" text\r\nand backslashes \\'
+    local jsonl="$TEST_WORKSPACE/.octo/decisions.jsonl"
+    local timestamp
+
+    if write_structured_decision "quality-gate" "review/test" "$summary" "$scope" high "$rationale" &&
+       write_structured_decision "phase-completion" "review/defaults" "More review" &&
+       timestamp=$(sed -n 's/.*timestamp: \([^ ]*\) | source: review\/test$/\1/p' "$TEST_WORKSPACE/.octo/decisions.md") &&
+       [[ -n "$timestamp" && $(wc -l < "$jsonl") -eq 2 ]] &&
+       jq -es --arg summary "$summary" --arg scope "$scope" --arg rationale "$rationale" \
+              --arg timestamp "$timestamp" '
+           length == 2 and
+           (.[0] | .type == "quality-gate" and .source == "review/test"
+               and .id != "" and .summary == $summary and .scope == $scope
+               and .rationale == $rationale and .confidence == "high"
+               and .importance == 8 and .timestamp == $timestamp) and
+           (.[1] | .scope == "project-wide" and .confidence == "medium"
+               and .rationale == "No rationale provided" and .importance == 5)
+       ' "$jsonl" >/dev/null; then
+        test_pass
+    else
+        test_fail "Decision JSONL lost text, defaults, or the Markdown timestamp"
+    fi
+    cleanup_decision_env
+}
+
 test_all_decision_types() {
     test_case "All four decision types are valid"
     setup_decision_env
@@ -208,9 +209,10 @@ test_backward_compat_state_md() {
 
 test_dry_run_no_crash() {
     test_case "Dry-run probe still works with structured decisions code"
+    setup_decision_env
 
     local output
-    output=$("$PROJECT_ROOT/scripts/orchestrate.sh" -n probe "test" 2>&1)
+    output=$(CLAUDE_PLUGIN_DATA="$TEST_WORKSPACE" "$PROJECT_ROOT/scripts/orchestrate.sh" -n probe "test" 2>&1)
     local exit_code=$?
 
     if [[ $exit_code -eq 0 ]]; then
@@ -218,6 +220,7 @@ test_dry_run_no_crash() {
     else
         test_fail "Dry-run failed: $exit_code"
     fi
+    cleanup_decision_env
 }
 
 # Run all tests
@@ -226,6 +229,7 @@ test_append_only
 test_format_compliance
 test_decision_id_present
 test_timestamp_present
+test_machine_readable_decision
 test_all_decision_types
 test_default_values
 test_related_field_conditional
