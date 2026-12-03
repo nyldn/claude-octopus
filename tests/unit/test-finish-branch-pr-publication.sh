@@ -267,4 +267,81 @@ else
     test_fail "local merge continued after a failed step"
 fi
 
+test_case "discard preserves the remote branch when local checkout fails or remote deletion is unconfirmed"
+if python3 -I - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_DISCARD'
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+root = Path(sys.argv[1])
+env = {name: value for name, value in os.environ.items() if not name.startswith('GIT_')}
+env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1',
+           GIT_AUTHOR_NAME='Fixture', GIT_AUTHOR_EMAIL='fixture@example.invalid',
+           GIT_COMMITTER_NAME='Fixture', GIT_COMMITTER_EMAIL='fixture@example.invalid')
+
+for tree in ('.claude/skills', 'skills', 'codex-skills'):
+    text = (root / tree / 'skill-finish-branch/SKILL.md').read_text()
+    section = text.split('#### Option 4: Discard', 1)[1]
+    recipe = re.search(r'```bash\n(.*?)\n```', section, re.S)[1]
+    for scenario in ('checkout blocked', 'branch changed', 'local only', 'remote confirmed', 'remote failed'):
+        with tempfile.TemporaryDirectory(prefix='branch-discard-', dir=sys.argv[2]) as tmp:
+            directory = Path(tmp)
+            project = directory / 'project'
+            remote = directory / 'remote.git'
+            project.mkdir()
+
+            def git(*args, cwd=project, check=True):
+                return subprocess.run(['git', *args], cwd=cwd, env=env, check=check,
+                                      text=True, capture_output=True, timeout=15)
+
+            git('init', '-q', '--bare', str(remote))
+            git('init', '-q', '-b', 'main')
+            git('config', 'core.hooksPath', os.devnull)
+            source = project / 'source.txt'
+            source.write_text('base\n')
+            git('add', 'source.txt')
+            git('commit', '-qm', 'base')
+            git('switch', '-qc', 'feature')
+            source.write_text('feature\n')
+            git('commit', '-qam', 'reviewed feature')
+            feature = git('rev-parse', 'HEAD').stdout.strip()
+            git('remote', 'add', 'origin', str(remote))
+            git('push', '-q', 'origin', 'feature')
+            if scenario == 'checkout blocked':
+                source.write_text('keep this uncommitted edit\n')
+            if scenario == 'branch changed':
+                git('switch', '-qc', 'other')
+            if scenario == 'remote failed':
+                git('remote', 'set-url', 'origin', str(directory / 'missing.git'))
+
+            recipe_env = dict(env, BASE_BRANCH='main', FEATURE_BRANCH='feature',
+                              DISCARD_REMOTE='false' if scenario == 'local only' else 'true')
+            result = subprocess.run(['bash', '-c', recipe + '\nprintf "completed\\n"'],
+                                    cwd=project, env=recipe_env, text=True, capture_output=True, timeout=15)
+            local = git('rev-parse', '--verify', 'refs/heads/feature', check=False).stdout.strip()
+            remote_head = git('rev-parse', '--verify', 'refs/heads/feature',
+                              cwd=remote, check=False).stdout.strip()
+            if scenario in ('checkout blocked', 'branch changed'):
+                assert local == feature and remote_head == feature, (
+                    tree, scenario, local, remote_head, result.stderr)
+                assert result.returncode and 'completed' not in result.stdout, (tree, scenario, result)
+                if scenario == 'checkout blocked':
+                    assert source.read_text() == 'keep this uncommitted edit\n'
+            else:
+                assert not local and git('branch', '--show-current').stdout.strip() == 'main'
+                assert remote_head == ('' if scenario == 'remote confirmed' else feature)
+                assert (result.returncode == 0) == (scenario != 'remote failed'), (tree, scenario, result)
+                if scenario == 'remote failed':
+                    assert 'deleted locally' in result.stderr and 'remote deletion failed' in result.stderr
+print('15 production discard controls passed')
+PY_DISCARD
+then
+    test_pass
+else
+    test_fail "discard changed a branch beyond the confirmed successful operations"
+fi
+
 test_summary
