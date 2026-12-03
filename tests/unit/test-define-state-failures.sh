@@ -71,6 +71,7 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                     env = dict(os.environ, CLAUDE_PLUGIN_ROOT=str(plugin), CODEX_PLUGIN_ROOT=str(plugin),
                                SYNTHESIS_FILE=str(synthesis), STATE_CALLS=str(calls),
                                DEFINE_PROJECT_PERSISTENCE="false",
+                               DEFINE_STATE_PROJECT_ROOT=str(directory), DEFINE_WORKFLOW_STATE_DIR="",
                                STATE_SAVED=str(saved), FAIL_OPERATION=failing)
                     program = recipe + '\nprintf "presentation reached\\n"'
                     if conditional:
@@ -133,7 +134,8 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                     source.write_text('## Problem Definition\nPersist requirements.\n')
                 env = dict(os.environ, CLAUDE_PLUGIN_ROOT=str(directory),
                            CODEX_PLUGIN_ROOT=str(directory), STATE_CALLS=str(calls),
-                           DEFINE_PROJECT_PERSISTENCE="false")
+                           DEFINE_PROJECT_PERSISTENCE="false",
+                           DEFINE_STATE_PROJECT_ROOT=str(directory), DEFINE_WORKFLOW_STATE_DIR="")
                 if step.startswith('## Post-Definition'):
                     (directory / '.octo').mkdir()
                     (directory / '.octo/STATE.md').touch()
@@ -177,6 +179,8 @@ with tempfile.TemporaryDirectory(dir=sys.argv[2]) as temporary:
     synthesis = directory / 'synthesis.md'
     env = dict(os.environ, CLAUDE_PLUGIN_ROOT=str(root), CODEX_PLUGIN_ROOT=str(root),
                SYNTHESIS_FILE=str(synthesis), DEFINE_PROJECT_PERSISTENCE='false',
+               DEFINE_STATE_PROJECT_ROOT=str(directory),
+               DEFINE_WORKFLOW_STATE_DIR=str(directory / 'state'),
                OCTOPUS_WORKFLOW_STATE_DIR=str(directory / 'state'))
     subprocess.run([str(root / 'scripts/state-manager.sh'), 'init_state'], env=env,
                    cwd=directory, capture_output=True, check=True)
@@ -198,6 +202,71 @@ with tempfile.TemporaryDirectory(dir=sys.argv[2]) as temporary:
 print('Real failure leaves completion unchanged; successful retry persists context and decision once.')
 PY_REAL
 then test_pass; else test_fail "Define hid a real context failure or broke successful persistence"; fi
+
+test_case "Define uses the entry namespace for legacy decisions and fresh-shell completion"
+if python3 -I - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_NAMESPACE'
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import subprocess
+import sys
+import tempfile
+
+root = Path(sys.argv[1])
+manager = root / 'scripts/state-manager.sh'
+for tree in ('.claude/skills', 'skills', 'codex-skills'):
+    skill = (root / tree / 'flow-define/SKILL.md').read_text()
+    entry, completion = (
+        re.search(r'```bash\n(.*?)\n```', skill.split(heading, 1)[1], re.S)[1]
+        for heading in ('### STEP 2:', '### STEP 6:')
+    )
+    for namespace in ('legacy caller', 'explicit project root', 'explicit state directory'):
+        with tempfile.TemporaryDirectory(dir=sys.argv[2]) as temporary:
+            project = Path(temporary) / 'checkout'
+            nested = project / 'feature files'
+            nested.mkdir(parents=True)
+            subprocess.run(['git', 'init', '-q'], cwd=project, check=True)
+            env = dict(os.environ, CLAUDE_PLUGIN_ROOT=str(root), CODEX_PLUGIN_ROOT=str(root),
+                       CLAUDE_PLUGIN_DATA=str(Path(temporary) / 'workspace'))
+            for name in ('OCTOPUS_WORKFLOW_STATE_DIR', 'OCTOPUS_STATE_PROJECT_ROOT',
+                         'OCTOPUS_PROJECT_PERSISTENCE'):
+                env.pop(name, None)
+            if namespace == 'explicit project root':
+                env['OCTOPUS_STATE_PROJECT_ROOT'] = '..'
+            if namespace == 'explicit state directory':
+                env['OCTOPUS_WORKFLOW_STATE_DIR'] = '../custom state'
+            def state(*args):
+                return subprocess.check_output([manager, *args], cwd=nested, env=env,
+                                               text=True, timeout=10).strip()
+            state('init_state')
+            state('write_decision', 'discover', 'keep this saved decision', 'existing state')
+            saved = nested / state('state_path')
+            saved = saved.resolve()
+            result = subprocess.run(['bash', '-euc', entry], cwd=nested, env=env,
+                                    text=True, capture_output=True, check=True, timeout=10)
+            assert 'keep this saved decision' in result.stdout, (tree, namespace, result.stdout)
+            assert json.loads(saved.read_text())['current_phase'] == 'define'
+            for name in ('DEFINE_STATE_PROJECT_ROOT', 'DEFINE_PROJECT_PERSISTENCE',
+                         'DEFINE_WORKFLOW_STATE_DIR'):
+                assignment = re.search(rf'^{name}=(.+)$', result.stdout, re.M)
+                assert assignment, (tree, name, result.stdout)
+                env[name] = shlex.split(assignment[1])[0]
+            report = project / 'definition.md'
+            report.write_text('## Problem Definition\nusing PostgreSQL\nPersist requirements.\n')
+            env['SYNTHESIS_FILE'] = str(report)
+            subprocess.run(['bash', '-euc', completion], cwd=project, env=env,
+                           capture_output=True, check=True, timeout=10)
+            updated = json.loads(saved.read_text())
+            assert 'using PostgreSQL' in updated['context']['define']
+            assert [decision['phase'] for decision in updated['decisions']] == ['discover', 'define']
+            assert updated['metrics']['phases_completed'] == 1
+            generated = list((Path(env['CLAUDE_PLUGIN_DATA']) / 'projects').glob('*/state.json'))
+            assert generated == ([] if namespace == 'explicit state directory' else [saved])
+PY_NAMESPACE
+then test_pass; else test_fail "Define split or lost saved decisions across shell calls"; fi
+
 test_case "Define completes without project Markdown and records the correct phase when present"
 if python3 -I - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_MARKDOWN'
 import os
@@ -236,6 +305,8 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
             env = dict(os.environ, CLAUDE_PLUGIN_ROOT=str(root), CODEX_PLUGIN_ROOT=str(root),
                        SYNTHESIS_FILE=str(synthesis) if cwd == project else '../validated report.md',
                        OCTOPUS_WORKFLOW_STATE_DIR=str(project / 'workflow-state'),
+                       DEFINE_STATE_PROJECT_ROOT=str(cwd),
+                       DEFINE_WORKFLOW_STATE_DIR=str(project / 'workflow-state'),
                        DEFINE_PROJECT_PERSISTENCE='false',
                        OCTOPUS_PROJECT_PERSISTENCE=str(scenario in ('enabled but missing', 'nested opted in')).lower())
             state = project / '.octo/STATE.md'

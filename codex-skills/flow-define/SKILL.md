@@ -135,14 +135,27 @@ report the error and stop the workflow. If project Markdown already records
 a later phase, keep that phase and stop before writing host state.
 When project persistence applies, restore usable `.octo/STATE.md` and
 `.octo/ROADMAP.md` files before starting Definition.
-Keep the printed `DEFINE_PROJECT_PERSISTENCE` value with this run. Restore
-that exact value in later shell calls, even if the project files change.
+Keep the printed `DEFINE_PROJECT_PERSISTENCE`, `DEFINE_STATE_PROJECT_ROOT` and
+`DEFINE_WORKFLOW_STATE_DIR` values with this run. Restore them for state
+writes in later shells, even if the working directory or project files change.
 
 ```bash
 plugin_root="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
 project_state_tool="$plugin_root/scripts/octo-state.sh"
 state_manager="$plugin_root/scripts/state-manager.sh"
 project_dir=$("$project_state_tool" project_root) || exit 1
+
+# Keep the host namespace selected from the original invocation directory.
+DEFINE_STATE_PROJECT_ROOT=${OCTOPUS_STATE_PROJECT_ROOT:-$PWD}
+if [[ "$DEFINE_STATE_PROJECT_ROOT" != /* ]]; then
+  DEFINE_STATE_PROJECT_ROOT="$PWD/$DEFINE_STATE_PROJECT_ROOT"
+fi
+DEFINE_WORKFLOW_STATE_DIR=${OCTOPUS_WORKFLOW_STATE_DIR:-}
+if [[ -n "$DEFINE_WORKFLOW_STATE_DIR" && "$DEFINE_WORKFLOW_STATE_DIR" != /* ]]; then
+  DEFINE_WORKFLOW_STATE_DIR="$PWD/$DEFINE_WORKFLOW_STATE_DIR"
+fi
+export OCTOPUS_STATE_PROJECT_ROOT="$DEFINE_STATE_PROJECT_ROOT"
+export OCTOPUS_WORKFLOW_STATE_DIR="$DEFINE_WORKFLOW_STATE_DIR"
 cd -- "$project_dir" || exit 1
 
 DEFINE_PROJECT_PERSISTENCE=false
@@ -180,6 +193,8 @@ else
 fi
 
 printf 'DEFINE_PROJECT_PERSISTENCE=%s\n' "$DEFINE_PROJECT_PERSISTENCE"
+printf 'DEFINE_STATE_PROJECT_ROOT=%q\n' "$DEFINE_STATE_PROJECT_ROOT"
+printf 'DEFINE_WORKFLOW_STATE_DIR=%q\n' "$DEFINE_WORKFLOW_STATE_DIR"
 
 # Display what you found (if any)
 if [[ "$discover_context" != "null" ]]; then
@@ -403,9 +418,9 @@ or rerun the workflow to recover a shell variable.
 ### STEP 6: Update State
 
 **After synthesis is verified, record findings and decisions in state.**
-Restore the `DEFINE_PROJECT_PERSISTENCE` value printed by Step 2. If the run
-requires project Markdown, both saved files must be present before recording
-host completion.
+Restore the three `DEFINE_*` values printed by Step 2, including an empty
+`DEFINE_WORKFLOW_STATE_DIR` if printed. If the run requires project Markdown,
+both saved files must be present before recording host completion.
 
 ```bash
 : "${SYNTHESIS_FILE:?Restore the validated report path printed by Step 4}"
@@ -428,6 +443,11 @@ case "${DEFINE_PROJECT_PERSISTENCE:-}" in
     exit 1
     ;;
 esac
+
+: "${DEFINE_STATE_PROJECT_ROOT:?Restore the state project root printed by Step 2}"
+: "${DEFINE_WORKFLOW_STATE_DIR?Restore the state directory override printed by Step 2}"
+export OCTOPUS_STATE_PROJECT_ROOT="$DEFINE_STATE_PROJECT_ROOT"
+export OCTOPUS_WORKFLOW_STATE_DIR="$DEFINE_WORKFLOW_STATE_DIR"
 
 # Extract key definition from synthesis
 report_excerpt=$(head -n 50 < "$SYNTHESIS_FILE") || exit 1
