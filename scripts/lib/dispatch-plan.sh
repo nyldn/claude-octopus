@@ -74,14 +74,24 @@ octo_dispatch_plan_create() {
     plugin_root="$(cd "$plugin_root" && pwd -P)" || return 2
     [[ "$project_root" != / && "$plugin_root" != / ]] || return 2
     [[ "$deadline_epoch" =~ ^[0-9]+$ && "$prompt_bytes" =~ ^[0-9]+$ ]] || return 2
-    [[ -n "$argv_json" && -n "$requested_model" ]] || return 2
+    [[ -n "$argv_json" ]] || return 2
     argv_json="$(jq -ce 'select(type == "array" and length > 0 and all(.[]; type == "string"))' \
         <<< "$argv_json")" || return 2
 
     provider="$(octo_agent_spec_provider "$agent_spec")" || return 2
-    canonical_model="$(octo_model_canonical_id "$requested_model")" || return 2
-    family="$(octo_model_family "$canonical_model")"
-    selection_source="$(octo_dispatch_selection_source "$agent_spec")"
+    if [[ -n "$requested_model" ]]; then
+        canonical_model="$(octo_model_canonical_id "$requested_model")" || return 2
+        family="$(octo_model_family "$canonical_model")"
+        selection_source="$(octo_dispatch_selection_source "$agent_spec")"
+    else
+        # Only bare Qwen seats can delegate an unpinned selection to the CLI.
+        [[ "$provider" == qwen && "$agent_spec" != *:* && -z "${OCTOPUS_QWEN_ALLOWED_MODELS:-}" ]] || return 2
+        jq -e 'index("-m") == null and all(.[]; . != "--model" and (startswith("--model=") | not))' \
+            <<< "$argv_json" >/dev/null || return 2
+        canonical_model=""
+        family=unknown
+        selection_source=provider-default
+    fi
     if declare -f get_provider_context_limit >/dev/null 2>&1; then
         input_budget="$(get_provider_context_limit "$agent_spec" "$phase" "$role")" || return 2
     else

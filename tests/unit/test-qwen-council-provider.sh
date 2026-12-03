@@ -148,9 +148,46 @@ test_qwen_resolver_default() {
     fi
 }
 
+test_unpinned_qwen_dispatch_plan() {
+    test_case "unpinned Qwen reaches the shared dispatch plan without a model flag"
+    if (
+        export OCTOPUS_PROVIDERS_CONFIG="$TEST_TMP_DIR/no-plan-config.json"
+        export OCTOPUS_MODEL_READ_ONLY=true
+        unset OCTOPUS_QWEN_MODEL OCTOPUS_QWEN_ALLOWED_MODELS
+        source "$PROJECT_ROOT/scripts/lib/model-resolver.sh"
+        source "$PROJECT_ROOT/scripts/lib/dispatch.sh"
+        source "$PROJECT_ROOT/scripts/lib/dispatch-plan.sh"
+        log() { :; }
+        qwen_auth_method() { printf '%s\n' none; }
+        get_tool_policy() { printf '%s\n' read_exec; }
+        PLUGIN_DIR="$PROJECT_ROOT"
+
+        local seat cmd model argv plan
+        for seat in qwen qwen-research; do
+            model=$(get_agent_model "$seat" review code-reviewer) || exit 1
+            cmd=$(get_agent_command "$seat" review code-reviewer) || exit 1
+            argv=$(octo_dispatch_command_argv_json "$cmd") || exit 1
+            plan=$(octo_dispatch_plan_create "$seat" review code-reviewer "$argv" "$model" 0 1 true) || exit 1
+            jq -e '.provider == "qwen" and .selection_source == "provider-default"
+                and .requested_model == "" and .canonical_model == "" and .model_family == "unknown"
+                and (.argv | index("-m") == null and .[-2:] == ["-p", ""])' <<< "$plan" >/dev/null || exit 1
+        done
+
+        ! octo_dispatch_plan_create qwen:default review code-reviewer "$argv" "" 0 1 true &&
+        ! octo_dispatch_plan_create codex review code-reviewer "$argv" "" 0 1 true &&
+        ! octo_dispatch_plan_create qwen review code-reviewer '["qwen","-m","default"]' "" 0 1 true &&
+        ! OCTOPUS_QWEN_ALLOWED_MODELS=default octo_dispatch_plan_create qwen review code-reviewer "$argv" "" 0 1 true
+    ); then
+        test_pass
+    else
+        test_fail "Qwen's delegated model did not survive dispatch planning"
+    fi
+}
+
 test_qwen_in_auto_list
 test_qwen_dispatch_model_flag
 test_qwen_resolver_default
+test_unpinned_qwen_dispatch_plan
 test_qwen_no_stale_list
 test_qwen_validates
 test_qwen_persona_seat
