@@ -332,11 +332,24 @@ if ! git update-ref --no-deref -d "$FEATURE_REF" "$REVIEW_HEAD"; then
   echo "Merged and tested the reviewed commit. Could not delete the reviewed feature ref." >&2
   return 1 2>/dev/null || exit 1
 fi
+
+# Ref deletion leaves the branch's tracking configuration in the repository.
+branch_config="branch.$FEATURE_BRANCH"
+config_keys=$(git config --local --name-only --list) || { return 1 2>/dev/null || exit 1; }
+if sed 's/\.[^.]*$//' <<< "$config_keys" | grep -Fqx -- "$branch_config"; then
+  if git show-ref --verify --quiet "$FEATURE_REF"; then
+    echo "Kept the configuration because the feature branch was recreated." >&2
+    return 1 2>/dev/null || exit 1
+  fi
+  git config --local --remove-section "$branch_config" || { return 1 2>/dev/null || exit 1; }
+fi
 ```
 
 If a command fails, report the current branch and Git status. Keep the feature
 branch and leave any in-progress merge or local merge commit available for recovery.
 If only deletion failed, report the completed merge and the retained branch.
+If configuration cleanup failed after deletion, report the deleted ref and the
+remaining configuration.
 
 **Report after merge, tests, and branch deletion succeed:**
 ```

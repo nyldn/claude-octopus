@@ -186,7 +186,8 @@ for tree in ('skills', '.claude/skills', 'codex-skills'):
     for scenario in ('detached', 'already on base', 'checkout failed', 'pull failed',
                      'merge conflict', 'tests failed', 'success', 'selected base',
                      'missing review', 'changed before merge', 'changed during pull',
-                     'changed during tests', 'changed during cleanup', 'other worktree'):
+                     'changed during tests', 'changed during cleanup', 'other worktree',
+                     'tracking branch'):
         with tempfile.TemporaryDirectory(prefix='branch-merge-', dir=sys.argv[2]) as tmp:
             temporary = Path(tmp)
             project = temporary / 'project'
@@ -222,10 +223,11 @@ for tree in ('skills', '.claude/skills', 'codex-skills'):
                 newer = git('rev-parse', 'HEAD').stdout.strip()
                 if scenario != 'changed before merge':
                     git('reset', '--hard', feature)
-                if scenario == 'changed during cleanup':
-                    git('update-ref', 'refs/remotes/origin/feature', feature)
-                    git('config', 'branch.feature.remote', 'origin')
-                    git('config', 'branch.feature.merge', 'refs/heads/feature')
+            if scenario in ('tracking branch', 'changed during cleanup'):
+                git('update-ref', 'refs/remotes/origin/feature', feature)
+                git('config', 'branch.feature.remote', 'origin')
+                git('config', 'branch.feature.merge', 'refs/heads/feature')
+                git('config', 'branch.feature.child.remote', 'origin')
             if scenario == 'detached':
                 git('checkout', '-q', '--detach')
             elif scenario == 'already on base':
@@ -263,9 +265,13 @@ for tree in ('skills', '.claude/skills', 'codex-skills'):
             ran_tests = 'ran-tests' in result.stdout
             completed = 'completed' in result.stdout
 
-            if scenario in ('success', 'selected base'):
+            if scenario in ('success', 'selected base', 'tracking branch'):
                 valid = result.returncode == 0 and ran_tests and completed and not saved_feature
                 valid = valid and current_branch == base_branch and current == feature
+                if scenario == 'tracking branch':
+                    valid = valid and git('config', '--get', 'branch.feature.remote', check=False).returncode == 1
+                    valid = valid and git('config', '--get', 'branch.feature.merge', check=False).returncode == 1
+                    valid = valid and git('config', '--get', 'branch.feature.child.remote').stdout.strip() == 'origin'
             elif changed or scenario in ('missing review', 'other worktree'):
                 expected_branch = 'feature' if scenario in ('missing review', 'changed before merge') else 'main'
                 cleanup = scenario in ('changed during tests', 'changed during cleanup', 'other worktree')
@@ -274,6 +280,8 @@ for tree in ('skills', '.claude/skills', 'codex-skills'):
                 valid = (result.returncode != 0 and not completed and current_branch == expected_branch
                          and current == expected_head and saved_feature == (newer if changed else feature)
                          and ran_tests == cleanup)
+                if scenario == 'changed during cleanup':
+                    valid = valid and git('config', '--get', 'branch.feature.remote').stdout.strip() == 'origin'
             else:
                 valid = result.returncode != 0 and not completed and saved_feature == feature
                 valid = valid and ran_tests == (scenario == 'tests failed')
@@ -293,7 +301,7 @@ for tree in ('skills', '.claude/skills', 'codex-skills'):
 if failures:
     print('\n'.join(failures), file=sys.stderr)
     sys.exit(1)
-print('42 production local merge controls passed')
+print('45 production local merge controls passed')
 PY_MERGE
 then
     test_pass
