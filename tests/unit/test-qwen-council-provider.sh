@@ -82,7 +82,7 @@ test_qwen_syntax() {
 }
 
 test_qwen_dispatch_model_flag() {
-    test_case "qwen defers to its CLI default only with no model allowlist"
+    test_case "qwen defers to its CLI only when no model is pinned or required"
 
     if (
         export TMPDIR="$TEST_TMP_DIR/qwen-dispatch-cache"
@@ -93,16 +93,21 @@ test_qwen_dispatch_model_flag() {
         log() { :; }
         qwen_auth_method() { printf '%s\n' none; }
 
-        local default_cmd pinned_cmd restricted_cmd literal_cmd
+        local default_cmd pinned_cmd restricted_cmd literal_cmd env_cmd saved_cmd
         default_cmd=$(get_agent_command qwen review code-reviewer) || exit 1
         pinned_cmd=$(OCTOPUS_QWEN_MODEL=qwen3-coder-plus get_agent_command qwen review code-reviewer) || exit 1
         restricted_cmd=$(OCTOPUS_QWEN_ALLOWED_MODELS=qwen3-coder-plus get_agent_command qwen review code-reviewer) || exit 1
-        literal_cmd=$(OCTOPUS_QWEN_ALLOWED_MODELS=default,qwen3-coder-plus get_agent_command qwen review code-reviewer) || exit 1
+        literal_cmd=$(get_agent_command qwen:default review code-reviewer) || exit 1
+        env_cmd=$(OCTOPUS_QWEN_MODEL=default get_agent_command qwen-research review code-reviewer) || exit 1
+        printf '%s\n' '{"providers":{"qwen":{"default":"default"}}}' > "$OCTOPUS_PROVIDERS_CONFIG" || exit 1
+        saved_cmd=$(get_agent_command qwen review code-reviewer) || exit 1
 
         [[ "$default_cmd" == *"qwen -o text"* && "$default_cmd" != *" -m "* &&
            "$pinned_cmd" == *" -m qwen3-coder-plus"* &&
            "$restricted_cmd" == *" -m qwen3-coder-plus"* &&
-           "$literal_cmd" == *" -m default "* ]]
+           "$literal_cmd" == *" -m default "* &&
+           "$env_cmd" == *" -m default "* &&
+           "$saved_cmd" == *" -m default "* ]]
     ); then
         test_pass
     else
@@ -124,22 +129,18 @@ test_qwen_resolver_default() {
         log() { :; }
 
         local legacy_key="MC_V2_qwen_A_qwen_P__R__M_standard_RP_off_TC_none_C_no_config"
-        local cached_var="_OCTO_MODEL_CACHE_${legacy_key}" cache_file failed=0
+        local previous_key="MC_V3_qwen_A_qwen_P__R__M_standard_RP_off_TC_none_C_no_config"
+        local cached_var="_OCTO_MODEL_CACHE_${legacy_key}" cache_file resolved
         cache_file=$(octo_model_cache_file) || exit 1
 
         printf -v "$cached_var" '%s' qwen3-coder
-        [[ "$(resolve_octopus_model qwen qwen)" == default ]] || {
-            printf '%s\n' "Legacy in-memory cache still selected qwen3-coder"
-            failed=1
-        }
+        resolved=$(resolve_octopus_model qwen qwen) && [[ -z "$resolved" ]] || exit 1
         unset "$cached_var"
 
-        jq -n --arg key "$legacy_key" '{($key): "qwen3-coder"}' > "$cache_file" || exit 1
-        [[ "$(resolve_octopus_model qwen qwen)" == default ]] || {
-            printf '%s\n' "Legacy persistent cache still selected qwen3-coder"
-            failed=1
-        }
-        [[ "$failed" -eq 0 && "$(OCTOPUS_QWEN_MODEL=qwen3-coder resolve_octopus_model qwen qwen)" == qwen3-coder ]]
+        jq -n --arg legacy "$legacy_key" --arg previous "$previous_key" \
+            '{($legacy): "qwen3-coder", ($previous): "default"}' > "$cache_file" || exit 1
+        resolved=$(resolve_octopus_model qwen qwen) && [[ -z "$resolved" ]] || exit 1
+        [[ "$(OCTOPUS_QWEN_MODEL=qwen3-coder resolve_octopus_model qwen qwen)" == qwen3-coder ]]
     ); then
         test_pass
     else

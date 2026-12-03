@@ -760,10 +760,9 @@ get_agent_command() {
             if declare -f qwen_auth_method >/dev/null 2>&1 && [[ "$(qwen_auth_method)" == "env:OPENAI_COMPAT" ]]; then
                 qwen_auth_flag="--auth-type openai"
             fi
-            # With an allowlist, pass the checked model ID to Qwen explicitly.
-            # Otherwise "default" lets Qwen use its configured model.name.
+            # Pass any resolved ID, including a literal "default" pin.
             local qwen_model_flag=""
-            if [[ -n "$model" && ( "$model" != "default" || -n "${OCTOPUS_QWEN_ALLOWED_MODELS:-}" ) ]]; then
+            if [[ -n "$model" ]]; then
                 qwen_model_flag="-m ${model}"
             fi
             echo "env NODE_NO_WARNINGS=1 NO_BROWSER=1 qwen -o text --approval-mode yolo ${qwen_model_flag} ${qwen_auth_flag}"
@@ -1752,7 +1751,7 @@ validate_model_allowed() {
 
     # Check if model is in comma-separated allowlist
     # v9.5: bash builtin substring check (zero subshells, was echo|grep)
-    if [[ ",$allowlist," == *",$model,"* ]]; then
+    if [[ -n "$model" && ",$allowlist," == *",$model,"* ]]; then
         return 0
     fi
 
