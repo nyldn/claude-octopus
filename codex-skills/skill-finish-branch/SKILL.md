@@ -327,6 +327,26 @@ if grep -Fqx -- "branch $FEATURE_REF" <<< "$worktrees"; then
   echo "Kept the feature branch because it is checked out in a worktree." >&2
   return 1 2>/dev/null || exit 1
 fi
+# Git lists rebasing and bisecting worktrees as detached. Check the operation's
+# branch records in the primary and linked worktree administration directories.
+common_git_dir=$(git rev-parse --git-common-dir) || { return 1 2>/dev/null || exit 1; }
+for worktree_git_dir in "$common_git_dir" "$common_git_dir"/worktrees/*; do
+  for operation in rebase-apply/head-name rebase-merge/head-name rebase-merge/update-refs BISECT_START; do
+    operation_file="$worktree_git_dir/$operation"
+    [[ -e "$operation_file" || -L "$operation_file" ]] || continue
+    operation_branch="$FEATURE_REF"
+    if [[ "$operation" == BISECT_START ]]; then
+      operation_branch="$FEATURE_BRANCH"
+    fi
+    if grep -Fqx -- "$operation_branch" "$operation_file"; then
+      echo "Kept the feature branch because an active rebase or bisect uses it." >&2
+      return 1 2>/dev/null || exit 1
+    elif [[ $? != 1 ]]; then
+      echo "Kept the feature branch because its worktree operation state could not be read." >&2
+      return 1 2>/dev/null || exit 1
+    fi
+  done
+done
 # Compare and delete in one ref update so a newer tip is kept even if it tracks a newer upstream.
 if ! git update-ref --no-deref -d "$FEATURE_REF" "$REVIEW_HEAD"; then
   echo "Merged and tested the reviewed commit. Could not delete the reviewed feature ref." >&2

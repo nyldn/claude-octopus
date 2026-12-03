@@ -187,7 +187,8 @@ for tree in ('skills', '.claude/skills', 'codex-skills'):
                      'merge conflict', 'tests failed', 'success', 'selected base',
                      'missing review', 'changed before merge', 'changed during pull',
                      'changed during tests', 'changed during cleanup', 'other worktree',
-                     'tracking branch'):
+                     'tracking branch', 'rebasing worktree', 'bisecting worktree',
+                     'unrelated detached worktree'):
         with tempfile.TemporaryDirectory(prefix='branch-merge-', dir=sys.argv[2]) as tmp:
             temporary = Path(tmp)
             project = temporary / 'project'
@@ -211,6 +212,8 @@ for tree in ('skills', '.claude/skills', 'codex-skills'):
             git('remote', 'add', 'origin', str(remote))
             git('push', '-qu', 'origin', base_branch)
             git('checkout', '-qb', 'feature')
+            if scenario == 'bisecting worktree':
+                git('commit', '-qm', 'bisect midpoint', '--allow-empty')
             source.write_text('feature\n')
             git('commit', '-qam', 'feature')
             feature = git('rev-parse', 'HEAD').stdout.strip()
@@ -242,12 +245,29 @@ for tree in ('skills', '.claude/skills', 'codex-skills'):
                 git('commit', '-qam', 'diverging base')
                 base = git('rev-parse', 'HEAD').stdout.strip()
                 git('checkout', '-q', 'feature')
+            elif scenario == 'rebasing worktree':
+                git('checkout', '-qb', 'rebase-target', base)
+                source.write_text('conflicting rebase target\n')
+                git('commit', '-qam', 'rebase target')
+                git('checkout', '-q', 'feature')
 
             before = git('rev-parse', 'HEAD').stdout.strip()
             test_status = 17 if scenario == 'tests failed' else 0
             during_tests = f'git update-ref refs/heads/feature {newer} || return 1; ' if scenario == 'changed during tests' else ''
             if scenario == 'other worktree':
                 during_tests = 'git worktree add --quiet ../other feature || return 1; '
+            elif scenario == 'rebasing worktree':
+                during_tests = ('git worktree add --quiet "../other worktree" feature || return 1; '
+                                'if git -C "../other worktree" rebase --merge rebase-target; then return 1; fi; '
+                                'test "$(git -C "../other worktree" ls-files -u | wc -l)" -gt 0 || return 1; '
+                                'printf "detached-operation-started\\n"; ')
+            elif scenario == 'bisecting worktree':
+                during_tests = ('git worktree add --quiet ../other feature || return 1; '
+                                f'git -C ../other bisect start feature {base} || return 1; '
+                                'test -z "$(git -C ../other branch --show-current)" || return 1; '
+                                'printf "detached-operation-started\\n"; ')
+            elif scenario == 'unrelated detached worktree':
+                during_tests = f'git worktree add --quiet --detach ../other {base} || return 1; '
             stub = f'npm() {{ printf "ran-tests\\n"; {during_tests}return {test_status}; }}'
             if scenario == 'changed during pull':
                 stub += ('\ngit() { command git "$@" || return $?; '
@@ -265,16 +285,18 @@ for tree in ('skills', '.claude/skills', 'codex-skills'):
             ran_tests = 'ran-tests' in result.stdout
             completed = 'completed' in result.stdout
 
-            if scenario in ('success', 'selected base', 'tracking branch'):
+            detached_operation = scenario in ('rebasing worktree', 'bisecting worktree')
+            worktree_holds_feature = detached_operation or scenario == 'other worktree'
+            if scenario in ('success', 'selected base', 'tracking branch', 'unrelated detached worktree'):
                 valid = result.returncode == 0 and ran_tests and completed and not saved_feature
                 valid = valid and current_branch == base_branch and current == feature
                 if scenario == 'tracking branch':
                     valid = valid and git('config', '--get', 'branch.feature.remote', check=False).returncode == 1
                     valid = valid and git('config', '--get', 'branch.feature.merge', check=False).returncode == 1
                     valid = valid and git('config', '--get', 'branch.feature.child.remote').stdout.strip() == 'origin'
-            elif changed or scenario in ('missing review', 'other worktree'):
+            elif changed or worktree_holds_feature or scenario == 'missing review':
                 expected_branch = 'feature' if scenario in ('missing review', 'changed before merge') else 'main'
-                cleanup = scenario in ('changed during tests', 'changed during cleanup', 'other worktree')
+                cleanup = worktree_holds_feature or scenario in ('changed during tests', 'changed during cleanup')
                 expected_head = (before if expected_branch == 'feature'
                                  else feature if cleanup else base)
                 valid = (result.returncode != 0 and not completed and current_branch == expected_branch
@@ -282,6 +304,8 @@ for tree in ('skills', '.claude/skills', 'codex-skills'):
                          and ran_tests == cleanup)
                 if scenario == 'changed during cleanup':
                     valid = valid and git('config', '--get', 'branch.feature.remote').stdout.strip() == 'origin'
+                if detached_operation:
+                    valid = valid and 'detached-operation-started' in result.stdout
             else:
                 valid = result.returncode != 0 and not completed and saved_feature == feature
                 valid = valid and ran_tests == (scenario == 'tests failed')
@@ -301,7 +325,7 @@ for tree in ('skills', '.claude/skills', 'codex-skills'):
 if failures:
     print('\n'.join(failures), file=sys.stderr)
     sys.exit(1)
-print('45 production local merge controls passed')
+print('54 production local merge controls passed')
 PY_MERGE
 then
     test_pass
