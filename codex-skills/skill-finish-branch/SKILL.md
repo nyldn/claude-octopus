@@ -344,40 +344,37 @@ When ready, you can:
 
 #### Option 4: Discard
 
-**Confirm first (REQUIRED):**
+Show the exact feature branch and its commits before requesting confirmation.
+Wait for the exact response `discard`. Save the confirmed branch name in
+`FEATURE_BRANCH` and restore the selected `BASE_BRANCH` from Step 3.
 
-```
-⚠️ This will PERMANENTLY delete:
-- Branch: $FEATURE_BRANCH
-- All commits:
-  - abc1234 feat: add user validation
-  - def5678 fix: handle edge case
-  - ghi9012 test: add integration tests
+Preserve the remote branch by default. Set `DISCARD_REMOTE=true` only if the
+user separately confirms deleting this branch from `origin` too.
 
-Type 'discard' to confirm, or anything else to cancel.
-```
-
-**Wait for exact confirmation: `discard`**
-
-If confirmed:
 ```bash
-# Switch to base branch first
-git checkout $BASE_BRANCH
+: "${BASE_BRANCH:?Restore the selected base branch}"
+: "${FEATURE_BRANCH:?Restore the confirmed feature branch}"
+current_branch=$(git branch --show-current) || { return 1 2>/dev/null || exit 1; }
+if [[ "$current_branch" != "$FEATURE_BRANCH" || "$FEATURE_BRANCH" == "$BASE_BRANCH" ]]; then
+  printf '%s\n' 'Discard stopped: check out the confirmed feature branch first.' >&2
+  return 1 2>/dev/null || exit 1
+fi
 
-# Force delete the feature branch
-git branch -D $FEATURE_BRANCH
+git switch -- "$BASE_BRANCH" || { return 1 2>/dev/null || exit 1; }
+git branch -D -- "$FEATURE_BRANCH" || { return 1 2>/dev/null || exit 1; }
+printf 'Branch %s deleted locally.\n' "$FEATURE_BRANCH"
 
-# If remote exists, delete it too (with confirmation)
-git push origin --delete $FEATURE_BRANCH 2>/dev/null || true
+if [[ "${DISCARD_REMOTE:-false}" == true ]]; then
+  if ! git push origin --delete "$FEATURE_BRANCH"; then
+    printf 'Branch %s was deleted locally, but remote deletion failed.\n' "$FEATURE_BRANCH" >&2
+    return 1 2>/dev/null || exit 1
+  fi
+  printf 'Branch %s deleted from origin.\n' "$FEATURE_BRANCH"
+fi
 ```
 
-**Report:**
-```
-✅ Branch $FEATURE_BRANCH deleted locally
-✅ Remote branch deleted (if existed)
-
-Work has been permanently discarded.
-```
+Report the operations that succeeded. If a step fails, show the Git error and
+report which branch refs were preserved.
 
 
 ### Step 7: Cleanup (If Using Worktrees)

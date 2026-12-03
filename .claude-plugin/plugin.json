@@ -1,7 +1,7 @@
 {
   "name": "octo",
-  "version": "11.32.2",
-  "description": "v11.32.2 \u2014 Perplexity uses its current request field, Qwen follows the model set in Qwen Code, and Develop and state reports handle malformed saved values safely. Run /octo:setup.",
+  "version": "11.32.3",
+  "description": "v11.32.3 \u2014 Deliver verifies the recorded phase before shipping, Parallel preserves ignored files, and branch discard stops on local failures. Run /octo:setup.",
   "author": {
     "name": "nyldn",
     "url": "https://github.com/nyldn"

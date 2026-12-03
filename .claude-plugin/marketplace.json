@@ -6,7 +6,7 @@
   },
   "metadata": {
     "description": "nyldn plugins for Claude Code workflows.",
-    "version": "11.32.2"
+    "version": "11.32.3"
   },
   "plugins": [
     {
@@ -15,8 +15,8 @@
         "source": "url",
         "url": "https://github.com/nyldn/claude-octopus.git"
       },
-      "description": "v11.32.2 - Perplexity uses its current request field, Qwen follows the model set in Qwen Code, and Develop and state reports handle malformed saved values safely. 31 personas, 56 commands, 64 skills. Run /octo:setup.",
-      "version": "11.32.2",
+      "description": "v11.32.3 - Deliver verifies the recorded phase before shipping, Parallel preserves ignored files, and branch discard stops on local failures. 31 personas, 56 commands, 64 skills. Run /octo:setup.",
+      "version": "11.32.3",
       "author": {
         "name": "nyldn",
         "url": "https://github.com/nyldn"
