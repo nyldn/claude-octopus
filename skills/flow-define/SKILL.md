@@ -153,24 +153,36 @@ ${provider_availability}
 
 **Before executing the workflow, read any prior context:**
 If reading decisions, initializing state, or saving the current phase fails,
-report the error and stop the workflow.
+report the error and stop the workflow. If project Markdown already records
+a later phase, keep that phase and stop before writing host state.
 
 ```bash
+plugin_root="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
+project_state_tool="$plugin_root/scripts/octo-state.sh"
+state_manager="$plugin_root/scripts/state-manager.sh"
+project_dir=$("$project_state_tool" project_root) || exit 1
+cd -- "$project_dir" || exit 1
+
 # Read saved decisions before initialization can replace corrupt state.
-prior_decisions=$("${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/state-manager.sh" get_decisions "all") || exit 1
+prior_decisions=$("$state_manager" get_decisions "all") || exit 1
 
 # Get context from discover phase
-discover_context=$("${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/state-manager.sh" get_context "discover") || exit 1
+discover_context=$("$state_manager" get_context "discover") || exit 1
+
+if [[ -f ".octo/STATE.md" ]]; then
+  "$project_state_tool" check_current_phase 2 || exit 1
+fi
 
 # Initialize state if needed
-"${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/state-manager.sh" init_state || exit 1
+"$state_manager" init_state || exit 1
 
 # Set current workflow
-"${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/state-manager.sh" set_current_workflow "flow-define" "define" || exit 1
+"$state_manager" set_current_workflow "flow-define" "define" || exit 1
 
 # Update the optional phase record. The helper reports any write error.
 if [[ -f ".octo/STATE.md" ]]; then
-  "${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/octo-state.sh" update_state \
+  "$project_state_tool" update_state \
+    --max-current-phase 2 \
     --phase 2 \
     --position "Definition" \
     --status "in_progress" || true
@@ -821,6 +833,7 @@ Grasp workflows typically cost 0.01-0.05 USD per task depending on complexity.
 ## Post-Definition: State Update
 
 Restore the exact report path printed by Step 4 if this is a fresh shell.
+Resolve the checkout root before checking project Markdown.
 When project Markdown already exists or project persistence is enabled, save
 the roadmap before marking phase 2 complete. Projects using host-workspace
 state alone have already saved their definition in Step 6. If project state
@@ -833,6 +846,13 @@ if [[ ! -f "$SYNTHESIS_FILE" || ! -r "$SYNTHESIS_FILE" || ! -s "$SYNTHESIS_FILE"
   exit 1
 fi
 
+if [[ "$SYNTHESIS_FILE" != /* ]]; then
+  SYNTHESIS_FILE="$PWD/$SYNTHESIS_FILE"
+fi
+project_state_tool="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/octo-state.sh"
+project_dir=$("$project_state_tool" project_root) || exit 1
+cd -- "$project_dir" || exit 1
+
 if [[ "${OCTOPUS_PROJECT_PERSISTENCE:-false}" == true ||
       -e ".octo/STATE.md" || -L ".octo/STATE.md" ||
       -e ".octo/ROADMAP.md" || -L ".octo/ROADMAP.md" ]]; then
@@ -841,7 +861,6 @@ if [[ "${OCTOPUS_PROJECT_PERSISTENCE:-false}" == true ||
     exit 1
   fi
 
-  project_state_tool="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/octo-state.sh"
   "$project_state_tool" check_current_phase 2 || exit 1
 
   "$project_state_tool" update_roadmap \

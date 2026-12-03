@@ -114,6 +114,7 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                 scripts.mkdir()
                 calls = directory / 'calls'
                 helper = ('#!/bin/sh\n'
+                          'if [ "$1" = project_root ]; then pwd -P; fi\n'
                           'if [ "$1" = update_roadmap ]; then\n'
                           '  [ "$2" = --from-synthesis ] && [ "$3" = "$SYNTHESIS_FILE" ] &&\n'
                           '    [ -f "$3" ] && [ -r "$3" ] && [ -s "$3" ] || exit 1\n'
@@ -144,7 +145,7 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                     expected = []
                     if report == 'valid':
                         expected = (['update_context', 'update_metrics'] if step.startswith('###')
-                                    else ['check_current_phase', 'update_roadmap', 'update_state'])
+                                    else ['project_root', 'check_current_phase', 'update_roadmap', 'update_state'])
                     actual = calls.read_text().splitlines() if calls.exists() else []
                     if actual != expected or (result.returncode == 0) != (report == 'valid'):
                         failures.append(f'{tree}, {step}, {report}, {shell_options}: '
@@ -209,26 +210,37 @@ failures = []
 checked = 0
 for tree in ('.claude/skills', 'skills', 'codex-skills'):
     skill = (root / tree / 'flow-define/SKILL.md').read_text()
+    entry_section = skill.split('### STEP 2: Read Prior State', 1)[1]
+    entry_recipe = re.search(r'```bash\n(.*?)\n```', entry_section, re.S)[1]
     section = skill.split('## Post-Definition: State Update', 1)[1]
     recipe = re.search(r'```bash\n(.*?)\n```', section, re.S)[1]
     for scenario in ('disabled', 'unrelated .octo', 'stale phase', 'bad roadmap',
-                     'roadmap only', 'enabled but missing', 'later phase'):
+                     'roadmap only', 'enabled but missing', 'later phase', 'nested', 'nested opted in',
+                     'nested later phase'):
+        later = scenario.endswith('later phase')
         with tempfile.TemporaryDirectory(dir=sys.argv[2]) as temporary:
             project = Path(temporary)
+            cwd = project
+            if scenario.startswith('nested'):
+                subprocess.run(['git', 'init', '--quiet'], cwd=project,
+                               capture_output=True, check=True, timeout=10)
+                cwd = project / 'src'
+                cwd.mkdir()
             synthesis = project / 'validated report.md'
             synthesis.write_text('## Problem Definition\nPersist this definition.\n')
             env = dict(os.environ, CLAUDE_PLUGIN_ROOT=str(root), CODEX_PLUGIN_ROOT=str(root),
-                       SYNTHESIS_FILE=str(synthesis),
-                       OCTOPUS_PROJECT_PERSISTENCE='true' if scenario == 'enabled but missing' else 'false')
+                       SYNTHESIS_FILE=str(synthesis) if cwd == project else '../validated report.md',
+                       OCTOPUS_WORKFLOW_STATE_DIR=str(project / 'workflow-state'),
+                       OCTOPUS_PROJECT_PERSISTENCE=str(scenario in ('enabled but missing', 'nested opted in')).lower())
             state = project / '.octo/STATE.md'
             roadmap = project / '.octo/ROADMAP.md'
             if scenario == 'unrelated .octo':
                 state.parent.mkdir()
                 (state.parent / 'notes.md').write_text('Keep these notes.\n')
-            elif scenario in ('stale phase', 'bad roadmap', 'roadmap only', 'later phase'):
+            elif later or scenario in ('stale phase', 'bad roadmap', 'roadmap only', 'nested', 'nested opted in'):
                 subprocess.run([state_helper, 'init_project'], cwd=project, env=env,
                                capture_output=True, check=True, timeout=10)
-                phase = '3' if scenario == 'later phase' else '1'
+                phase = '3' if later else '1'
                 subprocess.run([state_helper, 'update_state', '--phase', phase, '--status', 'in_progress'],
                                cwd=project, env=env, capture_output=True, check=True, timeout=10)
                 if scenario == 'bad roadmap':
@@ -238,16 +250,26 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                     state.unlink()
             original = state.read_bytes() if state.exists() else None
             original_roadmap = roadmap.read_bytes() if roadmap.exists() else None
-            result = subprocess.run(['bash', '-euc', recipe], cwd=project, env=env,
+            result = subprocess.run(['bash', '-euc', recipe], cwd=cwd, env=env,
                                     capture_output=True, text=True, timeout=10)
-            if scenario == 'stale phase':
+            if scenario in ('stale phase', 'nested', 'nested opted in'):
                 status = subprocess.check_output([state_helper, 'get_phase_status', '2'],
                                                  cwd=project, env=env, text=True, timeout=10).strip()
                 valid = (result.returncode == 0 and status == 'complete'
                          and 'Persist this definition.' in roadmap.read_text())
-            elif scenario == 'later phase':
+            elif later:
                 valid = (result.returncode != 0 and 'later than phase 2' in result.stderr
                          and state.read_bytes() == original and roadmap.read_bytes() == original_roadmap)
+                host_state = project / 'workflow-state/state.json'
+                host_state.parent.mkdir()
+                host_state.write_text('{"current_phase":"develop","decisions":[]}')
+                saved_host_state = host_state.read_bytes()
+                entry = subprocess.run(['bash', '-euc', entry_recipe], cwd=cwd, env=env,
+                                       capture_output=True, text=True, timeout=10)
+                if (entry.returncode == 0 or 'later than phase 2' not in entry.stderr
+                        or state.read_bytes() != original or host_state.read_bytes() != saved_host_state):
+                    failures.append(f'{tree}: {scenario} entry: exit={entry.returncode}, {entry.stderr.strip()}')
+                checked += 1
             elif scenario == 'bad roadmap':
                 valid = result.returncode != 0 and state.read_bytes() == original
             elif scenario == 'roadmap only':
