@@ -621,6 +621,11 @@ Delivery phase — Validation, quality assurance, and PR comment posting.
 Deliver stops before recording completion or preparing a PR summary if it
 cannot read the report validated for the current run.
 
+When you request shipping, project state must record the Deliver phase.
+If it records a different phase, Deliver stops and preserves that state.
+For branch wrap-up, Discard stops if the local checkout or deletion fails.
+Deleting the branch from `origin` requires separate confirmation.
+
 When delivery runs documentation sync, the doc-sync commit contains only the
 files changed during that run. Files with pre-existing edits are skipped.
 Unrelated staged changes stay in the index.
@@ -1021,6 +1026,8 @@ In Codex, invoke the installed `$flow-parallel` skill for the same workflow.
   its instructions or launch script. Parallel keeps using the validated plan
   throughout execution.
 - Each work package runs as a separate `claude -p` process with its own git worktree (v8.44.0+)
+- Worktrees with uncommitted changes or ignored files are retained. The
+  worker's `agent.log` records the path and why cleanup kept it.
 - Each worker explicitly loads the Octopus plugin, including workers started
   from Codex. If Parallel cannot verify the plugin directory, it marks the
   package failed before creating its worktree.

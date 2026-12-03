@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Deliver checks that the project is in the Deliver phase before recording it
+  as ready to ship. If a different phase is recorded, Deliver stops and
+  preserves it. ([#1529](https://github.com/nyldn/claude-octopus/pull/1529))
+- Parallel keeps worker worktrees that contain ignored files, such as local
+  inputs or build output. Check `agent.log` for the path and the reason it was
+  kept. ([#1530](https://github.com/nyldn/claude-octopus/pull/1530))
+- Branch Completion stops discarding when checkout or local branch deletion
+  fails. Remote deletion requires a separate confirmation and reports its
+  result. ([#1531](https://github.com/nyldn/claude-octopus/pull/1531), [#1304](https://github.com/nyldn/claude-octopus/issues/1304))
+
 ## [11.32.2] - 2026-12-02
 
 ### Fixed
