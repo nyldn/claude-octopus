@@ -113,7 +113,8 @@ Provider Availability:
 
 **Before executing the workflow, read any prior context:**
 Restore the literal `OCTO_ROOT` and `RUN_ID` from bootstrap. If setup fails,
-stop and mark this handoff failed if it still belongs to this run. When
+stop and mark this handoff failed if it still belongs to this run. If the
+handoff is busy, retry this step with the same run ID after it finishes. When
 `OCTOPUS_PROJECT_PERSISTENCE=true`, save the host phase only after the current
 run has successfully started project Markdown.
 
@@ -125,16 +126,26 @@ if [[ "${OCTOPUS_PROJECT_PERSISTENCE:-false}" == true ]]; then
 fi
 
 # Read saved decisions before initialization can replace corrupt state.
+setup_status=0
 if ! prior_decisions=$("$state_manager" get_decisions all) ||
    ! "$state_manager" init_state ||
    ! prior_state=$("$state_manager" read_state) ||
-   ! prior_context=$(jq -r '.context' <<< "$prior_state") ||
-   ! "$state_manager" set_current_workflow "${workflow_args[@]}"; then
+   ! prior_context=$(jq -r '.context' <<< "$prior_state"); then
+  setup_status=1
+else
+  "$state_manager" set_current_workflow "${workflow_args[@]}" || setup_status=$?
+fi
+
+# A busy handoff can be retried. Leave it running and skip terminal cleanup.
+if [[ "$setup_status" -eq 75 ]]; then
+  exit "$setup_status"
+fi
+if [[ "$setup_status" -ne 0 ]]; then
   if [[ -n "${RUN_ID:-}" ]] && HANDOFF_STATE_FILE=$("$state_manager" handoff_path); then
     python3 "$OCTO_ROOT/scripts/helpers/discovery-handoff.py" fail-setup "$HANDOFF_STATE_FILE" "$RUN_ID" ||
       printf '%s\n' 'Could not mark the discovery setup failed.' >&2
   fi
-  exit 1
+  exit "$setup_status"
 fi
 
 # Display what you found (if any)

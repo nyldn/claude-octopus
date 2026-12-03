@@ -14,6 +14,10 @@ import sys
 import tempfile
 
 
+class HandoffBusyError(RuntimeError):
+    """The current handoff can be retried after its lock is released."""
+
+
 def project_root():
     """Use the same physical project override as state-manager.sh."""
     return Path(os.environ.get('OCTOPUS_STATE_PROJECT_ROOT') or os.getcwd()).resolve()
@@ -111,7 +115,7 @@ def locked(state_file, *, blocking=True):
         try:
             fcntl.flock(descriptor, operation)
         except BlockingIOError as error:
-            raise ValueError('discovery handoff is busy; retry setup after it finishes') from error
+            raise HandoffBusyError('discovery handoff is busy; retry setup after it finishes') from error
         yield directory / 'discovery-handoff.json', descriptor
     finally:
         os.close(descriptor)
@@ -384,6 +388,9 @@ def main():
             raise ValueError('expected locate WORKSPACE [LEGACY_STATE], begin/prepare/fail-setup STATE RUN, '
                              'start STATE RUN STAGED_HOST_JSON HOST_JSON, publish STATE RUN FILE, '
                              'snapshot STATE DIRECTORY, or discard STATE')
+    except HandoffBusyError as error:
+        print(f'Discovery handoff rejected: {error}', file=sys.stderr)
+        return os.EX_TEMPFAIL
     except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.CalledProcessError) as error:
         print('Discovery handoff rejected: ' + str(error), file=sys.stderr)
         return 1

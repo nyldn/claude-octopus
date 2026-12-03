@@ -705,22 +705,28 @@ synthesize_probe_results fixture 'Current question' 1
         handoff = Path(self.state_command('handoff_path').stdout.strip())
         record = handoff.read_bytes()
         before = host.read_bytes()
-        manager = str(self.engine.parent / 'state-manager.sh')
-        start = [manager, 'set_current_workflow', 'flow-discover', 'discover',
-                 '--start-discovery', 'discovery-setup']
         (self.engine.parent / 'octo-state.sh').symlink_to(ROOT / 'scripts/octo-state.sh')
+        env = dict(self.env, OCTO_ROOT=str(self.engine.parents[1]), RUN_ID='discovery-setup',
+                   OCTOPUS_PROJECT_PERSISTENCE='true')
 
-        with handoff.with_suffix('.lock').open('r+') as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
-            rejected = subprocess.run(start, cwd=self.home, env=self.env, text=True,
-                                      capture_output=True, timeout=5)
-            self.assert_rejected(rejected, 'discovery handoff is busy')
-            self.assertEqual(host.read_bytes(), before)
-            self.assertEqual(handoff.read_bytes(), record)
-            self.assertFalse((self.home / '.octo').exists())
-            self.state_command('update_metrics', 'phases_completed', '1')
+        for tree in ('skills', 'codex-skills'):
+            with self.subTest(tree=tree):
+                prepare = (ROOT / tree / 'flow-discover/references/prepare.md').read_text()
+                section = prepare.split('### STEP 3: Read Prior State', 1)[1]
+                setup = ['bash', '-c', re.search(r'```bash\n(.*?)\n```', section, re.S)[1]]
+                with handoff.with_suffix('.lock').open('r+') as lock:
+                    fcntl.flock(lock, fcntl.LOCK_EX)
+                    rejected = subprocess.run(setup, cwd=self.home, env=env, text=True,
+                                              capture_output=True, timeout=5)
+                    self.assertEqual(rejected.returncode, os.EX_TEMPFAIL, rejected.stderr)
+                    self.assertIn('discovery handoff is busy', rejected.stderr)
+                    self.assertEqual(host.read_bytes(), before)
+                    self.assertEqual(handoff.read_bytes(), record)
+                    self.assertFalse((self.home / '.octo').exists())
+                    self.state_command('update_metrics', 'phases_completed', '1')
+                before = host.read_bytes()
 
-        retried = subprocess.run(start, cwd=self.home, env=self.env, text=True,
+        retried = subprocess.run(setup, cwd=self.home, env=env, text=True,
                                  capture_output=True, timeout=15)
         self.assertEqual(retried.returncode, 0, retried.stderr)
         self.assertEqual(json.loads(host.read_text())['current_phase'], 'discover')

@@ -401,7 +401,7 @@ PYPUBLISH
 # A custom publisher receives the staged file and destination after validation
 # and backup, while the caller still holds the host state writer lock.
 atomic_write() {
-    local content="$1" corrupt_state="${2:-false}" temp_file archived_state=""
+    local content="$1" corrupt_state="${2:-false}" temp_file archived_state="" publication_status
     local -a publisher=(publish_state_file)
     if [[ $# -gt 2 ]]; then
         publisher=("${@:3}")
@@ -434,14 +434,15 @@ atomic_write() {
         rm -f "$temp_file"
         return 1
     fi
-    if ! "${publisher[@]}" "$temp_file" "$STATE_FILE"; then
+    "${publisher[@]}" "$temp_file" "$STATE_FILE" || {
+        publication_status=$?
         rm -f "$temp_file"
         # A retry needs only the original if publication left it in place.
         if [[ -n "$archived_state" ]] && cmp -s "$STATE_FILE" "$archived_state"; then
             rm -f "$archived_state"
         fi
-        return 1
-    fi
+        return "$publication_status"
+    }
 }
 
 publish_state_with_project_phase() {
@@ -491,7 +492,7 @@ set_current_workflow() (
     updated=$(read_state | jq --arg workflow "$workflow" --arg phase "$phase" \
         '.current_workflow = $workflow | .current_phase = $phase') || return 1
 
-    atomic_write "$updated" false "${publisher[@]}" || return 1
+    atomic_write "$updated" false "${publisher[@]}" || return $?
     success "Set current workflow to '$workflow', phase to '$phase'"
 )
 
@@ -946,6 +947,7 @@ Commands:
   set_current_workflow <workflow> [phase]     Set current workflow and phase
       [--start-project-phase]                Also start required Define, Develop or Deliver Markdown
       [--start-discovery RUN]                 Prepare opted-in Discovery under its handoff lock
+                                             Exit 75 if the handoff is busy. Retry the same run.
   write_decision <phase> <decision> <rationale> [commit]
                                               Record a decision
   write_blocker <description> <phase> [status]
