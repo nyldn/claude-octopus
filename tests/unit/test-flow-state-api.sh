@@ -1426,6 +1426,48 @@ if (
         cmp -s "$TEST_TMP_DIR/overflow-backup" "$backup"
 ); then test_pass; else test_fail "an overflowing execution-time total changed saved data"; fi
 
+test_case "Counter updates reject invalid saved values without replacing state or backup"
+if (
+    export OCTOPUS_WORKFLOW_STATE_DIR="$TEST_TMP_DIR/invalid-counters"
+    mkdir -p "$OCTOPUS_WORKFLOW_STATE_DIR" || exit 1
+    saved="$OCTOPUS_WORKFLOW_STATE_DIR/state.json"
+    backup="$saved.backup"
+    printf '{"older":true}\n' > "$OCTOPUS_WORKFLOW_STATE_DIR/original-backup" || exit 1
+    failures=0
+    for counter in phases_completed provider; do
+        for value in -1 0.5 true '"2"' '[]' '{}' 9007199254740991 1e25; do
+            jq -n --arg counter "$counter" --argjson value "$value" '
+                if $counter == "provider" then .metrics.provider_usage.codex = $value
+                else .metrics.phases_completed = $value end
+            ' > "$OCTOPUS_WORKFLOW_STATE_DIR/original" || exit 1
+            cp "$OCTOPUS_WORKFLOW_STATE_DIR/original" "$saved" &&
+                cp "$OCTOPUS_WORKFLOW_STATE_DIR/original-backup" "$backup" || exit 1
+            if "$state_manager" update_metrics "$counter" codex > "$OCTOPUS_WORKFLOW_STATE_DIR/out" 2>&1 ||
+               ! grep -Fq 'Expected an incrementable non-negative integer workflow metric' "$OCTOPUS_WORKFLOW_STATE_DIR/out" ||
+               ! cmp -s "$OCTOPUS_WORKFLOW_STATE_DIR/original" "$saved" ||
+               ! cmp -s "$OCTOPUS_WORKFLOW_STATE_DIR/original-backup" "$backup"; then
+                printf 'Invalid %s counter %s did not fail without writes\n' "$counter" "$value"
+                failures=$((failures + 1))
+            fi
+        done
+    done
+    [[ "$failures" -eq 0 ]]
+); then test_pass; else test_fail "counter update accepted invalid state or modified saved data"; fi
+
+test_case "Counter updates initialize missing legacy values and add exactly one"
+if (
+    export OCTOPUS_WORKFLOW_STATE_DIR="$TEST_TMP_DIR/legacy-counters"
+    mkdir -p "$OCTOPUS_WORKFLOW_STATE_DIR" || exit 1
+    saved="$OCTOPUS_WORKFLOW_STATE_DIR/state.json"
+    printf '{"legacy":true,"metrics":{"phases_completed":null}}\n' > "$saved" &&
+        "$state_manager" update_metrics phases_completed 1 >/dev/null &&
+        "$state_manager" update_metrics provider codex >/dev/null &&
+        "$state_manager" update_metrics phases_completed 1 >/dev/null &&
+        "$state_manager" update_metrics provider codex >/dev/null &&
+        jq -e '.legacy and .metrics.phases_completed == 2 and .metrics.provider_usage.codex == 2' "$saved" >/dev/null &&
+        jq -e '.metrics.phases_completed == 2 and .metrics.provider_usage.codex == 1' "$saved.backup" >/dev/null
+); then test_pass; else test_fail "legacy counter initialization or increment failed"; fi
+
 test_case "JSON state preserves an existing object and refuses to archive it if validation cannot run"
 valid_state="$TEST_TMP_DIR/valid-json-state"
 mkdir -p "$valid_state"
@@ -1484,7 +1526,7 @@ binaries.mkdir(parents=True)
 jq = binaries / "jq"
 jq.write_text("""#!/usr/bin/env bash
 set -e
-if [[ "${STATE_TEST_PAUSE:-0}" == 1 && "$1" == '.metrics.phases_completed += 1' ]]; then
+if [[ "${STATE_TEST_PAUSE:-0}" == 1 && "${!#}" == *'.metrics.phases_completed'* ]]; then
     "$STATE_TEST_REAL_JQ" "$@" > "$STATE_TEST_CONTROL/result"
     touch "$STATE_TEST_CONTROL/read"
     until [[ -e "$STATE_TEST_CONTROL/release" ]]; do sleep 0.02; done
