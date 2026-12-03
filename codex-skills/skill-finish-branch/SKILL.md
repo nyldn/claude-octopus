@@ -149,6 +149,7 @@ if [[ "$(git rev-parse --verify 'HEAD^{commit}')" != "$REVIEW_HEAD" ]]; then
   echo "Review incomplete: HEAD changed during review. Review the current committed range again." >&2
   exit 1
 fi
+printf 'REVIEW_HEAD=%s\n' "$REVIEW_HEAD"
 OCTO_BASH
 ```
 
@@ -288,7 +289,8 @@ Branch preserved for review process.
 #### Option 2: Merge Locally
 
 Use the base branch selected in Step 3 and the project test command from Step 1.
-If this runs in a fresh shell, set `BASE_BRANCH` to the selected base first.
+In a fresh shell, restore `BASE_BRANCH` and the exact `REVIEW_HEAD` printed
+by Step 2. If the feature branch has moved, review it again before merging.
 
 ```bash
 BASE_BRANCH=${BASE_BRANCH:-main}
@@ -300,12 +302,26 @@ if [[ -z "$FEATURE_BRANCH" || "$FEATURE_BRANCH" == "$BASE_BRANCH" ]]; then
   echo "Local merge stopped: check out the reviewed feature branch first." >&2
   return 1 2>/dev/null || exit 1
 fi
+FEATURE_REF="refs/heads/$FEATURE_BRANCH"
+: "${REVIEW_HEAD:?Restore the reviewed commit printed by Step 2}"
+if [[ "$(git rev-parse --verify "$FEATURE_REF^{commit}")" != "$REVIEW_HEAD" ]]; then
+  echo "Local merge stopped: the feature branch differs from the reviewed commit." >&2
+  return 1 2>/dev/null || exit 1
+fi
 
 git switch -- "$BASE_BRANCH" || { return 1 2>/dev/null || exit 1; }
 git pull origin "$BASE_BRANCH" || { return 1 2>/dev/null || exit 1; }
-git merge "refs/heads/$FEATURE_BRANCH" || { return 1 2>/dev/null || exit 1; }
+if [[ "$(git rev-parse --verify "$FEATURE_REF^{commit}")" != "$REVIEW_HEAD" ]]; then
+  echo "Local merge stopped: the feature branch changed while updating the base." >&2
+  return 1 2>/dev/null || exit 1
+fi
+git merge "$REVIEW_HEAD" || { return 1 2>/dev/null || exit 1; }
 
 npm test || { return 1 2>/dev/null || exit 1; }  # Or the test command from Step 1.
+if [[ "$(git rev-parse --verify "$FEATURE_REF^{commit}")" != "$REVIEW_HEAD" ]]; then
+  echo "Merged and tested the reviewed commit. The feature branch changed and was kept." >&2
+  return 1 2>/dev/null || exit 1
+fi
 git branch -d -- "$FEATURE_BRANCH" || { return 1 2>/dev/null || exit 1; }
 ```
 

@@ -173,7 +173,7 @@ import tempfile
 
 root = Path(sys.argv[1])
 env = {key: value for key, value in os.environ.items()
-       if not key.startswith('GIT_') and key != 'BASE_BRANCH'}
+       if not key.startswith('GIT_') and key not in ('BASE_BRANCH', 'REVIEW_HEAD')}
 env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1',
            GIT_AUTHOR_NAME='Fixture', GIT_AUTHOR_EMAIL='fixture@example.invalid',
            GIT_COMMITTER_NAME='Fixture', GIT_COMMITTER_EMAIL='fixture@example.invalid')
@@ -184,7 +184,9 @@ for tree in ('skills', '.claude/skills', 'codex-skills'):
     local_merge = text.split('#### Option 2: Merge Locally', 1)[1]
     recipe = re.search(r'```bash\n(.*?)\n```', local_merge, re.S)[1]
     for scenario in ('detached', 'already on base', 'checkout failed', 'pull failed',
-                     'merge conflict', 'tests failed', 'success', 'selected base'):
+                     'merge conflict', 'tests failed', 'success', 'selected base',
+                     'missing review', 'changed before merge', 'changed during pull',
+                     'changed during tests'):
         with tempfile.TemporaryDirectory(prefix='branch-merge-', dir=sys.argv[2]) as tmp:
             temporary = Path(tmp)
             project = temporary / 'project'
@@ -211,6 +213,15 @@ for tree in ('skills', '.claude/skills', 'codex-skills'):
             source.write_text('feature\n')
             git('commit', '-qam', 'feature')
             feature = git('rev-parse', 'HEAD').stdout.strip()
+            if scenario != 'missing review':
+                recipe_env = dict(recipe_env, REVIEW_HEAD=feature)
+            changed = scenario.startswith('changed ')
+            if changed:
+                source.write_text('unreviewed feature change\n')
+                git('commit', '-qam', 'unreviewed feature change')
+                newer = git('rev-parse', 'HEAD').stdout.strip()
+                if scenario != 'changed before merge':
+                    git('reset', '--hard', feature)
             if scenario == 'detached':
                 git('checkout', '-q', '--detach')
             elif scenario == 'already on base':
@@ -228,7 +239,11 @@ for tree in ('skills', '.claude/skills', 'codex-skills'):
 
             before = git('rev-parse', 'HEAD').stdout.strip()
             test_status = 17 if scenario == 'tests failed' else 0
-            stub = f'npm() {{ printf "ran-tests\\n"; return {test_status}; }}'
+            during_tests = f'git update-ref refs/heads/feature {newer} || return 1; ' if scenario == 'changed during tests' else ''
+            stub = f'npm() {{ printf "ran-tests\\n"; {during_tests}return {test_status}; }}'
+            if scenario == 'changed during pull':
+                stub += ('\ngit() { command git "$@" || return $?; '
+                         f'if [[ $1 == pull ]]; then command git update-ref refs/heads/feature {newer}; fi; }}')
             result = subprocess.run(['bash', '-c', stub + '\n' + recipe + '\nprintf "completed\\n"'],
                                     cwd=project, env=recipe_env, text=True, capture_output=True, timeout=15)
             current = git('rev-parse', 'HEAD').stdout.strip()
@@ -240,6 +255,13 @@ for tree in ('skills', '.claude/skills', 'codex-skills'):
             if scenario in ('success', 'selected base'):
                 valid = result.returncode == 0 and ran_tests and completed and not saved_feature
                 valid = valid and current_branch == base_branch and current == feature
+            elif changed or scenario == 'missing review':
+                expected_branch = 'feature' if scenario in ('missing review', 'changed before merge') else 'main'
+                expected_head = (before if expected_branch == 'feature'
+                                 else feature if scenario == 'changed during tests' else base)
+                valid = (result.returncode != 0 and not completed and current_branch == expected_branch
+                         and current == expected_head and saved_feature == (newer if changed else feature)
+                         and ran_tests == (scenario == 'changed during tests'))
             else:
                 valid = result.returncode != 0 and not completed and saved_feature == feature
                 valid = valid and ran_tests == (scenario == 'tests failed')
@@ -259,7 +281,7 @@ for tree in ('skills', '.claude/skills', 'codex-skills'):
 if failures:
     print('\n'.join(failures), file=sys.stderr)
     sys.exit(1)
-print('24 production local merge controls passed')
+print('36 production local merge controls passed')
 PY_MERGE
 then
     test_pass
