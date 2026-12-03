@@ -184,6 +184,18 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                             valid = valid and stopped.returncode != 0 and message in stopped.stderr
                     if scenario == 'roadmap only':
                         valid = valid and (state.parent / 'ROADMAP.md').read_text() == 'existing roadmap\n'
+                    if scenario in ('missing state', 'roadmap only'):
+                        workflow = Path(env['OCTOPUS_WORKFLOW_STATE_DIR'])
+                        workflow.mkdir()
+                        saved = workflow / 'state.json'
+                        saved.write_text('{"current_phase":"define","decisions":[]}\n')
+                        before = saved.read_bytes()
+                        admission = subprocess.run(['bash', '-euc' if strict else '-c', start],
+                                                   cwd=cwd, env=env, capture_output=True,
+                                                   text=True, timeout=10)
+                        valid = (valid and admission.returncode != 0
+                                 and 'Develop project state is missing' in admission.stderr
+                                 and saved.read_bytes() == before and not state.exists())
                     if not valid:
                         failures.append(f'{tree}: {scenario}, nested={nested}, strict={strict}, '
                                         f'exit={result.returncode}, tags={git("tag")!r}')

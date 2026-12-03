@@ -169,8 +169,9 @@ Provider Availability:
 
 **Before executing the workflow, read any prior context:**
 Resolve the project root and validate saved decisions and prior context before
-updating the phase. When project Markdown is present, stop if its phase cannot
-be verified or updated. A later project phase is preserved.
+updating the phase. Projects with persistence enabled, project state, or a
+roadmap require a regular `.octo/STATE.md`. Stop if its phase cannot be verified
+or updated. A later project phase is preserved.
 
 ```bash
 plugin_root="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
@@ -187,6 +188,11 @@ if [[ -f ".octo/STATE.md" ]]; then
     echo "⚠️ Warning: Define phase not marked complete. Consider completing it first."
   fi
   project_markdown=true
+elif [[ "${OCTOPUS_PROJECT_PERSISTENCE:-false}" == true ||
+        -e ".octo/STATE.md" || -L ".octo/STATE.md" ||
+        -e ".octo/ROADMAP.md" || -L ".octo/ROADMAP.md" ]]; then
+  printf '%s\n' 'Develop project state is missing or is not a regular file: .octo/STATE.md' >&2
+  exit 1
 fi
 
 # Read saved decisions before initialization can replace corrupt state.
