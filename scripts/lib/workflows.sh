@@ -43,19 +43,39 @@ if ! type write_agent_result_prompt >/dev/null 2>&1; then
     unset _octo_result_file_lib
 fi
 
-# Explicit file input replaces the perspective positional argument for this command.
+# Pass the remaining positionals so the file option can reject a second source.
+probe_single_read_original_prompt_file() {
+    local prompt_file="$1"
+    if [[ $# -gt 1 ]]; then
+        printf '%s\n' 'Error: specify the original prompt as text or a file' >&2
+        return 1
+    fi
+    if [[ ! -f "$prompt_file" || ! -r "$prompt_file" ]] || ! cat -- "$prompt_file"; then
+        printf '%s\n' 'Error: --original-prompt-file requires a readable regular file' >&2
+        return 1
+    fi
+    # Protect trailing newlines from command substitution.
+    printf '.'
+}
+
+# Explicit file inputs replace the corresponding positional arguments.
 probe_single_cli() {
     local perspective_file="" perspective_mode=positional perspective="" output_dir="${RESULTS_DIR:-}"
-    local agent_type task_id original_prompt=""
+    local agent_type task_id original_prompt original_prompt_file="" file_arg
     local -a args=()
     while [[ $# -gt 0 ]]; do
         case "$1" in
-            --perspective-file)
-                if [[ -z "${2:-}" || "${2:-}" == --* || -n "$perspective_file" ]]; then
-                    printf '%s\n' 'Error: --perspective-file requires one explicit file argument' >&2
+            --perspective-file|--original-prompt-file)
+                if [[ "$1" == --perspective-file ]]; then
+                    file_arg=perspective_file
+                else
+                    file_arg=original_prompt_file
+                fi
+                if [[ -z "${2:-}" || "${2:-}" == --* || -n "${!file_arg}" ]]; then
+                    printf 'Error: %s requires one explicit file argument\n' "$1" >&2
                     return 1
                 fi
-                perspective_file="$2"
+                printf -v "$file_arg" '%s' "$2"
                 shift 2
                 ;;
             --output-dir)
@@ -77,15 +97,22 @@ probe_single_cli() {
             return 1
         }
         [[ "$perspective" =~ [^[:space:]] ]] || { printf '%s\n' 'Error: --perspective-file contains no perspective text' >&2; return 1; }
-        agent_type="$1"; task_id="$2"; original_prompt="${3:-}"
+        agent_type="$1"; task_id="$2"
+        shift 2
         perspective_mode="file"
     else
         [[ $# -ge 3 ]] || {
-            printf '%s\n' 'Usage: probe-single <agent_type> <perspective> <task_id> [original_prompt] [--output-dir <dir>]' \
-                '       probe-single <agent_type> --perspective-file <file> <task_id> [original_prompt] [--output-dir <dir>]' >&2
+            printf '%s\n' 'Usage: probe-single <agent_type> <perspective> <task_id> [original_prompt | --original-prompt-file <file>] [--output-dir <dir>]' \
+                '       probe-single <agent_type> --perspective-file <file> <task_id> [original_prompt | --original-prompt-file <file>] [--output-dir <dir>]' >&2
             return 1
         }
-        agent_type="$1"; perspective="$2"; task_id="$3"; original_prompt="${4:-}"
+        agent_type="$1"; perspective="$2"; task_id="$3"
+        shift 3
+    fi
+    original_prompt="${1:-}"
+    if [[ -n "$original_prompt_file" ]]; then
+        original_prompt=$(probe_single_read_original_prompt_file "$original_prompt_file" "$@") || return 1
+        original_prompt="${original_prompt%.}"
     fi
     RESULTS_DIR="$output_dir"
     probe_single_agent "$agent_type" "$perspective" "$task_id" "$original_prompt" "$perspective_mode"

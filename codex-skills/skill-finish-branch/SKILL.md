@@ -149,6 +149,7 @@ if [[ "$(git rev-parse --verify 'HEAD^{commit}')" != "$REVIEW_HEAD" ]]; then
   echo "Review incomplete: HEAD changed during review. Review the current committed range again." >&2
   exit 1
 fi
+printf 'REVIEW_HEAD=%s\n' "$REVIEW_HEAD"
 OCTO_BASH
 ```
 
@@ -288,7 +289,8 @@ Branch preserved for review process.
 #### Option 2: Merge Locally
 
 Use the base branch selected in Step 3 and the project test command from Step 1.
-If this runs in a fresh shell, set `BASE_BRANCH` to the selected base first.
+In a fresh shell, restore `BASE_BRANCH` and the exact `REVIEW_HEAD` printed
+by Step 2. If the feature branch has moved, review it again before merging.
 
 ```bash
 BASE_BRANCH=${BASE_BRANCH:-main}
@@ -300,18 +302,74 @@ if [[ -z "$FEATURE_BRANCH" || "$FEATURE_BRANCH" == "$BASE_BRANCH" ]]; then
   echo "Local merge stopped: check out the reviewed feature branch first." >&2
   return 1 2>/dev/null || exit 1
 fi
+FEATURE_REF="refs/heads/$FEATURE_BRANCH"
+: "${REVIEW_HEAD:?Restore the reviewed commit printed by Step 2}"
+if [[ "$(git rev-parse --verify "$FEATURE_REF^{commit}")" != "$REVIEW_HEAD" ]]; then
+  echo "Local merge stopped: the feature branch differs from the reviewed commit." >&2
+  return 1 2>/dev/null || exit 1
+fi
 
 git switch -- "$BASE_BRANCH" || { return 1 2>/dev/null || exit 1; }
 git pull origin "$BASE_BRANCH" || { return 1 2>/dev/null || exit 1; }
-git merge "refs/heads/$FEATURE_BRANCH" || { return 1 2>/dev/null || exit 1; }
+if [[ "$(git rev-parse --verify "$FEATURE_REF^{commit}")" != "$REVIEW_HEAD" ]]; then
+  echo "Local merge stopped: the feature branch changed while updating the base." >&2
+  return 1 2>/dev/null || exit 1
+fi
+git merge "$REVIEW_HEAD" || { return 1 2>/dev/null || exit 1; }
 
 npm test || { return 1 2>/dev/null || exit 1; }  # Or the test command from Step 1.
-git branch -d -- "$FEATURE_BRANCH" || { return 1 2>/dev/null || exit 1; }
+if ! git merge-base --is-ancestor "$REVIEW_HEAD" "refs/heads/$BASE_BRANCH"; then
+  echo "Kept the feature branch because the base no longer contains the reviewed commit." >&2
+  return 1 2>/dev/null || exit 1
+fi
+worktrees=$(git worktree list --porcelain) || { return 1 2>/dev/null || exit 1; }
+if grep -Fqx -- "branch $FEATURE_REF" <<< "$worktrees"; then
+  echo "Kept the feature branch because it is checked out in a worktree." >&2
+  return 1 2>/dev/null || exit 1
+fi
+# Git lists rebasing and bisecting worktrees as detached. Check the operation's
+# branch records in the primary and linked worktree administration directories.
+common_git_dir=$(git rev-parse --git-common-dir) || { return 1 2>/dev/null || exit 1; }
+for worktree_git_dir in "$common_git_dir" "$common_git_dir"/worktrees/*; do
+  for operation in rebase-apply/head-name rebase-merge/head-name rebase-merge/update-refs BISECT_START; do
+    operation_file="$worktree_git_dir/$operation"
+    [[ -e "$operation_file" || -L "$operation_file" ]] || continue
+    operation_branch="$FEATURE_REF"
+    if [[ "$operation" == BISECT_START ]]; then
+      operation_branch="$FEATURE_BRANCH"
+    fi
+    if grep -Fqx -- "$operation_branch" "$operation_file"; then
+      echo "Kept the feature branch because an active rebase or bisect uses it." >&2
+      return 1 2>/dev/null || exit 1
+    elif [[ $? != 1 ]]; then
+      echo "Kept the feature branch because its worktree operation state could not be read." >&2
+      return 1 2>/dev/null || exit 1
+    fi
+  done
+done
+# Compare and delete in one ref update so a newer tip is kept even if it tracks a newer upstream.
+if ! git update-ref --no-deref -d "$FEATURE_REF" "$REVIEW_HEAD"; then
+  echo "Merged and tested the reviewed commit. Could not delete the reviewed feature ref." >&2
+  return 1 2>/dev/null || exit 1
+fi
+
+# Ref deletion leaves the branch's tracking configuration in the repository.
+branch_config="branch.$FEATURE_BRANCH"
+config_keys=$(git config --local --name-only --list) || { return 1 2>/dev/null || exit 1; }
+if sed 's/\.[^.]*$//' <<< "$config_keys" | grep -Fqx -- "$branch_config"; then
+  if git show-ref --verify --quiet "$FEATURE_REF"; then
+    echo "Kept the configuration because the feature branch was recreated." >&2
+    return 1 2>/dev/null || exit 1
+  fi
+  git config --local --remove-section "$branch_config" || { return 1 2>/dev/null || exit 1; }
+fi
 ```
 
 If a command fails, report the current branch and Git status. Keep the feature
 branch and leave any in-progress merge or local merge commit available for recovery.
 If only deletion failed, report the completed merge and the retained branch.
+If configuration cleanup failed after deletion, report the deleted ref and the
+remaining configuration.
 
 **Report after merge, tests, and branch deletion succeed:**
 ```

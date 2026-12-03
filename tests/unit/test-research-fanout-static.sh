@@ -126,6 +126,66 @@ else
     test_fail "expected agent-summary gate before synthesis"
 fi
 
+test_case "Discover passes both prompt files to probe-single on Claude and Codex"
+if python3 - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY'
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+project, fixture = map(Path, sys.argv[1:])
+root = fixture / "plugin's test path"
+script = root / "scripts/orchestrate.sh"
+script.parent.mkdir(parents=True)
+script.write_text('''
+[[ "$1" == --research-run && "$2" == "$RUN_ID" && "$3" == probe-single ]] || exit 99
+shift 3
+source "$WORKFLOWS"
+probe_single_agent() {
+    python3 -c 'import json, sys; print(json.dumps(sys.argv[1:]))' "$@"
+}
+probe_single_cli "$@"
+''')
+perspective_file = fixture / "seat's perspective.txt"
+original_file = fixture / "original question.txt"
+env = dict(os.environ, OCTO_RESEARCH_ROOT=str(root), RUN_ID='fixture-run',
+           AGENT_TYPE='codex', TASK_ID='fixture-task', PERSPECTIVE_FILE=str(perspective_file),
+           ORIGINAL_PROMPT_FILE=str(original_file), WORKFLOWS=str(project / 'scripts/lib/workflows.sh'))
+
+for tree in ('skills', 'codex-skills'):
+    reference = (project / tree / 'flow-discover/references/dispatch.md').read_text()
+    recipe = next(block for block in re.findall(r'```bash\n(.*?)\n```', reference, re.S)
+                  if 'probe-single' in block)
+    for perspective, original in [("Compare the team's options.\nInclude café examples.",
+                                   "What's the state of React server components?\nDetails, please.\n"),
+                                  ('--output-dir', '--dry-run')]:
+        perspective_file.write_text(perspective, encoding='utf-8')
+        original_file.write_text(original, encoding='utf-8')
+        result = subprocess.run(['bash', '-c', recipe], env=env, check=True,
+                                capture_output=True, text=True, timeout=10)
+        assert json.loads(result.stdout) == ['codex', perspective, 'fixture-task', original, 'file'], tree
+
+    original_file.unlink()
+    missing = subprocess.run(['bash', '-c', recipe], env=env, capture_output=True, text=True, timeout=10)
+    assert missing.returncode == 1 and not missing.stdout, tree
+    assert '--original-prompt-file requires a readable regular file' in missing.stderr, tree
+
+original_file.write_text('Question from file.', encoding='utf-8')
+duplicate = subprocess.run(['bash', str(script), '--research-run', env['RUN_ID'], 'probe-single',
+                            'codex', 'perspective', 'fixture-task', 'positional question',
+                            '--original-prompt-file', str(original_file)],
+                           env=env, capture_output=True, text=True, timeout=10)
+assert duplicate.returncode == 1 and not duplicate.stdout
+assert 'specify the original prompt as text or a file' in duplicate.stderr
+PY
+then
+    test_pass
+else
+    test_fail "Discover changed the prompt text or dispatched without an unambiguous input"
+fi
+
 test_case "probe progress display receives actual provider roster"
 workflows_lib="$(<"$PROJECT_ROOT/scripts/lib/workflows.sh")"
 session_lib="$(<"$PROJECT_ROOT/scripts/lib/session.sh")"
