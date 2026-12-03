@@ -650,6 +650,42 @@ synthesize_probe_results fixture 'Current question' 1
         sidecar = Path(self.state_command('handoff_path').stdout.strip()).parent / 'discovery-handoff.json'
         self.assertEqual(json.loads(sidecar.read_text())['run_id'], assignments['RUN_ID'])
 
+    def test_discovery_setup_failure_does_not_start_project_phase(self):
+        """A failed host phase write retires this run before project preparation."""
+        self.state_command('init_state')
+        (self.engine.parent / 'octo-state.sh').symlink_to(ROOT / 'scripts/octo-state.sh')
+        host_state = Path(self.state_command('state_path').stdout.strip())
+        host_state.with_suffix('.json.backup').mkdir()
+        saved_host = host_state.read_bytes()
+        handoff = Path(self.state_command('handoff_path').stdout.strip()).parent / 'discovery-handoff.json'
+
+        for tree in ('skills', 'codex-skills'):
+            with self.subTest(tree=tree):
+                self.handoff_command('begin', 'discovery-setup')
+                env = dict(self.env, OCTO_ROOT=str(self.engine.parents[1]), RUN_ID='discovery-setup',
+                           OCTOPUS_PROJECT_PERSISTENCE='true')
+                prepare = (ROOT / tree / 'flow-discover/references/prepare.md').read_text()
+                section = prepare.split('### STEP 3: Read Prior State', 1)[1]
+                setup = re.search(r'```bash\n(.*?)\n```', section, re.S)[1]
+                result = subprocess.run(['bash', '-c', setup], cwd=self.home, env=env,
+                                        text=True, capture_output=True, timeout=15)
+                self.assert_rejected(result, 'State backup destination is not a regular file')
+                self.assertEqual(host_state.read_bytes(), saved_host)
+                self.assertFalse((self.home / '.octo').exists())
+                record = json.loads(handoff.read_text())
+                self.assertEqual(record['run_id'], 'discovery-setup')
+                self.assertEqual(record['status'], 'failed')
+                self.assertIsNone(record['artifact'])
+
+    def test_superseded_setup_cannot_fail_the_current_discovery(self):
+        self.handoff_command('begin', 'discovery-old')
+        self.handoff_command('begin', 'discovery-new')
+        handoff = Path(self.state_command('handoff_path').stdout.strip()).parent / 'discovery-handoff.json'
+        current = handoff.read_bytes()
+        self.assert_rejected(self.handoff_command('fail-setup', 'discovery-old', check=False),
+                             'another discovery superseded this run')
+        self.assertEqual(handoff.read_bytes(), current)
+
     def test_begin_invalidates_research_before_opt_in_preparation_failure(self):
         """A failed project write cannot leave the preceding research selectable."""
         artifact = self.home / '.claude-octopus/results/probe-synthesis-discovery-a.md'
@@ -666,7 +702,8 @@ synthesize_probe_results fixture 'Current question' 1
         state.write_text('#!/bin/sh\nexit 42\n')
         state.chmod(0o755)
         prepare = (ROOT / 'skills/flow-discover/references/prepare.md').read_text()
-        block = re.search(r'```bash\n(.*?)\n```', prepare, re.S).group(1)
+        section = prepare.split('### STEP 3: Read Prior State', 1)[1]
+        block = re.search(r'```bash\n(.*?)\n```', section, re.S).group(1)
         env['OCTOPUS_PROJECT_PERSISTENCE'] = 'true'
         prepared = subprocess.run(['bash', '-c', block], cwd=self.home, env=env, text=True, capture_output=True)
         self.assertNotEqual(prepared.returncode, 0)

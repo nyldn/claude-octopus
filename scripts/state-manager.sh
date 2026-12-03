@@ -389,6 +389,7 @@ PY
 # Atomic write helper (prevents corruption)
 atomic_write() {
     local content="$1" corrupt_state="${2:-false}" temp_file archived_state=""
+    local -a before_publish=("${@:3}")
     if [[ "$corrupt_state" != true && -f "$STATE_FILE" && ( -e "$BACKUP_FILE" || -L "$BACKUP_FILE" ) ]]; then
         if [[ -L "$BACKUP_FILE" || ! -f "$BACKUP_FILE" ]]; then
             printf 'ERROR: State backup destination is not a regular file: %s\n' "$BACKUP_FILE" >&2
@@ -417,6 +418,10 @@ atomic_write() {
         rm -f "$temp_file"
         return 1
     fi
+    if [[ $# -gt 2 ]] && ! "${before_publish[@]}"; then
+        rm -f "$temp_file"
+        return 1
+    fi
     if ! python3 -I - "$temp_file" "$STATE_FILE" <<'PYPUBLISH'
 import os
 import sys
@@ -440,6 +445,19 @@ PYPUBLISH
 set_current_workflow() (
     local workflow="$1"
     local phase="${2:-null}"
+    local project_phase="" position="" script_dir
+
+    if [[ $# -gt 2 ]]; then
+        [[ $# -eq 3 && "$3" == "--start-project-phase" ]] ||
+            error "Usage: set_current_workflow <workflow> [phase] [--start-project-phase]"
+        case "$workflow:$phase" in
+            flow-define:define) project_phase=2; position="Definition" ;;
+            flow-develop:develop) project_phase=3; position="Development" ;;
+            flow-deliver:deliver) project_phase=4; position="Delivery" ;;
+            *) error "No project phase start for workflow '$workflow', phase '$phase'" ;;
+        esac
+        script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P) || return 1
+    fi
 
     state_writer_lock || return 1
 
@@ -447,7 +465,15 @@ set_current_workflow() (
     updated=$(read_state | jq --arg workflow "$workflow" --arg phase "$phase" \
         '.current_workflow = $workflow | .current_phase = $phase') || return 1
 
-    atomic_write "$updated" || return 1
+    if [[ -n "$project_phase" ]]; then
+        # Prepare the JSON and its recovery file before starting the required
+        # project phase. Publish the host phase only if the project write succeeds.
+        atomic_write "$updated" false "$script_dir/octo-state.sh" update_state \
+            --phase "$project_phase" --max-current-phase "$project_phase" \
+            --position "$position" --status in_progress || return 1
+    else
+        atomic_write "$updated" || return 1
+    fi
     success "Set current workflow to '$workflow', phase to '$phase'"
 )
 
@@ -903,6 +929,7 @@ Commands:
   handoff_path                                Resolve stable discovery state, adopting legacy records
   get_current_workflow                        Get current workflow
   set_current_workflow <workflow> [phase]     Set current workflow and phase
+      [--start-project-phase]                Also start required Define, Develop or Deliver Markdown
   write_decision <phase> <decision> <rationale> [commit]
                                               Record a decision
   write_blocker <description> <phase> [status]

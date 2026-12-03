@@ -166,13 +166,10 @@ define_context=$("$state_manager" get_context "define") || exit 1
 develop_context=$("$state_manager" get_context "develop") || exit 1
 
 "$state_manager" init_state || exit 1
-"$state_manager" set_current_workflow "flow-deliver" "deliver" || exit 1
 if [[ "$project_markdown" == true ]]; then
-  "$project_state_tool" update_state \
-    --max-current-phase 4 \
-    --phase 4 \
-    --position "Delivery" \
-    --status "in_progress" || exit 1
+  "$state_manager" set_current_workflow "flow-deliver" "deliver" --start-project-phase || exit 1
+else
+  "$state_manager" set_current_workflow "flow-deliver" "deliver" || exit 1
 fi
 
 # Display what you found (validation needs full context)

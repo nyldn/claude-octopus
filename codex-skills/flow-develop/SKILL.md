@@ -201,13 +201,10 @@ discover_context=$("$state_manager" get_context "discover") || exit 1
 define_context=$("$state_manager" get_context "define") || exit 1
 
 "$state_manager" init_state || exit 1
-"$state_manager" set_current_workflow "flow-develop" "develop" || exit 1
 if [[ "$project_markdown" == true ]]; then
-  "$project_state_tool" update_state \
-    --max-current-phase 3 \
-    --phase 3 \
-    --position "Development" \
-    --status "in_progress" || exit 1
+  "$state_manager" set_current_workflow "flow-develop" "develop" --start-project-phase || exit 1
+else
+  "$state_manager" set_current_workflow "flow-develop" "develop" || exit 1
 fi
 
 # Display what you found (if any)

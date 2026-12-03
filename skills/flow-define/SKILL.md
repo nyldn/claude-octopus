@@ -54,7 +54,7 @@ contribution, and vote distinct.
 
 Check whether `.octo/STATE.md` marks the Discover phase complete.
 If the Markdown state file exists, Read Prior State records Definition
-as in progress after the JSON phase record is saved.
+as in progress in both state files.
 
 ```bash
 # Verify Discover phase is complete
@@ -152,7 +152,7 @@ ${provider_availability}
 ### STEP 2: Read Prior State
 
 **Before executing the workflow, read any prior context:**
-If reading decisions, initializing state, or saving the current phase fails,
+If reading decisions, initializing state, or saving either phase record fails,
 report the error and stop the workflow. If project Markdown already records
 a later phase, keep that phase and stop before writing host state.
 Keep the printed `DEFINE_PROJECT_PERSISTENCE` value with this run. Restore
@@ -185,16 +185,10 @@ fi
 # Initialize state if needed
 "$state_manager" init_state || exit 1
 
-# Set current workflow
-"$state_manager" set_current_workflow "flow-define" "define" || exit 1
-
-# Update the optional phase record. The helper reports any write error.
 if [[ -f ".octo/STATE.md" ]]; then
-  "$project_state_tool" update_state \
-    --max-current-phase 2 \
-    --phase 2 \
-    --position "Definition" \
-    --status "in_progress" || true
+  "$state_manager" set_current_workflow "flow-define" "define" --start-project-phase || exit 1
+else
+  "$state_manager" set_current_workflow "flow-define" "define" || exit 1
 fi
 
 printf 'DEFINE_PROJECT_PERSISTENCE=%s\n' "$DEFINE_PROJECT_PERSISTENCE"
@@ -899,7 +893,7 @@ if [[ "$DEFINE_PROJECT_PERSISTENCE" == true || "${OCTOPUS_PROJECT_PERSISTENCE:-f
   "$project_state_tool" check_current_phase 2 || exit 1
 
   "$project_state_tool" update_roadmap \
-    --from-synthesis "$SYNTHESIS_FILE" || exit 1
+    --from-synthesis "$SYNTHESIS_FILE" --max-current-phase 2 || exit 1
 
   "$project_state_tool" update_state \
     --max-current-phase 2 \

@@ -402,8 +402,8 @@ from pathlib import Path
 import re
 import sys
 text = Path(sys.argv[1]).read_text()
-for name, title in (("pre", "Pre-Discovery: Optional Project Persistence"), ("post", "Post-Discovery: State Update")):
-    section = text.split("## " + title, 1)[1].split("\n## ", 1)[0]
+for name, heading in (("pre", "### STEP 3: Read Prior State"), ("post", "## Post-Discovery: State Update")):
+    section = text.split(heading, 1)[1]
     block = re.search(r"```bash\n(.*?)\n```", section, re.S).group(1)
     block = block.replace('"${HOME}/.claude-octopus/plugin/scripts/octo-state.sh"', '"' + sys.argv[2] + '"')
     block = block.replace('"${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/octo-state.sh"', '"' + sys.argv[2] + '"')
@@ -474,8 +474,10 @@ if (
     [[ -z "$(find .octo/phases -name 'phase-1-summary.md.tmp.*' -print)" ]]
 ); then test_pass; else test_fail "failed discovery persistence changed prior artifacts or recorded completion"; fi
 
-test_case "TERM to the public CLI PID cancels roadmap publication and cleans its temporary file"
-if python3 - "$STATE" "$TEST_TMP_DIR" <<'PY'
+test_case "TERM to the public CLI PID cancels guarded and unguarded roadmap publication"
+if (
+    for roadmap_mode in guarded unguarded; do
+        python3 - "$STATE" "$TEST_TMP_DIR" "$roadmap_mode" <<'PY' || exit 1
 from pathlib import Path
 import os
 import shutil
@@ -483,7 +485,10 @@ import signal
 import subprocess
 import sys
 import time
-state, base = sys.argv[1], Path(sys.argv[2])
+state, base, mode = sys.argv[1], Path(sys.argv[2]), sys.argv[3]
+source = base / 'synthesis.md'
+base = base / mode
+base.mkdir()
 project, shim = base / 'public-signal-project', base / 'interrupt-bin'
 project.mkdir(); shim.mkdir()
 subprocess.run([state, 'init_project'], cwd=project, stdout=subprocess.DEVNULL, check=True)
@@ -498,7 +503,10 @@ awk.chmod(0o755)
 env = dict(os.environ, PATH=str(shim) + os.pathsep + os.environ['PATH'],
            OCTO_TEST_AWK_READY=str(ready), OCTO_TEST_AWK_RELEASE=str(release),
            OCTO_TEST_REAL_AWK=shutil.which('awk'))
-process = subprocess.Popen([state, 'update_roadmap', '--from-synthesis', str(base / 'synthesis.md')],
+command = [state, 'update_roadmap', '--from-synthesis', str(source)]
+if mode == 'guarded':
+    command.extend(['--max-current-phase', '2'])
+process = subprocess.Popen(command,
                            cwd=project, env=env, start_new_session=True,
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
 try:
@@ -521,7 +529,8 @@ finally:
     except ProcessLookupError: pass
     process.wait(timeout=5)
 PY
-then test_pass; else test_fail "public-PID cancellation failed to preserve the roadmap"; fi
+    done
+); then test_pass; else test_fail "public-PID cancellation failed to preserve the roadmap"; fi
 
 
 test_case "Markdown state export preserves the previous report when saved JSON is invalid"
@@ -1624,7 +1633,7 @@ if (
         [[ ! -s "$query_state/out" ]]
 ); then test_pass; else test_fail "decision queries did not preserve their output contract"; fi
 
-test_case "Workflow recipes validate decisions and save JSON before advancing the phase"
+test_case "Workflow recipes validate decisions and reject failed phase writes"
 if (
     fixture="$TEST_TMP_DIR/decision-recipes"
     mkdir -p "$fixture/state" "$fixture/project" "$fixture/json-only" || exit 1
@@ -1736,21 +1745,19 @@ if (
 
                 cp "$fixture/unsupported.md" .octo/STATE.md &&
                     printf '%s\n' "$valid" > "$saved" || exit 1
-                expected_exit=1
-                expected_phase=previous
-                if [[ "$phase" == define ]]; then
-                    expected_exit=0
-                    expected_phase=define
-                fi
                 entry_exit=0
                 "$BASH" "$fixture/recipe.sh" > "$fixture/out" 2> "$fixture/err" || entry_exit=$?
-                if [[ "$entry_exit" -ne "$expected_exit" ]] ||
+                if [[ "$entry_exit" -eq 0 ]] ||
                     ! grep -Fq 'Unsupported history format: newer-format' "$fixture/err" ||
                     ! cmp -s "$fixture/unsupported.md" .octo/STATE.md ||
-                    ! jq -e --arg phase "$expected_phase" '.current_phase == $phase' "$saved" >/dev/null; then
-                    printf '%s %s recipe mishandled an optional Markdown write failure\n' "$host" "$phase"
+                    [[ "$(cat "$saved")" != "$valid" ]]; then
+                    printf '%s %s recipe advanced despite a required Markdown write failure\n' "$host" "$phase"
                     exit 1
                 fi
+                cp "$fixture/before.md" .octo/STATE.md &&
+                    "$BASH" "$fixture/recipe.sh" > "$fixture/out" 2> "$fixture/err" &&
+                    jq -e --arg phase "$phase" '.current_phase == $phase' "$saved" >/dev/null &&
+                    grep -Fxq "**Current Phase:** $expected_markdown_phase" .octo/STATE.md || exit 1
             fi
         done
     done

@@ -333,4 +333,55 @@ if failures:
     raise SystemExit('\n'.join(failures))
 PY_MARKDOWN
 then test_pass; else test_fail "Define required absent Markdown or recorded the wrong phase"; fi
+
+test_case "a later project phase blocks Define roadmap publication"
+if python3 -I - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_ROADMAP_PHASE'
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+root = Path(sys.argv[1])
+state_helper = root / 'scripts/octo-state.sh'
+failures = []
+for tree in ('skills', '.claude/skills', 'codex-skills'):
+    skill = (root / tree / 'flow-define/SKILL.md').read_text()
+    section = skill.split('## Post-Definition: State Update', 1)[1]
+    recipe = re.search(r'```bash\n(.*?)\n```', section, re.S)[1]
+    with tempfile.TemporaryDirectory(dir=sys.argv[2]) as temporary:
+        project = Path(temporary)
+        scripts = project / 'plugin/scripts'
+        scripts.mkdir(parents=True)
+        wrapper = scripts / 'octo-state.sh'
+        wrapper.write_text(
+            '#!/usr/bin/env bash\n'
+            'if [[ "$1" == update_roadmap ]]; then\n'
+            '  "$REAL_STATE_HELPER" update_state --phase 3 --status in_progress || exit 1\n'
+            'fi\n'
+            'exec "$REAL_STATE_HELPER" "$@"\n'
+        )
+        wrapper.chmod(0o755)
+        subprocess.run([state_helper, 'init_project'], cwd=project, capture_output=True,
+                       check=True, timeout=10)
+        subprocess.run([state_helper, 'update_state', '--phase', '2', '--status', 'in_progress'],
+                       cwd=project, capture_output=True, check=True, timeout=10)
+        synthesis = project / 'synthesis.md'
+        synthesis.write_text('## Problem Definition\nThis belongs to Define.\n')
+        roadmap = project / '.octo/ROADMAP.md'
+        original_roadmap = roadmap.read_bytes()
+        env = dict(os.environ, CLAUDE_PLUGIN_ROOT=str(scripts.parent),
+                   CODEX_PLUGIN_ROOT=str(scripts.parent), REAL_STATE_HELPER=str(state_helper),
+                   DEFINE_PROJECT_PERSISTENCE='true', SYNTHESIS_FILE=str(synthesis))
+        result = subprocess.run(['bash', '-euc', recipe], cwd=project, env=env,
+                                capture_output=True, text=True, timeout=10)
+        assert result.returncode != 0 and 'later than phase 2' in result.stderr, (tree, result)
+        assert '**Current Phase:** 3' in (project / '.octo/STATE.md').read_text(), tree
+        if roadmap.read_bytes() != original_roadmap:
+            failures.append(tree)
+if failures:
+    raise SystemExit('Define replaced the later phase roadmap in: ' + ', '.join(failures))
+PY_ROADMAP_PHASE
+then test_pass; else test_fail "Define changed the roadmap after the project advanced"; fi
 test_summary

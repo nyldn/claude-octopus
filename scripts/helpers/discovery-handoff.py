@@ -259,6 +259,17 @@ def project_prepare(state_file, run_id):
             raise
 
 
+def fail_setup(state_file, run_id):
+    """Retire a failed setup while it still owns the running handoff."""
+    with locked(state_file) as (path, _):
+        state = load(path)
+        if state['run_id'] != run_id or not run_id:
+            raise ValueError('another discovery superseded this run')
+        if state['status'] == 'running' and not state.get('project_prepared'):
+            state.update(status='failed', artifact=None)
+            save(path, state)
+
+
 def publish(state_file, run_id, value):
     """Present and commit research plus optional project writes as a transaction."""
     if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,127}', run_id):
@@ -348,6 +359,8 @@ def main():
             begin(args[1], args[2])
         elif len(args) == 3 and args[0] == 'prepare':
             project_prepare(args[1], args[2])
+        elif len(args) == 3 and args[0] == 'fail-setup':
+            fail_setup(args[1], args[2])
         elif len(args) == 4 and args[0] == 'publish':
             publish(args[1], args[2], args[3])
         elif len(args) == 3 and args[0] == 'snapshot':
@@ -355,7 +368,7 @@ def main():
         elif len(args) == 2 and args[0] == 'discard':
             begin(args[1], None)
         else:
-            raise ValueError('expected locate WORKSPACE [LEGACY_STATE], begin/prepare STATE RUN, publish STATE RUN FILE, snapshot STATE DIRECTORY, or discard STATE')
+            raise ValueError('expected locate WORKSPACE [LEGACY_STATE], begin/prepare/fail-setup STATE RUN, publish STATE RUN FILE, snapshot STATE DIRECTORY, or discard STATE')
     except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.CalledProcessError) as error:
         print('Discovery handoff rejected: ' + str(error), file=sys.stderr)
         return 1
