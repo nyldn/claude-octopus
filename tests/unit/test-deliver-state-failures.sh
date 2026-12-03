@@ -257,4 +257,52 @@ for tree in ('.claude/skills', 'skills'):
 print('2/2 production failed-summary resume controls passed')
 PY_RETRY
 then test_pass; else test_fail "summary retry repeated successful writes"; fi
+test_case "shipping completes only the recorded Deliver phase"
+if python3 -I - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_SHIP'
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+root = Path(sys.argv[1])
+helper = root / 'scripts/octo-state.sh'
+env = dict(os.environ, CLAUDE_PLUGIN_ROOT=str(root), CODEX_PLUGIN_ROOT=str(root))
+failures = []
+checked = 0
+for tree in ('.claude/skills', 'skills', 'codex-skills'):
+    text = (root / tree / 'flow-deliver/SKILL.md').read_text()
+    section = text.split('## Post-Delivery: Route to Ship', 1)[1]
+    recipe = re.search(r'```bash\n(.*?)\n```', section, re.S)[1]
+    for phase in ('3', '4', '5', 'malformed'):
+        with tempfile.TemporaryDirectory(dir=sys.argv[2]) as directory:
+            project = Path(directory)
+            subprocess.run([helper, 'init_project'], cwd=project, env=env,
+                           capture_output=True, check=True, timeout=10)
+            state = project / '.octo/STATE.md'
+            if phase == 'malformed':
+                state.write_text(state.read_text().replace('**Current Phase:** 1', '**Current Phase:** unknown'))
+            else:
+                setup = subprocess.run([helper, 'update_state', '--phase', phase, '--status', 'in_progress'],
+                                       cwd=project, env=env, text=True, capture_output=True, timeout=10)
+                assert setup.returncode == 0, setup.stderr
+            before = state.read_bytes()
+            result = subprocess.run(['bash', '-euc', recipe], cwd=project, env=env, text=True,
+                                    capture_output=True, timeout=10)
+            if phase == '4':
+                status = subprocess.check_output([helper, 'get_phase_status', '4'], cwd=project,
+                                                 env=env, text=True, timeout=10).strip()
+                valid = result.returncode == 0 and status == 'complete' and 'Project ready!' in result.stdout
+            else:
+                valid = (result.returncode != 0 and state.read_bytes() == before
+                         and 'Project ready!' not in result.stdout and 'phase' in result.stderr.lower())
+            if not valid:
+                failures.append(f'{tree}: phase {phase}: exit={result.returncode}, {result.stderr.strip()}')
+            checked += 1
+print(f'{checked - len(failures)}/{checked} Deliver shipping phase controls passed')
+if failures:
+    raise SystemExit('\n'.join(failures))
+PY_SHIP
+then test_pass; else test_fail "Deliver shipping completed the wrong phase"; fi
 test_summary

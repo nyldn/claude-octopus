@@ -516,13 +516,18 @@ require_phase_at_most() {
     fi
 }
 
-read_current_phase_at_most() {
-    [[ $# -eq 1 ]] || error "Usage: check_current_phase <maximum phase>"
+read_current_phase() {
     [[ -f "$STATE_FILE" ]] || error "State file not found. Run 'init_project' first."
-    local header phase
+    local header
     header=$(sed -n '/^## History/q; /^\*\*Current Phase:\*\*/p' "$STATE_FILE") || return 1
     [[ "$header" == '**Current Phase:** '* ]] || error "Cannot verify the current project phase"
-    phase=${header#'**Current Phase:** '}
+    printf '%s\n' "${header#'**Current Phase:** '}"
+}
+
+read_current_phase_at_most() {
+    [[ $# -eq 1 ]] || error "Usage: check_current_phase <maximum phase>"
+    local phase
+    phase=$(read_current_phase) || return 1
     require_phase_at_most "$phase" "$1"
     printf '%s\n' "$phase"
 }
@@ -538,6 +543,7 @@ write_state() {
 write_state_locked() {
     local phase=""
     local max_current_phase=""
+    local required_current_phase=""
     local position=""
     local status=""
     local blocker=""
@@ -555,6 +561,11 @@ write_state_locked() {
             --max-current-phase)
                 [[ -n "$2" ]] || error "Expected a positive maximum project phase"
                 max_current_phase="$2"
+                shift 2
+                ;;
+            --require-current-phase)
+                [[ "$2" =~ ^0*([1-9][0-9]*)$ ]] || error "Expected a positive required project phase"
+                required_current_phase="${BASH_REMATCH[1]}"
                 shift 2
                 ;;
             --position)
@@ -587,8 +598,14 @@ write_state_locked() {
     # Read current state
     local current_schema current_phase_val current_position_val current_status current_history_format
     current_schema=$(grep -E "^\*\*Schema:\*\*" "$STATE_FILE" | sed 's/\*\*Schema:\*\* //' || echo "2.0")
-    if [[ -n "$max_current_phase" ]]; then
-        current_phase_val=$(read_current_phase_at_most "$max_current_phase") || return 1
+    if [[ -n "$max_current_phase" || -n "$required_current_phase" ]]; then
+        current_phase_val=$(read_current_phase) || return 1
+        if [[ -n "$max_current_phase" ]]; then
+            require_phase_at_most "$current_phase_val" "$max_current_phase"
+        fi
+        if [[ -n "$required_current_phase" && ! "$current_phase_val" =~ ^0*${required_current_phase}$ ]]; then
+            error "Project state must record phase $required_current_phase before this update"
+        fi
     else
         current_phase_val=$(grep -E "^\*\*Current Phase:\*\*" "$STATE_FILE" | sed 's/\*\*Current Phase:\*\* //' || echo "1")
     fi
@@ -975,6 +992,7 @@ Commands:
 
   write_state [options]              Update .octo/STATE.md with atomic write
                                      --max-current-phase <N>  Reject a later saved phase
+                                     --require-current-phase <N>  Require the matching saved phase
                                      --phase <N>        Set current phase (positive integer)
                                      --position <text>  Set current position description
                                      --status <status>  Set status (see valid values below)
