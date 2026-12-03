@@ -90,7 +90,7 @@ octo_dispatch_plan_create() {
             <<< "$argv_json" >/dev/null || return 2
         canonical_model=""
         family=unknown
-        selection_source=provider-default
+        selection_source="provider-default"
     fi
     if declare -f get_provider_context_limit >/dev/null 2>&1; then
         input_budget="$(get_provider_context_limit "$agent_spec" "$phase" "$role")" || return 2
