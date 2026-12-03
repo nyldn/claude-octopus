@@ -534,6 +534,7 @@ Discovery phase — Multi-AI research and exploration.
 
 **What it does:**
 - Parallel research using Codex CLI + Antigravity CLI
+- Passes the complete research question, including line breaks, to each probe provider
 - Relevance-aware synthesis with quality ranking (v8.49.0+)
 - Minority opinion preservation — surfaces dissenting views
 - Saves a local run manifest and source ledger so interrupted research can be resumed

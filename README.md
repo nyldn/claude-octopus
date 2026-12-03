@@ -115,7 +115,12 @@ Writing Plans shows the absolute path of a saved draft on Claude Code and
 Codex.
 
 Finish Branch reports a failed local merge step and retains the feature branch
-and worktree so you can recover.
+and worktree so you can recover. Local merges use the reviewed commit and
+keep a feature branch that moves during the merge.
+
+Discover carries multiline research questions intact to its probe providers.
+Workflow state updates preserve the saved state and backup when a phase or
+provider counter cannot be incremented.
 
 <!-- BEGIN CURRENT RELEASE -->
 > 🆕 **v11.32.3 — Deliver verifies the recorded phase before shipping, Parallel preserves ignored files, and branch discard stops on local failures.**
