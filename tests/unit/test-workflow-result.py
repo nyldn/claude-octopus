@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Run workflow skill shell blocks against an inert report-writing engine."""
+import fcntl
 import os
 import json
 from pathlib import Path
@@ -692,6 +693,38 @@ synthesize_probe_results fixture 'Current question' 1
         self.assert_rejected(self.handoff_command('fail-setup', 'discovery-old', check=False),
                              'another discovery superseded this run')
         self.assertEqual(handoff.read_bytes(), current)
+
+    def test_busy_discovery_handoff_does_not_hold_the_host_writer(self):
+        # An explicit directory bypasses the lookup lock that is taken before
+        # the host writer lock. This exercises contention inside publication.
+        self.env['OCTOPUS_WORKFLOW_STATE_DIR'] = str(self.workspace / 'shared-state')
+        self.state_command('init_state')
+        self.state_command('set_current_workflow', 'flow-define', 'define')
+        self.handoff_command('begin', 'discovery-setup')
+        host = Path(self.state_command('state_path').stdout.strip())
+        handoff = Path(self.state_command('handoff_path').stdout.strip())
+        record = handoff.read_bytes()
+        before = host.read_bytes()
+        manager = str(self.engine.parent / 'state-manager.sh')
+        start = [manager, 'set_current_workflow', 'flow-discover', 'discover',
+                 '--start-discovery', 'discovery-setup']
+        (self.engine.parent / 'octo-state.sh').symlink_to(ROOT / 'scripts/octo-state.sh')
+
+        with handoff.with_suffix('.lock').open('r+') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            rejected = subprocess.run(start, cwd=self.home, env=self.env, text=True,
+                                      capture_output=True, timeout=5)
+            self.assert_rejected(rejected, 'discovery handoff is busy')
+            self.assertEqual(host.read_bytes(), before)
+            self.assertEqual(handoff.read_bytes(), record)
+            self.assertFalse((self.home / '.octo').exists())
+            self.state_command('update_metrics', 'phases_completed', '1')
+
+        retried = subprocess.run(start, cwd=self.home, env=self.env, text=True,
+                                 capture_output=True, timeout=15)
+        self.assertEqual(retried.returncode, 0, retried.stderr)
+        self.assertEqual(json.loads(host.read_text())['current_phase'], 'discover')
+        self.assertTrue(json.loads(handoff.read_text())['project_prepared'])
 
     def test_discovery_setup_keeps_host_phase_when_project_entry_is_rejected(self):
         self.state_command('init_state')

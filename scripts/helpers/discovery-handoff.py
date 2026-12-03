@@ -100,14 +100,18 @@ def research_bytes(value, run_id):
 
 
 @contextmanager
-def locked(state_file):
+def locked(state_file, *, blocking=True):
     """Serialize handoff operations without racing unrelated lifecycle writers."""
     directory = Path(state_file).parent
     directory.mkdir(parents=True, exist_ok=True)
     descriptor = os.open(directory / 'discovery-handoff.lock',
                          os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
     try:
-        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        operation = fcntl.LOCK_EX if blocking else fcntl.LOCK_EX | fcntl.LOCK_NB
+        try:
+            fcntl.flock(descriptor, operation)
+        except BlockingIOError as error:
+            raise ValueError('discovery handoff is busy; retry setup after it finishes') from error
         yield directory / 'discovery-handoff.json', descriptor
     finally:
         os.close(descriptor)
@@ -241,7 +245,9 @@ def begin(state_file, run_id):
 
 def project_prepare(state_file, run_id, host_publication=None):
     """Prepare project state and publish the staged host phase under one handoff lock."""
-    with locked(state_file) as (path, lock_fd):
+    # The staged publisher already holds the host writer lock. Fail promptly
+    # if another handoff operation is busy so other host writers can continue.
+    with locked(state_file, blocking=host_publication is None) as (path, lock_fd):
         state = current(path, run_id)
         if host_publication is not None and state['status'] != 'running':
             raise ValueError('discovery setup requires a running handoff')
