@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [11.32.3] - 2026-12-03
+
 ### Fixed
 
 - Deliver checks that the project is in the Deliver phase before recording it
