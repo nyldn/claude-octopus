@@ -1659,6 +1659,62 @@ print('36 actual workflow recipe controls passed')
 PY_CONTEXT_RECIPES
 then test_pass; else test_fail "a workflow continued after a failed context read"; fi
 
+test_case "workflow position queries and reports only emit supported scalar values"
+if (
+    query_state="$TEST_TMP_DIR/state-position"
+    mkdir -p "$query_state"
+    query=(env "OCTOPUS_WORKFLOW_STATE_DIR=$query_state" "$PROJECT_ROOT/scripts/state-manager.sh")
+    saved="$query_state/state.json"
+    report="$query_state/STATE.md"
+    printf '%s\n' '{}' > "$saved"
+    [[ "$("${query[@]}" get_current_workflow)" == null &&
+       "$("${query[@]}" get_current_phase)" == null ]] || exit 1
+    printf '%s\n' '{"current_workflow":null,"current_phase":null}' > "$saved"
+    [[ "$("${query[@]}" get_current_workflow)" == null &&
+       "$("${query[@]}" get_current_phase)" == null ]] || exit 1
+    printf '%s\n' '{"current_workflow":"flow-develop","current_phase":"develop"}' > "$saved"
+    [[ "$("${query[@]}" get_current_workflow)" == flow-develop &&
+       "$("${query[@]}" get_current_phase)" == develop ]] || exit 1
+    printf '%s\n' '{"current_workflow":"flow-develop","current_phase":3,"blockers":[]}' > "$saved"
+    [[ "$("${query[@]}" get_current_phase)" == 3 ]] || exit 1
+    "${query[@]}" show_summary > "$query_state/summary" &&
+        grep -Fxq 'Current Workflow: flow-develop' "$query_state/summary" &&
+        grep -Fxq 'Current Phase: 3' "$query_state/summary" &&
+        "${query[@]}" write_state_md &&
+        grep -Fxq -- '- **Workflow:** flow-develop' "$report" &&
+        grep -Fxq -- '- **Phase:** 3' "$report" &&
+        cp "$report" "$query_state/previous-report" || exit 1
+
+    failures=0
+    for field in current_workflow current_phase; do
+        bad_values=('{}' '[]' 'true' 'false')
+        [[ "$field" == current_workflow ]] && bad_values+=(3)
+        for bad_value in "${bad_values[@]}"; do
+            printf '{"%s":%s,"blockers":[]}\n' "$field" "$bad_value" > "$query_state/original"
+            cp "$query_state/original" "$saved"
+            cp "$query_state/previous-report" "$report"
+            for operation in "get_$field" show_summary write_state_md; do
+                if "${query[@]}" "$operation" > "$query_state/stdout" 2> "$query_state/stderr" ||
+                   [[ -s "$query_state/stdout" ]] ||
+                   ! grep -Fq 'Expected saved workflow' "$query_state/stderr" ||
+                   ! cmp -s "$query_state/original" "$saved" ||
+                   ! cmp -s "$query_state/previous-report" "$report"; then
+                    printf 'State command %s did not safely reject %s=%s\n' "$operation" "$field" "$bad_value"
+                    failures=$((failures + 1))
+                fi
+            done
+        done
+    done
+    [[ "$failures" -eq 0 ]] || exit 1
+    printf '%s\n' '{"current_workflow":null,"blockers":[]}' > "$saved"
+    "${query[@]}" show_summary > "$query_state/summary" &&
+        grep -Fxq 'Current Workflow: none' "$query_state/summary" &&
+        grep -Fxq 'Current Phase: none' "$query_state/summary" &&
+        "${query[@]}" write_state_md &&
+        grep -Fxq -- '- **Workflow:** none' "$report" &&
+        grep -Fxq -- '- **Phase:** none' "$report"
+); then test_pass; else test_fail "a state query or report accepted malformed workflow position"; fi
+
 test_case "JSON state queries and Markdown export reject a non-file at the saved state path"
 if (
     query_state="$TEST_TMP_DIR/non-file-state"
