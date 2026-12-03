@@ -6,15 +6,27 @@
 
 - Perplexity requests send the Agent API `effort` field in place of the renamed
   `preset` field. `sonar` and `sonar-pro` still map to `fast`.
+  ([#1527](https://github.com/nyldn/claude-octopus/pull/1527))
 - Qwen uses the model configured in Qwen Code when none is pinned. It no longer
   passes the bare `qwen3-coder` name, which Qwen Code rejects unless the user
   has defined it. With a model allowlist, Octopus passes the checked ID
-  explicitly.
+  explicitly. ([#1527](https://github.com/nyldn/claude-octopus/pull/1527))
+- Develop keeps its checkpoint and completes in projects that keep workflow
+  state only in the host workspace. When a project needs saved state, Develop
+  checks it before tagging and records completion in one write.
+  ([#1521](https://github.com/nyldn/claude-octopus/pull/1521))
+- Saved workflow and phase queries report malformed values instead of printing
+  them as a position. ([#1524](https://github.com/nyldn/claude-octopus/pull/1524))
+- Markdown state export keeps the previous report when a saved phase context
+  or provider call count is malformed.
+  ([#1525](https://github.com/nyldn/claude-octopus/pull/1525),
+  [#1526](https://github.com/nyldn/claude-octopus/pull/1526))
 
 ### Removed
 
 - `o3-pro` from the model list ahead of OpenAI's December 11, 2026 shutdown.
   Existing pins still use the model's context limit and published tariff.
+  ([#1527](https://github.com/nyldn/claude-octopus/pull/1527))
 
 ## [11.32.1] - 2026-12-02
 
