@@ -173,7 +173,7 @@ import tempfile
 
 root = Path(sys.argv[1])
 env = {key: value for key, value in os.environ.items()
-       if not key.startswith('GIT_') and key != 'BASE_BRANCH'}
+       if not key.startswith('GIT_') and key not in ('BASE_BRANCH', 'REVIEW_HEAD')}
 env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1',
            GIT_AUTHOR_NAME='Fixture', GIT_AUTHOR_EMAIL='fixture@example.invalid',
            GIT_COMMITTER_NAME='Fixture', GIT_COMMITTER_EMAIL='fixture@example.invalid')
@@ -184,7 +184,11 @@ for tree in ('skills', '.claude/skills', 'codex-skills'):
     local_merge = text.split('#### Option 2: Merge Locally', 1)[1]
     recipe = re.search(r'```bash\n(.*?)\n```', local_merge, re.S)[1]
     for scenario in ('detached', 'already on base', 'checkout failed', 'pull failed',
-                     'merge conflict', 'tests failed', 'success', 'selected base'):
+                     'merge conflict', 'tests failed', 'success', 'selected base',
+                     'missing review', 'changed before merge', 'changed during pull',
+                     'changed during tests', 'changed during cleanup', 'other worktree',
+                     'tracking branch', 'rebasing worktree', 'bisecting worktree',
+                     'unrelated detached worktree'):
         with tempfile.TemporaryDirectory(prefix='branch-merge-', dir=sys.argv[2]) as tmp:
             temporary = Path(tmp)
             project = temporary / 'project'
@@ -208,9 +212,25 @@ for tree in ('skills', '.claude/skills', 'codex-skills'):
             git('remote', 'add', 'origin', str(remote))
             git('push', '-qu', 'origin', base_branch)
             git('checkout', '-qb', 'feature')
+            if scenario == 'bisecting worktree':
+                git('commit', '-qm', 'bisect midpoint', '--allow-empty')
             source.write_text('feature\n')
             git('commit', '-qam', 'feature')
             feature = git('rev-parse', 'HEAD').stdout.strip()
+            if scenario != 'missing review':
+                recipe_env = dict(recipe_env, REVIEW_HEAD=feature)
+            changed = scenario.startswith('changed ')
+            if changed:
+                source.write_text('unreviewed feature change\n')
+                git('commit', '-qam', 'unreviewed feature change')
+                newer = git('rev-parse', 'HEAD').stdout.strip()
+                if scenario != 'changed before merge':
+                    git('reset', '--hard', feature)
+            if scenario in ('tracking branch', 'changed during cleanup'):
+                git('update-ref', 'refs/remotes/origin/feature', feature)
+                git('config', 'branch.feature.remote', 'origin')
+                git('config', 'branch.feature.merge', 'refs/heads/feature')
+                git('config', 'branch.feature.child.remote', 'origin')
             if scenario == 'detached':
                 git('checkout', '-q', '--detach')
             elif scenario == 'already on base':
@@ -225,10 +245,38 @@ for tree in ('skills', '.claude/skills', 'codex-skills'):
                 git('commit', '-qam', 'diverging base')
                 base = git('rev-parse', 'HEAD').stdout.strip()
                 git('checkout', '-q', 'feature')
+            elif scenario == 'rebasing worktree':
+                git('checkout', '-qb', 'rebase-target', base)
+                source.write_text('conflicting rebase target\n')
+                git('commit', '-qam', 'rebase target')
+                git('checkout', '-q', 'feature')
 
             before = git('rev-parse', 'HEAD').stdout.strip()
             test_status = 17 if scenario == 'tests failed' else 0
-            stub = f'npm() {{ printf "ran-tests\\n"; return {test_status}; }}'
+            during_tests = f'git update-ref refs/heads/feature {newer} || return 1; ' if scenario == 'changed during tests' else ''
+            if scenario == 'other worktree':
+                during_tests = 'git worktree add --quiet ../other feature || return 1; '
+            elif scenario == 'rebasing worktree':
+                during_tests = ('git worktree add --quiet "../other worktree" feature || return 1; '
+                                'if git -C "../other worktree" rebase --merge rebase-target; then return 1; fi; '
+                                'test "$(git -C "../other worktree" ls-files -u | wc -l)" -gt 0 || return 1; '
+                                'printf "detached-operation-started\\n"; ')
+            elif scenario == 'bisecting worktree':
+                during_tests = ('git worktree add --quiet ../other feature || return 1; '
+                                f'git -C ../other bisect start feature {base} || return 1; '
+                                'test -z "$(git -C ../other branch --show-current)" || return 1; '
+                                'printf "detached-operation-started\\n"; ')
+            elif scenario == 'unrelated detached worktree':
+                during_tests = f'git worktree add --quiet --detach ../other {base} || return 1; '
+            stub = f'npm() {{ printf "ran-tests\\n"; {during_tests}return {test_status}; }}'
+            if scenario == 'changed during pull':
+                stub += ('\ngit() { command git "$@" || return $?; '
+                         f'if [[ $1 == pull ]]; then command git update-ref refs/heads/feature {newer}; fi; }}')
+            if scenario == 'changed during cleanup':
+                stub += ('\ngit() { if [[ "$1 ${2:-}" == "branch -d" || "$1" == update-ref ]]; then '
+                         f'command git update-ref refs/heads/feature {newer} && '
+                         f'command git update-ref refs/remotes/origin/feature {newer} || return 1; '
+                         'fi; command git "$@"; }')
             result = subprocess.run(['bash', '-c', stub + '\n' + recipe + '\nprintf "completed\\n"'],
                                     cwd=project, env=recipe_env, text=True, capture_output=True, timeout=15)
             current = git('rev-parse', 'HEAD').stdout.strip()
@@ -237,9 +285,32 @@ for tree in ('skills', '.claude/skills', 'codex-skills'):
             ran_tests = 'ran-tests' in result.stdout
             completed = 'completed' in result.stdout
 
-            if scenario in ('success', 'selected base'):
+            detached_operation = scenario in ('rebasing worktree', 'bisecting worktree')
+            worktree_holds_feature = detached_operation or scenario == 'other worktree'
+            if scenario in ('success', 'selected base', 'tracking branch', 'unrelated detached worktree'):
                 valid = result.returncode == 0 and ran_tests and completed and not saved_feature
                 valid = valid and current_branch == base_branch and current == feature
+                if scenario == 'tracking branch':
+                    valid = valid and git('config', '--get', 'branch.feature.remote', check=False).returncode == 1
+                    valid = valid and git('config', '--get', 'branch.feature.merge', check=False).returncode == 1
+                    valid = valid and git('config', '--get', 'branch.feature.child.remote').stdout.strip() == 'origin'
+            elif changed or worktree_holds_feature or scenario == 'missing review':
+                expected_branch = 'feature' if scenario in ('missing review', 'changed before merge') else 'main'
+                cleanup = worktree_holds_feature or scenario in ('changed during tests', 'changed during cleanup')
+                expected_head = (before if expected_branch == 'feature'
+                                 else feature if cleanup else base)
+                valid = (result.returncode != 0 and not completed and current_branch == expected_branch
+                         and current == expected_head and saved_feature == (newer if changed else feature)
+                         and ran_tests == cleanup)
+                if scenario == 'changed during cleanup':
+                    valid = valid and git('config', '--get', 'branch.feature.remote').stdout.strip() == 'origin'
+                if scenario == 'other worktree':
+                    checked_out = git('-C', '../other', 'symbolic-ref', 'HEAD', check=False)
+                    valid = (valid and checked_out.returncode == 0
+                             and checked_out.stdout.strip() == 'refs/heads/feature'
+                             and 'because it is checked out in a worktree' in result.stderr)
+                if detached_operation:
+                    valid = valid and 'detached-operation-started' in result.stdout
             else:
                 valid = result.returncode != 0 and not completed and saved_feature == feature
                 valid = valid and ran_tests == (scenario == 'tests failed')
@@ -259,7 +330,7 @@ for tree in ('skills', '.claude/skills', 'codex-skills'):
 if failures:
     print('\n'.join(failures), file=sys.stderr)
     sys.exit(1)
-print('24 production local merge controls passed')
+print('54 production local merge controls passed')
 PY_MERGE
 then
     test_pass
