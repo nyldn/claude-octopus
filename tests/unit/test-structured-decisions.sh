@@ -139,6 +139,26 @@ test_machine_readable_decision() {
     cleanup_decision_env
 }
 
+test_decision_without_jq() {
+    test_case "The decision log stays readable when jq cannot run"
+    setup_decision_env
+
+    local summary=$'Review findings\nPath C:\\notes'
+    if (
+        jq() { printf 'incomplete output'; return 127; }
+        write_structured_decision "quality-gate" "review/fallback" "$summary"
+    ) && jq -e --arg summary "$summary" '
+        .type == "quality-gate" and .source == "review/fallback"
+        and .summary == $summary and .importance == 7
+        and (.timestamp | fromdateiso8601 | type) == "number"
+    ' "$TEST_WORKSPACE/.octo/decisions.jsonl" >/dev/null; then
+        test_pass
+    else
+        test_fail "Decision history was lost when jq could not run"
+    fi
+    cleanup_decision_env
+}
+
 test_all_decision_types() {
     test_case "All four decision types are valid"
     setup_decision_env
@@ -230,6 +250,7 @@ test_format_compliance
 test_decision_id_present
 test_timestamp_present
 test_machine_readable_decision
+test_decision_without_jq
 test_all_decision_types
 test_default_values
 test_related_field_conditional
