@@ -353,10 +353,10 @@ orcarouter_execute() {
 # Endpoint: POST https://api.perplexity.ai/v1/agent. Sonar chat completions
 #   support ended on 2026-09-27; synchronous calls are gradually reformulated
 #   as Agent API requests. This provider uses the Agent API directly.
-# Models: sonar-pro, sonar (mapped to Agent API presets per Perplexity's
-#   migration guide), a bare preset (fast|low|medium|high|xhigh), or an explicit
+# Models: sonar-pro, sonar (mapped to Agent API effort levels per Perplexity's
+#   migration guide), a bare effort level (fast|low|medium|high|xhigh), or an explicit
 #   provider/model id such as perplexity/sonar (sent with the web_search tool).
-#   Presets inherit Perplexity's tools; explicitly choosing xhigh enables
+#   Effort levels inherit Perplexity's tools; explicitly choosing xhigh enables
 #   Perplexity's remote code sandbox as well as web and finance search.
 # ═══════════════════════════════════════════════════════════════════════════════
 
@@ -376,24 +376,24 @@ perplexity_execute() {
     fi
 
     # Map the configured model onto an Agent API request target. Legacy Sonar ids
-    # take the presets Perplexity's migration guide recommends (sonar and
+    # take the effort levels Perplexity's migration guide recommends (sonar and
     # sonar-pro -> fast, sonar-reasoning-pro -> low, sonar-deep-research -> high).
     # An explicit provider/model id is sent as "model" together with the
     # web_search tool, because direct-model requests only search when the tool is
-    # present; presets carry their own tools.
+    # present; effort levels carry their own tools.
     local target_field target_value tools_json=""
     case "$model" in
-        sonar|sonar-pro)            target_field="preset"; target_value="fast" ;;
-        sonar-reasoning-pro)        target_field="preset"; target_value="low" ;;
-        sonar-deep-research)        target_field="preset"; target_value="high" ;;
-        fast|low|medium|high|xhigh) target_field="preset"; target_value="$model" ;;
+        sonar|sonar-pro)            target_field="effort"; target_value="fast" ;;
+        sonar-reasoning-pro)        target_field="effort"; target_value="low" ;;
+        sonar-deep-research)        target_field="effort"; target_value="high" ;;
+        fast|low|medium|high|xhigh) target_field="effort"; target_value="$model" ;;
         *)
             if [[ "$model" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._:-]+$ ]]; then
                 target_field="model"; target_value="$model"
                 tools_json=',
   "tools": [{"type": "web_search"}]'
             else
-                log ERROR "Perplexity: model '$model' has no Agent API mapping (use sonar, sonar-pro, a preset such as fast, or a provider/model id)"
+                log ERROR "Perplexity: model '$model' has no Agent API mapping (use sonar, sonar-pro, an effort level such as fast, or a provider/model id)"
                 return 1
             fi
             ;;

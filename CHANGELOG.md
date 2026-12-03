@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Perplexity requests send the Agent API `effort` field in place of the renamed
+  `preset` field. `sonar` and `sonar-pro` still map to `fast`.
+- Qwen uses the model configured in Qwen Code when none is pinned. It no longer
+  passes the bare `qwen3-coder` name, which Qwen Code rejects unless the user
+  has defined it. With a model allowlist, Octopus passes the checked ID
+  explicitly.
+
+### Removed
+
+- `o3-pro` from the model list ahead of OpenAI's December 11, 2026 shutdown.
+  Existing pins still use the model's context limit and published tariff.
+
 ## [11.32.1] - 2026-12-02
 
 ### Fixed
