@@ -1,7 +1,7 @@
 {
   "name": "octo",
-  "version": "11.32.1",
-  "description": "v11.32.1 \u2014 Octopus reports malformed workflow state, keeps feature data with its project, and stops branch completion after a failed local merge step. Run /octo:setup.",
+  "version": "11.32.2",
+  "description": "v11.32.2 \u2014 Perplexity uses its current request field, Qwen follows the model set in Qwen Code, and Develop and state reports handle malformed saved values safely. Run /octo:setup.",
   "author": {
     "name": "nyldn",
     "url": "https://github.com/nyldn"

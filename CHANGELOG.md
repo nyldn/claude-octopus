@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [11.32.2] - 2026-12-02
+
 ### Fixed
 
 - Perplexity requests send the Agent API `effort` field in place of the renamed
