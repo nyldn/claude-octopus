@@ -36,7 +36,7 @@ fi
 source "${_profile_lib_dir}/json-contract.sh" || return 1
 
 #                    gpt-5.2-codex, gpt-5.4-mini (budget), gpt-5 (standard), gpt-5.2, gpt-5.1
-# - OpenAI Reasoning: o3, o3-pro (API-key only), o3 (API-key only), o3-mini (API-key only)
+# - OpenAI Reasoning: o3 (API-key only), o3-mini (API-key only)
 # - OpenAI Large Context: gpt-4.1 (1M ctx, API-key only), gpt-5.4 (1M ctx, API-key only)
 # - Google Antigravity CLI: agy --print stdin dispatch, optional OCTOPUS_AGY_MODEL
 # Note: "API-key only" models require OPENAI_API_KEY; they are NOT available via ChatGPT subscription/OAuth.
@@ -760,7 +760,12 @@ get_agent_command() {
             if declare -f qwen_auth_method >/dev/null 2>&1 && [[ "$(qwen_auth_method)" == "env:OPENAI_COMPAT" ]]; then
                 qwen_auth_flag="--auth-type openai"
             fi
-            echo "env NODE_NO_WARNINGS=1 NO_BROWSER=1 qwen -o text --approval-mode yolo -m ${model} ${qwen_auth_flag}"
+            # Pass any resolved ID, including a literal "default" pin.
+            local qwen_model_flag=""
+            if [[ -n "$model" ]]; then
+                qwen_model_flag="-m ${model}"
+            fi
+            echo "env NODE_NO_WARNINGS=1 NO_BROWSER=1 qwen -o text --approval-mode yolo ${qwen_model_flag} ${qwen_auth_flag}"
             ;;
         grok|grok-research)  # xAI Grok CLI — headless single-turn via helpers/grok-exec.sh
             # Wire config/env model selection through to the shim (parity with codex/
@@ -1746,7 +1751,7 @@ validate_model_allowed() {
 
     # Check if model is in comma-separated allowlist
     # v9.5: bash builtin substring check (zero subshells, was echo|grep)
-    if [[ ",$allowlist," == *",$model,"* ]]; then
+    if [[ -n "$model" && ",$allowlist," == *",$model,"* ]]; then
         return 0
     fi
 

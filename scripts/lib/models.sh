@@ -53,7 +53,7 @@ _octo_get_model_catalog_raw() {
         gpt-5.1-codex-max)      echo "400|yes|yes|no|codex|standard|active" ;;
         # Reasoning models
         o3)                     echo "200|yes|no|yes|codex|premium|active" ;;
-        o3-pro)                 echo "200|yes|no|yes|codex|premium|active" ;;
+        o3-pro)                 echo "200|yes|no|yes|codex|premium|legacy" ;; # Existing pins only
         o3-mini)                echo "200|yes|no|yes|codex|budget|active" ;;
         # Antigravity CLI (agy routes to the user's configured Antigravity default)
         agy/default|default)       echo "1000|yes|yes|no|agy|standard|active" ;;
@@ -319,8 +319,8 @@ octo_model_family() {
     esac
 }
 
-# Print every canonical model ID, one per line. Consumers such as model-config
-# must use this instead of maintaining another hand-written catalog.
+# Print user-facing model IDs, one per line. Legacy pins can keep internal
+# metadata without appearing in the model picker.
 octo_model_ids() {
     cat <<'EOF'
 gpt-6.2-astra
@@ -343,7 +343,6 @@ gpt-5.2-codex
 gpt-5.4-mini
 gpt-5.1-codex-max
 o3
-o3-pro
 o3-mini
 agy/default
 auto

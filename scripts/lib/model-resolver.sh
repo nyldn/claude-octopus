@@ -484,9 +484,10 @@ resolve_octopus_model() {
         safe_cfg="$(cksum < "$config_file" 2>/dev/null | awk '{print $1 "_" $2}')"
         safe_cfg="${safe_cfg//[^a-zA-Z0-9_]/_}"
     fi
-    # Bump this revision when shipped defaults change. Config checksums alone
-    # cannot invalidate an old no-config default after a plugin upgrade.
-    cache_key="MC_V2_${safe_p}_A_${safe_a}_P_${safe_ph}_R_${safe_r}_M_${safe_cm}_RP_${safe_rp}_TC_${safe_tc}_C_${safe_cfg}"
+    # Config checksums cannot invalidate an old no-config default after an upgrade.
+    local cache_revision=MC_V2
+    [[ "$canonical_provider" == qwen ]] && cache_revision=MC_V4
+    cache_key="${cache_revision}_${safe_p}_A_${safe_a}_P_${safe_ph}_R_${safe_r}_M_${safe_cm}_RP_${safe_rp}_TC_${safe_tc}_C_${safe_cfg}"
     local cached_val
     eval "cached_val=\"\${_OCTO_MODEL_CACHE_${cache_key}:-}\""
     if [[ "$resolution_field" == model && -n "$cached_val" ]]; then
@@ -894,7 +895,7 @@ resolve_octopus_model() {
                 fi
                 ;;
             copilot*)        resolved_model="auto" ;; # Let the current Copilot CLI choose its supported default.
-            qwen*)           resolved_model="qwen3-coder" ;;
+            qwen*)           return 0 ;; # No Octopus model pin. Qwen Code chooses unless an allowlist requires a concrete ID.
             cursor-agent*)   resolved_model="auto" ;; # Cursor's service-side pick; pin any `agent models` ID via OCTOPUS_CURSOR_AGENT_MODEL
             opencode-research*) resolved_model="opencode/glm-5.3" ;;
             opencode-fast*)  resolved_model="opencode/deepseek-v4.1-flash-free" ;;

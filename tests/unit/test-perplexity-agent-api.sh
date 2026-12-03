@@ -96,11 +96,11 @@ test_posts_to_agent_endpoint() {
 }
 
 test_sonar_pro_maps_to_fast_preset() {
-    test_case "sonar-pro is sent as preset fast with input, instructions and max_output_tokens"
+    test_case "sonar-pro is sent as effort fast with input, instructions and max_output_tokens"
     run_ppx sonar-pro "$WORK_DIR/reply-annotated.json"
     local summary
-    summary=$(jq -c '{preset, model, has_input: (.input|type), has_instr: (.instructions|type), mot: .max_output_tokens, messages, max_tokens, tools}' "$WORK_DIR/payload.json" 2>/dev/null)
-    assert_equals '{"preset":"fast","model":null,"has_input":"string","has_instr":"string","mot":4096,"messages":null,"max_tokens":null,"tools":null}' "$summary" "payload fields" && test_pass
+    summary=$(jq -c '{effort, preset, model, has_input: (.input|type), has_instr: (.instructions|type), mot: .max_output_tokens, messages, max_tokens, tools}' "$WORK_DIR/payload.json" 2>/dev/null)
+    assert_equals '{"effort":"fast","preset":null,"model":null,"has_input":"string","has_instr":"string","mot":4096,"messages":null,"max_tokens":null,"tools":null}' "$summary" "payload fields" && test_pass
 }
 
 test_legacy_ids_follow_migration_guide() {
@@ -108,7 +108,7 @@ test_legacy_ids_follow_migration_guide() {
     local got=""
     for m in sonar sonar-reasoning-pro sonar-deep-research; do
         run_ppx "$m" "$WORK_DIR/reply-annotated.json"
-        got+="$m=$(jq -r .preset "$WORK_DIR/payload.json" 2>/dev/null) "
+        got+="$m=$(jq -r .effort "$WORK_DIR/payload.json" 2>/dev/null) "
     done
     assert_equals "sonar=fast sonar-reasoning-pro=low sonar-deep-research=high " "$got" "preset mapping" && test_pass
 }
@@ -117,8 +117,8 @@ test_explicit_model_adds_web_search_tool() {
     test_case "a provider/model id is sent as model plus the web_search tool"
     run_ppx perplexity/sonar "$WORK_DIR/reply-annotated.json"
     local summary
-    summary=$(jq -c '{model, preset, tools}' "$WORK_DIR/payload.json" 2>/dev/null)
-    assert_equals '{"model":"perplexity/sonar","preset":null,"tools":[{"type":"web_search"}]}' "$summary" "payload fields" && test_pass
+    summary=$(jq -c '{model, effort, tools}' "$WORK_DIR/payload.json" 2>/dev/null)
+    assert_equals '{"model":"perplexity/sonar","effort":null,"tools":[{"type":"web_search"}]}' "$summary" "payload fields" && test_pass
 }
 
 test_prompt_is_json_escaped() {
@@ -208,7 +208,7 @@ test_quota_probe_uses_agent_endpoint() {
     assert_equals "0" "$(cat "$WORK_DIR/probe-rc.txt")" "probe exit" || return 0
     assert_equals "https://api.perplexity.ai/v1/agent" "$(cat "$WORK_DIR/probe-url.txt")" "probe URL" || return 0
     assert_equals "POST" "$(cat "$WORK_DIR/probe-method.txt")" "probe method" || return 0
-    assert_equals '{"preset":"fast","input":"hi","max_output_tokens":1,"max_tool_calls":0}' \
+    assert_equals '{"effort":"fast","input":"hi","max_output_tokens":1,"max_tool_calls":0}' \
         "$(jq -c . "$WORK_DIR/probe-payload.txt")" "probe payload" || return 0
     test_pass
 }
@@ -218,7 +218,7 @@ test_presets_keep_their_tools() {
     local preset
     for preset in fast low medium high xhigh; do
         run_ppx "$preset" "$WORK_DIR/reply-annotated.json"
-        assert_equals "$preset" "$(jq -r .preset "$WORK_DIR/payload.json")" "preset mapping" || return 0
+        assert_equals "$preset" "$(jq -r .effort "$WORK_DIR/payload.json")" "preset mapping" || return 0
         assert_equals "null" "$(jq -c .tools "$WORK_DIR/payload.json")" "preset tools are inherited" || return 0
     done
     test_pass

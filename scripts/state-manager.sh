@@ -315,6 +315,21 @@ read_state() {
     fi
 }
 
+# Use the same position rules in queries and reports. Null or absent fields
+# remain valid for workflows that have not started.
+_workflow_position_jq='
+    def workflow_name:
+        .current_workflow
+        | if . == null or type == "string" then .
+          else error("Expected saved workflow name to be text")
+          end;
+    def workflow_phase:
+        .current_phase
+        | if . == null or type == "string" or type == "number" then .
+          else error("Expected saved workflow phase to be text or a number")
+          end;
+'
+
 # Get current phase
 get_current_phase() {
     if state_file_missing; then
@@ -322,7 +337,7 @@ get_current_phase() {
         return
     fi
 
-    read_state | jq -r '.current_phase // "null"'
+    read_state | jq -r "$_workflow_position_jq workflow_phase"
 }
 
 # Get current workflow
@@ -332,7 +347,7 @@ get_current_workflow() {
         return
     fi
 
-    read_state | jq -r '.current_workflow // "null"'
+    read_state | jq -r "$_workflow_position_jq workflow_name"
 }
 
 # A failed copy must leave the previous recovery file intact.
@@ -624,7 +639,7 @@ get_active_blockers() {
 # Display state summary
 show_summary() {
     local summary
-    summary=$(read_state | jq -er '
+    summary=$(read_state | jq -er "$_workflow_position_jq"'
         def records($name):
             if type != "array" then error("Expected workflow \($name) array")
             elif any(.[]; type != "object") then error("Expected workflow \($name) objects")
@@ -635,8 +650,8 @@ show_summary() {
         "=== Claude Octopus State Summary ===", "",
         "Project ID: \(.project_id)",
         "Session Start: \(.session_start)",
-        "Current Workflow: \(.current_workflow // "none")",
-        "Current Phase: \(.current_phase // "none")", "",
+        "Current Workflow: \(workflow_name // "none")",
+        "Current Phase: \(workflow_phase // "none")", "",
         "Metrics:",
         "  Phases Completed: \(.metrics.phases_completed)",
         "  Execution Time: \(.metrics.total_execution_time_minutes) minutes",
@@ -734,8 +749,8 @@ write_state_md() (
     state_json=$(read_state) || return 1
     local wf ph start pc et
 
-    wf=$(jq -r '.current_workflow // "none"' <<< "$state_json") || return 1
-    ph=$(jq -r '.current_phase // "none"' <<< "$state_json") || return 1
+    wf=$(jq -r "$_workflow_position_jq workflow_name // \"none\"" <<< "$state_json") || return 1
+    ph=$(jq -r "$_workflow_position_jq workflow_phase // \"none\"" <<< "$state_json") || return 1
     start=$(jq -r '.session_start // "unknown"' <<< "$state_json") || return 1
     pc=$(jq -r '.metrics.phases_completed // 0' <<< "$state_json") || return 1
     et=$(jq -r '.metrics.total_execution_time_minutes // 0' <<< "$state_json") || return 1
