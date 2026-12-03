@@ -304,6 +304,11 @@ for tree in ('skills', '.claude/skills', 'codex-skills'):
                          and ran_tests == cleanup)
                 if scenario == 'changed during cleanup':
                     valid = valid and git('config', '--get', 'branch.feature.remote').stdout.strip() == 'origin'
+                if scenario == 'other worktree':
+                    checked_out = git('-C', '../other', 'symbolic-ref', 'HEAD', check=False)
+                    valid = (valid and checked_out.returncode == 0
+                             and checked_out.stdout.strip() == 'refs/heads/feature'
+                             and 'because it is checked out in a worktree' in result.stderr)
                 if detached_operation:
                     valid = valid and 'detached-operation-started' in result.stdout
             else:
