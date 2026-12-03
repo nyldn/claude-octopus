@@ -86,6 +86,8 @@ sys.exit(1 if mode == "failed" else 0)
         self.env.update(GIT_CONFIG_GLOBAL='/dev/null', GIT_CONFIG_NOSYSTEM='1',
                         HOME=str(self.home), CLAUDE_PLUGIN_DATA=str(self.workspace),
                         CLAUDE_CODE_SESSION_ID='session-a', FIXTURE_RESULTS=str(self.results),
+                        DEFINE_PROJECT_DIR=str(self.home), DEFINE_STATE_PROJECT_ROOT=str(self.home),
+                        DEFINE_WORKFLOW_STATE_DIR='',
                         TMPDIR=str(self.home), OCTOPUS_WORKFLOW_INVOCATION_ID='marker')
 
     def skill_command(self, phase, generated=False):
@@ -574,9 +576,11 @@ synthesize_probe_results fixture 'Current question' 1
         child.mkdir()
         capture = self.home / 'research-capture.json'
         self.env['FIXTURE_RESEARCH_CAPTURE'] = str(capture)
+        resumed_env = dict(self.env, OCTOPUS_STATE_PROJECT_ROOT=str(child),
+                           OCTOPUS_WORKFLOW_STATE_DIR=str(child / 'unrelated-state'))
         for generated in (False, True):
             result = subprocess.run(['bash', '-c', self.skill_command('define', generated)],
-                                    cwd=child, env=self.env, text=True, capture_output=True, timeout=15)
+                                    cwd=child, env=resumed_env, text=True, capture_output=True, timeout=15)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(json.loads(capture.read_text())['content'], summary.read_text())
 
@@ -590,9 +594,12 @@ synthesize_probe_results fixture 'Current question' 1
         self.assert_rejected(self.run_skill('define'), 'Discovery handoff rejected')
         text = (ROOT / '.claude/skills/flow-define/SKILL.md').read_text()
         block = next(b for b in re.findall(r'```bash\n(.*?)\n```', text, re.S) if 'discovery-handoff.py\" discard' in b)
-        env = dict(self.env)
+        other = self.home / 'other-checkout'
+        other.mkdir()
+        env = dict(self.env, OCTOPUS_STATE_PROJECT_ROOT=str(other),
+                   OCTOPUS_WORKFLOW_STATE_DIR=str(other / 'unrelated-state'))
         env.pop('OCTO_ROOT', None)
-        discarded = subprocess.run(['bash', '-c', block], cwd=self.home, env=env,
+        discarded = subprocess.run(['bash', '-c', block], cwd=other, env=env,
                                    text=True, capture_output=True)
         self.assertEqual(discarded.returncode, 0, discarded.stderr)
         capture = self.home / 'research-capture.json'

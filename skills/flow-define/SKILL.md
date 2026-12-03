@@ -157,15 +157,15 @@ report the error and stop the workflow. If project Markdown already records
 a later phase, keep that phase and stop before writing host state.
 When project persistence applies, restore usable `.octo/STATE.md` and
 `.octo/ROADMAP.md` files before starting Definition.
-Keep the printed `DEFINE_PROJECT_PERSISTENCE`, `DEFINE_STATE_PROJECT_ROOT` and
-`DEFINE_WORKFLOW_STATE_DIR` values with this run. Restore them for state
-writes in later shells, even if the working directory or project files change.
+Keep the printed `DEFINE_PROJECT_DIR`, `DEFINE_PROJECT_PERSISTENCE`,
+`DEFINE_STATE_PROJECT_ROOT` and `DEFINE_WORKFLOW_STATE_DIR` values for this run.
+Restore them in later shells that use saved state or project files.
 
 ```bash
 plugin_root="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
 project_state_tool="$plugin_root/scripts/octo-state.sh"
 state_manager="$plugin_root/scripts/state-manager.sh"
-project_dir=$("$project_state_tool" project_root) || exit 1
+DEFINE_PROJECT_DIR=$("$project_state_tool" project_root) || exit 1
 
 # Keep the host namespace selected from the original invocation directory.
 DEFINE_STATE_PROJECT_ROOT=${OCTOPUS_STATE_PROJECT_ROOT:-$PWD}
@@ -178,7 +178,7 @@ if [[ -n "$DEFINE_WORKFLOW_STATE_DIR" && "$DEFINE_WORKFLOW_STATE_DIR" != /* ]]; 
 fi
 export OCTOPUS_STATE_PROJECT_ROOT="$DEFINE_STATE_PROJECT_ROOT"
 export OCTOPUS_WORKFLOW_STATE_DIR="$DEFINE_WORKFLOW_STATE_DIR"
-cd -- "$project_dir" || exit 1
+cd -- "$DEFINE_PROJECT_DIR" || exit 1
 
 DEFINE_PROJECT_PERSISTENCE=false
 if [[ "${OCTOPUS_PROJECT_PERSISTENCE:-false}" == true ||
@@ -215,6 +215,7 @@ else
 fi
 
 printf 'DEFINE_PROJECT_PERSISTENCE=%s\n' "$DEFINE_PROJECT_PERSISTENCE"
+printf 'DEFINE_PROJECT_DIR=%q\n' "$DEFINE_PROJECT_DIR"
 printf 'DEFINE_STATE_PROJECT_ROOT=%q\n' "$DEFINE_STATE_PROJECT_ROOT"
 printf 'DEFINE_WORKFLOW_STATE_DIR=%q\n' "$DEFINE_WORKFLOW_STATE_DIR"
 
@@ -343,6 +344,7 @@ OCTO_BASH
 **You MUST execute this command via the Bash tool:**
 
 Use the installation that loaded this skill for both execution and validation.
+Restore the project directory and both host state values printed by Step 2.
 If `CLAUDE_PLUGIN_ROOT` is absent, replace the `OCTO_ROOT` fallback below with
 the absolute plugin root derived from this loaded skill's path. Do not infer it
 from the project directory or an existing stable link. The root helper refreshes
@@ -352,6 +354,9 @@ from an inferred development checkout.
 ```bash
 # Keep execution and report validation in the same shell invocation.
 OCTO_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
+cd -- "${DEFINE_PROJECT_DIR:?Restore the project directory printed by Step 2}" || exit 1
+export OCTOPUS_STATE_PROJECT_ROOT="${DEFINE_STATE_PROJECT_ROOT:?Restore the state project root printed by Step 2}"
+export OCTOPUS_WORKFLOW_STATE_DIR="${DEFINE_WORKFLOW_STATE_DIR?Restore the state directory override printed by Step 2}"
 bash "$OCTO_ROOT/scripts/helpers/ensure-plugin-root.sh" || exit 1
 # Keep verified research in a private snapshot through dispatch and cost review.
 DEFINE_RUN_DIR=$(mktemp -d) || exit 1
@@ -383,10 +388,13 @@ current binding, the optional research input stays empty.
 
 If the saved artifact is missing or invalid, stop by default. Offer to restore
 it or discard its binding. Only after the user explicitly chooses to discard
-it, run this command and retry Define, including standalone requests:
+it, restore the same Step 2 paths, run this command and retry Define:
 
 ```bash
 OCTO_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
+cd -- "${DEFINE_PROJECT_DIR:?Restore the project directory printed by Step 2}" || exit 1
+export OCTOPUS_STATE_PROJECT_ROOT="${DEFINE_STATE_PROJECT_ROOT:?Restore the state project root printed by Step 2}"
+export OCTOPUS_WORKFLOW_STATE_DIR="${DEFINE_WORKFLOW_STATE_DIR?Restore the state directory override printed by Step 2}"
 WORKFLOW_STATE_FILE=$("$OCTO_ROOT/scripts/state-manager.sh" handoff_path) || exit 1
 python3 "$OCTO_ROOT/scripts/helpers/discovery-handoff.py" discard "$WORKFLOW_STATE_FILE"
 ```
@@ -444,7 +452,7 @@ or rerun the workflow to recover a shell variable.
 ### STEP 6: Update State
 
 **After synthesis is verified, record findings and decisions in state.**
-Restore the three `DEFINE_*` values printed by Step 2, including an empty
+Restore the four `DEFINE_*` values printed by Step 2, including an empty
 `DEFINE_WORKFLOW_STATE_DIR` if printed. If the run requires project Markdown,
 both saved files must be present before recording host completion.
 
@@ -455,10 +463,14 @@ if [[ ! -f "$SYNTHESIS_FILE" || ! -r "$SYNTHESIS_FILE" || ! -s "$SYNTHESIS_FILE"
   exit 1
 fi
 
+if [[ "$SYNTHESIS_FILE" != /* ]]; then
+  SYNTHESIS_FILE="$PWD/$SYNTHESIS_FILE"
+fi
+cd -- "${DEFINE_PROJECT_DIR:?Restore the project directory printed by Step 2}" || exit 1
+
 case "${DEFINE_PROJECT_PERSISTENCE:-}" in
   true)
-    project_dir=$("${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/octo-state.sh" project_root) || exit 1
-    if [[ ! -f "$project_dir/.octo/STATE.md" || ! -f "$project_dir/.octo/ROADMAP.md" ]]; then
+    if [[ ! -f ".octo/STATE.md" || ! -f ".octo/ROADMAP.md" ]]; then
       printf '%s\n' 'Define requires .octo/STATE.md and .octo/ROADMAP.md from workflow entry.' >&2
       exit 1
     fi
@@ -886,8 +898,8 @@ Grasp workflows typically cost 0.01-0.05 USD per task depending on complexity.
 ## Post-Definition: State Update
 
 Restore the exact report path printed by Step 4 if this is a fresh shell.
-Restore the `DEFINE_PROJECT_PERSISTENCE` value printed by Step 2.
-Resolve the checkout root before checking project Markdown.
+Restore the `DEFINE_PROJECT_PERSISTENCE` and `DEFINE_PROJECT_DIR` values
+printed by Step 2 before checking project Markdown.
 When the run requires project Markdown or those files are now present, save
 the roadmap before marking phase 2 complete. Projects using host-workspace
 state alone have already saved their definition in Step 6. If project state
@@ -904,8 +916,7 @@ if [[ "$SYNTHESIS_FILE" != /* ]]; then
   SYNTHESIS_FILE="$PWD/$SYNTHESIS_FILE"
 fi
 project_state_tool="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/octo-state.sh"
-project_dir=$("$project_state_tool" project_root) || exit 1
-cd -- "$project_dir" || exit 1
+cd -- "${DEFINE_PROJECT_DIR:?Restore the project directory printed by Step 2}" || exit 1
 
 if [[ "${DEFINE_PROJECT_PERSISTENCE:-}" != true && "${DEFINE_PROJECT_PERSISTENCE:-}" != false ]]; then
   printf '%s\n' 'Restore DEFINE_PROJECT_PERSISTENCE from Define Step 2.' >&2
