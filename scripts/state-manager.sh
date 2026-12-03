@@ -531,7 +531,16 @@ get_context() {
         return
     fi
 
-    read_state | jq -r --arg phase "$phase" '.context[$phase] // "null"'
+    read_state | jq -r --arg phase "$phase" '
+        .context
+        | if . == null then null
+          elif type == "object" then .[$phase]
+          else error("Expected saved workflow context to be an object")
+          end
+        | if . == null or type == "string" then .
+          else error("Expected saved workflow context for the requested phase to be text")
+          end
+    '
 }
 
 # Update metrics
@@ -737,6 +746,8 @@ write_state_md() (
     provider_usage=$(jq -r '.metrics.provider_usage |
         if . == null then "None tracked."
         elif type != "object" then error("Expected a provider usage object")
+        elif any(.[]; (type == "number" and isfinite and . >= 0 and floor == .) | not) then
+            error("Expected a non-negative integer provider call count")
         else to_entries[] | "- **\(.key):** \(.value) calls" end' <<< "$state_json") || return 1
     decisions=$(jq -r '.decisions |
         if . == null then "None yet."
@@ -755,6 +766,8 @@ write_state_md() (
     phase_context=$(jq -r '.context |
         if . == null then "No context captured yet."
         elif type != "object" then error("Expected a workflow phase context object")
+        elif any(.[]; . != null and type != "string") then
+            error("Expected saved workflow phase context values to be text or null")
         else to_entries[] | select(.value != null) | "### \(.key | ascii_upcase)\n\(.value)\n" end' <<< "$state_json") || return 1
 
     local rendered_report updated_at structured_decisions

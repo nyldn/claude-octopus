@@ -44,23 +44,6 @@ Two or more spec/plan/tasks artifacts trigger deterministic analysis automatical
 
 Use stable task IDs and metadata when present. The parent resolves paths, dependencies and current Git state at every wave. A hint cannot grant concurrency or permit overwriting user changes. Legacy inputs retain their existing planner and execution path.
 
-## Pre-Development: State Check
-
-Check whether `.octo/STATE.md` marks the Define phase complete.
-If the Markdown state file exists, Read Prior State records Development
-as in progress after the JSON phase record is saved.
-
-```bash
-# Verify Define phase is complete
-if [[ -f ".octo/STATE.md" ]]; then
-  define_status=$("${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/octo-state.sh" get_phase_status 2)
-  if [[ "$define_status" != "complete" ]]; then
-    echo "⚠️ Warning: Define phase not marked complete. Consider running definition first."
-  fi
-fi
-```
-
-
 ## ⚠️ EXECUTION CONTRACT (MANDATORY - CANNOT SKIP)
 
 This skill uses **ENFORCED execution mode**. You MUST follow this exact sequence.
@@ -185,30 +168,41 @@ Provider Availability:
 ### STEP 3: Read Prior State (MANDATORY - State Management)
 
 **Before executing the workflow, read any prior context:**
-If reading decisions, initializing state, or saving the current phase fails,
-report the error and stop the workflow.
+Resolve the project root and validate saved decisions and prior context before
+updating the phase. When project Markdown is present, stop if its phase cannot
+be verified or updated. A later project phase is preserved.
 
 ```bash
-# Read saved decisions before initialization can replace corrupt state.
-prior_decisions=$("${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/state-manager.sh" get_decisions "all") || exit 1
+plugin_root="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
+project_state_tool="$plugin_root/scripts/octo-state.sh"
+state_manager="$plugin_root/scripts/state-manager.sh"
+project_dir=$("$project_state_tool" project_root) || exit 1
+cd -- "$project_dir" || exit 1
 
-# Initialize state if needed
-"${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/state-manager.sh" init_state || exit 1
-
-# Set current workflow
-"${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/state-manager.sh" set_current_workflow "flow-develop" "develop" || exit 1
-
-# Update the optional phase record. The helper reports any write error.
+project_markdown=false
 if [[ -f ".octo/STATE.md" ]]; then
-  "${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/octo-state.sh" update_state \
-    --phase 3 \
-    --position "Development" \
-    --status "in_progress" || true
+  "$project_state_tool" check_current_phase 3 || exit 1
+  previous_status=$("$project_state_tool" get_phase_status 2) || exit 1
+  if [[ "$previous_status" != "complete" ]]; then
+    echo "⚠️ Warning: Define phase not marked complete. Consider completing it first."
+  fi
+  project_markdown=true
 fi
 
-# Get context from discover and define phases
-discover_context=$("${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/state-manager.sh" get_context "discover")
-define_context=$("${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/state-manager.sh" get_context "define")
+# Read saved decisions before initialization can replace corrupt state.
+prior_decisions=$("$state_manager" get_decisions "all") || exit 1
+discover_context=$("$state_manager" get_context "discover") || exit 1
+define_context=$("$state_manager" get_context "define") || exit 1
+
+"$state_manager" init_state || exit 1
+"$state_manager" set_current_workflow "flow-develop" "develop" || exit 1
+if [[ "$project_markdown" == true ]]; then
+  "$project_state_tool" update_state \
+    --max-current-phase 3 \
+    --phase 3 \
+    --position "Development" \
+    --status "in_progress" || exit 1
+fi
 
 # Display what you found (if any)
 if [[ "$discover_context" != "null" ]]; then
@@ -800,32 +794,52 @@ After development completes:
 1. Run fresh targeted tests for the changed behavior through
    `skill-verification-gate`; stop if they fail.
 2. Create checkpoint: `git tag octo-checkpoint-post-develop-$(date +%Y%m%d-%H%M%S)`
-3. Update `.octo/STATE.md` with completion and add a history entry with files modified.
-Stop this block if checkpoint creation or either state write fails. Preserve any
-created tag and inspect the recorded state before retrying.
+3. If project persistence is enabled or its state or roadmap already exists,
+   record phase 3 completion and the modified files in `.octo/STATE.md`.
+
+Stop before creating the checkpoint if required project state is missing, its
+saved phase is invalid, or it already records a later phase. The state update
+checks the phase again while holding the writer lock. If it fails after tagging,
+preserve the checkpoint and inspect the project state before retrying.
 
 ```bash
 # Enter this block only after fresh targeted tests pass.
+project_state_tool="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/octo-state.sh"
+project_dir=$("$project_state_tool" project_root) || exit 1
+cd -- "$project_dir" || exit 1
+project_state_required=false
+if [[ "${OCTOPUS_PROJECT_PERSISTENCE:-false}" == true ||
+      -e ".octo/STATE.md" || -L ".octo/STATE.md" ||
+      -e ".octo/ROADMAP.md" || -L ".octo/ROADMAP.md" ]]; then
+  if [[ ! -f ".octo/STATE.md" ]]; then
+    printf '%s\n' 'Develop project state is missing or is not a regular file: .octo/STATE.md' >&2
+    exit 1
+  fi
+  "$project_state_tool" check_current_phase 3 || exit 1
+  project_state_required=true
+fi
+
 checkpoint_tag="octo-checkpoint-post-develop-$(date +%Y%m%d-%H%M%S)"
 git tag "$checkpoint_tag" -m "Post-develop checkpoint from embrace workflow" || exit 1
 echo "📌 Created checkpoint: $checkpoint_tag"
 
-# Update state only after verification and checkpoint creation succeed.
-"${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/octo-state.sh" update_state \
-  --status "complete" \
-  --history "Develop phase completed" || exit 1
-
-# Record files modified in this phase
-modified_files=$(git diff --name-only HEAD~1 2>/dev/null || echo "See git log")
-"${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/octo-state.sh" update_state \
-  --history "Files modified: $modified_files" || exit 1
+if [[ "$project_state_required" == true ]]; then
+  modified_files=$(git diff --name-only HEAD~1 2>/dev/null || echo "See git log")
+  "$project_state_tool" update_state \
+    --phase 3 \
+    --max-current-phase 3 \
+    --position "Development" \
+    --status "complete" \
+    --history "$(printf 'Develop phase completed\nFiles modified: %s' "$modified_files")" || exit 1
+fi
 ```
 
 
 ## Terminal State
 
 The Develop phase is complete ONLY when the implementation exists, the post-develop
-checkpoint tag is created, and targeted tests pass fresh (see `skill-verification-gate`).
+checkpoint tag is created, targeted tests pass fresh (see `skill-verification-gate`),
+and any required Markdown state update succeeds.
 Then invoke `flow-deliver` for validation. Do NOT declare the work done from here —
 completion claims belong to the Deliver phase after review.
 

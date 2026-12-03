@@ -606,7 +606,11 @@ if (
         '{"decisions":{"unexpected":{}}}' \
         '{"decisions":[{"decision":"partial output"},"invalid"]}' \
         '{"decisions":[null]}' '{"blockers":[null]}' \
-        '{"blockers":"invalid"}' '{"context":false}'; do
+        '{"blockers":"invalid"}' '{"context":false}' \
+        '{"context":{"discover":"valid text","define":false}}' \
+        '{"context":{"discover":"valid text","define":72}}' \
+        '{"context":{"discover":"valid text","define":["legacy"]}}' \
+        '{"context":{"discover":"valid text","define":{"note":"legacy"}}}'; do
         printf '%s\n' "$invalid" > "$saved" || exit 1
         if "$manager" write_state_md > "$TEST_TMP_DIR/section.out" 2> "$TEST_TMP_DIR/section.err" ||
            [[ -s "$TEST_TMP_DIR/section.out" || ! -s "$TEST_TMP_DIR/section.err" ]] ||
@@ -617,6 +621,36 @@ if (
         fi
     done
 ); then test_pass; else test_fail "a failed section render replaced the previous report"; fi
+
+test_case "Markdown export preserves the previous report when a provider count is invalid"
+if (
+    export OCTOPUS_WORKFLOW_STATE_DIR="$TEST_TMP_DIR/markdown-provider-counts"
+    manager="$PROJECT_ROOT/scripts/state-manager.sh"
+    saved="$OCTOPUS_WORKFLOW_STATE_DIR/state.json"
+    report="$OCTOPUS_WORKFLOW_STATE_DIR/STATE.md"
+    mkdir -p "$OCTOPUS_WORKFLOW_STATE_DIR" || exit 1
+    printf '%s\n' '{"metrics":{"provider_usage":{"codex":0,"custom":12}}}' > "$saved" || exit 1
+    "$manager" write_state_md &&
+        grep -Fxq -- '- **codex:** 0 calls' "$report" &&
+        grep -Fxq -- '- **custom:** 12 calls' "$report" &&
+        cp "$report" "$TEST_TMP_DIR/report-before-provider-error" || exit 1
+
+    failed=0
+    for count in '"12"' 'false' 'null' '[]' '{}' '-1' '1.5' '1e9999'; do
+        printf '{"metrics":{"provider_usage":{"codex":0,"custom":%s}}}\n' "$count" > "$saved" || exit 1
+        cp "$saved" "$TEST_TMP_DIR/json-before-provider-error" || exit 1
+        cp "$TEST_TMP_DIR/report-before-provider-error" "$report" || exit 1
+        if "$manager" write_state_md > "$TEST_TMP_DIR/provider.out" 2> "$TEST_TMP_DIR/provider.err" ||
+           [[ -s "$TEST_TMP_DIR/provider.out" ]] ||
+           ! grep -Fq 'Expected a non-negative integer provider call count' "$TEST_TMP_DIR/provider.err" ||
+           ! cmp -s "$TEST_TMP_DIR/report-before-provider-error" "$report" ||
+           ! cmp -s "$TEST_TMP_DIR/json-before-provider-error" "$saved"; then
+            printf 'Could not preserve the report with provider count %s\n' "$count"
+            failed=1
+        fi
+    done
+    exit "$failed"
+); then test_pass; else test_fail "an invalid provider count replaced the previous report"; fi
 
 test_case "Markdown export still accepts missing and null sections in legacy state"
 if (
@@ -1615,7 +1649,7 @@ if (
                 develop) expected_markdown_phase=3 ;;
                 deliver) expected_markdown_phase=4 ;;
             esac
-            if [[ -n "$expected_markdown_phase" ]]; then
+            if [[ "$phase" == define ]]; then
                 awk '
                     /^## Pre-.*: State Check$/ { section = 1 }
                     section && /^```bash$/ { code = 1; next }
@@ -1638,7 +1672,7 @@ if (
                 cp "$fixture/before.md" .octo/STATE.md &&
                     printf '%s\n' "$broken" > "$fixture/before.json" &&
                     cp "$fixture/before.json" "$saved" || exit 1
-                if [[ -n "$expected_markdown_phase" ]]; then
+                if [[ "$phase" == define ]]; then
                     "$BASH" "$fixture/preamble.sh" > "$fixture/out" 2> "$fixture/err" || exit 1
                 fi
                 if "$BASH" "$fixture/recipe.sh" > "$fixture/out" 2> "$fixture/err" ||
@@ -1691,7 +1725,6 @@ if (
                 printf '%s\n' "$valid" > "$saved" || exit 1
                 if ! (
                     cd "$fixture/json-only" &&
-                        "$BASH" "$fixture/preamble.sh" &&
                         "$BASH" "$fixture/recipe.sh" &&
                         [[ ! -e .octo ]] &&
                         jq -e --arg phase "$phase" '.current_phase == $phase' "$saved" >/dev/null
@@ -1703,10 +1736,18 @@ if (
 
                 cp "$fixture/unsupported.md" .octo/STATE.md &&
                     printf '%s\n' "$valid" > "$saved" || exit 1
-                if ! "$BASH" "$fixture/recipe.sh" > "$fixture/out" 2> "$fixture/err" ||
+                expected_exit=1
+                expected_phase=previous
+                if [[ "$phase" == define ]]; then
+                    expected_exit=0
+                    expected_phase=define
+                fi
+                entry_exit=0
+                "$BASH" "$fixture/recipe.sh" > "$fixture/out" 2> "$fixture/err" || entry_exit=$?
+                if [[ "$entry_exit" -ne "$expected_exit" ]] ||
                     ! grep -Fq 'Unsupported history format: newer-format' "$fixture/err" ||
                     ! cmp -s "$fixture/unsupported.md" .octo/STATE.md ||
-                    ! jq -e --arg phase "$phase" '.current_phase == $phase' "$saved" >/dev/null; then
+                    ! jq -e --arg phase "$expected_phase" '.current_phase == $phase' "$saved" >/dev/null; then
                     printf '%s %s recipe mishandled an optional Markdown write failure\n' "$host" "$phase"
                     exit 1
                 fi
@@ -1714,6 +1755,81 @@ if (
         done
     done
 ); then test_pass; else test_fail "a workflow recipe mishandled phase entry state"; fi
+
+test_case "Saved workflow context exposes only the requested phase text"
+if (
+    fixture="$TEST_TMP_DIR/context-query"
+    mkdir -p "$fixture"
+    query=(env "OCTOPUS_WORKFLOW_STATE_DIR=$fixture" "$PROJECT_ROOT/scripts/state-manager.sh" get_context develop)
+
+    for saved in '{}' '{"context":null}' '{"context":{}}' '{"context":{"develop":null}}'; do
+        printf '%s\n' "$saved" > "$fixture/state.json"
+        [[ "$("${query[@]}")" == null ]] || exit 1
+    done
+
+    printf '%s\n' '{"context":{"develop":"line one\nline two \\","define":false}}' > "$fixture/state.json"
+    [[ "$("${query[@]}")" == $'line one\nline two \\' ]] || exit 1
+    printf '%s\n' '{"context":{"develop":""}}' > "$fixture/state.json"
+    "${query[@]}" > "$fixture/stdout" || exit 1
+    printf '\n' | cmp -s - "$fixture/stdout" || exit 1
+
+    failures=0
+    for context in 'false' '[]' '"text"' '{"develop":false}' '{"develop":1}' '{"develop":["text"]}' '{"develop":{"note":"text"}}'; do
+        printf '{"context":%s}\n' "$context" > "$fixture/original"
+        cp "$fixture/original" "$fixture/state.json"
+        if "${query[@]}" > "$fixture/stdout" 2> "$fixture/stderr" ||
+           [[ -s "$fixture/stdout" ]] ||
+           ! grep -Fq 'Expected saved workflow context' "$fixture/stderr"; then
+            printf 'Incorrect result for saved context %s\n' "$context"
+            failures=$((failures + 1))
+        fi
+        cmp -s "$fixture/original" "$fixture/state.json" || exit 1
+    done
+    [[ "$failures" -eq 0 ]]
+); then test_pass; else test_fail "get_context accepted malformed saved context"; fi
+
+test_case "Workflow recipes stop when saved phase context cannot be read"
+if python3 -I - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_CONTEXT_RECIPES'
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+root = Path(sys.argv[1])
+for host in ('.claude/skills', 'skills', 'codex-skills'):
+    for phase in ('define', 'develop', 'deliver'):
+        skill = (root / host / f'flow-{phase}/SKILL.md').read_text()
+        section = re.split(r'^### STEP [0-9]+: Read Prior State', skill, maxsplit=1, flags=re.M)[1]
+        recipe = re.search(r'```bash\n(.*?)\n```', section, re.S)[1]
+        for shell in ('-c', '-euc'):
+            with tempfile.TemporaryDirectory(dir=sys.argv[2]) as temporary:
+                project = Path(temporary)
+                env = dict(os.environ, CLAUDE_PLUGIN_ROOT=str(root), CODEX_PLUGIN_ROOT=str(root),
+                           OCTOPUS_WORKFLOW_STATE_DIR=str(project))
+                state = project / 'state.json'
+                producer = {'define': 'discover', 'develop': 'define', 'deliver': 'develop'}[phase]
+                for content in (['invalid context'], 'saved phase text'):
+                    state.write_text(json.dumps({'context': {producer: content},
+                                                 'decisions': [], 'blockers': []}))
+                    result = subprocess.run(
+                        ['bash', shell, recipe + '\nprintf "workflow continued\\n"'],
+                        cwd=project, env=env, capture_output=True, text=True, timeout=10,
+                    )
+                    context = f'{host}/{phase} {shell} with {content!r}'
+                    assert json.loads(state.read_text())['context'][producer] == content, context
+                    if isinstance(content, str):
+                        assert result.returncode == 0, (context, result.stderr)
+                        assert 'saved phase text' in result.stdout and 'workflow continued' in result.stdout, context
+                    else:
+                        assert result.returncode != 0, (context, result.stdout)
+                        assert 'Expected saved workflow context' in result.stderr, context
+                        assert 'workflow continued' not in result.stdout, context
+print('36 actual workflow recipe controls passed')
+PY_CONTEXT_RECIPES
+then test_pass; else test_fail "a workflow continued after a failed context read"; fi
 
 test_case "JSON state queries and Markdown export reject a non-file at the saved state path"
 if (

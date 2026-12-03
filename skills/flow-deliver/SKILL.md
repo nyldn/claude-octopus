@@ -39,24 +39,6 @@ codex_short_description: "Review changes and assess readiness for delivery"
 
 {{PREAMBLE}}
 
-## Pre-Delivery: State Check
-
-Check whether `.octo/STATE.md` marks the Develop phase complete.
-If the Markdown state file exists, Read Prior State records Delivery
-as in progress after the JSON phase record is saved.
-
-```bash
-# Verify Develop phase is complete
-if [[ -f ".octo/STATE.md" ]]; then
-  develop_status=$("${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/octo-state.sh" get_phase_status 3)
-  if [[ "$develop_status" != "complete" ]]; then
-    echo "⚠️ Warning: Develop phase not marked complete. Consider completing development first."
-  fi
-fi
-```
-
----
-
 ## ⚠️ EXECUTION CONTRACT (MANDATORY - CANNOT SKIP)
 
 This skill uses **ENFORCED execution mode**. You MUST follow this exact sequence.
@@ -151,31 +133,47 @@ Provider Availability:
 ### STEP 3: Read Prior State (MANDATORY - State Management)
 
 **Before executing the workflow, read full project context:**
-If reading decisions, initializing state, or saving the current phase fails,
-report the error and stop the workflow.
+Resolve the project root and validate saved decisions and prior context before
+updating the phase. When project Markdown is present, stop if its phase cannot
+be verified or updated. A later project phase is preserved.
 
 ```bash
-# Read saved decisions before initialization can replace corrupt state.
-prior_decisions=$("${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/state-manager.sh" get_decisions "all") || exit 1
+plugin_root="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
+project_state_tool="$plugin_root/scripts/octo-state.sh"
+state_manager="$plugin_root/scripts/state-manager.sh"
+project_dir=$("$project_state_tool" project_root) || exit 1
+cd -- "$project_dir" || exit 1
 
-# Initialize state if needed
-"${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/state-manager.sh" init_state || exit 1
-
-# Set current workflow
-"${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/state-manager.sh" set_current_workflow "flow-deliver" "deliver" || exit 1
-
-# Update the optional phase record. The helper reports any write error.
+project_markdown=false
 if [[ -f ".octo/STATE.md" ]]; then
-  "${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/octo-state.sh" update_state \
-    --phase 4 \
-    --position "Delivery" \
-    --status "in_progress" || true
+  "$project_state_tool" check_current_phase 4 || exit 1
+  previous_status=$("$project_state_tool" get_phase_status 3) || exit 1
+  if [[ "$previous_status" != "complete" ]]; then
+    echo "⚠️ Warning: Develop phase not marked complete. Consider completing it first."
+  fi
+  project_markdown=true
+elif [[ "${OCTOPUS_PROJECT_PERSISTENCE:-false}" == true ||
+        -e ".octo/STATE.md" || -L ".octo/STATE.md" ||
+        -e ".octo/ROADMAP.md" || -L ".octo/ROADMAP.md" ]]; then
+  printf '%s\n' 'Delivery project state is missing or is not a regular file: .octo/STATE.md' >&2
+  exit 1
 fi
 
-# Get context from all prior phases
-discover_context=$("${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/state-manager.sh" get_context "discover")
-define_context=$("${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/state-manager.sh" get_context "define")
-develop_context=$("${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/state-manager.sh" get_context "develop")
+# Read saved decisions before initialization can replace corrupt state.
+prior_decisions=$("$state_manager" get_decisions "all") || exit 1
+discover_context=$("$state_manager" get_context "discover") || exit 1
+define_context=$("$state_manager" get_context "define") || exit 1
+develop_context=$("$state_manager" get_context "develop") || exit 1
+
+"$state_manager" init_state || exit 1
+"$state_manager" set_current_workflow "flow-deliver" "deliver" || exit 1
+if [[ "$project_markdown" == true ]]; then
+  "$project_state_tool" update_state \
+    --max-current-phase 4 \
+    --phase 4 \
+    --position "Delivery" \
+    --status "in_progress" || exit 1
+fi
 
 # Display what you found (validation needs full context)
 echo "📋 Validation Context Summary:"

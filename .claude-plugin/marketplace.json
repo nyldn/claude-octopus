@@ -6,7 +6,7 @@
   },
   "metadata": {
     "description": "nyldn plugins for Claude Code workflows.",
-    "version": "11.32.0"
+    "version": "11.32.1"
   },
   "plugins": [
     {
@@ -15,8 +15,8 @@
         "source": "url",
         "url": "https://github.com/nyldn/claude-octopus.git"
       },
-      "description": "v11.32.0 - Refine judges read the full request with their own context budget, check size before spending calls, and keep runs open after a refusal. 31 personas, 56 commands, 64 skills. Run /octo:setup.",
-      "version": "11.32.0",
+      "description": "v11.32.1 - Octopus reports malformed workflow state, keeps feature data with its project, and stops branch completion after a failed local merge step. 31 personas, 56 commands, 64 skills. Run /octo:setup.",
+      "version": "11.32.1",
       "author": {
         "name": "nyldn",
         "url": "https://github.com/nyldn"

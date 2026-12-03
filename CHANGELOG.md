@@ -2,6 +2,35 @@
 
 ## [Unreleased]
 
+## [11.32.1] - 2026-12-02
+
+### Fixed
+
+- Workflow state recovery rejects malformed project identifiers and keeps the
+  original state in place until its replacement is ready. ([#1513](https://github.com/nyldn/claude-octopus/pull/1513))
+- `init-workflow` reports initialization failures and keeps setup diagnostics
+  out of its JSON response. ([#1514](https://github.com/nyldn/claude-octopus/pull/1514))
+- Feature workflows keep saved context scoped to the current project. A failed
+  project lookup stops feature writes and leaves other projects' state intact.
+  ([#1515](https://github.com/nyldn/claude-octopus/pull/1515))
+- Markdown state export refuses to overwrite hard-linked reports.
+  ([#1516](https://github.com/nyldn/claude-octopus/pull/1516))
+- Active-blocker queries reject malformed saved records before returning any
+  results. ([#1518](https://github.com/nyldn/claude-octopus/pull/1518))
+- Workflow summaries report malformed saved decision or blocker records before
+  displaying counts. ([#1519](https://github.com/nyldn/claude-octopus/pull/1519))
+
+- Finish Branch stops when the base branch cannot be checked out, updated, or
+  merged locally. It reports the failed step and preserves the feature branch
+  and worktree for recovery. ([#1520](https://github.com/nyldn/claude-octopus/pull/1520))
+
+- Define, Develop, and Deliver stop if saved phase context is malformed.
+  Context queries preserve saved text, including empty and multiline values.
+  ([#1522](https://github.com/nyldn/claude-octopus/pull/1522))
+
+These fixes address parts of
+[#1304](https://github.com/nyldn/claude-octopus/issues/1304).
+
 ## [11.32.0] - 2026-12-01
 
 ### Added

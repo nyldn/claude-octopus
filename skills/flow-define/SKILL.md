@@ -159,6 +159,9 @@ report the error and stop the workflow.
 # Read saved decisions before initialization can replace corrupt state.
 prior_decisions=$("${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/state-manager.sh" get_decisions "all") || exit 1
 
+# Get context from discover phase
+discover_context=$("${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/state-manager.sh" get_context "discover") || exit 1
+
 # Initialize state if needed
 "${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/state-manager.sh" init_state || exit 1
 
@@ -172,9 +175,6 @@ if [[ -f ".octo/STATE.md" ]]; then
     --position "Definition" \
     --status "in_progress" || true
 fi
-
-# Get context from discover phase
-discover_context=$("${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/state-manager.sh" get_context "discover")
 
 # Display what you found (if any)
 if [[ "$discover_context" != "null" ]]; then
