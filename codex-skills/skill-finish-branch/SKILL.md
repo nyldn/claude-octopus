@@ -318,11 +318,20 @@ fi
 git merge "$REVIEW_HEAD" || { return 1 2>/dev/null || exit 1; }
 
 npm test || { return 1 2>/dev/null || exit 1; }  # Or the test command from Step 1.
-if [[ "$(git rev-parse --verify "$FEATURE_REF^{commit}")" != "$REVIEW_HEAD" ]]; then
-  echo "Merged and tested the reviewed commit. The feature branch changed and was kept." >&2
+if ! git merge-base --is-ancestor "$REVIEW_HEAD" "refs/heads/$BASE_BRANCH"; then
+  echo "Kept the feature branch because the base no longer contains the reviewed commit." >&2
   return 1 2>/dev/null || exit 1
 fi
-git branch -d -- "$FEATURE_BRANCH" || { return 1 2>/dev/null || exit 1; }
+worktrees=$(git worktree list --porcelain) || { return 1 2>/dev/null || exit 1; }
+if grep -Fqx -- "branch $FEATURE_REF" <<< "$worktrees"; then
+  echo "Kept the feature branch because it is checked out in a worktree." >&2
+  return 1 2>/dev/null || exit 1
+fi
+# Compare and delete in one ref update so a newer tip is kept even if it tracks a newer upstream.
+if ! git update-ref --no-deref -d "$FEATURE_REF" "$REVIEW_HEAD"; then
+  echo "Merged and tested the reviewed commit. Could not delete the reviewed feature ref." >&2
+  return 1 2>/dev/null || exit 1
+fi
 ```
 
 If a command fails, report the current branch and Git status. Keep the feature
