@@ -368,6 +368,30 @@ else
 fi
 git -C "$FIXTURE" worktree remove "$kept_dir" --force 2>/dev/null || true
 
+for index in "${!SKILL_FILES[@]}"; do
+    for ignored_path in worker-notes.txt 'worker output/result.txt'; do
+        test_case "cleanup retains ignored $ignored_path in host $index"
+        wp="WP-IGNORED-$index-${ignored_path##*/}"
+        make_stub 'printf "worker-notes.txt\nworker output/\n" > .gitignore
+git add .gitignore && git commit --quiet -m "worker commit" || exit 1
+mkdir -p "worker output"
+printf "fixture bytes\n" > "'"$ignored_path"'"'
+        run_package "$wp" "octo/$wp" "$FIXTURE" main "${SKILL_FILES[$index]}"
+        retained="$TEST_TMP_DIR/.octo-worktree-repo-$wp"
+        commits="$(git -C "$FIXTURE" rev-list --count "main..octo/$wp")"
+        code="$(cat "$TEST_TMP_DIR/$wp/exit-code")"
+        if [[ "$commits" == 1 && "$code" == 0 && -f "$TEST_TMP_DIR/$wp/.done" &&
+              -f "$retained/$ignored_path" &&
+              "$(cat "$retained/$ignored_path")" == 'fixture bytes' ]] &&
+           git -C "$retained" check-ignore -q -- "$ignored_path" &&
+           grep -Fq 'ignored files present' "$TEST_TMP_DIR/$wp/agent.log"; then
+            test_pass
+        else
+            test_fail "commits=$commits, exit-code=$code; ignored file or retention evidence missing"
+        fi
+    done
+done
+
 test_case "a failing agent still records exit-code and .done"
 make_stub 'exit 42'
 run_package WP-4 octo/wp-4
@@ -435,7 +459,7 @@ fi
 
 test_case "a clean worktree with no commits reports its actual retention reason"
 if grep -q "no commits beyond $(git -C "$FIXTURE" rev-parse main)" "$MARKER_DIR/agent.log" &&
-    ! grep -q 'uncommitted work present' "$MARKER_DIR/agent.log"; then
+    ! grep -q 'uncommitted changes or ignored files present' "$MARKER_DIR/agent.log"; then
     test_pass
 else
     test_fail "the clean retry was described as containing uncommitted work"
