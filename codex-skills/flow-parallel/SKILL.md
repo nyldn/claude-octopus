@@ -503,11 +503,9 @@ if [[ -x "$REGISTRY" ]]; then
     fi
 fi
 
-# Discard the worktree only once its work is committed to the package's branch.
-# A force-remove over uncommitted edits destroys everything the package built;
-# the commits themselves survive removal, because they are already in the
-# shared object store on WP_BRANCH.
-UNCOMMITTED="$(git -C "$WORKTREE_DIR" status --porcelain 2>/dev/null)" ||
+# Remove only clean worktrees with commits on the package branch. Git can
+# remove a worktree containing ignored files even without a force flag.
+LOCAL_FILES="$(git -C "$WORKTREE_DIR" status --porcelain --untracked-files=normal --ignored 2>/dev/null)" ||
     fail "ERROR: cannot inspect worktree status; retained $WORKTREE_DIR"
 # Status and worktree removal both honor index flags that can hide local work.
 # Read NUL-delimited entries so unusual filenames cannot hide a flagged entry.
@@ -528,11 +526,11 @@ cd "$PROJECT_ROOT"
 if [[ "$HIDDEN_INDEX" == 1 ]]; then
     echo "KEPT $WORKTREE_DIR: index flags may hide uncommitted work on $WP_BRANCH" \
         >> "$SCRIPT_DIR/agent.log"
-elif [[ -z "$UNCOMMITTED" && "$COMMITS" -gt 0 ]]; then
+elif [[ -z "$LOCAL_FILES" && "$COMMITS" -gt 0 ]]; then
     git worktree remove "$WORKTREE_DIR" 2>/dev/null ||
         fail "ERROR: cannot remove worktree; retained $WORKTREE_DIR"
-elif [[ -n "$UNCOMMITTED" ]]; then
-    echo "KEPT $WORKTREE_DIR: uncommitted work present on $WP_BRANCH" \
+elif [[ -n "$LOCAL_FILES" ]]; then
+    echo "KEPT $WORKTREE_DIR: uncommitted changes or ignored files present on $WP_BRANCH" \
         >> "$SCRIPT_DIR/agent.log"
 else
     echo "KEPT $WORKTREE_DIR: no commits beyond $BASE_REF on $WP_BRANCH" \
@@ -551,7 +549,7 @@ package and wave, never a moving ref such as `origin/<trunk>`.
 
 **Worktree fallback:** if git worktree is unavailable (shallow clone, detached HEAD), the launch
 script fails closed and records a non-zero exit code plus `.done`, so the wave reports the failure
-instead of hanging. A worktree that still holds uncommitted work is kept, not removed, and the
+instead of hanging. A worktree that still holds uncommitted changes or ignored files is kept, and the
 reason is appended to `agent.log`.
 Worktrees with skip-worktree or assume-unchanged index flags are also retained,
 because Git status can hide local edits or deletions under those flags.
