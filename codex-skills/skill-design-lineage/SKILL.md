@@ -43,10 +43,16 @@ printf '%s\n' "$DESIGNS_DIR"
 
 Older designs remain in `~/.claude-octopus/designs/<checkout-basename>/`.
 That directory may contain files from several projects. To bring existing
-designs into the current store, have the user identify the files that belong to
-this checkout, then copy those revision chains with their original filenames.
-Keep the original files. If a destination contains different content, report the
-conflict and leave that chain in the legacy store.
+designs into a new store, have the user identify the complete revision chains
+that belong to this checkout. Stage all selected files in a temporary directory
+next to the checkout store. Copy each file with `cp -p` to keep modification times
+and filenames, then verify every selected file and its predecessor links before
+publishing the staged directory in one rename. Keep the original files.
+
+Pause other design workflows for this checkout during migration. If the store
+already exists, report its path and leave the selected chains in the legacy
+store for manual reconciliation. If a copy or validation fails, keep the
+staging directory outside the checkout store and retry from the original files.
 
 
 ## Filename Format

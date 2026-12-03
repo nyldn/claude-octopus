@@ -237,6 +237,32 @@ for tree in skills .claude/skills codex-skills; do
         block { print }
     ' "$ui_skill")
 
+    test_case "$tree preserves revision order when importing a legacy chain newest first"
+    if (
+        export HOME="$fixture/$tree-migration-home"
+        legacy_dir="$HOME/.claude-octopus/designs/project"
+        scoped_dir=$(design_store "$fixture/project" "$HOME") || exit 1
+        mkdir -p "$legacy_dir" "$scoped_dir" || exit 1
+        cp -p "$designs_dir/$older" "$designs_dir/$current" "$legacy_dir/" || exit 1
+        migration_copy=$(sed -n 's/.*`\(cp -p\)`.*modification times.*/\1/p' "$skill")
+        # Plain copies make the predecessor look newer when it is copied last.
+        if [[ "$migration_copy" == 'cp -p' ]]; then
+            cp -p "$legacy_dir/$current" "$scoped_dir/" || exit 1
+            cp -p "$legacy_dir/$older" "$scoped_dir/" || exit 1
+        else
+            cp "$legacy_dir/$current" "$scoped_dir/" || exit 1
+            touch -t 202602010101 "$scoped_dir/$current" || exit 1
+            cp "$legacy_dir/$older" "$scoped_dir/" || exit 1
+            touch -t 202602020101 "$scoped_dir/$older" || exit 1
+        fi
+        chosen=$(cd "$fixture/project" && bash -c "$lookup"$'\nprintf "%s" "$SUPERSEDES"') || exit 1
+        [[ "$chosen" == "$current" ]]
+    ); then
+        test_pass
+    else
+        test_fail "revision lookup selected the older legacy design"
+    fi
+
     test_case "$tree isolates design storage for same-named checkouts"
     if (
         export HOME="$fixture/$tree-isolation-home" USER=reviewer
