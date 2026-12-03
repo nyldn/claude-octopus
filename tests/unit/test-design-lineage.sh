@@ -200,7 +200,7 @@ older="reviewer-feature-auth-design-20260101-010101.md"
 current="reviewer-feature-auth-design-20260102-010101.md"
 other="reviewer-feature-auth-design-20260103-010101.md"
 write_design "$older" 'feature/auth' 'Older design'
-write_design "$current" 'feature/auth' 'Latest matching design'
+printf '%s\n' '---' 'branch: feature/auth' "supersedes: $older" '---' 'Latest matching design' > "$designs_dir/$current"
 write_design "$other" 'feature-auth' $'Unrelated design\nbranch: feature/auth'
 touch -t 202601010101 "$designs_dir/$older"
 touch -t 202601020101 "$designs_dir/$current"
@@ -261,6 +261,45 @@ for tree in skills .claude/skills codex-skills; do
         test_pass
     else
         test_fail "revision lookup selected the older legacy design"
+    fi
+
+    test_case "$tree publishes a staged legacy chain into an empty store and preserves occupied stores"
+    if (
+        export HOME="$fixture/$tree-migration-publication-home"
+        DESIGNS_DIR=$(design_store "$fixture/project" "$HOME") || exit 1
+        store_parent=${DESIGNS_DIR%/*}
+        mkdir -p "$store_parent" || exit 1
+        publish=$(awk '
+            /^## Storage Location$/ { section = 1 }
+            section && /^## Filename Format$/ { exit }
+            section && /^```bash$/ { block = ++count == 2; next }
+            block && /^```$/ { exit }
+            block { print }
+        ' "$skill")
+        [[ -n "$publish" ]] || exit 1
+        for destination in absent empty populated; do
+            export MIGRATION_DIR="$store_parent/staging-$destination"
+            scoped_dir="$store_parent/scope-$destination"
+            mkdir "$MIGRATION_DIR" || exit 1
+            cp -p "$designs_dir/$current" "$designs_dir/$older" "$MIGRATION_DIR/" || exit 1
+            if [[ "$destination" != absent ]]; then mkdir "$scoped_dir" || exit 1; fi
+            if [[ "$destination" == populated ]]; then
+                printf 'existing\n' > "$scoped_dir/.pending" || exit 1
+                if DESIGNS_DIR="$scoped_dir" bash -c "$publish" > "$HOME/migration.out" 2>&1; then exit 1; fi
+                [[ -f "$MIGRATION_DIR/$current" && -f "$MIGRATION_DIR/$older" ]] || exit 1
+                grep -Fxq 'existing' "$scoped_dir/.pending" || exit 1
+                [[ ! -e "$scoped_dir/$current" && ! -e "$scoped_dir/$older" ]] || exit 1
+            else
+                DESIGNS_DIR="$scoped_dir" bash -c "$publish" || exit 1
+                [[ ! -e "$MIGRATION_DIR" ]] || exit 1
+                cmp -s "$scoped_dir/$current" "$designs_dir/$current" || exit 1
+                cmp -s "$scoped_dir/$older" "$designs_dir/$older" || exit 1
+            fi
+        done
+    ); then
+        test_pass
+    else
+        test_fail "staged migration could not use an empty store or replaced an occupied one"
     fi
 
     test_case "$tree isolates design storage for same-named checkouts"

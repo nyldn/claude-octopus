@@ -43,16 +43,37 @@ printf '%s\n' "$DESIGNS_DIR"
 
 Older designs remain in `~/.claude-octopus/designs/<checkout-basename>/`.
 That directory may contain files from several projects. To bring existing
-designs into a new store, have the user identify the complete revision chains
-that belong to this checkout. Stage all selected files in a temporary directory
-next to the checkout store. Copy each file with `cp -p` to keep modification times
-and filenames, then verify every selected file and its predecessor links before
-publishing the staged directory in one rename. Keep the original files.
+designs into a new or empty store, pause design workflows for this checkout and
+have the user identify the complete revision chains that belong to it. Create a
+private temporary `MIGRATION_DIR` next to `DESIGNS_DIR`, outside the live store.
+Copy each selected file with `cp -p` to keep modification times and filenames.
+Verify that every selected file is present and trace each predecessor in staging
+before publishing. Keep the original files.
 
-Pause other design workflows for this checkout during migration. If the store
-already exists, report its path and leave the selected chains in the legacy
-store for manual reconciliation. If a copy or validation fails, keep the
-staging directory outside the checkout store and retry from the original files.
+Publish the validated directory in one rename. If either staging or publication
+fails, keep staging outside the live store. A store with existing files,
+including hidden lock or draft files, requires manual reconciliation. Report
+the existing store and staging paths so the user can inspect them.
+
+```bash
+python3 -I - "${MIGRATION_DIR:?}" "${DESIGNS_DIR:?}" <<'PY_PUBLISH' || exit 1
+import os
+from pathlib import Path
+import stat
+import sys
+
+staged, store = map(Path, sys.argv[1:])
+if staged == store or staged.parent != store.parent:
+    sys.exit("Design migration requires a separate staging directory next to the store.")
+try:
+    if not stat.S_ISDIR(staged.lstat().st_mode):
+        sys.exit("Design migration staging must be a directory.")
+    # POSIX rename can replace an empty directory, but refuses a populated one.
+    os.rename(staged, store)
+except OSError as error:
+    sys.exit(f"Could not publish staged designs at {store}: {error}. Staging remains at {staged}.")
+PY_PUBLISH
+```
 
 
 ## Filename Format
@@ -365,8 +386,9 @@ in another design's `supersedes` field is history and is skipped. At most ten
 designs are checked per run. Incomplete revision chains stop selection before
 any designs are compared.
 
-For designs saved under the old directory layout, confirm ownership and copy
-the selected revision chains into the checkout store before comparing them.
+If the requested designs are still in the legacy store, report the comparison
+as incomplete. Use the Storage Location migration procedure as a separate step
+before rerunning the read-only comparison.
 
 ```bash
 OCTO_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
