@@ -270,6 +270,8 @@ def project_prepare(state_file, run_id, host_publication=None):
         except Exception:
             state.pop('project_prepared', None)
             state.update(status='failed', artifact=None)
+            if host_publication is not None:
+                state['setup_failed'] = True
             save(path, state)
             raise
 
@@ -281,7 +283,7 @@ def fail_setup(state_file, run_id):
         if state['run_id'] != run_id or not run_id:
             raise ValueError('another discovery superseded this run')
         if state['status'] == 'running' and not state.get('project_prepared'):
-            state.update(status='failed', artifact=None)
+            state.update(status='failed', artifact=None, setup_failed=True)
             save(path, state)
 
 
@@ -291,6 +293,8 @@ def publish(state_file, run_id, value):
         raise ValueError('invalid discovery run identity')
     with locked(state_file) as (path, lock_fd):
         state = current(path, run_id)
+        if state.get('setup_failed'):
+            raise ValueError('discovery setup failed; start a new run before publishing research')
         try:
             artifact, contents = research_bytes(value, run_id)
             with tempfile.TemporaryDirectory(prefix='.discovery-complete-', dir=path.parent) as temporary:
