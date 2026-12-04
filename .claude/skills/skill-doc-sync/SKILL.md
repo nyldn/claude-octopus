@@ -51,21 +51,31 @@ Read each discovered doc file so you have their current content in context.
 
 ## Step 2: Cross-Reference Diff
 
-Run `git diff --stat HEAD~1` (or diff against the base branch if on a feature branch) to identify which files changed and what content may now be stale in each doc.
+Compare with the previous commit on `main` or `master`. On a feature
+branch, use a merge base with a local or fetched default branch. If the
+comparison fails, stop before editing documentation.
 
 ```bash
-# Get the diff stat to identify changed files
-BRANCH=$(git rev-parse --abbrev-ref HEAD)
+BRANCH=$(git rev-parse --abbrev-ref HEAD) || exit 1
 if [[ "$BRANCH" == "main" || "$BRANCH" == "master" ]]; then
-  DIFF_STAT=$(git diff --stat HEAD~1)
-  DIFF_FULL=$(git diff HEAD~1)
+  comparison=HEAD~1
 else
-  BASE_BRANCH=$(git merge-base HEAD main 2>/dev/null || git merge-base HEAD master 2>/dev/null)
-  DIFF_STAT=$(git diff --stat "$BASE_BRANCH"..HEAD)
-  DIFF_FULL=$(git diff "$BASE_BRANCH"..HEAD)
+  comparison=
+  for base_ref in refs/heads/main refs/heads/master refs/remotes/origin/HEAD \
+                  refs/remotes/origin/main refs/remotes/origin/master; do
+    if base_commit=$(git merge-base HEAD "$base_ref" 2>/dev/null); then
+      comparison="$base_commit..HEAD"
+      break
+    fi
+  done
+  if [[ -z "$comparison" ]]; then
+    printf '%s\n' 'Doc Sync could not find a comparison base. Fetch the default branch and retry.' >&2
+    exit 1
+  fi
 fi
-
-echo "$DIFF_STAT"
+DIFF_STAT=$(git diff --stat "$comparison" --) || exit 1
+DIFF_FULL=$(git diff "$comparison" --) || exit 1
+printf '%s\n' "$DIFF_STAT"
 ```
 
 For each doc file, check whether any paths, function names, counts, or version numbers mentioned in the doc were affected by the diff.
