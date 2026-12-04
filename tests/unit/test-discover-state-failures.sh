@@ -20,7 +20,7 @@ section = entry.read_text().split('### STEP 7:', 1)[1]
 blocks = re.findall(r'```bash\n(.*?)\n```', section, re.S)
 assert len(blocks) == 2, 'Expected the actual validation and state-write recipes'
 recipe = '\n'.join(blocks)
-operations = ['update_context:discover', 'update_metrics:provider:agy',
+operations = ['update_context_stdin:discover', 'update_metrics:provider:agy',
               'update_metrics:provider:codex', 'update_metrics:phases_completed']
 reports = {
     'valid': ('## Key Findings\nverified findings\n', 'verified findings'),
@@ -62,7 +62,7 @@ for strict in (False, True):
                                   '[ "$operation" != update_metrics:provider ] || operation="$operation:$3"\n'
                                   'printf "%s\\n" "$operation" >> "$STATE_CALLS"\n'
                                   '[ "$operation" != "$FAIL_OPERATION" ] || exit 23\n'
-                                  'if [ "$operation" = update_context:discover ]; then printf "%s" "$3" > "$STATE_CONTEXT"; fi\n'
+                                  'if [ "$operation" = update_context_stdin:discover ]; then cat > "$STATE_CONTEXT"; fi\n'
                                   'printf "%s\\n" "$operation" >> "$STATE_SAVED"\n')
                 helper.chmod(0o755)
                 synthesis = temporary / 'synthesis.md'
@@ -96,7 +96,7 @@ for strict in (False, True):
                     expected = operations[:index + 1]
                     expected_saved = operations[:index]
                 actual_context = context.read_text() if context.exists() else None
-                if failing == 'update_context:discover':
+                if failing == 'update_context_stdin:discover':
                     expected_context = None
                 if not ((result.returncode == 0) == success and observed == expected and
                         persisted == expected_saved and actual_context == expected_context and
@@ -110,6 +110,42 @@ for failure in failures:
 sys.exit(bool(failures))
 PY_CONTROLS
 then test_pass; else test_fail "Discover continued after invalid synthesis or failed state writes"; fi
+
+test_case "Discover saves long finding lines without losing context or completion"
+if python3 -I - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_LONG_FINDINGS'
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+root = Path(sys.argv[1])
+manager = root / 'scripts/state-manager.sh'
+long_line = 'Résumé 漢字 ' * 32768 + 'last finding'
+for tree in ('skills', 'codex-skills'):
+    source = (root / tree / 'flow-discover/references/synthesize.md').read_text()
+    section = source.split('### STEP 7:', 1)[1]
+    recipe = '\n'.join(re.findall(r'```bash\n(.*?)\n```', section, re.S))
+    with tempfile.TemporaryDirectory(dir=sys.argv[2]) as temporary:
+        project = Path(temporary)
+        report = project / 'synthesis.md'
+        report.write_text(f'## Key Findings\n{long_line}\nsecond finding\n', encoding='utf-8')
+        state = project / 'state'
+        env = dict(os.environ, OCTO_ROOT=str(root), SYNTHESIS_FILE=str(report),
+                   OCTOPUS_WORKFLOW_STATE_DIR=str(state), FLEET_OUTPUT='codex|research')
+        subprocess.run([manager, 'init_state'], cwd=project, env=env,
+                       check=True, capture_output=True, timeout=10)
+        result = subprocess.run(['bash', '-euo', 'pipefail', '-c', recipe],
+                                cwd=project, env=env, capture_output=True, text=True, timeout=10)
+        assert result.returncode == 0, (tree, result.stderr)
+        saved = json.loads((state / 'state.json').read_text())
+        assert saved['context']['discover'] == long_line + ' second finding', tree
+        assert saved['metrics']['provider_usage']['codex'] == 1, tree
+        assert saved['metrics']['phases_completed'] == 1, tree
+PY_LONG_FINDINGS
+then test_pass; else test_fail "Discover failed to preserve long synthesis context"; fi
 
 test_case "Discover guidance uses the synthesis path from the current run"
 guidance_failures=()
