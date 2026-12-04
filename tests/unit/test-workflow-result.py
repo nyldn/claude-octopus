@@ -727,11 +727,17 @@ synthesize_probe_results fixture 'Current question' 1
         self.assertEqual(handoff.read_bytes(), current)
 
     def test_busy_discovery_handoff_does_not_hold_the_host_writer(self):
-        import fcntl
-
         # An explicit directory bypasses the lookup lock that is taken before
         # the host writer lock. This exercises contention inside publication.
         self.env['OCTOPUS_WORKFLOW_STATE_DIR'] = str(self.workspace / 'shared-state')
+        self.assert_busy_discovery_setup_is_retryable()
+
+    def test_busy_discovery_lookup_is_retryable(self):
+        self.assert_busy_discovery_setup_is_retryable()
+
+    def assert_busy_discovery_setup_is_retryable(self):
+        import fcntl
+
         self.state_command('init_state')
         self.state_command('set_current_workflow', 'flow-define', 'define')
         self.handoff_command('begin', 'discovery-setup')

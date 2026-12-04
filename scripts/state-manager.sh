@@ -461,7 +461,7 @@ handoff_path() {
         # An explicit directory is already stable and remains authoritative.
         printf '%s\n' "$STATE_DIR/discovery-handoff.json"
     else
-        python3 "$(dirname "${BASH_SOURCE[0]}")/helpers/discovery-handoff.py" locate "$(resolve_octopus_workspace)" "$STATE_FILE"
+        python3 "$(dirname "${BASH_SOURCE[0]}")/helpers/discovery-handoff.py" "${1:-locate}" "$(resolve_octopus_workspace)" "$STATE_FILE"
     fi
 }
 
@@ -483,7 +483,7 @@ set_current_workflow() (
             esac
             publisher=(publish_state_with_project_phase "$script_dir/octo-state.sh" "$project_phase" "$position")
         elif [[ $# -eq 4 && "$3" == "--start-discovery" && "$workflow:$phase" == "flow-discover:discover" ]]; then
-            discovery_record=$(handoff_path) || return 1
+            discovery_record=$(handoff_path locate-nowait) || return $?
             publisher=(python3 -I "$script_dir/helpers/discovery-handoff.py" start "$discovery_record" "$4")
         else
             error "Usage: set_current_workflow <workflow> [phase] [--start-project-phase | --start-discovery RUN]"

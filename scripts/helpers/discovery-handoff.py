@@ -23,7 +23,7 @@ def project_root():
     return Path(os.environ.get('OCTOPUS_STATE_PROJECT_ROOT') or os.getcwd()).resolve()
 
 
-def locate(workspace, legacy_hint=None):
+def locate(workspace, legacy_hint=None, *, blocking=True):
     """Keep a physical project's handoff location stable across remote changes.
 
     Adopt a single legacy record in place, preserving its existing lock and any
@@ -32,7 +32,7 @@ def locate(workspace, legacy_hint=None):
     workspace = Path(workspace).resolve()
     identity = hashlib.sha256(os.fsencode(str(project_root()))).hexdigest()
     stable = workspace / 'handoffs' / identity / 'discovery-handoff.json'
-    with locked(stable) as (stable_record, _):
+    with locked(stable, blocking=blocking) as (stable_record, _):
         index = stable.parent / 'location.json'
         hint = None if legacy_hint is None else Path(legacy_hint).parent.resolve() / 'discovery-handoff.json'
         if index.exists():
@@ -53,7 +53,7 @@ def locate(workspace, legacy_hint=None):
                 # Atomic legacy records can be filtered before acquiring a lock;
                 # unrelated project directories must remain untouched.
                 load(candidate)
-                with locked(candidate) as (legacy, _):
+                with locked(candidate, blocking=blocking) as (legacy, _):
                     load(legacy)
                 candidates.append(candidate)
             except (OSError, ValueError, KeyError, TypeError, AttributeError):
@@ -370,8 +370,9 @@ def main():
     """Expose lifecycle, recovery and snapshot commands to the shipped skills."""
     try:
         args = sys.argv[1:]
-        if len(args) in (2, 3) and args[0] == 'locate':
-            print(locate(args[1], args[2] if len(args) == 3 else None))
+        if len(args) in (2, 3) and args[0] in ('locate', 'locate-nowait'):
+            print(locate(args[1], args[2] if len(args) == 3 else None,
+                         blocking=args[0] == 'locate'))
         elif len(args) == 3 and args[0] == 'begin':
             begin(args[1], args[2])
         elif len(args) == 3 and args[0] == 'prepare':
@@ -387,7 +388,7 @@ def main():
         elif len(args) == 2 and args[0] == 'discard':
             begin(args[1], None)
         else:
-            raise ValueError('expected locate WORKSPACE [LEGACY_STATE], begin/prepare/fail-setup STATE RUN, '
+            raise ValueError('expected locate/locate-nowait WORKSPACE [LEGACY_STATE], begin/prepare/fail-setup STATE RUN, '
                              'start STATE RUN STAGED_HOST_JSON HOST_JSON, publish STATE RUN FILE, '
                              'snapshot STATE DIRECTORY, or discard STATE')
     except HandoffBusyError as error:
