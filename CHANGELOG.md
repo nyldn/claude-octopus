@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [11.32.5] - 2026-12-04
+
 ### Fixed
 
 - Design Lineage and UI/UX Design keep saved designs scoped to the physical
