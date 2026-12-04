@@ -374,11 +374,13 @@ RUN_MARKER=$(mktemp "$DEFINE_RUN_DIR/invocation.XXXXXX") || exit 1
 RUN_STATUS=0
 OCTOPUS_WORKFLOW_INVOCATION_ID="${RUN_MARKER##*/}" "$OCTO_ROOT/scripts/orchestrate.sh" define "<user's clarification request>" "$DISCOVERY_RESULTS_FILE" || RUN_STATUS=$?
 REPORT_STATUS=0
-SYNTHESIS_FILE=$("$OCTO_ROOT/scripts/helpers/workflow-result.sh" define "$RUN_MARKER" "$RUN_STATUS") || REPORT_STATUS=$?
+REPORT_IDENTITY=$("$OCTO_ROOT/scripts/helpers/workflow-result.sh" define "$RUN_MARKER" "$RUN_STATUS" --identity) || REPORT_STATUS=$?
 rm -f "$RUN_MARKER"
 [[ "$REPORT_STATUS" == 0 ]] || exit "$REPORT_STATUS"
-echo "VALIDATION PASSED: $SYNTHESIS_FILE"
-cat "$SYNTHESIS_FILE"
+SYNTHESIS_SHA256=${REPORT_IDENTITY%%$'\n'*}
+SYNTHESIS_FILE=${REPORT_IDENTITY#*$'\n'}
+"$OCTO_ROOT/scripts/helpers/workflow-result.sh" --read-verified "$SYNTHESIS_FILE" "$SYNTHESIS_SHA256" || exit 1
+printf '\nVALIDATION PASSED: %s\nSYNTHESIS_SHA256=%s\n' "$SYNTHESIS_FILE" "$SYNTHESIS_SHA256"
 ```
 
 The project-scoped host state identifies the current full research artifact,
@@ -437,9 +439,9 @@ Step 4 checks the workflow exit status and validates a fresh
 It rejects missing reports and failed or unknown completion states. The validator
 honors `CLAUDE_PLUGIN_DATA` and `CLAUDE_OCTOPUS_WORKSPACE`.
 
-Use the validated path printed by Step 4. If a later tool call starts a new shell,
-set `SYNTHESIS_FILE` to that exact path. Do not search for a different report
-or rerun the workflow to recover a shell variable.
+Keep the validated path and SHA-256 printed by Step 4. Use the verified report
+displayed by that step to present the scope. If you need to read it again, use
+`workflow-result.sh --read-verified` with both values.
 
 **If validation fails:**
 1. Report error to user
@@ -451,7 +453,7 @@ or rerun the workflow to recover a shell variable.
 
 ### STEP 6: Present Problem Definition
 
-Read the synthesis file and present:
+Present the synthesis verified in Step 4:
 - Core requirements (must have, should have, nice to have)
 - Technical constraints
 - User needs
@@ -475,9 +477,9 @@ the host presenting it.
 Ask the user to approve the proposed scope. Wait for explicit approval before
 saving the definition in Step 7. If the user requests changes, run Steps 4
 and 5 with the revised request, then present that validated report for
-approval. After approval, retain the exact path of the report you presented
-as `DEFINE_APPROVED_REPORT`. If the user declines or ends the session, stop
-with Definition still in progress.
+approval. After approval, retain the presented report's path and SHA-256 as
+`DEFINE_APPROVED_REPORT` and `DEFINE_APPROVED_SHA256`. If the user declines or
+ends the session, stop with Definition still in progress.
 
 ---
 
@@ -485,17 +487,14 @@ with Definition still in progress.
 
 After the user explicitly approves the presented scope, record the approved
 findings and decisions in state.
-Restore `DEFINE_APPROVED_REPORT` from Step 6 and the four values printed by
-Step 2, including an empty
-`DEFINE_WORKFLOW_STATE_DIR` if printed. If the run requires project Markdown,
+Restore the approved report values from Step 6 and the four values printed by
+Step 2, including an empty `DEFINE_WORKFLOW_STATE_DIR` if printed. If the run requires project Markdown,
 both saved files must be present before recording host completion.
 
 ```bash
 : "${DEFINE_APPROVED_REPORT:?Restore the exact validated report path approved in Step 6}"
-if [[ ! -f "$DEFINE_APPROVED_REPORT" || ! -r "$DEFINE_APPROVED_REPORT" || ! -s "$DEFINE_APPROVED_REPORT" ]]; then
-  printf 'Define report is missing, unreadable, or empty: %s\n' "$DEFINE_APPROVED_REPORT" >&2
-  exit 1
-fi
+: "${DEFINE_APPROVED_SHA256:?Restore the digest of the report approved in Step 6}"
+define_plugin_root="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
 
 if [[ "$DEFINE_APPROVED_REPORT" != /* ]]; then
   DEFINE_APPROVED_REPORT="$PWD/$DEFINE_APPROVED_REPORT"
@@ -522,7 +521,8 @@ export OCTOPUS_STATE_PROJECT_ROOT="$DEFINE_STATE_PROJECT_ROOT"
 export OCTOPUS_WORKFLOW_STATE_DIR="$DEFINE_WORKFLOW_STATE_DIR"
 
 # Extract key definition from synthesis
-report_excerpt=$(head -n 50 < "$DEFINE_APPROVED_REPORT") || exit 1
+report_excerpt=$("$define_plugin_root/scripts/helpers/workflow-result.sh" --read-verified \
+  "$DEFINE_APPROVED_REPORT" "$DEFINE_APPROVED_SHA256" 50) || exit 1
 key_definition=$(printf '%s\n' "$report_excerpt" |
   { grep -E -A 3 '## Problem Definition|## Summary' || [[ $? == 1 ]]; } |
   tail -n 3 | tr '\n' ' ') || exit 1
@@ -548,7 +548,7 @@ cause. An oversized context may need shortening before retrying.
 
 #### Save project state and record completion
 
-In a fresh shell, restore `DEFINE_APPROVED_REPORT` from Step 6 and all four
+In a fresh shell, restore both approved report values from Step 6 and all four
 values printed by Step 2, including an empty
 `DEFINE_WORKFLOW_STATE_DIR` if printed. If project Markdown applies, save the
 roadmap and mark phase 2 complete before incrementing the host completion
@@ -556,15 +556,13 @@ count. If the project has advanced past Define, stop and retain the later phase.
 
 ```bash
 : "${DEFINE_APPROVED_REPORT:?Restore the exact validated report path approved in Step 6}"
-if [[ ! -f "$DEFINE_APPROVED_REPORT" || ! -r "$DEFINE_APPROVED_REPORT" || ! -s "$DEFINE_APPROVED_REPORT" ]]; then
-  printf 'Define report is missing, unreadable, or empty: %s\n' "$DEFINE_APPROVED_REPORT" >&2
-  exit 1
-fi
+: "${DEFINE_APPROVED_SHA256:?Restore the digest of the report approved in Step 6}"
+define_plugin_root="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
 
 if [[ "$DEFINE_APPROVED_REPORT" != /* ]]; then
   DEFINE_APPROVED_REPORT="$PWD/$DEFINE_APPROVED_REPORT"
 fi
-project_state_tool="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/octo-state.sh"
+project_state_tool="$define_plugin_root/scripts/octo-state.sh"
 cd -- "${DEFINE_PROJECT_DIR:?Restore the project directory printed by Step 2}" || exit 1
 
 : "${DEFINE_STATE_PROJECT_ROOT:?Restore the state project root printed by Step 2}"
@@ -585,10 +583,18 @@ if [[ "$DEFINE_PROJECT_PERSISTENCE" == true || "${OCTOPUS_PROJECT_PERSISTENCE:-f
     exit 1
   fi
 
-  "$project_state_tool" check_current_phase 2 || exit 1
-
-  "$project_state_tool" update_roadmap \
-    --from-synthesis "$DEFINE_APPROVED_REPORT" --max-current-phase 2 || exit 1
+  (
+    approved_dir=$(mktemp -d "${TMPDIR:-/tmp}/octopus-define-approved.XXXXXX") || exit 1
+    trap 'rm -f -- "$approved_dir/report.md"; rmdir -- "$approved_dir"' EXIT
+    trap 'exit 129' HUP
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    "$define_plugin_root/scripts/helpers/workflow-result.sh" --read-verified \
+      "$DEFINE_APPROVED_REPORT" "$DEFINE_APPROVED_SHA256" > "$approved_dir/report.md" || exit 1
+    "$project_state_tool" check_current_phase 2 || exit 1
+    "$project_state_tool" update_roadmap \
+      --from-synthesis "$approved_dir/report.md" --max-current-phase 2 || exit 1
+  ) || exit 1
 
   "$project_state_tool" update_state \
     --max-current-phase 2 \
@@ -596,14 +602,17 @@ if [[ "$DEFINE_PROJECT_PERSISTENCE" == true || "${OCTOPUS_PROJECT_PERSISTENCE:-f
     --position "Definition" \
     --status "complete" \
     --history "Define phase completed" || exit 1
+else
+  "$define_plugin_root/scripts/helpers/workflow-result.sh" --read-verified \
+    "$DEFINE_APPROVED_REPORT" "$DEFINE_APPROVED_SHA256" 0 || exit 1
 fi
 
 "${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/state-manager.sh" update_metrics "phases_completed" "1" || exit 1
 ```
 
 If a required operation fails, stop before routing to Develop. Correct the
-failure and resume at that operation with the same Step 2 values. Reuse
-successful context, decision, and project writes. If only the host completion
+failure and resume at that operation with the same Step 2 values and report
+digest. Reuse successful context, decision, and project writes. If only the host completion
 count failed to save, retry that command alone after confirming the saved count.
 
 ---

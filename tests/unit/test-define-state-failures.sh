@@ -36,6 +36,7 @@ then test_pass; else test_fail "Define should use the validated report for synth
 
 test_case "failed writes stop later operations after approval in each host recipe"
 if python3 -I - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_CONTROLS'
+import hashlib
 import os
 from pathlib import Path
 import re
@@ -58,7 +59,9 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                 with tempfile.TemporaryDirectory(dir=sys.argv[2]) as temporary:
                     directory = Path(temporary)
                     plugin = directory / 'plugin'
-                    (plugin / 'scripts').mkdir(parents=True)
+                    (plugin / 'scripts/helpers').mkdir(parents=True)
+                    for name in ('workflow-result.sh', 'read-verified-workflow-report.py'):
+                        (plugin / 'scripts' / 'helpers' / name).symlink_to(root / 'scripts/helpers' / name)
                     helper = plugin / 'scripts/state-manager.sh'
                     helper.write_text('#!/bin/sh\n'
                                       'printf "%s\\n" "$1" >> "$STATE_CALLS"\n'
@@ -70,6 +73,7 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                     calls, saved = directory / 'calls', directory / 'saved'
                     env = dict(os.environ, CLAUDE_PLUGIN_ROOT=str(plugin), CODEX_PLUGIN_ROOT=str(plugin),
                                DEFINE_APPROVED_REPORT=str(synthesis), STATE_CALLS=str(calls),
+                               DEFINE_APPROVED_SHA256=hashlib.sha256(synthesis.read_bytes()).hexdigest(),
                                DEFINE_PROJECT_PERSISTENCE="false",
                                DEFINE_PROJECT_DIR=str(directory),
                                DEFINE_STATE_PROJECT_ROOT=str(directory), DEFINE_WORKFLOW_STATE_DIR="",
@@ -92,6 +96,7 @@ then test_pass; else test_fail "Define continued after a failed state operation"
 
 test_case "a fresh shell requires the approved report even if a draft exists"
 if python3 -I - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_REPORT'
+import hashlib
 import os
 from pathlib import Path
 import re
@@ -114,12 +119,14 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
             with tempfile.TemporaryDirectory(dir=sys.argv[2]) as temporary:
                 directory = Path(temporary)
                 scripts = directory / 'scripts'
-                scripts.mkdir()
+                (scripts / 'helpers').mkdir(parents=True)
+                for name in ('workflow-result.sh', 'read-verified-workflow-report.py'):
+                    (scripts / 'helpers' / name).symlink_to(root / 'scripts/helpers' / name)
                 calls = directory / 'calls'
                 helper = ('#!/bin/sh\n'
                           'if [ "$1" = project_root ]; then pwd -P; fi\n'
                           'if [ "$1" = update_roadmap ]; then\n'
-                          '  [ "$2" = --from-synthesis ] && [ "$3" = "$DEFINE_APPROVED_REPORT" ] &&\n'
+                          '  [ "$2" = --from-synthesis ] && cmp -s "$3" "$DEFINE_APPROVED_REPORT" &&\n'
                           '    [ -f "$3" ] && [ -r "$3" ] && [ -s "$3" ] || exit 1\n'
                           'fi\n'
                           'printf "%s\\n" "$1" >> "$STATE_CALLS"\n')
@@ -144,6 +151,8 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                 draft.write_text('## Problem Definition\nUnapproved draft.\n')
                 env['SYNTHESIS_FILE'] = str(draft)
                 env.pop('DEFINE_APPROVED_REPORT', None)
+                env['DEFINE_APPROVED_SHA256'] = (hashlib.sha256(source.read_bytes()).hexdigest()
+                    if source.is_file() else '0' * 64)
                 if report != 'unset':
                     env['DEFINE_APPROVED_REPORT'] = str(source)
                 for shell_options in ([], ['-euo', 'pipefail']):
@@ -167,6 +176,7 @@ then test_pass; else test_fail "Define saved state after losing its validated re
 
 test_case "real oversized context does not increment completion; ordinary context persists"
 if python3 -I - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_REAL'
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -192,11 +202,13 @@ with tempfile.TemporaryDirectory(dir=sys.argv[2]) as temporary:
     state_file = directory / 'state/state.json'
     initial = state_file.read_bytes()
     synthesis.write_text('## Problem Definition\n' + 'A' * 4194304 + '\nPersist requirements.\n')
+    env['DEFINE_APPROVED_SHA256'] = hashlib.sha256(synthesis.read_bytes()).hexdigest()
     failed = subprocess.run(['bash', '-c', recipe], env=env, cwd=directory,
                             capture_output=True, text=True, timeout=30)
     assert failed.returncode != 0, failed.stdout
     assert state_file.read_bytes() == initial, 'Failed context changed state or completion'
     synthesis.write_text('## Problem Definition\nusing PostgreSQL\nPersist requirements.\n')
+    env['DEFINE_APPROVED_SHA256'] = hashlib.sha256(synthesis.read_bytes()).hexdigest()
     succeeded = subprocess.run(['bash', '-c', recipe], env=env, cwd=directory,
                                capture_output=True, text=True, timeout=10)
     assert succeeded.returncode == 0, succeeded.stderr
@@ -258,6 +270,7 @@ then test_pass; else test_fail "Define saved the proposed scope before approval"
 
 test_case "Define saves the approved revision and records completion after project writes succeed"
 if python3 -I - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_COMPLETION'
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -282,6 +295,7 @@ for tree in ('skills', '.claude/skills', 'codex-skills'):
         host_dir = project / 'host-state'
         env = dict(os.environ, CLAUDE_PLUGIN_ROOT=str(root), CODEX_PLUGIN_ROOT=str(root),
                    SYNTHESIS_FILE=str(draft), DEFINE_APPROVED_REPORT=str(report), DEFINE_PROJECT_PERSISTENCE='true',
+                   DEFINE_APPROVED_SHA256=hashlib.sha256(report.read_bytes()).hexdigest(),
                    DEFINE_PROJECT_DIR=str(project), DEFINE_STATE_PROJECT_ROOT=str(project),
                    DEFINE_WORKFLOW_STATE_DIR=str(host_dir), OCTOPUS_WORKFLOW_STATE_DIR=str(host_dir))
         def run(*args, check=True):
@@ -293,11 +307,20 @@ for tree in ('skills', '.claude/skills', 'codex-skills'):
         run(root / 'scripts/state-manager.sh', 'init_state')
         roadmap = project / '.octo/ROADMAP.md'
         original = roadmap.read_text()
+        host_state = host_dir / 'state.json'
+        project_state = project / '.octo/STATE.md'
+        state_before = host_state.read_bytes(), project_state.read_bytes(), roadmap.read_bytes()
+        approved = report.read_bytes()
+        report.write_bytes(draft.read_bytes())
+        for recipe in (context, completion):
+            changed = run('bash', '-euc', recipe, check=False)
+            assert changed.returncode != 0, (tree, 'replaced approved report was accepted')
+            assert (host_state.read_bytes(), project_state.read_bytes(), roadmap.read_bytes()) == state_before, tree
+        report.write_bytes(approved)
         roadmap.write_text(original + '\n<!-- octopus:definition-synthesis:start -->\n')
         run('bash', '-euc', context)
         failed = run('bash', '-euc', completion, check=False)
         assert failed.returncode != 0 and 'malformed synthesis markers' in failed.stderr, (tree, failed)
-        host_state = host_dir / 'state.json'
         assert json.loads(host_state.read_text())['metrics']['phases_completed'] == 0, tree
         roadmap.write_text(original)
         run('bash', '-euc', completion)
@@ -312,6 +335,7 @@ then test_pass; else test_fail "Define recorded host completion after a failed p
 
 test_case "Define uses the entry namespace for legacy decisions and fresh-shell completion"
 if python3 -I - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_NAMESPACE'
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -370,6 +394,7 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
             report = project / 'definition.md'
             report.write_text('## Problem Definition\nusing PostgreSQL\nPersist requirements.\n')
             env['DEFINE_APPROVED_REPORT'] = str(report)
+            env['DEFINE_APPROVED_SHA256'] = hashlib.sha256(report.read_bytes()).hexdigest()
             for recipe in (completion, markdown):
                 subprocess.run(['bash', '-euc', recipe], cwd=other, env=env,
                                capture_output=True, check=True, timeout=10)
@@ -389,6 +414,7 @@ then test_pass; else test_fail "Define split or lost saved decisions across shel
 
 test_case "Define completes without project Markdown and records the correct phase when present"
 if python3 -I - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_MARKDOWN'
+import hashlib
 import os
 from pathlib import Path
 import re
@@ -424,6 +450,7 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
             synthesis.write_text('## Problem Definition\nPersist this definition.\n')
             env = dict(os.environ, CLAUDE_PLUGIN_ROOT=str(root), CODEX_PLUGIN_ROOT=str(root),
                        DEFINE_APPROVED_REPORT=str(synthesis) if cwd == project else '../validated report.md',
+                       DEFINE_APPROVED_SHA256=hashlib.sha256(synthesis.read_bytes()).hexdigest(),
                        OCTOPUS_WORKFLOW_STATE_DIR=str(project / 'workflow-state'),
                        DEFINE_STATE_PROJECT_ROOT=str(cwd),
                        DEFINE_PROJECT_DIR=str(project),
@@ -599,6 +626,7 @@ then test_pass; else test_fail "Define started without a usable project roadmap"
 
 test_case "a later project phase blocks Define roadmap publication"
 if python3 -I - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_ROADMAP_PHASE'
+import hashlib
 import os
 from pathlib import Path
 import re
@@ -616,7 +644,9 @@ for tree in ('skills', '.claude/skills', 'codex-skills'):
     with tempfile.TemporaryDirectory(dir=sys.argv[2]) as temporary:
         project = Path(temporary)
         scripts = project / 'plugin/scripts'
-        scripts.mkdir(parents=True)
+        (scripts / 'helpers').mkdir(parents=True)
+        for name in ('workflow-result.sh', 'read-verified-workflow-report.py'):
+            (scripts / 'helpers' / name).symlink_to(root / 'scripts/helpers' / name)
         wrapper = scripts / 'octo-state.sh'
         wrapper.write_text(
             '#!/usr/bin/env bash\n'
@@ -638,7 +668,8 @@ for tree in ('skills', '.claude/skills', 'codex-skills'):
                    CODEX_PLUGIN_ROOT=str(scripts.parent), REAL_STATE_HELPER=str(state_helper),
                    DEFINE_PROJECT_PERSISTENCE='true', DEFINE_PROJECT_DIR=str(project),
                    DEFINE_STATE_PROJECT_ROOT=str(project), DEFINE_WORKFLOW_STATE_DIR='',
-                   DEFINE_APPROVED_REPORT=str(synthesis))
+                   DEFINE_APPROVED_REPORT=str(synthesis),
+                   DEFINE_APPROVED_SHA256=hashlib.sha256(synthesis.read_bytes()).hexdigest())
         result = subprocess.run(['bash', '-euc', recipe], cwd=project, env=env,
                                 capture_output=True, text=True, timeout=10)
         assert result.returncode != 0 and 'later than phase 2' in result.stderr, (tree, result)
