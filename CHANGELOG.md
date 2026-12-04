@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [11.32.6] - 2026-12-04
+
 ### Fixed
 
 - Doc Sync stops before editing documentation when Git cannot determine what
