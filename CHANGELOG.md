@@ -2,6 +2,24 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Design Lineage and UI/UX Design keep saved designs scoped to the physical
+  checkout. Checkouts with the same directory name and branch keep separate
+  histories. ([#1534](https://github.com/nyldn/claude-octopus/pull/1534))
+- Doctor can read structured decision records containing line breaks, tabs,
+  and backslashes without changing the recorded text.
+  ([#1537](https://github.com/nyldn/claude-octopus/pull/1537))
+- Quick Mode stops if it cannot record the decision or timing for a task. The
+  commit stays available so the workflow can resume at the failed write.
+  ([#1540](https://github.com/nyldn/claude-octopus/pull/1540))
+- Deliver verifies the original report bytes before recording completion or
+  posting a pull request summary. A report replaced after validation blocks
+  the follow-up step. ([#1539](https://github.com/nyldn/claude-octopus/pull/1539))
+
+These fixes address parts of
+[#1304](https://github.com/nyldn/claude-octopus/issues/1304).
+
 ## [11.32.4] - 2026-12-03
 
 ### Fixed

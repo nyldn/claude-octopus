@@ -36,6 +36,13 @@ Every AI model has blind spots. Claude Octopus supports twelve external provider
 
 ## What's New
 
+Design Lineage keeps saved designs separate for checkouts with the same name.
+Doctor can read structured decisions that contain line breaks, tabs, and
+backslashes. Quick Mode preserves the task commit and reports a failed state
+write before generating a completion summary. Deliver checks that the report
+still matches the bytes it validated before it records completion or posts a
+pull request summary.
+
 [Council](docs/COUNCIL.md#claude-seat-prompt-caching) can opt native Claude
 seats into prompt cache isolation and records usage when a seat returns an
 error. If a provider becomes unavailable before making edits, Develop can
