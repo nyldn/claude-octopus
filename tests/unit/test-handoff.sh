@@ -261,7 +261,8 @@ for skill_file in "$RESUME_SKILL" "$GENERATED_RESUME_SKILL" "$CODEX_RESUME_SKILL
 
     test_case "$label shows the relocated handoff ahead of a legacy project copy"
     printf '%s\n' 'legacy handoff from an older release' > "$HOOK_ROOT/project/.octo-continue.md"
-    resume_output="$(run_as_session_shell "$HOOK_ROOT/project" "$HOOK_ROOT/home" \
+    mkdir -p "$HOOK_ROOT/project/src"
+    resume_output="$(run_as_session_shell "$HOOK_ROOT/project/src" "$HOOK_ROOT/home" \
         bash -c "$handoff_step" 2>&1 || true)"
     rm -f "$HOOK_ROOT/project/.octo-continue.md"
     if [[ "$resume_output" == *"Octopus Session Handoff"* && "$resume_output" != *"legacy handoff"* ]]; then
@@ -405,6 +406,7 @@ EOF
     done
 
     feature=specs/001-resume
+    physical_project="$(cd "$legacy_root/project" && pwd -P)"
     mkdir -p "$legacy_root/project/$feature"
     printf '%s\n' '# Saved checkout feature' > "$legacy_root/project/$feature/spec.md"
     for resume_entry in "$skill_file" "$PROJECT_ROOT/commands/resume.md"; do
@@ -412,13 +414,14 @@ EOF
             continue
         fi
         feature_step="$(extract_first_bash_block "$resume_entry" '## Repository feature recovery')"
-        for explicit in "" "$feature/spec.md" "$legacy_root/project/$feature"; do
+        for explicit in "" "$feature/spec.md" "$physical_project/$feature"; do
             recipe="${feature_step/<feature directory or spec path, empty when omitted>/$explicit}"
             test_case "${resume_entry#"$PROJECT_ROOT"/} recovers the checkout feature from a subdirectory (explicit: ${explicit:-none})"
             if project_output="$(run_as_session_shell "$nested" "$legacy_root/home" \
                    bash -e -c "$recipe" 2>&1)" &&
-               jq -e --arg feature "$feature" \
-                   '.feature == $feature and .artifacts.spec.path == ($feature + "/spec.md")
+               jq -e --arg feature "$feature" --arg root "$physical_project" \
+                   '.project_root == $root and .feature == $feature
+                    and .artifacts.spec.path == ($feature + "/spec.md")
                     and .artifacts.spec.text == "# Saved checkout feature\n"' \
                    <<< "$project_output" >/dev/null; then
                 test_pass

@@ -56,18 +56,17 @@ checkout. Older releases wrote `.octo-continue.md` into the project root instead
 copy only when no relocated handoff exists, and never modify, move, or delete it.
 
 ```bash
+OCTO_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
+PROJECT_ROOT="$(bash "$OCTO_ROOT/scripts/octo-state.sh" project_root)" || exit 1
 HANDOFF_FILE=""
-if WORKFLOW_STATE_FILE="$(octopus state-path)" && [[ -n "$WORKFLOW_STATE_FILE" ]]; then
+if WORKFLOW_STATE_FILE="$(cd -- "$PROJECT_ROOT" && octopus state-path)" &&
+   [[ -n "$WORKFLOW_STATE_FILE" ]]; then
     HANDOFF_FILE="$(dirname "$WORKFLOW_STATE_FILE")/continue.md"
 fi
 if [[ -n "$HANDOFF_FILE" && -f "$HANDOFF_FILE" ]]; then
     cat "$HANDOFF_FILE"
-else
-    OCTO_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
-    PROJECT_ROOT="$(bash "$OCTO_ROOT/scripts/octo-state.sh" project_root)" || exit 1
-    if [[ -f "$PROJECT_ROOT/.octo-continue.md" ]]; then
-        cat "$PROJECT_ROOT/.octo-continue.md"
-    fi
+elif [[ -f "$PROJECT_ROOT/.octo-continue.md" ]]; then
+    cat "$PROJECT_ROOT/.octo-continue.md"
 fi
 ```
 
@@ -85,16 +84,19 @@ Before looking for a transcript or machine-local `.octo` state, inspect portable
 ```bash
 OCTO_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
 PROJECT_ROOT="$(bash "$OCTO_ROOT/scripts/octo-state.sh" project_root)" || exit 1
-python3 "$OCTO_ROOT/scripts/helpers/feature-contract.py" resume --root "$PROJECT_ROOT" --explicit "<feature directory or spec path, empty when omitted>"
+RESUME_CONTEXT="$(python3 "$OCTO_ROOT/scripts/helpers/feature-contract.py" resume \
+    --root "$PROJECT_ROOT" --explicit "<feature directory or spec path, empty when omitted>")" || exit 1
+jq -c --arg root "$PROJECT_ROOT" '. + {project_root: $root}' <<< "$RESUME_CONTEXT"
 ```
 
 An unambiguous feature recovers intent, decisions, open markers and stable completed/pending task IDs from the repository. Historical completion is context and needs fresh verification. Missing raw runtime files are expected. If several unrelated features exist, ask the user to select one; never choose by recency. Explicit Claude agent IDs retain transcript continuation.
 
-Use a project-relative or absolute path to look up a feature. When the lookup
-returns a readable spec, use the checkout-relative `.artifacts.spec.path` from
-the JSON as the first argument to `agent-resume` and run it from the resolved
-project root. If an explicit feature lookup fails or returns no readable spec,
-report the failure and stop.
+Use a project-relative or physical absolute path to look up a feature. A
+successful response supplies `.project_root` and `.artifacts.spec.path`. Save
+both values. Run the portable continuation from that root and set
+`OCTOPUS_PROJECT_DIR` to the same root for that call. Pass only the returned
+spec path as the first argument to `agent-resume`. If an explicit feature
+lookup fails or returns no readable spec, report the failure and stop.
 
 A feature with a spec only resumes planning. A feature with plan/tasks resumes pending implementation through the same policy, clarification, analysis and wave-validation gates. Run the returned decision batch once through the host's native question tool before the next plan/develop boundary. Keep skipped decisions open.
 
@@ -222,7 +224,7 @@ awk '
         print "History:"
         printf "%s", history
         print "Blockers:"
-        printf "%s", blockers != "" ? blockers : "(none)\n"
+        printf "%s", (blockers != "" ? blockers : "(none)\n")
     }
 ' "$PROJECT_ROOT/.octo/STATE.md" || exit 1
 if [[ -r "$PROJECT_ROOT/.octo/PROJECT.md" ]]; then

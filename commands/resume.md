@@ -16,36 +16,41 @@ Resume a previously-running Claude agent by ID. Picks up the agent's transcript 
 
 ## Repository feature recovery
 
-Before looking for a transcript or machine-local `.octo` state, inspect portable feature artifacts:
+For an explicit Claude agent ID, go directly to transcript continuation.
+Otherwise, inspect portable feature artifacts before looking for saved state
+or a transcript:
 
 ```bash
 OCTO_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
 PROJECT_ROOT="$(bash "$OCTO_ROOT/scripts/octo-state.sh" project_root)" || exit 1
-python3 "$OCTO_ROOT/scripts/helpers/feature-contract.py" resume --root "$PROJECT_ROOT" --explicit "<feature directory or spec path, empty when omitted>"
+RESUME_CONTEXT="$(python3 "$OCTO_ROOT/scripts/helpers/feature-contract.py" resume \
+    --root "$PROJECT_ROOT" --explicit "<feature directory or spec path, empty when omitted>")" || exit 1
+jq -c --arg root "$PROJECT_ROOT" '. + {project_root: $root}' <<< "$RESUME_CONTEXT"
 ```
 
 An unambiguous feature recovers intent, decisions, open markers and stable completed/pending task IDs from the repository. Historical completion is context and needs fresh verification. Missing raw runtime files are expected. If several unrelated features exist, ask the user to select one; never choose by recency. Explicit Claude agent IDs retain transcript continuation.
 
-Use a project-relative or absolute path to look up a feature. When the lookup
-returns a readable spec, use the checkout-relative `.artifacts.spec.path` from
-the JSON as the first argument to `agent-resume` and run it from the resolved
-project root. If an explicit feature lookup fails or returns no readable spec,
-report the failure and stop.
+Use a project-relative or physical absolute path to look up a feature. A
+successful response supplies `.project_root` and `.artifacts.spec.path`. Save
+both values. Run the portable continuation from that root and set
+`OCTOPUS_PROJECT_DIR` to the same root for that call. Pass only the returned
+spec path as the first argument to `agent-resume`. If an explicit feature
+lookup fails or returns no readable spec, report the failure and stop.
 
 A feature with a spec only resumes planning. A feature with plan/tasks resumes pending implementation through the same policy, clarification, analysis and wave-validation gates. Run the returned decision batch once through the host's native question tool before the next plan/develop boundary. Keep skipped decisions open.
 
 ## Step 1: Get the Agent ID
 
-If you don't have the agent ID:
+For transcript continuation, if you don't have the agent ID:
 - Check `/octo:sentinel` output for running agent IDs
 - Look in `~/.claude-octopus/results/` for recent result files (filename prefix contains agent type + task ID)
 - The agent ID was shown when the agent was originally spawned
 
 ## Step 2: Resume
 
-Use the Bash tool to execute from the resolved project root for a feature.
-In that shell, set `RESUME_TARGET` to the returned spec path for portable
-recovery or the explicit agent ID for transcript continuation.
+Use the Bash tool for the selected continuation. The portable mode uses the
+project root and spec path returned by feature recovery. The transcript mode
+uses the explicit Claude agent ID and requires no Git lookup.
 
 **Preflight check — Ensure plugin root is resolvable (run via Bash tool FIRST):**
 
@@ -66,8 +71,21 @@ test -x "$OCTO_ROOT/scripts/orchestrate.sh" && echo "plugin-root:ok" || echo "pl
 If the output is `plugin-root:missing`, stop and ask the user to run `/octo:setup`.
 
 
+For a feature, set `RESUME_PROJECT_ROOT` and `RESUME_SPEC_PATH` in this shell
+from the recovery response:
+
 ```bash
-"${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/orchestrate.sh" agent-resume "${RESUME_TARGET:?Resolve the spec path or agent ID first}"
+OCTO_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
+(cd -- "${RESUME_PROJECT_ROOT:?Resolve the project root first}" &&
+    OCTOPUS_PROJECT_DIR="$RESUME_PROJECT_ROOT" "$OCTO_ROOT/scripts/orchestrate.sh" \
+        agent-resume "${RESUME_SPEC_PATH:?Resolve the spec path first}")
+```
+
+For transcript continuation, set `RESUME_AGENT_ID` in this shell:
+
+```bash
+"${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/orchestrate.sh" \
+    agent-resume "${RESUME_AGENT_ID:?Supply the Claude agent ID}"
 ```
 
 Optionally append a follow-up prompt:
