@@ -449,9 +449,40 @@ or rerun the workflow to recover a shell variable.
 
 ---
 
-### STEP 6: Update State
+### STEP 6: Present Problem Definition
 
-**After synthesis is verified, record findings and decisions in state.**
+Read the synthesis file and present:
+- Core requirements (must have, should have, nice to have)
+- Technical constraints
+- User needs
+- Edge cases to handle
+- Out of scope items
+- Perspectives from all providers
+- Requirements checklist
+- Next steps (usually tangle phase for implementation)
+
+**Include attribution:** Use the `synthesizer:` value in the validated report's
+final consensus footer. The provider that wrote the consensus can differ from
+the host presenting it.
+
+```
+---
+*Multi-AI Problem Definition powered by Claude Octopus*
+*Consensus source: <provider recorded in the report>*
+*Full problem definition: $SYNTHESIS_FILE*
+```
+
+Ask the user to approve the proposed scope. Wait for explicit approval before
+saving the definition in Step 7. If the user requests changes, revise and
+present the scope again. If the user declines or ends the session, stop with
+Definition still in progress.
+
+---
+
+### STEP 7: Save the Approved Definition
+
+After the user explicitly approves the presented scope, record the approved
+findings and decisions in state.
 Restore the four `DEFINE_*` values printed by Step 2, including an empty
 `DEFINE_WORKFLOW_STATE_DIR` if printed. If the run requires project Markdown,
 both saved files must be present before recording host completion.
@@ -567,35 +598,10 @@ fi
 "${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/state-manager.sh" update_metrics "phases_completed" "1" || exit 1
 ```
 
-If a required operation fails, stop before Step 7. After correcting the
-failure, resume at the failed operation with the same Step 2 values. Reuse
+If a required operation fails, stop before routing to Develop. Correct the
+failure and resume at that operation with the same Step 2 values. Reuse
 successful context, decision, and project writes. If only the host completion
 count failed to save, retry that command alone after confirming the saved count.
-
----
-
-### STEP 7: Present Problem Definition (Only After Steps 1-6 Complete)
-
-Read the synthesis file and present:
-- Core requirements (must have, should have, nice to have)
-- Technical constraints
-- User needs
-- Edge cases to handle
-- Out of scope items
-- Perspectives from all providers
-- Requirements checklist
-- Next steps (usually tangle phase for implementation)
-
-**Include attribution:** Use the `synthesizer:` value in the validated report's
-final consensus footer. The provider that wrote the consensus can differ from
-the host presenting it.
-
-```
----
-*Multi-AI Problem Definition powered by Claude Octopus*
-*Consensus source: <provider recorded in the report>*
-*Full problem definition: $SYNTHESIS_FILE*
-```
 
 ---
 
@@ -688,10 +694,8 @@ When this skill is invoked, follow the EXECUTION CONTRACT above exactly. The con
 3. **Blocking Step 3**: Capture and persist the user's vision
 4. **Blocking Step 4**: Execute orchestrate.sh define via Bash tool
 5. **Blocking Step 5**: Verify the synthesis file exists
-6. **Blocking Step 6**: Update workflow state
-7. **Step 7**: Present the formatted problem definition
-
-Each step is **mandatory and blocking** - you cannot proceed to the next step until the current one completes successfully.
+6. **Blocking Step 6**: Present the problem definition and wait for approval
+7. **Step 7**: Save the approved definition before routing to Develop
 
 ### Task Management Integration
 
@@ -950,9 +954,8 @@ Grasp workflows typically cost 0.01-0.05 USD per task depending on complexity.
 
 ## Terminal State
 
-The Define phase is complete ONLY when requirements are synthesized and the user has
-approved the scope. After approval, invoke `flow-develop` if implementation is requested.
-Otherwise, deliver the requirements document and stop. Do NOT begin
-implementation from here without an approved scope.
+Definition is complete after the user approves the scope and Step 7 saves it.
+Invoke `flow-develop` only if the user requests implementation. Otherwise,
+deliver the requirements document and stop.
 
 **Ready to define!** This skill is used after explicit invocation when users request requirement clarification or problem definition.

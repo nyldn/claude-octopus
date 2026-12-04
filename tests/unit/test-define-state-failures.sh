@@ -20,7 +20,7 @@ for tree in ('skills', '.claude/skills', 'codex-skills'):
     skill = entry.read_text(encoding='utf-8')
     template = skill.split('### Problem Definition Format', 1)[1].split('## Example Usage', 1)[0]
     example = skill.split('### Example 1:', 1)[1].split('### Example 2:', 1)[0]
-    presentation = skill.split('### STEP 7:', 1)[1].split('\n---\n', 1)[0]
+    presentation = skill.split('### STEP 6:', 1)[1].split('\n---\n', 1)[0]
     banner = skill.split('Provider Availability:\n', 1)[1].split('\n\n', 1)[0]
     for name, section in (('result template', template), ('worked example', example)):
         if re.findall(r'^[ \t]*### ([^\n]*Synthesis[^\n]*)$', section, re.M) != ['Consensus Synthesis']:
@@ -34,7 +34,7 @@ if failures:
 PY_ATTRIBUTION
 then test_pass; else test_fail "Define should use the validated report for synthesis attribution"; fi
 
-test_case "failed writes stop later operations and presentation in each host recipe"
+test_case "failed writes stop later operations after approval in each host recipe"
 if python3 -I - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_CONTROLS'
 import os
 from pathlib import Path
@@ -50,7 +50,7 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
     entry = root / tree / 'flow-define/SKILL.md'
     if not entry.exists() and tree == 'codex-skills':
         continue
-    section = entry.read_text().split('### STEP 6:', 1)[1].split('### STEP 7:', 1)[0]
+    section = entry.read_text().split('### STEP 7:', 1)[1].split('\n# Define Workflow', 1)[0]
     recipe = '\n'.join(re.findall(r'```bash\n(.*?)\n```', section, re.S))
     for strict in (False, True):
         for conditional in (False, True):
@@ -74,7 +74,7 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                                DEFINE_PROJECT_DIR=str(directory),
                                DEFINE_STATE_PROJECT_ROOT=str(directory), DEFINE_WORKFLOW_STATE_DIR="",
                                STATE_SAVED=str(saved), FAIL_OPERATION=failing)
-                    program = recipe + '\nprintf "presentation reached\\n"'
+                    program = recipe + '\nprintf "development handoff reached\\n"'
                     if conditional:
                         program = '(\n' + program + '\n) && exit 0; exit $?'
                     result = subprocess.run(['bash', '-euc' if strict else '-c', program], env=env,
@@ -84,7 +84,7 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                     persisted = saved.read_text().splitlines() if saved.exists() else []
                     assert persisted == (operations if failing == 'none' else expected[:-1])
                     assert (result.returncode == 0) == (failing == 'none'), (tree, failing, strict, conditional)
-                    assert ('presentation reached' in result.stdout) == (failing == 'none')
+                    assert ('development handoff reached' in result.stdout) == (failing == 'none')
                     checked += 1
 print(f'{checked}/{checked} production recipe controls passed')
 PY_CONTROLS
@@ -107,7 +107,7 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
     if not entry.exists() and tree == 'codex-skills':
         continue
     skill = entry.read_text()
-    for step in ('### STEP 6:', '#### Save project state and record completion'):
+    for step in ('### STEP 7:', '#### Save project state and record completion'):
         section = skill.split(step, 1)[1]
         recipe = re.search(r'```bash\n(.*?)\n```', section, re.S)[1]
         for report in ('unset', 'missing', 'empty', 'directory', 'valid'):
@@ -149,7 +149,7 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                                             capture_output=True, text=True, timeout=10)
                     expected = []
                     if report == 'valid':
-                        expected = (['update_context'] if step == '### STEP 6:'
+                        expected = (['update_context'] if step == '### STEP 7:'
                                     else ['check_current_phase', 'update_roadmap', 'update_state', 'update_metrics'])
                     actual = calls.read_text().splitlines() if calls.exists() else []
                     if actual != expected or (result.returncode == 0) != (report == 'valid'):
@@ -173,7 +173,7 @@ import sys
 import tempfile
 
 root = Path(sys.argv[1])
-section = (root / '.claude/skills/flow-define/SKILL.md').read_text().split('### STEP 6:', 1)[1].split('### STEP 7:', 1)[0]
+section = (root / '.claude/skills/flow-define/SKILL.md').read_text().split('### STEP 7:', 1)[1].split('\n# Define Workflow', 1)[0]
 recipe = '\n'.join(re.findall(r'```bash\n(.*?)\n```', section, re.S))
 with tempfile.TemporaryDirectory(dir=sys.argv[2]) as temporary:
     directory = Path(temporary)
@@ -205,6 +205,54 @@ print('Real failure leaves completion unchanged; successful retry persists conte
 PY_REAL
 then test_pass; else test_fail "Define hid a real context failure or broke successful persistence"; fi
 
+test_case "Define presentation leaves project and host state unchanged until approval"
+if python3 -I - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_APPROVAL'
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+root = Path(sys.argv[1])
+for tree in ('skills', '.claude/skills', 'codex-skills'):
+    skill = root / tree / 'flow-define/SKILL.md'
+    if not skill.exists() and tree == 'codex-skills':
+        continue
+    review = skill.read_text().split('### STEP 6:', 1)[1]
+    presentation = re.search(r'(?m)^(?:### STEP 7:)? Present Problem Definition[^\n]*', review)
+    assert presentation, tree
+    remainder = review[presentation.end():]
+    next_section = re.search(r'(?m)^(?:### STEP 7:|# Define Workflow)', remainder)
+    assert next_section, tree
+    before_approval = review[:presentation.end() + next_section.start()]
+    recipe = '\n'.join(re.findall(r'```bash\n(.*?)\n```', before_approval, re.S))
+    with tempfile.TemporaryDirectory(dir=sys.argv[2]) as temporary:
+        project = Path(temporary)
+        report = project / 'definition.md'
+        report.write_text('## Problem Definition\nusing PostgreSQL\nPersist requirements.\n')
+        host_dir = project / 'host-state'
+        env = dict(os.environ, CLAUDE_PLUGIN_ROOT=str(root), CODEX_PLUGIN_ROOT=str(root),
+                   SYNTHESIS_FILE=str(report), DEFINE_PROJECT_PERSISTENCE='true',
+                   DEFINE_PROJECT_DIR=str(project), DEFINE_STATE_PROJECT_ROOT=str(project),
+                   DEFINE_WORKFLOW_STATE_DIR=str(host_dir), OCTOPUS_WORKFLOW_STATE_DIR=str(host_dir))
+
+        def run(*args):
+            return subprocess.run(args, cwd=project, env=env, check=True,
+                                  capture_output=True, text=True, timeout=15)
+
+        run(root / 'scripts/octo-state.sh', 'init_project')
+        run(root / 'scripts/octo-state.sh', 'update_state', '--phase', '2', '--status', 'in_progress')
+        run(root / 'scripts/state-manager.sh', 'init_state')
+        files = [project / '.octo/STATE.md', project / '.octo/ROADMAP.md', host_dir / 'state.json']
+        original = [file.read_bytes() for file in files]
+        run('bash', '-euc', recipe)
+        changed = [file.name for file, data in zip(files, original) if file.read_bytes() != data]
+        assert not changed, (tree, changed)
+    assert 'Wait for explicit approval' in before_approval, tree
+PY_APPROVAL
+then test_pass; else test_fail "Define saved the proposed scope before approval"; fi
+
 test_case "Define records completion only after the project writes succeed"
 if python3 -I - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_COMPLETION'
 import json
@@ -220,7 +268,7 @@ for tree in ('skills', '.claude/skills', 'codex-skills'):
     skill = (root / tree / 'flow-define/SKILL.md').read_text()
     context, completion = (
         re.search(r'```bash\n(.*?)\n```', skill.split(heading, 1)[1], re.S)[1]
-        for heading in ('### STEP 6:', '#### Save project state and record completion')
+        for heading in ('### STEP 7:', '#### Save project state and record completion')
     )
     with tempfile.TemporaryDirectory(dir=sys.argv[2]) as temporary:
         project = Path(temporary)
@@ -271,7 +319,7 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
     skill = (root / tree / 'flow-define/SKILL.md').read_text()
     entry, completion, markdown = (
         re.search(r'```bash\n(.*?)\n```', skill.split(heading, 1)[1], re.S)[1]
-        for heading in ('### STEP 2:', '### STEP 6:', '#### Save project state and record completion')
+        for heading in ('### STEP 2:', '### STEP 7:', '#### Save project state and record completion')
     )
     for namespace in ('legacy caller', 'explicit project root', 'explicit state directory'):
         with tempfile.TemporaryDirectory(dir=sys.argv[2]) as temporary:
@@ -348,7 +396,7 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
     skill = (root / tree / 'flow-define/SKILL.md').read_text()
     entry_section = skill.split('### STEP 2: Read Prior State', 1)[1]
     entry_recipe = re.search(r'```bash\n(.*?)\n```', entry_section, re.S)[1]
-    host_section = skill.split('### STEP 6: Update State', 1)[1]
+    host_section = skill.split('### STEP 7: Save the Approved Definition', 1)[1]
     host_recipe = re.search(r'```bash\n(.*?)\n```', host_section, re.S)[1]
     section = skill.split('#### Save project state and record completion', 1)[1]
     recipe = re.search(r'```bash\n(.*?)\n```', section, re.S)[1]
