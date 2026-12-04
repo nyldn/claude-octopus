@@ -269,9 +269,7 @@ def project_prepare(state_file, run_id, host_publication=None):
                 os.replace(*host_publication)
         except Exception:
             state.pop('project_prepared', None)
-            state.update(status='failed', artifact=None)
-            if host_publication is not None:
-                state['setup_failed'] = True
+            state.update(status='failed', artifact=None, setup_failed=True)
             save(path, state)
             raise
 

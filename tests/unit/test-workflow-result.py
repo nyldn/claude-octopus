@@ -685,35 +685,38 @@ synthesize_probe_results fixture 'Current question' 1
                 self.assertEqual(record['status'], 'failed')
                 self.assertIsNone(record['artifact'])
 
-    def test_failed_setup_cannot_be_published_by_a_resumed_host_only_recipe(self):
+    def test_failed_setup_cannot_be_published_by_a_resumed_recipe(self):
         self.state_command('init_state')
         run_id = 'discovery-setup'
         artifact = self.home / ('.claude-octopus/results/probe-synthesis-' + run_id + '.md')
         artifact.parent.mkdir(parents=True)
         artifact.write_text('research available after setup failure')
+        # An unusable project state rejects both setup entry points.
+        (self.home / '.octo/STATE.md').mkdir(parents=True)
         handoff = Path(self.state_command('handoff_path').stdout.strip()).parent / 'discovery-handoff.json'
 
-        for failure in ('fail-setup', 'start'):
-            with self.subTest(failure=failure):
-                self.handoff_command('begin', run_id)
-                if failure == 'fail-setup':
-                    self.handoff_command('fail-setup', run_id)
-                else:
-                    # A rejected project helper records failure before the recipe's cleanup.
-                    result = self.handoff_command('start', run_id, 'staged.json', 'host.json', check=False)
-                    self.assertNotEqual(result.returncode, 0)
-                failed_binding = handoff.read_bytes()
-                self.assertEqual(json.loads(failed_binding)['status'], 'failed')
+        for failure in ('fail-setup', 'start', 'prepare'):
+            self.handoff_command('begin', run_id)
+            if failure == 'fail-setup':
+                self.handoff_command(failure, run_id)
+            else:
+                publication = ('staged.json', 'host.json') if failure == 'start' else ()
+                result = self.handoff_command(failure, run_id, *publication, check=False)
+                self.assertNotEqual(result.returncode, 0)
+            failed_binding = handoff.read_bytes()
+            self.assertEqual(json.loads(failed_binding)['status'], 'failed')
 
-                result = self.complete_discovery(artifact, run_id)
-                self.assert_rejected(result, 'discovery setup failed')
-                self.assertNotIn('Discovery findings:', result.stdout)
-                self.assertEqual(handoff.read_bytes(), failed_binding)
+            for persistence in ('false', 'true'):
+                with self.subTest(failure=failure, persistence=persistence):
+                    result = self.complete_discovery(artifact, run_id, {'OCTOPUS_PROJECT_PERSISTENCE': persistence})
+                    self.assertNotIn('Discovery findings:', result.stdout)
+                    self.assert_rejected(result, 'discovery setup failed')
+                    self.assertEqual(handoff.read_bytes(), failed_binding)
 
         self.handoff_command('begin', run_id)
         result = self.complete_discovery(artifact, run_id)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(json.loads(handoff.read_bytes())['status'], 'complete')
+        self.assertEqual(json.loads(handoff.read_text())['status'], 'complete')
 
     def test_superseded_setup_cannot_fail_the_current_discovery(self):
         self.handoff_command('begin', 'discovery-old')
