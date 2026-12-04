@@ -1146,6 +1146,38 @@ sys.exit(m.main())
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('delivery-actual.md', result.stdout)
 
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'requires Linux address-space limits')
+    def test_large_report_excerpt_checks_all_bytes_under_memory_limit(self):
+        import resource
+        report = self.home / 'large report.md'
+        excerpt = b'# Status\r\n\nPass\n'
+        with report.open('wb') as stream:
+            stream.write(excerpt)
+            stream.seek(128 * 1024 * 1024)
+            stream.write(b'original tail\n')
+        digest = hashlib.sha256()
+        with report.open('rb') as stream:
+            for chunk in iter(lambda: stream.read(64 * 1024), b''):
+                digest.update(chunk)
+
+        def limit_memory():
+            limit = 96 * 1024 * 1024
+            resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
+
+        command = ['bash', str(ROOT / 'scripts/helpers/workflow-result.sh'),
+                   '--read-verified', str(report), digest.hexdigest(), '3']
+        result = subprocess.run(command, capture_output=True, timeout=15, preexec_fn=limit_memory)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, excerpt)
+
+        with report.open('r+b') as stream:
+            stream.seek(-1, os.SEEK_END)
+            stream.write(b'!')
+        result = subprocess.run(command, capture_output=True, timeout=15, preexec_fn=limit_memory)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, b'')
+        self.assertIn(b'report bytes changed', result.stderr)
+
     def test_all_feature_waves_must_pass_before_the_final_wave_is_returned(self):
         for statuses in (('PASSED', 'PASSED'), ('FAILED', 'PASSED'), ('PASSED', 'FAILED')):
             with self.subTest(statuses=statuses):

@@ -29,13 +29,13 @@ fi
 
 python3 -I - "$@" <<'PYTHON'
 import hashlib
-import io
-import itertools
 import os
 import pathlib
 import re
+import shutil
 import stat
 import sys
+import tempfile
 
 if sys.argv[1] == "--read-verified":
     report, expected, *limits = sys.argv[2:]
@@ -43,16 +43,28 @@ if sys.argv[1] == "--read-verified":
         if not re.fullmatch(r"[0-9a-f]{64}", expected):
             raise ValueError("missing or invalid SHA-256")
         lines = int(limits[0]) if limits else None
+        if lines is not None and lines < 0:
+            raise ValueError("line limit must be nonnegative")
+        digest = hashlib.sha256()
         descriptor = os.open(report, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-        with os.fdopen(descriptor, "rb") as stream:
+        # Stage the output privately so even a concurrent replacement cannot
+        # change the bytes emitted after the complete digest has been checked.
+        with os.fdopen(descriptor, "rb") as stream, tempfile.TemporaryFile() as verified:
             if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
                 raise ValueError("expected a regular file")
-            data = stream.read()
-        if not data or hashlib.sha256(data).hexdigest() != expected:
-            raise ValueError("report bytes changed")
-        if lines is not None:
-            data = b"".join(itertools.islice(io.BytesIO(data), lines))
-        sys.stdout.buffer.write(data)
+            for chunk in iter(lambda: stream.read(64 * 1024), b""):
+                digest.update(chunk)
+                if lines is None:
+                    verified.write(chunk)
+                elif lines:
+                    parts = chunk.split(b"\n", min(lines, len(chunk)))
+                    lines -= len(parts) - 1
+                    end = len(chunk) if lines else len(chunk) - len(parts[-1])
+                    verified.write(chunk[:end])
+            if stream.tell() == 0 or digest.hexdigest() != expected:
+                raise ValueError("report bytes changed")
+            verified.seek(0)
+            shutil.copyfileobj(verified, sys.stdout.buffer)
     except (OSError, ValueError) as error:
         sys.exit(f"Cannot read the validated report: {error}")
     sys.exit(0)
@@ -85,7 +97,7 @@ try:
                 # Foreign invocations need only a bounded launcher-header read.
                 title = stream.readline(256)
                 if title.endswith(b"\n") and stream.read(len(invocation)) == invocation:
-                    owned.append((report, title, stream.read()))
+                    owned.append((report, len(title), title + stream.read()))
     finally:
         os.close(root_fd)
     if not owned:
@@ -101,8 +113,7 @@ try:
             raise ValueError("ambiguous reports from this invocation in " + str(root))
         owned.sort(key=lambda item: int(re.fullmatch(
             r"tangle-validation-(.+)-wave-([1-9][0-9]*)\.md", item[0].name)[2]))
-    for report, title, body in owned:
-        data = title + body
+    for report, title_length, data in owned:
         # Provider output may be truncated mid-character. Keep byte offsets intact
         # for task framing and replace invalid text only when interpreting content.
         text = data.decode("utf-8", errors="replace")
@@ -144,9 +155,9 @@ try:
         if not valid:
             raise ValueError("report has a failed, missing or unknown completion status: " + str(report))
     if options == ["--identity"]:
-        digest = hashlib.sha256(title)
+        digest = hashlib.sha256(data[:title_length])
         digest.update(invocation)
-        digest.update(body)
+        digest.update(memoryview(data)[title_length:])
         print(digest.hexdigest())
     print(report)
 except (KeyError, OSError, ValueError) as error:

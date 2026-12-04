@@ -334,6 +334,12 @@ echo "📊 Final Session Metrics:"
 
 ### STEP 7: Present Validation Report & Post to PR (Only After Steps 1-6 Complete)
 
+If the report or installation cannot be verified here, report that completion
+was saved but the PR comment was blocked. Restore the original report bytes
+and validating installation to retry only Step 7. If they cannot be recovered,
+leave the run recorded as completed and report that its PR comment could not
+be published.
+
 Use the verified report displayed in Step 4 and present:
 - Overall status (✅ PASSED / ⚠️ PASSED WITH WARNINGS / ❌ FAILED)
 - Quality score (XX/100)
