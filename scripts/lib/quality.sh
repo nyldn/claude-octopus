@@ -324,13 +324,32 @@ ${related:+**Related:** ${related}}
 DECEOF
 
     # v8.34.0: Companion JSONL for machine-queryable decisions (enables recurrence detection)
-    local jsonl_file="$decisions_dir/decisions.jsonl"
-    local safe_summary="${summary//\"/\\\"}"
-    local safe_rationale="${rationale//\"/\\\"}"
-    safe_rationale="${safe_rationale:-No rationale provided}"
-    local safe_scope="${scope//\"/\\\"}"
-    safe_scope="${safe_scope:-project-wide}"
-    if ! echo "{\"id\":\"${decision_id}\",\"type\":\"${type}\",\"timestamp\":\"${timestamp}\",\"source\":\"${source}\",\"summary\":\"${safe_summary}\",\"scope\":\"${safe_scope}\",\"confidence\":\"${confidence}\",\"importance\":${importance}}" >> "$jsonl_file" 2>/dev/null; then
+    local jsonl_file="$decisions_dir/decisions.jsonl" jsonl_record
+    # Some installations run workflows without jq. Use Python's standard
+    # library there so Doctor can still read decisions made on those hosts.
+    if ! {
+        jsonl_record="$(
+            if jq_record=$(jq -cn --arg id "$decision_id" --arg timestamp "$timestamp" \
+                --arg type "$type" --arg source "$source" --arg summary "$summary" \
+                --arg rationale "${rationale:-No rationale provided}" --arg scope "${scope:-project-wide}" \
+                --arg confidence "$confidence" --argjson importance "$importance" \
+                '{$id, $timestamp, $type, $source, $summary, $rationale, $scope, $confidence, $importance}'); then
+                printf '%s' "$jq_record"
+            else
+                python3 -I - "$importance" "$decision_id" "$timestamp" "$type" "$source" \
+                    "$summary" "${rationale:-No rationale provided}" "${scope:-project-wide}" "$confidence"
+            fi
+        )"
+    } 2>/dev/null <<'PY_DECISION' || ! printf '%s\n' "$jsonl_record" 2>/dev/null >> "$jsonl_file"; then
+import json
+import sys
+
+importance, *fields = sys.argv[1:]
+keys = ("id", "timestamp", "type", "source", "summary", "rationale", "scope", "confidence")
+record = dict(zip(keys, fields))
+record["importance"] = json.loads(importance)
+print(json.dumps(record, separators=(",", ":"), allow_nan=False))
+PY_DECISION
         log WARN "Failed to append decision $decision_id to $jsonl_file"
     fi
 

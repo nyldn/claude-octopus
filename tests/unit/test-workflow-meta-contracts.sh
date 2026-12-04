@@ -471,7 +471,8 @@ run_documented_ui_persistence() {
             in_code && /^```$/ { exit }
             in_code { print }
         ' "$CLAUDE_UI_UX_DESIGN" |
-            env "HOME=${test_home}" "USER=octopus-test" "DESIGN_BODY=${design_body}" bash
+            env "HOME=${test_home}" "CLAUDE_PLUGIN_ROOT=$PROJECT_ROOT" \
+                "USER=octopus-test" "DESIGN_BODY=${design_body}" bash
     )
 }
 
@@ -479,7 +480,6 @@ test_case "UI/UX OS lock blocks live writers and recovers after SIGKILL"
 lock_fixture="$TEST_TMP_DIR/ui-lock-runtime"
 lock_home="$lock_fixture/home"
 lock_ready="$lock_fixture/ready"
-lock_slug=$(basename "$(git -C "$PROJECT_ROOT" rev-parse --show-toplevel)")
 lock_branch=$(git -C "$PROJECT_ROOT" branch --show-current || true)
 lock_revision=$(git -C "$PROJECT_ROOT" rev-parse HEAD)
 if [[ -n "$lock_branch" ]]; then
@@ -487,7 +487,7 @@ if [[ -n "$lock_branch" ]]; then
 else
     lock_raw_branch="detached:${lock_revision}"
 fi
-lock_designs_dir="$lock_home/.claude-octopus/designs/$lock_slug"
+lock_designs_dir=$(cd "$PROJECT_ROOT" && env "HOME=$lock_home" bash scripts/helpers/design-storage-path.sh)
 if command -v sha256sum >/dev/null 2>&1; then
     lock_digest=$(printf '%s' "$lock_raw_branch" | sha256sum | awk '{print $1}')
 else
