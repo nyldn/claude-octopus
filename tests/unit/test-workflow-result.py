@@ -740,6 +740,49 @@ synthesize_probe_results fixture 'Current question' 1
                              'another discovery superseded this run')
         self.assertEqual(handoff.read_bytes(), current)
 
+    def test_failed_publication_followed_by_failed_setup_retires_the_run(self):
+        for tree in ('skills', 'codex-skills'):
+            with self.subTest(tree=tree):
+                self.state_command('init_state')
+                run_id = 'discovery-setup'
+                self.handoff_command('begin', run_id)
+                artifact = self.home / ('.claude-octopus/results/probe-synthesis-' + run_id + '.md')
+                artifact.parent.mkdir(parents=True, exist_ok=True)
+                artifact.unlink(missing_ok=True)
+                self.assert_rejected(self.complete_discovery(artifact, run_id), 'Discovery handoff rejected')
+                handoff = Path(self.state_command('handoff_path').stdout.strip())
+                self.assertEqual(json.loads(handoff.read_text())['status'], 'failed')
+
+                state = Path(self.state_command('state_path').stdout.strip())
+                valid_state = state.read_bytes()
+                malformed = json.loads(valid_state)
+                malformed['decisions'] = [{'decision': 17}]
+                state.write_text(json.dumps(malformed))
+                saved_host = state.read_bytes()
+                prepare = (ROOT / tree / 'flow-discover/references/prepare.md').read_text()
+                section = prepare.split('### STEP 3: Read Prior State', 1)[1]
+                setup = re.search(r'```bash\n(.*?)\n```', section, re.S)[1]
+                env = dict(self.env, OCTO_ROOT=str(self.engine.parents[1]), RUN_ID=run_id)
+                result = subprocess.run(['bash', '-c', setup], cwd=self.home, env=env,
+                                        text=True, capture_output=True, timeout=15)
+                self.assert_rejected(result, 'Expected workflow decision objects')
+                self.assertEqual(state.read_bytes(), saved_host)
+                failed_binding = handoff.read_bytes()
+
+                artifact.write_text('late research from the failed run')
+                result = self.complete_discovery(artifact, run_id)
+                self.assert_rejected(result, 'discovery setup failed')
+                self.assertNotIn('Discovery findings:', result.stdout)
+                self.assertEqual(handoff.read_bytes(), failed_binding)
+
+                state.write_bytes(valid_state)
+                self.handoff_command('begin', run_id)
+                result = self.complete_discovery(artifact, run_id)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                completed_binding = handoff.read_bytes()
+                self.handoff_command('fail-setup', run_id)
+                self.assertEqual(handoff.read_bytes(), completed_binding)
+
     def test_busy_discovery_handoff_does_not_hold_the_host_writer(self):
         # An explicit directory bypasses the lookup lock that is taken before
         # the host writer lock. This exercises contention inside publication.

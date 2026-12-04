@@ -275,12 +275,13 @@ def project_prepare(state_file, run_id, host_publication=None):
 
 
 def fail_setup(state_file, run_id):
-    """Retire a failed setup while it still owns the running handoff."""
+    """Retire the current run after setup fails, even after a failed publication."""
     with locked(state_file) as (path, _):
         state = load(path)
         if state['run_id'] != run_id or not run_id:
             raise ValueError('another discovery superseded this run')
-        if state['status'] == 'running' and not state.get('project_prepared'):
+        status = state['status']
+        if status == 'failed' or (status == 'running' and not state.get('project_prepared')):
             state.update(status='failed', artifact=None, setup_failed=True)
             save(path, state)
 
