@@ -77,6 +77,47 @@ else
     test_fail "expected a single Antigravity status row with the provider's compass marker"
 fi
 
+test_case "research distinguishes provider readiness on both hosts"
+if python3 - "$(resolve_claude_skill_path "skill-deep-research")" \
+    "$PROJECT_ROOT/skills/octopus-research/SKILL.md" \
+    "$PROJECT_ROOT/codex-skills/octopus-research/SKILL.md" "$TEST_TMP_DIR" <<'PYTEST'
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+plugin = Path(sys.argv[-1]) / 'research readiness plugin'
+helper = plugin / 'scripts/helpers/check-providers.sh'
+helper.parent.mkdir(parents=True)
+helper.write_text('printf "%s\\n" "$FIXTURE_READINESS"; exit "$FIXTURE_STATUS"\n',
+                  encoding='utf-8')
+for skill in map(Path, sys.argv[1:-1]):
+    step = skill.read_text(encoding='utf-8').split('### STEP 2:', 1)[1]
+    recipe = step.split('```bash\n', 1)[1].split('```', 1)[0]
+    recipe += '\nprintf "%s|%s" "$codex_status" "$agy_status"'
+    env = dict(os.environ, CLAUDE_PLUGIN_ROOT=str(plugin), CODEX_PLUGIN_ROOT=str(plugin))
+    for rows, status, expected in (
+        ('codex:degraded\nagy:available', '0', 'Not ready|Available'),
+        ('agy:degraded\ncodex:missing', '0', 'Unavailable|Not ready'),
+        ('codex:available-extra', '0', 'Unknown|Unknown'),
+        ('codex:available\nagy:missing', '0', 'Available|Unavailable'),
+        ('codex:available', '2', ''),
+    ):
+        result = subprocess.run(
+            ['bash', '-c', recipe],
+            env=dict(env, FIXTURE_READINESS=rows, FIXTURE_STATUS=status),
+            text=True, capture_output=True, timeout=10,
+        )
+        actual = (result.returncode, result.stdout, result.stderr)
+        wanted = (0, expected, '') if status == '0' else (1, '', 'Provider readiness check failed.\n')
+        assert actual == wanted, (skill, rows, actual, wanted)
+PYTEST
+then
+    test_pass
+else
+    test_fail "expected accurate readiness labels and no success after a failed check"
+fi
+
 test_case "research tasks report the effective intensity on Claude and Codex"
 if node - "$(resolve_claude_skill_path "skill-deep-research")" \
     "$PROJECT_ROOT/skills/octopus-research/SKILL.md" \
