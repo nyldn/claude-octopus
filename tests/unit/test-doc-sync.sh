@@ -217,6 +217,7 @@ fi
 
 test_case "Doc Sync compares with a fetched default branch and stops without a base"
 if python3 -I - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_DIFF'
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -224,6 +225,8 @@ import sys
 import tempfile
 
 root, scratch = map(Path, sys.argv[1:])
+env = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
+env.update(GIT_CONFIG_GLOBAL='/dev/null', GIT_CONFIG_NOSYSTEM='1')
 for tree in ('skills', '.claude/skills', 'codex-skills'):
     skill = (root / tree / 'skill-doc-sync/SKILL.md').read_text()
     recipe = re.search(r'```bash\n(.*?)\n```', skill.split('## Step 2:', 1)[1], re.S)[1]
@@ -231,11 +234,11 @@ for tree in ('skills', '.claude/skills', 'codex-skills'):
         project = Path(directory)
 
         def git(*args):
-            subprocess.run(['git', *args], cwd=project, capture_output=True, check=True)
+            subprocess.run(['git', *args], cwd=project, env=env, capture_output=True, check=True)
 
         def compare():
             return subprocess.run(['bash', '-c', recipe + '\nprintf "ready to edit\\n"'],
-                                  cwd=project, capture_output=True, text=True, timeout=10)
+                                  cwd=project, env=env, capture_output=True, text=True, timeout=10)
 
         git('init', '-q', '-b', 'main')
         git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
