@@ -612,8 +612,17 @@ update_metrics() (
 
     local updated
     case "$metric_type" in
-        "phases_completed")
-            updated=$(read_state | jq '.metrics.phases_completed += 1') || return 1
+        "phases_completed"|"provider")
+            updated=$(read_state | jq --arg metric "$metric_type" --arg provider "$value" '
+                def increment:
+                    if . == null then 1
+                    # Count increments must remain exact on jq versions using doubles.
+                    elif type == "number" and . >= 0 and . < 9007199254740991 and floor == . then . + 1
+                    else error("Expected an incrementable non-negative integer workflow metric")
+                    end;
+                if $metric == "provider" then .metrics.provider_usage[$provider] |= increment
+                else .metrics.phases_completed |= increment end
+            ') || return 1
             ;;
         "execution_time")
             updated=$(read_state | jq --arg time "$value" '
@@ -629,11 +638,6 @@ update_metrics() (
                       else error("Execution time total is out of range") end
                   end
             ') || return 1
-            ;;
-        "provider")
-            local provider="$value"
-            updated=$(read_state | jq --arg provider "$provider" \
-                '.metrics.provider_usage[$provider] += 1') || return 1
             ;;
         *)
             error "Unknown metric type: $metric_type"

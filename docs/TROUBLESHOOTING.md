@@ -137,12 +137,21 @@ If Define, Develop, or Deliver reports malformed saved phase context,
 check the relevant phase entry in the host state file. Phase context can be
 text or null. Keep a copy of the saved state before correcting it.
 
+If an increment reports an invalid workflow counter, check the saved phase
+completion count or the count for the selected provider. The update preserves
+the state and backup. Restore the affected count from a known-good copy
+before retrying.
+
 ## Local branch merge recovery
 
 If Finish Branch reports a failed checkout, update, or merge, follow the
 recovery instructions it gives for that step. The feature branch and its
 worktree are kept. Check the current Git status before retrying, especially
 if a merge left conflicts.
+
+If the feature branch moves after review, review the new tip before trying
+again. If the branch moves during cleanup, Finish Branch keeps the branch
+and worktree so you can review the new commits.
 
 ## Learned file hints and provider history
 

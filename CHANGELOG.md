@@ -2,6 +2,22 @@
 
 ## [Unreleased]
 
+## [11.32.4] - 2026-12-03
+
+### Fixed
+
+- Finish Branch merges the commit it reviewed. If the feature branch changes
+  during the merge, Finish Branch keeps its newer tip and worktree for review.
+  ([#1533](https://github.com/nyldn/claude-octopus/pull/1533))
+- Discover passes the full research question to each probe provider, including
+  multiline questions. ([#1535](https://github.com/nyldn/claude-octopus/pull/1535))
+- Workflow updates reject invalid saved phase and provider counts and preserve
+  both the saved state and backup.
+  ([#1536](https://github.com/nyldn/claude-octopus/pull/1536))
+
+These fixes address parts of
+[#1304](https://github.com/nyldn/claude-octopus/issues/1304).
+
 ## [11.32.3] - 2026-12-03
 
 ### Fixed
