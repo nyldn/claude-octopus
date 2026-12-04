@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [11.32.4] - 2026-12-03
+
 ### Fixed
 
 - Finish Branch merges the commit it reviewed. If the feature branch changes
