@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Run workflow skill shell blocks against an inert report-writing engine."""
+import hashlib
 import os
 import json
 from pathlib import Path
@@ -295,6 +296,16 @@ sys.exit(1 if mode == "failed" else 0)
                     else:
                         self.assertNotEqual(result.returncode, 0, result.stdout)
                         self.assertNotIn('VALIDATION PASSED', result.stdout)
+
+    def test_delivery_displays_the_digest_of_the_validated_bytes(self):
+        for generated in (False, True):
+            with self.subTest(generated=generated):
+                result = self.run_skill('deliver', generated=generated)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                report = self.results / 'delivery-current.md'
+                expected = hashlib.sha256(report.read_bytes()).hexdigest()
+                self.assertIn(f'VALIDATION PASSED: {report}', result.stdout)
+                self.assertIn(f'VALIDATION_SHA256={expected}', result.stdout)
 
     def test_actual_probe_writer_binds_its_invocation(self):
         result = self.validator(self.actual_probe_report, 'probe')

@@ -233,11 +233,13 @@ RUN_MARKER=$(mktemp) || exit 1
 RUN_STATUS=0
 OCTOPUS_WORKFLOW_INVOCATION_ID="${RUN_MARKER##*/}" "$OCTO_ROOT/scripts/orchestrate.sh" deliver "<user's validation request>" || RUN_STATUS=$?
 REPORT_STATUS=0
-VALIDATION_FILE=$("$OCTO_ROOT/scripts/helpers/workflow-result.sh" deliver "$RUN_MARKER" "$RUN_STATUS") || REPORT_STATUS=$?
+REPORT_IDENTITY=$("$OCTO_ROOT/scripts/helpers/workflow-result.sh" deliver "$RUN_MARKER" "$RUN_STATUS" --identity) || REPORT_STATUS=$?
 rm -f "$RUN_MARKER"
 [[ "$REPORT_STATUS" == 0 ]] || exit "$REPORT_STATUS"
-echo "VALIDATION PASSED: $VALIDATION_FILE"
-cat "$VALIDATION_FILE"
+VALIDATION_SHA256=${REPORT_IDENTITY%%$'\n'*}
+VALIDATION_FILE=${REPORT_IDENTITY#*$'\n'}
+"$OCTO_ROOT/scripts/helpers/workflow-result.sh" --read-verified "$VALIDATION_FILE" "$VALIDATION_SHA256" || exit 1
+printf '\nVALIDATION PASSED: %s\nVALIDATION_SHA256=%s\n' "$VALIDATION_FILE" "$VALIDATION_SHA256"
 ```
 
 **CRITICAL: You are PROHIBITED from:**
@@ -274,9 +276,9 @@ Step 4 checks the workflow exit status and validates a fresh
 It rejects missing reports and failed or unknown completion states. The validator
 honors `CLAUDE_PLUGIN_DATA` and `CLAUDE_OCTOPUS_WORKSPACE`.
 
-Use the validated path printed by Step 4. If a later tool call starts a new shell,
-set `VALIDATION_FILE` to that exact path. Do not search for a different report
-or rerun the workflow to recover a shell variable.
+Keep the report path and SHA-256 printed by Step 4. In a new shell, restore
+those exact values as `VALIDATION_FILE` and `VALIDATION_SHA256`. If either is
+missing or the file has changed, stop and report the failed validation handoff.
 
 **If validation fails:**
 1. Report error to user
@@ -298,13 +300,10 @@ would count this phase twice. If only the summary failed, rerun `show_summary`.
 
 ```bash
 # Update deliver phase context with validation summary
-# In a fresh shell, set VALIDATION_FILE to the exact path printed by Step 4.
-if [[ ! -f "${VALIDATION_FILE:-}" ]] ||
-   ! validation_excerpt=$(head -n 30 < "$VALIDATION_FILE") ||
-   [[ -z "$validation_excerpt" ]]; then
-  echo "Cannot read the validated report. Restore the exact path printed by Step 4." >&2
-  exit 1
-fi
+# In a fresh shell, restore the path and SHA-256 printed by Step 4.
+OCTO_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
+validation_excerpt=$("$OCTO_ROOT/scripts/helpers/workflow-result.sh" --read-verified \
+  "${VALIDATION_FILE:-}" "${VALIDATION_SHA256:-}" 30) || exit 1
 validation_summary=$(
   set -o pipefail
   # A complete report may have no matching summary lines.
@@ -332,7 +331,7 @@ echo "📊 Final Session Metrics:"
 
 ### STEP 7: Present Validation Report & Post to PR (Only After Steps 1-6 Complete)
 
-Read the validation file and present:
+Use the verified report displayed in Step 4 and present:
 - Overall status (✅ PASSED / ⚠️ PASSED WITH WARNINGS / ❌ FAILED)
 - Quality score (XX/100)
 - Summary
@@ -366,13 +365,10 @@ if [[ -n "$CURRENT_BRANCH" && "$CURRENT_BRANCH" != "main" && "$CURRENT_BRANCH" !
 fi
 
 if [[ -n "$PR_NUM" ]]; then
-    # In a fresh shell, set VALIDATION_FILE to the exact path printed by Step 4.
-    if [[ ! -f "${VALIDATION_FILE:-}" ]] ||
-       ! REVIEW_SUMMARY=$(head -n 60 < "$VALIDATION_FILE") ||
-       [[ -z "$REVIEW_SUMMARY" ]]; then
-        echo "Cannot read the validated report. Restore the exact path printed by Step 4." >&2
-        exit 1
-    fi
+    # In a fresh shell, restore the path and SHA-256 printed by Step 4.
+    OCTO_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
+    REVIEW_SUMMARY=$("$OCTO_ROOT/scripts/helpers/workflow-result.sh" --read-verified \
+      "${VALIDATION_FILE:-}" "${VALIDATION_SHA256:-}" 60) || exit 1
 
     REPO_SLUG=$(gh repo view --json nameWithOwner --jq .nameWithOwner)
     COMMENT_BODY="## Deliver Phase — Validation Report

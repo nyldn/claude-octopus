@@ -6,28 +6,58 @@ log() {
     shift
     printf '[%s] %s\n' "$level" "$*" >&2
 }
-[[ $# == 3 ]] || { log ERROR "Usage: workflow-result.sh PHASE START_MARKER EXIT_STATUS"; exit 64; }
-phase="$1" marker="$2" run_status="$3"
-[[ "$run_status" == 0 ]] || { log ERROR "Workflow failed with exit status $run_status"; exit 1; }
-plugin_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
-source "$plugin_root/scripts/state-manager.sh"
-source "$plugin_root/scripts/lib/host-runtime.sh"
-workspace="$(resolve_octopus_workspace)"
-if [[ "$(octo_detect_host_runtime "$plugin_root")" == codex ]]; then
-    session="${CODEX_SESSION_ID:-${CODEX_TASK_ID:-}}"
+if [[ "${1:-}" == --read-verified ]]; then
+    [[ $# == 3 || $# == 4 ]] || { log ERROR "Usage: workflow-result.sh --read-verified REPORT SHA256 [LINES]"; exit 64; }
 else
-    session="${CLAUDE_CODE_SESSION_ID:-${CLAUDE_SESSION_ID:-}}"
+    [[ $# == 3 || ( $# == 4 && "$4" == --identity ) ]] ||
+        { log ERROR "Usage: workflow-result.sh PHASE START_MARKER EXIT_STATUS [--identity]"; exit 64; }
+    phase="$1" marker="$2" run_status="$3"
+    [[ "$run_status" == 0 ]] || { log ERROR "Workflow failed with exit status $run_status"; exit 1; }
+    plugin_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
+    source "$plugin_root/scripts/state-manager.sh"
+    source "$plugin_root/scripts/lib/host-runtime.sh"
+    workspace="$(resolve_octopus_workspace)"
+    if [[ "$(octo_detect_host_runtime "$plugin_root")" == codex ]]; then
+        session="${CODEX_SESSION_ID:-${CODEX_TASK_ID:-}}"
+    else
+        session="${CLAUDE_CODE_SESSION_ID:-${CLAUDE_SESSION_ID:-}}"
+    fi
+    results_dir="$workspace/results"
+    [[ -z "$session" ]] || results_dir="$results_dir/$session"
+    set -- "$phase" "$marker" "$results_dir" "${4:-}"
 fi
-results_dir="$workspace/results"
-[[ -z "$session" ]] || results_dir="$results_dir/$session"
-python3 -I - "$phase" "$marker" "$results_dir" <<'PYTHON'
+
+python3 -I - "$@" <<'PYTHON'
+import hashlib
+import io
+import itertools
 import os
 import pathlib
 import re
 import stat
 import sys
 
-phase, marker, directory = sys.argv[1:]
+if sys.argv[1] == "--read-verified":
+    report, expected, *limits = sys.argv[2:]
+    try:
+        if not re.fullmatch(r"[0-9a-f]{64}", expected):
+            raise ValueError("missing or invalid SHA-256")
+        lines = int(limits[0]) if limits else None
+        descriptor = os.open(report, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(descriptor, "rb") as stream:
+            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                raise ValueError("expected a regular file")
+            data = stream.read()
+        if not data or hashlib.sha256(data).hexdigest() != expected:
+            raise ValueError("report bytes changed")
+        if lines is not None:
+            data = b"".join(itertools.islice(io.BytesIO(data), lines))
+        sys.stdout.buffer.write(data)
+    except (OSError, ValueError) as error:
+        sys.exit(f"Cannot read the validated report: {error}")
+    sys.exit(0)
+
+phase, marker, directory, *options = sys.argv[1:]
 prefixes = {"probe": "probe-synthesis", "define": "grasp-consensus", "develop": "tangle-validation", "deliver": "delivery", "ink": "delivery"}
 try:
     prefix = prefixes[phase]
@@ -55,7 +85,7 @@ try:
                 # Foreign invocations need only a bounded launcher-header read.
                 title = stream.readline(256)
                 if title.endswith(b"\n") and stream.read(len(invocation)) == invocation:
-                    owned.append((report, title + stream.read()))
+                    owned.append((report, title, stream.read()))
     finally:
         os.close(root_fd)
     if not owned:
@@ -65,13 +95,14 @@ try:
         # Validate every wave, then present the last logical wave. Never pick
         # a report by modification time or let later success hide a failure.
         waves = [re.fullmatch(r"tangle-validation-(.+)-wave-([1-9][0-9]*)\.md", p.name)
-                 for p, _ in owned]
+                 for p, _, _ in owned]
         if (phase != "develop" or not all(waves) or
                 len({wave[1] for wave in waves}) != 1):
             raise ValueError("ambiguous reports from this invocation in " + str(root))
         owned.sort(key=lambda item: int(re.fullmatch(
             r"tangle-validation-(.+)-wave-([1-9][0-9]*)\.md", item[0].name)[2]))
-    for report, data in owned:
+    for report, title, body in owned:
+        data = title + body
         # Provider output may be truncated mid-character. Keep byte offsets intact
         # for task framing and replace invalid text only when interpreting content.
         text = data.decode("utf-8", errors="replace")
@@ -112,6 +143,11 @@ try:
                          footer[4].startswith("- Timestamp: "))
         if not valid:
             raise ValueError("report has a failed, missing or unknown completion status: " + str(report))
+    if options == ["--identity"]:
+        digest = hashlib.sha256(title)
+        digest.update(invocation)
+        digest.update(body)
+        print(digest.hexdigest())
     print(report)
 except (KeyError, OSError, ValueError) as error:
     print("Workflow report validation failed: " + str(error), file=sys.stderr)
