@@ -89,6 +89,8 @@ sys.exit(1 if mode == "failed" else 0)
                         CLAUDE_CODE_SESSION_ID='session-a', FIXTURE_RESULTS=str(self.results),
                         DEFINE_PROJECT_DIR=str(self.home), DEFINE_STATE_PROJECT_ROOT=str(self.home),
                         DEFINE_WORKFLOW_STATE_DIR='',
+                        DEVELOP_WORKFLOW_STATE_DIR=str(self.workspace / 'develop-state'),
+                        DELIVER_WORKFLOW_STATE_DIR=str(self.workspace / 'deliver-state'),
                         TMPDIR=str(self.home), OCTOPUS_WORKFLOW_INVOCATION_ID='marker')
 
     def skill_command(self, phase, generated=False):

@@ -386,8 +386,9 @@ sys.exit(bool(failures))
 PY_NAMESPACE
 then test_pass; else test_fail "workflow entry used a different host state namespace"; fi
 
-test_case "Develop dispatch retains the state directory validated at entry"
+test_case "Develop and Deliver dispatch retain the state directory validated at entry"
 if python3 -I - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_DISPATCH'
+from itertools import product
 import os
 from pathlib import Path
 import re
@@ -397,19 +398,21 @@ import sys
 import tempfile
 
 root = Path(sys.argv[1])
+skill_root = Path(os.environ.get('WORKFLOW_SKILL_ROOT', root))
 manager = root / 'scripts/state-manager.sh'
 failures = []
-for tree in ('.claude/skills', 'skills', 'codex-skills'):
-    skill = (root / tree / 'flow-develop/SKILL.md').read_text()
+for phase, tree in product(('develop', 'deliver'), ('.claude/skills', 'skills', 'codex-skills')):
+    skill = (skill_root / tree / f'flow-{phase}/SKILL.md').read_text()
     entry, dispatch = (
         re.search(r'```bash\n(.*?)\n```', skill.split(heading, 1)[1], re.S)[1]
         for heading in ('### STEP 3:', '### STEP 4:')
     )
     # Run the orchestrator's actual state initialization without calling providers.
     dispatch = dispatch.split('REPORT_STATUS=0', 1)[0]
-    provider_call = 'develop "<user\'s implementation request>"'
+    request = 'implementation' if phase == 'develop' else 'validation'
+    provider_call = f'{phase} "<user\'s {request} request>"'
     assert dispatch.count(provider_call) == 1, tree
-    dispatch = dispatch.replace(provider_call, '--dry-run init-workflow develop')
+    dispatch = dispatch.replace(provider_call, f'--dry-run init-workflow {phase}')
     dispatch += '\nrm -f "$RUN_MARKER"\nexit "$RUN_STATUS"\n'
 
     for override in ('default', 'relative project', 'relative directory'):
@@ -442,22 +445,23 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
             saved = (nested / run(manager, 'state_path').strip()).resolve()
             entry_output = run('bash', '-euc', entry)
             assert 'use the saved namespace' in entry_output, (tree, override, entry_output)
+            key = f'{phase.upper()}_WORKFLOW_STATE_DIR'
             for line in entry_output.splitlines():
-                if line.startswith('DEVELOP_WORKFLOW_STATE_DIR='):
-                    env['DEVELOP_WORKFLOW_STATE_DIR'] = shlex.split(line.split('=', 1)[1])[0]
+                if line.startswith(key + '='):
+                    env[key] = shlex.split(line.split('=', 1)[1])[0]
             before = saved.read_bytes()
             run('bash', '-euc', dispatch)
             states = {path.resolve() for path in (workspace / 'projects').glob('*/state.json')}
             if override == 'relative directory':
                 states.add(saved)
             if states != {saved} or saved.read_bytes() != before:
-                failures.append(f'{tree}: Develop dispatch changed or split {override} state')
+                failures.append(f'{tree}: {phase} dispatch changed or split {override} state')
 
 for failure in failures:
     print(failure, file=sys.stderr)
 sys.exit(bool(failures))
 PY_DISPATCH
-then test_pass; else test_fail "Develop dispatched with a different host state directory"; fi
+then test_pass; else test_fail "workflow dispatched with a different host state directory"; fi
 
 test_case "project updates use a writable lock file and reject linked locks"
 if python3 -I - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_LOCK'

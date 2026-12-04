@@ -112,7 +112,8 @@ Provider Availability:
 Resolve the project root and validate saved decisions and prior context before
 updating the phase. When project Markdown is present, stop if its phase cannot
 be verified or updated. A later project phase is preserved. Run host state
-commands and later workflow steps from the original invocation directory.
+commands and later workflow steps from the original invocation directory. Keep
+the `DELIVER_WORKFLOW_STATE_DIR` printed below for Step 4.
 
 ```bash
 plugin_root="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
@@ -140,6 +141,12 @@ elif [[ "${OCTOPUS_PROJECT_PERSISTENCE:-false}" == true ||
   exit 1
 fi
 
+workflow_state_file=$("$state_manager" state_path) || exit 1
+if [[ "$workflow_state_file" != /* ]]; then
+  workflow_state_file="$PWD/$workflow_state_file"
+fi
+export OCTOPUS_WORKFLOW_STATE_DIR="${workflow_state_file%/*}"
+
 # Read saved decisions before initialization can replace corrupt state.
 prior_decisions=$("$state_manager" get_decisions "all") || exit 1
 discover_context=$("$state_manager" get_context "discover") || exit 1
@@ -152,6 +159,8 @@ if [[ "$project_markdown" == true ]]; then
 else
   "$state_manager" set_current_workflow "flow-deliver" "deliver" || exit 1
 fi
+
+printf 'DELIVER_WORKFLOW_STATE_DIR=%q\n' "$OCTOPUS_WORKFLOW_STATE_DIR"
 
 # Display what you found (validation needs full context)
 echo "📋 Validation Context Summary:"
@@ -200,6 +209,7 @@ from an inferred development checkout.
 OCTO_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
 VALIDATION_PLUGIN_ROOT=$(cd -- "$OCTO_ROOT" && pwd -P) || exit 1
 OCTO_ROOT=$VALIDATION_PLUGIN_ROOT
+export OCTOPUS_WORKFLOW_STATE_DIR="${DELIVER_WORKFLOW_STATE_DIR:?Restore the state directory printed by Step 3}"
 bash "$OCTO_ROOT/scripts/helpers/ensure-plugin-root.sh" || exit 1
 RUN_MARKER=$(mktemp) || exit 1
 RUN_STATUS=0
