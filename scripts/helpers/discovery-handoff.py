@@ -280,8 +280,7 @@ def fail_setup(state_file, run_id):
         state = load(path)
         if state['run_id'] != run_id or not run_id:
             raise ValueError('another discovery superseded this run')
-        status = state['status']
-        if status == 'failed' or (status == 'running' and not state.get('project_prepared')):
+        if state['status'] in ('running', 'failed'):
             state.update(status='failed', artifact=None, setup_failed=True)
             save(path, state)
 
