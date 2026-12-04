@@ -386,6 +386,79 @@ sys.exit(bool(failures))
 PY_NAMESPACE
 then test_pass; else test_fail "workflow entry used a different host state namespace"; fi
 
+test_case "Develop dispatch retains the state directory validated at entry"
+if python3 -I - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_DISPATCH'
+import os
+from pathlib import Path
+import re
+import shlex
+import subprocess
+import sys
+import tempfile
+
+root = Path(sys.argv[1])
+manager = root / 'scripts/state-manager.sh'
+failures = []
+for tree in ('.claude/skills', 'skills', 'codex-skills'):
+    skill = (root / tree / 'flow-develop/SKILL.md').read_text()
+    entry, dispatch = (
+        re.search(r'```bash\n(.*?)\n```', skill.split(heading, 1)[1], re.S)[1]
+        for heading in ('### STEP 3:', '### STEP 4:')
+    )
+    # Run the orchestrator's actual state initialization without calling providers.
+    dispatch = dispatch.split('REPORT_STATUS=0', 1)[0]
+    provider_call = 'develop "<user\'s implementation request>"'
+    assert dispatch.count(provider_call) == 1, tree
+    dispatch = dispatch.replace(provider_call, '--dry-run init-workflow develop')
+    dispatch += '\nrm -f "$RUN_MARKER"\nexit "$RUN_STATUS"\n'
+
+    for override in ('default', 'relative project', 'relative directory'):
+        with tempfile.TemporaryDirectory(dir=sys.argv[2]) as temporary:
+            project = Path(temporary) / 'checkout'
+            nested = project / 'nested path'
+            nested.mkdir(parents=True)
+            env = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
+            for name in ('OCTOPUS_STATE_PROJECT_ROOT', 'OCTOPUS_WORKFLOW_STATE_DIR'):
+                env.pop(name, None)
+            workspace = Path(temporary) / 'host data'
+            home = Path(temporary) / 'home'
+            home.mkdir()
+            env.update(CLAUDE_PLUGIN_ROOT=str(root), CODEX_PLUGIN_ROOT=str(root),
+                       CLAUDE_PLUGIN_DATA=str(workspace), HOME=str(home),
+                       GIT_CONFIG_GLOBAL='/dev/null', GIT_CONFIG_NOSYSTEM='1',
+                       OCTOPUS_PROJECT_PERSISTENCE='false')
+            subprocess.run(['git', 'init', '-q'], cwd=project, env=env, check=True, timeout=10)
+            if override == 'relative project':
+                (nested / 'custom project').mkdir()
+                env['OCTOPUS_STATE_PROJECT_ROOT'] = 'custom project'
+            elif override == 'relative directory':
+                env['OCTOPUS_WORKFLOW_STATE_DIR'] = '../custom state'
+
+            def run(*args):
+                return subprocess.check_output(args, cwd=nested, env=env, text=True, timeout=15)
+
+            run(manager, 'init_state')
+            run(manager, 'write_decision', 'define', 'use the saved namespace', 'test')
+            saved = (nested / run(manager, 'state_path').strip()).resolve()
+            entry_output = run('bash', '-euc', entry)
+            assert 'use the saved namespace' in entry_output, (tree, override, entry_output)
+            for line in entry_output.splitlines():
+                if line.startswith('DEVELOP_WORKFLOW_STATE_DIR='):
+                    env['DEVELOP_WORKFLOW_STATE_DIR'] = shlex.split(line.split('=', 1)[1])[0]
+            before = saved.read_bytes()
+            run('bash', '-euc', dispatch)
+            states = {path.resolve() for path in (workspace / 'projects').glob('*/state.json')}
+            if override == 'relative directory':
+                states.add(saved)
+            if states != {saved} or saved.read_bytes() != before:
+                failures.append(f'{tree}: Develop dispatch changed or split {override} state')
+
+for failure in failures:
+    print(failure, file=sys.stderr)
+sys.exit(bool(failures))
+PY_DISPATCH
+then test_pass; else test_fail "Develop dispatched with a different host state directory"; fi
+
 test_case "project updates use a writable lock file and reject linked locks"
 if python3 -I - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_LOCK'
 import os

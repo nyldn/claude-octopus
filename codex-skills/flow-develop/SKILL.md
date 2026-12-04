@@ -172,7 +172,8 @@ Resolve the project root and validate saved decisions and prior context before
 updating the phase. Projects with persistence enabled, project state, or a
 roadmap require a regular `.octo/STATE.md`. Stop if its phase cannot be verified
 or updated. A later project phase is preserved. Run host state commands and
-later workflow steps from the original invocation directory.
+later workflow steps from the original invocation directory. Retain the
+`DEVELOP_WORKFLOW_STATE_DIR` printed below for Step 4.
 
 ```bash
 plugin_root="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
@@ -201,6 +202,10 @@ elif [[ "${OCTOPUS_PROJECT_PERSISTENCE:-false}" == true ||
 fi
 
 # Read saved decisions before initialization can replace corrupt state.
+workflow_state_file=$("$state_manager" state_path) || exit 1
+if [[ "$workflow_state_file" != /* ]]; then
+  workflow_state_file="$PWD/$workflow_state_file"
+fi
 prior_decisions=$("$state_manager" get_decisions "all") || exit 1
 discover_context=$("$state_manager" get_context "discover") || exit 1
 define_context=$("$state_manager" get_context "define") || exit 1
@@ -211,6 +216,8 @@ if [[ "$project_markdown" == true ]]; then
 else
   "$state_manager" set_current_workflow "flow-develop" "develop" || exit 1
 fi
+
+printf 'DEVELOP_WORKFLOW_STATE_DIR=%q\n' "${workflow_state_file%/*}"
 
 # Display what you found (if any)
 if [[ "$discover_context" != "null" ]]; then
@@ -242,9 +249,12 @@ fi
 
 **You MUST execute this command via the native shell command tool:**
 
+Restore the state directory printed in Step 3, including in a fresh shell.
+
 ```bash
 # Keep execution and report validation in the same shell invocation.
 OCTO_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
+export OCTOPUS_WORKFLOW_STATE_DIR="${DEVELOP_WORKFLOW_STATE_DIR:?Restore the state directory printed by Step 3}"
 bash "$OCTO_ROOT/scripts/helpers/ensure-plugin-root.sh" || exit 1
 RUN_MARKER=$(mktemp) || exit 1
 RUN_STATUS=0
