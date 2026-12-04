@@ -6,7 +6,7 @@
   },
   "metadata": {
     "description": "nyldn plugins for Claude Code workflows.",
-    "version": "11.32.5"
+    "version": "11.32.6"
   },
   "plugins": [
     {
@@ -15,8 +15,8 @@
         "source": "url",
         "url": "https://github.com/nyldn/claude-octopus.git"
       },
-      "description": "v11.32.5 - Keep checkout designs separate, preserve Doctor decision text, and catch Quick Mode and Deliver completion errors. 31 personas, 56 commands, 64 skills. Run /octo:setup.",
-      "version": "11.32.5",
+      "description": "v11.32.6 - Preserve long Discover findings, show Research provider readiness, and stop Doc Sync when Git comparison fails. 31 personas, 56 commands, 64 skills. Run /octo:setup.",
+      "version": "11.32.6",
       "author": {
         "name": "nyldn",
         "url": "https://github.com/nyldn"
