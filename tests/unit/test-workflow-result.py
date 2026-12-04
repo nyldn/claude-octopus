@@ -930,8 +930,8 @@ synthesize_probe_results fixture 'Current question' 1
         artifact = self.home / '.claude-octopus/results/probe-synthesis-discovery-a.md'
         artifact.parent.mkdir(parents=True)
         artifact.write_text('new research and sources')
-        for crash in (False, True):
-            with self.subTest(crash=crash):
+        for crash, setup_fails in ((False, False), (True, False), (True, True)):
+            with self.subTest(crash=crash, setup_fails=setup_fails):
                 self.handoff_command('begin', 'discovery-a')
                 self.handoff_command('prepare', 'discovery-a')
                 state_file = Path(self.state_command('handoff_path').stdout.strip())
@@ -955,11 +955,27 @@ m.publish(sys.argv[2],'discovery-a',sys.argv[3])
                                          str(state_file), str(artifact), 'crash' if crash else 'error'],
                                         cwd=self.home, env=self.env, text=True, capture_output=True, timeout=15)
                 self.assertNotEqual(failed.returncode, 0)
-                self.assert_rejected(self.run_skill('define'), 'discovery is incomplete')
+                if setup_fails:
+                    interrupted = json.loads(state_file.read_text())
+                    self.assertEqual(interrupted['status'], 'committing')
+                    self.handoff_command('fail-setup', 'discovery-a')
+                    retired = json.loads(state_file.read_text())
+                    self.assertEqual(retired.get('transaction'), interrupted['transaction'])
+                    result = self.complete_discovery(artifact, 'discovery-a')
+                    self.assert_rejected(result, 'discovery setup failed')
+                    self.assertNotIn('Discovery findings:', result.stdout)
+                else:
+                    self.assert_rejected(self.run_skill('define'), 'discovery is incomplete')
                 self.assertEqual([project_state.read_bytes(), summary.read_bytes()], before)
                 record = json.loads((state_file.parent / 'discovery-handoff.json').read_text())
                 self.assertEqual(record['status'], 'failed')
                 self.assertNotIn('transaction', record)
+                if setup_fails:
+                    self.assertTrue(record['setup_failed'])
+                    self.handoff_command('begin', 'discovery-a')
+                    self.handoff_command('prepare', 'discovery-a')
+                    result = self.complete_discovery(artifact, 'discovery-a')
+                    self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_handoff_survives_adding_and_changing_the_git_remote(self):
         """The stable handoff identity is independent of remote.origin.url."""

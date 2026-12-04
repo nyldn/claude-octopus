@@ -280,7 +280,8 @@ def fail_setup(state_file, run_id):
         state = load(path)
         if state['run_id'] != run_id or not run_id:
             raise ValueError('another discovery superseded this run')
-        if state['status'] in ('running', 'failed'):
+        if state['status'] in ('running', 'failed', 'committing'):
+            # Keep any interrupted publication journal for recovery.
             state.update(status='failed', artifact=None, setup_failed=True)
             save(path, state)
 
