@@ -446,9 +446,13 @@ atomic_write() {
 }
 
 publish_state_with_project_phase() {
-    local state_tool="$1" phase="$2" position="$3"
-    "$state_tool" update_state --phase "$phase" --max-current-phase "$phase" \
-        --position "$position" --status in_progress || return 1
+    local state_tool="$1" phase="$2" position="$3" project_dir
+    project_dir=$("$state_tool" project_root) || return 1
+    (
+        cd -- "$project_dir" || exit 1
+        "$state_tool" update_state --phase "$phase" --max-current-phase "$phase" \
+            --position "$position" --status in_progress
+    ) || return 1
     publish_state_file "$4" "$5"
 }
 

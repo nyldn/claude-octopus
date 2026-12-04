@@ -171,26 +171,31 @@ Provider Availability:
 Resolve the project root and validate saved decisions and prior context before
 updating the phase. Projects with persistence enabled, project state, or a
 roadmap require a regular `.octo/STATE.md`. Stop if its phase cannot be verified
-or updated. A later project phase is preserved.
+or updated. A later project phase is preserved. Run host state commands and
+later workflow steps from the original invocation directory.
 
 ```bash
 plugin_root="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
 project_state_tool="$plugin_root/scripts/octo-state.sh"
 state_manager="$plugin_root/scripts/state-manager.sh"
 project_dir=$("$project_state_tool" project_root) || exit 1
-cd -- "$project_dir" || exit 1
+project_state="$project_dir/.octo/STATE.md"
+project_roadmap="$project_dir/.octo/ROADMAP.md"
 
 project_markdown=false
-if [[ -f ".octo/STATE.md" ]]; then
-  "$project_state_tool" check_current_phase 3 || exit 1
-  previous_status=$("$project_state_tool" get_phase_status 2) || exit 1
+if [[ -f "$project_state" ]]; then
+  previous_status=$(
+    cd -- "$project_dir" || exit 1
+    "$project_state_tool" check_current_phase 3 || exit 1
+    "$project_state_tool" get_phase_status 2
+  ) || exit 1
   if [[ "$previous_status" != "complete" ]]; then
     echo "⚠️ Warning: Define phase not marked complete. Consider completing it first."
   fi
   project_markdown=true
 elif [[ "${OCTOPUS_PROJECT_PERSISTENCE:-false}" == true ||
-        -e ".octo/STATE.md" || -L ".octo/STATE.md" ||
-        -e ".octo/ROADMAP.md" || -L ".octo/ROADMAP.md" ]]; then
+        -e "$project_state" || -L "$project_state" ||
+        -e "$project_roadmap" || -L "$project_roadmap" ]]; then
   printf '%s\n' 'Develop project state is missing or is not a regular file: .octo/STATE.md' >&2
   exit 1
 fi

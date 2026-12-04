@@ -303,6 +303,89 @@ sys.exit(bool(failures))
 PY_DELIVERY
 then test_pass; else test_fail "delivery entered without required Markdown state"; fi
 
+test_case "Develop and Deliver validate and update the invocation's workflow state from a subdirectory"
+if python3 -I - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_NAMESPACE'
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+root = Path(sys.argv[1])
+manager = root / 'scripts/state-manager.sh'
+project_tool = root / 'scripts/octo-state.sh'
+failures = []
+checked = 0
+for tree in ('.claude/skills', 'skills', 'codex-skills'):
+    for workflow, phase in (('develop', 3), ('deliver', 4)):
+        text = (root / tree / f'flow-{workflow}/SKILL.md').read_text()
+        entry = text.split('### STEP 3: Read Prior State', 1)[1]
+        recipe = re.search(r'```bash\n(.*?)\n```', entry, re.S)[1]
+        for override in ('default', 'relative directory', 'relative project'):
+            with tempfile.TemporaryDirectory(dir=sys.argv[2]) as temporary:
+                project = Path(temporary)
+                nested = project / 'nested path'
+                nested.mkdir()
+                env = dict(os.environ, CLAUDE_PLUGIN_ROOT=str(root), CODEX_PLUGIN_ROOT=str(root),
+                           CLAUDE_PLUGIN_DATA=str(project / 'plugin data'))
+                env.pop('OCTOPUS_WORKFLOW_STATE_DIR', None)
+                env.pop('OCTOPUS_STATE_PROJECT_ROOT', None)
+
+                def run_helper(command, cwd, environment):
+                    return subprocess.run(command, cwd=cwd, env=environment, check=True,
+                                          capture_output=True, text=True, timeout=10).stdout.strip()
+
+                run_helper(['git', 'init', '-q'], project, env)
+                run_helper([project_tool, 'init_project'], project, env)
+                run_helper([project_tool, 'update_state', '--phase', str(phase - 1),
+                            '--status', 'complete'], project, env)
+                markdown = project / '.octo/STATE.md'
+                original_markdown = markdown.read_bytes()
+                root_state = Path(run_helper([manager, 'state_path'], project, env))
+                run_helper([manager, 'init_state'], project, env)
+                root_before = root_state.read_bytes()
+
+                if override == 'relative directory':
+                    env['OCTOPUS_WORKFLOW_STATE_DIR'] = 'custom state'
+                elif override == 'relative project':
+                    (nested / 'custom project').mkdir()
+                    env['OCTOPUS_STATE_PROJECT_ROOT'] = 'custom project'
+                path = Path(run_helper([manager, 'state_path'], nested, env))
+                state = nested / path
+                run_helper([manager, 'init_state'], nested, env)
+                nested_valid = json.loads(state.read_bytes())
+                state.write_text(json.dumps(dict(nested_valid, decisions=[{'decision': 7}])))
+                invalid_before = state.read_bytes()
+                result = subprocess.run(['bash', '-c', recipe], cwd=nested, env=env,
+                                        capture_output=True, text=True, timeout=10)
+                checked += 1
+                if not (result.returncode != 0 and 'decision' in result.stderr
+                        and markdown.read_bytes() == original_markdown
+                        and root_state.read_bytes() == root_before and state.read_bytes() == invalid_before):
+                    failures.append(f'{tree}: {workflow} read the wrong saved decisions with {override}')
+
+                markdown.write_bytes(original_markdown)
+                root_state.write_bytes(root_before)
+                nested_valid['decisions'] = [{'decision': 'Invocation decision', 'phase': 'define'}]
+                state.write_text(json.dumps(nested_valid))
+                result = subprocess.run(['bash', '-euc', recipe], cwd=nested, env=env,
+                                        capture_output=True, text=True, timeout=10)
+                checked += 1
+                if not (result.returncode == 0 and 'Invocation decision' in result.stdout
+                        and json.loads(state.read_bytes())['current_phase'] == workflow
+                        and f'**Current Phase:** {phase}' in markdown.read_text()
+                        and root_state.read_bytes() == root_before):
+                    failures.append(f'{tree}: {workflow} updated the wrong workflow state with {override}')
+
+print(f'{checked - len(failures)}/{checked} nested workflow state controls passed')
+for failure in failures:
+    print(failure, file=sys.stderr)
+sys.exit(bool(failures))
+PY_NAMESPACE
+then test_pass; else test_fail "workflow entry used a different host state namespace"; fi
+
 test_case "project updates use a writable lock file and reject linked locks"
 if python3 -I - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_LOCK'
 import os
