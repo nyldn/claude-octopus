@@ -446,28 +446,31 @@ the host presenting it.
 ```
 
 Ask the user to approve the proposed scope. Wait for explicit approval before
-saving the definition in Step 7. If the user requests changes, revise and
-present the scope again. If the user declines or ends the session, stop with
-Definition still in progress.
+saving the definition in Step 7. If the user requests changes, run Steps 4
+and 5 with the revised request, then present that validated report for
+approval. After approval, retain the exact path of the report you presented
+as `DEFINE_APPROVED_REPORT`. If the user declines or ends the session, stop
+with Definition still in progress.
 
 
 ### STEP 7: Save the Approved Definition
 
 After the user explicitly approves the presented scope, record the approved
 findings and decisions in state.
-Restore the four `DEFINE_*` values printed by Step 2, including an empty
+Restore `DEFINE_APPROVED_REPORT` from Step 6 and the four values printed by
+Step 2, including an empty
 `DEFINE_WORKFLOW_STATE_DIR` if printed. If the run requires project Markdown,
 both saved files must be present before recording host completion.
 
 ```bash
-: "${SYNTHESIS_FILE:?Restore the validated report path printed by Step 4}"
-if [[ ! -f "$SYNTHESIS_FILE" || ! -r "$SYNTHESIS_FILE" || ! -s "$SYNTHESIS_FILE" ]]; then
-  printf 'Define report is missing, unreadable, or empty: %s\n' "$SYNTHESIS_FILE" >&2
+: "${DEFINE_APPROVED_REPORT:?Restore the exact validated report path approved in Step 6}"
+if [[ ! -f "$DEFINE_APPROVED_REPORT" || ! -r "$DEFINE_APPROVED_REPORT" || ! -s "$DEFINE_APPROVED_REPORT" ]]; then
+  printf 'Define report is missing, unreadable, or empty: %s\n' "$DEFINE_APPROVED_REPORT" >&2
   exit 1
 fi
 
-if [[ "$SYNTHESIS_FILE" != /* ]]; then
-  SYNTHESIS_FILE="$PWD/$SYNTHESIS_FILE"
+if [[ "$DEFINE_APPROVED_REPORT" != /* ]]; then
+  DEFINE_APPROVED_REPORT="$PWD/$DEFINE_APPROVED_REPORT"
 fi
 cd -- "${DEFINE_PROJECT_DIR:?Restore the project directory printed by Step 2}" || exit 1
 
@@ -491,7 +494,7 @@ export OCTOPUS_STATE_PROJECT_ROOT="$DEFINE_STATE_PROJECT_ROOT"
 export OCTOPUS_WORKFLOW_STATE_DIR="$DEFINE_WORKFLOW_STATE_DIR"
 
 # Extract key definition from synthesis
-report_excerpt=$(head -n 50 < "$SYNTHESIS_FILE") || exit 1
+report_excerpt=$(head -n 50 < "$DEFINE_APPROVED_REPORT") || exit 1
 key_definition=$(printf '%s\n' "$report_excerpt" |
   { grep -E -A 3 '## Problem Definition|## Summary' || [[ $? == 1 ]]; } |
   tail -n 3 | tr '\n' ' ') || exit 1
@@ -517,21 +520,21 @@ cause. An oversized context may need shortening before retrying.
 
 #### Save project state and record completion
 
-Restore the exact report path printed by Step 4 if this is a fresh shell.
-Restore all four `DEFINE_*` values printed by Step 2, including an empty
+In a fresh shell, restore `DEFINE_APPROVED_REPORT` from Step 6 and all four
+values printed by Step 2, including an empty
 `DEFINE_WORKFLOW_STATE_DIR` if printed. If project Markdown applies, save the
 roadmap and mark phase 2 complete before incrementing the host completion
 count. If the project has advanced past Define, stop and retain the later phase.
 
 ```bash
-: "${SYNTHESIS_FILE:?Restore the validated report path printed by Step 4}"
-if [[ ! -f "$SYNTHESIS_FILE" || ! -r "$SYNTHESIS_FILE" || ! -s "$SYNTHESIS_FILE" ]]; then
-  printf 'Define report is missing, unreadable, or empty: %s\n' "$SYNTHESIS_FILE" >&2
+: "${DEFINE_APPROVED_REPORT:?Restore the exact validated report path approved in Step 6}"
+if [[ ! -f "$DEFINE_APPROVED_REPORT" || ! -r "$DEFINE_APPROVED_REPORT" || ! -s "$DEFINE_APPROVED_REPORT" ]]; then
+  printf 'Define report is missing, unreadable, or empty: %s\n' "$DEFINE_APPROVED_REPORT" >&2
   exit 1
 fi
 
-if [[ "$SYNTHESIS_FILE" != /* ]]; then
-  SYNTHESIS_FILE="$PWD/$SYNTHESIS_FILE"
+if [[ "$DEFINE_APPROVED_REPORT" != /* ]]; then
+  DEFINE_APPROVED_REPORT="$PWD/$DEFINE_APPROVED_REPORT"
 fi
 project_state_tool="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/octo-state.sh"
 cd -- "${DEFINE_PROJECT_DIR:?Restore the project directory printed by Step 2}" || exit 1
@@ -557,7 +560,7 @@ if [[ "$DEFINE_PROJECT_PERSISTENCE" == true || "${OCTOPUS_PROJECT_PERSISTENCE:-f
   "$project_state_tool" check_current_phase 2 || exit 1
 
   "$project_state_tool" update_roadmap \
-    --from-synthesis "$SYNTHESIS_FILE" --max-current-phase 2 || exit 1
+    --from-synthesis "$DEFINE_APPROVED_REPORT" --max-current-phase 2 || exit 1
 
   "$project_state_tool" update_state \
     --max-current-phase 2 \

@@ -69,7 +69,7 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                     synthesis.write_text('## Problem Definition\nusing PostgreSQL\nPersist requirements.\n')
                     calls, saved = directory / 'calls', directory / 'saved'
                     env = dict(os.environ, CLAUDE_PLUGIN_ROOT=str(plugin), CODEX_PLUGIN_ROOT=str(plugin),
-                               SYNTHESIS_FILE=str(synthesis), STATE_CALLS=str(calls),
+                               DEFINE_APPROVED_REPORT=str(synthesis), STATE_CALLS=str(calls),
                                DEFINE_PROJECT_PERSISTENCE="false",
                                DEFINE_PROJECT_DIR=str(directory),
                                DEFINE_STATE_PROJECT_ROOT=str(directory), DEFINE_WORKFLOW_STATE_DIR="",
@@ -90,7 +90,7 @@ print(f'{checked}/{checked} production recipe controls passed')
 PY_CONTROLS
 then test_pass; else test_fail "Define continued after a failed state operation"; fi
 
-test_case "a fresh shell cannot save Define state without the validated report"
+test_case "a fresh shell requires the approved report even if a draft exists"
 if python3 -I - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_REPORT'
 import os
 from pathlib import Path
@@ -119,7 +119,7 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                 helper = ('#!/bin/sh\n'
                           'if [ "$1" = project_root ]; then pwd -P; fi\n'
                           'if [ "$1" = update_roadmap ]; then\n'
-                          '  [ "$2" = --from-synthesis ] && [ "$3" = "$SYNTHESIS_FILE" ] &&\n'
+                          '  [ "$2" = --from-synthesis ] && [ "$3" = "$DEFINE_APPROVED_REPORT" ] &&\n'
                           '    [ -f "$3" ] && [ -r "$3" ] && [ -s "$3" ] || exit 1\n'
                           'fi\n'
                           'printf "%s\\n" "$1" >> "$STATE_CALLS"\n')
@@ -140,9 +140,12 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                 if step == '#### Save project state and record completion':
                     (directory / '.octo').mkdir()
                     (directory / '.octo/STATE.md').touch()
-                env.pop('SYNTHESIS_FILE', None)
+                draft = directory / 'unapproved.md'
+                draft.write_text('## Problem Definition\nUnapproved draft.\n')
+                env['SYNTHESIS_FILE'] = str(draft)
+                env.pop('DEFINE_APPROVED_REPORT', None)
                 if report != 'unset':
-                    env['SYNTHESIS_FILE'] = str(source)
+                    env['DEFINE_APPROVED_REPORT'] = str(source)
                 for shell_options in ([], ['-euo', 'pipefail']):
                     calls.unlink(missing_ok=True)
                     result = subprocess.run(['bash', *shell_options, '-c', recipe], cwd=directory, env=env,
@@ -179,7 +182,7 @@ with tempfile.TemporaryDirectory(dir=sys.argv[2]) as temporary:
     directory = Path(temporary)
     synthesis = directory / 'synthesis.md'
     env = dict(os.environ, CLAUDE_PLUGIN_ROOT=str(root), CODEX_PLUGIN_ROOT=str(root),
-               SYNTHESIS_FILE=str(synthesis), DEFINE_PROJECT_PERSISTENCE='false',
+               DEFINE_APPROVED_REPORT=str(synthesis), DEFINE_PROJECT_PERSISTENCE='false',
                DEFINE_PROJECT_DIR=str(directory),
                DEFINE_STATE_PROJECT_ROOT=str(directory),
                DEFINE_WORKFLOW_STATE_DIR=str(directory / 'state'),
@@ -253,7 +256,7 @@ for tree in ('skills', '.claude/skills', 'codex-skills'):
 PY_APPROVAL
 then test_pass; else test_fail "Define saved the proposed scope before approval"; fi
 
-test_case "Define records completion only after the project writes succeed"
+test_case "Define saves the approved revision and records completion after project writes succeed"
 if python3 -I - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_COMPLETION'
 import json
 import os
@@ -274,9 +277,11 @@ for tree in ('skills', '.claude/skills', 'codex-skills'):
         project = Path(temporary)
         report = project / 'definition.md'
         report.write_text('## Problem Definition\nusing PostgreSQL\nPersist requirements.\n')
+        draft = project / 'draft.md'
+        draft.write_text('## Problem Definition\nusing MySQL\nDiscard this proposal.\n')
         host_dir = project / 'host-state'
         env = dict(os.environ, CLAUDE_PLUGIN_ROOT=str(root), CODEX_PLUGIN_ROOT=str(root),
-                   SYNTHESIS_FILE=str(report), DEFINE_PROJECT_PERSISTENCE='true',
+                   SYNTHESIS_FILE=str(draft), DEFINE_APPROVED_REPORT=str(report), DEFINE_PROJECT_PERSISTENCE='true',
                    DEFINE_PROJECT_DIR=str(project), DEFINE_STATE_PROJECT_ROOT=str(project),
                    DEFINE_WORKFLOW_STATE_DIR=str(host_dir), OCTOPUS_WORKFLOW_STATE_DIR=str(host_dir))
         def run(*args, check=True):
@@ -297,6 +302,9 @@ for tree in ('skills', '.claude/skills', 'codex-skills'):
         roadmap.write_text(original)
         run('bash', '-euc', completion)
         saved = json.loads(host_state.read_text())
+        assert 'using PostgreSQL' in saved['context']['define'], (tree, saved['context'])
+        assert saved['decisions'][0]['decision'].startswith('using PostgreSQL'), (tree, saved['decisions'])
+        assert 'using PostgreSQL' in roadmap.read_text() and 'using MySQL' not in roadmap.read_text(), tree
         assert saved['metrics']['phases_completed'] == 1 and len(saved['decisions']) == 1, tree
         assert run(root / 'scripts/octo-state.sh', 'get_phase_status', '2').stdout.strip() == 'complete'
 PY_COMPLETION
@@ -361,7 +369,7 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                 env[name] = shlex.split(assignment[1])[0]
             report = project / 'definition.md'
             report.write_text('## Problem Definition\nusing PostgreSQL\nPersist requirements.\n')
-            env['SYNTHESIS_FILE'] = str(report)
+            env['DEFINE_APPROVED_REPORT'] = str(report)
             for recipe in (completion, markdown):
                 subprocess.run(['bash', '-euc', recipe], cwd=other, env=env,
                                capture_output=True, check=True, timeout=10)
@@ -415,7 +423,7 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
             synthesis = project / 'validated report.md'
             synthesis.write_text('## Problem Definition\nPersist this definition.\n')
             env = dict(os.environ, CLAUDE_PLUGIN_ROOT=str(root), CODEX_PLUGIN_ROOT=str(root),
-                       SYNTHESIS_FILE=str(synthesis) if cwd == project else '../validated report.md',
+                       DEFINE_APPROVED_REPORT=str(synthesis) if cwd == project else '../validated report.md',
                        OCTOPUS_WORKFLOW_STATE_DIR=str(project / 'workflow-state'),
                        DEFINE_STATE_PROJECT_ROOT=str(cwd),
                        DEFINE_PROJECT_DIR=str(project),
@@ -630,7 +638,7 @@ for tree in ('skills', '.claude/skills', 'codex-skills'):
                    CODEX_PLUGIN_ROOT=str(scripts.parent), REAL_STATE_HELPER=str(state_helper),
                    DEFINE_PROJECT_PERSISTENCE='true', DEFINE_PROJECT_DIR=str(project),
                    DEFINE_STATE_PROJECT_ROOT=str(project), DEFINE_WORKFLOW_STATE_DIR='',
-                   SYNTHESIS_FILE=str(synthesis))
+                   DEFINE_APPROVED_REPORT=str(synthesis))
         result = subprocess.run(['bash', '-euc', recipe], cwd=project, env=env,
                                 capture_output=True, text=True, timeout=10)
         assert result.returncode != 0 and 'later than phase 2' in result.stderr, (tree, result)
