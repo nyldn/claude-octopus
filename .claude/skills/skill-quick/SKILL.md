@@ -175,13 +175,17 @@ quick_subject="$(git show --no-show-signature -s --format=%s "$QUICK_COMMIT" --)
   "quick" \
   "$quick_subject" \
   "Ad-hoc task executed in quick mode" \
-  "$QUICK_COMMIT"
+  "$QUICK_COMMIT" || exit 1
 
-# Update metrics
+# Record one estimated minute
 "${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/state-manager.sh" update_metrics \
   "execution_time" \
-  "1"  # Estimated in minutes
+  "1" || exit 1
 ```
+
+If a state write fails, report that the task commit exists and stop before
+generating the summary. After fixing the error, resume at the failed command
+using the same commit SHA. If the decision was saved, resume with the metric.
 
 ### Step 5: Generate Summary
 
@@ -254,12 +258,8 @@ echo "📝 Summary saved to: $summary_file"
    ```
 
 4. **Record in state**
-   ```bash
-   state-manager.sh write_decision "quick" \
-     "Fixed typo in README" \
-     "Ad-hoc documentation fix" \
-     "<quick-commit-sha>"
-   ```
+   Run Step 4 with the SHA printed by the commit step. Continue after both
+   state writes succeed.
 
 5. **Generate summary**
    ```bash
