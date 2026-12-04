@@ -8,6 +8,9 @@ log() {
 }
 if [[ "${1:-}" == --read-verified ]]; then
     [[ $# == 3 || $# == 4 ]] || { log ERROR "Usage: workflow-result.sh --read-verified REPORT SHA256 [LINES]"; exit 64; }
+    # Bash 3.2 writes heredocs to disk. Launch this reader directly so
+    # small verified reads can run when temporary files cannot be written.
+    exec python3 -I "$(dirname "${BASH_SOURCE[0]}")/read-verified-workflow-report.py" "${@:2}"
 else
     [[ $# == 3 || ( $# == 4 && "$4" == --identity ) ]] ||
         { log ERROR "Usage: workflow-result.sh PHASE START_MARKER EXIT_STATUS [--identity]"; exit 64; }
@@ -32,42 +35,8 @@ import hashlib
 import os
 import pathlib
 import re
-import shutil
 import stat
 import sys
-import tempfile
-
-if sys.argv[1] == "--read-verified":
-    report, expected, *limits = sys.argv[2:]
-    try:
-        if not re.fullmatch(r"[0-9a-f]{64}", expected):
-            raise ValueError("missing or invalid SHA-256")
-        lines = int(limits[0]) if limits else None
-        if lines is not None and lines < 0:
-            raise ValueError("line limit must be nonnegative")
-        digest = hashlib.sha256()
-        descriptor = os.open(report, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-        # Buffer small outputs in memory and spool larger outputs privately.
-        # Emit only the captured bytes after checking the complete digest.
-        with os.fdopen(descriptor, "rb") as stream, tempfile.SpooledTemporaryFile(max_size=1024 * 1024) as verified:
-            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
-                raise ValueError("expected a regular file")
-            for chunk in iter(lambda: stream.read(64 * 1024), b""):
-                digest.update(chunk)
-                if lines is None:
-                    verified.write(chunk)
-                elif lines:
-                    parts = chunk.split(b"\n", min(lines, len(chunk)))
-                    lines -= len(parts) - 1
-                    end = len(chunk) if lines else len(chunk) - len(parts[-1])
-                    verified.write(chunk[:end])
-            if stream.tell() == 0 or digest.hexdigest() != expected:
-                raise ValueError("report bytes changed")
-            verified.seek(0)
-            shutil.copyfileobj(verified, sys.stdout.buffer)
-    except (OSError, ValueError) as error:
-        sys.exit(f"Cannot read the validated report: {error}")
-    sys.exit(0)
 
 phase, marker, directory, *options = sys.argv[1:]
 prefixes = {"probe": "probe-synthesis", "define": "grasp-consensus", "develop": "tangle-validation", "deliver": "delivery", "ink": "delivery"}

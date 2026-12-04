@@ -38,7 +38,8 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                         plugin = temporary / 'plugin'
                         helpers = plugin / 'scripts/helpers'
                         helpers.mkdir(parents=True)
-                        (helpers / 'workflow-result.sh').symlink_to(root / 'scripts/helpers/workflow-result.sh')
+                        for helper in ('workflow-result.sh', 'read-verified-workflow-report.py'):
+                            (helpers / helper).symlink_to(root / 'scripts/helpers' / helper)
                         calls = temporary / 'calls'
                         # Record only successful writes as durable state. A failure
                         # must retain those writes and prevent subsequent operations.
@@ -102,7 +103,8 @@ with tempfile.TemporaryDirectory(dir=sys.argv[2], prefix='deliver report ') as t
     scripts.mkdir()
     helpers = scripts / 'helpers'
     helpers.mkdir()
-    (helpers / 'workflow-result.sh').symlink_to(root / 'scripts/helpers/workflow-result.sh')
+    for helper in ('workflow-result.sh', 'read-verified-workflow-report.py'):
+        (helpers / helper).symlink_to(root / 'scripts/helpers' / helper)
     side_effect = directory / 'side effect'
     for helper, script in (
         ('state-manager.sh', 'printf "%s\\n" "$1" >> "$SIDE_EFFECT"'),
