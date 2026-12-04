@@ -539,6 +539,7 @@ Discovery phase — Multi-AI research and exploration.
 - Minority opinion preservation — surfaces dissenting views
 - Saves a local run manifest and source ledger so interrupted research can be resumed
 - Carries the current report path across shell calls and shows the full path with the findings
+- Saves long findings in workflow state for the next phase
 - Mechanically checks cited source IDs, quoted text, numeric claims, and source independence
 - Applies bounded public-HTTPS fetching with redirect and response-size checks
 - Shows visual indicator: 🐙 🔍
@@ -631,7 +632,8 @@ Deleting the branch from `origin` requires separate confirmation.
 
 When delivery runs documentation sync, the doc-sync commit contains only the
 files changed during that run. Files with pre-existing edits are skipped.
-Unrelated staged changes stay in the index.
+Unrelated staged changes stay in the index. Doc Sync stops before editing if
+Git cannot determine which files changed.
 If the current branch has an open pull request, Doc Sync adds a documentation
 summary to the description. A repeat run updates the same section. If Doc Sync
 detects that the description changed while it was working, it asks you to retry.
@@ -668,6 +670,8 @@ Intelligent plan builder — creates strategic execution plans without executing
 ### `/octo:research`
 
 Deep research with multi-provider fanout, visible provider status, and attributed synthesis.
+Research reports available, unready, unavailable, and unknown providers
+and stops if the readiness check fails.
 
 **Usage:**
 ```
