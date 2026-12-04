@@ -215,6 +215,53 @@ else
   fail "flow-deliver references doc-sync step" "flow-deliver SKILL.md not found"
 fi
 
+test_case "Doc Sync compares with a fetched default branch and stops without a base"
+if python3 -I - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_DIFF'
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+root, scratch = map(Path, sys.argv[1:])
+for tree in ('skills', '.claude/skills', 'codex-skills'):
+    skill = (root / tree / 'skill-doc-sync/SKILL.md').read_text()
+    recipe = re.search(r'```bash\n(.*?)\n```', skill.split('## Step 2:', 1)[1], re.S)[1]
+    with tempfile.TemporaryDirectory(dir=scratch) as directory:
+        project = Path(directory)
+
+        def git(*args):
+            subprocess.run(['git', *args], cwd=project, capture_output=True, check=True)
+
+        def compare():
+            return subprocess.run(['bash', '-c', recipe + '\nprintf "ready to edit\\n"'],
+                                  cwd=project, capture_output=True, text=True, timeout=10)
+
+        git('init', '-q', '-b', 'main')
+        git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
+            'commit', '-qm', 'Base commit', '--allow-empty')
+        missing_parent = compare()
+        git('update-ref', 'refs/remotes/origin/main', 'HEAD')
+        git('switch', '-qc', 'feature')
+        git('branch', '-D', 'main')
+        (project / 'feature.txt').write_text('changed\n')
+        git('add', 'feature.txt')
+        git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
+            'commit', '-qm', 'Feature change')
+        fetched_base = compare()
+        git('update-ref', '-d', 'refs/remotes/origin/main')
+        missing_base = compare()
+
+        assert fetched_base.returncode == 0 and 'feature.txt' in fetched_base.stdout, (tree, fetched_base)
+        for result in (missing_parent, missing_base):
+            assert result.returncode != 0 and 'ready to edit' not in result.stdout, (tree, result)
+PY_DIFF
+then
+  test_pass
+else
+  test_fail "Doc Sync continued without a usable comparison or missed the fetched base"
+fi
+
 test_case "shipped doc-sync commit recipes preserve unrelated work"
 if python3 - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PYTHON'
 import os
