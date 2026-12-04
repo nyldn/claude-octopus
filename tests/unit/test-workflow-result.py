@@ -33,8 +33,8 @@ class WorkflowResultTest(unittest.TestCase):
         (plugin / 'scripts/helpers/discovery-project-complete.sh').symlink_to(ROOT / 'scripts/helpers/discovery-project-complete.sh')
         (plugin / 'scripts/helpers/project-state-lock.py').symlink_to(
             ROOT / 'scripts/helpers/project-state-lock.py')
-        (plugin / 'scripts/helpers/workflow-result.sh').symlink_to(
-            ROOT / 'scripts/helpers/workflow-result.sh')
+        for helper in ('workflow-result.sh', 'read-verified-workflow-report.py'):
+            (plugin / 'scripts/helpers' / helper).symlink_to(ROOT / 'scripts/helpers' / helper)
         # The validator resolves its own root, so copy the source-safe libraries
         # into the fixture install alongside the linked validator.
         (plugin / 'scripts/state-manager.sh').symlink_to(ROOT / 'scripts/state-manager.sh')
