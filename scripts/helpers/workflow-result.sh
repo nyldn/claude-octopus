@@ -47,9 +47,9 @@ if sys.argv[1] == "--read-verified":
             raise ValueError("line limit must be nonnegative")
         digest = hashlib.sha256()
         descriptor = os.open(report, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-        # Stage the output privately so even a concurrent replacement cannot
-        # change the bytes emitted after the complete digest has been checked.
-        with os.fdopen(descriptor, "rb") as stream, tempfile.TemporaryFile() as verified:
+        # Buffer small outputs in memory and spool larger outputs privately.
+        # Emit only the captured bytes after checking the complete digest.
+        with os.fdopen(descriptor, "rb") as stream, tempfile.SpooledTemporaryFile(max_size=1024 * 1024) as verified:
             if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
                 raise ValueError("expected a regular file")
             for chunk in iter(lambda: stream.read(64 * 1024), b""):

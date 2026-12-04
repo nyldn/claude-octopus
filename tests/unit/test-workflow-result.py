@@ -1178,6 +1178,26 @@ sys.exit(m.main())
         self.assertEqual(result.stdout, b'')
         self.assertIn(b'report bytes changed', result.stderr)
 
+    def test_small_verified_output_can_be_read_without_temporary_storage(self):
+        import resource
+        import signal
+        report = self.home / 'readable.md'
+        contents = b'# Status\n\nPass\nLast line'
+        report.write_bytes(contents)
+
+        def deny_file_writes():
+            signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+            resource.setrlimit(resource.RLIMIT_FSIZE, (0, 0))
+
+        command = ['bash', str(ROOT / 'scripts/helpers/workflow-result.sh'),
+                   '--read-verified', str(report), hashlib.sha256(contents).hexdigest()]
+        for flags, expected in (([], contents), (['3'], b'# Status\n\nPass\n')):
+            with self.subTest(flags=flags):
+                result = subprocess.run(command + flags, capture_output=True, timeout=10,
+                                        preexec_fn=deny_file_writes)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout, expected)
+
     def test_all_feature_waves_must_pass_before_the_final_wave_is_returned(self):
         for statuses in (('PASSED', 'PASSED'), ('FAILED', 'PASSED'), ('PASSED', 'FAILED')):
             with self.subTest(statuses=statuses):
