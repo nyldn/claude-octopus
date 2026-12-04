@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Run workflow skill shell blocks against an inert report-writing engine."""
+import hashlib
 import os
 import json
 from pathlib import Path
@@ -32,8 +33,8 @@ class WorkflowResultTest(unittest.TestCase):
         (plugin / 'scripts/helpers/discovery-project-complete.sh').symlink_to(ROOT / 'scripts/helpers/discovery-project-complete.sh')
         (plugin / 'scripts/helpers/project-state-lock.py').symlink_to(
             ROOT / 'scripts/helpers/project-state-lock.py')
-        (plugin / 'scripts/helpers/workflow-result.sh').symlink_to(
-            ROOT / 'scripts/helpers/workflow-result.sh')
+        for helper in ('workflow-result.sh', 'read-verified-workflow-report.py'):
+            (plugin / 'scripts/helpers' / helper).symlink_to(ROOT / 'scripts/helpers' / helper)
         # The validator resolves its own root, so copy the source-safe libraries
         # into the fixture install alongside the linked validator.
         (plugin / 'scripts/state-manager.sh').symlink_to(ROOT / 'scripts/state-manager.sh')
@@ -297,6 +298,17 @@ sys.exit(1 if mode == "failed" else 0)
                     else:
                         self.assertNotEqual(result.returncode, 0, result.stdout)
                         self.assertNotIn('VALIDATION PASSED', result.stdout)
+
+    def test_delivery_displays_the_digest_of_the_validated_bytes(self):
+        for generated in (False, True):
+            with self.subTest(generated=generated):
+                result = self.run_skill('deliver', generated=generated)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                report = self.results / 'delivery-current.md'
+                expected = hashlib.sha256(report.read_bytes()).hexdigest()
+                self.assertIn(f'VALIDATION PASSED: {report.resolve()}', result.stdout)
+                self.assertIn(f'VALIDATION_SHA256={expected}', result.stdout)
+                self.assertIn(f'VALIDATION_PLUGIN_ROOT={self.engine.parents[1].resolve()}', result.stdout)
 
     def test_actual_probe_writer_binds_its_invocation(self):
         result = self.validator(self.actual_probe_report, 'probe')
@@ -1317,6 +1329,58 @@ sys.exit(m.main())
                                 preexec_fn=limit_memory)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('delivery-actual.md', result.stdout)
+
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'requires Linux address-space limits')
+    def test_large_report_excerpt_checks_all_bytes_under_memory_limit(self):
+        import resource
+        report = self.home / 'large report.md'
+        excerpt = b'# Status\r\n\nPass\n'
+        with report.open('wb') as stream:
+            stream.write(excerpt)
+            stream.seek(128 * 1024 * 1024)
+            stream.write(b'original tail\n')
+        digest = hashlib.sha256()
+        with report.open('rb') as stream:
+            for chunk in iter(lambda: stream.read(64 * 1024), b''):
+                digest.update(chunk)
+
+        def limit_memory():
+            limit = 96 * 1024 * 1024
+            resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
+
+        command = ['bash', str(ROOT / 'scripts/helpers/workflow-result.sh'),
+                   '--read-verified', str(report), digest.hexdigest(), '3']
+        result = subprocess.run(command, capture_output=True, timeout=15, preexec_fn=limit_memory)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, excerpt)
+
+        with report.open('r+b') as stream:
+            stream.seek(-1, os.SEEK_END)
+            stream.write(b'!')
+        result = subprocess.run(command, capture_output=True, timeout=15, preexec_fn=limit_memory)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, b'')
+        self.assertIn(b'report bytes changed', result.stderr)
+
+    def test_small_verified_output_can_be_read_without_temporary_storage(self):
+        import resource
+        import signal
+        report = self.home / 'readable.md'
+        contents = b'# Status\n\nPass\nLast line'
+        report.write_bytes(contents)
+
+        def deny_file_writes():
+            signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+            resource.setrlimit(resource.RLIMIT_FSIZE, (0, 0))
+
+        command = ['bash', str(ROOT / 'scripts/helpers/workflow-result.sh'),
+                   '--read-verified', str(report), hashlib.sha256(contents).hexdigest()]
+        for flags, expected in (([], contents), (['3'], b'# Status\n\nPass\n')):
+            with self.subTest(flags=flags):
+                result = subprocess.run(command + flags, capture_output=True, timeout=10,
+                                        preexec_fn=deny_file_writes)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout, expected)
 
     def test_all_feature_waves_must_pass_before_the_final_wave_is_returned(self):
         for statuses in (('PASSED', 'PASSED'), ('FAILED', 'PASSED'), ('PASSED', 'FAILED')):

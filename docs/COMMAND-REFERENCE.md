@@ -619,8 +619,10 @@ Delivery phase — Validation, quality assurance, and PR comment posting.
 - **Auto-posts review findings as PR comments** when an open PR is detected (v8.44.0+)
 - Shows visual indicator: 🐙 ✅
 
-Deliver stops before recording completion or preparing a PR summary if it
-cannot read the report validated for the current run.
+Deliver records a SHA-256 digest when it validates the report. It checks the
+report again before saving completion or preparing a PR summary. If the report
+changed or became unavailable, restore the original report and validating
+installation before retrying the failed step.
 
 When you request shipping, project state must record the Deliver phase.
 If it records a different phase, Deliver stops and preserves that state.
@@ -1141,8 +1143,13 @@ Quick execution mode — ad-hoc tasks without full workflow overhead.
 
 **What it does:**
 1. Directly implements the change
-2. Creates atomic commit
-3. Generates summary
+2. Creates an atomic commit
+3. Records the decision and estimated execution time
+4. Generates a summary
+
+If a state write fails, Quick Mode preserves the task commit and stops before
+writing the summary. Fix the error and resume at the failed write with the
+same commit SHA.
 
 **Skips:** Research, planning, multi-AI validation.
 

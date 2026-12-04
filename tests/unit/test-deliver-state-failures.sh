@@ -7,6 +7,7 @@ source "$SCRIPT_DIR/../helpers/test-framework.sh"
 test_suite "Deliver state failure boundaries"
 test_case "failed state operations stop completion and shipping guidance"
 if python3 -I - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_CONTROLS'
+import hashlib
 import os
 from pathlib import Path
 import re
@@ -35,7 +36,10 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                     with tempfile.TemporaryDirectory(dir=sys.argv[2]) as temporary:
                         temporary = Path(temporary)
                         plugin = temporary / 'plugin'
-                        (plugin / 'scripts').mkdir(parents=True)
+                        helpers = plugin / 'scripts/helpers'
+                        helpers.mkdir(parents=True)
+                        for helper in ('workflow-result.sh', 'read-verified-workflow-report.py'):
+                            (helpers / helper).symlink_to(root / 'scripts/helpers' / helper)
                         calls = temporary / 'calls'
                         # Record only successful writes as durable state. A failure
                         # must retain those writes and prevent subsequent operations.
@@ -52,7 +56,9 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                         validation = temporary / 'validation.md'
                         validation.write_text('## Summary\nPass\nreview accepted\n')
                         env = dict(os.environ, CLAUDE_PLUGIN_ROOT=str(plugin), CODEX_PLUGIN_ROOT=str(plugin),
-                                   VALIDATION_FILE=str(validation), STATE_CALLS=str(calls),
+                                   VALIDATION_PLUGIN_ROOT=str(plugin),
+                                   VALIDATION_FILE=str(validation),
+                                   VALIDATION_SHA256=hashlib.sha256(validation.read_bytes()).hexdigest(), STATE_CALLS=str(calls),
                                    SAVED_STATE=str(saved), FAIL_OPERATION=failing)
                         program = recipe + '\nprintf "completion reached\\n"'
                         if conditional:
@@ -79,8 +85,9 @@ for failure in failures:
 sys.exit(bool(failures))
 PY_CONTROLS
 then test_pass; else test_fail "Deliver continued after a failed state operation"; fi
-test_case "fresh shells require the validated report before state writes or PR comments"
+test_case "fresh shells require the validated report bytes before state writes or PR comments"
 if python3 -I - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_REPORT'
+import hashlib
 import os
 from pathlib import Path
 import re
@@ -95,6 +102,10 @@ with tempfile.TemporaryDirectory(dir=sys.argv[2], prefix='deliver report ') as t
     directory = Path(temporary)
     scripts = directory / 'scripts'
     scripts.mkdir()
+    helpers = scripts / 'helpers'
+    helpers.mkdir()
+    for helper in ('workflow-result.sh', 'read-verified-workflow-report.py'):
+        (helpers / helper).symlink_to(root / 'scripts/helpers' / helper)
     side_effect = directory / 'side effect'
     for helper, script in (
         ('state-manager.sh', 'printf "%s\\n" "$1" >> "$SIDE_EFFECT"'),
@@ -109,7 +120,14 @@ with tempfile.TemporaryDirectory(dir=sys.argv[2], prefix='deliver report ') as t
     no_summary.write_text('## Status: COMPLETE\nValidated review\n')
     empty = directory / 'empty.md'
     empty.touch()
-    (directory / 'delivery-newer.md').write_text('## Summary\nPass\nUnrelated review\n')
+    unrelated = directory / 'delivery-newer.md'
+    unrelated.write_text('## Summary\nPass\nUnrelated review\n')
+    replaced = directory / 'replaced.md'
+    replaced.write_bytes(unrelated.read_bytes())
+    linked = directory / 'linked.md'
+    linked.symlink_to(valid)
+    valid_digest = hashlib.sha256(valid.read_bytes()).hexdigest()
+    no_summary_digest = hashlib.sha256(no_summary.read_bytes()).hexdigest()
     git_and_gh = """
 git() { echo feature; }
 gh() {
@@ -125,10 +143,26 @@ gh() {
         for section in ('### STEP 6: Update State', '#### Post to PR'):
             recipe = re.search(r'```bash\n(.*?)\n```', text.split(section, 1)[1], re.S)[1]
             for shell in ('-c', '-euo'):
-                for report in (None, '', directory / 'missing.md', directory, empty, valid, no_summary):
-                    env = dict(os.environ, CLAUDE_PLUGIN_ROOT=str(directory), CODEX_PLUGIN_ROOT=str(directory),
+                for report, digest, plugin, admitted in (
+                    (None, valid_digest, directory, False), ('', valid_digest, directory, False),
+                    (directory / 'missing.md', valid_digest, directory, False),
+                    (directory, valid_digest, directory, False), (empty, valid_digest, directory, False),
+                    (valid, None, directory, False), (valid, '0' * 64, directory, False),
+                    (replaced, valid_digest, directory, False), (linked, valid_digest, directory, False),
+                    (valid, valid_digest, None, False), (valid, valid_digest, directory, True),
+                    (no_summary, no_summary_digest, directory, True),
+                ):
+                    # A later shell can point at another installed version.
+                    stale_plugin = directory / 'other installation'
+                    env = dict(os.environ, CLAUDE_PLUGIN_ROOT=str(stale_plugin), CODEX_PLUGIN_ROOT=str(stale_plugin),
                                SIDE_EFFECT=str(side_effect))
                     env.pop('VALIDATION_FILE', None)
+                    env.pop('VALIDATION_SHA256', None)
+                    env.pop('VALIDATION_PLUGIN_ROOT', None)
+                    if plugin is not None:
+                        env['VALIDATION_PLUGIN_ROOT'] = str(plugin)
+                    if digest is not None:
+                        env['VALIDATION_SHA256'] = digest
                     if report is not None:
                         env['VALIDATION_FILE'] = str(report)
                     flags = ['-euo', 'pipefail', '-c'] if shell == '-euo' else ['-c']
@@ -137,7 +171,6 @@ gh() {
                                             capture_output=True, text=True, timeout=10)
                     effect = side_effect.read_text() if side_effect.exists() else ''
                     side_effect.unlink(missing_ok=True)
-                    admitted = report in (valid, no_summary)
                     expected_effect = ('Validated review' in effect and 'Unrelated review' not in effect
                                        if section == '#### Post to PR'
                                        else effect.splitlines() == ['update_context', 'update_metrics', 'show_summary'])
@@ -147,7 +180,7 @@ gh() {
                         passed = (result.returncode != 0 and 'completion reached' not in result.stdout
                                   and not effect and 'validated report' in result.stderr.lower())
                     if not passed:
-                        failures.append(f'{tree}: {section}, {shell}, report={report!r}, exit={result.returncode}, '
+                        failures.append(f'{tree}: {section}, {shell}, report={report!r}, digest={digest!r}, exit={result.returncode}, '
                                         f'evidence={effect!r}, stderr={result.stderr.strip()!r}')
                     checked += 1
 print(f'{checked - len(failures)}/{checked} Deliver report handoff controls passed')
@@ -218,6 +251,7 @@ then test_pass; else test_fail "summary read failure was hidden"; fi
 test_case "resume a failed summary without repeating successful metrics writes"
 if python3 -I - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_RETRY'
 import json
+import hashlib
 import os
 from pathlib import Path
 import re
@@ -238,8 +272,9 @@ for tree in ('.claude/skills', 'skills'):
         directory = Path(temporary)
         validation = directory / 'validation.md'
         validation.write_text('## Summary\nPass\nreview accepted\n')
-        env = dict(os.environ, CLAUDE_PLUGIN_ROOT=str(root), CODEX_PLUGIN_ROOT=str(root),
-                   VALIDATION_FILE=str(validation), OCTOPUS_WORKFLOW_STATE_DIR=str(directory / 'state'))
+        env = dict(os.environ, VALIDATION_PLUGIN_ROOT=str(root),
+                   VALIDATION_FILE=str(validation), VALIDATION_SHA256=hashlib.sha256(validation.read_bytes()).hexdigest(),
+                   OCTOPUS_WORKFLOW_STATE_DIR=str(directory / 'state'))
         subprocess.run([str(helper), 'init_state'], env=env, capture_output=True, check=True)
         state_file = directory / 'state/state.json'
         state = json.loads(state_file.read_text())
@@ -260,6 +295,7 @@ PY_RETRY
 then test_pass; else test_fail "summary retry repeated successful writes"; fi
 test_case "shipping completes only the recorded Deliver phase"
 if python3 -I - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_SHIP'
+import hashlib
 import os
 from pathlib import Path
 import re

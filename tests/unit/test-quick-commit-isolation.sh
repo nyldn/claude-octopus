@@ -97,7 +97,8 @@ class QuickCommit(unittest.TestCase):
                 '### Step 5: Generate Summary', 1)
             recipe = re.search(r'```bash\n(.*?)\n```', summary, re.S)[1]
             state_recipe = re.search(r'```bash\n(.*?)\n```', state, re.S)[1]
-            for scenario in ('root commit', 'head advanced', 'missing commit'):
+            for scenario in ('root commit', 'head advanced', 'missing commit',
+                             'failed decision write', 'failed metric write'):
                 with self.subTest(entry=str(entry), scenario=scenario):
                     self.check_summary(recipe, state_recipe, request, scenario)
 
@@ -122,18 +123,42 @@ class QuickCommit(unittest.TestCase):
                 (repo / 'unrelated.txt').write_text('Later change\n')
                 git('add', 'unrelated.txt')
                 git('commit', '-qm', 'later change')
+            if scenario in ('head advanced', 'failed decision write', 'failed metric write'):
                 state_dir = repo / 'workflow-state'
                 env['CLAUDE_PLUGIN_ROOT'] = str(root)
                 env['OCTOPUS_WORKFLOW_STATE_DIR'] = str(state_dir)
                 subprocess.run([str(root / 'scripts/state-manager.sh'), 'init_state'],
                                cwd=repo, env=env, check=True, capture_output=True, timeout=10)
+                state_file = state_dir / 'state.json'
+                initial = json.loads(state_file.read_text())
+                if scenario == 'failed decision write':
+                    initial['decisions'] = False
+                if scenario == 'failed metric write':
+                    initial['metrics']['total_execution_time_minutes'] = 'invalid'
+                state_file.write_text(json.dumps(initial))
+
                 rendered = state_recipe.replace('"<quick-commit-sha>"', shlex.quote(commit))
-                updated = subprocess.run(['bash', '-c', rendered], cwd=repo, env=env,
-                                         capture_output=True, text=True, timeout=10)
-                self.assertEqual(updated.returncode, 0, updated.stderr)
-                decision = json.loads((state_dir / 'state.json').read_text())['decisions'][-1]
+                updated = subprocess.run(['bash', '-c', rendered + '\nprintf "summary reached\\n"'],
+                                         cwd=repo, env=env, capture_output=True, text=True, timeout=10)
+                saved = json.loads(state_file.read_text())
+                if scenario != 'head advanced':
+                    self.assertEqual(git('rev-parse', 'HEAD'), commit)
+                if scenario == 'failed decision write':
+                    self.assertNotEqual(updated.returncode, 0, updated.stdout)
+                    self.assertNotIn('summary reached', updated.stdout)
+                    self.assertEqual(saved, initial)
+                    return
+
+                decision = saved['decisions'][-1]
                 self.assertEqual(decision['decision'], 'quick: add task file')
                 self.assertEqual(decision['commit'], commit)
+                if scenario == 'failed metric write':
+                    self.assertNotEqual(updated.returncode, 0, updated.stdout)
+                    self.assertNotIn('summary reached', updated.stdout)
+                    self.assertEqual(saved['metrics'], initial['metrics'])
+                    return
+                self.assertEqual(updated.returncode, 0, updated.stderr)
+                self.assertIn('summary reached', updated.stdout)
             if scenario == 'missing commit':
                 commit = '0' * 40
             recipe = recipe.replace('"<quick-commit-sha>"', shlex.quote(commit))
