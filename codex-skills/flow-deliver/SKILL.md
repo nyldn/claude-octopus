@@ -202,6 +202,8 @@ from an inferred development checkout.
 ```bash
 # Keep execution and report validation in the same shell invocation.
 OCTO_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
+VALIDATION_PLUGIN_ROOT=$(cd -- "$OCTO_ROOT" && pwd -P) || exit 1
+OCTO_ROOT=$VALIDATION_PLUGIN_ROOT
 bash "$OCTO_ROOT/scripts/helpers/ensure-plugin-root.sh" || exit 1
 RUN_MARKER=$(mktemp) || exit 1
 RUN_STATUS=0
@@ -213,7 +215,8 @@ rm -f "$RUN_MARKER"
 VALIDATION_SHA256=${REPORT_IDENTITY%%$'\n'*}
 VALIDATION_FILE=${REPORT_IDENTITY#*$'\n'}
 "$OCTO_ROOT/scripts/helpers/workflow-result.sh" --read-verified "$VALIDATION_FILE" "$VALIDATION_SHA256" || exit 1
-printf '\nVALIDATION PASSED: %s\nVALIDATION_SHA256=%s\n' "$VALIDATION_FILE" "$VALIDATION_SHA256"
+printf '\nVALIDATION PASSED: %s\nVALIDATION_SHA256=%s\nVALIDATION_PLUGIN_ROOT=%s\n' \
+  "$VALIDATION_FILE" "$VALIDATION_SHA256" "$VALIDATION_PLUGIN_ROOT"
 ```
 
 **CRITICAL: You are PROHIBITED from:**
@@ -249,9 +252,10 @@ Step 4 checks the workflow exit status and validates a fresh
 It rejects missing reports and failed or unknown completion states. The validator
 honors `CLAUDE_PLUGIN_DATA` and `CLAUDE_OCTOPUS_WORKSPACE`.
 
-Keep the report path and SHA-256 printed by Step 4. In a new shell, restore
-those exact values as `VALIDATION_FILE` and `VALIDATION_SHA256`. If either is
-missing or the file has changed, stop and report the failed validation handoff.
+Keep the report path, SHA-256, and installation root printed by Step 4. In a
+new shell, restore them as `VALIDATION_FILE`, `VALIDATION_SHA256`, and
+`VALIDATION_PLUGIN_ROOT`. If a value is missing, the installation is unavailable,
+or the report has changed, stop and report the failed validation handoff.
 
 **If validation fails:**
 1. Report error to user
@@ -272,9 +276,8 @@ would count this phase twice. If only the summary failed, rerun `show_summary`.
 
 ```bash
 # Update deliver phase context with validation summary
-# In a fresh shell, restore the path and SHA-256 printed by Step 4.
-OCTO_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
-validation_excerpt=$("$OCTO_ROOT/scripts/helpers/workflow-result.sh" --read-verified \
+# In a fresh shell, restore the report and installation values printed by Step 4.
+validation_excerpt=$("${VALIDATION_PLUGIN_ROOT:?Restore the installation root printed by Step 4 for the validated report.}/scripts/helpers/workflow-result.sh" --read-verified \
   "${VALIDATION_FILE:-}" "${VALIDATION_SHA256:-}" 30) || exit 1
 validation_summary=$(
   set -o pipefail
@@ -284,17 +287,17 @@ validation_summary=$(
     tail -n 2 | tr '\n' ' '
 ) || exit 1
 
-"${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/state-manager.sh" update_context \
+"$VALIDATION_PLUGIN_ROOT/scripts/state-manager.sh" update_context \
   "deliver" \
   "$validation_summary" || exit 1
 
 # Update final metrics (completion of full workflow)
-"${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/state-manager.sh" update_metrics "phases_completed" "1" || exit 1
+"$VALIDATION_PLUGIN_ROOT/scripts/state-manager.sh" update_metrics "phases_completed" "1" || exit 1
 
 # Display final state summary
 echo ""
 echo "📊 Final Session Metrics:"
-"${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/state-manager.sh" show_summary || exit 1
+"${VALIDATION_PLUGIN_ROOT:?}/scripts/state-manager.sh" show_summary || exit 1
 ```
 
 **DO NOT PROCEED TO STEP 7 until state updated.**
@@ -335,9 +338,8 @@ if [[ -n "$CURRENT_BRANCH" && "$CURRENT_BRANCH" != "main" && "$CURRENT_BRANCH" !
 fi
 
 if [[ -n "$PR_NUM" ]]; then
-    # In a fresh shell, restore the path and SHA-256 printed by Step 4.
-    OCTO_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
-    REVIEW_SUMMARY=$("$OCTO_ROOT/scripts/helpers/workflow-result.sh" --read-verified \
+    # In a fresh shell, restore the report and installation values printed by Step 4.
+    REVIEW_SUMMARY=$("${VALIDATION_PLUGIN_ROOT:?Restore the installation root printed by Step 4 for the validated report.}/scripts/helpers/workflow-result.sh" --read-verified \
       "${VALIDATION_FILE:-}" "${VALIDATION_SHA256:-}" 60) || exit 1
 
     REPO_SLUG=$(gh repo view --json nameWithOwner --jq .nameWithOwner)
@@ -348,7 +350,7 @@ ${REVIEW_SUMMARY}
 ___
 *Multi-AI validation by Claude Octopus (/octo:deliver)*
 *Providers: available external providers + 🔵 Claude*"
-    if ! "${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/safe-gh-comment.sh" \
+    if ! "$VALIDATION_PLUGIN_ROOT/scripts/safe-gh-comment.sh" \
             --repo "$REPO_SLUG" pr-comment "$PR_NUM" - <<< "$COMMENT_BODY"; then
         echo "GitHub write state is unknown; check for the validation report before retrying:" >&2
         gh pr view "$PR_NUM" --repo "$REPO_SLUG" --comments || true
@@ -358,7 +360,7 @@ ___
     echo "Validation report posted to PR #${PR_NUM}"
 
     # Update agent registry
-    REGISTRY="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/agent-registry.sh"
+    REGISTRY="$VALIDATION_PLUGIN_ROOT/scripts/agent-registry.sh"
     if [[ -x "$REGISTRY" ]]; then
         AGENT_ID="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo "")"
         "$REGISTRY" update "$AGENT_ID" --pr "$PR_NUM" 2>/dev/null || true

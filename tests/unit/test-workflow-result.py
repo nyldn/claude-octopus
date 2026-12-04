@@ -304,8 +304,9 @@ sys.exit(1 if mode == "failed" else 0)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 report = self.results / 'delivery-current.md'
                 expected = hashlib.sha256(report.read_bytes()).hexdigest()
-                self.assertIn(f'VALIDATION PASSED: {report}', result.stdout)
+                self.assertIn(f'VALIDATION PASSED: {report.resolve()}', result.stdout)
                 self.assertIn(f'VALIDATION_SHA256={expected}', result.stdout)
+                self.assertIn(f'VALIDATION_PLUGIN_ROOT={self.engine.parents[1].resolve()}', result.stdout)
 
     def test_actual_probe_writer_binds_its_invocation(self):
         result = self.validator(self.actual_probe_report, 'probe')

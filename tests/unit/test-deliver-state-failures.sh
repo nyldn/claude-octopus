@@ -54,6 +54,7 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                         validation = temporary / 'validation.md'
                         validation.write_text('## Summary\nPass\nreview accepted\n')
                         env = dict(os.environ, CLAUDE_PLUGIN_ROOT=str(plugin), CODEX_PLUGIN_ROOT=str(plugin),
+                                   VALIDATION_PLUGIN_ROOT=str(plugin),
                                    VALIDATION_FILE=str(validation),
                                    VALIDATION_SHA256=hashlib.sha256(validation.read_bytes()).hexdigest(), STATE_CALLS=str(calls),
                                    SAVED_STATE=str(saved), FAIL_OPERATION=failing)
@@ -139,18 +140,24 @@ gh() {
         for section in ('### STEP 6: Update State', '#### Post to PR'):
             recipe = re.search(r'```bash\n(.*?)\n```', text.split(section, 1)[1], re.S)[1]
             for shell in ('-c', '-euo'):
-                for report, digest, admitted in (
-                    (None, valid_digest, False), ('', valid_digest, False),
-                    (directory / 'missing.md', valid_digest, False),
-                    (directory, valid_digest, False), (empty, valid_digest, False),
-                    (valid, None, False), (valid, '0' * 64, False),
-                    (replaced, valid_digest, False), (linked, valid_digest, False),
-                    (valid, valid_digest, True), (no_summary, no_summary_digest, True),
+                for report, digest, plugin, admitted in (
+                    (None, valid_digest, directory, False), ('', valid_digest, directory, False),
+                    (directory / 'missing.md', valid_digest, directory, False),
+                    (directory, valid_digest, directory, False), (empty, valid_digest, directory, False),
+                    (valid, None, directory, False), (valid, '0' * 64, directory, False),
+                    (replaced, valid_digest, directory, False), (linked, valid_digest, directory, False),
+                    (valid, valid_digest, None, False), (valid, valid_digest, directory, True),
+                    (no_summary, no_summary_digest, directory, True),
                 ):
-                    env = dict(os.environ, CLAUDE_PLUGIN_ROOT=str(directory), CODEX_PLUGIN_ROOT=str(directory),
+                    # A later shell can point at another installed version.
+                    stale_plugin = directory / 'other installation'
+                    env = dict(os.environ, CLAUDE_PLUGIN_ROOT=str(stale_plugin), CODEX_PLUGIN_ROOT=str(stale_plugin),
                                SIDE_EFFECT=str(side_effect))
                     env.pop('VALIDATION_FILE', None)
                     env.pop('VALIDATION_SHA256', None)
+                    env.pop('VALIDATION_PLUGIN_ROOT', None)
+                    if plugin is not None:
+                        env['VALIDATION_PLUGIN_ROOT'] = str(plugin)
                     if digest is not None:
                         env['VALIDATION_SHA256'] = digest
                     if report is not None:
@@ -262,7 +269,7 @@ for tree in ('.claude/skills', 'skills'):
         directory = Path(temporary)
         validation = directory / 'validation.md'
         validation.write_text('## Summary\nPass\nreview accepted\n')
-        env = dict(os.environ, CLAUDE_PLUGIN_ROOT=str(root), CODEX_PLUGIN_ROOT=str(root),
+        env = dict(os.environ, VALIDATION_PLUGIN_ROOT=str(root),
                    VALIDATION_FILE=str(validation), VALIDATION_SHA256=hashlib.sha256(validation.read_bytes()).hexdigest(),
                    OCTOPUS_WORKFLOW_STATE_DIR=str(directory / 'state'))
         subprocess.run([str(helper), 'init_state'], env=env, capture_output=True, check=True)
