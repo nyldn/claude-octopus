@@ -41,6 +41,7 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                         # must retain those writes and prevent subsequent operations.
                         saved = temporary / 'saved'
                         helper_text = ('#!/bin/sh\n'
+                                       'if [ "$1" = project_root ]; then pwd -P; exit; fi\n'
                                        'printf "%s\\n" "$1" >> "$STATE_CALLS"\n'
                                        '[ "$1" != "$FAIL_OPERATION" ] || exit 23\n'
                                        'printf "%s\\n" "$1" >> "$SAVED_STATE"\n')
@@ -275,9 +276,15 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
     text = (root / tree / 'flow-deliver/SKILL.md').read_text()
     section = text.split('## Post-Delivery: Route to Ship', 1)[1]
     recipe = re.search(r'```bash\n(.*?)\n```', section, re.S)[1]
-    for phase in ('3', '4', '5', 'malformed'):
+    for phase, nested in (('3', False), ('4', False), ('5', False), ('malformed', False),
+                          ('4', True), ('5', True)):
         with tempfile.TemporaryDirectory(dir=sys.argv[2]) as directory:
             project = Path(directory)
+            cwd = project
+            if nested:
+                subprocess.run(['git', 'init', '-q'], cwd=project, env=env, check=True, timeout=10)
+                cwd = project / 'nested path'
+                cwd.mkdir()
             subprocess.run([helper, 'init_project'], cwd=project, env=env,
                            capture_output=True, check=True, timeout=10)
             state = project / '.octo/STATE.md'
@@ -288,7 +295,7 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                                        cwd=project, env=env, text=True, capture_output=True, timeout=10)
                 assert setup.returncode == 0, setup.stderr
             before = state.read_bytes()
-            result = subprocess.run(['bash', '-euc', recipe], cwd=project, env=env, text=True,
+            result = subprocess.run(['bash', '-euc', recipe], cwd=cwd, env=env, text=True,
                                     capture_output=True, timeout=10)
             if phase == '4':
                 status = subprocess.check_output([helper, 'get_phase_status', '4'], cwd=project,
@@ -298,7 +305,7 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                 valid = (result.returncode != 0 and state.read_bytes() == before
                          and 'Project ready!' not in result.stdout and 'phase' in result.stderr.lower())
             if not valid:
-                failures.append(f'{tree}: phase {phase}: exit={result.returncode}, {result.stderr.strip()}')
+                failures.append(f'{tree}: phase {phase}, nested={nested}: exit={result.returncode}, {result.stderr.strip()}')
             checked += 1
 print(f'{checked - len(failures)}/{checked} Deliver shipping phase controls passed')
 if failures:

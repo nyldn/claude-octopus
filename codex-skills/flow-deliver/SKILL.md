@@ -881,10 +881,15 @@ request:
 
 ```bash
 # Run this block only when the user explicitly requested shipping.
-"${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/octo-state.sh" update_state \
-  --require-current-phase 4 \
-  --status "complete" \
-  --history "All phases complete, ready to ship" || exit 1
+project_state_tool="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/octo-state.sh"
+project_dir=$("$project_state_tool" project_root) || exit 1
+(
+  cd -- "$project_dir" || exit 1
+  "$project_state_tool" update_state \
+    --require-current-phase 4 \
+    --status "complete" \
+    --history "All phases complete, ready to ship"
+) || exit 1
 
 # Display completion message with next steps
 echo ""
