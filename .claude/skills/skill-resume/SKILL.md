@@ -90,10 +90,13 @@ PROJECT_ROOT="$(bash "$OCTO_ROOT/scripts/octo-state.sh" project_root)" || exit 1
 python3 "$OCTO_ROOT/scripts/helpers/feature-contract.py" resume --root "$PROJECT_ROOT" --explicit "<feature directory or spec path, empty when omitted>"
 ```
 
-An unambiguous feature recovers intent, decisions, open markers and stable completed/pending task IDs from the repository. Historical completion is context and needs fresh verification. Missing raw runtime files are expected. If several unrelated features exist, ask the user to select one; never choose by recency. Pass the selected feature to the existing `agent-resume` orchestrator path. Explicit Claude agent IDs retain transcript continuation.
+An unambiguous feature recovers intent, decisions, open markers and stable completed/pending task IDs from the repository. Historical completion is context and needs fresh verification. Missing raw runtime files are expected. If several unrelated features exist, ask the user to select one; never choose by recency. Explicit Claude agent IDs retain transcript continuation.
 
-Use a project-relative or absolute path for an explicit feature. Run the
-selected feature's `agent-resume` call from the same resolved project root.
+Use a project-relative or absolute path to look up a feature. When the lookup
+returns a readable spec, use the checkout-relative `.artifacts.spec.path` from
+the JSON as the first argument to `agent-resume` and run it from the resolved
+project root. If an explicit feature lookup fails or returns no readable spec,
+report the failure and stop.
 
 A feature with a spec only resumes planning. A feature with plan/tasks resumes pending implementation through the same policy, clarification, analysis and wave-validation gates. Run the returned decision batch once through the host's native question tool before the next plan/develop boundary. Keep skipped decisions open.
 

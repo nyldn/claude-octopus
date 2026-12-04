@@ -412,13 +412,14 @@ EOF
             continue
         fi
         feature_step="$(extract_first_bash_block "$resume_entry" '## Repository feature recovery')"
-        for explicit in "" "$feature/spec.md"; do
+        for explicit in "" "$feature/spec.md" "$legacy_root/project/$feature"; do
             recipe="${feature_step/<feature directory or spec path, empty when omitted>/$explicit}"
             test_case "${resume_entry#"$PROJECT_ROOT"/} recovers the checkout feature from a subdirectory (explicit: ${explicit:-none})"
             if project_output="$(run_as_session_shell "$nested" "$legacy_root/home" \
                    bash -e -c "$recipe" 2>&1)" &&
                jq -e --arg feature "$feature" \
-                   '.feature == $feature and .artifacts.spec.text == "# Saved checkout feature\n"' \
+                   '.feature == $feature and .artifacts.spec.path == ($feature + "/spec.md")
+                    and .artifacts.spec.text == "# Saved checkout feature\n"' \
                    <<< "$project_output" >/dev/null; then
                 test_pass
             else
