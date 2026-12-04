@@ -45,6 +45,10 @@ Restore context from a previous session and seamlessly continue the workflow whe
 
 ### Phase 0: Check Session Handoff File (v9.6.0)
 
+Use the Git checkout root for project files, including when Resume starts in
+a subdirectory. Outside Git, use the current project directory. Stop if
+the bundled helper cannot resolve the project.
+
 #### Step 0: Check for the session handoff file
 
 Before checking `.octo/`, look for a session handoff file. This is written automatically
@@ -60,8 +64,12 @@ if WORKFLOW_STATE_FILE="$(octopus state-path)" && [[ -n "$WORKFLOW_STATE_FILE" ]
 fi
 if [[ -n "$HANDOFF_FILE" && -f "$HANDOFF_FILE" ]]; then
     cat "$HANDOFF_FILE"
-elif [[ -f ".octo-continue.md" ]]; then
-    cat ".octo-continue.md"
+else
+    OCTO_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
+    PROJECT_ROOT="$(bash "$OCTO_ROOT/scripts/octo-state.sh" project_root)" || exit 1
+    if [[ -f "$PROJECT_ROOT/.octo-continue.md" ]]; then
+        cat "$PROJECT_ROOT/.octo-continue.md"
+    fi
 fi
 ```
 
@@ -78,10 +86,14 @@ Before looking for a transcript or machine-local `.octo` state, inspect portable
 
 ```bash
 OCTO_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
-python3 "$OCTO_ROOT/scripts/helpers/feature-contract.py" resume --root "$(pwd -P)" --explicit "<feature directory or spec path, empty when omitted>"
+PROJECT_ROOT="$(bash "$OCTO_ROOT/scripts/octo-state.sh" project_root)" || exit 1
+python3 "$OCTO_ROOT/scripts/helpers/feature-contract.py" resume --root "$PROJECT_ROOT" --explicit "<feature directory or spec path, empty when omitted>"
 ```
 
 An unambiguous feature recovers intent, decisions, open markers and stable completed/pending task IDs from the repository. Historical completion is context and needs fresh verification. Missing raw runtime files are expected. If several unrelated features exist, ask the user to select one; never choose by recency. Pass the selected feature to the existing `agent-resume` orchestrator path. Explicit Claude agent IDs retain transcript continuation.
+
+Use a project-relative or absolute path for an explicit feature. Run the
+selected feature's `agent-resume` call from the same resolved project root.
 
 A feature with a spec only resumes planning. A feature with plan/tasks resumes pending implementation through the same policy, clarification, analysis and wave-validation gates. Run the returned decision batch once through the host's native question tool before the next plan/develop boundary. Keep skipped decisions open.
 
@@ -91,7 +103,9 @@ Run this check after the portable feature path, if that path did not restore a
 feature or request a selection.
 
 ```bash
-if [[ -f ".octo/STATE.md" && -r ".octo/STATE.md" ]]; then
+OCTO_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
+PROJECT_ROOT="$(bash "$OCTO_ROOT/scripts/octo-state.sh" project_root)" || exit 1
+if [[ -f "$PROJECT_ROOT/.octo/STATE.md" && -r "$PROJECT_ROOT/.octo/STATE.md" ]]; then
     printf '%s\n' "Project state available"
 else
     printf '%s\n' "Project state unavailable"
@@ -141,7 +155,8 @@ the error before attempting to restore the session.
 
 ```bash
 OCTO_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
-bash "$OCTO_ROOT/scripts/octo-state.sh" read_state
+PROJECT_ROOT="$(bash "$OCTO_ROOT/scripts/octo-state.sh" project_root)" || exit 1
+(cd -- "$PROJECT_ROOT" && bash "$OCTO_ROOT/scripts/octo-state.sh" read_state)
 ```
 
 **Expected output format:**
@@ -169,7 +184,8 @@ Extract these key values:
 
 ```bash
 OCTO_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
-bash "$OCTO_ROOT/scripts/octo-state.sh" get_context_tier auto
+PROJECT_ROOT="$(bash "$OCTO_ROOT/scripts/octo-state.sh" project_root)" || exit 1
+(cd -- "$PROJECT_ROOT" && bash "$OCTO_ROOT/scripts/octo-state.sh" get_context_tier auto)
 ```
 
 This automatically selects the appropriate context tier based on current status:
@@ -192,36 +208,28 @@ The context returned includes:
 
 ### Phase 4: Extract History and Blockers
 
-#### Step 1: Read Last 3 History Entries from STATE.md
+Read the three most recent history entries, current blockers and the project title
+from the same project.
 
 ```bash
-# Extract history section from STATE.md
-grep -A 4 "^## History" .octo/STATE.md | tail -n 3
-```
-
-**Expected format:**
-```
-- [2026-02-02T10:30:00Z] Phase 2: Completed requirements review (complete)
-- [2026-02-02T09:15:00Z] Phase 2: Started define phase (in_progress)
-- [2026-02-01T16:45:00Z] Phase 1: Completed discovery (complete)
-```
-
-#### Step 2: Extract Blockers from STATE.md
-
-```bash
-# Extract blockers section
-sed -n '/^## Blockers/,/^## /p' .octo/STATE.md | head -n -1 | tail -n +2
-```
-
-**Expected format:**
-- If blockers exist: List of blocker items
-- If no blockers: `(none)`
-
-#### Step 3: Read Project Title from PROJECT.md
-
-```bash
-# Get project title (first H1)
-head -n 5 .octo/PROJECT.md | grep "^# " | head -1 | sed 's/^# //'
+OCTO_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
+PROJECT_ROOT="$(bash "$OCTO_ROOT/scripts/octo-state.sh" project_root)" || exit 1
+awk '
+    { sub(/\r$/, "") }
+    /^## / { section = $(0); next }
+    section == "## History" && /^- / { count++ }
+    section == "## History" && count >= 1 && count <= 3 && NF { history = history $(0) "\n" }
+    section == "## Blockers" && NF { blockers = blockers $(0) "\n" }
+    END {
+        print "History:"
+        printf "%s", history
+        print "Blockers:"
+        printf "%s", blockers != "" ? blockers : "(none)\n"
+    }
+' "$PROJECT_ROOT/.octo/STATE.md" || exit 1
+if [[ -r "$PROJECT_ROOT/.octo/PROJECT.md" ]]; then
+    awk '/^# / { print "Project: " substr($(0), 3); exit } NR == 5 { exit }' "$PROJECT_ROOT/.octo/PROJECT.md"
+fi
 ```
 
 ---
@@ -441,8 +449,10 @@ When ready to continue:
 **Good:**
 ```bash
 OCTO_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
-bash "$OCTO_ROOT/scripts/octo-state.sh" read_state
-bash "$OCTO_ROOT/scripts/octo-state.sh" get_context_tier auto
+PROJECT_ROOT="$(bash "$OCTO_ROOT/scripts/octo-state.sh" project_root)" || exit 1
+(cd -- "$PROJECT_ROOT" &&
+    bash "$OCTO_ROOT/scripts/octo-state.sh" read_state &&
+    bash "$OCTO_ROOT/scripts/octo-state.sh" get_context_tier auto)
 ```
 
 **Poor:**

@@ -33,6 +33,7 @@ run_as_session_shell() {
     shift 2
     (cd "$project" && env -u CLAUDE_PLUGIN_DATA -u CLAUDE_OCTOPUS_WORKSPACE \
         -u OCTOPUS_WORKFLOW_STATE_DIR -u OCTOPUS_STATE_PROJECT_ROOT \
+        -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE \
         "HOME=$home" "PATH=$PROJECT_ROOT/bin:$PATH" \
         "$@" </dev/null)
 }
@@ -44,8 +45,9 @@ resume_handoff_path() {
 }
 
 extract_first_bash_block() {
-    awk '
-        /^```bash$/ && !found { found = 1; capture = 1; next }
+    awk -v heading="${2:-}" '
+        heading != "" && index($0, heading) == 1 { in_section = 1; next }
+        /^```bash$/ && (heading == "" || in_section) { capture = 1; next }
         capture && /^```$/ { exit }
         capture { print }
     ' "$1"
@@ -163,6 +165,7 @@ fi
 test_case "pre-compact hook writes the relocated handoff"
 HOOK_ROOT="$TEST_TMP_DIR/hook-fixture"
 mkdir -p "$HOOK_ROOT/home/.claude-octopus" "$HOOK_ROOT/plugin-data" "$HOOK_ROOT/project"
+ln -s "$PROJECT_ROOT" "$HOOK_ROOT/home/.claude-octopus/plugin"
 git -C "$HOOK_ROOT/project" init -q
 cat > "$HOOK_ROOT/home/.claude-octopus/session.json" <<'EOF'
 {"current_phase":"init","workflow":"embrace","status":"running"}
@@ -269,7 +272,8 @@ for skill_file in "$RESUME_SKILL" "$GENERATED_RESUME_SKILL" "$CODEX_RESUME_SKILL
 
     test_case "$label reads a legacy project handoff without changing the project"
     legacy_root="$TEST_TMP_DIR/legacy-${label//\//-}"
-    mkdir -p "$legacy_root/home" "$legacy_root/project"
+    mkdir -p "$legacy_root/home/.claude-octopus" "$legacy_root/project"
+    ln -s "$PROJECT_ROOT" "$legacy_root/home/.claude-octopus/plugin"
     printf '%s\n' 'legacy handoff from an older release' > "$legacy_root/project/.octo-continue.md"
     legacy_checksum="$(cksum < "$legacy_root/project/.octo-continue.md")"
     resume_output="$(run_as_session_shell "$legacy_root/project" "$legacy_root/home" \
@@ -281,12 +285,7 @@ for skill_file in "$RESUME_SKILL" "$GENERATED_RESUME_SKILL" "$CODEX_RESUME_SKILL
     else
         test_fail "legacy fallback printed: $resume_output"
     fi
-    project_check="$(awk '
-        /^#### Step 1: Verify / { found = 1; next }
-        found && /^```bash$/ { capture = 1; next }
-        capture && /^```$/ { exit }
-        capture { print }
-    ' "$skill_file")"
+    project_check="$(extract_first_bash_block "$skill_file" '#### Step 1: Verify saved project state')"
 
     test_case "$label can use handoff-only recovery in a fresh shell"
     if project_output="$(run_as_session_shell "$legacy_root/project" "$legacy_root/home" \
@@ -321,21 +320,30 @@ for skill_file in "$RESUME_SKILL" "$GENERATED_RESUME_SKILL" "$CODEX_RESUME_SKILL
         "$CODEX_RESUME_SKILL") plugin_root_var=CODEX_PLUGIN_ROOT ;;
         *) plugin_root_var=CLAUDE_PLUGIN_ROOT ;;
     esac
-    mkdir -p "$legacy_root/home/.claude-octopus"
-    ln -s "$PROJECT_ROOT" "$legacy_root/home/.claude-octopus/plugin"
-    printf '%s\n' '# Octo State' '**Status:** ready' > "$legacy_root/project/.octo/STATE.md"
+    cat > "$legacy_root/project/.octo/STATE.md" <<'EOF'
+# Octo State
+**Status:** ready
+
+## History
+- Latest saved action
+  Keep the attached note
+- Continued work
+- Previous action
+- Oldest action
+
+## Blockers
+- Awaiting fixture input
+
+## Next phase
+Later work
+EOF
     printf '%s\n' '# Saved resume project' > "$legacy_root/project/.octo/PROJECT.md"
     for phase in 'Read Current State' 'Load Adaptive Context'; do
-        recipe="$(awk -v phase="$phase" '
-            /^### Phase / { in_phase = index($0, phase) > 0 }
-            in_phase && /^```bash$/ { capture = 1; next }
-            capture && /^```$/ { exit }
-            capture { print }
-        ' "$skill_file")"
         case "$phase" in
-            'Read Current State') expected='status=ready' ;;
-            'Load Adaptive Context') expected='Saved resume project' ;;
+            'Read Current State') phase_number=2; expected='status=ready' ;;
+            'Load Adaptive Context') phase_number=3; expected='Saved resume project' ;;
         esac
+        recipe="$(extract_first_bash_block "$skill_file" "### Phase $phase_number: $phase")"
         for root_mode in host fallback; do
             plugin_env=(env -u CLAUDE_PLUGIN_ROOT -u CODEX_PLUGIN_ROOT)
             if [[ "$root_mode" == host ]]; then
@@ -348,6 +356,73 @@ for skill_file in "$RESUME_SKILL" "$GENERATED_RESUME_SKILL" "$CODEX_RESUME_SKILL
                 test_pass
             else
                 test_fail "saved project recovery produced: $project_output"
+            fi
+        done
+    done
+
+    nested="$legacy_root/project/src/nested directory"
+    mkdir -p "$nested"
+    run_as_session_shell "$legacy_root/project" "$legacy_root/home" git init -q
+    resume_output=
+    project_output=
+
+    test_case "$label finds the legacy handoff and saved state from a subdirectory"
+    if resume_output="$(run_as_session_shell "$nested" "$legacy_root/home" \
+           bash -e -c "$handoff_step")" &&
+       [[ "$resume_output" == 'legacy handoff from an older release' ]] &&
+       project_output="$(run_as_session_shell "$nested" "$legacy_root/home" \
+           bash -e -c "$project_check")" &&
+       [[ "$project_output" == 'Project state available' ]]; then
+        test_pass
+    else
+        test_fail "nested project recovery produced: $resume_output / $project_output"
+    fi
+
+    mkdir -p "$nested/.octo"
+    printf '%s\n' '# Decoy state' '**Status:** blocked' > "$nested/.octo/STATE.md"
+    printf '%s\n' '# Decoy project' > "$nested/.octo/PROJECT.md"
+    for phase in 'Read Current State' 'Load Adaptive Context' 'Extract History and Blockers'; do
+        case "$phase" in
+            'Read Current State') phase_number=2; expected='status=ready' ;;
+            'Load Adaptive Context') phase_number=3; expected='Saved resume project' ;;
+            'Extract History and Blockers') phase_number=4; expected='Saved resume project' ;;
+        esac
+        recipe="$(extract_first_bash_block "$skill_file" "### Phase $phase_number: $phase")"
+        test_case "$label runs $phase against the checkout rather than nested state"
+        if project_output="$(run_as_session_shell "$nested" "$legacy_root/home" \
+               bash -e -c "$recipe" 2>&1)" &&
+           [[ "$project_output" == *"$expected"* && "$project_output" != *Decoy* ]] &&
+           { [[ "$phase" != 'Extract History and Blockers' ]] ||
+             [[ "$project_output" == *'Latest saved action'* &&
+                "$project_output" == *'Keep the attached note'* &&
+                "$project_output" == *'Awaiting fixture input'* &&
+                "$project_output" != *'Oldest action'* &&
+                "$project_output" != *'Later work'* ]]; }; then
+            test_pass
+        else
+            test_fail "nested $phase produced: $project_output"
+        fi
+    done
+
+    feature=specs/001-resume
+    mkdir -p "$legacy_root/project/$feature"
+    printf '%s\n' '# Saved checkout feature' > "$legacy_root/project/$feature/spec.md"
+    for resume_entry in "$skill_file" "$PROJECT_ROOT/commands/resume.md"; do
+        if [[ "$resume_entry" != "$skill_file" && "$skill_file" != "$RESUME_SKILL" ]]; then
+            continue
+        fi
+        feature_step="$(extract_first_bash_block "$resume_entry" '## Repository feature recovery')"
+        for explicit in "" "$feature/spec.md"; do
+            recipe="${feature_step/<feature directory or spec path, empty when omitted>/$explicit}"
+            test_case "${resume_entry#"$PROJECT_ROOT"/} recovers the checkout feature from a subdirectory (explicit: ${explicit:-none})"
+            if project_output="$(run_as_session_shell "$nested" "$legacy_root/home" \
+                   bash -e -c "$recipe" 2>&1)" &&
+               jq -e --arg feature "$feature" \
+                   '.feature == $feature and .artifacts.spec.text == "# Saved checkout feature\n"' \
+                   <<< "$project_output" >/dev/null; then
+                test_pass
+            else
+                test_fail "nested feature recovery produced: $project_output"
             fi
         done
     done
