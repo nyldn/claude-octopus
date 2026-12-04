@@ -110,7 +110,7 @@ if [[ -z "$key_findings" ]]; then
   exit 1
 fi
 
-"${OCTO_ROOT:?}/scripts/state-manager.sh" update_context "discover" "$key_findings" || exit 1
+printf '%s' "$key_findings" | "${OCTO_ROOT:?}/scripts/state-manager.sh" update_context_stdin "discover" || exit 1
 # Track actual providers used (dynamic — from fleet output, not hardcoded)
 for _provider in $(echo "$FLEET_OUTPUT" | cut -d'|' -f1 | sort -u); do
   "${OCTO_ROOT:?}/scripts/state-manager.sh" update_metrics "provider" "$_provider" || exit 1
