@@ -371,8 +371,11 @@ DISCOVERY_RESULTS_FILE=$(python3 "$OCTO_ROOT/scripts/helpers/discovery-handoff.p
   exit 1
 }
 RUN_MARKER=$(mktemp "$DEFINE_RUN_DIR/invocation.XXXXXX") || exit 1
+# Pin dispatch to the same host state even when the project root differs.
+DEFINE_DISPATCH_STATE_FILE=$("$OCTO_ROOT/scripts/state-manager.sh" state_path) || exit 1
 RUN_STATUS=0
-OCTOPUS_WORKFLOW_INVOCATION_ID="${RUN_MARKER##*/}" "$OCTO_ROOT/scripts/orchestrate.sh" define "<user's clarification request>" "$DISCOVERY_RESULTS_FILE" || RUN_STATUS=$?
+OCTOPUS_WORKFLOW_STATE_DIR="${DEFINE_DISPATCH_STATE_FILE%/*}" \
+  OCTOPUS_WORKFLOW_INVOCATION_ID="${RUN_MARKER##*/}" "$OCTO_ROOT/scripts/orchestrate.sh" define "<user's clarification request>" "$DISCOVERY_RESULTS_FILE" || RUN_STATUS=$?
 REPORT_STATUS=0
 REPORT_IDENTITY=$("$OCTO_ROOT/scripts/helpers/workflow-result.sh" define "$RUN_MARKER" "$RUN_STATUS" --identity) || REPORT_STATUS=$?
 rm -f "$RUN_MARKER"

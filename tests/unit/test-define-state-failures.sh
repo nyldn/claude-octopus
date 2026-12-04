@@ -333,7 +333,7 @@ for tree in ('skills', '.claude/skills', 'codex-skills'):
 PY_COMPLETION
 then test_pass; else test_fail "Define recorded host completion after a failed project write"; fi
 
-test_case "Define uses the entry namespace for legacy decisions and fresh-shell completion"
+test_case "Define uses one state namespace for entry, dispatch and fresh-shell completion"
 if python3 -I - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_NAMESPACE'
 import hashlib
 import json
@@ -349,18 +349,29 @@ root = Path(sys.argv[1])
 manager = root / 'scripts/state-manager.sh'
 for tree in ('.claude/skills', 'skills', 'codex-skills'):
     skill = (root / tree / 'flow-define/SKILL.md').read_text()
-    entry, completion, markdown = (
+    entry, dispatch, completion, markdown = (
         re.search(r'```bash\n(.*?)\n```', skill.split(heading, 1)[1], re.S)[1]
-        for heading in ('### STEP 2:', '### STEP 7:', '#### Save project state and record completion')
+        for heading in ('### STEP 2:', '### STEP 4:', '### STEP 7:',
+                        '#### Save project state and record completion')
     )
+    # Exercise the real orchestrator's state initialization without dispatching a provider.
+    dispatch = dispatch.split('REPORT_STATUS=0', 1)[0]
+    provider_call = 'define "<user\'s clarification request>" "$DISCOVERY_RESULTS_FILE"'
+    assert dispatch.count(provider_call) == 1, (tree, 'expected one Define provider call')
+    dispatch = dispatch.replace(provider_call, '--dry-run init-workflow define')
+    dispatch += '\nexit "$RUN_STATUS"\n'
     for namespace in ('legacy caller', 'explicit project root', 'explicit state directory'):
         with tempfile.TemporaryDirectory(dir=sys.argv[2]) as temporary:
             project = Path(temporary) / 'checkout'
             nested = project / 'feature files'
             nested.mkdir(parents=True)
-            subprocess.run(['git', 'init', '-q'], cwd=project, check=True)
-            env = dict(os.environ, CLAUDE_PLUGIN_ROOT=str(root), CODEX_PLUGIN_ROOT=str(root),
-                       CLAUDE_PLUGIN_DATA=str(Path(temporary) / 'workspace'))
+            env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
+            env.update(CLAUDE_PLUGIN_ROOT=str(root), CODEX_PLUGIN_ROOT=str(root),
+                       CLAUDE_PLUGIN_DATA=str(Path(temporary) / 'workspace'),
+                       HOME=str(Path(temporary) / 'home'),
+                       GIT_CONFIG_GLOBAL='/dev/null', GIT_CONFIG_NOSYSTEM='1')
+            Path(env['HOME']).mkdir()
+            subprocess.run(['git', 'init', '-q'], cwd=project, env=env, check=True, timeout=10)
             for name in ('OCTOPUS_WORKFLOW_STATE_DIR', 'OCTOPUS_STATE_PROJECT_ROOT',
                          'OCTOPUS_PROJECT_PERSISTENCE'):
                 env.pop(name, None)
@@ -391,6 +402,9 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                 assignment = re.search(rf'^{name}=(.+)$', result.stdout, re.M)
                 assert assignment, (tree, name, result.stdout)
                 env[name] = shlex.split(assignment[1])[0]
+            dispatched = subprocess.run(['bash', '-euc', dispatch], cwd=other, env=env,
+                                        capture_output=True, text=True, timeout=15)
+            assert dispatched.returncode == 0, (tree, namespace, dispatched.stderr)
             report = project / 'definition.md'
             report.write_text('## Problem Definition\nusing PostgreSQL\nPersist requirements.\n')
             env['DEFINE_APPROVED_REPORT'] = str(report)
