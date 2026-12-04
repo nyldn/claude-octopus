@@ -30,18 +30,49 @@ Persist design documents from brainstorming and planning sessions with branch tr
 
 ## Storage Location
 
-All design documents are stored under:
-
-```
-~/.claude-octopus/designs/<project-slug>/
-```
-
-The project slug is derived from the current git repository name or working directory basename:
+Designs are stored under `~/.claude-octopus/designs/by-project/<project-key>/`.
+The key comes from the physical Git checkout root, or the current directory
+outside Git. Two checkouts with the same directory name have separate stores.
+Run the path helper from the checkout to find its store.
 
 ```bash
-SLUG=$(basename "$(git rev-parse --show-toplevel 2>/dev/null || pwd)")
-DESIGNS_DIR="${HOME}/.claude-octopus/designs/${SLUG}"
-mkdir -p "$DESIGNS_DIR"
+OCTO_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
+DESIGNS_DIR=$(bash "$OCTO_ROOT/scripts/helpers/design-storage-path.sh") || exit 1
+printf '%s\n' "$DESIGNS_DIR"
+```
+
+Older designs remain in `~/.claude-octopus/designs/<checkout-basename>/`.
+That directory may contain files from several projects. To bring existing
+designs into a new or empty store, pause design workflows for this checkout and
+have the user identify the complete revision chains that belong to it. Create a
+private temporary `MIGRATION_DIR` next to `DESIGNS_DIR`, outside the live store.
+Copy each selected file with `cp -p` to keep modification times and filenames.
+Verify that every selected file is present and trace each predecessor in staging
+before publishing. Keep the original files.
+
+Publish the validated directory in one rename. If either staging or publication
+fails, keep staging outside the live store. A store with existing files,
+including hidden lock or draft files, requires manual reconciliation. Report
+the existing store and staging paths so the user can inspect them.
+
+```bash
+python3 -I - "${MIGRATION_DIR:?}" "${DESIGNS_DIR:?}" <<'PY_PUBLISH' || exit 1
+import os
+from pathlib import Path
+import stat
+import sys
+
+staged, store = map(Path, sys.argv[1:])
+if staged == store or staged.parent != store.parent:
+    sys.exit("Design migration requires a separate staging directory next to the store.")
+try:
+    if not stat.S_ISDIR(staged.lstat().st_mode):
+        sys.exit("Design migration staging must be a directory.")
+    # POSIX rename can replace an empty directory, but refuses a populated one.
+    os.rename(staged, store)
+except OSError as error:
+    sys.exit(f"Could not publish staged designs at {store}: {error}. Staging remains at {staged}.")
+PY_PUBLISH
 ```
 
 
@@ -130,8 +161,8 @@ Fields:
 After a brainstorm, planning, or define workflow produces design output, save it to the standard location with metadata.
 
 ```bash
-SLUG=$(basename "$(git rev-parse --show-toplevel 2>/dev/null || pwd)")
-DESIGNS_DIR="${HOME}/.claude-octopus/designs/${SLUG}"
+OCTO_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
+DESIGNS_DIR=$(bash "$OCTO_ROOT/scripts/helpers/design-storage-path.sh") || exit 1
 
 BRANCH=$(git rev-parse --abbrev-ref HEAD 2>/dev/null) || BRANCH=no-branch
 BRANCH_SLUG=${BRANCH//\//-}
@@ -198,8 +229,8 @@ Design docs are **read-only after creation**. To revise a design, create a new d
 Before writing a new design, search for related prior designs using keyword matching.
 
 ```bash
-SLUG=$(basename "$(git rev-parse --show-toplevel 2>/dev/null || pwd)")
-DESIGNS_DIR="${HOME}/.claude-octopus/designs/${SLUG}"
+OCTO_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
+DESIGNS_DIR=$(bash "$OCTO_ROOT/scripts/helpers/design-storage-path.sh") || exit 1
 
 # Search for designs matching keywords (case-insensitive)
 KEYWORDS="auth refactor"
@@ -209,7 +240,7 @@ grep -li "$KEYWORDS" "${DESIGNS_DIR}"/*.md 2>/dev/null | head -10
 Constraints:
 - Keyword search is limited to **10 results** to avoid overwhelming context
 - Search is case-insensitive via `grep -li`
-- Only searches within the current project slug's directory
+- Only searches within the current checkout's design store
 
 When prior designs are found, present them to the user:
 
@@ -230,8 +261,8 @@ the frontmatter because different branch names can share a filename slug.
 Existing designs keep their original filenames.
 
 ```bash
-SLUG=$(basename "$(git rev-parse --show-toplevel 2>/dev/null || pwd)")
-DESIGNS_DIR="${HOME}/.claude-octopus/designs/${SLUG}"
+OCTO_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
+DESIGNS_DIR=$(bash "$OCTO_ROOT/scripts/helpers/design-storage-path.sh") || exit 1
 BRANCH=$(git rev-parse --abbrev-ref HEAD 2>/dev/null) || BRANCH=no-branch
 
 BRANCH_DESIGNS=$(python3 -I - "$DESIGNS_DIR" "$BRANCH" <<'PY_DESIGNS'
@@ -355,14 +386,13 @@ in another design's `supersedes` field is history and is skipped. At most ten
 designs are checked per run. Incomplete revision chains stop selection before
 any designs are compared.
 
-The store is keyed by directory basename. Before comparing or writing a report,
-confirm that the selected designs belong to the current checkout. If their
-ownership is unclear, ask the user to confirm the design paths. If ownership
-cannot be confirmed, stop and report the affected paths as incomplete.
+If the requested designs are still in the legacy store, report the comparison
+as incomplete. Use the Storage Location migration procedure as a separate step
+before rerunning the read-only comparison.
 
 ```bash
-SLUG=$(basename "$(git rev-parse --show-toplevel 2>/dev/null || pwd)")
-DESIGNS_DIR="${HOME}/.claude-octopus/designs/${SLUG}"
+OCTO_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
+DESIGNS_DIR=$(bash "$OCTO_ROOT/scripts/helpers/design-storage-path.sh") || exit 1
 
 DRIFT_DESIGNS=$(python3 -I - "$DESIGNS_DIR" <<'PY_DRIFT'
 from pathlib import Path
@@ -466,7 +496,7 @@ changes as new revisions.
 
 ## Caps and Limits
 
-- **Max 50 design docs per project slug** -- when the limit is reached, warn the user and suggest archiving old designs
+- **Max 50 design docs per checkout** -- when the limit is reached, warn the user and suggest archiving old designs
 - **Keyword search limited to 10 results** -- prevents context overload
 - **Drift check limited to 10 designs per run** -- the newest of each revision chain
 - **Design doc template max 500 lines** -- encourages concise, actionable designs
