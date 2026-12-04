@@ -525,17 +525,21 @@ update_blocker_status() (
 # Update phase context
 update_context() (
     local phase="$1"
-    local context="$2"
+    local -a context_arg=(--arg context "$2")
+    if [[ "${3:-}" == stdin ]]; then
+        # jq reads validated JSON on stdin and context on the original input.
+        context_arg=(--rawfile context /dev/fd/3)
+    fi
 
     state_writer_lock || return 1
 
     local updated
-    updated=$(read_state | jq --arg phase "$phase" --arg context "$context" \
+    updated=$(read_state | jq --arg phase "$phase" "${context_arg[@]}" \
         '.context[$phase] = $context') || return 1
 
     atomic_write "$updated" || return 1
     success "Updated context for phase '$phase'"
-)
+) 3<&0
 
 # Get phase context
 get_context() {
@@ -869,7 +873,10 @@ main() {
             update_blocker_status "$@"
             ;;
         update_context)
-            update_context "$@"
+            update_context "$1" "$2"
+            ;;
+        update_context_stdin)
+            update_context "$1" "" stdin
             ;;
         get_context)
             get_context "$@"
@@ -910,6 +917,7 @@ Commands:
   update_blocker_status <description> <status>
                                               Update blocker status
   update_context <phase> <context>            Update phase context
+  update_context_stdin <phase>                Update phase context from standard input
   get_context <phase>                         Get phase context
   update_metrics <type> <value>               Update metrics
                                               Types: phases_completed, execution_time, provider
