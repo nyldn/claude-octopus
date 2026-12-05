@@ -23,6 +23,7 @@ run_as_hook() {
     shift 3
     (cd "$project" && env -u CLAUDE_OCTOPUS_WORKSPACE -u OCTOPUS_WORKFLOW_STATE_DIR \
         -u OCTOPUS_STATE_PROJECT_ROOT \
+        -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE \
         "HOME=$home" "CLAUDE_PLUGIN_ROOT=$PROJECT_ROOT" "CLAUDE_PLUGIN_DATA=$plugin_data" \
         "CLAUDE_PROJECT_DIR=$project" "CLAUDE_SESSION_ID=test-session" \
         "$@" </dev/null)
@@ -203,6 +204,26 @@ if grep -q 'Octopus Session Handoff' "$hook_handoff" 2>/dev/null; then
 else
     test_fail "no handoff at $hook_handoff"
 fi
+
+NESTED_HOOK_DIR="$HOOK_ROOT/project/src"
+mkdir -p "$HOOK_ROOT/project/.octo" "$NESTED_HOOK_DIR/.octo"
+printf '%s\n' '## Pending' '- Root pending task' > "$HOOK_ROOT/project/.octo/STATE.md"
+printf '%s\n' '## Pending' '- Nested decoy task' > "$NESTED_HOOK_DIR/.octo/STATE.md"
+nested_handoff="$(resume_handoff_path "$NESTED_HOOK_DIR" "$HOOK_ROOT/home")"
+for hook in "$PRE_COMPACT" "$SESSION_END"; do
+    test_case "${hook##*/} writes checkout-root handoff and pending tasks from a subdirectory"
+    rm -f "$hook_handoff" "$nested_handoff"
+    if run_as_hook "$NESTED_HOOK_DIR" "$HOOK_ROOT/home" "$HOOK_ROOT/plugin-data" \
+           bash "$hook" >/dev/null 2>&1 &&
+       grep -q 'Root pending task' "$hook_handoff" &&
+       ! grep -q 'Nested decoy task' "$hook_handoff" && [[ ! -e "$nested_handoff" ]]; then
+        test_pass
+    else
+        test_fail "nested hook did not write the checkout-root handoff"
+    fi
+done
+# Keep the direct writer checks independent of the nested-hook assertions.
+run_as_hook "$HOOK_ROOT/project" "$HOOK_ROOT/home" "$HOOK_ROOT/plugin-data" "$HANDOFF"
 
 test_case "handoff file permissions are private"
 chmod 644 "$hook_handoff"
@@ -430,5 +451,31 @@ EOF
             fi
         done
     done
+done
+
+mkdir -p "$(dirname "$nested_handoff")"
+printf '%s\n' 'relocated handoff from an older nested session' > "$nested_handoff"
+printf '%s\n' 'legacy handoff in the checkout' > "$HOOK_ROOT/project/.octo-continue.md"
+mv "$hook_handoff" "$HOOK_ROOT/canonical-handoff"
+for skill_file in "$RESUME_SKILL" "$GENERATED_RESUME_SKILL" "$CODEX_RESUME_SKILL"; do
+    label="${skill_file#"$PROJECT_ROOT"/}"
+    handoff_step="$(extract_first_bash_block "$skill_file")"
+    test_case "$label recovers an older nested handoff before using the checkout's legacy copy"
+    if resume_output="$(run_as_session_shell "$NESTED_HOOK_DIR" "$HOOK_ROOT/home" \
+           bash -e -c "$handoff_step")" &&
+       [[ "$resume_output" == 'relocated handoff from an older nested session' ]]; then
+        test_pass
+    else
+        test_fail "historical nested handoff produced: $resume_output"
+    fi
+    test_case "$label prefers the checkout-root handoff when both relocated copies exist"
+    cp "$HOOK_ROOT/canonical-handoff" "$hook_handoff"
+    if resume_output="$(run_as_session_shell "$NESTED_HOOK_DIR" "$HOOK_ROOT/home" \
+           bash -e -c "$handoff_step")" && [[ "$resume_output" == *'Octopus Session Handoff'* ]]; then
+        test_pass
+    else
+        test_fail "canonical handoff produced: $resume_output"
+    fi
+    rm -f "$hook_handoff"
 done
 test_summary
