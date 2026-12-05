@@ -605,6 +605,11 @@ Launch work packages in dependency waves. Wave 1 runs first; Wave 2 starts only 
 
 **If all WPs are in Wave 1** (no dependencies), this behaves identically to the original launch — backward compatible.
 
+Before starting any worker, check the declared output files in the saved
+work breakdown. Two packages can share a file only when one depends on the
+other, directly or through another package. A later wave alone does not
+declare a dependency.
+
 **Wave-based launch sequence:**
 
 ```bash
@@ -613,6 +618,7 @@ WBS_FILE=".octo/parallel/wbs.json"
 # Capture the plan once. Step 5 may have run in a different shell.
 WAVE_PLAN=$(python3 - "$WBS_FILE" <<'WAVEPLAN'
 import json
+import os
 import re
 import sys
 
@@ -623,6 +629,7 @@ try:
         raise ValueError("work_packages must be a nonempty list")
 
     plan = {}
+    outputs = {}
     for package in packages:
         package_id = package["id"]
         wave = package.get("wave", 1)
@@ -635,11 +642,33 @@ try:
             raise ValueError(f"{package_id} has an invalid wave")
         if not isinstance(dependencies, list) or any(not isinstance(dep, str) for dep in dependencies):
             raise ValueError(f"{package_id} has an invalid dependency list")
+        paths = package.get("expected_outputs", [])
+        if not isinstance(paths, list) or any(not isinstance(path, str) or not path.strip() for path in paths):
+            raise ValueError(f"{package_id} needs a list of output file paths")
         plan[package_id] = (wave, dependencies)
+        outputs[package_id] = {os.path.abspath(path) for path in paths}
 
     for package_id, (wave, dependencies) in plan.items():
         if any(dep not in plan or plan[dep][0] >= wave for dep in dependencies):
             raise ValueError(f"{package_id} needs all dependencies in earlier waves")
+
+    prerequisites = {}
+    owners_by_output = {}
+    for package_id in sorted(plan, key=lambda item: plan[item][0]):
+        dependencies = plan[package_id][1]
+        required = set(dependencies)
+        for dependency in dependencies:
+            required.update(prerequisites[dependency])
+        prerequisites[package_id] = required
+        for path in sorted(outputs[package_id]):
+            owners = owners_by_output.setdefault(path, [])
+            for owner in owners:
+                if owner not in required:
+                    raise ValueError(
+                        f"{owner} and {package_id} both declare {os.path.relpath(path)!r} "
+                        "without a dependency between them"
+                    )
+            owners.append(package_id)
 except (OSError, KeyError, TypeError, ValueError) as error:
     sys.exit(f"Cannot launch Parallel workers: invalid work breakdown: {error}")
 
