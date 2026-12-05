@@ -531,6 +531,24 @@ sys.exit(result.returncode)
         test_fail "expected a diagnostic naming both revisions and no complete history"
     fi
 
+    test_case "$tree refuses to save a revision onto an invalid chain"
+    if (
+        cd "$fixture/project" || exit 1
+        export HOME="$fixture/$tree-save-lineage-home" USER=reviewer
+        save_dir=$(design_store "$PWD" "$HOME") || exit 1
+        mkdir -p "$save_dir" || exit 1
+        cp "$history_dir/$history_head" "$history_dir/$history_parent" "$save_dir/" || exit 1
+        if SUPERSEDES="$history_head" bash -c "$save" > "$fixture/save-lineage.log" 2>&1; then
+            exit 1
+        fi
+        grep -Fq 'different branches' "$fixture/save-lineage.log" &&
+            [[ $(find "$save_dir" -type f | wc -l) -eq 2 ]]
+    ); then
+        test_pass
+    else
+        test_fail "save accepted an invalid lineage or changed the design directory"
+    fi
+
     test_case "$tree reads only same-branch design context in newest-first order"
     if discovered=$(cd "$fixture/project" &&
         HOME="$fixture/home" bash -c "$lookup"$'\n'"$discovery"$'\nprintf "%s" "${DESIGN_CONTEXT:-}"') &&

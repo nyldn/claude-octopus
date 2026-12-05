@@ -144,13 +144,17 @@ Fields:
 
 ## Step 1: Save Design
 
-After a brainstorm, planning, or define workflow produces design output, save it to the standard location with metadata.
+After a brainstorm, planning, or define workflow produces design output, save it to the standard location with metadata. If the selected predecessor has an invalid history, report the problem and keep existing revisions intact.
 
 ```bash
 OCTO_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
 DESIGNS_DIR=$(bash "$OCTO_ROOT/scripts/helpers/design-storage-path.sh") || exit 1
 
 BRANCH=$(git rev-parse --abbrev-ref HEAD 2>/dev/null) || BRANCH=no-branch
+if [[ -n "${SUPERSEDES:-}" ]]; then
+    python3 -I "$OCTO_ROOT/scripts/helpers/design-revisions.py" "$DESIGNS_DIR" \
+        --history-from="$SUPERSEDES" --branch="$BRANCH" >/dev/null || exit 1
+fi
 BRANCH_SLUG=${BRANCH//\//-}
 timestamps=$(date -u "+%Y%m%d-%H%M%S %Y-%m-%dT%H:%M:%SZ") || exit 1
 IFS=' ' read -r DATETIME CREATED <<< "$timestamps"
@@ -297,56 +301,8 @@ incomplete. Also stop if linked revisions name different branches. Older
 designs without branch metadata can still be read.
 
 ```bash
-python3 -I - "${DESIGNS_DIR:?}" "${FILENAME:?}" <<'PY_HISTORY'
-from pathlib import Path
-import stat
-import sys
-
-root, current = Path(sys.argv[1]), sys.argv[2]
-history = []
-previous_branch = ""
-while current:
-    if current in history:
-        sys.exit(f"Revision history incomplete: cycle at {current!r}")
-    name = Path(current)
-    if name.name != current or not name.match("*-design-*.md") or "\n" in current:
-        sys.exit(f"Revision history incomplete: invalid filename {current!r}")
-
-    design = root / name
-    try:
-        if not stat.S_ISREG(design.lstat().st_mode):
-            raise ValueError("expected a regular design file")
-        with design.open("rb") as document:
-            if document.readline().rstrip(b"\r\n") != b"---":
-                raise ValueError("missing frontmatter")
-            predecessors = []
-            branches = []
-            for raw_line in document:
-                line = raw_line.decode("utf-8").rstrip("\r\n")
-                if line == "---":
-                    break
-                if line.startswith("supersedes:"):
-                    predecessors.append(line.split(":", 1)[1].strip())
-                elif line.startswith("branch:"):
-                    branches.append(line.split(":", 1)[1].strip())
-            else:
-                raise ValueError("unclosed frontmatter")
-        if len(predecessors) > 1:
-            raise ValueError("multiple supersedes fields")
-        if len(branches) > 1:
-            raise ValueError("multiple branch fields")
-    except (OSError, ValueError) as error:
-        sys.exit(f"Revision history incomplete: {current!r}: {error}")
-
-    branch = branches[0] if branches else ""
-    if previous_branch and branch and previous_branch != branch:
-        sys.exit(f"Revision history incomplete: {history[-1]!r} and {current!r} name different branches")
-    previous_branch = branch
-    history.append(current)
-    current = predecessors[0] if predecessors else ""
-
-print("\n".join(history))
-PY_HISTORY
+OCTO_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
+python3 -I "$OCTO_ROOT/scripts/helpers/design-revisions.py" "${DESIGNS_DIR:?}" --history-from="${FILENAME:?}"
 ```
 
 

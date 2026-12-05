@@ -84,6 +84,26 @@ def print_heads(root):
         print(f"Drift check skipped {len(current) - 10} older designs", file=sys.stderr)
 
 
+def print_history(root, current, branch=None):
+    history = []
+    previous = "the current checkout"
+    while current:
+        if current in history:
+            sys.exit(f"Revision history incomplete: cycle at {current!r}")
+        name = Path(current)
+        if name.name != current or not name.match("*-design-*.md") or "\n" in current:
+            sys.exit(f"Revision history incomplete: invalid filename {current!r}")
+        try:
+            predecessor, current_branch, _ = read_metadata(root / name)
+        except (OSError, ValueError) as error:
+            sys.exit(f"Revision history incomplete: {current!r}: {error}")
+        if branch and current_branch and branch != current_branch:
+            sys.exit(f"Revision history incomplete: {previous} and {current!r} name different branches")
+        history.append(current)
+        previous, current, branch = repr(current), predecessor, current_branch
+    print("\n".join(history))
+
+
 def publish(staged, store):
     if staged == store or staged.parent != store.parent:
         sys.exit("Design migration requires a separate staging directory next to the store.")
@@ -100,12 +120,17 @@ def publish(staged, store):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
-    parser.add_argument("--publish-to", type=Path)
+    operation = parser.add_mutually_exclusive_group()
+    operation.add_argument("--publish-to", type=Path)
+    operation.add_argument("--history-from")
+    parser.add_argument("--branch")
     options = parser.parse_args()
-    if options.publish_to is None:
-        print_heads(options.directory)
-    else:
+    if options.publish_to is not None:
         publish(options.directory, options.publish_to)
+    elif options.history_from is not None:
+        print_history(options.directory, options.history_from, options.branch)
+    else:
+        print_heads(options.directory)
 
 
 if __name__ == "__main__":
