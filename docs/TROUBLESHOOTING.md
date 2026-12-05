@@ -167,11 +167,17 @@ return to it later. From the reported worktree root, inspect the reason:
   Git can also refuse to remove a worktree with an initialized submodule.
 
 Keep the worktree while it contains any work you still need, including staged
-versions that differ from the files on disk. After a local merge the linked
-worktree may be on the base branch. Check the branch before committing any
-remaining edits. When the worktree is clean, unlocked, and has no index flags,
-ask Octopus to resume at Finish Branch **Step 7: Cleanup (If Using Worktrees)**
-from that linked worktree if the branch operation already succeeded.
+versions that differ from the files on disk. Keep flags you still need, such as
+those used by a sparse checkout. From the reported root, you can clear an
+unneeded flag for one file with `git update-index --no-skip-worktree -- path/to/file`
+or `git update-index --no-assume-unchanged -- path/to/file`. For a lowercase `s`
+entry, clear both unneeded flags. Check status again for newly visible edits.
+
+After a local merge the linked worktree may be on the base branch. Check the
+branch before committing any remaining edits. When the worktree is clean,
+unlocked, and has no index flags, ask Octopus to resume at Finish Branch
+**Step 7: Cleanup (If Using Worktrees)** from that linked worktree if the branch
+operation already succeeded.
 
 ## Learned file hints and provider history
 
