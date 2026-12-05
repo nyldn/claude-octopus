@@ -135,9 +135,10 @@ Provider Availability:
 **Before executing the workflow, read full project context:**
 Resolve the project root and validate saved decisions and prior context before
 updating the phase. When project Markdown is present, stop if its phase cannot
-be verified or updated. A later project phase is preserved. Run host state
-commands and later workflow steps from the original invocation directory. Keep
-the `DELIVER_WORKFLOW_STATE_DIR` printed below for Step 4.
+be verified or updated. A later project phase is preserved. Resolve host state
+from the original invocation directory and keep that selection through phase
+entry. Run the Markdown update in the checked project directory. Keep the
+`DELIVER_WORKFLOW_STATE_DIR` printed below for Step 4.
 
 ```bash
 plugin_root="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
@@ -179,7 +180,10 @@ develop_context=$("$state_manager" get_context "develop") || exit 1
 
 "$state_manager" init_state || exit 1
 if [[ "$project_markdown" == true ]]; then
-  "$state_manager" set_current_workflow "flow-deliver" "deliver" --start-project-phase || exit 1
+  (
+    cd -- "$project_dir" || exit 1
+    "$state_manager" set_current_workflow "flow-deliver" "deliver" --start-project-phase
+  ) || exit 1
 else
   "$state_manager" set_current_workflow "flow-deliver" "deliver" || exit 1
 fi

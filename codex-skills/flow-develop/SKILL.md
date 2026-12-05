@@ -171,8 +171,9 @@ Provider Availability:
 Resolve the project root and validate saved decisions and prior context before
 updating the phase. Projects with persistence enabled, project state, or a
 roadmap require a regular `.octo/STATE.md`. Stop if its phase cannot be verified
-or updated. A later project phase is preserved. Run host state commands and
-later workflow steps from the original invocation directory. Retain the
+or updated. A later project phase is preserved. Resolve host state from the
+original invocation directory and keep that selection through phase entry.
+Run the Markdown update in the checked project directory. Retain the
 `DEVELOP_WORKFLOW_STATE_DIR` printed below for Steps 4 and 6.
 
 ```bash
@@ -206,18 +207,22 @@ workflow_state_file=$("$state_manager" state_path) || exit 1
 if [[ "$workflow_state_file" != /* ]]; then
   workflow_state_file="$PWD/$workflow_state_file"
 fi
+export OCTOPUS_WORKFLOW_STATE_DIR="${workflow_state_file%/*}"
 prior_decisions=$("$state_manager" get_decisions "all") || exit 1
 discover_context=$("$state_manager" get_context "discover") || exit 1
 define_context=$("$state_manager" get_context "define") || exit 1
 
 "$state_manager" init_state || exit 1
 if [[ "$project_markdown" == true ]]; then
-  "$state_manager" set_current_workflow "flow-develop" "develop" --start-project-phase || exit 1
+  (
+    cd -- "$project_dir" || exit 1
+    "$state_manager" set_current_workflow "flow-develop" "develop" --start-project-phase
+  ) || exit 1
 else
   "$state_manager" set_current_workflow "flow-develop" "develop" || exit 1
 fi
 
-printf 'DEVELOP_WORKFLOW_STATE_DIR=%q\n' "${workflow_state_file%/*}"
+printf 'DEVELOP_WORKFLOW_STATE_DIR=%q\n' "$OCTOPUS_WORKFLOW_STATE_DIR"
 
 # Display what you found (if any)
 if [[ "$discover_context" != "null" ]]; then
