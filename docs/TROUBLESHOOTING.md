@@ -168,12 +168,16 @@ you no longer need either flag.
 
 After a local merge, the linked worktree may be on the base branch. Commit edits
 you want to keep on a separate branch, or back them up outside the worktree.
-After verifying the backup, restore each tracked path you backed up with
-`git restore --source=HEAD --staged --worktree -- path/to/file` from the
-worktree root. Inspect untracked and ignored files, move any you need out of
-the worktree, and remove only files you have checked and can discard. Confirm that
+When backing up, preserve both staged and unstaged changes. Save the output of
+`git diff --cached --binary -- path/to/file` and `git diff --binary -- path/to/file`
+separately outside the worktree. A working-tree copy can miss edits that only
+exist in the index. Verify both backups before restoring the tracked path.
+Inspect untracked and ignored files, move any you need out of the worktree,
+and remove only files you have checked and can discard. Confirm that
 `git status --porcelain --untracked-files=normal --ignored` prints nothing and
 that `git ls-files -v` shows no remaining index flags before retrying cleanup.
+Keep a worktree with an initialized submodule if Git refuses to remove it.
+Preserve submodule edits from inside the submodule itself.
 If the branch operation already succeeded, resume at the Finish Branch cleanup
 step.
 
