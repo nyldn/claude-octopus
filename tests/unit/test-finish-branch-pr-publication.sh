@@ -435,7 +435,8 @@ for tree in ('skills', '.claude/skills', 'codex-skills'):
     text = (root / tree / 'skill-finish-branch/SKILL.md').read_text()
     cleanup = text.split('### Step 7: Cleanup', 1)[1]
     recipe = re.search(r'```bash\n(.*?)\n```', cleanup, re.S)[1]
-    for scenario in ('primary', 'clean linked', 'nested linked', 'dirty linked', 'locked linked'):
+    for scenario in ('primary', 'clean linked', 'nested linked', 'dirty linked', 'locked linked',
+                     'ignored files', 'assume unchanged', 'skip worktree'):
         with tempfile.TemporaryDirectory(prefix='branch-cleanup-', dir=sys.argv[2]) as tmp:
             directory = Path(tmp)
             primary = directory / 'primary checkout'
@@ -451,7 +452,8 @@ for tree in ('skills', '.claude/skills', 'codex-skills'):
             git('config', 'core.hooksPath', os.devnull)
             (primary / 'src').mkdir()
             (primary / 'src/source.txt').write_text('base\n')
-            git('add', 'src/source.txt')
+            (primary / '.gitignore').write_text('*.local\n')
+            git('add', '.gitignore', 'src/source.txt')
             git('commit', '-qm', 'base')
             git('worktree', 'add', '-qb', 'feature', str(linked))
             git('worktree', 'add', '-qb', 'sibling', str(sibling))
@@ -459,15 +461,24 @@ for tree in ('skills', '.claude/skills', 'codex-skills'):
                 (linked / 'src/source.txt').write_text('keep this edit\n')
             if scenario == 'locked linked':
                 git('worktree', 'lock', str(linked))
+            local_file = linked / 'src/source.txt'
+            if scenario == 'ignored files':
+                local_file = linked / 'src/settings.local'
+            if scenario in ('assume unchanged', 'skip worktree'):
+                flag = '--assume-unchanged' if scenario == 'assume unchanged' else '--skip-worktree'
+                git('-C', str(linked), 'update-index', flag, 'src/source.txt')
+            protected = scenario in ('ignored files', 'assume unchanged', 'skip worktree')
+            if protected:
+                local_file.write_text('preserve this unsaved work\n')
 
             cwd = primary if scenario == 'primary' else linked
-            if scenario == 'nested linked':
+            if scenario == 'nested linked' or protected:
                 cwd = linked / 'src'
             followup = '\ngit status --short || exit 23\npwd -P || exit 24\nprintf "completed\\n"'
             result = subprocess.run(['bash', '-c', recipe + followup],
                                     cwd=cwd, env=env, text=True, capture_output=True, timeout=15)
             removed = scenario in ('clean linked', 'nested linked')
-            refused = scenario in ('dirty linked', 'locked linked')
+            refused = scenario in ('dirty linked', 'locked linked') or protected
             registered = str(linked.resolve()) in git('worktree', 'list', '--porcelain').stdout
             valid = (primary.exists() and sibling.exists() and linked.exists() != removed
                      and registered != removed and ('Worktree cleaned up' in result.stdout) == removed
@@ -476,12 +487,16 @@ for tree in ('skills', '.claude/skills', 'codex-skills'):
                 valid = valid and str(primary.resolve()) in result.stdout.splitlines()
             if scenario == 'dirty linked':
                 valid = valid and (linked / 'src/source.txt').read_text() == 'keep this edit\n'
+            if protected:
+                valid = valid and local_file.read_text() == 'preserve this unsaved work\n'
+                diagnostic = 'ignored files' if scenario == 'ignored files' else 'index flags'
+                valid = valid and diagnostic in result.stderr
             if not valid:
                 failures.append(f'{tree}: {scenario}: rc={result.returncode}, registered={registered}, '
                                 f'stdout={result.stdout!r}, stderr={result.stderr!r}')
 if failures:
     raise SystemExit('\n'.join(failures))
-print('15 production worktree cleanup controls passed')
+print('24 production worktree cleanup controls passed')
 PY_CLEANUP
 then
     test_pass

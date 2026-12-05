@@ -451,13 +451,29 @@ report which branch refs were preserved.
 
 **For Options 1, 2, 4:** After the selected operation succeeds, identify
 the current linked worktree and move to the primary checkout before removing
-it. Keep dirty or locked worktrees and report Git's error.
+it. Keep worktrees with uncommitted or ignored files, index flags that may
+hide local changes, or a Git lock. Report why cleanup stopped.
 
 ```bash
 WORKTREE_PATH=$(git rev-parse --show-toplevel) || { return 1 2>/dev/null || exit 1; }
 WORKTREE_GIT_DIR=$(git rev-parse --absolute-git-dir) || { return 1 2>/dev/null || exit 1; }
 COMMON_GIT_DIR=$(git rev-parse --path-format=absolute --git-common-dir) || { return 1 2>/dev/null || exit 1; }
 if [[ "$WORKTREE_GIT_DIR" != "$COMMON_GIT_DIR" ]]; then
+  # Git can remove a worktree with ignored files or index-hidden edits.
+  WORKTREE_STATUS=$(git -C "$WORKTREE_PATH" status --porcelain --untracked-files=normal --ignored) ||
+    { return 1 2>/dev/null || exit 1; }
+  if [[ -n "$WORKTREE_STATUS" ]]; then
+    printf 'Cleanup stopped: uncommitted changes or ignored files in %s\n' "$WORKTREE_PATH" >&2
+    return 1 2>/dev/null || exit 1
+  fi
+  HIDDEN_INDEX=$(
+    set -o pipefail
+    git -C "$WORKTREE_PATH" ls-files -v | LC_ALL=C awk '/^[Sa-z] / { hidden = 1 } END { print hidden + 0 }'
+  ) || { return 1 2>/dev/null || exit 1; }
+  if [[ "$HIDDEN_INDEX" == 1 ]]; then
+    printf 'Cleanup stopped: index flags may hide local changes in %s\n' "$WORKTREE_PATH" >&2
+    return 1 2>/dev/null || exit 1
+  fi
   if ! IFS= read -r -d '' PRIMARY_WORKTREE < <(git worktree list --porcelain -z) ||
      [[ "$PRIMARY_WORKTREE" != 'worktree '* ]]; then
     printf '%s\n' 'Cleanup stopped: Git did not identify the primary checkout.' >&2
