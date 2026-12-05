@@ -45,6 +45,43 @@ class ResumeAdmission(unittest.TestCase):
                            [{'id': 'formerly-ready', 'status': 'pending', 'blockedBy': ['dep']}],
                            None, 'blocked')
 
+    def test_proceed_refreshes_after_completing_the_current_task(self):
+        before = [
+            {'id': 'current', 'status': 'in_progress'},
+            {'id': 'dependent', 'status': 'pending', 'blockedBy': ['current']},
+            {'id': 'later', 'status': 'pending', 'blockedBy': []},
+        ]
+        cases = [
+            ('newly unblocked', [{'id': 'dependent', 'status': 'pending', 'blockedBy': []},
+                                 before[2]], 'dependent', None),
+            ('still blocked', [{'id': 'dependent', 'status': 'pending', 'blockedBy': ['other']}],
+             None, 'blocked'),
+            ('empty', [], None, 'pending'),
+        ]
+        for entry in entries:
+            section = entry.read_text().split('### 4. Proceeding to Next Steps', 1)[1]
+            recipes = re.findall(r'```javascript\n(.*?)\n```', section.split('#### Step 3:', 1)[0], re.S)
+            self.assertEqual(len(recipes), 2)
+            for label, after, expected, message in cases:
+                with self.subTest(entry=str(entry), scenario=label):
+                    harness = f'const before = {json.dumps(before)}, after = {json.dumps(after)};\n'
+                    harness += '''const updates = [], messages = [];
+const TaskList = () => updates.length ? after : before;
+const TaskUpdate = change => updates.push(change);
+const console = {log: text => messages.push(text)};
+'''
+                    harness += '\n'.join(recipes)
+                    harness += '\nprocess.stdout.write(JSON.stringify({updates, messages}));\n'
+                    result = subprocess.run(['node', '-e', harness], capture_output=True, text=True, timeout=10)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    data = json.loads(result.stdout)
+                    updates = [{'taskId': 'current', 'status': 'completed'}]
+                    if expected:
+                        updates.append({'taskId': expected, 'status': 'in_progress'})
+                    self.assertEqual(data['updates'], updates)
+                    if message:
+                        self.assertIn(message, ' '.join(data['messages']).lower())
+
     def check(self, recipe, old_tasks, current_tasks, expected, message):
         harness = 'const pending = ' + json.dumps(old_tasks) + '.filter(t => t.status === "pending");\n'
         harness += 'const TaskList = () => ' + json.dumps(current_tasks) + ';\n'

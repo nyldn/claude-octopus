@@ -309,8 +309,9 @@ if (currentTask) {
   console.log(`✓ ${currentTask.subject}`)
 }
 
-// Get next pending task
-const nextTask = tasks.find(t => t.status === 'pending' && !t.blockedBy?.length)
+// Completing the current task can unblock a dependent task.
+const currentPending = TaskList().filter(t => t.status === 'pending')
+const nextTask = currentPending.find(t => !t.blockedBy?.length)
 
 if (nextTask) {
   // Mark as in progress
@@ -320,12 +321,17 @@ if (nextTask) {
   })
   console.log(`\n⚙️ ${nextTask.subject}`)
   console.log(`\nProceeding with: ${nextTask.description}`)
+} else if (currentPending.length) {
+  console.log('All pending tasks are blocked. Resolve their dependencies before continuing.')
+} else {
+  console.log('No pending tasks to start.')
 }
 ```
 
 #### Step 3: Execute Next Task
 
-Begin working on the next task immediately after marking it as in_progress.
+Begin work only after a task is successfully marked as in_progress. If all
+pending tasks are blocked, report the blockers and stop.
 
 ---
 
