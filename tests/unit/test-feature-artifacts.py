@@ -110,11 +110,10 @@ class Artifacts(unittest.TestCase):
             with self.subTest(missing=requested):
                 self.call('resume', '--explicit', requested, success=False)
         (self.root / custom).write_text('## Purpose\nA separate design.\n')
+        (self.root / feature / 'plan.md').write_text('Plan for the original specification.\n')
         for requested in (custom, str(self.root / custom)):
-            with self.subTest(existing=requested):
-                spec = self.call('resume', '--explicit', requested)['artifacts']['spec']
-                self.assertEqual(spec['path'], custom)
-                self.assertIn('A separate design.', spec['text'])
+            with self.subTest(alternate=requested):
+                self.call('resume', '--explicit', requested, success=False)
         self.assertEqual(self.call('resume', '--explicit', feature)['artifacts']['spec']['path'],
                          f'{feature}/spec.md')
 

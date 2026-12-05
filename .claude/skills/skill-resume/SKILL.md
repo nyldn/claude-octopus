@@ -45,14 +45,27 @@ Restore context from a previous session and seamlessly continue the workflow whe
 
 ### Continue an explicit Claude agent ID
 
-If the user supplied a Claude agent ID, set `RESUME_AGENT_ID` and use this
-transcript continuation directly. Skip the project and feature checks below
-for this request.
+For an explicit Claude agent ID, skip the project and feature checks below.
+Native continuation requires `SendMessage` and cannot enforce a time limit.
+Use this recipe when the user has selected `--timeout 0` and the host offers
+`SendMessage`. Otherwise, report which requirement prevented continuation.
+
+Set `RESUME_AGENT_ID` to the supplied ID and `RESUME_FOLLOWUP` if the user gave
+a follow-up prompt.
 
 ```bash
 OCTO_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
-"$OCTO_ROOT/scripts/orchestrate.sh" agent-resume "${RESUME_AGENT_ID:?Supply the Claude agent ID}"
+resume_args=(--timeout 0 agent-resume "${RESUME_AGENT_ID:?Supply the Claude agent ID}")
+if [[ -n "${RESUME_FOLLOWUP:-}" ]]; then
+    resume_args+=("$RESUME_FOLLOWUP")
+fi
+"$OCTO_ROOT/scripts/orchestrate.sh" "${resume_args[@]}"
 ```
+
+When the command emits `AGENT_TEAMS_RESUME`, read the corresponding
+`agent-teams/<task-id>.json` instruction in the Octopus workspace. Use
+`SendMessage` with the instruction's `agent_id` and `prompt`. Report whether
+the host accepted the message or returned an error.
 
 ### Phase 0: Check Session Handoff File (v9.6.0)
 

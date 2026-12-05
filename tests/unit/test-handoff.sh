@@ -505,10 +505,19 @@ for skill_file in "$RESUME_SKILL" "$GENERATED_RESUME_SKILL" "$CODEX_RESUME_SKILL
     if resume_output="$(run_as_session_shell "$BROKEN_PROJECT" "$HOOK_ROOT/home" \
            env "CLAUDE_PLUGIN_ROOT=$TRANSCRIPT_PLUGIN" RESUME_AGENT_ID=abc123 \
            bash -e -c "$transcript_step")" &&
-       [[ "$resume_output" == $'agent-resume\nabc123' ]]; then
+       [[ "$resume_output" == $'--timeout\n0\nagent-resume\nabc123' ]]; then
         test_pass
     else
         test_fail "explicit transcript produced: $resume_output"
+    fi
+    test_case "$label passes a transcript follow-up as one argument"
+    if resume_output="$(run_as_session_shell "$BROKEN_PROJECT" "$HOOK_ROOT/home" \
+           env "CLAUDE_PLUGIN_ROOT=$TRANSCRIPT_PLUGIN" RESUME_AGENT_ID=abc123 \
+           'RESUME_FOLLOWUP=Continue the saved task.' bash -e -c "$transcript_step")" &&
+       [[ "$resume_output" == $'--timeout\n0\nagent-resume\nabc123\nContinue the saved task.' ]]; then
+        test_pass
+    else
+        test_fail "explicit follow-up produced: $resume_output"
     fi
 done
 test_summary

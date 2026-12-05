@@ -360,15 +360,13 @@ def publish(args):
                 'feature_id': item['feature_id'], 'phase': item['phase']}
 
 
-def resume_artifacts(root, feature, entries, explicit_spec):
+def resume_artifacts(root, feature, entries):
     artifacts = {}
     warnings = []
     for kind in KINDS:
         default_path = feature + '/' + kind + '.md' if feature else kind + '.md'
         entry = entries.get(kind, {})
         path = entry.get('path', default_path) if isinstance(entry, dict) else default_path
-        if kind == 'spec' and explicit_spec is not None:
-            path = explicit_spec
         try:
             if os.path.dirname(path) != feature:
                 raise ValueError('artifact leaves its selected feature')
@@ -393,9 +391,9 @@ def resume(args):
         feature = choice['feature']
         _, item = manifest(root, feature)
         explicit_spec = choice['spec_path'] if args.explicit.endswith('.md') else None
-        artifacts, warnings = resume_artifacts(root, feature, item.get('artifacts', {}), explicit_spec)
-        if explicit_spec is not None and 'spec' not in artifacts:
-            raise ValueError('the requested spec could not be read safely')
+        artifacts, warnings = resume_artifacts(root, feature, item.get('artifacts', {}))
+        if explicit_spec is not None and artifacts.get('spec', {}).get('path') != explicit_spec:
+            raise ValueError('the requested path must match the readable spec saved for this feature')
         return {'schema_version': 1, 'feature': feature, 'feature_id': item['feature_id'], 'phase': item['phase'],
                 'artifacts': artifacts, 'authors': item['authors'], 'policy': item.get('policy'),
                 'clarifications': item.get('clarifications'), 'task_history': item.get('task_history'),
