@@ -172,11 +172,12 @@ DEFINE_STATE_PROJECT_ROOT=${OCTOPUS_STATE_PROJECT_ROOT:-$PWD}
 if [[ "$DEFINE_STATE_PROJECT_ROOT" != /* ]]; then
   DEFINE_STATE_PROJECT_ROOT="$PWD/$DEFINE_STATE_PROJECT_ROOT"
 fi
-DEFINE_WORKFLOW_STATE_DIR=${OCTOPUS_WORKFLOW_STATE_DIR:-}
-if [[ -n "$DEFINE_WORKFLOW_STATE_DIR" && "$DEFINE_WORKFLOW_STATE_DIR" != /* ]]; then
-  DEFINE_WORKFLOW_STATE_DIR="$PWD/$DEFINE_WORKFLOW_STATE_DIR"
-fi
 export OCTOPUS_STATE_PROJECT_ROOT="$DEFINE_STATE_PROJECT_ROOT"
+workflow_state_file=$("$state_manager" state_path) || exit 1
+if [[ "$workflow_state_file" != /* ]]; then
+  workflow_state_file="$PWD/$workflow_state_file"
+fi
+DEFINE_WORKFLOW_STATE_DIR="${workflow_state_file%/*}"
 export OCTOPUS_WORKFLOW_STATE_DIR="$DEFINE_WORKFLOW_STATE_DIR"
 cd -- "$DEFINE_PROJECT_DIR" || exit 1
 
@@ -356,7 +357,7 @@ from an inferred development checkout.
 OCTO_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
 cd -- "${DEFINE_PROJECT_DIR:?Restore the project directory printed by Step 2}" || exit 1
 export OCTOPUS_STATE_PROJECT_ROOT="${DEFINE_STATE_PROJECT_ROOT:?Restore the state project root printed by Step 2}"
-export OCTOPUS_WORKFLOW_STATE_DIR="${DEFINE_WORKFLOW_STATE_DIR?Restore the state directory override printed by Step 2}"
+export OCTOPUS_WORKFLOW_STATE_DIR="${DEFINE_WORKFLOW_STATE_DIR:?Restore the state directory printed by Step 2}"
 bash "$OCTO_ROOT/scripts/helpers/ensure-plugin-root.sh" || exit 1
 # Keep verified research in a private snapshot through dispatch and cost review.
 DEFINE_RUN_DIR=$(mktemp -d) || exit 1
@@ -399,7 +400,7 @@ it, restore the same Step 2 paths, run this command and retry Define:
 OCTO_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
 cd -- "${DEFINE_PROJECT_DIR:?Restore the project directory printed by Step 2}" || exit 1
 export OCTOPUS_STATE_PROJECT_ROOT="${DEFINE_STATE_PROJECT_ROOT:?Restore the state project root printed by Step 2}"
-export OCTOPUS_WORKFLOW_STATE_DIR="${DEFINE_WORKFLOW_STATE_DIR?Restore the state directory override printed by Step 2}"
+export OCTOPUS_WORKFLOW_STATE_DIR="${DEFINE_WORKFLOW_STATE_DIR:?Restore the state directory printed by Step 2}"
 WORKFLOW_STATE_FILE=$("$OCTO_ROOT/scripts/state-manager.sh" handoff_path) || exit 1
 python3 "$OCTO_ROOT/scripts/helpers/discovery-handoff.py" discard "$WORKFLOW_STATE_FILE"
 ```
@@ -491,8 +492,8 @@ ends the session, stop with Definition still in progress.
 After the user explicitly approves the presented scope, record the approved
 findings and decisions in state.
 Restore the approved report values from Step 6 and the four values printed by
-Step 2, including an empty `DEFINE_WORKFLOW_STATE_DIR` if printed. If the run requires project Markdown,
-both saved files must be present before recording host completion.
+Step 2. If the run requires project Markdown, both saved files must be
+present before recording host completion.
 
 ```bash
 : "${DEFINE_APPROVED_REPORT:?Restore the exact validated report path approved in Step 6}"
@@ -519,7 +520,7 @@ case "${DEFINE_PROJECT_PERSISTENCE:-}" in
 esac
 
 : "${DEFINE_STATE_PROJECT_ROOT:?Restore the state project root printed by Step 2}"
-: "${DEFINE_WORKFLOW_STATE_DIR?Restore the state directory override printed by Step 2}"
+: "${DEFINE_WORKFLOW_STATE_DIR:?Restore the state directory printed by Step 2}"
 export OCTOPUS_STATE_PROJECT_ROOT="$DEFINE_STATE_PROJECT_ROOT"
 export OCTOPUS_WORKFLOW_STATE_DIR="$DEFINE_WORKFLOW_STATE_DIR"
 
@@ -552,8 +553,7 @@ cause. An oversized context may need shortening before retrying.
 #### Save project state and record completion
 
 In a fresh shell, restore both approved report values from Step 6 and all four
-values printed by Step 2, including an empty
-`DEFINE_WORKFLOW_STATE_DIR` if printed. If project Markdown applies, save the
+values printed by Step 2. If project Markdown applies, save the
 roadmap and mark phase 2 complete before incrementing the host completion
 count. If the project has advanced past Define, stop and retain the later phase.
 
@@ -569,7 +569,7 @@ project_state_tool="$define_plugin_root/scripts/octo-state.sh"
 cd -- "${DEFINE_PROJECT_DIR:?Restore the project directory printed by Step 2}" || exit 1
 
 : "${DEFINE_STATE_PROJECT_ROOT:?Restore the state project root printed by Step 2}"
-: "${DEFINE_WORKFLOW_STATE_DIR?Restore the state directory override printed by Step 2}"
+: "${DEFINE_WORKFLOW_STATE_DIR:?Restore the state directory printed by Step 2}"
 export OCTOPUS_STATE_PROJECT_ROOT="$DEFINE_STATE_PROJECT_ROOT"
 export OCTOPUS_WORKFLOW_STATE_DIR="$DEFINE_WORKFLOW_STATE_DIR"
 

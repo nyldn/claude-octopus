@@ -76,7 +76,7 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                                DEFINE_APPROVED_SHA256=hashlib.sha256(synthesis.read_bytes()).hexdigest(),
                                DEFINE_PROJECT_PERSISTENCE="false",
                                DEFINE_PROJECT_DIR=str(directory),
-                               DEFINE_STATE_PROJECT_ROOT=str(directory), DEFINE_WORKFLOW_STATE_DIR="",
+                               DEFINE_STATE_PROJECT_ROOT=str(directory), DEFINE_WORKFLOW_STATE_DIR=str(directory / 'host-state'),
                                STATE_SAVED=str(saved), FAIL_OPERATION=failing)
                     program = recipe + '\nprintf "development handoff reached\\n"'
                     if conditional:
@@ -143,7 +143,7 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                 env = dict(os.environ, CLAUDE_PLUGIN_ROOT=str(directory),
                            CODEX_PLUGIN_ROOT=str(directory), STATE_CALLS=str(calls),
                            DEFINE_PROJECT_PERSISTENCE="false", DEFINE_PROJECT_DIR=str(directory),
-                           DEFINE_STATE_PROJECT_ROOT=str(directory), DEFINE_WORKFLOW_STATE_DIR="")
+                           DEFINE_STATE_PROJECT_ROOT=str(directory), DEFINE_WORKFLOW_STATE_DIR=str(directory / 'host-state'))
                 if step == '#### Save project state and record completion':
                     (directory / '.octo').mkdir()
                     (directory / '.octo/STATE.md').touch()
@@ -402,6 +402,8 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                 assignment = re.search(rf'^{name}=(.+)$', result.stdout, re.M)
                 assert assignment, (tree, name, result.stdout)
                 env[name] = shlex.split(assignment[1])[0]
+            subprocess.run(['git', 'config', 'remote.origin.url', 'https://example.invalid/renamed.git'],
+                           cwd=project, env=env, check=True, timeout=10)
             dispatched = subprocess.run(['bash', '-euc', dispatch], cwd=other, env=env,
                                         capture_output=True, text=True, timeout=15)
             assert dispatched.returncode == 0, (tree, namespace, dispatched.stderr)
@@ -681,7 +683,7 @@ for tree in ('skills', '.claude/skills', 'codex-skills'):
         env = dict(os.environ, CLAUDE_PLUGIN_ROOT=str(scripts.parent),
                    CODEX_PLUGIN_ROOT=str(scripts.parent), REAL_STATE_HELPER=str(state_helper),
                    DEFINE_PROJECT_PERSISTENCE='true', DEFINE_PROJECT_DIR=str(project),
-                   DEFINE_STATE_PROJECT_ROOT=str(project), DEFINE_WORKFLOW_STATE_DIR='',
+                   DEFINE_STATE_PROJECT_ROOT=str(project), DEFINE_WORKFLOW_STATE_DIR=str(project / 'host-state'),
                    DEFINE_APPROVED_REPORT=str(synthesis),
                    DEFINE_APPROVED_SHA256=hashlib.sha256(synthesis.read_bytes()).hexdigest())
         result = subprocess.run(['bash', '-euc', recipe], cwd=project, env=env,
