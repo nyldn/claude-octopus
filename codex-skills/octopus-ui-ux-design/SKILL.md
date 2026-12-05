@@ -193,6 +193,14 @@ This mode uses three independent advisory seats: Claude, Codex, and
 Antigravity. If any seat is unavailable or excluded by the provider allowlist,
 continue to Step 5 in standard single-direction mode.
 
+Before launching external design seats, ask the user whether to share the
+design brief for variants and the resulting design direction for critique.
+Name Claude, Codex, and Antigravity and explain that their accounts may incur
+usage charges. Use only the material the user approves for this run. If the
+answer is missing or the user declines, continue with one direction and the
+current host's critique. Set and export `DESIGN_EXTERNAL_APPROVAL=approve` in
+each dispatch shell only after an explicit yes for this run.
+
 Give each provider the same brief:
 ```
 Design a visual direction for: [user's product description]
@@ -200,7 +208,7 @@ Product type: [from Step 1]
 Stack: [from Step 1]
 Search context: [key findings from Step 4 BM25 searches]
 
-Return the design direction as text. Include:
+Use the supplied brief only. Return the design direction as text. Include:
 1. A style name (2-3 words, e.g., "Warm Minimalism", "Bold Industrial", "Cobalt Editorial")
 2. Primary color palette (3-5 colors with hex values)
 3. Font pairing (heading + body)
@@ -215,14 +223,15 @@ and do not default to Inter, Roboto, Space Grotesk, Fraunces, or Instrument Seri
 without a brief-tied reason.
 ```
 
-Export `VARIANT_PROMPT` with the complete brief in the same shell that runs
-this block. It checks admission and launches the three provider routes in
+Export `DESIGN_EXTERNAL_APPROVAL` and `VARIANT_PROMPT` with the approved brief
+in the same shell that runs this block. It checks admission and launches the three provider routes in
 parallel. Use the provider label printed above each successful response to
 attribute it. A seat that fails to return a response contributes no variant.
 
 ```bash
 if [ -n "${BASH_VERSION:-}" ]; then eval "$(cat)"; else env "OCTO_ALLOWED_PROVIDERS=${OCTO_ALLOWED_PROVIDERS:-}" bash -c "$(cat)"; fi <<'OCTO_BASH'
 (
+    [[ "${DESIGN_EXTERNAL_APPROVAL:-}" == approve ]] || exit 0
     plugin_root="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
     source "$plugin_root/scripts/lib/provider-allowlist.sh" || exit 1
     readiness="$(bash "$plugin_root/scripts/helpers/check-providers.sh")" || exit 1
@@ -239,6 +248,7 @@ if [ -n "${BASH_VERSION:-}" ]; then eval "$(cat)"; else env "OCTO_ALLOWED_PROVID
     pids=()
     for provider in "${providers[@]}"; do
         OCTOPUS_CODEX_SANDBOX=read-only OCTOPUS_AGY_SANDBOX=on OCTOPUS_SPAWN_ROLE=advisor \
+            OCTOPUS_ADVISOR_BRIEF_ONLY=1 OCTOPUS_OVERSIZE_STRATEGY=fail \
             "$plugin_root/scripts/orchestrate.sh" \
             spawn --response-file "$variant_dir/$provider.md" "$provider" "$VARIANT_PROMPT" >&2 &
         pids+=("$!")
@@ -303,7 +313,7 @@ Synthesize search results (and chosen variant if shotgun mode) into a design dir
 
 **Critique prompt** (sent to all participants):
 ```
-Review this proposed design direction and find problems. Be adversarial — your job is to catch flaws, not validate choices.
+Review the supplied design direction and find problems. Use only the direction below and be specific about its flaws.
 
 [The full design direction from Step 5]
 
@@ -317,13 +327,15 @@ Critique dimensions:
 For each issue found, state: what's wrong, why it matters, and what to do instead.
 ```
 
-**Run optional external critiques in parallel.** Export `CRITIQUE_PROMPT` with
-the complete prompt above before running this block. It prints each completed
-critique under its provider's name. Treat those responses as review evidence.
+**Run external critiques only with the user's approval from Step 4b.** Export
+`DESIGN_EXTERNAL_APPROVAL` and `CRITIQUE_PROMPT` with the approved material before running
+this block. It prints each completed critique under its provider's name.
+Treat those responses as review evidence.
 
 ```bash
 if [ -n "${BASH_VERSION:-}" ]; then eval "$(cat)"; else env "OCTO_ALLOWED_PROVIDERS=${OCTO_ALLOWED_PROVIDERS:-}" bash -c "$(cat)"; fi <<'OCTO_BASH'
 (
+    [[ "${DESIGN_EXTERNAL_APPROVAL:-}" == approve ]] || exit 0
     plugin_root="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
     source "$plugin_root/scripts/lib/provider-allowlist.sh" || exit 1
     providers=()
@@ -338,7 +350,8 @@ if [ -n "${BASH_VERSION:-}" ]; then eval "$(cat)"; else env "OCTO_ALLOWED_PROVID
     critique_dir="$(mktemp -d "${TMPDIR:-/tmp}/octo-design-critique.XXXXXX")" || exit 1
     trap 'rm -rf -- "$critique_dir"' EXIT
     for provider in "${providers[@]}"; do
-        OCTOPUS_CODEX_SANDBOX=read-only OCTOPUS_SPAWN_ROLE=advisor "$plugin_root/scripts/orchestrate.sh" \
+        OCTOPUS_CODEX_SANDBOX=read-only OCTOPUS_AGY_SANDBOX=on OCTOPUS_SPAWN_ROLE=advisor \
+            OCTOPUS_ADVISOR_BRIEF_ONLY=1 OCTOPUS_OVERSIZE_STRATEGY=fail "$plugin_root/scripts/orchestrate.sh" \
             spawn --response-file "$critique_dir/$provider.md" "$provider" "$CRITIQUE_PROMPT" >&2 &
         pids+=("$!")
     done

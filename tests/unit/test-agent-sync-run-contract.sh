@@ -39,7 +39,7 @@ attempt=$((attempt + 1))
 printf '%s\n' "$attempt" >> "$FIXTURE_CALLS"
 case "$FIXTURE_SCENARIO" in
     success|cheaper-native|cheaper-qualified|kimi-success|council-global-budget|council-default-budget) printf '%s\n' 'Substantive provider result.' ;;
-    exact-seat|contract-marker-input|earned-skills)
+    exact-seat|contract-marker-input|earned-skills|brief-only)
         cat > "$FIXTURE_ROOT/received-prompt"
         printf '%s\n' 'Substantive provider result.'
         ;;
@@ -105,9 +105,13 @@ classify_task() { printf '%s\n' standard; }
 get_role_for_context() { printf '%s\n' reviewer; }
 apply_persona() { printf '%s\n' "$2"; }
 load_earned_skills() {
-    [[ "${FIXTURE_SCENARIO:-}" != earned-skills ]] || printf '%s\n' 'Saved project skill fixture.'
+    case "${FIXTURE_SCENARIO:-}" in
+        earned-skills|brief-only) printf '%s\n' 'Saved project skill fixture.' ;;
+    esac
 }
-build_provider_context() { :; }
+build_provider_context() {
+    [[ "${FIXTURE_SCENARIO:-}" != brief-only ]] || printf '%s\n' 'Saved provider history fixture.'
+}
 enforce_context_budget() { printf '%s\n' "$1"; }
 octo_prompt_byte_length() { LC_ALL=C printf '%s' "$1" | wc -c | tr -d '[:space:]'; }
 octo_dispatch_command_model() {
@@ -203,6 +207,8 @@ run_fixture() {
     if [[ "$scenario" == exact-seat ]]; then
         role="implementation-verifier"
         phase="review"
+    elif [[ "$scenario" == brief-only ]]; then
+        role=advisor
     fi
     export FIXTURE_SCENARIO="$scenario"
     export FIXTURE_ROOT="$TEST_TMP_DIR/$scenario"
@@ -224,6 +230,15 @@ run_fixture() {
     set -e
     printf '%s\n' "$fixture_rc" > "$FIXTURE_ROOT/rc"
 }
+
+test_case "a brief-only synchronous advisor excludes saved skills and provider history"
+OCTOPUS_ADVISOR_BRIEF_ONLY=1 run_fixture brief-only codex spawn 5 'Approved design brief.'
+if [[ "$fixture_rc" == 0 ]] && grep -Fxq 'Approved design brief.' "$FIXTURE_ROOT/received-prompt" &&
+   ! grep -q 'Saved .* fixture\.' "$FIXTURE_ROOT/received-prompt"; then
+    test_pass
+else
+    test_fail 'brief-only dispatch lost the brief or included saved context'
+fi
 
 assert_scenario() {
     local scenario="$1" expected_rc="$2" expected_calls="$3"

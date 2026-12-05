@@ -378,9 +378,9 @@ cat > "$critique_fixture/plugin/scripts/orchestrate.sh" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 [[ "$1" == spawn && "$2" == --response-file && "$5" == $'Design\nbrief' ]]
-[[ "$OCTOPUS_SPAWN_ROLE" == advisor && "$OCTOPUS_CODEX_SANDBOX" == read-only ]]
-[[ -z "${VARIANT_PROMPT:-}" || "$OCTOPUS_AGY_SANDBOX" == on ]]
 printf '%s\n' "$4" >> "$CRITIQUE_CALLS"
+[[ "$OCTOPUS_SPAWN_ROLE" == advisor && "$OCTOPUS_CODEX_SANDBOX" == read-only ]]
+[[ "$OCTOPUS_AGY_SANDBOX" == on && "$OCTOPUS_ADVISOR_BRIEF_ONLY" == 1 && "$OCTOPUS_OVERSIZE_STRATEGY" == fail ]]
 printf 'response from %s\n' "$4" > "$3"
 printf 'launcher log\n'
 [[ "$4" != "$CRITIQUE_FAIL_PROVIDER" ]]
@@ -398,8 +398,9 @@ EOF
 
 for ui_skill in "${UI_UX_DESIGNS[@]}" "$PROJECT_ROOT/codex-skills/octopus-ui-ux-design/SKILL.md"; do
     variant_recipe=$(sed -n '/^### STEP 4b:/,/^### STEP 5:/p' "$ui_skill" | extract_bash_fence)
-    for variant_case in ready excluded degraded failed-seat; do
+    for variant_case in ready excluded degraded failed-seat declined missing-approval; do
         allowlist='claude codex agy commandcode'
+        approval=approve
         readiness=available
         failed_provider=''
         expected_calls=$'agy\nclaude\ncodex'
@@ -409,6 +410,8 @@ for ui_skill in "${UI_UX_DESIGNS[@]}" "$PROJECT_ROOT/codex-skills/octopus-ui-ux-
             degraded) readiness=degraded; expected_calls=''; expected_output='' ;;
             failed-seat) failed_provider=agy ;;
             ready) expected_output+=$'\n\n### agy variant\n\nresponse from agy' ;;
+            declined) approval=decline; expected_calls=''; expected_output='' ;;
+            missing-approval) approval=''; expected_calls=''; expected_output='' ;;
         esac
         calls="$critique_fixture/variant.calls"
         : > "$calls"
@@ -417,6 +420,7 @@ for ui_skill in "${UI_UX_DESIGNS[@]}" "$PROJECT_ROOT/codex-skills/octopus-ui-ux-
            result=$(TMPDIR="$critique_fixture/tmp" CLAUDE_PLUGIN_ROOT="" \
                CODEX_PLUGIN_ROOT="$critique_fixture/plugin" OCTO_ALLOWED_PROVIDERS="$allowlist" \
                OCTOPUS_AGY_SANDBOX=off VARIANT_AGY_STATUS="$readiness" VARIANT_PROMPT=$'Design\nbrief' \
+               DESIGN_EXTERNAL_APPROVAL="$approval" \
                CRITIQUE_CALLS="$calls" CRITIQUE_FAIL_PROVIDER="$failed_provider" \
                bash -euc "$variant_recipe" 2>"$critique_fixture/stderr") &&
            [[ "$(sort "$calls")" == "$expected_calls" && "$result" == "$expected_output" ]] &&
@@ -430,12 +434,16 @@ done
 
 for ui_skill in "${UI_UX_DESIGNS[@]}" "$PROJECT_ROOT/codex-skills/octopus-ui-ux-design/SKILL.md"; do
     critique_recipe=$(sed -n '/^### STEP 5b:/,/^### /p' "$ui_skill" | extract_bash_fence)
-    for allowed in '' claude 'codex agy'; do
+    for allowed in '' claude 'codex agy' declined missing-approval; do
+        approval=approve
+        effective_allowlist="$allowed"
         expected_calls=agy
         expected_result=$'\n### agy critique\n\nresponse from agy'
         case "$allowed" in
             claude) expected_calls="" expected_result="" ;;
             'codex agy') expected_calls=$'agy\ncodex' ;;
+            declined) approval=decline; effective_allowlist='codex agy'; expected_calls=''; expected_result='' ;;
+            missing-approval) approval=''; effective_allowlist='codex agy'; expected_calls=''; expected_result='' ;;
         esac
         calls="$critique_fixture/calls"
         : > "$calls"
@@ -443,7 +451,7 @@ for ui_skill in "${UI_UX_DESIGNS[@]}" "$PROJECT_ROOT/codex-skills/octopus-ui-ux-
         if result=$(PATH="$critique_fixture/bin:$PATH" TMPDIR="$critique_fixture/tmp" \
             CLAUDE_PLUGIN_ROOT="" CODEX_PLUGIN_ROOT="$critique_fixture/plugin" \
             OCTOPUS_CONFIG_DIR="$critique_fixture/config" CLAUDE_CODE_SESSION_ID=fixture \
-            OCTO_ALLOWED_PROVIDERS="$allowed" CRITIQUE_CALLS="$calls" \
+            OCTO_ALLOWED_PROVIDERS="$effective_allowlist" CRITIQUE_CALLS="$calls" DESIGN_EXTERNAL_APPROVAL="$approval" \
             CRITIQUE_PROMPT=$'Design\nbrief' CRITIQUE_FAIL_PROVIDER=codex \
             bash -euc "$critique_recipe" 2>"$critique_fixture/stderr") &&
            [[ "$(sort "$calls")" == "$expected_calls" && "$result" == "$expected_result" ]] &&

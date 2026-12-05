@@ -1562,35 +1562,38 @@ ${enhanced_prompt}"
         fi
     fi
 
-    # v8.18.0: Inject earned skills context (STABLE — changes rarely within a project)
-    local earned_skills_ctx
-    earned_skills_ctx=$(load_earned_skills 2>/dev/null)
-    if [[ -n "$earned_skills_ctx" ]]; then
-        if [[ ${#earned_skills_ctx} -gt 1500 ]]; then
-            earned_skills_ctx="${earned_skills_ctx:0:1500}..."
-        fi
-        earned_skills_ctx=$(sanitize_external_content "$earned_skills_ctx" "earned-skills")
-        enhanced_prompt="${enhanced_prompt}
+    # A brief approved for sharing excludes locally saved project context.
+    if [[ "$role" != advisor || "${OCTOPUS_ADVISOR_BRIEF_ONLY:-0}" != 1 ]]; then
+        # v8.18.0: Inject earned skills context (STABLE — changes rarely within a project)
+        local earned_skills_ctx
+        earned_skills_ctx=$(load_earned_skills 2>/dev/null)
+        if [[ -n "$earned_skills_ctx" ]]; then
+            if [[ ${#earned_skills_ctx} -gt 1500 ]]; then
+                earned_skills_ctx="${earned_skills_ctx:0:1500}..."
+            fi
+            earned_skills_ctx=$(sanitize_external_content "$earned_skills_ctx" "earned-skills")
+            enhanced_prompt="${enhanced_prompt}
 
 ---
 
 ## Earned Project Skills
 ${earned_skills_ctx}"
-    fi
+        fi
 
-    # ── VARIABLE SUFFIX ───────────────────────────────────────────────────────
+        # ── VARIABLE SUFFIX ───────────────────────────────────────────────────────
 
-    # v8.18.0: Inject per-provider history context (VARIABLE — changes each run)
-    local provider_ctx
-    provider_ctx=$(build_provider_context "$agent_type")
-    if [[ -n "$provider_ctx" ]]; then
-        # v8.41.0: Wrap file-sourced provider history in anti-injection nonce
-        provider_ctx=$(sanitize_external_content "$provider_ctx" "provider-history")
-        enhanced_prompt="${enhanced_prompt}
+        # v8.18.0: Inject per-provider history context (VARIABLE — changes each run)
+        local provider_ctx
+        provider_ctx=$(build_provider_context "$agent_type")
+        if [[ -n "$provider_ctx" ]]; then
+            # v8.41.0: Wrap file-sourced provider history in anti-injection nonce
+            provider_ctx=$(sanitize_external_content "$provider_ctx" "provider-history")
+            enhanced_prompt="${enhanced_prompt}
 
 ---
 
 ${provider_ctx}"
+        fi
     fi
 
     # v9.37.0: Enforce prompt budget after all sync-agent injections, including
