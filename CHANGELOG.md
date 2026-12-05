@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- The provider CLI guard allows `codex app-server generate-json-schema` and
+  `codex app-server generate-ts`. These generators write files and exit; bare
+  `codex app-server` stays blocked.
+
 ## [11.32.6] - 2026-12-04
 
 ### Fixed

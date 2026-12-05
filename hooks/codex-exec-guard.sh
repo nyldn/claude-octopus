@@ -409,6 +409,13 @@ _octo_segment_provider() {
                     return 1
                     ;;
             esac
+            # `app-server` itself is a long-running server, but its schema
+            # generators write files and exit.
+            if [[ "$first_arg" == "app-server" ]]; then
+                case "${2:-}" in
+                    generate-json-schema|generate-ts) return 1 ;;
+                esac
+            fi
             # `--help`/`-h` anywhere before `--` prints help and exits. After
             # `--`, Codex reads it as the prompt and opens the TUI.
             while [[ $# -gt 0 ]]; do
