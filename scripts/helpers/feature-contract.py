@@ -360,34 +360,43 @@ def publish(args):
                 'feature_id': item['feature_id'], 'phase': item['phase']}
 
 
+def resume_artifacts(root, feature, entries):
+    artifacts = {}
+    warnings = []
+    for kind in KINDS:
+        default_path = feature + '/' + kind + '.md' if feature else kind + '.md'
+        entry = entries.get(kind, {})
+        path = entry.get('path', default_path) if isinstance(entry, dict) else default_path
+        try:
+            if os.path.dirname(path) != feature:
+                raise ValueError('artifact leaves its selected feature')
+            raw = root.read(path)
+            text = raw.decode('utf-8', errors='strict')
+            if safety.certify(text):
+                artifacts[kind] = {'path': path, 'digest': digest(raw), 'text': text}
+            else:
+                warnings.append(kind + ' was withheld from portable resume')
+        except FileNotFoundError:
+            pass
+        except (OSError, UnicodeError, ValueError):
+            warnings.append(kind + ' could not be read safely')
+    return artifacts, warnings
+
+
 def resume(args):
+    project_root = os.path.abspath(args.root)
     choice = resolve(args)
     if choice.get('ambiguous') or choice.get('feature') is None:
-        return choice
-    with Root(os.path.abspath(args.root)) as root:
+        return {**choice, 'project_root': project_root}
+    with Root(project_root) as root:
         feature = choice['feature']
         _, item = manifest(root, feature)
-        artifacts = {}
-        warnings = []
-        for kind in KINDS:
-            default_path = feature + '/' + kind + '.md' if feature else kind + '.md'
-            entry = item.get('artifacts', {}).get(kind, {})
-            path = entry.get('path', default_path) if isinstance(entry, dict) else default_path
-            try:
-                relative(path)
-                if os.path.dirname(path) != feature:
-                    raise ValueError('artifact leaves its selected feature')
-                content = root.read(path).decode('utf-8', errors='strict')
-                if not safety.certify(content):
-                    warnings.append(kind + ' was withheld from portable resume')
-                    continue
-                artifacts[kind] = {'path': path, 'digest': digest(content.encode()), 'text': content}
-            except FileNotFoundError:
-                pass
-            except (OSError, UnicodeError, ValueError):
-                warnings.append(kind + ' could not be read safely')
-        return {'schema_version': 1, 'feature': feature, 'feature_id': item['feature_id'], 'phase': item['phase'],
-                'artifacts': artifacts, 'authors': item['authors'], 'policy': item.get('policy'),
+        explicit_spec = choice['spec_path'] if args.explicit.endswith('.md') else None
+        artifacts, warnings = resume_artifacts(root, feature, item.get('artifacts', {}))
+        if explicit_spec is not None and artifacts.get('spec', {}).get('path') != explicit_spec:
+            raise ValueError('the requested path must match the readable spec saved for this feature')
+        return {'schema_version': 1, 'project_root': project_root, 'feature': feature,
+                'feature_id': item['feature_id'], 'phase': item['phase'], 'artifacts': artifacts, 'authors': item['authors'], 'policy': item.get('policy'),
                 'clarifications': item.get('clarifications'), 'task_history': item.get('task_history'),
                 'task_completion': item.get('task_completion'), 'analysis': item.get('analysis'),
                 'complexity': item.get('complexity'),

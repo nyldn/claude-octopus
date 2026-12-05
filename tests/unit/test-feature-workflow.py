@@ -1085,6 +1085,38 @@ done
         self.assertFalse((self.root / 'specs').exists())
         self.assertNotIn(str(self.home), (self.root / '.octopus-feature.json').read_text())
 
+    def test_resume_dispatch_keeps_the_recovered_spec_path(self):
+        feature = 'specs/001-export'
+        custom = f'{feature}/design.md'
+        self.adapter('prepare', 'spec', 'export', custom)
+        self.adapter('save', 'spec', str(self.spec), 'claude', 'unknown', 'run-resume', custom)
+        (self.root / feature / 'spec.md').write_text('# Unselected default spec\n')
+        script = '''source "$LIB"
+grasp_define() {
+    printf 'BOUND=%s\\n' "$FEATURE_SPEC_PATH"
+    feature_workflow_prompt define "$1"
+}
+feature_workflow_resume_command "$1"
+printf 'TRANSCRIPT=%s\\n' "$1"
+'''
+        for target in (feature, custom, str(self.root / custom)):
+            with self.subTest(target=target):
+                result = subprocess.run(['/bin/bash', '-e', '-c', script, 'resume', target],
+                                        cwd=self.root, env=dict(self.env, LIB=str(LIB)),
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(f'BOUND={custom}\n', result.stdout)
+                self.assertIn('Test portable intent.', result.stdout)
+                self.assertNotIn('Unselected default spec', result.stdout)
+        for target, expected in ((f'{feature}/missing.md', 1), ('abc123', 0)):
+            with self.subTest(target=target):
+                result = subprocess.run(['/bin/bash', '-e', '-c', script, 'resume', target],
+                                        cwd=self.root, env=dict(self.env, LIB=str(LIB)),
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode, expected, result.stderr)
+                self.assertNotIn('BOUND=', result.stdout)
+                self.assertEqual(f'TRANSCRIPT={target}' in result.stdout, expected == 0)
+
     def test_explicit_spec_path_in_new_directory_persists_identity_at_prepare(self):
         target = '.tasks/_session/export/spec.md'
         prepared = subprocess.run(['/bin/bash', str(ADAPTER), 'prepare', 'spec', 'export', target],
