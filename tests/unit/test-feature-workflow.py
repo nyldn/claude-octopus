@@ -1141,8 +1141,20 @@ printf 'TRANSCRIPT=%s\n' "$1"
         nested = self.root / 'nested'
         nested.mkdir()
         workspace = self.home / 'runtime'
+        bin_dir = self.base / 'bin'
+        bin_dir.mkdir()
+        claude = bin_dir / 'claude'
+        claude.write_text(r'''#!/bin/sh
+[ "$#" -eq 1 ] && [ "$1" = --version ] || exit 1
+printf '%s\\n' '2.1.284 (Claude Code)'
+''')
+        claude.chmod(0o755)
         env = dict(self.env, OCTOPUS_SKIP_PROVIDER_PROBES='true', OCTOPUS_REMOTE_SESSION='true',
-                   OCTOPUS_HOST='claude', CLAUDE_CODE='1', CLAUDE_PLUGIN_DATA=str(workspace))
+                   CLAUDE_PLUGIN_ROOT=str(REPO), CLAUDE_PLUGIN_DATA=str(workspace),
+                   PATH=os.pathsep.join((str(bin_dir), self.env.get('PATH', os.defpath))))
+        for marker in ('DROID_PLUGIN_ROOT', 'CODEX_THREAD_ID', 'CODEX_SESSION_ID',
+                       'CODEX_SANDBOX', 'CODEX_PLUGIN_ROOT'):
+            env.pop(marker, None)
         env.pop('OCTOPUS_PROJECT_DIR')
         expected_id = hashlib.sha256(f'|{self.root}'.encode()).hexdigest()
         for target in (feature, spec_path, str(self.root / spec_path)):
