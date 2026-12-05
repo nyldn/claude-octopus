@@ -658,7 +658,7 @@ try:
         if not isinstance(paths, list) or any(not isinstance(path, str) or not path.strip() for path in paths):
             raise ValueError(f"{package_id} needs a list of output file paths")
         plan[package_id] = (wave, dependencies)
-        outputs[package_id] = {os.path.abspath(path) for path in paths}
+        outputs[package_id] = {os.path.realpath(path) for path in paths}
 
     for package_id, (wave, dependencies) in plan.items():
         if any(dep not in plan or plan[dep][0] >= wave for dep in dependencies):

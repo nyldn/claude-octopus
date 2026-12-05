@@ -18,9 +18,10 @@ import tempfile
 root = Path(sys.argv[1])
 failures = []
 checks = 0
+conflicting_outputs = ('same-wave shared output', 'unordered shared output', 'symlinked shared output')
 bad_plans = ('missing WBS', 'malformed WBS', 'empty WBS', 'invalid wave',
              'duplicate package', 'same-wave dependency', 'invalid dependency list',
-             'unknown dependency', 'same-wave shared output', 'unordered shared output')
+             'unknown dependency', *conflicting_outputs)
 successful_plans = ('success', 'late success', 'legacy wave default', 'plan replaced after admission',
                     'ordered shared output', 'transitively ordered shared output')
 for tree in ('.claude/skills', 'skills', 'codex-skills'):
@@ -93,10 +94,14 @@ exec /bin/cat "$@"
             if scenario.endswith('shared output'):
                 packages[0]['expected_outputs'] = ['./src/shared.py']
                 packages[1]['expected_outputs'] = ['src/shared.py']
-                if scenario in ('same-wave shared output', 'unordered shared output'):
+                if scenario in conflicting_outputs:
                     packages[1]['dependencies'] = []
                 if scenario == 'same-wave shared output':
                     packages[1]['wave'] = 1
+                if scenario == 'symlinked shared output':
+                    (project / 'src').mkdir()
+                    (project / 'alias').symlink_to('src', target_is_directory=True)
+                    packages[1]['expected_outputs'] = ['alias/shared.py']
                 if scenario == 'transitively ordered shared output':
                     packages[1]['expected_outputs'] = ['src/bridge.py']
                     packages.append(dict(id='WP-3', wave=3, dependencies=['WP-2'],
@@ -161,7 +166,7 @@ exec /bin/cat "$@"
                 valid = (valid and (parallel / 'WP-1/launched').exists()
                          and 'Wave 1 complete' in result.stdout
                          and 'Wave 2 blocked: dependency WP-1 of WP-2' in result.stderr)
-            if scenario in ('same-wave shared output', 'unordered shared output'):
+            if scenario in conflicting_outputs:
                 valid = valid and 'src/shared.py' in result.stderr and 'WP-1' in result.stderr and 'WP-2' in result.stderr
             if scenario == 'same-wave dependency':
                 valid = valid and 'WP-2 needs all dependencies in earlier waves' in result.stderr
