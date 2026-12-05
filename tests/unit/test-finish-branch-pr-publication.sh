@@ -463,7 +463,8 @@ for tree in ('skills', '.claude/skills', 'codex-skills'):
             cwd = primary if scenario == 'primary' else linked
             if scenario == 'nested linked':
                 cwd = linked / 'src'
-            result = subprocess.run(['bash', '-c', recipe + '\nprintf "completed\\n"'],
+            followup = '\ngit status --short || exit 23\npwd -P || exit 24\nprintf "completed\\n"'
+            result = subprocess.run(['bash', '-c', recipe + followup],
                                     cwd=cwd, env=env, text=True, capture_output=True, timeout=15)
             removed = scenario in ('clean linked', 'nested linked')
             refused = scenario in ('dirty linked', 'locked linked')
@@ -471,6 +472,8 @@ for tree in ('skills', '.claude/skills', 'codex-skills'):
             valid = (primary.exists() and sibling.exists() and linked.exists() != removed
                      and registered != removed and ('Worktree cleaned up' in result.stdout) == removed
                      and (result.returncode != 0) == refused and ('completed' not in result.stdout) == refused)
+            if removed:
+                valid = valid and str(primary.resolve()) in result.stdout.splitlines()
             if scenario == 'dirty linked':
                 valid = valid and (linked / 'src/source.txt').read_text() == 'keep this edit\n'
             if not valid:
