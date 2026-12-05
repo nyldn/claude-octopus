@@ -170,7 +170,8 @@ Keep the worktree while it contains any work you still need, including staged
 versions that differ from the files on disk. After a local merge the linked
 worktree may be on the base branch. Check the branch before committing any
 remaining edits. When the worktree is clean, unlocked, and has no index flags,
-you can retry the cleanup step independently of the completed branch operation.
+ask Octopus to resume at Finish Branch **Step 7: Cleanup (If Using Worktrees)**
+from that linked worktree if the branch operation already succeeded.
 
 ## Learned file hints and provider history
 
