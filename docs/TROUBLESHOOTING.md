@@ -154,32 +154,23 @@ again. If the branch moves during cleanup, Finish Branch keeps the branch
 and worktree so you can review the new commits.
 
 Finish Branch can remove a clean linked worktree when run from one of its
-subdirectories. If cleanup stops, go to the reported worktree root. To find
-index flags anywhere in that worktree, run `git ls-files -v` and look for
-entries starting with `S` or a lowercase letter. Keep the worktree if you need
-those flags, for example in a sparse checkout, or if it is locked.
+subdirectories. If cleanup stops, you can leave the worktree in place and
+return to it later. From the reported worktree root, inspect the reason:
 
-Save your local work before clearing any index flags. From the worktree root,
-clear an unneeded assume-unchanged flag with
-`git update-index --no-assume-unchanged -- path/to/file`. Clear an unneeded
-skip-worktree flag with `git update-index --no-skip-worktree -- path/to/file`.
-A lowercase `s` means both flags are set. Run both commands for that path if
-you no longer need either flag.
+- `git status --porcelain --untracked-files=normal --ignored` shows staged,
+  unstaged, untracked, and ignored paths. Inspect submodule changes inside
+  each submodule.
+- `git ls-files -v` shows `S` on skip-worktree entries and lowercase letters
+  on assume-unchanged entries. A lowercase `s` means both flags are set. These
+  flags can hide edits even when status is empty.
+- `git worktree list --porcelain` shows whether the linked worktree is locked.
+  Git can also refuse to remove a worktree with an initialized submodule.
 
-After a local merge, the linked worktree may be on the base branch. Commit edits
-you want to keep on a separate branch, or back them up outside the worktree.
-When backing up, preserve both staged and unstaged changes. Save the output of
-`git diff --cached --binary -- path/to/file` and `git diff --binary -- path/to/file`
-separately outside the worktree. A working-tree copy can miss edits that only
-exist in the index. Verify both backups before restoring the tracked path.
-Inspect untracked and ignored files, move any you need out of the worktree,
-and remove only files you have checked and can discard. Confirm that
-`git status --porcelain --untracked-files=normal --ignored` prints nothing and
-that `git ls-files -v` shows no remaining index flags before retrying cleanup.
-Keep a worktree with an initialized submodule if Git refuses to remove it.
-Preserve submodule edits from inside the submodule itself.
-If the branch operation already succeeded, resume at the Finish Branch cleanup
-step.
+Keep the worktree while it contains any work you still need, including staged
+versions that differ from the files on disk. After a local merge the linked
+worktree may be on the base branch. Check the branch before committing any
+remaining edits. When the worktree is clean, unlocked, and has no index flags,
+you can retry the cleanup step independently of the completed branch operation.
 
 ## Learned file hints and provider history
 
