@@ -384,18 +384,19 @@ def resume_artifacts(root, feature, entries):
 
 
 def resume(args):
+    project_root = os.path.abspath(args.root)
     choice = resolve(args)
     if choice.get('ambiguous') or choice.get('feature') is None:
-        return choice
-    with Root(os.path.abspath(args.root)) as root:
+        return {**choice, 'project_root': project_root}
+    with Root(project_root) as root:
         feature = choice['feature']
         _, item = manifest(root, feature)
         explicit_spec = choice['spec_path'] if args.explicit.endswith('.md') else None
         artifacts, warnings = resume_artifacts(root, feature, item.get('artifacts', {}))
         if explicit_spec is not None and artifacts.get('spec', {}).get('path') != explicit_spec:
             raise ValueError('the requested path must match the readable spec saved for this feature')
-        return {'schema_version': 1, 'feature': feature, 'feature_id': item['feature_id'], 'phase': item['phase'],
-                'artifacts': artifacts, 'authors': item['authors'], 'policy': item.get('policy'),
+        return {'schema_version': 1, 'project_root': project_root, 'feature': feature,
+                'feature_id': item['feature_id'], 'phase': item['phase'], 'artifacts': artifacts, 'authors': item['authors'], 'policy': item.get('policy'),
                 'clarifications': item.get('clarifications'), 'task_history': item.get('task_history'),
                 'task_completion': item.get('task_completion'), 'analysis': item.get('analysis'),
                 'complexity': item.get('complexity'),

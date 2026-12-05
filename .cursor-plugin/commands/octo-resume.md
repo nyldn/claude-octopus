@@ -22,9 +22,8 @@ or a transcript:
 ```bash
 OCTO_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
 PROJECT_ROOT="$(bash "$OCTO_ROOT/scripts/octo-state.sh" project_root)" || exit 1
-RESUME_CONTEXT="$(python3 "$OCTO_ROOT/scripts/helpers/feature-contract.py" resume \
-    --root "$PROJECT_ROOT" --explicit "<feature directory or spec path, empty when omitted>")" || exit 1
-jq -c --arg root "$PROJECT_ROOT" '. + {project_root: $root}' <<< "$RESUME_CONTEXT"
+python3 "$OCTO_ROOT/scripts/helpers/feature-contract.py" resume \
+    --root "$PROJECT_ROOT" --explicit "<feature directory or spec path, empty when omitted>" || exit 1
 ```
 
 An unambiguous feature recovers intent, decisions, open markers and stable completed/pending task IDs from the repository. Historical completion is context and needs fresh verification. Missing raw runtime files are expected. If several unrelated features exist, ask the user to select one; never choose by recency. Explicit Claude agent IDs retain transcript continuation.

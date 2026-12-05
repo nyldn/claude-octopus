@@ -508,6 +508,31 @@ for skill_file in "$RESUME_SKILL" "$GENERATED_RESUME_SKILL" "$CODEX_RESUME_SKILL
     fi
 done
 
+NO_JQ_BIN="$TEST_TMP_DIR/no-jq-bin"
+mkdir -p "$NO_JQ_BIN"
+for tool in bash git mktemp rm python3; do
+    ln -s "$(command -v "$tool")" "$NO_JQ_BIN/$tool"
+done
+saved_state_step="$(extract_first_bash_block "$RESUME_SKILL" '#### Step 1: Verify saved project state')"
+for resume_entry in "$RESUME_SKILL" "$GENERATED_RESUME_SKILL" "$CODEX_RESUME_SKILL" \
+    "$PROJECT_ROOT/commands/resume.md" "$PROJECT_ROOT/.cursor-plugin/commands/octo-resume.md"; do
+    label="${resume_entry#"$PROJECT_ROOT"/}"
+    feature_step="$(extract_first_bash_block "$resume_entry" '## Repository feature recovery')"
+    recipe="${feature_step/<feature directory or spec path, empty when omitted>/}"
+    test_case "$label can check saved state when jq is unavailable"
+    if project_output="$(run_as_session_shell "$NESTED_HOOK_DIR" "$HOOK_ROOT/home" \
+           env "PATH=$NO_JQ_BIN" "CLAUDE_PLUGIN_ROOT=$PROJECT_ROOT" \
+           /bin/bash -e -c "$recipe"$'\n'"$saved_state_step" 2>&1)" &&
+       [[ "${project_output##*$'\n'}" == 'Project state available' ]] &&
+       jq -e --arg root "$(cd "$HOOK_ROOT/project" && pwd -P)" \
+           '.project_root == $root and .feature == null' \
+           <<< "${project_output%$'\n'Project state available}" >/dev/null; then
+        test_pass
+    else
+        test_fail "saved state recovery without jq produced: $project_output"
+    fi
+done
+
 BROKEN_PROJECT="$TEST_TMP_DIR/broken-checkout"
 TRANSCRIPT_PLUGIN="$TEST_TMP_DIR/transcript-plugin"
 mkdir -p "$BROKEN_PROJECT" "$TRANSCRIPT_PLUGIN/scripts"
