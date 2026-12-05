@@ -142,10 +142,9 @@ Pipeline:
 ✅ Phase 4: Validation (accessibility, handoff specs)
 
 Providers:
-🔴 Codex CLI: [Available ✓ / Not installed ✗] — Implementation critique
-🟡 Antigravity CLI: [Available ✓ / Not installed ✗] — Ecosystem critique
-🧭 Antigravity CLI: [Available ✓ / Not installed ✗] — Additional external-model challenge
-🔵 Claude (Sonnet): Available ✓ — Design + independent critique
+🔴 Codex CLI: [Readiness from provider check] — Implementation critique
+🧭 Antigravity CLI: [Readiness from provider check] — Ecosystem critique
+🔵 Claude CLI: [Readiness from provider check] — Independent design variant
 
 Tools:
 🔍 BM25 Design Intelligence: [checking...]
@@ -206,22 +205,20 @@ python3 "$SEARCH_PY" "<user's product description>" --design-system \
 
 **Collect all search results before proceeding to Phase 2.**
 
-### STEP 4b: Design Shotgun Mode (Auto-Activated When 3+ Providers Available)
+### STEP 4b: Design Shotgun Mode
 
-**This step runs automatically when the provider check in Step 2 detected 3 or more available providers (counting Claude as always available).** When fewer than 3 providers are available, skip to Step 5 and use standard single-direction mode.
+This mode uses three independent advisory seats: Claude, Codex, and
+Antigravity. If any seat is unavailable or excluded by the provider allowlist,
+continue to Step 5 in standard single-direction mode.
 
-Dispatch the same design brief to multiple providers in parallel. Each provider generates an independent design direction without seeing the others' work.
-
-**Launch 3+ variant agents in parallel using the Agent tool with `run_in_background: true`:**
-
-Each agent receives:
+Give each provider the same brief:
 ```
 Design a visual direction for: [user's product description]
 Product type: [from Step 1]
 Stack: [from Step 1]
 Search context: [key findings from Step 4 BM25 searches]
 
-Produce:
+Return the design direction as text. Include:
 1. A style name (2-3 words, e.g., "Warm Minimalism", "Bold Industrial", "Cobalt Editorial")
 2. Primary color palette (3-5 colors with hex values)
 3. Font pairing (heading + body)
@@ -236,11 +233,47 @@ and do not default to Inter, Roboto, Space Grotesk, Fraunces, or Instrument Seri
 without a brief-tied reason.
 ```
 
-**Dispatch to different providers for maximum diversity:**
-- 🔴 Codex: implementation-pragmatic direction (what builds fast and scales)
-- 🧭 Antigravity: trend-aware direction (what's current in the design ecosystem)
-- 🔵 Claude: user-centered direction (what serves the audience best)
-- 🟤 OpenCode / 🟢 Copilot / 🟣 Qwen: additional variants if available
+Export `VARIANT_PROMPT` with the complete brief in the same shell that runs
+this block. It checks admission and launches the three provider routes in
+parallel. Use the provider label printed above each successful response to
+attribute it. A seat that fails to return a response contributes no variant.
+
+```bash
+if [ -n "${BASH_VERSION:-}" ]; then eval "$(cat)"; else env "OCTO_ALLOWED_PROVIDERS=${OCTO_ALLOWED_PROVIDERS:-}" bash -c "$(cat)"; fi <<'OCTO_BASH'
+(
+    plugin_root="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
+    source "$plugin_root/scripts/lib/provider-allowlist.sh" || exit 1
+    readiness="$(bash "$plugin_root/scripts/helpers/check-providers.sh")" || exit 1
+    providers=(claude codex agy)
+    for provider in "${providers[@]}"; do
+        if ! octo_provider_allowed "$provider" || ! grep -Fxq "$provider:available" <<< "$readiness"; then
+            printf 'Design Shotgun requires a ready and allowed %s seat.\n' "$provider" >&2
+            exit 0
+        fi
+    done
+    : "${VARIANT_PROMPT:?Set VARIANT_PROMPT to the complete design brief}"
+    variant_dir="$(mktemp -d "${TMPDIR:-/tmp}/octo-design-variants.XXXXXX")" || exit 1
+    trap 'rm -rf -- "$variant_dir"' EXIT
+    pids=()
+    for provider in "${providers[@]}"; do
+        OCTOPUS_CODEX_SANDBOX=read-only OCTOPUS_AGY_SANDBOX=on OCTOPUS_SPAWN_ROLE=advisor \
+            "$plugin_root/scripts/orchestrate.sh" \
+            spawn --response-file "$variant_dir/$provider.md" "$provider" "$VARIANT_PROMPT" >&2 &
+        pids+=("$!")
+    done
+    for index in "${!providers[@]}"; do
+        provider="${providers[index]}"
+        response_file="$variant_dir/$provider.md"
+        if wait "${pids[index]}" && [[ -s "$response_file" ]]; then
+            printf '\n### %s variant\n\n' "$provider"
+            cat "$response_file"
+        else
+            printf 'No completed variant from %s.\n' "$provider" >&2
+        fi
+    done
+)
+OCTO_BASH
+```
 
 **Collect completed variants and record the provider that returned each one.**
 Require a style name, palette, fonts, layout philosophy, and feel. If a result

@@ -379,6 +379,7 @@ cat > "$critique_fixture/plugin/scripts/orchestrate.sh" <<'EOF'
 set -euo pipefail
 [[ "$1" == spawn && "$2" == --response-file && "$5" == $'Design\nbrief' ]]
 [[ "$OCTOPUS_SPAWN_ROLE" == advisor && "$OCTOPUS_CODEX_SANDBOX" == read-only ]]
+[[ -z "${VARIANT_PROMPT:-}" || "$OCTOPUS_AGY_SANDBOX" == on ]]
 printf '%s\n' "$4" >> "$CRITIQUE_CALLS"
 printf 'response from %s\n' "$4" > "$3"
 printf 'launcher log\n'
@@ -387,6 +388,45 @@ EOF
 chmod +x "$critique_fixture/plugin/scripts/orchestrate.sh"
 printf '%s\n' codex > "$critique_fixture/config/provider-allowlist"
 printf '%s\n' agy > "$critique_fixture/config/provider-allowlist.fixture"
+
+mkdir -p "$critique_fixture/plugin/scripts/helpers"
+cat > "$critique_fixture/plugin/scripts/helpers/check-providers.sh" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' PROVIDER_CHECK_START 'claude:available' 'codex:available' \
+    "agy:$VARIANT_AGY_STATUS" 'commandcode:available' PROVIDER_CHECK_END
+EOF
+
+for ui_skill in "${UI_UX_DESIGNS[@]}" "$PROJECT_ROOT/codex-skills/octopus-ui-ux-design/SKILL.md"; do
+    variant_recipe=$(sed -n '/^### STEP 4b:/,/^### STEP 5:/p' "$ui_skill" | extract_bash_fence)
+    for variant_case in ready excluded degraded failed-seat; do
+        allowlist='claude codex agy commandcode'
+        readiness=available
+        failed_provider=''
+        expected_calls=$'agy\nclaude\ncodex'
+        expected_output=$'\n### claude variant\n\nresponse from claude\n\n### codex variant\n\nresponse from codex'
+        case "$variant_case" in
+            excluded) allowlist='claude codex commandcode'; expected_calls=''; expected_output='' ;;
+            degraded) readiness=degraded; expected_calls=''; expected_output='' ;;
+            failed-seat) failed_provider=agy ;;
+            ready) expected_output+=$'\n\n### agy variant\n\nresponse from agy' ;;
+        esac
+        calls="$critique_fixture/variant.calls"
+        : > "$calls"
+        test_case "${ui_skill#"$PROJECT_ROOT/"} dispatches actual variant seats ($variant_case)"
+        if [[ -n "$variant_recipe" ]] &&
+           result=$(TMPDIR="$critique_fixture/tmp" CLAUDE_PLUGIN_ROOT="" \
+               CODEX_PLUGIN_ROOT="$critique_fixture/plugin" OCTO_ALLOWED_PROVIDERS="$allowlist" \
+               OCTOPUS_AGY_SANDBOX=off VARIANT_AGY_STATUS="$readiness" VARIANT_PROMPT=$'Design\nbrief' \
+               CRITIQUE_CALLS="$calls" CRITIQUE_FAIL_PROVIDER="$failed_provider" \
+               bash -euc "$variant_recipe" 2>"$critique_fixture/stderr") &&
+           [[ "$(sort "$calls")" == "$expected_calls" && "$result" == "$expected_output" ]] &&
+           [[ -z "$(find "$critique_fixture/tmp" -name 'octo-design-variants.*' -print)" ]]; then
+            test_pass
+        else
+            test_fail "Unexpected variant dispatch: calls=$(sort "$calls"), output=${result:-}"
+        fi
+    done
+done
 
 for ui_skill in "${UI_UX_DESIGNS[@]}" "$PROJECT_ROOT/codex-skills/octopus-ui-ux-design/SKILL.md"; do
     critique_recipe=$(sed -n '/^### STEP 5b:/,/^### /p' "$ui_skill" | extract_bash_fence)
