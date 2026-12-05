@@ -449,21 +449,18 @@ report which branch refs were preserved.
 
 ### Step 7: Cleanup (If Using Worktrees)
 
-**For Options 1, 2, 4:** Check if in a worktree and clean up:
+**For Options 1, 2, 4:** After the selected operation succeeds, identify
+the current linked worktree and remove it only if Git accepts the removal.
+Keep dirty or locked worktrees and report Git's error.
 
 ```bash
-# Check if current directory is a worktree
-if git worktree list | grep -q "$(pwd)"; then
-  # Get worktree path
-  WORKTREE_PATH=$(pwd)
-  
-  # Switch to main worktree
-  cd $(git worktree list | head -1 | awk '{print $(1)}')
-  
-  # Remove the worktree
-  git worktree remove "$WORKTREE_PATH"
-  
-  echo "✅ Worktree cleaned up"
+WORKTREE_PATH=$(git rev-parse --show-toplevel) || { return 1 2>/dev/null || exit 1; }
+WORKTREE_GIT_DIR=$(git rev-parse --absolute-git-dir) || { return 1 2>/dev/null || exit 1; }
+COMMON_GIT_DIR=$(git rev-parse --path-format=absolute --git-common-dir) || { return 1 2>/dev/null || exit 1; }
+if [[ "$WORKTREE_GIT_DIR" != "$COMMON_GIT_DIR" ]]; then
+  git -C "$COMMON_GIT_DIR" --git-dir="$COMMON_GIT_DIR" worktree remove -- "$WORKTREE_PATH" ||
+    { return 1 2>/dev/null || exit 1; }
+  printf 'Worktree cleaned up: %s\n' "$WORKTREE_PATH"
 fi
 ```
 
