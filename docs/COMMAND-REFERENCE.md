@@ -1032,6 +1032,9 @@ In Codex, invoke the installed `$flow-parallel` skill for the same workflow.
   when the plan is missing, unreadable, or invalid, or when a work package lacks
   its instructions or launch script. Parallel keeps using the validated plan
   throughout execution.
+- Stops before dispatch when packages without an ordering dependency claim
+  overlapping output paths. Give the packages distinct outputs or declare the
+  dependency that orders their writes.
 - Each work package runs as a separate `claude -p` process with its own git worktree (v8.44.0+)
 - Worktrees with uncommitted changes or ignored files are retained. The
   worker's `agent.log` records the path and why cleanup kept it.

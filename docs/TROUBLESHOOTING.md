@@ -153,6 +153,12 @@ If the feature branch moves after review, review the new tip before trying
 again. If the branch moves during cleanup, Finish Branch keeps the branch
 and worktree so you can review the new commits.
 
+Finish Branch can remove a clean linked worktree when run from one of its
+subdirectories. If cleanup stops, use the reported path to inspect the
+worktree. Save any uncommitted or ignored files and check for
+`assume-unchanged` or `skip-worktree` entries before trying again. Git keeps
+locked worktrees in place.
+
 ## Learned file hints and provider history
 
 Heuristic file hints and provider history are scoped to the current Git
