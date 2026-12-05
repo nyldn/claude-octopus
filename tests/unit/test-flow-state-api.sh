@@ -1964,7 +1964,7 @@ if (
     [[ "$failures" -eq 0 && -L "$query_state/state.json" && ! -e "$query_state/state.json" ]]
 ); then test_pass; else test_fail "an unusable state file was treated as missing"; fi
 
-test_case "failed workflow phase publication restores project state under its writer lock"
+test_case "workflow phase entry preserves matching state on either side of the host rename"
 if (
     fixture="$TEST_TMP_DIR/phase-publication"
     mkdir -p "$fixture/project" "$fixture/bin" || exit 1
@@ -2003,6 +2003,10 @@ with open('.octo/.state-writer.lock', 'r+') as lock:
     else:
         raise SystemExit('fixture: project lock released before host publication')
 PYTHON
+    if [[ "${OCTO_TEST_PUBLISH_MODE:-}" == after-rename ]]; then
+        "$OCTO_REAL_PYTHON" "$@" || exit 1
+        printf '%s\n' 'fixture: injected failure after committing host rename'
+    fi
     exit 73
 fi
 exec "$OCTO_REAL_PYTHON" "$@"
@@ -2021,9 +2025,21 @@ PYTHON_SH
             cat "$fixture/failed"
             exit 1
         }
-    "$manager" set_current_workflow flow-develop develop --start-project-phase >/dev/null &&
-        [[ "$(grep -c 'Phase 3: \[in_progress\] Development' .octo/STATE.md)" == 1 ]] &&
-        jq -e '.current_workflow == "flow-develop" and .current_phase == "develop"' "$saved" >/dev/null
+    status=0
+    env "PATH=$fixture/bin:$PATH" OCTO_TEST_PUBLISH_MODE=after-rename \
+        "$manager" set_current_workflow flow-develop develop --start-project-phase \
+        > "$fixture/committed" 2>&1 || status=$?
+    if [[ "$status" != 0 ]] ||
+        ! grep -Fq 'fixture: injected failure after committing host rename' "$fixture/committed" ||
+        ! grep -Fq 'Updated STATE.md (phase=3, status=in_progress)' "$fixture/committed" ||
+        [[ "$(grep -c 'Phase 3: \[in_progress\] Development' .octo/STATE.md)" != 1 ]] ||
+        ! jq -e '.current_workflow == "flow-develop" and .current_phase == "develop"' "$saved" >/dev/null ||
+        [[ -n "$(find .octo "$OCTOPUS_WORKFLOW_STATE_DIR" -name '*.tmp.*' -print)" ]]; then
+        cat "$fixture/committed"
+        printf 'status=%s; Markdown phase=%s; host phase=%s\n' "$status" \
+            "$(sed -n 's/^\*\*Current Phase:\*\* //p' .octo/STATE.md)" "$(jq -r .current_phase "$saved")"
+        exit 1
+    fi
 ); then test_pass; else test_fail "a failed JSON publication split project and host phases or made retry unsafe"; fi
 
 test_summary

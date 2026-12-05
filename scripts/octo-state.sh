@@ -720,12 +720,17 @@ write_state_with_workflow_locked() (
     previous=$(mktemp "${STATE_FILE}.tmp.rollback.XXXXXX") || return 1
     trap '[[ "$keep_previous" == true ]] || rm -f -- "$previous"' EXIT
     cp -p -- "$STATE_FILE" "$previous" || return 1
+    # Keep the staged inode open so a failed publisher cannot hide an already
+    # committed rename. Both writer locks remain held during this check.
+    exec 8< "$staged" || return 1
 
     # Keep the recovery copy if the writer is interrupted during publication.
     keep_previous=true
     if output=$(write_state_locked --phase "$phase" --max-current-phase "$phase" \
-        --position "$position" --status in_progress) &&
-        publish_state_file "$staged" "$destination"; then
+        --position "$position" --status in_progress) && {
+        publish_state_file "$staged" "$destination" 8<&- ||
+            [[ ! -e "$staged" && ! -L "$destination" && "$destination" -ef /dev/fd/8 ]]
+    }; then
         keep_previous=false
         printf '%s\n' "$output"
     else
