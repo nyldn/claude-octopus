@@ -522,7 +522,7 @@ feature_workflow_resume_target() {
 
 # Recover repository artifacts before trying a provider transcript ID.
 feature_workflow_resume_command() {
-    local target="${1:-}" root recovery spec_path
+    local target="${1:-}" root recovery spec_path plan_path
     feature_workflow_resume_target "$target" || return 0
     root="$(feature_workflow_project_root)" || exit 1
     recovery="$(feature_contract_resume "$root" "$target")" || recovery='{}'
@@ -532,7 +532,8 @@ feature_workflow_resume_command() {
         feature_workflow_begin develop 'Resume repository feature' false || exit 1
         echo 'Recovered repository feature context. Historical completion needs fresh verification.'
         if jq -e '.artifacts.plan != null or .artifacts.tasks != null' <<< "$recovery" >/dev/null; then
-            tangle_develop "Resume the pending tasks in ${OCTOPUS_FEATURE}. ${2:-}" "${FEATURE_SOURCE_ROOT}/${FEATURE_SELECTED:+${FEATURE_SELECTED}/}plan.md"
+            plan_path="$(jq -r '.artifacts.plan.path // empty' <<< "$recovery")" || exit 1
+            tangle_develop "Resume the pending tasks in ${OCTOPUS_FEATURE}. ${2:-}" "${plan_path:+$root/$plan_path}"
         else
             grasp_define "Plan the existing repository specification in ${OCTOPUS_FEATURE}. ${2:-}"
         fi

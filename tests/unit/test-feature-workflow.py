@@ -1096,6 +1096,9 @@ grasp_define() {
     provider_prompt="$(feature_workflow_prompt define "$1")" || return 1
     printf '%s' "$provider_prompt"
 }
+tangle_develop() {
+    printf 'PLAN=%s\n' "${2:-}"
+}
 feature_workflow_resume_command "$@"
 printf 'TRANSCRIPT=%s\n' "$1"
 '''
@@ -1172,6 +1175,25 @@ printf 'TRANSCRIPT=%s\n' "$1"
                 rejected = self.run_resume_at_prompt(str(alternate))
                 self.assertEqual(rejected.returncode, 1, rejected.stdout)
                 self.assertNotIn('BOUND=', rejected.stdout)
+
+    def test_resume_dispatch_uses_the_saved_plan_path(self):
+        feature = 'specs/001-export'
+        spec_path = f'{feature}/spec.md'
+        plan_path = f'{feature}/implementation plan.md'
+        self.adapter('prepare', 'spec', 'export', spec_path)
+        self.adapter('save', 'spec', str(self.spec), 'claude', 'unknown', 'resume-plan', spec_path)
+        plan = self.base / 'plan.md'
+        plan.write_text('# Plan\nImplement FR-001.\n')
+        subprocess.run(['python3', str(REPO / 'scripts/helpers/feature-contract.py'),
+                        'publish', '--root', str(self.root), '--feature', feature,
+                        '--kind', 'plan', '--target', plan_path,
+                        '--input', str(plan), '--run-id', 'resume-plan'],
+                       capture_output=True, text=True, check=True)
+        (self.root / feature / 'plan.md').write_text('# Unselected default plan\n')
+
+        result = self.run_resume_at_prompt(spec_path)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f'PLAN={self.root / plan_path}\n', result.stdout)
 
     def test_explicit_spec_path_in_new_directory_persists_identity_at_prepare(self):
         target = '.tasks/_session/export/spec.md'
