@@ -155,9 +155,14 @@ and worktree so you can review the new commits.
 
 Finish Branch can remove a clean linked worktree when run from one of its
 subdirectories. If cleanup stops, use the reported path to inspect the
-worktree. Save any uncommitted or ignored files and check for
-`assume-unchanged` or `skip-worktree` entries before trying again. Git keeps
-locked worktrees in place.
+worktree. Save any local work you want to keep outside that worktree.
+Run `git ls-files -v` to inspect index flags. From the affected worktree,
+clear an unneeded flag for a specific path with
+`git update-index --no-assume-unchanged -- path/to/file` or
+`git update-index --no-skip-worktree -- path/to/file`. Check `git status`
+after clearing the flag and preserve any changes it reveals before retrying.
+Keep the worktree if you still need the flags, for example in a sparse checkout.
+Git keeps locked worktrees in place.
 
 ## Learned file hints and provider history
 
