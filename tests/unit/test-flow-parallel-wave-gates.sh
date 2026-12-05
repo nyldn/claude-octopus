@@ -19,11 +19,13 @@ root = Path(sys.argv[1])
 failures = []
 checks = 0
 conflicting_outputs = ('same-wave shared output', 'unordered shared output', 'symlinked shared output')
+file_directory_conflicts = ('file before nested output', 'nested output before file')
 bad_plans = ('missing WBS', 'malformed WBS', 'empty WBS', 'invalid wave',
              'duplicate package', 'same-wave dependency', 'invalid dependency list',
-             'unknown dependency', *conflicting_outputs)
+             'unknown dependency', *conflicting_outputs, *file_directory_conflicts)
 successful_plans = ('success', 'late success', 'legacy wave default', 'plan replaced after admission',
-                    'ordered shared output', 'transitively ordered shared output')
+                    'ordered shared output', 'transitively ordered shared output',
+                    'ordered file replacement', 'similar output names')
 for tree in ('.claude/skills', 'skills', 'codex-skills'):
     text = (root / tree / 'flow-parallel/SKILL.md').read_text()
     section = text.split('**Wave-based launch sequence:**', 1)[1]
@@ -106,6 +108,16 @@ exec /bin/cat "$@"
                     packages[1]['expected_outputs'] = ['src/bridge.py']
                     packages.append(dict(id='WP-3', wave=3, dependencies=['WP-2'],
                                          expected_outputs=['src/shared.py']))
+            if scenario in (*file_directory_conflicts, 'ordered file replacement', 'similar output names'):
+                paths = ['src/shared.py', 'src/shared.py/nested.py']
+                if scenario == 'nested output before file':
+                    paths.reverse()
+                if scenario == 'similar output names':
+                    paths[1] = 'src/shared.py.bak/nested.py'
+                for package, path in zip(packages, paths):
+                    package['expected_outputs'] = [path]
+                if scenario != 'ordered file replacement':
+                    packages[1]['dependencies'] = []
             for number in range(1, len(packages) + 1):
                 directory = parallel / f'WP-{number}'
                 directory.mkdir(parents=True)
@@ -168,6 +180,9 @@ exec /bin/cat "$@"
                          and 'Wave 2 blocked: dependency WP-1 of WP-2' in result.stderr)
             if scenario in conflicting_outputs:
                 valid = valid and 'src/shared.py' in result.stderr and 'WP-1' in result.stderr and 'WP-2' in result.stderr
+            if scenario in file_directory_conflicts:
+                valid = (valid and all(value in result.stderr for value in
+                         ('src/shared.py', 'src/shared.py/nested.py', 'WP-1', 'WP-2')))
             if scenario == 'same-wave dependency':
                 valid = valid and 'WP-2 needs all dependencies in earlier waves' in result.stderr
             if not valid:

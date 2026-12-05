@@ -607,8 +607,9 @@ Launch work packages in dependency waves. Wave 1 runs first; Wave 2 starts only 
 
 Before starting any worker, check the declared output files in the saved
 work breakdown. Two packages can share a file only when one depends on the
-other, directly or through another package. A later wave alone does not
-declare a dependency.
+other, directly or through another package. The same rule applies when one
+output file would occupy a directory needed by another output. A later wave
+alone does not declare a dependency.
 
 **Wave-based launch sequence:**
 
@@ -619,6 +620,7 @@ WBS_FILE=".octo/parallel/wbs.json"
 WAVE_PLAN=$(python3 - "$WBS_FILE" <<'WAVEPLAN'
 import json
 import os
+from pathlib import Path
 import re
 import sys
 
@@ -661,14 +663,20 @@ try:
             required.update(prerequisites[dependency])
         prerequisites[package_id] = required
         for path in sorted(outputs[package_id]):
-            owners = owners_by_output.setdefault(path, [])
-            for owner in owners:
-                if owner not in required:
+            owners_by_output.setdefault(path, []).append(package_id)
+
+    for path, owners in owners_by_output.items():
+        # Check path components so adjacent names such as lib and lib-old stay independent.
+        for output in (Path(path), *Path(path).parents):
+            for owner in owners_by_output.get(str(output), ()):
+                for package_id in owners:
+                    if (owner == package_id or owner in prerequisites[package_id]
+                            or package_id in prerequisites[owner]):
+                        continue
                     raise ValueError(
-                        f"{owner} and {package_id} both declare {os.path.relpath(path)!r} "
-                        "without a dependency between them"
+                        f"{owner} declares {os.path.relpath(output)!r} and {package_id} "
+                        f"declares {os.path.relpath(path)!r} without a dependency between them"
                     )
-            owners.append(package_id)
 except (OSError, KeyError, TypeError, ValueError) as error:
     sys.exit(f"Cannot launch Parallel workers: invalid work breakdown: {error}")
 
