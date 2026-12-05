@@ -174,10 +174,10 @@ or `git update-index --no-assume-unchanged -- path/to/file`. For a lowercase `s`
 entry, clear both unneeded flags. Check status again for newly visible edits.
 
 After a local merge the linked worktree may be on the base branch. Check the
-branch before committing any remaining edits. When the worktree is clean,
-unlocked, and has no index flags, ask Octopus to resume at Finish Branch
-**Step 7: Cleanup (If Using Worktrees)** from that linked worktree if the branch
-operation already succeeded.
+branch before committing any remaining edits. If the branch operation already
+succeeded, ask Octopus to resume at Finish Branch **Step 7: Cleanup (If Using
+Worktrees)** from the linked worktree once it is clean, unlocked, and free of
+index flags and initialized submodules. Keep the worktree if Git refuses removal.
 
 ## Learned file hints and provider history
 
