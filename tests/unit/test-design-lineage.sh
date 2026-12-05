@@ -277,13 +277,20 @@ for tree in skills .claude/skills codex-skills; do
             block { print }
         ' "$skill")
         [[ -n "$publish" ]] || exit 1
-        for destination in absent empty populated; do
+        for destination in absent empty populated cross-branch; do
             export MIGRATION_DIR="$store_parent/staging-$destination"
             scoped_dir="$store_parent/scope-$destination"
             mkdir "$MIGRATION_DIR" || exit 1
             cp -p "$designs_dir/$current" "$designs_dir/$older" "$MIGRATION_DIR/" || exit 1
-            if [[ "$destination" != absent ]]; then mkdir "$scoped_dir" || exit 1; fi
-            if [[ "$destination" == populated ]]; then
+            if [[ "$destination" == empty || "$destination" == populated ]]; then
+                mkdir "$scoped_dir" || exit 1
+            fi
+            if [[ "$destination" == cross-branch ]]; then
+                printf '%s\n' '---' 'branch: feature-auth' '---' > "$MIGRATION_DIR/$older"
+                if DESIGNS_DIR="$scoped_dir" bash -c "$publish" > "$HOME/migration.out" 2>&1; then exit 1; fi
+                grep -Fq 'different branches' "$HOME/migration.out" || exit 1
+                [[ ! -e "$scoped_dir" && -f "$MIGRATION_DIR/$current" && -f "$MIGRATION_DIR/$older" ]] || exit 1
+            elif [[ "$destination" == populated ]]; then
                 printf 'existing\n' > "$scoped_dir/.pending" || exit 1
                 if DESIGNS_DIR="$scoped_dir" bash -c "$publish" > "$HOME/migration.out" 2>&1; then exit 1; fi
                 [[ -f "$MIGRATION_DIR/$current" && -f "$MIGRATION_DIR/$older" ]] || exit 1

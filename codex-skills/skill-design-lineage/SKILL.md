@@ -47,8 +47,9 @@ designs into a new or empty store, pause design workflows for this checkout and
 have the user identify the complete revision chains that belong to it. Create a
 private temporary `MIGRATION_DIR` next to `DESIGNS_DIR`, outside the live store.
 Copy each selected file with `cp -p` to keep modification times and filenames.
-Verify that every selected file is present and trace each predecessor in staging
-before publishing. Keep the original files.
+Verify that every selected file is present before publishing. Publication checks
+all predecessor links in staging, including branch agreement when both designs
+name a branch. Keep the original files.
 
 Publish the validated directory in one rename. If either staging or publication
 fails, keep staging outside the live store. A store with existing files,
@@ -56,23 +57,8 @@ including hidden lock or draft files, requires manual reconciliation. Report
 the existing store and staging paths so the user can inspect them.
 
 ```bash
-python3 -I - "${MIGRATION_DIR:?}" "${DESIGNS_DIR:?}" <<'PY_PUBLISH' || exit 1
-import os
-from pathlib import Path
-import stat
-import sys
-
-staged, store = map(Path, sys.argv[1:])
-if staged == store or staged.parent != store.parent:
-    sys.exit("Design migration requires a separate staging directory next to the store.")
-try:
-    if not stat.S_ISDIR(staged.lstat().st_mode):
-        sys.exit("Design migration staging must be a directory.")
-    # POSIX rename can replace an empty directory, but refuses a populated one.
-    os.rename(staged, store)
-except OSError as error:
-    sys.exit(f"Could not publish staged designs at {store}: {error}. Staging remains at {staged}.")
-PY_PUBLISH
+OCTO_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
+python3 -I "$OCTO_ROOT/scripts/helpers/design-revisions.py" "${MIGRATION_DIR:?}" --publish-to "${DESIGNS_DIR:?}" || exit 1
 ```
 
 
@@ -406,82 +392,7 @@ before rerunning the read-only comparison.
 OCTO_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
 DESIGNS_DIR=$(bash "$OCTO_ROOT/scripts/helpers/design-storage-path.sh") || exit 1
 
-DRIFT_DESIGNS=$(python3 -I - "$DESIGNS_DIR" <<'PY_DRIFT'
-from pathlib import Path
-import stat
-import sys
-
-root = Path(sys.argv[1])
-designs, predecessors, branches, incomplete = [], {}, {}, []
-try:
-    candidates = sorted(path for path in root.iterdir() if path.match("*-design-*.md"))
-except FileNotFoundError:
-    candidates = []
-except OSError:
-    sys.exit(f"Revision chain selection incomplete: cannot list {str(root)!r}")
-
-for design in candidates:
-    try:
-        metadata = design.lstat()
-        if not stat.S_ISREG(metadata.st_mode) or "\n" in design.name:
-            raise ValueError("invalid design file")
-        # Decode one line at a time so unreadable body text does not hide
-        # otherwise readable revision links.
-        with design.open("rb") as document:
-            if document.readline().rstrip(b"\r\n") != b"---":
-                raise ValueError("missing frontmatter")
-            previous = []
-            branch_fields = []
-            for raw_line in document:
-                line = raw_line.decode("utf-8").rstrip("\r\n")
-                if line == "---":
-                    break
-                if line.startswith("supersedes:"):
-                    previous.append(line.split(":", 1)[1].strip())
-                elif line.startswith("branch:"):
-                    branch_fields.append(line.split(":", 1)[1].strip())
-            else:
-                raise ValueError("unclosed frontmatter")
-        if len(previous) > 1:
-            sys.exit(f"Revision chain selection incomplete: {design.name!r} has multiple supersedes fields.")
-        if len(branch_fields) > 1:
-            sys.exit(f"Revision chain selection incomplete: {design.name!r} has multiple branch fields.")
-        predecessors[design.name] = previous[0] if previous else ""
-        branches[design.name] = branch_fields[0] if branch_fields else ""
-        designs.append((metadata.st_mtime_ns, design.name))
-    except (OSError, ValueError):
-        incomplete.append(design.name)
-
-if incomplete:
-    for name in incomplete:
-        print(f"Incomplete: cannot read design metadata for {name!r}", file=sys.stderr)
-    sys.exit("Revision chain selection incomplete; no designs compared.")
-
-checked = set()
-for name in predecessors:
-    revision, chain = name, set()
-    while revision and revision not in checked:
-        if revision in chain:
-            sys.exit(f"Revision chain selection incomplete: cycle at {revision!r}.")
-        if revision not in predecessors:
-            sys.exit(f"Revision chain selection incomplete: missing predecessor {revision!r} in the chain for {name!r}.")
-        chain.add(revision)
-        revision = predecessors[revision]
-    checked.update(chain)
-
-for revision, predecessor in predecessors.items():
-    branch, predecessor_branch = branches[revision], branches.get(predecessor)
-    if branch and predecessor_branch and branch != predecessor_branch:
-        sys.exit(f"Revision chain selection incomplete: {revision!r} and {predecessor!r} name different branches.")
-
-superseded = set(predecessors.values())
-current = [name for _, name in sorted(designs, reverse=True) if name not in superseded]
-for name in current[:10]:
-    print(name)
-if len(current) > 10:
-    print(f"Drift check skipped {len(current) - 10} older designs", file=sys.stderr)
-PY_DRIFT
-) || exit 1
+DRIFT_DESIGNS=$(python3 -I "$OCTO_ROOT/scripts/helpers/design-revisions.py" "$DESIGNS_DIR") || exit 1
 printf '%s\n' "$DRIFT_DESIGNS"
 ```
 

@@ -1,0 +1,112 @@
+#!/usr/bin/env python3
+"""Read design revision heads or validate and publish a staged legacy store."""
+import argparse
+import os
+from pathlib import Path
+import stat
+import sys
+
+
+def read_metadata(design):
+    info = design.lstat()
+    if not stat.S_ISREG(info.st_mode) or "\n" in design.name:
+        raise ValueError("invalid design file")
+    fields = {}
+    # Read only frontmatter so an unreadable body cannot hide revision links.
+    with design.open("rb") as document:
+        if document.readline().rstrip(b"\r\n") != b"---":
+            raise ValueError("missing frontmatter")
+        for raw_line in document:
+            line = raw_line.decode("utf-8").rstrip("\r\n")
+            if line == "---":
+                return fields.get("supersedes", ""), fields.get("branch", ""), info.st_mtime_ns
+            key, separator, value = line.partition(":")
+            if not separator or key not in ("supersedes", "branch"):
+                continue
+            if key in fields:
+                raise ValueError(f"multiple {key} fields")
+            fields[key] = value.strip()
+    raise ValueError("unclosed frontmatter")
+
+
+def read_chains(root):
+    """Read and validate revision links before selecting or publishing designs."""
+    designs, predecessors, branches = [], {}, {}
+    try:
+        candidates = sorted(path for path in root.iterdir() if path.match("*-design-*.md"))
+    except FileNotFoundError:
+        candidates = []
+    except OSError:
+        sys.exit(f"Revision chain selection incomplete: cannot list {str(root)!r}")
+
+    incomplete = False
+    for design in candidates:
+        try:
+            predecessors[design.name], branches[design.name], mtime = read_metadata(design)
+            designs.append((mtime, design.name))
+        except (OSError, ValueError) as error:
+            print(f"Incomplete: cannot read design metadata for {design.name!r}: {error}", file=sys.stderr)
+            incomplete = True
+
+    if incomplete:
+        sys.exit("Revision chain selection incomplete; no designs compared.")
+
+    validate_links(predecessors, branches)
+    return designs, predecessors
+
+
+def validate_links(predecessors, branches):
+    checked = set()
+    for name in predecessors:
+        revision, chain = name, set()
+        while revision and revision not in checked:
+            if revision in chain:
+                sys.exit(f"Revision chain selection incomplete: cycle at {revision!r}.")
+            if revision not in predecessors:
+                sys.exit(f"Revision chain selection incomplete: missing predecessor {revision!r} in the chain for {name!r}.")
+            chain.add(revision)
+            revision = predecessors[revision]
+        checked.update(chain)
+
+    for revision, predecessor in predecessors.items():
+        branch, predecessor_branch = branches[revision], branches.get(predecessor)
+        if branch and predecessor_branch and branch != predecessor_branch:
+            sys.exit(f"Revision chain selection incomplete: {revision!r} and {predecessor!r} name different branches.")
+
+
+def print_heads(root):
+    designs, predecessors = read_chains(root)
+    superseded = set(predecessors.values())
+    current = [name for _, name in sorted(designs, reverse=True) if name not in superseded]
+    for name in current[:10]:
+        print(name)
+    if len(current) > 10:
+        print(f"Drift check skipped {len(current) - 10} older designs", file=sys.stderr)
+
+
+def publish(staged, store):
+    if staged == store or staged.parent != store.parent:
+        sys.exit("Design migration requires a separate staging directory next to the store.")
+    try:
+        if not stat.S_ISDIR(staged.lstat().st_mode):
+            sys.exit("Design migration staging must be a directory.")
+        read_chains(staged)
+        # POSIX rename can replace an empty directory, but refuses a populated one.
+        os.rename(staged, store)
+    except OSError as error:
+        sys.exit(f"Could not publish staged designs at {store}: {error}. Staging remains at {staged}.")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("directory", type=Path)
+    parser.add_argument("--publish-to", type=Path)
+    options = parser.parse_args()
+    if options.publish_to is None:
+        print_heads(options.directory)
+    else:
+        publish(options.directory, options.publish_to)
+
+
+if __name__ == "__main__":
+    main()
