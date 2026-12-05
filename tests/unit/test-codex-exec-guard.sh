@@ -119,6 +119,21 @@ else
     test_fail "expected Codex help requests to be allowed, denied:$denied"
 fi
 
+test_case "allows Codex app-server schema generators"
+denied=""
+for command in \
+    'codex app-server generate-json-schema --out schema' \
+    'codex app-server generate-ts --out bindings' \
+    'cd repo && codex app-server generate-ts --out bindings'; do
+    output="$(run_hook "$command")"
+    [[ -z "$output" ]] || denied="$denied [$command]"
+done
+if [[ -z "$denied" ]]; then
+    test_pass
+else
+    test_fail "expected app-server generators to be allowed, denied:$denied"
+fi
+
 test_case "still blocks bare Codex prompts and interactive entry points"
 allowed=""
 for command in \
@@ -131,6 +146,7 @@ for command in \
     'codex app' \
     'codex cloud' \
     'codex app-server' \
+    'codex app-server --listen stdio' \
     'codex -- --help' \
     'codex -- -h'; do
     output="$(run_hook "$command")"
