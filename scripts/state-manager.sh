@@ -445,16 +445,20 @@ atomic_write() {
     }
 }
 
-publish_state_with_project_phase() {
-    local state_tool="$1" phase="$2" position="$3" project_dir
+publish_state_with_project_phase() (
+    local state_tool="$1" phase="$2" position="$3" staged="$4" destination="$5" project_dir
     project_dir=$("$state_tool" project_root) || return 1
-    (
-        cd -- "$project_dir" || exit 1
-        "$state_tool" update_state --phase "$phase" --max-current-phase "$phase" \
-            --position "$position" --status in_progress
-    ) || return 1
-    publish_state_file "$4" "$5"
-}
+    [[ "$staged" == /* ]] || staged="$PWD/$staged"
+    [[ "$destination" == /* ]] || destination="$PWD/$destination"
+    cd -- "$project_dir" || return 1
+    # Load the project writer in this subshell. Its child receives only the
+    # host publication function and the already staged JSON paths.
+    export -f publish_state_file
+    # shellcheck source=scripts/octo-state.sh
+    source "$state_tool"
+    [[ ! -L "$OCTO_DIR" ]] || error "Project state directory must not be a symlink"
+    with_project_state_lock write_state_with_workflow_locked "$phase" "$position" "$staged" "$destination"
+)
 
 handoff_path() {
     if [[ -n "${OCTOPUS_WORKFLOW_STATE_DIR:-}" ]]; then

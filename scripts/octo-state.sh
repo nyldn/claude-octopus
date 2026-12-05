@@ -135,10 +135,10 @@ atomic_write() {
     local temp_file="${target_file}.tmp.$$"
     
     # Ensure directory exists
-    mkdir -p "$(dirname "$target_file")"
+    mkdir -p "$(dirname "$target_file")" || return 1
     
-    # Write to temp file
-    echo "$content" > "$temp_file"
+    # Callers may handle publication failure explicitly under the writer lock.
+    printf '%s\n' "$content" > "$temp_file" || return 1
     
     # Verify temp file was written
     if [[ ! -f "$temp_file" ]]; then
@@ -707,9 +707,36 @@ $history
 EOF
 )
     
-    atomic_write "$STATE_FILE" "$new_content"
+    atomic_write "$STATE_FILE" "$new_content" || return 1
     success "Updated STATE.md (phase=$new_phase, status=$new_status)"
 }
+
+# Internal phase entry used by state-manager.sh, with both writer locks held.
+write_state_with_workflow_locked() (
+    local phase="$1" position="$2" staged="$3" destination="$4" previous output status
+    local keep_previous=false
+    [[ ! -L "$OCTO_DIR" && -f "$STATE_FILE" && ! -L "$STATE_FILE" ]] ||
+        error "Project phase entry requires a regular STATE.md"
+    previous=$(mktemp "${STATE_FILE}.tmp.rollback.XXXXXX") || return 1
+    trap '[[ "$keep_previous" == true ]] || rm -f -- "$previous"' EXIT
+    cp -p -- "$STATE_FILE" "$previous" || return 1
+
+    # Keep the recovery copy if the writer is interrupted during publication.
+    keep_previous=true
+    if output=$(write_state_locked --phase "$phase" --max-current-phase "$phase" \
+        --position "$position" --status in_progress) &&
+        publish_state_file "$staged" "$destination"; then
+        keep_previous=false
+        printf '%s\n' "$output"
+    else
+        status=$?
+        if ! cmp -s "$previous" "$STATE_FILE" && ! publish_state_file "$previous" "$STATE_FILE"; then
+            error "Project state rollback failed. The previous state is saved at $PWD/$previous"
+        fi
+        keep_previous=false
+        return "$status"
+    fi
+)
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # UPDATE_PHASE

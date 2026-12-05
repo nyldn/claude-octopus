@@ -1964,4 +1964,66 @@ if (
     [[ "$failures" -eq 0 && -L "$query_state/state.json" && ! -e "$query_state/state.json" ]]
 ); then test_pass; else test_fail "an unusable state file was treated as missing"; fi
 
+test_case "failed workflow phase publication restores project state under its writer lock"
+if (
+    fixture="$TEST_TMP_DIR/phase-publication"
+    mkdir -p "$fixture/project" "$fixture/bin" || exit 1
+    cd "$fixture/project" || exit 1
+    unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE OCTOPUS_STATE_PROJECT_ROOT
+    git init -q || exit 1
+    export OCTOPUS_WORKFLOW_STATE_DIR="$fixture/host"
+    OCTO_REAL_PYTHON="$(command -v python3)" || exit 1
+    export OCTO_REAL_PYTHON
+    manager="$PROJECT_ROOT/scripts/state-manager.sh"
+    "$STATE" init_project >/dev/null &&
+        "$STATE" update_state --phase 2 --status complete --position Definition >/dev/null &&
+        "$manager" init_state >/dev/null &&
+        "$manager" set_current_workflow flow-define define >/dev/null || exit 1
+    chmod 640 .octo/STATE.md || exit 1
+    cp .octo/STATE.md "$fixture/before.md" || exit 1
+    saved="$OCTOPUS_WORKFLOW_STATE_DIR/state.json"
+    cp "$saved" "$fixture/before.json" || exit 1
+    cat > "$fixture/bin/python3" <<'PYTHON_SH'
+#!/usr/bin/env bash
+if [[ "$#" == 4 && "$1" == -I && "$2" == - &&
+      "$3" == "$OCTOPUS_WORKFLOW_STATE_DIR/state.json".tmp.* &&
+      "$4" == "$OCTOPUS_WORKFLOW_STATE_DIR/state.json" ]]; then
+    "$OCTO_REAL_PYTHON" -I - <<'PYTHON'
+import fcntl
+from pathlib import Path
+
+state = Path('.octo/STATE.md')
+if '**Current Phase:** 3' not in state.read_text():
+    raise SystemExit('fixture: project phase did not reach Develop')
+with open('.octo/.state-writer.lock', 'r+') as lock:
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        print('fixture: project lock held and final host publication refused')
+    else:
+        raise SystemExit('fixture: project lock released before host publication')
+PYTHON
+    exit 73
+fi
+exec "$OCTO_REAL_PYTHON" "$@"
+PYTHON_SH
+    chmod +x "$fixture/bin/python3" || exit 1
+    if env "PATH=$fixture/bin:$PATH" "$manager" set_current_workflow flow-develop develop --start-project-phase \
+        > "$fixture/failed" 2>&1; then
+        exit 1
+    fi
+    grep -Fq 'fixture: project lock held and final host publication refused' "$fixture/failed" &&
+        ! grep -q 'SUCCESS:' "$fixture/failed" &&
+        cmp -s "$fixture/before.md" .octo/STATE.md &&
+        cmp -s "$fixture/before.json" "$saved" &&
+        python3 -I -c 'from stat import S_IMODE; from pathlib import Path; assert S_IMODE(Path(".octo/STATE.md").stat().st_mode) == 0o640' &&
+        [[ -z "$(find .octo "$OCTOPUS_WORKFLOW_STATE_DIR" -name '*.tmp.*' -print)" ]] || {
+            cat "$fixture/failed"
+            exit 1
+        }
+    "$manager" set_current_workflow flow-develop develop --start-project-phase >/dev/null &&
+        [[ "$(grep -c 'Phase 3: \[in_progress\] Development' .octo/STATE.md)" == 1 ]] &&
+        jq -e '.current_workflow == "flow-develop" and .current_phase == "develop"' "$saved" >/dev/null
+); then test_pass; else test_fail "a failed JSON publication split project and host phases or made retry unsafe"; fi
+
 test_summary
