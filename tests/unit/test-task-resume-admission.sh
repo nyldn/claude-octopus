@@ -63,6 +63,8 @@ class ResumeAdmission(unittest.TestCase):
             ('start refused', [before[2]], 'in_progress', 'later', 'could not start'),
             ('completion not recorded', before, 'unrecorded:completed', None, 'could not confirm completion'),
             ('start not recorded', [before[2]], 'unrecorded:in_progress', 'later', 'could not confirm start'),
+            ('retry after missing start readback', [before[2]], 'lost-readback', 'later',
+             'completion has not been confirmed'),
         ]
         for entry in entries:
             section = entry.read_text().split('### 4. Proceeding to Next Steps', 1)[1]
@@ -74,7 +76,14 @@ class ResumeAdmission(unittest.TestCase):
                     harness += f'const refused = {json.dumps(refused)};\n'
                     harness += '''const updates = [], messages = [];
 let state = before;
-const TaskList = () => state;
+let loseReadback = false;
+const TaskList = () => {
+  if (loseReadback) {
+    loseReadback = false;
+    throw new Error('Task list unavailable');
+  }
+  return state;
+};
 const TaskUpdate = change => {
   updates.push(change);
   if (change.status === refused) return { success: false };
@@ -83,12 +92,15 @@ const TaskUpdate = change => {
     state = [{ ...before[0], status: 'completed' }, ...after];
   } else {
     state = state.map(task => task.id === change.taskId ? { ...task, status: change.status } : task);
+    loseReadback = refused === 'lost-readback';
   }
   return { success: true };
 };
 const console = {log: text => messages.push(text)};
 '''
-                    harness += 'try {\n' + '\n'.join(recipes) + '\n} catch (error) { messages.push(error.message); }\n'
+                    harness += 'function proceed(confirmedCompletedTaskId) {\ntry {\n'
+                    harness += '\n'.join(recipes) + '\n} catch (error) { messages.push(error.message); }\n}\n'
+                    harness += "proceed('current');\nif (refused === 'lost-readback') proceed('');\n"
                     harness += '\nprocess.stdout.write(JSON.stringify({updates, messages}));\n'
                     result = subprocess.run(['node', '-e', harness], capture_output=True, text=True, timeout=10)
                     self.assertEqual(result.returncode, 0, result.stderr)

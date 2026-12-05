@@ -299,9 +299,17 @@ if (currentTask) {
 
 #### Step 2: Complete Current and Move Forward
 
+Check that the current task's work meets its acceptance criteria, or obtain
+the user's confirmation that it is complete. Set `confirmedCompletedTaskId`
+to that task's ID only when you have completion evidence. If the task is
+unfinished or its state is uncertain, resume it or report what blocks it.
+
 ```javascript
 // Completing the current task can unblock a dependent task.
 if (currentTask) {
+  if (typeof confirmedCompletedTaskId === 'undefined' || confirmedCompletedTaskId !== currentTask.id) {
+    throw new Error(`Completion has not been confirmed for task ${currentTask.id}.`)
+  }
   const completion = TaskUpdate({
     taskId: currentTask.id,
     status: 'completed'
@@ -349,7 +357,9 @@ if (nextTask) {
 
 Begin work only if the refreshed list confirms the task is `in_progress`.
 If a task update fails or its new status cannot be confirmed, report the failure
-and stop. If all pending tasks are blocked, report the blockers and stop.
+and stop. On retry, an `in_progress` task still needs evidence that its work is
+complete before it can be marked complete. If all pending tasks are blocked,
+report the blockers and stop.
 
 ---
 
