@@ -532,12 +532,21 @@ read_current_phase_at_most() {
     printf '%s\n' "$phase"
 }
 
-write_state() {
-    [[ -f "$STATE_FILE" ]] || error "State file not found. Run 'init_project' first."
+with_project_state_lock() {
     local script_dir
     script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P) || return 1
-    python3 -I "$script_dir/helpers/project-state-lock.py" "$OCTO_DIR/.state-writer.lock" \
-        "$BASH" -c 'source "$1"; shift; write_state_locked "$@"' _ "$script_dir/octo-state.sh" "$@"
+    local -a writer=(python3 -I "$script_dir/helpers/project-state-lock.py" "$OCTO_DIR/.state-writer.lock"
+        "$BASH" -c 'source "$1"; shift; "$@"' _ "$script_dir/octo-state.sh" "$@")
+    if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+        # Deliver signals to the locked writer at the original CLI PID.
+        exec "${writer[@]}"
+    fi
+    "${writer[@]}"
+}
+
+write_state() {
+    [[ -f "$STATE_FILE" ]] || error "State file not found. Run 'init_project' first."
+    with_project_state_lock write_state_locked "$@"
 }
 
 write_state_locked() {
@@ -768,10 +777,24 @@ get_phase_status() {
     fi
 }
 
-# Keep cancellation in the public CLI process before it can replace the roadmap.
 update_roadmap() {
-    [[ $# -eq 2 && "$1" == "--from-synthesis" ]] || error "Usage: update_roadmap --from-synthesis <file>"
-    local source_file="$2" content_bytes temp_file roadmap_mode
+    if [[ $# -eq 4 && "$1" == "--from-synthesis" && "$3" == "--max-current-phase" ]]; then
+        [[ -f "$STATE_FILE" ]] || error "State file not found. Run 'init_project' first."
+        with_project_state_lock update_roadmap_locked "$2" "$4"
+    elif [[ $# -eq 2 && "$1" == "--from-synthesis" ]]; then
+        import_roadmap "$2"
+    else
+        error "Usage: update_roadmap --from-synthesis <file> [--max-current-phase <N>]"
+    fi
+}
+
+update_roadmap_locked() {
+    read_current_phase_at_most "$2" >/dev/null || return 1
+    import_roadmap "$1"
+}
+
+import_roadmap() {
+    local source_file="$1" content_bytes temp_file roadmap_mode cleanup
     [[ ! -L "$ROADMAP_FILE" ]] || error "Roadmap file must not be a symlink"
     [[ -f "$ROADMAP_FILE" ]] || error "Roadmap file not found. Run 'init_project' first."
     roadmap_mode=$(stat -c '%a' "$ROADMAP_FILE" 2>/dev/null || stat -f '%Lp' "$ROADMAP_FILE" 2>/dev/null) || error "Failed to read roadmap permissions"
@@ -784,7 +807,9 @@ update_roadmap() {
         error "Synthesis contains reserved roadmap markers"
     fi
     temp_file=$(mktemp "${ROADMAP_FILE}.tmp.XXXXXX") || error "Failed to allocate temporary roadmap"
-    trap 'rm -f -- "$temp_file"' EXIT
+    # EXIT can run after Bash has unwound this function's local variables.
+    printf -v cleanup 'rm -f -- %q' "$temp_file"
+    trap "$cleanup" EXIT
     trap 'exit 130' INT
     trap 'exit 143' TERM
     trap 'exit 129' HUP
@@ -1003,6 +1028,7 @@ Commands:
   get_phase_status <phase>           Read current or recorded phase status, or unknown
   update_roadmap --from-synthesis <file>
                                      Import at most 1 MiB without replacing phase plans
+                                     --max-current-phase <N>  Reject a later phase under the writer lock
 
   update_project [options]           Replace one PROJECT.md section atomically
                                      --section <name>   vision, requirements, constraints, decisions

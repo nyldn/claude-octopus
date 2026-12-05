@@ -386,9 +386,26 @@ PY
     fi
 }
 
-# Atomic write helper (prevents corruption)
+publish_state_file() {
+    python3 -I - "$1" "$2" <<'PYPUBLISH'
+import os
+import sys
+
+try:
+    os.replace(*sys.argv[1:])
+except OSError as exc:
+    sys.exit(f"ERROR: Could not publish workflow state: {exc}")
+PYPUBLISH
+}
+
+# A custom publisher receives the staged file and destination after validation
+# and backup, while the caller still holds the host state writer lock.
 atomic_write() {
-    local content="$1" corrupt_state="${2:-false}" temp_file archived_state=""
+    local content="$1" corrupt_state="${2:-false}" temp_file archived_state="" publication_status
+    local -a publisher=(publish_state_file)
+    if [[ $# -gt 2 ]]; then
+        publisher=("${@:3}")
+    fi
     if [[ "$corrupt_state" != true && -f "$STATE_FILE" && ( -e "$BACKUP_FILE" || -L "$BACKUP_FILE" ) ]]; then
         if [[ -L "$BACKUP_FILE" || ! -f "$BACKUP_FILE" ]]; then
             printf 'ERROR: State backup destination is not a regular file: %s\n' "$BACKUP_FILE" >&2
@@ -417,22 +434,34 @@ atomic_write() {
         rm -f "$temp_file"
         return 1
     fi
-    if ! python3 -I - "$temp_file" "$STATE_FILE" <<'PYPUBLISH'
-import os
-import sys
-
-try:
-    os.replace(*sys.argv[1:])
-except OSError as exc:
-    sys.exit(f"ERROR: Could not publish workflow state: {exc}")
-PYPUBLISH
-    then
+    "${publisher[@]}" "$temp_file" "$STATE_FILE" || {
+        publication_status=$?
         rm -f "$temp_file"
         # A retry needs only the original if publication left it in place.
         if [[ -n "$archived_state" ]] && cmp -s "$STATE_FILE" "$archived_state"; then
             rm -f "$archived_state"
         fi
-        return 1
+        return "$publication_status"
+    }
+}
+
+publish_state_with_project_phase() {
+    local state_tool="$1" phase="$2" position="$3" project_dir
+    project_dir=$("$state_tool" project_root) || return 1
+    (
+        cd -- "$project_dir" || exit 1
+        "$state_tool" update_state --phase "$phase" --max-current-phase "$phase" \
+            --position "$position" --status in_progress
+    ) || return 1
+    publish_state_file "$4" "$5"
+}
+
+handoff_path() {
+    if [[ -n "${OCTOPUS_WORKFLOW_STATE_DIR:-}" ]]; then
+        # An explicit directory is already stable and remains authoritative.
+        printf '%s\n' "$STATE_DIR/discovery-handoff.json"
+    else
+        python3 "$(dirname "${BASH_SOURCE[0]}")/helpers/discovery-handoff.py" "${1:-locate}" "$(resolve_octopus_workspace)" "$STATE_FILE"
     fi
 }
 
@@ -440,6 +469,26 @@ PYPUBLISH
 set_current_workflow() (
     local workflow="$1"
     local phase="${2:-null}"
+    local project_phase position script_dir discovery_record
+    local -a publisher=(publish_state_file)
+
+    if [[ $# -gt 2 ]]; then
+        script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P) || return 1
+        if [[ $# -eq 3 && "$3" == "--start-project-phase" ]]; then
+            case "$workflow:$phase" in
+                flow-define:define) project_phase=2; position="Definition" ;;
+                flow-develop:develop) project_phase=3; position="Development" ;;
+                flow-deliver:deliver) project_phase=4; position="Delivery" ;;
+                *) error "No project phase start for workflow '$workflow', phase '$phase'" ;;
+            esac
+            publisher=(publish_state_with_project_phase "$script_dir/octo-state.sh" "$project_phase" "$position")
+        elif [[ $# -eq 4 && "$3" == "--start-discovery" && "$workflow:$phase" == "flow-discover:discover" ]]; then
+            discovery_record=$(handoff_path locate-nowait) || return $?
+            publisher=(python3 -I "$script_dir/helpers/discovery-handoff.py" start "$discovery_record" "$4")
+        else
+            error "Usage: set_current_workflow <workflow> [phase] [--start-project-phase | --start-discovery RUN]"
+        fi
+    fi
 
     state_writer_lock || return 1
 
@@ -447,7 +496,7 @@ set_current_workflow() (
     updated=$(read_state | jq --arg workflow "$workflow" --arg phase "$phase" \
         '.current_workflow = $workflow | .current_phase = $phase') || return 1
 
-    atomic_write "$updated" || return 1
+    atomic_write "$updated" false "${publisher[@]}" || return $?
     success "Set current workflow to '$workflow', phase to '$phase'"
 )
 
@@ -616,11 +665,17 @@ get_decisions() {
         return
     fi
 
-    if [ "$phase" = "all" ]; then
-        read_state | jq -r '.decisions'
-    else
-        read_state | jq -r --arg phase "$phase" '.decisions[] | select(.phase == $phase)'
-    fi
+    read_state | jq -r --arg phase "$phase" '
+        .decisions
+        | if . == null then []
+          elif type != "array" then error("Expected a workflow decision array")
+          elif any(.[]; type != "object" or (.decision | type) != "string") then
+              error("Expected workflow decision objects with string decision text")
+          elif any(.[]; .phase != null and (.phase | type) != "string") then
+              error("Expected saved workflow decision phases to be text")
+          else . end
+        | if $phase == "all" then . else .[] | select(.phase == $phase) end
+    '
 }
 
 # Get active blockers
@@ -847,12 +902,7 @@ main() {
             printf '%s\n' "$STATE_FILE"
             ;;
         handoff_path)
-            if [[ -n "${OCTOPUS_WORKFLOW_STATE_DIR:-}" ]]; then
-                # An explicit directory is already stable and remains authoritative.
-                printf '%s\n' "$STATE_DIR/discovery-handoff.json"
-            else
-                python3 "$(dirname "${BASH_SOURCE[0]}")/helpers/discovery-handoff.py" locate "$(resolve_octopus_workspace)" "$STATE_FILE"
-            fi
+            handoff_path
             ;;
         get_current_phase)
             get_current_phase
@@ -910,6 +960,9 @@ Commands:
   handoff_path                                Resolve stable discovery state, adopting legacy records
   get_current_workflow                        Get current workflow
   set_current_workflow <workflow> [phase]     Set current workflow and phase
+      [--start-project-phase]                Also start required Define, Develop or Deliver Markdown
+      [--start-discovery RUN]                 Prepare opted-in Discovery under its handoff lock
+                                             Exit 75 if the handoff is busy. Retry the same run.
   write_decision <phase> <decision> <rationale> [commit]
                                               Record a decision
   write_blocker <description> <phase> [status]

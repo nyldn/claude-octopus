@@ -1,18 +1,3 @@
-## Pre-Discovery: Optional Project Persistence
-
-Workflow state is stored in the host workspace by default. Only create the
-project-local `.octo/` lifecycle artifacts when the user explicitly opts in by
-setting `OCTOPUS_PROJECT_PERSISTENCE=true`.
-
-```bash
-# Restore the literal OCTO_ROOT and RUN_ID emitted by the new-run bootstrap.
-if [[ "${OCTOPUS_PROJECT_PERSISTENCE:-false}" == "true" ]]; then
-  HANDOFF_STATE_FILE=$("${OCTO_ROOT:?}/scripts/state-manager.sh" handoff_path) || exit 1
-  python3 "$OCTO_ROOT/scripts/helpers/discovery-handoff.py" prepare "$HANDOFF_STATE_FILE" "${RUN_ID:?Restore the discovery run ID}" || exit 1
-fi
-```
-
-
 ## Native Plan Mode Compatibility (v7.23.0+)
 
 **IMPORTANT:** claude-octopus workflows are designed to persist across context clearing.
@@ -127,19 +112,41 @@ Provider Availability:
 ### STEP 3: Read Prior State (MANDATORY - State Management)
 
 **Before executing the workflow, read any prior context:**
+Restore the literal `OCTO_ROOT` and `RUN_ID` from bootstrap. If setup fails,
+stop and mark this handoff failed if it still belongs to this run. If the
+handoff is busy, retry this step with the same run ID after it finishes. When
+`OCTOPUS_PROJECT_PERSISTENCE=true`, save the host phase only after the current
+run has successfully started project Markdown.
 
 ```bash
-# Initialize state if needed
-"${OCTO_ROOT:?}/scripts/state-manager.sh" init_state
+state_manager="${OCTO_ROOT:?}/scripts/state-manager.sh"
+workflow_args=(flow-discover discover)
+if [[ "${OCTOPUS_PROJECT_PERSISTENCE:-false}" == true ]]; then
+  workflow_args+=(--start-discovery "${RUN_ID:?Restore the discovery run ID}")
+fi
 
-# Set current workflow
-"${OCTO_ROOT:?}/scripts/state-manager.sh" set_current_workflow "flow-discover" "discover"
+# Read saved decisions before initialization can replace corrupt state.
+setup_status=0
+if ! prior_decisions=$("$state_manager" get_decisions all) ||
+   ! "$state_manager" init_state ||
+   ! prior_state=$("$state_manager" read_state) ||
+   ! prior_context=$(jq -r '.context' <<< "$prior_state"); then
+  setup_status=1
+else
+  "$state_manager" set_current_workflow "${workflow_args[@]}" || setup_status=$?
+fi
 
-# Get prior decisions (if any)
-prior_decisions=$("${OCTO_ROOT:?}/scripts/state-manager.sh" get_decisions "all")
-
-# Get context from previous phases
-prior_context=$("${OCTO_ROOT:?}/scripts/state-manager.sh" read_state | jq -r '.context')
+# A busy handoff can be retried. Leave it running and skip terminal cleanup.
+if [[ "$setup_status" -eq 75 ]]; then
+  exit "$setup_status"
+fi
+if [[ "$setup_status" -ne 0 ]]; then
+  if [[ -n "${RUN_ID:-}" ]] && HANDOFF_STATE_FILE=$("$state_manager" handoff_path); then
+    python3 "$OCTO_ROOT/scripts/helpers/discovery-handoff.py" fail-setup "$HANDOFF_STATE_FILE" "$RUN_ID" ||
+      printf '%s\n' 'Could not mark the discovery setup failed.' >&2
+  fi
+  exit "$setup_status"
+fi
 
 # Display what you found (if any)
 if [[ "$prior_decisions" != "[]" && "$prior_decisions" != "null" ]]; then

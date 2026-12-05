@@ -64,34 +64,6 @@ Two or more spec/plan/tasks artifacts trigger deterministic analysis automatical
 
 Use stable task IDs and metadata when present. The parent resolves paths, dependencies and current Git state at every wave. A hint cannot grant concurrency or permit overwriting user changes. Legacy inputs retain their existing planner and execution path.
 
-## Pre-Development: State Check
-
-If the project root has Markdown state, check it before starting development:
-1. Read `.octo/STATE.md` to verify Define phase complete
-2. Mark phase 3 in progress. Stop if the update fails or the state already
-   records a later phase.
-
-```bash
-project_state_tool="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/octo-state.sh"
-project_dir=$("$project_state_tool" project_root) || exit 1
-cd -- "$project_dir" || exit 1
-# Verify Define phase is complete
-if [[ -f ".octo/STATE.md" ]]; then
-  define_status=$("$project_state_tool" get_phase_status 2)
-  if [[ "$define_status" != "complete" ]]; then
-    echo "⚠️ Warning: Define phase not marked complete. Consider running definition first."
-  fi
-
-  "$project_state_tool" update_state \
-    --phase 3 \
-    --max-current-phase 3 \
-    --position "Development" \
-    --status "in_progress" || exit 1
-fi
-```
-
----
-
 ## ⚠️ EXECUTION CONTRACT (MANDATORY - CANNOT SKIP)
 
 This skill uses **ENFORCED execution mode**. You MUST follow this exact sequence.
@@ -218,20 +190,61 @@ Provider Availability:
 ### STEP 3: Read Prior State (MANDATORY - State Management)
 
 **Before executing the workflow, read any prior context:**
+Resolve the project root and validate saved decisions and prior context before
+updating the phase. Projects with persistence enabled, project state, or a
+roadmap require a regular `.octo/STATE.md`. Stop if its phase cannot be verified
+or updated. A later project phase is preserved. Resolve host state from the
+original invocation directory and keep that selection through phase entry.
+Run the Markdown update in the checked project directory. Retain the
+`DEVELOP_WORKFLOW_STATE_DIR` printed below for Steps 4 and 6.
 
 ```bash
-# Initialize state if needed
-"${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/state-manager.sh" init_state
+plugin_root="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
+project_state_tool="$plugin_root/scripts/octo-state.sh"
+state_manager="$plugin_root/scripts/state-manager.sh"
+project_dir=$("$project_state_tool" project_root) || exit 1
+project_state="$project_dir/.octo/STATE.md"
+project_roadmap="$project_dir/.octo/ROADMAP.md"
 
-# Set current workflow
-"${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/state-manager.sh" set_current_workflow "flow-develop" "develop"
+project_markdown=false
+if [[ -f "$project_state" ]]; then
+  previous_status=$(
+    cd -- "$project_dir" || exit 1
+    "$project_state_tool" check_current_phase 3 || exit 1
+    "$project_state_tool" get_phase_status 2
+  ) || exit 1
+  if [[ "$previous_status" != "complete" ]]; then
+    echo "⚠️ Warning: Define phase not marked complete. Consider completing it first."
+  fi
+  project_markdown=true
+elif [[ "${OCTOPUS_PROJECT_PERSISTENCE:-false}" == true ||
+        -e "$project_state" || -L "$project_state" ||
+        -e "$project_roadmap" || -L "$project_roadmap" ]]; then
+  printf '%s\n' 'Develop project state is missing or is not a regular file: .octo/STATE.md' >&2
+  exit 1
+fi
 
-# Get prior decisions (critical for implementation)
-prior_decisions=$("${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/state-manager.sh" get_decisions "all")
+# Read saved decisions before initialization can replace corrupt state.
+workflow_state_file=$("$state_manager" state_path) || exit 1
+if [[ "$workflow_state_file" != /* ]]; then
+  workflow_state_file="$PWD/$workflow_state_file"
+fi
+export OCTOPUS_WORKFLOW_STATE_DIR="${workflow_state_file%/*}"
+prior_decisions=$("$state_manager" get_decisions "all") || exit 1
+discover_context=$("$state_manager" get_context "discover") || exit 1
+define_context=$("$state_manager" get_context "define") || exit 1
 
-# Get context from discover and define phases
-discover_context=$("${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/state-manager.sh" get_context "discover") || exit 1
-define_context=$("${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/state-manager.sh" get_context "define") || exit 1
+"$state_manager" init_state || exit 1
+if [[ "$project_markdown" == true ]]; then
+  (
+    cd -- "$project_dir" || exit 1
+    "$state_manager" set_current_workflow "flow-develop" "develop" --start-project-phase
+  ) || exit 1
+else
+  "$state_manager" set_current_workflow "flow-develop" "develop" || exit 1
+fi
+
+printf 'DEVELOP_WORKFLOW_STATE_DIR=%q\n' "$OCTOPUS_WORKFLOW_STATE_DIR"
 
 # Display what you found (if any)
 if [[ "$discover_context" != "null" ]]; then
@@ -264,9 +277,12 @@ fi
 
 **You MUST execute this command via the Bash tool:**
 
+Restore the state directory printed in Step 3, including in a fresh shell.
+
 ```bash
 # Keep execution and report validation in the same shell invocation.
 OCTO_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
+export OCTOPUS_WORKFLOW_STATE_DIR="${DEVELOP_WORKFLOW_STATE_DIR:?Restore the state directory printed by Step 3}"
 bash "$OCTO_ROOT/scripts/helpers/ensure-plugin-root.sh" || exit 1
 RUN_MARKER=$(mktemp) || exit 1
 RUN_STATUS=0
@@ -331,8 +347,11 @@ or rerun the workflow to recover a shell variable.
 
 Stop on the first failed write. Preserve prior successful writes for inspection
 before retrying; do not present completion while implementation state is incomplete.
+In a fresh shell, restore the synthesis path and the state directory printed by Step 3.
 
 ```bash
+export OCTOPUS_WORKFLOW_STATE_DIR="${DEVELOP_WORKFLOW_STATE_DIR:?Restore the state directory printed by Step 3}"
+
 # Extract key implementation decisions from synthesis
 implementation_approach=$(head -50 "$SYNTHESIS_FILE" | grep -A 3 "## Implementation\|## Approach" | tail -3 | tr '\n' ' ')
 

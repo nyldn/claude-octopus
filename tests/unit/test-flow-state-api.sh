@@ -402,8 +402,8 @@ from pathlib import Path
 import re
 import sys
 text = Path(sys.argv[1]).read_text()
-for name, title in (("pre", "Pre-Discovery: Optional Project Persistence"), ("post", "Post-Discovery: State Update")):
-    section = text.split("## " + title, 1)[1].split("\n## ", 1)[0]
+for name, heading in (("pre", "### STEP 3: Read Prior State"), ("post", "## Post-Discovery: State Update")):
+    section = text.split(heading, 1)[1]
     block = re.search(r"```bash\n(.*?)\n```", section, re.S).group(1)
     block = block.replace('"${HOME}/.claude-octopus/plugin/scripts/octo-state.sh"', '"' + sys.argv[2] + '"')
     block = block.replace('"${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/octo-state.sh"', '"' + sys.argv[2] + '"')
@@ -474,8 +474,10 @@ if (
     [[ -z "$(find .octo/phases -name 'phase-1-summary.md.tmp.*' -print)" ]]
 ); then test_pass; else test_fail "failed discovery persistence changed prior artifacts or recorded completion"; fi
 
-test_case "TERM to the public CLI PID cancels roadmap publication and cleans its temporary file"
-if python3 - "$STATE" "$TEST_TMP_DIR" <<'PY'
+test_case "TERM to the public CLI PID cancels guarded and unguarded roadmap publication"
+if (
+    for roadmap_mode in guarded unguarded; do
+        python3 - "$STATE" "$TEST_TMP_DIR" "$roadmap_mode" <<'PY' || exit 1
 from pathlib import Path
 import os
 import shutil
@@ -483,7 +485,10 @@ import signal
 import subprocess
 import sys
 import time
-state, base = sys.argv[1], Path(sys.argv[2])
+state, base, mode = sys.argv[1], Path(sys.argv[2]), sys.argv[3]
+source = base / 'synthesis.md'
+base = base / mode
+base.mkdir()
 project, shim = base / 'public-signal-project', base / 'interrupt-bin'
 project.mkdir(); shim.mkdir()
 subprocess.run([state, 'init_project'], cwd=project, stdout=subprocess.DEVNULL, check=True)
@@ -498,7 +503,10 @@ awk.chmod(0o755)
 env = dict(os.environ, PATH=str(shim) + os.pathsep + os.environ['PATH'],
            OCTO_TEST_AWK_READY=str(ready), OCTO_TEST_AWK_RELEASE=str(release),
            OCTO_TEST_REAL_AWK=shutil.which('awk'))
-process = subprocess.Popen([state, 'update_roadmap', '--from-synthesis', str(base / 'synthesis.md')],
+command = [state, 'update_roadmap', '--from-synthesis', str(source)]
+if mode == 'guarded':
+    command.extend(['--max-current-phase', '2'])
+process = subprocess.Popen(command,
                            cwd=project, env=env, start_new_session=True,
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
 try:
@@ -521,7 +529,8 @@ finally:
     except ProcessLookupError: pass
     process.wait(timeout=5)
 PY
-then test_pass; else test_fail "public-PID cancellation failed to preserve the roadmap"; fi
+    done
+); then test_pass; else test_fail "public-PID cancellation failed to preserve the roadmap"; fi
 
 
 test_case "Markdown state export preserves the previous report when saved JSON is invalid"
@@ -1593,7 +1602,7 @@ if (
        "$("${query[@]}" get_decisions)" == '[]' &&
        "$("${query[@]}" get_active_blockers)" == '[]' ]] || exit 1
 
-    valid='{"current_workflow":"develop","current_phase":"3","context":{"develop":"saved"},"decisions":[{"phase":"3"}],"blockers":[{"status":"active"}]}'
+    valid='{"current_workflow":"develop","current_phase":"3","context":{"develop":"saved"},"decisions":[{"phase":"3","decision":"keep"}],"blockers":[{"status":"active"}]}'
     printf '%s\n' "$valid" > "$query_state/state.json"
     [[ "$("${query[@]}" get_current_workflow)" == develop &&
        "$("${query[@]}" get_current_phase)" == 3 &&
@@ -1625,6 +1634,177 @@ if (
     done
     [[ "$failures" -eq 0 ]]
 ); then test_pass; else test_fail "a state query accepted invalid saved data"; fi
+
+test_case "Decision queries validate the whole section before emitting results"
+if (
+    query_state="$TEST_TMP_DIR/decision-queries"
+    mkdir -p "$query_state" || exit 1
+    manager="$PROJECT_ROOT/scripts/state-manager.sh"
+    export OCTOPUS_WORKFLOW_STATE_DIR="$query_state"
+    saved="$query_state/state.json"
+    for invalid in '{"decisions":{"phase":"define"}}' '{"decisions":false}' \
+        '{"decisions":[{"phase":"define","decision":"partial"},"invalid"]}' \
+        '{"decisions":[{"phase":"define","decision":"partial"},{"phase":"deliver"}]}' \
+        '{"decisions":[{"phase":"define","decision":null}]}' \
+        '{"decisions":[{"phase":"define","decision":42}]}' \
+        '{"decisions":[{"phase":"define","decision":"partial"},{"phase":false,"decision":"wrong phase type"}]}' \
+        '{"decisions":[null]}'; do
+        printf '%s\n' "$invalid" > "$saved" || exit 1
+        for phase in all define; do
+            if "$manager" get_decisions "$phase" > "$query_state/out" 2> "$query_state/err" ||
+                [[ -s "$query_state/out" ]] ||
+                ! grep -Fq 'Expected' "$query_state/err"; then
+                printf 'Decision query %s accepted or partially emitted %s\n' "$phase" "$invalid"
+                exit 1
+            fi
+        done
+        [[ "$(cat "$saved")" == "$invalid" ]] || exit 1
+    done
+
+    for legacy in '{}' '{"decisions":null}' '{"decisions":[]}'; do
+        printf '%s\n' "$legacy" > "$saved" || exit 1
+        "$manager" get_decisions all > "$query_state/out" &&
+            grep -Fxq '[]' "$query_state/out" &&
+            "$manager" get_decisions define > "$query_state/out" &&
+            [[ ! -s "$query_state/out" ]] || exit 1
+    done
+
+    printf '%s\n' '{"decisions":[{"phase":"define","decision":"keep"},{"phase":"deliver","decision":""},{"decision":"legacy"}]}' > "$saved" &&
+        "$manager" get_decisions all | jq -e 'length == 3 and .[1].decision == "" and .[2].decision == "legacy"' >/dev/null &&
+        "$manager" get_decisions define | jq -es 'length == 1 and .[0].decision == "keep"' >/dev/null &&
+        "$manager" get_decisions discover > "$query_state/out" &&
+        [[ ! -s "$query_state/out" ]]
+); then test_pass; else test_fail "decision queries did not preserve their output contract"; fi
+
+test_case "Workflow recipes validate decisions and reject failed phase writes"
+if (
+    fixture="$TEST_TMP_DIR/decision-recipes"
+    mkdir -p "$fixture/state" "$fixture/project" "$fixture/json-only" || exit 1
+    cd "$fixture/project" || exit 1
+    "$STATE" init_project >/dev/null || exit 1
+    cp .octo/STATE.md "$fixture/before.md" || exit 1
+    sed 's/^\*\*History Format:\*\* .*/**History Format:** newer-format/' \
+        "$fixture/before.md" > "$fixture/unsupported.md" || exit 1
+    export OCTOPUS_WORKFLOW_STATE_DIR="$fixture/state"
+    export CLAUDE_PLUGIN_ROOT="$PROJECT_ROOT" CODEX_PLUGIN_ROOT="$PROJECT_ROOT" OCTO_ROOT="$PROJECT_ROOT"
+    saved="$OCTOPUS_WORKFLOW_STATE_DIR/state.json"
+    invalid='{"current_phase":"previous","decisions":[{"phase":"define"}]}'
+    corrupt='{"current_phase":"previous","decisions":[{"phase":"define"}]'
+    valid='{"current_phase":"previous","decisions":[{"phase":"define","decision":"keep","rationale":"recorded"}]}'
+    for host in skills codex-skills; do
+        for phase in discover define spec develop deliver; do
+            resource="$PROJECT_ROOT/$host/flow-$phase/SKILL.md"
+            [[ "$phase" != discover ]] || resource="$PROJECT_ROOT/$host/flow-discover/references/prepare.md"
+            expected_markdown_phase=
+            case "$phase" in
+                define) expected_markdown_phase=2 ;;
+                develop) expected_markdown_phase=3 ;;
+                deliver) expected_markdown_phase=4 ;;
+            esac
+            if [[ "$phase" == define ]]; then
+                awk '
+                    /^## Pre-.*: State Check$/ { section = 1 }
+                    section && /^```bash$/ { code = 1; next }
+                    code && /^```$/ { exit }
+                    code { print }
+                ' "$resource" > "$fixture/preamble.sh" || exit 1
+                [[ -s "$fixture/preamble.sh" ]] || exit 1
+            fi
+            awk '
+                /^### STEP [0-9]+: Read Prior State/ { section = 1 }
+                section && /^```bash$/ { code = 1; next }
+                code && /^```$/ { exit }
+                code { print }
+            ' "$resource" > "$fixture/recipe.sh" || exit 1
+            [[ -s "$fixture/recipe.sh" ]] || exit 1
+
+            for broken in "$invalid" "$corrupt"; do
+                expected_error='Expected workflow decision objects with string decision text'
+                [[ "$broken" != "$corrupt" ]] || expected_error='State file is corrupted'
+                cp "$fixture/before.md" .octo/STATE.md &&
+                    printf '%s\n' "$broken" > "$fixture/before.json" &&
+                    cp "$fixture/before.json" "$saved" || exit 1
+                if [[ "$phase" == define ]]; then
+                    "$BASH" "$fixture/preamble.sh" > "$fixture/out" 2> "$fixture/err" || exit 1
+                fi
+                if "$BASH" "$fixture/recipe.sh" > "$fixture/out" 2> "$fixture/err" ||
+                    ! cmp -s "$fixture/before.json" "$saved" ||
+                    ! cmp -s "$fixture/before.md" .octo/STATE.md ||
+                    compgen -G "$saved.corrupt.*" >/dev/null ||
+                    ! grep -Fq "$expected_error" "$fixture/err"; then
+                    printf '%s %s recipe failed to preserve invalid saved state (%s)\n' "$host" "$phase" "$expected_error"
+                    cat "$fixture/err" >&2
+                    exit 1
+                fi
+            done
+
+            cp "$fixture/before.md" .octo/STATE.md &&
+                printf '%s\n' "$valid" > "$saved" &&
+                rm -f "$saved.backup" && mkdir "$saved.backup" || exit 1
+            if "$BASH" "$fixture/recipe.sh" > "$fixture/out" 2> "$fixture/err" ||
+                [[ "$(cat "$saved")" != "$valid" ]] ||
+                ! cmp -s "$fixture/before.md" .octo/STATE.md ||
+                ! grep -Fq 'State backup destination is not a regular file' "$fixture/err"; then
+                printf '%s %s recipe continued after the JSON phase write failed\n' "$host" "$phase"
+                cat "$fixture/err" >&2
+                exit 1
+            fi
+            rmdir "$saved.backup" || exit 1
+
+            if ! (
+                cd "$fixture/json-only" &&
+                    OCTOPUS_WORKFLOW_STATE_DIR="$fixture/new-$host-$phase" "$BASH" "$fixture/recipe.sh" &&
+                    [[ ! -e .octo ]] &&
+                    jq -e --arg phase "$phase" '.current_phase == $phase and .decisions == []' \
+                        "$fixture/new-$host-$phase/state.json" >/dev/null
+            ) > "$fixture/out" 2> "$fixture/err"; then
+                printf '%s %s recipe could not start with no saved state\n' "$host" "$phase"
+                cat "$fixture/err" >&2
+                exit 1
+            fi
+
+            printf '%s\n' "$valid" > "$saved" &&
+                "$BASH" "$fixture/recipe.sh" > "$fixture/out" 2> "$fixture/err" &&
+                jq -e --arg phase "$phase" '
+                    .current_workflow == ("flow-" + $phase) and .current_phase == $phase and
+                    .decisions[0].decision == "keep"
+                ' "$saved" >/dev/null ||
+                exit 1
+            if [[ -n "$expected_markdown_phase" ]]; then
+                grep -Fxq "**Current Phase:** $expected_markdown_phase" .octo/STATE.md &&
+                    grep -Fxq '**Status:** in_progress' .octo/STATE.md || exit 1
+
+                printf '%s\n' "$valid" > "$saved" || exit 1
+                if ! (
+                    cd "$fixture/json-only" &&
+                        "$BASH" "$fixture/recipe.sh" &&
+                        [[ ! -e .octo ]] &&
+                        jq -e --arg phase "$phase" '.current_phase == $phase' "$saved" >/dev/null
+                ) > "$fixture/out" 2> "$fixture/err"; then
+                    printf '%s %s recipe required optional Markdown state\n' "$host" "$phase"
+                    cat "$fixture/err" >&2
+                    exit 1
+                fi
+
+                cp "$fixture/unsupported.md" .octo/STATE.md &&
+                    printf '%s\n' "$valid" > "$saved" || exit 1
+                entry_exit=0
+                "$BASH" "$fixture/recipe.sh" > "$fixture/out" 2> "$fixture/err" || entry_exit=$?
+                if [[ "$entry_exit" -eq 0 ]] ||
+                    ! grep -Fq 'Unsupported history format: newer-format' "$fixture/err" ||
+                    ! cmp -s "$fixture/unsupported.md" .octo/STATE.md ||
+                    [[ "$(cat "$saved")" != "$valid" ]]; then
+                    printf '%s %s recipe advanced despite a required Markdown write failure\n' "$host" "$phase"
+                    exit 1
+                fi
+                cp "$fixture/before.md" .octo/STATE.md &&
+                    "$BASH" "$fixture/recipe.sh" > "$fixture/out" 2> "$fixture/err" &&
+                    jq -e --arg phase "$phase" '.current_phase == $phase' "$saved" >/dev/null &&
+                    grep -Fxq "**Current Phase:** $expected_markdown_phase" .octo/STATE.md || exit 1
+            fi
+        done
+    done
+); then test_pass; else test_fail "a workflow recipe mishandled phase entry state"; fi
 
 test_case "Saved workflow context exposes only the requested phase text"
 if (
@@ -1672,7 +1852,7 @@ root = Path(sys.argv[1])
 for host in ('.claude/skills', 'skills', 'codex-skills'):
     for phase in ('define', 'develop', 'deliver'):
         skill = (root / host / f'flow-{phase}/SKILL.md').read_text()
-        section = skill.split('Read Prior State', 1)[1]
+        section = re.split(r'^### STEP [0-9]+: Read Prior State', skill, maxsplit=1, flags=re.M)[1]
         recipe = re.search(r'```bash\n(.*?)\n```', section, re.S)[1]
         for shell in ('-c', '-euc'):
             with tempfile.TemporaryDirectory(dir=sys.argv[2]) as temporary:
