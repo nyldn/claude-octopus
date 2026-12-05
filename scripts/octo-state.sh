@@ -728,8 +728,21 @@ write_state_with_workflow_locked() (
     keep_previous=true
     if output=$(write_state_locked --phase "$phase" --max-current-phase "$phase" \
         --position "$position" --status in_progress) && {
-        publish_state_file "$staged" "$destination" 8<&- ||
-            [[ ! -e "$staged" && ! -L "$destination" && "$destination" -ef /dev/fd/8 ]]
+        publish_state_file "$staged" "$destination" 8<&- || {
+            # Compare the open descriptor directly. /dev/fd entries do not
+            # reliably identify the underlying inode on macOS.
+            [[ ! -e "$staged" ]] && python3 -I -c '
+import os
+import sys
+
+try:
+    published = os.lstat(sys.argv[1])
+    staged = os.fstat(sys.stdin.fileno())
+except OSError:
+    sys.exit(1)
+sys.exit(0 if os.path.samestat(published, staged) else 1)
+' "$destination" <&8
+        }
     }; then
         keep_previous=false
         printf '%s\n' "$output"
