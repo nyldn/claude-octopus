@@ -543,6 +543,27 @@ printf '%s\n' "$@"
 EOF
 chmod +x "$TRANSCRIPT_PLUGIN/scripts/orchestrate.sh"
 
+for resume_entry in "$PROJECT_ROOT/commands/resume.md" "$PROJECT_ROOT/.cursor-plugin/commands/octo-resume.md"; do
+    label="${resume_entry#"$PROJECT_ROOT"/}"
+    feature_step="$(extract_first_bash_block "$resume_entry" 'For a feature, set')"
+    for followup in "" $'Keep the "quoted" scope.\nCheck the pending task.'; do
+        test_case "$label preserves the optional portable feature follow-up (supplied: ${followup:+yes})"
+        expected=$'agent-resume\nspecs/001-resume/spec.md'
+        if [[ -n "$followup" ]]; then
+            expected+=$'\n'"$followup"
+        fi
+        if resume_output="$(run_as_session_shell "$NESTED_HOOK_DIR" "$HOOK_ROOT/home" \
+               env "CLAUDE_PLUGIN_ROOT=$TRANSCRIPT_PLUGIN" "RESUME_PROJECT_ROOT=$HOOK_ROOT/project" \
+               RESUME_SPEC_PATH=specs/001-resume/spec.md "RESUME_FOLLOWUP=$followup" \
+               bash -e -c "$feature_step")" &&
+           [[ "$resume_output" == "$expected" ]]; then
+            test_pass
+        else
+            test_fail "portable feature dispatch produced: $resume_output"
+        fi
+    done
+done
+
 test_case 'the broken checkout cannot resolve a project root'
 if run_as_session_shell "$BROKEN_PROJECT" "$HOOK_ROOT/home" \
        bash "$PROJECT_ROOT/scripts/octo-state.sh" project_root >/dev/null 2>&1; then

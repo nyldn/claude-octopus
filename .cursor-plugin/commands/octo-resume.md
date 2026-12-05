@@ -70,13 +70,17 @@ If the output is `plugin-root:missing`, stop and ask the user to run `/octo:setu
 
 
 For a feature, set `RESUME_PROJECT_ROOT` and `RESUME_SPEC_PATH` in this shell
-from the recovery response:
+from the recovery response. Set `RESUME_FOLLOWUP` if the user gave a follow-up
+prompt.
 
 ```bash
 OCTO_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
+resume_args=(agent-resume "${RESUME_SPEC_PATH:?Resolve the spec path first}")
+if [[ -n "${RESUME_FOLLOWUP:-}" ]]; then
+    resume_args+=("$RESUME_FOLLOWUP")
+fi
 (cd -- "${RESUME_PROJECT_ROOT:?Resolve the project root first}" &&
-    OCTOPUS_PROJECT_DIR="$RESUME_PROJECT_ROOT" "$OCTO_ROOT/scripts/orchestrate.sh" \
-        agent-resume "${RESUME_SPEC_PATH:?Resolve the spec path first}")
+    OCTOPUS_PROJECT_DIR="$RESUME_PROJECT_ROOT" "$OCTO_ROOT/scripts/orchestrate.sh" "${resume_args[@]}")
 ```
 
 For transcript continuation, set `RESUME_AGENT_ID` to the supplied ID and

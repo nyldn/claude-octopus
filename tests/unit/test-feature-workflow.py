@@ -1093,8 +1093,13 @@ done
         (self.root / feature / 'spec.md').write_text('# Unselected default spec\n')
         script = '''source "$LIB"
 grasp_define() {
+    local provider_prompt
     printf 'BOUND=%s\\n' "$FEATURE_SPEC_PATH"
-    feature_workflow_prompt define "$1"
+    if [[ "${REMOVE_RESUMED_SPEC:-}" == 1 ]]; then
+        rm -- "$FEATURE_SPEC_PATH"
+    fi
+    provider_prompt="$(feature_workflow_prompt define "$1")" || return 1
+    printf '%s' "$provider_prompt"
 }
 feature_workflow_resume_command "$1"
 printf 'TRANSCRIPT=%s\\n' "$1"
@@ -1116,6 +1121,12 @@ printf 'TRANSCRIPT=%s\\n' "$1"
                 self.assertEqual(result.returncode, expected, result.stderr)
                 self.assertNotIn('BOUND=', result.stdout)
                 self.assertEqual(f'TRANSCRIPT={target}' in result.stdout, expected == 0)
+        result = subprocess.run(['/bin/bash', '-e', '-c', script, 'resume', custom],
+                                cwd=self.root, env=dict(self.env, LIB=str(LIB), REMOVE_RESUMED_SPEC='1'),
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn(f'BOUND={custom}\n', result.stdout)
+        self.assertNotIn('[Octopus bound feature context]', result.stdout)
 
     def test_explicit_spec_path_in_new_directory_persists_identity_at_prepare(self):
         target = '.tasks/_session/export/spec.md'

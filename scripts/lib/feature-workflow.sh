@@ -211,22 +211,29 @@ feature_workflow_policy_passages() {
 }
 
 feature_workflow_prompt() {
-    local phase="${1:-}" prompt="${2:-}" context=""
+    local phase="${1:-}" prompt="${2:-}" context="" recovery='{}'
     if [[ "$prompt" == *'[Octopus bound feature context]'* ]]; then
         printf '%s' "$prompt"
         return 0
     fi
     context="$(feature_workflow_policy_passages)" || context=""
     if [[ "${FEATURE_ACTIVE:-false}" == true ]]; then
-        local recovery target="${FEATURE_SELECTED:-${FEATURE_SPEC_PATH:-}}"
+        local target="${FEATURE_SELECTED:-${FEATURE_SPEC_PATH:-}}"
         if [[ "${OCTOPUS_FEATURE:-}" == *.md ]]; then
             target="$FEATURE_SPEC_PATH"
         fi
         recovery="$(feature_contract_resume "$FEATURE_SOURCE_ROOT" "$target")" || recovery='{}'
+    fi
+    if [[ -n "${_octo_resume_spec_path:-}" ]] &&
+        ! jq -e --arg path "$_octo_resume_spec_path" '.artifacts.spec.path == $path' <<< "$recovery" >/dev/null; then
+        feature_workflow_warning 'the recovered specification is no longer available; retry Resume'
+        return 1
+    fi
+    if [[ "${FEATURE_ACTIVE:-false}" == true ]]; then
         context="${context}
 Feature: ${FEATURE_SELECTED:-root spec.md}
 Feature identity: ${FEATURE_ID:-unknown}
-$(jq -r '.artifacts | to_entries[]? | "Artifact " + .key + " path: " + .value.path + "\nSHA256: " + .value.digest + "\n" + ([.value.text | split("\n") | to_entries[] | ((.key+1)|tostring) + ": " + .value] | join("\n"))' <<< "$recovery")"
+$(jq -r '(.artifacts // {}) | to_entries[] | "Artifact " + .key + " path: " + .value.path + "\nSHA256: " + .value.digest + "\n" + ([.value.text | split("\n") | to_entries[] | ((.key+1)|tostring) + ": " + .value] | join("\n"))' <<< "$recovery")"
     fi
     [[ -n "$context" ]] || { printf '%s' "$prompt"; return 0; }
     if declare -F sanitize_external_content >/dev/null 2>&1; then
@@ -511,6 +518,7 @@ feature_workflow_resume_command() {
     esac
     recovery="$(feature_contract_resume "${PROJECT_ROOT:-$PWD}" "$target")" || recovery='{}'
     if spec_path="$(jq -er '.artifacts.spec.path' <<< "$recovery" 2>/dev/null)"; then
+        local _octo_resume_spec_path="$spec_path"
         export OCTOPUS_FEATURE="$spec_path"
         feature_workflow_begin develop 'Resume repository feature' false || exit 1
         echo 'Recovered repository feature context. Historical completion needs fresh verification.'
