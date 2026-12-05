@@ -337,8 +337,9 @@ factory_run() {
     fi
 
     # Allocate an exclusive directory so runs started together keep separate evidence.
-    local run_id run_dir timestamp
-    if ! timestamp=$(date +%Y%m%d-%H%M%S) ||
+    local run_id run_dir timestamp project_dir
+    if ! project_dir=$(pwd -P) ||
+       ! timestamp=$(date +%Y%m%d-%H%M%S) ||
        ! mkdir -p .octo/factory ||
        ! run_dir=$(mktemp -d ".octo/factory/factory-$timestamp.XXXXXXXX"); then
         log ERROR "Could not create Factory run directory under .octo/factory"
@@ -556,4 +557,5 @@ Focus on fixing the failing scenarios. Do NOT restart from scratch — improve t
     echo -e "${MAGENTA}║${NC}  Report:     $run_dir/factory-report.md"
     echo -e "${MAGENTA}${_BOX_BOT}${NC}"
     echo ""
+    printf 'FACTORY_RUN_DIR=%s/%s\n' "${project_dir%/}" "$run_dir"
 }

@@ -156,15 +156,22 @@ After cost approval, PROHIBITED from:
 </HARD-GATE>
 
 ### STEP 6: Verify Factory Report (MANDATORY — Validation Gate)
+
+After a successful Factory command, take the absolute path from its final
+`FACTORY_RUN_DIR=` line. Set `FACTORY_RUN_DIR` to that literal path in the
+shell below. Stop if the path is missing or either artifact is unreadable.
+
 ```bash
-REPORT_FILE=$(find .octo/factory -name "factory-report.md" -mmin -60 2>/dev/null | sort -r | head -1)
-if [[ -z "$REPORT_FILE" ]]; then
-    echo "ERROR: Factory report not found"
+run_dir="${FACTORY_RUN_DIR:-}"
+if [[ "$run_dir" != /* || ! -f "$run_dir/factory-report.md" ||
+      ! -r "$run_dir/factory-report.md" || ! -s "$run_dir/factory-report.md" ||
+      ! -f "$run_dir/satisfaction-scores.json" ||
+      ! -r "$run_dir/satisfaction-scores.json" || ! -s "$run_dir/satisfaction-scores.json" ]]; then
+    printf '%s\n' 'Factory requires a readable report and scores from this run.' >&2
     exit 1
 fi
-cat "$REPORT_FILE"
+cat -- "$run_dir/factory-report.md" "$run_dir/satisfaction-scores.json"
 ```
-If validation fails: report error, show logs from `~/.claude-octopus/logs/`, DO NOT proceed, DO NOT substitute.
 
 Factory requires at least two structured generated scenarios so implementation
 has a visible case and evaluation has an independent holdout. Missing or empty
@@ -173,14 +180,7 @@ evaluation failures, including on retries, instead of presenting a successful ru
 A provider response must contain a score from 0 to 1 or usable scenario verdicts;
 empty, diagnostic-only or malformed responses do not establish an evaluation.
 
-### STEP 7: Read Scores and Present Results (MANDATORY)
-```bash
-SCORES_FILE=$(find .octo/factory -name "satisfaction-scores.json" -mmin -60 2>/dev/null | sort -r | head -1)
-if [[ -n "$SCORES_FILE" ]]; then
-    cat "$SCORES_FILE"
-fi
-```
-
+### STEP 7: Present This Run’s Results (MANDATORY)
 Present to user:
 1. **Verdict** with emoji (PASS/WARN/FAIL)
 2. **Composite score** vs satisfaction target
