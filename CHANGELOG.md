@@ -2,6 +2,23 @@
 
 ## [Unreleased]
 
+## [11.32.6] - 2026-12-04
+
+### Fixed
+
+- Doc Sync stops before editing documentation when Git cannot determine what
+  changed. Fetch the default branch and retry if the comparison base is missing.
+  ([#1542](https://github.com/nyldn/claude-octopus/pull/1542))
+- Discover saves long findings in workflow state, including Unicode text, so
+  Define can use that context in the next phase.
+  ([#1543](https://github.com/nyldn/claude-octopus/pull/1543))
+- Research distinguishes available, unready, unavailable, and unknown providers.
+  It stops if the readiness check fails.
+  ([#1545](https://github.com/nyldn/claude-octopus/pull/1545))
+
+These fixes address parts of
+[#1304](https://github.com/nyldn/claude-octopus/issues/1304).
+
 ## [11.32.5] - 2026-12-04
 
 ### Fixed

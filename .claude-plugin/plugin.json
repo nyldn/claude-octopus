@@ -1,7 +1,7 @@
 {
   "name": "octo",
-  "version": "11.32.5",
-  "description": "v11.32.5 \u2014 Keep checkout designs separate, preserve Doctor decision text, and catch Quick Mode and Deliver completion errors. Run /octo:setup.",
+  "version": "11.32.6",
+  "description": "v11.32.6 \u2014 Preserve long Discover findings, show Research provider readiness, and stop Doc Sync when Git comparison fails. Run /octo:setup.",
   "author": {
     "name": "nyldn",
     "url": "https://github.com/nyldn"

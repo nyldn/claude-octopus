@@ -96,9 +96,21 @@ AskUserQuestion({
 **Check provider availability:**
 
 ```bash
-provider_status="$(bash "${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/helpers/check-providers.sh")"
-[[ $'\n'"$provider_status"$'\n' == *$'\ncodex:available\n'* ]] && codex_status="Available ✓" || codex_status="Not installed ✗"
-[[ $'\n'"$provider_status"$'\n' == *$'\nagy:available\n'* ]] && agy_status="Available ✓" || agy_status="Not installed ✗"
+if ! provider_status=$(bash "${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/helpers/check-providers.sh"); then
+    printf '%s\n' 'Provider readiness check failed.' >&2
+    exit 1
+fi
+
+research_provider_status() {
+    case "$(awk -F: -v provider="${1}" '$(1) == provider { print substr($(0), length(provider) + 2); exit }' <<< "$provider_status")" in
+        available) printf '%s\n' 'Available' ;;
+        degraded) printf '%s\n' 'Not ready' ;;
+        missing) printf '%s\n' 'Unavailable' ;;
+        *) printf '%s\n' 'Unknown' ;;
+    esac
+}
+codex_status=$(research_provider_status codex)
+agy_status=$(research_provider_status agy)
 ```
 
 **Display this banner BEFORE orchestrate.sh execution:**
@@ -122,8 +134,9 @@ Research Parameters:
 ```
 
 **Validation:**
-- If no external providers are available → STOP, suggest: `/octo:setup`
-- If one or more external providers are available → Continue with available provider(s)
+- If the readiness check fails, show the diagnostic and suggest `/octo:setup`.
+- If neither provider reports Available, stop and suggest `/octo:setup`.
+- Continue with providers that report Available.
 
 **DO NOT PROCEED TO STEP 3 until banner displayed.**
 
