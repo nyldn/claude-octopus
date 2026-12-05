@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [11.32.7] - 2026-12-05
+
 ### Fixed
 
 - The provider CLI guard allows `codex app-server generate-json-schema` and
