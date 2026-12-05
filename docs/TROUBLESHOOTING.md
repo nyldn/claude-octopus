@@ -154,15 +154,18 @@ again. If the branch moves during cleanup, Finish Branch keeps the branch
 and worktree so you can review the new commits.
 
 Finish Branch can remove a clean linked worktree when run from one of its
-subdirectories. If cleanup stops, use the reported path to inspect the
-worktree. Save any local work you want to keep outside that worktree.
-Run `git ls-files -v` to inspect index flags. From the affected worktree,
-clear an unneeded flag for a specific path with
-`git update-index --no-assume-unchanged -- path/to/file` or
-`git update-index --no-skip-worktree -- path/to/file`. Check `git status`
-after clearing the flag and preserve any changes it reveals before retrying.
-Keep the worktree if you still need the flags, for example in a sparse checkout.
-Git keeps locked worktrees in place.
+subdirectories. If cleanup stops, go to the reported worktree root. To find
+index flags anywhere in that worktree, run `git ls-files -v` and look for
+entries starting with `S` or a lowercase letter. Keep the worktree if you need
+those flags, for example in a sparse checkout, or if it is locked.
+
+Save your local work before clearing an unneeded flag. For each affected path,
+run `git update-index --no-assume-unchanged -- path/to/file` or
+`git update-index --no-skip-worktree -- path/to/file` from the worktree root.
+Commit edits you want in Git and discard only edits you no longer need. Move
+any untracked or ignored files you want to keep out of the worktree. Before
+retrying, confirm `git status --porcelain --untracked-files=normal --ignored`
+prints nothing.
 
 ## Learned file hints and provider history
 
