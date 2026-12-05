@@ -1,7 +1,7 @@
 {
   "name": "octo",
-  "version": "11.32.6",
-  "description": "v11.32.6 \u2014 Preserve long Discover findings, show Research provider readiness, and stop Doc Sync when Git comparison fails. Run /octo:setup.",
+  "version": "11.32.7",
+  "description": "v11.32.7 \u2014 Protect local work in Finish Branch, reject unordered Parallel output overlaps, and allow Codex schema exports. Run /octo:setup.",
   "author": {
     "name": "nyldn",
     "url": "https://github.com/nyldn"

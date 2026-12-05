@@ -2,11 +2,25 @@
 
 ## [Unreleased]
 
+## [11.32.7] - 2026-12-05
+
 ### Fixed
 
 - The provider CLI guard allows `codex app-server generate-json-schema` and
   `codex app-server generate-ts`. These generators write files and exit; bare
   `codex app-server` stays blocked.
+  ([#1544](https://github.com/nyldn/claude-octopus/pull/1544))
+- Parallel stops before launching independent packages with overlapping output
+  paths, including when one package claims a file and another claims a path
+  below it.
+  ([#1548](https://github.com/nyldn/claude-octopus/pull/1548))
+- Finish Branch can clean up a linked worktree from a subdirectory. It keeps
+  worktrees with ignored files, uncommitted changes, or Git index flags that
+  can hide local edits.
+  ([#1549](https://github.com/nyldn/claude-octopus/pull/1549))
+
+The Parallel and Finish Branch fixes address parts of
+[#1304](https://github.com/nyldn/claude-octopus/issues/1304).
 
 ## [11.32.6] - 2026-12-04
 
