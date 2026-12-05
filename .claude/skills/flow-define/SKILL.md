@@ -157,9 +157,9 @@ report the error and stop the workflow. If project Markdown already records
 a later phase, keep that phase and stop before writing host state.
 When project persistence applies, restore usable `.octo/STATE.md` and
 `.octo/ROADMAP.md` files before starting Definition.
-Keep the printed `DEFINE_PROJECT_DIR`, `DEFINE_PROJECT_PERSISTENCE`,
-`DEFINE_STATE_PROJECT_ROOT` and `DEFINE_WORKFLOW_STATE_DIR` values for this run.
-Restore them in later shells that use saved state or project files.
+Keep the printed `DEFINE_*` values for this run. Restore them in later shells
+that use saved state or project files. `DEFINE_HANDOFF_STATE_OVERRIDE` may be
+empty when Discover used the default handoff location.
 
 ```bash
 plugin_root="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
@@ -173,11 +173,16 @@ if [[ "$DEFINE_STATE_PROJECT_ROOT" != /* ]]; then
   DEFINE_STATE_PROJECT_ROOT="$PWD/$DEFINE_STATE_PROJECT_ROOT"
 fi
 export OCTOPUS_STATE_PROJECT_ROOT="$DEFINE_STATE_PROJECT_ROOT"
-workflow_state_file=$("$state_manager" state_path) || exit 1
+DEFINE_HANDOFF_STATE_OVERRIDE=${OCTOPUS_WORKFLOW_STATE_DIR:-}
+workflow_state_file=$(OCTOPUS_WORKFLOW_STATE_DIR="$DEFINE_HANDOFF_STATE_OVERRIDE" \
+  "$state_manager" state_path) || exit 1
 if [[ "$workflow_state_file" != /* ]]; then
   workflow_state_file="$PWD/$workflow_state_file"
 fi
 DEFINE_WORKFLOW_STATE_DIR="${workflow_state_file%/*}"
+if [[ -n "$DEFINE_HANDOFF_STATE_OVERRIDE" ]]; then
+  DEFINE_HANDOFF_STATE_OVERRIDE="$DEFINE_WORKFLOW_STATE_DIR"
+fi
 export OCTOPUS_WORKFLOW_STATE_DIR="$DEFINE_WORKFLOW_STATE_DIR"
 cd -- "$DEFINE_PROJECT_DIR" || exit 1
 
@@ -219,6 +224,7 @@ printf 'DEFINE_PROJECT_PERSISTENCE=%s\n' "$DEFINE_PROJECT_PERSISTENCE"
 printf 'DEFINE_PROJECT_DIR=%q\n' "$DEFINE_PROJECT_DIR"
 printf 'DEFINE_STATE_PROJECT_ROOT=%q\n' "$DEFINE_STATE_PROJECT_ROOT"
 printf 'DEFINE_WORKFLOW_STATE_DIR=%q\n' "$DEFINE_WORKFLOW_STATE_DIR"
+printf 'DEFINE_HANDOFF_STATE_OVERRIDE=%q\n' "$DEFINE_HANDOFF_STATE_OVERRIDE"
 
 # Display what you found (if any)
 if [[ "$discover_context" != "null" ]]; then
@@ -345,7 +351,7 @@ OCTO_BASH
 **You MUST execute this command via the Bash tool:**
 
 Use the installation that loaded this skill for both execution and validation.
-Restore the project directory and both host state values printed by Step 2.
+Restore the project directory and the host state values printed by Step 2.
 If `CLAUDE_PLUGIN_ROOT` is absent, replace the `OCTO_ROOT` fallback below with
 the absolute plugin root derived from this loaded skill's path. Do not infer it
 from the project directory or an existing stable link. The root helper refreshes
@@ -366,7 +372,8 @@ trap 'rm -f "$DEFINE_RUN_DIR/research.md" "$RUN_MARKER"; rmdir "$DEFINE_RUN_DIR"
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
-WORKFLOW_STATE_FILE=$("$OCTO_ROOT/scripts/state-manager.sh" handoff_path) || exit 1
+WORKFLOW_STATE_FILE=$(OCTOPUS_WORKFLOW_STATE_DIR="${DEFINE_HANDOFF_STATE_OVERRIDE?Restore the handoff override printed by Step 2}" \
+  "$OCTO_ROOT/scripts/state-manager.sh" handoff_path) || exit 1
 DISCOVERY_RESULTS_FILE=$(python3 "$OCTO_ROOT/scripts/helpers/discovery-handoff.py" snapshot "$WORKFLOW_STATE_FILE" "$DEFINE_RUN_DIR") || {
   echo "Define stopped. Restore the saved research, or explicitly discard its binding using the recovery command below before retrying." >&2
   exit 1
@@ -400,8 +407,8 @@ it, restore the same Step 2 paths, run this command and retry Define:
 OCTO_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
 cd -- "${DEFINE_PROJECT_DIR:?Restore the project directory printed by Step 2}" || exit 1
 export OCTOPUS_STATE_PROJECT_ROOT="${DEFINE_STATE_PROJECT_ROOT:?Restore the state project root printed by Step 2}"
-export OCTOPUS_WORKFLOW_STATE_DIR="${DEFINE_WORKFLOW_STATE_DIR:?Restore the state directory printed by Step 2}"
-WORKFLOW_STATE_FILE=$("$OCTO_ROOT/scripts/state-manager.sh" handoff_path) || exit 1
+WORKFLOW_STATE_FILE=$(OCTOPUS_WORKFLOW_STATE_DIR="${DEFINE_HANDOFF_STATE_OVERRIDE?Restore the handoff override printed by Step 2}" \
+  "$OCTO_ROOT/scripts/state-manager.sh" handoff_path) || exit 1
 python3 "$OCTO_ROOT/scripts/helpers/discovery-handoff.py" discard "$WORKFLOW_STATE_FILE"
 ```
 
@@ -491,7 +498,7 @@ ends the session, stop with Definition still in progress.
 
 After the user explicitly approves the presented scope, record the approved
 findings and decisions in state.
-Restore the approved report values from Step 6 and the four values printed by
+Restore the approved report values from Step 6 and the state values printed by
 Step 2. If the run requires project Markdown, both saved files must be
 present before recording host completion.
 
@@ -552,7 +559,7 @@ cause. An oversized context may need shortening before retrying.
 
 #### Save project state and record completion
 
-In a fresh shell, restore both approved report values from Step 6 and all four
+In a fresh shell, restore both approved report values from Step 6 and the state
 values printed by Step 2. If project Markdown applies, save the
 roadmap and mark phase 2 complete before incrementing the host completion
 count. If the project has advanced past Define, stop and retain the later phase.

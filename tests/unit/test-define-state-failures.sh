@@ -398,7 +398,7 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
             assert 'keep this saved decision' in result.stdout, (tree, namespace, result.stdout)
             assert json.loads(saved.read_text())['current_phase'] == 'define'
             for name in ('DEFINE_PROJECT_DIR', 'DEFINE_STATE_PROJECT_ROOT', 'DEFINE_PROJECT_PERSISTENCE',
-                         'DEFINE_WORKFLOW_STATE_DIR'):
+                         'DEFINE_WORKFLOW_STATE_DIR', 'DEFINE_HANDOFF_STATE_OVERRIDE'):
                 assignment = re.search(rf'^{name}=(.+)$', result.stdout, re.M)
                 assert assignment, (tree, name, result.stdout)
                 env[name] = shlex.split(assignment[1])[0]
