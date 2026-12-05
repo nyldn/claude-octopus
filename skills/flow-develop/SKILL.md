@@ -195,7 +195,7 @@ updating the phase. Projects with persistence enabled, project state, or a
 roadmap require a regular `.octo/STATE.md`. Stop if its phase cannot be verified
 or updated. A later project phase is preserved. Run host state commands and
 later workflow steps from the original invocation directory. Retain the
-`DEVELOP_WORKFLOW_STATE_DIR` printed below for Step 4.
+`DEVELOP_WORKFLOW_STATE_DIR` printed below for Steps 4 and 6.
 
 ```bash
 plugin_root="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
@@ -342,8 +342,11 @@ or rerun the workflow to recover a shell variable.
 
 Stop on the first failed write. Preserve prior successful writes for inspection
 before retrying; do not present completion while implementation state is incomplete.
+In a fresh shell, restore the synthesis path and the state directory printed by Step 3.
 
 ```bash
+export OCTOPUS_WORKFLOW_STATE_DIR="${DEVELOP_WORKFLOW_STATE_DIR:?Restore the state directory printed by Step 3}"
+
 # Extract key implementation decisions from synthesis
 implementation_approach=$(head -50 "$SYNTHESIS_FILE" | grep -A 3 "## Implementation\|## Approach" | tail -3 | tr '\n' ' ')
 
