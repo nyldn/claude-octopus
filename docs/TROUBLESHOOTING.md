@@ -166,10 +166,12 @@ skip-worktree flag with `git update-index --no-skip-worktree -- path/to/file`.
 A lowercase `s` means both flags are set. Run both commands for that path if
 you no longer need either flag.
 
-After a local merge, the linked worktree may be on the base branch. Save edits
-you want to keep outside the worktree or commit them on a separate branch.
-Inspect untracked and ignored files, move any you need out of the worktree, and
-remove only files you have checked and can discard. Confirm that
+After a local merge, the linked worktree may be on the base branch. Commit edits
+you want to keep on a separate branch, or back them up outside the worktree.
+After verifying the backup, restore each tracked path you backed up with
+`git restore --source=HEAD --staged --worktree -- path/to/file` from the
+worktree root. Inspect untracked and ignored files, move any you need out of
+the worktree, and remove only files you have checked and can discard. Confirm that
 `git status --porcelain --untracked-files=normal --ignored` prints nothing and
 that `git ls-files -v` shows no remaining index flags before retrying cleanup.
 If the branch operation already succeeded, resume at the Finish Branch cleanup

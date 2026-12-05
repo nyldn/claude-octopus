@@ -1035,8 +1035,9 @@ In Codex, invoke the installed `$flow-parallel` skill for the same workflow.
 - Stops before dispatch when packages without an ordering dependency claim
   overlapping output paths. Give the packages distinct outputs or declare a
   dependency to order dispatch. New worktrees start from the same saved base
-  commit. Dependent workers receive earlier results as text and you still need
-  to reconcile overlapping file changes by hand.
+  commit. Dependent workers receive the first 4,000 bytes of each dependency's
+  `output.md` as text. Include essential context in the dependent package's
+  instructions and reconcile overlapping file changes by hand.
 - Each work package runs as a separate `claude -p` process with its own git worktree (v8.44.0+)
 - Worktrees with uncommitted changes or ignored files are retained. The
   worker's `agent.log` records the path and why cleanup kept it.
