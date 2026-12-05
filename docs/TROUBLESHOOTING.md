@@ -159,13 +159,21 @@ index flags anywhere in that worktree, run `git ls-files -v` and look for
 entries starting with `S` or a lowercase letter. Keep the worktree if you need
 those flags, for example in a sparse checkout, or if it is locked.
 
-Save your local work before clearing an unneeded flag. For each affected path,
-run `git update-index --no-assume-unchanged -- path/to/file` or
-`git update-index --no-skip-worktree -- path/to/file` from the worktree root.
-Commit edits you want in Git and discard only edits you no longer need. Move
-any untracked or ignored files you want to keep out of the worktree. Before
-retrying, confirm `git status --porcelain --untracked-files=normal --ignored`
-prints nothing.
+Save your local work before clearing any index flags. From the worktree root,
+clear an unneeded assume-unchanged flag with
+`git update-index --no-assume-unchanged -- path/to/file`. Clear an unneeded
+skip-worktree flag with `git update-index --no-skip-worktree -- path/to/file`.
+A lowercase `s` means both flags are set. Run both commands for that path if
+you no longer need either flag.
+
+After a local merge, the linked worktree may be on the base branch. Save edits
+you want to keep outside the worktree or commit them on a separate branch.
+Inspect untracked and ignored files, move any you need out of the worktree, and
+remove only files you have checked and can discard. Confirm that
+`git status --porcelain --untracked-files=normal --ignored` prints nothing and
+that `git ls-files -v` shows no remaining index flags before retrying cleanup.
+If the branch operation already succeeded, resume at the Finish Branch cleanup
+step.
 
 ## Learned file hints and provider history
 
