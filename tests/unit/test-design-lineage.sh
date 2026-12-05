@@ -509,6 +509,21 @@ sys.exit(result.returncode)
         test_fail "expected a diagnostic naming the missing predecessor and no complete history"
     fi
 
+    test_case "$tree history stops when a predecessor belongs to a different branch"
+    printf '%s\n' '---' 'branch: feature-auth' '---' > "$history_dir/$history_parent"
+    printf '%s\n' '---' 'branch: feature/auth' "supersedes: $history_parent" '---' > "$history_dir/$history_head"
+    if DESIGNS_DIR="$history_dir" FILENAME="$history_head" bash -c "$walk" \
+        > "$fixture/history-out" 2> "$fixture/history-error"; then
+        test_fail "expected an incomplete history for a cross-branch predecessor"
+    elif [[ ! -s "$fixture/history-out" ]] &&
+        grep -Fq 'different branches' "$fixture/history-error" &&
+        grep -Fq "$history_head" "$fixture/history-error" &&
+        grep -Fq "$history_parent" "$fixture/history-error"; then
+        test_pass
+    else
+        test_fail "expected a diagnostic naming both revisions and no complete history"
+    fi
+
     test_case "$tree reads only same-branch design context in newest-first order"
     if discovered=$(cd "$fixture/project" &&
         HOME="$fixture/home" bash -c "$lookup"$'\n'"$discovery"$'\nprintf "%s" "${DESIGN_CONTEXT:-}"') &&
@@ -557,7 +572,7 @@ sys.exit(result.returncode)
         test_fail "expected an incomplete revision diagnostic and no candidates"
     fi
 
-    for case_name in missing-predecessor cycle duplicate-link; do
+    for case_name in missing-predecessor cycle duplicate-link cross-branch; do
         test_case "$tree drift check stops for a $case_name"
         chain_home="$fixture/$tree-drift-$case_name"
         chain_dir=$(design_store "$fixture/project" "$chain_home")
@@ -576,6 +591,11 @@ sys.exit(result.returncode)
             duplicate-link)
                 printf '%s\n' '---' 'supersedes:' 'supersedes:' '---' > "$chain_dir/r-a-design-1.md"
                 expected='multiple supersedes fields'
+                ;;
+            cross-branch)
+                printf '%s\n' '---' 'branch: feature/auth' 'supersedes: r-feature-auth-design-1.md' '---' > "$chain_dir/r-a-design-1.md"
+                printf '%s\n' '---' 'branch: feature-auth' '---' > "$chain_dir/r-feature-auth-design-1.md"
+                expected='different branches'
                 ;;
         esac
         if (cd "$fixture/project" && HOME="$chain_home" bash -c "$drift") \

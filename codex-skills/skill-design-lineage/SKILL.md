@@ -307,7 +307,8 @@ To walk the full revision history, start with the design just saved. In a fresh
 shell, set `FILENAME` to the basename of the printed path and `DESIGNS_DIR` to
 the design directory from Step 1. Follow `supersedes` only in the frontmatter.
 If a revision is missing, unreadable, or part of a cycle, report the history as
-incomplete.
+incomplete. Also stop if linked revisions name different branches. Older
+designs without branch metadata can still be read.
 
 ```bash
 python3 -I - "${DESIGNS_DIR:?}" "${FILENAME:?}" <<'PY_HISTORY'
@@ -317,6 +318,7 @@ import sys
 
 root, current = Path(sys.argv[1]), sys.argv[2]
 history = []
+previous_branch = ""
 while current:
     if current in history:
         sys.exit(f"Revision history incomplete: cycle at {current!r}")
@@ -332,19 +334,28 @@ while current:
             if document.readline().rstrip(b"\r\n") != b"---":
                 raise ValueError("missing frontmatter")
             predecessors = []
+            branches = []
             for raw_line in document:
                 line = raw_line.decode("utf-8").rstrip("\r\n")
                 if line == "---":
                     break
                 if line.startswith("supersedes:"):
                     predecessors.append(line.split(":", 1)[1].strip())
+                elif line.startswith("branch:"):
+                    branches.append(line.split(":", 1)[1].strip())
             else:
                 raise ValueError("unclosed frontmatter")
         if len(predecessors) > 1:
             raise ValueError("multiple supersedes fields")
+        if len(branches) > 1:
+            raise ValueError("multiple branch fields")
     except (OSError, ValueError) as error:
         sys.exit(f"Revision history incomplete: {current!r}: {error}")
 
+    branch = branches[0] if branches else ""
+    if previous_branch and branch and previous_branch != branch:
+        sys.exit(f"Revision history incomplete: {history[-1]!r} and {current!r} name different branches")
+    previous_branch = branch
     history.append(current)
     current = predecessors[0] if predecessors else ""
 
@@ -383,8 +394,9 @@ check is read-only: never edit code or designs while running it.
 
 List the current design of each revision chain, newest first. A design named
 in another design's `supersedes` field is history and is skipped. At most ten
-designs are checked per run. Incomplete revision chains stop selection before
-any designs are compared.
+designs are checked per run. Incomplete revision chains and links between
+revisions that name different branches stop selection before any designs are
+compared.
 
 If the requested designs are still in the legacy store, report the comparison
 as incomplete. Use the Storage Location migration procedure as a separate step
@@ -400,7 +412,7 @@ import stat
 import sys
 
 root = Path(sys.argv[1])
-designs, predecessors, incomplete = [], {}, []
+designs, predecessors, branches, incomplete = [], {}, {}, []
 try:
     candidates = sorted(path for path in root.iterdir() if path.match("*-design-*.md"))
 except FileNotFoundError:
@@ -419,17 +431,23 @@ for design in candidates:
             if document.readline().rstrip(b"\r\n") != b"---":
                 raise ValueError("missing frontmatter")
             previous = []
+            branch_fields = []
             for raw_line in document:
                 line = raw_line.decode("utf-8").rstrip("\r\n")
                 if line == "---":
                     break
                 if line.startswith("supersedes:"):
                     previous.append(line.split(":", 1)[1].strip())
+                elif line.startswith("branch:"):
+                    branch_fields.append(line.split(":", 1)[1].strip())
             else:
                 raise ValueError("unclosed frontmatter")
         if len(previous) > 1:
             sys.exit(f"Revision chain selection incomplete: {design.name!r} has multiple supersedes fields.")
+        if len(branch_fields) > 1:
+            sys.exit(f"Revision chain selection incomplete: {design.name!r} has multiple branch fields.")
         predecessors[design.name] = previous[0] if previous else ""
+        branches[design.name] = branch_fields[0] if branch_fields else ""
         designs.append((metadata.st_mtime_ns, design.name))
     except (OSError, ValueError):
         incomplete.append(design.name)
@@ -450,6 +468,11 @@ for name in predecessors:
         chain.add(revision)
         revision = predecessors[revision]
     checked.update(chain)
+
+for revision, predecessor in predecessors.items():
+    branch, predecessor_branch = branches[revision], branches.get(predecessor)
+    if branch and predecessor_branch and branch != predecessor_branch:
+        sys.exit(f"Revision chain selection incomplete: {revision!r} and {predecessor!r} name different branches.")
 
 superseded = set(predecessors.values())
 current = [name for _, name in sorted(designs, reverse=True) if name not in superseded]
