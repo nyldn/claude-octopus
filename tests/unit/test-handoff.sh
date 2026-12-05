@@ -480,6 +480,34 @@ for skill_file in "$RESUME_SKILL" "$GENERATED_RESUME_SKILL" "$CODEX_RESUME_SKILL
     rm -f "$hook_handoff"
 done
 
+rm -f "$nested_handoff"
+printf '%s\n' 'legacy handoff in the invocation directory' > "$NESTED_HOOK_DIR/.octo-continue.md"
+for skill_file in "$RESUME_SKILL" "$GENERATED_RESUME_SKILL" "$CODEX_RESUME_SKILL"; do
+    label="${skill_file#"$PROJECT_ROOT"/}"
+    handoff_step="$(extract_first_bash_block "$skill_file" '#### Step 0: Check for the session handoff file')"
+
+    printf '%s\n' 'legacy handoff in the checkout' > "$HOOK_ROOT/project/.octo-continue.md"
+    test_case "$label prefers the checkout legacy handoff over the invocation directory"
+    if resume_output="$(run_as_session_shell "$NESTED_HOOK_DIR" "$HOOK_ROOT/home" \
+           bash -e -c "$handoff_step")" &&
+       [[ "$resume_output" == 'legacy handoff in the checkout' ]]; then
+        test_pass
+    else
+        test_fail "checkout legacy handoff produced: $resume_output"
+    fi
+
+    rm -f "$HOOK_ROOT/project/.octo-continue.md"
+    test_case "$label recovers a legacy handoff saved only in the invocation directory"
+    if resume_output="$(run_as_session_shell "$NESTED_HOOK_DIR" "$HOOK_ROOT/home" \
+           bash -e -c "$handoff_step")" &&
+       [[ "$resume_output" == 'legacy handoff in the invocation directory' ]] &&
+       [[ "$(cat "$NESTED_HOOK_DIR/.octo-continue.md")" == "$resume_output" ]]; then
+        test_pass
+    else
+        test_fail "invocation directory legacy handoff produced: $resume_output"
+    fi
+done
+
 BROKEN_PROJECT="$TEST_TMP_DIR/broken-checkout"
 TRANSCRIPT_PLUGIN="$TEST_TMP_DIR/transcript-plugin"
 mkdir -p "$BROKEN_PROJECT" "$TRANSCRIPT_PLUGIN/scripts"
@@ -498,9 +526,14 @@ else
     test_pass
 fi
 
-for skill_file in "$RESUME_SKILL" "$GENERATED_RESUME_SKILL" "$CODEX_RESUME_SKILL"; do
-    label="${skill_file#"$PROJECT_ROOT"/}"
-    transcript_step="$(extract_first_bash_block "$skill_file" '### Continue an explicit Claude agent ID')"
+for resume_entry in "$RESUME_SKILL" "$GENERATED_RESUME_SKILL" "$CODEX_RESUME_SKILL" \
+    "$PROJECT_ROOT/commands/resume.md" "$PROJECT_ROOT/.cursor-plugin/commands/octo-resume.md"; do
+    label="${resume_entry#"$PROJECT_ROOT"/}"
+    case "$resume_entry" in
+        */SKILL.md) transcript_heading='### Continue an explicit Claude agent ID' ;;
+        *) transcript_heading='For transcript continuation, set' ;;
+    esac
+    transcript_step="$(extract_first_bash_block "$resume_entry" "$transcript_heading")"
     test_case "$label continues an explicit transcript without a working Git checkout"
     if resume_output="$(run_as_session_shell "$BROKEN_PROJECT" "$HOOK_ROOT/home" \
            env "CLAUDE_PLUGIN_ROOT=$TRANSCRIPT_PLUGIN" RESUME_AGENT_ID=abc123 \

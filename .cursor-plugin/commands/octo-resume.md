@@ -80,22 +80,25 @@ OCTO_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/pl
         agent-resume "${RESUME_SPEC_PATH:?Resolve the spec path first}")
 ```
 
-For transcript continuation, set `RESUME_AGENT_ID` in this shell:
+For transcript continuation, set `RESUME_AGENT_ID` to the supplied ID and
+`RESUME_FOLLOWUP` if the user gave a follow-up prompt. Native continuation
+requires `SendMessage` and cannot enforce a time limit. Use this recipe when the
+user has selected `--timeout 0` and the host offers `SendMessage`. If either
+requirement is missing, report why continuation stopped.
 
 ```bash
-"${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/orchestrate.sh" \
-    agent-resume "${RESUME_AGENT_ID:?Supply the Claude agent ID}"
+OCTO_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
+resume_args=(--timeout 0 agent-resume "${RESUME_AGENT_ID:?Supply the Claude agent ID}")
+if [[ -n "${RESUME_FOLLOWUP:-}" ]]; then
+    resume_args+=("$RESUME_FOLLOWUP")
+fi
+"$OCTO_ROOT/scripts/orchestrate.sh" "${resume_args[@]}"
 ```
 
-Optionally append a follow-up prompt:
-
-```bash
-# Just agent ID (resumes with "Continue where you left off.")
-orchestrate.sh agent-resume abc123
-
-# Agent ID + custom prompt
-orchestrate.sh agent-resume abc123 "fix the failing test in auth.ts"
-```
+When the command emits `AGENT_TEAMS_RESUME`, read the corresponding
+`agent-teams/<task-id>.json` instruction in the Octopus workspace. Use
+`SendMessage` with the instruction's `agent_id` and `prompt`. Report whether
+the host accepted the message or returned an error.
 
 ## Requirements
 

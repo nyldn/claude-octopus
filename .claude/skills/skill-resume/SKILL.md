@@ -41,6 +41,12 @@ Restore context from a previous session and seamlessly continue the workflow whe
 
 ---
 
+## EXECUTION CONTRACT (MANDATORY)
+
+Read saved context through the steps below. When continuing a selected feature
+or explicit agent ID, use the corresponding `agent-resume` recipe. Report any
+failed prerequisite or dispatch before claiming continuation.
+
 ## The Process
 
 ### Continue an explicit Claude agent ID
@@ -78,8 +84,9 @@ the bundled helper cannot resolve the project.
 Before checking `.octo/`, look for the session handoff beside the checkout's
 host workflow state. PreCompact and SessionEnd write it automatically.
 If it is missing, check for handoffs older versions saved under the current
-subdirectory's identity, then look for `.octo-continue.md` at the checkout root.
-Keep existing handoff files in place.
+subdirectory's identity. For a legacy `.octo-continue.md`, check the checkout
+root first and then the invocation directory. Keep existing handoff files in
+place.
 
 ```bash
 OCTO_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
@@ -95,6 +102,8 @@ if [[ -f "$HANDOFF_FILE" ]]; then
     cat "$HANDOFF_FILE"
 elif [[ -f "$PROJECT_ROOT/.octo-continue.md" ]]; then
     cat "$PROJECT_ROOT/.octo-continue.md"
+elif [[ -f ".octo-continue.md" ]]; then
+    cat ".octo-continue.md"
 fi
 ```
 
