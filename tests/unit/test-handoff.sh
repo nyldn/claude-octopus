@@ -539,24 +539,26 @@ mkdir -p "$BROKEN_PROJECT" "$TRANSCRIPT_PLUGIN/scripts"
 printf 'gitdir: %s\n' "$BROKEN_PROJECT/missing-git-directory" > "$BROKEN_PROJECT/.git"
 cat > "$TRANSCRIPT_PLUGIN/scripts/orchestrate.sh" <<'EOF'
 #!/usr/bin/env bash
-printf '%s\n' "$@"
+exec python3 -c 'import json, sys; print(json.dumps(sys.argv[1:]))' "$@"
 EOF
 chmod +x "$TRANSCRIPT_PLUGIN/scripts/orchestrate.sh"
 
-for resume_entry in "$PROJECT_ROOT/commands/resume.md" "$PROJECT_ROOT/.cursor-plugin/commands/octo-resume.md"; do
+for resume_entry in "$RESUME_SKILL" "$GENERATED_RESUME_SKILL" "$CODEX_RESUME_SKILL" \
+    "$PROJECT_ROOT/commands/resume.md" "$PROJECT_ROOT/.cursor-plugin/commands/octo-resume.md"; do
     label="${resume_entry#"$PROJECT_ROOT"/}"
     feature_step="$(extract_first_bash_block "$resume_entry" 'For a feature, set')"
     for followup in "" $'Keep the "quoted" scope.\nCheck the pending task.'; do
         test_case "$label preserves the optional portable feature follow-up (supplied: ${followup:+yes})"
-        expected=$'agent-resume\nspecs/001-resume/spec.md'
+        expected=(agent-resume "$HOOK_ROOT/project/specs/001-resume/design notes.txt")
         if [[ -n "$followup" ]]; then
-            expected+=$'\n'"$followup"
+            expected+=("$followup")
         fi
+        expected_json="$(python3 -c 'import json, sys; print(json.dumps(sys.argv[1:]))' "${expected[@]}")"
         if resume_output="$(run_as_session_shell "$NESTED_HOOK_DIR" "$HOOK_ROOT/home" \
                env "CLAUDE_PLUGIN_ROOT=$TRANSCRIPT_PLUGIN" "RESUME_PROJECT_ROOT=$HOOK_ROOT/project" \
-               RESUME_SPEC_PATH=specs/001-resume/spec.md "RESUME_FOLLOWUP=$followup" \
+               'RESUME_SPEC_PATH=specs/001-resume/design notes.txt' "RESUME_FOLLOWUP=$followup" \
                bash -e -c "$feature_step")" &&
-           [[ "$resume_output" == "$expected" ]]; then
+           [[ "$resume_output" == "$expected_json" ]]; then
             test_pass
         else
             test_fail "portable feature dispatch produced: $resume_output"
@@ -584,7 +586,7 @@ for resume_entry in "$RESUME_SKILL" "$GENERATED_RESUME_SKILL" "$CODEX_RESUME_SKI
     if resume_output="$(run_as_session_shell "$BROKEN_PROJECT" "$HOOK_ROOT/home" \
            env "CLAUDE_PLUGIN_ROOT=$TRANSCRIPT_PLUGIN" RESUME_AGENT_ID=abc123 \
            bash -e -c "$transcript_step")" &&
-       [[ "$resume_output" == $'--timeout\n0\nagent-resume\nabc123' ]]; then
+       [[ "$resume_output" == '["--timeout", "0", "agent-resume", "abc123"]' ]]; then
         test_pass
     else
         test_fail "explicit transcript produced: $resume_output"
@@ -593,7 +595,7 @@ for resume_entry in "$RESUME_SKILL" "$GENERATED_RESUME_SKILL" "$CODEX_RESUME_SKI
     if resume_output="$(run_as_session_shell "$BROKEN_PROJECT" "$HOOK_ROOT/home" \
            env "CLAUDE_PLUGIN_ROOT=$TRANSCRIPT_PLUGIN" RESUME_AGENT_ID=abc123 \
            'RESUME_FOLLOWUP=Continue the saved task.' bash -e -c "$transcript_step")" &&
-       [[ "$resume_output" == $'--timeout\n0\nagent-resume\nabc123\nContinue the saved task.' ]]; then
+       [[ "$resume_output" == '["--timeout", "0", "agent-resume", "abc123", "Continue the saved task."]' ]]; then
         test_pass
     else
         test_fail "explicit follow-up produced: $resume_output"

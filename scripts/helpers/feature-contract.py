@@ -211,20 +211,27 @@ def resolve(args):
             path = args.explicit
             if os.path.isabs(path):
                 path = os.path.relpath(path, root.path)
-            relative(path)
-            if path.endswith('.md'):
-                feature = os.path.dirname(path)
-                if feature and args.create:
-                    try:
-                        os.close(root.directory(relative(feature), create=True))
-                    except OSError:
-                        pass
-                result = selection(root, feature, 'explicit artifact path', legacy=not bool(feature))
-                result['spec_path'] = path
-                return result
-            fd = root.directory(relative(path))
-            os.close(fd)
-            return selection(root, path, 'explicit feature')
+            parts = relative(path)
+            feature = os.path.dirname(path)
+            if not path.endswith('.md'):
+                try:
+                    os.close(root.directory(parts))
+                except (FileNotFoundError, NotADirectoryError):
+                    # Only the manifest can identify a non-Markdown spec.
+                    _, item = manifest(root, feature)
+                    spec = item.get('artifacts', {}).get('spec', {})
+                    if not isinstance(spec, dict) or spec.get('path') != path:
+                        raise
+                else:
+                    return selection(root, path, 'explicit feature')
+            if feature and args.create:
+                try:
+                    os.close(root.directory(relative(feature), create=True))
+                except OSError:
+                    pass
+            result = selection(root, feature, 'explicit artifact path', legacy=not bool(feature))
+            result['spec_path'] = path
+            return result
         if args.layout == 'legacy':
             return selection(root, '', 'legacy layout configured', legacy=True)
         try:
@@ -391,7 +398,7 @@ def resume(args):
     with Root(project_root) as root:
         feature = choice['feature']
         _, item = manifest(root, feature)
-        explicit_spec = choice['spec_path'] if args.explicit.endswith('.md') else None
+        explicit_spec = choice['spec_path'] if choice['reason'] == 'explicit artifact path' else None
         artifacts, warnings = resume_artifacts(root, feature, item.get('artifacts', {}))
         if explicit_spec is not None and artifacts.get('spec', {}).get('path') != explicit_spec:
             raise ValueError('the requested path must match the readable spec saved for this feature')

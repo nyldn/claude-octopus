@@ -39,6 +39,12 @@ feature_workflow_stage_policy_reference() {
     return 1
 }
 
+feature_workflow_project_root() {
+    local root="${PROJECT_ROOT:-$PWD}"
+    root="$(git -C "$root" rev-parse --show-toplevel 2>/dev/null || printf '%s' "$root")"
+    (cd -- "$root" && pwd -P)
+}
+
 feature_workflow_begin() {
     local phase="${1:-}" name="${2:-feature}" create="${3:-false}" root selection policy_tmp=""
     local state_dir="${OCTOPUS_WORKFLOW_STATE_DIR:-}" runtime_dir="${FEATURE_RUNTIME_DIR:-}" tag selection_file
@@ -57,9 +63,7 @@ feature_workflow_begin() {
         FEATURE_TASK_CONTRACT FEATURE_TASK_HISTORY_COMPLETION FEATURE_RESUME_BASELINE
     [[ "${DRY_RUN:-false}" != true ]] || return 0
     command -v python3 >/dev/null 2>&1 && command -v jq >/dev/null 2>&1 || return 0
-    root="${PROJECT_ROOT:-$PWD}"
-    root="$(git -C "$root" rev-parse --show-toplevel 2>/dev/null || printf '%s' "$root")"
-    root="$(cd "$root" && pwd -P)" || return 0
+    root="$(feature_workflow_project_root)" || return 0
     if [[ -n "$bound_root" && "$bound_root" != "$root" && ! "$bound_root" -ef "$root" ]]; then
         # Reject both the prior state directory and paths into its runtime override.
         if [[ -n "$state_dir" ]] && {
@@ -212,14 +216,14 @@ feature_workflow_policy_passages() {
 
 feature_workflow_prompt() {
     local phase="${1:-}" prompt="${2:-}" context="" recovery='{}'
-    if [[ "$prompt" == *'[Octopus bound feature context]'* ]]; then
+    if [[ -z "${_octo_resume_spec_path:-}" && "$prompt" == *'[Octopus bound feature context]'* ]]; then
         printf '%s' "$prompt"
         return 0
     fi
     context="$(feature_workflow_policy_passages)" || context=""
     if [[ "${FEATURE_ACTIVE:-false}" == true ]]; then
         local target="${FEATURE_SELECTED:-${FEATURE_SPEC_PATH:-}}"
-        if [[ "${OCTOPUS_FEATURE:-}" == *.md ]]; then
+        if [[ -n "${_octo_resume_spec_path:-}" || "${OCTOPUS_FEATURE:-}" == *.md ]]; then
             target="$FEATURE_SPEC_PATH"
         fi
         recovery="$(feature_contract_resume "$FEATURE_SOURCE_ROOT" "$target")" || recovery='{}'
@@ -509,14 +513,19 @@ feature_workflow_analysis_completed() {
     rm -f "$update"
 }
 
+feature_workflow_resume_target() {
+    case "${1:-}" in
+        ''|/*|specs/*|*.md) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
 # Recover repository artifacts before trying a provider transcript ID.
 feature_workflow_resume_command() {
-    local target="${1:-}" recovery spec_path
-    case "$target" in
-        ''|specs/*|*.md) ;;
-        *) return 0 ;;
-    esac
-    recovery="$(feature_contract_resume "${PROJECT_ROOT:-$PWD}" "$target")" || recovery='{}'
+    local target="${1:-}" root recovery spec_path
+    feature_workflow_resume_target "$target" || return 0
+    root="$(feature_workflow_project_root)" || exit 1
+    recovery="$(feature_contract_resume "$root" "$target")" || recovery='{}'
     if spec_path="$(jq -er '.artifacts.spec.path' <<< "$recovery" 2>/dev/null)"; then
         local _octo_resume_spec_path="$spec_path"
         export OCTOPUS_FEATURE="$spec_path"

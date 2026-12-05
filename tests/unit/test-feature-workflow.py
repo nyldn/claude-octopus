@@ -1085,48 +1085,93 @@ done
         self.assertFalse((self.root / 'specs').exists())
         self.assertNotIn(str(self.home), (self.root / '.octopus-feature.json').read_text())
 
+    def run_resume_at_prompt(self, target, *args, remove_spec=False):
+        script = r'''source "$LIB"
+grasp_define() {
+    local provider_prompt
+    printf 'BOUND=%s\n' "$FEATURE_SPEC_PATH"
+    if [[ "${REMOVE_RESUMED_SPEC:-}" == 1 ]]; then
+        rm -- "$FEATURE_SOURCE_ROOT/$FEATURE_SPEC_PATH"
+    fi
+    provider_prompt="$(feature_workflow_prompt define "$1")" || return 1
+    printf '%s' "$provider_prompt"
+}
+feature_workflow_resume_command "$@"
+printf 'TRANSCRIPT=%s\n' "$1"
+'''
+        env = dict(self.env, LIB=str(LIB), REMOVE_RESUMED_SPEC='1' if remove_spec else '0')
+        return subprocess.run(['/bin/bash', '-e', '-c', script, 'resume', target, *args],
+                              cwd=self.root, env=env, capture_output=True, text=True)
+
     def test_resume_dispatch_keeps_the_recovered_spec_path(self):
         feature = 'specs/001-export'
         custom = f'{feature}/design.md'
         self.adapter('prepare', 'spec', 'export', custom)
         self.adapter('save', 'spec', str(self.spec), 'claude', 'unknown', 'run-resume', custom)
         (self.root / feature / 'spec.md').write_text('# Unselected default spec\n')
-        script = '''source "$LIB"
-grasp_define() {
-    local provider_prompt
-    printf 'BOUND=%s\\n' "$FEATURE_SPEC_PATH"
-    if [[ "${REMOVE_RESUMED_SPEC:-}" == 1 ]]; then
-        rm -- "$FEATURE_SPEC_PATH"
-    fi
-    provider_prompt="$(feature_workflow_prompt define "$1")" || return 1
-    printf '%s' "$provider_prompt"
-}
-feature_workflow_resume_command "$1"
-printf 'TRANSCRIPT=%s\\n' "$1"
-'''
         for target in (feature, custom, str(self.root / custom)):
             with self.subTest(target=target):
-                result = subprocess.run(['/bin/bash', '-e', '-c', script, 'resume', target],
-                                        cwd=self.root, env=dict(self.env, LIB=str(LIB)),
-                                        capture_output=True, text=True)
+                result = self.run_resume_at_prompt(target)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn(f'BOUND={custom}\n', result.stdout)
                 self.assertIn('Test portable intent.', result.stdout)
                 self.assertNotIn('Unselected default spec', result.stdout)
         for target, expected in ((f'{feature}/missing.md', 1), ('abc123', 0)):
             with self.subTest(target=target):
-                result = subprocess.run(['/bin/bash', '-e', '-c', script, 'resume', target],
-                                        cwd=self.root, env=dict(self.env, LIB=str(LIB)),
-                                        capture_output=True, text=True)
+                result = self.run_resume_at_prompt(target)
                 self.assertEqual(result.returncode, expected, result.stderr)
                 self.assertNotIn('BOUND=', result.stdout)
                 self.assertEqual(f'TRANSCRIPT={target}' in result.stdout, expected == 0)
-        result = subprocess.run(['/bin/bash', '-e', '-c', script, 'resume', custom],
-                                cwd=self.root, env=dict(self.env, LIB=str(LIB), REMOVE_RESUMED_SPEC='1'),
-                                capture_output=True, text=True)
-        self.assertEqual(result.returncode, 1, result.stdout)
-        self.assertIn(f'BOUND={custom}\n', result.stdout)
-        self.assertNotIn('[Octopus bound feature context]', result.stdout)
+        for followup in ('', 'Notes about [Octopus bound feature context]'):
+            with self.subTest(followup=followup):
+                (self.root / custom).write_text(self.spec.read_text())
+                result = self.run_resume_at_prompt(custom, followup, remove_spec=True)
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn(f'BOUND={custom}\n', result.stdout)
+                self.assertNotIn('[Octopus bound feature context]', result.stdout)
+
+    def test_resume_uses_checkout_state_from_a_subdirectory(self):
+        feature = 'specs/001-export'
+        spec_path = f'{feature}/spec.md'
+        (self.root / feature).mkdir(parents=True)
+        (self.root / spec_path).write_text(self.spec.read_text())
+        nested = self.root / 'nested'
+        nested.mkdir()
+        workspace = self.home / 'runtime'
+        env = dict(self.env, OCTOPUS_SKIP_PROVIDER_PROBES='true', OCTOPUS_REMOTE_SESSION='true',
+                   OCTOPUS_HOST='claude', CLAUDE_CODE='1', CLAUDE_PLUGIN_DATA=str(workspace))
+        env.pop('OCTOPUS_PROJECT_DIR')
+        expected_id = hashlib.sha256(f'|{self.root}'.encode()).hexdigest()
+        for target in (feature, spec_path, str(self.root / spec_path)):
+            with self.subTest(target=target):
+                result = subprocess.run(['/bin/bash', str(REPO / 'scripts/orchestrate.sh'),
+                                         '--dry-run', 'agent-resume', target], cwd=nested,
+                                        env=env, capture_output=True, text=True, timeout=30)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(f'Would grasp: Plan the existing repository specification in {spec_path}.',
+                              result.stdout + result.stderr)
+                self.assertEqual(list((workspace / 'projects').glob('*/state.json')),
+                                 [workspace / 'projects' / expected_id / 'state.json'])
+
+    def test_resume_uses_non_markdown_specs_registered_in_the_manifest(self):
+        helper = REPO / 'scripts/helpers/feature-contract.py'
+        for feature in ('specs/001-export', ''):
+            with self.subTest(feature=feature):
+                target = (f'{feature}/' if feature else '') + 'design notes.txt'
+                alternate = (self.root / target).with_name('unregistered.txt')
+                subprocess.run(['python3', str(helper), 'publish', '--root', str(self.root),
+                                '--feature', feature, '--kind', 'spec', '--target', target,
+                                '--input', str(self.spec), '--run-id', 'text-resume'],
+                               capture_output=True, text=True, check=True)
+                alternate.write_text(self.spec.read_text())
+                result = self.run_resume_at_prompt(str(self.root / target), 'Keep the saved scope.')
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(f'BOUND={target}\n', result.stdout)
+                self.assertIn('Test portable intent.', result.stdout)
+                self.assertIn('Keep the saved scope.', result.stdout)
+                rejected = self.run_resume_at_prompt(str(alternate))
+                self.assertEqual(rejected.returncode, 1, rejected.stdout)
+                self.assertNotIn('BOUND=', rejected.stdout)
 
     def test_explicit_spec_path_in_new_directory_persists_identity_at_prepare(self):
         target = '.tasks/_session/export/spec.md'

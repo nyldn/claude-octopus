@@ -29,12 +29,10 @@ python3 "$OCTO_ROOT/scripts/helpers/feature-contract.py" resume \
 
 An unambiguous feature recovers intent, decisions, open markers and stable completed/pending task IDs from the repository. Historical completion is context and needs fresh verification. Missing raw runtime files are expected. If several unrelated features exist, ask the user to select one; never choose by recency. Explicit Claude agent IDs retain transcript continuation.
 
-Use a project-relative or physical absolute path to look up a feature. A
-successful response supplies `.project_root` and `.artifacts.spec.path`. Save
-both values. Run the portable continuation from that root and set
-`OCTOPUS_PROJECT_DIR` to the same root for that call. Pass only the returned
-spec path as the first argument to `agent-resume`. If an explicit feature
-lookup fails or returns no readable spec, report the failure and stop.
+Use a project-relative or physical absolute path to look up a feature.
+Use `.project_root` and `.artifacts.spec.path` from the response to resume the
+saved spec. If an explicit lookup fails or returns no readable spec, report the
+failure and stop.
 
 A feature with a spec only resumes planning. A feature with plan/tasks resumes pending implementation through the same policy, clarification, analysis and wave-validation gates. Run the returned decision batch once through the host's native question tool before the next plan/develop boundary. Keep skipped decisions open.
 
@@ -76,7 +74,7 @@ prompt.
 
 ```bash
 OCTO_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
-resume_args=(agent-resume "${RESUME_SPEC_PATH:?Resolve the spec path first}")
+resume_args=(agent-resume "${RESUME_PROJECT_ROOT:?Resolve the project root first}/${RESUME_SPEC_PATH:?Resolve the spec path first}")
 if [[ -n "${RESUME_FOLLOWUP:-}" ]]; then
     resume_args+=("$RESUME_FOLLOWUP")
 fi
