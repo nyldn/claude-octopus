@@ -471,7 +471,8 @@ for skill_file in "$RESUME_SKILL" "$GENERATED_RESUME_SKILL" "$CODEX_RESUME_SKILL
     test_case "$label prefers the checkout-root handoff when both relocated copies exist"
     cp "$HOOK_ROOT/canonical-handoff" "$hook_handoff"
     if resume_output="$(run_as_session_shell "$NESTED_HOOK_DIR" "$HOOK_ROOT/home" \
-           bash -e -c "$handoff_step")" && [[ "$resume_output" == *'Octopus Session Handoff'* ]]; then
+           env "CLAUDE_PLUGIN_DATA=$HOOK_ROOT/plugin-data" bash -e -c "$handoff_step")" &&
+       [[ "$resume_output" == *'Octopus Session Handoff'* ]]; then
         test_pass
     else
         test_fail "canonical handoff produced: $resume_output"
