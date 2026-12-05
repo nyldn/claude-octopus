@@ -153,6 +153,32 @@ If the feature branch moves after review, review the new tip before trying
 again. If the branch moves during cleanup, Finish Branch keeps the branch
 and worktree so you can review the new commits.
 
+Finish Branch can remove a clean linked worktree when run from one of its
+subdirectories. If cleanup stops, you can leave the worktree in place and
+return to it later. From the reported worktree root, inspect the reason:
+
+- `git status --porcelain --untracked-files=normal --ignored` shows staged,
+  unstaged, untracked, and ignored paths. Inspect submodule changes inside
+  each submodule.
+- `git ls-files -v` shows `S` on skip-worktree entries and lowercase letters
+  on assume-unchanged entries. A lowercase `s` means both flags are set. These
+  flags can hide edits even when status is empty.
+- `git worktree list --porcelain` shows whether the linked worktree is locked.
+  Git can also refuse to remove a worktree with an initialized submodule.
+
+Keep the worktree while it contains any work you still need, including staged
+versions that differ from the files on disk. Keep flags you still need, such as
+those used by a sparse checkout. From the reported root, you can clear an
+unneeded flag for one file with `git update-index --no-skip-worktree -- path/to/file`
+or `git update-index --no-assume-unchanged -- path/to/file`. For a lowercase `s`
+entry, clear both unneeded flags. Check status again for newly visible edits.
+
+After a local merge the linked worktree may be on the base branch. Check the
+branch before committing any remaining edits. If the branch operation already
+succeeded, ask Octopus to resume at Finish Branch **Step 7: Cleanup (If Using
+Worktrees)** from the linked worktree once it is clean, unlocked, and free of
+index flags and initialized submodules. Keep the worktree if Git refuses removal.
+
 ## Learned file hints and provider history
 
 Heuristic file hints and provider history are scoped to the current Git
