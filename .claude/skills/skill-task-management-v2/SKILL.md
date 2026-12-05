@@ -300,25 +300,40 @@ if (currentTask) {
 #### Step 2: Complete Current and Move Forward
 
 ```javascript
-// Mark current task as complete
+// Completing the current task can unblock a dependent task.
 if (currentTask) {
-  TaskUpdate({
+  const completion = TaskUpdate({
     taskId: currentTask.id,
     status: 'completed'
   })
+  if (completion?.success === false) {
+    throw new Error(`Could not complete task ${currentTask.id}.`)
+  }
+}
+
+const refreshedTasks = TaskList()
+if (currentTask) {
+  if (!refreshedTasks.some(task => task.id === currentTask.id && task.status === 'completed')) {
+    throw new Error(`Could not confirm completion of task ${currentTask.id}.`)
+  }
   console.log(`✓ ${currentTask.subject}`)
 }
 
-// Completing the current task can unblock a dependent task.
-const currentPending = TaskList().filter(t => t.status === 'pending')
+const currentPending = refreshedTasks.filter(t => t.status === 'pending')
 const nextTask = currentPending.find(t => !t.blockedBy?.length)
 
 if (nextTask) {
   // Mark as in progress
-  TaskUpdate({
+  const started = TaskUpdate({
     taskId: nextTask.id,
     status: 'in_progress'
   })
+  if (started?.success === false) {
+    throw new Error(`Could not start task ${nextTask.id}.`)
+  }
+  if (!TaskList().some(task => task.id === nextTask.id && task.status === 'in_progress')) {
+    throw new Error(`Could not confirm start of task ${nextTask.id}.`)
+  }
   console.log(`\n⚙️ ${nextTask.subject}`)
   console.log(`\nProceeding with: ${nextTask.description}`)
 } else if (currentPending.length) {
@@ -332,8 +347,9 @@ if (nextTask) {
 
 #### Step 3: Execute Next Task
 
-Begin work only after a task is successfully marked as in_progress. If all
-pending tasks are blocked, report the blockers and stop.
+Begin work only if the refreshed list confirms the task is `in_progress`.
+If a task update fails or its new status cannot be confirmed, report the failure
+and stop. If all pending tasks are blocked, report the blockers and stop.
 
 ---
 
