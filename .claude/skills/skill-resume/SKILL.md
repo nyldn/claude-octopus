@@ -43,6 +43,17 @@ Restore context from a previous session and seamlessly continue the workflow whe
 
 ## The Process
 
+### Continue an explicit Claude agent ID
+
+If the user supplied a Claude agent ID, set `RESUME_AGENT_ID` and use this
+transcript continuation directly. Skip the project and feature checks below
+for this request.
+
+```bash
+OCTO_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
+"$OCTO_ROOT/scripts/orchestrate.sh" agent-resume "${RESUME_AGENT_ID:?Supply the Claude agent ID}"
+```
+
 ### Phase 0: Check Session Handoff File (v9.6.0)
 
 Use the Git checkout root for project files, including when Resume starts in

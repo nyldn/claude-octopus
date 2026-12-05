@@ -278,7 +278,7 @@ run_as_hook "$HOOK_ROOT/project" "$HOOK_ROOT/home" "$HOOK_ROOT/plugin-data" "$HA
 
 for skill_file in "$RESUME_SKILL" "$GENERATED_RESUME_SKILL" "$CODEX_RESUME_SKILL"; do
     label="${skill_file#"$PROJECT_ROOT"/}"
-    handoff_step="$(extract_first_bash_block "$skill_file")"
+    handoff_step="$(extract_first_bash_block "$skill_file" '#### Step 0: Check for the session handoff file')"
 
     test_case "$label shows the relocated handoff ahead of a legacy project copy"
     printf '%s\n' 'legacy handoff from an older release' > "$HOOK_ROOT/project/.octo-continue.md"
@@ -459,7 +459,7 @@ printf '%s\n' 'legacy handoff in the checkout' > "$HOOK_ROOT/project/.octo-conti
 mv "$hook_handoff" "$HOOK_ROOT/canonical-handoff"
 for skill_file in "$RESUME_SKILL" "$GENERATED_RESUME_SKILL" "$CODEX_RESUME_SKILL"; do
     label="${skill_file#"$PROJECT_ROOT"/}"
-    handoff_step="$(extract_first_bash_block "$skill_file")"
+    handoff_step="$(extract_first_bash_block "$skill_file" '#### Step 0: Check for the session handoff file')"
     test_case "$label recovers an older nested handoff before using the checkout's legacy copy"
     if resume_output="$(run_as_session_shell "$NESTED_HOOK_DIR" "$HOOK_ROOT/home" \
            bash -e -c "$handoff_step")" &&
@@ -478,5 +478,37 @@ for skill_file in "$RESUME_SKILL" "$GENERATED_RESUME_SKILL" "$CODEX_RESUME_SKILL
         test_fail "canonical handoff produced: $resume_output"
     fi
     rm -f "$hook_handoff"
+done
+
+BROKEN_PROJECT="$TEST_TMP_DIR/broken-checkout"
+TRANSCRIPT_PLUGIN="$TEST_TMP_DIR/transcript-plugin"
+mkdir -p "$BROKEN_PROJECT" "$TRANSCRIPT_PLUGIN/scripts"
+printf 'gitdir: %s\n' "$BROKEN_PROJECT/missing-git-directory" > "$BROKEN_PROJECT/.git"
+cat > "$TRANSCRIPT_PLUGIN/scripts/orchestrate.sh" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$@"
+EOF
+chmod +x "$TRANSCRIPT_PLUGIN/scripts/orchestrate.sh"
+
+test_case 'the broken checkout cannot resolve a project root'
+if run_as_session_shell "$BROKEN_PROJECT" "$HOOK_ROOT/home" \
+       bash "$PROJECT_ROOT/scripts/octo-state.sh" project_root >/dev/null 2>&1; then
+    test_fail 'the broken checkout fixture unexpectedly resolved a project root'
+else
+    test_pass
+fi
+
+for skill_file in "$RESUME_SKILL" "$GENERATED_RESUME_SKILL" "$CODEX_RESUME_SKILL"; do
+    label="${skill_file#"$PROJECT_ROOT"/}"
+    transcript_step="$(extract_first_bash_block "$skill_file" '### Continue an explicit Claude agent ID')"
+    test_case "$label continues an explicit transcript without a working Git checkout"
+    if resume_output="$(run_as_session_shell "$BROKEN_PROJECT" "$HOOK_ROOT/home" \
+           env "CLAUDE_PLUGIN_ROOT=$TRANSCRIPT_PLUGIN" RESUME_AGENT_ID=abc123 \
+           bash -e -c "$transcript_step")" &&
+       [[ "$resume_output" == $'agent-resume\nabc123' ]]; then
+        test_pass
+    else
+        test_fail "explicit transcript produced: $resume_output"
+    fi
 done
 test_summary
