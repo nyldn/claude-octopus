@@ -54,8 +54,10 @@ class ResumeAdmission(unittest.TestCase):
         cases = [
             ('newly unblocked', [{'id': 'dependent', 'status': 'pending', 'blockedBy': []},
                                  before[2]], 'dependent', None),
-            ('still blocked', [{'id': 'dependent', 'status': 'pending', 'blockedBy': ['other']}],
-             None, 'blocked'),
+            ('still blocked', [
+                {'id': 'dependent', 'status': 'pending', 'blockedBy': ['other', 'review']},
+                {'id': 'followup', 'status': 'pending', 'blockedBy': ['dependent']},
+            ], None, 'blocked'),
             ('empty', [], None, 'pending'),
         ]
         for entry in entries:
@@ -81,6 +83,9 @@ const console = {log: text => messages.push(text)};
                     self.assertEqual(data['updates'], updates)
                     if message:
                         self.assertIn(message, ' '.join(data['messages']).lower())
+                    if label == 'still blocked':
+                        self.assertIn('Task dependent is blocked by other, review.', data['messages'])
+                        self.assertIn('Task followup is blocked by dependent.', data['messages'])
 
     def check(self, recipe, old_tasks, current_tasks, expected, message):
         harness = 'const pending = ' + json.dumps(old_tasks) + '.filter(t => t.status === "pending");\n'

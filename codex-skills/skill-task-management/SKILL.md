@@ -312,7 +312,9 @@ if (nextTask) {
   console.log(`\n⚙️ ${nextTask.subject}`)
   console.log(`\nProceeding with: ${nextTask.description}`)
 } else if (currentPending.length) {
-  console.log('All pending tasks are blocked. Resolve their dependencies before continuing.')
+  for (const task of currentPending) {
+    console.log(`Task ${task.id} is blocked by ${task.blockedBy.join(', ')}.`)
+  }
 } else {
   console.log('No pending tasks to start.')
 }
