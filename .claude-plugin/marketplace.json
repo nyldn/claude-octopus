@@ -15,7 +15,7 @@
         "source": "url",
         "url": "https://github.com/nyldn/claude-octopus.git"
       },
-      "description": "v11.32.7 - Protect local work in Finish Branch, reject overlapping Parallel outputs, and allow Codex schema exports. 31 personas, 56 commands, 64 skills. Run /octo:setup.",
+      "description": "v11.32.7 - Protect local work in Finish Branch, reject unordered Parallel output overlaps, and allow Codex schema exports. 31 personas, 56 commands, 64 skills. Run /octo:setup.",
       "version": "11.32.7",
       "author": {
         "name": "nyldn",
