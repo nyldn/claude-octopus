@@ -14,6 +14,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 
 root = Path(sys.argv[1])
 failures = []
@@ -26,6 +27,8 @@ bad_plans = ('missing WBS', 'malformed WBS', 'empty WBS', 'invalid wave',
 successful_plans = ('success', 'late success', 'legacy wave default', 'plan replaced after admission',
                     'ordered shared output', 'transitively ordered shared output',
                     'ordered file replacement', 'similar output names')
+worker_exit_cases = ('worker exits without marker', 'worker fails after marker')
+sibling_cases = ('launcher failure cancels sibling', 'reported failure cancels sibling')
 for tree in ('.claude/skills', 'skills', 'codex-skills'):
     text = (root / tree / 'flow-parallel/SKILL.md').read_text()
     section = text.split('**Wave-based launch sequence:**', 1)[1]
@@ -33,7 +36,7 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
     for scenario in ('success', 'failed', 'missing status', 'invalid status',
                      'timeout', 'missing dependency', 'failed dependency',
                      'final failed', 'final missing status', 'final invalid status',
-                     *successful_plans[1:], *bad_plans):
+                     *worker_exit_cases, *sibling_cases, *successful_plans[1:], *bad_plans):
         with tempfile.TemporaryDirectory(dir=sys.argv[2]) as temporary:
             project = Path(temporary)
             parallel = project / '.octo/parallel'
@@ -45,17 +48,27 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
 if [[ "${WAVE_SCENARIO:-}" == "plan replaced after admission" && "$1" == +%H:%M:%S ]]; then
   printf '{' > .octo/parallel/wbs.json
 fi
-if [[ "${WAVE_SCENARIO:-}" == timeout || "${WAVE_SCENARIO:-}" == "late success" ]] && [[ "$1" == +%s ]]; then
+if [[ "$1" == +%s && ( "$WAVE_SCENARIO" == timeout || "$WAVE_SCENARIO" == "late success" ||
+                       "$WAVE_SCENARIO" == "worker exits without marker" ) ]]; then
   tick=$(cat "$WAVE_CLOCK" 2>/dev/null || echo 0)
-  if [[ "$WAVE_SCENARIO" == "late success" ]]; then
-    # The monitor calls date before scanning markers for each new wave.
+  if [[ "$WAVE_SCENARIO" == timeout && "$tick" == 0 ]]; then
+    # Permit the launcher to run before the monitor begins scanning.
+    /bin/sleep 0.35
+  fi
+  if [[ "$WAVE_SCENARIO" != timeout ]]; then
+    # A marker alone does not prove the launcher exited. Hold the fake clock
+    # until the launcher exits, including a launcher that leaves no marker.
     for pid_file in .octo/parallel/WP-*/pid; do
       [[ -f "$pid_file" ]] || continue
-      for attempt in {1..100}; do
-        [[ -f "${pid_file%/pid}/.done" ]] && break
+      read -r pid < "$pid_file" || exit 1
+      for ((attempt=0; attempt<400; attempt++)); do
+        kill -0 "$pid" 2>/dev/null || break
         /bin/sleep 0.01
       done
-      [[ -f "${pid_file%/pid}/.done" ]] || exit 1
+      if kill -0 "$pid" 2>/dev/null; then
+        : > "$WAVE_CLOCK.launcher-unsettled"
+        exit 1
+      fi
     done
   fi
   echo "$tick"
@@ -66,7 +79,12 @@ fi
 ''')
             date.chmod(0o755)
             sleep = binary / 'sleep'
-            sleep.write_text('#!/bin/bash\nexec /bin/sleep 0.01\n')
+            sleep.write_text('''#!/bin/bash
+if [[ "$1" == 1 && "$WAVE_SCENARIO" == *"cancels sibling" ]]; then
+  exec /bin/sleep 0.25
+fi
+exec /bin/sleep 0.01
+''')
             sleep.chmod(0o755)
             cat = binary / 'cat'
             cat.write_text('''#!/bin/bash
@@ -93,6 +111,8 @@ exec /bin/cat "$@"
             dependency = 'WP-0' if scenario == 'unknown dependency' else 'WP-1'
             packages = [dict(id='WP-1', wave=1, dependencies=[]),
                         dict(id='WP-2', wave=2, dependencies=[dependency])]
+            if scenario in sibling_cases:
+                packages.append(dict(id='WP-3', wave=1, dependencies=[]))
             if scenario.endswith('shared output'):
                 packages[0]['expected_outputs'] = ['./src/shared.py']
                 packages[1]['expected_outputs'] = ['src/shared.py']
@@ -129,10 +149,51 @@ exec /bin/cat "$@"
                 if scenario == 'late success':
                     script += '/bin/sleep 0.05\n'
                 script += 'printf "retained worker evidence\\n" > output.md\n'
-                if number == 2 or scenario != 'timeout':
+                if number == 3 and scenario in sibling_cases:
+                    # Run an actual descendant and close its capture pipes so
+                    # an early monitor exit remains visible to the fixture.
+                    (directory / 'provider.sh').write_text("""trap 'touch provider-stopped; exit 0' TERM
+touch provider-ready
+# Keep the sibling alive beyond the coordinator's ten-second test timeout.
+for ((attempt=0; attempt<1500; attempt++)); do
+    [[ -e release-worker ]] && exit 0
+    /bin/sleep 0.01
+done
+exit 70
+""")
+                    script += 'bash provider.sh >/dev/null 2>&1\necho 0 > exit-code\ntouch .done\n'
+                elif number == 1 and scenario in sibling_cases:
+                    script += """for ((attempt=0; attempt<300; attempt++)); do
+    [[ -e ../WP-3/provider-ready ]] && break
+    /bin/sleep 0.01
+done
+[[ -e ../WP-3/provider-ready ]] || exit 70
+"""
+                    if scenario == 'launcher failure cancels sibling':
+                        script += 'exit 19\n'
+                    else:
+                        script += 'echo 7 > exit-code\ntouch .done\n'
+                elif number == 1 and scenario == 'timeout':
+                    # Close the capture pipes so Python can observe the monitor's
+                    # exit while the launcher remains alive for the timeout check.
+                    script += """exec >/dev/null 2>&1
+for ((attempt=0; attempt<1500; attempt++)); do
+    if [[ -f release-worker ]]; then
+        touch worker-released
+        exit 0
+    fi
+    /bin/sleep 0.01
+done
+exit 70
+"""
+                elif affected and scenario == 'worker exits without marker':
+                    script += 'exit 19\n'
+                else:
                     if not affected or status_case != 'missing status':
                         script += f'printf "%s\\n" "{code if affected else "0"}" > exit-code\n'
                     script += 'touch .done\n'
+                    if affected and scenario == 'worker fails after marker':
+                        script += 'exit 19\n'
                 (directory / 'launch.sh').write_text(script)
             wbs = parallel / 'wbs.json'
             if scenario == 'legacy wave default':
@@ -158,8 +219,24 @@ exec /bin/cat "$@"
                        WAVE_SCENARIO=scenario, WAVE_CLOCK=str(project / 'clock'),
                        CLAUDE_PLUGIN_ROOT=str(project / 'inert-plugin'),
                        CODEX_PLUGIN_ROOT=str(project / 'inert-plugin'))
-            result = subprocess.run(['bash', '-c', recipe], cwd=project, env=env,
-                                    capture_output=True, text=True, timeout=10)
+            try:
+                result = subprocess.run(['bash', '-c', recipe], cwd=project, env=env,
+                                        capture_output=True, text=True, timeout=10)
+            finally:
+                if scenario in sibling_cases:
+                    sibling = parallel / 'WP-3'
+                    if not (sibling / 'provider-stopped').exists():
+                        (sibling / 'release-worker').touch()
+                        deadline = time.monotonic() + 2
+                        while not (sibling / '.done').exists() and time.monotonic() < deadline:
+                            time.sleep(0.01)
+                if scenario == 'timeout':
+                    worker = parallel / 'WP-1'
+                    (worker / 'release-worker').touch()
+                    deadline = time.monotonic() + 2
+                    while not (worker / 'worker-released').exists() and time.monotonic() < deadline:
+                        time.sleep(0.01)
+                    assert (worker / 'worker-released').exists(), 'timeout fixture did not acknowledge cleanup'
             second = parallel / 'WP-2'
             valid = result.returncode == 0 and (second / 'launched').exists()
             if scenario == 'transitively ordered shared output':
@@ -171,6 +248,18 @@ exec /bin/cat "$@"
                 valid = (result.returncode != 0 and not (second / 'launched').exists()
                          and (second / 'instructions.md').read_text() == 'original instructions\n'
                          and 'All waves executed.' not in result.stdout)
+            if scenario in ('late success', 'worker exits without marker'):
+                valid = valid and not (project / 'clock.launcher-unsettled').exists()
+            if scenario in worker_exit_cases:
+                valid = (valid and 'WP-1 launcher exited with status 19' in result.stderr
+                         and 'TIMEOUT' not in result.stderr)
+            if scenario in sibling_cases:
+                valid = (valid and (sibling / 'provider-ready').exists()
+                         and (sibling / 'provider-stopped').exists()
+                         and (sibling / 'pid').exists() and (sibling / 'output.md').exists()
+                         and 'TIMEOUT' not in result.stderr)
+            if scenario == 'timeout':
+                valid = valid and 'TIMEOUT: Wave 1' in result.stderr
             if scenario in bad_plans:
                 valid = (valid and not (parallel / 'WP-1/launched').exists()
                          and not (parallel / 'WP-1/pid').exists())

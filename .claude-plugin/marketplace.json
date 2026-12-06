@@ -6,7 +6,7 @@
   },
   "metadata": {
     "description": "nyldn plugins for Claude Code workflows.",
-    "version": "11.32.7"
+    "version": "11.32.9"
   },
   "plugins": [
     {
@@ -15,8 +15,8 @@
         "source": "url",
         "url": "https://github.com/nyldn/claude-octopus.git"
       },
-      "description": "v11.32.7 - Protect local work in Finish Branch, reject unordered Parallel output overlaps, and allow Codex schema exports. 31 personas, 56 commands, 64 skills. Run /octo:setup.",
-      "version": "11.32.7",
+      "description": "v11.32.9 - Stop Parallel on launcher failures, reject conflicting design branches, and validate Factory scenario IDs. 31 personas, 56 commands, 64 skills. Run /octo:setup.",
+      "version": "11.32.9",
       "author": {
         "name": "nyldn",
         "url": "https://github.com/nyldn"

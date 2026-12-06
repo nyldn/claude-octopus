@@ -2,6 +2,40 @@
 
 ## [Unreleased]
 
+## [11.32.9] - 2026-12-06
+
+### Fixed
+
+- Parallel checks launcher exit statuses after starting the wave. A failure
+  stops the workflow before the next wave, cancels any active siblings, and
+  keeps their logs and output for recovery.
+  ([#1557](https://github.com/nyldn/claude-octopus/pull/1557))
+- Design Lineage rejects revision chains with conflicting recorded branches,
+  including when different branch names share a filename slug.
+  ([#1554](https://github.com/nyldn/claude-octopus/pull/1554))
+- Factory rejects a generated `### Scenario` heading without a valid numeric ID
+  before writing either scenario split or starting implementation.
+  ([#1559](https://github.com/nyldn/claude-octopus/pull/1559))
+
+These fixes address parts of
+[#1304](https://github.com/nyldn/claude-octopus/issues/1304).
+
+## [11.32.8] - 2026-12-06
+
+### Fixed
+
+- Parallel rejects malformed dependency lists before it sends the work
+  breakdown for review. ([#1555](https://github.com/nyldn/claude-octopus/pull/1555))
+- Parallel checks and reports the packages named in the saved plan. A leftover
+  worker directory cannot substitute for a package in that plan.
+  ([#1556](https://github.com/nyldn/claude-octopus/pull/1556))
+- The Factory command and skill show the report and scores from the invocation
+  that produced them, including when another run finishes in the same checkout.
+  ([#1553](https://github.com/nyldn/claude-octopus/pull/1553))
+
+These fixes address parts of
+[#1304](https://github.com/nyldn/claude-octopus/issues/1304).
+
 ## [11.32.7] - 2026-12-05
 
 ### Fixed
