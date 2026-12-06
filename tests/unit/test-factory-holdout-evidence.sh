@@ -60,7 +60,7 @@ else
     test_fail 'valid holdout evaluation changed'
 fi
 
-for pipeline_case in single unstructured malformed-heading blank-visible blank-holdout wrapped-holdout visible-write-failure holdout-write-failure result-write-failure providers-empty providers-banner providers-malformed providers-score-range providers-negative providers-integer initial-failure retry-failure implementation-failure retry-implementation-failure success; do
+for pipeline_case in single unstructured malformed-heading shallow-heading-no-id shallow-heading-with-id blank-visible blank-holdout wrapped-holdout visible-write-failure holdout-write-failure result-write-failure providers-empty providers-banner providers-malformed providers-score-range providers-negative providers-integer initial-failure retry-failure implementation-failure retry-implementation-failure success; do
     test_case "factory handles $pipeline_case through an OR-list"
     if (
         case_dir="$TEST_TMP_DIR/pipeline-$pipeline_case"
@@ -77,8 +77,15 @@ for pipeline_case in single unstructured malformed-heading blank-visible blank-h
             if [[ "$pipeline_case" == unstructured ]]; then
                 echo '# No structured test cases'
             else
+                case "$pipeline_case" in
+                    shallow-heading-no-id) printf '## Scenario: silently skipped\nGiven an input\n' ;;
+                    success) printf '## Scenarios\n' ;;
+                esac
                 printf '### Scenario 1: first\n'
                 [[ "$pipeline_case" == blank-visible ]] || printf 'Given first input\n'
+                if [[ "$pipeline_case" == shallow-heading-with-id ]]; then
+                    printf '## Scenario 3: merged into the previous case\nGiven another input\n'
+                fi
                 if [[ "$pipeline_case" != single ]]; then
                     if [[ "$pipeline_case" == malformed-heading ]]; then
                         printf '### Scenario TBD: second\n'
@@ -134,6 +141,10 @@ for pipeline_case in single unstructured malformed-heading blank-visible blank-h
         if [[ "$pipeline_case" == malformed-heading ]]; then
             [[ "$rc" != 0 && ! -e embraced && ! -e provider-called && ! -e scored && ! -e reported ]] &&
                 grep -Fq 'Factory scenario heading has no valid numeric ID' output &&
+                [[ -z $(find .octo/factory \( -name scenarios-visible.md -o -name scenarios-holdout.md \) -print) ]]
+        elif [[ "$pipeline_case" == shallow-heading-* ]]; then
+            [[ "$rc" != 0 && ! -e embraced && ! -e provider-called && ! -e scored && ! -e reported ]] &&
+                grep -Fq 'Factory scenario headings must use ### Scenario N: title' output &&
                 [[ -z $(find .octo/factory \( -name scenarios-visible.md -o -name scenarios-holdout.md \) -print) ]]
         elif [[ "$pipeline_case" == success ]]; then
             [[ "$rc" == 0 && -e reported && -e scored && -e provider-called ]] &&

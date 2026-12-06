@@ -1087,8 +1087,9 @@ stops before parsing the spec if it cannot create the directory.
 
 Factory requires at least two structured scenarios with usable bodies before
 implementation, including an independent holdout. Use headings such as
-`### Scenario 1: example`. If a `### Scenario` heading lacks a valid numeric ID,
-Factory stops before writing either scenario split or starting implementation.
+`### Scenario 1: example`. Factory stops before writing either scenario split
+or starting implementation if a `### Scenario` heading lacks a valid numeric
+ID or if a case uses a level-two `## Scenario` heading.
 Failed providers cannot supply scenario evidence. Implementation, evaluation,
 and evidence-write failures stop the run. Holdout results must contain a score
 from 0 to 1 or complete scenario verdicts. Final scoring preserves that
