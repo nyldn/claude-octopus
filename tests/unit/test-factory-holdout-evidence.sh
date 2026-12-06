@@ -528,7 +528,9 @@ if (
         esac
     }
     for spec in first second; do
-        if ! factory_run "$spec.md" 0.20 0 true > "$spec-output" 2>&1; then
+        show_evidence=false
+        [[ "$spec" == second ]] && show_evidence=true
+        if ! OCTOPUS_FACTORY_SHOW_EVIDENCE="$show_evidence" factory_run "$spec.md" 0.20 0 true > "$spec-output" 2>&1; then
             cat "$spec-output" >&2
             exit 1
         fi
@@ -543,8 +545,14 @@ if (
             exit 1
         }
         jq -e '.status == "completed"' "$run_dir/session.json" >/dev/null || exit 1
+        if [[ "$spec" == second ]]; then
+            evidence=$(cat -- "$run_dir/factory-report.md" "$run_dir/satisfaction-scores.json") || exit 1
+            [[ "$(< "$spec-output")" == *"$evidence"* ]] || exit 1
+        else
+            ! grep -q '^# Dark Factory Report$' "$spec-output" || exit 1
+        fi
     done
-); then test_pass; else test_fail "same-second Factory runs did not preserve both sets of evidence"; fi
+); then test_pass; else test_fail "same-second Factory runs did not preserve and display their own evidence"; fi
 
 test_case "Factory stops before parsing when its run directory cannot be created"
 if (

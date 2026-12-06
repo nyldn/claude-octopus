@@ -135,7 +135,8 @@ case "${FACTORY_COST_APPROVAL:-}" in
     approve-ci) factory_args+=(--ci) ;;
     *) printf '%s\n' 'Factory requires explicit cost approval.' >&2; exit 1 ;;
 esac
-"${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/orchestrate.sh" "${factory_args[@]}"
+OCTOPUS_FACTORY_SHOW_EVIDENCE=true \
+    "${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/orchestrate.sh" "${factory_args[@]}"
 ```
 
 If the command exits nonzero, report the error, show logs from
@@ -157,21 +158,10 @@ After cost approval, PROHIBITED from:
 
 ### STEP 6: Verify Factory Report (MANDATORY — Validation Gate)
 
-After a successful Factory command, take the absolute path from its final
-`FACTORY_RUN_DIR=` line. Set `FACTORY_RUN_DIR` to that literal path in the
-shell below. Stop if the path is missing or either artifact is unreadable.
+Use the report and scores printed by the same successful Factory command.
+If the command fails or the evidence is missing, stop before presenting
+a verdict or recording completion.
 
-```bash
-run_dir="${FACTORY_RUN_DIR:-}"
-if [[ "$run_dir" != /* || ! -f "$run_dir/factory-report.md" ||
-      ! -r "$run_dir/factory-report.md" || ! -s "$run_dir/factory-report.md" ||
-      ! -f "$run_dir/satisfaction-scores.json" ||
-      ! -r "$run_dir/satisfaction-scores.json" || ! -s "$run_dir/satisfaction-scores.json" ]]; then
-    printf '%s\n' 'Factory requires a readable report and scores from this run.' >&2
-    exit 1
-fi
-cat -- "$run_dir/factory-report.md" "$run_dir/satisfaction-scores.json"
-```
 
 Factory requires at least two structured generated scenarios so implementation
 has a visible case and evaluation has an independent holdout. Missing or empty
@@ -215,7 +205,6 @@ Providers: Codex | Antigravity | Claude
 - Step 4 (State): Failure → continue without state
 - Step 5 (orchestrate.sh): Show bash error, check logs — DO NOT substitute
 - Step 6 (Report): Missing → show logs, DO NOT proceed
-- Step 7 (Scores): Missing JSON → extract from report markdown
 - Step 8 (State): Failure → skip state update, still present results
 
 ## Prohibited Actions
