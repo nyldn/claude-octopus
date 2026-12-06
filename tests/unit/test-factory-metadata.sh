@@ -90,4 +90,49 @@ else
     test_fail "parse_factory_spec still inherited maturity_json from its caller"
 fi
 
+test_case "session metadata round-trips paths and a spec without listed behaviors"
+RUN_DIR="$TEST_TMP_DIR/run with spaces"
+quoted_spec="$TEST_TMP_DIR/"$'spec "quoted" \\ path\nnext line.md'
+mkdir -p "$RUN_DIR"
+printf '## Purpose\nKeep the original specification.\n## Constraints\nKeep paths literal.\n' > "$quoted_spec"
+if parse_factory_spec "$quoted_spec" "$RUN_DIR" '{}' 0.20 1 >/dev/null &&
+   jq -e --arg spec "$quoted_spec" '.spec_path == $spec and .behavior_count == 3' \
+       "$RUN_DIR/session.json" >/dev/null &&
+   cmp -s "$quoted_spec" "$RUN_DIR/spec.md"; then
+    test_pass
+else
+    test_fail "session metadata or archived spec lost the original input"
+fi
+
+for obstruction in spec.md session.json; do
+    test_case "Factory stops before scoring when $obstruction cannot be saved"
+    if (
+        # shellcheck source=scripts/lib/factory.sh
+        source "$PROJECT_ROOT/scripts/lib/factory.sh"
+        project="$TEST_TMP_DIR/blocked-${obstruction%.md}"
+        mkdir -p "$project"
+        cd "$project"
+        # Decorate only the run directory returned to the real Factory pipeline.
+        mktemp() {
+            local run
+            run=$(command mktemp "$@") || return
+            mkdir -- "$run/$obstruction" || return
+            printf '%s\n' "$run"
+        }
+        score_nlspec_quality() {
+            touch scoring-started
+            printf '0|FAIL\n'
+        }
+        MAGENTA= GREEN= NC= CYAN= YELLOW= RED= _BOX_TOP= _BOX_BOT=
+        rc=0
+        factory_run "$quoted_spec" 0.20 1 true > output 2>&1 || rc=$?
+        [[ "$rc" != 0 && ! -e scoring-started ]] &&
+            ! compgen -G '.octo/factory/*/spec.md/spec*' >/dev/null
+    ); then
+        test_pass
+    else
+        test_fail "Factory entered scoring or wrote a nested copy after $obstruction failed"
+    fi
+done
+
 test_summary
