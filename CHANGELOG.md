@@ -2,6 +2,27 @@
 
 ## [Unreleased]
 
+## [11.32.10] - 2026-12-06
+
+### Fixed
+
+- Resume finds saved handoffs and feature files from the checkout root when
+  started in a subdirectory. It keeps the selected spec, plan and follow-up
+  prompt together when continuing a feature.
+  ([#1547](https://github.com/nyldn/claude-octopus/pull/1547))
+- Factory rejects a level-two `## Scenario` heading before writing the visible
+  and holdout files or starting implementation.
+  ([#1562](https://github.com/nyldn/claude-octopus/pull/1562))
+- Factory rejects scenario headings with one to three leading spaces, or with
+  extra spaces or a tab between `###` and `Scenario`, before splitting cases.
+  ([#1565](https://github.com/nyldn/claude-octopus/pull/1565))
+- Factory stops if it cannot save the run's startup evidence, before scoring
+  or reporting a completed run.
+  ([#1563](https://github.com/nyldn/claude-octopus/pull/1563))
+
+These fixes address parts of
+[#1304](https://github.com/nyldn/claude-octopus/issues/1304).
+
 ## [11.32.9] - 2026-12-06
 
 ### Fixed
