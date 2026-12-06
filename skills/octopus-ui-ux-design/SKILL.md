@@ -265,6 +265,22 @@ if [ -n "${BASH_VERSION:-}" ]; then eval "$(cat)"; else env "OCTO_ALLOWED_PROVID
     : "${VARIANT_PROMPT:?Set VARIANT_PROMPT to the complete design brief}"
     variant_dir="$(mktemp -d "${TMPDIR:-/tmp}/octo-design-variants.XXXXXX")" || exit 1
     trap 'rm -rf -- "$variant_dir"' EXIT
+    cancel_design_seats() {
+        local exit_status="$1" pid
+        trap '' INT TERM
+        # This subshell owns only the provider jobs. Use Bash's job table so
+        # an interruption between starting a job and recording $! is covered.
+        while IFS= read -r pid; do
+            kill -TERM "$pid" 2>/dev/null || true
+        done < <(jobs -pr; jobs -ps)
+        while IFS= read -r pid; do
+            kill -CONT "$pid" 2>/dev/null || true
+        done < <(jobs -ps)
+        wait
+        exit "$exit_status"
+    }
+    trap 'cancel_design_seats 130' INT
+    trap 'cancel_design_seats 143' TERM
     pids=()
     for provider in "${providers[@]}"; do
         OCTOPUS_CODEX_SANDBOX=read-only OCTOPUS_AGY_SANDBOX=on OCTOPUS_SPAWN_ROLE=advisor \
@@ -370,6 +386,22 @@ if [ -n "${BASH_VERSION:-}" ]; then eval "$(cat)"; else env "OCTO_ALLOWED_PROVID
     : "${CRITIQUE_PROMPT:?Set CRITIQUE_PROMPT to the complete critique prompt}"
     critique_dir="$(mktemp -d "${TMPDIR:-/tmp}/octo-design-critique.XXXXXX")" || exit 1
     trap 'rm -rf -- "$critique_dir"' EXIT
+    cancel_design_seats() {
+        local exit_status="$1" pid
+        trap '' INT TERM
+        # This subshell owns only the provider jobs. Use Bash's job table so
+        # an interruption between starting a job and recording $! is covered.
+        while IFS= read -r pid; do
+            kill -TERM "$pid" 2>/dev/null || true
+        done < <(jobs -pr; jobs -ps)
+        while IFS= read -r pid; do
+            kill -CONT "$pid" 2>/dev/null || true
+        done < <(jobs -ps)
+        wait
+        exit "$exit_status"
+    }
+    trap 'cancel_design_seats 130' INT
+    trap 'cancel_design_seats 143' TERM
     for provider in "${providers[@]}"; do
         OCTOPUS_CODEX_SANDBOX=read-only OCTOPUS_AGY_SANDBOX=on OCTOPUS_SPAWN_ROLE=advisor \
             OCTOPUS_ADVISOR_BRIEF_ONLY=1 OCTOPUS_OVERSIZE_STRATEGY=fail "$plugin_root/scripts/orchestrate.sh" \
