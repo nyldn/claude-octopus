@@ -596,8 +596,13 @@ cat > "$PLUGIN_DIR/scripts/agent-registry.sh" <<'REGISTRYSTUB'
 #!/usr/bin/env bash
 if [[ "$1" == update ]]; then
     printf '%s\n' "$4" >> "$MARKER_DIR/registry-status"
-    if [[ "$4" == done && -e "$MARKER_DIR/.done" ]]; then
-        : > "$MARKER_DIR/premature-completion"
+    if [[ "$4" == done ]]; then
+        if [[ -e "$MARKER_DIR/.done" ]]; then
+            : > "$MARKER_DIR/premature-completion"
+        fi
+        if [[ "${OBSTRUCT_LATE_MARKER:-}" == 1 ]]; then
+            mkdir "$MARKER_DIR/.done"
+        fi
     fi
 fi
 REGISTRYSTUB
@@ -633,6 +638,68 @@ for index in "${!SKILL_FILES[@]}"; do
     done
 done
 
+# Bound the real launcher and its children so an evidence FIFO fails the test
+# promptly even when the broken launcher waits indefinitely for a reader.
+run_bounded_launcher() {
+    local launch="$1"
+    PATH="$STUB_BIN:$PATH" HOME="$TEST_TMP_DIR/home" python3 - "$launch" <<'PYTHON'
+import os
+import signal
+import subprocess
+import sys
+
+with subprocess.Popen(
+    ["bash", sys.argv[1]], start_new_session=True,
+    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+) as launcher:
+    try:
+        sys.exit(launcher.wait(timeout=5))
+    except subprocess.TimeoutExpired:
+        os.killpg(launcher.pid, signal.SIGKILL)
+        launcher.wait()
+        sys.exit(124)
+PYTHON
+}
+
+make_stub 'printf "committed\n" > wp.txt; git add wp.txt; git commit --quiet -m "worker commit"; mkfifo "$MARKER_DIR/$OBSTRUCTED_EVIDENCE"'
+for index in "${!SKILL_FILES[@]}"; do
+    for evidence in .done exit-code commit-count; do
+        wp="WP-FIFO-$index-${evidence#.}"
+        marker_dir="$TEST_TMP_DIR/$wp"
+        mkdir -p "$marker_dir"
+        printf 'do the thing\n' > "$marker_dir/instructions.md"
+        render_launch "${SKILL_FILES[$index]}" "$FIXTURE" "$wp" "octo/$wp" main "$marker_dir/launch.sh"
+        test_case "${SKILL_FILES[$index]#"$PROJECT_ROOT"/} does not block on a FIFO at $evidence"
+        rc=0
+        MARKER_DIR="$marker_dir" OBSTRUCTED_EVIDENCE="$evidence" \
+            run_bounded_launcher "$marker_dir/launch.sh" || rc=$?
+        if [[ "$rc" == 1 && -p "$marker_dir/$evidence" &&
+              -f "$TEST_TMP_DIR/.octo-worktree-repo-$wp/wp.txt" &&
+              -f "$marker_dir/registry-status" && "$(cat "$marker_dir/registry-status")" == failed ]]; then
+            test_pass
+        else
+            test_fail "expected a recorded failure and retained worktree, got launcher status $rc"
+        fi
+    done
+done
+
+make_stub 'printf "committed\n" > wp.txt; git add wp.txt; git commit --quiet -m "worker commit"'
+for index in "${!SKILL_FILES[@]}"; do
+    wp="WP-LATE-MARKER-$index"
+    marker_dir="$TEST_TMP_DIR/$wp"
+    test_case "${SKILL_FILES[$index]#"$PROJECT_ROOT"/} retains the worktree if the final marker cannot publish"
+    MARKER_DIR="$marker_dir" OBSTRUCT_LATE_MARKER=1 \
+        run_package "$wp" "octo/$wp" "$FIXTURE" main "${SKILL_FILES[$index]}"
+    if [[ "$PACKAGE_LAUNCH_STATUS" == 1 && -d "$marker_dir/.done" &&
+          "$(cat "$marker_dir/exit-code")" == 1 &&
+          "$(tail -1 "$marker_dir/registry-status")" == failed &&
+          -f "$TEST_TMP_DIR/.octo-worktree-repo-$wp/wp.txt" ]]; then
+        test_pass
+    else
+        test_fail "late marker failure lost its checkout or failed to record failure"
+    fi
+done
+
 make_stub 'printf "committed\n" > wp.txt; git add wp.txt; git commit --quiet -m "worker commit"'
 for index in "${!SKILL_FILES[@]}"; do
     wp="WP-FINALIZE-$index"
@@ -645,6 +712,22 @@ for index in "${!SKILL_FILES[@]}"; do
         test_pass
     else
         test_fail "worker exposed its success marker before the registry update"
+    fi
+done
+
+make_stub 'printf "committed\n" > wp.txt; git add wp.txt; git commit --quiet -m "worker commit"; git worktree lock "$PWD"'
+for index in "${!SKILL_FILES[@]}"; do
+    wp="WP-CLEANUP-$index"
+    marker_dir="$TEST_TMP_DIR/$wp"
+    test_case "${SKILL_FILES[$index]#"$PROJECT_ROOT"/} preserves successful evidence when cleanup cannot remove a locked worktree"
+    MARKER_DIR="$marker_dir" run_package "$wp" "octo/$wp" "$FIXTURE" main "${SKILL_FILES[$index]}"
+    if [[ "$PACKAGE_LAUNCH_STATUS" == 0 && -f "$marker_dir/.done" &&
+          "$(cat "$marker_dir/exit-code")" == 0 && "$(cat "$marker_dir/registry-status")" == done &&
+          -f "$TEST_TMP_DIR/.octo-worktree-repo-$wp/wp.txt" ]] &&
+       grep -q 'cleanup failed after the worker committed' "$marker_dir/agent.log"; then
+        test_pass
+    else
+        test_fail "cleanup failure changed the worker result or lost the checkout"
     fi
 done
 
