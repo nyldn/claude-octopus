@@ -254,7 +254,8 @@ run_package() {
     mkdir -p "$dir"
     printf 'do the thing\n' > "$dir/instructions.md"
     render_launch "$skill" "$root" "$wp_id" "$branch" "$base" "$dir/launch.sh"
-    ( PATH="$STUB_BIN:$PATH" HOME="$TEST_TMP_DIR/home" bash "$dir/launch.sh" ) >/dev/null 2>&1 || true
+    PACKAGE_LAUNCH_STATUS=0
+    ( PATH="$STUB_BIN:$PATH" HOME="$TEST_TMP_DIR/home" bash "$dir/launch.sh" ) >/dev/null 2>&1 || PACKAGE_LAUNCH_STATUS=$?
 }
 
 test_case "Claude and Codex launchers load the selected Octopus plugin explicitly"
@@ -584,6 +585,47 @@ for index in "${!SKILL_FILES[@]}"; do
             test_pass
         else
             test_fail "changed $change was accepted or discarded: host $index"
+        fi
+    done
+done
+
+# An otherwise successful worker must not report success when final evidence
+# cannot be written. The fixture obstructs each path only after launch.
+mkdir -p "$PLUGIN_DIR/scripts"
+cat > "$PLUGIN_DIR/scripts/agent-registry.sh" <<'REGISTRYSTUB'
+#!/usr/bin/env bash
+if [[ "$1" == update ]]; then
+    printf '%s\n' "$4" >> "$MARKER_DIR/registry-status"
+fi
+REGISTRYSTUB
+chmod +x "$PLUGIN_DIR/scripts/agent-registry.sh"
+make_stub 'printf "committed\n" > wp.txt; git add wp.txt; git commit --quiet -m "worker commit"; mkdir "$MARKER_DIR/$OBSTRUCTED_EVIDENCE"'
+for index in "${!SKILL_FILES[@]}"; do
+    for evidence in commit-count exit-code .done; do
+        wp="WP-EVIDENCE-$index-${evidence#.}"
+        test_case "${SKILL_FILES[$index]#"$PROJECT_ROOT"/} fails safely when $evidence cannot be written"
+        marker_dir="$TEST_TMP_DIR/$wp"
+        MARKER_DIR="$marker_dir" OBSTRUCTED_EVIDENCE="$evidence" \
+            run_package "$wp" "octo/$wp" "$FIXTURE" main "${SKILL_FILES[$index]}"
+        retained="$TEST_TMP_DIR/.octo-worktree-repo-$wp"
+        evidence_ok=false
+        case "$evidence" in
+            commit-count)
+                [[ -f "$marker_dir/.done" && "$(cat "$marker_dir/exit-code")" == 1 ]] && evidence_ok=true
+                ;;
+            exit-code)
+                [[ ! -e "$marker_dir/.done" ]] && evidence_ok=true
+                ;;
+            .done)
+                [[ ! -f "$marker_dir/.done" && "$(cat "$marker_dir/exit-code")" == 1 ]] && evidence_ok=true
+                ;;
+        esac
+        if [[ "$PACKAGE_LAUNCH_STATUS" == 1 && "$evidence_ok" == true &&
+              -d "$marker_dir/$evidence" && -f "$retained/wp.txt" &&
+              "$(cat "$marker_dir/registry-status")" == failed ]]; then
+            test_pass
+        else
+            test_fail "worker reported success or discarded its worktree after a failed $evidence write"
         fi
     done
 done

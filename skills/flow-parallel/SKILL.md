@@ -430,15 +430,19 @@ BASE_REF="<base-ref>"
 PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
 REGISTRY=""
 
-# Leave exit-code and .done behind when handling a worker failure so it can be
-# diagnosed from the retained evidence.
+# Publish the marker only after the exit code has been written successfully.
+record_completion() {
+    printf '%s\n' "${1}" > "$SCRIPT_DIR/exit-code" && : > "$SCRIPT_DIR/.done"
+}
+
 fail() {
-    echo "${1}" >&2
+    printf '%s\n' "${1}" >&2
+    if ! record_completion "${2:-1}"; then
+        printf 'ERROR: cannot record failure evidence for %s\n' "$WP_ID" >&2
+    fi
     if [[ -x "$REGISTRY" ]]; then
         "$REGISTRY" update "$WP_ID" --status failed --error "${1}" 2>/dev/null || true
     fi
-    echo "${2:-1}" > "$SCRIPT_DIR/exit-code"
-    touch "$SCRIPT_DIR/.done"
     exit "${2:-1}"
 }
 
@@ -508,17 +512,6 @@ EXIT_CODE=$?
 # The worker can change branches, detach HEAD or replace the repository. Admit
 # the resulting worktree again before reporting completion or removing it.
 validate_worktree
-echo $EXIT_CODE > "$SCRIPT_DIR/exit-code"
-
-# Update agent registry with completion status
-if [[ -x "$REGISTRY" ]]; then
-    if [[ "$EXIT_CODE" -eq 0 ]]; then
-        "$REGISTRY" update "$WP_ID" --status done 2>/dev/null || true
-    else
-        "$REGISTRY" update "$WP_ID" --status failed --error "Exit code $EXIT_CODE" 2>/dev/null || true
-    fi
-fi
-
 # Remove only clean worktrees with commits on the package branch. Git can
 # remove a worktree containing ignored files even without a force flag.
 LOCAL_FILES="$(git -C "$WORKTREE_DIR" status --porcelain --untracked-files=normal --ignored 2>/dev/null)" ||
@@ -537,8 +530,13 @@ PY
 )" || fail "ERROR: cannot inspect worktree index flags; retained $WORKTREE_DIR"
 COMMITS="$(git -C "$WORKTREE_DIR" rev-list --count "$BASE_REF..HEAD" 2>/dev/null)" ||
     fail "ERROR: cannot inspect worktree commits; retained $WORKTREE_DIR"
-echo "$COMMITS" > "$SCRIPT_DIR/commit-count"
-cd "$PROJECT_ROOT"
+printf '%s\n' "$COMMITS" > "$SCRIPT_DIR/commit-count" ||
+    fail "ERROR: cannot write commit-count; retained $WORKTREE_DIR"
+cd "$PROJECT_ROOT" || fail "ERROR: cannot enter $PROJECT_ROOT; retained $WORKTREE_DIR"
+# Retain the worktree when required evidence could not be published. The wave
+# coordinator also waits for this launcher to exit before advancing.
+record_completion "$EXIT_CODE" ||
+    fail "ERROR: cannot write worker completion evidence; retained $WORKTREE_DIR"
 if [[ "$HIDDEN_INDEX" == 1 ]]; then
     echo "KEPT $WORKTREE_DIR: index flags may hide uncommitted work on $WP_BRANCH" \
         >> "$SCRIPT_DIR/agent.log"
@@ -552,7 +550,13 @@ else
     echo "KEPT $WORKTREE_DIR: no commits beyond $BASE_REF on $WP_BRANCH" \
         >> "$SCRIPT_DIR/agent.log"
 fi
-touch "$SCRIPT_DIR/.done"
+if [[ -x "$REGISTRY" ]]; then
+    if [[ "$EXIT_CODE" -eq 0 ]]; then
+        "$REGISTRY" update "$WP_ID" --status done 2>/dev/null || true
+    else
+        "$REGISTRY" update "$WP_ID" --status failed --error "Exit code $EXIT_CODE" 2>/dev/null || true
+    fi
+fi
 LAUNCHEOF
 
 chmod +x ".octo/parallel/WP-N/launch.sh"
