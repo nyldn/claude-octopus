@@ -146,4 +146,20 @@ else
     test_fail 'Codex project document override was absent, rejected or applied to other seats'
 fi
 
+test_case "only brief-only Antigravity advisors request an isolated workspace"
+if (
+    get_agent_model() { printf '%s\n' 'Gemini Fixture (Low)'; }
+    brief_cmd=$(OCTOPUS_ADVISOR_BRIEF_ONLY=1 get_agent_command agy spawn advisor) &&
+        pinned_cmd=$(OCTOPUS_ADVISOR_BRIEF_ONLY=1 get_agent_command agy:gemini-fixture spawn advisor) &&
+        ordinary_cmd=$(OCTOPUS_ADVISOR_BRIEF_ONLY=0 get_agent_command agy spawn advisor) &&
+        reviewer_cmd=$(OCTOPUS_ADVISOR_BRIEF_ONLY=1 get_agent_command agy spawn reviewer) &&
+        validate_agent_command "$brief_cmd" && validate_agent_command "$pinned_cmd" &&
+        [[ "$brief_cmd" == *'agy-exec.sh --brief-only' && "$pinned_cmd" == *'agy-exec.sh --brief-only' ]] &&
+        [[ "$ordinary_cmd" != *--brief-only* && "$reviewer_cmd" != *--brief-only* ]]
+); then
+    test_pass
+else
+    test_fail 'Antigravity workspace flag was absent, rejected or applied to other seats'
+fi
+
 test_summary

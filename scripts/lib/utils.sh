@@ -222,8 +222,11 @@ _validate_env_prefixed_shim_command() {
     octo_dispatch_command_to_argv "$cmd" || return 1
     parts=("${OCTO_COMMAND_ARGV[@]}")
     if [[ -n "$allowed_tail" ]]; then
-        [[ "${#parts[@]}" -eq 5 ]] || return 1
-        [[ "${parts[3]} ${parts[4]}" == "$allowed_tail" ]] || return 1
+        case "${#parts[@]}" in
+            4) [[ "$allowed_tail" != *' '* && "${parts[3]}" == "$allowed_tail" ]] || return 1 ;;
+            5) [[ "${parts[3]} ${parts[4]}" == "$allowed_tail" ]] || return 1 ;;
+            *) return 1 ;;
+        esac
     else
         [[ "${#parts[@]}" -eq 3 ]] || return 1
     fi
@@ -566,7 +569,8 @@ validate_agent_command() {
         if _validate_claude_sdk_env_command "$cmd"; then
             return 0
         fi
-        if _validate_env_prefixed_shim_command "$cmd" "OCTOPUS_AGY_MODEL" "/scripts/helpers/agy-exec.sh"; then
+        if _validate_env_prefixed_shim_command "$cmd" "OCTOPUS_AGY_MODEL" "/scripts/helpers/agy-exec.sh" ||
+           _validate_env_prefixed_shim_command "$cmd" "OCTOPUS_AGY_MODEL" "/scripts/helpers/agy-exec.sh" "--brief-only"; then
             return 0
         fi
         if _validate_env_prefixed_shim_command "$cmd" "OCTOPUS_VIBE_MODEL" "/scripts/helpers/vibe-exec.sh" "--output text"; then

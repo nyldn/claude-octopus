@@ -415,15 +415,19 @@ get_agent_command() {
         # gemini* is a compatibility alias for stale saved workflows. It must
         # never invoke gemini-cli; all Google seats execute through AGY.
         gemini|gemini-fast|gemini-image|agy|agy-research|antigravity)
+            local agy_brief_flag=""
+            if [[ "$role" == advisor && "${OCTOPUS_ADVISOR_BRIEF_ONLY:-0}" == 1 ]]; then
+                agy_brief_flag=" --brief-only"
+            fi
             if [[ "$agent_type" == *:* ]]; then
                 if ! model=$(get_agent_model "$agent_type" "$phase" "$role"); then
                     return 1
                 fi
-                printf 'env OCTOPUS_AGY_MODEL=%q %s\n' "$model" \
-                    "${PLUGIN_DIR}/scripts/helpers/agy-exec.sh"
+                printf 'env OCTOPUS_AGY_MODEL=%q %s%s\n' "$model" \
+                    "${PLUGIN_DIR}/scripts/helpers/agy-exec.sh" "$agy_brief_flag"
                 return 0
             fi
-            echo "${PLUGIN_DIR}/scripts/helpers/agy-exec.sh"
+            printf '%s%s\n' "${PLUGIN_DIR}/scripts/helpers/agy-exec.sh" "$agy_brief_flag"
             ;;
         codex-review)
             if ! model=$(get_agent_model "$agent_type" "$phase" "$role"); then
