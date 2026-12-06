@@ -219,9 +219,12 @@ _octopus_require_codex_model_version() {
 #    is set — closing the codex-side vector that ollama-run.sh does not cover.
 #    Cloud models are emitted unchanged (zero behavior change for the common path). ──
 _build_codex_exec_command() {
-    local model="$1" sandbox_flag="$2" reasoning_fragment="${3:-}"
+    local model="$1" sandbox_flag="$2" reasoning_fragment="${3:-}" role="${4:-}"
     _octopus_require_codex_model_version "$model" || return 1
     local base="codex exec --skip-git-repo-check --model ${model}"
+    if [[ "$role" == advisor && "${OCTOPUS_ADVISOR_BRIEF_ONLY:-0}" == 1 ]]; then
+        base+=" -c project_doc_max_bytes=0"
+    fi
     if [[ "${OCTOPUS_REFINEMENT_JUDGE:-false}" == true ]]; then
         local judge_policy
         # The policy helper emits only fixed flags and restricted server names.
@@ -397,7 +400,7 @@ get_agent_command() {
             reasoning_level="$(octopus_resolve_reasoning_level codex "$phase" "$role" "$agent_type" "$model")" || return 1
             reasoning_policy="$(octopus_resolve_reasoning_policy codex "$phase" "$role")" || return 1
             reasoning_fragment="$(octopus_reasoning_cli_fragment codex "$reasoning_level" "$reasoning_policy")" || return 1
-            _build_codex_exec_command "$model" "$sandbox_flag" "$reasoning_fragment"
+            _build_codex_exec_command "$model" "$sandbox_flag" "$reasoning_fragment" "$role"
             ;;
         # gemini* is a compatibility alias for stale saved workflows. It must
         # never invoke gemini-cli; all Google seats execute through AGY.

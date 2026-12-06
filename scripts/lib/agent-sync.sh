@@ -1544,26 +1544,25 @@ run_agent_sync() {
 
     # ── STABLE PREFIX ─────────────────────────────────────────────────────────
 
-    # Apply persona to prompt (v8.53.0: empty agent_name — readonly not enforced in sync agents)
-    local enhanced_prompt
-    enhanced_prompt=$(apply_persona "$role" "$prompt" "false" "")
+    local enhanced_prompt="$prompt"
+    # A brief approved for sharing excludes persona and locally saved context.
+    if [[ "$role" != advisor || "${OCTOPUS_ADVISOR_BRIEF_ONLY:-0}" != 1 ]]; then
+        enhanced_prompt=$(apply_persona "$role" "$prompt" "false" "")
 
-    # v8.21.0: Check for persona pack override (run_agent_sync)
-    if [[ "$role" != advisor ]] && type get_persona_override_content &>/dev/null 2>&1 && [[ "${OCTOPUS_PERSONA_PACKS:-auto}" != "off" ]]; then
-        local pack_persona
-        pack_persona=$(get_persona_override_content "$agent_type" 2>/dev/null)
-        if [[ -n "$pack_persona" ]]; then
-            enhanced_prompt="${pack_persona}
+        # v8.21.0: Check for persona pack override (run_agent_sync)
+        if [[ "$role" != advisor ]] && type get_persona_override_content &>/dev/null 2>&1 && [[ "${OCTOPUS_PERSONA_PACKS:-auto}" != "off" ]]; then
+            local pack_persona
+            pack_persona=$(get_persona_override_content "$agent_type" 2>/dev/null)
+            if [[ -n "$pack_persona" ]]; then
+                enhanced_prompt="${pack_persona}
 
 ---
 
 ${enhanced_prompt}"
-            log "INFO" "Applied persona pack override for: $agent_type"
+                log "INFO" "Applied persona pack override for: $agent_type"
+            fi
         fi
-    fi
 
-    # A brief approved for sharing excludes locally saved project context.
-    if [[ "$role" != advisor || "${OCTOPUS_ADVISOR_BRIEF_ONLY:-0}" != 1 ]]; then
         # v8.18.0: Inject earned skills context (STABLE — changes rarely within a project)
         local earned_skills_ctx
         earned_skills_ctx=$(load_earned_skills 2>/dev/null)
@@ -1594,19 +1593,18 @@ ${earned_skills_ctx}"
 
 ${provider_ctx}"
         fi
+
+        if [[ "$agent_type" == codex* && "$agent_type" != "codex-review" ]]; then
+            enhanced_prompt="${CODEX_SUBAGENT_PREAMBLE}${enhanced_prompt}"
+        fi
+        if ! enhanced_prompt=$(octo_with_engineering_methods "$phase" "$enhanced_prompt"); then
+            run_contract_transition "$_sync_seat_id" failed \
+                "reason=method-reference-unavailable" >/dev/null 2>&1 || true
+            return 1
+        fi
     fi
 
-    # v9.37.0: Enforce prompt budget after all sync-agent injections, including
-    # the Codex subagent preamble. This catches oversized prompts before a
-    # provider burns time and exits with a context-length error.
-    if [[ "$agent_type" == codex* && "$agent_type" != "codex-review" ]]; then
-        enhanced_prompt="${CODEX_SUBAGENT_PREAMBLE}${enhanced_prompt}"
-    fi
-    if ! enhanced_prompt=$(octo_with_engineering_methods "$phase" "$enhanced_prompt"); then
-        run_contract_transition "$_sync_seat_id" failed \
-            "reason=method-reference-unavailable" >/dev/null 2>&1 || true
-        return 1
-    fi
+    # Enforce the prompt budget after all permitted enrichment.
     local tokens_in
     tokens_in=$(( ${#enhanced_prompt} / 4 ))
     enhanced_prompt=$(enforce_context_budget "$enhanced_prompt" "$role" "$agent_type" "$phase" "$_sync_seat_id")

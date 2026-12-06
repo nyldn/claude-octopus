@@ -129,4 +129,16 @@ else
     test_pass
 fi
 
+test_case "only brief-only Codex advisors disable project instructions"
+if brief_cmd=$(OCTOPUS_ADVISOR_BRIEF_ONLY=1 get_agent_command codex spawn advisor) &&
+   ordinary_cmd=$(OCTOPUS_ADVISOR_BRIEF_ONLY=0 get_agent_command codex spawn advisor) &&
+   reviewer_cmd=$(OCTOPUS_ADVISOR_BRIEF_ONLY=1 get_agent_command codex spawn reviewer) &&
+   validate_agent_command "$brief_cmd" &&
+   [[ "$brief_cmd" == *' -c project_doc_max_bytes=0 '* ]] &&
+   [[ "$ordinary_cmd" != *project_doc_max_bytes* && "$reviewer_cmd" != *project_doc_max_bytes* ]]; then
+    test_pass
+else
+    test_fail 'Codex project document override was absent, rejected or applied to other seats'
+fi
+
 test_summary

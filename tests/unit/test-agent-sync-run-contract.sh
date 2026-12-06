@@ -17,6 +17,7 @@ source "$PROJECT_ROOT/scripts/lib/error-tracking.sh"
 source "$PROJECT_ROOT/scripts/lib/secure.sh"
 # shellcheck source=/dev/null
 source "$PROJECT_ROOT/scripts/lib/agent-sync.sh"
+source "$PROJECT_ROOT/scripts/lib/feature-workflow.sh"
 # shellcheck source=/dev/null
 source "$PROJECT_ROOT/scripts/lib/validation.sh"
 # shellcheck source=/dev/null
@@ -231,13 +232,25 @@ run_fixture() {
     printf '%s\n' "$fixture_rc" > "$FIXTURE_ROOT/rc"
 }
 
-test_case "a brief-only synchronous advisor excludes saved skills and provider history"
-OCTOPUS_ADVISOR_BRIEF_ONLY=1 run_fixture brief-only codex spawn 5 'Approved design brief.'
-if [[ "$fixture_rc" == 0 ]] && grep -Fxq 'Approved design brief.' "$FIXTURE_ROOT/received-prompt" &&
-   ! grep -q 'Saved .* fixture\.' "$FIXTURE_ROOT/received-prompt"; then
+policy_fixture="$TEST_TMP_DIR/policy.json"
+printf '%s\n' '{"passages":[{"line":1,"text":"Saved feature policy fixture."}]}' > "$policy_fixture"
+
+test_case "a brief-only synchronous advisor sends the approved brief without enrichment"
+FEATURE_POLICY_SNAPSHOT="$policy_fixture" OCTOPUS_ADVISOR_BRIEF_ONLY=1 CODEX_SUBAGENT_PREAMBLE='Codex fixture.' \
+    run_fixture brief-only codex spawn 5 'Approved design brief.'
+if [[ "$fixture_rc" == 0 && "$(<"$FIXTURE_ROOT/received-prompt")" == 'Approved design brief.' ]]; then
     test_pass
 else
     test_fail 'brief-only dispatch lost the brief or included saved context'
+fi
+
+test_case "a regular synchronous advisor still gets its bound feature policy"
+FEATURE_POLICY_SNAPSHOT="$policy_fixture" OCTOPUS_ADVISOR_BRIEF_ONLY=0 \
+    run_fixture brief-only codex spawn 5 'Approved design brief.'
+if [[ "$fixture_rc" == 0 ]] && grep -Fq 'Saved feature policy fixture.' "$FIXTURE_ROOT/received-prompt"; then
+    test_pass
+else
+    test_fail 'ordinary advisor dispatch lost its bound feature policy'
 fi
 
 assert_scenario() {
