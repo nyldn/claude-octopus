@@ -11,6 +11,9 @@
 - Factory rejects a level-two `## Scenario` heading before writing the visible
   and holdout files or starting implementation.
   ([#1562](https://github.com/nyldn/claude-octopus/pull/1562))
+- Factory also rejects extra spaces, tabs and indentation before `Scenario`
+  when they would hide a case from the visible and holdout split.
+  ([#1565](https://github.com/nyldn/claude-octopus/pull/1565))
 - Factory stops if it cannot save the run's startup evidence, before scoring
   or reporting a completed run.
   ([#1563](https://github.com/nyldn/claude-octopus/pull/1563))
