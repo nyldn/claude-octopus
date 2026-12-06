@@ -1,7 +1,7 @@
 {
   "name": "octo",
-  "version": "11.32.8",
-  "description": "v11.32.8 \u2014 Use the declared Parallel packages and show evidence from the current Factory run. Run /octo:setup.",
+  "version": "11.32.9",
+  "description": "v11.32.9 \u2014 Stop Parallel on launcher failures, reject conflicting design branches, and validate Factory scenario IDs. Run /octo:setup.",
   "author": {
     "name": "nyldn",
     "url": "https://github.com/nyldn"
