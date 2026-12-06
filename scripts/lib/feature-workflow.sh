@@ -45,6 +45,11 @@ feature_workflow_project_root() {
     (cd -- "$root" && pwd -P)
 }
 
+feature_workflow_resume_project_root() (
+    CDPATH= cd -- "${PROJECT_ROOT:-$PWD}" || return 1
+    bash "${_octo_feature_lib}/../octo-state.sh" project_root
+)
+
 feature_workflow_begin() {
     local phase="${1:-}" name="${2:-feature}" create="${3:-false}" root selection policy_tmp=""
     local state_dir="${OCTOPUS_WORKFLOW_STATE_DIR:-}" runtime_dir="${FEATURE_RUNTIME_DIR:-}" tag selection_file
@@ -222,11 +227,13 @@ feature_workflow_prompt() {
     fi
     context="$(feature_workflow_policy_passages)" || context=""
     if [[ "${FEATURE_ACTIVE:-false}" == true ]]; then
-        local target="${FEATURE_SELECTED:-${FEATURE_SPEC_PATH:-}}"
-        if [[ -n "${_octo_resume_spec_path:-}" || "${OCTOPUS_FEATURE:-}" == *.md ]]; then
-            target="$FEATURE_SPEC_PATH"
+        local -a selection=(--layout legacy)
+        if [[ -n "${_octo_resume_spec_path:-}" ]]; then
+            selection=(--explicit "$FEATURE_SPEC_PATH")
+        elif [[ -n "${FEATURE_SELECTED:-}" ]]; then
+            selection=(--explicit "$FEATURE_SELECTED")
         fi
-        recovery="$(feature_contract_resume "$FEATURE_SOURCE_ROOT" "$target")" || recovery='{}'
+        recovery="$(feature_contract resume --root "$FEATURE_SOURCE_ROOT" "${selection[@]}")" || recovery='{}'
     fi
     if [[ -n "${_octo_resume_spec_path:-}" ]] &&
         ! jq -e --arg path "$_octo_resume_spec_path" '.artifacts.spec.path == $path' <<< "$recovery" >/dev/null; then
@@ -524,7 +531,7 @@ feature_workflow_resume_target() {
 feature_workflow_resume_command() {
     local target="${1:-}" root recovery spec_path plan_path
     feature_workflow_resume_target "$target" || return 0
-    root="$(feature_workflow_project_root)" || exit 1
+    root="$(feature_workflow_resume_project_root)" || exit 1
     recovery="$(feature_contract_resume "$root" "$target")" || recovery='{}'
     if spec_path="$(jq -er '.artifacts.spec.path' <<< "$recovery" 2>/dev/null)"; then
         local _octo_resume_spec_path="$spec_path"

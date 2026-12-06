@@ -2430,7 +2430,7 @@ fi
 
 # Portable Resume uses the checkout identity before selecting host state.
 if [[ "$COMMAND" == agent-resume ]] && feature_workflow_resume_target "${1:-}"; then
-    PROJECT_ROOT="$(feature_workflow_project_root)" || exit 1
+    PROJECT_ROOT="$(feature_workflow_resume_project_root)" || exit 1
 fi
 
 # Initialize state management (v7.17.0)

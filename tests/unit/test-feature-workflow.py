@@ -1157,6 +1157,28 @@ printf '%s\\n' '2.1.284 (Claude Code)'
             env.pop(marker, None)
         env.pop('OCTOPUS_PROJECT_DIR')
         expected_id = hashlib.sha256(f'|{self.root}'.encode()).hexdigest()
+        # Git can skip a nested checkout with a HEAD and no object database.
+        # Refuse that fallback before selecting either checkout's host state.
+        partial_git = nested / '.git'
+        partial_git.mkdir()
+        head = partial_git / 'HEAD'
+        head.write_text('ref: refs/heads/main\n')
+        git_root = subprocess.check_output(['git', 'rev-parse', '--show-toplevel'],
+                                           cwd=nested, env=env, text=True).strip()
+        self.assertEqual(Path(git_root), self.root)
+        for args in ((feature,), ('--dir', str(nested), feature)):
+            with self.subTest(incomplete_metadata=args):
+                cwd = nested if len(args) == 1 else self.root
+                result = subprocess.run(['/bin/bash', str(REPO / 'scripts/orchestrate.sh'),
+                                         '--dry-run', *args[:-1], 'agent-resume', args[-1]],
+                                        cwd=cwd, env=env, capture_output=True, text=True, timeout=30)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn('Git did not select the checkout', result.stderr)
+                self.assertNotIn('Recovered repository feature context', result.stdout)
+                self.assertEqual(list((workspace / 'projects').glob('*/state.json')), [])
+        head.unlink()
+        partial_git.rmdir()
+
         for target in (feature, spec_path, str(self.root / spec_path)):
             with self.subTest(target=target):
                 result = subprocess.run(['/bin/bash', str(REPO / 'scripts/orchestrate.sh'),
@@ -1167,6 +1189,27 @@ printf '%s\\n' '2.1.284 (Claude Code)'
                               result.stdout + result.stderr)
                 self.assertEqual(list((workspace / 'projects').glob('*/state.json')),
                                  [workspace / 'projects' / expected_id / 'state.json'])
+
+    def test_normal_prompt_loads_artifacts_from_the_bound_feature(self):
+        script = '''source "$LIB"
+PROJECT_ROOT="$OCTOPUS_PROJECT_DIR"
+feature_workflow_begin ink 'Review feature' false
+feature_workflow_prompt ink 'Review the plan.'
+'''
+        for feature in ('specs/001-export', ''):
+            with self.subTest(feature=feature):
+                prefix = f'{feature}/' if feature else ''
+                (self.root / feature).mkdir(parents=True, exist_ok=True)
+                (self.root / f'{prefix}spec.md').write_text('Saved specification.\n')
+                (self.root / f'{prefix}plan.md').write_text('Saved plan for review.\n')
+                selected = f'{prefix}alternate.md'
+                (self.root / selected).write_text('Alternate specification.\n')
+                result = subprocess.run(['/bin/bash', '-e', '-c', script], cwd=self.root,
+                                        env=dict(self.env, LIB=str(LIB), OCTOPUS_FEATURE=selected),
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(f'Artifact plan path: {prefix}plan.md', result.stdout)
+                self.assertIn('Saved plan for review.', result.stdout)
 
     def test_resume_uses_non_markdown_specs_registered_in_the_manifest(self):
         helper = REPO / 'scripts/helpers/feature-contract.py'
