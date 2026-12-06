@@ -222,8 +222,11 @@ _validate_env_prefixed_shim_command() {
     octo_dispatch_command_to_argv "$cmd" || return 1
     parts=("${OCTO_COMMAND_ARGV[@]}")
     if [[ -n "$allowed_tail" ]]; then
-        [[ "${#parts[@]}" -eq 5 ]] || return 1
-        [[ "${parts[3]} ${parts[4]}" == "$allowed_tail" ]] || return 1
+        case "${#parts[@]}" in
+            4) [[ "$allowed_tail" != *' '* && "${parts[3]}" == "$allowed_tail" ]] || return 1 ;;
+            5) [[ "${parts[3]} ${parts[4]}" == "$allowed_tail" ]] || return 1 ;;
+            *) return 1 ;;
+        esac
     else
         [[ "${#parts[@]}" -eq 3 ]] || return 1
     fi
@@ -414,7 +417,7 @@ _validate_claude_agent_command() {
     done
 
     local saw_print=false saw_model=false saw_effort=false saw_advisor=false
-    local saw_permission=false saw_tools=false saw_bare=false saw_settings=false
+    local saw_permission=false saw_tools=false saw_bare=false saw_settings=false no_tools=false
     while [[ $i -lt ${#parts[@]} ]]; do
         local flag="${parts[$i]}"
         case "$flag" in
@@ -474,13 +477,21 @@ _validate_claude_agent_command() {
                 saw_tools=true
                 i=$((i + 2))
                 ;;
+            --tools)
+                [[ "$saw_tools" == false && $((i + 1)) -lt ${#parts[@]} ]] || return 1
+                [[ -z "${parts[$((i + 1))]}" ]] || return 1
+                saw_tools=true
+                no_tools=true
+                i=$((i + 2))
+                ;;
             *)
                 return 1
                 ;;
         esac
     done
 
-    [[ "$saw_print" == true && "$saw_model" == true && "$saw_tools" == true ]]
+    [[ "$saw_print" == true && "$saw_model" == true && "$saw_tools" == true ]] || return 1
+    [[ "$no_tools" == false || ( "$saw_bare" == true && "$saw_permission" == false ) ]]
 }
 
 # Validate agent command to prevent command injection
@@ -558,7 +569,8 @@ validate_agent_command() {
         if _validate_claude_sdk_env_command "$cmd"; then
             return 0
         fi
-        if _validate_env_prefixed_shim_command "$cmd" "OCTOPUS_AGY_MODEL" "/scripts/helpers/agy-exec.sh"; then
+        if _validate_env_prefixed_shim_command "$cmd" "OCTOPUS_AGY_MODEL" "/scripts/helpers/agy-exec.sh" ||
+           _validate_env_prefixed_shim_command "$cmd" "OCTOPUS_AGY_MODEL" "/scripts/helpers/agy-exec.sh" "--brief-only"; then
             return 0
         fi
         if _validate_env_prefixed_shim_command "$cmd" "OCTOPUS_VIBE_MODEL" "/scripts/helpers/vibe-exec.sh" "--output text"; then

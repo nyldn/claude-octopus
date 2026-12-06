@@ -1982,4 +1982,38 @@ done
 
 test_agy_stdout_capacity_survives_empty_fallback
 
+test_case "brief-only Antigravity launches outside the checkout with no added workspace roots"
+if (
+    fixture="$TEST_TMP_DIR/agy-brief-only"
+    mkdir -p "$fixture/bin" "$fixture/project" "$fixture/extra"
+    cd "$fixture/project"
+    printf 'fixture instructions\n' > AGENTS.md
+    cat > "$fixture/bin/agy" <<'MOCK_AGY'
+#!/usr/bin/env bash
+pwd -P > "$AGY_WORKSPACE_CAPTURE"
+printf '%s\n' "$@" > "$AGY_ARG_CAPTURE"
+echo 'mock-response'
+MOCK_AGY
+    chmod +x "$fixture/bin/agy"
+    export PATH="$fixture/bin:$PATH"
+    export AGY_WORKSPACE_CAPTURE="$fixture/workspace" AGY_ARG_CAPTURE="$fixture/argv"
+    export OCTOPUS_AGY_SANDBOX=off OCTOPUS_AGY_INCLUDE_DIRS="$fixture/extra"
+    helper="$PROJECT_ROOT/scripts/helpers/agy-exec.sh"
+    printf 'Approved design brief.\n' | bash "$helper" --brief-only >/dev/null &&
+        [[ "$(cat "$AGY_WORKSPACE_CAPTURE")" != "$(pwd -P)" ]] &&
+        [[ ! -e "$(cat "$AGY_WORKSPACE_CAPTURE")" ]] &&
+        grep -Fxq -- --sandbox "$AGY_ARG_CAPTURE" &&
+        ! grep -Fxq -e --add-dir -e --dangerously-skip-permissions "$AGY_ARG_CAPTURE" &&
+        ! grep -Fq 'You may read files' "$AGY_ARG_CAPTURE" &&
+        grep -Fq 'Approved design brief.' "$AGY_ARG_CAPTURE" &&
+        printf 'Ordinary review.\n' | bash "$helper" >/dev/null &&
+        [[ "$(cat "$AGY_WORKSPACE_CAPTURE")" == "$(pwd -P)" ]] &&
+        grep -Fxq -- --add-dir "$AGY_ARG_CAPTURE" &&
+        grep -Fxq -- --dangerously-skip-permissions "$AGY_ARG_CAPTURE"
+); then
+    test_pass
+else
+    test_fail 'Antigravity brief-only dispatch did not isolate its workspace or changed ordinary dispatch'
+fi
+
 test_summary
