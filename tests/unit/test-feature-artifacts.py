@@ -102,6 +102,21 @@ class Artifacts(unittest.TestCase):
         self.assertTrue(recovered['ambiguous'])
         self.assertIsNone(recovered['feature'])
 
+    def test_explicit_resume_requires_the_requested_spec(self):
+        feature = self.allocate()['feature']
+        self.call('publish', '--feature', feature, '--kind', 'spec', '--input', str(self.draft))
+        custom = f'{feature}/design.md'
+        for requested in (custom, str(self.root / custom)):
+            with self.subTest(missing=requested):
+                self.call('resume', '--explicit', requested, success=False)
+        (self.root / custom).write_text('## Purpose\nA separate design.\n')
+        (self.root / feature / 'plan.md').write_text('Plan for the original specification.\n')
+        for requested in (custom, str(self.root / custom)):
+            with self.subTest(alternate=requested):
+                self.call('resume', '--explicit', requested, success=False)
+        self.assertEqual(self.call('resume', '--explicit', feature)['artifacts']['spec']['path'],
+                         f'{feature}/spec.md')
+
     def test_all_artifact_kinds_withhold_unverifiable_credentials(self):
         feature = self.allocate()['feature']
         self.draft.write_text('SERVICE_PASSWORD="inert-secret-fixture"\n')

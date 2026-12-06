@@ -2428,6 +2428,11 @@ if [[ "$OCTOPUS_ARTIFACT_READ_ONLY" != "true" && "$COMMAND" != "cost" && "$COMMA
     init_metrics_tracking 2>/dev/null || true  # v7.25.0: Enhanced metrics
 fi
 
+# Portable Resume uses the checkout identity before selecting host state.
+if [[ "$COMMAND" == agent-resume ]] && feature_workflow_resume_target "${1:-}"; then
+    PROJECT_ROOT="$(feature_workflow_resume_project_root)" || exit 1
+fi
+
 # Initialize state management (v7.17.0)
 # Skip for help and non-workflow commands
 if [[ "$OCTOPUS_ARTIFACT_READ_ONLY" != "true" && "$COMMAND" != "help" && "$COMMAND" != "setup" && "$COMMAND" != "preflight" && "$COMMAND" != "cost" && "$COMMAND" != "usage" && "$COMMAND" != "doctor" && "$COMMAND" != "-h" && "$COMMAND" != "--help" ]]; then
