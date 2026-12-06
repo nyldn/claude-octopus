@@ -154,10 +154,12 @@ exec /bin/cat "$@"
                     # an early monitor exit remains visible to the fixture.
                     (directory / 'provider.sh').write_text("""trap 'touch provider-stopped; exit 0' TERM
 touch provider-ready
-for ((attempt=0; attempt<160; attempt++)); do
+# Keep the sibling alive beyond the coordinator's ten-second test timeout.
+for ((attempt=0; attempt<1500; attempt++)); do
     [[ -e release-worker ]] && exit 0
     /bin/sleep 0.01
 done
+exit 70
 """)
                     script += 'bash provider.sh >/dev/null 2>&1\necho 0 > exit-code\ntouch .done\n'
                 elif number == 1 and scenario in sibling_cases:
