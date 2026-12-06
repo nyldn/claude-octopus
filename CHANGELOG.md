@@ -12,8 +12,8 @@
 - Design Lineage rejects revision links across branches before saving or using
   the chain, including when different branch names share a filename slug.
   ([#1554](https://github.com/nyldn/claude-octopus/pull/1554))
-- Factory rejects generated scenario headings without a numeric ID before
-  writing either scenario split or starting implementation.
+- Factory rejects a generated `### Scenario` heading without a valid numeric ID
+  before writing either scenario split or starting implementation.
   ([#1559](https://github.com/nyldn/claude-octopus/pull/1559))
 
 These fixes address parts of

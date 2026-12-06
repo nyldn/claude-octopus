@@ -39,8 +39,8 @@ Every AI model has blind spots. Claude Octopus supports twelve external provider
 Parallel stops the wave when a worker launcher fails. It cancels sibling
 launchers, keeps their evidence, and leaves dependent work unstarted. Design
 Lineage keeps revision history on the original branch, even when two branch
-names produce the same filename slug. Factory rejects generated scenario
-headings without numeric IDs before implementation starts.
+names produce the same filename slug. Factory checks numeric IDs in generated
+`### Scenario` headings before implementation starts.
 
 Parallel checks launch files and reports results using the package IDs in the
 saved plan. A malformed dependency list stops the workflow before it sends the
@@ -141,7 +141,7 @@ Workflow state updates preserve the saved state and backup when a phase or
 provider counter cannot be incremented.
 
 <!-- BEGIN CURRENT RELEASE -->
-> 🆕 **v11.32.9 — Stop failed Parallel waves, keep design revisions on their branch, and reject malformed Factory scenarios.**
+> 🆕 **v11.32.9 — Stop failed Parallel waves, keep design revisions on their branch, and validate Factory scenario IDs.**
 >
 > **Default roster:** Claude Opus 5.5 leads architecture, planning, security reasoning, and final judgment; GPT-5.6 Sol is the independent implementation/review peer; Claude Sonnet 5.5 is the standard Claude seat; Fable 5.1 remains an opt-in judgment escalation. Existing model pins and provider configuration still win. See [the routing strategy](docs/MODEL-ROUTING-STRATEGY.md).
 <!-- END CURRENT RELEASE -->
@@ -164,7 +164,7 @@ provider counter cannot be incremented.
 
 | Version | Best Features |
 |---------|--------------|
-| **v11.32.9** (new) | Stop failed Parallel waves, keep design revisions on their branch, and reject malformed Factory scenarios. |
+| **v11.32.9** (new) | Stop failed Parallel waves, keep design revisions on their branch, and validate Factory scenario IDs. |
 | **v9.50** | **Claude Code 2026 compatibility layer** — routines manifest (schedule + GitHub-event automations), SubagentStop quality/cost gate, `/octo:usage` cost attribution, `worktree.bgIsolation` opt-out, Claude Agent SDK seat (introduced with Opus 4.8 and now following the current Opus 5 default), starter skills pack, `/plugin browse` manifest with projected context cost. |
 | **v9.41** | **`/octo:council`** promoted to first-class workflow — structured multi-LLM deliberation with goal modes, adversarial/red-team styles, benchmark-aware persona routing, quorum and critical-veto gates, budget preflight, and gated worktree handoff for approved implementation plans. |
 | **v9** | Up to 10 external provider integrations (Codex, Antigravity CLI, Copilot, Qwen, Ollama, Perplexity, OpenRouter, OrcaRouter, OpenCode, and Grok) alongside the Claude Code host. Structured provider debates and configurable multi-LLM councils. Explicit-only activation by default, with an optional smart router. Agent summary tables show which providers actually contributed. Provider-aware prompt preflight prevents silent oversize failures. Research breadth modes fan out light, standard, or exhaustive investigations. Setup aliases and fuzzy `/octo:*` corrections reduce command friction. Opt-in discipline gates and token compression. Two-stage review. Circuit breakers with automatic provider recovery inside active workflows. Cursor + OpenCode + Codex cross-compatibility. `bin/octopus` CLI. 182 Claude Code capability flags through v2.1.219, including Opus 5, Sonnet 5, and dynamic workflow awareness. |

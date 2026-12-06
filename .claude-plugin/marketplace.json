@@ -15,7 +15,7 @@
         "source": "url",
         "url": "https://github.com/nyldn/claude-octopus.git"
       },
-      "description": "v11.32.9 - Stop failed Parallel waves, keep design revisions on their branch, and reject malformed Factory scenarios. 31 personas, 56 commands, 64 skills. Run /octo:setup.",
+      "description": "v11.32.9 - Stop failed Parallel waves, keep design revisions on their branch, and validate Factory scenario IDs. 31 personas, 56 commands, 64 skills. Run /octo:setup.",
       "version": "11.32.9",
       "author": {
         "name": "nyldn",

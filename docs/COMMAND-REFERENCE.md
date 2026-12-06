@@ -1085,12 +1085,13 @@ The command and skill show the report and scores from that invocation. Factory
 stops before parsing the spec if it cannot create the directory.
 
 Factory requires at least two structured scenarios with usable bodies before
-implementation, including an independent holdout. Each scenario heading must
-have a numeric ID. A malformed heading stops the run before Factory writes
-either scenario split or starts implementation. Failed providers cannot supply
-scenario evidence. Implementation, evaluation and evidence-write failures stop
-the run. Holdout results must contain a score from 0 to 1 or complete scenario
-verdicts; final scoring preserves that validated value, including zero.
+implementation, including an independent holdout. Use headings such as
+`### Scenario 1: example`. If a `### Scenario` heading lacks a valid numeric ID,
+Factory stops before writing either scenario split or starting implementation.
+Failed providers cannot supply scenario evidence. Implementation, evaluation,
+and evidence-write failures stop the run. Holdout results must contain a score
+from 0 to 1 or complete scenario verdicts. Final scoring preserves that
+validated value, including zero.
 
 Satisfaction scoring requires one value from 0 to 1 for each dimension. Failed or
 empty evaluator calls try the existing fallback; missing, duplicate or malformed
