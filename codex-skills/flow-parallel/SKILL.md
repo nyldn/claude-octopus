@@ -419,9 +419,8 @@ BASE_REF="<base-ref>"
 PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
 REGISTRY=""
 
-# Every exit path must leave exit-code and .done behind, or the orchestrator's
-# monitor loop waits for a marker that never arrives and only the wave timeout
-# ends the run.
+# Leave exit-code and .done behind when handling a worker failure so it can be
+# diagnosed from the retained evidence.
 fail() {
     echo "${1}" >&2
     if [[ -x "$REGISTRY" ]]; then
@@ -601,7 +600,7 @@ fi
 
 ### STEP 6: Launch & Monitor — Wave-Based Execution (MANDATORY)
 
-Launch work packages in dependency waves. Wave 1 runs first; Wave 2 starts only after Wave 1 completes (with outputs injected); and so on.
+Launch work packages in dependency waves. Wave 1 runs first; Wave 2 starts only after Wave 1 completes (with outputs injected); and so on. Each worker launcher must exit successfully and leave successful completion evidence before the next wave starts.
 
 **If all WPs are in Wave 1** (no dependencies), this behaves identically to the original launch — backward compatible.
 
@@ -688,6 +687,25 @@ WAVEPLAN
 read -r MAX_WAVE <<< "$WAVE_PLAN"
 TIMEOUT=600  # 10 minutes per wave
 
+stop_failed_wave() {
+  local pid
+  local -a stopping=()
+  for pid in "$@"; do
+    if kill -TERM -- "-$pid" 2>/dev/null; then
+      stopping+=("$pid")
+    fi
+  done
+  if [[ "${#stopping[@]}" -gt 0 ]]; then
+    sleep 1
+    for pid in "${stopping[@]}"; do
+      kill -KILL -- "-$pid" 2>/dev/null || true
+    done
+  fi
+  for pid in "$@"; do
+    wait "$pid" 2>/dev/null || true
+  done
+}
+
 echo "Executing $MAX_WAVE wave(s)..."
 
 for ((WAVE=1; WAVE<=MAX_WAVE; WAVE++)); do
@@ -733,13 +751,23 @@ for ((WAVE=1; WAVE<=MAX_WAVE; WAVE++)); do
 
   # Launch WPs in this wave with 12s stagger
   WAVE_COUNT=0
+  WAVE_IDS=()
+  WAVE_PIDS=()
+  # Job control gives each background launcher its own process group, so a
+  # failed wave can stop the launcher and its provider together.
+  set -m || exit 1
   for WP_ID in $WAVE_WPS; do
     WP_NUM="${WP_ID#WP-}"
     echo "Launching $WP_ID at $(date '+%H:%M:%S')..."
     # Clear before background launch, so the monitor cannot see a stale result.
-    rm -f ".octo/parallel/$WP_ID/.done" ".octo/parallel/$WP_ID/exit-code" || exit 1
+    if ! rm -f ".octo/parallel/$WP_ID/.done" ".octo/parallel/$WP_ID/exit-code"; then
+      stop_failed_wave "${WAVE_PIDS[@]}"
+      exit 1
+    fi
     bash ".octo/parallel/$WP_ID/launch.sh" &
     WP_PID=$!
+    WAVE_IDS+=("$WP_ID")
+    WAVE_PIDS+=("$WP_PID")
     echo "$WP_PID" > ".octo/parallel/$WP_ID/pid"
     echo "  $WP_ID launched (PID: $WP_PID)"
     WAVE_COUNT=$((WAVE_COUNT + 1))
@@ -751,6 +779,7 @@ for ((WAVE=1; WAVE<=MAX_WAVE; WAVE++)); do
       sleep 12
     fi
   done
+  set +m
 
   # Monitor this wave
   START_TIME=$(date +%s)
@@ -760,11 +789,30 @@ for ((WAVE=1; WAVE<=MAX_WAVE; WAVE++)); do
   echo "Monitoring Wave $WAVE ($WAVE_TOTAL WPs, timeout: ${TIMEOUT}s)..."
 
   while [[ "$COMPLETED" -lt "$WAVE_TOTAL" ]]; do
-    COMPLETED=0
-    for WP_ID in $WAVE_WPS; do
-      if [[ -f ".octo/parallel/$WP_ID/.done" ]]; then
-        COMPLETED=$((COMPLETED + 1))
+    # Keep the owned child identities in this shell. The PID files are for diagnostics.
+    for WP_INDEX in "${!WAVE_PIDS[@]}"; do
+      WP_ID="${WAVE_IDS[WP_INDEX]}"
+      WP_PID="${WAVE_PIDS[WP_INDEX]}"
+      if kill -0 "$WP_PID" 2>/dev/null; then
+        continue
       fi
+      launcher_status=0
+      wait "$WP_PID" || launcher_status=$?
+      if [[ "$launcher_status" -ne 0 || ! -f ".octo/parallel/$WP_ID/.done" ]]; then
+        printf 'Wave %s failed: %s launcher exited with status %s without a successful completion. Inspect its retained evidence before retrying.\n' \
+          "$WAVE" "$WP_ID" "$launcher_status" >&2
+        stop_failed_wave "${WAVE_PIDS[@]}"
+        exit 1
+      fi
+      # A completion marker proves termination. Check the reported result
+      # before waiting for other workers in the same wave.
+      if [[ "$(cat ".octo/parallel/$WP_ID/exit-code" 2>/dev/null)" != 0 ]]; then
+        echo "Wave $WAVE failed: $WP_ID has no successful exit status. Inspect its retained evidence before retrying." >&2
+        stop_failed_wave "${WAVE_PIDS[@]}"
+        exit 1
+      fi
+      unset 'WAVE_PIDS[WP_INDEX]'
+      COMPLETED=$((COMPLETED + 1))
     done
 
     ELAPSED=$(( $(date +%s) - START_TIME ))
@@ -785,14 +833,6 @@ for ((WAVE=1; WAVE<=MAX_WAVE; WAVE++)); do
     fi
   done
 
-  # A .done marker means termination, not success. Missing or invalid status
-  # must also stop the next wave rather than becoming a successful prerequisite.
-  for WP_ID in $WAVE_WPS; do
-    if [[ "$(cat ".octo/parallel/$WP_ID/exit-code" 2>/dev/null)" != 0 ]]; then
-      echo "Wave $WAVE failed: $WP_ID has no successful exit status. Inspect its retained evidence before retrying." >&2
-      exit 1
-    fi
-  done
   echo "Wave $WAVE complete: $COMPLETED/$WAVE_TOTAL succeeded."
 done
 
@@ -802,7 +842,7 @@ echo "All waves executed."
 
 **Validation gate: `processes_launched`** — Verify PID files exist for all WPs.
 
-**IMPORTANT:** The launch and monitor commands above should be run via the native shell command tool. You may need to combine them or run the monitor as a separate polling step. The monitor loop will block until each wave completes or times out.
+**IMPORTANT:** Run the complete wave sequence in one Bash invocation. The shell that starts the workers must monitor them and collect their exit statuses. The monitor loop will block until each wave completes or times out.
 
 **DO NOT PROCEED TO STEP 7 until all waves complete.**
 
