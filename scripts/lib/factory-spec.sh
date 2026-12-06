@@ -265,6 +265,53 @@ ${supplemental}"
 
 # [EXTRACTED to lib/factory.sh]
 
+# Admit one complete scorecard from a successful provider before calculating NQS.
+_factory_nqs_scorecard() {
+    python3 -I -c '
+from datetime import datetime, timezone
+from decimal import Decimal
+import json
+import sys
+
+dimensions = {
+    "completeness", "clarity", "testability", "feasibility", "specificity",
+    "structure", "consistency", "behavioral_coverage", "constraint_clarity",
+    "dependency_completeness", "acceptance_criteria", "complexity_match",
+}
+
+
+def unique_keys(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("duplicate NQS dimension")
+    return result
+
+
+try:
+    raw = sys.stdin.read().strip()
+    if raw.startswith(("```json\n", "```\n")) and raw.endswith("\n```"):
+        raw = raw.split("\n", 1)[1][:-4]
+    scores = json.loads(raw, object_pairs_hook=unique_keys, parse_float=Decimal, parse_int=Decimal)
+    if not isinstance(scores, dict) or scores.keys() != dimensions:
+        raise ValueError("expected all 12 NQS dimensions")
+    if any(not isinstance(score, Decimal) or not score.is_finite() or not 0 <= score <= 1
+           for score in scores.values()):
+        raise ValueError("each NQS dimension must be a number between zero and one")
+except (ValueError, ArithmeticError, RecursionError) as error:
+    sys.exit(str(error))
+
+composite = int(sum(scores.values()) * 100 / len(dimensions))
+verdict = "PASS" if composite >= 85 else "WARN" if composite >= 75 else "FAIL"
+scorecard = {
+    "composite": composite,
+    "verdict": verdict,
+    "dimensions": {name: float(score) for name, score in scores.items()},
+    "scored_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+}
+print(json.dumps(scorecard, allow_nan=False))
+'
+}
+
 score_nlspec_quality() {
     local spec_path="$1"
     local output_dir="${2:-.}"
@@ -300,55 +347,29 @@ ${spec_content:0:6000}
 ## Output Format (STRICT — output ONLY this JSON, no other text)
 {\"completeness\":0.0,\"clarity\":0.0,\"testability\":0.0,\"feasibility\":0.0,\"specificity\":0.0,\"structure\":0.0,\"consistency\":0.0,\"behavioral_coverage\":0.0,\"constraint_clarity\":0.0,\"dependency_completeness\":0.0,\"acceptance_criteria\":0.0,\"complexity_match\":0.0}"
 
-    local nqs_result
-    nqs_result=$(run_agent_sync "claude-sonnet" "$nqs_prompt" 120 "spec-quality-analyst" "factory" 2>/dev/null) || true
-
-    if [[ -z "$nqs_result" ]]; then
-        nqs_result=$(run_agent_sync "agy" "$nqs_prompt" 120 "spec-quality-analyst" "factory" 2>/dev/null) || true
-    fi
-
-    if [[ -z "$nqs_result" ]]; then
-        log WARN "NQS scoring failed from all providers"
+    local nqs_result scorecard="" provider
+    for provider in claude-sonnet agy; do
+        if nqs_result=$(run_agent_sync "$provider" "$nqs_prompt" 120 "spec-quality-analyst" "factory" 2>/dev/null) &&
+           scorecard=$(_factory_nqs_scorecard <<< "$nqs_result" 2>/dev/null); then
+            break
+        fi
+        scorecard=""
+    done
+    if [[ -z "$scorecard" ]]; then
+        log WARN "NQS scoring returned no complete scorecard from a successful provider"
         echo "0|FAIL"
         return 0
     fi
 
-    # Extract JSON from response (find first { to last })
-    local json_scores
-    json_scores=$(echo "$nqs_result" | grep -o '{[^}]*}' | head -1)
-
-    if [[ -z "$json_scores" ]]; then
-        log WARN "NQS scoring returned unparseable result"
-        echo "0|FAIL"
-        return 0
+    local score_summary
+    score_summary=$(jq -er '[.composite, .verdict] | join("|")' <<< "$scorecard") || return 1
+    if ! printf '%s\n' "$scorecard" > "$output_dir/nqs-scores.json"; then
+        log ERROR "Could not save NQS scorecard in $output_dir"
+        return 1
     fi
 
-    # Calculate composite score (equal weights: 8.33% each)
-    local composite
-    composite=$(echo "$json_scores" | grep -o '[0-9]*\.[0-9]*' | awk '
-        { sum += $1; count++ }
-        END {
-            if (count > 0) printf "%d", (sum / count) * 100
-            else print "0"
-        }')
-
-    # Determine verdict
-    local verdict="FAIL"
-    if [[ "$composite" -ge 85 ]]; then
-        verdict="PASS"
-    elif [[ "$composite" -ge 75 ]]; then
-        verdict="WARN"
-    fi
-
-    # Write scores file if output directory provided
-    if [[ -d "$output_dir" ]]; then
-        cat > "$output_dir/nqs-scores.json" << NQSEOF
-{"composite":$composite,"verdict":"$verdict","dimensions":$json_scores,"scored_at":"$(date -u +%Y-%m-%dT%H:%M:%SZ)"}
-NQSEOF
-    fi
-
-    log INFO "NQS score: $composite ($verdict)"
-    echo "${composite}|${verdict}"
+    log INFO "NQS score: $score_summary"
+    printf '%s\n' "$score_summary"
 }
 
 _factory_satisfaction_dimensions() {

@@ -591,4 +591,71 @@ if (
         grep -F 'Could not create Factory run directory' output >/dev/null
 ); then test_pass; else test_fail "Factory continued to parsing after directory creation failed"; fi
 
+
+for nqs_case in failed-provider partial duplicate out-of-range boolean invalid-json all-invalid     integer-score fenced-score warn-score low-score evidence-failure; do
+    test_case "Factory admits only successful complete NQS evidence: $nqs_case"
+    if (
+        source "$PROJECT_ROOT/scripts/lib/factory-spec.sh"
+        mkdir -p "$TEST_TMP_DIR/nqs-$nqs_case"
+        cd "$TEST_TMP_DIR/nqs-$nqs_case" || exit 1
+        printf '# Fixture spec\n' > spec.md
+        scorecard() {
+            jq -n --argjson score "$1" '
+                ["completeness", "clarity", "testability", "feasibility", "specificity",
+                 "structure", "consistency", "behavioral_coverage", "constraint_clarity",
+                 "dependency_completeness", "acceptance_criteria", "complexity_match"]
+                | map({key: ., value: $score}) | from_entries'
+        }
+        run_agent_sync() {
+            printf '%s\n' "$1" >> providers
+            if [[ "$nqs_case" == all-invalid ]]; then
+                printf '{"unknown":1.0}\n'
+            elif [[ "$1" == agy ]]; then
+                scorecard 0.85 | jq -c .
+            else
+                case "$nqs_case" in
+                    failed-provider) scorecard 1 | jq -c .; return 42 ;;
+                    partial) printf '{"completeness":1.0}\n' ;;
+                    duplicate) scorecard 1 | jq -c . | sed 's/^{"completeness":1,/{"completeness":0.0,"completeness":1.0,/' ;;
+                    out-of-range) scorecard 1.1 | jq -c . ;;
+                    boolean) scorecard true | jq -c . ;;
+                    invalid-json) printf '{"completeness":1.0,}\n' ;;
+                    integer-score|evidence-failure) scorecard 1 | jq -c . ;;
+                    fenced-score) printf '```json\n'; scorecard 1; printf '```\n' ;;
+                    warn-score) scorecard 0.75 | jq -c . ;;
+                    low-score) scorecard 0.74 | jq -c . ;;
+                esac
+            fi
+        }
+        if [[ "$nqs_case" == evidence-failure ]]; then
+            assess_spec_maturity() { echo 'Mature|6|{}'; }
+            parse_factory_spec() { mkdir "$2/nqs-scores.json" && echo '0.95'; }
+            generate_factory_scenarios() { touch scenarios-started; return 1; }
+            _BOX_TOP='' _BOX_MID='' _BOX_BOT='' MAGENTA='' CYAN=''
+            rc=0
+            factory_run spec.md 0.20 0 true > output 2>&1 || rc=$?
+            [[ "$rc" != 0 && ! -e scenarios-started ]] &&
+                grep -q 'Could not save NQS scorecard' output
+            exit $?
+        fi
+        result=$(score_nlspec_quality spec.md . 2> errors) || exit 1
+        case "$nqs_case" in
+            all-invalid)
+                [[ "$result" == '0|FAIL' && ! -e nqs-scores.json &&
+                   "$(cat providers)" == $'claude-sonnet\nagy' ]]
+                exit $?
+                ;;
+            warn-score) expected='75|WARN'; expected_providers=claude-sonnet ;;
+            low-score) expected='74|FAIL'; expected_providers=claude-sonnet ;;
+            integer-score|fenced-score) expected='100|PASS'; expected_providers=claude-sonnet ;;
+            *) expected='85|PASS'; expected_providers=$'claude-sonnet\nagy' ;;
+        esac
+        [[ "$result" == "$expected" && "$(cat providers)" == "$expected_providers" ]] &&
+            jq -e --arg expected "$expected" '
+                (.dimensions | length) == 12 and
+                ([.composite, .verdict] | join("|")) == $expected
+            ' nqs-scores.json >/dev/null
+    ); then test_pass; else test_fail "unexpected NQS outcome for $nqs_case"; fi
+done
+
 test_summary
