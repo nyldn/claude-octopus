@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [11.32.10] - 2026-12-06
+
 ### Fixed
 
 - Resume finds saved handoffs and feature files from the checkout root when
