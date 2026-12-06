@@ -36,6 +36,11 @@ Every AI model has blind spots. Claude Octopus supports twelve external provider
 
 ## What's New
 
+Parallel checks launch files and reports results using the package IDs in the
+saved plan. A malformed dependency list stops the workflow before it sends the
+plan for review. Factory shows the report and scores from the run you just
+completed.
+
 Design Lineage keeps saved designs separate for checkouts with the same name.
 Doctor can read structured decisions that contain line breaks, tabs, and
 backslashes. Quick Mode preserves the task commit and reports a failed state

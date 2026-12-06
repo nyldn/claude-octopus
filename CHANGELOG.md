@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Parallel rejects malformed dependency lists before it sends the work
+  breakdown for review. ([#1555](https://github.com/nyldn/claude-octopus/pull/1555))
+- Parallel checks and reports the packages named in the saved plan. A leftover
+  worker directory cannot substitute for a package in that plan.
+  ([#1556](https://github.com/nyldn/claude-octopus/pull/1556))
+- The Factory command and skill show the report and scores from the invocation
+  that produced them, including when another run finishes in the same checkout.
+  ([#1553](https://github.com/nyldn/claude-octopus/pull/1553))
+
+These fixes address parts of
+[#1304](https://github.com/nyldn/claude-octopus/issues/1304).
+
 ## [11.32.7] - 2026-12-05
 
 ### Fixed
