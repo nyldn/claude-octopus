@@ -337,8 +337,9 @@ factory_run() {
     fi
 
     # Allocate an exclusive directory so runs started together keep separate evidence.
-    local run_id run_dir timestamp
-    if ! timestamp=$(date +%Y%m%d-%H%M%S) ||
+    local run_id run_dir timestamp project_dir
+    if ! project_dir=$(pwd -P) ||
+       ! timestamp=$(date +%Y%m%d-%H%M%S) ||
        ! mkdir -p .octo/factory ||
        ! run_dir=$(mktemp -d ".octo/factory/factory-$timestamp.XXXXXXXX"); then
         log ERROR "Could not create Factory run directory under .octo/factory"
@@ -539,6 +540,15 @@ Focus on fixing the failing scenarios. Do NOT restart from scratch — improve t
         log ERROR "Failed to publish the Factory report and completion state in $run_dir"
         return 1
     }
+    if [[ "${OCTOPUS_FACTORY_SHOW_EVIDENCE:-}" == true ]]; then
+        local evidence
+        if [[ ! -s "$run_dir/factory-report.md" || ! -s "$run_dir/satisfaction-scores.json" ]] ||
+           ! evidence=$(cat -- "$run_dir/factory-report.md" "$run_dir/satisfaction-scores.json"); then
+            log ERROR "Could not read the Factory report and scores for $run_dir"
+            return 1
+        fi
+        printf '\n%s\n' "$evidence"
+    fi
     echo -e "${GREEN}  ✓${NC} Report: $run_dir/factory-report.md"
 
     # ── Final summary ────────────────────────────────────────────────────
@@ -556,4 +566,5 @@ Focus on fixing the failing scenarios. Do NOT restart from scratch — improve t
     echo -e "${MAGENTA}║${NC}  Report:     $run_dir/factory-report.md"
     echo -e "${MAGENTA}${_BOX_BOT}${NC}"
     echo ""
+    printf 'FACTORY_RUN_DIR=%s/%s\n' "${project_dir%/}" "$run_dir"
 }

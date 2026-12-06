@@ -291,6 +291,7 @@ for consumer_case in integer-zero markdown-zero verdict-zero negated-verdict amb
                 [[ "$rc" != 0 ]] &&
                     jq -e '.status == "running"' "$run_dir/session.json" >/dev/null &&
                     ! grep -Fq 'FACTORY COMPLETE' output &&
+                    ! grep -q '^FACTORY_RUN_DIR=' output &&
                     ! grep -Fq "Report: $run_dir/factory-report.md" output
             fi
         elif [[ "$consumer_case" == score-write-failure ]]; then
@@ -500,7 +501,7 @@ done
 test_case "Factory preserves separate evidence for two runs started in the same second"
 if (
     source "$PROJECT_ROOT/scripts/lib/factory-spec.sh"
-    mkdir -p "$TEST_TMP_DIR/same-second" && cd "$TEST_TMP_DIR/same-second" || exit 1
+    mkdir -p "$TEST_TMP_DIR/same second" && cd "$TEST_TMP_DIR/same second" || exit 1
     printf '# First spec\n\n## Behaviors\n### Produce the first artifact\n' > first.md
     printf '# Second spec\n\n## Behaviors\n### Produce the second artifact\n' > second.md
     _BOX_TOP='' _BOX_MID='' _BOX_BOT='' MAGENTA='' CYAN=''
@@ -527,7 +528,9 @@ if (
         esac
     }
     for spec in first second; do
-        if ! factory_run "$spec.md" 0.20 0 true > "$spec-output" 2>&1; then
+        show_evidence=false
+        [[ "$spec" == second ]] && show_evidence=true
+        if ! OCTOPUS_FACTORY_SHOW_EVIDENCE="$show_evidence" factory_run "$spec.md" 0.20 0 true > "$spec-output" 2>&1; then
             cat "$spec-output" >&2
             exit 1
         fi
@@ -535,14 +538,21 @@ if (
     for spec in first second; do
         report=$(sed -n 's/.*✓.* Report: //p' "$spec-output")
         [[ -n "$report" && -s "$report" ]] || exit 1
-        run_dir=${report%/*}
+        run_dir=$(sed -n 's/^FACTORY_RUN_DIR=//p' "$spec-output")
+        [[ "$run_dir" == "$(pwd -P)/${report%/*}" ]] || exit 1
         cmp -s "$spec.md" "$run_dir/spec.md" || {
             printf '%s report points to another run\n' "$spec" >&2
             exit 1
         }
         jq -e '.status == "completed"' "$run_dir/session.json" >/dev/null || exit 1
+        if [[ "$spec" == second ]]; then
+            evidence=$(cat -- "$run_dir/factory-report.md" "$run_dir/satisfaction-scores.json") || exit 1
+            [[ "$(< "$spec-output")" == *"$evidence"* ]] || exit 1
+        else
+            ! grep -q '^# Dark Factory Report$' "$spec-output" || exit 1
+        fi
     done
-); then test_pass; else test_fail "same-second Factory runs did not preserve both sets of evidence"; fi
+); then test_pass; else test_fail "same-second Factory runs did not preserve and display their own evidence"; fi
 
 test_case "Factory stops before parsing when its run directory cannot be created"
 if (
