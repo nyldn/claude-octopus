@@ -227,6 +227,8 @@ Export `DESIGN_EXTERNAL_APPROVAL` and `VARIANT_PROMPT` with the approved brief
 in the same shell that runs this block. It checks admission and launches the three provider routes in
 parallel. Use the provider label printed above each successful response to
 attribute it. A seat that fails to return a response contributes no variant.
+The Claude seat requires native Claude Code with working bare-mode authentication.
+If bare mode is unavailable, the Claude seat reports a launch failure.
 
 ```bash
 if [ -n "${BASH_VERSION:-}" ]; then eval "$(cat)"; else env "OCTO_ALLOWED_PROVIDERS=${OCTO_ALLOWED_PROVIDERS:-}" bash -c "$(cat)"; fi <<'OCTO_BASH'

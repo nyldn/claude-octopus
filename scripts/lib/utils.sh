@@ -414,7 +414,7 @@ _validate_claude_agent_command() {
     done
 
     local saw_print=false saw_model=false saw_effort=false saw_advisor=false
-    local saw_permission=false saw_tools=false saw_bare=false saw_settings=false
+    local saw_permission=false saw_tools=false saw_bare=false saw_settings=false no_tools=false
     while [[ $i -lt ${#parts[@]} ]]; do
         local flag="${parts[$i]}"
         case "$flag" in
@@ -474,13 +474,21 @@ _validate_claude_agent_command() {
                 saw_tools=true
                 i=$((i + 2))
                 ;;
+            --tools)
+                [[ "$saw_tools" == false && $((i + 1)) -lt ${#parts[@]} ]] || return 1
+                [[ -z "${parts[$((i + 1))]}" ]] || return 1
+                saw_tools=true
+                no_tools=true
+                i=$((i + 2))
+                ;;
             *)
                 return 1
                 ;;
         esac
     done
 
-    [[ "$saw_print" == true && "$saw_model" == true && "$saw_tools" == true ]]
+    [[ "$saw_print" == true && "$saw_model" == true && "$saw_tools" == true ]] || return 1
+    [[ "$no_tools" == false || ( "$saw_bare" == true && "$saw_permission" == false ) ]]
 }
 
 # Validate agent command to prevent command injection

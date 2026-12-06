@@ -61,6 +61,43 @@ test_case 'Codex host launches a supported Claude worker with an advisor'
 worker_cmd="$(OCTOPUS_HOST=codex CLAUDE_CODE_VERSION= get_agent_command claude-sonnet probe reviewer 128)" || worker_cmd=''
 if [[ "$worker_cmd" == *'--advisor opus'* && "$worker_cmd" == *'--setting-sources project,local'* ]] && validate_agent_command "$worker_cmd"; then test_pass; else test_fail "$worker_cmd"; fi
 
+test_case 'brief-only Claude advisors require bare mode without a fallback'
+if OCTOPUS_ADVISOR_BRIEF_ONLY=1 get_agent_command claude spawn advisor >/dev/null 2>&1; then
+    test_fail 'non-bare Claude was offered for a brief-only advisor'
+else
+    test_pass
+fi
+
+test_case 'brief-only Claude advisors send an empty tools argument and disable the saved advisor'
+if brief_cmd="$(OCTOPUS_HOST=codex _BARE_OPT=' --bare' OCTOPUS_ADVISOR_BRIEF_ONLY=1 get_agent_command claude spawn advisor)" &&
+   validate_agent_command "$brief_cmd" && octo_dispatch_command_to_argv "$brief_cmd" &&
+   OCTO_TEST_ARGV="$TEST_TMP_DIR/brief-argv" "${OCTO_COMMAND_ARGV[@]}" &&
+   grep -qx -- --bare "$TEST_TMP_DIR/brief-argv" &&
+   grep -A1 -x -- --tools "$TEST_TMP_DIR/brief-argv" | grep -qx '' &&
+   grep -A1 -x -- --advisor "$TEST_TMP_DIR/brief-argv" | grep -qx off &&
+   ! grep -qx -- --allowed-tools "$TEST_TMP_DIR/brief-argv"; then
+    test_pass
+else
+    test_fail 'brief-only CLI argv exposed tools, allowed an extra advisor, or lost bare mode'
+fi
+
+test_case 'brief-only Claude does not use a launcher outside the native bare-mode probe'
+if OCTOPUS_CLAUDE_BIN='claude --tools Read,Glob,Grep' _BARE_OPT=' --bare' OCTOPUS_ADVISOR_BRIEF_ONLY=1 \
+    get_agent_command claude spawn advisor >/dev/null 2>&1; then
+    test_fail 'custom launcher could add file tools to the brief-only seat'
+else
+    test_pass
+fi
+
+test_case 'the validator accepts empty tools only for a bare Claude launch'
+if validate_agent_command "claude --print --model claude-sonnet-5-5 --tools ''" ||
+   validate_agent_command "claude --bare --print --model claude-sonnet-5-5 --tools Read" ||
+   validate_agent_command "claude --bare --print --model claude-sonnet-5-5 --tools '' --allowed-tools Read,Glob,Grep"; then
+    test_fail 'validator accepted a conflicting tool policy or disabled tools without bare mode'
+else
+    test_pass
+fi
+
 test_case 'an older host does not reject a supported worker'
 if [[ "$(CLAUDE_CODE_VERSION=2.1.1 octo_claude_advisor_fragment claude-sonnet)" == '--advisor opus' ]]; then test_pass; else test_fail 'host version overrode worker'; fi
 
