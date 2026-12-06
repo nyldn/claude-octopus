@@ -440,7 +440,7 @@ BASE_REF="<base-ref>"
 PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
 REGISTRY=""
 WORKER_LOG=""
-LOG_PUBLISHED=false
+LOG_FINALIZED=false
 
 write_evidence() {
     python3 -I - "$SCRIPT_DIR/${1}" "${2:-}" <<'PYTHON'
@@ -474,9 +474,17 @@ PYTHON
 }
 
 publish_log() {
-    if [[ "$LOG_PUBLISHED" == false ]]; then
-        LOG_PUBLISHED=true
-        if python3 -I -c 'import os, sys; os.replace(sys.argv[1], sys.argv[2])' \
+    if [[ "$LOG_FINALIZED" == false ]]; then
+        LOG_FINALIZED=true
+        if python3 -I -c '
+import os
+from pathlib import Path
+import sys
+
+source = Path(sys.argv[1])
+os.replace(source, sys.argv[2])
+source.unlink(missing_ok=True)  # rename can be a no-op for two links to the same file
+' \
             "$WORKER_LOG" "$SCRIPT_DIR/agent.log"; then
             rmdir "${WORKER_LOG%/*}" 2>/dev/null || true
         else
@@ -569,6 +577,14 @@ LOG_DIR="$(mktemp -d "$SCRIPT_DIR/.worker-log.XXXXXXXXXX")" ||
     fail "ERROR: cannot prepare the worker log; retained $WORKTREE_DIR"
 exec 3>>"$LOG_DIR/agent.log" || fail "ERROR: cannot open the worker log; retained $WORKTREE_DIR"
 WORKER_LOG="$LOG_DIR/agent.log"
+# Keep the normal path readable while the worker runs. The private name
+# retains the underlying file if the worker replaces the public path.
+if ! { ln "$WORKER_LOG" "$LOG_DIR/live" &&
+       python3 -I -c 'import os, sys; os.replace(sys.argv[1], sys.argv[2])' \
+           "$LOG_DIR/live" "$SCRIPT_DIR/agent.log"; }; then
+    rm -f "$LOG_DIR/live"
+    printf 'WARNING: cannot publish live agent.log; see %s\n' "$WORKER_LOG" >&2
+fi
 claude -p --plugin-dir "$RESOLVED_PLUGIN_ROOT" < "$SCRIPT_DIR/instructions.md" > "$SCRIPT_DIR/output.md" 2>&3 3>&-
 EXIT_CODE=$?
 # The worker can change branches, detach HEAD or replace the repository. Admit
@@ -602,7 +618,7 @@ write_evidence exit-code "$EXIT_CODE" ||
     fail "ERROR: cannot write exit-code; retained $WORKTREE_DIR"
 if [[ -x "$REGISTRY" ]]; then
     if [[ "$EXIT_CODE" -eq 0 ]]; then
-        "$REGISTRY" update "$WP_ID" --status done 2>/dev/null || true
+        "$REGISTRY" update "$WP_ID" --status 'done' 2>/dev/null || true
     else
         "$REGISTRY" update "$WP_ID" --status failed --error "Exit code $EXIT_CODE" 2>/dev/null || true
     fi

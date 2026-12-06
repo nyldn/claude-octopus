@@ -832,7 +832,7 @@ for index in "${!SKILL_FILES[@]}"; do
     fi
 done
 
-make_stub 'printf "uncommitted\n" > wp.txt; rm -f "$MARKER_DIR/agent.log"; mkfifo "$MARKER_DIR/agent.log"; printf "worker stderr\n" >&2'
+make_stub '[[ -f "$MARKER_DIR/agent.log" ]] || exit 81; printf "uncommitted\n" > wp.txt; rm "$MARKER_DIR/agent.log"; mkfifo "$MARKER_DIR/agent.log"; printf "worker stderr\n" >&2'
 for index in "${!SKILL_FILES[@]}"; do
     wp="WP-LOG-FIFO-$index"
     marker_dir="$TEST_TMP_DIR/$wp"
@@ -853,7 +853,7 @@ for index in "${!SKILL_FILES[@]}"; do
     fi
 done
 
-make_stub 'mkdir "$MARKER_DIR/agent.log"; printf "worker stderr\n" >&2'
+make_stub 'rm "$MARKER_DIR/agent.log" && mkdir "$MARKER_DIR/agent.log" || exit 82; printf "worker stderr\n" >&2'
 for index in "${!SKILL_FILES[@]}"; do
     wp="WP-LOG-DIR-$index"
     marker_dir="$TEST_TMP_DIR/$wp"
