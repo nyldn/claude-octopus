@@ -133,11 +133,14 @@ Claude analyzes the compound task and produces a Work Breakdown Structure.
 
 ```bash
 # Create parallel coordination directory
-mkdir -p .octo/parallel
+mkdir -p .octo/parallel || exit 1
+RUN_ID=$(python3 -I -c 'import uuid; print(uuid.uuid4().hex)') || exit 1
+printf 'RUN_ID=%s\n' "$RUN_ID"
 
 # Write wbs.json
 cat > .octo/parallel/wbs.json << 'WBSEOF'
 {
+  "run_id": "<run-id>",
   "task": "<compound task description>",
   "created": "<ISO timestamp>",
   "work_packages": [
@@ -148,7 +151,7 @@ cat > .octo/parallel/wbs.json << 'WBSEOF'
       "expected_outputs": ["<list of files this WP should produce>"],
       "dependencies": [],
       "wave": 1,
-      "branch": "<a branch name unique to this work package>",
+      "branch": "octo/parallel/<run-id>/WP-1",
       "status": "pending"
     }
   ]
@@ -157,6 +160,10 @@ WBSEOF
 ```
 
 **You MUST write actual WBS content** based on your analysis of the compound task. The JSON above is a template — populate it with real decomposition. Template or placeholder WBS produces vague instructions that agents interpret differently, causing duplicate work or missed scope.
+
+Replace `<run-id>` in the saved `run_id` and every branch with the printed
+`RUN_ID`. Use each package's exact ID at the end of its branch. Generate a new
+ID for a new invocation. Keep the saved ID and branch names for retries.
 
 **Validation gate `wbs_generated`** checks that `.octo/parallel/wbs.json` has a nonempty list of uniquely identified work packages. When a package declares dependencies, they must be a list of `WP-N` IDs.
 
@@ -354,6 +361,8 @@ printf 'BASE_COMMIT=%s\n' "$BASE_COMMIT"
 
 For each work package in the WBS, create an instructions file and a launch script.
 Replace `<base-ref>` below with that same full `BASE_COMMIT`, never a branch name.
+Use `run_id` and the package's branch from the saved WBS when rendering each
+launcher, including when picking up a retry in a fresh shell.
 
 **For each WP-N, create:**
 
@@ -391,9 +400,8 @@ cat > ".octo/parallel/WP-N/instructions.md" << 'INSTREOF'
 - If you break existing tests, fix them — do not delete or skip them
 
 ## Committing (MANDATORY if you changed any file)
-- Commit your work to this package's own branch before you finish. The launcher can remove a clean
-  worktree after recording its result. Failed packages and uncommitted work retain their worktrees
-  for recovery.
+- Commit your work to this package's own branch before you finish. The launcher retains
+  the worktree for review and recovery.
 - Stage explicit paths. Never `git add -A` or `git add .` — the coordination directory and other
   packages' stray files must not enter your commit.
 
@@ -416,9 +424,12 @@ SCRIPT_DIR="$(cd "$(dirname "${0}")" && pwd)"
 PROJECT_ROOT="<absolute-project-root-path>"
 WP_ID="WP-N"
 WP_BRANCH="<wp-branch-name>"
+RUN_ID="<run-id>"
 BASE_REF="<base-ref>"
 PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
 REGISTRY=""
+WORKER_LOG=""
+LOG_PUBLISHED=false
 
 write_evidence() {
     python3 -I - "$SCRIPT_DIR/${1}" "${2:-}" <<'PYTHON'
@@ -451,9 +462,25 @@ except OSError as error:
 PYTHON
 }
 
+publish_log() {
+    if [[ "$LOG_PUBLISHED" == false ]]; then
+        LOG_PUBLISHED=true
+        if python3 -I -c 'import os, sys; os.replace(sys.argv[1], sys.argv[2])' \
+            "$WORKER_LOG" "$SCRIPT_DIR/agent.log"; then
+            rmdir "${WORKER_LOG%/*}" 2>/dev/null || true
+        else
+            printf 'WARNING: cannot publish agent.log; see %s\n' "$WORKER_LOG" >&2
+        fi
+    fi
+}
+
 fail() {
     local failure_code="${2:-1}"
     printf '%s\n' "${1}" >&2
+    if [[ -n "$WORKER_LOG" ]]; then
+        printf '%s\n' "${1}" >&3
+        publish_log
+    fi
     if [[ -x "$REGISTRY" ]]; then
         "$REGISTRY" update "$WP_ID" --status failed --error "${1}" 2>/dev/null || true
     fi
@@ -463,8 +490,9 @@ fail() {
     exit "$failure_code"
 }
 
-# A retry must not inherit the previous run's completion status.
+# A retry must not inherit the previous attempt's completion status.
 rm -f "$SCRIPT_DIR/.done" "$SCRIPT_DIR/exit-code" || fail "ERROR: cannot clear completion markers"
+[[ "$RUN_ID" =~ ^[0-9a-f]{32}$ ]] || fail "ERROR: expected the run ID from the saved work breakdown"
 # Resolve plugin inputs before creating the package worktree.
 RESOLVED_PLUGIN_ROOT="$(cd -- "$PLUGIN_ROOT" 2>/dev/null && pwd -P)" ||
     fail "ERROR: cannot resolve the Octopus plugin directory"
@@ -482,7 +510,7 @@ cd "$PROJECT_ROOT" || fail "ERROR: cannot enter $PROJECT_ROOT"
 PROJECT_ROOT="$(pwd -P)"
 RESOLVED_BASE=$(git rev-parse --verify "$BASE_REF^{commit}") || fail "ERROR: shared base commit is unavailable"
 [[ "$BASE_REF" == "$RESOLVED_BASE" ]] || fail "ERROR: shared base must be the frozen full commit ID"
-WORKTREE_DIR="${PROJECT_ROOT}/../.octo-worktree-${PROJECT_ROOT##*/}-${WP_ID}"
+WORKTREE_DIR="${PROJECT_ROOT}/../.octo-worktree-${PROJECT_ROOT##*/}-${RUN_ID}-${WP_ID}"
 COMMON_DIR="$(git rev-parse --git-common-dir)" || fail "ERROR: not a Git repository"
 COMMON_DIR="$(cd "$COMMON_DIR" && pwd -P)" || fail "ERROR: cannot resolve repository identity"
 git worktree prune 2>/dev/null || true
@@ -524,10 +552,12 @@ unset CLAUDECODE
 unset OPENAI_API_KEY AGY_AUTH_TOKEN ANTIGRAVITY_API_KEY OPENROUTER_API_KEY PERPLEXITY_API_KEY
 # No `set -e` around this call: a non-zero claude -p must still record its exit
 # code and .done rather than abort the script before either is written.
-# Use one open log for worker stderr and launcher diagnostics. A worker can
-# replace the path, so the launcher must never reopen it after dispatch.
-write_evidence agent.log || fail "ERROR: cannot prepare the worker log; retained $WORKTREE_DIR"
-exec 3>>"$SCRIPT_DIR/agent.log" || fail "ERROR: cannot open the worker log; retained $WORKTREE_DIR"
+# Publish from a separate path so replacement of agent.log during a worker
+# call cannot detach stderr and retention diagnostics from the saved log.
+LOG_DIR="$(mktemp -d "$SCRIPT_DIR/.worker-log.XXXXXXXXXX")" ||
+    fail "ERROR: cannot prepare the worker log; retained $WORKTREE_DIR"
+exec 3>>"$LOG_DIR/agent.log" || fail "ERROR: cannot open the worker log; retained $WORKTREE_DIR"
+WORKER_LOG="$LOG_DIR/agent.log"
 claude -p --plugin-dir "$RESOLVED_PLUGIN_ROOT" < "$SCRIPT_DIR/instructions.md" > "$SCRIPT_DIR/output.md" 2>&3 3>&-
 EXIT_CODE=$?
 # The worker can change branches, detach HEAD or replace the repository. Admit
@@ -581,6 +611,7 @@ else
     echo "KEPT $WORKTREE_DIR: review the checkout before removing it" >&3
 fi
 # Publish only after finalization so timeout summaries can rely on .done.
+publish_log
 write_evidence .done ||
     fail "ERROR: cannot write the completion marker; retained $WORKTREE_DIR"
 exit "$EXIT_CODE"
@@ -589,14 +620,14 @@ LAUNCHEOF
 chmod +x ".octo/parallel/WP-N/launch.sh"
 ```
 
-**You MUST replace all three placeholders:** `<absolute-project-root-path>` with the actual project
-root (use `pwd`), `<wp-branch-name>` with this package's own branch from the WBS, and `<base-ref>`
-with the full `BASE_COMMIT` printed above. Embed that same commit ID in every
-package and wave, never a moving ref such as `origin/<trunk>`.
+Replace `<absolute-project-root-path>` with the actual project root, `<wp-branch-name>`
+and `<run-id>` with their saved WBS values, and `<base-ref>` with the full
+`BASE_COMMIT` printed above. Embed the same commit ID in every package and wave.
 
 **Worktree fallback:** if Git cannot create the worktree, the launcher exits with a nonzero
 status and records failure evidence when it can. The launcher retains every worker worktree
-and logs its path in `agent.log`. Background processes may still be writing when the provider
+and logs its path in `agent.log`. If that path cannot be published, read the
+retained log path printed to launcher stderr. Background processes may still be writing when the provider
 exits, and Git can delete ignored files when removing a worktree. After workers have stopped,
 inspect the checkout for local changes, ignored files, and skip-worktree or assume-unchanged
 index flags before removing it explicitly.

@@ -168,6 +168,8 @@ for skill in "${SKILL_FILES[@]}"; do
     done
 done
 
+FIXTURE_RUN_ID=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+
 # The launch template lives in a fenced heredoc inside the skill. Render it the
 # way the orchestrator does rather than re-stating it here, so the test tracks
 # the shipped text.
@@ -181,11 +183,13 @@ extract_launch_template() {
 render_launch() {
     # Substitute the package's explicit project, branch, and base ref.
     local skill="$1" root="$2" wp_id="$3" branch="$4" base="$5" out="$6"
+    local run_id="${7:-$FIXTURE_RUN_ID}"
     base="$(git -C "$root" rev-parse --verify "$base^{commit}")" || return 1
     extract_launch_template "$skill" \
         | sed -e "s|<absolute-project-root-path>|$root|g" \
               -e "s|WP_ID=\"WP-N\"|WP_ID=\"$wp_id\"|" \
               -e "s|<wp-branch-name>|$branch|g" \
+              -e "s|<run-id>|$run_id|g" \
               -e "s|<base-ref>|$base|g" > "$out"
     chmod +x "$out"
 }
@@ -340,7 +344,7 @@ for index in "${!SKILL_FILES[@]}"; do
 done
 
 test_case "a retry refuses a worktree that predates its frozen base"
-stale_dir="$TEST_TMP_DIR/.octo-worktree-repo-WP-STALEBASE"
+stale_dir="$TEST_TMP_DIR/.octo-worktree-repo-$FIXTURE_RUN_ID-WP-STALEBASE"
 git -C "$FIXTURE" worktree add --quiet -b octo/stale-base "$stale_dir" main
 make_stub 'echo AGENT_RAN'
 run_package WP-STALEBASE octo/stale-base "$FIXTURE" session/in-progress
@@ -372,7 +376,7 @@ test_case "a committed package keeps its commit and checkout for review"
 run_package WP-CLEAN octo/wp-clean
 commits="$(git -C "$FIXTURE" rev-list --count main..octo/wp-clean 2>/dev/null || echo 0)"
 registered="$(git -C "$FIXTURE" worktree list --porcelain)"
-if [[ "$commits" == "1" && -f "$FIXTURE/../.octo-worktree-repo-WP-CLEAN/wp.txt" ]] &&
+if [[ "$commits" == "1" && -f "$FIXTURE/../.octo-worktree-repo-$FIXTURE_RUN_ID-WP-CLEAN/wp.txt" ]] &&
     grep -q '^branch refs/heads/octo/wp-clean$' <<< "$registered"; then
     test_pass
 else
@@ -394,7 +398,7 @@ fi
 test_case "uncommitted work is kept, not force-removed"
 make_stub 'printf "unsaved\n" > stranded.txt; echo done'
 run_package WP-3 octo/wp-3
-kept_dir="$FIXTURE/../.octo-worktree-repo-WP-3"
+kept_dir="$FIXTURE/../.octo-worktree-repo-$FIXTURE_RUN_ID-WP-3"
 if [[ -f "$kept_dir/stranded.txt" ]]; then
     test_pass
 else
@@ -411,7 +415,7 @@ git add .gitignore && git commit --quiet -m "worker commit" || exit 1
 mkdir -p "worker output"
 printf "fixture bytes\n" > "'"$ignored_path"'"'
         run_package "$wp" "octo/$wp" "$FIXTURE" main "${SKILL_FILES[$index]}"
-        retained="$TEST_TMP_DIR/.octo-worktree-repo-$wp"
+        retained="$TEST_TMP_DIR/.octo-worktree-repo-$FIXTURE_RUN_ID-$wp"
         commits="$(git -C "$FIXTURE" rev-list --count "main..octo/$wp")"
         code="$(cat "$TEST_TMP_DIR/$wp/exit-code")"
         if [[ "$commits" == 1 && "$code" == 0 && -f "$TEST_TMP_DIR/$wp/.done" &&
@@ -435,7 +439,7 @@ if [[ -f "$TEST_TMP_DIR/WP-4/.done" && "$code" == "42" ]]; then
 else
     test_fail "exit-code=$code done=$([[ -f "$TEST_TMP_DIR/WP-4/.done" ]] && echo yes || echo no)"
 fi
-git -C "$FIXTURE" worktree remove "$FIXTURE/../.octo-worktree-repo-WP-4" --force 2>/dev/null || true
+git -C "$FIXTURE" worktree remove "$FIXTURE/../.octo-worktree-repo-$FIXTURE_RUN_ID-WP-4" --force 2>/dev/null || true
 
 test_case "sibling projects keep separate worktrees for the same package ID"
 OTHER_FIXTURE="$TEST_TMP_DIR/other-repo"
@@ -444,15 +448,15 @@ git -C "$OTHER_FIXTURE" checkout --quiet main
 make_stub 'printf "retained\n" > retained.txt; echo done'
 run_package WP-SIB octo/wp-sibling
 run_package WP-SIB octo/wp-sibling "$OTHER_FIXTURE"
-if [[ -f "$TEST_TMP_DIR/.octo-worktree-repo-WP-SIB/retained.txt" &&
-      -f "$TEST_TMP_DIR/.octo-worktree-other-repo-WP-SIB/retained.txt" ]]; then
+if [[ -f "$TEST_TMP_DIR/.octo-worktree-repo-$FIXTURE_RUN_ID-WP-SIB/retained.txt" &&
+      -f "$TEST_TMP_DIR/.octo-worktree-other-repo-$FIXTURE_RUN_ID-WP-SIB/retained.txt" ]]; then
     test_pass
 else
     test_fail "sibling projects shared or lost their worktree"
 fi
 
 test_case "an existing worktree from another repository is rejected"
-foreign_dir="$TEST_TMP_DIR/.octo-worktree-repo-WP-FOREIGN"
+foreign_dir="$TEST_TMP_DIR/.octo-worktree-repo-$FIXTURE_RUN_ID-WP-FOREIGN"
 git -C "$OTHER_FIXTURE" worktree add --quiet -b octo/wp-foreign "$foreign_dir" main
 run_package WP-FOREIGN octo/wp-foreign
 if [[ "$(cat "$TEST_TMP_DIR/WP-FOREIGN/exit-code")" == "1" &&
@@ -464,7 +468,7 @@ else
 fi
 
 test_case "an existing worktree on the wrong branch is rejected"
-wrong_dir="$TEST_TMP_DIR/.octo-worktree-repo-WP-WRONG"
+wrong_dir="$TEST_TMP_DIR/.octo-worktree-repo-$FIXTURE_RUN_ID-WP-WRONG"
 git -C "$FIXTURE" worktree add --quiet -b octo/wrong-branch "$wrong_dir" main
 run_package WP-WRONG octo/expected-branch
 if [[ "$(cat "$TEST_TMP_DIR/WP-WRONG/exit-code")" == "1" &&
@@ -509,7 +513,7 @@ for index in "${!SKILL_FILES[@]}"; do
             [[ "$change" != delete ]] || action='rm wp.txt'
             make_stub "printf 'committed\\n' > wp.txt; git add wp.txt; git commit --quiet -m 'worker commit'; git update-index --$flag wp.txt; $action"
             run_package "$wp" "octo/$wp" "$FIXTURE" main "${SKILL_FILES[$index]}"
-            retained="$TEST_TMP_DIR/.octo-worktree-repo-$wp"
+            retained="$TEST_TMP_DIR/.octo-worktree-repo-$FIXTURE_RUN_ID-$wp"
             if [[ -d "$retained" ]] &&
                [[ "$(git -C "$retained" rev-list --count main..HEAD)" == 1 ]] &&
                [[ "$(cat "$TEST_TMP_DIR/$wp/exit-code")" == 0 && -f "$TEST_TMP_DIR/$wp/.done" ]] &&
@@ -534,7 +538,7 @@ GITSTUB
 chmod +x "$STUB_BIN/git"
 make_stub 'printf "committed\n" > wp.txt; git add wp.txt; git commit --quiet -m "worker commit"'
 run_package WP-INDEXFAIL octo/wp-indexfail
-if [[ -f "$TEST_TMP_DIR/.octo-worktree-repo-WP-INDEXFAIL/wp.txt" &&
+if [[ -f "$TEST_TMP_DIR/.octo-worktree-repo-$FIXTURE_RUN_ID-WP-INDEXFAIL/wp.txt" &&
       "$(cat "$TEST_TMP_DIR/WP-INDEXFAIL/exit-code")" == 1 &&
       -f "$TEST_TMP_DIR/WP-INDEXFAIL/.done" ]]; then
     test_pass
@@ -554,7 +558,7 @@ GITSTUB
 chmod +x "$STUB_BIN/git"
 make_stub 'printf "committed\n" > wp.txt; git add wp.txt; git commit --quiet -m "committed work"; printf "retained\n" >> wp.txt; echo done'
 run_package WP-STATUSFAIL octo/wp-statusfail
-failed_dir="$TEST_TMP_DIR/.octo-worktree-repo-WP-STATUSFAIL"
+failed_dir="$TEST_TMP_DIR/.octo-worktree-repo-$FIXTURE_RUN_ID-WP-STATUSFAIL"
 if [[ "$(cat "$TEST_TMP_DIR/WP-STATUSFAIL/exit-code")" == "1" &&
       -f "$TEST_TMP_DIR/WP-STATUSFAIL/.done" && -f "$failed_dir/wp.txt" ]] &&
     grep -q 'retained' "$failed_dir/wp.txt"; then
@@ -577,7 +581,7 @@ for index in "${!SKILL_FILES[@]}"; do
         esac
         make_stub "printf 'package work\\n' > wp.txt; git add wp.txt; git commit --quiet -m 'worker commit'; $action"
         run_package "$wp" "$branch" "$FIXTURE" main "${SKILL_FILES[$index]}"
-        retained="$TEST_TMP_DIR/.octo-worktree-repo-$wp"
+        retained="$TEST_TMP_DIR/.octo-worktree-repo-$FIXTURE_RUN_ID-$wp"
         if [[ -f "$retained/wp.txt" || "$change" == ancestry && -d "$retained" ]] &&
            [[ "$(cat "$TEST_TMP_DIR/$wp/exit-code")" == 1 && -f "$TEST_TMP_DIR/$wp/.done" ]] &&
            [[ ! -e "$TEST_TMP_DIR/$wp/commit-count" ]] &&
@@ -615,7 +619,7 @@ make_stub 'printf "late.txt\n" > .gitignore; git add .gitignore; git commit --qu
 for index in "${!SKILL_FILES[@]}"; do
     wp="WP-LATE-WRITE-$index"
     marker_dir="$TEST_TMP_DIR/$wp"
-    retained="$TEST_TMP_DIR/.octo-worktree-repo-$wp"
+    retained="$TEST_TMP_DIR/.octo-worktree-repo-$FIXTURE_RUN_ID-$wp"
     test_case "${SKILL_FILES[$index]#"$PROJECT_ROOT"/} retains ignored output written during finalization"
     MARKER_DIR="$marker_dir" LATE_WORKTREE_WRITE="$retained/late.txt" \
         run_package "$wp" "octo/$wp" "$FIXTURE" main "${SKILL_FILES[$index]}"
@@ -636,7 +640,7 @@ for index in "${!SKILL_FILES[@]}"; do
         marker_dir="$TEST_TMP_DIR/$wp"
         MARKER_DIR="$marker_dir" OBSTRUCTED_EVIDENCE="$evidence" \
             run_package "$wp" "octo/$wp" "$FIXTURE" main "${SKILL_FILES[$index]}"
-        retained="$TEST_TMP_DIR/.octo-worktree-repo-$wp"
+        retained="$TEST_TMP_DIR/.octo-worktree-repo-$FIXTURE_RUN_ID-$wp"
         evidence_ok=false
         case "$evidence" in
             commit-count)
@@ -651,7 +655,8 @@ for index in "${!SKILL_FILES[@]}"; do
         esac
         if [[ "$PACKAGE_LAUNCH_STATUS" == 1 && "$evidence_ok" == true &&
               -d "$marker_dir/$evidence" && -f "$retained/wp.txt" &&
-              "$(cat "$marker_dir/registry-status")" == failed ]]; then
+              "$(cat "$marker_dir/registry-status")" == failed ]] &&
+           grep -Fq 'retained ' "$marker_dir/agent.log"; then
             test_pass
         else
             test_fail "worker reported success or discarded its worktree after a failed $evidence write"
@@ -770,7 +775,7 @@ for index in "${!SKILL_FILES[@]}"; do
         MARKER_DIR="$marker_dir" OBSTRUCTED_EVIDENCE="$evidence" \
             run_bounded_launcher "$marker_dir/launch.sh" || rc=$?
         if [[ "$rc" == 1 && -p "$marker_dir/$evidence" &&
-              -f "$TEST_TMP_DIR/.octo-worktree-repo-$wp/wp.txt" &&
+              -f "$TEST_TMP_DIR/.octo-worktree-repo-$FIXTURE_RUN_ID-$wp/wp.txt" &&
               -f "$marker_dir/registry-status" && "$(cat "$marker_dir/registry-status")" == failed ]]; then
             test_pass
         else
@@ -789,7 +794,7 @@ for index in "${!SKILL_FILES[@]}"; do
     if [[ "$PACKAGE_LAUNCH_STATUS" == 1 && -d "$marker_dir/.done" &&
           "$(cat "$marker_dir/exit-code")" == 1 &&
           "$(tail -1 "$marker_dir/registry-status")" == failed &&
-          -f "$TEST_TMP_DIR/.octo-worktree-repo-$wp/wp.txt" ]]; then
+          -f "$TEST_TMP_DIR/.octo-worktree-repo-$FIXTURE_RUN_ID-$wp/wp.txt" ]]; then
         test_pass
     else
         test_fail "late marker failure lost its checkout or failed to record failure"
@@ -819,7 +824,7 @@ for index in "${!SKILL_FILES[@]}"; do
     MARKER_DIR="$marker_dir" run_package "$wp" "octo/$wp" "$FIXTURE" main "${SKILL_FILES[$index]}"
     if [[ "$PACKAGE_LAUNCH_STATUS" == 0 && -f "$marker_dir/.done" &&
           "$(cat "$marker_dir/exit-code")" == 0 && "$(cat "$marker_dir/registry-status")" == done &&
-          -f "$TEST_TMP_DIR/.octo-worktree-repo-$wp/wp.txt" ]] &&
+          -f "$TEST_TMP_DIR/.octo-worktree-repo-$FIXTURE_RUN_ID-$wp/wp.txt" ]] &&
        grep -q 'review the checkout before removing it' "$marker_dir/agent.log"; then
         test_pass
     else
@@ -827,22 +832,69 @@ for index in "${!SKILL_FILES[@]}"; do
     fi
 done
 
-make_stub 'printf "uncommitted\n" > wp.txt; rm "$MARKER_DIR/agent.log"; mkfifo "$MARKER_DIR/agent.log"'
+make_stub 'printf "uncommitted\n" > wp.txt; rm -f "$MARKER_DIR/agent.log"; mkfifo "$MARKER_DIR/agent.log"; printf "worker stderr\n" >&2'
 for index in "${!SKILL_FILES[@]}"; do
     wp="WP-LOG-FIFO-$index"
     marker_dir="$TEST_TMP_DIR/$wp"
     mkdir -p "$marker_dir"
     printf 'do the thing\n' > "$marker_dir/instructions.md"
     render_launch "${SKILL_FILES[$index]}" "$FIXTURE" "$wp" "octo/$wp" main "$marker_dir/launch.sh"
-    test_case "${SKILL_FILES[$index]#"$PROJECT_ROOT"/} does not reopen a replaced agent log"
+    test_case "${SKILL_FILES[$index]#"$PROJECT_ROOT"/} preserves diagnostics when the agent log path is replaced"
     rc=0
     MARKER_DIR="$marker_dir" run_bounded_launcher "$marker_dir/launch.sh" || rc=$?
-    if [[ "$rc" == 0 && -p "$marker_dir/agent.log" && -f "$marker_dir/.done" &&
+    if [[ "$rc" == 0 && -f "$marker_dir/agent.log" && -f "$marker_dir/.done" &&
           "$(cat "$marker_dir/exit-code")" == 0 &&
-          -f "$TEST_TMP_DIR/.octo-worktree-repo-$wp/wp.txt" ]]; then
+          -f "$TEST_TMP_DIR/.octo-worktree-repo-$FIXTURE_RUN_ID-$wp/wp.txt" ]] &&
+       grep -Fxq 'worker stderr' "$marker_dir/agent.log" &&
+       grep -Fq 'uncommitted changes or ignored files present' "$marker_dir/agent.log"; then
         test_pass
     else
         test_fail "expected a completed launcher with a retained checkout, got status $rc"
+    fi
+done
+
+make_stub 'mkdir "$MARKER_DIR/agent.log"; printf "worker stderr\n" >&2'
+for index in "${!SKILL_FILES[@]}"; do
+    wp="WP-LOG-DIR-$index"
+    marker_dir="$TEST_TMP_DIR/$wp"
+    test_case "${SKILL_FILES[$index]#"$PROJECT_ROOT"/} retains the private log if agent.log is a directory"
+    MARKER_DIR="$marker_dir" run_package "$wp" "octo/$wp" "$FIXTURE" main "${SKILL_FILES[$index]}"
+    retained_logs=("$marker_dir"/.worker-log.*/agent.log)
+    if [[ "$PACKAGE_LAUNCH_STATUS" == 0 && -d "$marker_dir/agent.log" &&
+          -f "$marker_dir/.done" && -f "${retained_logs[0]}" ]] &&
+       grep -Fxq 'worker stderr' "${retained_logs[0]}" &&
+       grep -Fq 'no commits beyond' "${retained_logs[0]}"; then
+        test_pass
+    else
+        test_fail "could not find preserved worker and launcher diagnostics"
+    fi
+done
+
+make_stub 'printf "started\n" >> visits.txt'
+for index in "${!SKILL_FILES[@]}"; do
+    wp="WP-RUN-$index"
+    first_run=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+    second_run=cccccccccccccccccccccccccccccccc
+    first_branch="octo/parallel/$first_run/$wp"
+    second_branch="octo/parallel/$second_run/$wp"
+    marker_dir="$TEST_TMP_DIR/$wp"
+    mkdir -p "$marker_dir"
+    printf 'do the thing\n' > "$marker_dir/instructions.md"
+    test_case "${SKILL_FILES[$index]#"$PROJECT_ROOT"/} preserves same-run retries and isolates a new run with the same package ID"
+    render_launch "${SKILL_FILES[$index]}" "$FIXTURE" "$wp" "$first_branch" main "$marker_dir/launch.sh" "$first_run"
+    first_rc=0
+    run_bounded_launcher "$marker_dir/launch.sh" && run_bounded_launcher "$marker_dir/launch.sh" || first_rc=$?
+    render_launch "${SKILL_FILES[$index]}" "$FIXTURE" "$wp" "$second_branch" main "$marker_dir/launch.sh" "$second_run"
+    second_rc=0
+    run_bounded_launcher "$marker_dir/launch.sh" || second_rc=$?
+    first_tree="$(git -C "$FIXTURE" worktree list --porcelain | awk -v branch="refs/heads/$first_branch" '$1 == "worktree" {path = substr($0, 10)} $1 == "branch" && $2 == branch {print path}')"
+    second_tree="$(git -C "$FIXTURE" worktree list --porcelain | awk -v branch="refs/heads/$second_branch" '$1 == "worktree" {path = substr($0, 10)} $1 == "branch" && $2 == branch {print path}')"
+    if [[ "$first_rc" == 0 && "$second_rc" == 0 && -n "$first_tree" && -n "$second_tree" &&
+          "$first_tree" != "$second_tree" && "$(cat "$first_tree/visits.txt")" == $'started\nstarted' &&
+          "$(cat "$second_tree/visits.txt")" == started ]]; then
+        test_pass
+    else
+        test_fail "first run/retry status $first_rc, new run status $second_rc or checkout reused"
     fi
 done
 
