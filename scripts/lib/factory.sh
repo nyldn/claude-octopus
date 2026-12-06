@@ -432,8 +432,12 @@ factory_run() {
     echo -e "${YELLOW}[4/7]${NC} Running embrace workflow (4-phase implementation)..."
 
     # Build augmented prompt with visible scenarios
-    local visible_scenarios=""
-    [[ -f "$run_dir/scenarios-visible.md" ]] && visible_scenarios=$(<"$run_dir/scenarios-visible.md")
+    local visible_scenarios
+    if [[ ! -f "$run_dir/scenarios-visible.md" ]] ||
+       ! visible_scenarios=$(<"$run_dir/scenarios-visible.md") || [[ -z "$visible_scenarios" ]]; then
+        log ERROR "Could not read visible Factory scenarios in $run_dir"
+        return 1
+    fi
 
     local spec_content
     [[ -f "$spec_path" ]] || { log ERROR "Spec not found: $spec_path"; return 1; }
@@ -445,7 +449,7 @@ ${spec_content}
 
 ## Test Scenarios to Satisfy
 
-${visible_scenarios:0:8000}
+${visible_scenarios}
 
 Implement the specification above. Ensure all visible test scenarios pass."
 
@@ -454,7 +458,9 @@ Implement the specification above. Ensure all visible test scenarios pass."
     export AUTONOMY_MODE=autonomous
     export OCTOPUS_SKIP_PHASE_COST_PROMPT=true
 
-    embrace_full_workflow "$embrace_prompt" || {
+    # The visible split is required implementation input. Enforce provider
+    # limits without summarizing or truncating the scenario evidence.
+    OCTOPUS_OVERSIZE_STRATEGY=fail embrace_full_workflow "$embrace_prompt" || {
         local implementation_status=$?
         unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
         return "$implementation_status"
