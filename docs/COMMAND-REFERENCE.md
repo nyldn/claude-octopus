@@ -1030,8 +1030,9 @@ In Codex, invoke the installed `$flow-parallel` skill for the same workflow.
 **What it does:**
 - Validates the Work Breakdown Structure before launching workers. Parallel stops
   when the plan is missing, unreadable, or invalid, or when a work package lacks
-  its instructions or launch script. Parallel keeps using the validated plan
-  throughout execution.
+  its instructions or launch script. A malformed dependency list stops the
+  workflow before it sends the plan to an outside reviewer. Parallel uses the
+  package IDs in the saved plan to check launch files and summarize results.
 - Stops before dispatch when packages without an ordering dependency claim
   overlapping output paths. Give the packages distinct outputs or declare a
   dependency to order dispatch. New package branches start at the saved base
@@ -1077,7 +1078,8 @@ The Factory command and skill ask for explicit cost approval before provider
 dispatch. Choose the non-interactive approval option to run with `--ci`.
 
 Each Factory invocation writes its evidence to a separate run directory.
-Factory stops before parsing the spec if it cannot create that directory.
+The command and skill show the report and scores from that invocation. Factory
+stops before parsing the spec if it cannot create the directory.
 
 Factory requires at least two structured scenarios with usable bodies before
 implementation, including an independent holdout. Failed providers cannot supply
