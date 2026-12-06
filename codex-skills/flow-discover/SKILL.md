@@ -52,9 +52,11 @@ fi
 
 For a **new discovery only**, execute this bootstrap in the same shell call as
 the root-resolution block above, before loading preparation or writing project
-state. Do not split these two blocks across shell calls:
+state. If saved decisions cannot be read, stop and preserve the previous
+research handoff. Do not split these two blocks across shell calls:
 
 ```bash
+"${OCTO_ROOT:?}/scripts/state-manager.sh" get_decisions all >/dev/null || exit 1
 RUN_TIMESTAMP="$(date +%s)"
 RUN_NONCE="$(od -An -N16 -tx1 /dev/urandom | tr -d '[:space:]')"
 RUN_ID="flow-${RUN_TIMESTAMP}-${RUN_NONCE}"

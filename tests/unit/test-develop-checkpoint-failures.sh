@@ -33,10 +33,10 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
         continue
     section = entry.read_text().split('## Post-Development: Checkpoint', 1)[1]
     recipe = re.search(r'```bash\n(.*?)\n```', section, re.S)[1]
-    pre_develop = entry.read_text().split('## Pre-Development: State Check', 1)[1]
+    pre_develop = entry.read_text().split('### STEP 3: Read Prior State', 1)[1]
     start = re.search(r'```bash\n(.*?)\n```', pre_develop, re.S)[1]
     deliver = (entry.parent.parent / 'flow-deliver/SKILL.md').read_text()
-    deliver_check = deliver.split('## Pre-Delivery: State Check', 1)[1]
+    deliver_check = deliver.split('### STEP 3: Read Prior State', 1)[1]
     handoff = re.search(r'```bash\n(.*?)\n```', deliver_check, re.S)[1]
     for strict in (False, True):
         for nested in (False, True):
@@ -58,6 +58,7 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                                GIT_AUTHOR_NAME='Fixture', GIT_AUTHOR_EMAIL='fixture@example.invalid',
                                GIT_COMMITTER_NAME='Fixture', GIT_COMMITTER_EMAIL='fixture@example.invalid',
                                CLAUDE_PLUGIN_ROOT=str(root), CODEX_PLUGIN_ROOT=str(root),
+                               OCTOPUS_WORKFLOW_STATE_DIR=str(Path(temporary) / 'workflow-state'),
                                OCTOPUS_PROJECT_PERSISTENCE='true' if scenario in ('opted in', 'missing state') else 'false',
                                PATH=str(binaries) + os.pathsep + env['PATH'])
                     if scenario == 'Git trace':
@@ -183,6 +184,18 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                             valid = valid and stopped.returncode != 0 and message in stopped.stderr
                     if scenario == 'roadmap only':
                         valid = valid and (state.parent / 'ROADMAP.md').read_text() == 'existing roadmap\n'
+                    if scenario in ('missing state', 'roadmap only'):
+                        workflow = Path(env['OCTOPUS_WORKFLOW_STATE_DIR'])
+                        workflow.mkdir()
+                        saved = workflow / 'state.json'
+                        saved.write_text('{"current_phase":"define","decisions":[]}\n')
+                        before = saved.read_bytes()
+                        admission = subprocess.run(['bash', '-euc' if strict else '-c', start],
+                                                   cwd=cwd, env=env, capture_output=True,
+                                                   text=True, timeout=10)
+                        valid = (valid and admission.returncode != 0
+                                 and 'Develop project state is missing' in admission.stderr
+                                 and saved.read_bytes() == before and not state.exists())
                     if not valid:
                         failures.append(f'{tree}: {scenario}, nested={nested}, strict={strict}, '
                                         f'exit={result.returncode}, tags={git("tag")!r}')
@@ -211,7 +224,7 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
     entry = root / tree / 'flow-deliver/SKILL.md'
     if not entry.exists():
         continue
-    section = entry.read_text().split('## Pre-Delivery: State Check', 1)[1]
+    section = entry.read_text().split('### STEP 3: Read Prior State', 1)[1]
     recipe = re.search(r'```bash\n(.*?)\n```', section, re.S)[1]
     for shell in ('-c', '-euc'):
         for scenario in ('host only', 'traced host only', 'opted in', 'roadmap only', 'state directory',
@@ -258,7 +271,9 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                                      f'**Status:** {status}\n\n## History\n')
                     initial = state.read_bytes()
                 env['OCTOPUS_PROJECT_PERSISTENCE'] = str(scenario == 'opted in').lower()
-                recipe_env = dict(env, GIT_TRACE='1') if scenario == 'traced host only' else env
+                recipe_env = dict(env, OCTOPUS_WORKFLOW_STATE_DIR=str(Path(temporary) / 'workflow-state'))
+                if scenario == 'traced host only':
+                    recipe_env['GIT_TRACE'] = '1'
                 result = subprocess.run(['bash', shell, recipe + '\nprintf "delivery entered\\n"'],
                                         cwd=cwd, env=recipe_env, capture_output=True, text=True, timeout=10)
                 enters = scenario in ('host only', 'traced host only', 'complete Develop', 'nested Develop')
@@ -287,6 +302,166 @@ for failure in failures:
 sys.exit(bool(failures))
 PY_DELIVERY
 then test_pass; else test_fail "delivery entered without required Markdown state"; fi
+
+test_case "Develop and Deliver validate and update the invocation's workflow state from a subdirectory"
+if python3 -I - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_NAMESPACE'
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+root = Path(sys.argv[1])
+manager = root / 'scripts/state-manager.sh'
+project_tool = root / 'scripts/octo-state.sh'
+failures = []
+checked = 0
+for tree in ('.claude/skills', 'skills', 'codex-skills'):
+    for workflow, phase in (('develop', 3), ('deliver', 4)):
+        text = (root / tree / f'flow-{workflow}/SKILL.md').read_text()
+        entry = text.split('### STEP 3: Read Prior State', 1)[1]
+        recipe = re.search(r'```bash\n(.*?)\n```', entry, re.S)[1]
+        for override in ('default', 'relative directory', 'relative project'):
+            with tempfile.TemporaryDirectory(dir=sys.argv[2]) as temporary:
+                project = Path(temporary)
+                nested = project / 'nested path'
+                nested.mkdir()
+                env = dict(os.environ, CLAUDE_PLUGIN_ROOT=str(root), CODEX_PLUGIN_ROOT=str(root),
+                           CLAUDE_PLUGIN_DATA=str(project / 'plugin data'))
+                env.pop('OCTOPUS_WORKFLOW_STATE_DIR', None)
+                env.pop('OCTOPUS_STATE_PROJECT_ROOT', None)
+
+                def run_helper(command, cwd, environment):
+                    return subprocess.run(command, cwd=cwd, env=environment, check=True,
+                                          capture_output=True, text=True, timeout=10).stdout.strip()
+
+                run_helper(['git', 'init', '-q'], project, env)
+                run_helper([project_tool, 'init_project'], project, env)
+                run_helper([project_tool, 'update_state', '--phase', str(phase - 1),
+                            '--status', 'complete'], project, env)
+                markdown = project / '.octo/STATE.md'
+                original_markdown = markdown.read_bytes()
+                root_state = Path(run_helper([manager, 'state_path'], project, env))
+                run_helper([manager, 'init_state'], project, env)
+                root_before = root_state.read_bytes()
+
+                if override == 'relative directory':
+                    env['OCTOPUS_WORKFLOW_STATE_DIR'] = 'custom state'
+                elif override == 'relative project':
+                    (nested / 'custom project').mkdir()
+                    env['OCTOPUS_STATE_PROJECT_ROOT'] = 'custom project'
+                path = Path(run_helper([manager, 'state_path'], nested, env))
+                state = nested / path
+                run_helper([manager, 'init_state'], nested, env)
+                nested_valid = json.loads(state.read_bytes())
+                state.write_text(json.dumps(dict(nested_valid, decisions=[{'decision': 7}])))
+                invalid_before = state.read_bytes()
+                result = subprocess.run(['bash', '-c', recipe], cwd=nested, env=env,
+                                        capture_output=True, text=True, timeout=10)
+                checked += 1
+                if not (result.returncode != 0 and 'decision' in result.stderr
+                        and markdown.read_bytes() == original_markdown
+                        and root_state.read_bytes() == root_before and state.read_bytes() == invalid_before):
+                    failures.append(f'{tree}: {workflow} read the wrong saved decisions with {override}')
+
+                markdown.write_bytes(original_markdown)
+                root_state.write_bytes(root_before)
+                nested_valid['decisions'] = [{'decision': 'Invocation decision', 'phase': 'define'}]
+                state.write_text(json.dumps(nested_valid))
+                result = subprocess.run(['bash', '-euc', recipe], cwd=nested, env=env,
+                                        capture_output=True, text=True, timeout=10)
+                checked += 1
+                if not (result.returncode == 0 and 'Invocation decision' in result.stdout
+                        and json.loads(state.read_bytes())['current_phase'] == workflow
+                        and f'**Current Phase:** {phase}' in markdown.read_text()
+                        and root_state.read_bytes() == root_before):
+                    failures.append(f'{tree}: {workflow} updated the wrong workflow state with {override}')
+
+print(f'{checked - len(failures)}/{checked} nested workflow state controls passed')
+for failure in failures:
+    print(failure, file=sys.stderr)
+sys.exit(bool(failures))
+PY_NAMESPACE
+then test_pass; else test_fail "workflow entry used a different host state namespace"; fi
+
+test_case "Develop and Deliver dispatch retain the state directory validated at entry"
+if python3 -I - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_DISPATCH'
+from itertools import product
+import os
+from pathlib import Path
+import re
+import shlex
+import subprocess
+import sys
+import tempfile
+
+root = Path(sys.argv[1])
+skill_root = Path(os.environ.get('WORKFLOW_SKILL_ROOT', root))
+manager = root / 'scripts/state-manager.sh'
+failures = []
+for phase, tree in product(('develop', 'deliver'), ('.claude/skills', 'skills', 'codex-skills')):
+    skill = (skill_root / tree / f'flow-{phase}/SKILL.md').read_text()
+    entry, dispatch = (
+        re.search(r'```bash\n(.*?)\n```', skill.split(heading, 1)[1], re.S)[1]
+        for heading in ('### STEP 3:', '### STEP 4:')
+    )
+    # Run the orchestrator's actual state initialization without calling providers.
+    dispatch = dispatch.split('REPORT_STATUS=0', 1)[0]
+    request = 'implementation' if phase == 'develop' else 'validation'
+    provider_call = f'{phase} "<user\'s {request} request>"'
+    assert dispatch.count(provider_call) == 1, tree
+    dispatch = dispatch.replace(provider_call, f'--dry-run init-workflow {phase}')
+    dispatch += '\nrm -f "$RUN_MARKER"\nexit "$RUN_STATUS"\n'
+
+    for override in ('default', 'relative project', 'relative directory'):
+        with tempfile.TemporaryDirectory(dir=sys.argv[2]) as temporary:
+            project = Path(temporary) / 'checkout'
+            nested = project / 'nested path'
+            nested.mkdir(parents=True)
+            env = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
+            for name in ('OCTOPUS_STATE_PROJECT_ROOT', 'OCTOPUS_WORKFLOW_STATE_DIR'):
+                env.pop(name, None)
+            workspace = Path(temporary) / 'host data'
+            home = Path(temporary) / 'home'
+            home.mkdir()
+            env.update(CLAUDE_PLUGIN_ROOT=str(root), CODEX_PLUGIN_ROOT=str(root),
+                       CLAUDE_PLUGIN_DATA=str(workspace), HOME=str(home),
+                       GIT_CONFIG_GLOBAL='/dev/null', GIT_CONFIG_NOSYSTEM='1',
+                       OCTOPUS_PROJECT_PERSISTENCE='false')
+            subprocess.run(['git', 'init', '-q'], cwd=project, env=env, check=True, timeout=10)
+            if override == 'relative project':
+                (nested / 'custom project').mkdir()
+                env['OCTOPUS_STATE_PROJECT_ROOT'] = 'custom project'
+            elif override == 'relative directory':
+                env['OCTOPUS_WORKFLOW_STATE_DIR'] = '../custom state'
+
+            def run(*args):
+                return subprocess.check_output(args, cwd=nested, env=env, text=True, timeout=15)
+
+            run(manager, 'init_state')
+            run(manager, 'write_decision', 'define', 'use the saved namespace', 'test')
+            saved = (nested / run(manager, 'state_path').strip()).resolve()
+            entry_output = run('bash', '-euc', entry)
+            assert 'use the saved namespace' in entry_output, (tree, override, entry_output)
+            key = f'{phase.upper()}_WORKFLOW_STATE_DIR'
+            for line in entry_output.splitlines():
+                if line.startswith(key + '='):
+                    env[key] = shlex.split(line.split('=', 1)[1])[0]
+            before = saved.read_bytes()
+            run('bash', '-euc', dispatch)
+            states = {path.resolve() for path in (workspace / 'projects').glob('*/state.json')}
+            if override == 'relative directory':
+                states.add(saved)
+            if states != {saved} or saved.read_bytes() != before:
+                failures.append(f'{tree}: {phase} dispatch changed or split {override} state')
+
+for failure in failures:
+    print(failure, file=sys.stderr)
+sys.exit(bool(failures))
+PY_DISPATCH
+then test_pass; else test_fail "workflow dispatched with a different host state directory"; fi
 
 test_case "project updates use a writable lock file and reject linked locks"
 if python3 -I - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_LOCK'

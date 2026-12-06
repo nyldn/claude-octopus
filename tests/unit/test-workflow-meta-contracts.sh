@@ -208,7 +208,7 @@ else
 fi
 
 test_case "Discovery project persistence fails closed on every lifecycle write"
-discover_pre=$(sed -n '/^## Pre-Discovery: Optional Project Persistence/,/^## /p' "$DISCOVER")
+discover_pre=$(sed -n '/^### STEP 3: Read Prior State/,/^### STEP 3\.5:/p' "$DISCOVER")
 discover_pre_code=$(extract_bash_fence <<< "$discover_pre")
 discover_post_code=$(extract_bash_fence <<< "$discover_block")
 persistence_home="$TEST_TMP_DIR/persistence-home"

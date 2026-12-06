@@ -32,12 +32,9 @@ contribution, and vote distinct.
 
 ## Pre-Definition: State Check
 
-Before starting definition:
-1. Read `.octo/STATE.md` to verify Discover phase complete
-2. Update STATE.md:
-   - current_phase: 2
-   - phase_position: "Definition"
-   - status: "in_progress"
+Check whether `.octo/STATE.md` marks the Discover phase complete.
+If the Markdown state file exists, Read Prior State records Definition
+as in progress in both state files.
 
 ```bash
 # Verify Discover phase is complete
@@ -47,12 +44,6 @@ if [[ -f ".octo/STATE.md" ]]; then
     echo "⚠️ Warning: Discover phase not marked complete. Consider running discovery first."
   fi
 fi
-
-# Update state for Definition phase
-"${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/octo-state.sh" update_state \
-  --phase 2 \
-  --position "Definition" \
-  --status "in_progress"
 ```
 
 
@@ -139,19 +130,79 @@ ${provider_availability}
 ### STEP 2: Read Prior State
 
 **Before executing the workflow, read any prior context:**
+If reading decisions, initializing state, or saving either phase record fails,
+report the error and stop the workflow. If project Markdown already records
+a later phase, keep that phase and stop before writing host state.
+When project persistence applies, restore usable `.octo/STATE.md` and
+`.octo/ROADMAP.md` files before starting Definition.
+Keep the printed `DEFINE_*` values for this run. Restore them in later shells
+that use saved state or project files. `DEFINE_HANDOFF_STATE_OVERRIDE` may be
+empty when Discover used the default handoff location.
 
 ```bash
-# Initialize state if needed
-"${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/state-manager.sh" init_state
+plugin_root="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
+project_state_tool="$plugin_root/scripts/octo-state.sh"
+state_manager="$plugin_root/scripts/state-manager.sh"
+DEFINE_PROJECT_DIR=$("$project_state_tool" project_root) || exit 1
 
-# Set current workflow
-"${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/state-manager.sh" set_current_workflow "flow-define" "define"
+# Keep the host namespace selected from the original invocation directory.
+DEFINE_STATE_PROJECT_ROOT=${OCTOPUS_STATE_PROJECT_ROOT:-$PWD}
+if [[ "$DEFINE_STATE_PROJECT_ROOT" != /* ]]; then
+  DEFINE_STATE_PROJECT_ROOT="$PWD/$DEFINE_STATE_PROJECT_ROOT"
+fi
+export OCTOPUS_STATE_PROJECT_ROOT="$DEFINE_STATE_PROJECT_ROOT"
+DEFINE_HANDOFF_STATE_OVERRIDE=${OCTOPUS_WORKFLOW_STATE_DIR:-}
+workflow_state_file=$(OCTOPUS_WORKFLOW_STATE_DIR="$DEFINE_HANDOFF_STATE_OVERRIDE" \
+  "$state_manager" state_path) || exit 1
+if [[ "$workflow_state_file" != /* ]]; then
+  workflow_state_file="$PWD/$workflow_state_file"
+fi
+DEFINE_WORKFLOW_STATE_DIR="${workflow_state_file%/*}"
+if [[ -n "$DEFINE_HANDOFF_STATE_OVERRIDE" ]]; then
+  DEFINE_HANDOFF_STATE_OVERRIDE="$DEFINE_WORKFLOW_STATE_DIR"
+fi
+export OCTOPUS_WORKFLOW_STATE_DIR="$DEFINE_WORKFLOW_STATE_DIR"
+cd -- "$DEFINE_PROJECT_DIR" || exit 1
 
-# Get prior decisions (if any)
-prior_decisions=$("${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/state-manager.sh" get_decisions "all")
+DEFINE_PROJECT_PERSISTENCE=false
+if [[ "${OCTOPUS_PROJECT_PERSISTENCE:-false}" == true ||
+      -e ".octo/STATE.md" || -L ".octo/STATE.md" ||
+      -e ".octo/ROADMAP.md" || -L ".octo/ROADMAP.md" ]]; then
+  if [[ ! -f ".octo/STATE.md" ]]; then
+    printf '%s\n' 'Define project state is missing or is not a regular file: .octo/STATE.md' >&2
+    exit 1
+  fi
+  if [[ ! -f ".octo/ROADMAP.md" || -L ".octo/ROADMAP.md" || ! -r ".octo/ROADMAP.md" ]]; then
+    printf '%s\n' 'Define project roadmap must be a readable regular file: .octo/ROADMAP.md' >&2
+    exit 1
+  fi
+  DEFINE_PROJECT_PERSISTENCE=true
+fi
+
+# Read saved decisions before initialization can replace corrupt state.
+prior_decisions=$("$state_manager" get_decisions "all") || exit 1
 
 # Get context from discover phase
-discover_context=$("${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/state-manager.sh" get_context "discover") || exit 1
+discover_context=$("$state_manager" get_context "discover") || exit 1
+
+if [[ "$DEFINE_PROJECT_PERSISTENCE" == true ]]; then
+  "$project_state_tool" check_current_phase 2 || exit 1
+fi
+
+# Initialize state if needed
+"$state_manager" init_state || exit 1
+
+if [[ "$DEFINE_PROJECT_PERSISTENCE" == true ]]; then
+  "$state_manager" set_current_workflow "flow-define" "define" --start-project-phase || exit 1
+else
+  "$state_manager" set_current_workflow "flow-define" "define" || exit 1
+fi
+
+printf 'DEFINE_PROJECT_PERSISTENCE=%s\n' "$DEFINE_PROJECT_PERSISTENCE"
+printf 'DEFINE_PROJECT_DIR=%q\n' "$DEFINE_PROJECT_DIR"
+printf 'DEFINE_STATE_PROJECT_ROOT=%q\n' "$DEFINE_STATE_PROJECT_ROOT"
+printf 'DEFINE_WORKFLOW_STATE_DIR=%q\n' "$DEFINE_WORKFLOW_STATE_DIR"
+printf 'DEFINE_HANDOFF_STATE_OVERRIDE=%q\n' "$DEFINE_HANDOFF_STATE_OVERRIDE"
 
 # Display what you found (if any)
 if [[ "$discover_context" != "null" ]]; then
@@ -276,6 +327,7 @@ OCTO_BASH
 **You MUST execute this command via the native shell command tool:**
 
 Use the installation that loaded this skill for both execution and validation.
+Restore the project directory and the host state values printed by Step 2.
 If `CLAUDE_PLUGIN_ROOT` is absent, replace the `OCTO_ROOT` fallback below with
 the absolute plugin root derived from this loaded skill's path. Do not infer it
 from the project directory or an existing stable link. The root helper refreshes
@@ -285,6 +337,9 @@ from an inferred development checkout.
 ```bash
 # Keep execution and report validation in the same shell invocation.
 OCTO_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
+cd -- "${DEFINE_PROJECT_DIR:?Restore the project directory printed by Step 2}" || exit 1
+export OCTOPUS_STATE_PROJECT_ROOT="${DEFINE_STATE_PROJECT_ROOT:?Restore the state project root printed by Step 2}"
+export OCTOPUS_WORKFLOW_STATE_DIR="${DEFINE_WORKFLOW_STATE_DIR:?Restore the state directory printed by Step 2}"
 bash "$OCTO_ROOT/scripts/helpers/ensure-plugin-root.sh" || exit 1
 # Keep verified research in a private snapshot through dispatch and cost review.
 DEFINE_RUN_DIR=$(mktemp -d) || exit 1
@@ -293,20 +348,26 @@ trap 'rm -f "$DEFINE_RUN_DIR/research.md" "$RUN_MARKER"; rmdir "$DEFINE_RUN_DIR"
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
-WORKFLOW_STATE_FILE=$("$OCTO_ROOT/scripts/state-manager.sh" handoff_path) || exit 1
+WORKFLOW_STATE_FILE=$(OCTOPUS_WORKFLOW_STATE_DIR="${DEFINE_HANDOFF_STATE_OVERRIDE?Restore the handoff override printed by Step 2}" \
+  "$OCTO_ROOT/scripts/state-manager.sh" handoff_path) || exit 1
 DISCOVERY_RESULTS_FILE=$(python3 "$OCTO_ROOT/scripts/helpers/discovery-handoff.py" snapshot "$WORKFLOW_STATE_FILE" "$DEFINE_RUN_DIR") || {
   echo "Define stopped. Restore the saved research, or explicitly discard its binding using the recovery command below before retrying." >&2
   exit 1
 }
 RUN_MARKER=$(mktemp "$DEFINE_RUN_DIR/invocation.XXXXXX") || exit 1
+# Pin dispatch to the same host state even when the project root differs.
+DEFINE_DISPATCH_STATE_FILE=$("$OCTO_ROOT/scripts/state-manager.sh" state_path) || exit 1
 RUN_STATUS=0
-OCTOPUS_WORKFLOW_INVOCATION_ID="${RUN_MARKER##*/}" "$OCTO_ROOT/scripts/orchestrate.sh" define "<user's clarification request>" "$DISCOVERY_RESULTS_FILE" || RUN_STATUS=$?
+OCTOPUS_WORKFLOW_STATE_DIR="${DEFINE_DISPATCH_STATE_FILE%/*}" \
+  OCTOPUS_WORKFLOW_INVOCATION_ID="${RUN_MARKER##*/}" "$OCTO_ROOT/scripts/orchestrate.sh" define "<user's clarification request>" "$DISCOVERY_RESULTS_FILE" || RUN_STATUS=$?
 REPORT_STATUS=0
-SYNTHESIS_FILE=$("$OCTO_ROOT/scripts/helpers/workflow-result.sh" define "$RUN_MARKER" "$RUN_STATUS") || REPORT_STATUS=$?
+REPORT_IDENTITY=$("$OCTO_ROOT/scripts/helpers/workflow-result.sh" define "$RUN_MARKER" "$RUN_STATUS" --identity) || REPORT_STATUS=$?
 rm -f "$RUN_MARKER"
 [[ "$REPORT_STATUS" == 0 ]] || exit "$REPORT_STATUS"
-echo "VALIDATION PASSED: $SYNTHESIS_FILE"
-cat "$SYNTHESIS_FILE"
+SYNTHESIS_SHA256=${REPORT_IDENTITY%%$'\n'*}
+SYNTHESIS_FILE=${REPORT_IDENTITY#*$'\n'}
+"$OCTO_ROOT/scripts/helpers/workflow-result.sh" --read-verified "$SYNTHESIS_FILE" "$SYNTHESIS_SHA256" || exit 1
+printf '\nVALIDATION PASSED: %s\nSYNTHESIS_SHA256=%s\n' "$SYNTHESIS_FILE" "$SYNTHESIS_SHA256"
 ```
 
 The project-scoped host state identifies the current full research artifact,
@@ -316,11 +377,14 @@ current binding, the optional research input stays empty.
 
 If the saved artifact is missing or invalid, stop by default. Offer to restore
 it or discard its binding. Only after the user explicitly chooses to discard
-it, run this command and retry Define, including standalone requests:
+it, restore the same Step 2 paths, run this command and retry Define:
 
 ```bash
 OCTO_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
-WORKFLOW_STATE_FILE=$("$OCTO_ROOT/scripts/state-manager.sh" handoff_path) || exit 1
+cd -- "${DEFINE_PROJECT_DIR:?Restore the project directory printed by Step 2}" || exit 1
+export OCTOPUS_STATE_PROJECT_ROOT="${DEFINE_STATE_PROJECT_ROOT:?Restore the state project root printed by Step 2}"
+WORKFLOW_STATE_FILE=$(OCTOPUS_WORKFLOW_STATE_DIR="${DEFINE_HANDOFF_STATE_OVERRIDE?Restore the handoff override printed by Step 2}" \
+  "$OCTO_ROOT/scripts/state-manager.sh" handoff_path) || exit 1
 python3 "$OCTO_ROOT/scripts/helpers/discovery-handoff.py" discard "$WORKFLOW_STATE_FILE"
 ```
 
@@ -361,9 +425,9 @@ Step 4 checks the workflow exit status and validates a fresh
 It rejects missing reports and failed or unknown completion states. The validator
 honors `CLAUDE_PLUGIN_DATA` and `CLAUDE_OCTOPUS_WORKSPACE`.
 
-Use the validated path printed by Step 4. If a later tool call starts a new shell,
-set `SYNTHESIS_FILE` to that exact path. Do not search for a different report
-or rerun the workflow to recover a shell variable.
+Keep the validated path and SHA-256 printed by Step 4. Use the verified report
+displayed by that step to present the scope. If you need to read it again, use
+`workflow-result.sh --read-verified` with both values.
 
 **If validation fails:**
 1. Report error to user
@@ -372,53 +436,9 @@ or rerun the workflow to recover a shell variable.
 4. DO NOT substitute with direct analysis — fallback to single-model analysis defeats the purpose of multi-provider consensus and produces narrower requirements
 
 
-### STEP 6: Update State
+### STEP 6: Present Problem Definition
 
-**After synthesis is verified, record findings and decisions in state:**
-
-```bash
-: "${SYNTHESIS_FILE:?Restore the validated report path printed by Step 4}"
-if [[ ! -f "$SYNTHESIS_FILE" || ! -r "$SYNTHESIS_FILE" || ! -s "$SYNTHESIS_FILE" ]]; then
-  printf 'Define report is missing, unreadable, or empty: %s\n' "$SYNTHESIS_FILE" >&2
-  exit 1
-fi
-
-# Extract key definition from synthesis
-report_excerpt=$(head -n 50 < "$SYNTHESIS_FILE") || exit 1
-key_definition=$(printf '%s\n' "$report_excerpt" |
-  { grep -E -A 3 '## Problem Definition|## Summary' || [[ $? == 1 ]]; } |
-  tail -n 3 | tr '\n' ' ') || exit 1
-
-# Record any architectural decisions made
-# (You should identify these from the synthesis - e.g., tech stack, approach, patterns)
-decision_pattern='decided to|chose to|selected|using [A-Za-z0-9 ]*'
-if [[ "$key_definition" =~ $decision_pattern ]]; then
-  "${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/state-manager.sh" write_decision \
-    "define" \
-    "${BASH_REMATCH[0]}" \
-    "Consensus from multi-AI definition phase" || exit 1
-fi
-
-# Update define phase context
-"${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/state-manager.sh" update_context \
-  "define" \
-  "$key_definition" || exit 1
-
-# Update metrics
-"${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/state-manager.sh" update_metrics "phases_completed" "1" || exit 1
-```
-
-**DO NOT PROCEED TO STEP 7 until state updated.**
-
-If a required write fails, report the failure and resume at that operation after
-repairing the cause. Do not repeat successful decision or context writes. An
-oversized context may need shortening before retrying. Do not increment completion
-or present the definition as saved while a required write is still failing.
-
-
-### STEP 7: Present Problem Definition (Only After Steps 1-6 Complete)
-
-Read the synthesis file and present:
+Present the synthesis verified in Step 4:
 - Core requirements (must have, should have, nice to have)
 - Technical constraints
 - User needs
@@ -437,6 +457,145 @@ the host presenting it.
 *Consensus source: <provider recorded in the report>*
 *Full problem definition: $SYNTHESIS_FILE*
 ```
+
+Ask the user to approve the proposed scope. Wait for explicit approval before
+saving the definition in Step 7. If the user requests changes, run Steps 4
+and 5 with the revised request, then present that validated report for
+approval. After approval, retain the presented report's path and SHA-256 as
+`DEFINE_APPROVED_REPORT` and `DEFINE_APPROVED_SHA256`. If the user declines or
+ends the session, stop with Definition still in progress.
+
+
+### STEP 7: Save the Approved Definition
+
+After the user explicitly approves the presented scope, record the approved
+findings and decisions in state.
+Restore the approved report values from Step 6 and the state values printed by
+Step 2. If the run requires project Markdown, both saved files must be
+present before recording host completion.
+
+```bash
+: "${DEFINE_APPROVED_REPORT:?Restore the exact validated report path approved in Step 6}"
+: "${DEFINE_APPROVED_SHA256:?Restore the digest of the report approved in Step 6}"
+define_plugin_root="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
+
+if [[ "$DEFINE_APPROVED_REPORT" != /* ]]; then
+  DEFINE_APPROVED_REPORT="$PWD/$DEFINE_APPROVED_REPORT"
+fi
+cd -- "${DEFINE_PROJECT_DIR:?Restore the project directory printed by Step 2}" || exit 1
+
+case "${DEFINE_PROJECT_PERSISTENCE:-}" in
+  true)
+    if [[ ! -f ".octo/STATE.md" || ! -f ".octo/ROADMAP.md" ]]; then
+      printf '%s\n' 'Define requires .octo/STATE.md and .octo/ROADMAP.md from workflow entry.' >&2
+      exit 1
+    fi
+    ;;
+  false) ;;
+  *)
+    printf '%s\n' 'Restore DEFINE_PROJECT_PERSISTENCE from Define Step 2.' >&2
+    exit 1
+    ;;
+esac
+
+: "${DEFINE_STATE_PROJECT_ROOT:?Restore the state project root printed by Step 2}"
+: "${DEFINE_WORKFLOW_STATE_DIR:?Restore the state directory printed by Step 2}"
+export OCTOPUS_STATE_PROJECT_ROOT="$DEFINE_STATE_PROJECT_ROOT"
+export OCTOPUS_WORKFLOW_STATE_DIR="$DEFINE_WORKFLOW_STATE_DIR"
+
+# Extract key definition from synthesis
+report_excerpt=$("$define_plugin_root/scripts/helpers/workflow-result.sh" --read-verified \
+  "$DEFINE_APPROVED_REPORT" "$DEFINE_APPROVED_SHA256" 50) || exit 1
+key_definition=$(printf '%s\n' "$report_excerpt" |
+  { grep -E -A 3 '## Problem Definition|## Summary' || [[ $? == 1 ]]; } |
+  tail -n 3 | tr '\n' ' ') || exit 1
+
+# Record any architectural decisions made
+# (You should identify these from the synthesis - e.g., tech stack, approach, patterns)
+decision_pattern='decided to|chose to|selected|using [A-Za-z0-9 ]*'
+if [[ "$key_definition" =~ $decision_pattern ]]; then
+  "${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/state-manager.sh" write_decision \
+    "define" \
+    "${BASH_REMATCH[0]}" \
+    "Consensus from multi-AI definition phase" || exit 1
+fi
+
+# Update define phase context
+"${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/state-manager.sh" update_context \
+  "define" \
+  "$key_definition" || exit 1
+```
+
+If either write fails, stop and resume at that operation after correcting the
+cause. An oversized context may need shortening before retrying.
+
+#### Save project state and record completion
+
+In a fresh shell, restore both approved report values from Step 6 and the state
+values printed by Step 2. If project Markdown applies, save the
+roadmap and mark phase 2 complete before incrementing the host completion
+count. If the project has advanced past Define, stop and retain the later phase.
+
+```bash
+: "${DEFINE_APPROVED_REPORT:?Restore the exact validated report path approved in Step 6}"
+: "${DEFINE_APPROVED_SHA256:?Restore the digest of the report approved in Step 6}"
+define_plugin_root="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
+
+if [[ "$DEFINE_APPROVED_REPORT" != /* ]]; then
+  DEFINE_APPROVED_REPORT="$PWD/$DEFINE_APPROVED_REPORT"
+fi
+project_state_tool="$define_plugin_root/scripts/octo-state.sh"
+cd -- "${DEFINE_PROJECT_DIR:?Restore the project directory printed by Step 2}" || exit 1
+
+: "${DEFINE_STATE_PROJECT_ROOT:?Restore the state project root printed by Step 2}"
+: "${DEFINE_WORKFLOW_STATE_DIR:?Restore the state directory printed by Step 2}"
+export OCTOPUS_STATE_PROJECT_ROOT="$DEFINE_STATE_PROJECT_ROOT"
+export OCTOPUS_WORKFLOW_STATE_DIR="$DEFINE_WORKFLOW_STATE_DIR"
+
+if [[ "${DEFINE_PROJECT_PERSISTENCE:-}" != true && "${DEFINE_PROJECT_PERSISTENCE:-}" != false ]]; then
+  printf '%s\n' 'Restore DEFINE_PROJECT_PERSISTENCE from Define Step 2.' >&2
+  exit 1
+fi
+
+if [[ "$DEFINE_PROJECT_PERSISTENCE" == true || "${OCTOPUS_PROJECT_PERSISTENCE:-false}" == true ||
+      -e ".octo/STATE.md" || -L ".octo/STATE.md" ||
+      -e ".octo/ROADMAP.md" || -L ".octo/ROADMAP.md" ]]; then
+  if [[ ! -f ".octo/STATE.md" ]]; then
+    printf 'Define project state is missing or is not a regular file: .octo/STATE.md\n' >&2
+    exit 1
+  fi
+
+  (
+    approved_dir=$(mktemp -d "${TMPDIR:-/tmp}/octopus-define-approved.XXXXXX") || exit 1
+    trap 'rm -f -- "$approved_dir/report.md"; rmdir -- "$approved_dir"' EXIT
+    trap 'exit 129' HUP
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    "$define_plugin_root/scripts/helpers/workflow-result.sh" --read-verified \
+      "$DEFINE_APPROVED_REPORT" "$DEFINE_APPROVED_SHA256" > "$approved_dir/report.md" || exit 1
+    "$project_state_tool" check_current_phase 2 || exit 1
+    "$project_state_tool" update_roadmap \
+      --from-synthesis "$approved_dir/report.md" --max-current-phase 2 || exit 1
+  ) || exit 1
+
+  "$project_state_tool" update_state \
+    --max-current-phase 2 \
+    --phase 2 \
+    --position "Definition" \
+    --status "complete" \
+    --history "Define phase completed" || exit 1
+else
+  "$define_plugin_root/scripts/helpers/workflow-result.sh" --read-verified \
+    "$DEFINE_APPROVED_REPORT" "$DEFINE_APPROVED_SHA256" 0 || exit 1
+fi
+
+"${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/state-manager.sh" update_metrics "phases_completed" "1" || exit 1
+```
+
+If a required operation fails, stop before routing to Develop. Correct the
+failure and resume at that operation with the same Step 2 values and report
+digest. Reuse successful context, decision, and project writes. If only the host completion
+count failed to save, retry that command alone after confirming the saved count.
 
 
 # Define Workflow - Define Phase 🎯
@@ -524,10 +683,8 @@ When this skill is invoked, follow the EXECUTION CONTRACT above exactly. The con
 3. **Blocking Step 3**: Capture and persist the user's vision
 4. **Blocking Step 4**: Execute orchestrate.sh define via native shell command tool
 5. **Blocking Step 5**: Verify the synthesis file exists
-6. **Blocking Step 6**: Update workflow state
-7. **Step 7**: Present the formatted problem definition
-
-Each step is **mandatory and blocking** - you cannot proceed to the next step until the current one completes successfully.
+6. **Blocking Step 6**: Present the problem definition and wait for approval
+7. **Step 7**: Save the approved definition before routing to Develop
 
 ### Task Management Integration
 
@@ -779,32 +936,10 @@ Before completing grasp workflow, ensure:
 Grasp workflows typically cost 0.01-0.05 USD per task depending on complexity.
 
 
-## Post-Definition: State Update
-
-After definition completes:
-1. Restore the exact report path printed by Step 4 if this is a fresh shell.
-2. Populate `.octo/ROADMAP.md` with defined phases and success criteria.
-3. Record completion in `.octo/STATE.md` after the roadmap saves.
-
-```bash
-: "${SYNTHESIS_FILE:?Restore the validated report path printed by Step 4}"
-
-# The roadmap helper requires a readable, nonempty synthesis file.
-"${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/octo-state.sh" update_roadmap \
-  --from-synthesis "$SYNTHESIS_FILE" || exit 1
-
-# Update state after Definition completion
-"${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/octo-state.sh" update_state \
-  --status "complete" \
-  --history "Define phase completed" || exit 1
-```
-
-
 ## Terminal State
 
-The Define phase is complete ONLY when requirements are synthesized and the user has
-approved the scope. After approval, invoke `flow-develop` if implementation is requested.
-Otherwise, deliver the requirements document and stop. Do NOT begin
-implementation from here without an approved scope.
+Definition is complete after the user approves the scope and Step 7 saves it.
+Invoke `flow-develop` only if the user requests implementation. Otherwise,
+deliver the requirements document and stop.
 
 **Ready to define!** This skill is used after explicit invocation when users request requirement clarification or problem definition.
