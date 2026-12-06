@@ -1033,6 +1033,9 @@ In Codex, invoke the installed `$flow-parallel` skill for the same workflow.
   its instructions or launch script. A malformed dependency list stops the
   workflow before it sends the plan to an outside reviewer. Parallel uses the
   package IDs in the saved plan to check launch files and summarize results.
+- If a worker launcher fails, Parallel cancels the other active launchers in
+  that wave, keeps their logs and output, and stops before starting dependent
+  work. Inspect the retained evidence before retrying.
 - Stops before dispatch when packages without an ordering dependency claim
   overlapping output paths. Give the packages distinct outputs or declare a
   dependency to order dispatch. New package branches start at the saved base
@@ -1082,7 +1085,9 @@ The command and skill show the report and scores from that invocation. Factory
 stops before parsing the spec if it cannot create the directory.
 
 Factory requires at least two structured scenarios with usable bodies before
-implementation, including an independent holdout. Failed providers cannot supply
+implementation, including an independent holdout. Each scenario heading must
+have a numeric ID. A malformed heading stops the run before Factory writes
+either scenario split or starts implementation. Failed providers cannot supply
 scenario evidence. Implementation, evaluation and evidence-write failures stop
 the run. Holdout results must contain a score from 0 to 1 or complete scenario
 verdicts; final scoring preserves that validated value, including zero.

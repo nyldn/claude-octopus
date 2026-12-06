@@ -36,6 +36,12 @@ Every AI model has blind spots. Claude Octopus supports twelve external provider
 
 ## What's New
 
+Parallel stops the wave when a worker launcher fails. It cancels sibling
+launchers, keeps their evidence, and leaves dependent work unstarted. Design
+Lineage keeps revision history on the original branch, even when two branch
+names produce the same filename slug. Factory rejects generated scenario
+headings without numeric IDs before implementation starts.
+
 Parallel checks launch files and reports results using the package IDs in the
 saved plan. A malformed dependency list stops the workflow before it sends the
 plan for review. Factory shows the report and scores from the run you just
