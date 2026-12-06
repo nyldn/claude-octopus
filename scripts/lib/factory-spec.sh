@@ -270,6 +270,7 @@ _factory_nqs_scorecard() {
     python3 -I -c '
 from datetime import datetime, timezone
 from decimal import Decimal
+from fractions import Fraction
 import json
 import re
 import sys
@@ -305,18 +306,19 @@ try:
     if any(not isinstance(score, Decimal) or not score.is_finite() or not 0 <= score <= 1
            for score in scores.values()):
         raise ValueError("each NQS dimension must be a number between zero and one")
+    # A short token with an extreme exponent can expand into an enormous
+    # denominator. Bound that expansion before converting to exact fractions.
+    if any(abs(score.as_tuple().exponent) > 4096 for score in scores.values()):
+        raise ValueError("NQS score exponent exceeds the supported range")
+    composite = sum(map(Fraction, scores.values())) * 100 // len(dimensions)
 except (ValueError, ArithmeticError, RecursionError) as error:
     sys.exit(str(error))
 
-composite = int(sum(scores.values()) * 100 / len(dimensions))
 verdict = "PASS" if composite >= 85 else "WARN" if composite >= 75 else "FAIL"
-scorecard = {
-    "composite": composite,
-    "verdict": verdict,
-    "dimensions": {name: float(score) for name, score in scores.items()},
-    "scored_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-}
-print(json.dumps(scorecard, allow_nan=False))
+scored_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+# Preserve the validated numeric tokens so saved dimensions explain the gate.
+print("{\"composite\":%d,\"verdict\":%s,\"scored_at\":%s,\"dimensions\":%s}"
+      % (composite, json.dumps(verdict), json.dumps(scored_at), raw))
 '
 }
 

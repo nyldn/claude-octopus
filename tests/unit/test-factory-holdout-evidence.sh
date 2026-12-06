@@ -594,8 +594,8 @@ if (
 
 nqs_cases=(
     failed-provider partial duplicate out-of-range boolean invalid-json all-invalid
-    wrapped-fallback nested-wrapper malformed-wrapper
-    integer-score fenced-score warn-score low-score evidence-failure
+    wrapped-fallback nested-wrapper malformed-wrapper extreme-exponent
+    integer-score fenced-score warn-score low-score just-below-warn just-below-pass evidence-failure
 )
 for nqs_case in "${nqs_cases[@]}"; do
     test_case "Factory admits only successful complete NQS evidence: $nqs_case"
@@ -635,12 +635,15 @@ for nqs_case in "${nqs_cases[@]}"; do
                     partial|wrapped-fallback|nested-wrapper|malformed-wrapper) printf '{"completeness":1.0}\n' ;;
                     duplicate) scorecard 1 | jq -c . | sed 's/^{"completeness":1,/{"completeness":0.0,"completeness":1.0,/' ;;
                     out-of-range) scorecard 1.1 | jq -c . ;;
+                    extreme-exponent) scorecard 2 | jq -c . | sed 's/:2/:1e-100000000/g' ;;
                     boolean) scorecard true | jq -c . ;;
                     invalid-json) printf '{"completeness":1.0,}\n' ;;
                     integer-score|evidence-failure) scorecard 1 | jq -c . ;;
                     fenced-score) printf '```json\n'; scorecard 1; printf '```\n' ;;
                     warn-score) scorecard 0.75 | jq -c . ;;
                     low-score) scorecard 0.74 | jq -c . ;;
+                    just-below-warn) scorecard 2 | jq -c . | sed 's/:2/:0.749999999999999999999999999999/g' ;;
+                    just-below-pass) scorecard 2 | jq -c . | sed 's/:2/:0.849999999999999999999999999999/g' ;;
                 esac
             fi
         }
@@ -663,9 +666,14 @@ for nqs_case in "${nqs_cases[@]}"; do
                 exit $?
                 ;;
             warn-score) expected='75|WARN'; expected_providers=claude-sonnet ;;
-            low-score) expected='74|FAIL'; expected_providers=claude-sonnet ;;
+            low-score|just-below-warn) expected='74|FAIL'; expected_providers=claude-sonnet ;;
+            just-below-pass) expected='84|WARN'; expected_providers=claude-sonnet ;;
             integer-score|fenced-score) expected='100|PASS'; expected_providers=claude-sonnet ;;
             *) expected='85|PASS'; expected_providers=$'claude-sonnet\nagy' ;;
+        esac
+        case "$nqs_case" in
+            just-below-warn) grep -Fq '0.749999999999999999999999999999' nqs-scores.json || exit 1 ;;
+            just-below-pass) grep -Fq '0.849999999999999999999999999999' nqs-scores.json || exit 1 ;;
         esac
         [[ "$result" == "$expected" && "$(cat providers)" == "$expected_providers" ]] &&
             jq -e --arg expected "$expected" '
