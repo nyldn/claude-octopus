@@ -54,23 +54,24 @@ if [[ "$1" == +%s && ( "$WAVE_SCENARIO" == timeout || "$WAVE_SCENARIO" == "late 
     # Permit the launcher to run before the monitor begins scanning.
     /bin/sleep 0.35
   fi
-  if [[ "$WAVE_SCENARIO" == "late success" ]]; then
-    # The monitor calls date before scanning markers for each new wave.
+  if [[ "$WAVE_SCENARIO" != timeout ]]; then
+    # A marker alone does not prove the launcher exited. Hold the fake clock
+    # until the launcher exits, including a launcher that leaves no marker.
     for pid_file in .octo/parallel/WP-*/pid; do
       [[ -f "$pid_file" ]] || continue
-      for attempt in {1..100}; do
-        [[ -f "${pid_file%/pid}/.done" ]] && break
+      read -r pid < "$pid_file" || exit 1
+      for ((attempt=0; attempt<400; attempt++)); do
+        kill -0 "$pid" 2>/dev/null || break
         /bin/sleep 0.01
       done
-      [[ -f "${pid_file%/pid}/.done" ]] || exit 1
+      if kill -0 "$pid" 2>/dev/null; then
+        : > "$WAVE_CLOCK.launcher-unsettled"
+        exit 1
+      fi
     done
   fi
   echo "$tick"
-  if [[ "$WAVE_SCENARIO" == "worker exits without marker" ]]; then
-    echo "$((tick + 200))" > "$WAVE_CLOCK"
-  else
-    echo "$((tick + 1000))" > "$WAVE_CLOCK"
-  fi
+  echo "$((tick + 1000))" > "$WAVE_CLOCK"
 else
   exec /bin/date "$@"
 fi
@@ -208,6 +209,8 @@ exit 70
                 valid = (result.returncode != 0 and not (second / 'launched').exists()
                          and (second / 'instructions.md').read_text() == 'original instructions\n'
                          and 'All waves executed.' not in result.stdout)
+            if scenario in ('late success', 'worker exits without marker'):
+                valid = valid and not (project / 'clock.launcher-unsettled').exists()
             if scenario in worker_exit_cases:
                 valid = (valid and 'WP-1 launcher exited with status 19' in result.stderr
                          and 'TIMEOUT' not in result.stderr)
