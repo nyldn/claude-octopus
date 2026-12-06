@@ -34,6 +34,10 @@ NC='\033[0m'
 # same directory lock. The command subshell releases it on every exit.
 _lock_registry() {
     mkdir -p "$REGISTRY_DIR" "$ARCHIVE_DIR" || return 1
+    if ! command -v python3 >/dev/null 2>&1; then
+        printf '%s\n' 'ERROR: agent registry writes require Python 3' >&2
+        return 1
+    fi
     exec 9< "$REGISTRY_DIR" || return 1
     python3 -I - <<'LOCK'
 import fcntl
@@ -52,35 +56,43 @@ while True:
 LOCK
 }
 
-_init_locked() {
-    if [[ ! -f "$REGISTRY_FILE" ]]; then
-        _atomic_write "$REGISTRY_FILE" '{"agents":[],"version":"1.0.0"}'
+# Publish the first complete document without overwriting another command's
+# record. Readers only need jq and the usual shell utilities.
+_init() {
+    [[ ! -f "$REGISTRY_FILE" ]] || return 0
+    mkdir -p "$REGISTRY_DIR" "$ARCHIVE_DIR" || return 1
+    [[ ! -e "$REGISTRY_FILE" && ! -L "$REGISTRY_FILE" ]] || [[ -f "$REGISTRY_FILE" ]] || return 1
+
+    local temp_file
+    temp_file=$(mktemp "$REGISTRY_DIR/.registry-init.XXXXXXXX") || return 1
+    if printf '%s\n' '{"agents":[],"version":"1.0.0"}' > "$temp_file" &&
+       { ln "$temp_file" "$REGISTRY_FILE" 2>/dev/null || [[ -f "$REGISTRY_FILE" ]]; }; then
+        rm -f "$temp_file"
+        return 0
     fi
+
+    rm -f "$temp_file" || true
+    printf '%s\n' 'ERROR: could not initialize the agent registry' >&2
+    return 1
 }
 
-_init() (
-    _lock_registry && _init_locked
-)
-
-# Atomic JSON write (same pattern as scheduler/store.sh)
+# Readers see a complete record before or after the rename.
 _atomic_write() {
     local target="$1"
     local content="$2"
-    local temp_file="${target}.tmp.$$"
+    local temp_file
+    temp_file=$(mktemp "${target}.tmp.XXXXXXXX") || return 1
 
-    echo "$content" > "$temp_file"
-
-    if ! jq empty "$temp_file" 2>/dev/null; then
-        rm -f "$temp_file"
-        echo "ERROR: invalid JSON, write aborted" >&2
-        return 1
+    if printf '%s\n' "$content" > "$temp_file" &&
+       jq -e 'type == "object"' "$temp_file" >/dev/null 2>&1 &&
+       { [[ ! -f "$target" ]] || cp "$target" "${target}.bak"; } &&
+       mv "$temp_file" "$target"; then
+        return 0
     fi
 
-    if [[ -f "$target" ]]; then
-        cp "$target" "${target}.bak"
-    fi
-
-    mv "$temp_file" "$target"
+    rm -f "$temp_file" || true
+    printf '%s\n' 'ERROR: could not save the agent registry' >&2
+    return 1
 }
 
 # Register a new agent
@@ -94,7 +106,7 @@ cmd_register() (
         return 1
     fi
 
-    _lock_registry && _init_locked || return 1
+    _lock_registry && _init || return 1
 
     local now
     now=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
@@ -146,7 +158,7 @@ cmd_update() (
         return 1
     fi
 
-    _lock_registry && _init_locked || return 1
+    _lock_registry && _init || return 1
 
     local status="" pr="" ci="" error=""
     while [[ $# -gt 0 ]]; do
@@ -406,7 +418,7 @@ cmd_health() {
 
 # Cleanup completed/failed agents older than N days
 cmd_cleanup() (
-    _lock_registry && _init_locked || return 1
+    _lock_registry && _init || return 1
 
     local max_age_days=7
     [[ "${1:-}" == "--max-age" ]] && max_age_days="${2:-7}"
@@ -494,6 +506,7 @@ Statuses: running, retrying, pr_open, ci_pending, ci_failed,
           review_pending, changes_requested, approved, mergeable,
           merged, done, failed, stuck
 CI values: pass, fail, pending
+Registry writes require Python 3. Read commands require jq.
 EOF
         exit 1
         ;;

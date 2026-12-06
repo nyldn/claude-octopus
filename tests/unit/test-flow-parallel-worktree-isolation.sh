@@ -906,6 +906,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -913,6 +914,21 @@ import tempfile
 import time
 
 root, fixture, plugin = map(Path, sys.argv[1:])
+first = None
+cancelled = None
+
+
+def cancel(signum, _frame):
+    global cancelled
+    cancelled = signum
+    if first is not None:
+        raise SystemExit(128 + signum)
+
+
+signals = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+for signum in signals:
+    signal.signal(signum, cancel)
+
 for host in ('.claude/skills', 'skills', 'codex-skills'):
     skill = (root / host / 'flow-parallel/SKILL.md').read_text()
     setup = re.search(r'^# Create parallel coordination directory\n.*?^WBSEOF$', skill, re.M | re.S)[0]
@@ -963,27 +979,37 @@ fi
         first_id, first_plan, first_package = runs[0]
         second_id, second_plan, second_package = runs[1]
         first_launch = ['bash', str(first_package / 'launch.sh')]
-        with subprocess.Popen(first_launch, env=env, start_new_session=True,
-                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as first:
-            try:
-                deadline = time.monotonic() + 5
-                while not gate.exists() and first.poll() is None and time.monotonic() < deadline:
-                    time.sleep(.03)
-                assert gate.exists(), (host, first.poll())
-                duplicate = subprocess.run(first_launch, env=env, capture_output=True, text=True, timeout=5)
-                assert duplicate.returncode and 'already has an active launcher' in duplicate.stderr, duplicate
-                second = subprocess.run(['bash', str(second_package / 'launch.sh')], env=env,
-                                        capture_output=True, text=True, timeout=5)
-                assert second.returncode == 0, second.stderr
-                assert not (first_package / '.done').exists()
-                assert (first_package / 'output.md').read_text() == 'first\n'
-                assert (second_package / 'output.md').read_text() == 'second\n'
-                Path(str(gate) + '.release').touch()
-                assert first.wait(timeout=5) == 0
-            finally:
-                if first.poll() is None:
+        try:
+            first = subprocess.Popen(first_launch, env=env, start_new_session=True,
+                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            if cancelled is not None:
+                sys.exit(128 + cancelled)
+            deadline = time.monotonic() + 5
+            while not gate.exists() and first.poll() is None and time.monotonic() < deadline:
+                time.sleep(.03)
+            assert gate.exists(), (host, first.poll())
+            duplicate = subprocess.run(first_launch, env=env, capture_output=True, text=True, timeout=5)
+            assert duplicate.returncode and 'already has an active launcher' in duplicate.stderr, duplicate
+            second = subprocess.run(['bash', str(second_package / 'launch.sh')], env=env,
+                                    capture_output=True, text=True, timeout=5)
+            assert second.returncode == 0, second.stderr
+            assert not (first_package / '.done').exists()
+            assert (first_package / 'output.md').read_text() == 'first\n'
+            assert (second_package / 'output.md').read_text() == 'second\n'
+            Path(str(gate) + '.release').touch()
+            assert first.wait(timeout=5) == 0
+        finally:
+            for signum in signals:
+                signal.signal(signum, signal.SIG_IGN)
+            if first is not None and first.poll() is None:
+                try:
                     os.killpg(first.pid, signal.SIGKILL)
-                    first.wait()
+                except ProcessLookupError:
+                    pass
+                first.wait()
+            first = None
+            for signum in signals:
+                signal.signal(signum, cancel)
 
         assert json.loads(first_plan.read_text())['task'] == 'first'
         assert json.loads(second_plan.read_text())['task'] == 'second'
@@ -994,6 +1020,31 @@ fi
         assert {row['id']: row['status'] for row in json.loads(registry)} == {
             f'parallel-{first_id}-WP-1': 'done', f'parallel-{second_id}-WP-1': 'done',
         }
+
+# The registry can initialize and read without Python. A failed temporary
+# initialization write must leave the live path absent and report failure.
+with tempfile.TemporaryDirectory(dir=fixture) as scratch:
+    top = Path(scratch)
+    commands = top / 'bin'
+    commands.mkdir()
+    for command in ('dirname', 'jq', 'ln', 'mkdir', 'mktemp', 'rm'):
+        (commands / command).symlink_to(shutil.which(command))
+    registry = ['/bin/bash', str(plugin / 'scripts/agent-registry.sh'), 'list', '--json']
+    env = dict(os.environ, PATH=str(commands), HOME=str(top / 'operator'))
+    assert json.loads(subprocess.check_output(registry, env=env, text=True)) == []
+    record = top / 'operator/.claude-octopus/agents/registry.json'
+    assert json.loads(record.read_text())['agents'] == []
+
+    broken = top / 'unwritable-file'
+    broken.mkdir()
+    (commands / 'mktemp').unlink()
+    replacement = commands / 'mktemp'
+    replacement.write_text('#!/bin/bash\nprintf "%s\\n" "$FIXTURE_OBSTRUCTION"\n')
+    replacement.chmod(0o755)
+    env.update(HOME=str(top / 'broken-operator'), FIXTURE_OBSTRUCTION=str(broken))
+    failed = subprocess.run(registry, env=env, capture_output=True, text=True)
+    assert failed.returncode and 'could not initialize' in failed.stderr, failed
+    assert not (top / 'broken-operator/.claude-octopus/agents/registry.json').exists()
 PYTHON
 then test_pass; else test_fail "Parallel runs shared a coordination path or registry entry"; fi
 
