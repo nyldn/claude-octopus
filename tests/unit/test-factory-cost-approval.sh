@@ -12,6 +12,7 @@ cat > "$TEST_TMP_DIR/plugin/scripts/orchestrate.sh" <<'STUB'
 #!/usr/bin/env bash
 printf '%s\n' invoked >> "$FACTORY_TEST_DISPATCH.count"
 printf '%s\n' "$@" > "$FACTORY_TEST_DISPATCH"
+printf '%s\n' "${OCTOPUS_FACTORY_SHOW_EVIDENCE:-}" > "$FACTORY_TEST_DISPATCH.evidence"
 STUB
 printf '#!/usr/bin/env bash\nexit 0\n' > "$TEST_TMP_DIR/bin/codex"
 chmod +x "$TEST_TMP_DIR/plugin/scripts/orchestrate.sh" "$TEST_TMP_DIR/bin/codex"
@@ -39,7 +40,7 @@ for surface in .claude/skills/skill-factory/SKILL.md skills/skill-factory/SKILL.
         ' "$PROJECT_ROOT/$surface" > "$recipe"
         for approval in decline '' skip approve approve-ci; do
             test_case "$surface $operation with approval '${approval:-missing}'"
-            rm -f "$FACTORY_TEST_DISPATCH" "$FACTORY_TEST_DISPATCH.count"
+            rm -f "$FACTORY_TEST_DISPATCH" "$FACTORY_TEST_DISPATCH.count" "$FACTORY_TEST_DISPATCH.evidence"
             rc=0
             FACTORY_COST_APPROVAL="$approval" bash -e "$recipe" > output 2>&1 || rc=$?
             case "$approval" in
@@ -48,14 +49,19 @@ for surface in .claude/skills/skill-factory/SKILL.md skills/skill-factory/SKILL.
                     actual_ci=false
                     [[ "$operation:$approval" == factory:approve-ci ]] && expected_ci=true
                     grep -qx -- --ci "$FACTORY_TEST_DISPATCH" 2>/dev/null && actual_ci=true
+                    expected_evidence=false
+                    actual_evidence=false
+                    [[ "$operation" == factory ]] && expected_evidence=true
+                    grep -qx true "$FACTORY_TEST_DISPATCH.evidence" 2>/dev/null && actual_evidence=true
                     if [[ "$rc" == 0 && -s "$FACTORY_TEST_DISPATCH" &&
                           -s "$FACTORY_TEST_DISPATCH.count" &&
                           "$(cat "$FACTORY_TEST_DISPATCH.count")" == invoked &&
                           "$(head -n 1 "$FACTORY_TEST_DISPATCH")" == "$operation" &&
-                          "$actual_ci" == "$expected_ci" ]]; then
+                          "$actual_ci" == "$expected_ci" &&
+                          "$actual_evidence" == "$expected_evidence" ]]; then
                         test_pass
                     else
-                        test_fail "expected one approved $operation dispatch and the matching CI flag"
+                        test_fail "expected one approved $operation dispatch and the matching CI flag and evidence setting"
                     fi
                     ;;
                 *)
