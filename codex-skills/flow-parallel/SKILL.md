@@ -563,36 +563,30 @@ because Git status can hide local edits or deletions under those flags.
 **Validation gate: `instructions_written`** — Verify all instruction files exist:
 
 ```bash
-# Count WPs from wbs.json
-if ! wp_count=$(python3 -I - 2>/dev/null <<'PY_WP_COUNT'
-import json
-import sys
-
-with open(".octo/parallel/wbs.json", encoding="utf-8") as wbs_file:
-    wbs = json.load(wbs_file)
-
-packages = wbs.get("work_packages") if isinstance(wbs, dict) else None
-if not isinstance(packages, list) or not packages:
-    sys.exit(1)
-print(len(packages))
-PY_WP_COUNT
-); then
-  printf '%s\n' 'Instruction files validation: FAILED - could not read a nonempty work package list' >&2
+# Read the declared IDs so gaps in numbering do not change which workers are checked.
+if ! package_ids=$(jq -ers '
+  if length == 1 then .[0].work_packages else error("expected one WBS document") end
+  | if type == "array" and length > 0 then map(.id) else error("expected work packages") end
+  | if all(.[]; type == "string" and test("\\AWP-[1-9][0-9]*\\z"))
+       and length == (unique | length)
+    then .[] else error("expected unique WP-N IDs") end
+' .octo/parallel/wbs.json); then
+  printf '%s\n' 'Instruction files validation: FAILED - could not read valid work package IDs' >&2
   exit 1
 fi
 
-# Verify each WP has instructions.md and launch.sh
 missing=0
-for ((i = 1; i <= wp_count; i++)); do
-  if [[ ! -f ".octo/parallel/WP-$i/instructions.md" ]]; then
-    echo "MISSING: .octo/parallel/WP-$i/instructions.md"
-    missing=$((missing + 1))
-  fi
-  if [[ ! -f ".octo/parallel/WP-$i/launch.sh" ]]; then
-    echo "MISSING: .octo/parallel/WP-$i/launch.sh"
-    missing=$((missing + 1))
-  fi
-done
+wp_count=0
+while IFS= read -r package_id; do
+  wp_count=$((wp_count + 1))
+  for file in instructions.md launch.sh; do
+    path=".octo/parallel/$package_id/$file"
+    if [[ ! -f "$path" ]]; then
+      printf 'MISSING: %s\n' "$path"
+      missing=$((missing + 1))
+    fi
+  done
+done <<< "$package_ids"
 
 if [[ "$missing" -eq 0 ]]; then
   echo "Instruction files validation: PASSED ($wp_count work packages)"
@@ -820,23 +814,22 @@ After all work packages complete (or timeout), aggregate results.
 **Read all outputs and exit codes:**
 
 ```bash
-# Restore the count in this shell, rather than relying on launch-time locals.
-WP_COUNT=$(python3 -I -c '
-import json
-with open(".octo/parallel/wbs.json", encoding="utf-8") as stream:
-    packages = json.load(stream)["work_packages"]
-if not isinstance(packages, list) or not packages:
-    raise SystemExit("Cannot summarize results: work_packages must be a nonempty list")
-print(len(packages))
-') || exit 1
+# Read the declared IDs in this shell before reading any worker results.
+package_ids=$(jq -ers '
+  if length == 1 then .[0].work_packages else error("expected one WBS document") end
+  | if type == "array" and length > 0 then map(.id) else error("expected work packages") end
+  | if all(.[]; type == "string" and test("\\AWP-[1-9][0-9]*\\z"))
+       and length == (unique | length)
+    then .[] else error("expected unique WP-N IDs") end
+' .octo/parallel/wbs.json) || exit 1
 echo "=== WORK PACKAGE RESULTS ==="
 echo ""
 
 FAILED=0
 SUCCEEDED=0
 
-for i in $(seq 1 "$WP_COUNT"); do
-  WP_DIR=".octo/parallel/WP-$i"
+while IFS= read -r package_id; do
+  WP_DIR=".octo/parallel/$package_id"
 
   if [[ -f "$WP_DIR/.done" && -f "$WP_DIR/exit-code" ]]; then
     EXIT_CODE=$(cat "$WP_DIR/exit-code")
@@ -852,7 +845,7 @@ for i in $(seq 1 "$WP_COUNT"); do
     FAILED=$((FAILED + 1))
   fi
 
-  echo "WP-$i: $STATUS"
+  printf '%s: %s\n' "$package_id" "$STATUS"
 
   if [[ -f "$WP_DIR/output.md" ]]; then
     OUTPUT_SIZE=$(wc -c < "$WP_DIR/output.md" | tr -d ' ')
@@ -862,10 +855,10 @@ for i in $(seq 1 "$WP_COUNT"); do
   fi
 
   echo ""
-done
+done <<< "$package_ids"
 
 echo "=== SUMMARY ==="
-echo "Total: $WP_COUNT | Succeeded: $SUCCEEDED | Failed: $FAILED"
+echo "Total: $((SUCCEEDED + FAILED)) | Succeeded: $SUCCEEDED | Failed: $FAILED"
 ```
 
 **Then read each output.md** using the Read tool and **review quality before declaring success:**

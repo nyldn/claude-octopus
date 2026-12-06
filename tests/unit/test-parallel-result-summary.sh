@@ -5,7 +5,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 source "$SCRIPT_DIR/../helpers/test-framework.sh"
 test_suite "Parallel result summary"
-test_case "aggregation restores its package count and reports every worker"
+test_case "aggregation reads package IDs from the saved work breakdown"
 if python3 -I - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY'
 import json
 import os
@@ -17,12 +17,12 @@ import tempfile
 
 root = Path(sys.argv[1])
 checks = 0
-for tree in ('.claude/skills', 'skills'):
+for tree in ('.claude/skills', 'skills', 'codex-skills'):
     text = (root / tree / 'flow-parallel/SKILL.md').read_text()
     section = text.split('### STEP 7: Aggregate & Present', 1)[1]
     recipe = re.search(r'```bash\n(.*?)\n```', section, re.S)[1]
     for mode in ('fresh', 'stale', 'missing-exit', 'invalid-json', 'wrong-type', 'missing-wbs',
-                 'missing-done', 'missing-all-done', 'all-success'):
+                 'missing-done', 'missing-all-done', 'all-success', 'sparse'):
         with tempfile.TemporaryDirectory(dir=sys.argv[2]) as temporary:
             project = Path(temporary)
             output = project / '.octo/parallel'
@@ -35,6 +35,13 @@ for tree in ('.claude/skills', 'skills'):
                 (worker / 'output.md').write_text(f'worker {number} evidence\n')
                 (worker / 'exit-code').write_text('0' if mode == 'all-success' else code)
                 (worker / '.done').touch()
+            if mode == 'sparse':
+                wbs.write_text(json.dumps({'work_packages': [{'id': 'WP-4'}, {'id': 'WP-1'}]}))
+                (output / 'WP-2').rename(output / 'WP-4')
+                # This successful worker belongs to another WBS and must be ignored.
+                (output / 'WP-2').mkdir()
+                (output / 'WP-2/.done').touch()
+                (output / 'WP-2/exit-code').write_text('0')
             if mode in ('missing-done', 'missing-all-done'):
                 (output / 'WP-1/.done').unlink()
                 if mode == 'missing-all-done':
@@ -62,6 +69,12 @@ for tree in ('.claude/skills', 'skills'):
                 if mode != 'all-success':
                     assert 'WP-1: FAILED (exit code: N/A (not completed))' in result.stdout, result.stdout
                 assert 'WP-3:' not in result.stdout, result.stdout
+            elif mode == 'sparse':
+                assert result.returncode == 0, (tree, mode, result.stderr)
+                assert 'WP-4: FAILED (exit code: 7)' in result.stdout, result.stdout
+                assert 'WP-1: SUCCESS' in result.stdout, result.stdout
+                assert 'WP-2:' not in result.stdout, result.stdout
+                assert 'Total: 2 | Succeeded: 1 | Failed: 1' in result.stdout, result.stdout
             elif mode in ('fresh', 'stale', 'missing-exit'):
                 assert result.returncode == 0, (tree, mode, result.stderr)
                 assert 'WP-1: SUCCESS' in result.stdout, (tree, mode, result.stdout)
