@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [11.32.9] - 2026-12-06
+
 ### Fixed
 
 - Parallel stops the current wave when a launcher fails, cancels active siblings,
