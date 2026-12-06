@@ -835,7 +835,7 @@ echo "All waves executed."
 
 **Validation gate: `processes_launched`** — Verify PID files exist for all WPs.
 
-**IMPORTANT:** The launch and monitor commands above should be run via the Bash tool. You may need to combine them or run the monitor as a separate polling step. The monitor loop will block until each wave completes or times out.
+**IMPORTANT:** Run the complete wave sequence in one Bash invocation. The shell that starts the workers must monitor them and collect their exit statuses. The monitor loop will block until each wave completes or times out.
 
 **DO NOT PROCEED TO STEP 7 until all waves complete.**
 

@@ -14,6 +14,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 
 root = Path(sys.argv[1])
 failures = []
@@ -49,6 +50,10 @@ fi
 if [[ "$1" == +%s && ( "$WAVE_SCENARIO" == timeout || "$WAVE_SCENARIO" == "late success" ||
                        "$WAVE_SCENARIO" == "worker exits without marker" ) ]]; then
   tick=$(cat "$WAVE_CLOCK" 2>/dev/null || echo 0)
+  if [[ "$WAVE_SCENARIO" == timeout && "$tick" == 0 ]]; then
+    # Permit the launcher to run before the monitor begins scanning.
+    /bin/sleep 0.35
+  fi
   if [[ "$WAVE_SCENARIO" == "late success" ]]; then
     # The monitor calls date before scanning markers for each new wave.
     for pid_file in .octo/parallel/WP-*/pid; do
@@ -136,7 +141,18 @@ exec /bin/cat "$@"
                     script += '/bin/sleep 0.05\n'
                 script += 'printf "retained worker evidence\\n" > output.md\n'
                 if number == 1 and scenario == 'timeout':
-                    script += '/bin/sleep 0.25\n'
+                    # Close the capture pipes so Python can observe the monitor's
+                    # exit while the launcher remains alive for the timeout check.
+                    script += """exec >/dev/null 2>&1
+for ((attempt=0; attempt<1500; attempt++)); do
+    if [[ -f release-worker ]]; then
+        touch worker-released
+        exit 0
+    fi
+    /bin/sleep 0.01
+done
+exit 70
+"""
                 elif affected and scenario == 'worker exits without marker':
                     script += 'exit 19\n'
                 else:
@@ -170,8 +186,17 @@ exec /bin/cat "$@"
                        WAVE_SCENARIO=scenario, WAVE_CLOCK=str(project / 'clock'),
                        CLAUDE_PLUGIN_ROOT=str(project / 'inert-plugin'),
                        CODEX_PLUGIN_ROOT=str(project / 'inert-plugin'))
-            result = subprocess.run(['bash', '-c', recipe], cwd=project, env=env,
-                                    capture_output=True, text=True, timeout=10)
+            try:
+                result = subprocess.run(['bash', '-c', recipe], cwd=project, env=env,
+                                        capture_output=True, text=True, timeout=10)
+            finally:
+                if scenario == 'timeout':
+                    worker = parallel / 'WP-1'
+                    (worker / 'release-worker').touch()
+                    deadline = time.monotonic() + 2
+                    while not (worker / 'worker-released').exists() and time.monotonic() < deadline:
+                        time.sleep(0.01)
+                    assert (worker / 'worker-released').exists(), 'timeout fixture did not acknowledge cleanup'
             second = parallel / 'WP-2'
             valid = result.returncode == 0 and (second / 'launched').exists()
             if scenario == 'transitively ordered shared output':
