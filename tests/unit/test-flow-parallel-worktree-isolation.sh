@@ -368,15 +368,15 @@ else
     test_fail "done=$both_done branches='$branches' (second package used to fail on the shared branch)"
 fi
 
-test_case "a committed package lands its commit and its worktree is reclaimed"
+test_case "a committed package keeps its commit and checkout for review"
 run_package WP-CLEAN octo/wp-clean
 commits="$(git -C "$FIXTURE" rev-list --count main..octo/wp-clean 2>/dev/null || echo 0)"
 registered="$(git -C "$FIXTURE" worktree list --porcelain)"
-if [[ "$commits" == "1" && ! -d "$FIXTURE/../.octo-worktree-repo-WP-CLEAN" ]] &&
-    ! grep -q '^branch refs/heads/octo/wp-clean$' <<< "$registered"; then
+if [[ "$commits" == "1" && -f "$FIXTURE/../.octo-worktree-repo-WP-CLEAN/wp.txt" ]] &&
+    grep -q '^branch refs/heads/octo/wp-clean$' <<< "$registered"; then
     test_pass
 else
-    test_fail "commits=$commits; committed package worktree or registration was not reclaimed"
+    test_fail "commits=$commits; committed package worktree or registration was lost"
 fi
 
 test_case "a retry retains an existing descendant branch instead of resetting it"
@@ -499,7 +499,7 @@ else
     test_fail "the clean retry was described as containing uncommitted work"
 fi
 
-# Execute the actual cleanup after a worker commits, then hides a local change.
+# A worker can hide a local change after committing.
 for index in "${!SKILL_FILES[@]}"; do
     for flag in assume-unchanged skip-worktree; do
         for change in edit delete; do
@@ -603,10 +603,31 @@ if [[ "$1" == update ]]; then
         if [[ "${OBSTRUCT_LATE_MARKER:-}" == 1 ]]; then
             mkdir "$MARKER_DIR/.done"
         fi
+        if [[ -n "${LATE_WORKTREE_WRITE:-}" ]]; then
+            printf 'late worker output\n' > "$LATE_WORKTREE_WRITE"
+        fi
     fi
 fi
 REGISTRYSTUB
 chmod +x "$PLUGIN_DIR/scripts/agent-registry.sh"
+
+make_stub 'printf "late.txt\n" > .gitignore; git add .gitignore; git commit --quiet -m "ignore worker output"'
+for index in "${!SKILL_FILES[@]}"; do
+    wp="WP-LATE-WRITE-$index"
+    marker_dir="$TEST_TMP_DIR/$wp"
+    retained="$TEST_TMP_DIR/.octo-worktree-repo-$wp"
+    test_case "${SKILL_FILES[$index]#"$PROJECT_ROOT"/} retains ignored output written during finalization"
+    MARKER_DIR="$marker_dir" LATE_WORKTREE_WRITE="$retained/late.txt" \
+        run_package "$wp" "octo/$wp" "$FIXTURE" main "${SKILL_FILES[$index]}"
+    if [[ "$PACKAGE_LAUNCH_STATUS" == 0 && -f "$marker_dir/.done" && -f "$retained/late.txt" ]] &&
+       [[ "$(cat "$retained/late.txt")" == 'late worker output' ]] &&
+       git -C "$retained" check-ignore -q -- late.txt; then
+        test_pass
+    else
+        test_fail "successful finalization lost ignored worker output"
+    fi
+done
+
 make_stub 'printf "committed\n" > wp.txt; git add wp.txt; git commit --quiet -m "worker commit"; mkdir "$MARKER_DIR/$OBSTRUCTED_EVIDENCE"'
 for index in "${!SKILL_FILES[@]}"; do
     for evidence in commit-count exit-code .done; do
@@ -640,26 +661,101 @@ done
 
 # Bound the real launcher and its children so an evidence FIFO fails the test
 # promptly even when the broken launcher waits indefinitely for a reader.
-run_bounded_launcher() {
+run_bounded_launcher() (
     local launch="$1"
-    PATH="$STUB_BIN:$PATH" HOME="$TEST_TMP_DIR/home" python3 - "$launch" <<'PYTHON'
+    PATH="$STUB_BIN:$PATH" HOME="$TEST_TMP_DIR/home" exec python3 - "$launch" <<'PYTHON'
 import os
 import signal
 import subprocess
 import sys
 
-with subprocess.Popen(
-    ["bash", sys.argv[1]], start_new_session=True,
-    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-) as launcher:
-    try:
-        sys.exit(launcher.wait(timeout=5))
-    except subprocess.TimeoutExpired:
-        os.killpg(launcher.pid, signal.SIGKILL)
+launcher = None
+cancelled = None
+timed_out = False
+
+
+def cancel(signum, _frame):
+    global cancelled
+    cancelled = signum
+    if launcher is not None:
+        raise SystemExit(128 + signum)
+
+
+signals = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+for signum in signals:
+    signal.signal(signum, cancel)
+try:
+    launcher = subprocess.Popen(
+        ["bash", sys.argv[1]], start_new_session=True,
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+    if cancelled is not None:
+        sys.exit(128 + cancelled)
+    sys.exit(launcher.wait(timeout=5))
+except subprocess.TimeoutExpired:
+    timed_out = True
+    sys.exit(124)
+finally:
+    for signum in signals:
+        signal.signal(signum, signal.SIG_IGN)
+    if launcher is not None and (timed_out or cancelled is not None or launcher.poll() is None):
+        try:
+            os.killpg(launcher.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
         launcher.wait()
-        sys.exit(124)
 PYTHON
-}
+)
+
+test_case "cancelling the bounded fixture reaps its detached launcher"
+if (
+    cancel_dir="$TEST_TMP_DIR/cancel-launcher"
+    mkdir -p "$cancel_dir"
+    cat > "$cancel_dir/blocked.sh" <<'CANCELSTUB'
+printf '%s %s\n' "$PPID" "$$" > "$0.tmp"
+mv "$0.tmp" "$0.pids"
+exec sleep 30
+CANCELSTUB
+    STUB_BIN="$STUB_BIN" TEST_TMP_DIR="$TEST_TMP_DIR" python3 - \
+        "$(declare -f run_bounded_launcher)" "$cancel_dir/blocked.sh" <<'PYTHON'
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+import time
+
+definition, script = sys.argv[1:]
+pid_file = Path(script + '.pids')
+launcher_pid = None
+with subprocess.Popen(['bash', '-c', definition + '\nrun_bounded_launcher "$1"', 'test', script]) as driver:
+    try:
+        deadline = time.monotonic() + 3
+        while not pid_file.is_file() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        supervisor_pid, launcher_pid = map(int, pid_file.read_text().split())
+        os.kill(supervisor_pid, signal.SIGTERM)
+        assert driver.wait(timeout=3) == 143
+        try:
+            os.kill(launcher_pid, 0)
+        except ProcessLookupError:
+            launcher_pid = None
+        else:
+            raise AssertionError('detached launcher survived cancellation')
+    finally:
+        if launcher_pid is not None:
+            try:
+                os.killpg(launcher_pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        if driver.poll() is None:
+            driver.kill()
+PYTHON
+); then
+    test_pass
+else
+    test_fail "bounded fixture left its detached child running"
+fi
 
 make_stub 'printf "committed\n" > wp.txt; git add wp.txt; git commit --quiet -m "worker commit"; mkfifo "$MARKER_DIR/$OBSTRUCTED_EVIDENCE"'
 for index in "${!SKILL_FILES[@]}"; do
@@ -719,12 +815,12 @@ make_stub 'printf "committed\n" > wp.txt; git add wp.txt; git commit --quiet -m 
 for index in "${!SKILL_FILES[@]}"; do
     wp="WP-CLEANUP-$index"
     marker_dir="$TEST_TMP_DIR/$wp"
-    test_case "${SKILL_FILES[$index]#"$PROJECT_ROOT"/} preserves successful evidence when cleanup cannot remove a locked worktree"
+    test_case "${SKILL_FILES[$index]#"$PROJECT_ROOT"/} publishes success and retains a locked worktree"
     MARKER_DIR="$marker_dir" run_package "$wp" "octo/$wp" "$FIXTURE" main "${SKILL_FILES[$index]}"
     if [[ "$PACKAGE_LAUNCH_STATUS" == 0 && -f "$marker_dir/.done" &&
           "$(cat "$marker_dir/exit-code")" == 0 && "$(cat "$marker_dir/registry-status")" == done &&
           -f "$TEST_TMP_DIR/.octo-worktree-repo-$wp/wp.txt" ]] &&
-       grep -q 'cleanup failed after the worker committed' "$marker_dir/agent.log"; then
+       grep -q 'review the checkout before removing it' "$marker_dir/agent.log"; then
         test_pass
     else
         test_fail "cleanup failure changed the worker result or lost the checkout"
@@ -748,47 +844,6 @@ for index in "${!SKILL_FILES[@]}"; do
     else
         test_fail "expected a completed launcher with a retained checkout, got status $rc"
     fi
-done
-
-REAL_FIXTURE_GIT="$(command -v git)"
-export REAL_FIXTURE_GIT
-cat > "$STUB_BIN/git" <<'GITSTUB'
-#!/usr/bin/env bash
-if [[ "$1" == worktree && "$2" == remove ]]; then
-    if [[ -e "$MARKER_DIR/.done" ]]; then
-        : > "$MARKER_DIR/premature-cleanup-completion"
-    fi
-    "$REAL_FIXTURE_GIT" "$@" || exit $?
-    if [[ "${OBSTRUCT_AFTER_CLEANUP:-}" == 1 ]]; then
-        mkdir "$MARKER_DIR/.done"
-    fi
-    exit 0
-fi
-exec "$REAL_FIXTURE_GIT" "$@"
-GITSTUB
-chmod +x "$STUB_BIN/git"
-make_stub 'printf "committed\n" > wp.txt; git add wp.txt; git commit --quiet -m "worker commit"'
-for index in "${!SKILL_FILES[@]}"; do
-    for obstruction in 0 1; do
-        wp="WP-CLEANUP-EVIDENCE-$index-$obstruction"
-        marker_dir="$TEST_TMP_DIR/$wp"
-        retained="$TEST_TMP_DIR/.octo-worktree-repo-$wp"
-        test_case "${SKILL_FILES[$index]#"$PROJECT_ROOT"/} completes cleanup before publishing the marker (obstruction=$obstruction)"
-        MARKER_DIR="$marker_dir" OBSTRUCT_AFTER_CLEANUP="$obstruction" \
-            run_package "$wp" "octo/$wp" "$FIXTURE" main "${SKILL_FILES[$index]}"
-        if [[ "$obstruction" == 0 && "$PACKAGE_LAUNCH_STATUS" == 0 &&
-              ! -e "$marker_dir/premature-cleanup-completion" &&
-              -f "$marker_dir/.done" && ! -e "$retained" ]]; then
-            test_pass
-        elif [[ "$obstruction" == 1 && "$PACKAGE_LAUNCH_STATUS" == 1 &&
-                ! -e "$marker_dir/premature-cleanup-completion" &&
-                -d "$marker_dir/.done" && -f "$retained/wp.txt" &&
-                "$(tail -1 "$marker_dir/registry-status")" == failed ]]; then
-            test_pass
-        else
-            test_fail "cleanup exposed an early marker or did not recover its committed checkout"
-        fi
-    done
 done
 
 test_summary

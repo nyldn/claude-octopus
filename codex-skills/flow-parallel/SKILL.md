@@ -531,13 +531,13 @@ exec 3>>"$SCRIPT_DIR/agent.log" || fail "ERROR: cannot open the worker log; reta
 claude -p --plugin-dir "$RESOLVED_PLUGIN_ROOT" < "$SCRIPT_DIR/instructions.md" > "$SCRIPT_DIR/output.md" 2>&3 3>&-
 EXIT_CODE=$?
 # The worker can change branches, detach HEAD or replace the repository. Admit
-# the resulting worktree again before reporting completion or removing it.
+# the resulting worktree again before reporting completion.
 validate_worktree
-# Remove only clean worktrees with commits on the package branch. Git can
-# remove a worktree containing ignored files even without a force flag.
+# Describe the retained checkout for the operator. Git status is a snapshot,
+# so it cannot establish that a background writer has stopped using the checkout.
 LOCAL_FILES="$(git -C "$WORKTREE_DIR" status --porcelain --untracked-files=normal --ignored 2>/dev/null)" ||
     fail "ERROR: cannot inspect worktree status; retained $WORKTREE_DIR"
-# Status and worktree removal both honor index flags that can hide local work.
+# Status honors index flags that can hide local work.
 # Read NUL-delimited entries so unusual filenames cannot hide a flagged entry.
 HIDDEN_INDEX="$(python3 - "$WORKTREE_DIR" <<'PY'
 import subprocess
@@ -569,30 +569,20 @@ fi
 if [[ -e "$SCRIPT_DIR/.done" || -L "$SCRIPT_DIR/.done" ]]; then
     fail "ERROR: completion marker path became occupied; retained $WORKTREE_DIR"
 fi
-CLEANED_WORKTREE=0
 if [[ "$EXIT_CODE" -ne 0 ]]; then
     printf 'KEPT %s: worker exited with status %s\n' "$WORKTREE_DIR" "$EXIT_CODE" >&3
 elif [[ "$HIDDEN_INDEX" == 1 ]]; then
     echo "KEPT $WORKTREE_DIR: index flags may hide uncommitted work on $WP_BRANCH" >&3
-elif [[ -z "$LOCAL_FILES" && "$COMMITS" -gt 0 ]]; then
-    if git worktree remove "$WORKTREE_DIR" 2>/dev/null; then
-        CLEANED_WORKTREE=1
-    else
-        printf 'KEPT %s: cleanup failed after the worker committed on %s\n' "$WORKTREE_DIR" "$WP_BRANCH" >&3
-    fi
 elif [[ -n "$LOCAL_FILES" ]]; then
     echo "KEPT $WORKTREE_DIR: uncommitted changes or ignored files present on $WP_BRANCH" >&3
-else
+elif [[ "$COMMITS" -eq 0 ]]; then
     echo "KEPT $WORKTREE_DIR: no commits beyond $BASE_REF on $WP_BRANCH" >&3
+else
+    echo "KEPT $WORKTREE_DIR: review the checkout before removing it" >&3
 fi
-# Timeout summaries may inspect .done without waiting for the launcher.
-if ! write_evidence .done; then
-    if [[ "$CLEANED_WORKTREE" == 1 ]] &&
-       ! git worktree add "$WORKTREE_DIR" "$WP_BRANCH" >&3 2>&3; then
-        fail "ERROR: cannot write the completion marker or restore the checkout; committed work remains on $WP_BRANCH"
-    fi
+# Publish only after finalization so timeout summaries can rely on .done.
+write_evidence .done ||
     fail "ERROR: cannot write the completion marker; retained $WORKTREE_DIR"
-fi
 exit "$EXIT_CODE"
 LAUNCHEOF
 
@@ -605,14 +595,11 @@ with the full `BASE_COMMIT` printed above. Embed that same commit ID in every
 package and wave, never a moving ref such as `origin/<trunk>`.
 
 **Worktree fallback:** if Git cannot create the worktree, the launcher exits with a nonzero
-status and records failure evidence when it can. A worker keeps its worktree if it fails or if
-result evidence cannot be written. The launcher can remove a clean, committed worktree before
-publishing its completion marker. If marker publication fails after removal, it tries to restore
-the checkout from the package branch. If restoration fails, the branch still holds the commits.
-Cleanup failures are logged in `agent.log`. Worktrees with uncommitted changes or ignored files
-are also kept.
-Worktrees with skip-worktree or assume-unchanged index flags are also retained,
-because Git status can hide local edits or deletions under those flags.
+status and records failure evidence when it can. The launcher retains every worker worktree
+and logs its path in `agent.log`. Background processes may still be writing when the provider
+exits, and Git can delete ignored files when removing a worktree. After workers have stopped,
+inspect the checkout for local changes, ignored files, and skip-worktree or assume-unchanged
+index flags before removing it explicitly.
 
 **Validation gate: `instructions_written`** — Verify all instruction files exist:
 
