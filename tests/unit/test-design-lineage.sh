@@ -277,13 +277,20 @@ for tree in skills .claude/skills codex-skills; do
             block { print }
         ' "$skill")
         [[ -n "$publish" ]] || exit 1
-        for destination in absent empty populated; do
+        for destination in absent empty populated cross-branch; do
             export MIGRATION_DIR="$store_parent/staging-$destination"
             scoped_dir="$store_parent/scope-$destination"
             mkdir "$MIGRATION_DIR" || exit 1
             cp -p "$designs_dir/$current" "$designs_dir/$older" "$MIGRATION_DIR/" || exit 1
-            if [[ "$destination" != absent ]]; then mkdir "$scoped_dir" || exit 1; fi
-            if [[ "$destination" == populated ]]; then
+            if [[ "$destination" == empty || "$destination" == populated ]]; then
+                mkdir "$scoped_dir" || exit 1
+            fi
+            if [[ "$destination" == cross-branch ]]; then
+                printf '%s\n' '---' 'branch: feature-auth' '---' > "$MIGRATION_DIR/$older"
+                if DESIGNS_DIR="$scoped_dir" bash -c "$publish" > "$HOME/migration.out" 2>&1; then exit 1; fi
+                grep -Fq 'different branches' "$HOME/migration.out" || exit 1
+                [[ ! -e "$scoped_dir" && -f "$MIGRATION_DIR/$current" && -f "$MIGRATION_DIR/$older" ]] || exit 1
+            elif [[ "$destination" == populated ]]; then
                 printf 'existing\n' > "$scoped_dir/.pending" || exit 1
                 if DESIGNS_DIR="$scoped_dir" bash -c "$publish" > "$HOME/migration.out" 2>&1; then exit 1; fi
                 [[ -f "$MIGRATION_DIR/$current" && -f "$MIGRATION_DIR/$older" ]] || exit 1
@@ -509,6 +516,73 @@ sys.exit(result.returncode)
         test_fail "expected a diagnostic naming the missing predecessor and no complete history"
     fi
 
+    test_case "$tree history stops when a predecessor belongs to a different branch"
+    printf '%s\n' '---' 'branch: feature-auth' '---' > "$history_dir/$history_parent"
+    printf '%s\n' '---' 'branch: feature/auth' "supersedes: $history_parent" '---' > "$history_dir/$history_head"
+    if DESIGNS_DIR="$history_dir" FILENAME="$history_head" bash -c "$walk" \
+        > "$fixture/history-out" 2> "$fixture/history-error"; then
+        test_fail "expected an incomplete history for a cross-branch predecessor"
+    elif [[ ! -s "$fixture/history-out" ]] &&
+        grep -Fq 'different branches' "$fixture/history-error" &&
+        grep -Fq "$history_head" "$fixture/history-error" &&
+        grep -Fq "$history_parent" "$fixture/history-error"; then
+        test_pass
+    else
+        test_fail "expected a diagnostic naming both revisions and no complete history"
+    fi
+
+    test_case "$tree refuses to save a revision onto an invalid chain"
+    if (
+        cd "$fixture/project" || exit 1
+        export HOME="$fixture/$tree-save-lineage-home" USER=reviewer
+        save_dir=$(design_store "$PWD" "$HOME") || exit 1
+        mkdir -p "$save_dir" || exit 1
+        cp "$history_dir/$history_head" "$history_dir/$history_parent" "$save_dir/" || exit 1
+        if SUPERSEDES="$history_head" bash -c "$save" > "$fixture/save-lineage.log" 2>&1; then
+            exit 1
+        fi
+        grep -Fq 'different branches' "$fixture/save-lineage.log" &&
+            [[ $(find "$save_dir" -type f | wc -l) -eq 2 ]]
+    ); then
+        test_pass
+    else
+        test_fail "save accepted an invalid lineage or changed the design directory"
+    fi
+
+    test_case "$tree rejects a branch change through legacy revisions without branch metadata"
+    if (
+        cd "$fixture/project" || exit 1
+        export HOME="$fixture/$tree-legacy-bridge-home" USER=reviewer
+        bridge_dir=$(design_store "$PWD" "$HOME") || exit 1
+        mkdir -p "$bridge_dir" || exit 1
+        newest=r-feature-auth-design-4.md
+        bridge=r-legacy-design-3.md
+        older_bridge=r-legacy-design-2.md
+        oldest=r-feature-auth-design-1.md
+        printf '%s\n' '---' 'branch: feature/auth' "supersedes: $bridge" '---' > "$bridge_dir/$newest"
+        printf '%s\n' '---' "supersedes: $older_bridge" '---' > "$bridge_dir/$bridge"
+        printf '%s\n' '---' "supersedes: $oldest" '---' > "$bridge_dir/$older_bridge"
+        printf '%s\n' '---' 'branch: feature-auth' '---' > "$bridge_dir/$oldest"
+        if DESIGNS_DIR="$bridge_dir" FILENAME="$newest" bash -c "$walk" \
+            > "$HOME/history.out" 2> "$HOME/history.err"; then exit 1; fi
+        if bash -c "$drift" > "$HOME/drift.out" 2> "$HOME/drift.err"; then exit 1; fi
+        if SUPERSEDES="$bridge" bash -c "$save" > "$HOME/save.out" 2> "$HOME/save.err"; then exit 1; fi
+        for operation in history drift save; do
+            [[ ! -s "$HOME/$operation.out" ]] || exit 1
+            grep -Fq 'different branches' "$HOME/$operation.err" || exit 1
+            grep -Fq "$oldest" "$HOME/$operation.err" || exit 1
+        done
+        [[ $(find "$bridge_dir" -type f | wc -l) -eq 4 ]] || exit 1
+        printf '%s\n' '---' 'branch: feature/auth' '---' > "$bridge_dir/$oldest"
+        history=$(DESIGNS_DIR="$bridge_dir" FILENAME="$newest" bash -c "$walk") || exit 1
+        [[ "$history" == "$newest"$'\n'"$bridge"$'\n'"$older_bridge"$'\n'"$oldest" ]] || exit 1
+        [[ $(bash -c "$drift") == "$newest" ]]
+    ); then
+        test_pass
+    else
+        test_fail "legacy metadata hid a branch change or blocked valid same-branch history"
+    fi
+
     test_case "$tree reads only same-branch design context in newest-first order"
     if discovered=$(cd "$fixture/project" &&
         HOME="$fixture/home" bash -c "$lookup"$'\n'"$discovery"$'\nprintf "%s" "${DESIGN_CONTEXT:-}"') &&
@@ -557,7 +631,7 @@ sys.exit(result.returncode)
         test_fail "expected an incomplete revision diagnostic and no candidates"
     fi
 
-    for case_name in missing-predecessor cycle duplicate-link; do
+    for case_name in missing-predecessor cycle duplicate-link cross-branch; do
         test_case "$tree drift check stops for a $case_name"
         chain_home="$fixture/$tree-drift-$case_name"
         chain_dir=$(design_store "$fixture/project" "$chain_home")
@@ -576,6 +650,11 @@ sys.exit(result.returncode)
             duplicate-link)
                 printf '%s\n' '---' 'supersedes:' 'supersedes:' '---' > "$chain_dir/r-a-design-1.md"
                 expected='multiple supersedes fields'
+                ;;
+            cross-branch)
+                printf '%s\n' '---' 'branch: feature/auth' 'supersedes: r-feature-auth-design-1.md' '---' > "$chain_dir/r-a-design-1.md"
+                printf '%s\n' '---' 'branch: feature-auth' '---' > "$chain_dir/r-feature-auth-design-1.md"
+                expected='different branches'
                 ;;
         esac
         if (cd "$fixture/project" && HOME="$chain_home" bash -c "$drift") \
