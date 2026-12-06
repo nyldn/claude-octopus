@@ -105,8 +105,8 @@ done
 # Step 5 must fail in a plain shell before the workflow launches workers.
 for skill in "${SKILL_FILES[@]}"; do
     gate="$TEST_TMP_DIR/instructions-gate.sh"
-    awk '/^# Count WPs from wbs.json$/{grab=1} grab && /^```$/{exit} grab' "$skill" > "$gate"
-    for state in missing-wbs malformed-wbs empty-packages missing-instructions missing-launch complete; do
+    awk '/^# Read the declared IDs so gaps in numbering do not change which workers are checked\.$/{grab=1} grab && /^```$/{exit} grab' "$skill" > "$gate"
+    for state in missing-wbs malformed-wbs empty-packages missing-instructions missing-launch complete sparse-complete sparse-missing-launch; do
         test_case "${skill#"$PROJECT_ROOT"/} instruction validation with $state"
         fixture="$TEST_TMP_DIR/instructions-$state"
         parallel="$fixture/.octo/parallel"
@@ -122,6 +122,16 @@ for skill in "${SKILL_FILES[@]}"; do
             missing-instructions) rm "$parallel/WP-2/instructions.md" ;;
             missing-launch) rm "$parallel/WP-2/launch.sh" ;;
             complete) expected=0 ;;
+            sparse-complete|sparse-missing-launch)
+                printf '%s\n' '{"work_packages":[{"id":"WP-4"},{"id":"WP-1"}]}' > "$parallel/wbs.json"
+                mkdir -p "$parallel/WP-4"
+                touch "$parallel/WP-4/instructions.md"
+                if [[ "$state" == sparse-complete ]]; then
+                    touch "$parallel/WP-4/launch.sh"
+                    rm "$parallel/WP-2/launch.sh"
+                    expected=0
+                fi
+                ;;
         esac
         rc=0
         output="$(cd "$fixture" && bash "$gate" 2>&1)" || rc=$?
