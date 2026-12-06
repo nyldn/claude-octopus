@@ -731,4 +731,64 @@ for index in "${!SKILL_FILES[@]}"; do
     fi
 done
 
+make_stub 'printf "uncommitted\n" > wp.txt; rm "$MARKER_DIR/agent.log"; mkfifo "$MARKER_DIR/agent.log"'
+for index in "${!SKILL_FILES[@]}"; do
+    wp="WP-LOG-FIFO-$index"
+    marker_dir="$TEST_TMP_DIR/$wp"
+    mkdir -p "$marker_dir"
+    printf 'do the thing\n' > "$marker_dir/instructions.md"
+    render_launch "${SKILL_FILES[$index]}" "$FIXTURE" "$wp" "octo/$wp" main "$marker_dir/launch.sh"
+    test_case "${SKILL_FILES[$index]#"$PROJECT_ROOT"/} does not reopen a replaced agent log"
+    rc=0
+    MARKER_DIR="$marker_dir" run_bounded_launcher "$marker_dir/launch.sh" || rc=$?
+    if [[ "$rc" == 0 && -p "$marker_dir/agent.log" && -f "$marker_dir/.done" &&
+          "$(cat "$marker_dir/exit-code")" == 0 &&
+          -f "$TEST_TMP_DIR/.octo-worktree-repo-$wp/wp.txt" ]]; then
+        test_pass
+    else
+        test_fail "expected a completed launcher with a retained checkout, got status $rc"
+    fi
+done
+
+REAL_FIXTURE_GIT="$(command -v git)"
+export REAL_FIXTURE_GIT
+cat > "$STUB_BIN/git" <<'GITSTUB'
+#!/usr/bin/env bash
+if [[ "$1" == worktree && "$2" == remove ]]; then
+    if [[ -e "$MARKER_DIR/.done" ]]; then
+        : > "$MARKER_DIR/premature-cleanup-completion"
+    fi
+    "$REAL_FIXTURE_GIT" "$@" || exit $?
+    if [[ "${OBSTRUCT_AFTER_CLEANUP:-}" == 1 ]]; then
+        mkdir "$MARKER_DIR/.done"
+    fi
+    exit 0
+fi
+exec "$REAL_FIXTURE_GIT" "$@"
+GITSTUB
+chmod +x "$STUB_BIN/git"
+make_stub 'printf "committed\n" > wp.txt; git add wp.txt; git commit --quiet -m "worker commit"'
+for index in "${!SKILL_FILES[@]}"; do
+    for obstruction in 0 1; do
+        wp="WP-CLEANUP-EVIDENCE-$index-$obstruction"
+        marker_dir="$TEST_TMP_DIR/$wp"
+        retained="$TEST_TMP_DIR/.octo-worktree-repo-$wp"
+        test_case "${SKILL_FILES[$index]#"$PROJECT_ROOT"/} completes cleanup before publishing the marker (obstruction=$obstruction)"
+        MARKER_DIR="$marker_dir" OBSTRUCT_AFTER_CLEANUP="$obstruction" \
+            run_package "$wp" "octo/$wp" "$FIXTURE" main "${SKILL_FILES[$index]}"
+        if [[ "$obstruction" == 0 && "$PACKAGE_LAUNCH_STATUS" == 0 &&
+              ! -e "$marker_dir/premature-cleanup-completion" &&
+              -f "$marker_dir/.done" && ! -e "$retained" ]]; then
+            test_pass
+        elif [[ "$obstruction" == 1 && "$PACKAGE_LAUNCH_STATUS" == 1 &&
+                ! -e "$marker_dir/premature-cleanup-completion" &&
+                -d "$marker_dir/.done" && -f "$retained/wp.txt" &&
+                "$(tail -1 "$marker_dir/registry-status")" == failed ]]; then
+            test_pass
+        else
+            test_fail "cleanup exposed an early marker or did not recover its committed checkout"
+        fi
+    done
+done
+
 test_summary

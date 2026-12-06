@@ -402,9 +402,9 @@ cat > ".octo/parallel/WP-N/instructions.md" << 'INSTREOF'
 - If you break existing tests, fix them — do not delete or skip them
 
 ## Committing (MANDATORY if you changed any file)
-- Commit your work to this package's own branch before you finish. The launcher attempts to remove
-  a clean worktree after recording successful completion. Failed packages and uncommitted work
-  retain their worktrees for recovery.
+- Commit your work to this package's own branch before you finish. The launcher can remove a clean
+  worktree after recording its result. Failed packages and uncommitted work retain their worktrees
+  for recovery.
 - Stage explicit paths. Never `git add -A` or `git add .` — the coordination directory and other
   packages' stray files must not enter your commit.
 
@@ -454,7 +454,8 @@ try:
         # Replace a complete record without opening or truncating its target.
         with TemporaryDirectory(prefix=".evidence-", dir=path.parent) as directory:
             staged = Path(directory) / path.name
-            staged.write_text(sys.argv[2] + "\n", encoding="ascii")
+            value = sys.argv[2]
+            staged.write_text(value + "\n" if value else "", encoding="ascii")
             staged.replace(path)
 except OSError as error:
     sys.exit(f"{path}: {error}")
@@ -534,7 +535,11 @@ unset CLAUDECODE
 unset OPENAI_API_KEY AGY_AUTH_TOKEN ANTIGRAVITY_API_KEY OPENROUTER_API_KEY PERPLEXITY_API_KEY
 # No `set -e` around this call: a non-zero claude -p must still record its exit
 # code and .done rather than abort the script before either is written.
-claude -p --plugin-dir "$RESOLVED_PLUGIN_ROOT" < "$SCRIPT_DIR/instructions.md" > "$SCRIPT_DIR/output.md" 2>"$SCRIPT_DIR/agent.log"
+# Use one open log for worker stderr and launcher diagnostics. A worker can
+# replace the path, so the launcher must never reopen it after dispatch.
+write_evidence agent.log || fail "ERROR: cannot prepare the worker log; retained $WORKTREE_DIR"
+exec 3>>"$SCRIPT_DIR/agent.log" || fail "ERROR: cannot open the worker log; retained $WORKTREE_DIR"
+claude -p --plugin-dir "$RESOLVED_PLUGIN_ROOT" < "$SCRIPT_DIR/instructions.md" > "$SCRIPT_DIR/output.md" 2>&3 3>&-
 EXIT_CODE=$?
 # The worker can change branches, detach HEAD or replace the repository. Admit
 # the resulting worktree again before reporting completion or removing it.
@@ -572,27 +577,34 @@ if [[ -x "$REGISTRY" ]]; then
         "$REGISTRY" update "$WP_ID" --status failed --error "Exit code $EXIT_CODE" 2>/dev/null || true
     fi
 fi
-# The timeout summary can read the marker independently of the wave launcher.
-# Publish only after the result is recorded, before optional checkout cleanup.
-write_evidence .done || fail "ERROR: cannot write the completion marker; retained $WORKTREE_DIR"
+if [[ -e "$SCRIPT_DIR/.done" || -L "$SCRIPT_DIR/.done" ]]; then
+    fail "ERROR: completion marker path became occupied; retained $WORKTREE_DIR"
+fi
+CLEANED_WORKTREE=0
 if [[ "$EXIT_CODE" -ne 0 ]]; then
-    printf 'KEPT %s: worker exited with status %s\n' "$WORKTREE_DIR" "$EXIT_CODE" >> "$SCRIPT_DIR/agent.log"
-    exit "$EXIT_CODE"
-fi
-if [[ "$HIDDEN_INDEX" == 1 ]]; then
-    echo "KEPT $WORKTREE_DIR: index flags may hide uncommitted work on $WP_BRANCH" \
-        >> "$SCRIPT_DIR/agent.log"
+    printf 'KEPT %s: worker exited with status %s\n' "$WORKTREE_DIR" "$EXIT_CODE" >&3
+elif [[ "$HIDDEN_INDEX" == 1 ]]; then
+    echo "KEPT $WORKTREE_DIR: index flags may hide uncommitted work on $WP_BRANCH" >&3
 elif [[ -z "$LOCAL_FILES" && "$COMMITS" -gt 0 ]]; then
-    git worktree remove "$WORKTREE_DIR" 2>/dev/null ||
-        printf 'KEPT %s: cleanup failed after the worker committed on %s\n' "$WORKTREE_DIR" "$WP_BRANCH" >> "$SCRIPT_DIR/agent.log"
+    if git worktree remove "$WORKTREE_DIR" 2>/dev/null; then
+        CLEANED_WORKTREE=1
+    else
+        printf 'KEPT %s: cleanup failed after the worker committed on %s\n' "$WORKTREE_DIR" "$WP_BRANCH" >&3
+    fi
 elif [[ -n "$LOCAL_FILES" ]]; then
-    echo "KEPT $WORKTREE_DIR: uncommitted changes or ignored files present on $WP_BRANCH" \
-        >> "$SCRIPT_DIR/agent.log"
+    echo "KEPT $WORKTREE_DIR: uncommitted changes or ignored files present on $WP_BRANCH" >&3
 else
-    echo "KEPT $WORKTREE_DIR: no commits beyond $BASE_REF on $WP_BRANCH" \
-        >> "$SCRIPT_DIR/agent.log"
+    echo "KEPT $WORKTREE_DIR: no commits beyond $BASE_REF on $WP_BRANCH" >&3
 fi
-exit 0
+# Timeout summaries may inspect .done without waiting for the launcher.
+if ! write_evidence .done; then
+    if [[ "$CLEANED_WORKTREE" == 1 ]] &&
+       ! git worktree add "$WORKTREE_DIR" "$WP_BRANCH" >&3 2>&3; then
+        fail "ERROR: cannot write the completion marker or restore the checkout; committed work remains on $WP_BRANCH"
+    fi
+    fail "ERROR: cannot write the completion marker; retained $WORKTREE_DIR"
+fi
+exit "$EXIT_CODE"
 LAUNCHEOF
 
 chmod +x ".octo/parallel/WP-N/launch.sh"
@@ -605,9 +617,11 @@ package and wave, never a moving ref such as `origin/<trunk>`.
 
 **Worktree fallback:** if Git cannot create the worktree, the launcher exits with a nonzero
 status and records failure evidence when it can. A worker keeps its worktree if it fails or if
-completion evidence cannot be written. Only after recording successful completion does the launcher
-attempt to remove a clean, committed worktree. Cleanup failures are logged in `agent.log`.
-Worktrees with uncommitted changes or ignored files are also kept.
+result evidence cannot be written. The launcher can remove a clean, committed worktree before
+publishing its completion marker. If marker publication fails after removal, it tries to restore
+the checkout from the package branch. If restoration fails, the branch still holds the commits.
+Cleanup failures are logged in `agent.log`. Worktrees with uncommitted changes or ignored files
+are also kept.
 Worktrees with skip-worktree or assume-unchanged index flags are also retained,
 because Git status can hide local edits or deletions under those flags.
 
