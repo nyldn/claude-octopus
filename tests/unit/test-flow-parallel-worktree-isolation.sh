@@ -27,13 +27,15 @@ SKILL_FILES=(
     "$PROJECT_ROOT/codex-skills/flow-parallel/SKILL.md"
 )
 
+FIXTURE_RUN_ID=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+
 # Run the shipped validation block in a fresh shell for each artifact.
 for skill in "${SKILL_FILES[@]}"; do
     gate="$TEST_TMP_DIR/wbs-gate.sh"
-    awk '/^# Validate WBS was created$/{grab=1} grab && /^```$/{exit} grab' "$skill" > "$gate"
+    awk '/^# Validate WBS was created$/{grab=1} grab && /^```$/{exit} grab' "$skill" | sed "s/<run-id>/$FIXTURE_RUN_ID/g" > "$gate"
     fixture="$TEST_TMP_DIR/wbs"
-    mkdir -p "$fixture/.octo/parallel"
-    wbs="$fixture/.octo/parallel/wbs.json"
+    mkdir -p "$fixture/.octo/parallel/$FIXTURE_RUN_ID"
+    wbs="$fixture/.octo/parallel/$FIXTURE_RUN_ID/wbs.json"
     rm -f "$wbs"
 
     for state in missing malformed invalid-utf8 NaN Infinity -Infinity null missing-packages object-packages \
@@ -128,11 +130,11 @@ done
 # Step 5 must fail in a plain shell before the workflow launches workers.
 for skill in "${SKILL_FILES[@]}"; do
     gate="$TEST_TMP_DIR/instructions-gate.sh"
-    awk '/^# Read the declared IDs so gaps in numbering do not change which workers are checked\.$/{grab=1} grab && /^```$/{exit} grab' "$skill" > "$gate"
+    awk '/^# Read the declared IDs so gaps in numbering do not change which workers are checked\.$/{grab=1} grab && /^```$/{exit} grab' "$skill" | sed "s/<run-id>/$FIXTURE_RUN_ID/g" > "$gate"
     for state in missing-wbs malformed-wbs empty-packages missing-instructions missing-launch complete sparse-complete sparse-missing-launch; do
         test_case "${skill#"$PROJECT_ROOT"/} instruction validation with $state"
         fixture="$TEST_TMP_DIR/instructions-$state"
-        parallel="$fixture/.octo/parallel"
+        parallel="$fixture/.octo/parallel/$FIXTURE_RUN_ID"
         mkdir -p "$parallel/WP-1" "$parallel/WP-2"
         printf '%s\n' '{"work_packages":[{"id":"WP-1"},{"id":"WP-2"}]}' > "$parallel/wbs.json"
         touch "$parallel/WP-1/instructions.md" "$parallel/WP-1/launch.sh"
@@ -168,14 +170,12 @@ for skill in "${SKILL_FILES[@]}"; do
     done
 done
 
-FIXTURE_RUN_ID=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
-
 # The launch template lives in a fenced heredoc inside the skill. Render it the
 # way the orchestrator does rather than re-stating it here, so the test tracks
 # the shipped text.
 extract_launch_template() {
     # Read the authored heredoc so the test exercises the shipped launcher.
-    awk '/^cat > "\.octo\/parallel\/WP-N\/launch\.sh" << .LAUNCHEOF.$/ {grab=1; next}
+    awk '/^cat > "[^"]+\/WP-N\/launch\.sh" << .LAUNCHEOF.$/ {grab=1; next}
          grab && /^LAUNCHEOF$/ {exit}
          grab {print}' "$1"
 }
@@ -897,5 +897,104 @@ for index in "${!SKILL_FILES[@]}"; do
         test_fail "first run/retry status $first_rc, new run status $second_rc or checkout reused"
     fi
 done
+
+
+test_case "overlapping Parallel runs preserve separate WBS, worker evidence, and registry entries"
+cp "$PROJECT_ROOT/scripts/agent-registry.sh" "$PLUGIN_DIR/scripts/agent-registry.sh"
+if python3 -I - "$PROJECT_ROOT" "$TEST_TMP_DIR" "$PLUGIN_FIXTURE" <<'PYTHON'
+import json
+import os
+from pathlib import Path
+import re
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+
+root, fixture, plugin = map(Path, sys.argv[1:])
+for host in ('.claude/skills', 'skills', 'codex-skills'):
+    skill = (root / host / 'flow-parallel/SKILL.md').read_text()
+    setup = re.search(r'^# Create parallel coordination directory\n.*?^WBSEOF$', skill, re.M | re.S)[0]
+    template = re.search(r'^cat > "[^"\n]+/WP-N/launch.sh" << \'LAUNCHEOF\'\n(.*?)^LAUNCHEOF$',
+                         skill, re.M | re.S)[1]
+    with tempfile.TemporaryDirectory(dir=fixture) as scratch:
+        top = Path(scratch)
+        project = top / 'project'
+        project.mkdir()
+        env = dict(os.environ, CLAUDE_PLUGIN_ROOT=str(plugin), CODEX_PLUGIN_ROOT=str(plugin),
+                   PATH=f"{top}:{os.environ['PATH']}", HOME=str(top / 'operator'))
+        subprocess.run(['git', 'init', '-qb', 'main', str(project)], check=True)
+        subprocess.run(['git', '-C', str(project), '-c', 'user.name=test', '-c', 'user.email=test@example.com',
+                        'commit', '--allow-empty', '-qm', 'seed'], check=True)
+        base = subprocess.check_output(['git', '-C', str(project), 'rev-parse', 'HEAD'], text=True).strip()
+        stub = top / 'claude'
+        stub.write_text("""#!/bin/bash
+read -r label
+printf '%s\n' "$label"
+if [[ "$label" == first ]]; then
+  touch "$FIXTURE_GATE"
+  while [[ ! -e "$FIXTURE_GATE.release" ]]; do sleep .03; done
+fi
+""")
+        stub.chmod(0o755)
+        gate = top / 'ready'
+        env['FIXTURE_GATE'] = str(gate)
+
+        runs = []
+        for label in ('first', 'second'):
+            output = subprocess.check_output(['bash', '-c', setup], env=env, cwd=project, text=True)
+            run_id = re.search(r'^RUN_ID=([0-9a-f]{32})$', output, re.M)[1]
+            directory = project / '.octo/parallel' / run_id
+            wbs = directory / 'wbs.json'
+            plan = json.loads(wbs.read_text().replace('<run-id>', run_id))
+            plan['task'] = label
+            wbs.write_text(json.dumps(plan))
+            package = directory / 'WP-1'
+            package.mkdir()
+            (package / 'instructions.md').write_text(label + '\n')
+            launch = template.replace('<absolute-project-root-path>', str(project))
+            launch = launch.replace('<wp-branch-name>', f'octo/parallel/{run_id}/WP-1')
+            launch = launch.replace('<run-id>', run_id).replace('<base-ref>', base)
+            launch = launch.replace('WP_ID="WP-N"', 'WP_ID="WP-1"')
+            (package / 'launch.sh').write_text(launch)
+            runs.append((run_id, wbs, package))
+
+        first_id, first_plan, first_package = runs[0]
+        second_id, second_plan, second_package = runs[1]
+        first_launch = ['bash', str(first_package / 'launch.sh')]
+        with subprocess.Popen(first_launch, env=env, start_new_session=True,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as first:
+            try:
+                deadline = time.monotonic() + 5
+                while not gate.exists() and first.poll() is None and time.monotonic() < deadline:
+                    time.sleep(.03)
+                assert gate.exists(), (host, first.poll())
+                duplicate = subprocess.run(first_launch, env=env, capture_output=True, text=True, timeout=5)
+                assert duplicate.returncode and 'already has an active launcher' in duplicate.stderr, duplicate
+                second = subprocess.run(['bash', str(second_package / 'launch.sh')], env=env,
+                                        capture_output=True, text=True, timeout=5)
+                assert second.returncode == 0, second.stderr
+                assert not (first_package / '.done').exists()
+                assert (first_package / 'output.md').read_text() == 'first\n'
+                assert (second_package / 'output.md').read_text() == 'second\n'
+                Path(str(gate) + '.release').touch()
+                assert first.wait(timeout=5) == 0
+            finally:
+                if first.poll() is None:
+                    os.killpg(first.pid, signal.SIGKILL)
+                    first.wait()
+
+        assert json.loads(first_plan.read_text())['task'] == 'first'
+        assert json.loads(second_plan.read_text())['task'] == 'second'
+        for _, _, package in runs:
+            assert (package / '.done').is_file() and (package / 'exit-code').read_text() == '0\n'
+        registry = subprocess.check_output(['bash', str(plugin / 'scripts/agent-registry.sh'), 'list', '--json'],
+                                           cwd=project, env=env, text=True)
+        assert {row['id']: row['status'] for row in json.loads(registry)} == {
+            f'parallel-{first_id}-WP-1': 'done', f'parallel-{second_id}-WP-1': 'done',
+        }
+PYTHON
+then test_pass; else test_fail "Parallel runs shared a coordination path or registry entry"; fi
 
 test_summary

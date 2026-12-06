@@ -30,13 +30,37 @@ BLUE='\033[0;34m'
 CYAN='\033[0;36m'
 NC='\033[0m'
 
-# Initialize registry
-_init() {
-    mkdir -p "$REGISTRY_DIR" "$ARCHIVE_DIR"
+# Keep registry initialization and read/modify/write operations under the
+# same directory lock. The command subshell releases it on every exit.
+_lock_registry() {
+    mkdir -p "$REGISTRY_DIR" "$ARCHIVE_DIR" || return 1
+    exec 9< "$REGISTRY_DIR" || return 1
+    python3 -I - <<'LOCK'
+import fcntl
+import sys
+import time
+
+deadline = time.monotonic() + 10
+while True:
+    try:
+        fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        break
+    except BlockingIOError:
+        if time.monotonic() >= deadline:
+            sys.exit("ERROR: Timed out waiting for the agent registry writer")
+        time.sleep(0.05)
+LOCK
+}
+
+_init_locked() {
     if [[ ! -f "$REGISTRY_FILE" ]]; then
-        echo '{"agents":[],"version":"1.0.0"}' > "$REGISTRY_FILE"
+        _atomic_write "$REGISTRY_FILE" '{"agents":[],"version":"1.0.0"}'
     fi
 }
+
+_init() (
+    _lock_registry && _init_locked
+)
 
 # Atomic JSON write (same pattern as scheduler/store.sh)
 _atomic_write() {
@@ -60,7 +84,7 @@ _atomic_write() {
 }
 
 # Register a new agent
-cmd_register() {
+cmd_register() (
     local id="$1"
     local branch="$2"
     local worktree="${3:-}"
@@ -70,7 +94,7 @@ cmd_register() {
         return 1
     fi
 
-    _init
+    _lock_registry && _init_locked || return 1
 
     local now
     now=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
@@ -110,10 +134,10 @@ cmd_register() {
 
     _atomic_write "$REGISTRY_FILE" "$updated"
     echo "Registered agent: $id (branch: $branch)"
-}
+)
 
 # Update an agent's status
-cmd_update() {
+cmd_update() (
     local id="$1"
     shift
 
@@ -122,7 +146,7 @@ cmd_update() {
         return 1
     fi
 
-    _init
+    _lock_registry && _init_locked || return 1
 
     local status="" pr="" ci="" error=""
     while [[ $# -gt 0 ]]; do
@@ -166,7 +190,7 @@ cmd_update() {
 
     _atomic_write "$REGISTRY_FILE" "$updated"
     echo "Updated agent: $id"
-}
+)
 
 # Get a single agent
 cmd_get() {
@@ -381,8 +405,8 @@ cmd_health() {
 }
 
 # Cleanup completed/failed agents older than N days
-cmd_cleanup() {
-    _init
+cmd_cleanup() (
+    _lock_registry && _init_locked || return 1
 
     local max_age_days=7
     [[ "${1:-}" == "--max-age" ]] && max_age_days="${2:-7}"
@@ -444,7 +468,7 @@ cmd_cleanup() {
             echo "WARNING: Worktree $wt no longer exists"
         fi
     done
-}
+)
 
 # Main dispatcher
 case "${1:-}" in

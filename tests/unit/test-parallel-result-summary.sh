@@ -17,15 +17,18 @@ import tempfile
 
 root = Path(sys.argv[1])
 checks = 0
+run_id = "a" * 32
 for tree in ('.claude/skills', 'skills', 'codex-skills'):
     text = (root / tree / 'flow-parallel/SKILL.md').read_text()
     section = text.split('### STEP 7: Aggregate & Present', 1)[1]
     recipe = re.search(r'```bash\n(.*?)\n```', section, re.S)[1]
     for mode in ('fresh', 'stale', 'missing-exit', 'invalid-json', 'wrong-type', 'missing-wbs',
-                 'missing-done', 'missing-all-done', 'all-success', 'sparse'):
+                 'missing-done', 'missing-all-done', 'all-success', 'sparse', 'legacy', 'unselected'):
         with tempfile.TemporaryDirectory(dir=sys.argv[2]) as temporary:
             project = Path(temporary)
             output = project / '.octo/parallel'
+            if mode != 'legacy':
+                output /= run_id
             output.mkdir(parents=True)
             wbs = output / 'wbs.json'
             wbs.write_text(json.dumps({'work_packages': [{'id': 'WP-1'}, {'id': 'WP-2'}]}))
@@ -59,7 +62,9 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
             if mode == 'stale':
                 env['WP_COUNT'] = '99'
             before = {str(p): p.read_bytes() for p in output.rglob('*') if p.is_file()}
-            result = subprocess.run(['/bin/bash', '-eu', '-c', recipe], cwd=project,
+            selected = 'legacy' if mode == 'legacy' else run_id
+            rendered = recipe if mode == 'unselected' else recipe.replace('<run-id>', selected)
+            result = subprocess.run(['/bin/bash', '-eu', '-c', rendered], cwd=project,
                                     env=env, capture_output=True, text=True, timeout=5)
             if mode in ('missing-done', 'missing-all-done', 'all-success'):
                 assert result.returncode == 0, (tree, mode, result.stderr)
@@ -75,7 +80,7 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                 assert 'WP-1: SUCCESS' in result.stdout, result.stdout
                 assert 'WP-2:' not in result.stdout, result.stdout
                 assert 'Total: 2 | Succeeded: 1 | Failed: 1' in result.stdout, result.stdout
-            elif mode in ('fresh', 'stale', 'missing-exit'):
+            elif mode in ('fresh', 'stale', 'missing-exit', 'legacy'):
                 assert result.returncode == 0, (tree, mode, result.stderr)
                 assert 'WP-1: SUCCESS' in result.stdout, (tree, mode, result.stdout)
                 assert 'WP-2: FAILED' in result.stdout, (tree, mode, result.stdout)

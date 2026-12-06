@@ -17,6 +17,7 @@ import tempfile
 import time
 
 root = Path(sys.argv[1])
+run_id = "a" * 32
 failures = []
 checks = 0
 conflicting_outputs = ('same-wave shared output', 'unordered shared output', 'symlinked shared output')
@@ -32,21 +33,21 @@ sibling_cases = ('launcher failure cancels sibling', 'reported failure cancels s
 for tree in ('.claude/skills', 'skills', 'codex-skills'):
     text = (root / tree / 'flow-parallel/SKILL.md').read_text()
     section = text.split('**Wave-based launch sequence:**', 1)[1]
-    recipe = re.search(r'```bash\n(.*?)\n```', section, re.S)[1]
+    recipe = re.search(r'```bash\n(.*?)\n```', section, re.S)[1].replace('<run-id>', run_id)
     for scenario in ('success', 'failed', 'missing status', 'invalid status',
                      'timeout', 'missing dependency', 'failed dependency',
                      'final failed', 'final missing status', 'final invalid status',
                      *worker_exit_cases, *sibling_cases, *successful_plans[1:], *bad_plans):
         with tempfile.TemporaryDirectory(dir=sys.argv[2]) as temporary:
             project = Path(temporary)
-            parallel = project / '.octo/parallel'
+            parallel = project / '.octo/parallel' / run_id
             binary = project / 'bin'
             binary.mkdir()
             # Preserve the real timeout recipe while advancing only its clock.
             date = binary / 'date'
             date.write_text('''#!/bin/bash
 if [[ "${WAVE_SCENARIO:-}" == "plan replaced after admission" && "$1" == +%H:%M:%S ]]; then
-  printf '{' > .octo/parallel/wbs.json
+  printf '{' > .octo/parallel/"$FIXTURE_RUN_ID"/wbs.json
 fi
 if [[ "$1" == +%s && ( "$WAVE_SCENARIO" == timeout || "$WAVE_SCENARIO" == "late success" ||
                        "$WAVE_SCENARIO" == "worker exits without marker" ) ]]; then
@@ -58,7 +59,7 @@ if [[ "$1" == +%s && ( "$WAVE_SCENARIO" == timeout || "$WAVE_SCENARIO" == "late 
   if [[ "$WAVE_SCENARIO" != timeout ]]; then
     # A marker alone does not prove the launcher exited. Hold the fake clock
     # until the launcher exits, including a launcher that leaves no marker.
-    for pid_file in .octo/parallel/WP-*/pid; do
+    for pid_file in .octo/parallel/"$FIXTURE_RUN_ID"/WP-*/pid; do
       [[ -f "$pid_file" ]] || continue
       read -r pid < "$pid_file" || exit 1
       for ((attempt=0; attempt<400; attempt++)); do
@@ -88,12 +89,12 @@ exec /bin/sleep 0.01
             sleep.chmod(0o755)
             cat = binary / 'cat'
             cat.write_text('''#!/bin/bash
-if [[ "$1" == .octo/parallel/WP-1/exit-code && ! -e "$WAVE_CLOCK.prerequisite-changed" ]]; then
+if [[ "$1" == .octo/parallel/"$FIXTURE_RUN_ID"/WP-1/exit-code && ! -e "$WAVE_CLOCK.prerequisite-changed" ]]; then
   # Return the real terminal code to Wave 1, then change its retained evidence.
   case "${WAVE_SCENARIO:-}" in
     "missing dependency")
       /bin/cat "$@" || exit $?
-      rm -f .octo/parallel/WP-1/.done || exit $?
+      rm -f .octo/parallel/"$FIXTURE_RUN_ID"/WP-1/.done || exit $?
       : > "$WAVE_CLOCK.prerequisite-changed"
       exit
       ;;
@@ -215,7 +216,7 @@ exit 70
                 wbs.write_text(json.dumps(dict(work_packages=[])))
             elif scenario != 'missing WBS':
                 wbs.write_text(json.dumps(dict(work_packages=packages)))
-            env = dict(os.environ, PATH=str(binary) + ':' + os.environ['PATH'],
+            env = dict(os.environ, FIXTURE_RUN_ID=run_id, PATH=str(binary) + ':' + os.environ['PATH'],
                        WAVE_SCENARIO=scenario, WAVE_CLOCK=str(project / 'clock'),
                        CLAUDE_PLUGIN_ROOT=str(project / 'inert-plugin'),
                        CODEX_PLUGIN_ROOT=str(project / 'inert-plugin'))
