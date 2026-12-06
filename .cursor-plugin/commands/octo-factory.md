@@ -152,7 +152,8 @@ case "${FACTORY_COST_APPROVAL:-}" in
     approve-ci) factory_args+=(--ci) ;;
     *) printf '%s\n' 'Factory requires explicit cost approval.' >&2; exit 1 ;;
 esac
-"${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/orchestrate.sh" "${factory_args[@]}"
+OCTOPUS_FACTORY_SHOW_EVIDENCE=true \
+    "${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/orchestrate.sh" "${factory_args[@]}"
 ```
 
 Append optional flags to `factory_args` before dispatch when requested:
@@ -161,10 +162,10 @@ Append optional flags to `factory_args` before dispatch when requested:
 
 ### Step 5: Present Results
 
-After factory completes, read the factory report:
-```bash
-cat .octo/factory/factory-*/factory-report.md
-```
+Use the report and scores printed by the same successful Factory command.
+If the command fails or the evidence is missing, stop before presenting
+a verdict or recording completion.
+
 
 Present to the user:
 1. **Verdict** (PASS/WARN/FAIL) with the composite score

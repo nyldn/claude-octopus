@@ -158,7 +158,7 @@ WBSEOF
 
 **You MUST write actual WBS content** based on your analysis of the compound task. The JSON above is a template — populate it with real decomposition. Template or placeholder WBS produces vague instructions that agents interpret differently, causing duplicate work or missed scope.
 
-**Validation gate: `wbs_generated`** — Verify `.octo/parallel/wbs.json` has a nonempty list of uniquely identified work packages:
+**Validation gate `wbs_generated`** checks that `.octo/parallel/wbs.json` has a nonempty list of uniquely identified work packages. When a package declares dependencies, they must be a list of `WP-N` IDs.
 
 ```bash
 # Validate WBS was created
@@ -186,14 +186,20 @@ packages = document.get("work_packages") if isinstance(document, dict) else None
 if not isinstance(packages, list) or not packages:
     sys.exit("WBS validation: FAILED - work_packages must be a nonempty list")
 
+id_pattern = re.compile(r"WP-[1-9][0-9]*")
 package_ids = set()
 for package in packages:
     package_id = package.get("id") if isinstance(package, dict) else None
-    if not isinstance(package_id, str) or not re.fullmatch(r"WP-[1-9][0-9]*", package_id):
+    if not isinstance(package_id, str) or not id_pattern.fullmatch(package_id):
         sys.exit("WBS validation: FAILED - each work package needs a WP-N ID")
     if package_id in package_ids:
         sys.exit(f"WBS validation: FAILED - duplicate package ID {package_id}")
     package_ids.add(package_id)
+    dependencies = package.get("dependencies", [])
+    if not isinstance(dependencies, list) or any(
+        not isinstance(dep, str) or not id_pattern.fullmatch(dep) for dep in dependencies
+    ):
+        sys.exit(f"WBS validation: FAILED - {package_id} dependencies must be a list of WP-N IDs")
 PY_WBS
 printf '%s\n' 'WBS validation: PASSED'
 ```
@@ -413,9 +419,8 @@ BASE_REF="<base-ref>"
 PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
 REGISTRY=""
 
-# Every exit path must leave exit-code and .done behind, or the orchestrator's
-# monitor loop waits for a marker that never arrives and only the wave timeout
-# ends the run.
+# Leave exit-code and .done behind when handling a worker failure so it can be
+# diagnosed from the retained evidence.
 fail() {
     echo "${1}" >&2
     if [[ -x "$REGISTRY" ]]; then
@@ -557,36 +562,30 @@ because Git status can hide local edits or deletions under those flags.
 **Validation gate: `instructions_written`** — Verify all instruction files exist:
 
 ```bash
-# Count WPs from wbs.json
-if ! wp_count=$(python3 -I - 2>/dev/null <<'PY_WP_COUNT'
-import json
-import sys
-
-with open(".octo/parallel/wbs.json", encoding="utf-8") as wbs_file:
-    wbs = json.load(wbs_file)
-
-packages = wbs.get("work_packages") if isinstance(wbs, dict) else None
-if not isinstance(packages, list) or not packages:
-    sys.exit(1)
-print(len(packages))
-PY_WP_COUNT
-); then
-  printf '%s\n' 'Instruction files validation: FAILED - could not read a nonempty work package list' >&2
+# Read the declared IDs so gaps in numbering do not change which workers are checked.
+if ! package_ids=$(jq -ers '
+  if length == 1 then .[0].work_packages else error("expected one WBS document") end
+  | if type == "array" and length > 0 then map(.id) else error("expected work packages") end
+  | if all(.[]; type == "string" and test("\\AWP-[1-9][0-9]*\\z"))
+       and length == (unique | length)
+    then .[] else error("expected unique WP-N IDs") end
+' .octo/parallel/wbs.json); then
+  printf '%s\n' 'Instruction files validation: FAILED - could not read valid work package IDs' >&2
   exit 1
 fi
 
-# Verify each WP has instructions.md and launch.sh
 missing=0
-for ((i = 1; i <= wp_count; i++)); do
-  if [[ ! -f ".octo/parallel/WP-$i/instructions.md" ]]; then
-    echo "MISSING: .octo/parallel/WP-$i/instructions.md"
-    missing=$((missing + 1))
-  fi
-  if [[ ! -f ".octo/parallel/WP-$i/launch.sh" ]]; then
-    echo "MISSING: .octo/parallel/WP-$i/launch.sh"
-    missing=$((missing + 1))
-  fi
-done
+wp_count=0
+while IFS= read -r package_id; do
+  wp_count=$((wp_count + 1))
+  for file in instructions.md launch.sh; do
+    path=".octo/parallel/$package_id/$file"
+    if [[ ! -f "$path" ]]; then
+      printf 'MISSING: %s\n' "$path"
+      missing=$((missing + 1))
+    fi
+  done
+done <<< "$package_ids"
 
 if [[ "$missing" -eq 0 ]]; then
   echo "Instruction files validation: PASSED ($wp_count work packages)"
@@ -601,7 +600,7 @@ fi
 
 ### STEP 6: Launch & Monitor — Wave-Based Execution (MANDATORY)
 
-Launch work packages in dependency waves. Wave 1 runs first; Wave 2 starts only after Wave 1 completes (with outputs injected); and so on.
+Launch work packages in dependency waves. Wave 1 runs first; Wave 2 starts only after Wave 1 completes (with outputs injected); and so on. Each worker launcher must exit successfully and leave successful completion evidence before the next wave starts.
 
 **If all WPs are in Wave 1** (no dependencies), this behaves identically to the original launch — backward compatible.
 
@@ -688,6 +687,25 @@ WAVEPLAN
 read -r MAX_WAVE <<< "$WAVE_PLAN"
 TIMEOUT=600  # 10 minutes per wave
 
+stop_failed_wave() {
+  local pid
+  local -a stopping=()
+  for pid in "$@"; do
+    if kill -TERM -- "-$pid" 2>/dev/null; then
+      stopping+=("$pid")
+    fi
+  done
+  if [[ "${#stopping[@]}" -gt 0 ]]; then
+    sleep 1
+    for pid in "${stopping[@]}"; do
+      kill -KILL -- "-$pid" 2>/dev/null || true
+    done
+  fi
+  for pid in "$@"; do
+    wait "$pid" 2>/dev/null || true
+  done
+}
+
 echo "Executing $MAX_WAVE wave(s)..."
 
 for ((WAVE=1; WAVE<=MAX_WAVE; WAVE++)); do
@@ -733,13 +751,23 @@ for ((WAVE=1; WAVE<=MAX_WAVE; WAVE++)); do
 
   # Launch WPs in this wave with 12s stagger
   WAVE_COUNT=0
+  WAVE_IDS=()
+  WAVE_PIDS=()
+  # Job control gives each background launcher its own process group, so a
+  # failed wave can stop the launcher and its provider together.
+  set -m || exit 1
   for WP_ID in $WAVE_WPS; do
     WP_NUM="${WP_ID#WP-}"
     echo "Launching $WP_ID at $(date '+%H:%M:%S')..."
     # Clear before background launch, so the monitor cannot see a stale result.
-    rm -f ".octo/parallel/$WP_ID/.done" ".octo/parallel/$WP_ID/exit-code" || exit 1
+    if ! rm -f ".octo/parallel/$WP_ID/.done" ".octo/parallel/$WP_ID/exit-code"; then
+      stop_failed_wave "${WAVE_PIDS[@]}"
+      exit 1
+    fi
     bash ".octo/parallel/$WP_ID/launch.sh" &
     WP_PID=$!
+    WAVE_IDS+=("$WP_ID")
+    WAVE_PIDS+=("$WP_PID")
     echo "$WP_PID" > ".octo/parallel/$WP_ID/pid"
     echo "  $WP_ID launched (PID: $WP_PID)"
     WAVE_COUNT=$((WAVE_COUNT + 1))
@@ -751,6 +779,7 @@ for ((WAVE=1; WAVE<=MAX_WAVE; WAVE++)); do
       sleep 12
     fi
   done
+  set +m
 
   # Monitor this wave
   START_TIME=$(date +%s)
@@ -760,11 +789,30 @@ for ((WAVE=1; WAVE<=MAX_WAVE; WAVE++)); do
   echo "Monitoring Wave $WAVE ($WAVE_TOTAL WPs, timeout: ${TIMEOUT}s)..."
 
   while [[ "$COMPLETED" -lt "$WAVE_TOTAL" ]]; do
-    COMPLETED=0
-    for WP_ID in $WAVE_WPS; do
-      if [[ -f ".octo/parallel/$WP_ID/.done" ]]; then
-        COMPLETED=$((COMPLETED + 1))
+    # Keep the owned child identities in this shell. The PID files are for diagnostics.
+    for WP_INDEX in "${!WAVE_PIDS[@]}"; do
+      WP_ID="${WAVE_IDS[WP_INDEX]}"
+      WP_PID="${WAVE_PIDS[WP_INDEX]}"
+      if kill -0 "$WP_PID" 2>/dev/null; then
+        continue
       fi
+      launcher_status=0
+      wait "$WP_PID" || launcher_status=$?
+      if [[ "$launcher_status" -ne 0 || ! -f ".octo/parallel/$WP_ID/.done" ]]; then
+        printf 'Wave %s failed: %s launcher exited with status %s without a successful completion. Inspect its retained evidence before retrying.\n' \
+          "$WAVE" "$WP_ID" "$launcher_status" >&2
+        stop_failed_wave "${WAVE_PIDS[@]}"
+        exit 1
+      fi
+      # A completion marker proves termination. Check the reported result
+      # before waiting for other workers in the same wave.
+      if [[ "$(cat ".octo/parallel/$WP_ID/exit-code" 2>/dev/null)" != 0 ]]; then
+        echo "Wave $WAVE failed: $WP_ID has no successful exit status. Inspect its retained evidence before retrying." >&2
+        stop_failed_wave "${WAVE_PIDS[@]}"
+        exit 1
+      fi
+      unset 'WAVE_PIDS[WP_INDEX]'
+      COMPLETED=$((COMPLETED + 1))
     done
 
     ELAPSED=$(( $(date +%s) - START_TIME ))
@@ -785,14 +833,6 @@ for ((WAVE=1; WAVE<=MAX_WAVE; WAVE++)); do
     fi
   done
 
-  # A .done marker means termination, not success. Missing or invalid status
-  # must also stop the next wave rather than becoming a successful prerequisite.
-  for WP_ID in $WAVE_WPS; do
-    if [[ "$(cat ".octo/parallel/$WP_ID/exit-code" 2>/dev/null)" != 0 ]]; then
-      echo "Wave $WAVE failed: $WP_ID has no successful exit status. Inspect its retained evidence before retrying." >&2
-      exit 1
-    fi
-  done
   echo "Wave $WAVE complete: $COMPLETED/$WAVE_TOTAL succeeded."
 done
 
@@ -802,7 +842,7 @@ echo "All waves executed."
 
 **Validation gate: `processes_launched`** — Verify PID files exist for all WPs.
 
-**IMPORTANT:** The launch and monitor commands above should be run via the native shell command tool. You may need to combine them or run the monitor as a separate polling step. The monitor loop will block until each wave completes or times out.
+**IMPORTANT:** Run the complete wave sequence in one Bash invocation. The shell that starts the workers must monitor them and collect their exit statuses. The monitor loop will block until each wave completes or times out.
 
 **DO NOT PROCEED TO STEP 7 until all waves complete.**
 
@@ -814,23 +854,22 @@ After all work packages complete (or timeout), aggregate results.
 **Read all outputs and exit codes:**
 
 ```bash
-# Restore the count in this shell, rather than relying on launch-time locals.
-WP_COUNT=$(python3 -I -c '
-import json
-with open(".octo/parallel/wbs.json", encoding="utf-8") as stream:
-    packages = json.load(stream)["work_packages"]
-if not isinstance(packages, list) or not packages:
-    raise SystemExit("Cannot summarize results: work_packages must be a nonempty list")
-print(len(packages))
-') || exit 1
+# Read the declared IDs in this shell before reading any worker results.
+package_ids=$(jq -ers '
+  if length == 1 then .[0].work_packages else error("expected one WBS document") end
+  | if type == "array" and length > 0 then map(.id) else error("expected work packages") end
+  | if all(.[]; type == "string" and test("\\AWP-[1-9][0-9]*\\z"))
+       and length == (unique | length)
+    then .[] else error("expected unique WP-N IDs") end
+' .octo/parallel/wbs.json) || exit 1
 echo "=== WORK PACKAGE RESULTS ==="
 echo ""
 
 FAILED=0
 SUCCEEDED=0
 
-for i in $(seq 1 "$WP_COUNT"); do
-  WP_DIR=".octo/parallel/WP-$i"
+while IFS= read -r package_id; do
+  WP_DIR=".octo/parallel/$package_id"
 
   if [[ -f "$WP_DIR/.done" && -f "$WP_DIR/exit-code" ]]; then
     EXIT_CODE=$(cat "$WP_DIR/exit-code")
@@ -846,7 +885,7 @@ for i in $(seq 1 "$WP_COUNT"); do
     FAILED=$((FAILED + 1))
   fi
 
-  echo "WP-$i: $STATUS"
+  printf '%s: %s\n' "$package_id" "$STATUS"
 
   if [[ -f "$WP_DIR/output.md" ]]; then
     OUTPUT_SIZE=$(wc -c < "$WP_DIR/output.md" | tr -d ' ')
@@ -856,10 +895,10 @@ for i in $(seq 1 "$WP_COUNT"); do
   fi
 
   echo ""
-done
+done <<< "$package_ids"
 
 echo "=== SUMMARY ==="
-echo "Total: $WP_COUNT | Succeeded: $SUCCEEDED | Failed: $FAILED"
+echo "Total: $((SUCCEEDED + FAILED)) | Succeeded: $SUCCEEDED | Failed: $FAILED"
 ```
 
 **Then read each output.md** using the Read tool and **review quality before declaring success:**

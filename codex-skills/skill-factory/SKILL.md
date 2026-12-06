@@ -134,7 +134,8 @@ case "${FACTORY_COST_APPROVAL:-}" in
     approve-ci) factory_args+=(--ci) ;;
     *) printf '%s\n' 'Factory requires explicit cost approval.' >&2; exit 1 ;;
 esac
-"${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/orchestrate.sh" "${factory_args[@]}"
+OCTOPUS_FACTORY_SHOW_EVIDENCE=true \
+    "${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/orchestrate.sh" "${factory_args[@]}"
 ```
 
 If the command exits nonzero, report the error, show logs from
@@ -155,15 +156,11 @@ After cost approval, PROHIBITED from:
 </HARD-GATE>
 
 ### STEP 6: Verify Factory Report (MANDATORY — Validation Gate)
-```bash
-REPORT_FILE=$(find .octo/factory -name "factory-report.md" -mmin -60 2>/dev/null | sort -r | head -1)
-if [[ -z "$REPORT_FILE" ]]; then
-    echo "ERROR: Factory report not found"
-    exit 1
-fi
-cat "$REPORT_FILE"
-```
-If validation fails: report error, show logs from `~/.claude-octopus/logs/`, DO NOT proceed, DO NOT substitute.
+
+Use the report and scores printed by the same successful Factory command.
+If the command fails or the evidence is missing, stop before presenting
+a verdict or recording completion.
+
 
 Factory requires at least two structured generated scenarios so implementation
 has a visible case and evaluation has an independent holdout. Missing or empty
@@ -172,14 +169,7 @@ evaluation failures, including on retries, instead of presenting a successful ru
 A provider response must contain a score from 0 to 1 or usable scenario verdicts;
 empty, diagnostic-only or malformed responses do not establish an evaluation.
 
-### STEP 7: Read Scores and Present Results (MANDATORY)
-```bash
-SCORES_FILE=$(find .octo/factory -name "satisfaction-scores.json" -mmin -60 2>/dev/null | sort -r | head -1)
-if [[ -n "$SCORES_FILE" ]]; then
-    cat "$SCORES_FILE"
-fi
-```
-
+### STEP 7: Present This Run’s Results (MANDATORY)
 Present to user:
 1. **Verdict** with emoji (PASS/WARN/FAIL)
 2. **Composite score** vs satisfaction target
@@ -214,7 +204,6 @@ Providers: Codex | Antigravity | Claude
 - Step 4 (State): Failure → continue without state
 - Step 5 (orchestrate.sh): Show bash error, check logs — DO NOT substitute
 - Step 6 (Report): Missing → show logs, DO NOT proceed
-- Step 7 (Scores): Missing JSON → extract from report markdown
 - Step 8 (State): Failure → skip state update, still present results
 
 ## Prohibited Actions
