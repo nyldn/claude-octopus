@@ -271,6 +271,7 @@ _factory_nqs_scorecard() {
 from datetime import datetime, timezone
 from decimal import Decimal
 import json
+import re
 import sys
 
 dimensions = {
@@ -289,6 +290,13 @@ def unique_keys(pairs):
 
 try:
     raw = sys.stdin.read().strip()
+    first, _, remainder = raw.partition("\n")
+    payload, _, last = remainder.rpartition("\n")
+    # External CLI output carries an untrusted envelope. Remove only its
+    # outer boundary, then validate the complete payload as a scorecard.
+    if (last == "</external-cli-output>"
+            and re.fullmatch(r"<external-cli-output(?: [^>]*)?>", first.rstrip("\r"))):
+        raw = payload.strip()
     if raw.startswith(("```json\n", "```\n")) and raw.endswith("\n```"):
         raw = raw.split("\n", 1)[1][:-4]
     scores = json.loads(raw, object_pairs_hook=unique_keys, parse_float=Decimal, parse_int=Decimal)

@@ -592,9 +592,15 @@ if (
 ); then test_pass; else test_fail "Factory continued to parsing after directory creation failed"; fi
 
 
-for nqs_case in failed-provider partial duplicate out-of-range boolean invalid-json all-invalid     integer-score fenced-score warn-score low-score evidence-failure; do
+nqs_cases=(
+    failed-provider partial duplicate out-of-range boolean invalid-json all-invalid
+    wrapped-fallback nested-wrapper malformed-wrapper
+    integer-score fenced-score warn-score low-score evidence-failure
+)
+for nqs_case in "${nqs_cases[@]}"; do
     test_case "Factory admits only successful complete NQS evidence: $nqs_case"
     if (
+        source "$PROJECT_ROOT/scripts/lib/validation.sh"
         source "$PROJECT_ROOT/scripts/lib/factory-spec.sh"
         mkdir -p "$TEST_TMP_DIR/nqs-$nqs_case"
         cd "$TEST_TMP_DIR/nqs-$nqs_case" || exit 1
@@ -611,11 +617,22 @@ for nqs_case in failed-provider partial duplicate out-of-range boolean invalid-j
             if [[ "$nqs_case" == all-invalid ]]; then
                 printf '{"unknown":1.0}\n'
             elif [[ "$1" == agy ]]; then
-                scorecard 0.85 | jq -c .
+                case "$nqs_case" in
+                    wrapped-fallback) OCTOPUS_SECURITY_V870=true wrap_cli_output agy "$(scorecard 0.85)" ;;
+                    nested-wrapper)
+                        local wrapped
+                        wrapped=$(OCTOPUS_SECURITY_V870=true wrap_cli_output agy "$(scorecard 0.85)")
+                        OCTOPUS_SECURITY_V870=true wrap_cli_output agy "$wrapped"
+                        ;;
+                    malformed-wrapper)
+                        OCTOPUS_SECURITY_V870=true wrap_cli_output agy "$(scorecard 0.85)" | sed '1s/^/prefix /'
+                        ;;
+                    *) scorecard 0.85 | jq -c . ;;
+                esac
             else
                 case "$nqs_case" in
                     failed-provider) scorecard 1 | jq -c .; return 42 ;;
-                    partial) printf '{"completeness":1.0}\n' ;;
+                    partial|wrapped-fallback|nested-wrapper|malformed-wrapper) printf '{"completeness":1.0}\n' ;;
                     duplicate) scorecard 1 | jq -c . | sed 's/^{"completeness":1,/{"completeness":0.0,"completeness":1.0,/' ;;
                     out-of-range) scorecard 1.1 | jq -c . ;;
                     boolean) scorecard true | jq -c . ;;
@@ -640,7 +657,7 @@ for nqs_case in failed-provider partial duplicate out-of-range boolean invalid-j
         fi
         result=$(score_nlspec_quality spec.md . 2> errors) || exit 1
         case "$nqs_case" in
-            all-invalid)
+            all-invalid|nested-wrapper|malformed-wrapper)
                 [[ "$result" == '0|FAIL' && ! -e nqs-scores.json &&
                    "$(cat providers)" == $'claude-sonnet\nagy' ]]
                 exit $?
