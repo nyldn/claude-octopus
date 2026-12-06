@@ -266,7 +266,7 @@ if [ -n "${BASH_VERSION:-}" ]; then eval "$(cat)"; else env "OCTO_ALLOWED_PROVID
     variant_dir="$(mktemp -d "${TMPDIR:-/tmp}/octo-design-variants.XXXXXX")" || exit 1
     trap 'rm -rf -- "$variant_dir"' EXIT
     cancel_design_seats() {
-        local exit_status="$1" pid
+        local exit_status="${1}" pid
         trap '' INT TERM
         # This subshell owns only the provider jobs. Use Bash's job table so
         # an interruption between starting a job and recording $! is covered.
@@ -387,7 +387,7 @@ if [ -n "${BASH_VERSION:-}" ]; then eval "$(cat)"; else env "OCTO_ALLOWED_PROVID
     critique_dir="$(mktemp -d "${TMPDIR:-/tmp}/octo-design-critique.XXXXXX")" || exit 1
     trap 'rm -rf -- "$critique_dir"' EXIT
     cancel_design_seats() {
-        local exit_status="$1" pid
+        local exit_status="${1}" pid
         trap '' INT TERM
         # This subshell owns only the provider jobs. Use Bash's job table so
         # an interruption between starting a job and recording $! is covered.
