@@ -166,7 +166,7 @@ WBSEOF
 
 **You MUST write actual WBS content** based on your analysis of the compound task. The JSON above is a template — populate it with real decomposition. Template or placeholder WBS produces vague instructions that agents interpret differently, causing duplicate work or missed scope.
 
-**Validation gate: `wbs_generated`** — Verify `.octo/parallel/wbs.json` has a nonempty list of uniquely identified work packages:
+**Validation gate `wbs_generated`** checks that `.octo/parallel/wbs.json` has a nonempty list of uniquely identified work packages. When a package declares dependencies, they must be a list of `WP-N` IDs.
 
 ```bash
 # Validate WBS was created
@@ -194,14 +194,20 @@ packages = document.get("work_packages") if isinstance(document, dict) else None
 if not isinstance(packages, list) or not packages:
     sys.exit("WBS validation: FAILED - work_packages must be a nonempty list")
 
+id_pattern = re.compile(r"WP-[1-9][0-9]*")
 package_ids = set()
 for package in packages:
     package_id = package.get("id") if isinstance(package, dict) else None
-    if not isinstance(package_id, str) or not re.fullmatch(r"WP-[1-9][0-9]*", package_id):
+    if not isinstance(package_id, str) or not id_pattern.fullmatch(package_id):
         sys.exit("WBS validation: FAILED - each work package needs a WP-N ID")
     if package_id in package_ids:
         sys.exit(f"WBS validation: FAILED - duplicate package ID {package_id}")
     package_ids.add(package_id)
+    dependencies = package.get("dependencies", [])
+    if not isinstance(dependencies, list) or any(
+        not isinstance(dep, str) or not id_pattern.fullmatch(dep) for dep in dependencies
+    ):
+        sys.exit(f"WBS validation: FAILED - {package_id} dependencies must be a list of WP-N IDs")
 PY_WBS
 printf '%s\n' 'WBS validation: PASSED'
 ```
