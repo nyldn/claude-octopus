@@ -39,6 +39,17 @@ feature_workflow_stage_policy_reference() {
     return 1
 }
 
+feature_workflow_project_root() {
+    local root="${PROJECT_ROOT:-$PWD}"
+    root="$(git -C "$root" rev-parse --show-toplevel 2>/dev/null || printf '%s' "$root")"
+    (cd -- "$root" && pwd -P)
+}
+
+feature_workflow_resume_project_root() (
+    CDPATH='' cd -- "${PROJECT_ROOT:-$PWD}" || return 1
+    bash "${_octo_feature_lib}/../octo-state.sh" project_root
+)
+
 feature_workflow_begin() {
     local phase="${1:-}" name="${2:-feature}" create="${3:-false}" root selection policy_tmp=""
     local state_dir="${OCTOPUS_WORKFLOW_STATE_DIR:-}" runtime_dir="${FEATURE_RUNTIME_DIR:-}" tag selection_file
@@ -57,9 +68,7 @@ feature_workflow_begin() {
         FEATURE_TASK_CONTRACT FEATURE_TASK_HISTORY_COMPLETION FEATURE_RESUME_BASELINE
     [[ "${DRY_RUN:-false}" != true ]] || return 0
     command -v python3 >/dev/null 2>&1 && command -v jq >/dev/null 2>&1 || return 0
-    root="${PROJECT_ROOT:-$PWD}"
-    root="$(git -C "$root" rev-parse --show-toplevel 2>/dev/null || printf '%s' "$root")"
-    root="$(cd "$root" && pwd -P)" || return 0
+    root="$(feature_workflow_project_root)" || return 0
     if [[ -n "$bound_root" && "$bound_root" != "$root" && ! "$bound_root" -ef "$root" ]]; then
         # Reject both the prior state directory and paths into its runtime override.
         if [[ -n "$state_dir" ]] && {
@@ -211,19 +220,31 @@ feature_workflow_policy_passages() {
 }
 
 feature_workflow_prompt() {
-    local phase="${1:-}" prompt="${2:-}" context=""
-    if [[ "$prompt" == *'[Octopus bound feature context]'* ]]; then
+    local phase="${1:-}" prompt="${2:-}" context="" recovery='{}'
+    if [[ -z "${_octo_resume_spec_path:-}" && "$prompt" == *'[Octopus bound feature context]'* ]]; then
         printf '%s' "$prompt"
         return 0
     fi
     context="$(feature_workflow_policy_passages)" || context=""
     if [[ "${FEATURE_ACTIVE:-false}" == true ]]; then
-        local recovery
-        recovery="$(feature_contract_resume "$FEATURE_SOURCE_ROOT" "${FEATURE_SELECTED:-${FEATURE_SPEC_PATH:-}}")" || recovery='{}'
+        local -a selection=(--layout legacy)
+        if [[ -n "${_octo_resume_spec_path:-}" ]]; then
+            selection=(--explicit "$FEATURE_SPEC_PATH")
+        elif [[ -n "${FEATURE_SELECTED:-}" ]]; then
+            selection=(--explicit "$FEATURE_SELECTED")
+        fi
+        recovery="$(feature_contract resume --root "$FEATURE_SOURCE_ROOT" "${selection[@]}")" || recovery='{}'
+    fi
+    if [[ -n "${_octo_resume_spec_path:-}" ]] &&
+        ! jq -e --arg path "$_octo_resume_spec_path" '.artifacts.spec.path == $path' <<< "$recovery" >/dev/null; then
+        feature_workflow_warning 'the recovered specification is no longer available; retry Resume'
+        return 1
+    fi
+    if [[ "${FEATURE_ACTIVE:-false}" == true ]]; then
         context="${context}
 Feature: ${FEATURE_SELECTED:-root spec.md}
 Feature identity: ${FEATURE_ID:-unknown}
-$(jq -r '.artifacts | to_entries[]? | "Artifact " + .key + " path: " + .value.path + "\nSHA256: " + .value.digest + "\n" + ([.value.text | split("\n") | to_entries[] | ((.key+1)|tostring) + ": " + .value] | join("\n"))' <<< "$recovery")"
+$(jq -r '(.artifacts // {}) | to_entries[] | "Artifact " + .key + " path: " + .value.path + "\nSHA256: " + .value.digest + "\n" + ([.value.text | split("\n") | to_entries[] | ((.key+1)|tostring) + ": " + .value] | join("\n"))' <<< "$recovery")"
     fi
     [[ -n "$context" ]] || { printf '%s' "$prompt"; return 0; }
     if declare -F sanitize_external_content >/dev/null 2>&1; then
@@ -499,31 +520,38 @@ feature_workflow_analysis_completed() {
     rm -f "$update"
 }
 
+feature_workflow_resume_target() {
+    case "${1:-}" in
+        ''|/*|specs/*|*.md) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
 # Recover repository artifacts before trying a provider transcript ID.
 feature_workflow_resume_command() {
-    _feature_resume=false
-    case "${1:-}" in
-        specs/*|*.md) _feature_resume=true ;;
-        '') _feature_resume=true ;;
-    esac
-    if [[ "$_feature_resume" == true ]]; then
-        _portable_resume="$(feature_contract_resume "${PROJECT_ROOT:-$PWD}" "${1:-}")" || _portable_resume='{}'
-        if jq -e '.artifacts.spec != null' <<< "$_portable_resume" >/dev/null 2>&1; then
-            OCTOPUS_FEATURE="$(jq -r '.feature // .artifacts.spec.path' <<< "$_portable_resume")"
-            [[ -n "$OCTOPUS_FEATURE" ]] || OCTOPUS_FEATURE=spec.md
-            export OCTOPUS_FEATURE
-            feature_workflow_begin develop 'Resume repository feature' false || exit 1
-            echo 'Recovered repository feature context. Historical completion needs fresh verification.'
-            if jq -e '.artifacts.plan != null or .artifacts.tasks != null' <<< "$_portable_resume" >/dev/null; then
-                tangle_develop "Resume the pending tasks in ${OCTOPUS_FEATURE}. ${2:-}" "${PROJECT_ROOT}/${FEATURE_SELECTED:+${FEATURE_SELECTED}/}plan.md"
-            else
-                grasp_define "Plan the existing repository specification in ${OCTOPUS_FEATURE}. ${2:-}"
-            fi
-            exit $?
+    local target="${1:-}" root recovery spec_path plan_path
+    feature_workflow_resume_target "$target" || return 0
+    root="$(feature_workflow_resume_project_root)" || exit 1
+    recovery="$(feature_contract_resume "$root" "$target")" || recovery='{}'
+    if spec_path="$(jq -er '.artifacts.spec.path' <<< "$recovery" 2>/dev/null)"; then
+        local _octo_resume_spec_path="$spec_path"
+        export OCTOPUS_FEATURE="$spec_path"
+        feature_workflow_begin develop 'Resume repository feature' false || exit 1
+        echo 'Recovered repository feature context. Historical completion needs fresh verification.'
+        if jq -e '.artifacts.plan != null or .artifacts.tasks != null' <<< "$recovery" >/dev/null; then
+            plan_path="$(jq -r '.artifacts.plan.path // empty' <<< "$recovery")" || exit 1
+            tangle_develop "Resume the pending tasks in ${OCTOPUS_FEATURE}. ${2:-}" "${plan_path:+$root/$plan_path}"
+        else
+            grasp_define "Plan the existing repository specification in ${OCTOPUS_FEATURE}. ${2:-}"
         fi
-        if jq -e '.ambiguous == true' <<< "$_portable_resume" >/dev/null 2>&1; then
-            printf '%s\n' 'Several repository features exist. Supply one feature directory to resume.' >&2
-            exit 1
-        fi
+        exit $?
+    fi
+    if jq -e '.ambiguous == true' <<< "$recovery" >/dev/null 2>&1; then
+        printf '%s\n' 'Several repository features exist. Supply one feature directory to resume.' >&2
+        exit 1
+    fi
+    if [[ -n "$target" ]]; then
+        printf '%s\n' 'The requested feature has no readable specification.' >&2
+        exit 1
     fi
 }

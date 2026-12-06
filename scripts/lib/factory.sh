@@ -22,10 +22,10 @@ split_holdout_scenarios() {
     local current_block=""
     local in_scenario=false
     local scenario_heading='^### Scenario[[:space:]]+[0-9]+([[:space:]:]|$)'
-    local level_two_scenario='^##[[:blank:]]+Scenario([[:blank:]:]|$)'
+    local scenario_candidate='^[[:blank:]]{0,3}###?[[:blank:]]+Scenario([[:blank:]:]|$)'
 
     while IFS= read -r line; do
-        if [[ "$line" =~ $level_two_scenario ]]; then
+        if [[ "$line" =~ $scenario_candidate && "$line" != "### Scenario"* ]]; then
             log ERROR "Factory scenario headings must use ### Scenario N: title"
             return 1
         elif [[ "$line" =~ ^###\ Scenario ]]; then

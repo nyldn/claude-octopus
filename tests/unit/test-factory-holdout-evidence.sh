@@ -60,7 +60,7 @@ else
     test_fail 'valid holdout evaluation changed'
 fi
 
-for pipeline_case in single unstructured malformed-heading shallow-heading-no-id shallow-heading-with-id blank-visible blank-holdout wrapped-holdout visible-write-failure holdout-write-failure result-write-failure providers-empty providers-banner providers-malformed providers-score-range providers-negative providers-integer initial-failure retry-failure implementation-failure retry-implementation-failure success; do
+for pipeline_case in single unstructured malformed-heading shallow-heading-no-id shallow-heading-with-id spaced-heading tabbed-heading indented-heading blank-visible blank-holdout wrapped-holdout visible-write-failure holdout-write-failure result-write-failure providers-empty providers-banner providers-malformed providers-score-range providers-negative providers-integer initial-failure retry-failure implementation-failure retry-implementation-failure success; do
     test_case "factory handles $pipeline_case through an OR-list"
     if (
         case_dir="$TEST_TMP_DIR/pipeline-$pipeline_case"
@@ -83,9 +83,12 @@ for pipeline_case in single unstructured malformed-heading shallow-heading-no-id
                 esac
                 printf '### Scenario 1: first\n'
                 [[ "$pipeline_case" == blank-visible ]] || printf 'Given first input\n'
-                if [[ "$pipeline_case" == shallow-heading-with-id ]]; then
-                    printf '## Scenario 3: merged into the previous case\nGiven another input\n'
-                fi
+                case "$pipeline_case" in
+                    shallow-heading-with-id) printf '## Scenario 3: merged into the previous case\nGiven another input\n' ;;
+                    spaced-heading) printf '###  Scenario 3: extra space\nGiven another input\n' ;;
+                    tabbed-heading) printf '###\tScenario 3: tab separator\nGiven another input\n' ;;
+                    indented-heading) printf '   ### Scenario 3: indented heading\nGiven another input\n' ;;
+                esac
                 if [[ "$pipeline_case" != single ]]; then
                     if [[ "$pipeline_case" == malformed-heading ]]; then
                         printf '### Scenario TBD: second\n'
@@ -142,7 +145,7 @@ for pipeline_case in single unstructured malformed-heading shallow-heading-no-id
             [[ "$rc" != 0 && ! -e embraced && ! -e provider-called && ! -e scored && ! -e reported ]] &&
                 grep -Fq 'Factory scenario heading has no valid numeric ID' output &&
                 [[ -z $(find .octo/factory \( -name scenarios-visible.md -o -name scenarios-holdout.md \) -print) ]]
-        elif [[ "$pipeline_case" == shallow-heading-* ]]; then
+        elif [[ "$pipeline_case" == *-heading || "$pipeline_case" == shallow-heading-* ]]; then
             [[ "$rc" != 0 && ! -e embraced && ! -e provider-called && ! -e scored && ! -e reported ]] &&
                 grep -Fq 'Factory scenario headings must use ### Scenario N: title' output &&
                 [[ -z $(find .octo/factory \( -name scenarios-visible.md -o -name scenarios-holdout.md \) -print) ]]
