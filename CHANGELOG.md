@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [11.32.8] - 2026-12-06
+
 ### Fixed
 
 - Parallel rejects malformed dependency lists before it sends the work
