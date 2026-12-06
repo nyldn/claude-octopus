@@ -21,9 +21,14 @@ split_holdout_scenarios() {
     local scenario_blocks=()
     local current_block=""
     local in_scenario=false
+    local scenario_heading='^### Scenario[[:space:]]+[0-9]+([[:space:]:]|$)'
 
     while IFS= read -r line; do
         if [[ "$line" =~ ^###\ Scenario ]]; then
+            if [[ ! "$line" =~ $scenario_heading ]]; then
+                log ERROR "Factory scenario heading has no valid numeric ID; split is incomplete"
+                return 1
+            fi
             if [[ -n "$current_block" ]]; then
                 scenario_blocks+=("$current_block")
             fi

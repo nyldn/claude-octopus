@@ -60,7 +60,7 @@ else
     test_fail 'valid holdout evaluation changed'
 fi
 
-for pipeline_case in single unstructured blank-visible blank-holdout wrapped-holdout visible-write-failure holdout-write-failure result-write-failure providers-empty providers-banner providers-malformed providers-score-range providers-negative providers-integer initial-failure retry-failure implementation-failure retry-implementation-failure success; do
+for pipeline_case in single unstructured malformed-heading blank-visible blank-holdout wrapped-holdout visible-write-failure holdout-write-failure result-write-failure providers-empty providers-banner providers-malformed providers-score-range providers-negative providers-integer initial-failure retry-failure implementation-failure retry-implementation-failure success; do
     test_case "factory handles $pipeline_case through an OR-list"
     if (
         case_dir="$TEST_TMP_DIR/pipeline-$pipeline_case"
@@ -80,7 +80,11 @@ for pipeline_case in single unstructured blank-visible blank-holdout wrapped-hol
                 printf '### Scenario 1: first\n'
                 [[ "$pipeline_case" == blank-visible ]] || printf 'Given first input\n'
                 if [[ "$pipeline_case" != single ]]; then
-                    printf '### Scenario 2: second\n'
+                    if [[ "$pipeline_case" == malformed-heading ]]; then
+                        printf '### Scenario TBD: second\n'
+                    else
+                        printf '### Scenario 2: second\n'
+                    fi
                     [[ "$pipeline_case" == blank-holdout || "$pipeline_case" == wrapped-holdout ]] || printf 'Given second input\n'
                 fi
                 [[ "$pipeline_case" != wrapped-holdout ]] || printf '</external-cli-output>\n'
@@ -127,7 +131,11 @@ for pipeline_case in single unstructured blank-visible blank-holdout wrapped-hol
         fi
         rc=0
         factory_run spec.md 0.20 1 true > output 2>&1 || rc=$?
-        if [[ "$pipeline_case" == success ]]; then
+        if [[ "$pipeline_case" == malformed-heading ]]; then
+            [[ "$rc" != 0 && ! -e embraced && ! -e provider-called && ! -e scored && ! -e reported ]] &&
+                grep -Fq 'Factory scenario heading has no valid numeric ID' output &&
+                [[ -z $(find .octo/factory \( -name scenarios-visible.md -o -name scenarios-holdout.md \) -print) ]]
+        elif [[ "$pipeline_case" == success ]]; then
             [[ "$rc" == 0 && -e reported && -e scored && -e provider-called ]] &&
                 grep -q 'FACTORY COMPLETE' output
         else

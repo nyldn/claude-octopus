@@ -1033,6 +1033,10 @@ In Codex, invoke the installed `$flow-parallel` skill for the same workflow.
   its instructions or launch script. A malformed dependency list stops the
   workflow before it sends the plan to an outside reviewer. Parallel uses the
   package IDs in the saved plan to check launch files and summarize results.
+- Parallel starts workers with a 12-second stagger and checks launcher exit
+  status after starting the wave. If it detects a failure, it cancels any active
+  siblings, keeps their logs and output, and stops before starting dependent work.
+  Inspect the retained evidence before retrying.
 - Stops before dispatch when packages without an ordering dependency claim
   overlapping output paths. Give the packages distinct outputs or declare a
   dependency to order dispatch. New package branches start at the saved base
@@ -1082,10 +1086,13 @@ The command and skill show the report and scores from that invocation. Factory
 stops before parsing the spec if it cannot create the directory.
 
 Factory requires at least two structured scenarios with usable bodies before
-implementation, including an independent holdout. Failed providers cannot supply
-scenario evidence. Implementation, evaluation and evidence-write failures stop
-the run. Holdout results must contain a score from 0 to 1 or complete scenario
-verdicts; final scoring preserves that validated value, including zero.
+implementation, including an independent holdout. Use headings such as
+`### Scenario 1: example`. If a `### Scenario` heading lacks a valid numeric ID,
+Factory stops before writing either scenario split or starting implementation.
+Failed providers cannot supply scenario evidence. Implementation, evaluation,
+and evidence-write failures stop the run. Holdout results must contain a score
+from 0 to 1 or complete scenario verdicts. Final scoring preserves that
+validated value, including zero.
 
 Satisfaction scoring requires one value from 0 to 1 for each dimension. Failed or
 empty evaluator calls try the existing fallback; missing, duplicate or malformed
