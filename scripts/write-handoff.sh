@@ -9,7 +9,6 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SESSION_FILE="${HOME}/.claude-octopus/session.json"
-STATE_FILE=".octo/STATE.md"
 SESSION_ID="${CLAUDE_SESSION_ID:-unknown}"
 WORKSPACE_DIR="${CLAUDE_PLUGIN_DATA:-${OCTOPUS_WORKSPACE:-${HOME}/.claude-octopus}}"
 PROGRESS_FILE="${WORKSPACE_DIR}/progress.json"
@@ -18,7 +17,9 @@ PROGRESS_FILE="${WORKSPACE_DIR}/progress.json"
 [[ -f "$SESSION_FILE" ]] || exit 0
 command -v jq &>/dev/null || exit 0
 
-WORKFLOW_STATE_FILE="$(env -u CLAUDE_PLUGIN_DATA "OCTOPUS_STATE_PROJECT_ROOT=$PWD" \
+PROJECT_ROOT="$(bash "$SCRIPT_DIR/octo-state.sh" project_root)" || exit 0
+STATE_FILE="$PROJECT_ROOT/.octo/STATE.md"
+WORKFLOW_STATE_FILE="$(env -u CLAUDE_PLUGIN_DATA "OCTOPUS_STATE_PROJECT_ROOT=$PROJECT_ROOT" \
     bash "$SCRIPT_DIR/state-manager.sh" state_path)" || exit 0
 [[ -n "$WORKFLOW_STATE_FILE" ]] || exit 0
 HANDOFF_FILE="$(dirname "$WORKFLOW_STATE_FILE")/continue.md"
