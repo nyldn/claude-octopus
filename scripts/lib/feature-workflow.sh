@@ -46,7 +46,7 @@ feature_workflow_project_root() {
 }
 
 feature_workflow_resume_project_root() (
-    CDPATH= cd -- "${PROJECT_ROOT:-$PWD}" || return 1
+    CDPATH='' cd -- "${PROJECT_ROOT:-$PWD}" || return 1
     bash "${_octo_feature_lib}/../octo-state.sh" project_root
 )
 
