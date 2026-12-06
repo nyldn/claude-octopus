@@ -123,9 +123,11 @@ task plan, and Visual Feedback sends new component work to Develop.
 
 Spec and Staged Review use fresh readers for key checks. Design Lineage can
 compare saved designs with current code and flags incomplete revision history.
-Design Shotgun counts usable directions. Resume reads saved project state
-through the installed helper, and Define checks its validated report before
-recording completion.
+Design Shotgun counts usable directions. Start Resume from any subdirectory
+of a checkout to recover the handoff, spec and plan saved for that project.
+Factory checks scenario headings before implementation and saves startup
+evidence before scoring. Define checks its validated report before recording
+completion.
 
 Workflow updates preserve saved state when the backup path is unusable. Spec
 reports failed saves and tells you where to find an already published draft.
