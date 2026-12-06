@@ -5,14 +5,14 @@
   },
   "metadata": {
     "description": "Multi-tentacled orchestration plugin for Factory AI Droid",
-    "version": "11.32.9"
+    "version": "11.32.10"
   },
   "plugins": [
     {
       "name": "claude-octopus",
       "source": "./",
-      "description": "v11.32.9 - Multi-AI orchestration with Double Diamond workflow. 31 personas, 56 commands, 64 skills. Run /octo:setup after install.",
-      "version": "11.32.9",
+      "description": "v11.32.10 - Multi-AI orchestration with Double Diamond workflow. 31 personas, 56 commands, 64 skills. Run /octo:setup after install.",
+      "version": "11.32.10",
       "author": {
         "name": "nyldn"
       },
