@@ -88,7 +88,13 @@ for pipeline_case in single unstructured malformed-heading shallow-heading-no-id
                     spaced-heading) printf '###  Scenario 3: extra space\nGiven another input\n' ;;
                     tabbed-heading) printf '###\tScenario 3: tab separator\nGiven another input\n' ;;
                     indented-heading) printf '   ### Scenario 3: indented heading\nGiven another input\n' ;;
-                    long-visible|oversize-visible) printf '%09000d\nEnd of visible scenario\n' 0 ;;
+                    long-visible|oversize-visible)
+                        local prefix=$'# Factory Visible Scenarios (1 of 2)\n\n### Scenario 1: first\nGiven first input\n'
+                        local suffix=$'\nEnd of visible scenario'
+                        local padding=$((8000 - ${#prefix} - ${#suffix}))
+                        [[ "$pipeline_case" != oversize-visible ]] || padding=$((padding + 1))
+                        printf '%0*d%s\n' "$padding" 0 "$suffix"
+                        ;;
                 esac
                 if [[ "$pipeline_case" != single ]]; then
                     if [[ "$pipeline_case" == malformed-heading ]]; then
@@ -106,19 +112,11 @@ for pipeline_case in single unstructured malformed-heading shallow-heading-no-id
                 result-write-failure) mkdir "$2/holdout-results.md" ;;
             esac
         }
-        if [[ "$pipeline_case" == long-visible || "$pipeline_case" == oversize-visible ]]; then
-            source "$PROJECT_ROOT/scripts/lib/dispatch.sh"
-            get_provider_context_limit() {
-                if [[ "$pipeline_case" == long-visible ]]; then echo 4000; else echo 1000; fi
-            }
-            OCTOPUS_OVERSIZE_STRATEGY=truncate
-        fi
         embrace_full_workflow() {
-            case "$pipeline_case" in
-                long-visible|oversize-visible)
-                    enforce_context_budget "$1" "" claude tangle > implementation-prompt || return "$?"
-                    ;;
-            esac
+            if [[ "$pipeline_case" == long-visible || "$pipeline_case" == oversize-visible ]]; then
+                printf '%s\n' "$1" > implementation-prompt
+                printf '%s\n' "${OCTOPUS_OVERSIZE_STRATEGY:-}" > implementation-strategy
+            fi
             touch embraced
             echo called >> implementation-calls
             if [[ "$pipeline_case" == implementation-failure ]]; then return 42; fi
@@ -156,6 +154,9 @@ for pipeline_case in single unstructured malformed-heading shallow-heading-no-id
                 return 42
             }
         fi
+        if [[ "$pipeline_case" == long-visible || "$pipeline_case" == oversize-visible ]]; then
+            OCTOPUS_OVERSIZE_STRATEGY=truncate
+        fi
         rc=0
         factory_run spec.md 0.20 1 true > output 2>&1 || rc=$?
         if [[ "$pipeline_case" == malformed-heading ]]; then
@@ -167,13 +168,14 @@ for pipeline_case in single unstructured malformed-heading shallow-heading-no-id
                 grep -Fq 'Factory scenario headings must use ### Scenario N: title' output &&
                 [[ -z $(find .octo/factory \( -name scenarios-visible.md -o -name scenarios-holdout.md \) -print) ]]
         elif [[ "$pipeline_case" == long-visible ]]; then
-            [[ "$rc" == 0 && -e embraced && -e reported && "$OCTOPUS_OVERSIZE_STRATEGY" == truncate ]] &&
+            [[ "$rc" == 0 && -e embraced && -e reported &&
+               "$(cat implementation-strategy)" == truncate ]] &&
                 grep -Fxq 'End of visible scenario' implementation-prompt &&
                 ! grep -Fq 'Given second input' implementation-prompt
         elif [[ "$pipeline_case" == oversize-visible ]]; then
-            [[ "$rc" == 78 && ! -e embraced && ! -e provider-called && ! -e scored && ! -e reported &&
-               "$OCTOPUS_OVERSIZE_STRATEGY" == truncate ]] &&
-                grep -Fq 'Context budget: prompt for claude' output
+            [[ "$rc" == 1 && ! -e implementation-prompt && ! -e embraced &&
+               ! -e provider-called && ! -e scored && ! -e reported ]] &&
+                grep -Fq 'Visible Factory scenarios exceed the 8000-character limit' output
         elif [[ "$pipeline_case" == success ]]; then
             [[ "$rc" == 0 && -e reported && -e scored && -e provider-called ]] &&
                 grep -q 'FACTORY COMPLETE' output
@@ -431,7 +433,9 @@ for production_case in dual-provider long-holdout oversize failed-primary failed
                     python3 - "$production_case" "$1" <<'PYGENERATE'
 import sys
 for n in range(1, 11):
-    body = "Given valid input " + ("x" * 4500 if sys.argv[1] == "long-holdout" else "and expected output")
+    # With ten scenarios and a 20% holdout, cases three and eight are withheld.
+    long_case = sys.argv[1] == "long-holdout" and n in (3, 8)
+    body = "Given valid input " + ("x" * 4500 if long_case else "and expected output")
     print(f"### Scenario {n}: {sys.argv[2]} check\n{body}\nEND-CASE-{sys.argv[2]}-{n}\n")
 PYGENERATE
                     case "$production_case:$1" in
@@ -510,7 +514,7 @@ prompt = pathlib.Path("evaluator-prompt").read_text()
 assert ids(holdout) == ids(prompt), (ids(holdout), ids(prompt))
 assert holdout.strip() in prompt
 if sys.argv[2] == "long-holdout":
-    assert "END-CASE-codex-8" in prompt
+    assert len(holdout) > 8000 and "END-CASE-codex-8" in prompt
 PYPRODUCTION
     ); then test_pass; else test_fail "$production_case lost scenario identity or evaluator input"; fi
 done

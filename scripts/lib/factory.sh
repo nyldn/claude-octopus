@@ -439,6 +439,12 @@ factory_run() {
         return 1
     fi
 
+    local visible_scenario_limit=8000
+    if [[ ${#visible_scenarios} -gt "$visible_scenario_limit" ]]; then
+        log ERROR "Visible Factory scenarios exceed the ${visible_scenario_limit}-character limit. Shorten the scenarios and rerun Factory."
+        return 1
+    fi
+
     local spec_content
     [[ -f "$spec_path" ]] || { log ERROR "Spec not found: $spec_path"; return 1; }
     spec_content=$(<"$spec_path")
@@ -458,9 +464,7 @@ Implement the specification above. Ensure all visible test scenarios pass."
     export AUTONOMY_MODE=autonomous
     export OCTOPUS_SKIP_PHASE_COST_PROMPT=true
 
-    # The visible split is required implementation input. Enforce provider
-    # limits without summarizing or truncating the scenario evidence.
-    OCTOPUS_OVERSIZE_STRATEGY=fail embrace_full_workflow "$embrace_prompt" || {
+    embrace_full_workflow "$embrace_prompt" || {
         local implementation_status=$?
         unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
         return "$implementation_status"
