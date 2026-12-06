@@ -1033,9 +1033,10 @@ In Codex, invoke the installed `$flow-parallel` skill for the same workflow.
   its instructions or launch script. A malformed dependency list stops the
   workflow before it sends the plan to an outside reviewer. Parallel uses the
   package IDs in the saved plan to check launch files and summarize results.
-- If a worker launcher fails, Parallel cancels the other active launchers in
-  that wave, keeps their logs and output, and stops before starting dependent
-  work. Inspect the retained evidence before retrying.
+- Parallel starts workers with a 12-second stagger and checks launcher exit
+  status after starting the wave. If it detects a failure, it cancels any active
+  siblings, keeps their logs and output, and stops before starting dependent work.
+  Inspect the retained evidence before retrying.
 - Stops before dispatch when packages without an ordering dependency claim
   overlapping output paths. Give the packages distinct outputs or declare a
   dependency to order dispatch. New package branches start at the saved base

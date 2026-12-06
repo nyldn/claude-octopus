@@ -6,11 +6,12 @@
 
 ### Fixed
 
-- Parallel stops the current wave when a launcher fails, cancels active siblings,
-  and keeps their logs and output for recovery.
+- Parallel checks launcher exit statuses after starting the wave. A failure
+  stops the workflow before the next wave, cancels any active siblings, and
+  keeps their logs and output for recovery.
   ([#1557](https://github.com/nyldn/claude-octopus/pull/1557))
-- Design Lineage rejects revision links across branches before saving or using
-  the chain, including when different branch names share a filename slug.
+- Design Lineage rejects revision chains with conflicting recorded branches,
+  including when different branch names share a filename slug.
   ([#1554](https://github.com/nyldn/claude-octopus/pull/1554))
 - Factory rejects a generated `### Scenario` heading without a valid numeric ID
   before writing either scenario split or starting implementation.
