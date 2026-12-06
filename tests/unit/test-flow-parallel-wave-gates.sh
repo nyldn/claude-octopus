@@ -26,6 +26,7 @@ bad_plans = ('missing WBS', 'malformed WBS', 'empty WBS', 'invalid wave',
 successful_plans = ('success', 'late success', 'legacy wave default', 'plan replaced after admission',
                     'ordered shared output', 'transitively ordered shared output',
                     'ordered file replacement', 'similar output names')
+worker_exit_cases = ('worker exits without marker', 'worker fails after marker')
 for tree in ('.claude/skills', 'skills', 'codex-skills'):
     text = (root / tree / 'flow-parallel/SKILL.md').read_text()
     section = text.split('**Wave-based launch sequence:**', 1)[1]
@@ -33,7 +34,7 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
     for scenario in ('success', 'failed', 'missing status', 'invalid status',
                      'timeout', 'missing dependency', 'failed dependency',
                      'final failed', 'final missing status', 'final invalid status',
-                     *successful_plans[1:], *bad_plans):
+                     *worker_exit_cases, *successful_plans[1:], *bad_plans):
         with tempfile.TemporaryDirectory(dir=sys.argv[2]) as temporary:
             project = Path(temporary)
             parallel = project / '.octo/parallel'
@@ -45,7 +46,8 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
 if [[ "${WAVE_SCENARIO:-}" == "plan replaced after admission" && "$1" == +%H:%M:%S ]]; then
   printf '{' > .octo/parallel/wbs.json
 fi
-if [[ "${WAVE_SCENARIO:-}" == timeout || "${WAVE_SCENARIO:-}" == "late success" ]] && [[ "$1" == +%s ]]; then
+if [[ "$1" == +%s && ( "$WAVE_SCENARIO" == timeout || "$WAVE_SCENARIO" == "late success" ||
+                       "$WAVE_SCENARIO" == "worker exits without marker" ) ]]; then
   tick=$(cat "$WAVE_CLOCK" 2>/dev/null || echo 0)
   if [[ "$WAVE_SCENARIO" == "late success" ]]; then
     # The monitor calls date before scanning markers for each new wave.
@@ -59,7 +61,11 @@ if [[ "${WAVE_SCENARIO:-}" == timeout || "${WAVE_SCENARIO:-}" == "late success" 
     done
   fi
   echo "$tick"
-  echo "$((tick + 1000))" > "$WAVE_CLOCK"
+  if [[ "$WAVE_SCENARIO" == "worker exits without marker" ]]; then
+    echo "$((tick + 200))" > "$WAVE_CLOCK"
+  else
+    echo "$((tick + 1000))" > "$WAVE_CLOCK"
+  fi
 else
   exec /bin/date "$@"
 fi
@@ -129,10 +135,16 @@ exec /bin/cat "$@"
                 if scenario == 'late success':
                     script += '/bin/sleep 0.05\n'
                 script += 'printf "retained worker evidence\\n" > output.md\n'
-                if number == 2 or scenario != 'timeout':
+                if number == 1 and scenario == 'timeout':
+                    script += '/bin/sleep 0.25\n'
+                elif affected and scenario == 'worker exits without marker':
+                    script += 'exit 19\n'
+                else:
                     if not affected or status_case != 'missing status':
                         script += f'printf "%s\\n" "{code if affected else "0"}" > exit-code\n'
                     script += 'touch .done\n'
+                    if affected and scenario == 'worker fails after marker':
+                        script += 'exit 19\n'
                 (directory / 'launch.sh').write_text(script)
             wbs = parallel / 'wbs.json'
             if scenario == 'legacy wave default':
@@ -171,6 +183,11 @@ exec /bin/cat "$@"
                 valid = (result.returncode != 0 and not (second / 'launched').exists()
                          and (second / 'instructions.md').read_text() == 'original instructions\n'
                          and 'All waves executed.' not in result.stdout)
+            if scenario in worker_exit_cases:
+                valid = (valid and 'WP-1 launcher exited with status 19' in result.stderr
+                         and 'TIMEOUT' not in result.stderr)
+            if scenario == 'timeout':
+                valid = valid and 'TIMEOUT: Wave 1' in result.stderr
             if scenario in bad_plans:
                 valid = (valid and not (parallel / 'WP-1/launched').exists()
                          and not (parallel / 'WP-1/pid').exists())

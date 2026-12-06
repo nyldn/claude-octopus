@@ -619,7 +619,7 @@ fi
 
 ### STEP 6: Launch & Monitor — Wave-Based Execution (MANDATORY)
 
-Launch work packages in dependency waves. Wave 1 runs first; Wave 2 starts only after Wave 1 completes (with outputs injected); and so on.
+Launch work packages in dependency waves. Wave 1 runs first; Wave 2 starts only after Wave 1 completes (with outputs injected); and so on. Each worker launcher must exit successfully and leave successful completion evidence before the next wave starts.
 
 **If all WPs are in Wave 1** (no dependencies), this behaves identically to the original launch — backward compatible.
 
@@ -751,6 +751,8 @@ for ((WAVE=1; WAVE<=MAX_WAVE; WAVE++)); do
 
   # Launch WPs in this wave with 12s stagger
   WAVE_COUNT=0
+  WAVE_IDS=()
+  WAVE_PIDS=()
   for WP_ID in $WAVE_WPS; do
     WP_NUM="${WP_ID#WP-}"
     echo "Launching $WP_ID at $(date '+%H:%M:%S')..."
@@ -758,6 +760,8 @@ for ((WAVE=1; WAVE<=MAX_WAVE; WAVE++)); do
     rm -f ".octo/parallel/$WP_ID/.done" ".octo/parallel/$WP_ID/exit-code" || exit 1
     bash ".octo/parallel/$WP_ID/launch.sh" &
     WP_PID=$!
+    WAVE_IDS+=("$WP_ID")
+    WAVE_PIDS+=("$WP_PID")
     echo "$WP_PID" > ".octo/parallel/$WP_ID/pid"
     echo "  $WP_ID launched (PID: $WP_PID)"
     WAVE_COUNT=$((WAVE_COUNT + 1))
@@ -778,11 +782,22 @@ for ((WAVE=1; WAVE<=MAX_WAVE; WAVE++)); do
   echo "Monitoring Wave $WAVE ($WAVE_TOTAL WPs, timeout: ${TIMEOUT}s)..."
 
   while [[ "$COMPLETED" -lt "$WAVE_TOTAL" ]]; do
-    COMPLETED=0
-    for WP_ID in $WAVE_WPS; do
-      if [[ -f ".octo/parallel/$WP_ID/.done" ]]; then
-        COMPLETED=$((COMPLETED + 1))
+    # Keep the owned child identities in this shell. The PID files are for diagnostics.
+    for WP_INDEX in "${!WAVE_PIDS[@]}"; do
+      WP_ID="${WAVE_IDS[WP_INDEX]}"
+      WP_PID="${WAVE_PIDS[WP_INDEX]}"
+      if kill -0 "$WP_PID" 2>/dev/null; then
+        continue
       fi
+      launcher_status=0
+      wait "$WP_PID" || launcher_status=$?
+      if [[ "$launcher_status" -ne 0 || ! -f ".octo/parallel/$WP_ID/.done" ]]; then
+        printf 'Wave %s failed: %s launcher exited with status %s without a successful completion. Inspect its retained evidence before retrying.\n' \
+          "$WAVE" "$WP_ID" "$launcher_status" >&2
+        exit 1
+      fi
+      unset 'WAVE_PIDS[WP_INDEX]'
+      COMPLETED=$((COMPLETED + 1))
     done
 
     ELAPSED=$(( $(date +%s) - START_TIME ))
