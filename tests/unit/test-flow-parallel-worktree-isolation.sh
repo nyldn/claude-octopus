@@ -596,6 +596,9 @@ cat > "$PLUGIN_DIR/scripts/agent-registry.sh" <<'REGISTRYSTUB'
 #!/usr/bin/env bash
 if [[ "$1" == update ]]; then
     printf '%s\n' "$4" >> "$MARKER_DIR/registry-status"
+    if [[ "$4" == done && -e "$MARKER_DIR/.done" ]]; then
+        : > "$MARKER_DIR/premature-completion"
+    fi
 fi
 REGISTRYSTUB
 chmod +x "$PLUGIN_DIR/scripts/agent-registry.sh"
@@ -628,6 +631,21 @@ for index in "${!SKILL_FILES[@]}"; do
             test_fail "worker reported success or discarded its worktree after a failed $evidence write"
         fi
     done
+done
+
+make_stub 'printf "committed\n" > wp.txt; git add wp.txt; git commit --quiet -m "worker commit"'
+for index in "${!SKILL_FILES[@]}"; do
+    wp="WP-FINALIZE-$index"
+    marker_dir="$TEST_TMP_DIR/$wp"
+    test_case "${SKILL_FILES[$index]#"$PROJECT_ROOT"/} waits for finalization before publishing success"
+    MARKER_DIR="$marker_dir" run_package "$wp" "octo/$wp" "$FIXTURE" main "${SKILL_FILES[$index]}"
+    if [[ "$PACKAGE_LAUNCH_STATUS" == 0 && -f "$marker_dir/.done" &&
+          "$(cat "$marker_dir/exit-code")" == 0 && "$(cat "$marker_dir/registry-status")" == done &&
+          ! -e "$marker_dir/premature-completion" ]]; then
+        test_pass
+    else
+        test_fail "worker exposed its success marker before the registry update"
+    fi
 done
 
 test_summary

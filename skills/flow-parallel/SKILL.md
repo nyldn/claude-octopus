@@ -430,14 +430,18 @@ BASE_REF="<base-ref>"
 PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
 REGISTRY=""
 
-# Publish the marker only after the exit code has been written successfully.
-record_completion() {
-    printf '%s\n' "${1}" > "$SCRIPT_DIR/exit-code" && : > "$SCRIPT_DIR/.done"
+record_exit_code() {
+    printf '%s\n' "${1}" > "$SCRIPT_DIR/exit-code"
 }
+
+publish_completion_marker() (
+    set -C
+    : > "$SCRIPT_DIR/.done"
+)
 
 fail() {
     printf '%s\n' "${1}" >&2
-    if ! record_completion "${2:-1}"; then
+    if ! record_exit_code "${2:-1}" || ! publish_completion_marker; then
         printf 'ERROR: cannot record failure evidence for %s\n' "$WP_ID" >&2
     fi
     if [[ -x "$REGISTRY" ]]; then
@@ -533,10 +537,11 @@ COMMITS="$(git -C "$WORKTREE_DIR" rev-list --count "$BASE_REF..HEAD" 2>/dev/null
 printf '%s\n' "$COMMITS" > "$SCRIPT_DIR/commit-count" ||
     fail "ERROR: cannot write commit-count; retained $WORKTREE_DIR"
 cd "$PROJECT_ROOT" || fail "ERROR: cannot enter $PROJECT_ROOT; retained $WORKTREE_DIR"
-# Retain the worktree when required evidence could not be published. The wave
-# coordinator also waits for this launcher to exit before advancing.
-record_completion "$EXIT_CODE" ||
-    fail "ERROR: cannot write worker completion evidence; retained $WORKTREE_DIR"
+record_exit_code "$EXIT_CODE" ||
+    fail "ERROR: cannot write exit-code; retained $WORKTREE_DIR"
+if [[ -e "$SCRIPT_DIR/.done" || -L "$SCRIPT_DIR/.done" ]]; then
+    fail "ERROR: completion marker path is occupied; retained $WORKTREE_DIR"
+fi
 if [[ "$HIDDEN_INDEX" == 1 ]]; then
     echo "KEPT $WORKTREE_DIR: index flags may hide uncommitted work on $WP_BRANCH" \
         >> "$SCRIPT_DIR/agent.log"
@@ -557,6 +562,9 @@ if [[ -x "$REGISTRY" ]]; then
         "$REGISTRY" update "$WP_ID" --status failed --error "Exit code $EXIT_CODE" 2>/dev/null || true
     fi
 fi
+# The recovery summary can run after a timeout. Publish the marker only after
+# worktree handling and the registry update attempt have finished.
+publish_completion_marker || fail "ERROR: cannot write the completion marker; package branch retained"
 LAUNCHEOF
 
 chmod +x ".octo/parallel/WP-N/launch.sh"
