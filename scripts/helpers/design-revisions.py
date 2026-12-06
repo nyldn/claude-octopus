@@ -56,22 +56,29 @@ def read_chains(root):
 
 
 def validate_links(predecessors, branches):
-    checked = set()
+    # Cache the nearest named branch in each validated suffix. A revision
+    # without branch metadata must not break the check across that suffix.
+    nearest_named = {"": None}
     for name in predecessors:
-        revision, chain = name, set()
-        while revision and revision not in checked:
-            if revision in chain:
+        revision = name
+        chain = []
+        seen = set()
+        while revision not in nearest_named:
+            if revision in seen:
                 sys.exit(f"Revision chain selection incomplete: cycle at {revision!r}.")
             if revision not in predecessors:
                 sys.exit(f"Revision chain selection incomplete: missing predecessor {revision!r} in the chain for {name!r}.")
-            chain.add(revision)
+            chain.append(revision)
+            seen.add(revision)
             revision = predecessors[revision]
-        checked.update(chain)
 
-    for revision, predecessor in predecessors.items():
-        branch, predecessor_branch = branches[revision], branches.get(predecessor)
-        if branch and predecessor_branch and branch != predecessor_branch:
-            sys.exit(f"Revision chain selection incomplete: {revision!r} and {predecessor!r} name different branches.")
+        named = nearest_named[revision]
+        for revision in reversed(chain):
+            if branches[revision]:
+                if named is not None and branches[revision] != branches[named]:
+                    sys.exit(f"Revision chain selection incomplete: {revision!r} and {named!r} name different branches.")
+                named = revision
+            nearest_named[revision] = named
 
 
 def print_heads(root):
@@ -100,7 +107,9 @@ def print_history(root, current, branch=None):
         if branch and current_branch and branch != current_branch:
             sys.exit(f"Revision history incomplete: {previous} and {current!r} name different branches")
         history.append(current)
-        previous, current, branch = repr(current), predecessor, current_branch
+        if current_branch:
+            previous, branch = repr(current), current_branch
+        current = predecessor
     print("\n".join(history))
 
 

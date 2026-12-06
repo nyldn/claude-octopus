@@ -309,8 +309,9 @@ To walk the full revision history, start with the design just saved. In a fresh
 shell, set `FILENAME` to the basename of the printed path and `DESIGNS_DIR` to
 the design directory from Step 1. Follow `supersedes` only in the frontmatter.
 If a revision is missing, unreadable, or part of a cycle, report the history as
-incomplete. Also stop if linked revisions name different branches. Older
-designs without branch metadata can still be read.
+incomplete. Also stop if a chain names different branches, even if the
+revisions between them have no branch metadata. Older designs without branch
+metadata can still be read.
 
 ```bash
 OCTO_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
@@ -350,9 +351,8 @@ check is read-only: never edit code or designs while running it.
 
 List the current design of each revision chain, newest first. A design named
 in another design's `supersedes` field is history and is skipped. At most ten
-designs are checked per run. Incomplete revision chains and links between
-revisions that name different branches stop selection before any designs are
-compared.
+designs are checked per run. A chain that is incomplete or names different
+branches stops selection before any designs are compared.
 
 If the requested designs are still in the legacy store, report the comparison
 as incomplete. Use the Storage Location migration procedure as a separate step

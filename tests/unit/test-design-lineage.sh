@@ -549,6 +549,40 @@ sys.exit(result.returncode)
         test_fail "save accepted an invalid lineage or changed the design directory"
     fi
 
+    test_case "$tree rejects a branch change through legacy revisions without branch metadata"
+    if (
+        cd "$fixture/project" || exit 1
+        export HOME="$fixture/$tree-legacy-bridge-home" USER=reviewer
+        bridge_dir=$(design_store "$PWD" "$HOME") || exit 1
+        mkdir -p "$bridge_dir" || exit 1
+        newest=r-feature-auth-design-4.md
+        bridge=r-legacy-design-3.md
+        older_bridge=r-legacy-design-2.md
+        oldest=r-feature-auth-design-1.md
+        printf '%s\n' '---' 'branch: feature/auth' "supersedes: $bridge" '---' > "$bridge_dir/$newest"
+        printf '%s\n' '---' "supersedes: $older_bridge" '---' > "$bridge_dir/$bridge"
+        printf '%s\n' '---' "supersedes: $oldest" '---' > "$bridge_dir/$older_bridge"
+        printf '%s\n' '---' 'branch: feature-auth' '---' > "$bridge_dir/$oldest"
+        if DESIGNS_DIR="$bridge_dir" FILENAME="$newest" bash -c "$walk" \
+            > "$HOME/history.out" 2> "$HOME/history.err"; then exit 1; fi
+        if bash -c "$drift" > "$HOME/drift.out" 2> "$HOME/drift.err"; then exit 1; fi
+        if SUPERSEDES="$bridge" bash -c "$save" > "$HOME/save.out" 2> "$HOME/save.err"; then exit 1; fi
+        for operation in history drift save; do
+            [[ ! -s "$HOME/$operation.out" ]] || exit 1
+            grep -Fq 'different branches' "$HOME/$operation.err" || exit 1
+            grep -Fq "$oldest" "$HOME/$operation.err" || exit 1
+        done
+        [[ $(find "$bridge_dir" -type f | wc -l) -eq 4 ]] || exit 1
+        printf '%s\n' '---' 'branch: feature/auth' '---' > "$bridge_dir/$oldest"
+        history=$(DESIGNS_DIR="$bridge_dir" FILENAME="$newest" bash -c "$walk") || exit 1
+        [[ "$history" == "$newest"$'\n'"$bridge"$'\n'"$older_bridge"$'\n'"$oldest" ]] || exit 1
+        [[ $(bash -c "$drift") == "$newest" ]]
+    ); then
+        test_pass
+    else
+        test_fail "legacy metadata hid a branch change or blocked valid same-branch history"
+    fi
+
     test_case "$tree reads only same-branch design context in newest-first order"
     if discovered=$(cd "$fixture/project" &&
         HOME="$fixture/home" bash -c "$lookup"$'\n'"$discovery"$'\nprintf "%s" "${DESIGN_CONTEXT:-}"') &&
