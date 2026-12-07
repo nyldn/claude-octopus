@@ -1096,9 +1096,11 @@ Satisfaction scoring requires the complete saved specification, including on
 retries. It stops if the specification is missing, unreadable, blank or contains
 reserved dispatch markers. It skips evaluators that cannot fit the full prompt
 and stops if none can score it.
-Specification scoring requires a successful evaluator and one score from 0 to
-1 for each of the 12 specification dimensions. Factory rejects incomplete or
-invalid scorecards and stops if it cannot save a valid scorecard.
+Specification quality scoring sends the complete saved spec to the evaluator.
+Factory skips an evaluator whose context budget cannot fit the full prompt.
+Scoring requires a successful evaluator and one score from 0 to 1 for each of
+the 12 specification dimensions. Factory rejects incomplete or invalid
+scorecards and stops if it cannot save a valid scorecard.
 
 Factory requires at least two structured scenarios with usable bodies before
 implementation, including an independent holdout. Use headings such as
@@ -1108,9 +1110,10 @@ heading starts at the beginning of a line with exactly three hashes and one
 space before `Scenario`. Factory also rejects level-two scenario headings.
 Factory includes the full visible scenario split when building the initial
 implementation prompt. It stops before implementation dispatch if the visible
-split exceeds 8,000 characters. Provider context limits still apply to the
-combined prompt, and the configured truncation strategy can shorten it. If
-Factory retries after a holdout score below the satisfaction target, the
+split exceeds 8,000 characters. Each provider dispatch must fit the full
+prompt, including the saved specification and visible scenarios. Octopus
+skips a dispatch if its context budget is too small. If Factory retries after
+a holdout score below the satisfaction target, the
 remediation prompt includes the complete spec and an excerpt from the failing
 holdout results. Octopus checks the retry prompt against each provider's
 context budget and skips that dispatch if the prompt is too large.
