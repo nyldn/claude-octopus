@@ -448,6 +448,12 @@ INSTREOF
 **v8.44.0: Each work package runs in its own git worktree** for full file isolation. This prevents write contention when multiple agents modify files simultaneously.
 
 ```bash
+RUN_ID="<run-id>"
+if [[ ! "$RUN_ID" =~ ^[0-9a-f]{32}$ ]]; then
+  printf 'ERROR: select the saved Parallel run ID\n' >&2
+  exit 1
+fi
+PARALLEL_DIR=".octo/parallel/$RUN_ID"
 cat > "$PARALLEL_DIR/WP-N/launch.sh" << 'LAUNCHEOF'
 #!/bin/bash
 SCRIPT_DIR="$(cd "$(dirname "${0}")" && pwd)"

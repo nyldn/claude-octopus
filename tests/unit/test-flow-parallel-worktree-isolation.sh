@@ -170,6 +170,40 @@ for skill in "${SKILL_FILES[@]}"; do
     done
 done
 
+# Run the complete launcher-writing block, including its outer-shell setup.
+for index in "${!SKILL_FILES[@]}"; do
+    skill="${SKILL_FILES[$index]}"
+    writer="$TEST_TMP_DIR/launch-writer.sh"
+    fixture="$TEST_TMP_DIR/launch-writer-$index"
+    package="$fixture/.octo/parallel/$FIXTURE_RUN_ID/WP-1"
+    mkdir -p "$package"
+    awk '/^#### `launch[.]sh`$/{section=1}
+         code && /^```$/{exit}
+         code {print}
+         section && /^```bash$/{code=1}' "$skill" > "$writer"
+
+    test_case "${skill#"$PROJECT_ROOT"/} writes the launcher from a fresh shell"
+    sed -e "s/<run-id>/$FIXTURE_RUN_ID/g" -e 's/WP-N/WP-1/g' "$writer" > "$fixture/render.sh"
+    if (cd "$fixture" && unset RUN_ID PARALLEL_DIR && bash "$fixture/render.sh") &&
+       [[ -x "$package/launch.sh" ]] && bash -n "$package/launch.sh"; then
+        test_pass
+    else
+        test_fail "expected an executable launcher inside the selected run"
+    fi
+
+    test_case "${skill#"$PROJECT_ROOT"/} rejects an invalid launcher run ID"
+    rm -f "$package/launch.sh"
+    sed -e 's/<run-id>/invalid/g' -e 's/WP-N/WP-1/g' "$writer" > "$fixture/render.sh"
+    rc=0
+    output="$(cd "$fixture" && PARALLEL_DIR="${package%/*}" bash "$fixture/render.sh" 2>&1)" || rc=$?
+    if [[ "$rc" == 1 && "$output" == 'ERROR: select the saved Parallel run ID' &&
+          ! -e "$package/launch.sh" ]]; then
+        test_pass
+    else
+        test_fail "expected invalid run ID to stop before writing a launcher"
+    fi
+done
+
 # The launch template lives in a fenced heredoc inside the skill. Render it the
 # way the orchestrator does rather than re-stating it here, so the test tracks
 # the shipped text.
