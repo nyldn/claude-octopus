@@ -595,7 +595,8 @@ if (
 nqs_cases=(
     failed-provider partial duplicate out-of-range boolean invalid-json all-invalid
     wrapped-fallback nested-wrapper malformed-wrapper extreme-exponent
-    integer-score fenced-score warn-score low-score just-below-warn just-below-pass evidence-failure
+    integer-score fenced-score fenced-crlf wrapped-crlf warn-score low-score
+    just-below-warn just-below-pass evidence-failure missing-validator validator-error
 )
 for nqs_case in "${nqs_cases[@]}"; do
     test_case "Factory admits only successful complete NQS evidence: $nqs_case"
@@ -612,6 +613,9 @@ for nqs_case in "${nqs_cases[@]}"; do
                  "dependency_completeness", "acceptance_criteria", "complexity_match"]
                 | map({key: ., value: $score}) | from_entries'
         }
+        crlf_scorecard() {
+            printf '```json\r\n%s\r\n```\r\n' "$(scorecard "$1" | jq -c .)"
+        }
         run_agent_sync() {
             printf '%s\n' "$1" >> providers
             if [[ "$nqs_case" == all-invalid ]]; then
@@ -619,6 +623,7 @@ for nqs_case in "${nqs_cases[@]}"; do
             elif [[ "$1" == agy ]]; then
                 case "$nqs_case" in
                     wrapped-fallback) OCTOPUS_SECURITY_V870=true wrap_cli_output agy "$(scorecard 0.85)" ;;
+                    wrapped-crlf) OCTOPUS_SECURITY_V870=true wrap_cli_output agy "$(crlf_scorecard 0.85)" ;;
                     nested-wrapper)
                         local wrapped
                         wrapped=$(OCTOPUS_SECURITY_V870=true wrap_cli_output agy "$(scorecard 0.85)")
@@ -632,13 +637,14 @@ for nqs_case in "${nqs_cases[@]}"; do
             else
                 case "$nqs_case" in
                     failed-provider) scorecard 1 | jq -c .; return 42 ;;
-                    partial|wrapped-fallback|nested-wrapper|malformed-wrapper) printf '{"completeness":1.0}\n' ;;
+                    partial|wrapped-fallback|wrapped-crlf|nested-wrapper|malformed-wrapper) printf '{"completeness":1.0}\n' ;;
                     duplicate) scorecard 1 | jq -c . | sed 's/^{"completeness":1,/{"completeness":0.0,"completeness":1.0,/' ;;
                     out-of-range) scorecard 1.1 | jq -c . ;;
                     extreme-exponent) scorecard 2 | jq -c . | sed 's/:2/:1e-100000000/g' ;;
                     boolean) scorecard true | jq -c . ;;
                     invalid-json) printf '{"completeness":1.0,}\n' ;;
-                    integer-score|evidence-failure) scorecard 1 | jq -c . ;;
+                    integer-score|evidence-failure|missing-validator|validator-error) scorecard 1 | jq -c . ;;
+                    fenced-crlf) crlf_scorecard 1 ;;
                     fenced-score) printf '```json\n'; scorecard 1; printf '```\n' ;;
                     warn-score) scorecard 0.75 | jq -c . ;;
                     low-score) scorecard 0.74 | jq -c . ;;
@@ -658,6 +664,27 @@ for nqs_case in "${nqs_cases[@]}"; do
                 grep -q 'Could not save NQS scorecard' output
             exit $?
         fi
+        if [[ "$nqs_case" == missing-validator || "$nqs_case" == validator-error ]]; then
+            if [[ "$nqs_case" == missing-validator ]]; then
+                command() {
+                    if [[ "$*" == "-v python3" ]]; then
+                        return 1
+                    fi
+                    builtin command "$@"
+                }
+            else
+                python3() { return 70; }
+            fi
+            rc=0
+            score_nlspec_quality spec.md . > summary 2> errors || rc=$?
+            [[ "$rc" == 1 && ! -e nqs-scores.json && ! -s summary ]] || exit 1
+            if [[ "$nqs_case" == missing-validator ]]; then
+                [[ ! -e providers ]] && grep -q 'NQS scoring requires Python 3 and jq' errors
+            else
+                [[ "$(cat providers)" == claude-sonnet ]] && grep -q 'Could not validate the NQS scorecard' errors
+            fi
+            exit $?
+        fi
         result=$(score_nlspec_quality spec.md . 2> errors) || exit 1
         case "$nqs_case" in
             all-invalid|nested-wrapper|malformed-wrapper)
@@ -668,7 +695,7 @@ for nqs_case in "${nqs_cases[@]}"; do
             warn-score) expected='75|WARN'; expected_providers=claude-sonnet ;;
             low-score|just-below-warn) expected='74|FAIL'; expected_providers=claude-sonnet ;;
             just-below-pass) expected='84|WARN'; expected_providers=claude-sonnet ;;
-            integer-score|fenced-score) expected='100|PASS'; expected_providers=claude-sonnet ;;
+            integer-score|fenced-score|fenced-crlf) expected='100|PASS'; expected_providers=claude-sonnet ;;
             *) expected='85|PASS'; expected_providers=$'claude-sonnet\nagy' ;;
         esac
         case "$nqs_case" in

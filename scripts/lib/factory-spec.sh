@@ -290,13 +290,13 @@ def unique_keys(pairs):
 
 
 try:
-    raw = sys.stdin.read().strip()
+    raw = sys.stdin.read().replace("\r\n", "\n").strip()
     first, _, remainder = raw.partition("\n")
     payload, _, last = remainder.rpartition("\n")
     # External CLI output carries an untrusted envelope. Remove only its
     # outer boundary, then validate the complete payload as a scorecard.
     if (last == "</external-cli-output>"
-            and re.fullmatch(r"<external-cli-output(?: [^>]*)?>", first.rstrip("\r"))):
+            and re.fullmatch(r"<external-cli-output(?: [^>]*)?>", first)):
         raw = payload.strip()
     if raw.startswith(("```json\n", "```\n")) and raw.endswith("\n```"):
         raw = raw.split("\n", 1)[1][:-4]
@@ -312,7 +312,8 @@ try:
         raise ValueError("NQS score exponent exceeds the supported range")
     composite = sum(map(Fraction, scores.values())) * 100 // len(dimensions)
 except (ValueError, ArithmeticError, RecursionError) as error:
-    sys.exit(str(error))
+    print(error, file=sys.stderr)
+    sys.exit(65)  # Invalid scorecard data, distinct from local execution failure.
 
 verdict = "PASS" if composite >= 85 else "WARN" if composite >= 75 else "FAIL"
 scored_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -330,6 +331,11 @@ score_nlspec_quality() {
         log ERROR "Spec not found for NQS scoring: $spec_path"
         echo "0|FAIL"
         return 0
+    fi
+
+    if ! command -v python3 >/dev/null || ! command -v jq >/dev/null; then
+        log ERROR "NQS scoring requires Python 3 and jq"
+        return 1
     fi
 
     local spec_content
@@ -357,13 +363,20 @@ ${spec_content:0:6000}
 ## Output Format (STRICT — output ONLY this JSON, no other text)
 {\"completeness\":0.0,\"clarity\":0.0,\"testability\":0.0,\"feasibility\":0.0,\"specificity\":0.0,\"structure\":0.0,\"consistency\":0.0,\"behavioral_coverage\":0.0,\"constraint_clarity\":0.0,\"dependency_completeness\":0.0,\"acceptance_criteria\":0.0,\"complexity_match\":0.0}"
 
-    local nqs_result scorecard="" provider
+    local nqs_result scorecard="" provider validation_status
     for provider in claude-sonnet agy; do
-        if nqs_result=$(run_agent_sync "$provider" "$nqs_prompt" 120 "spec-quality-analyst" "factory" 2>/dev/null) &&
-           scorecard=$(_factory_nqs_scorecard <<< "$nqs_result" 2>/dev/null); then
-            break
+        if ! nqs_result=$(run_agent_sync "$provider" "$nqs_prompt" 120 "spec-quality-analyst" "factory" 2>/dev/null); then
+            continue
         fi
-        scorecard=""
+        if scorecard=$(_factory_nqs_scorecard <<< "$nqs_result" 2>/dev/null); then
+            break
+        else
+            validation_status=$?
+        fi
+        if [[ "$validation_status" != 65 ]]; then
+            log ERROR "Could not validate the NQS scorecard (exit $validation_status)"
+            return 1
+        fi
     done
     if [[ -z "$scorecard" ]]; then
         log WARN "NQS scoring returned no complete scorecard from a successful provider"
