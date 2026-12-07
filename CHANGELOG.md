@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [11.32.12] - 2026-12-07
+
 ### Fixed
 
 - Factory requires a verdict for every scenario in a multi-scenario holdout
