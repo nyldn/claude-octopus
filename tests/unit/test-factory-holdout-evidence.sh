@@ -381,6 +381,45 @@ PYCONSUMER
 done
 
 
+test_case "Factory remediation receives constraints at the end of the original spec"
+if (
+    source "$PROJECT_ROOT/scripts/lib/factory-spec.sh"
+    mkdir -p "$TEST_TMP_DIR/remediation-spec" && cd "$TEST_TMP_DIR/remediation-spec" || exit 1
+    late_constraint='Constraint after the introductory material.'
+    printf '## Purpose\nTest Factory remediation.\n## Actors\nOperator\n## Behaviors\nImplement the workflow.\n%04050d\n## Constraints\n%s\n' \
+        0 "$late_constraint" > spec.md
+    _BOX_TOP='' _BOX_MID='' _BOX_BOT='' MAGENTA='' CYAN=''
+    OCTOPUS_FACTORY_SATISFACTION_TARGET=0.90
+    OCTOPUS_OVERSIZE_STRATEGY=truncate
+    score_nlspec_quality() { echo '100|PASS'; }
+    generate_factory_scenarios() {
+        printf '### Scenario 1: first\nGiven first input\n### Scenario 2: second\nGiven second input\n' |
+            tee "$2/scenarios-all.md"
+    }
+    embrace_full_workflow() {
+        local phase=initial
+        [[ ! -f initial-prompt ]] || phase=remediation
+        printf '%s\n' "$1" > "$phase-prompt"
+        printf '%s\n' "$OCTOPUS_OVERSIZE_STRATEGY" > "$phase-strategy"
+    }
+    run_agent_sync() {
+        case "$4" in
+            qa-reviewer)
+                if [[ -f remediation-prompt ]]; then echo 'Score: 1'; else echo 'Score: 0'; fi
+                ;;
+            evaluator) printf 'behavior_coverage: 1\nconstraint_adherence: 1\nquality: 1\n' ;;
+            *) return 42 ;;
+        esac
+    }
+    factory_run spec.md 0.20 1 true > output 2>&1 || { cat output >&2; exit 1; }
+    grep -Fxq "$late_constraint" initial-prompt &&
+        grep -Fxq "$late_constraint" remediation-prompt &&
+        [[ "$(<initial-strategy)" == truncate && "$(<remediation-strategy)" == fail &&
+           "$OCTOPUS_OVERSIZE_STRATEGY" == truncate ]] &&
+        grep -Fq 'FACTORY COMPLETE' output
+); then test_pass; else test_fail 'remediation lost its spec constraint or allowed lossy preflight'; fi
+
+
 for production_case in dual-provider long-holdout score-only-multi-holdout oversize failed-primary failed-supplement failed-both failed-all whitespace-all scoring-failed scoring-empty scoring-whitespace scoring-malformed scoring-range scoring-negative scoring-duplicate scoring-bare-behavior scoring-bare-constraint scoring-bare-quality scoring-retry-malformed scoring-asterisk scoring-markdown scoring-fallback; do
     test_case "production generator and evaluator preserve $production_case evidence"
     if (
@@ -797,6 +836,47 @@ if (
         ! grep -qF 'Replacement specification text' "$prompt" || exit 1
     done
 ); then test_pass; else test_fail "Factory used different spec versions within one run"; fi
+
+
+for generation_case in full-spec oversize-spec; do
+    test_case "Factory scenario generation preserves the saved specification: $generation_case"
+    if (
+        source "$PROJECT_ROOT/scripts/lib/factory-spec.sh"
+        source "$PROJECT_ROOT/scripts/lib/dispatch.sh"
+        fixture="$TEST_TMP_DIR/generation-$generation_case"
+        mkdir -p "$fixture" && cd "$fixture" || exit 1
+        late_constraint='The second account must see only its own receipts.'
+        printf '## Purpose\nReceipts\n%06100d\n## Constraints\n%s\n' 0 "$late_constraint" > spec.md
+        OCTOPUS_OVERSIZE_STRATEGY=truncate
+        get_provider_context_limit() { echo 800; }
+        get_role_budget_proportion() { echo 100; }
+        record_oversize_event() { :; }
+        write_agent_status() { :; }
+        octo_context_budget_warning() { :; }
+        run_agent_sync() {
+            printf '%s\n' "$1" >> provider-attempts
+            if [[ "$generation_case" == oversize-spec ]]; then
+                enforce_context_budget "$2" "$4" "$1" factory fixture-seat >/dev/null || return "$?"
+                touch transported
+            fi
+            printf '%s\n' "$2" > "$1-prompt"
+            [[ "$1" == claude ]] || return 42
+            printf '### Scenario 1: check receipt visibility\nGiven two accounts\n'
+        }
+        rc=0
+        generate_factory_scenarios spec.md . > result 2> diagnostics || rc=$?
+        [[ "$(cat provider-attempts)" == $'codex\nagy\nclaude' &&
+           "$OCTOPUS_OVERSIZE_STRATEGY" == truncate ]] || exit 1
+        if [[ "$generation_case" == full-spec ]]; then
+            [[ "$rc" == 0 && -s scenarios-all.md ]] || exit 1
+            for provider in codex agy claude; do
+                grep -Fxq "$late_constraint" "$provider-prompt" || exit 1
+            done
+        else
+            [[ "$rc" != 0 && ! -e transported && ! -e scenarios-all.md ]] || exit 1
+        fi
+    ); then test_pass; else test_fail "scenario generation omitted a late constraint or sent a truncated prompt"; fi
+done
 
 
 nqs_cases=(

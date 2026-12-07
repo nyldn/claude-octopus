@@ -1087,9 +1087,12 @@ stops before parsing the spec if it cannot create the directory. It records
 startup evidence before scoring and stops if it cannot write that evidence.
 Scoring, scenario generation and implementation use the saved specification.
 Edits to the original file take effect on the next run.
+Scenario generation sends the complete saved specification to each provider
+that can fit its prompt. If no provider can generate scenarios, Factory stops
+before implementation.
 Satisfaction scoring requires the complete saved specification, including on
-retries. It skips evaluators that cannot fit the full prompt and stops if none
-can score it.
+retries. It stops if the specification is missing, unreadable or blank. It
+skips evaluators that cannot fit the full prompt and stops if none can score it.
 Specification scoring requires a successful evaluator and one score from 0 to
 1 for each of the 12 specification dimensions. Factory rejects incomplete or
 invalid scorecards and stops if it cannot save a valid scorecard.
@@ -1105,7 +1108,9 @@ implementation prompt. It stops before implementation dispatch if the visible
 split exceeds 8,000 characters. Provider context limits still apply to the
 combined prompt, and the configured truncation strategy can shorten it. If
 Factory retries after a holdout score below the satisfaction target, the
-remediation prompt uses excerpts from the spec and failing holdout results.
+remediation prompt includes the complete spec and an excerpt from the failing
+holdout results. Octopus checks the retry prompt against each provider's
+context budget and skips that dispatch if the prompt is too large.
 Failed providers cannot supply scenario evidence. Implementation, evaluation,
 and evidence-write failures stop the run. Holdouts with multiple scenarios
 require one verdict per scenario. Scenario text can quote the empty-holdout

@@ -527,7 +527,7 @@ Current score: $composite
 ${holdout_results:0:4000}
 
 ## Original Spec
-${spec_content:0:4000}
+${spec_content}
 
 Focus on fixing the failing scenarios. Do NOT restart from scratch — improve the existing implementation."
 
@@ -535,7 +535,8 @@ Focus on fixing the failing scenarios. Do NOT restart from scratch — improve t
         export AUTONOMY_MODE=autonomous
         export OCTOPUS_SKIP_PHASE_COST_PROMPT=true
 
-        embrace_full_workflow "$remediation_prompt" || {
+        # Keep the specification and holdout evidence out of lossy preflight.
+        OCTOPUS_OVERSIZE_STRATEGY=fail embrace_full_workflow "$remediation_prompt" || {
             local implementation_status=$?
             unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
             return "$implementation_status"
