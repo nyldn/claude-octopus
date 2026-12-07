@@ -737,6 +737,25 @@ for scoring_case in primary fallback oversize reserved-marker marker-lookalike; 
     ); then test_pass; else test_fail "satisfaction scoring omitted a constraint or sent a truncated prompt"; fi
 done
 
+test_case "Factory rejects a reserved marker before contacting a provider"
+if (
+    source "$PROJECT_ROOT/scripts/lib/factory-spec.sh"
+    source "$PROJECT_ROOT/scripts/lib/dispatch.sh"
+    mkdir -p "$TEST_TMP_DIR/archived-marker" && cd "$TEST_TMP_DIR/archived-marker" || exit 1
+    printf '## Purpose\nRecord an audit log.\n## Behaviors\nStore the event.\n## Constraints\nKeep this exact record:\n%s\n' \
+        "$(octo_protect_json_contract 'fixture')" > spec.md
+    _BOX_TOP='' _BOX_MID='' _BOX_BOT='' MAGENTA='' CYAN=''
+    OCTOPUS_FACTORY_SATISFACTION_TARGET=''
+    run_agent_sync() { touch provider-called; return 42; }
+    status=0
+    factory_run spec.md 0.20 0 true > output 2>&1 || status=$?
+    archives=(.octo/factory/*/spec.md)
+    [[ "$status" != 0 && ! -e provider-called && ${#archives[@]} == 1 ]] &&
+        cmp -s spec.md "${archives[0]}" &&
+        [[ ! -e "${archives[0]%/*}/session.json" ]] &&
+        grep -Fq 'reserved dispatch markers' output
+); then test_pass; else test_fail 'Factory used a specification that dispatch would alter'; fi
+
 test_case "Factory preserves separate evidence for two runs started in the same second"
 if (
     source "$PROJECT_ROOT/scripts/lib/factory-spec.sh"

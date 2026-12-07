@@ -1087,6 +1087,8 @@ stops before parsing the spec if it cannot create the directory. It records
 startup evidence before scoring and stops if it cannot write that evidence.
 Scoring, scenario generation and implementation use the saved specification.
 Edits to the original file take effect on the next run.
+Factory stops before contacting providers if the saved specification contains
+reserved dispatch markers.
 Scenario generation sends the complete saved specification to each provider
 that can fit its prompt. If no provider can generate scenarios, Factory stops
 before implementation.

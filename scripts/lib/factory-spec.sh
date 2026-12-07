@@ -68,6 +68,13 @@ MATEOF
     echo "${level}|${sections}|${json}"
 }
 
+_factory_spec_dispatch_is_lossless() {
+    local spec_content="$1" provider_spec
+    [[ "$spec_content" == *'[[OCTOPUS_TRUSTED_JSON_CONTRACT_'* ]] || return 0
+    provider_spec=$(octo_strip_json_contract_markers "$spec_content") || return 1
+    [[ "$provider_spec" == "$spec_content" ]]
+}
+
 parse_factory_spec() {
     local spec_path="$1"
     local run_dir="$2"
@@ -112,6 +119,10 @@ parse_factory_spec() {
 
     local spec_content
     spec_content=$(<"$archived_spec") || return 1
+    if ! _factory_spec_dispatch_is_lossless "$spec_content"; then
+        log ERROR "Cannot run Factory with reserved dispatch markers in the saved specification"
+        return 1
+    fi
 
     # Extract satisfaction target from spec (format: "Satisfaction Target: 0.90" or similar)
     local satisfaction_target
@@ -452,13 +463,9 @@ score_satisfaction() {
         log ERROR "Cannot evaluate satisfaction without the saved Factory specification: $archived_spec"
         return 1
     fi
-    if [[ "$spec_content" == *'[[OCTOPUS_TRUSTED_JSON_CONTRACT_'* ]]; then
-        local provider_spec
-        if ! provider_spec=$(octo_strip_json_contract_markers "$spec_content") ||
-           [[ "$provider_spec" != "$spec_content" ]]; then
-            log ERROR "Cannot evaluate satisfaction with reserved dispatch markers in the saved Factory specification"
-            return 1
-        fi
+    if ! _factory_spec_dispatch_is_lossless "$spec_content"; then
+        log ERROR "Cannot evaluate satisfaction with reserved dispatch markers in the saved Factory specification"
+        return 1
     fi
 
     # Multi-provider satisfaction scoring
