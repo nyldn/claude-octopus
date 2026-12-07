@@ -60,7 +60,7 @@ else
     test_fail 'valid holdout evaluation changed'
 fi
 
-for pipeline_case in single unstructured blank-visible blank-holdout wrapped-holdout visible-write-failure holdout-write-failure result-write-failure providers-empty providers-banner providers-malformed providers-score-range providers-negative providers-integer initial-failure retry-failure implementation-failure retry-implementation-failure success; do
+for pipeline_case in single unstructured malformed-heading shallow-heading-no-id shallow-heading-with-id spaced-heading tabbed-heading indented-heading blank-visible blank-holdout wrapped-holdout visible-write-failure holdout-write-failure result-write-failure providers-empty providers-banner providers-malformed providers-score-range providers-negative providers-integer initial-failure retry-failure implementation-failure retry-implementation-failure long-visible oversize-visible success; do
     test_case "factory handles $pipeline_case through an OR-list"
     if (
         case_dir="$TEST_TMP_DIR/pipeline-$pipeline_case"
@@ -77,10 +77,31 @@ for pipeline_case in single unstructured blank-visible blank-holdout wrapped-hol
             if [[ "$pipeline_case" == unstructured ]]; then
                 echo '# No structured test cases'
             else
+                case "$pipeline_case" in
+                    shallow-heading-no-id) printf '## Scenario: silently skipped\nGiven an input\n' ;;
+                    success) printf '## Scenarios\n' ;;
+                esac
                 printf '### Scenario 1: first\n'
                 [[ "$pipeline_case" == blank-visible ]] || printf 'Given first input\n'
+                case "$pipeline_case" in
+                    shallow-heading-with-id) printf '## Scenario 3: merged into the previous case\nGiven another input\n' ;;
+                    spaced-heading) printf '###  Scenario 3: extra space\nGiven another input\n' ;;
+                    tabbed-heading) printf '###\tScenario 3: tab separator\nGiven another input\n' ;;
+                    indented-heading) printf '   ### Scenario 3: indented heading\nGiven another input\n' ;;
+                    long-visible|oversize-visible)
+                        local prefix=$'# Factory Visible Scenarios (1 of 2)\n\n### Scenario 1: first\nGiven first input\n'
+                        local suffix=$'\nEnd of visible scenario'
+                        local padding=$((8000 - ${#prefix} - ${#suffix}))
+                        [[ "$pipeline_case" != oversize-visible ]] || padding=$((padding + 1))
+                        printf '%0*d%s\n' "$padding" 0 "$suffix"
+                        ;;
+                esac
                 if [[ "$pipeline_case" != single ]]; then
-                    printf '### Scenario 2: second\n'
+                    if [[ "$pipeline_case" == malformed-heading ]]; then
+                        printf '### Scenario TBD: second\n'
+                    else
+                        printf '### Scenario 2: second\n'
+                    fi
                     [[ "$pipeline_case" == blank-holdout || "$pipeline_case" == wrapped-holdout ]] || printf 'Given second input\n'
                 fi
                 [[ "$pipeline_case" != wrapped-holdout ]] || printf '</external-cli-output>\n'
@@ -92,6 +113,10 @@ for pipeline_case in single unstructured blank-visible blank-holdout wrapped-hol
             esac
         }
         embrace_full_workflow() {
+            if [[ "$pipeline_case" == long-visible || "$pipeline_case" == oversize-visible ]]; then
+                printf '%s\n' "$1" > implementation-prompt
+                printf '%s\n' "${OCTOPUS_OVERSIZE_STRATEGY:-}" > implementation-strategy
+            fi
             touch embraced
             echo called >> implementation-calls
             if [[ "$pipeline_case" == implementation-failure ]]; then return 42; fi
@@ -99,7 +124,11 @@ for pipeline_case in single unstructured blank-visible blank-holdout wrapped-hol
         }
         score_satisfaction() {
             touch scored
-            if [[ "$pipeline_case" == success ]]; then echo '1.00|PASS'; else echo '0.00|FAIL'; fi
+            if [[ "$pipeline_case" == success || "$pipeline_case" == long-visible ]]; then
+                echo '1.00|PASS'
+            else
+                echo '0.00|FAIL'
+            fi
         }
         generate_factory_report() { touch reported; }
         if [[ "$pipeline_case" == initial-failure || "$pipeline_case" == retry-failure ]]; then
@@ -125,9 +154,29 @@ for pipeline_case in single unstructured blank-visible blank-holdout wrapped-hol
                 return 42
             }
         fi
+        if [[ "$pipeline_case" == long-visible || "$pipeline_case" == oversize-visible ]]; then
+            OCTOPUS_OVERSIZE_STRATEGY=truncate
+        fi
         rc=0
         factory_run spec.md 0.20 1 true > output 2>&1 || rc=$?
-        if [[ "$pipeline_case" == success ]]; then
+        if [[ "$pipeline_case" == malformed-heading ]]; then
+            [[ "$rc" != 0 && ! -e embraced && ! -e provider-called && ! -e scored && ! -e reported ]] &&
+                grep -Fq 'Factory scenario heading has no valid numeric ID' output &&
+                [[ -z $(find .octo/factory \( -name scenarios-visible.md -o -name scenarios-holdout.md \) -print) ]]
+        elif [[ "$pipeline_case" == *-heading || "$pipeline_case" == shallow-heading-* ]]; then
+            [[ "$rc" != 0 && ! -e embraced && ! -e provider-called && ! -e scored && ! -e reported ]] &&
+                grep -Fq 'Factory scenario headings must use ### Scenario N: title' output &&
+                [[ -z $(find .octo/factory \( -name scenarios-visible.md -o -name scenarios-holdout.md \) -print) ]]
+        elif [[ "$pipeline_case" == long-visible ]]; then
+            [[ "$rc" == 0 && -e embraced && -e reported &&
+               "$(cat implementation-strategy)" == truncate ]] &&
+                grep -Fxq 'End of visible scenario' implementation-prompt &&
+                ! grep -Fq 'Given second input' implementation-prompt
+        elif [[ "$pipeline_case" == oversize-visible ]]; then
+            [[ "$rc" == 1 && ! -e implementation-prompt && ! -e embraced &&
+               ! -e provider-called && ! -e scored && ! -e reported ]] &&
+                grep -Fq 'Visible Factory scenarios exceed the 8000-character limit' output
+        elif [[ "$pipeline_case" == success ]]; then
             [[ "$rc" == 0 && -e reported && -e scored && -e provider-called ]] &&
                 grep -q 'FACTORY COMPLETE' output
         else
@@ -291,6 +340,7 @@ for consumer_case in integer-zero markdown-zero verdict-zero negated-verdict amb
                 [[ "$rc" != 0 ]] &&
                     jq -e '.status == "running"' "$run_dir/session.json" >/dev/null &&
                     ! grep -Fq 'FACTORY COMPLETE' output &&
+                    ! grep -q '^FACTORY_RUN_DIR=' output &&
                     ! grep -Fq "Report: $run_dir/factory-report.md" output
             fi
         elif [[ "$consumer_case" == score-write-failure ]]; then
@@ -383,7 +433,9 @@ for production_case in dual-provider long-holdout oversize failed-primary failed
                     python3 - "$production_case" "$1" <<'PYGENERATE'
 import sys
 for n in range(1, 11):
-    body = "Given valid input " + ("x" * 4500 if sys.argv[1] == "long-holdout" else "and expected output")
+    # With ten scenarios and a 20% holdout, cases three and eight are withheld.
+    long_case = sys.argv[1] == "long-holdout" and n in (3, 8)
+    body = "Given valid input " + ("x" * 4500 if long_case else "and expected output")
     print(f"### Scenario {n}: {sys.argv[2]} check\n{body}\nEND-CASE-{sys.argv[2]}-{n}\n")
 PYGENERATE
                     case "$production_case:$1" in
@@ -462,7 +514,7 @@ prompt = pathlib.Path("evaluator-prompt").read_text()
 assert ids(holdout) == ids(prompt), (ids(holdout), ids(prompt))
 assert holdout.strip() in prompt
 if sys.argv[2] == "long-holdout":
-    assert "END-CASE-codex-8" in prompt
+    assert len(holdout) > 8000 and "END-CASE-codex-8" in prompt
 PYPRODUCTION
     ); then test_pass; else test_fail "$production_case lost scenario identity or evaluator input"; fi
 done
@@ -500,7 +552,7 @@ done
 test_case "Factory preserves separate evidence for two runs started in the same second"
 if (
     source "$PROJECT_ROOT/scripts/lib/factory-spec.sh"
-    mkdir -p "$TEST_TMP_DIR/same-second" && cd "$TEST_TMP_DIR/same-second" || exit 1
+    mkdir -p "$TEST_TMP_DIR/same second" && cd "$TEST_TMP_DIR/same second" || exit 1
     printf '# First spec\n\n## Behaviors\n### Produce the first artifact\n' > first.md
     printf '# Second spec\n\n## Behaviors\n### Produce the second artifact\n' > second.md
     _BOX_TOP='' _BOX_MID='' _BOX_BOT='' MAGENTA='' CYAN=''
@@ -527,7 +579,9 @@ if (
         esac
     }
     for spec in first second; do
-        if ! factory_run "$spec.md" 0.20 0 true > "$spec-output" 2>&1; then
+        show_evidence=false
+        [[ "$spec" == second ]] && show_evidence=true
+        if ! OCTOPUS_FACTORY_SHOW_EVIDENCE="$show_evidence" factory_run "$spec.md" 0.20 0 true > "$spec-output" 2>&1; then
             cat "$spec-output" >&2
             exit 1
         fi
@@ -535,14 +589,21 @@ if (
     for spec in first second; do
         report=$(sed -n 's/.*✓.* Report: //p' "$spec-output")
         [[ -n "$report" && -s "$report" ]] || exit 1
-        run_dir=${report%/*}
+        run_dir=$(sed -n 's/^FACTORY_RUN_DIR=//p' "$spec-output")
+        [[ "$run_dir" == "$(pwd -P)/${report%/*}" ]] || exit 1
         cmp -s "$spec.md" "$run_dir/spec.md" || {
             printf '%s report points to another run\n' "$spec" >&2
             exit 1
         }
         jq -e '.status == "completed"' "$run_dir/session.json" >/dev/null || exit 1
+        if [[ "$spec" == second ]]; then
+            evidence=$(cat -- "$run_dir/factory-report.md" "$run_dir/satisfaction-scores.json") || exit 1
+            [[ "$(< "$spec-output")" == *"$evidence"* ]] || exit 1
+        else
+            ! grep -q '^# Dark Factory Report$' "$spec-output" || exit 1
+        fi
     done
-); then test_pass; else test_fail "same-second Factory runs did not preserve both sets of evidence"; fi
+); then test_pass; else test_fail "same-second Factory runs did not preserve and display their own evidence"; fi
 
 test_case "Factory stops before parsing when its run directory cannot be created"
 if (

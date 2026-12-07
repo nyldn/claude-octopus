@@ -37,7 +37,9 @@ for skill in "${SKILL_FILES[@]}"; do
     rm -f "$wbs"
 
     for state in missing malformed invalid-utf8 NaN Infinity -Infinity null missing-packages object-packages \
-        empty-packages non-object-package missing-id malformed-id duplicate-id valid; do
+        empty-packages non-object-package missing-id malformed-id duplicate-id dependency-string \
+        dependency-empty-string dependency-null dependency-number dependency-object dependency-list-number \
+        dependency-list-invalid-id dependency-empty-list valid; do
         test_case "${skill#"$PROJECT_ROOT"/} WBS validation with $state input"
         case "$state" in
             missing) expected=1; message='WBS validation: FAILED - file not found' ;;
@@ -80,6 +82,27 @@ for skill in "${SKILL_FILES[@]}"; do
                 expected=1
                 message='WBS validation: FAILED - duplicate package ID WP-1'
                 ;;
+            dependency-*)
+                case "$state" in
+                    dependency-string) dependencies='"WP-1"' ;;
+                    dependency-empty-string) dependencies='""' ;;
+                    dependency-null) dependencies=null ;;
+                    dependency-number) dependencies=1 ;;
+                    dependency-object) dependencies='{"WP-1":true}' ;;
+                    dependency-list-number) dependencies='[1]' ;;
+                    dependency-list-invalid-id) dependencies='["WP-0"]' ;;
+                    dependency-empty-list) dependencies='[]' ;;
+                esac
+                printf '{"work_packages":[{"id":"WP-1"},{"id":"WP-2","dependencies":%s}]}\n' \
+                    "$dependencies" > "$wbs"
+                if [[ "$state" == dependency-empty-list ]]; then
+                    expected=0
+                    message='WBS validation: PASSED'
+                else
+                    expected=1
+                    message='WBS validation: FAILED - WP-2 dependencies must be a list of WP-N IDs'
+                fi
+                ;;
             valid)
                 printf '%s\n' '{"work_packages":[{"id":"WP-1"},{"id":"WP-2","dependencies":["WP-1"]}]}' > "$wbs"
                 expected=0
@@ -105,8 +128,8 @@ done
 # Step 5 must fail in a plain shell before the workflow launches workers.
 for skill in "${SKILL_FILES[@]}"; do
     gate="$TEST_TMP_DIR/instructions-gate.sh"
-    awk '/^# Count WPs from wbs.json$/{grab=1} grab && /^```$/{exit} grab' "$skill" > "$gate"
-    for state in missing-wbs malformed-wbs empty-packages missing-instructions missing-launch complete; do
+    awk '/^# Read the declared IDs so gaps in numbering do not change which workers are checked\.$/{grab=1} grab && /^```$/{exit} grab' "$skill" > "$gate"
+    for state in missing-wbs malformed-wbs empty-packages missing-instructions missing-launch complete sparse-complete sparse-missing-launch; do
         test_case "${skill#"$PROJECT_ROOT"/} instruction validation with $state"
         fixture="$TEST_TMP_DIR/instructions-$state"
         parallel="$fixture/.octo/parallel"
@@ -122,6 +145,16 @@ for skill in "${SKILL_FILES[@]}"; do
             missing-instructions) rm "$parallel/WP-2/instructions.md" ;;
             missing-launch) rm "$parallel/WP-2/launch.sh" ;;
             complete) expected=0 ;;
+            sparse-complete|sparse-missing-launch)
+                printf '%s\n' '{"work_packages":[{"id":"WP-4"},{"id":"WP-1"}]}' > "$parallel/wbs.json"
+                mkdir -p "$parallel/WP-4"
+                touch "$parallel/WP-4/instructions.md"
+                if [[ "$state" == sparse-complete ]]; then
+                    touch "$parallel/WP-4/launch.sh"
+                    rm "$parallel/WP-2/launch.sh"
+                    expected=0
+                fi
+                ;;
         esac
         rc=0
         output="$(cd "$fixture" && bash "$gate" 2>&1)" || rc=$?

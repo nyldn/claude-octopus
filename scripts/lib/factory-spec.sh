@@ -101,11 +101,17 @@ parse_factory_spec() {
         return 1
     fi
 
-    # Copy spec into run directory
-    cp "$spec_path" "$run_dir/spec.md"
+    # The run directory is private and newly allocated. Refuse an occupied
+    # destination so cp cannot put the archived spec inside another directory.
+    local archived_spec="$run_dir/spec.md"
+    if [[ -e "$archived_spec" || -L "$archived_spec" ]] ||
+       ! cp -- "$spec_path" "$archived_spec"; then
+        log ERROR "Could not save Factory spec to $archived_spec"
+        return 1
+    fi
 
     local spec_content
-    spec_content=$(<"$spec_path")
+    spec_content=$(<"$archived_spec") || return 1
 
     # Extract satisfaction target from spec (format: "Satisfaction Target: 0.90" or similar)
     local satisfaction_target
@@ -144,26 +150,28 @@ parse_factory_spec() {
     local behavior_count
     behavior_count=$(echo "$spec_content" | grep -c '^\(### \|[0-9]\+\.\s\+\*\*\)') || behavior_count=0
     if [[ "$behavior_count" -eq 0 ]]; then
-        behavior_count=$(echo "$spec_content" | grep -c '^- \*\*' || echo "3")
+        behavior_count=$(echo "$spec_content" | grep -c '^- \*\*') || behavior_count=3
     fi
 
     log INFO "Factory spec parsed: complexity=$complexity, satisfaction_target=$satisfaction_target, behaviors=$behavior_count"
 
-    # Write parsed metadata (includes maturity from pre-flight E27 assessment)
-    cat > "$run_dir/session.json" << SPECEOF
-{
-  "run_id": "$(basename "$run_dir")",
-  "spec_path": "$spec_path",
-  "satisfaction_target": $satisfaction_target,
-  "complexity": "$complexity",
-  "behavior_count": $behavior_count,
-  "holdout_ratio": $holdout_ratio,
-  "max_retries": $max_retries,
-  "maturity": $maturity_json_in,
-  "status": "initialized",
-  "started_at": "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-}
-SPECEOF
+    # Encode paths and numbers as JSON before reporting the session ready.
+    local started_at
+    if ! started_at=$(date -u +%Y-%m-%dT%H:%M:%SZ) ||
+       ! jq -n \
+           --arg run_id "${run_dir##*/}" --arg spec_path "$spec_path" \
+           --arg satisfaction_target "$satisfaction_target" --arg complexity "$complexity" \
+           --argjson behavior_count "$behavior_count" --arg holdout_ratio "$holdout_ratio" \
+           --arg max_retries "$max_retries" --argjson maturity "$maturity_json_in" \
+           --arg started_at "$started_at" \
+           '{
+               $run_id, $spec_path, satisfaction_target: ($satisfaction_target | tonumber),
+               $complexity, $behavior_count, holdout_ratio: ($holdout_ratio | tonumber),
+               max_retries: ($max_retries | tonumber), $maturity, status: "initialized", $started_at
+           }' > "$run_dir/session.json"; then
+        log ERROR "Could not save Factory session metadata to $run_dir/session.json"
+        return 1
+    fi
 
     echo "$satisfaction_target"
 }
