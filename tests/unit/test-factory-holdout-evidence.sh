@@ -362,7 +362,7 @@ PYCONSUMER
 done
 
 
-for production_case in dual-provider long-holdout oversize failed-primary failed-supplement failed-both failed-all whitespace-all scoring-failed scoring-empty scoring-whitespace scoring-malformed scoring-range scoring-negative scoring-duplicate scoring-bare-behavior scoring-bare-constraint scoring-bare-quality scoring-retry-malformed scoring-asterisk scoring-markdown scoring-fallback; do
+for production_case in dual-provider long-holdout score-only-multi-holdout oversize failed-primary failed-supplement failed-both failed-all whitespace-all scoring-failed scoring-empty scoring-whitespace scoring-malformed scoring-range scoring-negative scoring-duplicate scoring-bare-behavior scoring-bare-constraint scoring-bare-quality scoring-retry-malformed scoring-asterisk scoring-markdown scoring-fallback; do
     test_case "production generator and evaluator preserve $production_case evidence"
     if (
         source "$PROJECT_ROOT/scripts/lib/factory-spec.sh"
@@ -450,6 +450,10 @@ PYGENERATE
                         return 0
                     fi
                     printf '%s\n' "$2" > evaluator-prompt
+                    if [[ "$production_case" == score-only-multi-holdout ]]; then
+                        echo 'Score: 1.00'
+                        return 0
+                    fi
                     if [[ "$production_case" == scoring-retry-malformed && $(wc -l < implementation-calls) -eq 2 ]]; then
                         printf '%s\n' "$2" | awk '/^### Scenario [0-9]+:/ { print; print "**Verdict:** FAIL" }'
                     else
@@ -464,6 +468,17 @@ PYGENERATE
         target=0.20 retries=0
         [[ "$production_case" != scoring-retry-malformed ]] || { target=0.90; retries=1; }
         factory_run spec.md "$target" "$retries" true > output 2>&1 || rc=$?
+        if [[ "$production_case" == score-only-multi-holdout ]]; then
+            [[ $(grep -Ec '^### Scenario [0-9]+:' evaluator-prompt) == 4 ]] || exit 1
+            if [[ "$rc" == 0 || -e scorers-tried || -e reported ]]; then
+                printf 'Summary-only multi-scenario holdout advanced to satisfaction or reporting (status %s)\n' "$rc" >&2
+                exit 1
+            fi
+            [[ -e implemented ]] || exit 1
+            grep -Fq 'Multiple holdout scenarios require one verdict per scenario' output || exit 1
+            [[ -z $(find .octo/factory -name satisfaction-scores.json -type f) ]] || exit 1
+            exit 0
+        fi
         if [[ "$production_case" == failed-all ]]; then
             [[ "$rc" != 0 && ! -e implemented && ! -e reported && ! -e evaluator-prompt ]] || exit 1
             [[ "$(cat generators-tried)" == $'codex\nagy\nclaude' ]] || exit 1
