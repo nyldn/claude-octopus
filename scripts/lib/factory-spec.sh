@@ -457,7 +457,7 @@ score_satisfaction() {
     local scoring_prompt="You are evaluating whether an implementation satisfies its original specification.
 
 ## Original Specification
-${spec_content:0:4000}
+${spec_content}
 
 ## Scoring Dimensions (rate each 0.00-1.00)
 
@@ -475,7 +475,8 @@ justification: <2-3 sentences>"
 
     local scoring_result="" evaluator
     for evaluator in claude-sonnet claude; do
-        if scoring_result=$(run_agent_sync "$evaluator" "$scoring_prompt" 120 "evaluator" "factory" 2>/dev/null) && [[ "$scoring_result" == *[![:space:]]* ]]; then
+        if scoring_result=$(OCTOPUS_OVERSIZE_STRATEGY=fail run_agent_sync "$evaluator" "$scoring_prompt" 120 "evaluator" "factory" 2>/dev/null) &&
+           [[ "$scoring_result" == *[![:space:]]* ]]; then
             break
         fi
         scoring_result=""
