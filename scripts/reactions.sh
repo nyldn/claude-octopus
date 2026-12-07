@@ -158,6 +158,7 @@ _reset_state() {
 _action_forward_logs() {
     local agent_id="$1"
     local pr_num="$2"
+    shift 2
 
     if [[ -z "$pr_num" || "$pr_num" == "null" ]]; then
         echo -e "  ${YELLOW}→ Cannot forward CI logs: no PR number${NC}"
@@ -208,13 +209,14 @@ CIEOF
 
     # Update agent registry
     if [[ -x "$REGISTRY" ]]; then
-        "$REGISTRY" update "$agent_id" --if-active --retry 2>/dev/null || true
+        "$REGISTRY" update "$agent_id" "$@" --if-active --retry 2>/dev/null || true
     fi
 }
 
 _action_forward_comments() {
     local agent_id="$1"
     local pr_num="$2"
+    shift 2
 
     if [[ -z "$pr_num" || "$pr_num" == "null" ]]; then
         echo -e "  ${YELLOW}→ Cannot forward review comments: no PR number${NC}"
@@ -269,7 +271,7 @@ REVEOF
 
     # Update agent registry
     if [[ -x "$REGISTRY" ]]; then
-        "$REGISTRY" update "$agent_id" --if-active --retry 2>/dev/null || true
+        "$REGISTRY" update "$agent_id" "$@" --if-active --retry 2>/dev/null || true
     fi
 }
 
@@ -346,10 +348,11 @@ _dispatch_action() {
     local action="$3"
     local pr_num="${4:-}"
     local minutes_elapsed="${5:-0}"
+    shift 5
 
     case "$action" in
-        forward_logs)      _action_forward_logs "$agent_id" "$pr_num" ;;
-        forward_comments)  _action_forward_comments "$agent_id" "$pr_num" ;;
+        forward_logs)      _action_forward_logs "$agent_id" "$pr_num" "$@" ;;
+        forward_comments)  _action_forward_comments "$agent_id" "$pr_num" "$@" ;;
         notify)            _action_notify "$agent_id" "$event" "$pr_num" ;;
         escalate)          _action_escalate "$agent_id" "$event" "$pr_num" "$minutes_elapsed" ;;
         auto_merge)        _action_auto_merge "$agent_id" "$pr_num" ;;
@@ -389,11 +392,16 @@ cmd_react() {
         return 0
     fi
 
-    # Get agent details for PR number
-    local pr_num=""
+    # A delayed GitHub response can belong to a replaced Parallel attempt.
+    local agent_json="" pr_num="" attempt_id=""
     if [[ -x "$REGISTRY" ]]; then
-        pr_num=$("$REGISTRY" get "$agent_id" 2>/dev/null | jq -r '.pr // empty' 2>/dev/null || echo "")
+        agent_json=$("$REGISTRY" get "$agent_id" 2>/dev/null || echo "")
+        pr_num=$(jq -r '.pr // empty' <<< "$agent_json")
+        attempt_id=$(jq -r '.attempt_id // empty' <<< "$agent_json")
     fi
+    [[ $# -lt 3 || "$attempt_id" == "$3" ]] || return 0
+    local -a attempt_guard=()
+    [[ -z "$attempt_id" ]] || attempt_guard=(--if-attempt "$attempt_id")
 
     # Check retry count
     local retry_count
@@ -423,7 +431,7 @@ cmd_react() {
     fi
 
     # Dispatch the configured action
-    _dispatch_action "$agent_id" "$event" "$r_action" "$pr_num" "$minutes_elapsed"
+    _dispatch_action "$agent_id" "$event" "$r_action" "$pr_num" "$minutes_elapsed" "${attempt_guard[@]}"
 
     # Increment retry counter for retryable actions
     if [[ "$r_max_retries" -gt 0 ]]; then
@@ -456,11 +464,13 @@ cmd_check() {
         return 0
     fi
 
-    local status pr_num ci branch
+    local status pr_num ci attempt_id
     status=$(echo "$agent_json" | jq -r '.status // "unknown"')
     pr_num=$(echo "$agent_json" | jq -r '.pr // empty')
     ci=$(echo "$agent_json" | jq -r '.ci // empty')
-    branch=$(echo "$agent_json" | jq -r '.branch // empty')
+    attempt_id=$(jq -r '.attempt_id // empty' <<< "$agent_json")
+    local -a attempt_guard=()
+    [[ -z "$attempt_id" ]] || attempt_guard=(--if-attempt "$attempt_id")
 
     # Skip terminal states
     if [[ "$status" == "done" || "$status" == "failed" || "$status" == "merged" ]]; then
@@ -481,7 +491,7 @@ cmd_check() {
             local stale_minutes=$(( (now_epoch - updated_epoch) / 60 ))
 
             if [[ "$stale_minutes" -gt 15 ]]; then
-                cmd_react "$agent_id" "stuck"
+                cmd_react "$agent_id" "stuck" "$attempt_id"
             fi
         fi
         return 0
@@ -500,8 +510,8 @@ cmd_check() {
     pr_state=$(gh pr view "$pr_num" --json state --jq '.state' 2>/dev/null || echo "")
     if [[ "$pr_state" == "MERGED" ]]; then
         detected_event="merged"
-        "$REGISTRY" update "$agent_id" --if-active --status "merged" 2>/dev/null || true
-        cmd_react "$agent_id" "$detected_event"
+        "$REGISTRY" update "$agent_id" "${attempt_guard[@]}" --if-active --status "merged" 2>/dev/null || true
+        cmd_react "$agent_id" "$detected_event" "$attempt_id"
         return 0
     fi
 
@@ -518,21 +528,21 @@ cmd_check() {
         case "$review_state" in
             CHANGES_REQUESTED)
                 detected_event="changes_requested"
-                "$REGISTRY" update "$agent_id" --if-active --status "changes_requested" 2>/dev/null || true
+                "$REGISTRY" update "$agent_id" "${attempt_guard[@]}" --if-active --status "changes_requested" 2>/dev/null || true
                 ;;
             APPROVED)
                 if [[ "$ci" == "pass" ]]; then
                     detected_event="approved"
-                    "$REGISTRY" update "$agent_id" --if-active --status "mergeable" 2>/dev/null || true
+                    "$REGISTRY" update "$agent_id" "${attempt_guard[@]}" --if-active --status "mergeable" 2>/dev/null || true
                 else
                     detected_event="approved"
-                    "$REGISTRY" update "$agent_id" --if-active --status "approved" 2>/dev/null || true
+                    "$REGISTRY" update "$agent_id" "${attempt_guard[@]}" --if-active --status "approved" 2>/dev/null || true
                 fi
                 ;;
             "")
                 if [[ "$ci" == "pass" ]]; then
                     detected_event="review_pending"
-                    "$REGISTRY" update "$agent_id" --if-active --status "review_pending" 2>/dev/null || true
+                    "$REGISTRY" update "$agent_id" "${attempt_guard[@]}" --if-active --status "review_pending" 2>/dev/null || true
                 fi
                 ;;
         esac
@@ -540,7 +550,7 @@ cmd_check() {
 
     # Fire reaction if event detected
     if [[ -n "$detected_event" ]]; then
-        cmd_react "$agent_id" "$detected_event"
+        cmd_react "$agent_id" "$detected_event" "$attempt_id"
     fi
 }
 

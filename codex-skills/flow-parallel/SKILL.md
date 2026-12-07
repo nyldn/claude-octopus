@@ -869,7 +869,7 @@ read -r MAX_WAVE <<< "$WAVE_PLAN"
 TIMEOUT=600  # 10 minutes per wave
 
 invalidate_failed_completion() {
-  python3 -I - "$1" "$WAVE_ATTEMPT_ID" <<'CANCELLED'
+  python3 -I - "${1}" "$WAVE_ATTEMPT_ID" <<'CANCELLED'
 import fcntl
 import os
 from pathlib import Path
@@ -887,6 +887,7 @@ try:
             and stat.S_ISREG(exit_code.lstat().st_mode)
             and exit_code.read_bytes().strip() == b"0"):
         marker.unlink()
+        print("invalidated")
 except (FileNotFoundError, BlockingIOError):
     # A newer attempt may already own the package and clear its old markers.
     pass
@@ -894,7 +895,7 @@ CANCELLED
 }
 
 stop_failed_wave() {
-  local index pid package_dir launcher_status
+  local index pid package_dir launcher_status invalidated
   local -a stopping=()
   for index in "${!WAVE_PIDS[@]}"; do
     pid="${WAVE_PIDS[index]}"
@@ -924,11 +925,19 @@ stop_failed_wave() {
           printf 'Could not record completion for %s in the agent registry.\n' "${WAVE_IDS[index]}" >&2
       fi
     else
+      invalidated=""
       if [[ "$launcher_status" != 0 ]]; then
-        invalidate_failed_completion "$package_dir" ||
+        invalidated=$(invalidate_failed_completion "$package_dir") ||
           printf 'Could not invalidate the completion marker for %s.\n' "${WAVE_IDS[index]}" >&2
       fi
       if [[ -x "$registry" ]]; then
+        # A cancelled launcher may have recorded done before exiting. Its
+        # invalidated marker identifies the completion that must be reversed.
+        if [[ "$invalidated" == invalidated ]]; then
+          "$registry" update "parallel-$RUN_ID-${WAVE_IDS[index]}" --if-attempt "$WAVE_ATTEMPT_ID" \
+            --if-status done --status failed --error "Cancelled after a failure in Parallel wave $WAVE" >/dev/null ||
+            printf 'Could not reverse completion for %s in the agent registry.\n' "${WAVE_IDS[index]}" >&2
+        fi
         "$registry" update "parallel-$RUN_ID-${WAVE_IDS[index]}" --if-attempt "$WAVE_ATTEMPT_ID" --if-active --status failed \
           --error "Cancelled after a failure in Parallel wave $WAVE" >/dev/null ||
           printf 'Could not record cancellation for %s in the agent registry.\n' "${WAVE_IDS[index]}" >&2

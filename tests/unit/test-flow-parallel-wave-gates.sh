@@ -33,6 +33,7 @@ worker_exit_cases = ('worker exits without marker', 'worker fails after marker')
 sibling_cases = ('launcher failure cancels sibling', 'reported failure cancels sibling',
                  'terminal registry entry on cancelled sibling',
                  'completion evidence on cancelled sibling',
+                 'reported completion on cancelled sibling',
                  'exited sibling with completion evidence',
                  'successful sibling with completion evidence',
                  'replacement attempt during cancellation')
@@ -200,10 +201,14 @@ if [[ "$WAVE_SCENARIO" == 'terminal registry entry on cancelled sibling' ]]; the
     "$registry" update "parallel-$FIXTURE_RUN_ID-WP-3" --status done >/dev/null || exit 70
 fi
 if [[ "$WAVE_SCENARIO" == 'completion evidence on cancelled sibling' ||
+      "$WAVE_SCENARIO" == 'reported completion on cancelled sibling' ||
       "$WAVE_SCENARIO" == 'exited sibling with completion evidence' ||
       "$WAVE_SCENARIO" == 'successful sibling with completion evidence' ]]; then
     printf '0\n' > exit-code
     printf '%s\n' "$attempt_id" > .done
+fi
+if [[ "$WAVE_SCENARIO" == 'reported completion on cancelled sibling' ]]; then
+    "$registry" update "parallel-$FIXTURE_RUN_ID-WP-3" --if-attempt "$attempt_id" --status done >/dev/null || exit 70
 fi
 if [[ "$WAVE_SCENARIO" == 'exited sibling with completion evidence' ||
       "$WAVE_SCENARIO" == 'successful sibling with completion evidence' ]]; then
@@ -349,6 +354,7 @@ exit 70
                     failures.append(f'{tree}: {scenario}: expected registry status {expected_status}, '
                                     f'got {worker["status"]}')
                 if scenario in ('completion evidence on cancelled sibling',
+                                'reported completion on cancelled sibling',
                                 'exited sibling with completion evidence',
                                 'successful sibling with completion evidence'):
                     marker_valid = (sibling / '.done').exists() == terminal

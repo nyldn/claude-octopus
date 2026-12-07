@@ -1162,14 +1162,27 @@ cat > "$reaction_bin/gh" <<'INERTGH'
 finish_agent() {
     "$FIXTURE_AGENT_REGISTRY" update reaction-fixture --status done >/dev/null || exit 1
 }
+replace_agent() {
+    OCTOPUS_REGISTRY_ATTEMPT_ID=new-attempt \
+        "$FIXTURE_AGENT_REGISTRY" register reaction-fixture replacement-branch >/dev/null || exit 1
+}
 case "$1:$2:$5" in
-  pr:view:state) printf '%s\n' OPEN ;;
+  pr:view:state)
+    if [[ "$REACTION_CASE" == replace-merge ]]; then
+        replace_agent
+        printf '%s\n' MERGED
+    else
+        printf '%s\n' OPEN
+    fi
+    ;;
   pr:view:reviewDecision)
     if [[ "$REACTION_CASE" == review-state ]]; then finish_agent; fi
+    if [[ "$REACTION_CASE" == replace-review ]]; then replace_agent; fi
     printf '%s\n' CHANGES_REQUESTED
     ;;
   pr:checks:*)
     if [[ "$REACTION_CASE" == ci-fetch ]]; then finish_agent; fi
+    if [[ "$REACTION_CASE" == replace-ci-fetch ]]; then replace_agent; fi
     printf '%s\n' 'test failure'
     ;;
   api:*/reviews:*)
@@ -1181,8 +1194,8 @@ case "$1:$2:$5" in
 esac
 INERTGH
 chmod +x "$reaction_bin/gh"
-for reaction_case in ci-fetch review-state review-fetch active-ci active-review; do
-    test_case "Reactions preserves terminal state and can retry active workers ($reaction_case)"
+for reaction_case in ci-fetch review-state review-fetch active-ci active-review replace-merge replace-review replace-ci-fetch; do
+    test_case "Reactions updates only the originating active attempt ($reaction_case)"
     if (
         export HOME="$TEST_TMP_DIR/reaction-home-$reaction_case"
         export FIXTURE_AGENT_REGISTRY="$PROJECT_ROOT/scripts/agent-registry.sh"
@@ -1191,18 +1204,24 @@ for reaction_case in ci-fetch review-state review-fetch active-ci active-review;
         ci=pass
         expected_status=done
         expected_retries=0
-        if [[ "$reaction_case" == ci-fetch || "$reaction_case" == active-ci ]]; then ci=fail; fi
+        expected_attempt=first-attempt
+        if [[ "$reaction_case" == ci-fetch || "$reaction_case" == active-ci ||
+              "$reaction_case" == replace-ci-fetch ]]; then ci=fail; fi
         if [[ "$reaction_case" == active-* ]]; then
             expected_status=retrying
             expected_retries=1
         fi
-        "$FIXTURE_AGENT_REGISTRY" register reaction-fixture fixture-branch >/dev/null &&
+        if [[ "$reaction_case" == replace-* ]]; then
+            expected_status=running
+            expected_attempt=new-attempt
+        fi
+        OCTOPUS_REGISTRY_ATTEMPT_ID=first-attempt "$FIXTURE_AGENT_REGISTRY" register reaction-fixture fixture-branch >/dev/null &&
         "$FIXTURE_AGENT_REGISTRY" update reaction-fixture --pr 42 --ci "$ci" >/dev/null &&
         REACTION_CASE="$reaction_case" PATH="$reaction_bin:$PATH" \
             bash "$PROJECT_ROOT/scripts/reactions.sh" check reaction-fixture >/dev/null &&
         "$FIXTURE_AGENT_REGISTRY" get reaction-fixture |
-            jq -e --arg status "$expected_status" --argjson retries "$expected_retries" \
-                '.status == $status and .retries == $retries' >/dev/null
+            jq -e --arg status "$expected_status" --argjson retries "$expected_retries" --arg attempt "$expected_attempt" \
+                '.status == $status and .retries == $retries and .attempt_id == $attempt' >/dev/null
     ); then
         test_pass
     else
