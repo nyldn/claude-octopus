@@ -15,7 +15,7 @@
         "source": "url",
         "url": "https://github.com/nyldn/claude-octopus.git"
       },
-      "description": "v11.32.13 - Keep the full Factory specification in quality scoring, scenario generation, implementation, and remediation. 31 personas, 56 commands, 64 skills. Run /octo:setup.",
+      "description": "v11.32.13 - Use the full saved Factory specification for quality scoring and scenario generation. 31 personas, 56 commands, 64 skills. Run /octo:setup.",
       "version": "11.32.13",
       "author": {
         "name": "nyldn",
