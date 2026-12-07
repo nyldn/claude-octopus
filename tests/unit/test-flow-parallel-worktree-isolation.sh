@@ -635,11 +635,8 @@ cat > "$PLUGIN_DIR/scripts/agent-registry.sh" <<'REGISTRYSTUB'
 if [[ "$1" == update ]]; then
     printf '%s\n' "$4" >> "$MARKER_DIR/registry-status"
     if [[ "$4" == done ]]; then
-        if [[ -e "$MARKER_DIR/.done" ]]; then
+        if [[ ! -f "$MARKER_DIR/.done" || "$(cat "$MARKER_DIR/exit-code")" != 0 ]]; then
             : > "$MARKER_DIR/premature-completion"
-        fi
-        if [[ "${OBSTRUCT_LATE_MARKER:-}" == 1 ]]; then
-            mkdir "$MARKER_DIR/.done"
         fi
         if [[ -n "${LATE_WORKTREE_WRITE:-}" ]]; then
             printf 'late worker output\n' > "$LATE_WORKTREE_WRITE"
@@ -819,15 +816,25 @@ for index in "${!SKILL_FILES[@]}"; do
 done
 
 make_stub 'printf "committed\n" > wp.txt; git add wp.txt; git commit --quiet -m "worker commit"'
+real_python="$(command -v python3)"
+mkdir -p "$TEST_TMP_DIR/marker-bin"
+cat > "$TEST_TMP_DIR/marker-bin/python3" <<'PYTHONSTUB'
+#!/bin/bash
+if [[ "$#" == 4 && "$3" == "$MARKER_DIR/.done" && ! -e "$3" ]]; then
+    mkdir "$3" || exit 1
+fi
+exec "$PARALLEL_TEST_PYTHON" "$@"
+PYTHONSTUB
+chmod +x "$TEST_TMP_DIR/marker-bin/python3"
 for index in "${!SKILL_FILES[@]}"; do
     wp="WP-LATE-MARKER-$index"
     marker_dir="$TEST_TMP_DIR/$wp"
     test_case "${SKILL_FILES[$index]#"$PROJECT_ROOT"/} retains the worktree if the final marker cannot publish"
-    MARKER_DIR="$marker_dir" OBSTRUCT_LATE_MARKER=1 \
+    MARKER_DIR="$marker_dir" PARALLEL_TEST_PYTHON="$real_python" PATH="$TEST_TMP_DIR/marker-bin:$PATH" \
         run_package "$wp" "octo/$wp" "$FIXTURE" main "${SKILL_FILES[$index]}"
     if [[ "$PACKAGE_LAUNCH_STATUS" == 1 && -d "$marker_dir/.done" &&
           "$(cat "$marker_dir/exit-code")" == 1 &&
-          "$(tail -1 "$marker_dir/registry-status")" == failed &&
+          "$(cat "$marker_dir/registry-status")" == failed &&
           -f "$TEST_TMP_DIR/.octo-worktree-repo-$FIXTURE_RUN_ID-$wp/wp.txt" ]]; then
         test_pass
     else
@@ -839,14 +846,14 @@ make_stub 'printf "committed\n" > wp.txt; git add wp.txt; git commit --quiet -m 
 for index in "${!SKILL_FILES[@]}"; do
     wp="WP-FINALIZE-$index"
     marker_dir="$TEST_TMP_DIR/$wp"
-    test_case "${SKILL_FILES[$index]#"$PROJECT_ROOT"/} waits for finalization before publishing success"
+    test_case "${SKILL_FILES[$index]#"$PROJECT_ROOT"/} publishes completion evidence before recording registry success"
     MARKER_DIR="$marker_dir" run_package "$wp" "octo/$wp" "$FIXTURE" main "${SKILL_FILES[$index]}"
     if [[ "$PACKAGE_LAUNCH_STATUS" == 0 && -f "$marker_dir/.done" &&
           "$(cat "$marker_dir/exit-code")" == 0 && "$(cat "$marker_dir/registry-status")" == done &&
           ! -e "$marker_dir/premature-completion" ]]; then
         test_pass
     else
-        test_fail "worker exposed its success marker before the registry update"
+        test_fail "worker recorded registry success before publishing its success marker"
     fi
 done
 
@@ -904,7 +911,7 @@ for index in "${!SKILL_FILES[@]}"; do
     fi
 done
 
-make_stub 'printf "started\n" >> visits.txt'
+make_stub 'printf "started\n" >> visits.txt; printf "attempt %s\n" "$(wc -l < visits.txt | tr -d " ")" >&2'
 for index in "${!SKILL_FILES[@]}"; do
     wp="WP-RUN-$index"
     first_run=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
@@ -914,10 +921,21 @@ for index in "${!SKILL_FILES[@]}"; do
     marker_dir="$TEST_TMP_DIR/$wp"
     mkdir -p "$marker_dir"
     printf 'do the thing\n' > "$marker_dir/instructions.md"
-    test_case "${SKILL_FILES[$index]#"$PROJECT_ROOT"/} preserves same-run retries and isolates a new run with the same package ID"
     render_launch "${SKILL_FILES[$index]}" "$FIXTURE" "$wp" "$first_branch" main "$marker_dir/launch.sh" "$first_run"
     first_rc=0
-    run_bounded_launcher "$marker_dir/launch.sh" && run_bounded_launcher "$marker_dir/launch.sh" || first_rc=$?
+    run_bounded_launcher "$marker_dir/launch.sh" &&
+        chmod 600 "$marker_dir/agent.log" &&
+        run_bounded_launcher "$marker_dir/launch.sh" || first_rc=$?
+    test_case "${SKILL_FILES[$index]#"$PROJECT_ROOT"/} preserves earlier retry diagnostics"
+    previous_logs=("$marker_dir"/.previous-worker-log.*/agent.log)
+    if [[ -f "${previous_logs[0]}" ]] &&
+       grep -Fxq 'attempt 1' "${previous_logs[0]}" &&
+       grep -Fxq 'attempt 2' "$marker_dir/agent.log"; then
+        test_pass
+    else
+        test_fail "the second attempt replaced the first attempt's diagnostics"
+    fi
+    test_case "${SKILL_FILES[$index]#"$PROJECT_ROOT"/} preserves same-run retries and isolates a new run with the same package ID"
     render_launch "${SKILL_FILES[$index]}" "$FIXTURE" "$wp" "$second_branch" main "$marker_dir/launch.sh" "$second_run"
     second_rc=0
     run_bounded_launcher "$marker_dir/launch.sh" || second_rc=$?
@@ -1081,5 +1099,77 @@ with tempfile.TemporaryDirectory(dir=fixture) as scratch:
     assert not (top / 'broken-operator/.claude-octopus/agents/registry.json').exists()
 PYTHON
 then test_pass; else test_fail "Parallel runs shared a coordination path or registry entry"; fi
+
+test_case "registry retry guards preserve terminal rows and allow active retries"
+if (
+    export HOME="$TEST_TMP_DIR/retry-home"
+    registry="$PROJECT_ROOT/scripts/agent-registry.sh"
+    "$registry" register retry-fixture fixture-branch >/dev/null &&
+    "$registry" update retry-fixture --status done >/dev/null &&
+    "$registry" update retry-fixture --if-status failed --retry >/dev/null &&
+    "$registry" update retry-fixture --retry --if-status failed >/dev/null &&
+    "$registry" update retry-fixture --if-active --status retrying >/dev/null &&
+    "$registry" get retry-fixture | jq -e '.status == "done" and .retries == 0' >/dev/null &&
+    "$registry" update retry-fixture --retry --if-status done >/dev/null &&
+    "$registry" update retry-fixture --retry >/dev/null &&
+    "$registry" get retry-fixture | jq -e '.status == "retrying" and .retries == 2' >/dev/null
+); then
+    test_pass
+else
+    test_fail "guarded or unconditional retry changed the wrong status"
+fi
+
+reaction_bin="$TEST_TMP_DIR/reaction-bin"
+mkdir -p "$reaction_bin"
+cat > "$reaction_bin/gh" <<'INERTGH'
+#!/bin/bash
+finish_agent() {
+    "$FIXTURE_AGENT_REGISTRY" update reaction-fixture --status done >/dev/null || exit 1
+}
+case "$1:$2:$5" in
+  pr:view:state) printf '%s\n' OPEN ;;
+  pr:view:reviewDecision)
+    if [[ "$REACTION_CASE" == review-state ]]; then finish_agent; fi
+    printf '%s\n' CHANGES_REQUESTED
+    ;;
+  pr:checks:*)
+    if [[ "$REACTION_CASE" == ci-fetch ]]; then finish_agent; fi
+    printf '%s\n' 'test failure'
+    ;;
+  api:*/reviews:*)
+    if [[ "$REACTION_CASE" == review-fetch ]]; then finish_agent; fi
+    printf '%s\n' 'test review request'
+    ;;
+  api:*/comments:*) ;;
+  *) exit 1 ;;
+esac
+INERTGH
+chmod +x "$reaction_bin/gh"
+for reaction_case in ci-fetch review-state review-fetch active-ci active-review; do
+    test_case "Reactions preserves terminal state and can retry active workers ($reaction_case)"
+    if (
+        export HOME="$TEST_TMP_DIR/reaction-home-$reaction_case"
+        export FIXTURE_AGENT_REGISTRY="$PROJECT_ROOT/scripts/agent-registry.sh"
+        ci=pass
+        expected_status=done
+        expected_retries=0
+        if [[ "$reaction_case" == ci-fetch || "$reaction_case" == active-ci ]]; then ci=fail; fi
+        if [[ "$reaction_case" == active-* ]]; then
+            expected_status=retrying
+            expected_retries=1
+        fi
+        "$FIXTURE_AGENT_REGISTRY" register reaction-fixture fixture-branch >/dev/null &&
+        "$FIXTURE_AGENT_REGISTRY" update reaction-fixture --pr 42 --ci "$ci" >/dev/null &&
+        REACTION_CASE="$reaction_case" PATH="$reaction_bin:$PATH" \
+            bash "$PROJECT_ROOT/scripts/reactions.sh" check reaction-fixture >/dev/null &&
+        "$FIXTURE_AGENT_REGISTRY" get reaction-fixture |
+            jq -e --arg status "$expected_status" --argjson retries "$expected_retries" \
+                '.status == $status and .retries == $retries' >/dev/null
+    ); then
+        test_pass
+    else
+        test_fail "Reactions changed the wrong status or retry count"
+    fi
+done
 
 test_summary

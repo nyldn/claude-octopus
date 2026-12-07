@@ -547,6 +547,15 @@ try:
 except BlockingIOError:
     sys.exit("ERROR: this Parallel work package already has an active launcher")
 WORKERLOCK
+# Keep the previous log before the retry can replace its public path.
+if [[ -f "$SCRIPT_DIR/agent.log" && ! -L "$SCRIPT_DIR/agent.log" ]]; then
+    PREVIOUS_LOG_DIR="$(mktemp -d "$SCRIPT_DIR/.previous-worker-log.XXXXXXXXXX")" || exit 1
+    if ! ln "$SCRIPT_DIR/agent.log" "$PREVIOUS_LOG_DIR/agent.log"; then
+        rmdir "$PREVIOUS_LOG_DIR" 2>/dev/null || true
+        printf 'ERROR: cannot preserve the previous worker log; retry stopped\n' >&2
+        exit 1
+    fi
+fi
 # A retry must not inherit the previous attempt's completion status.
 rm -f "$SCRIPT_DIR/.done" "$SCRIPT_DIR/exit-code" || fail "ERROR: cannot clear completion markers"
 # Resolve plugin inputs before creating the package worktree.
@@ -612,7 +621,8 @@ unset OPENAI_API_KEY AGY_AUTH_TOKEN ANTIGRAVITY_API_KEY OPENROUTER_API_KEY PERPL
 # call cannot detach stderr and retention diagnostics from the saved log.
 LOG_DIR="$(mktemp -d "$SCRIPT_DIR/.worker-log.XXXXXXXXXX")" ||
     fail "ERROR: cannot prepare the worker log; retained $WORKTREE_DIR"
-exec 3>>"$LOG_DIR/agent.log" || fail "ERROR: cannot open the worker log; retained $WORKTREE_DIR"
+(umask 077; : > "$LOG_DIR/agent.log") &&
+    exec 3>>"$LOG_DIR/agent.log" || fail "ERROR: cannot open the worker log; retained $WORKTREE_DIR"
 WORKER_LOG="$LOG_DIR/agent.log"
 # Keep the normal path readable while the worker runs. The private name
 # retains the underlying file if the worker replaces the public path.
@@ -653,16 +663,6 @@ if [[ -e "$SCRIPT_DIR/.done" || -L "$SCRIPT_DIR/.done" ]]; then
 fi
 write_evidence exit-code "$EXIT_CODE" ||
     fail "ERROR: cannot write exit-code; retained $WORKTREE_DIR"
-if [[ -x "$REGISTRY" ]]; then
-    if [[ "$EXIT_CODE" -eq 0 ]]; then
-        "$REGISTRY" update "$REGISTRY_ID" --status 'done' 2>/dev/null || true
-    else
-        "$REGISTRY" update "$REGISTRY_ID" --status failed --error "Exit code $EXIT_CODE" 2>/dev/null || true
-    fi
-fi
-if [[ -e "$SCRIPT_DIR/.done" || -L "$SCRIPT_DIR/.done" ]]; then
-    fail "ERROR: completion marker path became occupied; retained $WORKTREE_DIR"
-fi
 if [[ "$EXIT_CODE" -ne 0 ]]; then
     printf 'KEPT %s: worker exited with status %s\n' "$WORKTREE_DIR" "$EXIT_CODE" >&3
 elif [[ "$HIDDEN_INDEX" == 1 ]]; then
@@ -674,10 +674,20 @@ elif [[ "$COMMITS" -eq 0 ]]; then
 else
     echo "KEPT $WORKTREE_DIR: review the checkout before removing it" >&3
 fi
-# Publish only after finalization so timeout summaries can rely on .done.
+# Finalize the worktree diagnostics and completion evidence before recording
+# the advisory registry status. The wave separately collects the launcher exit.
 publish_log
 write_evidence .done ||
     fail "ERROR: cannot write the completion marker; retained $WORKTREE_DIR"
+if [[ -x "$REGISTRY" ]]; then
+    if [[ "$EXIT_CODE" -eq 0 ]]; then
+        "$REGISTRY" update "$REGISTRY_ID" --status done 2>/dev/null ||
+            printf 'WARNING: could not record registry completion for %s\n' "$WP_ID" >&2
+    else
+        "$REGISTRY" update "$REGISTRY_ID" --status failed --error "Exit code $EXIT_CODE" 2>/dev/null ||
+            printf 'WARNING: could not record registry failure for %s\n' "$WP_ID" >&2
+    fi
+fi
 exit "$EXIT_CODE"
 LAUNCHEOF
 
@@ -848,7 +858,7 @@ read -r MAX_WAVE <<< "$WAVE_PLAN"
 TIMEOUT=600  # 10 minutes per wave
 
 stop_failed_wave() {
-  local index pid
+  local index pid package_dir
   local -a stopping=()
   for index in "${!WAVE_PIDS[@]}"; do
     pid="${WAVE_PIDS[index]}"
@@ -869,9 +879,16 @@ stop_failed_wave() {
   local registry="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/agent-registry.sh"
   if [[ -x "$registry" ]]; then
     for index in "${stopping[@]}"; do
-      "$registry" update "parallel-$RUN_ID-${WAVE_IDS[index]}" --if-status running --status failed \
-        --error "Cancelled after a failure in Parallel wave $WAVE" >/dev/null ||
-        printf 'Could not record cancellation for %s in the agent registry.\n' "${WAVE_IDS[index]}" >&2
+      package_dir="$PARALLEL_DIR/${WAVE_IDS[index]}"
+      if [[ -f "$package_dir/.done" && -f "$package_dir/exit-code" &&
+            "$(cat "$package_dir/exit-code")" == 0 ]]; then
+        "$registry" update "parallel-$RUN_ID-${WAVE_IDS[index]}" --if-active --status done >/dev/null ||
+          printf 'Could not record completion for %s in the agent registry.\n' "${WAVE_IDS[index]}" >&2
+      else
+        "$registry" update "parallel-$RUN_ID-${WAVE_IDS[index]}" --if-active --status failed \
+          --error "Cancelled after a failure in Parallel wave $WAVE" >/dev/null ||
+          printf 'Could not record cancellation for %s in the agent registry.\n' "${WAVE_IDS[index]}" >&2
+      fi
     done
   fi
 }
@@ -1176,7 +1193,8 @@ Created and managed by this skill:
 ## Error Handling
 
 **If a work package fails (non-zero exit code):**
-1. Read its `agent.log` for error details
+1. Read its `agent.log` for error details. Earlier attempts are kept in
+   `.previous-worker-log.*/agent.log` within the same package directory.
 2. Present the error to the user
 3. Offer to retry the failed WP individually
 4. Do NOT re-run succeeded WPs

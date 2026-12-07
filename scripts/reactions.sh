@@ -208,7 +208,7 @@ CIEOF
 
     # Update agent registry
     if [[ -x "$REGISTRY" ]]; then
-        "$REGISTRY" update "$agent_id" --retry 2>/dev/null || true
+        "$REGISTRY" update "$agent_id" --if-active --retry 2>/dev/null || true
     fi
 }
 
@@ -269,7 +269,7 @@ REVEOF
 
     # Update agent registry
     if [[ -x "$REGISTRY" ]]; then
-        "$REGISTRY" update "$agent_id" --retry 2>/dev/null || true
+        "$REGISTRY" update "$agent_id" --if-active --retry 2>/dev/null || true
     fi
 }
 
@@ -500,7 +500,7 @@ cmd_check() {
     pr_state=$(gh pr view "$pr_num" --json state --jq '.state' 2>/dev/null || echo "")
     if [[ "$pr_state" == "MERGED" ]]; then
         detected_event="merged"
-        "$REGISTRY" update "$agent_id" --status "merged" 2>/dev/null || true
+        "$REGISTRY" update "$agent_id" --if-active --status "merged" 2>/dev/null || true
         cmd_react "$agent_id" "$detected_event"
         return 0
     fi
@@ -518,21 +518,21 @@ cmd_check() {
         case "$review_state" in
             CHANGES_REQUESTED)
                 detected_event="changes_requested"
-                "$REGISTRY" update "$agent_id" --status "changes_requested" 2>/dev/null || true
+                "$REGISTRY" update "$agent_id" --if-active --status "changes_requested" 2>/dev/null || true
                 ;;
             APPROVED)
                 if [[ "$ci" == "pass" ]]; then
                     detected_event="approved"
-                    "$REGISTRY" update "$agent_id" --status "mergeable" 2>/dev/null || true
+                    "$REGISTRY" update "$agent_id" --if-active --status "mergeable" 2>/dev/null || true
                 else
                     detected_event="approved"
-                    "$REGISTRY" update "$agent_id" --status "approved" 2>/dev/null || true
+                    "$REGISTRY" update "$agent_id" --if-active --status "approved" 2>/dev/null || true
                 fi
                 ;;
             "")
                 if [[ "$ci" == "pass" ]]; then
                     detected_event="review_pending"
-                    "$REGISTRY" update "$agent_id" --status "review_pending" 2>/dev/null || true
+                    "$REGISTRY" update "$agent_id" --if-active --status "review_pending" 2>/dev/null || true
                 fi
                 ;;
         esac

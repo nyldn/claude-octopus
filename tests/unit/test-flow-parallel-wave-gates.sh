@@ -30,7 +30,8 @@ successful_plans = ('success', 'late success', 'legacy wave default', 'plan repl
                     'ordered file replacement', 'similar output names')
 worker_exit_cases = ('worker exits without marker', 'worker fails after marker')
 sibling_cases = ('launcher failure cancels sibling', 'reported failure cancels sibling',
-                 'terminal registry entry on cancelled sibling')
+                 'terminal registry entry on cancelled sibling',
+                 'completion evidence on cancelled sibling')
 for tree in ('.claude/skills', 'skills', 'codex-skills'):
     text = (root / tree / 'flow-parallel/SKILL.md').read_text()
     section = text.split('**Wave-based launch sequence:**', 1)[1]
@@ -92,8 +93,13 @@ fi
             date.chmod(0o755)
             sleep = binary / 'sleep'
             sleep.write_text('''#!/bin/bash
-if [[ "$1" == 1 && "$WAVE_SCENARIO" == *"cancels sibling" ]]; then
-  exec /bin/sleep 0.25
+if [[ "$1" == 1 ]]; then
+  marker=".octo/parallel/$FIXTURE_RUN_ID/WP-3/provider-stopped"
+  for ((attempt=0; attempt<100; attempt++)); do
+    [[ -e "$marker" ]] && exit 0
+    /bin/sleep 0.01
+  done
+  exit 0
 fi
 exec /bin/sleep 0.01
 ''')
@@ -178,6 +184,10 @@ exit 70
 "$registry" register "parallel-$FIXTURE_RUN_ID-WP-3" fixture-branch >/dev/null || exit 70
 if [[ "$WAVE_SCENARIO" == 'terminal registry entry on cancelled sibling' ]]; then
     "$registry" update "parallel-$FIXTURE_RUN_ID-WP-3" --status done >/dev/null || exit 70
+fi
+if [[ "$WAVE_SCENARIO" == 'completion evidence on cancelled sibling' ]]; then
+    printf '0\n' > exit-code
+    touch .done
 fi
 bash provider.sh >/dev/null 2>&1
 echo 0 > exit-code
@@ -283,7 +293,8 @@ exit 70
                 agents = json.loads((registry_dir / 'registry.json').read_text())['agents']
                 rows = {row['id']: row for row in agents}
                 worker = rows[f'parallel-{run_id}-WP-3']
-                terminal = scenario == 'terminal registry entry on cancelled sibling'
+                terminal = scenario in ('terminal registry entry on cancelled sibling',
+                                        'completion evidence on cancelled sibling')
                 expected_status = 'done' if terminal else 'failed'
                 expected_error = None if terminal else 'Cancelled after a failure in Parallel wave 1'
                 registry_valid = (worker['status'] == expected_status

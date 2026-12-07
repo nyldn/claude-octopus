@@ -160,23 +160,18 @@ cmd_update() (
 
     _lock_registry && _init || return 1
 
-    local status="" pr="" ci="" error="" if_status=""
+    local status="" pr="" ci="" error="" if_status="" if_active=false retry=false
     while [[ $# -gt 0 ]]; do
         case "$1" in
             --status) status="$2"; shift 2 ;;
-            --if-status) if_status="$2"; shift 2 ;;
+            --if-status)
+                [[ -n "${2:-}" ]] || { echo "ERROR: --if-status requires a status" >&2; return 1; }
+                if_status="$2"; shift 2 ;;
+            --if-active) if_active=true; shift ;;
             --pr) pr="$2"; shift 2 ;;
             --ci) ci="$2"; shift 2 ;;
             --error) error="$2"; shift 2 ;;
-            --retry)
-                local updated
-                updated=$(jq --arg id "$id" '
-                    .agents = [.agents[] | if .id == $id then .retries += 1 | .status = "retrying" else . end]
-                ' "$REGISTRY_FILE")
-                _atomic_write "$REGISTRY_FILE" "$updated"
-                echo "Agent $id: retry count incremented"
-                return 0
-                ;;
+            --retry) retry=true; shift ;;
             *) shift ;;
         esac
     done
@@ -188,25 +183,37 @@ cmd_update() (
     updated=$(jq --arg id "$id" \
         --arg status "$status" \
         --arg if_status "$if_status" \
+        --argjson if_active "$if_active" \
+        --argjson retry "$retry" \
         --arg pr "$pr" \
         --arg ci "$ci" \
         --arg error "$error" \
         --arg now "$now" '
-        if $if_status != "" and (any(.agents[]; .id == $id and .status == $if_status) | not)
+        def matches_guard:
+            .id == $id and ($if_status == "" or .status == $if_status)
+            and (if $if_active then .status != "done" and .status != "failed" and .status != "merged" else true end);
+        if ($if_status != "" or $if_active) and (any(.agents[]; matches_guard) | not)
         then null
-        else .agents = [.agents[] | if .id == $id then
+        else .agents = [.agents[] | if matches_guard then
+          if $retry then .retries += 1 | .status = "retrying"
+          else
             (if $status != "" then .status = $status else . end) |
             (if $pr != "" then .pr = ($pr | tonumber) else . end) |
             (if $ci != "" then .ci = $ci else . end) |
             (if $error != "" then .error = $error else . end) |
             .updated_at = $now |
             (if ($status == "done" or $status == "failed" or $status == "merged") then .completed_at = $now else . end)
+          end
         else . end] end
     ' "$REGISTRY_FILE") || return 1
 
     [[ "$updated" == null ]] && return 0
     _atomic_write "$REGISTRY_FILE" "$updated" || return 1
-    echo "Updated agent: $id"
+    if [[ "$retry" == true ]]; then
+        echo "Agent $id: retry count incremented"
+    else
+        echo "Updated agent: $id"
+    fi
 )
 
 # Get a single agent
@@ -503,6 +510,7 @@ Commands:
   register <id> <branch> [worktree]  Register a new coding agent
   update   <id> --status <s> ...     Update agent status, PR, CI
            [--if-status <s>]         Only update an agent in the given status
+           [--if-active]             Only update an existing nonterminal agent
   get      <id>                      Get agent details (JSON)
   list     [--status <s>] [--json]   List agents
   health   [--auto-update] [--react] Check health + fire reactions
