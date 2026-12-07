@@ -6,7 +6,7 @@
   },
   "metadata": {
     "description": "nyldn plugins for Claude Code workflows.",
-    "version": "11.32.12"
+    "version": "11.32.13"
   },
   "plugins": [
     {
@@ -15,8 +15,8 @@
         "source": "url",
         "url": "https://github.com/nyldn/claude-octopus.git"
       },
-      "description": "v11.32.12 - Keep Factory runs on the saved spec and validate multi-scenario holdout verdicts. 31 personas, 56 commands, 64 skills. Run /octo:setup.",
-      "version": "11.32.12",
+      "description": "v11.32.13 - Keep the full Factory specification in quality scoring, scenario generation, implementation, and remediation. 31 personas, 56 commands, 64 skills. Run /octo:setup.",
+      "version": "11.32.13",
       "author": {
         "name": "nyldn",
         "url": "https://github.com/nyldn"

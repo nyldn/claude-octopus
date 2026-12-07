@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [11.32.13] - 2026-12-07
+
 ### Fixed
 
 - Factory includes the complete saved specification in remediation prompts

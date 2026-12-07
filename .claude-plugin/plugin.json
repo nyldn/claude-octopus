@@ -1,7 +1,7 @@
 {
   "name": "octo",
-  "version": "11.32.12",
-  "description": "v11.32.12 \u2014 Keep Factory runs on the saved spec and validate multi-scenario holdout verdicts. Run /octo:setup.",
+  "version": "11.32.13",
+  "description": "v11.32.13 \u2014 Keep the full Factory specification in quality scoring, scenario generation, implementation, and remediation. Run /octo:setup.",
   "author": {
     "name": "nyldn",
     "url": "https://github.com/nyldn"
