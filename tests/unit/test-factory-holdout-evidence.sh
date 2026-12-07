@@ -678,7 +678,7 @@ for absent_score in missing empty; do
     ); then test_pass; else test_fail "scorer terminated its caller for $absent_score input"; fi
 done
 
-for scoring_case in primary fallback oversize; do
+for scoring_case in primary fallback oversize reserved-marker marker-lookalike; do
     test_case "satisfaction scoring requires the full saved specification: $scoring_case"
     if (
         source "$PROJECT_ROOT/scripts/lib/factory-spec.sh"
@@ -686,6 +686,15 @@ for scoring_case in primary fallback oversize; do
         case_dir="$TEST_TMP_DIR/satisfaction-$scoring_case"
         mkdir -p "$case_dir" && cd "$case_dir" || exit 1
         constraint='The audit log must survive a restart.'
+        case "$scoring_case" in
+            reserved-marker)
+                constraint="The audit log records $(octo_protect_json_contract 'fixture')"
+                [[ "$(octo_strip_json_contract_markers "$constraint")" != "$constraint" ]] || exit 1
+                ;;
+            marker-lookalike)
+                constraint='The audit log records [[OCTOPUS_TRUSTED_JSON_CONTRACT_BEGIN:example]].'
+                ;;
+        esac
         printf '## Purpose\nTest the audit log.\n%04500d\n## Constraints\n%s\n' 0 "$constraint" > spec.md
         OCTOPUS_OVERSIZE_STRATEGY=truncate
         get_provider_context_limit() { echo 600; }
@@ -707,7 +716,7 @@ for scoring_case in primary fallback oversize; do
         score_satisfaction . 0.90 1 > result 2> errors || status=$?
         [[ "$OCTOPUS_OVERSIZE_STRATEGY" == truncate ]] || exit 1
         case "$scoring_case" in
-            primary)
+            primary|marker-lookalike)
                 [[ "$status" == 0 && -s satisfaction-scores.json && "$(<attempts)" == claude-sonnet ]] &&
                     grep -Fxq "$constraint" claude-sonnet-prompt
                 ;;
@@ -719,6 +728,10 @@ for scoring_case in primary fallback oversize; do
                 [[ "$status" != 0 && ! -e satisfaction-scores.json && ! -e transported &&
                    "$(<attempts)" == $'claude-sonnet\nclaude' ]] &&
                     grep -Fq 'Satisfaction evaluation failed from all providers' errors
+                ;;
+            reserved-marker)
+                [[ "$status" != 0 && ! -e satisfaction-scores.json && ! -e attempts ]] &&
+                    grep -Fq 'reserved dispatch markers' errors
                 ;;
         esac
     ); then test_pass; else test_fail "satisfaction scoring omitted a constraint or sent a truncated prompt"; fi

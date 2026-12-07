@@ -452,6 +452,14 @@ score_satisfaction() {
         log ERROR "Cannot evaluate satisfaction without the saved Factory specification: $archived_spec"
         return 1
     fi
+    if [[ "$spec_content" == *'[[OCTOPUS_TRUSTED_JSON_CONTRACT_'* ]]; then
+        local provider_spec
+        if ! provider_spec=$(octo_strip_json_contract_markers "$spec_content") ||
+           [[ "$provider_spec" != "$spec_content" ]]; then
+            log ERROR "Cannot evaluate satisfaction with reserved dispatch markers in the saved Factory specification"
+            return 1
+        fi
+    fi
 
     # Multi-provider satisfaction scoring
     local scoring_prompt="You are evaluating whether an implementation satisfies its original specification.

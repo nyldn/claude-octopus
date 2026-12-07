@@ -1091,8 +1091,9 @@ Scenario generation sends the complete saved specification to each provider
 that can fit its prompt. If no provider can generate scenarios, Factory stops
 before implementation.
 Satisfaction scoring requires the complete saved specification, including on
-retries. It stops if the specification is missing, unreadable or blank. It
-skips evaluators that cannot fit the full prompt and stops if none can score it.
+retries. It stops if the specification is missing, unreadable, blank or contains
+reserved dispatch markers. It skips evaluators that cannot fit the full prompt
+and stops if none can score it.
 Specification scoring requires a successful evaluator and one score from 0 to
 1 for each of the 12 specification dimensions. Factory rejects incomplete or
 invalid scorecards and stops if it cannot save a valid scorecard.
