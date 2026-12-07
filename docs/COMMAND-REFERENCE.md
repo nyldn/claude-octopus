@@ -1085,6 +1085,9 @@ Each Factory invocation writes its evidence to a separate run directory.
 The command and skill show the report and scores from that invocation. Factory
 stops before parsing the spec if it cannot create the directory. It records
 startup evidence before scoring and stops if it cannot write that evidence.
+Specification scoring requires a successful evaluator and one score from 0 to
+1 for each of the 12 specification dimensions. Factory rejects incomplete or
+invalid scorecards and stops if it cannot save a valid scorecard.
 
 Factory requires at least two structured scenarios with usable bodies before
 implementation, including an independent holdout. Use headings such as
@@ -1092,6 +1095,8 @@ implementation, including an independent holdout. Use headings such as
 or starting implementation if a heading lacks a valid numeric ID. A scenario
 heading starts at the beginning of a line with exactly three hashes and one
 space before `Scenario`. Factory also rejects level-two scenario headings.
+Implementation receives the complete visible scenarios. If they exceed the
+supported input size, Factory stops before implementation and reports the limit.
 Failed providers cannot supply scenario evidence. Implementation, evaluation,
 and evidence-write failures stop the run. Holdout results must contain a score
 from 0 to 1 or complete scenario verdicts. Final scoring preserves that
