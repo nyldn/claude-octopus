@@ -42,7 +42,8 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
     section = text.split('**Wave-based launch sequence:**', 1)[1]
     recipe = re.search(r'```bash\n(.*?)\n```', section, re.S)[1].replace('<run-id>', run_id)
     for scenario in ('success', 'failed', 'missing status', 'invalid status',
-                     'timeout', 'missing dependency', 'failed dependency',
+                     'timeout', 'missing dependency', 'failed dependency', 'replaced dependency',
+                     'replacement before wave completion',
                      'final failed', 'final missing status', 'final invalid status',
                      *worker_exit_cases, *sibling_cases, *successful_plans[1:], *bad_plans):
         with tempfile.TemporaryDirectory(dir=sys.argv[2]) as temporary:
@@ -67,6 +68,7 @@ if [[ "${WAVE_SCENARIO:-}" == "plan replaced after admission" && "$1" == +%H:%M:
   printf '{' > .octo/parallel/"$FIXTURE_RUN_ID"/wbs.json
 fi
 if [[ "$1" == +%s && ( "$WAVE_SCENARIO" == timeout || "$WAVE_SCENARIO" == "late success" ||
+                       "$WAVE_SCENARIO" == "replacement before wave completion" ||
                        "$WAVE_SCENARIO" == "successful sibling with completion evidence" ||
                        "$WAVE_SCENARIO" == "worker exits without marker" ) ]]; then
   tick=$(cat "$WAVE_CLOCK" 2>/dev/null || echo 0)
@@ -89,6 +91,9 @@ if [[ "$1" == +%s && ( "$WAVE_SCENARIO" == timeout || "$WAVE_SCENARIO" == "late 
         exit 1
       fi
     done
+  fi
+  if [[ "$WAVE_SCENARIO" == 'replacement before wave completion' && "$tick" == 0 ]]; then
+    printf '%032d\n' 1 > .octo/parallel/"$FIXTURE_RUN_ID"/WP-1/.done || exit 1
   fi
   echo "$tick"
   echo "$((tick + 1000))" > "$WAVE_CLOCK"
@@ -130,6 +135,12 @@ if [[ "$1" == .octo/parallel/"$FIXTURE_RUN_ID"/WP-1/exit-code && ! -e "$WAVE_CLO
     "failed dependency")
       /bin/cat "$@" || exit $?
       printf '9\n' > "$1" || exit $?
+      : > "$WAVE_CLOCK.prerequisite-changed"
+      exit
+      ;;
+    "replaced dependency")
+      /bin/cat "$@" || exit $?
+      printf '%032d\n' 1 > .octo/parallel/"$FIXTURE_RUN_ID"/WP-1/.done || exit $?
       : > "$WAVE_CLOCK.prerequisite-changed"
       exit
       ;;
@@ -259,7 +270,7 @@ exit 70
                 else:
                     if not affected or status_case != 'missing status':
                         script += f'printf "%s\\n" "{code if affected else "0"}" > exit-code\n'
-                    script += 'touch .done\n'
+                    script += 'printf "%s\\n" "${1:?missing attempt}" > .done\n'
                     if affected and scenario == 'worker fails after marker':
                         script += 'exit 19\n'
                 (directory / 'launch.sh').write_text(script)
@@ -366,10 +377,12 @@ exit 70
             if scenario in bad_plans:
                 valid = (valid and not (parallel / 'WP-1/launched').exists()
                          and not (parallel / 'WP-1/pid').exists())
-            if scenario in ('missing dependency', 'failed dependency'):
+            if scenario in ('missing dependency', 'failed dependency', 'replaced dependency'):
                 valid = (valid and (parallel / 'WP-1/launched').exists()
                          and 'Wave 1 complete' in result.stdout
                          and 'Wave 2 blocked: dependency WP-1 of WP-2' in result.stderr)
+            if scenario == 'replacement before wave completion':
+                valid = valid and 'Wave 1 failed: WP-1' in result.stderr and 'TIMEOUT' not in result.stderr
             if scenario in conflicting_outputs:
                 valid = valid and 'src/shared.py' in result.stderr and 'WP-1' in result.stderr and 'WP-2' in result.stderr
             if scenario in file_directory_conflicts:

@@ -1263,10 +1263,11 @@ for index in "${!SKILL_FILES[@]}"; do
     run_package "$wp" "$branch" "$FIXTURE" main "$skill"
 
     test_case "${skill#"$PROJECT_ROOT"/} records the parent project and worker worktree"
-    worker_dir="$TEST_TMP_DIR/.octo-worktree-repo-$FIXTURE_RUN_ID-$wp"
+    fixture_root=$(cd "$FIXTURE" && pwd -P)
+    worker_dir="${fixture_root%/*}/.octo-worktree-repo-$FIXTURE_RUN_ID-$wp"
     if [[ "$PACKAGE_LAUNCH_STATUS" == 0 ]] &&
         HOME="$TEST_TMP_DIR/home" "$PLUGIN_DIR/scripts/agent-registry.sh" get "parallel-$FIXTURE_RUN_ID-$wp" |
-        jq -e --arg project "$FIXTURE" --arg worker "$worker_dir" \
+        jq -e --arg project "$fixture_root" --arg worker "$worker_dir" \
             '.project == $project and .worktree == $worker and .status == "done"' >/dev/null; then
         test_pass
     else

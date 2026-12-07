@@ -868,6 +868,27 @@ WAVEPLAN
 read -r MAX_WAVE <<< "$WAVE_PLAN"
 TIMEOUT=600  # 10 minutes per wave
 
+read_successful_attempt() (
+  local package_dir="${1}" expected_attempt="${2}"
+  exec 7< "$package_dir" || return 1
+  python3 -I - <<'EVIDENCELOCK' || return 1
+import fcntl
+import sys
+
+try:
+    fcntl.flock(7, fcntl.LOCK_SH | fcntl.LOCK_NB)
+except BlockingIOError:
+    sys.exit(1)
+EVIDENCELOCK
+  [[ -n "$expected_attempt" && -f "$package_dir/.done" && -f "$package_dir/exit-code" &&
+     "$(cat "$package_dir/.done")" == "$expected_attempt" &&
+     "$(cat "$package_dir/exit-code")" == 0 ]] || return 1
+  if [[ $# -eq 3 && -f "$package_dir/output.md" ]]; then
+    head -c 4000 "$package_dir/output.md" || return 1
+    printf '\n'
+  fi
+)
+
 invalidate_failed_completion() {
   python3 -I - "${1}" "$WAVE_ATTEMPT_ID" <<'CANCELLED'
 import fcntl
@@ -947,6 +968,7 @@ stop_failed_wave() {
 }
 
 echo "Executing $MAX_WAVE wave(s)..."
+WAVE_ATTEMPTS=()
 
 for ((WAVE=1; WAVE<=MAX_WAVE; WAVE++)); do
   echo ""
@@ -960,7 +982,8 @@ for ((WAVE=1; WAVE<=MAX_WAVE; WAVE++)); do
     DEPS=$(awk -v id="$WP_ID" '$(2) == id { for (i = 3; i <= NF; i++) print $i }' <<< "$WAVE_PLAN") || exit 1
     for DEP in $DEPS; do
       DEP_DIR="$PARALLEL_DIR/$DEP"
-      if [[ ! -f "$DEP_DIR/.done" || "$(cat "$DEP_DIR/exit-code" 2>/dev/null)" != 0 ]]; then
+      DEP_WAVE=$(awk -v id="$DEP" '$(2) == id { print $(1) }' <<< "$WAVE_PLAN") || exit 1
+      if ! read_successful_attempt "$DEP_DIR" "${WAVE_ATTEMPTS[DEP_WAVE]}"; then
         echo "Wave $WAVE blocked: dependency $DEP of $WP_ID has not completed successfully. Inspect its retained evidence before retrying." >&2
         exit 1
       fi
@@ -980,10 +1003,15 @@ for ((WAVE=1; WAVE<=MAX_WAVE; WAVE++)); do
       echo "## Outputs from Dependencies" >> "$WP_DIR/instructions.md"
       for DEP in $DEPS; do
         DEP_DIR="$PARALLEL_DIR/$DEP"
-        if [[ -f "$DEP_DIR/output.md" ]]; then
+        DEP_WAVE=$(awk -v id="$DEP" '$(2) == id { print $(1) }' <<< "$WAVE_PLAN") || exit 1
+        if ! DEP_OUTPUT=$(read_successful_attempt "$DEP_DIR" "${WAVE_ATTEMPTS[DEP_WAVE]}" output); then
+          echo "Wave $WAVE blocked: dependency $DEP of $WP_ID changed before its output was read." >&2
+          exit 1
+        fi
+        if [[ -n "$DEP_OUTPUT" ]]; then
           echo "" >> "$WP_DIR/instructions.md"
           echo "### From $DEP:" >> "$WP_DIR/instructions.md"
-          head -c 4000 "$DEP_DIR/output.md" >> "$WP_DIR/instructions.md"
+          printf '%s\n' "$DEP_OUTPUT" >> "$WP_DIR/instructions.md"
         fi
       done
     fi
@@ -994,6 +1022,7 @@ for ((WAVE=1; WAVE<=MAX_WAVE; WAVE++)); do
   WAVE_IDS=()
   WAVE_PIDS=()
   WAVE_ATTEMPT_ID="$(python3 -I -c 'import uuid; print(uuid.uuid4().hex)')" || exit 1
+  WAVE_ATTEMPTS[WAVE]="$WAVE_ATTEMPT_ID"
   # Job control gives each background launcher its own process group, so a
   # failed wave can stop the launcher and its provider together.
   set -m || exit 1
@@ -1040,10 +1069,9 @@ for ((WAVE=1; WAVE<=MAX_WAVE; WAVE++)); do
         stop_failed_wave
         exit 1
       fi
-      # A completion marker proves termination. Check the reported result
-      # before waiting for other workers in the same wave.
-      if [[ "$(cat "$PARALLEL_DIR/$WP_ID/exit-code" 2>/dev/null)" != 0 ]]; then
-        echo "Wave $WAVE failed: $WP_ID has no successful exit status. Inspect its retained evidence before retrying." >&2
+      # Match the evidence to the launcher that just exited.
+      if ! read_successful_attempt "$PARALLEL_DIR/$WP_ID" "$WAVE_ATTEMPT_ID"; then
+        echo "Wave $WAVE failed: $WP_ID has no successful exit status for the current attempt. Inspect its retained evidence before retrying." >&2
         stop_failed_wave
         exit 1
       fi
