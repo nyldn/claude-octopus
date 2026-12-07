@@ -29,7 +29,8 @@ successful_plans = ('success', 'late success', 'legacy wave default', 'plan repl
                     'ordered shared output', 'transitively ordered shared output',
                     'ordered file replacement', 'similar output names')
 worker_exit_cases = ('worker exits without marker', 'worker fails after marker')
-sibling_cases = ('launcher failure cancels sibling', 'reported failure cancels sibling')
+sibling_cases = ('launcher failure cancels sibling', 'reported failure cancels sibling',
+                 'terminal registry entry on cancelled sibling')
 for tree in ('.claude/skills', 'skills', 'codex-skills'):
     text = (root / tree / 'flow-parallel/SKILL.md').read_text()
     section = text.split('**Wave-based launch sequence:**', 1)[1]
@@ -43,6 +44,16 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
             parallel = project / '.octo/parallel' / run_id
             binary = project / 'bin'
             binary.mkdir()
+            registry_dir = project / 'registry'
+            if scenario in sibling_cases:
+                registry_script = project / 'inert-plugin/scripts/agent-registry.sh'
+                registry_script.parent.mkdir(parents=True)
+                registry = (root / 'scripts/agent-registry.sh').read_text()
+                default = 'REGISTRY_DIR="${HOME}/.claude-octopus/agents"'
+                assert registry.count(default) == 1
+                registry_script.write_text(registry.replace(
+                    default, 'REGISTRY_DIR="${OCTOPUS_TEST_REGISTRY_DIR:?}"'))
+                registry_script.chmod(0o755)
             # Preserve the real timeout recipe while advancing only its clock.
             date = binary / 'date'
             date.write_text('''#!/bin/bash
@@ -162,7 +173,16 @@ for ((attempt=0; attempt<1500; attempt++)); do
 done
 exit 70
 """)
-                    script += 'bash provider.sh >/dev/null 2>&1\necho 0 > exit-code\ntouch .done\n'
+                    script += '''registry="$CLAUDE_PLUGIN_ROOT/scripts/agent-registry.sh"
+"$registry" register "parallel-other-run-WP-3" unrelated-branch >/dev/null || exit 70
+"$registry" register "parallel-$FIXTURE_RUN_ID-WP-3" fixture-branch >/dev/null || exit 70
+if [[ "$WAVE_SCENARIO" == 'terminal registry entry on cancelled sibling' ]]; then
+    "$registry" update "parallel-$FIXTURE_RUN_ID-WP-3" --status done >/dev/null || exit 70
+fi
+bash provider.sh >/dev/null 2>&1
+echo 0 > exit-code
+touch .done
+'''
                 elif number == 1 and scenario in sibling_cases:
                     script += """for ((attempt=0; attempt<300; attempt++)); do
     [[ -e ../WP-3/provider-ready ]] && break
@@ -218,6 +238,7 @@ exit 70
                 wbs.write_text(json.dumps(dict(work_packages=packages)))
             env = dict(os.environ, FIXTURE_RUN_ID=run_id, PATH=str(binary) + ':' + os.environ['PATH'],
                        WAVE_SCENARIO=scenario, WAVE_CLOCK=str(project / 'clock'),
+                       OCTOPUS_TEST_REGISTRY_DIR=str(registry_dir),
                        CLAUDE_PLUGIN_ROOT=str(project / 'inert-plugin'),
                        CODEX_PLUGIN_ROOT=str(project / 'inert-plugin'))
             try:
@@ -259,6 +280,19 @@ exit 70
                          and (sibling / 'provider-stopped').exists()
                          and (sibling / 'pid').exists() and (sibling / 'output.md').exists()
                          and 'TIMEOUT' not in result.stderr)
+                agents = json.loads((registry_dir / 'registry.json').read_text())['agents']
+                rows = {row['id']: row for row in agents}
+                worker = rows[f'parallel-{run_id}-WP-3']
+                terminal = scenario == 'terminal registry entry on cancelled sibling'
+                expected_status = 'done' if terminal else 'failed'
+                expected_error = None if terminal else 'Cancelled after a failure in Parallel wave 1'
+                registry_valid = (worker['status'] == expected_status
+                                  and worker['error'] == expected_error and worker['completed_at'] is not None
+                                  and rows['parallel-other-run-WP-3']['status'] == 'running')
+                valid = valid and registry_valid
+                if not registry_valid:
+                    failures.append(f'{tree}: {scenario}: expected registry status {expected_status}, '
+                                    f'got {worker["status"]}')
             if scenario == 'timeout':
                 valid = valid and 'TIMEOUT: Wave 1' in result.stderr
             if scenario in bad_plans:

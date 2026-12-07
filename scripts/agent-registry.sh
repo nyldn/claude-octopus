@@ -160,10 +160,11 @@ cmd_update() (
 
     _lock_registry && _init || return 1
 
-    local status="" pr="" ci="" error=""
+    local status="" pr="" ci="" error="" if_status=""
     while [[ $# -gt 0 ]]; do
         case "$1" in
             --status) status="$2"; shift 2 ;;
+            --if-status) if_status="$2"; shift 2 ;;
             --pr) pr="$2"; shift 2 ;;
             --ci) ci="$2"; shift 2 ;;
             --error) error="$2"; shift 2 ;;
@@ -186,21 +187,25 @@ cmd_update() (
     local updated
     updated=$(jq --arg id "$id" \
         --arg status "$status" \
+        --arg if_status "$if_status" \
         --arg pr "$pr" \
         --arg ci "$ci" \
         --arg error "$error" \
         --arg now "$now" '
-        .agents = [.agents[] | if .id == $id then
+        if $if_status != "" and (any(.agents[]; .id == $id and .status == $if_status) | not)
+        then null
+        else .agents = [.agents[] | if .id == $id then
             (if $status != "" then .status = $status else . end) |
             (if $pr != "" then .pr = ($pr | tonumber) else . end) |
             (if $ci != "" then .ci = $ci else . end) |
             (if $error != "" then .error = $error else . end) |
             .updated_at = $now |
             (if ($status == "done" or $status == "failed" or $status == "merged") then .completed_at = $now else . end)
-        else . end]
-    ' "$REGISTRY_FILE")
+        else . end] end
+    ' "$REGISTRY_FILE") || return 1
 
-    _atomic_write "$REGISTRY_FILE" "$updated"
+    [[ "$updated" == null ]] && return 0
+    _atomic_write "$REGISTRY_FILE" "$updated" || return 1
     echo "Updated agent: $id"
 )
 
@@ -497,6 +502,7 @@ Usage: agent-registry.sh COMMAND [ARGS]
 Commands:
   register <id> <branch> [worktree]  Register a new coding agent
   update   <id> --status <s> ...     Update agent status, PR, CI
+           [--if-status <s>]         Only update an agent in the given status
   get      <id>                      Get agent details (JSON)
   list     [--status <s>] [--json]   List agents
   health   [--auto-update] [--react] Check health + fire reactions

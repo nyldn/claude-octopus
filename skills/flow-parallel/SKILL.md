@@ -860,22 +860,32 @@ read -r MAX_WAVE <<< "$WAVE_PLAN"
 TIMEOUT=600  # 10 minutes per wave
 
 stop_failed_wave() {
-  local pid
+  local index pid
   local -a stopping=()
-  for pid in "$@"; do
+  for index in "${!WAVE_PIDS[@]}"; do
+    pid="${WAVE_PIDS[index]}"
     if kill -TERM -- "-$pid" 2>/dev/null; then
-      stopping+=("$pid")
+      stopping+=("$index")
     fi
   done
   if [[ "${#stopping[@]}" -gt 0 ]]; then
     sleep 1
-    for pid in "${stopping[@]}"; do
-      kill -KILL -- "-$pid" 2>/dev/null || true
+    for index in "${stopping[@]}"; do
+      kill -KILL -- "-${WAVE_PIDS[index]}" 2>/dev/null || true
     done
   fi
-  for pid in "$@"; do
+  for pid in "${WAVE_PIDS[@]}"; do
     wait "$pid" 2>/dev/null || true
   done
+  # Use the coordinator's own package IDs. An already terminal row wins.
+  local registry="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/agent-registry.sh"
+  if [[ -x "$registry" ]]; then
+    for index in "${stopping[@]}"; do
+      "$registry" update "parallel-$RUN_ID-${WAVE_IDS[index]}" --if-status running --status failed \
+        --error "Cancelled after a failure in Parallel wave $WAVE" >/dev/null ||
+        printf 'Could not record cancellation for %s in the agent registry.\n' "${WAVE_IDS[index]}" >&2
+    done
+  fi
 }
 
 echo "Executing $MAX_WAVE wave(s)..."
@@ -968,14 +978,14 @@ for ((WAVE=1; WAVE<=MAX_WAVE; WAVE++)); do
       if [[ "$launcher_status" -ne 0 || ! -f "$PARALLEL_DIR/$WP_ID/.done" ]]; then
         printf 'Wave %s failed: %s launcher exited with status %s without a successful completion. Inspect its retained evidence before retrying.\n' \
           "$WAVE" "$WP_ID" "$launcher_status" >&2
-        stop_failed_wave "${WAVE_PIDS[@]}"
+        stop_failed_wave
         exit 1
       fi
       # A completion marker proves termination. Check the reported result
       # before waiting for other workers in the same wave.
       if [[ "$(cat "$PARALLEL_DIR/$WP_ID/exit-code" 2>/dev/null)" != 0 ]]; then
         echo "Wave $WAVE failed: $WP_ID has no successful exit status. Inspect its retained evidence before retrying." >&2
-        stop_failed_wave "${WAVE_PIDS[@]}"
+        stop_failed_wave
         exit 1
       fi
       unset 'WAVE_PIDS[WP_INDEX]'
