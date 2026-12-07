@@ -381,6 +381,45 @@ PYCONSUMER
 done
 
 
+test_case "Factory remediation receives constraints at the end of the original spec"
+if (
+    source "$PROJECT_ROOT/scripts/lib/factory-spec.sh"
+    mkdir -p "$TEST_TMP_DIR/remediation-spec" && cd "$TEST_TMP_DIR/remediation-spec" || exit 1
+    late_constraint='Constraint after the introductory material.'
+    printf '## Purpose\nTest Factory remediation.\n## Actors\nOperator\n## Behaviors\nImplement the workflow.\n%04050d\n## Constraints\n%s\n' \
+        0 "$late_constraint" > spec.md
+    _BOX_TOP='' _BOX_MID='' _BOX_BOT='' MAGENTA='' CYAN=''
+    OCTOPUS_FACTORY_SATISFACTION_TARGET=0.90
+    OCTOPUS_OVERSIZE_STRATEGY=truncate
+    score_nlspec_quality() { echo '100|PASS'; }
+    generate_factory_scenarios() {
+        printf '### Scenario 1: first\nGiven first input\n### Scenario 2: second\nGiven second input\n' |
+            tee "$2/scenarios-all.md"
+    }
+    embrace_full_workflow() {
+        local phase=initial
+        [[ ! -f initial-prompt ]] || phase=remediation
+        printf '%s\n' "$1" > "$phase-prompt"
+        printf '%s\n' "$OCTOPUS_OVERSIZE_STRATEGY" > "$phase-strategy"
+    }
+    run_agent_sync() {
+        case "$4" in
+            qa-reviewer)
+                if [[ -f remediation-prompt ]]; then echo 'Score: 1'; else echo 'Score: 0'; fi
+                ;;
+            evaluator) printf 'behavior_coverage: 1\nconstraint_adherence: 1\nquality: 1\n' ;;
+            *) return 42 ;;
+        esac
+    }
+    factory_run spec.md 0.20 1 true > output 2>&1 || { cat output >&2; exit 1; }
+    grep -Fxq "$late_constraint" initial-prompt &&
+        grep -Fxq "$late_constraint" remediation-prompt &&
+        [[ "$(<initial-strategy)" == truncate && "$(<remediation-strategy)" == fail &&
+           "$OCTOPUS_OVERSIZE_STRATEGY" == truncate ]] &&
+        grep -Fq 'FACTORY COMPLETE' output
+); then test_pass; else test_fail 'remediation lost its spec constraint or allowed lossy preflight'; fi
+
+
 for production_case in dual-provider long-holdout score-only-multi-holdout oversize failed-primary failed-supplement failed-both failed-all whitespace-all scoring-failed scoring-empty scoring-whitespace scoring-malformed scoring-range scoring-negative scoring-duplicate scoring-bare-behavior scoring-bare-constraint scoring-bare-quality scoring-retry-malformed scoring-asterisk scoring-markdown scoring-fallback; do
     test_case "production generator and evaluator preserve $production_case evidence"
     if (
