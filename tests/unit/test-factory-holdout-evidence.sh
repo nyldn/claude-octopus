@@ -371,17 +371,17 @@ if (
         0 "$late_constraint" > spec.md
     _BOX_TOP='' _BOX_MID='' _BOX_BOT='' MAGENTA='' CYAN=''
     OCTOPUS_FACTORY_SATISFACTION_TARGET=0.90
+    OCTOPUS_OVERSIZE_STRATEGY=truncate
     score_nlspec_quality() { echo '100|PASS'; }
     generate_factory_scenarios() {
         printf '### Scenario 1: first\nGiven first input\n### Scenario 2: second\nGiven second input\n' |
             tee "$2/scenarios-all.md"
     }
     embrace_full_workflow() {
-        if [[ -f initial-prompt ]]; then
-            printf '%s\n' "$1" > remediation-prompt
-        else
-            printf '%s\n' "$1" > initial-prompt
-        fi
+        local phase=initial
+        [[ ! -f initial-prompt ]] || phase=remediation
+        printf '%s\n' "$1" > "$phase-prompt"
+        printf '%s\n' "$OCTOPUS_OVERSIZE_STRATEGY" > "$phase-strategy"
     }
     run_agent_sync() {
         case "$4" in
@@ -395,8 +395,10 @@ if (
     factory_run spec.md 0.20 1 true > output 2>&1 || { cat output >&2; exit 1; }
     grep -Fxq "$late_constraint" initial-prompt &&
         grep -Fxq "$late_constraint" remediation-prompt &&
+        [[ "$(<initial-strategy)" == truncate && "$(<remediation-strategy)" == fail &&
+           "$OCTOPUS_OVERSIZE_STRATEGY" == truncate ]] &&
         grep -Fq 'FACTORY COMPLETE' output
-); then test_pass; else test_fail 'a constraint present at initial dispatch was missing on retry'; fi
+); then test_pass; else test_fail 'remediation lost its spec constraint or allowed lossy preflight'; fi
 
 
 for production_case in dual-provider long-holdout score-only-multi-holdout oversize failed-primary failed-supplement failed-both failed-all whitespace-all scoring-failed scoring-empty scoring-whitespace scoring-malformed scoring-range scoring-negative scoring-duplicate scoring-bare-behavior scoring-bare-constraint scoring-bare-quality scoring-retry-malformed scoring-asterisk scoring-markdown scoring-fallback; do
