@@ -815,6 +815,42 @@ for index in "${!SKILL_FILES[@]}"; do
     done
 done
 
+test_case "interrupted marker writes cannot publish completion evidence"
+if python3 -I - "$TEST_TMP_DIR" "${SKILL_FILES[@]}" <<'PYTHON'
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+interrupt = """
+import os
+from pathlib import Path
+
+original_open = Path.open
+
+def interrupt_write(path, mode="r", *args, **kwargs):
+    handle = original_open(path, mode, *args, **kwargs)
+    if path.name == ".done" and mode in ("w", "x"):
+        os._exit(79)
+    return handle
+
+Path.open = interrupt_write
+"""
+for skill in sys.argv[2:]:
+    recipe = Path(skill).read_text().split("write_evidence() {", 1)[1]
+    code = recipe.split("<<'PYTHON'\n", 1)[1].split("\nPYTHON", 1)[0]
+    with tempfile.TemporaryDirectory(dir=sys.argv[1]) as directory:
+        marker = Path(directory) / ".done"
+        attempt = "a" * 32
+        result = subprocess.run([sys.executable, "-I", "-c", interrupt + code, str(marker), attempt],
+                                timeout=2, check=False)
+        assert result.returncode == 79, (skill, result.returncode)
+        assert not marker.exists(), f"{skill}: interrupted write published the completion marker"
+        subprocess.run([sys.executable, "-I", "-c", code, str(marker), attempt], timeout=2, check=True)
+        assert marker.read_text() == attempt + "\n", skill
+PYTHON
+then test_pass; else test_fail "marker was published before the full attempt ID was written"; fi
+
 make_stub 'printf "committed\n" > wp.txt; git add wp.txt; git commit --quiet -m "worker commit"'
 real_python="$(command -v python3)"
 mkdir -p "$TEST_TMP_DIR/marker-bin"

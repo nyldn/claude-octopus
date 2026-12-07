@@ -487,6 +487,7 @@ LOG_FINALIZED=false
 
 write_evidence() {
     python3 -I - "$SCRIPT_DIR/${1}" "${2:-}" <<'PYTHON'
+import os
 from pathlib import Path
 import stat
 import sys
@@ -494,11 +495,7 @@ from tempfile import TemporaryDirectory
 
 path = Path(sys.argv[1])
 try:
-    if path.name == ".done":
-        # Exclusive creation never opens an occupied path, including a FIFO.
-        with path.open("x", encoding="ascii") as marker:
-            marker.write(sys.argv[2] + "\n")
-    else:
+    if path.name != ".done":
         try:
             mode = path.lstat().st_mode
         except FileNotFoundError:
@@ -506,11 +503,14 @@ try:
         else:
             if not stat.S_ISREG(mode):
                 raise OSError("expected a regular evidence file")
-        # Replace a complete record without opening or truncating its target.
-        with TemporaryDirectory(prefix=".evidence-", dir=path.parent) as directory:
-            staged = Path(directory) / path.name
-            value = sys.argv[2]
-            staged.write_text(value + "\n" if value else "", encoding="ascii")
+    with TemporaryDirectory(prefix=".evidence-", dir=path.parent) as directory:
+        staged = Path(directory) / path.name
+        value = sys.argv[2]
+        staged.write_text(value + "\n" if value else "", encoding="ascii")
+        if path.name == ".done":
+            # Link the complete marker into place without replacing an existing path.
+            os.link(staged, path)
+        else:
             staged.replace(path)
 except OSError as error:
     sys.exit(f"{path}: {error}")
