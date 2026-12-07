@@ -8,10 +8,11 @@ fi
 
 # Print validated advisor arguments for the seat; reject unsupported opt-ins.
 octo_claude_advisor_fragment() {
-    local seat="${1:-}" requested="${OCTOPUS_CLAUDE_ADVISOR:-}" supported=false worker_version
+    local seat="${1:-}" force_off="${2:-false}"
+    local requested="${OCTOPUS_CLAUDE_ADVISOR:-}" supported=false worker_version
     # Ordinary unconfigured workers keep their existing launch path, including
     # when no Claude executable is installed in a dispatch-preview environment.
-    if [[ -z "$requested" && "${OCTOPUS_REFINEMENT_JUDGE:-false}" != true && "$seat" != *:* ]]; then
+    if [[ -z "$requested" && "$force_off" != true && "${OCTOPUS_REFINEMENT_JUDGE:-false}" != true && "$seat" != *:* ]]; then
         return 0
     fi
     # This deliberately uses a documented version floor, not --help: Claude
@@ -22,9 +23,9 @@ octo_claude_advisor_fragment() {
        octo_version_ok "$worker_version" 2.1.260; then
         supported=true
     fi
-    # Exact-model seats and fixed judges must not acquire additional model
-    # consultations through either this setting or a saved advisor default.
-    if [[ "${OCTOPUS_REFINEMENT_JUDGE:-false}" == true || "$seat" == *:* ]]; then
+    # Brief-only workers, exact-model seats and fixed judges must not acquire
+    # another consultation from this setting or a saved advisor default.
+    if [[ "$force_off" == true || "${OCTOPUS_REFINEMENT_JUDGE:-false}" == true || "$seat" == *:* ]]; then
         [[ "$supported" == false ]] || printf '%s\n' '--advisor off'
         return 0
     fi

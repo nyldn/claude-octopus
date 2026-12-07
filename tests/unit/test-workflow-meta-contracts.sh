@@ -378,8 +378,26 @@ cat > "$critique_fixture/plugin/scripts/orchestrate.sh" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 [[ "$1" == spawn && "$2" == --response-file && "$5" == $'Design\nbrief' ]]
-[[ "$OCTOPUS_SPAWN_ROLE" == advisor && "$OCTOPUS_CODEX_SANDBOX" == read-only ]]
 printf '%s\n' "$4" >> "$CRITIQUE_CALLS"
+[[ "$OCTOPUS_SPAWN_ROLE" == advisor && "$OCTOPUS_CODEX_SANDBOX" == read-only ]]
+[[ "$OCTOPUS_AGY_SANDBOX" == on && "$OCTOPUS_ADVISOR_BRIEF_ONLY" == 1 && "$OCTOPUS_OVERSIZE_STRATEGY" == fail ]]
+if [[ -n "${DESIGN_CANCEL_FIXTURE:-}" ]]; then
+    exec python3 -c '
+import os, pathlib, signal, sys
+
+fixture, response, provider = sys.argv[1:]
+def stop(signum, frame):
+    # The launcher must finish its cleanup while the response directory exists.
+    marker = pathlib.Path(fixture, provider + ".stopped")
+    marker.write_text(str(pathlib.Path(response).parent.is_dir()))
+    sys.exit(0)
+
+signal.signal(signal.SIGTERM, stop)
+pathlib.Path(fixture, provider + ".ready").write_text(f"{os.getpid()} {os.getppid()}")
+while True:
+    signal.pause()
+' "$DESIGN_CANCEL_FIXTURE" "$3" "$4"
+fi
 printf 'response from %s\n' "$4" > "$3"
 printf 'launcher log\n'
 [[ "$4" != "$CRITIQUE_FAIL_PROVIDER" ]]
@@ -388,14 +406,61 @@ chmod +x "$critique_fixture/plugin/scripts/orchestrate.sh"
 printf '%s\n' codex > "$critique_fixture/config/provider-allowlist"
 printf '%s\n' agy > "$critique_fixture/config/provider-allowlist.fixture"
 
+mkdir -p "$critique_fixture/plugin/scripts/helpers"
+cat > "$critique_fixture/plugin/scripts/helpers/check-providers.sh" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' PROVIDER_CHECK_START 'claude:available' 'codex:available' \
+    "agy:$VARIANT_AGY_STATUS" 'commandcode:available' PROVIDER_CHECK_END
+EOF
+
+for ui_skill in "${UI_UX_DESIGNS[@]}" "$PROJECT_ROOT/codex-skills/octopus-ui-ux-design/SKILL.md"; do
+    variant_recipe=$(sed -n '/^### STEP 4b:/,/^### STEP 5:/p' "$ui_skill" | extract_bash_fence)
+    for variant_case in ready excluded degraded failed-seat declined missing-approval; do
+        allowlist='claude codex agy commandcode'
+        approval=approve
+        readiness=available
+        failed_provider=''
+        expected_calls=$'agy\nclaude\ncodex'
+        expected_output=$'\n### claude variant\n\nresponse from claude\n\n### codex variant\n\nresponse from codex'
+        case "$variant_case" in
+            excluded) allowlist='claude codex commandcode'; expected_calls=''; expected_output='' ;;
+            degraded) readiness=degraded; expected_calls=''; expected_output='' ;;
+            failed-seat) failed_provider=agy ;;
+            ready) expected_output+=$'\n\n### agy variant\n\nresponse from agy' ;;
+            declined) approval=decline; expected_calls=''; expected_output='' ;;
+            missing-approval) approval=''; expected_calls=''; expected_output='' ;;
+        esac
+        calls="$critique_fixture/variant.calls"
+        : > "$calls"
+        test_case "${ui_skill#"$PROJECT_ROOT/"} dispatches actual variant seats ($variant_case)"
+        if [[ -n "$variant_recipe" ]] &&
+           result=$(TMPDIR="$critique_fixture/tmp" CLAUDE_PLUGIN_ROOT="" \
+               CODEX_PLUGIN_ROOT="$critique_fixture/plugin" OCTO_ALLOWED_PROVIDERS="$allowlist" \
+               OCTOPUS_AGY_SANDBOX=off VARIANT_AGY_STATUS="$readiness" VARIANT_PROMPT=$'Design\nbrief' \
+               DESIGN_EXTERNAL_APPROVAL="$approval" \
+               CRITIQUE_CALLS="$calls" CRITIQUE_FAIL_PROVIDER="$failed_provider" \
+               bash -euc "$variant_recipe" 2>"$critique_fixture/stderr") &&
+           [[ "$(sort "$calls")" == "$expected_calls" && "$result" == "$expected_output" ]] &&
+           [[ -z "$(find "$critique_fixture/tmp" -name 'octo-design-variants.*' -print)" ]]; then
+            test_pass
+        else
+            test_fail "Unexpected variant dispatch: calls=$(sort "$calls"), output=${result:-}"
+        fi
+    done
+done
+
 for ui_skill in "${UI_UX_DESIGNS[@]}" "$PROJECT_ROOT/codex-skills/octopus-ui-ux-design/SKILL.md"; do
     critique_recipe=$(sed -n '/^### STEP 5b:/,/^### /p' "$ui_skill" | extract_bash_fence)
-    for allowed in '' claude 'codex agy'; do
+    for allowed in '' claude 'codex agy' declined missing-approval; do
+        approval=approve
+        effective_allowlist="$allowed"
         expected_calls=agy
         expected_result=$'\n### agy critique\n\nresponse from agy'
         case "$allowed" in
             claude) expected_calls="" expected_result="" ;;
             'codex agy') expected_calls=$'agy\ncodex' ;;
+            declined) approval=decline; effective_allowlist='codex agy'; expected_calls=''; expected_result='' ;;
+            missing-approval) approval=''; effective_allowlist='codex agy'; expected_calls=''; expected_result='' ;;
         esac
         calls="$critique_fixture/calls"
         : > "$calls"
@@ -403,7 +468,7 @@ for ui_skill in "${UI_UX_DESIGNS[@]}" "$PROJECT_ROOT/codex-skills/octopus-ui-ux-
         if result=$(PATH="$critique_fixture/bin:$PATH" TMPDIR="$critique_fixture/tmp" \
             CLAUDE_PLUGIN_ROOT="" CODEX_PLUGIN_ROOT="$critique_fixture/plugin" \
             OCTOPUS_CONFIG_DIR="$critique_fixture/config" CLAUDE_CODE_SESSION_ID=fixture \
-            OCTO_ALLOWED_PROVIDERS="$allowed" CRITIQUE_CALLS="$calls" \
+            OCTO_ALLOWED_PROVIDERS="$effective_allowlist" CRITIQUE_CALLS="$calls" DESIGN_EXTERNAL_APPROVAL="$approval" \
             CRITIQUE_PROMPT=$'Design\nbrief' CRITIQUE_FAIL_PROVIDER=codex \
             bash -euc "$critique_recipe" 2>"$critique_fixture/stderr") &&
            [[ "$(sort "$calls")" == "$expected_calls" && "$result" == "$expected_result" ]] &&
@@ -411,6 +476,69 @@ for ui_skill in "${UI_UX_DESIGNS[@]}" "$PROJECT_ROOT/codex-skills/octopus-ui-ux-
             test_pass
         else
             test_fail "Unexpected critique dispatch: calls=$(sort "$calls"), output=$result, stderr=$(cat "$critique_fixture/stderr")"
+        fi
+    done
+done
+
+for ui_skill in "${UI_UX_DESIGNS[@]}" "$PROJECT_ROOT/codex-skills/octopus-ui-ux-design/SKILL.md"; do
+    for design_stage in variant critique; do
+        providers=(codex agy)
+        if [[ "$design_stage" == variant ]]; then
+            providers=(claude "${providers[@]}")
+            design_recipe=$(sed -n '/^### STEP 4b:/,/^### STEP 5:/p' "$ui_skill" | extract_bash_fence)
+        else
+            design_recipe=$(sed -n '/^### STEP 5b:/,/^### /p' "$ui_skill" | extract_bash_fence)
+        fi
+        cancel_dir=$(mktemp -d "$critique_fixture/tmp/cancel.XXXXXX")
+        test_case "${ui_skill#"$PROJECT_ROOT/"} cancels and reaps $design_stage launchers"
+        if PATH="$critique_fixture/bin:$PATH" TMPDIR="$cancel_dir" CLAUDE_PLUGIN_ROOT="" \
+            CODEX_PLUGIN_ROOT="$critique_fixture/plugin" OCTO_ALLOWED_PROVIDERS='claude codex agy' \
+            VARIANT_AGY_STATUS=available VARIANT_PROMPT=$'Design\nbrief' CRITIQUE_PROMPT=$'Design\nbrief' \
+            DESIGN_EXTERNAL_APPROVAL=approve CRITIQUE_CALLS="$cancel_dir/calls" \
+            DESIGN_CANCEL_FIXTURE="$cancel_dir" \
+            python3 - "$design_recipe" "${providers[@]}" <<'PY'
+import os
+import pathlib
+import signal
+import subprocess
+import sys
+import time
+
+recipe, *providers = sys.argv[1:]
+fixture = pathlib.Path(os.environ["DESIGN_CANCEL_FIXTURE"])
+with subprocess.Popen(["bash", "-euc", recipe], start_new_session=True,
+                      stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as run:
+    try:
+        ready = [fixture / (provider + ".ready") for provider in providers]
+        deadline = time.monotonic() + 5
+        while any(not path.exists() or not path.stat().st_size for path in ready):
+            if run.poll() is not None or time.monotonic() >= deadline:
+                raise AssertionError("launchers did not start")
+            time.sleep(0.01)
+        pids, parents = zip(*(map(int, path.read_text().split()) for path in ready))
+        assert len(set(parents)) == 1, parents
+        os.kill(parents[0], signal.SIGTERM)
+        assert run.wait(timeout=5) == 143
+        for pid, provider in zip(pids, providers):
+            assert (fixture / (provider + ".stopped")).read_text() == "True"
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                pass
+            else:
+                raise AssertionError(f"{provider} launcher was not reaped")
+        assert not list(fixture.glob("octo-design-*")), "response directory remains"
+        assert not run.stdout.read(), "cancelled recipe printed a response"
+    finally:
+        try:
+            os.killpg(run.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+PY
+        then
+            test_pass
+        else
+            test_fail "Interrupted $design_stage recipe did not finish provider cleanup"
         fi
     done
 done

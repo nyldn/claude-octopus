@@ -129,4 +129,37 @@ else
     test_pass
 fi
 
+test_case "only brief-only Codex advisors disable project instructions"
+if (
+    get_agent_model() { printf '%s\n' gpt-5.6-sol; }
+    octo_codex_installed_version() { printf '%s\n' 0.144.0; }
+    export OCTOPUS_CODEX_SANDBOX=read-only OCTOPUS_REFINEMENT_JUDGE=false
+    brief_cmd=$(OCTOPUS_ADVISOR_BRIEF_ONLY=1 get_agent_command codex spawn advisor) &&
+        ordinary_cmd=$(OCTOPUS_ADVISOR_BRIEF_ONLY=0 get_agent_command codex spawn advisor) &&
+        reviewer_cmd=$(OCTOPUS_ADVISOR_BRIEF_ONLY=1 get_agent_command codex spawn reviewer) &&
+        validate_agent_command "$brief_cmd" &&
+        [[ "$brief_cmd" == *' -c project_doc_max_bytes=0 '* ]] &&
+        [[ "$ordinary_cmd" != *project_doc_max_bytes* && "$reviewer_cmd" != *project_doc_max_bytes* ]]
+); then
+    test_pass
+else
+    test_fail 'Codex project document override was absent, rejected or applied to other seats'
+fi
+
+test_case "only brief-only Antigravity advisors request an isolated workspace"
+if (
+    get_agent_model() { printf '%s\n' 'Gemini Fixture (Low)'; }
+    brief_cmd=$(OCTOPUS_ADVISOR_BRIEF_ONLY=1 get_agent_command agy spawn advisor) &&
+        pinned_cmd=$(OCTOPUS_ADVISOR_BRIEF_ONLY=1 get_agent_command agy:gemini-fixture spawn advisor) &&
+        ordinary_cmd=$(OCTOPUS_ADVISOR_BRIEF_ONLY=0 get_agent_command agy spawn advisor) &&
+        reviewer_cmd=$(OCTOPUS_ADVISOR_BRIEF_ONLY=1 get_agent_command agy spawn reviewer) &&
+        validate_agent_command "$brief_cmd" && validate_agent_command "$pinned_cmd" &&
+        [[ "$brief_cmd" == *'agy-exec.sh --brief-only' && "$pinned_cmd" == *'agy-exec.sh --brief-only' ]] &&
+        [[ "$ordinary_cmd" != *--brief-only* && "$reviewer_cmd" != *--brief-only* ]]
+); then
+    test_pass
+else
+    test_fail 'Antigravity workspace flag was absent, rejected or applied to other seats'
+fi
+
 test_summary

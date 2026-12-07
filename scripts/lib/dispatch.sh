@@ -219,9 +219,12 @@ _octopus_require_codex_model_version() {
 #    is set — closing the codex-side vector that ollama-run.sh does not cover.
 #    Cloud models are emitted unchanged (zero behavior change for the common path). ──
 _build_codex_exec_command() {
-    local model="$1" sandbox_flag="$2" reasoning_fragment="${3:-}"
+    local model="$1" sandbox_flag="$2" reasoning_fragment="${3:-}" role="${4:-}"
     _octopus_require_codex_model_version "$model" || return 1
     local base="codex exec --skip-git-repo-check --model ${model}"
+    if [[ "$role" == advisor && "${OCTOPUS_ADVISOR_BRIEF_ONLY:-0}" == 1 ]]; then
+        base+=" -c project_doc_max_bytes=0"
+    fi
     if [[ "${OCTOPUS_REFINEMENT_JUDGE:-false}" == true ]]; then
         local judge_policy
         # The policy helper emits only fixed flags and restricted server names.
@@ -365,7 +368,7 @@ get_agent_command() {
 
     # Spawned `claude --print` subprocesses have no interactive approver, so any
     # tool that would prompt is silently denied ("Read is blocked in the current
-    # permission mode"). Pre-approve read tools for every role; write-capable
+    # permission mode"). Pre-approve read tools for ordinary roles; write-capable
     # roles additionally accept edits (bug 260609). Comma-joined, no spaces —
     # downstream `read -ra` word-splits the command string.
     local claude_perm="--allowed-tools Read,Glob,Grep"
@@ -378,7 +381,17 @@ get_agent_command() {
     case "$agent_executor" in
         claude|claude-sonnet|claude-opus|claude-opus-fast|claude-opus-legacy)
             local advisor_fragment
-            advisor_fragment="$(octo_claude_advisor_fragment "$agent_type")" || return 1
+            if [[ "$role" == advisor && "${OCTOPUS_ADVISOR_BRIEF_ONLY:-0}" == 1 ]]; then
+                # The bare-mode auth probe runs the native CLI, not a custom launcher.
+                if [[ "${_BARE_OPT:-}" != ' --bare' || "${OCTOPUS_CLAUDE_BIN:-claude}" != claude ]]; then
+                    log ERROR 'Brief-only Claude advisors require native Claude Code with bare mode available'
+                    return 1
+                fi
+                claude_perm="--tools ''"
+                advisor_fragment="$(octo_claude_advisor_fragment "$agent_type" true)" || return 1
+            else
+                advisor_fragment="$(octo_claude_advisor_fragment "$agent_type")" || return 1
+            fi
             claude_perm="${claude_perm}${advisor_fragment:+ ${advisor_fragment}}"
             ;;
     esac
@@ -397,20 +410,24 @@ get_agent_command() {
             reasoning_level="$(octopus_resolve_reasoning_level codex "$phase" "$role" "$agent_type" "$model")" || return 1
             reasoning_policy="$(octopus_resolve_reasoning_policy codex "$phase" "$role")" || return 1
             reasoning_fragment="$(octopus_reasoning_cli_fragment codex "$reasoning_level" "$reasoning_policy")" || return 1
-            _build_codex_exec_command "$model" "$sandbox_flag" "$reasoning_fragment"
+            _build_codex_exec_command "$model" "$sandbox_flag" "$reasoning_fragment" "$role"
             ;;
         # gemini* is a compatibility alias for stale saved workflows. It must
         # never invoke gemini-cli; all Google seats execute through AGY.
         gemini|gemini-fast|gemini-image|agy|agy-research|antigravity)
+            local agy_brief_flag=""
+            if [[ "$role" == advisor && "${OCTOPUS_ADVISOR_BRIEF_ONLY:-0}" == 1 ]]; then
+                agy_brief_flag=" --brief-only"
+            fi
             if [[ "$agent_type" == *:* ]]; then
                 if ! model=$(get_agent_model "$agent_type" "$phase" "$role"); then
                     return 1
                 fi
-                printf 'env OCTOPUS_AGY_MODEL=%q %s\n' "$model" \
-                    "${PLUGIN_DIR}/scripts/helpers/agy-exec.sh"
+                printf 'env OCTOPUS_AGY_MODEL=%q %s%s\n' "$model" \
+                    "${PLUGIN_DIR}/scripts/helpers/agy-exec.sh" "$agy_brief_flag"
                 return 0
             fi
-            echo "${PLUGIN_DIR}/scripts/helpers/agy-exec.sh"
+            printf '%s%s\n' "${PLUGIN_DIR}/scripts/helpers/agy-exec.sh" "$agy_brief_flag"
             ;;
         codex-review)
             if ! model=$(get_agent_model "$agent_type" "$phase" "$role"); then
@@ -1586,7 +1603,11 @@ enforce_context_budget() {
     local estimated_tokens summary_trigger_budget strategy admission_limit
     estimated_tokens="$(octo_estimate_prompt_tokens "$prompt")"
     strategy="${OCTOPUS_OVERSIZE_STRATEGY:-summarize}"
-    [[ "$judge" == true ]] && strategy=fail
+    # A brief-only advisor has approval for the supplied brief and its selected seat.
+    # Refuse oversized briefs before a summarizer can send them to another seat.
+    if [[ "$judge" == true || ( "$role" == advisor && "${OCTOPUS_ADVISOR_BRIEF_ONLY:-0}" == 1 ) ]]; then
+        strategy=fail
+    fi
     admission_limit="$budget"
     summary_trigger_budget="$budget"
     if [[ "$strategy" == "summarize" ]]; then

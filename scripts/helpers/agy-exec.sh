@@ -16,6 +16,13 @@
 # but hands it to agy as the --print value, with all other flags placed first.
 set -euo pipefail
 
+brief_only=false
+case "$#:${1:-}" in
+    0:) ;;
+    1:--brief-only) brief_only=true ;;
+    *) echo 'Usage: agy-exec.sh [--brief-only]' >&2; exit 2 ;;
+esac
+
 # Default to "default" → don't pass --model, so agy uses the model you picked in
 # its own `/model` UI (e.g. Gemini 3.5 Flash Medium). The old default ("Claude
 # Sonnet 4.6 (Thinking)") forced agy onto the Claude/GPT quota group, which can be
@@ -72,10 +79,15 @@ esac
 # NOTE: --print is deliberately NOT in this array — it must come LAST with the
 # prompt as its value (see prompt-delivery note in the header).
 cmd=(agy)
-if [[ "${OCTOPUS_AGY_SANDBOX:-on}" != "off" ]]; then
+if [[ "$brief_only" == true || "${OCTOPUS_AGY_SANDBOX:-on}" != "off" ]]; then
     cmd+=(--sandbox)
 fi
-cmd+=(--dangerously-skip-permissions --print-timeout "$print_timeout")
+if [[ "$brief_only" == true ]]; then
+    cmd+=(--disable-slash-commands)
+else
+    cmd+=(--dangerously-skip-permissions)
+fi
+cmd+=(--print-timeout "$print_timeout")
 
 # Model-pin guard adopted from #555: query-free, treats agy/default as "no pin".
 # The --model flag is added when the command runs (agy_command), so a
@@ -91,7 +103,7 @@ esac
 
 # agy confines reads to its workspace; whitelist extra dirs (e.g. a /tmp staging
 # dir) the prompt references. Comma-separated.
-if [[ -n "${OCTOPUS_AGY_INCLUDE_DIRS:-}" ]]; then
+if [[ "$brief_only" == false && -n "${OCTOPUS_AGY_INCLUDE_DIRS:-}" ]]; then
     IFS=',' read -r -a _agy_dirs <<< "$OCTOPUS_AGY_INCLUDE_DIRS"
     for _d in "${_agy_dirs[@]}"; do
         [[ -n "$_d" ]] && cmd+=(--add-dir "$_d")
@@ -101,10 +113,10 @@ fi
 # The dispatch contract still delivers the prompt on OUR stdin; cache it so a
 # retry can replay it (stdin is consumed once) and so it can be handed to agy as
 # the --print argument. Buffer stdout to a file to preserve output fidelity.
-prompt_file=""
+prompt_file="" stdout_file="" stderr_file="" brief_workspace=""
+trap 'rm -f -- "$prompt_file" "$stdout_file" "$stderr_file"; if [[ -n "$brief_workspace" ]]; then rm -rf -- "$brief_workspace"; fi' EXIT
 stdout_file=$(mktemp -t "octo-agy-stdout.XXXXXX")
 stderr_file=$(mktemp -t "octo-agy-stderr.XXXXXX")
-trap 'rm -f "${prompt_file:-}" "${stdout_file:-}" "${stderr_file:-}"' EXIT
 # INT/TERM must actually terminate (bash otherwise resumes after the handler);
 # the EXIT trap still runs the cleanup on the way out.
 trap 'exit 130' INT
@@ -152,6 +164,8 @@ AGY_INLINE_DIRECTIVE_FILE="CRITICAL OUTPUT RULES: Respond with your COMPLETE ans
 if [[ "${OCTOPUS_AGY_FORCE_INLINE:-1}" != "1" ]]; then
     AGY_INLINE_DIRECTIVE=""
     AGY_INLINE_DIRECTIVE_FILE=""
+elif [[ "$brief_only" == true ]]; then
+    AGY_INLINE_DIRECTIVE=$'Respond with your complete answer as text. Use only the supplied brief and do not use tools.\n\n'
 fi
 
 # Silent prompt mutation is hard to diagnose from the outside: someone debugging an
@@ -219,10 +233,19 @@ fi
 # inline branch would build (directive + prompt), not the prompt alone, so the
 # prepended directive can never push a near-ceiling prompt past the limit.
 if (( $(byte_length "${AGY_INLINE_DIRECTIVE}${prompt_content}") > 100000 )); then
+    if [[ "$brief_only" == true ]]; then
+        echo 'agy-exec.sh: brief-only prompt input is too large for inline delivery' >&2
+        exit 2
+    fi
     cmd+=(--add-dir "$(dirname "$prompt_file")")
     cmd+=(--print "${AGY_INLINE_DIRECTIVE_FILE}Read the file '${prompt_file}' and follow the instructions in it as your task prompt. Do not summarize the file; execute it.")
 else
     cmd+=(--print "${AGY_INLINE_DIRECTIVE}${prompt_content}")
+fi
+
+if [[ "$brief_only" == true ]]; then
+    # Keep the workspace out of the caller's checkout and its configured TMPDIR.
+    brief_workspace=$(mktemp -d /tmp/octo-agy-brief.XXXXXXXX)
 fi
 
 # agy reads the flag after --print as the message, so --model goes before the
@@ -238,7 +261,11 @@ run_agy() {
     agy_command
     : > "$stdout_file"
     : > "$stderr_file"
-    "${run_cmd[@]}" > "$stdout_file" 2> "$stderr_file" < /dev/null
+    if [[ "$brief_only" == true ]]; then
+        (cd -- "$brief_workspace" && exec "${run_cmd[@]}") > "$stdout_file" 2> "$stderr_file" < /dev/null
+    else
+        "${run_cmd[@]}" > "$stdout_file" 2> "$stderr_file" < /dev/null
+    fi
 }
 
 # agy is a bubbletea TUI app. In --print mode it is headless, but when it must render
@@ -382,7 +409,7 @@ fi
 # pseudo-terminal so a first-touch folder-trust TUI on a fresh worktree can't sink an
 # autonomous council seat. Gated on the real error so the working headless path is
 # untouched.
-if [[ "${OCTOPUS_AGY_NO_PTY_FALLBACK:-}" != "1" ]] && (( rc != 0 )) \
+if [[ "$brief_only" == false && "${OCTOPUS_AGY_NO_PTY_FALLBACK:-}" != "1" ]] && (( rc != 0 )) \
         && command -v script >/dev/null 2>&1 && _agy_tty_error; then
     echo "agy-exec.sh: agy demanded a TTY; retrying once under a pseudo-terminal (disable with OCTOPUS_AGY_NO_PTY_FALLBACK=1)" >&2
     run_agy_pty
@@ -421,7 +448,7 @@ if (( rc != 0 )) && [[ -n "${OCTOPUS_AGY_FALLBACK_MODELS:-}" ]] && _agy_no_capac
             run_agy
             rc=$?
         fi
-        if (( rc != 0 )) && [[ "${OCTOPUS_AGY_NO_PTY_FALLBACK:-}" != "1" ]] \
+        if (( rc != 0 )) && [[ "$brief_only" == false && "${OCTOPUS_AGY_NO_PTY_FALLBACK:-}" != "1" ]] \
                 && command -v script >/dev/null 2>&1 && _agy_tty_error; then
             run_agy_pty
             rc=$?
