@@ -339,12 +339,15 @@ score_nlspec_quality() {
     fi
 
     local spec_content
-    spec_content=$(head -500 "$spec_path")
+    if ! spec_content=$(<"$spec_path"); then
+        log ERROR "Could not read the specification for NQS scoring: $spec_path"
+        return 1
+    fi
 
     local nqs_prompt="You are a specification quality analyst. Score this NLSpec on 12 dimensions (0.0-1.0 each).
 
 ## Specification
-${spec_content:0:6000}
+${spec_content}
 
 ## Scoring Dimensions (score each 0.0-1.0)
 1. completeness — All required sections present and substantive
@@ -368,7 +371,7 @@ ${spec_content:0:6000}
     local nqs_result provider dispatch_status
     for provider in claude-sonnet agy; do
         dispatch_status=0
-        nqs_result=$(run_agent_sync "$provider" "$nqs_prompt" 120 "spec-quality-analyst" "factory" 2>/dev/null) || dispatch_status=$?
+        nqs_result=$(OCTOPUS_OVERSIZE_STRATEGY=fail run_agent_sync "$provider" "$nqs_prompt" 120 "spec-quality-analyst" "factory" 2>/dev/null) || dispatch_status=$?
         [[ -z "$nqs_result" ]] || break
     done
 

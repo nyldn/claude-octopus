@@ -833,6 +833,50 @@ for generation_case in full-spec oversize-spec; do
 done
 
 
+for nqs_prompt_case in full-spec oversize-spec; do
+    test_case "Factory quality scoring preserves the saved specification: $nqs_prompt_case"
+    if (
+        source "$PROJECT_ROOT/scripts/lib/factory-spec.sh"
+        source "$PROJECT_ROOT/scripts/lib/dispatch.sh"
+        fixture="$TEST_TMP_DIR/nqs-prompt-$nqs_prompt_case"
+        mkdir -p "$fixture" && cd "$fixture" || exit 1
+        late_constraint='The second account must see only its own receipts.'
+        { printf '## Purpose\nReceipts\n'; for ((line=0; line<510; line++)); do
+            printf 'Specification detail %s\n' "$line"
+        done; printf '## Constraints\n%s\n' "$late_constraint"; } > spec.md
+        OCTOPUS_OVERSIZE_STRATEGY=truncate
+        get_provider_context_limit() { echo 800; }
+        get_role_budget_proportion() { echo 100; }
+        record_oversize_event() { :; }
+        write_agent_status() { :; }
+        octo_context_budget_warning() { :; }
+        run_agent_sync() {
+            printf '%s\n' "$1" >> provider-attempts
+            if [[ "$nqs_prompt_case" == oversize-spec ]]; then
+                enforce_context_budget "$2" "$4" "$1" factory fixture-seat >/dev/null || return "$?"
+                touch transported
+            fi
+            printf '%s\n' "$2" > "$1-prompt"
+            [[ "$1" == agy ]] || return 42
+            jq -nc '["completeness","clarity","testability","feasibility","specificity",
+                "structure","consistency","behavioral_coverage","constraint_clarity",
+                "dependency_completeness","acceptance_criteria","complexity_match"]
+                | map({key: ., value: 1}) | from_entries'
+        }
+        score_nlspec_quality spec.md . > result 2> diagnostics || exit 1
+        [[ "$(<provider-attempts)" == $'claude-sonnet\nagy' &&
+           "$OCTOPUS_OVERSIZE_STRATEGY" == truncate ]] || exit 1
+        if [[ "$nqs_prompt_case" == full-spec ]]; then
+            [[ "$(<result)" == '100|PASS' && -s nqs-scores.json ]] &&
+                grep -Fxq "$late_constraint" claude-sonnet-prompt &&
+                grep -Fxq "$late_constraint" agy-prompt
+        else
+            [[ "$(<result)" == '0|FAIL' && ! -e transported && ! -e nqs-scores.json ]]
+        fi
+    ); then test_pass; else test_fail "quality scoring omitted a late constraint or sent a shortened prompt"; fi
+done
+
+
 nqs_cases=(
     failed-provider partial duplicate out-of-range boolean invalid-json
     empty-primary empty-failed-primary invalid-fallback
