@@ -620,4 +620,130 @@ if (
         grep -F 'Could not create Factory run directory' output >/dev/null
 ); then test_pass; else test_fail "Factory continued to parsing after directory creation failed"; fi
 
+
+nqs_cases=(
+    failed-provider partial duplicate out-of-range boolean invalid-json
+    empty-primary empty-failed-primary invalid-fallback
+    wrapped-fallback nested-wrapper malformed-wrapper extreme-exponent
+    integer-score fenced-score fenced-crlf wrapped-crlf warn-score low-score
+    just-below-warn just-below-pass evidence-failure missing-validator validator-error
+)
+for nqs_case in "${nqs_cases[@]}"; do
+    test_case "Factory admits only successful complete NQS evidence: $nqs_case"
+    if (
+        source "$PROJECT_ROOT/scripts/lib/validation.sh"
+        source "$PROJECT_ROOT/scripts/lib/factory-spec.sh"
+        mkdir -p "$TEST_TMP_DIR/nqs-$nqs_case"
+        cd "$TEST_TMP_DIR/nqs-$nqs_case" || exit 1
+        printf '# Fixture spec\n' > spec.md
+        scorecard() {
+            jq -n --argjson score "$1" '
+                ["completeness", "clarity", "testability", "feasibility", "specificity",
+                 "structure", "consistency", "behavioral_coverage", "constraint_clarity",
+                 "dependency_completeness", "acceptance_criteria", "complexity_match"]
+                | map({key: ., value: $score}) | from_entries'
+        }
+        crlf_scorecard() {
+            printf '```json\r\n%s\r\n```\r\n' "$(scorecard "$1" | jq -c .)"
+        }
+        run_agent_sync() {
+            printf '%s\n' "$1" >> providers
+            if [[ "$1" == agy ]]; then
+                case "$nqs_case" in
+                    invalid-fallback) printf '{"unknown":1.0}\n' ;;
+                    wrapped-fallback) OCTOPUS_SECURITY_V870=true wrap_cli_output agy "$(scorecard 0.85)" ;;
+                    wrapped-crlf) OCTOPUS_SECURITY_V870=true wrap_cli_output agy "$(crlf_scorecard 0.85)" ;;
+                    nested-wrapper)
+                        local wrapped
+                        wrapped=$(OCTOPUS_SECURITY_V870=true wrap_cli_output agy "$(scorecard 0.85)")
+                        OCTOPUS_SECURITY_V870=true wrap_cli_output agy "$wrapped"
+                        ;;
+                    malformed-wrapper)
+                        OCTOPUS_SECURITY_V870=true wrap_cli_output agy "$(scorecard 0.85)" | sed '1s/^/prefix /'
+                        ;;
+                    *) scorecard 0.85 | jq -c . ;;
+                esac
+            else
+                case "$nqs_case" in
+                    failed-provider) scorecard 1 | jq -c .; return 42 ;;
+                    partial) printf '{"completeness":1.0}\n' ;;
+                    empty-primary|wrapped-fallback|wrapped-crlf|nested-wrapper|malformed-wrapper|invalid-fallback) return 0 ;;
+                    empty-failed-primary) return 42 ;;
+                    duplicate) scorecard 1 | jq -c . | sed 's/^{"completeness":1,/{"completeness":0.0,"completeness":1.0,/' ;;
+                    out-of-range) scorecard 1.1 | jq -c . ;;
+                    extreme-exponent) scorecard 2 | jq -c . | sed 's/:2/:1e-100000000/g' ;;
+                    boolean) scorecard true | jq -c . ;;
+                    invalid-json) printf '{"completeness":1.0,}\n' ;;
+                    integer-score|evidence-failure|missing-validator|validator-error) scorecard 1 | jq -c . ;;
+                    fenced-crlf) crlf_scorecard 1 ;;
+                    fenced-score) printf '```json\n'; scorecard 1; printf '```\n' ;;
+                    warn-score) scorecard 0.75 | jq -c . ;;
+                    low-score) scorecard 0.74 | jq -c . ;;
+                    just-below-warn) scorecard 2 | jq -c . | sed 's/:2/:0.749999999999999999999999999999/g' ;;
+                    just-below-pass) scorecard 2 | jq -c . | sed 's/:2/:0.849999999999999999999999999999/g' ;;
+                esac
+            fi
+        }
+        if [[ "$nqs_case" == evidence-failure ]]; then
+            assess_spec_maturity() { echo 'Mature|6|{}'; }
+            parse_factory_spec() { mkdir "$2/nqs-scores.json" && echo '0.95'; }
+            generate_factory_scenarios() { touch scenarios-started; return 1; }
+            _BOX_TOP='' _BOX_MID='' _BOX_BOT='' MAGENTA='' CYAN=''
+            rc=0
+            factory_run spec.md 0.20 0 true > output 2>&1 || rc=$?
+            [[ "$rc" != 0 && ! -e scenarios-started ]] &&
+                grep -q 'Could not save NQS scorecard' output
+            exit $?
+        fi
+        if [[ "$nqs_case" == missing-validator || "$nqs_case" == validator-error ]]; then
+            if [[ "$nqs_case" == missing-validator ]]; then
+                command() {
+                    if [[ "$*" == "-v python3" ]]; then
+                        return 1
+                    fi
+                    builtin command "$@"
+                }
+            else
+                python3() { return 70; }
+            fi
+            rc=0
+            score_nlspec_quality spec.md . > summary 2> errors || rc=$?
+            [[ "$rc" == 1 && ! -e nqs-scores.json && ! -s summary ]] || exit 1
+            if [[ "$nqs_case" == missing-validator ]]; then
+                [[ ! -e providers ]] && grep -q 'NQS scoring requires Python 3 and jq' errors
+            else
+                [[ "$(cat providers)" == claude-sonnet ]] && grep -q 'Could not validate the NQS scorecard' errors
+            fi
+            exit $?
+        fi
+        result=$(score_nlspec_quality spec.md . 2> errors) || exit 1
+        case "$nqs_case" in
+            failed-provider|partial|duplicate|out-of-range|boolean|invalid-json|extreme-exponent)
+                [[ "$result" == '0|FAIL' && ! -e nqs-scores.json &&
+                   "$(cat providers)" == claude-sonnet ]]
+                exit $?
+                ;;
+            invalid-fallback|nested-wrapper|malformed-wrapper)
+                [[ "$result" == '0|FAIL' && ! -e nqs-scores.json &&
+                   "$(cat providers)" == $'claude-sonnet\nagy' ]]
+                exit $?
+                ;;
+            warn-score) expected='75|WARN'; expected_providers=claude-sonnet ;;
+            low-score|just-below-warn) expected='74|FAIL'; expected_providers=claude-sonnet ;;
+            just-below-pass) expected='84|WARN'; expected_providers=claude-sonnet ;;
+            integer-score|fenced-score|fenced-crlf) expected='100|PASS'; expected_providers=claude-sonnet ;;
+            *) expected='85|PASS'; expected_providers=$'claude-sonnet\nagy' ;;
+        esac
+        case "$nqs_case" in
+            just-below-warn) grep -Fq '0.749999999999999999999999999999' nqs-scores.json || exit 1 ;;
+            just-below-pass) grep -Fq '0.849999999999999999999999999999' nqs-scores.json || exit 1 ;;
+        esac
+        [[ "$result" == "$expected" && "$(cat providers)" == "$expected_providers" ]] &&
+            jq -e --arg expected "$expected" '
+                (.dimensions | length) == 12 and
+                ([.composite, .verdict] | join("|")) == $expected
+            ' nqs-scores.json >/dev/null
+    ); then test_pass; else test_fail "unexpected NQS outcome for $nqs_case"; fi
+done
+
 test_summary
