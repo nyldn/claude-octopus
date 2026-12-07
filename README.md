@@ -127,7 +127,9 @@ Design Shotgun counts usable directions. Start Resume from any subdirectory
 of a checkout to recover the handoff, spec and plan saved for that project.
 Factory checks scenario headings, includes the visible scenarios when building
 the initial implementation prompt, and requires a complete specification
-scorecard. When you ask to proceed to the next task, Task Management refreshes
+scorecard. Each run uses its saved specification, and the evaluator returns a
+verdict for every scenario in a multi-scenario holdout.
+When you ask to proceed to the next task, Task Management refreshes
 the queue, checks dependencies, and starts work only after confirming the
 task's status. Define checks its validated report before recording completion.
 
