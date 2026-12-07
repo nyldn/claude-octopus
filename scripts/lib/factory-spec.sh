@@ -190,7 +190,7 @@ generate_factory_scenarios() {
 
 Given this NLSpec:
 ---
-${spec_content:0:6000}
+${spec_content}
 ---
 
 Generate 10-20 test scenarios that cover:
@@ -213,9 +213,9 @@ Generate scenarios that are specific enough to evaluate against an implementatio
 
     local scenarios=""
 
-    # Multi-provider scenario generation for diversity
+    # Generate scenarios from the complete spec or skip providers that cannot fit it.
     local provider_scenarios
-    provider_scenarios=$(run_agent_sync "codex" "$scenario_prompt" 120 "qa-engineer" "factory" 2>/dev/null) || provider_scenarios=""
+    provider_scenarios=$(OCTOPUS_OVERSIZE_STRATEGY=fail run_agent_sync "codex" "$scenario_prompt" 120 "qa-engineer" "factory" 2>/dev/null) || provider_scenarios=""
 
     if [[ "$provider_scenarios" == *[![:space:]]* ]]; then
         scenarios="$provider_scenarios"
@@ -223,7 +223,7 @@ Generate scenarios that are specific enough to evaluate against an implementatio
 
     # Fallback/supplement with second provider
     local supplemental
-    supplemental=$(run_agent_sync "agy" "$scenario_prompt" 120 "qa-engineer" "factory" 2>/dev/null) || supplemental=""
+    supplemental=$(OCTOPUS_OVERSIZE_STRATEGY=fail run_agent_sync "agy" "$scenario_prompt" 120 "qa-engineer" "factory" 2>/dev/null) || supplemental=""
 
     if [[ "$supplemental" == *[![:space:]]* && -n "$scenarios" ]]; then
         # Merge unique scenarios from supplemental
@@ -239,7 +239,7 @@ ${supplemental}"
     # Fallback to Claude if both external providers failed
     if [[ -z "$scenarios" ]]; then
         log WARN "External providers unavailable for scenario generation, using Claude"
-        scenarios=$(run_agent_sync "claude" "$scenario_prompt" "${TIMEOUT:-300}" "qa-engineer" "factory" 2>/dev/null) || scenarios=""
+        scenarios=$(OCTOPUS_OVERSIZE_STRATEGY=fail run_agent_sync "claude" "$scenario_prompt" "${TIMEOUT:-300}" "qa-engineer" "factory" 2>/dev/null) || scenarios=""
     fi
 
     if [[ "$scenarios" != *[![:space:]]* ]]; then

@@ -792,6 +792,47 @@ if (
 ); then test_pass; else test_fail "Factory used different spec versions within one run"; fi
 
 
+for generation_case in full-spec oversize-spec; do
+    test_case "Factory scenario generation preserves the saved specification: $generation_case"
+    if (
+        source "$PROJECT_ROOT/scripts/lib/factory-spec.sh"
+        source "$PROJECT_ROOT/scripts/lib/dispatch.sh"
+        fixture="$TEST_TMP_DIR/generation-$generation_case"
+        mkdir -p "$fixture" && cd "$fixture" || exit 1
+        late_constraint='The second account must see only its own receipts.'
+        printf '## Purpose\nReceipts\n%06100d\n## Constraints\n%s\n' 0 "$late_constraint" > spec.md
+        OCTOPUS_OVERSIZE_STRATEGY=truncate
+        get_provider_context_limit() { echo 800; }
+        get_role_budget_proportion() { echo 100; }
+        record_oversize_event() { :; }
+        write_agent_status() { :; }
+        octo_context_budget_warning() { :; }
+        run_agent_sync() {
+            printf '%s\n' "$1" >> provider-attempts
+            if [[ "$generation_case" == oversize-spec ]]; then
+                enforce_context_budget "$2" "$4" "$1" factory fixture-seat >/dev/null || return "$?"
+                touch transported
+            fi
+            printf '%s\n' "$2" > "$1-prompt"
+            [[ "$1" == claude ]] || return 42
+            printf '### Scenario 1: check receipt visibility\nGiven two accounts\n'
+        }
+        rc=0
+        generate_factory_scenarios spec.md . > result 2> diagnostics || rc=$?
+        [[ "$(cat provider-attempts)" == $'codex\nagy\nclaude' &&
+           "$OCTOPUS_OVERSIZE_STRATEGY" == truncate ]] || exit 1
+        if [[ "$generation_case" == full-spec ]]; then
+            [[ "$rc" == 0 && -s scenarios-all.md ]] || exit 1
+            for provider in codex agy claude; do
+                grep -Fxq "$late_constraint" "$provider-prompt" || exit 1
+            done
+        else
+            [[ "$rc" != 0 && ! -e transported && ! -e scenarios-all.md ]] || exit 1
+        fi
+    ); then test_pass; else test_fail "scenario generation omitted a late constraint or sent a truncated prompt"; fi
+done
+
+
 nqs_cases=(
     failed-provider partial duplicate out-of-range boolean invalid-json
     empty-primary empty-failed-primary invalid-fallback
