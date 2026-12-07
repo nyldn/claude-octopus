@@ -78,13 +78,45 @@ else
     test_fail 'scenario text prevented evaluation of valid holdout evidence'
 fi
 
-for pipeline_case in single unstructured malformed-heading shallow-heading-no-id shallow-heading-with-id spaced-heading tabbed-heading indented-heading blank-visible blank-holdout wrapped-holdout visible-write-failure holdout-write-failure result-write-failure providers-empty providers-banner providers-malformed providers-score-range providers-negative providers-integer initial-failure retry-failure implementation-failure retry-implementation-failure long-visible oversize-visible success; do
+for pipeline_case in single unstructured malformed-heading shallow-heading-no-id shallow-heading-with-id spaced-heading tabbed-heading indented-heading blank-visible blank-holdout wrapped-holdout visible-write-failure holdout-write-failure result-write-failure providers-empty providers-banner providers-malformed providers-score-range providers-negative providers-integer initial-failure retry-failure implementation-failure retry-implementation-failure long-visible oversize-visible oversize-initial ink-review-unavailable ink-review-blank success; do
     test_case "factory handles $pipeline_case through an OR-list"
     if (
         case_dir="$TEST_TMP_DIR/pipeline-$pipeline_case"
         mkdir -p "$case_dir"
         cd "$case_dir"
         printf '# Fixture spec\n' > spec.md
+        if [[ "$pipeline_case" == oversize-initial ]]; then
+            printf '%04500d\nDo not drop this specification requirement.\n' 0 >> spec.md
+            source "$PROJECT_ROOT/scripts/lib/dispatch.sh"
+            get_provider_context_limit() { echo 600; }
+            get_role_budget_proportion() { echo 100; }
+            record_oversize_event() { :; }
+            write_agent_status() { :; }
+            octo_context_budget_warning() { :; }
+        fi
+        if [[ "$pipeline_case" == ink-review-* ]]; then
+            source "$PROJECT_ROOT/scripts/lib/workflows.sh"
+            DRY_RUN=false SUPPORTS_BATCH_COMMAND=false OCTOPUS_REVIEW_4X10=false
+            RESULTS_DIR="$case_dir/results"
+            mkdir -p "$RESULTS_DIR"
+            printf '# Completed fixture development\n' > "$RESULTS_DIR/tangle-validation.md"
+            octopus_phase_banner() { :; }
+            display_workflow_cost_estimate() { :; }
+            score_cross_model_review() { echo '0:0:0:0'; }
+            format_review_scorecard() { :; }
+            write_structured_decision() { :; }
+            octopus_complete() { :; }
+            octo_provider_allowed() { return 1; }
+            run_agent_sync() {
+                if [[ "$5" == ink ]]; then
+                    if [[ "$pipeline_case" == ink-review-unavailable ]]; then return 42; fi
+                    printf ' \n'
+                    return 0
+                fi
+                touch provider-called
+                echo 'Score: 1'
+            }
+        fi
         _BOX_TOP='' _BOX_MID='' _BOX_BOT='' MAGENTA='' CYAN=''
         OCTOPUS_FACTORY_HOLDOUT_RATIO=0.20
         OCTOPUS_FACTORY_MAX_RETRIES=1
@@ -135,14 +167,21 @@ for pipeline_case in single unstructured malformed-heading shallow-heading-no-id
                 printf '%s\n' "$1" > implementation-prompt
                 printf '%s\n' "${OCTOPUS_OVERSIZE_STRATEGY:-}" > implementation-strategy
             fi
+            if [[ "$pipeline_case" == oversize-initial ]]; then
+                enforce_context_budget "$1" researcher codex probe fixture-seat > implementation-prompt || return "$?"
+            fi
             touch embraced
             echo called >> implementation-calls
+            if [[ "$pipeline_case" == ink-review-* ]]; then
+                ink_deliver "$1" "$RESULTS_DIR/tangle-validation.md" || return "$?"
+            fi
             if [[ "$pipeline_case" == implementation-failure ]]; then return 42; fi
             if [[ "$pipeline_case" == retry-implementation-failure && $(wc -l < implementation-calls) -eq 2 ]]; then return 43; fi
         }
         score_satisfaction() {
             touch scored
-            if [[ "$pipeline_case" == success || "$pipeline_case" == long-visible ]]; then
+            if [[ "$pipeline_case" == success || "$pipeline_case" == long-visible ||
+                  "$pipeline_case" == ink-review-* ]]; then
                 echo '1.00|PASS'
             else
                 echo '0.00|FAIL'
@@ -172,7 +211,8 @@ for pipeline_case in single unstructured malformed-heading shallow-heading-no-id
                 return 42
             }
         fi
-        if [[ "$pipeline_case" == long-visible || "$pipeline_case" == oversize-visible ]]; then
+        if [[ "$pipeline_case" == long-visible || "$pipeline_case" == oversize-visible ||
+              "$pipeline_case" == oversize-initial || "$pipeline_case" == ink-review-* ]]; then
             OCTOPUS_OVERSIZE_STRATEGY=truncate
         fi
         rc=0
@@ -187,13 +227,22 @@ for pipeline_case in single unstructured malformed-heading shallow-heading-no-id
                 [[ -z $(find .octo/factory \( -name scenarios-visible.md -o -name scenarios-holdout.md \) -print) ]]
         elif [[ "$pipeline_case" == long-visible ]]; then
             [[ "$rc" == 0 && -e embraced && -e reported &&
-               "$(cat implementation-strategy)" == truncate ]] &&
+               "$(<implementation-strategy)" == truncate && "$OCTOPUS_OVERSIZE_STRATEGY" == truncate ]] &&
                 grep -Fxq 'End of visible scenario' implementation-prompt &&
                 ! grep -Fq 'Given second input' implementation-prompt
         elif [[ "$pipeline_case" == oversize-visible ]]; then
             [[ "$rc" == 1 && ! -e implementation-prompt && ! -e embraced &&
                ! -e provider-called && ! -e scored && ! -e reported ]] &&
                 grep -Fq 'Visible Factory scenarios exceed the 8000-character limit' output
+        elif [[ "$pipeline_case" == oversize-initial ]]; then
+            [[ "$rc" == 78 && ! -s implementation-prompt && ! -e embraced &&
+               ! -e provider-called && ! -e scored && ! -e reported &&
+               "$OCTOPUS_OVERSIZE_STRATEGY" == truncate && -z ${OCTOPUS_FACTORY_MODE+x} &&
+               -z ${OCTOPUS_SKIP_PHASE_COST_PROMPT+x} ]] &&
+                grep -Fq 'Context budget: prompt for codex' output
+        elif [[ "$pipeline_case" == ink-review-* ]]; then
+            [[ "$rc" == 0 && -e reported && -e scored && -e provider-called ]] &&
+                grep -Fq 'Automated synthesis unavailable.' "$RESULTS_DIR"/delivery-*.md
         elif [[ "$pipeline_case" == success ]]; then
             [[ "$rc" == 0 && -e reported && -e scored && -e provider-called ]] &&
                 grep -q 'FACTORY COMPLETE' output
@@ -381,7 +430,7 @@ PYCONSUMER
 done
 
 
-test_case "Factory remediation receives constraints at the end of the original spec"
+test_case "Factory implementation and remediation receive constraints at the end of the original spec"
 if (
     source "$PROJECT_ROOT/scripts/lib/factory-spec.sh"
     mkdir -p "$TEST_TMP_DIR/remediation-spec" && cd "$TEST_TMP_DIR/remediation-spec" || exit 1
@@ -417,7 +466,7 @@ if (
         [[ "$(<initial-strategy)" == truncate && "$(<remediation-strategy)" == fail &&
            "$OCTOPUS_OVERSIZE_STRATEGY" == truncate ]] &&
         grep -Fq 'FACTORY COMPLETE' output
-); then test_pass; else test_fail 'remediation lost its spec constraint or allowed lossy preflight'; fi
+); then test_pass; else test_fail 'implementation or remediation lost its spec constraint or allowed a shortened prompt'; fi
 
 
 for production_case in dual-provider long-holdout score-only-multi-holdout oversize failed-primary failed-supplement failed-both failed-all whitespace-all scoring-failed scoring-empty scoring-whitespace scoring-malformed scoring-range scoring-negative scoring-duplicate scoring-bare-behavior scoring-bare-constraint scoring-bare-quality scoring-retry-malformed scoring-asterisk scoring-markdown scoring-fallback; do

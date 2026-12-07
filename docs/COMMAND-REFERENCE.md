@@ -1104,9 +1104,10 @@ heading starts at the beginning of a line with exactly three hashes and one
 space before `Scenario`. Factory also rejects level-two scenario headings.
 Factory includes the full visible scenario split when building the initial
 implementation prompt. It stops before implementation dispatch if the visible
-split exceeds 8,000 characters. Provider context limits still apply to the
-combined prompt, and the configured truncation strategy can shorten it. If
-Factory retries after a holdout score below the satisfaction target, the
+split exceeds 8,000 characters. Each provider dispatch must fit the full
+prompt, including the saved specification and visible scenarios. Octopus
+skips a dispatch if its context budget is too small. If Factory retries after
+a holdout score below the satisfaction target, the
 remediation prompt includes the complete spec and an excerpt from the failing
 holdout results. Octopus checks the retry prompt against each provider's
 context budget and skips that dispatch if the prompt is too large.
