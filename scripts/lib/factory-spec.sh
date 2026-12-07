@@ -436,9 +436,6 @@ score_satisfaction() {
 
     log INFO "Scoring satisfaction against target: $satisfaction_target"
 
-    local spec_content=""
-    [[ -f "$run_dir/spec.md" ]] && spec_content=$(<"$run_dir/spec.md")
-
     # Consume the score already validated by run_holdout_tests; raw provider
     # formatting must not change the value used by the weighted consumer.
     local holdout_score="${3:-}"
@@ -447,6 +444,14 @@ score_satisfaction() {
         return 1
     fi
     holdout_score=$(awk -v score="$holdout_score" 'BEGIN { printf "%.15g", score }') || return 1
+
+    local archived_spec="$run_dir/spec.md"
+    local spec_content
+    if [[ ! -f "$archived_spec" ]] || ! spec_content=$(<"$archived_spec") ||
+       [[ "$spec_content" != *[![:space:]]* ]]; then
+        log ERROR "Cannot evaluate satisfaction without the saved Factory specification: $archived_spec"
+        return 1
+    fi
 
     # Multi-provider satisfaction scoring
     local scoring_prompt="You are evaluating whether an implementation satisfies its original specification.

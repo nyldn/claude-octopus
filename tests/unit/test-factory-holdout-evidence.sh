@@ -550,6 +550,60 @@ if (
 ); then test_pass; else test_fail 'generator reported unsaved scenario evidence'; fi
 
 
+for lost_spec in missing empty missing-on-retry; do
+    test_case "Factory stops satisfaction scoring when the saved spec is $lost_spec"
+    if (
+        source "$PROJECT_ROOT/scripts/lib/factory-spec.sh"
+        mkdir -p "$TEST_TMP_DIR/spec-$lost_spec" && cd "$TEST_TMP_DIR/spec-$lost_spec" || exit 1
+        printf '# Specification\n\n## Behaviors\nPreserve the evidence.\n' > original.md
+        _BOX_TOP='' _BOX_MID='' _BOX_BOT='' MAGENTA='' CYAN=''
+        OCTOPUS_FACTORY_SATISFACTION_TARGET=0.90
+        assess_spec_maturity() { echo 'Mature|6|{}'; }
+        score_nlspec_quality() { echo '100|PASS'; }
+        generate_factory_scenarios() {
+            printf '### Scenario 1: first\nGiven first input\n### Scenario 2: second\nGiven second input\n' |
+                tee "$2/scenarios-all.md"
+        }
+        embrace_full_workflow() { :; }
+        run_agent_sync() {
+            case "$4" in
+                qa-reviewer)
+                    case "$lost_spec" in
+                        missing) rm -- "$run_dir/spec.md" || return 1 ;;
+                        empty) : > "$run_dir/spec.md" || return 1 ;;
+                        missing-on-retry)
+                            if [[ -f scoring-calls ]]; then rm -- "$run_dir/spec.md" || return 1; fi
+                            ;;
+                    esac
+                    printf 'Score: 1\n'
+                    ;;
+                evaluator)
+                    printf '%s\n' called >> scoring-calls
+                    printf 'behavior_coverage: 0\nconstraint_adherence: 0\nquality: 0\n'
+                    ;;
+                *) return 42 ;;
+            esac
+        }
+        rc=0
+        factory_run original.md 0.20 1 true > output 2>&1 || rc=$?
+        test_run_dir=(.octo/factory/*)
+        expected_calls=''
+        [[ "$lost_spec" != missing-on-retry ]] || expected_calls=called
+        actual_calls=''
+        if [[ -f scoring-calls ]]; then actual_calls=$(<scoring-calls); fi
+        [[ "$rc" == 1 && "$actual_calls" == "$expected_calls" &&
+           ! -e "${test_run_dir[0]}/satisfaction-scores.json" &&
+           ! -e "${test_run_dir[0]}/factory-report.md" &&
+           -z ${OCTOPUS_FACTORY_MODE+x} && -z ${OCTOPUS_SKIP_PHASE_COST_PROMPT+x} ]] &&
+            jq -e '.status == "initialized"' "${test_run_dir[0]}/session.json" >/dev/null &&
+            grep -Fq 'Cannot evaluate satisfaction without the saved Factory specification' output || {
+                printf 'Factory returned %s with evaluator calls %q\n' "$rc" "$actual_calls" >&2
+                cat output >&2
+                exit 1
+            }
+    ); then test_pass; else test_fail "Factory tried to score satisfaction despite saved spec state: $lost_spec"; fi
+done
+
 for absent_score in missing empty; do
     test_case "satisfaction scorer returns for $absent_score validated score"
     if (
