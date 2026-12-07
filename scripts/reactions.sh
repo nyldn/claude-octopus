@@ -546,7 +546,10 @@ cmd_check() {
 
 # ─── Batch: Check All Active Agents ──────────────────────────────────────────
 
-cmd_check_all() {
+cmd_check_all() (
+    local project_root
+    project_root=$(git rev-parse --show-toplevel 2>/dev/null) || return 0
+    cd "$project_root" || return 1
     _init_reactions_dir
 
     if [[ ! -x "$REGISTRY" ]]; then
@@ -555,7 +558,10 @@ cmd_check_all() {
     fi
 
     local agents
-    agents=$("$REGISTRY" list --json 2>/dev/null | jq -r '.[] | select(.status != "done" and .status != "failed" and .status != "merged") | .id' 2>/dev/null || echo "")
+    agents=$("$REGISTRY" list --json 2>/dev/null | jq -r --arg project "$project_root" '
+        .[] | select(.project == $project)
+        | select(.status != "done" and .status != "failed" and .status != "merged") | .id
+    ' 2>/dev/null || echo "")
 
     if [[ -z "$agents" ]]; then
         return 0
@@ -572,7 +578,7 @@ cmd_check_all() {
     if [[ "$count" -gt 0 ]]; then
         echo -e "${BLUE}Checked reactions for ${count} active agent(s)${NC}"
     fi
-}
+)
 
 # ─── Config Display ──────────────────────────────────────────────────────────
 
@@ -634,7 +640,7 @@ Usage: reactions.sh COMMAND [ARGS]
 Commands:
   react     <id> <event>   Fire a reaction for a specific event
   check     <id>           Detect events for an agent and react
-  check-all                Check all active agents for events
+  check-all                Check active agents in the current project
   config    [--show]       Show active reaction configuration
   reset     <id>           Reset retry counters for an agent
 

@@ -1208,4 +1208,30 @@ for reaction_case in ci-fetch review-state review-fetch active-ci active-review;
     fi
 done
 
+test_case "Reactions scans only active rows registered to the current project"
+if (
+    export HOME="$TEST_TMP_DIR/project-reactions-home"
+    export FIXTURE_AGENT_REGISTRY="$PROJECT_ROOT/scripts/agent-registry.sh"
+    current="$TEST_TMP_DIR/reaction-current"
+    other="$TEST_TMP_DIR/reaction-other"
+    git init -q "$current" && git init -q "$other" || exit 1
+    (cd "$current" && "$FIXTURE_AGENT_REGISTRY" register local-row work-local >/dev/null) || exit 1
+    (cd "$other" && "$FIXTURE_AGENT_REGISTRY" register other-row work-other >/dev/null) || exit 1
+    "$FIXTURE_AGENT_REGISTRY" update local-row --pr 42 --ci pass >/dev/null || exit 1
+    "$FIXTURE_AGENT_REGISTRY" update other-row --pr 42 --ci pass >/dev/null || exit 1
+    mkdir "$current/subdir" || exit 1
+    (
+        cd "$current/subdir" &&
+        REACTION_CASE=active-review PATH="$reaction_bin:$PATH" \
+            bash "$PROJECT_ROOT/scripts/reactions.sh" check-all >/dev/null
+    ) || exit 1
+    "$FIXTURE_AGENT_REGISTRY" list --json |
+        jq -e 'any(.[]; .id == "local-row" and .status == "retrying" and .retries == 1)
+           and any(.[]; .id == "other-row" and .status == "running" and .retries == 0)' >/dev/null
+); then
+    test_pass
+else
+    test_fail "Reactions did not limit the scan to the current project"
+fi
+
 test_summary
