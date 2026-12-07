@@ -170,11 +170,7 @@ run_holdout_tests() {
     local holdout_content
     holdout_content=$(<"$holdout_file")
 
-    # Missing scenarios cannot establish independent holdout evidence.
-    if [[ "$holdout_content" == *"No structured scenarios to holdout"* ]]; then
-        log ERROR "No structured holdout scenarios to evaluate"
-        return 1
-    fi
+    # Check the structure. Scenario bodies may quote the empty-set diagnostic.
     local holdout_count
     if ! holdout_count=$(grep -c '^### Scenario' "$holdout_file"); then
         log ERROR "Holdout set has no scenarios to evaluate"

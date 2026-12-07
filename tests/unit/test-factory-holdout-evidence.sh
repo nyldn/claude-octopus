@@ -60,6 +60,24 @@ else
     test_fail 'valid holdout evaluation changed'
 fi
 
+test_case "holdout scenario text may quote the empty-set diagnostic"
+case_dir="$TEST_TMP_DIR/quoted-diagnostic"
+mkdir -p "$case_dir"
+cat > "$case_dir/scenarios-all.md" <<'CASES'
+### Scenario 1: ordinary evaluation
+Given valid scenarios, evaluate them.
+### Scenario 2: empty input diagnostic
+Given empty input, show "No structured scenarios to holdout".
+CASES
+split_holdout_scenarios "$case_dir/scenarios-all.md" "$case_dir" 0.20
+if result=$(run_holdout_tests "$case_dir" 2> "$case_dir/errors") &&
+   [[ "$result" == 1.00 && -s "$case_dir/holdout-results.md" && -e "$case_dir/provider-called" ]]; then
+    test_pass
+else
+    cat "$case_dir/errors" >&2
+    test_fail 'scenario text prevented evaluation of valid holdout evidence'
+fi
+
 for pipeline_case in single unstructured malformed-heading shallow-heading-no-id shallow-heading-with-id spaced-heading tabbed-heading indented-heading blank-visible blank-holdout wrapped-holdout visible-write-failure holdout-write-failure result-write-failure providers-empty providers-banner providers-malformed providers-score-range providers-negative providers-integer initial-failure retry-failure implementation-failure retry-implementation-failure long-visible oversize-visible success; do
     test_case "factory handles $pipeline_case through an OR-list"
     if (
