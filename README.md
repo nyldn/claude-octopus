@@ -38,8 +38,9 @@ Every AI model has blind spots. Claude Octopus supports twelve external provider
 
 Factory scores specification quality and generates scenarios from the full
 saved specification. It also passes the complete specification into Embrace
-when starting implementation or retrying after failed holdout checks. The YAML
-runtime builds implementation requests from up to 8,000 bytes of Define output.
+when starting implementation or retrying after a `FAIL` satisfaction verdict.
+The YAML runtime builds implementation requests from up to 8,000 bytes of Define
+output.
 
 Parallel monitors launcher exit status after starting the wave. If it detects a
 failure, it cancels any active siblings, keeps their evidence, and stops before

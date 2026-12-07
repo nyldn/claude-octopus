@@ -1107,12 +1107,13 @@ space before `Scenario`. Factory also rejects level-two scenario headings.
 Factory includes the full visible scenario split when building the initial
 implementation prompt. It stops before implementation dispatch if the visible
 split exceeds 8,000 characters. The Embrace prompt contains the complete
-saved specification and the visible scenarios. When a holdout score falls below the
-satisfaction target, the retry passes the complete specification and an excerpt
-from the failing holdout results into Embrace. For both runs, the YAML runtime
-builds implementation requests from up to 8,000 bytes of the preceding Define
-output. Octopus checks each prepared provider prompt against its context budget
-and skips that dispatch if the prompt is too large.
+saved specification and the visible scenarios. Factory retries after a `FAIL`
+verdict on the weighted satisfaction score, within the configured retry limit.
+The retry passes the complete specification and an excerpt from the holdout
+results into Embrace. For both runs, the YAML runtime builds implementation
+requests from up to 8,000 bytes of the preceding Define output. Octopus checks
+each prepared provider prompt against its context budget and skips that dispatch
+if the prompt is too large.
 Failed providers cannot supply scenario evidence. Implementation, evaluation,
 and evidence-write failures stop the run. Holdouts with multiple scenarios
 require one verdict per scenario. Scenario text can quote the empty-holdout

@@ -7,8 +7,8 @@
 ### Fixed
 
 - Factory includes the complete saved specification in the Embrace prompt
-  for remediation after failed holdouts. Prompt admission rejects provider
-  requests that exceed their context budget.
+  for remediation after a `FAIL` satisfaction verdict. Prompt admission rejects
+  provider requests that exceed their context budget.
   ([#1573](https://github.com/nyldn/claude-octopus/pull/1573))
 - Factory generates test scenarios from the complete saved specification so
   requirements near the end can be covered.
