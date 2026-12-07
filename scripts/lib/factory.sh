@@ -471,7 +471,8 @@ Implement the specification above. Ensure all visible test scenarios pass."
     export AUTONOMY_MODE=autonomous
     export OCTOPUS_SKIP_PHASE_COST_PROMPT=true
 
-    embrace_full_workflow "$embrace_prompt" || {
+    # Keep the specification and visible scenarios out of lossy preflight.
+    OCTOPUS_OVERSIZE_STRATEGY=fail embrace_full_workflow "$embrace_prompt" || {
         local implementation_status=$?
         unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
         return "$implementation_status"
