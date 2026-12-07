@@ -363,21 +363,26 @@ ${spec_content:0:6000}
 ## Output Format (STRICT — output ONLY this JSON, no other text)
 {\"completeness\":0.0,\"clarity\":0.0,\"testability\":0.0,\"feasibility\":0.0,\"specificity\":0.0,\"structure\":0.0,\"consistency\":0.0,\"behavioral_coverage\":0.0,\"constraint_clarity\":0.0,\"dependency_completeness\":0.0,\"acceptance_criteria\":0.0,\"complexity_match\":0.0}"
 
-    local nqs_result scorecard="" provider validation_status
+    # Fall back only when the primary produces no output. Rejecting a
+    # scorecard must not send the specification to an additional provider.
+    local nqs_result provider dispatch_status
     for provider in claude-sonnet agy; do
-        if ! nqs_result=$(run_agent_sync "$provider" "$nqs_prompt" 120 "spec-quality-analyst" "factory" 2>/dev/null); then
-            continue
-        fi
-        if scorecard=$(_factory_nqs_scorecard <<< "$nqs_result" 2>/dev/null); then
-            break
-        else
-            validation_status=$?
-        fi
-        if [[ "$validation_status" != 65 ]]; then
-            log ERROR "Could not validate the NQS scorecard (exit $validation_status)"
-            return 1
-        fi
+        dispatch_status=0
+        nqs_result=$(run_agent_sync "$provider" "$nqs_prompt" 120 "spec-quality-analyst" "factory" 2>/dev/null) || dispatch_status=$?
+        [[ -z "$nqs_result" ]] || break
     done
+
+    local scorecard="" validation_status=0
+    if [[ "$dispatch_status" == 0 && -n "$nqs_result" ]]; then
+        scorecard=$(_factory_nqs_scorecard <<< "$nqs_result" 2>/dev/null) || validation_status=$?
+        case "$validation_status" in
+            0|65) ;;
+            *)
+                log ERROR "Could not validate the NQS scorecard (exit $validation_status)"
+                return 1
+                ;;
+        esac
+    fi
     if [[ -z "$scorecard" ]]; then
         log WARN "NQS scoring returned no complete scorecard from a successful provider"
         echo "0|FAIL"
