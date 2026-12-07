@@ -435,8 +435,18 @@ factory_run() {
     echo -e "${YELLOW}[4/7]${NC} Running embrace workflow (4-phase implementation)..."
 
     # Build augmented prompt with visible scenarios
-    local visible_scenarios=""
-    [[ -f "$run_dir/scenarios-visible.md" ]] && visible_scenarios=$(<"$run_dir/scenarios-visible.md")
+    local visible_scenarios
+    if [[ ! -f "$run_dir/scenarios-visible.md" ]] ||
+       ! visible_scenarios=$(<"$run_dir/scenarios-visible.md") || [[ -z "$visible_scenarios" ]]; then
+        log ERROR "Could not read visible Factory scenarios in $run_dir"
+        return 1
+    fi
+
+    local visible_scenario_limit=8000
+    if [[ ${#visible_scenarios} -gt "$visible_scenario_limit" ]]; then
+        log ERROR "Visible Factory scenarios exceed the ${visible_scenario_limit}-character limit. Shorten the scenarios and rerun Factory."
+        return 1
+    fi
 
     local spec_content
     [[ -f "$spec_path" ]] || { log ERROR "Spec not found: $spec_path"; return 1; }
@@ -448,7 +458,7 @@ ${spec_content}
 
 ## Test Scenarios to Satisfy
 
-${visible_scenarios:0:8000}
+${visible_scenarios}
 
 Implement the specification above. Ensure all visible test scenarios pass."
 
