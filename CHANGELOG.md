@@ -2,6 +2,25 @@
 
 ## [Unreleased]
 
+## [11.32.11] - 2026-12-07
+
+### Fixed
+
+- Factory includes the full visible scenario split when building the initial
+  implementation prompt and stops before implementation dispatch if that split
+  exceeds 8,000 characters. Provider context limits still apply to the combined
+  prompt.
+  ([#1567](https://github.com/nyldn/claude-octopus/pull/1567))
+- Factory requires a complete specification scorecard from a successful
+  evaluator and stops if it cannot save it.
+  ([#1568](https://github.com/nyldn/claude-octopus/pull/1568))
+- Task Management refreshes the queue after confirmed completion and checks
+  the next task's status and dependencies before starting work.
+  ([#1552](https://github.com/nyldn/claude-octopus/pull/1552))
+
+These fixes address parts of
+[#1304](https://github.com/nyldn/claude-octopus/issues/1304).
+
 ## [11.32.10] - 2026-12-06
 
 ### Fixed

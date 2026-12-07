@@ -6,7 +6,7 @@
   },
   "metadata": {
     "description": "nyldn plugins for Claude Code workflows.",
-    "version": "11.32.10"
+    "version": "11.32.11"
   },
   "plugins": [
     {
@@ -15,8 +15,8 @@
         "source": "url",
         "url": "https://github.com/nyldn/claude-octopus.git"
       },
-      "description": "v11.32.10 - Restore Resume from the checkout root and validate Factory scenarios and startup evidence. 31 personas, 56 commands, 64 skills. Run /octo:setup.",
-      "version": "11.32.10",
+      "description": "v11.32.11 - Validate Factory scenarios and scorecards, and recheck the task queue before starting work. 31 personas, 56 commands, 64 skills. Run /octo:setup.",
+      "version": "11.32.11",
       "author": {
         "name": "nyldn",
         "url": "https://github.com/nyldn"
