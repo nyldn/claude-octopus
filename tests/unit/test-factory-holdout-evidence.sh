@@ -476,6 +476,8 @@ PYGENERATE
             fi
             [[ -e implemented ]] || exit 1
             grep -Fq 'Multiple holdout scenarios require one verdict per scenario' output || exit 1
+            holdout_results=$(find .octo/factory -name holdout-results.md -type f)
+            cmp -s <(printf '%s\n' 'Score: 1.00') "$holdout_results" || exit 1
             [[ -z $(find .octo/factory -name satisfaction-scores.json -type f) ]] || exit 1
             exit 0
         fi
