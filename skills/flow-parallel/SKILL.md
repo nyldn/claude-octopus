@@ -565,6 +565,8 @@ try:
 except BlockingIOError:
     sys.exit("ERROR: this Parallel work package already has an active launcher")
 WORKERLOCK
+# A retry must not inherit the previous attempt's completion status.
+rm -f "$SCRIPT_DIR/.done" "$SCRIPT_DIR/exit-code" || fail "ERROR: cannot clear completion markers"
 # Keep the previous log before the retry can replace its public path.
 if [[ -f "$SCRIPT_DIR/agent.log" && ! -L "$SCRIPT_DIR/agent.log" ]]; then
     PREVIOUS_LOG_DIR="$(mktemp -d "$SCRIPT_DIR/.previous-worker-log.XXXXXXXXXX")" || exit 1
@@ -574,8 +576,6 @@ if [[ -f "$SCRIPT_DIR/agent.log" && ! -L "$SCRIPT_DIR/agent.log" ]]; then
         exit 1
     fi
 fi
-# A retry must not inherit the previous attempt's completion status.
-rm -f "$SCRIPT_DIR/.done" "$SCRIPT_DIR/exit-code" || fail "ERROR: cannot clear completion markers"
 # Resolve plugin inputs before creating the package worktree.
 RESOLVED_PLUGIN_ROOT="$(cd -- "$PLUGIN_ROOT" 2>/dev/null && pwd -P)" ||
     fail "ERROR: cannot resolve the Octopus plugin directory"
@@ -624,13 +624,16 @@ validate_worktree() {
 }
 validate_worktree
 
-# Register agent in registry
+# Reactions looks up the originating checkout. Keep the isolated worktree
+# as a separate field and run the worker from that worktree.
 if [[ -x "$REGISTRY" ]]; then
-    OCTOPUS_REGISTRY_ATTEMPT_ID="$ATTEMPT_ID" \
-        "$REGISTRY" register "$REGISTRY_ID" "$WP_BRANCH" "$WORKTREE_DIR" 2>/dev/null || true
+    (
+        cd "$PROJECT_ROOT" &&
+        OCTOPUS_REGISTRY_ATTEMPT_ID="$ATTEMPT_ID" \
+            "$REGISTRY" register "$REGISTRY_ID" "$WP_BRANCH" "$WORKTREE_DIR"
+    ) 2>/dev/null || true
 fi
 
-cd "$WORKTREE_DIR" || fail "ERROR: cannot enter $WORKTREE_DIR"
 unset CLAUDECODE
 # v8.32.0: Credential isolation — work packages don't need provider keys
 unset OPENAI_API_KEY AGY_AUTH_TOKEN ANTIGRAVITY_API_KEY OPENROUTER_API_KEY PERPLEXITY_API_KEY
@@ -877,8 +880,33 @@ WAVEPLAN
 read -r MAX_WAVE <<< "$WAVE_PLAN"
 TIMEOUT=600  # 10 minutes per wave
 
+invalidate_failed_completion() {
+  python3 -I - "$1" "$WAVE_ATTEMPT_ID" <<'CANCELLED'
+import fcntl
+import os
+from pathlib import Path
+import stat
+import sys
+
+package = Path(sys.argv[1])
+marker = package / ".done"
+exit_code = package / "exit-code"
+try:
+    lock = os.open(package, os.O_RDONLY | os.O_DIRECTORY)
+    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    if (stat.S_ISREG(marker.lstat().st_mode)
+            and marker.read_bytes().strip() == sys.argv[2].encode("ascii")
+            and stat.S_ISREG(exit_code.lstat().st_mode)
+            and exit_code.read_bytes().strip() == b"0"):
+        marker.unlink()
+except (FileNotFoundError, BlockingIOError):
+    # A newer attempt may already own the package and clear its old markers.
+    pass
+CANCELLED
+}
+
 stop_failed_wave() {
-  local index pid package_dir
+  local index pid package_dir launcher_status
   local -a stopping=()
   for index in "${!WAVE_PIDS[@]}"; do
     pid="${WAVE_PIDS[index]}"
@@ -892,28 +920,33 @@ stop_failed_wave() {
       kill -KILL -- "-${WAVE_PIDS[index]}" 2>/dev/null || true
     done
   fi
-  for pid in "${WAVE_PIDS[@]}"; do
-    wait "$pid" 2>/dev/null || true
-  done
-  # Reconcile even an already-exited group. Registry writes must still name
-  # this launch, since a direct retry could have registered during the wait.
   local registry="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/agent-registry.sh"
-  if [[ -x "$registry" ]]; then
-    for index in "${!WAVE_PIDS[@]}"; do
-      package_dir="$PARALLEL_DIR/${WAVE_IDS[index]}"
-      if [[ -f "$package_dir/.done" && -f "$package_dir/exit-code" &&
-            "$(cat "$package_dir/.done")" == "$WAVE_ATTEMPT_ID" &&
-            "$(cat "$package_dir/exit-code")" == 0 ]]; then
+  # A zero worker exit-code can appear before the launcher itself exits.
+  # Reconcile both records for this attempt, including for an exited group.
+  for index in "${!WAVE_PIDS[@]}"; do
+    launcher_status=0
+    wait "${WAVE_PIDS[index]}" 2>/dev/null || launcher_status=$?
+    package_dir="$PARALLEL_DIR/${WAVE_IDS[index]}"
+    if [[ "$launcher_status" == 0 && -f "$package_dir/.done" && -f "$package_dir/exit-code" &&
+          "$(cat "$package_dir/.done")" == "$WAVE_ATTEMPT_ID" &&
+          "$(cat "$package_dir/exit-code")" == 0 ]]; then
+      if [[ -x "$registry" ]]; then
         "$registry" update "parallel-$RUN_ID-${WAVE_IDS[index]}" --if-attempt "$WAVE_ATTEMPT_ID" \
           --if-active --status done >/dev/null ||
           printf 'Could not record completion for %s in the agent registry.\n' "${WAVE_IDS[index]}" >&2
-      else
+      fi
+    else
+      if [[ "$launcher_status" != 0 ]]; then
+        invalidate_failed_completion "$package_dir" ||
+          printf 'Could not invalidate the completion marker for %s.\n' "${WAVE_IDS[index]}" >&2
+      fi
+      if [[ -x "$registry" ]]; then
         "$registry" update "parallel-$RUN_ID-${WAVE_IDS[index]}" --if-attempt "$WAVE_ATTEMPT_ID" --if-active --status failed \
           --error "Cancelled after a failure in Parallel wave $WAVE" >/dev/null ||
           printf 'Could not record cancellation for %s in the agent registry.\n' "${WAVE_IDS[index]}" >&2
       fi
-    done
-  fi
+    fi
+  done
 }
 
 echo "Executing $MAX_WAVE wave(s)..."

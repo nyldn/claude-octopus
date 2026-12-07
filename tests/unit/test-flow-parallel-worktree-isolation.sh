@@ -1186,6 +1186,8 @@ for reaction_case in ci-fetch review-state review-fetch active-ci active-review;
     if (
         export HOME="$TEST_TMP_DIR/reaction-home-$reaction_case"
         export FIXTURE_AGENT_REGISTRY="$PROJECT_ROOT/scripts/agent-registry.sh"
+        workspace="$TEST_TMP_DIR/reaction-workspace-$reaction_case"
+        git init -q "$workspace" && cd "$workspace" || exit 1
         ci=pass
         expected_status=done
         expected_retries=0
@@ -1233,5 +1235,42 @@ if (
 else
     test_fail "Reactions did not limit the scan to the current project"
 fi
+
+for index in "${!SKILL_FILES[@]}"; do
+    skill="${SKILL_FILES[$index]}"
+    wp="WP-REGISTRY-$index"
+    branch="octo/registry-$index"
+    make_stub 'echo completed'
+    run_package "$wp" "$branch" "$FIXTURE" main "$skill"
+
+    test_case "${skill#"$PROJECT_ROOT"/} records the parent project and worker worktree"
+    worker_dir="$TEST_TMP_DIR/.octo-worktree-repo-$FIXTURE_RUN_ID-$wp"
+    if [[ "$PACKAGE_LAUNCH_STATUS" == 0 ]] &&
+        HOME="$TEST_TMP_DIR/home" "$PLUGIN_DIR/scripts/agent-registry.sh" get "parallel-$FIXTURE_RUN_ID-$wp" |
+        jq -e --arg project "$FIXTURE" --arg worker "$worker_dir" \
+            '.project == $project and .worktree == $worker and .status == "done"' >/dev/null; then
+        test_pass
+    else
+        test_fail "worker registry row does not belong to the originating project"
+    fi
+
+    test_case "${skill#"$PROJECT_ROOT"/} invalidates a prior success if log preservation fails"
+    mkdir -p "$TEST_TMP_DIR/fail-log-archive"
+    cat > "$TEST_TMP_DIR/fail-log-archive/mktemp" <<'INERTMKTEMP'
+#!/bin/bash
+case "$*" in
+    */.previous-worker-log.*) exit 1 ;;
+esac
+exec /usr/bin/mktemp "$@"
+INERTMKTEMP
+    chmod +x "$TEST_TMP_DIR/fail-log-archive/mktemp"
+    PATH="$TEST_TMP_DIR/fail-log-archive:$PATH" run_package "$wp" "$branch" "$FIXTURE" main "$skill"
+    if [[ "$PACKAGE_LAUNCH_STATUS" != 0 && ! -e "$TEST_TMP_DIR/$wp/.done" &&
+          ! -e "$TEST_TMP_DIR/$wp/exit-code" && -f "$TEST_TMP_DIR/$wp/agent.log" ]]; then
+        test_pass
+    else
+        test_fail "failed retry can still be read as an earlier success"
+    fi
+done
 
 test_summary

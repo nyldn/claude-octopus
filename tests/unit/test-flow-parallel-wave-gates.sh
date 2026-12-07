@@ -34,6 +34,7 @@ sibling_cases = ('launcher failure cancels sibling', 'reported failure cancels s
                  'terminal registry entry on cancelled sibling',
                  'completion evidence on cancelled sibling',
                  'exited sibling with completion evidence',
+                 'successful sibling with completion evidence',
                  'replacement attempt during cancellation')
 for tree in ('.claude/skills', 'skills', 'codex-skills'):
     text = (root / tree / 'flow-parallel/SKILL.md').read_text()
@@ -65,6 +66,7 @@ if [[ "${WAVE_SCENARIO:-}" == "plan replaced after admission" && "$1" == +%H:%M:
   printf '{' > .octo/parallel/"$FIXTURE_RUN_ID"/wbs.json
 fi
 if [[ "$1" == +%s && ( "$WAVE_SCENARIO" == timeout || "$WAVE_SCENARIO" == "late success" ||
+                       "$WAVE_SCENARIO" == "successful sibling with completion evidence" ||
                        "$WAVE_SCENARIO" == "worker exits without marker" ) ]]; then
   tick=$(cat "$WAVE_CLOCK" 2>/dev/null || echo 0)
   if [[ "$WAVE_SCENARIO" == timeout && "$tick" == 0 ]]; then
@@ -198,12 +200,15 @@ if [[ "$WAVE_SCENARIO" == 'terminal registry entry on cancelled sibling' ]]; the
     "$registry" update "parallel-$FIXTURE_RUN_ID-WP-3" --status done >/dev/null || exit 70
 fi
 if [[ "$WAVE_SCENARIO" == 'completion evidence on cancelled sibling' ||
-      "$WAVE_SCENARIO" == 'exited sibling with completion evidence' ]]; then
+      "$WAVE_SCENARIO" == 'exited sibling with completion evidence' ||
+      "$WAVE_SCENARIO" == 'successful sibling with completion evidence' ]]; then
     printf '0\n' > exit-code
     printf '%s\n' "$attempt_id" > .done
 fi
-if [[ "$WAVE_SCENARIO" == 'exited sibling with completion evidence' ]]; then
+if [[ "$WAVE_SCENARIO" == 'exited sibling with completion evidence' ||
+      "$WAVE_SCENARIO" == 'successful sibling with completion evidence' ]]; then
     touch provider-ready provider-exited
+    [[ "$WAVE_SCENARIO" != 'successful sibling with completion evidence' ]] || exit 0
     exit 19
 fi
 bash provider.sh >/dev/null 2>&1
@@ -217,7 +222,8 @@ touch .done
 done
 [[ -e ../WP-3/provider-ready ]] || exit 70
 """
-                    if scenario == 'exited sibling with completion evidence':
+                    if scenario in ('exited sibling with completion evidence',
+                                    'successful sibling with completion evidence'):
                         script += """for ((attempt=0; attempt<300; attempt++)); do
     if read -r sibling_pid < ../WP-3/pid && ! kill -0 "$sibling_pid" 2>/dev/null; then
         exit 19
@@ -319,7 +325,8 @@ exit 70
                          and 'TIMEOUT' not in result.stderr)
             if scenario in sibling_cases:
                 valid = (valid and (sibling / 'provider-ready').exists()
-                         and (scenario == 'exited sibling with completion evidence'
+                         and (scenario in ('exited sibling with completion evidence',
+                                           'successful sibling with completion evidence')
                               or (sibling / 'provider-stopped').exists())
                          and (sibling / 'provider-exited').exists()
                          and (sibling / 'pid').exists() and (sibling / 'output.md').exists()
@@ -328,8 +335,7 @@ exit 70
                 rows = {row['id']: row for row in agents}
                 worker = rows[f'parallel-{run_id}-WP-3']
                 terminal = scenario in ('terminal registry entry on cancelled sibling',
-                                        'completion evidence on cancelled sibling',
-                                        'exited sibling with completion evidence')
+                                        'successful sibling with completion evidence')
                 replacement = scenario == 'replacement attempt during cancellation'
                 expected_status = 'running' if replacement else ('done' if terminal else 'failed')
                 expected_error = 'Cancelled after a failure in Parallel wave 1' if expected_status == 'failed' else None
@@ -342,6 +348,13 @@ exit 70
                 if not registry_valid:
                     failures.append(f'{tree}: {scenario}: expected registry status {expected_status}, '
                                     f'got {worker["status"]}')
+                if scenario in ('completion evidence on cancelled sibling',
+                                'exited sibling with completion evidence',
+                                'successful sibling with completion evidence'):
+                    marker_valid = (sibling / '.done').exists() == terminal
+                    valid = valid and marker_valid
+                    if not marker_valid:
+                        failures.append(f'{tree}: {scenario}: stale or missing completion marker')
             if scenario == 'timeout':
                 valid = valid and 'TIMEOUT: Wave 1' in result.stderr
             if scenario in bad_plans:
