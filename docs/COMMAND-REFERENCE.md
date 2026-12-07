@@ -1085,6 +1085,10 @@ Each Factory invocation writes its evidence to a separate run directory.
 The command and skill show the report and scores from that invocation. Factory
 stops before parsing the spec if it cannot create the directory. It records
 startup evidence before scoring and stops if it cannot write that evidence.
+Scoring, scenario generation and implementation use the saved specification.
+Edits to the original file take effect on the next run.
+Satisfaction scoring stops if the saved specification is missing, unreadable
+or blank, including on retries.
 Specification scoring requires a successful evaluator and one score from 0 to
 1 for each of the 12 specification dimensions. Factory rejects incomplete or
 invalid scorecards and stops if it cannot save a valid scorecard.

@@ -387,10 +387,17 @@ factory_run() {
     fi
     echo -e "${GREEN}  ✓${NC} Satisfaction target: $satisfaction_target"
 
+    local archived_spec="$run_dir/spec.md"
+    local spec_content
+    if [[ ! -f "$archived_spec" ]] || ! spec_content=$(<"$archived_spec"); then
+        log ERROR "Could not read the saved Factory specification in $run_dir"
+        return 1
+    fi
+
     # ── Phase 1b: NQS Quality Score (E25) ────────────────────────────────
     echo -e "${YELLOW}[1b/7]${NC} Scoring spec quality (NQS)..."
     local nqs_result nqs_score nqs_verdict
-    if ! nqs_result=$(score_nlspec_quality "$spec_path" "$run_dir"); then
+    if ! nqs_result=$(score_nlspec_quality "$archived_spec" "$run_dir"); then
         log ERROR "Could not complete Factory specification quality scoring"
         return 1
     fi
@@ -417,7 +424,7 @@ factory_run() {
     echo ""
     echo -e "${YELLOW}[2/7]${NC} Generating test scenarios from spec..."
     local scenarios
-    scenarios=$(generate_factory_scenarios "$spec_path" "$run_dir")
+    scenarios=$(generate_factory_scenarios "$archived_spec" "$run_dir")
     if [[ $? -ne 0 || -z "$scenarios" ]]; then
         log ERROR "Scenario generation failed"
         return 1
@@ -452,10 +459,6 @@ factory_run() {
         log ERROR "Visible Factory scenarios exceed the ${visible_scenario_limit}-character limit. Shorten the scenarios and rerun Factory."
         return 1
     fi
-
-    local spec_content
-    [[ -f "$spec_path" ]] || { log ERROR "Spec not found: $spec_path"; return 1; }
-    spec_content=$(<"$spec_path")
 
     local embrace_prompt="## Factory Mode: Implement from NLSpec
 
