@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -94,7 +95,7 @@ fi
             sleep = binary / 'sleep'
             sleep.write_text('''#!/bin/bash
 if [[ "$1" == 1 ]]; then
-  marker=".octo/parallel/$FIXTURE_RUN_ID/WP-3/provider-stopped"
+  marker=".octo/parallel/$FIXTURE_RUN_ID/WP-3/provider-exited"
   for ((attempt=0; attempt<100; attempt++)); do
     [[ -e "$marker" ]] && exit 0
     /bin/sleep 0.01
@@ -170,7 +171,8 @@ exec /bin/cat "$@"
                 if number == 3 and scenario in sibling_cases:
                     # Run an actual descendant and close its capture pipes so
                     # an early monitor exit remains visible to the fixture.
-                    (directory / 'provider.sh').write_text("""trap 'touch provider-stopped; exit 0' TERM
+                    (directory / 'provider.sh').write_text("""trap 'touch provider-exited' EXIT
+trap 'touch provider-stopped; exit 0' TERM
 touch provider-ready
 # Keep the sibling alive beyond the coordinator's ten-second test timeout.
 for ((attempt=0; attempt<1500; attempt++)); do
@@ -257,11 +259,17 @@ exit 70
             finally:
                 if scenario in sibling_cases:
                     sibling = parallel / 'WP-3'
-                    if not (sibling / 'provider-stopped').exists():
+                    provider_exited = sibling / 'provider-exited'
+                    if not provider_exited.exists() and (sibling / 'pid').exists():
                         (sibling / 'release-worker').touch()
                         deadline = time.monotonic() + 2
-                        while not (sibling / '.done').exists() and time.monotonic() < deadline:
+                        while not provider_exited.exists() and time.monotonic() < deadline:
                             time.sleep(0.01)
+                        if not provider_exited.exists():
+                            try:
+                                os.killpg(int((sibling / 'pid').read_text()), signal.SIGKILL)
+                            except ProcessLookupError:
+                                pass
                 if scenario == 'timeout':
                     worker = parallel / 'WP-1'
                     (worker / 'release-worker').touch()
@@ -288,6 +296,7 @@ exit 70
             if scenario in sibling_cases:
                 valid = (valid and (sibling / 'provider-ready').exists()
                          and (sibling / 'provider-stopped').exists()
+                         and (sibling / 'provider-exited').exists()
                          and (sibling / 'pid').exists() and (sibling / 'output.md').exists()
                          and 'TIMEOUT' not in result.stderr)
                 agents = json.loads((registry_dir / 'registry.json').read_text())['agents']
