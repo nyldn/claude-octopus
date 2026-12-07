@@ -1092,9 +1092,11 @@ that can fit its prompt. If no provider can generate scenarios, Factory stops
 before implementation.
 Satisfaction scoring stops if the saved specification is missing, unreadable
 or blank, including on retries.
-Specification scoring requires a successful evaluator and one score from 0 to
-1 for each of the 12 specification dimensions. Factory rejects incomplete or
-invalid scorecards and stops if it cannot save a valid scorecard.
+Specification quality scoring sends the complete saved spec to the evaluator.
+Factory skips an evaluator whose context budget cannot fit the full prompt.
+Scoring requires a successful evaluator and one score from 0 to 1 for each of
+the 12 specification dimensions. Factory rejects incomplete or invalid
+scorecards and stops if it cannot save a valid scorecard.
 
 Factory requires at least two structured scenarios with usable bodies before
 implementation, including an independent holdout. Use headings such as
