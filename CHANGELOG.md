@@ -2,6 +2,25 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Factory includes the complete saved specification in remediation prompts
+  after failed holdouts. Providers with insufficient context skip that request.
+  ([#1573](https://github.com/nyldn/claude-octopus/pull/1573))
+- Factory generates test scenarios from the complete saved specification so
+  requirements near the end can be covered.
+  ([#1575](https://github.com/nyldn/claude-octopus/pull/1575))
+- Factory sends the full initial implementation prompt, including visible
+  scenarios, or skips the provider if the prompt exceeds its context budget.
+  ([#1577](https://github.com/nyldn/claude-octopus/pull/1577))
+- Factory scores specification quality using the full saved specification.
+  It skips evaluators that cannot fit the full prompt and stops if it cannot
+  obtain a valid scorecard.
+  ([#1578](https://github.com/nyldn/claude-octopus/pull/1578))
+
+These fixes address parts of
+[#1304](https://github.com/nyldn/claude-octopus/issues/1304).
+
 ## [11.32.12] - 2026-12-07
 
 ### Fixed

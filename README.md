@@ -36,6 +36,11 @@ Every AI model has blind spots. Claude Octopus supports twelve external provider
 
 ## What's New
 
+Factory sends the full saved specification when scoring specification quality,
+generating scenarios, starting implementation, and retrying after failed
+holdout checks. It skips a provider dispatch when the full prompt exceeds that
+provider's context budget.
+
 Parallel monitors launcher exit status after starting the wave. If it detects a
 failure, it cancels any active siblings, keeps their evidence, and stops before
 the next wave. Design Lineage rejects revision chains with conflicting recorded
