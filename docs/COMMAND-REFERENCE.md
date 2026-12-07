@@ -1087,6 +1087,9 @@ stops before parsing the spec if it cannot create the directory. It records
 startup evidence before scoring and stops if it cannot write that evidence.
 Scoring, scenario generation and implementation use the saved specification.
 Edits to the original file take effect on the next run.
+Scenario generation sends the complete saved specification to each provider
+that can fit its prompt. If no provider can generate scenarios, Factory stops
+before implementation.
 Satisfaction scoring stops if the saved specification is missing, unreadable
 or blank, including on retries.
 Specification scoring requires a successful evaluator and one score from 0 to
