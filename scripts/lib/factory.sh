@@ -385,7 +385,10 @@ factory_run() {
     # ── Phase 1b: NQS Quality Score (E25) ────────────────────────────────
     echo -e "${YELLOW}[1b/7]${NC} Scoring spec quality (NQS)..."
     local nqs_result nqs_score nqs_verdict
-    nqs_result=$(score_nlspec_quality "$spec_path" "$run_dir")
+    if ! nqs_result=$(score_nlspec_quality "$spec_path" "$run_dir"); then
+        log ERROR "Could not complete Factory specification quality scoring"
+        return 1
+    fi
     nqs_score="${nqs_result%%|*}"
     nqs_verdict="${nqs_result#*|}"
 
