@@ -175,7 +175,8 @@ run_holdout_tests() {
         log ERROR "No structured holdout scenarios to evaluate"
         return 1
     fi
-    if ! grep -c '^### Scenario' "$holdout_file" >/dev/null; then
+    local holdout_count
+    if ! holdout_count=$(grep -c '^### Scenario' "$holdout_file"); then
         log ERROR "Holdout set has no scenarios to evaluate"
         return 1
     fi
@@ -263,7 +264,7 @@ After all scenarios, output:
     }
 
     # Validate every declared verdict even when a numeric summary is present.
-    # Score-only responses remain supported; invalid declarations never do.
+    # A summary alone cannot establish coverage of a multi-scenario holdout.
     local verdict_score
     verdict_score=$(printf '%s\n' "$eval_result" | awk '
         {
@@ -296,6 +297,10 @@ After all scenarios, output:
             log ERROR "Holdout summary score contradicts scenario verdicts"
             return 1
         fi
+    fi
+    if [[ -z "$verdict_score" && "$holdout_count" -gt 1 ]]; then
+        log ERROR "Multiple holdout scenarios require one verdict per scenario"
+        return 1
     fi
     if [[ -z "$holdout_score" ]]; then
         if [[ -z "$verdict_score" ]]; then

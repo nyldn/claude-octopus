@@ -1104,8 +1104,9 @@ combined prompt, and the configured truncation strategy can shorten it. If
 Factory retries after a holdout score below the satisfaction target, the
 remediation prompt uses excerpts from the spec and failing holdout results.
 Failed providers cannot supply scenario evidence. Implementation, evaluation,
-and evidence-write failures stop the run. Holdout results must contain a score
-from 0 to 1 or complete scenario verdicts. Final scoring preserves that
+and evidence-write failures stop the run. Holdouts with multiple scenarios
+require one verdict per scenario. A single-scenario holdout can also use a
+score from 0 to 1. Final scoring preserves that
 validated value, including zero.
 
 Satisfaction scoring requires one value from 0 to 1 for each dimension. Failed or
