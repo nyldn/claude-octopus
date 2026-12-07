@@ -317,6 +317,11 @@ if (currentTask) {
   console.log(`✓ ${currentTask.subject}`)
 }
 
+const activeTask = refreshedTasks.find(task => task.status === 'in_progress')
+if (activeTask) {
+  throw new Error(`Task ${activeTask.id} is still in progress. Resume it or report what blocks it.`)
+}
+
 const currentPending = refreshedTasks.filter(t => t.status === 'pending')
 const nextTask = currentPending.find(t => !t.blockedBy?.length)
 
@@ -329,7 +334,7 @@ if (nextTask) {
   if (started?.success === false) {
     throw new Error(`Could not start task ${nextTask.id}.`)
   }
-  if (!TaskList().some(task => task.id === nextTask.id && task.status === 'in_progress')) {
+  if (!TaskList().some(task => task.id === nextTask.id && task.status === 'in_progress' && !task.blockedBy?.length)) {
     throw new Error(`Could not confirm start of task ${nextTask.id}.`)
   }
   console.log(`\n⚙️ ${nextTask.subject}`)
@@ -345,11 +350,12 @@ if (nextTask) {
 
 #### Step 3: Execute Next Task
 
-Begin work only if the refreshed list confirms the task is `in_progress`.
+Begin work only if the start readback confirms the task is `in_progress` and has no blockers.
 If a task update fails or its new status cannot be confirmed, report the failure
-and stop. On retry, an `in_progress` task still needs evidence that its work is
-complete before it can be marked complete. If all pending tasks are blocked,
-report the blockers and stop.
+and stop. On retry, check the task's latest status and dependencies. Resume an
+unblocked `in_progress` task if its work is unfinished. If it is blocked, report
+the blockers. Completion still requires evidence that the work is done. If all
+pending tasks are blocked, report the blockers and stop.
 
 
 ## Migration from task plan tool (v7.22.x → v7.23.0+)

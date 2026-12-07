@@ -63,6 +63,11 @@ class ResumeAdmission(unittest.TestCase):
             ('start refused', [before[2]], 'in_progress', 'later', 'could not start'),
             ('completion not recorded', before, 'unrecorded:completed', None, 'could not confirm completion'),
             ('start not recorded', [before[2]], 'unrecorded:in_progress', 'later', 'could not confirm start'),
+            ('another task is already active', [
+                {'id': 'existing', 'status': 'in_progress'}, before[2],
+            ], None, None, 'task existing is still in progress'),
+            ('start readback has a new blocker', [before[2]], 'new-blocker', 'later',
+             'could not confirm start'),
             ('retry after missing start readback', [before[2]], 'lost-readback', 'later',
              'completion has not been confirmed'),
         ]
@@ -92,6 +97,9 @@ const TaskUpdate = change => {
     state = [{ ...before[0], status: 'completed' }, ...after];
   } else {
     state = state.map(task => task.id === change.taskId ? { ...task, status: change.status } : task);
+    if (refused === 'new-blocker') {
+      state = state.map(task => task.id === change.taskId ? { ...task, blockedBy: ['review'] } : task);
+    }
     loseReadback = refused === 'lost-readback';
   }
   return { success: true };
