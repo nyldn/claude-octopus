@@ -101,11 +101,17 @@ parse_factory_spec() {
         return 1
     fi
 
-    # Copy spec into run directory
-    cp "$spec_path" "$run_dir/spec.md"
+    # The run directory is private and newly allocated. Refuse an occupied
+    # destination so cp cannot put the archived spec inside another directory.
+    local archived_spec="$run_dir/spec.md"
+    if [[ -e "$archived_spec" || -L "$archived_spec" ]] ||
+       ! cp -- "$spec_path" "$archived_spec"; then
+        log ERROR "Could not save Factory spec to $archived_spec"
+        return 1
+    fi
 
     local spec_content
-    spec_content=$(<"$spec_path")
+    spec_content=$(<"$archived_spec") || return 1
 
     # Extract satisfaction target from spec (format: "Satisfaction Target: 0.90" or similar)
     local satisfaction_target
@@ -144,26 +150,28 @@ parse_factory_spec() {
     local behavior_count
     behavior_count=$(echo "$spec_content" | grep -c '^\(### \|[0-9]\+\.\s\+\*\*\)') || behavior_count=0
     if [[ "$behavior_count" -eq 0 ]]; then
-        behavior_count=$(echo "$spec_content" | grep -c '^- \*\*' || echo "3")
+        behavior_count=$(echo "$spec_content" | grep -c '^- \*\*') || behavior_count=3
     fi
 
     log INFO "Factory spec parsed: complexity=$complexity, satisfaction_target=$satisfaction_target, behaviors=$behavior_count"
 
-    # Write parsed metadata (includes maturity from pre-flight E27 assessment)
-    cat > "$run_dir/session.json" << SPECEOF
-{
-  "run_id": "$(basename "$run_dir")",
-  "spec_path": "$spec_path",
-  "satisfaction_target": $satisfaction_target,
-  "complexity": "$complexity",
-  "behavior_count": $behavior_count,
-  "holdout_ratio": $holdout_ratio,
-  "max_retries": $max_retries,
-  "maturity": $maturity_json_in,
-  "status": "initialized",
-  "started_at": "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-}
-SPECEOF
+    # Encode paths and numbers as JSON before reporting the session ready.
+    local started_at
+    if ! started_at=$(date -u +%Y-%m-%dT%H:%M:%SZ) ||
+       ! jq -n \
+           --arg run_id "${run_dir##*/}" --arg spec_path "$spec_path" \
+           --arg satisfaction_target "$satisfaction_target" --arg complexity "$complexity" \
+           --argjson behavior_count "$behavior_count" --arg holdout_ratio "$holdout_ratio" \
+           --arg max_retries "$max_retries" --argjson maturity "$maturity_json_in" \
+           --arg started_at "$started_at" \
+           '{
+               $run_id, $spec_path, satisfaction_target: ($satisfaction_target | tonumber),
+               $complexity, $behavior_count, holdout_ratio: ($holdout_ratio | tonumber),
+               max_retries: ($max_retries | tonumber), $maturity, status: "initialized", $started_at
+           }' > "$run_dir/session.json"; then
+        log ERROR "Could not save Factory session metadata to $run_dir/session.json"
+        return 1
+    fi
 
     echo "$satisfaction_target"
 }
@@ -257,6 +265,64 @@ ${supplemental}"
 
 # [EXTRACTED to lib/factory.sh]
 
+# Admit one complete scorecard from a successful provider before calculating NQS.
+_factory_nqs_scorecard() {
+    python3 -I -c '
+from datetime import datetime, timezone
+from decimal import Decimal
+from fractions import Fraction
+import json
+import re
+import sys
+
+dimensions = {
+    "completeness", "clarity", "testability", "feasibility", "specificity",
+    "structure", "consistency", "behavioral_coverage", "constraint_clarity",
+    "dependency_completeness", "acceptance_criteria", "complexity_match",
+}
+
+
+def unique_keys(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("duplicate NQS dimension")
+    return result
+
+
+try:
+    raw = sys.stdin.read().replace("\r\n", "\n").strip()
+    first, _, remainder = raw.partition("\n")
+    payload, _, last = remainder.rpartition("\n")
+    # External CLI output carries an untrusted envelope. Remove only its
+    # outer boundary, then validate the complete payload as a scorecard.
+    if (last == "</external-cli-output>"
+            and re.fullmatch(r"<external-cli-output(?: [^>]*)?>", first)):
+        raw = payload.strip()
+    if raw.startswith(("```json\n", "```\n")) and raw.endswith("\n```"):
+        raw = raw.split("\n", 1)[1][:-4]
+    scores = json.loads(raw, object_pairs_hook=unique_keys, parse_float=Decimal, parse_int=Decimal)
+    if not isinstance(scores, dict) or scores.keys() != dimensions:
+        raise ValueError("expected all 12 NQS dimensions")
+    if any(not isinstance(score, Decimal) or not score.is_finite() or not 0 <= score <= 1
+           for score in scores.values()):
+        raise ValueError("each NQS dimension must be a number between zero and one")
+    # A short token with an extreme exponent can expand into an enormous
+    # denominator. Bound that expansion before converting to exact fractions.
+    if any(abs(score.as_tuple().exponent) > 4096 for score in scores.values()):
+        raise ValueError("NQS score exponent exceeds the supported range")
+    composite = sum(map(Fraction, scores.values())) * 100 // len(dimensions)
+except (ValueError, ArithmeticError, RecursionError) as error:
+    print(error, file=sys.stderr)
+    sys.exit(65)  # Invalid scorecard data, distinct from local execution failure.
+
+verdict = "PASS" if composite >= 85 else "WARN" if composite >= 75 else "FAIL"
+scored_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+# Preserve the validated numeric tokens so saved dimensions explain the gate.
+print("{\"composite\":%d,\"verdict\":%s,\"scored_at\":%s,\"dimensions\":%s}"
+      % (composite, json.dumps(verdict), json.dumps(scored_at), raw))
+'
+}
+
 score_nlspec_quality() {
     local spec_path="$1"
     local output_dir="${2:-.}"
@@ -265,6 +331,11 @@ score_nlspec_quality() {
         log ERROR "Spec not found for NQS scoring: $spec_path"
         echo "0|FAIL"
         return 0
+    fi
+
+    if ! command -v python3 >/dev/null || ! command -v jq >/dev/null; then
+        log ERROR "NQS scoring requires Python 3 and jq"
+        return 1
     fi
 
     local spec_content
@@ -292,55 +363,41 @@ ${spec_content:0:6000}
 ## Output Format (STRICT — output ONLY this JSON, no other text)
 {\"completeness\":0.0,\"clarity\":0.0,\"testability\":0.0,\"feasibility\":0.0,\"specificity\":0.0,\"structure\":0.0,\"consistency\":0.0,\"behavioral_coverage\":0.0,\"constraint_clarity\":0.0,\"dependency_completeness\":0.0,\"acceptance_criteria\":0.0,\"complexity_match\":0.0}"
 
-    local nqs_result
-    nqs_result=$(run_agent_sync "claude-sonnet" "$nqs_prompt" 120 "spec-quality-analyst" "factory" 2>/dev/null) || true
+    # Fall back only when the primary produces no output. Rejecting a
+    # scorecard must not send the specification to an additional provider.
+    local nqs_result provider dispatch_status
+    for provider in claude-sonnet agy; do
+        dispatch_status=0
+        nqs_result=$(run_agent_sync "$provider" "$nqs_prompt" 120 "spec-quality-analyst" "factory" 2>/dev/null) || dispatch_status=$?
+        [[ -z "$nqs_result" ]] || break
+    done
 
-    if [[ -z "$nqs_result" ]]; then
-        nqs_result=$(run_agent_sync "agy" "$nqs_prompt" 120 "spec-quality-analyst" "factory" 2>/dev/null) || true
+    local scorecard="" validation_status=0
+    if [[ "$dispatch_status" == 0 && -n "$nqs_result" ]]; then
+        scorecard=$(_factory_nqs_scorecard <<< "$nqs_result" 2>/dev/null) || validation_status=$?
+        case "$validation_status" in
+            0|65) ;;
+            *)
+                log ERROR "Could not validate the NQS scorecard (exit $validation_status)"
+                return 1
+                ;;
+        esac
     fi
-
-    if [[ -z "$nqs_result" ]]; then
-        log WARN "NQS scoring failed from all providers"
+    if [[ -z "$scorecard" ]]; then
+        log WARN "NQS scoring returned no complete scorecard from a successful provider"
         echo "0|FAIL"
         return 0
     fi
 
-    # Extract JSON from response (find first { to last })
-    local json_scores
-    json_scores=$(echo "$nqs_result" | grep -o '{[^}]*}' | head -1)
-
-    if [[ -z "$json_scores" ]]; then
-        log WARN "NQS scoring returned unparseable result"
-        echo "0|FAIL"
-        return 0
+    local score_summary
+    score_summary=$(jq -er '[.composite, .verdict] | join("|")' <<< "$scorecard") || return 1
+    if ! printf '%s\n' "$scorecard" > "$output_dir/nqs-scores.json"; then
+        log ERROR "Could not save NQS scorecard in $output_dir"
+        return 1
     fi
 
-    # Calculate composite score (equal weights: 8.33% each)
-    local composite
-    composite=$(echo "$json_scores" | grep -o '[0-9]*\.[0-9]*' | awk '
-        { sum += $1; count++ }
-        END {
-            if (count > 0) printf "%d", (sum / count) * 100
-            else print "0"
-        }')
-
-    # Determine verdict
-    local verdict="FAIL"
-    if [[ "$composite" -ge 85 ]]; then
-        verdict="PASS"
-    elif [[ "$composite" -ge 75 ]]; then
-        verdict="WARN"
-    fi
-
-    # Write scores file if output directory provided
-    if [[ -d "$output_dir" ]]; then
-        cat > "$output_dir/nqs-scores.json" << NQSEOF
-{"composite":$composite,"verdict":"$verdict","dimensions":$json_scores,"scored_at":"$(date -u +%Y-%m-%dT%H:%M:%SZ)"}
-NQSEOF
-    fi
-
-    log INFO "NQS score: $composite ($verdict)"
-    echo "${composite}|${verdict}"
+    log INFO "NQS score: $score_summary"
+    printf '%s\n' "$score_summary"
 }
 
 _factory_satisfaction_dimensions() {

@@ -299,33 +299,73 @@ if (currentTask) {
 
 #### Step 2: Complete Current and Move Forward
 
+Check that the current task's work meets its acceptance criteria, or obtain
+the user's confirmation that it is complete. Set `confirmedCompletedTaskId`
+to that task's ID only when you have completion evidence. If the task is
+unfinished or its state is uncertain, resume it or report what blocks it.
+
 ```javascript
-// Mark current task as complete
+// Completing the current task can unblock a dependent task.
 if (currentTask) {
-  TaskUpdate({
+  if (typeof confirmedCompletedTaskId === 'undefined' || confirmedCompletedTaskId !== currentTask.id) {
+    throw new Error(`Completion has not been confirmed for task ${currentTask.id}.`)
+  }
+  const completion = TaskUpdate({
     taskId: currentTask.id,
     status: 'completed'
   })
+  if (completion?.success === false) {
+    throw new Error(`Could not complete task ${currentTask.id}.`)
+  }
+}
+
+const refreshedTasks = TaskList()
+if (currentTask) {
+  if (!refreshedTasks.some(task => task.id === currentTask.id && task.status === 'completed')) {
+    throw new Error(`Could not confirm completion of task ${currentTask.id}.`)
+  }
   console.log(`✓ ${currentTask.subject}`)
 }
 
-// Get next pending task
-const nextTask = tasks.find(t => t.status === 'pending' && !t.blockedBy?.length)
+const activeTask = refreshedTasks.find(task => task.status === 'in_progress')
+if (activeTask) {
+  throw new Error(`Task ${activeTask.id} is still in progress. Resume it or report what blocks it.`)
+}
+
+const currentPending = refreshedTasks.filter(t => t.status === 'pending')
+const nextTask = currentPending.find(t => !t.blockedBy?.length)
 
 if (nextTask) {
   // Mark as in progress
-  TaskUpdate({
+  const started = TaskUpdate({
     taskId: nextTask.id,
     status: 'in_progress'
   })
+  if (started?.success === false) {
+    throw new Error(`Could not start task ${nextTask.id}.`)
+  }
+  if (!TaskList().some(task => task.id === nextTask.id && task.status === 'in_progress' && !task.blockedBy?.length)) {
+    throw new Error(`Could not confirm start of task ${nextTask.id}.`)
+  }
   console.log(`\n⚙️ ${nextTask.subject}`)
   console.log(`\nProceeding with: ${nextTask.description}`)
+} else if (currentPending.length) {
+  for (const task of currentPending) {
+    console.log(`Task ${task.id} is blocked by ${task.blockedBy.join(', ')}.`)
+  }
+} else {
+  console.log('No pending tasks to start.')
 }
 ```
 
 #### Step 3: Execute Next Task
 
-Begin working on the next task immediately after marking it as in_progress.
+Begin work only if the start readback confirms the task is `in_progress` and has no blockers.
+If a task update fails or its new status cannot be confirmed, report the failure
+and stop. On retry, check the task's latest status and dependencies. Resume an
+unblocked `in_progress` task if its work is unfinished. If it is blocked, report
+the blockers. Completion still requires evidence that the work is done. If all
+pending tasks are blocked, report the blockers and stop.
 
 ---
 

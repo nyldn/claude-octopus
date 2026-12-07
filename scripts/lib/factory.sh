@@ -21,9 +21,18 @@ split_holdout_scenarios() {
     local scenario_blocks=()
     local current_block=""
     local in_scenario=false
+    local scenario_heading='^### Scenario[[:space:]]+[0-9]+([[:space:]:]|$)'
+    local scenario_candidate='^[[:blank:]]{0,3}###?[[:blank:]]+Scenario([[:blank:]:]|$)'
 
     while IFS= read -r line; do
-        if [[ "$line" =~ ^###\ Scenario ]]; then
+        if [[ "$line" =~ $scenario_candidate && "$line" != "### Scenario"* ]]; then
+            log ERROR "Factory scenario headings must use ### Scenario N: title"
+            return 1
+        elif [[ "$line" =~ ^###\ Scenario ]]; then
+            if [[ ! "$line" =~ $scenario_heading ]]; then
+                log ERROR "Factory scenario heading has no valid numeric ID; split is incomplete"
+                return 1
+            fi
             if [[ -n "$current_block" ]]; then
                 scenario_blocks+=("$current_block")
             fi
@@ -166,7 +175,8 @@ run_holdout_tests() {
         log ERROR "No structured holdout scenarios to evaluate"
         return 1
     fi
-    if ! grep -c '^### Scenario' "$holdout_file" >/dev/null; then
+    local holdout_count
+    if ! holdout_count=$(grep -c '^### Scenario' "$holdout_file"); then
         log ERROR "Holdout set has no scenarios to evaluate"
         return 1
     fi
@@ -254,7 +264,7 @@ After all scenarios, output:
     }
 
     # Validate every declared verdict even when a numeric summary is present.
-    # Score-only responses remain supported; invalid declarations never do.
+    # A summary alone cannot establish coverage of a multi-scenario holdout.
     local verdict_score
     verdict_score=$(printf '%s\n' "$eval_result" | awk '
         {
@@ -287,6 +297,10 @@ After all scenarios, output:
             log ERROR "Holdout summary score contradicts scenario verdicts"
             return 1
         fi
+    fi
+    if [[ -z "$verdict_score" && "$holdout_count" -gt 1 ]]; then
+        log ERROR "Multiple holdout scenarios require one verdict per scenario"
+        return 1
     fi
     if [[ -z "$holdout_score" ]]; then
         if [[ -z "$verdict_score" ]]; then
@@ -376,7 +390,10 @@ factory_run() {
     # ── Phase 1b: NQS Quality Score (E25) ────────────────────────────────
     echo -e "${YELLOW}[1b/7]${NC} Scoring spec quality (NQS)..."
     local nqs_result nqs_score nqs_verdict
-    nqs_result=$(score_nlspec_quality "$spec_path" "$run_dir")
+    if ! nqs_result=$(score_nlspec_quality "$spec_path" "$run_dir"); then
+        log ERROR "Could not complete Factory specification quality scoring"
+        return 1
+    fi
     nqs_score="${nqs_result%%|*}"
     nqs_verdict="${nqs_result#*|}"
 
@@ -423,8 +440,18 @@ factory_run() {
     echo -e "${YELLOW}[4/7]${NC} Running embrace workflow (4-phase implementation)..."
 
     # Build augmented prompt with visible scenarios
-    local visible_scenarios=""
-    [[ -f "$run_dir/scenarios-visible.md" ]] && visible_scenarios=$(<"$run_dir/scenarios-visible.md")
+    local visible_scenarios
+    if [[ ! -f "$run_dir/scenarios-visible.md" ]] ||
+       ! visible_scenarios=$(<"$run_dir/scenarios-visible.md") || [[ -z "$visible_scenarios" ]]; then
+        log ERROR "Could not read visible Factory scenarios in $run_dir"
+        return 1
+    fi
+
+    local visible_scenario_limit=8000
+    if [[ ${#visible_scenarios} -gt "$visible_scenario_limit" ]]; then
+        log ERROR "Visible Factory scenarios exceed the ${visible_scenario_limit}-character limit. Shorten the scenarios and rerun Factory."
+        return 1
+    fi
 
     local spec_content
     [[ -f "$spec_path" ]] || { log ERROR "Spec not found: $spec_path"; return 1; }
@@ -436,7 +463,7 @@ ${spec_content}
 
 ## Test Scenarios to Satisfy
 
-${visible_scenarios:0:8000}
+${visible_scenarios}
 
 Implement the specification above. Ensure all visible test scenarios pass."
 

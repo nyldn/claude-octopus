@@ -1033,6 +1033,10 @@ In Codex, invoke the installed `$flow-parallel` skill for the same workflow.
   its instructions or launch script. A malformed dependency list stops the
   workflow before it sends the plan to an outside reviewer. Parallel uses the
   package IDs in the saved plan to check launch files and summarize results.
+- Parallel starts workers with a 12-second stagger and checks launcher exit
+  status after starting the wave. If it detects a failure, it cancels any active
+  siblings, keeps their logs and output, and stops before starting dependent work.
+  Inspect the retained evidence before retrying.
 - Stops before dispatch when packages without an ordering dependency claim
   overlapping output paths. Give the packages distinct outputs or declare a
   dependency to order dispatch. New package branches start at the saved base
@@ -1079,13 +1083,29 @@ dispatch. Choose the non-interactive approval option to run with `--ci`.
 
 Each Factory invocation writes its evidence to a separate run directory.
 The command and skill show the report and scores from that invocation. Factory
-stops before parsing the spec if it cannot create the directory.
+stops before parsing the spec if it cannot create the directory. It records
+startup evidence before scoring and stops if it cannot write that evidence.
+Specification scoring requires a successful evaluator and one score from 0 to
+1 for each of the 12 specification dimensions. Factory rejects incomplete or
+invalid scorecards and stops if it cannot save a valid scorecard.
 
 Factory requires at least two structured scenarios with usable bodies before
-implementation, including an independent holdout. Failed providers cannot supply
-scenario evidence. Implementation, evaluation and evidence-write failures stop
-the run. Holdout results must contain a score from 0 to 1 or complete scenario
-verdicts; final scoring preserves that validated value, including zero.
+implementation, including an independent holdout. Use headings such as
+`### Scenario 1: example`. Factory stops before writing either scenario split
+or starting implementation if a heading lacks a valid numeric ID. A scenario
+heading starts at the beginning of a line with exactly three hashes and one
+space before `Scenario`. Factory also rejects level-two scenario headings.
+Factory includes the full visible scenario split when building the initial
+implementation prompt. It stops before implementation dispatch if the visible
+split exceeds 8,000 characters. Provider context limits still apply to the
+combined prompt, and the configured truncation strategy can shorten it. If
+Factory retries after a holdout score below the satisfaction target, the
+remediation prompt uses excerpts from the spec and failing holdout results.
+Failed providers cannot supply scenario evidence. Implementation, evaluation,
+and evidence-write failures stop the run. Holdouts with multiple scenarios
+require one verdict per scenario. A single-scenario holdout can also use a
+score from 0 to 1. Final scoring preserves that
+validated value, including zero.
 
 Satisfaction scoring requires one value from 0 to 1 for each dimension. Failed or
 empty evaluator calls try the existing fallback; missing, duplicate or malformed
@@ -1638,25 +1658,23 @@ Query past workflow results from the persistent run store.
 
 ### `/octo:resume`
 
-Resume a previously-running Claude agent by ID.
+Recover a repository feature or continue a Claude agent by ID.
 
-**Usage:**
+**Usage**
 ```
-/octo:resume <agent-id>
+/octo:resume
+/octo:resume specs/001-export/spec.md
 /octo:resume <agent-id> "fix the failing test in auth.ts"
 ```
 
-**What it does:**
-- Looks up the agent's transcript and continues where it left off
-- Optionally accepts a follow-up prompt to redirect the agent
-- Falls back to spawning a fresh agent if continuation is not supported
+Resume looks for saved project state at the checkout root, including when you
+start in a subdirectory. Supply a feature directory or its saved spec path when
+the checkout contains multiple features. Resume uses the saved plan for
+implementation when available. It preserves an optional follow-up prompt.
 
-**Requirements:**
-- Claude Code v2.1.34+ (`SUPPORTS_CONTINUATION=true`)
-- Agent Teams enabled
-- Agent must be a Claude agent (external CLI agents don't support transcripts)
-
-**Find agent IDs:** Check `/octo:sentinel` output or `~/.claude-octopus/results/` for recent result files.
+To continue an explicit Claude agent ID, use a host with Agent Teams and
+`SendMessage`, and select `--timeout 0` for native continuation. Check
+`/octo:sentinel` or `~/.claude-octopus/results/` to find an agent ID.
 
 ---
 

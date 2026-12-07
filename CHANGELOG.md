@@ -2,6 +2,64 @@
 
 ## [Unreleased]
 
+## [11.32.11] - 2026-12-07
+
+### Fixed
+
+- Factory includes the full visible scenario split when building the initial
+  implementation prompt and stops before implementation dispatch if that split
+  exceeds 8,000 characters. Provider context limits still apply to the combined
+  prompt.
+  ([#1567](https://github.com/nyldn/claude-octopus/pull/1567))
+- Factory requires a complete specification scorecard from a successful
+  evaluator and stops if it cannot save it.
+  ([#1568](https://github.com/nyldn/claude-octopus/pull/1568))
+- Task Management refreshes the queue after confirmed completion and checks
+  the next task's status and dependencies before starting work.
+  ([#1552](https://github.com/nyldn/claude-octopus/pull/1552))
+
+These fixes address parts of
+[#1304](https://github.com/nyldn/claude-octopus/issues/1304).
+
+## [11.32.10] - 2026-12-06
+
+### Fixed
+
+- Resume finds saved handoffs and feature files from the checkout root when
+  started in a subdirectory. It keeps the selected spec, plan and follow-up
+  prompt together when continuing a feature.
+  ([#1547](https://github.com/nyldn/claude-octopus/pull/1547))
+- Factory rejects a level-two `## Scenario` heading before writing the visible
+  and holdout files or starting implementation.
+  ([#1562](https://github.com/nyldn/claude-octopus/pull/1562))
+- Factory rejects scenario headings with one to three leading spaces, or with
+  extra spaces or a tab between `###` and `Scenario`, before splitting cases.
+  ([#1565](https://github.com/nyldn/claude-octopus/pull/1565))
+- Factory stops if it cannot save the run's startup evidence, before scoring
+  or reporting a completed run.
+  ([#1563](https://github.com/nyldn/claude-octopus/pull/1563))
+
+These fixes address parts of
+[#1304](https://github.com/nyldn/claude-octopus/issues/1304).
+
+## [11.32.9] - 2026-12-06
+
+### Fixed
+
+- Parallel checks launcher exit statuses after starting the wave. A failure
+  stops the workflow before the next wave, cancels any active siblings, and
+  keeps their logs and output for recovery.
+  ([#1557](https://github.com/nyldn/claude-octopus/pull/1557))
+- Design Lineage rejects revision chains with conflicting recorded branches,
+  including when different branch names share a filename slug.
+  ([#1554](https://github.com/nyldn/claude-octopus/pull/1554))
+- Factory rejects a generated `### Scenario` heading without a valid numeric ID
+  before writing either scenario split or starting implementation.
+  ([#1559](https://github.com/nyldn/claude-octopus/pull/1559))
+
+These fixes address parts of
+[#1304](https://github.com/nyldn/claude-octopus/issues/1304).
+
 ## [11.32.8] - 2026-12-06
 
 ### Fixed
