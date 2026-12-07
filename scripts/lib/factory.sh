@@ -170,12 +170,9 @@ run_holdout_tests() {
     local holdout_content
     holdout_content=$(<"$holdout_file")
 
-    # Missing scenarios cannot establish independent holdout evidence.
-    if [[ "$holdout_content" == *"No structured scenarios to holdout"* ]]; then
-        log ERROR "No structured holdout scenarios to evaluate"
-        return 1
-    fi
-    if ! grep -c '^### Scenario' "$holdout_file" >/dev/null; then
+    # Check the structure. Scenario bodies may quote the empty-set diagnostic.
+    local holdout_count
+    if ! holdout_count=$(grep -c '^### Scenario' "$holdout_file"); then
         log ERROR "Holdout set has no scenarios to evaluate"
         return 1
     fi
@@ -263,7 +260,7 @@ After all scenarios, output:
     }
 
     # Validate every declared verdict even when a numeric summary is present.
-    # Score-only responses remain supported; invalid declarations never do.
+    # A summary alone cannot establish coverage of a multi-scenario holdout.
     local verdict_score
     verdict_score=$(printf '%s\n' "$eval_result" | awk '
         {
@@ -296,6 +293,10 @@ After all scenarios, output:
             log ERROR "Holdout summary score contradicts scenario verdicts"
             return 1
         fi
+    fi
+    if [[ -z "$verdict_score" && "$holdout_count" -gt 1 ]]; then
+        log ERROR "Multiple holdout scenarios require one verdict per scenario"
+        return 1
     fi
     if [[ -z "$holdout_score" ]]; then
         if [[ -z "$verdict_score" ]]; then
@@ -382,10 +383,17 @@ factory_run() {
     fi
     echo -e "${GREEN}  ✓${NC} Satisfaction target: $satisfaction_target"
 
+    local archived_spec="$run_dir/spec.md"
+    local spec_content
+    if [[ ! -f "$archived_spec" ]] || ! spec_content=$(<"$archived_spec"); then
+        log ERROR "Could not read the saved Factory specification in $run_dir"
+        return 1
+    fi
+
     # ── Phase 1b: NQS Quality Score (E25) ────────────────────────────────
     echo -e "${YELLOW}[1b/7]${NC} Scoring spec quality (NQS)..."
     local nqs_result nqs_score nqs_verdict
-    if ! nqs_result=$(score_nlspec_quality "$spec_path" "$run_dir"); then
+    if ! nqs_result=$(score_nlspec_quality "$archived_spec" "$run_dir"); then
         log ERROR "Could not complete Factory specification quality scoring"
         return 1
     fi
@@ -412,7 +420,7 @@ factory_run() {
     echo ""
     echo -e "${YELLOW}[2/7]${NC} Generating test scenarios from spec..."
     local scenarios
-    scenarios=$(generate_factory_scenarios "$spec_path" "$run_dir")
+    scenarios=$(generate_factory_scenarios "$archived_spec" "$run_dir")
     if [[ $? -ne 0 || -z "$scenarios" ]]; then
         log ERROR "Scenario generation failed"
         return 1
@@ -447,10 +455,6 @@ factory_run() {
         log ERROR "Visible Factory scenarios exceed the ${visible_scenario_limit}-character limit. Shorten the scenarios and rerun Factory."
         return 1
     fi
-
-    local spec_content
-    [[ -f "$spec_path" ]] || { log ERROR "Spec not found: $spec_path"; return 1; }
-    spec_content=$(<"$spec_path")
 
     local embrace_prompt="## Factory Mode: Implement from NLSpec
 

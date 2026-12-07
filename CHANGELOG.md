@@ -2,6 +2,22 @@
 
 ## [Unreleased]
 
+## [11.32.12] - 2026-12-07
+
+### Fixed
+
+- Factory requires a verdict for every scenario in a multi-scenario holdout
+  before it accepts a score.
+  ([#1570](https://github.com/nyldn/claude-octopus/pull/1570))
+- Factory uses the saved specification for scoring, scenario generation, and
+  implementation. Changes to the original file take effect on the next run.
+  ([#1571](https://github.com/nyldn/claude-octopus/pull/1571))
+- Factory runs valid holdout scenarios that quote its empty-holdout diagnostic.
+  ([#1572](https://github.com/nyldn/claude-octopus/pull/1572))
+
+These fixes address parts of
+[#1304](https://github.com/nyldn/claude-octopus/issues/1304).
+
 ## [11.32.11] - 2026-12-07
 
 ### Fixed
