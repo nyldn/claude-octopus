@@ -473,6 +473,12 @@ WP_ID="WP-N"
 WP_BRANCH="<wp-branch-name>"
 RUN_ID="<run-id>"
 REGISTRY_ID="parallel-$RUN_ID-$WP_ID"
+# The coordinator passes a fresh ID for its launch. A direct retry gets its own.
+ATTEMPT_ID="${1:-}"
+if [[ -z "$ATTEMPT_ID" ]]; then
+    ATTEMPT_ID="$(python3 -I -c 'import uuid; print(uuid.uuid4().hex)')" || exit 1
+fi
+[[ "$ATTEMPT_ID" =~ ^[0-9a-f]{32}$ ]] || { echo "ERROR: invalid Parallel attempt ID" >&2; exit 1; }
 BASE_REF="<base-ref>"
 PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
 REGISTRY=""
@@ -490,7 +496,8 @@ path = Path(sys.argv[1])
 try:
     if path.name == ".done":
         # Exclusive creation never opens an occupied path, including a FIFO.
-        path.open("x").close()
+        with path.open("x", encoding="ascii") as marker:
+            marker.write(sys.argv[2] + "\n")
     else:
         try:
             mode = path.lstat().st_mode
@@ -538,9 +545,9 @@ fail() {
         publish_log
     fi
     if [[ -x "$REGISTRY" ]]; then
-        "$REGISTRY" update "$REGISTRY_ID" --status failed --error "${1}" 2>/dev/null || true
+        "$REGISTRY" update "$REGISTRY_ID" --status failed --error "${1}" --if-attempt "$ATTEMPT_ID" 2>/dev/null || true
     fi
-    if ! write_evidence exit-code "$failure_code" || ! write_evidence .done; then
+    if ! write_evidence exit-code "$failure_code" || ! write_evidence .done "$ATTEMPT_ID"; then
         printf 'ERROR: cannot record failure evidence for %s\n' "$WP_ID" >&2
     fi
     exit "$failure_code"
@@ -619,7 +626,8 @@ validate_worktree
 
 # Register agent in registry
 if [[ -x "$REGISTRY" ]]; then
-    "$REGISTRY" register "$REGISTRY_ID" "$WP_BRANCH" "$WORKTREE_DIR" 2>/dev/null || true
+    OCTOPUS_REGISTRY_ATTEMPT_ID="$ATTEMPT_ID" \
+        "$REGISTRY" register "$REGISTRY_ID" "$WP_BRANCH" "$WORKTREE_DIR" 2>/dev/null || true
 fi
 
 cd "$WORKTREE_DIR" || fail "ERROR: cannot enter $WORKTREE_DIR"
@@ -688,14 +696,14 @@ fi
 # Finalize the worktree diagnostics and completion evidence before recording
 # the advisory registry status. The wave separately collects the launcher exit.
 publish_log
-write_evidence .done ||
+write_evidence .done "$ATTEMPT_ID" ||
     fail "ERROR: cannot write the completion marker; retained $WORKTREE_DIR"
 if [[ -x "$REGISTRY" ]]; then
     if [[ "$EXIT_CODE" -eq 0 ]]; then
-        "$REGISTRY" update "$REGISTRY_ID" --status done 2>/dev/null ||
+        "$REGISTRY" update "$REGISTRY_ID" --status done --if-attempt "$ATTEMPT_ID" 2>/dev/null ||
             printf 'WARNING: could not record registry completion for %s\n' "$WP_ID" >&2
     else
-        "$REGISTRY" update "$REGISTRY_ID" --status failed --error "Exit code $EXIT_CODE" 2>/dev/null ||
+        "$REGISTRY" update "$REGISTRY_ID" --status failed --error "Exit code $EXIT_CODE" --if-attempt "$ATTEMPT_ID" 2>/dev/null ||
             printf 'WARNING: could not record registry failure for %s\n' "$WP_ID" >&2
     fi
 fi
@@ -887,17 +895,20 @@ stop_failed_wave() {
   for pid in "${WAVE_PIDS[@]}"; do
     wait "$pid" 2>/dev/null || true
   done
-  # Use the coordinator's own package IDs. An already terminal row wins.
+  # Reconcile even an already-exited group. Registry writes must still name
+  # this launch, since a direct retry could have registered during the wait.
   local registry="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/agent-registry.sh"
   if [[ -x "$registry" ]]; then
-    for index in "${stopping[@]}"; do
+    for index in "${!WAVE_PIDS[@]}"; do
       package_dir="$PARALLEL_DIR/${WAVE_IDS[index]}"
       if [[ -f "$package_dir/.done" && -f "$package_dir/exit-code" &&
+            "$(cat "$package_dir/.done")" == "$WAVE_ATTEMPT_ID" &&
             "$(cat "$package_dir/exit-code")" == 0 ]]; then
-        "$registry" update "parallel-$RUN_ID-${WAVE_IDS[index]}" --if-active --status done >/dev/null ||
+        "$registry" update "parallel-$RUN_ID-${WAVE_IDS[index]}" --if-attempt "$WAVE_ATTEMPT_ID" \
+          --if-active --status done >/dev/null ||
           printf 'Could not record completion for %s in the agent registry.\n' "${WAVE_IDS[index]}" >&2
       else
-        "$registry" update "parallel-$RUN_ID-${WAVE_IDS[index]}" --if-active --status failed \
+        "$registry" update "parallel-$RUN_ID-${WAVE_IDS[index]}" --if-attempt "$WAVE_ATTEMPT_ID" --if-active --status failed \
           --error "Cancelled after a failure in Parallel wave $WAVE" >/dev/null ||
           printf 'Could not record cancellation for %s in the agent registry.\n' "${WAVE_IDS[index]}" >&2
       fi
@@ -952,13 +963,14 @@ for ((WAVE=1; WAVE<=MAX_WAVE; WAVE++)); do
   WAVE_COUNT=0
   WAVE_IDS=()
   WAVE_PIDS=()
+  WAVE_ATTEMPT_ID="$(python3 -I -c 'import uuid; print(uuid.uuid4().hex)')" || exit 1
   # Job control gives each background launcher its own process group, so a
   # failed wave can stop the launcher and its provider together.
   set -m || exit 1
   for WP_ID in $WAVE_WPS; do
     WP_NUM="${WP_ID#WP-}"
     echo "Launching $WP_ID at $(date '+%H:%M:%S')..."
-    bash "$PARALLEL_DIR/$WP_ID/launch.sh" 8<&- &
+    bash "$PARALLEL_DIR/$WP_ID/launch.sh" "$WAVE_ATTEMPT_ID" 8<&- &
     WP_PID=$!
     WAVE_IDS+=("$WP_ID")
     WAVE_PIDS+=("$WP_PID")

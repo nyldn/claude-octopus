@@ -27,7 +27,7 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
         with tempfile.TemporaryDirectory(dir=sys.argv[2]) as temporary:
             project = Path(temporary)
             output = project / '.octo/parallel'
-            if mode != 'legacy':
+            if mode not in ('legacy', 'unselected'):
                 output /= run_id
             output.mkdir(parents=True)
             wbs = output / 'wbs.json'
@@ -89,6 +89,8 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
             else:
                 assert result.returncode != 0, (tree, mode, result.stdout)
                 assert '=== SUMMARY ===' not in result.stdout, (tree, mode, result.stdout)
+                if mode == 'unselected':
+                    assert 'ERROR: select the saved Parallel run ID' in result.stderr, (tree, result.stderr)
             assert before == {str(p): p.read_bytes() for p in output.rglob('*') if p.is_file()}
             checks += 1
 print(f'{checks} executable parallel aggregation scenarios passed')

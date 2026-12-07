@@ -32,7 +32,9 @@ successful_plans = ('success', 'late success', 'legacy wave default', 'plan repl
 worker_exit_cases = ('worker exits without marker', 'worker fails after marker')
 sibling_cases = ('launcher failure cancels sibling', 'reported failure cancels sibling',
                  'terminal registry entry on cancelled sibling',
-                 'completion evidence on cancelled sibling')
+                 'completion evidence on cancelled sibling',
+                 'exited sibling with completion evidence',
+                 'replacement attempt during cancellation')
 for tree in ('.claude/skills', 'skills', 'codex-skills'):
     text = (root / tree / 'flow-parallel/SKILL.md').read_text()
     section = text.split('**Wave-based launch sequence:**', 1)[1]
@@ -97,7 +99,13 @@ fi
 if [[ "$1" == 1 ]]; then
   marker=".octo/parallel/$FIXTURE_RUN_ID/WP-3/provider-exited"
   for ((attempt=0; attempt<100; attempt++)); do
-    [[ -e "$marker" ]] && exit 0
+    if [[ -e "$marker" ]]; then
+      if [[ "$WAVE_SCENARIO" == 'replacement attempt during cancellation' ]]; then
+        OCTOPUS_REGISTRY_ATTEMPT_ID=replacement \
+          "$CLAUDE_PLUGIN_ROOT/scripts/agent-registry.sh" register "parallel-$FIXTURE_RUN_ID-WP-3" replacement-branch >/dev/null || exit 70
+      fi
+      exit 0
+    fi
     /bin/sleep 0.01
   done
   exit 0
@@ -182,14 +190,21 @@ done
 exit 70
 """)
                     script += '''registry="$CLAUDE_PLUGIN_ROOT/scripts/agent-registry.sh"
+attempt_id="${1:-old-launcher}"
 "$registry" register "parallel-other-run-WP-3" unrelated-branch >/dev/null || exit 70
-"$registry" register "parallel-$FIXTURE_RUN_ID-WP-3" fixture-branch >/dev/null || exit 70
+OCTOPUS_REGISTRY_ATTEMPT_ID="$attempt_id" \
+    "$registry" register "parallel-$FIXTURE_RUN_ID-WP-3" fixture-branch >/dev/null || exit 70
 if [[ "$WAVE_SCENARIO" == 'terminal registry entry on cancelled sibling' ]]; then
     "$registry" update "parallel-$FIXTURE_RUN_ID-WP-3" --status done >/dev/null || exit 70
 fi
-if [[ "$WAVE_SCENARIO" == 'completion evidence on cancelled sibling' ]]; then
+if [[ "$WAVE_SCENARIO" == 'completion evidence on cancelled sibling' ||
+      "$WAVE_SCENARIO" == 'exited sibling with completion evidence' ]]; then
     printf '0\n' > exit-code
-    touch .done
+    printf '%s\n' "$attempt_id" > .done
+fi
+if [[ "$WAVE_SCENARIO" == 'exited sibling with completion evidence' ]]; then
+    touch provider-ready provider-exited
+    exit 19
 fi
 bash provider.sh >/dev/null 2>&1
 echo 0 > exit-code
@@ -202,7 +217,16 @@ touch .done
 done
 [[ -e ../WP-3/provider-ready ]] || exit 70
 """
-                    if scenario == 'launcher failure cancels sibling':
+                    if scenario == 'exited sibling with completion evidence':
+                        script += """for ((attempt=0; attempt<300; attempt++)); do
+    if read -r sibling_pid < ../WP-3/pid && ! kill -0 "$sibling_pid" 2>/dev/null; then
+        exit 19
+    fi
+    /bin/sleep 0.01
+done
+exit 70
+"""
+                    elif scenario == 'launcher failure cancels sibling':
                         script += 'exit 19\n'
                     else:
                         script += 'echo 7 > exit-code\ntouch .done\n'
@@ -295,7 +319,8 @@ exit 70
                          and 'TIMEOUT' not in result.stderr)
             if scenario in sibling_cases:
                 valid = (valid and (sibling / 'provider-ready').exists()
-                         and (sibling / 'provider-stopped').exists()
+                         and (scenario == 'exited sibling with completion evidence'
+                              or (sibling / 'provider-stopped').exists())
                          and (sibling / 'provider-exited').exists()
                          and (sibling / 'pid').exists() and (sibling / 'output.md').exists()
                          and 'TIMEOUT' not in result.stderr)
@@ -303,11 +328,15 @@ exit 70
                 rows = {row['id']: row for row in agents}
                 worker = rows[f'parallel-{run_id}-WP-3']
                 terminal = scenario in ('terminal registry entry on cancelled sibling',
-                                        'completion evidence on cancelled sibling')
-                expected_status = 'done' if terminal else 'failed'
-                expected_error = None if terminal else 'Cancelled after a failure in Parallel wave 1'
+                                        'completion evidence on cancelled sibling',
+                                        'exited sibling with completion evidence')
+                replacement = scenario == 'replacement attempt during cancellation'
+                expected_status = 'running' if replacement else ('done' if terminal else 'failed')
+                expected_error = 'Cancelled after a failure in Parallel wave 1' if expected_status == 'failed' else None
                 registry_valid = (worker['status'] == expected_status
-                                  and worker['error'] == expected_error and worker['completed_at'] is not None
+                                  and worker['error'] == expected_error
+                                  and (worker['completed_at'] is None) == replacement
+                                  and (not replacement or worker['branch'] == 'replacement-branch')
                                   and rows['parallel-other-run-WP-3']['status'] == 'running')
                 valid = valid and registry_valid
                 if not registry_valid:

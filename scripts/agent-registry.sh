@@ -123,6 +123,7 @@ cmd_register() (
         --arg started "$now" \
         --arg project "$project_root" \
         --arg session "${CLAUDE_SESSION_ID:-unknown}" \
+        --arg attempt_id "${OCTOPUS_REGISTRY_ATTEMPT_ID:-}" \
         '{
             id: $id,
             branch: $branch,
@@ -137,7 +138,7 @@ cmd_register() (
             session: $session,
             retries: 0,
             error: null
-        }')
+        } + (if $attempt_id == "" then {} else {attempt_id: $attempt_id} end)')
 
     local updated
     updated=$(jq --argjson agent "$new_agent" '
@@ -160,7 +161,7 @@ cmd_update() (
 
     _lock_registry && _init || return 1
 
-    local status="" pr="" ci="" error="" if_status="" if_active=false retry=false
+    local status="" pr="" ci="" error="" if_status="" if_attempt="" if_active=false retry=false
     while [[ $# -gt 0 ]]; do
         case "$1" in
             --status) status="$2"; shift 2 ;;
@@ -168,6 +169,9 @@ cmd_update() (
                 [[ -n "${2:-}" ]] || { echo "ERROR: --if-status requires a status" >&2; return 1; }
                 if_status="$2"; shift 2 ;;
             --if-active) if_active=true; shift ;;
+            --if-attempt)
+                [[ -n "${2:-}" ]] || { echo "ERROR: --if-attempt requires an attempt ID" >&2; return 1; }
+                if_attempt="$2"; shift 2 ;;
             --pr) pr="$2"; shift 2 ;;
             --ci) ci="$2"; shift 2 ;;
             --error) error="$2"; shift 2 ;;
@@ -183,6 +187,7 @@ cmd_update() (
     updated=$(jq --arg id "$id" \
         --arg status "$status" \
         --arg if_status "$if_status" \
+        --arg if_attempt "$if_attempt" \
         --argjson if_active "$if_active" \
         --argjson retry "$retry" \
         --arg pr "$pr" \
@@ -191,8 +196,9 @@ cmd_update() (
         --arg now "$now" '
         def matches_guard:
             .id == $id and ($if_status == "" or .status == $if_status)
+            and ($if_attempt == "" or .attempt_id == $if_attempt)
             and (if $if_active then .status != "done" and .status != "failed" and .status != "merged" else true end);
-        if ($if_status != "" or $if_active) and (any(.agents[]; matches_guard) | not)
+        if ($if_status != "" or $if_attempt != "" or $if_active) and (any(.agents[]; matches_guard) | not)
         then null
         else .agents = [.agents[] | if matches_guard then
           if $retry then .retries += 1 | .status = "retrying"
@@ -511,6 +517,7 @@ Commands:
   update   <id> --status <s> ...     Update agent status, PR, CI
            [--if-status <s>]         Only update an agent in the given status
            [--if-active]             Only update an existing nonterminal agent
+           [--if-attempt <id>]       Only update the registered attempt
   get      <id>                      Get agent details (JSON)
   list     [--status <s>] [--json]   List agents
   health   [--auto-update] [--react] Check health + fire reactions
