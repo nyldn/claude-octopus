@@ -1100,7 +1100,8 @@ implementation prompt. It stops before implementation dispatch if the visible
 split exceeds 8,000 characters. Provider context limits still apply to the
 combined prompt, and the configured truncation strategy can shorten it. If
 Factory retries after a holdout score below the satisfaction target, the
-remediation prompt uses excerpts from the spec and failing holdout results.
+remediation prompt includes the complete spec and an excerpt from the failing
+holdout results.
 Failed providers cannot supply scenario evidence. Implementation, evaluation,
 and evidence-write failures stop the run. Holdouts with multiple scenarios
 require one verdict per scenario. A single-scenario holdout can also use a

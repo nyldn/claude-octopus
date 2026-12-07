@@ -528,7 +528,7 @@ Current score: $composite
 ${holdout_results:0:4000}
 
 ## Original Spec
-${spec_content:0:4000}
+${spec_content}
 
 Focus on fixing the failing scenarios. Do NOT restart from scratch — improve the existing implementation."
 
