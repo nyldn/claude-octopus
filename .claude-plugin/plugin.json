@@ -1,7 +1,7 @@
 {
   "name": "octo",
-  "version": "11.32.10",
-  "description": "v11.32.10 \u2014 Restore Resume from the checkout root and validate Factory scenarios and startup evidence. Run /octo:setup.",
+  "version": "11.32.11",
+  "description": "v11.32.11 \u2014 Validate Factory scenarios and scorecards, and recheck the task queue before starting work. Run /octo:setup.",
   "author": {
     "name": "nyldn",
     "url": "https://github.com/nyldn"

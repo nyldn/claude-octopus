@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [11.32.11] - 2026-12-07
+
 ### Fixed
 
 - Factory gives implementation the complete visible scenarios and stops if the
