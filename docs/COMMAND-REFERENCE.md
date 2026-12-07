@@ -1095,8 +1095,12 @@ implementation, including an independent holdout. Use headings such as
 or starting implementation if a heading lacks a valid numeric ID. A scenario
 heading starts at the beginning of a line with exactly three hashes and one
 space before `Scenario`. Factory also rejects level-two scenario headings.
-Implementation receives the complete visible scenarios. If they exceed the
-supported input size, Factory stops before implementation and reports the limit.
+Factory includes the full visible scenario split when building the initial
+implementation prompt. It stops before implementation dispatch if the visible
+split exceeds 8,000 characters. Provider context limits still apply to the
+combined prompt, and the configured truncation strategy can shorten it. If
+Factory retries after a holdout score below the satisfaction target, the
+remediation prompt uses excerpts from the spec and failing holdout results.
 Failed providers cannot supply scenario evidence. Implementation, evaluation,
 and evidence-write failures stop the run. Holdout results must contain a score
 from 0 to 1 or complete scenario verdicts. Final scoring preserves that

@@ -6,8 +6,10 @@
 
 ### Fixed
 
-- Factory gives implementation the complete visible scenarios and stops if the
-  scenario set is too large to pass in full.
+- Factory includes the full visible scenario split when building the initial
+  implementation prompt and stops before implementation dispatch if that split
+  exceeds 8,000 characters. Provider context limits still apply to the combined
+  prompt.
   ([#1567](https://github.com/nyldn/claude-octopus/pull/1567))
 - Factory requires a complete specification scorecard from a successful
   evaluator and stops if it cannot save it.
