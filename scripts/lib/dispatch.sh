@@ -1603,7 +1603,11 @@ enforce_context_budget() {
     local estimated_tokens summary_trigger_budget strategy admission_limit
     estimated_tokens="$(octo_estimate_prompt_tokens "$prompt")"
     strategy="${OCTOPUS_OVERSIZE_STRATEGY:-summarize}"
-    [[ "$judge" == true ]] && strategy=fail
+    # A brief-only advisor has approval for the supplied brief and its selected seat.
+    # Refuse oversized briefs before a summarizer can send them to another seat.
+    if [[ "$judge" == true || ( "$role" == advisor && "${OCTOPUS_ADVISOR_BRIEF_ONLY:-0}" == 1 ) ]]; then
+        strategy=fail
+    fi
     admission_limit="$budget"
     summary_trigger_budget="$budget"
     if [[ "$strategy" == "summarize" ]]; then

@@ -430,6 +430,26 @@ fi
 unset OCTOPUS_OVERSIZE_STRATEGY
 unset -f run_agent_sync
 
+test_case "brief-only advisors reject oversized prompts without calling another seat"
+if (
+  summarizer_called="$TEST_TMP_DIR/advisor-summarizer-called"
+  run_agent_sync() { : > "$summarizer_called"; printf 'summary'; }
+  export OCTOPUS_ADVISOR_BRIEF_ONLY=1
+  unset OCTOPUS_OVERSIZE_STRATEGY
+  brief="Approved brief. $(printf 'b%.0s' {1..60000})"
+  rc=0
+  enforce_context_budget "$brief" advisor codex spawn >/dev/null 2>&1 || rc=$?
+  [[ "$rc" == 78 && ! -e "$summarizer_called" ]] || exit 1
+  rc=0
+  OCTOPUS_OVERSIZE_STRATEGY=truncate enforce_context_budget "$brief" advisor codex spawn >/dev/null 2>&1 || rc=$?
+  [[ "$rc" == 78 && ! -e "$summarizer_called" ]] || exit 1
+  [[ "$(enforce_context_budget 'Approved brief.' advisor codex spawn)" == 'Approved brief.' ]]
+); then
+  test_pass
+else
+  test_fail "brief-only dispatch accepted lossy preflight or rejected an in-budget brief"
+fi
+
 test_case "the admission helper reports the same verdict without calling a model"
 admission_prompt="$TEST_TMP_DIR/admission-request"
 printf '%s' "$judge_prompt" > "$admission_prompt"
