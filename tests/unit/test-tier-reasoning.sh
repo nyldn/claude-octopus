@@ -15,7 +15,7 @@ source "$PLUGIN_DIR/scripts/lib/dispatch.sh"
 _octopus_require_codex_model_version() { return 0; }
 configure() {
     cat > "$OCTOPUS_PROVIDERS_CONFIG" <<'JSON'
-{"cost_mode":"budget","providers":{"codex":{"default":"gpt-5.6-sol","mini":"gpt-5.6-luna","reasoning_effort":"high"},"claude":{"default":"claude-sonnet-5","budget":"claude-haiku-4.5","reasoning_effort":"high"}},"tiers":{"budget":{"codex":{"capability":"mini","reasoning":"low"},"claude":{"capability":"budget","reasoning":"medium"}},"standard":{"codex":"default"}}}
+{"cost_mode":"budget","providers":{"codex":{"default":"gpt-6.2-sol","mini":"gpt-5.6-luna","reasoning_effort":"high"},"claude":{"default":"claude-sonnet-5","budget":"claude-haiku-4.5","reasoning_effort":"high"}},"tiers":{"budget":{"codex":{"capability":"mini","reasoning":"low"},"claude":{"capability":"budget","reasoning":"medium"}},"standard":{"codex":"default"}}}
 JSON
 }
 edit_config() {
@@ -37,17 +37,17 @@ expect "Codex dispatch carries the tier effort" "$([[ "$command_line" == *'model
 command_line="$(get_agent_command claude develop implementer)" || command_line=dispatch-failed
 expect "Claude dispatch carries the tier effort" "$([[ "$command_line" == *'--effort medium'* && "$command_line" == *'--model claude-haiku-4-5'* ]] && echo yes || echo no)" yes
 expect "environment effort wins" "$(OCTOPUS_CODEX_REASONING=medium octopus_resolve_reasoning_level codex)" medium
-expect "environment model bypasses tier effort" "$(OCTOPUS_CODEX_MODEL=gpt-5.6-sol octopus_resolve_reasoning_level codex)" high
-expect "exact model seat bypasses tier effort" "$(octopus_resolve_reasoning_level codex '' '' codex:gpt-5.6-sol)" high
+expect "environment model bypasses tier effort" "$(OCTOPUS_CODEX_MODEL=gpt-6.2-sol octopus_resolve_reasoning_level codex)" high
+expect "exact model seat bypasses tier effort" "$(octopus_resolve_reasoning_level codex '' '' codex:gpt-6.2-sol)" high
 expect "capability seat bypasses tier effort" "$(octopus_resolve_reasoning_level codex '' '' codex-mini)" high
-edit_config '.routing.phases.develop = {provider:"codex",model:"gpt-5.6-sol",reasoning:"medium"}'
+edit_config '.routing.phases.develop = {provider:"codex",model:"gpt-6.2-sol",reasoning:"medium"}'
 expect "phase effort wins" "$(octopus_resolve_reasoning_level codex develop)" medium
 edit_config 'del(.routing.phases.develop.reasoning)'
 expect "phase model does not inherit tier effort" "$(octopus_resolve_reasoning_level codex develop)" high
-edit_config 'del(.routing) | .overrides.codex = "gpt-5.6-sol"'
+edit_config 'del(.routing) | .overrides.codex = "gpt-6.2-sol"'
 expect "session model does not inherit tier effort" "$(octopus_resolve_reasoning_level codex)" high
 configure
-expect "environment cost mode keeps legacy strings" "$(OCTOPUS_COST_MODE=standard resolve_octopus_model codex codex)" gpt-5.6-sol
+expect "environment cost mode keeps legacy strings" "$(OCTOPUS_COST_MODE=standard resolve_octopus_model codex codex)" gpt-6.2-sol
 expect "legacy string effort uses provider default" "$(OCTOPUS_COST_MODE=standard octopus_resolve_reasoning_level codex)" high
 edit_config 'del(.tiers.budget.codex.reasoning)'
 expect "object without effort uses provider default" "$(octopus_resolve_reasoning_level codex)" high
@@ -67,14 +67,14 @@ for invalid_profile in '{capability:"mini",reasoning:7}' '{capability:"mini",rea
 done
 configure
 edit_config '.tiers.budget.codex.reasoning = 7'
-expect "an explicit model bypasses malformed tier effort" "$(OCTOPUS_CODEX_MODEL=gpt-5.6-sol octopus_resolve_reasoning_level codex)" high
+expect "an explicit model bypasses malformed tier effort" "$(OCTOPUS_CODEX_MODEL=gpt-6.2-sol octopus_resolve_reasoning_level codex)" high
 expect "an explicit effort bypasses malformed tier effort" "$(OCTOPUS_CODEX_REASONING=medium octopus_resolve_reasoning_level codex)" medium
 expect "a malformed inactive tier does not affect legacy strings" "$(OCTOPUS_COST_MODE=standard octopus_resolve_reasoning_level codex)" high
-edit_config '.routing.phases.develop = {provider:"codex",model:"gpt-5.6-sol"}'
+edit_config '.routing.phases.develop = {provider:"codex",model:"gpt-6.2-sol"}'
 expect "an explicit phase model bypasses malformed tier effort" "$(octopus_resolve_reasoning_level codex develop)" high
 configure
 edit_config '.tiers.budget.codex.capability = "gpt-6-astra"'
-expect "object tier preserves explicit-only restrictions" "$(resolve_octopus_model codex codex)" gpt-5.6-sol
+expect "object tier preserves explicit-only restrictions" "$(resolve_octopus_model codex codex)" gpt-6.2-sol
 expect "rejected tier cannot supply effort" "$(octopus_resolve_reasoning_level codex)" high
 configure
 resolve_octopus_model codex codex >/dev/null
@@ -82,8 +82,8 @@ expect "a model cache entry cannot hide tier effort" "$(octopus_resolve_reasonin
 edit_config '.tiers.budget.codex.reasoning = "auto"'
 expect "explicit automatic effort does not inherit provider high" "$(octopus_resolve_reasoning_level codex)" ''
 configure
-expect "an allowlist fallback does not inherit tier effort" "$(OCTOPUS_CODEX_ALLOWED_MODELS=gpt-5.6-sol octopus_resolve_reasoning_level codex)" high
-expect "a dispatched allowlist fallback does not inherit tier effort" "$(OCTOPUS_CODEX_ALLOWED_MODELS=gpt-5.6-sol octopus_resolve_reasoning_level codex '' '' codex gpt-5.6-sol)" high
+expect "an allowlist fallback does not inherit tier effort" "$(OCTOPUS_CODEX_ALLOWED_MODELS=gpt-6.2-sol octopus_resolve_reasoning_level codex)" high
+expect "a dispatched allowlist fallback does not inherit tier effort" "$(OCTOPUS_CODEX_ALLOWED_MODELS=gpt-6.2-sol octopus_resolve_reasoning_level codex '' '' codex gpt-6.2-sol)" high
 command_line="$(OCTOPUS_CLAUDE_ALLOWED_MODELS=claude-sonnet-5 get_agent_command claude develop implementer)"
 expect "Claude fallback uses provider effort instead of discarded tier effort" "$([[ "$command_line" == *'--model claude-sonnet-5'* && "$command_line" == *'--effort high'* ]] && echo yes || echo no)" yes
 # Effort belongs to the final model after admission, including cache or gate replacements.
@@ -113,7 +113,7 @@ for fallback_tier in null missing; do
     configure
     if [[ "$fallback_tier" == missing ]]; then edit_config 'del(.tiers.budget.codex)'
     else edit_config '.tiers.budget.codex = null'; fi
-    expect "$fallback_tier tier preserves the provider default" "$(resolve_octopus_model codex codex)" gpt-5.6-sol
+    expect "$fallback_tier tier preserves the provider default" "$(resolve_octopus_model codex codex)" gpt-6.2-sol
 done
 configure
 edit_config '.tiers.budget.codex = {reasoning:"low"}'
@@ -122,13 +122,13 @@ if resolve_octopus_model codex codex >/dev/null 2>&1; then test_fail "missing ca
 configure
 edit_config '.cost_mode = "premium" | .tiers.premium.codex = {capability:"default",reasoning:"low"} | .routing.frontier.codex = {model:"gpt-6-astra",mode:"bounded"}'
 export OCTOPUS_MAX_COST_USD=10 OCTOPUS_DISPATCH_PREVIEW=true
-octo_codex_installed_version() { echo 0.153.3; }
+octo_codex_installed_version() { echo 0.171.0; }
 command_line="$(get_agent_command codex define architect 4000)"
 expect "frontier replacement keeps provider effort instead of discarded tier effort" "$([[ "$command_line" == *'--model gpt-6-astra'* && "$command_line" == *'model_reasoning_effort="high"'* ]] && echo yes || echo no)" yes
 command_line="$(OCTOPUS_CODEX_REASONING=medium get_agent_command codex define architect 4000)"
 expect "frontier replacement still honors explicit effort" "$([[ "$command_line" == *'--model gpt-6-astra'* && "$command_line" == *'model_reasoning_effort="medium"'* ]] && echo yes || echo no)" yes
 command_line="$(get_agent_command codex define implementer 4000)"
-expect "a non-escalated tier retains its effort" "$([[ "$command_line" == *'--model gpt-5.6-sol'* && "$command_line" == *'model_reasoning_effort="low"'* ]] && echo yes || echo no)" yes
+expect "a non-escalated tier retains its effort" "$([[ "$command_line" == *'--model gpt-6.2-sol'* && "$command_line" == *'model_reasoning_effort="low"'* ]] && echo yes || echo no)" yes
 configure
 export OPENAI_COMPAT_BASE_URL=https://example.invalid/v1 "OPENAI_API_KEY=test-only"
 edit_config '.providers["openai-compatible-agent"] = {default:"shared-model",reasoning_effort:"high"} | .providers["openai-compatible"] = {default:"shared-model"} | .providers["openai-tools"] = {default:"shared-model"} | .tiers.budget["openai-compatible-agent"] = {capability:"default",reasoning:"low"}'

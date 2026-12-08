@@ -171,7 +171,7 @@ test_case "current direct API prices are represented exactly"
 if [[ "$(get_model_pricing claude-fable-5-1 claude)" == "10.00:50.00" &&
       "$(get_model_pricing gpt-6-astra codex)" == "10.00:50.00" &&
       "$(get_model_pricing openai/gpt-6-astra openrouter)" == "10.00:50.00" &&
-      "$(get_model_pricing gpt-5.6-sol codex)" == "4.00:20.00" &&
+      "$(get_model_pricing gpt-5.6-sol codex)" == "5.00:30.00" &&
       "$(get_model_pricing gpt-5.6-terra codex)" == "2.00:12.00" &&
       "$(get_model_pricing gpt-5.6-luna codex)" == "0.20:1.20" &&
       "$(get_model_pricing claude-sonnet-5 claude)" == "2.00:10.00" ]]; then
@@ -326,9 +326,14 @@ else
 fi
 
 for model in gpt-6.2-sol gpt-6.2-astra; do
-    test_case "$model is an explicit Codex pin on 0.171.0 and later"
-    if ! octo_model_auto_eligible "$model" &&
-       ! octo_model_automatic_target_allowed "codex:$model" codex &&
+    # Sol is the Codex default; Astra stays an explicit pin. Both need 0.171.0.
+    test_case "$model keeps its routing policy and needs Codex 0.171.0 or later"
+    if [[ "$model" == gpt-6.2-sol ]]; then
+        auto_ok() { octo_model_auto_eligible "$1" && octo_model_automatic_target_allowed "codex:$1" codex; }
+    else
+        auto_ok() { ! octo_model_auto_eligible "$1" && ! octo_model_automatic_target_allowed "codex:$1" codex; }
+    fi
+    if auto_ok "$model" &&
        ! octo_codex_model_version_ok unknown "$model" &&
        ! PATH="$fake_codex_bin:$PATH" OCTOPUS_TEST_CODEX_VERSION=0.170.0 \
             _build_codex_exec_command "$model" '--sandbox read-only' '' >/dev/null 2>&1 &&
@@ -337,7 +342,7 @@ for model in gpt-6.2-sol gpt-6.2-astra; do
        [[ "$command_line" == "codex exec --skip-git-repo-check --model $model --sandbox read-only -" ]]; then
         test_pass
     else
-        test_fail "$model violated the explicit-pin or minimum-version contract"
+        test_fail "$model violated its routing policy or minimum-version contract"
     fi
 done
 

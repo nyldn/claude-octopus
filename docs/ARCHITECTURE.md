@@ -32,7 +32,7 @@ Claude Octopus coordinates **twelve external AI integrations** alongside its bui
 
 | Provider | CLI Tool | Underlying Model | Cost Source |
 |----------|----------|------------------|-------------|
-| **Codex CLI** | `codex exec --model gpt-5.6-sol` | GPT-5.6 Sol/Terra/Luna | ChatGPT OAuth or your `OPENAI_API_KEY` |
+| **Codex CLI** | `codex exec --model gpt-6.2-sol` | GPT-6.2 Sol, GPT-6.1 Terra, GPT-5.6 Luna | ChatGPT OAuth or your `OPENAI_API_KEY` |
 | **Antigravity CLI** | `agy --print --sandbox` | `default`/`agy/default`, or an exact label from `agy models` | Your Antigravity CLI auth |
 | **Claude** | Built-in | Claude Sonnet 5 / Opus 5.5, with Opus 5 fallback | Your Claude Code subscription or API account |
 | **Perplexity** | API-only | Sonar Pro / Sonar | Your `PERPLEXITY_API_KEY` |
@@ -57,9 +57,9 @@ Role defaults follow the accepted [frontier model routing strategy](./MODEL-ROUT
 | `architect`          | Claude Opus 5.5       | Architecture, planning, product and UI judgment                     |
 | `strategist`         | Claude Opus 5.5       | Premium arbitration, architecture tradeoffs                         |
 | `security-reviewer`  | Claude Opus 5.5       | Adversarial reasoning                                               |
-| `code-reviewer`      | GPT-5.6 Sol           | Independent edge-case and implementation review                     |
+| `code-reviewer`      | GPT-6.2 Sol           | Independent edge-case and implementation review                     |
 | `reviewer` (alias)   | → `code-reviewer`     | Back-compat for v9.28 callers                                       |
-| `implementer`        | GPT-5.6 Sol           | Terminal-heavy execution, iterative patch/test loops                |
+| `implementer`        | GPT-6.2 Sol           | Terminal-heavy execution, iterative patch/test loops                |
 | `implementer-heavy`  | Claude Opus 5.5       | Opt-in only; greenfield / large refactors / UI-heavy builds         |
 | `synthesizer`        | Claude Sonnet 5       | Standard aggregator price/quality                                   |
 | `researcher`         | Antigravity           | Independent broad research + synthesis                              |

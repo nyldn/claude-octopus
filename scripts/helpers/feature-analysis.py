@@ -91,16 +91,17 @@ class ConfinedRoot:
     """Keep traversal and reads on non-link directory descriptors."""
 
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    # Linux O_PATH crosses execute-only ancestors; the root itself stays readable.
+    search_flags = getattr(os, "O_PATH", os.O_RDONLY) | os.O_DIRECTORY | os.O_NOFOLLOW
 
     def __init__(self, root):
-        root = os.path.abspath(root)
-        self.fd = os.open(os.sep, self.flags)
+        parts = [part for part in os.path.abspath(root).split(os.sep) if part]
+        self.fd = os.open(os.sep, self.search_flags if parts else self.flags)
         self.scan_count = 0
         try:
-            for part in root.split(os.sep):
-                if not part:
-                    continue
-                child = os.open(part, self.flags, dir_fd=self.fd)
+            for index, part in enumerate(parts):
+                flags = self.flags if index == len(parts) - 1 else self.search_flags
+                child = os.open(part, flags, dir_fd=self.fd)
                 os.close(self.fd)
                 self.fd = child
         except BaseException:

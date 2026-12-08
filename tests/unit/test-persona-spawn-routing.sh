@@ -13,6 +13,8 @@ source "$SCRIPT_DIR/../helpers/test-framework.sh"
 source "$AGENTS_LIB"
 
 test_suite "persona spawn routing"
+# The GPT-6.2 Sol default needs Codex CLI 0.171.0+; don't depend on an installed one.
+use_stub_codex_version 0.171.0
 
 run_orchestrate() {
     (cd "$PROJECT_ROOT" && bash scripts/orchestrate.sh --dry-run "$@" 2>&1)

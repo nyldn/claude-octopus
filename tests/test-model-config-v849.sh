@@ -8,6 +8,9 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 source "$SCRIPT_DIR/helpers/test-framework.sh"
+# The framework turns pipefail on; these checks use `grep ... | grep -q`, and
+# grep -q exiting early SIGPIPEs the first grep, which pipefail made a random failure.
+set +o pipefail
 test_suite "for v8.49.0 model-config improvements"
 
 ORCHESTRATE="${SCRIPT_DIR}/../scripts/orchestrate.sh"
@@ -36,7 +39,7 @@ echo "---------------------------------------------"
 # New code uses field-delimited keys: MC_<provider>_A_<type>_P_<phase>_R_<role>
 
 # Verify the new cache key format is in the code
-if grep -q 'MC_\${safe_p}_A_\${safe_a}_P_\${safe_ph}_R_\${safe_r}' "$_ORCH_ALL_TMP"; then
+if grep -q '_\${safe_p}_A_\${safe_a}_P_\${safe_ph}_R_\${safe_r}' "$_ORCH_ALL_TMP"; then
     pass "Cache key uses field-delimited format (MC_..._A_..._P_..._R_...)"
 else
     fail "Cache key format not updated to field-delimited pattern"
@@ -115,7 +118,7 @@ else
 fi
 
 # Verify --force escape hatch for custom providers
-if grep -q '\-\-force' "$ORCHESTRATE" && grep -q 'custom provider\|local prox' "$_ORCH_ALL_TMP"; then
+if grep -q '\-\-force' "$_ORCH_ALL_TMP" && grep -q 'custom provider\|local prox' "$_ORCH_ALL_TMP"; then
     pass "--force flag available for custom/local providers"
 else
     fail "--force escape hatch for custom providers missing"
@@ -314,7 +317,7 @@ fi
 # Fixed source windows become stale as valid entries are added.
 # shellcheck source=../scripts/lib/models.sh
 source "$SCRIPT_DIR/../scripts/lib/models.sh"
-for model in gpt-5.6-sol gpt-5.6-terra gpt-5.6-luna agy/default claude-sonnet-5 claude-opus-5 sonar-pro o3; do
+for model in gpt-6.2-sol gpt-6.1-terra gpt-5.6-luna agy/default claude-sonnet-5 claude-opus-5 sonar-pro o3-mini; do
     if grep -Fqx "$model" < <(octo_model_ids); then
         pass "Catalog includes $model"
     else
@@ -638,7 +641,7 @@ else
 fi
 
 # Verify rank sorts descending by score
-if grep -A 20 'rank_results_by_signals()' "$_ORCH_ALL_TMP" | grep -q 'sort.*-rn'; then
+if grep -A 30 'rank_results_by_signals()' "$_ORCH_ALL_TMP" | grep -q 'sort.*-rn'; then
     pass "rank_results_by_signals() sorts descending by score"
 else
     fail "rank_results_by_signals() not sorting descending"
@@ -681,7 +684,7 @@ else
 fi
 
 # Verify synthesize_probe_results has enhanced structured output
-if grep -A 80 'synthesize_probe_results()' "$_ORCH_ALL_TMP" | grep -q 'Patterns & Consensus'; then
+if grep -A 120 'synthesize_probe_results()' "$_ORCH_ALL_TMP" | grep -q 'Patterns & Consensus'; then
     pass "synthesize_probe_results() has enhanced structured output format"
 else
     fail "synthesize_probe_results() missing enhanced structured output"

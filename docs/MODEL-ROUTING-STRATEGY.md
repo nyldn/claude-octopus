@@ -44,7 +44,7 @@ operator configures an object tier.
 ## Decision
 
 Claude Octopus uses Opus 5.5 (Opus 5 on Claude Code before v2.1.280) as its
-premium lead model, GPT-5.6 Sol as the independent coding/review peer, and
+premium lead model, GPT-6.2 Sol as the independent coding/review peer, and
 Sonnet 5.5 as the standard Claude seat on Claude Code v2.1.284 and newer.
 Older clients retain Sonnet 5 or Sonnet 4.6.
 Fable 5.1 and GPT-6 Astra are cataloged but remain explicit capability
@@ -212,8 +212,8 @@ and [Agent SDK thinking types](https://code.claude.com/docs/en/agent-sdk/python#
 |---|---|---:|
 | Claude Opus 5.5 | architecture, planning, security reasoning, final judgment | $4 / $20 |
 | Claude Opus 5 | premium lead when Opus 5.5 is unavailable; Fable security and refusal fallback | $5 / $25 |
-| GPT-5.6 Sol | implementation, terminal work, independent code review | $4 / $20 |
-| GPT-5.6 Terra | balanced Codex alternative | $2 / $12 |
+| GPT-6.2 Sol | implementation, terminal work, independent code review (Codex CLI v0.171.0+) | $2 / $10 |
+| GPT-6.1 Terra | balanced Codex alternative | $1 / $5 |
 | GPT-5.6 Luna | budget Codex alternative | $0.20 / $1.20 |
 | Claude Sonnet 5.5 | standard Claude orchestration and synthesis on supported clients | $2 / $10 |
 | Claude Sonnet 5 | standard Claude fallback on older clients | $2 / $10 |
@@ -268,7 +268,7 @@ tradeoffs, long-horizon planning, and final arbitration when the current Opus le
 the acceptance criteria. The `escalate` policies can admit one such dispatch
 per run; direct pins remain the user's responsibility.
 
-Astra is for a bounded, high-value OpenAI-family escalation after GPT-5.6 Sol
+Astra is for a bounded, high-value OpenAI-family escalation after GPT-6.2 Sol
 has failed a difficult acceptance test or a checked-in eval demonstrates a
 material gain. Use an exact `codex:gpt-6-astra` seat, a provider-wide
 `OCTOPUS_CODEX_MODEL=gpt-6-astra` pin, or configure the Premium tier's bounded
@@ -280,14 +280,15 @@ review fleets, councils, security passes, literal tier defaults, or fallback
 chains. Its rollout is limited, and inputs above 272K tokens trigger OpenAI's
 long-context multipliers for the whole request.
 
-Codex CLI 0.171.0 or later supports explicit `codex:gpt-6.2-sol` and
-`codex:gpt-6.2-astra` seats when the account offers the models. Sol suits
-day-to-day coding and review. Reserve Astra for a difficult decision or a
+GPT-6.2 Sol is the Codex default and needs Codex CLI 0.171.0 or later. An
+older CLI fails closed with an upgrade message. Codex replaced GPT-5.6 Sol
+and Terra with GPT-6.2 Sol and GPT-6.1 Terra and retires the old models on
+2026-12-23. Saved GPT-5.6 Sol and Terra defaults migrate to the replacements.
+`codex:gpt-6.2-astra` remains an explicit seat for a difficult decision or a
 failed acceptance check that merits a second pass. The bundled Codex catalog
 starts both at `low` effort when the caller leaves effort unset. Octopus
-continues to honor applicable explicit effort and model settings. Automatic
-routes, fallback chains, and bounded escalation targets keep their existing
-models.
+continues to honor applicable explicit effort and model settings. Astra stays
+out of automatic routes, fallback chains, and bounded escalation targets.
 
 The OpenAI standard API input, cached-input and output rates per million
 tokens are $2/$0.10/$10 for Sol and $8/$0.40/$40 for Astra. Above 272K input
@@ -330,7 +331,7 @@ keep the single-owner path unless the user explicitly chooses an existing
 multi-model workflow.
 
 The automatic check normally pairs an OpenAI-family owner with an Anthropic
-peer, or an Anthropic owner with GPT-5.6 Sol. It requires different canonical
+peer, or an Anthropic owner with GPT-6.2 Sol. It requires different canonical
 providers and known model families before it reports independent coverage.
 Unknown, gateway-only, same-family, or unavailable peers are reported as
 incomplete coverage. Fable 5.1 and GPT-6 Astra remain explicit escalations and
@@ -406,9 +407,9 @@ capability, cost-tier, and release defaults:
 | Task class | Codex seat | Claude seat |
 |---|---|---|
 | Mechanical | GPT-5.6 Luna | Haiku 4.5 |
-| Balanced | GPT-5.6 Terra | current supported Sonnet |
-| Premium | GPT-5.6 Sol | Opus 5.5, with Opus 5 fallback |
-| Review or security | GPT-5.6 Sol | Opus 5.5, with Opus 5 fallback |
+| Balanced | GPT-6.1 Terra | current supported Sonnet |
+| Premium | GPT-6.2 Sol | Opus 5.5, with Opus 5 fallback |
+| Review or security | GPT-6.2 Sol | Opus 5.5, with Opus 5 fallback |
 
 The policy and task class are part of the model-cache key. A mechanical result
 therefore cannot be reused for a later premium seat. Routing decisions report a
@@ -425,7 +426,7 @@ Role defaults:
 
 - `architect`, `strategist`, `security-reviewer`, `implementer-heavy`: current
   Opus, preferring Opus 5.5 on Claude Code v2.1.280+ and Opus 5 on v2.1.219+.
-- `implementer`, `code-reviewer`: GPT-5.6 Sol.
+- `implementer`, `code-reviewer`: GPT-6.2 Sol.
 - `synthesizer`: current Sonnet, preferring Sonnet 5.5 on Claude Code v2.1.284+ and Sonnet 5 on v2.1.197+.
 - `researcher`: Antigravity, retaining an independent research role.
 

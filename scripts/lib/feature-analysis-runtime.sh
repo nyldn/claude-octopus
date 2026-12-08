@@ -352,7 +352,8 @@ _feature_analysis_runtime_capture() {
     PYTHONDONTWRITEBYTECODE=1 python3 -c '
 import os, stat, sys
 root = os.path.abspath(sys.argv[1])
-flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+# Linux O_PATH crosses execute-only ancestors such as a 0711 home directory.
+flags = getattr(os, "O_PATH", os.O_RDONLY) | os.O_DIRECTORY | os.O_NOFOLLOW
 fd = os.open(os.sep, flags)
 try:
     for part in root.split(os.sep):
