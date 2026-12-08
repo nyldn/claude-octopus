@@ -1113,8 +1113,8 @@ implementation prompt. It stops before implementation dispatch if the visible
 split exceeds 8,000 characters. The Embrace prompt contains the complete
 saved specification and the visible scenarios. Factory retries after a `FAIL`
 verdict on the weighted satisfaction score, within the configured retry limit.
-The retry passes the complete specification and an excerpt from the holdout
-results into Embrace. For both runs, the YAML runtime builds implementation
+The retry passes the complete specification and holdout evaluation results
+into Embrace. For both runs, the YAML runtime builds implementation
 requests from up to 8,000 bytes of the preceding Define output. Octopus checks
 each prepared provider prompt against its context budget and skips that dispatch
 if the prompt is too large.

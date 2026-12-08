@@ -514,7 +514,7 @@ Implement the specification above. Ensure all visible test scenarios pass."
         echo ""
         echo -e "${YELLOW}[RETRY $retry_count/$max_retries]${NC} Re-running phases 3-4 with remediation context..."
 
-        # Build remediation prompt from failing holdout scenarios
+        # Build the remediation prompt from the holdout evaluation.
         local holdout_results=""
         [[ -f "$run_dir/holdout-results.md" ]] && holdout_results=$(<"$run_dir/holdout-results.md")
 
@@ -523,8 +523,8 @@ Implement the specification above. Ensure all visible test scenarios pass."
 The initial implementation did not meet the satisfaction target ($satisfaction_target).
 Current score: $composite
 
-## Failing Holdout Scenarios
-${holdout_results:0:4000}
+## Holdout Evaluation Results
+${holdout_results}
 
 ## Original Spec
 ${spec_content}
