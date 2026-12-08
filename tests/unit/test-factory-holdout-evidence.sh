@@ -325,7 +325,8 @@ for evaluation in verdicts rounded-score partial-verdict integer-zero integer-on
     ); then test_pass; else test_fail "valid $evaluation was rejected or used the wrong score"; fi
 done
 
-for consumer_case in integer-zero markdown-zero verdict-zero negated-verdict ambiguous-verdict mixed-negated mixed-ambiguous contradictory-score scored-incomplete-verdict incomplete-verdict duplicate-verdict wrong-verdict complete-verdict duplicate-score malformed-first-score signed-zero retry-score score-write-failure report-write-failure report-state-failure report-success; do
+for consumer_case in integer-zero markdown-zero verdict-zero negated-verdict ambiguous-verdict mixed-negated mixed-ambiguous contradictory-score scored-incomplete-verdict incomplete-verdict duplicate-verdict wrong-verdict complete-verdict duplicate-score malformed-first-score signed-zero retry-score score-write-failure report-write-failure report-state-failure report-session-missing report-session-empty \
+                     report-session-mismatched report-success; do
     test_case "factory passes validated $consumer_case to the real satisfaction consumer"
     if (
         source "$PROJECT_ROOT/scripts/lib/factory-spec.sh"
@@ -339,7 +340,8 @@ for consumer_case in integer-zero markdown-zero verdict-zero negated-verdict amb
         parse_factory_spec() {
             cp -- "$1" "$2/spec.md" || return 1
             if [[ "$consumer_case" == report-* ]]; then
-                printf '%s\n' '{"status":"running","started_at":"2026-01-01T00:00:00Z"}' > "$2/session.json"
+                jq -n --arg run_id "${2##*/}" \
+                    '{$run_id, status:"initialized", started_at:"2026-01-01T00:00:00Z"}' > "$2/session.json"
             fi
             echo 0.85
         }
@@ -356,7 +358,16 @@ for consumer_case in integer-zero markdown-zero verdict-zero negated-verdict amb
                 report-state-failure) mkdir "$2/session.json.tmp" ;;
             esac
         }
-        embrace_full_workflow() { :; }
+        embrace_full_workflow() {
+            case "$consumer_case" in
+                report-session-missing) rm -- "$run_dir/session.json" ;;
+                report-session-empty) : > "$run_dir/session.json" ;;
+                report-session-mismatched)
+                    printf '%s\n' '{"run_id":"another-run","status":"initialized","started_at":"2026-01-01T00:00:00Z"}' \
+                        > "$run_dir/session.json"
+                    ;;
+            esac
+        }
         if [[ "$consumer_case" != report-* ]]; then
             generate_factory_report() { touch reported; }
         fi
@@ -404,9 +415,20 @@ for consumer_case in integer-zero markdown-zero verdict-zero negated-verdict amb
                 [[ "$rc" == 0 && -f "$run_dir/factory-report.md" ]] &&
                     jq -e '.status == "completed" and .verdict == "PASS" and .composite_score == 1' "$run_dir/session.json" >/dev/null &&
                     grep -Fq 'FACTORY COMPLETE' output
+            elif [[ "$consumer_case" == report-session-* ]]; then
+                [[ "$rc" != 0 && ! -e "$run_dir/factory-report.md" ]] &&
+                    ! grep -Fq 'FACTORY COMPLETE' output &&
+                    ! grep -q '^FACTORY_RUN_DIR=' output || exit 1
+                case "$consumer_case" in
+                    report-session-missing) [[ ! -e "$run_dir/session.json" ]] ;;
+                    report-session-empty) [[ -f "$run_dir/session.json" && ! -s "$run_dir/session.json" ]] ;;
+                    report-session-mismatched)
+                        jq -e '.run_id == "another-run" and .status == "initialized"' "$run_dir/session.json" >/dev/null
+                        ;;
+                esac
             else
                 [[ "$rc" != 0 ]] &&
-                    jq -e '.status == "running"' "$run_dir/session.json" >/dev/null &&
+                    jq -e '.status == "initialized"' "$run_dir/session.json" >/dev/null &&
                     ! grep -Fq 'FACTORY COMPLETE' output &&
                     ! grep -q '^FACTORY_RUN_DIR=' output &&
                     ! grep -Fq "Report: $run_dir/factory-report.md" output
