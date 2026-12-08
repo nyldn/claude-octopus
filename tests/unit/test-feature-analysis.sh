@@ -28,6 +28,10 @@ else
 fi
 test_case "confined root crosses an execute-only ancestor"
 # Hosted CI temp dirs are readable, so build the 0711-style ancestor explicitly.
+# Without O_PATH (macOS) the helper keeps O_RDONLY, which cannot cross it.
+if ! python3 -I -c 'import os; os.O_PATH' 2>/dev/null; then
+    test_skip "os.O_PATH is unavailable on this platform"
+else
 traverse_tmp="$(mktemp -d)"
 mkdir -p "$traverse_tmp/outer/project"
 chmod 0111 "$traverse_tmp/outer"
@@ -49,4 +53,5 @@ else
 fi
 chmod 0755 "$traverse_tmp/outer"
 rm -rf "$traverse_tmp"
+fi
 test_summary
