@@ -330,8 +330,10 @@ def sync_main_readme(text: str, facts: dict[str, object]) -> str:
         f"and final judgment; {codex} is the independent implementation/review peer; "
         f"{sonnet} is the standard Claude seat; Fable 5.1 remains an opt-in judgment "
         "escalation. Existing model pins and provider configuration still win, except "
-        "that saved Codex settings and `--session` pins on the retiring GPT-5.6 Sol or "
-        "Terra move to GPT-6.2 Sol (Codex CLI 0.171.0+) or GPT-6.1 Terra. "
+        "that retired Codex IDs, including GPT-5.6 Sol and Terra, in saved "
+        "`providers.json` Codex model slots and `--session` overrides move to current "
+        "models (GPT-6.2 Sol needs Codex CLI 0.171.0+). Environment pins and role, "
+        "phase and tier routes are not changed; `/octo:model-config` lists the fields. "
         "See [the routing strategy](docs/MODEL-ROUTING-STRATEGY.md)."
     )
     text = replace_marker_block(
