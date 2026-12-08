@@ -65,14 +65,13 @@ ${line}"
         fi
     done
 
-    # Calculate holdout count (minimum 1 if there are scenarios, max 20%)
+    # Round the requested ratio while keeping at least one scenario in each partition.
     local holdout_count
     holdout_count=$(echo "$total $holdout_ratio" | awk '{printf "%d", $1 * $2 + 0.5}')
-    if [[ $holdout_count -lt 1 && $total -gt 1 ]]; then
+    if [[ $holdout_count -lt 1 ]]; then
         holdout_count=1
-    fi
-    if [[ $holdout_count -ge $total ]]; then
-        holdout_count=$(( total > 1 ? 1 : 0 ))
+    elif [[ $holdout_count -ge $total ]]; then
+        holdout_count=$(( total - 1 ))
     fi
 
     local visible_count=$(( total - holdout_count ))
