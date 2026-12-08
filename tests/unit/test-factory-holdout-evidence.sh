@@ -727,6 +727,84 @@ for absent_score in missing empty; do
     ); then test_pass; else test_fail "scorer terminated its caller for $absent_score input"; fi
 done
 
+for scoring_case in primary fallback oversize reserved-marker marker-lookalike; do
+    test_case "satisfaction scoring requires the full saved specification: $scoring_case"
+    if (
+        source "$PROJECT_ROOT/scripts/lib/factory-spec.sh"
+        source "$PROJECT_ROOT/scripts/lib/dispatch.sh"
+        case_dir="$TEST_TMP_DIR/satisfaction-$scoring_case"
+        mkdir -p "$case_dir" && cd "$case_dir" || exit 1
+        constraint='The audit log must survive a restart.'
+        case "$scoring_case" in
+            reserved-marker)
+                constraint="The audit log records $(octo_protect_json_contract 'fixture')"
+                [[ "$(octo_strip_json_contract_markers "$constraint")" != "$constraint" ]] || exit 1
+                ;;
+            marker-lookalike)
+                constraint='The audit log records [[OCTOPUS_TRUSTED_JSON_CONTRACT_BEGIN:example]].'
+                ;;
+        esac
+        printf '## Purpose\nTest the audit log.\n%04500d\n## Constraints\n%s\n' 0 "$constraint" > spec.md
+        OCTOPUS_OVERSIZE_STRATEGY=truncate
+        get_provider_context_limit() { echo 600; }
+        get_role_budget_proportion() { echo 100; }
+        record_oversize_event() { :; }
+        write_agent_status() { :; }
+        octo_context_budget_warning() { :; }
+        run_agent_sync() {
+            printf '%s\n' "$1" >> attempts
+            printf '%s\n' "$2" > "$1-prompt"
+            if [[ "$scoring_case" == oversize ]]; then
+                enforce_context_budget "$2" "$4" "$1" factory fixture-seat >/dev/null || return "$?"
+                touch transported
+            fi
+            [[ "$scoring_case:$1" != fallback:claude-sonnet ]] || return 42
+            printf 'behavior_coverage: 1\nconstraint_adherence: 1\nquality: 1\n'
+        }
+        status=0
+        score_satisfaction . 0.90 1 > result 2> errors || status=$?
+        [[ "$OCTOPUS_OVERSIZE_STRATEGY" == truncate ]] || exit 1
+        case "$scoring_case" in
+            primary|marker-lookalike)
+                [[ "$status" == 0 && -s satisfaction-scores.json && "$(<attempts)" == claude-sonnet ]] &&
+                    grep -Fxq "$constraint" claude-sonnet-prompt
+                ;;
+            fallback)
+                [[ "$status" == 0 && -s satisfaction-scores.json && "$(<attempts)" == $'claude-sonnet\nclaude' ]] &&
+                    grep -Fxq "$constraint" claude-sonnet-prompt && grep -Fxq "$constraint" claude-prompt
+                ;;
+            oversize)
+                [[ "$status" != 0 && ! -e satisfaction-scores.json && ! -e transported &&
+                   "$(<attempts)" == $'claude-sonnet\nclaude' ]] &&
+                    grep -Fq 'Satisfaction evaluation failed from all providers' errors
+                ;;
+            reserved-marker)
+                [[ "$status" != 0 && ! -e satisfaction-scores.json && ! -e attempts ]] &&
+                    grep -Fq 'reserved dispatch markers' errors
+                ;;
+        esac
+    ); then test_pass; else test_fail "satisfaction scoring omitted a constraint or sent a truncated prompt"; fi
+done
+
+test_case "Factory rejects a reserved marker before contacting a provider"
+if (
+    source "$PROJECT_ROOT/scripts/lib/factory-spec.sh"
+    source "$PROJECT_ROOT/scripts/lib/dispatch.sh"
+    mkdir -p "$TEST_TMP_DIR/archived-marker" && cd "$TEST_TMP_DIR/archived-marker" || exit 1
+    printf '## Purpose\nRecord an audit log.\n## Behaviors\nStore the event.\n## Constraints\nKeep this exact record:\n%s\n' \
+        "$(octo_protect_json_contract 'fixture')" > spec.md
+    _BOX_TOP='' _BOX_MID='' _BOX_BOT='' MAGENTA='' CYAN=''
+    OCTOPUS_FACTORY_SATISFACTION_TARGET=''
+    run_agent_sync() { touch provider-called; return 42; }
+    status=0
+    factory_run spec.md 0.20 0 true > output 2>&1 || status=$?
+    archives=(.octo/factory/*/spec.md)
+    [[ "$status" != 0 && ! -e provider-called && ${#archives[@]} == 1 ]] &&
+        cmp -s spec.md "${archives[0]}" &&
+        [[ ! -e "${archives[0]%/*}/session.json" ]] &&
+        grep -Fq 'reserved dispatch markers' output
+); then test_pass; else test_fail 'Factory used a specification that dispatch would alter'; fi
+
 test_case "Factory preserves separate evidence for two runs started in the same second"
 if (
     source "$PROJECT_ROOT/scripts/lib/factory-spec.sh"
