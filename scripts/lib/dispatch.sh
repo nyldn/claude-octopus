@@ -1586,7 +1586,10 @@ enforce_context_budget() {
     local estimated_tokens summary_trigger_budget strategy admission_limit
     estimated_tokens="$(octo_estimate_prompt_tokens "$prompt")"
     strategy="${OCTOPUS_OVERSIZE_STRATEGY:-summarize}"
-    [[ "$judge" == true ]] && strategy=fail
+    # Factory requires complete input without changing Embrace's review policy.
+    if [[ "$judge" == true || "${OCTOPUS_FACTORY_MODE:-false}" == true ]]; then
+        strategy=fail
+    fi
     admission_limit="$budget"
     summary_trigger_budget="$budget"
     if [[ "$strategy" == "summarize" ]]; then

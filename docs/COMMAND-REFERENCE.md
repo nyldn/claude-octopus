@@ -1087,11 +1087,16 @@ stops before parsing the spec if it cannot create the directory. It records
 startup evidence before scoring and stops if it cannot write that evidence.
 Scoring, scenario generation and implementation use the saved specification.
 Edits to the original file take effect on the next run.
+Scenario generation sends the complete saved specification to each provider
+that can fit its prompt. If no provider can generate scenarios, Factory stops
+before implementation.
 Satisfaction scoring stops if the saved specification is missing, unreadable
 or blank, including on retries.
-Specification scoring requires a successful evaluator and one score from 0 to
-1 for each of the 12 specification dimensions. Factory rejects incomplete or
-invalid scorecards and stops if it cannot save a valid scorecard.
+Specification quality scoring sends the complete saved spec to the evaluator.
+Factory skips an evaluator whose context budget cannot fit the full prompt.
+Scoring requires a successful evaluator and one score from 0 to 1 for each of
+the 12 specification dimensions. Factory rejects incomplete or invalid
+scorecards and stops if it cannot save a valid scorecard.
 
 Factory requires at least two structured scenarios with usable bodies before
 implementation, including an independent holdout. Use headings such as
@@ -1101,10 +1106,14 @@ heading starts at the beginning of a line with exactly three hashes and one
 space before `Scenario`. Factory also rejects level-two scenario headings.
 Factory includes the full visible scenario split when building the initial
 implementation prompt. It stops before implementation dispatch if the visible
-split exceeds 8,000 characters. Provider context limits still apply to the
-combined prompt, and the configured truncation strategy can shorten it. If
-Factory retries after a holdout score below the satisfaction target, the
-remediation prompt uses excerpts from the spec and failing holdout results.
+split exceeds 8,000 characters. The Embrace prompt contains the complete
+saved specification and the visible scenarios. Factory retries after a `FAIL`
+verdict on the weighted satisfaction score, within the configured retry limit.
+The retry passes the complete specification and an excerpt from the holdout
+results into Embrace. For both runs, the YAML runtime builds implementation
+requests from up to 8,000 bytes of the preceding Define output. Octopus checks
+each prepared provider prompt against its context budget and skips that dispatch
+if the prompt is too large.
 Failed providers cannot supply scenario evidence. Implementation, evaluation,
 and evidence-write failures stop the run. Holdouts with multiple scenarios
 require one verdict per scenario. Scenario text can quote the empty-holdout

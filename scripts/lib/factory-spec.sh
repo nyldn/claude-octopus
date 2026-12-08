@@ -190,7 +190,7 @@ generate_factory_scenarios() {
 
 Given this NLSpec:
 ---
-${spec_content:0:6000}
+${spec_content}
 ---
 
 Generate 10-20 test scenarios that cover:
@@ -213,9 +213,9 @@ Generate scenarios that are specific enough to evaluate against an implementatio
 
     local scenarios=""
 
-    # Multi-provider scenario generation for diversity
+    # Generate scenarios from the complete spec or skip providers that cannot fit it.
     local provider_scenarios
-    provider_scenarios=$(run_agent_sync "codex" "$scenario_prompt" 120 "qa-engineer" "factory" 2>/dev/null) || provider_scenarios=""
+    provider_scenarios=$(OCTOPUS_OVERSIZE_STRATEGY=fail run_agent_sync "codex" "$scenario_prompt" 120 "qa-engineer" "factory" 2>/dev/null) || provider_scenarios=""
 
     if [[ "$provider_scenarios" == *[![:space:]]* ]]; then
         scenarios="$provider_scenarios"
@@ -223,7 +223,7 @@ Generate scenarios that are specific enough to evaluate against an implementatio
 
     # Fallback/supplement with second provider
     local supplemental
-    supplemental=$(run_agent_sync "agy" "$scenario_prompt" 120 "qa-engineer" "factory" 2>/dev/null) || supplemental=""
+    supplemental=$(OCTOPUS_OVERSIZE_STRATEGY=fail run_agent_sync "agy" "$scenario_prompt" 120 "qa-engineer" "factory" 2>/dev/null) || supplemental=""
 
     if [[ "$supplemental" == *[![:space:]]* && -n "$scenarios" ]]; then
         # Merge unique scenarios from supplemental
@@ -239,7 +239,7 @@ ${supplemental}"
     # Fallback to Claude if both external providers failed
     if [[ -z "$scenarios" ]]; then
         log WARN "External providers unavailable for scenario generation, using Claude"
-        scenarios=$(run_agent_sync "claude" "$scenario_prompt" "${TIMEOUT:-300}" "qa-engineer" "factory" 2>/dev/null) || scenarios=""
+        scenarios=$(OCTOPUS_OVERSIZE_STRATEGY=fail run_agent_sync "claude" "$scenario_prompt" "${TIMEOUT:-300}" "qa-engineer" "factory" 2>/dev/null) || scenarios=""
     fi
 
     if [[ "$scenarios" != *[![:space:]]* ]]; then
@@ -339,12 +339,15 @@ score_nlspec_quality() {
     fi
 
     local spec_content
-    spec_content=$(head -500 "$spec_path")
+    if ! spec_content=$(<"$spec_path"); then
+        log ERROR "Could not read the specification for NQS scoring: $spec_path"
+        return 1
+    fi
 
     local nqs_prompt="You are a specification quality analyst. Score this NLSpec on 12 dimensions (0.0-1.0 each).
 
 ## Specification
-${spec_content:0:6000}
+${spec_content}
 
 ## Scoring Dimensions (score each 0.0-1.0)
 1. completeness — All required sections present and substantive
@@ -368,7 +371,7 @@ ${spec_content:0:6000}
     local nqs_result provider dispatch_status
     for provider in claude-sonnet agy; do
         dispatch_status=0
-        nqs_result=$(run_agent_sync "$provider" "$nqs_prompt" 120 "spec-quality-analyst" "factory" 2>/dev/null) || dispatch_status=$?
+        nqs_result=$(OCTOPUS_OVERSIZE_STRATEGY=fail run_agent_sync "$provider" "$nqs_prompt" 120 "spec-quality-analyst" "factory" 2>/dev/null) || dispatch_status=$?
         [[ -z "$nqs_result" ]] || break
     done
 

@@ -2,6 +2,32 @@
 
 ## [Unreleased]
 
+## [11.32.13] - 2026-12-07
+
+### Fixed
+
+- Factory includes the complete saved specification in the Embrace prompt
+  for remediation after a `FAIL` satisfaction verdict. Prompt admission rejects
+  provider requests that exceed their context budget.
+  ([#1573](https://github.com/nyldn/claude-octopus/pull/1573))
+- Factory generates test scenarios from the complete saved specification so
+  requirements near the end can be covered.
+  ([#1575](https://github.com/nyldn/claude-octopus/pull/1575))
+- Factory builds the initial Embrace prompt with the complete saved
+  specification and visible scenarios. Factory dispatches reject prompts
+  that exceed the selected provider's context budget.
+  ([#1577](https://github.com/nyldn/claude-octopus/pull/1577))
+- Factory scores specification quality using the full saved specification.
+  It skips evaluators that cannot fit the full prompt and stops if it cannot
+  obtain a valid scorecard.
+  ([#1578](https://github.com/nyldn/claude-octopus/pull/1578))
+
+The YAML runtime still builds implementation requests from up to 8,000 bytes
+of preceding Define output for both initial runs and remediation.
+
+These fixes address parts of
+[#1304](https://github.com/nyldn/claude-octopus/issues/1304).
+
 ## [11.32.12] - 2026-12-07
 
 ### Fixed
