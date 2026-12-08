@@ -13,6 +13,7 @@ cat > "$TEST_TMP_DIR/plugin/scripts/orchestrate.sh" <<'STUB'
 printf '%s\n' invoked >> "$FACTORY_TEST_DISPATCH.count"
 printf '%s\n' "$@" > "$FACTORY_TEST_DISPATCH"
 printf '%s\n' "${OCTOPUS_FACTORY_SHOW_EVIDENCE:-}" > "$FACTORY_TEST_DISPATCH.evidence"
+printf '%s\n' "${OCTOPUS_FACTORY_SATISFACTION_TARGET:-}" > "$FACTORY_TEST_DISPATCH.target"
 STUB
 printf '#!/usr/bin/env bash\nexit 0\n' > "$TEST_TMP_DIR/bin/codex"
 chmod +x "$TEST_TMP_DIR/plugin/scripts/orchestrate.sh" "$TEST_TMP_DIR/bin/codex"
@@ -40,9 +41,11 @@ for surface in .claude/skills/skill-factory/SKILL.md skills/skill-factory/SKILL.
         ' "$PROJECT_ROOT/$surface" > "$recipe"
         for approval in decline '' skip approve approve-ci; do
             test_case "$surface $operation with approval '${approval:-missing}'"
-            rm -f "$FACTORY_TEST_DISPATCH" "$FACTORY_TEST_DISPATCH.count" "$FACTORY_TEST_DISPATCH.evidence"
+            rm -f "$FACTORY_TEST_DISPATCH" "$FACTORY_TEST_DISPATCH.count" "$FACTORY_TEST_DISPATCH.evidence" "$FACTORY_TEST_DISPATCH.target"
             rc=0
-            FACTORY_COST_APPROVAL="$approval" bash -e "$recipe" > output 2>&1 || rc=$?
+            custom_target=''
+            [[ "$operation:$approval" != factory:approve-ci ]] || custom_target=0.97
+            FACTORY_CUSTOM_SATISFACTION_TARGET="$custom_target" FACTORY_COST_APPROVAL="$approval" bash -e "$recipe" > output 2>&1 || rc=$?
             case "$approval" in
                 approve|approve-ci)
                     expected_ci=false
@@ -58,10 +61,11 @@ for surface in .claude/skills/skill-factory/SKILL.md skills/skill-factory/SKILL.
                           "$(cat "$FACTORY_TEST_DISPATCH.count")" == invoked &&
                           "$(head -n 1 "$FACTORY_TEST_DISPATCH")" == "$operation" &&
                           "$actual_ci" == "$expected_ci" &&
-                          "$actual_evidence" == "$expected_evidence" ]]; then
+                          "$actual_evidence" == "$expected_evidence" &&
+                          "$(cat "$FACTORY_TEST_DISPATCH.target")" == "$custom_target" ]]; then
                         test_pass
                     else
-                        test_fail "expected one approved $operation dispatch and the matching CI flag and evidence setting"
+                        test_fail "expected one approved $operation dispatch and the matching CI flag, evidence setting and satisfaction target"
                     fi
                     ;;
                 *)

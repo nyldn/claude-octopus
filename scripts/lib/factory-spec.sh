@@ -80,19 +80,39 @@ _factory_spec_dispatch_is_lossless() {
 _factory_spec_target_field() {
     awk '
     {
-        line = $0
-        sub(/^[[:blank:]]+/, "", line)
+        match($0, /^[[:blank:]]*/)
+        indent = RLENGTH
+        line = substr($0, indent + 1)
+        if (line != "" && indent < list_indent) {
+            list_indent = 0
+        }
+        if (fence != "" && line != "" && indent < fence_indent) {
+            fence = ""
+        }
     }
-    match(line, /^(```+|~~~+)/) {
-        marker = substr(line, 1, RLENGTH)
-        if (fence == "") {
-            fence = marker
-        } else if (index(marker, fence) == 1 && substr(line, RLENGTH + 1) ~ /^[[:space:]]*$/) {
+    fence != "" {
+        if (indent >= fence_indent && indent - fence_indent <= 3 &&
+            match(line, /^(```+|~~~+)/) && index(substr(line, 1, RLENGTH), fence) == 1 &&
+            substr(line, RLENGTH + 1) ~ /^[[:space:]]*$/) {
             fence = ""
         }
         next
     }
-    fence != "" { next }
+    indent - list_indent >= 4 || $0 ~ /^[ ]*\t/ { next }
+    match(line, /^([-+*]|[0-9]+[.)])[[:blank:]]+/) {
+        list_indent = indent + RLENGTH
+        item = substr(line, RLENGTH + 1)
+        if (match(item, /^(```+|~~~+)/)) {
+            fence = substr(item, 1, RLENGTH)
+            fence_indent = list_indent
+            next
+        }
+    }
+    match(line, /^(```+|~~~+)/) {
+        fence = substr(line, 1, RLENGTH)
+        fence_indent = list_indent
+        next
+    }
     match(line, /^#+[[:blank:]]+/) {
         heading = tolower(substr(line, RLENGTH + 1))
         sub(/[[:blank:]]+#+[[:space:]]*$/, "", heading)
