@@ -35,6 +35,7 @@ log() { :; }
 
 # shellcheck source=/dev/null
 source "$YAML_LIB"
+source "$PROJECT_ROOT/scripts/lib/factory-spec.sh"
 
 # Force the awk fallback paths even when yq is installed on the host: the
 # machines this bug bit had no yq, and the fallback must stand on its own.
@@ -647,7 +648,7 @@ else
     test_pass
 fi
 
-for factory_case in initial remediation ordinary; do
+for factory_case in initial remediation ordinary reserved-initial reserved-remediation; do
     test_case "YAML Embrace preserves Factory implementation input on all routes ($factory_case)"
     if (
         export HOME="$TEST_TMP_DIR/home-$factory_case"
@@ -665,16 +666,29 @@ for factory_case in initial remediation ordinary; do
         define_output="for grasp-tg-$factory_case-0"
         tail_requirement='The audit log must survive a restart.'
         case "$factory_case" in
-            initial) heading='## Test Scenarios to Satisfy' ;;
-            remediation) heading='## Holdout Failures to Fix' ;;
+            initial|reserved-initial) heading='## Test Scenarios to Satisfy' ;;
+            remediation|reserved-remediation) heading='## Holdout Failures to Fix' ;;
             ordinary)
                 heading='Ordinary input'
                 OCTOPUS_FACTORY_MODE=false
                 ;;
         esac
         prompt=$(printf '## Factory specification\n%09000d\n%s\n%s\n' 0 "$heading" "$tail_requirement")
+        if [[ "$factory_case" == reserved-* ]]; then
+            source "$PROJECT_ROOT/scripts/lib/json-contract.sh"
+            fixture=$(octo_protect_json_contract 'Fixture text') || exit 1
+            prompt=$(printf '%s\n%s' "$prompt" "$fixture")
+        fi
         observation='Prior-session observation found outside the Factory spec.'
         workflow_prompt=$(printf '%s\n\n%s' "$prompt" "$observation")
+        if [[ "$factory_case" == reserved-* ]]; then
+            log() { printf '%s\n' "$*" >&2; }
+            run_yaml_workflow embrace "$workflow_prompt" "tg-$factory_case" "$prompt" \
+                > /dev/null 2> "$TEST_TMP_DIR/factory-$factory_case.err" && exit 1
+            [[ ! -e "$TEST_TMP_DIR/prompt-probe-tg-$factory_case-0.txt" ]] &&
+                grep -Fq 'reserved dispatch markers' "$TEST_TMP_DIR/factory-$factory_case.err"
+            exit $?
+        fi
         result=$(run_yaml_workflow embrace "$workflow_prompt" "tg-$factory_case" "$prompt" 2>/dev/null) || exit 1
         [[ "$result" == "$RESULTS_DIR/ink-synthesis-tg-$factory_case.md" && -f "$result" ]] || exit 1
         grep -Fq -- "$observation" "$TEST_TMP_DIR/prompt-probe-tg-$factory_case-0.txt" || exit 1

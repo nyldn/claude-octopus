@@ -661,6 +661,12 @@ run_yaml_workflow() {
     local task_group="${3:-$(date +%s)}"
     local original_prompt="${4-$prompt}"
 
+    if [[ "${OCTOPUS_FACTORY_MODE:-false}" == true ]] &&
+        ! _factory_spec_dispatch_is_lossless "$original_prompt"; then
+        log ERROR "Factory implementation input contains reserved dispatch markers"
+        return 1
+    fi
+
     local yaml_file="${PLUGIN_DIR}/config/workflows/${workflow_name}.yaml"
 
     # Parse and validate
