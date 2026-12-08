@@ -400,8 +400,7 @@ cmd_react() {
         attempt_id=$(jq -r '.attempt_id // empty' <<< "$agent_json")
     fi
     [[ $# -lt 3 || "$attempt_id" == "$3" ]] || return 0
-    local -a attempt_guard=()
-    [[ -z "$attempt_id" ]] || attempt_guard=(--if-attempt "$attempt_id")
+    local -a attempt_guard=(--if-attempt "$attempt_id")
 
     # Check retry count
     local retry_count

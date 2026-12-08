@@ -1197,7 +1197,7 @@ case "$1:$2:$5" in
 esac
 INERTGH
 chmod +x "$reaction_bin/gh"
-for reaction_case in ci-fetch review-state review-fetch active-ci active-review replace-merge replace-review replace-ci-fetch; do
+for reaction_case in ci-fetch review-state review-fetch active-ci active-review replace-merge replace-review replace-ci-fetch legacy-replace-ci-fetch; do
     test_case "Reactions updates only the originating active attempt ($reaction_case)"
     if (
         export HOME="$TEST_TMP_DIR/reaction-home-$reaction_case"
@@ -1208,19 +1208,25 @@ for reaction_case in ci-fetch review-state review-fetch active-ci active-review 
         expected_status=done
         expected_retries=0
         expected_attempt=first-attempt
+        attempt=first-attempt
+        stub_case="$reaction_case"
         if [[ "$reaction_case" == ci-fetch || "$reaction_case" == active-ci ||
-              "$reaction_case" == replace-ci-fetch ]]; then ci=fail; fi
+              "$reaction_case" == *replace-ci-fetch ]]; then ci=fail; fi
         if [[ "$reaction_case" == active-* ]]; then
             expected_status=retrying
             expected_retries=1
         fi
-        if [[ "$reaction_case" == replace-* ]]; then
+        if [[ "$reaction_case" == *replace-* ]]; then
             expected_status=running
             expected_attempt=new-attempt
         fi
-        OCTOPUS_REGISTRY_ATTEMPT_ID=first-attempt "$FIXTURE_AGENT_REGISTRY" register reaction-fixture fixture-branch >/dev/null &&
+        if [[ "$reaction_case" == legacy-replace-ci-fetch ]]; then
+            attempt=
+            stub_case=replace-ci-fetch
+        fi
+        OCTOPUS_REGISTRY_ATTEMPT_ID="$attempt" "$FIXTURE_AGENT_REGISTRY" register reaction-fixture fixture-branch >/dev/null &&
         "$FIXTURE_AGENT_REGISTRY" update reaction-fixture --pr 42 --ci "$ci" >/dev/null &&
-        REACTION_CASE="$reaction_case" PATH="$reaction_bin:$PATH" \
+        REACTION_CASE="$stub_case" PATH="$reaction_bin:$PATH" \
             bash "$PROJECT_ROOT/scripts/reactions.sh" check reaction-fixture >/dev/null &&
         "$FIXTURE_AGENT_REGISTRY" get reaction-fixture |
             jq -e --arg status "$expected_status" --argjson retries "$expected_retries" --arg attempt "$expected_attempt" \
