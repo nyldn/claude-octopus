@@ -96,12 +96,14 @@ fi
 
 # ── execute_workflow_phase behavior (stubbed spawns) ─────────────────────────
 
-TEST_TMP_DIR="/tmp/octopus-tests-$$"
+TEST_TMP_DIR=$(mktemp -d "${TMPDIR:-/tmp}/octopus-yaml-runtime.XXXXXXXX") || exit 1
 trap 'rm -rf "$TEST_TMP_DIR"' EXIT INT TERM
+# The real YAML runner writes phase state under HOME, even with inert workers.
+export HOME="$TEST_TMP_DIR/home"
 RESULTS_DIR="$TEST_TMP_DIR/results"
 WORKSPACE_DIR="$TEST_TMP_DIR/workspace"
 PLUGIN_DIR="$PROJECT_ROOT"
-mkdir -p "$RESULTS_DIR" "$WORKSPACE_DIR/.octo/agents"
+mkdir -p "$HOME" "$RESULTS_DIR" "$WORKSPACE_DIR/.octo/agents" || exit 1
 
 CYAN="" GREEN="" MAGENTA="" NC="" _BOX_TOP="" _BOX_BOT=""
 OCTOPUS_CONVERGENCE_ENABLED=false
