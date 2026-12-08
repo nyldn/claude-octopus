@@ -1087,11 +1087,15 @@ stops before parsing the spec if it cannot create the directory. It records
 startup evidence before scoring and stops if it cannot write that evidence.
 Scoring, scenario generation and implementation use the saved specification.
 Edits to the original file take effect on the next run.
+Factory stops before contacting providers if the saved specification contains
+reserved dispatch markers.
 Scenario generation sends the complete saved specification to each provider
 that can fit its prompt. If no provider can generate scenarios, Factory stops
 before implementation.
-Satisfaction scoring stops if the saved specification is missing, unreadable
-or blank, including on retries.
+Satisfaction scoring requires the complete saved specification, including on
+retries. It stops if the specification is missing, unreadable, blank or contains
+reserved dispatch markers. It skips evaluators that cannot fit the full prompt
+and stops if none can score it.
 Specification quality scoring sends the complete saved spec to the evaluator.
 Factory skips an evaluator whose context budget cannot fit the full prompt.
 Scoring requires a successful evaluator and one score from 0 to 1 for each of

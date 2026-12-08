@@ -68,6 +68,13 @@ MATEOF
     echo "${level}|${sections}|${json}"
 }
 
+_factory_spec_dispatch_is_lossless() {
+    local spec_content="$1" provider_spec
+    [[ "$spec_content" == *'[[OCTOPUS_TRUSTED_JSON_CONTRACT_'* ]] || return 0
+    provider_spec=$(octo_strip_json_contract_markers "$spec_content") || return 1
+    [[ "$provider_spec" == "$spec_content" ]]
+}
+
 parse_factory_spec() {
     local spec_path="$1"
     local run_dir="$2"
@@ -112,6 +119,10 @@ parse_factory_spec() {
 
     local spec_content
     spec_content=$(<"$archived_spec") || return 1
+    if ! _factory_spec_dispatch_is_lossless "$spec_content"; then
+        log ERROR "Cannot run Factory with reserved dispatch markers in the saved specification"
+        return 1
+    fi
 
     # Extract satisfaction target from spec (format: "Satisfaction Target: 0.90" or similar)
     local satisfaction_target
@@ -455,12 +466,16 @@ score_satisfaction() {
         log ERROR "Cannot evaluate satisfaction without the saved Factory specification: $archived_spec"
         return 1
     fi
+    if ! _factory_spec_dispatch_is_lossless "$spec_content"; then
+        log ERROR "Cannot evaluate satisfaction with reserved dispatch markers in the saved Factory specification"
+        return 1
+    fi
 
     # Multi-provider satisfaction scoring
     local scoring_prompt="You are evaluating whether an implementation satisfies its original specification.
 
 ## Original Specification
-${spec_content:0:4000}
+${spec_content}
 
 ## Scoring Dimensions (rate each 0.00-1.00)
 
@@ -478,7 +493,8 @@ justification: <2-3 sentences>"
 
     local scoring_result="" evaluator
     for evaluator in claude-sonnet claude; do
-        if scoring_result=$(run_agent_sync "$evaluator" "$scoring_prompt" 120 "evaluator" "factory" 2>/dev/null) && [[ "$scoring_result" == *[![:space:]]* ]]; then
+        if scoring_result=$(OCTOPUS_OVERSIZE_STRATEGY=fail run_agent_sync "$evaluator" "$scoring_prompt" 120 "evaluator" "factory" 2>/dev/null) &&
+           [[ "$scoring_result" == *[![:space:]]* ]]; then
             break
         fi
         scoring_result=""
