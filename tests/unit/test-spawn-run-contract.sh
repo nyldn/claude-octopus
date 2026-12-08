@@ -601,6 +601,31 @@ for tmux_mode in false true; do
     fi
 done
 
+for budget_record in recorded write-failed; do
+    test_case "Factory budget rejection reports a refusal only after recording the terminal seat ($budget_record)"
+    if (
+        export OCTOPUS_FACTORY_MODE=true
+        CODEX_SUBAGENT_PREAMBLE=""
+        task="factory-budget-$budget_record"
+        enforce_context_budget() { return 78; }
+        if [[ "$budget_record" == write-failed ]]; then
+            octo_run_contract_finish_background() { return 74; }
+        fi
+        rc=0
+        pid=$(spawn_agent_capture_pid codex 'Inert Factory input' "$task" implementer tangle 2>/dev/null) || rc=$?
+        [[ -z "$pid" && ! -e "$RESULTS_DIR/codex-$task.md" ]] || exit 1
+        if [[ "$budget_record" == recorded ]]; then
+            [[ "$rc" == 75 && "$(run_contract_latest_transition "spawn-$task")" == failed ]]
+        else
+            [[ "$rc" == 1 && "$(run_contract_latest_transition "spawn-$task")" == planned ]]
+        fi
+    ); then
+        test_pass
+    else
+        test_fail "Factory budget refusal did not match the recorded launch outcome"
+    fi
+done
+
 for refusal in circuit quota; do
     test_case "Tangle stops when recording a $refusal refusal fails"
     if run_tangle_spawn_retry_fixture false "$refusal" false 2>"$TEST_TMP_DIR/tangle-contract-false-$refusal-false.log"; then

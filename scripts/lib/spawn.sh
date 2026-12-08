@@ -1237,11 +1237,16 @@ ${heuristic_ctx}"
     local tokens_in _budget_original_chars _budget_final_chars _budget_compression
     _budget_original_chars=${#enhanced_prompt}
     tokens_in=$(( _budget_original_chars / 4 ))
-    enhanced_prompt=$(enforce_context_budget "$enhanced_prompt" "${role:-}" "$agent_type" "${phase:-}" "$_contract_seat_id")
-    local _budget_rc=$?
+    local _budget_rc=0
+    enhanced_prompt=$(enforce_context_budget "$enhanced_prompt" "${role:-}" "$agent_type" "${phase:-}" "$_contract_seat_id") || _budget_rc=$?
     if [[ $_budget_rc -ne 0 ]]; then
-        octo_spawn_contract_finish "$_contract_seat_id" failed "" "" \
-            "Prompt exceeded context budget" "$_budget_rc" "" >/dev/null 2>&1 || true
+        if ! octo_spawn_contract_finish "$_contract_seat_id" failed "" "" \
+            "Prompt exceeded context budget" "$_budget_rc" "" >/dev/null 2>&1; then
+            log ERROR "Unable to persist context budget rejection for background task $task_id"
+        elif [[ "$report_prelaunch_refusal" == true && "$_budget_rc" -eq 78 &&
+            "${OCTOPUS_FACTORY_MODE:-false}" == true ]]; then
+            printf '%s\n' 'octopus: refused before worker launch'
+        fi
         type write_agent_status >/dev/null 2>&1 && write_agent_status "$agent_type" "failed" "$tokens_in" 0 "Prompt exceeded context budget" 0 "" "${role:-}" "$_contract_seat_id" || true
         return "$_budget_rc"
     fi
@@ -2618,7 +2623,7 @@ spawn_agent_capture_pid() {
         cat "$err_file" >&2 2>/dev/null || true
         # Only the launcher's explicit, finished refusal permits replacement.
         # Other exit codes and an expired PID wait leave launch state unknown.
-        if [[ "$phase" == tangle && "$wrapper_status" -eq 1 ]] &&
+        if [[ "$phase" == tangle && ( "$wrapper_status" -eq 1 || "$wrapper_status" -eq 78 ) ]] &&
            grep -Fxq 'octopus: refused before worker launch' "$pid_file"; then
             rm -f "$pid_file" "$err_file"
             return 75

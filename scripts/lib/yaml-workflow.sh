@@ -326,7 +326,7 @@ execute_workflow_phase() {
     # holds completed spawned_tasks entries.
     local sib_providers=()
     local sib_outputs=()
-    # Providers skipped for unavailability never enter spawned_tasks, so
+    # Skipped providers never enter spawned_tasks, so
     # they'd be lost on every sib_providers/sib_outputs rebuild — tracked
     # separately here and merged back in each time instead.
     local skipped_providers=()
@@ -506,18 +506,28 @@ $previous_output"
             fi
         fi
 
+        local pid spawn_status=0
+        pid=$(spawn_agent_capture_pid "$agent_type" "$agent_prompt" "$task_id" "$role" "$phase_name") || spawn_status=$?
+        if [[ "$spawn_status" -eq 75 && -z "$pid" ]]; then
+            log WARN "Phase $phase_name: $provider refused dispatch before launch"
+            skipped_providers+=("$provider")
+            skipped_outputs+=("($provider refused dispatch before launch)")
+            ((agent_idx++)) || true
+            continue
+        fi
+        if [[ "$spawn_status" -ne 0 || ! "$pid" =~ ^[1-9][0-9]*$ ]]; then
+            log ERROR "Phase $phase_name: could not confirm $provider launch — halting phase"
+            if [[ ${#pids[@]} -gt 0 ]]; then
+                _yaml_wait_for_pids "${TIMEOUT:-600}" "${pids[@]}"
+            fi
+            fleet_dispatch_end
+            return 1
+        fi
+
         if [[ "$is_parallel" == "true" ]]; then
-            local pid
-            pid=$(spawn_agent_capture_pid "$agent_type" "$agent_prompt" "$task_id" "$role" "$phase_name")
             pids+=("$pid")
         else
-            # spawn_agent backgrounds the provider internally, so capture the
-            # PID and block until it exits. Without this the phase synthesized
-            # and moved on while its sequential agent was still running, losing
-            # that agent's output from the synthesis handed to the next phase.
-            local seq_pid
-            seq_pid=$(spawn_agent_capture_pid "$agent_type" "$agent_prompt" "$task_id" "$role" "$phase_name")
-            _yaml_wait_for_pids "${TIMEOUT:-600}" "$seq_pid"
+            _yaml_wait_for_pids "${TIMEOUT:-600}" "$pid"
         fi
         spawned_tasks+=("$task_id")
         spawned_providers+=("$provider")

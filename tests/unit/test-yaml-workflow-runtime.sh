@@ -662,6 +662,7 @@ for factory_case in initial remediation ordinary reserved-initial reserved-remed
             printf '%s\n' "$2" > "$TEST_TMP_DIR/prompt-$3.txt"
             printf 'output of %s for %s\n' "$1" "$3" > "$RESULTS_DIR/$1-$3.md"
             printf '0\n' > "$WORKSPACE_DIR/.octo/agents/$3.done"
+            printf '99999999\n'
         }
         define_output="for grasp-tg-$factory_case-0"
         tail_requirement='The audit log must survive a restart.'
@@ -705,6 +706,44 @@ for factory_case in initial remediation ordinary reserved-initial reserved-remed
         test_pass
     else
         test_fail "a YAML implementation route received the wrong Factory inputs ($factory_case)"
+    fi
+done
+
+for launch_outcome in refused unknown; do
+    test_case "Factory YAML distinguishes a confirmed refusal from an unknown launch ($launch_outcome)"
+    if (
+        export "OPENAI_API_KEY=test-key" "ANTIGRAVITY_API_KEY=test-key"
+        export OCTOPUS_FACTORY_MODE=true
+        OCTOPUS_YAML_DONE_WAIT=1
+        source "$PROJECT_ROOT/scripts/lib/spawn.sh"
+        spawn_agent() {
+            local task_id="$3"
+            if [[ "$task_id" == *-0 ]]; then
+                if [[ "$launch_outcome" == refused && "${8:-}" == true ]]; then
+                    printf '%s\n' 'octopus: refused before worker launch'
+                fi
+                return 1
+            fi
+            printf '%s\n' "$2" > "$TEST_TMP_DIR/prompt-$task_id.txt"
+            printf 'output of %s\n' "$1" > "$RESULTS_DIR/$1-$task_id.md"
+            printf '0\n' > "$WORKSPACE_DIR/.octo/agents/$task_id.done"
+            printf '99999999\n'
+        }
+        group="launch-$launch_outcome"
+        status=0
+        result=$(execute_workflow_phase "$EMBRACE_YAML" tangle "Factory input" "Define output" "$group" 2>/dev/null) || status=$?
+        if [[ "$launch_outcome" == refused ]]; then
+            [[ "$status" == 0 && -f "$result" &&
+                -f "$TEST_TMP_DIR/prompt-tangle-$group-2.txt" &&
+                ! -e "$WORKSPACE_DIR/.octo/agents/tangle-$group-0.done" ]]
+        else
+            [[ "$status" != 0 && ! -e "$TEST_TMP_DIR/prompt-tangle-$group-1.txt" &&
+                ! -e "$TEST_TMP_DIR/prompt-tangle-$group-2.txt" ]]
+        fi
+    ); then
+        test_pass
+    else
+        test_fail "Factory YAML handled $launch_outcome as a launched worker"
     fi
 done
 
