@@ -139,7 +139,7 @@ _factory_validate_holdout_coverage() {
             }
             {
                 line = tolower($0)
-                if (line ~ /^###[[:space:]]+scenario([[:space:]:]|$)/) {
+                if (line ~ /^###[[:space:]]+scenario/) {
                     if (line !~ /^### scenario[[:space:]]+[0-9]+([[:space:]:]|$)/) {
                         invalid = 1
                     } else {
