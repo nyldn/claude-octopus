@@ -685,7 +685,6 @@ run_yaml_workflow() {
 
     local phase_num=0
     local previous_output=""
-    local all_outputs=()
 
     while IFS= read -r phase_name; do
         [[ -z "$phase_name" ]] && continue
@@ -745,7 +744,6 @@ run_yaml_workflow() {
         fi
 
         previous_output="$phase_result"
-        all_outputs+=("$phase_result")
 
         # Update session state
         if command -v jq &>/dev/null && [[ -f "$session_dir/session.json" ]]; then
@@ -773,7 +771,7 @@ run_yaml_workflow() {
     log "INFO" "YAML Runtime: Workflow '$workflow_name' complete ($phase_num phases executed)"
 
     # Return the last synthesis file path
-    echo "${all_outputs[-1]:-}"
+    printf '%s\n' "$previous_output"
 }
 
 # v8.54.0: Single-agent probe for multi-agentic skill dispatch

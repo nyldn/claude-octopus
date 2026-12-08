@@ -648,12 +648,21 @@ else
 fi
 
 for factory_case in initial remediation ordinary; do
-    test_case "YAML implementation preserves Factory input on all routes ($factory_case)"
+    test_case "YAML Embrace preserves Factory implementation input on all routes ($factory_case)"
     if (
         export HOME="$TEST_TMP_DIR/home-$factory_case"
         export "OPENAI_API_KEY=test-key" "ANTIGRAVITY_API_KEY=test-key"
         export OCTOPUS_FACTORY_MODE=true
-        define_output='Requirements approved during Define.'
+        bridge_init_ledger() { :; }
+        handle_autonomy_checkpoint() { :; }
+        # This test checks prompt transport. The earlier tests cover async waits.
+        sleep() { :; }
+        spawn_agent_capture_pid() {
+            printf '%s\n' "$2" > "$TEST_TMP_DIR/prompt-$3.txt"
+            printf 'output of %s for %s\n' "$1" "$3" > "$RESULTS_DIR/$1-$3.md"
+            printf '0\n' > "$WORKSPACE_DIR/.octo/agents/$3.done"
+        }
+        define_output="for grasp-tg-$factory_case-0"
         tail_requirement='The audit log must survive a restart.'
         case "$factory_case" in
             initial) heading='## Test Scenarios to Satisfy' ;;
@@ -664,8 +673,8 @@ for factory_case in initial remediation ordinary; do
                 ;;
         esac
         prompt=$(printf '## Factory specification\n%09000d\n%s\n%s\n' 0 "$heading" "$tail_requirement")
-        execute_workflow_phase "$EMBRACE_YAML" tangle "$prompt" "$define_output" \
-            "tg-$factory_case" >/dev/null 2>&1 || exit 1
+        result=$(run_yaml_workflow embrace "$prompt" "tg-$factory_case" 2>/dev/null) || exit 1
+        [[ "$result" == "$RESULTS_DIR/ink-synthesis-tg-$factory_case.md" && -f "$result" ]] || exit 1
         for route in 0 1 2; do
             route_prompt=$(cat "$TEST_TMP_DIR/prompt-tangle-tg-$factory_case-$route.txt") || exit 1
             [[ "$route_prompt" == *"$define_output"* ]] || exit 1
