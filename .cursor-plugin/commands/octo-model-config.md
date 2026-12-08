@@ -154,7 +154,7 @@ AskUserQuestion({
     header: "Codex Model",
     multiSelect: false,
     options: [
-      {label: "gpt-6.1-sol", description: "Current Sol for complex coding, 2/10 USD per MTok input/output; requires model access in your Codex client"},
+      {label: "gpt-6.2-sol", description: "Default Sol for complex coding, 2/10 USD per MTok input/output; needs Codex CLI 0.171.0+ and model access in your Codex client"},
       {label: "gpt-6.1-terra", description: "Visual reasoning and writing, 1/5 USD per MTok input/output; confirm access in your Codex client"},
       {label: "gpt-6-luna", description: "Focused tasks and budget checks, 0.10/0.50 USD per MTok input/output"},
       {label: "Custom", description: "Enter a custom model name"}
@@ -168,7 +168,7 @@ context depends on the client and its configuration. Inputs above 272,000 tokens
 cost 2x input and 1.5x output for the whole request. The catalog also includes
 `claude-sonnet-5-5`, selected for unpinned standard Claude seats on Claude Code
 v2.1.284 and newer. Older clients retain their supported Sonnet default. Saved
-pins remain unchanged; catalogue presence does not confirm account access. Catalog
+pins otherwise remain unchanged; catalogue presence does not confirm account access. Catalog
 specifications and sources are in `docs/MODEL-ROUTING-STRATEGY.md`.
 GPT-6.1 Terra tools require Responses; the Chat Completions adapter accepts it
 only with `--tool-policy none`. It supports `none` reasoning, unlike GPT-6.1 Sol.
@@ -182,7 +182,11 @@ It does not replace the existing Fable 5.1 escalation target.
 `gpt-6-sol`, `gpt-6.1-sol` and `gpt-5.6-luna` remain available through Custom.
 The release default is GPT-6.2 Sol, with GPT-6.1 Terra as fallback. Sol needs
 Codex CLI v0.171.0 or newer. Codex retires GPT-5.6 Sol and Terra on
-December 23, 2026, and saved configs move to GPT-6.2 Sol and GPT-6.1 Terra.
+December 23, 2026. Octopus moves those IDs to GPT-6.2 Sol and GPT-6.1 Terra in
+these saved `providers.json` fields: `.providers.codex.default`, `fallback`,
+`mini`, `reasoning` and `large_context`, and `.overrides.codex`. It does not
+change saved role, phase or tier routes, environment pins or per-seat pins;
+update any of those that name GPT-5.6 Sol or Terra yourself.
 OpenAI shuts down `o3` and `o3-pro` on December 11, 2026; existing pins keep
 their cost estimates until then.
 

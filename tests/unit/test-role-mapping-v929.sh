@@ -212,9 +212,10 @@ test_get_role_model_for_code_reviewer() {
 }
 
 test_codex_review_dispatch_uses_selected_model() {
-    test_case "codex-review dispatch carries GPT-5.6 Sol onto the CLI"
+    test_case "codex-review dispatch carries GPT-6.2 Sol onto the CLI"
     local command
     command=$(
+        octo_codex_installed_version() { echo 0.171.0; }
         export "OCTOPUS_CODEX_MODEL=gpt-6.2-sol"
         get_agent_command codex-review review code-reviewer
     )

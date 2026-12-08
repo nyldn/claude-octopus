@@ -833,6 +833,8 @@ EOF
         '.providers.codex.default'
         '.providers.codex.fallback'
         '.providers.codex.mini'
+        '.providers.codex.reasoning'
+        '.providers.codex.large_context'
         '.overrides.codex'
     )
 
@@ -840,6 +842,12 @@ EOF
         local current_val
         current_val=$(echo "$content" | jq -r "$path // empty" 2>/dev/null) || continue
         [[ -z "$current_val" || "$current_val" == "null" ]] && continue
+        # Earlier templates seeded these slots with gpt-5.6-sol. They can also hold
+        # deliberate older pins, so only the IDs Codex retires on 2026-12-23 move.
+        case "$path" in
+            *.reasoning|*.large_context)
+                case "$current_val" in gpt-5.6|gpt-5.6-sol|gpt-5.6-terra) ;; *) continue ;; esac ;;
+        esac
 
         local replacement=""
         case "$current_val" in

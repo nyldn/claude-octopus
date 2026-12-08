@@ -107,7 +107,7 @@ cat > "$CONFIG_FILE" << EOF
 EOF
 cache_seed_output="$CLAUDE_OCTOPUS_WORKSPACE/cache-seed.out"
 resolve_octopus_model codex codex > "$cache_seed_output"
-cache_var="$(compgen -v | grep '^_OCTO_MODEL_CACHE_MC_V2_codex_A_codex_' | head -1)"
+cache_var="$(compgen -v | grep '^_OCTO_MODEL_CACHE_MC_V3_codex_A_codex_' | head -1)"
 memory_result=""
 persistent_result=""
 if [[ -n "$cache_var" ]]; then
@@ -637,6 +637,38 @@ cat > "$CONFIG_FILE" << EOF
 }
 EOF
 assert_eq "$(resolve_octopus_model "codex" "codex")" "gpt-5.5" "Session override"
+
+test_case "an upgrade ignores a cached no-config GPT-5.6 Sol default"
+# Legacy IDs stay valid for saved pins, so the Codex cache revision must change.
+if (
+    export HOME="$CLAUDE_OCTOPUS_WORKSPACE/codex-upgrade-home"
+    export TMPDIR="$HOME/tmp"
+    mkdir -p "$TMPDIR"
+    export CLAUDE_CODE_SESSION="codex-upgrade"
+    export OCTOPUS_PROVIDERS_CONFIG="$HOME/absent-providers.json"
+    export OCTOPUS_COST_MODE=standard OCTOPUS_ROUTING_POLICY=off OCTOPUS_TASK_CLASS=none
+    export OCTOPUS_MODEL_READ_ONLY=false
+    unset OCTOPUS_CODEX_MODEL
+    clear_model_cache
+    resolve_octopus_model codex codex > "$HOME/seed.out"  # in-process, so the cache var stays
+    [[ "$(cat "$HOME/seed.out")" == gpt-6.2-sol ]] || exit 1
+    current_var="$(compgen -v | grep '^_OCTO_MODEL_CACHE_MC_V[0-9]*_codex_A_codex_' | head -1)"
+    [[ -n "$current_var" ]] || exit 1
+    # The same key under the revision earlier releases wrote.
+    legacy_key="MC_V2_${current_var#_OCTO_MODEL_CACHE_MC_V*_}"
+    cache_file=$(octo_model_cache_file) || exit 1
+    clear_model_cache
+    rm -f "$cache_file"
+    printf -v "_OCTO_MODEL_CACHE_${legacy_key}" '%s' gpt-5.6-sol
+    [[ "$(resolve_octopus_model codex codex)" == gpt-6.2-sol ]] || exit 1
+    clear_model_cache
+    jq -n --arg legacy "$legacy_key" '{($legacy): "gpt-5.6-sol"}' > "$cache_file" || exit 1
+    [[ "$(resolve_octopus_model codex codex)" == gpt-6.2-sol ]]
+); then
+    test_pass
+else
+    test_fail "a pre-upgrade cache entry kept the retiring GPT-5.6 Sol default"
+fi
 
 # Cleanup
 export HOME="$HOME_ORIG"

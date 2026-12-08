@@ -13,6 +13,8 @@ PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 source "$SCRIPT_DIR/../helpers/test-framework.sh"
 
 test_suite "parallel dry-run"
+# The GPT-6.2 Sol default needs Codex CLI 0.171.0+; don't depend on an installed one.
+use_stub_codex_version 0.171.0
 
 # An isolated HOME keeps a developer's workspace out of the run. The workspace
 # and report overrides are cleared too, because they take precedence over HOME

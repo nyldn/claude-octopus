@@ -334,9 +334,11 @@ printf '%s' "$2" > "$capture.tmp"
                 finish = 'sleep 1\nprintf "Fixture reviewer failed\\n" >&2\nexit 42\n'
             elif scenario == f'{provider} empty':
                 finish = 'exit 0\n'
+            # The GPT-6.2 Sol default needs Codex CLI 0.171.0+.
+            version = '0.171.0' if provider == 'codex' else '0.160.0'
             stub.write_text(
                 '#!/bin/bash\n'
-                'case "$1" in --version|-v|version) echo "0.160.0"; exit 0;; esac\n'
+                f'case "$1" in --version|-v|version) echo "{version}"; exit 0;; esac\n'
                 f'capture={capture}\n' + capture_prompt +
                 'mv "$capture.tmp" "$capture"\n' + finish
             )

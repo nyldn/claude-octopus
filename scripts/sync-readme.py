@@ -352,7 +352,10 @@ def sync_main_readme(text: str, facts: dict[str, object]) -> str:
     model_body = (
         f"- Current fresh configurations use **{codex}** for Codex implementation/review, "
         f"**{opus}** for premium Claude work, and **{sonnet}** for the standard Claude "
-        "seat. Existing environment, session, and `providers.json` pins remain unchanged; "
+        "seat. Environment and session pins remain unchanged. Saved `providers.json` Codex "
+        "default, fallback, mini, reasoning, large-context and override slots move from "
+        "GPT-5.6 Sol to GPT-6.2 Sol and from GPT-5.6 Terra to GPT-6.1 Terra before Codex "
+        "retires them on 2026-12-23; other saved pins remain unchanged. "
         "`OCTOPUS_LEGACY_ROLES=1` restores the pre-frontier role mapping."
     )
     text = replace_marker_block(
