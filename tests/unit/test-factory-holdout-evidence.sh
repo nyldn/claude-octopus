@@ -302,7 +302,7 @@ for fallback in codex claude empty-success whitespace-success; do
     ); then test_pass; else test_fail "invalid provider output prevented $fallback fallback"; fi
 done
 
-for evaluation in verdicts rounded-score partial-verdict integer-zero integer-one markdown-score prompt-score; do
+for evaluation in verdicts rounded-score partial-verdict integer-zero integer-one markdown-score prompt-score named-score; do
     test_case "holdout preserves valid $evaluation evaluation"
     if (
         case_dir="$TEST_TMP_DIR/score-$evaluation"
@@ -317,15 +317,16 @@ for evaluation in verdicts rounded-score partial-verdict integer-zero integer-on
                 integer-one) printf '**Verdict:** PASS\nScore: 1\n' ;;
                 markdown-score) printf '**Score:** 0.75\n' ;;
                 prompt-score) printf '%s\n' '- Score: 0.75 (PASS=1.0, PARTIAL=0.5, FAIL=0.0, averaged)' ;;
+                named-score) printf '### Scenario 1: independent check\nScore: 0.75\n' ;;
             esac
         }
-        case "$evaluation" in verdicts|partial-verdict) expected=0.50 ;; rounded-score) expected=0.504 ;; integer-zero) expected=0 ;; integer-one) expected=1 ;; markdown-score|prompt-score) expected=0.75 ;; esac
+        case "$evaluation" in verdicts|partial-verdict) expected=0.50 ;; rounded-score) expected=0.504 ;; integer-zero) expected=0 ;; integer-one) expected=1 ;; markdown-score|prompt-score|named-score) expected=0.75 ;; esac
         [[ "$evaluation" != verdicts && "$evaluation" != rounded-score ]] || printf '### Scenario 2: second\nGiven second input\n' >> "$case_dir/scenarios-holdout.md"
         result=$(run_holdout_tests "$case_dir") && [[ "$result" == "$expected" ]]
     ); then test_pass; else test_fail "valid $evaluation was rejected or used the wrong score"; fi
 done
 
-for consumer_case in integer-zero markdown-zero verdict-zero negated-verdict ambiguous-verdict mixed-negated mixed-ambiguous contradictory-score scored-incomplete-verdict incomplete-verdict duplicate-verdict wrong-verdict complete-verdict duplicate-score malformed-first-score signed-zero retry-score score-write-failure report-write-failure report-state-failure report-session-missing report-session-empty \
+for consumer_case in integer-zero markdown-zero verdict-zero negated-verdict ambiguous-verdict mixed-negated mixed-ambiguous contradictory-score scored-incomplete-verdict incomplete-verdict duplicate-verdict wrong-verdict complete-verdict duplicate-score malformed-first-score wrong-scenario-score duplicate-scenario-score signed-zero retry-score score-write-failure report-write-failure report-state-failure report-session-missing report-session-empty \
                      report-session-mismatched report-success; do
     test_case "factory passes validated $consumer_case to the real satisfaction consumer"
     if (
@@ -394,6 +395,8 @@ for consumer_case in integer-zero markdown-zero verdict-zero negated-verdict amb
                     wrong-verdict) printf '### Scenario 3: check\n**Verdict:** PASS\n### Scenario 9: check\n**Verdict:** PASS\n' ;;
                     duplicate-score) printf 'Score: 0.00\nScore: 1.00\n' ;;
                     malformed-first-score) printf 'Score: invalid\nScore: 1.00\n' ;;
+                    wrong-scenario-score) printf '### Scenario 1: first\nScore: 1.00\n' ;;
+                    duplicate-scenario-score) printf '### Scenario 2: second\n### Scenario 2: repeated\nScore: 1.00\n' ;;
                     signed-zero) echo 'Score: +0.00' ;;
                     report-*) echo 'Score: 1' ;;
                     *) echo 'Score: 0' ;;
@@ -405,7 +408,10 @@ for consumer_case in integer-zero markdown-zero verdict-zero negated-verdict amb
         rc=0
         factory_run spec.md 0.20 "$retries" true > output 2>&1 || rc=$?
         scores=$(find .octo/factory -name satisfaction-scores.json -type f)
-        if [[ "$consumer_case" == negated-verdict || "$consumer_case" == ambiguous-verdict || "$consumer_case" == mixed-negated || "$consumer_case" == mixed-ambiguous || "$consumer_case" == contradictory-score || "$consumer_case" == scored-incomplete-verdict || "$consumer_case" == incomplete-verdict || "$consumer_case" == duplicate-verdict || "$consumer_case" == wrong-verdict || "$consumer_case" == duplicate-score || "$consumer_case" == malformed-first-score ]]; then
+        if [[ "$consumer_case" == *-scenario-score ]]; then
+            [[ "$rc" != 0 && ! -e reported && ! -e scoring-calls && -z "$scores" ]] &&
+                grep -Fq 'Holdout scenario coverage is incomplete or ambiguous' output
+        elif [[ "$consumer_case" == negated-verdict || "$consumer_case" == ambiguous-verdict || "$consumer_case" == mixed-negated || "$consumer_case" == mixed-ambiguous || "$consumer_case" == contradictory-score || "$consumer_case" == scored-incomplete-verdict || "$consumer_case" == incomplete-verdict || "$consumer_case" == duplicate-verdict || "$consumer_case" == wrong-verdict || "$consumer_case" == duplicate-score || "$consumer_case" == malformed-first-score ]]; then
             [[ "$rc" != 0 && ! -e reported && ! -e scoring-calls && -z "$scores" ]]
         elif [[ "$consumer_case" == report-* ]]; then
             run_dir=${scores%/*}

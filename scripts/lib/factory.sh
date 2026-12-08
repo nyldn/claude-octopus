@@ -124,7 +124,7 @@ ${scenario_blocks[$i]}
 }
 
 # Require one verdict per held-out scenario before deriving a score.
-_factory_validate_verdict_coverage() {
+_factory_validate_holdout_coverage() {
     printf '%s\n' "$2" | awk '
             FNR == NR {
                 if ($0 !~ /^### Scenario/) next
@@ -139,11 +139,15 @@ _factory_validate_verdict_coverage() {
             }
             {
                 line = tolower($0)
-                if (line ~ /^### scenario/) {
-                    if (line !~ /^### scenario[[:space:]]+[0-9]+([[:space:]:]|$)/) invalid = 1
-                    current = line
-                    sub(/^### scenario[[:space:]]+/, "", current)
-                    sub(/[^0-9].*$/, "", current)
+                if (line ~ /^###[[:space:]]+scenario([[:space:]:]|$)/) {
+                    if (line !~ /^### scenario[[:space:]]+[0-9]+([[:space:]:]|$)/) {
+                        invalid = 1
+                    } else {
+                        current = line
+                        sub(/^### scenario[[:space:]]+/, "", current)
+                        sub(/[^0-9].*$/, "", current)
+                        if (!(current in expected) || headings[current]++) invalid = 1
+                    }
                 }
                 sub(/^[[:space:]*-]+/, "", line)
                 if (line !~ /^verdict([*[:space:]]|:|$)/) next
@@ -153,7 +157,11 @@ _factory_validate_verdict_coverage() {
                 observed++
             }
             END {
-                if (!expected_count || invalid || observed != expected_count) exit 1
+                if (!expected_count || invalid) exit 1
+                # A numeric score is sufficient for a single scenario, but
+                # any heading it names must identify that scenario.
+                if (!observed && expected_count == 1) exit 0
+                if (observed != expected_count) exit 1
                 for (id in expected) if (seen[id] != 1) exit 1
             }' "$1" -
 }
@@ -281,21 +289,18 @@ After all scenarios, output:
         log ERROR "Holdout evaluation contains an invalid verdict"
         return 1
     }
-    # Declared verdicts must cover the holdout and agree with any summary.
-    # Allow one percentage point for the evaluator/average rounding boundary.
-    if [[ -n "$verdict_score" ]]; then
-        if ! _factory_validate_verdict_coverage "$holdout_file" "$eval_result"; then
-            log ERROR "Holdout verdict coverage is incomplete or ambiguous"
-            return 1
-        fi
-        if [[ -n "$holdout_score" ]] && ! awk -v score="$holdout_score" -v average="$verdict_score" '
-            BEGIN { difference = score - average; if (difference < 0) difference = -difference; exit (difference > 0.010000001) }'; then
-            log ERROR "Holdout summary score contradicts scenario verdicts"
-            return 1
-        fi
-    fi
     if [[ -z "$verdict_score" && "$holdout_count" -gt 1 ]]; then
         log ERROR "Multiple holdout scenarios require one verdict per scenario"
+        return 1
+    fi
+    if ! _factory_validate_holdout_coverage "$holdout_file" "$eval_result"; then
+        log ERROR "Holdout scenario coverage is incomplete or ambiguous"
+        return 1
+    fi
+    # Allow one percentage point for the evaluator/average rounding boundary.
+    if [[ -n "$verdict_score" && -n "$holdout_score" ]] && ! awk -v score="$holdout_score" -v average="$verdict_score" '
+        BEGIN { difference = score - average; if (difference < 0) difference = -difference; exit (difference > 0.010000001) }'; then
+        log ERROR "Holdout summary score contradicts scenario verdicts"
         return 1
     fi
     if [[ -z "$holdout_score" ]]; then
