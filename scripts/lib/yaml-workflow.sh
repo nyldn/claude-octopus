@@ -486,6 +486,15 @@ execute_workflow_phase() {
                 fleet_dispatch_end
                 return 1
             fi
+            # Factory's original prompt carries the saved spec and test evidence.
+            # Define output is advisory and can omit requirements.
+            if [[ "$phase_name" == "tangle" && "${OCTOPUS_FACTORY_MODE:-false}" == true ]]; then
+                agent_prompt="$agent_prompt
+
+## Factory implementation input
+
+$prompt"
+            fi
         else
             # Fallback: construct prompt from role
             agent_prompt="$role: $prompt"

@@ -647,6 +647,41 @@ else
     test_pass
 fi
 
+for factory_case in initial remediation ordinary; do
+    test_case "YAML implementation preserves Factory input on all routes ($factory_case)"
+    if (
+        export HOME="$TEST_TMP_DIR/home-$factory_case"
+        export "OPENAI_API_KEY=test-key" "ANTIGRAVITY_API_KEY=test-key"
+        export OCTOPUS_FACTORY_MODE=true
+        define_output='Requirements approved during Define.'
+        tail_requirement='The audit log must survive a restart.'
+        case "$factory_case" in
+            initial) heading='## Test Scenarios to Satisfy' ;;
+            remediation) heading='## Holdout Failures to Fix' ;;
+            ordinary)
+                heading='Ordinary input'
+                OCTOPUS_FACTORY_MODE=false
+                ;;
+        esac
+        prompt=$(printf '## Factory specification\n%09000d\n%s\n%s\n' 0 "$heading" "$tail_requirement")
+        execute_workflow_phase "$EMBRACE_YAML" tangle "$prompt" "$define_output" \
+            "tg-$factory_case" >/dev/null 2>&1 || exit 1
+        for route in 0 1 2; do
+            route_prompt=$(cat "$TEST_TMP_DIR/prompt-tangle-tg-$factory_case-$route.txt") || exit 1
+            [[ "$route_prompt" == *"$define_output"* ]] || exit 1
+            if [[ "$factory_case" == ordinary ]]; then
+                [[ "$route_prompt" != *"$tail_requirement"* ]] || exit 1
+            else
+                [[ "$route_prompt" == *"$prompt"* ]] || exit 1
+            fi
+        done
+    ); then
+        test_pass
+    else
+        test_fail "a YAML implementation route received the wrong Factory inputs ($factory_case)"
+    fi
+done
+
 test_case "phase fails its gate when no results are produced"
 spawn_agent_capture_pid() {
     ( : ) &

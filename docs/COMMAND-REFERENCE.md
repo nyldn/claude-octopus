@@ -1110,10 +1110,10 @@ split exceeds 8,000 characters. The Embrace prompt contains the complete
 saved specification and the visible scenarios. Factory retries after a `FAIL`
 verdict on the weighted satisfaction score, within the configured retry limit.
 The retry passes the complete specification and an excerpt from the holdout
-results into Embrace. For both runs, the YAML runtime builds implementation
-requests from up to 8,000 bytes of the preceding Define output. Octopus checks
-each prepared provider prompt against its context budget and skips that dispatch
-if the prompt is too large.
+results into Embrace. For both runs, YAML implementation providers receive the
+complete Factory prompt and up to 8,000 bytes of the preceding Define output.
+Octopus checks each prepared provider prompt against its context budget and
+skips that dispatch if the prompt is too large.
 Failed providers cannot supply scenario evidence. Implementation, evaluation,
 and evidence-write failures stop the run. Holdouts with multiple scenarios
 require one verdict per scenario. Scenario text can quote the empty-holdout
