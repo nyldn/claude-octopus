@@ -139,7 +139,9 @@ _factory_validate_holdout_coverage() {
             }
             {
                 line = tolower($0)
-                if (line ~ /^[[:blank:]]*#+[[:blank:]]*scenario([^[:alpha:]]|$)/) {
+                if (line ~ /^[[:blank:]]*#+[[:blank:]]*scenario/) {
+                    # A standalone plural can introduce a summary.
+                    if (line ~ /^[[:blank:]]*#+[[:blank:]]*scenarios([^[:alnum:]_]|$)/) next
                     if (line !~ /^### scenario[[:space:]]+[0-9]+([[:space:]:]|$)/) {
                         invalid = 1
                     } else {
