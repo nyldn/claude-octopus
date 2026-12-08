@@ -491,7 +491,7 @@ if (
 ); then test_pass; else test_fail 'implementation or remediation lost its spec constraint or allowed a shortened prompt'; fi
 
 
-for production_case in dual-provider long-holdout score-only-multi-holdout oversize failed-primary failed-supplement failed-both failed-all whitespace-all scoring-failed scoring-empty scoring-whitespace scoring-malformed scoring-range scoring-negative scoring-duplicate scoring-bare-behavior scoring-bare-constraint scoring-bare-quality scoring-retry-malformed scoring-asterisk scoring-markdown scoring-fallback; do
+for production_case in dual-provider long-holdout score-only-multi-holdout oversize failed-primary failed-supplement failed-both failed-all whitespace-all scoring-failed scoring-empty scoring-whitespace scoring-malformed scoring-range scoring-negative scoring-duplicate scoring-bare-behavior scoring-bare-constraint scoring-bare-quality scoring-retry-malformed scoring-asterisk scoring-markdown scoring-fallback holdout-retry-failed holdout-retry-success; do
     test_case "production generator and evaluator preserve $production_case evidence"
     if (
         source "$PROJECT_ROOT/scripts/lib/factory-spec.sh"
@@ -508,6 +508,10 @@ for production_case in dual-provider long-holdout score-only-multi-holdout overs
             echo called >> implementation-calls
             if [[ "$production_case" == scoring-retry-malformed && -e implemented ]]; then
                 [[ -z $(find .octo/factory -name satisfaction-scores.json -type f) ]] || touch stale-score
+            fi
+            if [[ "$production_case" == holdout-retry-* && -e implemented ]]; then
+                printf '%s\n' "$1" > retry-prompt
+                [[ -z $(find .octo/factory -name holdout-results.md -type f) ]] || touch stale-holdout
             fi
             touch implemented
         }
@@ -583,6 +587,14 @@ PYGENERATE
                         echo 'Score: 1.00'
                         return 0
                     fi
+                    if [[ "$production_case" == holdout-retry-* ]]; then
+                        if [[ $(wc -l < implementation-calls) -eq 1 ]]; then
+                            printf '%s\n' "$2" | awk '/^### Scenario [0-9]+:/ { print; print "**Verdict:** FAIL" }' > first-holdout-reply
+                            cat first-holdout-reply
+                            return 0
+                        fi
+                        [[ "$production_case" != holdout-retry-failed ]] || return 42
+                    fi
                     if [[ "$production_case" == scoring-retry-malformed && $(wc -l < implementation-calls) -eq 2 ]]; then
                         printf '%s\n' "$2" | awk '/^### Scenario [0-9]+:/ { print; print "**Verdict:** FAIL" }'
                     else
@@ -595,8 +607,24 @@ PYGENERATE
         }
         rc=0
         target=0.20 retries=0
-        [[ "$production_case" != scoring-retry-malformed ]] || { target=0.90; retries=1; }
+        case "$production_case" in
+            scoring-retry-malformed|holdout-retry-*) target=0.90; retries=1 ;;
+        esac
         factory_run spec.md "$target" "$retries" true > output 2>&1 || rc=$?
+        if [[ "$production_case" == holdout-retry-* ]]; then
+            [[ $(wc -l < implementation-calls) -eq 2 && ! -e stale-holdout ]] || exit 1
+            grep -Fq '**Verdict:** FAIL' retry-prompt || exit 1
+            archive=$(find .octo/factory -name holdout-results-before-retry-1.md -type f)
+            cmp -s first-holdout-reply "$archive" || exit 1
+            current=${archive%/*}/holdout-results.md
+            if [[ "$production_case" == holdout-retry-failed ]]; then
+                [[ "$rc" != 0 && ! -e reported && ! -e "$current" &&
+                   -z $(find .octo/factory -name satisfaction-scores.json -type f) ]]
+            else
+                [[ "$rc" == 0 && -e reported ]] && grep -Fq '**Verdict:** PASS' "$current"
+            fi
+            exit $?
+        fi
         if [[ "$production_case" == score-only-multi-holdout ]]; then
             [[ $(grep -Ec '^### Scenario [0-9]+:' evaluator-prompt) == 4 ]] || exit 1
             if [[ "$rc" == 0 || -e scorers-tried || -e reported ]]; then
