@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [11.33.0] - 2026-12-08
+
 ### Changed
 
 - Codex defaults to GPT-6.2 Sol, with GPT-6.1 Terra as fallback, ahead of the
