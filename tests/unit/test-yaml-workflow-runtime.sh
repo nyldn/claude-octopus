@@ -648,7 +648,7 @@ else
     test_pass
 fi
 
-for factory_case in initial remediation ordinary reserved-initial reserved-remediation; do
+for factory_case in initial remediation ordinary reserved-initial reserved-remediation literal-sibling; do
     test_case "YAML Embrace preserves Factory implementation input on all routes ($factory_case)"
     if (
         export HOME="$TEST_TMP_DIR/home-$factory_case"
@@ -661,6 +661,9 @@ for factory_case in initial remediation ordinary reserved-initial reserved-remed
         spawn_agent_capture_pid() {
             printf '%s\n' "$2" > "$TEST_TMP_DIR/prompt-$3.txt"
             printf 'output of %s for %s\n' "$1" "$3" > "$RESULTS_DIR/$1-$3.md"
+            if [[ "$factory_case" == literal-sibling && "$5" == tangle ]]; then
+                printf '%s\n' "$2" >> "$RESULTS_DIR/$1-$3.md"
+            fi
             printf '0\n' > "$WORKSPACE_DIR/.octo/agents/$3.done"
             printf '99999999\n'
         }
@@ -669,6 +672,10 @@ for factory_case in initial remediation ordinary reserved-initial reserved-remed
         case "$factory_case" in
             initial|reserved-initial) heading='## Test Scenarios to Satisfy' ;;
             remediation|reserved-remediation) heading='## Holdout Failures to Fix' ;;
+            literal-sibling)
+                heading='## Test Scenarios to Satisfy'
+                tail_requirement='Preserve the literal {{tangle_custom}} placeholder.'
+                ;;
             ordinary)
                 heading='Ordinary input'
                 OCTOPUS_FACTORY_MODE=false
@@ -709,7 +716,7 @@ for factory_case in initial remediation ordinary reserved-initial reserved-remed
     fi
 done
 
-for launch_outcome in refused unknown; do
+for launch_outcome in refused unknown probe-refused; do
     test_case "Factory YAML distinguishes a confirmed refusal from an unknown launch ($launch_outcome)"
     if (
         export "OPENAI_API_KEY=test-key" "ANTIGRAVITY_API_KEY=test-key"
@@ -719,7 +726,7 @@ for launch_outcome in refused unknown; do
         spawn_agent() {
             local task_id="$3"
             if [[ "$task_id" == *-0 ]]; then
-                if [[ "$launch_outcome" == refused && "${8:-}" == true ]]; then
+                if [[ "$launch_outcome" != unknown && "${8:-}" == true ]]; then
                     printf '%s\n' 'octopus: refused before worker launch'
                 fi
                 return 1
@@ -730,12 +737,14 @@ for launch_outcome in refused unknown; do
             printf '99999999\n'
         }
         group="launch-$launch_outcome"
+        phase=tangle
+        [[ "$launch_outcome" != probe-refused ]] || phase=probe
         status=0
-        result=$(execute_workflow_phase "$EMBRACE_YAML" tangle "Factory input" "Define output" "$group" 2>/dev/null) || status=$?
-        if [[ "$launch_outcome" == refused ]]; then
+        result=$(execute_workflow_phase "$EMBRACE_YAML" "$phase" "Factory input" "Define output" "$group" 2>/dev/null) || status=$?
+        if [[ "$launch_outcome" != unknown ]]; then
             [[ "$status" == 0 && -f "$result" &&
-                -f "$TEST_TMP_DIR/prompt-tangle-$group-2.txt" &&
-                ! -e "$WORKSPACE_DIR/.octo/agents/tangle-$group-0.done" ]]
+                -f "$TEST_TMP_DIR/prompt-$phase-$group-2.txt" &&
+                ! -e "$WORKSPACE_DIR/.octo/agents/$phase-$group-0.done" ]]
         else
             [[ "$status" != 0 && ! -e "$TEST_TMP_DIR/prompt-tangle-$group-1.txt" &&
                 ! -e "$TEST_TMP_DIR/prompt-tangle-$group-2.txt" ]]

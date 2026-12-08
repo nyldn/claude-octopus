@@ -565,19 +565,24 @@ run_tangle_spawn_retry_fixture() (
     return 1
 )
 
-test_case "Tangle reports a recorded health failure as refusal before launch"
-if (
-    export FAKE_SCENARIO=health-fail
-    rc=0
-    pid=$(spawn_agent_capture_pid kimi 'Inert health check' tangle-health-refusal reviewer tangle) || rc=$?
-    [[ "$rc" == 75 && -z "$pid" &&
-       "$(run_contract_latest_transition spawn-tangle-health-refusal)" == failed &&
-       ! -e "$RESULTS_DIR/kimi-tangle-health-refusal.md" ]]
-); then
-    test_pass
-else
-    test_fail "health rejection was not a definite pre-launch refusal"
-fi
+for refusal_phase in tangle probe; do
+    test_case "a recorded health failure reports refusal before launch ($refusal_phase)"
+    if (
+        export FAKE_SCENARIO=health-fail
+        task="$refusal_phase-health-refusal"
+        opt_in=false
+        [[ "$refusal_phase" != probe ]] || opt_in=true
+        rc=0
+        pid=$(spawn_agent_capture_pid kimi 'Inert health check' "$task" reviewer "$refusal_phase" false "$task" 0 "$opt_in") || rc=$?
+        [[ "$rc" == 75 && -z "$pid" &&
+           "$(run_contract_latest_transition "spawn-$task")" == failed &&
+           ! -e "$RESULTS_DIR/kimi-$task.md" ]]
+    ); then
+        test_pass
+    else
+        test_fail "health rejection was not a definite pre-launch refusal"
+    fi
+done
 
 test_case "Tangle does not report a pre-launch refusal if recording the health failure fails"
 if (

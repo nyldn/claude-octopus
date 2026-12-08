@@ -2582,7 +2582,8 @@ spawn_agent_capture_pid() {
         printf 'capture-file:%s\n' "$pid_file" >&9
     fi
 
-    local report_prelaunch_refusal=false
+    # Tangle fallback already consumes this outcome. Other callers can opt in.
+    local report_prelaunch_refusal="${9:-false}"
     [[ "$phase" != tangle ]] || report_prelaunch_refusal=true
     spawn_agent "$agent_type" "$prompt" "$task_id" "$role" "$phase" "$use_fork" "$contract_task_id" "$report_prelaunch_refusal" \
         8>&- >"$pid_file" 2>"$err_file" &
@@ -2623,7 +2624,7 @@ spawn_agent_capture_pid() {
         cat "$err_file" >&2 2>/dev/null || true
         # Only the launcher's explicit, finished refusal permits replacement.
         # Other exit codes and an expired PID wait leave launch state unknown.
-        if [[ "$phase" == tangle && ( "$wrapper_status" -eq 1 || "$wrapper_status" -eq 78 ) ]] &&
+        if [[ "$report_prelaunch_refusal" == true && ( "$wrapper_status" -eq 1 || "$wrapper_status" -eq 78 ) ]] &&
            grep -Fxq 'octopus: refused before worker launch' "$pid_file"; then
             rm -f "$pid_file" "$err_file"
             return 75

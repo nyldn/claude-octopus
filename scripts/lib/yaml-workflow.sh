@@ -458,23 +458,16 @@ execute_workflow_phase() {
         agent_prompt=$(yaml_get_agent_prompt "$yaml_file" "$phase_name" "$provider")
         if [[ -n "$agent_prompt" ]]; then
             local sibling_args=()
-            local _si
+            local _si sibling_key unchecked_template
+            # Check the template alone. Request text and sibling results may
+            # contain literal placeholders, including this phase's prefix.
+            unchecked_template=$(resolve_prompt_template "$agent_prompt" "" "")
             for (( _si=0; _si<${#sib_providers[@]}; _si++ )); do
-                sibling_args+=("${phase_name}_${sib_providers[$_si]}" "${sib_outputs[$_si]}")
+                sibling_key="${phase_name}_${sib_providers[$_si]}"
+                sibling_args+=("$sibling_key" "${sib_outputs[$_si]}")
+                unchecked_template="${unchecked_template//\{\{$sibling_key\}\}/}"
             done
-            if [[ ${#sibling_args[@]} -gt 0 ]]; then
-                agent_prompt=$(resolve_prompt_template "$agent_prompt" "$prompt" "$previous_output" "${sibling_args[@]}")
-            else
-                agent_prompt=$(resolve_prompt_template "$agent_prompt" "$prompt" "$previous_output")
-            fi
-            # Only flag a placeholder shaped like this phase's own
-            # {{<phase_name>_<provider>}} sibling-var convention — a blind
-            # "any {{...}} left" scan would also trip on literal
-            # double-curly-brace text substituted verbatim via {{prompt}} or
-            # {{grasp_consensus}}/{{tangle_implementation}} (a user's own
-            # request or a prior phase's AI output quoting a Jinja/Helm/GH
-            # Actions template), which is not a resolution failure at all.
-            if [[ "$agent_prompt" =~ \{\{${phase_name}_[A-Za-z0-9_-]+\}\} ]]; then
+            if [[ "$unchecked_template" =~ \{\{${phase_name}_[A-Za-z0-9_-]+\}\} ]]; then
                 log "ERROR" "Phase $phase_name: unresolved sibling template placeholder in $provider prompt — halting phase"
                 # Drain any parallel siblings already spawned earlier in this
                 # phase and close out fleet_dispatch_begin so this early exit
@@ -485,6 +478,11 @@ execute_workflow_phase() {
                 fi
                 fleet_dispatch_end
                 return 1
+            fi
+            if [[ ${#sibling_args[@]} -gt 0 ]]; then
+                agent_prompt=$(resolve_prompt_template "$agent_prompt" "$prompt" "$previous_output" "${sibling_args[@]}")
+            else
+                agent_prompt=$(resolve_prompt_template "$agent_prompt" "$prompt" "$previous_output")
             fi
             # Factory's original prompt carries the saved spec and test evidence.
             # Define output is advisory and can omit requirements.
@@ -507,7 +505,7 @@ $previous_output"
         fi
 
         local pid spawn_status=0
-        pid=$(spawn_agent_capture_pid "$agent_type" "$agent_prompt" "$task_id" "$role" "$phase_name") || spawn_status=$?
+        pid=$(spawn_agent_capture_pid "$agent_type" "$agent_prompt" "$task_id" "$role" "$phase_name" false "$task_id" 0 true) || spawn_status=$?
         if [[ "$spawn_status" -eq 75 && -z "$pid" ]]; then
             log WARN "Phase $phase_name: $provider refused dispatch before launch"
             skipped_providers+=("$provider")
