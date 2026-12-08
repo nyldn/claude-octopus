@@ -30,15 +30,15 @@ assert_models() {
     if jq -e "$expression" <<< "$data" >/dev/null; then test_pass; else test_fail "incorrect summary: $data"; fi
 }
 assert_models "default summary distinguishes research, implementation and synthesis" \
-    '.models.researcher == "default" and .models.implementer == "gpt-5.6-sol" and .models.reviewer == "gpt-5.6-sol" and .models.synthesizer == "claude-sonnet-5"' "$(bundle tangle)"
+    '.models.researcher == "default" and .models.implementer == "gpt-6.2-sol" and .models.reviewer == "gpt-6.2-sol" and .models.synthesizer == "claude-sonnet-5"' "$(bundle tangle)"
 
 printf '%s\n' '{"routing":{"roles":{"implementer":{"provider":"claude","model":"claude-opus-5"}}}}' > "$OCTOPUS_PROVIDERS_CONFIG"
 assert_models "configured role provider and model reach the summary" \
     '.models.implementer == "claude-opus-5"' "$(bundle tangle)"
 
-printf '%s\n' '{"routing":{"phases":{"tangle":{"provider":"codex","model":"gpt-5.6-terra"}}}}' > "$OCTOPUS_PROVIDERS_CONFIG"
+printf '%s\n' '{"routing":{"phases":{"tangle":{"provider":"codex","model":"gpt-6.1-terra"}}}}' > "$OCTOPUS_PROVIDERS_CONFIG"
 assert_models "phase routing uses the requested workflow" \
-    '.models.implementer == "gpt-5.6-terra" and .models.synthesizer == "gpt-5.6-terra"' "$(bundle tangle)"
+    '.models.implementer == "gpt-6.1-terra" and .models.synthesizer == "gpt-6.1-terra"' "$(bundle tangle)"
 assert_models "environment model pin wins over configuration" \
     '.models.implementer == "gpt-5.6-luna"' "$(OCTOPUS_CODEX_MODEL=gpt-5.6-luna bundle tangle)"
 assert_models "unresolvable provider is reported as unknown" \

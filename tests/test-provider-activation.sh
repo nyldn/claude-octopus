@@ -16,6 +16,9 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 
 source "$SCRIPT_DIR/helpers/test-framework.sh"
+# The framework turns pipefail on; these checks use `grep ... | grep -q`, and
+# grep -q exiting early SIGPIPEs the first grep, which pipefail made a random failure.
+set +o pipefail
 test_suite "============================================================================="
 
 ORCHESTRATE="$PROJECT_ROOT/scripts/orchestrate.sh"
@@ -158,10 +161,10 @@ echo ""
 echo -e "\033[0;34mTest Group 4: Model name consistency — no stale defaults (P1-B)\033[0m"
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 
-# 4.1: resolve_octopus_model uses the GPT-5.6 Sol current-model picker
-if grep -rA 3 '^codex_default_model()' $SCRIPTS_ALL | grep -q 'gpt-5\.6-sol' &&
+# 4.1: resolve_octopus_model uses the GPT-6.2 Sol current-model picker
+if grep -rA 3 '^codex_default_model()' $SCRIPTS_ALL | grep -q 'gpt-6\.2-sol' &&
    grep -rA 10 "case \"\$agent_type\" in" $SCRIPTS_ALL | grep -A 1 "codex\*)" | grep -q 'codex_default_model'; then
-    pass "4.1 resolve_octopus_model returns gpt-5.6-sol for codex default"
+    pass "4.1 resolve_octopus_model returns gpt-6.2-sol for codex default"
 else
     fail "4.1 resolve_octopus_model uses stale model for codex default"
 fi

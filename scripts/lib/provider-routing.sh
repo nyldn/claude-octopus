@@ -53,7 +53,7 @@ fi
 
 # Agent configurations
 # Models (Mar 2026) - Premium defaults for Design Thinking workflows:
-# - OpenAI GPT-5.x: gpt-5.6-sol (frontier), gpt-5.6-terra (balanced), gpt-5.6-luna (budget),
+# - OpenAI: gpt-6.2-sol (frontier), gpt-6.1-terra (balanced), gpt-5.6-luna (budget),
 # [EXTRACTED to lib/dispatch.sh in v9.7.7]
 
 # NOTE: get_agent_command_array() removed in v9.7.7 — was dead code with broken
@@ -702,19 +702,19 @@ migrate_provider_config() {
 
         # Extract existing model preferences to seed v3.0
         local codex_model
-        codex_model=$(jq -r '.providers.codex.model // .providers.codex.default // "gpt-5.6-sol"' "$config_file" 2>/dev/null) || codex_model="gpt-5.6-sol"
+        codex_model=$(jq -r '.providers.codex.model // .providers.codex.default // "gpt-6.2-sol"' "$config_file" 2>/dev/null) || codex_model="gpt-6.2-sol"
 
         cat > "$tmp_file" << 'EOF'
 {
   "version": "3.0",
   "providers": {
     "codex": {
-      "default": "gpt-5.6-sol",
-      "fallback": "gpt-5.6-terra",
+      "default": "gpt-6.2-sol",
+      "fallback": "gpt-6.1-terra",
       "spark": "gpt-5.6-luna",
       "mini": "gpt-5.6-luna",
-      "reasoning": "gpt-5.6-sol",
-      "large_context": "gpt-5.6-sol"
+      "reasoning": "gpt-6.2-sol",
+      "large_context": "gpt-6.2-sol"
     },
     "agy": {
       "default": "Gemini 3.1 Pro (High)",
@@ -833,37 +833,57 @@ EOF
         '.providers.codex.default'
         '.providers.codex.fallback'
         '.providers.codex.mini'
+        '.providers.codex.spark'
+        '.providers.codex.reasoning'
+        '.providers.codex.large_context'
         '.overrides.codex'
     )
 
     for path in "${stale_paths[@]}"; do
-        local current_val
+        local current_val updated
         current_val=$(echo "$content" | jq -r "$path // empty" 2>/dev/null) || continue
         [[ -z "$current_val" || "$current_val" == "null" ]] && continue
+        # Capability slots can hold deliberate older pins (earlier templates seeded
+        # reasoning and large_context with gpt-5.6-sol), so only the IDs Codex
+        # retires on 2026-12-23 move.
+        case "$path" in
+            *.spark|*.reasoning|*.large_context)
+                case "$current_val" in gpt-5.6|gpt-5.6-sol|gpt-5.6-terra) ;; *) continue ;; esac ;;
+        esac
 
         local replacement=""
         case "$current_val" in
             gpt-5-codex-mini|gpt-5.1-codex-mini)
                 if [[ "$path" == '.providers.codex.mini' ]]; then replacement="gpt-5.6-luna"; fi ;;
             claude-sonnet-4-5|claude-sonnet-4-5-20250514|claude-3-5-sonnet*|claude-sonnet-4*)
-                if [[ "$path" == *codex* ]]; then replacement="gpt-5.6-sol"; fi ;;
+                if [[ "$path" == *codex* ]]; then replacement="gpt-6.2-sol"; fi ;;
             gpt-4o*|gpt-4-turbo*|gpt-4-*|o1-*|chatgpt-*)
-                replacement="gpt-5.6-sol" ;;
+                replacement="gpt-6.2-sol" ;;
             gpt-5.5|gpt-5.5-pro|gpt-5.4|gpt-5.4-pro|gpt-5.3-codex|gpt-5.2-codex|gpt-5.1-codex-max)
-                replacement="gpt-5.6-sol" ;;  # gpt-5.x line predates GPT-5.6 (#798). Exact names, not wildcards —
+                replacement="gpt-6.2-sol" ;;  # gpt-5.x line predates GPT-5.6 (#798). Exact names, not wildcards —
                                                # gpt-5.4-mini/gpt-5.3-codex-spark are distinct current tiers, not stale
+            gpt-5.6|gpt-5.6-sol)
+                replacement="gpt-6.2-sol" ;;   # Codex retires GPT-5.6 Sol and Terra on 2026-12-23
+            gpt-5.6-terra)
+                replacement="gpt-6.1-terra" ;;
         esac
 
         if [[ -n "$replacement" ]]; then
             log "WARN" "Migrating stale model in config: ${path} '${current_val}' → '${replacement}'"
-            # v8.49.0: Use --arg to prevent injection via model names
-            content=$(echo "$content" | jq --arg val "$replacement" "${path} = \$val" 2>/dev/null) || continue
+            # --arg blocks injection (v8.49.0); a failed update must not blank the candidate.
+            updated=$(echo "$content" | jq --arg val "$replacement" "${path} = \$val" 2>/dev/null) || continue
+            [[ -n "$updated" ]] || continue
+            content="$updated"
             changed=true
         fi
     done
 
     if [[ "$changed" == "true" ]]; then
-        echo "$content" > "$tmp_file" && mv "$tmp_file" "$config_file"
+        if ! { echo "$content" > "$tmp_file" && mv "$tmp_file" "$config_file"; }; then
+            rm -f "$tmp_file" 2>/dev/null
+            log "WARN" "Could not update ${config_file}; saved model names are unchanged"
+            return 0
+        fi
         log "INFO" "Updated ${config_file} with current model names"
         # v8.49.0: Clear model cache after stale name migration
         _octo_cache_to_clear="$(octo_model_cache_file 2>/dev/null)" || _octo_cache_to_clear=""
@@ -899,7 +919,7 @@ set_provider_model() {
     if ! validate_model_name "$model"; then
         echo "ERROR: Invalid model name: '$model'" >&2
         echo "  Model names must not contain shell metacharacters (spaces, ;, |, &, \$, \`, quotes)" >&2
-        echo "  Examples: gpt-5.6-sol, default, claude-opus-5" >&2
+        echo "  Examples: gpt-6.2-sol, default, claude-opus-5" >&2
         return 1
     fi
     if ! octo_model_automatic_target_allowed "$model" "$provider"; then
@@ -916,12 +936,12 @@ set_provider_model() {
   "version": "3.0",
   "providers": {
     "codex": {
-      "default": "gpt-5.6-sol",
-      "fallback": "gpt-5.6-terra",
+      "default": "gpt-6.2-sol",
+      "fallback": "gpt-6.1-terra",
       "spark": "gpt-5.6-luna",
       "mini": "gpt-5.6-luna",
-      "reasoning": "gpt-5.6-sol",
-      "large_context": "gpt-5.6-sol"
+      "reasoning": "gpt-6.2-sol",
+      "large_context": "gpt-6.2-sol"
     },
     "agy": {
       "default": "Gemini 3.1 Pro (High)",

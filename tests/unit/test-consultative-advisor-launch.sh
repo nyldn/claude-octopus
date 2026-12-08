@@ -63,7 +63,7 @@ printf '%s\n' "$STUB_ANSWER" > "$E2E/answer.txt"
 cat > "$E2E/answer-bin/codex" <<SH
 #!/usr/bin/env bash
 if [[ "\${1:-}" == "--version" ]]; then
-    printf '%s\n' 'codex-cli 0.155.1'
+    printf '%s\n' 'codex-cli 0.171.0'
     exit 0
 fi
 cat > "$E2E/codex-prompt.txt"
@@ -75,7 +75,7 @@ SH
 cat > "$E2E/fail-bin/codex" <<'SH'
 #!/usr/bin/env bash
 if [[ "${1:-}" == "--version" ]]; then
-    printf '%s\n' 'codex-cli 0.155.1'
+    printf '%s\n' 'codex-cli 0.171.0'
     exit 0
 fi
 cat >/dev/null

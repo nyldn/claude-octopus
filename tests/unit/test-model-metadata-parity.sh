@@ -99,7 +99,7 @@ root = os.path.dirname(os.path.dirname(os.environ["PRICING_FILE"]))
 for model, input_rate, output_rate in [
     ("gpt-6.1-terra", 1, 5), ("gpt-6.1-sol", 2, 10),
     ("gpt-6-sol", 2, 10), ("gpt-6-luna", .1, .5),
-    ("gpt-5.6", 4, 20), ("gpt-5.6-sol", 4, 20),
+    ("gpt-5.6", 5, 30), ("gpt-5.6-sol", 5, 30),
     ("gpt-5.6-terra", 2, 12), ("gpt-5.6-luna", .2, 1.2),
     ("gpt-5.5", 5, 30), ("gpt-5.4", 2.5, 15),
     ("gpt-5.4-pro", 30, 180),

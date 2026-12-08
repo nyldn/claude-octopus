@@ -73,7 +73,7 @@ clear_model_cache() {
 
 # Test 1: Hard-coded defaults
 clear_model_cache
-assert_eq "$(resolve_octopus_model "codex" "codex")" "gpt-5.6-sol" "Default codex"
+assert_eq "$(resolve_octopus_model "codex" "codex")" "gpt-6.2-sol" "Default codex"
 clear_model_cache
 assert_eq "$(resolve_octopus_model "agy" "agy")" "default" "Default Antigravity"
 clear_model_cache
@@ -91,23 +91,23 @@ cat > "$CONFIG_FILE" << EOF
 {
   "version": "3.0",
   "providers": {
-    "codex": { "default": "gpt-5.6-terra" }
+    "codex": { "default": "gpt-6.1-terra" }
   }
 }
 EOF
-assert_eq "$(resolve_octopus_model "codex" "codex")" "gpt-5.6-terra" "Config file default"
+assert_eq "$(resolve_octopus_model "codex" "codex")" "gpt-6.1-terra" "Config file default"
 
 test_case "explicit-only models are rejected from memory and persistent caches"
 clear_model_cache
 cat > "$CONFIG_FILE" << EOF
 {
   "version": "3.0",
-  "providers": { "codex": { "default": "gpt-5.6-sol" } }
+  "providers": { "codex": { "default": "gpt-6.2-sol" } }
 }
 EOF
 cache_seed_output="$CLAUDE_OCTOPUS_WORKSPACE/cache-seed.out"
 resolve_octopus_model codex codex > "$cache_seed_output"
-cache_var="$(compgen -v | grep '^_OCTO_MODEL_CACHE_MC_V2_codex_A_codex_' | head -1)"
+cache_var="$(compgen -v | grep '^_OCTO_MODEL_CACHE_MC_V3_codex_A_codex_' | head -1)"
 memory_result=""
 persistent_result=""
 if [[ -n "$cache_var" ]]; then
@@ -122,7 +122,7 @@ if [[ -n "$cache_var" ]]; then
         mv "${persistent_cache}.tmp" "$persistent_cache"
     persistent_result="$(resolve_octopus_model codex codex)"
 fi
-if [[ "$memory_result" == gpt-5.6-sol && "$persistent_result" == gpt-5.6-sol ]]; then
+if [[ "$memory_result" == gpt-6.2-sol && "$persistent_result" == gpt-6.2-sol ]]; then
     test_pass
 else
     test_fail "cache policy mismatch: memory=[$memory_result] persistent=[$persistent_result]"
@@ -137,16 +137,16 @@ cat > "$CONFIG_FILE" << EOF
   "providers": { "codex": { "default": "gpt-6-astra" } }
 }
 EOF
-assert_eq "$(resolve_octopus_model "codex" "codex")" "gpt-5.6-sol" "Explicit-only Astra is rejected as config default"
+assert_eq "$(resolve_octopus_model "codex" "codex")" "gpt-6.2-sol" "Explicit-only Astra is rejected as config default"
 clear_model_cache
 cat > "$CONFIG_FILE" << EOF
 {
   "version": "3.0",
   "overrides": { "codex": "gpt-6-astra" },
-  "providers": { "codex": { "default": "gpt-5.6-sol" } }
+  "providers": { "codex": { "default": "gpt-6.2-sol" } }
 }
 EOF
-assert_eq "$(resolve_octopus_model "codex" "codex")" "gpt-5.6-sol" "Persistent Astra override is rejected"
+assert_eq "$(resolve_octopus_model "codex" "codex")" "gpt-6.2-sol" "Persistent Astra override is rejected"
 
 clear_model_cache
 cat > "$CONFIG_FILE" << EOF
@@ -154,7 +154,7 @@ cat > "$CONFIG_FILE" << EOF
   "version": "3.0",
   "providers": {
     "codex": {
-      "default": "gpt-5.6-sol",
+      "default": "gpt-6.2-sol",
       "frontier": "gpt-6-astra",
       "roles": { "reviewer": "gpt-6-astra" }
     }
@@ -163,54 +163,54 @@ cat > "$CONFIG_FILE" << EOF
   "tiers": { "premium": { "codex": "gpt-6-astra" } }
 }
 EOF
-assert_eq "$(resolve_octopus_model "codex" "codex-frontier")" "gpt-5.6-sol" "Explicit-only Astra is rejected as capability mapping"
+assert_eq "$(resolve_octopus_model "codex" "codex-frontier")" "gpt-6.2-sol" "Explicit-only Astra is rejected as capability mapping"
 clear_model_cache
-assert_eq "$(resolve_octopus_model "codex" "codex" "review" "reviewer")" "gpt-5.6-sol" "Explicit-only Astra is rejected as provider-role default"
+assert_eq "$(resolve_octopus_model "codex" "codex" "review" "reviewer")" "gpt-6.2-sol" "Explicit-only Astra is rejected as provider-role default"
 clear_model_cache
-assert_eq "$(resolve_octopus_model "codex" "codex")" "gpt-5.6-sol" "Explicit-only Astra is rejected as cost-tier mapping"
+assert_eq "$(resolve_octopus_model "codex" "codex")" "gpt-6.2-sol" "Explicit-only Astra is rejected as cost-tier mapping"
 
 clear_model_cache
 cat > "$CONFIG_FILE" << EOF
 {
   "version": "3.0",
-  "providers": { "codex": { "default": "gpt-5.6-sol" } },
+  "providers": { "codex": { "default": "gpt-6.2-sol" } },
   "cost_mode": "premium",
   "tiers": { "premium": { "codex": "codex:gpt-6-astra" } }
 }
 EOF
-assert_eq "$(resolve_octopus_model "codex" "codex")" "gpt-5.6-sol" "Provider-qualified Astra is rejected as cost-tier mapping"
+assert_eq "$(resolve_octopus_model "codex" "codex")" "gpt-6.2-sol" "Provider-qualified Astra is rejected as cost-tier mapping"
 
 clear_model_cache
 cat > "$CONFIG_FILE" << EOF
 {
   "version": "3.0",
-  "providers": { "codex": { "default": "gpt-5.6-sol" } },
+  "providers": { "codex": { "default": "gpt-6.2-sol" } },
   "cost_mode": "premium",
-  "tiers": { "premium": { "codex": "codex:gpt-5.6-terra" } }
+  "tiers": { "premium": { "codex": "codex:gpt-6.1-terra" } }
 }
 EOF
-assert_eq "$(resolve_octopus_model "codex" "codex")" "gpt-5.6-terra" "Same-provider qualified tier target resolves to its bare model"
+assert_eq "$(resolve_octopus_model "codex" "codex")" "gpt-6.1-terra" "Same-provider qualified tier target resolves to its bare model"
 
 clear_model_cache
 cat > "$CONFIG_FILE" << EOF
 {
   "version": "3.0",
-  "providers": { "codex": { "default": "gpt-5.6-sol" } },
+  "providers": { "codex": { "default": "gpt-6.2-sol" } },
   "cost_mode": "premium",
   "tiers": { "premium": { "codex": "claude:claude-sonnet-5" } }
 }
 EOF
-assert_eq "$(resolve_octopus_model "codex" "codex")" "gpt-5.6-sol" "Cross-provider qualified tier target is rejected"
+assert_eq "$(resolve_octopus_model "codex" "codex")" "gpt-6.2-sol" "Cross-provider qualified tier target is rejected"
 
 clear_model_cache
 cat > "$CONFIG_FILE" << EOF
 {
   "version": "3.0",
-  "providers": { "codex": { "default": "gpt-5.6-sol" } },
+  "providers": { "codex": { "default": "gpt-6.2-sol" } },
   "routing": { "phases": { "review": "gpt-6-astra" } }
 }
 EOF
-assert_eq "$(resolve_octopus_model "codex" "codex" "review")" "gpt-5.6-sol" "Explicit-only Astra is rejected as persistent phase route"
+assert_eq "$(resolve_octopus_model "codex" "codex" "review")" "gpt-6.2-sol" "Explicit-only Astra is rejected as persistent phase route"
 
 # Test 4: Capability mapping
 clear_model_cache
@@ -218,7 +218,7 @@ cat > "$CONFIG_FILE" << EOF
 {
   "version": "3.0",
   "providers": {
-    "codex": { "default": "gpt-5.6-terra", "spark": "gpt-5.6-luna" }
+    "codex": { "default": "gpt-6.1-terra", "spark": "gpt-5.6-luna" }
   }
 }
 EOF
@@ -230,35 +230,35 @@ cat > "$CONFIG_FILE" << EOF
 {
   "version": "3.0",
   "providers": {
-    "codex": { "default": "gpt-5.6-sol", "reasoning": "gpt-5.6-terra", "reasoning_effort": "medium" }
+    "codex": { "default": "gpt-6.2-sol", "reasoning": "gpt-6.1-terra", "reasoning_effort": "medium" }
   },
   "routing": { "phases": { "security": "codex:reasoning" } }
 }
 EOF
-assert_eq "$(resolve_octopus_model "codex" "codex-reasoning")" "gpt-5.6-terra" "reasoning stays the codex model slot beside reasoning_effort"
+assert_eq "$(resolve_octopus_model "codex" "codex-reasoning")" "gpt-6.1-terra" "reasoning stays the codex model slot beside reasoning_effort"
 clear_model_cache
-assert_eq "$(resolve_octopus_model "codex" "codex" "security")" "gpt-5.6-terra" "Security phase route resolves the reasoning model slot"
+assert_eq "$(resolve_octopus_model "codex" "codex" "security")" "gpt-6.1-terra" "Security phase route resolves the reasoning model slot"
 
 clear_model_cache
 cat > "$CONFIG_FILE" << EOF
 {
   "version": "3.0",
   "providers": {
-    "codex": { "default": "gpt-5.6-terra", "reasoning": { "default": "medium", "policy": "best_effort" } }
+    "codex": { "default": "gpt-6.1-terra", "reasoning": { "default": "medium", "policy": "best_effort" } }
   },
   "routing": { "phases": { "security": "codex:reasoning" } }
 }
 EOF
-assert_eq "$(resolve_octopus_model "codex" "codex-reasoning")" "gpt-5.6-terra" "Legacy reasoning effort object is not used as the codex-reasoning model"
+assert_eq "$(resolve_octopus_model "codex" "codex-reasoning")" "gpt-6.1-terra" "Legacy reasoning effort object is not used as the codex-reasoning model"
 clear_model_cache
-assert_eq "$(resolve_octopus_model "codex" "codex" "security")" "gpt-5.6-terra" "Legacy reasoning effort object does not break the security phase route"
+assert_eq "$(resolve_octopus_model "codex" "codex" "security")" "gpt-6.1-terra" "Legacy reasoning effort object does not break the security phase route"
 
 clear_model_cache
 cat > "$CONFIG_FILE" << EOF
 {
   "version": "3.0",
   "providers": {
-    "codex": { "default": "gpt-5.6-sol", "reasoning": { "default": "medium" }, "reasoning_model": "gpt-5.6-luna" }
+    "codex": { "default": "gpt-6.2-sol", "reasoning": { "default": "medium" }, "reasoning_model": "gpt-5.6-luna" }
   }
 }
 EOF
@@ -270,7 +270,7 @@ cat > "$CONFIG_FILE" << EOF
 {
   "version": "3.0",
   "providers": {
-    "codex": { "default": "gpt-5.6-terra" }
+    "codex": { "default": "gpt-6.1-terra" }
   },
   "routing": {
     "phases": { "deliver": "gpt-5.5" }
@@ -543,7 +543,7 @@ cat > "$CONFIG_FILE" << EOF
 {
   "version": "3.0",
   "providers": {
-    "codex": { "default": "gpt-5.6-terra", "spark": "gpt-5.6-luna" }
+    "codex": { "default": "gpt-6.1-terra", "spark": "gpt-5.6-luna" }
   },
   "routing": {
     "phases": { "deliver": "codex:spark" }
@@ -559,7 +559,7 @@ cat > "$CONFIG_FILE" << EOF
 {
   "version": "3.0",
   "providers": {
-    "codex": { "default": "gpt-5.6-terra", "spark": "gpt-5.6-luna" }
+    "codex": { "default": "gpt-6.1-terra", "spark": "gpt-5.6-luna" }
   },
   "routing": {
     "phases": { "deliver": "openai:spark" }
@@ -574,7 +574,7 @@ cat > "$CONFIG_FILE" << EOF
 {
   "version": "3.0",
   "providers": {
-    "codex": { "default": "gpt-5.6-terra", "mini": "gpt-5.4-mini" }
+    "codex": { "default": "gpt-6.1-terra", "mini": "gpt-5.4-mini" }
   },
   "tiers": {
     "budget": { "codex": "mini" }
@@ -591,7 +591,7 @@ cat > "$CONFIG_FILE" << EOF
 {
   "version": "3.0",
   "providers": {
-    "codex": { "default": "gpt-5.6-terra", "logic_review": "gpt-5.5" },
+    "codex": { "default": "gpt-6.1-terra", "logic_review": "gpt-5.5" },
     "claude": { "default": "claude-sonnet-4.6", "review": "claude-sonnet-5" },
     "agy": { "default": "default" }
   },
@@ -607,14 +607,14 @@ assert_eq "$(resolve_octopus_model "claude" "claude-sonnet" "review" "logic-revi
 clear_model_cache
 assert_eq "$(resolve_octopus_model "gemini" "gemini" "review" "logic-reviewer")" "default" "Legacy Gemini routing resolves through Antigravity without cross-provider model leakage"
 clear_model_cache
-assert_eq "$(resolve_octopus_model "codex" "codex" "review" "arch-reviewer")" "gpt-5.6-terra" "Cross-provider phase routing does not leak claude model to codex"
+assert_eq "$(resolve_octopus_model "codex" "codex" "review" "arch-reviewer")" "gpt-6.1-terra" "Cross-provider phase routing does not leak claude model to codex"
 
 clear_model_cache
 cat > "$CONFIG_FILE" << EOF
 {
   "version": "3.0",
   "providers": {
-    "codex": { "default": "gpt-5.6-terra" },
+    "codex": { "default": "gpt-6.1-terra" },
     "claude": { "default": "claude-sonnet-4.6", "review": "claude-sonnet-5" }
   },
   "routing": {
@@ -631,12 +631,44 @@ cat > "$CONFIG_FILE" << EOF
 {
   "version": "3.0",
   "providers": {
-    "codex": { "default": "gpt-5.6-terra" }
+    "codex": { "default": "gpt-6.1-terra" }
   },
   "overrides": { "codex": "gpt-5.5" }
 }
 EOF
 assert_eq "$(resolve_octopus_model "codex" "codex")" "gpt-5.5" "Session override"
+
+test_case "an upgrade ignores a cached no-config GPT-5.6 Sol default"
+# Legacy IDs stay valid for saved pins, so the Codex cache revision must change.
+if (
+    export HOME="$CLAUDE_OCTOPUS_WORKSPACE/codex-upgrade-home"
+    export TMPDIR="$HOME/tmp"
+    mkdir -p "$TMPDIR"
+    export CLAUDE_CODE_SESSION="codex-upgrade"
+    export OCTOPUS_PROVIDERS_CONFIG="$HOME/absent-providers.json"
+    export OCTOPUS_COST_MODE=standard OCTOPUS_ROUTING_POLICY=off OCTOPUS_TASK_CLASS=none
+    export OCTOPUS_MODEL_READ_ONLY=false
+    unset OCTOPUS_CODEX_MODEL
+    clear_model_cache
+    resolve_octopus_model codex codex > "$HOME/seed.out"  # in-process, so the cache var stays
+    [[ "$(cat "$HOME/seed.out")" == gpt-6.2-sol ]] || exit 1
+    current_var="$(compgen -v | grep '^_OCTO_MODEL_CACHE_MC_V[0-9]*_codex_A_codex_' | head -1)"
+    [[ -n "$current_var" ]] || exit 1
+    # The same key under the revision earlier releases wrote.
+    legacy_key="MC_V2_${current_var#_OCTO_MODEL_CACHE_MC_V*_}"
+    cache_file=$(octo_model_cache_file) || exit 1
+    clear_model_cache
+    rm -f "$cache_file"
+    printf -v "_OCTO_MODEL_CACHE_${legacy_key}" '%s' gpt-5.6-sol
+    [[ "$(resolve_octopus_model codex codex)" == gpt-6.2-sol ]] || exit 1
+    clear_model_cache
+    jq -n --arg legacy "$legacy_key" '{($legacy): "gpt-5.6-sol"}' > "$cache_file" || exit 1
+    [[ "$(resolve_octopus_model codex codex)" == gpt-6.2-sol ]]
+); then
+    test_pass
+else
+    test_fail "a pre-upgrade cache entry kept the retiring GPT-5.6 Sol default"
+fi
 
 # Cleanup
 export HOME="$HOME_ORIG"

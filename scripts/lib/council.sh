@@ -2296,13 +2296,16 @@ run_identity = None
 
 def open_directory(path, excluded=None):
     # Pin physical components without following replacement aliases.
-    descriptor = os.open(os.sep, DIRECTORY_FLAGS)
+    # Linux O_PATH crosses execute-only ancestors; the scanned directory stays readable.
+    parts = path.parts[1:]
+    search = getattr(os, "O_PATH", os.O_RDONLY) | os.O_DIRECTORY | os.O_NOFOLLOW
+    descriptor = os.open(os.sep, search if parts else DIRECTORY_FLAGS)
     try:
         metadata = os.fstat(descriptor)
         if (metadata.st_dev, metadata.st_ino) == excluded:
             raise ValueError("active run is not source evidence")
-        for part in path.parts[1:]:
-            child = os.open(part, DIRECTORY_FLAGS, dir_fd=descriptor)
+        for index, part in enumerate(parts):
+            child = os.open(part, DIRECTORY_FLAGS if index == len(parts) - 1 else search, dir_fd=descriptor)
             os.close(descriptor)
             descriptor = child
             metadata = os.fstat(descriptor)

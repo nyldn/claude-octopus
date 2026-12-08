@@ -103,7 +103,7 @@ sonnet_default_model() {
 }
 
 codex_default_model() {
-    echo "gpt-5.6-sol"
+    echo "gpt-6.2-sol"
 }
 
 _octo_automatic_model_allowed() {
@@ -380,8 +380,8 @@ _octo_eval_model_for_class() {
     local provider="${1:-}" task_class="${2:-}"
     case "$provider:$task_class" in
         codex:mechanical) printf '%s\n' "gpt-5.6-luna" ;;
-        codex:balanced) printf '%s\n' "gpt-5.6-terra" ;;
-        codex:premium|codex:review|codex:security) printf '%s\n' "gpt-5.6-sol" ;;
+        codex:balanced) printf '%s\n' "gpt-6.1-terra" ;;
+        codex:premium|codex:review|codex:security) printf '%s\n' "gpt-6.2-sol" ;;
         claude:mechanical) printf '%s\n' "claude-haiku-4.5" ;;
         claude:balanced) sonnet_default_model ;;
         claude:premium|claude:review|claude:security) opus_default_model ;;
@@ -487,6 +487,8 @@ resolve_octopus_model() {
     # Config checksums cannot invalidate an old no-config default after an upgrade.
     local cache_revision=MC_V2
     [[ "$canonical_provider" == qwen ]] && cache_revision=MC_V4
+    # V3: the release default moved off GPT-5.6 Sol, and legacy IDs pass the cache gate.
+    [[ "$canonical_provider" == codex ]] && cache_revision=MC_V3
     cache_key="${cache_revision}_${safe_p}_A_${safe_a}_P_${safe_ph}_R_${safe_r}_M_${safe_cm}_RP_${safe_rp}_TC_${safe_tc}_C_${safe_cfg}"
     local cached_val
     eval "cached_val=\"\${_OCTO_MODEL_CACHE_${cache_key}:-}\""

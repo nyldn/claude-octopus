@@ -691,6 +691,16 @@ run_test() {
     fi
 }
 
+# Put a `codex` on PATH that reports VERSION and otherwise does nothing, so a
+# hermetic suite clears the Codex model version gate without an installed CLI.
+use_stub_codex_version() {
+    local dir="$TEST_TMP_DIR/stub-codex-$1"
+    mkdir -p "$dir"
+    printf '#!/bin/sh\n[ "$1" = --version ] && echo "codex-cli %s"\nexit 0\n' "$1" > "$dir/codex"
+    chmod +x "$dir/codex"
+    export PATH="$dir:$PATH"
+}
+
 # Export functions for use in test scripts
 export -f test_suite test_case test_pass test_fail test_skip skip_if
 export -f before_each after_each before_all after_all
@@ -701,5 +711,5 @@ export -f assert_exit_code assert_success assert_failure
 export -f assert_json_equals assert_json_contains
 export -f assert_within_time
 export -f mock_command unmock_command assert_mock_called assert_mock_called_with get_mock_call_args
-export -f load_fixture create_temp_file
+export -f load_fixture create_temp_file use_stub_codex_version
 export -f test_summary generate_junit_xml cleanup_test_environment run_test
