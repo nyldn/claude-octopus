@@ -167,8 +167,9 @@ These GPT-6 models have a 1,050,000-token API context limit. Codex's effective
 context depends on the client and its configuration. Inputs above 272,000 tokens
 cost 2x input and 1.5x output for the whole request. The catalog also includes
 `claude-sonnet-5-5`, selected for unpinned standard Claude seats on Claude Code
-v2.1.284 and newer. Older clients retain their supported Sonnet default. Saved
-pins otherwise remain unchanged; catalogue presence does not confirm account access. Catalog
+v2.1.284 and newer. Older clients retain their supported Sonnet default. Other
+saved pins remain unchanged, apart from the Codex migration described below;
+catalogue presence does not confirm account access. Catalog
 specifications and sources are in `docs/MODEL-ROUTING-STRATEGY.md`.
 GPT-6.1 Terra tools require Responses; the Chat Completions adapter accepts it
 only with `--tool-policy none`. It supports `none` reasoning, unlike GPT-6.1 Sol.
