@@ -1164,4 +1164,49 @@ for approval_case in declined approved ci; do
     fi
 done
 
+test_case "cost prompt distinguishes terminal EOF from an explicit answer"
+if python3 - "$PROJECT_ROOT/scripts/lib/cost.sh" <<'PY'
+import os
+import pty
+import subprocess
+import sys
+import termios
+
+shell = r'''
+source "$1"
+unset OCTOPUS_SKIP_COST_PROMPT OCTOPUS_SKIP_PHASE_COST_PROMPT
+log() { :; }
+is_api_based_provider() { [[ "$1" == codex ]]; }
+calculate_agent_cost() { printf '0.25\n'; }
+if display_workflow_cost_estimate factory; then
+    printf 'approval=accepted\n'
+else
+    printf 'approval=declined\n'
+fi
+'''
+
+for name, answer, result in [
+    ("EOF", None, "declined"),
+    ("Enter", b"\n", "accepted"),
+    ("no", b"n\n", "declined"),
+]:
+    master, terminal = pty.openpty()
+    try:
+        eof = termios.tcgetattr(terminal)[6][termios.VEOF]
+        os.write(master, eof if answer is None else answer)
+        completed = subprocess.run(
+            ["bash", "-c", shell, "cost-prompt-fixture", sys.argv[1]],
+            stdin=terminal, capture_output=True, text=True, timeout=10, check=True,
+        )
+        assert completed.stdout.splitlines()[-1] == f"approval={result}", (name, completed.stdout)
+    finally:
+        os.close(terminal)
+        os.close(master)
+PY
+then
+    test_pass
+else
+    test_fail "the cost prompt did not distinguish a failed read from an answer"
+fi
+
 test_summary
