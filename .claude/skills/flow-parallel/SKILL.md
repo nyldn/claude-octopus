@@ -1164,7 +1164,7 @@ FAILED=0
 SUCCEEDED=0
 
 read_package_exit() (
-  local package_dir="$1" attempt_file="$2" latest_attempt
+  local package_dir="${1}" attempt_file="${2}" latest_attempt
   # Use the launcher's package lock while reading its separate evidence files.
   exec 7< "$package_dir" || return 1
   python3 -I - <<'EVIDENCELOCK' || return 1
