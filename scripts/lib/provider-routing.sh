@@ -875,7 +875,11 @@ EOF
     done
 
     if [[ "$changed" == "true" ]]; then
-        echo "$content" > "$tmp_file" && mv "$tmp_file" "$config_file"
+        if ! { echo "$content" > "$tmp_file" && mv "$tmp_file" "$config_file"; }; then
+            rm -f "$tmp_file" 2>/dev/null
+            log "WARN" "Could not update ${config_file}; saved model names are unchanged"
+            return 0
+        fi
         log "INFO" "Updated ${config_file} with current model names"
         # v8.49.0: Clear model cache after stale name migration
         _octo_cache_to_clear="$(octo_model_cache_file 2>/dev/null)" || _octo_cache_to_clear=""

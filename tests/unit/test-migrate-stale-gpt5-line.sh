@@ -202,4 +202,29 @@ else
     test_fail "unexpected migration: $(jq -c '.providers.codex, .overrides' "$CONFIG_FILE3")"
 fi
 
+test_case "a failed write is reported instead of claimed as an update"
+locked_dir="$TEST_TMP_DIR/home5/.claude-octopus/config"
+mkdir -p "$locked_dir"
+printf '%s\n' '{"version": "3.0", "providers": {"codex": {"default": "gpt-5.6-sol"}}}' > "$locked_dir/providers.json"
+chmod 0555 "$locked_dir"
+if [[ -w "$locked_dir" ]]; then
+    test_skip "running with write access to a read-only directory (root)"
+else
+    migration_log="$(
+        log() { printf '%s %s\n' "$1" "$2"; }
+        HOME="$TEST_TMP_DIR/home5"
+        unset OCTOPUS_PROVIDERS_CONFIG
+        source "$PROJECT_ROOT/scripts/lib/provider-routing.sh" >/dev/null 2>&1
+        migrate_provider_config 2>/dev/null
+    )"
+    val="$(jq -r '.providers.codex.default' "$locked_dir/providers.json")"
+    if [[ "$val" == "gpt-5.6-sol" && "$migration_log" == *"Could not update"* \
+        && "$migration_log" != *"with current model names"* ]]; then
+        test_pass
+    else
+        test_fail "expected an unchanged file and a write warning; file=$val log=$migration_log"
+    fi
+fi
+chmod 0755 "$locked_dir"
+
 test_summary

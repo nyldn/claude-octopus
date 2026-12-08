@@ -187,12 +187,16 @@ guards. It requires 30-day provider retention.
 It does not replace the existing Fable 5.1 escalation target.
 `gpt-6-sol`, `gpt-6.1-sol` and `gpt-5.6-luna` remain available through Custom.
 The release default is GPT-6.2 Sol, with GPT-6.1 Terra as fallback. Sol needs
-Codex CLI v0.171.0 or newer. Codex retires GPT-5.6 Sol and Terra on
+Codex CLI v0.171.0 or newer. On an older CLI the Codex seat fails instead of
+falling back to Terra; upgrade Codex or select another model explicitly.
+Codex retires GPT-5.6 Sol (and its `gpt-5.6` alias) and GPT-5.6 Terra on
 December 23, 2026. Octopus moves those IDs to GPT-6.2 Sol and GPT-6.1 Terra in
 these saved `providers.json` fields: `.providers.codex.default`, `fallback`,
 `mini`, `reasoning` and `large_context`, and `.overrides.codex`. It does not
-change saved role, phase or tier routes, environment pins or per-seat pins;
-update any of those that name GPT-5.6 Sol or Terra yourself.
+change saved role, phase or tier routes, environment pins such as
+`OCTOPUS_CODEX_MODEL`, per-seat pins, or a file selected with
+`OCTOPUS_PROVIDERS_CONFIG`; update any of those that name `gpt-5.6`,
+`gpt-5.6-sol` or `gpt-5.6-terra` yourself.
 OpenAI shuts down `o3` and `o3-pro` on December 11, 2026; existing pins keep
 their cost estimates until then.
 
