@@ -124,10 +124,25 @@ parse_factory_spec() {
         return 1
     fi
 
-    # Extract satisfaction target from spec (format: "Satisfaction Target: 0.90" or similar)
-    local satisfaction_target
-    satisfaction_target=$(echo "$spec_content" | grep -oi 'satisfaction.*target[: ]*[0-9]*\.[0-9]*' | head -1 | grep -o '[0-9]*\.[0-9]*' || echo "")
-    # Extract complexity class (single nocasematch block for both satisfaction + complexity)
+    # Match the field emitted by flow-spec as well as the plain-text form.
+    # A leading colon in the extracted result distinguishes an empty field from an absent one.
+    local target_field satisfaction_target
+    satisfaction_target="${OCTOPUS_FACTORY_SATISFACTION_TARGET:-}"
+    if [[ -n "$satisfaction_target" ]]; then
+        log INFO "Satisfaction target overridden by env: $satisfaction_target"
+    else
+        target_field=$(awk '
+            match(tolower($0), /^[[:blank:]]*(([-+*]|[0-9]+[.)]|#+)[[:blank:]]+)?([*][*])?satisfaction[[:blank:]]+target([*][*])?[[:blank:]]*:/) {
+                value = substr($0, RLENGTH + 1)
+                sub(/^[*][*]/, "", value)
+                sub(/^[[:space:]]+/, "", value)
+                sub(/[[:space:]]+$/, "", value)
+                print ":" value
+                exit
+            }
+        ' "$archived_spec") || return 1
+    fi
+    # Extract complexity class for the default satisfaction target.
     local complexity="complex"
     shopt -s nocasematch
     if [[ "$spec_content" == *complexity*clear* ]]; then
@@ -137,7 +152,9 @@ parse_factory_spec() {
     fi
     shopt -u nocasematch
 
-    if [[ -z "$satisfaction_target" ]]; then
+    if [[ -n "${target_field:-}" ]]; then
+        satisfaction_target="${target_field#:}"
+    elif [[ -z "$satisfaction_target" ]]; then
         # Infer from complexity class
         case "$complexity" in
             clear)       satisfaction_target="0.95" ;;
@@ -147,11 +164,6 @@ parse_factory_spec() {
         log INFO "No explicit satisfaction target in spec, inferred: $satisfaction_target"
     fi
 
-    # Override with env var if set
-    if [[ -n "$OCTOPUS_FACTORY_SATISFACTION_TARGET" ]]; then
-        satisfaction_target="$OCTOPUS_FACTORY_SATISFACTION_TARGET"
-        log INFO "Satisfaction target overridden by env: $satisfaction_target"
-    fi
     if [[ ! "$satisfaction_target" =~ ^(0([.][0-9]+)?|1([.]0+)?)$ ]]; then
         log ERROR "Factory satisfaction target must be numeric and between 0 and 1: $satisfaction_target"
         return 1

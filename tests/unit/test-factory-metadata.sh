@@ -135,4 +135,40 @@ for obstruction in spec.md session.json; do
     fi
 done
 
+
+for target_case in generated-markdown bold-label-colon integer invalid-negative invalid-tail empty overridden; do
+    test_case "Factory parses the specification's satisfaction target ($target_case)"
+    if (
+        spec="$TEST_TMP_DIR/target-$target_case.md"
+        run_dir="$TEST_TMP_DIR/target-$target_case"
+        mkdir -p "$run_dir"
+        expected=0.97
+        case "$target_case" in
+            generated-markdown) field='- **Satisfaction Target**: 0.97' ;;
+            bold-label-colon) field='- **Satisfaction Target:** 0.97' ;;
+            integer) field='Satisfaction Target: 1'; expected=1 ;;
+            invalid-negative) field='Satisfaction Target: -0.5'; expected=invalid ;;
+            invalid-tail) field='Satisfaction Target: 0.90.5'; expected=invalid ;;
+            empty) field='Satisfaction Target:'; expected=invalid ;;
+            overridden)
+                field='Satisfaction Target: unknown'
+                OCTOPUS_FACTORY_SATISFACTION_TARGET=0.97
+                ;;
+        esac
+        printf '## Purpose\nBuild the fixture.\n## Behaviors\n### Produce output\n## Acceptance Definition\n%s\n' "$field" > "$spec"
+        if [[ "$expected" == invalid ]]; then
+            ! parse_factory_spec "$spec" "$run_dir" >/dev/null && [[ ! -e "$run_dir/session.json" ]]
+        else
+            actual=$(parse_factory_spec "$spec" "$run_dir") &&
+                [[ "$actual" == "$expected" ]] &&
+                jq -e --arg expected "$expected" '.satisfaction_target == ($expected | tonumber)' \
+                    "$run_dir/session.json" >/dev/null
+        fi
+    ); then
+        test_pass
+    else
+        test_fail "Factory started with the wrong target or rejected a valid target"
+    fi
+done
+
 test_summary
