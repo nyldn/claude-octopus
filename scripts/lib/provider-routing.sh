@@ -833,19 +833,21 @@ EOF
         '.providers.codex.default'
         '.providers.codex.fallback'
         '.providers.codex.mini'
+        '.providers.codex.spark'
         '.providers.codex.reasoning'
         '.providers.codex.large_context'
         '.overrides.codex'
     )
 
     for path in "${stale_paths[@]}"; do
-        local current_val
+        local current_val updated
         current_val=$(echo "$content" | jq -r "$path // empty" 2>/dev/null) || continue
         [[ -z "$current_val" || "$current_val" == "null" ]] && continue
-        # Earlier templates seeded these slots with gpt-5.6-sol. They can also hold
-        # deliberate older pins, so only the IDs Codex retires on 2026-12-23 move.
+        # Capability slots can hold deliberate older pins (earlier templates seeded
+        # reasoning and large_context with gpt-5.6-sol), so only the IDs Codex
+        # retires on 2026-12-23 move.
         case "$path" in
-            *.reasoning|*.large_context)
+            *.spark|*.reasoning|*.large_context)
                 case "$current_val" in gpt-5.6|gpt-5.6-sol|gpt-5.6-terra) ;; *) continue ;; esac ;;
         esac
 
@@ -868,8 +870,10 @@ EOF
 
         if [[ -n "$replacement" ]]; then
             log "WARN" "Migrating stale model in config: ${path} '${current_val}' → '${replacement}'"
-            # v8.49.0: Use --arg to prevent injection via model names
-            content=$(echo "$content" | jq --arg val "$replacement" "${path} = \$val" 2>/dev/null) || continue
+            # --arg blocks injection (v8.49.0); a failed update must not blank the candidate.
+            updated=$(echo "$content" | jq --arg val "$replacement" "${path} = \$val" 2>/dev/null) || continue
+            [[ -n "$updated" ]] || continue
+            content="$updated"
             changed=true
         fi
     done

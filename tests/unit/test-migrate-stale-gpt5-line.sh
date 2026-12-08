@@ -136,18 +136,18 @@ agy_val="$(jq -r '.providers.agy.default' "$CONFIG_FILE")"
 [[ "$legacy_val" == "missing" && "$agy_val" == "Gemini 3.1 Pro (High)" ]] && test_pass || \
     test_fail "expected gemini removal and the AGY default, got gemini=$legacy_val agy=$agy_val"
 
-# Known, deliberately out-of-scope gap this fix does NOT close: stale_paths
-# still omits codex.spark, and reasoning/large_context migrate only the retiring
-# GPT-5.6 IDs. Those slots may contain deliberate supported pins, so only known
-# unsupported generated defaults are migrated here. Documented so future widening updates this
+# Known, deliberately out-of-scope gap this fix does NOT close: the capability
+# slots (spark, reasoning, large_context) migrate only the retiring GPT-5.6 IDs.
+# Those slots may contain deliberate older pins, so only known unsupported
+# values move. Documented so future widening updates this
 # assertion instead of silently leaving it stale itself.
 test_case "older reasoning and large_context pins are NOT migrated"
 val="$(jq -r '.providers.codex.reasoning + "|" + .providers.codex.large_context' "$CONFIG_FILE")"
 [[ "$val" == "o1-preview|gpt-5.4" ]] && test_pass || test_fail "expected o1-preview|gpt-5.4 (untouched), got: $val"
 
-test_case "codex.spark is NOT migrated (stale_paths doesn't cover it — known gap, not this fix's scope)"
+test_case "an older codex.spark pin is NOT migrated"
 val="$(jq -r '.providers.codex.spark' "$CONFIG_FILE")"
-[[ "$val" == "gpt-5.4" ]] && test_pass || test_fail "expected gpt-5.4 (still untouched — if this now migrates, stale_paths grew; update this test), got: $val"
+[[ "$val" == "gpt-5.4" ]] && test_pass || test_fail "expected gpt-5.4 (older capability pins stay untouched), got: $val"
 
 # A second config, already on the current GPT-6.x defaults, must not be rewritten.
 CONFIG_FILE2="$TEST_TMP_DIR/home2/.claude-octopus/config/providers.json"
@@ -182,7 +182,7 @@ cat > "$CONFIG_FILE3" <<'JSON'
 {
   "version": "3.0",
   "providers": { "codex": { "default": "gpt-5.6-sol", "fallback": "gpt-5.6-terra", "mini": "gpt-5.6-luna",
-                            "reasoning": "gpt-5.6-sol", "large_context": "gpt-5.6-sol" } },
+                            "spark": "gpt-5.6-terra", "reasoning": "gpt-5.6-sol", "large_context": "gpt-5.6-sol" } },
   "phases": {}, "roles": {}, "tiers": {}, "overrides": { "codex": "gpt-5.6" }
 }
 JSON
@@ -196,7 +196,8 @@ JSON
 test_case "retiring GPT-5.6 Sol and Terra saves move to GPT-6.2 Sol and GPT-6.1 Terra"
 if jq -e '.providers.codex.default == "gpt-6.2-sol" and .providers.codex.fallback == "gpt-6.1-terra"
     and .providers.codex.mini == "gpt-5.6-luna" and .overrides.codex == "gpt-6.2-sol"
-    and .providers.codex.reasoning == "gpt-6.2-sol" and .providers.codex.large_context == "gpt-6.2-sol"' "$CONFIG_FILE3" >/dev/null; then
+    and .providers.codex.reasoning == "gpt-6.2-sol" and .providers.codex.large_context == "gpt-6.2-sol"
+    and .providers.codex.spark == "gpt-6.1-terra"' "$CONFIG_FILE3" >/dev/null; then
     test_pass
 else
     test_fail "unexpected migration: $(jq -c '.providers.codex, .overrides' "$CONFIG_FILE3")"
