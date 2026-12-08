@@ -568,6 +568,9 @@ WORKERLOCK
 # Record the admitted attempt outside the work package so a retry still
 # supersedes the old result if its package directory has become read-only.
 write_evidence "../.$WP_ID.attempt" "$ATTEMPT_ID" || {
+    # Keep an earlier result from counting as this retry when the run record is unwritable.
+    rm -f -- "$SCRIPT_DIR/.done" "$SCRIPT_DIR/exit-code" ||
+        printf 'ERROR: cannot clear completion markers for %s\n' "$WP_ID" >&2
     printf 'ERROR: cannot record the attempt for %s; retry stopped\n' "$WP_ID" >&2
     exit 1
 }

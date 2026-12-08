@@ -24,8 +24,8 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
     recipe = re.search(r'```bash\n(.*?)\n```', section, re.S)[1]
     for mode in ('fresh', 'stale', 'missing-exit', 'invalid-json', 'wrong-type', 'missing-wbs',
                  'missing-done', 'missing-all-done', 'all-success', 'sparse', 'legacy', 'unselected',
-                 'current-attempt', 'retry-read-only'):
-        if mode == 'retry-read-only' and os.geteuid() == 0:
+                 'current-attempt', 'retry-read-only', 'retry-run-read-only'):
+        if mode in ('retry-read-only', 'retry-run-read-only') and os.geteuid() == 0:
             continue  # The control needs ordinary directory permissions.
         with tempfile.TemporaryDirectory(dir=sys.argv[2]) as temporary:
             project = Path(temporary)
@@ -60,25 +60,32 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                 wbs.write_text('{"work_packages": {"WP-1": {}}}')
             elif mode == 'missing-wbs':
                 wbs.unlink()
-            if mode in ('current-attempt', 'retry-read-only'):
+            if mode in ('current-attempt', 'retry-read-only', 'retry-run-read-only'):
                 package = output / 'WP-1'
                 (package / '.done').write_text('b' * 32 + '\n')
-                if mode == 'current-attempt':
-                    (output / '.WP-1.attempt').write_text('b' * 32 + '\n')
-                else:
+                attempt = output / '.WP-1.attempt'
+                attempt.write_text('b' * 32 + '\n')
+                if mode != 'current-attempt':
                     launcher = text.split("<< 'LAUNCHEOF'\n", 1)[1].split('\nLAUNCHEOF', 1)[0]
                     launcher = launcher.replace('<run-id>', run_id).replace('WP-N', 'WP-1')
                     launch_file = package / 'launch.sh'
                     launch_file.write_text(launcher)
-                    package.chmod(0o500)
+                    read_only = output if mode == 'retry-run-read-only' else package
+                    read_only.chmod(0o500)
                     try:
                         retry = subprocess.run(['/bin/bash', str(launch_file), 'c' * 32],
                                                cwd=project, capture_output=True, text=True, timeout=5)
-                        assert retry.returncode != 0 and 'cannot clear completion markers' in retry.stderr, retry
-                        assert (package / '.done').read_text() == 'b' * 32 + '\n'
-                        assert (package / 'exit-code').read_text() == '0'
+                        diagnostic = ('cannot record the attempt' if mode == 'retry-run-read-only'
+                                      else 'cannot clear completion markers')
+                        assert retry.returncode != 0 and diagnostic in retry.stderr, retry
+                        if mode == 'retry-run-read-only':
+                            assert attempt.read_text() == 'b' * 32 + '\n'
+                        else:
+                            assert attempt.read_text() == 'c' * 32 + '\n'
+                            assert (package / '.done').read_text() == 'b' * 32 + '\n'
+                            assert (package / 'exit-code').read_text() == '0'
                     finally:
-                        package.chmod(0o700)
+                        read_only.chmod(0o700)
             env = dict(os.environ)
             env.pop('WP_COUNT', None)
             if mode == 'stale':
@@ -88,7 +95,7 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
             rendered = recipe if mode == 'unselected' else recipe.replace('<run-id>', selected)
             result = subprocess.run(['/bin/bash', '-eu', '-c', rendered], cwd=project,
                                     env=env, capture_output=True, text=True, timeout=5)
-            if mode in ('missing-done', 'missing-all-done', 'all-success', 'retry-read-only'):
+            if mode in ('missing-done', 'missing-all-done', 'all-success', 'retry-read-only', 'retry-run-read-only'):
                 assert result.returncode == 0, (tree, mode, result.stderr)
                 expected = ('Total: 2 | Succeeded: 2 | Failed: 0' if mode == 'all-success'
                             else 'Total: 2 | Succeeded: 0 | Failed: 2')
