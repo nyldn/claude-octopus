@@ -27,7 +27,8 @@ class InvalidInput(ValueError):
 
 def read_text(path):
     parent, name = os.path.split(os.path.abspath(path))
-    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    # Only used as dir_fd, so Linux O_PATH can cross execute-only directories.
+    flags = getattr(os, "O_PATH", os.O_RDONLY) | os.O_DIRECTORY | os.O_NOFOLLOW
     directory = os.open(os.sep, flags)
     try:
         for part in os.path.realpath(parent).split(os.sep):
