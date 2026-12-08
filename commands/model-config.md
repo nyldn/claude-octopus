@@ -194,7 +194,9 @@ Codex retires GPT-5.6 Sol (and its `gpt-5.6` alias) and GPT-5.6 Terra on
 December 23, 2026. Octopus moves those IDs to GPT-6.2 Sol and GPT-6.1 Terra in
 these saved `providers.json` fields: `.providers.codex.default`, `fallback`,
 `mini`, `spark`, `reasoning` and `large_context`, and `.overrides.codex` (where
-`--session` pins live). It does not
+`--session` pins live). In `default`, `fallback`, `mini` and `.overrides.codex`
+it also moves older IDs such as `gpt-5.5`, `gpt-5.4`, `gpt-5.3-codex`, `gpt-4o`
+and `o1-*` to GPT-6.2 Sol (Codex mini IDs in `mini` go to GPT-5.6 Luna). It does not
 change saved role, phase or tier routes, environment pins such as
 `OCTOPUS_CODEX_MODEL`, per-seat pins, or a file selected with
 `OCTOPUS_PROVIDERS_CONFIG`; update any of those that name `gpt-5.6`,
