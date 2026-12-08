@@ -1255,6 +1255,49 @@ else
     test_fail "Reactions did not limit the scan to the current project"
 fi
 
+test_case "Reactions includes legacy Parallel worktrees belonging to the originating checkout"
+if (
+    export HOME="$TEST_TMP_DIR/legacy-reactions-home"
+    export FIXTURE_AGENT_REGISTRY="$PROJECT_ROOT/scripts/agent-registry.sh"
+    mkdir "$TEST_TMP_DIR/legacy-reactions" || exit 1
+    parent=$(cd "$TEST_TMP_DIR/legacy-reactions" && pwd -P) || exit 1
+    repo="$parent/repo"
+    unrelated="$parent/unrelated"
+    current="$parent/current"
+    sibling="$parent/sibling"
+    own_worker="$parent/.octo-worktree-current-WP-1"
+    sibling_worker="$parent/.octo-worktree-sibling-WP-2"
+    other_worker="$parent/.octo-worktree-current-WP-3"
+    git init -q "$repo" &&
+        git -C "$repo" -c user.name=test -c user.email=test@example.com commit -qm base --allow-empty &&
+        git -C "$repo" worktree add -qb current "$current" &&
+        git -C "$repo" worktree add -qb sibling "$sibling" &&
+        git -C "$repo" worktree add -qb worker "$own_worker" &&
+        git -C "$repo" worktree add -qb sibling-worker "$sibling_worker" &&
+        git init -q "$unrelated" &&
+        git -C "$unrelated" -c user.name=test -c user.email=test@example.com commit -qm base --allow-empty &&
+        git -C "$unrelated" worktree add -qb unrelated-worker "$other_worker" || exit 1
+    (cd "$own_worker" && "$FIXTURE_AGENT_REGISTRY" register WP-1 worker "$own_worker" >/dev/null) || exit 1
+    (cd "$sibling_worker" && "$FIXTURE_AGENT_REGISTRY" register WP-2 sibling-worker "$sibling_worker" >/dev/null) || exit 1
+    (cd "$other_worker" && "$FIXTURE_AGENT_REGISTRY" register WP-3 unrelated-worker "$other_worker" >/dev/null) || exit 1
+    for id in WP-1 WP-2 WP-3; do
+        "$FIXTURE_AGENT_REGISTRY" update "$id" --pr 42 --ci pass >/dev/null || exit 1
+    done
+    (
+        cd "$current" &&
+        REACTION_CASE=active-review PATH="$reaction_bin:$PATH" \
+            bash "$PROJECT_ROOT/scripts/reactions.sh" check-all >/dev/null
+    ) || exit 1
+    "$FIXTURE_AGENT_REGISTRY" list --json |
+        jq -e 'any(.[]; .id == "WP-1" and .status == "retrying" and .retries == 1)
+          and ([.[] | select(.id == "WP-2" or .id == "WP-3")
+                   | select(.status == "running" and .retries == 0)] | length == 2)' >/dev/null
+); then
+    test_pass
+else
+    test_fail "Reactions did not isolate legacy registrations by originating checkout"
+fi
+
 for index in "${!SKILL_FILES[@]}"; do
     skill="${SKILL_FILES[$index]}"
     wp="WP-REGISTRY-$index"

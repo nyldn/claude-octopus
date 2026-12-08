@@ -567,22 +567,39 @@ cmd_check_all() (
         return 1
     fi
 
-    local agents
-    agents=$("$REGISTRY" list --json 2>/dev/null | jq -r --arg project "$project_root" '
-        .[] | select(.project == $project)
-        | select(.status != "done" and .status != "failed" and .status != "merged") | .id
+    local agents legacy_prefix
+    legacy_prefix="${project_root%/*}/.octo-worktree-${project_root##*/}-"
+    agents=$("$REGISTRY" list --json 2>/dev/null | jq -r --arg project "$project_root" --arg prefix "$legacy_prefix" '
+        .[] | select(.status != "done" and .status != "failed" and .status != "merged")
+        | if .project == $project then "current:" + .id
+          elif .attempt_id == null and (.id | test("\\AWP-[1-9][0-9]*\\z"))
+               and .project == ($prefix + .id) and .worktree == .project
+          then "legacy:" + .id else empty end
     ' 2>/dev/null || echo "")
 
     if [[ -z "$agents" ]]; then
         return 0
     fi
 
-    local count=0
-    while IFS= read -r agent_id; do
-        if [[ -n "$agent_id" ]]; then
-            cmd_check "$agent_id"
-            count=$((count + 1))
+    local count=0 agent_id registration project_git_dir="" worker_git_dir worker_root
+    while IFS= read -r registration; do
+        agent_id="${registration#*:}"
+        [[ -n "$agent_id" ]] || continue
+        if [[ "$registration" == legacy:* ]]; then
+            # Old launchers registered from the generated sibling checkout.
+            # The expected path binds the origin, and Git verifies ownership.
+            worker_root="${legacy_prefix}${agent_id}"
+            [[ -f "$worker_root/.git" ]] || continue
+            if [[ -z "$project_git_dir" ]]; then
+                project_git_dir=$(git rev-parse --git-common-dir) || continue
+                project_git_dir=$(cd "$project_git_dir" && pwd -P) || continue
+            fi
+            worker_git_dir=$(git -C "$worker_root" rev-parse --git-common-dir 2>/dev/null) || continue
+            worker_git_dir=$(cd "$worker_root" && cd "$worker_git_dir" && pwd -P) || continue
+            [[ "$project_git_dir" == "$worker_git_dir" ]] || continue
         fi
+        cmd_check "$agent_id"
+        count=$((count + 1))
     done <<< "$agents"
 
     if [[ "$count" -gt 0 ]]; then
