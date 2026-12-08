@@ -73,7 +73,7 @@ Then display a compact dashboard:
 
 Providers                          Status
   🔵 Claude (Sonnet/Opus)          Built-in ✓
-  🔴 Codex (GPT-5.6 Sol)          [Installed ✓ / Missing ✗]  → current: <model>
+  🔴 Codex (GPT-6.2 Sol)          [Installed ✓ / Missing ✗]  → current: <model>
   🧭 Antigravity (`agy`)           [Installed ✓ / Missing ✗]  → current: <model>
   🌙 Kimi Code                     [Installed ✓ / Missing ✗]  → current: <model alias>
   🟣 Perplexity                    [Configured ✓ / Not set]
@@ -93,7 +93,7 @@ Only show providers that are installed or configured. Don't show rows for provid
 
 ## STEP 2: Route by Arguments
 
-**If arguments were provided** (e.g., `/octo:model-config codex gpt-5.6-sol`), skip the interactive flow and execute the CLI-style command directly per the EXECUTION CONTRACT at the bottom.
+**If arguments were provided** (e.g., `/octo:model-config codex gpt-6.2-sol`), skip the interactive flow and execute the CLI-style command directly per the EXECUTION CONTRACT at the bottom.
 
 **If no arguments**, proceed to the interactive wizard:
 
@@ -185,8 +185,12 @@ tokens and USD 40 per million output tokens, needs Claude Code v2.1.321 or newer
 on the CLI path, and retains the Fable security, input-size, effort and retry
 guards. It requires 30-day provider retention.
 It does not replace the existing Fable 5.1 escalation target.
-`gpt-6-sol`, `gpt-5.6-sol`, `gpt-5.6-terra`, `gpt-5.6-luna`, and `o3`
-remain available through Custom. The release default remains GPT-5.6 Sol.
+`gpt-6-sol`, `gpt-6.1-sol` and `gpt-5.6-luna` remain available through Custom.
+The release default is GPT-6.2 Sol, with GPT-6.1 Terra as fallback. Sol needs
+Codex CLI v0.171.0 or newer. Codex retires GPT-5.6 Sol and Terra on
+December 23, 2026, and saved configs move to GPT-6.2 Sol and GPT-6.1 Terra.
+OpenAI shuts down `o3` and `o3-pro` on December 11, 2026; existing pins keep
+their cost estimates until then.
 
 `gpt-6-astra` is intentionally absent from persistent provider defaults. For a
 bounded Premium evaluation after Sol fails a hard acceptance test, configure
@@ -246,7 +250,7 @@ AskUserQuestion({
       {label: "🎯 Define", description: "Current: <model> — requirements & scope"},
       {label: "🛠️ Develop", description: "Current: <model> — implementation & building"},
       {label: "✅ Deliver", description: "Current: <model> — review & validation"},
-      {label: "🔒 Security", description: "Current: <model> — security audits (default: o3 reasoning)"},
+      {label: "🔒 Security", description: "Current: <model> — security audits (default: GPT-6.2 Sol)"},
       {label: "💬 Debate", description: "Current: <model> — multi-AI deliberation"},
       {label: "📖 Review", description: "Current: <model> — code review"},
       {label: "🔬 Research", description: "Current: <model> — deep research (default: agy)"},
@@ -266,9 +270,8 @@ AskUserQuestion({
     multiSelect: false,
     options: [
       // Show cross-provider options
-      {label: "codex:default (gpt-5.6-sol)", description: "Frontier implementation and independent review"},
+      {label: "codex:default (gpt-6.2-sol)", description: "Frontier implementation and independent review"},
       {label: "codex:spark (gpt-5.6-luna)", description: "Budget-friendly quick checks and iteration"},
-      {label: "codex:reasoning (o3)", description: "Deep analysis with chain-of-thought"},
       {label: "agy:default", description: "Broad research, creative approaches"},
       {label: "agy:flash", description: "Fast Antigravity model tier"},
       // Only if openrouter configured:
@@ -318,7 +321,7 @@ AskUserQuestion({
     options: [
       // Only show installed/configured providers
       {label: "🔵 Claude (Sonnet / Opus)", description: "Moderator. Resolved default: <resolved_claude_default>."},
-      {label: "🔴 Codex (GPT-5.6 Sol)", description: "Independent implementation and edge-case review"},
+      {label: "🔴 Codex (GPT-6.2 Sol)", description: "Independent implementation and edge-case review"},
       {label: "🧭 Antigravity (agy)", description: "Alternate model perspective via Antigravity CLI"},
       {label: "🟠 OpenRouter: GLM-5", description: "Code review specialist — quality focus"},
       {label: "🟠 OpenRouter: Kimi K2.5", description: "Research perspective — broad knowledge"},
@@ -476,7 +479,7 @@ AskUserQuestion({
     multiSelect: false,
     options: [
       {label: "Reset all", description: "Restore all providers and routing to defaults"},
-      {label: "Reset Codex only", description: "Reset Codex to gpt-5.6-sol default"},
+      {label: "Reset Codex only", description: "Reset Codex to gpt-6.2-sol default"},
       {label: "Reset Antigravity only", description: "Reset Antigravity to its service-selected default"},
       {label: "Reset phase routing only", description: "Restore default phase-to-model mapping"},
       {label: "Cancel", description: "Go back without changing anything"}
@@ -508,7 +511,7 @@ AskUserQuestion({
 
 ## CLI-STYLE EXECUTION CONTRACT (for direct arguments)
 
-When invoked WITH arguments (e.g., `/octo:model-config codex gpt-5.6-sol`), skip the interactive flow and execute directly:
+When invoked WITH arguments (e.g., `/octo:model-config codex gpt-6.2-sol`), skip the interactive flow and execute directly:
 
 1. **Parse arguments** to determine action:
    - `show phases` → Display formatted phase routing table

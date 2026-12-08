@@ -103,7 +103,7 @@ sonnet_default_model() {
 }
 
 codex_default_model() {
-    echo "gpt-5.6-sol"
+    echo "gpt-6.2-sol"
 }
 
 _octo_automatic_model_allowed() {
@@ -380,8 +380,8 @@ _octo_eval_model_for_class() {
     local provider="${1:-}" task_class="${2:-}"
     case "$provider:$task_class" in
         codex:mechanical) printf '%s\n' "gpt-5.6-luna" ;;
-        codex:balanced) printf '%s\n' "gpt-5.6-terra" ;;
-        codex:premium|codex:review|codex:security) printf '%s\n' "gpt-5.6-sol" ;;
+        codex:balanced) printf '%s\n' "gpt-6.1-terra" ;;
+        codex:premium|codex:review|codex:security) printf '%s\n' "gpt-6.2-sol" ;;
         claude:mechanical) printf '%s\n' "claude-haiku-4.5" ;;
         claude:balanced) sonnet_default_model ;;
         claude:premium|claude:review|claude:security) opus_default_model ;;

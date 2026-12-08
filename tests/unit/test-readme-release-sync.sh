@@ -447,13 +447,13 @@ else
 fi
 
 test_case "current model configuration guidance uses the frontier roster"
-if grep -q 'gpt-5.6-sol' "$PROJECT_ROOT/commands/model-config.md" &&
-   grep -q 'gpt-5.6-terra' "$PROJECT_ROOT/commands/model-config.md" &&
+if grep -q 'gpt-6.2-sol' "$PROJECT_ROOT/commands/model-config.md" &&
+   grep -q 'gpt-6.1-terra' "$PROJECT_ROOT/commands/model-config.md" &&
    grep -q 'gpt-5.6-luna' "$PROJECT_ROOT/commands/model-config.md" &&
    ! grep -qE 'GPT-5\.4|gpt-5\.4' "$PROJECT_ROOT/commands/model-config.md"; then
     test_pass
 else
-    test_fail "model-config command still presents pre-GPT-5.6 defaults"
+    test_fail "model-config command still presents defaults older than GPT-6.2 Sol"
 fi
 
 test_case "public documentation names all twelve external integrations"

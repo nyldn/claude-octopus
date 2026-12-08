@@ -39,8 +39,8 @@ _octo_get_model_catalog_raw() {
         gpt-6.1-terra)          echo "1050|yes|yes|yes|codex|standard|active" ;;
         gpt-6-sol)              echo "1050|yes|yes|yes|codex|standard|active" ;;
         gpt-6-luna)             echo "1050|yes|yes|yes|codex|budget|active" ;;
-        gpt-5.6|gpt-5.6-sol)    echo "1050|yes|yes|yes|codex|premium|active" ;;
-        gpt-5.6-terra)          echo "1050|yes|yes|yes|codex|standard|active" ;;
+        gpt-5.6|gpt-5.6-sol)    echo "1050|yes|yes|yes|codex|premium|legacy" ;; # Codex retires 2026-12-23
+        gpt-5.6-terra)          echo "1050|yes|yes|yes|codex|standard|legacy" ;; # Codex retires 2026-12-23
         gpt-5.6-luna)           echo "1050|yes|yes|yes|codex|budget|active" ;;
         gpt-5.5)                echo "1050|yes|yes|yes|codex|premium|active" ;;
         gpt-5.5-pro)            echo "1050|yes|yes|yes|codex|premium|active" ;;
@@ -52,7 +52,7 @@ _octo_get_model_catalog_raw() {
         gpt-5.4-mini)           echo "400|yes|yes|yes|codex|budget|active" ;;
         gpt-5.1-codex-max)      echo "400|yes|yes|no|codex|standard|active" ;;
         # Reasoning models
-        o3)                     echo "200|yes|no|yes|codex|premium|active" ;;
+        o3)                     echo "200|yes|no|yes|codex|premium|legacy" ;; # API shutdown 2026-12-11
         o3-pro)                 echo "200|yes|no|yes|codex|premium|legacy" ;; # Existing pins only
         o3-mini)                echo "200|yes|no|yes|codex|budget|active" ;;
         # Antigravity CLI (agy routes to the user's configured Antigravity default)
@@ -76,7 +76,7 @@ _octo_get_model_catalog_raw() {
         claude-opus-4.8)        echo "1000|yes|yes|yes|claude|premium|active" ;;
         claude-opus-4.7)        echo "1000|yes|yes|yes|claude|premium|legacy" ;;
         claude-opus-4.6)        echo "200|yes|yes|yes|claude|premium|legacy" ;;
-        claude-opus-4.8-fast)   echo "1000|yes|yes|yes|claude|premium|active" ;;
+        claude-opus-4.8-fast)   echo "1000|yes|yes|yes|claude|premium|legacy" ;; # Removed 2026-11-30; cost label kept
         claude-opus-4.6-fast)   echo "200|yes|yes|yes|claude|premium|legacy" ;;
         # Cursor CLI (`agent`) — Cursor subscription catalog. Curated subset of
         # `agent models`; any other flat ID from that list is accepted as a pin.
@@ -208,7 +208,7 @@ get_model_policy() {
         claude-fable-5-2) echo "explicit|no|0|0|general" ;;
         claude-fable-5-1) echo "explicit|no|0|1|general" ;;
         claude-fable-5)   echo "explicit|no|0|0|general" ;;
-        gpt-6.2-astra|gpt-6.2-sol) echo "explicit|no|0|0|general" ;;
+        gpt-6.2-astra)    echo "explicit|no|0|0|general" ;;
         gpt-6-astra)      echo "explicit|no|0|1|limited" ;;
         *)
             if [[ "$(get_model_catalog "$model")" == *"|unknown" ]]; then
@@ -330,8 +330,6 @@ gpt-6.1-sol
 gpt-6.1-terra
 gpt-6-sol
 gpt-6-luna
-gpt-5.6-sol
-gpt-5.6-terra
 gpt-5.6-luna
 gpt-5.5
 gpt-5.5-pro
@@ -342,7 +340,6 @@ gpt-5.3-codex-spark
 gpt-5.2-codex
 gpt-5.4-mini
 gpt-5.1-codex-max
-o3
 o3-mini
 agy/default
 auto
@@ -358,7 +355,6 @@ claude-opus-5-5
 claude-opus-5
 claude-opus-5-fast
 claude-opus-4.8
-claude-opus-4.8-fast
 claude-opus-4.7
 claude-opus-4.6
 claude-opus-4.6-fast

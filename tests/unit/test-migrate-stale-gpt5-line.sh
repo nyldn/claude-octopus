@@ -59,11 +59,11 @@ run_migration_in_subshell
 
 test_case "stale codex.default (gpt-5.4) migrates to the current default"
 val="$(jq -r '.providers.codex.default' "$CONFIG_FILE")"
-[[ "$val" == "gpt-5.6-sol" ]] && test_pass || test_fail "expected gpt-5.6-sol, got: $val"
+[[ "$val" == "gpt-6.2-sol" ]] && test_pass || test_fail "expected gpt-6.2-sol, got: $val"
 
 test_case "stale codex.fallback (gpt-5.4) migrates to the current default"
 val="$(jq -r '.providers.codex.fallback' "$CONFIG_FILE")"
-[[ "$val" == "gpt-5.6-sol" ]] && test_pass || test_fail "expected gpt-5.6-sol, got: $val"
+[[ "$val" == "gpt-6.2-sol" ]] && test_pass || test_fail "expected gpt-6.2-sol, got: $val"
 
 test_case "unsupported codex.mini migrates to the current budget model"
 val="$(jq -r '.providers.codex.mini' "$CONFIG_FILE")"
@@ -90,7 +90,7 @@ assert_stale_model_migrates() {
 
     test_case "stale codex.default ($stale_model) migrates to the current default"
     val="$(jq -r '.providers.codex.default' "$fixture_file")"
-    [[ "$val" == "gpt-5.6-sol" ]] && test_pass || test_fail "expected gpt-5.6-sol, got: $val"
+    [[ "$val" == "gpt-6.2-sol" ]] && test_pass || test_fail "expected gpt-6.2-sol, got: $val"
 }
 
 for stale_model in gpt-5.5 gpt-5.5-pro gpt-5.4-pro gpt-5.3-codex gpt-5.2-codex gpt-5.1-codex-max; do
@@ -145,14 +145,13 @@ test_case "codex.spark is NOT migrated (stale_paths doesn't cover it — known g
 val="$(jq -r '.providers.codex.spark' "$CONFIG_FILE")"
 [[ "$val" == "gpt-5.4" ]] && test_pass || test_fail "expected gpt-5.4 (still untouched — if this now migrates, stale_paths grew; update this test), got: $val"
 
-# A second config, already on the current GPT-5.6 line, must not be rewritten
-# (proves the new glob doesn't also swallow gpt-5.6-* values).
+# A second config, already on the current GPT-6.x defaults, must not be rewritten.
 CONFIG_FILE2="$TEST_TMP_DIR/home2/.claude-octopus/config/providers.json"
 mkdir -p "$(dirname "$CONFIG_FILE2")"
 cat > "$CONFIG_FILE2" <<'JSON'
 {
   "version": "3.0",
-  "providers": { "codex": { "default": "gpt-5.6-sol", "fallback": "gpt-5.6-terra" } },
+  "providers": { "codex": { "default": "gpt-6.2-sol", "fallback": "gpt-6.1-terra" } },
   "phases": {}, "roles": {}, "tiers": {}, "overrides": {}
 }
 JSON
@@ -163,12 +162,38 @@ JSON
     migrate_provider_config
 )
 
-test_case "already-current codex.default (gpt-5.6-sol) is left untouched"
+test_case "already-current codex.default (gpt-6.2-sol) is left untouched"
 val="$(jq -r '.providers.codex.default' "$CONFIG_FILE2")"
-[[ "$val" == "gpt-5.6-sol" ]] && test_pass || test_fail "expected gpt-5.6-sol (unchanged), got: $val"
+[[ "$val" == "gpt-6.2-sol" ]] && test_pass || test_fail "expected gpt-6.2-sol (unchanged), got: $val"
 
-test_case "already-current codex.fallback (gpt-5.6-terra) is left untouched"
+test_case "already-current codex.fallback (gpt-6.1-terra) is left untouched"
 val="$(jq -r '.providers.codex.fallback' "$CONFIG_FILE2")"
-[[ "$val" == "gpt-5.6-terra" ]] && test_pass || test_fail "expected gpt-5.6-terra (unchanged), got: $val"
+[[ "$val" == "gpt-6.1-terra" ]] && test_pass || test_fail "expected gpt-6.1-terra (unchanged), got: $val"
+
+# Codex retires GPT-5.6 Sol and Terra on 2026-12-23. Saved defaults move to the
+# replacements; GPT-5.6 Luna is still current and stays.
+CONFIG_FILE3="$TEST_TMP_DIR/home3/.claude-octopus/config/providers.json"
+mkdir -p "$(dirname "$CONFIG_FILE3")"
+cat > "$CONFIG_FILE3" <<'JSON'
+{
+  "version": "3.0",
+  "providers": { "codex": { "default": "gpt-5.6-sol", "fallback": "gpt-5.6-terra", "mini": "gpt-5.6-luna" } },
+  "phases": {}, "roles": {}, "tiers": {}, "overrides": { "codex": "gpt-5.6" }
+}
+JSON
+(
+    log() { :; }
+    HOME="$TEST_TMP_DIR/home3"
+    source "$PROJECT_ROOT/scripts/lib/provider-routing.sh" >/dev/null 2>&1
+    migrate_provider_config
+)
+
+test_case "retiring GPT-5.6 Sol and Terra saves move to GPT-6.2 Sol and GPT-6.1 Terra"
+if jq -e '.providers.codex.default == "gpt-6.2-sol" and .providers.codex.fallback == "gpt-6.1-terra"
+    and .providers.codex.mini == "gpt-5.6-luna" and .overrides.codex == "gpt-6.2-sol"' "$CONFIG_FILE3" >/dev/null; then
+    test_pass
+else
+    test_fail "unexpected migration: $(jq -c '.providers.codex, .overrides' "$CONFIG_FILE3")"
+fi
 
 test_summary

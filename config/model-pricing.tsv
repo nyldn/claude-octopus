@@ -18,9 +18,9 @@ model	gpt-6-sol	2.00	10.00	OpenAI previous Sol
 request-rule	gpt-6-sol	272000	2.00	1.50	Whole-request multiplier when input exceeds threshold
 model	gpt-6-luna	0.10	0.50	OpenAI focused tasks
 request-rule	gpt-6-luna	272000	2.00	1.50	Whole-request multiplier when input exceeds threshold
-model	gpt-5.6	4.00	20.00	Codex frontier alias
+model	gpt-5.6	5.00	30.00	Codex frontier alias
 request-rule	gpt-5.6	272000	2.00	1.50	Whole-request multiplier above 272K input; verified 2026-11-15 against official OpenAI model page
-model	gpt-5.6-sol	4.00	20.00	Codex frontier
+model	gpt-5.6-sol	5.00	30.00	Codex frontier
 request-rule	gpt-5.6-sol	272000	2.00	1.50	Whole-request multiplier above 272K input; verified 2026-11-15 against official OpenAI model page
 model	gpt-5.6-terra	2.00	12.00	Codex balanced
 request-rule	gpt-5.6-terra	272000	2.00	1.50	Whole-request multiplier above 272K input; verified 2026-11-15 against official OpenAI model page

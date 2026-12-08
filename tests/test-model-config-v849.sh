@@ -317,7 +317,7 @@ fi
 # Fixed source windows become stale as valid entries are added.
 # shellcheck source=../scripts/lib/models.sh
 source "$SCRIPT_DIR/../scripts/lib/models.sh"
-for model in gpt-5.6-sol gpt-5.6-terra gpt-5.6-luna agy/default claude-sonnet-5 claude-opus-5 sonar-pro o3; do
+for model in gpt-6.2-sol gpt-6.1-terra gpt-5.6-luna agy/default claude-sonnet-5 claude-opus-5 sonar-pro o3-mini; do
     if grep -Fqx "$model" < <(octo_model_ids); then
         pass "Catalog includes $model"
     else

@@ -67,7 +67,7 @@ fi
 
 test_case "cross-vendor verification selects Opus 5.5 when the host supports it"
 opus55_review="$(SUPPORTS_OPUS_5_5=true bash -c \
-    'source "$1"; octo_route_decision review eval "" "" true gpt-5.6-sol ""' \
+    'source "$1"; octo_route_decision review eval "" "" true gpt-6.2-sol ""' \
     _ "$PROFILE_LIB")"
 if jq -e '.provider == "claude-opus" and .model == "claude-opus-5-5" and .reason == "cross-vendor-verifier" and .coverage == "independent"' \
     <<< "$opus55_review" >/dev/null; then
@@ -122,7 +122,7 @@ else
 fi
 
 test_case "retain-current never claims independent review coverage"
-retain_decision="$(bash -c 'source "$1"; octo_route_decision review off "" "" true gpt-5.6-sol ""' _ "$PROFILE_LIB")"
+retain_decision="$(bash -c 'source "$1"; octo_route_decision review off "" "" true gpt-6.2-sol ""' _ "$PROFILE_LIB")"
 if jq -e '.model == "retain-current" and .coverage == "degraded-verifier-unresolved"' <<< "$retain_decision" >/dev/null; then
     test_pass
 else
@@ -199,13 +199,13 @@ fi
 
 test_case "explicit provider model pin outranks eval class in the resolver"
 resolved="$(HOME="$empty_home" OCTOPUS_ROUTING_POLICY=eval OCTOPUS_TASK_CLASS=mechanical \
-  OCTOPUS_CODEX_MODEL=gpt-5.6-sol PLUGIN_DIR="$PROJECT_ROOT" bash -c '
+  OCTOPUS_CODEX_MODEL=gpt-6.2-sol PLUGIN_DIR="$PROJECT_ROOT" bash -c '
     log(){ :; }
     source "$1/scripts/lib/models.sh"
     source "$1/scripts/lib/model-resolver.sh"
     resolve_octopus_model codex codex-standard develop implementer
   ' _ "$PROJECT_ROOT")"
-if [[ "$resolved" == "gpt-5.6-sol" ]]; then
+if [[ "$resolved" == "gpt-6.2-sol" ]]; then
     test_pass
 else
     test_fail "explicit model pin must outrank eval route, got $resolved"
@@ -214,7 +214,7 @@ fi
 test_case "recorded project eval policy applies before generic model defaults"
 policy_home="$TEST_TMP_DIR/policy-home"
 mkdir -p "$policy_home/.claude-octopus/config"
-printf '%s\n' '{"routing":{"policy":"eval"},"providers":{"codex":{"default":"gpt-5.6-sol"}}}' \
+printf '%s\n' '{"routing":{"policy":"eval"},"providers":{"codex":{"default":"gpt-6.2-sol"}}}' \
   > "$policy_home/.claude-octopus/config/providers.json"
 resolved="$(HOME="$policy_home" OCTOPUS_TASK_CLASS=mechanical PLUGIN_DIR="$PROJECT_ROOT" bash -c '
     log(){ :; }
@@ -229,7 +229,7 @@ else
 fi
 
 test_case "explicit project role route outranks recorded eval policy"
-printf '%s\n' '{"routing":{"policy":"eval","roles":{"implementer":{"provider":"codex","model":"gpt-5.6-sol"}}},"providers":{"codex":{"default":"gpt-5.6-terra"}}}' \
+printf '%s\n' '{"routing":{"policy":"eval","roles":{"implementer":{"provider":"codex","model":"gpt-6.2-sol"}}},"providers":{"codex":{"default":"gpt-6.1-terra"}}}' \
   > "$policy_home/.claude-octopus/config/providers.json"
 resolved="$(HOME="$policy_home" OCTOPUS_TASK_CLASS=mechanical PLUGIN_DIR="$PROJECT_ROOT" bash -c '
     log(){ :; }
@@ -237,7 +237,7 @@ resolved="$(HOME="$policy_home" OCTOPUS_TASK_CLASS=mechanical PLUGIN_DIR="$PROJE
     source "$1/scripts/lib/model-resolver.sh"
     resolve_octopus_model codex codex-standard develop implementer
   ' _ "$PROJECT_ROOT")"
-if [[ "$resolved" == "gpt-5.6-sol" ]]; then
+if [[ "$resolved" == "gpt-6.2-sol" ]]; then
     test_pass
 else
     test_fail "explicit project role route must outrank eval policy: $resolved"
