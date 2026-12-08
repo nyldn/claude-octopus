@@ -7195,11 +7195,16 @@ ${obs_ctx}"
         local status="$2"
         local session_dir="${HOME}/.claude-octopus"
         local session_file="${HOME}/.claude-octopus/session.json"
-        local session_tmp=""
+        local session_tmp="" recovery_file=/dev/null
+        if [[ "${SESSION_FILE:-}" -ef "$session_file" ]]; then
+            [[ "$DRY_RUN" != "true" ]] || return 0
+            recovery_file="$session_file"
+        fi
         mkdir -p "$session_dir"
         if command -v jq &> /dev/null; then
             session_tmp=$(mktemp "${session_file}.tmp.XXXXXX") || return 0
             if jq -n \
+                --slurpfile recovery "$recovery_file" \
                 --arg phase "$phase" \
                 --arg status "$status" \
                 --arg workflow "embrace" \
@@ -7208,7 +7213,9 @@ ${obs_ctx}"
                 --arg autonomy "$AUTONOMY_MODE" \
                 --argjson completed "$OCTOPUS_COMPLETED_PHASES" \
                 --argjson total "$OCTOPUS_TOTAL_PHASES" \
-                '{workflow: $workflow, host_session_id: $host_session_id, current_phase: $phase, phase_status: $status,
+                '($recovery[0] // {}) +
+                 {workflow: $workflow, host_session_id: ($recovery[0].host_session_id // $host_session_id),
+                  current_phase: $phase, phase_status: $status,
                   task_group: $group, autonomy_mode: $autonomy,
                   completed_phases: $completed, total_phases: $total,
                   phase_map: {probe: "grasp", grasp: "tangle", tangle: "ink", ink: "complete"},
@@ -7271,13 +7278,16 @@ ${obs_ctx}"
     fi
 
     # Session recovery check
-    if [[ "$RESUME_SESSION" == "true" ]] && check_resume_session; then
-        resume_from=$(get_resume_phase)
+    if [[ "$RESUME_SESSION" == "true" ]] &&
+       resume_from=$(get_resume_phase "$prompt") && check_resume_session "$resume_from"; then
         log INFO "Resuming from phase: $resume_from"
-    elif ! init_session "embrace" "$prompt"; then
-        log ERROR "Could not initialize Embrace session"
-        _cleanup_embrace_exports
-        return 1
+    else
+        resume_from=""
+        if ! init_session "embrace" "$prompt"; then
+            log ERROR "Could not initialize Embrace session"
+            _cleanup_embrace_exports
+            return 1
+        fi
     fi
     # On the default layout, initialization already wrote this same file.
     if [[ ! "${SESSION_FILE:-}" -ef "${HOME}/.claude-octopus/session.json" ]]; then
@@ -7439,7 +7449,6 @@ ${obs_ctx}"
         sleep 1
     else
         probe_synthesis=$(get_phase_output "probe")
-        [[ -z "$probe_synthesis" ]] && probe_synthesis=$(_latest_embrace_output "$RESULTS_DIR"/probe-synthesis-*.md)
         if [[ -z "$probe_synthesis" || ! -f "$probe_synthesis" ]]; then
             _abort_embrace_phase "probe" "resume requested but probe synthesis artifact is missing"
             return 1
@@ -7547,7 +7556,6 @@ ${obs_ctx}"
         sleep 1
     else
         tangle_validation=$(get_phase_output "tangle")
-        [[ -z "$tangle_validation" ]] && tangle_validation=$(_latest_embrace_output "$RESULTS_DIR"/tangle-validation-*.md)
         if [[ -z "$tangle_validation" || ! -f "$tangle_validation" ]]; then
             _abort_embrace_phase "tangle" "resume requested but tangle validation artifact is missing" "$grasp_consensus"
             return 1

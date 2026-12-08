@@ -232,7 +232,10 @@ if (
     # the completed Grasp checkpoint, before Tangle can write a later one.
     source "$PROJECT_ROOT/scripts/lib/session.sh"
     SESSION_FILE="$TEST_TMP_DIR/embrace-checkpoint.json"
-    init_session() { printf '%s\n' '{"status":"in_progress","phases":{}}' > "$SESSION_FILE"; }
+    check_config_reload() { :; }
+    init_state() { :; }
+    set_current_workflow() { :; }
+    CLAUDE_CODE_SESSION=grasp-resume-fixture SUPPORTS_AUTH_CLI=false
     check_resume_session() { return 0; }
     memory_available() { printf '%s\n' false; }
     handle_autonomy_checkpoint() {
@@ -250,13 +253,40 @@ if (
     RESUME_SESSION=true
     EXPECTED_GRASP_ROOT="$original_results"
     PHASE_CALLS=""
-    embrace_full_workflow "Resume the requested feature" >/dev/null 2>&1 &&
+    embrace_full_workflow "Implement the requested feature" >/dev/null 2>&1 &&
         [[ "$PHASE_CALLS" == "tangle ink " ]] &&
         [[ -f "$RESULTS_DIR/delivery-test.md" ]]
 ); then
     test_pass
 else
     test_fail "resume did not pass the original results root to Tangle"
+fi
+
+test_case "shared Embrace hook state retains a real completed checkpoint"
+if (
+    source "$PROJECT_ROOT/scripts/lib/session.sh"
+    HOME="$TEST_TMP_DIR/shared-checkpoint-home"
+    SESSION_FILE="$HOME/.claude-octopus/session.json"
+    RESULTS_DIR="$TEST_TMP_DIR/shared-checkpoint-results"
+    mkdir -p "$RESULTS_DIR"
+    CLAUDE_CODE_SESSION=shared-checkpoint-fixture SUPPORTS_AUTH_CLI=false CI_MODE=false
+    check_config_reload() { :; }
+    init_state() { :; }
+    set_current_workflow() { :; }
+    memory_available() { printf '%s\n' false; }
+    handle_autonomy_checkpoint() {
+        if [[ "$1:$2" == probe:completed ]]; then
+            exit 0
+        fi
+    }
+    prompt='Build with a shared session file.'
+    (embrace_full_workflow "$prompt") >/dev/null 2>&1 || exit 1
+    jq -e '.phase_status == "completed" and .phases.probe.status == "completed"' "$SESSION_FILE" >/dev/null &&
+        [[ "$(get_resume_phase "$prompt")" == probe ]]
+); then
+    test_pass
+else
+    test_fail "shared hook state discarded the current session's recovery evidence"
 fi
 
 test_case "debate gate without a context file reads only the session results directory"
@@ -324,6 +354,7 @@ for layout in separate shared; do
         check_config_reload() { :; }
         init_state() { :; }
         set_current_workflow() { :; }
+        check_config_reload() { :; }
         preflight_check() {
             jq -j '.prompt' "$SESSION_FILE" > "$TEST_TMP_DIR/saved-prompt"
             return 1
@@ -368,5 +399,59 @@ if (
 else
     test_fail "Embrace touched prior state or reached admission after initialization failed"
 fi
+
+for resume_case in unfinished stale-output completed different-task different-host different-project; do
+    test_case "Embrace resume uses only a completed checkpoint for this run ($resume_case)"
+    if (
+        source "$PROJECT_ROOT/scripts/lib/session.sh"
+        DRY_RUN=false RESUME_SESSION=true CI_MODE=false
+        CLAUDE_CODE_SESSION=resume-fixture SUPPORTS_AUTH_CLI=false
+        OCTOPUS_YAML_RUNTIME=auto
+        fixture="$TEST_TMP_DIR/resume-$resume_case"
+        HOME="$fixture/home" RESULTS_DIR="$fixture/results"
+        SESSION_FILE="$HOME/.claude-octopus/session.json"
+        mkdir -p "${SESSION_FILE%/*}" "$RESULTS_DIR"
+        saved_probe="$RESULTS_DIR/probe-synthesis-saved.md"
+        printf '%s\n' 'Saved Probe.' > "$saved_probe"
+        printf '%s\n' 'Unrelated Probe.' > "$RESULTS_DIR/probe-synthesis-other.md"
+        touch -t 209912310000 "$RESULTS_DIR/probe-synthesis-other.md"
+        prompt='Resume this task.'
+        stored_prompt="$prompt" stored_host="$CLAUDE_CODE_SESSION" stored_project="$(pwd -P)"
+        case "$resume_case" in
+            different-task) stored_prompt='A different task.' ;;
+            different-host) stored_host='different-host' ;;
+            different-project) stored_project="$fixture/another-project" ;;
+        esac
+        jq -n --arg prompt "$stored_prompt" --arg host "$stored_host" --arg project "$stored_project" \
+            --arg output "$saved_probe" --arg fixture "$resume_case" '
+            {session_id: "resume-fixture", host_session_id: $host, project_dir: $project,
+             prompt: $prompt, workflow: "embrace", status: "in_progress", current_phase: "probe",
+             phase_status: "running", phases: (
+                if $fixture == "unfinished" then {}
+                elif $fixture == "stale-output" then {probe: {status: "completed", output: ""}}
+                else {probe: {status: "completed", output: $output}} end
+             )}' > "$SESSION_FILE"
+        init_state() { :; }
+        set_current_workflow() { :; }
+        parse_yaml_workflow() { :; }
+        run_yaml_workflow() { touch "$fixture/yaml-started"; }
+        grasp_define() {
+            printf '%s\n' "$2" > "$fixture/grasp-input"
+            return 1
+        }
+        embrace_full_workflow "$prompt" <<< y >/dev/null 2>&1
+        status=$?
+        if [[ "$resume_case" == completed ]]; then
+            [[ "$status" == 1 && ! -e "$fixture/yaml-started" &&
+                "$(<"$fixture/grasp-input")" == "$saved_probe" ]]
+        else
+            [[ "$status" == 0 && -e "$fixture/yaml-started" && ! -e "$fixture/grasp-input" ]]
+        fi
+    ); then
+        test_pass
+    else
+        test_fail "Embrace selected the wrong resume boundary for $resume_case"
+    fi
+done
 
 test_summary

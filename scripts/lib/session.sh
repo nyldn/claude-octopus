@@ -417,6 +417,8 @@ generate_session_name() {
 init_session() {
     local workflow="$1"
     local prompt="$2"
+    local project_dir
+    project_dir=$(pwd -P) || return 1
 
     # v8.32.0: Check for mid-session config changes before starting workflow
     check_config_reload
@@ -463,10 +465,11 @@ init_session() {
         --arg host_session_id "${CLAUDE_CODE_SESSION:-}" \
         --arg session_name "$session_name" \
         --arg workflow "$workflow" \
+        --arg project_dir "$project_dir" \
         --arg started_at "$started_at" \
         --rawfile prompt /dev/stdin \
         '{session_id: $session_id, host_session_id: $host_session_id, session_name: $session_name,
-          workflow: $workflow, status: "in_progress", current_phase: null,
+          workflow: $workflow, project_dir: $project_dir, status: "in_progress", current_phase: null,
           started_at: $started_at, last_checkpoint: null,
           prompt: $prompt, phases: {}}' > "$session_tmp" 2>/dev/null; then
         rm -f "$session_tmp"
@@ -538,12 +541,12 @@ check_resume_session() {
         return 1
     fi
 
-    local status workflow phase
+    local status workflow phase="${1:-}"
     status=$(jq -r '.status' "$SESSION_FILE" 2>/dev/null)
 
     if [[ "$status" == "in_progress" ]]; then
         workflow=$(jq -r '.workflow' "$SESSION_FILE")
-        phase=$(jq -r '.current_phase // "none"' "$SESSION_FILE")
+        [[ -n "$phase" ]] || phase=$(jq -r '.current_phase // "none"' "$SESSION_FILE")
 
         # Claude Code v2.1.9: CI mode auto-declines session resume
         if [[ "$CI_MODE" == "true" ]]; then
@@ -568,11 +571,26 @@ check_resume_session() {
     return 1  # Start fresh
 }
 
-# Get the phase to resume from
+# Find the last completed Embrace checkpoint for this request. Hook state can
+# point at a phase that has only started, or come from a different invocation.
 get_resume_phase() {
-    if [[ -f "$SESSION_FILE" ]] && command -v jq &> /dev/null; then
-        jq -r '.current_phase // ""' "$SESSION_FILE"
-    fi
+    [[ -f "$SESSION_FILE" ]] && command -v jq &>/dev/null || return 1
+    local project_dir
+    project_dir=$(pwd -P) || return 1
+    printf '%s' "$1" | jq -er --rawfile prompt /dev/stdin --arg project_dir "$project_dir" \
+        --arg host_session_id "${CLAUDE_CODE_SESSION:-}" '
+        def saved($phase; $statuses):
+            .phases[$phase] as $checkpoint |
+            ($statuses | index($checkpoint.status)) != null
+            and ($checkpoint.output | type == "string" and length > 0);
+        select(.workflow == "embrace" and .status == "in_progress"
+               and .project_dir == $project_dir and .host_session_id == $host_session_id
+               and .prompt == $prompt)
+        | select(saved("probe"; ["completed"]))
+        | if saved("grasp"; ["completed"]) then
+              if saved("tangle"; ["completed", "warning"]) then "tangle" else "grasp" end
+          else "probe" end
+    ' "$SESSION_FILE" 2>/dev/null
 }
 
 # Get saved output file for a phase
