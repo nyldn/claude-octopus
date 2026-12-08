@@ -101,12 +101,12 @@ ensure_config() {
   "cost_mode": "standard",
   "providers": {
     "codex": {
-      "default": "gpt-5.6-sol",
-      "fallback": "gpt-5.6-terra",
+      "default": "gpt-6.2-sol",
+      "fallback": "gpt-6.1-terra",
       "spark": "gpt-5.6-luna",
       "mini": "gpt-5.6-luna",
-      "reasoning": "gpt-5.6-sol",
-      "large_context": "gpt-5.6-sol"
+      "reasoning": "gpt-6.2-sol",
+      "large_context": "gpt-6.2-sol"
     },
     "agy": {
       "default": "Gemini 3.1 Pro (High)",

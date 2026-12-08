@@ -67,7 +67,7 @@ Then display a compact dashboard:
 
 Providers                          Status
   🔵 Claude (Sonnet/Opus)          Built-in ✓
-  🔴 Codex (GPT-5.6 Sol)          [Installed ✓ / Missing ✗]  → current: <model>
+  🔴 Codex (GPT-6.2 Sol)          [Installed ✓ / Missing ✗]  → current: <model>
   🧭 Antigravity (`agy`)           [Installed ✓ / Missing ✗]  → current: <model>
   🌙 Kimi Code                     [Installed ✓ / Missing ✗]  → current: <model alias>
   🟣 Perplexity                    [Configured ✓ / Not set]
@@ -87,7 +87,7 @@ Only show providers that are installed or configured. Don't show rows for provid
 
 ## STEP 2: Route by Arguments
 
-**If arguments were provided** (e.g., `/octo:model-config codex gpt-5.6-sol`), skip the interactive flow and execute the CLI-style command directly per the EXECUTION CONTRACT at the bottom.
+**If arguments were provided** (e.g., `/octo:model-config codex gpt-6.2-sol`), skip the interactive flow and execute the CLI-style command directly per the EXECUTION CONTRACT at the bottom.
 
 **If no arguments**, proceed to the interactive wizard:
 
@@ -154,7 +154,7 @@ AskUserQuestion({
     header: "Codex Model",
     multiSelect: false,
     options: [
-      {label: "gpt-6.1-sol", description: "Current Sol for complex coding, 2/10 USD per MTok input/output; requires model access in your Codex client"},
+      {label: "gpt-6.2-sol", description: "Default Sol for complex coding, 2/10 USD per MTok input/output; needs Codex CLI 0.171.0+ and model access in your Codex client"},
       {label: "gpt-6.1-terra", description: "Visual reasoning and writing, 1/5 USD per MTok input/output; confirm access in your Codex client"},
       {label: "gpt-6-luna", description: "Focused tasks and budget checks, 0.10/0.50 USD per MTok input/output"},
       {label: "Custom", description: "Enter a custom model name"}
@@ -167,8 +167,9 @@ These GPT-6 models have a 1,050,000-token API context limit. Codex's effective
 context depends on the client and its configuration. Inputs above 272,000 tokens
 cost 2x input and 1.5x output for the whole request. The catalog also includes
 `claude-sonnet-5-5`, selected for unpinned standard Claude seats on Claude Code
-v2.1.284 and newer. Older clients retain their supported Sonnet default. Saved
-pins remain unchanged; catalogue presence does not confirm account access. Catalog
+v2.1.284 and newer. Older clients retain their supported Sonnet default. Other
+saved pins remain unchanged, apart from the Codex migration described below;
+catalogue presence does not confirm account access. Catalog
 specifications and sources are in `docs/MODEL-ROUTING-STRATEGY.md`.
 GPT-6.1 Terra tools require Responses; the Chat Completions adapter accepts it
 only with `--tool-policy none`. It supports `none` reasoning, unlike GPT-6.1 Sol.
@@ -179,8 +180,25 @@ tokens and USD 40 per million output tokens, needs Claude Code v2.1.321 or newer
 on the CLI path, and retains the Fable security, input-size, effort and retry
 guards. It requires 30-day provider retention.
 It does not replace the existing Fable 5.1 escalation target.
-`gpt-6-sol`, `gpt-5.6-sol`, `gpt-5.6-terra`, `gpt-5.6-luna`, and `o3`
-remain available through Custom. The release default remains GPT-5.6 Sol.
+`gpt-6-sol`, `gpt-6.1-sol` and `gpt-5.6-luna` remain available through Custom.
+The release default is GPT-6.2 Sol, with GPT-6.1 Terra as fallback. Sol needs
+Codex CLI v0.171.0 or newer. On an older CLI the Codex seat fails instead of
+falling back to Terra; upgrade Codex or select another model explicitly.
+Codex retires GPT-5.6 Sol (and its `gpt-5.6` alias) and GPT-5.6 Terra on
+December 23, 2026. Octopus moves those IDs to GPT-6.2 Sol and GPT-6.1 Terra in
+these saved `providers.json` fields: `.providers.codex.default`, `fallback`,
+`mini`, `spark`, `reasoning` and `large_context`, and `.overrides.codex` (where
+`--session` pins live). In `default`, `fallback`, `mini` and `.overrides.codex`
+it also moves older IDs such as `gpt-5.5`, `gpt-5.3-codex`, `gpt-4o`
+and `o1-*` to GPT-6.2 Sol (Codex mini IDs in `mini` go to GPT-5.6 Luna); `spark`, `reasoning` and
+`large_context` move only the GPT-5.6 IDs. It does not
+change saved role, phase or tier routes, environment pins such as
+`OCTOPUS_CODEX_MODEL`, per-seat pins, or a file selected with
+`OCTOPUS_PROVIDERS_CONFIG`; update any of those that name `gpt-5.6`,
+`gpt-5.6-sol` or `gpt-5.6-terra` yourself.
+OpenAI shuts down `o3` and `o3-pro` on December 11, 2026. Octopus does not
+migrate those pins; they keep their cost estimates until then, so replace them
+yourself.
 
 `gpt-6-astra` is intentionally absent from persistent provider defaults. For a
 bounded Premium evaluation after Sol fails a hard acceptance test, configure
@@ -240,7 +258,7 @@ AskUserQuestion({
       {label: "🎯 Define", description: "Current: <model> — requirements & scope"},
       {label: "🛠️ Develop", description: "Current: <model> — implementation & building"},
       {label: "✅ Deliver", description: "Current: <model> — review & validation"},
-      {label: "🔒 Security", description: "Current: <model> — security audits (default: o3 reasoning)"},
+      {label: "🔒 Security", description: "Current: <model> — security audits (default: GPT-6.2 Sol)"},
       {label: "💬 Debate", description: "Current: <model> — multi-AI deliberation"},
       {label: "📖 Review", description: "Current: <model> — code review"},
       {label: "🔬 Research", description: "Current: <model> — deep research (default: agy)"},
@@ -260,9 +278,8 @@ AskUserQuestion({
     multiSelect: false,
     options: [
       // Show cross-provider options
-      {label: "codex:default (gpt-5.6-sol)", description: "Frontier implementation and independent review"},
+      {label: "codex:default (gpt-6.2-sol)", description: "Frontier implementation and independent review"},
       {label: "codex:spark (gpt-5.6-luna)", description: "Budget-friendly quick checks and iteration"},
-      {label: "codex:reasoning (o3)", description: "Deep analysis with chain-of-thought"},
       {label: "agy:default", description: "Broad research, creative approaches"},
       {label: "agy:flash", description: "Fast Antigravity model tier"},
       // Only if openrouter configured:
@@ -312,7 +329,7 @@ AskUserQuestion({
     options: [
       // Only show installed/configured providers
       {label: "🔵 Claude (Sonnet / Opus)", description: "Moderator. Resolved default: <resolved_claude_default>."},
-      {label: "🔴 Codex (GPT-5.6 Sol)", description: "Independent implementation and edge-case review"},
+      {label: "🔴 Codex (GPT-6.2 Sol)", description: "Independent implementation and edge-case review"},
       {label: "🧭 Antigravity (agy)", description: "Alternate model perspective via Antigravity CLI"},
       {label: "🟠 OpenRouter: GLM-5", description: "Code review specialist — quality focus"},
       {label: "🟠 OpenRouter: Kimi K2.5", description: "Research perspective — broad knowledge"},
@@ -470,7 +487,7 @@ AskUserQuestion({
     multiSelect: false,
     options: [
       {label: "Reset all", description: "Restore all providers and routing to defaults"},
-      {label: "Reset Codex only", description: "Reset Codex to gpt-5.6-sol default"},
+      {label: "Reset Codex only", description: "Reset Codex to gpt-6.2-sol default"},
       {label: "Reset Antigravity only", description: "Reset Antigravity to its service-selected default"},
       {label: "Reset phase routing only", description: "Restore default phase-to-model mapping"},
       {label: "Cancel", description: "Go back without changing anything"}
@@ -502,7 +519,7 @@ AskUserQuestion({
 
 ## CLI-STYLE EXECUTION CONTRACT (for direct arguments)
 
-When invoked WITH arguments (e.g., `/octo:model-config codex gpt-5.6-sol`), skip the interactive flow and execute directly:
+When invoked WITH arguments (e.g., `/octo:model-config codex gpt-6.2-sol`), skip the interactive flow and execute directly:
 
 1. **Parse arguments** to determine action:
    - `show phases` → Display formatted phase routing table

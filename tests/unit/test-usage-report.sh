@@ -70,7 +70,7 @@ if python3 -c "
 import json, sys
 d = json.loads(sys.argv[1])
 prov = {p['name']: p for p in d['byProvider']}
-assert prov['codex']['est_cost_usd'] == 0.102, prov['codex']
+assert prov['codex']['est_cost_usd'] == 0.132, prov['codex']
 assert prov['claude']['est_cost_usd'] == 0.08, prov['claude']
 assert prov['agy']['est_cost_usd'] == 0
 " "$out" 2>/dev/null; then
@@ -204,7 +204,7 @@ usage = Path(temporary) / 'qualified-usage'
 usage.mkdir()
 expected = {}
 records = []
-models = [('gpt-5.6', 4, 20), ('gpt-5.6-sol', 4, 20),
+models = [('gpt-5.6', 5, 30), ('gpt-5.6-sol', 5, 30),
           ('gpt-5.6-terra', 2, 12), ('gpt-5.6-luna', .2, 1.2),
           ('gpt-5.5', 5, 30), ('gpt-5.4', 2.5, 15), ('gpt-5.4-pro', 30, 180)]
 for model, input_rate, output_rate in models:

@@ -31,7 +31,7 @@ fake_bin="$TEST_TMP_DIR/bin"
 mkdir -p "$fake_bin"
 cat >"$fake_bin/codex" <<'EOF'
 #!/usr/bin/env bash
-printf 'codex-cli %s\n' "${OCTOPUS_TEST_CODEX_VERSION:-0.153.1}"
+printf 'codex-cli %s\n' "${OCTOPUS_TEST_CODEX_VERSION:-0.171.0}"
 EOF
 cat >"$fake_bin/claude" <<'EOF'
 #!/usr/bin/env bash
@@ -75,7 +75,7 @@ fi
 test_case "legacy config migration preserves a newly saved frontier policy"
 legacy_home="$TEST_TMP_DIR/legacy-home"
 mkdir -p "$legacy_home/.claude-octopus/config"
-jq -n '{version:"2.0", providers:{codex:{default:"gpt-5.6-sol"}}, routing:{}, tiers:{premium:{codex:"default"}}, overrides:{}}' \
+jq -n '{version:"2.0", providers:{codex:{default:"gpt-6.2-sol"}}, routing:{}, tiers:{premium:{codex:"default"}}, overrides:{}}' \
     >"$legacy_home/.claude-octopus/config/providers.json"
 if HOME="$legacy_home" bash "$PROJECT_ROOT/scripts/helpers/octo-model-config.sh" \
       tier premium codex gpt-6-astra >/dev/null 2>&1 &&
@@ -133,10 +133,10 @@ fi
 test_case "Astra escalates one premium judgment dispatch and then falls back"
 write_frontier_config premium codex gpt-6-astra
 first_model="$(OCTOPUS_RUN_ID=astra-once OCTOPUS_MAX_COST_USD=5 OCTOPUS_TEST_CODEX_VERSION=0.153.1 \
-    octo_frontier_maybe_escalate codex gpt-5.6-sol architect codex define 4000)"
+    octo_frontier_maybe_escalate codex gpt-6.2-sol architect codex define 4000)"
 second_model="$(OCTOPUS_RUN_ID=astra-once OCTOPUS_MAX_COST_USD=5 OCTOPUS_TEST_CODEX_VERSION=0.153.1 \
-    octo_frontier_maybe_escalate codex gpt-5.6-sol strategist codex define 4000)"
-if [[ "$first_model" == gpt-6-astra && "$second_model" == gpt-5.6-sol ]]; then
+    octo_frontier_maybe_escalate codex gpt-6.2-sol strategist codex define 4000)"
+if [[ "$first_model" == gpt-6-astra && "$second_model" == gpt-6.2-sol ]]; then
     test_pass
 else
     test_fail "bounded Astra result: first=$first_model second=$second_model"
@@ -145,17 +145,17 @@ fi
 test_case "Astra requires premium mode, a cost ceiling, and a supported CLI"
 write_frontier_config standard codex gpt-6-astra
 standard_model="$(OCTOPUS_RUN_ID=astra-standard OCTOPUS_MAX_COST_USD=5 \
-    octo_frontier_maybe_escalate codex gpt-5.6-sol architect codex define 4000)"
+    octo_frontier_maybe_escalate codex gpt-6.2-sol architect codex define 4000)"
 write_frontier_config premium codex gpt-6-astra
 uncapped_model="$(OCTOPUS_RUN_ID=astra-uncapped \
-    octo_frontier_maybe_escalate codex gpt-5.6-sol architect codex define 4000)"
+    octo_frontier_maybe_escalate codex gpt-6.2-sol architect codex define 4000)"
 old_cli_model="$(OCTOPUS_RUN_ID=astra-old OCTOPUS_MAX_COST_USD=5 OCTOPUS_TEST_CODEX_VERSION=0.153.0 \
-    octo_frontier_maybe_escalate codex gpt-5.6-sol architect codex define 4000)"
+    octo_frontier_maybe_escalate codex gpt-6.2-sol architect codex define 4000)"
 restricted_model="$(OCTOPUS_RUN_ID=astra-restricted OCTOPUS_MAX_COST_USD=5 \
-    OCTOPUS_CODEX_ALLOWED_MODELS=gpt-5.6-sol \
-    octo_frontier_maybe_escalate codex gpt-5.6-sol architect codex define 4000)"
-if [[ "$standard_model" == gpt-5.6-sol && "$uncapped_model" == gpt-5.6-sol &&
-      "$old_cli_model" == gpt-5.6-sol && "$restricted_model" == gpt-5.6-sol ]]; then
+    OCTOPUS_CODEX_ALLOWED_MODELS=gpt-6.2-sol \
+    octo_frontier_maybe_escalate codex gpt-6.2-sol architect codex define 4000)"
+if [[ "$standard_model" == gpt-6.2-sol && "$uncapped_model" == gpt-6.2-sol &&
+      "$old_cli_model" == gpt-6.2-sol && "$restricted_model" == gpt-6.2-sol ]]; then
     test_pass
 else
     test_fail "Astra admission leaked: standard=$standard_model uncapped=$uncapped_model old=$old_cli_model restricted=$restricted_model"
@@ -163,10 +163,10 @@ fi
 
 test_case "Astra projected list-price usage must fit the configured ceiling"
 too_small_model="$(OCTOPUS_RUN_ID=astra-too-small OCTOPUS_MAX_COST_USD=0.01 \
-    octo_frontier_maybe_escalate codex gpt-5.6-sol architect codex define 4000)"
+    octo_frontier_maybe_escalate codex gpt-6.2-sol architect codex define 4000)"
 large_enough_model="$(OCTOPUS_RUN_ID=astra-large-enough OCTOPUS_MAX_COST_USD=0.12 \
-    octo_frontier_maybe_escalate codex gpt-5.6-sol architect codex define 4000)"
-if [[ "$too_small_model" == gpt-5.6-sol && "$large_enough_model" == gpt-6-astra ]]; then
+    octo_frontier_maybe_escalate codex gpt-6.2-sol architect codex define 4000)"
+if [[ "$too_small_model" == gpt-6.2-sol && "$large_enough_model" == gpt-6-astra ]]; then
     test_pass
 else
     test_fail "Astra ceiling was not enforced: too-small=$too_small_model large-enough=$large_enough_model"
@@ -186,8 +186,8 @@ fi
 
 test_case "Astra requires a measured non-empty prompt before claiming a seat"
 unmeasured_model="$(OCTOPUS_RUN_ID=astra-unmeasured OCTOPUS_MAX_COST_USD=5 \
-    octo_frontier_maybe_escalate codex gpt-5.6-sol architect codex define 0)"
-if [[ "$unmeasured_model" == gpt-5.6-sol ]]; then
+    octo_frontier_maybe_escalate codex gpt-6.2-sol architect codex define 0)"
+if [[ "$unmeasured_model" == gpt-6.2-sol ]]; then
     test_pass
 else
     test_fail "Astra claimed an unmeasured dispatch: $unmeasured_model"
@@ -195,8 +195,8 @@ fi
 
 test_case "Astra excludes security phases even for an eligible role"
 security_phase_model="$(OCTOPUS_RUN_ID=astra-security-phase OCTOPUS_MAX_COST_USD=5 \
-    octo_frontier_maybe_escalate codex gpt-5.6-sol architect codex security 4000)"
-if [[ "$security_phase_model" == gpt-5.6-sol ]]; then
+    octo_frontier_maybe_escalate codex gpt-6.2-sol architect codex security 4000)"
+if [[ "$security_phase_model" == gpt-6.2-sol ]]; then
     test_pass
 else
     test_fail "Astra entered a security phase: $security_phase_model"
@@ -204,15 +204,15 @@ fi
 
 test_case "Astra escalation excludes review, security, implementation, and exact seats"
 review_model="$(OCTOPUS_RUN_ID=astra-review OCTOPUS_MAX_COST_USD=5 \
-    octo_frontier_maybe_escalate codex gpt-5.6-sol code-reviewer codex review 4000)"
+    octo_frontier_maybe_escalate codex gpt-6.2-sol code-reviewer codex review 4000)"
 security_model="$(OCTOPUS_RUN_ID=astra-security OCTOPUS_MAX_COST_USD=5 \
-    octo_frontier_maybe_escalate codex gpt-5.6-sol security-reviewer codex security 4000)"
+    octo_frontier_maybe_escalate codex gpt-6.2-sol security-reviewer codex security 4000)"
 implement_model="$(OCTOPUS_RUN_ID=astra-implement OCTOPUS_MAX_COST_USD=5 \
-    octo_frontier_maybe_escalate codex gpt-5.6-sol implementer-heavy codex develop 4000)"
+    octo_frontier_maybe_escalate codex gpt-6.2-sol implementer-heavy codex develop 4000)"
 exact_model="$(OCTOPUS_RUN_ID=astra-exact OCTOPUS_MAX_COST_USD=5 \
-    octo_frontier_maybe_escalate codex gpt-5.6-sol architect codex:gpt-5.6-sol define 4000)"
-if [[ "$review_model" == gpt-5.6-sol && "$security_model" == gpt-5.6-sol &&
-      "$implement_model" == gpt-5.6-sol && "$exact_model" == gpt-5.6-sol ]]; then
+    octo_frontier_maybe_escalate codex gpt-6.2-sol architect codex:gpt-6.2-sol define 4000)"
+if [[ "$review_model" == gpt-6.2-sol && "$security_model" == gpt-6.2-sol &&
+      "$implement_model" == gpt-6.2-sol && "$exact_model" == gpt-6.2-sol ]]; then
     test_pass
 else
     test_fail "Astra escaped the judgment-only boundary"
@@ -238,7 +238,7 @@ jq -n '
 ' >"$OCTOPUS_PROVIDERS_CONFIG"
 shared_astra_model="$(OCTOPUS_RUN_ID=frontier-shared-claim OCTOPUS_MAX_COST_USD=5 \
     OCTOPUS_TEST_CODEX_VERSION=0.153.1 \
-    octo_frontier_maybe_escalate codex gpt-5.6-sol architect codex define 4000)"
+    octo_frontier_maybe_escalate codex gpt-6.2-sol architect codex define 4000)"
 shared_fable_model="$(OCTOPUS_RUN_ID=frontier-shared-claim \
     fable5_maybe_escalate claude-opus-5 architect claude-opus define)"
 if [[ "$shared_astra_model" == gpt-6-astra && "$shared_fable_model" == claude-opus-5 ]]; then
@@ -289,7 +289,7 @@ write_frontier_config premium codex gpt-6-astra
 PLUGIN_DIR="$PROJECT_ROOT"
 log() { :; }
 source "$PROJECT_ROOT/scripts/lib/dispatch.sh"
-get_agent_model() { printf '%s\n' gpt-5.6-sol; }
+get_agent_model() { printf '%s\n' gpt-6.2-sol; }
 octopus_resolve_reasoning_level() { printf '%s\n' high; }
 octopus_resolve_reasoning_policy() { printf '%s\n' default; }
 octopus_reasoning_cli_fragment() { :; }
@@ -298,7 +298,7 @@ first_command="$(OCTOPUS_RUN_ID=astra-dispatch OCTOPUS_MAX_COST_USD=5 \
 second_command="$(OCTOPUS_RUN_ID=astra-dispatch OCTOPUS_MAX_COST_USD=5 \
     get_agent_command codex define strategist 100)"
 if [[ "$first_command" == *"--model gpt-6-astra"* &&
-      "$second_command" == *"--model gpt-5.6-sol"* ]]; then
+      "$second_command" == *"--model gpt-6.2-sol"* ]]; then
     test_pass
 else
     test_fail "dispatch did not apply one bounded Astra seat: first=$first_command second=$second_command"
