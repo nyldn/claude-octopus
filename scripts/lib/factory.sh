@@ -140,8 +140,11 @@ _factory_validate_holdout_coverage() {
             {
                 line = tolower($0)
                 if (line ~ /^[[:blank:]]*#+[[:blank:]]*scenario/) {
-                    # A standalone plural can introduce a summary.
-                    if (line ~ /^[[:blank:]]*#+[[:blank:]]*scenarios([^[:alnum:]_]|$)/) next
+                    # A plural summary ends the preceding scenario section.
+                    if (line ~ /^[[:blank:]]*#+[[:blank:]]*scenarios([^[:alnum:]_]|$)/) {
+                        current = ""
+                        next
+                    }
                     if (line !~ /^### scenario[[:space:]]+[0-9]+([[:space:]:]|$)/) {
                         invalid = 1
                     } else {
