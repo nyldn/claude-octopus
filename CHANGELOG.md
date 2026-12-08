@@ -2,6 +2,36 @@
 
 ## [Unreleased]
 
+## [11.33.0] - 2026-12-08
+
+### Changed
+
+- Codex defaults to GPT-6.2 Sol ahead of the 2026-12-23 retirement of
+  GPT-5.6 Sol and Terra. If the Codex allowlist blocks an automatically
+  selected model, Octopus can select GPT-6.1 Terra before dispatch when it
+  is allowed. A failed GPT-6.2 Sol run returns its error. GPT-6.2 Sol needs
+  Codex CLI 0.171.0 or later. On an older or unidentified CLI, the seat
+  stops before dispatching GPT-6.2 Sol.
+  ([#1581](https://github.com/nyldn/claude-octopus/pull/1581))
+- Saved Codex model settings and `--session` overrides that name GPT-5.6 Sol
+  or Terra move to GPT-6.2 Sol or GPT-6.1 Terra. `/octo:model-config` lists
+  which fields migrate and which settings you must update yourself.
+  ([#1581](https://github.com/nyldn/claude-octopus/pull/1581))
+- GPT-5.6 Sol, GPT-5.6 Terra, `o3` and Claude Opus 4.8 Fast leave the model
+  list. Existing GPT-5.6 Sol pins are estimated at USD 5/30 per MTok until
+  they retire. ([#1581](https://github.com/nyldn/claude-octopus/pull/1581))
+
+### Fixed
+
+- On Linux, feature analysis, provider stderr capture and council source scans
+  work when a parent directory is execute-only, such as a 0711 home directory.
+  ([#1582](https://github.com/nyldn/claude-octopus/pull/1582))
+- Factory scores satisfaction against the complete saved specification. A
+  route that cannot fit the full prompt skips evaluation, and Factory stops
+  without a score if no route can evaluate it. Refs
+  [#1304](https://github.com/nyldn/claude-octopus/issues/1304).
+  ([#1576](https://github.com/nyldn/claude-octopus/pull/1576))
+
 ## [11.32.13] - 2026-12-07
 
 ### Fixed
