@@ -139,8 +139,7 @@ _factory_validate_holdout_coverage() {
             }
             {
                 line = tolower($0)
-                if (line ~ /^###[[:space:]]+scenario/ ||
-                    line ~ /^[[:blank:]]*#+[[:blank:]]*scenario([[:blank:]:0-9]|$)/) {
+                if (line ~ /^[[:blank:]]*#+[[:blank:]]*scenario([^[:alpha:]]|$)/) {
                     if (line !~ /^### scenario[[:space:]]+[0-9]+([[:space:]:]|$)/) {
                         invalid = 1
                     } else {
