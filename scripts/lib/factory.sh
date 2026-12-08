@@ -504,7 +504,8 @@ Implement the specification above. Ensure all visible test scenarios pass."
 
     # ── Retry logic ──────────────────────────────────────────────────────
     local retry_count=0
-    while [[ "$verdict" == "FAIL" && $retry_count -lt $max_retries ]]; do
+    # The session parser accepts decimal integers, including leading zeros.
+    while [[ "$verdict" == "FAIL" ]] && (( retry_count < 10#$max_retries )); do
         retry_count=$((retry_count + 1))
         # The prior score cannot describe source or holdout evidence from a retry.
         rm -f -- "$run_dir/satisfaction-scores.json" || {
