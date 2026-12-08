@@ -38,13 +38,15 @@ def relative_parts(path):
 def directory_fd(path):
     """Open a physical directory without following any component symlink."""
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-    fd = os.open(os.sep, flags)
+    # Linux O_PATH crosses execute-only ancestors; the returned directory stays readable.
+    search = getattr(os, "O_PATH", os.O_RDONLY) | os.O_DIRECTORY | os.O_NOFOLLOW
+    parts = [part for part in os.path.abspath(path).split(os.sep) if part]
+    fd = os.open(os.sep, search if parts else flags)
     try:
-        for part in os.path.abspath(path).split(os.sep):
-            if part:
-                child = os.open(part, flags, dir_fd=fd)
-                os.close(fd)
-                fd = child
+        for index, part in enumerate(parts):
+            child = os.open(part, flags if index == len(parts) - 1 else search, dir_fd=fd)
+            os.close(fd)
+            fd = child
         return fd
     except BaseException:
         os.close(fd)

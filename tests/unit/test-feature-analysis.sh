@@ -26,4 +26,27 @@ if /bin/bash -c '
 else
     test_fail "source changed caller state or helper missing"
 fi
+test_case "confined root crosses an execute-only ancestor"
+# Hosted CI temp dirs are readable, so build the 0711-style ancestor explicitly.
+traverse_tmp="$(mktemp -d)"
+mkdir -p "$traverse_tmp/outer/project"
+chmod 0111 "$traverse_tmp/outer"
+if PYTHONDONTWRITEBYTECODE=1 python3 -I - "$SCRIPT_DIR/../../scripts/helpers/feature-analysis.py" \
+    "$traverse_tmp/outer/project" <<'PY'
+import importlib.util, os, sys
+spec = importlib.util.spec_from_file_location("feature_analysis", sys.argv[1])
+module = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = module
+spec.loader.exec_module(module)
+root = module.ConfinedRoot(sys.argv[2])
+os.listdir(root.fd)  # The root itself must still be readable.
+root.close()
+PY
+then
+    test_pass
+else
+    test_fail "ConfinedRoot needs read access to every ancestor"
+fi
+chmod 0755 "$traverse_tmp/outer"
+rm -rf "$traverse_tmp"
 test_summary

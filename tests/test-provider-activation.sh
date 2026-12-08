@@ -16,6 +16,9 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 
 source "$SCRIPT_DIR/helpers/test-framework.sh"
+# The framework turns pipefail on; these checks use `grep ... | grep -q`, and
+# grep -q exiting early SIGPIPEs the first grep, which pipefail made a random failure.
+set +o pipefail
 test_suite "============================================================================="
 
 ORCHESTRATE="$PROJECT_ROOT/scripts/orchestrate.sh"

@@ -17,11 +17,13 @@ class UnsafePath(Exception):
     pass
 
 
-def directory_flags() -> int:
+def directory_flags(search: bool = False) -> int:
     if not hasattr(os, "O_NOFOLLOW"):
         raise UnsafePath("this platform cannot reject directory symlinks")
+    # Ancestors are only fstat-ed, so Linux O_PATH lets us cross execute-only
+    # directories; the destination keeps O_RDONLY for fchmod and fsync.
     return (
-        os.O_RDONLY
+        (getattr(os, "O_PATH", os.O_RDONLY) if search else os.O_RDONLY)
         | getattr(os, "O_DIRECTORY", 0)
         | getattr(os, "O_CLOEXEC", 0)
         | os.O_NOFOLLOW
@@ -48,8 +50,8 @@ def validate_private_directory(fd: int) -> None:
         raise UnsafePath("destination directory permissions cannot be secured") from exc
 
 
-def open_child_directory(parent_fd: int, name: str) -> int:
-    flags = directory_flags()
+def open_child_directory(parent_fd: int, name: str, search: bool = False) -> int:
+    flags = directory_flags(search)
     for _attempt in range(3):
         try:
             return os.open(name, flags, dir_fd=parent_fd)
@@ -91,11 +93,11 @@ def open_destination_directory(target: str) -> Tuple[int, str]:
         raise UnsafePath("destination filename is invalid")
 
     components = [component for component in directory.split(os.sep) if component]
-    current_fd = os.open(os.sep, directory_flags())
+    current_fd = os.open(os.sep, directory_flags(search=bool(components)))
     try:
         validate_ancestor(current_fd)
         for index, component in enumerate(components):
-            next_fd = open_child_directory(current_fd, component)
+            next_fd = open_child_directory(current_fd, component, search=index < len(components) - 1)
             os.close(current_fd)
             current_fd = next_fd
             if index == len(components) - 1:
