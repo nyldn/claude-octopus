@@ -75,6 +75,58 @@ _factory_spec_dispatch_is_lossless() {
     [[ "$provider_spec" == "$spec_content" ]]
 }
 
+# Read the target from the Acceptance Definition, or from a legacy spec
+# without that section. Prefix the value so empty differs from missing.
+_factory_spec_target_field() {
+    awk '
+    {
+        line = $0
+        sub(/^[[:blank:]]+/, "", line)
+    }
+    match(line, /^(```+|~~~+)/) {
+        marker = substr(line, 1, RLENGTH)
+        if (fence == "") {
+            fence = marker
+        } else if (index(marker, fence) == 1 && substr(line, RLENGTH + 1) ~ /^[[:space:]]*$/) {
+            fence = ""
+        }
+        next
+    }
+    fence != "" { next }
+    match(line, /^#+[[:blank:]]+/) {
+        heading = tolower(substr(line, RLENGTH + 1))
+        sub(/[[:blank:]]+#+[[:space:]]*$/, "", heading)
+        sub(/[[:space:]]+$/, "", heading)
+        match(line, /^#+/)
+        if (section && RLENGTH <= section) {
+            section = 0
+        }
+        if (heading == "acceptance definition") {
+            section = RLENGTH
+            has_acceptance = 1
+        }
+    }
+    match(tolower(line), /^(([-+*]|[0-9]+[.)]|#+)[[:blank:]]+)?([*][*])?satisfaction[[:blank:]]+target([*][*])?([[:blank:]]*:|[[:blank:]]+)/) {
+        label = substr(line, 1, RLENGTH)
+        value = substr(line, RLENGTH + 1)
+        sub(/^[*][*]/, "", value)
+        sub(/^[[:space:]]+/, "", value)
+        sub(/[[:space:]]+$/, "", value)
+        if (label !~ /:/ && value !~ /^[0-9.]+$/) {
+            next
+        }
+        if (section) {
+            print ":" value
+            exit
+        }
+        if (legacy == "") {
+            legacy = ":" value
+        }
+    }
+    END { if (!has_acceptance) print legacy }
+    ' "$1"
+}
+
 parse_factory_spec() {
     local spec_path="$1"
     local run_dir="$2"
@@ -124,23 +176,12 @@ parse_factory_spec() {
         return 1
     fi
 
-    # Match the field emitted by flow-spec as well as the plain-text form.
-    # A leading colon in the extracted result distinguishes an empty field from an absent one.
     local target_field satisfaction_target
     satisfaction_target="${OCTOPUS_FACTORY_SATISFACTION_TARGET:-}"
     if [[ -n "$satisfaction_target" ]]; then
         log INFO "Satisfaction target overridden by env: $satisfaction_target"
     else
-        target_field=$(awk '
-            match(tolower($0), /^[[:blank:]]*(([-+*]|[0-9]+[.)]|#+)[[:blank:]]+)?([*][*])?satisfaction[[:blank:]]+target([*][*])?[[:blank:]]*:/) {
-                value = substr($0, RLENGTH + 1)
-                sub(/^[*][*]/, "", value)
-                sub(/^[[:space:]]+/, "", value)
-                sub(/[[:space:]]+$/, "", value)
-                print ":" value
-                exit
-            }
-        ' "$archived_spec") || return 1
+        target_field=$(_factory_spec_target_field "$archived_spec") || return 1
     fi
     # Extract complexity class for the default satisfaction target.
     local complexity="complex"

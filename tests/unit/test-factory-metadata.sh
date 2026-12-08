@@ -136,13 +136,14 @@ for obstruction in spec.md session.json; do
 done
 
 
-for target_case in generated-markdown bold-label-colon integer invalid-negative invalid-tail empty overridden; do
+for target_case in generated-markdown bold-label-colon integer invalid-negative invalid-tail empty overridden fenced-example acceptance-field closed-section legacy-field legacy-no-colon; do
     test_case "Factory parses the specification's satisfaction target ($target_case)"
     if (
         spec="$TEST_TMP_DIR/target-$target_case.md"
         run_dir="$TEST_TMP_DIR/target-$target_case"
         mkdir -p "$run_dir"
         expected=0.97
+        before='' after='' acceptance='## Acceptance Definition'
         case "$target_case" in
             generated-markdown) field='- **Satisfaction Target**: 0.97' ;;
             bold-label-colon) field='- **Satisfaction Target:** 0.97' ;;
@@ -150,12 +151,34 @@ for target_case in generated-markdown bold-label-colon integer invalid-negative 
             invalid-negative) field='Satisfaction Target: -0.5'; expected=invalid ;;
             invalid-tail) field='Satisfaction Target: 0.90.5'; expected=invalid ;;
             empty) field='Satisfaction Target:'; expected=invalid ;;
+            fenced-example)
+                before=$'~~~markdown\n- **Satisfaction Target**: 0.20\n~~~'
+                field=$'```markdown\nSatisfaction Target: invalid\n```\n- **Satisfaction Target**: 0.97'
+                ;;
+            acceptance-field)
+                before='- **Satisfaction Target**: 0.20'
+                field=$'### Thresholds\n- **Satisfaction Target**: 0.97'
+                ;;
+            closed-section)
+                field='A working result is required.'
+                after=$'## Example\nSatisfaction Target: 0.20'
+                expected=0.85
+                ;;
+            legacy-field)
+                acceptance=''
+                field='Satisfaction Target: 0.97'
+                ;;
+            legacy-no-colon)
+                acceptance=''
+                field='Satisfaction Target 0.97'
+                ;;
             overridden)
                 field='Satisfaction Target: unknown'
                 OCTOPUS_FACTORY_SATISFACTION_TARGET=0.97
                 ;;
         esac
-        printf '## Purpose\nBuild the fixture.\n## Behaviors\n### Produce output\n## Acceptance Definition\n%s\n' "$field" > "$spec"
+        printf '## Purpose\nBuild the fixture.\n%s\n## Behaviors\n### Produce output\n%s\n%s\n%s\n' \
+            "$before" "$acceptance" "$field" "$after" > "$spec"
         if [[ "$expected" == invalid ]]; then
             ! parse_factory_spec "$spec" "$run_dir" >/dev/null && [[ ! -e "$run_dir/session.json" ]]
         else
