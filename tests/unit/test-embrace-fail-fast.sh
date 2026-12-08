@@ -226,7 +226,7 @@ else
 fi
 RESUME_SESSION=false
 
-test_case "resume uses the results root recorded with Grasp in the prior session"
+test_case "resume uses the saved Grasp results root even when observations change"
 if (
     # Use the live checkpoint writer and reader. Stop the first process at
     # the completed Grasp checkpoint, before Tangle can write a later one.
@@ -237,9 +237,10 @@ if (
     set_current_workflow() { :; }
     CLAUDE_CODE_SESSION=grasp-resume-fixture SUPPORTS_AUTH_CLI=false
     check_resume_session() { return 0; }
+    search_observations() { cat "$TEST_TMP_DIR/resume-observations"; }
     memory_available() { printf '%s\n' false; }
     handle_autonomy_checkpoint() {
-        if [[ "$1:$2" == grasp:completed ]]; then
+        if [[ "$1:$2" == grasp:completed && "$RESUME_SESSION" == false ]]; then
             exit 0
         fi
     }
@@ -247,9 +248,13 @@ if (
     original_results="$TEST_TMP_DIR/old session"
     RESULTS_DIR="$original_results"
     mkdir -p "$RESULTS_DIR" "$TEST_TMP_DIR/new session"
+    printf '%s\n' 'An earlier observation.' > "$TEST_TMP_DIR/resume-observations"
     (embrace_full_workflow "Implement the requested feature") >/dev/null 2>&1 || exit 1
-    jq -e --arg root "$original_results" '.phases.grasp.results_root == $root' "$SESSION_FILE" >/dev/null || exit 1
+    jq -e --arg root "$original_results" '
+        .phases.grasp.results_root == $root and (.prompt | contains("An earlier observation."))
+    ' "$SESSION_FILE" >/dev/null || exit 1
     RESULTS_DIR="$TEST_TMP_DIR/new session"
+    printf '%s\n' 'An observation saved during the previous run.' > "$TEST_TMP_DIR/resume-observations"
     RESUME_SESSION=true
     EXPECTED_GRASP_ROOT="$original_results"
     PHASE_CALLS=""
@@ -259,7 +264,7 @@ if (
 ); then
     test_pass
 else
-    test_fail "resume did not pass the original results root to Tangle"
+    test_fail "a change in observations prevented reuse of the saved Grasp results root"
 fi
 
 test_case "shared Embrace hook state retains a real completed checkpoint"

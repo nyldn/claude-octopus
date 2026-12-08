@@ -417,6 +417,7 @@ generate_session_name() {
 init_session() {
     local workflow="$1"
     local prompt="$2"
+    local request="${3-$prompt}"
     local project_dir
     project_dir=$(pwd -P) || return 1
 
@@ -468,10 +469,12 @@ init_session() {
         --arg project_dir "$project_dir" \
         --arg started_at "$started_at" \
         --rawfile prompt /dev/stdin \
+        --rawfile request /dev/fd/3 \
         '{session_id: $session_id, host_session_id: $host_session_id, session_name: $session_name,
           workflow: $workflow, project_dir: $project_dir, status: "in_progress", current_phase: null,
           started_at: $started_at, last_checkpoint: null,
-          prompt: $prompt, phases: {}}' > "$session_tmp" 2>/dev/null; then
+          prompt: $prompt, request: $request, phases: {}}' \
+        3< <(printf '%s' "$request") > "$session_tmp" 2>/dev/null; then
         rm -f "$session_tmp"
         log ERROR "Could not render session state"
         return 1
@@ -577,7 +580,7 @@ get_resume_phase() {
     [[ -f "$SESSION_FILE" ]] && command -v jq &>/dev/null || return 1
     local project_dir
     project_dir=$(pwd -P) || return 1
-    printf '%s' "$1" | jq -er --rawfile prompt /dev/stdin --arg project_dir "$project_dir" \
+    printf '%s' "$1" | jq -er --rawfile request /dev/stdin --arg project_dir "$project_dir" \
         --arg host_session_id "${CLAUDE_CODE_SESSION:-}" '
         def saved($phase; $statuses):
             .phases[$phase] as $checkpoint |
@@ -585,7 +588,7 @@ get_resume_phase() {
             and ($checkpoint.output | type == "string" and length > 0);
         select(.workflow == "embrace" and .status == "in_progress"
                and .project_dir == $project_dir and .host_session_id == $host_session_id
-               and .prompt == $prompt)
+               and (.request // .prompt) == $request)
         | select(saved("probe"; ["completed"]))
         | if saved("grasp"; ["completed"]) then
               if saved("tangle"; ["completed", "warning"]) then "tangle" else "grasp" end

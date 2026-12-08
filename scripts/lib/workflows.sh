@@ -7121,7 +7121,7 @@ EOF
 
 # ── embrace_full_workflow (moved from orchestrate.sh v9.22.1) ──
 embrace_full_workflow() {
-    local prompt="$1"
+    local prompt="$1" request="$1"
     local task_group
     task_group=$(date +%s)
     local resume_from=""
@@ -7279,11 +7279,11 @@ ${obs_ctx}"
 
     # Session recovery check
     if [[ "$RESUME_SESSION" == "true" ]] &&
-       resume_from=$(get_resume_phase "$prompt") && check_resume_session "$resume_from"; then
+       resume_from=$(get_resume_phase "$request") && check_resume_session "$resume_from"; then
         log INFO "Resuming from phase: $resume_from"
     else
         resume_from=""
-        if ! init_session "embrace" "$prompt"; then
+        if ! init_session "embrace" "$prompt" "$request"; then
             log ERROR "Could not initialize Embrace session"
             _cleanup_embrace_exports
             return 1
