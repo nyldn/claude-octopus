@@ -7122,6 +7122,7 @@ EOF
 # ── embrace_full_workflow (moved from orchestrate.sh v9.22.1) ──
 embrace_full_workflow() {
     local prompt="$1"
+    local original_prompt="$prompt"
     local task_group
     task_group=$(date +%s)
     local resume_from=""
@@ -7344,7 +7345,7 @@ ${obs_ctx}"
         echo ""
 
         local yaml_result
-        if ! yaml_result=$(run_yaml_workflow "embrace" "$prompt" "$task_group"); then
+        if ! yaml_result=$(run_yaml_workflow "embrace" "$prompt" "$task_group" "$original_prompt"); then
             # run_yaml_workflow runs in a command-substitution subshell, so its
             # phase exports cannot reach this scope. It records the failed
             # phase in session.json before returning — read it from there.
@@ -7352,8 +7353,11 @@ ${obs_ctx}"
             if command -v jq &>/dev/null && [[ -f "${HOME}/.claude-octopus/session.json" ]]; then
                 _failed_phase=$(jq -r '.current_phase // empty' "${HOME}/.claude-octopus/session.json" 2>/dev/null)
             fi
-            _abort_embrace_phase "${_failed_phase:-unknown}" \
-                "YAML runtime failed" "$yaml_result"
+            local failure_reason="YAML runtime failed"
+            if [[ "$_failed_phase" == tangle && "${OCTOPUS_FACTORY_MODE:-false}" == true ]]; then
+                failure_reason="Factory implementation failed. Providers that already ran may have changed files. Inspect the checkout and saved results before retrying."
+            fi
+            _abort_embrace_phase "${_failed_phase:-unknown}" "$failure_reason" "$yaml_result"
             return 1
         fi
 

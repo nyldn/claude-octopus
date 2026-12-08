@@ -659,6 +659,7 @@ run_yaml_workflow() {
     local workflow_name="$1"
     local prompt="$2"
     local task_group="${3:-$(date +%s)}"
+    local original_prompt="${4-$prompt}"
 
     local yaml_file="${PLUGIN_DIR}/config/workflows/${workflow_name}.yaml"
 
@@ -727,8 +728,12 @@ run_yaml_workflow() {
 
         # Execute phase — halt the workflow when a phase's quality gate fails
         # (fail fast; later phases would only compound on missing output)
-        local phase_result
-        if ! phase_result=$(execute_workflow_phase "$yaml_file" "$phase_name" "$prompt" "$prev_content" "$task_group"); then
+        local phase_result phase_prompt="$prompt"
+        if [[ "$phase_name" == tangle && "${OCTOPUS_FACTORY_MODE:-false}" == true ]]; then
+            # Factory implementation gets the original input before Embrace adds observations.
+            phase_prompt="$original_prompt"
+        fi
+        if ! phase_result=$(execute_workflow_phase "$yaml_file" "$phase_name" "$phase_prompt" "$prev_content" "$task_group"); then
             log "ERROR" "YAML Runtime: Halting workflow '$workflow_name' — phase '$phase_name' failed its quality gate"
             if command -v jq &>/dev/null && [[ -f "$session_dir/session.json" ]]; then
                 local phase_failed_tmp=""

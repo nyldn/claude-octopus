@@ -276,4 +276,34 @@ else
     test_fail "context-free debate gate did not use the session consensus (status $gate_status)"
 fi
 
+test_case "YAML Embrace keeps the original prompt available separately from observations"
+if (
+    OCTOPUS_YAML_RUNTIME=enabled
+    search_observations() { printf '%s\n' 'Earlier session observation'; }
+    run_yaml_workflow() {
+        [[ "$2" == *"Earlier session observation"* && "${4:-}" == "Factory specification" ]]
+    }
+    embrace_full_workflow "Factory specification" > /dev/null 2>&1
+); then
+    test_pass
+else
+    test_fail "YAML Embrace did not preserve the original input"
+fi
+
+test_case "a failed Factory YAML implementation warns that checkout changes may remain"
+if (
+    OCTOPUS_YAML_RUNTIME=enabled OCTOPUS_FACTORY_MODE=true
+    run_yaml_workflow() {
+        printf '%s\n' '{"current_phase":"tangle"}' > "$HOME/.claude-octopus/session.json"
+        return 1
+    }
+    rc=0
+    embrace_full_workflow "Factory specification" > "$TEST_TMP_DIR/partial-factory" 2>&1 || rc=$?
+    [[ "$rc" == 1 ]] && grep -Fq 'Inspect the checkout and saved results before retrying' "$TEST_TMP_DIR/partial-factory"
+); then
+    test_pass
+else
+    test_fail "a failed Factory implementation did not report possible partial work"
+fi
+
 test_summary

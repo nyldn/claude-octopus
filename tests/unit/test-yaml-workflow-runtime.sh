@@ -673,15 +673,18 @@ for factory_case in initial remediation ordinary; do
                 ;;
         esac
         prompt=$(printf '## Factory specification\n%09000d\n%s\n%s\n' 0 "$heading" "$tail_requirement")
-        result=$(run_yaml_workflow embrace "$prompt" "tg-$factory_case" 2>/dev/null) || exit 1
+        observation='Prior-session observation found outside the Factory spec.'
+        workflow_prompt=$(printf '%s\n\n%s' "$prompt" "$observation")
+        result=$(run_yaml_workflow embrace "$workflow_prompt" "tg-$factory_case" "$prompt" 2>/dev/null) || exit 1
         [[ "$result" == "$RESULTS_DIR/ink-synthesis-tg-$factory_case.md" && -f "$result" ]] || exit 1
+        grep -Fq -- "$observation" "$TEST_TMP_DIR/prompt-probe-tg-$factory_case-0.txt" || exit 1
         for route in 0 1 2; do
             route_prompt=$(cat "$TEST_TMP_DIR/prompt-tangle-tg-$factory_case-$route.txt") || exit 1
             [[ "$route_prompt" == *"$define_output"* ]] || exit 1
             if [[ "$factory_case" == ordinary ]]; then
                 [[ "$route_prompt" != *"$tail_requirement"* ]] || exit 1
             else
-                [[ "$route_prompt" == *"$prompt"* ]] || exit 1
+                [[ "$route_prompt" == *"$prompt"* && "$route_prompt" != *"$observation"* ]] || exit 1
             fi
         done
     ); then
