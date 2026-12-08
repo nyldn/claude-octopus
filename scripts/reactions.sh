@@ -469,8 +469,8 @@ cmd_check() {
     pr_num=$(echo "$agent_json" | jq -r '.pr // empty')
     ci=$(echo "$agent_json" | jq -r '.ci // empty')
     attempt_id=$(jq -r '.attempt_id // empty' <<< "$agent_json")
-    local -a attempt_guard=()
-    [[ -z "$attempt_id" ]] || attempt_guard=(--if-attempt "$attempt_id")
+    [[ $# -lt 2 || "$attempt_id" == "$2" ]] || return 0
+    local -a attempt_guard=(--if-attempt "$attempt_id")
 
     # Skip terminal states
     if [[ "$status" == "done" || "$status" == "failed" || "$status" == "merged" ]]; then

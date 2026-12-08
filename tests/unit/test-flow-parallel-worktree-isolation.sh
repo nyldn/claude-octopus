@@ -1167,6 +1167,9 @@ replace_agent() {
         "$FIXTURE_AGENT_REGISTRY" register reaction-fixture replacement-branch >/dev/null || exit 1
 }
 case "$1:$2:$5" in
+  pr:list:*)
+    printf '%s\n' 42
+    ;;
   pr:view:state)
     if [[ "$REACTION_CASE" == replace-merge ]]; then
         replace_agent
@@ -1226,6 +1229,36 @@ for reaction_case in ci-fetch review-state review-fetch active-ci active-review 
         test_pass
     else
         test_fail "Reactions changed the wrong status or retry count"
+    fi
+done
+
+for health_case in replace-merge legacy-replace-merge review-state active-review; do
+    test_case "Registry health updates only the observed active attempt ($health_case)"
+    if (
+        export HOME="$TEST_TMP_DIR/health-home-$health_case"
+        export FIXTURE_AGENT_REGISTRY="$PROJECT_ROOT/scripts/agent-registry.sh"
+        workspace="$TEST_TMP_DIR/health-workspace-$health_case"
+        git init -q "$workspace" && cd "$workspace" || exit 1
+        attempt=first-attempt
+        stub_case="$health_case"
+        if [[ "$health_case" == legacy-replace-merge ]]; then
+            attempt=
+            stub_case=replace-merge
+        fi
+        OCTOPUS_REGISTRY_ATTEMPT_ID="$attempt" \
+            "$FIXTURE_AGENT_REGISTRY" register reaction-fixture fixture-branch >/dev/null || exit 1
+        REACTION_CASE="$stub_case" PATH="$reaction_bin:$PATH" \
+            "$FIXTURE_AGENT_REGISTRY" health --auto-update >/dev/null || exit 1
+        case "$health_case" in
+            *replace-merge) expectation='.attempt_id == "new-attempt" and .status == "running" and .pr == null' ;;
+            review-state) expectation='.attempt_id == "first-attempt" and .status == "done" and .pr == null' ;;
+            active-review) expectation='.attempt_id == "first-attempt" and .status == "ci_failed" and .pr == 42' ;;
+        esac
+        "$FIXTURE_AGENT_REGISTRY" get reaction-fixture | jq -e "$expectation" >/dev/null
+    ); then
+        test_pass
+    else
+        test_fail "Registry health changed the wrong attempt or suppressed an active update"
     fi
 done
 
