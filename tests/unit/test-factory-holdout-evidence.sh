@@ -1138,12 +1138,13 @@ for approval_case in declined approved ci; do
         _BOX_TOP='' _BOX_BOT='' MAGENTA='' CYAN=''
         assess_spec_maturity() { printf '%s\n' 'Mature|6|{}'; }
         parse_factory_spec() { cp -- "$1" "$2/spec.md" && printf '%s\n' 0.90; }
+        OCTOPUS_MODEL_READ_ONLY=false
         display_workflow_cost_estimate() {
-            printf '%s\n' approval >> events
+            printf 'approval read-only=%s\n' "$OCTOPUS_MODEL_READ_ONLY" >> events
             [[ "$approval_case" != declined ]]
         }
         score_nlspec_quality() {
-            printf '%s\n' evaluator >> events
+            printf 'evaluator read-only=%s\n' "$OCTOPUS_MODEL_READ_ONLY" >> events
             return 1
         }
         ci_mode=false
@@ -1152,9 +1153,9 @@ for approval_case in declined approved ci; do
         factory_run spec.md 0.20 0 "$ci_mode" > output 2>&1 || rc=$?
         [[ "$rc" == 1 ]] || exit 1
         case "$approval_case" in
-            declined) [[ "$(cat events)" == approval ]] ;;
-            approved) [[ "$(cat events)" == $'approval\nevaluator' ]] ;;
-            ci) [[ "$(cat events)" == evaluator ]] ;;
+            declined) [[ "$(cat events)" == 'approval read-only=true' ]] ;;
+            approved) [[ "$(cat events)" == $'approval read-only=true\nevaluator read-only=false' ]] ;;
+            ci) [[ "$(cat events)" == 'evaluator read-only=false' ]] ;;
         esac
     ); then
         test_pass

@@ -391,7 +391,8 @@ factory_run() {
     fi
 
     # Specification quality scoring can make the first provider request.
-    if [[ "$ci_mode" != "true" ]] && ! display_workflow_cost_estimate "factory" 8 6 4000; then
+    if [[ "$ci_mode" != "true" ]] &&
+        ! OCTOPUS_MODEL_READ_ONLY=true display_workflow_cost_estimate "factory" 8 6 4000; then
         log WARN "Factory cancelled at the cost approval prompt"
         return 1
     fi
