@@ -312,4 +312,61 @@ else
     test_fail "standalone Embrace lost its dry-run prompt"
 fi
 
+for layout in separate shared; do
+    test_case "Factory stores a large Embrace prompt intact in the $layout session layout"
+    if (
+        source "$PROJECT_ROOT/scripts/lib/session.sh"
+        DRY_RUN=false
+        CLAUDE_CODE_SESSION=large-prompt-fixture
+        SUPPORTS_AUTH_CLI=false
+        SESSION_FILE="$WORKSPACE_DIR/large-session.json"
+        [[ "$layout" != shared ]] || SESSION_FILE="$HOME/.claude-octopus/session.json"
+        check_config_reload() { :; }
+        init_state() { :; }
+        set_current_workflow() { :; }
+        preflight_check() {
+            jq -j '.prompt' "$SESSION_FILE" > "$TEST_TMP_DIR/saved-prompt"
+            return 1
+        }
+        printf -v prompt '## Factory Remediation\n%0192000d\nFixture tail with "quotes".\n\n' 0
+        rc=0
+        OCTOPUS_FACTORY_MODE=true embrace_full_workflow "$prompt" > /dev/null 2> "$TEST_TMP_DIR/large-log" || rc=$?
+        [[ "$rc" == 1 ]] &&
+            jq -e '.session_id == "embrace-claude-large-prompt-fixture"' "$SESSION_FILE" >/dev/null &&
+            printf '%s' "$prompt" | cmp -s - "$TEST_TMP_DIR/saved-prompt"
+    ); then
+        test_pass
+    else
+        test_fail "Embrace did not publish the complete prompt before admission"
+    fi
+done
+
+test_case "Factory stops before admission and preserves previous state when Embrace initialization fails"
+if (
+    source "$PROJECT_ROOT/scripts/lib/session.sh"
+    DRY_RUN=false
+    CLAUDE_CODE_SESSION=next-attempt
+    SUPPORTS_AUTH_CLI=false
+    SESSION_FILE="$WORKSPACE_DIR/previous-session.json"
+    hook_file="$HOME/.claude-octopus/session.json"
+    previous_session='{"session_id":"prior","status":"completed","current_phase":"ink"}'
+    previous_hook='{"current_phase":"complete","phase_status":"finished"}'
+    printf '%s\n' "$previous_session" > "$SESSION_FILE"
+    printf '%s\n' "$previous_hook" > "$hook_file"
+    check_config_reload() { :; }
+    preflight_check() { touch "$TEST_TMP_DIR/admission-started"; return 1; }
+    mktemp() {
+        [[ "$1" != "$SESSION_FILE.tmp.XXXXXX" ]] || return 73
+        command mktemp "$@"
+    }
+    ! OCTOPUS_FACTORY_MODE=true embrace_full_workflow 'Factory retry' >/dev/null 2>&1 &&
+        [[ ! -e "$TEST_TMP_DIR/admission-started" &&
+           "$(< "$SESSION_FILE")" == "$previous_session" &&
+           "$(< "$hook_file")" == "$previous_hook" ]]
+); then
+    test_pass
+else
+    test_fail "Embrace touched prior state or reached admission after initialization failed"
+fi
+
 test_summary

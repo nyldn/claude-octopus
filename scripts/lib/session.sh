@@ -457,13 +457,14 @@ init_session() {
         log ERROR "Could not allocate temporary session state"
         return 1
     }
-    if ! jq -n \
+    # Stream the prompt so the OS's per-argument size limit cannot block session creation.
+    if ! printf '%s' "$prompt" | jq -n \
         --arg session_id "$session_id" \
         --arg host_session_id "${CLAUDE_CODE_SESSION:-}" \
         --arg session_name "$session_name" \
         --arg workflow "$workflow" \
         --arg started_at "$started_at" \
-        --arg prompt "$prompt" \
+        --rawfile prompt /dev/stdin \
         '{session_id: $session_id, host_session_id: $host_session_id, session_name: $session_name,
           workflow: $workflow, status: "in_progress", current_phase: null,
           started_at: $started_at, last_checkpoint: null,

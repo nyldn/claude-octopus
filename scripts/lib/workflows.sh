@@ -7261,10 +7261,10 @@ ${obs_ctx}"
         return 1
     }
 
-    _write_embrace_session_state "init" "starting"
     echo ""
 
     if [[ "$DRY_RUN" == "true" ]]; then
+        _write_embrace_session_state "init" "starting"
         log INFO "[DRY-RUN] Would embrace: $task_log"
         log INFO "[DRY-RUN] Would run all 4 phases: probe → grasp → tangle → ink"
         return 0
@@ -7274,8 +7274,14 @@ ${obs_ctx}"
     if [[ "$RESUME_SESSION" == "true" ]] && check_resume_session; then
         resume_from=$(get_resume_phase)
         log INFO "Resuming from phase: $resume_from"
-    else
-        init_session "embrace" "$prompt"
+    elif ! init_session "embrace" "$prompt"; then
+        log ERROR "Could not initialize Embrace session"
+        _cleanup_embrace_exports
+        return 1
+    fi
+    # On the default layout, initialization already wrote this same file.
+    if [[ ! "${SESSION_FILE:-}" -ef "${HOME}/.claude-octopus/session.json" ]]; then
+        _write_embrace_session_state "init" "starting"
     fi
 
     # Cost transparency (v7.18.0 - P0.0)
