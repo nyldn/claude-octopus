@@ -23,7 +23,10 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
     section = text.split('### STEP 7: Aggregate & Present', 1)[1]
     recipe = re.search(r'```bash\n(.*?)\n```', section, re.S)[1]
     for mode in ('fresh', 'stale', 'missing-exit', 'invalid-json', 'wrong-type', 'missing-wbs',
-                 'missing-done', 'missing-all-done', 'all-success', 'sparse', 'legacy', 'unselected'):
+                 'missing-done', 'missing-all-done', 'all-success', 'sparse', 'legacy', 'unselected',
+                 'current-attempt', 'retry-read-only'):
+        if mode == 'retry-read-only' and os.geteuid() == 0:
+            continue  # The control needs ordinary directory permissions.
         with tempfile.TemporaryDirectory(dir=sys.argv[2]) as temporary:
             project = Path(temporary)
             output = project / '.octo/parallel'
@@ -57,6 +60,25 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                 wbs.write_text('{"work_packages": {"WP-1": {}}}')
             elif mode == 'missing-wbs':
                 wbs.unlink()
+            if mode in ('current-attempt', 'retry-read-only'):
+                package = output / 'WP-1'
+                (package / '.done').write_text('b' * 32 + '\n')
+                if mode == 'current-attempt':
+                    (output / '.WP-1.attempt').write_text('b' * 32 + '\n')
+                else:
+                    launcher = text.split("<< 'LAUNCHEOF'\n", 1)[1].split('\nLAUNCHEOF', 1)[0]
+                    launcher = launcher.replace('<run-id>', run_id).replace('WP-N', 'WP-1')
+                    launch_file = package / 'launch.sh'
+                    launch_file.write_text(launcher)
+                    package.chmod(0o500)
+                    try:
+                        retry = subprocess.run(['/bin/bash', str(launch_file), 'c' * 32],
+                                               cwd=project, capture_output=True, text=True, timeout=5)
+                        assert retry.returncode != 0 and 'cannot clear completion markers' in retry.stderr, retry
+                        assert (package / '.done').read_text() == 'b' * 32 + '\n'
+                        assert (package / 'exit-code').read_text() == '0'
+                    finally:
+                        package.chmod(0o700)
             env = dict(os.environ)
             env.pop('WP_COUNT', None)
             if mode == 'stale':
@@ -66,7 +88,7 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
             rendered = recipe if mode == 'unselected' else recipe.replace('<run-id>', selected)
             result = subprocess.run(['/bin/bash', '-eu', '-c', rendered], cwd=project,
                                     env=env, capture_output=True, text=True, timeout=5)
-            if mode in ('missing-done', 'missing-all-done', 'all-success'):
+            if mode in ('missing-done', 'missing-all-done', 'all-success', 'retry-read-only'):
                 assert result.returncode == 0, (tree, mode, result.stderr)
                 expected = ('Total: 2 | Succeeded: 2 | Failed: 0' if mode == 'all-success'
                             else 'Total: 2 | Succeeded: 0 | Failed: 2')
@@ -80,7 +102,7 @@ for tree in ('.claude/skills', 'skills', 'codex-skills'):
                 assert 'WP-1: SUCCESS' in result.stdout, result.stdout
                 assert 'WP-2:' not in result.stdout, result.stdout
                 assert 'Total: 2 | Succeeded: 1 | Failed: 1' in result.stdout, result.stdout
-            elif mode in ('fresh', 'stale', 'missing-exit', 'legacy'):
+            elif mode in ('fresh', 'stale', 'missing-exit', 'legacy', 'current-attempt'):
                 assert result.returncode == 0, (tree, mode, result.stderr)
                 assert 'WP-1: SUCCESS' in result.stdout, (tree, mode, result.stdout)
                 assert 'WP-2: FAILED' in result.stdout, (tree, mode, result.stdout)

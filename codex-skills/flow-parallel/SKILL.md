@@ -554,7 +554,12 @@ try:
 except BlockingIOError:
     sys.exit("ERROR: this Parallel work package already has an active launcher")
 WORKERLOCK
-# A retry must not inherit the previous attempt's completion status.
+# Record the admitted attempt outside the work package so a retry still
+# supersedes the old result if its package directory has become read-only.
+write_evidence "../.$WP_ID.attempt" "$ATTEMPT_ID" || {
+    printf 'ERROR: cannot record the attempt for %s; retry stopped\n' "$WP_ID" >&2
+    exit 1
+}
 rm -f "$SCRIPT_DIR/.done" "$SCRIPT_DIR/exit-code" || fail "ERROR: cannot clear completion markers"
 # Keep the previous log before the retry can replace its public path.
 if [[ -f "$SCRIPT_DIR/agent.log" && ! -L "$SCRIPT_DIR/agent.log" ]]; then
@@ -1117,8 +1122,10 @@ After all work packages complete (or timeout), aggregate results.
 
 **Read all outputs and exit codes:**
 
-Use the saved run ID. For a completed run created with the former shared
-layout, enter `legacy` as the run ID to inspect its existing results.
+Use the saved run ID. A failed retry can leave earlier evidence on disk.
+When an attempt record exists, only report completion for that attempt. For
+a completed run created with the former shared layout, enter `legacy` as
+the run ID to inspect its existing results.
 
 ```bash
 # Read the declared IDs in this shell before reading any worker results.
@@ -1143,12 +1150,33 @@ echo ""
 FAILED=0
 SUCCEEDED=0
 
+read_package_exit() (
+  local package_dir="$1" attempt_file="$2" latest_attempt
+  # Use the launcher's package lock while reading its separate evidence files.
+  exec 7< "$package_dir" || return 1
+  python3 -I - <<'EVIDENCELOCK' || return 1
+import fcntl
+import sys
+
+try:
+    fcntl.flock(7, fcntl.LOCK_SH | fcntl.LOCK_NB)
+except BlockingIOError:
+    sys.exit(1)
+EVIDENCELOCK
+  [[ -f "$package_dir/.done" && -f "$package_dir/exit-code" ]] || return 1
+  if [[ "$RUN_ID" != legacy && ( -e "$attempt_file" || -L "$attempt_file" ) ]]; then
+    [[ -f "$attempt_file" && ! -L "$attempt_file" ]] || return 1
+    latest_attempt=$(cat "$attempt_file") || return 1
+    [[ "$latest_attempt" =~ ^[0-9a-f]{32}$ &&
+       "$(cat "$package_dir/.done")" == "$latest_attempt" ]] || return 1
+  fi
+  cat "$package_dir/exit-code"
+)
+
 while IFS= read -r package_id; do
   WP_DIR="$PARALLEL_DIR/$package_id"
 
-  if [[ -f "$WP_DIR/.done" && -f "$WP_DIR/exit-code" ]]; then
-    EXIT_CODE=$(cat "$WP_DIR/exit-code")
-  else
+  if ! EXIT_CODE=$(read_package_exit "$WP_DIR" "$PARALLEL_DIR/.$package_id.attempt"); then
     EXIT_CODE="N/A (not completed)"
   fi
 
