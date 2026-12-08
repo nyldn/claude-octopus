@@ -276,4 +276,40 @@ else
     test_fail "context-free debate gate did not use the session consensus (status $gate_status)"
 fi
 
+for dry_run in false true; do
+    test_case "Factory prompt data stays out of Embrace logs with dry run set to $dry_run"
+    if (
+        DRY_RUN="$dry_run"
+        log() { printf '%s\n' "$*" >&2; }
+        init_session() { printf '%s' "$2" > "$TEST_TMP_DIR/startup-prompt"; }
+        preflight_check() { return 1; }
+        prompt=$'## Factory Mode: Remediation Pass (1/1)\nFixture holdout evidence.'
+        rc=0
+        OCTOPUS_FACTORY_MODE=true embrace_full_workflow "$prompt" >/dev/null 2>"$TEST_TMP_DIR/factory-log" || rc=$?
+        if [[ "$dry_run" == true ]]; then
+            [[ "$rc" == 0 ]] || exit 1
+        else
+            [[ "$rc" == 1 && "$(<"$TEST_TMP_DIR/startup-prompt")" == "$prompt" ]] || exit 1
+        fi
+        grep -Fq "Factory prompt" "$TEST_TMP_DIR/factory-log" &&
+            ! grep -Fq 'Fixture holdout evidence.' "$TEST_TMP_DIR/factory-log"
+    ); then
+        test_pass
+    else
+        test_fail "Factory prompt logging exposed content or changed the workflow input"
+    fi
+done
+
+test_case "standalone Embrace still logs its prompt"
+if (
+    DRY_RUN=true
+    log() { printf '%s\n' "$*" >&2; }
+    OCTOPUS_FACTORY_MODE=false embrace_full_workflow "Standalone prompt." >/dev/null 2>"$TEST_TMP_DIR/standalone-log" &&
+        grep -Fq '[DRY-RUN] Would embrace: Standalone prompt.' "$TEST_TMP_DIR/standalone-log"
+); then
+    test_pass
+else
+    test_fail "standalone Embrace lost its dry-run prompt"
+fi
+
 test_summary

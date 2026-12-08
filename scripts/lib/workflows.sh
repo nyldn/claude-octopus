@@ -7172,7 +7172,11 @@ ${obs_ctx}"
     local requested_debate_gates
     requested_debate_gates=$(embrace_normalize_debate_gates)
 
-    log INFO "Task: $prompt"
+    local task_log="$prompt"
+    if [[ "${OCTOPUS_FACTORY_MODE:-}" == true ]]; then
+        task_log="Factory prompt (${#prompt} characters)"
+    fi
+    log INFO "Task: $task_log"
     log INFO "Autonomy mode: $AUTONOMY_MODE"
     log INFO "Requested debate gates: $requested_debate_gates"
     [[ "$LOOP_UNTIL_APPROVED" == "true" ]] && log INFO "Loop-until-approved: enabled"
@@ -7261,7 +7265,7 @@ ${obs_ctx}"
     echo ""
 
     if [[ "$DRY_RUN" == "true" ]]; then
-        log INFO "[DRY-RUN] Would embrace: $prompt"
+        log INFO "[DRY-RUN] Would embrace: $task_log"
         log INFO "[DRY-RUN] Would run all 4 phases: probe → grasp → tangle → ink"
         return 0
     fi
