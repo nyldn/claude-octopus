@@ -469,6 +469,7 @@ cmd_check() {
     ci=$(echo "$agent_json" | jq -r '.ci // empty')
     attempt_id=$(jq -r '.attempt_id // empty' <<< "$agent_json")
     [[ $# -lt 2 || "$attempt_id" == "$2" ]] || return 0
+    [[ $# -lt 3 || "$(jq -r '.project // empty' <<< "$agent_json")" == "$3" ]] || return 0
     local -a attempt_guard=(--if-attempt "$attempt_id")
 
     # Skip terminal states
@@ -568,23 +569,26 @@ cmd_check_all() (
 
     local agents legacy_prefix
     legacy_prefix="${project_root%/*}/.octo-worktree-${project_root##*/}-"
-    agents=$("$REGISTRY" list --json 2>/dev/null | jq -r --arg project "$project_root" --arg prefix "$legacy_prefix" '
+    agents=$("$REGISTRY" list --json 2>/dev/null | jq -c --arg project "$project_root" --arg prefix "$legacy_prefix" '
         .[] | select(.status != "done" and .status != "failed" and .status != "merged")
-        | if .project == $project then "current:" + .id
-          elif .attempt_id == null and (.id | test("\\AWP-[1-9][0-9]*\\z"))
-               and .project == ($prefix + .id) and .worktree == .project
-          then "legacy:" + .id else empty end
+        | select(.project == $project or (
+            .attempt_id == null and (.id | test("\\AWP-[1-9][0-9]*\\z"))
+            and .project == ($prefix + .id) and .worktree == .project))
+        | {id, attempt_id, project}
     ' 2>/dev/null || echo "")
 
     if [[ -z "$agents" ]]; then
         return 0
     fi
 
-    local count=0 agent_id registration project_git_dir="" worker_git_dir worker_root
+    local count=0 agent_id attempt_id registered_project registration
+    local project_git_dir="" worker_git_dir worker_root
     while IFS= read -r registration; do
-        agent_id="${registration#*:}"
+        agent_id=$(jq -r '.id // empty' <<< "$registration")
         [[ -n "$agent_id" ]] || continue
-        if [[ "$registration" == legacy:* ]]; then
+        attempt_id=$(jq -r '.attempt_id // empty' <<< "$registration")
+        registered_project=$(jq -r '.project' <<< "$registration")
+        if [[ "$registered_project" != "$project_root" ]]; then
             # Old launchers registered from the generated sibling checkout.
             # The expected path binds the origin, and Git verifies ownership.
             worker_root="${legacy_prefix}${agent_id}"
@@ -597,7 +601,7 @@ cmd_check_all() (
             worker_git_dir=$(cd "$worker_root" && cd "$worker_git_dir" && pwd -P) || continue
             [[ "$project_git_dir" == "$worker_git_dir" ]] || continue
         fi
-        cmd_check "$agent_id"
+        cmd_check "$agent_id" "$attempt_id" "$registered_project"
         count=$((count + 1))
     done <<< "$agents"
 

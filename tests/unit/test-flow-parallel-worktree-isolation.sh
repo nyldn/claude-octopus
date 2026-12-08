@@ -1294,6 +1294,54 @@ else
     test_fail "Reactions did not limit the scan to the current project"
 fi
 
+for replacement_case in modern-attempt legacy-project; do
+    test_case "Reactions skips a registration replaced after the project scan ($replacement_case)"
+    if (
+        fixture="$TEST_TMP_DIR/reaction-snapshot-$replacement_case"
+        export HOME="$fixture/home"
+        export FIXTURE_AGENT_REGISTRY="$PROJECT_ROOT/scripts/agent-registry.sh"
+        export REPLACEMENT_MARKER="$fixture/replaced"
+        current="$fixture/current"
+        export REPLACEMENT_ROOT="$fixture/other"
+        export REPLACEMENT_ATTEMPT=""
+        attempt=""
+        if [[ "$replacement_case" == modern-attempt ]]; then
+            attempt=first-attempt
+            REPLACEMENT_ATTEMPT=second-attempt
+            REPLACEMENT_ROOT="$current"
+        fi
+        mkdir -p "$fixture/bin" && git init -q "$current" && git init -q "$REPLACEMENT_ROOT" || exit 1
+        cp "$PROJECT_ROOT/scripts/reactions.sh" "$fixture/bin/reactions.sh" || exit 1
+        cat > "$fixture/bin/agent-registry.sh" <<'REGISTRY'
+#!/bin/bash
+set -e
+if [[ "$1" == get && "$2" == reaction-fixture && ! -e "$REPLACEMENT_MARKER" ]]; then
+    (
+        cd "$REPLACEMENT_ROOT"
+        OCTOPUS_REGISTRY_ATTEMPT_ID="$REPLACEMENT_ATTEMPT" \
+            "$FIXTURE_AGENT_REGISTRY" register reaction-fixture replacement-branch >/dev/null
+        "$FIXTURE_AGENT_REGISTRY" update reaction-fixture --pr 42 --ci pass >/dev/null
+    )
+    touch "$REPLACEMENT_MARKER"
+fi
+exec "$FIXTURE_AGENT_REGISTRY" "$@"
+REGISTRY
+        chmod +x "$fixture/bin/agent-registry.sh" || exit 1
+        cd "$current" || exit 1
+        OCTOPUS_REGISTRY_ATTEMPT_ID="$attempt" \
+            "$FIXTURE_AGENT_REGISTRY" register reaction-fixture original-branch >/dev/null || exit 1
+        REACTION_CASE=active-review PATH="$reaction_bin:$PATH" \
+            bash "$fixture/bin/reactions.sh" check-all >/dev/null || exit 1
+        [[ -f "$REPLACEMENT_MARKER" ]] &&
+            "$FIXTURE_AGENT_REGISTRY" get reaction-fixture | jq -e \
+                '.branch == "replacement-branch" and .status == "running" and .retries == 0' >/dev/null
+    ); then
+        test_pass
+    else
+        test_fail "the project scan acted on a replacement registration"
+    fi
+done
+
 test_case "Reactions includes legacy Parallel worktrees belonging to the originating checkout"
 if (
     export HOME="$TEST_TMP_DIR/legacy-reactions-home"
