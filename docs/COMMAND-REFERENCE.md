@@ -1089,6 +1089,9 @@ Scoring, scenario generation and implementation use the saved specification.
 Edits to the original file take effect on the next run.
 Factory stops before contacting providers if the saved specification contains
 reserved dispatch markers.
+When the CLI prompts for cost approval, it does so before the first provider
+request. Declining stops the run before specification scoring. The `--ci`
+option skips this prompt.
 Scenario generation sends the complete saved specification to each provider
 that can fit its prompt. If no provider can generate scenarios, Factory stops
 before implementation.

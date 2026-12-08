@@ -1129,4 +1129,38 @@ for nqs_case in "${nqs_cases[@]}"; do
     ); then test_pass; else test_fail "unexpected NQS outcome for $nqs_case"; fi
 done
 
+for approval_case in declined approved ci; do
+    test_case "Factory cost approval precedes specification scoring ($approval_case)"
+    if (
+        case_dir="$TEST_TMP_DIR/cost-$approval_case"
+        mkdir -p "$case_dir" && cd "$case_dir" || exit 1
+        printf '# Fixture spec\n' > spec.md
+        _BOX_TOP='' _BOX_BOT='' MAGENTA='' CYAN=''
+        assess_spec_maturity() { printf '%s\n' 'Mature|6|{}'; }
+        parse_factory_spec() { cp -- "$1" "$2/spec.md" && printf '%s\n' 0.90; }
+        display_workflow_cost_estimate() {
+            printf '%s\n' approval >> events
+            [[ "$approval_case" != declined ]]
+        }
+        score_nlspec_quality() {
+            printf '%s\n' evaluator >> events
+            return 1
+        }
+        ci_mode=false
+        [[ "$approval_case" != ci ]] || ci_mode=true
+        rc=0
+        factory_run spec.md 0.20 0 "$ci_mode" > output 2>&1 || rc=$?
+        [[ "$rc" == 1 ]] || exit 1
+        case "$approval_case" in
+            declined) [[ "$(cat events)" == approval ]] ;;
+            approved) [[ "$(cat events)" == $'approval\nevaluator' ]] ;;
+            ci) [[ "$(cat events)" == evaluator ]] ;;
+        esac
+    ); then
+        test_pass
+    else
+        test_fail "unexpected cost approval and evaluator order for $approval_case"
+    fi
+done
+
 test_summary
