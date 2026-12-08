@@ -563,21 +563,24 @@ generate_factory_report() {
     local run_id
     run_id=$(basename "$run_dir")
 
-    local composite="N/A"
-    local verdict="UNKNOWN"
-    local behavior_score="N/A"
-    local constraint_score="N/A"
-    local holdout_score="N/A"
-    local quality_score="N/A"
-
-    if [[ -f "$run_dir/satisfaction-scores.json" ]] && command -v jq &>/dev/null; then
-        composite=$(jq -r '.composite' "$run_dir/satisfaction-scores.json" 2>/dev/null || echo "N/A")
-        verdict=$(jq -r '.verdict' "$run_dir/satisfaction-scores.json" 2>/dev/null || echo "UNKNOWN")
-        behavior_score=$(jq -r '.behavior_coverage' "$run_dir/satisfaction-scores.json" 2>/dev/null || echo "N/A")
-        constraint_score=$(jq -r '.constraint_adherence' "$run_dir/satisfaction-scores.json" 2>/dev/null || echo "N/A")
-        holdout_score=$(jq -r '.holdout_pass_rate' "$run_dir/satisfaction-scores.json" 2>/dev/null || echo "N/A")
-        quality_score=$(jq -r '.quality' "$run_dir/satisfaction-scores.json" 2>/dev/null || echo "N/A")
+    local score_file="$run_dir/satisfaction-scores.json"
+    local scorecard composite verdict behavior_score constraint_score holdout_score quality_score
+    if [[ ! -f "$score_file" ]] ||
+       ! scorecard=$(jq -ers --argjson target "$satisfaction_target" '
+           def valid_score: type == "number" and . >= 0 and . <= 1;
+           if length == 1 and (.[0] | type == "object" and .satisfaction_target == $target
+               and ([.composite, .behavior_coverage, .constraint_adherence, .holdout_pass_rate, .quality]
+                    | all(valid_score))
+               and (.verdict == "PASS" or .verdict == "WARN" or .verdict == "FAIL"))
+           then .[0] | [.composite, .verdict, .behavior_coverage, .constraint_adherence,
+                       .holdout_pass_rate, .quality] | @tsv
+           else error("expected one complete Factory scorecard")
+           end
+       ' "$score_file"); then
+        log ERROR "Cannot publish a Factory report without valid satisfaction scores for $run_id"
+        return 1
     fi
+    IFS=$'\t' read -r composite verdict behavior_score constraint_score holdout_score quality_score <<< "$scorecard"
 
     local verdict_emoji="❌"
     if [[ "$verdict" == "PASS" ]]; then verdict_emoji="✅"
