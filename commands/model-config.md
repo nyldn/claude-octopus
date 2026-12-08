@@ -198,8 +198,9 @@ change saved role, phase or tier routes, environment pins such as
 `OCTOPUS_CODEX_MODEL`, per-seat pins, or a file selected with
 `OCTOPUS_PROVIDERS_CONFIG`; update any of those that name `gpt-5.6`,
 `gpt-5.6-sol` or `gpt-5.6-terra` yourself.
-OpenAI shuts down `o3` and `o3-pro` on December 11, 2026; existing pins keep
-their cost estimates until then.
+OpenAI shuts down `o3` and `o3-pro` on December 11, 2026. Octopus does not
+migrate those pins; they keep their cost estimates until then, so replace them
+yourself.
 
 `gpt-6-astra` is intentionally absent from persistent provider defaults. For a
 bounded Premium evaluation after Sol fails a hard acceptance test, configure

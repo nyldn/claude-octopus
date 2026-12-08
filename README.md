@@ -156,7 +156,7 @@ provider counter cannot be incremented.
 <!-- BEGIN CURRENT RELEASE -->
 > 🆕 **v11.32.13 — Use the full saved Factory specification for quality scoring and scenario generation.**
 >
-> **Default roster:** Claude Opus 5.5 leads architecture, planning, security reasoning, and final judgment; GPT-6.2 Sol is the independent implementation/review peer; Claude Sonnet 5.5 is the standard Claude seat; Fable 5.1 remains an opt-in judgment escalation. Existing model pins and provider configuration still win, except that older Codex IDs, including GPT-5.5 and the retiring GPT-5.6 Sol and Terra, in saved `providers.json` Codex model slots and `--session` overrides move to current models (GPT-6.2 Sol needs Codex CLI 0.171.0+). Environment pins and role, phase and tier routes are not changed; `/octo:model-config` lists the fields. See [the routing strategy](docs/MODEL-ROUTING-STRATEGY.md).
+> **Default roster:** Claude Opus 5.5 leads architecture, planning, security reasoning, and final judgment; GPT-6.2 Sol is the independent implementation/review peer; Claude Sonnet 5.5 is the standard Claude seat; Fable 5.1 remains an opt-in judgment escalation. Existing model pins and provider configuration still win, except for the saved Codex model migration that `/octo:model-config` describes; it also lists the settings and files you must update yourself. See [the routing strategy](docs/MODEL-ROUTING-STRATEGY.md).
 <!-- END CURRENT RELEASE -->
 >
 > ```bash
