@@ -136,7 +136,7 @@ for obstruction in spec.md session.json; do
 done
 
 
-for target_case in generated-markdown bold-label-colon integer invalid-negative invalid-tail empty overridden fenced-example indented-code nested-fence stacked-list-fence stacked-list-target bare-list-target bare-ordered-list-target empty-list-then-code padded-list-code thematic-break-code nested-thematic-break-code inline-backticks parent-list-target crlf-parent-list-target tab-list-target tab-indented-code acceptance-field closed-section legacy-field legacy-no-colon; do
+for target_case in generated-markdown bold-label-colon integer invalid-negative invalid-tail empty overridden fenced-example indented-code nested-fence stacked-list-fence stacked-list-target bare-list-target bare-ordered-list-target empty-list-then-code padded-list-code thematic-break-code nested-thematic-break-code inline-backticks parent-list-target crlf-parent-list-target tab-list-target tab-indented-code paragraph-target list-paragraph-target code-after-paragraph code-after-heading heading-target nested-heading-target text-with-hashes acceptance-field closed-section legacy-field legacy-no-colon; do
     test_case "Factory parses the specification's satisfaction target ($target_case)"
     if (
         spec="$TEST_TMP_DIR/target-$target_case.md"
@@ -198,6 +198,27 @@ for target_case in generated-markdown bold-label-colon integer invalid-negative 
                 ;;
             tab-indented-code)
                 field=$'\tSatisfaction Target: 0.20\nSatisfaction Target: 0.97'
+                ;;
+            paragraph-target)
+                field=$'Target policy\n    Satisfaction Target: 0.97'
+                ;;
+            list-paragraph-target)
+                field=$'- Target policy\n      Satisfaction Target: 0.97'
+                ;;
+            code-after-paragraph)
+                field=$'Target policy\n\n    Satisfaction Target: 0.20\nSatisfaction Target: 0.97'
+                ;;
+            code-after-heading)
+                field=$'### Thresholds\n    Satisfaction Target: 0.20\nSatisfaction Target: 0.97'
+                ;;
+            heading-target)
+                field='### Satisfaction Target: 0.97 ###'
+                ;;
+            nested-heading-target)
+                field='- ### Satisfaction Target 0.97 ###'
+                ;;
+            text-with-hashes)
+                field='Satisfaction Target: 0.97 ###'; expected=invalid
                 ;;
             acceptance-field)
                 before='- **Satisfaction Target**: 0.20'

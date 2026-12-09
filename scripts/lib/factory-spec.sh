@@ -88,6 +88,12 @@ _factory_spec_target_field() {
         }
         return column
     }
+    function atx_level(text,    level) {
+        if (!match(text, /^#+/)) return 0
+        level = RLENGTH
+        if (level > 6 || substr(text, level + 1) !~ /^([[:blank:]]|$)/) return 0
+        return level
+    }
     function opening_fence(text,    marker) {
         if (!match(text, /^(```+|~~~+)/)) return ""
         marker = substr(text, 1, RLENGTH)
@@ -119,9 +125,19 @@ _factory_spec_target_field() {
         }
         next
     }
-    indent - list_indent >= 4 { next }
+    line == "" { paragraph = 0; next }
     {
+        if (paragraph && paragraph_indent != list_indent) { paragraph = 0 }
+        continuation = (indent - list_indent >= 4)
+        if (continuation && !paragraph) { next }
         item = line
+    }
+    !continuation {
+        if (paragraph && line ~ /^(-+|=+)[[:blank:]]*$/) {
+            paragraph = 0
+            next
+        }
+        paragraph = 0
         item_indent = indent
         while (1) {
             compact = item
@@ -152,20 +168,31 @@ _factory_spec_target_field() {
             next
         }
     }
-    match(line, /^#+[[:blank:]]+/) {
-        heading = tolower(substr(line, RLENGTH + 1))
+    !continuation && (heading_level = atx_level(line)) {
+        heading = tolower(substr(line, heading_level + 1))
+        sub(/^[[:blank:]]+/, "", heading)
         sub(/[[:blank:]]+#+[[:space:]]*$/, "", heading)
         sub(/[[:space:]]+$/, "", heading)
-        match(line, /^#+/)
-        if (section && RLENGTH <= section) {
+        if (section && heading_level <= section) {
             section = 0
         }
         if (heading == "acceptance definition") {
-            section = RLENGTH
+            section = heading_level
             has_acceptance = 1
         }
     }
-    match(tolower(item), /^(#+[[:blank:]]+)?([*][*])?satisfaction[[:blank:]]+target([*][*])?([[:blank:]]*:|[[:blank:]]+)/) {
+    !continuation {
+        item_heading = atx_level(item)
+        if (item_heading) {
+            item = substr(item, item_heading + 1)
+            sub(/^[[:blank:]]+/, "", item)
+            sub(/[[:blank:]]+#+[[:space:]]*$/, "", item)
+        } else if (item != "" && item !~ /^(>|<|\[[^]]+\]:)/) {
+            paragraph = 1
+            paragraph_indent = list_indent
+        }
+    }
+    match(tolower(item), /^([*][*])?satisfaction[[:blank:]]+target([*][*])?([[:blank:]]*:|[[:blank:]]+)/) {
         label = substr(item, 1, RLENGTH)
         value = substr(item, RLENGTH + 1)
         sub(/^[*][*]/, "", value)
