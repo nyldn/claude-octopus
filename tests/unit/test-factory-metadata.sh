@@ -136,7 +136,7 @@ for obstruction in spec.md session.json; do
 done
 
 
-for target_case in generated-markdown bold-label-colon integer invalid-negative invalid-tail empty overridden fenced-example indented-code nested-fence stacked-list-fence stacked-list-target bare-list-target bare-ordered-list-target empty-list-then-code padded-list-code thematic-break-code nested-thematic-break-code inline-backticks parent-list-target crlf-parent-list-target tab-list-target tab-indented-code paragraph-target list-paragraph-target code-after-paragraph code-after-heading heading-target nested-heading-target text-with-hashes acceptance-field closed-section legacy-field legacy-no-colon; do
+for target_case in generated-markdown bold-label-colon integer invalid-negative invalid-tail empty overridden fenced-example indented-code nested-fence stacked-list-fence stacked-list-target bare-list-target bare-ordered-list-target empty-list-then-code padded-list-code thematic-break-code nested-thematic-break-code inline-backticks parent-list-target crlf-parent-list-target tab-list-target tab-indented-code paragraph-target list-paragraph-target code-after-paragraph code-after-heading heading-target nested-heading-target text-with-hashes acceptance-field list-inline-peer list-continued-peer closed-section legacy-field legacy-no-colon legacy-malformed-number legacy-prose; do
     test_case "Factory parses the specification's satisfaction target ($target_case)"
     if (
         spec="$TEST_TMP_DIR/target-$target_case.md"
@@ -224,6 +224,12 @@ for target_case in generated-markdown bold-label-colon integer invalid-negative 
                 before='- **Satisfaction Target**: 0.20'
                 field=$'### Thresholds\n- **Satisfaction Target**: 0.97'
                 ;;
+            list-inline-peer)
+                field=$'- ## Notes\n- Satisfaction Target: 0.97'
+                ;;
+            list-continued-peer)
+                field=$'-\n  ## Notes\n- Satisfaction Target: 0.97'
+                ;;
             closed-section)
                 field='A working result is required.'
                 after=$'## Example\nSatisfaction Target: 0.20'
@@ -236,6 +242,14 @@ for target_case in generated-markdown bold-label-colon integer invalid-negative 
             legacy-no-colon)
                 acceptance=''
                 field='Satisfaction Target 0.97'
+                ;;
+            legacy-malformed-number)
+                acceptance=''
+                field='Satisfaction Target 0.97 pending'; expected=invalid
+                ;;
+            legacy-prose)
+                acceptance=''
+                field='Satisfaction Target depends on deployment'; expected=0.85
                 ;;
             overridden)
                 field='Satisfaction Target: unknown'

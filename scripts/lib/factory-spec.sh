@@ -168,7 +168,7 @@ _factory_spec_target_field() {
             next
         }
     }
-    !continuation && (heading_level = atx_level(line)) {
+    !continuation && list_indent == 0 && (heading_level = atx_level(line)) {
         heading = tolower(substr(line, heading_level + 1))
         sub(/^[[:blank:]]+/, "", heading)
         sub(/[[:blank:]]+#+[[:space:]]*$/, "", heading)
@@ -198,7 +198,9 @@ _factory_spec_target_field() {
         sub(/^[*][*]/, "", value)
         sub(/^[[:space:]]+/, "", value)
         sub(/[[:space:]]+$/, "", value)
-        if (label !~ /:/ && value !~ /^[0-9.]+$/) {
+        # Legacy labels without a colon count as declarations when their
+        # value looks numeric. Pass the whole value to numeric validation.
+        if (label !~ /:/ && value !~ /^([-+]?([0-9]|[.][0-9])|[.]+$)/) {
             next
         }
         if (section) {
