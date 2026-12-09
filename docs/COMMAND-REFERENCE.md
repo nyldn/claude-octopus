@@ -1106,7 +1106,9 @@ the 12 specification dimensions. Factory rejects incomplete or invalid
 scorecards and stops if it cannot save a valid scorecard.
 
 Factory requires at least two structured scenarios with usable bodies before
-implementation, including an independent holdout. Use headings such as
+implementation, including an independent holdout. Factory rounds the configured
+holdout ratio and keeps at least one scenario in each group. A holdout ratio of
+95% on five scenarios holds out four. Use headings such as
 `### Scenario 1: example`. Factory stops before writing either scenario split
 or starting implementation if a heading lacks a valid numeric ID. A scenario
 heading starts at the beginning of a line with exactly three hashes and one
@@ -1134,8 +1136,9 @@ recorded weighted score with the target before assigning a verdict. A remediatio
 retry invalidates the previous attempt's score before changing or re-evaluating source.
 Factory keeps the previous holdout response in `holdout-results-before-retry-N.md`.
 The current `holdout-results.md` appears once the retry returns an evaluation.
-If the previous holdout response is missing, unreadable, or blank, Factory
-stops before dispatching a retry and preserves the first attempt's score.
+If the previous holdout response is missing, unreadable, blank, or cannot be
+archived, Factory stops before dispatching a retry and preserves the previous
+attempt's score.
 
 Factory requires the session record for the current run before writing its
 final report. If the report was saved and recording completion fails, the

@@ -36,6 +36,12 @@ Every AI model has blind spots. Claude Octopus supports twelve external provider
 
 ## What's New
 
+Factory asks for cost approval before sending the specification to a provider.
+If it cannot archive the previous holdout response, it stops before retrying
+and keeps the saved score. High holdout ratios keep at least one scenario
+visible to the implementation. For example, a 95% holdout on five scenarios
+now holds out four.
+
 Factory assigns the satisfaction verdict from the recorded score, so a score
 just below a threshold keeps its correct verdict. Remediation archives the
 previous holdout response. If that feedback is unusable, Factory keeps the
