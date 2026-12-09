@@ -306,46 +306,62 @@ else
     test_fail "a failed Factory implementation did not report possible partial work"
 fi
 
-test_case "retrying a refused Factory request starts at YAML Probe"
-if (
-    source "$PROJECT_ROOT/scripts/lib/session.sh"
-    source "$PROJECT_ROOT/scripts/lib/yaml-workflow.sh"
-    source "$PROJECT_ROOT/scripts/lib/factory-spec.sh"
-    source "$PROJECT_ROOT/scripts/lib/json-contract.sh"
-    SESSION_FILE="$TEST_TMP_DIR/factory-retry-session.json"
-    OCTOPUS_YAML_RUNTIME=auto OCTOPUS_FACTORY_MODE=true CI_MODE=false
-    CLAUDE_CODE_SESSION="" SUPPORTS_AUTH_CLI=false
-    phase_log="$TEST_TMP_DIR/factory-retry-phases"
-    check_config_reload() { :; }
-    memory_available() { printf '%s\n' false; }
-    bridge_init_ledger() { :; }
-    execute_workflow_phase() {
-        printf '%s\n' "$2" >> "$phase_log"
-        [[ "$2" != "${fail_phase:-}" ]] || return 1
-        printf '%s\n' "$RESULTS_DIR/$2-synthesis.md"
-    }
-    invalid_input=$(octo_protect_json_contract 'Inert evidence') || exit 1
-    embrace_full_workflow "$invalid_input" > "$TEST_TMP_DIR/factory-refused" 2>&1 && exit 1
-    jq -e '.phases.init.status == "failed"' "$SESSION_FILE" >/dev/null || exit 1
-    [[ ! -e "$phase_log" ]] || exit 1
+for session_layout in separate shared; do
+    test_case "Factory restarts before dispatch and preserves failed YAML checkpoints ($session_layout)"
+    if (
+        source "$PROJECT_ROOT/scripts/lib/session.sh"
+        source "$PROJECT_ROOT/scripts/lib/yaml-workflow.sh"
+        source "$PROJECT_ROOT/scripts/lib/factory-spec.sh"
+        source "$PROJECT_ROOT/scripts/lib/json-contract.sh"
+        HOME="$TEST_TMP_DIR/home-$session_layout"
+        SESSION_FILE="$TEST_TMP_DIR/factory-retry-session.json"
+        if [[ "$session_layout" == shared ]]; then
+            WORKSPACE_DIR="$HOME/.claude-octopus"
+            SESSION_FILE="$WORKSPACE_DIR/session.json"
+        fi
+        mkdir -p "$HOME" || exit 1
+        OCTOPUS_YAML_RUNTIME=auto OCTOPUS_FACTORY_MODE=true CI_MODE=false
+        CLAUDE_CODE_SESSION="" SUPPORTS_AUTH_CLI=false
+        phase_log="$TEST_TMP_DIR/factory-retry-phases-$session_layout"
+        check_config_reload() { :; }
+        memory_available() { printf '%s\n' false; }
+        bridge_init_ledger() { :; }
+        execute_workflow_phase() {
+            printf '%s\n' "$2" >> "$phase_log"
+            [[ "$2" != "${fail_phase:-}" ]] || return 1
+            printf '%s\n' "$RESULTS_DIR/$2-synthesis.md"
+        }
+        invalid_input=$(octo_protect_json_contract 'Inert evidence') || exit 1
+        embrace_full_workflow "$invalid_input" > "$TEST_TMP_DIR/factory-refused" 2>&1 && exit 1
+        jq -e '.phases.init.status == "failed"' "$SESSION_FILE" >/dev/null || exit 1
+        [[ ! -e "$phase_log" ]] || exit 1
 
-    RESUME_SESSION=true
-    embrace_full_workflow 'Corrected specification' > "$TEST_TMP_DIR/factory-retry" 2>&1 <<< y || exit 1
-    [[ "$(cat "$phase_log")" == $'probe\ngrasp\ntangle\nink' ]] &&
-        jq -e '.status == "completed" and .prompt == "Corrected specification" and .phases == {}' "$SESSION_FILE" >/dev/null &&
-        grep -Fq 'Runtime: YAML' "$TEST_TMP_DIR/factory-retry" || exit 1
+        RESUME_SESSION=true
+        embrace_full_workflow 'Corrected specification' > "$TEST_TMP_DIR/factory-retry" 2>&1 <<< y || exit 1
+        [[ "$(cat "$phase_log")" == $'probe\ngrasp\ntangle\nink' ]] &&
+            jq -e '.status == "completed" and .prompt == "Corrected specification" and .phases == {}' "$SESSION_FILE" >/dev/null &&
+            grep -Fq 'Runtime: YAML' "$TEST_TMP_DIR/factory-retry" || exit 1
 
-    RESUME_SESSION=false fail_phase=tangle
-    embrace_full_workflow 'Factory with a failed Tangle' > "$TEST_TMP_DIR/factory-tangle-failed" 2>&1 && exit 1
-    jq -e '.phases.tangle.status == "failed"' "$SESSION_FILE" >/dev/null || exit 1
-    RESUME_SESSION=true
-    embrace_full_workflow 'Factory with a failed Tangle' > "$TEST_TMP_DIR/factory-tangle-resume" 2>&1 <<< y && exit 1
-    jq -e '.current_phase == "tangle" and .phase_status == "failed"' "$HOME/.claude-octopus/session.json" >/dev/null || exit 1
-    grep -Fq 'inspect the checkout and rerun Embrace without --resume' "$TEST_TMP_DIR/factory-tangle-resume"
-); then
-    test_pass
-else
-    test_fail "Factory retry did not start from YAML Probe"
-fi
+        RESUME_SESSION=false fail_phase=tangle
+        PHASE_CALLS=""
+        embrace_full_workflow 'Factory with a failed Tangle' > "$TEST_TMP_DIR/factory-tangle-failed" 2>&1 && exit 1
+        jq -e '.status == "in_progress" and .phases.tangle.status == "failed" and
+            .phases.tangle.runtime == "yaml"' "$SESSION_FILE" >/dev/null || exit 1
+        rm "$phase_log" || exit 1
+        RESUME_SESSION=true
+        for reply in y n; do
+            embrace_full_workflow 'Factory with a failed Tangle' > "$TEST_TMP_DIR/factory-tangle-resume" 2>&1 <<< "$reply" && exit 1
+            [[ ! -e "$phase_log" ]] || exit 1
+            grep -Fq 'inspect the checkout and rerun /octo:factory --spec' "$TEST_TMP_DIR/factory-tangle-resume" || exit 1
+            jq -e '.status == "in_progress" and .phases.tangle.runtime == "yaml"' "$SESSION_FILE" >/dev/null || exit 1
+        done
+        jq -e '.current_phase == "tangle" and .phase_status == "failed"' "$HOME/.claude-octopus/session.json" >/dev/null || exit 1
+        [[ -z "$PHASE_CALLS" ]]
+    ); then
+        test_pass
+    else
+        test_fail "Factory restarted after a failed phase or failed to restart after a pre-dispatch refusal"
+    fi
+done
 
 test_summary

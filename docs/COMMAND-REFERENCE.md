@@ -1123,9 +1123,10 @@ prompt is too large. The implementation phase needs a successful result from
 Codex or Claude. Antigravity contributes advisory results. If the original
 Factory input contains reserved dispatch markers in generated evidence, the
 YAML workflow stops before dispatch.
-If the implementation phase fails, earlier providers may
-already have changed files. Inspect those changes and the saved results before
-starting Embrace again without `--resume`.
+If implementation fails, earlier providers may already have changed files.
+Inspect the checkout and saved results before rerunning
+`/octo:factory --spec <path-to-spec.md>`. For a standalone Embrace run, inspect
+the checkout and saved results before restarting Embrace without `--resume`.
 Failed providers cannot supply scenario evidence. Implementation, evaluation,
 and evidence-write failures stop the run. Holdouts with multiple scenarios
 require one verdict per scenario. Scenario text can quote the empty-holdout
