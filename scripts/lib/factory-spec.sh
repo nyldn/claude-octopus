@@ -52,12 +52,59 @@ _factory_maturity_section_flags() {
         function atx_heading(text) {
             return match(text, /^#+/) && RLENGTH <= 6 && substr(text, RLENGTH + 1, 1) ~ /^([[:blank:]]|)$/
         }
+        function html_block_end(text, in_paragraph,    lower, tag) {
+            if (substr(text, 1, 1) != "<") return ""
+            lower = tolower(text)
+            if (lower ~ /^<(pre|script|style|textarea)([[:blank:]>]|$)/) return "</(pre|script|style|textarea)>"
+            if (text ~ /^<!--/) return "-->"
+            if (text ~ /^<[?]/) return "[?]>"
+            if (text ~ /^<![A-Za-z]/) return ">"
+            if (index(text, "<![CDATA[") == 1) return "]]>"
+            if (match(lower, /^<\/?[a-z][a-z0-9-]*/) && substr(lower, RLENGTH + 1) ~ /^([[:blank:]>]|\/>|$)/) {
+                tag = substr(lower, 1, RLENGTH)
+                sub(/^<\/?/, "", tag)
+                if (index(html_block_tags, " " tag " ")) return "blank"
+            }
+            if (!in_paragraph && (text ~ html_open_tag || text ~ /^<\/[a-zA-Z][a-zA-Z0-9-]*[[:blank:]]*>[[:blank:]]*$/)) return "blank"
+            return ""
+        }
+        function link_reference(text,    rest, destination, pos, char, depth) {
+            if (substr(text, 1, 1) != "[" || !match(text, /^\[([^][\\]|\\.)+\]:[[:blank:]]*/)) return 0
+            rest = substr(text, RLENGTH + 1)
+            if (substr(rest, 1, 1) == "<") {
+                if (!match(rest, /^<([^<>\\]|\\.)*>/)) return 0
+                return substr(rest, RLENGTH + 1) ~ link_reference_end
+            }
+            if (!match(rest, /^[^[:space:][:cntrl:]]+/)) return 0
+            destination = substr(rest, 1, RLENGTH)
+            rest = substr(rest, RLENGTH + 1)
+            for (pos = 1; pos <= length(destination); pos++) {
+                char = substr(destination, pos, 1)
+                if (char == "\\" && substr(destination, pos + 1, 1) ~ /[[:punct:]]/) pos++
+                else if (char == "(") depth++
+                else if (char == ")" && --depth < 0) return 0
+            }
+            return depth == 0 && rest ~ link_reference_end
+        }
+        BEGIN {
+            html_block_tags = " address article aside base basefont blockquote body caption center col colgroup " \
+                "dd details dialog dir div dl dt fieldset figcaption figure footer form frame frameset " \
+                "h1 h2 h3 h4 h5 h6 head header hr html iframe legend li link main menu menuitem nav noframes " \
+                "ol optgroup option p param search section summary table tbody td tfoot th thead title tr track ul "
+            quote = sprintf("%c", 39)
+            html_value = "([^[:space:]\"=" quote "<>`]+|\"[^\"]*\"|" quote "[^" quote "]*" quote ")"
+            html_attr = "[[:blank:]]+[a-zA-Z_:][a-zA-Z0-9_.:-]*([[:blank:]]*=[[:blank:]]*" html_value ")?"
+            html_open_tag = "^<[a-zA-Z][a-zA-Z0-9-]*(" html_attr ")*[[:blank:]]*/?>[[:blank:]]*$"
+            title = "(\"([^\"\\\\]|\\\\.)*\"|" quote "([^" quote "\\\\]|\\\\.)*" quote "|\\(([^()\\\\]|\\\\.)*\\))"
+            link_reference_end = "^([[:blank:]]+" title ")?[[:blank:]]*$"
+        }
         {
             match($0, /^[[:blank:]]*/)
             indent = indentation_columns($0, 1, RLENGTH + 1, 0)
             line = substr($0, RLENGTH + 1)
             if (line == "") {
                 if (blank_item) list_depth--
+                if (html_end == "blank") html_end = ""
                 blank_item = paragraph = 0
                 next
             }
@@ -66,15 +113,15 @@ _factory_maturity_section_flags() {
             while (enclosing_depth && indent < list_indents[enclosing_depth]) enclosing_depth--
             list_indent = enclosing_depth ? list_indents[enclosing_depth] : 0
             # Outdenting from a list item also ends its open fence or comment.
-            if (indent < block_indent) fence = comment = ""
+            if (indent < block_indent) fence = html_end = ""
             if (fence != "") {
                 if (indent - block_indent <= 3 && match(line, /^(```+|~~~+)/) &&
                     index(substr(line, 1, RLENGTH), fence) == 1 &&
                     substr(line, RLENGTH + 1) ~ /^[[:blank:]]*$/) fence = ""
                 next
             }
-            if (comment) {
-                if (index(line, "-->")) comment = 0
+            if (html_end != "") {
+                if (html_end != "blank" && tolower(line) ~ html_end) html_end = ""
                 next
             }
             if (indent - list_indent >= 4) next
@@ -92,7 +139,8 @@ _factory_maturity_section_flags() {
                 (first_marker ~ /[-+*]/ || substr(line, 1, first_marker_end - 2) + 0 == 1)
             # An outdented paragraph continuation can still belong to its list item.
             if (paragraph && enclosing_depth < list_depth && !sibling && !can_interrupt &&
-                thematic > 1 && !atx_heading(line) && fence_marker(line) == "" && line !~ /^(>|<!--)/) next
+                thematic > 1 && !atx_heading(line) && fence_marker(line) == "" &&
+                line !~ /^>/ && html_block_end(line, paragraph) == "") next
 
             if (paragraph && enclosing_depth == list_depth && line ~ /^(-+|=+)[[:blank:]]*$/) {
                 paragraph = 0
@@ -122,12 +170,14 @@ _factory_maturity_section_flags() {
             }
             item = substr(line, position)
             fence = fence_marker(item)
-            if (fence != "" || item ~ /^<!--/) {
+            html_end = html_block_end(item, paragraph)
+            if (fence != "" || html_end != "") {
                 block_indent = list_depth ? list_indents[list_depth] : 0
-                comment = fence == "" && !index(item, "-->")
+                if (html_end != "" && html_end != "blank" && tolower(item) ~ html_end) html_end = ""
                 paragraph = 0
                 next
             }
+            if (!paragraph && link_reference(item)) next
             if (!list_depth && sub(/^##[[:blank:]]+/, "", line)) {
                 split(tolower(line), heading, /[[:blank:]:]+/)
                 sections[heading[1]] = 1
