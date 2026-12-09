@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [11.33.2] - 2026-12-09
+
 ### Fixed
 
 - Factory asks for cost approval before sending the specification to its

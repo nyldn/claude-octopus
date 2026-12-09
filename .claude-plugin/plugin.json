@@ -1,7 +1,7 @@
 {
   "name": "octo",
-  "version": "11.33.1",
-  "description": "v11.33.1 \u2014 Factory checks the current run, preserves holdout feedback, and assigns accurate satisfaction verdicts. Run /octo:setup.",
+  "version": "11.33.2",
+  "description": "v11.33.2 \u2014 Factory asks before scoring, preserves scores if holdout archiving fails, and honors high holdout ratios. Run /octo:setup.",
   "author": {
     "name": "nyldn",
     "url": "https://github.com/nyldn"
