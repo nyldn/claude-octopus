@@ -213,6 +213,12 @@ _factory_spec_target_field() {
             paragraph = 0
             next
         }
+        # A new ordered list can interrupt a paragraph only at 1 with content.
+        if (paragraph && item ~ /^[0-9]+[.)]([[:blank:]]|$)/ &&
+            item !~ /^0*1[.)][[:blank:]]+[^[:blank:]]/) {
+            paragraph_text[++paragraph_lines] = item
+            next
+        }
         paragraph = 0
         item_indent = indent
         while (1) {
