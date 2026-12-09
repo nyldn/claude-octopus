@@ -136,7 +136,7 @@ for obstruction in spec.md session.json; do
 done
 
 
-for target_case in generated-markdown bold-label-colon integer invalid-negative invalid-tail empty overridden fenced-example indented-code nested-fence parent-list-target acceptance-field closed-section legacy-field legacy-no-colon; do
+for target_case in generated-markdown bold-label-colon integer invalid-negative invalid-tail empty overridden fenced-example indented-code nested-fence stacked-list-fence inline-backticks parent-list-target crlf-parent-list-target acceptance-field closed-section legacy-field legacy-no-colon; do
     test_case "Factory parses the specification's satisfaction target ($target_case)"
     if (
         spec="$TEST_TMP_DIR/target-$target_case.md"
@@ -162,7 +162,14 @@ for target_case in generated-markdown bold-label-colon integer invalid-negative 
             nested-fence)
                 field=$'- Example:\n    ```markdown\n    Satisfaction Target: 0.20\n    ```\n- **Satisfaction Target**: 0.97'
                 ;;
-            parent-list-target)
+            stacked-list-fence)
+                field=$'- - ```markdown\n    Satisfaction Target: 0.20\n    ```\n\nSatisfaction Target: 0.97'
+                ;;
+            inline-backticks)
+                before='```example```'
+                field='Satisfaction Target: 0.97'
+                ;;
+            parent-list-target|crlf-parent-list-target)
                 field=$'- Acceptance criteria:\n  - Record the audit log.\n\n  Target policy\n\n    Satisfaction Target: 0.97'
                 ;;
             acceptance-field)
@@ -189,6 +196,9 @@ for target_case in generated-markdown bold-label-colon integer invalid-negative 
         esac
         printf '## Purpose\nBuild the fixture.\n%s\n## Behaviors\n### Produce output\n%s\n%s\n%s\n' \
             "$before" "$acceptance" "$field" "$after" > "$spec"
+        if [[ "$target_case" == crlf-parent-list-target ]]; then
+            awk '{printf "%s\r\n", $0}' "$spec" > "$spec.crlf" && mv -- "$spec.crlf" "$spec" || exit 1
+        fi
         if [[ "$expected" == invalid ]]; then
             ! parse_factory_spec "$spec" "$run_dir" >/dev/null && [[ ! -e "$run_dir/session.json" ]]
         else

@@ -79,7 +79,14 @@ _factory_spec_dispatch_is_lossless() {
 # without that section. Prefix the value so empty differs from missing.
 _factory_spec_target_field() {
     awk '
+    function opening_fence(text,    marker) {
+        if (!match(text, /^(```+|~~~+)/)) return ""
+        marker = substr(text, 1, RLENGTH)
+        if (substr(marker, 1, 1) == "`" && index(substr(text, RLENGTH + 1), "`")) return ""
+        return marker
+    }
     {
+        sub(/\r$/, "")
         match($0, /^[[:blank:]]*/)
         indent = RLENGTH
         line = substr($0, indent + 1)
@@ -102,20 +109,20 @@ _factory_spec_target_field() {
         next
     }
     indent - list_indent >= 4 || $0 ~ /^[ ]*\t/ { next }
-    match(line, /^([-+*]|[0-9]+[.)])[[:blank:]]+/) {
-        list_indent = indent + RLENGTH
-        list_indents[++list_depth] = list_indent
-        item = substr(line, RLENGTH + 1)
-        if (match(item, /^(```+|~~~+)/)) {
-            fence = substr(item, 1, RLENGTH)
+    {
+        item = line
+        item_indent = indent
+        while (match(item, /^([-+*]|[0-9]+[.)])[[:blank:]]+/)) {
+            item_indent += RLENGTH
+            list_indent = item_indent
+            list_indents[++list_depth] = list_indent
+            item = substr(item, RLENGTH + 1)
+        }
+        fence = opening_fence(item)
+        if (fence != "") {
             fence_indent = list_indent
             next
         }
-    }
-    match(line, /^(```+|~~~+)/) {
-        fence = substr(line, 1, RLENGTH)
-        fence_indent = list_indent
-        next
     }
     match(line, /^#+[[:blank:]]+/) {
         heading = tolower(substr(line, RLENGTH + 1))
