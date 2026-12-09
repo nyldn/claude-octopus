@@ -48,6 +48,29 @@ else
     test_fail 'single scenario was withheld from implementation'
 fi
 
+ratio_input="$TEST_TMP_DIR/ratio-scenarios.md"
+for scenario_id in 1 2 3 4 5; do
+    printf '### Scenario %s: fixture\nVerify outcome %s.\n\n' "$scenario_id" "$scenario_id"
+done > "$ratio_input"
+
+for ratio_case in 0:1 0.20:1 0.80:4 0.95:4 1.0:4; do
+    ratio="${ratio_case%:*}"
+    expected_holdout="${ratio_case#*:}"
+    test_case "Factory holdout ratio $ratio reserves $expected_holdout of five scenarios"
+    case_dir="$TEST_TMP_DIR/ratio-$ratio"
+    mkdir -p "$case_dir"
+    if split_holdout_scenarios "$ratio_input" "$case_dir" "$ratio" &&
+       [[ "$(grep -c '^### Scenario ' "$case_dir/scenarios-holdout.md")" == "$expected_holdout" ]] &&
+       [[ "$(grep -c '^### Scenario ' "$case_dir/scenarios-visible.md")" == "$(( 5 - expected_holdout ))" ]] &&
+       diff -u <(grep '^### Scenario ' "$ratio_input") \
+           <(cat "$case_dir/scenarios-holdout.md" "$case_dir/scenarios-visible.md" |
+               grep '^### Scenario ' | LC_ALL=C sort); then
+        test_pass
+    else
+        test_fail "ratio $ratio did not produce two disjoint partitions with the expected counts"
+    fi
+done
+
 test_case "multi-scenario holdout still receives independent evaluation"
 case_dir="$TEST_TMP_DIR/valid"
 mkdir -p "$case_dir"
