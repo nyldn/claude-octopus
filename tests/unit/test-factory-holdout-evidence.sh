@@ -328,7 +328,7 @@ for evaluation in verdicts rounded-score partial-verdict integer-zero integer-on
     ); then test_pass; else test_fail "valid $evaluation was rejected or used the wrong score"; fi
 done
 
-for consumer_case in integer-zero markdown-zero verdict-zero negated-verdict ambiguous-verdict mixed-negated mixed-ambiguous contradictory-score scored-incomplete-verdict incomplete-verdict duplicate-verdict wrong-verdict malformed-heading-verdict malformed-alpha-heading-verdict plural-summary-verdict complete-verdict duplicate-score malformed-first-score wrong-scenario-score duplicate-scenario-score shallow-scenario-score indented-scenario-score deep-scenario-score signed-zero retry-score score-write-failure report-write-failure report-state-failure report-session-missing report-session-empty \
+for consumer_case in integer-zero markdown-zero verdict-zero negated-verdict ambiguous-verdict mixed-negated mixed-ambiguous contradictory-score scored-incomplete-verdict incomplete-verdict duplicate-verdict wrong-verdict malformed-heading-verdict malformed-alpha-heading-verdict plural-summary-verdict complete-verdict duplicate-score malformed-first-score wrong-scenario-score duplicate-scenario-score shallow-scenario-score indented-scenario-score deep-scenario-score bold-scenario-score emphasized-scenario-score numbered-plural-scenario-score summary-boundary-scenario-score signed-zero retry-score score-write-failure report-write-failure report-state-failure report-session-missing report-session-empty \
                      report-session-mismatched report-success; do
     test_case "factory passes validated $consumer_case to the real satisfaction consumer"
     if (
@@ -405,6 +405,10 @@ for consumer_case in integer-zero markdown-zero verdict-zero negated-verdict amb
                     shallow-scenario-score) printf '## Scenario 1: first\nScore: 1.00\n' ;;
                     indented-scenario-score) printf '   ### Scenario 1: first\nScore: 1.00\n' ;;
                     deep-scenario-score) printf '#### Scenario 1: first\nScore: 1.00\n' ;;
+                    bold-scenario-score) printf '### **Scenario 1: first**\nScore: 1.00\n' ;;
+                    emphasized-scenario-score) printf '### _Scenario 1: first_\nScore: 1.00\n' ;;
+                    numbered-plural-scenario-score) printf '### Scenarios 9: wrong\n**Verdict:** PASS\nScore: 1.00\n' ;;
+                    summary-boundary-scenario-score) printf '### Scenario 2: check\n### Scenarios evaluated\n**Verdict:** PASS\n' ;;
                     signed-zero) echo 'Score: +0.00' ;;
                     report-*) echo 'Score: 1' ;;
                     *) echo 'Score: 0' ;;
