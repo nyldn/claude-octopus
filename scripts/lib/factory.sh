@@ -520,6 +520,15 @@ Implement the specification above. Ensure all visible test scenarios pass."
     local retry_count=0
     while [[ "$verdict" == "FAIL" && $retry_count -lt $max_retries ]]; do
         retry_count=$((retry_count + 1))
+        local holdout_path="$run_dir/holdout-results.md"
+        local holdout_results
+        if [[ ! -f "$holdout_path" ]] || ! holdout_results=$(<"$holdout_path") ||
+           [[ "$holdout_results" != *[![:space:]]* ]]; then
+            log ERROR "Cannot retry Factory without saved holdout results in $run_dir"
+            unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
+            return 1
+        fi
+
         # The prior score cannot describe source or holdout evidence from a retry.
         rm -f -- "$run_dir/satisfaction-scores.json" || {
             unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
@@ -527,10 +536,6 @@ Implement the specification above. Ensure all visible test scenarios pass."
         }
         echo ""
         echo -e "${YELLOW}[RETRY $retry_count/$max_retries]${NC} Re-running phases 3-4 with remediation context..."
-
-        # Build remediation prompt from failing holdout scenarios
-        local holdout_results=""
-        [[ -f "$run_dir/holdout-results.md" ]] && holdout_results=$(<"$run_dir/holdout-results.md")
 
         local remediation_prompt="## Factory Mode: Remediation Pass ($retry_count/$max_retries)
 
@@ -544,6 +549,14 @@ ${holdout_results:0:4000}
 ${spec_content}
 
 Focus on fixing the failing scenarios. Do NOT restart from scratch — improve the existing implementation."
+
+        # Keep the prior evaluation for inspection outside the current attempt's path.
+        local prior_holdout="$run_dir/holdout-results-before-retry-$retry_count.md"
+        if [[ -e "$prior_holdout" || -L "$prior_holdout" ]] || ! mv -- "$holdout_path" "$prior_holdout"; then
+            log ERROR "Could not archive the previous holdout results in $run_dir"
+            unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
+            return 1
+        fi
 
         export OCTOPUS_FACTORY_MODE=true
         export AUTONOMY_MODE=autonomous
