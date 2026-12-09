@@ -136,7 +136,7 @@ for obstruction in spec.md session.json; do
 done
 
 
-for target_case in generated-markdown bold-label-colon integer invalid-negative invalid-tail empty overridden fenced-example indented-code nested-fence stacked-list-fence stacked-list-target bare-list-target bare-ordered-list-target empty-list-then-code padded-list-code thematic-break-code nested-thematic-break-code inline-backticks multiline-inline-code different-tick-length unmatched-tick escaped-tick blank-breaks-span heading-breaks-span parent-list-target crlf-parent-list-target tab-list-target tab-indented-code paragraph-target list-paragraph-target code-after-paragraph code-after-heading heading-target nested-heading-target text-with-hashes acceptance-field list-inline-peer list-continued-peer closed-section setext-peer setext-level-one list-setext-peer unmatched-value-marker unmatched-opening-label unmatched-closing-label legacy-field legacy-no-colon legacy-malformed-number legacy-prose; do
+for target_case in generated-markdown bold-label-colon integer invalid-negative invalid-tail empty overridden fenced-example indented-code nested-fence stacked-list-fence stacked-list-target bare-list-target bare-ordered-list-target empty-list-then-code padded-list-code thematic-break-code nested-thematic-break-code inline-backticks multiline-inline-code different-tick-length unmatched-tick escaped-tick blank-breaks-span heading-breaks-span parent-list-target crlf-parent-list-target tab-list-target tab-indented-code paragraph-target list-paragraph-target code-after-paragraph code-after-heading heading-target nested-heading-target text-with-hashes acceptance-field list-inline-peer list-continued-peer closed-section setext-peer setext-level-one list-setext-peer setext-acceptance-one setext-acceptance-two setext-acceptance-empty nested-setext-acceptance unmatched-value-marker unmatched-opening-label unmatched-closing-label legacy-field legacy-no-colon legacy-malformed-number legacy-prose; do
     test_case "Factory parses the specification's satisfaction target ($target_case)"
     if (
         spec="$TEST_TMP_DIR/target-$target_case.md"
@@ -263,6 +263,26 @@ for target_case in generated-markdown bold-label-colon integer invalid-negative 
                 ;;
             list-setext-peer)
                 field=$'- Notes\n  -----\n- Satisfaction Target: 0.97'
+                ;;
+            setext-acceptance-one|setext-acceptance-two)
+                before='Satisfaction Target: 0.20'
+                acceptance=$'  Acceptance Definition  \n-----'
+                if [[ "$target_case" == setext-acceptance-one ]]; then
+                    acceptance=${acceptance/-----/=====}
+                fi
+                field='Satisfaction Target: 0.97'
+                ;;
+            setext-acceptance-empty)
+                before='Satisfaction Target: 0.20'
+                acceptance=$'Acceptance Definition\n-----'
+                field='A working result is required.'
+                after=$'## Examples\nSatisfaction Target: 0.30'
+                expected=0.85
+                ;;
+            nested-setext-acceptance)
+                before='Satisfaction Target: 0.97'
+                acceptance=$'- Acceptance Definition\n  -----'
+                field='Satisfaction Target: 0.20'
                 ;;
             unmatched-value-marker)
                 field='Satisfaction Target:** 0.20'; expected=invalid

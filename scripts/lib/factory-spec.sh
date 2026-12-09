@@ -94,6 +94,14 @@ _factory_spec_target_field() {
         if (level > 6 || substr(text, level + 1, 1) !~ /^[[:blank:]]?$/) return 0
         return level
     }
+    function update_section(heading, level) {
+        sub(/[[:blank:]]+$/, "", heading)
+        if (section && level <= section) section = 0
+        if (tolower(heading) == "acceptance definition") {
+            section = level
+            has_acceptance = 1
+        }
+    }
     function opening_fence(text,    marker) {
         if (!match(text, /^(```+|~~~+)/)) return ""
         marker = substr(text, 1, RLENGTH)
@@ -198,9 +206,10 @@ _factory_spec_target_field() {
     }
     !continuation {
         if (paragraph && line ~ /^(-+|=+)[[:blank:]]*$/) {
+            heading = paragraph_lines == 1 ? paragraph_text[1] : ""
             flush_paragraph()
             setext_level = substr(line, 1, 1) == "=" ? 1 : 2
-            if (list_indent == 0 && section >= setext_level) { section = 0 }
+            if (list_indent == 0) update_section(heading, setext_level)
             paragraph = 0
             next
         }
@@ -239,17 +248,10 @@ _factory_spec_target_field() {
     }
     !continuation && list_indent == 0 && (heading_level = atx_level(line)) {
         flush_paragraph()
-        heading = tolower(substr(line, heading_level + 1))
+        heading = substr(line, heading_level + 1)
         sub(/^[[:blank:]]+/, "", heading)
         sub(/[[:blank:]]+#+[[:space:]]*$/, "", heading)
-        sub(/[[:space:]]+$/, "", heading)
-        if (section && heading_level <= section) {
-            section = 0
-        }
-        if (heading == "acceptance definition") {
-            section = heading_level
-            has_acceptance = 1
-        }
+        update_section(heading, heading_level)
     }
     !continuation {
         item_heading = atx_level(item)
