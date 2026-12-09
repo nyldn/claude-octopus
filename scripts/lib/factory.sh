@@ -122,6 +122,68 @@ ${scenario_blocks[$i]}
     log INFO "Split complete: $run_dir/scenarios-visible.md ($visible_count), $run_dir/scenarios-holdout.md ($holdout_count)"
 }
 
+# Blank fenced lines before reading headings, verdicts or scores.
+_factory_filter_holdout_fences() {
+    awk '
+        function column_after(prefix, column,    i) {
+            for (i = 1; i <= length(prefix); i++) {
+                column += substr(prefix, i, 1) == "\t" ? 4 - column % 4 : 1
+            }
+            return column
+        }
+        {
+            line = $0
+            sub(/\r$/, "", line)
+            match(line, /^[[:blank:]]*/)
+            indent = column_after(substr(line, 1, RLENGTH), 0)
+            text = substr(line, RLENGTH + 1)
+
+            # An outdent ends an open list item, including its unclosed fence.
+            if (text != "" && indent < fence_container) fence = ""
+            was_fenced = fence != ""
+            if (!was_fenced && text != "") {
+                previous_depth = depth
+                while (depth && indent < list_columns[depth]) depth--
+                container = depth ? list_columns[depth] : 0
+                if (indent - container <= 3 &&
+                    match(text, /^([-+*]|[0-9]{1,9}[.)])[[:blank:]]+/)) {
+                    prefix = substr(text, 1, RLENGTH)
+                    marker = prefix
+                    sub(/[[:blank:]]+$/, "", marker)
+                    marker_type = substr(marker, length(marker))
+                    content_column = column_after(prefix, indent)
+                    content = substr(text, length(prefix) + 1)
+                    thematic = text
+                    gsub(/[[:blank:]]/, "", thematic)
+                    sibling = depth < previous_depth && marker_type == list_markers[depth + 1]
+                    interrupts = marker !~ /^[0-9]/ || marker + 0 == 1
+                    if (content != "" && content_column - indent - length(marker) <= 4 &&
+                        thematic !~ /^(---+|[*][*][*]+|___+)$/ && (!paragraph || sibling || interrupts)) {
+                        list_columns[++depth] = content_column
+                        list_markers[depth] = marker_type
+                        container = indent = content_column
+                        text = content
+                    }
+                }
+            }
+
+            if (was_fenced) container = fence_container
+            if (indent - container <= 3 && match(text, /^(```+|~~~+)/)) {
+                marker = substr(text, 1, RLENGTH)
+                rest = substr(text, RLENGTH + 1)
+                if (was_fenced) {
+                    if (index(marker, fence) == 1 && rest ~ /^[[:blank:]]*$/) fence = ""
+                } else if (substr(marker, 1, 1) == "~" || !index(rest, "`")) {
+                    fence = marker
+                    fence_container = container
+                }
+            }
+            paragraph = !was_fenced && fence == "" && text != "" && text !~ /^(#|>)/
+            if (was_fenced || fence != "") print ""
+            else print
+        }'
+}
+
 # Validate named scenarios and the verdicts that contribute to the score.
 _factory_validate_holdout_coverage() {
     printf '%s\n' "$2" | awk '
@@ -293,24 +355,7 @@ After all scenarios, output:
     # Parse one view of the response so example headings, verdicts and scores
     # are ignored consistently. Blank lines preserve paragraph boundaries.
     local evidence
-    evidence=$(printf '%s\n' "$eval_result" | awk '
-        {
-            line = $0
-            sub(/\r$/, "", line)
-            was_fenced = fence != ""
-            if (match(line, /^ ? ? ?(```+|~~~+)/)) {
-                marker = substr(line, 1, RLENGTH)
-                sub(/^ */, "", marker)
-                rest = substr(line, RLENGTH + 1)
-                if (was_fenced) {
-                    if (index(marker, fence) == 1 && rest ~ /^[[:blank:]]*$/) fence = ""
-                } else if (substr(marker, 1, 1) == "~" || !index(rest, "`")) {
-                    fence = marker
-                }
-            }
-            if (was_fenced || fence != "") print ""
-            else print
-        }') || return 1
+    evidence=$(printf '%s\n' "$eval_result" | _factory_filter_holdout_fences) || return 1
 
     # Extract score from evaluation
     local holdout_score

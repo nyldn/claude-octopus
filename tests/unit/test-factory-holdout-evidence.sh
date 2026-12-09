@@ -326,7 +326,7 @@ for fallback in codex claude empty-success whitespace-success; do
     ); then test_pass; else test_fail "invalid provider output prevented $fallback fallback"; fi
 done
 
-for evaluation in verdicts nested-verdict thematic-break-verdict indented-code-verdict indented-atx-verdict fenced-example-verdict fenced-atx-verdict fenced-fields-verdict unclosed-fence-verdict rounded-score partial-verdict integer-zero integer-one markdown-score prompt-score named-score summary-score level-three-summary-score; do
+for evaluation in verdicts nested-verdict thematic-break-verdict indented-code-verdict indented-atx-verdict fenced-example-verdict fenced-atx-verdict fenced-fields-verdict unclosed-fence-verdict list-continuation-verdict list-marker-verdict indented-root-fence-verdict rounded-score partial-verdict integer-zero integer-one markdown-score prompt-score named-score summary-score level-three-summary-score; do
     test_case "holdout preserves valid $evaluation evaluation"
     if (
         case_dir="$TEST_TMP_DIR/score-$evaluation"
@@ -347,6 +347,15 @@ for evaluation in verdicts nested-verdict thematic-break-verdict indented-code-v
                 unclosed-fence-verdict)
                     printf '%s\n' '### Scenario 1: first' '**Verdict:** FAIL'                         '```markdown' 'Score: 1.00' '**Verdict:** PASS'
                     ;;
+                list-continuation-verdict)
+                    printf '%s\n' '### Scenario 1: first' '- Example' '' '  ~~~text'                         '  Example output' '**Verdict:** FAIL'
+                    ;;
+                list-marker-verdict)
+                    printf '%s\n' '### Scenario 1: first' '1. ```text' '   **Verdict:** PASS'                         '   Score: 1.00' '**Verdict:** FAIL'
+                    ;;
+                indented-root-fence-verdict)
+                    printf '%s\n' '### Scenario 1: first' '  ~~~text' 'Example output'                         '**Verdict:** PASS' '  ~~~' '**Verdict:** FAIL'
+                    ;;
                 partial-verdict) printf '%s\n' '- **Verdict:** **PARTIAL**' ;;
                 rounded-score) printf '### Scenario 1: first\n**Verdict:** PASS\n### Scenario 2: second\n**Verdict:** FAIL\nScore: 0.504\n' ;;
                 integer-zero) printf '**Verdict:** FAIL\nScore: 0\n' ;;
@@ -358,7 +367,7 @@ for evaluation in verdicts nested-verdict thematic-break-verdict indented-code-v
                 level-three-summary-score) printf '### Scenarios evaluated\nScore: 0.75\n' ;;
             esac
         }
-        case "$evaluation" in verdicts|partial-verdict) expected=0.50 ;; rounded-score) expected=0.504 ;; integer-zero) expected=0 ;; integer-one) expected=1 ;; fenced-fields-verdict|unclosed-fence-verdict) expected=0.00 ;; *-verdict) expected=1.00 ;; markdown-score|prompt-score|named-score|*summary-score) expected=0.75 ;; esac
+        case "$evaluation" in verdicts|partial-verdict) expected=0.50 ;; rounded-score) expected=0.504 ;; integer-zero) expected=0 ;; integer-one) expected=1 ;; fenced-fields-verdict|unclosed-fence-verdict|list-*-verdict|indented-root-fence-verdict) expected=0.00 ;; *-verdict) expected=1.00 ;; markdown-score|prompt-score|named-score|*summary-score) expected=0.75 ;; esac
         [[ "$evaluation" != verdicts && "$evaluation" != rounded-score ]] || printf '### Scenario 2: second\nGiven second input\n' >> "$case_dir/scenarios-holdout.md"
         result=$(run_holdout_tests "$case_dir") && [[ "$result" == "$expected" ]] &&
             cmp -s "$case_dir/holdout-results.md" <(run_agent_sync)
