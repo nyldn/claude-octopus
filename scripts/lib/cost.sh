@@ -422,7 +422,10 @@ display_workflow_cost_estimate() {
 
     # Require approval
     local response
-    read -p "$(echo -e "${BOLD}Proceed with multi-AI execution?${NC} [Y/n] ")" -r response
+    if ! read -p "$(echo -e "${BOLD}Proceed with multi-AI execution?${NC} [Y/n] ")" -r response; then
+        printf '\n%s\n' 'Workflow cancelled because no approval response could be read.' >&2
+        return 1
+    fi
     echo ""
 
     case "$response" in
