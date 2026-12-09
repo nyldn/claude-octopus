@@ -671,7 +671,7 @@ score = json.loads(scores_path.read_text())
 assert score["holdout_pass_rate"] == 1 and score["verdict"] == ("FAIL" if sys.argv[2] == "scoring-markdown" else "PASS"), score
 if sys.argv[2] == "scoring-markdown":
     assert all(score[key] == 0.75 for key in ("behavior_coverage", "constraint_adherence", "quality")), score
-    assert score["composite"] == 0.81, score
+    assert score["composite"] == 0.8125, score
 run = scores_path.parent
 ids = lambda s: re.findall(r"^### Scenario (\d+):", s, re.M)
 all_ids = ids((run / "scenarios-all.md").read_text())
@@ -1177,6 +1177,26 @@ for nqs_case in "${nqs_cases[@]}"; do
                 ([.composite, .verdict] | join("|")) == $expected
             ' nqs-scores.json >/dev/null
     ); then test_pass; else test_fail "unexpected NQS outcome for $nqs_case"; fi
+done
+
+for threshold_case in '0.899|FAIL' '0.90|WARN' '0.949|WARN' '0.95|PASS'; do
+    test_case "Factory compares the weighted score to the exact thresholds ($threshold_case)"
+    if (
+        source "$PROJECT_ROOT/scripts/lib/factory-spec.sh"
+        case_dir="$TEST_TMP_DIR/satisfaction-threshold-${threshold_case%|*}"
+        mkdir -p "$case_dir" && cd "$case_dir" || exit 1
+        printf '## Purpose\nKeep an audit log.\n' > spec.md
+        dimension_score="${threshold_case%|*}"
+        expected_verdict="${threshold_case#*|}"
+        run_agent_sync() {
+            printf 'behavior_coverage: %s\nconstraint_adherence: %s\nquality: %s\n' \
+                "$dimension_score" "$dimension_score" "$dimension_score"
+        }
+        result=$(score_satisfaction . 0.95 "$dimension_score") || exit 1
+        [[ "${result#*|}" == "$expected_verdict" ]] &&
+            jq -e --argjson score "$dimension_score" --arg verdict "$expected_verdict" \
+                '.composite == $score and .verdict == $verdict' satisfaction-scores.json >/dev/null
+    ); then test_pass; else test_fail "Factory rounded the score across a verdict boundary"; fi
 done
 
 test_summary
