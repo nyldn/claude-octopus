@@ -14,6 +14,9 @@
 - Factory assigns PASS and WARN using the recorded weighted score. A score
   just below a threshold keeps its lower verdict.
   ([#1594](https://github.com/nyldn/claude-octopus/pull/1594))
+- Factory keeps the previous score and stops before remediation if it cannot
+  read nonblank holdout feedback from the last attempt.
+  ([#1595](https://github.com/nyldn/claude-octopus/pull/1595))
 
 These fixes address parts of
 [#1304](https://github.com/nyldn/claude-octopus/issues/1304).
