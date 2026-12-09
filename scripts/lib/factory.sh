@@ -129,9 +129,9 @@ _factory_validate_holdout_coverage() {
                 sub(/^[[:space:]*-]+/, "", line)
                 return line ~ /^(score|verdict)([*[:space:]]|:|$)/
             }
-            function read_line(line, setext, in_fence,    heading, id) {
+            function read_line(line, setext,    heading, id) {
                 heading = line
-                if (setext || (!in_fence && sub(/^ ? ? ?#+/, "", heading))) {
+                if (setext || sub(/^ ? ? ?#+/, "", heading)) {
                     # Recognize decorated candidates but validate the original heading.
                     sub(/^([[:blank:]*_`]|\[)+/, "", heading)
                     if (heading ~ /^scenarios([^[:alnum:]_]|$)/) {
@@ -186,23 +186,13 @@ _factory_validate_holdout_coverage() {
                 # Keep the previous paragraph line until an underline can be ruled out.
                 if (paragraph != "" && line ~ /^ ? ? ?(-+|=+)[[:blank:]]*$/) {
                     if (paragraph_has_evidence || evidence_field(previous)) invalid = 1
-                    read_line(paragraph, 1, 0)
+                    read_line(paragraph, 1)
                     paragraph = previous = ""
                     paragraph_has_evidence = 0
                     next
                 }
-                read_line(previous, 0, previous_in_fence)
-                if (match(line, /^ ? ? ?(```+|~~~+)/)) {
-                    marker = substr(line, 1, RLENGTH)
-                    sub(/^ */, "", marker)
-                    rest = substr(line, RLENGTH + 1)
-                    if (fence != "") {
-                        if (index(marker, fence) == 1 && rest ~ /^[[:blank:]]*$/) fence = ""
-                    } else if (substr(marker, 1, 1) == "~" || !index(rest, "`")) {
-                        fence = marker
-                    }
-                    paragraph = ""
-                } else if (fence == "" && setext_text(line, paragraph != "")) {
+                read_line(previous, 0)
+                if (setext_text(line, paragraph != "")) {
                     if (paragraph == "") paragraph = line
                     else if (evidence_field(previous)) paragraph_has_evidence = 1
                 } else {
@@ -210,10 +200,9 @@ _factory_validate_holdout_coverage() {
                 }
                 if (paragraph == "") paragraph_has_evidence = 0
                 previous = line
-                previous_in_fence = fence != ""
             }
             END {
-                read_line(previous, 0, previous_in_fence)
+                read_line(previous, 0)
                 if (!expected_count || invalid) exit 1
                 # A numeric score is sufficient for a single scenario, but
                 # any heading it names must identify that scenario.
@@ -301,9 +290,31 @@ After all scenarios, output:
 
     echo "$eval_result" > "$run_dir/holdout-results.md" || return 1
 
+    # Parse one view of the response so example headings, verdicts and scores
+    # are ignored consistently. Blank lines preserve paragraph boundaries.
+    local evidence
+    evidence=$(printf '%s\n' "$eval_result" | awk '
+        {
+            line = $0
+            sub(/\r$/, "", line)
+            was_fenced = fence != ""
+            if (match(line, /^ ? ? ?(```+|~~~+)/)) {
+                marker = substr(line, 1, RLENGTH)
+                sub(/^ */, "", marker)
+                rest = substr(line, RLENGTH + 1)
+                if (was_fenced) {
+                    if (index(marker, fence) == 1 && rest ~ /^[[:blank:]]*$/) fence = ""
+                } else if (substr(marker, 1, 1) == "~" || !index(rest, "`")) {
+                    fence = marker
+                }
+            }
+            if (was_fenced || fence != "") print ""
+            else print
+        }') || return 1
+
     # Extract score from evaluation
     local holdout_score
-    holdout_score=$(printf '%s\n' "$eval_result" | awk '
+    holdout_score=$(printf '%s\n' "$evidence" | awk '
         {
             line = tolower($0)
             sub(/^[[:space:]*-]+/, "", line)
@@ -327,7 +338,7 @@ After all scenarios, output:
     # Validate every declared verdict even when a numeric summary is present.
     # A summary alone cannot establish coverage of a multi-scenario holdout.
     local verdict_score
-    verdict_score=$(printf '%s\n' "$eval_result" | awk '
+    verdict_score=$(printf '%s\n' "$evidence" | awk '
         {
             line = tolower($0)
             sub(/^[[:space:]*-]+/, "", line)
@@ -350,7 +361,7 @@ After all scenarios, output:
         log ERROR "Multiple holdout scenarios require one verdict per scenario"
         return 1
     fi
-    if ! _factory_validate_holdout_coverage "$holdout_file" "$eval_result"; then
+    if ! _factory_validate_holdout_coverage "$holdout_file" "$evidence"; then
         log ERROR "Holdout scenario coverage is incomplete or ambiguous"
         return 1
     fi

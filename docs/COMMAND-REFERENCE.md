@@ -1129,8 +1129,9 @@ require one verdict per scenario. Scenario text can quote the empty-holdout
 diagnostic. A single-scenario holdout can also use a score from 0 to 1. Use
 `### Scenario N: title` to name each held-out scenario once. When a response
 names a scenario, its verdict must follow that heading and precede the next
-heading at the same or higher level, including underlined headings. Final
-scoring preserves the validated value, including zero.
+heading at the same or higher level, including underlined headings. Fenced
+code examples do not contribute scores or verdicts. Final scoring preserves
+the validated value, including zero.
 
 Satisfaction scoring requires one value from 0 to 1 for each dimension. Failed or
 empty evaluator calls try the existing fallback; missing, duplicate or malformed
