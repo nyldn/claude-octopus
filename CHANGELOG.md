@@ -2,6 +2,24 @@
 
 ## [Unreleased]
 
+## [11.33.2] - 2026-12-09
+
+### Fixed
+
+- When Factory prompts for cost approval, it does so before sending the
+  specification to a provider. Declining stops before scoring. Factory skips
+  the prompt when stdin is not a terminal or when you pass `--ci`.
+  ([#1583](https://github.com/nyldn/claude-octopus/pull/1583))
+- Factory keeps the previous satisfaction score when it cannot archive the
+  holdout response and stops before retrying implementation.
+  ([#1596](https://github.com/nyldn/claude-octopus/pull/1596))
+- Factory respects high holdout ratios while keeping at least one scenario
+  visible. A 95% or 100% holdout on five scenarios now holds out four.
+  ([#1592](https://github.com/nyldn/claude-octopus/pull/1592))
+
+These fixes address parts of
+[#1304](https://github.com/nyldn/claude-octopus/issues/1304).
+
 ## [11.33.1] - 2026-12-09
 
 ### Fixed
