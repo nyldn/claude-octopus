@@ -1123,7 +1123,7 @@ prompt is too large. The implementation phase needs a successful result from
 Codex or Claude. Antigravity contributes advisory results. If the original
 Factory input contains reserved dispatch markers in generated evidence, the
 YAML workflow stops before dispatch.
-If implementation fails, earlier providers may already have changed files.
+If implementation stops early, providers may already have changed files.
 Inspect the checkout and saved results before rerunning
 `/octo:factory --spec <path-to-spec.md>`. For a standalone Embrace run, inspect
 the checkout and saved results before restarting Embrace without `--resume`.

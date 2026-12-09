@@ -7193,12 +7193,12 @@ ${obs_ctx}"
         local session_dir="${HOME}/.claude-octopus"
         local session_file="${HOME}/.claude-octopus/session.json"
         local session_tmp=""
-        local checkpoint_input=()
+        local checkpoint_input=/dev/null
         mkdir -p "$session_dir"
         if command -v jq &> /dev/null; then
             # The default workspace shares this file with the checkpoint reader.
             if [[ -f "$session_file" && "$session_file" -ef "${SESSION_FILE:-}" ]]; then
-                checkpoint_input=("$session_file")
+                checkpoint_input="$session_file"
             fi
             session_tmp=$(mktemp "${session_file}.tmp.XXXXXX") || return 0
             if jq -s \
@@ -7218,7 +7218,7 @@ ${obs_ctx}"
                   agent_queue: [],
                   quality_gates: {passed: false, failed: false},
                   updated_at: now | todate}' \
-                "${checkpoint_input[@]}" </dev/null > "$session_tmp" 2>/dev/null &&
+                "$checkpoint_input" > "$session_tmp" 2>/dev/null &&
                mv "$session_tmp" "$session_file" 2>/dev/null; then
                 :
             else
@@ -7278,8 +7278,11 @@ ${obs_ctx}"
         case "$saved_phase" in
             ""|null|init) ;;
             *)
-                if get_phase_checkpoint "$saved_phase" |
-                    jq -e '.runtime == "yaml" and .status == "failed"' >/dev/null; then
+                if [[ -f "${SESSION_FILE:-}" ]] && jq -e --arg phase "$saved_phase" '
+                    .current_phase == $phase and (
+                        (.phases[$phase] | .runtime == "yaml" and .status == "failed") or
+                        (.status == "in_progress" and .phase_runtime == "yaml")
+                    )' "$SESSION_FILE" >/dev/null; then
                     local recovery_command="Embrace without --resume"
                     if [[ "${OCTOPUS_FACTORY_MODE:-false}" == true ]]; then
                         recovery_command='/octo:factory --spec <path-to-spec.md>'

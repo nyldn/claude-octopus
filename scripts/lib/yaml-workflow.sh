@@ -752,7 +752,8 @@ run_yaml_workflow() {
             if phase_start_tmp=$(mktemp "$session_dir/session.json.tmp.XXXXXX"); then
                 jq --arg phase "$phase_name" --arg status "running" \
                --argjson completed "$((phase_num - 1))" \
-               '.current_phase = $phase | .phase_status = $status | .completed_phases = $completed' \
+               '.current_phase = $phase | .phase_status = $status | .phase_runtime = "yaml" |
+                .completed_phases = $completed' \
                "$session_dir/session.json" > "$phase_start_tmp" \
                && mv "$phase_start_tmp" "$session_dir/session.json" 2>/dev/null || rm -f "$phase_start_tmp"
             fi

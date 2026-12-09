@@ -356,6 +356,20 @@ for session_layout in separate shared; do
             jq -e '.status == "in_progress" and .phases.tangle.runtime == "yaml"' "$SESSION_FILE" >/dev/null || exit 1
         done
         jq -e '.current_phase == "tangle" and .phase_status == "failed"' "$HOME/.claude-octopus/session.json" >/dev/null || exit 1
+        if [[ "$session_layout" == shared ]]; then
+            # Simulate the caller stopping after YAML publishes a failed phase,
+            # before the caller can write the recovery checkpoint.
+            init_session embrace 'Interrupted Factory run' || exit 1
+            run_yaml_workflow embrace 'Interrupted Factory run' interrupted-yaml >/dev/null 2>&1 && exit 1
+            jq -e '.current_phase == "tangle" and .phase_status == "failed" and .phases == {}' \
+                "$SESSION_FILE" >/dev/null || exit 1
+            rm "$phase_log" || exit 1
+            embrace_full_workflow 'Interrupted Factory run' > "$TEST_TMP_DIR/factory-interrupted-resume" 2>&1 <<< y && exit 1
+            [[ ! -e "$phase_log" ]] &&
+                grep -Fq 'inspect the checkout and rerun /octo:factory --spec' "$TEST_TMP_DIR/factory-interrupted-resume" &&
+                jq -e '.current_phase == "tangle" and .phase_status == "failed" and .phases == {}' \
+                    "$SESSION_FILE" >/dev/null || exit 1
+        fi
         [[ -z "$PHASE_CALLS" ]]
     ); then
         test_pass
