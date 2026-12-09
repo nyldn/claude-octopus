@@ -9,6 +9,61 @@
 # Issue #37: E19 (Scenario Holdout) + E21 (Satisfaction Scoring) + E22 (Factory)
 # ═══════════════════════════════════════════════════════════════════════════
 
+_factory_maturity_section_flags() {
+    awk '
+        function indentation_columns(text, column,    i) {
+            for (i = 1; i <= length(text); i++) {
+                column += substr(text, i, 1) == "\t" ? 4 - column % 4 : 1
+            }
+            return column
+        }
+        {
+            sub(/\r$/, "")
+            match($0, /^[[:blank:]]*/)
+            indent = indentation_columns(substr($0, 1, RLENGTH), 0)
+            line = substr($0, RLENGTH + 1)
+            # An unclosed fence ends when its list container ends.
+            if (line != "" && indent < fence_indent) fence = ""
+        }
+        fence != "" {
+            if (indent - fence_indent <= 3 && match(line, /^(```+|~~~+)/) &&
+                index(substr(line, 1, RLENGTH), fence) == 1 &&
+                substr(line, RLENGTH + 1) ~ /^[[:blank:]]*$/) {
+                fence = ""
+            }
+            next
+        }
+        indent >= 4 { next }
+        {
+            item = line
+            content_indent = indent
+            while (match(item, /^([-+*]|[0-9]+[.)])[[:blank:]]+/)) {
+                prefix = substr(item, 1, RLENGTH)
+                item = substr(item, RLENGTH + 1)
+                match(prefix, /^[^[:blank:]]+/)
+                marker_end = content_indent + RLENGTH
+                content_indent = indentation_columns(prefix, content_indent)
+                if (content_indent - marker_end > 4) { next }
+            }
+            if (match(item, /^(```+|~~~+)/)) {
+                marker = substr(item, 1, RLENGTH)
+                if (substr(marker, 1, 1) == "~" || !index(substr(item, RLENGTH + 1), "`")) {
+                    fence = marker
+                    fence_indent = item == line ? 0 : content_indent
+                    next
+                }
+            }
+            if (sub(/^##[[:blank:]]+/, "", line)) {
+                split(tolower(line), heading, /[[:blank:]:]+/)
+                sections[heading[1]] = 1
+            }
+        }
+        END {
+            printf "%d %d %d %d %d %d\n", sections["purpose"], sections["actors"], sections["behaviors"],
+                sections["constraints"], sections["dependencies"], sections["acceptance"]
+        }'
+}
+
 assess_spec_maturity() {
     local spec_path="$1"
 
@@ -21,29 +76,7 @@ assess_spec_maturity() {
     spec_content=$(<"$spec_path") || return 1
 
     # Count level-two NLSpec sections outside example fences and indented code.
-    section_flags=$(printf '%s\n' "$spec_content" | awk '
-        {
-            sub(/\r$/, "")
-            sub(/^ ? ? ?/, "")
-            if (match($0, /^(```+|~~~+)/)) {
-                marker = substr($0, 1, RLENGTH)
-                rest = substr($0, RLENGTH + 1)
-                if (fence != "") {
-                    if (index(marker, fence) == 1 && rest ~ /^[[:blank:]]*$/) fence = ""
-                } else if (substr(marker, 1, 1) == "~" || !index(rest, "`")) {
-                    fence = marker
-                }
-                next
-            }
-            if (fence == "" && sub(/^##[[:blank:]]+/, "")) {
-                split(tolower($0), heading, /[[:blank:]:]+/)
-                sections[heading[1]] = 1
-            }
-        }
-        END {
-            printf "%d %d %d %d %d %d\n", sections["purpose"], sections["actors"], sections["behaviors"],
-                sections["constraints"], sections["dependencies"], sections["acceptance"]
-        }') || return 1
+    section_flags=$(_factory_maturity_section_flags <<< "$spec_content") || return 1
     local has_purpose has_actors has_behaviors has_constraints has_dependencies has_acceptance
     read -r has_purpose has_actors has_behaviors has_constraints has_dependencies has_acceptance <<< "$section_flags"
 

@@ -894,7 +894,7 @@ for scoring_case in primary fallback oversize reserved-marker marker-lookalike; 
     ); then test_pass; else test_fail "satisfaction scoring omitted a constraint or sent a truncated prompt"; fi
 done
 
-for maturity_case in prose nested-heading fenced-example indented-code assessment-failure draft; do
+for maturity_case in prose nested-heading fenced-example indented-code assessment-failure draft draft-bullet-fence draft-ordered-fence draft-unclosed-list-fence; do
     test_case "Factory admits only real specification sections for maturity ($maturity_case)"
     if (
         source "$PROJECT_ROOT/scripts/lib/factory-spec.sh"
@@ -913,6 +913,15 @@ for maturity_case in prose nested-heading fenced-example indented-code assessmen
                 awk() { return 42; }
                 ;;
             draft) printf '\n   ## bEhAvIoRs ###\r\nStore the event.\n' >> spec.md ;;
+            draft-bullet-fence)
+                printf '%s\n' '- ```text' '  example' '  ```' '## Behaviors' 'Store the event.' >> spec.md
+                ;;
+            draft-ordered-fence)
+                printf '%s\n' '10. ~~~text' '    ## Actors' '    ~~~' '## Behaviors' 'Store the event.' >> spec.md
+                ;;
+            draft-unclosed-list-fence)
+                printf '%s\n' '- ```text' '  ## Actors' '## Behaviors' 'Store the event.' >> spec.md
+                ;;
         esac
         _BOX_TOP='' _BOX_MID='' _BOX_BOT='' MAGENTA='' CYAN=''
         OCTOPUS_FACTORY_SATISFACTION_TARGET=''
@@ -920,7 +929,7 @@ for maturity_case in prose nested-heading fenced-example indented-code assessmen
         status=0
         factory_run spec.md 0.20 0 true > output 2>&1 || status=$?
         [[ "$status" == 1 ]] || exit 1
-        if [[ "$maturity_case" == draft ]]; then
+        if [[ "$maturity_case" == draft* ]]; then
             [[ -e provider-called ]] &&
                 jq -e '.maturity.level == "Draft" and .maturity.sections == 2' \
                     .octo/factory/*/session.json >/dev/null
