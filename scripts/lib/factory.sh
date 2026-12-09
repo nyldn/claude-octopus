@@ -160,8 +160,9 @@ _factory_validate_holdout_coverage() {
                 if (!(id in expected) || seen[id]++) invalid = 1
                 observed++
             }
-            function setext_text(line,    compact) {
-                if (line ~ /^(    | *\t)/) return 0
+            function setext_text(line, in_paragraph,    compact) {
+                # Indentation can continue a paragraph but cannot start a heading.
+                if (line ~ /^(    | *\t)/) return in_paragraph && line ~ /[^[:blank:]]/
                 sub(/^ */, "", line)
                 if (line ~ /^($|#|>|<|[-+*]([[:blank:]]|$)|[0-9]+[.)]([[:blank:]]|$)|\[[^]]+\]:)/) return 0
                 compact = line
@@ -201,7 +202,7 @@ _factory_validate_holdout_coverage() {
                         fence = marker
                     }
                     paragraph = ""
-                } else if (fence == "" && setext_text(line)) {
+                } else if (fence == "" && setext_text(line, paragraph != "")) {
                     if (paragraph == "") paragraph = line
                     else if (evidence_field(previous)) paragraph_has_evidence = 1
                 } else {

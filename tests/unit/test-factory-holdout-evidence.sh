@@ -357,7 +357,7 @@ for evaluation in verdicts nested-verdict thematic-break-verdict indented-code-v
 done
 
 for consumer_case in integer-zero markdown-zero verdict-zero negated-verdict ambiguous-verdict mixed-negated mixed-ambiguous contradictory-score scored-incomplete-verdict incomplete-verdict duplicate-verdict wrong-verdict malformed-heading-verdict malformed-alpha-heading-verdict plural-summary-verdict complete-verdict duplicate-score malformed-first-score wrong-scenario-score duplicate-scenario-score shallow-scenario-score indented-scenario-score deep-scenario-score bold-scenario-score emphasized-scenario-score numbered-plural-scenario-score summary-boundary-scenario-score peer-boundary-scenario-score parent-boundary-scenario-score signed-zero retry-score score-write-failure report-write-failure report-state-failure report-session-missing report-session-empty \
-                     setext-peer-boundary-scenario-score setext-parent-boundary-scenario-score setext-wrong-heading-scenario-score setext-verdict-heading-scenario-score multiline-setext-verdict-scenario-score multiline-setext-heading-scenario-score leading-verdict-scenario-score report-session-mismatched report-success; do
+                     setext-peer-boundary-scenario-score setext-parent-boundary-scenario-score setext-wrong-heading-scenario-score setext-verdict-heading-scenario-score multiline-setext-verdict-scenario-score multiline-setext-heading-scenario-score indented-continuation-scenario-score leading-verdict-scenario-score report-session-mismatched report-success; do
     test_case "factory passes validated $consumer_case to the real satisfaction consumer"
     if (
         source "$PROJECT_ROOT/scripts/lib/factory-spec.sh"
@@ -445,6 +445,7 @@ for consumer_case in integer-zero markdown-zero verdict-zero negated-verdict amb
                     setext-verdict-heading-scenario-score) printf '### Scenario 2: check\n**Verdict:** PASS\n---\n' ;;
                     multiline-setext-verdict-scenario-score) printf '### Scenario 2: check\n**Verdict:** PASS\nOverall assessment\n---\n' ;;
                     multiline-setext-heading-scenario-score) printf 'Scenario 9: wrong\nHeading continues\n---\nScore: 1.00\n' ;;
+                    indented-continuation-scenario-score) printf '### Scenario 2: check\nOverall assessment\n    with more detail\n---\n**Verdict:** PASS\n' ;;
                     leading-verdict-scenario-score) printf '**Verdict:** PASS\n### Scenario 2: check\n' ;;
                     signed-zero) echo 'Score: +0.00' ;;
                     report-*) echo 'Score: 1' ;;
