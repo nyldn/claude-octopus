@@ -36,6 +36,11 @@ Every AI model has blind spots. Claude Octopus supports twelve external provider
 
 ## What's New
 
+Factory assigns the satisfaction verdict from the recorded score, so a score
+just below a threshold keeps its correct verdict. Remediation archives the
+previous holdout response, and Factory checks the current run's session record
+before publishing its report.
+
 Factory scores specification quality and generates scenarios from the full
 saved specification. It also passes the complete specification into Embrace
 when starting implementation or retrying after a `FAIL` satisfaction verdict.
