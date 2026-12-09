@@ -48,6 +48,29 @@ else
     test_fail 'single scenario was withheld from implementation'
 fi
 
+ratio_input="$TEST_TMP_DIR/ratio-scenarios.md"
+for scenario_id in 1 2 3 4 5; do
+    printf '### Scenario %s: fixture\nVerify outcome %s.\n\n' "$scenario_id" "$scenario_id"
+done > "$ratio_input"
+
+for ratio_case in 0:1 0.20:1 0.80:4 0.95:4 1.0:4; do
+    ratio="${ratio_case%:*}"
+    expected_holdout="${ratio_case#*:}"
+    test_case "Factory holdout ratio $ratio reserves $expected_holdout of five scenarios"
+    case_dir="$TEST_TMP_DIR/ratio-$ratio"
+    mkdir -p "$case_dir"
+    if split_holdout_scenarios "$ratio_input" "$case_dir" "$ratio" &&
+       [[ "$(grep -c '^### Scenario ' "$case_dir/scenarios-holdout.md")" == "$expected_holdout" ]] &&
+       [[ "$(grep -c '^### Scenario ' "$case_dir/scenarios-visible.md")" == "$(( 5 - expected_holdout ))" ]] &&
+       diff -u <(grep '^### Scenario ' "$ratio_input") \
+           <(cat "$case_dir/scenarios-holdout.md" "$case_dir/scenarios-visible.md" |
+               grep '^### Scenario ' | LC_ALL=C sort); then
+        test_pass
+    else
+        test_fail "ratio $ratio did not produce two disjoint partitions with the expected counts"
+    fi
+done
+
 test_case "multi-scenario holdout still receives independent evaluation"
 case_dir="$TEST_TMP_DIR/valid"
 mkdir -p "$case_dir"
@@ -1336,6 +1359,86 @@ for nqs_case in "${nqs_cases[@]}"; do
             ' nqs-scores.json >/dev/null
     ); then test_pass; else test_fail "unexpected NQS outcome for $nqs_case"; fi
 done
+
+for approval_case in declined approved ci; do
+    test_case "Factory cost approval precedes specification scoring ($approval_case)"
+    if (
+        case_dir="$TEST_TMP_DIR/cost-$approval_case"
+        mkdir -p "$case_dir" && cd "$case_dir" || exit 1
+        printf '# Fixture spec\n' > spec.md
+        _BOX_TOP='' _BOX_BOT='' MAGENTA='' CYAN=''
+        assess_spec_maturity() { printf '%s\n' 'Mature|6|{}'; }
+        parse_factory_spec() { cp -- "$1" "$2/spec.md" && printf '%s\n' 0.90; }
+        OCTOPUS_MODEL_READ_ONLY=false
+        display_workflow_cost_estimate() {
+            printf 'approval read-only=%s\n' "$OCTOPUS_MODEL_READ_ONLY" >> events
+            [[ "$approval_case" != declined ]]
+        }
+        score_nlspec_quality() {
+            printf 'evaluator read-only=%s\n' "$OCTOPUS_MODEL_READ_ONLY" >> events
+            return 1
+        }
+        ci_mode=false
+        [[ "$approval_case" != ci ]] || ci_mode=true
+        rc=0
+        factory_run spec.md 0.20 0 "$ci_mode" > output 2>&1 || rc=$?
+        [[ "$rc" == 1 ]] || exit 1
+        case "$approval_case" in
+            declined) [[ "$(cat events)" == 'approval read-only=true' ]] ;;
+            approved) [[ "$(cat events)" == $'approval read-only=true\nevaluator read-only=false' ]] ;;
+            ci) [[ "$(cat events)" == 'evaluator read-only=false' ]] ;;
+        esac
+    ); then
+        test_pass
+    else
+        test_fail "unexpected cost approval and evaluator order for $approval_case"
+    fi
+done
+
+test_case "cost prompt distinguishes terminal EOF from an explicit answer"
+if python3 - "$PROJECT_ROOT/scripts/lib/cost.sh" <<'PY'
+import os
+import pty
+import subprocess
+import sys
+import termios
+
+shell = r'''
+source "$1"
+unset OCTOPUS_SKIP_COST_PROMPT OCTOPUS_SKIP_PHASE_COST_PROMPT
+log() { :; }
+is_api_based_provider() { [[ "$1" == codex ]]; }
+calculate_agent_cost() { printf '0.25\n'; }
+if display_workflow_cost_estimate factory; then
+    printf 'approval=accepted\n'
+else
+    printf 'approval=declined\n'
+fi
+'''
+
+for name, answer, result in [
+    ("EOF", None, "declined"),
+    ("Enter", b"\n", "accepted"),
+    ("no", b"n\n", "declined"),
+]:
+    master, terminal = pty.openpty()
+    try:
+        eof = termios.tcgetattr(terminal)[6][termios.VEOF]
+        os.write(master, eof if answer is None else answer)
+        completed = subprocess.run(
+            ["bash", "-c", shell, "cost-prompt-fixture", sys.argv[1]],
+            stdin=terminal, capture_output=True, text=True, timeout=10, check=True,
+        )
+        assert completed.stdout.splitlines()[-1] == f"approval={result}", (name, completed.stdout)
+    finally:
+        os.close(terminal)
+        os.close(master)
+PY
+then
+    test_pass
+else
+    test_fail "the cost prompt did not distinguish a failed read from an answer"
+fi
 
 for threshold_case in '0.899|FAIL' '0.90|WARN' '0.949|WARN' '0.95|PASS'; do
     test_case "Factory compares the weighted score to the exact thresholds ($threshold_case)"

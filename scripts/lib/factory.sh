@@ -65,14 +65,13 @@ ${line}"
         fi
     done
 
-    # Calculate holdout count (minimum 1 if there are scenarios, max 20%)
+    # Round the requested ratio while keeping at least one scenario in each partition.
     local holdout_count
     holdout_count=$(echo "$total $holdout_ratio" | awk '{printf "%d", $1 * $2 + 0.5}')
-    if [[ $holdout_count -lt 1 && $total -gt 1 ]]; then
+    if [[ $holdout_count -lt 1 ]]; then
         holdout_count=1
-    fi
-    if [[ $holdout_count -ge $total ]]; then
-        holdout_count=$(( total > 1 ? 1 : 0 ))
+    elif [[ $holdout_count -ge $total ]]; then
+        holdout_count=$(( total - 1 ))
     fi
 
     local visible_count=$(( total - holdout_count ))
@@ -393,6 +392,13 @@ factory_run() {
         return 1
     fi
 
+    # Specification quality scoring can make the first provider request.
+    if [[ "$ci_mode" != "true" ]] &&
+        ! OCTOPUS_MODEL_READ_ONLY=true display_workflow_cost_estimate "factory" 8 6 4000; then
+        log WARN "Factory cancelled at the cost approval prompt"
+        return 1
+    fi
+
     # ── Phase 1b: NQS Quality Score (E25) ────────────────────────────────
     echo -e "${YELLOW}[1b/7]${NC} Scoring spec quality (NQS)..."
     local nqs_result nqs_score nqs_verdict
@@ -412,11 +418,6 @@ factory_run() {
         echo -e "${YELLOW}  ⚠ NQS Score: ${nqs_score}/100 (proceeding with caution)${NC}"
     else
         echo -e "${GREEN}  ✓${NC} NQS Score: ${nqs_score}/100"
-    fi
-
-    # Cost estimate and approval gate
-    if [[ "$ci_mode" != "true" ]]; then
-        display_workflow_cost_estimate "factory" 8 6 4000 2>/dev/null || true
     fi
 
     # ── Phase 2: Generate scenarios ──────────────────────────────────────
