@@ -894,7 +894,7 @@ for scoring_case in primary fallback oversize reserved-marker marker-lookalike; 
     ); then test_pass; else test_fail "satisfaction scoring omitted a constraint or sent a truncated prompt"; fi
 done
 
-for maturity_case in prose nested-heading fenced-example indented-code assessment-failure draft draft-bullet-fence draft-ordered-fence draft-unclosed-list-fence; do
+for maturity_case in prose nested-heading fenced-example indented-code list-heading assessment-failure draft draft-bullet-fence draft-ordered-fence draft-unclosed-list-fence draft-continuation-fence; do
     test_case "Factory admits only real specification sections for maturity ($maturity_case)"
     if (
         source "$PROJECT_ROOT/scripts/lib/factory-spec.sh"
@@ -908,6 +908,7 @@ for maturity_case in prose nested-heading fenced-example indented-code assessmen
                     '~~~markdown' '## Behaviors' '~~~' >> spec.md
                 ;;
             indented-code) printf '\n    ## Behaviors\n' >> spec.md ;;
+            list-heading) printf '%s\n' '- Example section:' '  ## Behaviors' >> spec.md ;;
             assessment-failure)
                 printf '## Behaviors\nStore the event.\n' >> spec.md
                 awk() { return 42; }
@@ -921,6 +922,9 @@ for maturity_case in prose nested-heading fenced-example indented-code assessmen
                 ;;
             draft-unclosed-list-fence)
                 printf '%s\n' '- ```text' '  ## Actors' '## Behaviors' 'Store the event.' >> spec.md
+                ;;
+            draft-continuation-fence)
+                printf '%s\n' '- Example:' '' '  ~~~text' '  ## Actors' '## Behaviors' 'Store the event.' >> spec.md
                 ;;
         esac
         _BOX_TOP='' _BOX_MID='' _BOX_BOT='' MAGENTA='' CYAN=''

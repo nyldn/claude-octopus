@@ -22,6 +22,12 @@ _factory_maturity_section_flags() {
             match($0, /^[[:blank:]]*/)
             indent = indentation_columns(substr($0, 1, RLENGTH), 0)
             line = substr($0, RLENGTH + 1)
+            if (line == "" && blank_item) { list_depth-- }
+            blank_item = 0
+            if (line != "") {
+                while (list_depth && indent < list_indents[list_depth]) { list_depth-- }
+            }
+            list_indent = list_depth ? list_indents[list_depth] : 0
             # An unclosed fence ends when its list container ends.
             if (line != "" && indent < fence_indent) fence = ""
         }
@@ -33,27 +39,37 @@ _factory_maturity_section_flags() {
             }
             next
         }
-        indent >= 4 { next }
+        indent - list_indent >= 4 { next }
         {
             item = line
             content_indent = indent
-            while (match(item, /^([-+*]|[0-9]+[.)])[[:blank:]]+/)) {
+            while (1) {
+                compact = item
+                gsub(/[[:blank:]]/, "", compact)
+                if (compact ~ /^(---+|[*][*][*]+|___+)$/) { next }
+                if (!match(item, /^([-+*]|[0-9]+[.)])([[:blank:]]+|$)/)) { break }
                 prefix = substr(item, 1, RLENGTH)
                 item = substr(item, RLENGTH + 1)
                 match(prefix, /^[^[:blank:]]+/)
                 marker_end = content_indent + RLENGTH
                 content_indent = indentation_columns(prefix, content_indent)
-                if (content_indent - marker_end > 4) { next }
+                if (item == "" || content_indent - marker_end > 4) {
+                    list_indents[++list_depth] = marker_end + 1
+                    blank_item = item == ""
+                    next
+                }
+                list_indent = content_indent
+                list_indents[++list_depth] = list_indent
             }
             if (match(item, /^(```+|~~~+)/)) {
                 marker = substr(item, 1, RLENGTH)
                 if (substr(marker, 1, 1) == "~" || !index(substr(item, RLENGTH + 1), "`")) {
                     fence = marker
-                    fence_indent = item == line ? 0 : content_indent
+                    fence_indent = list_indent
                     next
                 }
             }
-            if (sub(/^##[[:blank:]]+/, "", line)) {
+            if (!list_depth && sub(/^##[[:blank:]]+/, "", line)) {
                 split(tolower(line), heading, /[[:blank:]:]+/)
                 sections[heading[1]] = 1
             }
