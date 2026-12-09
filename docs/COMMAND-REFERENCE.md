@@ -1134,9 +1134,9 @@ The current `holdout-results.md` appears once the retry returns an evaluation.
 If the previous holdout response is missing, unreadable, or blank, Factory
 stops before dispatching a retry and preserves the first attempt's score.
 
-Factory stops if it cannot save the final report or record the run as completed.
-If it saved the report before the state write failed, the report stays in the
-run folder.
+Factory requires the session record for the current run before writing its
+final report. If the report was saved and recording completion fails, the
+report stays in the run folder.
 
 **Cost:** ~20–30 agent calls (~$0.50–2.00). Requires confirmation before starting.
 
