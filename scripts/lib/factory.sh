@@ -385,10 +385,12 @@ factory_run() {
 
     local archived_spec="$run_dir/spec.md"
     local spec_content
-    if [[ ! -f "$archived_spec" ]] || ! spec_content=$(<"$archived_spec"); then
+    # Keep trailing newlines in the snapshot used to validate retries.
+    if [[ ! -f "$archived_spec" ]] || ! spec_content=$(cat -- "$archived_spec" && printf '.'); then
         log ERROR "Could not read the saved Factory specification in $run_dir"
         return 1
     fi
+    spec_content=${spec_content%.}
 
     # ── Phase 1b: NQS Quality Score (E25) ────────────────────────────────
     echo -e "${YELLOW}[1b/7]${NC} Scoring spec quality (NQS)..."
@@ -503,11 +505,11 @@ Implement the specification above. Ensure all visible test scenarios pass."
     echo -e "${GREEN}  ✓${NC} Score: $composite -> $verdict"
 
     # ── Retry logic ──────────────────────────────────────────────────────
-    local retry_count=0 retry_spec
+    local retry_count=0
     while [[ "$verdict" == "FAIL" && $retry_count -lt $max_retries ]]; do
         # Verify the archived input before retiring the previous attempt's evidence.
         if [[ ! -f "$archived_spec" || ! -s "$archived_spec" ]] ||
-           ! retry_spec=$(<"$archived_spec") || [[ "$retry_spec" != "$spec_content" ]]; then
+           ! cmp -s "$archived_spec" <(printf '%s' "$spec_content"); then
             log ERROR "Cannot retry Factory with a missing or changed saved specification in $run_dir"
             unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
             return 1

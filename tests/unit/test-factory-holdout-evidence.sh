@@ -734,7 +734,7 @@ if (
 ); then test_pass; else test_fail 'generator reported unsaved scenario evidence'; fi
 
 
-for lost_spec in missing empty missing-on-retry missing-before-retry blank-before-retry changed-before-retry; do
+for lost_spec in missing empty missing-on-retry missing-before-retry blank-before-retry changed-before-retry newline-before-retry; do
     test_case "Factory stops work for invalid saved spec evidence $lost_spec"
     if (
         source "$PROJECT_ROOT/scripts/lib/factory-spec.sh"
@@ -767,6 +767,7 @@ for lost_spec in missing empty missing-on-retry missing-before-retry blank-befor
                         case "$lost_spec" in
                             missing-before-retry) rm -- "$run_dir/spec.md" || return 1 ;;
                             blank-before-retry) printf '\n' > "$run_dir/spec.md" || return 1 ;;
+                            newline-before-retry) printf '\n' >> "$run_dir/spec.md" || return 1 ;;
                             changed-before-retry)
                                 printf '## Behaviors\nImplement a different request.\n' > "$run_dir/spec.md" || return 1 ;;
                         esac
