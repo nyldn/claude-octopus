@@ -78,7 +78,7 @@ Frontier AI models will remain individually overconfident for the foreseeable fu
 ## Evidence
 
 **Traction (as of 2026-12-09):**
-- GitHub stars: 4,544
+- GitHub stars: 4,558
 - GitHub forks: 423
 - Local CI parity: `make ci-local` runs the same smoke, unit, and integration suites as CI
 - Version: 11.33.1 (active release cadence)
