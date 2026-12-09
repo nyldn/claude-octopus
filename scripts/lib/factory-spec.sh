@@ -207,15 +207,16 @@ _factory_spec_target_field() {
     !continuation {
         if (paragraph && line ~ /^(-+|=+)[[:blank:]]*$/) {
             heading = paragraph_lines == 1 ? paragraph_text[1] : ""
-            flush_paragraph()
             setext_level = substr(line, 1, 1) == "=" ? 1 : 2
             if (list_indent == 0) update_section(heading, setext_level)
+            flush_paragraph()
             paragraph = 0
             next
         }
-        # A new ordered list can interrupt a paragraph only at 1 with content.
-        if (paragraph && item ~ /^[0-9]+[.)]([[:blank:]]|$)/ &&
-            item !~ /^0*1[.)][[:blank:]]+[^[:blank:]]/) {
+        # Empty list markers and noninitial ordered items cannot interrupt prose.
+        if (paragraph && (item ~ /^[-+*][[:blank:]]*$/ ||
+            (item ~ /^[0-9]+[.)]([[:blank:]]|$)/ &&
+             item !~ /^0*1[.)][[:blank:]]+[^[:blank:]]/))) {
             paragraph_text[++paragraph_lines] = item
             next
         }
