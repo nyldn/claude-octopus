@@ -1130,6 +1130,8 @@ dimension scores stop completion without a score record. A remediation retry
 invalidates the previous attempt's score before changing or re-evaluating source.
 Factory keeps the previous holdout response in `holdout-results-before-retry-N.md`.
 The current `holdout-results.md` appears once the retry returns an evaluation.
+If the previous holdout response is missing, unreadable, or blank, Factory
+stops before dispatching a retry and preserves the first attempt's score.
 
 Factory stops if it cannot save the final report or record the run as completed.
 If it saved the report before the state write failed, the report stays in the

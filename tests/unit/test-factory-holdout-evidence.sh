@@ -192,6 +192,7 @@ for pipeline_case in single unstructured malformed-heading shallow-heading-no-id
             run_holdout_tests() {
                 if [[ "$pipeline_case" == retry-failure && ! -e first-holdout ]]; then
                     touch first-holdout
+                    printf 'Score: 0.00\n' > "$1/holdout-results.md" || return 1
                     echo 0.00
                     return 0
                 fi
@@ -491,7 +492,7 @@ if (
 ); then test_pass; else test_fail 'implementation or remediation lost its spec constraint or allowed a shortened prompt'; fi
 
 
-for production_case in dual-provider long-holdout score-only-multi-holdout oversize failed-primary failed-supplement failed-both failed-all whitespace-all scoring-failed scoring-empty scoring-whitespace scoring-malformed scoring-range scoring-negative scoring-duplicate scoring-bare-behavior scoring-bare-constraint scoring-bare-quality scoring-retry-malformed scoring-asterisk scoring-markdown scoring-fallback holdout-retry-failed holdout-retry-success; do
+for production_case in dual-provider long-holdout score-only-multi-holdout oversize failed-primary failed-supplement failed-both failed-all whitespace-all scoring-failed scoring-empty scoring-whitespace scoring-malformed scoring-range scoring-negative scoring-duplicate scoring-bare-behavior scoring-bare-constraint scoring-bare-quality scoring-retry-malformed scoring-asterisk scoring-markdown scoring-fallback holdout-retry-failed holdout-retry-success holdout-retry-missing holdout-retry-blank holdout-retry-nonfile; do
     test_case "production generator and evaluator preserve $production_case evidence"
     if (
         source "$PROJECT_ROOT/scripts/lib/factory-spec.sh"
@@ -547,6 +548,19 @@ for production_case in dual-provider long-holdout score-only-multi-holdout overs
                         echo 'No valid dimensions for this retry'
                     fi
                     return 0
+                    ;;
+                holdout-retry-missing|holdout-retry-blank|holdout-retry-nonfile)
+                    if [[ $(wc -l < implementation-calls) -eq 1 ]]; then
+                        local run_dirs=(.octo/factory/factory-*)
+                        local holdout_file="${run_dirs[0]}/holdout-results.md"
+                        case "$production_case" in
+                            holdout-retry-missing) rm -- "$holdout_file" || return 42 ;;
+                            holdout-retry-blank) printf ' \n\t\n' > "$holdout_file" || return 42 ;;
+                            holdout-retry-nonfile)
+                                rm -- "$holdout_file" && mkdir -- "$holdout_file" || return 42
+                                ;;
+                        esac
+                    fi
                     ;;
                 scoring-fallback)
                     if [[ "$1" == claude-sonnet ]]; then
@@ -611,6 +625,20 @@ PYGENERATE
             scoring-retry-malformed|holdout-retry-*) target=0.90; retries=1 ;;
         esac
         factory_run spec.md "$target" "$retries" true > output 2>&1 || rc=$?
+        case "$production_case" in
+            holdout-retry-missing|holdout-retry-blank|holdout-retry-nonfile)
+                run_dirs=(.octo/factory/factory-*)
+                run_dir="${run_dirs[0]}"
+                if [[ "$rc" != 1 || $(wc -l < implementation-calls) -ne 1 ||
+                      -e retry-prompt || -e reported || -e "$run_dir/holdout-results-before-retry-1.md" ]]; then
+                    printf 'Remediation ran or changed evidence despite missing feedback (status %s)\n' "$rc" >&2
+                    exit 1
+                fi
+                grep -Fq 'Cannot retry Factory without saved holdout results' output &&
+                    jq -e '.verdict == "FAIL"' "$run_dir/satisfaction-scores.json" >/dev/null
+                exit $?
+                ;;
+        esac
         if [[ "$production_case" == holdout-retry-* ]]; then
             [[ $(wc -l < implementation-calls) -eq 2 && ! -e stale-holdout ]] || exit 1
             grep -Fq '**Verdict:** FAIL' retry-prompt || exit 1
