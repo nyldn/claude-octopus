@@ -145,23 +145,27 @@ _factory_validate_holdout_coverage() {
                     sub(/^([[:blank:]*_`]|\[)+/, "", heading)
                     if (heading ~ /^scenarios([^[:alnum:]_]|$)/) {
                         if (heading ~ /^scenarios([[:blank:]:#*_`-]|\[)*[0-9]/) invalid = 1
-                        in_summary = 1
+                        ended_scenario = 1
                         current = ""
                     } else if (line ~ /^### scenario[[:space:]]+[0-9]+([[:space:]:]|$)/) {
-                        in_summary = 0
+                        ended_scenario = 0
                         current = line
                         sub(/^### scenario[[:space:]]+/, "", current)
                         sub(/[^0-9].*$/, "", current)
                         if (!(current in expected) || headings[current]++) invalid = 1
                     } else if (heading ~ /^scenario/) {
                         invalid = 1
+                    } else if (current != "" && line ~ /^[[:blank:]]*#(#?#?)([[:blank:]]|$)/) {
+                        # A peer or parent heading ends the named scenario.
+                        ended_scenario = 1
+                        current = ""
                     }
                     next
                 }
                 sub(/^[[:space:]*-]+/, "", line)
                 if (line !~ /^verdict([*[:space:]]|:|$)/) next
                 id = current
-                if (id == "" && !in_summary && expected_count == 1) id = sole_id
+                if (id == "" && !ended_scenario && expected_count == 1) id = sole_id
                 if (!(id in expected) || seen[id]++) invalid = 1
                 observed++
             }
