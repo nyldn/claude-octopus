@@ -1119,7 +1119,9 @@ original Factory input and up to 8,000 bytes of the preceding Define output.
 Prior-session observations can inform earlier phases and are excluded from the
 direct Factory input to implementation providers. Octopus checks each prepared
 prompt against the provider's context budget and skips that dispatch if the
-prompt is too large. If the original Factory input contains reserved dispatch
+prompt is too large. The implementation phase needs a successful result from
+Codex or Claude. Antigravity contributes advisory results. If the original
+Factory input contains reserved dispatch
 markers in generated evidence, the YAML workflow stops before dispatch.
 If the implementation phase fails, earlier providers may
 already have changed files. Inspect those changes and the saved results before

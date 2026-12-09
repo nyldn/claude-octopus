@@ -758,6 +758,45 @@ for launch_outcome in refused unknown probe-refused; do
     fi
 done
 
+for gate_case in advisory-only failed-implementer tampered-implementer one-implementer ink-refused; do
+    test_case "YAML gate requires completed work beyond advisory results ($gate_case)"
+    if (
+        export "OPENAI_API_KEY=test-key" "ANTIGRAVITY_API_KEY=test-key"
+        export OCTOPUS_FACTORY_MODE=true
+        sleep() { :; }
+        verify_result_integrity() {
+            [[ "$gate_case" != tampered-implementer || "${1##*/}" != claude-sonnet-* ]]
+        }
+        spawn_agent_capture_pid() {
+            local exit_code=0
+            case "$gate_case:$1" in
+                advisory-only:codex|advisory-only:claude-sonnet|ink-refused:agy|one-implementer:codex|failed-implementer:codex|tampered-implementer:codex)
+                    return 75 ;;
+                failed-implementer:claude-sonnet) exit_code=1 ;;
+            esac
+            printf '%s\n' 'Inert provider output' > "$RESULTS_DIR/$1-$3.md"
+            printf '%s\n' "$exit_code" > "$WORKSPACE_DIR/.octo/agents/$3.done"
+            printf '%s\n' 99999999
+        }
+        phase=tangle
+        if [[ "$gate_case" == ink-refused ]]; then
+            OCTOPUS_FACTORY_MODE=false
+            phase=ink
+        fi
+        status=0
+        result=$(execute_workflow_phase "$EMBRACE_YAML" "$phase" 'Factory input' 'Previous output' "gate-$gate_case" 2>/dev/null) || status=$?
+        if [[ "$gate_case" == one-implementer ]]; then
+            [[ "$status" == 0 && -s "$result" ]]
+        else
+            [[ "$status" != 0 && -s "$result" ]]
+        fi
+    ); then
+        test_pass
+    else
+        test_fail "YAML quality gate returned the wrong outcome ($gate_case)"
+    fi
+done
+
 test_case "phase fails its gate when no results are produced"
 spawn_agent_capture_pid() {
     ( : ) &

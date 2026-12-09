@@ -7270,10 +7270,15 @@ ${obs_ctx}"
     # Session recovery check
     if [[ "$RESUME_SESSION" == "true" ]] && check_resume_session; then
         resume_from=$(get_resume_phase)
-        log INFO "Resuming from phase: $resume_from"
-    else
-        init_session "embrace" "$prompt"
     fi
+    case "$resume_from" in
+        ""|null|init)
+            # Init has no phase output to resume. Select the runtime as a fresh run.
+            resume_from=""
+            init_session "embrace" "$prompt"
+            ;;
+        *) log INFO "Resuming from phase: $resume_from" ;;
+    esac
 
     # Cost transparency (v7.18.0 - P0.0)
     # Display estimated costs and require user approval BEFORE execution

@@ -331,6 +331,11 @@ execute_workflow_phase() {
     # separately here and merged back in each time instead.
     local skipped_providers=()
     local skipped_outputs=()
+    local refused_count=0
+    local factory_implementation=false
+    if [[ "$phase_name" == tangle && "${OCTOPUS_FACTORY_MODE:-false}" == true ]]; then
+        factory_implementation=true
+    fi
     local done_dir="${WORKSPACE_DIR:-${HOME}/.claude-octopus}/.octo/agents"
 
     # Update session state for hooks
@@ -486,7 +491,7 @@ execute_workflow_phase() {
             fi
             # Factory's original prompt carries the saved spec and test evidence.
             # Define output is advisory and can omit requirements.
-            if [[ "$phase_name" == "tangle" && "${OCTOPUS_FACTORY_MODE:-false}" == true ]]; then
+            if [[ "$factory_implementation" == true ]]; then
                 agent_prompt="$agent_prompt
 
 ## Factory implementation input
@@ -510,6 +515,7 @@ $previous_output"
             log WARN "Phase $phase_name: $provider refused dispatch before launch"
             skipped_providers+=("$provider")
             skipped_outputs+=("($provider refused dispatch before launch)")
+            ((refused_count++)) || true
             ((agent_idx++)) || true
             continue
         fi
@@ -581,13 +587,25 @@ $previous_output"
     # completed_tasks from the ledger, but nothing ever marked tasks complete,
     # so every gate evaluated as 0/N and "did not pass" on every phase.
     local done_dir="${WORKSPACE_DIR:-${HOME}/.claude-octopus}/.octo/agents"
-    local _task_id _agent_exit
+    local _task_id _agent_exit task_idx implementation_result
+    local implementation_completed=false
     if [[ ${#spawned_tasks[@]} -gt 0 ]]; then
-        for _task_id in "${spawned_tasks[@]}"; do
+        for task_idx in "${!spawned_tasks[@]}"; do
+            _task_id="${spawned_tasks[$task_idx]}"
             [[ -f "${done_dir}/${_task_id}.done" ]] || continue
             _agent_exit=$(cat "${done_dir}/${_task_id}.done" 2>/dev/null)
             if [[ "$_agent_exit" == "0" ]]; then
                 bridge_mark_task_complete "$_task_id" "completed" 2>/dev/null || true
+                if [[ "$factory_implementation" == true && "$implementation_completed" == false ]]; then
+                    case "${spawned_providers[$task_idx]}" in
+                        codex) implementation_result="$RESULTS_DIR/codex-${_task_id}.md" ;;
+                        claude) implementation_result="$RESULTS_DIR/claude-sonnet-${_task_id}.md" ;;
+                        *) continue ;;
+                    esac
+                    if [[ -s "$implementation_result" ]] && verify_result_integrity "$implementation_result"; then
+                        implementation_completed=true
+                    fi
+                fi
             else
                 bridge_mark_task_complete "$_task_id" "failed" 2>/dev/null || true
             fi
@@ -628,25 +646,31 @@ $previous_output"
         echo "$phase_output" >> "$synthesis_file"
     fi
 
-    # Evaluate quality gate: results produced vs agents spawned
+    # Confirmed refusals still count against the usual gate. Factory Tangle
+    # can skip a refused provider, but an implementation route must finish.
     local qg_threshold
     qg_threshold=$(yaml_get_phase_config "$yaml_file" "$phase_name" "threshold") || qg_threshold="0.5"
     local result_count=0
     [[ -n "$result_files" ]] && result_count=$(echo "$result_files" | wc -l | tr -d ' ')
-    local spawned_count=${#spawned_tasks[@]}
+    local expected_count=${#spawned_tasks[@]}
+    if [[ "$factory_implementation" == false ]]; then
+        expected_count=$((expected_count + refused_count))
+    fi
 
     local gate_passed=false
-    if [[ $spawned_count -gt 0 && $result_count -gt 0 ]]; then
-        if awk -v r="$result_count" -v s="$spawned_count" -v t="$qg_threshold" \
+    if [[ "$factory_implementation" == true && "$implementation_completed" == false ]]; then
+        log ERROR "Phase $phase_name: no Factory implementation provider completed with a valid result"
+    elif [[ $expected_count -gt 0 && $result_count -gt 0 ]]; then
+        if awk -v r="$result_count" -v s="$expected_count" -v t="$qg_threshold" \
                'BEGIN { exit !((r / s) >= t) }'; then
             gate_passed=true
         fi
     fi
 
     if [[ "$gate_passed" == "true" ]]; then
-        log "INFO" "Phase $phase_name quality gate PASSED: $result_count/$spawned_count results (threshold: $qg_threshold)"
+        log "INFO" "Phase $phase_name quality gate PASSED: $result_count/$expected_count results (threshold: $qg_threshold)"
     else
-        log "ERROR" "Phase $phase_name quality gate FAILED: $result_count/$spawned_count results (threshold: $qg_threshold)"
+        log "ERROR" "Phase $phase_name quality gate FAILED: $result_count/$expected_count results (threshold: $qg_threshold)"
     fi
 
     log "INFO" "YAML Runtime: Phase '$phase_name' complete ($result_count agent results)"
