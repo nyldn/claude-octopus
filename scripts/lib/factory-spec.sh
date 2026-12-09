@@ -27,7 +27,7 @@ _factory_maturity_section_flags() {
                 if (pos == start || pos - start > 9 || substr(text, pos, 1) !~ /[.)]/) return 0
                 pos++
             }
-            return substr(text, pos, 1) ~ /^([[:blank:]]|)$/ ? pos : 0
+            return substr(text, pos, 1) ~ /^[[:blank:]]?$/ ? pos : 0
         }
         # Locate a thematic break at the end of a possibly nested list line.
         # Scan the suffix once even when the line contains many list markers.
@@ -50,7 +50,7 @@ _factory_maturity_section_flags() {
             return marker
         }
         function atx_heading(text) {
-            return match(text, /^#+/) && RLENGTH <= 6 && substr(text, RLENGTH + 1, 1) ~ /^([[:blank:]]|)$/
+            return match(text, /^#+/) && RLENGTH <= 6 && substr(text, RLENGTH + 1, 1) ~ /^[[:blank:]]?$/
         }
         function html_block_end(text, in_paragraph,    lower, tag) {
             if (substr(text, 1, 1) != "<") return ""
@@ -68,24 +68,6 @@ _factory_maturity_section_flags() {
             if (!in_paragraph && (text ~ html_open_tag || text ~ /^<\/[a-zA-Z][a-zA-Z0-9-]*[[:blank:]]*>[[:blank:]]*$/)) return "blank"
             return ""
         }
-        function link_reference(text,    rest, destination, pos, char, depth) {
-            if (substr(text, 1, 1) != "[" || !match(text, /^\[([^][\\]|\\.)+\]:[[:blank:]]*/)) return 0
-            rest = substr(text, RLENGTH + 1)
-            if (substr(rest, 1, 1) == "<") {
-                if (!match(rest, /^<([^<>\\]|\\.)*>/)) return 0
-                return substr(rest, RLENGTH + 1) ~ link_reference_end
-            }
-            if (!match(rest, /^[^[:space:][:cntrl:]]+/)) return 0
-            destination = substr(rest, 1, RLENGTH)
-            rest = substr(rest, RLENGTH + 1)
-            for (pos = 1; pos <= length(destination); pos++) {
-                char = substr(destination, pos, 1)
-                if (char == "\\" && substr(destination, pos + 1, 1) ~ /[[:punct:]]/) pos++
-                else if (char == "(") depth++
-                else if (char == ")" && --depth < 0) return 0
-            }
-            return depth == 0 && rest ~ link_reference_end
-        }
         BEGIN {
             html_block_tags = " address article aside base basefont blockquote body caption center col colgroup " \
                 "dd details dialog dir div dl dt fieldset figcaption figure footer form frame frameset " \
@@ -95,8 +77,6 @@ _factory_maturity_section_flags() {
             html_value = "([^[:space:]\"=" quote "<>`]+|\"[^\"]*\"|" quote "[^" quote "]*" quote ")"
             html_attr = "[[:blank:]]+[a-zA-Z_:][a-zA-Z0-9_.:-]*([[:blank:]]*=[[:blank:]]*" html_value ")?"
             html_open_tag = "^<[a-zA-Z][a-zA-Z0-9-]*(" html_attr ")*[[:blank:]]*/?>[[:blank:]]*$"
-            title = "(\"([^\"\\\\]|\\\\.)*\"|" quote "([^" quote "\\\\]|\\\\.)*" quote "|\\(([^()\\\\]|\\\\.)*\\))"
-            link_reference_end = "^([[:blank:]]+" title ")?[[:blank:]]*$"
         }
         {
             match($0, /^[[:blank:]]*/)
@@ -177,11 +157,12 @@ _factory_maturity_section_flags() {
                 paragraph = 0
                 next
             }
-            if (!paragraph && link_reference(item)) next
             if (!list_depth && sub(/^##[[:blank:]]+/, "", line)) {
                 split(tolower(line), heading, /[[:blank:]:]+/)
                 sections[heading[1]] = 1
             }
+            # Reference definitions are extracted after block parsing. Keep their
+            # paragraph state for list interruption and fence detection.
             paragraph = !atx_heading(item) && item !~ /^>/
         }
         END {

@@ -921,6 +921,7 @@ maturity_cases=(prose nested-heading fenced-example indented-code list-heading a
     comment-heading raw-html-heading raw-html-tag-heading setext-fence mixed-endings draft draft-bullet-fence draft-ordered-fence
     draft-unclosed-list-fence draft-continuation-fence draft-lazy-continuation
     draft-ordered-paragraph draft-ordered-sibling draft-link-reference draft-inline-reference
+    reference-fence reference-list-after-blank reference-list-starts-at-one
     draft-comment-fence draft-raw-html-fence draft-raw-html-blank draft-cr draft-deep-list)
 for maturity_case in "${maturity_cases[@]}"; do
     test_case "Factory admits only real specification sections for maturity ($maturity_case)"
@@ -971,11 +972,23 @@ for maturity_case in "${maturity_cases[@]}"; do
                     '## Behaviors' 'Store the event.' >> spec.md
                 ;;
             draft-link-reference)
-                printf '%s\n' '## Purpose' '[event]: /log(v1) "Record"' '2. item' '' \
-                    '   ~~~text' '   example' '## Behaviors' 'Store the event.' > spec.md
+                printf '%s\n' '## Purpose' '[event]: /log(v1) "Record"' '2. item' \
+                    '   ## Behaviors' 'Store the event.' > spec.md
                 ;;
             draft-inline-reference)
                 printf '%s\n' '[event]: /log' '2. item' '   ## Behaviors' 'Store the event.' >> spec.md
+                ;;
+            reference-fence)
+                printf '%s\n' '## Purpose' '[event]: /log(v1) "Record"' '2. item' '' \
+                    '   ~~~text' '   example' '## Behaviors' 'Store the event.' > spec.md
+                ;;
+            reference-list-after-blank)
+                printf '%s\n' '## Purpose' '[event]: /log' '' '2. item' \
+                    '   ## Behaviors' 'Store the event.' > spec.md
+                ;;
+            reference-list-starts-at-one)
+                printf '%s\n' '## Purpose' '[event]: /log' '1. item' \
+                    '   ## Behaviors' 'Store the event.' > spec.md
                 ;;
             draft-comment-fence)
                 printf '%s\n' '<!--' '```markdown' '-->' '## Behaviors' 'Store the event.' >> spec.md
