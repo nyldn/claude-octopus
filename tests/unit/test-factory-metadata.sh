@@ -136,7 +136,7 @@ for obstruction in spec.md session.json; do
 done
 
 
-for target_case in generated-markdown bold-label-colon integer invalid-negative invalid-tail empty overridden fenced-example indented-code nested-fence acceptance-field closed-section legacy-field legacy-no-colon; do
+for target_case in generated-markdown bold-label-colon integer invalid-negative invalid-tail empty overridden fenced-example indented-code nested-fence parent-list-target acceptance-field closed-section legacy-field legacy-no-colon; do
     test_case "Factory parses the specification's satisfaction target ($target_case)"
     if (
         spec="$TEST_TMP_DIR/target-$target_case.md"
@@ -161,6 +161,9 @@ for target_case in generated-markdown bold-label-colon integer invalid-negative 
                 ;;
             nested-fence)
                 field=$'- Example:\n    ```markdown\n    Satisfaction Target: 0.20\n    ```\n- **Satisfaction Target**: 0.97'
+                ;;
+            parent-list-target)
+                field=$'- Acceptance criteria:\n  - Record the audit log.\n\n  Target policy\n\n    Satisfaction Target: 0.97'
                 ;;
             acceptance-field)
                 before='- **Satisfaction Target**: 0.20'

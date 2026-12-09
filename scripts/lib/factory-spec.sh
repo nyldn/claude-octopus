@@ -83,9 +83,12 @@ _factory_spec_target_field() {
         match($0, /^[[:blank:]]*/)
         indent = RLENGTH
         line = substr($0, indent + 1)
-        if (line != "" && indent < list_indent) {
-            list_indent = 0
+        if (line != "") {
+            while (list_depth > 0 && indent < list_indents[list_depth]) {
+                list_depth--
+            }
         }
+        list_indent = list_depth > 0 ? list_indents[list_depth] : 0
         if (fence != "" && line != "" && indent < fence_indent) {
             fence = ""
         }
@@ -101,6 +104,7 @@ _factory_spec_target_field() {
     indent - list_indent >= 4 || $0 ~ /^[ ]*\t/ { next }
     match(line, /^([-+*]|[0-9]+[.)])[[:blank:]]+/) {
         list_indent = indent + RLENGTH
+        list_indents[++list_depth] = list_indent
         item = substr(line, RLENGTH + 1)
         if (match(item, /^(```+|~~~+)/)) {
             fence = substr(item, 1, RLENGTH)

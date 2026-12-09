@@ -150,7 +150,8 @@ Before committing to the expensive embrace phase, verify scenario coverage by di
 ### Step 4: Execute Factory Pipeline
 
 In the execution shell, set `FACTORY_CUSTOM_SATISFACTION_TARGET` to the user's
-confirmed decimal from 0.80 to 0.99, or leave it empty to use the spec's target.
+confirmed decimal from 0.80 to 0.99. If it is empty, Factory uses the configured
+environment target, then the spec's target or the complexity default.
 
 ```bash
 factory_args=(factory --spec "<spec-path>")
@@ -159,7 +160,7 @@ case "${FACTORY_COST_APPROVAL:-}" in
     approve-ci) factory_args+=(--ci) ;;
     *) printf '%s\n' 'Factory requires explicit cost approval.' >&2; exit 1 ;;
 esac
-OCTOPUS_FACTORY_SATISFACTION_TARGET="${FACTORY_CUSTOM_SATISFACTION_TARGET:-}" \
+OCTOPUS_FACTORY_SATISFACTION_TARGET="${FACTORY_CUSTOM_SATISFACTION_TARGET:-${OCTOPUS_FACTORY_SATISFACTION_TARGET:-}}" \
 OCTOPUS_FACTORY_SHOW_EVIDENCE=true \
     "${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/orchestrate.sh" "${factory_args[@]}"
 ```

@@ -43,9 +43,14 @@ for surface in .claude/skills/skill-factory/SKILL.md skills/skill-factory/SKILL.
             test_case "$surface $operation with approval '${approval:-missing}'"
             rm -f "$FACTORY_TEST_DISPATCH" "$FACTORY_TEST_DISPATCH.count" "$FACTORY_TEST_DISPATCH.evidence" "$FACTORY_TEST_DISPATCH.target"
             rc=0
-            custom_target=''
-            [[ "$operation:$approval" != factory:approve-ci ]] || custom_target=0.97
-            FACTORY_CUSTOM_SATISFACTION_TARGET="$custom_target" FACTORY_COST_APPROVAL="$approval" bash -e "$recipe" > output 2>&1 || rc=$?
+            inherited_target='' custom_target=''
+            if [[ "$operation" == factory ]]; then
+                inherited_target=0.94
+                [[ "$approval" != approve-ci ]] || custom_target=0.97
+            fi
+            FACTORY_CUSTOM_SATISFACTION_TARGET="$custom_target" \
+                OCTOPUS_FACTORY_SATISFACTION_TARGET="$inherited_target" \
+                FACTORY_COST_APPROVAL="$approval" bash -e "$recipe" > output 2>&1 || rc=$?
             case "$approval" in
                 approve|approve-ci)
                     expected_ci=false
@@ -62,7 +67,7 @@ for surface in .claude/skills/skill-factory/SKILL.md skills/skill-factory/SKILL.
                           "$(head -n 1 "$FACTORY_TEST_DISPATCH")" == "$operation" &&
                           "$actual_ci" == "$expected_ci" &&
                           "$actual_evidence" == "$expected_evidence" &&
-                          "$(cat "$FACTORY_TEST_DISPATCH.target")" == "$custom_target" ]]; then
+                          "$(cat "$FACTORY_TEST_DISPATCH.target")" == "${custom_target:-$inherited_target}" ]]; then
                         test_pass
                     else
                         test_fail "expected one approved $operation dispatch and the matching CI flag, evidence setting and satisfaction target"
