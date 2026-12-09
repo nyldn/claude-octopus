@@ -1090,8 +1090,8 @@ Edits to the original file take effect on the next run.
 Factory stops before contacting providers if the saved specification contains
 reserved dispatch markers.
 When the CLI prompts for cost approval, it does so before the first provider
-request. Declining stops the run before specification scoring. The `--ci`
-option skips this prompt.
+request. Declining stops the run before specification scoring. Factory skips
+the prompt when stdin is not a terminal or when you pass `--ci`.
 Scenario generation sends the complete saved specification to each provider
 that can fit its prompt. If no provider can generate scenarios, Factory stops
 before implementation.

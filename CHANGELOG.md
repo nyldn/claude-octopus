@@ -6,8 +6,9 @@
 
 ### Fixed
 
-- Factory asks for cost approval before sending the specification to its
-  first provider. Declining stops before specification scoring.
+- When Factory prompts for cost approval, it does so before sending the
+  specification to a provider. Declining stops before scoring. Factory skips
+  the prompt when stdin is not a terminal or when you pass `--ci`.
   ([#1583](https://github.com/nyldn/claude-octopus/pull/1583))
 - Factory keeps the previous satisfaction score when it cannot archive the
   holdout response and stops before retrying implementation.
