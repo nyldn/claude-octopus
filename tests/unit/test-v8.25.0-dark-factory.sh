@@ -482,7 +482,9 @@ else
 fi
 
 # Test 7.6: Verdict levels (PASS, WARN, FAIL)
-if grep -q 'verdict="PASS"' "$ALL_SRC" && grep -q 'verdict="WARN"' "$ALL_SRC" && grep -q 'verdict="FAIL"' "$ALL_SRC"; then
+if grep -Eq 'verdict[[:space:]]*=[[:space:]]*"PASS"' "$ALL_SRC" &&
+   grep -Eq 'verdict[[:space:]]*=[[:space:]]*"WARN"' "$ALL_SRC" &&
+   grep -Eq 'verdict[[:space:]]*=[[:space:]]*"FAIL"' "$ALL_SRC"; then
     pass "Verdict levels: PASS, WARN, FAIL"
 else
     fail "Verdict levels incomplete"
