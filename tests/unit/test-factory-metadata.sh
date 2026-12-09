@@ -136,7 +136,7 @@ for obstruction in spec.md session.json; do
 done
 
 
-for target_case in generated-markdown bold-label-colon integer invalid-negative invalid-tail empty overridden fenced-example indented-code nested-fence stacked-list-fence inline-backticks parent-list-target crlf-parent-list-target tab-list-target tab-indented-code acceptance-field closed-section legacy-field legacy-no-colon; do
+for target_case in generated-markdown bold-label-colon integer invalid-negative invalid-tail empty overridden fenced-example indented-code nested-fence stacked-list-fence stacked-list-target padded-list-code thematic-break-code nested-thematic-break-code inline-backticks parent-list-target crlf-parent-list-target tab-list-target tab-indented-code acceptance-field closed-section legacy-field legacy-no-colon; do
     test_case "Factory parses the specification's satisfaction target ($target_case)"
     if (
         spec="$TEST_TMP_DIR/target-$target_case.md"
@@ -164,6 +164,18 @@ for target_case in generated-markdown bold-label-colon integer invalid-negative 
                 ;;
             stacked-list-fence)
                 field=$'- - ```markdown\n    Satisfaction Target: 0.20\n    ```\n\nSatisfaction Target: 0.97'
+                ;;
+            stacked-list-target)
+                field='- - Satisfaction Target: 0.97'
+                ;;
+            padded-list-code)
+                field=$'-     example code\n\n      Satisfaction Target: 0.20\n\nSatisfaction Target: 0.97'
+                ;;
+            thematic-break-code)
+                field=$'- - -\n\n    Satisfaction Target: example\n\nSatisfaction Target: 0.97'
+                ;;
+            nested-thematic-break-code)
+                field=$'- * * *\n\n      Satisfaction Target: 0.20\n\nSatisfaction Target: 0.97'
                 ;;
             inline-backticks)
                 before='```example```'

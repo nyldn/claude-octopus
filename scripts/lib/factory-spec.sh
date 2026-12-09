@@ -121,11 +121,23 @@ _factory_spec_target_field() {
     {
         item = line
         item_indent = indent
-        while (match(item, /^([-+*]|[0-9]+[.)])[[:blank:]]+/)) {
-            item_indent = indentation_columns(substr(item, 1, RLENGTH), item_indent)
+        while (1) {
+            compact = item
+            gsub(/[[:blank:]]/, "", compact)
+            if (compact ~ /^(---+|[*][*][*]+|___+)$/) { next }
+            if (!match(item, /^([-+*]|[0-9]+[.)])[[:blank:]]+/)) { break }
+            prefix = substr(item, 1, RLENGTH)
+            item = substr(item, RLENGTH + 1)
+            match(prefix, /^[^[:blank:]]+/)
+            marker_end = item_indent + RLENGTH
+            item_indent = indentation_columns(prefix, item_indent)
+            # Padding beyond four columns begins code after a one-column list indent.
+            if (item_indent - marker_end > 4) {
+                list_indents[++list_depth] = marker_end + 1
+                next
+            }
             list_indent = item_indent
             list_indents[++list_depth] = list_indent
-            item = substr(item, RLENGTH + 1)
         }
         fence = opening_fence(item)
         if (fence != "") {
@@ -146,9 +158,9 @@ _factory_spec_target_field() {
             has_acceptance = 1
         }
     }
-    match(tolower(line), /^(([-+*]|[0-9]+[.)]|#+)[[:blank:]]+)?([*][*])?satisfaction[[:blank:]]+target([*][*])?([[:blank:]]*:|[[:blank:]]+)/) {
-        label = substr(line, 1, RLENGTH)
-        value = substr(line, RLENGTH + 1)
+    match(tolower(item), /^(#+[[:blank:]]+)?([*][*])?satisfaction[[:blank:]]+target([*][*])?([[:blank:]]*:|[[:blank:]]+)/) {
+        label = substr(item, 1, RLENGTH)
+        value = substr(item, RLENGTH + 1)
         sub(/^[*][*]/, "", value)
         sub(/^[[:space:]]+/, "", value)
         sub(/[[:space:]]+$/, "", value)
