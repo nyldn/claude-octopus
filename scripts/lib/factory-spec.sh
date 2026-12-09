@@ -10,69 +10,129 @@
 # ═══════════════════════════════════════════════════════════════════════════
 
 _factory_maturity_section_flags() {
-    awk '
-        function indentation_columns(text, column,    i) {
-            for (i = 1; i <= length(text); i++) {
+    LC_ALL=C awk '
+        function indentation_columns(text, start, end, column,    i) {
+            for (i = start; i < end; i++) {
                 column += substr(text, i, 1) == "\t" ? 4 - column % 4 : 1
             }
             return column
         }
+        function list_marker_end(text, start,    pos, char) {
+            pos = start
+            char = substr(text, pos, 1)
+            if (char ~ /[-+*]/) {
+                pos++
+            } else {
+                while (pos - start < 10 && substr(text, pos, 1) ~ /[0-9]/) pos++
+                if (pos == start || pos - start > 9 || substr(text, pos, 1) !~ /[.)]/) return 0
+                pos++
+            }
+            return substr(text, pos, 1) ~ /^([[:blank:]]|)$/ ? pos : 0
+        }
+        # Locate a thematic break at the end of a possibly nested list line.
+        # Scan the suffix once even when the line contains many list markers.
+        function thematic_start(text, size,    pos, char, mark, count) {
+            pos = size
+            while (pos > 0 && substr(text, pos, 1) ~ /[[:blank:]]/) pos--
+            mark = substr(text, pos, 1)
+            if (mark !~ /[-*_]/) return size + 1
+            for (; pos > 0; pos--) {
+                char = substr(text, pos, 1)
+                if (char == mark) count++
+                else if (char !~ /[[:blank:]]/) break
+            }
+            return count >= 3 ? pos + 1 : size + 1
+        }
+        function fence_marker(text,    marker) {
+            if (!match(text, /^(```+|~~~+)/)) return ""
+            marker = substr(text, 1, RLENGTH)
+            if (substr(marker, 1, 1) == "`" && index(substr(text, RLENGTH + 1), "`")) return ""
+            return marker
+        }
+        function atx_heading(text) {
+            return match(text, /^#+/) && RLENGTH <= 6 && substr(text, RLENGTH + 1, 1) ~ /^([[:blank:]]|)$/
+        }
         {
-            sub(/\r$/, "")
             match($0, /^[[:blank:]]*/)
-            indent = indentation_columns(substr($0, 1, RLENGTH), 0)
+            indent = indentation_columns($0, 1, RLENGTH + 1, 0)
             line = substr($0, RLENGTH + 1)
-            if (line == "" && blank_item) { list_depth-- }
+            if (line == "") {
+                if (blank_item) list_depth--
+                blank_item = paragraph = 0
+                next
+            }
             blank_item = 0
-            if (line != "") {
-                while (list_depth && indent < list_indents[list_depth]) { list_depth-- }
+            enclosing_depth = list_depth
+            while (enclosing_depth && indent < list_indents[enclosing_depth]) enclosing_depth--
+            list_indent = enclosing_depth ? list_indents[enclosing_depth] : 0
+            # Outdenting from a list item also ends its open fence or comment.
+            if (indent < block_indent) fence = comment = ""
+            if (fence != "") {
+                if (indent - block_indent <= 3 && match(line, /^(```+|~~~+)/) &&
+                    index(substr(line, 1, RLENGTH), fence) == 1 &&
+                    substr(line, RLENGTH + 1) ~ /^[[:blank:]]*$/) fence = ""
+                next
             }
-            list_indent = list_depth ? list_indents[list_depth] : 0
-            # An unclosed fence ends when its list container ends.
-            if (line != "" && indent < fence_indent) fence = ""
-        }
-        fence != "" {
-            if (indent - fence_indent <= 3 && match(line, /^(```+|~~~+)/) &&
-                index(substr(line, 1, RLENGTH), fence) == 1 &&
-                substr(line, RLENGTH + 1) ~ /^[[:blank:]]*$/) {
-                fence = ""
+            if (comment) {
+                if (index(line, "-->")) comment = 0
+                next
             }
-            next
-        }
-        indent - list_indent >= 4 { next }
-        {
-            item = line
+            if (indent - list_indent >= 4) next
+
+            line_length = length(line)
+            thematic = thematic_start(line, line_length)
+            first_marker_end = list_marker_end(line, 1)
+            first_marker = first_marker_end ? substr(line, first_marker_end - 1, 1) : ""
+            first_content = first_marker_end
+            while (first_content && substr(line, first_content, 1) ~ /[[:blank:]]/) first_content++
+            sibling = enclosing_depth < list_depth && first_marker != "" &&
+                first_marker == list_markers[enclosing_depth + 1]
+            # A new list cannot interrupt a paragraph with an empty item or an ordered start other than one.
+            can_interrupt = first_marker_end && first_content <= line_length &&
+                (first_marker ~ /[-+*]/ || substr(line, 1, first_marker_end - 2) + 0 == 1)
+            # An outdented paragraph continuation can still belong to its list item.
+            if (paragraph && enclosing_depth < list_depth && !sibling && !can_interrupt &&
+                thematic > 1 && !atx_heading(line) && fence_marker(line) == "" && line !~ /^(>|<!--)/) next
+
+            if (paragraph && enclosing_depth == list_depth && line ~ /^(-+|=+)[[:blank:]]*$/) {
+                paragraph = 0
+                next
+            }
+            if (enclosing_depth < list_depth) paragraph = 0
+            list_depth = enclosing_depth
+            position = 1
             content_indent = indent
-            while (1) {
-                compact = item
-                gsub(/[[:blank:]]/, "", compact)
-                if (compact ~ /^(---+|[*][*][*]+|___+)$/) { next }
-                if (!match(item, /^([-+*]|[0-9]+[.)])([[:blank:]]+|$)/)) { break }
-                prefix = substr(item, 1, RLENGTH)
-                item = substr(item, RLENGTH + 1)
-                match(prefix, /^[^[:blank:]]+/)
-                marker_end = content_indent + RLENGTH
-                content_indent = indentation_columns(prefix, content_indent)
-                if (item == "" || content_indent - marker_end > 4) {
-                    list_indents[++list_depth] = marker_end + 1
-                    blank_item = item == ""
+            while (position <= line_length) {
+                if (position >= thematic) { paragraph = 0; next }
+                marker_end = list_marker_end(line, position)
+                if (!marker_end || (position == 1 && paragraph && !can_interrupt)) break
+                content_start = marker_end
+                while (substr(line, content_start, 1) ~ /[[:blank:]]/) content_start++
+                marker_column = content_indent + marker_end - position
+                content_indent = indentation_columns(line, marker_end, content_start, marker_column)
+                list_markers[++list_depth] = substr(line, marker_end - 1, 1)
+                paragraph = 0
+                if (content_start > line_length || content_indent - marker_column > 4) {
+                    list_indents[list_depth] = marker_column + 1
+                    blank_item = content_start > line_length
                     next
                 }
-                list_indent = content_indent
-                list_indents[++list_depth] = list_indent
+                list_indents[list_depth] = content_indent
+                position = content_start
             }
-            if (match(item, /^(```+|~~~+)/)) {
-                marker = substr(item, 1, RLENGTH)
-                if (substr(marker, 1, 1) == "~" || !index(substr(item, RLENGTH + 1), "`")) {
-                    fence = marker
-                    fence_indent = list_indent
-                    next
-                }
+            item = substr(line, position)
+            fence = fence_marker(item)
+            if (fence != "" || item ~ /^<!--/) {
+                block_indent = list_depth ? list_indents[list_depth] : 0
+                comment = fence == "" && !index(item, "-->")
+                paragraph = 0
+                next
             }
             if (!list_depth && sub(/^##[[:blank:]]+/, "", line)) {
                 split(tolower(line), heading, /[[:blank:]:]+/)
                 sections[heading[1]] = 1
             }
+            paragraph = !atx_heading(item) && item !~ /^>/
         }
         END {
             printf "%d %d %d %d %d %d\n", sections["purpose"], sections["actors"], sections["behaviors"],
@@ -91,8 +151,9 @@ assess_spec_maturity() {
     local spec_content section_flags
     spec_content=$(<"$spec_path") || return 1
 
-    # Count level-two NLSpec sections outside example fences and indented code.
-    section_flags=$(_factory_maturity_section_flags <<< "$spec_content") || return 1
+    # Normalize Markdown line breaks for assessment only. The saved spec is unchanged.
+    local section_content="${spec_content//$'\r\n'/$'\n'}"
+    section_flags=$(_factory_maturity_section_flags <<< "${section_content//$'\r'/$'\n'}") || return 1
     local has_purpose has_actors has_behaviors has_constraints has_dependencies has_acceptance
     read -r has_purpose has_actors has_behaviors has_constraints has_dependencies has_acceptance <<< "$section_flags"
 

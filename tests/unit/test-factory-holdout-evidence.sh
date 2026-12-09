@@ -894,7 +894,11 @@ for scoring_case in primary fallback oversize reserved-marker marker-lookalike; 
     ); then test_pass; else test_fail "satisfaction scoring omitted a constraint or sent a truncated prompt"; fi
 done
 
-for maturity_case in prose nested-heading fenced-example indented-code list-heading assessment-failure draft draft-bullet-fence draft-ordered-fence draft-unclosed-list-fence draft-continuation-fence; do
+maturity_cases=(prose nested-heading fenced-example indented-code list-heading assessment-failure
+    comment-heading setext-fence mixed-endings draft draft-bullet-fence draft-ordered-fence
+    draft-unclosed-list-fence draft-continuation-fence draft-lazy-continuation
+    draft-ordered-paragraph draft-ordered-sibling draft-comment-fence draft-cr draft-deep-list)
+for maturity_case in "${maturity_cases[@]}"; do
     test_case "Factory admits only real specification sections for maturity ($maturity_case)"
     if (
         source "$PROJECT_ROOT/scripts/lib/factory-spec.sh"
@@ -909,6 +913,9 @@ for maturity_case in prose nested-heading fenced-example indented-code list-head
                 ;;
             indented-code) printf '\n    ## Behaviors\n' >> spec.md ;;
             list-heading) printf '%s\n' '- Example section:' '  ## Behaviors' >> spec.md ;;
+            comment-heading) printf '%s\n' '<!--' $'##\tBehaviors' '-->' >> spec.md ;;
+            setext-fence) printf '%s\n' '-' '  ```' $'##\tBehaviors' '  ```' >> spec.md ;;
+            mixed-endings) printf 'Example\r```markdown\n##\tBehaviors\n```\r\n' >> spec.md ;;
             assessment-failure)
                 printf '## Behaviors\nStore the event.\n' >> spec.md
                 awk() { return 42; }
@@ -918,13 +925,37 @@ for maturity_case in prose nested-heading fenced-example indented-code list-head
                 printf '%s\n' '- ```text' '  example' '  ```' '## Behaviors' 'Store the event.' >> spec.md
                 ;;
             draft-ordered-fence)
-                printf '%s\n' '10. ~~~text' '    ## Actors' '    ~~~' '## Behaviors' 'Store the event.' >> spec.md
+                printf '%s\n' '' '10. ~~~text' '    ## Actors' '    ~~~' '## Behaviors' 'Store the event.' >> spec.md
                 ;;
             draft-unclosed-list-fence)
                 printf '%s\n' '- ```text' '  ## Actors' '## Behaviors' 'Store the event.' >> spec.md
                 ;;
             draft-continuation-fence)
                 printf '%s\n' '- Example:' '' '  ~~~text' '  ## Actors' '## Behaviors' 'Store the event.' >> spec.md
+                ;;
+            draft-lazy-continuation)
+                printf '%s\n' '- Example:' 'lazy continuation' '' '  ```text' '  example' \
+                    '## Behaviors' 'Store the event.' >> spec.md
+                ;;
+            draft-ordered-paragraph)
+                printf '%s\n' '2. item' '   ## Behaviors' 'Store the event.' >> spec.md
+                ;;
+            draft-ordered-sibling)
+                printf '%s\n' '' '1. intro' '2. ~~~text' '   ## Actors' \
+                    '## Behaviors' 'Store the event.' >> spec.md
+                ;;
+            draft-comment-fence)
+                printf '%s\n' '<!--' '```markdown' '-->' '## Behaviors' 'Store the event.' >> spec.md
+                ;;
+            draft-cr)
+                printf '## Purpose\rRecord the event.\r## Behaviors\rStore the event.\r' > spec.md
+                ;;
+            draft-deep-list)
+                {
+                    printf '\n'
+                    printf -- '- %.0s' {1..16000}
+                    printf '%s\n' '~~~text' '## Behaviors' 'Store the event.'
+                } >> spec.md
                 ;;
         esac
         _BOX_TOP='' _BOX_MID='' _BOX_BOT='' MAGENTA='' CYAN=''
@@ -935,6 +966,7 @@ for maturity_case in prose nested-heading fenced-example indented-code list-head
         [[ "$status" == 1 ]] || exit 1
         if [[ "$maturity_case" == draft* ]]; then
             [[ -e provider-called ]] &&
+                cmp -s spec.md .octo/factory/*/spec.md &&
                 jq -e '.maturity.level == "Draft" and .maturity.sections == 2' \
                     .octo/factory/*/session.json >/dev/null
         elif [[ "$maturity_case" == assessment-failure ]]; then
