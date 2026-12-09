@@ -390,6 +390,13 @@ factory_run() {
         return 1
     fi
 
+    # Specification quality scoring can make the first provider request.
+    if [[ "$ci_mode" != "true" ]] &&
+        ! OCTOPUS_MODEL_READ_ONLY=true display_workflow_cost_estimate "factory" 8 6 4000; then
+        log WARN "Factory cancelled at the cost approval prompt"
+        return 1
+    fi
+
     # ── Phase 1b: NQS Quality Score (E25) ────────────────────────────────
     echo -e "${YELLOW}[1b/7]${NC} Scoring spec quality (NQS)..."
     local nqs_result nqs_score nqs_verdict
@@ -409,11 +416,6 @@ factory_run() {
         echo -e "${YELLOW}  ⚠ NQS Score: ${nqs_score}/100 (proceeding with caution)${NC}"
     else
         echo -e "${GREEN}  ✓${NC} NQS Score: ${nqs_score}/100"
-    fi
-
-    # Cost estimate and approval gate
-    if [[ "$ci_mode" != "true" ]]; then
-        display_workflow_cost_estimate "factory" 8 6 4000 2>/dev/null || true
     fi
 
     # ── Phase 2: Generate scenarios ──────────────────────────────────────
@@ -506,18 +508,14 @@ Implement the specification above. Ensure all visible test scenarios pass."
     local retry_count=0
     while [[ "$verdict" == "FAIL" && $retry_count -lt $max_retries ]]; do
         retry_count=$((retry_count + 1))
-        # The prior score cannot describe source or holdout evidence from a retry.
-        rm -f -- "$run_dir/satisfaction-scores.json" || {
+        local holdout_path="$run_dir/holdout-results.md"
+        local holdout_results
+        if [[ ! -f "$holdout_path" ]] || ! holdout_results=$(<"$holdout_path") ||
+           [[ "$holdout_results" != *[![:space:]]* ]]; then
+            log ERROR "Cannot retry Factory without saved holdout results in $run_dir"
             unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
             return 1
-        }
-        echo ""
-        echo -e "${YELLOW}[RETRY $retry_count/$max_retries]${NC} Re-running phases 3-4 with remediation context..."
-
-        # Build remediation prompt from failing holdout scenarios
-        local holdout_path="$run_dir/holdout-results.md"
-        local holdout_results=""
-        [[ -f "$holdout_path" ]] && holdout_results=$(<"$holdout_path")
+        fi
 
         local remediation_prompt="## Factory Mode: Remediation Pass ($retry_count/$max_retries)
 
@@ -534,13 +532,19 @@ Focus on fixing the failing scenarios. Do NOT restart from scratch — improve t
 
         # Keep the prior evaluation for inspection outside the current attempt's path.
         local prior_holdout="$run_dir/holdout-results-before-retry-$retry_count.md"
-        if [[ -f "$holdout_path" ]]; then
-            if [[ -e "$prior_holdout" || -L "$prior_holdout" ]] || ! mv -- "$holdout_path" "$prior_holdout"; then
-                log ERROR "Could not archive the previous holdout results in $run_dir"
-                unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
-                return 1
-            fi
+        if [[ -e "$prior_holdout" || -L "$prior_holdout" ]] || ! mv -- "$holdout_path" "$prior_holdout"; then
+            log ERROR "Could not archive the previous holdout results in $run_dir"
+            unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
+            return 1
         fi
+
+        # Retire the score only after archival succeeds and before remediation changes source.
+        rm -f -- "$run_dir/satisfaction-scores.json" || {
+            unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
+            return 1
+        }
+        echo ""
+        echo -e "${YELLOW}[RETRY $retry_count/$max_retries]${NC} Re-running phases 3-4 with remediation context..."
 
         export OCTOPUS_FACTORY_MODE=true
         export AUTONOMY_MODE=autonomous

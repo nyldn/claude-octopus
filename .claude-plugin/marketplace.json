@@ -6,7 +6,7 @@
   },
   "metadata": {
     "description": "nyldn plugins for Claude Code workflows.",
-    "version": "11.33.0"
+    "version": "11.33.1"
   },
   "plugins": [
     {
@@ -15,8 +15,8 @@
         "source": "url",
         "url": "https://github.com/nyldn/claude-octopus.git"
       },
-      "description": "v11.33.0 - Codex defaults to GPT-6.2 Sol ahead of the GPT-5.6 Sol and Terra retirement. 31 personas, 56 commands, 64 skills. Run /octo:setup.",
-      "version": "11.33.0",
+      "description": "v11.33.1 - Factory checks the current run, preserves holdout feedback, and assigns accurate satisfaction verdicts. 31 personas, 56 commands, 64 skills. Run /octo:setup.",
+      "version": "11.33.1",
       "author": {
         "name": "nyldn",
         "url": "https://github.com/nyldn"

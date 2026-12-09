@@ -1089,6 +1089,9 @@ Scoring, scenario generation and implementation use the saved specification.
 Edits to the original file take effect on the next run.
 Factory stops before contacting providers if the saved specification contains
 reserved dispatch markers.
+When the CLI prompts for cost approval, it does so before the first provider
+request. Declining stops the run before specification scoring. The `--ci`
+option skips this prompt.
 Scenario generation sends the complete saved specification to each provider
 that can fit its prompt. If no provider can generate scenarios, Factory stops
 before implementation.
@@ -1135,14 +1138,17 @@ scoring preserves that validated value, including zero.
 
 Satisfaction scoring requires one value from 0 to 1 for each dimension. Failed or
 empty evaluator calls try the existing fallback; missing, duplicate or malformed
-dimension scores stop completion without a score record. A remediation retry
-invalidates the previous attempt's score before changing or re-evaluating source.
+dimension scores stop completion without a score record. Factory compares the
+recorded weighted score with the target before assigning a verdict. A remediation
+retry invalidates the previous attempt's score before changing or re-evaluating source.
 Factory keeps the previous holdout response in `holdout-results-before-retry-N.md`.
 The current `holdout-results.md` appears once the retry returns an evaluation.
+If the previous holdout response is missing, unreadable, or blank, Factory
+stops before dispatching a retry and preserves the first attempt's score.
 
-Factory stops if it cannot save the final report or record the run as completed.
-If it saved the report before the state write failed, the report stays in the
-run folder.
+Factory requires the session record for the current run before writing its
+final report. If the report was saved and recording completion fails, the
+report stays in the run folder.
 
 **Cost:** ~20–30 agent calls (~$0.50–2.00). Requires confirmation before starting.
 
