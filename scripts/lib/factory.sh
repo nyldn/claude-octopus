@@ -125,6 +125,49 @@ ${scenario_blocks[$i]}
 # Validate named scenarios and the verdicts that contribute to the score.
 _factory_validate_holdout_coverage() {
     printf '%s\n' "$2" | awk '
+            function evidence_field(line) {
+                sub(/^[[:space:]*-]+/, "", line)
+                return line ~ /^(score|verdict)([*[:space:]]|:|$)/
+            }
+            function read_line(line, setext,    heading, id) {
+                heading = line
+                if (setext || sub(/^[[:blank:]]*#+/, "", heading)) {
+                    # Recognize decorated candidates but validate the original heading.
+                    sub(/^([[:blank:]*_`]|\[)+/, "", heading)
+                    if (heading ~ /^scenarios([^[:alnum:]_]|$)/) {
+                        if (heading ~ /^scenarios([[:blank:]:#*_`-]|\[)*[0-9]/) invalid = 1
+                        ended_scenario = 1
+                        current = ""
+                    } else if (!setext && line ~ /^### scenario[[:space:]]+[0-9]+([[:space:]:]|$)/) {
+                        ended_scenario = 0
+                        current = line
+                        sub(/^### scenario[[:space:]]+/, "", current)
+                        sub(/[^0-9].*$/, "", current)
+                        if (!(current in expected) || headings[current]++ || seen[current]) invalid = 1
+                    } else if (heading ~ /^scenario/) {
+                        invalid = 1
+                    } else if (current != "" && (setext || line ~ /^[[:blank:]]*#(#?#?)([[:blank:]]|$)/)) {
+                        # A peer or parent heading ends the named scenario.
+                        ended_scenario = 1
+                        current = ""
+                    }
+                    return
+                }
+                sub(/^[[:space:]*-]+/, "", line)
+                if (line !~ /^verdict([*[:space:]]|:|$)/) return
+                id = current
+                if (id == "" && !ended_scenario && expected_count == 1) id = sole_id
+                if (!(id in expected) || seen[id]++) invalid = 1
+                observed++
+            }
+            function setext_text(line,    compact) {
+                if (line ~ /^(    | *\t)/) return 0
+                sub(/^ */, "", line)
+                if (line ~ /^($|#|>|<|[-+*]([[:blank:]]|$)|[0-9]+[.)]([[:blank:]]|$)|\[[^]]+\]:)/) return 0
+                compact = line
+                gsub(/[[:blank:]]/, "", compact)
+                return compact !~ /^(---+|[*][*][*]+|___+)$/
+            }
             FNR == NR {
                 if ($0 !~ /^### Scenario/) next
                 if ($0 !~ /^### Scenario[[:space:]]+[0-9]+([[:space:]:]|$)/) { invalid = 1; next }
@@ -138,37 +181,37 @@ _factory_validate_holdout_coverage() {
             }
             {
                 line = tolower($0)
-                heading = line
-                if (sub(/^[[:blank:]]*#+/, "", heading)) {
-                    # Recognize decorated candidates but validate the original heading.
-                    sub(/^([[:blank:]*_`]|\[)+/, "", heading)
-                    if (heading ~ /^scenarios([^[:alnum:]_]|$)/) {
-                        if (heading ~ /^scenarios([[:blank:]:#*_`-]|\[)*[0-9]/) invalid = 1
-                        ended_scenario = 1
-                        current = ""
-                    } else if (line ~ /^### scenario[[:space:]]+[0-9]+([[:space:]:]|$)/) {
-                        ended_scenario = 0
-                        current = line
-                        sub(/^### scenario[[:space:]]+/, "", current)
-                        sub(/[^0-9].*$/, "", current)
-                        if (!(current in expected) || headings[current]++) invalid = 1
-                    } else if (heading ~ /^scenario/) {
-                        invalid = 1
-                    } else if (current != "" && line ~ /^[[:blank:]]*#(#?#?)([[:blank:]]|$)/) {
-                        # A peer or parent heading ends the named scenario.
-                        ended_scenario = 1
-                        current = ""
-                    }
+                sub(/\r$/, "", line)
+                # Keep the previous paragraph line until an underline can be ruled out.
+                if (paragraph != "" && line ~ /^ ? ? ?(-+|=+)[[:blank:]]*$/) {
+                    if (paragraph_has_evidence || evidence_field(previous)) invalid = 1
+                    read_line(paragraph, 1)
+                    paragraph = previous = ""
+                    paragraph_has_evidence = 0
                     next
                 }
-                sub(/^[[:space:]*-]+/, "", line)
-                if (line !~ /^verdict([*[:space:]]|:|$)/) next
-                id = current
-                if (id == "" && !ended_scenario && expected_count == 1) id = sole_id
-                if (!(id in expected) || seen[id]++) invalid = 1
-                observed++
+                read_line(previous, 0)
+                if (match(line, /^ ? ? ?(```+|~~~+)/)) {
+                    marker = substr(line, 1, RLENGTH)
+                    sub(/^ */, "", marker)
+                    rest = substr(line, RLENGTH + 1)
+                    if (fence != "") {
+                        if (index(marker, fence) == 1 && rest ~ /^[[:blank:]]*$/) fence = ""
+                    } else if (substr(marker, 1, 1) == "~" || !index(rest, "`")) {
+                        fence = marker
+                    }
+                    paragraph = ""
+                } else if (fence == "" && setext_text(line)) {
+                    if (paragraph == "") paragraph = line
+                    else if (evidence_field(previous)) paragraph_has_evidence = 1
+                } else {
+                    paragraph = ""
+                }
+                if (paragraph == "") paragraph_has_evidence = 0
+                previous = line
             }
             END {
+                read_line(previous, 0)
                 if (!expected_count || invalid) exit 1
                 # A numeric score is sufficient for a single scenario, but
                 # any heading it names must identify that scenario.
