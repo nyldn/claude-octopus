@@ -326,7 +326,7 @@ for fallback in codex claude empty-success whitespace-success; do
     ); then test_pass; else test_fail "invalid provider output prevented $fallback fallback"; fi
 done
 
-for evaluation in verdicts nested-verdict thematic-break-verdict indented-code-verdict fenced-example-verdict rounded-score partial-verdict integer-zero integer-one markdown-score prompt-score named-score summary-score level-three-summary-score; do
+for evaluation in verdicts nested-verdict thematic-break-verdict indented-code-verdict indented-atx-verdict fenced-example-verdict fenced-atx-verdict rounded-score partial-verdict integer-zero integer-one markdown-score prompt-score named-score summary-score level-three-summary-score; do
     test_case "holdout preserves valid $evaluation evaluation"
     if (
         case_dir="$TEST_TMP_DIR/score-$evaluation"
@@ -338,7 +338,9 @@ for evaluation in verdicts nested-verdict thematic-break-verdict indented-code-v
                 nested-verdict) printf '### Scenario 1: first\n#### Result\n**Verdict:** PASS\n## Summary\nScore: 1.00\n' ;;
                 thematic-break-verdict) printf '### Scenario 1: first\n\n---\n\n**Verdict:** PASS\n' ;;
                 indented-code-verdict) printf '### Scenario 1: first\n\n    Example\n    ---\n\n**Verdict:** PASS\n' ;;
+                indented-atx-verdict) printf '### Scenario 1: first\n    ## Summary\n**Verdict:** PASS\n' ;;
                 fenced-example-verdict) printf '### Scenario 1: first\n```markdown\nExample\n---\n```\n**Verdict:** PASS\n' ;;
+                fenced-atx-verdict) printf '### Scenario 1: first\n```markdown\n## Summary\n```\n**Verdict:** PASS\n' ;;
                 partial-verdict) printf '%s\n' '- **Verdict:** **PARTIAL**' ;;
                 rounded-score) printf '### Scenario 1: first\n**Verdict:** PASS\n### Scenario 2: second\n**Verdict:** FAIL\nScore: 0.504\n' ;;
                 integer-zero) printf '**Verdict:** FAIL\nScore: 0\n' ;;

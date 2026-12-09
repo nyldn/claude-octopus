@@ -129,9 +129,9 @@ _factory_validate_holdout_coverage() {
                 sub(/^[[:space:]*-]+/, "", line)
                 return line ~ /^(score|verdict)([*[:space:]]|:|$)/
             }
-            function read_line(line, setext,    heading, id) {
+            function read_line(line, setext, in_fence,    heading, id) {
                 heading = line
-                if (setext || sub(/^[[:blank:]]*#+/, "", heading)) {
+                if (setext || (!in_fence && sub(/^ ? ? ?#+/, "", heading))) {
                     # Recognize decorated candidates but validate the original heading.
                     sub(/^([[:blank:]*_`]|\[)+/, "", heading)
                     if (heading ~ /^scenarios([^[:alnum:]_]|$)/) {
@@ -146,7 +146,7 @@ _factory_validate_holdout_coverage() {
                         if (!(current in expected) || headings[current]++ || seen[current]) invalid = 1
                     } else if (heading ~ /^scenario/) {
                         invalid = 1
-                    } else if (current != "" && (setext || line ~ /^[[:blank:]]*#(#?#?)([[:blank:]]|$)/)) {
+                    } else if (current != "" && (setext || line ~ /^ ? ? ?#(#?#?)([[:blank:]]|$)/)) {
                         # A peer or parent heading ends the named scenario.
                         ended_scenario = 1
                         current = ""
@@ -186,12 +186,12 @@ _factory_validate_holdout_coverage() {
                 # Keep the previous paragraph line until an underline can be ruled out.
                 if (paragraph != "" && line ~ /^ ? ? ?(-+|=+)[[:blank:]]*$/) {
                     if (paragraph_has_evidence || evidence_field(previous)) invalid = 1
-                    read_line(paragraph, 1)
+                    read_line(paragraph, 1, 0)
                     paragraph = previous = ""
                     paragraph_has_evidence = 0
                     next
                 }
-                read_line(previous, 0)
+                read_line(previous, 0, previous_in_fence)
                 if (match(line, /^ ? ? ?(```+|~~~+)/)) {
                     marker = substr(line, 1, RLENGTH)
                     sub(/^ */, "", marker)
@@ -210,9 +210,10 @@ _factory_validate_holdout_coverage() {
                 }
                 if (paragraph == "") paragraph_has_evidence = 0
                 previous = line
+                previous_in_fence = fence != ""
             }
             END {
-                read_line(previous, 0)
+                read_line(previous, 0, previous_in_fence)
                 if (!expected_count || invalid) exit 1
                 # A numeric score is sufficient for a single scenario, but
                 # any heading it names must identify that scenario.
