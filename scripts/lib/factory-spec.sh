@@ -65,7 +65,10 @@ _factory_maturity_section_flags() {
                 sub(/^<\/?/, "", tag)
                 if (index(html_block_tags, " " tag " ")) return "blank"
             }
-            if (!in_paragraph && (text ~ html_open_tag || text ~ /^<\/[a-zA-Z][a-zA-Z0-9-]*[[:blank:]]*>[[:blank:]]*$/)) return "blank"
+            # Literal-content openers belong to type 1 only. A slash immediately
+            # after the tag name does not start type 1 or a type 7 HTML block.
+            if (!in_paragraph && (text ~ /^<\/[a-zA-Z][a-zA-Z0-9-]*[[:blank:]]*>[[:blank:]]*$/ ||
+                (lower !~ /^<(pre|script|style|textarea)\/>/ && text ~ html_open_tag))) return "blank"
             return ""
         }
         BEGIN {

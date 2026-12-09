@@ -918,11 +918,12 @@ for scoring_case in primary fallback oversize reserved-marker marker-lookalike; 
 done
 
 maturity_cases=(prose nested-heading fenced-example indented-code list-heading assessment-failure
-    comment-heading raw-html-heading raw-html-tag-heading setext-fence mixed-endings draft draft-bullet-fence draft-ordered-fence
+    comment-heading raw-html-heading raw-html-tag-heading raw-html-closing-heading raw-html-prefix-heading setext-fence mixed-endings draft draft-bullet-fence draft-ordered-fence
     draft-unclosed-list-fence draft-continuation-fence draft-lazy-continuation
     draft-ordered-paragraph draft-ordered-sibling draft-link-reference draft-inline-reference
     reference-fence reference-list-after-blank reference-list-starts-at-one
-    draft-comment-fence draft-raw-html-fence draft-raw-html-blank draft-cr draft-deep-list)
+    draft-comment-fence draft-raw-html-fence draft-raw-html-blank draft-cr draft-deep-list
+    draft-literal-pre draft-literal-script draft-literal-style draft-literal-textarea)
 for maturity_case in "${maturity_cases[@]}"; do
     test_case "Factory admits only real specification sections for maturity ($maturity_case)"
     if (
@@ -941,6 +942,8 @@ for maturity_case in "${maturity_cases[@]}"; do
             comment-heading) printf '%s\n' '<!--' $'##\tBehaviors' '-->' >> spec.md ;;
             raw-html-heading) printf '%s\n' '<Pre class="example">' $'##\tBehaviors' '</pre>' >> spec.md ;;
             raw-html-tag-heading) printf '%s\n' '' "<sample class='example'>" $'##\tBehaviors' '</sample>' >> spec.md ;;
+            raw-html-closing-heading) printf '%s\n' '' '</pre>' '## Behaviors' >> spec.md ;;
+            raw-html-prefix-heading) printf '%s\n' '' '<pre-example/>' '## Behaviors' >> spec.md ;;
             setext-fence) printf '%s\n' '-' '  ```' $'##\tBehaviors' '  ```' >> spec.md ;;
             mixed-endings) printf 'Example\r```markdown\n##\tBehaviors\n```\r\n' >> spec.md ;;
             assessment-failure)
@@ -998,6 +1001,11 @@ for maturity_case in "${maturity_cases[@]}"; do
                 ;;
             draft-raw-html-blank)
                 printf '%s\n' '<div>' '```markdown' '</div>' '' '## Behaviors' 'Store the event.' >> spec.md
+                ;;
+            draft-literal-*)
+                literal_tag="${maturity_case#draft-literal-}"
+                [[ "$literal_tag" != "script" ]] || literal_tag="ScRiPt"
+                printf '\n<%s/>\n## Behaviors\nStore the event.\n' "$literal_tag" >> spec.md
                 ;;
             draft-cr)
                 printf '## Purpose\rRecord the event.\r## Behaviors\rStore the event.\r' > spec.md
