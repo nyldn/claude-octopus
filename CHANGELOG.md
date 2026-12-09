@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [11.33.1] - 2026-12-09
+
 ### Fixed
 
 - Factory verifies that the saved session belongs to the current run before
