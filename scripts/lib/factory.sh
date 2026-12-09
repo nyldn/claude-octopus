@@ -390,6 +390,13 @@ factory_run() {
         return 1
     fi
 
+    # Specification quality scoring can make the first provider request.
+    if [[ "$ci_mode" != "true" ]] &&
+        ! OCTOPUS_MODEL_READ_ONLY=true display_workflow_cost_estimate "factory" 8 6 4000; then
+        log WARN "Factory cancelled at the cost approval prompt"
+        return 1
+    fi
+
     # ── Phase 1b: NQS Quality Score (E25) ────────────────────────────────
     echo -e "${YELLOW}[1b/7]${NC} Scoring spec quality (NQS)..."
     local nqs_result nqs_score nqs_verdict
@@ -409,11 +416,6 @@ factory_run() {
         echo -e "${YELLOW}  ⚠ NQS Score: ${nqs_score}/100 (proceeding with caution)${NC}"
     else
         echo -e "${GREEN}  ✓${NC} NQS Score: ${nqs_score}/100"
-    fi
-
-    # Cost estimate and approval gate
-    if [[ "$ci_mode" != "true" ]]; then
-        display_workflow_cost_estimate "factory" 8 6 4000 2>/dev/null || true
     fi
 
     # ── Phase 2: Generate scenarios ──────────────────────────────────────
