@@ -321,6 +321,7 @@ if (
     bridge_init_ledger() { :; }
     execute_workflow_phase() {
         printf '%s\n' "$2" >> "$phase_log"
+        [[ "$2" != "${fail_phase:-}" ]] || return 1
         printf '%s\n' "$RESULTS_DIR/$2-synthesis.md"
     }
     invalid_input=$(octo_protect_json_contract 'Inert evidence') || exit 1
@@ -332,7 +333,15 @@ if (
     embrace_full_workflow 'Corrected specification' > "$TEST_TMP_DIR/factory-retry" 2>&1 <<< y || exit 1
     [[ "$(cat "$phase_log")" == $'probe\ngrasp\ntangle\nink' ]] &&
         jq -e '.status == "completed" and .prompt == "Corrected specification" and .phases == {}' "$SESSION_FILE" >/dev/null &&
-        grep -Fq 'Runtime: YAML' "$TEST_TMP_DIR/factory-retry"
+        grep -Fq 'Runtime: YAML' "$TEST_TMP_DIR/factory-retry" || exit 1
+
+    RESUME_SESSION=false fail_phase=tangle
+    embrace_full_workflow 'Factory with a failed Tangle' > "$TEST_TMP_DIR/factory-tangle-failed" 2>&1 && exit 1
+    jq -e '.phases.tangle.status == "failed"' "$SESSION_FILE" >/dev/null || exit 1
+    RESUME_SESSION=true
+    embrace_full_workflow 'Factory with a failed Tangle' > "$TEST_TMP_DIR/factory-tangle-resume" 2>&1 <<< y && exit 1
+    jq -e '.current_phase == "tangle" and .phase_status == "failed"' "$HOME/.claude-octopus/session.json" >/dev/null || exit 1
+    grep -Fq 'inspect the checkout and rerun Embrace without --resume' "$TEST_TMP_DIR/factory-tangle-resume"
 ); then
     test_pass
 else

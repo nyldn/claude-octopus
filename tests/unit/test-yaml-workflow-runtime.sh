@@ -35,6 +35,7 @@ log() { :; }
 
 # shellcheck source=/dev/null
 source "$YAML_LIB"
+source "$PROJECT_ROOT/scripts/lib/result-file.sh"
 source "$PROJECT_ROOT/scripts/lib/factory-spec.sh"
 
 # Force the awk fallback paths even when yq is installed on the host: the
@@ -662,7 +663,7 @@ for factory_case in initial remediation ordinary reserved-initial reserved-remed
         sleep() { :; }
         spawn_agent_capture_pid() {
             printf '%s\n' "$2" > "$TEST_TMP_DIR/prompt-$3.txt"
-            printf 'output of %s for %s\n' "$1" "$3" > "$RESULTS_DIR/$1-$3.md"
+            printf 'output of %s for %s\n## Status: SUCCESS\n' "$1" "$3" > "$RESULTS_DIR/$1-$3.md"
             if [[ "$factory_case" == literal-sibling && "$5" == tangle ]]; then
                 printf '%s\n' "$2" >> "$RESULTS_DIR/$1-$3.md"
             fi
@@ -734,7 +735,7 @@ for launch_outcome in refused unknown probe-refused; do
                 return 1
             fi
             printf '%s\n' "$2" > "$TEST_TMP_DIR/prompt-$task_id.txt"
-            printf 'output of %s\n' "$1" > "$RESULTS_DIR/$1-$task_id.md"
+            printf 'output of %s\n## Status: SUCCESS\n' "$1" > "$RESULTS_DIR/$1-$task_id.md"
             printf '0\n' > "$WORKSPACE_DIR/.octo/agents/$task_id.done"
             printf '99999999\n'
         }
@@ -758,7 +759,7 @@ for launch_outcome in refused unknown probe-refused; do
     fi
 done
 
-for gate_case in advisory-only failed-implementer tampered-implementer one-implementer ink-refused; do
+for gate_case in advisory-only failed-implementer empty-success-exit tampered-implementer one-implementer ink-refused; do
     test_case "YAML gate requires completed work beyond advisory results ($gate_case)"
     if (
         export "OPENAI_API_KEY=test-key" "ANTIGRAVITY_API_KEY=test-key"
@@ -768,17 +769,25 @@ for gate_case in advisory-only failed-implementer tampered-implementer one-imple
             [[ "$gate_case" != tampered-implementer || "${1##*/}" != claude-sonnet-* ]]
         }
         spawn_agent_capture_pid() {
-            local exit_code=0
+            local exit_code=0 launcher_status=SUCCESS
             case "$gate_case:$1" in
                 advisory-only:codex|advisory-only:claude-sonnet|ink-refused:agy|one-implementer:codex|failed-implementer:codex|tampered-implementer:codex)
                     return 75 ;;
                 failed-implementer:claude-sonnet) exit_code=1 ;;
+                empty-success-exit:claude-sonnet) launcher_status='FAILED (Empty output)' ;;
             esac
-            printf '%s\n' 'Inert provider output' > "$RESULTS_DIR/$1-$3.md"
+            printf '# Inert result transcript\n## Status: %s\n' "$launcher_status" > "$RESULTS_DIR/$1-$3.md"
             printf '%s\n' "$exit_code" > "$WORKSPACE_DIR/.octo/agents/$3.done"
             printf '%s\n' 99999999
         }
         phase=tangle
+        if [[ "$gate_case" == empty-success-exit ]]; then
+            unset OPENAI_API_KEY ANTIGRAVITY_API_KEY
+            command() {
+                if [[ "$1" == "-v" && "$2" =~ ^(yq|codex|agy)$ ]]; then return 1; fi
+                builtin command "$@"
+            }
+        fi
         if [[ "$gate_case" == ink-refused ]]; then
             OCTOPUS_FACTORY_MODE=false
             phase=ink

@@ -587,7 +587,7 @@ $previous_output"
     # completed_tasks from the ledger, but nothing ever marked tasks complete,
     # so every gate evaluated as 0/N and "did not pass" on every phase.
     local done_dir="${WORKSPACE_DIR:-${HOME}/.claude-octopus}/.octo/agents"
-    local _task_id _agent_exit task_idx implementation_result
+    local _task_id _agent_exit task_idx implementation_result launcher_status
     local implementation_completed=false
     if [[ ${#spawned_tasks[@]} -gt 0 ]]; then
         for task_idx in "${!spawned_tasks[@]}"; do
@@ -602,7 +602,9 @@ $previous_output"
                         claude) implementation_result="$RESULTS_DIR/claude-sonnet-${_task_id}.md" ;;
                         *) continue ;;
                     esac
-                    if [[ -s "$implementation_result" ]] && verify_result_integrity "$implementation_result"; then
+                    if [[ -s "$implementation_result" ]] && verify_result_integrity "$implementation_result" &&
+                        launcher_status=$(octo_result_launcher_status "$implementation_result") &&
+                        [[ "$launcher_status" == "## Status: SUCCESS"* ]]; then
                         implementation_completed=true
                     fi
                 fi

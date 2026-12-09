@@ -7252,7 +7252,7 @@ ${obs_ctx}"
         echo ""
 
         _write_embrace_session_state "$phase" "failed"
-        save_session_checkpoint "$phase" "failed" "$output"
+        save_session_checkpoint "$phase" "failed" "$output" "" "${4:-}"
         handle_autonomy_checkpoint "$phase" "failed"
         _cleanup_embrace_exports
         return 1
@@ -7277,7 +7277,16 @@ ${obs_ctx}"
             resume_from=""
             init_session "embrace" "$prompt"
             ;;
-        *) log INFO "Resuming from phase: $resume_from" ;;
+        *)
+            if get_phase_checkpoint "$resume_from" |
+                jq -e '.runtime == "yaml" and .status == "failed"' >/dev/null; then
+                printf '%s\n' "YAML stopped at $resume_from. Please inspect the checkout and rerun Embrace without --resume." >&2
+                _write_embrace_session_state "$resume_from" "failed"
+                _cleanup_embrace_exports
+                return 1
+            fi
+            log INFO "Resuming from phase: $resume_from"
+            ;;
     esac
 
     # Cost transparency (v7.18.0 - P0.0)
@@ -7362,7 +7371,7 @@ ${obs_ctx}"
             if [[ "$_failed_phase" == tangle && "${OCTOPUS_FACTORY_MODE:-false}" == true ]]; then
                 failure_reason="Factory implementation failed. Providers that already ran may have changed files. Inspect the checkout and saved results before retrying."
             fi
-            _abort_embrace_phase "${_failed_phase:-unknown}" "$failure_reason" "$yaml_result"
+            _abort_embrace_phase "${_failed_phase:-unknown}" "$failure_reason" "$yaml_result" yaml
             return 1
         fi
 
