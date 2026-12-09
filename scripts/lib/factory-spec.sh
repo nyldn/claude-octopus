@@ -91,7 +91,7 @@ _factory_spec_target_field() {
     function atx_level(text,    level) {
         if (!match(text, /^#+/)) return 0
         level = RLENGTH
-        if (level > 6 || substr(text, level + 1) !~ /^([[:blank:]]|$)/) return 0
+        if (level > 6 || substr(text, level + 1, 1) !~ /^[[:blank:]]?$/) return 0
         return level
     }
     function opening_fence(text,    marker) {
@@ -99,6 +99,67 @@ _factory_spec_target_field() {
         marker = substr(text, 1, RLENGTH)
         if (substr(marker, 1, 1) == "`" && index(substr(text, RLENGTH + 1), "`")) return ""
         return marker
+    }
+    function read_target(text,    label, value, opens_bold, closes_bold) {
+        if (!match(tolower(text), /^([*][*])?satisfaction[[:blank:]]+target([*][*])?([[:blank:]]*:|[[:blank:]]+)/)) return
+        label = substr(text, 1, RLENGTH)
+        value = substr(text, RLENGTH + 1)
+        opens_bold = label ~ /^[*][*]/
+        closes_bold = label ~ /[*][*][[:blank:]]*(:|[[:blank:]])$/
+        # Both **Satisfaction Target**: and **Satisfaction Target:** are supported.
+        if (opens_bold && !closes_bold && label ~ /:$/ && sub(/^[*][*]/, "", value))
+            closes_bold = 1
+        sub(/^[[:space:]]+/, "", value)
+        sub(/[[:space:]]+$/, "", value)
+        # Keep the full value of numeric-looking legacy declarations.
+        if (label !~ /:/ && value !~ /^([-+]?([0-9]|[.][0-9])|[.]+$)/) return
+        if (opens_bold != closes_bold) value = ""
+        if (section && selected == "") selected = ":" value
+        if (!section && legacy == "") legacy = ":" value
+    }
+    function flush_paragraph(    count, i, pos, text, start, escapes, char, run, width,
+                                  after, lengths, lines, escaped, closing, nearest, through) {
+        # Code spans can cross lines within a paragraph. Pair equal-length runs
+        # before reading targets so an unmatched opener remains ordinary text.
+        for (i = 1; i <= paragraph_lines; i++) {
+            text = paragraph_text[i]
+            escapes = 0
+            for (pos = 1; pos <= length(text); pos++) {
+                char = substr(text, pos, 1)
+                if (char == "\\") {
+                    escapes++
+                    continue
+                }
+                if (char == "`") {
+                    start = pos++
+                    while (substr(text, pos, 1) == "`") pos++
+                    lengths[++count] = pos - start
+                    lines[count] = i
+                    escaped[count] = escapes % 2
+                    pos--
+                }
+                escapes = 0
+            }
+        }
+        # A backslash can escape an opening tick but has no effect inside code.
+        for (run = count; run > 0; run--) {
+            width = lengths[run] - escaped[run]
+            closing[run] = width ? nearest[width] : 0
+            nearest[lengths[run]] = run
+        }
+        run = 1
+        for (i = 1; i <= paragraph_lines; i++) {
+            if (i > through) read_target(paragraph_text[i])
+            while (run <= count && lines[run] == i) {
+                after = closing[run]
+                if (after) {
+                    through = lines[after]
+                    run = after + 1
+                } else run++
+            }
+            delete paragraph_text[i]
+        }
+        paragraph_lines = 0
     }
     {
         sub(/\r$/, "")
@@ -125,15 +186,19 @@ _factory_spec_target_field() {
         }
         next
     }
-    line == "" { paragraph = 0; next }
+    line == "" { flush_paragraph(); paragraph = 0; next }
     {
-        if (paragraph && paragraph_indent != list_indent) { paragraph = 0 }
+        if (paragraph && paragraph_indent != list_indent) {
+            flush_paragraph()
+            paragraph = 0
+        }
         continuation = (indent - list_indent >= 4)
         if (continuation && !paragraph) { next }
         item = line
     }
     !continuation {
         if (paragraph && line ~ /^(-+|=+)[[:blank:]]*$/) {
+            flush_paragraph()
             setext_level = substr(line, 1, 1) == "=" ? 1 : 2
             if (list_indent == 0 && section >= setext_level) { section = 0 }
             paragraph = 0
@@ -144,13 +209,14 @@ _factory_spec_target_field() {
         while (1) {
             compact = item
             gsub(/[[:blank:]]/, "", compact)
-            if (compact ~ /^(---+|[*][*][*]+|___+)$/) { next }
+            if (compact ~ /^(---+|[*][*][*]+|___+)$/) { flush_paragraph(); next }
             if (item ~ /^([-+*]|[0-9]+[.)])[[:blank:]]*$/) {
                 sub(/[[:blank:]]+$/, "", item)
                 item = item " "
                 blank_item = 1
             }
             if (!match(item, /^([-+*]|[0-9]+[.)])[[:blank:]]+/)) { break }
+            flush_paragraph()
             prefix = substr(item, 1, RLENGTH)
             item = substr(item, RLENGTH + 1)
             match(prefix, /^[^[:blank:]]+/)
@@ -166,11 +232,13 @@ _factory_spec_target_field() {
         }
         fence = opening_fence(item)
         if (fence != "") {
+            flush_paragraph()
             fence_indent = list_indent
             next
         }
     }
     !continuation && list_indent == 0 && (heading_level = atx_level(line)) {
+        flush_paragraph()
         heading = tolower(substr(line, heading_level + 1))
         sub(/^[[:blank:]]+/, "", heading)
         sub(/[[:blank:]]+#+[[:space:]]*$/, "", heading)
@@ -186,35 +254,25 @@ _factory_spec_target_field() {
     !continuation {
         item_heading = atx_level(item)
         if (item_heading) {
+            flush_paragraph()
             item = substr(item, item_heading + 1)
             sub(/^[[:blank:]]+/, "", item)
             sub(/[[:blank:]]+#+[[:space:]]*$/, "", item)
+            read_target(item)
         } else if (item != "" && item !~ /^(>|<|\[[^]]+\]:)/) {
             paragraph = 1
             paragraph_indent = list_indent
+        } else {
+            flush_paragraph()
         }
     }
-    match(tolower(item), /^([*][*])?satisfaction[[:blank:]]+target([*][*])?([[:blank:]]*:|[[:blank:]]+)/) {
-        label = substr(item, 1, RLENGTH)
-        value = substr(item, RLENGTH + 1)
-        # A bold label can close immediately after the colon.
-        if (label ~ /^[*][*][^*]+:$/) { sub(/^[*][*]/, "", value) }
-        sub(/^[[:space:]]+/, "", value)
-        sub(/[[:space:]]+$/, "", value)
-        # Legacy labels without a colon count as declarations when their
-        # value looks numeric. Pass the whole value to numeric validation.
-        if (label !~ /:/ && value !~ /^([-+]?([0-9]|[.][0-9])|[.]+$)/) {
-            next
-        }
-        if (section) {
-            print ":" value
-            exit
-        }
-        if (legacy == "") {
-            legacy = ":" value
-        }
+    paragraph { paragraph_text[++paragraph_lines] = item }
+    selected != "" { exit }
+    END {
+        flush_paragraph()
+        if (selected != "") print selected
+        else if (!has_acceptance) print legacy
     }
-    END { if (!has_acceptance) print legacy }
     ' "$1"
 }
 

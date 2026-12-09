@@ -136,7 +136,7 @@ for obstruction in spec.md session.json; do
 done
 
 
-for target_case in generated-markdown bold-label-colon integer invalid-negative invalid-tail empty overridden fenced-example indented-code nested-fence stacked-list-fence stacked-list-target bare-list-target bare-ordered-list-target empty-list-then-code padded-list-code thematic-break-code nested-thematic-break-code inline-backticks parent-list-target crlf-parent-list-target tab-list-target tab-indented-code paragraph-target list-paragraph-target code-after-paragraph code-after-heading heading-target nested-heading-target text-with-hashes acceptance-field list-inline-peer list-continued-peer closed-section setext-peer setext-level-one list-setext-peer unmatched-value-marker legacy-field legacy-no-colon legacy-malformed-number legacy-prose; do
+for target_case in generated-markdown bold-label-colon integer invalid-negative invalid-tail empty overridden fenced-example indented-code nested-fence stacked-list-fence stacked-list-target bare-list-target bare-ordered-list-target empty-list-then-code padded-list-code thematic-break-code nested-thematic-break-code inline-backticks multiline-inline-code different-tick-length unmatched-tick escaped-tick blank-breaks-span heading-breaks-span parent-list-target crlf-parent-list-target tab-list-target tab-indented-code paragraph-target list-paragraph-target code-after-paragraph code-after-heading heading-target nested-heading-target text-with-hashes acceptance-field list-inline-peer list-continued-peer closed-section setext-peer setext-level-one list-setext-peer unmatched-value-marker unmatched-opening-label unmatched-closing-label legacy-field legacy-no-colon legacy-malformed-number legacy-prose; do
     test_case "Factory parses the specification's satisfaction target ($target_case)"
     if (
         spec="$TEST_TMP_DIR/target-$target_case.md"
@@ -189,6 +189,24 @@ for target_case in generated-markdown bold-label-colon integer invalid-negative 
             inline-backticks)
                 before='```example```'
                 field='Satisfaction Target: 0.97'
+                ;;
+            multiline-inline-code)
+                field=$'An example is `\nSatisfaction Target: 0.20\n` in this paragraph.\n\nSatisfaction Target: 0.97'
+                ;;
+            different-tick-length)
+                field=$'An example is ``with ` inside\nSatisfaction Target: 0.20\n`` in this paragraph.\nSatisfaction Target: 0.97'
+                ;;
+            unmatched-tick)
+                field=$'An unmatched ` is text.\nSatisfaction Target: 0.97'
+                ;;
+            escaped-tick)
+                field=$'An escaped \\` is text.\nSatisfaction Target: 0.97\n` is unmatched.'
+                ;;
+            blank-breaks-span)
+                field=$'An unmatched ` is text.\n\nSatisfaction Target: 0.97\n` is unmatched.'
+                ;;
+            heading-breaks-span)
+                field=$'An unmatched ` is text.\n### Thresholds\nSatisfaction Target: 0.97\n` is unmatched.'
                 ;;
             parent-list-target|crlf-parent-list-target)
                 field=$'- Acceptance criteria:\n  - Record the audit log.\n\n  Target policy\n\n    Satisfaction Target: 0.97'
@@ -248,6 +266,12 @@ for target_case in generated-markdown bold-label-colon integer invalid-negative 
                 ;;
             unmatched-value-marker)
                 field='Satisfaction Target:** 0.20'; expected=invalid
+                ;;
+            unmatched-opening-label)
+                field='**Satisfaction Target: 0.97'; expected=invalid
+                ;;
+            unmatched-closing-label)
+                field='Satisfaction Target**: 0.97'; expected=invalid
                 ;;
             legacy-field)
                 acceptance=''
