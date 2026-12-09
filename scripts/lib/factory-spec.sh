@@ -17,26 +17,42 @@ assess_spec_maturity() {
         return 0
     fi
 
-    local spec_content
-    spec_content=$(<"$spec_path")
+    local spec_content section_flags
+    spec_content=$(<"$spec_path") || return 1
 
-    # Count NLSpec template sections
-    local has_purpose=0 has_actors=0 has_behaviors=0
-    local has_constraints=0 has_dependencies=0 has_acceptance=0
-
-    shopt -s nocasematch
-    [[ "$spec_content" == *"## Purpose"* ]] && has_purpose=1
-    [[ "$spec_content" == *"## Actors"* ]] && has_actors=1
-    [[ "$spec_content" == *"## Behaviors"* ]] && has_behaviors=1
-    [[ "$spec_content" == *"## Constraints"* ]] && has_constraints=1
-    [[ "$spec_content" == *"## Dependencies"* ]] && has_dependencies=1
-    [[ "$spec_content" == *"## Acceptance"* ]] && has_acceptance=1
+    # Count level-two NLSpec sections outside example fences and indented code.
+    section_flags=$(printf '%s\n' "$spec_content" | awk '
+        {
+            sub(/\r$/, "")
+            sub(/^ ? ? ?/, "")
+            if (match($0, /^(```+|~~~+)/)) {
+                marker = substr($0, 1, RLENGTH)
+                rest = substr($0, RLENGTH + 1)
+                if (fence != "") {
+                    if (index(marker, fence) == 1 && rest ~ /^[[:blank:]]*$/) fence = ""
+                } else if (substr(marker, 1, 1) == "~" || !index(rest, "`")) {
+                    fence = marker
+                }
+                next
+            }
+            if (fence == "" && sub(/^##[[:blank:]]+/, "")) {
+                split(tolower($0), heading, /[[:blank:]:]+/)
+                sections[heading[1]] = 1
+            }
+        }
+        END {
+            printf "%d %d %d %d %d %d\n", sections["purpose"], sections["actors"], sections["behaviors"],
+                sections["constraints"], sections["dependencies"], sections["acceptance"]
+        }') || return 1
+    local has_purpose has_actors has_behaviors has_constraints has_dependencies has_acceptance
+    read -r has_purpose has_actors has_behaviors has_constraints has_dependencies has_acceptance <<< "$section_flags"
 
     local sections=$((has_purpose + has_actors + has_behaviors + has_constraints + has_dependencies + has_acceptance))
 
     # Quality markers (edge cases, preconditions, postconditions)
     local has_edge_cases=0 has_preconditions=0 has_postconditions=0
     local _re_edge='edge.case|exception|error.handling'
+    shopt -s nocasematch
     [[ "$spec_content" =~ $_re_edge ]] && has_edge_cases=1
     [[ "$spec_content" == *"precondition"* ]] && has_preconditions=1
     [[ "$spec_content" == *"postcondition"* ]] && has_postconditions=1

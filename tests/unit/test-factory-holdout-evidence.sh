@@ -894,6 +894,45 @@ for scoring_case in primary fallback oversize reserved-marker marker-lookalike; 
     ); then test_pass; else test_fail "satisfaction scoring omitted a constraint or sent a truncated prompt"; fi
 done
 
+for maturity_case in prose nested-heading fenced-example indented-code assessment-failure draft; do
+    test_case "Factory admits only real specification sections for maturity ($maturity_case)"
+    if (
+        source "$PROJECT_ROOT/scripts/lib/factory-spec.sh"
+        mkdir -p "$TEST_TMP_DIR/maturity-$maturity_case" && cd "$TEST_TMP_DIR/maturity-$maturity_case" || exit 1
+        printf '## Purpose\nRecord each audit event.\n' > spec.md
+        case "$maturity_case" in
+            prose) printf 'The example mentions ## Actors and ## Behaviors.\n' >> spec.md ;;
+            nested-heading) printf '### Behaviors\nDescribe the example.\n' >> spec.md ;;
+            fenced-example)
+                printf '%s\n' '````markdown' '```' '## Actors' '````' \
+                    '~~~markdown' '## Behaviors' '~~~' >> spec.md
+                ;;
+            indented-code) printf '\n    ## Behaviors\n' >> spec.md ;;
+            assessment-failure)
+                printf '## Behaviors\nStore the event.\n' >> spec.md
+                awk() { return 42; }
+                ;;
+            draft) printf '\n   ## bEhAvIoRs ###\r\nStore the event.\n' >> spec.md ;;
+        esac
+        _BOX_TOP='' _BOX_MID='' _BOX_BOT='' MAGENTA='' CYAN=''
+        OCTOPUS_FACTORY_SATISFACTION_TARGET=''
+        run_agent_sync() { touch provider-called; return 42; }
+        status=0
+        factory_run spec.md 0.20 0 true > output 2>&1 || status=$?
+        [[ "$status" == 1 ]] || exit 1
+        if [[ "$maturity_case" == draft ]]; then
+            [[ -e provider-called ]] &&
+                jq -e '.maturity.level == "Draft" and .maturity.sections == 2' \
+                    .octo/factory/*/session.json >/dev/null
+        elif [[ "$maturity_case" == assessment-failure ]]; then
+            [[ ! -e provider-called && ! -d .octo/factory ]] &&
+                grep -Fq 'Could not assess Factory specification maturity' output
+        else
+            [[ ! -e provider-called ]] && grep -Fq 'Spec maturity too low: Skeleton (1/6 sections)' output
+        fi
+    ); then test_pass; else test_fail "Factory maturity or dispatch was incorrect for $maturity_case"; fi
+done
+
 test_case "Factory rejects a reserved marker before contacting a provider"
 if (
     source "$PROJECT_ROOT/scripts/lib/factory-spec.sh"
