@@ -687,6 +687,50 @@ $previous_output"
     [[ "$gate_passed" == "true" ]]
 }
 
+# Publish a phase update without replacing the existing resume checkpoints.
+_yaml_write_phase_state() {
+    local session_path="$1" phase="$2" phase_status="$3" completed="$4"
+    local session_tmp
+    session_tmp=$(mktemp "${session_path}.tmp.XXXXXX") || return 1
+    if jq -es --arg phase "$phase" --arg status "$phase_status" \
+        --argjson completed "$completed" '
+        if length != 1 or (.[0] | type) != "object" then error("invalid session state")
+        else .[0] end |
+        .current_phase = $phase | .phase_status = $status |
+        .phase_runtime = "yaml" | .completed_phases = $completed |
+        if $status == "failed" then .quality_gates = {passed: false, failed: true}
+        else . end
+    ' "$session_path" > "$session_tmp" && mv "$session_tmp" "$session_path"; then
+        return 0
+    fi
+    rm -f "$session_tmp"
+    return 1
+}
+
+_yaml_record_phase_state() {
+    local phase="$1" phase_status="$2" completed="$3"
+    local checkpoint_path="${SESSION_FILE:-}" hook_path="${HOME}/.claude-octopus/session.json"
+    local shares_checkpoint=false
+
+    command -v jq &>/dev/null || return 0
+    if [[ -f "$checkpoint_path" ]]; then
+        if [[ "$checkpoint_path" -ef "$hook_path" ]]; then
+            shares_checkpoint=true
+        fi
+        # A recorded phase start is needed before dispatch so --resume can
+        # recognize interrupted work in a separate workspace.
+        if ! _yaml_write_phase_state "$checkpoint_path" "$phase" "$phase_status" "$completed"; then
+            log ERROR "YAML Runtime: Could not record $phase as $phase_status in the session checkpoint"
+            return 1
+        fi
+    fi
+    if [[ "$shares_checkpoint" == false && -f "$hook_path" ]]; then
+        _yaml_write_phase_state "$hook_path" "$phase" "$phase_status" "$completed" 2>/dev/null ||
+            log WARN "YAML Runtime: Could not update phase state for hooks"
+    fi
+    return 0
+}
+
 # Top-level YAML workflow runner
 # Loads a workflow YAML file and executes all phases in sequence
 run_yaml_workflow() {
@@ -745,19 +789,7 @@ run_yaml_workflow() {
         export OCTOPUS_WORKFLOW_PHASE="$phase_name"
         export OCTOPUS_COMPLETED_PHASES=$((phase_num - 1))
 
-        # Update session.json for hooks
-        local session_dir="${HOME}/.claude-octopus"
-        if command -v jq &>/dev/null && [[ -f "$session_dir/session.json" ]]; then
-            local phase_start_tmp=""
-            if phase_start_tmp=$(mktemp "$session_dir/session.json.tmp.XXXXXX"); then
-                jq --arg phase "$phase_name" --arg status "running" \
-               --argjson completed "$((phase_num - 1))" \
-               '.current_phase = $phase | .phase_status = $status | .phase_runtime = "yaml" |
-                .completed_phases = $completed' \
-               "$session_dir/session.json" > "$phase_start_tmp" \
-               && mv "$phase_start_tmp" "$session_dir/session.json" 2>/dev/null || rm -f "$phase_start_tmp"
-            fi
-        fi
+        _yaml_record_phase_state "$phase_name" running "$((phase_num - 1))" || return 1
 
         # Read previous phase output if available
         if [[ -n "$previous_output" && -f "$previous_output" ]]; then
@@ -776,32 +808,13 @@ run_yaml_workflow() {
         fi
         if ! phase_result=$(execute_workflow_phase "$yaml_file" "$phase_name" "$phase_prompt" "$prev_content" "$task_group"); then
             log "ERROR" "YAML Runtime: Halting workflow '$workflow_name' — phase '$phase_name' failed its quality gate"
-            if command -v jq &>/dev/null && [[ -f "$session_dir/session.json" ]]; then
-                local phase_failed_tmp=""
-                if phase_failed_tmp=$(mktemp "$session_dir/session.json.tmp.XXXXXX"); then
-                    jq --arg phase "$phase_name" --arg status "failed" \
-                   '.current_phase = $phase | .phase_status = $status |
-                    .quality_gates = {passed: false, failed: true}' \
-                   "$session_dir/session.json" > "$phase_failed_tmp" \
-                   && mv "$phase_failed_tmp" "$session_dir/session.json" 2>/dev/null || rm -f "$phase_failed_tmp"
-                fi
-            fi
+            _yaml_record_phase_state "$phase_name" failed "$((phase_num - 1))" || true
             return 1
         fi
 
         previous_output="$phase_result"
 
-        # Update session state
-        if command -v jq &>/dev/null && [[ -f "$session_dir/session.json" ]]; then
-            local phase_complete_tmp=""
-            if phase_complete_tmp=$(mktemp "$session_dir/session.json.tmp.XXXXXX"); then
-                jq --arg phase "$phase_name" --arg status "completed" \
-               --argjson completed "$phase_num" \
-               '.current_phase = $phase | .phase_status = $status | .completed_phases = $completed' \
-               "$session_dir/session.json" > "$phase_complete_tmp" \
-               && mv "$phase_complete_tmp" "$session_dir/session.json" 2>/dev/null || rm -f "$phase_complete_tmp"
-            fi
-        fi
+        _yaml_record_phase_state "$phase_name" completed "$phase_num" || return 1
 
         # Handle autonomy checkpoint
         handle_autonomy_checkpoint "$phase_name" "completed" 2>/dev/null || true

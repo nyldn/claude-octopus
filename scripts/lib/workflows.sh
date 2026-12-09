@@ -7384,8 +7384,13 @@ ${obs_ctx}"
             # phase exports cannot reach this scope. It records the failed
             # phase in session.json before returning — read it from there.
             local _failed_phase=""
-            if command -v jq &>/dev/null && [[ -f "${HOME}/.claude-octopus/session.json" ]]; then
-                _failed_phase=$(jq -r '.current_phase // empty' "${HOME}/.claude-octopus/session.json" 2>/dev/null)
+            if command -v jq &>/dev/null; then
+                if [[ -f "${SESSION_FILE:-}" ]]; then
+                    _failed_phase=$(jq -r 'select(.phase_runtime == "yaml") | .current_phase // empty' "$SESSION_FILE" 2>/dev/null)
+                fi
+                if [[ -z "$_failed_phase" && -f "${HOME}/.claude-octopus/session.json" ]]; then
+                    _failed_phase=$(jq -r '.current_phase // empty' "${HOME}/.claude-octopus/session.json" 2>/dev/null)
+                fi
             fi
             local failure_reason="YAML runtime failed"
             if [[ "$_failed_phase" == tangle && "${OCTOPUS_FACTORY_MODE:-false}" == true ]]; then

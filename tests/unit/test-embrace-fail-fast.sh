@@ -307,7 +307,7 @@ else
 fi
 
 for session_layout in separate shared; do
-    test_case "Factory restarts before dispatch and preserves failed YAML checkpoints ($session_layout)"
+    test_case "Factory restarts before dispatch and preserves failed or interrupted YAML checkpoints ($session_layout)"
     if (
         source "$PROJECT_ROOT/scripts/lib/session.sh"
         source "$PROJECT_ROOT/scripts/lib/yaml-workflow.sh"
@@ -328,6 +328,10 @@ for session_layout in separate shared; do
         bridge_init_ledger() { :; }
         execute_workflow_phase() {
             printf '%s\n' "$2" >> "$phase_log"
+            if [[ "$2" == tangle && "${inspect_phase_start:-false}" == true ]]; then
+                jq -e '.current_phase == "tangle" and .phase_status == "running" and
+                    .phase_runtime == "yaml" and .completed_phases == 2' "$SESSION_FILE" > "$observed_start"
+            fi
             [[ "$2" != "${fail_phase:-}" ]] || return 1
             printf '%s\n' "$RESULTS_DIR/$2-synthesis.md"
         }
@@ -356,20 +360,24 @@ for session_layout in separate shared; do
             jq -e '.status == "in_progress" and .phases.tangle.runtime == "yaml"' "$SESSION_FILE" >/dev/null || exit 1
         done
         jq -e '.current_phase == "tangle" and .phase_status == "failed"' "$HOME/.claude-octopus/session.json" >/dev/null || exit 1
-        if [[ "$session_layout" == shared ]]; then
-            # Simulate the caller stopping after YAML publishes a failed phase,
-            # before the caller can write the recovery checkpoint.
-            init_session embrace 'Interrupted Factory run' || exit 1
-            run_yaml_workflow embrace 'Interrupted Factory run' interrupted-yaml >/dev/null 2>&1 && exit 1
-            jq -e '.current_phase == "tangle" and .phase_status == "failed" and .phases == {}' \
+        # Stop before Embrace writes its final failure checkpoint, leaving only
+        # phase state from the YAML runner. The prior Grasp checkpoint stays intact.
+        init_session embrace 'Interrupted Factory run' || exit 1
+        save_session_checkpoint grasp completed "$RESULTS_DIR/grasp-synthesis.md" || exit 1
+        inspect_phase_start=true
+        observed_start="$TEST_TMP_DIR/phase-start-$session_layout"
+        run_yaml_workflow embrace 'Interrupted Factory run' interrupted-yaml >/dev/null 2>&1 && exit 1
+        [[ -s "$observed_start" ]] && jq -e '. == true' "$observed_start" >/dev/null || exit 1
+        jq -e '.current_phase == "tangle" and .phase_runtime == "yaml" and
+            .phase_status == "failed" and .phases.grasp.status == "completed"' \
+            "$SESSION_FILE" >/dev/null || exit 1
+        rm "$phase_log" || exit 1
+        embrace_full_workflow 'Interrupted Factory run' > "$TEST_TMP_DIR/factory-interrupted-resume" 2>&1 <<< y && exit 1
+        [[ ! -e "$phase_log" ]] &&
+            grep -Fq 'inspect the checkout and rerun /octo:factory --spec' "$TEST_TMP_DIR/factory-interrupted-resume" &&
+            jq -e '.current_phase == "tangle" and .phase_runtime == "yaml" and
+                .phase_status == "failed" and .phases.grasp.status == "completed"' \
                 "$SESSION_FILE" >/dev/null || exit 1
-            rm "$phase_log" || exit 1
-            embrace_full_workflow 'Interrupted Factory run' > "$TEST_TMP_DIR/factory-interrupted-resume" 2>&1 <<< y && exit 1
-            [[ ! -e "$phase_log" ]] &&
-                grep -Fq 'inspect the checkout and rerun /octo:factory --spec' "$TEST_TMP_DIR/factory-interrupted-resume" &&
-                jq -e '.current_phase == "tangle" and .phase_status == "failed" and .phases == {}' \
-                    "$SESSION_FILE" >/dev/null || exit 1
-        fi
         [[ -z "$PHASE_CALLS" ]]
     ); then
         test_pass
