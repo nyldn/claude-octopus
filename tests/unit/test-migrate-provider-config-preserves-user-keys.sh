@@ -64,7 +64,7 @@ else
 fi
 
 test_case "template defaults fill the keys the user did not set"
-if jq -e '.providers.codex.default == "gpt-5.6-sol" and .tiers.standard.claude == "default" and .overrides == {}' "$file" >/dev/null; then
+if jq -e '.providers.codex.default == "gpt-6.2-sol" and .tiers.standard.claude == "default" and .overrides == {}' "$file" >/dev/null; then
     test_pass
 else
     test_fail "template defaults missing: $(jq -c . "$file")"
@@ -79,7 +79,7 @@ after="$(cat "$file")"
 write_fixture legacy-v2 <<'JSON'
 {
   "version": "2.0",
-  "providers": {"codex": {"model": "gpt-5.6-terra"}, "claude": {"default": "claude-opus-5"}},
+  "providers": {"codex": {"model": "gpt-6.1-terra"}, "claude": {"default": "claude-opus-5"}},
   "routing": {
     "phases": {"review": "claude:opus"},
     "features": {"debate": ["claude", "codex"], "summarizer": ["codex"]},
@@ -94,7 +94,7 @@ file="$(fixture_file legacy-v2)"
 
 test_case "legacy codex.model still seeds codex.default"
 val="$(jq -r '.providers.codex.default' "$file")"
-[[ "$val" == "gpt-5.6-terra" ]] && test_pass || test_fail "expected gpt-5.6-terra, got: $val"
+[[ "$val" == "gpt-6.1-terra" ]] && test_pass || test_fail "expected gpt-6.1-terra, got: $val"
 
 test_case "user values win over template values at every depth"
 if jq -e '

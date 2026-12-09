@@ -417,8 +417,8 @@ Configure which AI models are used across Claude Octopus workflows.
 ```
 /octo:model-config                          # View current config
 /octo:model-config show phases              # Show per-phase routing table
-/octo:model-config codex gpt-5.6-sol        # Set frontier Codex model
-/octo:model-config codex gpt-5.6-terra      # Set balanced Codex model
+/octo:model-config codex gpt-6.2-sol        # Set frontier Codex model
+/octo:model-config codex gpt-6.1-terra      # Set balanced Codex model
 /octo:model-config agy default                 # Use Antigravity's service-selected model
 /octo:model-config providers                 # Show provider allowlist
 /octo:model-config disable codex --session   # Stop using Codex in this session
@@ -440,8 +440,8 @@ Configure which AI models are used across Claude Octopus workflows.
 | Mode | Codex | Claude | Antigravity | Best for |
 |------|-------|--------|-------------|----------|
 | `budget` | GPT-5.6 Luna | Haiku 4.5 | Fast service tier | High-volume, quick feedback |
-| `standard` | GPT-5.6 Sol | Sonnet 5.5 on Claude Code v2.1.284+, Sonnet 5 on v2.1.197+, otherwise Sonnet 4.6 | Service-selected default | Default — frontier coding/quality |
-| `premium` | GPT-5.6 Sol | Opus 5.5, with Opus 5 fallback | Service-selected default | Critical decisions and premium Claude judgment |
+| `standard` | GPT-6.2 Sol | Sonnet 5.5 on Claude Code v2.1.284+, Sonnet 5 on v2.1.197+, otherwise Sonnet 4.6 | Service-selected default | Default — frontier coding/quality |
+| `premium` | GPT-6.2 Sol | Opus 5.5, with Opus 5 fallback | Service-selected default | Critical decisions and premium Claude judgment |
 
 Quick toggles persist the selected mode in
 `~/.claude-octopus/config/providers.json`. Configure a provider target for any
@@ -450,7 +450,7 @@ An explicit `OCTOPUS_COST_MODE` environment variable still takes precedence.
 
 Fable 5.1 and GPT-6 Astra remain explicit-only. Assigning either to its
 provider's Premium tier enables one architecture or strategy escalation per
-run; it does not replace the tier's version-gated Opus default or GPT-5.6 Sol seats.
+run; it does not replace the tier's version-gated Opus default or GPT-6.2 Sol seats.
 Astra also requires Codex CLI v0.153.1 or newer. The configured
 `OCTOPUS_MAX_COST_USD` ceiling must cover a conservative projected list-price
 estimate for the prompt, or the dispatch stays on Sol. Budget and Standard tiers, phase routes, role
@@ -459,7 +459,7 @@ continue to reject these models.
 
 **Per-phase routing:** Different models can be configured for Discover, Define, Develop, and Deliver phases. Use `show phases` to view the current routing table.
 
-**Role-based defaults:** `architect`, `strategist`, and `security-reviewer` use Opus 5.5 on Claude Code v2.1.280+ and Opus 5 on v2.1.219+ (then 4.8/4.7/4.6 fallback); `code-reviewer` and `implementer` use GPT-5.6 Sol; `synthesizer` uses Sonnet 5.5 on Claude Code v2.1.284+, Sonnet 5 on v2.1.197+, and Sonnet 4.6 on older hosts. See [the routing strategy](MODEL-ROUTING-STRATEGY.md). Opt out with `OCTOPUS_LEGACY_ROLES=1`.
+**Role-based defaults:** `architect`, `strategist`, and `security-reviewer` use Opus 5.5 on Claude Code v2.1.280+ and Opus 5 on v2.1.219+ (then 4.8/4.7/4.6 fallback); `code-reviewer` and `implementer` use GPT-6.2 Sol; `synthesizer` uses Sonnet 5.5 on Claude Code v2.1.284+, Sonnet 5 on v2.1.197+, and Sonnet 4.6 on older hosts. See [the routing strategy](MODEL-ROUTING-STRATEGY.md). Opt out with `OCTOPUS_LEGACY_ROLES=1`.
 
 ---
 
@@ -1129,12 +1129,17 @@ scoring preserves that validated value, including zero.
 
 Satisfaction scoring requires one value from 0 to 1 for each dimension. Failed or
 empty evaluator calls try the existing fallback; missing, duplicate or malformed
-dimension scores stop completion without a score record. A remediation retry
-invalidates the previous attempt's score before changing or re-evaluating source.
+dimension scores stop completion without a score record. Factory compares the
+recorded weighted score with the target before assigning a verdict. A remediation
+retry invalidates the previous attempt's score before changing or re-evaluating source.
+Factory keeps the previous holdout response in `holdout-results-before-retry-N.md`.
+The current `holdout-results.md` appears once the retry returns an evaluation.
+If the previous holdout response is missing, unreadable, or blank, Factory
+stops before dispatching a retry and preserves the first attempt's score.
 
-Factory stops if it cannot save the final report or record the run as completed.
-If it saved the report before the state write failed, the report stays in the
-run folder.
+Factory requires the session record for the current run before writing its
+final report. If the report was saved and recording completion fails, the
+report stays in the run folder.
 
 **Cost:** ~20–30 agent calls (~$0.50–2.00). Requires confirmation before starting.
 

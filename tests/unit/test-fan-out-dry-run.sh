@@ -12,6 +12,8 @@ PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 source "$SCRIPT_DIR/../helpers/test-framework.sh"
 
 test_suite "fan-out dry-run"
+# The GPT-6.2 Sol default needs Codex CLI 0.171.0+; don't depend on an installed one.
+use_stub_codex_version 0.171.0
 
 # An isolated HOME keeps a developer's providers.json from changing the fan-out
 # participants. The workspace overrides are cleared too, because they take

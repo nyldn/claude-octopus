@@ -45,13 +45,16 @@ class Root:
 
     def __init__(self, path):
         self.path = os.path.abspath(path)
-        self.fd = os.open('/', os.O_RDONLY | os.O_DIRECTORY)
+        # Linux O_PATH crosses execute-only ancestors; the root itself stays readable.
+        flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+        search = getattr(os, "O_PATH", os.O_RDONLY) | os.O_DIRECTORY | os.O_NOFOLLOW
+        parts = [part for part in self.path.split('/') if part]
+        self.fd = os.open('/', search if parts else os.O_RDONLY | os.O_DIRECTORY)
         try:
-            for part in self.path.split('/'):
-                if part:
-                    child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=self.fd)
-                    os.close(self.fd)
-                    self.fd = child
+            for index, part in enumerate(parts):
+                child = os.open(part, flags if index == len(parts) - 1 else search, dir_fd=self.fd)
+                os.close(self.fd)
+                self.fd = child
         except BaseException:
             os.close(self.fd)
             raise
