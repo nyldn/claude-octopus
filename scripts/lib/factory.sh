@@ -503,8 +503,16 @@ Implement the specification above. Ensure all visible test scenarios pass."
     echo -e "${GREEN}  ✓${NC} Score: $composite -> $verdict"
 
     # ── Retry logic ──────────────────────────────────────────────────────
-    local retry_count=0
+    local retry_count=0 retry_spec
     while [[ "$verdict" == "FAIL" && $retry_count -lt $max_retries ]]; do
+        # Verify the archived input before retiring the previous attempt's evidence.
+        if [[ ! -f "$archived_spec" || ! -s "$archived_spec" ]] ||
+           ! retry_spec=$(<"$archived_spec") || [[ "$retry_spec" != "$spec_content" ]]; then
+            log ERROR "Cannot retry Factory with a missing or changed saved specification in $run_dir"
+            unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
+            return 1
+        fi
+
         retry_count=$((retry_count + 1))
         # The prior score cannot describe source or holdout evidence from a retry.
         rm -f -- "$run_dir/satisfaction-scores.json" || {

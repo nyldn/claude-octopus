@@ -1126,8 +1126,10 @@ scoring preserves that validated value, including zero.
 
 Satisfaction scoring requires one value from 0 to 1 for each dimension. Failed or
 empty evaluator calls try the existing fallback; missing, duplicate or malformed
-dimension scores stop completion without a score record. A remediation retry
-invalidates the previous attempt's score before changing or re-evaluating source.
+dimension scores stop completion without a score record. If the saved
+specification is missing or its contents changed, Factory stops before retrying
+and keeps the previous attempt's evidence. Otherwise, the retry invalidates
+the previous score before changing or re-evaluating source.
 Factory keeps the previous holdout response in `holdout-results-before-retry-N.md`.
 The current `holdout-results.md` appears once the retry returns an evaluation.
 
