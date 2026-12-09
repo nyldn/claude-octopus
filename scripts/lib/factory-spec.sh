@@ -99,6 +99,8 @@ _factory_spec_target_field() {
         match($0, /^[[:blank:]]*/)
         indent = indentation_columns(substr($0, 1, RLENGTH), 0)
         line = substr($0, RLENGTH + 1)
+        if (line == "" && blank_item) { list_depth-- }
+        blank_item = 0
         if (line != "") {
             while (list_depth > 0 && indent < list_indents[list_depth]) {
                 list_depth--
@@ -125,6 +127,11 @@ _factory_spec_target_field() {
             compact = item
             gsub(/[[:blank:]]/, "", compact)
             if (compact ~ /^(---+|[*][*][*]+|___+)$/) { next }
+            if (item ~ /^([-+*]|[0-9]+[.)])[[:blank:]]*$/) {
+                sub(/[[:blank:]]+$/, "", item)
+                item = item " "
+                blank_item = 1
+            }
             if (!match(item, /^([-+*]|[0-9]+[.)])[[:blank:]]+/)) { break }
             prefix = substr(item, 1, RLENGTH)
             item = substr(item, RLENGTH + 1)
