@@ -79,6 +79,15 @@ _factory_spec_dispatch_is_lossless() {
 # without that section. Prefix the value so empty differs from missing.
 _factory_spec_target_field() {
     awk '
+    function indentation_columns(text, column,    i) {
+        for (i = 1; i <= length(text); i++) {
+            if (substr(text, i, 1) == "\t")
+                column += 4 - column % 4
+            else
+                column++
+        }
+        return column
+    }
     function opening_fence(text,    marker) {
         if (!match(text, /^(```+|~~~+)/)) return ""
         marker = substr(text, 1, RLENGTH)
@@ -88,8 +97,8 @@ _factory_spec_target_field() {
     {
         sub(/\r$/, "")
         match($0, /^[[:blank:]]*/)
-        indent = RLENGTH
-        line = substr($0, indent + 1)
+        indent = indentation_columns(substr($0, 1, RLENGTH), 0)
+        line = substr($0, RLENGTH + 1)
         if (line != "") {
             while (list_depth > 0 && indent < list_indents[list_depth]) {
                 list_depth--
@@ -108,12 +117,12 @@ _factory_spec_target_field() {
         }
         next
     }
-    indent - list_indent >= 4 || $0 ~ /^[ ]*\t/ { next }
+    indent - list_indent >= 4 { next }
     {
         item = line
         item_indent = indent
         while (match(item, /^([-+*]|[0-9]+[.)])[[:blank:]]+/)) {
-            item_indent += RLENGTH
+            item_indent = indentation_columns(substr(item, 1, RLENGTH), item_indent)
             list_indent = item_indent
             list_indents[++list_depth] = list_indent
             item = substr(item, RLENGTH + 1)
