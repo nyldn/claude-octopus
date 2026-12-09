@@ -597,21 +597,23 @@ justification: <2-3 sentences>"
     }
     read -r behavior_score constraint_score quality_score <<< "$parsed_scores"
 
-    # Weighted composite: behavior(40%) + constraints(20%) + holdout(25%) + quality(15%)
-    local composite
-    composite=$(echo "$behavior_score $constraint_score $holdout_score $quality_score" | \
-        awk '{printf "%.2f", $1 * 0.40 + $2 * 0.20 + $3 * 0.25 + $4 * 0.15}')
-
-    # Determine verdict
-    local verdict="FAIL"
-    local target_minus_05
-    target_minus_05=$(echo "$satisfaction_target" | awk '{printf "%.2f", $1 - 0.05}')
-
-    if awk "BEGIN {exit !($composite >= $satisfaction_target)}"; then
-        verdict="PASS"
-    elif awk "BEGIN {exit !($composite >= $target_minus_05)}"; then
-        verdict="WARN"
-    fi
+    # Score and classify at the same precision so display rounding cannot
+    # move an implementation across the pass or warning threshold.
+    local scored composite verdict
+    scored=$(awk -v behavior="$behavior_score" -v constraints="$constraint_score" \
+        -v holdout="$holdout_score" -v quality="$quality_score" -v target="$satisfaction_target" '
+        BEGIN {
+            composite = sprintf("%.15g", behavior * 0.40 + constraints * 0.20 + holdout * 0.25 + quality * 0.15) + 0
+            warning_floor = sprintf("%.15g", target - 0.05) + 0
+            verdict = "FAIL"
+            if (composite >= target)
+                verdict = "PASS"
+            else if (composite >= warning_floor)
+                verdict = "WARN"
+            printf "%.15g|%s\n", composite, verdict
+        }') || return 1
+    composite="${scored%|*}"
+    verdict="${scored#*|}"
 
     log INFO "Satisfaction score: $composite (target: $satisfaction_target) -> $verdict"
 
