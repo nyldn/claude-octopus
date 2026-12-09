@@ -134,6 +134,8 @@ _factory_spec_target_field() {
     }
     !continuation {
         if (paragraph && line ~ /^(-+|=+)[[:blank:]]*$/) {
+            setext_level = substr(line, 1, 1) == "=" ? 1 : 2
+            if (list_indent == 0 && section >= setext_level) { section = 0 }
             paragraph = 0
             next
         }
@@ -195,7 +197,8 @@ _factory_spec_target_field() {
     match(tolower(item), /^([*][*])?satisfaction[[:blank:]]+target([*][*])?([[:blank:]]*:|[[:blank:]]+)/) {
         label = substr(item, 1, RLENGTH)
         value = substr(item, RLENGTH + 1)
-        sub(/^[*][*]/, "", value)
+        # A bold label can close immediately after the colon.
+        if (label ~ /^[*][*][^*]+:$/) { sub(/^[*][*]/, "", value) }
         sub(/^[[:space:]]+/, "", value)
         sub(/[[:space:]]+$/, "", value)
         # Legacy labels without a colon count as declarations when their
