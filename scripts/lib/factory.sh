@@ -515,14 +515,6 @@ Implement the specification above. Ensure all visible test scenarios pass."
             return 1
         fi
 
-        # The prior score cannot describe source or holdout evidence from a retry.
-        rm -f -- "$run_dir/satisfaction-scores.json" || {
-            unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
-            return 1
-        }
-        echo ""
-        echo -e "${YELLOW}[RETRY $retry_count/$max_retries]${NC} Re-running phases 3-4 with remediation context..."
-
         local remediation_prompt="## Factory Mode: Remediation Pass ($retry_count/$max_retries)
 
 The initial implementation did not meet the satisfaction target ($satisfaction_target).
@@ -543,6 +535,14 @@ Focus on fixing the failing scenarios. Do NOT restart from scratch — improve t
             unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
             return 1
         fi
+
+        # Retire the score only after archival succeeds and before remediation changes source.
+        rm -f -- "$run_dir/satisfaction-scores.json" || {
+            unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
+            return 1
+        }
+        echo ""
+        echo -e "${YELLOW}[RETRY $retry_count/$max_retries]${NC} Re-running phases 3-4 with remediation context..."
 
         export OCTOPUS_FACTORY_MODE=true
         export AUTONOMY_MODE=autonomous

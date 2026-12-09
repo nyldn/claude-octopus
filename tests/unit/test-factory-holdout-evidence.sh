@@ -492,7 +492,7 @@ if (
 ); then test_pass; else test_fail 'implementation or remediation lost its spec constraint or allowed a shortened prompt'; fi
 
 
-for production_case in dual-provider long-holdout score-only-multi-holdout oversize failed-primary failed-supplement failed-both failed-all whitespace-all scoring-failed scoring-empty scoring-whitespace scoring-malformed scoring-range scoring-negative scoring-duplicate scoring-bare-behavior scoring-bare-constraint scoring-bare-quality scoring-retry-malformed scoring-asterisk scoring-markdown scoring-fallback holdout-retry-failed holdout-retry-success holdout-retry-missing holdout-retry-blank holdout-retry-nonfile; do
+for production_case in dual-provider long-holdout score-only-multi-holdout oversize failed-primary failed-supplement failed-both failed-all whitespace-all scoring-failed scoring-empty scoring-whitespace scoring-malformed scoring-range scoring-negative scoring-duplicate scoring-bare-behavior scoring-bare-constraint scoring-bare-quality scoring-retry-malformed scoring-asterisk scoring-markdown scoring-fallback holdout-retry-failed holdout-retry-success holdout-retry-missing holdout-retry-blank holdout-retry-nonfile holdout-retry-archive-exists holdout-retry-archive-move-fails; do
     test_case "production generator and evaluator preserve $production_case evidence"
     if (
         source "$PROJECT_ROOT/scripts/lib/factory-spec.sh"
@@ -517,6 +517,14 @@ for production_case in dual-provider long-holdout score-only-multi-holdout overs
             touch implemented
         }
         generate_factory_report() { touch reported; }
+        if [[ "$production_case" == holdout-retry-archive-move-fails ]]; then
+            mv() {
+                if [[ "$#" == 3 && "$1" == -- && "$3" == */holdout-results-before-retry-1.md ]]; then
+                    return 42
+                fi
+                command mv "$@"
+            }
+        fi
         if [[ "$production_case" == oversize ]]; then
             source "$PROJECT_ROOT/scripts/lib/dispatch.sh"
             get_provider_context_limit() { echo 100; }
@@ -561,6 +569,9 @@ for production_case in dual-provider long-holdout score-only-multi-holdout overs
                                 ;;
                         esac
                     fi
+                    ;;
+                holdout-retry-archive-exists)
+                    printf '%s\n' 'earlier archive' > "$run_dir/holdout-results-before-retry-1.md" || return 42
                     ;;
                 scoring-fallback)
                     if [[ "$1" == claude-sonnet ]]; then
@@ -639,6 +650,25 @@ PYGENERATE
                 exit $?
                 ;;
         esac
+        if [[ "$production_case" == holdout-retry-archive-* ]]; then
+            run_dirs=(.octo/factory/factory-*)
+            run_dir=${run_dirs[0]}
+            if [[ "$rc" != 1 || $(wc -l < implementation-calls) -ne 1 ||
+                  -e retry-prompt || -e reported ]] ||
+                ! grep -Fq 'Could not archive the previous holdout results' output ||
+                ! cmp -s first-holdout-reply "$run_dir/holdout-results.md" ||
+                ! jq -e '.verdict == "FAIL"' "$run_dir/satisfaction-scores.json" >/dev/null; then
+                printf '%s\n' 'Factory lost evidence or started remediation after archival failed' >&2
+                exit 1
+            fi
+            archive="$run_dir/holdout-results-before-retry-1.md"
+            if [[ "$production_case" == holdout-retry-archive-exists ]]; then
+                [[ "$(<"$archive")" == 'earlier archive' ]]
+            else
+                [[ ! -e "$archive" ]]
+            fi
+            exit $?
+        fi
         if [[ "$production_case" == holdout-retry-* ]]; then
             [[ $(wc -l < implementation-calls) -eq 2 && ! -e stale-holdout ]] || exit 1
             grep -Fq '**Verdict:** FAIL' retry-prompt || exit 1
