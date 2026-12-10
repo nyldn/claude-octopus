@@ -419,7 +419,7 @@ init_session() {
     local prompt="$2"
     local request="${3-$prompt}"
     local project_dir
-    project_dir=$(CDPATH= cd -- "${PROJECT_ROOT:-.}" && pwd -P) || return 1
+    project_dir=$(CDPATH='' cd -- "${PROJECT_ROOT:-.}" && pwd -P) || return 1
 
     # v8.32.0: Check for mid-session config changes before starting workflow
     check_config_reload
@@ -579,7 +579,7 @@ check_resume_session() {
 get_resume_phase() {
     [[ -f "$SESSION_FILE" ]] && command -v jq &>/dev/null || return 1
     local project_dir
-    project_dir=$(CDPATH= cd -- "${PROJECT_ROOT:-.}" && pwd -P) || return 1
+    project_dir=$(CDPATH='' cd -- "${PROJECT_ROOT:-.}" && pwd -P) || return 1
     printf '%s' "$1" | jq -er --rawfile request /dev/stdin --arg project_dir "$project_dir" \
         --arg host_session_id "${CLAUDE_CODE_SESSION:-}" '
         def saved($phase; $statuses):
