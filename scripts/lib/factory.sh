@@ -125,9 +125,9 @@ ${scenario_blocks[$i]}
 # Blank fenced lines before reading headings, verdicts or scores.
 _factory_filter_holdout_fences() {
     awk '
-        function column_after(prefix, column,    i) {
-            for (i = 1; i <= length(prefix); i++) {
-                column += substr(prefix, i, 1) == "\t" ? 4 - column % 4 : 1
+        function column_after(line, start, end, column,    i) {
+            for (i = start; i < end; i++) {
+                column += substr(line, i, 1) == "\t" ? 4 - column % 4 : 1
             }
             return column
         }
@@ -135,8 +135,10 @@ _factory_filter_holdout_fences() {
             line = $0
             sub(/\r$/, "", line)
             match(line, /^[[:blank:]]*/)
-            indent = column_after(substr(line, 1, RLENGTH), 0)
+            indent = column_after(line, 1, RLENGTH + 1, 0)
             text = substr(line, RLENGTH + 1)
+            if (text == "" && blank_item) depth--
+            blank_item = 0
 
             # An outdent ends an open list item, including its unclosed fence.
             if (text != "" && indent < fence_container) fence = ""
@@ -145,26 +147,39 @@ _factory_filter_holdout_fences() {
                 previous_depth = depth
                 while (depth && indent < list_columns[depth]) depth--
                 container = depth ? list_columns[depth] : 0
-                if (indent - container <= 3 &&
-                    match(text, /^([-+*]|[0-9]{1,9}[.)])[[:blank:]]+/)) {
-                    prefix = substr(text, 1, RLENGTH)
-                    marker = prefix
-                    sub(/[[:blank:]]+$/, "", marker)
+                sub(/[[:blank:]]+$/, "", text)
+                size = length(text)
+                # A thematic break takes precedence over nested list markers.
+                thematic = match(text, /(-[[:blank:]]*){3,}$|([*][[:blank:]]*){3,}$|(_[[:blank:]]*){3,}$/)
+                if (!thematic) thematic = size + 1
+                pos = 1
+                while (indent - container <= 3 && pos < thematic &&
+                    match(substr(text, pos, 11), /^([-+*]|[0-9]{1,9}[.)])([[:blank:]]|$)/)) {
+                    marker = substr(text, pos, RLENGTH)
+                    sub(/[[:blank:]]$/, "", marker)
                     marker_type = substr(marker, length(marker))
-                    content_column = column_after(prefix, indent)
-                    content = substr(text, length(prefix) + 1)
-                    thematic = text
-                    gsub(/[[:blank:]]/, "", thematic)
+                    end = pos + length(marker)
+                    start = end
+                    while (substr(text, start, 1) ~ /[[:blank:]]/) start++
+                    empty = start > size
                     sibling = depth < previous_depth && marker_type == list_markers[depth + 1]
-                    interrupts = marker !~ /^[0-9]/ || marker + 0 == 1
-                    if (content != "" && content_column - indent - length(marker) <= 4 &&
-                        thematic !~ /^(---+|[*][*][*]+|___+)$/ && (!paragraph || sibling || interrupts)) {
-                        list_columns[++depth] = content_column
-                        list_markers[depth] = marker_type
-                        container = indent = content_column
-                        text = content
+                    interrupts = !empty && (marker !~ /^[0-9]/ || marker + 0 == 1)
+                    if (pos == 1 && paragraph && !sibling && !interrupts) break
+                    marker_column = indent + length(marker)
+                    content_column = column_after(text, end, start, marker_column)
+                    list_markers[++depth] = marker_type
+                    # An empty item owns its next indented line. Excess padding starts code.
+                    if (empty || content_column - marker_column > 4) {
+                        list_columns[depth] = marker_column + 1
+                        blank_item = empty
+                        pos = size + 1
+                        break
                     }
+                    list_columns[depth] = content_column
+                    container = indent = content_column
+                    pos = start
                 }
+                text = pos < thematic ? substr(text, pos) : ""
             }
 
             if (was_fenced) container = fence_container
