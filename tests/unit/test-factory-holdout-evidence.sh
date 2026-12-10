@@ -388,8 +388,8 @@ for evaluation in verdicts nested-verdict thematic-break-verdict indented-code-v
     ); then test_pass; else test_fail "valid $evaluation was rejected or used the wrong score"; fi
 done
 
-for consumer_case in integer-zero markdown-zero verdict-zero negated-verdict ambiguous-verdict mixed-negated mixed-ambiguous contradictory-score scored-incomplete-verdict incomplete-verdict fenced-only-verdict fenced-only-score nested-fenced-only-score duplicate-verdict wrong-verdict malformed-heading-verdict malformed-alpha-heading-verdict plural-summary-verdict complete-verdict duplicate-score malformed-first-score wrong-scenario-score duplicate-scenario-score shallow-scenario-score indented-scenario-score deep-scenario-score bold-scenario-score emphasized-scenario-score numbered-plural-scenario-score summary-boundary-scenario-score peer-boundary-scenario-score parent-boundary-scenario-score signed-zero retry-score score-write-failure report-write-failure report-state-failure report-session-missing report-session-empty \
-                     setext-peer-boundary-scenario-score setext-parent-boundary-scenario-score setext-wrong-heading-scenario-score setext-verdict-heading-scenario-score multiline-setext-verdict-scenario-score multiline-setext-heading-scenario-score indented-continuation-scenario-score leading-verdict-scenario-score report-session-mismatched report-success; do
+for consumer_case in integer-zero markdown-zero verdict-zero negated-verdict ambiguous-verdict mixed-negated mixed-ambiguous contradictory-score scored-incomplete-verdict incomplete-verdict fenced-only-verdict fenced-only-score nested-fenced-only-score setext-fenced-only-score comment-contradictory-score duplicate-verdict wrong-verdict malformed-heading-verdict malformed-alpha-heading-verdict plural-summary-verdict complete-verdict duplicate-score malformed-first-score wrong-scenario-score duplicate-scenario-score shallow-scenario-score indented-scenario-score deep-scenario-score bold-scenario-score emphasized-scenario-score numbered-plural-scenario-score summary-boundary-scenario-score peer-boundary-scenario-score parent-boundary-scenario-score signed-zero retry-score score-write-failure report-write-failure report-state-failure report-session-missing report-session-empty \
+                     setext-inline-html-scenario-score setext-hash-text-scenario-score setext-peer-boundary-scenario-score setext-parent-boundary-scenario-score setext-wrong-heading-scenario-score setext-verdict-heading-scenario-score multiline-setext-verdict-scenario-score multiline-setext-heading-scenario-score indented-continuation-scenario-score leading-verdict-scenario-score report-session-mismatched report-success; do
     test_case "factory passes validated $consumer_case to the real satisfaction consumer"
     if (
         source "$PROJECT_ROOT/scripts/lib/factory-spec.sh"
@@ -457,6 +457,10 @@ for consumer_case in integer-zero markdown-zero verdict-zero negated-verdict amb
                         ;;
                     fenced-only-score) printf '%s\n' '```markdown' 'Score: 1.00' '```' ;;
                     nested-fenced-only-score) printf '%s\n' '### Scenario 2: check' '- - ```text' '    Score: 1.00' '    ```' ;;
+                    setext-fenced-only-score) printf '%s\n' 'Summary' '=======' '2. ```text' '   Score: 1.00' '   ```' ;;
+                    comment-contradictory-score)
+                        printf '%s\n' 'Score: 1.00' '<!--' '```markdown' '-->' '**Verdict:** FAIL'
+                        ;;
                     complete-verdict) printf '### Scenario 3: check\n**Verdict:** PASS\n### Scenario 8: check\n**Verdict:** PASS\n### Scenarios evaluated\nScore: 1.00\n' ;;
                     duplicate-verdict) printf '### Scenario 3: check\n**Verdict:** PASS\n### Scenario 3: check\n**Verdict:** PASS\n' ;;
                     wrong-verdict) printf '### Scenario 3: check\n**Verdict:** PASS\n### Scenario 9: check\n**Verdict:** PASS\n' ;;
@@ -476,6 +480,12 @@ for consumer_case in integer-zero markdown-zero verdict-zero negated-verdict amb
                     summary-boundary-scenario-score) printf '### Scenario 2: check\n### Scenarios evaluated\n**Verdict:** PASS\n' ;;
                     peer-boundary-scenario-score) printf '### Scenario 2: check\n### Overall assessment\n**Verdict:** PASS\n' ;;
                     parent-boundary-scenario-score) printf '### Scenario 2: check\n## Summary\n**Verdict:** PASS\nScore: 1.00\n' ;;
+                    setext-inline-html-scenario-score)
+                        printf '%s\n' '### Scenario 2: check' '<em>Overall assessment</em>' '---' '**Verdict:** PASS'
+                        ;;
+                    setext-hash-text-scenario-score)
+                        printf '%s\n' '### Scenario 2: check' '#Overall assessment' '---' '**Verdict:** PASS'
+                        ;;
                     setext-peer-boundary-scenario-score) printf '### Scenario 2: check\nOverall assessment\n------------------\n**Verdict:** PASS\n' ;;
                     setext-parent-boundary-scenario-score) printf '### Scenario 2: check\nSummary\n=======\n**Verdict:** PASS\n' ;;
                     setext-wrong-heading-scenario-score) printf 'Scenario 9: wrong\n---\nScore: 1.00\n' ;;
@@ -498,7 +508,7 @@ for consumer_case in integer-zero markdown-zero verdict-zero negated-verdict amb
         if [[ "$consumer_case" == *-scenario-score || "$consumer_case" == malformed-*-verdict || "$consumer_case" == plural-summary-verdict || "$consumer_case" == fenced-only-verdict ]]; then
             [[ "$rc" != 0 && ! -e reported && ! -e scoring-calls && -z "$scores" ]] &&
                 grep -Fq 'Holdout scenario coverage is incomplete or ambiguous' output
-        elif [[ "$consumer_case" == negated-verdict || "$consumer_case" == ambiguous-verdict || "$consumer_case" == mixed-negated || "$consumer_case" == mixed-ambiguous || "$consumer_case" == contradictory-score || "$consumer_case" == scored-incomplete-verdict || "$consumer_case" == incomplete-verdict || "$consumer_case" == duplicate-verdict || "$consumer_case" == wrong-verdict || "$consumer_case" == duplicate-score || "$consumer_case" == malformed-first-score || "$consumer_case" == *fenced-only-score ]]; then
+        elif [[ "$consumer_case" == negated-verdict || "$consumer_case" == ambiguous-verdict || "$consumer_case" == mixed-negated || "$consumer_case" == mixed-ambiguous || "$consumer_case" == *contradictory-score || "$consumer_case" == scored-incomplete-verdict || "$consumer_case" == incomplete-verdict || "$consumer_case" == duplicate-verdict || "$consumer_case" == wrong-verdict || "$consumer_case" == duplicate-score || "$consumer_case" == malformed-first-score || "$consumer_case" == *fenced-only-score ]]; then
             [[ "$rc" != 0 && ! -e reported && ! -e scoring-calls && -z "$scores" ]]
         elif [[ "$consumer_case" == report-* ]]; then
             run_dir=${scores%/*}

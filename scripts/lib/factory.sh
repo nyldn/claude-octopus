@@ -140,13 +140,26 @@ _factory_filter_holdout_fences() {
             if (text == "" && blank_item) depth--
             blank_item = 0
 
-            # An outdent ends an open list item, including its unclosed fence.
-            if (text != "" && indent < fence_container) fence = ""
+            # An outdent ends an open list item and its fenced or HTML content.
+            if (text != "" && indent < block_container) {
+                fence = ""
+                comment = 0
+            }
+            if (comment) {
+                if (index(text, "-->")) comment = 0
+                print ""
+                next
+            }
             was_fenced = fence != ""
             if (!was_fenced && text != "") {
                 previous_depth = depth
                 while (depth && indent < list_columns[depth]) depth--
                 container = depth ? list_columns[depth] : 0
+                if (paragraph && indent - container <= 3 && text ~ /^(-+|=+)[[:blank:]]*$/) {
+                    paragraph = 0
+                    print
+                    next
+                }
                 sub(/[[:blank:]]+$/, "", text)
                 size = length(text)
                 # A thematic break takes precedence over nested list markers.
@@ -182,7 +195,14 @@ _factory_filter_holdout_fences() {
                 text = pos < thematic ? substr(text, pos) : ""
             }
 
-            if (was_fenced) container = fence_container
+            if (was_fenced) container = block_container
+            if (!was_fenced && indent - container <= 3 && text ~ /^<!--/) {
+                comment = !index(text, "-->")
+                block_container = container
+                paragraph = 0
+                print ""
+                next
+            }
             if (indent - container <= 3 && match(text, /^(```+|~~~+)/)) {
                 marker = substr(text, 1, RLENGTH)
                 rest = substr(text, RLENGTH + 1)
@@ -190,10 +210,10 @@ _factory_filter_holdout_fences() {
                     if (index(marker, fence) == 1 && rest ~ /^[[:blank:]]*$/) fence = ""
                 } else if (substr(marker, 1, 1) == "~" || !index(rest, "`")) {
                     fence = marker
-                    fence_container = container
+                    block_container = container
                 }
             }
-            paragraph = !was_fenced && fence == "" && text != "" && text !~ /^(#|>)/
+            paragraph = !was_fenced && fence == "" && text != "" && text !~ /^(#{1,6}([[:blank:]]|$)|>)/
             if (was_fenced || fence != "") print ""
             else print
         }'
@@ -208,7 +228,8 @@ _factory_validate_holdout_coverage() {
             }
             function read_line(line, setext,    heading, id) {
                 heading = line
-                if (setext || sub(/^ ? ? ?#+/, "", heading)) {
+                if (setext || line ~ /^ ? ? ?#{1,6}([[:blank:]]|$)/) {
+                    if (!setext) sub(/^ ? ? ?#+/, "", heading)
                     # Recognize decorated candidates but validate the original heading.
                     sub(/^([[:blank:]*_`]|\[)+/, "", heading)
                     if (heading ~ /^scenarios([^[:alnum:]_]|$)/) {
@@ -237,14 +258,33 @@ _factory_validate_holdout_coverage() {
                 if (!(id in expected) || seen[id]++) invalid = 1
                 observed++
             }
+            function html_block_start(line, in_paragraph,    tag) {
+                if (line ~ /^<([!?]|(pre|script|style|textarea)([[:blank:]>]|$))/) return 1
+                if (!match(line, /^<\/?[a-z][a-z0-9-]*/)) return 0
+                tag = substr(line, 1, RLENGTH)
+                sub(/^<\/?/, "", tag)
+                if (substr(line, RLENGTH + 1) ~ /^([[:blank:]>]|\/>|$)/ && index(html_block_tags, " " tag " ")) return 1
+                return !in_paragraph && (line ~ html_open_tag || line ~ /^<\/[a-z][a-z0-9-]*[[:blank:]]*>[[:blank:]]*$/)
+            }
             function setext_text(line, in_paragraph,    compact) {
                 # Indentation can continue a paragraph but cannot start a heading.
                 if (line ~ /^(    | *\t)/) return in_paragraph && line ~ /[^[:blank:]]/
                 sub(/^ */, "", line)
-                if (line ~ /^($|#|>|<|[-+*]([[:blank:]]|$)|[0-9]+[.)]([[:blank:]]|$)|\[[^]]+\]:)/) return 0
+                if (line ~ /^($|#{1,6}([[:blank:]]|$)|>|[-+*]([[:blank:]]|$)|[0-9]+[.)]([[:blank:]]|$)|\[[^]]+\]:)/ ||
+                    html_block_start(line, in_paragraph)) return 0
                 compact = line
                 gsub(/[[:blank:]]/, "", compact)
                 return compact !~ /^(---+|[*][*][*]+|___+)$/
+            }
+            BEGIN {
+                html_block_tags = " address article aside base basefont blockquote body caption center col colgroup " \
+                    "dd details dialog dir div dl dt fieldset figcaption figure footer form frame frameset " \
+                    "h1 h2 h3 h4 h5 h6 head header hr html iframe legend li link main menu menuitem nav noframes " \
+                    "ol optgroup option p param search section summary table tbody td tfoot th thead title tr track ul "
+                quote = sprintf("%c", 39)
+                value = "([^[:space:]\"=" quote "<>`]+|\"[^\"]*\"|" quote "[^" quote "]*" quote ")"
+                attribute = "[[:blank:]]+[a-z_:][a-z0-9_.:-]*([[:blank:]]*=[[:blank:]]*" value ")?"
+                html_open_tag = "^<[a-z][a-z0-9-]*(" attribute ")*[[:blank:]]*/?>[[:blank:]]*$"
             }
             FNR == NR {
                 if ($0 !~ /^### Scenario/) next
