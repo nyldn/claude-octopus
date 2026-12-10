@@ -467,8 +467,17 @@ score_satisfaction() {
 
     local archived_spec="$run_dir/spec.md"
     local spec_content
-    if [[ ! -f "$archived_spec" ]] || ! spec_content=$(<"$archived_spec") ||
-       [[ "$spec_content" != *[![:space:]]* ]]; then
+    if [[ $# -ge 4 ]]; then
+        # Grade the original snapshot after confirming the saved file still matches it.
+        if ! _factory_saved_spec_matches "$archived_spec" "$4"; then
+            log ERROR "Cannot evaluate satisfaction without the saved Factory specification matching the original snapshot: $archived_spec"
+            return 1
+        fi
+        spec_content="$4"
+    elif [[ ! -f "$archived_spec" ]] || ! spec_content=$(<"$archived_spec"); then
+        spec_content=''
+    fi
+    if [[ "$spec_content" != *[![:space:]]* ]]; then
         log ERROR "Cannot evaluate satisfaction without the saved Factory specification: $archived_spec"
         return 1
     fi

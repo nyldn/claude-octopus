@@ -1483,4 +1483,64 @@ for threshold_case in '0.899|FAIL' '0.90|WARN' '0.949|WARN' '0.95|PASS'; do
     ); then test_pass; else test_fail "Factory rounded the score across a verdict boundary"; fi
 done
 
+for holdout_attempt in initial retry; do
+    test_case "Factory stops before satisfaction scoring when the $holdout_attempt holdout changes its saved spec"
+    if (
+        source "$PROJECT_ROOT/scripts/lib/factory-spec.sh"
+        case_dir="$TEST_TMP_DIR/spec-changed-in-$holdout_attempt-holdout"
+        mkdir -p "$case_dir" && cd "$case_dir" || exit 1
+        printf '## Purpose\nRecord the original request.\n## Behaviors\nKeep its specification evidence.\n' > original.md
+        _BOX_TOP='' _BOX_MID='' _BOX_BOT='' MAGENTA='' CYAN=''
+        OCTOPUS_FACTORY_SATISFACTION_TARGET=0.90
+        score_nlspec_quality() { printf '100|PASS\n'; }
+        generate_factory_scenarios() {
+            printf '### Scenario 1: first\nGiven first input\n### Scenario 2: second\nGiven second input\n' |
+                tee "$2/scenarios-all.md"
+        }
+        embrace_full_workflow() {
+            if [[ "$1" == '## Factory Mode: Remediation Pass'* ]]; then
+                printf 'remediation\n' >> events
+            else
+                printf 'implementation\n' >> events
+            fi
+        }
+        run_agent_sync() {
+            case "$4" in
+                qa-reviewer)
+                    printf 'holdout\n' >> events
+                    if [[ "$holdout_attempt" == initial ]] || grep -Fxq remediation events; then
+                        local saved_specs=(.octo/factory/*/spec.md)
+                        printf '## Purpose\nGrade an unrelated request.\n' > "${saved_specs[0]}" || return 1
+                    fi
+                    printf 'Score: 1\n'
+                    ;;
+                evaluator)
+                    printf 'satisfaction\n' >> events
+                    printf 'behavior_coverage: 0\nconstraint_adherence: 0\nquality: 0\n'
+                    ;;
+                *) return 42 ;;
+            esac
+        }
+        rc=0
+        factory_run original.md 0.20 1 true > output 2>&1 || rc=$?
+        run_dirs=(.octo/factory/*)
+        expected=$'implementation\nholdout'
+        if [[ "$holdout_attempt" == retry ]]; then
+            expected+=$'\nsatisfaction\nremediation\nholdout'
+            [[ -s "${run_dirs[0]}/holdout-results-before-retry-1.md" ]] || exit 1
+        fi
+        if [[ "$rc" != 1 || "$(<events)" != "$expected" ]] ||
+            ! grep -Fq 'matching the original snapshot' output; then
+            printf 'Factory returned %s after these calls:\n' "$rc" >&2
+            cat events output >&2
+            exit 1
+        fi
+        [[ -s "${run_dirs[0]}/holdout-results.md" &&
+           ! -e "${run_dirs[0]}/satisfaction-scores.json" &&
+           ! -e "${run_dirs[0]}/factory-report.md" &&
+           -z ${OCTOPUS_FACTORY_MODE+x} && -z ${OCTOPUS_SKIP_PHASE_COST_PROMPT+x} ]] &&
+            jq -e '.status == "initialized"' "${run_dirs[0]}/session.json" >/dev/null
+    ); then test_pass; else test_fail "Factory scored a run after its saved specification changed"; fi
+done
+
 test_summary

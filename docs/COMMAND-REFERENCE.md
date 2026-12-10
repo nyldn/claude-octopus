@@ -1135,7 +1135,8 @@ generation, and the first implementation. If the saved copy is missing or
 its contents changed, Factory stops before starting the next phase. The same
 check before a retry keeps the previous attempt's evidence available for inspection.
 Factory also rechecks the saved specification after implementation or
-remediation before dispatching the holdout tests.
+remediation before dispatching the holdout tests. Satisfaction scoring verifies
+the saved copy again after holdout evaluation and grades the bytes it verified.
 
 Satisfaction scoring requires one value from 0 to 1 for each dimension. Failed or
 empty evaluator calls try the existing fallback; missing, duplicate or malformed
