@@ -185,6 +185,11 @@ _factory_spec_target_field() {
         if (fence != "" && line != "" && indent < fence_indent) {
             fence = ""
         }
+        if (in_comment && line != "" && indent < comment_indent) in_comment = 0
+    }
+    in_comment {
+        if (index(line, "-->")) in_comment = 0
+        next
     }
     fence != "" {
         if (indent >= fence_indent && indent - fence_indent <= 3 &&
@@ -245,6 +250,12 @@ _factory_spec_target_field() {
             }
             list_indent = item_indent
             list_indents[++list_depth] = list_indent
+        }
+        if (index(item, "<!--") == 1) {
+            flush_paragraph()
+            in_comment = !index(item, "-->")
+            comment_indent = list_indent
+            next
         }
         fence = opening_fence(item)
         if (fence != "") {
