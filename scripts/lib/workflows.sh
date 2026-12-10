@@ -7124,14 +7124,15 @@ _with_embrace_session_lock() {
     local hook_dir="$HOME/.claude-octopus"
     mkdir -p -- "$hook_dir" || return 1
 
-    # Hold the lock across checkpoint selection, confirmation, and writes.
+    # Hold this lock through recovery and writes without locking the directory
+    # used by the workflow state writer.
     {
         if ! python3 -I -c 'import fcntl; fcntl.flock(8, fcntl.LOCK_EX | fcntl.LOCK_NB)' 2>/dev/null; then
             log ERROR "Could not lock Embrace session state. If another Embrace run is active, retry after it ends."
             return 1
         fi
         "$@"
-    } 8< "$hook_dir"
+    } 8>> "$hook_dir/embrace-session.lock"
 }
 
 embrace_full_workflow() {

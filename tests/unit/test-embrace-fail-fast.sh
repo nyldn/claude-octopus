@@ -421,6 +421,7 @@ for resume_case in unfinished stale-output completed different-task different-ho
         printf '%s\n' 'Unrelated Probe.' > "$RESULTS_DIR/probe-synthesis-other.md"
         touch -t 209912310000 "$RESULTS_DIR/probe-synthesis-other.md"
         prompt='Resume this task.'
+        cd "$PROJECT_ROOT" || exit 1
         stored_prompt="$prompt" stored_host="$CLAUDE_CODE_SESSION" stored_project="$(pwd -P)"
         case "$resume_case" in
             different-task) stored_prompt='A different task.' ;;
@@ -458,6 +459,47 @@ for resume_case in unfinished stale-output completed different-task different-ho
         test_fail "Embrace selected the wrong resume boundary for $resume_case"
     fi
 done
+
+test_case "Embrace resume follows the selected physical project"
+if (
+    source "$PROJECT_ROOT/scripts/lib/session.sh"
+    fixture="$TEST_TMP_DIR/selected-project"
+    mkdir -p "$fixture"/{caller-a,caller-b,project-a,project-b}
+    ln -s "$fixture/project-a" "$fixture/project-link" || exit 1
+    SESSION_FILE="$fixture/session.json"
+    CLAUDE_CODE_SESSION=selected-project SUPPORTS_AUTH_CLI=false
+    check_config_reload() { :; }
+    init_state() { :; }
+    set_current_workflow() { :; }
+    cd "$fixture/caller-a" || exit 1
+    PROJECT_ROOT="$fixture/project-a"
+    init_session embrace 'Same request' || exit 1
+    save_session_checkpoint probe completed "$fixture/probe.md" || exit 1
+    [[ "$(get_resume_phase 'Same request')" == probe ]] || exit 1
+    if PROJECT_ROOT="$fixture/project-b" get_resume_phase 'Same request'; then
+        exit 1
+    fi
+    cd "$fixture/caller-b" || exit 1
+    [[ "$(PROJECT_ROOT="$fixture/project-link" get_resume_phase 'Same request')" == probe ]]
+) >/dev/null 2>&1; then
+    test_pass
+else
+    test_fail "Embrace reused another project's checkpoint or required the original caller directory"
+fi
+
+test_case "Embrace allows workflow state writes in the shared hook directory"
+if (
+    HOME="$TEST_TMP_DIR/shared-writer-home"
+    export OCTOPUS_WORKFLOW_STATE_DIR="$HOME/.claude-octopus"
+    source "$PROJECT_ROOT/scripts/state-manager.sh"
+    _with_embrace_session_lock init_state &&
+        jq -e '.version == "1.0.0"' "$STATE_FILE" >/dev/null
+) >"$TEST_TMP_DIR/shared-writer.log" 2>&1; then
+    test_pass
+else
+    cat "$TEST_TMP_DIR/shared-writer.log"
+    test_fail "the Embrace lock prevented workflow state initialization"
+fi
 
 for layout in shared separate; do
     test_case "Embrace protects accepted recovery from another run ($layout layout)"
