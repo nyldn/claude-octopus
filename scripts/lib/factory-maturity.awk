@@ -76,13 +76,19 @@ function lazy_quote_text(text,    marker_end, marker) {
 # Track the paragraph in explicitly quoted lines. Only a paragraph
 # permits a following line to continue the quote without a marker.
 function quoted_paragraph(text,    depth, indent, opening, ending, marker_end, column,
-                          position, content_start, size, thematic) {
+                          position, content_start, size, thematic, list_indent) {
     while (match(text, /^ *>/) && RLENGTH <= 4) {
         text = substr(text, RLENGTH + 1)
         sub(/^[[:blank:]]/, "", text)
         depth++
-        # Additional quote markers inside a literal block are content.
-        if (depth == quote_depth && (quote_fence != "" || quote_html_end != "")) break
+        if (depth == quote_depth && (quote_fence != "" || quote_html_end != "")) {
+            # Inside the list's literal block, another quote marker is text.
+            # An outdent can end that block and start a nested quote instead.
+            match(text, /^[[:blank:]]*/)
+            if (RLENGTH == length(text) || indentation_columns(text, 1, RLENGTH + 1, 0) >= quote_block_indent)
+                break
+            quote_fence = quote_html_end = ""
+        }
     }
     match(text, /^[[:blank:]]*/)
     indent = indentation_columns(text, 1, RLENGTH + 1, 0)
@@ -90,11 +96,13 @@ function quoted_paragraph(text,    depth, indent, opening, ending, marker_end, c
     # A nested quote can omit some markers and keep its paragraph open.
     if (depth < quote_depth && quote_paragraph && text != "" &&
         (indent >= 4 || lazy_quote_text(text))) return 1
-    if (depth != quote_depth || (text != "" && indent < quote_block_indent)) {
-        quote_fence = quote_html_end = quote_paragraph = ""
-        quote_block_indent = 0
+    if (depth != quote_depth) {
+        quote_fence = quote_html_end = quote_paragraph = quote_list_depth = ""
     }
     quote_depth = depth
+    if (text != "") {
+        while (quote_list_depth && indent < quote_list_indents[quote_list_depth]) quote_list_depth--
+    }
 
     if (quote_fence != "") {
         if (indent - quote_block_indent <= 3 && closes_fence(text, quote_fence)) quote_fence = ""
@@ -105,7 +113,8 @@ function quoted_paragraph(text,    depth, indent, opening, ending, marker_end, c
             quote_html_end = ""
         return 0
     }
-    if (indent >= 4) return text != "" && quote_paragraph
+    list_indent = quote_list_depth ? quote_list_indents[quote_list_depth] : 0
+    if (indent - list_indent >= 4) return text != "" && quote_paragraph
     if (quote_paragraph && text ~ /^(-+|=+)[[:blank:]]*$/) return 0
     # Classify the content after all quoted list markers. A fenced or HTML
     # block in a nested item cannot start a lazy paragraph continuation.
@@ -119,7 +128,11 @@ function quoted_paragraph(text,    depth, indent, opening, ending, marker_end, c
         while (substr(text, content_start, 1) ~ /[[:blank:]]/) content_start++
         column = indent + marker_end - position
         indent = indentation_columns(text, marker_end, content_start, column)
-        if (content_start > size || indent - column > 4) return 0
+        if (content_start > size || indent - column > 4) {
+            quote_list_indents[++quote_list_depth] = column + 1
+            return 0
+        }
+        quote_list_indents[++quote_list_depth] = indent
         position = content_start
     }
     if (position >= thematic) return 0
@@ -128,7 +141,7 @@ function quoted_paragraph(text,    depth, indent, opening, ending, marker_end, c
     ending = html_block_end(text, position == 1 && quote_paragraph)
     if (opening != "" || ending != "") {
         quote_fence = opening
-        quote_block_indent = position == 1 ? 0 : indent
+        quote_block_indent = quote_list_depth ? quote_list_indents[quote_list_depth] : 0
         if (ending == "blank" || (ending != "" && tolower(text) !~ ending)) quote_html_end = ending
         return 0
     }
