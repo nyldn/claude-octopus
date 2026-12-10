@@ -167,16 +167,21 @@ run_holdout_tests() {
     fi
 
     local holdout_content
-    holdout_content=$(<"$holdout_file")
+    # Preserve trailing newlines so the saved scenarios can be compared byte for byte.
+    if ! holdout_content=$(cat -- "$holdout_file" && printf '.'); then
+        log ERROR "Could not read the saved Factory holdout scenarios: $holdout_file"
+        return 1
+    fi
+    holdout_content=${holdout_content%.}
 
     # Check the structure. Scenario bodies may quote the empty-set diagnostic.
     local holdout_count
-    if ! holdout_count=$(grep -c '^### Scenario' "$holdout_file"); then
+    if ! holdout_count=$(grep -c '^### Scenario' <<< "$holdout_content"); then
         log ERROR "Holdout set has no scenarios to evaluate"
         return 1
     fi
 
-    if ! grep -Ev '^[[:space:]]*</?external-cli-output([[:space:]][^>]*)?>[[:space:]]*$' "$holdout_file" | grep -Ec '^[[:space:]]*[^#[:space:]]' >/dev/null; then
+    if ! grep -Ev '^[[:space:]]*</?external-cli-output([[:space:]][^>]*)?>[[:space:]]*$' <<< "$holdout_content" | grep -Ec '^[[:space:]]*[^#[:space:]]' >/dev/null; then
         log ERROR "Holdout scenarios have no body content to evaluate"
         return 1
     fi
@@ -233,6 +238,11 @@ After all scenarios, output:
         return 1
     fi
 
+    if [[ ! -f "$holdout_file" ]] || ! cmp -s -- "$holdout_file" <(printf '%s' "$holdout_content"); then
+        log ERROR "Factory holdout scenarios changed during evaluation: $holdout_file"
+        return 1
+    fi
+
     echo "$eval_result" > "$run_dir/holdout-results.md" || return 1
 
     # Extract score from evaluation
@@ -283,7 +293,7 @@ After all scenarios, output:
     # Declared verdicts must cover the holdout and agree with any summary.
     # Allow one percentage point for the evaluator/average rounding boundary.
     if [[ -n "$verdict_score" ]]; then
-        if ! _factory_validate_verdict_coverage "$holdout_file" "$eval_result"; then
+        if ! _factory_validate_verdict_coverage <(printf '%s' "$holdout_content") "$eval_result"; then
             log ERROR "Holdout verdict coverage is incomplete or ambiguous"
             return 1
         fi
