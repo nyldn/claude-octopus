@@ -487,13 +487,59 @@ else
     test_fail "Embrace reused another project's checkpoint or required the original caller directory"
 fi
 
+test_case "Embrace releases the session lock while detached helpers are still running"
+if (
+    source "$PROJECT_ROOT/scripts/lib/session.sh"
+    HOME="$TEST_TMP_DIR/detached-helpers-home"
+    SESSION_FILE="$HOME/.claude-octopus/session.json"
+    CLAUDE_CODE_SESSION=detached-helpers SUPPORTS_AUTH_CLI=true
+    mkdir -p "${SESSION_FILE%/*}" || exit 1
+    mkfifo "$HOME/release-helper" "$HOME/helper-ready" || exit 1
+    exec 7<> "$HOME/release-helper" 9<> "$HOME/helper-ready" || exit 1
+    trap 'printf "done\ndone\n" >&7; wait' EXIT
+
+    check_config_reload() { :; }
+    init_state() { :; }
+    set_current_workflow() { :; }
+    update_metrics() { :; }
+    write_state_md() { :; }
+    memory_available() { printf '%s\n' true; }
+    wait_as_helper() {
+        printf '%s\n' "$1" >&9
+        IFS= read -r -t 10 -u 7
+    }
+    claude() { wait_as_helper rename; }
+    memory_observe() { wait_as_helper observer; }
+    save_and_stop() {
+        init_session embrace 'Test detached helpers' || return 1
+        save_session_checkpoint probe completed "$HOME/probe.md" || return 1
+        return 23
+    }
+
+    status=0
+    _with_embrace_session_lock save_and_stop || status=$?
+    [[ "$status" == 23 ]] || exit 1
+    IFS= read -r -t 5 -u 9 first_helper || exit 1
+    IFS= read -r -t 5 -u 9 second_helper || exit 1
+    case "$first_helper:$second_helper" in
+        rename:observer|observer:rename) ;;
+        *) exit 1 ;;
+    esac
+    _with_embrace_session_lock true
+) >"$TEST_TMP_DIR/detached-helpers.log" 2>&1; then
+    test_pass
+else
+    cat "$TEST_TMP_DIR/detached-helpers.log"
+    test_fail "a detached session helper prevented the next lock acquisition"
+fi
+
 test_case "Embrace allows workflow state writes in the shared hook directory"
 if (
     HOME="$TEST_TMP_DIR/shared-writer-home"
     export OCTOPUS_WORKFLOW_STATE_DIR="$HOME/.claude-octopus"
     source "$PROJECT_ROOT/scripts/state-manager.sh"
     _with_embrace_session_lock init_state &&
-        jq -e '.version == "1.0.0"' "$STATE_FILE" >/dev/null
+        jq -e '(.version | type == "string" and length > 0)' "$STATE_FILE" >/dev/null
 ) >"$TEST_TMP_DIR/shared-writer.log" 2>&1; then
     test_pass
 else

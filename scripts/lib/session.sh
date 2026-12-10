@@ -439,7 +439,8 @@ init_session() {
     # v8.8: Auto-name session via claude rename (non-blocking, best-effort)
     if [[ "$SUPPORTS_AUTH_CLI" == "true" ]] && [[ -n "$CLAUDE_CODE_SESSION" ]]; then
         # Use /rename auto-naming by setting a meaningful name
-        claude --no-input --print "Session: ${session_name}" &>/dev/null &
+        # Detached helpers must not inherit the Embrace session lock.
+        claude --no-input --print "Session: ${session_name}" 8>&- &>/dev/null &
         log "DEBUG" "Auto-naming session: ${session_name}"
     fi
 
@@ -532,7 +533,7 @@ save_session_checkpoint() {
         memory_observe "decision" \
             "Octopus ${phase} phase ${status}" \
             "Workflow: ${workflow_name}, Phase: ${phase}, Status: ${status}, Output: ${output_file}" \
-            2>/dev/null &
+            8>&- 2>/dev/null &
     fi
 
     log DEBUG "Checkpoint saved: $phase ($status)"
