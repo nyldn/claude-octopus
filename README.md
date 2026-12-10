@@ -36,6 +36,10 @@ Every AI model has blind spots. Claude Octopus supports twelve external provider
 
 ## What's New
 
+Factory rejects specifications containing NUL bytes before contacting a
+provider. If the saved specification changes or disappears during a run,
+Factory stops before starting the next checked phase or retrying implementation.
+
 Factory now shows its cost prompt before sending the specification to a provider.
 Runs without a terminal on stdin and runs using `--ci` skip the prompt.
 If Factory cannot archive the previous holdout response, it stops before retrying
