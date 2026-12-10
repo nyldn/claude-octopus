@@ -83,7 +83,8 @@ command/skill paths. Claude Code automatically discovers native copies in
 `skills/`; manifest paths add to that scan rather than replacing it. Codex
 adaptations live in `codex-skills/`, outside Claude's automatic scan. Council,
 starter-pack entries and the verification alias remain available in both hosts.
-Root `hooks/hooks.json` is discovered by the host. Skills
+Claude Code loads lifecycle hooks from `hooks/claude-hooks.json` through the
+`hooks` field in `.claude-plugin/plugin.json`. Skills
 use `disable-model-invocation: true` to keep provider workflows explicitly
 invoked. Native plugin and marketplace validation passes; Claude's warning
 that root `CLAUDE.md` is not loaded as plugin context is expected. Runtime
@@ -101,18 +102,20 @@ not prove provider login, model entitlement, billing mode, or hosted ChatGPT
 directory eligibility.
 
 `.codex-plugin/plugin.json` retains `claude-octopus`, points to `./codex-skills/`, and
-uses relative icon paths. Codex discovers `hooks/hooks.json` without a redundant
-manifest field. Its runtime supplies `CLAUDE_PLUGIN_ROOT` for compatibility.
-Users must review and trust hook definitions; installation alone does not
-activate them. See [OpenAI's package contract](https://developers.openai.com/plugins/build/plugins)
+uses relative icon paths. The Codex plugin intentionally bundles zero hooks and
+the repository omits root `hooks/hooks.json`, so Codex does not auto-discover
+Claude Code's hook manifest or ask users to review and reapprove hooks across
+plugin updates. See [OpenAI's package contract](https://developers.openai.com/plugins/build/plugins)
 and [hook runtime](https://learn.chatgpt.com/docs/hooks).
 
-Careful mode asks for confirmation in Claude Code. In Codex it denies the
-matched command with an explanation, because Codex does not support the hook
-`ask` decision. Freeze mode checks all Add/Update/Delete/Move paths in Codex
-`apply_patch` calls. Both guards parse JSON structurally and need Python 3;
-when active, they fail closed if the helper or input cannot be validated.
-These are opt-in guardrails, not a sandbox for arbitrary shell commands.
+Careful mode asks for confirmation in Claude Code. If a user explicitly wires
+`hooks/careful-check.sh` or `hooks/freeze-check.sh` into local Codex hooks,
+careful mode denies the matched command with an explanation, because Codex does
+not support the hook `ask` decision, and freeze mode checks all
+Add/Update/Delete/Move paths in Codex `apply_patch` calls. Both guards parse
+JSON structurally and need Python 3; when active, they fail closed if the
+helper or input cannot be validated. These are opt-in guardrails, not a sandbox
+for arbitrary shell commands.
 
 Every Codex skill also declares `policy.allow_implicit_invocation: false` in
 `agents/openai.yaml`. This is Codex's documented invocation control, distinct

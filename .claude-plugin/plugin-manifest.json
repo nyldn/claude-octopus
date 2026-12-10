@@ -1,5 +1,5 @@
 {
-  "$comment": "Claude Code /plugin browse manifest (2026-06 schema). Surfaces projected context cost and component inventory in the plugin browse pane. Component detail lives in plugin.json / hooks.json / routines.json; this file is the browse-pane summary and must stay version-locked with them.",
+  "$comment": "Claude Code /plugin browse manifest (2026-06 schema). Surfaces projected context cost and component inventory in the plugin browse pane. Component detail lives in plugin.json / hooks/claude-hooks.json / routines.json; this file is the browse-pane summary and must stay version-locked with them.",
   "schemaVersion": "2026-06",
   "name": "octo",
   "displayName": "Claude Octopus",

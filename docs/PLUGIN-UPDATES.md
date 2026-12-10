@@ -74,17 +74,25 @@ network or authentication risk to hooks.
 
 ## Review changed Codex hooks after updating
 
-When Codex reports `plugin contents changed; hook approval required`, review
-the updated Octopus hooks in the host that loads the plugin. Some clients show
-only a generic `PreToolUse hook failed` error. Check the hook source and review
-status in Codex before retrying the blocked shell command.
+Starting in v11.33.4, the Codex plugin bundles zero hooks and the repository
+omits root `hooks/hooks.json`, so Codex updates no longer trigger bundled hook
+approval prompts.
+
+If you are upgrading from an older Octopus release (v11.33.3 or earlier) or
+manually configured local Codex hooks (`~/.codex/hooks.json` or
+`.codex/hooks.json`) and Codex reports
+`plugin contents changed; hook approval required`, review the changed hooks in
+the host that loads the plugin. Some clients show only a generic
+`PreToolUse hook failed` error. Check the hook source and review status in
+Codex before retrying the blocked shell command.
 
 1. In the Codex CLI, open `/hooks`. In the Codex app, open **Settings → Hooks**.
-2. Inspect the changed Octopus hook commands and approve the ones you trust.
+2. Inspect the changed hook commands and approve the ones you trust, or remove
+   stale local hook entries.
 3. If an existing session still reports the block after review, start a fresh
    Codex provider session and retry the command.
 
-`orchestrate.sh doctor updates` also shows the recovery steps for Codex.
+`orchestrate.sh doctor updates` also shows these recovery steps for Codex.
 See [Review and trust hooks](https://learn.chatgpt.com/docs/hooks#review-and-trust-hooks)
 in the Codex documentation.
 

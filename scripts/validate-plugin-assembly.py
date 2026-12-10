@@ -174,6 +174,24 @@ def validate_plugin_manifest(root: Path, errors: list[str]) -> None:
     for path, required in registrations:
         registered_skill_files(root, path, errors, required=required)
 
+    hooks = data.get("hooks")
+    if hooks is not None:
+        hook_entries = [hooks] if isinstance(hooks, str) else hooks
+        if not isinstance(hook_entries, list) or not hook_entries:
+            errors.append(f"{rel(root, manifest)}: hooks must be a relative path or non-empty list")
+        else:
+            for entry in hook_entries:
+                if not isinstance(entry, str) or not entry.startswith("./"):
+                    errors.append(f"{rel(root, manifest)}: hook path must start with ./: {entry!r}")
+                    continue
+                target = (root / entry).resolve()
+                if not target.is_relative_to(root) or not target.is_file():
+                    errors.append(f"{rel(root, manifest)}: hook manifest does not exist: {entry}")
+                    continue
+                hook_data = validate_json(root, target, errors)
+                if isinstance(hook_data, dict) and not isinstance(hook_data.get("hooks"), dict):
+                    errors.append(f"{rel(root, target)}: missing top-level hooks object")
+
 
 def validate_json_files(root: Path, errors: list[str]) -> None:
     candidates = [
@@ -215,8 +233,13 @@ def validate_skills(root: Path, errors: list[str]) -> int:
         data = validate_json(root, manifest, errors)
         if not isinstance(data, dict):
             errors.append(".codex-plugin/plugin.json: manifest must be a JSON object")
-        elif data.get("skills") != "./codex-skills/":
-            errors.append(".codex-plugin/plugin.json: skills must target ./codex-skills/")
+        else:
+            if data.get("skills") != "./codex-skills/":
+                errors.append(".codex-plugin/plugin.json: skills must target ./codex-skills/")
+            if "hooks" in data:
+                errors.append(".codex-plugin/plugin.json: Codex plugin must not bundle hooks")
+        if (root / "hooks" / "hooks.json").exists():
+            errors.append("hooks/hooks.json: root hook manifest must not exist (Codex auto-discovers it)")
         codex = root / "codex-skills"
         if not codex.is_dir() or not codex.resolve().is_relative_to(root):
             errors.append("codex-skills/: missing or unsafe required generated skill directory")

@@ -425,9 +425,21 @@ for skill in claude.get("skills", []):
     path = resolve(skill, "Claude skill")
     if path is not None and not (path / "SKILL.md").is_file():
         missing.append(f"{skill}/SKILL.md")
+claude_hooks = claude.get("hooks")
+if isinstance(claude_hooks, str):
+    claude_hooks = [claude_hooks]
+if not isinstance(claude_hooks, list) or not claude_hooks:
+    missing.append(".claude-plugin/plugin.json:missing hooks registration")
+else:
+    for hook_path in claude_hooks:
+        path = resolve(hook_path, "Claude hook manifest")
+        if path is not None and not path.is_file():
+            missing.append(hook_path)
 
 for manifest_name in (".codex-plugin/plugin.json", ".cursor-plugin/plugin.json"):
     manifest = json.loads((root / manifest_name).read_text())
+    if manifest_name == ".codex-plugin/plugin.json" and "hooks" in manifest:
+        missing.append(".codex-plugin/plugin.json:unexpected bundled hooks")
     for field in ("skills", "agents", "commands"):
         relative = manifest.get(field)
         if isinstance(relative, str):
@@ -449,7 +461,7 @@ for required in (
     "scripts/orchestrate.sh",
     "scripts/lib/claude-native.sh",
     "scripts/helpers/readiness-contract.py",
-    "hooks/hooks.json",
+    "hooks/claude-hooks.json",
     "config/model-pricing.tsv",
     "THIRD_PARTY_NOTICES.md",
     "licenses/mattpocock-skills-MIT.txt",
@@ -470,6 +482,8 @@ for required in (
     path = root / required
     if not path.exists():
         missing.append(required)
+if (root / "hooks/hooks.json").exists():
+    missing.append("root hooks/hooks.json must not be packaged (Codex auto-discovers it)")
 if (root / "evals/results").exists():
     missing.append("private native eval reports were included in package")
 license_text = (root / "licenses/mattpocock-skills-MIT.txt").read_text()

@@ -164,7 +164,7 @@ else
 fi
 
 test_case "provider validator is host-filtered to orchestrate.sh commands"
-if python3 - "$PROJECT_ROOT/hooks/hooks.json" <<'PY'
+if python3 - "$PROJECT_ROOT/hooks/claude-hooks.json" <<'PY'
 import json, shlex, sys
 d = json.load(open(sys.argv[1]))["hooks"]["PreToolUse"]
 matches = [h for group in d for h in group.get("hooks", [])
@@ -191,7 +191,7 @@ if jq -e '
     .hooks.PostToolUse[].hooks[]
     | select(.command == "\"${CLAUDE_PLUGIN_ROOT}/hooks/quality-gate.sh\"")
     | .if == "Bash(*orchestrate.sh*)"
-' "$PROJECT_ROOT/hooks/hooks.json" >/dev/null 2>&1 \
+' "$PROJECT_ROOT/hooks/claude-hooks.json" >/dev/null 2>&1 \
     && [[ -z "$(printf '%s\n' '{"tool_name":"Bash","tool_input":{"command":"pwd"}}' \
         | HOME="$home_dir" CLAUDE_PLUGIN_ROOT="$PROJECT_ROOT" bash "$PROJECT_ROOT/hooks/quality-gate.sh" 2>/dev/null)" ]]; then
     test_pass
@@ -200,7 +200,7 @@ else
 fi
 
 test_case "direct-provider guard is host-filtered to provider commands"
-if python3 - "$PROJECT_ROOT/hooks/hooks.json" <<'PY'
+if python3 - "$PROJECT_ROOT/hooks/claude-hooks.json" <<'PY'
 import json, shlex, sys
 d = json.load(open(sys.argv[1]))["hooks"]["PreToolUse"]
 filters = sorted(h.get("if", "") for group in d for h in group.get("hooks", [])
