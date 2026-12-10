@@ -72,6 +72,22 @@ itself. It needs one manual marketplace/plugin update. From then on, the local
 advisory detects disabled auto-update and stale loaded sessions without adding
 network or authentication risk to hooks.
 
+## Review changed Codex hooks after updating
+
+When Codex reports `plugin contents changed; hook approval required`, review
+the updated Octopus hooks in the host that loads the plugin. Some clients show
+only a generic `PreToolUse hook failed` error. Check the hook source and review
+status in Codex before retrying the blocked shell command.
+
+1. In the Codex CLI, open `/hooks`. In the Codex app, open **Settings → Hooks**.
+2. Inspect the changed Octopus hook commands and approve the ones you trust.
+3. If an existing session still reports the block after review, start a fresh
+   Codex provider session and retry the command.
+
+`orchestrate.sh doctor updates` also shows the recovery steps for Codex.
+See [Review and trust hooks](https://learn.chatgpt.com/docs/hooks#review-and-trust-hooks)
+in the Codex documentation.
+
 ## Prior art and host contracts
 
 The design follows the host lifecycle instead of building a competing

@@ -849,6 +849,12 @@ doctor_check_updates() {
             "Host-managed auto-update state is not exposed for ${host}" "Use the ${host} plugin manager and restart after updating"
     fi
 
+    if [[ "$host" == "codex" ]]; then
+        doctor_add "plugin-codex-hook-review" "updates" "info" \
+            "If commands are blocked after an Octopus update, review changed hooks in /hooks (CLI) or Settings → Hooks (Codex app). Start a fresh Codex session if the block persists after review." \
+            "Approve only hooks you trust. See docs/PLUGIN-UPDATES.md."
+    fi
+
     local versions="installed ${OCTO_PLUGIN_INSTALLED_VERSION}; catalog ${OCTO_PLUGIN_CATALOG_VERSION}; cache ${OCTO_PLUGIN_CACHE_VERSION}"
     if [[ "$OCTO_PLUGIN_RELOAD_REQUIRED" == "true" ]]; then
         doctor_add "plugin-reload" "updates" "warn" \
