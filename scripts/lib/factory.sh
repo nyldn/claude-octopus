@@ -124,8 +124,11 @@ ${scenario_blocks[$i]}
 
 # Require one verdict per held-out scenario before deriving a score.
 _factory_validate_verdict_coverage() {
-    printf '%s\n' "$2" | awk '
-            FNR == NR {
+    local scenario_newlines="${1//[!$'\n']/}"
+    local scenario_lines=$((${#scenario_newlines} + 1))
+    # One stream keeps both inputs on stdin without reopening a shell FD.
+    printf '%s\n' "$1" "$2" | awk -v scenario_lines="$scenario_lines" '
+            NR <= scenario_lines {
                 if ($0 !~ /^### Scenario/) next
                 if ($0 !~ /^### Scenario[[:space:]]+[0-9]+([[:space:]:]|$)/) { invalid = 1; next }
                 id = $0
@@ -154,7 +157,7 @@ _factory_validate_verdict_coverage() {
             END {
                 if (!expected_count || invalid || observed != expected_count) exit 1
                 for (id in expected) if (seen[id] != 1) exit 1
-            }' "$1" -
+            }'
 }
 
 run_holdout_tests() {
@@ -293,7 +296,7 @@ After all scenarios, output:
     # Declared verdicts must cover the holdout and agree with any summary.
     # Allow one percentage point for the evaluator/average rounding boundary.
     if [[ -n "$verdict_score" ]]; then
-        if ! _factory_validate_verdict_coverage <(printf '%s' "$holdout_content") "$eval_result"; then
+        if ! _factory_validate_verdict_coverage "$holdout_content" "$eval_result"; then
             log ERROR "Holdout verdict coverage is incomplete or ambiguous"
             return 1
         fi

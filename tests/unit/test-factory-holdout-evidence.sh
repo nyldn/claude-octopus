@@ -68,6 +68,28 @@ else
     test_fail 'holdout accepted verdicts for scenarios outside the evaluation prompt'
 fi
 
+test_case "holdout verdict coverage works without reopening a process-substitution path"
+if (
+    case_dir="$TEST_TMP_DIR/portable-verdict-coverage"
+    mkdir -p "$case_dir"
+    printf '### Scenario 3: first\nCheck the first input.\n### Scenario 8: second\nCheck the second input.' > "$case_dir/scenarios-holdout.md"
+    awk() {
+        local arg
+        for arg; do
+            [[ "$arg" != /dev/fd/* ]] || return 1
+        done
+        command awk "$@"
+    }
+    run_agent_sync() {
+        printf '### Scenario 3: first\n**Verdict:** PASS\n### Scenario 8: second\n**Verdict:** FAIL\nScore: 0.50\n'
+    }
+    result=$(run_holdout_tests "$case_dir") && [[ "$result" == 0.50 ]]
+); then
+    test_pass
+else
+    test_fail 'holdout verdict validation depends on reopening a shell file descriptor'
+fi
+
 ratio_input="$TEST_TMP_DIR/ratio-scenarios.md"
 for scenario_id in 1 2 3 4 5; do
     printf '### Scenario %s: fixture\nVerify outcome %s.\n\n' "$scenario_id" "$scenario_id"
