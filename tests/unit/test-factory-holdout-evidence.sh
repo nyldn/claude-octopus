@@ -787,8 +787,8 @@ if (
 ); then test_pass; else test_fail 'generator reported unsaved scenario evidence'; fi
 
 
-for lost_spec in missing empty missing-on-retry; do
-    test_case "Factory stops satisfaction scoring when the saved spec is $lost_spec"
+for lost_spec in missing empty missing-on-retry missing-before-retry blank-before-retry changed-before-retry newline-before-retry; do
+    test_case "Factory stops work for invalid saved spec evidence $lost_spec"
     if (
         source "$PROJECT_ROOT/scripts/lib/factory-spec.sh"
         mkdir -p "$TEST_TMP_DIR/spec-$lost_spec" && cd "$TEST_TMP_DIR/spec-$lost_spec" || exit 1
@@ -801,7 +801,7 @@ for lost_spec in missing empty missing-on-retry; do
             printf '### Scenario 1: first\nGiven first input\n### Scenario 2: second\nGiven second input\n' |
                 tee "$2/scenarios-all.md"
         }
-        embrace_full_workflow() { :; }
+        embrace_full_workflow() { printf '%s\n' called >> implementation-calls; }
         run_agent_sync() {
             case "$4" in
                 qa-reviewer)
@@ -815,6 +815,16 @@ for lost_spec in missing empty missing-on-retry; do
                     printf 'Score: 1\n'
                     ;;
                 evaluator)
+                    if [[ ! -f scoring-calls ]]; then
+                        # Change the archive after the evaluator receives the first request.
+                        case "$lost_spec" in
+                            missing-before-retry) rm -- "$run_dir/spec.md" || return 1 ;;
+                            blank-before-retry) printf '\n' > "$run_dir/spec.md" || return 1 ;;
+                            newline-before-retry) printf '\n' >> "$run_dir/spec.md" || return 1 ;;
+                            changed-before-retry)
+                                printf '## Behaviors\nImplement a different request.\n' > "$run_dir/spec.md" || return 1 ;;
+                        esac
+                    fi
                     printf '%s\n' called >> scoring-calls
                     printf 'behavior_coverage: 0\nconstraint_adherence: 0\nquality: 0\n'
                     ;;
@@ -824,6 +834,21 @@ for lost_spec in missing empty missing-on-retry; do
         rc=0
         factory_run original.md 0.20 1 true > output 2>&1 || rc=$?
         test_run_dir=(.octo/factory/*)
+        if [[ "$lost_spec" == *-before-retry ]]; then
+            if [[ "$rc" != 1 || "$(<implementation-calls)" != called ||
+                  "$(<scoring-calls)" != called ]] ||
+                [[ ! -s "${test_run_dir[0]}/satisfaction-scores.json" ||
+                   ! -s "${test_run_dir[0]}/holdout-results.md" ||
+                   -e "${test_run_dir[0]}/holdout-results-before-retry-1.md" ||
+                   -e "${test_run_dir[0]}/factory-report.md" ||
+                   -n ${OCTOPUS_FACTORY_MODE+x} || -n ${OCTOPUS_SKIP_PHASE_COST_PROMPT+x} ]] ||
+                ! grep -Fq 'Cannot retry Factory with a missing or changed saved specification' output; then
+                printf 'Factory returned %s after %s implementation calls\n' "$rc" "$(wc -l < implementation-calls)" >&2
+                cat output >&2
+                exit 1
+            fi
+            exit 0
+        fi
         expected_calls=''
         [[ "$lost_spec" != missing-on-retry ]] || expected_calls=called
         actual_calls=''
@@ -935,6 +960,23 @@ if (
         [[ ! -e "${archives[0]%/*}/session.json" ]] &&
         grep -Fq 'reserved dispatch markers' output
 ); then test_pass; else test_fail 'Factory used a specification that dispatch would alter'; fi
+
+test_case "Factory rejects NUL bytes in the saved spec before contacting a provider"
+if (
+    source "$PROJECT_ROOT/scripts/lib/factory-spec.sh"
+    mkdir -p "$TEST_TMP_DIR/archived-nul" && cd "$TEST_TMP_DIR/archived-nul" || exit 1
+    printf '## Purpose\nRecord an audit log.\n## Behaviors\nStore the event.\n## Constraints\nKeep A\000B distinct from AB.\n' > spec.md
+    _BOX_TOP='' _BOX_MID='' _BOX_BOT='' MAGENTA='' CYAN=''
+    OCTOPUS_FACTORY_SATISFACTION_TARGET=''
+    run_agent_sync() { touch provider-called; return 42; }
+    status=0
+    factory_run spec.md 0.20 0 true > output 2>&1 || status=$?
+    archives=(.octo/factory/*/spec.md)
+    [[ "$status" != 0 && ! -e provider-called && ${#archives[@]} == 1 ]] &&
+        cmp -s spec.md "${archives[0]}" &&
+        [[ ! -e "${archives[0]%/*}/session.json" ]] &&
+        grep -Fq 'NUL bytes' output
+); then test_pass; else test_fail 'Factory dispatched or recorded metadata for a spec that lost bytes'; fi
 
 test_case "Factory preserves separate evidence for two runs started in the same second"
 if (
@@ -1293,6 +1335,54 @@ for approval_case in declined approved ci; do
     else
         test_fail "unexpected cost approval and evaluator order for $approval_case"
     fi
+done
+
+for changed_during in approval quality-scoring scenario-generation; do
+    test_case "Factory stops before the next phase if its saved spec changes during $changed_during"
+    if (
+        source "$PROJECT_ROOT/scripts/lib/factory-spec.sh"
+        case_dir="$TEST_TMP_DIR/changed-during-$changed_during"
+        mkdir -p "$case_dir" && cd "$case_dir" || exit 1
+        printf '## Purpose\nExercise Factory phases.\n## Behaviors\nPreserve the saved specification.\n' > original.md
+        _BOX_TOP='' _BOX_MID='' _BOX_BOT='' MAGENTA='' CYAN=''
+        OCTOPUS_FACTORY_SATISFACTION_TARGET=0.90
+        display_workflow_cost_estimate() {
+            printf 'approval\n' >> events
+            if [[ "$changed_during" == approval ]]; then
+                local saved_specs=(.octo/factory/*/spec.md)
+                printf '# Different specification\n' > "${saved_specs[0]}" || return 1
+            fi
+        }
+        score_nlspec_quality() {
+            printf 'quality-scoring\n' >> events
+            if [[ "$changed_during" == quality-scoring ]]; then
+                rm -- "$1" || return 1
+            fi
+            printf '100|PASS\n'
+        }
+        generate_factory_scenarios() {
+            printf 'scenario-generation\n' >> events
+            if [[ "$changed_during" == scenario-generation ]]; then
+                printf '\n' >> "$1" || return 1
+            fi
+            printf '### Scenario 1: first\nGiven first input\n### Scenario 2: second\nGiven second input\n' |
+                tee "$2/scenarios-all.md"
+        }
+        embrace_full_workflow() { printf 'implementation\n' >> events; return 42; }
+        rc=0
+        factory_run original.md 0.20 0 false > output 2>&1 || rc=$?
+        case "$changed_during" in
+            approval) expected=approval ;;
+            quality-scoring) expected=$'approval\nquality-scoring' ;;
+            scenario-generation) expected=$'approval\nquality-scoring\nscenario-generation' ;;
+        esac
+        if [[ "$rc" != 1 || "$(<events)" != "$expected" ]] ||
+            ! grep -Fq 'missing or changed saved specification' output; then
+            printf 'Factory returned %s after these calls:\n' "$rc" >&2
+            cat events output >&2
+            exit 1
+        fi
+    ); then test_pass; else test_fail "Factory continued after its saved specification changed"; fi
 done
 
 test_case "cost prompt distinguishes terminal EOF from an explicit answer"

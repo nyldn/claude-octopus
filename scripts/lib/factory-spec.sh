@@ -327,6 +327,12 @@ parse_factory_spec() {
         return 1
     fi
 
+    # Bash command substitution drops NUL bytes from an otherwise readable file.
+    if ! LC_ALL=C tr -d '\000' < "$archived_spec" | cmp -s -- "$archived_spec" -; then
+        log ERROR "Cannot validate Factory spec as text without NUL bytes: $archived_spec"
+        return 1
+    fi
+
     local spec_content
     spec_content=$(<"$archived_spec") || return 1
     if ! _factory_spec_dispatch_is_lossless "$spec_content"; then
