@@ -787,8 +787,8 @@ if (
 ); then test_pass; else test_fail 'generator reported unsaved scenario evidence'; fi
 
 
-for lost_spec in missing empty missing-on-retry; do
-    test_case "Factory stops satisfaction scoring when the saved spec is $lost_spec"
+for lost_spec in missing empty missing-on-retry missing-before-retry blank-before-retry changed-before-retry newline-before-retry; do
+    test_case "Factory stops work for invalid saved spec evidence $lost_spec"
     if (
         source "$PROJECT_ROOT/scripts/lib/factory-spec.sh"
         mkdir -p "$TEST_TMP_DIR/spec-$lost_spec" && cd "$TEST_TMP_DIR/spec-$lost_spec" || exit 1
@@ -801,7 +801,7 @@ for lost_spec in missing empty missing-on-retry; do
             printf '### Scenario 1: first\nGiven first input\n### Scenario 2: second\nGiven second input\n' |
                 tee "$2/scenarios-all.md"
         }
-        embrace_full_workflow() { :; }
+        embrace_full_workflow() { printf '%s\n' called >> implementation-calls; }
         run_agent_sync() {
             case "$4" in
                 qa-reviewer)
@@ -815,6 +815,16 @@ for lost_spec in missing empty missing-on-retry; do
                     printf 'Score: 1\n'
                     ;;
                 evaluator)
+                    if [[ ! -f scoring-calls ]]; then
+                        # Change the archive after the evaluator receives the first request.
+                        case "$lost_spec" in
+                            missing-before-retry) rm -- "$run_dir/spec.md" || return 1 ;;
+                            blank-before-retry) printf '\n' > "$run_dir/spec.md" || return 1 ;;
+                            newline-before-retry) printf '\n' >> "$run_dir/spec.md" || return 1 ;;
+                            changed-before-retry)
+                                printf '## Behaviors\nImplement a different request.\n' > "$run_dir/spec.md" || return 1 ;;
+                        esac
+                    fi
                     printf '%s\n' called >> scoring-calls
                     printf 'behavior_coverage: 0\nconstraint_adherence: 0\nquality: 0\n'
                     ;;
@@ -824,6 +834,21 @@ for lost_spec in missing empty missing-on-retry; do
         rc=0
         factory_run original.md 0.20 1 true > output 2>&1 || rc=$?
         test_run_dir=(.octo/factory/*)
+        if [[ "$lost_spec" == *-before-retry ]]; then
+            if [[ "$rc" != 1 || "$(<implementation-calls)" != called ||
+                  "$(<scoring-calls)" != called ]] ||
+                [[ ! -s "${test_run_dir[0]}/satisfaction-scores.json" ||
+                   ! -s "${test_run_dir[0]}/holdout-results.md" ||
+                   -e "${test_run_dir[0]}/holdout-results-before-retry-1.md" ||
+                   -e "${test_run_dir[0]}/factory-report.md" ||
+                   -n ${OCTOPUS_FACTORY_MODE+x} || -n ${OCTOPUS_SKIP_PHASE_COST_PROMPT+x} ]] ||
+                ! grep -Fq 'Cannot retry Factory with a missing or changed saved specification' output; then
+                printf 'Factory returned %s after %s implementation calls\n' "$rc" "$(wc -l < implementation-calls)" >&2
+                cat output >&2
+                exit 1
+            fi
+            exit 0
+        fi
         expected_calls=''
         [[ "$lost_spec" != missing-on-retry ]] || expected_calls=called
         actual_calls=''
