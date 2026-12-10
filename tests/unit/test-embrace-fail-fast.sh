@@ -459,4 +459,47 @@ for resume_case in unfinished stale-output completed different-task different-ho
     fi
 done
 
+for layout in shared separate; do
+    test_case "Embrace protects accepted recovery from another run ($layout layout)"
+    if (
+        source "$PROJECT_ROOT/scripts/lib/session.sh"
+        HOME="$TEST_TMP_DIR/resume-lock-$layout/home"
+        RESULTS_DIR="$TEST_TMP_DIR/resume-lock-$layout/results"
+        SESSION_FILE="$HOME/.claude-octopus/session.json"
+        [[ "$layout" == shared ]] || SESSION_FILE="$TEST_TMP_DIR/resume-lock-$layout/session.json"
+        mkdir -p "${SESSION_FILE%/*}" "$RESULTS_DIR"
+        CLAUDE_CODE_SESSION=resume-lock-fixture SUPPORTS_AUTH_CLI=false CI_MODE=false
+        check_config_reload() { :; }
+        init_state() { :; }
+        set_current_workflow() { :; }
+        memory_available() { printf '%s\n' false; }
+        handle_autonomy_checkpoint() {
+            if [[ "$1:$2" == grasp:completed && "$RESUME_SESSION" == false ]]; then
+                exit 0
+            fi
+        }
+        prompt='Resume the original request.'
+        (embrace_full_workflow "$prompt") || exit 1
+        cp "$SESSION_FILE" "$SESSION_FILE.before-confirmation" || exit 1
+        RESUME_SESSION=true
+        check_resume_session() {
+            # Simulate a second real invocation during the confirmation prompt.
+            if (RESUME_SESSION=false; embrace_full_workflow 'Different request.'); then
+                return 1
+            fi
+            cmp -s "$SESSION_FILE.before-confirmation" "$SESSION_FILE" || return 1
+            touch "$RESULTS_DIR/resume-confirmed"
+        }
+        PHASE_CALLS=""
+        embrace_full_workflow "$prompt" && [[ "$PHASE_CALLS" == "tangle ink " ]] &&
+            [[ -f "$RESULTS_DIR/resume-confirmed" ]] &&
+            jq -e --arg prompt "$prompt" '.request == $prompt and .status == "completed"' "$SESSION_FILE" &&
+            (RESUME_SESSION=false; embrace_full_workflow 'Another request after completion.')
+    ) >/dev/null 2>&1; then
+        test_pass
+    else
+        test_fail "another run changed accepted recovery state or the session lock outlasted Embrace"
+    fi
+done
+
 test_summary

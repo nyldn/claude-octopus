@@ -7121,6 +7121,20 @@ EOF
 
 # ── embrace_full_workflow (moved from orchestrate.sh v9.22.1) ──
 embrace_full_workflow() {
+    # Even custom workspaces publish hook state under the home directory.
+    local hook_dir="$HOME/.claude-octopus"
+    mkdir -p -- "$hook_dir" || return 1
+    _embrace_full_workflow "$@" 8< "$hook_dir"
+}
+
+_embrace_full_workflow() {
+    # Hold the lock across checkpoint selection, confirmation, and writes.
+    # The scoped descriptor stays open until this invocation exits.
+    if ! python3 -I -c 'import fcntl; fcntl.flock(8, fcntl.LOCK_EX | fcntl.LOCK_NB)' 2>/dev/null; then
+        log ERROR "Could not lock Embrace session state. If another Embrace run is active, retry after it ends."
+        return 1
+    fi
+
     local prompt="$1" request="$1"
     local task_group
     task_group=$(date +%s)
