@@ -83,15 +83,27 @@ can change the shared entrypoint afterward.
     CLAUDE_PLUGIN_ROOT="$expected" bash "$expected/scripts/helpers/ensure-plugin-root.sh" || exit 1
     stable="$HOME/.claude-octopus/plugin"
     ok=false
-    if [[ -L "$stable" ]]; then
-        actual=$(cd -P -- "$stable" 2>/dev/null && pwd -P) || actual=""
-        if [[ "$actual" == "$expected" && -f "$stable/scripts/orchestrate.sh" && -x "$stable/scripts/orchestrate.sh" ]]; then
-            ok=true
-        fi
-    elif [[ -d "$stable" && -f "$expected/scripts/lib/plugin-root.sh" ]]; then
+    if [[ -f "$expected/scripts/lib/plugin-root.sh" ]]; then
         source "$expected/scripts/lib/plugin-root.sh"
-        if [[ -f "$expected/scripts/orchestrate.sh" && -x "$expected/scripts/orchestrate.sh" ]] && octo_stable_shims_status "$expected" "$stable" >/dev/null 2>&1; then
-            ok=true
+        if [[ -L "$stable" ]]; then
+            actual=$(cd -P -- "$stable" 2>/dev/null && pwd -P) || actual=""
+            if [[ "$actual" == "$expected" && -f "$stable/scripts/orchestrate.sh" && -x "$stable/scripts/orchestrate.sh" ]]; then
+                ok=true
+            fi
+        elif [[ -d "$stable" ]]; then
+            if octo_stable_shims_status "$expected" "$stable" >/dev/null 2>&1; then
+                ok=true
+            fi
+        fi
+        if [[ "$ok" == true ]]; then
+            while IFS= read -r rel; do
+                if [[ -e "$expected/$rel" || -L "$expected/$rel" || -e "$stable/$rel" || -L "$stable/$rel" ]]; then
+                    if [[ ! -f "$expected/$rel" || ! -x "$expected/$rel" || ! -f "$stable/$rel" || ! -x "$stable/$rel" ]]; then
+                        ok=false
+                        break
+                    fi
+                fi
+            done < <(_octo_stable_script_paths)
         fi
     fi
     if [[ "$ok" != true ]]; then
