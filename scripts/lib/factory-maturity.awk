@@ -75,7 +75,8 @@ function lazy_quote_text(text,    marker_end, marker) {
 }
 # Track the paragraph in explicitly quoted lines. Only a paragraph
 # permits a following line to continue the quote without a marker.
-function quoted_paragraph(text,    depth, indent, opening, ending, marker_end, column, gap) {
+function quoted_paragraph(text,    depth, indent, opening, ending, marker_end, column,
+                          position, content_start, size, thematic) {
     while (match(text, /^ *>/) && RLENGTH <= 4) {
         text = substr(text, RLENGTH + 1)
         sub(/^[[:blank:]]/, "", text)
@@ -89,11 +90,14 @@ function quoted_paragraph(text,    depth, indent, opening, ending, marker_end, c
     # A nested quote can omit some markers and keep its paragraph open.
     if (depth < quote_depth && quote_paragraph && text != "" &&
         (indent >= 4 || lazy_quote_text(text))) return 1
-    if (depth != quote_depth) quote_fence = quote_html_end = quote_paragraph = ""
+    if (depth != quote_depth || (text != "" && indent < quote_block_indent)) {
+        quote_fence = quote_html_end = quote_paragraph = ""
+        quote_block_indent = 0
+    }
     quote_depth = depth
 
     if (quote_fence != "") {
-        if (indent <= 3 && closes_fence(text, quote_fence)) quote_fence = ""
+        if (indent - quote_block_indent <= 3 && closes_fence(text, quote_fence)) quote_fence = ""
         return 0
     }
     if (quote_html_end != "") {
@@ -102,24 +106,33 @@ function quoted_paragraph(text,    depth, indent, opening, ending, marker_end, c
         return 0
     }
     if (indent >= 4) return text != "" && quote_paragraph
+    if (quote_paragraph && text ~ /^(-+|=+)[[:blank:]]*$/) return 0
+    # Classify the content after all quoted list markers. A fenced or HTML
+    # block in a nested item cannot start a lazy paragraph continuation.
+    size = length(text)
+    thematic = thematic_start(text, size)
+    position = 1
+    while ((marker_end = list_marker_end(text, position))) {
+        if (position >= thematic) return 0
+        if (position == 1 && quote_paragraph && lazy_quote_text(text)) break
+        content_start = marker_end
+        while (substr(text, content_start, 1) ~ /[[:blank:]]/) content_start++
+        column = indent + marker_end - position
+        indent = indentation_columns(text, marker_end, content_start, column)
+        if (content_start > size || indent - column > 4) return 0
+        position = content_start
+    }
+    if (position >= thematic) return 0
+    text = substr(text, position)
     opening = fence_marker(text)
-    ending = html_block_end(text, quote_paragraph)
+    ending = html_block_end(text, position == 1 && quote_paragraph)
     if (opening != "" || ending != "") {
         quote_fence = opening
+        quote_block_indent = position == 1 ? 0 : indent
         if (ending == "blank" || (ending != "" && tolower(text) !~ ending)) quote_html_end = ending
         return 0
     }
-    if (text == "" || atx_heading(text) || thematic_start(text, length(text)) <= 1 ||
-        (quote_paragraph && text ~ /^(-+|=+)[[:blank:]]*$/)) return 0
-    marker_end = list_marker_end(text, 1)
-    if (!marker_end || (quote_paragraph && lazy_quote_text(text))) return 1
-    # A list item can start the paragraph, too.
-    match(substr(text, marker_end), /^[[:blank:]]*/)
-    column = indent + marker_end - 1
-    gap = indentation_columns(text, marker_end, marker_end + RLENGTH, column) - column
-    text = substr(text, marker_end + RLENGTH)
-    return gap <= 4 && text != "" && text !~ /^>/ && !atx_heading(text) &&
-        thematic_start(text, length(text)) > 1 && fence_marker(text) == "" && html_block_end(text, 0) == ""
+    return text != "" && text !~ /^>/ && !atx_heading(text)
 }
 BEGIN {
     html_block_tags = " address article aside base basefont blockquote body caption center col colgroup " \
@@ -171,6 +184,7 @@ BEGIN {
     # A type 7 HTML tag cannot interrupt a lazy quote continuation.
     if (quote_paragraph && line !~ /^>/ && !sibling && !can_interrupt && thematic > 1 &&
         !atx_heading(line) && fence_marker(line) == "" && html_block_end(line, 1) == "") next
+    if (line !~ /^>/) quote_depth = quote_paragraph = 0
     # An outdented paragraph continuation can still belong to its list item.
     if (paragraph && enclosing_depth < list_depth && !sibling && !can_interrupt &&
         thematic > 1 && !atx_heading(line) && fence_marker(line) == "" &&
