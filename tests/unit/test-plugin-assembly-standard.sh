@@ -297,6 +297,38 @@ with tempfile.TemporaryDirectory() as directory:
     assert result.returncode != 0 and 'skills must target ./codex-skills/' in result.stderr
     codex_data['skills'] = './codex-skills/'
     codex_manifest.write_text(json.dumps(codex_data))
+    codex_data['hooks'] = './hooks/codex-hooks.json'
+    codex_manifest.write_text(json.dumps(codex_data))
+    result = validate()
+    assert result.returncode != 0 and 'Codex plugin must not bundle hooks' in result.stderr, result.stderr
+    del codex_data['hooks']
+    codex_manifest.write_text(json.dumps(codex_data))
+    (root / 'hooks').mkdir(exist_ok=True)
+    (root / 'hooks/hooks.json').write_text('{"hooks":{}}\n')
+    result = validate()
+    assert result.returncode != 0 and 'root hook manifest must not exist' in result.stderr, result.stderr
+    (root / 'hooks/hooks.json').unlink()
+    assert validate().returncode == 0
+    manifest.write_text(json.dumps({'name': 'octo', 'version': '0.0.0',
+                                   'description': 'fixture', 'skills': './native/demo',
+                                   'hooks': './hooks/missing.json'}))
+    authored = root / '.claude/skills/demo/SKILL.md'
+    authored.parent.mkdir(parents=True)
+    authored.write_text(valid)
+    result = validate()
+    assert result.returncode != 0 and 'hook manifest does not exist' in result.stderr, result.stderr
+    (root / 'hooks/claude-hooks.json').write_text('{"hooks":{}}\n')
+    manifest.write_text(json.dumps({'name': 'octo', 'version': '0.0.0',
+                                   'description': 'fixture', 'skills': './native/demo',
+                                   'hooks': './hooks/claude-hooks.json'}))
+    assert validate().returncode == 0
+    for bad_hook_json in ('[]\n', 'null\n', '"hooks"\n', '{"hooks":[]}\n'):
+        (root / 'hooks/claude-hooks.json').write_text(bad_hook_json)
+        result = validate()
+        assert result.returncode != 0 and 'missing top-level hooks object' in result.stderr, (bad_hook_json, result.stderr)
+    (root / 'hooks/claude-hooks.json').write_text('{"hooks":{}}\n')
+    assert validate().returncode == 0
+    shutil.rmtree(root / '.claude/skills')
     manifest.write_text(json.dumps({'name': 'octo', 'version': '0.0.0',
                                    'description': 'fixture', 'skills': './native/demo'}))
     result = validate()
@@ -389,7 +421,7 @@ import sys
 source = Path(sys.argv[1])
 fixture = Path(sys.argv[2]) / "plugin root with spaces"
 fixture.mkdir()
-manifest = json.loads((source / "hooks/hooks.json").read_text())
+manifest = json.loads((source / "hooks/claude-hooks.json").read_text())
 checked = 0
 for groups in manifest["hooks"].values():
     for group in groups:
