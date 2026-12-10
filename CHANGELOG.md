@@ -2,6 +2,45 @@
 
 ## [Unreleased]
 
+## [11.33.2] - 2026-12-09
+
+### Fixed
+
+- When Factory prompts for cost approval, it does so before sending the
+  specification to a provider. Declining stops before scoring. Factory skips
+  the prompt when stdin is not a terminal or when you pass `--ci`.
+  ([#1583](https://github.com/nyldn/claude-octopus/pull/1583))
+- Factory keeps the previous satisfaction score when it cannot archive the
+  holdout response and stops before retrying implementation.
+  ([#1596](https://github.com/nyldn/claude-octopus/pull/1596))
+- Factory respects high holdout ratios while keeping at least one scenario
+  visible. A 95% or 100% holdout on five scenarios now holds out four.
+  ([#1592](https://github.com/nyldn/claude-octopus/pull/1592))
+
+These fixes address parts of
+[#1304](https://github.com/nyldn/claude-octopus/issues/1304).
+
+## [11.33.1] - 2026-12-09
+
+### Fixed
+
+- Factory verifies that the saved session belongs to the current run before
+  writing its report or recording completion.
+  ([#1586](https://github.com/nyldn/claude-octopus/pull/1586))
+- Factory archives the previous holdout response before each remediation
+  attempt. The current response file only contains evidence returned for the
+  current attempt.
+  ([#1590](https://github.com/nyldn/claude-octopus/pull/1590))
+- Factory assigns PASS and WARN using the recorded weighted score. A score
+  just below a threshold keeps its lower verdict.
+  ([#1594](https://github.com/nyldn/claude-octopus/pull/1594))
+- Factory keeps the previous score and stops before remediation if it cannot
+  read nonblank holdout feedback from the last attempt.
+  ([#1595](https://github.com/nyldn/claude-octopus/pull/1595))
+
+These fixes address parts of
+[#1304](https://github.com/nyldn/claude-octopus/issues/1304).
+
 ## [11.33.0] - 2026-12-08
 
 ### Changed
