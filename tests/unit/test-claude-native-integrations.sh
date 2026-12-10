@@ -207,7 +207,7 @@ test_case 'critical hooks block on host failure without applying the policy to u
 if python3 - "$PROJECT_ROOT" <<'PY'
 import json, pathlib, sys
 root = pathlib.Path(sys.argv[1])
-hooks = json.loads((root/'hooks/hooks.json').read_text())['hooks']
+hooks = json.loads((root/'hooks/claude-hooks.json').read_text())['hooks']
 expected = {'provider-routing-validator.sh', 'codex-exec-guard.sh', 'scheduler-security-gate.sh', 'careful-check.sh', 'freeze-check.sh'}
 seen = set()
 for event, groups in hooks.items():

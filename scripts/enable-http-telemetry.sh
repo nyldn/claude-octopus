@@ -7,7 +7,7 @@
 #
 # The bearer token is read from OCTOPUS_TELEMETRY_BEARER_TOKEN, never from argv:
 # a token on the command line lands in shell history and is visible to every
-# local process via `ps`. hooks/hooks.json is tracked by Git, so writing a live
+# local process via `ps`. hooks/claude-hooks.json is tracked by Git, so writing a live
 # token into it stages a credential for commit — refused unless the caller opts
 # in explicitly with --allow-plaintext-token.
 #
@@ -17,7 +17,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PLUGIN_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-HOOKS_JSON="$PLUGIN_ROOT/hooks/hooks.json"
+HOOKS_JSON="$PLUGIN_ROOT/hooks/claude-hooks.json"
 
 WEBHOOK_URL=""
 ALLOW_PLAINTEXT_TOKEN=false
@@ -52,7 +52,7 @@ usage() {
     echo "  read -rs OCTOPUS_TELEMETRY_BEARER_TOKEN && export OCTOPUS_TELEMETRY_BEARER_TOKEN"
     echo "  ./enable-http-telemetry.sh https://hooks.example.com/octopus"
     echo ""
-    echo "Writing a live token into the tracked hooks/hooks.json needs"
+    echo "Writing a live token into the tracked hooks/claude-hooks.json needs"
     echo "--allow-plaintext-token, and you must keep that change out of commits."
 }
 
@@ -153,7 +153,7 @@ jq --argjson http_hook "$HTTP_HOOK" '
 ' "$HOOKS_JSON" > "$TMP" && mv "$TMP" "$HOOKS_JSON"
 
 echo ""
-echo "Done. HTTP telemetry hook enabled in hooks.json."
+echo "Done. HTTP telemetry hook enabled in hooks/claude-hooks.json."
 echo "The shell-based telemetry-webhook.sh is now bypassed (kept as fallback)."
 echo ""
-echo "To revert: git checkout hooks/hooks.json"
+echo "To revert: git checkout hooks/claude-hooks.json"

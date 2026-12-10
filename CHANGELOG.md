@@ -2,6 +2,23 @@
 
 ## [Unreleased]
 
+## [11.33.4] - 2026-12-10
+
+### Changed
+
+- Stopped bundling plugin hooks in Codex so updates no longer trigger repeated
+  hook review and reapproval prompts. Moved Claude Code's hook manifest from
+  root `hooks/hooks.json` to `hooks/claude-hooks.json`, registered it via the
+  `hooks` field in `.claude-plugin/plugin.json`, and left
+  `.codex-plugin/plugin.json` with zero bundled hooks.
+
+### Documentation
+
+- Documented Codex `/hooks` recovery steps in `docs/PLUGIN-UPDATES.md` and
+  `orchestrate.sh doctor updates` for users upgrading from v11.33.3 or earlier
+  or running local Codex hooks.
+  ([#1606](https://github.com/nyldn/claude-octopus/pull/1606))
+
 ## [11.33.3] - 2026-12-10
 
 ### Fixed
