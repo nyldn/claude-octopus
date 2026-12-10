@@ -1,7 +1,7 @@
 {
   "name": "octo",
-  "version": "11.33.3",
-  "description": "v11.33.3 \u2014 Factory rejects NUL bytes in saved specs and checks the saved copy before quality scoring, scenario generation, implementation, and retries. Run /octo:setup.",
+  "version": "11.33.4",
+  "description": "v11.33.4 \u2014 Codex plugin ships with zero bundled hooks so updates stop triggering hook reapprovals; Claude Code loads hooks from hooks/claude-hooks.json. Run /octo:setup.",
   "author": {
     "name": "nyldn",
     "url": "https://github.com/nyldn"
