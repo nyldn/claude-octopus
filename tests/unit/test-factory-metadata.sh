@@ -139,6 +139,7 @@ done
 for target_case in generated-markdown bold-label-colon integer invalid-negative invalid-tail empty overridden fenced-example indented-code nested-fence stacked-list-fence stacked-list-target bare-list-target bare-ordered-list-target ordered-paragraph-continuation ordered-paragraph-start ordered-start-after-blank empty-marker-in-paragraph empty-marker-after-blank empty-list-then-code padded-list-code thematic-break-code nested-thematic-break-code inline-backticks multiline-inline-code different-tick-length unmatched-tick escaped-tick blank-breaks-span heading-breaks-span parent-list-target crlf-parent-list-target tab-list-target tab-indented-code paragraph-target list-paragraph-target code-after-paragraph code-after-heading heading-target nested-heading-target text-with-hashes acceptance-field list-inline-peer list-continued-peer closed-section setext-peer setext-level-one list-setext-peer setext-peer-target setext-parent-target setext-subordinate-target setext-acceptance-one setext-acceptance-two setext-acceptance-empty nested-setext-acceptance unmatched-value-marker unmatched-opening-label unmatched-closing-label legacy-field legacy-no-colon legacy-malformed-number legacy-prose \
     comment-peer comment-target comment-example-fence list-comment-outdent single-line-comment fenced-comment \
     comment-annotation comment-annotations comment-trailing-text unterminated-annotation \
+    inline-comment-backtick inline-comment-target code-span-comment-marker \
     ten-digit-list-marker nine-digit-list-marker; do
     test_case "Factory parses the specification's satisfaction target ($target_case)"
     if (
@@ -300,6 +301,15 @@ for target_case in generated-markdown bold-label-colon integer invalid-negative 
                 ;;
             unterminated-annotation)
                 field='Satisfaction Target: 0.97 <!-- missing end'; expected=invalid
+                ;;
+            inline-comment-backtick)
+                field=$'A note <!-- ` -->\nSatisfaction Target: 0.97\n` is unmatched.'
+                ;;
+            inline-comment-target)
+                field=$'A note <!--\nSatisfaction Target: 0.20\nEnd of comment. -->\nSatisfaction Target: 0.97'
+                ;;
+            code-span-comment-marker)
+                field=$'An example is `<!-- ` followed by prose.\nSatisfaction Target: 0.97\nThe loose marker --> is text.'
                 ;;
             ten-digit-list-marker)
                 field=$'\n1234567890. Example\n\n              Satisfaction Target: example\n\nSatisfaction Target: 0.97'

@@ -160,7 +160,7 @@ with open('.claude-plugin/routines.json') as f:
     routines = json.load(f)
 routine_count = len(routines.get('routines', []))
 
-with open('hooks/hooks.json') as f:
+with open('hooks/claude-hooks.json') as f:
     hooks = json.load(f)
 hook_event_count = len(hooks.get('hooks', hooks))
 

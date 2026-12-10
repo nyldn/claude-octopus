@@ -80,7 +80,10 @@ _factory_spec_dispatch_is_lossless() {
 _factory_spec_target_field() {
     awk '
     BEGIN {
-        ordered_marker = "[0-9]{1,9}[.)]"
+        # POSIX awk implementations without interval support still need the cap.
+        ordered_marker = "[0-9]"
+        for (digit = 2; digit <= 9; digit++) ordered_marker = ordered_marker "[0-9]?"
+        ordered_marker = ordered_marker "[.)]"
         list_marker = "^([-+*]|" ordered_marker ")"
     }
     function indentation_columns(text, column,    i) {
@@ -139,10 +142,11 @@ _factory_spec_target_field() {
         if (section && selected == "") selected = ":" value
         if (!section && legacy == "") legacy = ":" value
     }
-    function flush_paragraph(    count, i, pos, text, start, escapes, char, run, width,
-                                  after, lengths, lines, escaped, closing, nearest, through) {
-        # Code spans can cross lines within a paragraph. Pair equal-length runs
-        # before reading targets so an unmatched opener remains ordinary text.
+    function flush_paragraph(    count, i, pos, text, start, escapes, char, token, width,
+                                  after, lengths, lines, escaped, closing, nearest, comment_end, through) {
+        # Index both inline forms before deciding which opener owns the text.
+        # A backtick inside a comment is ignored, but a code span can contain
+        # literal comment markers and a raw backtick can still close that span.
         for (i = 1; i <= paragraph_lines; i++) {
             text = paragraph_text[i]
             escapes = 0
@@ -156,28 +160,41 @@ _factory_spec_target_field() {
                     start = pos++
                     while (substr(text, pos, 1) == "`") pos++
                     lengths[++count] = pos - start
-                    lines[count] = i
-                    escaped[count] = escapes % 2
                     pos--
+                } else if (char == "<" && substr(text, pos, 4) == "<!--" && escapes % 2 == 0) {
+                    lengths[++count] = -1
+                    pos += 3
+                } else if (char == "-" && substr(text, pos, 3) == "-->") {
+                    lengths[++count] = -2
+                    pos += 2
+                } else {
+                    escapes = 0
+                    continue
                 }
+                lines[count] = i
+                escaped[count] = escapes % 2
                 escapes = 0
             }
         }
         # A backslash can escape an opening tick but has no effect inside code.
-        for (run = count; run > 0; run--) {
-            width = lengths[run] - escaped[run]
-            closing[run] = width ? nearest[width] : 0
-            nearest[lengths[run]] = run
+        for (token = count; token > 0; token--) {
+            if (lengths[token] == -2) comment_end = token
+            else if (lengths[token] == -1) closing[token] = comment_end
+            else {
+                width = lengths[token] - escaped[token]
+                closing[token] = width ? nearest[width] : 0
+                nearest[lengths[token]] = token
+            }
         }
-        run = 1
+        token = 1
         for (i = 1; i <= paragraph_lines; i++) {
             if (i > through) read_target(paragraph_text[i])
-            while (run <= count && lines[run] == i) {
-                after = closing[run]
+            while (token <= count && lines[token] == i) {
+                after = closing[token]
                 if (after) {
                     through = lines[after]
-                    run = after + 1
-                } else run++
+                    token = after + 1
+                } else token++
             }
             delete paragraph_text[i]
         }
@@ -310,6 +327,23 @@ _factory_spec_target_field() {
     ' "$1"
 }
 
+_factory_archive_spec() {
+    local spec_path="$1" archived_spec="$2"
+
+    # Refuse an occupied destination so cp cannot copy into another directory.
+    if [[ -e "$archived_spec" || -L "$archived_spec" ]] ||
+       ! cp -- "$spec_path" "$archived_spec"; then
+        log ERROR "Could not save Factory spec to $archived_spec"
+        return 1
+    fi
+
+    # Bash command substitution drops NUL bytes from an otherwise readable file.
+    if ! LC_ALL=C tr -d '\000' < "$archived_spec" | cmp -s -- "$archived_spec" -; then
+        log ERROR "Cannot validate Factory spec as text without NUL bytes: $archived_spec"
+        return 1
+    fi
+}
+
 parse_factory_spec() {
     local spec_path="$1"
     local run_dir="$2"
@@ -319,9 +353,10 @@ parse_factory_spec() {
     local maturity_json_in="${3:-}"
     local holdout_ratio="${4:-${OCTOPUS_FACTORY_HOLDOUT_RATIO:-0.20}}"
     local max_retries="${5:-${OCTOPUS_FACTORY_MAX_RETRIES:-1}}"
+    local archive_ready="${6:-}"
     [[ -n "$maturity_json_in" ]] || maturity_json_in='{}'
 
-    if [[ ! -f "$spec_path" ]]; then
+    if [[ "$archive_ready" != --use-saved-spec && ! -f "$spec_path" ]]; then
         log ERROR "Factory spec not found: $spec_path"
         return 1
     fi
@@ -343,23 +378,16 @@ parse_factory_spec() {
         return 1
     fi
 
-    # The run directory is private and newly allocated. Refuse an occupied
-    # destination so cp cannot put the archived spec inside another directory.
     local archived_spec="$run_dir/spec.md"
-    if [[ -e "$archived_spec" || -L "$archived_spec" ]] ||
-       ! cp -- "$spec_path" "$archived_spec"; then
-        log ERROR "Could not save Factory spec to $archived_spec"
-        return 1
-    fi
-
-    # Bash command substitution drops NUL bytes from an otherwise readable file.
-    if ! LC_ALL=C tr -d '\000' < "$archived_spec" | cmp -s -- "$archived_spec" -; then
-        log ERROR "Cannot validate Factory spec as text without NUL bytes: $archived_spec"
+    if [[ "$archive_ready" != --use-saved-spec ]] &&
+       ! _factory_archive_spec "$spec_path" "$archived_spec"; then
         return 1
     fi
 
     local spec_content
-    spec_content=$(<"$archived_spec") || return 1
+    if [[ ! -f "$archived_spec" ]] || ! spec_content=$(<"$archived_spec"); then
+        return 1
+    fi
     if ! _factory_spec_dispatch_is_lossless "$spec_content"; then
         log ERROR "Cannot run Factory with reserved dispatch markers in the saved specification"
         return 1

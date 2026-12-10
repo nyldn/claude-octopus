@@ -34,8 +34,8 @@ else
     add_check shell-syntax fail "$syntax_failures shell file(s) failed bash -n"
 fi
 
-if [[ -f "$ROOT_DIR/hooks/hooks.json" ]] && jq -e 'type == "object" and (.hooks | type == "object")' \
-      "$ROOT_DIR/hooks/hooks.json" >/dev/null 2>&1; then
+if [[ -f "$ROOT_DIR/hooks/claude-hooks.json" ]] && jq -e 'type == "object" and (.hooks | type == "object")' \
+      "$ROOT_DIR/hooks/claude-hooks.json" >/dev/null 2>&1; then
     add_check hooks-manifest pass "hook manifest is valid JSON"
 else
     add_check hooks-manifest fail "hook manifest is missing, invalid, or lacks a hooks object"

@@ -73,6 +73,8 @@ class SafetyContract(unittest.TestCase):
     def test_codex_host_indicators_deny(self):
         for env in ({"OCTOPUS_HOST": "codex"}, {"CODEX_SANDBOX": "seatbelt"},
                     {"CODEX_PLUGIN_ROOT": "/tmp/plugin"},
+                    {"CODEX_THREAD_ID": "thr_local_123"},
+                    {"CODEX_SESSION_ID": self.sid},
                     {"PLUGIN_ROOT": "/tmp/.codex/plugins/cache/vendor/pkg/1"},
                     {"CLAUDE_PLUGIN_ROOT": "/tmp/.codex/plugins/cache/vendor/pkg/1"},
                     {"CODEX_HOME": "/tmp/custom-codex", "PLUGIN_ROOT":
@@ -82,6 +84,11 @@ class SafetyContract(unittest.TestCase):
                                      "deny", env=env, compact=True)
                 self.assertIn("Codex", reason)
                 self.assertIn("/octo:careful", reason)
+
+    def test_explicit_claude_host_keeps_ask(self):
+        self.invoke("careful", "Bash", {"command": "git reset --hard"}, "ask",
+                    env={"OCTOPUS_HOST": "claude", "CODEX_THREAD_ID": "inherited"},
+                    compact=True)
 
     def test_codex_home_alone_keeps_claude_ask(self):
         self.invoke("careful", "Bash", {"command": "git reset --hard"}, "ask",

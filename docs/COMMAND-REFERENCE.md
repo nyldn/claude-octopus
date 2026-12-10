@@ -1085,7 +1085,8 @@ Each Factory invocation writes its evidence to a separate run directory.
 The command and skill show the report and scores from that invocation. Factory
 stops before parsing the spec if it cannot create the directory. It records
 startup evidence before scoring and stops if it cannot write that evidence.
-Scoring, scenario generation and implementation use the saved specification.
+The maturity check, scoring, scenario generation and implementation use the
+saved specification.
 Edits to the original file take effect on the next run.
 Factory stops before contacting providers if the saved specification contains
 reserved dispatch markers.
