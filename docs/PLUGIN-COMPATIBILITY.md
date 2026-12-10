@@ -109,13 +109,16 @@ plugin updates. See [OpenAI's package contract](https://developers.openai.com/pl
 and [hook runtime](https://learn.chatgpt.com/docs/hooks).
 
 Careful mode asks for confirmation in Claude Code. If a user explicitly wires
-`hooks/careful-check.sh` or `hooks/freeze-check.sh` into local Codex hooks,
-careful mode denies the matched command with an explanation, because Codex does
-not support the hook `ask` decision, and freeze mode checks all
-Add/Update/Delete/Move paths in Codex `apply_patch` calls. Both guards parse
-JSON structurally and need Python 3; when active, they fail closed if the
-helper or input cannot be validated. These are opt-in guardrails, not a sandbox
-for arbitrary shell commands.
+`hooks/careful-check.sh` or `hooks/freeze-check.sh` into local Codex hooks
+(`~/.codex/hooks.json` or `.codex/hooks.json`), set `OCTOPUS_HOST=codex` in the
+hook command when invoking from outside the Codex plugin cache so careful mode
+always emits Codex's enforced `deny` decision rather than Claude's unsupported
+`ask` decision (Codex runtime markers such as `CODEX_THREAD_ID`,
+`CODEX_SESSION_ID`, `CODEX_SANDBOX`, and `CODEX_PLUGIN_ROOT` also trigger
+`deny`). Freeze mode checks all Add/Update/Delete/Move paths in Codex
+`apply_patch` calls. Both guards parse JSON structurally and need Python 3;
+when active, they fail closed if the helper or input cannot be validated.
+These are opt-in guardrails, not a sandbox for arbitrary shell commands.
 
 Every Codex skill also declares `policy.allow_implicit_invocation: false` in
 `agents/openai.yaml`. This is Codex's documented invocation control, distinct

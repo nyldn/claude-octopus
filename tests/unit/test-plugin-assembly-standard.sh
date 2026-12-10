@@ -322,6 +322,12 @@ with tempfile.TemporaryDirectory() as directory:
                                    'description': 'fixture', 'skills': './native/demo',
                                    'hooks': './hooks/claude-hooks.json'}))
     assert validate().returncode == 0
+    for bad_hook_json in ('[]\n', 'null\n', '"hooks"\n', '{"hooks":[]}\n'):
+        (root / 'hooks/claude-hooks.json').write_text(bad_hook_json)
+        result = validate()
+        assert result.returncode != 0 and 'missing top-level hooks object' in result.stderr, (bad_hook_json, result.stderr)
+    (root / 'hooks/claude-hooks.json').write_text('{"hooks":{}}\n')
+    assert validate().returncode == 0
     shutil.rmtree(root / '.claude/skills')
     manifest.write_text(json.dumps({'name': 'octo', 'version': '0.0.0',
                                    'description': 'fixture', 'skills': './native/demo'}))

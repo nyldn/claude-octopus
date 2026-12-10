@@ -188,8 +188,11 @@ def validate_plugin_manifest(root: Path, errors: list[str]) -> None:
                 if not target.is_relative_to(root) or not target.is_file():
                     errors.append(f"{rel(root, manifest)}: hook manifest does not exist: {entry}")
                     continue
+                before_errors = len(errors)
                 hook_data = validate_json(root, target, errors)
-                if isinstance(hook_data, dict) and not isinstance(hook_data.get("hooks"), dict):
+                if len(errors) == before_errors and (
+                    not isinstance(hook_data, dict) or not isinstance(hook_data.get("hooks"), dict)
+                ):
                     errors.append(f"{rel(root, target)}: missing top-level hooks object")
 
 

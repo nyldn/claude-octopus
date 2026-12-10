@@ -57,15 +57,24 @@ owned by a running Codex session, set
 `OCTOPUS_CODEX_ACTIVE_SESSION=false` for that update command only. Definitive
 Codex runtime markers still block the update even when this override is set.
 
-On the next session, Octopus compares the stable
+In Claude Code, the next `SessionStart` hook compares the stable
 `~/.claude-octopus/plugin` entrypoint with the version supplied by the host and
 repairs it when they differ. The check uses physical paths, so an older cache
 that still exists cannot keep commands pinned to stale scripts.
 
+In Codex (v11.33.4+), Octopus bundles no `SessionStart` hook. Codex skills
+derive the plugin root from the loaded skill's `.codex-plugin/plugin.json`
+ancestor and bind `OCTO_ROOT`, `CODEX_PLUGIN_ROOT`, and `CLAUDE_PLUGIN_ROOT`
+before running helpers. If you invoke standalone helpers via
+`~/.claude-octopus/plugin` after a Codex update, run
+`scripts/helpers/ensure-plugin-root.sh` from the updated installation (or set
+`CLAUDE_PLUGIN_ROOT` to that installation) to refresh the shared link.
+
 The link is shared by every session on the machine. Running `orchestrate.sh`
 from a development checkout repairs a missing or broken link but never replaces
 a working one, and an older installed copy never replaces a newer one. A
-session that loads a checkout on purpose still claims the link at SessionStart.
+Claude Code session that loads a checkout on purpose still claims the link at
+`SessionStart`.
 
 An installation older than this advisory cannot discover the new code by
 itself. It needs one manual marketplace/plugin update. From then on, the local
