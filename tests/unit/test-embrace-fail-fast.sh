@@ -487,6 +487,17 @@ for layout in shared separate; do
             if (RESUME_SESSION=false; embrace_full_workflow 'Different request.'); then
                 return 1
             fi
+            # The standalone gate writes to the same checkpoint file.
+            log() {
+                if [[ "$1" == ERROR && "$2" == "Could not lock Embrace session state."* ]]; then
+                    touch "$RESULTS_DIR/standalone-lock-refused"
+                fi
+            }
+            if _with_embrace_session_lock embrace_debate_gate define-develop 'Different request.' \
+                    "$RESULTS_DIR/grasp-consensus-test.md"; then
+                return 1
+            fi
+            [[ -f "$RESULTS_DIR/standalone-lock-refused" ]] || return 1
             cmp -s "$SESSION_FILE.before-confirmation" "$SESSION_FILE" || return 1
             touch "$RESULTS_DIR/resume-confirmed"
         }

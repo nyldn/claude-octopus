@@ -2608,7 +2608,7 @@ case "$COMMAND" in
         shift
         _embrace_prompt="$1"
         shift
-        embrace_debate_gate "$_embrace_gate" "$_embrace_prompt" "${1:-}"
+        _with_embrace_session_lock embrace_debate_gate "$_embrace_gate" "$_embrace_prompt" "${1:-}"
         ;;
     synthesize-probe)
         # v8.48.0: Standalone probe synthesis — recovers from Bash tool timeout
