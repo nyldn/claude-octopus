@@ -155,10 +155,19 @@ _factory_filter_holdout_fences() {
                 previous_depth = depth
                 while (depth && indent < list_columns[depth]) depth--
                 container = depth ? list_columns[depth] : 0
-                if (paragraph && indent - container <= 3 && text ~ /^(-+|=+)[[:blank:]]*$/) {
-                    paragraph = 0
-                    print
-                    next
+                if (indent - container <= 3 && text ~ /^(-+|=+)[[:blank:]]*$/) {
+                    # Only a root Setext heading can end the current scenario.
+                    if (paragraph && paragraph_container == container) {
+                        paragraph = 0
+                        if (container == 0) print
+                        else print ""
+                        next
+                    }
+                    if (text ~ /^---+[[:blank:]]*$/) {
+                        paragraph = 0
+                        print ""
+                        next
+                    }
                 }
                 sub(/[[:blank:]]+$/, "", text)
                 size = length(text)
@@ -222,7 +231,10 @@ _factory_filter_holdout_fences() {
                     block_container = container
                 }
             }
-            paragraph = !was_fenced && fence == "" && text != "" && text !~ /^(#{1,6}([[:blank:]]|$)|>)/
+            paragraph = !was_fenced && fence == "" && text != "" &&
+                (indent - container <= 3 || (paragraph && paragraph_container == container)) &&
+                text !~ /^(#{1,6}([[:blank:]]|$)|>)/
+            paragraph_container = container
             if (was_fenced || fence != "") print ""
             else print
         }'
@@ -241,7 +253,7 @@ _factory_validate_holdout_coverage() {
                     ends_section = setext || line ~ /^ ? ? ?#{1,3}([[:blank:]]|$)/
                     if (!setext) sub(/^ ? ? ?#+/, "", heading)
                     # Recognize decorated candidates but validate the original heading.
-                    sub(/^([[:blank:]*_`]|\[)+/, "", heading)
+                    sub(/^([[:blank:]*_`]|\[|<[a-z][a-z0-9-]*([[:blank:]][^<>]*)?>)+/, "", heading)
                     if (heading ~ /^scenarios([^[:alnum:]_]|$)/) {
                         if (heading ~ /^scenarios([[:blank:]:#*_`-]|\[)*[0-9]/) invalid = 1
                         if (ends_section) {
@@ -282,9 +294,11 @@ _factory_validate_holdout_coverage() {
                 # Indentation can continue a paragraph but cannot start a heading.
                 if (line ~ /^(    | *\t)/) return in_paragraph && line ~ /[^[:blank:]]/
                 sub(/^ */, "", line)
-                if (line ~ /^($|#{1,6}([[:blank:]]|$)|>|[-+*]([[:blank:]]|$)|\[[^]]+\]:)/ ||
+                if (line ~ /^($|#{1,6}([[:blank:]]|$)|>|\[[^]]+\]:)/ ||
                     html_block_start(line, in_paragraph)) return 0
-                # An ordered list can interrupt a paragraph only with a nonempty item starting at 1.
+                # An empty item cannot interrupt prose. An ordered list must also start at 1.
+                if (line ~ /^[-+*]([[:blank:]]|$)/ &&
+                    (!in_paragraph || line ~ /^[-+*][[:blank:]]+[^[:blank:]]/)) return 0
                 if (line ~ /^[0-9]{1,9}[.)]([[:blank:]]|$)/ &&
                     (!in_paragraph || line ~ /^0{0,8}1[.)][[:blank:]]+[^[:blank:]]/)) return 0
                 compact = line
