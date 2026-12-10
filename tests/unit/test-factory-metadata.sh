@@ -361,4 +361,31 @@ for target_case in generated-markdown bold-label-colon integer invalid-negative 
     fi
 done
 
+for target_source in spec environment; do
+    test_case "Factory rejects an invalid $target_source target without logging its contents"
+    if (
+        spec="$TEST_TMP_DIR/invalid-target-$target_source.md"
+        run_dir="$TEST_TMP_DIR/invalid-target-$target_source"
+        mkdir -p "$run_dir"
+        invalid_target='invalid-target-fixture'
+        log() { printf '%s\n' "$*" >&2; }
+        if [[ "$target_source" == spec ]]; then
+            printf '## Acceptance Definition\nSatisfaction Target: %s\n' "$invalid_target" > "$spec"
+        else
+            printf '## Acceptance Definition\nSatisfaction Target: 0.97\n' > "$spec"
+            OCTOPUS_FACTORY_SATISFACTION_TARGET="$invalid_target"
+        fi
+        if parse_factory_spec "$spec" "$run_dir" > /dev/null 2> "$run_dir/diagnostic"; then
+            exit 1
+        fi
+        [[ ! -e "$run_dir/session.json" ]] &&
+            grep -Fq 'Factory satisfaction target must be numeric and between 0 and 1' "$run_dir/diagnostic" &&
+            ! grep -Fq "$invalid_target" "$run_dir/diagnostic"
+    ); then
+        test_pass
+    else
+        test_fail "Factory must reject the target without including its contents in the diagnostic"
+    fi
+done
+
 test_summary

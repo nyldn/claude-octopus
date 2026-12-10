@@ -342,9 +342,7 @@ parse_factory_spec() {
 
     local target_field satisfaction_target
     satisfaction_target="${OCTOPUS_FACTORY_SATISFACTION_TARGET:-}"
-    if [[ -n "$satisfaction_target" ]]; then
-        log INFO "Satisfaction target overridden by env: $satisfaction_target"
-    else
+    if [[ -z "$satisfaction_target" ]]; then
         target_field=$(_factory_spec_target_field "$archived_spec") || return 1
     fi
     # Extract complexity class for the default satisfaction target.
@@ -370,8 +368,11 @@ parse_factory_spec() {
     fi
 
     if [[ ! "$satisfaction_target" =~ ^(0([.][0-9]+)?|1([.]0+)?)$ ]]; then
-        log ERROR "Factory satisfaction target must be numeric and between 0 and 1: $satisfaction_target"
+        log ERROR "Factory satisfaction target must be numeric and between 0 and 1"
         return 1
+    fi
+    if [[ -n "${OCTOPUS_FACTORY_SATISFACTION_TARGET:-}" ]]; then
+        log INFO "Satisfaction target overridden by env: $satisfaction_target"
     fi
 
     # Extract behaviors (lines starting with "### " under Behaviors section, or numbered items)
