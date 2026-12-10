@@ -1108,7 +1108,8 @@ scorecards and stops if it cannot save a valid scorecard.
 Factory requires at least two structured scenarios with usable bodies before
 implementation, including an independent holdout. Factory rounds the configured
 holdout ratio and keeps at least one scenario in each group. A holdout ratio of
-95% on five scenarios holds out four. Use headings such as
+95% on five scenarios holds out four. The Factory report records the requested
+ratio. The scenario files record the resulting counts. Use headings such as
 `### Scenario 1: example`. Factory stops before writing either scenario split
 or starting implementation if a heading lacks a valid numeric ID. A scenario
 heading starts at the beginning of a line with exactly three hashes and one

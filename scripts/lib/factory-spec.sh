@@ -608,12 +608,19 @@ generate_factory_report() {
         return 1
     fi
 
+    local requested_ratio holdout_note=""
+    requested_ratio=$(jq -r '.holdout_ratio | select(type == "number" and . >= 0 and . <= 1)' \
+        <<< "$completed_session") || return 1
+    if [[ -n "$requested_ratio" ]]; then
+        holdout_note=$'\n'"**Requested holdout ratio:** $requested_ratio"
+    fi
+
     cat > "$run_dir/factory-report.md" << REPORTEOF || return 1
 # Dark Factory Report
 
 **Run ID:** $run_id
 **Started:** $started_at
-**Completed:** $(date -u +%Y-%m-%dT%H:%M:%SZ)
+**Completed:** $(date -u +%Y-%m-%dT%H:%M:%SZ)${holdout_note}
 
 ## Verdict: $verdict_emoji $verdict
 
@@ -636,7 +643,7 @@ generate_factory_report() {
 | spec.md | Original NLSpec |
 | scenarios-all.md | All generated test scenarios |
 | scenarios-visible.md | Scenarios visible during implementation |
-| scenarios-holdout.md | Blind holdout scenarios (20%) |
+| scenarios-holdout.md | Blind holdout scenarios |
 | holdout-results.md | Holdout evaluation results |
 | satisfaction-scores.json | Structured score data |
 | session.json | Run metadata |
@@ -645,7 +652,7 @@ generate_factory_report() {
 
 1. **Parse Spec** — Extracted behaviors, constraints, satisfaction target
 2. **Generate Scenarios** — Multi-provider scenario generation from spec
-3. **Split Holdout** — 80/20 split with behavior-diverse holdout selection
+3. **Split Holdout** — Rounded the requested ratio, keeping at least one scenario in each group
 4. **Embrace Workflow** — Full 4-phase implementation (discover → define → develop → deliver)
 5. **Holdout Tests** — Blind evaluation against withheld scenarios
 6. **Satisfaction Scoring** — Weighted multi-dimension assessment

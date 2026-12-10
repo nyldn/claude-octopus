@@ -135,4 +135,27 @@ for obstruction in spec.md session.json; do
     fi
 done
 
+test_case "Factory report identifies the configured ratio and points to the actual holdout"
+if (
+    source "$PROJECT_ROOT/scripts/lib/factory.sh"
+    run_dir="$TEST_TMP_DIR/custom-holdout-report"
+    mkdir -p "$run_dir" || exit 1
+    target=$(parse_factory_spec "$SPEC" "$run_dir" '{}' 0.95 1) || exit 1
+    for scenario in {1..5}; do
+        printf '### Scenario %s: Check\nGiven input %s\n' "$scenario" "$scenario"
+    done > "$run_dir/scenarios-all.md"
+    split_holdout_scenarios "$run_dir/scenarios-all.md" "$run_dir" 0.95 || exit 1
+    printf '%s\n' '{"composite":1,"verdict":"PASS","satisfaction_target":0.90,"behavior_coverage":1,"constraint_adherence":1,"holdout_pass_rate":1,"quality":1}' \
+        > "$run_dir/satisfaction-scores.json"
+    generate_factory_report "$run_dir" "$target" || exit 1
+    grep -Fq '# Factory Holdout Scenarios (4 of 5)' "$run_dir/scenarios-holdout.md" &&
+        grep -Fxq '**Requested holdout ratio:** 0.95' "$run_dir/factory-report.md" &&
+        grep -Fq '| scenarios-holdout.md | Blind holdout scenarios |' "$run_dir/factory-report.md" &&
+        ! grep -Fq '80/20 split' "$run_dir/factory-report.md"
+); then
+    test_pass
+else
+    test_fail "Factory report did not distinguish the configured ratio from the rounded split"
+fi
+
 test_summary
