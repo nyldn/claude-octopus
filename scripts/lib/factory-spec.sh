@@ -185,8 +185,9 @@ assess_spec_maturity() {
     local spec_content section_flags
     spec_content=$(<"$spec_path") || return 1
 
-    # Normalize Markdown line breaks for assessment only. The saved spec is unchanged.
-    local section_content="${spec_content//$'\r\n'/$'\n'}"
+    # Remove a leading UTF-8 BOM and normalize line breaks for assessment only.
+    local section_content="${spec_content#$'\xEF\xBB\xBF'}"
+    section_content="${section_content//$'\r\n'/$'\n'}"
     section_flags=$(_factory_maturity_section_flags <<< "${section_content//$'\r'/$'\n'}") || return 1
     local has_purpose has_actors has_behaviors has_constraints has_dependencies has_acceptance
     read -r has_purpose has_actors has_behaviors has_constraints has_dependencies has_acceptance <<< "$section_flags"

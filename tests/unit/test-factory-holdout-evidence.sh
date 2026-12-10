@@ -922,7 +922,8 @@ maturity_cases=(prose nested-heading fenced-example indented-code list-heading a
     draft-unclosed-list-fence draft-continuation-fence draft-lazy-continuation
     draft-ordered-paragraph draft-ordered-sibling draft-link-reference draft-inline-reference
     reference-fence reference-list-after-blank reference-list-starts-at-one
-    draft-comment-fence draft-raw-html-fence draft-raw-html-blank draft-cr draft-deep-list
+    draft-comment-fence draft-raw-html-fence draft-raw-html-blank draft-cr draft-bom draft-bom-crlf bom-fenced-example
+    draft-deep-list
     draft-literal-pre draft-literal-script draft-literal-style draft-literal-textarea)
 for maturity_case in "${maturity_cases[@]}"; do
     test_case "Factory admits only real specification sections for maturity ($maturity_case)"
@@ -1009,6 +1010,15 @@ for maturity_case in "${maturity_cases[@]}"; do
                 ;;
             draft-cr)
                 printf '## Purpose\rRecord the event.\r## Behaviors\rStore the event.\r' > spec.md
+                ;;
+            draft-bom)
+                printf '\357\273\277## Purpose\nRecord the event.\n## Behaviors\nStore the event.\n' > spec.md
+                ;;
+            draft-bom-crlf)
+                printf '\357\273\277## Purpose\r\nRecord the event.\r\n## Behaviors\r\nStore the event.\r\n' > spec.md
+                ;;
+            bom-fenced-example)
+                printf '\357\273\277~~~markdown\n## Actors\n~~~\n## Purpose\nRecord the event.\n' > spec.md
                 ;;
             draft-deep-list)
                 {
