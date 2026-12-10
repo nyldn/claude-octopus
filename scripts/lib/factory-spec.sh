@@ -79,6 +79,10 @@ _factory_spec_dispatch_is_lossless() {
 # without that section. Prefix the value so empty differs from missing.
 _factory_spec_target_field() {
     awk '
+    BEGIN {
+        ordered_marker = "[0-9]{1,9}[.)]"
+        list_marker = "^([-+*]|" ordered_marker ")"
+    }
     function indentation_columns(text, column,    i) {
         for (i = 1; i <= length(text); i++) {
             if (substr(text, i, 1) == "\t")
@@ -108,7 +112,7 @@ _factory_spec_target_field() {
         if (substr(marker, 1, 1) == "`" && index(substr(text, RLENGTH + 1), "`")) return ""
         return marker
     }
-    function read_target(text,    label, value, opens_bold, closes_bold) {
+    function read_target(text,    label, value, opens_bold, closes_bold, comment, suffix, end) {
         if (!match(tolower(text), /^([*][*])?satisfaction[[:blank:]]+target([*][*])?([[:blank:]]*:|[[:blank:]]+)/)) return
         label = substr(text, 1, RLENGTH)
         value = substr(text, RLENGTH + 1)
@@ -117,6 +121,16 @@ _factory_spec_target_field() {
         # Both **Satisfaction Target**: and **Satisfaction Target:** are supported.
         if (opens_bold && !closes_bold && label ~ /:$/ && sub(/^[*][*]/, "", value))
             closes_bold = 1
+        # A target can end with inline HTML annotations. Keep other suffixes for validation.
+        comment = index(value, "<!--")
+        if (comment) {
+            suffix = substr(value, comment)
+            while (index(suffix, "<!--") == 1 && (end = index(suffix, "-->"))) {
+                suffix = substr(suffix, end + 3)
+                sub(/^[[:blank:]]+/, "", suffix)
+            }
+            if (suffix == "") value = substr(value, 1, comment - 1)
+        }
         sub(/^[[:space:]]+/, "", value)
         sub(/[[:space:]]+$/, "", value)
         # Keep the full value of numeric-looking legacy declarations.
@@ -220,7 +234,7 @@ _factory_spec_target_field() {
         }
         # Empty list markers and noninitial ordered items cannot interrupt prose.
         if (paragraph && (item ~ /^[-+*][[:blank:]]*$/ ||
-            (item ~ /^[0-9]+[.)]([[:blank:]]|$)/ &&
+            (item ~ ("^" ordered_marker "([[:blank:]]|$)") &&
              item !~ /^0*1[.)][[:blank:]]+[^[:blank:]]/))) {
             paragraph_text[++paragraph_lines] = item
             next
@@ -231,12 +245,12 @@ _factory_spec_target_field() {
             compact = item
             gsub(/[[:blank:]]/, "", compact)
             if (compact ~ /^(---+|[*][*][*]+|___+)$/) { flush_paragraph(); next }
-            if (item ~ /^([-+*]|[0-9]+[.)])[[:blank:]]*$/) {
+            if (item ~ (list_marker "[[:blank:]]*$")) {
                 sub(/[[:blank:]]+$/, "", item)
                 item = item " "
                 blank_item = 1
             }
-            if (!match(item, /^([-+*]|[0-9]+[.)])[[:blank:]]+/)) { break }
+            if (!match(item, list_marker "[[:blank:]]+")) { break }
             flush_paragraph()
             prefix = substr(item, 1, RLENGTH)
             item = substr(item, RLENGTH + 1)
