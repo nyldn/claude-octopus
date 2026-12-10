@@ -990,6 +990,23 @@ if (
         grep -Fq 'reserved dispatch markers' output
 ); then test_pass; else test_fail 'Factory used a specification that dispatch would alter'; fi
 
+test_case "Factory rejects NUL bytes in the saved spec before contacting a provider"
+if (
+    source "$PROJECT_ROOT/scripts/lib/factory-spec.sh"
+    mkdir -p "$TEST_TMP_DIR/archived-nul" && cd "$TEST_TMP_DIR/archived-nul" || exit 1
+    printf '## Purpose\nRecord an audit log.\n## Behaviors\nStore the event.\n## Constraints\nKeep A\000B distinct from AB.\n' > spec.md
+    _BOX_TOP='' _BOX_MID='' _BOX_BOT='' MAGENTA='' CYAN=''
+    OCTOPUS_FACTORY_SATISFACTION_TARGET=''
+    run_agent_sync() { touch provider-called; return 42; }
+    status=0
+    factory_run spec.md 0.20 0 true > output 2>&1 || status=$?
+    archives=(.octo/factory/*/spec.md)
+    [[ "$status" != 0 && ! -e provider-called && ${#archives[@]} == 1 ]] &&
+        cmp -s spec.md "${archives[0]}" &&
+        [[ ! -e "${archives[0]%/*}/session.json" ]] &&
+        grep -Fq 'NUL bytes' output
+); then test_pass; else test_fail 'Factory dispatched or recorded metadata for a spec that lost bytes'; fi
+
 test_case "Factory preserves separate evidence for two runs started in the same second"
 if (
     source "$PROJECT_ROOT/scripts/lib/factory-spec.sh"
