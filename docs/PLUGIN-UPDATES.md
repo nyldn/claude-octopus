@@ -70,14 +70,16 @@ version, invoke the helper by its absolute path in that installation.
 
 If you need to refresh the shared `~/.claude-octopus/plugin` link, set
 `updated_root` to the absolute path of the updated installation and run this
-in Bash. The check reports the target at the time of repair. Another session
-can change the shared link afterward.
+in Bash. Passing `CLAUDE_PLUGIN_ROOT="$expected"` explicitly instructs
+`ensure-plugin-root.sh` to repoint the shared link to that installation even if
+it lives outside a standard host cache or rolls back to an earlier version. The
+check reports the target at the time of repair. Another session can change the
+shared link afterward.
 
 ```bash
 (
     expected=$(cd -P -- "${updated_root:?Set updated_root to the updated installation}" && pwd -P) || exit 1
-    unset CLAUDE_PLUGIN_ROOT
-    bash "$expected/scripts/helpers/ensure-plugin-root.sh" || exit 1
+    CLAUDE_PLUGIN_ROOT="$expected" bash "$expected/scripts/helpers/ensure-plugin-root.sh" || exit 1
     stable="$HOME/.claude-octopus/plugin"
     actual=$(cd -P -- "$stable" 2>/dev/null && pwd -P) || actual=""
     if [[ "$actual" != "$expected" || ! -x "$stable/scripts/orchestrate.sh" ]]; then
