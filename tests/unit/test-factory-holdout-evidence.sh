@@ -1093,6 +1093,45 @@ for saved_maturity in skeleton draft; do
     fi
 done
 
+for startup_phase in maturity metadata; do
+    test_case "Factory stops when the saved specification changes during startup ($startup_phase)"
+    if (
+        source "$PROJECT_ROOT/scripts/lib/factory-spec.sh"
+        mkdir -p "$TEST_TMP_DIR/startup-$startup_phase" && cd "$TEST_TMP_DIR/startup-$startup_phase" || exit 1
+        printf '## Purpose\nOriginal input.\n## Behaviors\nOriginal behavior.\n' > spec.md
+        _BOX_TOP='' _BOX_MID='' _BOX_BOT='' MAGENTA='' CYAN=''
+        OCTOPUS_FACTORY_SATISFACTION_TARGET=0.90
+        eval "$(declare -f assess_spec_maturity | sed '1s/^assess_spec_maturity/original_assess_spec_maturity/')"
+        eval "$(declare -f parse_factory_spec | sed '1s/^parse_factory_spec/original_parse_factory_spec/')"
+        assess_spec_maturity() {
+            original_assess_spec_maturity "$@" || return 1
+            if [[ "$startup_phase" == maturity ]]; then
+                printf '\n## Actors\nChanged after assessment.\n' >> "$1"
+            fi
+        }
+        parse_factory_spec() {
+            original_parse_factory_spec "$@" || return 1
+            if [[ "$startup_phase" == metadata ]]; then
+                printf '\n## Actors\nChanged after metadata was saved.\n' >> "$2/spec.md"
+            fi
+        }
+        score_nlspec_quality() { touch provider-called; return 1; }
+        rc=0
+        factory_run spec.md 0.20 0 true > output 2>&1 || rc=$?
+        archives=(.octo/factory/*/spec.md)
+        [[ "$rc" == 1 && ! -e provider-called && ${#archives[@]} == 1 ]] &&
+            grep -Fq 'Changed after' "${archives[0]}" &&
+            grep -Fq 'missing or changed saved specification' output &&
+            if [[ "$startup_phase" == maturity ]]; then
+                [[ ! -e "${archives[0]%/*}/session.json" ]]
+            fi
+    ); then
+        test_pass
+    else
+        test_fail "Factory accepted a different specification for startup and scoring"
+    fi
+done
+
 test_case "Factory keeps using the archived spec if the original changes during scoring"
 if (
     source "$PROJECT_ROOT/scripts/lib/factory-spec.sh"
