@@ -2,6 +2,24 @@
 
 ## [Unreleased]
 
+## [11.33.3] - 2026-12-10
+
+### Fixed
+
+- Factory rejects saved specifications containing NUL bytes before requesting
+  provider work, so the specification is never silently shortened.
+  ([#1598](https://github.com/nyldn/claude-octopus/pull/1598))
+- Factory stops before a retry if the saved specification is missing or
+  differs from the original snapshot. The previous attempt's evidence
+  remains available for inspection.
+  ([#1593](https://github.com/nyldn/claude-octopus/pull/1593))
+- Before quality scoring, scenario generation, and the first implementation,
+  Factory stops if the saved specification is missing or differs from the
+  original snapshot.
+  ([#1601](https://github.com/nyldn/claude-octopus/pull/1601))
+
+These fixes address part of [#1304](https://github.com/nyldn/claude-octopus/issues/1304).
+
 ## [11.33.2] - 2026-12-09
 
 ### Fixed

@@ -1129,6 +1129,12 @@ require one verdict per scenario. Scenario text can quote the empty-holdout
 diagnostic. A single-scenario holdout can also use a score from 0 to 1. Final
 scoring preserves that validated value, including zero.
 
+Factory rejects saved specifications that contain NUL bytes before contacting
+a provider. It checks the saved specification before quality scoring, scenario
+generation, and the first implementation. If the saved copy is missing or
+its contents changed, Factory stops before starting the next phase. The same
+check before a retry keeps the previous attempt's evidence available for inspection.
+
 Satisfaction scoring requires one value from 0 to 1 for each dimension. Failed or
 empty evaluator calls try the existing fallback; missing, duplicate or malformed
 dimension scores stop completion without a score record. Factory compares the
