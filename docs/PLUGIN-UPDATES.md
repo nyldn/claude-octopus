@@ -85,12 +85,12 @@ can change the shared entrypoint afterward.
     ok=false
     if [[ -L "$stable" ]]; then
         actual=$(cd -P -- "$stable" 2>/dev/null && pwd -P) || actual=""
-        if [[ "$actual" == "$expected" && -x "$stable/scripts/orchestrate.sh" ]]; then
+        if [[ "$actual" == "$expected" && -f "$stable/scripts/orchestrate.sh" && -x "$stable/scripts/orchestrate.sh" ]]; then
             ok=true
         fi
     elif [[ -d "$stable" && -f "$expected/scripts/lib/plugin-root.sh" ]]; then
         source "$expected/scripts/lib/plugin-root.sh"
-        if octo_stable_shims_status "$expected" "$stable" >/dev/null 2>&1; then
+        if [[ -f "$expected/scripts/orchestrate.sh" && -x "$expected/scripts/orchestrate.sh" ]] && octo_stable_shims_status "$expected" "$stable" >/dev/null 2>&1; then
             ok=true
         fi
     fi
