@@ -517,6 +517,12 @@ After all scenarios, output:
     echo "$holdout_score"
 }
 
+_factory_saved_spec_matches() {
+    local archive="$1" expected="$2"
+    [[ -f "$archive" && -s "$archive" ]] &&
+        cmp -s -- "$archive" <(printf '%s' "$expected")
+}
+
 factory_run() {
     local spec_path="$1"
     local holdout_ratio="${2:-$OCTOPUS_FACTORY_HOLDOUT_RATIO}"
@@ -601,6 +607,11 @@ factory_run() {
         return 1
     fi
 
+    if ! _factory_saved_spec_matches "$archived_spec" "$spec_content"; then
+        log ERROR "Factory has a missing or changed saved specification in $run_dir before scoring specification quality"
+        return 1
+    fi
+
     # ── Phase 1b: NQS Quality Score (E25) ────────────────────────────────
     echo -e "${YELLOW}[1b/7]${NC} Scoring spec quality (NQS)..."
     local nqs_result nqs_score nqs_verdict
@@ -620,6 +631,11 @@ factory_run() {
         echo -e "${YELLOW}  ⚠ NQS Score: ${nqs_score}/100 (proceeding with caution)${NC}"
     else
         echo -e "${GREEN}  ✓${NC} NQS Score: ${nqs_score}/100"
+    fi
+
+    if ! _factory_saved_spec_matches "$archived_spec" "$spec_content"; then
+        log ERROR "Factory has a missing or changed saved specification in $run_dir before generating scenarios"
+        return 1
     fi
 
     # ── Phase 2: Generate scenarios ──────────────────────────────────────
@@ -643,6 +659,11 @@ factory_run() {
     visible_count=$(grep -c '### Scenario' "$run_dir/scenarios-visible.md" 2>/dev/null) || visible_count=0
     holdout_count=$(grep -c '### Scenario' "$run_dir/scenarios-holdout.md" 2>/dev/null) || holdout_count=0
     echo -e "${GREEN}  ✓${NC} Visible: $visible_count, Holdout: $holdout_count"
+
+    if ! _factory_saved_spec_matches "$archived_spec" "$spec_content"; then
+        log ERROR "Factory has a missing or changed saved specification in $run_dir before starting implementation"
+        return 1
+    fi
 
     # ── Phase 4: Embrace workflow ────────────────────────────────────────
     echo ""
@@ -712,8 +733,7 @@ Implement the specification above. Ensure all visible test scenarios pass."
     local retry_count=0
     while [[ "$verdict" == "FAIL" && $retry_count -lt $max_retries ]]; do
         # Verify the archived input before retiring the previous attempt's evidence.
-        if [[ ! -f "$archived_spec" || ! -s "$archived_spec" ]] ||
-           ! cmp -s "$archived_spec" <(printf '%s' "$spec_content"); then
+        if ! _factory_saved_spec_matches "$archived_spec" "$spec_content"; then
             log ERROR "Cannot retry Factory with a missing or changed saved specification in $run_dir"
             unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
             return 1

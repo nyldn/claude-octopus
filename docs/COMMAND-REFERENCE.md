@@ -1133,8 +1133,10 @@ heading at the same or higher level, including underlined headings. Fenced
 code examples do not contribute scores or verdicts. Final scoring preserves
 the validated value, including zero.
 
-If the saved specification is missing or its contents changed, Factory
-stops before retrying and keeps the previous attempt's evidence.
+Factory checks the saved specification before quality scoring, scenario
+generation, and the first implementation. If the saved copy is missing or
+its contents changed, Factory stops before starting the next phase. The same
+check before a retry keeps the previous attempt's evidence available for inspection.
 
 Satisfaction scoring requires one value from 0 to 1 for each dimension. Failed or
 empty evaluator calls try the existing fallback; missing, duplicate or malformed

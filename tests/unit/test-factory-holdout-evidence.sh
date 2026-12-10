@@ -1429,6 +1429,54 @@ for approval_case in declined approved ci; do
     fi
 done
 
+for changed_during in approval quality-scoring scenario-generation; do
+    test_case "Factory stops before the next phase if its saved spec changes during $changed_during"
+    if (
+        source "$PROJECT_ROOT/scripts/lib/factory-spec.sh"
+        case_dir="$TEST_TMP_DIR/changed-during-$changed_during"
+        mkdir -p "$case_dir" && cd "$case_dir" || exit 1
+        printf '## Purpose\nExercise Factory phases.\n## Behaviors\nPreserve the saved specification.\n' > original.md
+        _BOX_TOP='' _BOX_MID='' _BOX_BOT='' MAGENTA='' CYAN=''
+        OCTOPUS_FACTORY_SATISFACTION_TARGET=0.90
+        display_workflow_cost_estimate() {
+            printf 'approval\n' >> events
+            if [[ "$changed_during" == approval ]]; then
+                local saved_specs=(.octo/factory/*/spec.md)
+                printf '# Different specification\n' > "${saved_specs[0]}" || return 1
+            fi
+        }
+        score_nlspec_quality() {
+            printf 'quality-scoring\n' >> events
+            if [[ "$changed_during" == quality-scoring ]]; then
+                rm -- "$1" || return 1
+            fi
+            printf '100|PASS\n'
+        }
+        generate_factory_scenarios() {
+            printf 'scenario-generation\n' >> events
+            if [[ "$changed_during" == scenario-generation ]]; then
+                printf '\n' >> "$1" || return 1
+            fi
+            printf '### Scenario 1: first\nGiven first input\n### Scenario 2: second\nGiven second input\n' |
+                tee "$2/scenarios-all.md"
+        }
+        embrace_full_workflow() { printf 'implementation\n' >> events; return 42; }
+        rc=0
+        factory_run original.md 0.20 0 false > output 2>&1 || rc=$?
+        case "$changed_during" in
+            approval) expected=approval ;;
+            quality-scoring) expected=$'approval\nquality-scoring' ;;
+            scenario-generation) expected=$'approval\nquality-scoring\nscenario-generation' ;;
+        esac
+        if [[ "$rc" != 1 || "$(<events)" != "$expected" ]] ||
+            ! grep -Fq 'missing or changed saved specification' output; then
+            printf 'Factory returned %s after these calls:\n' "$rc" >&2
+            cat events output >&2
+            exit 1
+        fi
+    ); then test_pass; else test_fail "Factory continued after its saved specification changed"; fi
+done
+
 test_case "cost prompt distinguishes terminal EOF from an explicit answer"
 if python3 - "$PROJECT_ROOT/scripts/lib/cost.sh" <<'PY'
 import os
