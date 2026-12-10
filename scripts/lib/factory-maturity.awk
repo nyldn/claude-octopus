@@ -75,23 +75,35 @@ function lazy_quote_text(text,    marker_end, marker) {
 }
 # Track the paragraph in explicitly quoted lines. Only a paragraph
 # permits a following line to continue the quote without a marker.
-function quoted_paragraph(text,    depth, indent, opening, ending, marker_end, column,
-                          position, content_start, size, thematic, list_indent) {
-    while (match(text, /^ *>/) && RLENGTH <= 4) {
-        text = substr(text, RLENGTH + 1)
-        sub(/^[[:blank:]]/, "", text)
-        depth++
+function quoted_paragraph(text, source_column,    depth, indent, opening, ending, marker_end, column,
+                          position, content_start, size, thematic, list_indent, list_level, padding) {
+    while (1) {
+        match(text, /^[[:blank:]]*/)
+        indent = indentation_columns(text, 1, RLENGTH + 1, source_column) - source_column
         if (depth == quote_depth && (quote_fence != "" || quote_html_end != "")) {
             # Inside the list's literal block, another quote marker is text.
             # An outdent can end that block and start a nested quote instead.
-            match(text, /^[[:blank:]]*/)
-            if (RLENGTH == length(text) || indentation_columns(text, 1, RLENGTH + 1, 0) >= quote_block_indent)
-                break
+            if (RLENGTH == length(text) || indent >= quote_block_indent) break
             quote_fence = quote_html_end = ""
         }
+        list_level = depth == quote_depth ? quote_list_depth : 0
+        while (list_level && indent < quote_list_indents[list_level]) list_level--
+        list_indent = list_level ? quote_list_indents[list_level] : 0
+        if (indent - list_indent > 3 || substr(text, RLENGTH + 1, 1) != ">") break
+
+        text = substr(text, RLENGTH + 2)
+        source_column += indent + 1
+        padding = substr(text, 1, 1)
+        if (padding == "\t") {
+            # A quote marker consumes one padding column, even inside a tab.
+            text = substr("   ", 1, 3 - source_column % 4) substr(text, 2)
+            source_column++
+        } else if (padding == " ") {
+            text = substr(text, 2)
+            source_column++
+        }
+        depth++
     }
-    match(text, /^[[:blank:]]*/)
-    indent = indentation_columns(text, 1, RLENGTH + 1, 0)
     text = substr(text, RLENGTH + 1)
     # A nested quote can omit some markers and keep its paragraph open.
     if (depth < quote_depth && quote_paragraph && text != "" &&
@@ -127,7 +139,7 @@ function quoted_paragraph(text,    depth, indent, opening, ending, marker_end, c
         content_start = marker_end
         while (substr(text, content_start, 1) ~ /[[:blank:]]/) content_start++
         column = indent + marker_end - position
-        indent = indentation_columns(text, marker_end, content_start, column)
+        indent = indentation_columns(text, marker_end, content_start, source_column + column) - source_column
         if (content_start > size || indent - column > 4) {
             quote_list_indents[++quote_list_depth] = column + 1
             return 0
@@ -232,7 +244,7 @@ BEGIN {
     item = substr(line, position)
     if (item ~ /^>/) {
         if (position > 1) quote_depth = 0
-        quote_paragraph = quoted_paragraph(item)
+        quote_paragraph = quoted_paragraph(item, content_indent)
         paragraph = 0
         next
     }

@@ -949,6 +949,8 @@ maturity_cases=(prose nested-heading fenced-example indented-code list-heading a
     reference-fence reference-list-after-blank reference-list-starts-at-one
     draft-comment-fence draft-raw-html-fence draft-raw-html-blank draft-cr draft-bom draft-bom-crlf bom-fenced-example
     draft-deep-list draft-quote-lazy-html draft-nested-quote-lazy-html draft-quote-lazy-text-html
+    quote-tab-code-html quote-nested-tab-code-html draft-quote-tab-paragraph-html
+    draft-quote-nested-in-list-html
     quote-blank-html quote-fenced-html quote-heading-html quote-setext-html quote-interrupting-html
     quote-fenced-nested-html quote-raw-nested-html quote-nested-list-fence-html
     quote-nested-list-fence-continuation-html quote-list-fence-literal-marker-html quote-thematic-break-html
@@ -1047,6 +1049,12 @@ for maturity_case in "${maturity_cases[@]}"; do
                     draft-quote-lazy-text-html) printf '%s\n' '> Record events.' 'Continuation.' '<sample>' ;;
                     draft-quote-list-lazy-html) printf '%s\n' '> - Record events.' '<sample>' ;;
                     draft-quote-nested-list-lazy-html) printf '%s\n' '> - - Record events.' '<sample>' ;;
+                    quote-tab-code-html) printf '%s\n' $'>\t  example' '<sample>' ;;
+                    quote-nested-tab-code-html) printf '%s\n' $'>  >\t example' '<sample>' ;;
+                    draft-quote-tab-paragraph-html) printf '%s\n' $'>\t example' '<sample>' ;;
+                    draft-quote-nested-in-list-html)
+                        printf '%s\n' '> - - Record events.' '>     > Record events.' '<sample>'
+                        ;;
                     draft-quote-nested-list-heading-then-paragraph-html)
                         printf '%s\n' '> - - ## Example' '>     Record events.' '<sample>'
                         ;;
