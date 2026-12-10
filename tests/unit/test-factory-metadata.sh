@@ -140,6 +140,7 @@ for target_case in generated-markdown bold-label-colon integer invalid-negative 
     comment-peer comment-target comment-example-fence list-comment-outdent single-line-comment fenced-comment \
     comment-annotation comment-annotations comment-trailing-text unterminated-annotation \
     inline-comment-backtick inline-comment-target code-span-comment-marker \
+    lazy-list-paragraph lazy-nested-list-paragraph lazy-list-blank-boundary lazy-list-heading-boundary lazy-list-marker-boundary lazy-list-thematic-boundary \
     ten-digit-list-marker nine-digit-list-marker; do
     test_case "Factory parses the specification's satisfaction target ($target_case)"
     if (
@@ -310,6 +311,25 @@ for target_case in generated-markdown bold-label-colon integer invalid-negative 
                 ;;
             code-span-comment-marker)
                 field=$'An example is `<!-- ` followed by prose.\nSatisfaction Target: 0.97\nThe loose marker --> is text.'
+                ;;
+            lazy-list-paragraph)
+                field=$'- Target policy\ncontinued here\n\n    Satisfaction Target: 0.97'
+                ;;
+            lazy-nested-list-paragraph)
+                field=$'- Policy\n  - Target policy\n  continued here\n\n      Satisfaction Target: 0.97'
+                ;;
+            lazy-list-blank-boundary)
+                field=$'- Target policy\n\nSeparate paragraph.\n\n    Satisfaction Target: 0.20\n\nSatisfaction Target: 0.97'
+                ;;
+            lazy-list-heading-boundary)
+                field=$'- Target policy\n## Separate section\nSatisfaction Target: 0.20'
+                expected=0.85
+                ;;
+            lazy-list-marker-boundary)
+                field=$'- Target policy\n2.\n\n    Satisfaction Target: 0.20\n\nSatisfaction Target: 0.97'
+                ;;
+            lazy-list-thematic-boundary)
+                field=$'- Target policy\n---\n\n    Satisfaction Target: 0.20\n\nSatisfaction Target: 0.97'
                 ;;
             ten-digit-list-marker)
                 field=$'\n1234567890. Example\n\n              Satisfaction Target: example\n\nSatisfaction Target: 0.97'

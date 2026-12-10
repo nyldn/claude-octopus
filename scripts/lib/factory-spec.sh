@@ -115,6 +115,14 @@ _factory_spec_target_field() {
         if (substr(marker, 1, 1) == "`" && index(substr(text, RLENGTH + 1), "`")) return ""
         return marker
     }
+    function is_thematic_break(text) {
+        gsub(/[[:blank:]]/, "", text)
+        return text ~ /^(---+|[*][*][*]+|___+)$/
+    }
+    function starts_block(text) {
+        return text ~ /^(>|<)/ || text ~ (list_marker "([[:blank:]]|$)") ||
+            atx_level(text) || is_thematic_break(text) || opening_fence(text) != ""
+    }
     function read_target(text,    label, value, opens_bold, closes_bold, comment, suffix, end) {
         if (!match(tolower(text), /^([*][*])?satisfaction[[:blank:]]+target([*][*])?([[:blank:]]*:|[[:blank:]]+)/)) return
         label = substr(text, 1, RLENGTH)
@@ -208,9 +216,18 @@ _factory_spec_target_field() {
         if (line == "" && blank_item) { list_depth-- }
         blank_item = 0
         if (line != "") {
-            while (list_depth > 0 && indent < list_indents[list_depth]) {
-                list_depth--
+            enclosing_depth = list_depth
+            while (enclosing_depth > 0 && indent < list_indents[enclosing_depth]) {
+                enclosing_depth--
             }
+            enclosing_indent = enclosing_depth ? list_indents[enclosing_depth] : 0
+            # An outdented continuation can belong to the current list paragraph.
+            if (paragraph && enclosing_depth < list_depth &&
+                (indent - enclosing_indent >= 4 || !starts_block(line))) {
+                paragraph_text[++paragraph_lines] = line
+                next
+            }
+            list_depth = enclosing_depth
         }
         list_indent = list_depth > 0 ? list_indents[list_depth] : 0
         if (fence != "" && line != "" && indent < fence_indent) {
@@ -259,9 +276,7 @@ _factory_spec_target_field() {
         paragraph = 0
         item_indent = indent
         while (1) {
-            compact = item
-            gsub(/[[:blank:]]/, "", compact)
-            if (compact ~ /^(---+|[*][*][*]+|___+)$/) { flush_paragraph(); next }
+            if (is_thematic_break(item)) { flush_paragraph(); next }
             if (item ~ (list_marker "[[:blank:]]*$")) {
                 sub(/[[:blank:]]+$/, "", item)
                 item = item " "
