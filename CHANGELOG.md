@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [11.33.3] - 2026-12-10
+
 ### Fixed
 
 - Factory rejects saved specifications containing NUL bytes before requesting

@@ -6,7 +6,7 @@
   },
   "metadata": {
     "description": "nyldn plugins for Claude Code workflows.",
-    "version": "11.33.2"
+    "version": "11.33.3"
   },
   "plugins": [
     {
@@ -15,8 +15,8 @@
         "source": "url",
         "url": "https://github.com/nyldn/claude-octopus.git"
       },
-      "description": "v11.33.2 - Factory moves the cost prompt before scoring, preserves scores if holdout archiving fails, and honors high holdout ratios. 31 personas, 56 commands, 64 skills. Run /octo:setup.",
-      "version": "11.33.2",
+      "description": "v11.33.3 - Factory rejects invalid specifications and stops if its saved specification changes. 31 personas, 56 commands, 64 skills. Run /octo:setup.",
+      "version": "11.33.3",
       "author": {
         "name": "nyldn",
         "url": "https://github.com/nyldn"
