@@ -68,22 +68,34 @@ ancestor and bind `OCTO_ROOT`, `CODEX_PLUGIN_ROOT`, and `CLAUDE_PLUGIN_ROOT`
 before running helpers. For standalone commands that must use a particular
 version, invoke the helper by its absolute path in that installation.
 
-If you need to refresh the shared `~/.claude-octopus/plugin` link, set
-`updated_root` to the absolute path of the updated installation and run this
-in Bash. Passing `CLAUDE_PLUGIN_ROOT="$expected"` explicitly instructs
-`ensure-plugin-root.sh` to repoint the shared link to that installation even if
-it lives outside a standard host cache or rolls back to an earlier version. The
-check reports the target at the time of repair. Another session can change the
-shared link afterward.
+If you need to refresh the shared `~/.claude-octopus/plugin` entrypoint on
+Linux or macOS, set `updated_root` to the absolute path of the updated
+installation and run this in Bash. Passing `CLAUDE_PLUGIN_ROOT="$expected"`
+explicitly instructs `ensure-plugin-root.sh` to repoint the shared entrypoint
+to that installation even if it lives outside a standard host cache or rolls
+back to an earlier version. The check verifies either a symlink target or a
+wrapper directory's generated scripts at the time of repair. Another session
+can change the shared entrypoint afterward.
 
 ```bash
 (
     expected=$(cd -P -- "${updated_root:?Set updated_root to the updated installation}" && pwd -P) || exit 1
     CLAUDE_PLUGIN_ROOT="$expected" bash "$expected/scripts/helpers/ensure-plugin-root.sh" || exit 1
     stable="$HOME/.claude-octopus/plugin"
-    actual=$(cd -P -- "$stable" 2>/dev/null && pwd -P) || actual=""
-    if [[ "$actual" != "$expected" || ! -x "$stable/scripts/orchestrate.sh" ]]; then
-        printf 'Octopus shared link does not point to %s. Use the absolute helper path.\n' "$expected" >&2
+    ok=false
+    if [[ -L "$stable" ]]; then
+        actual=$(cd -P -- "$stable" 2>/dev/null && pwd -P) || actual=""
+        if [[ "$actual" == "$expected" && -x "$stable/scripts/orchestrate.sh" ]]; then
+            ok=true
+        fi
+    elif [[ -d "$stable" && -f "$expected/scripts/lib/plugin-root.sh" ]]; then
+        source "$expected/scripts/lib/plugin-root.sh"
+        if octo_stable_shims_status "$expected" "$stable" >/dev/null 2>&1; then
+            ok=true
+        fi
+    fi
+    if [[ "$ok" != true ]]; then
+        printf 'Octopus shared entrypoint does not point to %s. Use the absolute helper path.\n' "$expected" >&2
         exit 1
     fi
 )
