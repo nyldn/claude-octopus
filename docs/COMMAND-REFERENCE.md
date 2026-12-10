@@ -1133,6 +1133,9 @@ heading at the same or higher level, including underlined headings. Fenced
 code examples do not contribute scores or verdicts. Final scoring preserves
 the validated value, including zero.
 
+If the saved specification is missing or its contents changed, Factory
+stops before retrying and keeps the previous attempt's evidence.
+
 Satisfaction scoring requires one value from 0 to 1 for each dimension. Failed or
 empty evaluator calls try the existing fallback; missing, duplicate or malformed
 dimension scores stop completion without a score record. Factory compares the
