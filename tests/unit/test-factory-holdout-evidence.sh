@@ -923,7 +923,9 @@ maturity_cases=(prose nested-heading fenced-example indented-code list-heading a
     draft-ordered-paragraph draft-ordered-sibling draft-link-reference draft-inline-reference
     reference-fence reference-list-after-blank reference-list-starts-at-one
     draft-comment-fence draft-raw-html-fence draft-raw-html-blank draft-cr draft-bom draft-bom-crlf bom-fenced-example
-    draft-deep-list
+    draft-deep-list draft-quote-lazy-html draft-nested-quote-lazy-html draft-quote-lazy-text-html
+    quote-blank-html quote-fenced-html quote-heading-html quote-setext-html quote-interrupting-html
+    quote-fenced-nested-html quote-raw-nested-html
     draft-literal-pre draft-literal-script draft-literal-style draft-literal-textarea)
 for maturity_case in "${maturity_cases[@]}"; do
     test_case "Factory admits only real specification sections for maturity ($maturity_case)"
@@ -1007,6 +1009,21 @@ for maturity_case in "${maturity_cases[@]}"; do
                 literal_tag="${maturity_case#draft-literal-}"
                 [[ "$literal_tag" != "script" ]] || literal_tag="ScRiPt"
                 printf '\n<%s/>\n## Behaviors\nStore the event.\n' "$literal_tag" >> spec.md
+                ;;
+            draft-quote-lazy-html|draft-nested-quote-lazy-html|draft-quote-lazy-text-html|quote-*-html)
+                case "$maturity_case" in
+                    draft-quote-lazy-html) printf '%s\n' '> Record events.' '<sample>' ;;
+                    draft-nested-quote-lazy-html) printf '%s\n' '> > Record events.' '<sample>' ;;
+                    draft-quote-lazy-text-html) printf '%s\n' '> Record events.' 'Continuation.' '<sample>' ;;
+                    quote-blank-html) printf '%s\n' '> Record events.' '' '<sample>' ;;
+                    quote-fenced-html) printf '%s\n' '> ~~~' '> code' '<sample>' ;;
+                    quote-fenced-nested-html) printf '%s\n' '> ~~~' '> > literal text' '<sample>' ;;
+                    quote-raw-nested-html) printf '%s\n' '> <!--' '> > literal text' '<sample>' ;;
+                    quote-heading-html) printf '%s\n' '> ## Example' '<sample>' ;;
+                    quote-setext-html) printf '%s\n' '> Example' '> ---' '<sample>' ;;
+                    quote-interrupting-html) printf '%s\n' '> Record events.' '<div>' ;;
+                esac >> spec.md
+                printf '%s\n' '## Behaviors' 'Store the event.' >> spec.md
                 ;;
             draft-cr)
                 printf '## Purpose\rRecord the event.\r## Behaviors\rStore the event.\r' > spec.md
