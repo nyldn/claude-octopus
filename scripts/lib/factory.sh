@@ -333,10 +333,24 @@ factory_run() {
         return 1
     fi
 
-    # ── Pre-flight: Specification Maturity Assessment (E27) ──────────────
+    # Allocate an exclusive directory so runs started together keep separate evidence.
+    local run_id run_dir timestamp project_dir
+    if ! project_dir=$(pwd -P) ||
+       ! timestamp=$(date +%Y%m%d-%H%M%S) ||
+       ! mkdir -p .octo/factory ||
+       ! run_dir=$(mktemp -d ".octo/factory/factory-$timestamp.XXXXXXXX"); then
+        log ERROR "Could not create Factory run directory under .octo/factory"
+        return 1
+    fi
+    run_id="${run_dir##*/}"
+
+    # Assess the saved copy so an edit to the original cannot invalidate admission.
+    local archived_spec="$run_dir/spec.md"
+    _factory_archive_spec "$spec_path" "$archived_spec" || return 1
+
     local maturity_result maturity_level maturity_sections maturity_json
-    if ! maturity_result=$(assess_spec_maturity "$spec_path"); then
-        log ERROR "Could not assess Factory specification maturity: $spec_path"
+    if ! maturity_result=$(assess_spec_maturity "$archived_spec"); then
+        log ERROR "Could not assess Factory specification maturity: $archived_spec"
         return 1
     fi
     maturity_level="${maturity_result%%|*}"
@@ -354,17 +368,6 @@ factory_run() {
         log WARN "Spec maturity is Draft ($maturity_sections/6 sections) — results may be limited"
     fi
 
-    # Allocate an exclusive directory so runs started together keep separate evidence.
-    local run_id run_dir timestamp project_dir
-    if ! project_dir=$(pwd -P) ||
-       ! timestamp=$(date +%Y%m%d-%H%M%S) ||
-       ! mkdir -p .octo/factory ||
-       ! run_dir=$(mktemp -d ".octo/factory/factory-$timestamp.XXXXXXXX"); then
-        log ERROR "Could not create Factory run directory under .octo/factory"
-        return 1
-    fi
-    run_id="${run_dir##*/}"
-
     echo ""
     echo -e "${MAGENTA}${_BOX_TOP}${NC}"
     echo -e "${MAGENTA}║  ${GREEN}DARK FACTORY${MAGENTA} — Spec-In, Software-Out Pipeline            ║${NC}"
@@ -381,7 +384,7 @@ factory_run() {
     # ── Phase 1: Parse spec ──────────────────────────────────────────────
     echo -e "${YELLOW}[1/7]${NC} Parsing factory spec..."
     local satisfaction_target
-    if ! satisfaction_target=$(parse_factory_spec "$spec_path" "$run_dir" "$maturity_json" "$holdout_ratio" "$max_retries"); then
+    if ! satisfaction_target=$(parse_factory_spec "$spec_path" "$run_dir" "$maturity_json" "$holdout_ratio" "$max_retries" --use-saved-spec); then
         log ERROR "Failed to parse factory spec"
         return 1
     fi
@@ -391,7 +394,6 @@ factory_run() {
     fi
     echo -e "${GREEN}  ✓${NC} Satisfaction target: $satisfaction_target"
 
-    local archived_spec="$run_dir/spec.md"
     local spec_content
     # Keep trailing newlines in the snapshot used to validate retries.
     if [[ ! -f "$archived_spec" ]] || ! spec_content=$(cat -- "$archived_spec" && printf '.'); then
