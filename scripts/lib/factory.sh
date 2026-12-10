@@ -122,7 +122,7 @@ ${scenario_blocks[$i]}
     log INFO "Split complete: $run_dir/scenarios-visible.md ($visible_count), $run_dir/scenarios-holdout.md ($holdout_count)"
 }
 
-# Blank fenced lines before reading headings, verdicts or scores.
+# Blank fenced code and raw HTML before reading headings, verdicts or scores.
 _factory_filter_holdout_fences() {
     awk '
         function column_after(line, start, end, column,    i) {
@@ -143,10 +143,10 @@ _factory_filter_holdout_fences() {
             # An outdent ends an open list item and its fenced or HTML content.
             if (text != "" && indent < block_container) {
                 fence = ""
-                comment = 0
+                html_end = ""
             }
-            if (comment) {
-                if (index(text, "-->")) comment = 0
+            if (html_end != "") {
+                if (index(tolower(text), html_end)) html_end = ""
                 print ""
                 next
             }
@@ -196,12 +196,21 @@ _factory_filter_holdout_fences() {
             }
 
             if (was_fenced) container = block_container
-            if (!was_fenced && indent - container <= 3 && text ~ /^<!--/) {
-                comment = !index(text, "-->")
-                block_container = container
-                paragraph = 0
-                print ""
-                next
+            if (!was_fenced && indent - container <= 3) {
+                html = tolower(text)
+                if (html ~ /^<!--/) html_end = "-->"
+                else if (match(html, /^<(pre|script|style|textarea)([[:blank:]>]|$)/)) {
+                    tag = substr(html, 2, RLENGTH - 1)
+                    sub(/[[:blank:]>].*$/, "", tag)
+                    html_end = "</" tag ">"
+                }
+                if (html_end != "") {
+                    if (index(html, html_end)) html_end = ""
+                    block_container = container
+                    paragraph = 0
+                    print ""
+                    next
+                }
             }
             if (indent - container <= 3 && match(text, /^(```+|~~~+)/)) {
                 marker = substr(text, 1, RLENGTH)
@@ -226,16 +235,19 @@ _factory_validate_holdout_coverage() {
                 sub(/^[[:space:]*-]+/, "", line)
                 return line ~ /^(score|verdict)([*[:space:]]|:|$)/
             }
-            function read_line(line, setext,    heading, id) {
+            function read_line(line, setext,    heading, id, ends_section) {
                 heading = line
                 if (setext || line ~ /^ ? ? ?#{1,6}([[:blank:]]|$)/) {
+                    ends_section = setext || line ~ /^ ? ? ?#{1,3}([[:blank:]]|$)/
                     if (!setext) sub(/^ ? ? ?#+/, "", heading)
                     # Recognize decorated candidates but validate the original heading.
                     sub(/^([[:blank:]*_`]|\[)+/, "", heading)
                     if (heading ~ /^scenarios([^[:alnum:]_]|$)/) {
                         if (heading ~ /^scenarios([[:blank:]:#*_`-]|\[)*[0-9]/) invalid = 1
-                        ended_scenario = 1
-                        current = ""
+                        if (ends_section) {
+                            ended_scenario = 1
+                            current = ""
+                        }
                     } else if (!setext && line ~ /^### scenario[[:space:]]+[0-9]+([[:space:]:]|$)/) {
                         ended_scenario = 0
                         current = line
@@ -244,7 +256,7 @@ _factory_validate_holdout_coverage() {
                         if (!(current in expected) || headings[current]++ || seen[current]) invalid = 1
                     } else if (heading ~ /^scenario/) {
                         invalid = 1
-                    } else if (current != "" && (setext || line ~ /^ ? ? ?#(#?#?)([[:blank:]]|$)/)) {
+                    } else if (current != "" && ends_section) {
                         # A peer or parent heading ends the named scenario.
                         ended_scenario = 1
                         current = ""
@@ -270,8 +282,11 @@ _factory_validate_holdout_coverage() {
                 # Indentation can continue a paragraph but cannot start a heading.
                 if (line ~ /^(    | *\t)/) return in_paragraph && line ~ /[^[:blank:]]/
                 sub(/^ */, "", line)
-                if (line ~ /^($|#{1,6}([[:blank:]]|$)|>|[-+*]([[:blank:]]|$)|[0-9]+[.)]([[:blank:]]|$)|\[[^]]+\]:)/ ||
+                if (line ~ /^($|#{1,6}([[:blank:]]|$)|>|[-+*]([[:blank:]]|$)|\[[^]]+\]:)/ ||
                     html_block_start(line, in_paragraph)) return 0
+                # An ordered list can interrupt a paragraph only with a nonempty item starting at 1.
+                if (line ~ /^[0-9]{1,9}[.)]([[:blank:]]|$)/ &&
+                    (!in_paragraph || line ~ /^0{0,8}1[.)][[:blank:]]+[^[:blank:]]/)) return 0
                 compact = line
                 gsub(/[[:blank:]]/, "", compact)
                 return compact !~ /^(---+|[*][*][*]+|___+)$/
