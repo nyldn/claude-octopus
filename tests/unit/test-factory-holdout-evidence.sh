@@ -926,6 +926,7 @@ maturity_cases=(prose nested-heading fenced-example indented-code list-heading a
     draft-deep-list draft-quote-lazy-html draft-nested-quote-lazy-html draft-quote-lazy-text-html
     quote-blank-html quote-fenced-html quote-heading-html quote-setext-html quote-interrupting-html
     quote-fenced-nested-html quote-raw-nested-html
+    draft-quote-list-lazy-html draft-quote-nested-partial-html draft-quote-list-partial-html
     draft-literal-pre draft-literal-script draft-literal-style draft-literal-textarea)
 for maturity_case in "${maturity_cases[@]}"; do
     test_case "Factory admits only real specification sections for maturity ($maturity_case)"
@@ -1010,11 +1011,14 @@ for maturity_case in "${maturity_cases[@]}"; do
                 [[ "$literal_tag" != "script" ]] || literal_tag="ScRiPt"
                 printf '\n<%s/>\n## Behaviors\nStore the event.\n' "$literal_tag" >> spec.md
                 ;;
-            draft-quote-lazy-html|draft-nested-quote-lazy-html|draft-quote-lazy-text-html|quote-*-html)
+            draft-quote-*-html|draft-nested-quote-lazy-html|quote-*-html)
                 case "$maturity_case" in
                     draft-quote-lazy-html) printf '%s\n' '> Record events.' '<sample>' ;;
                     draft-nested-quote-lazy-html) printf '%s\n' '> > Record events.' '<sample>' ;;
                     draft-quote-lazy-text-html) printf '%s\n' '> Record events.' 'Continuation.' '<sample>' ;;
+                    draft-quote-list-lazy-html) printf '%s\n' '> - Record events.' '<sample>' ;;
+                    draft-quote-nested-partial-html) printf '%s\n' '> > Record events.' '> <sample>' '</sample>' ;;
+                    draft-quote-list-partial-html) printf '%s\n' '> - Record events.' '> <sample>' '</sample>' ;;
                     quote-blank-html) printf '%s\n' '> Record events.' '' '<sample>' ;;
                     quote-fenced-html) printf '%s\n' '> ~~~' '> code' '<sample>' ;;
                     quote-fenced-nested-html) printf '%s\n' '> ~~~' '> > literal text' '<sample>' ;;

@@ -65,9 +65,17 @@ function html_block_end(text, in_paragraph,    lower, tag) {
         (lower !~ /^<(pre|script|style|textarea)\/>/ && text ~ html_open_tag))) return "blank"
     return ""
 }
+function lazy_quote_text(text,    marker_end, marker) {
+    if (text == "" || text ~ /^>/ || atx_heading(text) || thematic_start(text, length(text)) <= 1 ||
+        fence_marker(text) != "" || html_block_end(text, 1) != "") return 0
+    marker_end = list_marker_end(text, 1)
+    if (!marker_end || substr(text, marker_end) ~ /^[[:blank:]]*$/) return 1
+    marker = substr(text, marker_end - 1, 1)
+    return marker !~ /[-+*]/ && substr(text, 1, marker_end - 2) + 0 != 1
+}
 # Track the paragraph in explicitly quoted lines. Only a paragraph
 # permits a following line to continue the quote without a marker.
-function quoted_paragraph(text,    depth, indent, opening, ending) {
+function quoted_paragraph(text,    depth, indent, opening, ending, marker_end, column, gap) {
     while (match(text, /^ *>/) && RLENGTH <= 4) {
         text = substr(text, RLENGTH + 1)
         sub(/^[[:blank:]]/, "", text)
@@ -75,11 +83,14 @@ function quoted_paragraph(text,    depth, indent, opening, ending) {
         # Additional quote markers inside a literal block are content.
         if (depth == quote_depth && (quote_fence != "" || quote_html_end != "")) break
     }
-    if (depth != quote_depth) quote_fence = quote_html_end = quote_paragraph = ""
-    quote_depth = depth
     match(text, /^[[:blank:]]*/)
     indent = indentation_columns(text, 1, RLENGTH + 1, 0)
     text = substr(text, RLENGTH + 1)
+    # A nested quote can omit some markers and keep its paragraph open.
+    if (depth < quote_depth && quote_paragraph && text != "" &&
+        (indent >= 4 || lazy_quote_text(text))) return 1
+    if (depth != quote_depth) quote_fence = quote_html_end = quote_paragraph = ""
+    quote_depth = depth
 
     if (quote_fence != "") {
         if (indent <= 3 && closes_fence(text, quote_fence)) quote_fence = ""
@@ -100,7 +111,15 @@ function quoted_paragraph(text,    depth, indent, opening, ending) {
     }
     if (text == "" || atx_heading(text) || thematic_start(text, length(text)) <= 1 ||
         (quote_paragraph && text ~ /^(-+|=+)[[:blank:]]*$/)) return 0
-    return !list_marker_end(text, 1)
+    marker_end = list_marker_end(text, 1)
+    if (!marker_end || (quote_paragraph && lazy_quote_text(text))) return 1
+    # A list item can start the paragraph, too.
+    match(substr(text, marker_end), /^[[:blank:]]*/)
+    column = indent + marker_end - 1
+    gap = indentation_columns(text, marker_end, marker_end + RLENGTH, column) - column
+    text = substr(text, marker_end + RLENGTH)
+    return gap <= 4 && text != "" && text !~ /^>/ && !atx_heading(text) &&
+        thematic_start(text, length(text)) > 1 && fence_marker(text) == "" && html_block_end(text, 0) == ""
 }
 BEGIN {
     html_block_tags = " address article aside base basefont blockquote body caption center col colgroup " \
