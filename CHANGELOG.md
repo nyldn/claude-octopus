@@ -13,9 +13,9 @@
   differs from the original snapshot. The previous attempt's evidence
   remains available for inspection.
   ([#1593](https://github.com/nyldn/claude-octopus/pull/1593))
-- Factory checks the saved specification before scoring its quality,
-  generating scenarios, and starting implementation. A missing or changed
-  copy stops the run before the next phase starts.
+- Before quality scoring, scenario generation, and the first implementation,
+  Factory stops if the saved specification is missing or differs from the
+  original snapshot.
   ([#1601](https://github.com/nyldn/claude-octopus/pull/1601))
 
 These fixes address part of [#1304](https://github.com/nyldn/claude-octopus/issues/1304).

@@ -15,7 +15,7 @@
         "source": "url",
         "url": "https://github.com/nyldn/claude-octopus.git"
       },
-      "description": "v11.33.3 - Factory rejects invalid specifications and stops if its saved specification changes. 31 personas, 56 commands, 64 skills. Run /octo:setup.",
+      "description": "v11.33.3 - Factory rejects NUL bytes in saved specs and checks the saved copy before quality scoring, scenario generation, implementation, and retries. 31 personas, 56 commands, 64 skills. Run /octo:setup.",
       "version": "11.33.3",
       "author": {
         "name": "nyldn",

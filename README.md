@@ -37,8 +37,9 @@ Every AI model has blind spots. Claude Octopus supports twelve external provider
 ## What's New
 
 Factory rejects specifications containing NUL bytes before contacting a
-provider. If the saved specification changes or disappears during a run,
-Factory stops before starting the next checked phase or retrying implementation.
+provider. It checks the saved copy before quality scoring, scenario generation,
+the first implementation, and retries. A missing or changed copy stops Factory
+before it starts one of those steps.
 
 Factory now shows its cost prompt before sending the specification to a provider.
 Runs without a terminal on stdin and runs using `--ci` skip the prompt.
@@ -171,7 +172,7 @@ Workflow state updates preserve the saved state and backup when a phase or
 provider counter cannot be incremented.
 
 <!-- BEGIN CURRENT RELEASE -->
-> 🆕 **v11.33.3 — Factory rejects invalid specifications and stops if its saved specification changes.**
+> 🆕 **v11.33.3 — Factory rejects NUL bytes in saved specs and checks the saved copy before quality scoring, scenario generation, implementation, and retries.**
 >
 > **Default roster:** Claude Opus 5.5 leads architecture, planning, security reasoning, and final judgment; GPT-6.2 Sol is the independent implementation/review peer; Claude Sonnet 5.5 is the standard Claude seat; Fable 5.1 remains an opt-in judgment escalation. Existing model pins and provider configuration still win, except for the saved Codex model migration that `/octo:model-config` describes; it also lists the settings and files you must update yourself. See [the routing strategy](docs/MODEL-ROUTING-STRATEGY.md).
 <!-- END CURRENT RELEASE -->
@@ -194,7 +195,7 @@ provider counter cannot be incremented.
 
 | Version | Best Features |
 |---------|--------------|
-| **v11.33.3** (new) | Factory rejects invalid specifications and stops if its saved specification changes. |
+| **v11.33.3** (new) | Factory rejects NUL bytes in saved specs and checks the saved copy before quality scoring, scenario generation, implementation, and retries. |
 | **v9.50** | **Claude Code 2026 compatibility layer** — routines manifest (schedule + GitHub-event automations), SubagentStop quality/cost gate, `/octo:usage` cost attribution, `worktree.bgIsolation` opt-out, Claude Agent SDK seat (introduced with Opus 4.8 and now following the current Opus 5 default), starter skills pack, `/plugin browse` manifest with projected context cost. |
 | **v9.41** | **`/octo:council`** promoted to first-class workflow — structured multi-LLM deliberation with goal modes, adversarial/red-team styles, benchmark-aware persona routing, quorum and critical-veto gates, budget preflight, and gated worktree handoff for approved implementation plans. |
 | **v9** | Up to 10 external provider integrations (Codex, Antigravity CLI, Copilot, Qwen, Ollama, Perplexity, OpenRouter, OrcaRouter, OpenCode, and Grok) alongside the Claude Code host. Structured provider debates and configurable multi-LLM councils. Explicit-only activation by default, with an optional smart router. Agent summary tables show which providers actually contributed. Provider-aware prompt preflight prevents silent oversize failures. Research breadth modes fan out light, standard, or exhaustive investigations. Setup aliases and fuzzy `/octo:*` corrections reduce command friction. Opt-in discipline gates and token compression. Two-stage review. Circuit breakers with automatic provider recovery inside active workflows. Cursor + OpenCode + Codex cross-compatibility. `bin/octopus` CLI. 182 Claude Code capability flags through v2.1.219, including Opus 5, Sonnet 5, and dynamic workflow awareness. |
