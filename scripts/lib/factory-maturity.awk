@@ -89,7 +89,7 @@ function skip_columns(text, width, column,    target, pos) {
 # owns the rest of the line after the last matching container.
 function quoted_paragraph(text, column,    matched, marker_pos, indent, width, padding,
                            position, marker_end, content_start, marker_column, ending,
-                           thematic, opening, in_paragraph, sibling) {
+                           thematic, text_length, opening, in_paragraph, sibling) {
     for (matched = 0; matched < quote_containers; matched++) {
         match(text, /^[[:blank:]]*/)
         marker_pos = RLENGTH + 1
@@ -139,6 +139,7 @@ function quoted_paragraph(text, column,    matched, marker_pos, indent, width, p
     thematic = thematic_start(text, length(text))
     while (position < thematic) {
         if (substr(text, position, 1) == ">") {
+            text_length = length(text)
             column++
             text = substr(text, position + 1)
             if (substr(text, 1, 1) ~ /[[:blank:]]/) {
@@ -152,7 +153,9 @@ function quoted_paragraph(text, column,    matched, marker_pos, indent, width, p
             if (indent >= 4) return 0
             column += indent
             position = RLENGTH + 1
-            thematic = thematic_start(text, length(text))
+            # Removing a quote marker and padding shifts the same suffix.
+            thematic += length(text) - text_length
+            if (thematic < 1) thematic = 1
             continue
         }
 

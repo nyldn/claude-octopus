@@ -1011,6 +1011,7 @@ maturity_cases=(prose nested-heading fenced-example indented-code list-heading a
     quote-blank-html quote-fenced-html quote-heading-html quote-setext-html quote-interrupting-html
     quote-fenced-nested-html quote-raw-nested-html quote-nested-list-fence-html
     quote-nested-list-fence-continuation-html quote-list-fence-literal-marker-html quote-thematic-break-html
+    quote-deep-thematic-break-html
     draft-quote-list-lazy-html draft-quote-nested-partial-html draft-quote-list-partial-html
     draft-quote-nested-list-lazy-html
     draft-quote-nested-list-heading-then-paragraph-html draft-quote-list-fence-outdent-html
@@ -1171,6 +1172,11 @@ for maturity_case in "${maturity_cases[@]}"; do
                         printf '%s\n' '> - ~~~' '>   > Literal text.' '<sample>'
                         ;;
                     quote-thematic-break-html) printf '%s\n' '> Example' '---' '<sample>' ;;
+                    quote-deep-thematic-break-html)
+                        printf '>%.0s' {1..16000}
+                        printf '*%.0s' {1..16000}
+                        printf '\n%s\n' '<sample>'
+                        ;;
                     quote-raw-nested-html) printf '%s\n' '> <!--' '> > literal text' '<sample>' ;;
                     quote-heading-html) printf '%s\n' '> ## Example' '<sample>' ;;
                     quote-setext-html) printf '%s\n' '> Example' '> ---' '<sample>' ;;
