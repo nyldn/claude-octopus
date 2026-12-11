@@ -114,6 +114,13 @@ assert_equals "hello-tty" "$line"
 test_pass
 test_summary
 EOF
+fixture "$XTREE" test-q-devtty-read.sh <<'EOF'
+test_case "quebec devtty read"
+IFS= read -r line </dev/tty
+assert_equals "hello-devtty" "$line"
+test_pass
+test_summary
+EOF
 fixture "$XTREE" test-n-late-setsid.sh <<'EOF'
 test_case "november late setsid"
 trap 'python3 -c "import os,sys,time; os.setsid(); open(sys.argv[1],chr(119)).write(str(os.getpid())); time.sleep(30)" "${OCTO_SLEEP_PID}" & while [[ ! -s "${OCTO_SLEEP_PID}" ]]; do sleep 0.01; done; exit 0' TERM
@@ -509,21 +516,25 @@ test_case "a suite reading from a controlling terminal does not stop on SIGTTIN"
 if clean python3 - "$XTREE/run-all-tests.sh" <<'PY'
 import fcntl, os, pty, select, subprocess, sys, termios, time
 runner = sys.argv[1]
-cmds = [["bash", runner, "--suite=unit/test-m-tty-read.sh"]]
+cmds = [
+    (["bash", runner, "--suite=unit/test-m-tty-read.sh"], "slave", b"hello-tty\n"),
+    (["bash", runner, "--suite=unit/test-q-devtty-read.sh"], "devnull", b"hello-devtty\n"),
+]
 if subprocess.run(["bash", "-m", "-c", ":"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
-    cmds.append(["bash", "-m", runner, "--suite=unit/test-m-tty-read.sh"])
-for cmd in cmds:
+    cmds.append((["bash", "-m", runner, "--suite=unit/test-m-tty-read.sh"], "slave", b"hello-tty\n"))
+for cmd, stdin_mode, payload in cmds:
     master, slave = pty.openpty()
     def set_ctty(s=slave):
         os.setsid()
         fcntl.ioctl(s, termios.TIOCSCTTY, 0)
+    stdin_arg = subprocess.DEVNULL if stdin_mode == "devnull" else slave
     proc = subprocess.Popen(
-        cmd, stdin=slave, stdout=slave, stderr=slave, preexec_fn=set_ctty, close_fds=True,
+        cmd, stdin=stdin_arg, stdout=slave, stderr=slave, preexec_fn=set_ctty, close_fds=True,
     )
     os.close(slave)
     try:
         time.sleep(0.2)
-        os.write(master, b"hello-tty\n")
+        os.write(master, payload)
         out = bytearray()
         deadline = time.monotonic() + 10
         while time.monotonic() < deadline:
@@ -543,7 +554,7 @@ for cmd in cmds:
         os.close(master)
         if proc.poll() is None:
             proc.kill()
-    assert rc == 0, (cmd, rc, out.decode("utf-8", errors="replace")[-300:])
+    assert rc == 0, (cmd, stdin_mode, rc, out.decode("utf-8", errors="replace")[-300:])
 PY
 then
     test_pass

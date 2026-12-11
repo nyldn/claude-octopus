@@ -435,7 +435,10 @@ run_test_suite() {
     ACTIVE_INT_FILE="$int_file"
     IN_SUITE_WAIT=0
     local test_rc=0 child_pid
-    if [[ ! -t 0 ]] || ! (: </dev/tty) 2>/dev/null; then
+    # Only isolate into a background PGID when no controlling terminal is
+    # attached: even with stdin redirected to /dev/null, a suite opening
+    # /dev/tty directly would stop on SIGTTIN from a background process group.
+    if ! (: </dev/tty) 2>/dev/null; then
         if set -m 2>/dev/null; then
             monitor_on=true
             use_pgid=true
@@ -469,18 +472,26 @@ os.execvp(sys.argv[2], sys.argv[2:])
         child_pid=$!
         [[ "$monitor_on" == false ]] || set +m 2>/dev/null || true
     elif [[ "$has_perl" == true ]]; then
-        perl -e '
+        perl -MPOSIX -e '
 my $pg = shift @ARGV;
 eval { setpgrp(0, 0) } if $pg eq "1";
 $SIG{INT} = "DEFAULT";
 $SIG{QUIT} = "DEFAULT";
 $SIG{PIPE} = "DEFAULT";
+if ($^O eq "linux") {
+    my $m = (POSIX::uname())[4];
+    my $nr = $m eq "x86_64" ? 157 : ($m =~ /^(aarch64|arm64)$/ ? 167 : ($m =~ /^i[3-6]86$/ ? 172 : 0));
+    eval { syscall($nr, 36, 1, 0, 0, 0) } if $nr;
+}
 exec @ARGV or exit 127;
 ' "$use_pgid_flag" "${BASH:-bash}" -c "$SUITE_LEADER_SCRIPT" _ \
             "$test_file" "$SCRIPT_DIR" "$case_file" "$last_file" "$int_file" "$use_pgid_flag" <&0 &
         child_pid=$!
         [[ "$monitor_on" == false ]] || set +m 2>/dev/null || true
     elif env --default-signal=INT,QUIT,PIPE true 2>/dev/null; then
+        # Portable fallback without python3 or perl: restores SIGINT/SIGQUIT/SIGPIPE.
+        # A child that calls setsid() after its parent exits on a controlling terminal
+        # requires an OS subreaper (python3/perl on Linux) and is outside shell containment.
         env --default-signal=INT,QUIT,PIPE "${BASH:-bash}" -c "$SUITE_LEADER_SCRIPT" _ \
             "$test_file" "$SCRIPT_DIR" "$case_file" "$last_file" "$int_file" "$use_pgid_flag" <&0 &
         child_pid=$!
