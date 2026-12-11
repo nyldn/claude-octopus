@@ -273,7 +273,7 @@ cleanup_interrupted_suite() {
     local pid="$ACTIVE_CHILD_PID" use_pgid="$ACTIVE_USE_PGID" int_file="$ACTIVE_INT_FILE"
     local test_rc=0 tries=0 use_pgid_flag=0 locked=false
     local scan_out="" own_pgid=0 extras="" tracked="" p
-    local freeze_round=0 newly_stopped stopped_pids=""
+    local newly_stopped stopped_pids=""
     local extra_arr=()
     IN_SUITE_WAIT=0
     ACTIVE_CHILD_PID=""
@@ -320,7 +320,7 @@ cleanup_interrupted_suite() {
             if [[ "$own_pgid" -eq 1 ]]; then
                 kill -STOP -- "-$pid" 2>/dev/null || true
             fi
-            while [[ $freeze_round -lt 5 ]]; do
+            while :; do
                 newly_stopped=false
                 scan_out="$(scan_suite_procs "$pid" "$use_pgid_flag" "$tracked")"
                 IFS=$'\t' read -r own_pgid extras <<< "$scan_out"
@@ -339,7 +339,6 @@ cleanup_interrupted_suite() {
                     done
                 fi
                 [[ "$newly_stopped" == true ]] || break
-                freeze_round=$((freeze_round + 1))
             done
             if [[ "$own_pgid" -eq 1 ]]; then
                 kill -KILL -- "-$pid" 2>/dev/null || true
@@ -421,11 +420,12 @@ run_test_suite() {
         rm -f "$case_file" "$last_file"
         exit "$REPORT_SIGNAL"
     fi
-    local int_file="" use_pgid=false use_pgid_flag=0 has_python3=false monitor_on=false
+    local int_file="" use_pgid=false use_pgid_flag=0 has_python3=false has_perl=false monitor_on=false
     if [[ -n "$RUNNER_TMP_DIR" ]]; then
         int_file="$RUNNER_TMP_DIR/int.$TOTAL_SUITES"
     fi
     command -v python3 >/dev/null 2>&1 && has_python3=true
+    command -v perl >/dev/null 2>&1 && has_perl=true
     ACTIVE_SUITE_NAME="$test_name"
     ACTIVE_REPORT_START="$report_start"
     ACTIVE_CASE_FILE="$case_file"
@@ -440,7 +440,7 @@ run_test_suite() {
             monitor_on=true
             use_pgid=true
             use_pgid_flag=1
-        elif [[ "$has_python3" == true ]]; then
+        elif [[ "$has_python3" == true || "$has_perl" == true ]]; then
             use_pgid=true
             use_pgid_flag=1
         fi
@@ -465,6 +465,23 @@ if sys.platform.startswith("linux"):
         pass
 os.execvp(sys.argv[2], sys.argv[2:])
 ' "$use_pgid_flag" "${BASH:-bash}" -c "$SUITE_LEADER_SCRIPT" _ \
+            "$test_file" "$SCRIPT_DIR" "$case_file" "$last_file" "$int_file" "$use_pgid_flag" <&0 &
+        child_pid=$!
+        [[ "$monitor_on" == false ]] || set +m 2>/dev/null || true
+    elif [[ "$has_perl" == true ]]; then
+        perl -e '
+my $pg = shift @ARGV;
+eval { setpgrp(0, 0) } if $pg eq "1";
+$SIG{INT} = "DEFAULT";
+$SIG{QUIT} = "DEFAULT";
+$SIG{PIPE} = "DEFAULT";
+exec @ARGV or exit 127;
+' "$use_pgid_flag" "${BASH:-bash}" -c "$SUITE_LEADER_SCRIPT" _ \
+            "$test_file" "$SCRIPT_DIR" "$case_file" "$last_file" "$int_file" "$use_pgid_flag" <&0 &
+        child_pid=$!
+        [[ "$monitor_on" == false ]] || set +m 2>/dev/null || true
+    elif env --default-signal=INT,QUIT,PIPE true 2>/dev/null; then
+        env --default-signal=INT,QUIT,PIPE "${BASH:-bash}" -c "$SUITE_LEADER_SCRIPT" _ \
             "$test_file" "$SCRIPT_DIR" "$case_file" "$last_file" "$int_file" "$use_pgid_flag" <&0 &
         child_pid=$!
         [[ "$monitor_on" == false ]] || set +m 2>/dev/null || true
