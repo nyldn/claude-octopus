@@ -252,10 +252,23 @@ _octo_json_str() {
 
 _octo_case_started() {
     if [[ -n "${OCTO_LAST_CASE_FILE:-}" ]]; then
-        # One JSON string on one line, so multi-line names survive. Write then
-        # rename so a reader never sees a partial marker.
-        local tmp="$OCTO_LAST_CASE_FILE.${BASHPID:-$$}.$RANDOM"
-        { { _octo_json_str "$1"; printf '\n'; } > "$tmp" && mv -f "$tmp" "$OCTO_LAST_CASE_FILE"; } 2>/dev/null || rm -f "$tmp" 2>/dev/null || true
+        # One JSON string on one line, so multi-line names survive. Reject
+        # directory destinations (using mv -fT when supported, else -d guard)
+        # so a temporary marker is never moved inside a directory.
+        if [[ ! -d "$OCTO_LAST_CASE_FILE" ]]; then
+            local tmp="$OCTO_LAST_CASE_FILE.${BASHPID:-$$}.$RANDOM"
+            if { _octo_json_str "$1"; printf '\n'; } > "$tmp" 2>/dev/null; then
+                if ! mv -fT "$tmp" "$OCTO_LAST_CASE_FILE" 2>/dev/null; then
+                    if [[ ! -d "$OCTO_LAST_CASE_FILE" ]] && mv -f "$tmp" "$OCTO_LAST_CASE_FILE" 2>/dev/null; then
+                        :
+                    else
+                        rm -f "$tmp" 2>/dev/null || true
+                    fi
+                fi
+            else
+                rm -f "$tmp" 2>/dev/null || true
+            fi
+        fi
     fi
     if [[ -n "${OCTO_CASE_TIMING_FILE:-}" ]]; then
         _OCTO_CASE_OPEN=1

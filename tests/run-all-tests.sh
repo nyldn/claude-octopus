@@ -101,6 +101,57 @@ Options:
 EOF
 }
 
+# Return 0 iff $1 is valid UTF-8 (RFC 3629). Fast-paths pure ASCII.
+report_is_valid_utf8() {
+    local LC_ALL=C
+    local s="$1"
+    if [[ "$s" != *[![:ascii:]]* ]]; then
+        return 0
+    fi
+    local len=${#s} i=0 b0 b1 b2 b3
+    while [[ $i -lt $len ]]; do
+        printf -v b0 '%d' "'${s:i:1}"
+        if [[ $b0 -ge 0 && $b0 -lt 128 ]]; then
+            i=$((i + 1))
+        elif [[ $b0 -ge 194 && $b0 -le 223 && $((i + 1)) -lt $len ]]; then
+            printf -v b1 '%d' "'${s:i+1:1}"
+            if [[ $b1 -ge 128 && $b1 -le 191 ]]; then
+                i=$((i + 2))
+            else
+                return 1
+            fi
+        elif [[ $b0 -ge 224 && $b0 -le 239 && $((i + 2)) -lt $len ]]; then
+            printf -v b1 '%d' "'${s:i+1:1}"
+            printf -v b2 '%d' "'${s:i+2:1}"
+            if [[ $b2 -ge 128 && $b2 -le 191 ]] && {
+                [[ $b0 -eq 224 && $b1 -ge 160 && $b1 -le 191 ]] ||
+                [[ $b0 -eq 237 && $b1 -ge 128 && $b1 -le 159 ]] ||
+                [[ $b0 -ne 224 && $b0 -ne 237 && $b1 -ge 128 && $b1 -le 191 ]]
+            }; then
+                i=$((i + 3))
+            else
+                return 1
+            fi
+        elif [[ $b0 -ge 240 && $b0 -le 244 && $((i + 3)) -lt $len ]]; then
+            printf -v b1 '%d' "'${s:i+1:1}"
+            printf -v b2 '%d' "'${s:i+2:1}"
+            printf -v b3 '%d' "'${s:i+3:1}"
+            if [[ $b2 -ge 128 && $b2 -le 191 && $b3 -ge 128 && $b3 -le 191 ]] && {
+                [[ $b0 -eq 240 && $b1 -ge 144 && $b1 -le 191 ]] ||
+                [[ $b0 -eq 244 && $b1 -ge 128 && $b1 -le 143 ]] ||
+                [[ $b0 -ge 241 && $b0 -le 243 && $b1 -ge 128 && $b1 -le 191 ]]
+            }; then
+                i=$((i + 4))
+            else
+                return 1
+            fi
+        else
+            return 1
+        fi
+    done
+    return 0
+}
+
 # Replace any invalid UTF-8 byte sequence with \ufffd while preserving valid
 # UTF-8 characters (RFC 3629). Fast-paths pure ASCII with zero iteration.
 report_sanitize_utf8_json() {
@@ -205,21 +256,89 @@ report_signal() {
     fi
 }
 
-# True while the process exists and has not exited (zombies count as gone).
-suite_alive() {
-    local state
-    state="$(ps -o stat= -p "$1" 2>/dev/null)" || return 1
-    state="${state#"${state%%[![:space:]]*}"}"
-    [[ -n "$state" && "$state" != Z* ]]
+# Non-blocking liveness probe that never invokes ps (avoids blocking cancellation).
+suite_alive_fast() {
+    local p="$1" stat_line="" state=""
+    kill -0 "$p" 2>/dev/null || return 1
+    if [[ -r "/proc/$p/stat" ]]; then
+        IFS= read -r stat_line < "/proc/$p/stat" 2>/dev/null || return 1
+        state="${stat_line##*) }"
+        [[ "${state%% *}" != "Z" ]]
+        return $?
+    fi
+    return 0
+}
+
+# Fast monotonic/wall millisecond timestamp for cancellation deadline accounting.
+cleanup_now_ms() {
+    if [[ -n "${EPOCHREALTIME:-}" ]]; then
+        local us="${EPOCHREALTIME/[.,]/}"
+        echo $((us / 1000))
+    else
+        report_now_ms
+    fi
+}
+
+# Fast Linux /proc fallback when ps fails or times out: walks /proc/<pid>/stat
+# without invoking ps. Prints "<group_active>\t<extras>".
+scan_procfs_fallback() {
+    local root="$1" use_pgid_flag="$2" verified_pgid="$3" tracked="$4"
+    [[ -r /proc/self/stat ]] || return 1
+    command -v python3 >/dev/null 2>&1 || return 1
+    python3 -c '
+import os, sys
+root = sys.argv[1]
+use_pgid = sys.argv[2] == "1"
+verified = sys.argv[3] == "1"
+tracked = {t for t in sys.argv[4].split() if t}
+ppid, pgid, stat = {}, {}, {}
+for name in os.listdir("/proc"):
+    if not name.isdigit():
+        continue
+    try:
+        data = open(f"/proc/{name}/stat", "rb").read().decode("latin1")
+        rp = data.rfind(")")
+        if rp < 0:
+            continue
+        fields = data[rp + 2:].split()
+        if len(fields) >= 3:
+            stat[name], ppid[name], pgid[name] = fields[0], fields[1], fields[2]
+    except OSError:
+        continue
+leader_own = use_pgid and root in stat and stat[root] != "Z" and pgid.get(root) == root
+pgid_live = use_pgid and any(st != "Z" and pgid.get(p) == root for p, st in stat.items())
+group_active = (leader_own or pgid_live) if verified else leader_own
+def is_desc(p, match_pgid):
+    seen = set()
+    cur = p
+    while cur and cur != "0" and cur not in seen:
+        seen.add(cur)
+        if cur == root or cur in tracked or (match_pgid and pgid.get(cur) == root):
+            return True
+        cur = ppid.get(cur, "")
+    return False
+extras = []
+for p, st in stat.items():
+    if st == "Z":
+        continue
+    if group_active:
+        if pgid.get(p) != root and is_desc(p, True):
+            extras.append(p)
+    elif p == root or is_desc(p, False):
+        extras.append(p)
+print(("1" if group_active else "0") + "\t" + " ".join(extras))
+' "$root" "$use_pgid_flag" "$verified_pgid" "$tracked" 2>/dev/null
 }
 
 # Inspect the suite's process tree in one bounded ps+awk pass (max_ticks * 20ms)
 # so slow or failing ps/awk cannot abort cancellation under pipefail or push
-# teardown past a supervisor's SIGKILL grace window. Prints:
-#   <own_pgid>\t<space-separated non-PGID/tree PIDs>
+# teardown past a supervisor's SIGKILL grace window. Tracks live PGID membership
+# separately from leader liveness when verified_pgid=1 so a reparented member of
+# a verified private group is never abandoned after the leader disappears.
+# Prints "<group_active>\t<space-separated non-PGID/tree PIDs>".
 # Returns 0 on success, 124 on timeout, 1 on ps/awk failure.
 scan_suite_procs_bounded() {
-    local root="$1" use_pgid_flag="$2" tracked="$3" max_ticks="${4:-5}"
+    local root="$1" use_pgid_flag="$2" verified_pgid="$3" tracked="$4" max_ticks="${5:-4}"
     local base ps_file out_file pid_file rc_file sub_pid rc=1 ticks=0 child_p=""
     if [[ -z "${RUNNER_TMP_DIR:-}" ]]; then
         return 1
@@ -240,7 +359,7 @@ scan_suite_procs_bounded() {
             printf '%s\n' "$s_rc" > "$rc_file" 2>/dev/null || true
             exit "$s_rc"
         fi
-        awk -v root="$root" -v use_pgid="$use_pgid_flag" -v tracked="$tracked" '
+        awk -v root="$root" -v use_pgid="$use_pgid_flag" -v verified="$verified_pgid" -v tracked="$tracked" '
             BEGIN {
                 n_t = split(tracked, t_arr, " ")
                 for (i = 1; i <= n_t; i++) {
@@ -263,13 +382,23 @@ scan_suite_procs_bounded() {
                 pids[++n] = p
             }
             END {
-                leader = (stat[root] != "" && substr(stat[root], 1, 1) != "Z") ? 1 : 0
-                own_pgid = (use_pgid && leader && pgid[root] == root) ? 1 : 0
+                leader_own = (use_pgid && stat[root] != "" && substr(stat[root], 1, 1) != "Z" && pgid[root] == root) ? 1 : 0
+                pgid_live = 0
+                if (use_pgid) {
+                    for (i = 1; i <= n; i++) {
+                        p = pids[i]
+                        if (substr(stat[p], 1, 1) != "Z" && pgid[p] == root) {
+                            pgid_live = 1
+                            break
+                        }
+                    }
+                }
+                group_active = verified ? ((leader_own || pgid_live) ? 1 : 0) : leader_own
                 extras = ""
                 for (i = 1; i <= n; i++) {
                     p = pids[i]
                     if (substr(stat[p], 1, 1) == "Z") continue
-                    if (own_pgid) {
+                    if (group_active) {
                         if (pgid[p] != root && is_desc(p, 1)) {
                             extras = (extras == "" ? p : extras " " p)
                         }
@@ -277,7 +406,7 @@ scan_suite_procs_bounded() {
                         extras = (extras == "" ? p : extras " " p)
                     }
                 }
-                print own_pgid "\t" extras
+                print group_active "\t" extras
             }
         ' "$ps_file" > "$out_file" 2>/dev/null &
         p=$!
@@ -359,10 +488,18 @@ suite_rc=0
     if [[ -n "$case_file" ]]; then
         export OCTO_CASE_TIMING_FILE="$case_file" OCTO_LAST_CASE_FILE="$last_file"
     fi
+    if [[ -n "$int_file" ]]; then
+        if [[ -n "${BASHPID:-}" ]]; then
+            printf "%s\n" "$BASHPID" > "${int_file}.spid" 2>/dev/null || true
+        else
+            sh -c '\''printf "%s\n" "$PPID"'\'' > "${int_file}.spid" 2>/dev/null || true
+        fi
+    fi
     if [[ "$test_file" == "$SCRIPT_DIR/live/"* ]]; then
-        bash "$test_file"
+        exec bash "$test_file"
     else
-        OCTOPUS_SKIP_PROVIDER_PROBES=true bash "$test_file"
+        export OCTOPUS_SKIP_PROVIDER_PROBES=true
+        exec bash "$test_file"
     fi
 ) <&0 || suite_rc=$?
 if [[ -n "$int_file" && -e "$int_file" ]]; then
@@ -416,17 +553,23 @@ exit "$suite_rc"
 # Terminate the active suite (private process group plus any setsid descendants),
 # record the interruption, and exit. Atomic noclobber lock ($int_file.lock) is
 # acquired in-process so neither leader nor cleanup can deadlock on group TERM.
+# Enforces a cumulative 280ms deadline so final SIGKILL + record write always
+# finish well before run-ci-step.py's 500ms supervisor SIGKILL grace expires.
 cleanup_interrupted_suite() {
     local pid="$ACTIVE_CHILD_PID" use_pgid="$ACTIVE_USE_PGID" int_file="$ACTIVE_INT_FILE"
     local verified_pgid="$ACTIVE_VERIFIED_PGID"
-    local test_rc=0 tries=0 use_pgid_flag=0 locked=false
-    local scan_out="" own_pgid=0 scanned_pgid=0 extras="" tracked="" p
-    local scan_rc=0 scan_timed_out=false scan_confirmed_dead=false scan_pass=0
+    local test_rc=0 use_pgid_flag=0 locked=false
+    local scan_out="" own_pgid=0 scanned_group=0 extras="" tracked="" spid="" p
+    local scan_rc=0 scan_timed_out=false scan_confirmed_empty=false scan_pass=0
     local newly_stopped stopped_pids=""
+    local start_ms=0 deadline_ms=0 grace_until_ms=0 now_ms=0 rem_ms=0 pass_ticks=0
     local extra_arr=()
     IN_SUITE_WAIT=0
     ACTIVE_CHILD_PID=""
     trap '' HUP INT TERM PIPE
+    start_ms="$(cleanup_now_ms)"
+    deadline_ms=$((start_ms + 280))
+    grace_until_ms=$((start_ms + 140))
     if [[ -n "$int_file" ]]; then
         : > "$int_file" 2>/dev/null || true
         set -C
@@ -441,99 +584,149 @@ cleanup_interrupted_suite() {
             if [[ "$use_pgid" == true && -n "$int_file" && -e "${int_file}.pgid" ]]; then
                 verified_pgid=1
             fi
+            if [[ -n "$int_file" && -s "${int_file}.spid" ]]; then
+                IFS= read -r spid < "${int_file}.spid" || spid=""
+                [[ "$spid" =~ ^[1-9][0-9]*$ && "$spid" != "1" ]] || spid=""
+            fi
             own_pgid="$verified_pgid"
-            # Signal the active suite immediately (before any ps scan) so a slow
-            # or failing ps cannot delay cancellation past a supervisor's SIGKILL.
+            # Signal the active suite immediately (before any ps scan) so slow or
+            # failing ps cannot delay cancellation. For foreground controlling-TTY
+            # runs, signal the direct suite PID ($spid) as well as the leader.
             if [[ "$own_pgid" -eq 1 ]]; then
                 kill -TERM -- "-$pid" 2>/dev/null || true
             else
+                if [[ -n "$spid" ]]; then
+                    tracked="$spid"
+                    kill -TERM "$spid" 2>/dev/null || true
+                fi
                 kill -TERM "$pid" 2>/dev/null || true
             fi
             scan_out=""
             scan_rc=0
-            scan_out="$(scan_suite_procs_bounded "$pid" "$use_pgid_flag" "" 5)" || scan_rc=$?
+            scan_out="$(scan_suite_procs_bounded "$pid" "$use_pgid_flag" "$verified_pgid" "$tracked" 4)" || scan_rc=$?
+            if [[ "$scan_rc" -ne 0 ]]; then
+                [[ "$scan_rc" -eq 124 ]] && scan_timed_out=true
+                # On Linux, /proc walk succeeds in <15ms even when ps fails or hangs.
+                scan_out=""
+                if scan_out="$(scan_procfs_fallback "$pid" "$use_pgid_flag" "$verified_pgid" "$tracked")"; then
+                    scan_rc=0
+                fi
+            fi
             if [[ "$scan_rc" -eq 0 && -n "$scan_out" ]]; then
-                IFS=$'\t' read -r scanned_pgid extras <<< "$scan_out"
-                if [[ "$scanned_pgid" -eq 1 ]]; then
+                IFS=$'\t' read -r scanned_group extras <<< "$scan_out"
+                if [[ "$scanned_group" -eq 1 ]]; then
+                    verified_pgid=1
                     if [[ "$own_pgid" -ne 1 ]]; then
                         own_pgid=1
                         kill -TERM -- "-$pid" 2>/dev/null || true
                     fi
                 else
                     own_pgid=0
-                    scan_confirmed_dead=true
+                    scan_confirmed_empty=true
                 fi
-                tracked="$extras"
                 if [[ -n "$extras" ]]; then
                     IFS=' ' read -r -a extra_arr <<< "$extras"
                     for p in ${extra_arr[@]+"${extra_arr[@]}"}; do
+                        if [[ " $tracked " != *" $p "* ]]; then
+                            tracked="${tracked:+$tracked }$p"
+                        fi
                         [[ "$p" == "$pid" && "$own_pgid" -eq 0 ]] && continue
+                        [[ -n "$spid" && "$p" == "$spid" && "$own_pgid" -eq 0 ]] && continue
                         kill -TERM "$p" 2>/dev/null || true
                     done
                 fi
-            elif [[ "$scan_rc" -eq 124 ]]; then
-                scan_timed_out=true
             fi
-            # If scan #1 timed out (100ms), that already served as the grace window.
-            if [[ "$scan_timed_out" == false ]]; then
-                while [[ $tries -lt 5 ]]; do
-                    if [[ "$own_pgid" -eq 1 ]]; then
-                        if [[ -n "$int_file" && -e "${int_file}.held" && -z "$tracked" ]]; then
-                            break
-                        fi
-                    elif [[ -n "$int_file" && -e "${int_file}.held" ]]; then
-                        break
-                    elif [[ "$scan_rc" -eq 0 ]] && ! suite_alive "$pid" && [[ -z "$tracked" ]]; then
+            # Grace window bounded by cumulative clock; never calls blocking ps.
+            while :; do
+                now_ms="$(cleanup_now_ms)"
+                [[ "$now_ms" -lt "$grace_until_ms" ]] || break
+                if [[ "$own_pgid" -eq 1 ]]; then
+                    if [[ -n "$int_file" && -e "${int_file}.held" && -z "$tracked" ]]; then
                         break
                     fi
-                    sleep 0.02
-                    tries=$((tries + 1))
-                done
-            fi
-            # Re-check pgid marker in case python/perl finished setpgid after launch.
-            if [[ "$own_pgid" -ne 1 && "$scan_confirmed_dead" == false && "$use_pgid" == true && -n "$int_file" && -e "${int_file}.pgid" ]]; then
+                elif [[ -n "$int_file" && -e "${int_file}.held" && ( -z "$tracked" || "$tracked" == "$spid" ) ]]; then
+                    break
+                elif [[ -z "$tracked" ]] && ! suite_alive_fast "$pid"; then
+                    break
+                fi
+                sleep 0.02
+            done
+            # Re-check pgid/spid markers in case startup finished right after launch.
+            if [[ "$own_pgid" -ne 1 && "$scan_confirmed_empty" == false && "$use_pgid" == true && -n "$int_file" && -e "${int_file}.pgid" ]]; then
+                verified_pgid=1
                 own_pgid=1
             fi
-            # Freeze the private PGID and converge SIGSTOP across any non-PGID
-            # or controlling-PTY descendants before final SIGKILL so nothing
-            # can fork a late setsid child after the last process snapshot.
+            if [[ -z "$spid" && -n "$int_file" && -s "${int_file}.spid" ]]; then
+                IFS= read -r spid < "${int_file}.spid" || spid=""
+                if [[ "$spid" =~ ^[1-9][0-9]*$ && "$spid" != "1" && " $tracked " != *" $spid "* ]]; then
+                    tracked="${tracked:+$tracked }$spid"
+                fi
+            fi
+            # Freeze the private PGID (or direct foreground suite PID) and converge
+            # SIGSTOP across non-PGID descendants while staying within deadline_ms.
             if [[ "$own_pgid" -eq 1 ]]; then
                 kill -STOP -- "-$pid" 2>/dev/null || true
+            elif [[ -n "$spid" ]]; then
+                kill -STOP "$spid" 2>/dev/null || true
+                stopped_pids="${stopped_pids:+$stopped_pids }$spid"
             fi
-            if [[ "$scan_timed_out" == false ]]; then
-                while [[ "$scan_pass" -lt 4 ]]; do
-                    scan_pass=$((scan_pass + 1))
-                    newly_stopped=false
-                    scan_out=""
-                    scan_rc=0
-                    scan_out="$(scan_suite_procs_bounded "$pid" "$use_pgid_flag" "$tracked" 4)" || scan_rc=$?
-                    if [[ "$scan_rc" -ne 0 || -z "$scan_out" ]]; then
-                        break
-                    fi
-                    IFS=$'\t' read -r scanned_pgid extras <<< "$scan_out"
-                    if [[ "$scanned_pgid" -eq 1 ]]; then
-                        if [[ "$own_pgid" -ne 1 ]]; then
-                            own_pgid=1
-                            kill -STOP -- "-$pid" 2>/dev/null || true
+            while [[ "$scan_pass" -lt 3 ]]; do
+                now_ms="$(cleanup_now_ms)"
+                rem_ms=$((deadline_ms - now_ms))
+                [[ "$rem_ms" -ge 40 ]] || break
+                scan_pass=$((scan_pass + 1))
+                newly_stopped=false
+                scan_out=""
+                scan_rc=0
+                if [[ "$scan_timed_out" == true ]]; then
+                    scan_out="$(scan_procfs_fallback "$pid" "$use_pgid_flag" "$verified_pgid" "$tracked")" || scan_rc=$?
+                else
+                    pass_ticks=$(( (rem_ms - 20) / 20 ))
+                    [[ "$pass_ticks" -le 3 ]] || pass_ticks=3
+                    [[ "$pass_ticks" -ge 1 ]] || pass_ticks=1
+                    scan_out="$(scan_suite_procs_bounded "$pid" "$use_pgid_flag" "$verified_pgid" "$tracked" "$pass_ticks")" || scan_rc=$?
+                    if [[ "$scan_rc" -ne 0 ]]; then
+                        [[ "$scan_rc" -eq 124 ]] && scan_timed_out=true
+                        scan_out=""
+                        if scan_out="$(scan_procfs_fallback "$pid" "$use_pgid_flag" "$verified_pgid" "$tracked")"; then
+                            scan_rc=0
                         fi
-                    else
-                        own_pgid=0
                     fi
-                    if [[ -n "$extras" ]]; then
-                        IFS=' ' read -r -a extra_arr <<< "$extras"
-                        for p in ${extra_arr[@]+"${extra_arr[@]}"}; do
-                            [[ "$p" == "$pid" ]] && continue
-                            if [[ " $tracked " != *" $p "* ]]; then
-                                tracked="${tracked:+$tracked }$p"
-                            fi
-                            if [[ " $stopped_pids " != *" $p "* ]]; then
-                                kill -STOP "$p" 2>/dev/null || true
-                                stopped_pids="${stopped_pids:+$stopped_pids }$p"
-                                newly_stopped=true
-                            fi
-                        done
+                fi
+                if [[ "$scan_rc" -ne 0 || -z "$scan_out" ]]; then
+                    break
+                fi
+                IFS=$'\t' read -r scanned_group extras <<< "$scan_out"
+                if [[ "$scanned_group" -eq 1 ]]; then
+                    verified_pgid=1
+                    if [[ "$own_pgid" -ne 1 ]]; then
+                        own_pgid=1
+                        kill -STOP -- "-$pid" 2>/dev/null || true
                     fi
-                    [[ "$newly_stopped" == true ]] || break
+                else
+                    own_pgid=0
+                fi
+                if [[ -n "$extras" ]]; then
+                    IFS=' ' read -r -a extra_arr <<< "$extras"
+                    for p in ${extra_arr[@]+"${extra_arr[@]}"}; do
+                        [[ "$p" == "$pid" ]] && continue
+                        if [[ " $tracked " != *" $p "* ]]; then
+                            tracked="${tracked:+$tracked }$p"
+                        fi
+                        if [[ " $stopped_pids " != *" $p "* ]]; then
+                            kill -STOP "$p" 2>/dev/null || true
+                            stopped_pids="${stopped_pids:+$stopped_pids }$p"
+                            newly_stopped=true
+                        fi
+                    done
+                fi
+                [[ "$newly_stopped" == true ]] || break
+            done
+            # On macOS (no /proc) when foreground ps failed/timed out, try pgrep -P.
+            if [[ "$own_pgid" -ne 1 && "$scan_rc" -ne 0 && ! -r /proc/self/stat ]] && command -v pgrep >/dev/null 2>&1; then
+                for p in $(pgrep -P "$pid" 2>/dev/null || true) $([[ -n "$spid" ]] && pgrep -P "$spid" 2>/dev/null || true); do
+                    [[ "$p" =~ ^[1-9][0-9]*$ && " $tracked " != *" $p "* ]] || continue
+                    tracked="${tracked:+$tracked }$p"
                 done
             fi
             if [[ "$own_pgid" -eq 1 ]]; then
@@ -551,7 +744,7 @@ cleanup_interrupted_suite() {
         fi
         wait "$pid" 2>/dev/null || test_rc=$?
     fi
-    [[ -z "$int_file" ]] || rm -rf "$int_file" "${int_file}.held" "${int_file}.lock" "${int_file}.pgid" 2>/dev/null || true
+    [[ -z "$int_file" ]] || rm -rf "$int_file" "${int_file}.held" "${int_file}.lock" "${int_file}.pgid" "${int_file}.spid" 2>/dev/null || true
     [[ "$test_rc" -ne 0 && "$test_rc" -ne 127 ]] || test_rc="$REPORT_SIGNAL"
     if [[ -n "$REPORT_JSONL" ]]; then
         write_suite_record "$ACTIVE_SUITE_NAME" "$test_rc" "$ACTIVE_REPORT_START" \
@@ -773,7 +966,7 @@ exec @ARGV or exit 127;
     IN_SUITE_WAIT=0
     ACTIVE_CHILD_PID=""
     ACTIVE_VERIFIED_PGID=0
-    [[ -z "$int_file" ]] || rm -rf "$int_file" "${int_file}.held" "${int_file}.lock" "${int_file}.pgid" 2>/dev/null || true
+    [[ -z "$int_file" ]] || rm -rf "$int_file" "${int_file}.held" "${int_file}.lock" "${int_file}.pgid" "${int_file}.spid" 2>/dev/null || true
     suite_end="$(date +%s)"
     suite_duration=$((suite_end - suite_start))
     SUITE_TIMINGS+=("${suite_duration}"$'\t'"${test_name}")
@@ -803,12 +996,26 @@ exec @ARGV or exit 127;
     fi
 }
 
+# Restore a report file to its pre-append byte boundary after a failed short write.
+report_truncate_file() {
+    local path="$1" size="$2"
+    [[ "$size" =~ ^[0-9]+$ ]] || return 0
+    if command -v python3 >/dev/null 2>&1; then
+        python3 -c 'import os, sys; os.truncate(sys.argv[1], int(sys.argv[2]))' "$path" "$size" 2>/dev/null || true
+    elif command -v perl >/dev/null 2>&1; then
+        perl -e 'truncate($ARGV[0], $ARGV[1])' "$path" "$size" 2>/dev/null || true
+    elif command -v truncate >/dev/null 2>&1; then
+        truncate -s "$size" "$path" 2>/dev/null || true
+    fi
+}
+
 # Append one suite result. Records hold only ids, statuses, timings and paths.
 # Returns non-zero and marks REPORT_WRITE_FAILED on append failure without
-# killing the runner via SIGXFSZ or aborting suite accounting.
+# killing the runner via SIGXFSZ, aborting suite accounting, or leaving a
+# partial trailing JSON fragment in REPORT_JSONL.
 write_suite_record() {
     local test_name="$1" rc="$2" start_ms="$3" case_file="$4" last_file="$5" interrupted="${6:-false}"
-    local status duration last="null" cases="null" line="" record=""
+    local status duration last="null" cases="null" line="" record="" prev_size=0
     if [[ "$interrupted" == true ]]; then
         status=interrupted
     elif [[ "$rc" -eq 0 ]]; then
@@ -835,8 +1042,13 @@ write_suite_record() {
     printf -v record '{"suite_id":%s,"category":%s,"status":"%s","exit_code":%d,"duration_ms":%d,"log_path":null,"last_started_case":%s,"cases_jsonl":%s}\n' \
         "$(report_json_str "$test_name")" "$(report_json_str "$(suite_category "$test_name")")" \
         "$status" "$rc" "$duration" "$last" "$cases"
+    if [[ -f "$REPORT_JSONL" ]]; then
+        prev_size="$(wc -c < "$REPORT_JSONL" 2>/dev/null | tr -d '[:space:]')"
+        [[ "$prev_size" =~ ^[0-9]+$ ]] || prev_size=0
+    fi
     if ! ( trap '' XFSZ 2>/dev/null || true; printf '%s' "$record" >> "$REPORT_JSONL" ) 2>/dev/null; then
         REPORT_WRITE_FAILED=true
+        report_truncate_file "$REPORT_JSONL" "$prev_size"
         echo -e "${RED}Warning: failed to append suite record to --report-jsonl: $REPORT_JSONL${NC}" >&2
         return 1
     fi
@@ -1210,6 +1422,13 @@ if [[ "$SHARD_COUNT" -gt 1 ]]; then
 fi
 
 if $INVENTORY_JSON; then
+    for suite in ${TEST_SUITES[@]+"${TEST_SUITES[@]}"}; do
+        suite_id="${suite#"$SCRIPT_DIR"/}"
+        if ! report_is_valid_utf8 "$suite_id"; then
+            echo -e "${RED}Cannot represent non-UTF-8 suite path in --inventory-json: $suite_id${NC}" >&2
+            exit 2
+        fi
+    done
     printf '['
     inventory_sep=""
     for suite in ${TEST_SUITES[@]+"${TEST_SUITES[@]}"}; do
@@ -1260,9 +1479,26 @@ fi
 if [[ -n "$REPORT_JSONL" ]]; then
     # Suites may cd, so per-suite marker paths must be absolute.
     [[ "$REPORT_JSONL" == /* ]] || REPORT_JSONL="$PWD/$REPORT_JSONL"
+    if ! report_is_valid_utf8 "$REPORT_JSONL"; then
+        echo -e "${RED}Cannot represent non-UTF-8 --report-jsonl path in JSON: $REPORT_JSONL${NC}" >&2
+        exit 2
+    fi
+    for suite in "${TEST_SUITES[@]}"; do
+        suite_id="${suite#"$SCRIPT_DIR"/}"
+        if ! report_is_valid_utf8 "$suite_id"; then
+            echo -e "${RED}Cannot represent non-UTF-8 suite path in --report-jsonl: $suite_id${NC}" >&2
+            exit 2
+        fi
+    done
     if [[ -e "$REPORT_JSONL" && ! -f "$REPORT_JSONL" ]]; then
         echo -e "${RED}Cannot write --report-jsonl file (not a regular file): $REPORT_JSONL${NC}" >&2
         exit 2
+    fi
+    if [[ -s "$REPORT_JSONL" ]]; then
+        if [[ "$(tail -c 1 "$REPORT_JSONL" 2>/dev/null | od -An -tx1 2>/dev/null | tr -d '[:space:]')" != "0a" ]]; then
+            echo -e "${RED}Cannot append to --report-jsonl file (incomplete trailing record): $REPORT_JSONL${NC}" >&2
+            exit 2
+        fi
     fi
     if ! { : >> "$REPORT_JSONL" && mkdir -p "$REPORT_JSONL.cases"; } 2>/dev/null; then
         echo -e "${RED}Cannot write --report-jsonl file: $REPORT_JSONL${NC}" >&2

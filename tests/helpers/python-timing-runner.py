@@ -110,15 +110,17 @@ class TimingTestRunner(unittest.TextTestRunner):
     resultclass = TimingResult
 
 
-def _set_import_paths(primary_dir):
-    """Expose primary_dir and the invocation cwd without overwriting PYTHONPATH."""
+def _set_import_paths(primary_dir, extra_dir=None):
+    """Expose primary_dir, optional extra_dir, and cwd without overwriting PYTHONPATH."""
     helper_dir = os.path.dirname(os.path.abspath(__file__))
     cwd = os.getcwd()
     rest = list(sys.path)
     if not getattr(sys.flags, "safe_path", False) and rest and os.path.abspath(rest[0]) == helper_dir:
         rest.pop(0)
     prefix = [primary_dir]
-    if cwd and cwd != primary_dir:
+    if extra_dir and extra_dir not in prefix:
+        prefix.append(extra_dir)
+    if cwd and cwd not in prefix:
         prefix.append(cwd)
     sys.path[:] = prefix + [p for p in rest if p not in prefix]
 
@@ -144,10 +146,15 @@ def _relative_module_name(test_file):
 
 def _load_module(test_file):
     """Import a package or namespace-package test by dotted name; else load by path."""
+    directory = os.path.dirname(test_file)
     dotted, rel_base = _relative_module_name(test_file)
     if dotted is not None:
         orig_path = list(sys.path)
-        _set_import_paths(rel_base)
+        # Keep the test directory on sys.path for formerly standalone files
+        # (directories without __init__.py) so sibling imports keep working
+        # alongside dotted namespace-relative imports.
+        standalone_dir = None if os.path.isfile(os.path.join(directory, "__init__.py")) else directory
+        _set_import_paths(rel_base, extra_dir=standalone_dir)
         try:
             spec = importlib.util.find_spec(dotted)
         except (ImportError, ValueError, OSError):
@@ -155,7 +162,6 @@ def _load_module(test_file):
         if spec is not None and spec.origin and os.path.exists(spec.origin) and os.path.samefile(spec.origin, test_file):
             return importlib.import_module(dotted)
         sys.path[:] = orig_path
-    directory = os.path.dirname(test_file)
     parts = [os.path.splitext(os.path.basename(test_file))[0]]
     root = directory
     while os.path.isfile(os.path.join(root, "__init__.py")):
