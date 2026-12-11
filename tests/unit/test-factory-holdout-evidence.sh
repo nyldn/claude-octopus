@@ -351,7 +351,7 @@ for evaluation in verdicts rounded-score partial-verdict integer-zero integer-on
 done
 
 for consumer_case in integer-zero markdown-zero verdict-zero negated-verdict ambiguous-verdict mixed-negated mixed-ambiguous contradictory-score scored-incomplete-verdict incomplete-verdict duplicate-verdict wrong-verdict complete-verdict duplicate-score malformed-first-score signed-zero retry-score score-write-failure report-write-failure report-state-failure report-session-missing report-session-empty \
-                     report-session-mismatched report-success; do
+                     report-session-mismatched report-score-replaced report-verdict-replaced report-success; do
     test_case "factory passes validated $consumer_case to the real satisfaction consumer"
     if (
         source "$PROJECT_ROOT/scripts/lib/factory-spec.sh"
@@ -394,6 +394,20 @@ for consumer_case in integer-zero markdown-zero verdict-zero negated-verdict amb
         }
         if [[ "$consumer_case" != report-* ]]; then
             generate_factory_report() { touch reported; }
+        fi
+        if [[ "$consumer_case" == report-*-replaced ]]; then
+            log() {
+                if [[ "$1:$2" == 'INFO:Generating factory report...' ]]; then
+                    local score_file="$run_dir/satisfaction-scores.json"
+                    local change='.verdict = "FAIL"'
+                    if [[ "$consumer_case" == report-score-replaced ]]; then
+                        change='.holdout_pass_rate = 0 | .composite = 0.75 | .verdict = "FAIL"'
+                    fi
+                    jq "$change" "$score_file" > replacement.json &&
+                        mv replacement.json "$score_file" || exit 42
+                fi
+                printf '%s\n' "$*" >&2
+            }
         fi
         run_agent_sync() {
             if [[ "$1" == claude-sonnet ]]; then
@@ -439,6 +453,13 @@ for consumer_case in integer-zero markdown-zero verdict-zero negated-verdict amb
                 [[ "$rc" == 0 && -f "$run_dir/factory-report.md" ]] &&
                     jq -e '.status == "completed" and .verdict == "PASS" and .composite_score == 1' "$run_dir/session.json" >/dev/null &&
                     grep -Fq 'FACTORY COMPLETE' output
+            elif [[ "$consumer_case" == report-*-replaced ]]; then
+                [[ "$rc" == 1 && ! -e "$run_dir/factory-report.md" ]] &&
+                    grep -Fq 'Score: 1 -> PASS' output &&
+                    grep -Fq 'Cannot publish a Factory report without valid satisfaction scores' output &&
+                    ! grep -q '^FACTORY_RUN_DIR=' output &&
+                    jq -e '.verdict == "FAIL"' "$scores" >/dev/null &&
+                    jq -e '.status == "initialized"' "$run_dir/session.json" >/dev/null
             elif [[ "$consumer_case" == report-session-* ]]; then
                 [[ "$rc" != 0 && ! -e "$run_dir/factory-report.md" ]] &&
                     ! grep -Fq 'FACTORY COMPLETE' output &&
