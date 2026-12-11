@@ -197,11 +197,6 @@ touch "$GITHUB_PROBE_CALLED"
 source scripts/lib/preflight.sh || exit
 octo_quota_failed_this_run() { [[ "$QUOTA_KIND" == health-failed ]]; }
 octo_quota_is_dead() { [[ "$QUOTA_KIND" == quota ]]; }
-check() {
-    export XDG_DATA_HOME="$1" QUOTA_KIND="$2" PROBE_MARKER="$3"
-    if [[ "$4" == environment ]]; then export OPENROUTER_API_KEY=fixture; fi
-    octo_provider_readiness_result opencode "$5"
-}
 '''
             data_roots = {}
             for storage in ("sqlite", "legacy", "environment", "none"):
@@ -213,10 +208,15 @@ check() {
                 data_roots[storage] = data_root
             rows = list(product(data_roots, ("quota", "health-failed"), ("static", "live")))
             markers = [self.base / f"quota-probe-{index}" for index in range(len(rows))]
-            results = self.shell_checks(script, [
-                ("check", str(data_roots[storage]), quota, str(marker), storage, kind)
-                for (storage, quota, kind), marker in zip(rows, markers)
-            ])
+            settings = []
+            for (storage, quota, kind), marker in zip(rows, markers):
+                env = dict(XDG_DATA_HOME=str(data_roots[storage]), QUOTA_KIND=quota,
+                           PROBE_MARKER=str(marker), CHECK_KIND=kind)
+                if storage == "environment":
+                    env["OPENROUTER_API_KEY"] = "fixture"
+                settings.append(env)
+            results = self.shell_env_matrix(script, 'octo_provider_readiness_result opencode "$CHECK_KIND"',
+                                            settings, source_row=rows.index(("environment", "quota", "live")))
             self.assertFalse(self.marker.exists(), "sourcing preflight launched OpenCode")
             for (storage, quota, kind), marker, result in zip(rows, markers, results):
                 with self.subTest(storage=storage, quota=quota, kind=kind):

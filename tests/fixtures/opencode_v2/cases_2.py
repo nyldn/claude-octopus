@@ -2,7 +2,6 @@
 """Exercise both OpenCode generations without auth, installs, or model calls."""
 import json
 import os
-import signal
 import time
 from itertools import product
 from pathlib import Path
@@ -327,17 +326,9 @@ exit 0
                             OCTOPUS_PROJECT_ROOT=str(project), SLEEP_MARKER=str(sleep_marker),
                             MISTRAL_API_KEY="inert-fixture-key")
             self.env["PATH"] = str(project_bin) + ":" + self.env["PATH"]
-            process = subprocess.Popen(["bash", "-c", 'source scripts/lib/auth.sh; _octo_opencode_probe_python'],
-                                       cwd=ROOT, env=self.env, text=True, stdout=subprocess.PIPE,
-                                       stderr=subprocess.PIPE, start_new_session=True)
             started = time.monotonic()
-            try:
-                stdout, stderr = process.communicate(timeout=7)
-            finally:
-                if process.poll() is None:
-                    os.killpg(process.pid, signal.SIGKILL)
-                    process.communicate()
-            self.assertEqual(process.returncode, 125, stdout + stderr)
+            result = self.shell('source scripts/lib/auth.sh; _octo_opencode_probe_python', timeout=7)
+            self.assertEqual(result.returncode, 125, result.stdout + result.stderr)
             self.assertLess(time.monotonic() - started, 7)
             self.assertFalse(self.marker.exists())
             self.assertFalse(sleep_marker.exists(), "cleanup executed a project-owned sleep")

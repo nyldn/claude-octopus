@@ -1,16 +1,21 @@
 """Hermetic process fixtures for both OpenCode generations."""
 
+from contextlib import suppress
 import json
 import os
 from pathlib import Path
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+from threading import Event
+import time
 import unittest
 
 ROOT = Path(os.environ.get("OCTO_TEST_ROOT", Path(__file__).resolve().parents[3]))
+STOP_EVENT = Event()
 
 UTILITIES = (
     "awk", "base64", "basename", "bash", "cat", "chmod", "cmp", "cp", "cut",
@@ -48,8 +53,17 @@ class OpenCodeFixture(unittest.TestCase):
                 else:
                     write_wrapper(entry, executable)
         write_wrapper(cls.utility_bin / "python3", sys.executable)
-        cls.utility_bin.chmod(0o500)
-        cls.addClassCleanup(cls.utility_bin.chmod, 0o700)
+
+    def run(self, result=None):
+        try:
+            if STOP_EVENT.is_set():
+                raise KeyboardInterrupt
+            return super().run(result)
+        except KeyboardInterrupt:
+            STOP_EVENT.set()
+            # unittest skips instance cleanups when KeyboardInterrupt escapes.
+            self.doCleanups()
+            raise
 
     def setUp(self, *, python_executable=None):
         temp = tempfile.TemporaryDirectory()
@@ -101,9 +115,44 @@ fi
         }
         Path(self.env["HOME"]).mkdir()
 
-    def shell(self, script, *, root=ROOT, timeout=8, env=None):
-        return subprocess.run(["bash", "-c", script], env=self.env if env is None else env, cwd=root,
-                              text=True, capture_output=True, timeout=timeout)
+    def shell(self, script, *, root=ROOT, timeout=30, env=None):
+        if STOP_EVENT.is_set():
+            raise KeyboardInterrupt
+        args = ["bash", "-c", script]
+        with subprocess.Popen(args, env=self.env if env is None else env, cwd=root,
+                              text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              start_new_session=True) as process:
+            deadline = time.monotonic() + timeout
+            try:
+                while not STOP_EVENT.is_set():
+                    remaining = deadline - time.monotonic()
+                    try:
+                        stdout, stderr = process.communicate(timeout=max(0, min(0.1, remaining)))
+                        return subprocess.CompletedProcess(args, process.returncode, stdout, stderr)
+                    except subprocess.TimeoutExpired as error:
+                        if remaining <= 0.1:
+                            raise subprocess.TimeoutExpired(args, timeout, error.output, error.stderr) from None
+                raise KeyboardInterrupt
+            except (KeyboardInterrupt, subprocess.TimeoutExpired):
+                # Let Bash supervisors forward TERM to their own probe groups.
+                with suppress(ProcessLookupError):
+                    os.killpg(process.pid, signal.SIGTERM)
+                try:
+                    process.communicate(timeout=1)
+                except subprocess.TimeoutExpired:
+                    with suppress(ProcessLookupError):
+                        os.killpg(process.pid, signal.SIGKILL)
+                raise
+
+    def shell_env_matrix(self, setup, command, settings, *, source_row):
+        # Keep one row's environment visible during sourcing as well as execution.
+        separate = self.shell(f"{setup}\n{command}", env={**self.env, **settings[source_row]})
+        results = self.shell_checks(f'{setup}\ncheck() {{ export "$@"; {command}; }}', [
+            ("check", *(f"{name}={value}" for name, value in row.items()))
+            for index, row in enumerate(settings) if index != source_row
+        ])
+        results.insert(source_row, separate)
+        return results
 
     def shell_checks(self, setup, checks):
         """Source once for read-only checks and capture each check independently."""

@@ -51,21 +51,13 @@ preflight_check false "$SELECTED_SEAT" "$CHECK_CONTEXT"
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertFalse(self.marker.exists(), "unselected OpenCode was probed")
 
-    def static_auth_matrix(self, settings):
-            checks = [
-                ("check", f"PROBE_MARKER={marker}", *(f"{name}={value}" for name, value in row.items()))
-                for row, marker in settings
-            ]
+    def static_auth_matrix(self, settings, *, source_row):
             # Start discovery and readiness with their original entry libraries.
-            discovery = self.shell_checks("""
-log() { :; }
-source scripts/lib/providers.sh || exit
-check() { export "$@"; detect_providers; }
-""", checks)
-            readiness = self.shell_checks("""
-source scripts/lib/preflight.sh || exit
-check() { export "$@"; octo_provider_readiness_result opencode static; }
-""", checks)
+            discovery = self.shell_env_matrix('log() { :; }; source scripts/lib/providers.sh || exit',
+                                              'detect_providers', settings, source_row=source_row)
+            readiness = self.shell_env_matrix('source scripts/lib/preflight.sh || exit',
+                                              'octo_provider_readiness_result opencode static',
+                                              settings, source_row=source_row)
             self.assertFalse(self.marker.exists(), "sourcing provider libraries launched OpenCode")
             return zip(discovery, readiness)
 
@@ -76,7 +68,8 @@ check() { export "$@"; octo_provider_readiness_result opencode static; }
                 ("fixture", " \t")))
             markers = [self.base / f"static-probe-{index}" for index in range(len(rows))]
             results = self.static_auth_matrix(
-                [({name: value}, marker) for (name, value), marker in zip(rows, markers)])
+                [{name: value, "PROBE_MARKER": str(marker)} for (name, value), marker in zip(rows, markers)],
+                source_row=rows.index(("OPENROUTER_API_KEY", "fixture")))
             for (name, value), marker, (result, readiness) in zip(rows, markers, results):
                 with self.subTest(name=name, configured=bool(value.strip())):
                     self.assertEqual(result.returncode, 0, result.stderr)
@@ -92,7 +85,8 @@ check() { export "$@"; octo_provider_readiness_result opencode static; }
             markers = [self.base / f"static-probe-{index}" for index in range(len(names))]
             blank = dict.fromkeys(names, " \t\n")
             results = self.static_auth_matrix(
-                [({**blank, selected: "fixture"}, marker) for selected, marker in zip(names, markers)])
+                [{**blank, selected: "fixture", "PROBE_MARKER": str(marker)} for selected, marker in zip(names, markers)],
+                source_row=names.index("OPENROUTER_API_KEY"))
             for selected, marker, (result, readiness) in zip(names, markers, results):
                 with self.subTest(selected=selected):
                     self.assertEqual(result.returncode, 0, result.stderr)
@@ -203,16 +197,13 @@ log() { :; }
 _preflight_provider_candidates() { echo opencode; }
 detect_enterprise_backend() { :; }
 provider_smoke_test() { :; }
-check() {
-    export HOME="$1/home" XDG_DATA_HOME="$1/data" PROBE_MARKER="$1/called"
-    export OCTOPUS_COUNCIL_DEFAULT_PROVIDERS="$3"
-    if [[ "$2" == environment ]]; then export OPENROUTER_API_KEY=fixture; fi
+run_preflight() {
     WORKSPACE_DIR="$HOME"; PREFLIGHT_CACHE_FILE="$HOME/preflight-cache"
-    preflight_check true "$4" "$5"
+    preflight_check true "$REQUESTED_PROVIDER" "$CHECK_CONTEXT"
 }
 '''
             rows = []
-            checks = []
+            settings = []
             markers = []
             for storage, roster, selected, context in product(
                     ("sqlite", "none", "environment"), ("", "opencode"), ("", "codex"), ("static", "dispatch")):
@@ -224,11 +215,17 @@ check() {
                 (base / "home").mkdir()
                 if storage == "sqlite":
                     (data / "opencode.db").touch()
-                row = (storage, roster, selected, context)
-                rows.append(row)
-                checks.append(("check", str(base), *row))
-                markers.append(base / "called")
-            results = self.shell_checks(script, checks)
+                marker = base / "called"
+                env = dict(HOME=str(base / "home"), XDG_DATA_HOME=str(data.parent), PROBE_MARKER=str(marker),
+                           OCTOPUS_COUNCIL_DEFAULT_PROVIDERS=roster, REQUESTED_PROVIDER=selected,
+                           CHECK_CONTEXT=context)
+                if storage == "environment":
+                    env["OPENROUTER_API_KEY"] = "fixture"
+                rows.append((storage, roster, selected, context))
+                settings.append(env)
+                markers.append(marker)
+            results = self.shell_env_matrix(script, 'run_preflight', settings,
+                                            source_row=rows.index(("environment", "opencode", "codex", "static")))
             self.assertFalse(self.marker.exists(), "sourcing preflight launched OpenCode")
             for (storage, roster, selected, context), marker, result in zip(rows, markers, results):
                 with self.subTest(storage=storage, roster=roster, selected=selected, context=context):
