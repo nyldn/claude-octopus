@@ -1115,7 +1115,9 @@ holdout ratio and keeps at least one scenario in each group. A holdout ratio of
 or starting implementation if a heading lacks a valid numeric ID. A scenario
 heading starts at the beginning of a line with exactly three hashes and one
 space before `Scenario`. Factory also rejects level-two scenario headings.
-Factory includes the full visible scenario split when building the initial
+Before splitting, Factory checks that the saved scenario list matches the
+generated scenarios. It stops before implementation if that list is missing or
+has changed. Factory includes the full visible scenario split when building the initial
 implementation prompt. It stops before implementation dispatch if the visible
 split exceeds 8,000 characters. The Embrace prompt contains the complete
 saved specification and the visible scenarios. Factory retries after a `FAIL`
@@ -1134,7 +1136,8 @@ diagnostic. A single-scenario holdout can also use a score from 0 to 1. Final
 scoring preserves that validated value, including zero.
 
 Factory rejects saved specifications that contain NUL bytes before contacting
-a provider. It checks the saved specification before quality scoring, scenario
+a provider. The maturity check uses the saved specification from the current
+run. Factory checks that copy before quality scoring, scenario
 generation, and the first implementation. If the saved copy is missing or
 its contents changed, Factory stops before starting the next phase. The same
 check before a retry keeps the previous attempt's evidence available for inspection.
