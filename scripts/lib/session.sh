@@ -515,7 +515,18 @@ save_session_checkpoint() {
        --arg output "$output_file" \
        --arg results_root "$results_root" \
        --arg time "$timestamp" \
-       '.phases[$phase] = ({status: $status, output: $output, timestamp: $time}
+       'if .workflow != "embrace" then .
+        # A replacement upstream checkpoint invalidates the artifacts built from it.
+        elif $phase == "probe" then
+            del(.phases.grasp, .phases["debate-define-develop"], .phases.tangle,
+                .phases["debate-develop-deliver"], .phases.ink)
+        elif $phase == "grasp" then
+            del(.phases["debate-define-develop"], .phases.tangle,
+                .phases["debate-develop-deliver"], .phases.ink)
+        elif $phase == "tangle" then
+            del(.phases["debate-develop-deliver"], .phases.ink)
+        else . end
+        | .phases[$phase] = ({status: $status, output: $output, timestamp: $time}
           + (if $results_root == "" then {} else {results_root: $results_root} end))
         | .last_checkpoint = $time | .current_phase = $phase' \
        "$SESSION_FILE" > "$session_tmp" || ! mv "$session_tmp" "$SESSION_FILE"; then

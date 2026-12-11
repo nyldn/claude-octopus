@@ -629,4 +629,86 @@ for layout in shared separate; do
     fi
 done
 
+for layout in shared separate; do
+    test_case "Embrace discards old downstream checkpoints when Grasp reruns ($layout layout)"
+    if (
+        source "$PROJECT_ROOT/scripts/lib/session.sh"
+        HOME="$TEST_TMP_DIR/grasp-restart-$layout/home"
+        RESULTS_DIR="$TEST_TMP_DIR/grasp-restart-$layout/results"
+        SESSION_FILE="$HOME/.claude-octopus/session.json"
+        [[ "$layout" == shared ]] || SESSION_FILE="$TEST_TMP_DIR/grasp-restart-$layout/session.json"
+        mkdir -p "${SESSION_FILE%/*}" "$RESULTS_DIR"
+        CLAUDE_CODE_SESSION=grasp-restart-fixture SUPPORTS_AUTH_CLI=false
+        check_config_reload() { :; }
+        init_state() { :; }
+        set_current_workflow() { :; }
+        memory_available() { printf '%s\n' false; }
+        check_resume_session() { return 0; }
+        handle_autonomy_checkpoint() {
+            if [[ "$1:$2" == "$STOP_AT" ]]; then
+                exit 0
+            fi
+        }
+        prompt='Recover the selected implementation.'
+        STOP_AT=tangle:completed
+        (embrace_full_workflow "$prompt") || exit 1
+        [[ "$(get_resume_phase "$prompt")" == tangle ]] || exit 1
+
+        rm -- "$RESULTS_DIR/grasp-consensus-test.md" || exit 1
+        RESUME_SESSION=true
+        if (embrace_full_workflow "$prompt"); then
+            exit 1
+        fi
+        [[ "$(get_resume_phase "$prompt")" == probe ]] || exit 1
+
+        STOP_AT=grasp:completed
+        (embrace_full_workflow "$prompt") || exit 1
+        [[ "$(get_resume_phase "$prompt")" == grasp ]] || exit 1
+        jq -e '.phases | has("tangle") | not' "$SESSION_FILE" >/dev/null || exit 1
+
+        STOP_AT=never
+        PHASE_CALLS=""
+        embrace_full_workflow "$prompt" && [[ "$PHASE_CALLS" == "tangle ink " ]]
+    ) >"$TEST_TMP_DIR/grasp-restart-$layout.log" 2>&1; then
+        test_pass
+    else
+        cat "$TEST_TMP_DIR/grasp-restart-$layout.log"
+        test_fail "resuming after a Grasp restart selected the old Tangle result"
+    fi
+done
+
+test_case "a failed shared Embrace phase remains resumable with dormant hooks"
+if (
+    source "$PROJECT_ROOT/scripts/lib/session.sh"
+    source "$PROJECT_ROOT/scripts/lib/hook-activation.sh"
+    HOME="$TEST_TMP_DIR/failed-hook-home"
+    SESSION_FILE="$HOME/.claude-octopus/session.json"
+    RESULTS_DIR="$TEST_TMP_DIR/failed-hook-results"
+    mkdir -p "$RESULTS_DIR"
+    CLAUDE_CODE_SESSION=failed-hook-fixture CLAUDE_CODE_SESSION_ID=failed-hook-fixture
+    SUPPORTS_AUTH_CLI=false OCTOPUS_ACTIVE_WORKFLOW=false
+    check_config_reload() { :; }
+    init_state() { :; }
+    set_current_workflow() { :; }
+    memory_available() { printf '%s\n' false; }
+    handle_autonomy_checkpoint() {
+        if [[ "$1:$2" == grasp:completed ]]; then
+            octo_hook_workflow_active '' "$SESSION_FILE" || exit 1
+        fi
+    }
+    CASE_NAME=tangle_fails
+    prompt='Fail after preparing the implementation.'
+    if embrace_full_workflow "$prompt"; then
+        exit 1
+    fi
+    jq -e '.status == "in_progress" and .phase_status == "failed"' "$SESSION_FILE" >/dev/null &&
+        [[ "$(get_resume_phase "$prompt")" == grasp ]] &&
+        ! octo_hook_workflow_active '' "$SESSION_FILE"
+) >"$TEST_TMP_DIR/failed-hook.log" 2>&1; then
+    test_pass
+else
+    cat "$TEST_TMP_DIR/failed-hook.log"
+    test_fail "a failed shared phase kept hooks active or lost resume state"
+fi
+
 test_summary
