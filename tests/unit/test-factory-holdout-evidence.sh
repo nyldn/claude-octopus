@@ -998,7 +998,9 @@ for scoring_case in primary fallback oversize reserved-marker marker-lookalike; 
 done
 
 maturity_cases=(prose nested-heading fenced-example indented-code list-heading assessment-failure
-    comment-heading raw-html-heading raw-html-tag-heading raw-html-closing-heading raw-html-prefix-heading setext-fence mixed-endings draft draft-bullet-fence draft-ordered-fence
+    comment-heading raw-html-heading raw-html-tag-heading raw-html-form-feed raw-html-vertical-tab
+    draft-nonseparator-form-feed raw-html-closing-heading raw-html-prefix-heading setext-fence mixed-endings
+    draft draft-bullet-fence draft-ordered-fence
     draft-unclosed-list-fence draft-continuation-fence draft-lazy-continuation
     draft-ordered-paragraph draft-ordered-sibling draft-link-reference draft-inline-reference
     reference-fence reference-list-after-blank reference-list-starts-at-one
@@ -1036,6 +1038,9 @@ for maturity_case in "${maturity_cases[@]}"; do
             comment-heading) printf '%s\n' '<!--' $'##\tBehaviors' '-->' >> spec.md ;;
             raw-html-heading) printf '%s\n' '<Pre class="example">' $'##\tBehaviors' '</pre>' >> spec.md ;;
             raw-html-tag-heading) printf '%s\n' '' "<sample class='example'>" $'##\tBehaviors' '</sample>' >> spec.md ;;
+            raw-html-form-feed) printf '\n<sample key=a\fb>\n## Behaviors\n</sample>\n' >> spec.md ;;
+            raw-html-vertical-tab) printf '\n<sample key=a\vb>\n## Behaviors\n</sample>\n' >> spec.md ;;
+            draft-nonseparator-form-feed) printf '\n<sample\fkey=example>\n## Behaviors\n</sample>\n' >> spec.md ;;
             raw-html-closing-heading) printf '%s\n' '' '</pre>' '## Behaviors' >> spec.md ;;
             raw-html-prefix-heading) printf '%s\n' '' '<pre-example/>' '## Behaviors' >> spec.md ;;
             setext-fence) printf '%s\n' '-' '  ```' $'##\tBehaviors' '  ```' >> spec.md ;;

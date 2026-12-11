@@ -190,7 +190,8 @@ BEGIN {
         "h1 h2 h3 h4 h5 h6 head header hr html iframe legend li link main menu menuitem nav noframes " \
         "ol optgroup option p param search section summary table tbody td tfoot th thead title tr track ul "
     quote = sprintf("%c", 39)
-    html_value = "([^[:space:]\"=" quote "<>`]+|\"[^\"]*\"|" quote "[^" quote "]*" quote ")"
+    # CommonMark excludes spaces, tabs and line endings from unquoted values.
+    html_value = "([^ \t\r\n\"=" quote "<>`]+|\"[^\"]*\"|" quote "[^" quote "]*" quote ")"
     html_attr = "[[:blank:]]+[a-zA-Z_:][a-zA-Z0-9_.:-]*([[:blank:]]*=[[:blank:]]*" html_value ")?"
     html_open_tag = "^<[a-zA-Z][a-zA-Z0-9-]*(" html_attr ")*[[:blank:]]*/?>[[:blank:]]*$"
 }
