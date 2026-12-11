@@ -794,6 +794,61 @@ if (
 ); then test_pass; else test_fail 'generator reported unsaved scenario evidence'; fi
 
 
+for scenario_archive in unchanged replaced missing; do
+    test_case "Factory splits only the scenarios saved by generation ($scenario_archive)"
+    if (
+        case_dir="$TEST_TMP_DIR/generated-scenarios-$scenario_archive"
+        mkdir -p "$case_dir" && cd "$case_dir" || exit 1
+        printf '## Purpose\nTest a saved scenario list.\n## Behaviors\nKeep the original test cases.\n' > spec.md
+        _BOX_TOP='' _BOX_MID='' _BOX_BOT='' MAGENTA='' CYAN=''
+        OCTOPUS_FACTORY_SATISFACTION_TARGET=0.90
+        assess_spec_maturity() { printf 'Mature|6|{}\n'; }
+        score_nlspec_quality() { printf '100|PASS\n'; }
+        log() {
+            printf '%s\n' "$*" >&2
+            if [[ "$*" == 'INFO Scenarios generated and saved to '* ]]; then
+                case "$scenario_archive" in
+                    replaced)
+                        printf '### Scenario 1: replacement\nCheck a different case.\n### Scenario 2: second\nKeep this case.\n' \
+                            > "$run_dir/scenarios-all.md"
+                        ;;
+                    missing) rm -- "$run_dir/scenarios-all.md" ;;
+                esac
+            fi
+        }
+        run_agent_sync() {
+            case "$1:$4" in
+                codex:qa-engineer)
+                    printf '### Scenario 1: original\nCheck the original case.\n### Scenario 2: second\nKeep this case.\n'
+                    ;;
+                *:qa-reviewer) printf 'Score: 1\n' ;;
+                *:evaluator) printf 'behavior_coverage: 1\nconstraint_adherence: 1\nquality: 1\n' ;;
+                *) return 42 ;;
+            esac
+        }
+        embrace_full_workflow() { printf '%s\n' "$1" > implementation-input; }
+        rc=0
+        factory_run spec.md 0.20 0 true > output 2>&1 || rc=$?
+        run_dirs=(.octo/factory/*)
+        saved_run="${run_dirs[0]}"
+        if [[ "$scenario_archive" == unchanged ]]; then
+            [[ "$rc" == 0 && -s "$saved_run/factory-report.md" ]] &&
+                grep -Fq '### Scenario 1: original' implementation-input || { cat output >&2; exit 1; }
+        else
+            [[ "$rc" == 1 && ! -e implementation-input &&
+               ! -e "$saved_run/scenarios-visible.md" && ! -e "$saved_run/scenarios-holdout.md" &&
+               ! -e "$saved_run/factory-report.md" ]] &&
+                jq -e '.status == "initialized"' "$saved_run/session.json" >/dev/null &&
+                grep -Fq 'Saved Factory scenarios are missing or changed' output || { cat output >&2; exit 1; }
+        fi
+    ); then
+        test_pass
+    else
+        test_fail 'Factory used an unverified scenario archive or rejected valid generation'
+    fi
+done
+
+
 for lost_spec in missing empty missing-on-retry missing-before-retry blank-before-retry changed-before-retry newline-before-retry; do
     test_case "Factory stops work for invalid saved spec evidence $lost_spec"
     if (
