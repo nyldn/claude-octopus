@@ -65,14 +65,13 @@ ${line}"
         fi
     done
 
-    # Calculate holdout count (minimum 1 if there are scenarios, max 20%)
+    # Round the requested ratio while keeping at least one scenario in each partition.
     local holdout_count
     holdout_count=$(echo "$total $holdout_ratio" | awk '{printf "%d", $1 * $2 + 0.5}')
-    if [[ $holdout_count -lt 1 && $total -gt 1 ]]; then
+    if [[ $holdout_count -lt 1 ]]; then
         holdout_count=1
-    fi
-    if [[ $holdout_count -ge $total ]]; then
-        holdout_count=$(( total > 1 ? 1 : 0 ))
+    elif [[ $holdout_count -ge $total ]]; then
+        holdout_count=$(( total - 1 ))
     fi
 
     local visible_count=$(( total - holdout_count ))
@@ -315,6 +314,12 @@ After all scenarios, output:
     echo "$holdout_score"
 }
 
+_factory_saved_spec_matches() {
+    local archive="$1" expected="$2"
+    [[ -f "$archive" && -s "$archive" ]] &&
+        cmp -s -- "$archive" <(printf '%s' "$expected")
+}
+
 factory_run() {
     local spec_path="$1"
     local holdout_ratio="${2:-$OCTOPUS_FACTORY_HOLDOUT_RATIO}"
@@ -328,9 +333,23 @@ factory_run() {
         return 1
     fi
 
-    # ── Pre-flight: Specification Maturity Assessment (E27) ──────────────
+    # Allocate an exclusive directory so runs started together keep separate evidence.
+    local run_id run_dir timestamp project_dir
+    if ! project_dir=$(pwd -P) ||
+       ! timestamp=$(date +%Y%m%d-%H%M%S) ||
+       ! mkdir -p .octo/factory ||
+       ! run_dir=$(mktemp -d ".octo/factory/factory-$timestamp.XXXXXXXX"); then
+        log ERROR "Could not create Factory run directory under .octo/factory"
+        return 1
+    fi
+    run_id="${run_dir##*/}"
+
+    # Assess the saved copy so an edit to the original cannot invalidate admission.
+    local archived_spec="$run_dir/spec.md"
+    _factory_archive_spec "$spec_path" "$archived_spec" || return 1
+
     local maturity_result maturity_level maturity_sections maturity_json
-    maturity_result=$(assess_spec_maturity "$spec_path")
+    maturity_result=$(assess_spec_maturity "$archived_spec") || return 1
     maturity_level="${maturity_result%%|*}"
     local _mr_rest="${maturity_result#*|}"; maturity_sections="${_mr_rest%%|*}"
     local _mr_rest2="${maturity_result#*|}"; maturity_json="${_mr_rest2#*|}"
@@ -345,17 +364,6 @@ factory_run() {
     if [[ "$maturity_level" == "Draft" ]]; then
         log WARN "Spec maturity is Draft ($maturity_sections/6 sections) — results may be limited"
     fi
-
-    # Allocate an exclusive directory so runs started together keep separate evidence.
-    local run_id run_dir timestamp project_dir
-    if ! project_dir=$(pwd -P) ||
-       ! timestamp=$(date +%Y%m%d-%H%M%S) ||
-       ! mkdir -p .octo/factory ||
-       ! run_dir=$(mktemp -d ".octo/factory/factory-$timestamp.XXXXXXXX"); then
-        log ERROR "Could not create Factory run directory under .octo/factory"
-        return 1
-    fi
-    run_id="${run_dir##*/}"
 
     echo ""
     echo -e "${MAGENTA}${_BOX_TOP}${NC}"
@@ -373,7 +381,7 @@ factory_run() {
     # ── Phase 1: Parse spec ──────────────────────────────────────────────
     echo -e "${YELLOW}[1/7]${NC} Parsing factory spec..."
     local satisfaction_target
-    if ! satisfaction_target=$(parse_factory_spec "$spec_path" "$run_dir" "$maturity_json" "$holdout_ratio" "$max_retries"); then
+    if ! satisfaction_target=$(parse_factory_spec "$spec_path" "$run_dir" "$maturity_json" "$holdout_ratio" "$max_retries" --use-saved-spec); then
         log ERROR "Failed to parse factory spec"
         return 1
     fi
@@ -383,17 +391,23 @@ factory_run() {
     fi
     echo -e "${GREEN}  ✓${NC} Satisfaction target: $satisfaction_target"
 
-    local archived_spec="$run_dir/spec.md"
     local spec_content
-    if [[ ! -f "$archived_spec" ]] || ! spec_content=$(<"$archived_spec"); then
+    # Keep trailing newlines in the snapshot used to validate retries.
+    if [[ ! -f "$archived_spec" ]] || ! spec_content=$(cat -- "$archived_spec" && printf '.'); then
         log ERROR "Could not read the saved Factory specification in $run_dir"
         return 1
     fi
+    spec_content=${spec_content%.}
 
     # Specification quality scoring can make the first provider request.
     if [[ "$ci_mode" != "true" ]] &&
         ! OCTOPUS_MODEL_READ_ONLY=true display_workflow_cost_estimate "factory" 8 6 4000; then
         log WARN "Factory cancelled at the cost approval prompt"
+        return 1
+    fi
+
+    if ! _factory_saved_spec_matches "$archived_spec" "$spec_content"; then
+        log ERROR "Factory has a missing or changed saved specification in $run_dir before scoring specification quality"
         return 1
     fi
 
@@ -418,6 +432,11 @@ factory_run() {
         echo -e "${GREEN}  ✓${NC} NQS Score: ${nqs_score}/100"
     fi
 
+    if ! _factory_saved_spec_matches "$archived_spec" "$spec_content"; then
+        log ERROR "Factory has a missing or changed saved specification in $run_dir before generating scenarios"
+        return 1
+    fi
+
     # ── Phase 2: Generate scenarios ──────────────────────────────────────
     echo ""
     echo -e "${YELLOW}[2/7]${NC} Generating test scenarios from spec..."
@@ -439,6 +458,11 @@ factory_run() {
     visible_count=$(grep -c '### Scenario' "$run_dir/scenarios-visible.md" 2>/dev/null) || visible_count=0
     holdout_count=$(grep -c '### Scenario' "$run_dir/scenarios-holdout.md" 2>/dev/null) || holdout_count=0
     echo -e "${GREEN}  ✓${NC} Visible: $visible_count, Holdout: $holdout_count"
+
+    if ! _factory_saved_spec_matches "$archived_spec" "$spec_content"; then
+        log ERROR "Factory has a missing or changed saved specification in $run_dir before starting implementation"
+        return 1
+    fi
 
     # ── Phase 4: Embrace workflow ────────────────────────────────────────
     echo ""
@@ -507,6 +531,13 @@ Implement the specification above. Ensure all visible test scenarios pass."
     # ── Retry logic ──────────────────────────────────────────────────────
     local retry_count=0
     while [[ "$verdict" == "FAIL" && $retry_count -lt $max_retries ]]; do
+        # Verify the archived input before retiring the previous attempt's evidence.
+        if ! _factory_saved_spec_matches "$archived_spec" "$spec_content"; then
+            log ERROR "Cannot retry Factory with a missing or changed saved specification in $run_dir"
+            unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
+            return 1
+        fi
+
         retry_count=$((retry_count + 1))
         local holdout_path="$run_dir/holdout-results.md"
         local holdout_results
