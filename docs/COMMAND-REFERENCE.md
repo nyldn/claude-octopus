@@ -1131,13 +1131,14 @@ Failed providers cannot supply scenario evidence. Implementation, evaluation,
 and evidence-write failures stop the run. Holdouts with multiple scenarios
 require one verdict per scenario. Factory checks the saved holdout against
 the original split before each evaluation, including after remediation.
-It checks verdicts against the scenarios sent to the evaluator and stops
-before fallback or publication if the saved holdout changes during an
-evaluator call. Factory averages the validated
-verdicts before weighing the holdout score. Any evaluator summary must agree
-with that average within the rounding tolerance. Scenario text can quote the
-empty-holdout diagnostic. A single-scenario holdout can also use a score from 0 to 1. Final
-scoring preserves that validated value, including zero.
+It checks verdicts against the scenarios sent to the evaluator. Duplicate or
+unrelated verdicts stop scoring. If the saved holdout changes during an
+evaluator call, Factory stops before fallback or publication. Factory averages
+the validated verdicts before weighing the holdout score. Any evaluator
+summary must agree with that average within the rounding tolerance. Scenario
+text can quote the empty-holdout diagnostic. A single-scenario holdout can
+also use a score from 0 to 1. Final scoring preserves that validated value,
+including zero.
 
 Factory rejects saved specifications that contain NUL bytes before contacting
 a provider. The maturity check uses the saved specification from the current

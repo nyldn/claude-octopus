@@ -2,6 +2,26 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Factory requires one verdict per evaluated scenario when a holdout contains
+  multiple scenarios. A repeated or unrelated scenario ID stops scoring.
+  ([#1609](https://github.com/nyldn/claude-octopus/pull/1609))
+- Factory publishes its report only after verifying that the saved satisfaction
+  scorecard is complete and matches the run's scores and verdict.
+  ([#1588](https://github.com/nyldn/claude-octopus/pull/1588))
+- Factory stops before evaluating a holdout if it changed after the original
+  split. This check applies after implementation and after remediation.
+  ([#1618](https://github.com/nyldn/claude-octopus/pull/1618))
+
+These fixes address part of [#1304](https://github.com/nyldn/claude-octopus/issues/1304).
+
+### Internal
+
+- Run OpenCode v2 compatibility tests with bounded parallelism and fewer
+  environment setups.
+  ([#1619](https://github.com/nyldn/claude-octopus/pull/1619))
+
 ## [11.33.5] - 2026-12-11
 
 ### Fixed
