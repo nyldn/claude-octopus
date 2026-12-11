@@ -635,6 +635,51 @@ if (
 ); then test_pass; else test_fail 'implementation or remediation lost its spec constraint or allowed a shortened prompt'; fi
 
 
+for changed_attempt in initial retry binary; do
+    test_case "Factory rejects changed holdout scenarios after $changed_attempt implementation"
+    if (
+        case_dir="$TEST_TMP_DIR/changed-original-holdout-$changed_attempt"
+        mkdir -p "$case_dir" && cd "$case_dir" || exit 1
+        printf '# Fixture spec\n' > spec.md
+        _BOX_TOP='' _BOX_MID='' _BOX_BOT='' MAGENTA='' CYAN=''
+        assess_spec_maturity() { echo 'Mature|6|{}'; }
+        parse_factory_spec() { echo 0.95; }
+        score_nlspec_quality() { echo '100|PASS'; }
+        generate_factory_scenarios() {
+            printf '### Scenario 1: visible\nCheck normal use.\n### Scenario 2: holdout\nCheck an edge case.\n' |
+                tee "$2/scenarios-all.md"
+        }
+        embrace_full_workflow() {
+            printf '%s\n' called >> implementations
+            local holdout_files=(.octo/factory/*/scenarios-holdout.md)
+            if [[ "$changed_attempt" == binary ]]; then
+                printf '\0' >> "${holdout_files[0]}"
+                return $?
+            fi
+            if [[ "$changed_attempt" == initial || "$1" == '## Factory Mode: Remediation Pass'* ]]; then
+                printf '### Scenario 2: holdout\nCheck a different condition.\n' > "${holdout_files[0]}" || return 1
+            fi
+        }
+        run_agent_sync() {
+            [[ "$4" == qa-reviewer ]] || return 42
+            printf '%s\n' called >> evaluations
+            printf 'Score: 0\n'
+        }
+        score_satisfaction() { printf '0|FAIL\n'; }
+        generate_factory_report() { touch reported; }
+
+        rc=0
+        factory_run spec.md 0.20 1 true > output 2>&1 || rc=$?
+        [[ "$rc" == 1 && ! -e reported ]] &&
+            grep -Fq 'Factory holdout scenarios changed before evaluation' output || exit 1
+        if [[ "$changed_attempt" == retry ]]; then
+            [[ "$(<implementations)" == $'called\ncalled' && "$(<evaluations)" == called ]]
+        else
+            [[ "$(<implementations)" == called && ! -e evaluations ]]
+        fi
+    ); then test_pass; else test_fail 'Factory evaluated a replacement for its original holdout split'; fi
+done
+
 for production_case in dual-provider long-holdout score-only-multi-holdout oversize failed-primary failed-supplement failed-both failed-all whitespace-all scoring-failed scoring-empty scoring-whitespace scoring-malformed scoring-range scoring-negative scoring-duplicate scoring-bare-behavior scoring-bare-constraint scoring-bare-quality scoring-retry-malformed scoring-asterisk scoring-markdown scoring-fallback holdout-retry-failed holdout-retry-success holdout-retry-missing holdout-retry-blank holdout-retry-nonfile holdout-retry-archive-exists holdout-retry-archive-move-fails; do
     test_case "production generator and evaluator preserve $production_case evidence"
     if (
