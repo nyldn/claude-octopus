@@ -76,6 +76,15 @@ case "$FIXTURE_SCENARIO" in
     truncated)
         printf '%0500d\n' 0 | tr '0' 'A'
         ;;
+    factory-scenarios-*)
+        case "$FIXTURE_SCENARIO:$attempt" in
+            factory-scenarios-all-capped:*|factory-scenarios-primary-capped:1|factory-scenarios-supplement-capped:2)
+                printf '%0800d\n' 0 | tr '0' 'A'
+                ;;
+        esac
+        printf '### Scenario 1: reply-%s first\nGiven input one\n' "$attempt"
+        printf '### Scenario 2: reply-%s second\nGiven input two\n' "$attempt"
+        ;;
     factory-capped|factory-tiny-cap|factory-quoted-banner|factory-provider-error)
         case "$FIXTURE_SCENARIO" in
             factory-capped|factory-tiny-cap) printf '%0500d\n' 0 | tr '0' 'A' ;;
@@ -468,6 +477,51 @@ for scenario in factory-capped factory-tiny-cap factory-quoted-banner factory-pr
                 ;;
         esac
     ); then test_pass; else test_fail "Factory did not preserve the evaluator outcome"; fi
+done
+
+for scenario in factory-scenarios-primary-capped factory-scenarios-supplement-capped factory-scenarios-all-capped factory-scenarios-complete; do
+    test_case "Factory scenario generation handles $scenario through real dispatch"
+    if (
+        source "$PROJECT_ROOT/scripts/lib/factory-spec.sh"
+        source "$PROJECT_ROOT/scripts/lib/factory.sh"
+        export FIXTURE_SCENARIO="$scenario"
+        export FIXTURE_ROOT="$TEST_TMP_DIR/$scenario"
+        export FIXTURE_CALLS="$FIXTURE_ROOT/provider-calls"
+        export WORKSPACE_DIR="$FIXTURE_ROOT/workspace"
+        export RESULTS_DIR="$FIXTURE_ROOT/results"
+        export OCTOPUS_RUN_ID="sync-$scenario"
+        export OCTOPUS_PERSISTENCE_AVAILABLE=true OCTOPUS_AGENT_MAX_OUTPUT_BYTES=512
+        mkdir -p "$RESULTS_DIR"
+        printf '# Keep the audit log across restarts.\n' > "$FIXTURE_ROOT/spec.md"
+        status=0
+        generate_factory_scenarios "$FIXTURE_ROOT/spec.md" "$FIXTURE_ROOT" > "$FIXTURE_ROOT/generated" || status=$?
+        calls=$(wc -l < "$FIXTURE_CALLS" | tr -d '[:space:]')
+        if [[ "$scenario" == factory-scenarios-all-capped ]]; then
+            [[ "$status" == 1 && "$calls" == 3 && ! -s "$FIXTURE_ROOT/generated" &&
+               ! -e "$FIXTURE_ROOT/scenarios-all.md" ]]
+        else
+            [[ "$status" == 0 && "$calls" == 2 ]] || exit 1
+            cmp -s "$FIXTURE_ROOT/generated" "$FIXTURE_ROOT/scenarios-all.md" || exit 1
+            split_holdout_scenarios "$FIXTURE_ROOT/scenarios-all.md" "$FIXTURE_ROOT" 0.5 || exit 1
+            case "$scenario" in
+                factory-scenarios-primary-capped)
+                    [[ $(grep -c '^### Scenario' "$FIXTURE_ROOT/generated") == 2 ]] &&
+                        grep -Fq 'reply-2 second' "$FIXTURE_ROOT/generated" &&
+                        ! grep -Fq 'reply-1' "$FIXTURE_ROOT/generated"
+                    ;;
+                factory-scenarios-supplement-capped)
+                    [[ $(grep -c '^### Scenario' "$FIXTURE_ROOT/generated") == 2 ]] &&
+                        grep -Fq 'reply-1 second' "$FIXTURE_ROOT/generated" &&
+                        ! grep -Fq 'reply-2' "$FIXTURE_ROOT/generated"
+                    ;;
+                factory-scenarios-complete)
+                    [[ $(grep -c '^### Scenario' "$FIXTURE_ROOT/generated") == 4 ]] &&
+                        grep -Fq 'reply-1 second' "$FIXTURE_ROOT/generated" &&
+                        grep -Fq 'reply-2 second' "$FIXTURE_ROOT/generated"
+                    ;;
+            esac
+        fi
+    ); then test_pass; else test_fail "Factory admitted incomplete scenario generator output"; fi
 done
 
 assert_scenario usage-limit 1 1 planned,starting,authenticated,running,failed failed none \
