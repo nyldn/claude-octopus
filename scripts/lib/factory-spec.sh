@@ -75,6 +75,23 @@ _factory_spec_dispatch_is_lossless() {
     [[ "$provider_spec" == "$spec_content" ]]
 }
 
+_factory_archive_spec() {
+    local spec_path="$1" archived_spec="$2"
+
+    # Refuse an occupied destination so cp cannot copy into another directory.
+    if [[ -e "$archived_spec" || -L "$archived_spec" ]] ||
+       ! cp -- "$spec_path" "$archived_spec"; then
+        log ERROR "Could not save Factory spec to $archived_spec"
+        return 1
+    fi
+
+    # Bash command substitution drops NUL bytes from an otherwise readable file.
+    if ! LC_ALL=C tr -d '\000' < "$archived_spec" | cmp -s -- "$archived_spec" -; then
+        log ERROR "Cannot validate Factory spec as text without NUL bytes: $archived_spec"
+        return 1
+    fi
+}
+
 parse_factory_spec() {
     local spec_path="$1"
     local run_dir="$2"
@@ -84,9 +101,10 @@ parse_factory_spec() {
     local maturity_json_in="${3:-}"
     local holdout_ratio="${4:-${OCTOPUS_FACTORY_HOLDOUT_RATIO:-0.20}}"
     local max_retries="${5:-${OCTOPUS_FACTORY_MAX_RETRIES:-1}}"
+    local archive_ready="${6:-}"
     [[ -n "$maturity_json_in" ]] || maturity_json_in='{}'
 
-    if [[ ! -f "$spec_path" ]]; then
+    if [[ "$archive_ready" != --use-saved-spec && ! -f "$spec_path" ]]; then
         log ERROR "Factory spec not found: $spec_path"
         return 1
     fi
@@ -108,23 +126,16 @@ parse_factory_spec() {
         return 1
     fi
 
-    # The run directory is private and newly allocated. Refuse an occupied
-    # destination so cp cannot put the archived spec inside another directory.
     local archived_spec="$run_dir/spec.md"
-    if [[ -e "$archived_spec" || -L "$archived_spec" ]] ||
-       ! cp -- "$spec_path" "$archived_spec"; then
-        log ERROR "Could not save Factory spec to $archived_spec"
-        return 1
-    fi
-
-    # Bash command substitution drops NUL bytes from an otherwise readable file.
-    if ! LC_ALL=C tr -d '\000' < "$archived_spec" | cmp -s -- "$archived_spec" -; then
-        log ERROR "Cannot validate Factory spec as text without NUL bytes: $archived_spec"
+    if [[ "$archive_ready" != --use-saved-spec ]] &&
+       ! _factory_archive_spec "$spec_path" "$archived_spec"; then
         return 1
     fi
 
     local spec_content
-    spec_content=$(<"$archived_spec") || return 1
+    if [[ ! -f "$archived_spec" ]] || ! spec_content=$(<"$archived_spec"); then
+        return 1
+    fi
     if ! _factory_spec_dispatch_is_lossless "$spec_content"; then
         log ERROR "Cannot run Factory with reserved dispatch markers in the saved specification"
         return 1
@@ -450,6 +461,10 @@ _factory_satisfaction_dimensions() {
     '
 }
 
+_factory_normalize_holdout_score() {
+    awk -v score="$1" 'BEGIN { printf "%.15g", score }'
+}
+
 score_satisfaction() {
     local run_dir="$1"
     local satisfaction_target="$2"
@@ -463,7 +478,7 @@ score_satisfaction() {
         log ERROR "score_satisfaction requires a validated holdout score"
         return 1
     fi
-    holdout_score=$(awk -v score="$holdout_score" 'BEGIN { printf "%.15g", score }') || return 1
+    holdout_score=$(_factory_normalize_holdout_score "$holdout_score") || return 1
 
     local archived_spec="$run_dir/spec.md"
     local spec_content
@@ -499,9 +514,12 @@ justification: <2-3 sentences>"
 
     local scoring_result="" evaluator
     for evaluator in claude-sonnet claude; do
-        if scoring_result=$(OCTOPUS_OVERSIZE_STRATEGY=fail run_agent_sync "$evaluator" "$scoring_prompt" 120 "evaluator" "factory" 2>/dev/null) &&
-           [[ "$scoring_result" == *[![:space:]]* ]]; then
-            break
+        if scoring_result=$(OCTOPUS_OVERSIZE_STRATEGY=fail run_agent_sync \
+                "$evaluator" "$scoring_prompt" 120 "evaluator" "factory" "" require-complete 2>/dev/null); then
+            [[ "$scoring_result" != *[![:space:]]* ]] || break
+        elif [[ "$?" -eq 65 ]]; then
+            log ERROR "Satisfaction evaluation output was truncated"
+            return 1
         fi
         scoring_result=""
     done
@@ -565,27 +583,41 @@ SCOREEOF
 generate_factory_report() {
     local run_dir="$1"
     local satisfaction_target="$2"
+    local expected_composite="${3:-null}"
+    local expected_verdict="${4:-}"
+    local expected_holdout=null
+    if [[ $# -ge 5 ]]; then
+        expected_holdout=$(_factory_normalize_holdout_score "$5") || return 1
+    fi
 
     log INFO "Generating factory report..."
 
     local run_id
     run_id=$(basename "$run_dir")
 
-    local composite="N/A"
-    local verdict="UNKNOWN"
-    local behavior_score="N/A"
-    local constraint_score="N/A"
-    local holdout_score="N/A"
-    local quality_score="N/A"
-
-    if [[ -f "$run_dir/satisfaction-scores.json" ]] && command -v jq &>/dev/null; then
-        composite=$(jq -r '.composite' "$run_dir/satisfaction-scores.json" 2>/dev/null || echo "N/A")
-        verdict=$(jq -r '.verdict' "$run_dir/satisfaction-scores.json" 2>/dev/null || echo "UNKNOWN")
-        behavior_score=$(jq -r '.behavior_coverage' "$run_dir/satisfaction-scores.json" 2>/dev/null || echo "N/A")
-        constraint_score=$(jq -r '.constraint_adherence' "$run_dir/satisfaction-scores.json" 2>/dev/null || echo "N/A")
-        holdout_score=$(jq -r '.holdout_pass_rate' "$run_dir/satisfaction-scores.json" 2>/dev/null || echo "N/A")
-        quality_score=$(jq -r '.quality' "$run_dir/satisfaction-scores.json" 2>/dev/null || echo "N/A")
+    local score_file="$run_dir/satisfaction-scores.json"
+    local scorecard composite verdict behavior_score constraint_score holdout_score quality_score
+    if [[ ! -f "$score_file" ]] ||
+       ! scorecard=$(jq -ers --argjson target "$satisfaction_target" \
+           --argjson expected_composite "$expected_composite" --arg expected_verdict "$expected_verdict" \
+           --argjson expected_holdout "$expected_holdout" '
+           def valid_score: type == "number" and . >= 0 and . <= 1;
+           if length == 1 and (.[0] | type == "object" and .satisfaction_target == $target
+               and ([.composite, .behavior_coverage, .constraint_adherence, .holdout_pass_rate, .quality]
+                    | all(valid_score))
+               and (.verdict == "PASS" or .verdict == "WARN" or .verdict == "FAIL")
+               and ($expected_composite == null or
+                    (.composite == $expected_composite and .verdict == $expected_verdict))
+               and ($expected_holdout == null or .holdout_pass_rate == $expected_holdout))
+           then .[0] | [.composite, .verdict, .behavior_coverage, .constraint_adherence,
+                       .holdout_pass_rate, .quality] | @tsv
+           else error("expected one complete Factory scorecard")
+           end
+       ' "$score_file"); then
+        log ERROR "Cannot publish a Factory report without valid satisfaction scores for $run_id"
+        return 1
     fi
+    IFS=$'\t' read -r composite verdict behavior_score constraint_score holdout_score quality_score <<< "$scorecard"
 
     local verdict_emoji="❌"
     if [[ "$verdict" == "PASS" ]]; then verdict_emoji="✅"

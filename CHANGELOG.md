@@ -2,6 +2,60 @@
 
 ## [Unreleased]
 
+## [11.33.5] - 2026-12-11
+
+### Fixed
+
+- Factory checks maturity against the saved specification used for the run.
+  ([#1608](https://github.com/nyldn/claude-octopus/pull/1608))
+- Factory stops before implementation if the saved scenario list is missing or
+  differs from the generated scenarios.
+  ([#1612](https://github.com/nyldn/claude-octopus/pull/1612))
+- Factory stops before saving a satisfaction score when an evaluator response
+  exceeds the output cap.
+  ([#1613](https://github.com/nyldn/claude-octopus/pull/1613))
+- When the evaluator provides verdicts, Factory averages them at scoring
+  precision. A rounded summary cannot change that result. A single-scenario
+  holdout can still return only a score.
+  ([#1614](https://github.com/nyldn/claude-octopus/pull/1614))
+
+These fixes address part of [#1304](https://github.com/nyldn/claude-octopus/issues/1304).
+
+## [11.33.4] - 2026-12-10
+
+### Changed
+
+- Stopped bundling plugin hooks in Codex so updates no longer trigger repeated
+  hook review and reapproval prompts. Moved Claude Code's hook manifest from
+  root `hooks/hooks.json` to `hooks/claude-hooks.json`, registered it via the
+  `hooks` field in `.claude-plugin/plugin.json`, and left
+  `.codex-plugin/plugin.json` with zero bundled hooks.
+
+### Documentation
+
+- Documented Codex `/hooks` recovery steps in `docs/PLUGIN-UPDATES.md` and
+  `orchestrate.sh doctor updates` for users upgrading from v11.33.3 or earlier
+  or running local Codex hooks.
+  ([#1606](https://github.com/nyldn/claude-octopus/pull/1606))
+
+## [11.33.3] - 2026-12-10
+
+### Fixed
+
+- Factory rejects saved specifications containing NUL bytes before requesting
+  provider work, so the specification is never silently shortened.
+  ([#1598](https://github.com/nyldn/claude-octopus/pull/1598))
+- Factory stops before a retry if the saved specification is missing or
+  differs from the original snapshot. The previous attempt's evidence
+  remains available for inspection.
+  ([#1593](https://github.com/nyldn/claude-octopus/pull/1593))
+- Before quality scoring, scenario generation, and the first implementation,
+  Factory stops if the saved specification is missing or differs from the
+  original snapshot.
+  ([#1601](https://github.com/nyldn/claude-octopus/pull/1601))
+
+These fixes address part of [#1304](https://github.com/nyldn/claude-octopus/issues/1304).
+
 ## [11.33.2] - 2026-12-09
 
 ### Fixed

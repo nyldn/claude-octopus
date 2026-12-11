@@ -2,7 +2,6 @@
 """Exercise both OpenCode generations without auth, installs, or model calls."""
 import json
 import os
-import signal
 import time
 from itertools import product
 from pathlib import Path
@@ -27,7 +26,7 @@ class OpenCodeCases2(OpenCodeFixture):
             cli.write_text(self.cli.read_text())
             cli.chmod(0o755)
             self.env.update(PROJECT_ROOT=str(project), MISTRAL_API_KEY="fixture",
-                            PATH=f"bin:{self.bin}")
+                            PATH=f"bin:{self.fixture_path}")
             for action in ("_octo_opencode_cli_major", "_octo_opencode_has_saved_login"):
                 with self.subTest(action=action):
                     self.marker.unlink(missing_ok=True)
@@ -46,7 +45,7 @@ class OpenCodeCases2(OpenCodeFixture):
             shim.chmod(0o755)
             self.env.update(PROJECT_ROOT=str(project), CLI_VERSION="2.0.23", MISTRAL_API_KEY="fixture",
                             PYTHON_SHIM_MARKER=str(shim_marker),
-                            PATH=f"bin:{self.bin}")
+                            PATH=f"bin:{self.fixture_path}")
             result = self.shell('source "$PLUGIN_DIR/scripts/lib/auth.sh"; _octo_opencode_has_saved_login', root=project)
             self.assertEqual(result.returncode, 125, result.stderr)
             self.assertFalse(shim_marker.exists(), "project Python ran before probe isolation")
@@ -211,13 +210,14 @@ preflight_check true opencode dispatch
             self.assertIn("opencode:live", trace)
 
     def test_review_and_security_include_the_admitted_single_opencode(self):
-            for workflow in ("review", "security"):
+            workflows = ("review", "security")
+            results = self.shell_checks("""
+source scripts/lib/embrace.sh || exit
+_gds_provider_allowed() { [[ "$1" == opencode ]]; }
+_octo_opencode_research_ready=true
+""", [("get_dispatch_strategy", "fixture", workflow) for workflow in workflows])
+            for workflow, result in zip(workflows, results):
                 with self.subTest(workflow=workflow):
-                    self.env["WORKFLOW"] = workflow
-                    result = self.shell('source scripts/lib/embrace.sh; '
-                                        '_gds_provider_allowed() { [[ "$1" == opencode ]]; }; '
-                                        '_octo_opencode_research_ready=true; '
-                                        'get_dispatch_strategy fixture "$WORKFLOW"')
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertEqual(result.stdout.strip(), "2:opencode,claude-sonnet:medium")
 
@@ -326,17 +326,9 @@ exit 0
                             OCTOPUS_PROJECT_ROOT=str(project), SLEEP_MARKER=str(sleep_marker),
                             MISTRAL_API_KEY="inert-fixture-key")
             self.env["PATH"] = str(project_bin) + ":" + self.env["PATH"]
-            process = subprocess.Popen(["bash", "-c", 'source scripts/lib/auth.sh; _octo_opencode_probe_python'],
-                                       cwd=ROOT, env=self.env, text=True, stdout=subprocess.PIPE,
-                                       stderr=subprocess.PIPE, start_new_session=True)
             started = time.monotonic()
-            try:
-                stdout, stderr = process.communicate(timeout=7)
-            finally:
-                if process.poll() is None:
-                    os.killpg(process.pid, signal.SIGKILL)
-                    process.communicate()
-            self.assertEqual(process.returncode, 125, stdout + stderr)
+            result = self.shell('source scripts/lib/auth.sh; _octo_opencode_probe_python', timeout=7)
+            self.assertEqual(result.returncode, 125, result.stdout + result.stderr)
             self.assertLess(time.monotonic() - started, 7)
             self.assertFalse(self.marker.exists())
             self.assertFalse(sleep_marker.exists(), "cleanup executed a project-owned sleep")
@@ -404,7 +396,7 @@ exit "$rc"
             caller.mkdir()
             (project / "bin").symlink_to(self.bin, target_is_directory=True)
             self.env.update(PROJECT_ROOT=str(project), CLI_VERSION="2.0.23",
-                            PATH=f"bin:{self.bin}")
+                            PATH=f"bin:{self.fixture_path}")
             (self.data / "opencode.db").touch()
             result = self.shell(r'''
 source "$PLUGIN_DIR/scripts/lib/preflight.sh"
@@ -457,17 +449,24 @@ spawn_agent opencode fixture fixture implementer tangle
             end = source.index('    case "$task_type" in', start)
             display = source[start:end]
             self.env.update(OCTOPUS_CLAUDE_MODEL="claude-sonnet-5-5", SUPPORTS_OPUS_5_5="true")
-            for seat in ("claude-opus", "claude-opus-fast"):
+            seats = ("claude-opus", "claude-opus-fast")
+            results = self.shell_checks(
+                'source scripts/lib/model-resolver.sh || exit\n'
+                'source scripts/lib/dispatch.sh || exit\n'
+                'source scripts/lib/utils.sh || exit\n'
+                'log() { :; }\n'
+                'get_tiered_agent() { echo "$DISPLAY_SEAT"; }\n'
+                'display() { local task_type=coding agent_complexity=3; ' + display + ' }\n'
+                'check() {\n'
+                '    export DISPLAY_SEAT="$1"\n'
+                '    display; cmd=$(DRY_RUN=true OCTOPUS_MODEL_READ_ONLY=true '
+                'OCTOPUS_DISPATCH_PREVIEW=true get_agent_command "$DISPLAY_SEAT") || return\n'
+                '    printf "WIRE=%s\\n" "$(octo_dispatch_command_model "$cmd" "")"\n'
+                '}',
+                [("check", seat) for seat in seats],
+            )
+            for seat, result in zip(seats, results):
                 with self.subTest(seat=seat):
-                    self.env["DISPLAY_SEAT"] = seat
-                    result = self.shell('source scripts/lib/model-resolver.sh; '
-                                        'source scripts/lib/dispatch.sh; source scripts/lib/utils.sh; '
-                                        'log() { :; }; '
-                                        'get_tiered_agent() { echo "$DISPLAY_SEAT"; }; '
-                                        'display() { local task_type=coding agent_complexity=3; ' + display + ' }; '
-                                        'display; cmd=$(DRY_RUN=true OCTOPUS_MODEL_READ_ONLY=true '
-                                        'OCTOPUS_DISPATCH_PREVIEW=true get_agent_command "$DISPLAY_SEAT") || exit; '
-                                        'printf "WIRE=%s\\n" "$(octo_dispatch_command_model "$cmd" "")"')
                     self.assertEqual(result.returncode, 0, result.stderr)
                     shown = result.stdout.split("→", 1)[1].splitlines()[0].strip()
                     wire = result.stdout.rsplit("WIRE=", 1)[1].strip()

@@ -273,7 +273,7 @@ if [[ "$profile_rc" -ne 0 ]]; then test_pass; else test_fail "profile claimed an
 test_case "security audit exits nonzero when the hook manifest fails"
 audit_root="$TEST_TMP_DIR/audit-root"
 mkdir -p "$audit_root/hooks" "$audit_root/scripts"
-printf '%s\n' '{invalid' > "$audit_root/hooks/hooks.json"
+printf '%s\n' '{invalid' > "$audit_root/hooks/claude-hooks.json"
 printf '%s\n' '#!/usr/bin/env bash' 'exit 0' > "$audit_root/scripts/ok.sh"
 audit_rc=0
 OCTOPUS_SECURITY_AUDIT_ROOT="$audit_root" "$SECURITY_AUDIT" --json \
@@ -291,7 +291,7 @@ for adapter_manifest in .cursor-plugin/plugin.json .factory-plugin/plugin.json; 
     adapter_root="$TEST_TMP_DIR/audit-${adapter_manifest%%/*}"
     mkdir -p "$adapter_root/hooks" "$adapter_root/scripts" \
         "$adapter_root/$(dirname "$adapter_manifest")"
-    printf '%s\n' '{"hooks":{}}' > "$adapter_root/hooks/hooks.json"
+    printf '%s\n' '{"hooks":{}}' > "$adapter_root/hooks/claude-hooks.json"
     printf '%s\n' '#!/usr/bin/env bash' 'exit 0' > "$adapter_root/scripts/ok.sh"
     printf '%s\n' '{invalid' > "$adapter_root/$adapter_manifest"
     adapter_rc=0

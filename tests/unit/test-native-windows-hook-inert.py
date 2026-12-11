@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 class NativeWindowsHooks(unittest.TestCase):
     def test_registered_hooks_leave_fresh_home_untouched(self):
-        config = json.loads((ROOT / "hooks/hooks.json").read_text())
+        config = json.loads((ROOT / "hooks/claude-hooks.json").read_text())
         commands = {h["command"] for groups in config["hooks"].values()
                     for group in groups for h in group["hooks"]
                     if h.get("type") == "command"}
