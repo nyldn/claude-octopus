@@ -1258,4 +1258,80 @@ else
     test_fail "fail-closed checks broke:$bad"
 fi
 
+test_case "perl flock fallback shares locks with python3 and no-flock environments fail closed"
+LOCK_REPORT="$TEST_TMP_DIR/lock-tier.jsonl"
+NO_FLOCK_REPORT="$TEST_TMP_DIR/no-flock.jsonl"
+NO_PY_BIN="$TEST_TMP_DIR/no-py-bin"
+NO_LOCK_BIN="$TEST_TMP_DIR/no-lock-bin"
+if clean python3 - "$TREE/run-all-tests.sh" "$LOCK_REPORT" "$NO_FLOCK_REPORT" "$NO_PY_BIN" "$NO_LOCK_BIN" <<'PY'
+import fcntl, json, os, shutil, subprocess, sys
+
+runner, lock_report, no_flock_report, no_py_bin, no_lock_bin = sys.argv[1:]
+os.makedirs(no_py_bin, exist_ok=True)
+os.makedirs(no_lock_bin, exist_ok=True)
+
+excluded = {"python3", "perl", "flock"}
+for src_dir in os.environ.get("PATH", "").split(os.pathsep):
+    if not src_dir or not os.path.isdir(src_dir):
+        continue
+    try:
+        entries = os.listdir(src_dir)
+    except OSError:
+        continue
+    for name in entries:
+        if name in excluded or name.startswith("python3."):
+            continue
+        src = os.path.join(src_dir, name)
+        if not (os.path.isfile(src) and os.access(src, os.X_OK)):
+            continue
+        for dst_dir in (no_py_bin, no_lock_bin):
+            dst = os.path.join(dst_dir, name)
+            if not os.path.exists(dst):
+                os.symlink(src, dst)
+
+perl_path = shutil.which("perl")
+assert perl_path, "perl must exist in test environment"
+os.symlink(perl_path, os.path.join(no_py_bin, "perl"))
+
+# 1. With python3 and flock(1) absent from PATH, Perl uses OS-released flock(2) compatible with python3.
+open(lock_report, "wb").close()
+fd = os.open(lock_report, os.O_RDWR | os.O_APPEND)
+fcntl.flock(fd, fcntl.LOCK_EX)
+try:
+    env_no_py = dict(os.environ, PATH=no_py_bin)
+    proc = subprocess.run(
+        ["bash", runner, "--unit", "--report-jsonl", lock_report],
+        env=env_no_py, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10, check=False,
+    )
+    assert proc.returncode == 2, f"expected contended perl validate rc=2, got {proc.returncode}"
+finally:
+    fcntl.flock(fd, fcntl.LOCK_UN)
+    os.close(fd)
+
+# Once python3 releases flock(2), the Perl fallback appends valid JSONL cleanly.
+env_no_py = dict(os.environ, PATH=no_py_bin)
+proc = subprocess.run(
+    ["bash", runner, "--unit", "--report-jsonl", lock_report],
+    env=env_no_py, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15, check=False,
+)
+assert proc.returncode == 1, f"expected fixture suite failure rc=1 under perl lock, got {proc.returncode}"
+rows = [json.loads(line) for line in open(lock_report, encoding="utf-8") if line.strip()]
+assert len(rows) == 3, rows
+assert not os.path.exists(lock_report + ".lock"), "unexpected mkdir lock dir"
+
+# 2. Without python3, perl, or flock(1), --report-jsonl fails closed with exit 2 and no lock dir.
+env_no_lock = dict(os.environ, PATH=no_lock_bin)
+proc2 = subprocess.run(
+    ["bash", runner, "--unit", "--report-jsonl", no_flock_report],
+    env=env_no_lock, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10, check=False,
+)
+assert proc2.returncode == 2, f"expected no-flock fail-closed rc=2, got {proc2.returncode}"
+assert not os.path.exists(no_flock_report + ".lock"), "unexpected mkdir lock dir"
+PY
+then
+    test_pass
+else
+    test_fail "perl flock fallback or no-flock fail-closed check failed"
+fi
+
 test_summary

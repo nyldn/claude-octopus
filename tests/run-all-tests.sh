@@ -1098,15 +1098,14 @@ report_truncate_file() {
 # Serialize tail validation, size read, append, and short-write rollback on the
 # report inode. Streams record bytes on stdin (no argv length limit), checks
 # the trailing newline under the lock, and uses OS-released flock(2) via python3,
-# perl, or flock(1) with a PID-verified stale-recovery mkdir fallback.
+# perl, or flock(1) (failing closed if no OS-released flock helper is available).
 # mode: "validate" (checks writability + complete tail) or "append" (reads stdin).
 # Returns 0 on success, 2 on incomplete trailing record, 1 on lock/I/O error.
 report_locked_op() {
     local mode="$1" path="$2" interrupted="${3:-false}"
-    local lock_timeout="2.0" max_ticks=100
+    local lock_timeout="2.0"
     if [[ "$interrupted" == true ]]; then
         lock_timeout="0.05"
-        max_ticks=3
     fi
     if command -v python3 >/dev/null 2>&1; then
         python3 -c '
@@ -1114,7 +1113,8 @@ import fcntl, os, signal, sys, time
 
 mode, path, timeout = sys.argv[1], sys.argv[2], float(sys.argv[3])
 record = sys.stdin.buffer.read() if mode == "append" else b""
-signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+if hasattr(signal, "SIGXFSZ"):
+    signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
 try:
     fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_APPEND, 0o666)
 except OSError:
@@ -1161,7 +1161,7 @@ finally:
         return $?
     fi
     if command -v perl >/dev/null 2>&1; then
-        perl -MFcntl=:flock,:seek -MTime::HiRes=time,sleep -e '
+        perl -MFcntl=:flock,:seek -MTime::HiRes=sleep -MErrno -e '
 my ($mode, $path, $timeout) = @ARGV;
 my $record = "";
 if ($mode eq "append") {
@@ -1172,11 +1172,23 @@ if ($mode eq "append") {
 }
 $SIG{XFSZ} = "IGNORE";
 sysopen(my $fh, $path, Fcntl::O_RDWR() | Fcntl::O_CREAT() | Fcntl::O_APPEND(), 0666) or exit 1;
-my $deadline = time() + $timeout;
-my $locked = 0;
+my $mono = eval {
+    my $clk = Time::HiRes::CLOCK_MONOTONIC();
+    defined Time::HiRes::clock_gettime($clk) ? sub { Time::HiRes::clock_gettime($clk) } : undef;
+};
+my $start = $mono ? $mono->() : undef;
+my $max_tries = int($timeout / 0.01) + 1;
+$max_tries = 1 if $max_tries < 1;
+my $tries = 0;
 while (1) {
-    if (flock($fh, LOCK_EX | LOCK_NB)) { $locked = 1; last; }
-    exit 1 if time() >= $deadline;
+    last if flock($fh, LOCK_EX | LOCK_NB);
+    exit 1 unless $!{EAGAIN} || $!{EWOULDBLOCK} || $!{EINTR};
+    $tries++;
+    if (defined $start) {
+        exit 1 if ($mono->() - $start) >= $timeout || $tries >= $max_tries * 4;
+    } else {
+        exit 1 if $tries >= $max_tries;
+    }
     sleep(0.01);
 }
 my $prev_size = (stat($fh))[7];
@@ -1225,66 +1237,8 @@ flock($fh, LOCK_UN); close($fh); exit 0;
         ) 2>/dev/null || flock_rc=$?
         return "$flock_rc"
     fi
-    # Last-resort fallback without python3, perl, or flock(1): atomic mkdir lock
-    # with owner-PID stale-lock recovery (never removes a live writer's lock).
-    local lock_dir="${path}.lock" ticks=0 prev_size="" wc_rc=0 owner_pid="" stale_dir=""
-    while ! mkdir "$lock_dir" 2>/dev/null; do
-        if [[ -s "${lock_dir}/pid" ]]; then
-            IFS= read -r owner_pid < "${lock_dir}/pid" 2>/dev/null || owner_pid=""
-            if [[ "$owner_pid" =~ ^[1-9][0-9]*$ ]] && ! kill -0 "$owner_pid" 2>/dev/null; then
-                stale_dir="${lock_dir}.stale.$$.$RANDOM"
-                if mv "$lock_dir" "$stale_dir" 2>/dev/null; then
-                    rm -rf "$stale_dir" 2>/dev/null || true
-                    continue
-                fi
-            fi
-        elif [[ "$ticks" -ge 15 ]]; then
-            # Owner died after mkdir before writing its pid (or under ulimit -f 0):
-            # only reclaim after waiting ~300ms for a live writer to finish or record pid.
-            stale_dir="${lock_dir}.stale.$$.$RANDOM"
-            if [[ ! -s "${lock_dir}/pid" ]] && mv "$lock_dir" "$stale_dir" 2>/dev/null; then
-                rm -rf "$stale_dir" 2>/dev/null || true
-                continue
-            fi
-        fi
-        if [[ "$ticks" -ge "$max_ticks" ]]; then
-            return 1
-        fi
-        sleep 0.02
-        ticks=$((ticks + 1))
-    done
-    ( trap '' XFSZ 2>/dev/null || true; printf '%s\n' "$$" > "${lock_dir}/pid" ) 2>/dev/null || true
-    if [[ -f "$path" ]]; then
-        prev_size="$(wc -c < "$path" 2>/dev/null)" || wc_rc=$?
-        prev_size="${prev_size//[[:space:]]/}"
-        if [[ "$wc_rc" -ne 0 || ! "$prev_size" =~ ^[0-9]+$ ]]; then
-            rm -rf "$lock_dir" 2>/dev/null || true
-            return 1
-        fi
-        if [[ "$prev_size" -gt 0 ]]; then
-            if [[ "$(tail -c 1 "$path" 2>/dev/null | od -An -tx1 2>/dev/null | tr -d '[:space:]')" != "0a" ]]; then
-                rm -rf "$lock_dir" 2>/dev/null || true
-                return 2
-            fi
-        fi
-    else
-        prev_size=0
-    fi
-    if [[ "$mode" == "validate" ]]; then
-        if ! { : >> "$path"; } 2>/dev/null; then
-            rm -rf "$lock_dir" 2>/dev/null || true
-            return 1
-        fi
-        rm -rf "$lock_dir" 2>/dev/null || true
-        return 0
-    fi
-    if ! ( trap '' XFSZ 2>/dev/null || true; cat >> "$path" ) 2>/dev/null; then
-        report_truncate_file "$path" "$prev_size"
-        rm -rf "$lock_dir" 2>/dev/null || true
-        return 1
-    fi
-    rm -rf "$lock_dir" 2>/dev/null || true
-    return 0
+    # Fail closed if no OS-released flock(2) helper is available.
+    return 1
 }
 
 # Append one suite result. Records hold only ids, statuses, timings and paths.
