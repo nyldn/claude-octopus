@@ -123,13 +123,14 @@ test_summary
 EOF
 fixture "$XTREE" test-n-late-setsid.sh <<'EOF'
 test_case "november late setsid"
+py_ready="${OCTO_SIG_READY}.py"
 python3 -c '
 import os, signal, sys, time
-pidfile, ready = sys.argv[1], sys.argv[2]
+pidfile, py_ready = sys.argv[1], sys.argv[2]
 go = [False]
 signal.signal(signal.SIGTERM, signal.SIG_IGN)
 signal.signal(signal.SIGUSR1, lambda *_: go.__setitem__(0, True))
-open(ready, "w").close()
+open(py_ready, "w").close()
 while not go[0]:
     time.sleep(0.01)
 child = os.fork()
@@ -141,9 +142,11 @@ if child == 0:
     time.sleep(30)
     os._exit(0)
 os._exit(0)
-' "${OCTO_SLEEP_PID}" "${OCTO_SIG_READY}" &
+' "${OCTO_SLEEP_PID}" "$py_ready" &
 helper_pid=$!
 trap 'kill -USR1 "$helper_pid" 2>/dev/null || true; while [[ ! -s "${OCTO_SLEEP_PID}" ]]; do sleep 0.005; done; exit 0' TERM
+while [[ ! -e "$py_ready" ]]; do sleep 0.005; done
+: > "${OCTO_SIG_READY}"
 wait "$helper_pid"
 EOF
 fixture "$XTREE" test-o-sigint-trap.sh <<'EOF'
@@ -777,6 +780,16 @@ class Pkg(unittest.TestCase):
     def test_value(self):
         self.assertEqual(support.VALUE, 7)
 EOF
+mkdir -p "$PY_DIR/nested"
+echo 'ROOT_TOKEN = 42' > "$PY_DIR/root_helper.py"
+cat > "$PY_DIR/nested/test_from_cwd.py" <<'EOF'
+import unittest
+import root_helper
+
+class FromCwd(unittest.TestCase):
+    def test_root_import(self):
+        self.assertEqual(root_helper.ROOT_TOKEN, 42)
+EOF
 
 test_case "python-timing-runner keeps unittest exit codes and writes timing"
 green_rc=0; mixed_rc=0; missing_rc=0
@@ -841,19 +854,23 @@ else
     test_fail "subTest interrupt record: $(cat "$PY_DIR/subint.jsonl" 2>/dev/null)"
 fi
 
-test_case "python-timing-runner supports package-relative imports"
-pkg_rc=0
+test_case "python-timing-runner supports package-relative imports and cwd modules"
+pkg_rc=0; cwd_rc=0
 clean env "OCTO_CASE_TIMING_FILE=$PY_DIR/pkg.jsonl" \
     python3 "$PY_RUNNER" "$PY_DIR/pkg/test_pkg.py" >/dev/null 2>&1 || pkg_rc=$?
-if [[ "$pkg_rc" -eq 0 ]] && python3 - "$PY_DIR/pkg.jsonl" <<'PY'
+(cd "$PY_DIR" && clean env -u PYTHONPATH "OCTO_CASE_TIMING_FILE=$PY_DIR/cwd.jsonl" \
+    python3 "$PY_RUNNER" "nested/test_from_cwd.py" >/dev/null 2>&1) || cwd_rc=$?
+if [[ "$pkg_rc" -eq 0 && "$cwd_rc" -eq 0 ]] && python3 - "$PY_DIR/pkg.jsonl" "$PY_DIR/cwd.jsonl" <<'PY'
 import json, sys
-rows = [json.loads(line) for line in open(sys.argv[1])]
-assert [(r["case_name"], r["status"]) for r in rows] == [("pkg.test_pkg.Pkg.test_value", "pass")], rows
+rows1 = [json.loads(line) for line in open(sys.argv[1])]
+rows2 = [json.loads(line) for line in open(sys.argv[2])]
+assert [(r["case_name"], r["status"]) for r in rows1] == [("pkg.test_pkg.Pkg.test_value", "pass")], rows1
+assert [(r["case_name"], r["status"]) for r in rows2] == [("test_from_cwd.FromCwd.test_root_import", "pass")], rows2
 PY
 then
     test_pass
 else
-    test_fail "package test rc=$pkg_rc: $(cat "$PY_DIR/pkg.jsonl" 2>/dev/null)"
+    test_fail "package/cwd test pkg_rc=$pkg_rc cwd_rc=$cwd_rc"
 fi
 
 test_case "unknown flags and missing report paths fail closed"

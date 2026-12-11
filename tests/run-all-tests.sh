@@ -194,22 +194,36 @@ scan_suite_procs() {
     '
 }
 
-# Clean up leaked PGID siblings and adopted orphans before a private-PGID leader exits.
+# Clean up leaked PGID siblings and full descendant tree before leader exits.
 kill_pgid_siblings() {
-    local pgid="$1" int_file="${2:-}" round=0 pid killed
+    local pgid="$1" int_file="${2:-}" pid killed
     [[ "$pgid" =~ ^[1-9][0-9]*$ && "$pgid" != "1" ]] || return 0
-    while [[ $round -lt 5 ]]; do
+    while :; do
         [[ -z "$int_file" || ! -e "$int_file" ]] || return 0
         killed=false
-        for pid in $(ps -ax -o pid=,pgid=,ppid=,stat= 2>/dev/null | awk -v g="$pgid" '
-            ($2 == g || $3 == g) && $1 != g && substr($4, 1, 1) != "Z" { print $1 }
+        for pid in $(ps -ax -o pid=,pgid=,ppid=,stat= 2>/dev/null | awk -v root="$pgid" '
+            function is_desc(p,    cur, hops) {
+                cur = p; hops = 0
+                while (cur != "" && cur != "0" && hops < 128) {
+                    if (cur == root || pgid[cur] == root) return 1
+                    cur = ppid[cur]; hops++
+                }
+                return 0
+            }
+            { p = $1; pgid[p] = $2; ppid[p] = $3; stat[p] = $4; pids[++n] = p }
+            END {
+                for (i = 1; i <= n; i++) {
+                    p = pids[i]
+                    if (p == root || substr(stat[p], 1, 1) == "Z") continue
+                    if (pgid[p] == root || is_desc(p)) print p
+                }
+            }
         '); do
             if kill -KILL "$pid" 2>/dev/null; then
                 killed=true
             fi
         done
         [[ "$killed" == true ]] || break
-        round=$((round + 1))
     done
 }
 
@@ -235,19 +249,32 @@ if [[ -n "$int_file" && -e "$int_file" ]]; then
     : > "${int_file}.held" 2>/dev/null || true
     while :; do sleep 1; done
 fi
-round=0
-while [[ $round -lt 5 ]]; do
+while :; do
     [[ -z "$int_file" || ! -e "$int_file" ]] || break
     killed=false
-    for pid in $(ps -ax -o pid=,pgid=,ppid=,stat= 2>/dev/null | awk -v g="$$" -v own="$own_pgid" '\''
-        ((own == 1 && $2 == g) || $3 == g) && $1 != g && substr($4, 1, 1) != "Z" { print $1 }
+    for pid in $(ps -ax -o pid=,pgid=,ppid=,stat= 2>/dev/null | awk -v root="$$" -v own="$own_pgid" '\''
+        function is_desc(p,    cur, hops) {
+            cur = p; hops = 0
+            while (cur != "" && cur != "0" && hops < 128) {
+                if (cur == root || (own == 1 && pgid[cur] == root)) return 1
+                cur = ppid[cur]; hops++
+            }
+            return 0
+        }
+        { p = $1; pgid[p] = $2; ppid[p] = $3; stat[p] = $4; pids[++n] = p }
+        END {
+            for (i = 1; i <= n; i++) {
+                p = pids[i]
+                if (p == root || substr(stat[p], 1, 1) == "Z") continue
+                if ((own == 1 && pgid[p] == root) || is_desc(p)) print p
+            }
+        }
     '\''); do
         if kill -KILL "$pid" 2>/dev/null; then
             killed=true
         fi
     done
     [[ "$killed" == true ]] || break
-    round=$((round + 1))
 done
 if [[ -n "$int_file" ]]; then
     # In-process atomic O_CREAT|O_EXCL mutex (no external mkdir child that a

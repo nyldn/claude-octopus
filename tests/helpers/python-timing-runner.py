@@ -107,6 +107,14 @@ class TimingTestRunner(unittest.TextTestRunner):
     resultclass = TimingResult
 
 
+def _set_import_paths(primary_dir):
+    """Expose primary_dir and the invocation cwd while dropping the helper dir."""
+    cwd = os.getcwd()
+    sys.path[0] = primary_dir
+    if cwd and cwd not in sys.path:
+        sys.path.insert(1, cwd)
+
+
 def _load_module(test_file):
     """Import a package test by dotted name; load anything else from its path."""
     directory = os.path.dirname(test_file)
@@ -116,10 +124,10 @@ def _load_module(test_file):
         parts.insert(0, os.path.basename(root))
         root = os.path.dirname(root)
     if len(parts) > 1:
-        sys.path[0] = root
+        _set_import_paths(root)
         return importlib.import_module(".".join(parts))
-    # Match direct execution: the test file's directory leads the import path.
-    sys.path[0] = directory
+    # Match direct execution and `python3 -m unittest`: both test dir and cwd import.
+    _set_import_paths(directory)
     spec = importlib.util.spec_from_file_location(parts[0], test_file)
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
