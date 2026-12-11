@@ -581,6 +581,7 @@ generate_factory_report() {
     local satisfaction_target="$2"
     local expected_composite="${3:-null}"
     local expected_verdict="${4:-}"
+    local expected_holdout="${5:-null}"
 
     log INFO "Generating factory report..."
 
@@ -591,14 +592,16 @@ generate_factory_report() {
     local scorecard composite verdict behavior_score constraint_score holdout_score quality_score
     if [[ ! -f "$score_file" ]] ||
        ! scorecard=$(jq -ers --argjson target "$satisfaction_target" \
-           --argjson expected_composite "$expected_composite" --arg expected_verdict "$expected_verdict" '
+           --argjson expected_composite "$expected_composite" --arg expected_verdict "$expected_verdict" \
+           --argjson expected_holdout "$expected_holdout" '
            def valid_score: type == "number" and . >= 0 and . <= 1;
            if length == 1 and (.[0] | type == "object" and .satisfaction_target == $target
                and ([.composite, .behavior_coverage, .constraint_adherence, .holdout_pass_rate, .quality]
                     | all(valid_score))
                and (.verdict == "PASS" or .verdict == "WARN" or .verdict == "FAIL")
                and ($expected_composite == null or
-                    (.composite == $expected_composite and .verdict == $expected_verdict)))
+                    (.composite == $expected_composite and .verdict == $expected_verdict))
+               and ($expected_holdout == null or .holdout_pass_rate == $expected_holdout))
            then .[0] | [.composite, .verdict, .behavior_coverage, .constraint_adherence,
                        .holdout_pass_rate, .quality] | @tsv
            else error("expected one complete Factory scorecard")

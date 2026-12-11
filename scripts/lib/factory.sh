@@ -611,7 +611,7 @@ Focus on fixing the failing scenarios. Do NOT restart from scratch — improve t
     echo -e "${YELLOW}[7/7]${NC} Generating factory report..."
     # Provider dispatch is complete even if report publication fails.
     unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
-    generate_factory_report "$run_dir" "$satisfaction_target" "$composite" "$verdict" || {
+    generate_factory_report "$run_dir" "$satisfaction_target" "$composite" "$verdict" "$holdout_score" || {
         log ERROR "Failed to publish the Factory report and completion state in $run_dir"
         return 1
     }

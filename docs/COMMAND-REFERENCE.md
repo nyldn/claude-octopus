@@ -1154,9 +1154,10 @@ If the previous holdout response is missing, unreadable, blank, or cannot be
 archived, Factory stops before dispatching a retry and preserves the previous
 attempt's score.
 
-Factory requires the session record for the current run before writing its
-final report. If the report was saved and recording completion fails, the
-report stays in the run folder.
+Factory checks the saved scorecard against the current run's target, holdout
+score, composite score, and verdict. It requires a valid scorecard and the
+current session record before writing the final report. If the report was saved
+and recording completion fails, the report stays in the run folder.
 
 **Cost:** ~20–30 agent calls (~$0.50–2.00). Requires confirmation before starting.
 
