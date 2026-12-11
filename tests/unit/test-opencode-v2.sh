@@ -5,17 +5,9 @@ source "$SCRIPT_DIR/../helpers/test-framework.sh"
 test_suite "OpenCode CLI compatibility"
 test_case "v1/v2 dispatch, discovery, live login and failure contracts"
 
-ready_tmp_base="${TMPDIR:-/tmp}"
-ready_tmp_base="${ready_tmp_base%/}"
-ready_dir="$(mktemp -d "${ready_tmp_base}/octo-opencode-v2-ready.XXXXXX")"
+mkdir -p "$TEST_TMP_DIR"
+ready_dir="$(mktemp -d "$TEST_TMP_DIR/opencode-ready.XXXXXX")"
 ready_file="$ready_dir/ready"
-cleanup_opencode_wrapper() {
-    if [[ -n "${ready_dir:-}" ]]; then
-        rm -rf "$ready_dir"
-    fi
-    cleanup_test_environment
-}
-trap cleanup_opencode_wrapper EXIT
 
 child_pid=""
 pending_signal=""
