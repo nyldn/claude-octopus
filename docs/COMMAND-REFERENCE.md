@@ -1095,7 +1095,8 @@ request. Declining stops the run before specification scoring. Factory skips
 the prompt when stdin is not a terminal or when you pass `--ci`.
 Scenario generation sends the complete saved specification to each provider
 that can fit its prompt. If no provider can generate scenarios, Factory stops
-before implementation.
+before implementation. It also stops before splitting the scenarios if the
+saved list is missing or differs from what generation returned.
 Satisfaction scoring requires the complete saved specification, including on
 retries. It stops if the specification is missing, unreadable, blank or contains
 reserved dispatch markers. It skips evaluators that cannot fit the full prompt
