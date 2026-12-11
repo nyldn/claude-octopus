@@ -30,7 +30,7 @@ echo ""
 echo "Suite 1: New Hook Registration"
 echo "───────────────────────────────"
 
-HOOKS_JSON="$PLUGIN_ROOT/hooks/hooks.json"
+HOOKS_JSON="$PLUGIN_ROOT/hooks/claude-hooks.json"
 
 # 1.1 PreCompact hook registered
 if grep -c '"PreCompact"' "$HOOKS_JSON" >/dev/null 2>&1; then

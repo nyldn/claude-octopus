@@ -9,7 +9,7 @@ source "$SCRIPT_DIR/../helpers/test-framework.sh"
 test_suite "done-criteria.sh — compound task detection and DONE criteria injection"
 
 HOOK="$PROJECT_ROOT/hooks/done-criteria.sh"
-HOOKS_JSON="$PROJECT_ROOT/hooks/hooks.json"
+HOOKS_JSON="$PROJECT_ROOT/hooks/claude-hooks.json"
 
 pass() { test_case "$1"; test_pass; }
 fail() { test_case "$1"; test_fail "${2:-$1}"; }

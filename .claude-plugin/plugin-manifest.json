@@ -1,9 +1,9 @@
 {
-  "$comment": "Claude Code /plugin browse manifest (2026-06 schema). Surfaces projected context cost and component inventory in the plugin browse pane. Component detail lives in plugin.json / hooks.json / routines.json; this file is the browse-pane summary and must stay version-locked with them.",
+  "$comment": "Claude Code /plugin browse manifest (2026-06 schema). Surfaces projected context cost and component inventory in the plugin browse pane. Component detail lives in plugin.json / hooks/claude-hooks.json / routines.json; this file is the browse-pane summary and must stay version-locked with them.",
   "schemaVersion": "2026-06",
   "name": "octo",
   "displayName": "Claude Octopus",
-  "version": "11.33.3",
+  "version": "11.33.5",
   "description": "Multi-AI orchestration for Claude Code: up to 8 model seats in parallel across research, design, coding, and review, with council verdicts, adversarial debate, and per-provider cost attribution.",
   "author": {
     "name": "nyldn",

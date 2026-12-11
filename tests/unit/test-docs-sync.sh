@@ -221,7 +221,7 @@ check_workflow_skills() {
 check_hooks_config() {
   info "\nValidating hooks configuration..."
 
-  local hooks_json="hooks/hooks.json"
+  local hooks_json="hooks/claude-hooks.json"
 
   if [ ! -f "$hooks_json" ]; then
     fail "hooks.json not found"

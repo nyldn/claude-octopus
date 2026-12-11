@@ -142,8 +142,9 @@ test_plugin_metadata() {
     assert_file_exists ".claude-plugin/marketplace.json" "marketplace.json exists"
     assert_valid_json ".claude-plugin/marketplace.json" "marketplace.json is valid JSON"
 
-    assert_file_exists "hooks/hooks.json" "hooks.json exists"
-    assert_valid_json "hooks/hooks.json" "hooks.json is valid JSON"
+    assert_file_exists "hooks/claude-hooks.json" "claude-hooks.json exists"
+    assert_valid_json "hooks/claude-hooks.json" "claude-hooks.json is valid JSON"
+    assert_file_contains ".claude-plugin/plugin.json" '"hooks".*claude-hooks\.json' "plugin.json declares claude-hooks.json"
 }
 
 test_essential_documentation() {
