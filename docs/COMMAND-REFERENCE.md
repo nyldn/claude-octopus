@@ -1141,7 +1141,9 @@ empty evaluator calls try the existing fallback; missing, duplicate or malformed
 dimension scores stop completion without a score record. Factory compares the
 recorded weighted score with the target before assigning a verdict. A remediation
 retry invalidates the previous attempt's score before changing or re-evaluating source.
-Factory keeps the previous holdout response in `holdout-results-before-retry-N.md`.
+Factory archives the previous holdout response and satisfaction scores in
+`holdout-results-before-retry-N.md` and `satisfaction-scores-before-retry-N.json`.
+Both remain available if the retry prompt is too large to dispatch.
 The current `holdout-results.md` appears once the retry returns an evaluation.
 If the previous holdout response is missing, unreadable, blank, or cannot be
 archived, Factory stops before dispatching a retry and preserves the previous
