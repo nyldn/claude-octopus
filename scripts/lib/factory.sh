@@ -9,13 +9,19 @@ split_holdout_scenarios() {
     local run_dir="$2"
     local holdout_ratio="${3:-$OCTOPUS_FACTORY_HOLDOUT_RATIO}"
 
-    if [[ ! -f "$scenarios_file" ]]; then
-        log ERROR "Scenarios file not found: $scenarios_file"
+    local all_scenarios
+    if [[ $# -ge 4 ]]; then
+        # Partition the generator's output after verifying it was saved unchanged.
+        all_scenarios="$4"
+        if [[ ! -f "$scenarios_file" ]] ||
+           ! cmp -s -- "$scenarios_file" <(printf '%s\n' "$all_scenarios"); then
+            log ERROR "Saved Factory scenarios are missing or changed: $scenarios_file"
+            return 1
+        fi
+    elif [[ ! -f "$scenarios_file" ]] || ! all_scenarios=$(<"$scenarios_file"); then
+        log ERROR "Could not read Factory scenarios: $scenarios_file"
         return 1
     fi
-
-    local all_scenarios
-    all_scenarios=$(<"$scenarios_file")
 
     # Extract individual scenarios (split on "### Scenario")
     local scenario_blocks=()
@@ -450,13 +456,13 @@ factory_run() {
         return 1
     fi
     local scenario_count
-    scenario_count=$(grep -c '### Scenario' "$run_dir/scenarios-all.md") || scenario_count=0
+    scenario_count=$(printf '%s\n' "$scenarios" | grep -c '### Scenario') || scenario_count=0
     echo -e "${GREEN}  ✓${NC} Generated $scenario_count scenarios"
 
     # ── Phase 3: Split holdout ───────────────────────────────────────────
     echo ""
     echo -e "${YELLOW}[3/7]${NC} Splitting holdout scenarios (${holdout_ratio})..."
-    split_holdout_scenarios "$run_dir/scenarios-all.md" "$run_dir" "$holdout_ratio" || return $?
+    split_holdout_scenarios "$run_dir/scenarios-all.md" "$run_dir" "$holdout_ratio" "$scenarios" || return $?
     local visible_count holdout_count
     visible_count=$(grep -c '### Scenario' "$run_dir/scenarios-visible.md" 2>/dev/null) || visible_count=0
     holdout_count=$(grep -c '### Scenario' "$run_dir/scenarios-holdout.md" 2>/dev/null) || holdout_count=0
