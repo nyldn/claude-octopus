@@ -959,6 +959,7 @@ maturity_cases=(prose nested-heading fenced-example indented-code list-heading a
     draft-quote-nested-list-heading-then-paragraph-html draft-quote-list-fence-outdent-html
     draft-quote-list-fence-to-nested-quote-html
     draft-quote-after-unmarked-blank-html draft-quote-after-closed-block-html draft-quote-after-root-code-html
+    draft-quote-after-root-list-html draft-quote-after-nested-root-list-html quote-root-list-literal-html
     draft-quote-list-quote-html draft-quote-list-quote-continuation-html
     quote-fenced-marked-blank-html quote-list-nested-literal-html
     draft-literal-pre draft-literal-script draft-literal-style draft-literal-textarea)
@@ -1075,6 +1076,15 @@ for maturity_case in "${maturity_cases[@]}"; do
                         ;;
                     draft-quote-after-root-code-html)
                         printf '%s\n' '> ~~~' '    Root code example.' '> Record events.' '<sample>'
+                        ;;
+                    draft-quote-after-root-list-html)
+                        printf '%s\n' '' '- > ~~~' '> Record events.' '<sample>'
+                        ;;
+                    draft-quote-after-nested-root-list-html)
+                        printf '%s\n' '' '- - > <!--' '  > Record events.' '<sample>'
+                        ;;
+                    quote-root-list-literal-html)
+                        printf '%s\n' '' '- > ~~~' '  > Literal example.' '<sample>'
                         ;;
                     draft-quote-list-quote-html)
                         printf '%s\n' '> - > Record events.' '<sample>'

@@ -248,7 +248,10 @@ BEGIN {
         paragraph = 0
         next
     }
-    if (enclosing_depth < list_depth) paragraph = 0
+    if (enclosing_depth < list_depth) {
+        paragraph = 0
+        clear_quote()
+    }
     list_depth = enclosing_depth
     position = 1
     content_indent = indent
