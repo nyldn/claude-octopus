@@ -66,6 +66,8 @@ def merge_results(result, case_result):
 
 
 def run_parallel(result):
+    if STOP_EVENT.is_set():
+        return
     # Each method owns its environment and files. Overlap independent probes
     # and their waits, while keeping every real CLI invocation in a child process.
     cpus = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count() or 1
@@ -77,6 +79,8 @@ def run_parallel(result):
     parallel_cases = [cases[name] for name in sorted(cases, key=lambda name: priority.get(name, len(priority)))]
     try:
         OpenCodeCompatibility.setUpClass()
+        if STOP_EVENT.is_set():
+            return
         with ThreadPoolExecutor(max_workers=workers) as executor:
             # Merge on the main thread in submission order, including any
             # failing subtests and their original tracebacks.
@@ -87,6 +91,8 @@ def run_parallel(result):
                 STOP_EVENT.set()
                 raise
         for case in serial_cases:
+            if STOP_EVENT.is_set():
+                break
             merge_results(result, run_case(case))
     finally:
         OpenCodeCompatibility.doClassCleanups()
@@ -96,8 +102,16 @@ def run_parallel(result):
 
 
 def main():
-    signal.signal(signal.SIGINT, request_stop)
     signal.signal(signal.SIGTERM, request_stop)
+    signal.signal(signal.SIGINT, request_stop)
+    ready_file = os.environ.get("OCTO_OPENCODE_READY_FILE")
+    if ready_file:
+        tmp_ready = f"{ready_file}.tmp"
+        with open(tmp_ready, "w", encoding="utf-8") as handle:
+            handle.write("ready\n")
+        os.replace(tmp_ready, ready_file)
+    if STOP_EVENT.is_set():
+        return 128 + (stop_signal or signal.SIGTERM)
     try:
         if len(sys.argv) > 1:
             try:
