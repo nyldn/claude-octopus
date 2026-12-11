@@ -2,6 +2,22 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Factory checks maturity against the saved specification used for the run.
+  ([#1608](https://github.com/nyldn/claude-octopus/pull/1608))
+- Factory stops before implementation if the saved scenario list is missing or
+  differs from the generated scenarios.
+  ([#1612](https://github.com/nyldn/claude-octopus/pull/1612))
+- Factory stops before saving a satisfaction score when an evaluator response
+  exceeds the output cap.
+  ([#1613](https://github.com/nyldn/claude-octopus/pull/1613))
+- Factory averages validated holdout verdicts at scoring precision, so an
+  evaluator's rounded summary cannot change the score.
+  ([#1614](https://github.com/nyldn/claude-octopus/pull/1614))
+
+These fixes address part of [#1304](https://github.com/nyldn/claude-octopus/issues/1304).
+
 ## [11.33.4] - 2026-12-10
 
 ### Changed
