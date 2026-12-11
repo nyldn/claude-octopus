@@ -12,7 +12,6 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest import mock
 
 ROOT = Path(os.environ.get("OCTO_TEST_ROOT", Path(__file__).resolve().parents[3]))
 
@@ -33,8 +32,7 @@ class OpenCodeCases1(OpenCodeFixture):
             self.addCleanup(nested.doCleanups)
             # Model an installed provider beside the interpreter, without writing
             # into the real host installation or invoking that provider.
-            with mock.patch.object(sys, "executable", str(host_python)):
-                nested.setUp()
+            nested.setUp(python_executable=str(host_python))
             nested.env["OCTO_ALLOWED_PROVIDERS"] = "claude,opencode"
             utility = nested.shell("printf '%s\\n' fixture-utility | xargs echo")
             self.assertEqual(utility.returncode, 0, utility.stderr)
@@ -196,29 +194,37 @@ touch "$GITHUB_PROBE_CALLED"
             """SQLite and undiscovered environment logins obey the same stop marks."""
             self.env["CLI_VERSION"] = "2.0.23"
             script = r'''
-source scripts/lib/preflight.sh
+source scripts/lib/preflight.sh || exit
 octo_quota_failed_this_run() { [[ "$QUOTA_KIND" == health-failed ]]; }
 octo_quota_is_dead() { [[ "$QUOTA_KIND" == quota ]]; }
-octo_provider_readiness_result opencode "$CHECK_KIND"
 '''
-            for storage, quota, kind in product(("sqlite", "legacy", "environment", "none"),
-                                                ("quota", "health-failed"), ("static", "live")):
+            data_roots = {}
+            for storage in ("sqlite", "legacy", "environment", "none"):
+                data_root = self.base / storage
+                store = data_root / "opencode"
+                store.mkdir(parents=True)
+                if storage in ("sqlite", "legacy"):
+                    (store / ("opencode.db" if storage == "sqlite" else "auth.json")).touch()
+                data_roots[storage] = data_root
+            rows = list(product(data_roots, ("quota", "health-failed"), ("static", "live")))
+            markers = [self.base / f"quota-probe-{index}" for index in range(len(rows))]
+            settings = []
+            for (storage, quota, kind), marker in zip(rows, markers):
+                env = dict(XDG_DATA_HOME=str(data_roots[storage]), QUOTA_KIND=quota,
+                           PROBE_MARKER=str(marker), CHECK_KIND=kind)
+                if storage == "environment":
+                    env["OPENROUTER_API_KEY"] = "fixture"
+                settings.append(env)
+            results = self.shell_env_matrix(script, 'octo_provider_readiness_result opencode "$CHECK_KIND"',
+                                            settings, source_row=rows.index(("environment", "quota", "live")))
+            self.assertFalse(self.marker.exists(), "sourcing preflight launched OpenCode")
+            for (storage, quota, kind), marker, result in zip(rows, markers, results):
                 with self.subTest(storage=storage, quota=quota, kind=kind):
-                    for name in ("opencode.db", "auth.json"):
-                        (self.data / name).unlink(missing_ok=True)
-                    self.env.pop("OPENROUTER_API_KEY", None)
-                    if storage in ("sqlite", "legacy"):
-                        (self.data / ("opencode.db" if storage == "sqlite" else "auth.json")).touch()
-                    elif storage == "environment":
-                        self.env["OPENROUTER_API_KEY"] = "fixture"
-                    self.env.update(QUOTA_KIND=quota, CHECK_KIND=kind)
-                    self.marker.unlink(missing_ok=True)
-                    result = self.shell(script)
                     self.assertEqual(result.returncode, 0, result.stderr)
                     readiness = json.loads(result.stdout)
                     self.assertEqual(readiness["status"], "degraded")
                     self.assertEqual(readiness["reason_code"], quota)
-                    self.assertFalse(self.marker.exists(), "excluded provider was probed")
+                    self.assertFalse(marker.exists(), "excluded provider was probed")
 
     def test_mcp_preserves_opencode_xdg_roots_through_login_and_dispatch(self):
             """Run the real adapter filter and child environment with custom XDG roots."""
@@ -263,7 +269,7 @@ build_provider_env codex || exit
     def test_opencode_workers_receive_mistral_only_when_the_selected_model_needs_it(self):
             """Explicit other-provider seats omit the ambient key; defaults retain it."""
             self.env.update(MISTRAL_API_KEY="fixture", UNRELATED_SETTING="preserved")
-            for seat, model, retained in (
+            rows = (
                     ("opencode", "openai/gpt-fixture", False),
                     ("opencode", "opencode/free-fixture", False),
                     ("opencode", "mistral/model-fixture", True),
@@ -273,20 +279,22 @@ build_provider_env codex || exit
                     ("opencode", "custom-provider/model-fixture", True),
                     ("opencode:mistral/model-fixture", "openai/actual-command-model", False),
                     ("opencode:openai/model-fixture", "mistral/actual-command-model", True),
-                    ("opencode", "", True)):
+                    ("opencode", "", True))
+            results = self.shell_checks("""source scripts/lib/provider-routing.sh || exit
+check() {
+    export EXPECT_MISTRAL="$3"
+    build_provider_env "$1" "$2" || return
+    "${PROVIDER_ENV_ARRAY[@]}" bash -c '
+        [[ "$UNRELATED_SETTING" == preserved ]] || exit 70
+        if [[ "$EXPECT_MISTRAL" == yes ]]; then [[ "$MISTRAL_API_KEY" == fixture ]]
+        else [[ -z "${MISTRAL_API_KEY+x}" ]]; fi'
+    local child_rc=$?
+    [[ "$MISTRAL_API_KEY" == fixture ]] || return 71
+    return "$child_rc"
+}
+""", [("check", seat, model, "yes" if retained else "no") for seat, model, retained in rows])
+            for (seat, model, _), result in zip(rows, results):
                 with self.subTest(seat=seat, model=model):
-                    self.env.update(TEST_SEAT=seat, TEST_MODEL=model,
-                                    EXPECT_MISTRAL="yes" if retained else "no")
-                    result = self.shell("""source scripts/lib/provider-routing.sh
-build_provider_env "$TEST_SEAT" "$TEST_MODEL" || exit
-"${PROVIDER_ENV_ARRAY[@]}" bash -c '
-    [[ "$UNRELATED_SETTING" == preserved ]] || exit 70
-    if [[ "$EXPECT_MISTRAL" == yes ]]; then [[ "$MISTRAL_API_KEY" == fixture ]]
-    else [[ -z "${MISTRAL_API_KEY+x}" ]]; fi'
-child_rc=$?
-[[ "$MISTRAL_API_KEY" == fixture ]] || exit 71
-exit "$child_rc"
-""")
                     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_background_dispatch_uses_the_final_command_model_for_environment_filtering(self):
