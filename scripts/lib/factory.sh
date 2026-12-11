@@ -9,13 +9,19 @@ split_holdout_scenarios() {
     local run_dir="$2"
     local holdout_ratio="${3:-$OCTOPUS_FACTORY_HOLDOUT_RATIO}"
 
-    if [[ ! -f "$scenarios_file" ]]; then
-        log ERROR "Scenarios file not found: $scenarios_file"
+    local all_scenarios
+    if [[ $# -ge 4 ]]; then
+        # Partition the generator's output after verifying it was saved unchanged.
+        all_scenarios="$4"
+        if [[ ! -f "$scenarios_file" ]] ||
+           ! cmp -s -- "$scenarios_file" <(printf '%s\n' "$all_scenarios"); then
+            log ERROR "Saved Factory scenarios are missing or changed: $scenarios_file"
+            return 1
+        fi
+    elif [[ ! -f "$scenarios_file" ]] || ! all_scenarios=$(<"$scenarios_file"); then
+        log ERROR "Could not read Factory scenarios: $scenarios_file"
         return 1
     fi
-
-    local all_scenarios
-    all_scenarios=$(<"$scenarios_file")
 
     # Extract individual scenarios (split on "### Scenario")
     local scenario_blocks=()
@@ -124,8 +130,11 @@ ${scenario_blocks[$i]}
 
 # Require one verdict per held-out scenario before deriving a score.
 _factory_validate_verdict_coverage() {
-    printf '%s\n' "$2" | awk '
-            FNR == NR {
+    local scenario_newlines="${1//[!$'\n']/}"
+    local scenario_lines=$((${#scenario_newlines} + 1))
+    # One stream keeps both inputs on stdin without reopening a shell FD.
+    printf '%s\n' "$1" "$2" | awk -v scenario_lines="$scenario_lines" '
+            NR <= scenario_lines {
                 if ($0 !~ /^### Scenario/) next
                 if ($0 !~ /^### Scenario[[:space:]]+[0-9]+([[:space:]:]|$)/) { invalid = 1; next }
                 id = $0
@@ -154,7 +163,7 @@ _factory_validate_verdict_coverage() {
             END {
                 if (!expected_count || invalid || observed != expected_count) exit 1
                 for (id in expected) if (seen[id] != 1) exit 1
-            }' "$1" -
+            }'
 }
 
 run_holdout_tests() {
@@ -167,16 +176,21 @@ run_holdout_tests() {
     fi
 
     local holdout_content
-    holdout_content=$(<"$holdout_file")
+    # Preserve trailing newlines so the saved scenarios can be compared byte for byte.
+    if ! holdout_content=$(cat -- "$holdout_file" && printf '.'); then
+        log ERROR "Could not read the saved Factory holdout scenarios: $holdout_file"
+        return 1
+    fi
+    holdout_content=${holdout_content%.}
 
     # Check the structure. Scenario bodies may quote the empty-set diagnostic.
     local holdout_count
-    if ! holdout_count=$(grep -c '^### Scenario' "$holdout_file"); then
+    if ! holdout_count=$(grep -c '^### Scenario' <<< "$holdout_content"); then
         log ERROR "Holdout set has no scenarios to evaluate"
         return 1
     fi
 
-    if ! grep -Ev '^[[:space:]]*</?external-cli-output([[:space:]][^>]*)?>[[:space:]]*$' "$holdout_file" | grep -Ec '^[[:space:]]*[^#[:space:]]' >/dev/null; then
+    if ! grep -Ev '^[[:space:]]*</?external-cli-output([[:space:]][^>]*)?>[[:space:]]*$' <<< "$holdout_content" | grep -Ec '^[[:space:]]*[^#[:space:]]' >/dev/null; then
         log ERROR "Holdout scenarios have no body content to evaluate"
         return 1
     fi
@@ -223,7 +237,14 @@ After all scenarios, output:
     # Mandatory holdout evidence must never be summarized or truncated to fit.
     local eval_result="" evaluator
     for evaluator in agy codex claude; do
-        if eval_result=$(OCTOPUS_OVERSIZE_STRATEGY=fail run_agent_sync "$evaluator" "$holdout_prompt" "${TIMEOUT:-300}" "qa-reviewer" "factory" 2>/dev/null) && [[ "$eval_result" == *[![:space:]]* ]]; then
+        eval_result=$(OCTOPUS_OVERSIZE_STRATEGY=fail run_agent_sync \
+            "$evaluator" "$holdout_prompt" "${TIMEOUT:-300}" "qa-reviewer" "factory" 2>/dev/null) ||
+            eval_result=""
+        if [[ ! -f "$holdout_file" ]] || ! cmp -s -- "$holdout_file" <(printf '%s' "$holdout_content"); then
+            log ERROR "Factory holdout scenarios changed during evaluation: $holdout_file"
+            return 1
+        fi
+        if [[ "$eval_result" == *[![:space:]]* ]]; then
             break
         fi
         eval_result=""
@@ -257,6 +278,10 @@ After all scenarios, output:
         log ERROR "Holdout evaluation contains an invalid explicit score"
         return 1
     }
+    if [[ -n "$holdout_score" ]] && ! awk -v score="$holdout_score" 'BEGIN { exit !(score >= 0 && score <= 1) }'; then
+        log ERROR "Holdout evaluation score is outside the 0 to 1 range"
+        return 1
+    fi
 
     # Validate every declared verdict even when a numeric summary is present.
     # A summary alone cannot establish coverage of a multi-scenario holdout.
@@ -275,15 +300,15 @@ After all scenarios, output:
         }
         END {
             if (invalid) exit 1
-            if (total) printf "%.2f\n", points / total
+            if (total) printf "%.15g\n", points / total
         }') || {
         log ERROR "Holdout evaluation contains an invalid verdict"
         return 1
     }
-    # Declared verdicts must cover the holdout and agree with any summary.
-    # Allow one percentage point for the evaluator/average rounding boundary.
+    # The verdicts determine the score. Allow one percentage point of
+    # rounding in the evaluator's summary when checking it for consistency.
     if [[ -n "$verdict_score" ]]; then
-        if ! _factory_validate_verdict_coverage "$holdout_file" "$eval_result"; then
+        if ! _factory_validate_verdict_coverage "$holdout_content" "$eval_result"; then
             log ERROR "Holdout verdict coverage is incomplete or ambiguous"
             return 1
         fi
@@ -292,21 +317,13 @@ After all scenarios, output:
             log ERROR "Holdout summary score contradicts scenario verdicts"
             return 1
         fi
-    fi
-    if [[ -z "$verdict_score" && "$holdout_count" -gt 1 ]]; then
+        holdout_score="$verdict_score"
+    elif [[ "$holdout_count" -gt 1 ]]; then
         log ERROR "Multiple holdout scenarios require one verdict per scenario"
         return 1
     fi
     if [[ -z "$holdout_score" ]]; then
-        if [[ -z "$verdict_score" ]]; then
-            log ERROR "Holdout evaluation contains no score or verdicts"
-            return 1
-        fi
-        holdout_score="$verdict_score"
-    fi
-
-    if ! awk -v score="$holdout_score" 'BEGIN { exit !(score >= 0 && score <= 1) }'; then
-        log ERROR "Holdout evaluation score is outside the 0 to 1 range"
+        log ERROR "Holdout evaluation contains no score or verdicts"
         return 1
     fi
 
@@ -469,13 +486,13 @@ factory_run() {
         return 1
     fi
     local scenario_count
-    scenario_count=$(grep -c '### Scenario' "$run_dir/scenarios-all.md") || scenario_count=0
+    scenario_count=$(printf '%s\n' "$scenarios" | grep -c '### Scenario') || scenario_count=0
     echo -e "${GREEN}  ✓${NC} Generated $scenario_count scenarios"
 
     # ── Phase 3: Split holdout ───────────────────────────────────────────
     echo ""
     echo -e "${YELLOW}[3/7]${NC} Splitting holdout scenarios (${holdout_ratio})..."
-    split_holdout_scenarios "$run_dir/scenarios-all.md" "$run_dir" "$holdout_ratio" || return $?
+    split_holdout_scenarios "$run_dir/scenarios-all.md" "$run_dir" "$holdout_ratio" "$scenarios" || return $?
     local visible_count holdout_count
     visible_count=$(grep -c '### Scenario' "$run_dir/scenarios-visible.md" 2>/dev/null) || visible_count=0
     holdout_count=$(grep -c '### Scenario' "$run_dir/scenarios-holdout.md" 2>/dev/null) || holdout_count=0
