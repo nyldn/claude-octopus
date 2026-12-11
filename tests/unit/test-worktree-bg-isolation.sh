@@ -8,7 +8,7 @@ PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 source "$SCRIPT_DIR/../helpers/test-framework.sh"
 test_suite "Native worktree lifecycle"
 
-HOOKS_JSON="$PROJECT_ROOT/hooks/hooks.json"
+HOOKS_JSON="$PROJECT_ROOT/hooks/claude-hooks.json"
 
 test_case "plugin does not replace Claude Code native WorktreeCreate"
 if ! jq -e '.hooks.WorktreeCreate // empty' "$HOOKS_JSON" >/dev/null; then

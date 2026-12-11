@@ -13,7 +13,7 @@ Every AI model has blind spots. Claude Octopus supports twelve external provider
 <p align="center">
   <a href="https://claude.ai"><img src="https://img.shields.io/badge/Claude-Built_with_AI-c96442?logo=data:image/svg%2bxml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI+PHBhdGggZmlsbD0iI2ZmZiIgZD0iTTEyIDJhMTAgMTAgMCAxIDAgMCAyMCAxMCAxMCAwIDAgMCAwLTIwbTAgMS44YTEuMiAxLjIgMCAwIDEgLjg1LjM1bDEuNSA0LjVhLjYuNiAwIDAgMCAuMzUuMzVsNC41IDEuNWExLjIgMS4yIDAgMCAxIDAgMi4yN2wtNC41IDEuNWEuNi42IDAgMCAwLS4zNS4zNWwtMS41IDQuNWExLjIgMS4yIDAgMCAxLTIuMjcgMGwtMS41LTQuNWEuNi42IDAgMCAwLS4zNS0uMzVsLTQuNS0xLjVhMS4yIDEuMiAwIDAgMSAwLTIuMjdsNC41LTEuNWEuNi42IDAgMCAwIC4zNS0uMzVsMS41LTQuNUExLjIgMS4yIDAgMCAxIDEyIDMuOCIvPjwvc3ZnPg==&labelColor=333" alt="Built with Claude"></a>
   <a href="https://github.com/nyldn/claude-octopus/actions/workflows/test.yml"><img src="https://github.com/nyldn/claude-octopus/actions/workflows/test.yml/badge.svg" alt="Tests"></a>
-  <img src="https://img.shields.io/badge/Version-11.33.0-blue" alt="Version 11.33.0">
+  <img src="https://img.shields.io/badge/Version-11.33.4-blue" alt="Version 11.33.4">
   <img src="https://img.shields.io/badge/Claude_Code-v2.1.14+_required-blueviolet" alt="Requires Claude Code v2.1.14+">
   <img src="https://img.shields.io/badge/License-MIT-green" alt="MIT License">
 </p>
@@ -35,6 +35,29 @@ Every AI model has blind spots. Claude Octopus supports twelve external provider
 ---
 
 ## What's New
+
+The Codex plugin now ships with zero bundled hooks, so plugin updates no longer
+trigger Codex hook review and reapproval prompts. Claude Code loads lifecycle
+hooks explicitly from `hooks/claude-hooks.json`, and `doctor updates` documents
+recovery steps for legacy or user-configured local Codex hooks.
+
+Factory rejects specifications containing NUL bytes before contacting a
+provider. It checks the saved copy before quality scoring, scenario generation,
+the first implementation, and retries. A missing or changed copy stops Factory
+before it starts one of those steps.
+
+Factory now shows its cost prompt before sending the specification to a provider.
+Runs without a terminal on stdin and runs using `--ci` skip the prompt.
+If Factory cannot archive the previous holdout response, it stops before retrying
+and keeps the saved score. High holdout ratios keep at least one scenario
+visible to the implementation. For example, a 95% holdout on five scenarios
+now holds out four.
+
+Factory assigns the satisfaction verdict from the recorded score, so a score
+just below a threshold keeps its correct verdict. Remediation archives the
+previous holdout response. If that feedback is unusable, Factory keeps the
+previous score and skips the retry. Factory checks the current run's session
+record before publishing its report.
 
 Factory scores specification quality and generates scenarios from the full
 saved specification. It also passes the complete specification into Embrace
@@ -154,7 +177,7 @@ Workflow state updates preserve the saved state and backup when a phase or
 provider counter cannot be incremented.
 
 <!-- BEGIN CURRENT RELEASE -->
-> 🆕 **v11.33.0 — Codex defaults to GPT-6.2 Sol ahead of the GPT-5.6 Sol and Terra retirement.**
+> 🆕 **v11.33.4 — Codex plugin ships with zero bundled hooks so updates stop triggering hook reapprovals; Claude Code loads hooks from hooks/claude-hooks.json.**
 >
 > **Default roster:** Claude Opus 5.5 leads architecture, planning, security reasoning, and final judgment; GPT-6.2 Sol is the independent implementation/review peer; Claude Sonnet 5.5 is the standard Claude seat; Fable 5.1 remains an opt-in judgment escalation. Existing model pins and provider configuration still win, except for the saved Codex model migration that `/octo:model-config` describes; it also lists the settings and files you must update yourself. See [the routing strategy](docs/MODEL-ROUTING-STRATEGY.md).
 <!-- END CURRENT RELEASE -->
@@ -177,7 +200,7 @@ provider counter cannot be incremented.
 
 | Version | Best Features |
 |---------|--------------|
-| **v11.33.0** (new) | Codex defaults to GPT-6.2 Sol ahead of the GPT-5.6 Sol and Terra retirement. |
+| **v11.33.4** (new) | Codex plugin ships with zero bundled hooks so updates stop triggering hook reapprovals; Claude Code loads hooks from hooks/claude-hooks.json. |
 | **v9.50** | **Claude Code 2026 compatibility layer** — routines manifest (schedule + GitHub-event automations), SubagentStop quality/cost gate, `/octo:usage` cost attribution, `worktree.bgIsolation` opt-out, Claude Agent SDK seat (introduced with Opus 4.8 and now following the current Opus 5 default), starter skills pack, `/plugin browse` manifest with projected context cost. |
 | **v9.41** | **`/octo:council`** promoted to first-class workflow — structured multi-LLM deliberation with goal modes, adversarial/red-team styles, benchmark-aware persona routing, quorum and critical-veto gates, budget preflight, and gated worktree handoff for approved implementation plans. |
 | **v9** | Up to 10 external provider integrations (Codex, Antigravity CLI, Copilot, Qwen, Ollama, Perplexity, OpenRouter, OrcaRouter, OpenCode, and Grok) alongside the Claude Code host. Structured provider debates and configurable multi-LLM councils. Explicit-only activation by default, with an optional smart router. Agent summary tables show which providers actually contributed. Provider-aware prompt preflight prevents silent oversize failures. Research breadth modes fan out light, standard, or exhaustive investigations. Setup aliases and fuzzy `/octo:*` corrections reduce command friction. Opt-in discipline gates and token compression. Two-stage review. Circuit breakers with automatic provider recovery inside active workflows. Cursor + OpenCode + Codex cross-compatibility. `bin/octopus` CLI. 182 Claude Code capability flags through v2.1.219, including Opus 5, Sonnet 5, and dynamic workflow awareness. |
@@ -824,7 +847,7 @@ The effective preflight budget is capped by the summarizer provider input ceilin
 
 ## Trust, Safety, and Limits
 
-**Command namespace** — Slash commands are namespaced under `/octo:*` and the `octo` natural-language prefix routes through the plugin's intent detection. Lifecycle hooks (session start/end, prompt submit, tool use, compaction, plan mode, worktrees, task lifecycle, idle, config change, permission events) also attach to Claude Code so multi-provider routing, freeze/discipline modes, and the work-queue watcher can function. See `hooks/hooks.json` for the full list. Uninstall removes every hook.
+**Command namespace** — Slash commands are namespaced under `/octo:*` and the `octo` natural-language prefix routes through the plugin's intent detection. Lifecycle hooks (session start/end, prompt submit, tool use, compaction, plan mode, worktrees, task lifecycle, idle, config change, permission events) also attach to Claude Code so multi-provider routing, freeze/discipline modes, and the work-queue watcher can function. See `hooks/claude-hooks.json` for the full list. Uninstall removes every hook.
 
 **Data locations** — Results in `~/.claude-octopus/results/`, logs in `~/.claude-octopus/logs/`, project state in `.octo/`. Nothing hidden.
 

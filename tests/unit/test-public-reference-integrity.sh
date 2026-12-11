@@ -107,8 +107,7 @@ while IFS= read -r relative_path; do
     missing_paths=$((missing_paths + 1))
   fi
 done < <(
-  jq -r '.commands[], .skills[]' "$PROJECT_ROOT/.claude-plugin/plugin.json"
-  printf '%s\n' './hooks/hooks.json'
+  jq -r '.commands[], .skills[], (.hooks | if type == "array" then .[] elif type == "string" then . else empty end)' "$PROJECT_ROOT/.claude-plugin/plugin.json"
 )
 if [[ "$missing_paths" -eq 0 ]]; then
   test_pass

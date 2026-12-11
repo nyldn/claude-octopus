@@ -131,7 +131,7 @@ test_version_advisory_hook_exists() {
 
 test_version_advisory_wired_in_hooks_json() {
     test_case "version-advisory.sh registered in SessionStart hooks"
-    local hooks_json="$PROJECT_ROOT/hooks/hooks.json"
+    local hooks_json="$PROJECT_ROOT/hooks/claude-hooks.json"
     if command -v jq >/dev/null 2>&1; then
         # Check that some SessionStart hook references version-advisory.sh
         local found

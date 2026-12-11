@@ -2,6 +2,80 @@
 
 ## [Unreleased]
 
+## [11.33.4] - 2026-12-10
+
+### Changed
+
+- Stopped bundling plugin hooks in Codex so updates no longer trigger repeated
+  hook review and reapproval prompts. Moved Claude Code's hook manifest from
+  root `hooks/hooks.json` to `hooks/claude-hooks.json`, registered it via the
+  `hooks` field in `.claude-plugin/plugin.json`, and left
+  `.codex-plugin/plugin.json` with zero bundled hooks.
+
+### Documentation
+
+- Documented Codex `/hooks` recovery steps in `docs/PLUGIN-UPDATES.md` and
+  `orchestrate.sh doctor updates` for users upgrading from v11.33.3 or earlier
+  or running local Codex hooks.
+  ([#1606](https://github.com/nyldn/claude-octopus/pull/1606))
+
+## [11.33.3] - 2026-12-10
+
+### Fixed
+
+- Factory rejects saved specifications containing NUL bytes before requesting
+  provider work, so the specification is never silently shortened.
+  ([#1598](https://github.com/nyldn/claude-octopus/pull/1598))
+- Factory stops before a retry if the saved specification is missing or
+  differs from the original snapshot. The previous attempt's evidence
+  remains available for inspection.
+  ([#1593](https://github.com/nyldn/claude-octopus/pull/1593))
+- Before quality scoring, scenario generation, and the first implementation,
+  Factory stops if the saved specification is missing or differs from the
+  original snapshot.
+  ([#1601](https://github.com/nyldn/claude-octopus/pull/1601))
+
+These fixes address part of [#1304](https://github.com/nyldn/claude-octopus/issues/1304).
+
+## [11.33.2] - 2026-12-09
+
+### Fixed
+
+- When Factory prompts for cost approval, it does so before sending the
+  specification to a provider. Declining stops before scoring. Factory skips
+  the prompt when stdin is not a terminal or when you pass `--ci`.
+  ([#1583](https://github.com/nyldn/claude-octopus/pull/1583))
+- Factory keeps the previous satisfaction score when it cannot archive the
+  holdout response and stops before retrying implementation.
+  ([#1596](https://github.com/nyldn/claude-octopus/pull/1596))
+- Factory respects high holdout ratios while keeping at least one scenario
+  visible. A 95% or 100% holdout on five scenarios now holds out four.
+  ([#1592](https://github.com/nyldn/claude-octopus/pull/1592))
+
+These fixes address parts of
+[#1304](https://github.com/nyldn/claude-octopus/issues/1304).
+
+## [11.33.1] - 2026-12-09
+
+### Fixed
+
+- Factory verifies that the saved session belongs to the current run before
+  writing its report or recording completion.
+  ([#1586](https://github.com/nyldn/claude-octopus/pull/1586))
+- Factory archives the previous holdout response before each remediation
+  attempt. The current response file only contains evidence returned for the
+  current attempt.
+  ([#1590](https://github.com/nyldn/claude-octopus/pull/1590))
+- Factory assigns PASS and WARN using the recorded weighted score. A score
+  just below a threshold keeps its lower verdict.
+  ([#1594](https://github.com/nyldn/claude-octopus/pull/1594))
+- Factory keeps the previous score and stops before remediation if it cannot
+  read nonblank holdout feedback from the last attempt.
+  ([#1595](https://github.com/nyldn/claude-octopus/pull/1595))
+
+These fixes address parts of
+[#1304](https://github.com/nyldn/claude-octopus/issues/1304).
+
 ## [11.33.0] - 2026-12-08
 
 ### Changed

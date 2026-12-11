@@ -10,7 +10,7 @@ source "$PROJECT_ROOT/tests/helpers/test-framework.sh"
 test_suite "GitHub work queue hook"
 
 HOOK="$PROJECT_ROOT/hooks/github-work-queue-watch.sh"
-HOOKS_JSON="$PROJECT_ROOT/hooks/hooks.json"
+HOOKS_JSON="$PROJECT_ROOT/hooks/claude-hooks.json"
 
 test_case "hook exists and is executable"
 if [[ -x "$HOOK" ]]; then

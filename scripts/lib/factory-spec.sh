@@ -75,6 +75,23 @@ _factory_spec_dispatch_is_lossless() {
     [[ "$provider_spec" == "$spec_content" ]]
 }
 
+_factory_archive_spec() {
+    local spec_path="$1" archived_spec="$2"
+
+    # Refuse an occupied destination so cp cannot copy into another directory.
+    if [[ -e "$archived_spec" || -L "$archived_spec" ]] ||
+       ! cp -- "$spec_path" "$archived_spec"; then
+        log ERROR "Could not save Factory spec to $archived_spec"
+        return 1
+    fi
+
+    # Bash command substitution drops NUL bytes from an otherwise readable file.
+    if ! LC_ALL=C tr -d '\000' < "$archived_spec" | cmp -s -- "$archived_spec" -; then
+        log ERROR "Cannot validate Factory spec as text without NUL bytes: $archived_spec"
+        return 1
+    fi
+}
+
 parse_factory_spec() {
     local spec_path="$1"
     local run_dir="$2"
@@ -84,9 +101,10 @@ parse_factory_spec() {
     local maturity_json_in="${3:-}"
     local holdout_ratio="${4:-${OCTOPUS_FACTORY_HOLDOUT_RATIO:-0.20}}"
     local max_retries="${5:-${OCTOPUS_FACTORY_MAX_RETRIES:-1}}"
+    local archive_ready="${6:-}"
     [[ -n "$maturity_json_in" ]] || maturity_json_in='{}'
 
-    if [[ ! -f "$spec_path" ]]; then
+    if [[ "$archive_ready" != --use-saved-spec && ! -f "$spec_path" ]]; then
         log ERROR "Factory spec not found: $spec_path"
         return 1
     fi
@@ -108,17 +126,16 @@ parse_factory_spec() {
         return 1
     fi
 
-    # The run directory is private and newly allocated. Refuse an occupied
-    # destination so cp cannot put the archived spec inside another directory.
     local archived_spec="$run_dir/spec.md"
-    if [[ -e "$archived_spec" || -L "$archived_spec" ]] ||
-       ! cp -- "$spec_path" "$archived_spec"; then
-        log ERROR "Could not save Factory spec to $archived_spec"
+    if [[ "$archive_ready" != --use-saved-spec ]] &&
+       ! _factory_archive_spec "$spec_path" "$archived_spec"; then
         return 1
     fi
 
     local spec_content
-    spec_content=$(<"$archived_spec") || return 1
+    if [[ ! -f "$archived_spec" ]] || ! spec_content=$(<"$archived_spec"); then
+        return 1
+    fi
     if ! _factory_spec_dispatch_is_lossless "$spec_content"; then
         log ERROR "Cannot run Factory with reserved dispatch markers in the saved specification"
         return 1
@@ -513,21 +530,23 @@ justification: <2-3 sentences>"
     }
     read -r behavior_score constraint_score quality_score <<< "$parsed_scores"
 
-    # Weighted composite: behavior(40%) + constraints(20%) + holdout(25%) + quality(15%)
-    local composite
-    composite=$(echo "$behavior_score $constraint_score $holdout_score $quality_score" | \
-        awk '{printf "%.2f", $1 * 0.40 + $2 * 0.20 + $3 * 0.25 + $4 * 0.15}')
-
-    # Determine verdict
-    local verdict="FAIL"
-    local target_minus_05
-    target_minus_05=$(echo "$satisfaction_target" | awk '{printf "%.2f", $1 - 0.05}')
-
-    if awk "BEGIN {exit !($composite >= $satisfaction_target)}"; then
-        verdict="PASS"
-    elif awk "BEGIN {exit !($composite >= $target_minus_05)}"; then
-        verdict="WARN"
-    fi
+    # Score and classify at the same precision so display rounding cannot
+    # move an implementation across the pass or warning threshold.
+    local scored composite verdict
+    scored=$(awk -v behavior="$behavior_score" -v constraints="$constraint_score" \
+        -v holdout="$holdout_score" -v quality="$quality_score" -v target="$satisfaction_target" '
+        BEGIN {
+            composite = sprintf("%.15g", behavior * 0.40 + constraints * 0.20 + holdout * 0.25 + quality * 0.15) + 0
+            warning_floor = sprintf("%.15g", target - 0.05) + 0
+            verdict = "FAIL"
+            if (composite >= target)
+                verdict = "PASS"
+            else if (composite >= warning_floor)
+                verdict = "WARN"
+            printf "%.15g|%s\n", composite, verdict
+        }') || return 1
+    composite="${scored%|*}"
+    verdict="${scored#*|}"
 
     log INFO "Satisfaction score: $composite (target: $satisfaction_target) -> $verdict"
 
