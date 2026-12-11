@@ -150,17 +150,21 @@ def _load_module(test_file):
     dotted, rel_base = _relative_module_name(test_file)
     if dotted is not None:
         orig_path = list(sys.path)
-        # Keep the test directory on sys.path for formerly standalone files
-        # (directories without __init__.py) so sibling imports keep working
-        # alongside dotted namespace-relative imports.
-        standalone_dir = None if os.path.isfile(os.path.join(directory, "__init__.py")) else directory
-        _set_import_paths(rel_base, extra_dir=standalone_dir)
+        # Resolve and verify the dotted namespace before adding the test
+        # directory to sys.path so a sibling file like nested/nested.py cannot
+        # shadow the `nested` namespace package.
+        _set_import_paths(rel_base)
         try:
             spec = importlib.util.find_spec(dotted)
         except (ImportError, ValueError, OSError):
             spec = None
         if spec is not None and spec.origin and os.path.exists(spec.origin) and os.path.samefile(spec.origin, test_file):
-            return importlib.import_module(dotted)
+            if not os.path.isfile(os.path.join(directory, "__init__.py")):
+                _set_import_paths(rel_base, extra_dir=directory)
+            module = importlib.util.module_from_spec(spec)
+            sys.modules[spec.name] = module
+            spec.loader.exec_module(module)
+            return module
         sys.path[:] = orig_path
     parts = [os.path.splitext(os.path.basename(test_file))[0]]
     root = directory

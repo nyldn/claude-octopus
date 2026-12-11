@@ -269,14 +269,60 @@ suite_alive_fast() {
     return 0
 }
 
-# Fast monotonic/wall millisecond timestamp for cancellation deadline accounting.
+# Monotonic millisecond clock for cancellation deadline accounting (never reads
+# wall-clock EPOCHREALTIME). Returns empty string if no monotonic clock exists,
+# letting callers fall back to finite iteration caps.
 cleanup_now_ms() {
-    if [[ -n "${EPOCHREALTIME:-}" ]]; then
-        local us="${EPOCHREALTIME/[.,]/}"
-        echo $((us / 1000))
-    else
-        report_now_ms
+    local up="" secs="" cs=""
+    if [[ -r /proc/uptime ]]; then
+        IFS=' ' read -r up _ < /proc/uptime 2>/dev/null || up=""
+        if [[ "$up" == *.* ]]; then
+            secs="${up%%.*}"
+            cs="${up#*.}"
+            cs="${cs:0:2}"
+            while [[ ${#cs} -lt 2 ]]; do cs="${cs}0"; done
+            if [[ "$secs" =~ ^[0-9]+$ && "$cs" =~ ^[0-9]+$ ]]; then
+                echo $(( 10#$secs * 1000 + 10#$cs * 10 ))
+                return 0
+            fi
+        fi
     fi
+    if command -v python3 >/dev/null 2>&1; then
+        python3 -c 'import time; print(int(time.monotonic() * 1000))' 2>/dev/null || true
+    fi
+}
+
+# Bounded recursive pgrep -P fallback for systems without /proc (e.g. macOS)
+# when ps fails or times out on a foreground suite. Must run BEFORE signaling
+# $spid so children are recorded before they can be reparented to PID 1.
+scan_pgrep_descendants() {
+    local deadline_ms="$1"; shift
+    local queue=() seen=" " cur child out="" now_ms="" idx=0
+    command -v pgrep >/dev/null 2>&1 || return 1
+    for cur in "$@"; do
+        [[ "$cur" =~ ^[1-9][0-9]*$ ]] || continue
+        if [[ "$seen" != *" $cur "* ]]; then
+            seen="${seen}${cur} "
+            queue+=("$cur")
+        fi
+    done
+    while [[ "$idx" -lt "${#queue[@]}" && "$idx" -lt 32 ]]; do
+        if [[ -n "$deadline_ms" ]]; then
+            now_ms="$(cleanup_now_ms)"
+            [[ -z "$now_ms" || "$now_ms" -lt "$deadline_ms" ]] || break
+        fi
+        cur="${queue[$idx]}"
+        idx=$((idx + 1))
+        for child in $(pgrep -P "$cur" 2>/dev/null || true); do
+            [[ "$child" =~ ^[1-9][0-9]*$ ]] || continue
+            if [[ "$seen" != *" $child "* ]]; then
+                seen="${seen}${child} "
+                queue+=("$child")
+                out="${out:+$out }$child"
+            fi
+        done
+    done
+    printf '%s' "$out"
 }
 
 # Fast Linux /proc fallback when ps fails or times out: walks /proc/<pid>/stat
@@ -559,17 +605,19 @@ cleanup_interrupted_suite() {
     local pid="$ACTIVE_CHILD_PID" use_pgid="$ACTIVE_USE_PGID" int_file="$ACTIVE_INT_FILE"
     local verified_pgid="$ACTIVE_VERIFIED_PGID"
     local test_rc=0 use_pgid_flag=0 locked=false
-    local scan_out="" own_pgid=0 scanned_group=0 extras="" tracked="" spid="" p
-    local scan_rc=0 scan_timed_out=false scan_confirmed_empty=false scan_pass=0
+    local scan_out="" own_pgid=0 scanned_group=0 extras="" tracked="" spid="" pgrep_out="" p
+    local scan_rc=0 scan_timed_out=false scan_confirmed_empty=false scan_pass=0 grace_ticks=0
     local newly_stopped stopped_pids=""
-    local start_ms=0 deadline_ms=0 grace_until_ms=0 now_ms=0 rem_ms=0 pass_ticks=0
+    local start_ms="" deadline_ms="" grace_until_ms="" now_ms="" rem_ms=0 pass_ticks=0
     local extra_arr=()
     IN_SUITE_WAIT=0
     ACTIVE_CHILD_PID=""
     trap '' HUP INT TERM PIPE
     start_ms="$(cleanup_now_ms)"
-    deadline_ms=$((start_ms + 280))
-    grace_until_ms=$((start_ms + 140))
+    if [[ "$start_ms" =~ ^[0-9]+$ ]]; then
+        deadline_ms=$((start_ms + 280))
+        grace_until_ms=$((start_ms + 140))
+    fi
     if [[ -n "$int_file" ]]; then
         : > "$int_file" 2>/dev/null || true
         set -C
@@ -589,17 +637,14 @@ cleanup_interrupted_suite() {
                 [[ "$spid" =~ ^[1-9][0-9]*$ && "$spid" != "1" ]] || spid=""
             fi
             own_pgid="$verified_pgid"
-            # Signal the active suite immediately (before any ps scan) so slow or
-            # failing ps cannot delay cancellation. For foreground controlling-TTY
-            # runs, signal the direct suite PID ($spid) as well as the leader.
+            # For an isolated private process group, signal the group immediately
+            # before any ps scan. For a foreground controlling-TTY suite (own_pgid=0),
+            # record descendants BEFORE signaling $spid so background children are
+            # captured before $spid can exit and orphan them on non-/proc systems.
             if [[ "$own_pgid" -eq 1 ]]; then
                 kill -TERM -- "-$pid" 2>/dev/null || true
-            else
-                if [[ -n "$spid" ]]; then
-                    tracked="$spid"
-                    kill -TERM "$spid" 2>/dev/null || true
-                fi
-                kill -TERM "$pid" 2>/dev/null || true
+            elif [[ -n "$spid" ]]; then
+                tracked="$spid"
             fi
             scan_out=""
             scan_rc=0
@@ -610,6 +655,18 @@ cleanup_interrupted_suite() {
                 scan_out=""
                 if scan_out="$(scan_procfs_fallback "$pid" "$use_pgid_flag" "$verified_pgid" "$tracked")"; then
                     scan_rc=0
+                elif [[ "$own_pgid" -ne 1 ]]; then
+                    # On macOS (no /proc), record foreground descendants via pgrep -P
+                    # BEFORE signaling $spid so children cannot be orphaned first.
+                    pgrep_out="$(scan_pgrep_descendants "${grace_until_ms:-}" "$pid" "$spid" 2>/dev/null || true)"
+                    if [[ -n "$pgrep_out" ]]; then
+                        IFS=' ' read -r -a extra_arr <<< "$pgrep_out"
+                        for p in ${extra_arr[@]+"${extra_arr[@]}"}; do
+                            if [[ " $tracked " != *" $p "* ]]; then
+                                tracked="${tracked:+$tracked }$p"
+                            fi
+                        done
+                    fi
                 fi
             fi
             if [[ "$scan_rc" -eq 0 && -n "$scan_out" ]]; then
@@ -630,16 +687,29 @@ cleanup_interrupted_suite() {
                         if [[ " $tracked " != *" $p "* ]]; then
                             tracked="${tracked:+$tracked }$p"
                         fi
-                        [[ "$p" == "$pid" && "$own_pgid" -eq 0 ]] && continue
-                        [[ -n "$spid" && "$p" == "$spid" && "$own_pgid" -eq 0 ]] && continue
-                        kill -TERM "$p" 2>/dev/null || true
                     done
                 fi
             fi
-            # Grace window bounded by cumulative clock; never calls blocking ps.
-            while :; do
-                now_ms="$(cleanup_now_ms)"
-                [[ "$now_ms" -lt "$grace_until_ms" ]] || break
+            # Deliver TERM to all recorded non-PGID/foreground descendants (children
+            # first, then $spid and $pid on foreground runs).
+            if [[ -n "$tracked" ]]; then
+                IFS=' ' read -r -a extra_arr <<< "$tracked"
+                for p in ${extra_arr[@]+"${extra_arr[@]}"}; do
+                    [[ "$p" == "$pid" || ( -n "$spid" && "$p" == "$spid" ) ]] && continue
+                    kill -TERM "$p" 2>/dev/null || true
+                done
+            fi
+            if [[ "$own_pgid" -ne 1 ]]; then
+                [[ -z "$spid" ]] || kill -TERM "$spid" 2>/dev/null || true
+                kill -TERM "$pid" 2>/dev/null || true
+            fi
+            # Grace window bounded by both monotonic clock and a finite tick cap
+            # (never waits for wall time to catch up and never invokes blocking ps).
+            while [[ "$grace_ticks" -lt 4 ]]; do
+                if [[ -n "$grace_until_ms" ]]; then
+                    now_ms="$(cleanup_now_ms)"
+                    [[ -z "$now_ms" || "$now_ms" -lt "$grace_until_ms" ]] || break
+                fi
                 if [[ "$own_pgid" -eq 1 ]]; then
                     if [[ -n "$int_file" && -e "${int_file}.held" && -z "$tracked" ]]; then
                         break
@@ -650,6 +720,7 @@ cleanup_interrupted_suite() {
                     break
                 fi
                 sleep 0.02
+                grace_ticks=$((grace_ticks + 1))
             done
             # Re-check pgid/spid markers in case startup finished right after launch.
             if [[ "$own_pgid" -ne 1 && "$scan_confirmed_empty" == false && "$use_pgid" == true && -n "$int_file" && -e "${int_file}.pgid" ]]; then
@@ -671,9 +742,17 @@ cleanup_interrupted_suite() {
                 stopped_pids="${stopped_pids:+$stopped_pids }$spid"
             fi
             while [[ "$scan_pass" -lt 3 ]]; do
-                now_ms="$(cleanup_now_ms)"
-                rem_ms=$((deadline_ms - now_ms))
-                [[ "$rem_ms" -ge 40 ]] || break
+                pass_ticks=2
+                if [[ -n "$deadline_ms" ]]; then
+                    now_ms="$(cleanup_now_ms)"
+                    if [[ "$now_ms" =~ ^[0-9]+$ ]]; then
+                        rem_ms=$((deadline_ms - now_ms))
+                        [[ "$rem_ms" -ge 40 ]] || break
+                        pass_ticks=$(( (rem_ms - 20) / 20 ))
+                        [[ "$pass_ticks" -le 3 ]] || pass_ticks=3
+                        [[ "$pass_ticks" -ge 1 ]] || pass_ticks=1
+                    fi
+                fi
                 scan_pass=$((scan_pass + 1))
                 newly_stopped=false
                 scan_out=""
@@ -681,9 +760,6 @@ cleanup_interrupted_suite() {
                 if [[ "$scan_timed_out" == true ]]; then
                     scan_out="$(scan_procfs_fallback "$pid" "$use_pgid_flag" "$verified_pgid" "$tracked")" || scan_rc=$?
                 else
-                    pass_ticks=$(( (rem_ms - 20) / 20 ))
-                    [[ "$pass_ticks" -le 3 ]] || pass_ticks=3
-                    [[ "$pass_ticks" -ge 1 ]] || pass_ticks=1
                     scan_out="$(scan_suite_procs_bounded "$pid" "$use_pgid_flag" "$verified_pgid" "$tracked" "$pass_ticks")" || scan_rc=$?
                     if [[ "$scan_rc" -ne 0 ]]; then
                         [[ "$scan_rc" -eq 124 ]] && scan_timed_out=true
@@ -694,6 +770,23 @@ cleanup_interrupted_suite() {
                     fi
                 fi
                 if [[ "$scan_rc" -ne 0 || -z "$scan_out" ]]; then
+                    if [[ "$own_pgid" -ne 1 && ! -r /proc/self/stat ]]; then
+                        pgrep_out="$(scan_pgrep_descendants "${deadline_ms:-}" "$pid" "$spid" 2>/dev/null || true)"
+                        if [[ -n "$pgrep_out" ]]; then
+                            IFS=' ' read -r -a extra_arr <<< "$pgrep_out"
+                            for p in ${extra_arr[@]+"${extra_arr[@]}"}; do
+                                [[ "$p" == "$pid" ]] && continue
+                                if [[ " $tracked " != *" $p "* ]]; then
+                                    tracked="${tracked:+$tracked }$p"
+                                fi
+                                if [[ " $stopped_pids " != *" $p "* ]]; then
+                                    kill -STOP "$p" 2>/dev/null || true
+                                    stopped_pids="${stopped_pids:+$stopped_pids }$p"
+                                    newly_stopped=true
+                                fi
+                            done
+                        fi
+                    fi
                     break
                 fi
                 IFS=$'\t' read -r scanned_group extras <<< "$scan_out"
@@ -722,13 +815,6 @@ cleanup_interrupted_suite() {
                 fi
                 [[ "$newly_stopped" == true ]] || break
             done
-            # On macOS (no /proc) when foreground ps failed/timed out, try pgrep -P.
-            if [[ "$own_pgid" -ne 1 && "$scan_rc" -ne 0 && ! -r /proc/self/stat ]] && command -v pgrep >/dev/null 2>&1; then
-                for p in $(pgrep -P "$pid" 2>/dev/null || true) $([[ -n "$spid" ]] && pgrep -P "$spid" 2>/dev/null || true); do
-                    [[ "$p" =~ ^[1-9][0-9]*$ && " $tracked " != *" $p "* ]] || continue
-                    tracked="${tracked:+$tracked }$p"
-                done
-            fi
             if [[ "$own_pgid" -eq 1 ]]; then
                 kill -KILL -- "-$pid" 2>/dev/null || true
             fi
@@ -1009,13 +1095,99 @@ report_truncate_file() {
     fi
 }
 
+# Serialize size read, append, and short-write rollback on the report inode so
+# concurrent runners sharing REPORT_JSONL cannot truncate another writer's row
+# and a failed size read never rolls back to zero. Bounded lock wait prevents
+# cancellation from delaying suite teardown or masking the signal exit status.
+report_locked_append() {
+    local path="$1" record="$2" interrupted="$3"
+    local lock_timeout="2.0" max_ticks=100
+    if [[ "$interrupted" == true ]]; then
+        lock_timeout="0.05"
+        max_ticks=3
+    fi
+    if command -v python3 >/dev/null 2>&1; then
+        python3 - "$path" "$record" "$lock_timeout" <<'PY' 2>/dev/null
+import fcntl, os, signal, sys, time
+
+path = sys.argv[1]
+record = sys.argv[2].encode("utf-8")
+timeout = float(sys.argv[3])
+signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o666)
+locked = False
+try:
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            locked = True
+            break
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                sys.exit(1)
+            time.sleep(0.01)
+    prev_size = os.fstat(fd).st_size
+    try:
+        view = memoryview(record)
+        written = 0
+        while written < len(record):
+            n = os.write(fd, view[written:])
+            if n <= 0:
+                raise OSError("short write")
+            written += n
+    except OSError:
+        try:
+            os.ftruncate(fd, prev_size)
+        except OSError:
+            pass
+        sys.exit(1)
+finally:
+    if locked:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        except OSError:
+            pass
+    os.close(fd)
+PY
+        return $?
+    fi
+    # Fallback without python3: serialize with an atomic mkdir lock and fail
+    # closed if size cannot be measured (never defaulting rollback size to 0).
+    local lock_dir="${path}.lock" ticks=0 prev_size="" wc_rc=0
+    while ! mkdir "$lock_dir" 2>/dev/null; do
+        if [[ "$ticks" -ge "$max_ticks" ]]; then
+            return 1
+        fi
+        sleep 0.02
+        ticks=$((ticks + 1))
+    done
+    if [[ -f "$path" ]]; then
+        prev_size="$(wc -c < "$path" 2>/dev/null)" || wc_rc=$?
+        prev_size="${prev_size//[[:space:]]/}"
+        if [[ "$wc_rc" -ne 0 || ! "$prev_size" =~ ^[0-9]+$ ]]; then
+            rmdir "$lock_dir" 2>/dev/null || true
+            return 1
+        fi
+    else
+        prev_size=0
+    fi
+    if ! ( trap '' XFSZ 2>/dev/null || true; printf '%s' "$record" >> "$path" ) 2>/dev/null; then
+        report_truncate_file "$path" "$prev_size"
+        rmdir "$lock_dir" 2>/dev/null || true
+        return 1
+    fi
+    rmdir "$lock_dir" 2>/dev/null || true
+    return 0
+}
+
 # Append one suite result. Records hold only ids, statuses, timings and paths.
 # Returns non-zero and marks REPORT_WRITE_FAILED on append failure without
 # killing the runner via SIGXFSZ, aborting suite accounting, or leaving a
 # partial trailing JSON fragment in REPORT_JSONL.
 write_suite_record() {
     local test_name="$1" rc="$2" start_ms="$3" case_file="$4" last_file="$5" interrupted="${6:-false}"
-    local status duration last="null" cases="null" line="" record="" prev_size=0
+    local status duration last="null" cases="null" line="" record=""
     if [[ "$interrupted" == true ]]; then
         status=interrupted
     elif [[ "$rc" -eq 0 ]]; then
@@ -1042,13 +1214,8 @@ write_suite_record() {
     printf -v record '{"suite_id":%s,"category":%s,"status":"%s","exit_code":%d,"duration_ms":%d,"log_path":null,"last_started_case":%s,"cases_jsonl":%s}\n' \
         "$(report_json_str "$test_name")" "$(report_json_str "$(suite_category "$test_name")")" \
         "$status" "$rc" "$duration" "$last" "$cases"
-    if [[ -f "$REPORT_JSONL" ]]; then
-        prev_size="$(wc -c < "$REPORT_JSONL" 2>/dev/null | tr -d '[:space:]')"
-        [[ "$prev_size" =~ ^[0-9]+$ ]] || prev_size=0
-    fi
-    if ! ( trap '' XFSZ 2>/dev/null || true; printf '%s' "$record" >> "$REPORT_JSONL" ) 2>/dev/null; then
+    if ! report_locked_append "$REPORT_JSONL" "$record" "$interrupted"; then
         REPORT_WRITE_FAILED=true
-        report_truncate_file "$REPORT_JSONL" "$prev_size"
         echo -e "${RED}Warning: failed to append suite record to --report-jsonl: $REPORT_JSONL${NC}" >&2
         return 1
     fi

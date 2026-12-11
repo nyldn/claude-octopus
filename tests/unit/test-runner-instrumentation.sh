@@ -798,6 +798,7 @@ echo 'ROOT_TOKEN = 42' > "$PY_DIR/root_helper.py"
 echo 'ROOT_TOKEN = 999' > "$PY_DIR/other/root_helper.py"
 echo 'DEP_TOKEN = 13' > "$PY_DIR/deps/dep_helper.py"
 echo 'SIBLING_TOKEN = 77' > "$PY_DIR/nested/sibling_helper.py"
+echo 'SHADOW = True' > "$PY_DIR/nested/nested.py"
 cat > "$PY_DIR/nested/test_sibling.py" <<'EOF'
 import unittest
 import sibling_helper
@@ -805,6 +806,14 @@ import sibling_helper
 class Sibling(unittest.TestCase):
     def test_sibling_import(self):
         self.assertEqual(sibling_helper.SIBLING_TOKEN, 77)
+EOF
+cat > "$PY_DIR/nested/test_relative.py" <<'EOF'
+import unittest
+from .sibling_helper import SIBLING_TOKEN
+
+class RelativeShadow(unittest.TestCase):
+    def test_relative_despite_shadow(self):
+        self.assertEqual(SIBLING_TOKEN, 77)
 EOF
 cat > "$PY_DIR/nested/test_from_cwd.py" <<'EOF'
 import unittest
@@ -888,31 +897,35 @@ else
 fi
 
 test_case "python-timing-runner supports package-relative, namespace, sibling, and cwd imports"
-pkg_rc=0; ns_rc=0; sib_rc=0; cwd_rc=0; pp_rc=0; sp_rc=0
+pkg_rc=0; ns_rc=0; sib_rc=0; rel_rc=0; cwd_rc=0; pp_rc=0; sp_rc=0
 clean env "OCTO_CASE_TIMING_FILE=$PY_DIR/pkg.jsonl" \
     python3 "$PY_RUNNER" "$PY_DIR/pkg/test_pkg.py" >/dev/null 2>&1 || pkg_rc=$?
 (cd "$PY_DIR" && clean env "OCTO_CASE_TIMING_FILE=$PY_DIR/ns.jsonl" \
     python3 "$PY_RUNNER" "ns/pkg/test_case.py" >/dev/null 2>&1) || ns_rc=$?
 (cd "$PY_DIR" && clean env "OCTO_CASE_TIMING_FILE=$PY_DIR/sib.jsonl" \
     python3 "$PY_RUNNER" "nested/test_sibling.py" >/dev/null 2>&1) || sib_rc=$?
+(cd "$PY_DIR" && clean env "OCTO_CASE_TIMING_FILE=$PY_DIR/rel.jsonl" \
+    python3 "$PY_RUNNER" "nested/test_relative.py" >/dev/null 2>&1) || rel_rc=$?
 (cd "$PY_DIR" && clean env -u PYTHONPATH "OCTO_CASE_TIMING_FILE=$PY_DIR/cwd.jsonl" \
     python3 "$PY_RUNNER" "nested/test_from_cwd.py" >/dev/null 2>&1) || cwd_rc=$?
 (cd "$PY_DIR" && clean env "PYTHONPATH=$PY_DIR/other:$PY_DIR" "OCTO_CASE_TIMING_FILE=$PY_DIR/pp.jsonl" \
     python3 "$PY_RUNNER" "nested/test_from_cwd.py" >/dev/null 2>&1) || pp_rc=$?
 (cd "$PY_DIR" && clean env "PYTHONSAFEPATH=1" "PYTHONPATH=$PY_DIR/deps:$PY_DIR" "OCTO_CASE_TIMING_FILE=$PY_DIR/sp.jsonl" \
     python3 "$PY_RUNNER" "nested/test_safepath.py" >/dev/null 2>&1) || sp_rc=$?
-if [[ "$pkg_rc" -eq 0 && "$ns_rc" -eq 0 && "$sib_rc" -eq 0 && "$cwd_rc" -eq 0 && "$pp_rc" -eq 0 && "$sp_rc" -eq 0 ]] &&
-   python3 - "$PY_DIR/pkg.jsonl" "$PY_DIR/ns.jsonl" "$PY_DIR/sib.jsonl" "$PY_DIR/cwd.jsonl" "$PY_DIR/pp.jsonl" "$PY_DIR/sp.jsonl" <<'PY'
+if [[ "$pkg_rc" -eq 0 && "$ns_rc" -eq 0 && "$sib_rc" -eq 0 && "$rel_rc" -eq 0 && "$cwd_rc" -eq 0 && "$pp_rc" -eq 0 && "$sp_rc" -eq 0 ]] &&
+   python3 - "$PY_DIR/pkg.jsonl" "$PY_DIR/ns.jsonl" "$PY_DIR/sib.jsonl" "$PY_DIR/rel.jsonl" "$PY_DIR/cwd.jsonl" "$PY_DIR/pp.jsonl" "$PY_DIR/sp.jsonl" <<'PY'
 import json, sys
 rows1 = [json.loads(line) for line in open(sys.argv[1])]
 rows_ns = [json.loads(line) for line in open(sys.argv[2])]
 rows_sib = [json.loads(line) for line in open(sys.argv[3])]
-rows2 = [json.loads(line) for line in open(sys.argv[4])]
-rows3 = [json.loads(line) for line in open(sys.argv[5])]
-rows4 = [json.loads(line) for line in open(sys.argv[6])]
+rows_rel = [json.loads(line) for line in open(sys.argv[4])]
+rows2 = [json.loads(line) for line in open(sys.argv[5])]
+rows3 = [json.loads(line) for line in open(sys.argv[6])]
+rows4 = [json.loads(line) for line in open(sys.argv[7])]
 assert [(r["case_name"], r["status"]) for r in rows1] == [("pkg.test_pkg.Pkg.test_value", "pass")], rows1
 assert [(r["case_name"], r["status"]) for r in rows_ns] == [("ns.pkg.test_case.NsPkg.test_relative", "pass")], rows_ns
 assert [(r["case_name"], r["status"]) for r in rows_sib] == [("nested.test_sibling.Sibling.test_sibling_import", "pass")], rows_sib
+assert [(r["case_name"], r["status"]) for r in rows_rel] == [("nested.test_relative.RelativeShadow.test_relative_despite_shadow", "pass")], rows_rel
 assert [(r["case_name"], r["status"]) for r in rows2] == [("nested.test_from_cwd.FromCwd.test_root_import", "pass")], rows2
 assert [(r["case_name"], r["status"]) for r in rows3] == [("nested.test_from_cwd.FromCwd.test_root_import", "pass")], rows3
 assert [(r["case_name"], r["status"]) for r in rows4] == [("nested.test_safepath.SafePath.test_dep_and_cwd_imports", "pass")], rows4
@@ -920,7 +933,7 @@ PY
 then
     test_pass
 else
-    test_fail "package/ns/sib/cwd/safepath test pkg_rc=$pkg_rc ns_rc=$ns_rc sib_rc=$sib_rc cwd_rc=$cwd_rc pp_rc=$pp_rc sp_rc=$sp_rc"
+    test_fail "package/ns/sib/rel/cwd/safepath test pkg_rc=$pkg_rc ns_rc=$ns_rc sib_rc=$sib_rc rel_rc=$rel_rc cwd_rc=$cwd_rc pp_rc=$pp_rc sp_rc=$sp_rc"
 fi
 
 test_case "python and shell markers reject directory OCTO_LAST_CASE_FILE without leaking temp files"
@@ -932,11 +945,12 @@ clean env "OCTO_LAST_CASE_FILE=$dir_marker_root/target" \
 sh_marker_rc=0
 clean env "OCTO_LAST_CASE_FILE=$dir_marker_root/sh-target" \
     bash "$TREE/unit/test-a-pass.sh" >/dev/null 2>&1 || sh_marker_rc=$?
-leftover_tmps="$(find "$dir_marker_root" -mindepth 1 -maxdepth 2 \( -name '*.tmp' -o -path "$dir_marker_root/sh-target/*" -o -path "$dir_marker_root/target/*" \) 2>/dev/null || true)"
-if [[ "$dir_marker_rc" -eq 0 && "$sh_marker_rc" -eq 0 && -z "$leftover_tmps" ]]; then
+marker_entries="$(find "$dir_marker_root" -mindepth 1 | LC_ALL=C sort)"
+expected_entries="$(printf '%s\n%s' "$dir_marker_root/sh-target" "$dir_marker_root/target")"
+if [[ "$dir_marker_rc" -eq 0 && "$sh_marker_rc" -eq 0 && "$marker_entries" == "$expected_entries" ]]; then
     test_pass
 else
-    test_fail "py_rc=$dir_marker_rc sh_rc=$sh_marker_rc leftovers=$leftover_tmps"
+    test_fail "py_rc=$dir_marker_rc sh_rc=$sh_marker_rc entries=[$marker_entries]"
 fi
 
 test_case "invalid UTF-8 case names sanitize while non-UTF-8 paths fail closed"
