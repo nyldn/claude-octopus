@@ -351,7 +351,7 @@ for evaluation in verdicts rounded-score partial-verdict integer-zero integer-on
 done
 
 for consumer_case in integer-zero markdown-zero verdict-zero negated-verdict ambiguous-verdict mixed-negated mixed-ambiguous contradictory-score scored-incomplete-verdict incomplete-verdict duplicate-verdict wrong-verdict complete-verdict rounded-verdict precise-verdict out-of-range-verdict duplicate-score malformed-first-score signed-zero retry-score score-write-failure report-write-failure report-state-failure report-session-missing report-session-empty \
-                     report-session-mismatched report-score-replaced report-verdict-replaced report-holdout-replaced report-success; do
+                     report-session-mismatched report-score-replaced report-verdict-replaced report-holdout-replaced report-precise-holdout report-success; do
     test_case "factory passes validated $consumer_case to the real satisfaction consumer"
     if (
         source "$PROJECT_ROOT/scripts/lib/factory-spec.sh"
@@ -442,6 +442,7 @@ for consumer_case in integer-zero markdown-zero verdict-zero negated-verdict amb
                     duplicate-score) printf 'Score: 0.00\nScore: 1.00\n' ;;
                     malformed-first-score) printf 'Score: invalid\nScore: 1.00\n' ;;
                     signed-zero) echo 'Score: +0.00' ;;
+                    report-precise-holdout) echo 'Score: 0.3333333333333333' ;;
                     report-*) echo 'Score: 1' ;;
                     *) echo 'Score: 0' ;;
                 esac
@@ -464,6 +465,11 @@ for consumer_case in integer-zero markdown-zero verdict-zero negated-verdict amb
                 [[ "$rc" == 0 && -f "$run_dir/factory-report.md" ]] &&
                     jq -e '.status == "completed" and .verdict == "PASS" and .composite_score == 1' "$run_dir/session.json" >/dev/null &&
                     grep -Fq 'FACTORY COMPLETE' output
+            elif [[ "$consumer_case" == report-precise-holdout ]]; then
+                [[ "$rc" == 0 && -s "$run_dir/factory-report.md" ]] &&
+                    jq -e '.holdout_pass_rate == 0.333333333333333 and .verdict == "WARN"' "$scores" >/dev/null &&
+                    jq -e '.status == "completed" and .verdict == "WARN"' "$run_dir/session.json" >/dev/null &&
+                    grep -Fq '0.333333333333333' "$run_dir/factory-report.md"
             elif [[ "$consumer_case" == report-*-replaced ]]; then
                 if [[ "$consumer_case" == report-holdout-replaced ]]; then
                     jq -e '.holdout_pass_rate == 0 and .composite == 1 and .verdict == "PASS"' "$scores" >/dev/null || exit 1

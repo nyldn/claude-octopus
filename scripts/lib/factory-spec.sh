@@ -461,6 +461,10 @@ _factory_satisfaction_dimensions() {
     '
 }
 
+_factory_normalize_holdout_score() {
+    awk -v score="$1" 'BEGIN { printf "%.15g", score }'
+}
+
 score_satisfaction() {
     local run_dir="$1"
     local satisfaction_target="$2"
@@ -474,7 +478,7 @@ score_satisfaction() {
         log ERROR "score_satisfaction requires a validated holdout score"
         return 1
     fi
-    holdout_score=$(awk -v score="$holdout_score" 'BEGIN { printf "%.15g", score }') || return 1
+    holdout_score=$(_factory_normalize_holdout_score "$holdout_score") || return 1
 
     local archived_spec="$run_dir/spec.md"
     local spec_content
@@ -581,7 +585,10 @@ generate_factory_report() {
     local satisfaction_target="$2"
     local expected_composite="${3:-null}"
     local expected_verdict="${4:-}"
-    local expected_holdout="${5:-null}"
+    local expected_holdout=null
+    if [[ $# -ge 5 ]]; then
+        expected_holdout=$(_factory_normalize_holdout_score "$5") || return 1
+    fi
 
     log INFO "Generating factory report..."
 
