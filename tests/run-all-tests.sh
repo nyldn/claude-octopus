@@ -28,6 +28,9 @@
 #   --inventory-json     Print the selected suites as JSON without running them
 
 set -euo pipefail
+# Clear inherited monitor mode (e.g. `bash -m`) so controlling-terminal suites
+# run in the foreground process group unless run_test_suite isolates them.
+set +m 2>/dev/null || true
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
@@ -143,7 +146,8 @@ suite_alive() {
 }
 
 # Inspect the suite's process tree in one ps+awk pass. Prints:
-#   <leader_alive>\t<space-separated non-PGID/tree PIDs>
+#   <own_pgid>\t<space-separated non-PGID/tree PIDs>
+# own_pgid is 1 only while root is alive (not zombie) and actually owns PGID root.
 # Any previously tracked PIDs are kept even after reparenting.
 scan_suite_procs() {
     local root="$1" use_pgid_flag="$2" tracked="$3"
@@ -155,11 +159,11 @@ scan_suite_procs() {
                 if (t_arr[i] != "") is_tracked[t_arr[i]] = 1
             }
         }
-        function is_desc(p,    cur, hops) {
+        function is_desc(p, match_pgid,    cur, hops) {
             cur = p
             hops = 0
             while (cur != "" && cur != "0" && hops < 128) {
-                if (cur == root || (cur in is_tracked) || (use_pgid && pgid[cur] == root)) return 1
+                if (cur == root || (cur in is_tracked) || (match_pgid && pgid[cur] == root)) return 1
                 cur = ppid[cur]
                 hops++
             }
@@ -172,32 +176,33 @@ scan_suite_procs() {
         }
         END {
             leader = (stat[root] != "" && substr(stat[root], 1, 1) != "Z") ? 1 : 0
+            own_pgid = (use_pgid && leader && pgid[root] == root) ? 1 : 0
             extras = ""
             for (i = 1; i <= n; i++) {
                 p = pids[i]
                 if (substr(stat[p], 1, 1) == "Z") continue
-                if (use_pgid) {
-                    if (pgid[p] != root && is_desc(p)) {
+                if (own_pgid) {
+                    if (pgid[p] != root && is_desc(p, 1)) {
                         extras = (extras == "" ? p : extras " " p)
                     }
-                } else if (p == root || is_desc(p)) {
+                } else if (p == root || is_desc(p, 0)) {
                     extras = (extras == "" ? p : extras " " p)
                 }
             }
-            print leader "\t" extras
+            print own_pgid "\t" extras
         }
     '
 }
 
-# Clean up any leaked background siblings inside private PGID $1 before the
-# leader exits so a passing suite cannot leave stray processes behind.
+# Clean up leaked PGID siblings and adopted orphans before a private-PGID leader exits.
 kill_pgid_siblings() {
-    local pgid="$1" round=0 pid killed
+    local pgid="$1" int_file="${2:-}" round=0 pid killed
     [[ "$pgid" =~ ^[1-9][0-9]*$ && "$pgid" != "1" ]] || return 0
     while [[ $round -lt 5 ]]; do
+        [[ -z "$int_file" || ! -e "$int_file" ]] || return 0
         killed=false
-        for pid in $(ps -ax -o pid=,pgid=,stat= 2>/dev/null | awk -v g="$pgid" '
-            $2 == g && $1 != g && substr($3, 1, 1) != "Z" { print $1 }
+        for pid in $(ps -ax -o pid=,pgid=,ppid=,stat= 2>/dev/null | awk -v g="$pgid" '
+            ($2 == g || $3 == g) && $1 != g && substr($4, 1, 1) != "Z" { print $1 }
         '); do
             if kill -KILL "$pid" 2>/dev/null; then
                 killed=true
@@ -208,14 +213,63 @@ kill_pgid_siblings() {
     done
 }
 
+# Suite leader wrapper executed in its own bash process when python3 is present
+# (giving private PGID, restored SIGINT/SIGQUIT, and Linux subreaper adoption
+# even on Bash builds without job control). Preserves exact probe suppression.
+SUITE_LEADER_SCRIPT='
+test_file="$1"; SCRIPT_DIR="$2"; case_file="$3"; last_file="$4"; int_file="$5"; own_pgid="$6"
+if [[ "$own_pgid" == 1 ]]; then
+    trap ":" HUP INT TERM
+fi
+suite_rc=0
+(
+    trap - HUP INT TERM PIPE
+    if [[ -n "$case_file" ]]; then
+        export OCTO_CASE_TIMING_FILE="$case_file" OCTO_LAST_CASE_FILE="$last_file"
+    fi
+    if [[ "$test_file" == "$SCRIPT_DIR/live/"* ]]; then
+        bash "$test_file"
+    else
+        OCTOPUS_SKIP_PROVIDER_PROBES=true bash "$test_file"
+    fi
+) <&0 || suite_rc=$?
+if [[ "$own_pgid" == 1 ]]; then
+    if [[ -n "$int_file" && -e "$int_file" ]]; then
+        : > "${int_file}.held" 2>/dev/null || true
+        while :; do sleep 1; done
+    fi
+    round=0
+    while [[ $round -lt 5 ]]; do
+        [[ -z "$int_file" || ! -e "$int_file" ]] || break
+        killed=false
+        for pid in $(ps -ax -o pid=,pgid=,ppid=,stat= 2>/dev/null | awk -v g="$$" '\''
+            ($2 == g || $3 == g) && $1 != g && substr($4, 1, 1) != "Z" { print $1 }
+        '\''); do
+            if kill -KILL "$pid" 2>/dev/null; then
+                killed=true
+            fi
+        done
+        [[ "$killed" == true ]] || break
+        round=$((round + 1))
+    done
+    if [[ -n "$int_file" ]]; then
+        : > "${int_file}.exiting" 2>/dev/null || true
+        if [[ -e "$int_file" ]]; then
+            : > "${int_file}.held" 2>/dev/null || true
+            while :; do sleep 1; done
+        fi
+    fi
+fi
+exit "$suite_rc"
+'
+
 # Terminate the active suite (private process group plus any setsid descendants),
-# record the interruption, and exit. Under private-PGID mode, the leader catches
-# TERM and stays alive while $int_file exists, guaranteeing PGID ownership until
-# SIGKILL. Only two ps+awk passes run so cleanup finishes well inside 0.5s.
+# record the interruption, and exit. Dekker markers ($int_file / .exiting / .held)
+# guarantee PGID ownership through SIGSTOP+scan+SIGKILL while finishing well under 0.5s.
 cleanup_interrupted_suite() {
     local pid="$ACTIVE_CHILD_PID" use_pgid="$ACTIVE_USE_PGID" int_file="$ACTIVE_INT_FILE"
     local test_rc=0 tries=0 use_pgid_flag=0
-    local scan_out="" leader_alive=0 extras="" tracked="" p
+    local scan_out="" own_pgid=0 extras="" tracked="" p
     local extra_arr=()
     IN_SUITE_WAIT=0
     ACTIVE_CHILD_PID=""
@@ -226,9 +280,9 @@ cleanup_interrupted_suite() {
     if [[ "$pid" =~ ^[1-9][0-9]*$ && "$pid" != "1" ]]; then
         [[ "$use_pgid" == true ]] && use_pgid_flag=1
         scan_out="$(scan_suite_procs "$pid" "$use_pgid_flag" "")"
-        IFS=$'\t' read -r leader_alive extras <<< "$scan_out"
+        IFS=$'\t' read -r own_pgid extras <<< "$scan_out"
         tracked="$extras"
-        if [[ "$use_pgid_flag" -eq 1 && "$leader_alive" -eq 1 ]]; then
+        if [[ "$own_pgid" -eq 1 ]] && [[ -z "$int_file" || ! -e "${int_file}.exiting" || -e "${int_file}.held" ]]; then
             kill -TERM -- "-$pid" 2>/dev/null || true
         fi
         if [[ -n "$extras" ]]; then
@@ -238,7 +292,7 @@ cleanup_interrupted_suite() {
             done
         fi
         while [[ $tries -lt 5 ]]; do
-            if [[ "$use_pgid_flag" -eq 1 ]]; then
+            if [[ "$own_pgid" -eq 1 ]]; then
                 if [[ -n "$int_file" && -e "${int_file}.held" && -z "$tracked" ]]; then
                     break
                 fi
@@ -248,9 +302,15 @@ cleanup_interrupted_suite() {
             sleep 0.02
             tries=$((tries + 1))
         done
+        # Freeze the private PGID before the final scan so no member can call
+        # setsid() between the scan and SIGKILL; already-setsid orphans were
+        # adopted by the subreaper leader and appear in the scan.
+        if [[ "$own_pgid" -eq 1 ]] && [[ -z "$int_file" || ! -e "${int_file}.exiting" || -e "${int_file}.held" ]]; then
+            kill -STOP -- "-$pid" 2>/dev/null || true
+        fi
         scan_out="$(scan_suite_procs "$pid" "$use_pgid_flag" "$tracked")"
-        IFS=$'\t' read -r leader_alive extras <<< "$scan_out"
-        if [[ "$use_pgid_flag" -eq 1 && "$leader_alive" -eq 1 ]]; then
+        IFS=$'\t' read -r own_pgid extras <<< "$scan_out"
+        if [[ "$own_pgid" -eq 1 ]] && [[ -z "$int_file" || ! -e "${int_file}.exiting" || -e "${int_file}.held" ]]; then
             kill -KILL -- "-$pid" 2>/dev/null || true
         fi
         if [[ -n "$extras" ]]; then
@@ -326,10 +386,11 @@ run_test_suite() {
         rm -f "$case_file" "$last_file"
         exit "$REPORT_SIGNAL"
     fi
-    local int_file="" use_pgid=false
+    local int_file="" use_pgid=false use_pgid_flag=0 has_python3=false monitor_on=false
     if [[ -n "$RUNNER_TMP_DIR" ]]; then
         int_file="$RUNNER_TMP_DIR/int.$TOTAL_SUITES"
     fi
+    command -v python3 >/dev/null 2>&1 && has_python3=true
     ACTIVE_SUITE_NAME="$test_name"
     ACTIVE_REPORT_START="$report_start"
     ACTIVE_CASE_FILE="$case_file"
@@ -341,12 +402,39 @@ run_test_suite() {
     local test_rc=0 child_pid
     if [[ ! -t 0 ]] || ! (: </dev/tty) 2>/dev/null; then
         if set -m 2>/dev/null; then
+            monitor_on=true
             use_pgid=true
+            use_pgid_flag=1
+        elif [[ "$has_python3" == true ]]; then
+            use_pgid=true
+            use_pgid_flag=1
         fi
+    else
+        set +m 2>/dev/null || true
     fi
-    if [[ "$use_pgid" == true ]]; then
+    if [[ "$has_python3" == true ]]; then
+        python3 -c '
+import ctypes, os, signal, sys
+if sys.argv[1] == "1":
+    try:
+        os.setpgid(0, 0)
+    except OSError:
+        pass
+signal.signal(signal.SIGINT, signal.SIG_DFL)
+signal.signal(signal.SIGQUIT, signal.SIG_DFL)
+if sys.argv[1] == "1" and sys.platform.startswith("linux"):
+    try:
+        ctypes.CDLL(None).prctl(36, 1, 0, 0, 0)
+    except Exception:
+        pass
+os.execvp(sys.argv[2], sys.argv[2:])
+' "$use_pgid_flag" "${BASH:-bash}" -c "$SUITE_LEADER_SCRIPT" _ \
+            "$test_file" "$SCRIPT_DIR" "$case_file" "$last_file" "$int_file" "$use_pgid_flag" <&0 &
+        child_pid=$!
+        [[ "$monitor_on" == false ]] || set +m 2>/dev/null || true
+    elif [[ "$use_pgid" == true ]]; then
         (
-            set +m
+            set +m 2>/dev/null || true
             trap ':' HUP INT TERM
             my_pgid=""
             if [[ -n "${BASHPID:-}" ]]; then
@@ -354,6 +442,7 @@ run_test_suite() {
             else
                 my_pgid="$(sh -c 'ps -o pgid= -p $$' 2>/dev/null | tr -d '[:space:]')"
             fi
+            suite_rc=0
             (
                 trap - HUP INT TERM PIPE
                 if [[ -n "$case_file" ]]; then
@@ -364,24 +453,23 @@ run_test_suite() {
                 else
                     OCTOPUS_SKIP_PROVIDER_PROBES=true bash "$test_file"
                 fi
-            ) <&0 &
-            suite_pid=$!
-            suite_rc=0
-            while :; do
-                suite_rc=0
-                wait "$suite_pid" && break || suite_rc=$?
-                [[ -n "$int_file" && -e "$int_file" ]] || break
-                suite_alive "$suite_pid" || break
-            done
+            ) <&0 || suite_rc=$?
             if [[ -n "$int_file" && -e "$int_file" ]]; then
                 : > "${int_file}.held" 2>/dev/null || true
                 while :; do sleep 1; done
             fi
-            kill_pgid_siblings "$my_pgid"
+            kill_pgid_siblings "$my_pgid" "$int_file"
+            if [[ -n "$int_file" ]]; then
+                : > "${int_file}.exiting" 2>/dev/null || true
+                if [[ -e "$int_file" ]]; then
+                    : > "${int_file}.held" 2>/dev/null || true
+                    while :; do sleep 1; done
+                fi
+            fi
             exit "$suite_rc"
         ) <&0 &
         child_pid=$!
-        set +m
+        set +m 2>/dev/null || true
     else
         (
             trap - HUP INT TERM PIPE
@@ -403,7 +491,7 @@ run_test_suite() {
     wait "$child_pid" || test_rc=$?
     IN_SUITE_WAIT=0
     ACTIVE_CHILD_PID=""
-    [[ -z "$int_file" ]] || rm -f "$int_file" "${int_file}.held" 2>/dev/null || true
+    [[ -z "$int_file" ]] || rm -f "$int_file" "${int_file}.held" "${int_file}.exiting" 2>/dev/null || true
     suite_end="$(date +%s)"
     suite_duration=$((suite_end - suite_start))
     SUITE_TIMINGS+=("${suite_duration}"$'\t'"${test_name}")

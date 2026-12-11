@@ -114,6 +114,22 @@ assert_equals "hello-tty" "$line"
 test_pass
 test_summary
 EOF
+fixture "$XTREE" test-n-late-setsid.sh <<'EOF'
+test_case "november late setsid"
+trap 'python3 -c "import os,sys,time; os.setsid(); open(sys.argv[1],chr(119)).write(str(os.getpid())); time.sleep(30)" "${OCTO_SLEEP_PID}" & while [[ ! -s "${OCTO_SLEEP_PID}" ]]; do sleep 0.01; done; exit 0' TERM
+[ -z "${OCTO_SIG_READY:-}" ] || touch "$OCTO_SIG_READY"
+sleep 30 &
+wait
+EOF
+fixture "$XTREE" test-o-sigint-trap.sh <<'EOF'
+test_case "oscar sigint trap"
+caught=0
+trap 'caught=1' INT
+kill -INT "$$"
+assert_equals "1" "$caught" "suite INT trap did not run"
+test_pass
+test_summary
+EOF
 mkdir -p "$XTREE/live"
 
 # Run with no inherited instrumentation, so an outer report cannot leak in.
@@ -346,6 +362,7 @@ cases = [
     ("ign-pg", "unit/test-h-ignore-term.sh", "hotel ignores term", "pg", True),
     ("spawn-pid", "unit/test-j-term-spawns.sh", "juliet term spawns sleeper", "pid", False),
     ("setsid-pid", "unit/test-k-setsid.sh", "kilo setsid sleeper", "pid", True),
+    ("late-setsid", "unit/test-n-late-setsid.sh", "november late setsid", "pid", False),
 ]
 for tag, suite, expected_case, mode, wait_pid_before_sig in cases:
     report, ready, pidfile = (os.path.join(tmp, f"{tag}.{ext}") for ext in ("jsonl", "ready", "pid"))
@@ -482,43 +499,53 @@ test_case "a suite reading from a controlling terminal does not stop on SIGTTIN"
 if clean python3 - "$XTREE/run-all-tests.sh" <<'PY'
 import fcntl, os, pty, select, subprocess, sys, termios, time
 runner = sys.argv[1]
-master, slave = pty.openpty()
-def set_ctty():
-    os.setsid()
-    fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
-proc = subprocess.Popen(
-    ["bash", runner, "--suite=unit/test-m-tty-read.sh"],
-    stdin=slave, stdout=slave, stderr=slave, preexec_fn=set_ctty, close_fds=True,
-)
-os.close(slave)
-try:
-    time.sleep(0.2)
-    os.write(master, b"hello-tty\n")
-    out = bytearray()
-    deadline = time.monotonic() + 10
-    while time.monotonic() < deadline:
-        r, _, _ = select.select([master], [], [], 0.1)
-        if r:
-            try:
-                chunk = os.read(master, 4096)
-                if not chunk:
+for cmd in (["bash", runner, "--suite=unit/test-m-tty-read.sh"],
+            ["bash", "-m", runner, "--suite=unit/test-m-tty-read.sh"]):
+    master, slave = pty.openpty()
+    def set_ctty(s=slave):
+        os.setsid()
+        fcntl.ioctl(s, termios.TIOCSCTTY, 0)
+    proc = subprocess.Popen(
+        cmd, stdin=slave, stdout=slave, stderr=slave, preexec_fn=set_ctty, close_fds=True,
+    )
+    os.close(slave)
+    try:
+        time.sleep(0.2)
+        os.write(master, b"hello-tty\n")
+        out = bytearray()
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            r, _, _ = select.select([master], [], [], 0.1)
+            if r:
+                try:
+                    chunk = os.read(master, 4096)
+                    if not chunk:
+                        break
+                    out.extend(chunk)
+                except OSError:
                     break
-                out.extend(chunk)
-            except OSError:
+            if proc.poll() is not None and not r:
                 break
-        if proc.poll() is not None and not r:
-            break
-    rc = proc.wait(timeout=2)
-finally:
-    os.close(master)
-    if proc.poll() is None:
-        proc.kill()
-assert rc == 0, (rc, out.decode("utf-8", errors="replace")[-300:])
+        rc = proc.wait(timeout=2)
+    finally:
+        os.close(master)
+        if proc.poll() is None:
+            proc.kill()
+    assert rc == 0, (cmd, rc, out.decode("utf-8", errors="replace")[-300:])
 PY
 then
     test_pass
 else
     test_fail "suite reading from controlling terminal failed or stopped on SIGTTIN"
+fi
+
+test_case "suites retain SIGINT handling inside the runner"
+int_rc=0
+clean bash "$XTREE/run-all-tests.sh" --suite=unit/test-o-sigint-trap.sh >/dev/null 2>&1 || int_rc=$?
+if [[ "$int_rc" -eq 0 ]]; then
+    test_pass
+else
+    test_fail "suite SIGINT trap failed (rc=$int_rc)"
 fi
 
 test_case "run-ci-step timeout still yields an interruption record"
