@@ -111,8 +111,8 @@ def _set_import_paths(primary_dir):
     """Expose primary_dir and the invocation cwd while dropping the helper dir."""
     cwd = os.getcwd()
     sys.path[0] = primary_dir
-    if cwd and cwd not in sys.path:
-        sys.path.insert(1, cwd)
+    if cwd and cwd != primary_dir:
+        sys.path[:] = [sys.path[0], cwd] + [p for p in sys.path[1:] if p != cwd]
 
 
 def _load_module(test_file):

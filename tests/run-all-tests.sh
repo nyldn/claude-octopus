@@ -159,13 +159,13 @@ scan_suite_procs() {
                 if (t_arr[i] != "") is_tracked[t_arr[i]] = 1
             }
         }
-        function is_desc(p, match_pgid,    cur, hops) {
+        function is_desc(p, match_pgid,    cur) {
+            ++gen
             cur = p
-            hops = 0
-            while (cur != "" && cur != "0" && hops < 128) {
+            while (cur != "" && cur != "0" && seen[cur] != gen) {
+                seen[cur] = gen
                 if (cur == root || (cur in is_tracked) || (match_pgid && pgid[cur] == root)) return 1
                 cur = ppid[cur]
-                hops++
             }
             return 0
         }
@@ -202,11 +202,13 @@ kill_pgid_siblings() {
         [[ -z "$int_file" || ! -e "$int_file" ]] || return 0
         killed=false
         for pid in $(ps -ax -o pid=,pgid=,ppid=,stat= 2>/dev/null | awk -v root="$pgid" '
-            function is_desc(p,    cur, hops) {
-                cur = p; hops = 0
-                while (cur != "" && cur != "0" && hops < 128) {
+            function is_desc(p,    cur) {
+                ++gen
+                cur = p
+                while (cur != "" && cur != "0" && seen[cur] != gen) {
+                    seen[cur] = gen
                     if (cur == root || pgid[cur] == root) return 1
-                    cur = ppid[cur]; hops++
+                    cur = ppid[cur]
                 }
                 return 0
             }
@@ -253,11 +255,13 @@ while :; do
     [[ -z "$int_file" || ! -e "$int_file" ]] || break
     killed=false
     for pid in $(ps -ax -o pid=,pgid=,ppid=,stat= 2>/dev/null | awk -v root="$$" -v own="$own_pgid" '\''
-        function is_desc(p,    cur, hops) {
-            cur = p; hops = 0
-            while (cur != "" && cur != "0" && hops < 128) {
+        function is_desc(p,    cur) {
+            ++gen
+            cur = p
+            while (cur != "" && cur != "0" && seen[cur] != gen) {
+                seen[cur] = gen
                 if (cur == root || (own == 1 && pgid[cur] == root)) return 1
-                cur = ppid[cur]; hops++
+                cur = ppid[cur]
             }
             return 0
         }
