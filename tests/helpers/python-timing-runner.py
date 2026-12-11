@@ -108,11 +108,16 @@ class TimingTestRunner(unittest.TextTestRunner):
 
 
 def _set_import_paths(primary_dir):
-    """Expose primary_dir and the invocation cwd while dropping the helper dir."""
+    """Expose primary_dir and the invocation cwd without overwriting PYTHONPATH."""
+    helper_dir = os.path.dirname(os.path.abspath(__file__))
     cwd = os.getcwd()
-    sys.path[0] = primary_dir
+    rest = list(sys.path)
+    if not getattr(sys.flags, "safe_path", False) and rest and os.path.abspath(rest[0]) == helper_dir:
+        rest.pop(0)
+    prefix = [primary_dir]
     if cwd and cwd != primary_dir:
-        sys.path[:] = [sys.path[0], cwd] + [p for p in sys.path[1:] if p != cwd]
+        prefix.append(cwd)
+    sys.path[:] = prefix + [p for p in rest if p not in prefix]
 
 
 def _load_module(test_file):

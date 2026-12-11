@@ -780,9 +780,10 @@ class Pkg(unittest.TestCase):
     def test_value(self):
         self.assertEqual(support.VALUE, 7)
 EOF
-mkdir -p "$PY_DIR/nested" "$PY_DIR/other"
+mkdir -p "$PY_DIR/nested" "$PY_DIR/other" "$PY_DIR/deps"
 echo 'ROOT_TOKEN = 42' > "$PY_DIR/root_helper.py"
 echo 'ROOT_TOKEN = 999' > "$PY_DIR/other/root_helper.py"
+echo 'DEP_TOKEN = 13' > "$PY_DIR/deps/dep_helper.py"
 cat > "$PY_DIR/nested/test_from_cwd.py" <<'EOF'
 import unittest
 import root_helper
@@ -790,6 +791,15 @@ import root_helper
 class FromCwd(unittest.TestCase):
     def test_root_import(self):
         self.assertEqual(root_helper.ROOT_TOKEN, 42)
+EOF
+cat > "$PY_DIR/nested/test_safepath.py" <<'EOF'
+import unittest
+import dep_helper
+import root_helper
+
+class SafePath(unittest.TestCase):
+    def test_dep_and_cwd_imports(self):
+        self.assertEqual((dep_helper.DEP_TOKEN, root_helper.ROOT_TOKEN), (13, 42))
 EOF
 
 test_case "python-timing-runner keeps unittest exit codes and writes timing"
@@ -856,26 +866,31 @@ else
 fi
 
 test_case "python-timing-runner supports package-relative imports and cwd modules"
-pkg_rc=0; cwd_rc=0; pp_rc=0
+pkg_rc=0; cwd_rc=0; pp_rc=0; sp_rc=0
 clean env "OCTO_CASE_TIMING_FILE=$PY_DIR/pkg.jsonl" \
     python3 "$PY_RUNNER" "$PY_DIR/pkg/test_pkg.py" >/dev/null 2>&1 || pkg_rc=$?
 (cd "$PY_DIR" && clean env -u PYTHONPATH "OCTO_CASE_TIMING_FILE=$PY_DIR/cwd.jsonl" \
     python3 "$PY_RUNNER" "nested/test_from_cwd.py" >/dev/null 2>&1) || cwd_rc=$?
 (cd "$PY_DIR" && clean env "PYTHONPATH=$PY_DIR/other:$PY_DIR" "OCTO_CASE_TIMING_FILE=$PY_DIR/pp.jsonl" \
     python3 "$PY_RUNNER" "nested/test_from_cwd.py" >/dev/null 2>&1) || pp_rc=$?
-if [[ "$pkg_rc" -eq 0 && "$cwd_rc" -eq 0 && "$pp_rc" -eq 0 ]] && python3 - "$PY_DIR/pkg.jsonl" "$PY_DIR/cwd.jsonl" "$PY_DIR/pp.jsonl" <<'PY'
+(cd "$PY_DIR" && clean env "PYTHONSAFEPATH=1" "PYTHONPATH=$PY_DIR/deps:$PY_DIR" "OCTO_CASE_TIMING_FILE=$PY_DIR/sp.jsonl" \
+    python3 "$PY_RUNNER" "nested/test_safepath.py" >/dev/null 2>&1) || sp_rc=$?
+if [[ "$pkg_rc" -eq 0 && "$cwd_rc" -eq 0 && "$pp_rc" -eq 0 && "$sp_rc" -eq 0 ]] &&
+   python3 - "$PY_DIR/pkg.jsonl" "$PY_DIR/cwd.jsonl" "$PY_DIR/pp.jsonl" "$PY_DIR/sp.jsonl" <<'PY'
 import json, sys
 rows1 = [json.loads(line) for line in open(sys.argv[1])]
 rows2 = [json.loads(line) for line in open(sys.argv[2])]
 rows3 = [json.loads(line) for line in open(sys.argv[3])]
+rows4 = [json.loads(line) for line in open(sys.argv[4])]
 assert [(r["case_name"], r["status"]) for r in rows1] == [("pkg.test_pkg.Pkg.test_value", "pass")], rows1
 assert [(r["case_name"], r["status"]) for r in rows2] == [("test_from_cwd.FromCwd.test_root_import", "pass")], rows2
 assert [(r["case_name"], r["status"]) for r in rows3] == [("test_from_cwd.FromCwd.test_root_import", "pass")], rows3
+assert [(r["case_name"], r["status"]) for r in rows4] == [("test_safepath.SafePath.test_dep_and_cwd_imports", "pass")], rows4
 PY
 then
     test_pass
 else
-    test_fail "package/cwd test pkg_rc=$pkg_rc cwd_rc=$cwd_rc pp_rc=$pp_rc"
+    test_fail "package/cwd/safepath test pkg_rc=$pkg_rc cwd_rc=$cwd_rc pp_rc=$pp_rc sp_rc=$sp_rc"
 fi
 
 test_case "unknown flags and missing report paths fail closed"
