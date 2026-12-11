@@ -9,13 +9,19 @@ split_holdout_scenarios() {
     local run_dir="$2"
     local holdout_ratio="${3:-$OCTOPUS_FACTORY_HOLDOUT_RATIO}"
 
-    if [[ ! -f "$scenarios_file" ]]; then
-        log ERROR "Scenarios file not found: $scenarios_file"
+    local all_scenarios
+    if [[ $# -ge 4 ]]; then
+        # Partition the generator's output after verifying it was saved unchanged.
+        all_scenarios="$4"
+        if [[ ! -f "$scenarios_file" ]] ||
+           ! cmp -s -- "$scenarios_file" <(printf '%s\n' "$all_scenarios"); then
+            log ERROR "Saved Factory scenarios are missing or changed: $scenarios_file"
+            return 1
+        fi
+    elif [[ ! -f "$scenarios_file" ]] || ! all_scenarios=$(<"$scenarios_file"); then
+        log ERROR "Could not read Factory scenarios: $scenarios_file"
         return 1
     fi
-
-    local all_scenarios
-    all_scenarios=$(<"$scenarios_file")
 
     # Extract individual scenarios (split on "### Scenario")
     local scenario_blocks=()
@@ -231,18 +237,20 @@ After all scenarios, output:
     # Mandatory holdout evidence must never be summarized or truncated to fit.
     local eval_result="" evaluator
     for evaluator in agy codex claude; do
-        if eval_result=$(OCTOPUS_OVERSIZE_STRATEGY=fail run_agent_sync "$evaluator" "$holdout_prompt" "${TIMEOUT:-300}" "qa-reviewer" "factory" 2>/dev/null) && [[ "$eval_result" == *[![:space:]]* ]]; then
+        eval_result=$(OCTOPUS_OVERSIZE_STRATEGY=fail run_agent_sync \
+            "$evaluator" "$holdout_prompt" "${TIMEOUT:-300}" "qa-reviewer" "factory" 2>/dev/null) ||
+            eval_result=""
+        if [[ ! -f "$holdout_file" ]] || ! cmp -s -- "$holdout_file" <(printf '%s' "$holdout_content"); then
+            log ERROR "Factory holdout scenarios changed during evaluation: $holdout_file"
+            return 1
+        fi
+        if [[ "$eval_result" == *[![:space:]]* ]]; then
             break
         fi
         eval_result=""
     done
     if [[ -z "$eval_result" ]]; then
         log ERROR "Holdout evaluation failed from all providers"
-        return 1
-    fi
-
-    if [[ ! -f "$holdout_file" ]] || ! cmp -s -- "$holdout_file" <(printf '%s' "$holdout_content"); then
-        log ERROR "Factory holdout scenarios changed during evaluation: $holdout_file"
         return 1
     fi
 
@@ -270,6 +278,10 @@ After all scenarios, output:
         log ERROR "Holdout evaluation contains an invalid explicit score"
         return 1
     }
+    if [[ -n "$holdout_score" ]] && ! awk -v score="$holdout_score" 'BEGIN { exit !(score >= 0 && score <= 1) }'; then
+        log ERROR "Holdout evaluation score is outside the 0 to 1 range"
+        return 1
+    fi
 
     # Validate every declared verdict even when a numeric summary is present.
     # A summary alone cannot establish coverage of a multi-scenario holdout.
@@ -288,13 +300,13 @@ After all scenarios, output:
         }
         END {
             if (invalid) exit 1
-            if (total) printf "%.2f\n", points / total
+            if (total) printf "%.15g\n", points / total
         }') || {
         log ERROR "Holdout evaluation contains an invalid verdict"
         return 1
     }
-    # Declared verdicts must cover the holdout and agree with any summary.
-    # Allow one percentage point for the evaluator/average rounding boundary.
+    # The verdicts determine the score. Allow one percentage point of
+    # rounding in the evaluator's summary when checking it for consistency.
     if [[ -n "$verdict_score" ]]; then
         if ! _factory_validate_verdict_coverage "$holdout_content" "$eval_result"; then
             log ERROR "Holdout verdict coverage is incomplete or ambiguous"
@@ -305,21 +317,13 @@ After all scenarios, output:
             log ERROR "Holdout summary score contradicts scenario verdicts"
             return 1
         fi
-    fi
-    if [[ -z "$verdict_score" && "$holdout_count" -gt 1 ]]; then
+        holdout_score="$verdict_score"
+    elif [[ "$holdout_count" -gt 1 ]]; then
         log ERROR "Multiple holdout scenarios require one verdict per scenario"
         return 1
     fi
     if [[ -z "$holdout_score" ]]; then
-        if [[ -z "$verdict_score" ]]; then
-            log ERROR "Holdout evaluation contains no score or verdicts"
-            return 1
-        fi
-        holdout_score="$verdict_score"
-    fi
-
-    if ! awk -v score="$holdout_score" 'BEGIN { exit !(score >= 0 && score <= 1) }'; then
-        log ERROR "Holdout evaluation score is outside the 0 to 1 range"
+        log ERROR "Holdout evaluation contains no score or verdicts"
         return 1
     fi
 
@@ -346,9 +350,23 @@ factory_run() {
         return 1
     fi
 
-    # ── Pre-flight: Specification Maturity Assessment (E27) ──────────────
+    # Allocate an exclusive directory so runs started together keep separate evidence.
+    local run_id run_dir timestamp project_dir
+    if ! project_dir=$(pwd -P) ||
+       ! timestamp=$(date +%Y%m%d-%H%M%S) ||
+       ! mkdir -p .octo/factory ||
+       ! run_dir=$(mktemp -d ".octo/factory/factory-$timestamp.XXXXXXXX"); then
+        log ERROR "Could not create Factory run directory under .octo/factory"
+        return 1
+    fi
+    run_id="${run_dir##*/}"
+
+    # Assess the saved copy so an edit to the original cannot invalidate admission.
+    local archived_spec="$run_dir/spec.md"
+    _factory_archive_spec "$spec_path" "$archived_spec" || return 1
+
     local maturity_result maturity_level maturity_sections maturity_json
-    maturity_result=$(assess_spec_maturity "$spec_path")
+    maturity_result=$(assess_spec_maturity "$archived_spec") || return 1
     maturity_level="${maturity_result%%|*}"
     local _mr_rest="${maturity_result#*|}"; maturity_sections="${_mr_rest%%|*}"
     local _mr_rest2="${maturity_result#*|}"; maturity_json="${_mr_rest2#*|}"
@@ -363,17 +381,6 @@ factory_run() {
     if [[ "$maturity_level" == "Draft" ]]; then
         log WARN "Spec maturity is Draft ($maturity_sections/6 sections) — results may be limited"
     fi
-
-    # Allocate an exclusive directory so runs started together keep separate evidence.
-    local run_id run_dir timestamp project_dir
-    if ! project_dir=$(pwd -P) ||
-       ! timestamp=$(date +%Y%m%d-%H%M%S) ||
-       ! mkdir -p .octo/factory ||
-       ! run_dir=$(mktemp -d ".octo/factory/factory-$timestamp.XXXXXXXX"); then
-        log ERROR "Could not create Factory run directory under .octo/factory"
-        return 1
-    fi
-    run_id="${run_dir##*/}"
 
     echo ""
     echo -e "${MAGENTA}${_BOX_TOP}${NC}"
@@ -391,7 +398,7 @@ factory_run() {
     # ── Phase 1: Parse spec ──────────────────────────────────────────────
     echo -e "${YELLOW}[1/7]${NC} Parsing factory spec..."
     local satisfaction_target
-    if ! satisfaction_target=$(parse_factory_spec "$spec_path" "$run_dir" "$maturity_json" "$holdout_ratio" "$max_retries"); then
+    if ! satisfaction_target=$(parse_factory_spec "$spec_path" "$run_dir" "$maturity_json" "$holdout_ratio" "$max_retries" --use-saved-spec); then
         log ERROR "Failed to parse factory spec"
         return 1
     fi
@@ -401,7 +408,6 @@ factory_run() {
     fi
     echo -e "${GREEN}  ✓${NC} Satisfaction target: $satisfaction_target"
 
-    local archived_spec="$run_dir/spec.md"
     local spec_content
     # Keep trailing newlines in the snapshot used to validate retries.
     if [[ ! -f "$archived_spec" ]] || ! spec_content=$(cat -- "$archived_spec" && printf '.'); then
@@ -458,13 +464,13 @@ factory_run() {
         return 1
     fi
     local scenario_count
-    scenario_count=$(grep -c '### Scenario' "$run_dir/scenarios-all.md") || scenario_count=0
+    scenario_count=$(printf '%s\n' "$scenarios" | grep -c '### Scenario') || scenario_count=0
     echo -e "${GREEN}  ✓${NC} Generated $scenario_count scenarios"
 
     # ── Phase 3: Split holdout ───────────────────────────────────────────
     echo ""
     echo -e "${YELLOW}[3/7]${NC} Splitting holdout scenarios (${holdout_ratio})..."
-    split_holdout_scenarios "$run_dir/scenarios-all.md" "$run_dir" "$holdout_ratio" || return $?
+    split_holdout_scenarios "$run_dir/scenarios-all.md" "$run_dir" "$holdout_ratio" "$scenarios" || return $?
     local visible_count holdout_count
     visible_count=$(grep -c '### Scenario' "$run_dir/scenarios-visible.md" 2>/dev/null) || visible_count=0
     holdout_count=$(grep -c '### Scenario' "$run_dir/scenarios-holdout.md" 2>/dev/null) || holdout_count=0

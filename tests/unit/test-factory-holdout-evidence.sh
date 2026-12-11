@@ -5,6 +5,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 source "$SCRIPT_DIR/../helpers/test-framework.sh"
 source "$PROJECT_ROOT/scripts/lib/factory.sh"
+source "$PROJECT_ROOT/scripts/lib/factory-spec.sh"
 test_suite "Factory holdout evidence"
 
 log() { printf '%s\n' "$*" >&2; }
@@ -68,6 +69,40 @@ else
     test_fail 'holdout accepted verdicts for scenarios outside the evaluation prompt'
 fi
 
+for primary_result in failure blank unchanged-failure; do
+    test_case "holdout checks its saved scenarios before fallback after $primary_result"
+    if (
+        case_dir="$TEST_TMP_DIR/holdout-fallback-snapshot-$primary_result"
+        mkdir -p "$case_dir"
+        printf '### Scenario 1: original\nCheck the original input.\n' > "$case_dir/scenarios-holdout.md"
+        run_agent_sync() {
+            printf '%s\n' "$1" >> "$case_dir/evaluators"
+            if [[ "$1" != agy ]]; then
+                printf 'Score: 1\n'
+                return 0
+            fi
+            if [[ "$primary_result" != unchanged-failure ]]; then
+                printf '\n' >> "$case_dir/scenarios-holdout.md" || return 1
+            fi
+            [[ "$primary_result" == blank ]]
+        }
+        rc=0
+        result=$(run_holdout_tests "$case_dir" 2> "$case_dir/errors") || rc=$?
+        if [[ "$primary_result" == unchanged-failure ]]; then
+            [[ "$rc" == 0 && "$result" == 1 && -s "$case_dir/holdout-results.md" &&
+               "$(<"$case_dir/evaluators")" == $'agy\ncodex' ]]
+        else
+            [[ "$rc" == 1 && -z "$result" && ! -e "$case_dir/holdout-results.md" &&
+               "$(<"$case_dir/evaluators")" == agy ]] &&
+                grep -Fq 'Factory holdout scenarios changed during evaluation' "$case_dir/errors"
+        fi
+    ); then
+        test_pass
+    else
+        test_fail "holdout used fallback or published a score after the saved scenarios changed"
+    fi
+done
+
 test_case "holdout verdict coverage works without reopening a process-substitution path"
 if (
     case_dir="$TEST_TMP_DIR/portable-verdict-coverage"
@@ -83,7 +118,7 @@ if (
     run_agent_sync() {
         printf '### Scenario 3: first\n**Verdict:** PASS\n### Scenario 8: second\n**Verdict:** FAIL\nScore: 0.50\n'
     }
-    result=$(run_holdout_tests "$case_dir") && [[ "$result" == 0.50 ]]
+    result=$(run_holdout_tests "$case_dir") && [[ "$result" == 0.5 ]]
 ); then
     test_pass
 else
@@ -118,7 +153,7 @@ case_dir="$TEST_TMP_DIR/valid"
 mkdir -p "$case_dir"
 printf '### Scenario 1: first\nGiven first input\n### Scenario 2: second\nGiven second input\n' > "$case_dir/scenarios-all.md"
 split_holdout_scenarios "$case_dir/scenarios-all.md" "$case_dir" 0.20
-if result=$(run_holdout_tests "$case_dir") && [[ "$result" == 1.00 ]] &&
+if result=$(run_holdout_tests "$case_dir") && [[ "$result" == 1 ]] &&
    [[ -s "$case_dir/holdout-results.md" && -e "$case_dir/provider-called" ]]; then
     test_pass
 else
@@ -136,7 +171,7 @@ Given empty input, show "No structured scenarios to holdout".
 CASES
 split_holdout_scenarios "$case_dir/scenarios-all.md" "$case_dir" 0.20
 if result=$(run_holdout_tests "$case_dir" 2> "$case_dir/errors") &&
-   [[ "$result" == 1.00 && -s "$case_dir/holdout-results.md" && -e "$case_dir/provider-called" ]]; then
+   [[ "$result" == 1 && -s "$case_dir/holdout-results.md" && -e "$case_dir/provider-called" ]]; then
     test_pass
 else
     cat "$case_dir/errors" >&2
@@ -186,7 +221,7 @@ for pipeline_case in single unstructured malformed-heading shallow-heading-no-id
         OCTOPUS_FACTORY_HOLDOUT_RATIO=0.20
         OCTOPUS_FACTORY_MAX_RETRIES=1
         assess_spec_maturity() { echo 'Mature|6|{}'; }
-        parse_factory_spec() { cp -- "$1" "$2/spec.md" && echo 0.90; }
+        parse_factory_spec() { echo 0.90; }
         score_nlspec_quality() { echo '100|PASS'; }
         generate_factory_scenarios() {
             if [[ "$pipeline_case" == unstructured ]]; then
@@ -385,13 +420,13 @@ for evaluation in verdicts rounded-score partial-verdict integer-zero integer-on
                 prompt-score) printf '%s\n' '- Score: 0.75 (PASS=1.0, PARTIAL=0.5, FAIL=0.0, averaged)' ;;
             esac
         }
-        case "$evaluation" in verdicts|partial-verdict) expected=0.50 ;; rounded-score) expected=0.504 ;; integer-zero) expected=0 ;; integer-one) expected=1 ;; markdown-score|prompt-score) expected=0.75 ;; esac
+        case "$evaluation" in verdicts|partial-verdict|rounded-score) expected=0.5 ;; integer-zero) expected=0 ;; integer-one) expected=1 ;; markdown-score|prompt-score) expected=0.75 ;; esac
         [[ "$evaluation" != verdicts && "$evaluation" != rounded-score ]] || printf '### Scenario 2: second\nGiven second input\n' >> "$case_dir/scenarios-holdout.md"
         result=$(run_holdout_tests "$case_dir") && [[ "$result" == "$expected" ]]
     ); then test_pass; else test_fail "valid $evaluation was rejected or used the wrong score"; fi
 done
 
-for consumer_case in integer-zero markdown-zero verdict-zero negated-verdict ambiguous-verdict mixed-negated mixed-ambiguous contradictory-score scored-incomplete-verdict incomplete-verdict duplicate-verdict wrong-verdict complete-verdict duplicate-score malformed-first-score signed-zero retry-score score-write-failure report-write-failure report-state-failure report-session-missing report-session-empty \
+for consumer_case in integer-zero markdown-zero verdict-zero negated-verdict ambiguous-verdict mixed-negated mixed-ambiguous contradictory-score scored-incomplete-verdict incomplete-verdict duplicate-verdict wrong-verdict complete-verdict rounded-verdict precise-verdict out-of-range-verdict duplicate-score malformed-first-score signed-zero retry-score score-write-failure report-write-failure report-state-failure report-session-missing report-session-empty \
                      report-session-mismatched report-success; do
     test_case "factory passes validated $consumer_case to the real satisfaction consumer"
     if (
@@ -404,12 +439,15 @@ for consumer_case in integer-zero markdown-zero verdict-zero negated-verdict amb
         OCTOPUS_FACTORY_HOLDOUT_RATIO=0.20 OCTOPUS_FACTORY_MAX_RETRIES=1
         assess_spec_maturity() { echo 'Mature|6|{}'; }
         parse_factory_spec() {
-            cp -- "$1" "$2/spec.md" || return 1
             if [[ "$consumer_case" == report-* ]]; then
                 jq -n --arg run_id "${2##*/}" \
                     '{$run_id, status:"initialized", started_at:"2026-01-01T00:00:00Z"}' > "$2/session.json"
             fi
-            echo 0.85
+            if [[ "$consumer_case" == rounded-verdict ]]; then
+                echo 1
+            else
+                echo 0.85
+            fi
         }
         score_nlspec_quality() { echo '100|PASS'; }
         generate_factory_scenarios() {
@@ -456,6 +494,9 @@ for consumer_case in integer-zero markdown-zero verdict-zero negated-verdict amb
                     scored-incomplete-verdict) printf '### Scenario 3: check\n**Verdict:** PASS\nScore: 1.00\n' ;;
                     incomplete-verdict) printf '### Scenario 3: check\n**Verdict:** PASS\n' ;;
                     complete-verdict) printf '### Scenario 3: check\n**Verdict:** PASS\n### Scenario 8: check\n**Verdict:** PASS\n' ;;
+                    rounded-verdict) printf '### Scenario 3: check\n**Verdict:** PASS\n### Scenario 8: check\n**Verdict:** PASS\nScore: 0.99\n' ;;
+                    precise-verdict) printf '### Scenario 2: check\n**Verdict:** PASS\n### Scenario 5: check\n**Verdict:** FAIL\n### Scenario 8: check\n**Verdict:** FAIL\nScore: 0.33\n' ;;
+                    out-of-range-verdict) printf '### Scenario 3: check\n**Verdict:** PASS\n### Scenario 8: check\n**Verdict:** PASS\nScore: 1.01\n' ;;
                     duplicate-verdict) printf '### Scenario 3: check\n**Verdict:** PASS\n### Scenario 3: check\n**Verdict:** PASS\n' ;;
                     wrong-verdict) printf '### Scenario 3: check\n**Verdict:** PASS\n### Scenario 9: check\n**Verdict:** PASS\n' ;;
                     duplicate-score) printf 'Score: 0.00\nScore: 1.00\n' ;;
@@ -468,10 +509,12 @@ for consumer_case in integer-zero markdown-zero verdict-zero negated-verdict amb
         }
         retries=0
         [[ "$consumer_case" != retry-score ]] || retries=1
+        ratio=0.20
+        [[ "$consumer_case" != precise-verdict ]] || ratio=0.30
         rc=0
-        factory_run spec.md 0.20 "$retries" true > output 2>&1 || rc=$?
+        factory_run spec.md "$ratio" "$retries" true > output 2>&1 || rc=$?
         scores=$(find .octo/factory -name satisfaction-scores.json -type f)
-        if [[ "$consumer_case" == negated-verdict || "$consumer_case" == ambiguous-verdict || "$consumer_case" == mixed-negated || "$consumer_case" == mixed-ambiguous || "$consumer_case" == contradictory-score || "$consumer_case" == scored-incomplete-verdict || "$consumer_case" == incomplete-verdict || "$consumer_case" == duplicate-verdict || "$consumer_case" == wrong-verdict || "$consumer_case" == duplicate-score || "$consumer_case" == malformed-first-score ]]; then
+        if [[ "$consumer_case" == negated-verdict || "$consumer_case" == ambiguous-verdict || "$consumer_case" == mixed-negated || "$consumer_case" == mixed-ambiguous || "$consumer_case" == contradictory-score || "$consumer_case" == scored-incomplete-verdict || "$consumer_case" == incomplete-verdict || "$consumer_case" == duplicate-verdict || "$consumer_case" == wrong-verdict || "$consumer_case" == out-of-range-verdict || "$consumer_case" == duplicate-score || "$consumer_case" == malformed-first-score ]]; then
             [[ "$rc" != 0 && ! -e reported && ! -e scoring-calls && -z "$scores" ]]
         elif [[ "$consumer_case" == report-* ]]; then
             run_dir=${scores%/*}
@@ -504,12 +547,14 @@ for consumer_case in integer-zero markdown-zero verdict-zero negated-verdict amb
         else
             [[ -n "$scores" && -e reported ]] &&
             python3 - "$scores" "$consumer_case" "$rc" <<'PYCONSUMER'
-import json, sys
+import json, math, sys
 score = json.load(open(sys.argv[1]))
-retry = sys.argv[2] == "retry-score"
-perfect = retry or sys.argv[2] == "complete-verdict"
-assert score["holdout_pass_rate"] == (1 if perfect else 0), score
-assert score["verdict"] == ("PASS" if perfect else "FAIL"), score
+case = sys.argv[2]
+retry = case == "retry-score"
+perfect = retry or case in {"complete-verdict", "rounded-verdict"}
+expected_rate = 1 if perfect else (1 / 3 if case == "precise-verdict" else 0)
+assert math.isclose(score["holdout_pass_rate"], expected_rate), score
+assert score["verdict"] == ("PASS" if perfect else "WARN" if case == "precise-verdict" else "FAIL"), score
 assert int(sys.argv[3]) == 0, sys.argv[3]
 assert len(open("scoring-calls").readlines()) == (2 if retry else 1)
 PYCONSUMER
@@ -568,7 +613,7 @@ for production_case in dual-provider long-holdout score-only-multi-holdout overs
         _BOX_TOP='' _BOX_MID='' _BOX_BOT='' MAGENTA='' CYAN=''
         OCTOPUS_FACTORY_HOLDOUT_RATIO=0.20 OCTOPUS_FACTORY_MAX_RETRIES=0
         assess_spec_maturity() { echo 'Mature|6|{}'; }
-        parse_factory_spec() { cp -- "$1" "$2/spec.md" && echo 0.95; }
+        parse_factory_spec() { echo 0.95; }
         score_nlspec_quality() { echo '100|PASS'; }
         embrace_full_workflow() {
             echo called >> implementation-calls
@@ -827,6 +872,61 @@ if (
     result=$(generate_factory_scenarios "$case_dir/spec.md" "$case_dir" 2> "$case_dir/errors") || rc=$?
     [[ "$rc" == 1 && -z "$result" ]]
 ); then test_pass; else test_fail 'generator reported unsaved scenario evidence'; fi
+
+
+for scenario_archive in unchanged replaced missing; do
+    test_case "Factory splits only the scenarios saved by generation ($scenario_archive)"
+    if (
+        case_dir="$TEST_TMP_DIR/generated-scenarios-$scenario_archive"
+        mkdir -p "$case_dir" && cd "$case_dir" || exit 1
+        printf '## Purpose\nTest a saved scenario list.\n## Behaviors\nKeep the original test cases.\n' > spec.md
+        _BOX_TOP='' _BOX_MID='' _BOX_BOT='' MAGENTA='' CYAN=''
+        OCTOPUS_FACTORY_SATISFACTION_TARGET=0.90
+        assess_spec_maturity() { printf 'Mature|6|{}\n'; }
+        score_nlspec_quality() { printf '100|PASS\n'; }
+        log() {
+            printf '%s\n' "$*" >&2
+            if [[ "$*" == 'INFO Scenarios generated and saved to '* ]]; then
+                case "$scenario_archive" in
+                    replaced)
+                        printf '### Scenario 1: replacement\nCheck a different case.\n### Scenario 2: second\nKeep this case.\n' \
+                            > "$run_dir/scenarios-all.md"
+                        ;;
+                    missing) rm -- "$run_dir/scenarios-all.md" ;;
+                esac
+            fi
+        }
+        run_agent_sync() {
+            case "$1:$4" in
+                codex:qa-engineer)
+                    printf '### Scenario 1: original\nCheck the original case.\n### Scenario 2: second\nKeep this case.\n'
+                    ;;
+                *:qa-reviewer) printf 'Score: 1\n' ;;
+                *:evaluator) printf 'behavior_coverage: 1\nconstraint_adherence: 1\nquality: 1\n' ;;
+                *) return 42 ;;
+            esac
+        }
+        embrace_full_workflow() { printf '%s\n' "$1" > implementation-input; }
+        rc=0
+        factory_run spec.md 0.20 0 true > output 2>&1 || rc=$?
+        run_dirs=(.octo/factory/*)
+        saved_run="${run_dirs[0]}"
+        if [[ "$scenario_archive" == unchanged ]]; then
+            [[ "$rc" == 0 && -s "$saved_run/factory-report.md" ]] &&
+                grep -Fq '### Scenario 1: original' implementation-input || { cat output >&2; exit 1; }
+        else
+            [[ "$rc" == 1 && ! -e implementation-input &&
+               ! -e "$saved_run/scenarios-visible.md" && ! -e "$saved_run/scenarios-holdout.md" &&
+               ! -e "$saved_run/factory-report.md" ]] &&
+                jq -e '.status == "initialized"' "$saved_run/session.json" >/dev/null &&
+                grep -Fq 'Saved Factory scenarios are missing or changed' output || { cat output >&2; exit 1; }
+        fi
+    ); then
+        test_pass
+    else
+        test_fail 'Factory used an unverified scenario archive or rejected valid generation'
+    fi
+done
 
 
 for lost_spec in missing empty missing-on-retry missing-before-retry blank-before-retry changed-before-retry newline-before-retry; do
@@ -1091,6 +1191,50 @@ if (
         grep -F 'Could not create Factory run directory' output >/dev/null
 ); then test_pass; else test_fail "Factory continued to parsing after directory creation failed"; fi
 
+for saved_maturity in skeleton draft; do
+    test_case "Factory uses the saved specification for the maturity gate ($saved_maturity)"
+    if (
+        source "$PROJECT_ROOT/scripts/lib/factory-spec.sh"
+        mkdir -p "$TEST_TMP_DIR/maturity-$saved_maturity" &&
+            cd "$TEST_TMP_DIR/maturity-$saved_maturity" || exit 1
+        printf '## Purpose\nOriginal input.\n## Behaviors\nOriginal behavior.\n' > spec.md
+        printf '# Replacement specification\n' > replacement.md
+        if [[ "$saved_maturity" == draft ]]; then
+            printf '## Purpose\nSaved input.\n## Actors\nSaved actor.\n## Behaviors\nSaved behavior.\n' >> replacement.md
+        fi
+        _BOX_TOP='' _BOX_MID='' _BOX_BOT='' MAGENTA='' CYAN=''
+        OCTOPUS_FACTORY_SATISFACTION_TARGET=0.90
+        cp() {
+            if [[ "$#" == 3 && "$1" == -- && "$2" == spec.md && "$3" == .octo/factory/*/spec.md ]]; then
+                command mv -- replacement.md spec.md || return 1
+            fi
+            command cp "$@"
+        }
+        score_nlspec_quality() {
+            printf '%s\n' "$1" > scored-spec
+            return 1
+        }
+        rc=0
+        factory_run spec.md 0.20 0 true > output 2>&1 || rc=$?
+        [[ "$rc" == 1 ]] || exit 1
+        saved=(.octo/factory/*/spec.md)
+        cmp -s spec.md "${saved[0]}" || exit 1
+        if [[ "$saved_maturity" == skeleton ]]; then
+            grep -Fq 'Spec maturity too low: Skeleton' output &&
+                [[ ! -e scored-spec && ! -e "${saved[0]%/*}/session.json" ]]
+        else
+            [[ "$(cat scored-spec)" == "${saved[0]}" ]] &&
+                jq -e '.spec_path == "spec.md" and .maturity.level == "Draft"
+                       and .maturity.sections == 3 and .maturity.detail.actors == 1' \
+                    "${saved[0]%/*}/session.json" >/dev/null
+        fi
+    ); then
+        test_pass
+    else
+        test_fail "maturity gate or metadata used source bytes instead of the saved $saved_maturity specification"
+    fi
+done
+
 test_case "Factory keeps using the archived spec if the original changes during scoring"
 if (
     source "$PROJECT_ROOT/scripts/lib/factory-spec.sh"
@@ -1284,7 +1428,7 @@ for nqs_case in "${nqs_cases[@]}"; do
         }
         if [[ "$nqs_case" == evidence-failure ]]; then
             assess_spec_maturity() { echo 'Mature|6|{}'; }
-            parse_factory_spec() { cp -- "$1" "$2/spec.md" && mkdir "$2/nqs-scores.json" && echo '0.95'; }
+            parse_factory_spec() { mkdir "$2/nqs-scores.json" && echo '0.95'; }
             generate_factory_scenarios() { touch scenarios-started; return 1; }
             _BOX_TOP='' _BOX_MID='' _BOX_BOT='' MAGENTA='' CYAN=''
             rc=0
@@ -1352,7 +1496,7 @@ for approval_case in declined approved ci; do
         printf '# Fixture spec\n' > spec.md
         _BOX_TOP='' _BOX_BOT='' MAGENTA='' CYAN=''
         assess_spec_maturity() { printf '%s\n' 'Mature|6|{}'; }
-        parse_factory_spec() { cp -- "$1" "$2/spec.md" && printf '%s\n' 0.90; }
+        parse_factory_spec() { printf '%s\n' 0.90; }
         OCTOPUS_MODEL_READ_ONLY=false
         display_workflow_cost_estimate() {
             printf 'approval read-only=%s\n' "$OCTOPUS_MODEL_READ_ONLY" >> events

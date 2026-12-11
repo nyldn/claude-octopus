@@ -75,6 +75,23 @@ _factory_spec_dispatch_is_lossless() {
     [[ "$provider_spec" == "$spec_content" ]]
 }
 
+_factory_archive_spec() {
+    local spec_path="$1" archived_spec="$2"
+
+    # Refuse an occupied destination so cp cannot copy into another directory.
+    if [[ -e "$archived_spec" || -L "$archived_spec" ]] ||
+       ! cp -- "$spec_path" "$archived_spec"; then
+        log ERROR "Could not save Factory spec to $archived_spec"
+        return 1
+    fi
+
+    # Bash command substitution drops NUL bytes from an otherwise readable file.
+    if ! LC_ALL=C tr -d '\000' < "$archived_spec" | cmp -s -- "$archived_spec" -; then
+        log ERROR "Cannot validate Factory spec as text without NUL bytes: $archived_spec"
+        return 1
+    fi
+}
+
 parse_factory_spec() {
     local spec_path="$1"
     local run_dir="$2"
@@ -84,9 +101,10 @@ parse_factory_spec() {
     local maturity_json_in="${3:-}"
     local holdout_ratio="${4:-${OCTOPUS_FACTORY_HOLDOUT_RATIO:-0.20}}"
     local max_retries="${5:-${OCTOPUS_FACTORY_MAX_RETRIES:-1}}"
+    local archive_ready="${6:-}"
     [[ -n "$maturity_json_in" ]] || maturity_json_in='{}'
 
-    if [[ ! -f "$spec_path" ]]; then
+    if [[ "$archive_ready" != --use-saved-spec && ! -f "$spec_path" ]]; then
         log ERROR "Factory spec not found: $spec_path"
         return 1
     fi
@@ -108,23 +126,16 @@ parse_factory_spec() {
         return 1
     fi
 
-    # The run directory is private and newly allocated. Refuse an occupied
-    # destination so cp cannot put the archived spec inside another directory.
     local archived_spec="$run_dir/spec.md"
-    if [[ -e "$archived_spec" || -L "$archived_spec" ]] ||
-       ! cp -- "$spec_path" "$archived_spec"; then
-        log ERROR "Could not save Factory spec to $archived_spec"
-        return 1
-    fi
-
-    # Bash command substitution drops NUL bytes from an otherwise readable file.
-    if ! LC_ALL=C tr -d '\000' < "$archived_spec" | cmp -s -- "$archived_spec" -; then
-        log ERROR "Cannot validate Factory spec as text without NUL bytes: $archived_spec"
+    if [[ "$archive_ready" != --use-saved-spec ]] &&
+       ! _factory_archive_spec "$spec_path" "$archived_spec"; then
         return 1
     fi
 
     local spec_content
-    spec_content=$(<"$archived_spec") || return 1
+    if [[ ! -f "$archived_spec" ]] || ! spec_content=$(<"$archived_spec"); then
+        return 1
+    fi
     if ! _factory_spec_dispatch_is_lossless "$spec_content"; then
         log ERROR "Cannot run Factory with reserved dispatch markers in the saved specification"
         return 1
@@ -499,9 +510,12 @@ justification: <2-3 sentences>"
 
     local scoring_result="" evaluator
     for evaluator in claude-sonnet claude; do
-        if scoring_result=$(OCTOPUS_OVERSIZE_STRATEGY=fail run_agent_sync "$evaluator" "$scoring_prompt" 120 "evaluator" "factory" 2>/dev/null) &&
-           [[ "$scoring_result" == *[![:space:]]* ]]; then
-            break
+        if scoring_result=$(OCTOPUS_OVERSIZE_STRATEGY=fail run_agent_sync \
+                "$evaluator" "$scoring_prompt" 120 "evaluator" "factory" "" require-complete 2>/dev/null); then
+            [[ "$scoring_result" != *[![:space:]]* ]] || break
+        elif [[ "$?" -eq 65 ]]; then
+            log ERROR "Satisfaction evaluation output was truncated"
+            return 1
         fi
         scoring_result=""
     done
