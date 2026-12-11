@@ -1495,6 +1495,7 @@ run_agent_sync() {
     local role="${4:-}"   # Optional role override
     local phase="${5:-}"  # Optional phase context
     local response_file="${6:-}" # Optional completed answer destination
+    local output_policy="${7:-}" # require-complete reserves status 65 for a capped response
 
     local _timeout_override
     if _timeout_override="$(octopus_sync_timeout_override "$timeout_secs" "$phase")"; then
@@ -1614,6 +1615,7 @@ ${provider_ctx}"
         run_contract_transition "$_sync_seat_id" failed \
             "reason=$budget_reason" >/dev/null 2>&1 || true
         type write_agent_status >/dev/null 2>&1 && write_agent_status "$agent_type" "failed" "$tokens_in" 0 "$budget_reason" 0 "" "$role" "$_sync_seat_id" failed none || true
+        [[ "$output_policy" != require-complete || "$_budget_rc" -ne 65 ]] || return 1
         return "$_budget_rc"
     fi
 
@@ -1940,6 +1942,7 @@ ${provider_ctx}"
         type write_agent_status >/dev/null 2>&1 && write_agent_status "$agent_type" "$_sync_status" "$tokens_in" "$(octo_estimate_tokens_for_file "$temp_out" 2>/dev/null || echo 0)" "$_sync_reason" "$_elapsed_ms" "$_sync_signal_artifact" "$role" "$_sync_seat_id" "$_sync_status" none || true
         [[ -n "$metrics_id" ]] && record_agent_failure "$metrics_id" "$_elapsed_ms" "$_sync_reason" "$_sync_status" 2>/dev/null || true
         rm -f "$temp_err" "$temp_out"
+        [[ "$output_policy" != require-complete || "$exit_code" -ne 65 ]] || return 1
         return $exit_code
     fi
 
@@ -2168,6 +2171,11 @@ ${provider_ctx}"
             "$_PARSED_REASONING_TOKENS" 2>/dev/null || true
     fi
 
+    # Keep the capped diagnostic artifact, but withhold incomplete answers
+    # from callers that need to validate the complete response.
+    if [[ "$output_policy" == require-complete && "$_sync_output_truncated" == true ]]; then
+        return 65
+    fi
     if [[ -n "$response_file" ]]; then
         [[ "$output" =~ [^[:space:]] ]] || return 1
         (
