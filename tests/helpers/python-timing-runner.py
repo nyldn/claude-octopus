@@ -57,8 +57,13 @@ class TimingResult(unittest.TextTestResult):
         start = getattr(self, "_octo_start", None)
         if start is not None:
             elapsed = max(0, int((time.monotonic() - start) * 1000))
-            # No outcome was reported: the test was cut short (e.g. KeyboardInterrupt).
-            _write_case(test.id(), self._octo_status or "interrupted", elapsed)
+            exc_type = sys.exc_info()[0]
+            if exc_type is not None and issubclass(exc_type, KeyboardInterrupt):
+                status = "interrupted"
+            else:
+                # No outcome was reported: the test was cut short (e.g. KeyboardInterrupt).
+                status = self._octo_status or "interrupted"
+            _write_case(test.id(), status, elapsed)
             self._octo_start = None
 
     def _mark(self, status):

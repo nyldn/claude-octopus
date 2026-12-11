@@ -50,8 +50,8 @@ SHARD_INDEX=0
 SHARD_COUNT=1
 SHARD_WEIGHTS_FILE="$SCRIPT_DIR/shard-weights.tsv"
 SUITE_TIMINGS=()
+SUITE_PIDS=()
 REPORT_JSONL="${OCTO_TEST_REPORT_JSONL:-}"
-REPORT_SEQ=0
 INVENTORY_JSON=false
 REPORT_SIGNAL=""
 # Instrumentation is per runner: a nested runner (a suite that runs this script)
@@ -91,19 +91,24 @@ EOF
 # Print a string as a lossless JSON string literal (same as _octo_json_str in
 # helpers/test-framework.sh; this runner does not source the framework).
 report_json_str() {
-    local s="$1" out="" c i
+    local LC_ALL=C
+    local s="$1" code oct hex ch
     s="${s//\\/\\\\}"
     s="${s//\"/\\\"}"
-    s="${s//$'\t'/\\t}"
+    s="${s//$'\b'/\\b}"
+    s="${s//$'\f'/\\f}"
     s="${s//$'\n'/\\n}"
     s="${s//$'\r'/\\r}"
+    s="${s//$'\t'/\\t}"
     if [[ "$s" == *[[:cntrl:]]* ]]; then
-        for ((i = 0; i < ${#s}; i++)); do
-            c="${s:i:1}"
-            [[ "$c" != [[:cntrl:]] ]] || printf -v c '\\u%04x' "'$c"
-            out+="$c"
+        for code in 1 2 3 4 5 6 7 11 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 127; do
+            printf -v oct '%o' "$code"
+            printf -v ch '%b' "\\0$oct"
+            if [[ "$s" == *"$ch"* ]]; then
+                printf -v hex '%02x' "$code"
+                s="${s//"$ch"/\\u00$hex}"
+            fi
         done
-        s="$out"
     fi
     printf '"%s"' "$s"
 }
@@ -116,23 +121,51 @@ report_signal() {
     [[ -n "$REPORT_SIGNAL" ]] || REPORT_SIGNAL="$1"
 }
 
-# Stop a suite and every descendant. Each process is frozen before its
-# children are listed, so none can fork or be reparented while we walk.
-kill_suite_tree() {
-    local pid="$1" signal="$2" child
+# Freeze a process and append it and every descendant to SUITE_PIDS once.
+# Freezing before listing children keeps them from forking or reparenting mid-walk.
+collect_suite_tree() {
+    local pid="$1" seen child found=false
     kill -STOP "$pid" 2>/dev/null || return 0
-    for child in $(pgrep -P "$pid" 2>/dev/null); do
-        kill_suite_tree "$child" "$signal"
+    for seen in ${SUITE_PIDS[@]+"${SUITE_PIDS[@]}"}; do
+        if [[ "$seen" == "$pid" ]]; then
+            found=true
+            break
+        fi
     done
-    kill "-$signal" "$pid" 2>/dev/null || true
-    kill -CONT "$pid" 2>/dev/null || true
+    if [[ "$found" == false ]]; then
+        SUITE_PIDS+=("$pid")
+    fi
+    for child in $(pgrep -P "$pid" 2>/dev/null || true); do
+        collect_suite_tree "$child"
+    done
 }
 
-# True while the suite process exists and has not exited (zombies count as gone).
+# Signal every collected process and resume it so nothing stays stopped.
+signal_suite_tree() {
+    local signal="$1" pid
+    for pid in ${SUITE_PIDS[@]+"${SUITE_PIDS[@]}"}; do
+        kill "-$signal" "$pid" 2>/dev/null || true
+        kill -CONT "$pid" 2>/dev/null || true
+    done
+}
+
+# True while the process exists and has not exited (zombies count as gone).
 suite_alive() {
     local state
     state="$(ps -o stat= -p "$1" 2>/dev/null)" || return 1
+    state="${state#"${state%%[![:space:]]*}"}"
     [[ -n "$state" && "$state" != Z* ]]
+}
+
+# True while any collected process in the suite tree is still running.
+suite_tree_alive() {
+    local pid
+    for pid in ${SUITE_PIDS[@]+"${SUITE_PIDS[@]}"}; do
+        if suite_alive "$pid"; then
+            return 0
+        fi
+    done
+    return 1
 }
 
 # Millisecond clock: monotonic via python3, else wall-clock seconds * 1000.
@@ -169,15 +202,13 @@ run_test_suite() {
     TOTAL_SUITES=$((TOTAL_SUITES + 1))
     local report_start=0 case_file="" last_file=""
     if [[ -n "$REPORT_JSONL" ]]; then
-        # One fresh case file per execution, created exclusively, so appending
-        # a rerun of the same suite never clobbers an earlier run's cases.
-        while :; do
-            REPORT_SEQ=$((REPORT_SEQ + 1))
-            case_file="$REPORT_JSONL.cases/${test_name//\//__}.$$.$REPORT_SEQ.jsonl"
-            (set -C; : > "$case_file") 2>/dev/null && break
-            [[ -d "$REPORT_JSONL.cases" ]] || { echo -e "${RED}Cannot create case file: $case_file${NC}" >&2; exit 2; }
-        done
-        last_file="${case_file%.jsonl}.last"
+        # One fresh case file per execution, created exclusively with a short
+        # name so reruns never collide and long suite names never hit NAME_MAX.
+        case_file="$(mktemp "$REPORT_JSONL.cases/suite.XXXXXX" 2>/dev/null)" || {
+            echo -e "${RED}Cannot create case file in: $REPORT_JSONL.cases${NC}" >&2
+            exit 2
+        }
+        last_file="${case_file}.last"
         report_start="$(report_now_ms)"
     fi
     suite_start="$(date +%s)"
@@ -203,15 +234,26 @@ run_test_suite() {
     child_pid=$!
     [[ -n "$REPORT_SIGNAL" ]] || wait "$child_pid" || test_rc=$?
     if [[ -n "$REPORT_SIGNAL" ]]; then
-        # Interrupted: terminate the suite tree, escalate after a short grace,
-        # then reap it so its real exit status is recorded.
-        local tries=0
-        kill_suite_tree "$child_pid" TERM
-        while suite_alive "$child_pid" && [[ $tries -lt 20 ]]; do
+        # Interrupted: freeze and collect the full suite tree before sending
+        # TERM so reparented or TERM-ignoring descendants remain tracked and
+        # escalate to KILL after the grace window, then reap the suite.
+        local tries=0 existing_pids=() pid
+        SUITE_PIDS=()
+        collect_suite_tree "$child_pid"
+        signal_suite_tree TERM
+        while suite_tree_alive && [[ $tries -lt 20 ]]; do
             sleep 0.1
             tries=$((tries + 1))
         done
-        suite_alive "$child_pid" && kill_suite_tree "$child_pid" KILL
+        if suite_tree_alive; then
+            existing_pids=("${SUITE_PIDS[@]}")
+            for pid in "${existing_pids[@]}"; do
+                if suite_alive "$pid"; then
+                    collect_suite_tree "$pid"
+                fi
+            done
+            signal_suite_tree KILL
+        fi
         test_rc=0
         wait "$child_pid" 2>/dev/null || test_rc=$?
         [[ "$test_rc" -ne 0 ]] || test_rc="$REPORT_SIGNAL"

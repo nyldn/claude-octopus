@@ -162,19 +162,24 @@ _octo_case_now_ms() {
 # Print a string as a lossless JSON string literal (same as report_json_str in
 # tests/run-all-tests.sh). Pure bash: one python3 per case would skew timings.
 _octo_json_str() {
-    local s="$1" out="" c i
+    local LC_ALL=C
+    local s="$1" code oct hex ch
     s="${s//\\/\\\\}"
     s="${s//\"/\\\"}"
-    s="${s//$'\t'/\\t}"
+    s="${s//$'\b'/\\b}"
+    s="${s//$'\f'/\\f}"
     s="${s//$'\n'/\\n}"
     s="${s//$'\r'/\\r}"
+    s="${s//$'\t'/\\t}"
     if [[ "$s" == *[[:cntrl:]]* ]]; then
-        for ((i = 0; i < ${#s}; i++)); do
-            c="${s:i:1}"
-            [[ "$c" != [[:cntrl:]] ]] || printf -v c '\\u%04x' "'$c"
-            out+="$c"
+        for code in 1 2 3 4 5 6 7 11 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 127; do
+            printf -v oct '%o' "$code"
+            printf -v ch '%b' "\\0$oct"
+            if [[ "$s" == *"$ch"* ]]; then
+                printf -v hex '%02x' "$code"
+                s="${s//"$ch"/\\u00$hex}"
+            fi
         done
-        s="$out"
     fi
     printf '"%s"' "$s"
 }

@@ -72,6 +72,22 @@ test_case "$(printf 'A\tB\nC')"
 test_fail "multi-line name"
 test_summary
 EOF
+fixture "$XTREE" test-h-ignore-term.sh <<'EOF'
+test_case "hotel ignores term"
+bash -c 'trap "" TERM; [ -z "$1" ] || echo $$ > "$1"; [ -z "$2" ] || touch "$2"; exec sleep 30' _ \
+    "${OCTO_SLEEP_PID:-}" "${OCTO_SIG_READY:-}"
+EOF
+LONG_SUITE="test-$(printf '%0.sa' {1..240}).sh"
+fixture "$XTREE" "$LONG_SUITE" <<'EOF'
+test_case "long filename suite"
+test_pass
+test_summary
+EOF
+fixture "$XTREE" test-i-ctrl-utf8.sh <<'EOF'
+test_case "$(python3 -c 'import sys; sys.stdout.write("A\u0085B\x01\x08\x0c\x7f" + "x" * 4000)')"
+test_pass
+test_summary
+EOF
 mkdir -p "$XTREE/live"
 
 # Run with no inherited instrumentation, so an outer report cannot leak in.
@@ -196,6 +212,47 @@ else
     test_fail "lossy escaping (rc=$tab_rc): $(cat "$TAB_DIR/report.jsonl" 2>/dev/null)"
 fi
 
+test_case "non-ASCII UTF-8 and long control-char case names escape cleanly and quickly"
+if clean python3 - "$XTREE/run-all-tests.sh" "$TEST_TMP_DIR/ctrl.jsonl" <<'PY'
+import json, subprocess, sys, time
+runner, report = sys.argv[1], sys.argv[2]
+start = time.monotonic()
+rc = subprocess.run(
+    ["bash", runner, "--suite=unit/test-i-ctrl-utf8.sh", "--report-jsonl", report],
+    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False,
+).returncode
+elapsed = time.monotonic() - start
+assert rc == 0 and elapsed < 10, (rc, elapsed)
+(row,) = [json.loads(line) for line in open(report, encoding="utf-8")]
+cases = [json.loads(line) for line in open(row["cases_jsonl"], encoding="utf-8")]
+expected = "A\u0085B\x01\x08\x0c\x7f" + ("x" * 4000)
+assert [(c["case_name"], c["status"]) for c in cases] == [(expected, "pass")], (
+    len(cases), repr(cases[0]["case_name"][:30]) if cases else None
+)
+PY
+then
+    test_pass
+else
+    test_fail "UTF-8/control escaping failed: $(cat "$TEST_TMP_DIR/ctrl.jsonl" 2>/dev/null)"
+fi
+
+test_case "248-byte suite filename allocates a case file without looping"
+long_rc=0
+clean bash "$XTREE/run-all-tests.sh" "--suite=unit/$LONG_SUITE" \
+    --report-jsonl "$TEST_TMP_DIR/long.jsonl" >/dev/null 2>&1 || long_rc=$?
+if [[ "$long_rc" -eq 0 ]] && python3 - "$TEST_TMP_DIR/long.jsonl" "unit/$LONG_SUITE" <<'PY'
+import json, os, sys
+(row,) = [json.loads(line) for line in open(sys.argv[1])]
+assert row["suite_id"] == sys.argv[2] and row["status"] == "pass", row
+assert os.path.isfile(row["cases_jsonl"]), row
+assert [json.loads(x)["case_name"] for x in open(row["cases_jsonl"])] == ["long filename suite"], row
+PY
+then
+    test_pass
+else
+    test_fail "long suite name failed (rc=$long_rc): $(cat "$TEST_TMP_DIR/long.jsonl" 2>/dev/null)"
+fi
+
 test_case "TERM to the runner pid alone stops a hung suite and its sleeper"
 if clean python3 - "$XTREE/run-all-tests.sh" "$TEST_TMP_DIR" <<'PY'
 import json, os, signal, subprocess, sys, time
@@ -237,6 +294,49 @@ then
     test_pass
 else
     test_fail "PID-only TERM did not stop and record the hung suite"
+fi
+
+test_case "TERM to the runner pid escalates to KILL for a TERM-ignoring descendant"
+if clean python3 - "$XTREE/run-all-tests.sh" "$TEST_TMP_DIR" <<'PY'
+import json, os, signal, subprocess, sys, time
+runner, tmp = sys.argv[1], sys.argv[2]
+report, ready, pidfile = (os.path.join(tmp, n) for n in ("ign.jsonl", "ign.ready", "ign.pid"))
+env = dict(os.environ, OCTO_SIG_READY=ready, OCTO_SLEEP_PID=pidfile)
+proc = subprocess.Popen(["bash", runner, "--suite=unit/test-h-ignore-term.sh", "--report-jsonl", report],
+                        env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                        start_new_session=True)
+try:
+    deadline = time.monotonic() + 15
+    while not os.path.exists(ready):
+        assert time.monotonic() < deadline and proc.poll() is None, "fixture never started"
+        time.sleep(0.05)
+    sleeper = int(open(pidfile).read())
+    sent = time.monotonic()
+    os.kill(proc.pid, signal.SIGTERM)
+    rc = proc.wait(timeout=15)
+    elapsed = time.monotonic() - sent
+finally:
+    if proc.poll() is None:
+        os.killpg(proc.pid, signal.SIGKILL)
+assert rc == 143 and elapsed < 10, (rc, elapsed)
+(row,) = [json.loads(line) for line in open(report)]
+assert row["status"] == "interrupted" and row["exit_code"] != 0, row
+assert row["last_started_case"] == "hotel ignores term", row
+deadline = time.monotonic() + 2
+while True:
+    try:
+        os.kill(sleeper, 0)
+    except ProcessLookupError:
+        break
+    if time.monotonic() > deadline:
+        os.kill(sleeper, signal.SIGKILL)
+        raise AssertionError("TERM-ignoring sleeper survived the runner")
+    time.sleep(0.05)
+PY
+then
+    test_pass
+else
+    test_fail "PID-only TERM failed to kill a TERM-ignoring descendant"
 fi
 
 test_case "run-ci-step timeout still yields an interruption record"
@@ -352,6 +452,15 @@ class Interrupt(unittest.TestCase):
     def test_stop(self):
         raise KeyboardInterrupt
 EOF
+cat > "$PY_DIR/test_subtest_interrupt.py" <<'EOF'
+import unittest
+
+class SubTestInterrupt(unittest.TestCase):
+    def test_skip_then_stop(self):
+        with self.subTest("first"):
+            self.skipTest("partial skip")
+        raise KeyboardInterrupt
+EOF
 : > "$PY_DIR/pkg/__init__.py"
 echo 'VALUE = 7' > "$PY_DIR/pkg/support.py"
 cat > "$PY_DIR/pkg/test_pkg.py" <<'EOF'
@@ -407,6 +516,21 @@ then
     test_pass
 else
     test_fail "interrupted test record: $(cat "$PY_DIR/int.jsonl" 2>/dev/null)"
+fi
+
+test_case "python-timing-runner marks KeyboardInterrupt after a skipped subTest as interrupted"
+clean env "OCTO_CASE_TIMING_FILE=$PY_DIR/subint.jsonl" \
+    python3 "$PY_RUNNER" "$PY_DIR/test_subtest_interrupt.py" >/dev/null 2>&1 || true
+if python3 - "$PY_DIR/subint.jsonl" <<'PY'
+import json, sys
+rows = [json.loads(line) for line in open(sys.argv[1])]
+assert [(r["case_name"], r["status"]) for r in rows] == [
+    ("test_subtest_interrupt.SubTestInterrupt.test_skip_then_stop", "interrupted")], rows
+PY
+then
+    test_pass
+else
+    test_fail "subTest interrupt record: $(cat "$PY_DIR/subint.jsonl" 2>/dev/null)"
 fi
 
 test_case "python-timing-runner supports package-relative imports"
