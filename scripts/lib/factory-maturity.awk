@@ -73,51 +73,58 @@ function lazy_quote_text(text,    marker_end, marker) {
     marker = substr(text, marker_end - 1, 1)
     return marker !~ /[-+*]/ && substr(text, 1, marker_end - 2) + 0 != 1
 }
-# Track the paragraph in explicitly quoted lines. Only a paragraph
-# permits a following line to continue the quote without a marker.
-function quoted_paragraph(text, source_column,    depth, indent, opening, ending, marker_end, column,
-                          position, content_start, size, thematic, list_indent, list_level, padding) {
-    while (1) {
+function clear_quote() {
+    quote_containers = quote_paragraph = 0
+    quote_fence = quote_html_end = ""
+}
+# Remove indentation by columns, leaving any unused portion of a tab.
+function skip_columns(text, width, column,    target, pos) {
+    target = column + width
+    for (pos = 1; column < target && pos <= length(text); pos++) {
+        column += substr(text, pos, 1) == "\t" ? 4 - column % 4 : 1
+    }
+    return substr("   ", 1, column - target) substr(text, pos)
+}
+# Walk the quote and list containers in source order. An open literal block
+# owns the rest of the line after the last matching container.
+function quoted_paragraph(text, column,    matched, marker_pos, indent, width, padding,
+                           position, marker_end, content_start, marker_column, ending,
+                           thematic, opening, in_paragraph, sibling) {
+    for (matched = 0; matched < quote_containers; matched++) {
         match(text, /^[[:blank:]]*/)
-        indent = indentation_columns(text, 1, RLENGTH + 1, source_column) - source_column
-        if (depth == quote_depth && (quote_fence != "" || quote_html_end != "")) {
-            # Inside the list's literal block, another quote marker is text.
-            # An outdent can end that block and start a nested quote instead.
-            if (RLENGTH == length(text) || indent >= quote_block_indent) break
-            quote_fence = quote_html_end = ""
+        marker_pos = RLENGTH + 1
+        indent = indentation_columns(text, 1, marker_pos, column) - column
+        width = quote_indents[matched + 1]
+        if (width) {
+            # An empty line can continue a list item inside an explicit quote.
+            if (indent < width && marker_pos <= length(text)) break
+            text = skip_columns(text, width, column)
+            column += width
+        } else {
+            if (indent > 3 || substr(text, marker_pos, 1) != ">") break
+            column += indent + 1
+            text = substr(text, marker_pos + 1)
+            if (substr(text, 1, 1) ~ /[[:blank:]]/) {
+                text = skip_columns(text, 1, column)
+                column++
+            }
         }
-        list_level = depth == quote_depth ? quote_list_depth : 0
-        while (list_level && indent < quote_list_indents[list_level]) list_level--
-        list_indent = list_level ? quote_list_indents[list_level] : 0
-        if (indent - list_indent > 3 || substr(text, RLENGTH + 1, 1) != ">") break
-
-        text = substr(text, RLENGTH + 2)
-        source_column += indent + 1
-        padding = substr(text, 1, 1)
-        if (padding == "\t") {
-            # A quote marker consumes one padding column, even inside a tab.
-            text = substr("   ", 1, 3 - source_column % 4) substr(text, 2)
-            source_column++
-        } else if (padding == " ") {
-            text = substr(text, 2)
-            source_column++
-        }
-        depth++
     }
+    match(text, /^[[:blank:]]*/)
+    indent = indentation_columns(text, 1, RLENGTH + 1, column) - column
+    column += indent
     text = substr(text, RLENGTH + 1)
-    # A nested quote can omit some markers and keep its paragraph open.
-    if (depth < quote_depth && quote_paragraph && text != "" &&
-        (indent >= 4 || lazy_quote_text(text))) return 1
-    if (depth != quote_depth) {
-        quote_fence = quote_html_end = quote_paragraph = quote_list_depth = ""
+    in_paragraph = quote_paragraph && matched == quote_containers
+    if (matched < quote_containers) {
+        marker_end = list_marker_end(text, 1)
+        sibling = marker_end && quote_indents[matched + 1] &&
+            substr(text, marker_end - 1, 1) == quote_list_markers[matched + 1]
+        if (quote_paragraph && text != "" && !sibling && (indent >= 4 || lazy_quote_text(text))) return 1
+        quote_containers = matched
+        quote_fence = quote_html_end = ""
     }
-    quote_depth = depth
-    if (text != "") {
-        while (quote_list_depth && indent < quote_list_indents[quote_list_depth]) quote_list_depth--
-    }
-
     if (quote_fence != "") {
-        if (indent - quote_block_indent <= 3 && closes_fence(text, quote_fence)) quote_fence = ""
+        if (indent <= 3 && closes_fence(text, quote_fence)) quote_fence = ""
         return 0
     }
     if (quote_html_end != "") {
@@ -125,39 +132,57 @@ function quoted_paragraph(text, source_column,    depth, indent, opening, ending
             quote_html_end = ""
         return 0
     }
-    list_indent = quote_list_depth ? quote_list_indents[quote_list_depth] : 0
-    if (indent - list_indent >= 4) return text != "" && quote_paragraph
-    if (quote_paragraph && text ~ /^(-+|=+)[[:blank:]]*$/) return 0
-    # Classify the content after all quoted list markers. A fenced or HTML
-    # block in a nested item cannot start a lazy paragraph continuation.
-    size = length(text)
-    thematic = thematic_start(text, size)
+    if (indent >= 4) return text != "" && in_paragraph
+    if (in_paragraph && text ~ /^(-+|=+)[[:blank:]]*$/) return 0
+
     position = 1
-    while ((marker_end = list_marker_end(text, position))) {
-        if (position >= thematic) return 0
-        if (position == 1 && quote_paragraph && lazy_quote_text(text)) break
+    thematic = thematic_start(text, length(text))
+    while (position < thematic) {
+        if (substr(text, position, 1) == ">") {
+            column++
+            text = substr(text, position + 1)
+            if (substr(text, 1, 1) ~ /[[:blank:]]/) {
+                text = skip_columns(text, 1, column)
+                column++
+            }
+            quote_indents[++quote_containers] = 0
+            in_paragraph = 0
+            match(text, /^[[:blank:]]*/)
+            indent = indentation_columns(text, 1, RLENGTH + 1, column) - column
+            if (indent >= 4) return 0
+            column += indent
+            position = RLENGTH + 1
+            thematic = thematic_start(text, length(text))
+            continue
+        }
+
+        marker_end = list_marker_end(text, position)
+        if (!marker_end || (in_paragraph && lazy_quote_text(substr(text, position)))) break
         content_start = marker_end
         while (substr(text, content_start, 1) ~ /[[:blank:]]/) content_start++
-        column = indent + marker_end - position
-        indent = indentation_columns(text, marker_end, content_start, source_column + column) - source_column
-        if (content_start > size || indent - column > 4) {
-            quote_list_indents[++quote_list_depth] = column + 1
+        marker_column = column + marker_end - position
+        column = indentation_columns(text, marker_end, content_start, marker_column)
+        padding = column - marker_column
+        width = indent + marker_end - position
+        quote_list_markers[++quote_containers] = substr(text, marker_end - 1, 1)
+        if (content_start > length(text) || padding > 4) {
+            quote_indents[quote_containers] = width + 1
             return 0
         }
-        quote_list_indents[++quote_list_depth] = indent
+        quote_indents[quote_containers] = width + padding
         position = content_start
+        indent = in_paragraph = 0
     }
     if (position >= thematic) return 0
     text = substr(text, position)
     opening = fence_marker(text)
-    ending = html_block_end(text, position == 1 && quote_paragraph)
+    ending = html_block_end(text, in_paragraph)
     if (opening != "" || ending != "") {
         quote_fence = opening
-        quote_block_indent = quote_list_depth ? quote_list_indents[quote_list_depth] : 0
         if (ending == "blank" || (ending != "" && tolower(text) !~ ending)) quote_html_end = ending
         return 0
     }
-    return text != "" && text !~ /^>/ && !atx_heading(text)
+    return text != "" && !atx_heading(text)
 }
 BEGIN {
     html_block_tags = " address article aside base basefont blockquote body caption center col colgroup " \
@@ -176,7 +201,8 @@ BEGIN {
     if (line == "") {
         if (blank_item) list_depth--
         if (html_end == "blank") html_end = ""
-        blank_item = paragraph = quote_depth = quote_paragraph = 0
+        blank_item = paragraph = 0
+        clear_quote()
         next
     }
     blank_item = 0
@@ -193,7 +219,10 @@ BEGIN {
         if (html_end != "blank" && tolower(line) ~ html_end) html_end = ""
         next
     }
-    if (indent - list_indent >= 4) next
+    if (indent - list_indent >= 4) {
+        if (!quote_paragraph) clear_quote()
+        next
+    }
 
     line_length = length(line)
     thematic = thematic_start(line, line_length)
@@ -209,7 +238,7 @@ BEGIN {
     # A type 7 HTML tag cannot interrupt a lazy quote continuation.
     if (quote_paragraph && line !~ /^>/ && !sibling && !can_interrupt && thematic > 1 &&
         !atx_heading(line) && fence_marker(line) == "" && html_block_end(line, 1) == "") next
-    if (line !~ /^>/) quote_depth = quote_paragraph = 0
+    if (line !~ /^>/) clear_quote()
     # An outdented paragraph continuation can still belong to its list item.
     if (paragraph && enclosing_depth < list_depth && !sibling && !can_interrupt &&
         thematic > 1 && !atx_heading(line) && fence_marker(line) == "" &&
@@ -243,12 +272,12 @@ BEGIN {
     }
     item = substr(line, position)
     if (item ~ /^>/) {
-        if (position > 1) quote_depth = 0
+        if (position > 1) clear_quote()
         quote_paragraph = quoted_paragraph(item, content_indent)
         paragraph = 0
         next
     }
-    quote_depth = quote_paragraph = 0
+    clear_quote()
     fence = fence_marker(item)
     html_end = html_block_end(item, paragraph)
     if (fence != "" || html_end != "") {
