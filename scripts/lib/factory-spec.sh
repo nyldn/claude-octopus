@@ -521,6 +521,13 @@ justification: <2-3 sentences>"
         return 1
     fi
 
+    # The synchronous output cap can leave all numeric fields in its tail.
+    local truncation_banner=$'(^|\n)--- OUTPUT TRUNCATED: [0-9]+ bytes captured ---(\n|$)'
+    if [[ "$scoring_result" =~ $truncation_banner ]]; then
+        log ERROR "Satisfaction evaluation output was truncated"
+        return 1
+    fi
+
     # Require one complete, bounded value per dimension. Missing or malformed
     # evidence cannot be replaced with invented defaults or a later valid score.
     local behavior_score constraint_score quality_score parsed_scores

@@ -942,6 +942,30 @@ for scoring_case in primary fallback oversize reserved-marker marker-lookalike; 
     ); then test_pass; else test_fail "satisfaction scoring omitted a constraint or sent a truncated prompt"; fi
 done
 
+test_case "Satisfaction scoring rejects capped provider output even when all dimensions survive"
+if (
+    source "$PROJECT_ROOT/scripts/lib/factory-spec.sh"
+    case_dir="$TEST_TMP_DIR/capped-satisfaction"
+    mkdir -p "$case_dir" && cd "$case_dir" || exit 1
+    printf '# Keep the audit log across restarts.\n' > spec.md
+    run_agent_sync() {
+        printf '%s\n' "$1" >> attempts
+        # This is the head, marker and tail shape produced by run_agent_sync.
+        printf '\n--- OUTPUT TRUNCATED: 12000 bytes captured ---\n'
+        printf '%s\n\n' '(override with OCTOPUS_AGENT_MAX_OUTPUT_BYTES=<bytes>; 0 disables cap)'
+        printf 'behavior_coverage: 1\nconstraint_adherence: 1\nquality: 1\n'
+    }
+    status=0
+    score_satisfaction . 0.90 1 > result 2> errors || status=$?
+    if [[ "$status" == 0 ]]; then
+        cat result satisfaction-scores.json
+        exit 1
+    fi
+    [[ ! -s result && ! -e satisfaction-scores.json && "$(<attempts)" == claude-sonnet ]] &&
+        grep -Fq 'Satisfaction evaluation output was truncated' errors
+); then test_pass; else test_fail 'capped evaluation produced a satisfaction score or triggered fallback'; fi
+
+
 test_case "Factory rejects a reserved marker before contacting a provider"
 if (
     source "$PROJECT_ROOT/scripts/lib/factory-spec.sh"
