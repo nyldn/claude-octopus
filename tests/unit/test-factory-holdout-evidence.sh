@@ -5,6 +5,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 source "$SCRIPT_DIR/../helpers/test-framework.sh"
 source "$PROJECT_ROOT/scripts/lib/factory.sh"
+source "$PROJECT_ROOT/scripts/lib/factory-spec.sh"
 test_suite "Factory holdout evidence"
 
 log() { printf '%s\n' "$*" >&2; }
@@ -144,7 +145,7 @@ for pipeline_case in single unstructured malformed-heading shallow-heading-no-id
         OCTOPUS_FACTORY_HOLDOUT_RATIO=0.20
         OCTOPUS_FACTORY_MAX_RETRIES=1
         assess_spec_maturity() { echo 'Mature|6|{}'; }
-        parse_factory_spec() { cp -- "$1" "$2/spec.md" && echo 0.90; }
+        parse_factory_spec() { echo 0.90; }
         score_nlspec_quality() { echo '100|PASS'; }
         generate_factory_scenarios() {
             if [[ "$pipeline_case" == unstructured ]]; then
@@ -362,7 +363,6 @@ for consumer_case in integer-zero markdown-zero verdict-zero negated-verdict amb
         OCTOPUS_FACTORY_HOLDOUT_RATIO=0.20 OCTOPUS_FACTORY_MAX_RETRIES=1
         assess_spec_maturity() { echo 'Mature|6|{}'; }
         parse_factory_spec() {
-            cp -- "$1" "$2/spec.md" || return 1
             if [[ "$consumer_case" == report-* ]]; then
                 jq -n --arg run_id "${2##*/}" \
                     '{$run_id, status:"initialized", started_at:"2026-01-01T00:00:00Z"}' > "$2/session.json"
@@ -533,7 +533,7 @@ for production_case in dual-provider long-holdout score-only-multi-holdout overs
         _BOX_TOP='' _BOX_MID='' _BOX_BOT='' MAGENTA='' CYAN=''
         OCTOPUS_FACTORY_HOLDOUT_RATIO=0.20 OCTOPUS_FACTORY_MAX_RETRIES=0
         assess_spec_maturity() { echo 'Mature|6|{}'; }
-        parse_factory_spec() { cp -- "$1" "$2/spec.md" && echo 0.95; }
+        parse_factory_spec() { echo 0.95; }
         score_nlspec_quality() { echo '100|PASS'; }
         embrace_full_workflow() {
             echo called >> implementation-calls
@@ -1056,6 +1056,50 @@ if (
         grep -F 'Could not create Factory run directory' output >/dev/null
 ); then test_pass; else test_fail "Factory continued to parsing after directory creation failed"; fi
 
+for saved_maturity in skeleton draft; do
+    test_case "Factory uses the saved specification for the maturity gate ($saved_maturity)"
+    if (
+        source "$PROJECT_ROOT/scripts/lib/factory-spec.sh"
+        mkdir -p "$TEST_TMP_DIR/maturity-$saved_maturity" &&
+            cd "$TEST_TMP_DIR/maturity-$saved_maturity" || exit 1
+        printf '## Purpose\nOriginal input.\n## Behaviors\nOriginal behavior.\n' > spec.md
+        printf '# Replacement specification\n' > replacement.md
+        if [[ "$saved_maturity" == draft ]]; then
+            printf '## Purpose\nSaved input.\n## Actors\nSaved actor.\n## Behaviors\nSaved behavior.\n' >> replacement.md
+        fi
+        _BOX_TOP='' _BOX_MID='' _BOX_BOT='' MAGENTA='' CYAN=''
+        OCTOPUS_FACTORY_SATISFACTION_TARGET=0.90
+        cp() {
+            if [[ "$#" == 3 && "$1" == -- && "$2" == spec.md && "$3" == .octo/factory/*/spec.md ]]; then
+                command mv -- replacement.md spec.md || return 1
+            fi
+            command cp "$@"
+        }
+        score_nlspec_quality() {
+            printf '%s\n' "$1" > scored-spec
+            return 1
+        }
+        rc=0
+        factory_run spec.md 0.20 0 true > output 2>&1 || rc=$?
+        [[ "$rc" == 1 ]] || exit 1
+        saved=(.octo/factory/*/spec.md)
+        cmp -s spec.md "${saved[0]}" || exit 1
+        if [[ "$saved_maturity" == skeleton ]]; then
+            grep -Fq 'Spec maturity too low: Skeleton' output &&
+                [[ ! -e scored-spec && ! -e "${saved[0]%/*}/session.json" ]]
+        else
+            [[ "$(cat scored-spec)" == "${saved[0]}" ]] &&
+                jq -e '.spec_path == "spec.md" and .maturity.level == "Draft"
+                       and .maturity.sections == 3 and .maturity.detail.actors == 1' \
+                    "${saved[0]%/*}/session.json" >/dev/null
+        fi
+    ); then
+        test_pass
+    else
+        test_fail "maturity gate or metadata used source bytes instead of the saved $saved_maturity specification"
+    fi
+done
+
 test_case "Factory keeps using the archived spec if the original changes during scoring"
 if (
     source "$PROJECT_ROOT/scripts/lib/factory-spec.sh"
@@ -1249,7 +1293,7 @@ for nqs_case in "${nqs_cases[@]}"; do
         }
         if [[ "$nqs_case" == evidence-failure ]]; then
             assess_spec_maturity() { echo 'Mature|6|{}'; }
-            parse_factory_spec() { cp -- "$1" "$2/spec.md" && mkdir "$2/nqs-scores.json" && echo '0.95'; }
+            parse_factory_spec() { mkdir "$2/nqs-scores.json" && echo '0.95'; }
             generate_factory_scenarios() { touch scenarios-started; return 1; }
             _BOX_TOP='' _BOX_MID='' _BOX_BOT='' MAGENTA='' CYAN=''
             rc=0
@@ -1317,7 +1361,7 @@ for approval_case in declined approved ci; do
         printf '# Fixture spec\n' > spec.md
         _BOX_TOP='' _BOX_BOT='' MAGENTA='' CYAN=''
         assess_spec_maturity() { printf '%s\n' 'Mature|6|{}'; }
-        parse_factory_spec() { cp -- "$1" "$2/spec.md" && printf '%s\n' 0.90; }
+        parse_factory_spec() { printf '%s\n' 0.90; }
         OCTOPUS_MODEL_READ_ONLY=false
         display_workflow_cost_estimate() {
             printf 'approval read-only=%s\n' "$OCTOPUS_MODEL_READ_ONLY" >> events
