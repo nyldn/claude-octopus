@@ -77,7 +77,7 @@ case_dir="$TEST_TMP_DIR/valid"
 mkdir -p "$case_dir"
 printf '### Scenario 1: first\nGiven first input\n### Scenario 2: second\nGiven second input\n' > "$case_dir/scenarios-all.md"
 split_holdout_scenarios "$case_dir/scenarios-all.md" "$case_dir" 0.20
-if result=$(run_holdout_tests "$case_dir") && [[ "$result" == 1.00 ]] &&
+if result=$(run_holdout_tests "$case_dir") && [[ "$result" == 1 ]] &&
    [[ -s "$case_dir/holdout-results.md" && -e "$case_dir/provider-called" ]]; then
     test_pass
 else
@@ -95,7 +95,7 @@ Given empty input, show "No structured scenarios to holdout".
 CASES
 split_holdout_scenarios "$case_dir/scenarios-all.md" "$case_dir" 0.20
 if result=$(run_holdout_tests "$case_dir" 2> "$case_dir/errors") &&
-   [[ "$result" == 1.00 && -s "$case_dir/holdout-results.md" && -e "$case_dir/provider-called" ]]; then
+   [[ "$result" == 1 && -s "$case_dir/holdout-results.md" && -e "$case_dir/provider-called" ]]; then
     test_pass
 else
     cat "$case_dir/errors" >&2
@@ -344,13 +344,13 @@ for evaluation in verdicts rounded-score partial-verdict integer-zero integer-on
                 prompt-score) printf '%s\n' '- Score: 0.75 (PASS=1.0, PARTIAL=0.5, FAIL=0.0, averaged)' ;;
             esac
         }
-        case "$evaluation" in verdicts|partial-verdict) expected=0.50 ;; rounded-score) expected=0.504 ;; integer-zero) expected=0 ;; integer-one) expected=1 ;; markdown-score|prompt-score) expected=0.75 ;; esac
+        case "$evaluation" in verdicts|partial-verdict|rounded-score) expected=0.5 ;; integer-zero) expected=0 ;; integer-one) expected=1 ;; markdown-score|prompt-score) expected=0.75 ;; esac
         [[ "$evaluation" != verdicts && "$evaluation" != rounded-score ]] || printf '### Scenario 2: second\nGiven second input\n' >> "$case_dir/scenarios-holdout.md"
         result=$(run_holdout_tests "$case_dir") && [[ "$result" == "$expected" ]]
     ); then test_pass; else test_fail "valid $evaluation was rejected or used the wrong score"; fi
 done
 
-for consumer_case in integer-zero markdown-zero verdict-zero negated-verdict ambiguous-verdict mixed-negated mixed-ambiguous contradictory-score scored-incomplete-verdict incomplete-verdict duplicate-verdict wrong-verdict complete-verdict duplicate-score malformed-first-score signed-zero retry-score score-write-failure report-write-failure report-state-failure report-session-missing report-session-empty \
+for consumer_case in integer-zero markdown-zero verdict-zero negated-verdict ambiguous-verdict mixed-negated mixed-ambiguous contradictory-score scored-incomplete-verdict incomplete-verdict duplicate-verdict wrong-verdict complete-verdict rounded-verdict precise-verdict out-of-range-verdict duplicate-score malformed-first-score signed-zero retry-score score-write-failure report-write-failure report-state-failure report-session-missing report-session-empty \
                      report-session-mismatched report-success; do
     test_case "factory passes validated $consumer_case to the real satisfaction consumer"
     if (
@@ -367,7 +367,11 @@ for consumer_case in integer-zero markdown-zero verdict-zero negated-verdict amb
                 jq -n --arg run_id "${2##*/}" \
                     '{$run_id, status:"initialized", started_at:"2026-01-01T00:00:00Z"}' > "$2/session.json"
             fi
-            echo 0.85
+            if [[ "$consumer_case" == rounded-verdict ]]; then
+                echo 1
+            else
+                echo 0.85
+            fi
         }
         score_nlspec_quality() { echo '100|PASS'; }
         generate_factory_scenarios() {
@@ -414,6 +418,9 @@ for consumer_case in integer-zero markdown-zero verdict-zero negated-verdict amb
                     scored-incomplete-verdict) printf '### Scenario 3: check\n**Verdict:** PASS\nScore: 1.00\n' ;;
                     incomplete-verdict) printf '### Scenario 3: check\n**Verdict:** PASS\n' ;;
                     complete-verdict) printf '### Scenario 3: check\n**Verdict:** PASS\n### Scenario 8: check\n**Verdict:** PASS\n' ;;
+                    rounded-verdict) printf '### Scenario 3: check\n**Verdict:** PASS\n### Scenario 8: check\n**Verdict:** PASS\nScore: 0.99\n' ;;
+                    precise-verdict) printf '### Scenario 2: check\n**Verdict:** PASS\n### Scenario 5: check\n**Verdict:** FAIL\n### Scenario 8: check\n**Verdict:** FAIL\nScore: 0.33\n' ;;
+                    out-of-range-verdict) printf '### Scenario 3: check\n**Verdict:** PASS\n### Scenario 8: check\n**Verdict:** PASS\nScore: 1.01\n' ;;
                     duplicate-verdict) printf '### Scenario 3: check\n**Verdict:** PASS\n### Scenario 3: check\n**Verdict:** PASS\n' ;;
                     wrong-verdict) printf '### Scenario 3: check\n**Verdict:** PASS\n### Scenario 9: check\n**Verdict:** PASS\n' ;;
                     duplicate-score) printf 'Score: 0.00\nScore: 1.00\n' ;;
@@ -426,10 +433,12 @@ for consumer_case in integer-zero markdown-zero verdict-zero negated-verdict amb
         }
         retries=0
         [[ "$consumer_case" != retry-score ]] || retries=1
+        ratio=0.20
+        [[ "$consumer_case" != precise-verdict ]] || ratio=0.30
         rc=0
-        factory_run spec.md 0.20 "$retries" true > output 2>&1 || rc=$?
+        factory_run spec.md "$ratio" "$retries" true > output 2>&1 || rc=$?
         scores=$(find .octo/factory -name satisfaction-scores.json -type f)
-        if [[ "$consumer_case" == negated-verdict || "$consumer_case" == ambiguous-verdict || "$consumer_case" == mixed-negated || "$consumer_case" == mixed-ambiguous || "$consumer_case" == contradictory-score || "$consumer_case" == scored-incomplete-verdict || "$consumer_case" == incomplete-verdict || "$consumer_case" == duplicate-verdict || "$consumer_case" == wrong-verdict || "$consumer_case" == duplicate-score || "$consumer_case" == malformed-first-score ]]; then
+        if [[ "$consumer_case" == negated-verdict || "$consumer_case" == ambiguous-verdict || "$consumer_case" == mixed-negated || "$consumer_case" == mixed-ambiguous || "$consumer_case" == contradictory-score || "$consumer_case" == scored-incomplete-verdict || "$consumer_case" == incomplete-verdict || "$consumer_case" == duplicate-verdict || "$consumer_case" == wrong-verdict || "$consumer_case" == out-of-range-verdict || "$consumer_case" == duplicate-score || "$consumer_case" == malformed-first-score ]]; then
             [[ "$rc" != 0 && ! -e reported && ! -e scoring-calls && -z "$scores" ]]
         elif [[ "$consumer_case" == report-* ]]; then
             run_dir=${scores%/*}
@@ -462,12 +471,14 @@ for consumer_case in integer-zero markdown-zero verdict-zero negated-verdict amb
         else
             [[ -n "$scores" && -e reported ]] &&
             python3 - "$scores" "$consumer_case" "$rc" <<'PYCONSUMER'
-import json, sys
+import json, math, sys
 score = json.load(open(sys.argv[1]))
-retry = sys.argv[2] == "retry-score"
-perfect = retry or sys.argv[2] == "complete-verdict"
-assert score["holdout_pass_rate"] == (1 if perfect else 0), score
-assert score["verdict"] == ("PASS" if perfect else "FAIL"), score
+case = sys.argv[2]
+retry = case == "retry-score"
+perfect = retry or case in {"complete-verdict", "rounded-verdict"}
+expected_rate = 1 if perfect else (1 / 3 if case == "precise-verdict" else 0)
+assert math.isclose(score["holdout_pass_rate"], expected_rate), score
+assert score["verdict"] == ("PASS" if perfect else "WARN" if case == "precise-verdict" else "FAIL"), score
 assert int(sys.argv[3]) == 0, sys.argv[3]
 assert len(open("scoring-calls").readlines()) == (2 if retry else 1)
 PYCONSUMER
