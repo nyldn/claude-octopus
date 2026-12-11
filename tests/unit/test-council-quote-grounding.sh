@@ -25,13 +25,42 @@ test_suite "Council quote grounding verification"
 # the missing-supervisor/missing-python cases never see the worker.
 source "$PROJECT_ROOT/scripts/lib/bounded-probe.sh"
 _B2_REAL_PY="$(type -P python3)"
+# Identity of the interpreter at startup (inode, size, mtime); a shim that
+# replaces or edits it in place makes the worker ineligible.
+_B2_REAL_PY_ID=""
+[[ -z "$_B2_REAL_PY" ]] || _B2_REAL_PY_ID="$(ls -lLi "$_B2_REAL_PY" 2>/dev/null)"
 _B2_BASE_PATH="$PATH"
 _B2_WORKER_PID=""
 _B2_WORKER_DIR=""
-_B2_JOB_SEQ=0
 
-_b2_worker_stop() {
-    [[ -n "$_B2_WORKER_PID" ]] && kill "$_B2_WORKER_PID" 2>/dev/null
+# Teardown. Every process this script started (the worker, overlapped scenarios,
+# and whatever they spawned: stalled verifier, fake git producer) is a descendant
+# of $$. Freeze the whole tree first so nothing forks mid-sweep, re-snapshot, then
+# kill it. Every kill is guarded: an already-exited process must not abort cleanup
+# under `set -e`.
+_b2_descendants() {
+    local snap
+    snap="$(ps -A -o pid= -o ppid= 2>/dev/null)" || true
+    awk -v roots="$*" -v me="$$" '
+        BEGIN { n = split(roots, r, " "); for (i = 1; i <= n; i++) root[r[i]] = 1 }
+        { par[$1] = $2 }
+        END { for (p in par) { x = p
+                while (x > 1) { if (x in root) { if (p != me) print p; break }; x = par[x] } } }
+    ' <<< "$snap"
+}
+
+_b2_reap() {
+    local pass name pid_var pids roots="$$"
+    [[ -z "$_B2_WORKER_PID" ]] || roots="$roots $_B2_WORKER_PID"
+    for name in $_B2_BG_NAMES; do
+        pid_var="_B2_BG_PID_$name"
+        roots="$roots ${!pid_var}"
+    done
+    for pass in STOP KILL; do
+        pids="$(_b2_descendants $roots)" || pids=""
+        # shellcheck disable=SC2086
+        [[ -z "$pids" ]] || kill -"$pass" $pids 2>/dev/null || true
+    done
     _B2_WORKER_PID=""
     return 0
 }
@@ -40,73 +69,94 @@ _b2_worker_start() {
     [[ -n "$_B2_REAL_PY" ]] || return 1
     _B2_WORKER_DIR="$(mktemp -d "$TEST_TMP_DIR/pyworker.XXXXXX")" || return 1
     mkfifo "$_B2_WORKER_DIR/req" "$_B2_WORKER_DIR/resp" || return 1
-    # Fixed descriptors (Bash 3.2 has no {var} form); read-write opens never block
-    # and keep the FIFOs from reporting EOF. No suite helper uses fds 8 or 9.
-    exec 8<>"$_B2_WORKER_DIR/req" 9<>"$_B2_WORKER_DIR/resp"
+    # The worker opens both FIFOs read-write itself, so the FIFOs never report EOF
+    # and this shell keeps no descriptor open: each request opens them just for
+    # the one builtin that needs them, and no child ever inherits a worker fd.
     "$_B2_REAL_PY" -I -c '
-import io, os, signal, sys
+import io, os, signal, sys, traceback
 req_path, resp_path = sys.argv[1:3]
 class Deadline(Exception):
     pass
 def on_alarm(signum, frame):
     raise Deadline()
 signal.signal(signal.SIGALRM, on_alarm)
-real_stdout, real_argv = sys.stdout, sys.argv
+real_out, real_err, real_argv = sys.stdout, sys.stderr, sys.argv
 compiled = {}  # the embedded script is identical on every call; compile it once
-with open(req_path, "rb") as req, open(resp_path, "wb", buffering=0) as resp:
-    for line in req:
-        job = line.decode().rstrip("\n")
-        rc = 0
-        buf = io.BytesIO()
-        wrapper = io.TextIOWrapper(buf, encoding="utf-8", write_through=True)
-        captured = b""
+req = os.fdopen(os.open(req_path, os.O_RDWR), "rb")
+resp = os.open(resp_path, os.O_RDWR)
+def sink():
+    buf = io.BytesIO()
+    return buf, io.TextIOWrapper(buf, encoding="utf-8", write_through=True)
+os.write(resp, b"ready\n")
+for line in req:
+    job = line.decode().rstrip("\n")
+    rc = 0
+    out_buf, out_w = sink()
+    err_buf, err_w = sink()
+    try:
+        data = open(job, "rb").read().split(b"\0")
+        cwd = os.fsdecode(data[0]); nargs = int(data[1])
+        argv = [os.fsdecode(a) for a in data[2:2 + nargs]]
+        nenv = int(data[2 + nargs])
+        env = [os.fsdecode(e) for e in data[3 + nargs:3 + nargs + nenv]]
+        script = b"\0".join(data[3 + nargs + nenv:]).decode()
+        os.environ.clear()
+        for entry in env:
+            key, _, value = entry.partition("=")
+            os.environ[key] = value
+        os.chdir(cwd)
+        sys.argv = ["-"] + argv
+        sys.stdout, sys.stderr = out_w, err_w
+        signal.alarm(15)  # the supervisor budget the real route enforces
         try:
-            data = open(job, "rb").read().split(b"\0")
-            cwd = os.fsdecode(data[0]); nargs = int(data[1])
-            argv = [os.fsdecode(a) for a in data[2:2 + nargs]]
-            nenv = int(data[2 + nargs])
-            env = [os.fsdecode(e) for e in data[3 + nargs:3 + nargs + nenv]]
-            script = b"\0".join(data[3 + nargs + nenv:]).decode()
-            os.environ.clear()
-            for entry in env:
-                key, _, value = entry.partition("=")
-                os.environ[key] = value
-            os.chdir(cwd)
-            sys.argv = ["-"] + argv
-            sys.stdout = wrapper
-            signal.alarm(15)  # the supervisor budget the real route enforces
-            try:
-                code = compiled.get(script)
-                if code is None:
-                    code = compiled[script] = compile(script, "<stdin>", "exec")
-                exec(code, {"__name__": "__main__"})
-            finally:
-                signal.alarm(0)
-        except SystemExit as exc:
-            rc = exc.code if isinstance(exc.code, int) else (0 if exc.code is None else 1)
-        except Deadline:
-            rc = 124
-        except BaseException:
-            rc = 1
+            code = compiled.get(script)
+            if code is None:
+                code = compiled[script] = compile(script, "<stdin>", "exec")
+            exec(code, {"__name__": "__main__"})
         finally:
-            wrapper.flush()
-            captured = buf.getvalue()
-            sys.stdout, sys.argv = real_stdout, real_argv
-        with open(job + ".out", "wb") as out:
-            out.write(captured)
-        with open(job + ".rc", "w") as out:
-            out.write(str(rc))
-        resp.write((job + "\n").encode())
-' "$_B2_WORKER_DIR/req" "$_B2_WORKER_DIR/resp" 2>/dev/null </dev/null 8>&- 9>&- &
+            signal.alarm(0)
+    except SystemExit as exc:
+        if exc.code is None:
+            rc = 0
+        elif isinstance(exc.code, int):
+            rc = exc.code % 256
+        else:
+            print(exc.code, file=err_w)
+            rc = 1
+    except Deadline:
+        rc = 124
+    except BaseException as exc:
+        traceback.print_exception(type(exc), exc, exc.__traceback__.tb_next, file=err_w)
+        rc = 1
+    finally:
+        out_w.flush(); err_w.flush()
+        sys.stdout, sys.stderr, sys.argv = real_out, real_err, real_argv
+    for suffix, payload in ((".out", out_buf.getvalue()), (".err", err_buf.getvalue()),
+                            (".rc", str(rc).encode())):
+        with open(job + suffix, "wb") as fh:
+            fh.write(payload)
+    os.write(resp, (job + "\n").encode())
+' "$_B2_WORKER_DIR/req" "$_B2_WORKER_DIR/resp" >/dev/null 2>&1 </dev/null &
     _B2_WORKER_PID=$!
+    disown "$_B2_WORKER_PID" 2>/dev/null || true  # no "Killed" job notice when the sweep reaps it
+    local ready=""
+    read -r -t 10 ready 0<>"$_B2_WORKER_DIR/resp" || true
+    if [[ "$ready" != ready ]]; then _b2_reap; return 1; fi
 }
 
-# The worker serves only the verifier's supervised `python3 -I -` call, on the
-# unmodified PATH and with no python3 function in scope. Any PATH override, shim
-# or test-local python3() stub keeps the real supervised route.
+# The worker serves only the verifier's supervised `python3 -I -` call, and only
+# when the real supervised route would run the same interpreter unmodified:
+# run_with_timeout still defined (else the real route must fail with 125), PATH
+# untouched, no python3 function in scope, and python3 still resolving to the
+# startup executable with the startup identity (a shim in an existing PATH
+# directory, earlier or in place, fails one of these checks).
 _b2_worker_ready() {
-    [[ -n "$_B2_WORKER_PID" && "$PATH" == "$_B2_BASE_PATH" ]] &&
-        ! declare -F python3 >/dev/null && kill -0 "$_B2_WORKER_PID" 2>/dev/null
+    [[ -n "$_B2_WORKER_PID" && "$PATH" == "$_B2_BASE_PATH" ]] || return 1
+    declare -F run_with_timeout >/dev/null 2>&1 || return 1
+    ! declare -F python3 >/dev/null || return 1
+    kill -0 "$_B2_WORKER_PID" 2>/dev/null || return 1
+    [[ "$(type -t python3 2>/dev/null; type -P python3 2>/dev/null)" == "file"$'\n'"$_B2_REAL_PY" ]] || return 1
+    [[ "$(ls -lLi "$_B2_REAL_PY" 2>/dev/null)" == "$_B2_REAL_PY_ID" ]]
 }
 
 eval "_b2_real_$(declare -f _octo_run_bare_probe_with_timeout)"
@@ -115,7 +165,7 @@ _octo_run_bare_probe_with_timeout() {
         _b2_real__octo_run_bare_probe_with_timeout "$@"; return
     fi
     local -a argv=("${@:7}")
-    local script name line out rc job
+    local script name line out err rc job
     IFS= read -r -d '' script || true
     job="$_B2_WORKER_DIR/job.$$.$RANDOM$RANDOM"
     {
@@ -127,8 +177,10 @@ _octo_run_bare_probe_with_timeout() {
         printf '%s\0' "${env_lines[@]}"
         printf '%s' "$script"
     } > "$job"
-    printf '%s\n' "$job" >&8
-    while read -r -t 60 -u 9 line; do
+    # Per-command read-write opens (never block on a FIFO, close with the command).
+    printf '%s\n' "$job" 1<>"$_B2_WORKER_DIR/req"
+    line=""
+    while read -r -t 60 line 0<>"$_B2_WORKER_DIR/resp"; do
         [[ "$line" == "$job" ]] && break  # discard a stale reply from an abandoned job
     done
     if [[ "$line" != "$job" ]]; then
@@ -136,8 +188,10 @@ _octo_run_bare_probe_with_timeout() {
         _b2_real__octo_run_bare_probe_with_timeout "$@" <<< "$script"; return
     fi
     IFS= read -r -d '' out < "$job.out" || true
+    IFS= read -r -d '' err < "$job.err" || true
     rc="$(<"$job.rc")"
     printf '%s' "$out"
+    printf '%s' "$err" >&2
     return "$rc"
 }
 
@@ -153,22 +207,18 @@ _b2_bg_start() {
     eval "_B2_BG_PID_$name=$!"
     _B2_BG_NAMES="$_B2_BG_NAMES $name"
 }
-_b2_bg_collect() {
+# Must run as a plain statement in the parent shell: `wait` cannot see a job
+# owned by the parent from inside a command substitution. Read the job's output
+# file only after this returns.
+_b2_bg_wait() {
     local pid_var="_B2_BG_PID_$1"
     wait "${!pid_var}" 2>/dev/null || true
-    printf '%s' "$(<"$TEST_TMP_DIR/bg-$1.out")"
-}
-_b2_bg_stop() {
-    local name pid_var
-    for name in $_B2_BG_NAMES; do
-        pid_var="_B2_BG_PID_$name"
-        kill "${!pid_var}" 2>/dev/null || true
-    done
 }
 
-if _b2_worker_start; then
-    trap '_b2_worker_stop; _b2_bg_stop; cleanup_test_environment' EXIT
-fi
+trap '_b2_reap; cleanup_test_environment' EXIT
+trap '_b2_reap; cleanup_test_environment; exit 130' INT
+trap '_b2_reap; cleanup_test_environment; exit 143' TERM
+_b2_worker_start || true
 
 ROOT="$(mktemp -d "${TEST_TMP_DIR:-/tmp}/quote-root.XXXXXX")"
 mkdir -p "$ROOT/src"
@@ -4689,7 +4739,8 @@ done
 
 # Deferred wait-dominated scenarios (started earlier via _b2_bg_start).
 test_case "a verifier that stalls after valid partial output is contained and rejects the report"
-r="$(_b2_bg_collect stalled_verifier)"
+_b2_bg_wait stalled_verifier
+r="$(<"$TEST_TMP_DIR/bg-stalled_verifier.out")"
 if jq -e '.verification_failed == true and .quotes_verified == 0 and .fabricated == false' <<< "$r" >/dev/null 2>&1 &&
    [[ -s "$stalled_pid" ]] && ! kill -0 "$(cat "$stalled_pid")" 2>/dev/null &&
    council_response_quotes_fabricated "$stalled_real" "$stalled_root" "$r"; then
@@ -4699,7 +4750,8 @@ else
 fi
 
 test_case "a stalled git diff producer reaches its deadline and is reaped"
-r="$(_b2_bg_collect stalled_git)"
+_b2_bg_wait stalled_git
+r="$(<"$TEST_TMP_DIR/bg-stalled_git.out")"
 producer_pid="$(cat "$stall_root/diff-producer-pid" 2>/dev/null || true)"
 if [[ "$producer_pid" =~ ^[0-9]+$ ]] && ! kill -0 "$producer_pid" 2>/dev/null &&
    jq -e '.quotes_checked == 1 and .diff_unavailable == true and .quotes_unverifiable_diff_incomplete == 1
@@ -4713,7 +4765,8 @@ for later_missing in no yes; do
     test_case "slow optional diff preserves source evidence and later uncertainty: $later_missing"
     expected_uncertain=0
     [[ "$later_missing" == yes ]] && expected_uncertain=1
-    r="$(_b2_bg_collect "slow_partial_$later_missing")"
+    _b2_bg_wait "slow_partial_$later_missing"
+    r="$(<"$TEST_TMP_DIR/bg-slow_partial_$later_missing.out")"
     if jq -e --argjson uncertain "$expected_uncertain" '.verification_failed == false
         and .quotes_verified == 1 and .quotes_partial == 1 and .diff_unavailable == ($uncertain == 1)
         and .quotes_unverifiable_diff_incomplete == $uncertain and .fabricated == false' <<< "$r" >/dev/null; then
