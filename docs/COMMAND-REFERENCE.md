@@ -1116,8 +1116,8 @@ or starting implementation if a heading lacks a valid numeric ID. A scenario
 heading starts at the beginning of a line with exactly three hashes and one
 space before `Scenario`. Factory also rejects level-two scenario headings.
 Factory includes the full visible scenario split when building the initial
-implementation prompt. It stops before implementation dispatch if the visible
-split exceeds 8,000 characters. The Embrace prompt contains the complete
+implementation prompt. It stops before implementation dispatch if the saved
+visible split is missing, has changed since the split, or exceeds 8,000 characters. The Embrace prompt contains the complete
 saved specification and the visible scenarios. Factory retries after a `FAIL`
 verdict on the weighted satisfaction score, within the configured retry limit.
 The retry passes the complete specification and an excerpt from the holdout

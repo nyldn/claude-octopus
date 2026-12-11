@@ -787,8 +787,8 @@ if (
 ); then test_pass; else test_fail 'generator reported unsaved scenario evidence'; fi
 
 
-for scenario_archive in unchanged replaced missing; do
-    test_case "Factory splits only the scenarios saved by generation ($scenario_archive)"
+for scenario_archive in unchanged replaced missing visible-replaced visible-extra-newline; do
+    test_case "Factory uses the scenario partitions produced by this run ($scenario_archive)"
     if (
         case_dir="$TEST_TMP_DIR/generated-scenarios-$scenario_archive"
         mkdir -p "$case_dir" && cd "$case_dir" || exit 1
@@ -806,6 +806,13 @@ for scenario_archive in unchanged replaced missing; do
                             > "$run_dir/scenarios-all.md"
                         ;;
                     missing) rm -- "$run_dir/scenarios-all.md" ;;
+                esac
+            elif [[ "$*" == 'INFO Split complete: '* ]]; then
+                case "$scenario_archive" in
+                    visible-replaced)
+                        printf '### Scenario 1: replacement\nCheck a different case.\n' > "$run_dir/scenarios-visible.md"
+                        ;;
+                    visible-extra-newline) printf '\n' >> "$run_dir/scenarios-visible.md" ;;
                 esac
             fi
         }
@@ -827,6 +834,10 @@ for scenario_archive in unchanged replaced missing; do
         if [[ "$scenario_archive" == unchanged ]]; then
             [[ "$rc" == 0 && -s "$saved_run/factory-report.md" ]] &&
                 grep -Fq '### Scenario 1: original' implementation-input || { cat output >&2; exit 1; }
+        elif [[ "$scenario_archive" == visible-* ]]; then
+            [[ "$rc" == 1 && ! -e implementation-input && ! -e "$saved_run/factory-report.md" ]] &&
+                [[ -s "$saved_run/scenarios-visible.md" && -s "$saved_run/scenarios-holdout.md" ]] &&
+                grep -Fq 'Saved visible Factory scenarios are missing or changed' output || { cat output >&2; exit 1; }
         else
             [[ "$rc" == 1 && ! -e implementation-input &&
                ! -e "$saved_run/scenarios-visible.md" && ! -e "$saved_run/scenarios-holdout.md" &&
