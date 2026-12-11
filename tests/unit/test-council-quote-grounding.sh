@@ -32,17 +32,26 @@ fi
 # Every case still drives the real, unmodified council.sh.
 if [[ -z "$_B2_SHARD" ]]; then
     _B2_SELF="$SCRIPT_DIR/$(basename "${BASH_SOURCE[0]}")"
-    _B2_SHARDS="01 02 03 04 05 06 07 08 09 10 11 12"
-    # Longest first (wall seconds measured with six workers on a loaded host:
-    # 50 49 46 43 39 39 38 37 33 33 30 25) so the slowest never starts last.
-    _B2_ORDER="12 02 03 04 05 01 07 11 08 09 06 10"
+    _B2_SHARDS="01 02 03 04 05 06 07 08 09 10 11 12 13"
+    # Shard 13 holds the verifier-deadline budget cases; it runs alone after
+    # the pool so CPU contention cannot push them past the 13-second deadline.
+    _B2_TAIL="13"
+    # Longest first (wall seconds measured with three workers under
+    # taskset -c 0-2 on a loaded host: 71 66 62 62 61 60 56 56 48 41 37 13)
+    # so the slowest never starts last.
+    _B2_ORDER="06 02 09 03 01 04 07 08 05 10 11 12"
     _B2_RUN=""  # "pid:shard" entries for running workers
+    _B2_ALL=""  # every launched worker pid (= its pgid); append-only, for teardown
+    _B2_IN_LAUNCH=0
+    _B2_PENDING_SIG=""
     _B2_POOL=""
     _B2_OWN_PGID="$(ps -o pgid= -p $$ 2>/dev/null | tr -d ' ' || true)"
 
     _b2_max_workers() {
         local cpus jobs
-        cpus="$(getconf _NPROCESSORS_ONLN 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || true)"
+        # CPUs this process may use (taskset/cgroup affinity), not the host total.
+        cpus="$(python3 -c 'import os; print(len(os.sched_getaffinity(0)))' 2>/dev/null ||
+            nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || true)"
         [[ "$cpus" =~ ^[0-9]+$ ]] && (( 10#$cpus >= 1 )) || cpus=4
         jobs=$(( 10#$cpus < 6 ? 10#$cpus : 6 ))
         if [[ -n "${OCTO_TEST_JOBS:-}" ]]; then
@@ -61,11 +70,8 @@ if [[ -z "$_B2_SHARD" ]]; then
     # a reparented orphan, is still frozen and killed through its group.
     # shellcheck disable=SC2329 # invoked from the traps below
     _b2_kill_tree() {
-        local entry new round=0
-        local -a all=() found=()
-        for entry in $_B2_RUN; do
-            all+=("${entry%%:*}" "-${entry%%:*}")
-        done
+        local new round=0
+        local -a all=("$@") found=()
         (( ${#all[@]} > 0 )) || return 0
         kill -STOP -- "${all[@]}" 2>/dev/null || true
         # Repeat until a listing finds nothing new, so a fork that raced the
@@ -96,37 +102,56 @@ if [[ -z "$_B2_SHARD" ]]; then
             all+=("${found[@]}")
         done
         kill -KILL -- "${all[@]}" 2>/dev/null || true
+    }
+
+    # Live workers by pid and group, plus the group of every worker ever
+    # launched: a reaped (e.g. SIGKILLed) worker can leave orphans in its group.
+    # shellcheck disable=SC2329 # invoked from the traps below
+    _b2_teardown() {
+        local entry
+        local -a seeds=()
+        trap - INT TERM
+        for entry in $_B2_RUN; do seeds+=("${entry%%:*}"); done
+        for entry in $_B2_ALL; do seeds+=("-$entry"); done
+        _b2_kill_tree ${seeds[@]+"${seeds[@]}"} 2>/dev/null || true
         for entry in $_B2_RUN; do
             wait "${entry%%:*}" 2>/dev/null || true
         done
         _B2_RUN=""
     }
-
+    # A signal that lands while a worker is being launched is held until its
+    # pid is recorded, so teardown can never miss the newest worker.
     # shellcheck disable=SC2329 # invoked from the traps below
-    _b2_teardown() {
-        trap - INT TERM
-        _b2_kill_tree 2>/dev/null || true
+    _b2_on_signal() {
+        if [[ "$_B2_IN_LAUNCH" == 1 ]]; then
+            _B2_PENDING_SIG="$1"
+            return 0
+        fi
+        _b2_teardown
+        exit "$1"
     }
     trap '_b2_teardown; cleanup_test_environment' EXIT
-    trap '_b2_teardown; exit 130' INT
-    trap '_b2_teardown; exit 143' TERM
+    trap '_b2_on_signal 130' INT
+    trap '_b2_on_signal 143' TERM
 
     _b2_spawn() {
         local dir="$_B2_POOL/shard-$1"
         mkdir -p "$dir/tmp"
+        _B2_IN_LAUNCH=1
         set -m  # own process group per worker, so teardown can stop it whole
         _B2_SHARD="$1" _B2_SHARD_TMP="$dir/tmp" _B2_SHARD_SUMMARY="$dir/summary" \
             "$BASH" "$_B2_SELF" > "$dir/out" 2>&1 < /dev/null &
-        set +m
+        _B2_ALL="$_B2_ALL $!"
         _B2_RUN="$_B2_RUN $!:$1"
+        set +m
+        _B2_IN_LAUNCH=0
+        [[ -z "$_B2_PENDING_SIG" ]] || _b2_on_signal "$_B2_PENDING_SIG"
     }
 
+    # Usage: _b2_run_pool MAX SHARD...
     _b2_run_pool() {
-        local max running entry pid rc count
-        max="$(_b2_max_workers)"
-        _B2_POOL="$(mktemp -d "$TEST_TMP_DIR/b2-pool.XXXXXX")"
-        # shellcheck disable=SC2086 # shard list
-        set -- $_B2_ORDER
+        local max="$1" running entry pid rc count
+        shift
         while :; do
             running=""
             count=0
@@ -140,6 +165,8 @@ if [[ -z "$_B2_SHARD" ]]; then
                 rc=0
                 wait "$pid" || rc=$?
                 printf '%s\n' "$rc" > "$_B2_POOL/shard-${entry#*:}/rc"
+                # A crashed worker can orphan verifier subprocesses; clear its group now.
+                _b2_kill_tree "-$pid" 2>/dev/null || true
             done
             _B2_RUN="$running"
             while (( count < max && $# > 0 )); do
@@ -169,14 +196,21 @@ if [[ -z "$_B2_SHARD" ]]; then
                 while IFS= read -r -d '' item; do FAILED_TESTS+=("$item"); done < "$dir/summary.failed"
                 while IFS= read -r -d '' item; do SKIPPED_TESTS+=("$item"); done < "$dir/summary.skipped"
             fi
-            if [[ "$rc" != 0 || ! -f "$dir/summary" ]]; then
+            if [[ ! -f "$dir/summary" ]]; then
                 test_case "shard $id worker"
-                test_fail "worker exited $rc before reporting a complete summary"
+                test_fail "worker exited $rc before publishing its summary"
+            elif [[ "$rc" != 0 ]]; then
+                test_case "shard $id worker"
+                test_fail "worker exited $rc after publishing its summary"
             fi
         done
     }
 
-    _b2_run_pool
+    _B2_POOL="$(mktemp -d "$TEST_TMP_DIR/b2-pool.XXXXXX")"
+    # shellcheck disable=SC2086 # shard lists
+    _b2_run_pool "$(_b2_max_workers)" $_B2_ORDER
+    # shellcheck disable=SC2086 # shard lists
+    _b2_run_pool 1 $_B2_TAIL
     _b2_collect
     test_summary
     exit 0
@@ -4500,10 +4534,7 @@ then test_pass; else test_fail "matching rescanned plain variants or skipped ret
 fi  # shard 11
 
 if [[ "$_B2_SHARD" == 12 ]]; then
-# Shard fixture, copied from where the serial flow defined it: shim_dir, real_python, saved_path, XROOT, _xreport.
-shim_dir="$TEST_TMP_DIR/qv-shim"; mkdir -p "$shim_dir"
-real_python="$(command -v python3)"
-saved_path="$PATH"
+# Shard fixture, copied from where the serial flow defined it: XROOT, _xreport.
 XROOT="$(mktemp -d "${TEST_TMP_DIR:-/tmp}/quote-blind.XXXXXX")"
 mkdir -p "$XROOT/scripts" "$XROOT/.githooks"
 # shellcheck disable=SC2016 # literal fixture source
@@ -4534,120 +4565,6 @@ if jq -e '.quotes_verified == 1 and .quotes_near_line == 1 and .quotes_partial =
     test_pass
 else
     test_fail "non-fence optimization lost later near-line accounting: $r"
-fi
-
-# Report-only partial accounting must not rescan unrelated short patterns for
-# non-fence units. Exercise the production wrapper and its normal deadline.
-test_case "threshold blockquotes across large files stay within the verifier budget"
-nonfence_root="$TEST_TMP_DIR/nonfence-budget"
-nonfence_response="$TEST_TMP_DIR/nonfence-budget.md"
-mkdir -p "$nonfence_root"
-python3 - "$nonfence_root" "$nonfence_response" <<'PY_NONFENCE_BUDGET'
-import sys
-from pathlib import Path
-root = Path(sys.argv[1])
-quotes = []
-for index in range(100):
-    first = f'const first_{index} = loadActualPrice(input);'
-    last = f'return applyActualTaxes_{index}(price, sailing);'
-    (root / f'file{index}.ts').write_text(first + '\n' + last + '\n' + 'x' * 1400000)
-    quotes.append(f'file{index}.ts:1 reads:\n> {first}\n> return missing_{index};\n> {last}\n')
-Path(sys.argv[2]).write_text('\n'.join(quotes) + '\nVERDICT: APPROVE\n')
-PY_NONFENCE_BUDGET
-r="$(council_response_quote_verification_json "$nonfence_response" "$nonfence_root")"
-if jq -e '.verification_failed == false and .quotes_verified == 100
-    and .quotes_partial == 0 and .fabricated == false' <<< "$r" >/dev/null; then
-    test_pass
-else
-    test_fail "report-only non-fence accounting exhausted verification: $r"
-fi
-
-for fence_shape in missing present-reversed; do
-test_case "$fence_shape threshold fences across large files stay within the verifier budget"
-python3 - "$nonfence_root" "$nonfence_response" "$fence_shape" <<'PY_FENCE_BUDGET'
-import sys
-from pathlib import Path
-root = Path(sys.argv[1])
-quotes = []
-for index in range(100):
-    first = f'const first_{index} = loadActualPrice(input);'
-    last = f'return applyActualTaxes_{index}(price, sailing);'
-    short = [f'return missing_{index};']
-    if sys.argv[3] == 'present-reversed':
-        short = [f'return value_{index}_{line};' for line in range(65)]
-        (root / f'file{index}.ts').write_text(first + '\n' + '\n'.join(short) + '\n' + last + '\n' + 'x' * 1400000)
-        short.reverse()
-    quotes.append(f'file{index}.ts:1 reads:\n```ts\n{first}\n' + '\n'.join(short) + f'\n{last}\n```\n')
-Path(sys.argv[2]).write_text('\n'.join(quotes) + '\nVERDICT: APPROVE\n')
-PY_FENCE_BUDGET
-r="$(council_response_quote_verification_json "$nonfence_response" "$nonfence_root")"
-expected_partial=100
-[[ "$fence_shape" == present-reversed ]] && expected_partial=0
-if jq -e --argjson partial "$expected_partial" '.verification_failed == false and .quotes_verified == 100
-    and .quotes_partial == $partial and .fabricated == false' <<< "$r" >/dev/null; then
-    test_pass
-else
-    test_fail "sparse per-file partial accounting exhausted verification: $r"
-fi
-done
-
-test_case "complete far quotes keep supplemental near-line work bounded"
-python3 - "$nonfence_root" "$nonfence_response" <<'PY_COMPLETE_BUDGET'
-import sys
-from pathlib import Path
-root = Path(sys.argv[1])
-quotes = [f'const verified_{index} = loadActualPrice(input);' for index in range(256)]
-(root / 'a.ts').write_text('// distant filler\n' * 100 + '\n'.join(quotes))
-citations = 'a.ts:1 ' + ' '.join(f'file{index}.ts:1' for index in range(100))
-Path(sys.argv[2]).write_text('\n\n'.join(citations + '\n\n`' + quote + '`' for quote in quotes)
-                            + '\nVERDICT: APPROVE\n')
-PY_COMPLETE_BUDGET
-r="$(council_response_quote_verification_json "$nonfence_response" "$nonfence_root")"
-if jq -e '.verification_failed == false and .quotes_verified == 256
-    and .fabricated == false' <<< "$r" >/dev/null; then
-    test_pass
-else
-    test_fail "supplemental near-line work rejected complete quotes: $r"
-fi
-
-# Count work rather than relying only on machine speed. Repeated citations must
-# not multiply linear path comparisons across the full response and each unit.
-test_case "repeated citation bindings stay within a path-comparison budget"
-path_loader="$TEST_TMP_DIR/qv-path-budget.py"
-cat > "$path_loader" <<'PY_PATH_BUDGET'
-import sys
-from pathlib import Path
-
-original_equal = Path.__eq__
-comparisons = 0
-def bounded_equal(self, other):
-    global comparisons
-    comparisons += 1
-    if comparisons > 100_000:
-        raise RuntimeError("citation path-comparison budget exhausted")
-    return original_equal(self, other)
-
-Path.__eq__ = bounded_equal
-sys.argv[0] = "-"
-exec(compile(sys.stdin.read(), "<stdin>", "exec"))
-PY_PATH_BUDGET
-cat > "$shim_dir/python3" <<SHIM
-#!/usr/bin/env bash
-if [[ "\$1" == "-I" && "\$2" == "-" ]]; then
-    exec "$real_python" -I "$path_loader" "\${@:3}"
-fi
-exec "$real_python" "\$@"
-SHIM
-chmod 755 "$shim_dir/python3"
-PATH="$shim_dir:$saved_path"
-r="$(council_response_quote_verification_json "$nonfence_response" "$nonfence_root")"
-PATH="$saved_path"
-if jq -e '.verification_failed == false and .citations == 25856
-    and .quotes_verified == 256 and .quotes_near_line == 0
-    and .fabricated == false' <<< "$r" >/dev/null; then
-    test_pass
-else
-    test_fail "repeated citation binding work exceeded its budget: $r"
 fi
 
 # A complete far match must not hide a later bound near-line match either.
@@ -4801,5 +4718,129 @@ for source_phrase in 'shows a condition like' 'contains an expression like'; do
 done
 
 fi  # shard 12
+
+# Serial tail, run alone after the shard pool drains: these cases drive the
+# production 13-second verifier deadline over large fixtures, so they must not
+# compete with other workers for CPU. Fixture copied from shard 12.
+if [[ "$_B2_SHARD" == 13 ]]; then
+shim_dir="$TEST_TMP_DIR/qv-shim"; mkdir -p "$shim_dir"
+real_python="$(command -v python3)"
+saved_path="$PATH"
+
+# Report-only partial accounting must not rescan unrelated short patterns for
+# non-fence units. Exercise the production wrapper and its normal deadline.
+test_case "threshold blockquotes across large files stay within the verifier budget"
+nonfence_root="$TEST_TMP_DIR/nonfence-budget"
+nonfence_response="$TEST_TMP_DIR/nonfence-budget.md"
+mkdir -p "$nonfence_root"
+python3 - "$nonfence_root" "$nonfence_response" <<'PY_NONFENCE_BUDGET'
+import sys
+from pathlib import Path
+root = Path(sys.argv[1])
+quotes = []
+for index in range(100):
+    first = f'const first_{index} = loadActualPrice(input);'
+    last = f'return applyActualTaxes_{index}(price, sailing);'
+    (root / f'file{index}.ts').write_text(first + '\n' + last + '\n' + 'x' * 1400000)
+    quotes.append(f'file{index}.ts:1 reads:\n> {first}\n> return missing_{index};\n> {last}\n')
+Path(sys.argv[2]).write_text('\n'.join(quotes) + '\nVERDICT: APPROVE\n')
+PY_NONFENCE_BUDGET
+r="$(council_response_quote_verification_json "$nonfence_response" "$nonfence_root")"
+if jq -e '.verification_failed == false and .quotes_verified == 100
+    and .quotes_partial == 0 and .fabricated == false' <<< "$r" >/dev/null; then
+    test_pass
+else
+    test_fail "report-only non-fence accounting exhausted verification: $r"
+fi
+
+for fence_shape in missing present-reversed; do
+test_case "$fence_shape threshold fences across large files stay within the verifier budget"
+python3 - "$nonfence_root" "$nonfence_response" "$fence_shape" <<'PY_FENCE_BUDGET'
+import sys
+from pathlib import Path
+root = Path(sys.argv[1])
+quotes = []
+for index in range(100):
+    first = f'const first_{index} = loadActualPrice(input);'
+    last = f'return applyActualTaxes_{index}(price, sailing);'
+    short = [f'return missing_{index};']
+    if sys.argv[3] == 'present-reversed':
+        short = [f'return value_{index}_{line};' for line in range(65)]
+        (root / f'file{index}.ts').write_text(first + '\n' + '\n'.join(short) + '\n' + last + '\n' + 'x' * 1400000)
+        short.reverse()
+    quotes.append(f'file{index}.ts:1 reads:\n```ts\n{first}\n' + '\n'.join(short) + f'\n{last}\n```\n')
+Path(sys.argv[2]).write_text('\n'.join(quotes) + '\nVERDICT: APPROVE\n')
+PY_FENCE_BUDGET
+r="$(council_response_quote_verification_json "$nonfence_response" "$nonfence_root")"
+expected_partial=100
+[[ "$fence_shape" == present-reversed ]] && expected_partial=0
+if jq -e --argjson partial "$expected_partial" '.verification_failed == false and .quotes_verified == 100
+    and .quotes_partial == $partial and .fabricated == false' <<< "$r" >/dev/null; then
+    test_pass
+else
+    test_fail "sparse per-file partial accounting exhausted verification: $r"
+fi
+done
+
+test_case "complete far quotes keep supplemental near-line work bounded"
+python3 - "$nonfence_root" "$nonfence_response" <<'PY_COMPLETE_BUDGET'
+import sys
+from pathlib import Path
+root = Path(sys.argv[1])
+quotes = [f'const verified_{index} = loadActualPrice(input);' for index in range(256)]
+(root / 'a.ts').write_text('// distant filler\n' * 100 + '\n'.join(quotes))
+citations = 'a.ts:1 ' + ' '.join(f'file{index}.ts:1' for index in range(100))
+Path(sys.argv[2]).write_text('\n\n'.join(citations + '\n\n`' + quote + '`' for quote in quotes)
+                            + '\nVERDICT: APPROVE\n')
+PY_COMPLETE_BUDGET
+r="$(council_response_quote_verification_json "$nonfence_response" "$nonfence_root")"
+if jq -e '.verification_failed == false and .quotes_verified == 256
+    and .fabricated == false' <<< "$r" >/dev/null; then
+    test_pass
+else
+    test_fail "supplemental near-line work rejected complete quotes: $r"
+fi
+
+# Count work rather than relying only on machine speed. Repeated citations must
+# not multiply linear path comparisons across the full response and each unit.
+test_case "repeated citation bindings stay within a path-comparison budget"
+path_loader="$TEST_TMP_DIR/qv-path-budget.py"
+cat > "$path_loader" <<'PY_PATH_BUDGET'
+import sys
+from pathlib import Path
+
+original_equal = Path.__eq__
+comparisons = 0
+def bounded_equal(self, other):
+    global comparisons
+    comparisons += 1
+    if comparisons > 100_000:
+        raise RuntimeError("citation path-comparison budget exhausted")
+    return original_equal(self, other)
+
+Path.__eq__ = bounded_equal
+sys.argv[0] = "-"
+exec(compile(sys.stdin.read(), "<stdin>", "exec"))
+PY_PATH_BUDGET
+cat > "$shim_dir/python3" <<SHIM
+#!/usr/bin/env bash
+if [[ "\$1" == "-I" && "\$2" == "-" ]]; then
+    exec "$real_python" -I "$path_loader" "\${@:3}"
+fi
+exec "$real_python" "\$@"
+SHIM
+chmod 755 "$shim_dir/python3"
+PATH="$shim_dir:$saved_path"
+r="$(council_response_quote_verification_json "$nonfence_response" "$nonfence_root")"
+PATH="$saved_path"
+if jq -e '.verification_failed == false and .citations == 25856
+    and .quotes_verified == 256 and .quotes_near_line == 0
+    and .fabricated == false' <<< "$r" >/dev/null; then
+    test_pass
+else
+    test_fail "repeated citation binding work exceeded its budget: $r"
+fi
+
+fi  # shard 13 (serial tail)
 
 _b2_shard_finish
