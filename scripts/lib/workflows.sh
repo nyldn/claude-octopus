@@ -7119,9 +7119,29 @@ EOF
     return 0
 }
 
-# ── embrace_full_workflow (moved from orchestrate.sh v9.22.1) ──
+_with_embrace_session_lock() {
+    # Even custom workspaces publish hook state under the home directory.
+    local hook_dir="$HOME/.claude-octopus"
+    mkdir -p -- "$hook_dir" || return 1
+
+    # Hold this lock through recovery and writes without locking the directory
+    # used by the workflow state writer.
+    {
+        if ! python3 -I -c 'import fcntl; fcntl.flock(8, fcntl.LOCK_EX | fcntl.LOCK_NB)' 2>/dev/null; then
+            log ERROR "Could not lock Embrace session state. If another Embrace run is active, retry after it ends."
+            return 1
+        fi
+        "$@"
+    } 8>> "$hook_dir/embrace-session.lock"
+}
+
 embrace_full_workflow() {
-    local prompt="$1"
+    _with_embrace_session_lock _embrace_full_workflow "$@"
+}
+
+# ── embrace_full_workflow (moved from orchestrate.sh v9.22.1) ──
+_embrace_full_workflow() {
+    local prompt="$1" request="$1"
     local task_group
     task_group=$(date +%s)
     local resume_from=""
@@ -7172,7 +7192,11 @@ ${obs_ctx}"
     local requested_debate_gates
     requested_debate_gates=$(embrace_normalize_debate_gates)
 
-    log INFO "Task: $prompt"
+    local task_log="$prompt"
+    if [[ "${OCTOPUS_FACTORY_MODE:-}" == true ]]; then
+        task_log="Factory prompt (${#prompt} characters)"
+    fi
+    log INFO "Task: $task_log"
     log INFO "Autonomy mode: $AUTONOMY_MODE"
     log INFO "Requested debate gates: $requested_debate_gates"
     [[ "$LOOP_UNTIL_APPROVED" == "true" ]] && log INFO "Loop-until-approved: enabled"
@@ -7191,11 +7215,16 @@ ${obs_ctx}"
         local status="$2"
         local session_dir="${HOME}/.claude-octopus"
         local session_file="${HOME}/.claude-octopus/session.json"
-        local session_tmp=""
+        local session_tmp="" recovery_file=/dev/null
+        if [[ "${SESSION_FILE:-}" -ef "$session_file" ]]; then
+            [[ "$DRY_RUN" != "true" ]] || return 0
+            recovery_file="$session_file"
+        fi
         mkdir -p "$session_dir"
         if command -v jq &> /dev/null; then
             session_tmp=$(mktemp "${session_file}.tmp.XXXXXX") || return 0
             if jq -n \
+                --slurpfile recovery "$recovery_file" \
                 --arg phase "$phase" \
                 --arg status "$status" \
                 --arg workflow "embrace" \
@@ -7204,7 +7233,9 @@ ${obs_ctx}"
                 --arg autonomy "$AUTONOMY_MODE" \
                 --argjson completed "$OCTOPUS_COMPLETED_PHASES" \
                 --argjson total "$OCTOPUS_TOTAL_PHASES" \
-                '{workflow: $workflow, host_session_id: $host_session_id, current_phase: $phase, phase_status: $status,
+                '($recovery[0] // {}) +
+                 {workflow: $workflow, host_session_id: ($recovery[0].host_session_id // $host_session_id),
+                  current_phase: $phase, phase_status: $status,
                   task_group: $group, autonomy_mode: $autonomy,
                   completed_phases: $completed, total_phases: $total,
                   phase_map: {probe: "grasp", grasp: "tangle", tangle: "ink", ink: "complete"},
@@ -7257,21 +7288,30 @@ ${obs_ctx}"
         return 1
     }
 
-    _write_embrace_session_state "init" "starting"
     echo ""
 
     if [[ "$DRY_RUN" == "true" ]]; then
-        log INFO "[DRY-RUN] Would embrace: $prompt"
+        _write_embrace_session_state "init" "starting"
+        log INFO "[DRY-RUN] Would embrace: $task_log"
         log INFO "[DRY-RUN] Would run all 4 phases: probe → grasp → tangle → ink"
         return 0
     fi
 
     # Session recovery check
-    if [[ "$RESUME_SESSION" == "true" ]] && check_resume_session; then
-        resume_from=$(get_resume_phase)
+    if [[ "$RESUME_SESSION" == "true" ]] &&
+       resume_from=$(get_resume_phase "$request") && check_resume_session "$resume_from"; then
         log INFO "Resuming from phase: $resume_from"
     else
-        init_session "embrace" "$prompt"
+        resume_from=""
+        if ! init_session "embrace" "$prompt" "$request"; then
+            log ERROR "Could not initialize Embrace session"
+            _cleanup_embrace_exports
+            return 1
+        fi
+    fi
+    # On the default layout, initialization already wrote this same file.
+    if [[ ! "${SESSION_FILE:-}" -ef "${HOME}/.claude-octopus/session.json" ]]; then
+        _write_embrace_session_state "init" "starting"
     fi
 
     # Cost transparency (v7.18.0 - P0.0)
@@ -7429,7 +7469,6 @@ ${obs_ctx}"
         sleep 1
     else
         probe_synthesis=$(get_phase_output "probe")
-        [[ -z "$probe_synthesis" ]] && probe_synthesis=$(_latest_embrace_output "$RESULTS_DIR"/probe-synthesis-*.md)
         if [[ -z "$probe_synthesis" || ! -f "$probe_synthesis" ]]; then
             _abort_embrace_phase "probe" "resume requested but probe synthesis artifact is missing"
             return 1
@@ -7537,7 +7576,6 @@ ${obs_ctx}"
         sleep 1
     else
         tangle_validation=$(get_phase_output "tangle")
-        [[ -z "$tangle_validation" ]] && tangle_validation=$(_latest_embrace_output "$RESULTS_DIR"/tangle-validation-*.md)
         if [[ -z "$tangle_validation" || ! -f "$tangle_validation" ]]; then
             _abort_embrace_phase "tangle" "resume requested but tangle validation artifact is missing" "$grasp_consensus"
             return 1

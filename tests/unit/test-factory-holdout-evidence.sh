@@ -563,11 +563,12 @@ PYCONSUMER
 done
 
 
-test_case "Factory implementation and remediation receive constraints at the end of the original spec"
+test_case "Factory preserves the saved spec and gives complete holdout results only to remediation"
 if (
     source "$PROJECT_ROOT/scripts/lib/factory-spec.sh"
     mkdir -p "$TEST_TMP_DIR/remediation-spec" && cd "$TEST_TMP_DIR/remediation-spec" || exit 1
     late_constraint='Constraint after the introductory material.'
+    late_evidence='The last failed check found a missing retry condition.'
     printf '## Purpose\nTest Factory remediation.\n## Actors\nOperator\n## Behaviors\nImplement the workflow.\n%04050d\n## Constraints\n%s\n' \
         0 "$late_constraint" > spec.md
     _BOX_TOP='' _BOX_MID='' _BOX_BOT='' MAGENTA='' CYAN=''
@@ -587,7 +588,11 @@ if (
     run_agent_sync() {
         case "$4" in
             qa-reviewer)
-                if [[ -f remediation-prompt ]]; then echo 'Score: 1'; else echo 'Score: 0'; fi
+                if [[ -f remediation-prompt ]]; then
+                    echo 'Score: 1'
+                else
+                    printf '**Verdict:** FAIL\n**Evidence:** %04050d\n%s\nScore: 0\n' 0 "$late_evidence"
+                fi
                 ;;
             evaluator) printf 'behavior_coverage: 1\nconstraint_adherence: 1\nquality: 1\n' ;;
             *) return 42 ;;
@@ -596,13 +601,15 @@ if (
     factory_run spec.md 0.20 1 true > output 2>&1 || { cat output >&2; exit 1; }
     grep -Fxq "$late_constraint" initial-prompt &&
         grep -Fxq "$late_constraint" remediation-prompt &&
+        ! grep -Fq "$late_evidence" initial-prompt &&
+        grep -Fxq "$late_evidence" remediation-prompt &&
         [[ "$(<initial-strategy)" == truncate && "$(<remediation-strategy)" == fail &&
            "$OCTOPUS_OVERSIZE_STRATEGY" == truncate ]] &&
         grep -Fq 'FACTORY COMPLETE' output
-); then test_pass; else test_fail 'implementation or remediation lost its spec constraint or allowed a shortened prompt'; fi
+); then test_pass; else test_fail 'Factory lost required inputs, exposed holdout results early or allowed a shortened retry prompt'; fi
 
 
-for production_case in dual-provider long-holdout score-only-multi-holdout oversize failed-primary failed-supplement failed-both failed-all whitespace-all scoring-failed scoring-empty scoring-whitespace scoring-malformed scoring-range scoring-negative scoring-duplicate scoring-bare-behavior scoring-bare-constraint scoring-bare-quality scoring-retry-malformed scoring-asterisk scoring-markdown scoring-fallback holdout-retry-failed holdout-retry-success holdout-retry-missing holdout-retry-blank holdout-retry-nonfile holdout-retry-archive-exists holdout-retry-archive-move-fails; do
+for production_case in dual-provider long-holdout score-only-multi-holdout oversize failed-primary failed-supplement failed-both failed-all whitespace-all scoring-failed scoring-empty scoring-whitespace scoring-malformed scoring-range scoring-negative scoring-duplicate scoring-bare-behavior scoring-bare-constraint scoring-bare-quality scoring-retry-malformed scoring-asterisk scoring-markdown scoring-fallback holdout-retry-failed holdout-retry-success holdout-retry-oversize holdout-retry-missing holdout-retry-blank holdout-retry-nonfile holdout-retry-archive-exists holdout-retry-archive-move-fails; do
     test_case "production generator and evaluator preserve $production_case evidence"
     if (
         source "$PROJECT_ROOT/scripts/lib/factory-spec.sh"
@@ -623,6 +630,10 @@ for production_case in dual-provider long-holdout score-only-multi-holdout overs
             if [[ "$production_case" == holdout-retry-* && -e implemented ]]; then
                 printf '%s\n' "$1" > retry-prompt
                 [[ -z $(find .octo/factory -name holdout-results.md -type f) ]] || touch stale-holdout
+                if [[ "$production_case" == holdout-retry-oversize ]]; then
+                    enforce_context_budget "$1" implementer codex factory fixture-seat >/dev/null || return $?
+                    touch retry-transport-accepted
+                fi
             fi
             touch implemented
         }
@@ -635,7 +646,7 @@ for production_case in dual-provider long-holdout score-only-multi-holdout overs
                 command mv "$@"
             }
         fi
-        if [[ "$production_case" == oversize ]]; then
+        if [[ "$production_case" == oversize || "$production_case" == holdout-retry-oversize ]]; then
             source "$PROJECT_ROOT/scripts/lib/dispatch.sh"
             get_provider_context_limit() { echo 100; }
             get_role_budget_proportion() { echo 100; }
@@ -725,6 +736,9 @@ PYGENERATE
                     if [[ "$production_case" == holdout-retry-* ]]; then
                         if [[ $(wc -l < implementation-calls) -eq 1 ]]; then
                             printf '%s\n' "$2" | awk '/^### Scenario [0-9]+:/ { print; print "**Verdict:** FAIL" }' > first-holdout-reply
+                            if [[ "$production_case" == holdout-retry-oversize ]]; then
+                                printf '**Evidence:** %04500d\n' 0 >> first-holdout-reply
+                            fi
                             cat first-holdout-reply
                             return 0
                         fi
@@ -785,7 +799,12 @@ PYGENERATE
             archive=$(find .octo/factory -name holdout-results-before-retry-1.md -type f)
             cmp -s first-holdout-reply "$archive" || exit 1
             current=${archive%/*}/holdout-results.md
-            if [[ "$production_case" == holdout-retry-failed ]]; then
+            if [[ "$production_case" == holdout-retry-oversize ]]; then
+                [[ "$rc" != 0 && ! -e reported && ! -e "$current" &&
+                   ! -e retry-transport-accepted && "$OCTOPUS_OVERSIZE_STRATEGY" == truncate &&
+                   ! -e "${archive%/*}/satisfaction-scores.json" ]] &&
+                    jq -e '.verdict == "FAIL"' "${archive%/*}/satisfaction-scores-before-retry-1.json" >/dev/null
+            elif [[ "$production_case" == holdout-retry-failed ]]; then
                 [[ "$rc" != 0 && ! -e reported && ! -e "$current" &&
                    -z $(find .octo/factory -name satisfaction-scores.json -type f) ]]
             else

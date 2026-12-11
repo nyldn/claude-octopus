@@ -337,6 +337,28 @@ _factory_saved_spec_matches() {
         cmp -s -- "$archive" <(printf '%s' "$expected")
 }
 
+# Keep the prior evaluation available even if the retry is rejected before dispatch.
+_factory_archive_retry_evidence() {
+    local holdout_path="$1" run_dir="$2" retry_count="$3"
+    local prior_holdout="$run_dir/holdout-results-before-retry-$retry_count.md"
+    local score_path="$run_dir/satisfaction-scores.json"
+    local prior_score="$run_dir/satisfaction-scores-before-retry-$retry_count.json"
+
+    if [[ -e "$prior_score" || -L "$prior_score" ]]; then
+        log ERROR "Could not archive the previous satisfaction scores in $run_dir"
+        return 1
+    fi
+    if [[ -e "$prior_holdout" || -L "$prior_holdout" ]] || ! mv -- "$holdout_path" "$prior_holdout"; then
+        log ERROR "Could not archive the previous holdout results in $run_dir"
+        return 1
+    fi
+    if [[ -e "$score_path" || -L "$score_path" ]] &&
+       { [[ ! -f "$score_path" ]] || ! mv -- "$score_path" "$prior_score"; }; then
+        log ERROR "Could not archive the previous satisfaction scores in $run_dir"
+        return 1
+    fi
+}
+
 factory_run() {
     local spec_path="$1"
     local holdout_ratio="${2:-$OCTOPUS_FACTORY_HOLDOUT_RATIO}"
@@ -570,27 +592,18 @@ Implement the specification above. Ensure all visible test scenarios pass."
 The initial implementation did not meet the satisfaction target ($satisfaction_target).
 Current score: $composite
 
-## Failing Holdout Scenarios
-${holdout_results:0:4000}
+## Holdout Evaluation Results
+${holdout_results}
 
 ## Original Spec
 ${spec_content}
 
 Focus on fixing the failing scenarios. Do NOT restart from scratch — improve the existing implementation."
 
-        # Keep the prior evaluation for inspection outside the current attempt's path.
-        local prior_holdout="$run_dir/holdout-results-before-retry-$retry_count.md"
-        if [[ -e "$prior_holdout" || -L "$prior_holdout" ]] || ! mv -- "$holdout_path" "$prior_holdout"; then
-            log ERROR "Could not archive the previous holdout results in $run_dir"
+        if ! _factory_archive_retry_evidence "$holdout_path" "$run_dir" "$retry_count"; then
             unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
             return 1
         fi
-
-        # Retire the score only after archival succeeds and before remediation changes source.
-        rm -f -- "$run_dir/satisfaction-scores.json" || {
-            unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
-            return 1
-        }
         echo ""
         echo -e "${YELLOW}[RETRY $retry_count/$max_retries]${NC} Re-running phases 3-4 with remediation context..."
 

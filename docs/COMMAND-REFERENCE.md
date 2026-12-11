@@ -1122,8 +1122,8 @@ implementation prompt. It stops before implementation dispatch if the visible
 split exceeds 8,000 characters. The Embrace prompt contains the complete
 saved specification and the visible scenarios. Factory retries after a `FAIL`
 verdict on the weighted satisfaction score, within the configured retry limit.
-The retry passes the complete specification and an excerpt from the holdout
-results into Embrace. For both runs, the YAML runtime builds implementation
+The retry passes the complete specification and holdout evaluation results
+into Embrace. For both runs, the YAML runtime builds implementation
 requests from up to 8,000 bytes of the preceding Define output. Octopus checks
 each prepared provider prompt against its context budget and skips that dispatch
 if the prompt is too large.
@@ -1150,7 +1150,9 @@ duplicate or malformed dimension scores stop the run before it saves a score.
 Factory compares the recorded weighted score with the target before assigning a
 verdict. A remediation retry invalidates the previous attempt's score before
 changing or re-evaluating source.
-Factory keeps the previous holdout response in `holdout-results-before-retry-N.md`.
+Factory archives the previous holdout response and satisfaction scores in
+`holdout-results-before-retry-N.md` and `satisfaction-scores-before-retry-N.json`.
+Both remain available if the retry prompt is too large to dispatch.
 The current `holdout-results.md` appears once the retry returns an evaluation.
 If the previous holdout response is missing, unreadable, blank, or cannot be
 archived, Factory stops before dispatching a retry and preserves the previous

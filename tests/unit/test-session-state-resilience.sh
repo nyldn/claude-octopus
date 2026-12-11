@@ -96,7 +96,7 @@ init_session_source="$(awk '
     capture
 ' "$PROJECT_ROOT/scripts/lib/session.sh")"
 if [[ "$init_session_source" == *'mktemp "${SESSION_FILE}.tmp.'* &&
-      "$init_session_source" == *'mv "$session_tmp" "$SESSION_FILE"'* &&
+      "$init_session_source" == *'os.replace(sys.argv[1], sys.argv[2])'* &&
       "$init_session_source" != *'cat > "$SESSION_FILE"'* ]]; then
     test_pass
 else
