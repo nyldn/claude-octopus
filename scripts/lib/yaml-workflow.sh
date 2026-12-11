@@ -712,19 +712,19 @@ _yaml_record_phase_state() {
     local checkpoint_path="${SESSION_FILE:-}" hook_path="${HOME}/.claude-octopus/session.json"
     local shares_checkpoint=false
 
-    command -v jq &>/dev/null || return 0
-    if [[ -f "$checkpoint_path" ]]; then
-        if [[ "$checkpoint_path" -ef "$hook_path" ]]; then
-            shares_checkpoint=true
-        fi
+    if [[ -n "$checkpoint_path" ]]; then
         # A recorded phase start is needed before dispatch so --resume can
         # recognize interrupted work in a separate workspace.
-        if ! _yaml_write_phase_state "$checkpoint_path" "$phase" "$phase_status" "$completed"; then
+        if [[ ! -f "$checkpoint_path" ]] ||
+           ! _yaml_write_phase_state "$checkpoint_path" "$phase" "$phase_status" "$completed"; then
             log ERROR "YAML Runtime: Could not record $phase as $phase_status in the session checkpoint"
             return 1
         fi
+        if [[ "$checkpoint_path" -ef "$hook_path" ]]; then
+            shares_checkpoint=true
+        fi
     fi
-    if [[ "$shares_checkpoint" == false && -f "$hook_path" ]]; then
+    if [[ "$shares_checkpoint" == false && -f "$hook_path" ]] && command -v jq &>/dev/null; then
         _yaml_write_phase_state "$hook_path" "$phase" "$phase_status" "$completed" 2>/dev/null ||
             log WARN "YAML Runtime: Could not update phase state for hooks"
     fi

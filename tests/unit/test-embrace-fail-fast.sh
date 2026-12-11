@@ -378,11 +378,29 @@ for session_layout in separate shared; do
             jq -e '.current_phase == "tangle" and .phase_runtime == "yaml" and
                 .phase_status == "failed" and .phases.grasp.status == "completed"' \
                 "$SESSION_FILE" >/dev/null || exit 1
-        [[ -z "$PHASE_CALLS" ]]
+        [[ -z "$PHASE_CALLS" ]] || exit 1
+
+        # Once a configured checkpoint is lost, the next phase cannot start.
+        init_session embrace 'Factory with a lost checkpoint' || exit 1
+        fail_phase='' inspect_phase_start=false
+        log() { printf '%s\n' "$*" >&2; }
+        handle_autonomy_checkpoint() {
+            if [[ "$1:$2" == grasp:completed ]]; then
+                mv "$SESSION_FILE" "$SESSION_FILE.saved" || return 1
+                if [[ "$session_layout" == shared ]]; then
+                    mkdir "$SESSION_FILE" || return 1
+                fi
+            fi
+        }
+        run_yaml_workflow embrace 'Factory with a lost checkpoint' lost-checkpoint \
+            > /dev/null 2> "$phase_log.err" && exit 1
+        [[ "$(cat "$phase_log")" == $'probe\ngrasp' ]] &&
+            jq -e '.current_phase == "grasp" and .phase_status == "completed"' "$SESSION_FILE.saved" >/dev/null &&
+            grep -Fq 'Could not record tangle as running' "$phase_log.err"
     ); then
         test_pass
     else
-        test_fail "Factory restarted after a failed phase or failed to restart after a pre-dispatch refusal"
+        test_fail "Factory did not respect the YAML checkpoint before dispatch"
     fi
 done
 
