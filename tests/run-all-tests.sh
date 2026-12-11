@@ -235,22 +235,20 @@ if [[ -n "$int_file" && -e "$int_file" ]]; then
     : > "${int_file}.held" 2>/dev/null || true
     while :; do sleep 1; done
 fi
-if [[ "$own_pgid" == 1 ]]; then
-    round=0
-    while [[ $round -lt 5 ]]; do
-        [[ -z "$int_file" || ! -e "$int_file" ]] || break
-        killed=false
-        for pid in $(ps -ax -o pid=,pgid=,ppid=,stat= 2>/dev/null | awk -v g="$$" '\''
-            ($2 == g || $3 == g) && $1 != g && substr($4, 1, 1) != "Z" { print $1 }
-        '\''); do
-            if kill -KILL "$pid" 2>/dev/null; then
-                killed=true
-            fi
-        done
-        [[ "$killed" == true ]] || break
-        round=$((round + 1))
+round=0
+while [[ $round -lt 5 ]]; do
+    [[ -z "$int_file" || ! -e "$int_file" ]] || break
+    killed=false
+    for pid in $(ps -ax -o pid=,pgid=,ppid=,stat= 2>/dev/null | awk -v g="$$" -v own="$own_pgid" '\''
+        ((own == 1 && $2 == g) || $3 == g) && $1 != g && substr($4, 1, 1) != "Z" { print $1 }
+    '\''); do
+        if kill -KILL "$pid" 2>/dev/null; then
+            killed=true
+        fi
     done
-fi
+    [[ "$killed" == true ]] || break
+    round=$((round + 1))
+done
 if [[ -n "$int_file" ]]; then
     # In-process atomic O_CREAT|O_EXCL mutex (no external mkdir child that a
     # group TERM could kill after creating the lock): whichever wins owns exit.

@@ -123,10 +123,28 @@ test_summary
 EOF
 fixture "$XTREE" test-n-late-setsid.sh <<'EOF'
 test_case "november late setsid"
-trap 'python3 -c "import os,sys,time; os.setsid(); open(sys.argv[1],chr(119)).write(str(os.getpid())); time.sleep(30)" "${OCTO_SLEEP_PID}" & while [[ ! -s "${OCTO_SLEEP_PID}" ]]; do sleep 0.01; done; exit 0' TERM
-[ -z "${OCTO_SIG_READY:-}" ] || touch "$OCTO_SIG_READY"
-sleep 30 &
-wait
+python3 -c '
+import os, signal, sys, time
+pidfile, ready = sys.argv[1], sys.argv[2]
+go = [False]
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+signal.signal(signal.SIGUSR1, lambda *_: go.__setitem__(0, True))
+open(ready, "w").close()
+while not go[0]:
+    time.sleep(0.01)
+child = os.fork()
+if child == 0:
+    os.setsid()
+    tmp = pidfile + ".tmp"
+    open(tmp, "w").write(str(os.getpid()))
+    os.replace(tmp, pidfile)
+    time.sleep(30)
+    os._exit(0)
+os._exit(0)
+' "${OCTO_SLEEP_PID}" "${OCTO_SIG_READY}" &
+helper_pid=$!
+trap 'kill -USR1 "$helper_pid" 2>/dev/null || true; while [[ ! -s "${OCTO_SLEEP_PID}" ]]; do sleep 0.005; done; exit 0' TERM
+wait "$helper_pid"
 EOF
 fixture "$XTREE" test-o-sigint-trap.sh <<'EOF'
 test_case "oscar sigint trap"
