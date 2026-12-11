@@ -146,11 +146,49 @@ test_suite() {
     fi
 }
 
+# Opt-in instrumentation for tests/run-all-tests.sh --report-jsonl. Both are
+# no-ops unless OCTO_LAST_CASE_FILE or OCTO_CASE_TIMING_FILE is set.
+# shortcut: EPOCHREALTIME is wall-clock (bash 5+; whole seconds on bash 3.2),
+# switch to a monotonic source if sub-second case timing must survive clock steps.
+_octo_case_now_ms() {
+    if [[ -n "${EPOCHREALTIME:-}" ]]; then
+        local us="${EPOCHREALTIME/[.,]/}"
+        echo $((us / 1000))
+    else
+        echo $(( $(date +%s) * 1000 ))
+    fi
+}
+
+_octo_case_started() {
+    if [[ -n "${OCTO_LAST_CASE_FILE:-}" ]]; then
+        # Write then rename so a reader never sees a partial marker.
+        local tmp="$OCTO_LAST_CASE_FILE.${BASHPID:-$$}.$RANDOM"
+        { printf '%s\n' "$1" > "$tmp" && mv -f "$tmp" "$OCTO_LAST_CASE_FILE"; } 2>/dev/null || rm -f "$tmp" 2>/dev/null || true
+    fi
+    if [[ -n "${OCTO_CASE_TIMING_FILE:-}" ]]; then
+        _OCTO_CASE_OPEN=1
+        _OCTO_CASE_START_MS="$(_octo_case_now_ms)"
+    fi
+}
+
+# Record the first outcome of the open case as one JSONL line.
+_octo_case_finished() {
+    [[ -n "${OCTO_CASE_TIMING_FILE:-}" && "${_OCTO_CASE_OPEN:-0}" == 1 ]] || return 0
+    _OCTO_CASE_OPEN=0
+    local duration=$(( $(_octo_case_now_ms) - ${_OCTO_CASE_START_MS:-0} )) name="$TEST_CASE_NAME"
+    [[ "$duration" -ge 0 ]] || duration=0
+    name="${name//\\/\\\\}"
+    name="${name//\"/\\\"}"
+    { printf '{"case_name":"%s","status":"%s","duration_ms":%d}\n' \
+        "${name//[[:cntrl:]]/ }" "$1" "$duration" >> "$OCTO_CASE_TIMING_FILE"; } 2>/dev/null || true
+}
+
 test_case() {
     local name="$1"
     TEST_CASE_NAME="$name"
     TESTS_TOTAL=$((TESTS_TOTAL + 1))
     TEST_START_TIME=$(date +%s)
+    _octo_case_started "$name"
 
     echo -e "\n${BLUE}▶ $name${NC}"
 
@@ -162,6 +200,7 @@ test_case() {
 
 test_pass() {
     TESTS_PASSED=$((TESTS_PASSED + 1))
+    _octo_case_finished pass
     local duration=$(($(date +%s) - TEST_START_TIME))
     echo -e "${GREEN}  ✓ PASS${NC} (${duration}s)"
 
@@ -175,6 +214,7 @@ test_fail() {
     local message="$1"
     TESTS_FAILED=$((TESTS_FAILED + 1))
     FAILED_TESTS+=("$TEST_CASE_NAME: $message")
+    _octo_case_finished fail
     local duration=$(($(date +%s) - TEST_START_TIME))
     echo -e "${RED}  ✗ FAIL${NC} (${duration}s)"
     echo -e "${RED}    $message${NC}"
@@ -189,6 +229,7 @@ test_skip() {
     local reason="$1"
     TESTS_SKIPPED=$((TESTS_SKIPPED + 1))
     SKIPPED_TESTS+=("$TEST_CASE_NAME: $reason")
+    _octo_case_finished skip
     echo -e "${YELLOW}  ⊘ SKIP${NC} - $reason"
 }
 
@@ -703,6 +744,7 @@ use_stub_codex_version() {
 
 # Export functions for use in test scripts
 export -f test_suite test_case test_pass test_fail test_skip skip_if
+export -f _octo_case_now_ms _octo_case_started _octo_case_finished
 export -f before_each after_each before_all after_all
 export -f assert_equals assert_not_equals assert_contains assert_not_contains
 export -f assert_matches assert_true assert_false

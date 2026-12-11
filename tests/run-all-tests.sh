@@ -23,6 +23,9 @@
 #   --shard-count=N Number of deterministic shards (default: 1)
 #   --shard-weights=PATH Duration weights (default: tests/shard-weights.tsv)
 #   --symlink-sensitive  Keep only unit suites that exercise path indirection
+#   --report-jsonl PATH  Append one JSON result record per executed suite
+#                        (also --report-jsonl=PATH or OCTO_TEST_REPORT_JSONL)
+#   --inventory-json     Print the selected suites as JSON without running them
 
 set -euo pipefail
 
@@ -47,6 +50,9 @@ SHARD_INDEX=0
 SHARD_COUNT=1
 SHARD_WEIGHTS_FILE="$SCRIPT_DIR/shard-weights.tsv"
 SUITE_TIMINGS=()
+REPORT_JSONL="${OCTO_TEST_REPORT_JSONL:-}"
+INVENTORY_JSON=false
+REPORT_SIGNAL=""
 
 # Describe supported runner flags without discovering or executing suites.
 print_usage() {
@@ -71,8 +77,36 @@ Options:
   --shard-count=N      Number of deterministic shards
   --shard-weights=PATH Duration weights; missing files use alphabetical fallback
   --symlink-sensitive  Keep only path-indirection unit suites
+  --report-jsonl PATH  Append one JSON record per executed suite to PATH
+                       (also OCTO_TEST_REPORT_JSONL); per-case files go to PATH.cases/
+  --inventory-json     Print selected suites as a JSON array without running them
   -h, --help           Show this help and exit
 EOF
+}
+
+# Escape a string for JSON; control characters become spaces.
+report_json_str() {
+    local s="$1"
+    s="${s//\\/\\\\}"
+    s="${s//\"/\\\"}"
+    printf '"%s"' "${s//[[:cntrl:]]/ }"
+}
+
+# Millisecond clock: monotonic via python3, else wall-clock seconds * 1000.
+report_now_ms() {
+    if command -v python3 >/dev/null 2>&1; then
+        python3 -c 'import time; print(int(time.monotonic() * 1000))'
+    else
+        echo $(( $(date +%s) * 1000 ))
+    fi
+}
+
+# Map a tests/-relative suite id to its runner category.
+suite_category() {
+    case "$1" in
+        */*) printf '%s' "${1%%/*}" ;;
+        *) printf 'root' ;;
+    esac
 }
 
 # Function to run a test suite
@@ -90,6 +124,14 @@ run_test_suite() {
     echo ""
 
     TOTAL_SUITES=$((TOTAL_SUITES + 1))
+    local report_start=0 case_file="" last_file=""
+    if [[ -n "$REPORT_JSONL" ]]; then
+        case_file="$REPORT_JSONL.cases/${test_name//\//__}.jsonl"
+        last_file="${case_file%.jsonl}.last"
+        rm -f "$case_file" "$last_file"
+        export OCTO_CASE_TIMING_FILE="$case_file" OCTO_LAST_CASE_FILE="$last_file"
+        report_start="$(report_now_ms)"
+    fi
     suite_start="$(date +%s)"
 
     # Non-live suites must never launch real provider/auth probes. Besides
@@ -103,6 +145,12 @@ run_test_suite() {
     suite_end="$(date +%s)"
     suite_duration=$((suite_end - suite_start))
     SUITE_TIMINGS+=("${suite_duration}"$'\t'"${test_name}")
+    if [[ -n "$REPORT_JSONL" ]]; then
+        write_suite_record "$test_name" "$test_rc" "$report_start" "$case_file" "$last_file"
+        if [[ -n "$REPORT_SIGNAL" ]]; then
+            exit "$REPORT_SIGNAL"
+        fi
+    fi
 
     if [[ "$test_rc" -eq 0 ]]; then
         PASSED_SUITES=$((PASSED_SUITES + 1))
@@ -119,6 +167,31 @@ run_test_suite() {
             exit 1
         fi
     fi
+}
+
+# Append one suite result. Records hold only ids, statuses, timings and paths.
+write_suite_record() {
+    local test_name="$1" rc="$2" start_ms="$3" case_file="$4" last_file="$5"
+    local status duration last="null" cases="null" line=""
+    if [[ -n "$REPORT_SIGNAL" ]]; then
+        status=interrupted
+    elif [[ "$rc" -eq 0 ]]; then
+        status=pass
+    elif [[ "$rc" -eq 124 ]]; then
+        status=timeout
+    else
+        status=fail
+    fi
+    duration=$(( $(report_now_ms) - start_ms ))
+    [[ "$duration" -ge 0 ]] || duration=0
+    if [[ "$status" != pass && -s "$last_file" ]]; then
+        IFS= read -r line < "$last_file" || true
+        [[ -z "$line" ]] || last="$(report_json_str "$line")"
+    fi
+    [[ ! -s "$case_file" ]] || cases="$(report_json_str "$case_file")"
+    printf '{"suite_id":%s,"category":%s,"status":"%s","exit_code":%d,"duration_ms":%d,"log_path":null,"last_started_case":%s,"cases_jsonl":%s}\n' \
+        "$(report_json_str "$test_name")" "$(report_json_str "$(suite_category "$test_name")")" \
+        "$status" "$rc" "$duration" "$last" "$cases" >> "$REPORT_JSONL"
 }
 
 # Discover test files in a directory (sorted by name for deterministic order)
@@ -177,7 +250,9 @@ declare -a CATEGORIES=()
 declare -a EXPLICIT_SUITE_ARGS=()
 declare -a EXCLUDED_SUITE_ARGS=()
 SYMLINK_SENSITIVE=false
-for arg in "$@"; do
+while [[ $# -gt 0 ]]; do
+    arg="$1"
+    shift
     case "$arg" in
         --smoke)       CATEGORIES+=("smoke") ;;
         --unit)        CATEGORIES+=("unit") ;;
@@ -198,6 +273,22 @@ for arg in "$@"; do
         --shard-count=*) SHARD_COUNT="${arg#--shard-count=}" ;;
         --shard-weights=*) SHARD_WEIGHTS_FILE="${arg#--shard-weights=}" ;;
         --symlink-sensitive) SYMLINK_SENSITIVE=true ;;
+        --inventory-json) INVENTORY_JSON=true ;;
+        --report-jsonl=*)
+            REPORT_JSONL="${arg#--report-jsonl=}"
+            if [[ -z "$REPORT_JSONL" ]]; then
+                echo -e "${RED}--report-jsonl requires a file path${NC}" >&2
+                exit 2
+            fi
+            ;;
+        --report-jsonl)
+            if [[ $# -eq 0 || -z "$1" || "$1" == -* ]]; then
+                echo -e "${RED}--report-jsonl requires a file path${NC}" >&2
+                exit 2
+            fi
+            REPORT_JSONL="$1"
+            shift
+            ;;
         --suite=*)
             suite_arg="${arg#--suite=}"
             if [[ -z "$suite_arg" ]]; then
@@ -469,6 +560,20 @@ if [[ "$SHARD_COUNT" -gt 1 ]]; then
     fi
 fi
 
+if $INVENTORY_JSON; then
+    printf '['
+    inventory_sep=""
+    for suite in ${TEST_SUITES[@]+"${TEST_SUITES[@]}"}; do
+        suite_id="${suite#"$SCRIPT_DIR"/}"
+        printf '%s\n  {"suite_id":%s,"category":%s,"path":%s}' "$inventory_sep" \
+            "$(report_json_str "$suite_id")" "$(report_json_str "$(suite_category "$suite_id")")" \
+            "$(report_json_str "tests/$suite_id")"
+        inventory_sep=","
+    done
+    printf '\n]\n'
+    exit 0
+fi
+
 if [[ -z "${TEST_SUITES[*]-}" ]]; then
     echo -e "${YELLOW}No test files discovered for categories: ${CATEGORIES[*]-}${NC}"
     exit 0
@@ -503,12 +608,27 @@ if $LIST_ONLY; then
     exit 0
 fi
 
+if [[ -n "$REPORT_JSONL" ]]; then
+    # Suites may cd, so per-suite marker paths must be absolute.
+    [[ "$REPORT_JSONL" == /* ]] || REPORT_JSONL="$PWD/$REPORT_JSONL"
+    if ! { : >> "$REPORT_JSONL" && mkdir -p "$REPORT_JSONL.cases"; } 2>/dev/null; then
+        echo -e "${RED}Cannot write --report-jsonl file: $REPORT_JSONL${NC}" >&2
+        exit 2
+    fi
+    # Signals are recorded and acted on after the in-flight suite returns, so
+    # its record names the stalled case before the runner exits.
+    trap 'REPORT_SIGNAL=129' HUP
+    trap 'REPORT_SIGNAL=130' INT
+    trap 'REPORT_SIGNAL=143' TERM
+fi
+
 # Make discovered test scripts executable
 for suite in "${TEST_SUITES[@]}"; do
     chmod +x "$suite"
 done
 
 for suite in "${TEST_SUITES[@]}"; do
+    [[ -z "$REPORT_SIGNAL" ]] || exit "$REPORT_SIGNAL"
     run_test_suite "$suite"
 done
 
