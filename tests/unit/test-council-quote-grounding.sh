@@ -7,218 +7,181 @@
 # citation) against the cited files; when none verify, the seat is blind.
 set -euo pipefail
 
+# Shard mode is internal: the pool below re-executes this file once per shard.
+_B2_SHARD="${_B2_SHARD:-}"
+if [[ -n "$_B2_SHARD" ]]; then
+    TEST_TMP_DIR="$_B2_SHARD_TMP"
+    export -n _B2_SHARD _B2_SHARD_TMP _B2_SHARD_SUMMARY
+fi
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 source "$SCRIPT_DIR/../helpers/test-framework.sh"
 source "$PROJECT_ROOT/scripts/lib/council.sh"
 
-test_suite "Council quote grounding verification"
+if [[ -z "$_B2_SHARD" ]]; then
+    test_suite "Council quote grounding verification"
+else
+    test_suite "Council quote grounding verification" >/dev/null
+fi
 
-# Speed harness. Most cases here exercise the verifier's Python on a fixture and
-# assert on its JSON report; paying a fresh interpreter, the portable supervisor's
-# polling sleeps and a re-sourced heartbeat library per call dominated the run.
-# A single in-process worker executes the exact embedded production script
-# (argv, environment and cwd of the caller are replayed per request) and the
-# supervisor is bypassed ONLY for that worker path. Everything that needs real
-# containment still takes the real route, unchanged: any PATH override (fake git,
-# stalled helpers), any test-local python3() stub, fresh `bash -c` shells, and
-# the missing-supervisor/missing-python cases never see the worker.
-source "$PROJECT_ROOT/scripts/lib/bounded-probe.sh"
-_B2_REAL_PY="$(type -P python3)"
-# Identity of the interpreter at startup (inode, size, mtime); a shim that
-# replaces or edits it in place makes the worker ineligible.
-_B2_REAL_PY_ID=""
-[[ -z "$_B2_REAL_PY" ]] || _B2_REAL_PY_ID="$(ls -lLi "$_B2_REAL_PY" 2>/dev/null)"
-_B2_BASE_PATH="$PATH"
-_B2_WORKER_PID=""
-_B2_WORKER_DIR=""
+# Shard pool. The cases below are split, unchanged, into self-contained shard
+# blocks. The parent re-executes this file once per shard in a fresh Bash
+# process with its own TEST_TMP_DIR and fixture root, runs a bounded number at
+# once, then replays each shard's output in shard order and merges its counts.
+# Every case still drives the real, unmodified council.sh.
+if [[ -z "$_B2_SHARD" ]]; then
+    _B2_SELF="$SCRIPT_DIR/$(basename "${BASH_SOURCE[0]}")"
+    _B2_SHARDS="01 02 03 04 05 06 07 08 09 10 11 12"
+    # Longest first (wall seconds measured with six workers on a loaded host:
+    # 50 49 46 43 39 39 38 37 33 33 30 25) so the slowest never starts last.
+    _B2_ORDER="12 02 03 04 05 01 07 11 08 09 06 10"
+    _B2_RUN=""  # "pid:shard" entries for running workers
+    _B2_POOL=""
+    _B2_OWN_PGID="$(ps -o pgid= -p $$ 2>/dev/null | tr -d ' ' || true)"
 
-# Teardown. Every process this script started (the worker, overlapped scenarios,
-# and whatever they spawned: stalled verifier, fake git producer) is a descendant
-# of $$. Freeze the whole tree first so nothing forks mid-sweep, re-snapshot, then
-# kill it. Every kill is guarded: an already-exited process must not abort cleanup
-# under `set -e`.
-_b2_descendants() {
-    local snap
-    snap="$(ps -A -o pid= -o ppid= 2>/dev/null)" || true
-    awk -v roots="$*" -v me="$$" '
-        BEGIN { n = split(roots, r, " "); for (i = 1; i <= n; i++) root[r[i]] = 1 }
-        { par[$1] = $2 }
-        END { for (p in par) { x = p
-                while (x > 1) { if (x in root) { if (p != me) print p; break }; x = par[x] } } }
-    ' <<< "$snap"
-}
+    _b2_max_workers() {
+        local cpus jobs
+        cpus="$(getconf _NPROCESSORS_ONLN 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || true)"
+        [[ "$cpus" =~ ^[0-9]+$ ]] && (( 10#$cpus >= 1 )) || cpus=4
+        jobs=$(( 10#$cpus < 6 ? 10#$cpus : 6 ))
+        if [[ -n "${OCTO_TEST_JOBS:-}" ]]; then
+            if [[ "$OCTO_TEST_JOBS" =~ ^[0-9]+$ ]]; then
+                jobs=$(( 10#$OCTO_TEST_JOBS < 1 ? 1 : 10#$OCTO_TEST_JOBS ))
+            else
+                echo "ignoring non-numeric OCTO_TEST_JOBS=$OCTO_TEST_JOBS" >&2
+            fi
+        fi
+        printf '%s\n' "$jobs"
+    }
 
-_b2_reap() {
-    local pass name pid_var pids roots="$$"
-    [[ -z "$_B2_WORKER_PID" ]] || roots="$roots $_B2_WORKER_PID"
-    for name in $_B2_BG_NAMES; do
-        pid_var="_B2_BG_PID_$name"
-        roots="$roots ${!pid_var}"
-    done
-    for pass in STOP KILL; do
-        pids="$(_b2_descendants $roots)" || pids=""
-        # shellcheck disable=SC2086
-        [[ -z "$pids" ]] || kill -"$pass" $pids 2>/dev/null || true
-    done
-    _B2_WORKER_PID=""
-    return 0
-}
+    # Freeze every worker and its whole descendant tree (including children
+    # that moved to their own process group), then kill them all. Targets are
+    # pids plus "-pgid" entries, so a group member forked after a listing, or
+    # a reparented orphan, is still frozen and killed through its group.
+    # shellcheck disable=SC2329 # invoked from the traps below
+    _b2_kill_tree() {
+        local entry new round=0
+        local -a all=() found=()
+        for entry in $_B2_RUN; do
+            all+=("${entry%%:*}" "-${entry%%:*}")
+        done
+        (( ${#all[@]} > 0 )) || return 0
+        kill -STOP -- "${all[@]}" 2>/dev/null || true
+        # Repeat until a listing finds nothing new, so a fork that raced the
+        # previous freeze is caught too.
+        while (( round < 5 )); do
+            round=$((round + 1))
+            new="$(ps -A -o pid= -o ppid= -o pgid= 2>/dev/null | awk -v known="${all[*]}" -v self="$$" -v own="$_B2_OWN_PGID" '
+                BEGIN {
+                    n = split(known, k, " ")
+                    for (i = 1; i <= n; i++) if (k[i] ~ /^-/) group[substr(k[i], 2)] = 1; else seen[k[i]] = 1
+                }
+                { pid[NR] = $1; ppid[NR] = $2; pgid[NR] = $3 }
+                END {
+                    do {
+                        grew = 0
+                        for (i = 1; i <= NR; i++) {
+                            if (pid[i] in seen || pid[i] == self || !(ppid[i] in seen || pgid[i] in group)) continue
+                            seen[pid[i]] = 1; grew = 1; out = out " " pid[i]
+                            if (pgid[i] != own && !(pgid[i] in group)) { group[pgid[i]] = 1; out = out " -" pgid[i] }
+                        }
+                    } while (grew)
+                    print out
+                }')" || break
+            found=()
+            read -r -a found <<< "$new" || true
+            (( ${#found[@]} > 0 )) || break
+            kill -STOP -- "${found[@]}" 2>/dev/null || true
+            all+=("${found[@]}")
+        done
+        kill -KILL -- "${all[@]}" 2>/dev/null || true
+        for entry in $_B2_RUN; do
+            wait "${entry%%:*}" 2>/dev/null || true
+        done
+        _B2_RUN=""
+    }
 
-_b2_worker_start() {
-    [[ -n "$_B2_REAL_PY" ]] || return 1
-    _B2_WORKER_DIR="$(mktemp -d "$TEST_TMP_DIR/pyworker.XXXXXX")" || return 1
-    mkfifo "$_B2_WORKER_DIR/req" "$_B2_WORKER_DIR/resp" || return 1
-    # The worker opens both FIFOs read-write itself, so the FIFOs never report EOF
-    # and this shell keeps no descriptor open: each request opens them just for
-    # the one builtin that needs them, and no child ever inherits a worker fd.
-    "$_B2_REAL_PY" -I -c '
-import io, os, signal, sys, traceback
-req_path, resp_path = sys.argv[1:3]
-class Deadline(Exception):
-    pass
-def on_alarm(signum, frame):
-    raise Deadline()
-signal.signal(signal.SIGALRM, on_alarm)
-real_out, real_err, real_argv = sys.stdout, sys.stderr, sys.argv
-compiled = {}  # the embedded script is identical on every call; compile it once
-req = os.fdopen(os.open(req_path, os.O_RDWR), "rb")
-resp = os.open(resp_path, os.O_RDWR)
-def sink():
-    buf = io.BytesIO()
-    return buf, io.TextIOWrapper(buf, encoding="utf-8", write_through=True)
-os.write(resp, b"ready\n")
-for line in req:
-    job = line.decode().rstrip("\n")
-    rc = 0
-    out_buf, out_w = sink()
-    err_buf, err_w = sink()
-    try:
-        data = open(job, "rb").read().split(b"\0")
-        cwd = os.fsdecode(data[0]); nargs = int(data[1])
-        argv = [os.fsdecode(a) for a in data[2:2 + nargs]]
-        nenv = int(data[2 + nargs])
-        env = [os.fsdecode(e) for e in data[3 + nargs:3 + nargs + nenv]]
-        script = b"\0".join(data[3 + nargs + nenv:]).decode()
-        os.environ.clear()
-        for entry in env:
-            key, _, value = entry.partition("=")
-            os.environ[key] = value
-        os.chdir(cwd)
-        sys.argv = ["-"] + argv
-        sys.stdout, sys.stderr = out_w, err_w
-        signal.alarm(15)  # the supervisor budget the real route enforces
-        try:
-            code = compiled.get(script)
-            if code is None:
-                code = compiled[script] = compile(script, "<stdin>", "exec")
-            exec(code, {"__name__": "__main__"})
-        finally:
-            signal.alarm(0)
-    except SystemExit as exc:
-        if exc.code is None:
-            rc = 0
-        elif isinstance(exc.code, int):
-            rc = exc.code % 256
-        else:
-            print(exc.code, file=err_w)
-            rc = 1
-    except Deadline:
-        rc = 124
-    except BaseException as exc:
-        traceback.print_exception(type(exc), exc, exc.__traceback__.tb_next, file=err_w)
-        rc = 1
-    finally:
-        out_w.flush(); err_w.flush()
-        sys.stdout, sys.stderr, sys.argv = real_out, real_err, real_argv
-    for suffix, payload in ((".out", out_buf.getvalue()), (".err", err_buf.getvalue()),
-                            (".rc", str(rc).encode())):
-        with open(job + suffix, "wb") as fh:
-            fh.write(payload)
-    os.write(resp, (job + "\n").encode())
-' "$_B2_WORKER_DIR/req" "$_B2_WORKER_DIR/resp" >/dev/null 2>&1 </dev/null &
-    _B2_WORKER_PID=$!
-    disown "$_B2_WORKER_PID" 2>/dev/null || true  # no "Killed" job notice when the sweep reaps it
-    local ready=""
-    read -r -t 10 ready 0<>"$_B2_WORKER_DIR/resp" || true
-    if [[ "$ready" != ready ]]; then _b2_reap; return 1; fi
-}
+    # shellcheck disable=SC2329 # invoked from the traps below
+    _b2_teardown() {
+        trap - INT TERM
+        _b2_kill_tree 2>/dev/null || true
+    }
+    trap '_b2_teardown; cleanup_test_environment' EXIT
+    trap '_b2_teardown; exit 130' INT
+    trap '_b2_teardown; exit 143' TERM
 
-# The worker serves only the verifier's supervised `python3 -I -` call, and only
-# when the real supervised route would run the same interpreter unmodified:
-# run_with_timeout still defined (else the real route must fail with 125), PATH
-# untouched, no python3 function in scope, and python3 still resolving to the
-# startup executable with the startup identity (a shim in an existing PATH
-# directory, earlier or in place, fails one of these checks).
-_b2_worker_ready() {
-    [[ -n "$_B2_WORKER_PID" && "$PATH" == "$_B2_BASE_PATH" ]] || return 1
-    declare -F run_with_timeout >/dev/null 2>&1 || return 1
-    ! declare -F python3 >/dev/null || return 1
-    kill -0 "$_B2_WORKER_PID" 2>/dev/null || return 1
-    [[ "$(type -t python3 2>/dev/null; type -P python3 2>/dev/null)" == "file"$'\n'"$_B2_REAL_PY" ]] || return 1
-    [[ "$(ls -lLi "$_B2_REAL_PY" 2>/dev/null)" == "$_B2_REAL_PY_ID" ]]
-}
+    _b2_spawn() {
+        local dir="$_B2_POOL/shard-$1"
+        mkdir -p "$dir/tmp"
+        set -m  # own process group per worker, so teardown can stop it whole
+        _B2_SHARD="$1" _B2_SHARD_TMP="$dir/tmp" _B2_SHARD_SUMMARY="$dir/summary" \
+            "$BASH" "$_B2_SELF" > "$dir/out" 2>&1 < /dev/null &
+        set +m
+        _B2_RUN="$_B2_RUN $!:$1"
+    }
 
-eval "_b2_real_$(declare -f _octo_run_bare_probe_with_timeout)"
-_octo_run_bare_probe_with_timeout() {
-    if [[ "${4:-}" != python3 || "${5:-}" != -I || "${6:-}" != - ]] || ! _b2_worker_ready; then
-        _b2_real__octo_run_bare_probe_with_timeout "$@"; return
-    fi
-    local -a argv=("${@:7}")
-    local script name line out err rc job
-    IFS= read -r -d '' script || true
-    job="$_B2_WORKER_DIR/job.$$.$RANDOM$RANDOM"
-    {
-        printf '%s\0%s\0' "$PWD" "${#argv[@]}"
-        (( ${#argv[@]} == 0 )) || printf '%s\0' "${argv[@]}"
-        local -a env_lines=()
-        for name in $(compgen -e); do env_lines+=("$name=${!name}"); done
-        printf '%s\0' "${#env_lines[@]}"
-        printf '%s\0' "${env_lines[@]}"
-        printf '%s' "$script"
-    } > "$job"
-    # Per-command read-write opens (never block on a FIFO, close with the command).
-    printf '%s\n' "$job" 1<>"$_B2_WORKER_DIR/req"
-    line=""
-    while read -r -t 60 line 0<>"$_B2_WORKER_DIR/resp"; do
-        [[ "$line" == "$job" ]] && break  # discard a stale reply from an abandoned job
-    done
-    if [[ "$line" != "$job" ]]; then
-        # Worker lost; fall back to the real supervised route with the same script.
-        _b2_real__octo_run_bare_probe_with_timeout "$@" <<< "$script"; return
-    fi
-    IFS= read -r -d '' out < "$job.out" || true
-    IFS= read -r -d '' err < "$job.err" || true
-    rc="$(<"$job.rc")"
-    printf '%s' "$out"
-    printf '%s' "$err" >&2
-    return "$rc"
-}
+    _b2_run_pool() {
+        local max running entry pid rc count
+        max="$(_b2_max_workers)"
+        _B2_POOL="$(mktemp -d "$TEST_TMP_DIR/b2-pool.XXXXXX")"
+        # shellcheck disable=SC2086 # shard list
+        set -- $_B2_ORDER
+        while :; do
+            running=""
+            count=0
+            for entry in $_B2_RUN; do
+                pid="${entry%%:*}"
+                if kill -0 "$pid" 2>/dev/null; then
+                    running="$running $entry"
+                    count=$((count + 1))
+                    continue
+                fi
+                rc=0
+                wait "$pid" || rc=$?
+                printf '%s\n' "$rc" > "$_B2_POOL/shard-${entry#*:}/rc"
+            done
+            _B2_RUN="$running"
+            while (( count < max && $# > 0 )); do
+                _b2_spawn "$1"
+                shift
+                count=$((count + 1))
+            done
+            [[ -n "$_B2_RUN" ]] || break
+            sleep 0.05
+        done
+    }
 
-# Wait-dominated scenarios (a deliberately stalled verifier or git producer) are
-# started where they used to run and asserted just before test_summary, so their
-# fixed real-time deadlines overlap the rest of the suite instead of serializing
-# with it. Each scenario is a function that touches only its own state and never
-# uses the worker (PATH override or fresh shell), so the worker stays single-client.
-_B2_BG_NAMES=""
-_b2_bg_start() {
-    local name="$1"; shift
-    ( "$@" > "$TEST_TMP_DIR/bg-$name.out" 2>/dev/null || true ) &
-    eval "_B2_BG_PID_$name=$!"
-    _B2_BG_NAMES="$_B2_BG_NAMES $name"
-}
-# Must run as a plain statement in the parent shell: `wait` cannot see a job
-# owned by the parent from inside a command substitution. Read the job's output
-# file only after this returns.
-_b2_bg_wait() {
-    local pid_var="_B2_BG_PID_$1"
-    wait "${!pid_var}" 2>/dev/null || true
-}
+    # Replay in shard order and merge counts. A shard that did not exit cleanly
+    # after writing its summary is a failure, never a silent pass.
+    _b2_collect() {
+        local id dir rc total passed failed skipped item
+        for id in $_B2_SHARDS; do
+            dir="$_B2_POOL/shard-$id"
+            [[ ! -f "$dir/out" ]] || cat "$dir/out"
+            rc="$(cat "$dir/rc" 2>/dev/null || echo missing)"
+            if [[ -f "$dir/summary" ]]; then
+                { read -r total; read -r passed; read -r failed; read -r skipped; } < "$dir/summary"
+                TESTS_TOTAL=$((TESTS_TOTAL + total))
+                TESTS_PASSED=$((TESTS_PASSED + passed))
+                TESTS_FAILED=$((TESTS_FAILED + failed))
+                TESTS_SKIPPED=$((TESTS_SKIPPED + skipped))
+                while IFS= read -r -d '' item; do FAILED_TESTS+=("$item"); done < "$dir/summary.failed"
+                while IFS= read -r -d '' item; do SKIPPED_TESTS+=("$item"); done < "$dir/summary.skipped"
+            fi
+            if [[ "$rc" != 0 || ! -f "$dir/summary" ]]; then
+                test_case "shard $id worker"
+                test_fail "worker exited $rc before reporting a complete summary"
+            fi
+        done
+    }
 
-trap '_b2_reap; cleanup_test_environment' EXIT
-trap '_b2_reap; cleanup_test_environment; exit 130' INT
-trap '_b2_reap; cleanup_test_environment; exit 143' TERM
-_b2_worker_start || true
+    _b2_run_pool
+    _b2_collect
+    test_summary
+    exit 0
+fi
+
 
 ROOT="$(mktemp -d "${TEST_TMP_DIR:-/tmp}/quote-root.XXXXXX")"
 mkdir -p "$ROOT/src"
@@ -239,6 +202,16 @@ _resp() { local f; f="$(mktemp "$TEST_TMP_DIR/resp.XXXXXX")"; printf '%s\n' "$1"
 _report() { council_response_quote_verification_json "$1" "$ROOT"; }
 _field() { jq -r ".$2" <<< "$(_report "$1")"; }
 
+_b2_shard_finish() {
+    : > "$_B2_SHARD_SUMMARY.failed"
+    : > "$_B2_SHARD_SUMMARY.skipped"
+    if (( ${#FAILED_TESTS[@]} > 0 )); then printf '%s\0' "${FAILED_TESTS[@]}" > "$_B2_SHARD_SUMMARY.failed"; fi
+    if (( ${#SKIPPED_TESTS[@]} > 0 )); then printf '%s\0' "${SKIPPED_TESTS[@]}" > "$_B2_SHARD_SUMMARY.skipped"; fi
+    printf '%s\n' "$TESTS_TOTAL" "$TESTS_PASSED" "$TESTS_FAILED" "$TESTS_SKIPPED" > "$_B2_SHARD_SUMMARY.tmp"
+    mv "$_B2_SHARD_SUMMARY.tmp" "$_B2_SHARD_SUMMARY"
+}
+
+if [[ "$_B2_SHARD" == 01 ]]; then
 test_case "fabricated quote beside a real path:line is checked, unverified, and fabricated"
 fab="$(_resp "In src/pricing.ts:2 the base price is \`$FAKE\` which caches correctly.
 VERDICT: APPROVE")"
@@ -860,6 +833,13 @@ fi
 # ── Removed-code quotes (reviewers quote deleted lines: "this guard was removed").
 # That code exists in no working-tree file, so it is checked against the removed
 # (and added) side of the reviewed diff before being called fabricated.
+fi  # shard 01
+
+if [[ "$_B2_SHARD" == 02 ]]; then
+# Shard fixture, copied from where the serial flow defined it: fab.
+fab="$(_resp "In src/pricing.ts:2 the base price is \`$FAKE\` which caches correctly.
+VERDICT: APPROVE")"
+
 GROOT="$(mktemp -d "${TEST_TMP_DIR:-/tmp}/quote-git.XXXXXX")"
 mkdir -p "$GROOT/src"
 GUARD='if (!sailing.isBookable) throw new BookingClosedError(sailing.id);'
@@ -1890,6 +1870,13 @@ r="$(_rreport "$proposal")"
 if jq -e '.quotes_attributed_unverified == 0 and .quotes_unverifiable_proposed == 1 and .fabricated == false' <<< "$r" >/dev/null; then test_pass; else test_fail "report: $r"; fi
 
 # ── sail-cruisey #3032: grounded seats flagged blind.
+fi  # shard 02
+
+if [[ "$_B2_SHARD" == 03 ]]; then
+# Shard fixture, copied from where the serial flow defined it: real.
+real="$(_resp "In src/pricing.ts:2 the fallback \`$REAL_NEAR\` is correct.
+VERDICT: APPROVE")"
+
 HROOT="$(mktemp -d "${TEST_TMP_DIR:-/tmp}/quote-3032.XXXXXX")"
 mkdir -p "$HROOT/.todo/claude-octopus/3032" "$HROOT/.todo/claude-octopus/3005" "$HROOT/functions-v2/_lib" "$HROOT/scripts"
 {
@@ -2402,10 +2389,21 @@ else
     test_fail "verification changed dispatch accounting or lost grounding: ${r:0:200}"
 fi
 
-# Asserted before test_summary (see _b2_bg_start).
+fi  # shard 03
+
+if [[ "$_B2_SHARD" == 04 ]]; then
+# Shard fixture, copied from where the serial flow defined it: real, bounded.
+real="$(_resp "In src/pricing.ts:2 the fallback \`$REAL_NEAR\` is correct.
+VERDICT: APPROVE")"
+bounded() {
+    perl -e '$t = shift; $pid = fork; if (!$pid) { setpgrp(0, 0); exec @ARGV }
+             $SIG{ALRM} = sub { kill "KILL", -$pid; exit 124 }; alarm $t;
+             waitpid($pid, 0); exit($? >> 8)' "$@"
+}
+
+test_case "a verifier that stalls after valid partial output is contained and rejects the report"
 stalled_pid="$TEST_TMP_DIR/stalled-verifier.pid"
-_stalled_verifier_scenario() {
-    bounded 20 bash -c '
+r="$(bounded 20 bash -c '
     source "$1"
     # Keep the marker outside the worker argv contract.
     worker_marker="$4"
@@ -2416,10 +2414,14 @@ _stalled_verifier_scenario() {
         while :; do sleep 1; done
     }
     council_response_quote_verification_json "$2" "$3"
-' _ "$PROJECT_ROOT/scripts/lib/council.sh" "$real" "$ROOT" "$stalled_pid"
-}
-stalled_real="$real"; stalled_root="$ROOT"  # both are reassigned later in the file
-_b2_bg_start stalled_verifier _stalled_verifier_scenario
+' _ "$PROJECT_ROOT/scripts/lib/council.sh" "$real" "$ROOT" "$stalled_pid" 2>/dev/null || true)"
+if jq -e '.verification_failed == true and .quotes_verified == 0 and .fabricated == false' <<< "$r" >/dev/null 2>&1 &&
+   [[ -s "$stalled_pid" ]] && ! kill -0 "$(cat "$stalled_pid")" 2>/dev/null &&
+   council_response_quotes_fabricated "$real" "$ROOT" "$r"; then
+    test_pass
+else
+    test_fail "stalled worker survived or partial output gained grounding: ${r:0:200}"
+fi
 
 test_case "unavailable verifier supervision fails closed"
 r="$(
@@ -2693,6 +2695,16 @@ VERDICT: APPROVE")"
     fi
 done
 # End prose blockquote admission controls.
+
+fi  # shard 04
+
+if [[ "$_B2_SHARD" == 05 ]]; then
+# Shard fixture, copied from where the serial flow defined it: bounded.
+bounded() {
+    perl -e '$t = shift; $pid = fork; if (!$pid) { setpgrp(0, 0); exec @ARGV }
+             $SIG{ALRM} = sub { kill "KILL", -$pid; exit 124 }; alarm $t;
+             waitpid($pid, 0); exit($? >> 8)' "$@"
+}
 
 for prose in \
     'the response counted as blind' \
@@ -2971,20 +2983,20 @@ else
     test_fail "producer completed or retained evidence was lost: $r"
 fi
 
-# The stalled producer runs against a private copy of the root so its stall
-# marker cannot leak into neighbouring cases; asserted before test_summary.
-stall_root="$TEST_TMP_DIR/stall-diff-root"
-mkdir -p "$stall_root/src"
-cp "$ROOT/src/pricing.ts" "$stall_root/src/pricing.ts"
-cp "$ROOT/removed-quote.txt" "$stall_root/removed-quote.txt"
-touch "$stall_root/stall-diff"
-stall_response="$f"
-_stalled_git_scenario() {
-    PATH="$fake_git_bin:$PATH" bounded 15 bash -c \
-        'source "$1"; council_response_quote_verification_json "$2" "$3"' _ \
-        "$PROJECT_ROOT/scripts/lib/council.sh" "$stall_response" "$stall_root"
-}
-_b2_bg_start stalled_git _stalled_git_scenario
+test_case "a stalled git diff producer reaches its deadline and is reaped"
+touch "$ROOT/stall-diff"
+r="$(PATH="$fake_git_bin:$PATH" bounded 15 bash -c \
+    'source "$1"; council_response_quote_verification_json "$2" "$3"' _ \
+    "$PROJECT_ROOT/scripts/lib/council.sh" "$f" "$ROOT" 2>/dev/null || true)"
+producer_pid="$(cat "$ROOT/diff-producer-pid" 2>/dev/null || true)"
+if [[ "$producer_pid" =~ ^[0-9]+$ ]] && ! kill -0 "$producer_pid" 2>/dev/null &&
+   jq -e '.quotes_checked == 1 and .diff_unavailable == true and .quotes_unverifiable_diff_incomplete == 1
+          and .quotes_unverified == 0 and .fabricated == false and .diff_sources == []' <<< "$r" >/dev/null 2>&1; then
+    test_pass
+else
+    test_fail "diff deadline failed or left the producer alive: ${r:0:200}"
+fi
+rm -f "$ROOT/stall-diff"
 
 for config_failure in unavailable oversized; do
     test_case "an $config_failure filter configuration prevents the worktree diff"
@@ -3000,6 +3012,9 @@ for config_failure in unavailable oversized; do
     rm -f "$ROOT/filter-config-failure"
 done
 
+fi  # shard 05
+
+if [[ "$_B2_SHARD" == 06 ]]; then
 # sail-cruisey #3386: a seat that ran the code quotes the error it threw. That
 # is runtime output, not file content.
 runtime_cases=(
@@ -3390,6 +3405,9 @@ for reuse_mode in grounded unverified invalid-verdict record-failure malformed-r
 done
 # End retained chair response admission controls.
 
+fi  # shard 06
+
+if [[ "$_B2_SHARD" == 07 ]]; then
 # Begin mixed-diff and context-structure regression controls.
 struct_root="$(mktemp -d "$TEST_TMP_DIR/structured-diff.XXXXXX")"
 mkdir -p "$struct_root/src"
@@ -3662,6 +3680,9 @@ PY
 done
 # End mixed-diff and context-structure regression controls.
 
+fi  # shard 07
+
+if [[ "$_B2_SHARD" == 08 ]]; then
 # Variable-width spans and direct-source attribution admission controls.
 span_root="$(mktemp -d "$TEST_TMP_DIR/span-attribution.XXXXXX")"
 mkdir -p "$span_root/src"
@@ -3843,6 +3864,9 @@ VERDICT: APPROVE")"
 record="$(council_contribution_record_json "$span_response" "$span_root" sha256:test)"
 if jq -e '.validation_result == "valid-grounded" and .grounding.quotes_attributed == 0
     and .grounding.quotes_unverifiable_command == 1 and .grounding.fabricated == false' <<< "$record" >/dev/null; then test_pass; else test_fail "sentence boundary: $record"; fi
+fi  # shard 08
+
+if [[ "$_B2_SHARD" == 09 ]]; then
 # End variable-width spans and direct-source attribution controls.
 
 # Negative source claims describe absence, not quoted source evidence.
@@ -4008,6 +4032,9 @@ for admission_flow in advice fresh-chair retained-chair; do
 done
 # End contribution report admission controls.
 
+fi  # shard 09
+
+if [[ "$_B2_SHARD" == 10 ]]; then
 # PR #1237: an unrelated first-person pronoun does not own a construction.
 for builder in "I reviewed that my teammate built as" "my teammate's code built as" "we reviewed code crafted as" "the row from my.module built as" "the row (important!) built as" "I just reviewed code my teammate built as" "we have reviewed code crafted as"; do
     test_case "construction ownership requires the builder as subject: $builder"
@@ -4233,6 +4260,18 @@ PY_REPEATED_CONSTRUCTION
     fi
 done
 
+fi  # shard 10
+
+if [[ "$_B2_SHARD" == 11 ]]; then
+# Shard fixture, copied from where the serial flow defined it: partial_fence_response.
+partial_fence_response="$(_resp "src/pricing.ts:2 reads:
+\`\`\`ts
+$REAL_NEAR
+$FAKE
+return applyTaxes(base, sailing.portFees);
+\`\`\`
+VERDICT: APPROVE")"
+
 for short_pattern in repeated distinct present-reversed embedded-reversed; do
 test_case "$short_pattern short fence lines do not multiply full-file partial scans"
 large_partial_response="$TEST_TMP_DIR/large-partial.md"
@@ -4272,21 +4311,29 @@ from pathlib import Path
 Path(sys.argv[1]).write_text('#!' + sys.executable + '\nimport sys, time\ntime.sleep(7)\nsys.exit(1)\n')
 os.chmod(sys.argv[1], 0o755)
 PY_SLOW_PARTIAL
-_slow_partial_scenario() { PATH="$slow_partial_bin:$PATH" _report "$1"; }
 for later_missing in no yes; do
+    test_case "slow optional diff preserves source evidence and later uncertainty: $later_missing"
     slow_partial_text="src/pricing.ts:2 reads:
 \`\`\`ts
 $REAL_NEAR
 $FAKE
 return applyTaxes(base, sailing.portFees);
 \`\`\`"
+    expected_uncertain=0
     if [[ "$later_missing" == yes ]]; then
         slow_partial_text="$slow_partial_text
 src/pricing.ts:2 reads \`const unknown = loadInventedCustomerRecords();\`."
+        expected_uncertain=1
     fi
-    # Each 7s-stall scenario overlaps the suite; asserted before test_summary.
-    _b2_bg_start "slow_partial_$later_missing" _slow_partial_scenario "$(_resp "$slow_partial_text
-VERDICT: APPROVE")"
+    r="$(PATH="$slow_partial_bin:$PATH" _report "$(_resp "$slow_partial_text
+VERDICT: APPROVE")")"
+    if jq -e --argjson uncertain "$expected_uncertain" '.verification_failed == false
+        and .quotes_verified == 1 and .quotes_partial == 1 and .diff_unavailable == ($uncertain == 1)
+        and .quotes_unverifiable_diff_incomplete == $uncertain and .fabricated == false' <<< "$r" >/dev/null; then
+        test_pass
+    else
+        test_fail "optional diff lost source evidence or uncertainty: $r"
+    fi
 done
 
 # Optional timeouts cannot decide a later quote that requires diff evidence.
@@ -4449,6 +4496,22 @@ assert misses == [1], misses
 assert 'return another;' not in calls, calls
 PY_MATCH_CACHE
 then test_pass; else test_fail "matching rescanned plain variants or skipped retained fragments"; fi
+
+fi  # shard 11
+
+if [[ "$_B2_SHARD" == 12 ]]; then
+# Shard fixture, copied from where the serial flow defined it: shim_dir, real_python, saved_path, XROOT, _xreport.
+shim_dir="$TEST_TMP_DIR/qv-shim"; mkdir -p "$shim_dir"
+real_python="$(command -v python3)"
+saved_path="$PATH"
+XROOT="$(mktemp -d "${TEST_TMP_DIR:-/tmp}/quote-blind.XXXXXX")"
+mkdir -p "$XROOT/scripts" "$XROOT/.githooks"
+# shellcheck disable=SC2016 # literal fixture source
+printf '%s\n' 'import { run } from "./run.mjs";' 'if (import.meta.url === `file://${process.argv[1]}`) {' '  run(process.argv.slice(2));' '}' > "$XROOT/scripts/entry.mjs"
+# shellcheck disable=SC2016 # literal fixture source
+printf '%s\n' '#!/bin/sh' 'hook="scripts/hooks/pii-guard.mjs"' '[ -f "$hook" ] || exit 0' 'node "$hook" --staged || exit 1' > "$XROOT/.githooks/pre-commit"
+_xreport() { council_response_quote_verification_json "$(_resp "$1
+VERDICT: APPROVE")" "$XROOT"; }
 
 # A paragraph break keeps this quote unattributed, so both citations stay
 # in source order. An adjacent label would bind it only to b.ts.
@@ -4737,43 +4800,6 @@ for source_phrase in 'shows a condition like' 'contains an expression like'; do
     if jq -e '.quotes_attributed_unverified == 1 and .quotes_unverifiable_proposed == 0 and .fabricated == true' <<< "$r" >/dev/null; then test_pass; else test_fail "report: $r"; fi
 done
 
-# Deferred wait-dominated scenarios (started earlier via _b2_bg_start).
-test_case "a verifier that stalls after valid partial output is contained and rejects the report"
-_b2_bg_wait stalled_verifier
-r="$(<"$TEST_TMP_DIR/bg-stalled_verifier.out")"
-if jq -e '.verification_failed == true and .quotes_verified == 0 and .fabricated == false' <<< "$r" >/dev/null 2>&1 &&
-   [[ -s "$stalled_pid" ]] && ! kill -0 "$(cat "$stalled_pid")" 2>/dev/null &&
-   council_response_quotes_fabricated "$stalled_real" "$stalled_root" "$r"; then
-    test_pass
-else
-    test_fail "stalled worker survived or partial output gained grounding: ${r:0:200}"
-fi
+fi  # shard 12
 
-test_case "a stalled git diff producer reaches its deadline and is reaped"
-_b2_bg_wait stalled_git
-r="$(<"$TEST_TMP_DIR/bg-stalled_git.out")"
-producer_pid="$(cat "$stall_root/diff-producer-pid" 2>/dev/null || true)"
-if [[ "$producer_pid" =~ ^[0-9]+$ ]] && ! kill -0 "$producer_pid" 2>/dev/null &&
-   jq -e '.quotes_checked == 1 and .diff_unavailable == true and .quotes_unverifiable_diff_incomplete == 1
-          and .quotes_unverified == 0 and .fabricated == false and .diff_sources == []' <<< "$r" >/dev/null 2>&1; then
-    test_pass
-else
-    test_fail "diff deadline failed or left the producer alive: ${r:0:200}"
-fi
-
-for later_missing in no yes; do
-    test_case "slow optional diff preserves source evidence and later uncertainty: $later_missing"
-    expected_uncertain=0
-    [[ "$later_missing" == yes ]] && expected_uncertain=1
-    _b2_bg_wait "slow_partial_$later_missing"
-    r="$(<"$TEST_TMP_DIR/bg-slow_partial_$later_missing.out")"
-    if jq -e --argjson uncertain "$expected_uncertain" '.verification_failed == false
-        and .quotes_verified == 1 and .quotes_partial == 1 and .diff_unavailable == ($uncertain == 1)
-        and .quotes_unverifiable_diff_incomplete == $uncertain and .fabricated == false' <<< "$r" >/dev/null; then
-        test_pass
-    else
-        test_fail "optional diff lost source evidence or uncertainty: $r"
-    fi
-done
-
-test_summary
+_b2_shard_finish
