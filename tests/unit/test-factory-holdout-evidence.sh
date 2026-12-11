@@ -49,6 +49,82 @@ else
     test_fail 'single scenario was withheld from implementation'
 fi
 
+test_case "holdout rejects verdicts for scenario IDs substituted during evaluation"
+if (
+    case_dir="$TEST_TMP_DIR/replaced-during-evaluation"
+    mkdir -p "$case_dir"
+    printf '### Scenario 3: original\nCheck the original input.\n### Scenario 8: second\nCheck the second input.\n\n' > "$case_dir/scenarios-holdout.md"
+    run_agent_sync() {
+        [[ "$2" == *'### Scenario 3: original'* && "$2" == *'### Scenario 8: second'* ]] || return 1
+        printf '### Scenario 7: replacement\nCheck a different input.\n### Scenario 8: second\nCheck the second input.\n' > "$case_dir/scenarios-holdout.md"
+        printf '### Scenario 7: replacement\n**Verdict:** PASS\n### Scenario 8: second\n**Verdict:** PASS\nScore: 1.00\n'
+    }
+    rc=0
+    result=$(run_holdout_tests "$case_dir" 2> "$case_dir/errors") || rc=$?
+    [[ "$rc" == 1 && -z "$result" && ! -e "$case_dir/holdout-results.md" ]] &&
+        grep -Fq 'Factory holdout scenarios changed during evaluation' "$case_dir/errors"
+); then
+    test_pass
+else
+    test_fail 'holdout accepted verdicts for scenarios outside the evaluation prompt'
+fi
+
+for primary_result in failure blank unchanged-failure; do
+    test_case "holdout checks its saved scenarios before fallback after $primary_result"
+    if (
+        case_dir="$TEST_TMP_DIR/holdout-fallback-snapshot-$primary_result"
+        mkdir -p "$case_dir"
+        printf '### Scenario 1: original\nCheck the original input.\n' > "$case_dir/scenarios-holdout.md"
+        run_agent_sync() {
+            printf '%s\n' "$1" >> "$case_dir/evaluators"
+            if [[ "$1" != agy ]]; then
+                printf 'Score: 1\n'
+                return 0
+            fi
+            if [[ "$primary_result" != unchanged-failure ]]; then
+                printf '\n' >> "$case_dir/scenarios-holdout.md" || return 1
+            fi
+            [[ "$primary_result" == blank ]]
+        }
+        rc=0
+        result=$(run_holdout_tests "$case_dir" 2> "$case_dir/errors") || rc=$?
+        if [[ "$primary_result" == unchanged-failure ]]; then
+            [[ "$rc" == 0 && "$result" == 1 && -s "$case_dir/holdout-results.md" &&
+               "$(<"$case_dir/evaluators")" == $'agy\ncodex' ]]
+        else
+            [[ "$rc" == 1 && -z "$result" && ! -e "$case_dir/holdout-results.md" &&
+               "$(<"$case_dir/evaluators")" == agy ]] &&
+                grep -Fq 'Factory holdout scenarios changed during evaluation' "$case_dir/errors"
+        fi
+    ); then
+        test_pass
+    else
+        test_fail "holdout used fallback or published a score after the saved scenarios changed"
+    fi
+done
+
+test_case "holdout verdict coverage works without reopening a process-substitution path"
+if (
+    case_dir="$TEST_TMP_DIR/portable-verdict-coverage"
+    mkdir -p "$case_dir"
+    printf '### Scenario 3: first\nCheck the first input.\n### Scenario 8: second\nCheck the second input.' > "$case_dir/scenarios-holdout.md"
+    awk() {
+        local arg
+        for arg; do
+            [[ "$arg" != /dev/fd/* ]] || return 1
+        done
+        command awk "$@"
+    }
+    run_agent_sync() {
+        printf '### Scenario 3: first\n**Verdict:** PASS\n### Scenario 8: second\n**Verdict:** FAIL\nScore: 0.50\n'
+    }
+    result=$(run_holdout_tests "$case_dir") && [[ "$result" == 0.5 ]]
+); then
+    test_pass
+else
+    test_fail 'holdout verdict validation depends on reopening a shell file descriptor'
+fi
+
 ratio_input="$TEST_TMP_DIR/ratio-scenarios.md"
 for scenario_id in 1 2 3 4 5; do
     printf '### Scenario %s: fixture\nVerify outcome %s.\n\n' "$scenario_id" "$scenario_id"

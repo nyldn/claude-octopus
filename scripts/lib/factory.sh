@@ -130,8 +130,11 @@ ${scenario_blocks[$i]}
 
 # Require one verdict per held-out scenario before deriving a score.
 _factory_validate_verdict_coverage() {
-    printf '%s\n' "$2" | awk '
-            FNR == NR {
+    local scenario_newlines="${1//[!$'\n']/}"
+    local scenario_lines=$((${#scenario_newlines} + 1))
+    # One stream keeps both inputs on stdin without reopening a shell FD.
+    printf '%s\n' "$1" "$2" | awk -v scenario_lines="$scenario_lines" '
+            NR <= scenario_lines {
                 if ($0 !~ /^### Scenario/) next
                 if ($0 !~ /^### Scenario[[:space:]]+[0-9]+([[:space:]:]|$)/) { invalid = 1; next }
                 id = $0
@@ -160,7 +163,7 @@ _factory_validate_verdict_coverage() {
             END {
                 if (!expected_count || invalid || observed != expected_count) exit 1
                 for (id in expected) if (seen[id] != 1) exit 1
-            }' "$1" -
+            }'
 }
 
 run_holdout_tests() {
@@ -173,16 +176,21 @@ run_holdout_tests() {
     fi
 
     local holdout_content
-    holdout_content=$(<"$holdout_file")
+    # Preserve trailing newlines so the saved scenarios can be compared byte for byte.
+    if ! holdout_content=$(cat -- "$holdout_file" && printf '.'); then
+        log ERROR "Could not read the saved Factory holdout scenarios: $holdout_file"
+        return 1
+    fi
+    holdout_content=${holdout_content%.}
 
     # Check the structure. Scenario bodies may quote the empty-set diagnostic.
     local holdout_count
-    if ! holdout_count=$(grep -c '^### Scenario' "$holdout_file"); then
+    if ! holdout_count=$(grep -c '^### Scenario' <<< "$holdout_content"); then
         log ERROR "Holdout set has no scenarios to evaluate"
         return 1
     fi
 
-    if ! grep -Ev '^[[:space:]]*</?external-cli-output([[:space:]][^>]*)?>[[:space:]]*$' "$holdout_file" | grep -Ec '^[[:space:]]*[^#[:space:]]' >/dev/null; then
+    if ! grep -Ev '^[[:space:]]*</?external-cli-output([[:space:]][^>]*)?>[[:space:]]*$' <<< "$holdout_content" | grep -Ec '^[[:space:]]*[^#[:space:]]' >/dev/null; then
         log ERROR "Holdout scenarios have no body content to evaluate"
         return 1
     fi
@@ -229,7 +237,14 @@ After all scenarios, output:
     # Mandatory holdout evidence must never be summarized or truncated to fit.
     local eval_result="" evaluator
     for evaluator in agy codex claude; do
-        if eval_result=$(OCTOPUS_OVERSIZE_STRATEGY=fail run_agent_sync "$evaluator" "$holdout_prompt" "${TIMEOUT:-300}" "qa-reviewer" "factory" 2>/dev/null) && [[ "$eval_result" == *[![:space:]]* ]]; then
+        eval_result=$(OCTOPUS_OVERSIZE_STRATEGY=fail run_agent_sync \
+            "$evaluator" "$holdout_prompt" "${TIMEOUT:-300}" "qa-reviewer" "factory" 2>/dev/null) ||
+            eval_result=""
+        if [[ ! -f "$holdout_file" ]] || ! cmp -s -- "$holdout_file" <(printf '%s' "$holdout_content"); then
+            log ERROR "Factory holdout scenarios changed during evaluation: $holdout_file"
+            return 1
+        fi
+        if [[ "$eval_result" == *[![:space:]]* ]]; then
             break
         fi
         eval_result=""
@@ -293,7 +308,7 @@ After all scenarios, output:
     # The verdicts determine the score. Allow one percentage point of
     # rounding in the evaluator's summary when checking it for consistency.
     if [[ -n "$verdict_score" ]]; then
-        if ! _factory_validate_verdict_coverage "$holdout_file" "$eval_result"; then
+        if ! _factory_validate_verdict_coverage "$holdout_content" "$eval_result"; then
             log ERROR "Holdout verdict coverage is incomplete or ambiguous"
             return 1
         fi
