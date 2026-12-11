@@ -7301,7 +7301,11 @@ ${obs_ctx}"
         ""|null|init)
             # Init has no phase output to resume. Select the runtime as a fresh run.
             resume_from=""
-            init_session "embrace" "$prompt"
+            if ! init_session "embrace" "$prompt"; then
+                log ERROR "Could not initialize the Embrace session. No phases were dispatched."
+                _cleanup_embrace_exports
+                return 1
+            fi
             _write_embrace_session_state "init" "starting"
             ;;
         *)

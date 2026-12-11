@@ -307,6 +307,42 @@ else
 fi
 
 for session_layout in separate shared; do
+    test_case "a failed session initialization leaves the checkpoint unchanged and dispatches nothing ($session_layout)"
+    if (
+        source "$PROJECT_ROOT/scripts/lib/session.sh"
+        HOME="$TEST_TMP_DIR/init-home-$session_layout"
+        hook_file="$HOME/.claude-octopus/session.json"
+        SESSION_FILE="$TEST_TMP_DIR/init-session.json"
+        [[ "$session_layout" != shared ]] || SESSION_FILE="$hook_file"
+        mkdir -p "${hook_file%/*}" || exit 1
+        CLAUDE_CODE_SESSION="" SUPPORTS_AUTH_CLI=false
+        OCTOPUS_YAML_RUNTIME=enabled OCTOPUS_FACTORY_MODE=true
+        check_config_reload() { :; }
+        printf '%s\n' '{"status":"completed","prompt":"previous run","phases":{}}' > "$SESSION_FILE" || exit 1
+        cp "$SESSION_FILE" "$TEST_TMP_DIR/init-session-before.json" || exit 1
+        if [[ "$session_layout" == separate ]]; then
+            cp "$SESSION_FILE" "$hook_file" || exit 1
+        fi
+        mktemp() {
+            [[ "${1:-}" != "$SESSION_FILE.tmp."* ]] || return 1
+            command mktemp "$@"
+        }
+        run_yaml_workflow() {
+            touch "$TEST_TMP_DIR/init-dispatched-$session_layout"
+            return 1
+        }
+        embrace_full_workflow 'New Factory run' > /dev/null 2>&1 && exit 1
+        [[ ! -e "$TEST_TMP_DIR/init-dispatched-$session_layout" ]] &&
+            cmp -s "$SESSION_FILE" "$TEST_TMP_DIR/init-session-before.json" &&
+            cmp -s "$hook_file" "$TEST_TMP_DIR/init-session-before.json"
+    ); then
+        test_pass
+    else
+        test_fail "Embrace changed state or began YAML dispatch after session initialization failed"
+    fi
+done
+
+for session_layout in separate shared; do
     test_case "Factory restarts before dispatch and preserves failed or interrupted YAML checkpoints ($session_layout)"
     if (
         source "$PROJECT_ROOT/scripts/lib/session.sh"
