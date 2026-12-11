@@ -128,9 +128,199 @@ ${scenario_blocks[$i]}
     log INFO "Split complete: $run_dir/scenarios-visible.md ($visible_count), $run_dir/scenarios-holdout.md ($holdout_count)"
 }
 
-# Require one verdict per held-out scenario before deriving a score.
-_factory_validate_verdict_coverage() {
+# Blank fenced code and raw HTML before reading headings, verdicts or scores.
+_factory_filter_holdout_fences() {
+    awk '
+        function column_after(line, start, end, column,    i) {
+            for (i = start; i < end; i++) {
+                column += substr(line, i, 1) == "\t" ? 4 - column % 4 : 1
+            }
+            return column
+        }
+        {
+            line = $0
+            sub(/\r$/, "", line)
+            match(line, /^[[:blank:]]*/)
+            indent = column_after(line, 1, RLENGTH + 1, 0)
+            text = substr(line, RLENGTH + 1)
+            if (text == "" && blank_item) depth--
+            blank_item = 0
+
+            # An outdent ends an open list item and its fenced or HTML content.
+            if (text != "" && indent < block_container) {
+                fence = ""
+                html_end = ""
+            }
+            if (html_end != "") {
+                if (index(tolower(text), html_end)) html_end = ""
+                print ""
+                next
+            }
+            was_fenced = fence != ""
+            if (!was_fenced && text != "") {
+                previous_depth = depth
+                while (depth && indent < list_columns[depth]) depth--
+                container = depth ? list_columns[depth] : 0
+                if (indent - container <= 3 && text ~ /^(-+|=+)[[:blank:]]*$/) {
+                    # Only a root Setext heading can end the current scenario.
+                    if (paragraph && paragraph_container == container) {
+                        paragraph = 0
+                        if (container == 0) print
+                        else print ""
+                        next
+                    }
+                    if (text ~ /^---+[[:blank:]]*$/) {
+                        paragraph = 0
+                        print ""
+                        next
+                    }
+                }
+                sub(/[[:blank:]]+$/, "", text)
+                size = length(text)
+                # A thematic break takes precedence over nested list markers.
+                thematic = match(text, /(-[[:blank:]]*){3,}$|([*][[:blank:]]*){3,}$|(_[[:blank:]]*){3,}$/)
+                if (!thematic) thematic = size + 1
+                pos = 1
+                while (indent - container <= 3 && pos < thematic &&
+                    match(substr(text, pos, 11), /^([-+*]|[0-9]{1,9}[.)])([[:blank:]]|$)/)) {
+                    marker = substr(text, pos, RLENGTH)
+                    sub(/[[:blank:]]$/, "", marker)
+                    marker_type = substr(marker, length(marker))
+                    end = pos + length(marker)
+                    start = end
+                    while (substr(text, start, 1) ~ /[[:blank:]]/) start++
+                    empty = start > size
+                    sibling = depth < previous_depth && marker_type == list_markers[depth + 1]
+                    interrupts = !empty && (marker !~ /^[0-9]/ || marker + 0 == 1)
+                    if (pos == 1 && paragraph && !sibling && !interrupts) break
+                    marker_column = indent + length(marker)
+                    content_column = column_after(text, end, start, marker_column)
+                    list_markers[++depth] = marker_type
+                    # An empty item owns its next indented line. Excess padding starts code.
+                    if (empty || content_column - marker_column > 4) {
+                        list_columns[depth] = marker_column + 1
+                        blank_item = empty
+                        pos = size + 1
+                        break
+                    }
+                    list_columns[depth] = content_column
+                    container = indent = content_column
+                    pos = start
+                }
+                text = pos < thematic ? substr(text, pos) : ""
+            }
+
+            if (was_fenced) container = block_container
+            if (!was_fenced && indent - container <= 3) {
+                html = tolower(text)
+                if (html ~ /^<!--/) html_end = "-->"
+                else if (match(html, /^<(pre|script|style|textarea)([[:blank:]>]|$)/)) {
+                    tag = substr(html, 2, RLENGTH - 1)
+                    sub(/[[:blank:]>].*$/, "", tag)
+                    html_end = "</" tag ">"
+                }
+                if (html_end != "") {
+                    if (index(html, html_end)) html_end = ""
+                    block_container = container
+                    paragraph = 0
+                    print ""
+                    next
+                }
+            }
+            if (indent - container <= 3 && match(text, /^(```+|~~~+)/)) {
+                marker = substr(text, 1, RLENGTH)
+                rest = substr(text, RLENGTH + 1)
+                if (was_fenced) {
+                    if (index(marker, fence) == 1 && rest ~ /^[[:blank:]]*$/) fence = ""
+                } else if (substr(marker, 1, 1) == "~" || !index(rest, "`")) {
+                    fence = marker
+                    block_container = container
+                }
+            }
+            paragraph = !was_fenced && fence == "" && text != "" &&
+                (indent - container <= 3 || (paragraph && paragraph_container == container)) &&
+                text !~ /^(#{1,6}([[:blank:]]|$)|>)/
+            paragraph_container = container
+            if (was_fenced || fence != "") print ""
+            else print
+        }'
+}
+
+# Validate named scenarios and the verdicts that contribute to the score.
+_factory_validate_holdout_coverage() {
     printf '%s\n' "$2" | awk '
+            function evidence_field(line) {
+                sub(/^[[:space:]*-]+/, "", line)
+                return line ~ /^(score|verdict)([*[:space:]]|:|$)/
+            }
+            function read_line(line, setext,    heading, id, ends_section) {
+                heading = line
+                if (setext || line ~ /^ ? ? ?#{1,6}([[:blank:]]|$)/) {
+                    ends_section = setext || line ~ /^ ? ? ?#{1,3}([[:blank:]]|$)/
+                    if (!setext) sub(/^ ? ? ?#+/, "", heading)
+                    # Recognize decorated candidates but validate the original heading.
+                    sub(/^([[:blank:]*_`]|\[|<[a-z][a-z0-9-]*([[:blank:]][^<>]*)?>)+/, "", heading)
+                    if (heading ~ /^scenarios([^[:alnum:]_]|$)/) {
+                        if (heading ~ /^scenarios([[:blank:]:#*_`-]|\[)*[0-9]/) invalid = 1
+                        if (ends_section) {
+                            ended_scenario = 1
+                            current = ""
+                        }
+                    } else if (!setext && line ~ /^### scenario[[:space:]]+[0-9]+([[:space:]:]|$)/) {
+                        ended_scenario = 0
+                        current = line
+                        sub(/^### scenario[[:space:]]+/, "", current)
+                        sub(/[^0-9].*$/, "", current)
+                        if (!(current in expected) || headings[current]++ || seen[current]) invalid = 1
+                    } else if (heading ~ /^scenario/) {
+                        invalid = 1
+                    } else if (current != "" && ends_section) {
+                        # A peer or parent heading ends the named scenario.
+                        ended_scenario = 1
+                        current = ""
+                    }
+                    return
+                }
+                sub(/^[[:space:]*-]+/, "", line)
+                if (line !~ /^verdict([*[:space:]]|:|$)/) return
+                id = current
+                if (id == "" && !ended_scenario && expected_count == 1) id = sole_id
+                if (!(id in expected) || seen[id]++) invalid = 1
+                observed++
+            }
+            function html_block_start(line, in_paragraph,    tag) {
+                if (line ~ /^<([!?]|(pre|script|style|textarea)([[:blank:]>]|$))/) return 1
+                if (!match(line, /^<\/?[a-z][a-z0-9-]*/)) return 0
+                tag = substr(line, 1, RLENGTH)
+                sub(/^<\/?/, "", tag)
+                if (substr(line, RLENGTH + 1) ~ /^([[:blank:]>]|\/>|$)/ && index(html_block_tags, " " tag " ")) return 1
+                return !in_paragraph && (line ~ html_open_tag || line ~ /^<\/[a-z][a-z0-9-]*[[:blank:]]*>[[:blank:]]*$/)
+            }
+            function setext_text(line, in_paragraph,    compact) {
+                # Indentation can continue a paragraph but cannot start a heading.
+                if (line ~ /^(    | *\t)/) return in_paragraph && line ~ /[^[:blank:]]/
+                sub(/^ */, "", line)
+                if (line ~ /^($|#{1,6}([[:blank:]]|$)|>|\[[^]]+\]:)/ ||
+                    html_block_start(line, in_paragraph)) return 0
+                # An empty item cannot interrupt prose. An ordered list must also start at 1.
+                if (line ~ /^[-+*]([[:blank:]]|$)/ &&
+                    (!in_paragraph || line ~ /^[-+*][[:blank:]]+[^[:blank:]]/)) return 0
+                if (line ~ /^[0-9]{1,9}[.)]([[:blank:]]|$)/ &&
+                    (!in_paragraph || line ~ /^0{0,8}1[.)][[:blank:]]+[^[:blank:]]/)) return 0
+                compact = line
+                gsub(/[[:blank:]]/, "", compact)
+                return compact !~ /^(---+|[*][*][*]+|___+)$/
+            }
+            BEGIN {
+                html_block_tags = " address article aside base basefont blockquote body caption center col colgroup " \
+                    "dd details dialog dir div dl dt fieldset figcaption figure footer form frame frameset " \
+                    "h1 h2 h3 h4 h5 h6 head header hr html iframe legend li link main menu menuitem nav noframes " \
+                    "ol optgroup option p param search section summary table tbody td tfoot th thead title tr track ul "
+                quote = sprintf("%c", 39)
+                value = "([^[:space:]\"=" quote "<>`]+|\"[^\"]*\"|" quote "[^" quote "]*" quote ")"
+                attribute = "[[:blank:]]+[a-z_:][a-z0-9_.:-]*([[:blank:]]*=[[:blank:]]*" value ")?"
+                html_open_tag = "^<[a-z][a-z0-9-]*(" attribute ")*[[:blank:]]*/?>[[:blank:]]*$"
+            }
             FNR == NR {
                 if ($0 !~ /^### Scenario/) next
                 if ($0 !~ /^### Scenario[[:space:]]+[0-9]+([[:space:]:]|$)/) { invalid = 1; next }
@@ -144,21 +334,32 @@ _factory_validate_verdict_coverage() {
             }
             {
                 line = tolower($0)
-                if (line ~ /^### scenario/) {
-                    if (line !~ /^### scenario[[:space:]]+[0-9]+([[:space:]:]|$)/) invalid = 1
-                    current = line
-                    sub(/^### scenario[[:space:]]+/, "", current)
-                    sub(/[^0-9].*$/, "", current)
+                sub(/\r$/, "", line)
+                # Keep the previous paragraph line until an underline can be ruled out.
+                if (paragraph != "" && line ~ /^ ? ? ?(-+|=+)[[:blank:]]*$/) {
+                    if (paragraph_has_evidence || evidence_field(previous)) invalid = 1
+                    read_line(paragraph, 1)
+                    paragraph = previous = ""
+                    paragraph_has_evidence = 0
+                    next
                 }
-                sub(/^[[:space:]*-]+/, "", line)
-                if (line !~ /^verdict([*[:space:]]|:|$)/) next
-                id = current
-                if (id == "" && expected_count == 1) id = sole_id
-                if (!(id in expected) || seen[id]++) invalid = 1
-                observed++
+                read_line(previous, 0)
+                if (setext_text(line, paragraph != "")) {
+                    if (paragraph == "") paragraph = line
+                    else if (evidence_field(previous)) paragraph_has_evidence = 1
+                } else {
+                    paragraph = ""
+                }
+                if (paragraph == "") paragraph_has_evidence = 0
+                previous = line
             }
             END {
-                if (!expected_count || invalid || observed != expected_count) exit 1
+                read_line(previous, 0)
+                if (!expected_count || invalid) exit 1
+                # A numeric score is sufficient for a single scenario, but
+                # any heading it names must identify that scenario.
+                if (!observed && expected_count == 1) exit 0
+                if (observed != expected_count) exit 1
                 for (id in expected) if (seen[id] != 1) exit 1
             }' "$1" -
 }
@@ -241,9 +442,14 @@ After all scenarios, output:
 
     echo "$eval_result" > "$run_dir/holdout-results.md" || return 1
 
+    # Parse one view of the response so example headings, verdicts and scores
+    # are ignored consistently. Blank lines preserve paragraph boundaries.
+    local evidence
+    evidence=$(printf '%s\n' "$eval_result" | _factory_filter_holdout_fences) || return 1
+
     # Extract score from evaluation
     local holdout_score
-    holdout_score=$(printf '%s\n' "$eval_result" | awk '
+    holdout_score=$(printf '%s\n' "$evidence" | awk '
         {
             line = tolower($0)
             sub(/^[[:space:]*-]+/, "", line)
@@ -267,7 +473,7 @@ After all scenarios, output:
     # Validate every declared verdict even when a numeric summary is present.
     # A summary alone cannot establish coverage of a multi-scenario holdout.
     local verdict_score
-    verdict_score=$(printf '%s\n' "$eval_result" | awk '
+    verdict_score=$(printf '%s\n' "$evidence" | awk '
         {
             line = tolower($0)
             sub(/^[[:space:]*-]+/, "", line)
@@ -286,21 +492,18 @@ After all scenarios, output:
         log ERROR "Holdout evaluation contains an invalid verdict"
         return 1
     }
-    # Declared verdicts must cover the holdout and agree with any summary.
-    # Allow one percentage point for the evaluator/average rounding boundary.
-    if [[ -n "$verdict_score" ]]; then
-        if ! _factory_validate_verdict_coverage "$holdout_file" "$eval_result"; then
-            log ERROR "Holdout verdict coverage is incomplete or ambiguous"
-            return 1
-        fi
-        if [[ -n "$holdout_score" ]] && ! awk -v score="$holdout_score" -v average="$verdict_score" '
-            BEGIN { difference = score - average; if (difference < 0) difference = -difference; exit (difference > 0.010000001) }'; then
-            log ERROR "Holdout summary score contradicts scenario verdicts"
-            return 1
-        fi
-    fi
     if [[ -z "$verdict_score" && "$holdout_count" -gt 1 ]]; then
         log ERROR "Multiple holdout scenarios require one verdict per scenario"
+        return 1
+    fi
+    if ! _factory_validate_holdout_coverage "$holdout_file" "$evidence"; then
+        log ERROR "Holdout scenario coverage is incomplete or ambiguous"
+        return 1
+    fi
+    # Allow one percentage point for the evaluator/average rounding boundary.
+    if [[ -n "$verdict_score" && -n "$holdout_score" ]] && ! awk -v score="$holdout_score" -v average="$verdict_score" '
+        BEGIN { difference = score - average; if (difference < 0) difference = -difference; exit (difference > 0.010000001) }'; then
+        log ERROR "Holdout summary score contradicts scenario verdicts"
         return 1
     fi
     if [[ -z "$holdout_score" ]]; then

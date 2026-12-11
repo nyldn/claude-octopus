@@ -327,7 +327,7 @@ for fallback in codex claude empty-success whitespace-success; do
     ); then test_pass; else test_fail "invalid provider output prevented $fallback fallback"; fi
 done
 
-for evaluation in verdicts rounded-score partial-verdict integer-zero integer-one markdown-score prompt-score; do
+for evaluation in verdicts nested-verdict nested-plural-verdict thematic-break-verdict thematic-break-after-list-verdict indented-code-verdict indented-atx-verdict fenced-example-verdict fenced-atx-verdict fenced-fields-verdict unclosed-fence-verdict list-continuation-verdict list-marker-verdict list-nested-fence-verdict list-empty-item-verdict list-empty-ordered-item-verdict list-empty-then-blank-verdict indented-root-fence-verdict rounded-score partial-verdict integer-zero integer-one markdown-score prompt-score named-score summary-score level-three-summary-score; do
     test_case "holdout preserves valid $evaluation evaluation"
     if (
         case_dir="$TEST_TMP_DIR/score-$evaluation"
@@ -336,22 +336,63 @@ for evaluation in verdicts rounded-score partial-verdict integer-zero integer-on
         run_agent_sync() {
             case "$evaluation" in
                 verdicts) printf '### Scenario 1: first\n**Verdict:** PASS\n### Scenario 2: second\n**Verdict:** FAIL\n' ;;
+                nested-verdict) printf '### Scenario 1: first\n#### Result\n**Verdict:** PASS\n## Summary\nScore: 1.00\n' ;;
+                nested-plural-verdict) printf '### Scenario 1: first\n#### Scenarios evaluated\n**Verdict:** PASS\n' ;;
+                thematic-break-verdict) printf '### Scenario 1: first\n\n---\n\n**Verdict:** PASS\n' ;;
+                thematic-break-after-list-verdict) printf '### Scenario 1: first\n- Note\n  More detail\n---\n**Verdict:** PASS\n' ;;
+                indented-code-verdict) printf '### Scenario 1: first\n\n    Example\n    ---\n\n**Verdict:** PASS\n' ;;
+                indented-atx-verdict) printf '### Scenario 1: first\n    ## Summary\n**Verdict:** PASS\n' ;;
+                fenced-example-verdict) printf '### Scenario 1: first\n```markdown\nExample\n---\n```\n**Verdict:** PASS\n' ;;
+                fenced-atx-verdict) printf '### Scenario 1: first\n```markdown\n## Summary\n```\n**Verdict:** PASS\n' ;;
+                fenced-fields-verdict)
+                    printf '%s\n' '### Scenario 1: first' '~~~~markdown' '~~~'                         '**Verdict:** PASS' 'Score: 1.00' '~~~~' '**Verdict:** FAIL'
+                    ;;
+                unclosed-fence-verdict)
+                    printf '%s\n' '### Scenario 1: first' '**Verdict:** FAIL'                         '```markdown' 'Score: 1.00' '**Verdict:** PASS'
+                    ;;
+                list-continuation-verdict)
+                    printf '%s\n' '### Scenario 1: first' '- Example' '' '  ~~~text'                         '  Example output' '**Verdict:** FAIL'
+                    ;;
+                list-marker-verdict)
+                    printf '%s\n' '### Scenario 1: first' '1. ```text' '   **Verdict:** PASS'                         '   Score: 1.00' '**Verdict:** FAIL'
+                    ;;
+                list-nested-fence-verdict)
+                    printf '%s\n' '### Scenario 1: first' '- 2. ```text' '     Score: 1.00' \
+                        '     **Verdict:** PASS' '     ```' '**Verdict:** FAIL'
+                    ;;
+                list-empty-item-verdict)
+                    printf '%s\n' '### Scenario 1: first' '- ' '  ```text' '  Example output' '**Verdict:** FAIL'
+                    ;;
+                list-empty-ordered-item-verdict)
+                    printf '%s\n' '### Scenario 1: first' '2.' '   ~~~text' '   Score: 1.00' '**Verdict:** FAIL'
+                    ;;
+                list-empty-then-blank-verdict)
+                    printf '%s\n' '### Scenario 1: first' '-' '' '  ~~~text' '**Verdict:** PASS' \
+                        '  ~~~' '**Verdict:** FAIL'
+                    ;;
+                indented-root-fence-verdict)
+                    printf '%s\n' '### Scenario 1: first' '  ~~~text' 'Example output'                         '**Verdict:** PASS' '  ~~~' '**Verdict:** FAIL'
+                    ;;
                 partial-verdict) printf '%s\n' '- **Verdict:** **PARTIAL**' ;;
                 rounded-score) printf '### Scenario 1: first\n**Verdict:** PASS\n### Scenario 2: second\n**Verdict:** FAIL\nScore: 0.504\n' ;;
                 integer-zero) printf '**Verdict:** FAIL\nScore: 0\n' ;;
                 integer-one) printf '**Verdict:** PASS\nScore: 1\n' ;;
                 markdown-score) printf '**Score:** 0.75\n' ;;
                 prompt-score) printf '%s\n' '- Score: 0.75 (PASS=1.0, PARTIAL=0.5, FAIL=0.0, averaged)' ;;
+                named-score) printf '### Scenario 1: independent check\nScore: 0.75\n' ;;
+                summary-score) printf '## Scenarios evaluated\nScore: 0.75\n' ;;
+                level-three-summary-score) printf '### Scenarios evaluated\nScore: 0.75\n' ;;
             esac
         }
-        case "$evaluation" in verdicts|partial-verdict) expected=0.50 ;; rounded-score) expected=0.504 ;; integer-zero) expected=0 ;; integer-one) expected=1 ;; markdown-score|prompt-score) expected=0.75 ;; esac
+        case "$evaluation" in verdicts|partial-verdict) expected=0.50 ;; rounded-score) expected=0.504 ;; integer-zero) expected=0 ;; integer-one) expected=1 ;; fenced-fields-verdict|unclosed-fence-verdict|list-*-verdict|indented-root-fence-verdict) expected=0.00 ;; *-verdict) expected=1.00 ;; markdown-score|prompt-score|named-score|*summary-score) expected=0.75 ;; esac
         [[ "$evaluation" != verdicts && "$evaluation" != rounded-score ]] || printf '### Scenario 2: second\nGiven second input\n' >> "$case_dir/scenarios-holdout.md"
-        result=$(run_holdout_tests "$case_dir") && [[ "$result" == "$expected" ]]
+        result=$(run_holdout_tests "$case_dir") && [[ "$result" == "$expected" ]] &&
+            cmp -s "$case_dir/holdout-results.md" <(run_agent_sync)
     ); then test_pass; else test_fail "valid $evaluation was rejected or used the wrong score"; fi
 done
 
-for consumer_case in integer-zero markdown-zero verdict-zero negated-verdict ambiguous-verdict mixed-negated mixed-ambiguous contradictory-score scored-incomplete-verdict incomplete-verdict duplicate-verdict wrong-verdict complete-verdict duplicate-score malformed-first-score signed-zero retry-score score-write-failure report-write-failure report-state-failure report-session-missing report-session-empty \
-                     report-session-mismatched report-success; do
+for consumer_case in integer-zero markdown-zero verdict-zero negated-verdict ambiguous-verdict mixed-negated mixed-ambiguous contradictory-score scored-incomplete-verdict incomplete-verdict fenced-only-verdict fenced-only-score nested-fenced-only-score setext-fenced-only-score comment-contradictory-score duplicate-verdict wrong-verdict malformed-heading-verdict malformed-alpha-heading-verdict plural-summary-verdict complete-verdict duplicate-score malformed-first-score wrong-scenario-score duplicate-scenario-score shallow-scenario-score indented-scenario-score deep-scenario-score bold-scenario-score emphasized-scenario-score numbered-plural-scenario-score summary-boundary-scenario-score peer-boundary-scenario-score parent-boundary-scenario-score signed-zero retry-score score-write-failure report-write-failure report-state-failure report-session-missing report-session-empty \
+                     setext-inline-html-scenario-score setext-hash-text-scenario-score setext-peer-boundary-scenario-score setext-parent-boundary-scenario-score setext-wrong-heading-scenario-score setext-verdict-heading-scenario-score multiline-setext-verdict-scenario-score multiline-setext-heading-scenario-score indented-continuation-scenario-score ordered-continuation-scenario-score raw-html-contradictory-score indented-code-ordered-fence-zero inline-html-scenario-score empty-bullet-scenario-score leading-verdict-scenario-score report-session-mismatched report-success; do
     test_case "factory passes validated $consumer_case to the real satisfaction consumer"
     if (
         source "$PROJECT_ROOT/scripts/lib/factory-spec.sh"
@@ -413,11 +454,59 @@ for consumer_case in integer-zero markdown-zero verdict-zero negated-verdict amb
                     contradictory-score) printf '**Verdict:** FAIL\nScore: 1.00\n' ;;
                     scored-incomplete-verdict) printf '### Scenario 3: check\n**Verdict:** PASS\nScore: 1.00\n' ;;
                     incomplete-verdict) printf '### Scenario 3: check\n**Verdict:** PASS\n' ;;
-                    complete-verdict) printf '### Scenario 3: check\n**Verdict:** PASS\n### Scenario 8: check\n**Verdict:** PASS\n' ;;
+                    fenced-only-verdict)
+                        printf '%s\n' '### Scenario 3: check' '```markdown' '### Scenario 9: example'                             '**Verdict:** PASS' '```' '### Scenario 8: check' '**Verdict:** PASS'
+                        ;;
+                    fenced-only-score) printf '%s\n' '```markdown' 'Score: 1.00' '```' ;;
+                    nested-fenced-only-score) printf '%s\n' '### Scenario 2: check' '- - ```text' '    Score: 1.00' '    ```' ;;
+                    setext-fenced-only-score) printf '%s\n' 'Summary' '=======' '2. ```text' '   Score: 1.00' '   ```' ;;
+                    comment-contradictory-score)
+                        printf '%s\n' 'Score: 1.00' '<!--' '```markdown' '-->' '**Verdict:** FAIL'
+                        ;;
+                    raw-html-contradictory-score)
+                        printf '%s\n' '### Scenario 2: check' 'Score: 1.00' '<pre>' '```' '</pre>' '' '**Verdict:** FAIL'
+                        ;;
+                    indented-code-ordered-fence-zero)
+                        printf '%s\n' '### Scenario 2: check' '' '    Example' '2. ```text' \
+                            '   Score: 1.00' '   ```' '' '**Verdict:** FAIL'
+                        # A real FAIL verdict with only fictional scores yields zero.
+                        ;;
+                    inline-html-scenario-score) printf '### <em>Scenario 9: wrong</em>\nScore: 1.00\n' ;;
+                    empty-bullet-scenario-score) printf '### Scenario 2: check\nOverall assessment\n+\n---\n**Verdict:** PASS\n' ;;
+                    complete-verdict) printf '### Scenario 3: check\n**Verdict:** PASS\n### Scenario 8: check\n**Verdict:** PASS\n### Scenarios evaluated\nScore: 1.00\n' ;;
                     duplicate-verdict) printf '### Scenario 3: check\n**Verdict:** PASS\n### Scenario 3: check\n**Verdict:** PASS\n' ;;
                     wrong-verdict) printf '### Scenario 3: check\n**Verdict:** PASS\n### Scenario 9: check\n**Verdict:** PASS\n' ;;
+                    malformed-heading-verdict) printf '### Scenario 3: check\n### Scenario9: incorrect\n**Verdict:** PASS\n### Scenario 8: check\n**Verdict:** PASS\n' ;;
+                    malformed-alpha-heading-verdict) printf '### Scenario 3: check\n### ScenarioTwo: incorrect\n**Verdict:** PASS\n### Scenario 8: check\n**Verdict:** PASS\n' ;;
+                    plural-summary-verdict) printf '### Scenario 3: check\n### Scenarios evaluated\n**Verdict:** PASS\n### Scenario 8: check\n**Verdict:** PASS\n' ;;
                     duplicate-score) printf 'Score: 0.00\nScore: 1.00\n' ;;
                     malformed-first-score) printf 'Score: invalid\nScore: 1.00\n' ;;
+                    wrong-scenario-score) printf '### Scenario 1: first\nScore: 1.00\n' ;;
+                    duplicate-scenario-score) printf '### Scenario 2: second\n### Scenario 2: repeated\nScore: 1.00\n' ;;
+                    shallow-scenario-score) printf '## Scenario 1: first\nScore: 1.00\n' ;;
+                    indented-scenario-score) printf '   ### Scenario 1: first\nScore: 1.00\n' ;;
+                    deep-scenario-score) printf '#### Scenario 1: first\nScore: 1.00\n' ;;
+                    bold-scenario-score) printf '### **Scenario 1: first**\nScore: 1.00\n' ;;
+                    emphasized-scenario-score) printf '### _Scenario 1: first_\nScore: 1.00\n' ;;
+                    numbered-plural-scenario-score) printf '### Scenarios 9: wrong\n**Verdict:** PASS\nScore: 1.00\n' ;;
+                    summary-boundary-scenario-score) printf '### Scenario 2: check\n### Scenarios evaluated\n**Verdict:** PASS\n' ;;
+                    peer-boundary-scenario-score) printf '### Scenario 2: check\n### Overall assessment\n**Verdict:** PASS\n' ;;
+                    parent-boundary-scenario-score) printf '### Scenario 2: check\n## Summary\n**Verdict:** PASS\nScore: 1.00\n' ;;
+                    setext-inline-html-scenario-score)
+                        printf '%s\n' '### Scenario 2: check' '<em>Overall assessment</em>' '---' '**Verdict:** PASS'
+                        ;;
+                    setext-hash-text-scenario-score)
+                        printf '%s\n' '### Scenario 2: check' '#Overall assessment' '---' '**Verdict:** PASS'
+                        ;;
+                    setext-peer-boundary-scenario-score) printf '### Scenario 2: check\nOverall assessment\n------------------\n**Verdict:** PASS\n' ;;
+                    setext-parent-boundary-scenario-score) printf '### Scenario 2: check\nSummary\n=======\n**Verdict:** PASS\n' ;;
+                    setext-wrong-heading-scenario-score) printf 'Scenario 9: wrong\n---\nScore: 1.00\n' ;;
+                    setext-verdict-heading-scenario-score) printf '### Scenario 2: check\n**Verdict:** PASS\n---\n' ;;
+                    multiline-setext-verdict-scenario-score) printf '### Scenario 2: check\n**Verdict:** PASS\nOverall assessment\n---\n' ;;
+                    multiline-setext-heading-scenario-score) printf 'Scenario 9: wrong\nHeading continues\n---\nScore: 1.00\n' ;;
+                    indented-continuation-scenario-score) printf '### Scenario 2: check\nOverall assessment\n    with more detail\n---\n**Verdict:** PASS\n' ;;
+                    ordered-continuation-scenario-score) printf '### Scenario 2: check\nOverall assessment\n2. More detail\n---\n**Verdict:** PASS\n' ;;
+                    leading-verdict-scenario-score) printf '**Verdict:** PASS\n### Scenario 2: check\n' ;;
                     signed-zero) echo 'Score: +0.00' ;;
                     report-*) echo 'Score: 1' ;;
                     *) echo 'Score: 0' ;;
@@ -429,7 +518,10 @@ for consumer_case in integer-zero markdown-zero verdict-zero negated-verdict amb
         rc=0
         factory_run spec.md 0.20 "$retries" true > output 2>&1 || rc=$?
         scores=$(find .octo/factory -name satisfaction-scores.json -type f)
-        if [[ "$consumer_case" == negated-verdict || "$consumer_case" == ambiguous-verdict || "$consumer_case" == mixed-negated || "$consumer_case" == mixed-ambiguous || "$consumer_case" == contradictory-score || "$consumer_case" == scored-incomplete-verdict || "$consumer_case" == incomplete-verdict || "$consumer_case" == duplicate-verdict || "$consumer_case" == wrong-verdict || "$consumer_case" == duplicate-score || "$consumer_case" == malformed-first-score ]]; then
+        if [[ "$consumer_case" == *-scenario-score || "$consumer_case" == malformed-*-verdict || "$consumer_case" == plural-summary-verdict || "$consumer_case" == fenced-only-verdict ]]; then
+            [[ "$rc" != 0 && ! -e reported && ! -e scoring-calls && -z "$scores" ]] &&
+                grep -Fq 'Holdout scenario coverage is incomplete or ambiguous' output
+        elif [[ "$consumer_case" == negated-verdict || "$consumer_case" == ambiguous-verdict || "$consumer_case" == mixed-negated || "$consumer_case" == mixed-ambiguous || "$consumer_case" == *contradictory-score || "$consumer_case" == scored-incomplete-verdict || "$consumer_case" == incomplete-verdict || "$consumer_case" == duplicate-verdict || "$consumer_case" == wrong-verdict || "$consumer_case" == duplicate-score || "$consumer_case" == malformed-first-score || "$consumer_case" == *fenced-only-score ]]; then
             [[ "$rc" != 0 && ! -e reported && ! -e scoring-calls && -z "$scores" ]]
         elif [[ "$consumer_case" == report-* ]]; then
             run_dir=${scores%/*}
