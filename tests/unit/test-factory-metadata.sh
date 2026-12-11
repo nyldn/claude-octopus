@@ -135,4 +135,38 @@ for obstruction in spec.md session.json; do
     fi
 done
 
+for scorecard_case in complete missing malformed partial out-of-range invalid-verdict wrong-target multiple; do
+    test_case "Factory report publication checks a $scorecard_case scorecard"
+    if (
+        run_dir="$TEST_TMP_DIR/scorecard-$scorecard_case"
+        mkdir -p "$run_dir"
+        target=$(parse_factory_spec "$SPEC" "$run_dir" '{}' 0.20 1) || exit 1
+        scores="$run_dir/satisfaction-scores.json"
+        valid_scorecard='{"behavior_coverage":1,"constraint_adherence":1,"holdout_pass_rate":0,"quality":1,"composite":0.75,"satisfaction_target":0.9,"verdict":"FAIL"}'
+        case "$scorecard_case" in
+            complete) printf '%s\n' "$valid_scorecard" > "$scores" ;;
+            malformed) printf '%s\n' '{"composite":' > "$scores" ;;
+            partial) jq 'del(.holdout_pass_rate)' <<< "$valid_scorecard" > "$scores" ;;
+            out-of-range) jq '.quality = 1.5' <<< "$valid_scorecard" > "$scores" ;;
+            invalid-verdict) jq '.verdict = "UNKNOWN"' <<< "$valid_scorecard" > "$scores" ;;
+            wrong-target) jq '.satisfaction_target = 0.5' <<< "$valid_scorecard" > "$scores" ;;
+            multiple) printf '%s\n%s\n' "$valid_scorecard" '{}' > "$scores" ;;
+        esac
+        if [[ "$scorecard_case" == complete ]]; then
+            generate_factory_report "$run_dir" "$target" &&
+                jq -e '.status == "completed" and .verdict == "FAIL" and .composite_score == 0.75' \
+                    "$run_dir/session.json" >/dev/null &&
+                grep -Fq '0.75 / 0.90 target' "$run_dir/factory-report.md"
+        else
+            ! generate_factory_report "$run_dir" "$target" &&
+                [[ ! -e "$run_dir/factory-report.md" ]] &&
+                jq -e '.status == "initialized"' "$run_dir/session.json" >/dev/null
+        fi
+    ); then
+        test_pass
+    else
+        test_fail "Factory published inconsistent report or session state for a $scorecard_case scorecard"
+    fi
+done
+
 test_summary

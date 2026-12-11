@@ -471,6 +471,10 @@ _factory_satisfaction_dimensions() {
     '
 }
 
+_factory_normalize_holdout_score() {
+    awk -v score="$1" 'BEGIN { printf "%.15g", score }'
+}
+
 score_satisfaction() {
     local run_dir="$1"
     local satisfaction_target="$2"
@@ -484,7 +488,7 @@ score_satisfaction() {
         log ERROR "score_satisfaction requires a validated holdout score"
         return 1
     fi
-    holdout_score=$(awk -v score="$holdout_score" 'BEGIN { printf "%.15g", score }') || return 1
+    holdout_score=$(_factory_normalize_holdout_score "$holdout_score") || return 1
 
     local archived_spec="$run_dir/spec.md"
     local spec_content
@@ -589,27 +593,41 @@ SCOREEOF
 generate_factory_report() {
     local run_dir="$1"
     local satisfaction_target="$2"
+    local expected_composite="${3:-null}"
+    local expected_verdict="${4:-}"
+    local expected_holdout=null
+    if [[ $# -ge 5 ]]; then
+        expected_holdout=$(_factory_normalize_holdout_score "$5") || return 1
+    fi
 
     log INFO "Generating factory report..."
 
     local run_id
     run_id=$(basename "$run_dir")
 
-    local composite="N/A"
-    local verdict="UNKNOWN"
-    local behavior_score="N/A"
-    local constraint_score="N/A"
-    local holdout_score="N/A"
-    local quality_score="N/A"
-
-    if [[ -f "$run_dir/satisfaction-scores.json" ]] && command -v jq &>/dev/null; then
-        composite=$(jq -r '.composite' "$run_dir/satisfaction-scores.json" 2>/dev/null || echo "N/A")
-        verdict=$(jq -r '.verdict' "$run_dir/satisfaction-scores.json" 2>/dev/null || echo "UNKNOWN")
-        behavior_score=$(jq -r '.behavior_coverage' "$run_dir/satisfaction-scores.json" 2>/dev/null || echo "N/A")
-        constraint_score=$(jq -r '.constraint_adherence' "$run_dir/satisfaction-scores.json" 2>/dev/null || echo "N/A")
-        holdout_score=$(jq -r '.holdout_pass_rate' "$run_dir/satisfaction-scores.json" 2>/dev/null || echo "N/A")
-        quality_score=$(jq -r '.quality' "$run_dir/satisfaction-scores.json" 2>/dev/null || echo "N/A")
+    local score_file="$run_dir/satisfaction-scores.json"
+    local scorecard composite verdict behavior_score constraint_score holdout_score quality_score
+    if [[ ! -f "$score_file" ]] ||
+       ! scorecard=$(jq -ers --argjson target "$satisfaction_target" \
+           --argjson expected_composite "$expected_composite" --arg expected_verdict "$expected_verdict" \
+           --argjson expected_holdout "$expected_holdout" '
+           def valid_score: type == "number" and . >= 0 and . <= 1;
+           if length == 1 and (.[0] | type == "object" and .satisfaction_target == $target
+               and ([.composite, .behavior_coverage, .constraint_adherence, .holdout_pass_rate, .quality]
+                    | all(valid_score))
+               and (.verdict == "PASS" or .verdict == "WARN" or .verdict == "FAIL")
+               and ($expected_composite == null or
+                    (.composite == $expected_composite and .verdict == $expected_verdict))
+               and ($expected_holdout == null or .holdout_pass_rate == $expected_holdout))
+           then .[0] | [.composite, .verdict, .behavior_coverage, .constraint_adherence,
+                       .holdout_pass_rate, .quality] | @tsv
+           else error("expected one complete Factory scorecard")
+           end
+       ' "$score_file"); then
+        log ERROR "Cannot publish a Factory report without valid satisfaction scores for $run_id"
+        return 1
     fi
+    IFS=$'\t' read -r composite verdict behavior_score constraint_score holdout_score quality_score <<< "$scorecard"
 
     local verdict_emoji="❌"
     if [[ "$verdict" == "PASS" ]]; then verdict_emoji="✅"
