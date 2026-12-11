@@ -41,7 +41,9 @@ if [[ -z "$_B2_SHARD" ]]; then
     # so the slowest never starts last.
     _B2_ORDER="06 02 09 03 01 04 07 08 05 10 11 12"
     _B2_RUN=""  # "pid:shard" entries for running workers
-    _B2_ALL=""  # every launched worker pid (= its pgid); append-only, for teardown
+    _B2_ALL=""  # worker pgids not yet confirmed dead (retired once cleanup verifies 0 live members)
+    _B2_LAST_TARGETS=()
+    _B2_TEARDOWN_DONE=0
     _B2_IN_LAUNCH=0
     _B2_PENDING_SIG=""
     _B2_POOL=""
@@ -68,17 +70,19 @@ if [[ -z "$_B2_SHARD" ]]; then
     # that moved to their own process group), then kill them all. Targets are
     # pids plus "-pgid" entries, so a group member forked after a listing, or
     # a reparented orphan, is still frozen and killed through its group.
+    # Returns 0 only when discovery converged with no ps error.
     # shellcheck disable=SC2329 # invoked from the traps below
     _b2_kill_tree() {
-        local new round=0
+        local new round=0 converged=0
         local -a all=("$@") found=()
+        _B2_LAST_TARGETS=()
         (( ${#all[@]} > 0 )) || return 0
         kill -STOP -- "${all[@]}" 2>/dev/null || true
         # Repeat until a listing finds nothing new, so a fork that raced the
         # previous freeze is caught too.
         while (( round < 5 )); do
             round=$((round + 1))
-            new="$(ps -A -o pid= -o ppid= -o pgid= 2>/dev/null | awk -v known="${all[*]}" -v self="$$" -v own="$_B2_OWN_PGID" '
+            if ! new="$(ps -A -o pid= -o ppid= -o pgid= 2>/dev/null | awk -v known="${all[*]}" -v self="$$" -v own="$_B2_OWN_PGID" '
                 BEGIN {
                     n = split(known, k, " ")
                     for (i = 1; i <= n; i++) if (k[i] ~ /^-/) group[substr(k[i], 2)] = 1; else seen[k[i]] = 1
@@ -94,30 +98,80 @@ if [[ -z "$_B2_SHARD" ]]; then
                         }
                     } while (grew)
                     print out
-                }')" || break
+                }')"; then
+                converged=0
+                break
+            fi
             found=()
             read -r -a found <<< "$new" || true
-            (( ${#found[@]} > 0 )) || break
+            if (( ${#found[@]} == 0 )); then
+                converged=1
+                break
+            fi
             kill -STOP -- "${found[@]}" 2>/dev/null || true
             all+=("${found[@]}")
         done
         kill -KILL -- "${all[@]}" 2>/dev/null || true
+        _B2_LAST_TARGETS=("${all[@]}")
+        (( converged == 1 ))
     }
 
-    # Live workers by pid and group, plus the group of every worker ever
-    # launched: a reaped (e.g. SIGKILLed) worker can leave orphans in its group.
+    # Confirm every target pid / -pgid in a reaped worker's killed tree has
+    # exited so its PGID can be retired before the OS can recycle it.
+    _b2_confirm_dead() {
+        local wait_try=0 alive=0 t
+        (( $# > 0 )) || return 0
+        while (( wait_try < 30 )); do
+            alive=0
+            for t in "$@"; do
+                if kill -0 -- "$t" 2>/dev/null; then
+                    alive=1
+                    break
+                fi
+            done
+            (( alive == 0 )) && return 0
+            wait_try=$((wait_try + 1))
+            sleep 0.01
+        done
+        return 1
+    }
+
+    _b2_drop_run() {
+        local target="$1" kept="" entry
+        for entry in $_B2_RUN; do
+            [[ "${entry%%:*}" == "$target" ]] || kept="$kept $entry"
+        done
+        _B2_RUN="${kept# }"
+    }
+
+    _b2_retire_pgid() {
+        local target="$1" kept="" entry
+        for entry in $_B2_ALL; do
+            [[ "$entry" == "$target" ]] || kept="$kept $entry"
+        done
+        _B2_ALL="${kept# }"
+    }
+
+    # Live workers by pid and group, plus any unretired worker groups whose
+    # tree cleanup has not yet confirmed 0 live members. Idempotent so signal
+    # teardown followed by the EXIT trap never re-signals retired PGIDs.
     # shellcheck disable=SC2329 # invoked from the traps below
     _b2_teardown() {
         local entry
         local -a seeds=()
+        [[ "$_B2_TEARDOWN_DONE" == 0 ]] || return 0
         trap - INT TERM
         for entry in $_B2_RUN; do seeds+=("${entry%%:*}"); done
         for entry in $_B2_ALL; do seeds+=("-$entry"); done
-        _b2_kill_tree ${seeds[@]+"${seeds[@]}"} 2>/dev/null || true
+        if (( ${#seeds[@]} > 0 )); then
+            _b2_kill_tree "${seeds[@]}" 2>/dev/null || true
+        fi
         for entry in $_B2_RUN; do
             wait "${entry%%:*}" 2>/dev/null || true
         done
         _B2_RUN=""
+        _B2_ALL=""
+        _B2_TEARDOWN_DONE=1
     }
     # A signal that lands while a worker is being launched is held until its
     # pid is recorded, so teardown can never miss the newest worker.
@@ -150,25 +204,27 @@ if [[ -z "$_B2_SHARD" ]]; then
 
     # Usage: _b2_run_pool MAX SHARD...
     _b2_run_pool() {
-        local max="$1" running entry pid rc count
+        local max="$1" current entry pid rc count
         shift
         while :; do
-            running=""
+            current="$_B2_RUN"
             count=0
-            for entry in $_B2_RUN; do
+            for entry in $current; do
                 pid="${entry%%:*}"
                 if kill -0 "$pid" 2>/dev/null; then
-                    running="$running $entry"
                     count=$((count + 1))
                     continue
                 fi
                 rc=0
                 wait "$pid" || rc=$?
+                _b2_drop_run "$pid"
                 printf '%s\n' "$rc" > "$_B2_POOL/shard-${entry#*:}/rc"
-                # A crashed worker can orphan verifier subprocesses; clear its group now.
-                _b2_kill_tree "-$pid" 2>/dev/null || true
+                # A crashed worker can orphan verifier subprocesses; clear its group
+                # now and retire the PGID once cleanup confirms 0 live members.
+                if _b2_kill_tree "-$pid" 2>/dev/null && _b2_confirm_dead ${_B2_LAST_TARGETS[@]+"${_B2_LAST_TARGETS[@]}"}; then
+                    _b2_retire_pgid "$pid"
+                fi
             done
-            _B2_RUN="$running"
             while (( count < max && $# > 0 )); do
                 _b2_spawn "$1"
                 shift
