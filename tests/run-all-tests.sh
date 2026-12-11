@@ -214,13 +214,11 @@ kill_pgid_siblings() {
 }
 
 # Suite leader wrapper executed in its own bash process when python3 is present
-# (giving private PGID, restored SIGINT/SIGQUIT, and Linux subreaper adoption
-# even on Bash builds without job control). Preserves exact probe suppression.
+# (giving private PGID when requested, restored SIGINT/SIGQUIT/SIGPIPE, and
+# Linux subreaper adoption even on controlling PTYs or Bash without job control).
 SUITE_LEADER_SCRIPT='
 test_file="$1"; SCRIPT_DIR="$2"; case_file="$3"; last_file="$4"; int_file="$5"; own_pgid="$6"
-if [[ "$own_pgid" == 1 ]]; then
-    trap ":" HUP INT TERM
-fi
+trap ":" HUP INT TERM PIPE
 suite_rc=0
 (
     trap - HUP INT TERM PIPE
@@ -233,11 +231,11 @@ suite_rc=0
         OCTOPUS_SKIP_PROVIDER_PROBES=true bash "$test_file"
     fi
 ) <&0 || suite_rc=$?
+if [[ -n "$int_file" && -e "$int_file" ]]; then
+    : > "${int_file}.held" 2>/dev/null || true
+    while :; do sleep 1; done
+fi
 if [[ "$own_pgid" == 1 ]]; then
-    if [[ -n "$int_file" && -e "$int_file" ]]; then
-        : > "${int_file}.held" 2>/dev/null || true
-        while :; do sleep 1; done
-    fi
     round=0
     while [[ $round -lt 5 ]]; do
         [[ -z "$int_file" || ! -e "$int_file" ]] || break
@@ -252,23 +250,23 @@ if [[ "$own_pgid" == 1 ]]; then
         [[ "$killed" == true ]] || break
         round=$((round + 1))
     done
-    if [[ -n "$int_file" ]]; then
-        : > "${int_file}.exiting" 2>/dev/null || true
-        if [[ -e "$int_file" ]]; then
-            : > "${int_file}.held" 2>/dev/null || true
-            while :; do sleep 1; done
-        fi
+fi
+if [[ -n "$int_file" ]]; then
+    # Atomic mutex with cleanup_interrupted_suite: whichever wins mkdir owns exit.
+    if ! mkdir "${int_file}.lock" 2>/dev/null; then
+        : > "${int_file}.held" 2>/dev/null || true
+        while :; do sleep 1; done
     fi
 fi
 exit "$suite_rc"
 '
 
 # Terminate the active suite (private process group plus any setsid descendants),
-# record the interruption, and exit. Dekker markers ($int_file / .exiting / .held)
-# guarantee PGID ownership through SIGSTOP+scan+SIGKILL while finishing well under 0.5s.
+# record the interruption, and exit. Atomic mkdir ($int_file.lock) guarantees the
+# leader either holds until SIGKILL (cleanup won) or exits immediately (leader won).
 cleanup_interrupted_suite() {
     local pid="$ACTIVE_CHILD_PID" use_pgid="$ACTIVE_USE_PGID" int_file="$ACTIVE_INT_FILE"
-    local test_rc=0 tries=0 use_pgid_flag=0
+    local test_rc=0 tries=0 use_pgid_flag=0 locked=false
     local scan_out="" own_pgid=0 extras="" tracked="" p
     local extra_arr=()
     IN_SUITE_WAIT=0
@@ -276,48 +274,58 @@ cleanup_interrupted_suite() {
     trap '' HUP INT TERM PIPE
     if [[ -n "$int_file" ]]; then
         : > "$int_file" 2>/dev/null || true
+        if mkdir "${int_file}.lock" 2>/dev/null; then
+            locked=true
+        fi
     fi
     if [[ "$pid" =~ ^[1-9][0-9]*$ && "$pid" != "1" ]]; then
         [[ "$use_pgid" == true ]] && use_pgid_flag=1
-        scan_out="$(scan_suite_procs "$pid" "$use_pgid_flag" "")"
-        IFS=$'\t' read -r own_pgid extras <<< "$scan_out"
-        tracked="$extras"
-        if [[ "$own_pgid" -eq 1 ]] && [[ -z "$int_file" || ! -e "${int_file}.exiting" || -e "${int_file}.held" ]]; then
-            kill -TERM -- "-$pid" 2>/dev/null || true
-        fi
-        if [[ -n "$extras" ]]; then
-            IFS=' ' read -r -a extra_arr <<< "$extras"
-            for p in ${extra_arr[@]+"${extra_arr[@]}"}; do
-                kill -TERM "$p" 2>/dev/null || true
-            done
-        fi
-        while [[ $tries -lt 5 ]]; do
+        if [[ -z "$int_file" || "$locked" == true ]]; then
+            scan_out="$(scan_suite_procs "$pid" "$use_pgid_flag" "")"
+            IFS=$'\t' read -r own_pgid extras <<< "$scan_out"
+            tracked="$extras"
             if [[ "$own_pgid" -eq 1 ]]; then
-                if [[ -n "$int_file" && -e "${int_file}.held" && -z "$tracked" ]]; then
+                kill -TERM -- "-$pid" 2>/dev/null || true
+            fi
+            if [[ -n "$extras" ]]; then
+                IFS=' ' read -r -a extra_arr <<< "$extras"
+                for p in ${extra_arr[@]+"${extra_arr[@]}"}; do
+                    kill -TERM "$p" 2>/dev/null || true
+                done
+            fi
+            while [[ $tries -lt 5 ]]; do
+                if [[ "$own_pgid" -eq 1 ]]; then
+                    if [[ -n "$int_file" && -e "${int_file}.held" && -z "$tracked" ]]; then
+                        break
+                    fi
+                elif [[ -n "$int_file" && -e "${int_file}.held" ]]; then
+                    break
+                elif ! suite_alive "$pid" && [[ -z "$tracked" ]]; then
                     break
                 fi
-            elif ! suite_alive "$pid" && [[ -z "$tracked" ]]; then
-                break
-            fi
-            sleep 0.02
-            tries=$((tries + 1))
-        done
-        # Freeze the private PGID before the final scan so no member can call
-        # setsid() between the scan and SIGKILL; already-setsid orphans were
-        # adopted by the subreaper leader and appear in the scan.
-        if [[ "$own_pgid" -eq 1 ]] && [[ -z "$int_file" || ! -e "${int_file}.exiting" || -e "${int_file}.held" ]]; then
-            kill -STOP -- "-$pid" 2>/dev/null || true
-        fi
-        scan_out="$(scan_suite_procs "$pid" "$use_pgid_flag" "$tracked")"
-        IFS=$'\t' read -r own_pgid extras <<< "$scan_out"
-        if [[ "$own_pgid" -eq 1 ]] && [[ -z "$int_file" || ! -e "${int_file}.exiting" || -e "${int_file}.held" ]]; then
-            kill -KILL -- "-$pid" 2>/dev/null || true
-        fi
-        if [[ -n "$extras" ]]; then
-            IFS=' ' read -r -a extra_arr <<< "$extras"
-            for p in ${extra_arr[@]+"${extra_arr[@]}"}; do
-                kill -KILL "$p" 2>/dev/null || true
+                sleep 0.02
+                tries=$((tries + 1))
             done
+            # Freeze the private PGID (or non-leader descendants) before the final
+            # scan so no member can call setsid() between scan and SIGKILL; already-
+            # setsid orphans were adopted by the subreaper leader and appear in scan.
+            if [[ "$own_pgid" -eq 1 ]]; then
+                kill -STOP -- "-$pid" 2>/dev/null || true
+            fi
+            scan_out="$(scan_suite_procs "$pid" "$use_pgid_flag" "$tracked")"
+            IFS=$'\t' read -r own_pgid extras <<< "$scan_out"
+            if [[ "$own_pgid" -eq 1 ]]; then
+                kill -KILL -- "-$pid" 2>/dev/null || true
+            fi
+            if [[ -n "$extras" ]]; then
+                IFS=' ' read -r -a extra_arr <<< "$extras"
+                for p in ${extra_arr[@]+"${extra_arr[@]}"}; do
+                    [[ "$p" == "$pid" ]] || kill -KILL "$p" 2>/dev/null || true
+                done
+                for p in ${extra_arr[@]+"${extra_arr[@]}"}; do
+                    [[ "$p" != "$pid" ]] || kill -KILL "$p" 2>/dev/null || true
+                done
+            fi
         fi
         wait "$pid" 2>/dev/null || test_rc=$?
     fi
@@ -422,7 +430,8 @@ if sys.argv[1] == "1":
         pass
 signal.signal(signal.SIGINT, signal.SIG_DFL)
 signal.signal(signal.SIGQUIT, signal.SIG_DFL)
-if sys.argv[1] == "1" and sys.platform.startswith("linux"):
+signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+if sys.platform.startswith("linux"):
     try:
         ctypes.CDLL(None).prctl(36, 1, 0, 0, 0)
     except Exception:
@@ -435,7 +444,7 @@ os.execvp(sys.argv[2], sys.argv[2:])
     elif [[ "$use_pgid" == true ]]; then
         (
             set +m 2>/dev/null || true
-            trap ':' HUP INT TERM
+            trap ':' HUP INT TERM PIPE
             my_pgid=""
             if [[ -n "${BASHPID:-}" ]]; then
                 my_pgid="$BASHPID"
@@ -460,8 +469,7 @@ os.execvp(sys.argv[2], sys.argv[2:])
             fi
             kill_pgid_siblings "$my_pgid" "$int_file"
             if [[ -n "$int_file" ]]; then
-                : > "${int_file}.exiting" 2>/dev/null || true
-                if [[ -e "$int_file" ]]; then
+                if ! mkdir "${int_file}.lock" 2>/dev/null; then
                     : > "${int_file}.held" 2>/dev/null || true
                     while :; do sleep 1; done
                 fi
@@ -491,7 +499,7 @@ os.execvp(sys.argv[2], sys.argv[2:])
     wait "$child_pid" || test_rc=$?
     IN_SUITE_WAIT=0
     ACTIVE_CHILD_PID=""
-    [[ -z "$int_file" ]] || rm -f "$int_file" "${int_file}.held" "${int_file}.exiting" 2>/dev/null || true
+    [[ -z "$int_file" ]] || rm -rf "$int_file" "${int_file}.held" "${int_file}.lock" 2>/dev/null || true
     suite_end="$(date +%s)"
     suite_duration=$((suite_end - suite_start))
     SUITE_TIMINGS+=("${suite_duration}"$'\t'"${test_name}")

@@ -130,6 +130,15 @@ assert_equals "1" "$caught" "suite INT trap did not run"
 test_pass
 test_summary
 EOF
+fixture "$XTREE" test-p-sigpipe-trap.sh <<'EOF'
+test_case "papa sigpipe trap"
+caught=0
+trap 'caught=1' PIPE
+kill -PIPE "$$"
+assert_equals "1" "$caught" "suite PIPE trap did not run"
+test_pass
+test_summary
+EOF
 mkdir -p "$XTREE/live"
 
 # Run with no inherited instrumentation, so an outer report cannot leak in.
@@ -362,8 +371,9 @@ cases = [
     ("ign-pg", "unit/test-h-ignore-term.sh", "hotel ignores term", "pg", True),
     ("spawn-pid", "unit/test-j-term-spawns.sh", "juliet term spawns sleeper", "pid", False),
     ("setsid-pid", "unit/test-k-setsid.sh", "kilo setsid sleeper", "pid", True),
-    ("late-setsid", "unit/test-n-late-setsid.sh", "november late setsid", "pid", False),
 ]
+if sys.platform.startswith("linux"):
+    cases.append(("late-setsid", "unit/test-n-late-setsid.sh", "november late setsid", "pid", False))
 for tag, suite, expected_case, mode, wait_pid_before_sig in cases:
     report, ready, pidfile = (os.path.join(tmp, f"{tag}.{ext}") for ext in ("jsonl", "ready", "pid"))
     env = dict(os.environ, OCTO_SIG_READY=ready, OCTO_SLEEP_PID=pidfile)
@@ -499,8 +509,10 @@ test_case "a suite reading from a controlling terminal does not stop on SIGTTIN"
 if clean python3 - "$XTREE/run-all-tests.sh" <<'PY'
 import fcntl, os, pty, select, subprocess, sys, termios, time
 runner = sys.argv[1]
-for cmd in (["bash", runner, "--suite=unit/test-m-tty-read.sh"],
-            ["bash", "-m", runner, "--suite=unit/test-m-tty-read.sh"]):
+cmds = [["bash", runner, "--suite=unit/test-m-tty-read.sh"]]
+if subprocess.run(["bash", "-m", "-c", ":"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
+    cmds.append(["bash", "-m", runner, "--suite=unit/test-m-tty-read.sh"])
+for cmd in cmds:
     master, slave = pty.openpty()
     def set_ctty(s=slave):
         os.setsid()
@@ -539,13 +551,69 @@ else
     test_fail "suite reading from controlling terminal failed or stopped on SIGTTIN"
 fi
 
-test_case "suites retain SIGINT handling inside the runner"
-int_rc=0
-clean bash "$XTREE/run-all-tests.sh" --suite=unit/test-o-sigint-trap.sh >/dev/null 2>&1 || int_rc=$?
-if [[ "$int_rc" -eq 0 ]]; then
+test_case "a late setsid descendant is cleaned up even on a controlling terminal"
+if [[ "$(uname -s)" != Linux ]]; then
+    test_skip "requires Linux PR_SET_CHILD_SUBREAPER"
+elif clean python3 - "$XTREE/run-all-tests.sh" "$TEST_TMP_DIR" <<'PY'
+import fcntl, json, os, pty, signal, subprocess, sys, termios, time
+runner, tmp = sys.argv[1], sys.argv[2]
+report, ready, pidfile = (os.path.join(tmp, f"pty-setsid.{ext}") for ext in ("jsonl", "ready", "pid"))
+def pid_alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        pass
+    out = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True, check=False).stdout.strip()
+    return bool(out) and not out.startswith("Z")
+master, slave = pty.openpty()
+def set_ctty():
+    os.setsid()
+    fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
+env = dict(os.environ, OCTO_SIG_READY=ready, OCTO_SLEEP_PID=pidfile)
+proc = subprocess.Popen(
+    ["bash", runner, "--suite=unit/test-n-late-setsid.sh", "--report-jsonl", report],
+    stdin=slave, stdout=slave, stderr=slave, env=env, preexec_fn=set_ctty, close_fds=True,
+)
+os.close(slave)
+try:
+    deadline = time.monotonic() + 15
+    while not os.path.exists(ready):
+        assert time.monotonic() < deadline and proc.poll() is None, "fixture never started"
+        time.sleep(0.05)
+    os.kill(proc.pid, signal.SIGTERM)
+    rc = proc.wait(timeout=15)
+finally:
+    os.close(master)
+    if proc.poll() is None:
+        os.killpg(proc.pid, signal.SIGKILL)
+assert rc == 143, rc
+(row,) = [json.loads(line) for line in open(report)]
+assert row["status"] == "interrupted" and row["exit_code"] != 0, row
+assert os.path.exists(pidfile), "TERM handler did not record late setsid sleeper"
+sleeper = int(open(pidfile).read().strip())
+deadline = time.monotonic() + 2
+while pid_alive(sleeper):
+    if time.monotonic() > deadline:
+        os.kill(sleeper, signal.SIGKILL)
+        raise AssertionError(f"PTY late setsid sleeper {sleeper} survived")
+    time.sleep(0.05)
+PY
+then
     test_pass
 else
-    test_fail "suite SIGINT trap failed (rc=$int_rc)"
+    test_fail "controlling-terminal cancellation left a late setsid sleeper running"
+fi
+
+test_case "suites retain SIGINT and SIGPIPE handling inside the runner"
+int_rc=0; pipe_rc=0
+clean bash "$XTREE/run-all-tests.sh" --suite=unit/test-o-sigint-trap.sh >/dev/null 2>&1 || int_rc=$?
+clean bash "$XTREE/run-all-tests.sh" --suite=unit/test-p-sigpipe-trap.sh >/dev/null 2>&1 || pipe_rc=$?
+if [[ "$int_rc" -eq 0 && "$pipe_rc" -eq 0 ]]; then
+    test_pass
+else
+    test_fail "suite signal traps failed (int_rc=$int_rc pipe_rc=$pipe_rc)"
 fi
 
 test_case "run-ci-step timeout still yields an interruption record"
@@ -714,7 +782,8 @@ fi
 
 test_case "python-timing-runner never records an interrupted test as pass"
 clean env "OCTO_CASE_TIMING_FILE=$PY_DIR/int.jsonl" \
-    python3 "$PY_RUNNER" "$PY_DIR/test_interrupt.py" >/dev/null 2>&1 || true
+    python3 -c 'import subprocess, sys; subprocess.run(sys.argv[1:], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)' \
+    python3 "$PY_RUNNER" "$PY_DIR/test_interrupt.py"
 if python3 - "$PY_DIR/int.jsonl" <<'PY'
 import json, sys
 rows = [json.loads(line) for line in open(sys.argv[1])]
@@ -729,7 +798,8 @@ fi
 
 test_case "python-timing-runner marks KeyboardInterrupt after a skipped subTest as interrupted"
 clean env "OCTO_CASE_TIMING_FILE=$PY_DIR/subint.jsonl" \
-    python3 "$PY_RUNNER" "$PY_DIR/test_subtest_interrupt.py" >/dev/null 2>&1 || true
+    python3 -c 'import subprocess, sys; subprocess.run(sys.argv[1:], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)' \
+    python3 "$PY_RUNNER" "$PY_DIR/test_subtest_interrupt.py"
 if python3 - "$PY_DIR/subint.jsonl" <<'PY'
 import json, sys
 rows = [json.loads(line) for line in open(sys.argv[1])]
