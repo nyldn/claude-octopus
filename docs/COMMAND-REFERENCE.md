@@ -1127,7 +1127,9 @@ each prepared provider prompt against its context budget and skips that dispatch
 if the prompt is too large.
 Failed providers cannot supply scenario evidence. Implementation, evaluation,
 and evidence-write failures stop the run. Holdouts with multiple scenarios
-require one verdict per scenario. Scenario text can quote the empty-holdout
+require one verdict per scenario. Factory averages the validated verdicts
+before weighing the holdout score. Any evaluator summary must agree with
+that average within the rounding tolerance. Scenario text can quote the empty-holdout
 diagnostic. A single-scenario holdout can also use a score from 0 to 1. Final
 scoring preserves that validated value, including zero.
 
