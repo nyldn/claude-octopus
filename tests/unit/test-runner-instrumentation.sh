@@ -11,33 +11,68 @@ test_suite "Runner and case timing instrumentation"
 
 REAL_RUNNER="$PROJECT_ROOT/tests/run-all-tests.sh"
 PY_RUNNER="$PROJECT_ROOT/tests/helpers/python-timing-runner.py"
-TREE="$TEST_TMP_DIR/tree/tests"
-mkdir -p "$TREE/unit" "$TREE/helpers"
-cp "$REAL_RUNNER" "$TREE/run-all-tests.sh"
-cp "$PROJECT_ROOT/tests/helpers/test-framework.sh" "$TREE/helpers/test-framework.sh"
+CI_STEP="$PROJECT_ROOT/tests/helpers/run-ci-step.py"
 
-# Write a fixture suite that sources the real framework copy.
+# Copy the runner and framework into a disposable tests/ tree.
+make_tree() {
+    mkdir -p "$1/unit" "$1/helpers"
+    cp "$REAL_RUNNER" "$1/run-all-tests.sh"
+    cp "$PROJECT_ROOT/tests/helpers/test-framework.sh" "$1/helpers/test-framework.sh"
+}
+# TREE holds exactly the three suites the --unit report test expects; XTREE
+# holds the rest, which tests select with --suite.
+TREE="$TEST_TMP_DIR/tree/tests"
+XTREE="$TEST_TMP_DIR/xtree/tests"
+make_tree "$TREE"
+make_tree "$XTREE"
+
+# Write a fixture suite (into $1/unit) that sources the framework copy.
 fixture() {
     { printf '#!/usr/bin/env bash\nset -euo pipefail\n'
-      printf 'source "$(dirname "$0")/../helpers/test-framework.sh"\ntest_suite "%s"\n' "$1"
-      cat; } > "$TREE/unit/$1"
+      printf 'source "$(dirname "$0")/../helpers/test-framework.sh"\ntest_suite "%s"\n' "$2"
+      cat; } > "$1/unit/$2"
 }
-fixture test-a-pass.sh <<'EOF'
+fixture "$TREE" test-a-pass.sh <<'EOF'
 test_case 'alpha "quoted" \ case'
 test_pass
 test_summary
 EOF
-fixture test-b-fail.sh <<'EOF'
+fixture "$TREE" test-b-fail.sh <<'EOF'
 test_case "beta ok"
 test_pass
 test_case "beta broken"
 test_fail "boom"
 test_summary
 EOF
-fixture test-c-timeout.sh <<'EOF'
+fixture "$TREE" test-c-timeout.sh <<'EOF'
 test_case "gamma stalled"
 exit 124
 EOF
+# Records the sleeper's pid, then signals readiness. The 30s sleep far outlasts
+# every bound below, so a runner that waits it out fails.
+fixture "$XTREE" test-d-hang.sh <<'EOF'
+test_case "delta hangs"
+bash -c '[ -z "$1" ] || echo $$ > "$1"; [ -z "$2" ] || touch "$2"; exec sleep 30' _ \
+    "${OCTO_SLEEP_PID:-}" "${OCTO_SIG_READY:-}"
+EOF
+fixture "$XTREE" test-e-nested.sh <<'EOF'
+test_case "outer case"
+bash "$(dirname "$0")/../run-all-tests.sh" --suite=unit/test-a-pass.sh >/dev/null 2>&1
+test_pass
+test_summary
+EOF
+cp "$TREE/unit/test-a-pass.sh" "$XTREE/unit/test-a-pass.sh"
+fixture "$XTREE" test-f-tagged.sh <<'EOF'
+test_case "run ${OCTO_RUN_TAG:-none}"
+test_pass
+test_summary
+EOF
+fixture "$XTREE" test-g-tab.sh <<'EOF'
+test_case "$(printf 'A\tB\nC')"
+test_fail "multi-line name"
+test_summary
+EOF
+mkdir -p "$XTREE/live"
 
 # Run with no inherited instrumentation, so an outer report cannot leak in.
 clean() {
@@ -56,7 +91,7 @@ test_case "--report-jsonl records pass, fail and timeout suites"
 rc=0
 clean bash "$TREE/run-all-tests.sh" --unit --report-jsonl "$REPORT" > "$TEST_TMP_DIR/report.out" 2>&1 || rc=$?
 if [[ "$rc" -eq 1 ]] && python3 - "$REPORT" <<'PY'
-import json, sys
+import json, os, sys
 rows = [json.loads(line) for line in open(sys.argv[1])]
 keys = {"suite_id", "category", "status", "exit_code", "duration_ms", "log_path",
         "last_started_case", "cases_jsonl"}
@@ -75,6 +110,8 @@ cases = [json.loads(line) for line in open(b["cases_jsonl"])]
 assert [(x["case_name"], x["status"]) for x in cases] == [("beta ok", "pass"), ("beta broken", "fail")], cases
 quoted = json.loads(open(a["cases_jsonl"]).readline())
 assert quoted["case_name"] == 'alpha "quoted" \\ case', quoted
+left = sorted(os.listdir(sys.argv[1] + ".cases"))
+assert left == sorted(os.path.basename(r["cases_jsonl"]) for r in (a, b)), left
 PY
 then
     test_pass
@@ -92,57 +129,131 @@ else
     test_fail "output differs with --report-jsonl: $(diff <(normalize < "$TEST_TMP_DIR/plain.out") <(normalize < "$TEST_TMP_DIR/report.out") | head -10)"
 fi
 
-test_case "OCTO_TEST_REPORT_JSONL enables the same report"
-ENV_REPORT="$TEST_TMP_DIR/env-report.jsonl"
-clean env "OCTO_TEST_REPORT_JSONL=$ENV_REPORT" bash "$TREE/run-all-tests.sh" --suite=unit/test-a-pass.sh >/dev/null 2>&1 || true
-if [[ "$(grep -c '"status":"pass"' "$ENV_REPORT" 2>/dev/null)" == 1 ]]; then
+test_case "OCTO_TEST_REPORT_JSONL and --report-jsonl agree and ignore a nested runner"
+flag_rc=0; env_rc=0
+clean bash "$XTREE/run-all-tests.sh" --suite=unit/test-e-nested.sh \
+    --report-jsonl "$TEST_TMP_DIR/nest-flag.jsonl" >/dev/null 2>&1 || flag_rc=$?
+clean env "OCTO_TEST_REPORT_JSONL=$TEST_TMP_DIR/nest-env.jsonl" \
+    bash "$XTREE/run-all-tests.sh" --suite=unit/test-e-nested.sh >/dev/null 2>&1 || env_rc=$?
+if [[ "$flag_rc" -eq 0 && "$env_rc" -eq 0 ]] &&
+   python3 - "$TEST_TMP_DIR/nest-flag.jsonl" "$TEST_TMP_DIR/nest-env.jsonl" <<'PY'
+import json, os, sys
+expected = {"suite_id": "unit/test-e-nested.sh", "category": "unit", "status": "pass",
+            "exit_code": 0, "log_path": None, "last_started_case": None}
+for report in sys.argv[1:]:
+    lines = open(report).read().splitlines()
+    assert len(lines) == 1, lines
+    row = json.loads(lines[0])
+    assert isinstance(row.pop("duration_ms"), int), row
+    cases = row.pop("cases_jsonl")
+    assert row == expected, row
+    assert [os.path.join(report + ".cases", n) for n in os.listdir(report + ".cases")] == [cases]
+    assert [json.loads(x)["case_name"] for x in open(cases)] == ["outer case"], open(cases).read()
+PY
+then
     test_pass
 else
-    test_fail "env-var report missing or wrong: $(cat "$ENV_REPORT" 2>/dev/null)"
+    test_fail "rc flag=$flag_rc env=$env_rc: $(cat "$TEST_TMP_DIR"/nest-*.jsonl 2>/dev/null)"
 fi
 
-# The hang outlasts the 15s bound by far, so a runner that ignored the signal fails.
-SIG_TREE="$TEST_TMP_DIR/sig/tests"
-mkdir -p "$SIG_TREE/unit" "$SIG_TREE/helpers"
-cp "$TREE/run-all-tests.sh" "$SIG_TREE/run-all-tests.sh"
-cp "$TREE/helpers/test-framework.sh" "$SIG_TREE/helpers/test-framework.sh"
-cat > "$SIG_TREE/unit/test-d-hang.sh" <<'EOF'
-#!/usr/bin/env bash
-set -euo pipefail
-source "$(dirname "$0")/../helpers/test-framework.sh"
-test_suite "hang"
-test_case "delta hangs"
-touch "$OCTO_SIG_READY"
-sleep 60
-EOF
+test_case "rerunning a suite into one report keeps every run's cases"
+twice_ok=true
+for tag in one two; do
+    clean env "OCTO_RUN_TAG=$tag" bash "$XTREE/run-all-tests.sh" --suite=unit/test-f-tagged.sh \
+        --report-jsonl "$TEST_TMP_DIR/twice.jsonl" >/dev/null 2>&1 || twice_ok=false
+done
+if $twice_ok && python3 - "$TEST_TMP_DIR/twice.jsonl" <<'PY'
+import json, os, sys
+rows = [json.loads(line) for line in open(sys.argv[1])]
+assert len(rows) == 2 and rows[0]["cases_jsonl"] != rows[1]["cases_jsonl"], rows
+for row, tag in zip(rows, ("one", "two")):
+    assert [json.loads(x)["case_name"] for x in open(row["cases_jsonl"])] == ["run " + tag], row
+left = os.listdir(sys.argv[1] + ".cases")
+assert len(left) == 2 and not [n for n in left if n.endswith(".last")], left
+PY
+then
+    test_pass
+else
+    test_fail "second run lost the first run's cases: $(cat "$TEST_TMP_DIR/twice.jsonl" 2>/dev/null)"
+fi
 
-test_case "a signalled run records the in-flight suite as interrupted"
-if clean python3 - "$SIG_TREE/run-all-tests.sh" "$TEST_TMP_DIR" <<'PY'
+test_case "tabs and newlines round-trip in case names and report paths"
+TAB_DIR="$TEST_TMP_DIR/tab"$'\t'"dir"
+mkdir -p "$TAB_DIR"
+tab_rc=0
+clean bash "$XTREE/run-all-tests.sh" --suite=unit/test-g-tab.sh \
+    --report-jsonl "$TAB_DIR/report.jsonl" >/dev/null 2>&1 || tab_rc=$?
+if [[ "$tab_rc" -eq 1 ]] && python3 - "$TAB_DIR/report.jsonl" <<'PY'
+import json, os, sys
+(row,) = [json.loads(line) for line in open(sys.argv[1])]
+assert row["status"] == "fail" and row["last_started_case"] == "A\tB\nC", row
+assert os.path.dirname(row["cases_jsonl"]) == sys.argv[1] + ".cases", row
+assert [json.loads(x)["case_name"] for x in open(row["cases_jsonl"])] == ["A\tB\nC"], row
+PY
+then
+    test_pass
+else
+    test_fail "lossy escaping (rc=$tab_rc): $(cat "$TAB_DIR/report.jsonl" 2>/dev/null)"
+fi
+
+test_case "TERM to the runner pid alone stops a hung suite and its sleeper"
+if clean python3 - "$XTREE/run-all-tests.sh" "$TEST_TMP_DIR" <<'PY'
 import json, os, signal, subprocess, sys, time
 runner, tmp = sys.argv[1], sys.argv[2]
-report, ready = os.path.join(tmp, "sig.jsonl"), os.path.join(tmp, "sig.ready")
-env = dict(os.environ, OCTO_SIG_READY=ready)
-proc = subprocess.Popen(["bash", runner, "--unit", "--report-jsonl", report], env=env,
-                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+report, ready, pidfile = (os.path.join(tmp, n) for n in ("sig.jsonl", "sig.ready", "sig.pid"))
+env = dict(os.environ, OCTO_SIG_READY=ready, OCTO_SLEEP_PID=pidfile)
+proc = subprocess.Popen(["bash", runner, "--suite=unit/test-d-hang.sh", "--report-jsonl", report],
+                        env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                        start_new_session=True)
 try:
     deadline = time.monotonic() + 15
     while not os.path.exists(ready):
         assert time.monotonic() < deadline and proc.poll() is None, "fixture never started"
         time.sleep(0.05)
-    os.killpg(proc.pid, signal.SIGTERM)
+    sleeper = int(open(pidfile).read())
+    sent = time.monotonic()
+    os.kill(proc.pid, signal.SIGTERM)
     rc = proc.wait(timeout=15)
+    elapsed = time.monotonic() - sent
 finally:
     if proc.poll() is None:
         os.killpg(proc.pid, signal.SIGKILL)
-assert rc == 143, rc
+assert rc == 143 and elapsed < 3, (rc, elapsed)
 (row,) = [json.loads(line) for line in open(report)]
-assert row["status"] == "interrupted" and row["last_started_case"] == "delta hangs", row
-assert row["duration_ms"] < 30000, row
+assert row["status"] == "interrupted" and row["exit_code"] != 0, row
+assert row["last_started_case"] == "delta hangs", row
+deadline = time.monotonic() + 2
+while True:
+    try:
+        os.kill(sleeper, 0)
+    except ProcessLookupError:
+        break
+    if time.monotonic() > deadline:
+        os.kill(sleeper, signal.SIGKILL)
+        raise AssertionError("sleeper survived the runner")
+    time.sleep(0.05)
 PY
 then
     test_pass
 else
-    test_fail "interrupted run did not produce the expected record"
+    test_fail "PID-only TERM did not stop and record the hung suite"
+fi
+
+test_case "run-ci-step timeout still yields an interruption record"
+ci_rc=0
+clean python3 "$CI_STEP" --timeout 3 --log "$TEST_TMP_DIR/ci-log/step.log" -- \
+    bash "$XTREE/run-all-tests.sh" --suite=unit/test-d-hang.sh \
+    --report-jsonl "$TEST_TMP_DIR/ci.jsonl" >/dev/null 2>&1 || ci_rc=$?
+if [[ "$ci_rc" -eq 124 ]] && python3 - "$TEST_TMP_DIR/ci.jsonl" <<'PY'
+import json, sys
+(row,) = [json.loads(line) for line in open(sys.argv[1])]
+assert row["suite_id"] == "unit/test-d-hang.sh" and row["status"] == "interrupted", row
+assert row["exit_code"] != 0 and row["last_started_case"] == "delta hangs", row
+PY
+then
+    test_pass
+else
+    test_fail "rc=$ci_rc report: $(cat "$TEST_TMP_DIR/ci.jsonl" 2>/dev/null)"
 fi
 
 test_case "--inventory-json matches --list on the real runner"
@@ -166,12 +277,21 @@ else
     test_fail "inventory disagrees with --list or has the wrong schema"
 fi
 
+test_case "--inventory-json on an empty category prints []"
+empty_rc=0
+empty_out="$(clean bash "$XTREE/run-all-tests.sh" --live --inventory-json 2>&1)" || empty_rc=$?
+if [[ "$empty_rc" -eq 0 ]] && [[ "$(python3 -c 'import json,sys; print(json.loads(sys.argv[1]))' "$empty_out")" == "[]" ]]; then
+    test_pass
+else
+    test_fail "rc=$empty_rc output: $empty_out"
+fi
+
 test_case "framework records case timing and the started case when enabled"
 plain="$(clean bash "$TREE/unit/test-b-fail.sh" 2>&1 || true)"
 timed="$(clean env "OCTO_CASE_TIMING_FILE=$TEST_TMP_DIR/fw.jsonl" "OCTO_LAST_CASE_FILE=$TEST_TMP_DIR/fw.last" \
     bash "$TREE/unit/test-b-fail.sh" 2>&1 || true)"
 if [[ "$(normalize <<< "$plain")" == "$(normalize <<< "$timed")" ]] &&
-   [[ "$(cat "$TEST_TMP_DIR/fw.last")" == "beta broken" ]] &&
+   [[ "$(cat "$TEST_TMP_DIR/fw.last")" == '"beta broken"' ]] &&
    python3 - "$TEST_TMP_DIR/fw.jsonl" <<'PY'
 import json, sys
 rows = [json.loads(line) for line in open(sys.argv[1])]
@@ -193,7 +313,7 @@ else
 fi
 
 PY_DIR="$TEST_TMP_DIR/py"
-mkdir -p "$PY_DIR"
+mkdir -p "$PY_DIR/pkg"
 cat > "$PY_DIR/test_mixed.py" <<'EOF'
 import unittest
 
@@ -215,6 +335,33 @@ class Green(unittest.TestCase):
     def test_ok(self):
         pass
 EOF
+cat > "$PY_DIR/test_two_fail.py" <<'EOF'
+import unittest
+
+class TwoFail(unittest.TestCase):
+    def test_a(self):
+        self.fail("first")
+
+    def test_b(self):
+        self.fail("second")
+EOF
+cat > "$PY_DIR/test_interrupt.py" <<'EOF'
+import unittest
+
+class Interrupt(unittest.TestCase):
+    def test_stop(self):
+        raise KeyboardInterrupt
+EOF
+: > "$PY_DIR/pkg/__init__.py"
+echo 'VALUE = 7' > "$PY_DIR/pkg/support.py"
+cat > "$PY_DIR/pkg/test_pkg.py" <<'EOF'
+import unittest
+from . import support
+
+class Pkg(unittest.TestCase):
+    def test_value(self):
+        self.assertEqual(support.VALUE, 7)
+EOF
 
 test_case "python-timing-runner keeps unittest exit codes and writes timing"
 green_rc=0; mixed_rc=0; missing_rc=0
@@ -223,7 +370,7 @@ clean env "OCTO_CASE_TIMING_FILE=$PY_DIR/cases.jsonl" "OCTO_LAST_CASE_FILE=$PY_D
     python3 "$PY_RUNNER" "$PY_DIR/test_mixed.py" -v >/dev/null 2>&1 || mixed_rc=$?
 clean python3 "$PY_RUNNER" "$PY_DIR/absent.py" >/dev/null 2>&1 || missing_rc=$?
 if [[ "$green_rc" -eq 0 && "$mixed_rc" -eq 1 && "$missing_rc" -eq 2 ]] &&
-   [[ "$(cat "$PY_DIR/last")" == test_mixed.Mixed.* ]] &&
+   [[ "$(cat "$PY_DIR/last")" == '"test_mixed.Mixed.'* ]] &&
    python3 - "$PY_DIR/cases.jsonl" <<'PY'
 import json, sys
 rows = {r["case_name"]: r for r in map(json.loads, open(sys.argv[1]))}
@@ -236,6 +383,45 @@ then
     test_pass
 else
     test_fail "python runner rc green=$green_rc mixed=$mixed_rc missing=$missing_rc or bad timing output"
+fi
+
+test_case "python-timing-runner honours -f and -v"
+ff_rc=0
+ff_out="$(clean python3 "$PY_RUNNER" "$PY_DIR/test_two_fail.py" -fv 2>&1)" || ff_rc=$?
+if [[ "$ff_rc" -eq 1 && "$ff_out" == *"test_a ("*") ... FAIL"* && "$ff_out" == *"Ran 1 test"* && "$ff_out" != *test_b* ]]; then
+    test_pass
+else
+    test_fail "rc=$ff_rc output: $ff_out"
+fi
+
+test_case "python-timing-runner never records an interrupted test as pass"
+clean env "OCTO_CASE_TIMING_FILE=$PY_DIR/int.jsonl" \
+    python3 "$PY_RUNNER" "$PY_DIR/test_interrupt.py" >/dev/null 2>&1 || true
+if python3 - "$PY_DIR/int.jsonl" <<'PY'
+import json, sys
+rows = [json.loads(line) for line in open(sys.argv[1])]
+assert [(r["case_name"], r["status"]) for r in rows] == [
+    ("test_interrupt.Interrupt.test_stop", "interrupted")], rows
+PY
+then
+    test_pass
+else
+    test_fail "interrupted test record: $(cat "$PY_DIR/int.jsonl" 2>/dev/null)"
+fi
+
+test_case "python-timing-runner supports package-relative imports"
+pkg_rc=0
+clean env "OCTO_CASE_TIMING_FILE=$PY_DIR/pkg.jsonl" \
+    python3 "$PY_RUNNER" "$PY_DIR/pkg/test_pkg.py" >/dev/null 2>&1 || pkg_rc=$?
+if [[ "$pkg_rc" -eq 0 ]] && python3 - "$PY_DIR/pkg.jsonl" <<'PY'
+import json, sys
+rows = [json.loads(line) for line in open(sys.argv[1])]
+assert [(r["case_name"], r["status"]) for r in rows] == [("pkg.test_pkg.Pkg.test_value", "pass")], rows
+PY
+then
+    test_pass
+else
+    test_fail "package test rc=$pkg_rc: $(cat "$PY_DIR/pkg.jsonl" 2>/dev/null)"
 fi
 
 test_case "unknown flags and missing report paths fail closed"

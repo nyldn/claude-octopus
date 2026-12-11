@@ -159,11 +159,32 @@ _octo_case_now_ms() {
     fi
 }
 
+# Print a string as a lossless JSON string literal (same as report_json_str in
+# tests/run-all-tests.sh). Pure bash: one python3 per case would skew timings.
+_octo_json_str() {
+    local s="$1" out="" c i
+    s="${s//\\/\\\\}"
+    s="${s//\"/\\\"}"
+    s="${s//$'\t'/\\t}"
+    s="${s//$'\n'/\\n}"
+    s="${s//$'\r'/\\r}"
+    if [[ "$s" == *[[:cntrl:]]* ]]; then
+        for ((i = 0; i < ${#s}; i++)); do
+            c="${s:i:1}"
+            [[ "$c" != [[:cntrl:]] ]] || printf -v c '\\u%04x' "'$c"
+            out+="$c"
+        done
+        s="$out"
+    fi
+    printf '"%s"' "$s"
+}
+
 _octo_case_started() {
     if [[ -n "${OCTO_LAST_CASE_FILE:-}" ]]; then
-        # Write then rename so a reader never sees a partial marker.
+        # One JSON string on one line, so multi-line names survive. Write then
+        # rename so a reader never sees a partial marker.
         local tmp="$OCTO_LAST_CASE_FILE.${BASHPID:-$$}.$RANDOM"
-        { printf '%s\n' "$1" > "$tmp" && mv -f "$tmp" "$OCTO_LAST_CASE_FILE"; } 2>/dev/null || rm -f "$tmp" 2>/dev/null || true
+        { { _octo_json_str "$1"; printf '\n'; } > "$tmp" && mv -f "$tmp" "$OCTO_LAST_CASE_FILE"; } 2>/dev/null || rm -f "$tmp" 2>/dev/null || true
     fi
     if [[ -n "${OCTO_CASE_TIMING_FILE:-}" ]]; then
         _OCTO_CASE_OPEN=1
@@ -175,12 +196,10 @@ _octo_case_started() {
 _octo_case_finished() {
     [[ -n "${OCTO_CASE_TIMING_FILE:-}" && "${_OCTO_CASE_OPEN:-0}" == 1 ]] || return 0
     _OCTO_CASE_OPEN=0
-    local duration=$(( $(_octo_case_now_ms) - ${_OCTO_CASE_START_MS:-0} )) name="$TEST_CASE_NAME"
+    local duration=$(( $(_octo_case_now_ms) - ${_OCTO_CASE_START_MS:-0} ))
     [[ "$duration" -ge 0 ]] || duration=0
-    name="${name//\\/\\\\}"
-    name="${name//\"/\\\"}"
-    { printf '{"case_name":"%s","status":"%s","duration_ms":%d}\n' \
-        "${name//[[:cntrl:]]/ }" "$1" "$duration" >> "$OCTO_CASE_TIMING_FILE"; } 2>/dev/null || true
+    { printf '{"case_name":%s,"status":"%s","duration_ms":%d}\n' \
+        "$(_octo_json_str "$TEST_CASE_NAME")" "$1" "$duration" >> "$OCTO_CASE_TIMING_FILE"; } 2>/dev/null || true
 }
 
 test_case() {
@@ -744,7 +763,7 @@ use_stub_codex_version() {
 
 # Export functions for use in test scripts
 export -f test_suite test_case test_pass test_fail test_skip skip_if
-export -f _octo_case_now_ms _octo_case_started _octo_case_finished
+export -f _octo_json_str _octo_case_now_ms _octo_case_started _octo_case_finished
 export -f before_each after_each before_all after_all
 export -f assert_equals assert_not_equals assert_contains assert_not_contains
 export -f assert_matches assert_true assert_false

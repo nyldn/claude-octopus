@@ -3,10 +3,13 @@
 
 Usage: python3 tests/helpers/python-timing-runner.py <test-file.py> [unittest args...]
 
-Behaves like ``python3 -m unittest`` for that file. When set, it also writes:
+Behaves like ``python3 -m unittest`` for that file, including -v and -f. A file
+inside a package (its directory has __init__.py) is imported by its dotted
+name, so relative imports work. When set, it also writes:
   OCTO_CASE_TIMING_FILE  one JSON line per test: case_name, status, duration_ms
-  OCTO_LAST_CASE_FILE    the id of the running test, replaced atomically
+  OCTO_LAST_CASE_FILE    the running test id as a JSON string, replaced atomically
 """
+import importlib
 import importlib.util
 import json
 import os
@@ -22,7 +25,7 @@ def _write_last_case(test_id):
     tmp = f"{path}.{os.getpid()}.tmp"
     try:
         with open(tmp, "w", encoding="utf-8") as handle:
-            handle.write(test_id + "\n")
+            handle.write(json.dumps(test_id) + "\n")
         os.replace(tmp, path)
     except OSError:
         pass
@@ -44,7 +47,7 @@ class TimingResult(unittest.TextTestResult):
     """Text result that records each test's monotonic duration and outcome."""
 
     def startTest(self, test):
-        self._octo_status = "pass"
+        self._octo_status = None
         self._octo_start = time.monotonic()
         _write_last_case(test.id())
         super().startTest(test)
@@ -54,13 +57,22 @@ class TimingResult(unittest.TextTestResult):
         start = getattr(self, "_octo_start", None)
         if start is not None:
             elapsed = max(0, int((time.monotonic() - start) * 1000))
-            _write_case(test.id(), self._octo_status, elapsed)
+            # No outcome was reported: the test was cut short (e.g. KeyboardInterrupt).
+            _write_case(test.id(), self._octo_status or "interrupted", elapsed)
             self._octo_start = None
 
     def _mark(self, status):
-        # A failure outranks a skip; neither is overwritten by a later pass.
-        if getattr(self, "_octo_status", "pass") != "fail":
+        # A failure outranks every other outcome reported for the same test.
+        if getattr(self, "_octo_status", None) != "fail":
             self._octo_status = status
+
+    def addSuccess(self, test):
+        self._mark("pass")
+        super().addSuccess(test)
+
+    def addExpectedFailure(self, test, err):
+        self._mark("pass")
+        super().addExpectedFailure(test, err)
 
     def addFailure(self, test, err):
         self._mark("fail")
@@ -84,8 +96,34 @@ class TimingResult(unittest.TextTestResult):
         super().addSubTest(test, subtest, err)
 
 
+class TimingTestRunner(unittest.TextTestRunner):
+    """unittest.main builds this with the -v/-f/-b flags it parsed."""
+
+    resultclass = TimingResult
+
+
+def _load_module(test_file):
+    """Import a package test by dotted name; load anything else from its path."""
+    directory = os.path.dirname(test_file)
+    parts = [os.path.splitext(os.path.basename(test_file))[0]]
+    root = directory
+    while os.path.isfile(os.path.join(root, "__init__.py")):
+        parts.insert(0, os.path.basename(root))
+        root = os.path.dirname(root)
+    if len(parts) > 1:
+        sys.path[0] = root
+        return importlib.import_module(".".join(parts))
+    # Match direct execution: the test file's directory leads the import path.
+    sys.path[0] = directory
+    spec = importlib.util.spec_from_file_location(parts[0], test_file)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
 def main(argv=None):
-    """Load the test file as a module and run unittest over it; exits via unittest."""
+    """Load the test file and run unittest over it; exits via unittest."""
     argv = list(sys.argv[1:] if argv is None else argv)
     if not argv or argv[0].startswith("-"):
         print(__doc__.strip(), file=sys.stderr)
@@ -94,19 +132,9 @@ def main(argv=None):
     if not os.path.isfile(test_file):
         print(f"python-timing-runner: test file not found: {argv[0]}", file=sys.stderr)
         return 2
-    # Match direct execution: the test file's directory leads the import path.
-    sys.path[0] = os.path.dirname(test_file)
-    spec = importlib.util.spec_from_file_location(
-        os.path.splitext(os.path.basename(test_file))[0], test_file)
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module
-    spec.loader.exec_module(module)
+    module = _load_module(test_file)
     # unittest.main exits with its own status codes, as `python3 -m unittest` does.
-    unittest.main(
-        module=module,
-        argv=[test_file] + argv[1:],
-        testRunner=unittest.TextTestRunner(resultclass=TimingResult),
-    )
+    unittest.main(module=module, argv=[test_file] + argv[1:], testRunner=TimingTestRunner)
 
 
 if __name__ == "__main__":

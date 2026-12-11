@@ -51,8 +51,12 @@ SHARD_COUNT=1
 SHARD_WEIGHTS_FILE="$SCRIPT_DIR/shard-weights.tsv"
 SUITE_TIMINGS=()
 REPORT_JSONL="${OCTO_TEST_REPORT_JSONL:-}"
+REPORT_SEQ=0
 INVENTORY_JSON=false
 REPORT_SIGNAL=""
+# Instrumentation is per runner: a nested runner (a suite that runs this script)
+# must not append to its parent's report or case files.
+unset OCTO_TEST_REPORT_JSONL OCTO_CASE_TIMING_FILE OCTO_LAST_CASE_FILE
 
 # Describe supported runner flags without discovering or executing suites.
 print_usage() {
@@ -84,12 +88,51 @@ Options:
 EOF
 }
 
-# Escape a string for JSON; control characters become spaces.
+# Print a string as a lossless JSON string literal (same as _octo_json_str in
+# helpers/test-framework.sh; this runner does not source the framework).
 report_json_str() {
-    local s="$1"
+    local s="$1" out="" c i
     s="${s//\\/\\\\}"
     s="${s//\"/\\\"}"
-    printf '"%s"' "${s//[[:cntrl:]]/ }"
+    s="${s//$'\t'/\\t}"
+    s="${s//$'\n'/\\n}"
+    s="${s//$'\r'/\\r}"
+    if [[ "$s" == *[[:cntrl:]]* ]]; then
+        for ((i = 0; i < ${#s}; i++)); do
+            c="${s:i:1}"
+            [[ "$c" != [[:cntrl:]] ]] || printf -v c '\\u%04x' "'$c"
+            out+="$c"
+        done
+        s="$out"
+    fi
+    printf '"%s"' "$s"
+}
+
+# Record the first runner signal; later ones keep the original exit status.
+# A supervisor may close our output pipe before signalling, so stop SIGPIPE
+# from killing the runner before it writes the interruption record.
+report_signal() {
+    trap '' PIPE
+    [[ -n "$REPORT_SIGNAL" ]] || REPORT_SIGNAL="$1"
+}
+
+# Stop a suite and every descendant. Each process is frozen before its
+# children are listed, so none can fork or be reparented while we walk.
+kill_suite_tree() {
+    local pid="$1" signal="$2" child
+    kill -STOP "$pid" 2>/dev/null || return 0
+    for child in $(pgrep -P "$pid" 2>/dev/null); do
+        kill_suite_tree "$child" "$signal"
+    done
+    kill "-$signal" "$pid" 2>/dev/null || true
+    kill -CONT "$pid" 2>/dev/null || true
+}
+
+# True while the suite process exists and has not exited (zombies count as gone).
+suite_alive() {
+    local state
+    state="$(ps -o stat= -p "$1" 2>/dev/null)" || return 1
+    [[ -n "$state" && "$state" != Z* ]]
 }
 
 # Millisecond clock: monotonic via python3, else wall-clock seconds * 1000.
@@ -126,31 +169,61 @@ run_test_suite() {
     TOTAL_SUITES=$((TOTAL_SUITES + 1))
     local report_start=0 case_file="" last_file=""
     if [[ -n "$REPORT_JSONL" ]]; then
-        case_file="$REPORT_JSONL.cases/${test_name//\//__}.jsonl"
+        # One fresh case file per execution, created exclusively, so appending
+        # a rerun of the same suite never clobbers an earlier run's cases.
+        while :; do
+            REPORT_SEQ=$((REPORT_SEQ + 1))
+            case_file="$REPORT_JSONL.cases/${test_name//\//__}.$$.$REPORT_SEQ.jsonl"
+            (set -C; : > "$case_file") 2>/dev/null && break
+            [[ -d "$REPORT_JSONL.cases" ]] || { echo -e "${RED}Cannot create case file: $case_file${NC}" >&2; exit 2; }
+        done
         last_file="${case_file%.jsonl}.last"
-        rm -f "$case_file" "$last_file"
-        export OCTO_CASE_TIMING_FILE="$case_file" OCTO_LAST_CASE_FILE="$last_file"
         report_start="$(report_now_ms)"
     fi
     suite_start="$(date +%s)"
 
     # Non-live suites must never launch real provider/auth probes. Besides
     # spending API quota, a CLI blocked on Keychain can stall the entire gate.
-    local test_rc=0
-    if [[ "$test_file" == "$SCRIPT_DIR/live/"* ]]; then
-        bash "$test_file" || test_rc=$?
-    else
-        OCTOPUS_SKIP_PROVIDER_PROBES=true bash "$test_file" || test_rc=$?
+    # Run in the background so a signal to this runner interrupts `wait` at
+    # once instead of waiting out a hung suite. The subshell restores the
+    # default SIGINT/SIGPIPE that background jobs otherwise ignore or inherit,
+    # and keeps the runner's stdin (SIGQUIT stays ignored; bash cannot reset it).
+    local test_rc=0 child_pid
+    (
+        trap - INT PIPE
+        if [[ -n "$case_file" ]]; then
+            export OCTO_CASE_TIMING_FILE="$case_file" OCTO_LAST_CASE_FILE="$last_file"
+        fi
+        if [[ "$test_file" == "$SCRIPT_DIR/live/"* ]]; then
+            bash "$test_file"
+        else
+            OCTOPUS_SKIP_PROVIDER_PROBES=true bash "$test_file"
+        fi
+    ) <&0 &
+    child_pid=$!
+    [[ -n "$REPORT_SIGNAL" ]] || wait "$child_pid" || test_rc=$?
+    if [[ -n "$REPORT_SIGNAL" ]]; then
+        # Interrupted: terminate the suite tree, escalate after a short grace,
+        # then reap it so its real exit status is recorded.
+        local tries=0
+        kill_suite_tree "$child_pid" TERM
+        while suite_alive "$child_pid" && [[ $tries -lt 20 ]]; do
+            sleep 0.1
+            tries=$((tries + 1))
+        done
+        suite_alive "$child_pid" && kill_suite_tree "$child_pid" KILL
+        test_rc=0
+        wait "$child_pid" 2>/dev/null || test_rc=$?
+        [[ "$test_rc" -ne 0 ]] || test_rc="$REPORT_SIGNAL"
     fi
     suite_end="$(date +%s)"
     suite_duration=$((suite_end - suite_start))
     SUITE_TIMINGS+=("${suite_duration}"$'\t'"${test_name}")
     if [[ -n "$REPORT_JSONL" ]]; then
         write_suite_record "$test_name" "$test_rc" "$report_start" "$case_file" "$last_file"
-        if [[ -n "$REPORT_SIGNAL" ]]; then
-            exit "$REPORT_SIGNAL"
-        fi
+        rm -f "$last_file"
     fi
+    [[ -z "$REPORT_SIGNAL" ]] || exit "$REPORT_SIGNAL"
 
     if [[ "$test_rc" -eq 0 ]]; then
         PASSED_SUITES=$((PASSED_SUITES + 1))
@@ -184,11 +257,16 @@ write_suite_record() {
     fi
     duration=$(( $(report_now_ms) - start_ms ))
     [[ "$duration" -ge 0 ]] || duration=0
+    # The marker already holds one JSON string literal.
     if [[ "$status" != pass && -s "$last_file" ]]; then
         IFS= read -r line < "$last_file" || true
-        [[ -z "$line" ]] || last="$(report_json_str "$line")"
+        [[ "$line" != \"*\" ]] || last="$line"
     fi
-    [[ ! -s "$case_file" ]] || cases="$(report_json_str "$case_file")"
+    if [[ -s "$case_file" ]]; then
+        cases="$(report_json_str "$case_file")"
+    else
+        rm -f "$case_file"
+    fi
     printf '{"suite_id":%s,"category":%s,"status":"%s","exit_code":%d,"duration_ms":%d,"log_path":null,"last_started_case":%s,"cases_jsonl":%s}\n' \
         "$(report_json_str "$test_name")" "$(report_json_str "$(suite_category "$test_name")")" \
         "$status" "$rc" "$duration" "$last" "$cases" >> "$REPORT_JSONL"
@@ -208,7 +286,8 @@ discover_tests() {
                 files+=("$f")
             done < <(find "$dir" -maxdepth 1 -name 'validate-*.sh' -print0 | sort -z)
         fi
-        printf '%s\n' "${files[@]}"
+        # Guarded: bash 3.2 treats an empty array as unbound under set -u.
+        [[ ${#files[@]} -eq 0 ]] || printf '%s\n' "${files[@]}"
     fi
 }
 
@@ -416,7 +495,7 @@ done
 
 # Deduplicate explicit/category overlap while preserving deterministic order.
 declare -a UNIQUE_SUITES=()
-for suite in "${TEST_SUITES[@]}"; do
+for suite in ${TEST_SUITES[@]+"${TEST_SUITES[@]}"}; do
     suite_seen=false
     for seen in ${UNIQUE_SUITES[@]+"${UNIQUE_SUITES[@]}"}; do
         if [[ "$seen" == "$suite" ]]; then
@@ -462,7 +541,7 @@ done
 
 if [[ ${#EXCLUDED_SUITES[@]} -gt 0 ]]; then
     declare -a FILTERED_SUITES=()
-    for suite in "${TEST_SUITES[@]}"; do
+    for suite in ${TEST_SUITES[@]+"${TEST_SUITES[@]}"}; do
         excluded=false
         for excluded_suite in "${EXCLUDED_SUITES[@]}"; do
             if [[ "$suite" == "$excluded_suite" ]]; then
@@ -615,12 +694,12 @@ if [[ -n "$REPORT_JSONL" ]]; then
         echo -e "${RED}Cannot write --report-jsonl file: $REPORT_JSONL${NC}" >&2
         exit 2
     fi
-    # Signals are recorded and acted on after the in-flight suite returns, so
-    # its record names the stalled case before the runner exits.
-    trap 'REPORT_SIGNAL=129' HUP
-    trap 'REPORT_SIGNAL=130' INT
-    trap 'REPORT_SIGNAL=143' TERM
 fi
+# A signal stops the in-flight suite; with a report, its record names the
+# stalled case before the runner exits 128+signal.
+trap 'report_signal 129' HUP
+trap 'report_signal 130' INT
+trap 'report_signal 143' TERM
 
 # Make discovered test scripts executable
 for suite in "${TEST_SUITES[@]}"; do
