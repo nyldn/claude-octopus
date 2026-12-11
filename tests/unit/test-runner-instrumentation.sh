@@ -2,6 +2,8 @@
 # Runner JSONL reports, suite inventory, per-case timing markers and the Python
 # unittest timing wrapper. Every fixture lives in a disposable copy of tests/.
 set -euo pipefail
+# Keep Python assert statements enabled in test oracles even if caller sets PYTHONOPTIMIZE.
+unset PYTHONOPTIMIZE
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
@@ -780,6 +782,17 @@ class Pkg(unittest.TestCase):
     def test_value(self):
         self.assertEqual(support.VALUE, 7)
 EOF
+mkdir -p "$PY_DIR/ns/pkg"
+: > "$PY_DIR/ns/pkg/__init__.py"
+echo 'NS_TOKEN = 88' > "$PY_DIR/ns/support.py"
+cat > "$PY_DIR/ns/pkg/test_case.py" <<'EOF'
+import unittest
+from .. import support
+
+class NsPkg(unittest.TestCase):
+    def test_relative(self):
+        self.assertEqual(support.NS_TOKEN, 88)
+EOF
 mkdir -p "$PY_DIR/nested" "$PY_DIR/other" "$PY_DIR/deps"
 echo 'ROOT_TOKEN = 42' > "$PY_DIR/root_helper.py"
 echo 'ROOT_TOKEN = 999' > "$PY_DIR/other/root_helper.py"
@@ -865,35 +878,257 @@ else
     test_fail "subTest interrupt record: $(cat "$PY_DIR/subint.jsonl" 2>/dev/null)"
 fi
 
-test_case "python-timing-runner supports package-relative imports and cwd modules"
-pkg_rc=0; cwd_rc=0; pp_rc=0; sp_rc=0
+test_case "python-timing-runner supports package-relative, namespace, and cwd imports"
+pkg_rc=0; ns_rc=0; cwd_rc=0; pp_rc=0; sp_rc=0
 clean env "OCTO_CASE_TIMING_FILE=$PY_DIR/pkg.jsonl" \
     python3 "$PY_RUNNER" "$PY_DIR/pkg/test_pkg.py" >/dev/null 2>&1 || pkg_rc=$?
+(cd "$PY_DIR" && clean env "OCTO_CASE_TIMING_FILE=$PY_DIR/ns.jsonl" \
+    python3 "$PY_RUNNER" "ns/pkg/test_case.py" >/dev/null 2>&1) || ns_rc=$?
 (cd "$PY_DIR" && clean env -u PYTHONPATH "OCTO_CASE_TIMING_FILE=$PY_DIR/cwd.jsonl" \
     python3 "$PY_RUNNER" "nested/test_from_cwd.py" >/dev/null 2>&1) || cwd_rc=$?
 (cd "$PY_DIR" && clean env "PYTHONPATH=$PY_DIR/other:$PY_DIR" "OCTO_CASE_TIMING_FILE=$PY_DIR/pp.jsonl" \
     python3 "$PY_RUNNER" "nested/test_from_cwd.py" >/dev/null 2>&1) || pp_rc=$?
 (cd "$PY_DIR" && clean env "PYTHONSAFEPATH=1" "PYTHONPATH=$PY_DIR/deps:$PY_DIR" "OCTO_CASE_TIMING_FILE=$PY_DIR/sp.jsonl" \
     python3 "$PY_RUNNER" "nested/test_safepath.py" >/dev/null 2>&1) || sp_rc=$?
-if [[ "$pkg_rc" -eq 0 && "$cwd_rc" -eq 0 && "$pp_rc" -eq 0 && "$sp_rc" -eq 0 ]] &&
-   python3 - "$PY_DIR/pkg.jsonl" "$PY_DIR/cwd.jsonl" "$PY_DIR/pp.jsonl" "$PY_DIR/sp.jsonl" <<'PY'
+if [[ "$pkg_rc" -eq 0 && "$ns_rc" -eq 0 && "$cwd_rc" -eq 0 && "$pp_rc" -eq 0 && "$sp_rc" -eq 0 ]] &&
+   python3 - "$PY_DIR/pkg.jsonl" "$PY_DIR/ns.jsonl" "$PY_DIR/cwd.jsonl" "$PY_DIR/pp.jsonl" "$PY_DIR/sp.jsonl" <<'PY'
 import json, sys
 rows1 = [json.loads(line) for line in open(sys.argv[1])]
-rows2 = [json.loads(line) for line in open(sys.argv[2])]
-rows3 = [json.loads(line) for line in open(sys.argv[3])]
-rows4 = [json.loads(line) for line in open(sys.argv[4])]
+rows_ns = [json.loads(line) for line in open(sys.argv[2])]
+rows2 = [json.loads(line) for line in open(sys.argv[3])]
+rows3 = [json.loads(line) for line in open(sys.argv[4])]
+rows4 = [json.loads(line) for line in open(sys.argv[5])]
 assert [(r["case_name"], r["status"]) for r in rows1] == [("pkg.test_pkg.Pkg.test_value", "pass")], rows1
-assert [(r["case_name"], r["status"]) for r in rows2] == [("test_from_cwd.FromCwd.test_root_import", "pass")], rows2
-assert [(r["case_name"], r["status"]) for r in rows3] == [("test_from_cwd.FromCwd.test_root_import", "pass")], rows3
-assert [(r["case_name"], r["status"]) for r in rows4] == [("test_safepath.SafePath.test_dep_and_cwd_imports", "pass")], rows4
+assert [(r["case_name"], r["status"]) for r in rows_ns] == [("ns.pkg.test_case.NsPkg.test_relative", "pass")], rows_ns
+assert [(r["case_name"], r["status"]) for r in rows2] == [("nested.test_from_cwd.FromCwd.test_root_import", "pass")], rows2
+assert [(r["case_name"], r["status"]) for r in rows3] == [("nested.test_from_cwd.FromCwd.test_root_import", "pass")], rows3
+assert [(r["case_name"], r["status"]) for r in rows4] == [("nested.test_safepath.SafePath.test_dep_and_cwd_imports", "pass")], rows4
 PY
 then
     test_pass
 else
-    test_fail "package/cwd/safepath test pkg_rc=$pkg_rc cwd_rc=$cwd_rc pp_rc=$pp_rc sp_rc=$sp_rc"
+    test_fail "package/ns/cwd/safepath test pkg_rc=$pkg_rc ns_rc=$ns_rc cwd_rc=$cwd_rc pp_rc=$pp_rc sp_rc=$sp_rc"
 fi
 
-test_case "unknown flags and missing report paths fail closed"
+test_case "python-timing-runner cleans up temp marker when OCTO_LAST_CASE_FILE is a directory"
+dir_marker_root="$PY_DIR/dir-marker"
+mkdir -p "$dir_marker_root/target"
+dir_marker_rc=0
+clean env "OCTO_LAST_CASE_FILE=$dir_marker_root/target" \
+    python3 "$PY_RUNNER" "$PY_DIR/test_green.py" >/dev/null 2>&1 || dir_marker_rc=$?
+leftover_tmps="$(find "$dir_marker_root" -maxdepth 1 -name '*.tmp' 2>/dev/null || true)"
+if [[ "$dir_marker_rc" -eq 0 && -z "$leftover_tmps" ]]; then
+    test_pass
+else
+    test_fail "rc=$dir_marker_rc leftovers=$leftover_tmps"
+fi
+
+test_case "invalid UTF-8 bytes in case names and suite paths produce valid UTF-8 JSON"
+UTF8_TREE="$TEST_TMP_DIR/utf8-tree"
+make_tree "$UTF8_TREE"
+UTF8_REPORT="$TEST_TMP_DIR/utf8-report.jsonl"
+# Always test invalid UTF-8 case names end-to-end (works on macOS APFS and Linux);
+# also exercise a raw non-UTF-8 filename when the filesystem permits creating one.
+utf8_suite="$UTF8_TREE/unit/test-bad-utf8.sh"
+raw_suite="$UTF8_TREE/unit/test-bad"$'\xff'"-utf8.sh"
+if { : > "$raw_suite"; } 2>/dev/null; then
+    utf8_suite="$raw_suite"
+    utf8_expect_bad_filename=1
+else
+    utf8_expect_bad_filename=0
+fi
+cat > "$utf8_suite" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../helpers/test-framework.sh"
+test_suite "Invalid UTF-8 suite"
+test_case $'bad\xffcase café\xc2\x85'
+test_fail "boom"
+test_summary
+EOF
+chmod +x "$utf8_suite"
+utf8_rc=0
+clean bash "$UTF8_TREE/run-all-tests.sh" --unit --report-jsonl "$UTF8_REPORT" >/dev/null 2>&1 || utf8_rc=$?
+# Also directly verify report_json_str on invalid UTF-8 suite IDs (covers APFS where
+# non-UTF-8 filenames cannot be created on disk).
+utf8_direct="$(bash -c '
+    eval "$(awk "/^report_sanitize_utf8_json\\(\\) \\{/,/^\\}$/" "$1")"
+    eval "$(awk "/^report_json_str\\(\\) \\{/,/^\\}$/" "$1")"
+    report_json_str $'\''bad\xffsuite café\xc2\x85'\''
+' _ "$REAL_RUNNER")"
+if [[ "$utf8_rc" -eq 1 ]] && python3 - "$UTF8_REPORT" "$utf8_expect_bad_filename" "$utf8_direct" <<'PY'
+import json, sys
+raw = open(sys.argv[1], "rb").read()
+text = raw.decode("utf-8")
+row = json.loads(text.strip())
+assert row["status"] == "fail", row
+if sys.argv[2] == "1":
+    assert "\ufffd" in row["suite_id"], row
+assert row["last_started_case"] == "bad\ufffdcase caf\u00e9\u0085", repr(row["last_started_case"])
+cases_raw = open(row["cases_jsonl"], "rb").read().decode("utf-8")
+case_row = json.loads(cases_raw.strip())
+assert case_row["case_name"] == "bad\ufffdcase caf\u00e9\u0085", repr(case_row["case_name"])
+direct_val = json.loads(sys.argv[3])
+assert direct_val == "bad\ufffdsuite caf\u00e9\u0085", repr(direct_val)
+PY
+then
+    test_pass
+else
+    test_fail "utf8_rc=$utf8_rc direct=$utf8_direct report=$(cat "$UTF8_REPORT" 2>/dev/null)"
+fi
+
+test_case "failing or slow ps during cancellation still kills isolated suite and writes record"
+PS_FAIL_BIN="$TEST_TMP_DIR/ps-fail-bin"
+PS_SLOW_BIN="$TEST_TMP_DIR/ps-slow-bin"
+mkdir -p "$PS_FAIL_BIN" "$PS_SLOW_BIN"
+cat > "$PS_FAIL_BIN/ps" <<'EOF'
+#!/usr/bin/env bash
+exit 1
+EOF
+cat > "$PS_SLOW_BIN/ps" <<'EOF'
+#!/usr/bin/env bash
+sleep 5
+EOF
+chmod +x "$PS_FAIL_BIN/ps" "$PS_SLOW_BIN/ps"
+PS_TREE="$TEST_TMP_DIR/ps-tree"
+make_tree "$PS_TREE"
+PS_READY="$TEST_TMP_DIR/ps-ready"
+PS_PID_FILE="$TEST_TMP_DIR/ps-sleeper.pid"
+fixture "$PS_TREE" test-stall-ps.sh <<EOF
+test_case "stalled under bad ps"
+sleep 30 &
+echo \$! > "$PS_PID_FILE"
+: > "$PS_READY"
+wait
+EOF
+PS_FAIL_REPORT="$TEST_TMP_DIR/ps-fail.jsonl"
+PS_SLOW_REPORT="$TEST_TMP_DIR/ps-slow.jsonl"
+PS_SLOW_LOG="$TEST_TMP_DIR/ps-slow-log/step.log"
+if clean python3 - "$PS_TREE/run-all-tests.sh" "$CI_STEP" "$PS_FAIL_BIN" "$PS_SLOW_BIN" \
+    "$PS_READY" "$PS_PID_FILE" "$PS_FAIL_REPORT" "$PS_SLOW_REPORT" "$PS_SLOW_LOG" <<'PY'
+import json, os, signal, subprocess, sys, time
+
+runner, ci_step, fail_bin, slow_bin, ready, pid_file, fail_rep, slow_rep, slow_log = sys.argv[1:]
+
+def assert_dead(pid_path, label):
+    assert os.path.exists(pid_path), f"{label}: sleeper pid file missing"
+    pid = int(open(pid_path).read().strip())
+    deadline = time.monotonic() + 2.0
+    while True:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return
+        st = subprocess.run(["/bin/ps", "-o", "stat=", "-p", str(pid)],
+                            capture_output=True, text=True, check=False).stdout.strip()
+        if not st or st.startswith("Z"):
+            return
+        if time.monotonic() > deadline:
+            os.kill(pid, signal.SIGKILL)
+            raise AssertionError(f"{label}: sleeper {pid} survived cancellation")
+        time.sleep(0.05)
+
+# Case 1: failing ps in a non-PTY isolated session preserves exit 143, kills sleeper, writes record
+for p in (ready, pid_file, fail_rep):
+    if os.path.exists(p):
+        os.unlink(p)
+env1 = os.environ.copy()
+env1["PATH"] = f"{fail_bin}:{env1.get('PATH', '')}"
+proc = subprocess.Popen(
+    ["bash", runner, "--unit", "--report-jsonl", fail_rep],
+    env=env1, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    start_new_session=True,
+)
+deadline = time.monotonic() + 5.0
+while not os.path.exists(ready):
+    assert time.monotonic() < deadline, "case 1 fixture never became ready"
+    time.sleep(0.02)
+os.kill(proc.pid, signal.SIGTERM)
+rc1 = proc.wait(timeout=5)
+assert rc1 == 143, f"case 1 expected rc=143, got {rc1}"
+assert_dead(pid_file, "case 1 (failing ps)")
+
+# Case 2: slow ps (sleep 5) under run-ci-step.py 1s timeout (0.5s SIGKILL grace)
+for p in (ready, pid_file, slow_rep):
+    if os.path.exists(p):
+        os.unlink(p)
+env2 = os.environ.copy()
+env2["PATH"] = f"{slow_bin}:{env2.get('PATH', '')}"
+res2 = subprocess.run(
+    [sys.executable, ci_step, "--timeout", "1", "--log", slow_log, "--",
+     "bash", runner, "--unit", "--report-jsonl", slow_rep],
+    env=env2, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    timeout=10, check=False,
+)
+assert res2.returncode == 124, f"case 2 expected rc=124, got {res2.returncode}"
+assert_dead(pid_file, "case 2 (slow ps)")
+
+for label, path in (("fail_ps", fail_rep), ("slow_ps", slow_rep)):
+    rows = [json.loads(line) for line in open(path)]
+    assert len(rows) == 1, (label, rows)
+    assert rows[0]["status"] == "interrupted", (label, rows)
+    assert rows[0]["last_started_case"] == "stalled under bad ps", (label, rows)
+PY
+then
+    test_pass
+else
+    test_fail "failing/slow ps check failed (fail_rep=$(cat "$PS_FAIL_REPORT" 2>/dev/null) slow_rep=$(cat "$PS_SLOW_REPORT" 2>/dev/null))"
+fi
+
+test_case "report write failure preserves suite accounting and cancellation signal status"
+WF_TREE="$TEST_TMP_DIR/wf-tree"
+make_tree "$WF_TREE"
+fixture "$WF_TREE" test-1-pass.sh <<'EOF'
+test_case "first ok"
+test_pass
+test_summary
+EOF
+fixture "$WF_TREE" test-2-pass.sh <<'EOF'
+test_case "second ok"
+test_pass
+test_summary
+EOF
+WF_REPORT="$TEST_TMP_DIR/wf-report.jsonl"
+wf_rc=0
+wf_out="$(clean bash -c 'ulimit -f 0; exec bash "$1" --unit --report-jsonl "$2"' _ "$WF_TREE/run-all-tests.sh" "$WF_REPORT" 2>&1)" || wf_rc=$?
+# Also verify interrupted suite under ulimit -f 0 retains exit 143
+WF_INT_TREE="$TEST_TMP_DIR/wf-int-tree"
+make_tree "$WF_INT_TREE"
+WF_READY="$TEST_TMP_DIR/wf-ready"
+fixture "$WF_INT_TREE" test-wait.sh <<EOF
+test_case "wait under fsize 0"
+: > "$WF_READY"
+sleep 20
+EOF
+WF_INT_REPORT="$TEST_TMP_DIR/wf-int.jsonl"
+wf_int_rc=0
+if clean python3 - "$WF_INT_TREE/run-all-tests.sh" "$WF_READY" "$WF_INT_REPORT" <<'PY'
+import os, signal, subprocess, sys, time
+runner, ready, report = sys.argv[1:]
+proc = subprocess.Popen(
+    ["bash", "-c", 'ulimit -f 0; exec bash "$1" --unit --report-jsonl "$2"', "_", runner, report],
+    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+    text=True, start_new_session=True,
+)
+deadline = time.monotonic() + 5.0
+while not os.path.exists(ready):
+    assert time.monotonic() < deadline, "wf_int fixture never became ready"
+    time.sleep(0.02)
+os.kill(proc.pid, signal.SIGTERM)
+_, err_text = proc.communicate(timeout=5)
+assert proc.returncode == 143, f"expected 143, got {proc.returncode}"
+assert "failed to append suite record" in err_text, repr(err_text)
+PY
+then
+    wf_int_rc=143
+fi
+if [[ "$wf_rc" -eq 2 && "$wf_out" == *"PASS: unit/test-1-pass.sh"* && "$wf_out" == *"PASS: unit/test-2-pass.sh"* && "$wf_out" == *"incomplete"* && "$wf_int_rc" -eq 143 ]]; then
+    test_pass
+else
+    test_fail "wf_rc=$wf_rc wf_int_rc=$wf_int_rc out=$wf_out"
+fi
+
+test_case "unknown flags, FIFO targets, and missing report paths fail closed"
 bad=""
 expect_rc2() {
     local rc=0
@@ -905,6 +1140,10 @@ expect_rc2 --unit --report-jsonl
 expect_rc2 --unit --report-jsonl --list
 expect_rc2 --unit --report-jsonl=
 expect_rc2 --unit --report-jsonl "$TEST_TMP_DIR/no-such-dir/r.jsonl"
+FIFO_REPORT="$TEST_TMP_DIR/report.fifo"
+mkfifo "$FIFO_REPORT"
+expect_rc2 --unit --report-jsonl "$FIFO_REPORT"
+expect_rc2 --unit --report-jsonl "$TEST_TMP_DIR"
 clean bash "$TREE/run-all-tests.sh" --unit --report-jsonl "$TEST_TMP_DIR/list.jsonl" --list >/dev/null 2>&1 || bad="$bad [--list failed]"
 [[ ! -e "$TEST_TMP_DIR/list.jsonl" ]] || bad="$bad [--list wrote a report]"
 if [[ -z "$bad" ]]; then

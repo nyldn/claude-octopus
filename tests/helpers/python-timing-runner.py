@@ -28,7 +28,10 @@ def _write_last_case(test_id):
             handle.write(json.dumps(test_id) + "\n")
         os.replace(tmp, path)
     except OSError:
-        pass
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
 
 
 def _write_case(test_id, status, duration_ms):
@@ -120,8 +123,38 @@ def _set_import_paths(primary_dir):
     sys.path[:] = prefix + [p for p in rest if p not in prefix]
 
 
+def _relative_module_name(test_file):
+    """Return (dotted_name, base_dir) when test_file is an importable path under cwd."""
+    cwd = os.getcwd()
+    for target, base in ((test_file, cwd), (os.path.realpath(test_file), os.path.realpath(cwd))):
+        try:
+            rel = os.path.relpath(target, base)
+        except ValueError:
+            continue
+        if rel == os.curdir or rel == os.pardir or rel.startswith(os.pardir + os.sep):
+            continue
+        stem, ext = os.path.splitext(rel)
+        if ext != ".py":
+            continue
+        parts = stem.split(os.sep)
+        if len(parts) > 1 and all(part.isidentifier() for part in parts):
+            return ".".join(parts), base
+    return None, None
+
+
 def _load_module(test_file):
-    """Import a package test by dotted name; load anything else from its path."""
+    """Import a package or namespace-package test by dotted name; else load by path."""
+    dotted, rel_base = _relative_module_name(test_file)
+    if dotted is not None:
+        orig_path = list(sys.path)
+        _set_import_paths(rel_base)
+        try:
+            spec = importlib.util.find_spec(dotted)
+        except (ImportError, ValueError, OSError):
+            spec = None
+        if spec is not None and spec.origin and os.path.exists(spec.origin) and os.path.samefile(spec.origin, test_file):
+            return importlib.import_module(dotted)
+        sys.path[:] = orig_path
     directory = os.path.dirname(test_file)
     parts = [os.path.splitext(os.path.basename(test_file))[0]]
     root = directory

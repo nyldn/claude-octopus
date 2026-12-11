@@ -159,8 +159,71 @@ _octo_case_now_ms() {
     fi
 }
 
-# Print a string as a lossless JSON string literal (same as report_json_str in
-# tests/run-all-tests.sh). Pure bash: one python3 per case would skew timings.
+# Replace any invalid UTF-8 byte sequence with \ufffd while preserving valid
+# UTF-8 characters (RFC 3629). Fast-paths pure ASCII with zero iteration.
+_octo_sanitize_utf8_json() {
+    local LC_ALL=C
+    local s="$1"
+    if [[ "$s" != *[![:ascii:]]* ]]; then
+        printf '%s' "$s"
+        return 0
+    fi
+    local out="" len=${#s} i=0 b0 b1 b2 b3
+    while [[ $i -lt $len ]]; do
+        printf -v b0 '%d' "'${s:i:1}"
+        if [[ $b0 -ge 0 && $b0 -lt 128 ]]; then
+            out+="${s:i:1}"
+            i=$((i + 1))
+        elif [[ $b0 -ge 194 && $b0 -le 223 && $((i + 1)) -lt $len ]]; then
+            printf -v b1 '%d' "'${s:i+1:1}"
+            if [[ $b1 -ge 128 && $b1 -le 191 ]]; then
+                out+="${s:i:2}"
+                i=$((i + 2))
+            else
+                out+='\ufffd'
+                i=$((i + 1))
+            fi
+        elif [[ $b0 -ge 224 && $b0 -le 239 && $((i + 2)) -lt $len ]]; then
+            printf -v b1 '%d' "'${s:i+1:1}"
+            printf -v b2 '%d' "'${s:i+2:1}"
+            if [[ $b2 -ge 128 && $b2 -le 191 ]] && {
+                [[ $b0 -eq 224 && $b1 -ge 160 && $b1 -le 191 ]] ||
+                [[ $b0 -eq 237 && $b1 -ge 128 && $b1 -le 159 ]] ||
+                [[ $b0 -ne 224 && $b0 -ne 237 && $b1 -ge 128 && $b1 -le 191 ]]
+            }; then
+                out+="${s:i:3}"
+                i=$((i + 3))
+            else
+                out+='\ufffd'
+                i=$((i + 1))
+            fi
+        elif [[ $b0 -ge 240 && $b0 -le 244 && $((i + 3)) -lt $len ]]; then
+            printf -v b1 '%d' "'${s:i+1:1}"
+            printf -v b2 '%d' "'${s:i+2:1}"
+            printf -v b3 '%d' "'${s:i+3:1}"
+            if [[ $b2 -ge 128 && $b2 -le 191 && $b3 -ge 128 && $b3 -le 191 ]] && {
+                [[ $b0 -eq 240 && $b1 -ge 144 && $b1 -le 191 ]] ||
+                [[ $b0 -eq 244 && $b1 -ge 128 && $b1 -le 143 ]] ||
+                [[ $b0 -ge 241 && $b0 -le 243 && $b1 -ge 128 && $b1 -le 191 ]]
+            }; then
+                out+="${s:i:4}"
+                i=$((i + 4))
+            else
+                out+='\ufffd'
+                i=$((i + 1))
+            fi
+        else
+            out+='\ufffd'
+            i=$((i + 1))
+        fi
+    done
+    printf '%s' "$out"
+}
+
+# Print a string as a valid UTF-8 JSON string literal (same policy as
+# report_json_str in tests/run-all-tests.sh: valid UTF-8 and C0 controls are
+# preserved/escaped, invalid UTF-8 bytes become \ufffd). Pure bash so per-case
+# instrumentation does not fork python3.
 _octo_json_str() {
     local LC_ALL=C
     local s="$1" code oct hex ch
@@ -180,6 +243,9 @@ _octo_json_str() {
                 s="${s//"$ch"/\\u00$hex}"
             fi
         done
+    fi
+    if [[ "$s" == *[![:ascii:]]* ]]; then
+        s="$(_octo_sanitize_utf8_json "$s")"
     fi
     printf '"%s"' "$s"
 }
