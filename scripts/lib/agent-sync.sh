@@ -2005,8 +2005,24 @@ ${provider_ctx}"
         local _head_chunk="" _tail_chunk=""
         _orig_bytes="$(wc -c < "$_sync_artifact_source" 2>/dev/null | tr -d ' ')"
         [[ "$_orig_bytes" =~ ^[0-9]+$ ]] || _orig_bytes=0
-        output="$(cat "$_sync_artifact_source")"
         if [[ "$_max_bytes" =~ ^[0-9]+$ && "$_max_bytes" -gt 0 && "$_orig_bytes" -gt "$_max_bytes" ]]; then
+            log WARN "Agent $agent_type output truncated: ${_orig_bytes}B (cap=${_max_bytes}B)"
+            if [[ "$output_policy" == require-complete ]]; then
+                # A very small cap can leave only whitespace. Signal the cap
+                # before the run contract tries to validate the clipped text.
+                run_contract_transition "$_sync_seat_id" failed \
+                    "reason=Output truncated" "duration_ms=$_elapsed_ms" >/dev/null 2>&1 || true
+                type update_agent_status >/dev/null 2>&1 && update_agent_status \
+                    "$agent_type" "failed" "$_elapsed_ms" "$_estimated_cost" "$timeout_secs" \
+                    "$_progress_task_id" "${phase:-unknown}" "$_sync_signal_artifact" || true
+                type write_agent_status >/dev/null 2>&1 && write_agent_status \
+                    "$agent_type" "failed" "$tokens_in" 0 "Output truncated" "$_elapsed_ms" \
+                    "$_sync_signal_artifact" "$role" "$_sync_seat_id" failed none || true
+                [[ -n "$metrics_id" ]] && record_agent_failure \
+                    "$metrics_id" "$_elapsed_ms" "Output truncated" failed 2>/dev/null || true
+                rm -f "$temp_err" "$temp_out"
+                return 65
+            fi
             _banner=$'\n\n--- OUTPUT TRUNCATED: '"${_orig_bytes}"$' bytes captured ---\n(override with OCTOPUS_AGENT_MAX_OUTPUT_BYTES=<bytes>; 0 disables cap)\n\n'
             _banner_bytes="$(printf '%s' "$_banner" | wc -c | tr -d ' ')"
             _budget=$((_max_bytes - _banner_bytes))
@@ -2020,8 +2036,9 @@ ${provider_ctx}"
                 _tail_chunk="$(tail -c "$_tail_bytes" "$_sync_artifact_source" 2>/dev/null)"
                 output="${_head_chunk}${_banner}${_tail_chunk}"
             fi
-            log WARN "Agent $agent_type output truncated: ${_orig_bytes}B (cap=${_max_bytes}B)"
             _sync_output_truncated=true
+        else
+            output="$(cat "$_sync_artifact_source")"
         fi
         if [[ "$_sync_output_truncated" == "true" ]]; then
             _sync_status="degraded"
@@ -2171,11 +2188,6 @@ ${provider_ctx}"
             "$_PARSED_REASONING_TOKENS" 2>/dev/null || true
     fi
 
-    # Keep the capped diagnostic artifact, but withhold incomplete answers
-    # from callers that need to validate the complete response.
-    if [[ "$output_policy" == require-complete && "$_sync_output_truncated" == true ]]; then
-        return 65
-    fi
     if [[ -n "$response_file" ]]; then
         [[ "$output" =~ [^[:space:]] ]] || return 1
         (

@@ -449,7 +449,15 @@ for scenario in factory-capped factory-tiny-cap factory-quoted-banner factory-pr
             factory-capped|factory-tiny-cap)
                 [[ "$status" == 1 && "$calls" == 1 && ! -s "$FIXTURE_ROOT/score" &&
                    ! -e "$FIXTURE_ROOT/satisfaction-scores.json" ]] &&
-                    grep -Fq 'Satisfaction evaluation output was truncated' "$FIXTURE_ROOT/scoring-log"
+                    grep -Fq 'Satisfaction evaluation output was truncated' "$FIXTURE_ROOT/scoring-log" &&
+                    jq -e '.seats | length == 1 and
+                        .[0].transition == "failed" and .[0].contribution == "none" and
+                        .[0].reason == "Output truncated"' \
+                        "$WORKSPACE_DIR/runs/$OCTOPUS_RUN_ID/seats.json" >/dev/null || {
+                        printf 'Evaluator status=%s calls=%s\n' "$status" "$calls"
+                        cat "$FIXTURE_ROOT/scoring-log"
+                        exit 1
+                    }
                 ;;
             *)
                 expected_calls=1
