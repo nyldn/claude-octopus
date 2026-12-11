@@ -1138,10 +1138,11 @@ its contents changed, Factory stops before starting the next phase. The same
 check before a retry keeps the previous attempt's evidence available for inspection.
 
 Satisfaction scoring requires one value from 0 to 1 for each dimension. Failed or
-empty evaluator calls try the existing fallback; missing, duplicate or malformed
-dimension scores stop completion without a score record. Factory compares the
-recorded weighted score with the target before assigning a verdict. A remediation
-retry invalidates the previous attempt's score before changing or re-evaluating source.
+empty evaluator calls try the existing fallback. Truncated responses and missing,
+duplicate or malformed dimension scores stop the run before it saves a score.
+Factory compares the recorded weighted score with the target before assigning a
+verdict. A remediation retry invalidates the previous attempt's score before
+changing or re-evaluating source.
 Factory keeps the previous holdout response in `holdout-results-before-retry-N.md`.
 The current `holdout-results.md` appears once the retry returns an evaluation.
 If the previous holdout response is missing, unreadable, blank, or cannot be

@@ -510,9 +510,12 @@ justification: <2-3 sentences>"
 
     local scoring_result="" evaluator
     for evaluator in claude-sonnet claude; do
-        if scoring_result=$(OCTOPUS_OVERSIZE_STRATEGY=fail run_agent_sync "$evaluator" "$scoring_prompt" 120 "evaluator" "factory" 2>/dev/null) &&
-           [[ "$scoring_result" == *[![:space:]]* ]]; then
-            break
+        if scoring_result=$(OCTOPUS_OVERSIZE_STRATEGY=fail run_agent_sync \
+                "$evaluator" "$scoring_prompt" 120 "evaluator" "factory" "" require-complete 2>/dev/null); then
+            [[ "$scoring_result" != *[![:space:]]* ]] || break
+        elif [[ "$?" -eq 65 ]]; then
+            log ERROR "Satisfaction evaluation output was truncated"
+            return 1
         fi
         scoring_result=""
     done
