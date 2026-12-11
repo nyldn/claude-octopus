@@ -95,6 +95,25 @@ trap 'sleep 30 & [ -z "${OCTO_SLEEP_PID:-}" ] || printf "%s\n" "$!" > "$OCTO_SLE
 sleep 30 &
 wait
 EOF
+fixture "$XTREE" test-k-setsid.sh <<'EOF'
+test_case "kilo setsid sleeper"
+python3 -c 'import os, sys, time; os.setsid(); open(sys.argv[1], "w").write(str(os.getpid())); open(sys.argv[2], "w").close(); time.sleep(30)' \
+    "${OCTO_SLEEP_PID}" "${OCTO_SIG_READY}"
+EOF
+fixture "$XTREE" test-l-pass-leak.sh <<'EOF'
+test_case "lima passing leak"
+sleep 30 </dev/null >/dev/null 2>&1 &
+[ -z "${OCTO_SLEEP_PID:-}" ] || printf '%s\n' "$!" > "$OCTO_SLEEP_PID"
+test_pass
+test_summary
+EOF
+fixture "$XTREE" test-m-tty-read.sh <<'EOF'
+test_case "mike tty read"
+IFS= read -r line
+assert_equals "hello-tty" "$line"
+test_pass
+test_summary
+EOF
 mkdir -p "$XTREE/live"
 
 # Run with no inherited instrumentation, so an outer report cannot leak in.
@@ -326,6 +345,7 @@ cases = [
     ("ign-pid", "unit/test-h-ignore-term.sh", "hotel ignores term", "pid", True),
     ("ign-pg", "unit/test-h-ignore-term.sh", "hotel ignores term", "pg", True),
     ("spawn-pid", "unit/test-j-term-spawns.sh", "juliet term spawns sleeper", "pid", False),
+    ("setsid-pid", "unit/test-k-setsid.sh", "kilo setsid sleeper", "pid", True),
 ]
 for tag, suite, expected_case, mode, wait_pid_before_sig in cases:
     report, ready, pidfile = (os.path.join(tmp, f"{tag}.{ext}") for ext in ("jsonl", "ready", "pid"))
@@ -427,6 +447,78 @@ then
     test_pass
 else
     test_fail "rc=$ci_ign_rc report: $(cat "$TEST_TMP_DIR/ci-ign.jsonl" 2>/dev/null)"
+fi
+
+test_case "a passing suite cannot leak an ordinary background child under run-ci-step"
+leak_rc=0
+leak_pid="$TEST_TMP_DIR/leak.pid"
+clean env "OCTO_SLEEP_PID=$leak_pid" python3 "$CI_STEP" --timeout 10 --log "$TEST_TMP_DIR/ci-leak-log/step.log" -- \
+    bash "$XTREE/run-all-tests.sh" --suite=unit/test-l-pass-leak.sh >/dev/null 2>&1 || leak_rc=$?
+if [[ "$leak_rc" -eq 0 ]] && python3 - "$leak_pid" <<'PY'
+import os, signal, subprocess, sys, time
+assert os.path.exists(sys.argv[1]), "passing suite did not record sleeper pid"
+pid = int(open(sys.argv[1]).read().strip())
+deadline = time.monotonic() + 2
+while True:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        break
+    out = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True, check=False).stdout.strip()
+    if not out or out.startswith("Z"):
+        break
+    if time.monotonic() > deadline:
+        os.kill(pid, signal.SIGKILL)
+        raise AssertionError("passing suite leaked background sleeper")
+    time.sleep(0.05)
+PY
+then
+    test_pass
+else
+    test_fail "passing suite leaked a background child (rc=$leak_rc)"
+fi
+
+test_case "a suite reading from a controlling terminal does not stop on SIGTTIN"
+if clean python3 - "$XTREE/run-all-tests.sh" <<'PY'
+import fcntl, os, pty, select, subprocess, sys, termios, time
+runner = sys.argv[1]
+master, slave = pty.openpty()
+def set_ctty():
+    os.setsid()
+    fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
+proc = subprocess.Popen(
+    ["bash", runner, "--suite=unit/test-m-tty-read.sh"],
+    stdin=slave, stdout=slave, stderr=slave, preexec_fn=set_ctty, close_fds=True,
+)
+os.close(slave)
+try:
+    time.sleep(0.2)
+    os.write(master, b"hello-tty\n")
+    out = bytearray()
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        r, _, _ = select.select([master], [], [], 0.1)
+        if r:
+            try:
+                chunk = os.read(master, 4096)
+                if not chunk:
+                    break
+                out.extend(chunk)
+            except OSError:
+                break
+        if proc.poll() is not None and not r:
+            break
+    rc = proc.wait(timeout=2)
+finally:
+    os.close(master)
+    if proc.poll() is None:
+        proc.kill()
+assert rc == 0, (rc, out.decode("utf-8", errors="replace")[-300:])
+PY
+then
+    test_pass
+else
+    test_fail "suite reading from controlling terminal failed or stopped on SIGTTIN"
 fi
 
 test_case "run-ci-step timeout still yields an interruption record"
