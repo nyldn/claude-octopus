@@ -1095,26 +1095,30 @@ report_truncate_file() {
     fi
 }
 
-# Serialize size read, append, and short-write rollback on the report inode so
-# concurrent runners sharing REPORT_JSONL cannot truncate another writer's row
-# and a failed size read never rolls back to zero. Bounded lock wait prevents
-# cancellation from delaying suite teardown or masking the signal exit status.
-report_locked_append() {
-    local path="$1" record="$2" interrupted="$3"
+# Serialize tail validation, size read, append, and short-write rollback on the
+# report inode. Streams record bytes on stdin (no argv length limit), checks
+# the trailing newline under the lock, and uses OS-released flock(2) via python3,
+# perl, or flock(1) with a PID-verified stale-recovery mkdir fallback.
+# mode: "validate" (checks writability + complete tail) or "append" (reads stdin).
+# Returns 0 on success, 2 on incomplete trailing record, 1 on lock/I/O error.
+report_locked_op() {
+    local mode="$1" path="$2" interrupted="${3:-false}"
     local lock_timeout="2.0" max_ticks=100
     if [[ "$interrupted" == true ]]; then
         lock_timeout="0.05"
         max_ticks=3
     fi
     if command -v python3 >/dev/null 2>&1; then
-        python3 - "$path" "$record" "$lock_timeout" <<'PY' 2>/dev/null
+        python3 -c '
 import fcntl, os, signal, sys, time
 
-path = sys.argv[1]
-record = sys.argv[2].encode("utf-8")
-timeout = float(sys.argv[3])
+mode, path, timeout = sys.argv[1], sys.argv[2], float(sys.argv[3])
+record = sys.stdin.buffer.read() if mode == "append" else b""
 signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
-fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o666)
+try:
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_APPEND, 0o666)
+except OSError:
+    sys.exit(1)
 locked = False
 try:
     deadline = time.monotonic() + timeout
@@ -1128,6 +1132,10 @@ try:
                 sys.exit(1)
             time.sleep(0.01)
     prev_size = os.fstat(fd).st_size
+    if prev_size > 0 and os.pread(fd, 1, prev_size - 1) != b"\n":
+        sys.exit(2)
+    if mode == "validate":
+        sys.exit(0)
     try:
         view = memoryview(record)
         written = 0
@@ -1149,35 +1157,133 @@ finally:
         except OSError:
             pass
     os.close(fd)
-PY
+' "$mode" "$path" "$lock_timeout" 2>/dev/null
         return $?
     fi
-    # Fallback without python3: serialize with an atomic mkdir lock and fail
-    # closed if size cannot be measured (never defaulting rollback size to 0).
-    local lock_dir="${path}.lock" ticks=0 prev_size="" wc_rc=0
+    if command -v perl >/dev/null 2>&1; then
+        perl -MFcntl=:flock,:seek -MTime::HiRes=time,sleep -e '
+my ($mode, $path, $timeout) = @ARGV;
+my $record = "";
+if ($mode eq "append") {
+    local $/;
+    binmode(STDIN);
+    $record = <STDIN>;
+    $record = "" unless defined $record;
+}
+$SIG{XFSZ} = "IGNORE";
+sysopen(my $fh, $path, Fcntl::O_RDWR() | Fcntl::O_CREAT() | Fcntl::O_APPEND(), 0666) or exit 1;
+my $deadline = time() + $timeout;
+my $locked = 0;
+while (1) {
+    if (flock($fh, LOCK_EX | LOCK_NB)) { $locked = 1; last; }
+    exit 1 if time() >= $deadline;
+    sleep(0.01);
+}
+my $prev_size = (stat($fh))[7];
+if (!defined $prev_size) { flock($fh, LOCK_UN); close($fh); exit 1; }
+if ($prev_size > 0) {
+    my $tail = "";
+    sysseek($fh, $prev_size - 1, SEEK_SET) or do { flock($fh, LOCK_UN); close($fh); exit 1; };
+    my $r = sysread($fh, $tail, 1);
+    if (!defined $r || $r != 1 || $tail ne "\n") {
+        flock($fh, LOCK_UN); close($fh); exit 2;
+    }
+}
+if ($mode eq "validate") { flock($fh, LOCK_UN); close($fh); exit 0; }
+my ($off, $len, $ok) = (0, length($record), 1);
+while ($off < $len) {
+    my $n = syswrite($fh, $record, $len - $off, $off);
+    if (!defined $n || $n <= 0) { $ok = 0; last; }
+    $off += $n;
+}
+if (!$ok) {
+    truncate($fh, $prev_size);
+    flock($fh, LOCK_UN); close($fh); exit 1;
+}
+flock($fh, LOCK_UN); close($fh); exit 0;
+' "$mode" "$path" "$lock_timeout" 2>/dev/null
+        return $?
+    fi
+    if command -v flock >/dev/null 2>&1; then
+        local flock_rc=0
+        (
+            trap '' XFSZ 2>/dev/null || true
+            exec 9>>"$path"
+            flock -w "$lock_timeout" 9 || exit 1
+            local prev_size="" wc_rc=0
+            prev_size="$(wc -c < "$path" 2>/dev/null)" || wc_rc=$?
+            prev_size="${prev_size//[[:space:]]/}"
+            [[ "$wc_rc" -eq 0 && "$prev_size" =~ ^[0-9]+$ ]] || exit 1
+            if [[ "$prev_size" -gt 0 ]]; then
+                [[ "$(tail -c 1 "$path" 2>/dev/null | od -An -tx1 2>/dev/null | tr -d '[:space:]')" == "0a" ]] || exit 2
+            fi
+            [[ "$mode" != "validate" ]] || exit 0
+            if ! cat >&9 2>/dev/null; then
+                report_truncate_file "$path" "$prev_size"
+                exit 1
+            fi
+        ) 2>/dev/null || flock_rc=$?
+        return "$flock_rc"
+    fi
+    # Last-resort fallback without python3, perl, or flock(1): atomic mkdir lock
+    # with owner-PID stale-lock recovery (never removes a live writer's lock).
+    local lock_dir="${path}.lock" ticks=0 prev_size="" wc_rc=0 owner_pid="" stale_dir=""
     while ! mkdir "$lock_dir" 2>/dev/null; do
+        if [[ -s "${lock_dir}/pid" ]]; then
+            IFS= read -r owner_pid < "${lock_dir}/pid" 2>/dev/null || owner_pid=""
+            if [[ "$owner_pid" =~ ^[1-9][0-9]*$ ]] && ! kill -0 "$owner_pid" 2>/dev/null; then
+                stale_dir="${lock_dir}.stale.$$.$RANDOM"
+                if mv "$lock_dir" "$stale_dir" 2>/dev/null; then
+                    rm -rf "$stale_dir" 2>/dev/null || true
+                    continue
+                fi
+            fi
+        elif [[ "$ticks" -ge 15 ]]; then
+            # Owner died after mkdir before writing its pid (or under ulimit -f 0):
+            # only reclaim after waiting ~300ms for a live writer to finish or record pid.
+            stale_dir="${lock_dir}.stale.$$.$RANDOM"
+            if [[ ! -s "${lock_dir}/pid" ]] && mv "$lock_dir" "$stale_dir" 2>/dev/null; then
+                rm -rf "$stale_dir" 2>/dev/null || true
+                continue
+            fi
+        fi
         if [[ "$ticks" -ge "$max_ticks" ]]; then
             return 1
         fi
         sleep 0.02
         ticks=$((ticks + 1))
     done
+    ( trap '' XFSZ 2>/dev/null || true; printf '%s\n' "$$" > "${lock_dir}/pid" ) 2>/dev/null || true
     if [[ -f "$path" ]]; then
         prev_size="$(wc -c < "$path" 2>/dev/null)" || wc_rc=$?
         prev_size="${prev_size//[[:space:]]/}"
         if [[ "$wc_rc" -ne 0 || ! "$prev_size" =~ ^[0-9]+$ ]]; then
-            rmdir "$lock_dir" 2>/dev/null || true
+            rm -rf "$lock_dir" 2>/dev/null || true
             return 1
+        fi
+        if [[ "$prev_size" -gt 0 ]]; then
+            if [[ "$(tail -c 1 "$path" 2>/dev/null | od -An -tx1 2>/dev/null | tr -d '[:space:]')" != "0a" ]]; then
+                rm -rf "$lock_dir" 2>/dev/null || true
+                return 2
+            fi
         fi
     else
         prev_size=0
     fi
-    if ! ( trap '' XFSZ 2>/dev/null || true; printf '%s' "$record" >> "$path" ) 2>/dev/null; then
+    if [[ "$mode" == "validate" ]]; then
+        if ! { : >> "$path"; } 2>/dev/null; then
+            rm -rf "$lock_dir" 2>/dev/null || true
+            return 1
+        fi
+        rm -rf "$lock_dir" 2>/dev/null || true
+        return 0
+    fi
+    if ! ( trap '' XFSZ 2>/dev/null || true; cat >> "$path" ) 2>/dev/null; then
         report_truncate_file "$path" "$prev_size"
-        rmdir "$lock_dir" 2>/dev/null || true
+        rm -rf "$lock_dir" 2>/dev/null || true
         return 1
     fi
-    rmdir "$lock_dir" 2>/dev/null || true
+    rm -rf "$lock_dir" 2>/dev/null || true
     return 0
 }
 
@@ -1214,7 +1320,7 @@ write_suite_record() {
     printf -v record '{"suite_id":%s,"category":%s,"status":"%s","exit_code":%d,"duration_ms":%d,"log_path":null,"last_started_case":%s,"cases_jsonl":%s}\n' \
         "$(report_json_str "$test_name")" "$(report_json_str "$(suite_category "$test_name")")" \
         "$status" "$rc" "$duration" "$last" "$cases"
-    if ! report_locked_append "$REPORT_JSONL" "$record" "$interrupted"; then
+    if ! printf '%s' "$record" | report_locked_op append "$REPORT_JSONL" "$interrupted"; then
         REPORT_WRITE_FAILED=true
         echo -e "${RED}Warning: failed to append suite record to --report-jsonl: $REPORT_JSONL${NC}" >&2
         return 1
@@ -1661,13 +1767,12 @@ if [[ -n "$REPORT_JSONL" ]]; then
         echo -e "${RED}Cannot write --report-jsonl file (not a regular file): $REPORT_JSONL${NC}" >&2
         exit 2
     fi
-    if [[ -s "$REPORT_JSONL" ]]; then
-        if [[ "$(tail -c 1 "$REPORT_JSONL" 2>/dev/null | od -An -tx1 2>/dev/null | tr -d '[:space:]')" != "0a" ]]; then
-            echo -e "${RED}Cannot append to --report-jsonl file (incomplete trailing record): $REPORT_JSONL${NC}" >&2
-            exit 2
-        fi
-    fi
-    if ! { : >> "$REPORT_JSONL" && mkdir -p "$REPORT_JSONL.cases"; } 2>/dev/null; then
+    preflight_rc=0
+    report_locked_op validate "$REPORT_JSONL" false || preflight_rc=$?
+    if [[ "$preflight_rc" -eq 2 ]]; then
+        echo -e "${RED}Cannot append to --report-jsonl file (incomplete trailing record): $REPORT_JSONL${NC}" >&2
+        exit 2
+    elif [[ "$preflight_rc" -ne 0 ]] || ! mkdir -p "$REPORT_JSONL.cases" 2>/dev/null; then
         echo -e "${RED}Cannot write --report-jsonl file: $REPORT_JSONL${NC}" >&2
         exit 2
     fi

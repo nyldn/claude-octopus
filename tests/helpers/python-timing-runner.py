@@ -161,10 +161,10 @@ def _load_module(test_file):
         if spec is not None and spec.origin and os.path.exists(spec.origin) and os.path.samefile(spec.origin, test_file):
             if not os.path.isfile(os.path.join(directory, "__init__.py")):
                 _set_import_paths(rel_base, extra_dir=directory)
-            module = importlib.util.module_from_spec(spec)
-            sys.modules[spec.name] = module
-            spec.loader.exec_module(module)
-            return module
+            existing = sys.modules.get(dotted)
+            if existing is not None:
+                return existing
+            return importlib.import_module(dotted)
         sys.path[:] = orig_path
     parts = [os.path.splitext(os.path.basename(test_file))[0]]
     root = directory
