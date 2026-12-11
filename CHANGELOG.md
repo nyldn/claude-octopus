@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [11.33.5] - 2026-12-11
+
 ### Fixed
 
 - Factory checks maturity against the saved specification used for the run.
