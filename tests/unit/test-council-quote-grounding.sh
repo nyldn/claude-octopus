@@ -14,6 +14,162 @@ source "$PROJECT_ROOT/scripts/lib/council.sh"
 
 test_suite "Council quote grounding verification"
 
+# Speed harness. Most cases here exercise the verifier's Python on a fixture and
+# assert on its JSON report; paying a fresh interpreter, the portable supervisor's
+# polling sleeps and a re-sourced heartbeat library per call dominated the run.
+# A single in-process worker executes the exact embedded production script
+# (argv, environment and cwd of the caller are replayed per request) and the
+# supervisor is bypassed ONLY for that worker path. Everything that needs real
+# containment still takes the real route, unchanged: any PATH override (fake git,
+# stalled helpers), any test-local python3() stub, fresh `bash -c` shells, and
+# the missing-supervisor/missing-python cases never see the worker.
+source "$PROJECT_ROOT/scripts/lib/bounded-probe.sh"
+_B2_REAL_PY="$(type -P python3)"
+_B2_BASE_PATH="$PATH"
+_B2_WORKER_PID=""
+_B2_WORKER_DIR=""
+_B2_JOB_SEQ=0
+
+_b2_worker_stop() {
+    [[ -n "$_B2_WORKER_PID" ]] && kill "$_B2_WORKER_PID" 2>/dev/null
+    _B2_WORKER_PID=""
+    return 0
+}
+
+_b2_worker_start() {
+    [[ -n "$_B2_REAL_PY" ]] || return 1
+    _B2_WORKER_DIR="$(mktemp -d "$TEST_TMP_DIR/pyworker.XXXXXX")" || return 1
+    mkfifo "$_B2_WORKER_DIR/req" "$_B2_WORKER_DIR/resp" || return 1
+    # Fixed descriptors (Bash 3.2 has no {var} form); read-write opens never block
+    # and keep the FIFOs from reporting EOF. No suite helper uses fds 8 or 9.
+    exec 8<>"$_B2_WORKER_DIR/req" 9<>"$_B2_WORKER_DIR/resp"
+    "$_B2_REAL_PY" -I -c '
+import io, os, signal, sys
+req_path, resp_path = sys.argv[1:3]
+class Deadline(Exception):
+    pass
+def on_alarm(signum, frame):
+    raise Deadline()
+signal.signal(signal.SIGALRM, on_alarm)
+real_stdout, real_argv = sys.stdout, sys.argv
+compiled = {}  # the embedded script is identical on every call; compile it once
+with open(req_path, "rb") as req, open(resp_path, "wb", buffering=0) as resp:
+    for line in req:
+        job = line.decode().rstrip("\n")
+        rc = 0
+        buf = io.BytesIO()
+        wrapper = io.TextIOWrapper(buf, encoding="utf-8", write_through=True)
+        captured = b""
+        try:
+            data = open(job, "rb").read().split(b"\0")
+            cwd = os.fsdecode(data[0]); nargs = int(data[1])
+            argv = [os.fsdecode(a) for a in data[2:2 + nargs]]
+            nenv = int(data[2 + nargs])
+            env = [os.fsdecode(e) for e in data[3 + nargs:3 + nargs + nenv]]
+            script = b"\0".join(data[3 + nargs + nenv:]).decode()
+            os.environ.clear()
+            for entry in env:
+                key, _, value = entry.partition("=")
+                os.environ[key] = value
+            os.chdir(cwd)
+            sys.argv = ["-"] + argv
+            sys.stdout = wrapper
+            signal.alarm(15)  # the supervisor budget the real route enforces
+            try:
+                code = compiled.get(script)
+                if code is None:
+                    code = compiled[script] = compile(script, "<stdin>", "exec")
+                exec(code, {"__name__": "__main__"})
+            finally:
+                signal.alarm(0)
+        except SystemExit as exc:
+            rc = exc.code if isinstance(exc.code, int) else (0 if exc.code is None else 1)
+        except Deadline:
+            rc = 124
+        except BaseException:
+            rc = 1
+        finally:
+            wrapper.flush()
+            captured = buf.getvalue()
+            sys.stdout, sys.argv = real_stdout, real_argv
+        with open(job + ".out", "wb") as out:
+            out.write(captured)
+        with open(job + ".rc", "w") as out:
+            out.write(str(rc))
+        resp.write((job + "\n").encode())
+' "$_B2_WORKER_DIR/req" "$_B2_WORKER_DIR/resp" 2>/dev/null </dev/null 8>&- 9>&- &
+    _B2_WORKER_PID=$!
+}
+
+# The worker serves only the verifier's supervised `python3 -I -` call, on the
+# unmodified PATH and with no python3 function in scope. Any PATH override, shim
+# or test-local python3() stub keeps the real supervised route.
+_b2_worker_ready() {
+    [[ -n "$_B2_WORKER_PID" && "$PATH" == "$_B2_BASE_PATH" ]] &&
+        ! declare -F python3 >/dev/null && kill -0 "$_B2_WORKER_PID" 2>/dev/null
+}
+
+eval "_b2_real_$(declare -f _octo_run_bare_probe_with_timeout)"
+_octo_run_bare_probe_with_timeout() {
+    if [[ "${4:-}" != python3 || "${5:-}" != -I || "${6:-}" != - ]] || ! _b2_worker_ready; then
+        _b2_real__octo_run_bare_probe_with_timeout "$@"; return
+    fi
+    local -a argv=("${@:7}")
+    local script name line out rc job
+    IFS= read -r -d '' script || true
+    job="$_B2_WORKER_DIR/job.$$.$RANDOM$RANDOM"
+    {
+        printf '%s\0%s\0' "$PWD" "${#argv[@]}"
+        (( ${#argv[@]} == 0 )) || printf '%s\0' "${argv[@]}"
+        local -a env_lines=()
+        for name in $(compgen -e); do env_lines+=("$name=${!name}"); done
+        printf '%s\0' "${#env_lines[@]}"
+        printf '%s\0' "${env_lines[@]}"
+        printf '%s' "$script"
+    } > "$job"
+    printf '%s\n' "$job" >&8
+    while read -r -t 60 -u 9 line; do
+        [[ "$line" == "$job" ]] && break  # discard a stale reply from an abandoned job
+    done
+    if [[ "$line" != "$job" ]]; then
+        # Worker lost; fall back to the real supervised route with the same script.
+        _b2_real__octo_run_bare_probe_with_timeout "$@" <<< "$script"; return
+    fi
+    IFS= read -r -d '' out < "$job.out" || true
+    rc="$(<"$job.rc")"
+    printf '%s' "$out"
+    return "$rc"
+}
+
+# Wait-dominated scenarios (a deliberately stalled verifier or git producer) are
+# started where they used to run and asserted just before test_summary, so their
+# fixed real-time deadlines overlap the rest of the suite instead of serializing
+# with it. Each scenario is a function that touches only its own state and never
+# uses the worker (PATH override or fresh shell), so the worker stays single-client.
+_B2_BG_NAMES=""
+_b2_bg_start() {
+    local name="$1"; shift
+    ( "$@" > "$TEST_TMP_DIR/bg-$name.out" 2>/dev/null || true ) &
+    eval "_B2_BG_PID_$name=$!"
+    _B2_BG_NAMES="$_B2_BG_NAMES $name"
+}
+_b2_bg_collect() {
+    local pid_var="_B2_BG_PID_$1"
+    wait "${!pid_var}" 2>/dev/null || true
+    printf '%s' "$(<"$TEST_TMP_DIR/bg-$1.out")"
+}
+_b2_bg_stop() {
+    local name pid_var
+    for name in $_B2_BG_NAMES; do
+        pid_var="_B2_BG_PID_$name"
+        kill "${!pid_var}" 2>/dev/null || true
+    done
+}
+
+if _b2_worker_start; then
+    trap '_b2_worker_stop; _b2_bg_stop; cleanup_test_environment' EXIT
+fi
+
 ROOT="$(mktemp -d "${TEST_TMP_DIR:-/tmp}/quote-root.XXXXXX")"
 mkdir -p "$ROOT/src"
 {
@@ -2196,9 +2352,10 @@ else
     test_fail "verification changed dispatch accounting or lost grounding: ${r:0:200}"
 fi
 
-test_case "a verifier that stalls after valid partial output is contained and rejects the report"
+# Asserted before test_summary (see _b2_bg_start).
 stalled_pid="$TEST_TMP_DIR/stalled-verifier.pid"
-r="$(bounded 20 bash -c '
+_stalled_verifier_scenario() {
+    bounded 20 bash -c '
     source "$1"
     # Keep the marker outside the worker argv contract.
     worker_marker="$4"
@@ -2209,14 +2366,10 @@ r="$(bounded 20 bash -c '
         while :; do sleep 1; done
     }
     council_response_quote_verification_json "$2" "$3"
-' _ "$PROJECT_ROOT/scripts/lib/council.sh" "$real" "$ROOT" "$stalled_pid" 2>/dev/null || true)"
-if jq -e '.verification_failed == true and .quotes_verified == 0 and .fabricated == false' <<< "$r" >/dev/null 2>&1 &&
-   [[ -s "$stalled_pid" ]] && ! kill -0 "$(cat "$stalled_pid")" 2>/dev/null &&
-   council_response_quotes_fabricated "$real" "$ROOT" "$r"; then
-    test_pass
-else
-    test_fail "stalled worker survived or partial output gained grounding: ${r:0:200}"
-fi
+' _ "$PROJECT_ROOT/scripts/lib/council.sh" "$real" "$ROOT" "$stalled_pid"
+}
+stalled_real="$real"; stalled_root="$ROOT"  # both are reassigned later in the file
+_b2_bg_start stalled_verifier _stalled_verifier_scenario
 
 test_case "unavailable verifier supervision fails closed"
 r="$(
@@ -2768,20 +2921,20 @@ else
     test_fail "producer completed or retained evidence was lost: $r"
 fi
 
-test_case "a stalled git diff producer reaches its deadline and is reaped"
-touch "$ROOT/stall-diff"
-r="$(PATH="$fake_git_bin:$PATH" bounded 15 bash -c \
-    'source "$1"; council_response_quote_verification_json "$2" "$3"' _ \
-    "$PROJECT_ROOT/scripts/lib/council.sh" "$f" "$ROOT" 2>/dev/null || true)"
-producer_pid="$(cat "$ROOT/diff-producer-pid" 2>/dev/null || true)"
-if [[ "$producer_pid" =~ ^[0-9]+$ ]] && ! kill -0 "$producer_pid" 2>/dev/null &&
-   jq -e '.quotes_checked == 1 and .diff_unavailable == true and .quotes_unverifiable_diff_incomplete == 1
-          and .quotes_unverified == 0 and .fabricated == false and .diff_sources == []' <<< "$r" >/dev/null 2>&1; then
-    test_pass
-else
-    test_fail "diff deadline failed or left the producer alive: ${r:0:200}"
-fi
-rm -f "$ROOT/stall-diff"
+# The stalled producer runs against a private copy of the root so its stall
+# marker cannot leak into neighbouring cases; asserted before test_summary.
+stall_root="$TEST_TMP_DIR/stall-diff-root"
+mkdir -p "$stall_root/src"
+cp "$ROOT/src/pricing.ts" "$stall_root/src/pricing.ts"
+cp "$ROOT/removed-quote.txt" "$stall_root/removed-quote.txt"
+touch "$stall_root/stall-diff"
+stall_response="$f"
+_stalled_git_scenario() {
+    PATH="$fake_git_bin:$PATH" bounded 15 bash -c \
+        'source "$1"; council_response_quote_verification_json "$2" "$3"' _ \
+        "$PROJECT_ROOT/scripts/lib/council.sh" "$stall_response" "$stall_root"
+}
+_b2_bg_start stalled_git _stalled_git_scenario
 
 for config_failure in unavailable oversized; do
     test_case "an $config_failure filter configuration prevents the worktree diff"
@@ -4069,29 +4222,21 @@ from pathlib import Path
 Path(sys.argv[1]).write_text('#!' + sys.executable + '\nimport sys, time\ntime.sleep(7)\nsys.exit(1)\n')
 os.chmod(sys.argv[1], 0o755)
 PY_SLOW_PARTIAL
+_slow_partial_scenario() { PATH="$slow_partial_bin:$PATH" _report "$1"; }
 for later_missing in no yes; do
-    test_case "slow optional diff preserves source evidence and later uncertainty: $later_missing"
     slow_partial_text="src/pricing.ts:2 reads:
 \`\`\`ts
 $REAL_NEAR
 $FAKE
 return applyTaxes(base, sailing.portFees);
 \`\`\`"
-    expected_uncertain=0
     if [[ "$later_missing" == yes ]]; then
         slow_partial_text="$slow_partial_text
 src/pricing.ts:2 reads \`const unknown = loadInventedCustomerRecords();\`."
-        expected_uncertain=1
     fi
-    r="$(PATH="$slow_partial_bin:$PATH" _report "$(_resp "$slow_partial_text
-VERDICT: APPROVE")")"
-    if jq -e --argjson uncertain "$expected_uncertain" '.verification_failed == false
-        and .quotes_verified == 1 and .quotes_partial == 1 and .diff_unavailable == ($uncertain == 1)
-        and .quotes_unverifiable_diff_incomplete == $uncertain and .fabricated == false' <<< "$r" >/dev/null; then
-        test_pass
-    else
-        test_fail "optional diff lost source evidence or uncertainty: $r"
-    fi
+    # Each 7s-stall scenario overlaps the suite; asserted before test_summary.
+    _b2_bg_start "slow_partial_$later_missing" _slow_partial_scenario "$(_resp "$slow_partial_text
+VERDICT: APPROVE")"
 done
 
 # Optional timeouts cannot decide a later quote that requires diff evidence.
@@ -4540,6 +4685,42 @@ for source_phrase in 'shows a condition like' 'contains an expression like'; do
     test_case "an explicit source claim stays attributed before '$source_phrase'"
     r="$(_report "$(_resp "src/pricing.ts:2 $source_phrase \`$FAKE\`.")")"
     if jq -e '.quotes_attributed_unverified == 1 and .quotes_unverifiable_proposed == 0 and .fabricated == true' <<< "$r" >/dev/null; then test_pass; else test_fail "report: $r"; fi
+done
+
+# Deferred wait-dominated scenarios (started earlier via _b2_bg_start).
+test_case "a verifier that stalls after valid partial output is contained and rejects the report"
+r="$(_b2_bg_collect stalled_verifier)"
+if jq -e '.verification_failed == true and .quotes_verified == 0 and .fabricated == false' <<< "$r" >/dev/null 2>&1 &&
+   [[ -s "$stalled_pid" ]] && ! kill -0 "$(cat "$stalled_pid")" 2>/dev/null &&
+   council_response_quotes_fabricated "$stalled_real" "$stalled_root" "$r"; then
+    test_pass
+else
+    test_fail "stalled worker survived or partial output gained grounding: ${r:0:200}"
+fi
+
+test_case "a stalled git diff producer reaches its deadline and is reaped"
+r="$(_b2_bg_collect stalled_git)"
+producer_pid="$(cat "$stall_root/diff-producer-pid" 2>/dev/null || true)"
+if [[ "$producer_pid" =~ ^[0-9]+$ ]] && ! kill -0 "$producer_pid" 2>/dev/null &&
+   jq -e '.quotes_checked == 1 and .diff_unavailable == true and .quotes_unverifiable_diff_incomplete == 1
+          and .quotes_unverified == 0 and .fabricated == false and .diff_sources == []' <<< "$r" >/dev/null 2>&1; then
+    test_pass
+else
+    test_fail "diff deadline failed or left the producer alive: ${r:0:200}"
+fi
+
+for later_missing in no yes; do
+    test_case "slow optional diff preserves source evidence and later uncertainty: $later_missing"
+    expected_uncertain=0
+    [[ "$later_missing" == yes ]] && expected_uncertain=1
+    r="$(_b2_bg_collect "slow_partial_$later_missing")"
+    if jq -e --argjson uncertain "$expected_uncertain" '.verification_failed == false
+        and .quotes_verified == 1 and .quotes_partial == 1 and .diff_unavailable == ($uncertain == 1)
+        and .quotes_unverifiable_diff_incomplete == $uncertain and .fabricated == false' <<< "$r" >/dev/null; then
+        test_pass
+    else
+        test_fail "optional diff lost source evidence or uncertainty: $r"
+    fi
 done
 
 test_summary
