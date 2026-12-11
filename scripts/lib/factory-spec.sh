@@ -75,6 +75,273 @@ _factory_spec_dispatch_is_lossless() {
     [[ "$provider_spec" == "$spec_content" ]]
 }
 
+# Read the target from the Acceptance Definition, or from a legacy spec
+# without that section. Prefix the value so empty differs from missing.
+_factory_spec_target_field() {
+    awk '
+    BEGIN {
+        # POSIX awk implementations without interval support still need the cap.
+        ordered_marker = "[0-9]"
+        for (digit = 2; digit <= 9; digit++) ordered_marker = ordered_marker "[0-9]?"
+        ordered_marker = ordered_marker "[.)]"
+        list_marker = "^([-+*]|" ordered_marker ")"
+    }
+    function indentation_columns(text, column,    i) {
+        for (i = 1; i <= length(text); i++) {
+            if (substr(text, i, 1) == "\t")
+                column += 4 - column % 4
+            else
+                column++
+        }
+        return column
+    }
+    function atx_level(text,    level) {
+        if (!match(text, /^#+/)) return 0
+        level = RLENGTH
+        if (level > 6 || substr(text, level + 1, 1) !~ /^[[:blank:]]?$/) return 0
+        return level
+    }
+    function update_section(heading, level) {
+        sub(/[[:blank:]]+$/, "", heading)
+        if (section && level <= section) section = 0
+        if (tolower(heading) == "acceptance definition") {
+            section = level
+            has_acceptance = 1
+        }
+    }
+    function opening_fence(text,    marker) {
+        if (!match(text, /^(```+|~~~+)/)) return ""
+        marker = substr(text, 1, RLENGTH)
+        if (substr(marker, 1, 1) == "`" && index(substr(text, RLENGTH + 1), "`")) return ""
+        return marker
+    }
+    function is_thematic_break(text) {
+        gsub(/[[:blank:]]/, "", text)
+        return text ~ /^(---+|[*][*][*]+|___+)$/
+    }
+    function starts_block(text) {
+        return text ~ /^(>|<)/ || text ~ (list_marker "([[:blank:]]|$)") ||
+            atx_level(text) || is_thematic_break(text) || opening_fence(text) != ""
+    }
+    function read_target(text,    label, value, opens_bold, closes_bold, comment, suffix, end) {
+        if (!match(tolower(text), /^([*][*])?satisfaction[[:blank:]]+target([*][*])?([[:blank:]]*:|[[:blank:]]+)/)) return
+        label = substr(text, 1, RLENGTH)
+        value = substr(text, RLENGTH + 1)
+        opens_bold = label ~ /^[*][*]/
+        closes_bold = label ~ /[*][*][[:blank:]]*(:|[[:blank:]])$/
+        # Both **Satisfaction Target**: and **Satisfaction Target:** are supported.
+        if (opens_bold && !closes_bold && label ~ /:$/ && sub(/^[*][*]/, "", value))
+            closes_bold = 1
+        # A target can end with inline HTML annotations. Keep other suffixes for validation.
+        comment = index(value, "<!--")
+        if (comment) {
+            suffix = substr(value, comment)
+            while (index(suffix, "<!--") == 1 && (end = index(suffix, "-->"))) {
+                suffix = substr(suffix, end + 3)
+                sub(/^[[:blank:]]+/, "", suffix)
+            }
+            if (suffix == "") value = substr(value, 1, comment - 1)
+        }
+        sub(/^[[:space:]]+/, "", value)
+        sub(/[[:space:]]+$/, "", value)
+        # Keep the full value of numeric-looking legacy declarations.
+        if (label !~ /:/ && value !~ /^([-+]?([0-9]|[.][0-9])|[.]+$)/) return
+        if (opens_bold != closes_bold) value = ""
+        if (section && selected == "") selected = ":" value
+        if (!section && legacy == "") legacy = ":" value
+    }
+    function flush_paragraph(    count, i, pos, text, start, escapes, char, token, width,
+                                  after, lengths, lines, escaped, closing, nearest, comment_end, through) {
+        # Index both inline forms before deciding which opener owns the text.
+        # A backtick inside a comment is ignored, but a code span can contain
+        # literal comment markers and a raw backtick can still close that span.
+        for (i = 1; i <= paragraph_lines; i++) {
+            text = paragraph_text[i]
+            escapes = 0
+            for (pos = 1; pos <= length(text); pos++) {
+                char = substr(text, pos, 1)
+                if (char == "\\") {
+                    escapes++
+                    continue
+                }
+                if (char == "`") {
+                    start = pos++
+                    while (substr(text, pos, 1) == "`") pos++
+                    lengths[++count] = pos - start
+                    pos--
+                } else if (char == "<" && substr(text, pos, 4) == "<!--" && escapes % 2 == 0) {
+                    lengths[++count] = -1
+                    pos += 3
+                } else if (char == "-" && substr(text, pos, 3) == "-->") {
+                    lengths[++count] = -2
+                    pos += 2
+                } else {
+                    escapes = 0
+                    continue
+                }
+                lines[count] = i
+                escaped[count] = escapes % 2
+                escapes = 0
+            }
+        }
+        # A backslash can escape an opening tick but has no effect inside code.
+        for (token = count; token > 0; token--) {
+            if (lengths[token] == -2) comment_end = token
+            else if (lengths[token] == -1) closing[token] = comment_end
+            else {
+                width = lengths[token] - escaped[token]
+                closing[token] = width ? nearest[width] : 0
+                nearest[lengths[token]] = token
+            }
+        }
+        token = 1
+        for (i = 1; i <= paragraph_lines; i++) {
+            if (i > through) read_target(paragraph_text[i])
+            while (token <= count && lines[token] == i) {
+                after = closing[token]
+                if (after) {
+                    through = lines[after]
+                    token = after + 1
+                } else token++
+            }
+            delete paragraph_text[i]
+        }
+        paragraph_lines = 0
+    }
+    {
+        sub(/\r$/, "")
+        match($0, /^[[:blank:]]*/)
+        indent = indentation_columns(substr($0, 1, RLENGTH), 0)
+        line = substr($0, RLENGTH + 1)
+        if (line == "" && blank_item) { list_depth-- }
+        blank_item = 0
+        if (line != "") {
+            enclosing_depth = list_depth
+            while (enclosing_depth > 0 && indent < list_indents[enclosing_depth]) {
+                enclosing_depth--
+            }
+            enclosing_indent = enclosing_depth ? list_indents[enclosing_depth] : 0
+            # An outdented continuation can belong to the current list paragraph.
+            if (paragraph && enclosing_depth < list_depth &&
+                (indent - enclosing_indent >= 4 || !starts_block(line))) {
+                paragraph_text[++paragraph_lines] = line
+                next
+            }
+            list_depth = enclosing_depth
+        }
+        list_indent = list_depth > 0 ? list_indents[list_depth] : 0
+        if (fence != "" && line != "" && indent < fence_indent) {
+            fence = ""
+        }
+        if (in_comment && line != "" && indent < comment_indent) in_comment = 0
+    }
+    in_comment {
+        if (index(line, "-->")) in_comment = 0
+        next
+    }
+    fence != "" {
+        if (indent >= fence_indent && indent - fence_indent <= 3 &&
+            match(line, /^(```+|~~~+)/) && index(substr(line, 1, RLENGTH), fence) == 1 &&
+            substr(line, RLENGTH + 1) ~ /^[[:space:]]*$/) {
+            fence = ""
+        }
+        next
+    }
+    line == "" { flush_paragraph(); paragraph = 0; next }
+    {
+        if (paragraph && paragraph_indent != list_indent) {
+            flush_paragraph()
+            paragraph = 0
+        }
+        continuation = (indent - list_indent >= 4)
+        if (continuation && !paragraph) { next }
+        item = line
+    }
+    !continuation {
+        if (paragraph && line ~ /^(-+|=+)[[:blank:]]*$/) {
+            heading = paragraph_lines == 1 ? paragraph_text[1] : ""
+            setext_level = substr(line, 1, 1) == "=" ? 1 : 2
+            if (list_indent == 0) update_section(heading, setext_level)
+            flush_paragraph()
+            paragraph = 0
+            next
+        }
+        # Empty list markers and noninitial ordered items cannot interrupt prose.
+        if (paragraph && (item ~ /^[-+*][[:blank:]]*$/ ||
+            (item ~ ("^" ordered_marker "([[:blank:]]|$)") &&
+             item !~ /^0*1[.)][[:blank:]]+[^[:blank:]]/))) {
+            paragraph_text[++paragraph_lines] = item
+            next
+        }
+        paragraph = 0
+        item_indent = indent
+        while (1) {
+            if (is_thematic_break(item)) { flush_paragraph(); next }
+            if (item ~ (list_marker "[[:blank:]]*$")) {
+                sub(/[[:blank:]]+$/, "", item)
+                item = item " "
+                blank_item = 1
+            }
+            if (!match(item, list_marker "[[:blank:]]+")) { break }
+            flush_paragraph()
+            prefix = substr(item, 1, RLENGTH)
+            item = substr(item, RLENGTH + 1)
+            match(prefix, /^[^[:blank:]]+/)
+            marker_end = item_indent + RLENGTH
+            item_indent = indentation_columns(prefix, item_indent)
+            # Padding beyond four columns begins code after a one-column list indent.
+            if (item_indent - marker_end > 4) {
+                list_indents[++list_depth] = marker_end + 1
+                next
+            }
+            list_indent = item_indent
+            list_indents[++list_depth] = list_indent
+        }
+        if (index(item, "<!--") == 1) {
+            flush_paragraph()
+            in_comment = !index(item, "-->")
+            comment_indent = list_indent
+            next
+        }
+        fence = opening_fence(item)
+        if (fence != "") {
+            flush_paragraph()
+            fence_indent = list_indent
+            next
+        }
+    }
+    !continuation && list_indent == 0 && (heading_level = atx_level(line)) {
+        flush_paragraph()
+        heading = substr(line, heading_level + 1)
+        sub(/^[[:blank:]]+/, "", heading)
+        sub(/[[:blank:]]+#+[[:space:]]*$/, "", heading)
+        update_section(heading, heading_level)
+    }
+    !continuation {
+        item_heading = atx_level(item)
+        if (item_heading) {
+            flush_paragraph()
+            item = substr(item, item_heading + 1)
+            sub(/^[[:blank:]]+/, "", item)
+            sub(/[[:blank:]]+#+[[:space:]]*$/, "", item)
+            read_target(item)
+        } else if (item != "" && item !~ /^(>|<|\[[^]]+\]:)/) {
+            paragraph = 1
+            paragraph_indent = list_indent
+        } else {
+            flush_paragraph()
+        }
+    }
+    paragraph { paragraph_text[++paragraph_lines] = item }
+    selected != "" { exit }
+    END {
+        flush_paragraph()
+        if (selected != "") print selected
+        else if (!has_acceptance) print legacy
+    }
+    ' "$1"
+}
+
 _factory_archive_spec() {
     local spec_path="$1" archived_spec="$2"
 
@@ -141,10 +408,12 @@ parse_factory_spec() {
         return 1
     fi
 
-    # Extract satisfaction target from spec (format: "Satisfaction Target: 0.90" or similar)
-    local satisfaction_target
-    satisfaction_target=$(echo "$spec_content" | grep -oi 'satisfaction.*target[: ]*[0-9]*\.[0-9]*' | head -1 | grep -o '[0-9]*\.[0-9]*' || echo "")
-    # Extract complexity class (single nocasematch block for both satisfaction + complexity)
+    local target_field satisfaction_target
+    satisfaction_target="${OCTOPUS_FACTORY_SATISFACTION_TARGET:-}"
+    if [[ -z "$satisfaction_target" ]]; then
+        target_field=$(_factory_spec_target_field "$archived_spec") || return 1
+    fi
+    # Extract complexity class for the default satisfaction target.
     local complexity="complex"
     shopt -s nocasematch
     if [[ "$spec_content" == *complexity*clear* ]]; then
@@ -154,7 +423,9 @@ parse_factory_spec() {
     fi
     shopt -u nocasematch
 
-    if [[ -z "$satisfaction_target" ]]; then
+    if [[ -n "${target_field:-}" ]]; then
+        satisfaction_target="${target_field#:}"
+    elif [[ -z "$satisfaction_target" ]]; then
         # Infer from complexity class
         case "$complexity" in
             clear)       satisfaction_target="0.95" ;;
@@ -164,14 +435,12 @@ parse_factory_spec() {
         log INFO "No explicit satisfaction target in spec, inferred: $satisfaction_target"
     fi
 
-    # Override with env var if set
-    if [[ -n "$OCTOPUS_FACTORY_SATISFACTION_TARGET" ]]; then
-        satisfaction_target="$OCTOPUS_FACTORY_SATISFACTION_TARGET"
-        log INFO "Satisfaction target overridden by env: $satisfaction_target"
-    fi
     if [[ ! "$satisfaction_target" =~ ^(0([.][0-9]+)?|1([.]0+)?)$ ]]; then
-        log ERROR "Factory satisfaction target must be numeric and between 0 and 1: $satisfaction_target"
+        log ERROR "Factory satisfaction target must be numeric and between 0 and 1"
         return 1
+    fi
+    if [[ -n "${OCTOPUS_FACTORY_SATISFACTION_TARGET:-}" ]]; then
+        log INFO "Satisfaction target overridden by env: $satisfaction_target"
     fi
 
     # Extract behaviors (lines starting with "### " under Behaviors section, or numbered items)

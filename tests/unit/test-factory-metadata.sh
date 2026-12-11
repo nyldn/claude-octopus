@@ -135,4 +135,326 @@ for obstruction in spec.md session.json; do
     fi
 done
 
+
+for target_case in generated-markdown bold-label-colon integer invalid-negative invalid-tail empty overridden fenced-example indented-code nested-fence stacked-list-fence stacked-list-target bare-list-target bare-ordered-list-target ordered-paragraph-continuation ordered-paragraph-start ordered-start-after-blank empty-marker-in-paragraph empty-marker-after-blank empty-list-then-code padded-list-code thematic-break-code nested-thematic-break-code inline-backticks multiline-inline-code different-tick-length unmatched-tick escaped-tick blank-breaks-span heading-breaks-span parent-list-target crlf-parent-list-target tab-list-target tab-indented-code paragraph-target list-paragraph-target code-after-paragraph code-after-heading heading-target nested-heading-target text-with-hashes acceptance-field list-inline-peer list-continued-peer closed-section setext-peer setext-level-one list-setext-peer setext-peer-target setext-parent-target setext-subordinate-target setext-acceptance-one setext-acceptance-two setext-acceptance-empty nested-setext-acceptance unmatched-value-marker unmatched-opening-label unmatched-closing-label legacy-field legacy-no-colon legacy-malformed-number legacy-prose \
+    comment-peer comment-target comment-example-fence list-comment-outdent single-line-comment fenced-comment \
+    comment-annotation comment-annotations comment-trailing-text unterminated-annotation \
+    inline-comment-backtick inline-comment-target code-span-comment-marker \
+    lazy-list-paragraph lazy-nested-list-paragraph lazy-list-blank-boundary lazy-list-heading-boundary lazy-list-marker-boundary lazy-list-thematic-boundary \
+    ten-digit-list-marker nine-digit-list-marker; do
+    test_case "Factory parses the specification's satisfaction target ($target_case)"
+    if (
+        spec="$TEST_TMP_DIR/target-$target_case.md"
+        run_dir="$TEST_TMP_DIR/target-$target_case"
+        mkdir -p "$run_dir"
+        expected=0.97
+        before='' after='' acceptance='## Acceptance Definition'
+        case "$target_case" in
+            generated-markdown) field='- **Satisfaction Target**: 0.97' ;;
+            bold-label-colon) field='- **Satisfaction Target:** 0.97' ;;
+            integer) field='Satisfaction Target: 1'; expected=1 ;;
+            invalid-negative) field='Satisfaction Target: -0.5'; expected=invalid ;;
+            invalid-tail) field='Satisfaction Target: 0.90.5'; expected=invalid ;;
+            empty) field='Satisfaction Target:'; expected=invalid ;;
+            fenced-example)
+                before=$'~~~markdown\n- **Satisfaction Target**: 0.20\n~~~'
+                field=$'```markdown\nSatisfaction Target: invalid\n```\n- **Satisfaction Target**: 0.97'
+                ;;
+            indented-code)
+                before=$'    ``` markdown example without a closing delimiter'
+                field='Satisfaction Target: 0.97'
+                ;;
+            nested-fence)
+                field=$'- Example:\n    ```markdown\n    Satisfaction Target: 0.20\n    ```\n- **Satisfaction Target**: 0.97'
+                ;;
+            stacked-list-fence)
+                field=$'- - ```markdown\n    Satisfaction Target: 0.20\n    ```\n\nSatisfaction Target: 0.97'
+                ;;
+            stacked-list-target)
+                field='- - Satisfaction Target: 0.97'
+                ;;
+            bare-list-target)
+                field=$'-\n    Satisfaction Target: 0.97'
+                ;;
+            bare-ordered-list-target)
+                field=$'1.\n    Satisfaction Target: 0.97'
+                ;;
+            ordered-paragraph-continuation)
+                field=$'A note.\n2. Policy example\n\n    Satisfaction Target: example\n\nSatisfaction Target: 0.97'
+                ;;
+            ordered-paragraph-start)
+                field=$'A note.\n1. Policy\n\n    Satisfaction Target: 0.97\n\nSatisfaction Target: 0.20'
+                ;;
+            ordered-start-after-blank)
+                field=$'A note.\n\n2. Policy\n\n    Satisfaction Target: 0.97\n\nSatisfaction Target: 0.20'
+                ;;
+            empty-marker-in-paragraph)
+                field=$'A note.\n+\n      Satisfaction Target: 0.97'
+                ;;
+            empty-marker-after-blank)
+                field=$'A note.\n\n+\n  Satisfaction Target: 0.97\n\nSatisfaction Target: 0.20'
+                ;;
+            empty-list-then-code)
+                field=$'-   \n\n    Satisfaction Target: 0.20\n\nSatisfaction Target: 0.97'
+                ;;
+            padded-list-code)
+                field=$'-     example code\n\n      Satisfaction Target: 0.20\n\nSatisfaction Target: 0.97'
+                ;;
+            thematic-break-code)
+                field=$'- - -\n\n    Satisfaction Target: example\n\nSatisfaction Target: 0.97'
+                ;;
+            nested-thematic-break-code)
+                field=$'- * * *\n\n      Satisfaction Target: 0.20\n\nSatisfaction Target: 0.97'
+                ;;
+            inline-backticks)
+                before='```example```'
+                field='Satisfaction Target: 0.97'
+                ;;
+            multiline-inline-code)
+                field=$'An example is `\nSatisfaction Target: 0.20\n` in this paragraph.\n\nSatisfaction Target: 0.97'
+                ;;
+            different-tick-length)
+                field=$'An example is ``with ` inside\nSatisfaction Target: 0.20\n`` in this paragraph.\nSatisfaction Target: 0.97'
+                ;;
+            unmatched-tick)
+                field=$'An unmatched ` is text.\nSatisfaction Target: 0.97'
+                ;;
+            escaped-tick)
+                field=$'An escaped \\` is text.\nSatisfaction Target: 0.97\n` is unmatched.'
+                ;;
+            blank-breaks-span)
+                field=$'An unmatched ` is text.\n\nSatisfaction Target: 0.97\n` is unmatched.'
+                ;;
+            heading-breaks-span)
+                field=$'An unmatched ` is text.\n### Thresholds\nSatisfaction Target: 0.97\n` is unmatched.'
+                ;;
+            parent-list-target|crlf-parent-list-target)
+                field=$'- Acceptance criteria:\n  - Record the audit log.\n\n  Target policy\n\n    Satisfaction Target: 0.97'
+                ;;
+            tab-list-target)
+                field=$'- Acceptance criteria:\n\t- Satisfaction Target: 0.97'
+                ;;
+            tab-indented-code)
+                field=$'\tSatisfaction Target: 0.20\nSatisfaction Target: 0.97'
+                ;;
+            paragraph-target)
+                field=$'Target policy\n    Satisfaction Target: 0.97'
+                ;;
+            list-paragraph-target)
+                field=$'- Target policy\n      Satisfaction Target: 0.97'
+                ;;
+            code-after-paragraph)
+                field=$'Target policy\n\n    Satisfaction Target: 0.20\nSatisfaction Target: 0.97'
+                ;;
+            code-after-heading)
+                field=$'### Thresholds\n    Satisfaction Target: 0.20\nSatisfaction Target: 0.97'
+                ;;
+            heading-target)
+                field='### Satisfaction Target: 0.97 ###'
+                ;;
+            nested-heading-target)
+                field='- ### Satisfaction Target 0.97 ###'
+                ;;
+            text-with-hashes)
+                field='Satisfaction Target: 0.97 ###'; expected=invalid
+                ;;
+            acceptance-field)
+                before='- **Satisfaction Target**: 0.20'
+                field=$'### Thresholds\n- **Satisfaction Target**: 0.97'
+                ;;
+            list-inline-peer)
+                field=$'- ## Notes\n- Satisfaction Target: 0.97'
+                ;;
+            list-continued-peer)
+                field=$'-\n  ## Notes\n- Satisfaction Target: 0.97'
+                ;;
+            closed-section)
+                field='A working result is required.'
+                after=$'## Example\nSatisfaction Target: 0.20'
+                expected=0.85
+                ;;
+            comment-peer)
+                field=$'<!--\n## Examples\n-->\nSatisfaction Target: 0.97'
+                ;;
+            comment-target)
+                field=$'<!--\n\nSatisfaction Target: 0.20\n-->\nSatisfaction Target: 0.97'
+                ;;
+            comment-example-fence)
+                field=$'<!--\n~~~markdown\n-->\nSatisfaction Target: 0.97'
+                ;;
+            list-comment-outdent)
+                field=$'- <!--\n  Satisfaction Target: 0.20\nSatisfaction Target: 0.97'
+                ;;
+            single-line-comment)
+                field=$'<!-- example -->\nSatisfaction Target: 0.97'
+                ;;
+            fenced-comment)
+                field=$'~~~markdown\n<!--\n~~~\nSatisfaction Target: 0.97'
+                ;;
+            comment-annotation)
+                field='Satisfaction Target: 0.97 <!-- chosen threshold -->'
+                ;;
+            comment-annotations)
+                field='- **Satisfaction Target:** 0.97<!-- example --> <!-- second note -->'
+                ;;
+            comment-trailing-text)
+                field='Satisfaction Target: 0.97 <!-- example --> invalid'; expected=invalid
+                ;;
+            unterminated-annotation)
+                field='Satisfaction Target: 0.97 <!-- missing end'; expected=invalid
+                ;;
+            inline-comment-backtick)
+                field=$'A note <!-- ` -->\nSatisfaction Target: 0.97\n` is unmatched.'
+                ;;
+            inline-comment-target)
+                field=$'A note <!--\nSatisfaction Target: 0.20\nEnd of comment. -->\nSatisfaction Target: 0.97'
+                ;;
+            code-span-comment-marker)
+                field=$'An example is `<!-- ` followed by prose.\nSatisfaction Target: 0.97\nThe loose marker --> is text.'
+                ;;
+            lazy-list-paragraph)
+                field=$'- Target policy\ncontinued here\n\n    Satisfaction Target: 0.97'
+                ;;
+            lazy-nested-list-paragraph)
+                field=$'- Policy\n  - Target policy\n  continued here\n\n      Satisfaction Target: 0.97'
+                ;;
+            lazy-list-blank-boundary)
+                field=$'- Target policy\n\nSeparate paragraph.\n\n    Satisfaction Target: 0.20\n\nSatisfaction Target: 0.97'
+                ;;
+            lazy-list-heading-boundary)
+                field=$'- Target policy\n## Separate section\nSatisfaction Target: 0.20'
+                expected=0.85
+                ;;
+            lazy-list-marker-boundary)
+                field=$'- Target policy\n2.\n\n    Satisfaction Target: 0.20\n\nSatisfaction Target: 0.97'
+                ;;
+            lazy-list-thematic-boundary)
+                field=$'- Target policy\n---\n\n    Satisfaction Target: 0.20\n\nSatisfaction Target: 0.97'
+                ;;
+            ten-digit-list-marker)
+                field=$'\n1234567890. Example\n\n              Satisfaction Target: example\n\nSatisfaction Target: 0.97'
+                ;;
+            nine-digit-list-marker)
+                field=$'\n123456789. Threshold\n\n           Satisfaction Target: 0.97\n\nSatisfaction Target: 0.20'
+                ;;
+            setext-peer|setext-level-one)
+                field='No explicit target.'
+                after=$'\nNotes\n-----\nSatisfaction Target: 0.20'
+                if [[ "$target_case" == setext-level-one ]]; then
+                    after=${after/-----/=====}
+                fi
+                expected=0.85
+                ;;
+            list-setext-peer)
+                field=$'- Notes\n  -----\n- Satisfaction Target: 0.97'
+                ;;
+            setext-peer-target)
+                field=$'No explicit target.\nSatisfaction Target: 0.20\n-------------------------'
+                expected=0.85
+                ;;
+            setext-parent-target)
+                field=$'Satisfaction Target: 0.20\n========================='
+                expected=0.85
+                ;;
+            setext-subordinate-target)
+                acceptance='# Acceptance Definition'
+                field=$'Satisfaction Target: 0.97\n-------------------------'
+                ;;
+            setext-acceptance-one|setext-acceptance-two)
+                before='Satisfaction Target: 0.20'
+                acceptance=$'  Acceptance Definition  \n-----'
+                if [[ "$target_case" == setext-acceptance-one ]]; then
+                    acceptance=${acceptance/-----/=====}
+                fi
+                field='Satisfaction Target: 0.97'
+                ;;
+            setext-acceptance-empty)
+                before='Satisfaction Target: 0.20'
+                acceptance=$'Acceptance Definition\n-----'
+                field='A working result is required.'
+                after=$'## Examples\nSatisfaction Target: 0.30'
+                expected=0.85
+                ;;
+            nested-setext-acceptance)
+                before='Satisfaction Target: 0.97'
+                acceptance=$'- Acceptance Definition\n  -----'
+                field='Satisfaction Target: 0.20'
+                ;;
+            unmatched-value-marker)
+                field='Satisfaction Target:** 0.20'; expected=invalid
+                ;;
+            unmatched-opening-label)
+                field='**Satisfaction Target: 0.97'; expected=invalid
+                ;;
+            unmatched-closing-label)
+                field='Satisfaction Target**: 0.97'; expected=invalid
+                ;;
+            legacy-field)
+                acceptance=''
+                field='Satisfaction Target: 0.97'
+                ;;
+            legacy-no-colon)
+                acceptance=''
+                field='Satisfaction Target 0.97'
+                ;;
+            legacy-malformed-number)
+                acceptance=''
+                field='Satisfaction Target 0.97 pending'; expected=invalid
+                ;;
+            legacy-prose)
+                acceptance=''
+                field='Satisfaction Target depends on deployment'; expected=0.85
+                ;;
+            overridden)
+                field='Satisfaction Target: unknown'
+                OCTOPUS_FACTORY_SATISFACTION_TARGET=0.97
+                ;;
+        esac
+        printf '## Purpose\nBuild the fixture.\n%s\n## Behaviors\n### Produce output\n%s\n%s\n%s\n' \
+            "$before" "$acceptance" "$field" "$after" > "$spec"
+        if [[ "$target_case" == crlf-parent-list-target ]]; then
+            awk '{printf "%s\r\n", $0}' "$spec" > "$spec.crlf" && mv -- "$spec.crlf" "$spec" || exit 1
+        fi
+        if [[ "$expected" == invalid ]]; then
+            ! parse_factory_spec "$spec" "$run_dir" >/dev/null && [[ ! -e "$run_dir/session.json" ]]
+        else
+            actual=$(parse_factory_spec "$spec" "$run_dir") &&
+                [[ "$actual" == "$expected" ]] &&
+                jq -e --arg expected "$expected" '.satisfaction_target == ($expected | tonumber)' \
+                    "$run_dir/session.json" >/dev/null
+        fi
+    ); then
+        test_pass
+    else
+        test_fail "Factory started with the wrong target or rejected a valid target"
+    fi
+done
+
+for target_source in spec environment; do
+    test_case "Factory rejects an invalid $target_source target without logging its contents"
+    if (
+        spec="$TEST_TMP_DIR/invalid-target-$target_source.md"
+        run_dir="$TEST_TMP_DIR/invalid-target-$target_source"
+        mkdir -p "$run_dir"
+        invalid_target='invalid-target-fixture'
+        log() { printf '%s\n' "$*" >&2; }
+        if [[ "$target_source" == spec ]]; then
+            printf '## Acceptance Definition\nSatisfaction Target: %s\n' "$invalid_target" > "$spec"
+        else
+            printf '## Acceptance Definition\nSatisfaction Target: 0.97\n' > "$spec"
+            OCTOPUS_FACTORY_SATISFACTION_TARGET="$invalid_target"
+        fi
+        if parse_factory_spec "$spec" "$run_dir" > /dev/null 2> "$run_dir/diagnostic"; then
+            exit 1
+        fi
+        [[ ! -e "$run_dir/session.json" ]] &&
+            grep -Fq 'Factory satisfaction target must be numeric and between 0 and 1' "$run_dir/diagnostic" &&
+            ! grep -Fq "$invalid_target" "$run_dir/diagnostic"
+    ); then
+        test_pass
+    else
+        test_fail "Factory must reject the target without including its contents in the diagnostic"
+    fi
+done
+
 test_summary

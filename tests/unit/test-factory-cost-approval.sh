@@ -13,6 +13,7 @@ cat > "$TEST_TMP_DIR/plugin/scripts/orchestrate.sh" <<'STUB'
 printf '%s\n' invoked >> "$FACTORY_TEST_DISPATCH.count"
 printf '%s\n' "$@" > "$FACTORY_TEST_DISPATCH"
 printf '%s\n' "${OCTOPUS_FACTORY_SHOW_EVIDENCE:-}" > "$FACTORY_TEST_DISPATCH.evidence"
+printf '%s\n' "${OCTOPUS_FACTORY_SATISFACTION_TARGET:-}" > "$FACTORY_TEST_DISPATCH.target"
 STUB
 printf '#!/usr/bin/env bash\nexit 0\n' > "$TEST_TMP_DIR/bin/codex"
 chmod +x "$TEST_TMP_DIR/plugin/scripts/orchestrate.sh" "$TEST_TMP_DIR/bin/codex"
@@ -40,9 +41,22 @@ for surface in .claude/skills/skill-factory/SKILL.md skills/skill-factory/SKILL.
         ' "$PROJECT_ROOT/$surface" > "$recipe"
         for approval in decline '' skip approve approve-ci; do
             test_case "$surface $operation with approval '${approval:-missing}'"
-            rm -f "$FACTORY_TEST_DISPATCH" "$FACTORY_TEST_DISPATCH.count" "$FACTORY_TEST_DISPATCH.evidence"
+            rm -f "$FACTORY_TEST_DISPATCH" "$FACTORY_TEST_DISPATCH.count" "$FACTORY_TEST_DISPATCH.evidence" "$FACTORY_TEST_DISPATCH.target"
             rc=0
-            FACTORY_COST_APPROVAL="$approval" bash -e "$recipe" > output 2>&1 || rc=$?
+            inherited_target='' stale_target='' custom_target=''
+            if [[ "$operation" == factory ]]; then
+                inherited_target=0.94
+                stale_target=0.86
+                [[ "$approval" != approve-ci ]] || custom_target=0.990
+            fi
+            rendered_recipe="$recipe"
+            if [[ -n "$custom_target" ]]; then
+                rendered_recipe="$TEST_TMP_DIR/confirmed-target.sh"
+                sed "s/^factory_custom_target=''$/factory_custom_target='$custom_target'/" "$recipe" > "$rendered_recipe"
+            fi
+            FACTORY_CUSTOM_SATISFACTION_TARGET="$stale_target" \
+                OCTOPUS_FACTORY_SATISFACTION_TARGET="$inherited_target" \
+                FACTORY_COST_APPROVAL="$approval" bash -e "$rendered_recipe" > output 2>&1 || rc=$?
             case "$approval" in
                 approve|approve-ci)
                     expected_ci=false
@@ -58,10 +72,11 @@ for surface in .claude/skills/skill-factory/SKILL.md skills/skill-factory/SKILL.
                           "$(cat "$FACTORY_TEST_DISPATCH.count")" == invoked &&
                           "$(head -n 1 "$FACTORY_TEST_DISPATCH")" == "$operation" &&
                           "$actual_ci" == "$expected_ci" &&
-                          "$actual_evidence" == "$expected_evidence" ]]; then
+                          "$actual_evidence" == "$expected_evidence" &&
+                          "$(cat "$FACTORY_TEST_DISPATCH.target")" == "${custom_target:-$inherited_target}" ]]; then
                         test_pass
                     else
-                        test_fail "expected one approved $operation dispatch and the matching CI flag and evidence setting"
+                        test_fail "expected one approved $operation dispatch and the matching CI flag, evidence setting and satisfaction target"
                     fi
                     ;;
                 *)
@@ -74,6 +89,21 @@ for surface in .claude/skills/skill-factory/SKILL.md skills/skill-factory/SKILL.
                     ;;
             esac
         done
+        if [[ "$operation" == factory ]]; then
+            for invalid_target in 0.799 0.991; do
+                test_case "$surface refuses a custom target of $invalid_target before dispatch"
+                rm -f "$FACTORY_TEST_DISPATCH" "$FACTORY_TEST_DISPATCH.count"
+                rendered_recipe="$TEST_TMP_DIR/invalid-target.sh"
+                sed "s/^factory_custom_target=''$/factory_custom_target='$invalid_target'/" "$recipe" > "$rendered_recipe"
+                if FACTORY_COST_APPROVAL=approve bash -e "$rendered_recipe" > output 2>&1 ||
+                   [[ -e "$FACTORY_TEST_DISPATCH" || -e "$FACTORY_TEST_DISPATCH.count" ]] ||
+                   ! grep -Fq 'Factory custom target must be a decimal from 0.80 to 0.99.' output; then
+                    test_fail "an invalid custom target should stop the workflow"
+                else
+                    test_pass
+                fi
+            done
+        fi
     done
 done
 test_summary
