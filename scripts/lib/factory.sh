@@ -447,7 +447,7 @@ factory_run() {
         return 1
     fi
     local scenario_count
-    scenario_count=$(grep -c '### Scenario' "$run_dir/scenarios-all.md") || scenario_count=0
+    scenario_count=$(grep -c '^### Scenario' "$run_dir/scenarios-all.md") || scenario_count=0
     echo -e "${GREEN}  ✓${NC} Generated $scenario_count scenarios"
 
     # ── Phase 3: Split holdout ───────────────────────────────────────────
@@ -455,8 +455,8 @@ factory_run() {
     echo -e "${YELLOW}[3/7]${NC} Splitting holdout scenarios (${holdout_ratio})..."
     split_holdout_scenarios "$run_dir/scenarios-all.md" "$run_dir" "$holdout_ratio" || return $?
     local visible_count holdout_count
-    visible_count=$(grep -c '### Scenario' "$run_dir/scenarios-visible.md" 2>/dev/null) || visible_count=0
-    holdout_count=$(grep -c '### Scenario' "$run_dir/scenarios-holdout.md" 2>/dev/null) || holdout_count=0
+    visible_count=$(grep -c '^### Scenario' "$run_dir/scenarios-visible.md" 2>/dev/null) || visible_count=0
+    holdout_count=$(grep -c '^### Scenario' "$run_dir/scenarios-holdout.md" 2>/dev/null) || holdout_count=0
     echo -e "${GREEN}  ✓${NC} Visible: $visible_count, Holdout: $holdout_count"
 
     if ! _factory_saved_spec_matches "$archived_spec" "$spec_content"; then
