@@ -7378,8 +7378,14 @@ ${obs_ctx}"
         echo -e "${CYAN}Using YAML-driven workflow runtime (embrace.yaml)${NC}"
         echo ""
 
-        local yaml_result
-        if ! yaml_result=$(run_yaml_workflow "embrace" "$prompt" "$task_group" "$original_prompt"); then
+        local yaml_result yaml_status=0
+        yaml_result=$(run_yaml_workflow "embrace" "$prompt" "$task_group" "$original_prompt") || yaml_status=$?
+        if [[ "$yaml_status" -ne 0 ]]; then
+            if [[ "$yaml_status" -eq 73 ]]; then
+                printf '%s\n' 'YAML could not record the next phase. Inspect the checkout and saved results before retrying.' >&2
+                _cleanup_embrace_exports
+                return 1
+            fi
             # run_yaml_workflow runs in a command-substitution subshell, so its
             # phase exports cannot reach this scope. It records the failed
             # phase in session.json before returning — read it from there.

@@ -789,7 +789,9 @@ run_yaml_workflow() {
         export OCTOPUS_WORKFLOW_PHASE="$phase_name"
         export OCTOPUS_COMPLETED_PHASES=$((phase_num - 1))
 
-        _yaml_record_phase_state "$phase_name" running "$((phase_num - 1))" || return 1
+        # EX_CANTCREAT means this phase never started. Embrace must keep the
+        # last completed checkpoint when reporting this failure.
+        _yaml_record_phase_state "$phase_name" running "$((phase_num - 1))" || return 73
 
         # Read previous phase output if available
         if [[ -n "$previous_output" && -f "$previous_output" ]]; then

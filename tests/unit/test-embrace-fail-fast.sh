@@ -380,10 +380,32 @@ for session_layout in separate shared; do
                 "$SESSION_FILE" >/dev/null || exit 1
         [[ -z "$PHASE_CALLS" ]] || exit 1
 
+        # A transient phase-start write failure must not mark Grasp failed.
+        RESUME_SESSION=false fail_phase='' inspect_phase_start=false
+        log() { printf '%s\n' "$*" >&2; }
+        blocked_write="$TEST_TMP_DIR/block-yaml-start-$session_layout"
+        handle_autonomy_checkpoint() {
+            if [[ "$1:$2" == grasp:completed ]]; then
+                save_session_checkpoint grasp completed "$RESULTS_DIR/grasp-synthesis.md" &&
+                    touch "$blocked_write"
+            fi
+        }
+        mktemp() {
+            if [[ "${1:-}" == "$SESSION_FILE.tmp."* && -f "$blocked_write" ]]; then
+                rm -- "$blocked_write"
+                return 1
+            fi
+            command mktemp "$@"
+        }
+        embrace_full_workflow 'Factory with an unwritable next checkpoint' > "$phase_log.err" 2>&1 && exit 1
+        [[ "$(cat "$phase_log")" == $'probe\ngrasp' && ! -e "$blocked_write" ]] &&
+            jq -e '.current_phase == "grasp" and .phase_status == "completed" and
+                .phases.grasp.status == "completed"' "$SESSION_FILE" >/dev/null &&
+            grep -Fq 'Could not record tangle as running' "$phase_log.err" || exit 1
+        rm -- "$phase_log" || exit 1
+
         # Once a configured checkpoint is lost, the next phase cannot start.
         init_session embrace 'Factory with a lost checkpoint' || exit 1
-        fail_phase='' inspect_phase_start=false
-        log() { printf '%s\n' "$*" >&2; }
         handle_autonomy_checkpoint() {
             if [[ "$1:$2" == grasp:completed ]]; then
                 mv "$SESSION_FILE" "$SESSION_FILE.saved" || return 1
