@@ -1098,13 +1098,14 @@ report_truncate_file() {
 # Serialize tail validation, size read, append, and short-write rollback on the
 # report inode. Streams record bytes on stdin (no argv length limit), checks
 # the trailing newline under the lock, and uses OS-released flock(2) via python3,
-# perl, or flock(1) (failing closed if no OS-released flock helper is available).
+# perl, or flock(1) with truncate (failing closed with exit 3 if none is usable).
 # mode: "validate" (checks writability + complete tail) or "append" (reads stdin).
-# Returns 0 on success, 2 on incomplete trailing record, 1 on lock/I/O error.
+# Returns 0 on success, 2 on incomplete trailing record, 3 on missing lock/rollback
+# helper, and 1 on lock/I/O error.
 report_locked_op() {
-    local mode="$1" path="$2" interrupted="${3:-false}"
+    local mode="$1" path="$2" short_wait="${3:-false}"
     local lock_timeout="2.0"
-    if [[ "$interrupted" == true ]]; then
+    if [[ "$short_wait" == true || -n "${REPORT_SIGNAL:-}" ]]; then
         lock_timeout="0.05"
     fi
     if command -v python3 >/dev/null 2>&1; then
@@ -1216,7 +1217,7 @@ flock($fh, LOCK_UN); close($fh); exit 0;
 ' "$mode" "$path" "$lock_timeout" 2>/dev/null
         return $?
     fi
-    if command -v flock >/dev/null 2>&1; then
+    if command -v flock >/dev/null 2>&1 && command -v truncate >/dev/null 2>&1; then
         local flock_rc=0
         (
             trap '' XFSZ 2>/dev/null || true
@@ -1229,7 +1230,10 @@ flock($fh, LOCK_UN); close($fh); exit 0;
             if [[ "$prev_size" -gt 0 ]]; then
                 [[ "$(tail -c 1 "$path" 2>/dev/null | od -An -tx1 2>/dev/null | tr -d '[:space:]')" == "0a" ]] || exit 2
             fi
-            [[ "$mode" != "validate" ]] || exit 0
+            if [[ "$mode" == "validate" ]]; then
+                truncate -s "$prev_size" "$path" 2>/dev/null || exit 3
+                exit 0
+            fi
             if ! cat >&9 2>/dev/null; then
                 report_truncate_file "$path" "$prev_size"
                 exit 1
@@ -1237,8 +1241,8 @@ flock($fh, LOCK_UN); close($fh); exit 0;
         ) 2>/dev/null || flock_rc=$?
         return "$flock_rc"
     fi
-    # Fail closed if no OS-released flock(2) helper is available.
-    return 1
+    # Fail closed if no OS-released flock(2) helper with rollback is available.
+    return 3
 }
 
 # Append one suite result. Records hold only ids, statuses, timings and paths.
@@ -1247,7 +1251,7 @@ flock($fh, LOCK_UN); close($fh); exit 0;
 # partial trailing JSON fragment in REPORT_JSONL.
 write_suite_record() {
     local test_name="$1" rc="$2" start_ms="$3" case_file="$4" last_file="$5" interrupted="${6:-false}"
-    local status duration last="null" cases="null" line="" record=""
+    local status duration last="null" cases="null" line="" record="" lock_short="$interrupted"
     if [[ "$interrupted" == true ]]; then
         status=interrupted
     elif [[ "$rc" -eq 0 ]]; then
@@ -1274,7 +1278,8 @@ write_suite_record() {
     printf -v record '{"suite_id":%s,"category":%s,"status":"%s","exit_code":%d,"duration_ms":%d,"log_path":null,"last_started_case":%s,"cases_jsonl":%s}\n' \
         "$(report_json_str "$test_name")" "$(report_json_str "$(suite_category "$test_name")")" \
         "$status" "$rc" "$duration" "$last" "$cases"
-    if ! printf '%s' "$record" | report_locked_op append "$REPORT_JSONL" "$interrupted"; then
+    [[ -z "${REPORT_SIGNAL:-}" ]] || lock_short=true
+    if ! printf '%s' "$record" | report_locked_op append "$REPORT_JSONL" "$lock_short"; then
         REPORT_WRITE_FAILED=true
         echo -e "${RED}Warning: failed to append suite record to --report-jsonl: $REPORT_JSONL${NC}" >&2
         return 1
@@ -1725,6 +1730,9 @@ if [[ -n "$REPORT_JSONL" ]]; then
     report_locked_op validate "$REPORT_JSONL" false || preflight_rc=$?
     if [[ "$preflight_rc" -eq 2 ]]; then
         echo -e "${RED}Cannot append to --report-jsonl file (incomplete trailing record): $REPORT_JSONL${NC}" >&2
+        exit 2
+    elif [[ "$preflight_rc" -eq 3 ]]; then
+        echo -e "${RED}Cannot lock --report-jsonl file (requires python3, perl, or flock with truncate): $REPORT_JSONL${NC}" >&2
         exit 2
     elif [[ "$preflight_rc" -ne 0 ]] || ! mkdir -p "$REPORT_JSONL.cases" 2>/dev/null; then
         echo -e "${RED}Cannot write --report-jsonl file: $REPORT_JSONL${NC}" >&2

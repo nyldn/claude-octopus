@@ -1272,61 +1272,72 @@ os.makedirs(no_lock_bin, exist_ok=True)
 
 excluded = {"python3", "perl", "flock"}
 for src_dir in os.environ.get("PATH", "").split(os.pathsep):
-    if not src_dir or not os.path.isdir(src_dir):
+    if not src_dir:
+        continue
+    abs_dir = os.path.abspath(src_dir)
+    if not os.path.isdir(abs_dir):
         continue
     try:
-        entries = os.listdir(src_dir)
+        entries = os.listdir(abs_dir)
     except OSError:
         continue
     for name in entries:
         if name in excluded or name.startswith("python3."):
             continue
-        src = os.path.join(src_dir, name)
+        src = os.path.join(abs_dir, name)
         if not (os.path.isfile(src) and os.access(src, os.X_OK)):
             continue
         for dst_dir in (no_py_bin, no_lock_bin):
             dst = os.path.join(dst_dir, name)
-            if not os.path.exists(dst):
+            if not os.path.lexists(dst):
                 os.symlink(src, dst)
 
-perl_path = shutil.which("perl")
-assert perl_path, "perl must exist in test environment"
-os.symlink(perl_path, os.path.join(no_py_bin, "perl"))
-
-# 1. With python3 and flock(1) absent from PATH, Perl uses OS-released flock(2) compatible with python3.
-open(lock_report, "wb").close()
-fd = os.open(lock_report, os.O_RDWR | os.O_APPEND)
-fcntl.flock(fd, fcntl.LOCK_EX)
-try:
-    env_no_py = dict(os.environ, PATH=no_py_bin)
-    proc = subprocess.run(
-        ["bash", runner, "--unit", "--report-jsonl", lock_report],
-        env=env_no_py, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10, check=False,
-    )
-    assert proc.returncode == 2, f"expected contended perl validate rc=2, got {proc.returncode}"
-finally:
-    fcntl.flock(fd, fcntl.LOCK_UN)
-    os.close(fd)
-
-# Once python3 releases flock(2), the Perl fallback appends valid JSONL cleanly.
-env_no_py = dict(os.environ, PATH=no_py_bin)
-proc = subprocess.run(
-    ["bash", runner, "--unit", "--report-jsonl", lock_report],
-    env=env_no_py, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15, check=False,
-)
-assert proc.returncode == 1, f"expected fixture suite failure rc=1 under perl lock, got {proc.returncode}"
-rows = [json.loads(line) for line in open(lock_report, encoding="utf-8") if line.strip()]
-assert len(rows) == 3, rows
-assert not os.path.exists(lock_report + ".lock"), "unexpected mkdir lock dir"
-
-# 2. Without python3, perl, or flock(1), --report-jsonl fails closed with exit 2 and no lock dir.
+# 1. Without python3, perl, or flock(1), --report-jsonl fails closed with exit 2,
+#    names the supported lock helpers, and creates no directory lock.
 env_no_lock = dict(os.environ, PATH=no_lock_bin)
 proc2 = subprocess.run(
     ["bash", runner, "--unit", "--report-jsonl", no_flock_report],
-    env=env_no_lock, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10, check=False,
+    env=env_no_lock, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, timeout=10, check=False,
 )
 assert proc2.returncode == 2, f"expected no-flock fail-closed rc=2, got {proc2.returncode}"
+for helper in ("python3", "perl", "flock"):
+    assert helper in proc2.stderr, f"missing helper {helper!r} in stderr: {proc2.stderr!r}"
 assert not os.path.exists(no_flock_report + ".lock"), "unexpected mkdir lock dir"
+
+# 2. When Perl is available (always required in CI), verify Perl flock(2) fallback
+#    interoperates with python3 locks without python3 or flock(1) on PATH.
+perl_path = shutil.which("perl")
+if os.environ.get("CI"):
+    assert perl_path, "perl must exist in CI environment"
+if perl_path:
+    perl_abs = os.path.abspath(perl_path)
+    perl_dst = os.path.join(no_py_bin, "perl")
+    if not os.path.lexists(perl_dst):
+        os.symlink(perl_abs, perl_dst)
+
+    open(lock_report, "wb").close()
+    fd = os.open(lock_report, os.O_RDWR | os.O_APPEND)
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    try:
+        env_no_py = dict(os.environ, PATH=no_py_bin)
+        proc = subprocess.run(
+            ["bash", runner, "--unit", "--report-jsonl", lock_report],
+            env=env_no_py, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10, check=False,
+        )
+        assert proc.returncode == 2, f"expected contended perl validate rc=2, got {proc.returncode}"
+    finally:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        os.close(fd)
+
+    env_no_py = dict(os.environ, PATH=no_py_bin)
+    proc = subprocess.run(
+        ["bash", runner, "--unit", "--report-jsonl", lock_report],
+        env=env_no_py, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15, check=False,
+    )
+    assert proc.returncode == 1, f"expected fixture suite failure rc=1 under perl lock, got {proc.returncode}"
+    rows = [json.loads(line) for line in open(lock_report, encoding="utf-8") if line.strip()]
+    assert len(rows) == 3, rows
+    assert not os.path.exists(lock_report + ".lock"), "unexpected mkdir lock dir"
 PY
 then
     test_pass
