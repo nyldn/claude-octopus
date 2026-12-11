@@ -252,8 +252,13 @@ if [[ "$own_pgid" == 1 ]]; then
     done
 fi
 if [[ -n "$int_file" ]]; then
-    # Atomic mutex with cleanup_interrupted_suite: whichever wins mkdir owns exit.
-    if ! mkdir "${int_file}.lock" 2>/dev/null; then
+    # In-process atomic O_CREAT|O_EXCL mutex (no external mkdir child that a
+    # group TERM could kill after creating the lock): whichever wins owns exit.
+    set -C
+    if { printf "" > "${int_file}.lock"; } 2>/dev/null; then
+        set +C
+    else
+        set +C
         : > "${int_file}.held" 2>/dev/null || true
         while :; do sleep 1; done
     fi
@@ -262,21 +267,24 @@ exit "$suite_rc"
 '
 
 # Terminate the active suite (private process group plus any setsid descendants),
-# record the interruption, and exit. Atomic mkdir ($int_file.lock) guarantees the
-# leader either holds until SIGKILL (cleanup won) or exits immediately (leader won).
+# record the interruption, and exit. Atomic noclobber lock ($int_file.lock) is
+# acquired in-process so neither leader nor cleanup can deadlock on group TERM.
 cleanup_interrupted_suite() {
     local pid="$ACTIVE_CHILD_PID" use_pgid="$ACTIVE_USE_PGID" int_file="$ACTIVE_INT_FILE"
     local test_rc=0 tries=0 use_pgid_flag=0 locked=false
     local scan_out="" own_pgid=0 extras="" tracked="" p
+    local freeze_round=0 newly_stopped stopped_pids=""
     local extra_arr=()
     IN_SUITE_WAIT=0
     ACTIVE_CHILD_PID=""
     trap '' HUP INT TERM PIPE
     if [[ -n "$int_file" ]]; then
         : > "$int_file" 2>/dev/null || true
-        if mkdir "${int_file}.lock" 2>/dev/null; then
+        set -C
+        if { printf "" > "${int_file}.lock"; } 2>/dev/null; then
             locked=true
         fi
+        set +C
     fi
     if [[ "$pid" =~ ^[1-9][0-9]*$ && "$pid" != "1" ]]; then
         [[ "$use_pgid" == true ]] && use_pgid_flag=1
@@ -306,14 +314,33 @@ cleanup_interrupted_suite() {
                 sleep 0.02
                 tries=$((tries + 1))
             done
-            # Freeze the private PGID (or non-leader descendants) before the final
-            # scan so no member can call setsid() between scan and SIGKILL; already-
-            # setsid orphans were adopted by the subreaper leader and appear in scan.
+            # Freeze the private PGID and converge SIGSTOP across any non-PGID
+            # or controlling-PTY descendants before final SIGKILL so nothing
+            # can fork a late setsid child after the last process snapshot.
             if [[ "$own_pgid" -eq 1 ]]; then
                 kill -STOP -- "-$pid" 2>/dev/null || true
             fi
-            scan_out="$(scan_suite_procs "$pid" "$use_pgid_flag" "$tracked")"
-            IFS=$'\t' read -r own_pgid extras <<< "$scan_out"
+            while [[ $freeze_round -lt 5 ]]; do
+                newly_stopped=false
+                scan_out="$(scan_suite_procs "$pid" "$use_pgid_flag" "$tracked")"
+                IFS=$'\t' read -r own_pgid extras <<< "$scan_out"
+                if [[ -n "$extras" ]]; then
+                    IFS=' ' read -r -a extra_arr <<< "$extras"
+                    for p in ${extra_arr[@]+"${extra_arr[@]}"}; do
+                        [[ "$p" == "$pid" ]] && continue
+                        if [[ " $tracked " != *" $p "* ]]; then
+                            tracked="${tracked:+$tracked }$p"
+                        fi
+                        if [[ " $stopped_pids " != *" $p "* ]]; then
+                            kill -STOP "$p" 2>/dev/null || true
+                            stopped_pids="${stopped_pids:+$stopped_pids }$p"
+                            newly_stopped=true
+                        fi
+                    done
+                fi
+                [[ "$newly_stopped" == true ]] || break
+                freeze_round=$((freeze_round + 1))
+            done
             if [[ "$own_pgid" -eq 1 ]]; then
                 kill -KILL -- "-$pid" 2>/dev/null || true
             fi
@@ -469,7 +496,11 @@ os.execvp(sys.argv[2], sys.argv[2:])
             fi
             kill_pgid_siblings "$my_pgid" "$int_file"
             if [[ -n "$int_file" ]]; then
-                if ! mkdir "${int_file}.lock" 2>/dev/null; then
+                set -C
+                if { printf "" > "${int_file}.lock"; } 2>/dev/null; then
+                    set +C
+                else
+                    set +C
                     : > "${int_file}.held" 2>/dev/null || true
                     while :; do sleep 1; done
                 fi
