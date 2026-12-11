@@ -405,6 +405,34 @@ else
     test_fail "Embrace touched prior state or reached admission after initialization failed"
 fi
 
+for layout in separate shared; do
+    test_case "Embrace stops before admission when the $layout session path is a directory"
+    if (
+        source "$PROJECT_ROOT/scripts/lib/session.sh"
+        HOME="$TEST_TMP_DIR/session-directory-$layout"
+        SESSION_FILE="$HOME/workspace/session.json"
+        [[ "$layout" != shared ]] || SESSION_FILE="$HOME/.claude-octopus/session.json"
+        CLAUDE_CODE_SESSION=directory-fixture SUPPORTS_AUTH_CLI=false
+        mkdir -p "$SESSION_FILE" || exit 1
+        printf '%s\n' 'Keep this file.' > "$SESSION_FILE/keep"
+        log() { printf '%s\n' "$*" >&2; }
+        check_config_reload() { :; }
+        init_state() { :; }
+        set_current_workflow() { :; }
+        display_workflow_cost_estimate() { touch "$HOME/admission-started"; return 1; }
+        if embrace_full_workflow 'Factory retry' > "$HOME/output" 2>&1; then
+            exit 1
+        fi
+        grep -Fq 'Could not initialize Embrace session' "$HOME/output" &&
+            [[ ! -e "$HOME/admission-started" && "$(<"$SESSION_FILE/keep")" == 'Keep this file.' ]] &&
+            [[ "$(find "$SESSION_FILE" -mindepth 1 -print)" == "$SESSION_FILE/keep" ]]
+    ); then
+        test_pass
+    else
+        test_fail "Embrace accepted a directory as its session file or changed its contents"
+    fi
+done
+
 for resume_case in unfinished stale-output completed different-task different-host different-project; do
     test_case "Embrace resume uses only a completed checkpoint for this run ($resume_case)"
     if (

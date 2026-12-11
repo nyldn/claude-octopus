@@ -480,7 +480,9 @@ init_session() {
         log ERROR "Could not render session state"
         return 1
     fi
-    if ! mv "$session_tmp" "$SESSION_FILE"; then
+    # Replace the named file. An existing directory must fail publication.
+    if ! python3 -I -c 'import os, sys; os.replace(sys.argv[1], sys.argv[2])' \
+        "$session_tmp" "$SESSION_FILE" 2>/dev/null; then
         rm -f "$session_tmp"
         log ERROR "Could not publish session state"
         return 1
