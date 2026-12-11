@@ -9,13 +9,19 @@ split_holdout_scenarios() {
     local run_dir="$2"
     local holdout_ratio="${3:-$OCTOPUS_FACTORY_HOLDOUT_RATIO}"
 
-    if [[ ! -f "$scenarios_file" ]]; then
-        log ERROR "Scenarios file not found: $scenarios_file"
+    local all_scenarios
+    if [[ $# -ge 4 ]]; then
+        # Partition the generator's output after verifying it was saved unchanged.
+        all_scenarios="$4"
+        if [[ ! -f "$scenarios_file" ]] ||
+           ! cmp -s -- "$scenarios_file" <(printf '%s\n' "$all_scenarios"); then
+            log ERROR "Saved Factory scenarios are missing or changed: $scenarios_file"
+            return 1
+        fi
+    elif [[ ! -f "$scenarios_file" ]] || ! all_scenarios=$(<"$scenarios_file"); then
+        log ERROR "Could not read Factory scenarios: $scenarios_file"
         return 1
     fi
-
-    local all_scenarios
-    all_scenarios=$(<"$scenarios_file")
 
     # Extract individual scenarios (split on "### Scenario")
     local scenario_blocks=()
@@ -257,6 +263,10 @@ After all scenarios, output:
         log ERROR "Holdout evaluation contains an invalid explicit score"
         return 1
     }
+    if [[ -n "$holdout_score" ]] && ! awk -v score="$holdout_score" 'BEGIN { exit !(score >= 0 && score <= 1) }'; then
+        log ERROR "Holdout evaluation score is outside the 0 to 1 range"
+        return 1
+    fi
 
     # Validate every declared verdict even when a numeric summary is present.
     # A summary alone cannot establish coverage of a multi-scenario holdout.
@@ -275,13 +285,13 @@ After all scenarios, output:
         }
         END {
             if (invalid) exit 1
-            if (total) printf "%.2f\n", points / total
+            if (total) printf "%.15g\n", points / total
         }') || {
         log ERROR "Holdout evaluation contains an invalid verdict"
         return 1
     }
-    # Declared verdicts must cover the holdout and agree with any summary.
-    # Allow one percentage point for the evaluator/average rounding boundary.
+    # The verdicts determine the score. Allow one percentage point of
+    # rounding in the evaluator's summary when checking it for consistency.
     if [[ -n "$verdict_score" ]]; then
         if ! _factory_validate_verdict_coverage "$holdout_file" "$eval_result"; then
             log ERROR "Holdout verdict coverage is incomplete or ambiguous"
@@ -292,21 +302,13 @@ After all scenarios, output:
             log ERROR "Holdout summary score contradicts scenario verdicts"
             return 1
         fi
-    fi
-    if [[ -z "$verdict_score" && "$holdout_count" -gt 1 ]]; then
+        holdout_score="$verdict_score"
+    elif [[ "$holdout_count" -gt 1 ]]; then
         log ERROR "Multiple holdout scenarios require one verdict per scenario"
         return 1
     fi
     if [[ -z "$holdout_score" ]]; then
-        if [[ -z "$verdict_score" ]]; then
-            log ERROR "Holdout evaluation contains no score or verdicts"
-            return 1
-        fi
-        holdout_score="$verdict_score"
-    fi
-
-    if ! awk -v score="$holdout_score" 'BEGIN { exit !(score >= 0 && score <= 1) }'; then
-        log ERROR "Holdout evaluation score is outside the 0 to 1 range"
+        log ERROR "Holdout evaluation contains no score or verdicts"
         return 1
     fi
 
@@ -447,13 +449,13 @@ factory_run() {
         return 1
     fi
     local scenario_count
-    scenario_count=$(grep -c '### Scenario' "$run_dir/scenarios-all.md") || scenario_count=0
+    scenario_count=$(printf '%s\n' "$scenarios" | grep -c '### Scenario') || scenario_count=0
     echo -e "${GREEN}  ✓${NC} Generated $scenario_count scenarios"
 
     # ── Phase 3: Split holdout ───────────────────────────────────────────
     echo ""
     echo -e "${YELLOW}[3/7]${NC} Splitting holdout scenarios (${holdout_ratio})..."
-    split_holdout_scenarios "$run_dir/scenarios-all.md" "$run_dir" "$holdout_ratio" || return $?
+    split_holdout_scenarios "$run_dir/scenarios-all.md" "$run_dir" "$holdout_ratio" "$scenarios" || return $?
     local visible_count holdout_count
     visible_count=$(grep -c '### Scenario' "$run_dir/scenarios-visible.md" 2>/dev/null) || visible_count=0
     holdout_count=$(grep -c '### Scenario' "$run_dir/scenarios-holdout.md" 2>/dev/null) || holdout_count=0

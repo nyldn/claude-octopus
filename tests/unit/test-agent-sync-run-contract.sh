@@ -76,6 +76,14 @@ case "$FIXTURE_SCENARIO" in
     truncated)
         printf '%0500d\n' 0 | tr '0' 'A'
         ;;
+    factory-capped|factory-tiny-cap|factory-quoted-banner|factory-provider-error)
+        case "$FIXTURE_SCENARIO" in
+            factory-capped|factory-tiny-cap) printf '%0500d\n' 0 | tr '0' 'A' ;;
+            factory-quoted-banner) printf '%s\n' '--- OUTPUT TRUNCATED: 500 bytes captured ---' ;;
+            factory-provider-error) [[ "$attempt" -gt 1 ]] || exit 65 ;;
+        esac
+        printf 'behavior_coverage: 1\nconstraint_adherence: 1\nquality: 1\n'
+        ;;
     usage-limit)
         { printf '%s\n' user; cat; printf '\n%s\n' "ERROR: You hit your usage limit. Try again at 10:25 PM."; } >&2
         exit 1
@@ -414,6 +422,54 @@ assert_scenario stdin-close-large 0 1 \
 assert_scenario truncated 0 1 \
     planned,starting,authenticated,running,output_received,validated,degraded \
     degraded eligible-with-warning 'Output truncated'
+
+for scenario in factory-capped factory-tiny-cap factory-quoted-banner factory-provider-error; do
+    test_case "Factory satisfaction distinguishes real truncation: $scenario"
+    if (
+        source "$PROJECT_ROOT/scripts/lib/factory-spec.sh"
+        log() { printf '%s\n' "$*" >&2; }
+        export FIXTURE_SCENARIO="$scenario"
+        export FIXTURE_ROOT="$TEST_TMP_DIR/$scenario"
+        export FIXTURE_CALLS="$FIXTURE_ROOT/provider-calls"
+        export WORKSPACE_DIR="$FIXTURE_ROOT/workspace"
+        export RESULTS_DIR="$FIXTURE_ROOT/results"
+        export OCTOPUS_RUN_ID="sync-$scenario"
+        export OCTOPUS_PERSISTENCE_AVAILABLE=true
+        case "$scenario" in
+            factory-capped) export OCTOPUS_AGENT_MAX_OUTPUT_BYTES=300 ;;
+            factory-tiny-cap) export OCTOPUS_AGENT_MAX_OUTPUT_BYTES=1 ;;
+            *) export OCTOPUS_AGENT_MAX_OUTPUT_BYTES=262144 ;;
+        esac
+        mkdir -p "$RESULTS_DIR"
+        printf '# Keep the audit log across restarts.\n' > "$FIXTURE_ROOT/spec.md"
+        status=0
+        score_satisfaction "$FIXTURE_ROOT" 0.9 1 > "$FIXTURE_ROOT/score" 2> "$FIXTURE_ROOT/scoring-log" || status=$?
+        calls=$(wc -l < "$FIXTURE_CALLS" | tr -d '[:space:]')
+        case "$scenario" in
+            factory-capped|factory-tiny-cap)
+                [[ "$status" == 1 && "$calls" == 1 && ! -s "$FIXTURE_ROOT/score" &&
+                   ! -e "$FIXTURE_ROOT/satisfaction-scores.json" ]] &&
+                    grep -Fq 'Satisfaction evaluation output was truncated' "$FIXTURE_ROOT/scoring-log" &&
+                    jq -e '.seats | length == 1 and
+                        .[0].transition == "failed" and .[0].contribution == "none" and
+                        .[0].reason == "Output truncated"' \
+                        "$WORKSPACE_DIR/runs/$OCTOPUS_RUN_ID/seats.json" >/dev/null || {
+                        printf 'Evaluator status=%s calls=%s\n' "$status" "$calls"
+                        cat "$FIXTURE_ROOT/scoring-log"
+                        exit 1
+                    }
+                ;;
+            *)
+                expected_calls=1
+                [[ "$scenario" != factory-provider-error ]] || expected_calls=2
+                [[ "$status" == 0 && "$calls" == "$expected_calls" ]] &&
+                    grep -Fxq '1|PASS' "$FIXTURE_ROOT/score" &&
+                    jq -e '.composite == 1 and .verdict == "PASS"' "$FIXTURE_ROOT/satisfaction-scores.json" >/dev/null
+                ;;
+        esac
+    ); then test_pass; else test_fail "Factory did not preserve the evaluator outcome"; fi
+done
+
 assert_scenario usage-limit 1 1 planned,starting,authenticated,running,failed failed none \
     'Exit code 1: You hit your usage limit. Try again at 10:25 PM.'
 
