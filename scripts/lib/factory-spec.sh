@@ -422,16 +422,17 @@ ${spec_content}
 
     local score_summary
     score_summary=$(jq -er '[.composite, .verdict] | join("|")' <<< "$scorecard") || return 1
-    local score_file="$output_dir/nqs-scores.json" score_tmp
-    if ! score_tmp=$(mktemp "$output_dir/.nqs-scores.XXXXXX"); then
-        log ERROR "Could not save NQS scorecard in $output_dir"
-        return 1
-    fi
-    # Publish only after the whole scorecard is written. An existing directory
-    # at the destination must fail instead of receiving the temporary file.
-    if ! printf '%s\n' "$scorecard" > "$score_tmp" ||
-       ! python3 -I -c 'import os, sys; os.replace(sys.argv[1], sys.argv[2])' "$score_tmp" "$score_file"; then
-        rm -f -- "$score_tmp"
+    local score_tmp
+    if ! (
+        # Turn the file-size signal into a write error only in this subshell.
+        trap '' XFSZ
+        score_tmp=$(mktemp "$output_dir/.nqs-scores.XXXXXX") || exit 1
+        trap 'rm -f -- "$score_tmp"' EXIT
+        printf '%s\n' "$scorecard" > "$score_tmp" || exit 1
+        # Refuse a directory at the destination instead of moving into it.
+        python3 -I -c 'import os, sys; os.replace(sys.argv[1], sys.argv[2])' \
+            "$score_tmp" "$output_dir/nqs-scores.json"
+    ); then
         log ERROR "Could not save NQS scorecard in $output_dir"
         return 1
     fi

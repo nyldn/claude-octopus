@@ -1510,12 +1510,17 @@ for scorecard_state in absent existing; do
                 | map({key: ., value: 1}) | from_entries') || return 1
             printf '{%4096s%s\n' '' "${scores#\{}"
         }
+        printf() {
+            # Limit the scorecard write only. Older Bash versions may use
+            # temporary files for the validator's here-strings.
+            if [[ "$#" == 2 && "$2" == '{"composite":'* ]]; then
+                ulimit -f 1 || return 2
+            fi
+            builtin printf "$@"
+        }
         rc=0
-        result=$(
-            trap '' XFSZ
-            ulimit -f 1 || exit 2
-            score_nlspec_quality spec.md . 2>errors
-        ) || rc=$?
+        result=$(score_nlspec_quality spec.md . 2>errors) || rc=$?
+        unset -f printf
         [[ "$rc" == 1 && -z "$result" ]] || exit 1
         grep -q 'Could not save NQS scorecard' errors || exit 1
         if [[ "$scorecard_state" == existing ]]; then
