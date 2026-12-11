@@ -15,7 +15,7 @@
         "source": "url",
         "url": "https://github.com/nyldn/claude-octopus.git"
       },
-      "description": "v11.33.5 - Factory verifies saved inputs, rejects truncated satisfaction evaluations, and scores holdouts using validated verdicts. 31 personas, 56 commands, 64 skills. Run /octo:setup.",
+      "description": "v11.33.5 - Factory verifies saved inputs, rejects truncated satisfaction evaluations, and averages validated holdout verdicts. 31 personas, 56 commands, 64 skills. Run /octo:setup.",
       "version": "11.33.5",
       "author": {
         "name": "nyldn",

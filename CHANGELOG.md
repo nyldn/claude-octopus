@@ -14,8 +14,9 @@
 - Factory stops before saving a satisfaction score when an evaluator response
   exceeds the output cap.
   ([#1613](https://github.com/nyldn/claude-octopus/pull/1613))
-- Factory averages validated holdout verdicts at scoring precision, so an
-  evaluator's rounded summary cannot change the score.
+- When the evaluator provides verdicts, Factory averages them at scoring
+  precision. A rounded summary cannot change that result. A single-scenario
+  holdout can still return only a score.
   ([#1614](https://github.com/nyldn/claude-octopus/pull/1614))
 
 These fixes address part of [#1304](https://github.com/nyldn/claude-octopus/issues/1304).

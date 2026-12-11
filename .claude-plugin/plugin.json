@@ -1,7 +1,7 @@
 {
   "name": "octo",
   "version": "11.33.5",
-  "description": "v11.33.5 \u2014 Factory verifies saved inputs, rejects truncated satisfaction evaluations, and scores holdouts using validated verdicts. Run /octo:setup.",
+  "description": "v11.33.5 \u2014 Factory verifies saved inputs, rejects truncated satisfaction evaluations, and averages validated holdout verdicts. Run /octo:setup.",
   "author": {
     "name": "nyldn",
     "url": "https://github.com/nyldn"
