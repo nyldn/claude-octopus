@@ -50,10 +50,15 @@ SHARD_INDEX=0
 SHARD_COUNT=1
 SHARD_WEIGHTS_FILE="$SCRIPT_DIR/shard-weights.tsv"
 SUITE_TIMINGS=()
-SUITE_PIDS=()
 REPORT_JSONL="${OCTO_TEST_REPORT_JSONL:-}"
 INVENTORY_JSON=false
 REPORT_SIGNAL=""
+ACTIVE_SUITE_NAME=""
+ACTIVE_REPORT_START=0
+ACTIVE_CASE_FILE=""
+ACTIVE_LAST_FILE=""
+ACTIVE_CHILD_PID=""
+IN_SUITE_WAIT=0
 # Instrumentation is per runner: a nested runner (a suite that runs this script)
 # must not append to its parent's report or case files.
 unset OCTO_TEST_REPORT_JSONL OCTO_CASE_TIMING_FILE OCTO_LAST_CASE_FILE
@@ -115,38 +120,15 @@ report_json_str() {
 
 # Record the first runner signal; later ones keep the original exit status.
 # A supervisor may close our output pipe before signalling, so stop SIGPIPE
-# from killing the runner before it writes the interruption record.
+# from killing the runner before it writes the interruption record. When a
+# suite is awaiting completion, unwind immediately so a signal arriving right
+# before `wait` cannot let `wait` block on a hung suite.
 report_signal() {
     trap '' PIPE
     [[ -n "$REPORT_SIGNAL" ]] || REPORT_SIGNAL="$1"
-}
-
-# Freeze a process and append it and every descendant to SUITE_PIDS once.
-# Freezing before listing children keeps them from forking or reparenting mid-walk.
-collect_suite_tree() {
-    local pid="$1" seen child found=false
-    kill -STOP "$pid" 2>/dev/null || return 0
-    for seen in ${SUITE_PIDS[@]+"${SUITE_PIDS[@]}"}; do
-        if [[ "$seen" == "$pid" ]]; then
-            found=true
-            break
-        fi
-    done
-    if [[ "$found" == false ]]; then
-        SUITE_PIDS+=("$pid")
+    if [[ "$IN_SUITE_WAIT" -eq 1 && -n "$ACTIVE_CHILD_PID" ]]; then
+        cleanup_interrupted_suite
     fi
-    for child in $(pgrep -P "$pid" 2>/dev/null || true); do
-        collect_suite_tree "$child"
-    done
-}
-
-# Signal every collected process and resume it so nothing stays stopped.
-signal_suite_tree() {
-    local signal="$1" pid
-    for pid in ${SUITE_PIDS[@]+"${SUITE_PIDS[@]}"}; do
-        kill "-$signal" "$pid" 2>/dev/null || true
-        kill -CONT "$pid" 2>/dev/null || true
-    done
 }
 
 # True while the process exists and has not exited (zombies count as gone).
@@ -157,15 +139,47 @@ suite_alive() {
     [[ -n "$state" && "$state" != Z* ]]
 }
 
-# True while any collected process in the suite tree is still running.
-suite_tree_alive() {
-    local pid
-    for pid in ${SUITE_PIDS[@]+"${SUITE_PIDS[@]}"}; do
-        if suite_alive "$pid"; then
-            return 0
-        fi
+# True while any non-zombie process remains in process group $1.
+suite_pgid_alive() {
+    local pgid="$1" pids="" pid state
+    kill -0 -- "-$pgid" 2>/dev/null || return 1
+    for pid in $(pgrep -g "$pgid" 2>/dev/null || true); do
+        pids="${pids:+$pids,}$pid"
     done
-    return 1
+    if [[ -n "$pids" ]]; then
+        while IFS= read -r state; do
+            state="${state#"${state%%[![:space:]]*}"}"
+            [[ -n "$state" && "$state" != Z* ]] && return 0
+        done < <(ps -o stat= -p "$pids" 2>/dev/null || true)
+        return 1
+    fi
+    suite_alive "$pgid"
+}
+
+# Terminate the active suite's private process group, record the interruption,
+# and exit. Keeping the leader unreaped until after SIGKILL prevents PGID reuse,
+# and a short grace stays inside outer supervisors' kill_grace (e.g. 0.5s).
+cleanup_interrupted_suite() {
+    local pgid="$ACTIVE_CHILD_PID" test_rc=0 tries=0
+    IN_SUITE_WAIT=0
+    ACTIVE_CHILD_PID=""
+    trap '' HUP INT TERM PIPE
+    if [[ "$pgid" =~ ^[1-9][0-9]*$ && "$pgid" != "1" ]]; then
+        kill -TERM -- "-$pgid" 2>/dev/null || true
+        while suite_pgid_alive "$pgid" && [[ $tries -lt 2 ]]; do
+            sleep 0.05
+            tries=$((tries + 1))
+        done
+        kill -KILL -- "-$pgid" 2>/dev/null || true
+        wait "$pgid" 2>/dev/null || test_rc=$?
+    fi
+    [[ "$test_rc" -ne 0 && "$test_rc" -ne 127 ]] || test_rc="$REPORT_SIGNAL"
+    if [[ -n "$REPORT_JSONL" ]]; then
+        write_suite_record "$ACTIVE_SUITE_NAME" "$test_rc" "$ACTIVE_REPORT_START" \
+            "$ACTIVE_CASE_FILE" "$ACTIVE_LAST_FILE" true
+        rm -f "$ACTIVE_LAST_FILE"
+    fi
+    exit "$REPORT_SIGNAL"
 }
 
 # Millisecond clock: monotonic via python3, else wall-clock seconds * 1000.
@@ -215,13 +229,25 @@ run_test_suite() {
 
     # Non-live suites must never launch real provider/auth probes. Besides
     # spending API quota, a CLI blocked on Keychain can stall the entire gate.
-    # Run in the background so a signal to this runner interrupts `wait` at
-    # once instead of waiting out a hung suite. The subshell restores the
-    # default SIGINT/SIGPIPE that background jobs otherwise ignore or inherit,
-    # and keeps the runner's stdin (SIGQUIT stays ignored; bash cannot reset it).
+    # Run the suite in its own process group (via monitor mode, disabled inside
+    # the subshell) so interruption contains reparented or TERM-spawned
+    # descendants without touching the caller's process group. Keeping stdin
+    # preserves piped inputs; restoring traps resets runner handlers.
+    if [[ -n "$REPORT_SIGNAL" ]]; then
+        rm -f "$case_file" "$last_file"
+        exit "$REPORT_SIGNAL"
+    fi
+    ACTIVE_SUITE_NAME="$test_name"
+    ACTIVE_REPORT_START="$report_start"
+    ACTIVE_CASE_FILE="$case_file"
+    ACTIVE_LAST_FILE="$last_file"
+    ACTIVE_CHILD_PID=""
+    IN_SUITE_WAIT=0
     local test_rc=0 child_pid
+    set -m
     (
-        trap - INT PIPE
+        set +m
+        trap - HUP INT TERM PIPE
         if [[ -n "$case_file" ]]; then
             export OCTO_CASE_TIMING_FILE="$case_file" OCTO_LAST_CASE_FILE="$last_file"
         fi
@@ -232,37 +258,18 @@ run_test_suite() {
         fi
     ) <&0 &
     child_pid=$!
-    [[ -n "$REPORT_SIGNAL" ]] || wait "$child_pid" || test_rc=$?
-    if [[ -n "$REPORT_SIGNAL" ]]; then
-        # Interrupted: freeze and collect the full suite tree before sending
-        # TERM so reparented or TERM-ignoring descendants remain tracked and
-        # escalate to KILL after the grace window, then reap the suite.
-        local tries=0 existing_pids=() pid
-        SUITE_PIDS=()
-        collect_suite_tree "$child_pid"
-        signal_suite_tree TERM
-        while suite_tree_alive && [[ $tries -lt 20 ]]; do
-            sleep 0.1
-            tries=$((tries + 1))
-        done
-        if suite_tree_alive; then
-            existing_pids=("${SUITE_PIDS[@]}")
-            for pid in "${existing_pids[@]}"; do
-                if suite_alive "$pid"; then
-                    collect_suite_tree "$pid"
-                fi
-            done
-            signal_suite_tree KILL
-        fi
-        test_rc=0
-        wait "$child_pid" 2>/dev/null || test_rc=$?
-        [[ "$test_rc" -ne 0 ]] || test_rc="$REPORT_SIGNAL"
-    fi
+    set +m
+    ACTIVE_CHILD_PID="$child_pid"
+    IN_SUITE_WAIT=1
+    [[ -z "$REPORT_SIGNAL" ]] || cleanup_interrupted_suite
+    wait "$child_pid" || test_rc=$?
+    IN_SUITE_WAIT=0
+    ACTIVE_CHILD_PID=""
     suite_end="$(date +%s)"
     suite_duration=$((suite_end - suite_start))
     SUITE_TIMINGS+=("${suite_duration}"$'\t'"${test_name}")
     if [[ -n "$REPORT_JSONL" ]]; then
-        write_suite_record "$test_name" "$test_rc" "$report_start" "$case_file" "$last_file"
+        write_suite_record "$test_name" "$test_rc" "$report_start" "$case_file" "$last_file" false
         rm -f "$last_file"
     fi
     [[ -z "$REPORT_SIGNAL" ]] || exit "$REPORT_SIGNAL"
@@ -286,9 +293,9 @@ run_test_suite() {
 
 # Append one suite result. Records hold only ids, statuses, timings and paths.
 write_suite_record() {
-    local test_name="$1" rc="$2" start_ms="$3" case_file="$4" last_file="$5"
+    local test_name="$1" rc="$2" start_ms="$3" case_file="$4" last_file="$5" interrupted="${6:-false}"
     local status duration last="null" cases="null" line=""
-    if [[ -n "$REPORT_SIGNAL" ]]; then
+    if [[ "$interrupted" == true ]]; then
         status=interrupted
     elif [[ "$rc" -eq 0 ]]; then
         status=pass

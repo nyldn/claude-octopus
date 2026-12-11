@@ -88,6 +88,13 @@ test_case "$(python3 -c 'import sys; sys.stdout.write("A\u0085B\x01\x08\x0c\x7f"
 test_pass
 test_summary
 EOF
+fixture "$XTREE" test-j-term-spawns.sh <<'EOF'
+test_case "juliet term spawns sleeper"
+trap 'sleep 30 & [ -z "${OCTO_SLEEP_PID:-}" ] || printf "%s\n" "$!" > "$OCTO_SLEEP_PID"; exit 0' TERM
+[ -z "${OCTO_SIG_READY:-}" ] || touch "$OCTO_SIG_READY"
+sleep 30 &
+wait
+EOF
 mkdir -p "$XTREE/live"
 
 # Run with no inherited instrumentation, so an outer report cannot leak in.
@@ -258,6 +265,15 @@ if clean python3 - "$XTREE/run-all-tests.sh" "$TEST_TMP_DIR" <<'PY'
 import json, os, signal, subprocess, sys, time
 runner, tmp = sys.argv[1], sys.argv[2]
 report, ready, pidfile = (os.path.join(tmp, n) for n in ("sig.jsonl", "sig.ready", "sig.pid"))
+def pid_alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        pass
+    out = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True, check=False).stdout.strip()
+    return bool(out) and not out.startswith("Z")
 env = dict(os.environ, OCTO_SIG_READY=ready, OCTO_SLEEP_PID=pidfile)
 proc = subprocess.Popen(["bash", runner, "--suite=unit/test-d-hang.sh", "--report-jsonl", report],
                         env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -280,11 +296,7 @@ assert rc == 143 and elapsed < 3, (rc, elapsed)
 assert row["status"] == "interrupted" and row["exit_code"] != 0, row
 assert row["last_started_case"] == "delta hangs", row
 deadline = time.monotonic() + 2
-while True:
-    try:
-        os.kill(sleeper, 0)
-    except ProcessLookupError:
-        break
+while pid_alive(sleeper):
     if time.monotonic() > deadline:
         os.kill(sleeper, signal.SIGKILL)
         raise AssertionError("sleeper survived the runner")
@@ -296,47 +308,125 @@ else
     test_fail "PID-only TERM did not stop and record the hung suite"
 fi
 
-test_case "TERM to the runner pid escalates to KILL for a TERM-ignoring descendant"
+test_case "TERM and process-group TERM kill TERM-ignoring and TERM-spawned descendants"
 if clean python3 - "$XTREE/run-all-tests.sh" "$TEST_TMP_DIR" <<'PY'
 import json, os, signal, subprocess, sys, time
 runner, tmp = sys.argv[1], sys.argv[2]
-report, ready, pidfile = (os.path.join(tmp, n) for n in ("ign.jsonl", "ign.ready", "ign.pid"))
-env = dict(os.environ, OCTO_SIG_READY=ready, OCTO_SLEEP_PID=pidfile)
-proc = subprocess.Popen(["bash", runner, "--suite=unit/test-h-ignore-term.sh", "--report-jsonl", report],
-                        env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                        start_new_session=True)
-try:
-    deadline = time.monotonic() + 15
-    while not os.path.exists(ready):
-        assert time.monotonic() < deadline and proc.poll() is None, "fixture never started"
+def pid_alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        pass
+    out = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True, check=False).stdout.strip()
+    return bool(out) and not out.startswith("Z")
+
+cases = [
+    ("ign-pid", "unit/test-h-ignore-term.sh", "hotel ignores term", "pid", True),
+    ("ign-pg", "unit/test-h-ignore-term.sh", "hotel ignores term", "pg", True),
+    ("spawn-pid", "unit/test-j-term-spawns.sh", "juliet term spawns sleeper", "pid", False),
+]
+for tag, suite, expected_case, mode, wait_pid_before_sig in cases:
+    report, ready, pidfile = (os.path.join(tmp, f"{tag}.{ext}") for ext in ("jsonl", "ready", "pid"))
+    env = dict(os.environ, OCTO_SIG_READY=ready, OCTO_SLEEP_PID=pidfile)
+    proc = subprocess.Popen(["bash", runner, f"--suite={suite}", "--report-jsonl", report],
+                            env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                            start_new_session=True)
+    try:
+        deadline = time.monotonic() + 15
+        while not os.path.exists(ready):
+            assert time.monotonic() < deadline and proc.poll() is None, f"{tag}: fixture never started"
+            time.sleep(0.05)
+        sleeper = int(open(pidfile).read()) if wait_pid_before_sig else None
+        sent = time.monotonic()
+        if mode == "pg":
+            os.killpg(proc.pid, signal.SIGTERM)
+        else:
+            os.kill(proc.pid, signal.SIGTERM)
+        rc = proc.wait(timeout=15)
+        elapsed = time.monotonic() - sent
+    finally:
+        if proc.poll() is None:
+            os.killpg(proc.pid, signal.SIGKILL)
+    assert rc == 143 and elapsed < 5, (tag, rc, elapsed)
+    (row,) = [json.loads(line) for line in open(report)]
+    assert row["status"] == "interrupted" and row["exit_code"] != 0, (tag, row)
+    assert row["last_started_case"] == expected_case, (tag, row)
+    if sleeper is None:
+        assert os.path.exists(pidfile), f"{tag}: TERM handler did not record spawned sleeper"
+        sleeper = int(open(pidfile).read().strip())
+    deadline = time.monotonic() + 2
+    while pid_alive(sleeper):
+        if time.monotonic() > deadline:
+            os.kill(sleeper, signal.SIGKILL)
+            raise AssertionError(f"{tag}: sleeper {sleeper} survived the runner")
         time.sleep(0.05)
-    sleeper = int(open(pidfile).read())
-    sent = time.monotonic()
-    os.kill(proc.pid, signal.SIGTERM)
-    rc = proc.wait(timeout=15)
-    elapsed = time.monotonic() - sent
-finally:
-    if proc.poll() is None:
-        os.killpg(proc.pid, signal.SIGKILL)
-assert rc == 143 and elapsed < 10, (rc, elapsed)
+PY
+then
+    test_pass
+else
+    test_fail "TERM or process-group TERM leaked a TERM-ignoring or TERM-spawned descendant"
+fi
+
+test_case "TERM delivered right before wait does not block on a hung suite"
+if clean python3 - "$XTREE/run-all-tests.sh" "$TEST_TMP_DIR" <<'PY'
+import json, os, signal, subprocess, sys, time
+runner, tmp = sys.argv[1], sys.argv[2]
+patched = os.path.join(os.path.dirname(runner), "run-all-tests-prewait.sh")
+src = open(runner, encoding="utf-8").read()
+needle = '    wait "$child_pid" || test_rc=$?\n'
+assert needle in src, "wait line not found"
+with open(patched, "w", encoding="utf-8") as handle:
+    handle.write(src.replace(needle, '    kill -TERM "$$"\n' + needle, 1))
+report = os.path.join(tmp, "prewait.jsonl")
+start = time.monotonic()
+proc = subprocess.run(
+    ["bash", patched, "--suite=unit/test-d-hang.sh", "--report-jsonl", report],
+    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10, check=False,
+)
+elapsed = time.monotonic() - start
+assert proc.returncode == 143 and elapsed < 5, (proc.returncode, elapsed)
 (row,) = [json.loads(line) for line in open(report)]
-assert row["status"] == "interrupted" and row["exit_code"] != 0, row
-assert row["last_started_case"] == "hotel ignores term", row
+assert row["suite_id"] == "unit/test-d-hang.sh" and row["status"] == "interrupted" and row["exit_code"] != 0, row
+PY
+then
+    test_pass
+else
+    test_fail "TERM delivered right before wait blocked or failed to record interruption"
+fi
+
+test_case "run-ci-step timeout records interruption even for a TERM-ignoring suite"
+ci_ign_rc=0
+ci_ign_pid="$TEST_TMP_DIR/ci-ign.pid"
+clean env "OCTO_SLEEP_PID=$ci_ign_pid" python3 "$CI_STEP" --timeout 2 --log "$TEST_TMP_DIR/ci-ign-log/step.log" -- \
+    bash "$XTREE/run-all-tests.sh" --suite=unit/test-h-ignore-term.sh \
+    --report-jsonl "$TEST_TMP_DIR/ci-ign.jsonl" >/dev/null 2>&1 || ci_ign_rc=$?
+if [[ "$ci_ign_rc" -eq 124 ]] && python3 - "$TEST_TMP_DIR/ci-ign.jsonl" "$ci_ign_pid" <<'PY'
+import json, os, signal, subprocess, sys, time
+(row,) = [json.loads(line) for line in open(sys.argv[1])]
+assert row["suite_id"] == "unit/test-h-ignore-term.sh" and row["status"] == "interrupted", row
+assert row["exit_code"] != 0 and row["last_started_case"] == "hotel ignores term", row
+assert os.path.exists(sys.argv[2]), "fixture never recorded sleeper pid"
+pid = int(open(sys.argv[2]).read().strip())
 deadline = time.monotonic() + 2
 while True:
     try:
-        os.kill(sleeper, 0)
+        os.kill(pid, 0)
     except ProcessLookupError:
         break
+    out = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True, check=False).stdout.strip()
+    if not out or out.startswith("Z"):
+        break
     if time.monotonic() > deadline:
-        os.kill(sleeper, signal.SIGKILL)
-        raise AssertionError("TERM-ignoring sleeper survived the runner")
+        os.kill(pid, signal.SIGKILL)
+        raise AssertionError("TERM-ignoring sleeper survived run-ci-step")
     time.sleep(0.05)
 PY
 then
     test_pass
 else
-    test_fail "PID-only TERM failed to kill a TERM-ignoring descendant"
+    test_fail "rc=$ci_ign_rc report: $(cat "$TEST_TMP_DIR/ci-ign.jsonl" 2>/dev/null)"
 fi
 
 test_case "run-ci-step timeout still yields an interruption record"
