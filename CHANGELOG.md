@@ -33,6 +33,9 @@ These fixes address part of [#1304](https://github.com/nyldn/claude-octopus/issu
 - Run Council command tests in parallel with shared fixtures and managed
   process cleanup.
   ([#1628](https://github.com/nyldn/claude-octopus/pull/1628))
+- Speed up advisor launch and event tests with controlled clocks and parallel
+  fixtures.
+  ([#1629](https://github.com/nyldn/claude-octopus/pull/1629))
 
 ## [11.33.5] - 2026-12-11
 
