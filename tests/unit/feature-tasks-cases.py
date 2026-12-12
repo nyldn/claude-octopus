@@ -3,6 +3,7 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, suppress
+import errno
 import importlib.util
 import json
 import os
@@ -18,18 +19,31 @@ import uuid
 
 
 PLUGIN = Path(__file__).resolve().parents[2]
+HAS_PIDFD = hasattr(os, "pidfd_open") and hasattr(signal, "pidfd_send_signal")
 stop_signal = None
+active_sessions = {}
 spec = importlib.util.spec_from_file_location("feature_tasks", PLUGIN / "scripts/helpers/feature-tasks.py")
 helper = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(helper)
 
 
+def write_stderr_unbuffered(message):
+    try:
+        os.write(sys.stderr.fileno(), message.encode("utf-8", errors="replace"))
+    except OSError:
+        pass
+
+
 def request_stop(signum, _frame):
     # The main thread can receive a signal while it holds a threading lock.
-    # Publish a flag and let the running cases check it at their next poll.
+    # Publish a flag and immediately SIGKILL active fixture leader groups so a
+    # tight supervisor grace window can never strand live or stopped sessions.
     global stop_signal
     if stop_signal is None:
         stop_signal = signum
+    for sid in tuple(active_sessions):
+        with suppress(OSError):
+            os.killpg(sid, signal.SIGKILL)
 
 
 def check_stop():
@@ -37,40 +51,115 @@ def check_stop():
         raise KeyboardInterrupt
 
 
-def kill_session(process):
-    # The real launcher uses Bash job control to create additional process
-    # groups in this session. Stop the dispatch shell before looking for them.
-    with suppress(ProcessLookupError):
-        os.killpg(process.pid, signal.SIGSTOP)
-    rows = subprocess.check_output(
-        ["/bin/ps", "-ax", "-o", "pid=", "-o", "stat="], text=True,
-    )
-    groups = {process.pid}
+def session_members(session):
+    if sys.platform.startswith("linux"):
+        try:
+            entries = os.listdir("/proc")
+        except OSError:
+            return []
+        members = []
+        for name in entries:
+            if not name.isdecimal():
+                continue
+            pid = int(name)
+            try:
+                if os.getsid(pid) != session:
+                    continue
+                with open(f"/proc/{pid}/stat", "rb") as handle:
+                    if handle.read().rsplit(b")", 1)[1].split()[0] == b"Z":
+                        continue
+                members.append(pid)
+            except (OSError, IndexError):
+                continue
+        return members
+    try:
+        rows = subprocess.check_output(
+            ["/bin/ps", "-ax", "-o", "pid=", "-o", "stat="], text=True,
+        )
+    except OSError:
+        return []
+    members = []
     for row in rows.splitlines():
-        pid_text, status = row.split()
-        pid = int(pid_text)
-        if status.startswith("Z"):
+        parts = row.split()
+        if len(parts) < 2 or not parts[0].isdecimal() or parts[1].startswith("Z"):
             continue
-        with suppress(ProcessLookupError):
-            if os.getsid(pid) == process.pid:
-                groups.add(os.getpgid(pid))
-    for group in groups:
-        with suppress(ProcessLookupError):
-            os.killpg(group, signal.SIGKILL)
+        pid = int(parts[0])
+        try:
+            if os.getsid(pid) == session:
+                members.append(pid)
+        except OSError:
+            continue
+    return members
+
+
+def kill_pid_in_session(pid, session):
+    pidfd = None
+    if HAS_PIDFD:
+        try:
+            pidfd = os.pidfd_open(pid)
+        except ProcessLookupError:
+            return False
+        except OSError as err:
+            if err.errno != errno.ENOSYS:
+                # Never downgrade EMFILE/ENFILE to numeric kill or killpg.
+                try:
+                    return os.getsid(pid) == session
+                except OSError:
+                    return False
+            pidfd = None
+    try:
+        try:
+            if os.getsid(pid) != session:
+                return False
+        except OSError:
+            return False
+        try:
+            if pidfd is not None:
+                signal.pidfd_send_signal(pidfd, signal.SIGKILL)
+            else:
+                os.kill(pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            return False
+        return True
+    finally:
+        if pidfd is not None:
+            os.close(pidfd)
+
+
+def kill_session(process):
+    # SIGKILL the leader group first (never SIGSTOP) so an external supervisor
+    # kill can never strand stopped processes, then kill remaining session
+    # members created by Bash job control until none remain.
+    session = process.pid
+    deadline = time.monotonic() + 3.0
+    while True:
+        with suppress(OSError):
+            os.killpg(session, signal.SIGKILL)
+        found = False
+        for pid in session_members(session):
+            if kill_pid_in_session(pid, session):
+                found = True
+        if not found or time.monotonic() >= deadline:
+            break
+        time.sleep(0.01)
+    with suppress(OSError):
+        os.killpg(session, signal.SIGKILL)
 
 
 @contextmanager
 def fixture_process(args, **kwargs):
     check_stop()
     with subprocess.Popen(args, start_new_session=True, **kwargs) as process:
+        active_sessions[process.pid] = True
         try:
+            if stop_signal is not None:
+                raise KeyboardInterrupt
             yield process
         except BaseException:
-            if args[0] == "/bin/bash":
-                kill_session(process)
-            elif process.poll() is None:
-                process.kill()
+            kill_session(process)
             raise
+        finally:
+            active_sessions.pop(process.pid, None)
 
 
 def run_process(args, *, input=None, timeout=None, capture_output=False, check=False, **kwargs):
@@ -429,7 +518,8 @@ class TaskCases(unittest.TestCase):
         try:
             return super().run(result)
         except KeyboardInterrupt:
-            self.doCleanups()
+            if not self.doCleanups():
+                write_stderr_unbuffered(f"Cleanup failed during interrupt for {self.id()}\n")
             raise
 
     def git(self, *args):
@@ -1252,8 +1342,10 @@ FR-001: Export in a user-selected format.
         self.assertEqual(json.loads(completions[0].read_text())["tasks"], [])
 
 
-# Keep real-time concurrency and cancellation cases away from pool contention.
+# Keep real-time concurrency, cancellation, and process-global mutation cases
+# away from pool contention.
 SERIAL_TESTS = (
+    "test_scan_bounds_and_contract_tampering",
     "test_actual_generic_parallel_uses_the_same_six_task_validator",
     "test_actual_tangle_dispatches_six_workers_with_stable_result_ids",
     "test_six_worker_rendezvous_rejects_four_worker_waves",
@@ -1266,7 +1358,7 @@ SERIAL_TESTS = (
 def run_case(case):
     if stop_signal is not None:
         return None
-    print(f"Running {case.id()}", file=sys.stderr, flush=True)
+    write_stderr_unbuffered(f"Running {case.id()}\n")
     result = unittest.TestResult()
     try:
         case.run(result)
@@ -1313,6 +1405,8 @@ def run_parallel(result):
     finally:
         TaskCases.doClassCleanups()
         for error in TaskCases.tearDown_exceptions:
+            if stop_signal is not None:
+                write_stderr_unbuffered(f"Class cleanup failed during interrupt: {error[1]}\n")
             result.addError(unittest.FunctionTestCase(TaskCases.doClassCleanups), error)
 
 

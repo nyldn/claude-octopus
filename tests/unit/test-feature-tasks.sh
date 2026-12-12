@@ -46,7 +46,10 @@ trap 'forward_interrupt HUP 129' HUP
 if [[ -n "$pending_signal" ]]; then
     forward_interrupt "$pending_signal" "$pending_status"
 fi
-if wait "$child_pid"; then
+child_rc=0
+wait "$child_pid" || child_rc=$?
+child_pid=""
+if [[ "$child_rc" -eq 0 ]]; then
     test_pass
 else
     test_fail "task helper behavioral fixture failed"
