@@ -220,7 +220,7 @@ for line in open(sys.argv[1], encoding="utf-8"):
         for c in open(r["cases_jsonl"], encoding="utf-8"):
             c = json.loads(c)
             # Case names may embed the suite's own temp path; compare the contract.
-            name = re.sub(r"[^\s(]*/octopus-tests(?:-\d+)?", "<TMP>", c["case_name"])
+            name = re.sub(r"[^\s(]*/(?:octopus-tests(?:-\d+)?|octo-test\.[^\s/)]+)", "<TMP>", c["case_name"])
             out.append(f'{r["suite_id"]}\t{name}\t{c["status"]}')
 print("\n".join(sorted(out)))
 PY
