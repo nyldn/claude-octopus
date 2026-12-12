@@ -96,14 +96,18 @@ def watch_session(control, result, root, session):
             # A closed pipe or terminal must not prevent session cleanup.
             break
     interrupted = os.read(control, 1) != b"0"
-    stop_session(session)
     tails = []
-    if interrupted:
-        for log in sorted(logs.glob("worker-*.log")):
-            with log.open("rb") as stream:
-                stream.seek(max(0, log.stat().st_size - 4096))
-                tails.append(b"\nInterrupted " + os.fsencode(log.name) + b" tail:\n" + stream.read())
-    shutil.rmtree(root)
+    try:
+        stop_session(session)
+        if interrupted:
+            for log in sorted(logs.glob("worker-*.log")):
+                with log.open("rb") as stream:
+                    stream.seek(max(0, log.stat().st_size - 4096))
+                    tails.append(b"\nInterrupted " + os.fsencode(log.name) + b" tail:\n" + stream.read())
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+        if os.path.exists(root):
+            raise RuntimeError(f"could not remove {root}")
     try:
         for tail in tails:
             os.write(2, tail)
@@ -122,9 +126,13 @@ def launch_fixture(control, result):
         signal.signal(signum, signal.SIG_DFL)
 
     base = Path(tempfile.gettempdir()).resolve()
-    # This host can have a Git repository rooted at /tmp.
-    if sys.platform.startswith("linux") and Path("/tmp") in (base, *base.parents):
-        base = Path("/var/tmp").resolve()
+    # Avoid stray host Git repositories above the temp dir (e.g. /tmp/.git) while
+    # preserving any usable caller-configured TMPDIR outside a Git worktree.
+    in_git_tree = any((ancestor / ".git").exists() for ancestor in (base, *base.parents))
+    if sys.platform.startswith("linux") and in_git_tree:
+        fallback = Path("/var/tmp").resolve()
+        if fallback.is_dir() and os.access(fallback, os.W_OK | os.X_OK):
+            base = fallback
 
     root = tempfile.mkdtemp(prefix="octopus-advisor-events.", dir=base)
     session = os.getpid()
@@ -201,6 +209,14 @@ def main():
             os.waitpid(fixture, 0)
         except ChildProcessError:
             pass
+        if cleaned != b"0":
+            try:
+                os.write(
+                    sys.stderr.fileno(),
+                    b"advisor and event fixture watchdog did not complete teardown\n",
+                )
+            except OSError:
+                pass
         return 128 + interrupted
     if cleaned != b"0":
         raise RuntimeError("advisor and event fixture watchdog did not complete teardown")

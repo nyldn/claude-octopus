@@ -458,6 +458,7 @@ SH
     # Allow scheduler delay while the recorded deadlines still have to match.
     if [[ "$rc" -ne 0 && -z "$count" && "$elapsed" -le 8 && "$late_count" -eq 2 &&
           "$(wc -l < "$out/deadlines" | tr -d ' ')" == 2 && "$(sort -u "$out/deadlines" | wc -l | tr -d ' ')" == 1 &&
+          "$(awk -v s="$started" '$1 >= s + 2 && $1 <= s + 4' "$out/deadlines" | wc -l | tr -d ' ')" == 2 &&
           ! -e "$out/t-agy.md" && ! -e "$out/t-codex.md" ]]; then
         test_pass
     else

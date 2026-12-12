@@ -155,6 +155,7 @@ test_concurrent_emit_no_clobber() {
         printf '%s\n' "$seed" >> "$OCTO_EVENT_LOG"
     done
     (
+        trap ': > "$FIXTURE/holder-done"' EXIT
         # Called by _octo_event_trim after acquiring the real lock.
         # shellcheck disable=SC2329
         tail() {
@@ -174,6 +175,12 @@ test_concurrent_emit_no_clobber() {
         sleep() {
             if [[ "${FUNCNAME[1]:-}" == _octo_event_lock ]]; then
                 : > "$FIXTURE/lock-retry"
+                local wait_i
+                for ((wait_i = 0; wait_i < 200; wait_i++)); do
+                    [[ ! -e "$FIXTURE/holder-done" ]] || return 0
+                    command sleep 0.02
+                done
+                return 0
             fi
             command sleep "$@"
         }
@@ -345,11 +352,20 @@ test_provider_selected_event_wired() {
         && test_pass || test_fail "spawn.sh missing provider.selected emit"
 }
 
-# The real provider check can overlap the stale-lock retries. Its state and
-# output live outside FIXTURE, which must initially be empty for the first case.
+# The real provider check can overlap the stale-lock retries. Isolate PATH,
+# HOME, credentials, and live probes so check-providers.sh stays hermetic.
 provider_log="$TEST_TMP_DIR/providers.jsonl"
-mkdir -p "$TEST_TMP_DIR/provider-home"
-HOME="$TEST_TMP_DIR/provider-home" OCTO_EVENT_LOG="$provider_log" \
+mkdir -p "$TEST_TMP_DIR/provider-home" "$TEST_TMP_DIR/provider-bin"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$TEST_TMP_DIR/provider-bin/claude-agent"
+chmod +x "$TEST_TMP_DIR/provider-bin/claude-agent"
+env -i \
+    "PATH=$TEST_TMP_DIR/provider-bin:/usr/bin:/bin" \
+    "HOME=$TEST_TMP_DIR/provider-home" \
+    "TMPDIR=$TEST_TMP_DIR" \
+    "OCTO_EVENT_LOG=$provider_log" \
+    "OCTO_ALLOWED_PROVIDERS=claude-sdk" \
+    "OCTOPUS_PREFLIGHT_PROBE=0" \
+    "OCTOPUS_SKIP_PROVIDER_PROBES=true" \
     bash "$PROJECT_ROOT/scripts/helpers/check-providers.sh" > "$TEST_TMP_DIR/worker-provider.log" 2>&1 &
 provider_check_pid=$!
 
