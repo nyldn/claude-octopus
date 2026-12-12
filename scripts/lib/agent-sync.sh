@@ -1564,8 +1564,10 @@ ${enhanced_prompt}"
     fi
 
     # v8.18.0: Inject earned skills context (STABLE — changes rarely within a project)
-    local earned_skills_ctx
-    earned_skills_ctx=$(load_earned_skills 2>/dev/null)
+    local earned_skills_ctx=""
+    if [[ "$role" != advisor ]]; then
+        earned_skills_ctx=$(load_earned_skills 2>/dev/null)
+    fi
     if [[ -n "$earned_skills_ctx" ]]; then
         if [[ ${#earned_skills_ctx} -gt 1500 ]]; then
             earned_skills_ctx="${earned_skills_ctx:0:1500}..."
@@ -1582,8 +1584,10 @@ ${earned_skills_ctx}"
     # ── VARIABLE SUFFIX ───────────────────────────────────────────────────────
 
     # v8.18.0: Inject per-provider history context (VARIABLE — changes each run)
-    local provider_ctx
-    provider_ctx=$(build_provider_context "$agent_type")
+    local provider_ctx=""
+    if [[ "$role" != advisor ]]; then
+        provider_ctx=$(build_provider_context "$agent_type")
+    fi
     if [[ -n "$provider_ctx" ]]; then
         # v8.41.0: Wrap file-sourced provider history in anti-injection nonce
         provider_ctx=$(sanitize_external_content "$provider_ctx" "provider-history")

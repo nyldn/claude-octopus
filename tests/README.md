@@ -45,6 +45,17 @@ The main runner also supports `--fail-fast`, repeatable `--suite=PATH` and
 `--exclude=PATH`, and deterministic `--shard-index=N --shard-count=N` flags. Run
 `./tests/run-all-tests.sh --help` for the current interface.
 
+Opt-in `--jobs=N` (or `OCTO_TEST_JOBS`) runs up to N suites at once; the default
+stays serial. Each parallel suite gets a private `TMPDIR`, `TEST_TMP_DIR`,
+`HOME` and XDG roots, and its output is printed whole when it finishes. Suites
+listed in `tests/serial-only-suites.txt`, and every `live/` suite, never
+overlap another suite. `--suite-timeout=SECS` stops a suite and its process
+tree after SECS seconds and records it as `timeout`.
+
+Suites that need their own fixture environment can source
+`tests/helpers/fixture-isolation.sh` and call `fixture_isolate` for a private
+`HOME`, XDG roots, mock `PATH`, workspace, logs and reports.
+
 ## Adding a test
 
 Place `test-*.sh` directly in `tests/smoke/`, `tests/unit/`, or

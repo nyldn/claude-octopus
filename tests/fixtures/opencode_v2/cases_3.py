@@ -4,6 +4,7 @@ import json
 import os
 import signal
 import time
+from concurrent.futures import ThreadPoolExecutor
 from itertools import product
 from pathlib import Path
 import shlex
@@ -291,41 +292,55 @@ provider_smoke_test() { :; }
 WORKSPACE_DIR="$HOME"; PREFLIGHT_CACHE_FILE="$HOME/preflight-cache"
 preflight_check true opencode
 '''
-            for relative_path, storage, roster, connected in product(
-                    (False, True), ("sqlite", "environment", "known-environment"), ("", "opencode"), (False, True)):
-                self.env["PATH"] = (f"../trusted/bin:{self.bin}" if relative_path else str(self.bin))
-                self.env.pop("OPENAI_API_KEY", None)
-                self.env.pop("OPENROUTER_API_KEY", None)
-                database = self.data / "opencode.db"
+            rows = list(product((False, True), ("sqlite", "environment", "known-environment"),
+                                ("", "opencode"), (False, True)))
+
+            def run_row(row):
+                index, (relative_path, storage, roster, connected) = row
+                base = self.base / f"admission-{index}"
+                home = base / "home"
+                data = base / "data" / "opencode"
+                marker = base / "called"
+                home.mkdir(parents=True)
+                data.mkdir(parents=True)
+                env = dict(self.env, HOME=str(home), TMPDIR=str(base), XDG_DATA_HOME=str(data.parent),
+                           PROBE_MARKER=str(marker), OCTOPUS_COUNCIL_DEFAULT_PROVIDERS=roster)
+                if relative_path:
+                    env["PATH"] = f"../trusted/bin:{self.fixture_path}"
                 if storage == "sqlite":
-                    database.touch()
+                    (data / "opencode.db").touch()
                 else:
-                    database.unlink(missing_ok=True)
-                    self.env["OPENROUTER_API_KEY" if storage == "known-environment" else "OPENAI_API_KEY"] = "fixture"
-                with self.subTest(relative_path=relative_path, storage=storage, roster=roster, connected=connected):
-                    self.marker.unlink(missing_ok=True)
-                    cache = Path(self.env["HOME"]) / "preflight-cache"
-                    cache.unlink(missing_ok=True)
-                    self.env["OCTOPUS_COUNCIL_DEFAULT_PROVIDERS"] = roster
-                    self.env["AUTH_JSON"] = json.dumps([
-                        {"id": "openai", "connections": [{"type": "credential" if storage == "sqlite" else "environment"}]}
-                    ] if connected else [])
-                    admission = (script.replace('preflight_check true opencode',
-                                                'preflight_check true "" dispatch') if roster else script)
-                    result = self.shell(admission)
-                    self.assertEqual(result.returncode == 0, connected, result.stdout + result.stderr)
-                    if connected:
-                        self.assertFalse(cache.exists(), "selected admission populated the broad cache")
-                    if not connected and roster:
-                        self.assertIn("health-failed", result.stdout)
-                        self.assertIn("opencode auth login", result.stdout)
-                        self.assertNotIn("run an explicit live readiness check", result.stdout)
-                    self.assertTrue(self.marker.exists(), "admission never checked login")
-                    self.env["OCTOPUS_SKIP_PROVIDER_PROBES"] = "true"
-                    self.marker.unlink(missing_ok=True)
-                    self.assertNotEqual(self.shell(admission).returncode, 0)
-                    self.assertFalse(self.marker.exists())
-                self.env["OCTOPUS_SKIP_PROVIDER_PROBES"] = "false"
+                    env["OPENROUTER_API_KEY" if storage == "known-environment" else "OPENAI_API_KEY"] = "fixture"
+                env["AUTH_JSON"] = json.dumps([
+                    {"id": "openai", "connections": [{"type": "credential" if storage == "sqlite" else "environment"}]}
+                ] if connected else [])
+                admission = (script.replace('preflight_check true opencode',
+                                            'preflight_check true "" dispatch') if roster else script)
+                result = self.shell(admission, env=env)
+                cached = (home / "preflight-cache").exists()
+                probed = marker.exists()
+                marker.unlink(missing_ok=True)
+                env["OCTOPUS_SKIP_PROVIDER_PROBES"] = "true"
+                skipped = self.shell(admission, env=env)
+                return result, cached, probed, skipped, marker.exists()
+
+            # The live and skip attempts for one row share its state. Other
+            # rows have their own HOME, data, scratch space and probe marker.
+            with ThreadPoolExecutor(max_workers=2) as executor:
+                for row, outcome in zip(rows, executor.map(run_row, enumerate(rows))):
+                    relative_path, storage, roster, connected = row
+                    result, cached, probed, skipped, skip_probed = outcome
+                    with self.subTest(relative_path=relative_path, storage=storage, roster=roster, connected=connected):
+                        self.assertEqual(result.returncode == 0, connected, result.stdout + result.stderr)
+                        if connected:
+                            self.assertFalse(cached, "selected admission populated the broad cache")
+                        if not connected and roster:
+                            self.assertIn("health-failed", result.stdout)
+                            self.assertIn("opencode auth login", result.stdout)
+                            self.assertNotIn("run an explicit live readiness check", result.stdout)
+                        self.assertTrue(probed, "admission never checked login")
+                        self.assertNotEqual(skipped.returncode, 0)
+                        self.assertFalse(skip_probed)
 
     def test_automatic_research_admission_confirms_unpinned_opencode(self):
             """Only an actual automatic research dispatch can confirm an unpinned seat."""

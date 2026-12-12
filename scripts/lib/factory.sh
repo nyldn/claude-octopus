@@ -176,12 +176,19 @@ run_holdout_tests() {
     fi
 
     local holdout_content
-    # Preserve trailing newlines so the saved scenarios can be compared byte for byte.
-    if ! holdout_content=$(cat -- "$holdout_file" && printf '.'); then
+    if [[ $# -ge 2 ]]; then
+        holdout_content="$2"
+        if ! cmp -s -- "$holdout_file" <(printf '%s' "$holdout_content"); then
+            log ERROR "Factory holdout scenarios changed before evaluation: $holdout_file"
+            return 1
+        fi
+    elif holdout_content=$(cat -- "$holdout_file" && printf '.'); then
+        # Preserve trailing newlines for the later byte-for-byte check.
+        holdout_content=${holdout_content%.}
+    else
         log ERROR "Could not read the saved Factory holdout scenarios: $holdout_file"
         return 1
     fi
-    holdout_content=${holdout_content%.}
 
     # Check the structure. Scenario bodies may quote the empty-set diagnostic.
     local holdout_count
@@ -476,6 +483,14 @@ factory_run() {
     holdout_count=$(grep -c '### Scenario' "$run_dir/scenarios-holdout.md" 2>/dev/null) || holdout_count=0
     echo -e "${GREEN}  ✓${NC} Visible: $visible_count, Holdout: $holdout_count"
 
+    # Retain the original split for evaluations after implementation and remediation.
+    local holdout_snapshot
+    if ! holdout_snapshot=$(cat -- "$run_dir/scenarios-holdout.md" && printf '.'); then
+        log ERROR "Could not read the original Factory holdout split in $run_dir"
+        return 1
+    fi
+    holdout_snapshot=${holdout_snapshot%.}
+
     if ! _factory_saved_spec_matches "$archived_spec" "$spec_content"; then
         log ERROR "Factory has a missing or changed saved specification in $run_dir before starting implementation"
         return 1
@@ -524,7 +539,7 @@ Implement the specification above. Ensure all visible test scenarios pass."
     echo ""
     echo -e "${YELLOW}[5/7]${NC} Running holdout tests (blind evaluation)..."
     local holdout_score
-    holdout_score=$(run_holdout_tests "$run_dir") || {
+    holdout_score=$(run_holdout_tests "$run_dir" "$holdout_snapshot") || {
         local holdout_status=$?
         unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
         return "$holdout_status"
@@ -606,7 +621,7 @@ Focus on fixing the failing scenarios. Do NOT restart from scratch — improve t
         }
 
         # Re-evaluate
-        holdout_score=$(run_holdout_tests "$run_dir") || {
+        holdout_score=$(run_holdout_tests "$run_dir" "$holdout_snapshot") || {
             local holdout_status=$?
             unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
             return "$holdout_status"

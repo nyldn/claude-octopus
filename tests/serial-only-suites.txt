@@ -1,0 +1,11 @@
+# Suites that never overlap another suite under --jobs=N (N > 1).
+# One tests/-relative path per line. A stale entry fails the parallel run.
+#
+# Add a suite here when it depends on shared host state (the real HOME, fixed
+# ports or paths, process-table scans, wall-clock or signal timing bounds).
+# Serial-only and live/ suites keep the caller's HOME and XDG roots; they still
+# get a private TMPDIR and TEST_TMP_DIR. Parallel suites also get private HOME
+# and XDG_{CONFIG,CACHE,STATE}_HOME roots.
+unit/test-runner-instrumentation.sh
+unit/test-runner-parallel.sh
+unit/test-runner-sharding.sh
