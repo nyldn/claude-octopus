@@ -71,7 +71,7 @@ if [[ "${1:-}" == --fixture-child ]]; then
     # dispositions (SIG_DFL on INT/QUIT/TERM/HUP/PIPE) instead of Bash `&`,
     # avoiding inherited SIG_IGN dispositions while staying inside supervise.py's
     # session for atomic teardown.
-    python3 -I - "$BASH" "$SCRIPT_DIR/${BASH_SOURCE[0]##*/}" "$suite_tmp_dir" <<'PY_GROUPS'
+    python3 -I -S - "$BASH" "$SCRIPT_DIR/${BASH_SOURCE[0]##*/}" "$suite_tmp_dir" <<'PY_GROUPS'
 import os
 import signal
 import subprocess
@@ -105,6 +105,7 @@ env = dict(os.environ, _SPAWN_RECORD_PROGRESS="1")
 procs = {}
 logs = {}
 seen = {name: 0 for name, _ in groups}
+seen_fails = {name: 0 for name, _ in groups}
 statuses = {}
 
 try:
@@ -123,15 +124,23 @@ try:
     def emit_progress():
         for name, _ in groups:
             cases_path = os.path.join(tmp_dir, f"{name}.cases")
-            if not os.path.isfile(cases_path):
-                continue
-            try:
-                lines = open(cases_path, encoding="utf-8", errors="replace").read().splitlines()
-            except OSError:
-                continue
-            while seen[name] < len(lines):
-                safe_stderr(f"[{name}] ▶ {lines[seen[name]]}\n")
-                seen[name] += 1
+            if os.path.isfile(cases_path):
+                try:
+                    lines = open(cases_path, encoding="utf-8", errors="replace").read().splitlines()
+                except OSError:
+                    lines = []
+                while seen[name] < len(lines):
+                    safe_stderr(f"[{name}] ▶ {lines[seen[name]]}\n")
+                    seen[name] += 1
+            fail_stream_path = os.path.join(tmp_dir, f"{name}.fail_stream")
+            if os.path.isfile(fail_stream_path):
+                try:
+                    fail_lines = open(fail_stream_path, encoding="utf-8", errors="replace").read().splitlines()
+                except OSError:
+                    fail_lines = []
+                while seen_fails[name] < len(fail_lines):
+                    safe_stderr(f"[{name}] ✗ FAIL: {fail_lines[seen_fails[name]]}\n")
+                    seen_fails[name] += 1
 
     def emit_diagnostics(name, rc):
         log_path = os.path.join(tmp_dir, f"{name}.log")
@@ -207,11 +216,12 @@ PY_GROUPS
     done
     [[ "$group_failed" -eq 0 ]] || exit 1
 
-    # Run the short execution deadline on its own so the provider can start
-    # even on busy hosts.
+    # Run Tangle spawn-retry handoff and the short execution deadline on their
+    # own after the parallel groups so busy macOS runners do not contend on
+    # nested spawn_agent_capture_pid registration or short deadlines.
     deadline_status=0
     "$BASH" "$SCRIPT_DIR/${BASH_SOURCE[0]##*/}" \
-        --fixture-group "$suite_tmp_dir" deadline run_deadline_case || deadline_status=$?
+        --fixture-group "$suite_tmp_dir" deadline run_tangle_retry_cases run_deadline_case || deadline_status=$?
     if [[ "$deadline_status" -ne 0 ]]; then
         printf 'Fixture group deadline exited with status %s\n' "$deadline_status" >&2
         exit 1
@@ -623,6 +633,14 @@ run_tangle_spawn_retry_fixture() (
     local tangle_debug_log="$TEST_TMP_DIR/$task.debug.log"
     : > "$tangle_debug_log"
     log() { printf '%s\n' "$*" >> "$tangle_debug_log"; }
+    eval "$(declare -f spawn_agent | sed '1s/^spawn_agent/octo_diag_spawn_agent/')"
+    spawn_agent() {
+        local _diag_trap
+        printf -v _diag_trap 'printf "WRAPPER_EXIT rc=%%s flags=%%s\\n" "$?" "$-" >> %q' "$tangle_debug_log"
+        # shellcheck disable=SC2064
+        trap "$_diag_trap" EXIT
+        octo_diag_spawn_agent "$@"
+    }
 
     local tangle_rc=0
     tangle_spawn_subtask codex "Implement the fixture" "$task" reviewer "Subtask" 0 || tangle_rc=$?
@@ -877,15 +895,6 @@ run_launch_cases() {
     else
         test_fail "an unrecorded health failure authorized another launch"
     fi
-
-    for tmux_mode in false true; do
-        test_case "Tangle retries a refused spawn with a new contract seat (tmux=$tmux_mode)"
-        if run_tangle_spawn_retry_fixture "$tmux_mode"; then
-            test_pass
-        else
-            test_fail "Tangle lost the worker PID, logical task ID, or distinct contract records"
-        fi
-    done
 
     for refusal in circuit quota; do
         test_case "Tangle stops when recording a $refusal refusal fails"
@@ -1964,6 +1973,18 @@ run_quota_recovery_case() {
     rm -f "$(octo_quota_dead_file)" "$(octo_quota_dead_meta_file)"
 }
 
+run_tangle_retry_cases() {
+    PID_FILE="$WORKSPACE_DIR/pids"
+    for tmux_mode in false true; do
+        test_case "Tangle retries a refused spawn with a new contract seat (tmux=$tmux_mode)"
+        if run_tangle_spawn_retry_fixture "$tmux_mode"; then
+            test_pass
+        else
+            test_fail "Tangle lost the worker PID, logical task ID, or distinct contract records"
+        fi
+    done
+}
+
 run_deadline_case() {
     test_case "a provider that outlives its deadline still reports a timeout"
     export FAKE_HANG_STARTED="$TEST_TMP_DIR/hang.started"
@@ -1982,7 +2003,9 @@ run_deadline_case() {
 }
 
 eval "$(declare -f test_case | sed '1s/test_case/octo_real_test_case/')"
+eval "$(declare -f test_fail | sed '1s/test_fail/octo_real_test_fail/')"
 export -fn test_case
+export -fn test_fail
 
 run_fixture_group() {
     local fixture_group="$1" fixture_section
@@ -1992,6 +2015,11 @@ run_fixture_group() {
         test_case() {
             printf '%s\n' "$1" >> "$suite_tmp_dir/$fixture_group.cases"
             octo_real_test_case "$@"
+        }
+        # shellcheck disable=SC2329
+        test_fail() {
+            printf '%s: %s\n' "${TEST_CASE_NAME:-unknown}" "${1:-failed}" >> "$suite_tmp_dir/$fixture_group.fail_stream"
+            octo_real_test_fail "$@"
         }
     fi
     setup_fixture_group "$fixture_group"

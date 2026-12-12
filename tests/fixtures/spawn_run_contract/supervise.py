@@ -59,7 +59,10 @@ def stop_session(session):
                 if os.getsid(pid) == session:
                     os.kill(pid, signal.SIGKILL)
                     found = True
-            except (ProcessLookupError, PermissionError):
+            except ProcessLookupError:
+                # The member exited during the scan. Rescan for children it forked.
+                found = True
+            except PermissionError:
                 continue
         if not found:
             return
