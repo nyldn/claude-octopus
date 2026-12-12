@@ -364,6 +364,7 @@ _octo_build_provider_env_impl() {
                     OCTOPUS_AGY_NO_PTY_FALLBACK \
                     OCTOPUS_AGY_NO_RETRY \
                     OCTOPUS_AGY_SANDBOX \
+                    OCTOPUS_AGY_RESEARCH_ONLY \
                     OCTOPUS_AGY_INCLUDE_DIRS \
                     OCTOPUS_AGY_FALLBACK_MODELS \
                     _OCTOPUS_AGY_MODEL_USED_FILE; do

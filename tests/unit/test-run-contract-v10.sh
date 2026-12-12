@@ -534,7 +534,7 @@ attempt=$((attempt + 1))
 printf '%s\n' "$attempt" >> "$FIXTURE_CALLS"
 case "$FIXTURE_SCENARIO" in
     success|cheaper-native|cheaper-qualified|kimi-success|council-global-budget|council-default-budget) printf '%s\n' 'Substantive provider result.' ;;
-    exact-seat|contract-marker-input|earned-skills)
+    exact-seat|contract-marker-input|earned-skills|advisor-context)
         cat > "$FIXTURE_ROOT/received-prompt"
         printf '%s\n' 'Substantive provider result.'
         ;;
@@ -608,9 +608,15 @@ classify_task() { printf '%s\n' standard; }
 get_role_for_context() { printf '%s\n' reviewer; }
 apply_persona() { printf '%s\n' "$2"; }
 load_earned_skills() {
-    [[ "${FIXTURE_SCENARIO:-}" != earned-skills ]] || printf '%s\n' 'Saved project skill fixture.'
+    case "${FIXTURE_SCENARIO:-}" in
+        earned-skills|advisor-context) printf '%s\n' 'Saved project skill fixture.' ;;
+    esac
 }
-build_provider_context() { :; }
+build_provider_context() {
+    case "${FIXTURE_SCENARIO:-}" in
+        earned-skills|advisor-context) printf '%s\n' 'Saved provider history fixture.' ;;
+    esac
+}
 enforce_context_budget() { printf '%s\n' "$1"; }
 octo_prompt_byte_length() { LC_ALL=C printf '%s' "$1" | wc -c | tr -d '[:space:]'; }
 octo_dispatch_command_model() {
@@ -706,6 +712,8 @@ run_fixture() {
     if [[ "$scenario" == exact-seat ]]; then
         role="implementation-verifier"
         phase="review"
+    elif [[ "$scenario" == advisor-context ]]; then
+        role="advisor"
     fi
     export FIXTURE_SCENARIO="$scenario"
     export FIXTURE_ROOT="$TEST_TMP_DIR/$scenario"
@@ -795,10 +803,19 @@ run_fixture earned-skills codex spawn
 earned_prompt="$(cat "$FIXTURE_ROOT/received-prompt")"
 earned_nonce="$(sed -n 's/^<!-- BEGIN-UNTRUSTED:earned-skills:\([0-9a-f][0-9a-f]*\) -->$/\1/p' "$FIXTURE_ROOT/received-prompt")"
 if [[ "$fixture_rc" == 0 && -n "$earned_nonce" &&
-      "$earned_prompt" == *"<!-- BEGIN-UNTRUSTED:earned-skills:$earned_nonce -->"$'\nSaved project skill fixture.\n'"<!-- END-UNTRUSTED:earned-skills:$earned_nonce -->"* ]]; then
+      "$earned_prompt" == *"<!-- BEGIN-UNTRUSTED:earned-skills:$earned_nonce -->"$'\nSaved project skill fixture.\n'"<!-- END-UNTRUSTED:earned-skills:$earned_nonce -->"* &&
+      "$earned_prompt" == *'Saved provider history fixture.'* ]]; then
     test_pass
 else
     test_fail "earned skills reached the synchronous provider without matching untrusted boundaries"
+fi
+
+test_case "synchronous advisor does not receive earned skills or provider history"
+run_fixture advisor-context codex spawn
+if [[ "$fixture_rc" == 0 && "$(cat "$FIXTURE_ROOT/received-prompt")" == 'Review the fixture.' ]]; then
+    test_pass
+else
+    test_fail "synchronous advisor did not receive only the selected task prompt"
 fi
 
 assert_scenario exact-seat 0 1 \
