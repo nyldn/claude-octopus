@@ -1,34 +1,74 @@
 #!/usr/bin/env python3
 """Exercise actual host adapter and runtime phase boundaries offline."""
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
+import threading
 import unittest
 
 REPO = Path(__file__).resolve().parents[2]
 ADAPTER = REPO / 'scripts/helpers/feature-workflow.sh'
 LIB = REPO / 'scripts/lib/feature-workflow.sh'
+SUPERVISOR = REPO / 'tests/fixtures/feature_workflow/supervise.py'
+SIGNAL_CASE = 'test_interrupted_policy_binding_does_not_allocate_feature'
+PARALLEL_MATRICES = {'test_actual_tangle_binds_reviewed_plan', 'test_ambiguous_features_only_stop_binding_commands'}
+CPU_COUNT = len(os.sched_getaffinity(0)) if hasattr(os, 'sched_getaffinity') else os.cpu_count()
+WORKERS = min(12, CPU_COUNT or 1)
+COMMAND_SLOTS = threading.BoundedSemaphore(WORKERS)
+
+
+def setUpModule():
+    global template
+    # Import by filename so that python -P / PYTHONSAFEPATH works in discovery.
+    spec = importlib.util.spec_from_file_location('octopus_feature_test_supervisor', SUPERVISOR)
+    supervisor = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(supervisor)
+    workspace = tempfile.TemporaryDirectory(prefix='cases.', dir=supervisor.temp_base())
+    unittest.addModuleCleanup(workspace.cleanup)
+    template = Path(workspace.name)
+    env = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
+    env.update(HOME=str(template), XDG_CONFIG_HOME=str(template / 'xdg'),
+               GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull)
+    committed = template / 'committed'
+    subprocess.run(['git', 'init', '-q', str(committed)], env=env, check=True)
+    (committed / 'AGENTS.md').write_text('Keep the public API stable.\n')
+    # Most cases originally started on an unborn branch. Keep that exact Git
+    # state for them and copy the committed fixture where HEAD is required.
+    shutil.copytree(committed, template / 'unborn')
+    subprocess.run(['git', '-C', str(committed), 'add', 'AGENTS.md'], env=env, check=True)
+    subprocess.run(['git', '-C', str(committed), '-c', 'user.name=Fixture',
+                    '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'fixture'],
+                   env=env, check=True)
 
 
 class Workflow(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.base = Path(self.tmp.name).resolve()
+        self.base = Path(tempfile.mkdtemp(dir=template)).resolve()
+        self.addCleanup(shutil.rmtree, self.base)
         self.root = self.base / 'repo'
-        self.root.mkdir()
+        committed = self._testMethodName in {
+            'test_actual_tangle_binds_alternate_plan_before_decomposition',
+            'test_actual_tangle_binds_reviewed_plan',
+        }
+        shutil.copytree(template / ('committed' if committed else 'unborn'), self.root)
         self.home = self.base / 'home'
         self.home.mkdir()
-        self.env = dict(os.environ, HOME=str(self.home), OCTOPUS_PROJECT_DIR=str(self.root),
+        self.env = dict(os.environ, HOME=str(self.home), XDG_CONFIG_HOME=str(self.home / '.config'),
+                        OCTOPUS_PROJECT_DIR=str(self.root),
                         CLAUDE_OCTOPUS_WORKSPACE=str(self.base / 'runtime'))
         for key in tuple(self.env):
             if key.startswith(('FEATURE_', 'GIT_', 'OCTOPUS_FEATURE', 'OCTOPUS_WORKFLOW_STATE')):
                 self.env.pop(key, None)
-        subprocess.run(['git', 'init', '-q', str(self.root)], check=True)
-        (self.root / 'AGENTS.md').write_text('Keep the public API stable.\n')
+        self.env['GIT_CONFIG_NOSYSTEM'] = '1'
+        self.env['GIT_CONFIG_GLOBAL'] = os.devnull
         self.spec = self.base / 'draft.md'
         self.spec.write_text('''# Example
 ## Purpose
@@ -47,9 +87,6 @@ Given saved data
 When export starts
 Then an artifact exists.
 ''')
-
-    def tearDown(self):
-        self.tmp.cleanup()
 
     def adapter(self, *args, success=True):
         p = subprocess.run(['/bin/bash', str(ADAPTER), *args], cwd=self.root, env=self.env, capture_output=True, text=True)
@@ -290,7 +327,7 @@ bash "$ADAPTER" prepare plan feature spec.md
     def test_project_switch_rebinds_state_even_when_previous_runtime_was_overridden(self):
         previous_root = self.base / 'previous-repo'
         previous_root.mkdir()
-        subprocess.run(['git', 'init', '-q', str(previous_root)], check=True)
+        subprocess.run(['git', 'init', '-q', str(previous_root)], env=self.env, check=True)
         previous_state = self.base / 'previous-state'
         override_state = self.base / 'previous-runtime-state'
         previous_runtime = override_state / 'feature-contract'
@@ -545,25 +582,28 @@ mktemp() {
         self.assertIn('score', result)
         self.assertIn('umbrella', result)
 
-    def orchestrator_dispatch(self, *args):
+    def orchestrator_dispatch(self, *args, base=None):
         # Run the shipped startup and command parser. Stop only at the provider
         # or human-review entry point, before any external work or approval.
-        interception = self.base / 'dispatch-interception.sh'
+        base = self.base if base is None else base
+        root, home = base / 'repo', base / 'home'
+        interception = base / 'dispatch-interception.sh'
         interception.write_text('''trap 'case "$BASH_COMMAND" in
     "probe_discover "*|"probe_single_cli "*|"probe_single_agent "*|"grasp_define "*|"tangle_develop "*|"ink_deliver "*|"tangle_verify "*|"embrace_full "*|"review_run "*|"council_run "*|list_pending_reviews|"approve_review "*)
         printf "DISPATCH:%s|active=%s|ambiguous=%s|selected=%s|task=%s|root=%s|runtime=%s\\n" "$BASH_COMMAND" "${FEATURE_ACTIVE:-false}" "${FEATURE_AMBIGUOUS:-false}" "${FEATURE_SELECTED:-}" "${FEATURE_TASK_CONTRACT:-}" "${FEATURE_SOURCE_ROOT:-}" "${FEATURE_RUNTIME_DIR:-}"
         exit 0 ;;
 esac' DEBUG
 ''')
-        env = dict(self.env, BASH_ENV=str(interception), OCTOPUS_SKIP_PROVIDER_PROBES='true',
+        env = dict(self.env, BASH_ENV=str(interception), HOME=str(home), OCTOPUS_PROJECT_DIR=str(root),
+                   OCTOPUS_SKIP_PROVIDER_PROBES='true',
                    OCTOPUS_REMOTE_SESSION='true', OCTOPUS_HOST='claude', CLAUDE_CODE='1',
-                   CLAUDE_OCTOPUS_WORKSPACE=str(self.home / 'runtime'),
-                   CODEX_HOME=str(self.home / 'codex'), CLAUDE_CONFIG_DIR=str(self.home / 'claude'))
+                   CLAUDE_OCTOPUS_WORKSPACE=str(home / 'runtime'),
+                   CODEX_HOME=str(home / 'codex'), CLAUDE_CONFIG_DIR=str(home / 'claude'))
         for key in list(env):
             if key.endswith(('_API_KEY', '_TOKEN')):
                 env.pop(key)
         return subprocess.run(['/bin/bash', str(REPO / 'scripts/orchestrate.sh'), *args],
-                              cwd=self.root, env=env, capture_output=True, text=True, timeout=45)
+                              cwd=root, env=env, capture_output=True, text=True, timeout=45)
 
     def test_delivery_dispatch_preserves_missing_and_existing_feature_metadata(self):
         for feature in ['', 'specs/001-export']:
@@ -615,24 +655,41 @@ esac' DEBUG
                      ('council', 'Review unrelated caching'), ('code-review', '{}'),
                      ('deliver', 'Validate unrelated change'), ('ink', 'Validate unrelated change'),
                      ('verify', 'Diagnose unrelated change'), ('verification-only', 'Diagnose unrelated change')]
-        for args in unrelated:
-            with self.subTest(args=args):
-                result = self.orchestrator_dispatch(*args)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertIn('DISPATCH:', result.stdout)
-                self.assertIn('|active=false|ambiguous=true|selected=|task=', result.stdout)
-                self.assertIn('|root=' + str(self.root) + '|runtime=' + str(self.home / 'runtime'), result.stdout)
-                self.assertIn('multiple features found', result.stderr)
-                after = {str(path.relative_to(self.root)): path.read_bytes()
-                         for path in self.root.rglob('*') if path.is_file()}
-                self.assertEqual(after, before)
-        for command in ['define', 'grasp', 'develop', 'tangle', 'embrace', 'agent-resume']:
-            with self.subTest(command=command):
-                args = [command] if command == 'agent-resume' else [command, 'Build export']
-                result = self.orchestrator_dispatch(*args)
-                self.assertEqual(result.returncode, 1, result.stderr)
-                self.assertNotIn('DISPATCH:', result.stdout)
-                self.assertRegex(result.stderr, 'multiple features found|Several repository features exist')
+        binding = [('agent-resume',) if command == 'agent-resume' else (command, 'Build export')
+                   for command in ('define', 'grasp', 'develop', 'tangle', 'embrace', 'agent-resume')]
+
+        def dispatch(args):
+            # An orchestrator invocation can write host state even when it
+            # leaves the source checkout alone. Give each command both roots.
+            with tempfile.TemporaryDirectory(dir=self.base) as directory:
+                base = Path(directory)
+                root = base / 'repo'
+                shutil.copytree(self.root, root)
+                (base / 'home').mkdir()
+                with COMMAND_SLOTS:
+                    result = self.orchestrator_dispatch(*args, base=base)
+                after = {str(path.relative_to(root)): path.read_bytes()
+                         for path in root.rglob('*') if path.is_file()}
+                return base, result, after
+
+        with ThreadPoolExecutor(max_workers=WORKERS) as pool:
+            independent = [pool.submit(dispatch, args) for args in unrelated]
+            blocked = [pool.submit(dispatch, args) for args in binding]
+            for args, future in zip(unrelated, independent):
+                with self.subTest(args=args):
+                    base, result, after = future.result()
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn('DISPATCH:', result.stdout)
+                    self.assertIn('|active=false|ambiguous=true|selected=|task=', result.stdout)
+                    self.assertIn('|root=' + str(base / 'repo') + '|runtime=' + str(base / 'home/runtime'), result.stdout)
+                    self.assertIn('multiple features found', result.stderr)
+                    self.assertEqual(after, before)
+            for args, future in zip(binding, blocked):
+                with self.subTest(command=args[0]):
+                    _, result, _ = future.result()
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertNotIn('DISPATCH:', result.stdout)
+                    self.assertRegex(result.stderr, 'multiple features found|Several repository features exist')
         self.env['OCTOPUS_FEATURE'] = 'specs/002-search'
         selected = self.orchestrator_dispatch('develop', 'Build search')
         self.assertEqual(selected.returncode, 0, selected.stderr)
@@ -783,9 +840,10 @@ if feature_workflow_gate develop "" "" "" "$(cat "$RESPONSE")"; then echo design
     def test_actual_tangle_binds_alternate_plan_before_decomposition(self):
         plan = self.root / 'alternate-plan.md'
         plan.write_text('Remove the public API.\n')
-        for args in [('config', 'user.name', 'Fixture'), ('config', 'user.email', 'fixture@example.invalid'),
-                     ('add', '.'), ('commit', '-qm', 'fixture')]:
-            subprocess.run(['git', '-C', str(self.root), *args], check=True)
+        subprocess.run(['git', '-C', str(self.root), 'add', 'alternate-plan.md'], env=self.env, check=True)
+        subprocess.run(['git', '-C', str(self.root), '-c', 'user.name=Fixture',
+                        '-c', 'user.email=fixture@example.invalid', 'commit', '--amend', '--no-edit', '-q'],
+                       env=self.env, check=True)
         finding = {'source': 'AGENTS.md',
                    'digest': hashlib.sha256((self.root / 'AGENTS.md').read_bytes()).hexdigest(),
                    'line_start': 1, 'line_end': 1, 'quote': 'Keep the public API stable.',
@@ -926,23 +984,12 @@ cmp "$LEGACY_FINDINGS" "$FEATURE_RUNTIME_DIR/policy-findings.json"
                          result.stderr)
 
     def test_actual_tangle_binds_reviewed_plan(self):
-        for args in [('config', 'user.name', 'Fixture'), ('config', 'user.email', 'fixture@example.invalid'),
-                     ('add', '.'), ('commit', '-qm', 'fixture')]:
-            subprocess.run(['git', '-C', str(self.root), *args], check=True)
         plans = self.base / 'session-plans'
-        plans.mkdir()
         plan = plans / 'lane-plan.md'
         grasp = self.root / 'grasp.md'
         results = self.base / 'results'
-        results.mkdir()
         generated_grasp = results / 'grasp-consensus-fixture.md'
         linked_grasp = results / 'grasp-consensus-linked.md'
-        linked_grasp.symlink_to(grasp)
-        plan.write_text('Remove the public API.\n')
-        (self.root / 'linked-plans').symlink_to(plans, target_is_directory=True)
-        finding = self.outside_plan_finding(plan)
-        response = self.base / 'design-response.md'
-        tripwire = self.base / 'decomposition-started'
         script = '''source "$PLUGIN/scripts/lib/workflows.sh"
 source "$PLUGIN/scripts/lib/quality.sh"
 source "$LIB"
@@ -980,9 +1027,6 @@ echo TANGLE_RC=$?
 printf 'Shared findings: '
 cat "$FEATURE_RUNTIME_DIR/policy-findings.json"
 '''
-        env = dict(self.env, LIB=str(LIB), PLUGIN=str(REPO), PROJECT_ROOT=str(self.root),
-                   RESPONSE=str(response), TRIPWIRE=str(tripwire), RESULTS_DIR=str(results),
-                   EXPECTED_DIGEST=finding['plan_digest'])
         cases = (
             (str(plan), 'Keep the public API stable.', '', 'AGENTS.md:1'),
             (str(plan), 'Invented rule', '', ''),
@@ -1015,14 +1059,29 @@ cat "$FEATURE_RUNTIME_DIR/policy-findings.json"
             ('json', '', '', 'outside', 'cannot be read inside', linked_grasp, True),
         ]
         plan_limits = {'truncate': '8', 'full-grasp': '8'}
-        for response_format, plan_ref, quote, plan_update, diagnostic, grasp_ref, embrace_grasp in responses:
-            with self.subTest(response_format=response_format, plan_ref=plan_ref, quote=quote,
-                              plan_update=plan_update, grasp=grasp_ref, embrace=embrace_grasp):
-                tripwire.unlink(missing_ok=True)
-                selected = plan if plan_ref else grasp_ref
+
+        def develop(case):
+            response_format, plan_ref, quote, plan_update, _, grasp_ref, embrace_grasp = case
+            with tempfile.TemporaryDirectory(dir=self.base) as directory:
+                # Each invocation may rewrite or remove its plan and publish
+                # review state. Keep those writes inside this case's fixture.
+                base = Path(directory)
+                root, home = base / 'repo', base / 'home'
+                shutil.copytree(self.root, root)
+                home.mkdir()
+                session_plans, result_dir = base / plans.name, base / results.name
+                session_plans.mkdir()
+                result_dir.mkdir()
+                (result_dir / linked_grasp.name).symlink_to(root / grasp.name)
+                (root / 'linked-plans').symlink_to(session_plans, target_is_directory=True)
+                source_plan = session_plans / plan.name
+                source_plan.write_text('Remove the public API.\n')
+                selected = source_plan if plan_ref else base / grasp_ref.relative_to(self.base)
                 selected.write_text('Remove the public API.\n')
+                finding = self.outside_plan_finding(source_plan)
                 finding['quote'] = quote
                 findings = [finding] if quote else []
+                response, tripwire = base / 'design-response.md', base / 'decomposition-started'
                 payloads = {
                     'json': json.dumps(dict(schema_version=1, conflicts=[], gaps=[], resolution='Review complete.',
                                             risks=[], decisions=[], policy_findings=findings)),
@@ -1032,23 +1091,37 @@ cat "$FEATURE_RUNTIME_DIR/policy-findings.json"
                                 '```octopus-policy-findings\n' + json.dumps(findings) + '\n```\n',
                 }
                 response.write_text(payloads[response_format])
-                result = subprocess.run(['/bin/bash', '-c', script], cwd=self.root,
-                                        env=dict(env, PLAN=str(selected), PLAN_UPDATE=plan_update,
-                                                 OCTOPUS_PLAN_INJECT_MAX_BYTES=plan_limits.get(plan_update, '40000'),
-                                                 TANGLE_PROMPT=f'Implement plan:{plan_ref}' if plan_ref else 'Implement',
-                                                 GRASP_REF='' if plan_ref else str(grasp_ref),
-                                                 EMBRACE_GRASP=str(embrace_grasp).lower()),
-                                        capture_output=True, text=True, timeout=30)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertIn('Shared findings: [{"source":"other-run"}]', result.stdout)
-                self.assertEqual(tripwire.exists(), not diagnostic, result.stderr)
-                completed_review = plan_ref in ('', str(plan)) and plan_update not in ('skip-review', 'truncate', 'outside')
-                self.assertEqual('REVIEW_PROMPT_BOUND' in result.stdout, completed_review, result.stderr)
-                if diagnostic:
-                    self.assertIn('TANGLE_RC=1', result.stdout)
-                    self.assertIn(diagnostic, result.stderr)
-                else:
-                    self.assertNotIn('policy verification unavailable', result.stderr)
+                reference = plan_ref.replace(str(self.base), str(base), 1)
+                env = dict(self.env, HOME=str(home), OCTOPUS_PROJECT_DIR=str(root),
+                           CLAUDE_OCTOPUS_WORKSPACE=str(base / 'runtime'), LIB=str(LIB), PLUGIN=str(REPO),
+                           PROJECT_ROOT=str(root), RESPONSE=str(response), TRIPWIRE=str(tripwire),
+                           RESULTS_DIR=str(result_dir), EXPECTED_DIGEST=finding['plan_digest'],
+                           PLAN=str(selected), PLAN_UPDATE=plan_update,
+                           OCTOPUS_PLAN_INJECT_MAX_BYTES=plan_limits.get(plan_update, '40000'),
+                           TANGLE_PROMPT=f'Implement plan:{reference}' if reference else 'Implement',
+                           GRASP_REF='' if reference else str(selected), EMBRACE_GRASP=str(embrace_grasp).lower())
+                with COMMAND_SLOTS:
+                    result = subprocess.run(['/bin/bash', '-c', script], cwd=root, env=env,
+                                            capture_output=True, text=True, timeout=30)
+                return result, tripwire.exists()
+
+        with ThreadPoolExecutor(max_workers=WORKERS) as pool:
+            futures = [pool.submit(develop, case) for case in responses]
+            for case, future in zip(responses, futures):
+                response_format, plan_ref, quote, plan_update, diagnostic, grasp_ref, embrace_grasp = case
+                with self.subTest(response_format=response_format, plan_ref=plan_ref, quote=quote,
+                                  plan_update=plan_update, grasp=grasp_ref, embrace=embrace_grasp):
+                    result, decomposition_started = future.result()
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn('Shared findings: [{"source":"other-run"}]', result.stdout)
+                    self.assertEqual(decomposition_started, not diagnostic, result.stderr)
+                    completed_review = plan_ref in ('', str(plan)) and plan_update not in ('skip-review', 'truncate', 'outside')
+                    self.assertEqual('REVIEW_PROMPT_BOUND' in result.stdout, completed_review, result.stderr)
+                    if diagnostic:
+                        self.assertIn('TANGLE_RC=1', result.stdout)
+                        self.assertIn(diagnostic, result.stderr)
+                    else:
+                        self.assertNotIn('policy verification unavailable', result.stderr)
 
     def test_legacy_import_persists_identity_before_parsing_tasks(self):
         (self.root / 'spec.md').write_text(self.spec.read_text())
@@ -1322,8 +1395,10 @@ feature_workflow_prompt ink 'Review the plan.'
         plan = self.base / 'plan.md'
         plan.write_text('```octopus-tasks\n' + json.dumps({'schema_version': 1, 'feature_id': context['feature_id'], 'tasks': [task]}) + '\n```\n')
         self.adapter('save', 'plan', str(plan), 'claude', 'unknown', 'run-7-plan', context['feature'])
-        subprocess.run(['git', '-C', str(self.root), 'add', '.'], check=True)
-        subprocess.run(['git', '-C', str(self.root), '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'baseline'], check=True)
+        subprocess.run(['git', '-C', str(self.root), 'add', '.'], env=self.env, check=True)
+        subprocess.run(['git', '-C', str(self.root), '-c', 'user.name=Fixture',
+                        '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'baseline'],
+                       env=self.env, check=True)
         manifest = json.loads((self.root / context['feature'] / 'feature.json').read_text())
         contract = manifest['task_history']
         task = contract['tasks'][0]
@@ -1352,5 +1427,95 @@ feature_workflow_prompt ink 'Review the plan.'
         self.assertEqual(json.loads(parsed.stdout)['contract_digest'], contract['contract_digest'])
 
 
+class CaseResult(unittest.TestResult):
+    """Record unittest callbacks for ordered replay on the runner thread."""
+
+    def __init__(self):
+        super().__init__()
+        self.events = []
+
+    def addSuccess(self, *args):
+        self.events.append(('addSuccess', args))
+
+    def addError(self, *args):
+        self.events.append(('addError', args))
+
+    def addFailure(self, *args):
+        self.events.append(('addFailure', args))
+
+    def addSkip(self, *args):
+        self.events.append(('addSkip', args))
+
+    def addExpectedFailure(self, *args):
+        self.events.append(('addExpectedFailure', args))
+
+    def addUnexpectedSuccess(self, *args):
+        self.events.append(('addUnexpectedSuccess', args))
+
+    def addSubTest(self, test, subtest, error):
+        if error is not None:
+            self.events.append(('addSubTest', (test, subtest, error)))
+
+
+def run_case(test):
+    worker = threading.current_thread().name
+    try:
+        os.write(sys.stderr.fileno(), f'[{worker}] ▶ {test.id()}\n'.encode())
+    except OSError:
+        pass
+    recorded = CaseResult()
+    # Matrix methods reserve slots for their subprocesses individually.
+    lease = nullcontext() if test._testMethodName in PARALLEL_MATRICES else COMMAND_SLOTS
+    with lease:
+        test(recorded)
+    return recorded.events
+
+
+def cases_in(suite):
+    for item in suite:
+        if isinstance(item, unittest.TestSuite):
+            yield from cases_in(item)
+        else:
+            yield item
+
+
+class ParallelWorkflowSuite(unittest.TestSuite):
+    def run(self, result, debug=False):
+        cases = list(cases_in(self))
+        if not cases:
+            return result
+        try:
+            setUpModule()
+            # This case delivers an actual TERM to its adapter shell.
+            completed = {index: run_case(test) for index, test in enumerate(cases)
+                         if test._testMethodName == SIGNAL_CASE}
+            with ThreadPoolExecutor(max_workers=WORKERS, thread_name_prefix='worker') as pool:
+                parallel = {index: pool.submit(run_case, test)
+                            for index, test in enumerate(cases) if index not in completed}
+            for index, test in enumerate(cases):
+                events = completed[index] if index in completed else parallel[index].result()
+                result.startTest(test)
+                for name, args in events:
+                    getattr(result, name)(*args)
+                result.stopTest(test)
+        finally:
+            unittest.doModuleCleanups()
+        return result
+
+
+class WorkflowRunner(unittest.TextTestRunner):
+    def run(self, test):
+        # These unittest options require process-global buffering or a
+        # synchronous stop after the first failed case.
+        if not self.buffer and not self.failfast:
+            test = ParallelWorkflowSuite([test])
+        return super().run(test)
+
+
 if __name__ == '__main__':
-    unittest.main()
+    if sys.argv[1:2] == ['--fixture-child']:
+        del sys.argv[1]
+        unittest.main(testRunner=WorkflowRunner)
+    else:
+        os.execv(sys.executable, [sys.executable, '-S', '-B', str(SUPERVISOR),
+                                  sys.executable, '-S', '-B', __file__, '--fixture-child', *sys.argv[1:]])

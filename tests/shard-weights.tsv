@@ -43,6 +43,7 @@ unit/test-provider-availability-parity.sh	108
 unit/test-octo-events.sh	102
 unit/test-feature-workflow.sh	98
 unit/test-vibe-keyring.sh	83
+unit/test-cli-flag-after-subcommand.sh	80
 unit/test-council-aggregate-deadline.sh	74
 unit/test-council-wait.sh	71
 unit/test-cheaperinference-config-parity.sh	64
@@ -67,7 +68,6 @@ unit/test-council-seat-stderr.sh	38
 unit/test-routing.sh	38
 unit/test-quota-fast-fail.sh	37
 unit/test-agent-sync-signal-retry.sh	35
-unit/test-cli-flag-after-subcommand.sh	33
 unit/test-council-diff-short-circuit.sh	33
 unit/test-event-lock-admission.sh	33
 unit/test-provider-auth-validity.sh	33
@@ -117,7 +117,6 @@ unit/test-ci-step-timeout.sh	13
 unit/test-contextual-review-fleet-cli.sh	13
 unit/test-council-source-subjects.sh	13
 unit/test-grok-provider.sh	13
-unit/test-mode-switching.sh	13
 unit/test-provider-history-toggle.sh	13
 unit/test-resolve-model.sh	13
 unit/test-tangle-correction-loop-behavior.sh	13
@@ -160,12 +159,12 @@ unit/test-spawn-agent-capture-pid.sh	8
 unit/test-staged-review-input-coverage.sh	8
 unit/test-tangle-cancellation-cleanup.sh	8
 unit/test-tangle-file-coverage.sh	8
+unit/test-agent-summary.sh	7
 unit/test-agent-timeout-budget.sh	7
 unit/test-api-route-provider.sh	7
 unit/test-auto-route-parallel-handoff.sh	7
 unit/test-bare-auth-probe-timeout.sh	7
 unit/test-council-model-selection-fixes.sh	7
-unit/test-debug-mode-simple.sh	7
 unit/test-mcp-server.sh	7
 unit/test-rollback-preview-binding.sh	7
 unit/test-run-observability-v10.sh	7
@@ -190,6 +189,7 @@ unit/test-reported-issue-pattern-coverage.sh	6
 unit/test-review-dry-run.sh	6
 unit/test-review-skip.sh	6
 unit/test-session-auto-memory-path.sh	6
+unit/test-adapted-workflow-skills.sh	5
 unit/test-compound-init.sh	5
 unit/test-consultative-copy.sh	5
 unit/test-develop-checkpoint-failures.sh	5
@@ -212,10 +212,10 @@ unit/test-contract-eval-replay.sh	4
 unit/test-cost-pricing.sh	4
 unit/test-crash-recovery.sh	4
 unit/test-explicit-activation.sh	4
-unit/test-help-early.sh	4
 unit/test-intent-contract-allocation.sh	4
 unit/test-mandatory-compliance.sh	4
 unit/test-perplexity-agent-api.sh	4
+unit/test-persona-packs.sh	4
 unit/test-probe-single.sh	4
 unit/test-quick-commit-isolation.sh	4
 unit/test-ship-state-boundary.sh	4
@@ -237,7 +237,6 @@ unit/test-debug-freeze-state.sh	3
 unit/test-define-state-failures.sh	3
 unit/test-dispatch-round-trip.sh	3
 unit/test-docs-sync.sh	3
-unit/test-earned-skills.sh	3
 unit/test-event-lock-replacement.sh	3
 unit/test-fable5-escalation.sh	3
 unit/test-feature-policy.sh	3
@@ -255,6 +254,7 @@ unit/test-plan-artifact-storage.sh	3
 unit/test-plugin-update-health.sh	3
 unit/test-preset-endpoint-isolation.sh	3
 unit/test-process-control.sh	3
+unit/test-proof-packet.sh	3
 unit/test-provider-history.sh	3
 unit/test-provider-neutral-council.sh	3
 unit/test-provider-registry.sh	3
@@ -278,7 +278,6 @@ unit/test-tangle-validation-abort.sh	3
 unit/test-tool-policy.sh	3
 unit/test-validate-release-tag-scope.sh	3
 unit/test-agent-command-validation.sh	2
-unit/test-agent-summary.sh	2
 unit/test-agy-parallel-decompose.sh	2
 unit/test-atomic-lock-recovery.sh	2
 unit/test-command-discovery.sh	2
@@ -304,15 +303,12 @@ unit/test-observation-importance.sh	2
 unit/test-plugin-assembly-standard.sh	2
 unit/test-preflight-json-contract-preservation.sh	2
 unit/test-preserve-caller-process-group.sh	2
-unit/test-proof-packet.sh	2
 unit/test-provider-fallback-single-owner.sh	2
 unit/test-qwen-council-provider.sh	2
-unit/test-response-mode.sh	2
 unit/test-review-debate-gate.sh	2
 unit/test-review-run.sh	2
 unit/test-routing-rules.sh	2
 unit/test-skill-sources.sh	2
-unit/test-smoke-test-claude-seat.sh	2
 unit/test-sonnet-55-routing.sh	2
 unit/test-structured-decisions.sh	2
 unit/test-tangle-adequacy-json-v1.sh	2
