@@ -30,10 +30,14 @@ def session_members(session):
                 except (ProcessLookupError, FileNotFoundError, PermissionError):
                     continue
     else:
-        rows = subprocess.check_output(["/bin/ps", "-axo", "pid=,stat="], text=True)
+        # Use separate -o flags: BSD/macOS ps treats everything after the first '='
+        # as the header text for that column, so "-o pid=,stat=" emits only pid.
+        rows = subprocess.check_output(["/bin/ps", "-ax", "-o", "pid=", "-o", "stat="], text=True)
         for row in rows.splitlines():
-            pid, state = row.split()
-            yield int(pid), state.startswith("Z")
+            parts = row.split()
+            if len(parts) < 2 or not parts[0].isdecimal():
+                continue
+            yield int(parts[0]), parts[1].startswith("Z")
 
 
 def stop_session(session):
@@ -61,6 +65,7 @@ def stop_session(session):
             return
         if time.monotonic() >= deadline:
             raise RuntimeError("spawn fixture processes survived teardown")
+        time.sleep(0.01)
 
 
 def watch_session(control, result, root, session):
