@@ -360,8 +360,23 @@ research_synthesis_publish() {
         log ERROR "Research synthesis failed mechanical evidence verification: $RESEARCH_RUN_DIR/verification.json"
         return 1
     fi
-    cp "$draft_file" "$synthesis_file" || return 1
-    research_run_update "complete" "completed" "synthesis=$synthesis_file"
+    local staged
+    if ! staged=$(mktemp "${synthesis_file}.XXXXXX"); then
+        printf 'Could not stage research synthesis: %s\n' "$synthesis_file" >&2
+        return 1
+    fi
+    # Publish the exact file, including when the destination already exists.
+    # A directory at that path must fail instead of receiving a nested copy.
+    if ! cat -- "$draft_file" > "$staged" ||
+       ! python3 -I -c 'import os, sys; os.replace(sys.argv[1], sys.argv[2])' "$staged" "$synthesis_file"; then
+        rm -f -- "$staged"
+        printf 'Could not publish research synthesis: %s\n' "$synthesis_file" >&2
+        return 1
+    fi
+    if ! research_run_update "complete" "completed" "synthesis=$synthesis_file"; then
+        printf 'Could not record research completion for: %s\n' "$synthesis_file" >&2
+        return 1
+    fi
 }
 
 research_synthesis_repairable_findings() {
@@ -1161,14 +1176,9 @@ research_resume_run() {
     local final="$RESULTS_DIR/probe-synthesis-${RESEARCH_RUN_ID}.md"
     local draft="$RESEARCH_RUN_DIR/synthesis-draft.md"
     if [[ -r "$draft" ]]; then
-        if research_verify_synthesis "$draft"; then
-            cp "$draft" "$final"
-            research_run_update "complete" "completed" "synthesis=$final"
-            printf '%s\n' "$final"
-            return 0
-        fi
-        research_run_update "verification_failed" "blocked" "report=$RESEARCH_RUN_DIR/verification.json"
-        return 1
+        research_synthesis_publish "$draft" "$final" || return 1
+        printf '%s\n' "$final"
+        return 0
     fi
     research_collect_sources "$RESEARCH_TASK_GROUP" || return 1
     synthesize_probe_results "$RESEARCH_TASK_GROUP" "$RESEARCH_PROMPT" "0"
@@ -1223,13 +1233,7 @@ research_verify_run() {
         research_run_begin "$run_id" "" "standard" || return $?
     research_collect_sources "$RESEARCH_TASK_GROUP" || return 1
     cp "$draft" "$RESEARCH_RUN_DIR/synthesis-draft.md" || return 1
-    if research_verify_synthesis "$RESEARCH_RUN_DIR/synthesis-draft.md"; then
-        local final="$RESULTS_DIR/probe-synthesis-$RESEARCH_RUN_ID.md"
-        cp "$RESEARCH_RUN_DIR/synthesis-draft.md" "$final" || return 1
-        research_run_update "complete" "completed" "synthesis=$final"
-        printf '%s\n' "$final"
-        return 0
-    fi
-    research_run_update "verification_failed" "blocked" "report=$RESEARCH_RUN_DIR/verification.json" || true
-    return 1
+    local final="$RESULTS_DIR/probe-synthesis-$RESEARCH_RUN_ID.md"
+    research_synthesis_publish "$RESEARCH_RUN_DIR/synthesis-draft.md" "$final" || return 1
+    printf '%s\n' "$final"
 }
