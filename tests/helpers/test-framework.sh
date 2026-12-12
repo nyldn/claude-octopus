@@ -290,13 +290,20 @@ _octo_case_started() {
 _octo_case_finished() {
     [[ -n "${OCTO_CASE_TIMING_FILE:-}" && "${_OCTO_CASE_OPEN:-0}" == 1 ]] || return 0
     _OCTO_CASE_OPEN=0
+    [[ "${_OCTO_CASE_TIMING_BROKEN:-0}" == 0 ]] || return 0
     local duration=$(( $(_octo_case_now_ms) - ${_OCTO_CASE_START_MS:-0} ))
     [[ "$duration" -ge 0 ]] || duration=0
-    (
+    if ! (
         trap '' XFSZ 2>/dev/null || true
         printf '{"case_name":%s,"status":"%s","duration_ms":%d}\n' \
             "$(_octo_json_str "$TEST_CASE_NAME")" "$1" "$duration" >> "$OCTO_CASE_TIMING_FILE"
-    ) 2>/dev/null || true
+    ) 2>/dev/null; then
+        # A short write under ulimit -f can leave an unterminated JSON fragment;
+        # discard the file and disable further appends so the runner never
+        # advertises a corrupt cases_jsonl file.
+        _OCTO_CASE_TIMING_BROKEN=1
+        rm -f "$OCTO_CASE_TIMING_FILE" 2>/dev/null || : > "$OCTO_CASE_TIMING_FILE" 2>/dev/null || true
+    fi
 }
 
 test_case() {

@@ -111,10 +111,12 @@ report_is_valid_utf8() {
     local len=${#s} i=0 b0 b1 b2 b3
     while [[ $i -lt $len ]]; do
         printf -v b0 '%d' "'${s:i:1}"
+        b0=$((b0 & 255))
         if [[ $b0 -ge 0 && $b0 -lt 128 ]]; then
             i=$((i + 1))
         elif [[ $b0 -ge 194 && $b0 -le 223 && $((i + 1)) -lt $len ]]; then
             printf -v b1 '%d' "'${s:i+1:1}"
+            b1=$((b1 & 255))
             if [[ $b1 -ge 128 && $b1 -le 191 ]]; then
                 i=$((i + 2))
             else
@@ -123,6 +125,8 @@ report_is_valid_utf8() {
         elif [[ $b0 -ge 224 && $b0 -le 239 && $((i + 2)) -lt $len ]]; then
             printf -v b1 '%d' "'${s:i+1:1}"
             printf -v b2 '%d' "'${s:i+2:1}"
+            b1=$((b1 & 255))
+            b2=$((b2 & 255))
             if [[ $b2 -ge 128 && $b2 -le 191 ]] && {
                 [[ $b0 -eq 224 && $b1 -ge 160 && $b1 -le 191 ]] ||
                 [[ $b0 -eq 237 && $b1 -ge 128 && $b1 -le 159 ]] ||
@@ -136,6 +140,9 @@ report_is_valid_utf8() {
             printf -v b1 '%d' "'${s:i+1:1}"
             printf -v b2 '%d' "'${s:i+2:1}"
             printf -v b3 '%d' "'${s:i+3:1}"
+            b1=$((b1 & 255))
+            b2=$((b2 & 255))
+            b3=$((b3 & 255))
             if [[ $b2 -ge 128 && $b2 -le 191 && $b3 -ge 128 && $b3 -le 191 ]] && {
                 [[ $b0 -eq 240 && $b1 -ge 144 && $b1 -le 191 ]] ||
                 [[ $b0 -eq 244 && $b1 -ge 128 && $b1 -le 143 ]] ||
