@@ -5,7 +5,7 @@ set -euo pipefail
 # retain its own framework summary, traps, mocks, and errexit behavior.
 suite_tmp_base="${TEST_TMP_DIR:-${TMPDIR:-/tmp}}"
 mkdir -p -- "$suite_tmp_base" || exit 1
-suite_tmp_base="$(cd -P -- "$suite_tmp_base" && pwd -P)" || exit 1
+suite_tmp_base="$(CDPATH='' cd -P -- "$suite_tmp_base" && pwd -P)" || exit 1
 suite_tmp="$(mktemp -d "$suite_tmp_base/octo-test.XXXXXX")" || exit 1
 cleanup_suite() {
     chmod -R u+rwx -- "$suite_tmp" 2>/dev/null || true
@@ -28,7 +28,9 @@ prepare_group() {
 group_failures=0
 record_group() {
     if (( $2 == 130 )); then
-        cleanup_suite
+        if ! cleanup_suite; then
+            printf 'Warning: failed to clean up %s after interruption\n' "$suite_tmp" >&2
+        fi
         trap - EXIT
         exit 130
     fi
