@@ -97,6 +97,58 @@ def _darwin_env(pid):
     return _procargs2_env(buf.raw[: size.value])
 
 
+def _darwin_start_token(pid):
+    try:
+        out = subprocess.check_output(
+            ["/bin/ps", "-p", str(pid), "-o", "stat=", "-o", "lstart="],
+            text=True,
+            stderr=subprocess.DEVNULL,
+        ).strip()
+    except (OSError, subprocess.SubprocessError):
+        return None
+    parts = out.split(None, 1)
+    if len(parts) != 2 or parts[0].startswith("Z"):
+        return None
+    return parts[1].strip()
+
+
+def _linux_start_token(pid):
+    try:
+        fields = Path(f"/proc/{pid}/stat").read_bytes().rsplit(b")", 1)[1].split()
+        if fields[0] in (b"Z", b"X"):
+            return None
+        return fields[19].decode("ascii")
+    except OSError as error:
+        if error.errno in FD_EXHAUSTION:
+            raise
+        return None
+    except (IndexError, ValueError, UnicodeDecodeError):
+        return None
+
+
+def _load_owned_sessions(sessions_dir):
+    sessions = {}
+    if not sessions_dir or not os.path.isdir(sessions_dir):
+        return sessions
+    for name in os.listdir(sessions_dir):
+        if name.startswith("."):
+            continue
+        path = os.path.join(sessions_dir, name)
+        try:
+            text = Path(path).read_text(encoding="utf-8").strip()
+        except OSError as error:
+            if error.errno in FD_EXHAUSTION:
+                raise
+            continue
+        if not text:
+            continue
+        parts = text.split("\t", 1)
+        if not parts[0].isdecimal():
+            continue
+        sessions[int(parts[0])] = parts[1].strip() if len(parts) > 1 else ""
+    return sessions
+
+
 def _has_tag(pid, tag_entry):
     if not tag_entry:
         return False
@@ -104,24 +156,53 @@ def _has_tag(pid, tag_entry):
         if LINUX:
             return tag_entry in Path(f"/proc/{pid}/environ").read_bytes().split(b"\0")
         return tag_entry in _darwin_env(pid)
-    except OSError:
+    except OSError as error:
+        if error.errno in FD_EXHAUSTION:
+            raise
         return False
 
 
-def _is_owned(pid, leader, tag_entry):
+def _matches_recorded_session(pid, sid, owned_sessions, procs=None):
+    if not owned_sessions:
+        return False
+    expected = owned_sessions.get(sid)
+    if not expected:
+        return False
+    if procs is not None:
+        leader_row = procs.get(sid)
+        if leader_row is not None:
+            return leader_row[2] == expected
+        return True
+    if LINUX:
+        live_tok = _linux_start_token(sid)
+        if live_tok is not None:
+            return live_tok == expected
+        if expected.isdecimal():
+            pid_tok = _linux_start_token(pid)
+            if pid_tok is not None and pid_tok.isdecimal() and int(pid_tok) < int(expected):
+                return False
+        return True
+    live_tok = _darwin_start_token(sid)
+    return live_tok is None or live_tok == expected
+
+
+def _is_owned(pid, leader, tag_entry, owned_sessions=None, procs=None):
     if pid == leader:
         return True
     try:
-        if os.getsid(pid) == leader:
-            return True
+        sid = os.getsid(pid)
     except OSError:
         return False
+    if sid == leader:
+        return True
+    if _matches_recorded_session(pid, sid, owned_sessions, procs):
+        return True
     return _has_tag(pid, tag_entry)
 
 
-def linux_kill(pid, leader, tag_entry):
+def linux_kill(pid, leader, tag_entry, owned_sessions=None):
     try:
-        if not _is_owned(pid, leader, tag_entry):
+        if not _is_owned(pid, leader, tag_entry, owned_sessions):
             return False
         if HAVE_PIDFD:
             try:
@@ -133,7 +214,7 @@ def linux_kill(pid, leader, tag_entry):
                     raise
             else:
                 try:
-                    if _is_owned(pid, leader, tag_entry):
+                    if _is_owned(pid, leader, tag_entry, owned_sessions):
                         poll = select.poll()
                         poll.register(fd, select.POLLIN)
                         if not poll.poll(0):
@@ -143,7 +224,7 @@ def linux_kill(pid, leader, tag_entry):
                 finally:
                     os.close(fd)
         state = Path(f"/proc/{pid}/stat").read_bytes().rsplit(b")", 1)[1].split()[0]
-        if state != b"Z" and _is_owned(pid, leader, tag_entry):
+        if state != b"Z" and _is_owned(pid, leader, tag_entry, owned_sessions):
             os.kill(pid, signal.SIGKILL)
             return True
     except (ProcessLookupError, FileNotFoundError, PermissionError):
@@ -151,40 +232,84 @@ def linux_kill(pid, leader, tag_entry):
     return False
 
 
-def sweep_session(leader, tag_entry):
+def sweep_session(leader, tag_entry, sessions_dir=None, known_owned=None):
     found = False
     self_pid = os.getpid()
+    owned_sessions = _load_owned_sessions(sessions_dir)
     if LINUX:
         for name in os.listdir("/proc"):
             if name.isdecimal():
                 pid = int(name)
-                if pid != self_pid and linux_kill(pid, leader, tag_entry):
+                if pid != self_pid and linux_kill(pid, leader, tag_entry, owned_sessions):
                     found = True
     else:
         rows = subprocess.check_output(
-            ["/bin/ps", "-ax", "-o", "pid=", "-o", "stat="], text=True
+            ["/bin/ps", "-ax", "-o", "pid=", "-o", "ppid=", "-o", "stat=", "-o", "lstart="],
+            text=True,
         )
+        procs = {}
+        children = {}
         for row in rows.splitlines():
-            parts = row.split()
-            if len(parts) != 2 or not parts[0].isdecimal() or parts[1].startswith("Z"):
+            parts = row.split(None, 3)
+            if len(parts) < 4 or not (parts[0].isdecimal() and parts[1].isdecimal()):
+                continue
+            if parts[2].startswith("Z"):
                 continue
             pid = int(parts[0])
-            if pid == self_pid:
+            ppid = int(parts[1])
+            lstart = parts[3].strip()
+            procs[pid] = (ppid, parts[2], lstart)
+            children.setdefault(ppid, []).append(pid)
+
+        owned = set()
+        if known_owned is not None:
+            for pid, expected_start in list(known_owned.items()):
+                row = procs.get(pid)
+                if row is not None and row[2] == expected_start and pid != self_pid:
+                    owned.add(pid)
+        for pid, (_ppid, _stat, lstart) in procs.items():
+            if pid == self_pid or pid in owned:
+                continue
+            if pid in owned_sessions and owned_sessions[pid] and owned_sessions[pid] == lstart:
+                owned.add(pid)
+            elif _is_owned(pid, leader, tag_entry, owned_sessions, procs):
+                owned.add(pid)
+
+        # Include descendants of owned processes before killing parents so a
+        # separate-session SIP-protected child cannot reparent unseen.
+        stack = list(owned)
+        while stack:
+            parent = stack.pop()
+            for child in children.get(parent, ()):
+                if child != self_pid and child not in owned and child in procs:
+                    owned.add(child)
+                    stack.append(child)
+
+        if known_owned is not None:
+            for pid in owned:
+                known_owned[pid] = procs[pid][2]
+
+        ordered = [pid for pid in owned if pid != leader]
+        if leader in owned:
+            ordered.append(leader)
+        for pid in ordered:
+            expected_start = procs[pid][2]
+            if pid != leader and _darwin_start_token(pid) != expected_start:
                 continue
             try:
-                if _is_owned(pid, leader, tag_entry):
-                    os.kill(pid, signal.SIGKILL)
-                    found = True
+                os.kill(pid, signal.SIGKILL)
+                found = True
             except (ProcessLookupError, PermissionError):
                 continue
     return found
 
 
-def stop_session(leader, tag_entry):
+def stop_session(leader, tag_entry, sessions_dir=None):
     deadline = time.monotonic() + 5
+    known_owned = {}
     while True:
         try:
-            if not sweep_session(leader, tag_entry):
+            if not sweep_session(leader, tag_entry, sessions_dir, known_owned):
                 return
         except OSError as error:
             if error.errno not in FD_EXHAUSTION:
@@ -230,6 +355,7 @@ def watch(control, cleaned, command):
     signal.pthread_sigmask(signal.SIG_UNBLOCK, SIGNALS)
 
     root = None
+    sessions_dir = None
     leader = None
     tag_entry = b""
     status = 0
@@ -237,6 +363,8 @@ def watch(control, cleaned, command):
         try:
             if not control_ready(control, 0):
                 root = make_root()
+                sessions_dir = os.path.join(root, ".owned-sessions")
+                os.mkdir(sessions_dir, 0o700)
                 tag_value = f"{os.getpid()}.{time.monotonic_ns()}"
                 tag_entry = f"OCTO_FEATURE_TASKS_TAG={tag_value}".encode()
                 if not control_ready(control, 0):
@@ -254,6 +382,7 @@ def watch(control, cleaned, command):
                                 TMPDIR=root,
                                 TEST_TMP_DIR=f"{root}/framework",
                                 OCTO_FEATURE_TASKS_TAG=tag_value,
+                                OCTO_FEATURE_TASKS_SESSIONS_DIR=sessions_dir,
                             )
                             os.execvpe(command[0], command, env)
                         except BaseException as error:
@@ -262,7 +391,7 @@ def watch(control, cleaned, command):
                     wait_for_end(leader, control)
         finally:
             if leader is not None:
-                stop_session(leader, tag_entry)
+                stop_session(leader, tag_entry, sessions_dir)
                 _, status = os.waitpid(leader, 0)
     finally:
         if root is not None:

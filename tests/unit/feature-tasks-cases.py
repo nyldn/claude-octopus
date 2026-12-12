@@ -261,20 +261,59 @@ def kill_session(process):
     return False
 
 
+def _record_owned_session(pid):
+    sessions_dir = os.environ.get("OCTO_FEATURE_TASKS_SESSIONS_DIR")
+    if not sessions_dir or not os.path.isdir(sessions_dir):
+        return None
+    start_tok = ""
+    if sys.platform.startswith("linux"):
+        with suppress(OSError, IndexError, ValueError, UnicodeDecodeError):
+            fields = Path(f"/proc/{pid}/stat").read_bytes().rsplit(b")", 1)[1].split()
+            if fields[0] not in (b"Z", b"X"):
+                start_tok = fields[19].decode("ascii")
+    else:
+        with suppress(OSError, subprocess.SubprocessError):
+            out = subprocess.check_output(
+                ["/bin/ps", "-p", str(pid), "-o", "stat=", "-o", "lstart="],
+                text=True,
+                stderr=subprocess.DEVNULL,
+            ).strip()
+            parts = out.split(None, 1)
+            if len(parts) == 2 and not parts[0].startswith("Z"):
+                start_tok = parts[1].strip()
+    if not start_tok:
+        return None
+    target = Path(sessions_dir) / f"{pid}.{time.monotonic_ns()}"
+    tmp = Path(sessions_dir) / f".tmp.{pid}.{time.monotonic_ns()}"
+    try:
+        tmp.write_text(f"{pid}\t{start_tok}\n", encoding="utf-8")
+        os.replace(tmp, target)
+        return target
+    except OSError:
+        with suppress(OSError):
+            tmp.unlink()
+        return None
+
+
 @contextmanager
 def fixture_process(args, **kwargs):
     check_stop()
     with subprocess.Popen(args, start_new_session=True, **kwargs) as process:
         active_sessions[process.pid] = True
+        session_record = _record_owned_session(process.pid)
+        cleaned = True
         try:
             if stop_signal is not None:
                 raise KeyboardInterrupt
             yield process
         except BaseException:
-            kill_session(process)
+            cleaned = kill_session(process)
             raise
         finally:
             active_sessions.pop(process.pid, None)
+            if session_record is not None and cleaned and process.poll() is not None:
+                with suppress(OSError):
+                    session_record.unlink()
 
 
 def run_process(args, *, stdin_data=None, timeout=None, capture_output=False, check=False, **kwargs):
