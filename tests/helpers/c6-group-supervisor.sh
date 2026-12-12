@@ -99,21 +99,21 @@ def linux_proc_info(pid):
         with open(f"/proc/{pid}/stat", "rb") as handle:
             fields = handle.read().rsplit(b")", 1)[1].split()
         if fields[0] in (b"Z", b"X"):
-            return None, True
-        return (int(fields[1]), int(fields[2]), fields[19].decode("ascii")), True
+            return None, True, False
+        return (int(fields[1]), int(fields[2]), fields[19].decode("ascii")), True, False
     except OSError as exc:
         if exc.errno in (errno.ENOENT, errno.ESRCH):
-            return None, True
+            return None, True, False
         if exc.errno in (errno.EACCES, errno.EPERM):
             try:
                 if os.stat(f"/proc/{pid}").st_uid != os.getuid():
-                    return None, True
+                    return None, True, True
             except OSError as stat_exc:
                 if stat_exc.errno in (errno.ENOENT, errno.ESRCH):
-                    return None, True
-        return None, False
+                    return None, True, False
+        return None, False, False
     except (IndexError, ValueError, UnicodeDecodeError):
-        return None, False
+        return None, False, False
 
 
 def scan_procs():
@@ -122,20 +122,23 @@ def scan_procs():
         try:
             names = os.listdir("/proc")
         except OSError:
-            return procs, False, None
+            return procs, False, None, set()
         scan_ok = True
         unreadable = set()
+        foreign_unreadable = set()
         for name in names:
             if not name.isdecimal():
                 continue
             pid = int(name)
-            info, entry_ok = linux_proc_info(pid)
+            info, entry_ok, is_foreign = linux_proc_info(pid)
             if not entry_ok:
                 scan_ok = False
                 unreadable.add(pid)
+            elif is_foreign:
+                foreign_unreadable.add(pid)
             elif info is not None:
                 procs[pid] = info
-        return procs, scan_ok and bool(procs), unreadable
+        return procs, scan_ok and bool(procs), unreadable, foreign_unreadable
     try:
         # Separate -o flags: BSD ps treats text after the first '=' as a header.
         out = subprocess.check_output(
@@ -144,7 +147,7 @@ def scan_procs():
             stderr=subprocess.DEVNULL,
         )
     except (OSError, subprocess.SubprocessError):
-        return procs, False, None
+        return procs, False, None, set()
     for line in out.splitlines():
         parts = line.split(None, 4)
         if len(parts) < 5 or not (parts[0].isdecimal() and parts[1].isdecimal() and parts[2].isdecimal()):
@@ -152,14 +155,14 @@ def scan_procs():
         if parts[3].startswith("Z"):
             continue
         procs[int(parts[0])] = (int(parts[1]), int(parts[2]), parts[4].strip())
-    return procs, bool(procs), set()
+    return procs, bool(procs), set(), set()
 
 
 def identity_matches(pid, expected_start):
     if expected_start is None:
         return False
     if sys.platform.startswith("linux"):
-        info, _ok = linux_proc_info(pid)
+        info, _ok, _foreign = linux_proc_info(pid)
         return info is not None and info[2] == expected_start
     try:
         out = subprocess.check_output(
@@ -254,9 +257,14 @@ root_reused = False
 
 def scan_owned(retained):
     global root_reused
-    procs, scan_ok, unreadable = scan_procs()
+    procs, scan_ok, unreadable, foreign_unreadable = scan_procs()
     owned = {}
     check_root = root if root not in skip else leader_pid
+    if check_root in foreign_unreadable or target_pgid in foreign_unreadable:
+        root_reused = True
+        scan_ok = False
+        if unreadable is not None:
+            unreadable = unreadable | (foreign_unreadable & {check_root, target_pgid})
     if check_root not in skip and leader_start is not None and check_root in procs:
         _r_ppid, r_pgid, r_start = procs[check_root]
         if r_start != leader_start:
