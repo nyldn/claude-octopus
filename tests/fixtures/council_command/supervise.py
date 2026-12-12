@@ -15,7 +15,9 @@ Processes:
               then removes the run directory.
 """
 
+import errno
 import os
+import select
 import shutil
 import struct
 import signal
@@ -26,6 +28,7 @@ import time
 
 TAG = "OCTO_COUNCIL_RUN_TAG"
 SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+HAS_PIDFD = hasattr(os, "pidfd_open") and hasattr(signal, "pidfd_send_signal")
 
 
 class Interrupted(Exception):
@@ -77,8 +80,18 @@ def darwin_env(pid):
 def pids():
     if sys.platform.startswith("linux"):
         return [int(name) for name in os.listdir("/proc") if name.isdecimal()]
-    rows = subprocess.check_output(["/bin/ps", "-axo", "pid="], text=True)
-    return [int(row) for row in rows.split()]
+    # Separate -o flags: BSD/macOS ps treats everything after the first '=' as
+    # the header text for that column.
+    rows = subprocess.check_output(["/bin/ps", "-ax", "-o", "pid=", "-o", "stat="], text=True)
+    result = []
+    for row in rows.splitlines():
+        parts = row.split()
+        if len(parts) < 2 or not parts[0].isdecimal():
+            continue
+        if parts[1].startswith("Z"):
+            continue
+        result.append(int(parts[0]))
+    return result
 
 
 def has_tag(pid, entry):
@@ -104,12 +117,22 @@ def zombie(pid):
 def kill_owned(pid, session, entry):
     """SIGKILL pid if it is in the session or carries the tag; report whether it was."""
     pidfd = None
-    if hasattr(os, "pidfd_open") and hasattr(signal, "pidfd_send_signal"):
+    if HAS_PIDFD:
         try:
             pidfd = os.pidfd_open(pid)  # pinned before the ownership check
         except ProcessLookupError:
             return False
-        except OSError:
+        except OSError as err:
+            if err.errno != errno.ENOSYS:
+                # Never downgrade EMFILE/ENFILE/etc. to numeric kill or killpg.
+                # If the process is in our pinned session, report it alive so
+                # stop_run retries the session kill and pidfd open on the next pass.
+                if zombie(pid):
+                    return False
+                try:
+                    return os.getsid(pid) == session
+                except (ProcessLookupError, PermissionError):
+                    return False
             pidfd = None  # kernel without pidfd support
     try:
         if zombie(pid):
@@ -125,12 +148,9 @@ def kill_owned(pid, session, entry):
                 # The pidfd names the instance checked above, never a recycled PID.
                 signal.pidfd_send_signal(pidfd, signal.SIGKILL)
             else:
-                # shortcut: no pidfd (Darwin), so a PID recycled between the
-                # check and the kill could be hit; use a pidfd-like API if one appears.
-                if owned:
-                    group = os.getpgid(pid)
-                    if group != os.getpgrp():
-                        os.killpg(group, signal.SIGKILL)
+                # No pidfd (Darwin or pre-5.3 Linux): never call killpg(getpgid(pid)),
+                # because a recycled PID could name an unrelated process group.
+                # stop_run signals the pinned session group; signal only pid here.
                 os.kill(pid, signal.SIGKILL)
         except (ProcessLookupError, PermissionError):
             return False
@@ -143,13 +163,13 @@ def kill_owned(pid, session, entry):
 def stop_run(session, entry):
     """SIGKILL the session and tagged escapees until none remain."""
     me = os.getpid()
-    try:
-        # The watchdog is in this session, so the ID cannot name another group.
-        os.killpg(session, signal.SIGKILL)
-    except ProcessLookupError:
-        pass
     deadline = time.monotonic() + 5
     while True:
+        try:
+            # The watchdog is in this session, so the ID cannot name another group.
+            os.killpg(session, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
         found = False
         for pid in pids():
             if pid != me and kill_owned(pid, session, entry):
@@ -172,16 +192,42 @@ def make_root():
     return tempfile.mkdtemp(prefix="octopus-tests-council.", dir=base)
 
 
-def watch(trigger, result, path_write, session, entry):
+def watch(trigger, result, path_write, ready_write, session, entry):
     os.setpgrp()
-    root = make_root()
-    os.write(path_write, root.encode())
-    os.close(path_write)
-    os.read(trigger, 1)
-    stop_run(session, entry)
-    shutil.rmtree(root, ignore_errors=True)
-    if os.path.exists(root):
-        raise RuntimeError(f"could not remove {root}")
+    for signum in SIGNALS:
+        signal.signal(signum, signal.SIG_IGN)
+    try:
+        os.write(ready_write, b"1")
+    except BrokenPipeError:
+        pass
+    finally:
+        os.close(ready_write)
+
+    root = None
+    try:
+        # If teardown already fired before root creation, skip mkdtemp.
+        readable, _, _ = select.select([trigger], [], [], 0)
+        if not readable:
+            root = make_root()
+            try:
+                os.write(path_write, root.encode())
+            except BrokenPipeError:
+                pass
+            else:
+                os.close(path_write)
+                path_write = None
+                os.read(trigger, 1)
+    finally:
+        if path_write is not None:
+            try:
+                os.close(path_write)
+            except OSError:
+                pass
+        stop_run(session, entry)
+        if root is not None:
+            shutil.rmtree(root, ignore_errors=True)
+            if os.path.exists(root):
+                raise RuntimeError(f"could not remove {root}")
     try:
         os.write(result, b"00")  # one byte each for the supervisor and the sentinel
     except BrokenPipeError:
@@ -196,10 +242,11 @@ def read_all(fd):
     return data
 
 
-def launch_suite(trigger, result, tag):
+def launch_suite(trigger, result, ready_write, tag):
     os.setsid()
     for signum in SIGNALS:
         signal.signal(signum, signal.SIG_DFL)
+    signal.pthread_sigmask(signal.SIG_UNBLOCK, SIGNALS)
 
     session = os.getpid()
     entry = f"{TAG}={tag}".encode()
@@ -209,7 +256,7 @@ def launch_suite(trigger, result, tag):
     if watchdog == 0:
         os.close(path_read)
         try:
-            watch(trigger, result, path_write, session, entry)
+            watch(trigger, result, path_write, ready_write, session, entry)
         except BaseException:
             import traceback
 
@@ -219,6 +266,7 @@ def launch_suite(trigger, result, tag):
 
     os.close(trigger)
     os.close(result)
+    os.close(ready_write)
     os.close(path_write)
     root = os.fsdecode(read_all(path_read))
     if not root:
@@ -261,45 +309,130 @@ def main():
     control_read, control_write = os.pipe()
     trigger_read, trigger_write = os.pipe()
     result_read, result_write = os.pipe()
+    start_read, start_write = os.pipe()
+    ready_read, ready_write = os.pipe()
+    fixture = None
+    fixture_pidfd = None
+
+    def suite():
+        for fd in (control_read, control_write, trigger_write, result_read, start_write, ready_read):
+            os.close(fd)
+        go = os.read(start_read, 1)
+        os.close(start_read)
+        if go != b"1":
+            for fd in (trigger_read, result_write, ready_write):
+                os.close(fd)
+            return
+        launch_suite(trigger_read, result_write, ready_write, tag)
 
     def sentinel():
-        for fd in (control_write, trigger_read, result_write):
+        for fd in (control_write, trigger_read, result_write, start_read, start_write, ready_write):
             os.close(fd)
 
+        triggered = False
+
         def stop(_signum, _frame):
-            raise Interrupted
+            nonlocal triggered
+            if not triggered:
+                triggered = True
+                raise Interrupted
 
         for signum in SIGNALS:
             signal.signal(signum, stop)
         try:
             signal.pthread_sigmask(signal.SIG_UNBLOCK, SIGNALS)
             os.read(control_read, 1)  # EOF when the supervisor exits or finishes
+            triggered = True
         except Interrupted:
-            pass
+            triggered = True
+        signal.pthread_sigmask(signal.SIG_BLOCK, SIGNALS)
         for signum in SIGNALS:
             signal.signal(signum, signal.SIG_IGN)
         os.close(trigger_write)  # starts teardown
+
+        # If the leader was stopped between setsid() and the watchdog fork,
+        # ready_read has no byte while result_read is still open; kill the
+        # leader directly so it cannot survive cancellation in state T.
+        watchdog_ready = False
+        readable, _, _ = select.select([ready_read, result_read], [], [], 0.02)
+        if ready_read in readable:
+            watchdog_ready = os.read(ready_read, 1) == b"1"
+        if not watchdog_ready and result_read not in readable:
+            try:
+                if fixture_pidfd is not None:
+                    signal.pidfd_send_signal(fixture_pidfd, signal.SIGKILL)
+                else:
+                    if os.getsid(fixture) == fixture or os.getpgid(fixture) == os.getpgrp():
+                        os.kill(fixture, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+        if fixture_pidfd is not None:
+            os.close(fixture_pidfd)
+
         # Hold the group open until teardown ends, so a caller that waits for
         # the group (even with the supervisor stopped) also waits for cleanup.
-        os.read(result_read, 1)
-
-    def suite():
-        # The supervisor closed control_read and trigger_write before this fork.
-        for fd in (control_write, result_read):
-            os.close(fd)
-        launch_suite(trigger_read, result_write, tag)
+        cleaned = os.read(result_read, 1)
+        if not watchdog_ready:
+            ready_late, _, _ = select.select([ready_read], [], [], 0)
+            if ready_read in ready_late:
+                watchdog_ready = os.read(ready_read, 1) == b"1"
+        os.close(ready_read)
+        os.close(result_read)
+        os.close(control_read)
+        if watchdog_ready and cleaned != b"0":
+            try:
+                print(
+                    "council watchdog did not complete teardown",
+                    file=sys.stderr,
+                    flush=True,
+                )
+            except BrokenPipeError:
+                pass
 
     if interrupted:
+        for fd in (
+            control_read,
+            control_write,
+            trigger_read,
+            trigger_write,
+            result_read,
+            result_write,
+            start_read,
+            start_write,
+            ready_read,
+            ready_write,
+        ):
+            os.close(fd)
         return 128 + interrupted
-    # Blocked across the fork so the sentinel cannot miss an early signal.
+
+    # Fork fixture first behind the start_read barrier so sentinel inherits
+    # its PID and pidfd before fixture can call setsid().
     signal.pthread_sigmask(signal.SIG_BLOCK, SIGNALS)
-    guard = child(sentinel)
+    try:
+        fixture = child(suite)
+        if HAS_PIDFD:
+            try:
+                fixture_pidfd = os.pidfd_open(fixture)
+            except OSError:
+                fixture_pidfd = None
+        guard = child(sentinel)
+    except BaseException:
+        if fixture_pidfd is not None:
+            os.close(fixture_pidfd)
+        os.close(start_write)
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, SIGNALS)
+        raise
+
+    if fixture_pidfd is not None:
+        os.close(fixture_pidfd)
+    for fd in (control_read, trigger_write, trigger_read, result_write, start_read, ready_read, ready_write):
+        os.close(fd)
+    try:
+        os.write(start_write, b"1")
+    except BrokenPipeError:
+        pass
+    os.close(start_write)
     signal.pthread_sigmask(signal.SIG_UNBLOCK, SIGNALS)
-    os.close(control_read)
-    os.close(trigger_write)
-    fixture = child(suite)
-    os.close(trigger_read)
-    os.close(result_write)
 
     status = None
     try:
