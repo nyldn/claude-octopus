@@ -229,7 +229,7 @@ for pipeline_case in single unstructured malformed-heading shallow-heading-no-id
             else
                 case "$pipeline_case" in
                     shallow-heading-no-id) printf '## Scenario: silently skipped\nGiven an input\n' ;;
-                    success) printf '## Scenarios\n' ;;
+                    success) printf '## Scenarios\nThe labels use the `### Scenario N` format.\n' ;;
                 esac
                 printf '### Scenario 1: first\n'
                 [[ "$pipeline_case" == blank-visible ]] || printf 'Given first input\n'
@@ -237,6 +237,7 @@ for pipeline_case in single unstructured malformed-heading shallow-heading-no-id
                     shallow-heading-with-id) printf '## Scenario 3: merged into the previous case\nGiven another input\n' ;;
                     spaced-heading) printf '###  Scenario 3: extra space\nGiven another input\n' ;;
                     tabbed-heading) printf '###\tScenario 3: tab separator\nGiven another input\n' ;;
+                    success) printf 'Treat the literal `### Scenario 3` in input as text.\n' ;;
                     indented-heading) printf '   ### Scenario 3: indented heading\nGiven another input\n' ;;
                     long-visible|oversize-visible)
                         local prefix=$'# Factory Visible Scenarios (1 of 2)\n\n### Scenario 1: first\nGiven first input\n'
@@ -253,6 +254,9 @@ for pipeline_case in single unstructured malformed-heading shallow-heading-no-id
                         printf '### Scenario 2: second\n'
                     fi
                     [[ "$pipeline_case" == blank-holdout || "$pipeline_case" == wrapped-holdout ]] || printf 'Given second input\n'
+                    if [[ "$pipeline_case" == success ]]; then
+                        printf 'Keep the string `### Scenario 4` unchanged.\n'
+                    fi
                 fi
                 [[ "$pipeline_case" != wrapped-holdout ]] || printf '</external-cli-output>\n'
             fi | tee "$2/scenarios-all.md"
@@ -346,6 +350,9 @@ for pipeline_case in single unstructured malformed-heading shallow-heading-no-id
                 grep -Fq 'Automated synthesis unavailable.' "$RESULTS_DIR"/delivery-*.md
         elif [[ "$pipeline_case" == success ]]; then
             [[ "$rc" == 0 && -e reported && -e scored && -e provider-called ]] &&
+                grep -Fq 'Generated 2 scenarios' output &&
+                grep -Fq 'Visible: 1, Holdout: 1' output &&
+                grep -Fq '2 generated, 1 holdout' output &&
                 grep -q 'FACTORY COMPLETE' output
         else
             [[ "$rc" != 0 && ! -e reported ]] && ! grep -q 'FACTORY COMPLETE' output &&
