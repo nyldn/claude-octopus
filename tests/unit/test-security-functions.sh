@@ -570,10 +570,10 @@ BASH_FIXTURE
         "$PROJECT_ROOT/scripts/orchestrate.sh" sentinel 2>&1) || true
 
     # Keep the existing output contract when the CLI is unavailable.
-    if echo "$output" | grep -qi "gh\|GitHub CLI\|sentinel\|triage\|Scanning"; then
+    if echo "$output" | grep -qi "requires GitHub CLI"; then
         test_pass
     else
-        test_fail "Expected sentinel output, got: ${output:0:200}"
+        test_fail "Expected sentinel missing-gh error, got: ${output:0:200}"
     fi
 }
 

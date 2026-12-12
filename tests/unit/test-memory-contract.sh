@@ -3,7 +3,7 @@
 # Run each contract in its own shell state and temporary directory. A group can
 # retain its own framework summary, traps, mocks, and errexit behavior.
 suite_tmp=$(mktemp -d "${TMPDIR:-/tmp}/octo-test.XXXXXX") || exit 1
-trap 'rm -rf -- "$suite_tmp"' EXIT
+trap 'chmod -R u+rwx -- "$suite_tmp" 2>/dev/null || true; rm -rf -- "$suite_tmp"' EXIT
 export PYTHONDONTWRITEBYTECODE=1 OCTOPUS_SKIP_PROVIDER_PROBES=true
 unset CLAUDE_CODE_SESSION_ID CLAUDE_SESSION_ID CLAUDE_CONFIG_DIR CODEX_SESSION_ID CODEX_THREAD_ID
 unset OPENAI_API_KEY ANTHROPIC_API_KEY GEMINI_API_KEY GOOGLE_API_KEY
@@ -759,13 +759,17 @@ test_high_importance_in_embrace() {
 test_dry_run_with_importance() {
     test_case "Dry-run works with importance scoring code"
 
-    local exit_code=0
-    "$PROJECT_ROOT/scripts/orchestrate.sh" -n probe "test" >/dev/null 2>&1 || exit_code=$?
+    local output
+    output=$("$PROJECT_ROOT/scripts/orchestrate.sh" -n probe "test" 2>&1)
+    local exit_code=$?
+    if [[ $exit_code -eq 130 ]]; then
+        kill -INT $$
+    fi
 
     if [[ $exit_code -eq 0 ]]; then
         test_pass
     else
-        test_fail "Dry-run failed: $exit_code"
+        test_fail "Dry-run failed ($exit_code): ${output:0:200}"
     fi
 }
 
