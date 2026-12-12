@@ -14,8 +14,8 @@
   in range. The saved composite score, verdict, and holdout score must match
   the values calculated for the run.
   ([#1588](https://github.com/nyldn/claude-octopus/pull/1588))
-- Factory stops before evaluating a holdout if it changed after the original
-  split. This check applies after implementation and after remediation.
+- Before each evaluation, including after remediation, Factory compares the
+  saved holdout with the original split and stops if they differ.
   ([#1618](https://github.com/nyldn/claude-octopus/pull/1618))
 
 These fixes address part of [#1304](https://github.com/nyldn/claude-octopus/issues/1304).
