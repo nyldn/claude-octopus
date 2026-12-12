@@ -1,13 +1,33 @@
 #!/usr/bin/env bash
-# Focused regression tests for durable, evidence-backed research runs.
+
 set -euo pipefail
+
+_suite_dir_arg="${BASH_SOURCE[0]%/*}"
+[[ "$_suite_dir_arg" == "${BASH_SOURCE[0]}" ]] && _suite_dir_arg="."
+[[ "$_suite_dir_arg" == /* ]] || _suite_dir_arg="$PWD/$_suite_dir_arg"
+SUITE_DIR="$(CDPATH='' cd -P -- "$_suite_dir_arg" && pwd -P)"
+SUITE_FILE="$SUITE_DIR/${BASH_SOURCE[0]##*/}"
+unset _suite_dir_arg
+# shellcheck source=tests/helpers/section-supervisor.sh
+source "$SUITE_DIR/../helpers/section-supervisor.sh"
+
+if [[ "${1:-}" != --section ]]; then
+    section_supervisor_run "research evidence pipeline" \
+        research-evidence \
+        scope-drift-research
+fi
+
+section_worker_init "$@"
+shift 3
+
+case "$SECTION_NAME" in
+research-evidence)
+# Focused regression tests for durable, evidence-backed research runs.
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
-source "$SCRIPT_DIR/../helpers/test-framework.sh"
 source "$PROJECT_ROOT/scripts/lib/research-evidence.sh"
 
-test_suite "research evidence pipeline"
 
 tmp_root="$TEST_TMP_DIR/research-evidence"
 mkdir -p "$tmp_root"
@@ -77,13 +97,16 @@ evidence_disabled_result=$(
             durable_begin_called=true
             RESEARCH_TASK_GROUP="$1"
             RESEARCH_PROMPT="$2"
+            # shellcheck disable=SC2034
             RESEARCH_INTENSITY="$3"
         }
         research_run_update() { :; }
         durable_begin_called=false
         OCTOPUS_RESEARCH_EVIDENCE=false
         OCTOPUS_RESEARCH_RESUME=false
+        # shellcheck disable=SC2034
         DRY_RUN=false
+        # shellcheck disable=SC2034
         MAGENTA=""
         probe_status=0
         probe_discover "fixture" >/dev/null 2>&1 || probe_status=$?
@@ -211,6 +234,7 @@ for parallel_index in 0 1 2; do
     (
         source "$PROJECT_ROOT/scripts/lib/research-evidence.sh"
         WORKSPACE_DIR="$parallel_workspace" RESULTS_DIR="$parallel_results"
+        # shellcheck disable=SC2034
         OCTOPUS_RESEARCH_EVIDENCE=true OCTOPUS_RESEARCH_INTENSITY=standard
         research_probe_single_begin "probe-1700000003-$parallel_index" "parallel topic"
         research_probe_single_record "probe-1700000003-$parallel_index" "codex" "completed"
@@ -291,6 +315,7 @@ fi
 test_case "flow discovery keeps one run ID and stops when verification fails"
 skill_gate_status=0
 read_claude_skill_contract flow-discover > "$TEST_TMP_DIR/discover-contract.md"
+# shellcheck disable=SC2066
 for skill_file in "$TEST_TMP_DIR/discover-contract.md"; do
     skill_content=$(<"$skill_file")
     skill_gate_block=$(sed -n '/Before presenting the synthesis/,/If verification reports/p' "$skill_file")
@@ -549,6 +574,7 @@ mkdir -p "$RESULTS_DIR"
 unset RESEARCH_RUN_DIR RESEARCH_RUN_ID RESEARCH_TASK_GROUP RESEARCH_PROMPT RESEARCH_INTENSITY RESEARCH_PROVIDER_RESULTS_DIR RESEARCH_PROJECT_ROOT
 OCTOPUS_RESEARCH_RUN_ID="local-citations"
 OCTOPUS_RESEARCH_RESUME=false
+# shellcheck disable=SC2034
 OCTOPUS_RESEARCH_FETCH_MAX=0
 PROJECT_ROOT="$local_root" research_run_begin "1700000008" "Audit the handler" "standard"
 unset RESEARCH_RUN_DIR RESEARCH_RUN_ID RESEARCH_TASK_GROUP RESEARCH_PROMPT RESEARCH_INTENSITY RESEARCH_PROVIDER_RESULTS_DIR RESEARCH_PROJECT_ROOT
@@ -1418,7 +1444,9 @@ _source_verification_case() {
     fi
     printf '%s\n' "$text" > "$case_dir/draft.md"
     test_case "source identity verification: $name"
-    ( RESEARCH_RUN_DIR="$case_dir" RESEARCH_PROJECT_ROOT="$marker_fixture/project"
+    (
+        # shellcheck disable=SC2034
+        RESEARCH_RUN_DIR="$case_dir" RESEARCH_PROJECT_ROOT="$marker_fixture/project"
       research_verify_synthesis "$case_dir/draft.md" ) || status=$?
     kinds=$(jq -r '.checks[].kind' "$case_dir/verification.json" | sort | tr '\n' ' ')
     if [[ "$status" == "$expected_status" && "$kinds" == "$expected_kinds" ]] &&
@@ -1436,5 +1464,98 @@ _source_verification_case two-unknown populated '- There are 21 templates [sourc
 _source_verification_case known-match populated '- There are 21 templates [source:S001] [inference, counted by glob].' 0 0 ''
 _source_verification_case known-mismatch populated '- There are 901 templates [source:S001] [inference, counted by glob].' 1 1 'number_mismatch '
 _source_verification_case known-unfetched unfetched '- There are 21 templates [source:S001].' 0 0 'number_unverified '
+    ;;
 
-test_summary
+scope-drift-research)
+# Tests for Scope Drift Detection (CONSOLIDATED-05) and Research Report Template (CONSOLIDATED-08)
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+
+
+
+DELIVER="$(resolve_claude_skill_path "flow-deliver")"
+RESEARCH="$PROJECT_ROOT/commands/research.md"
+
+pass() { test_case "$1"; test_pass; }
+fail() { test_case "$1"; test_fail "${2:-$1}"; }
+
+# ── Scope Drift Detection (removed from flow-deliver.md in v9.7+) ─────────────
+# Scope drift detection was consolidated into the verification gate step.
+# Tests below validate the remaining deliver verification gate.
+
+if grep -qi 'Verify Execution\|Validation Gate' "$DELIVER" 2>/dev/null; then
+    pass "Deliver has verification gate (scope drift consolidated)"
+else
+    fail "Deliver has verification gate" "missing verification step"
+fi
+
+# ── Research Report Template ──────────────────────────────────────────────────
+
+if grep -qi 'Report Format' "$RESEARCH" 2>/dev/null; then
+    pass "Research has Report Format section"
+else
+    fail "Research has Report Format section" "missing"
+fi
+
+if grep -qi 'Executive Summary' "$RESEARCH" 2>/dev/null; then
+    pass "Template includes Executive Summary"
+else
+    fail "Template includes Executive Summary" "missing"
+fi
+
+if grep -qi 'Key Themes' "$RESEARCH" 2>/dev/null; then
+    pass "Template includes Key Themes"
+else
+    fail "Template includes Key Themes" "missing"
+fi
+
+if grep -qi 'Key Takeaways' "$RESEARCH" 2>/dev/null; then
+    pass "Template includes Key Takeaways"
+else
+    fail "Template includes Key Takeaways" "missing"
+fi
+
+if grep -qi 'Sources.*Attribution' "$RESEARCH" 2>/dev/null; then
+    pass "Template includes Sources & Attribution"
+else
+    fail "Template includes Sources & Attribution" "missing"
+fi
+
+if grep -qi 'Methodology' "$RESEARCH" 2>/dev/null; then
+    pass "Template includes Methodology"
+else
+    fail "Template includes Methodology" "missing"
+fi
+
+if grep -qi 'Inference\|unsourced' "$RESEARCH" 2>/dev/null; then
+    pass "Requires source attribution (marks inferences)"
+else
+    fail "Requires source attribution" "missing inference tagging"
+fi
+
+if grep -qi 'gaps\|limitations' "$RESEARCH" 2>/dev/null; then
+    pass "Acknowledges gaps and limitations"
+else
+    fail "Acknowledges gaps and limitations" "missing"
+fi
+
+# ── No attribution ────────────────────────────────────────────────────────────
+
+if grep -qi 'gstack\|gsd-2\|strategic-audit' "$DELIVER" 2>/dev/null; then
+    fail "Deliver has no attribution" "found reference"
+else
+    pass "Deliver has no attribution"
+fi
+
+if grep -qi 'strategic-audit\|autoresearch' "$RESEARCH" 2>/dev/null; then
+    fail "Research has no attribution" "found reference"
+else
+    pass "Research has no attribution"
+fi
+    ;;
+
+    *) exit 2 ;;
+esac
+
+section_worker_finish

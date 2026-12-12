@@ -346,12 +346,10 @@ root resources; standalone entry-file copies alone are insufficient.
 Run these focused offline checks before integration:
 
 ```bash
-python3 tests/unit/test-refinement-efficiency.py
+bash tests/unit/test-refinement-efficiency.sh
 bash tests/unit/test-provider-readiness-contract.sh
 bash tests/unit/test-preflight-roster.sh
 bash tests/unit/test-refinement-judge.sh
-bash tests/unit/test-refinement-score.sh
-python3 tests/unit/test-refinement-run.py
 bash tests/unit/test-provider-rejection-classification.sh
 bash -n scripts/lib/preflight.sh scripts/helpers/preflight.sh scripts/helpers/check-versions.sh scripts/build-codex-skills.sh
 ```
