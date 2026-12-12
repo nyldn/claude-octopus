@@ -41,6 +41,9 @@ These fixes address part of [#1304](https://github.com/nyldn/claude-octopus/issu
 - Parallelize provider availability parity tests and batch CheaperInference
   configuration checks.
   ([#1633](https://github.com/nyldn/claude-octopus/pull/1633))
+- Run feature workflow tests in parallel with isolated fixtures and managed
+  process cleanup.
+  ([#1632](https://github.com/nyldn/claude-octopus/pull/1632))
 
 ## [11.33.5] - 2026-12-11
 
