@@ -87,9 +87,16 @@ def launch_fixture(control, result):
         signal.signal(signum, signal.SIG_DFL)
 
     base = Path(tempfile.gettempdir()).resolve()
-    # The Linux projection test uses bwrap, which hides /tmp from the provider.
-    if sys.platform.startswith("linux") and Path("/tmp") in (base, *base.parents):
-        base = Path("/var/tmp").resolve()
+    # The Linux projection test uses bwrap, which replaces /tmp, /dev (including
+    # /dev/shm), and /proc, hiding sibling provider fixtures from the sandbox.
+    if sys.platform.startswith("linux"):
+        hidden_mounts = {
+            path
+            for raw in ("/tmp", "/dev", "/proc")
+            for path in (Path(raw), Path(raw).resolve())
+        }
+        if any(mount == base or mount in base.parents for mount in hidden_mounts):
+            base = Path("/var/tmp").resolve()
 
     root = tempfile.mkdtemp(prefix="octopus-spawn-contract.", dir=base)
     session = os.getpid()
@@ -157,6 +164,15 @@ def main():
             os.waitpid(fixture, 0)
         except ChildProcessError:
             pass
+        if cleaned != b"0":
+            try:
+                print(
+                    "spawn fixture watchdog did not complete teardown",
+                    file=sys.stderr,
+                    flush=True,
+                )
+            except BrokenPipeError:
+                pass
         return 128 + interrupted
     if cleaned != b"0":
         raise RuntimeError("spawn fixture watchdog did not complete teardown")

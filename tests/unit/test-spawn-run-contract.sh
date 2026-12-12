@@ -1739,10 +1739,18 @@ run_deadline_case() {
 }
 
 suite_tmp_dir="$TEST_TMP_DIR"
+eval "$(declare -f test_case | sed '1s/test_case/octo_real_test_case/')"
 
 run_fixture_group() {
     local fixture_group="$1" fixture_section
     shift
+    if [[ -n "${_SPAWN_RECORD_PROGRESS:-}" ]]; then
+        # shellcheck disable=SC2329
+        test_case() {
+            printf '%s\n' "$1" >> "$suite_tmp_dir/$fixture_group.cases"
+            octo_real_test_case "$@"
+        }
+    fi
     setup_fixture_group "$fixture_group"
     for fixture_section in "$@"; do
         "$fixture_section"
@@ -1758,13 +1766,50 @@ run_fixture_group() {
 }
 
 groups=(launch providers results)
-run_fixture_group launch run_lifecycle_cases run_launch_cases run_large_output_cases run_quota_recovery_case \
+group_seen=(0 0 0)
+
+emit_group_progress() {
+    local index group cases_file seen n line
+    for index in "${!groups[@]}"; do
+        group="${groups[$index]}"
+        cases_file="$suite_tmp_dir/$group.cases"
+        [[ -f "$cases_file" ]] || continue
+        seen="${group_seen[$index]}"
+        n=0
+        while IFS= read -r line; do
+            n=$((n + 1))
+            if [[ "$n" -gt "$seen" ]]; then
+                ( trap '' PIPE; printf '[%s] ▶ %s\n' "$group" "$line" >&2 ) || true
+                seen=$n
+            fi
+        done < "$cases_file"
+        group_seen[index]="$seen"
+    done
+}
+
+_SPAWN_RECORD_PROGRESS=1 run_fixture_group launch run_lifecycle_cases run_launch_cases run_large_output_cases run_quota_recovery_case \
     > "$suite_tmp_dir/launch.log" 2>&1 &
 group_pids=("$!")
-run_fixture_group providers run_provider_cases run_failure_cases > "$suite_tmp_dir/providers.log" 2>&1 &
+_SPAWN_RECORD_PROGRESS=1 run_fixture_group providers run_provider_cases run_failure_cases > "$suite_tmp_dir/providers.log" 2>&1 &
 group_pids+=("$!")
-run_fixture_group results run_result_cases > "$suite_tmp_dir/results.log" 2>&1 &
+_SPAWN_RECORD_PROGRESS=1 run_fixture_group results run_result_cases > "$suite_tmp_dir/results.log" 2>&1 &
 group_pids+=("$!")
+
+# Stream group-tagged case names to stderr while parallel groups run so CI
+# timeout logs retain the active case even if a group hangs before replay.
+while :; do
+    emit_group_progress
+    any_alive=0
+    for pid in "${group_pids[@]}"; do
+        if kill -0 "$pid" 2>/dev/null; then
+            any_alive=1
+            break
+        fi
+    done
+    [[ "$any_alive" -eq 1 ]] || break
+    sleep 0.1
+done
+emit_group_progress
 
 # Wait for every parallel job in the shell that launched it. Run the short
 # execution deadline on its own so the provider can start even on busy hosts.
