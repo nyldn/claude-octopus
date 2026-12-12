@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Exercise Vibe readiness against an isolated, inert Python installation."""
-import os
 import json
+import os
 import re
 from pathlib import Path
+import runpy
 import shlex
 import subprocess
 import sys
@@ -15,6 +16,20 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class VibeKeyringTest(unittest.TestCase):
+    variant_inputs = {
+        'test_env_python_entrypoints_use_the_selected_environment':
+            ('python', 'python3', f'python3.{sys.version_info.minor}'),
+        'test_resumed_setup_preserves_completed_keyring_selection':
+            ('commands/setup.md', '.cursor-plugin/commands/octo-setup.md'),
+    }
+    variant_index = None
+
+    def variants(self):
+        values = self.variant_inputs[self._testMethodName]
+        if self.variant_index is None:
+            return values
+        return values[self.variant_index:self.variant_index + 1]
+
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
@@ -120,7 +135,7 @@ class VibeKeyringTest(unittest.TestCase):
         self.assertFalse(self.marker.exists())
 
     def test_env_python_entrypoints_use_the_selected_environment(self):
-        for name in ('python', 'python3', f'python3.{sys.version_info.minor}'):
+        for name in self.variants():
             with self.subTest(name=name):
                 self.marker.unlink(missing_ok=True)
                 alias = self.python.parent / name
@@ -315,7 +330,7 @@ class VibeKeyringTest(unittest.TestCase):
         self.assertEqual(term + grace, 3)
 
     def test_resumed_setup_preserves_completed_keyring_selection(self):
-        for path in ('commands/setup.md', '.cursor-plugin/commands/octo-setup.md'):
+        for path in self.variants():
             with self.subTest(path=path):
                 for receipt in (self.home / '.claude-octopus/setup').glob('*.json'):
                     receipt.unlink()
@@ -459,6 +474,14 @@ class VibeKeyringTest(unittest.TestCase):
         vibe = json.loads(result.stdout)
         self.assertEqual((vibe['status'], vibe['reason_code']), ('available', 'ready'))
         self.assertTrue(self.marker.exists())
+
+
+def load_tests(_loader, tests, _pattern):
+    # Resolve the fixture by path so script execution, discovery and
+    # PYTHONSAFEPATH all load the same runner without changing sys.path.
+    path = ROOT / 'tests/fixtures/vibe_keyring/parallel.py'
+    runner = runpy.run_path(str(path))
+    return runner['ParallelSuite'](case for group in tests for case in group)
 
 
 if __name__ == '__main__':
