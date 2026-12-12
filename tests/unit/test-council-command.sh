@@ -6,122 +6,38 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
+# ---------------------------------------------------------------------------
+# Run lifecycle. supervise.py owns the run directory (TEST_TMP_DIR) and runs
+# this file in a new session. Every fork inherits the session ID, so its
+# watchdog finds each worker, registered or not; it also kills escapees that
+# carry OCTO_COUNCIL_RUN_TAG in their environment, then removes the directory.
+# ---------------------------------------------------------------------------
+if [[ "${1:-}" != --council-child ]]; then
+    exec python3 -S "$SCRIPT_DIR/../fixtures/council_command/supervise.py" "$BASH" "$0" "$@"
+fi
+shift
+
 source "$SCRIPT_DIR/../helpers/test-framework.sh"
 
-# ---------------------------------------------------------------------------
-# Run lifecycle. Installed before this file creates anything, so a signal at
-# any point stops the run and removes TEST_TMP_DIR. The case runner is below.
-# ---------------------------------------------------------------------------
-# Every process started from here inherits the tag, so one sweep also finds
-# descendants that left their case's process group or session (setsid, script).
-OCTO_COUNCIL_RUN_TAG="$$.$RANDOM.$RANDOM.$(date +%s)"
-export OCTO_COUNCIL_RUN_TAG
-_CT_RUN=""
-_CT_DIR=""
+_CT_RUN="$TEST_TMP_DIR"
+_CT_DIR="$_CT_RUN/cases"
 _CT_ACTIVE=""
 _CT_PIDS=()
-_CT_IN_LAUNCH=0
-_CT_PENDING_SIG=""
 
-# Print live processes carrying this run's tag, except this shell.
-_ct_tagged_pids() {
-    local entry pid
-    if [[ -r /proc/self/environ ]]; then
-        # env -u keeps the scanner itself out of its own results.
-        for entry in $(env -u OCTO_COUNCIL_RUN_TAG grep -lsxzF \
-                "OCTO_COUNCIL_RUN_TAG=$OCTO_COUNCIL_RUN_TAG" /proc/[0-9]*/environ 2>/dev/null); do
-            pid="${entry#/proc/}"
-            pid="${pid%/environ}"
-            if [[ "$pid" != "$$" ]]; then printf '%s\n' "$pid"; fi
-        done
-    else
-        env -u OCTO_COUNCIL_RUN_TAG ps -A -wwE -o pid= -o command= 2>/dev/null |
-            while read -r pid entry; do
-                case " $entry " in
-                    *" OCTO_COUNCIL_RUN_TAG=$OCTO_COUNCIL_RUN_TAG "*)
-                        if [[ "$pid" != "$$" ]]; then printf '%s\n' "$pid"; fi ;;
-                esac
-            done
-    fi
-    return 0
-}
-
-# One pass over every running case: TERM all groups and tagged processes, a
-# single short grace, then KILL. Never a per-case wait or process-table walk.
-_ct_teardown() {
-    local i p tagged
-    for i in $_CT_ACTIVE; do kill -TERM -- "-${_CT_PIDS[i]}" 2>/dev/null || true; done
-    tagged="$(_ct_tagged_pids)"
-    for p in $tagged; do kill -TERM "$p" 2>/dev/null || true; done
-    sleep 0.08
-    for i in $_CT_ACTIVE; do kill -KILL -- "-${_CT_PIDS[i]}" 2>/dev/null || true; done
-    for p in $tagged; do kill -KILL "$p" 2>/dev/null || true; done
-    _CT_ACTIVE=""
-}
-
+# The watchdog stops running cases once this shell exits.
 _ct_abort() {
     trap '' INT TERM HUP
-    if [[ -n "${_CT_ACTIVE// /}" ]]; then _ct_teardown; fi
     echo -e "\n${RED}Council Command suite interrupted; stopped running cases.${NC}" >&2
     exit "$1"
 }
 
-# A signal between a fork and its registration would miss the new case, so
-# _ct_launch defers it and aborts once the case is recorded.
-_ct_signal() {
-    if [[ "$_CT_IN_LAUNCH" == 1 ]]; then
-        _CT_PENDING_SIG="$1"
-        return 0
-    fi
-    _ct_abort "$1"
-}
-
-_ct_on_exit() {
-    local i p
-    for i in $_CT_ACTIVE; do kill -KILL -- "-${_CT_PIDS[i]}" 2>/dev/null || true; done
-    for p in $(_ct_tagged_pids); do kill -KILL "$p" 2>/dev/null || true; done
-    # The run ended under its own control; the guardian has nothing to do.
-    { printf 'done\n' >&9; } 2>/dev/null || true
-    cleanup_test_environment
-}
-
-# Runs in its own process group and waits for the run's FIFO to close. A CI
-# supervisor kills the suite's group with SIGKILL and no grace, so no trap
-# runs; the guardian then stops the case groups and tagged processes instead.
-_ct_guardian() {
-    local line="" i p
-    trap '' INT TERM HUP
-    IFS= read -r line <&8 || true
-    if [[ "$line" == "done" ]]; then exit 0; fi
-    if [[ -f "$_CT_RUN/pgids" ]]; then
-        while read -r i p; do
-            if [[ ! -f "$_CT_DIR/$i.res" ]]; then kill -KILL -- "-$p" 2>/dev/null || true; fi
-        done < "$_CT_RUN/pgids"
-    fi
-    for p in $(_ct_tagged_pids); do kill -KILL "$p" 2>/dev/null || true; done
-    rm -rf "$TEST_TMP_DIR"
-    exit 0
-}
-
-trap _ct_on_exit EXIT
-trap '_ct_signal 130' INT
-trap '_ct_signal 143' TERM
-trap '_ct_signal 129' HUP
+trap '_ct_abort 130' INT
+trap '_ct_abort 143' TERM
+trap '_ct_abort 129' HUP
 
 test_suite "Council Command"
 
-# All run state lives in a fresh directory, so a retry with the same explicit
-# TEST_TMP_DIR never reads an earlier run's results or scenarios.
-_CT_RUN="$(mktemp -d "$TEST_TMP_DIR/council-run.XXXXXX")"
-_CT_DIR="$_CT_RUN/cases"
 mkdir "$_CT_DIR"
-mkfifo "$_CT_RUN/alive"
-# shellcheck disable=SC2094 # one FIFO: the suite holds the write end, the guardian the read end
-exec 9<>"$_CT_RUN/alive" 8<"$_CT_RUN/alive"
-set -m
-_ct_guardian 9>&- </dev/null >/dev/null 2>&1 &
-set +m
-exec 8<&-
 
 CACHED_COUNCIL_QUICK_DRY_RUN_SUMMARY=""
 CACHED_COUNCIL_STANDARD_RUN_DIR=""
@@ -3996,9 +3912,9 @@ test_council_seats_array_makes_quorum_inspectable() {
 # capped at 4; 1 runs everything serially). Cases with wall-clock deadlines run
 # first, one at a time, while nothing else is running. Output is replayed in
 # declaration order and the pass/fail counts are summed into this shell. Each
-# case gets its own process group and TEST_TMP_DIR; the group is killed when the
-# case finishes, and every running group is killed on INT, TERM or HUP. Escaped
-# descendants are found by OCTO_COUNCIL_RUN_TAG (see Run lifecycle at the top).
+# case gets its own process group and TEST_TMP_DIR; the case kills its group
+# when it finishes. Everything else, including cases still running on INT, TERM
+# or HUP, is stopped by the session watchdog (see Run lifecycle at the top).
 
 _CT_NAMES=()
 _CT_KINDS=()
@@ -4052,28 +3968,30 @@ _ct_child_report() {
     if [[ ${#SKIPPED_TESTS[@]} -gt 0 ]]; then printf '%s\0' "${SKIPPED_TESTS[@]}" > "$_CT_BASE.skipped"; fi
     printf '%s %s %s %s %s\n' "$rc" "$TESTS_TOTAL" "$TESTS_PASSED" "$TESTS_FAILED" "$TESTS_SKIPPED" > "$_CT_BASE.res.tmp"
     mv -f "$_CT_BASE.res.tmp" "$_CT_BASE.res"
+    # Stop anything the case left in its own group. Signalling group 0 needs no
+    # recorded PGID, so the runner never kills a number the OS may have reused.
+    kill -KILL 0
 }
 
 _ct_launch() {
     local i="$1"
     _CT_BASE="$_CT_DIR/$i"
-    _CT_IN_LAUNCH=1
-    # 9>&-: only the suite may hold the guardian's FIFO open.
-    _ct_child "${_CT_NAMES[i]}" "${_CT_KINDS[i]}" </dev/null >"$_CT_BASE.out" 2>&1 9>&- &
+    _ct_child "${_CT_NAMES[i]}" "${_CT_KINDS[i]}" </dev/null >"$_CT_BASE.out" 2>&1 &
     _CT_PIDS[i]=$!
     _CT_ACTIVE="$_CT_ACTIVE $i"
-    printf '%s %s\n' "$i" "$!" >> "$_CT_RUN/pgids"
-    _CT_IN_LAUNCH=0
-    if [[ -n "$_CT_PENDING_SIG" ]]; then _ct_abort "$_CT_PENDING_SIG"; fi
 }
 
 _ct_reap() {
-    local i still=""
+    local i still="" live=" " p
+    # Bash's job table, not kill -0: a reused PID must not look like a live case.
+    jobs -rp > "$_CT_RUN/live" 2>/dev/null || true
+    while read -r p; do live="$live$p "; done < "$_CT_RUN/live"
     for i in $_CT_ACTIVE; do
-        if [[ -f "$_CT_DIR/$i.res" ]] || ! kill -0 "${_CT_PIDS[i]}" 2>/dev/null; then
-            # The case has reported; stop anything it left in its group.
-            kill -KILL -- "-${_CT_PIDS[i]}" 2>/dev/null || true
+        if [[ -f "$_CT_DIR/$i.res" || "$live" != *" ${_CT_PIDS[i]} "* ]]; then
+            # A case kills its own group after reporting; one that crashed
+            # leaves strays to the session watchdog. Its PGID is retired here.
             wait "${_CT_PIDS[i]}" 2>/dev/null || true
+            unset '_CT_PIDS[i]'
             _CT_DONE[i]=1
         else
             still="$still $i"
@@ -4149,8 +4067,9 @@ _ct_run() {
         done
         if [[ -n "${_CT_ACTIVE// /}" ]]; then
             # wait returns as soon as a trapped signal arrives; a foreground sleep would delay the abort.
-            sleep 0.1 9>&- &
-            wait "$!" || true
+            sleep 0.1 &
+            # Redirecting the group also hides Bash 3.2's notice for a case that killed its group.
+            { wait "$!" || true; } 2>/dev/null
         fi
     done
     _ct_flush
