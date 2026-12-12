@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [11.33.6] - 2026-12-11
+
 ### Fixed
 
 - Factory requires one verdict per evaluated scenario when a holdout contains
