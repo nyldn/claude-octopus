@@ -2,6 +2,7 @@
 
 import os
 from pathlib import Path
+import select
 import shutil
 import signal
 import subprocess
@@ -31,10 +32,14 @@ def session_members(session):
                     continue
     else:
         # On macOS, stop_session checks getsid before signaling each candidate.
-        rows = subprocess.check_output(["/bin/ps", "-axo", "pid=,stat="], text=True)
+        rows = subprocess.check_output(
+            ["/bin/ps", "-ax", "-o", "pid=", "-o", "stat="], text=True
+        )
         for row in rows.splitlines():
-            pid, state = row.split()
-            yield int(pid), state.startswith("Z")
+            parts = row.split()
+            if len(parts) < 2 or not parts[0].isdecimal():
+                continue
+            yield int(parts[0]), parts[1].startswith("Z")
 
 
 def stop_session(session):
@@ -69,11 +74,32 @@ def watch_session(control, result, root, session):
     # Leave the suite's process group before processing EOF. Only the outer
     # supervisor owns the control pipe's write end.
     os.setpgrp()
+    logs = Path(root, "fixtures")
+    latest = {}
+    marker = "▶ ".encode()
+    # The CI runner closes its output pipe before signaling a timeout.
+    # Publish progress while the suite is still running.
+    while not select.select([control], [], [], 0.25)[0]:
+        try:
+            for log in sorted(logs.glob("worker-*.log")):
+                for line in reversed(log.read_bytes().split(b"\n")[:-1]):
+                    _, prefix, case = line.partition(marker)
+                    if not prefix:
+                        continue
+                    case = case.split(b"\x1b", 1)[0]
+                    if latest.get(log) != case:
+                        latest[log] = case
+                        group = os.fsencode(log.stem[len("worker-"):])
+                        os.write(2, b"[group " + group + b"] " + marker + case + b"\n")
+                    break
+        except OSError:
+            # A closed pipe or terminal must not prevent session cleanup.
+            break
     interrupted = os.read(control, 1) != b"0"
     stop_session(session)
     tails = []
     if interrupted:
-        for log in sorted(Path(root, "fixtures").glob("worker-*.log")):
+        for log in sorted(logs.glob("worker-*.log")):
             with log.open("rb") as stream:
                 stream.seek(max(0, log.stat().st_size - 4096))
                 tails.append(b"\nInterrupted " + os.fsencode(log.name) + b" tail:\n" + stream.read())

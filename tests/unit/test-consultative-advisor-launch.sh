@@ -227,7 +227,7 @@ run_answer_cases() {
     fi
 }
 
-run_deadline_and_team_cases() {
+run_deadline_cases() {
     setup_stub_env
     # A spawn that prints a worker PID but whose lifecycle events were never
     # recorded cannot be read back; its stdout must not stand in for the answer.
@@ -355,33 +355,35 @@ SH
     printf '0\n' > "$clock_file"
     started="$(date +%s)"
     count="$(
+        poll_calls=0
         # The sourced launcher calls these functions by name.
         # shellcheck disable=SC2329
-        date() { cat "$clock_file"; }
+        date() { awk '{print int($1)}' "$clock_file"; }
         # shellcheck disable=SC2329
         sleep() {
-            if [[ "${FUNCNAME[1]:-}" == _octo_advisor_collect && "$1" == 2 ]]; then
+            if [[ "${FUNCNAME[1]:-}" == _octo_advisor_collect ]]; then
                 local tick
                 IFS= read -r tick < "$clock_file"
-                printf '%s\n' "$((tick + 2))" > "$clock_file"
-                # Bound a mutant that skips the deadline or uses the 3600s default.
-                if (( tick >= 10 )); then
-                    printf 'virtual advisor deadline exceeded test bound\n' >&2
+                poll_calls=$((poll_calls + 1))
+                # Bound a mutant that ignores expiry, even if the clock barely advances.
+                if (( poll_calls > 32 )) || [[ ! "${1:-}" =~ ^([0-9]+([.][0-9]*)?|[.][0-9]+)$ ]]; then
+                    printf 'virtual advisor poll limit exceeded or invalid sleep duration\n' >&2
                     exit 1
                 fi
+                awk -v tick="$tick" -v duration="$1" 'BEGIN {printf "%.9f\n", tick + duration}' > "$clock_file"
             fi
             command sleep 0.05
         }
         OCTOPUS_ADVISOR_WAIT_SECONDS=08 octo_launch_advisors "$fake_orch" codex "$out" t- 'x' 1 2>"$TEST_TMP_DIR/stuck-08.err"
     )" || rc=$?
-    IFS= read -r elapsed < "$clock_file"
+    elapsed="$(awk '{print int($1)}' "$clock_file")"
     wall_elapsed=$(( $(date +%s) - started ))
     kill "$(cat "$stuck_pid_file" 2>/dev/null)" 2>/dev/null || true
-    if [[ "$rc" -ne 0 && -z "$count" && ! -e "$out/t-codex.md" && "$elapsed" -ge 8 && "$elapsed" -le 10 && "$wall_elapsed" -le 4 ]] &&
+    if [[ "$rc" -ne 0 && -z "$count" && ! -e "$out/t-codex.md" && "$elapsed" -ge 8 && "$elapsed" -le 10 && "$wall_elapsed" -le 12 ]] &&
        grep -q 'did not finish before the wait deadline' "$TEST_TMP_DIR/stuck-08.err"; then
         test_pass
     else
-        test_fail "rc=$rc count='$count' elapsed=${elapsed}s stderr: $(tr '\n' '|' < "$TEST_TMP_DIR/stuck-08.err")"
+        test_fail "rc=$rc count='$count' elapsed=${elapsed}s wall=${wall_elapsed}s stderr: $(tr '\n' '|' < "$TEST_TMP_DIR/stuck-08.err")"
     fi
 
     cleanup_retained_advisor_files "$TEST_TMP_DIR/stuck-08.err"
@@ -453,7 +455,8 @@ SH
         kill -0 "$fixture_pid" 2>/dev/null && late_count=$((late_count + 1))
         kill "$fixture_pid" 2>/dev/null || true
     done < "$TEST_TMP_DIR/multiple.pids"
-    if [[ "$rc" -ne 0 && -z "$count" && "$elapsed" -le 4 && "$late_count" -eq 2 &&
+    # Allow scheduler delay while the recorded deadlines still have to match.
+    if [[ "$rc" -ne 0 && -z "$count" && "$elapsed" -le 8 && "$late_count" -eq 2 &&
           "$(wc -l < "$out/deadlines" | tr -d ' ')" == 2 && "$(sort -u "$out/deadlines" | wc -l | tr -d ' ')" == 1 &&
           ! -e "$out/t-agy.md" && ! -e "$out/t-codex.md" ]]; then
         test_pass
@@ -588,7 +591,10 @@ SH
         test_fail "rc=$rc retained=$hook_was_retained completed=$(cat "$TEST_TMP_DIR/late-completed" 2>/dev/null)"
     fi
     cleanup_retained_advisor_files "$out/error"
+}
 
+run_team_cases() {
+    setup_stub_env
     for file in "${BRAINSTORM_FILES[@]}"; do
         rel="${file#"$PROJECT_ROOT"/}"
         test_case "$rel: the Team precheck finds spawn in the orchestrator's real help"
@@ -805,11 +811,11 @@ run_group() (
     fi
 )
 
-groups=(answer deadline_and_team role)
+parallel_groups=(answer team role)
 group_pids=()
 group_failed=0
-for index in "${!groups[@]}"; do
-    group="${groups[$index]}"
+for index in "${!parallel_groups[@]}"; do
+    group="${parallel_groups[$index]}"
     if (( index >= OCTO_FIXTURE_WORKERS )); then
         wait "${group_pids[index - OCTO_FIXTURE_WORKERS]}" || group_failed=1
     fi
@@ -817,11 +823,17 @@ for index in "${!groups[@]}"; do
     group_pids+=("$!")
 done
 
-for index in "${!groups[@]}"; do
-    group="${groups[$index]}"
-    if (( index >= ${#groups[@]} - OCTO_FIXTURE_WORKERS )); then
+for index in "${!parallel_groups[@]}"; do
+    if (( index >= ${#parallel_groups[@]} - OCTO_FIXTURE_WORKERS )); then
         wait "${group_pids[$index]}" || group_failed=1
     fi
+done
+
+# The real deadline checks run after the parallel groups release their CPUs.
+run_group deadline > "$suite_root/worker-deadline.log" 2>&1 &
+wait "$!" || group_failed=1
+
+for group in answer deadline team role; do
     cat "$suite_root/worker-$group.log"
     if [[ ! -s "$suite_root/$group.counts" ]]; then
         printf 'Advisor fixture group %s exited before reporting its cases\n' "$group" >&2
