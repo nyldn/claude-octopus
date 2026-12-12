@@ -169,9 +169,32 @@ def kill_owned(pid, session, entry):
             os.close(pidfd)
 
 
+def reraise(signum):
+    signal.signal(signum, signal.SIG_DFL)
+    signal.pthread_sigmask(signal.SIG_UNBLOCK, {signum})
+    os.kill(os.getpid(), signum)
+    return 128 + signum
+
+
 def stop_run(session, entry):
-    """SIGKILL the session and tagged escapees until none remain."""
+    """Give a live suite leader a brief SIGTERM grace, then SIGKILL all survivors."""
     me = os.getpid()
+    if not zombie(session):
+        try:
+            if os.getsid(session) == session:
+                os.kill(session, signal.SIGTERM)
+                grace = time.monotonic() + 0.4
+                while time.monotonic() < grace:
+                    if zombie(session):
+                        break
+                    try:
+                        os.kill(session, 0)
+                    except ProcessLookupError:
+                        break
+                    time.sleep(0.01)
+        except (ProcessLookupError, PermissionError):
+            pass
+
     deadline = time.monotonic() + 5
     while True:
         try:
@@ -483,7 +506,7 @@ def main():
             guard_ready_write,
         ):
             os.close(fd)
-        return 128 + interrupted
+        return reraise(interrupted)
 
     # Fork fixture first behind the start_read barrier so both sentinel and the
     # out-of-group startup_owner inherit its PID and pidfd before setsid().
@@ -553,10 +576,7 @@ def main():
                 pass
 
     if interrupted:
-        signal.signal(interrupted, signal.SIG_DFL)
-        signal.pthread_sigmask(signal.SIG_UNBLOCK, {interrupted})
-        os.kill(os.getpid(), interrupted)
-        return 128 + interrupted
+        return reraise(interrupted)
     if cleaned != b"0":
         raise RuntimeError("council watchdog did not complete teardown")
     if os.WIFSIGNALED(status):

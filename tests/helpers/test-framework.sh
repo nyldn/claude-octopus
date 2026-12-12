@@ -678,42 +678,36 @@ cleanup_test_environment() {
 # Trap to ensure cleanup on exit
 trap cleanup_test_environment EXIT
 
-# Call as the suite's last command. Run every case group in a separate shell,
-# even after a group fails. Use the Council supervisor when a fixture can
-# launch a child in its own process group or session.
+# Call as the suite's last command. Run every case group in a separate shell
+# under the Council session supervisor so teardown stops all descendants even
+# after a group fails, Ctrl-C, or caller-group SIGKILL.
 run_isolated_test_groups() {
-    local supervised=false
     if [[ "${1:-}" == --supervised ]]; then
-        supervised=true
         shift
-        if [[ -z "${_CT_SUPERVISED_ROOT:-}" || "$_CT_SUPERVISED_ROOT" != "${TMPDIR:-}" ]]; then
-            local _supervisor_bash="$BASH"
-            if ! "$_supervisor_bash" -c : >/dev/null 2>&1; then
-                _supervisor_bash="$(command -v bash)"
-            fi
-            exec python3 -S "$SCRIPT_DIR/../fixtures/council_command/supervise.py" "$_supervisor_bash" "$0"
-        fi
     fi
     if [[ $# -eq 0 ]]; then
         printf 'run_isolated_test_groups requires at least one group\n' >&2
         return 1
     fi
+    if [[ -z "${_CT_SUPERVISED_ROOT:-}" || "$_CT_SUPERVISED_ROOT" != "${TMPDIR:-}" ]]; then
+        local _supervisor_bash="$BASH"
+        if ! "$_supervisor_bash" -c : >/dev/null 2>&1; then
+            _supervisor_bash="$(command -v bash)"
+        fi
+        exec python3 -S "$SCRIPT_DIR/../fixtures/council_command/supervise.py" "$_supervisor_bash" "$0"
+    fi
 
-    local group result=0 failed_groups="" _test_group_root="" _test_group_pid="" _test_group_supervised="$supervised"
+    local group result=0 failed_groups="" _test_group_root="" _test_group_pid=""
     trap _cleanup_test_groups EXIT
     trap '_cleanup_test_groups; trap - EXIT INT; kill -INT $$' INT
     trap '_cleanup_test_groups; trap - EXIT TERM; kill -TERM $$' TERM
     trap '_cleanup_test_groups; trap - EXIT HUP; kill -HUP $$' HUP
     _test_group_root="$(mktemp -d "${TMPDIR:-/tmp}/octopus-groups.XXXXXX")"
-    if [[ "$_test_group_supervised" == true ]]; then
-        set -m
-    fi
+    set -m
 
     for group in "$@"; do
         (
-            if [[ "$_test_group_supervised" == true ]]; then
-                set +m
-            fi
+            set +m
             TMPDIR="$_test_group_root/$group"
             TEST_TMP_DIR="$TMPDIR/tests"
             MOCK_BIN_DIR="$TEST_TMP_DIR/mock-bin"
@@ -738,12 +732,7 @@ run_isolated_test_groups() {
 }
 
 _stop_test_group() {
-    if [[ "${_test_group_supervised:-false}" == true ]]; then
-        kill -KILL -- "-$1" 2>/dev/null || true
-    else
-        pkill -KILL -P "$1" 2>/dev/null || true
-        kill -KILL "$1" 2>/dev/null || true
-    fi
+    kill -KILL -- "-$1" 2>/dev/null || true
     wait "$1" 2>/dev/null || true
 }
 
