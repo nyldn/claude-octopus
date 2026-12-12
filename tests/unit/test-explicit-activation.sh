@@ -588,7 +588,7 @@ prompt_submit_v2_cases() {
     test_summary
 }
 
-run_isolated_test_groups \
+run_isolated_test_groups --supervised \
     explicit_activation_cases \
     auto_router_hooks_cases \
     prompt_submit_v2_cases

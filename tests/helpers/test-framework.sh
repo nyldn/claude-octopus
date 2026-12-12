@@ -682,24 +682,38 @@ trap cleanup_test_environment EXIT
 # even after a group fails. Use the Council supervisor when a fixture can
 # launch a child in its own process group or session.
 run_isolated_test_groups() {
-    if [[ "$1" == --supervised ]]; then
+    local supervised=false
+    if [[ "${1:-}" == --supervised ]]; then
+        supervised=true
         shift
         if [[ -z "${_CT_SUPERVISED_ROOT:-}" || "$_CT_SUPERVISED_ROOT" != "${TMPDIR:-}" ]]; then
-            exec python3 -S "$SCRIPT_DIR/../fixtures/council_command/supervise.py" "$BASH" "$0"
+            local _supervisor_bash="$BASH"
+            if ! "$_supervisor_bash" -c : >/dev/null 2>&1; then
+                _supervisor_bash="$(command -v bash)"
+            fi
+            exec python3 -S "$SCRIPT_DIR/../fixtures/council_command/supervise.py" "$_supervisor_bash" "$0"
         fi
     fi
+    if [[ $# -eq 0 ]]; then
+        printf 'run_isolated_test_groups requires at least one group\n' >&2
+        return 1
+    fi
 
-    local group result=0 _test_group_root="" _test_group_pid=""
+    local group result=0 failed_groups="" _test_group_root="" _test_group_pid="" _test_group_supervised="$supervised"
     trap _cleanup_test_groups EXIT
-    trap 'exit 130' INT
-    trap 'exit 143' TERM
-    trap 'exit 129' HUP
+    trap '_cleanup_test_groups; trap - EXIT INT; kill -INT $$' INT
+    trap '_cleanup_test_groups; trap - EXIT TERM; kill -TERM $$' TERM
+    trap '_cleanup_test_groups; trap - EXIT HUP; kill -HUP $$' HUP
     _test_group_root="$(mktemp -d "${TMPDIR:-/tmp}/octopus-groups.XXXXXX")"
-    set -m
+    if [[ "$_test_group_supervised" == true ]]; then
+        set -m
+    fi
 
     for group in "$@"; do
         (
-            set +m
+            if [[ "$_test_group_supervised" == true ]]; then
+                set +m
+            fi
             TMPDIR="$_test_group_root/$group"
             TEST_TMP_DIR="$TMPDIR/tests"
             MOCK_BIN_DIR="$TEST_TMP_DIR/mock-bin"
@@ -707,18 +721,29 @@ run_isolated_test_groups() {
             mkdir -p "$TMPDIR"
             export TMPDIR
             "$group"
-        ) &
+        ) </dev/null &
         _test_group_pid=$!
-        wait "$_test_group_pid" || result=1
+        if ! wait "$_test_group_pid"; then
+            result=1
+            failed_groups="$failed_groups $group"
+        fi
         _stop_test_group "$_test_group_pid"
         _test_group_pid=""
     done
 
+    if [[ "$result" -ne 0 ]]; then
+        printf 'Failed test groups:%s\n' "$failed_groups" >&2
+    fi
     exit "$result"
 }
 
 _stop_test_group() {
-    kill -KILL -- "-$1" 2>/dev/null || true
+    if [[ "${_test_group_supervised:-false}" == true ]]; then
+        kill -KILL -- "-$1" 2>/dev/null || true
+    else
+        pkill -KILL -P "$1" 2>/dev/null || true
+        kill -KILL "$1" 2>/dev/null || true
+    fi
     wait "$1" 2>/dev/null || true
 }
 
@@ -734,6 +759,9 @@ _cleanup_test_groups() {
     fi
     if declare -F cleanup_test_group_fixtures >/dev/null; then
         cleanup_test_group_fixtures
+    fi
+    if [[ -z "${_CT_SUPERVISED_ROOT:-}" || "${TEST_TMP_DIR:-}" != "$_CT_SUPERVISED_ROOT" ]]; then
+        cleanup_test_environment
     fi
 }
 

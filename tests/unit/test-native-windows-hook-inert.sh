@@ -54,4 +54,4 @@ if __name__ == "__main__":
 PY
 }
 
-run_isolated_test_groups native_windows_hook_inert_cases
+run_isolated_test_groups --supervised native_windows_hook_inert_cases

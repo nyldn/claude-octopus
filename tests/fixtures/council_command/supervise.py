@@ -284,6 +284,10 @@ def launch_suite(trigger, result, ready_write, tag):
         sys.exit("council watchdog could not create the run directory")
     env = dict(os.environ, TEST_TMP_DIR=root, TMPDIR=root, _CT_SUPERVISED_ROOT=root)
     env[TAG] = tag  # in the exec-time environment, so /proc/PID/environ has it
+    for signum_name in ("SIGPIPE", "SIGXFSZ"):
+        signum = getattr(signal, signum_name, None)
+        if signum is not None:
+            signal.signal(signum, signal.SIG_DFL)
     bash, script, *args = sys.argv[1:]
     os.execve(bash, [bash, script, "--council-child", *args], env)
 
@@ -549,6 +553,9 @@ def main():
                 pass
 
     if interrupted:
+        signal.signal(interrupted, signal.SIG_DFL)
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, {interrupted})
+        os.kill(os.getpid(), interrupted)
         return 128 + interrupted
     if cleaned != b"0":
         raise RuntimeError("council watchdog did not complete teardown")

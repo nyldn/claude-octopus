@@ -77,7 +77,7 @@ post_tool_dispatch_cases() {
     fi
 
     test_case "statusline bridge alone does not activate context injection"
-    bridge="/tmp/octopus-ctx-${SESSION-default-off}.json"
+    bridge="/tmp/octopus-ctx-${SESSION}-default-off.json"
     printf '{"used_pct":60}\n' > "$bridge"
     output="$(printf 'ok' | CLAUDE_SESSION_ID="$SESSION-default-off" bash "$HOOK")"
     rm -f "$bridge"
@@ -290,7 +290,7 @@ cleanup_test_group_fixtures() {
         "/tmp/octopus-ctx-test-ptd-$$-default-off.json"
 }
 
-run_isolated_test_groups \
+run_isolated_test_groups --supervised \
     post_tool_dispatch_cases \
     github_work_queue_hook_cases \
     subagent_stop_gate_cases

@@ -129,4 +129,4 @@ PY
     test_summary
 }
 
-run_isolated_test_groups council_run_state_cases
+run_isolated_test_groups --supervised council_run_state_cases

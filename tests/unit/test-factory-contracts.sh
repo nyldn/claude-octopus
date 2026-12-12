@@ -401,7 +401,7 @@ SPEC
     test_summary
 }
 
-run_isolated_test_groups \
+run_isolated_test_groups --supervised \
     factory_command_generation_cases \
     factory_cost_approval_cases \
     factory_metadata_cases
