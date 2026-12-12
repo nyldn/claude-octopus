@@ -372,28 +372,48 @@ def record_exit(suite) -> float:
 
 def watch_exit(suite) -> None:
     """Block until the leader exits, without reaping it; reap_children owns waitpid."""
+    exited = False
     try:
         if hasattr(os, "waitid"):
             while True:
                 try:
-                    os.waitid(os.P_PID, suite.pid, os.WEXITED | os.WNOWAIT)
+                    info = os.waitid(os.P_PID, suite.pid, os.WEXITED | os.WNOWAIT)
+                    if info is not None and info.si_pid == suite.pid:
+                        exited = True
                     break
                 except InterruptedError:
                     continue
         elif hasattr(select, "kqueue"):  # CPython on macOS has no os.waitid
             kq = select.kqueue()
             try:
-                kq.control([select.kevent(suite.pid, select.KQ_FILTER_PROC,
-                                          select.KQ_EV_ADD | select.KQ_EV_ONESHOT,
-                                          select.KQ_NOTE_EXIT)], 1, None)
+                while True:
+                    try:
+                        events = kq.control([select.kevent(suite.pid, select.KQ_FILTER_PROC,
+                                                          select.KQ_EV_ADD | select.KQ_EV_ONESHOT,
+                                                          select.KQ_NOTE_EXIT)], 1, None)
+                        if events:
+                            ev = events[0]
+                            if not (ev.flags & select.KQ_EV_ERROR):
+                                exited = True
+                            elif ev.data == errno.ESRCH:
+                                exited = True
+                        break
+                    except InterruptedError:
+                        continue
             finally:
                 kq.close()
         else:
             return  # no watcher: the reap time stands in for the exit time
-    except OSError:
-        pass  # already exited or reaped; record_exit keeps the earliest time
-    record_exit(suite)
-    EXIT_SEEN.set()
+    except OSError as error:
+        # Only ECHILD/ESRCH confirms the leader already exited or was reaped.
+        # Setup/resource errors (e.g. EMFILE) must leave exit_time unset so
+        # deadline enforcement stays active while the leader is still running.
+        if error.errno not in (errno.ECHILD, errno.ESRCH):
+            return
+        exited = True
+    if exited:
+        record_exit(suite)
+        EXIT_SEEN.set()
 
 
 def teardown(suites, grace: float, stop=None) -> bool:
@@ -869,8 +889,15 @@ class Scheduler:
             os.close(marker_fd)
         suite.pid = suite.proc.pid
         RUNNING_LEADERS[suite.pid] = suite
-        suite.watcher = threading.Thread(target=watch_exit, args=(suite,), daemon=True)
-        suite.watcher.start()
+        watcher = threading.Thread(target=watch_exit, args=(suite,), daemon=True)
+        try:
+            watcher.start()
+        except RuntimeError:
+            # Watcher thread is optional; reap_children() still observes exit
+            # and enforces deadlines in the main loop if thread creation fails.
+            suite.watcher = None
+        else:
+            suite.watcher = watcher
 
     # ---------------------------------------------------------------- finish
     def finish(self, suite: Suite, status, clean: bool) -> None:
@@ -1068,25 +1095,30 @@ class Scheduler:
                 if EXIT_SEEN.wait(0.02):  # a leader exit wakes the loop at once
                     EXIT_SEEN.clear()
         finally:
-            if self.signum or fail_fast_hit:
-                for name in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
-                    signal.signal(name, signal.SIG_IGN)
-            active = list(self.running)
-            if active:
-                clean = teardown(active, INTERRUPT_GRACE)
-                for suite in active:
-                    self.finish(suite, "interrupted", clean)
-            # Any adopted orphan left now belongs to a finished suite.
-            sweeper = Suite(0, "", "", False, False)
-            sweeper.token, sweeper.sweep = "", True
-            if not teardown([sweeper], INTERRUPT_GRACE):
-                self.cleanup_failed = True
-                err(f"{RED}Cleanup failed: orphaned suite processes survived teardown{NC}")
-            reap_children()
-            for suite in suites:  # every reaped leader has released its watcher
-                if suite.watcher is not None:
-                    suite.watcher.join(0.5)
-            self.close()
+            try:
+                if self.signum or fail_fast_hit:
+                    for name in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+                        signal.signal(name, signal.SIG_IGN)
+                active = list(self.running)
+                if active:
+                    clean = teardown(active, INTERRUPT_GRACE)
+                    for suite in active:
+                        self.finish(suite, "interrupted", clean)
+                # Any adopted orphan left now belongs to a finished suite.
+                sweeper = Suite(0, "", "", False, False)
+                sweeper.token, sweeper.sweep = "", True
+                if not teardown([sweeper], INTERRUPT_GRACE):
+                    self.cleanup_failed = True
+                    err(f"{RED}Cleanup failed: orphaned suite processes survived teardown{NC}")
+                reap_children()
+                for suite in suites:  # every reaped leader has released its watcher
+                    if suite.watcher is not None:
+                        try:
+                            suite.watcher.join(0.5)
+                        except RuntimeError:
+                            pass
+            finally:
+                self.close()
         if self.signum:
             err(f"{YELLOW}Interrupted by signal {self.signum}; stopped in-flight suites{NC}")
             return -self.signum
