@@ -15,7 +15,10 @@ class Interrupted(Exception):
     """Wake the outer supervisor immediately when it is waiting."""
 
 
-def session_members(session):
+def session_members(session, known=None):
+    watchdog = os.getpid()
+    if known is None:
+        known = {session}
     if sys.platform.startswith("linux"):
         # getsid is cheaper than opening stat for every process on a busy host.
         with os.scandir("/proc") as entries:
@@ -23,21 +26,113 @@ def session_members(session):
                 if not entry.name.isdecimal():
                     continue
                 pid = int(entry.name)
-                try:
-                    if os.getsid(pid) == session:
-                        stat = Path(entry.path, "stat").read_bytes()
-                        yield pid, stat.rsplit(b")", 1)[1].split()[0] == b"Z"
-                except (ProcessLookupError, FileNotFoundError, PermissionError):
+                if pid == watchdog:
                     continue
+                try:
+                    if os.getsid(pid) != session:
+                        continue
+                except (ProcessLookupError, PermissionError):
+                    continue
+                known.add(pid)
+                try:
+                    stat = Path(entry.path, "stat").read_bytes()
+                    zombie = stat.rsplit(b")", 1)[1].split()[0] == b"Z"
+                except (ProcessLookupError, FileNotFoundError, PermissionError):
+                    # Confirmed session member vanished before stat read; rescan.
+                    yield pid, False
+                    continue
+                yield pid, zombie
     else:
         # Use separate -o flags: BSD/macOS ps treats everything after the first '='
         # as the header text for that column, so "-o pid=,stat=" emits only pid.
-        rows = subprocess.check_output(["/bin/ps", "-ax", "-o", "pid=", "-o", "stat="], text=True)
+        cmd = [
+            "/bin/ps",
+            "-ax",
+            "-o",
+            "pid=",
+            "-o",
+            "ppid=",
+            "-o",
+            "pgid=",
+            "-o",
+            "sess=",
+            "-o",
+            "stat=",
+        ]
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        rows, _ = proc.communicate()
+        has_sess = proc.returncode == 0
+        if not has_sess:
+            cmd = ["/bin/ps", "-ax", "-o", "pid=", "-o", "ppid=", "-o", "pgid=", "-o", "stat="]
+            proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, text=True)
+            rows, _ = proc.communicate()
+            if proc.returncode != 0:
+                raise subprocess.CalledProcessError(proc.returncode, cmd, output=rows)
+        scanner_pid = proc.pid
+
+        parsed = []
+        watchdog_sess = ""
+        sess_values = set()
         for row in rows.splitlines():
             parts = row.split()
-            if len(parts) < 2 or not parts[0].isdecimal():
+            if has_sess:
+                if len(parts) < 5 or not (
+                    parts[0].isdecimal() and parts[1].isdecimal() and parts[2].isdecimal()
+                ):
+                    continue
+                pid, ppid, pgid, sess, stat = (
+                    int(parts[0]),
+                    int(parts[1]),
+                    int(parts[2]),
+                    parts[3],
+                    parts[4],
+                )
+                sess_values.add(sess)
+                if pid == watchdog:
+                    watchdog_sess = sess
+            else:
+                if len(parts) < 4 or not (
+                    parts[0].isdecimal() and parts[1].isdecimal() and parts[2].isdecimal()
+                ):
+                    continue
+                pid, ppid, pgid, sess, stat = (
+                    int(parts[0]),
+                    int(parts[1]),
+                    int(parts[2]),
+                    "",
+                    parts[3],
+                )
+            parsed.append((pid, ppid, pgid, sess, stat))
+
+        use_sess = (
+            has_sess
+            and bool(watchdog_sess)
+            and watchdog_sess not in ("0", "0x0")
+            and len(sess_values) > 1
+        )
+        for pid, ppid, pgid, sess, stat in parsed:
+            if pid in (watchdog, scanner_pid):
                 continue
-            yield int(parts[0]), parts[1].startswith("Z")
+            zombie = stat.startswith("Z")
+            if use_sess:
+                if sess != watchdog_sess:
+                    continue
+                known.add(pid)
+                yield pid, zombie
+                continue
+            if zombie:
+                continue
+            try:
+                sid = os.getsid(pid)
+            except ProcessLookupError:
+                if pgid == session or pid in known or ppid in known:
+                    yield pid, False
+                continue
+            except PermissionError:
+                continue
+            if sid == session:
+                known.add(pid)
+                yield pid, False
 
 
 def stop_session(session):
@@ -50,9 +145,10 @@ def stop_session(session):
 
     deadline = time.monotonic() + 5
     watchdog = os.getpid()
+    known = {session}
     while True:
         found = False
-        for pid, zombie in session_members(session):
+        for pid, zombie in session_members(session, known):
             if pid == watchdog or zombie:
                 continue
             try:
