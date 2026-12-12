@@ -1,10 +1,35 @@
 #!/usr/bin/env bash
+set -euo pipefail
+
+suite_path=${BASH_SOURCE[0]}
+orig_pwd=$(pwd -P)
+case $suite_path in
+    /*) ;;
+    *) suite_path=$orig_pwd/$suite_path ;;
+esac
+SUITE_DIR=$(CDPATH='' cd -P -- "${suite_path%/*}" && pwd -P)
+
+# shellcheck source=tests/helpers/c3b-group-supervisor.sh
+source "$SUITE_DIR/../helpers/c3b-group-supervisor.sh"
+
+if [[ ${1:-} != --group ]]; then
+    c3b_run_groups "$suite_path" \
+        skill-doctor-stable-link
+    exit
+fi
+
+c3b_enter_group "$@"
+group_name=$2
+shift 3
+
+case $group_name in
+skill-doctor-stable-link)
 # Regression coverage for the skill-doctor stable-link resolver shipped to
 # Claude Code and Codex. See #481 and #818.
 
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT_DIR="$SUITE_DIR"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
 # shellcheck disable=SC1090
@@ -159,3 +184,6 @@ test_remediation_fences_are_markdown_safe
 test_codex_package_is_generated_from_guarded_source
 
 test_summary
+;;
+*) printf 'Unknown C3b group: %s\n' "$group_name" >&2; exit 2 ;;
+esac
