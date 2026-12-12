@@ -1,304 +1,24 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Keep fixture state, shell options and framework counters local to each group.
-suite_tmp_base="${TEST_TMP_DIR:-${TMPDIR:-/tmp}}"
-mkdir -p -- "$suite_tmp_base" || exit 1
-suite_tmp_base="$(CDPATH='' cd -P -- "$suite_tmp_base" && pwd -P)" || exit 1
-suite_tmp="$(mktemp -d "$suite_tmp_base/octo-suite.XXXXXX")" || exit 1
+_c9_orig_pwd="$(pwd -P)"
+_c9_suite_dir_arg="${BASH_SOURCE[0]%/*}"
+[[ "$_c9_suite_dir_arg" == "${BASH_SOURCE[0]}" ]] && _c9_suite_dir_arg="."
+case "$_c9_suite_dir_arg" in
+    /*) ;;
+    *) _c9_suite_dir_arg="${_c9_orig_pwd%/}/$_c9_suite_dir_arg" ;;
+esac
+_C9_SUITE_DIR="$(CDPATH='' cd -P -- "$_c9_suite_dir_arg" && pwd -P)"
+unset _c9_orig_pwd _c9_suite_dir_arg
 
-_group_signal_tree() {
-    local mode="$1" root="${2:-0}" tag="${3:-}"
-    python3 -I - "$mode" "$root" "$tag" "$$" <<'PY_TREE'
-import ctypes
-import os
-import signal
-import struct
-import subprocess
-import sys
-import time
-
-mode, root_s, tag, self_s = sys.argv[1:5]
-root = int(root_s) if root_s.isdigit() else 0
-self_pid = int(self_s)
-my_pgid = os.getpgrp()
-entry = f"OCTO_C9_GROUP_TAG={tag}".encode() if tag else b""
-_DARWIN_LIBC = None
-_DARWIN_ARGMAX = None
-
-
-def procargs2_env(buf):
-    argc = int.from_bytes(buf[:4], sys.byteorder)
-    rest = buf[4:]
-    end = rest.find(b"\0")
-    if end < 0:
-        return []
-    end += 1
-    pos = end + (-end) % struct.calcsize("P")
-    if rest[end:pos].strip(b"\0"):
-        pos = end
-    fields = rest[pos:].split(b"\0")
-    env = []
-    for field in fields[argc:]:
-        if not field:
-            break
-        env.append(field)
-    return env
-
-
-def darwin_env(pid):
-    global _DARWIN_LIBC, _DARWIN_ARGMAX
-    if _DARWIN_LIBC is None:
-        _DARWIN_LIBC = ctypes.CDLL(None, use_errno=True)
-        size = ctypes.c_size_t(ctypes.sizeof(ctypes.c_int))
-        argmax = ctypes.c_int(0)
-        mib = (ctypes.c_int * 3)(1, 8, 0)
-        if _DARWIN_LIBC.sysctl(mib, 2, ctypes.byref(argmax), ctypes.byref(size), None, 0) != 0:
-            _DARWIN_ARGMAX = 0
-        else:
-            _DARWIN_ARGMAX = argmax.value
-    if not _DARWIN_ARGMAX:
-        return []
-    buf = ctypes.create_string_buffer(_DARWIN_ARGMAX)
-    size = ctypes.c_size_t(_DARWIN_ARGMAX)
-    mib = (ctypes.c_int * 3)(1, 49, pid)
-    if _DARWIN_LIBC.sysctl(mib, 3, buf, ctypes.byref(size), None, 0) != 0:
-        return []
-    return procargs2_env(buf.raw[: size.value])
-
-
-def has_tag(pid):
-    if not entry:
-        return False
-    try:
-        if sys.platform.startswith("linux"):
-            with open(f"/proc/{pid}/environ", "rb") as handle:
-                return entry in handle.read().split(b"\0")
-        return entry in darwin_env(pid)
-    except OSError:
-        return False
-
-
-def scan_procs():
-    procs = {}
-    if sys.platform.startswith("linux"):
-        try:
-            names = os.listdir("/proc")
-        except OSError:
-            return procs
-        for name in names:
-            if not name.isdecimal():
-                continue
-            pid = int(name)
-            try:
-                with open(f"/proc/{pid}/stat", "rb") as handle:
-                    fields = handle.read().rsplit(b")", 1)[1].split()
-                if fields[0] == b"Z":
-                    continue
-                procs[pid] = (int(fields[1]), int(fields[2]))
-            except (OSError, IndexError, ValueError):
-                continue
-        return procs
-    try:
-        out = subprocess.check_output(
-            ["/bin/ps", "-ax", "-o", "pid=", "-o", "ppid=", "-o", "pgid=", "-o", "stat="],
-            text=True,
-            stderr=subprocess.DEVNULL,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return procs
-    for line in out.splitlines():
-        parts = line.split()
-        if len(parts) < 4 or not (parts[0].isdecimal() and parts[1].isdecimal() and parts[2].isdecimal()):
-            continue
-        if parts[3].startswith("Z"):
-            continue
-        procs[int(parts[0])] = (int(parts[1]), int(parts[2]))
-    return procs
-
-
-def scan_owned():
-    procs = scan_procs()
-    owned = {}
-    if root > 1 and root != self_pid and root in procs:
-        owned[root] = procs[root][1]
-    elif root > 1 and root != self_pid and not procs:
-        try:
-            os.kill(root, 0)
-            owned[root] = os.getpgid(root)
-        except OSError:
-            pass
-    for pid, (ppid, pgid) in procs.items():
-        if pid == self_pid or pid == os.getpid():
-            continue
-        matched = False
-        if root > 1:
-            cur = pid
-            seen = set()
-            while cur > 1 and cur not in seen:
-                if cur == root:
-                    matched = True
-                    break
-                seen.add(cur)
-                info = procs.get(cur)
-                if info is None:
-                    break
-                cur = info[0]
-        if not matched and has_tag(pid):
-            matched = True
-        if matched:
-            owned[pid] = pgid
-    return owned
-
-
-if mode == "term":
-    for pid, pgid in scan_owned().items():
-        try:
-            os.kill(pid, signal.SIGTERM)
-        except (ProcessLookupError, PermissionError):
-            pass
-        if pid == pgid and pid != self_pid and pgid != my_pgid:
-            try:
-                os.killpg(pgid, signal.SIGTERM)
-            except (ProcessLookupError, PermissionError):
-                pass
-    sys.exit(0)
-
-stopped = set()
-groups = set()
-for _ in range(30):
-    found_new = False
-    for pid, pgid in scan_owned().items():
-        if pid not in stopped:
-            found_new = True
-            stopped.add(pid)
-            try:
-                os.kill(pid, signal.SIGSTOP)
-            except (ProcessLookupError, PermissionError):
-                pass
-            if pid == pgid and pid != self_pid and pgid != my_pgid:
-                groups.add(pgid)
-                try:
-                    os.killpg(pgid, signal.SIGSTOP)
-                except (ProcessLookupError, PermissionError):
-                    pass
-    if not found_new:
-        break
-    time.sleep(0.005)
-
-for pgid in groups:
-    try:
-        os.killpg(pgid, signal.SIGKILL)
-    except (ProcessLookupError, PermissionError):
-        pass
-for pid in stopped:
-    try:
-        os.kill(pid, signal.SIGKILL)
-    except (ProcessLookupError, PermissionError):
-        pass
-
-deadline = time.monotonic() + 2.0
-while time.monotonic() < deadline:
-    rem = scan_owned()
-    if not rem:
-        break
-    for pid, pgid in rem.items():
-        try:
-            os.kill(pid, signal.SIGKILL)
-        except (ProcessLookupError, PermissionError):
-            pass
-        if pid == pgid and pid != self_pid and pgid != my_pgid:
-            try:
-                os.killpg(pgid, signal.SIGKILL)
-            except (ProcessLookupError, PermissionError):
-                pass
-    time.sleep(0.01)
-PY_TREE
-}
-
-group_pid=
-group_tag=
-stop_group() {
-    local target="${group_pid:-}" tag="${group_tag:-}" tries=0 stat="" ps_rc=0
-    if [[ -z "$target" && -z "$tag" ]]; then
-        return 0
-    fi
-    if [[ -n "$target" ]]; then
-        kill -TERM "$target" 2>/dev/null || :
-        _group_signal_tree term "$target" "$tag" || :
-        while [[ "$tries" -lt 40 ]]; do
-            ps_rc=0
-            stat="$(ps -o stat= -p "$target" 2>/dev/null | tr -d '[:space:]')" || ps_rc=$?
-            if [[ "$ps_rc" -ne 0 ]]; then
-                if ! kill -0 "$target" 2>/dev/null; then
-                    break
-                fi
-            elif [[ -z "$stat" || "$stat" == Z* ]]; then
-                break
-            fi
-            sleep 0.02
-            tries=$((tries + 1))
-        done
-    fi
-    _group_signal_tree kill "${target:-0}" "$tag" || :
-    if [[ -n "$target" ]]; then
-        kill -KILL "$target" 2>/dev/null || :
-        wait "$target" 2>/dev/null || :
-    fi
-    group_pid=
-    group_tag=
-}
-
-cleanup_suite() {
-    trap '' INT TERM HUP
-    stop_group
-    chmod -R u+rwx -- "$suite_tmp" 2>/dev/null || true
-    rm -rf -- "$suite_tmp"
-}
-interrupt_suite() {
-    local signal="$1"
-    trap '' INT TERM HUP
-    if [[ -z "${group_pid:-}" ]]; then
-        group_pid="$(jobs -p 2>/dev/null | head -n 1 || true)"
-    fi
-    cleanup_suite
-    trap - EXIT "$signal"
-    kill -s "$signal" "$$"
-}
-trap cleanup_suite EXIT
-trap 'interrupt_suite INT' INT
-trap 'interrupt_suite TERM' TERM
-trap 'interrupt_suite HUP' HUP
-
-export PYTHONDONTWRITEBYTECODE=1 OCTOPUS_SKIP_PROVIDER_PROBES=true
-unset CLAUDE_CODE_SESSION_ID CLAUDE_SESSION_ID CLAUDE_CONFIG_DIR CODEX_SESSION_ID CODEX_THREAD_ID
-unset OPENAI_API_KEY ANTHROPIC_API_KEY GEMINI_API_KEY GOOGLE_API_KEY
-
-prepare_group() {
-    local group="$suite_tmp/$1"
-    export HOME="$group/home" TMPDIR="$group/tmp" TEST_TMP_DIR="$group/test"
-    export WORKSPACE_DIR="$HOME/.claude-octopus" CLAUDE_OCTOPUS_WORKSPACE="$HOME/.claude-octopus"
-    export CLAUDE_PLUGIN_DATA="$group/plugin-data" CODEX_HOME="$group/codex"
-    export OCTOPUS_WORKFLOW_STATE_DIR="$group/workflow-state" XDG_CONFIG_HOME="$HOME/.config"
-    export XDG_CACHE_HOME="$HOME/.cache" XDG_DATA_HOME="$HOME/.local/share"
-    mkdir -p "$HOME" "$TMPDIR"
-}
-group_failures=0
-record_group() {
-    local name=$1 status=$2
-    if (( status == 130 )); then
-        cleanup_suite || printf 'warning: cleanup_suite failed\n' >&2
-        exit 130
-    fi
-    if (( status != 0 )); then
-        printf 'Test group %s failed (status %d)\n' "$name" "$status" >&2
-        group_failures=$((group_failures + 1))
-    fi
-}
+# shellcheck source=tests/helpers/c9-group-supervisor.sh
+source "$_C9_SUITE_DIR/../helpers/c9-group-supervisor.sh"
+c9_supervisor_init
 
 # Preflight json
-group_tag="$$.preflight-json.${RANDOM}.$(date +%s)"
+c9_begin_group preflight-json
 set +e
+set -m
 (
 export OCTO_C9_GROUP_TAG="$group_tag"
 prepare_group preflight-json || exit 1
@@ -314,6 +34,13 @@ source "$SCRIPT_DIR/../helpers/test-framework.sh"
 test_suite "preflight.sh --json"
 
 PREFLIGHT="$PROJECT_ROOT/scripts/helpers/preflight.sh"
+PREFLIGHT_STUB_BIN="$TEST_TMP_DIR/preflight-stub-bin"
+mkdir -p "$PREFLIGHT_STUB_BIN"
+cat > "$PREFLIGHT_STUB_BIN/codex" <<'STUB'
+#!/usr/bin/env bash
+printf 'codex-cli 99.0.0\n'
+STUB
+chmod +x "$PREFLIGHT_STUB_BIN/codex"
 
 # Helper: assert that the captured JSON has a top-level key. Uses pure grep on
 # the rendered JSON to avoid relying on jq or multi-line python -c invocations
@@ -327,6 +54,11 @@ _has_key() {
     echo "$out" | grep -cE "\"${key}\"[[:space:]]*:" >/dev/null
 }
 
+run_preflight_json() {
+    PATH="$PREFLIGHT_STUB_BIN:$PATH" OCTOPUS_PREFLIGHT_PROVIDERS="codex" \
+        bash "$PREFLIGHT" --json 2>/dev/null
+}
+
 test_preflight_exists() {
     test_case "preflight.sh exists"
     [[ -f "$PREFLIGHT" ]] && test_pass || test_fail "preflight.sh not found at $PREFLIGHT"
@@ -334,7 +66,7 @@ test_preflight_exists() {
 
 test_json_mode_exits_zero() {
     test_case "--json mode exits 0"
-    bash "$PREFLIGHT" --json &>/dev/null
+    run_preflight_json >/dev/null
     if [[ $? -eq 0 ]]; then
         test_pass
     else
@@ -345,7 +77,7 @@ test_json_mode_exits_zero() {
 test_json_mode_emits_valid_json() {
     test_case "--json mode emits parseable JSON"
     local out
-    out=$(bash "$PREFLIGHT" --json 2>/dev/null)
+    out=$(run_preflight_json)
     if echo "$out" | python3 -c "import json,sys; json.load(sys.stdin)" 2>/dev/null; then
         test_pass
     else
@@ -356,7 +88,7 @@ test_json_mode_emits_valid_json() {
 test_json_required_keys() {
     test_case "--json output has required top-level keys"
     local out
-    out=$(bash "$PREFLIGHT" --json 2>/dev/null)
+    out=$(run_preflight_json)
     local missing=""
     for k in providers_ready providers_degraded results versions; do
         _has_key "$out" "$k" || missing="$missing $k"
@@ -371,7 +103,7 @@ test_json_required_keys() {
 test_json_versions_has_floor_field() {
     test_case "--json versions sub-object exposes any_below_floor"
     local out
-    out=$(bash "$PREFLIGHT" --json 2>/dev/null)
+    out=$(run_preflight_json)
     # any_below_floor should appear after "versions"
     if grep -q "any_below_floor" <<< "$out"; then
         test_pass
@@ -383,7 +115,7 @@ test_json_versions_has_floor_field() {
 test_json_results_entries_well_formed() {
     test_case "--json results entries expose the shared readiness schema"
     local out
-    out=$(bash "$PREFLIGHT" --json 2>/dev/null)
+    out=$(run_preflight_json)
     if echo "$out" | python3 -c 'import json,sys; data=json.load(sys.stdin); results=data.get("results", []); required={"provider","status","reason_code","check_kind","checked_at","duration_ms","remediation"}; assert results and all(required <= set(r) for r in results)' 2>/dev/null; then
         test_pass
     else
@@ -465,18 +197,17 @@ test_human_guidance_matches_ready_provider_count
 test_missing_jq_reports_clean_error
 
 test_summary
-) &
+) </dev/null &
 group_pid=$!
-wait "$group_pid"
-group_status=$?
-group_pid=
-stop_group
+group_pgid=$group_pid
+set +m
+c9_finish_group preflight-json "$group_pid"
 set -e
-record_group preflight-json "$group_status"
 
 # Check versions
-group_tag="$$.check-versions.${RANDOM}.$(date +%s)"
+c9_begin_group check-versions
 set +e
+set -m
 (
 export OCTO_C9_GROUP_TAG="$group_tag"
 prepare_group check-versions || exit 1
@@ -493,6 +224,13 @@ test_suite "check-versions.sh"
 
 CHECK_VERSIONS="$PROJECT_ROOT/scripts/helpers/check-versions.sh"
 PROVIDER_VERSIONS="$PROJECT_ROOT/scripts/lib/provider-versions.sh"
+CHECK_VERSIONS_STUB_BIN="$TEST_TMP_DIR/check-versions-stub-bin"
+mkdir -p "$CHECK_VERSIONS_STUB_BIN"
+cat > "$CHECK_VERSIONS_STUB_BIN/codex" <<'STUB'
+#!/usr/bin/env bash
+printf 'codex-cli 99.0.0\n'
+STUB
+chmod +x "$CHECK_VERSIONS_STUB_BIN/codex"
 
 # ── File existence ─────────────────────────────────────────────────────────
 
@@ -538,22 +276,19 @@ test_provider_versions_syntax_clean() {
 
 test_default_mode_runs() {
     test_case "default mode exits 0 and produces output"
-    local out rc=0
-    out=$(bash "$CHECK_VERSIONS" 2>/dev/null) || rc=$?
-    if [[ $rc -ne 0 && $rc -ne 1 ]]; then
-        test_fail "Unexpected exit code $rc"
-        return 1
+    local installed_out="" installed_rc=0 empty_out="" empty_rc=0
+    installed_out=$(OCTO_ROOT="$PROJECT_ROOT" PATH="$CHECK_VERSIONS_STUB_BIN:$PATH" \
+        OCTOPUS_PREFLIGHT_DIAGNOSTIC_PROVIDERS="codex" bash "$CHECK_VERSIONS" 2>/dev/null) || installed_rc=$?
+    empty_out=$(OCTO_ROOT="$PROJECT_ROOT" \
+        OCTOPUS_PREFLIGHT_DIAGNOSTIC_PROVIDERS="nonexistent-provider" bash "$CHECK_VERSIONS" 2>/dev/null) || empty_rc=$?
+    if [[ $installed_rc -ne 0 || $empty_rc -ne 0 ]]; then
+        test_fail "Unexpected exit codes (installed=$installed_rc, empty=$empty_rc)"
+        return 0
     fi
-    # If any provider CLI is installed, output must contain at least one v<semver> line.
-    # Otherwise, the no-providers marker must appear.
-    if grep -qE 'v[0-9]+\.[0-9]+\.[0-9]+' <<< "$out"; then
-        test_pass
-    elif grep -q "version unknown" <<< "$out"; then
-        test_pass
-    elif grep -q "no provider CLIs detected" <<< "$out"; then
+    if grep -qE 'codex v99\.0\.0' <<< "$installed_out" && grep -q "no provider CLIs detected" <<< "$empty_out"; then
         test_pass
     else
-        test_fail "Output asserts nothing meaningful: ${out:0:200}"
+        test_fail "Unexpected check-versions output: installed=${installed_out:0:120} empty=${empty_out:0:120}"
     fi
 }
 
@@ -561,12 +296,15 @@ test_default_mode_runs() {
 
 test_exit_code_mode_exits_0_when_all_ok() {
     test_case "--exit-code mode produces no output and exits 0 or 1"
-    local out rc=0
-    out=$(bash "$CHECK_VERSIONS" --exit-code 2>/dev/null) || rc=$?
-    if [[ $rc -eq 0 || $rc -eq 1 ]] && [[ -z "$out" ]]; then
+    local installed_out="" installed_rc=0 empty_out="" empty_rc=0
+    installed_out=$(OCTO_ROOT="$PROJECT_ROOT" PATH="$CHECK_VERSIONS_STUB_BIN:$PATH" \
+        OCTOPUS_PREFLIGHT_DIAGNOSTIC_PROVIDERS="codex" bash "$CHECK_VERSIONS" --exit-code 2>/dev/null) || installed_rc=$?
+    empty_out=$(OCTO_ROOT="$PROJECT_ROOT" \
+        OCTOPUS_PREFLIGHT_DIAGNOSTIC_PROVIDERS="nonexistent-provider" bash "$CHECK_VERSIONS" --exit-code 2>/dev/null) || empty_rc=$?
+    if [[ $installed_rc -eq 0 && $empty_rc -eq 0 && -z "$installed_out" && -z "$empty_out" ]]; then
         test_pass
     else
-        test_fail "Exit code was $rc or unexpected output: $out"
+        test_fail "Unexpected --exit-code result (installed=$installed_rc/$installed_out, empty=$empty_rc/$empty_out)"
     fi
 }
 
@@ -574,20 +312,25 @@ test_exit_code_mode_exits_0_when_all_ok() {
 
 test_json_mode_valid_json_structure() {
     test_case "--json mode outputs valid JSON with required keys"
-    local out
-    out=$(bash "$CHECK_VERSIONS" --json 2>/dev/null)
-    local rc=$?
-    if grep -q '"any_below_floor"' <<< "$out" && grep -q '"results"' <<< "$out"; then
+    local installed_out="" installed_rc=0 empty_out="" empty_rc=0
+    installed_out=$(OCTO_ROOT="$PROJECT_ROOT" PATH="$CHECK_VERSIONS_STUB_BIN:$PATH" \
+        OCTOPUS_PREFLIGHT_DIAGNOSTIC_PROVIDERS="codex" bash "$CHECK_VERSIONS" --json 2>/dev/null) || installed_rc=$?
+    empty_out=$(OCTO_ROOT="$PROJECT_ROOT" \
+        OCTOPUS_PREFLIGHT_DIAGNOSTIC_PROVIDERS="nonexistent-provider" bash "$CHECK_VERSIONS" --json 2>/dev/null) || empty_rc=$?
+    if [[ $installed_rc -eq 0 && $empty_rc -eq 0 ]] && \
+       grep -q '"any_below_floor"' <<< "$installed_out" && grep -q '"results"' <<< "$installed_out" && grep -q 'codex v99.0.0' <<< "$installed_out" && \
+       grep -q '"any_below_floor"' <<< "$empty_out" && grep -q '"results"' <<< "$empty_out"; then
         test_pass
     else
-        test_fail "JSON missing expected keys. Output: ${out:0:200}"
+        test_fail "JSON missing expected keys (installed_rc=$installed_rc empty_rc=$empty_rc): ${installed_out:0:120}"
     fi
 }
 
 test_json_mode_no_stderr_errors() {
     test_case "--json mode produces no errors on stderr"
-    local err
-    err=$(bash "$CHECK_VERSIONS" --json 2>&1 >/dev/null)
+    local err=""
+    err=$(OCTO_ROOT="$PROJECT_ROOT" PATH="$CHECK_VERSIONS_STUB_BIN:$PATH" \
+        OCTOPUS_PREFLIGHT_DIAGNOSTIC_PROVIDERS="codex" bash "$CHECK_VERSIONS" --json 2>&1 >/dev/null || true)
     if [[ -z "$err" ]]; then
         test_pass
     else
@@ -701,18 +444,17 @@ test_version_ok_09_not_octal
 test_floor_constants_defined
 
 test_summary
-) &
+) </dev/null &
 group_pid=$!
-wait "$group_pid"
-group_status=$?
-group_pid=
-stop_group
+group_pgid=$group_pid
+set +m
+c9_finish_group check-versions "$group_pid"
 set -e
-record_group check-versions "$group_status"
 
 # Detect providers
-group_tag="$$.detect-providers.${RANDOM}.$(date +%s)"
+c9_begin_group detect-providers
 set +e
+set -m
 (
 export OCTO_C9_GROUP_TAG="$group_tag"
 prepare_group detect-providers || exit 1
@@ -792,18 +534,17 @@ test_detect_single_provider
 test_provider_version_check
 
 test_summary
-) &
+) </dev/null &
 group_pid=$!
-wait "$group_pid"
-group_status=$?
-group_pid=
-stop_group
+group_pgid=$group_pid
+set +m
+c9_finish_group detect-providers "$group_pid"
 set -e
-record_group detect-providers "$group_status"
 
 # Ollama models
-group_tag="$$.ollama-models.${RANDOM}.$(date +%s)"
+c9_begin_group ollama-models
 set +e
+set -m
 (
 export OCTO_C9_GROUP_TAG="$group_tag"
 prepare_group ollama-models || exit 1
@@ -1030,13 +771,11 @@ test_age_ok_garbage_date_passes
 test_age_ok_fresh_passes
 
 test_summary
-) &
+) </dev/null &
 group_pid=$!
-wait "$group_pid"
-group_status=$?
-group_pid=
-stop_group
+group_pgid=$group_pid
+set +m
+c9_finish_group ollama-models "$group_pid"
 set -e
-record_group ollama-models "$group_status"
 
 (( group_failures == 0 ))
