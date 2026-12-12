@@ -1162,6 +1162,235 @@ for scoring_case in primary fallback oversize reserved-marker marker-lookalike; 
     ); then test_pass; else test_fail "satisfaction scoring omitted a constraint or sent a truncated prompt"; fi
 done
 
+maturity_cases=(prose nested-heading fenced-example indented-code list-heading assessment-failure
+    comment-heading raw-html-heading raw-html-tag-heading raw-html-form-feed raw-html-vertical-tab
+    draft-nonseparator-form-feed raw-html-closing-heading raw-html-prefix-heading setext-fence mixed-endings
+    draft draft-bullet-fence draft-ordered-fence
+    draft-unclosed-list-fence draft-continuation-fence draft-lazy-continuation
+    draft-ordered-paragraph draft-ordered-sibling draft-link-reference draft-inline-reference
+    reference-fence reference-list-after-blank reference-list-starts-at-one
+    draft-comment-fence draft-raw-html-fence draft-raw-html-blank draft-cr draft-bom draft-bom-crlf bom-fenced-example
+    draft-deep-list draft-quote-lazy-html draft-nested-quote-lazy-html draft-quote-lazy-text-html
+    quote-tab-code-html quote-nested-tab-code-html draft-quote-tab-paragraph-html
+    draft-quote-nested-in-list-html
+    quote-blank-html quote-fenced-html quote-heading-html quote-setext-html quote-interrupting-html
+    quote-fenced-nested-html quote-raw-nested-html quote-nested-list-fence-html
+    quote-nested-list-fence-continuation-html quote-list-fence-literal-marker-html quote-thematic-break-html
+    quote-deep-thematic-break-html
+    draft-quote-list-lazy-html draft-quote-nested-partial-html draft-quote-list-partial-html
+    draft-quote-nested-list-lazy-html
+    draft-quote-nested-list-heading-then-paragraph-html draft-quote-list-fence-outdent-html
+    draft-quote-list-fence-to-nested-quote-html
+    draft-quote-after-unmarked-blank-html draft-quote-after-closed-block-html draft-quote-after-root-code-html
+    draft-quote-after-root-list-html draft-quote-after-nested-root-list-html quote-root-list-literal-html
+    draft-quote-list-quote-html draft-quote-list-quote-continuation-html
+    quote-fenced-marked-blank-html quote-list-nested-literal-html
+    draft-literal-pre draft-literal-script draft-literal-style draft-literal-textarea)
+for maturity_case in "${maturity_cases[@]}"; do
+    test_case "Factory admits only real specification sections for maturity ($maturity_case)"
+    if (
+        source "$PROJECT_ROOT/scripts/lib/factory-spec.sh"
+        mkdir -p "$TEST_TMP_DIR/maturity-$maturity_case" && cd "$TEST_TMP_DIR/maturity-$maturity_case" || exit 1
+        printf '## Purpose\nRecord each audit event.\n' > spec.md
+        case "$maturity_case" in
+            prose) printf 'The example mentions ## Actors and ## Behaviors.\n' >> spec.md ;;
+            nested-heading) printf '### Behaviors\nDescribe the example.\n' >> spec.md ;;
+            fenced-example)
+                printf '%s\n' '````markdown' '```' '## Actors' '````' \
+                    '~~~markdown' '## Behaviors' '~~~' >> spec.md
+                ;;
+            indented-code) printf '\n    ## Behaviors\n' >> spec.md ;;
+            list-heading) printf '%s\n' '- Example section:' '  ## Behaviors' >> spec.md ;;
+            comment-heading) printf '%s\n' '<!--' $'##\tBehaviors' '-->' >> spec.md ;;
+            raw-html-heading) printf '%s\n' '<Pre class="example">' $'##\tBehaviors' '</pre>' >> spec.md ;;
+            raw-html-tag-heading) printf '%s\n' '' "<sample class='example'>" $'##\tBehaviors' '</sample>' >> spec.md ;;
+            raw-html-form-feed) printf '\n<sample key=a\fb>\n## Behaviors\n</sample>\n' >> spec.md ;;
+            raw-html-vertical-tab) printf '\n<sample key=a\vb>\n## Behaviors\n</sample>\n' >> spec.md ;;
+            draft-nonseparator-form-feed) printf '\n<sample\fkey=example>\n## Behaviors\n</sample>\n' >> spec.md ;;
+            raw-html-closing-heading) printf '%s\n' '' '</pre>' '## Behaviors' >> spec.md ;;
+            raw-html-prefix-heading) printf '%s\n' '' '<pre-example/>' '## Behaviors' >> spec.md ;;
+            setext-fence) printf '%s\n' '-' '  ```' $'##\tBehaviors' '  ```' >> spec.md ;;
+            mixed-endings) printf 'Example\r```markdown\n##\tBehaviors\n```\r\n' >> spec.md ;;
+            assessment-failure)
+                printf '## Behaviors\nStore the event.\n' >> spec.md
+                awk() { return 42; }
+                ;;
+            draft) printf '\n   ## bEhAvIoRs ###\r\nStore the event.\n' >> spec.md ;;
+            draft-bullet-fence)
+                printf '%s\n' '- ```text' '  example' '  ```' '## Behaviors' 'Store the event.' >> spec.md
+                ;;
+            draft-ordered-fence)
+                printf '%s\n' '' '10. ~~~text' '    ## Actors' '    ~~~' '## Behaviors' 'Store the event.' >> spec.md
+                ;;
+            draft-unclosed-list-fence)
+                printf '%s\n' '- ```text' '  ## Actors' '## Behaviors' 'Store the event.' >> spec.md
+                ;;
+            draft-continuation-fence)
+                printf '%s\n' '- Example:' '' '  ~~~text' '  ## Actors' '## Behaviors' 'Store the event.' >> spec.md
+                ;;
+            draft-lazy-continuation)
+                printf '%s\n' '- Example:' 'lazy continuation' '' '  ```text' '  example' \
+                    '## Behaviors' 'Store the event.' >> spec.md
+                ;;
+            draft-ordered-paragraph)
+                printf '%s\n' '2. item' '   ## Behaviors' 'Store the event.' >> spec.md
+                ;;
+            draft-ordered-sibling)
+                printf '%s\n' '' '1. intro' '2. ~~~text' '   ## Actors' \
+                    '## Behaviors' 'Store the event.' >> spec.md
+                ;;
+            draft-link-reference)
+                printf '%s\n' '## Purpose' '[event]: /log(v1) "Record"' '2. item' \
+                    '   ## Behaviors' 'Store the event.' > spec.md
+                ;;
+            draft-inline-reference)
+                printf '%s\n' '[event]: /log' '2. item' '   ## Behaviors' 'Store the event.' >> spec.md
+                ;;
+            reference-fence)
+                printf '%s\n' '## Purpose' '[event]: /log(v1) "Record"' '2. item' '' \
+                    '   ~~~text' '   example' '## Behaviors' 'Store the event.' > spec.md
+                ;;
+            reference-list-after-blank)
+                printf '%s\n' '## Purpose' '[event]: /log' '' '2. item' \
+                    '   ## Behaviors' 'Store the event.' > spec.md
+                ;;
+            reference-list-starts-at-one)
+                printf '%s\n' '## Purpose' '[event]: /log' '1. item' \
+                    '   ## Behaviors' 'Store the event.' > spec.md
+                ;;
+            draft-comment-fence)
+                printf '%s\n' '<!--' '```markdown' '-->' '## Behaviors' 'Store the event.' >> spec.md
+                ;;
+            draft-raw-html-fence)
+                printf '%s\n' '<script>' '```markdown' '</script>' '## Behaviors' 'Store the event.' >> spec.md
+                ;;
+            draft-raw-html-blank)
+                printf '%s\n' '<div>' '```markdown' '</div>' '' '## Behaviors' 'Store the event.' >> spec.md
+                ;;
+            draft-literal-*)
+                literal_tag="${maturity_case#draft-literal-}"
+                [[ "$literal_tag" != "script" ]] || literal_tag="ScRiPt"
+                printf '\n<%s/>\n## Behaviors\nStore the event.\n' "$literal_tag" >> spec.md
+                ;;
+            draft-quote-*-html|draft-nested-quote-lazy-html|quote-*-html)
+                case "$maturity_case" in
+                    draft-quote-lazy-html) printf '%s\n' '> Record events.' '<sample>' ;;
+                    draft-nested-quote-lazy-html) printf '%s\n' '> > Record events.' '<sample>' ;;
+                    draft-quote-lazy-text-html) printf '%s\n' '> Record events.' 'Continuation.' '<sample>' ;;
+                    draft-quote-list-lazy-html) printf '%s\n' '> - Record events.' '<sample>' ;;
+                    draft-quote-nested-list-lazy-html) printf '%s\n' '> - - Record events.' '<sample>' ;;
+                    quote-tab-code-html) printf '%s\n' $'>\t  example' '<sample>' ;;
+                    quote-nested-tab-code-html) printf '%s\n' $'>  >\t example' '<sample>' ;;
+                    draft-quote-tab-paragraph-html) printf '%s\n' $'>\t example' '<sample>' ;;
+                    draft-quote-nested-in-list-html)
+                        printf '%s\n' '> - - Record events.' '>     > Record events.' '<sample>'
+                        ;;
+                    draft-quote-nested-list-heading-then-paragraph-html)
+                        printf '%s\n' '> - - ## Example' '>     Record events.' '<sample>'
+                        ;;
+                    draft-quote-list-fence-outdent-html)
+                        printf '%s\n' '> 1. - ```' '>     Record events.' '<sample>'
+                        ;;
+                    draft-quote-list-fence-to-nested-quote-html)
+                        printf '%s\n' '> - ~~~' '> > Record events.' '<sample>'
+                        ;;
+                    draft-quote-after-unmarked-blank-html)
+                        printf '%s\n' '> ~~~' '' '> Record events.' '<sample>'
+                        ;;
+                    draft-quote-after-closed-block-html)
+                        printf '%s\n' '> <!--' '## Example' '> Record events.' '<sample>'
+                        ;;
+                    draft-quote-after-root-code-html)
+                        printf '%s\n' '> ~~~' '    Root code example.' '> Record events.' '<sample>'
+                        ;;
+                    draft-quote-after-root-list-html)
+                        printf '%s\n' '' '- > ~~~' '> Record events.' '<sample>'
+                        ;;
+                    draft-quote-after-nested-root-list-html)
+                        printf '%s\n' '' '- - > <!--' '  > Record events.' '<sample>'
+                        ;;
+                    quote-root-list-literal-html)
+                        printf '%s\n' '' '- > ~~~' '  > Literal example.' '<sample>'
+                        ;;
+                    draft-quote-list-quote-html)
+                        printf '%s\n' '> - > Record events.' '<sample>'
+                        ;;
+                    draft-quote-list-quote-continuation-html)
+                        printf '%s\n' '> - > - ## Example' '>   >   Record events.' '<sample>'
+                        ;;
+                    quote-fenced-marked-blank-html)
+                        printf '%s\n' '> ~~~' '>' '> Record events.' '<sample>'
+                        ;;
+                    quote-list-nested-literal-html)
+                        printf '%s\n' '> - > <!--' '>   > > Literal text.' '<sample>'
+                        ;;
+                    draft-quote-nested-partial-html) printf '%s\n' '> > Record events.' '> <sample>' '</sample>' ;;
+                    draft-quote-list-partial-html) printf '%s\n' '> - Record events.' '> <sample>' '</sample>' ;;
+                    quote-blank-html) printf '%s\n' '> Record events.' '' '<sample>' ;;
+                    quote-fenced-html) printf '%s\n' '> ~~~' '> code' '<sample>' ;;
+                    quote-fenced-nested-html) printf '%s\n' '> ~~~' '> > literal text' '<sample>' ;;
+                    quote-nested-list-fence-html) printf '%s\n' '> - - ```' '<sample>' ;;
+                    quote-nested-list-fence-continuation-html)
+                        printf '%s\n' '> - - ```' '>     example text' '<sample>'
+                        ;;
+                    quote-list-fence-literal-marker-html)
+                        printf '%s\n' '> - ~~~' '>   > Literal text.' '<sample>'
+                        ;;
+                    quote-thematic-break-html) printf '%s\n' '> Example' '---' '<sample>' ;;
+                    quote-deep-thematic-break-html)
+                        printf '>%.0s' {1..16000}
+                        printf '*%.0s' {1..16000}
+                        printf '\n%s\n' '<sample>'
+                        ;;
+                    quote-raw-nested-html) printf '%s\n' '> <!--' '> > literal text' '<sample>' ;;
+                    quote-heading-html) printf '%s\n' '> ## Example' '<sample>' ;;
+                    quote-setext-html) printf '%s\n' '> Example' '> ---' '<sample>' ;;
+                    quote-interrupting-html) printf '%s\n' '> Record events.' '<div>' ;;
+                esac >> spec.md
+                printf '%s\n' '## Behaviors' 'Store the event.' >> spec.md
+                ;;
+            draft-cr)
+                printf '## Purpose\rRecord the event.\r## Behaviors\rStore the event.\r' > spec.md
+                ;;
+            draft-bom)
+                printf '\357\273\277## Purpose\nRecord the event.\n## Behaviors\nStore the event.\n' > spec.md
+                ;;
+            draft-bom-crlf)
+                printf '\357\273\277## Purpose\r\nRecord the event.\r\n## Behaviors\r\nStore the event.\r\n' > spec.md
+                ;;
+            bom-fenced-example)
+                printf '\357\273\277~~~markdown\n## Actors\n~~~\n## Purpose\nRecord the event.\n' > spec.md
+                ;;
+            draft-deep-list)
+                {
+                    printf '\n'
+                    printf -- '- %.0s' {1..16000}
+                    printf '%s\n' '~~~text' '## Behaviors' 'Store the event.'
+                } >> spec.md
+                ;;
+        esac
+        _BOX_TOP='' _BOX_MID='' _BOX_BOT='' MAGENTA='' CYAN=''
+        OCTOPUS_FACTORY_SATISFACTION_TARGET=''
+        run_agent_sync() { touch provider-called; return 42; }
+        status=0
+        factory_run spec.md 0.20 0 true > output 2>&1 || status=$?
+        [[ "$status" == 1 ]] || exit 1
+        if [[ "$maturity_case" == draft* ]]; then
+            [[ -e provider-called ]] &&
+                cmp -s spec.md .octo/factory/*/spec.md &&
+                jq -e '.maturity.level == "Draft" and .maturity.sections == 2' \
+                    .octo/factory/*/session.json >/dev/null
+        elif [[ "$maturity_case" == assessment-failure ]]; then
+            saved_specs=(.octo/factory/*/spec.md)
+            [[ ! -e provider-called && ! -e "${saved_specs[0]%/*}/session.json" ]] &&
+                cmp -s spec.md "${saved_specs[0]}" &&
+                grep -Fq 'Could not assess Factory specification maturity' output
+        else
+            [[ ! -e provider-called ]] && grep -Fq 'Spec maturity too low: Skeleton (1/6 sections)' output
+        fi
+    ); then test_pass; else test_fail "Factory maturity or dispatch was incorrect for $maturity_case"; fi
+done
+
 test_case "Factory rejects a reserved marker before contacting a provider"
 if (
     source "$PROJECT_ROOT/scripts/lib/factory-spec.sh"
@@ -1273,8 +1502,8 @@ for saved_maturity in skeleton draft; do
     test_case "Factory uses the saved specification for the maturity gate ($saved_maturity)"
     if (
         source "$PROJECT_ROOT/scripts/lib/factory-spec.sh"
-        mkdir -p "$TEST_TMP_DIR/maturity-$saved_maturity" &&
-            cd "$TEST_TMP_DIR/maturity-$saved_maturity" || exit 1
+        mkdir -p "$TEST_TMP_DIR/saved-maturity-$saved_maturity" &&
+            cd "$TEST_TMP_DIR/saved-maturity-$saved_maturity" || exit 1
         printf '## Purpose\nOriginal input.\n## Behaviors\nOriginal behavior.\n' > spec.md
         printf '# Replacement specification\n' > replacement.md
         if [[ "$saved_maturity" == draft ]]; then

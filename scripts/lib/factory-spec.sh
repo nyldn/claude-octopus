@@ -9,6 +9,12 @@
 # Issue #37: E19 (Scenario Holdout) + E21 (Satisfaction Scoring) + E22 (Factory)
 # ═══════════════════════════════════════════════════════════════════════════
 
+_factory_spec_lib_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
+
+_factory_maturity_section_flags() {
+    LC_ALL=C awk -f "$_factory_spec_lib_dir/factory-maturity.awk"
+}
+
 assess_spec_maturity() {
     local spec_path="$1"
 
@@ -17,26 +23,22 @@ assess_spec_maturity() {
         return 0
     fi
 
-    local spec_content
-    spec_content=$(<"$spec_path")
+    local spec_content section_flags
+    spec_content=$(<"$spec_path") || return 1
 
-    # Count NLSpec template sections
-    local has_purpose=0 has_actors=0 has_behaviors=0
-    local has_constraints=0 has_dependencies=0 has_acceptance=0
-
-    shopt -s nocasematch
-    [[ "$spec_content" == *"## Purpose"* ]] && has_purpose=1
-    [[ "$spec_content" == *"## Actors"* ]] && has_actors=1
-    [[ "$spec_content" == *"## Behaviors"* ]] && has_behaviors=1
-    [[ "$spec_content" == *"## Constraints"* ]] && has_constraints=1
-    [[ "$spec_content" == *"## Dependencies"* ]] && has_dependencies=1
-    [[ "$spec_content" == *"## Acceptance"* ]] && has_acceptance=1
+    # Remove a leading UTF-8 BOM and normalize line breaks for assessment only.
+    local section_content="${spec_content#$'\xEF\xBB\xBF'}"
+    section_content="${section_content//$'\r\n'/$'\n'}"
+    section_flags=$(_factory_maturity_section_flags <<< "${section_content//$'\r'/$'\n'}") || return 1
+    local has_purpose has_actors has_behaviors has_constraints has_dependencies has_acceptance
+    read -r has_purpose has_actors has_behaviors has_constraints has_dependencies has_acceptance <<< "$section_flags"
 
     local sections=$((has_purpose + has_actors + has_behaviors + has_constraints + has_dependencies + has_acceptance))
 
     # Quality markers (edge cases, preconditions, postconditions)
     local has_edge_cases=0 has_preconditions=0 has_postconditions=0
     local _re_edge='edge.case|exception|error.handling'
+    shopt -s nocasematch
     [[ "$spec_content" =~ $_re_edge ]] && has_edge_cases=1
     [[ "$spec_content" == *"precondition"* ]] && has_preconditions=1
     [[ "$spec_content" == *"postcondition"* ]] && has_postconditions=1

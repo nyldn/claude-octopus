@@ -373,7 +373,10 @@ factory_run() {
     _factory_archive_spec "$spec_path" "$archived_spec" || return 1
 
     local maturity_result maturity_level maturity_sections maturity_json
-    maturity_result=$(assess_spec_maturity "$archived_spec") || return 1
+    if ! maturity_result=$(assess_spec_maturity "$archived_spec"); then
+        log ERROR "Could not assess Factory specification maturity: $archived_spec"
+        return 1
+    fi
     maturity_level="${maturity_result%%|*}"
     local _mr_rest="${maturity_result#*|}"; maturity_sections="${_mr_rest%%|*}"
     local _mr_rest2="${maturity_result#*|}"; maturity_json="${_mr_rest2#*|}"
