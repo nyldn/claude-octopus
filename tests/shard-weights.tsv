@@ -68,6 +68,7 @@ unit/test-council-seat-stderr.sh	38
 unit/test-routing.sh	38
 unit/test-quota-fast-fail.sh	37
 unit/test-agent-sync-signal-retry.sh	35
+unit/test-runner-instrumentation.sh	35
 unit/test-council-diff-short-circuit.sh	33
 unit/test-event-lock-admission.sh	33
 unit/test-provider-auth-validity.sh	33
