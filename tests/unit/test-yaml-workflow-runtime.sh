@@ -1,4 +1,24 @@
 #!/usr/bin/env bash
+# Fixture variables are consumed by sourced runtime code.
+# shellcheck disable=SC2034
+set -euo pipefail
+
+SCRIPT_DIR="$(CDPATH='' cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
+source "$SCRIPT_DIR/test-flow-state-api.sh"
+
+if [[ "${1:-}" != --c4-group ]]; then
+    run_groups 'yaml-workflow-runtime
+        phases-1-2-3
+        embrace-fail-fast' "$@"
+fi
+
+group_name=$2
+prepare_group "$3"
+shift 3
+set +uo pipefail
+
+case "$group_name" in
+yaml-workflow-runtime)
 # Regression checks for the YAML workflow runtime (scripts/lib/yaml-workflow.sh).
 #
 # Covers the v9.52.x embrace-flow defects:
@@ -95,7 +115,6 @@ fi
 
 # ── execute_workflow_phase behavior (stubbed spawns) ─────────────────────────
 
-TEST_TMP_DIR="/tmp/octopus-tests-$$"
 trap 'rm -rf "$TEST_TMP_DIR"' EXIT INT TERM
 RESULTS_DIR="$TEST_TMP_DIR/results"
 WORKSPACE_DIR="$TEST_TMP_DIR/workspace"
@@ -660,3 +679,714 @@ else
 fi
 
 test_summary
+;;
+
+phases-1-2-3)
+# Comprehensive test suite for Phases 1-3
+# Tests state management, validation gates, and context capture
+
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$SCRIPT_DIR/../helpers/test-framework.sh"
+test_suite "Comprehensive test suite for Phases 1-3"
+
+set -euo pipefail
+
+
+# Test counters
+TESTS_RUN=0
+TESTS_PASSED=0
+TESTS_FAILED=0
+
+# Change to plugin directory
+cd "$(dirname "$0")/../.."
+export OCTOPUS_WORKFLOW_STATE_DIR="$TEST_TMP_DIR/.claude-octopus"
+
+echo -e "${BLUE}═══════════════════════════════════════════════════════${NC}"
+echo -e "${BLUE}  Phase 1-3 Integration Test Suite${NC}"
+echo -e "${BLUE}═══════════════════════════════════════════════════════${NC}"
+echo ""
+
+# Test helper functions
+test_start() {
+    TESTS_RUN=$((TESTS_RUN + 1))
+    echo -e "${YELLOW}TEST $TESTS_RUN:${NC} $1"
+}
+
+test_pass() {
+    TESTS_PASSED=$((TESTS_PASSED + 1))
+    echo -e "${GREEN}  ✓ PASS${NC}"
+    echo ""
+}
+
+test_fail() {
+    TESTS_FAILED=$((TESTS_FAILED + 1))
+    echo -e "${RED}  ✗ FAIL:${NC} $1"
+    echo ""
+}
+
+assert_file_exists() {
+    if [ -f "$1" ]; then
+        return 0
+    else
+        test_fail "File does not exist: $1"
+        return 1
+    fi
+}
+
+assert_command_succeeds() {
+    if "$@" > /dev/null 2>&1; then
+        return 0
+    else
+        test_fail "Command failed: $*"
+        return 1
+    fi
+}
+
+assert_equals() {
+    if [ "$1" = "$2" ]; then
+        return 0
+    else
+        test_fail "Expected '$2', got '$1'"
+        return 1
+    fi
+}
+
+assert_contains() {
+    if echo "$1" | grep -q "$2"; then
+        return 0
+    else
+        test_fail "Output does not contain '$2'"
+        return 1
+    fi
+}
+
+# ═══════════════════════════════════════════════════════
+# PHASE 1: State Management Tests
+# ═══════════════════════════════════════════════════════
+
+echo -e "${BLUE}═══════════════════════════════════════════════════════${NC}"
+echo -e "${BLUE}  PHASE 1: State Management${NC}"
+echo -e "${BLUE}═══════════════════════════════════════════════════════${NC}"
+echo ""
+
+# Clean up any existing state
+rm -rf "$OCTOPUS_WORKFLOW_STATE_DIR" 2>/dev/null || true
+
+# Test 1: State initialization
+test_start "State initialization"
+if assert_command_succeeds ./scripts/state-manager.sh init_state; then
+    if assert_file_exists "$OCTOPUS_WORKFLOW_STATE_DIR/state.json"; then
+        test_pass
+    fi
+fi
+
+# Test 2: State file is valid JSON
+test_start "State file is valid JSON"
+if jq empty "$OCTOPUS_WORKFLOW_STATE_DIR/state.json" 2>/dev/null; then
+    test_pass
+else
+    test_fail "State file is not valid JSON"
+fi
+
+# Test 3: State has required fields
+test_start "State has required fields"
+required_fields=("version" "decisions" "blockers" "context" "metrics")
+all_present=true
+for field in "${required_fields[@]}"; do
+    if ! jq -e ".$field" "$OCTOPUS_WORKFLOW_STATE_DIR/state.json" > /dev/null 2>&1; then
+        test_fail "Missing required field: $field"
+        all_present=false
+    fi
+done
+if [ "$all_present" = true ]; then
+    test_pass
+fi
+
+# Test 4: Write decision
+test_start "Write decision"
+if assert_command_succeeds ./scripts/state-manager.sh write_decision \
+    "define" "React 19 + Next.js 15" "Modern stack with best DX"; then
+    decision_count=$(jq '.decisions | length' "$OCTOPUS_WORKFLOW_STATE_DIR/state.json")
+    if assert_equals "$decision_count" "1"; then
+        test_pass
+    fi
+fi
+
+# Test 5: Update context
+test_start "Update context"
+if assert_command_succeeds ./scripts/state-manager.sh update_context \
+    "discover" "Researched auth patterns, chose JWT"; then
+    discover_context=$(jq -r '.context.discover' "$OCTOPUS_WORKFLOW_STATE_DIR/state.json")
+    if assert_equals "$discover_context" "Researched auth patterns, chose JWT"; then
+        test_pass
+    fi
+fi
+
+# Test 6: Update metrics
+test_start "Update metrics - phases completed"
+if assert_command_succeeds ./scripts/state-manager.sh update_metrics "phases_completed" "1"; then
+    phases=$(jq '.metrics.phases_completed' "$OCTOPUS_WORKFLOW_STATE_DIR/state.json")
+    if assert_equals "$phases" "1"; then
+        test_pass
+    fi
+fi
+
+# Test 7: Update provider metrics
+test_start "Update metrics - provider usage"
+if assert_command_succeeds ./scripts/state-manager.sh update_metrics "provider" "gemini"; then
+    gemini_usage=$(jq '.metrics.provider_usage.gemini' "$OCTOPUS_WORKFLOW_STATE_DIR/state.json")
+    if assert_equals "$gemini_usage" "1"; then
+        test_pass
+    fi
+fi
+
+# Test 8: Write blocker
+test_start "Write blocker"
+if assert_command_succeeds ./scripts/state-manager.sh write_blocker \
+    "Waiting for API deployment" "develop" "active"; then
+    blocker_count=$(jq '.blockers | length' "$OCTOPUS_WORKFLOW_STATE_DIR/state.json")
+    if assert_equals "$blocker_count" "1"; then
+        test_pass
+    fi
+fi
+
+# Test 9: Get decisions
+test_start "Get decisions"
+decisions=$(./scripts/state-manager.sh get_decisions "all")
+if assert_contains "$decisions" "React 19"; then
+    test_pass
+fi
+
+# Test 10: State backup created
+test_start "State backup created on write"
+if assert_file_exists "$OCTOPUS_WORKFLOW_STATE_DIR/state.json.backup"; then
+    test_pass
+fi
+
+# ═══════════════════════════════════════════════════════
+# PHASE 2: Validation Gates Tests
+# ═══════════════════════════════════════════════════════
+
+echo -e "${BLUE}═══════════════════════════════════════════════════════${NC}"
+echo -e "${BLUE}  PHASE 2: Validation Gates${NC}"
+echo -e "${BLUE}═══════════════════════════════════════════════════════${NC}"
+echo ""
+
+# Test 11: Validation gates reference exists
+test_start "Validation gates reference file exists"
+if assert_file_exists ".claude/references/validation-gates.md"; then
+    test_pass
+fi
+
+# Test 12: All flow skills have enforcement
+test_start "All flow skills have enforcement"
+flow_skills=("flow-discover" "flow-define" "flow-develop" "flow-deliver")
+all_have_enforcement=true
+for skill in "${flow_skills[@]}"; do
+    if ! grep -q "execution_mode: enforced" "$(resolve_claude_skill_path "$skill")" 2>/dev/null; then
+        test_fail "$skill missing enforcement"
+        all_have_enforcement=false
+    fi
+done
+if [ "$all_have_enforcement" = true ]; then
+    test_pass
+fi
+
+# Test 13: Count skills with enforcement
+test_start "Skills with enforcement count"
+skills_with_enforcement=$(list_claude_skill_files | xargs grep -l "execution_mode: enforced" 2>/dev/null || true)
+enforcement_count=$(echo "$skills_with_enforcement" | sed '/^$/d' | wc -l | tr -d ' ')
+if [ "$enforcement_count" -ge 15 ]; then
+    test_pass
+else
+    test_fail "Expected at least 15 skills with enforcement, got $enforcement_count"
+fi
+
+# Test 14: Validation gates have required fields
+test_start "Enforcement skills have validation_gates"
+all_have_gates=true
+for skill in $skills_with_enforcement; do
+    if ! grep -q "validation_gates:" "$skill" 2>/dev/null; then
+        test_fail "$(basename "$skill") missing validation_gates"
+        all_have_gates=false
+    fi
+done
+if [ "$all_have_gates" = true ]; then
+    test_pass
+fi
+
+# Test 15: Skills have pre_execution_contract (most enforced skills have it)
+test_start "Enforcement skills have pre_execution_contract"
+contract_count=0
+for skill in $skills_with_enforcement; do
+    if grep -q "pre_execution_contract:" "$skill" 2>/dev/null; then
+        contract_count=$((contract_count + 1))
+    fi
+done
+if [ "$contract_count" -ge 4 ]; then
+    test_pass
+else
+    test_fail "Only $contract_count skills have pre_execution_contract (expected at least 4)"
+fi
+
+# ═══════════════════════════════════════════════════════
+# PHASE 3: Context Capture Tests
+# ═══════════════════════════════════════════════════════
+
+echo -e "${BLUE}═══════════════════════════════════════════════════════${NC}"
+echo -e "${BLUE}  PHASE 3: Context Capture${NC}"
+echo -e "${BLUE}═══════════════════════════════════════════════════════${NC}"
+echo ""
+
+# Test 16: Context manager script exists
+test_start "Context manager script exists"
+if assert_file_exists "scripts/context-manager.sh"; then
+    test_pass
+fi
+
+# Test 17: Context manager is executable
+test_start "Context manager is executable"
+if [ -x "scripts/context-manager.sh" ]; then
+    test_pass
+else
+    test_fail "context-manager.sh is not executable"
+fi
+
+# Test 18: Context directory initialization
+test_start "Context directory initialization"
+if assert_command_succeeds ./scripts/context-manager.sh init_context_dir; then
+    if [ -d "$OCTOPUS_WORKFLOW_STATE_DIR/context" ]; then
+        test_pass
+    else
+        test_fail "Directory $OCTOPUS_WORKFLOW_STATE_DIR/context not created"
+    fi
+fi
+
+# Test 19: Create templated context
+test_start "Create templated context"
+if assert_command_succeeds ./scripts/context-manager.sh create_templated_context \
+    "test-workflow" "Test Feature" "Test vision" "Test approach"; then
+    if assert_file_exists "$OCTOPUS_WORKFLOW_STATE_DIR/context/test-workflow-context.md"; then
+        test_pass
+    fi
+fi
+
+# Test 20: Context file has required sections
+test_start "Context file has required sections"
+context_file="$OCTOPUS_WORKFLOW_STATE_DIR/context/test-workflow-context.md"
+required_sections=("User Vision" "Technical Approach" "Scope" "Decisions Made")
+all_sections_present=true
+for section in "${required_sections[@]}"; do
+    if ! grep -q "$section" "$context_file" 2>/dev/null; then
+        test_fail "Context file missing section: $section"
+        all_sections_present=false
+    fi
+done
+if [ "$all_sections_present" = true ]; then
+    test_pass
+fi
+
+# Test 21: Read context
+test_start "Read context"
+context_content=$(./scripts/context-manager.sh read_context "test-workflow")
+if assert_contains "$context_content" "Test Feature"; then
+    test_pass
+fi
+
+# Test 22: List contexts
+test_start "List contexts"
+context_list=$(./scripts/context-manager.sh list_contexts)
+if assert_contains "$context_list" "test-workflow-context.md"; then
+    test_pass
+fi
+
+# Test 23: flow-define has phase discussion step
+test_start "flow-define has phase discussion step"
+if grep -q "Phase Discussion" "$(resolve_claude_skill_path "flow-define")"; then
+    test_pass
+else
+    test_fail "flow-define missing phase discussion step"
+fi
+
+# Test 24: flow-define uses AskUserQuestion
+test_start "flow-define references AskUserQuestion"
+if grep -q "AskUserQuestion" "$(resolve_claude_skill_path "flow-define")"; then
+    test_pass
+else
+    test_fail "flow-define missing AskUserQuestion reference"
+fi
+
+# Test 25: flow-define creates context file
+test_start "flow-define creates context file"
+if grep -q "create_templated_context" "$(resolve_claude_skill_path "flow-define")"; then
+    test_pass
+else
+    test_fail "flow-define missing context creation"
+fi
+
+# ═══════════════════════════════════════════════════════
+# Integration Tests
+# ═══════════════════════════════════════════════════════
+
+echo -e "${BLUE}═══════════════════════════════════════════════════════${NC}"
+echo -e "${BLUE}  Integration Tests${NC}"
+echo -e "${BLUE}═══════════════════════════════════════════════════════${NC}"
+echo ""
+
+# Test 26: State manager integration in orchestrate.sh
+test_start "orchestrate.sh sources state-manager.sh"
+if grep -q "source.*state-manager.sh" "scripts/orchestrate.sh"; then
+    test_pass
+else
+    test_fail "orchestrate.sh doesn't source state-manager.sh"
+fi
+
+# Test 27: orchestrate.sh initializes state
+test_start "orchestrate.sh initializes state"
+if grep -q "init_state" "scripts/orchestrate.sh"; then
+    test_pass
+else
+    test_fail "orchestrate.sh doesn't call init_state"
+fi
+
+# Test 28: All flow skills read state
+test_start "Flow skills read prior state"
+flow_with_state=0
+for skill in "${flow_skills[@]}"; do
+    if grep -q "state-manager.sh.*read_state\|get_context\|get_decisions" <<< "$(read_claude_skill_contract "$skill")"; then
+        flow_with_state=$((flow_with_state + 1))
+    fi
+done
+if [ "$flow_with_state" -eq 4 ]; then
+    test_pass
+else
+    test_fail "Only $flow_with_state/4 flow skills read state"
+fi
+
+# Test 29: All flow skills update state
+test_start "Flow skills update state"
+flow_with_updates=0
+for skill in "${flow_skills[@]}"; do
+    if grep -q "update_context\|write_decision\|update_metrics" <<< "$(read_claude_skill_contract "$skill")"; then
+        flow_with_updates=$((flow_with_updates + 1))
+    fi
+done
+if [ "$flow_with_updates" -eq 4 ]; then
+    test_pass
+else
+    test_fail "Only $flow_with_updates/4 flow skills update state"
+fi
+
+# Test 30: Directory structure is complete
+test_start "Directory structure is complete"
+required_dirs=(
+    "$OCTOPUS_WORKFLOW_STATE_DIR"
+    "$OCTOPUS_WORKFLOW_STATE_DIR/context"
+    "$OCTOPUS_WORKFLOW_STATE_DIR/summaries"
+    "$OCTOPUS_WORKFLOW_STATE_DIR/quick"
+)
+all_dirs_exist=true
+for dir in "${required_dirs[@]}"; do
+    if [ ! -d "$dir" ]; then
+        test_fail "Directory missing: $dir"
+        all_dirs_exist=false
+    fi
+done
+if [ "$all_dirs_exist" = true ]; then
+    test_pass
+fi
+
+# ═══════════════════════════════════════════════════════
+# Summary
+# ═══════════════════════════════════════════════════════
+
+echo -e "${BLUE}═══════════════════════════════════════════════════════${NC}"
+echo -e "${BLUE}  Test Summary${NC}"
+test_summary
+;;
+
+embrace-fail-fast)
+# Regression checks for /octo:embrace hardcoded phase fail-fast behavior.
+
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+WORKFLOWS="$PROJECT_ROOT/scripts/lib/workflows.sh"
+
+# shellcheck source=/dev/null
+source "$SCRIPT_DIR/../helpers/test-framework.sh"
+
+# This suite intentionally exercises non-zero workflow exits. Keep errexit off
+# after loading the shared framework so Bash 5/Linux does not abort before
+# assertions run.
+set +e
+
+test_suite "embrace phase fail-fast"
+
+# shellcheck source=/dev/null
+source "$WORKFLOWS"
+
+HOME="$TEST_TMP_DIR/home"
+RESULTS_DIR="$TEST_TMP_DIR/results"
+LOGS_DIR="$TEST_TMP_DIR/logs"
+WORKSPACE_DIR="$TEST_TMP_DIR/workspace"
+PLUGIN_DIR="$PROJECT_ROOT"
+trap 'rm -rf "$TEST_TMP_DIR"' EXIT INT TERM
+mkdir -p "$HOME" "$RESULTS_DIR" "$LOGS_DIR" "$WORKSPACE_DIR"
+
+CYAN=""
+GREEN=""
+MAGENTA=""
+NC=""
+_BOX_TOP=""
+_BOX_BOT=""
+AUTONOMY_MODE="semi-autonomous"
+LOOP_UNTIL_APPROVED=false
+RESUME_SESSION=false
+DRY_RUN=false
+OCTOPUS_YAML_RUNTIME=disabled
+OCTOPUS_EMBRACE_DEBATE_GATES=none
+SUPPORTS_DISABLE_CRON_ENV=false
+
+CASE_NAME=""
+PHASE_CALLS=""
+CHECKPOINTS=""
+EMBRACE_STATUS=0
+
+log() { :; }
+cleanup_old_results() { :; }
+show_cost_estimate() { :; }
+cleanup_expired_checkpoints() { :; }
+reset_provider_lockouts() { :; }
+search_observations() { :; }
+init_session() { :; }
+display_workflow_cost_estimate() { return 0; }
+preflight_check() { return 0; }
+display_phase_metrics() { :; }
+update_context() { :; }
+handle_autonomy_checkpoint() { :; }
+complete_session() { :; }
+write_structured_decision() { :; }
+earn_skill() { :; }
+sleep() { :; }
+run_agent_sync() {
+    if [[ "$CASE_NAME" == "gate_agents_fail" && "${5:-}" == "embrace-gate" ]]; then
+        return 2
+    fi
+    printf '%s\n' "gate response from ${1:-agent}"
+}
+save_session_checkpoint() {
+    CHECKPOINTS+="${1}:${2}:${3:-}"$'\n'
+}
+
+probe_discover() {
+    PHASE_CALLS+="probe "
+    [[ "$CASE_NAME" == "missing_probe_output" ]] && return 0
+    printf '%s\n' "# probe synthesis" > "$RESULTS_DIR/probe-synthesis-test.md"
+}
+
+grasp_define() {
+    PHASE_CALLS+="grasp "
+    printf '%s\n' "# grasp consensus" > "$RESULTS_DIR/grasp-consensus-test.md"
+    printf '%s\n' "# unrelated consensus" > "$RESULTS_DIR/grasp-consensus-other.md"
+    touch -t 209912310000 "$RESULTS_DIR/grasp-consensus-other.md"
+    printf -v "${3:-unused_grasp_output}" '%s' "$RESULTS_DIR/grasp-consensus-test.md"
+}
+
+tangle_develop() {
+    PHASE_CALLS+="tangle "
+    local expected_root="${EXPECTED_GRASP_ROOT:-$RESULTS_DIR}"
+    if [[ "$2" != "$expected_root/grasp-consensus-test.md" || "${3:-}" != "$expected_root" ]]; then
+        return 9
+    fi
+    if [[ "$CASE_NAME" == "tangle_fails" ]]; then
+        return 7
+    fi
+    printf '%s\n' "### Quality Gate: PASSED" > "$RESULTS_DIR/tangle-validation-test.md"
+}
+
+ink_deliver() {
+    PHASE_CALLS+="ink "
+    [[ "$CASE_NAME" == "missing_ink_output" ]] && return 0
+    printf '%s\n' "# delivery" > "$RESULTS_DIR/delivery-test.md"
+}
+
+run_embrace_case() {
+    set +e
+    CASE_NAME="$1"
+    OCTOPUS_EMBRACE_DEBATE_GATES="${2:-none}"
+    PHASE_CALLS=""
+    CHECKPOINTS=""
+    EMBRACE_STATUS=0
+    EMBRACE_DEBATE_GATE_OUTPUT=""
+    rm -rf "$RESULTS_DIR" "$LOGS_DIR" "$WORKSPACE_DIR"
+    mkdir -p "$RESULTS_DIR" "$LOGS_DIR" "$WORKSPACE_DIR" "$HOME"
+
+    embrace_full_workflow "Implement the requested feature" >/dev/null 2>&1
+    EMBRACE_STATUS=$?
+
+    return 0
+}
+
+run_embrace_case "all_ok" "none" || true
+
+test_case "no debate gates by default"
+if [[ "$EMBRACE_STATUS" -eq 0 ]] && \
+   [[ "$PHASE_CALLS" == "probe grasp tangle ink " ]] && \
+   [[ "$CHECKPOINTS" != *"debate-"* ]] && \
+   ! ls "$RESULTS_DIR"/embrace-gate-*.md >/dev/null 2>&1; then
+    test_pass
+else
+    test_fail "embrace ran debate gates even though none were requested"
+fi
+
+run_embrace_case "all_ok" "both" || true
+
+test_case "requested debate gates run before develop and deliver"
+if [[ "$EMBRACE_STATUS" -eq 0 ]] && \
+   [[ "$PHASE_CALLS" == "probe grasp tangle ink " ]] && \
+   [[ "$CHECKPOINTS" == *"debate-define-develop:completed:"* ]] && \
+   [[ "$CHECKPOINTS" == *"debate-develop-deliver:completed:"* ]] && \
+   ls "$RESULTS_DIR"/embrace-gate-define-develop-*.md >/dev/null 2>&1 && \
+   ls "$RESULTS_DIR"/embrace-gate-develop-deliver-*.md >/dev/null 2>&1; then
+    test_pass
+else
+    test_fail "embrace did not run both requested debate gates"
+fi
+
+run_embrace_case "gate_agents_fail" "define" || true
+
+test_case "requested debate gate failure stops before tangle"
+if [[ "$EMBRACE_STATUS" -ne 0 ]] && \
+   [[ "$PHASE_CALLS" == "probe grasp " ]] && \
+   [[ "$CHECKPOINTS" == *"debate-define-develop:failed:"* ]]; then
+    test_pass
+else
+    test_fail "embrace continued after requested debate gate failure"
+fi
+
+run_embrace_case "missing_probe_output" || true
+
+test_case "missing probe synthesis stops before grasp"
+if [[ "$EMBRACE_STATUS" -ne 0 ]] && \
+   [[ "$PHASE_CALLS" == "probe " ]] && \
+   [[ "$CHECKPOINTS" == *"probe:failed:"* ]]; then
+    test_pass
+else
+    test_fail "embrace did not stop cleanly when probe produced no synthesis artifact"
+fi
+
+run_embrace_case "tangle_fails" || true
+
+test_case "tangle failure stops before ink"
+if [[ "$EMBRACE_STATUS" -ne 0 ]] && \
+   [[ "$PHASE_CALLS" == "probe grasp tangle " ]] && \
+   [[ "$CHECKPOINTS" == *"tangle:failed:"* ]]; then
+    test_pass
+else
+    test_fail "embrace did not stop cleanly when tangle returned non-zero"
+fi
+
+run_embrace_case "missing_ink_output" || true
+
+test_case "missing delivery artifact fails after ink"
+if [[ "$EMBRACE_STATUS" -ne 0 ]] && \
+   [[ "$PHASE_CALLS" == "probe grasp tangle ink " ]] && \
+   [[ "$CHECKPOINTS" == *"ink:failed:"* ]]; then
+    test_pass
+else
+    test_fail "embrace did not fail when ink produced no delivery artifact"
+fi
+
+RESUME_SESSION=true
+check_resume_session() { return 0; }
+get_resume_phase() { printf '%s\n' grasp; }
+get_phase_output() { printf '%s\n' "$RESULTS_DIR/probe-synthesis-test.md"; }
+get_phase_checkpoint() { jq -nc --arg output "$SAVED_GRASP" '{output:$output}'; }
+OCTOPUS_EMBRACE_DEBATE_GATES=none
+CASE_NAME=resume
+SAVED_GRASP="$RESULTS_DIR/grasp-consensus-test.md"
+PHASE_CALLS=""
+embrace_full_workflow "Resume the requested feature" >/dev/null 2>&1
+EMBRACE_STATUS=$?
+
+test_case "same-session resume supports older Grasp checkpoints without a results root"
+if [[ "$EMBRACE_STATUS" -eq 0 && "$PHASE_CALLS" == "tangle ink " ]]; then
+    test_pass
+else
+    test_fail "resume did not pass the saved Grasp artifact and its results root"
+fi
+
+SAVED_GRASP=""
+PHASE_CALLS=""
+CHECKPOINTS=""
+embrace_full_workflow "Resume the requested feature" >/dev/null 2>&1
+EMBRACE_STATUS=$?
+
+test_case "resume refuses a missing Grasp checkpoint even with another result present"
+if [[ "$EMBRACE_STATUS" -ne 0 && -z "$PHASE_CALLS" && "$CHECKPOINTS" == *"grasp:failed:"* ]]; then
+    test_pass
+else
+    test_fail "resume substituted an unrelated Grasp artifact for the missing checkpoint"
+fi
+RESUME_SESSION=false
+
+test_case "resume uses the results root recorded with Grasp in the prior session"
+if (
+    # Use the live checkpoint writer and reader. Stop the first process at
+    # the completed Grasp checkpoint, before Tangle can write a later one.
+    source "$PROJECT_ROOT/scripts/lib/session.sh"
+    SESSION_FILE="$TEST_TMP_DIR/embrace-checkpoint.json"
+    init_session() { printf '%s\n' '{"status":"in_progress","phases":{}}' > "$SESSION_FILE"; }
+    check_resume_session() { return 0; }
+    memory_available() { printf '%s\n' false; }
+    handle_autonomy_checkpoint() {
+        if [[ "$1:$2" == grasp:completed ]]; then
+            exit 0
+        fi
+    }
+    FEATURE_POLICY_SNAPSHOT="$TEST_TMP_DIR/policy.json"
+    original_results="$TEST_TMP_DIR/old session"
+    RESULTS_DIR="$original_results"
+    mkdir -p "$RESULTS_DIR" "$TEST_TMP_DIR/new session"
+    (embrace_full_workflow "Implement the requested feature") >/dev/null 2>&1 || exit 1
+    jq -e --arg root "$original_results" '.phases.grasp.results_root == $root' "$SESSION_FILE" >/dev/null || exit 1
+    RESULTS_DIR="$TEST_TMP_DIR/new session"
+    RESUME_SESSION=true
+    EXPECTED_GRASP_ROOT="$original_results"
+    PHASE_CALLS=""
+    embrace_full_workflow "Resume the requested feature" >/dev/null 2>&1 &&
+        [[ "$PHASE_CALLS" == "tangle ink " ]] &&
+        [[ -f "$RESULTS_DIR/delivery-test.md" ]]
+); then
+    test_pass
+else
+    test_fail "resume did not pass the original results root to Tangle"
+fi
+
+test_case "debate gate without a context file reads only the session results directory"
+CASE_NAME="context_free_gate"
+EMBRACE_DEBATE_GATE_OUTPUT=""
+rm -rf "$RESULTS_DIR" "$LOGS_DIR" "$HOME/.claude-octopus"
+mkdir -p "$RESULTS_DIR" "$LOGS_DIR" "$HOME/.claude-octopus/results"
+printf '%s\n' "# session consensus" > "$RESULTS_DIR/grasp-consensus-session.md"
+touch -t 202001010000 "$RESULTS_DIR/grasp-consensus-session.md"
+printf '%s\n' "# other session consensus" > "$HOME/.claude-octopus/results/grasp-consensus-other.md"
+embrace_debate_gate "define-develop" "Implement the requested feature" >/dev/null 2>&1
+gate_status=$?
+if [[ "$gate_status" -eq 0 ]] && \
+   grep -Fq "**Context Artifact:** $RESULTS_DIR/grasp-consensus-session.md" "$EMBRACE_DEBATE_GATE_OUTPUT" 2>/dev/null; then
+    test_pass
+else
+    test_fail "context-free debate gate did not use the session consensus (status $gate_status)"
+fi
+
+test_summary
+;;
+*)
+    printf 'Unknown test group: %s\n' "$group_name" >&2
+    exit 2
+    ;;
+esac

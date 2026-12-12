@@ -1,4 +1,299 @@
 #!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(CDPATH='' cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
+
+# Sourced by the consolidated feature and Tangle suites. Keep worker setup and
+# shutdown here so each suite follows the same process ownership rules.
+prepare_group() {
+    local group_tmp variable
+    group_tmp="$(mktemp -d "$1/g.XXXXXX")" || return 1
+    unset CDPATH WORKSPACE_DIR CLAUDE_OCTOPUS_WORKSPACE CLAUDE_PLUGIN_DATA OCTOPUS_WORKFLOW_STATE_DIR
+    while IFS= read -r variable; do
+        case "$variable" in
+            CLAUDE_*SESSION*|CODEX_*|XDG_*|*_API_KEY|*_AUTH_TOKEN|GH_TOKEN|GITHUB_TOKEN|COPILOT_GITHUB_TOKEN)
+                unset "$variable"
+                ;;
+        esac
+    done < <(compgen -A export)
+    export HOME="$group_tmp/home" TMPDIR="$group_tmp/tmp" TEST_TMP_DIR="$group_tmp/test"
+    export OCTOPUS_SKIP_PROVIDER_PROBES=true PYTHONDONTWRITEBYTECODE=1
+    mkdir -p -- "$HOME" "$TMPDIR" "$TEST_TMP_DIR"
+}
+
+stop_group() {
+    local status=0
+    if [[ -n "$group_tag" ]]; then
+        python3 -I -B - "$group_pid" "$group_tag" "$$" "$SCRIPT_DIR/../fixtures/provider_parity/run.py" <<'PY' || status=$?
+import os
+import runpy
+import signal
+import subprocess
+import sys
+import time
+
+worker, tag, wrapper, parity_script = sys.argv[1:]
+worker = int(worker or 0)
+wrapper = int(wrapper)
+entry = b"OCTO_GROUP_TAG=" + os.fsencode(tag)
+linux = sys.platform.startswith("linux")
+known = {}
+
+
+def linux_process(pid):
+    with open(f"/proc/{pid}/stat", "rb") as stream:
+        fields = stream.read().rsplit(b")", 1)[1].split()
+    return int(fields[1]), fields[0].decode("ascii"), fields[19]
+
+
+if not linux:
+    import ctypes
+
+    parse_environment = runpy.run_path(parity_script)["procargs2_env"]
+    sysctl = ctypes.CDLL(None, use_errno=True).sysctl
+    argmax = ctypes.c_int()
+    size = ctypes.c_size_t(ctypes.sizeof(argmax))
+    mib = (ctypes.c_int * 2)(1, 8)  # CTL_KERN, KERN_ARGMAX
+    if sysctl(mib, 2, ctypes.byref(argmax), ctypes.byref(size), None, 0) != 0:
+        raise OSError(ctypes.get_errno(), "KERN_ARGMAX")
+    buffer = ctypes.create_string_buffer(argmax.value)
+
+
+def tagged(pid):
+    if linux:
+        try:
+            with open(f"/proc/{pid}/environ", "rb") as stream:
+                return entry in stream.read().split(b"\0")
+        except (FileNotFoundError, ProcessLookupError, PermissionError):
+            return False
+    size = ctypes.c_size_t(len(buffer))
+    mib = (ctypes.c_int * 3)(1, 49, pid)  # CTL_KERN, KERN_PROCARGS2
+    if sysctl(mib, 3, buffer, ctypes.byref(size), None, 0) != 0:
+        return False
+    return entry in parse_environment(buffer.raw[:size.value])
+
+
+def snapshot():
+    if linux:
+        processes = {}
+        for name in os.listdir("/proc"):
+            if not name.isdecimal():
+                continue
+            pid = int(name)
+            try:
+                processes[pid] = linux_process(pid)
+            except (FileNotFoundError, ProcessLookupError, PermissionError):
+                continue
+        return processes
+    rows = subprocess.check_output(
+        ["/bin/ps", "-ax", "-o", "pid=", "-o", "ppid=", "-o", "stat=", "-o", "lstart="],
+        text=True,
+    )
+    processes = {}
+    for row in rows.splitlines():
+        pid, parent, status, started = row.split(None, 3)
+        processes[int(pid)] = (int(parent), status, started)
+    return processes
+
+
+def owned_processes():
+    processes = snapshot()
+    owned = {
+        pid for pid, (parent, status, started) in processes.items()
+        if pid != os.getpid() and not status.startswith("Z") and (
+            (pid == worker and parent == wrapper)
+            or known.get(pid) == started
+            or tagged(pid)
+        )
+    }
+    # Close over the tree so children that deliberately clear their environment
+    # are owned too. Keep their identities for later scans after reparenting.
+    children = {}
+    for pid, (parent, _, _) in processes.items():
+        children.setdefault(parent, []).append(pid)
+    pending = list(owned)
+    while pending:
+        for pid in children.get(pending.pop(), ()):
+            if pid not in owned and not processes[pid][1].startswith("Z"):
+                owned.add(pid)
+                pending.append(pid)
+    known.update((pid, processes[pid][2]) for pid in owned)
+    return {pid: processes[pid][1] for pid in owned}
+
+
+def send(pid, sig):
+    try:
+        if linux and linux_process(pid)[2] != known[pid]:
+            return
+        os.kill(pid, sig)
+    except (FileNotFoundError, ProcessLookupError):
+        pass
+
+
+def running(pids):
+    if not pids:
+        return False
+    try:
+        rows = subprocess.check_output(
+            ["/bin/ps", "-o", "pid=", "-o", "stat=", "-p", ",".join(map(str, pids))],
+            stderr=subprocess.DEVNULL, text=True,
+        )
+        return any(not row.split()[1].startswith("Z") for row in rows.splitlines())
+    except (OSError, subprocess.CalledProcessError):
+        for pid in pids:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                continue
+            return True
+        return False
+
+
+if worker:
+    for pid in owned_processes():
+        send(pid, signal.SIGTERM)
+    grace = time.monotonic() + 0.8
+    while time.monotonic() < grace and running(known):
+        time.sleep(0.02)
+
+# Stop the tree before killing it so a worker cannot fork between the scan and
+# the kill. Rescan for new children, including tagged processes adopted by PID 1.
+deadline = time.monotonic() + 5
+while (owned := owned_processes()):
+    while any(not status.startswith(("T", "t")) for status in owned.values()):
+        for pid in owned:
+            send(pid, signal.SIGSTOP)
+        if time.monotonic() >= deadline:
+            sys.exit("Could not stop the test group")
+        time.sleep(0.01)
+        owned = owned_processes()
+    for pid in owned:
+        send(pid, signal.SIGKILL)
+    if time.monotonic() >= deadline:
+        sys.exit("Test group processes survived cleanup")
+    time.sleep(0.01)
+PY
+    fi
+    if [[ -n "$group_pid" ]]; then
+        kill -KILL "$group_pid" 2>/dev/null || :
+        wait "$group_pid" 2>/dev/null || :
+    fi
+    group_pid=""
+    group_tag=""
+    return "$status"
+}
+
+cleanup_suite() {
+    trap '' INT TERM HUP
+    local status=0
+    stop_group || status=$?
+    if [[ -n "$suite_tmp" ]]; then
+        chmod -R u+rwx -- "$suite_tmp" 2>/dev/null || true
+        rm -rf -- "$suite_tmp" || status=$?
+    fi
+    return "$status"
+}
+
+interrupt_suite() {
+    local sig=$1
+    trap '' INT TERM HUP
+    # A trap can fire after the background launch but before assignment from $!.
+    if [[ -z "$group_pid" ]]; then
+        group_pid="$(jobs -p)"
+    fi
+    cleanup_suite || printf 'warning: cleanup_suite failed\n' >&2
+    trap - EXIT "$sig"
+    kill -s "$sig" "$$"
+    exit "$((128 + $(kill -l "$sig")))"
+}
+
+run_group() {
+    local name=$1 group_status cleanup_status
+    shift
+    group_tag="$$.$name.$RANDOM.$(date +%s)"
+    set +e
+    (
+        export OCTO_GROUP_TAG="$group_tag"
+        # Restore signals ignored by asynchronous Bash commands or Python
+        # before exec so the fixture gets ordinary shell signal handling.
+        exec python3 -I - "$BASH" "$suite_file" "$name" "$suite_tmp" "$@" <<'PY'
+import os
+import signal
+import sys
+
+for sig in (signal.SIGHUP, signal.SIGINT, signal.SIGQUIT, signal.SIGTERM, signal.SIGPIPE):
+    signal.signal(sig, signal.SIG_DFL)
+bash, suite, name, root, *args = sys.argv[1:]
+os.execv(bash, [bash, suite, "--c4-group", name, root, *args])
+PY
+    ) &
+    group_pid=$!
+    wait "$group_pid"
+    group_status=$?
+    group_pid=
+    stop_group
+    cleanup_status=$?
+    set -e
+
+    if [[ "$group_status" -eq 130 ]]; then
+        cleanup_suite || printf 'warning: cleanup_suite failed\n' >&2
+        trap - EXIT
+        exit 130
+    fi
+    if [[ "$group_status" -ne 0 || "$cleanup_status" -ne 0 ]]; then
+        printf 'Group %s exited %s (cleanup %s)\n' "$name" "$group_status" "$cleanup_status" >&2
+        suite_status=1
+    fi
+}
+
+run_groups() {
+    local groups=$1 name suite_tmp_base
+    local -a names
+    shift
+    IFS=' ' read -r -a names <<< "${groups//$'\n'/ }"
+    suite_file="$SCRIPT_DIR/${0##*/}"
+    suite_status=0
+    suite_tmp=""
+    group_pid=""
+    group_tag=""
+    set +m
+
+    suite_tmp_base="${TEST_TMP_DIR:-${TMPDIR:-/tmp}}"
+    mkdir -p -- "$suite_tmp_base" || exit 1
+    suite_tmp_base="$(CDPATH='' cd -P -- "$suite_tmp_base" && pwd -P)" || exit 1
+    suite_tmp="$(mktemp -d "$suite_tmp_base/octo-suite.XXXXXX")" || exit 1
+    trap cleanup_suite EXIT
+    trap 'interrupt_suite INT' INT
+    trap 'interrupt_suite TERM' TERM
+    trap 'interrupt_suite HUP' HUP
+
+    for name in "${names[@]}"; do
+        run_group "$name" "$@"
+        set --
+    done
+    cleanup_suite || suite_status=1
+    trap - EXIT
+    exit "$suite_status"
+}
+
+# Other suites source the shared wrapper above.
+if [[ "${BASH_SOURCE[0]}" != "$0" ]]; then
+    return
+fi
+
+if [[ "${1:-}" != --c4-group ]]; then
+    run_groups 'flow-state-api
+        phase-context-slots
+        phase-output-registry' "$@"
+fi
+
+group_name=$2
+prepare_group "$3"
+shift 3
+set +uo pipefail
+
+case "$group_name" in
+flow-state-api)
 # Exercise the real state commands used by workflow skills.
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -51,8 +346,10 @@ if (
 
     explicit="$TEST_TMP_DIR/explicit-state"
     [[ "$(OCTOPUS_WORKFLOW_STATE_DIR="$explicit" "$BASH" "$manager" state_path)" == "$explicit/state.json" ]] || exit 1
+    # shellcheck source=/dev/null
     OCTOPUS_WORKFLOW_STATE_DIR="$explicit" source "$manager" || exit 1
     unset OCTOPUS_WORKFLOW_STATE_DIR
+    # shellcheck source=/dev/null
     if source "$manager"; then
         exit 1
     fi
@@ -351,7 +648,11 @@ fi
 test_case "roadmap import preserves the existing file permissions"
 chmod 640 .octo/ROADMAP.md
 if "$STATE" update_roadmap --from-synthesis "$TEST_TMP_DIR/synthesis.md" >/dev/null 2>&1 &&
-   python3 -c 'import os; assert os.stat(".octo/ROADMAP.md").st_mode & 0o7777 == 0o640'; then
+   python3 -I -B - <<'PY_MODE'
+import os
+assert os.stat(".octo/ROADMAP.md").st_mode & 0o7777 == 0o640
+PY_MODE
+then
     test_pass
 else
     test_fail "roadmap import changed its existing permissions"
@@ -397,7 +698,7 @@ if [[ "$rc" -ne 0 ]] && cmp -s .octo/ROADMAP.md "$TEST_TMP_DIR/malformed-roadmap
 
 test_case "Discover replaces its phase summary without changing the project vision"
 read_claude_skill_contract flow-discover > "$TEST_TMP_DIR/discover-contract.md"
-python3 - "$TEST_TMP_DIR/discover-contract.md" "$STATE" "$TEST_TMP_DIR" <<'PY'
+python3 -I -B - "$TEST_TMP_DIR/discover-contract.md" "$STATE" "$TEST_TMP_DIR" <<'PY'
 from pathlib import Path
 import re
 import sys
@@ -475,7 +776,7 @@ if (
 ); then test_pass; else test_fail "failed discovery persistence changed prior artifacts or recorded completion"; fi
 
 test_case "TERM to the public CLI PID cancels roadmap publication and cleans its temporary file"
-if python3 - "$STATE" "$TEST_TMP_DIR" <<'PY'
+if python3 -I -B - "$STATE" "$TEST_TMP_DIR" <<'PY'
 from pathlib import Path
 import os
 import shutil
@@ -794,7 +1095,11 @@ if (
         [[ -z "$(find "$OCTOPUS_WORKFLOW_STATE_DIR" -name 'STATE.md.tmp.*' -print)" ]] &&
         "$manager" write_state_md &&
         grep -Fxq '# Project State' "$report" &&
-        python3 -I -c 'import os, sys; assert os.stat(sys.argv[1]).st_mode & 0o777 == 0o640' "$report"
+        python3 -I -B - "$report" <<'PY_MODE'
+import os
+import sys
+assert os.stat(sys.argv[1]).st_mode & 0o777 == 0o640
+PY_MODE
 ); then test_pass; else test_fail "Markdown export damaged the existing report or failed to retry"; fi
 
 if command -v setfacl >/dev/null 2>&1 && command -v getfacl >/dev/null 2>&1; then
@@ -839,7 +1144,7 @@ if (
     printf '%4096s\n' 'Previous report' > "$report" || exit 1
     chmod 200 "$report" || exit 1
 
-    python3 -I - "$manager" "$report" <<'PY'
+    python3 -I -B - "$manager" "$report" <<'PY'
 import os
 from pathlib import Path
 import stat
@@ -1043,6 +1348,25 @@ if (
         [[ $(find "$OCTOPUS_WORKFLOW_STATE_DIR" -name 'state.json.corrupt.*' -print | wc -l) -eq 1 ]]
 ); then test_pass; else test_fail "retry duplicated or changed the interrupted recovery archive"; fi
 
+# Use an executable shim so Bash 3.2 handles the publisher's error as an
+# external command status and runs the production cleanup path.
+publication_bin="$TEST_TMP_DIR/publication-bin"
+mkdir -p "$publication_bin"
+cat > "$publication_bin/python3" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ "$#" == 4 && "$3" == "$C4_STATE_FILE".tmp.* && "$4" == "$C4_STATE_FILE" ]]; then
+    if [[ -f "$C4_STATE_FILE" ]]; then
+        mv "$C4_STATE_FILE" "$C4_STATE_FILE.displaced"
+    fi
+    mkdir "$C4_STATE_FILE"
+    printf '%s\n' keep > "$C4_STATE_FILE/sentinel"
+fi
+exec "$C4_REAL_PYTHON3" "$@"
+SH
+chmod +x "$publication_bin/python3"
+publication_python="$(command -v python3)"
+
 for recovery_stage in empty corrupt; do
     test_case "state publication refuses a directory introduced during $recovery_stage initialization"
     if (
@@ -1055,22 +1379,9 @@ for recovery_stage in empty corrupt; do
             printf '%s\n' 'keep corrupt bytes' > "$saved" || exit 1
         fi
 
-        if "$BASH" -c '
-            source "$1"
-            insert_destination_directory() {
-                if [[ -f "$STATE_FILE" ]]; then
-                    command mv "$STATE_FILE" "$STATE_FILE.displaced" || return 1
-                fi
-                mkdir "$STATE_FILE" && printf "%s\n" keep > "$STATE_FILE/sentinel"
-            }
-            python3() {
-                if [[ "$#" == 4 && "$3" == "$STATE_FILE".tmp.* && "$4" == "$STATE_FILE" ]]; then
-                    insert_destination_directory || return 1
-                fi
-                command python3 "$@"
-            }
-            init_state
-        ' test "$manager" > "$TEST_TMP_DIR/publication-$recovery_stage.out" 2> "$TEST_TMP_DIR/publication-$recovery_stage.err"; then
+        if PATH="$publication_bin:$PATH" C4_STATE_FILE="$saved" C4_REAL_PYTHON3="$publication_python" \
+            "$BASH" "$manager" init_state > "$TEST_TMP_DIR/publication-$recovery_stage.out" \
+            2> "$TEST_TMP_DIR/publication-$recovery_stage.err"; then
             exit 1
         fi
         grep -Fq 'Could not publish workflow state:' "$TEST_TMP_DIR/publication-$recovery_stage.err" &&
@@ -1324,13 +1635,14 @@ if (
         python3() {
             if [[ "${4:-}" == "$BACKUP_FILE" ]]; then
                 # Model root access for this call without requiring a privileged runner.
-                command python3 -I -c "
+                command python3 -I -B - "$3" "$4" 3<&0 <<"PY_PRIVILEGED" || return "$?"
 import os
 import sys
 os.geteuid = lambda: 0
 os.access = lambda *args: True
-exec(compile(sys.stdin.read(), \"backup publication\", \"exec\"))
-" "$3" "$4"
+with os.fdopen(3) as source:
+    exec(compile(source.read(), "backup publication", "exec"))
+PY_PRIVILEGED
             else
                 command python3 "$@"
             fi
@@ -1496,7 +1808,9 @@ if (
 test_case "JSON state preserves valid data beyond the validator nesting limit"
 deep_state="$TEST_TMP_DIR/deep-json-state"
 mkdir -p "$deep_state"
-python3 -c 'print("{\"legacy\":" + "[" * 2000 + "0" + "]" * 2000 + "}")' > "$deep_state/original"
+python3 -I -B - > "$deep_state/original" <<'PY_DEEP_STATE'
+print('{"legacy":' + "[" * 2000 + "0" + "]" * 2000 + "}")
+PY_DEEP_STATE
 cp "$deep_state/original" "$deep_state/state.json"
 if ! jq empty "$deep_state/original" >/dev/null 2>&1; then
     test_skip "installed jq does not accept this nesting depth"
@@ -1509,7 +1823,7 @@ elif (
 ); then test_pass; else test_fail "a decoder depth limit triggered corrupt-state recovery"; fi
 
 test_case "overlapping JSON state mutations preserve both increments"
-if python3 - "$PROJECT_ROOT/scripts/state-manager.sh" "$TEST_TMP_DIR" <<'PYTEST'
+if python3 -I -B - "$PROJECT_ROOT/scripts/state-manager.sh" "$TEST_TMP_DIR" <<'PYTEST'
 import fcntl
 import json
 import os
@@ -1659,7 +1973,7 @@ if (
 ); then test_pass; else test_fail "get_context accepted malformed saved context"; fi
 
 test_case "Workflow recipes stop when saved phase context cannot be read"
-if python3 -I - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_CONTEXT_RECIPES'
+if python3 -I -B - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_CONTEXT_RECIPES'
 import json
 import os
 from pathlib import Path
@@ -1785,3 +2099,265 @@ if (
 ); then test_pass; else test_fail "an unusable state file was treated as missing"; fi
 
 test_summary
+;;
+
+phase-context-slots)
+# Phases can hand off named findings, not just interpolated prose (#724).
+#
+# research.sh built phase 2's prompt as "Based on this research synthesis:
+# $synthesis". Anything the sending phase knew but did not write into that
+# string was gone at the boundary, and nothing recorded that it was lost.
+#
+# The .phases registry already existed (status/output/timestamp per phase); what
+# was missing was a place for a phase to deposit *content* a later phase reads
+# by key. save_phase_slot/get_phase_slot add that alongside the registry rather
+# than replacing it.
+#
+# The hyphenated-phase and injection cases below are not hypothetical: the same
+# registry's reader spliced the phase name into a jq filter, so `debate-probe`
+# parsed as subtraction and every debate-gate checkpoint was write-only (#743).
+# Slots take a phase AND a key, so both are bound with --arg here.
+set -uo pipefail
+
+SCRIPT_DIR="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_ROOT="$(cd -P "$SCRIPT_DIR/../.." && pwd)"
+
+source "$SCRIPT_DIR/../helpers/test-framework.sh"
+test_suite "Phase context slots (#724)"
+
+SESSION_LIB="$PROJECT_ROOT/scripts/lib/session.sh"
+FIXTURE="$(mktemp -d)"
+trap 'rm -rf "$FIXTURE"' EXIT
+
+# Extract only the slot functions. Sourcing session.sh wholesale runs top-level
+# code (check_resume_session carries a `read -p`), which hangs a test run.
+SLOTS="$FIXTURE/slots.sh"
+for fn in save_phase_slot get_phase_slot list_phase_slots; do
+    sed -n "/^${fn}()/,/^}/p" "$SESSION_LIB" >> "$SLOTS"
+done
+
+printf '{"workflow":"research","phases":{}}\n' > "$FIXTURE/session.json"
+
+# Always returns 0: the framework sources `set -euo pipefail`, so a probing call
+# that legitimately fails would abort the suite before it could be reported.
+slot() {
+    { bash -c '
+        SESSION_FILE="$1"
+        source "$2"
+        case "$3" in
+            set)  save_phase_slot "$4" "$5" "$6" ;;
+            get)  get_phase_slot "$4" "$5" ;;
+            list) list_phase_slots "$4" | tr "\n" " " ;;
+        esac
+    ' _ "$FIXTURE/session.json" "$SLOTS" "$@" 2>/dev/null || true; }
+}
+
+test_case "the slot helpers were extracted"
+if [[ -s "$SLOTS" ]] && grep -q 'save_phase_slot' "$SLOTS" && grep -q 'get_phase_slot' "$SLOTS"; then
+    test_pass
+else
+    test_fail "could not extract the slot functions from session.sh — nothing below is meaningful"
+fi
+
+test_case "a slot round-trips"
+slot set empathize synthesis "pain points and unmet needs" >/dev/null
+got="$(slot get empathize synthesis)"
+if [[ "$got" == "pain points and unmet needs" ]]; then test_pass; else test_fail "got '$got'"; fi
+
+test_case "a hyphenated phase name round-trips"
+slot set debate-probe verdict "codex dissented" >/dev/null
+got="$(slot get debate-probe verdict)"
+if [[ "$got" == "codex dissented" ]]; then
+    test_pass
+else
+    test_fail "got '$got' — a hyphenated phase parses as subtraction unless bound with --arg (#743)"
+fi
+
+test_case "an unfilled slot reads empty rather than failing"
+got="$(slot get empathize never-written)"
+if [[ -z "$got" ]]; then
+    test_pass
+else
+    test_fail "expected empty, got '$got' — a missing handoff must degrade, not abort a run"
+fi
+
+test_case "an unknown phase reads empty"
+got="$(slot get no-such-phase synthesis)"
+if [[ -z "$got" ]]; then test_pass; else test_fail "got '$got'"; fi
+
+test_case "slots are additive within a phase"
+slot set empathize themes "three behavioural clusters" >/dev/null
+a="$(slot get empathize synthesis)"
+b="$(slot get empathize themes)"
+if [[ "$a" == "pain points and unmet needs" && "$b" == "three behavioural clusters" ]]; then
+    test_pass
+else
+    test_fail "writing a second key disturbed the first: synthesis='$a' themes='$b'"
+fi
+
+test_case "re-running a phase overwrites its own key, not another phase's"
+slot set empathize synthesis "revised synthesis" >/dev/null
+a="$(slot get empathize synthesis)"
+b="$(slot get debate-probe verdict)"
+if [[ "$a" == "revised synthesis" && "$b" == "codex dissented" ]]; then
+    test_pass
+else
+    test_fail "overwrite leaked across phases: empathize='$a' debate-probe='$b'"
+fi
+
+# Distinguishes "not recorded" from "recorded empty" without guessing key names.
+test_case "list_phase_slots names what a phase filled"
+got="$(slot list empathize)"
+if grep -q 'synthesis' <<< "$got" && grep -q 'themes' <<< "$got"; then
+    test_pass
+else
+    test_fail "expected synthesis and themes, got '$got'"
+fi
+
+# Slot keys and phase names come from workflow code, so this input is reachable.
+test_case "a key containing jq syntax is looked up, not evaluated"
+slot set empathize 'x"] | keys' "injected" >/dev/null
+got="$(slot get empathize 'x"] | keys')"
+if [[ "$got" == "injected" ]]; then
+    test_pass
+else
+    test_fail "expected 'injected' via key lookup, got '$got'"
+fi
+
+# Static guards, so a later refactor cannot reintroduce the splice.
+test_case "both slot helpers bind phase and key with --arg"
+body="$(cat "$SLOTS")"
+if [[ "$(grep -c -- '--arg key' <<< "$body")" -ge 2 ]] && [[ "$(grep -c -- '--arg phase' <<< "$body")" -ge 2 ]]; then
+    test_pass
+else
+    test_fail "slot helpers must bind both phase and key as data"
+fi
+
+# The consumer. A slot API nothing uses proves nothing about the handoff.
+test_case "research.sh writes and reads the empathize synthesis slot"
+r="$PROJECT_ROOT/scripts/lib/research.sh"
+if grep -q 'save_phase_slot "empathize" "synthesis"' "$r" && grep -q 'get_phase_slot "empathize" "synthesis"' "$r"; then
+    test_pass
+else
+    test_fail "research.sh must both record and consume the slot, or the contract is unexercised"
+fi
+
+# The handoff must still work where jq is missing or the session file is absent,
+# because that is the state most CI and first-run environments are in.
+test_case "research.sh falls back to the interpolated prose when no slot exists"
+if grep -q '_handoff_synthesis="$synthesis"' "$r"; then
+    test_pass
+else
+    test_fail "research.sh must default to the prior free-text value so a missing slot degrades instead of emptying the prompt"
+fi
+
+test_summary
+;;
+
+phase-output-registry)
+# Phase-output registry round-trip (issue #724).
+#
+# save_session_checkpoint() records .phases[<name>] = {status, output, timestamp}
+# and get_phase_output() reads the output path back. That registry is the
+# structured phase handoff #724 asked for — it already existed — but the reader
+# was broken for any phase name jq cannot parse as a bare field path.
+#
+# workflows.sh:3300 writes `save_session_checkpoint "debate-${gate_slug}"`. The
+# reader's filter was `jq -r ".phases.$phase.output"`, which parses
+# `debate-probe` as subtraction and fails with `probe/0 is not defined`. Every
+# debate-gate checkpoint was therefore write-only, and splicing a phase name into
+# a jq program is an injection vector besides.
+set -uo pipefail
+
+SCRIPT_DIR="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_ROOT="$(cd -P "$SCRIPT_DIR/../.." && pwd)"
+
+source "$SCRIPT_DIR/../helpers/test-framework.sh"
+test_suite "Phase output registry round-trip (#724)"
+
+SESSION_LIB="$PROJECT_ROOT/scripts/lib/session.sh"
+FIXTURE="$(mktemp -d)"
+trap 'rm -rf "$FIXTURE"' EXIT
+
+# Extract only the reader. Sourcing session.sh wholesale executes top-level code
+# (check_resume_session carries a `read -p`), which hangs a test run.
+READER="$FIXTURE/reader.sh"
+sed -n '/^get_phase_output()/,/^}/p' "$SESSION_LIB" > "$READER"
+
+# A session file in exactly the shape save_session_checkpoint writes, including
+# the hyphenated debate-gate key from workflows.sh:3300.
+cat > "$FIXTURE/session.json" <<'JSON'
+{
+  "workflow": "embrace",
+  "status": "in_progress",
+  "phases": {
+    "probe":        { "status": "completed", "output": "/tmp/probe-1.md" },
+    "debate-probe": { "status": "completed", "output": "/tmp/gate-probe.md" },
+    "probe\"] | keys": { "status": "completed", "output": "/tmp/inj.md" }
+  }
+}
+JSON
+
+# Always returns 0: the framework sources `set -euo pipefail`, so a probing call
+# that legitimately fails (which is the point of the hyphenated case) would
+# otherwise abort the whole suite before it could be reported.
+read_phase() {
+    { bash -c '
+        SESSION_FILE="$1"
+        source "$2"
+        get_phase_output "$3" 2>/dev/null
+    ' _ "$FIXTURE/session.json" "$READER" "$1" 2>/dev/null || true; } | tail -1
+}
+
+test_case "a plain phase name reads back"
+got="$(read_phase probe)"
+if [[ "$got" == "/tmp/probe-1.md" ]]; then test_pass; else test_fail "expected /tmp/probe-1.md, got '$got'"; fi
+
+# The bug. workflows.sh writes this shape for every debate gate.
+test_case "a hyphenated phase name reads back"
+got="$(read_phase debate-probe)"
+if [[ "$got" == "/tmp/gate-probe.md" ]]; then
+    test_pass
+else
+    test_fail "expected /tmp/gate-probe.md, got '$got' — jq parses 'debate-probe' as subtraction unless bound via --arg"
+fi
+
+test_case "an unrecorded phase yields empty, not an error string"
+got="$(read_phase never-ran)"
+if [[ -z "$got" ]]; then test_pass; else test_fail "expected empty, got '$got'"; fi
+
+# Phase names come from workflow code and gate slugs, so this input is reachable.
+test_case "a phase name containing jq syntax is looked up, not evaluated"
+got="$(read_phase 'probe"] | keys')"
+if [[ "$got" == "/tmp/inj.md" ]]; then
+    test_pass
+else
+    test_fail "expected /tmp/inj.md via key lookup, got '$got'"
+fi
+
+# Static guards, so a later refactor cannot quietly reintroduce the splice.
+test_case "get_phase_output binds the phase with --arg"
+fn="$(cat "$READER")"
+if grep -q -- '--arg' <<< "$fn"; then test_pass; else test_fail "reader must bind the phase with --arg"; fi
+
+test_case "get_phase_output does not interpolate the phase into the jq program"
+# Strip comments first: the fix documents the old broken form, and that prose
+# would otherwise trip this guard.
+code="$(grep -v '^[[:space:]]*#' <<< "$fn")"
+if grep -q 'phases\.\$' <<< "$code"; then
+    test_fail "reader still splices the phase name into the filter"
+else
+    test_pass
+fi
+
+test_case "save_session_checkpoint writes with --arg phase (unchanged)"
+writer="$(sed -n '/^save_session_checkpoint()/,/^}/p' "$SESSION_LIB")"
+if grep -q -- '--arg phase' <<< "$writer"; then test_pass; else test_fail "writer should bind phase with --arg"; fi
+
+test_summary
+;;
+*)
+    printf 'Unknown test group: %s\n' "$group_name" >&2
+    exit 2
+    ;;
+esac

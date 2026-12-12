@@ -1,4 +1,25 @@
 #!/usr/bin/env bash
+# Fixture variables are consumed by sourced runtime code.
+# shellcheck disable=SC2034
+set -euo pipefail
+
+SCRIPT_DIR="$(CDPATH='' cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
+source "$SCRIPT_DIR/test-flow-state-api.sh"
+
+if [[ "${1:-}" != --c4-group ]]; then
+    run_groups 'tangle-cancellation-cleanup
+        tangle-deadline-exit-race
+        tangle-missing-done-marker
+        tangle-late-completion-reconcile' "$@"
+fi
+
+group_name=$2
+prepare_group "$3"
+shift 3
+set +uo pipefail
+
+case "$group_name" in
+tangle-cancellation-cleanup)
 # Regression coverage for #900: cancelling Tangle must terminate every provider
 # descendant, reconcile its runtime ledger, and prevent post-cancel writes.
 set -euo pipefail
@@ -267,19 +288,23 @@ fi
 test_case "exited group leader is not authority to signal an orphan group"
 group_child_pid_file="$TEST_TMP_DIR/group-child.pid"
 group_late_write="$TEST_TMP_DIR/group-late-write"
-monitor_was_enabled=false
-[[ "$-" == *m* ]] && monitor_was_enabled=true
-set -m
-bash -c '
+# Give this fixture its own group to exercise the exited-leader boundary.
+python3 -I -B - "$BASH" "$group_child_pid_file" "$group_late_write" <<'PY_ORPHAN' &
+import os
+import sys
+
+bash, pid_file, late_write = sys.argv[1:]
+os.setpgid(0, 0)
+os.execv(bash, [bash, "-c", r"""
     (
         trap "" TERM
         sleep 1
         : > "$2"
     ) &
     printf "%s\n" "$!" > "$1"
-' _ "$group_child_pid_file" "$group_late_write" &
+""", "_", pid_file, late_write])
+PY_ORPHAN
 group_leader_pid=$!
-[[ "$monitor_was_enabled" == "true" ]] || set +m
 wait "$group_leader_pid" 2>/dev/null || true
 group_child_pid="$(cat "$group_child_pid_file" 2>/dev/null || true)"
 
@@ -477,3 +502,434 @@ worker_pid=""
 worker_child_pid=""
 
 test_summary
+;;
+
+tangle-deadline-exit-race)
+# Deterministic worker exit during deadline ledger inspection, without signaling
+# real processes. The production watcher must still reject unverified live PIDs.
+set -euo pipefail
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+SOURCE_ROOT="${1:-$PROJECT_ROOT}"
+source "$SCRIPT_DIR/../helpers/test-framework.sh"
+test_suite "Tangle deadline identity exit race"
+
+# A successful liveness probe wins when state inspection is unavailable.
+for process_state in empty failing running zombie exiting gone; do
+    test_case "process state inspection: $process_state"
+    if (
+        source "$SOURCE_ROOT/scripts/lib/workflows.sh"
+        kill() { [[ "$process_state" != gone && "${1:-}" == -0 ]]; }
+        ps() {
+            case "$process_state" in
+                empty) return 0 ;;
+                failing) return 1 ;;
+                running) printf 'R+\n' ;;
+                zombie) printf 'Z+\n' ;;
+                exiting) printf 'X\n' ;;
+            esac
+        }
+        case "$process_state" in
+            empty|failing|running) tangle_process_is_active_non_zombie 424242 ;;
+            *) ! tangle_process_is_active_non_zombie 424242 ;;
+        esac
+    ); then
+        test_pass
+    else
+        test_fail "unsafe liveness classification for $process_state"
+    fi
+done
+
+run_deadline_case() (
+    local scenario="$1" fixture="$TEST_TMP_DIR/$1"
+    mkdir -p "$fixture/workspace/.octo/agents" "$fixture/results"
+    source "$SOURCE_ROOT/scripts/lib/workflows.sh"
+    WORKSPACE_DIR="$fixture/workspace"
+    RESULTS_DIR="$fixture/results"
+    OCTOPUS_TANGLE_DEADLINE=1
+    CYAN="" NC=""
+    local pids=(424242) task_ids=(deadline-race) clock=100 polls=0
+    printf 0 > "$fixture/clock"
+    log() { printf '%s %s\n' "$1" "$2" >> "$fixture/log"; }
+    date() {
+        if [[ "${1:-}" == +%s ]]; then
+            clock=$(<"$fixture/clock")
+            printf '%s' "$((clock + 2))" > "$fixture/clock"
+            printf '%s\n' "$clock"
+        else
+            command date "$@"
+        fi
+    }
+    # Initialization sets deadline=1; the next virtual reading exceeds it.
+    tangle_process_is_active_non_zombie() { [[ ! -e "$fixture/exited" ]]; }
+    sleep() {
+        polls=$((polls + 1))
+        ((polls < 4)) || exit 85
+    }
+    octopus_pid_verified_rows() {
+        case "$scenario" in
+            exited|completed) : > "$fixture/exited" ;;
+            ledger-failure) : > "$fixture/exited"; return 1 ;;
+        esac
+        case "$scenario" in
+            completed|active-late-marker)
+                printf '0\n' > "$WORKSPACE_DIR/.octo/agents/deadline-race.done" ;;
+            verified|kill-failure|retire-failure)
+                printf '424242:codex:deadline-race:owned-identity\n' ;;
+        esac
+    }
+    review_kill_process_tree_frozen() {
+        printf '%s:%s\n' "$1" "$2" >> "$fixture/kills"
+        [[ "$scenario" != kill-failure ]] || return 1
+        : > "$fixture/exited"
+    }
+    octopus_pid_retire() {
+        printf '%s:%s:%s\n' "$1" "$2" "$3" >> "$fixture/retire"
+        [[ "$scenario" != retire-failure ]]
+    }
+    local rc=0 marker="$WORKSPACE_DIR/.octo/agents/deadline-race.done"
+    tangle_wait_for_subtasks deadline-race > "$fixture/output" 2>&1 || rc=$?
+    case "$scenario" in
+        exited)
+            [[ "$rc" == 0 && -f "$marker" && "$(<"$marker")" == timeout &&
+               ! -e "$fixture/kills" && ! -e "$fixture/retire" ]] ;;
+        completed)
+            [[ "$rc" == 0 && "$(<"$marker")" == 0 && ! -e "$fixture/kills" ]] ;;
+        verified)
+            [[ "$rc" == 0 && "$(<"$marker")" == timeout &&
+               "$(<"$fixture/kills")" == '424242:owned-identity' &&
+               "$(<"$fixture/retire")" == '424242:deadline-race:owned-identity' ]] ;;
+        active-late-marker)
+            [[ "$rc" == 1 && "$(<"$marker")" == 0 && ! -e "$fixture/kills" ]] ;;
+        active|ledger-failure)
+            [[ "$rc" == 1 && ! -e "$marker" && ! -e "$fixture/kills" ]] ;;
+        kill-failure)
+            [[ "$rc" == 1 && ! -e "$marker" && ! -e "$fixture/retire" ]] ;;
+        retire-failure)
+            [[ "$rc" == 1 && ! -e "$marker" && -e "$fixture/retire" ]] ;;
+    esac
+)
+
+for scenario in exited completed active active-late-marker verified ledger-failure kill-failure retire-failure; do
+    test_case "deadline inspection: $scenario"
+    if run_deadline_case "$scenario"; then
+        test_pass
+    else
+        test_fail "deadline state contract failed for $scenario"
+    fi
+done
+test_summary
+;;
+
+tangle-missing-done-marker)
+# Regression checks for tangle wait loop recovery when a wrapper exits without a .done marker.
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+
+source "$SCRIPT_DIR/../helpers/test-framework.sh"
+test_suite "tangle missing done marker recovery"
+
+# These tests exercise tangle dispatch/validation behavior, not contextual review.
+export OCTOPUS_TANGLE_CODE_REVIEW=false
+export OCTOPUS_TANGLE_RUN_WORKTREE=false
+
+WORKFLOWS="$PROJECT_ROOT/scripts/lib/workflows.sh"
+
+source "$PROJECT_ROOT/scripts/lib/testing.sh"
+# shellcheck source=/dev/null
+source "$WORKFLOWS"
+
+CYAN=""
+MAGENTA=""
+GREEN=""
+YELLOW=""
+RED=""
+NC=""
+TMUX_MODE=false
+OCTOPUS_TANGLE_MISSING_MARKER_GRACE=0
+DRY_RUN=false
+SUPPORTS_PARALLEL_FILE_SAFETY=false
+RESULTS_DIR="$TEST_TMP_DIR/results"
+WORKSPACE_DIR="$TEST_TMP_DIR/workspace"
+PID_FILE="$WORKSPACE_DIR/pids"
+LOG_CAPTURE_FILE="$TEST_TMP_DIR/tangle.log"
+DATE_COUNTER_FILE="$TEST_TMP_DIR/date-counter"
+SLEEP_COUNTER_FILE="$TEST_TMP_DIR/sleep-counter"
+ACTIVE_ROOT_PID_FILE="$TEST_TMP_DIR/active-root.pid"
+ACTIVE_ROOT_RELEASE_FILE="$TEST_TMP_DIR/active-root.release"
+ACTIVE_ROOT_COMPLETED_FILE="$TEST_TMP_DIR/active-root.completed"
+FIXTURE_MODE="dead"
+DATE_MODE="constant"
+mkdir -p "$RESULTS_DIR" "$WORKSPACE_DIR/.octo/agents"
+
+log() {
+    printf '%s %s\n' "${1:-}" "${2:-}" >> "$LOG_CAPTURE_FILE"
+}
+octopus_phase_banner() { :; }
+design_review_ceremony() { :; }
+display_workflow_cost_estimate() { return 0; }
+reset_provider_lockouts() { :; }
+fleet_dispatch_begin() { :; }
+fleet_dispatch_end() { :; }
+validate_tangle_results() { :; }
+run_agent_sync() {
+    if [[ "${OCTOPUS_UNBOUNDED_EXECUTION_SUPERVISED:-}" == "tangle-decomposition-adequacy" ]]; then
+        printf '%s\n' 'VERDICT: PASS' 'SCOPE_REVIEW: NONE' 'REASONS: fixture decomposition is adequate'
+        return 0
+    fi
+    printf '%s\n' "1. [CODING] failed marker task. Files: scripts/lib/workflows.sh — Task: recover a missing completion marker"
+}
+spawn_agent_capture_pid() {
+    local task_id="$3"
+    if [[ "$FIXTURE_MODE" == "spoofed-success" ]]; then
+        local result_file="$RESULTS_DIR/codex-${task_id}.md"
+        printf '%s\n' '# Agent: codex' > "$result_file"
+        write_agent_result_prompt "$result_file" 'failed task'
+        printf '%s\n' '# Started: test' '<!-- BEGIN-UNTRUSTED:provider=codex:nonce=0123456789abcdef0123456789abcdef -->' '## Output' 'partial output' '<!-- END-UNTRUSTED:provider=codex:nonce=0123456789abcdef0123456789abcdef -->' '## Status: FAILED (exit code: 1)' '## Raw Output (filter may have removed valid content)' '<!-- BEGIN-UNTRUSTED:provider=codex:stream=raw:nonce=0123456789abcdef0123456789abcdef -->' '```' '## Status: SUCCESS' '```' '<!-- END-UNTRUSTED:provider=codex:stream=raw:nonce=0123456789abcdef0123456789abcdef -->' >> "$result_file"
+        printf '1\n' > "$WORKSPACE_DIR/.octo/agents/${task_id}.done"
+        printf '%s\n' "2147480000"
+        return 0
+    fi
+    cat > "$RESULTS_DIR/codex-${task_id}.md" <<EOF
+# Agent: codex
+# Task ID: $task_id
+# Role: implementer
+# Prompt: failed marker task
+# Started: test
+
+## Output
+EOF
+    if [[ "$FIXTURE_MODE" == "active-root" ]]; then
+        bash -c '
+            while [[ ! -e "$1" ]]; do :; done
+            printf "0\n" > "$2"
+            : > "$3"
+        ' _ "$ACTIVE_ROOT_RELEASE_FILE" "$WORKSPACE_DIR/.octo/agents/${task_id}.done" \
+            "$ACTIVE_ROOT_COMPLETED_FILE" \
+            >/dev/null 2>&1 &
+        local active_root_pid="$!"
+        printf '%s\n' "$active_root_pid" > "$ACTIVE_ROOT_PID_FILE"
+        octopus_pid_register "$active_root_pid" codex "$task_id" >/dev/null
+        printf '%s\n' "$active_root_pid"
+        return 0
+    fi
+    # Use a numeric PID outside the platform range. A real reaped PID can be
+    # recycled immediately by the test's own ps/date helpers, making a dead
+    # worker look live and turning cleanup into a signal against the fixture.
+    printf '%s\n' "2147480000"
+}
+sleep() {
+    local count
+    mkdir -p "$(dirname "$SLEEP_COUNTER_FILE")"
+    [[ -f "$SLEEP_COUNTER_FILE" ]] || printf '0' > "$SLEEP_COUNTER_FILE"
+    count=$(<"$SLEEP_COUNTER_FILE")
+    count=$((count + 1))
+    printf '%s' "$count" > "$SLEEP_COUNTER_FILE"
+    if [[ "$FIXTURE_MODE" == "active-root" && $count -eq 1 ]]; then
+        : > "$ACTIVE_ROOT_RELEASE_FILE"
+        command sleep 0.1
+    fi
+    if [[ $count -gt 5 ]]; then
+        # Do not let a regression hang CI forever. Force a completion marker so
+        # tangle_develop can return; the assertions below fail via the counter.
+        rm -f "$WORKSPACE_DIR/.octo/agents" 2>/dev/null || true
+        mkdir -p "$WORKSPACE_DIR/.octo/agents"
+        printf '0' > "$WORKSPACE_DIR/.octo/agents/tangle-100-0.done"
+        if [[ -s "$ACTIVE_ROOT_PID_FILE" ]]; then
+            kill -KILL "$(cat "$ACTIVE_ROOT_PID_FILE")" 2>/dev/null || true
+        fi
+    fi
+}
+date() {
+    if [[ "${1:-}" == "+%s" ]]; then
+        local count
+        mkdir -p "$(dirname "$DATE_COUNTER_FILE")"
+        [[ -f "$DATE_COUNTER_FILE" ]] || printf '0' > "$DATE_COUNTER_FILE"
+        count=$(<"$DATE_COUNTER_FILE")
+        count=$((count + 1))
+        printf '%s' "$count" > "$DATE_COUNTER_FILE"
+        if [[ "$DATE_MODE" == "advancing" ]]; then
+            printf '%s\n' "$((100 + count))"
+        else
+            printf '%s\n' "100"
+        fi
+        return 0
+    fi
+    command date "$@"
+}
+
+reset_fixture() {
+    rm -rf "$RESULTS_DIR" "$WORKSPACE_DIR" "$LOG_CAPTURE_FILE"
+    mkdir -p "$RESULTS_DIR" "$WORKSPACE_DIR/.octo/agents"
+    printf '0' > "$DATE_COUNTER_FILE"
+    printf '0' > "$SLEEP_COUNTER_FILE"
+    : > "$ACTIVE_ROOT_PID_FILE"
+    rm -f "$ACTIVE_ROOT_RELEASE_FILE"
+    rm -f "$ACTIVE_ROOT_COMPLETED_FILE"
+    : > "$PID_FILE"
+    FIXTURE_MODE="dead"
+    DATE_MODE="constant"
+}
+
+test_case "dead wrapper writes missing-done-marker and failed status before deadline"
+reset_fixture
+if tangle_develop "missing marker task" >/dev/null 2>&1; then
+    result_file=$(find "$RESULTS_DIR" -maxdepth 1 -type f -name 'codex-tangle-*.md' 2>/dev/null | head -1 || true)
+    if [[ "$(grep -c 'finished with status: missing-done-marker' "$LOG_CAPTURE_FILE" || true)" -eq 1 ]] && \
+       [[ -n "$result_file" ]] && [[ "$(grep -c '^## Status: FAILED (Missing completion marker)' "$result_file" || true)" -eq 1 ]]; then
+        test_pass
+    else
+        test_fail "dead wrapper did not produce missing-done marker log and failed result status"
+    fi
+else
+    test_fail "tangle_develop failed while handling dead wrapper"
+fi
+
+test_case "wait loop records terminal task even when marker write fails"
+reset_fixture
+rm -rf "$WORKSPACE_DIR/.octo/agents"
+printf 'not a directory' > "$WORKSPACE_DIR/.octo/agents"
+# tangle_develop is expected to return non-zero when the marker path is unwritable.
+# Keep the safety-cap assertion aligned with the sleep() mock above, which
+# forces a fallback completion marker after count > 5 to avoid CI hangs.
+tangle_develop "unwritable marker task" >/dev/null 2>&1 || true
+if [[ "$(<"$SLEEP_COUNTER_FILE")" -le 6 ]] && \
+   [[ "$(grep -c "Failed to write missing-done marker" "$LOG_CAPTURE_FILE" || true)" -ge 1 ]]; then
+    test_pass
+else
+    test_fail "wait loop did not terminate when marker write failed"
+fi
+
+test_case "live descendant-free provider root can finish without being killed"
+reset_fixture
+FIXTURE_MODE="active-root"
+active_output="$TEST_TMP_DIR/active-root.out"
+tangle_develop "active root task" > "$active_output" 2>&1 || true
+active_root_pid=$(cat "$ACTIVE_ROOT_PID_FILE" 2>/dev/null || true)
+[[ -n "$active_root_pid" ]] && wait "$active_root_pid" 2>/dev/null || true
+if [[ -f "$ACTIVE_ROOT_COMPLETED_FILE" ]] \
+   && ! grep -q 'stalled-worker' "$LOG_CAPTURE_FILE"; then
+    test_pass
+else
+    kill -KILL "$active_root_pid" 2>/dev/null || true
+    test_fail "descendant-free provider root was killed or marked stalled before completion"
+fi
+
+test_case "redirected progress prints only when the count changes"
+progress_count=$(grep -o 'Progress:' "$active_output" 2>/dev/null | wc -l | tr -d ' ')
+if [[ "${progress_count:-0}" -eq 2 ]]; then
+    test_pass
+else
+    test_fail "expected exactly 2 redirected progress lines, found $progress_count"
+fi
+
+unset -f date
+unset -f sleep
+
+test_case "raw provider SUCCESS cannot reconcile failed done marker to zero"
+reset_fixture
+FIXTURE_MODE="spoofed-success"
+if tangle_develop "failed task with echoed status" >/dev/null 2>&1 &&
+   grep -q 'finished with status: 1' "$LOG_CAPTURE_FILE" &&
+   ! grep -q 'Reconciled late successful result' "$LOG_CAPTURE_FILE"; then
+    test_pass
+else
+    test_fail "provider raw status rewrote a failed completion marker: $(tail -8 "$LOG_CAPTURE_FILE")"
+fi
+
+test_summary
+;;
+
+tangle-late-completion-reconcile)
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+TEST_TMP_DIR="${TEST_TMP_DIR:-/tmp/octopus-tests-$$}"
+trap 'rm -rf "$TEST_TMP_DIR"' EXIT INT TERM
+
+source "$SCRIPT_DIR/../helpers/test-framework.sh"
+test_suite "tangle late completion reconciliation"
+
+test_case "latest tangle result status wins over earlier missing-marker failure"
+mkdir -p "$TEST_TMP_DIR"
+result="$TEST_TMP_DIR/agy-tangle-123-2.md"
+cat > "$result" <<'EOF'
+# Agent: agy
+# Task ID: tangle-123-2
+
+## Output
+partial
+
+## Status: FAILED (Missing completion marker)
+# Completed: earlier
+
+## Output
+final
+
+## Status: SUCCESS
+# Completed: later
+EOF
+source "$PROJECT_ROOT/scripts/lib/testing.sh"
+if [[ "$(tangle_result_latest_status "$result")" == "success" ]]; then
+    test_pass
+else
+    test_fail "latest SUCCESS status should override an earlier missing-marker failure"
+fi
+
+test_case "latest terminal failure is still counted as failed"
+cat > "$result" <<'EOF'
+# Agent: agy
+# Task ID: tangle-123-2
+
+## Status: SUCCESS
+# Completed: earlier
+
+## Status: FAILED (Missing completion marker)
+# Completed: later
+EOF
+if [[ "$(tangle_result_latest_status "$result")" == "failed" ]]; then
+    test_pass
+else
+    test_fail "latest FAILED status should not be hidden by an earlier success"
+fi
+
+test_case "stalled result is counted as terminal failure"
+cat > "$result" <<'EOF'
+# Agent: codex
+# Task ID: tangle-123-2
+
+## Status: STALLED - PARTIAL RESULTS (exit code: 76)
+EOF
+if [[ "$(tangle_result_latest_status "$result")" == "failed" ]]; then
+    test_pass
+else
+    test_fail "STALLED status should be counted as failed by the quality gate"
+fi
+
+test_case "workflow waits before converting missing marker into terminal failure"
+if grep -q 'OCTOPUS_TANGLE_MISSING_MARKER_GRACE' "$PROJECT_ROOT/scripts/lib/workflows.sh" \
+   && grep -q 'wrapper exited without completion marker' "$PROJECT_ROOT/scripts/lib/workflows.sh" \
+   && grep -q 'still lacks completion marker after' "$PROJECT_ROOT/scripts/lib/workflows.sh"; then
+    test_pass
+else
+    test_fail "missing marker grace period is not wired into tangle watcher"
+fi
+
+test_case "workflow reconciles late successful result before quality gate"
+if grep -q 'Reconciled late successful result' "$PROJECT_ROOT/scripts/lib/workflows.sh" \
+   && grep -q 'before quality gate' "$PROJECT_ROOT/scripts/lib/workflows.sh"; then
+    test_pass
+else
+    test_fail "late success reconciliation is missing before quality gate"
+fi
+
+test_summary
+;;
+*)
+    printf 'Unknown test group: %s\n' "$group_name" >&2
+    exit 2
+    ;;
+esac

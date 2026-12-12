@@ -39,7 +39,7 @@ scripts/handoff.sh	tests/unit/test-install-readiness.sh tests/unit/test-handoff.
 scripts/profile.sh	tests/unit/test-install-readiness.sh
 hooks/context-reinforcement.sh	tests/unit/test-install-readiness.sh tests/unit/test-explicit-activation.sh
 hooks/post-tool-dispatch.sh	tests/unit/test-install-readiness.sh tests/unit/test-post-tool-dispatch.sh
-hooks/session-start-memory.sh	tests/unit/test-install-readiness.sh tests/unit/test-setup-state.sh
+hooks/session-start-memory.sh	tests/unit/test-install-readiness.sh tests/unit/test-setup-first-success.sh
 bin/octopus	tests/unit/test-install-readiness.sh tests/smoke/test-packaging-integrity.sh
 scripts/helpers/check-providers.sh	tests/unit/test-provider-readiness-contract.sh tests/unit/test-provider-contract-audit.sh tests/unit/test-provider-auth-validity.sh tests/unit/test-provider-availability-parity.sh tests/unit/test-provider-health-probe.sh tests/unit/test-agy-provider.sh
 scripts/helpers/audit-provider-contracts.sh	tests/unit/test-provider-contract-audit.sh
@@ -72,8 +72,8 @@ AGENTS.md	tests/unit/test-cc-host-sync-contracts.sh tests/integration/test-nativ
 CLAUDE.md	tests/unit/test-cc-host-sync-contracts.sh tests/integration/test-native-first-docs.sh
 .claude/skills/*	tests/unit/test-public-reference-integrity.sh tests/integration/test-native-first-docs.sh tests/unit/test-argument-placeholder-safety.sh tests/unit/test-host-shell-bash-blocks.sh
 commands/preflight.md	tests/unit/test-command-frontmatter.sh tests/unit/test-provider-readiness-contract.sh
-commands/setup.md	tests/unit/test-command-frontmatter.sh tests/unit/test-setup-first-success.sh tests/unit/test-setup-suggest-routing.sh tests/unit/test-setup-state.sh
-commands/embrace.md	tests/unit/test-execution-mechanism.sh tests/unit/test-embrace-fail-fast.sh
+commands/setup.md	tests/unit/test-command-frontmatter.sh tests/unit/test-setup-first-success.sh tests/unit/test-setup-suggest-routing.sh
+commands/embrace.md	tests/unit/test-execution-mechanism.sh tests/unit/test-yaml-workflow-runtime.sh
 commands/discover.md	tests/unit/test-probe-single.sh
 .claude/skills/skill-deep-research/SKILL.md	tests/unit/test-research-fanout-static.sh
 .claude/skills/flow-parallel/SKILL.md	tests/unit/test-parallel-result-summary.sh
@@ -94,6 +94,7 @@ CHANGELOG.md	tests/unit/test-readme-release-sync.sh
 .github/PULL_REQUEST_TEMPLATE.md	@ignore
 
 tests/unit/test-*.sh	@self
+tests/unit/test-flow-state-api.sh	tests/unit/test-feature-analysis-runtime.sh tests/unit/test-feature-delivery.sh tests/unit/test-feature-disclosure.sh tests/unit/test-plan-artifact-storage.sh tests/unit/test-develop-checkpoint-failures.sh tests/unit/test-setup-first-success.sh tests/unit/test-tangle-cancellation-cleanup.sh tests/unit/test-tangle-clean-baseline.sh tests/unit/test-tangle-context-review-loop.sh tests/unit/test-tangle-correction-loop-behavior.sh tests/unit/test-tangle-decomposition-adequacy.sh tests/unit/test-tangle-execution-boundary.sh tests/unit/test-tangle-retry-supervision.sh tests/unit/test-tangle-worktree-evidence.sh tests/unit/test-tangle-write-scope-safety.sh tests/unit/test-workflow-result.sh tests/unit/test-yaml-workflow-runtime.sh
 tests/integration/test-*.sh	@self
 tests/smoke/test-*.sh	@self
 tests/test-*.sh	@self
@@ -127,15 +128,15 @@ Makefile	@full
 package.json	tests/smoke/test-packaging-integrity.sh tests/unit/test-readme-release-sync.sh
 RELEASING.md	tests/unit/test-readme-release-sync.sh
 THIRD_PARTY_NOTICES.md	tests/smoke/test-packaging-integrity.sh
-data/evals/*	tests/unit/test-workflow-method-contracts.sh
+data/evals/*	tests/unit/test-workflow-result.sh
 licenses/*	tests/smoke/test-packaging-integrity.sh
 scripts/helpers/openai-compatible-agent.py	tests/unit/test-openai-compatible-agent.sh tests/unit/test-openai-compatible-provider-config.sh tests/unit/test-preset-endpoint-isolation.sh tests/unit/test-custom-provider-config.sh
 scripts/helpers/custom_provider_config.py	tests/unit/test-custom-provider-config.sh
 tests/unit/test-custom-provider-config.py	tests/unit/test-custom-provider-config.sh
 scripts/helpers/preview-routing.py	tests/unit/test-routing-preview.sh
 scripts/helpers/readiness-contract.py	tests/unit/test-provider-readiness-contract.sh
-scripts/helpers/setup-state.py	tests/unit/test-setup-state.sh tests/unit/test-setup-first-success.sh
-scripts/lib/user-config.sh	tests/unit/test-setup-suggest-routing.sh tests/unit/test-setup-state.sh
+scripts/helpers/setup-state.py	tests/unit/test-setup-first-success.sh
+scripts/lib/user-config.sh	tests/unit/test-setup-suggest-routing.sh tests/unit/test-setup-first-success.sh
 shared/process_supervisor.py	tests/unit/test-openai-compatible-agent.sh tests/unit/test-run-contract-v10.sh
 skills/*	tests/unit/test-public-reference-integrity.sh tests/integration/test-native-first-docs.sh tests/unit/test-argument-placeholder-safety.sh tests/unit/test-host-shell-bash-blocks.sh
 config/*	@full
