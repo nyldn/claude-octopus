@@ -12,6 +12,10 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+if [[ "${1:-}" != --fixture-child ]]; then
+    exec python3 -S "$PROJECT_ROOT/tests/fixtures/council_timing/supervise.py" "$BASH" "$SCRIPT_DIR/${0##*/}"
+fi
+
 
 source "$SCRIPT_DIR/../helpers/test-framework.sh"
 
@@ -110,6 +114,16 @@ test_seat_timeout_clamped_to_budget() {
     fi
 }
 
+# The deadline and provenance paths need an already resolved roster.
+# Keep the chair and two independent providers without running model selection.
+_fixed_review_roster() {
+    COUNCIL_ROSTER_JSON='[
+        {"persona":"strategy-analyst","provider":"codex","agent_spec":"codex","seat":"chair"},
+        {"persona":"backend-architect","provider":"claude","agent_spec":"claude","seat":"member"},
+        {"persona":"security-auditor","provider":"agy","agent_spec":"agy","seat":"member"}
+    ]'
+}
+
 # ---- provenance stamp (end-to-end fixture) ---------------------------------
 
 test_summary_carries_provenance() {
@@ -119,8 +133,18 @@ test_summary_carries_provenance() {
     # Pin a known session id so the assertion is deterministic on a headless
     # runner (no Claude Code session is present in CI, where the runtime would
     # otherwise resolve none and stamp session_id:null — the honest value).
-    OCTOPUS_HOST=claude CLAUDE_CODE_SESSION_ID="test-council-session-xyz" OCTOPUS_COUNCIL_FIXTURE=full-success \
-        council_run --goal review --depth standard --output-dir "$tmp" "Review the auth refactor plan" >/dev/null 2>&1 || true
+    mkdir "$tmp/evidence"
+    printf '# Auth refactor plan\n' > "$tmp/evidence/plan.md"
+    (
+        # Keep real advice, digest and artifact writers on a small evidence root.
+        # shellcheck disable=SC2329 # Called by council_run.
+        council_build_roster() { _fixed_review_roster; }
+        OCTOPUS_PROJECT_DIR="$tmp/evidence" \
+            OCTOPUS_HOST=claude CLAUDE_CODE_SESSION_ID="test-council-session-xyz" \
+            OCTOPUS_COUNCIL_FIXTURE=full-success \
+            OCTOPUS_COUNCIL_PROVIDER_FIXTURE='claude:available,codex:available,agy:available' \
+            council_run --goal review --depth standard --benchmark off --output-dir "$tmp" "Review the auth refactor plan"
+    ) >/dev/null 2>&1 || true
     rd="$(find "$tmp" -maxdepth 1 -type d -name '2*' | head -1)"
     if [[ -z "$rd" || ! -f "$rd/summary.json" ]]; then
         test_fail "no summary.json written"
@@ -143,11 +167,28 @@ test_deadline_hit_finalizes_reported_partial() {
     test_case "an exhausted budget stops dispatch and finalizes a reported partial (no hang)"
     local tmp rd status hit skipped
     tmp="$(mktemp -d "$TEST_TMP_DIR/dlhit.XXXXXX")"
-    # cap=1s is already spent by the time the loop runs, so every advice seat is
-    # skipped-for-deadline; the run must still write summary.json and report the
-    # partial rather than dispatch seats or hang.
-    OCTOPUS_COUNCIL_FIXTURE=full-success OCTOPUS_COUNCIL_DEADLINE_SECS=1 \
-        council_run --goal review --depth standard --output-dir "$tmp" "Review the auth refactor plan" >/dev/null 2>&1 || true
+    # Anchor the run at the first clock read and advance past the cap on all
+    # later reads, regardless of how long the machine takes to build the roster.
+    (
+        # shellcheck disable=SC2329 # Called by council_run and its deadline resolver.
+        date() {
+            if [[ "${1:-}" != +%s ]]; then
+                command date "$@"
+            elif [[ -f "$tmp/clock-started" ]]; then
+                printf '1000002\n'
+            else
+                : > "$tmp/clock-started"
+                printf '1000000\n'
+            fi
+        }
+        # shellcheck disable=SC2329 # Called by council_run.
+        council_build_roster() { _fixed_review_roster; }
+        mkdir "$tmp/evidence"
+        OCTOPUS_PROJECT_DIR="$tmp/evidence" \
+            OCTOPUS_COUNCIL_FIXTURE=full-success OCTOPUS_COUNCIL_DEADLINE_SECS=1 \
+            OCTOPUS_COUNCIL_PROVIDER_FIXTURE='claude:available,codex:available,agy:available' \
+            council_run --goal review --depth standard --benchmark off --output-dir "$tmp" "Review the auth refactor plan"
+    ) >/dev/null 2>&1 || true
     rd="$(find "$tmp" -maxdepth 1 -type d -name '2*' | head -1)"
     if [[ -z "$rd" || ! -f "$rd/summary.json" ]]; then
         test_fail "deadline hit produced no summary.json (silent hang)"
@@ -306,11 +347,11 @@ test_later_phases_bound_preparation_and_cancel_children() {
             IFS= read -r elapsed < "$COUNCIL_RUN_DIR/preparation.elapsed"
             python3 -c 'import sys; elapsed=float(sys.argv[1]); assert elapsed < 2.5, f"preparation and cleanup took {elapsed:.3f}s"' "$elapsed" || exit 1
             [[ "$COUNCIL_LAST_DISPATCH_TIMEOUT_PROVENANCE" == internal-watchdog && "$COUNCIL_DEADLINE_HIT" == true ]] || exit 1
-            sleep 3.2
-            [[ ! -e "$COUNCIL_RUN_DIR/child-finished" ]] || exit 1
             [[ -s "$COUNCIL_RUN_DIR/child.pid" && -s "$COUNCIL_RUN_DIR/preparation.pid" ]] || exit 1
             ! kill -0 "$(cat "$COUNCIL_RUN_DIR/child.pid")" 2>/dev/null || exit 1
             ! kill -0 "$(cat "$COUNCIL_RUN_DIR/preparation.pid")" 2>/dev/null || exit 1
+            # With both writers gone, the sentinel cannot appear later.
+            [[ ! -e "$COUNCIL_RUN_DIR/child-finished" ]] || exit 1
             ! grep -rq 'late provider answer' "$COUNCIL_RUN_DIR" || exit 1
             [[ -z "$(find "$COUNCIL_RUN_DIR" -name '*.partial' -o -name '*.done' -o -name '*.done.tmp')" ]] || exit 1
         ); then
@@ -375,6 +416,8 @@ test_synthesis_expiry_publishes_reported_partial() {
     test_case "aggregate expiry during synthesis reports a partial with deadline provenance"
     if (
         pool="$TEST_TMP_DIR/synthesis-partial"
+        # shellcheck disable=SC2329 # Called by council_run.
+        council_build_roster() { _fixed_review_roster; }
         OCTOPUS_COUNCIL_DEADLINE_SECS=5
         OCTOPUS_COUNCIL_DEADLINE_SEAT_FLOOR_SECS=1
         OCTOPUS_COUNCIL_REAP_GRACE_SECS=0
