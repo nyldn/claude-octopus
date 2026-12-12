@@ -4,17 +4,263 @@ set -euo pipefail
 # Keep fixture state, shell options and framework counters local to each group.
 suite_tmp_base="${TEST_TMP_DIR:-${TMPDIR:-/tmp}}"
 mkdir -p -- "$suite_tmp_base" || exit 1
-suite_tmp_base="$(cd -P -- "$suite_tmp_base" && pwd -P)" || exit 1
+suite_tmp_base="$(CDPATH='' cd -P -- "$suite_tmp_base" && pwd -P)" || exit 1
 suite_tmp="$(mktemp -d "$suite_tmp_base/octo-suite.XXXXXX")" || exit 1
+
+_group_signal_tree() {
+    local mode="$1" root="${2:-0}" tag="${3:-}"
+    python3 -I - "$mode" "$root" "$tag" "$$" <<'PY_TREE'
+import ctypes
+import os
+import signal
+import struct
+import subprocess
+import sys
+import time
+
+mode, root_s, tag, self_s = sys.argv[1:5]
+root = int(root_s) if root_s.isdigit() else 0
+self_pid = int(self_s)
+my_pgid = os.getpgrp()
+entry = f"OCTO_C9_GROUP_TAG={tag}".encode() if tag else b""
+_DARWIN_LIBC = None
+_DARWIN_ARGMAX = None
+
+
+def procargs2_env(buf):
+    argc = int.from_bytes(buf[:4], sys.byteorder)
+    rest = buf[4:]
+    end = rest.find(b"\0")
+    if end < 0:
+        return []
+    end += 1
+    pos = end + (-end) % struct.calcsize("P")
+    if rest[end:pos].strip(b"\0"):
+        pos = end
+    fields = rest[pos:].split(b"\0")
+    env = []
+    for field in fields[argc:]:
+        if not field:
+            break
+        env.append(field)
+    return env
+
+
+def darwin_env(pid):
+    global _DARWIN_LIBC, _DARWIN_ARGMAX
+    if _DARWIN_LIBC is None:
+        _DARWIN_LIBC = ctypes.CDLL(None, use_errno=True)
+        size = ctypes.c_size_t(ctypes.sizeof(ctypes.c_int))
+        argmax = ctypes.c_int(0)
+        mib = (ctypes.c_int * 3)(1, 8, 0)
+        if _DARWIN_LIBC.sysctl(mib, 2, ctypes.byref(argmax), ctypes.byref(size), None, 0) != 0:
+            _DARWIN_ARGMAX = 0
+        else:
+            _DARWIN_ARGMAX = argmax.value
+    if not _DARWIN_ARGMAX:
+        return []
+    buf = ctypes.create_string_buffer(_DARWIN_ARGMAX)
+    size = ctypes.c_size_t(_DARWIN_ARGMAX)
+    mib = (ctypes.c_int * 3)(1, 49, pid)
+    if _DARWIN_LIBC.sysctl(mib, 3, buf, ctypes.byref(size), None, 0) != 0:
+        return []
+    return procargs2_env(buf.raw[: size.value])
+
+
+def has_tag(pid):
+    if not entry:
+        return False
+    try:
+        if sys.platform.startswith("linux"):
+            with open(f"/proc/{pid}/environ", "rb") as handle:
+                return entry in handle.read().split(b"\0")
+        return entry in darwin_env(pid)
+    except OSError:
+        return False
+
+
+def scan_procs():
+    procs = {}
+    if sys.platform.startswith("linux"):
+        try:
+            names = os.listdir("/proc")
+        except OSError:
+            return procs
+        for name in names:
+            if not name.isdecimal():
+                continue
+            pid = int(name)
+            try:
+                with open(f"/proc/{pid}/stat", "rb") as handle:
+                    fields = handle.read().rsplit(b")", 1)[1].split()
+                if fields[0] == b"Z":
+                    continue
+                procs[pid] = (int(fields[1]), int(fields[2]))
+            except (OSError, IndexError, ValueError):
+                continue
+        return procs
+    try:
+        out = subprocess.check_output(
+            ["/bin/ps", "-ax", "-o", "pid=", "-o", "ppid=", "-o", "pgid=", "-o", "stat="],
+            text=True,
+            stderr=subprocess.DEVNULL,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return procs
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) < 4 or not (parts[0].isdecimal() and parts[1].isdecimal() and parts[2].isdecimal()):
+            continue
+        if parts[3].startswith("Z"):
+            continue
+        procs[int(parts[0])] = (int(parts[1]), int(parts[2]))
+    return procs
+
+
+def scan_owned():
+    procs = scan_procs()
+    owned = {}
+    if root > 1 and root != self_pid and root in procs:
+        owned[root] = procs[root][1]
+    elif root > 1 and root != self_pid and not procs:
+        try:
+            os.kill(root, 0)
+            owned[root] = os.getpgid(root)
+        except OSError:
+            pass
+    for pid, (ppid, pgid) in procs.items():
+        if pid == self_pid or pid == os.getpid():
+            continue
+        matched = False
+        if root > 1:
+            cur = pid
+            seen = set()
+            while cur > 1 and cur not in seen:
+                if cur == root:
+                    matched = True
+                    break
+                seen.add(cur)
+                info = procs.get(cur)
+                if info is None:
+                    break
+                cur = info[0]
+        if not matched and has_tag(pid):
+            matched = True
+        if matched:
+            owned[pid] = pgid
+    return owned
+
+
+if mode == "term":
+    for pid, pgid in scan_owned().items():
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except (ProcessLookupError, PermissionError):
+            pass
+        if pid == pgid and pid != self_pid and pgid != my_pgid:
+            try:
+                os.killpg(pgid, signal.SIGTERM)
+            except (ProcessLookupError, PermissionError):
+                pass
+    sys.exit(0)
+
+stopped = set()
+groups = set()
+for _ in range(30):
+    found_new = False
+    for pid, pgid in scan_owned().items():
+        if pid not in stopped:
+            found_new = True
+            stopped.add(pid)
+            try:
+                os.kill(pid, signal.SIGSTOP)
+            except (ProcessLookupError, PermissionError):
+                pass
+            if pid == pgid and pid != self_pid and pgid != my_pgid:
+                groups.add(pgid)
+                try:
+                    os.killpg(pgid, signal.SIGSTOP)
+                except (ProcessLookupError, PermissionError):
+                    pass
+    if not found_new:
+        break
+    time.sleep(0.005)
+
+for pgid in groups:
+    try:
+        os.killpg(pgid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+for pid in stopped:
+    try:
+        os.kill(pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+
+deadline = time.monotonic() + 2.0
+while time.monotonic() < deadline:
+    rem = scan_owned()
+    if not rem:
+        break
+    for pid, pgid in rem.items():
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+        if pid == pgid and pid != self_pid and pgid != my_pgid:
+            try:
+                os.killpg(pgid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+    time.sleep(0.01)
+PY_TREE
+}
+
+group_pid=
+group_tag=
+stop_group() {
+    local target="${group_pid:-}" tag="${group_tag:-}" tries=0 stat="" ps_rc=0
+    if [[ -z "$target" && -z "$tag" ]]; then
+        return 0
+    fi
+    if [[ -n "$target" ]]; then
+        kill -TERM "$target" 2>/dev/null || :
+        _group_signal_tree term "$target" "$tag" || :
+        while [[ "$tries" -lt 40 ]]; do
+            ps_rc=0
+            stat="$(ps -o stat= -p "$target" 2>/dev/null | tr -d '[:space:]')" || ps_rc=$?
+            if [[ "$ps_rc" -ne 0 ]]; then
+                if ! kill -0 "$target" 2>/dev/null; then
+                    break
+                fi
+            elif [[ -z "$stat" || "$stat" == Z* ]]; then
+                break
+            fi
+            sleep 0.02
+            tries=$((tries + 1))
+        done
+    fi
+    _group_signal_tree kill "${target:-0}" "$tag" || :
+    if [[ -n "$target" ]]; then
+        kill -KILL "$target" 2>/dev/null || :
+        wait "$target" 2>/dev/null || :
+    fi
+    group_pid=
+    group_tag=
+}
+
 cleanup_suite() {
+    trap '' INT TERM HUP
+    stop_group
     chmod -R u+rwx -- "$suite_tmp" 2>/dev/null || true
     rm -rf -- "$suite_tmp"
 }
 interrupt_suite() {
-    local signal=$1 pid
-    for pid in $(jobs -p); do
-        wait "$pid"
-    done
+    local signal="$1"
+    trap '' INT TERM HUP
+    if [[ -z "${group_pid:-}" ]]; then
+        group_pid="$(jobs -p 2>/dev/null | head -n 1 || true)"
+    fi
     cleanup_suite
     trap - EXIT "$signal"
     kill -s "$signal" "$$"
@@ -37,10 +283,13 @@ prepare_group() {
     export XDG_CACHE_HOME="$HOME/.cache" XDG_DATA_HOME="$HOME/.local/share"
     mkdir -p "$HOME" "$TMPDIR"
 }
-
 group_failures=0
 record_group() {
     local name=$1 status=$2
+    if (( status == 130 )); then
+        cleanup_suite || printf 'warning: cleanup_suite failed\n' >&2
+        exit 130
+    fi
     if (( status != 0 )); then
         printf 'Test group %s failed (status %d)\n' "$name" "$status" >&2
         group_failures=$((group_failures + 1))
@@ -48,8 +297,10 @@ record_group() {
 }
 
 # Command registration
+group_tag="$$.command-registration.${RANDOM}.$(date +%s)"
 set +e
 (
+export OCTO_C9_GROUP_TAG="$group_tag"
 prepare_group command-registration || exit 1
 set +uo pipefail
 # Test command registration and file integrity
@@ -255,14 +506,20 @@ echo ""
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 echo -e "${BLUE}Test Summary${NC}"
 test_summary
-)
+) &
+group_pid=$!
+wait "$group_pid"
 group_status=$?
+group_pid=
+stop_group
 set -e
 record_group command-registration "$group_status"
 
 # Command compatibility redirects
+group_tag="$$.command-compatibility-redirects.${RANDOM}.$(date +%s)"
 set +e
 (
+export OCTO_C9_GROUP_TAG="$group_tag"
 prepare_group command-compatibility-redirects || exit 1
 set +uo pipefail
 # Test deterministic command compatibility redirects and their removal metadata.
@@ -378,14 +635,20 @@ else
 fi
 
 test_summary
-)
+) &
+group_pid=$!
+wait "$group_pid"
 group_status=$?
+group_pid=
+stop_group
 set -e
 record_group command-compatibility-redirects "$group_status"
 
 # Command meta prompt
+group_tag="$$.command-meta-prompt.${RANDOM}.$(date +%s)"
 set +e
 (
+export OCTO_C9_GROUP_TAG="$group_tag"
 prepare_group command-meta-prompt || exit 1
 set +uo pipefail
 # Tests for /octo:meta-prompt command file integrity
@@ -464,14 +727,20 @@ else
     fail "registered in plugin.json" "meta-prompt.md not found in plugin.json"
 fi
 test_summary
-)
+) &
+group_pid=$!
+wait "$group_pid"
 group_status=$?
+group_pid=
+stop_group
 set -e
 record_group command-meta-prompt "$group_status"
 
 # Command workflow efficiency
+group_tag="$$.command-workflow-efficiency.${RANDOM}.$(date +%s)"
 set +e
 (
+export OCTO_C9_GROUP_TAG="$group_tag"
 prepare_group command-workflow-efficiency || exit 1
 set +uo pipefail
 # Inert fixtures for the workflow efficiency changes.
@@ -480,7 +749,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/../helpers/test-framework.sh"
 test_suite "Command and workflow efficiency"
 test_case "completion, retries, metadata, usage, context, and convergence behavior"
-if python3 - "$(cd "$SCRIPT_DIR/../.." && pwd)" <<'PY_EFFICIENCY'
+if python3 -I - "$(cd "$SCRIPT_DIR/../.." && pwd)" <<'PY_EFFICIENCY'
 """Inert behavior regressions for workflow sampling, lookup, and waiting."""
 import json
 import os
@@ -495,10 +764,10 @@ ROOT = Path(sys.argv.pop(1))
 LIB = ROOT / "scripts/lib"
 
 
-def shell(script, cwd=ROOT, timeout=12):
+def shell(script, *args, cwd=ROOT, timeout=12):
     """Run an inert shell fixture with a bounded timeout."""
-    return subprocess.check_output(["bash", "-c", script], cwd=cwd,
-                                   stderr=subprocess.PIPE, timeout=timeout).decode()
+    return subprocess.check_output(["bash", "-c", script, "bash", *(str(arg) for arg in args)],
+                                   cwd=cwd, stderr=subprocess.PIPE, timeout=timeout).decode()
 
 
 class EfficiencyTests(unittest.TestCase):
@@ -506,8 +775,8 @@ class EfficiencyTests(unittest.TestCase):
         """Notice fast worker completion without waiting for the progress cadence."""
         for rc in (0, 9):
             with tempfile.TemporaryDirectory() as tmp:
-                script = f'''source "{LIB}/workflows.sh"
-RESULTS_DIR="{tmp}"
+                script = f'''source "$1/workflows.sh"
+RESULTS_DIR="$2"
 log() {{ :; }}
 tangle_normal_findings_summary() {{ echo finding; }}
 tangle_correction_strategy_prompt() {{ :; }}
@@ -523,7 +792,7 @@ tangle_apply_review_corrections task context findings 1 inert || :
 printf '%s\n' "$((SECONDS-start))" "$TANGLE_CORRECTION_STATUS"
 cat "$TANGLE_CORRECTION_FILE"
 '''
-                out = shell(script)
+                out = shell(script, LIB, tmp)
                 self.assertLess(int(out.splitlines()[0]), 4)
                 self.assertIn("completed" if rc == 0 else "failed-no-progress", out)
                 self.assertIn("partial", out)
@@ -545,22 +814,23 @@ cat "$TANGLE_CORRECTION_FILE"
         for diagnostic, expected in cases:
             with tempfile.TemporaryDirectory() as tmp:
                 Path(tmp, "diagnostic").write_text(diagnostic)
-                script = f'''source "{LIB}/provider-failure.sh"
+                script = f'''source "$1/provider-failure.sh"
+FIXTURE_TMP="$2"
 run() {{
 local agent_type=codex seat_timeout=100 max_auth_retries=2 auth_attempt=0 exit_code=0
-local temp_input="{tmp}/in" raw_output="{tmp}/out" temp_output="{tmp}/copy" temp_errors="{tmp}/err"
+local temp_input="$FIXTURE_TMP/in" raw_output="$FIXTURE_TMP/out" temp_output="$FIXTURE_TMP/copy" temp_errors="$FIXTURE_TMP/err"
 local enhanced_prompt=x
 local cmd_array=(inert)
 local calls=0
 log() {{ :; }}
 sleep() {{ :; }}
-octopus_capture_provider_output() {{ calls=$((calls+1)); cp "{tmp}/diagnostic" "$temp_errors"; : > "$raw_output"; return 1; }}
+octopus_capture_provider_output() {{ calls=$((calls+1)); cp "$FIXTURE_TMP/diagnostic" "$temp_errors"; : > "$raw_output"; return 1; }}
 {loop}
 echo "$calls"
 }}
 run
 '''
-                self.assertEqual(int(shell(script).strip()), expected, diagnostic)
+                self.assertEqual(int(shell(script, LIB, tmp).strip()), expected, diagnostic)
 
     def test_workflows_can_be_sourced_by_basename(self):
         """Resolve workflow imports independently of the source path spelling."""
@@ -573,26 +843,26 @@ run
                                 ('ERROR: ECONNRESET', 'retryable'),
                                 ('ERROR: sandbox permission denied', 'other'),
                                 ('RATE_LIMIT', 'terminal')]:
-            script = f'''set -o pipefail
-source "{LIB}/provider-failure.sh"
+            script = '''set -o pipefail
+source "$1/provider-failure.sh"
 OCTOPUS_QUOTA_PATTERN=RATE_LIMIT
-diagnostic="{first}"
+diagnostic="$2"
 for ((i=0; i<20000; i++)); do diagnostic+=$'\\ncontext line'; done
 octopus_provider_failure_classify codex "$diagnostic"
 '''
-            self.assertEqual(shell(script).strip(), expected)
+            self.assertEqual(shell(script, LIB, first).strip(), expected)
 
     def test_stat_fallback_remains_size_sensitive(self):
         """Retain size sensitivity when both stat variants fail."""
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp, 'artifact'); path.write_text('first')
-            script = f'''source "{LIB}/heartbeat.sh"
-stat() {{ return 1; }}
-_octo_capture_file_signature "{path}"
-printf 'longer content' > "{path}"
-_octo_capture_file_signature "{path}"
+            script = '''source "$1/heartbeat.sh"
+stat() { return 1; }
+_octo_capture_file_signature "$2"
+printf 'longer content' > "$2"
+_octo_capture_file_signature "$2"
 '''
-            self.assertEqual([line.strip() for line in shell(script).splitlines()], ['5:unknown', '14:unknown'])
+            self.assertEqual([line.strip() for line in shell(script, LIB, path).splitlines()], ['5:unknown', '14:unknown'])
 
     def test_metadata_framing_and_freshness(self):
         """Preserve path framing and observe renames without reading file contents."""
@@ -643,7 +913,7 @@ sys.stdin = m.Mock(buffer=io.BytesIO(b"space name\\0"))
 with m.patch("os.path.exists", return_value=True), m.patch("os.lstat", side_effect=PermissionError):
  runpy.run_path({str(LIB / "worktree-metadata.py")!r}, run_name="__main__")
 '''
-            self.assertIn(b"0:unknown", subprocess.check_output(["python3", "-c", code]))
+            self.assertIn(b"0:unknown", subprocess.check_output(["python3", "-I", "-c", code]))
 
     def test_worktree_digest_matches_original_framing(self):
         """Match the original digest for staged, changed and unusual paths."""
@@ -651,11 +921,11 @@ with m.patch("os.path.exists", return_value=True), m.patch("os.lstat", side_effe
             repo = Path(tmp, "repo")
             repo.mkdir()
             subprocess.run(["git", "init", "-q", str(repo)], check=True)
-            shell(f'''set -o pipefail
-source "{LIB}/heartbeat.sh"
-python3() {{ echo unexpected-python >&2; return 97; }}
-_octo_capture_worktree_fingerprint "{repo}"
-''')
+            shell('''set -o pipefail
+source "$1/heartbeat.sh"
+python3() { echo unexpected-python >&2; return 97; }
+_octo_capture_worktree_fingerprint "$2"
+''', LIB, repo)
             for name in ("changed", "deleted", "renamed", "space 雪", "line\nname"):
                 (repo / name).write_text("before")
             subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
@@ -669,12 +939,12 @@ _octo_capture_worktree_fingerprint "{repo}"
             (repo / "broken").symlink_to("missing")
             baseline = Path(tmp, "old.sh")
             baseline.write_bytes((ROOT / "tests/fixtures/command-workflow-efficiency/metadata-reference.sh").read_bytes())
-            before = shell(f'source "{baseline}"; _octo_capture_worktree_fingerprint "{repo}"')
-            after = shell(f'source "{LIB}/heartbeat.sh"; _octo_capture_worktree_fingerprint "{repo}"')
+            before = shell('source "$1"; _octo_capture_worktree_fingerprint "$2"', baseline, repo)
+            after = shell('source "$1/heartbeat.sh"; _octo_capture_worktree_fingerprint "$2"', LIB, repo)
             self.assertEqual(before, after)
             # Runtime-only writes must not change the digest.
             (repo / ".octo/runtime").write_text("runtime changed")
-            self.assertEqual(after, shell(f'source "{LIB}/heartbeat.sh"; _octo_capture_worktree_fingerprint "{repo}"'))
+            self.assertEqual(after, shell('source "$1/heartbeat.sh"; _octo_capture_worktree_fingerprint "$2"', LIB, repo))
 
     def test_fractional_pre_epoch_metadata_matches_stat_and_shell_fallback(self):
         """Keep batch, original and no-Python digests equal across the epoch."""
@@ -694,17 +964,17 @@ _octo_capture_worktree_fingerprint "{repo}"
                        0, 500_000_000, 1_500_000_001):
                 with self.subTest(mtime_ns=ns):
                     os.utime(artifact, ns=(ns, ns))
-                    script = f'''source "{reference}"
-_octo_capture_worktree_fingerprint "{repo}"
-source "{LIB}/heartbeat.sh"
-_octo_capture_worktree_fingerprint "{repo}"
-command() {{
+                    script = '''source "$1"
+_octo_capture_worktree_fingerprint "$3"
+source "$2/heartbeat.sh"
+_octo_capture_worktree_fingerprint "$3"
+command() {
     [[ "$*" != "-v python3" ]] || return 1
     builtin command "$@"
-}}
-_octo_capture_worktree_fingerprint "{repo}"
+}
+_octo_capture_worktree_fingerprint "$3"
 '''
-                    original, batch, fallback = shell(script).splitlines()
+                    original, batch, fallback = shell(script, reference, LIB, repo).splitlines()
                     self.assertEqual(batch, original)
                     self.assertEqual(fallback, original)
 
@@ -723,7 +993,7 @@ with m.patch("subprocess.run", side_effect=AssertionError("unexpected stat subpr
  runpy.run_path({str(LIB / "worktree-metadata.py")!r}, run_name="__main__")
 '''
                     expected = f"path=artifact;4:{artifact.lstat().st_mtime_ns // 1_000_000_000}\n"
-                    self.assertEqual(subprocess.check_output(["python3", "-c", code]).decode(), expected)
+                    self.assertEqual(subprocess.check_output(["python3", "-I", "-c", code]).decode(), expected)
 
     def test_context_snapshot_is_per_call(self):
         """Reuse one tracked-file snapshot without hiding later index changes."""
@@ -734,20 +1004,20 @@ with m.patch("subprocess.run", side_effect=AssertionError("unexpected stat subpr
                 p.parent.mkdir()
                 p.write_text("fixture")
             subprocess.run(["git", "-C", tmp, "add", "."], check=True)
-            out = shell(f'''source "{LIB}/workflows.sh"
-PROJECT_ROOT="{tmp}"
-git() {{ echo "$*" >> "{tmp}/git-calls"; command git "$@"; }}
+            out = shell('''source "$1/workflows.sh"
+PROJECT_ROOT="$2"
+git() { echo "$*" >> "$PROJECT_ROOT/git-calls"; command git "$@"; }
 tangle_build_repo_context_block "wrong/target.sh wrong/another.py"
-''')
+''', LIB, tmp)
             self.assertIn("0/target.sh\n1/target.sh\n2/target.sh\n3/target.sh", out)
             calls = Path(tmp, "git-calls").read_text().splitlines()
             self.assertEqual(sum(line.endswith(" ls-files") for line in calls), 1)
             p = Path(tmp, "another.py")
             p.write_text("fixture")
             subprocess.run(["git", "-C", tmp, "add", "another.py"], check=True)
-            out = shell(f'''source "{LIB}/workflows.sh"; PROJECT_ROOT="{tmp}"
+            out = shell('''source "$1/workflows.sh"; PROJECT_ROOT="$2"
 tangle_resolve_repo_context_files "wrong/another.py"
-''')
+''', LIB, tmp)
             self.assertEqual(out.strip(), "another.py")
 
     def test_usage_stream_matches_baseline(self):
@@ -767,7 +1037,7 @@ tangle_resolve_repo_context_files "wrong/another.py"
                 for view in ("usage", "costs"):
                     args = ["--format", fmt, "--view", view, "--usage-dir", str(root / "usage"), "--results-dir", str(root / "results")]
                     old = (ROOT / "tests/fixtures/command-workflow-efficiency" / f"{view}.{fmt}").read_bytes()
-                    new = subprocess.check_output(["bash", str(ROOT / "scripts/helpers/usage-report.sh"), *args], env=env)
+                    new = subprocess.check_output(["bash", str(ROOT / "scripts/helpers/usage-report.sh"), *args], cwd=ROOT, env=env)
                     self.assertEqual(old, new)
 
     def test_usage_append_and_rotation_keep_open_file_semantics(self):
@@ -804,7 +1074,7 @@ builtins.open = hooked_open
             env = dict(os.environ, _OCTOPUS_USAGE_DIR=str(usage),
                 _OCTOPUS_RESULTS_DIR=str(root / "results"), _OCTOPUS_FORMAT="json",
                 _OCTOPUS_VIEW="usage", _OCTOPUS_MODEL_PRICING_FILE=str(ROOT / "config/model-pricing.tsv"))
-            output = subprocess.check_output(["python3", "-c", hook + body], env=env)
+            output = subprocess.check_output(["python3", "-I", "-c", hook + body], cwd=ROOT, env=env)
         totals = json.loads(output)["totals"]
         self.assertEqual(totals["queries"], 2)
         self.assertEqual(totals["tokens_in"], 3)
@@ -837,15 +1107,15 @@ run
             a, b = Path(tmp, "a space.md"), Path(tmp, "b\n雪.md")
             a.write_text("# Same\n")
             b.write_text("# Same\n")
-            out = shell(f'''source "{LIB}/similarity.sh"
+            out = shell('''source "$1/similarity.sh"
 OCTOPUS_CONVERGENCE_ENABLED=true
-check_convergence "{a}" "{b}" || exit 1
-jaccard_similarity() {{ echo recomputed >&2; return 99; }}
-check_convergence "{a}" "{b}" || exit 2
-printf '# Different\n' > "{b}"
-check_convergence "{a}" "{b}" && exit 3
+check_convergence "$2" "$3" || exit 1
+jaccard_similarity() { echo recomputed >&2; return 99; }
+check_convergence "$2" "$3" || exit 2
+printf '# Different\n' > "$3"
+check_convergence "$2" "$3" && exit 3
 printf ok
-''')
+''', LIB, a, b)
             self.assertEqual(out, "ok")
 
 
@@ -858,8 +1128,12 @@ else
     test_fail "workflow efficiency regressions failed"
 fi
 test_summary
-)
+) &
+group_pid=$!
+wait "$group_pid"
 group_status=$?
+group_pid=
+stop_group
 set -e
 record_group command-workflow-efficiency "$group_status"
 
