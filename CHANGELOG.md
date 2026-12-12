@@ -44,6 +44,10 @@ These fixes address part of [#1304](https://github.com/nyldn/claude-octopus/issu
 - Run feature workflow tests in parallel with isolated fixtures and managed
   process cleanup.
   ([#1632](https://github.com/nyldn/claude-octopus/pull/1632))
+- Consolidate agent UX and utility test suites.
+  ([#1635](https://github.com/nyldn/claude-octopus/pull/1635))
+- Run Vibe keyring tests in parallel with managed process cleanup.
+  ([#1634](https://github.com/nyldn/claude-octopus/pull/1634))
 
 ## [11.33.5] - 2026-12-11
 
