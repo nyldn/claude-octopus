@@ -58,11 +58,10 @@ else
     test_fail "run-all-tests.sh changed its discovery depth; update reachable_files() to match"
 fi
 
-# Known debt, recorded rather than ignored. #741 tracks relocating these 34
-# files; triaging them is a separate job because some are likely stale (e.g.
-# test-model-config-v849.sh names a long-past version). Baselining means this
-# suite fails on any NEW unreachable file from today, without blocking on that
-# triage — and without landing red, which would make it worthless.
+# Known debt, recorded rather than ignored. #741 tracked relocating 34 legacy
+# root files; the last nine were consolidated into tests/unit suites, so the
+# baseline is now empty. Baselining means this suite fails on any NEW
+# unreachable file, without landing red while debt is being paid down.
 #
 # Shrinking the baseline as #741 progresses is the intended direction. The
 # no-growth assertion below is what stops the debt increasing meanwhile.
