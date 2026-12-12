@@ -545,7 +545,7 @@ marker=Path(workspace)/".octo/agents"/(task_id+".done")
 marker.write_text("1" if failed else "0")
 '''
 
-REAL_RUNTIME = MARKER_POLL + r'''
+REAL_RUNTIME = r'''
 source "$PLUGIN/scripts/lib/testing.sh"
 source "$PLUGIN/scripts/lib/workflows.sh"
 source "$PLUGIN/scripts/lib/parallel.sh"
@@ -1268,7 +1268,7 @@ printf 'inactive-safe\\n'
         provider.write_text(REAL_PROVIDER)
         environment = {key: value for key, value in os.environ.items() if not key.startswith(("FEATURE_", "GIT_", "OCTOPUS_", "CLAUDE_", "CODEX_", "AGY_", "GEMINI_", "ANTHROPIC_", "OPENAI_")) and not key.endswith(("_API_KEY", "_TOKEN"))}
         environment.update(PLUGIN=str(PLUGIN), HOME=str(home), FIXTURE_RUNTIME=str(runtime), OCTOPUS_PROJECT_DIR=str(self.root), PROVIDER=str(provider), RUN_ID="actual-launcher-fixture", **changes)
-        result = self.process(["/bin/bash"], stdin_data=REAL_RUNTIME.encode(), env=environment,
+        result = subprocess.run(["/bin/bash"], input=REAL_RUNTIME.encode(), env=environment,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=35)
         return result, runtime
 
@@ -1282,6 +1282,8 @@ printf 'inactive-safe\\n'
         results_dir = runtime / "results"
         if results_dir.exists():
             parts.append("results: " + ", ".join(sorted(p.name for p in results_dir.iterdir())))
+            for ready_path in sorted(results_dir.glob(".spawn-ready.*")):
+                parts.append(f"{ready_path.name}: {ready_path.read_text(errors='replace')!r}")
         return "\n".join(parts)
 
     def test_real_launcher_and_parent_validator_accept_matching_stable_parallel_ids(self):
