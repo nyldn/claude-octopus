@@ -1,5 +1,28 @@
 #!/usr/bin/env bash
 set -euo pipefail
+
+# Consolidated runtime suite: parallel aggregation, summary, dry-run and routing handoff contracts.
+# Each group below is a former standalone suite with its cases unchanged. The
+# wrapper reruns this file once per group (--octo-group NAME) in a fresh Bash
+# whose SIGINT and SIGQUIT are reset to SIG_DFL, so signal, timeout and
+# cancellation contracts see the dispositions of a directly launched suite.
+#
+# Groups, each formerly tests/unit/test-<group>.sh:
+#   parallel-aggregation-scope
+#   parallel-result-summary
+#   parallel-dry-run
+#   fan-out-dry-run
+#   auto-route-parallel-handoff
+
+octo_groups=(parallel-aggregation-scope parallel-result-summary parallel-dry-run fan-out-dry-run auto-route-parallel-handoff)
+
+if [[ "${1:-}" == --octo-group && $# -eq 2 ]]; then
+octo_group="$2"
+set --
+set +euo pipefail
+case "$octo_group" in
+parallel-aggregation-scope)
+set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 source "$SCRIPT_DIR/../helpers/test-framework.sh"
@@ -616,7 +639,438 @@ if [[ -f "$TEST_TMP_DIR/spawn-attempts" && "$(wc -l < "$TEST_TMP_DIR/spawn-attem
 else test_fail "failed admission left its seat running or cancelled an unrelated seat"; fi
 
 test_case "fallback and Python claim publication cannot admit two owners"
-if python3 "$PROJECT_ROOT/tests/unit/test-output-claim-races.py"; then test_pass
+if OCTO_PROJECT_ROOT="$PROJECT_ROOT" python3 -I - <<'OCTO_INLINE_PY'
+#!/usr/bin/env python3
+"""Exercise both claim publication interleavings with the actual executor."""
+import contextlib
+import importlib.util
+import io
+import json
+import os
+from pathlib import Path
+import signal
+import subprocess
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(os.environ["OCTO_PROJECT_ROOT"]).resolve()
+SPEC = importlib.util.spec_from_file_location("claims", ROOT / "scripts/helpers/output-claim.py")
+claims = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(claims)
+
+RUNNER = r'''
+set -euo pipefail
+source "$PROJECT_ROOT/scripts/lib/agent-spec.sh"
+source "$PROJECT_ROOT/scripts/lib/error-tracking.sh"
+source "$PROJECT_ROOT/scripts/lib/parallel.sh"
+log() { :; }
+aggregate_results() { :; }
+mkdir() {
+    command mkdir "$@" || return
+    if [[ "$PAUSE_FALLBACK" == 1 && "${!#}" == "$RESULTS_DIR/.codex-race.claim" ]]; then
+        : > "$READY"
+        while [[ ! -e "$RESUME" ]]; do sleep 0.01; done
+    fi
+}
+spawn_agent_capture_pid() {
+    printf 'active fallback answer\n' > "$RESULTS_DIR/codex-race.md"
+    : > "$DISPATCHED"
+    : > "$READY"
+    sleep 30 >/dev/null 2>&1 &
+    printf '%s\n' "$!"
+}
+AVAILABLE_AGENTS=codex MAX_PARALLEL=1 SUPPORTS_DISABLE_CRON_ENV=false DRY_RUN=false
+TIMEOUT=1 GREEN='' NC=''
+exec 7>"$WORKSPACE_DIR/caller-fd"
+parallel_execute "$TASKS"
+'''
+
+
+class StaleClaimRetirement(unittest.TestCase):
+    """Retiring an exited owner's claim must preserve future retry admission."""
+
+    def stale_claim(self, root):
+        """Publish a claim whose owner has exited after dispatching spawn-old."""
+        claim, output = root / ".answer.claim", root / "answer.md"
+        old_owner = root / ".parallel-owner.old"
+        old_owner.touch()
+        self.assertEqual(claims.acquire(str(claim), str(old_owner), "spawn-old", str(output)),
+                         claims.ACQUIRED)
+        return claim, output
+
+    def reclaim_by_retry(self, root, claim, output):
+        """Reclaim with the real helper and return the exited seats it reports."""
+        retry_owner = root / ".parallel-owner.retry"
+        retry_owner.touch()
+        retry = subprocess.run(["python3", str(ROOT / "scripts/helpers/output-claim.py"), "acquire",
+                                str(claim), str(retry_owner), "spawn-retry", str(output)],
+                               capture_output=True, text=True, timeout=5)
+        self.assertEqual(retry.returncode, claims.RECLAIMED, retry.stderr)
+        return retry.stdout
+
+    def test_killed_reclamation_preserves_stale_seat_provenance(self):
+        """A crash at any reclamation step still lets the next owner cancel spawn-old."""
+        code = r'''
+import importlib.util, os, signal, sys
+spec = importlib.util.spec_from_file_location("claims", sys.argv[1])
+claims = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(claims)
+operation, timing = sys.argv[5], sys.argv[6]
+original = getattr(os, operation)
+def interrupt(*args, **kwargs):
+    if timing == "before":
+        os.kill(os.getpid(), signal.SIGKILL)
+    result = original(*args, **kwargs)
+    os.kill(os.getpid(), signal.SIGKILL)
+    return result
+setattr(claims.os, operation, interrupt)
+claims.acquire(sys.argv[2], sys.argv[3], "spawn-new", sys.argv[4])
+'''
+        for operation in ("rename", "rmdir"):
+            for timing in ("before", "after"):
+                with self.subTest(operation=operation, timing=timing), \
+                        tempfile.TemporaryDirectory(prefix="claim-retirement-") as directory:
+                    root = Path(directory)
+                    claim, output = self.stale_claim(root)
+                    new_owner = root / ".parallel-owner.new"
+                    new_owner.touch()
+                    interrupted = subprocess.run(["python3", "-c", code, str(ROOT / "scripts/helpers/output-claim.py"),
+                                                  str(claim), str(new_owner), str(output), operation, timing],
+                                                 timeout=5)
+                    self.assertEqual(interrupted.returncode, -signal.SIGKILL)
+                    self.assertIn("spawn-old", self.reclaim_by_retry(root, claim, output))
+
+    def test_failed_publication_preserves_owner_and_retry(self):
+        """A failed publication rename leaves the old record available for retry."""
+        with tempfile.TemporaryDirectory(prefix="claim-removal-") as directory:
+            root = Path(directory)
+            claim, output = self.stale_claim(root)
+            old_record = (claim / "owner").read_text()
+            new_owner = root / ".parallel-owner.new"
+            new_owner.touch()
+            with patch.object(claims.os, "rename", side_effect=OSError("injected publication failure")) as publish:
+                self.assertEqual(claims.acquire(str(claim), str(new_owner), "spawn-new", str(output)),
+                                 claims.OWNED)
+                publish.assert_called_once()
+                self.assertEqual((claim / "owner").read_text(), old_record)
+            self.assertIn("spawn-old", self.reclaim_by_retry(root, claim, output))
+
+    def test_cleanup_error_after_publication_keeps_reclaimed_claim(self):
+        """Failing to remove reclamation scratch state does not unpublish the claim."""
+        with tempfile.TemporaryDirectory(prefix="claim-cleanup-") as directory:
+            root = Path(directory)
+            claim, output = self.stale_claim(root)
+            new_owner = root / ".parallel-owner.new"
+            new_owner.touch()
+            reported = io.StringIO()
+            with patch.object(claims.os, "rmdir", side_effect=OSError("injected cleanup failure")), \
+                    contextlib.redirect_stdout(reported):
+                self.assertEqual(claims.acquire(str(claim), str(new_owner), "spawn-new", str(output)),
+                                 claims.RECLAIMED)
+            self.assertIn("spawn-old", reported.getvalue())
+            self.assertEqual((claim / "owner").read_text().splitlines()[0], str(new_owner))
+            self.assertIn("spawn-old", self.reclaim_by_retry(root, claim, output))
+
+
+class ClaimRaces(unittest.TestCase):
+    """Interleave Python publication with the actual executor's shell fallback."""
+
+    def exercise(self, pause_fallback):
+        """Pause before or after fallback publication and verify the sole owner."""
+        with tempfile.TemporaryDirectory(prefix="claim-race-") as directory:
+            root = Path(directory)
+            workspace, results = root / "workspace", root / "results"
+            workspace.mkdir()
+            results.mkdir()
+            claim = results / ".codex-race.claim"
+            owner = results / ".parallel-owner.publisher"
+            owner.touch()
+            output = results / "codex-race.md"
+            output.write_text("saved answer\n")
+            tasks = root / "tasks.json"
+            tasks.write_text(json.dumps({"tasks": [{"id": "race", "agent": "codex", "prompt": "inert"}]}))
+            ready, resume, dispatched = (root / name for name in ("ready", "resume", "dispatched"))
+            env = dict(os.environ, PROJECT_ROOT=str(ROOT), WORKSPACE_DIR=str(workspace),
+                       RESULTS_DIR=str(results), TASKS=str(tasks), READY=str(ready),
+                       RESUME=str(resume), DISPATCHED=str(dispatched),
+                       OCTOPUS_RUN_ID="claim-race", OCTOPUS_SKIP_PROVIDER_PROBES="true",
+                       PAUSE_FALLBACK="1" if pause_fallback else "0")
+            process = None
+            rename = os.rename
+
+            def publish_after_fallback(*args):
+                """Publish Python's record at the controlled fallback boundary."""
+                nonlocal process
+                process = subprocess.Popen(["bash", "-c", RUNNER], env=env,
+                                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                           start_new_session=True)
+                deadline = time.monotonic() + 5
+                while not ready.exists():
+                    self.assertIsNone(process.poll(), "fallback exited before the controlled interleaving")
+                    self.assertLess(time.monotonic(), deadline, "fallback did not reach publication boundary")
+                    time.sleep(0.01)
+                rename(*args)
+                resume.touch()
+
+            try:
+                with patch.object(claims.os, "rename", publish_after_fallback):
+                    if pause_fallback:
+                        self.assertEqual(claims.acquire(str(claim), str(owner)), claims.ACQUIRED)
+                    else:
+                        with self.assertRaises(OSError):
+                            claims.acquire(str(claim), str(owner))
+                if pause_fallback:
+                    self.assertIsNotNone(process)
+                    deadline = time.monotonic() + 5
+                    while process.poll() is None and not dispatched.exists():
+                        self.assertLess(time.monotonic(), deadline, "fallback did not finish admission")
+                        time.sleep(0.01)
+                    self.assertFalse(dispatched.exists(), "fallback dispatched into the Python owner's output")
+                    self.assertEqual(output.read_text(), "saved answer\n")
+                    self.assertEqual((claim / "owner").read_text().strip(), str(owner))
+                else:
+                    self.assertTrue(dispatched.exists())
+                    self.assertEqual(output.read_text(), "active fallback answer\n")
+                    self.assertEqual((claim / "owner").read_text().strip(), "fallback")
+            finally:
+                if process is not None:
+                    try:
+                        os.killpg(process.pid, signal.SIGTERM)
+                    except ProcessLookupError:
+                        process.wait(timeout=5)
+                    try:
+                        process.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        os.killpg(process.pid, signal.SIGKILL)
+                        process.wait(timeout=5)
+
+    def test_live_fallback_prevents_python_publication(self):
+        """A dispatched shell worker retains its output and nonempty claim."""
+        self.exercise(False)
+
+    def test_python_publication_prevents_late_fallback_admission(self):
+        """A late fallback cannot dispatch after Python publishes its record."""
+        self.exercise(True)
+
+
+class ControllerClaimRetirement(unittest.TestCase):
+    """Keep both controller cleanup paths recoverable across interruptions."""
+
+    def exercise(self, unregistered, failure):
+        """Interrupt the real cleanup path, then reclaim without a running seat."""
+        with tempfile.TemporaryDirectory(prefix="controller-retirement-") as directory:
+            root = Path(directory)
+            workspace, results = root / "workspace", root / "results"
+            workspace.mkdir()
+            results.mkdir()
+            tasks = root / "tasks.json"
+            tasks.write_text(json.dumps({"tasks": [{"id": "race", "agent": "codex", "prompt": "inert"}]}))
+            wrapper = root / "python-wrapper"
+            wrapper.write_text(r'''#!/usr/bin/env python3
+import os, runpy, signal, sys
+from pathlib import Path
+controller = int(os.environ["CONTROLLER_PID"])
+operation = sys.argv[2]
+original_rename, original_unlink = os.rename, os.unlink
+def rename(source, destination, *args, **kwargs):
+    if operation == "release" and os.environ["FAILURE"] == "rename":
+        Path(os.environ["INJECTED"]).touch()
+        raise OSError("injected retirement failure")
+    result = original_rename(source, destination, *args, **kwargs)
+    if operation == "acquire" and os.environ["UNREGISTERED"] == "1" and str(source).split("/")[-1].startswith(".output-claim."):
+        os.kill(controller, signal.SIGTERM)
+    return result
+def unlink(path, *args, **kwargs):
+    result = original_unlink(path, *args, **kwargs)
+    if operation == "release" and os.path.basename(path) == "owner" and os.environ["FAILURE"] == "kill":
+        Path(os.environ["INJECTED"]).touch()
+        os.kill(controller, signal.SIGKILL)
+    return result
+os.rename, os.unlink = rename, unlink
+sys.argv = sys.argv[1:]
+try:
+    runpy.run_path(sys.argv[0], run_name="__main__")
+finally:
+    if operation == "release":
+        Path(os.environ["HELPER_FINISHED"]).touch()
+''')
+            wrapper.chmod(0o755)
+            runner = r'''
+set -euo pipefail
+source "$PROJECT_ROOT/scripts/lib/agent-spec.sh"
+source "$PROJECT_ROOT/scripts/lib/error-tracking.sh"
+source "$PROJECT_ROOT/scripts/lib/parallel.sh"
+# The runner is a top-level bash -c shell; $$ remains available on Bash 3.2.
+unset BASHPID
+export CONTROLLER_PID=$$
+octopus_pid_python_resolve() { printf '%s\n' "$PYTHON_WRAPPER"; }
+log() { :; }
+aggregate_results() { :; }
+spawn_agent_capture_pid() { return 1; }
+rm() {
+    command rm "$@" || return
+    if [[ "$*" == *'.codex-race.claim/owner'* ]]; then
+        touch "$INJECTED"
+        [[ "$FAILURE" != kill ]] || kill -KILL "$CONTROLLER_PID"
+    fi
+}
+rmdir() {
+    if [[ "$FAILURE" == rename && "$*" == *'.codex-race.claim'* ]]; then return 1; fi
+    command rmdir "$@"
+}
+AVAILABLE_AGENTS=codex MAX_PARALLEL=1 SUPPORTS_DISABLE_CRON_ENV=false DRY_RUN=false
+TIMEOUT=1 GREEN='' NC=''
+parallel_execute "$TASKS"
+'''
+            injected, finished = root / "injected", root / "finished"
+            env = dict(os.environ, PROJECT_ROOT=str(ROOT), WORKSPACE_DIR=str(workspace),
+                       RESULTS_DIR=str(results), TASKS=str(tasks), PYTHON_WRAPPER=str(wrapper),
+                       INJECTED=str(injected), HELPER_FINISHED=str(finished), FAILURE=failure,
+                       UNREGISTERED="1" if unregistered else "0", OCTOPUS_RUN_ID="retirement")
+            process = subprocess.run(["bash", "-c", runner], env=env,
+                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=10)
+            self.assertTrue(injected.exists(), process.stderr.decode())
+            if failure == "kill":
+                self.assertEqual(process.returncode, -signal.SIGKILL, process.stderr.decode())
+            claim = results / ".codex-race.claim"
+            if failure == "rename":
+                self.assertTrue((claim / "owner").is_file(), "failed retirement destroyed the owner record")
+                self.assertTrue(Path((claim / "owner").read_text().splitlines()[0]).is_file(), "failed release unlinked the owner lock")
+            else:
+                deadline = time.monotonic() + 5
+                while not finished.exists() and time.monotonic() < deadline:
+                    time.sleep(0.01)
+            new_owner = results / ".parallel-owner.retry"
+            new_owner.touch()
+            self.assertIn(claims.acquire(str(claim), str(new_owner)), (claims.ACQUIRED, claims.RECLAIMED))
+
+    def test_registered_cleanup_survives_kill(self):
+        """A killed release cannot leave an ownerless registered public claim."""
+        self.exercise(False, "kill")
+
+    def test_unregistered_cleanup_survives_kill(self):
+        """Signal reconciliation must retire an unregistered claim atomically."""
+        self.exercise(True, "kill")
+
+    def test_registered_cleanup_preserves_failed_retirement(self):
+        """A failed registered release retains its owner record and lock."""
+        self.exercise(False, "rename")
+
+    def test_unregistered_cleanup_preserves_failed_retirement(self):
+        """A failed unregistered release retains enough state for reclamation."""
+        self.exercise(True, "rename")
+
+    def test_symlinked_parent_with_dotdot_resolves_physically(self):
+        """A link followed by .. addresses the directory the shell writes to."""
+        with tempfile.TemporaryDirectory(prefix="claim-physical-") as directory:
+            root = Path(directory)
+            (root / "physical" / "nested").mkdir(parents=True)
+            results = root / "physical" / "results"
+            results.mkdir()
+            (root / "link").symlink_to(root / "physical" / "nested")
+            owner = results / ".parallel-owner.physical"
+            owner.touch()
+            claim = f"{root}/link/../results/.answer.claim"
+            self.assertEqual(claims.acquire(claim, str(owner)), claims.ACQUIRED)
+            self.assertTrue((results / ".answer.claim" / "owner").is_file())
+            self.assertEqual(claims.release(claim, str(owner)), claims.ACQUIRED)
+            self.assertFalse((results / ".answer.claim").exists())
+
+    def test_release_cannot_retire_another_owner(self):
+        """An old controller must not delete a replacement owner's claim."""
+        with tempfile.TemporaryDirectory(prefix="claim-owner-check-") as directory:
+            root = Path(directory)
+            claim = root / ".answer.claim"
+            owner = root / ".parallel-owner.current"
+            previous = root / ".parallel-owner.previous"
+            owner.touch()
+            previous.touch()
+            self.assertEqual(claims.acquire(str(claim), str(owner)), claims.ACQUIRED)
+            self.assertEqual(claims.release(str(claim), str(previous)), claims.OWNED)
+            self.assertEqual((claim / "owner").read_text().strip(), str(owner))
+            self.assertEqual(claims.release(str(claim), str(owner)), claims.ACQUIRED)
+            self.assertFalse(claim.exists())
+
+
+class TransientOwnerSetup(unittest.TestCase):
+    """A fallback claim must survive a later successful owner-lock setup."""
+
+    def exercise(self, failure):
+        """Fail the first owner setup and inspect the next task's live lock."""
+        with tempfile.TemporaryDirectory(prefix="claim-owner-setup-") as directory:
+            root = Path(directory)
+            workspace, results = root / "workspace", root / "results"
+            workspace.mkdir()
+            results.mkdir()
+            tasks = root / "tasks.json"
+            tasks.write_text(json.dumps({"tasks": [
+                {"id": name, "agent": "codex", "prompt": "inert"}
+                for name in ("first", "second")]}))
+            runner = r'''
+set -euo pipefail
+source "$PROJECT_ROOT/scripts/lib/error-tracking.sh"
+source "$PROJECT_ROOT/scripts/lib/parallel.sh"
+log() { :; }
+aggregate_results() { :; }
+octopus_pid_python_resolve() { command -v python3; }
+mktemp() {
+    if [[ "$FAILURE" == mktemp && "$1" == "$RESULTS_DIR/.parallel-owner.XXXXXX" && ! -e "$WORKSPACE_DIR/injected" ]]; then
+        touch "$WORKSPACE_DIR/injected"
+        return 1
+    fi
+    command mktemp "$@"
+}
+pwd() {
+    if [[ "$FAILURE" == normalize && "${1:-}" == -P && "$PWD" == "$RESULTS_DIR" && ! -e "$WORKSPACE_DIR/injected" ]]; then
+        touch "$WORKSPACE_DIR/injected"
+        return 1
+    fi
+    command pwd "$@"
+}
+spawn_agent_capture_pid() {
+    printf '%s\n' "$3" >> "$WORKSPACE_DIR/attempts"
+    if [[ "$3" == second ]]; then
+        python3 - "$PROJECT_ROOT/scripts/helpers/output-claim.py" "$RESULTS_DIR/.codex-second.claim" "$WORKSPACE_DIR/lock-state" <<'PY'
+import importlib.util, pathlib, sys
+spec = importlib.util.spec_from_file_location("claims", sys.argv[1])
+claims = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(claims)
+owner = claims.recorded_owner_lock(sys.argv[2])
+pathlib.Path(sys.argv[3]).write_text("held" if owner and not claims.owner_has_exited(owner) else "unlocked")
+PY
+    fi
+    return 1
+}
+AVAILABLE_AGENTS=codex MAX_PARALLEL=1 SUPPORTS_DISABLE_CRON_ENV=false DRY_RUN=false
+parallel_execute "$TASKS"
+'''
+            env = dict(os.environ, PROJECT_ROOT=str(ROOT), WORKSPACE_DIR=str(workspace),
+                       RESULTS_DIR=str(results), TASKS=str(tasks), FAILURE=failure,
+                       OCTOPUS_RUN_ID="owner-setup", OCTOPUS_SKIP_PROVIDER_PROBES="true")
+            completed = subprocess.run(["bash", "-c", runner], env=env, capture_output=True,
+                                       text=True, timeout=15)
+            self.assertEqual(completed.returncode, 1, completed.stderr)
+            self.assertTrue((workspace / "injected").exists())
+            self.assertEqual((workspace / "attempts").read_text().splitlines(), ["first", "second"])
+            self.assertEqual((workspace / "lock-state").read_text(), "held")
+            self.assertEqual(list(results.glob(".*.claim")), [], "cleanup stranded a fallback claim")
+            self.assertEqual(list(results.glob(".parallel-owner.*")), [], "cleanup leaked an owner lock")
+
+    def test_transient_mktemp_failure_releases_mixed_claims(self):
+        """Retire a shell fallback after a later task acquires a Python lock."""
+        self.exercise("mktemp")
+
+    def test_transient_normalization_failure_retries_lock_setup(self):
+        """A failed canonicalization must not admit a claim with no held lock."""
+        self.exercise("normalize")
+
+
+if __name__ == "__main__":
+    unittest.main()
+OCTO_INLINE_PY
+then test_pass
 else test_fail "controlled claim publication interleavings admitted two owners"; fi
 
 parent_fixture="$TEST_TMP_DIR/parent-admission-fixture"
@@ -819,3 +1273,708 @@ done
 rm -rf "$holder_root"
 
 test_summary
+;;
+parallel-result-summary)
+# Run aggregation in a fresh shell, independent of the launch shell's locals.
+set -euo pipefail
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+source "$SCRIPT_DIR/../helpers/test-framework.sh"
+test_suite "Parallel result summary"
+test_case "aggregation reads package IDs from the saved work breakdown"
+if python3 -I - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY'
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+root = Path(sys.argv[1])
+checks = 0
+for tree in ('.claude/skills', 'skills', 'codex-skills'):
+    text = (root / tree / 'flow-parallel/SKILL.md').read_text()
+    section = text.split('### STEP 7: Aggregate & Present', 1)[1]
+    recipe = re.search(r'```bash\n(.*?)\n```', section, re.S)[1]
+    for mode in ('fresh', 'stale', 'missing-exit', 'invalid-json', 'wrong-type', 'missing-wbs',
+                 'missing-done', 'missing-all-done', 'all-success', 'sparse'):
+        with tempfile.TemporaryDirectory(dir=sys.argv[2]) as temporary:
+            project = Path(temporary)
+            output = project / '.octo/parallel'
+            output.mkdir(parents=True)
+            wbs = output / 'wbs.json'
+            wbs.write_text(json.dumps({'work_packages': [{'id': 'WP-1'}, {'id': 'WP-2'}]}))
+            for number, code in ((1, '0'), (2, '7')):
+                worker = output / f'WP-{number}'
+                worker.mkdir()
+                (worker / 'output.md').write_text(f'worker {number} evidence\n')
+                (worker / 'exit-code').write_text('0' if mode == 'all-success' else code)
+                (worker / '.done').touch()
+            if mode == 'sparse':
+                wbs.write_text(json.dumps({'work_packages': [{'id': 'WP-4'}, {'id': 'WP-1'}]}))
+                (output / 'WP-2').rename(output / 'WP-4')
+                # This successful worker belongs to another WBS and must be ignored.
+                (output / 'WP-2').mkdir()
+                (output / 'WP-2/.done').touch()
+                (output / 'WP-2/exit-code').write_text('0')
+            if mode in ('missing-done', 'missing-all-done'):
+                (output / 'WP-1/.done').unlink()
+                if mode == 'missing-all-done':
+                    (output / 'WP-2/.done').unlink()
+            elif mode == 'missing-exit':
+                (output / 'WP-2/exit-code').unlink()
+            elif mode == 'invalid-json':
+                wbs.write_text('{')
+            elif mode == 'wrong-type':
+                wbs.write_text('{"work_packages": {"WP-1": {}}}')
+            elif mode == 'missing-wbs':
+                wbs.unlink()
+            env = dict(os.environ)
+            env.pop('WP_COUNT', None)
+            if mode == 'stale':
+                env['WP_COUNT'] = '99'
+            before = {str(p): p.read_bytes() for p in output.rglob('*') if p.is_file()}
+            result = subprocess.run(['/bin/bash', '-eu', '-c', recipe], cwd=project,
+                                    env=env, capture_output=True, text=True, timeout=5)
+            if mode in ('missing-done', 'missing-all-done', 'all-success'):
+                assert result.returncode == 0, (tree, mode, result.stderr)
+                expected = ('Total: 2 | Succeeded: 2 | Failed: 0' if mode == 'all-success'
+                            else 'Total: 2 | Succeeded: 0 | Failed: 2')
+                assert expected in result.stdout, (tree, mode, result.stdout)
+                if mode != 'all-success':
+                    assert 'WP-1: FAILED (exit code: N/A (not completed))' in result.stdout, result.stdout
+                assert 'WP-3:' not in result.stdout, result.stdout
+            elif mode == 'sparse':
+                assert result.returncode == 0, (tree, mode, result.stderr)
+                assert 'WP-4: FAILED (exit code: 7)' in result.stdout, result.stdout
+                assert 'WP-1: SUCCESS' in result.stdout, result.stdout
+                assert 'WP-2:' not in result.stdout, result.stdout
+                assert 'Total: 2 | Succeeded: 1 | Failed: 1' in result.stdout, result.stdout
+            elif mode in ('fresh', 'stale', 'missing-exit'):
+                assert result.returncode == 0, (tree, mode, result.stderr)
+                assert 'WP-1: SUCCESS' in result.stdout, (tree, mode, result.stdout)
+                assert 'WP-2: FAILED' in result.stdout, (tree, mode, result.stdout)
+                assert 'Total: 2 | Succeeded: 1 | Failed: 1' in result.stdout, result.stdout
+                assert 'WP-3:' not in result.stdout, result.stdout
+            else:
+                assert result.returncode != 0, (tree, mode, result.stdout)
+                assert '=== SUMMARY ===' not in result.stdout, (tree, mode, result.stdout)
+            assert before == {str(p): p.read_bytes() for p in output.rglob('*') if p.is_file()}
+            checks += 1
+print(f'{checks} executable parallel aggregation scenarios passed')
+PY
+then test_pass; else test_fail "parallel aggregation lost worker results or accepted an invalid WBS"; fi
+test_summary
+;;
+parallel-dry-run)
+# Regression coverage for `orchestrate.sh --dry-run parallel <tasks.json>`.
+# spawn_agent's dry-run branch prints a command preview and never a provider
+# PID, so routing each task through spawn_agent_capture_pid reported every
+# valid task as a failed spawn, then aggregated and reported the failures.
+
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+
+# shellcheck source=/dev/null
+source "$SCRIPT_DIR/../helpers/test-framework.sh"
+
+test_suite "parallel dry-run"
+# The GPT-6.2 Sol default needs Codex CLI 0.171.0+; don't depend on an installed one.
+use_stub_codex_version 0.171.0
+
+# An isolated HOME keeps a developer's workspace out of the run. The workspace
+# and report overrides are cleared too, because they take precedence over HOME
+# and would send run state to the real workspace.
+parallel_home="$TEST_TMP_DIR/parallel-dry-run-home"
+parallel_project="$TEST_TMP_DIR/parallel-dry-run-project"
+workspace="$parallel_home/.claude-octopus"
+mkdir -p "$workspace/.octo/agents"
+printf '0\n' > "$workspace/.octo/agents/t1.done"
+git init -q "$parallel_project"
+cat > "$parallel_project/tasks.json" <<'JSON'
+{"tasks":[
+  {"id":"t1","agent":"codex","prompt":"first task"},
+  "not-an-object",
+  {"id":"t2","agent":"missing-agent","prompt":"unknown agent"},
+  {"id":"t1","agent":"codex","prompt":"duplicate id"},
+  {"id":"t3","agent":"claude-sonnet","prompt":"last task"}
+]}
+JSON
+
+out="$(cd "$parallel_project" && env -u CLAUDE_PLUGIN_DATA -u CLAUDE_OCTOPUS_WORKSPACE \
+    -u OCTOPUS_WORKFLOW_STATE_DIR -u OCTOPUS_STATE_PROJECT_ROOT -u OCTOPUS_PARALLEL_REPORT_FILE \
+    "HOME=$parallel_home" \
+    bash "$PROJECT_ROOT/scripts/orchestrate.sh" -n parallel "$parallel_project/tasks.json" </dev/null 2>&1)" \
+    && rc=0 || rc=$?
+previews="$(grep -c '\[DRY-RUN\] Would execute:' <<< "$out" || true)"
+
+test_case "dry-run parallel exits cleanly when a task is valid"
+if [[ "$rc" -eq 0 ]]; then
+    test_pass
+else
+    test_fail "expected exit 0; got exit=$rc, output: $out"
+fi
+
+test_case "dry-run parallel previews each valid task once"
+if [[ "$previews" -eq 2 ]]; then
+    test_pass
+else
+    test_fail "expected 2 previews; got $previews, output: $out"
+fi
+
+test_case "dry-run parallel reports invalid tasks as a real run does"
+if [[ "$out" == *"Skipping malformed task at sequence 1"* \
+    && "$out" == *"Skipping task t2: unknown agent 'missing-agent'"* \
+    && "$out" == *"Skipping duplicate task id 't1'"* ]]; then
+    test_pass
+else
+    test_fail "expected a skip warning per invalid task; output: $out"
+fi
+
+test_case "dry-run parallel summarizes what a real run would dispatch"
+if [[ "$out" == *"[DRY-RUN] Would dispatch 2 of 5 tasks (3 skipped, 0 failed)"* ]]; then
+    test_pass
+else
+    test_fail "expected a dry-run dispatch summary; output: $out"
+fi
+
+test_case "dry-run parallel reports no failed spawn"
+if [[ "$out" != *"produced no provider PID"* && "$out" != *"failed to spawn agent"* ]]; then
+    test_pass
+else
+    test_fail "dry-run reported spawn failures: $out"
+fi
+
+test_case "dry-run parallel writes no aggregate or execution report"
+aggregates="$(find "$workspace" -name 'aggregate-*.md' | wc -l | tr -d ' ')"
+if [[ "$out" != *"Aggregating results"* && "$aggregates" -eq 0 \
+    && ! -e "$workspace/state/parallel-report.json" ]]; then
+    test_pass
+else
+    test_fail "dry-run aggregated or reported; aggregates=$aggregates, output: $out"
+fi
+
+test_case "dry-run parallel keeps existing completion markers"
+if [[ -f "$workspace/.octo/agents/t1.done" ]]; then
+    test_pass
+else
+    test_fail "dry-run removed $workspace/.octo/agents/t1.done"
+fi
+
+# A fresh bash process mirrors orchestrate.sh's `set -eo pipefail`; a call
+# inside this suite's `&& ... || ...` capture would silently ignore errexit.
+# The spawn_agent stub drains stdin, which is the task stream in production.
+harness="$TEST_TMP_DIR/parallel-dry-run-harness.sh"
+cat > "$harness" <<'HARNESS'
+set -eo pipefail
+tasks_file="$2"
+calls_log="$3"
+failing_agent="$4"
+DRY_RUN=true
+AVAILABLE_AGENTS="codex claude-sonnet"
+SUPPORTS_DISABLE_CRON_ENV=false
+log() { printf '%s: %s\n' "$1" "$2"; }
+source "$1"
+aggregate_results() { printf 'aggregate\n' >> "$calls_log"; }
+spawn_agent() {
+    cat > /dev/null
+    printf 'preview:%s:%s\n' "$1" "$3" >> "$calls_log"
+    [[ "$1" != "$failing_agent" ]]
+}
+spawn_agent_capture_pid() { printf 'capture:%s\n' "$1" >> "$calls_log"; return 1; }
+trap ': caller' INT
+trap ': caller' TERM
+trap ': caller' EXIT
+traps_before="$(trap -p INT; trap -p TERM; trap -p EXIT)"
+parallel_execute "$tasks_file"
+[[ "$(trap -p INT; trap -p TERM; trap -p EXIT)" == "$traps_before" ]] && echo "caller traps restored"
+echo "parallel_execute returned"
+HARNESS
+
+run_harness() {
+    local name="$1" tasks_json="$2" failing_agent="${3:-}"
+    local home="$TEST_TMP_DIR/$name-home" tmp="$TEST_TMP_DIR/$name-tmp"
+    local tasks_file="$TEST_TMP_DIR/$name-tasks.json" calls_log="$TEST_TMP_DIR/$name-calls"
+    mkdir -p "$home" "$tmp"
+    : > "$calls_log"
+    printf '%s\n' "$tasks_json" > "$tasks_file"
+    harness_out="$(env -u OCTOPUS_PARALLEL_REPORT_FILE -u WORKSPACE_DIR "HOME=$home" "TMPDIR=$tmp" \
+        bash "$harness" "$PROJECT_ROOT/scripts/lib/parallel.sh" "$tasks_file" "$calls_log" \
+        "$failing_agent" </dev/null 2>&1)" && harness_rc=0 || harness_rc=$?
+    harness_calls="$(<"$calls_log")"
+    harness_leftovers="$(find "$tmp" -mindepth 1 | wc -l | tr -d ' ')"
+    harness_report="$home/.claude-octopus/state/parallel-report.json"
+}
+
+test_case "dry-run parallel previews every task without draining the task stream or capturing a PID"
+run_harness stream '{"tasks":[
+  {"id":"t1","agent":"codex","prompt":"one"},
+  {"id":"t2","agent":"claude-sonnet","prompt":"two"},
+  {"id":"t3","agent":"codex","prompt":"three"}
+]}'
+if [[ "$harness_rc" -eq 0 && "$harness_out" == *"parallel_execute returned"* \
+    && "$harness_calls" == $'preview:codex:t1\npreview:claude-sonnet:t2\npreview:codex:t3' \
+    && "$harness_leftovers" -eq 0 && ! -e "$harness_report" ]]; then
+    test_pass
+else
+    test_fail "expected three previews, no capture, aggregate or leftovers; got exit=$harness_rc, calls: $harness_calls, leftovers=$harness_leftovers, output: $harness_out"
+fi
+
+test_case "dry-run parallel restores the caller's traps"
+if [[ "$harness_out" == *"caller traps restored"* ]]; then
+    test_pass
+else
+    test_fail "expected the caller's INT, TERM and EXIT traps after the dry run; output: $harness_out"
+fi
+
+test_case "dry-run parallel accepts an empty task list, as a real run does"
+run_harness empty '{"tasks":[]}'
+if [[ "$harness_rc" -eq 0 && "$harness_out" == *"parallel_execute returned"* \
+    && "$harness_out" == *"[DRY-RUN] Would dispatch 0 of 0 tasks (0 skipped, 0 failed)"* \
+    && -z "$harness_calls" && "$harness_leftovers" -eq 0 && ! -e "$harness_report" ]]; then
+    test_pass
+else
+    test_fail "expected exit 0 with nothing to preview; got exit=$harness_rc, calls: $harness_calls, leftovers=$harness_leftovers, output: $harness_out"
+fi
+
+test_case "dry-run parallel warns on a failed preview and still previews the remaining tasks"
+run_harness partial '{"tasks":[
+  {"id":"t1","agent":"codex","prompt":"one"},
+  {"id":"t2","agent":"claude-sonnet","prompt":"two"}
+]}' codex
+if [[ "$harness_rc" -eq 0 \
+    && "$harness_out" == *"WARN: Skipping task t1: could not render a command preview for agent 'codex'"* \
+    && "$harness_out" == *"[DRY-RUN] Would dispatch 1 of 2 tasks (0 skipped, 1 failed)"* \
+    && "$harness_calls" == $'preview:codex:t1\npreview:claude-sonnet:t2' ]]; then
+    test_pass
+else
+    test_fail "expected a warning and both previews; got exit=$harness_rc, calls: $harness_calls, output: $harness_out"
+fi
+
+test_case "dry-run parallel fails when no task would be dispatched"
+run_harness none '{"tasks":[
+  {"id":"t1","agent":"missing-agent","prompt":"one"},
+  {"id":"t2","agent":"codex","prompt":"two"}
+]}' codex
+if [[ "$harness_rc" -eq 1 && "$harness_out" != *"parallel_execute returned"* \
+    && "$harness_out" == *"[DRY-RUN] Would dispatch 0 of 2 tasks (1 skipped, 1 failed)"* \
+    && "$harness_calls" == "preview:codex:t2" \
+    && "$harness_leftovers" -eq 0 && ! -e "$harness_report" ]]; then
+    test_pass
+else
+    test_fail "expected exit 1 after one skip and one failed preview; got exit=$harness_rc, calls: $harness_calls, leftovers=$harness_leftovers, output: $harness_out"
+fi
+
+test_summary
+;;
+fan-out-dry-run)
+# Regression coverage for `orchestrate.sh --dry-run fan-out`. spawn_agent's
+# dry-run branch prints a command preview and never a provider PID, so routing
+# it through spawn_agent_capture_pid reported every agent as a failed spawn.
+
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+
+# shellcheck source=/dev/null
+source "$SCRIPT_DIR/../helpers/test-framework.sh"
+
+test_suite "fan-out dry-run"
+# The GPT-6.2 Sol default needs Codex CLI 0.171.0+; don't depend on an installed one.
+use_stub_codex_version 0.171.0
+
+# An isolated HOME keeps a developer's providers.json from changing the fan-out
+# participants. The workspace overrides are cleared too, because they take
+# precedence over HOME and would send run state to the real workspace.
+fanout_home="$TEST_TMP_DIR/fan-out-dry-run-home"
+fanout_project="$TEST_TMP_DIR/fan-out-dry-run-project"
+mkdir -p "$fanout_home"
+git init -q "$fanout_project"
+
+out="$(cd "$fanout_project" && env -u CLAUDE_PLUGIN_DATA -u CLAUDE_OCTOPUS_WORKSPACE \
+    -u OCTOPUS_WORKFLOW_STATE_DIR -u OCTOPUS_STATE_PROJECT_ROOT "HOME=$fanout_home" \
+    bash "$PROJECT_ROOT/scripts/orchestrate.sh" -n fan-out "test prompt" </dev/null 2>&1)" && rc=0 || rc=$?
+announced="$(sed -n 's/.*Fan-out: Sending prompt to \([0-9][0-9]*\) agents.*/\1/p' <<< "$out")"
+previews="$(grep -c '\[DRY-RUN\] Would execute:' <<< "$out" || true)"
+
+test_case "dry-run fan-out exits cleanly"
+if [[ "$rc" -eq 0 ]]; then
+    test_pass
+else
+    test_fail "expected exit 0; got exit=$rc, output: $out"
+fi
+
+test_case "dry-run fan-out previews every announced agent"
+if [[ "$announced" =~ ^[1-9][0-9]*$ && "$previews" -eq "$announced" ]]; then
+    test_pass
+else
+    test_fail "expected one preview per announced agent; announced=${announced:-none}, previews=$previews, output: $out"
+fi
+
+test_case "dry-run fan-out reports no failed spawn"
+if [[ "$out" != *"produced no provider PID"* && "$out" != *"Fan-out: failed to spawn"* ]]; then
+    test_pass
+else
+    test_fail "dry-run reported spawn failures: $out"
+fi
+
+test_case "dry-run fan-out does not claim agents were spawned"
+if [[ "$out" != *"All agents spawned"* ]]; then
+    test_pass
+else
+    test_fail "dry-run claimed spawned agents: $out"
+fi
+
+# A fresh bash process mirrors orchestrate.sh's `set -eo pipefail`; a subshell
+# inside this `&& ... || ...` capture would silently ignore errexit.
+test_case "dry-run fan-out warns on a failed preview and still previews the remaining agents"
+harness="$TEST_TMP_DIR/fan-out-dry-run-harness.sh"
+harness_home="$TEST_TMP_DIR/fan-out-dry-run-harness-home"
+calls_log="$TEST_TMP_DIR/fan-out-dry-run-calls"
+mkdir -p "$harness_home"
+: > "$calls_log"
+cat > "$harness" <<'HARNESS'
+set -eo pipefail
+calls_log="$2"
+DRY_RUN=true
+log() { printf '%s: %s\n' "$1" "$2"; }
+source "$1"
+_parallel_google_seat() { echo claude-sonnet; }
+spawn_agent() { printf 'preview:%s\n' "$1" >> "$calls_log"; [[ "$1" != "codex" ]]; }
+spawn_agent_capture_pid() { printf 'capture:%s\n' "$1" >> "$calls_log"; echo 1; }
+fan_out "test prompt"
+echo "fan_out returned"
+HARNESS
+harness_out="$(HOME="$harness_home" bash "$harness" "$PROJECT_ROOT/scripts/lib/parallel.sh" "$calls_log" 2>&1)" \
+    && harness_rc=0 || harness_rc=$?
+calls="$(<"$calls_log")"
+if [[ "$harness_rc" -eq 0 \
+    && "$harness_out" == *"WARN: Fan-out: failed to spawn codex"* \
+    && "$harness_out" == *"fan_out returned"* \
+    && "$calls" == $'preview:codex\npreview:claude-sonnet' ]]; then
+    test_pass
+else
+    test_fail "expected a warning, both previews and no PID capture; got exit=$harness_rc, calls: $calls, output: $harness_out"
+fi
+
+test_summary
+;;
+auto-route-parallel-handoff)
+# /octo:auto parallel intent hands off to the /octo:parallel command.
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+
+source "$SCRIPT_DIR/../helpers/test-framework.sh"
+test_suite "Automatic routing hands parallel work to /octo:parallel"
+
+PARALLEL_PROMPT="decompose the auth refactor into parallel work packages"
+PARALLEL_HANDOFF="Native workflow requested: /octo:parallel. No external provider was started."
+
+WORK_DIR="$TEST_TMP_DIR/work"
+mkdir -p "$WORK_DIR"
+git -C "$WORK_DIR" init -q
+
+# env -i drops ambient Octopus settings and the workspace overrides that take
+# precedence over HOME, so routing and run state stay inside this test.
+run_auto() {
+    (
+        cd "$WORK_DIR" &&
+            env -i "HOME=$TEST_TMP_DIR/home" "PATH=$PATH" "OCTOPUS_SKIP_PROVIDER_PROBES=true" \
+                bash "$PROJECT_ROOT/scripts/orchestrate.sh" -n auto "$@" </dev/null 2>&1
+    )
+}
+
+handoff_lines() {
+    grep -F -A1 'Native workflow requested:' <<< "$1" || true
+}
+
+test_case "a classified parallel request hands off instead of reading the prompt as a tasks file"
+classified_rc=0
+classified_output="$(run_auto "$PARALLEL_PROMPT")" || classified_rc=$?
+if [[ "$classified_rc" -eq 0 ]] &&
+   grep -Fq "$PARALLEL_HANDOFF" <<< "$classified_output" &&
+   ! grep -Fq 'Tasks file not found' <<< "$classified_output"; then
+    test_pass
+else
+    test_fail "expected the /octo:parallel handoff and exit 0 (rc=$classified_rc): $(tail -n 3 <<< "$classified_output")"
+fi
+
+test_case "the classified route matches a confirmed --workflow parallel choice"
+confirmed_rc=0
+confirmed_output="$(run_auto --workflow parallel "$PARALLEL_PROMPT")" || confirmed_rc=$?
+confirmed_handoff="$(handoff_lines "$confirmed_output")"
+if [[ "$confirmed_rc" -eq 0 && -n "$confirmed_handoff" &&
+      "$(handoff_lines "$classified_output")" == "$confirmed_handoff" ]]; then
+    test_pass
+else
+    test_fail "classified and confirmed parallel routes diverged (rc=$confirmed_rc)"
+fi
+
+test_case "an explicit refinement request hands off to the existing bounded workflow"
+refine_rc=0
+refine_output="$(run_auto 'improve this plan using a rubric')" || refine_rc=$?
+if [[ "$refine_rc" -eq 0 ]] &&
+   grep -Fq 'Native workflow requested: /octo:refine. No external provider was started.' <<< "$refine_output"; then
+    test_pass
+else
+    test_fail "expected refinement handoff (rc=$refine_rc): $(tail -n 3 <<< "$refine_output")"
+fi
+
+test_case "a confirmed refine workflow uses the same handoff"
+refine_confirmed_rc=0
+refine_confirmed="$(run_auto --workflow refine 'improve this plan')" || refine_confirmed_rc=$?
+if [[ "$refine_confirmed_rc" -eq 0 && "$(handoff_lines "$refine_output")" == "$(handoff_lines "$refine_confirmed")" ]]; then
+    test_pass
+else
+    test_fail 'refinement routes diverged'
+fi
+
+test_summary
+;;
+*)
+    printf 'unknown test group: %s\n' "$octo_group" >&2
+    exit 2
+    ;;
+esac
+exit
+fi
+
+suite_tmp_base="${TEST_TMP_DIR:-${TMPDIR:-/tmp}}"
+mkdir -p -- "$suite_tmp_base" || exit 1
+suite_tmp_base="$(CDPATH='' cd -P -- "$suite_tmp_base" && pwd -P)" || exit 1
+suite_tmp="$(mktemp -d "$suite_tmp_base/octo-suite.XXXXXX")" || exit 1
+group_pid=
+group_tag=
+
+# Usage: octo_reap TERM|KILL PID TAG. TERM signals the worker tree and tagged
+# processes once. KILL freezes them until no new member appears, kills them,
+# and fails unless none remain (including PPID=1 orphans that carry the tag).
+octo_reap() {
+    python3 -I - "$@" <<'OCTO_REAP_PY'
+import os
+import signal
+import struct
+import subprocess
+import sys
+import time
+
+mode, root, tag = sys.argv[1], sys.argv[2], sys.argv[3]
+root = int(root) if root else 0
+entry = ("OCTO_GROUP_TAG=" + tag).encode() if tag else None
+linux = sys.platform.startswith("linux")
+skip = {0, 1, os.getpid(), os.getppid()}
+libc = []
+
+
+def darwin_env(pid):
+    import ctypes
+
+    if not libc:
+        libc.append(ctypes.CDLL(None, use_errno=True))
+    size = ctypes.c_size_t(ctypes.sizeof(ctypes.c_int))
+    argmax = ctypes.c_int(0)
+    mib = (ctypes.c_int * 3)(1, 8, 0)  # CTL_KERN, KERN_ARGMAX
+    if libc[0].sysctl(mib, 2, ctypes.byref(argmax), ctypes.byref(size), None, 0) != 0:
+        return []
+    buf = ctypes.create_string_buffer(argmax.value)
+    size = ctypes.c_size_t(argmax.value)
+    mib = (ctypes.c_int * 3)(1, 49, pid)  # CTL_KERN, KERN_PROCARGS2
+    if libc[0].sysctl(mib, 3, buf, ctypes.byref(size), None, 0) != 0:
+        return []
+    raw = buf.raw[: size.value]
+    argc = int.from_bytes(raw[:4], sys.byteorder)
+    rest = raw[4:]
+    end = rest.find(b"\0")
+    if end < 0:
+        return []
+    end += 1
+    pos = end + (-end) % struct.calcsize("P")
+    if rest[end:pos].strip(b"\0"):
+        pos = end
+    fields = [field for field in rest[pos:].split(b"\0")]
+    env = []
+    for field in fields[argc:]:
+        if not field:
+            break
+        env.append(field)
+    return env
+
+
+def table():
+    rows = {}
+    if linux:
+        for name in os.listdir("/proc"):
+            if not name.isdecimal():
+                continue
+            try:
+                with open("/proc/%s/stat" % name, "rb") as handle:
+                    fields = handle.read().rsplit(b")", 1)[1].split()
+                rows[int(name)] = (int(fields[1]), fields[0] in (b"Z", b"X"))
+            except (OSError, IndexError, ValueError):
+                continue
+        return rows
+    # Separate -o flags: BSD ps treats text after the first '=' as a header.
+    out = subprocess.check_output(["/bin/ps", "-ax", "-o", "pid=", "-o", "ppid=", "-o", "stat="], text=True)
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) >= 3 and parts[0].isdecimal() and parts[1].isdecimal():
+            rows[int(parts[0])] = (int(parts[1]), parts[2].startswith("Z"))
+    return rows
+
+
+def tagged(pid):
+    try:
+        if linux:
+            with open("/proc/%d/environ" % pid, "rb") as handle:
+                return entry in handle.read().split(b"\0")
+        return entry in darwin_env(pid)
+    except OSError:
+        return False
+
+
+def owned():
+    rows = table()
+    seeds = [root] if root in rows else []
+    if entry:
+        seeds.extend(pid for pid in rows if pid not in skip and tagged(pid))
+    children = {}
+    for pid, (ppid, _) in rows.items():
+        children.setdefault(ppid, []).append(pid)
+    found = set(seeds)
+    while seeds:
+        for child in children.get(seeds.pop(), ()):
+            if child not in found:
+                found.add(child)
+                seeds.append(child)
+    return {pid for pid in found if pid not in skip and not rows[pid][1]}
+
+
+def send(pids, signum):
+    for pid in pids:
+        try:
+            os.kill(pid, signum)
+        except (ProcessLookupError, PermissionError):
+            pass
+
+
+if mode == "TERM":
+    send(owned(), signal.SIGTERM)
+    sys.exit(0)
+deadline = time.monotonic() + 5
+while True:
+    stopped = set()
+    while time.monotonic() < deadline:
+        batch = owned() - stopped
+        if not batch:
+            break
+        send(batch, signal.SIGSTOP)
+        stopped |= batch
+    send(stopped, signal.SIGKILL)
+    left = owned()
+    if not left:
+        sys.exit(0)
+    if time.monotonic() >= deadline:
+        sys.stderr.write("test group processes survived teardown: %s\n" % sorted(left))
+        sys.exit(1)
+    time.sleep(0.02)
+OCTO_REAP_PY
+}
+
+stop_group() {
+    local pid="${group_pid:-}" tag="${group_tag:-}" state
+    if [[ -n "$pid" ]]; then
+        octo_reap TERM "$pid" "$tag" || :
+        for _ in 1 2 3 4 5 6 7 8; do
+            if state="$(ps -o stat= -p "$pid" 2>/dev/null)"; then
+                [[ "$state" != *Z* ]] || break
+            elif ! kill -0 "$pid" 2>/dev/null; then
+                break
+            fi
+            sleep 0.1
+        done
+    fi
+    if [[ -n "$pid" || -n "$tag" ]]; then
+        octo_reap KILL "$pid" "$tag" || printf 'warning: group %s left processes behind\n' "$tag" >&2
+    fi
+    if [[ -n "$pid" ]]; then
+        kill -KILL "$pid" 2>/dev/null || :
+        wait "$pid" 2>/dev/null || :
+    fi
+    group_pid=
+    group_tag=
+}
+
+cleanup_suite() {
+    trap '' INT TERM HUP
+    stop_group
+    chmod -R u+rwx -- "$suite_tmp" 2>/dev/null || true
+    rm -rf -- "$suite_tmp"
+}
+
+interrupt_suite() {
+    local sig="$1" pid
+    trap '' INT TERM HUP
+    if [[ -z "${group_pid:-}" ]]; then
+        for pid in $(jobs -p); do
+            group_pid="$pid"
+            stop_group
+        done
+    fi
+    cleanup_suite || printf 'warning: cleanup_suite failed\n' >&2
+    trap - EXIT "$sig"
+    kill -s "$sig" "$$"
+}
+
+trap cleanup_suite EXIT
+trap 'interrupt_suite INT' INT
+trap 'interrupt_suite TERM' TERM
+trap 'interrupt_suite HUP' HUP
+
+group_failures=0
+failed_groups=
+for octo_group in "${octo_groups[@]}"; do
+    mkdir -p -- "$suite_tmp/$octo_group/tmp"
+    group_tag="octo-group-$$-$octo_group-$RANDOM$RANDOM"
+    set +e
+    OCTO_GROUP_TAG="$group_tag" TMPDIR="$suite_tmp/$octo_group/tmp" \
+        python3 -I - "$BASH" "${BASH_SOURCE[0]}" "$octo_group" 3<&0 <<'OCTO_LAUNCH_PY' &
+import os
+import signal
+import sys
+
+# Background lists start with SIGINT and SIGQUIT ignored; restore defaults.
+for signum in (signal.SIGINT, signal.SIGQUIT):
+    signal.signal(signum, signal.SIG_DFL)
+os.dup2(3, 0)
+os.close(3)
+os.environ.pop("TEST_TMP_DIR", None)
+os.execv(sys.argv[1], [sys.argv[1], sys.argv[2], "--octo-group", sys.argv[3]])
+OCTO_LAUNCH_PY
+    group_pid=$!
+    wait "$group_pid"
+    group_status=$?
+    group_pid=
+    stop_group
+    set -e
+    if (( group_status == 130 )); then
+        cleanup_suite || printf 'warning: cleanup_suite failed\n' >&2
+        trap - EXIT
+        exit 130
+    fi
+    if (( group_status != 0 )); then
+        group_failures=$((group_failures + 1))
+        failed_groups="$failed_groups $octo_group($group_status)"
+    fi
+done
+
+if (( group_failures > 0 )); then
+    printf '\n%d test group(s) failed:%s\n' "$group_failures" "$failed_groups" >&2
+    exit 1
+fi
+printf '\nAll %d test groups passed.\n' "${#octo_groups[@]}"

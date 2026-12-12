@@ -1,4 +1,24 @@
 #!/usr/bin/env bash
+set -euo pipefail
+
+# Consolidated runtime suite: synchronous signal retry and caller process-group contracts.
+# Each group below is a former standalone suite with its cases unchanged. The
+# wrapper reruns this file once per group (--octo-group NAME) in a fresh Bash
+# whose SIGINT and SIGQUIT are reset to SIG_DFL, so signal, timeout and
+# cancellation contracts see the dispositions of a directly launched suite.
+#
+# Groups, each formerly tests/unit/test-<group>.sh:
+#   agent-sync-signal-retry
+#   preserve-caller-process-group
+
+octo_groups=(agent-sync-signal-retry preserve-caller-process-group)
+
+if [[ "${1:-}" == --octo-group && $# -eq 2 ]]; then
+octo_group="$2"
+set --
+set +euo pipefail
+case "$octo_group" in
+agent-sync-signal-retry)
 # Regression coverage for issue #943: intermittent AGY SIGSEGV failures must
 # receive one bounded retry, and signal stderr must remain inspectable.
 
@@ -460,3 +480,310 @@ if [[ ! -e "$reason_seat" ]]; then test_pass; else test_fail "failed header clea
 # End seat-reason control-byte regression controls.
 
 test_summary
+;;
+preserve-caller-process-group)
+set -euo pipefail
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+source "$SCRIPT_DIR/../helpers/test-framework.sh"
+test_suite "Caller process-group preservation"
+log() { :; }
+source "$PROJECT_ROOT/scripts/lib/heartbeat.sh"
+
+test_case "preserve mode isolates the provider from the caller process group"
+parent_pgid="$(ps -o pgid= -p $$ | tr -d ' ')"
+child_pgid="$(OCTOPUS_PRESERVE_CALLER_PROCESS_GROUP=true run_with_timeout 5 sh -c 'ps -o pgid= -p $$ | tr -d " "')"
+if [[ -n "$child_pgid" && "$child_pgid" != "$parent_pgid" ]]; then
+    test_pass
+else
+    test_fail "provider was not isolated from caller PGID $parent_pgid: child=$child_pgid"
+fi
+
+test_case "preserve mode cleans up timed-out descendants"
+tmpdir="$TEST_TMP_DIR/preserve-timeout"
+mkdir -p "$tmpdir"
+pidfile="$tmpdir/child.pid"
+if (
+    export "OCTOPUS_PRESERVE_CALLER_PROCESS_GROUP=true"
+    run_with_timeout 1 sh -c 'sleep 30 & echo "$!" > "$1"; wait' sh "$pidfile" >/dev/null 2>&1
+); then
+    status=0
+else
+    status=$?
+fi
+child_pid="$(cat "$pidfile" 2>/dev/null || true)"
+sleep 0.3
+child_stat="$(ps -o stat= -p "$child_pid" 2>/dev/null | tr -d "[:space:]" || true)"
+if [[ -n "$child_stat" && "$child_stat" != Z* ]]; then
+    kill -KILL "$child_pid" 2>/dev/null || true
+    test_fail "descendant survived preserve-mode timeout: $child_pid (stat=$child_stat)"
+elif [[ "$status" -eq 124 ]]; then
+    test_pass
+else
+    test_fail "unexpected timeout status: $status"
+fi
+
+test_case "preserve mode never delegates containment to GNU timeout"
+fake_bin="$TEST_TMP_DIR/fake-timeout-bin"
+timeout_marker="$TEST_TMP_DIR/system-timeout-used"
+mkdir -p "$fake_bin"
+for timeout_name in gtimeout timeout; do
+    cat > "$fake_bin/$timeout_name" <<'SH'
+#!/bin/sh
+: > "$OCTO_TIMEOUT_MARKER"
+exit 99
+SH
+    chmod +x "$fake_bin/$timeout_name"
+done
+if PATH="$fake_bin:$PATH" OCTO_TIMEOUT_MARKER="$timeout_marker" \
+   OCTOPUS_PRESERVE_CALLER_PROCESS_GROUP=true \
+   run_with_timeout 5 sh -c 'exit 0' >/dev/null 2>&1 && \
+   [[ ! -e "$timeout_marker" ]]; then
+    test_pass
+else
+    test_fail "preserve mode invoked an external timeout implementation"
+fi
+
+test_summary
+;;
+*)
+    printf 'unknown test group: %s\n' "$octo_group" >&2
+    exit 2
+    ;;
+esac
+exit
+fi
+
+suite_tmp_base="${TEST_TMP_DIR:-${TMPDIR:-/tmp}}"
+mkdir -p -- "$suite_tmp_base" || exit 1
+suite_tmp_base="$(CDPATH='' cd -P -- "$suite_tmp_base" && pwd -P)" || exit 1
+suite_tmp="$(mktemp -d "$suite_tmp_base/octo-suite.XXXXXX")" || exit 1
+group_pid=
+group_tag=
+
+# Usage: octo_reap TERM|KILL PID TAG. TERM signals the worker tree and tagged
+# processes once. KILL freezes them until no new member appears, kills them,
+# and fails unless none remain (including PPID=1 orphans that carry the tag).
+octo_reap() {
+    python3 -I - "$@" <<'OCTO_REAP_PY'
+import os
+import signal
+import struct
+import subprocess
+import sys
+import time
+
+mode, root, tag = sys.argv[1], sys.argv[2], sys.argv[3]
+root = int(root) if root else 0
+entry = ("OCTO_GROUP_TAG=" + tag).encode() if tag else None
+linux = sys.platform.startswith("linux")
+skip = {0, 1, os.getpid(), os.getppid()}
+libc = []
+
+
+def darwin_env(pid):
+    import ctypes
+
+    if not libc:
+        libc.append(ctypes.CDLL(None, use_errno=True))
+    size = ctypes.c_size_t(ctypes.sizeof(ctypes.c_int))
+    argmax = ctypes.c_int(0)
+    mib = (ctypes.c_int * 3)(1, 8, 0)  # CTL_KERN, KERN_ARGMAX
+    if libc[0].sysctl(mib, 2, ctypes.byref(argmax), ctypes.byref(size), None, 0) != 0:
+        return []
+    buf = ctypes.create_string_buffer(argmax.value)
+    size = ctypes.c_size_t(argmax.value)
+    mib = (ctypes.c_int * 3)(1, 49, pid)  # CTL_KERN, KERN_PROCARGS2
+    if libc[0].sysctl(mib, 3, buf, ctypes.byref(size), None, 0) != 0:
+        return []
+    raw = buf.raw[: size.value]
+    argc = int.from_bytes(raw[:4], sys.byteorder)
+    rest = raw[4:]
+    end = rest.find(b"\0")
+    if end < 0:
+        return []
+    end += 1
+    pos = end + (-end) % struct.calcsize("P")
+    if rest[end:pos].strip(b"\0"):
+        pos = end
+    fields = [field for field in rest[pos:].split(b"\0")]
+    env = []
+    for field in fields[argc:]:
+        if not field:
+            break
+        env.append(field)
+    return env
+
+
+def table():
+    rows = {}
+    if linux:
+        for name in os.listdir("/proc"):
+            if not name.isdecimal():
+                continue
+            try:
+                with open("/proc/%s/stat" % name, "rb") as handle:
+                    fields = handle.read().rsplit(b")", 1)[1].split()
+                rows[int(name)] = (int(fields[1]), fields[0] in (b"Z", b"X"))
+            except (OSError, IndexError, ValueError):
+                continue
+        return rows
+    # Separate -o flags: BSD ps treats text after the first '=' as a header.
+    out = subprocess.check_output(["/bin/ps", "-ax", "-o", "pid=", "-o", "ppid=", "-o", "stat="], text=True)
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) >= 3 and parts[0].isdecimal() and parts[1].isdecimal():
+            rows[int(parts[0])] = (int(parts[1]), parts[2].startswith("Z"))
+    return rows
+
+
+def tagged(pid):
+    try:
+        if linux:
+            with open("/proc/%d/environ" % pid, "rb") as handle:
+                return entry in handle.read().split(b"\0")
+        return entry in darwin_env(pid)
+    except OSError:
+        return False
+
+
+def owned():
+    rows = table()
+    seeds = [root] if root in rows else []
+    if entry:
+        seeds.extend(pid for pid in rows if pid not in skip and tagged(pid))
+    children = {}
+    for pid, (ppid, _) in rows.items():
+        children.setdefault(ppid, []).append(pid)
+    found = set(seeds)
+    while seeds:
+        for child in children.get(seeds.pop(), ()):
+            if child not in found:
+                found.add(child)
+                seeds.append(child)
+    return {pid for pid in found if pid not in skip and not rows[pid][1]}
+
+
+def send(pids, signum):
+    for pid in pids:
+        try:
+            os.kill(pid, signum)
+        except (ProcessLookupError, PermissionError):
+            pass
+
+
+if mode == "TERM":
+    send(owned(), signal.SIGTERM)
+    sys.exit(0)
+deadline = time.monotonic() + 5
+while True:
+    stopped = set()
+    while time.monotonic() < deadline:
+        batch = owned() - stopped
+        if not batch:
+            break
+        send(batch, signal.SIGSTOP)
+        stopped |= batch
+    send(stopped, signal.SIGKILL)
+    left = owned()
+    if not left:
+        sys.exit(0)
+    if time.monotonic() >= deadline:
+        sys.stderr.write("test group processes survived teardown: %s\n" % sorted(left))
+        sys.exit(1)
+    time.sleep(0.02)
+OCTO_REAP_PY
+}
+
+stop_group() {
+    local pid="${group_pid:-}" tag="${group_tag:-}" state
+    if [[ -n "$pid" ]]; then
+        octo_reap TERM "$pid" "$tag" || :
+        for _ in 1 2 3 4 5 6 7 8; do
+            if state="$(ps -o stat= -p "$pid" 2>/dev/null)"; then
+                [[ "$state" != *Z* ]] || break
+            elif ! kill -0 "$pid" 2>/dev/null; then
+                break
+            fi
+            sleep 0.1
+        done
+    fi
+    if [[ -n "$pid" || -n "$tag" ]]; then
+        octo_reap KILL "$pid" "$tag" || printf 'warning: group %s left processes behind\n' "$tag" >&2
+    fi
+    if [[ -n "$pid" ]]; then
+        kill -KILL "$pid" 2>/dev/null || :
+        wait "$pid" 2>/dev/null || :
+    fi
+    group_pid=
+    group_tag=
+}
+
+cleanup_suite() {
+    trap '' INT TERM HUP
+    stop_group
+    chmod -R u+rwx -- "$suite_tmp" 2>/dev/null || true
+    rm -rf -- "$suite_tmp"
+}
+
+interrupt_suite() {
+    local sig="$1" pid
+    trap '' INT TERM HUP
+    if [[ -z "${group_pid:-}" ]]; then
+        for pid in $(jobs -p); do
+            group_pid="$pid"
+            stop_group
+        done
+    fi
+    cleanup_suite || printf 'warning: cleanup_suite failed\n' >&2
+    trap - EXIT "$sig"
+    kill -s "$sig" "$$"
+}
+
+trap cleanup_suite EXIT
+trap 'interrupt_suite INT' INT
+trap 'interrupt_suite TERM' TERM
+trap 'interrupt_suite HUP' HUP
+
+group_failures=0
+failed_groups=
+for octo_group in "${octo_groups[@]}"; do
+    mkdir -p -- "$suite_tmp/$octo_group/tmp"
+    group_tag="octo-group-$$-$octo_group-$RANDOM$RANDOM"
+    set +e
+    OCTO_GROUP_TAG="$group_tag" TMPDIR="$suite_tmp/$octo_group/tmp" \
+        python3 -I - "$BASH" "${BASH_SOURCE[0]}" "$octo_group" 3<&0 <<'OCTO_LAUNCH_PY' &
+import os
+import signal
+import sys
+
+# Background lists start with SIGINT and SIGQUIT ignored; restore defaults.
+for signum in (signal.SIGINT, signal.SIGQUIT):
+    signal.signal(signum, signal.SIG_DFL)
+os.dup2(3, 0)
+os.close(3)
+os.environ.pop("TEST_TMP_DIR", None)
+os.execv(sys.argv[1], [sys.argv[1], sys.argv[2], "--octo-group", sys.argv[3]])
+OCTO_LAUNCH_PY
+    group_pid=$!
+    wait "$group_pid"
+    group_status=$?
+    group_pid=
+    stop_group
+    set -e
+    if (( group_status == 130 )); then
+        cleanup_suite || printf 'warning: cleanup_suite failed\n' >&2
+        trap - EXIT
+        exit 130
+    fi
+    if (( group_status != 0 )); then
+        group_failures=$((group_failures + 1))
+        failed_groups="$failed_groups $octo_group($group_status)"
+    fi
+done
+
+if (( group_failures > 0 )); then
+    printf '\n%d test group(s) failed:%s\n' "$group_failures" "$failed_groups" >&2
+    exit 1
+fi
+printf '\nAll %d test groups passed.\n' "${#octo_groups[@]}"

@@ -1,4 +1,25 @@
 #!/usr/bin/env bash
+set -euo pipefail
+
+# Consolidated runtime suite: flow-parallel worktree isolation and wave gate contracts.
+# Each group below is a former standalone suite with its cases unchanged. The
+# wrapper reruns this file once per group (--octo-group NAME) in a fresh Bash
+# whose SIGINT and SIGQUIT are reset to SIG_DFL, so signal, timeout and
+# cancellation contracts see the dispositions of a directly launched suite.
+#
+# Groups, each formerly tests/unit/test-<group>.sh:
+#   flow-parallel-worktree-isolation
+#   flow-parallel-wave-gates
+#   worktree-bg-isolation
+
+octo_groups=(flow-parallel-worktree-isolation flow-parallel-wave-gates worktree-bg-isolation)
+
+if [[ "${1:-}" == --octo-group && $# -eq 2 ]]; then
+octo_group="$2"
+set --
+set +euo pipefail
+case "$octo_group" in
+flow-parallel-worktree-isolation)
 # flow-parallel renders one launch.sh per work package and runs them concurrently.
 # The template used to reuse the session branch, so `git worktree add <dir>
 # <current-branch>` succeeded for the first package and failed for every other
@@ -589,3 +610,575 @@ for index in "${!SKILL_FILES[@]}"; do
 done
 
 test_summary
+;;
+flow-parallel-wave-gates)
+# Execute the shipped wave monitor with inert workers, never live providers.
+set -euo pipefail
+SCRIPT_DIR="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_ROOT="$(cd -P "$SCRIPT_DIR/../.." && pwd)"
+source "$SCRIPT_DIR/../helpers/test-framework.sh"
+test_suite "Parallel wave success gates"
+test_case "invalid plans stop launch and unsuccessful prerequisites stop dependent waves"
+if python3 - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY'
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import time
+
+root = Path(sys.argv[1])
+failures = []
+checks = 0
+conflicting_outputs = ('same-wave shared output', 'unordered shared output', 'symlinked shared output')
+file_directory_conflicts = ('file before nested output', 'nested output before file')
+bad_plans = ('missing WBS', 'malformed WBS', 'empty WBS', 'invalid wave',
+             'duplicate package', 'same-wave dependency', 'invalid dependency list',
+             'unknown dependency', *conflicting_outputs, *file_directory_conflicts)
+successful_plans = ('success', 'late success', 'legacy wave default', 'plan replaced after admission',
+                    'ordered shared output', 'transitively ordered shared output',
+                    'ordered file replacement', 'similar output names')
+worker_exit_cases = ('worker exits without marker', 'worker fails after marker')
+sibling_cases = ('launcher failure cancels sibling', 'reported failure cancels sibling')
+for tree in ('.claude/skills', 'skills', 'codex-skills'):
+    text = (root / tree / 'flow-parallel/SKILL.md').read_text()
+    section = text.split('**Wave-based launch sequence:**', 1)[1]
+    recipe = re.search(r'```bash\n(.*?)\n```', section, re.S)[1]
+    for scenario in ('success', 'failed', 'missing status', 'invalid status',
+                     'timeout', 'missing dependency', 'failed dependency',
+                     'final failed', 'final missing status', 'final invalid status',
+                     *worker_exit_cases, *sibling_cases, *successful_plans[1:], *bad_plans):
+        with tempfile.TemporaryDirectory(dir=sys.argv[2]) as temporary:
+            project = Path(temporary)
+            parallel = project / '.octo/parallel'
+            binary = project / 'bin'
+            binary.mkdir()
+            # Preserve the real timeout recipe while advancing only its clock.
+            date = binary / 'date'
+            date.write_text('''#!/bin/bash
+if [[ "${WAVE_SCENARIO:-}" == "plan replaced after admission" && "$1" == +%H:%M:%S ]]; then
+  printf '{' > .octo/parallel/wbs.json
+fi
+if [[ "$1" == +%s && ( "$WAVE_SCENARIO" == timeout || "$WAVE_SCENARIO" == "late success" ||
+                       "$WAVE_SCENARIO" == "worker exits without marker" ) ]]; then
+  tick=$(cat "$WAVE_CLOCK" 2>/dev/null || echo 0)
+  if [[ "$WAVE_SCENARIO" == timeout && "$tick" == 0 ]]; then
+    # Permit the launcher to run before the monitor begins scanning.
+    /bin/sleep 0.35
+  fi
+  if [[ "$WAVE_SCENARIO" != timeout ]]; then
+    # A marker alone does not prove the launcher exited. Hold the fake clock
+    # until the launcher exits, including a launcher that leaves no marker.
+    for pid_file in .octo/parallel/WP-*/pid; do
+      [[ -f "$pid_file" ]] || continue
+      read -r pid < "$pid_file" || exit 1
+      for ((attempt=0; attempt<400; attempt++)); do
+        kill -0 "$pid" 2>/dev/null || break
+        /bin/sleep 0.01
+      done
+      if kill -0 "$pid" 2>/dev/null; then
+        : > "$WAVE_CLOCK.launcher-unsettled"
+        exit 1
+      fi
+    done
+  fi
+  echo "$tick"
+  echo "$((tick + 1000))" > "$WAVE_CLOCK"
+else
+  exec /bin/date "$@"
+fi
+''')
+            date.chmod(0o755)
+            sleep = binary / 'sleep'
+            sleep.write_text('''#!/bin/bash
+if [[ "$1" == 1 && "$WAVE_SCENARIO" == *"cancels sibling" ]]; then
+  exec /bin/sleep 0.25
+fi
+exec /bin/sleep 0.01
+''')
+            sleep.chmod(0o755)
+            cat = binary / 'cat'
+            cat.write_text('''#!/bin/bash
+if [[ "$1" == .octo/parallel/WP-1/exit-code && ! -e "$WAVE_CLOCK.prerequisite-changed" ]]; then
+  # Return the real terminal code to Wave 1, then change its retained evidence.
+  case "${WAVE_SCENARIO:-}" in
+    "missing dependency")
+      /bin/cat "$@" || exit $?
+      rm -f .octo/parallel/WP-1/.done || exit $?
+      : > "$WAVE_CLOCK.prerequisite-changed"
+      exit
+      ;;
+    "failed dependency")
+      /bin/cat "$@" || exit $?
+      printf '9\n' > "$1" || exit $?
+      : > "$WAVE_CLOCK.prerequisite-changed"
+      exit
+      ;;
+  esac
+fi
+exec /bin/cat "$@"
+''')
+            cat.chmod(0o755)
+            dependency = 'WP-0' if scenario == 'unknown dependency' else 'WP-1'
+            packages = [dict(id='WP-1', wave=1, dependencies=[]),
+                        dict(id='WP-2', wave=2, dependencies=[dependency])]
+            if scenario in sibling_cases:
+                packages.append(dict(id='WP-3', wave=1, dependencies=[]))
+            if scenario.endswith('shared output'):
+                packages[0]['expected_outputs'] = ['./src/shared.py']
+                packages[1]['expected_outputs'] = ['src/shared.py']
+                if scenario in conflicting_outputs:
+                    packages[1]['dependencies'] = []
+                if scenario == 'same-wave shared output':
+                    packages[1]['wave'] = 1
+                if scenario == 'symlinked shared output':
+                    (project / 'src').mkdir()
+                    (project / 'alias').symlink_to('src', target_is_directory=True)
+                    packages[1]['expected_outputs'] = ['alias/shared.py']
+                if scenario == 'transitively ordered shared output':
+                    packages[1]['expected_outputs'] = ['src/bridge.py']
+                    packages.append(dict(id='WP-3', wave=3, dependencies=['WP-2'],
+                                         expected_outputs=['src/shared.py']))
+            if scenario in (*file_directory_conflicts, 'ordered file replacement', 'similar output names'):
+                paths = ['src/shared.py', 'src/shared.py/nested.py']
+                if scenario == 'nested output before file':
+                    paths.reverse()
+                if scenario == 'similar output names':
+                    paths[1] = 'src/shared.py.bak/nested.py'
+                for package, path in zip(packages, paths):
+                    package['expected_outputs'] = [path]
+                if scenario != 'ordered file replacement':
+                    packages[1]['dependencies'] = []
+            for number in range(1, len(packages) + 1):
+                directory = parallel / f'WP-{number}'
+                directory.mkdir(parents=True)
+                (directory / 'instructions.md').write_text('original instructions\n')
+                status_case = scenario.removeprefix('final ')
+                affected = number == (2 if scenario.startswith('final ') else 1)
+                code = '7' if status_case == 'failed' else 'invalid' if status_case == 'invalid status' else '0'
+                script = 'cd "$(dirname "$0")" || exit 1\nprintf "launched\\n" > launched\n'
+                if scenario == 'late success':
+                    script += '/bin/sleep 0.05\n'
+                script += 'printf "retained worker evidence\\n" > output.md\n'
+                if number == 3 and scenario in sibling_cases:
+                    # Run an actual descendant and close its capture pipes so
+                    # an early monitor exit remains visible to the fixture.
+                    (directory / 'provider.sh').write_text("""trap 'touch provider-stopped; exit 0' TERM
+touch provider-ready
+# Keep the sibling alive beyond the coordinator's ten-second test timeout.
+for ((attempt=0; attempt<1500; attempt++)); do
+    [[ -e release-worker ]] && exit 0
+    /bin/sleep 0.01
+done
+exit 70
+""")
+                    script += 'bash provider.sh >/dev/null 2>&1\necho 0 > exit-code\ntouch .done\n'
+                elif number == 1 and scenario in sibling_cases:
+                    script += """for ((attempt=0; attempt<300; attempt++)); do
+    [[ -e ../WP-3/provider-ready ]] && break
+    /bin/sleep 0.01
+done
+[[ -e ../WP-3/provider-ready ]] || exit 70
+"""
+                    if scenario == 'launcher failure cancels sibling':
+                        script += 'exit 19\n'
+                    else:
+                        script += 'echo 7 > exit-code\ntouch .done\n'
+                elif number == 1 and scenario == 'timeout':
+                    # Close the capture pipes so Python can observe the monitor's
+                    # exit while the launcher remains alive for the timeout check.
+                    script += """exec >/dev/null 2>&1
+for ((attempt=0; attempt<1500; attempt++)); do
+    if [[ -f release-worker ]]; then
+        touch worker-released
+        exit 0
+    fi
+    /bin/sleep 0.01
+done
+exit 70
+"""
+                elif affected and scenario == 'worker exits without marker':
+                    script += 'exit 19\n'
+                else:
+                    if not affected or status_case != 'missing status':
+                        script += f'printf "%s\\n" "{code if affected else "0"}" > exit-code\n'
+                    script += 'touch .done\n'
+                    if affected and scenario == 'worker fails after marker':
+                        script += 'exit 19\n'
+                (directory / 'launch.sh').write_text(script)
+            wbs = parallel / 'wbs.json'
+            if scenario == 'legacy wave default':
+                for package in packages:
+                    package.pop('wave')
+                    package.pop('dependencies')
+            elif scenario == 'invalid wave':
+                packages[1]['wave'] = 0
+            elif scenario == 'duplicate package':
+                packages[1]['id'] = packages[0]['id']
+            elif scenario == 'same-wave dependency':
+                packages[1]['wave'] = packages[0]['wave']
+            elif scenario == 'invalid dependency list':
+                packages[1]['dependencies'] = 'WP-1'
+
+            if scenario == 'malformed WBS':
+                wbs.write_text('{')
+            elif scenario == 'empty WBS':
+                wbs.write_text(json.dumps(dict(work_packages=[])))
+            elif scenario != 'missing WBS':
+                wbs.write_text(json.dumps(dict(work_packages=packages)))
+            env = dict(os.environ, PATH=str(binary) + ':' + os.environ['PATH'],
+                       WAVE_SCENARIO=scenario, WAVE_CLOCK=str(project / 'clock'),
+                       CLAUDE_PLUGIN_ROOT=str(project / 'inert-plugin'),
+                       CODEX_PLUGIN_ROOT=str(project / 'inert-plugin'))
+            try:
+                result = subprocess.run(['bash', '-c', recipe], cwd=project, env=env,
+                                        capture_output=True, text=True, timeout=10)
+            finally:
+                if scenario in sibling_cases:
+                    sibling = parallel / 'WP-3'
+                    if not (sibling / 'provider-stopped').exists():
+                        (sibling / 'release-worker').touch()
+                        deadline = time.monotonic() + 2
+                        while not (sibling / '.done').exists() and time.monotonic() < deadline:
+                            time.sleep(0.01)
+                if scenario == 'timeout':
+                    worker = parallel / 'WP-1'
+                    (worker / 'release-worker').touch()
+                    deadline = time.monotonic() + 2
+                    while not (worker / 'worker-released').exists() and time.monotonic() < deadline:
+                        time.sleep(0.01)
+                    assert (worker / 'worker-released').exists(), 'timeout fixture did not acknowledge cleanup'
+            second = parallel / 'WP-2'
+            valid = result.returncode == 0 and (second / 'launched').exists()
+            if scenario == 'transitively ordered shared output':
+                valid = valid and (parallel / 'WP-3/launched').exists()
+            if scenario.startswith('final '):
+                valid = (result.returncode != 0 and (second / 'launched').exists()
+                         and 'All waves executed.' not in result.stdout)
+            elif scenario not in successful_plans:
+                valid = (result.returncode != 0 and not (second / 'launched').exists()
+                         and (second / 'instructions.md').read_text() == 'original instructions\n'
+                         and 'All waves executed.' not in result.stdout)
+            if scenario in ('late success', 'worker exits without marker'):
+                valid = valid and not (project / 'clock.launcher-unsettled').exists()
+            if scenario in worker_exit_cases:
+                valid = (valid and 'WP-1 launcher exited with status 19' in result.stderr
+                         and 'TIMEOUT' not in result.stderr)
+            if scenario in sibling_cases:
+                valid = (valid and (sibling / 'provider-ready').exists()
+                         and (sibling / 'provider-stopped').exists()
+                         and (sibling / 'pid').exists() and (sibling / 'output.md').exists()
+                         and 'TIMEOUT' not in result.stderr)
+            if scenario == 'timeout':
+                valid = valid and 'TIMEOUT: Wave 1' in result.stderr
+            if scenario in bad_plans:
+                valid = (valid and not (parallel / 'WP-1/launched').exists()
+                         and not (parallel / 'WP-1/pid').exists())
+            if scenario in ('missing dependency', 'failed dependency'):
+                valid = (valid and (parallel / 'WP-1/launched').exists()
+                         and 'Wave 1 complete' in result.stdout
+                         and 'Wave 2 blocked: dependency WP-1 of WP-2' in result.stderr)
+            if scenario in conflicting_outputs:
+                valid = valid and 'src/shared.py' in result.stderr and 'WP-1' in result.stderr and 'WP-2' in result.stderr
+            if scenario in file_directory_conflicts:
+                valid = (valid and all(value in result.stderr for value in
+                         ('src/shared.py', 'src/shared.py/nested.py', 'WP-1', 'WP-2')))
+            if scenario == 'same-wave dependency':
+                valid = valid and 'WP-2 needs all dependencies in earlier waves' in result.stderr
+            if not valid:
+                failures.append(f'{tree}: {scenario}: rc={result.returncode}, '
+                                f'dependent launched={(second / "launched").exists()}\n'
+                                + result.stdout + result.stderr)
+            checks += 1
+if failures:
+    raise SystemExit('\n'.join(failures))
+print(f'{checks} production wave controls passed')
+PY
+then test_pass; else test_fail "wave monitor accepted an invalid plan or advanced without successful prerequisites"; fi
+test_summary
+;;
+worktree-bg-isolation)
+# Tests for native Claude Code worktree ownership.
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+
+source "$SCRIPT_DIR/../helpers/test-framework.sh"
+test_suite "Native worktree lifecycle"
+
+HOOKS_JSON="$PROJECT_ROOT/hooks/claude-hooks.json"
+
+test_case "plugin does not replace Claude Code native WorktreeCreate"
+if ! jq -e '.hooks.WorktreeCreate // empty' "$HOOKS_JSON" >/dev/null; then
+    test_pass
+else
+    test_fail "WorktreeCreate command hooks replace native Git creation and must return a created path"
+fi
+
+test_case "plugin does not replace Claude Code native WorktreeRemove"
+if ! jq -e '.hooks.WorktreeRemove // empty' "$HOOKS_JSON" >/dev/null; then
+    test_pass
+else
+    test_fail "WorktreeRemove is paired only with custom non-Git worktree creation"
+fi
+
+test_case "plugin does not ship dormant worktree credential writers"
+if [[ ! -e "$PROJECT_ROOT/hooks/worktree-setup.sh" && ! -e "$PROJECT_ROOT/hooks/worktree-teardown.sh" ]]; then
+    test_pass
+else
+    test_fail "obsolete worktree hook can persist provider credentials in a repository"
+fi
+
+test_case "providers.sh downgrades SUPPORTS_WORKTREE_ISOLATION when flag is false"
+if grep -q 'OCTOPUS_WORKTREE_BG_ISOLATION' "$PROJECT_ROOT/scripts/lib/providers.sh"; then
+    test_pass
+else
+    test_fail "providers.sh does not honor OCTOPUS_WORKTREE_BG_ISOLATION"
+fi
+
+test_summary
+;;
+*)
+    printf 'unknown test group: %s\n' "$octo_group" >&2
+    exit 2
+    ;;
+esac
+exit
+fi
+
+suite_tmp_base="${TEST_TMP_DIR:-${TMPDIR:-/tmp}}"
+mkdir -p -- "$suite_tmp_base" || exit 1
+suite_tmp_base="$(CDPATH='' cd -P -- "$suite_tmp_base" && pwd -P)" || exit 1
+suite_tmp="$(mktemp -d "$suite_tmp_base/octo-suite.XXXXXX")" || exit 1
+group_pid=
+group_tag=
+
+# Usage: octo_reap TERM|KILL PID TAG. TERM signals the worker tree and tagged
+# processes once. KILL freezes them until no new member appears, kills them,
+# and fails unless none remain (including PPID=1 orphans that carry the tag).
+octo_reap() {
+    python3 -I - "$@" <<'OCTO_REAP_PY'
+import os
+import signal
+import struct
+import subprocess
+import sys
+import time
+
+mode, root, tag = sys.argv[1], sys.argv[2], sys.argv[3]
+root = int(root) if root else 0
+entry = ("OCTO_GROUP_TAG=" + tag).encode() if tag else None
+linux = sys.platform.startswith("linux")
+skip = {0, 1, os.getpid(), os.getppid()}
+libc = []
+
+
+def darwin_env(pid):
+    import ctypes
+
+    if not libc:
+        libc.append(ctypes.CDLL(None, use_errno=True))
+    size = ctypes.c_size_t(ctypes.sizeof(ctypes.c_int))
+    argmax = ctypes.c_int(0)
+    mib = (ctypes.c_int * 3)(1, 8, 0)  # CTL_KERN, KERN_ARGMAX
+    if libc[0].sysctl(mib, 2, ctypes.byref(argmax), ctypes.byref(size), None, 0) != 0:
+        return []
+    buf = ctypes.create_string_buffer(argmax.value)
+    size = ctypes.c_size_t(argmax.value)
+    mib = (ctypes.c_int * 3)(1, 49, pid)  # CTL_KERN, KERN_PROCARGS2
+    if libc[0].sysctl(mib, 3, buf, ctypes.byref(size), None, 0) != 0:
+        return []
+    raw = buf.raw[: size.value]
+    argc = int.from_bytes(raw[:4], sys.byteorder)
+    rest = raw[4:]
+    end = rest.find(b"\0")
+    if end < 0:
+        return []
+    end += 1
+    pos = end + (-end) % struct.calcsize("P")
+    if rest[end:pos].strip(b"\0"):
+        pos = end
+    fields = [field for field in rest[pos:].split(b"\0")]
+    env = []
+    for field in fields[argc:]:
+        if not field:
+            break
+        env.append(field)
+    return env
+
+
+def table():
+    rows = {}
+    if linux:
+        for name in os.listdir("/proc"):
+            if not name.isdecimal():
+                continue
+            try:
+                with open("/proc/%s/stat" % name, "rb") as handle:
+                    fields = handle.read().rsplit(b")", 1)[1].split()
+                rows[int(name)] = (int(fields[1]), fields[0] in (b"Z", b"X"))
+            except (OSError, IndexError, ValueError):
+                continue
+        return rows
+    # Separate -o flags: BSD ps treats text after the first '=' as a header.
+    out = subprocess.check_output(["/bin/ps", "-ax", "-o", "pid=", "-o", "ppid=", "-o", "stat="], text=True)
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) >= 3 and parts[0].isdecimal() and parts[1].isdecimal():
+            rows[int(parts[0])] = (int(parts[1]), parts[2].startswith("Z"))
+    return rows
+
+
+def tagged(pid):
+    try:
+        if linux:
+            with open("/proc/%d/environ" % pid, "rb") as handle:
+                return entry in handle.read().split(b"\0")
+        return entry in darwin_env(pid)
+    except OSError:
+        return False
+
+
+def owned():
+    rows = table()
+    seeds = [root] if root in rows else []
+    if entry:
+        seeds.extend(pid for pid in rows if pid not in skip and tagged(pid))
+    children = {}
+    for pid, (ppid, _) in rows.items():
+        children.setdefault(ppid, []).append(pid)
+    found = set(seeds)
+    while seeds:
+        for child in children.get(seeds.pop(), ()):
+            if child not in found:
+                found.add(child)
+                seeds.append(child)
+    return {pid for pid in found if pid not in skip and not rows[pid][1]}
+
+
+def send(pids, signum):
+    for pid in pids:
+        try:
+            os.kill(pid, signum)
+        except (ProcessLookupError, PermissionError):
+            pass
+
+
+if mode == "TERM":
+    send(owned(), signal.SIGTERM)
+    sys.exit(0)
+deadline = time.monotonic() + 5
+while True:
+    stopped = set()
+    while time.monotonic() < deadline:
+        batch = owned() - stopped
+        if not batch:
+            break
+        send(batch, signal.SIGSTOP)
+        stopped |= batch
+    send(stopped, signal.SIGKILL)
+    left = owned()
+    if not left:
+        sys.exit(0)
+    if time.monotonic() >= deadline:
+        sys.stderr.write("test group processes survived teardown: %s\n" % sorted(left))
+        sys.exit(1)
+    time.sleep(0.02)
+OCTO_REAP_PY
+}
+
+stop_group() {
+    local pid="${group_pid:-}" tag="${group_tag:-}" state
+    if [[ -n "$pid" ]]; then
+        octo_reap TERM "$pid" "$tag" || :
+        for _ in 1 2 3 4 5 6 7 8; do
+            if state="$(ps -o stat= -p "$pid" 2>/dev/null)"; then
+                [[ "$state" != *Z* ]] || break
+            elif ! kill -0 "$pid" 2>/dev/null; then
+                break
+            fi
+            sleep 0.1
+        done
+    fi
+    if [[ -n "$pid" || -n "$tag" ]]; then
+        octo_reap KILL "$pid" "$tag" || printf 'warning: group %s left processes behind\n' "$tag" >&2
+    fi
+    if [[ -n "$pid" ]]; then
+        kill -KILL "$pid" 2>/dev/null || :
+        wait "$pid" 2>/dev/null || :
+    fi
+    group_pid=
+    group_tag=
+}
+
+cleanup_suite() {
+    trap '' INT TERM HUP
+    stop_group
+    chmod -R u+rwx -- "$suite_tmp" 2>/dev/null || true
+    rm -rf -- "$suite_tmp"
+}
+
+interrupt_suite() {
+    local sig="$1" pid
+    trap '' INT TERM HUP
+    if [[ -z "${group_pid:-}" ]]; then
+        for pid in $(jobs -p); do
+            group_pid="$pid"
+            stop_group
+        done
+    fi
+    cleanup_suite || printf 'warning: cleanup_suite failed\n' >&2
+    trap - EXIT "$sig"
+    kill -s "$sig" "$$"
+}
+
+trap cleanup_suite EXIT
+trap 'interrupt_suite INT' INT
+trap 'interrupt_suite TERM' TERM
+trap 'interrupt_suite HUP' HUP
+
+group_failures=0
+failed_groups=
+for octo_group in "${octo_groups[@]}"; do
+    mkdir -p -- "$suite_tmp/$octo_group/tmp"
+    group_tag="octo-group-$$-$octo_group-$RANDOM$RANDOM"
+    set +e
+    OCTO_GROUP_TAG="$group_tag" TMPDIR="$suite_tmp/$octo_group/tmp" \
+        python3 -I - "$BASH" "${BASH_SOURCE[0]}" "$octo_group" 3<&0 <<'OCTO_LAUNCH_PY' &
+import os
+import signal
+import sys
+
+# Background lists start with SIGINT and SIGQUIT ignored; restore defaults.
+for signum in (signal.SIGINT, signal.SIGQUIT):
+    signal.signal(signum, signal.SIG_DFL)
+os.dup2(3, 0)
+os.close(3)
+os.environ.pop("TEST_TMP_DIR", None)
+os.execv(sys.argv[1], [sys.argv[1], sys.argv[2], "--octo-group", sys.argv[3]])
+OCTO_LAUNCH_PY
+    group_pid=$!
+    wait "$group_pid"
+    group_status=$?
+    group_pid=
+    stop_group
+    set -e
+    if (( group_status == 130 )); then
+        cleanup_suite || printf 'warning: cleanup_suite failed\n' >&2
+        trap - EXIT
+        exit 130
+    fi
+    if (( group_status != 0 )); then
+        group_failures=$((group_failures + 1))
+        failed_groups="$failed_groups $octo_group($group_status)"
+    fi
+done
+
+if (( group_failures > 0 )); then
+    printf '\n%d test group(s) failed:%s\n' "$group_failures" "$failed_groups" >&2
+    exit 1
+fi
+printf '\nAll %d test groups passed.\n' "${#octo_groups[@]}"
