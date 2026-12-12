@@ -169,9 +169,32 @@ def kill_owned(pid, session, entry):
             os.close(pidfd)
 
 
+def reraise(signum):
+    signal.signal(signum, signal.SIG_DFL)
+    signal.pthread_sigmask(signal.SIG_UNBLOCK, {signum})
+    os.kill(os.getpid(), signum)
+    return 128 + signum
+
+
 def stop_run(session, entry):
-    """SIGKILL the session and tagged escapees until none remain."""
+    """Give a live suite leader a brief SIGTERM grace, then SIGKILL all survivors."""
     me = os.getpid()
+    if not zombie(session):
+        try:
+            if os.getsid(session) == session:
+                os.kill(session, signal.SIGTERM)
+                grace = time.monotonic() + 0.4
+                while time.monotonic() < grace:
+                    if zombie(session):
+                        break
+                    try:
+                        os.kill(session, 0)
+                    except ProcessLookupError:
+                        break
+                    time.sleep(0.01)
+        except (ProcessLookupError, PermissionError):
+            pass
+
     deadline = time.monotonic() + 5
     while True:
         try:
@@ -198,7 +221,27 @@ def make_root():
         os.makedirs(base, exist_ok=True)
         return tempfile.mkdtemp(prefix="council-run.", dir=base)
     base = os.path.abspath(os.environ.get("TMPDIR") or "/tmp")
+    os.makedirs(base, exist_ok=True)
     return tempfile.mkdtemp(prefix="octopus-tests-council.", dir=base)
+
+
+def cleanup_registered_paths(root):
+    manifest = os.path.join(root, ".cleanup-paths")
+    try:
+        with open(manifest, "rb") as handle:
+            entries = handle.read().splitlines()
+    except OSError:
+        return
+    for raw in entries:
+        if not raw:
+            continue
+        path = os.fsdecode(raw)
+        if not os.path.isabs(path):
+            continue
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
 
 
 def watch(trigger, result, path_write, ready_write, session, entry):
@@ -236,6 +279,7 @@ def watch(trigger, result, path_write, ready_write, session, entry):
             stop_run(session, entry)
         finally:
             if root is not None:
+                cleanup_registered_paths(root)
                 shutil.rmtree(root, ignore_errors=True)
                 if os.path.exists(root):
                     raise RuntimeError(f"could not remove {root}")
@@ -284,6 +328,10 @@ def launch_suite(trigger, result, ready_write, tag):
         sys.exit("council watchdog could not create the run directory")
     env = dict(os.environ, TEST_TMP_DIR=root, TMPDIR=root, _CT_SUPERVISED_ROOT=root)
     env[TAG] = tag  # in the exec-time environment, so /proc/PID/environ has it
+    for signum_name in ("SIGPIPE", "SIGXFSZ"):
+        signum = getattr(signal, signum_name, None)
+        if signum is not None:
+            signal.signal(signum, signal.SIG_DFL)
     bash, script, *args = sys.argv[1:]
     os.execve(bash, [bash, script, "--council-child", *args], env)
 
@@ -479,7 +527,7 @@ def main():
             guard_ready_write,
         ):
             os.close(fd)
-        return 128 + interrupted
+        return reraise(interrupted)
 
     # Fork fixture first behind the start_read barrier so both sentinel and the
     # out-of-group startup_owner inherit its PID and pidfd before setsid().
@@ -549,7 +597,7 @@ def main():
                 pass
 
     if interrupted:
-        return 128 + interrupted
+        return reraise(interrupted)
     if cleaned != b"0":
         raise RuntimeError("council watchdog did not complete teardown")
     if os.WIFSIGNALED(status):

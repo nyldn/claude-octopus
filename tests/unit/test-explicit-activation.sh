@@ -1,19 +1,24 @@
 #!/usr/bin/env bash
-# Regression coverage for issue #898: Octopus stays dormant until explicitly used.
+# Explicit workflow activation and prompt routing.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd -P "$SCRIPT_DIR/../.." && pwd)"
-
+# shellcheck source=tests/helpers/test-framework.sh
 source "$SCRIPT_DIR/../helpers/test-framework.sh"
-test_suite "Explicit-only Octopus activation"
 
-pass() { test_case "$1"; test_pass; }
-fail() { test_case "$1"; test_fail "${2:-$1}"; }
+explicit_activation_cases() {
+    # Regression coverage for issue #898: Octopus stays dormant until explicitly used.
 
-frontmatter_value() {
-    local file="$1" key="$2"
-    awk -v key="$key" '
+
+    test_suite "Explicit-only Octopus activation"
+
+    pass() { test_case "$1"; test_pass; }
+    fail() { test_case "$1"; test_fail "${2:-$1}"; }
+
+    frontmatter_value() {
+        local file="$1" key="$2"
+        awk -v key="$key" '
         BEGIN { in_frontmatter = 0 }
         /^---$/ { if (in_frontmatter) exit; in_frontmatter = 1; next }
         in_frontmatter && index($0, key ":") == 1 {
@@ -22,66 +27,66 @@ frontmatter_value() {
             exit
         }
     ' "$file"
-}
+    }
 
-test_case "every shipped command is manual-only"
-bad=""
-for file in "$PROJECT_ROOT"/commands/*.md; do
-    [[ "$(frontmatter_value "$file" disable-model-invocation)" == "true" ]] || bad="$bad ${file##*/}"
-done
-if [[ -z "$bad" ]]; then
-    test_pass
-else
-    test_fail "commands missing disable-model-invocation: true:$bad"
-fi
+    test_case "every shipped command is manual-only"
+    bad=""
+    for file in "$PROJECT_ROOT"/commands/*.md; do
+        [[ "$(frontmatter_value "$file" disable-model-invocation)" == "true" ]] || bad="$bad ${file##*/}"
+    done
+    if [[ -z "$bad" ]]; then
+        test_pass
+    else
+        test_fail "commands missing disable-model-invocation: true:$bad"
+    fi
 
-test_case "every source and generated skill is manual-only"
-bad=""
-while IFS= read -r file; do
-    [[ "$(frontmatter_value "$file" disable-model-invocation)" == "true" ]] || bad="$bad ${file#$PROJECT_ROOT/}"
-done < <(find "$PROJECT_ROOT/.claude/skills" "$PROJECT_ROOT/skills" -name SKILL.md -type f | sort)
-if [[ -z "$bad" ]]; then
-    test_pass
-else
-    test_fail "skills missing disable-model-invocation: true:$bad"
-fi
+    test_case "every source and generated skill is manual-only"
+    bad=""
+    while IFS= read -r file; do
+        [[ "$(frontmatter_value "$file" disable-model-invocation)" == "true" ]] || bad="$bad ${file#$PROJECT_ROOT/}"
+    done < <(find "$PROJECT_ROOT/.claude/skills" "$PROJECT_ROOT/skills" -name SKILL.md -type f | sort)
+    if [[ -z "$bad" ]]; then
+        test_pass
+    else
+        test_fail "skills missing disable-model-invocation: true:$bad"
+    fi
 
-test_case "ordinary prompts are silent when router mode is unset"
-home_dir="$TEST_TMP_DIR/default-router-home"
-mkdir -p "$home_dir/.claude-octopus"
-output="$(printf '%s' '{"hook_event_name":"UserPromptSubmit","session_id":"plain","prompt":"research options for OAuth"}' \
+    test_case "ordinary prompts are silent when router mode is unset"
+    home_dir="$TEST_TMP_DIR/default-router-home"
+    mkdir -p "$home_dir/.claude-octopus"
+    output="$(printf '%s' '{"hook_event_name":"UserPromptSubmit","session_id":"plain","prompt":"research options for OAuth"}' \
     | env -u OCTOPUS_AUTO_ROUTER_MODE -u OCTOPUS_AUTO_INVOKE \
         HOME="$home_dir" CLAUDE_PLUGIN_ROOT="$PROJECT_ROOT" \
         "$PROJECT_ROOT/hooks/user-prompt-submit.sh")"
-if [[ -z "$output" ]]; then
-    test_pass
-else
-    test_fail "default router injected context: $output"
-fi
+    if [[ -z "$output" ]]; then
+        test_pass
+    else
+        test_fail "default router injected context: $output"
+    fi
 
-test_case "explicit commands still receive alias handling when router is off"
-output="$(printf '%s' '{"hook_event_name":"UserPromptSubmit","session_id":"explicit","prompt":"/octo:configure providers"}' \
+    test_case "explicit commands still receive alias handling when router is off"
+    output="$(printf '%s' '{"hook_event_name":"UserPromptSubmit","session_id":"explicit","prompt":"/octo:configure providers"}' \
     | HOME="$home_dir" CLAUDE_PLUGIN_ROOT="$PROJECT_ROOT" OCTOPUS_AUTO_ROUTER_MODE=off \
         "$PROJECT_ROOT/hooks/user-prompt-submit.sh")"
-if [[ "$output" == *"Alias resolved: /octo:configure -> /octo:setup"* ]]; then
-    test_pass
-else
-    test_fail "explicit alias handling was lost: ${output:-<empty>}"
-fi
+    if [[ "$output" == *"Alias resolved: /octo:configure -> /octo:setup"* ]]; then
+        test_pass
+    else
+        test_fail "explicit alias handling was lost: ${output:-<empty>}"
+    fi
 
-test_case "router remains available as an explicit opt-in"
-output="$(printf '%s' '{"hook_event_name":"UserPromptSubmit","session_id":"opt-in","prompt":"research options for OAuth"}' \
+    test_case "router remains available as an explicit opt-in"
+    output="$(printf '%s' '{"hook_event_name":"UserPromptSubmit","session_id":"opt-in","prompt":"research options for OAuth"}' \
     | HOME="$home_dir" CLAUDE_PLUGIN_ROOT="$PROJECT_ROOT" OCTOPUS_AUTO_ROUTER_MODE=invoke \
         "$PROJECT_ROOT/hooks/user-prompt-submit.sh")"
-if [[ "$output" == *"Opt-in auto-route: discover"* ]] \
-   && [[ "$output" == *"commands/discover.md"* ]]; then
-    test_pass
-else
-    test_fail "opt-in router did not route: ${output:-<empty>}"
-fi
+    if [[ "$output" == *"Opt-in auto-route: discover"* ]] \
+       && [[ "$output" == *"commands/discover.md"* ]]; then
+        test_pass
+    else
+        test_fail "opt-in router did not route: ${output:-<empty>}"
+    fi
 
-test_case "explicit router constrains command paths to a closed allowlist"
-if python3 - "$PROJECT_ROOT/commands/auto.md" <<'PY'
+    test_case "explicit router constrains command paths to a closed allowlist"
+    if python3 - "$PROJECT_ROOT/commands/auto.md" <<'PY'
 import re, sys
 text = open(sys.argv[1], encoding="utf-8").read()
 route_section = text.split("### STEP 3:", 1)[1].split("### STEP 4:", 1)[0]
@@ -90,117 +95,117 @@ allow_section = text.split("closed allowlist:", 1)[1].split("The token is contro
 allowed = set(re.findall(r"`([^`]+)`", allow_section))
 raise SystemExit(0 if emitted and emitted == allowed else 1)
 PY
-then
-    if grep -q 'Reject `\.\.`, `/`, `\\\\`, or non-allowlisted values' "$PROJECT_ROOT/commands/auto.md" \
-        && grep -q 'confirmed medium-confidence execution' "$PROJECT_ROOT/commands/auto.md" \
-        && ! grep -q 'commands/<validated-token>\.md' "$PROJECT_ROOT/commands/auto.md"; then
+    then
+        if grep -q 'Reject `\.\.`, `/`, `\\\\`, or non-allowlisted values' "$PROJECT_ROOT/commands/auto.md" \
+            && grep -q 'confirmed medium-confidence execution' "$PROJECT_ROOT/commands/auto.md" \
+            && ! grep -q 'commands/<validated-token>\.md' "$PROJECT_ROOT/commands/auto.md"; then
+            test_pass
+        else
+            test_fail "smart router does not reject unsafe command paths"
+        fi
+    else
+        test_fail "smart router allowlist differs from the routes it can emit"
+    fi
+
+    test_case "manual composition contract separates model and hook roots"
+    if grep -q 'Manual composition contract' "$PROJECT_ROOT/docs/PLUGIN-ASSEMBLY-STANDARD.md" \
+        && grep -q 'second plugin trust boundary' "$PROJECT_ROOT/docs/PLUGIN-ASSEMBLY-STANDARD.md" \
+        && grep -q '`CLAUDE_PLUGIN_ROOT` for hooks and runtime scripts' "$PROJECT_ROOT/docs/PLUGIN-ASSEMBLY-STANDARD.md" \
+        && ! grep -E '^[^#]*Skill\(' "$PROJECT_ROOT"/commands/*.md \
+            | grep -vE '❌|Wrong|wrong|PROHIBITED|DO NOT|not resolvable|loops|INSTEAD' >/dev/null; then
         test_pass
     else
-        test_fail "smart router does not reject unsafe command paths"
+        test_fail "manual composition contract is missing or a positive Skill() caller remains"
     fi
-else
-    test_fail "smart router allowlist differs from the routes it can emit"
-fi
 
-test_case "manual composition contract separates model and hook roots"
-if grep -q 'Manual composition contract' "$PROJECT_ROOT/docs/PLUGIN-ASSEMBLY-STANDARD.md" \
-    && grep -q 'second plugin trust boundary' "$PROJECT_ROOT/docs/PLUGIN-ASSEMBLY-STANDARD.md" \
-    && grep -q '`CLAUDE_PLUGIN_ROOT` for hooks and runtime scripts' "$PROJECT_ROOT/docs/PLUGIN-ASSEMBLY-STANDARD.md" \
-    && ! grep -E '^[^#]*Skill\(' "$PROJECT_ROOT"/commands/*.md \
-        | grep -vE '❌|Wrong|wrong|PROHIBITED|DO NOT|not resolvable|loops|INSTEAD' >/dev/null; then
-    test_pass
-else
-    test_fail "manual composition contract is missing or a positive Skill() caller remains"
-fi
-
-test_case "SessionStart router reinforcement is silent by default"
-output="$(printf '%s' '{"hook_event_name":"SessionStart","session_id":"plain"}' \
+    test_case "SessionStart router reinforcement is silent by default"
+    output="$(printf '%s' '{"hook_event_name":"SessionStart","session_id":"plain"}' \
     | env -u OCTOPUS_AUTO_ROUTER_MODE -u OCTOPUS_AUTO_INVOKE \
         HOME="$home_dir" CLAUDE_PLUGIN_ROOT="$PROJECT_ROOT" \
         "$PROJECT_ROOT/hooks/auto-router-inject.sh")"
-if [[ -z "$output" ]]; then
-    test_pass
-else
-    test_fail "default SessionStart injected router context: $output"
-fi
+    if [[ -z "$output" ]]; then
+        test_pass
+    else
+        test_fail "default SessionStart injected router context: $output"
+    fi
 
-test_case "compound-task coaching is opt-in outside a workflow"
-compound='{"hook_event_name":"UserPromptSubmit","session_id":"plain","prompt":"fix the parser and then update the tests"}'
-output="$(printf '%s' "$compound" | HOME="$home_dir" "$PROJECT_ROOT/hooks/done-criteria.sh")"
-if [[ -z "$output" ]]; then
-    test_pass
-else
-    test_fail "default done-criteria hook engaged: $output"
-fi
+    test_case "compound-task coaching is opt-in outside a workflow"
+    compound='{"hook_event_name":"UserPromptSubmit","session_id":"plain","prompt":"fix the parser and then update the tests"}'
+    output="$(printf '%s' "$compound" | HOME="$home_dir" "$PROJECT_ROOT/hooks/done-criteria.sh")"
+    if [[ -z "$output" ]]; then
+        test_pass
+    else
+        test_fail "default done-criteria hook engaged: $output"
+    fi
 
-test_case "compound-task coaching remains available by explicit opt-in"
-output="$(printf '%s' "$compound" | HOME="$home_dir" OCTO_DONE_CRITERIA=on "$PROJECT_ROOT/hooks/done-criteria.sh")"
-if [[ "$output" == *"Compound task detected"* ]]; then
-    test_pass
-else
-    test_fail "opt-in done criteria did not engage: ${output:-<empty>}"
-fi
+    test_case "compound-task coaching remains available by explicit opt-in"
+    output="$(printf '%s' "$compound" | HOME="$home_dir" OCTO_DONE_CRITERIA=on "$PROJECT_ROOT/hooks/done-criteria.sh")"
+    if [[ "$output" == *"Compound task detected"* ]]; then
+        test_pass
+    else
+        test_fail "opt-in done criteria did not engage: ${output:-<empty>}"
+    fi
 
-test_case "global context reinforcement is silent without an active matching workflow"
-output="$(printf '%s' '{"hook_event_name":"SessionStart","session_id":"plain"}' \
+    test_case "global context reinforcement is silent without an active matching workflow"
+    output="$(printf '%s' '{"hook_event_name":"SessionStart","session_id":"plain"}' \
     | HOME="$home_dir" CLAUDE_PLUGIN_ROOT="$PROJECT_ROOT" "$PROJECT_ROOT/hooks/context-reinforcement.sh")"
-if [[ -z "$output" ]]; then
-    test_pass
-else
-    test_fail "inactive session received workflow enforcement: $output"
-fi
+    if [[ -z "$output" ]]; then
+        test_pass
+    else
+        test_fail "inactive session received workflow enforcement: $output"
+    fi
 
-test_case "first-run message offers setup but never auto-invokes it"
-first_home="$TEST_TMP_DIR/first-run-home"
-mkdir -p "$first_home"
-output="$(printf '%s' '{"hook_event_name":"SessionStart","session_id":"first"}' \
+    test_case "first-run message offers setup but never auto-invokes it"
+    first_home="$TEST_TMP_DIR/first-run-home"
+    mkdir -p "$first_home"
+    output="$(printf '%s' '{"hook_event_name":"SessionStart","session_id":"first"}' \
     | HOME="$first_home" CLAUDE_PLUGIN_ROOT="$PROJECT_ROOT" "$PROJECT_ROOT/hooks/session-start-memory.sh")"
-if [[ "$output" == *"/octo:setup"* ]] \
-   && [[ "$output" != *"Invoke the octo:setup skill now"* ]] \
-   && [[ "$output" != *"auto-runs"* ]]; then
-    test_pass
-else
-    test_fail "first-run setup was not a manual offer: ${output:-<empty>}"
-fi
+    if [[ "$output" == *"/octo:setup"* ]] \
+       && [[ "$output" != *"Invoke the octo:setup skill now"* ]] \
+       && [[ "$output" != *"auto-runs"* ]]; then
+        test_pass
+    else
+        test_fail "first-run setup was not a manual offer: ${output:-<empty>}"
+    fi
 
-test_case "provider validator is host-filtered to orchestrate.sh commands"
-if python3 - "$PROJECT_ROOT/hooks/claude-hooks.json" <<'PY'
+    test_case "provider validator is host-filtered to orchestrate.sh commands"
+    if python3 - "$PROJECT_ROOT/hooks/claude-hooks.json" <<'PY'
 import json, shlex, sys
 d = json.load(open(sys.argv[1]))["hooks"]["PreToolUse"]
 matches = [h for group in d for h in group.get("hooks", [])
            if h.get("command") and shlex.split(h["command"])[0].endswith("provider-routing-validator.sh")]
 raise SystemExit(0 if len(matches) == 1 and "orchestrate.sh" in matches[0].get("if", "") else 1)
 PY
-then
-    test_pass
-else
-    test_fail "provider validator still spawns for every Bash call"
-fi
+    then
+        test_pass
+    else
+        test_fail "provider validator still spawns for every Bash call"
+    fi
 
-test_case "provider validator itself fast-exits on unrelated commands"
-output="$(printf '%s' '{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"pwd"}}' \
+    test_case "provider validator itself fast-exits on unrelated commands"
+    output="$(printf '%s' '{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"pwd"}}' \
     | "$PROJECT_ROOT/hooks/provider-routing-validator.sh" 2>&1)"
-if [[ -z "$output" ]]; then
-    test_pass
-else
-    test_fail "unrelated Bash command triggered provider validation: $output"
-fi
+    if [[ -z "$output" ]]; then
+        test_pass
+    else
+        test_fail "unrelated Bash command triggered provider validation: $output"
+    fi
 
-test_case "quality gate is host-filtered and stale-client safe"
-if jq -e '
+    test_case "quality gate is host-filtered and stale-client safe"
+    if jq -e '
     .hooks.PostToolUse[].hooks[]
     | select(.command == "\"${CLAUDE_PLUGIN_ROOT}/hooks/quality-gate.sh\"")
     | .if == "Bash(*orchestrate.sh*)"
 ' "$PROJECT_ROOT/hooks/claude-hooks.json" >/dev/null 2>&1 \
-    && [[ -z "$(printf '%s\n' '{"tool_name":"Bash","tool_input":{"command":"pwd"}}' \
+        && [[ -z "$(printf '%s\n' '{"tool_name":"Bash","tool_input":{"command":"pwd"}}' \
         | HOME="$home_dir" CLAUDE_PLUGIN_ROOT="$PROJECT_ROOT" bash "$PROJECT_ROOT/hooks/quality-gate.sh" 2>/dev/null)" ]]; then
-    test_pass
-else
-    test_fail "quality gate can still run for unrelated Bash calls"
-fi
+        test_pass
+    else
+        test_fail "quality gate can still run for unrelated Bash calls"
+    fi
 
-test_case "direct-provider guard is host-filtered to provider commands"
-if python3 - "$PROJECT_ROOT/hooks/claude-hooks.json" <<'PY'
+    test_case "direct-provider guard is host-filtered to provider commands"
+    if python3 - "$PROJECT_ROOT/hooks/claude-hooks.json" <<'PY'
 import json, shlex, sys
 d = json.load(open(sys.argv[1]))["hooks"]["PreToolUse"]
 filters = sorted(h.get("if", "") for group in d for h in group.get("hooks", [])
@@ -208,47 +213,47 @@ filters = sorted(h.get("if", "") for group in d for h in group.get("hooks", [])
 expected = ["Bash(codex *)", "Bash(gemini *)", "Bash(qwen *)"]
 raise SystemExit(0 if filters == expected else 1)
 PY
-then
-    test_pass
-else
-    test_fail "direct-provider guard still spawns for unrelated Bash commands"
-fi
+    then
+        test_pass
+    else
+        test_fail "direct-provider guard still spawns for unrelated Bash commands"
+    fi
 
-test_case "plugin subagents require an explicit Octopus workflow"
-bad=""
-for file in "$PROJECT_ROOT"/.claude/agents/*.md; do
-    grep -q 'Delegate only when the user explicitly starts an Octopus workflow' "$file" || bad="$bad ${file##*/}"
-done
-if [[ -z "$bad" ]]; then
-    test_pass
-else
-    test_fail "subagents still advertise automatic delegation:$bad"
-fi
+    test_case "plugin subagents require an explicit Octopus workflow"
+    bad=""
+    for file in "$PROJECT_ROOT"/.claude/agents/*.md; do
+        grep -q 'Delegate only when the user explicitly starts an Octopus workflow' "$file" || bad="$bad ${file##*/}"
+    done
+    if [[ -z "$bad" ]]; then
+        test_pass
+    else
+        test_fail "subagents still advertise automatic delegation:$bad"
+    fi
 
-test_case "Copilot agent adapters also require explicit selection"
-bad=""
-for file in "$PROJECT_ROOT"/.github/agents/*.agent.md; do
-    grep -q 'Use only when the user explicitly selects this agent or starts an Octopus workflow' "$file" || bad="$bad ${file##*/}"
-done
-if [[ -z "$bad" ]]; then
-    test_pass
-else
-    test_fail "Copilot adapters still advertise automatic delegation:$bad"
-fi
+    test_case "Copilot agent adapters also require explicit selection"
+    bad=""
+    for file in "$PROJECT_ROOT"/.github/agents/*.agent.md; do
+        grep -q 'Use only when the user explicitly selects this agent or starts an Octopus workflow' "$file" || bad="$bad ${file##*/}"
+    done
+    if [[ -z "$bad" ]]; then
+        test_pass
+    else
+        test_fail "Copilot adapters still advertise automatic delegation:$bad"
+    fi
 
-test_case "statusline repair does not install a statusline for ordinary users"
-status_home="$TEST_TMP_DIR/statusline-default-off"
-mkdir -p "$status_home/.claude"
-printf '{}\n' > "$status_home/.claude/settings.json"
-HOME="$status_home" CLAUDE_PLUGIN_ROOT="$PROJECT_ROOT" "$PROJECT_ROOT/hooks/statusline-auto-repair.sh"
-if [[ ! -e "$status_home/.claude-octopus/statusline.sh" ]]; then
-    test_pass
-else
-    test_fail "SessionStart installed an unrequested Octopus statusline"
-fi
+    test_case "statusline repair does not install a statusline for ordinary users"
+    status_home="$TEST_TMP_DIR/statusline-default-off"
+    mkdir -p "$status_home/.claude"
+    printf '{}\n' > "$status_home/.claude/settings.json"
+    HOME="$status_home" CLAUDE_PLUGIN_ROOT="$PROJECT_ROOT" "$PROJECT_ROOT/hooks/statusline-auto-repair.sh"
+    if [[ ! -e "$status_home/.claude-octopus/statusline.sh" ]]; then
+        test_pass
+    else
+        test_fail "SessionStart installed an unrequested Octopus statusline"
+    fi
 
-test_case "inactive hook defense paths stay below the latency ceiling"
-if python3 - "$PROJECT_ROOT" "$home_dir" <<'PY'
+    test_case "inactive hook defense paths stay below the latency ceiling"
+    if python3 - "$PROJECT_ROOT" "$home_dir" <<'PY'
 import json, os, subprocess, sys, time
 root, home = sys.argv[1:]
 env = os.environ.copy()
@@ -267,10 +272,323 @@ for path, payload in cases:
             raise SystemExit(1)
 raise SystemExit(0 if time.monotonic() - start < 5 else 1)
 PY
-then
-    test_pass
-else
-    test_fail "50 inactive hook calls exceeded five seconds or emitted output"
-fi
+    then
+        test_pass
+    else
+        test_fail "50 inactive hook calls exceeded five seconds or emitted output"
+    fi
 
-test_summary
+    test_summary
+}
+
+auto_router_hooks_cases() {
+    # Tests for Octopus auto-router hook behavior.
+
+
+    test_suite "Octopus auto-router hooks"
+
+    HOOK="$PROJECT_ROOT/hooks/user-prompt-submit.sh"
+    SESSION_HOOK="$PROJECT_ROOT/hooks/auto-router-inject.sh"
+
+    run_prompt_hook() {
+        local prompt="$1"
+        local mode="${2:-invoke}"
+        local home_dir="$TEST_TMP_DIR/home-${RANDOM}"
+        mkdir -p "$home_dir/.claude-octopus"
+        printf '{"hook_event_name":"UserPromptSubmit","session_id":"test-session","cwd":"/tmp","prompt":%s}\n' \
+            "$(python3 -c 'import json,sys; print(json.dumps(sys.argv[1]))' "$prompt")" |
+            HOME="$home_dir" \
+            CLAUDE_PLUGIN_ROOT="$PROJECT_ROOT" \
+            OCTOPUS_AUTO_ROUTER_MODE="$mode" \
+            "$HOOK"
+    }
+
+    run_cursor_prompt_hook() {
+        local prompt="$1"
+        local home_dir="$TEST_TMP_DIR/home-cursor-${RANDOM}"
+        mkdir -p "$home_dir/.claude-octopus"
+        printf '{"hook_event_name":"UserPromptSubmit","session_id":"test-session","cwd":"/tmp","prompt":%s}\n' \
+            "$(python3 -c 'import json,sys; print(json.dumps(sys.argv[1]))' "$prompt")" |
+            HOME="$home_dir" \
+            CURSOR_PLUGIN_ROOT="$PROJECT_ROOT" \
+            OCTOPUS_AUTO_ROUTER_MODE="invoke" \
+            "$HOOK"
+    }
+
+    pass() { test_case "$1"; test_pass; }
+    fail() { test_case "$1"; test_fail "${2:-$1}"; }
+
+    test_case "routes decision prompts to debate"
+    output="$(run_prompt_hook "should we use Redis or Memcached for session state?")"
+    if [[ "$output" == *'Opt-in auto-route: debate'* ]] && [[ "$output" == *'/commands/debate.md'* ]]; then
+        test_pass
+    else
+        test_fail "expected opt-in debate command route, got: ${output:-<empty>}"
+    fi
+
+    test_case "routes research prompts to discover command"
+    output="$(run_prompt_hook "research options for OAuth authentication patterns")"
+    if [[ "$output" == *'Opt-in auto-route: discover'* ]] && [[ "$output" == *'/commands/discover.md'* ]] && [[ "$output" != *'/commands/research.md'* ]]; then
+        test_pass
+    else
+        test_fail "expected discover command and no research command, got: ${output:-<empty>}"
+    fi
+
+    test_case "resolves setup aliases before session title"
+    output="$(run_prompt_hook "/octo:configure providers")"
+    if [[ "$output" == *'Alias resolved: /octo:configure -> /octo:setup'* ]] && [[ "$output" == *'/commands/setup.md'* ]]; then
+        test_pass
+    else
+        test_fail "expected configure alias to setup, got: ${output:-<empty>}"
+    fi
+
+    test_case "suggests fuzzy matches for mistyped explicit commands"
+    output="$(run_prompt_hook "/octo:reseach agent routing")"
+    if [[ "$output" == *'Unknown command /octo:reseach'* ]] && [[ "$output" == *'/octo:research'* ]]; then
+        test_pass
+    else
+        test_fail "expected research fuzzy suggestion, got: ${output:-<empty>}"
+    fi
+
+    test_case "recognises explicit skill invocations as known commands"
+    output="$(run_prompt_hook "/octo:flow-parallel migrate the logging calls")"
+    if [[ "$output" != *'Unknown command'* ]] && [[ "$output" == *'Octopus: /octo:flow-parallel'* ]]; then
+        test_pass
+    else
+        test_fail "expected flow-parallel skill to be treated as known, got: ${output:-<empty>}"
+    fi
+
+    test_case "reads the command name from the first line of a multi-line prompt"
+    output="$(run_prompt_hook $'/octo:flow-parallel\nmigrate the logging calls')"
+    if [[ "$output" != *'Unknown command'* ]] && [[ "$output" == *'"sessionTitle":"Octopus: /octo:flow-parallel"'* ]]; then
+        test_pass
+    else
+        test_fail "expected multi-line flow-parallel invocation to be treated as known, got: ${output:-<empty>}"
+    fi
+
+    test_case "recognises skills nested in a skill pack"
+    output="$(run_prompt_hook "/octo:debate-kickoff Redis or Memcached")"
+    if [[ "$output" != *'Unknown command'* ]] && [[ "$output" == *'Octopus: /octo:debate-kickoff'* ]]; then
+        test_pass
+    else
+        test_fail "expected nested debate-kickoff skill to be treated as known, got: ${output:-<empty>}"
+    fi
+
+    test_case "still rejects unknown names that resemble skills"
+    output="$(run_prompt_hook "/octo:flow-nonexistent do things")"
+    if [[ "$output" == *'Unknown command /octo:flow-nonexistent'* ]]; then
+        test_pass
+    else
+        test_fail "expected flow-nonexistent to be reported unknown, got: ${output:-<empty>}"
+    fi
+
+    test_case "rejects unknown names with no close match instead of titling the session"
+    output="$(run_prompt_hook "/octo:zzqqxx do things")"
+    if [[ "$output" == *'Unknown command /octo:zzqqxx'* ]] && [[ "$output" != *'sessionTitle'* ]]; then
+        test_pass
+    else
+        test_fail "expected zzqqxx to be reported unknown, got: ${output:-<empty>}"
+    fi
+
+    test_case "does not treat a skill pack directory as a command"
+    output="$(run_prompt_hook "/octo:octopus-starter-pack")"
+    if [[ "$output" == *'Unknown command /octo:octopus-starter-pack'* ]]; then
+        test_pass
+    else
+        test_fail "expected skill pack directory to be reported unknown, got: ${output:-<empty>}"
+    fi
+
+    test_case "suggests skills for mistyped skill invocations"
+    output="$(run_prompt_hook "/octo:flow-paralel migrate the logging calls")"
+    if [[ "$output" == *'Unknown command /octo:flow-paralel'* ]] && [[ "$output" == *'/octo:flow-parallel'* ]]; then
+        test_pass
+    else
+        test_fail "expected flow-parallel fuzzy suggestion, got: ${output:-<empty>}"
+    fi
+
+    test_case "promotes named option prompts to debate"
+    output="$(run_prompt_hook "Redis or Memcached for session state?")"
+    if [[ "$output" == *'Opt-in auto-route: debate'* ]] && [[ "$output" == *'/commands/debate.md'* ]]; then
+        test_pass
+    else
+        test_fail "expected proper-noun option prompt to route to debate, got: ${output:-<empty>}"
+    fi
+
+    test_case "suggest mode does not inject a command route"
+    output="$(run_prompt_hook "review this PR for regressions" "suggest")"
+    if [[ "$output" == *"Detected intent: review"* ]] && [[ "$output" != *"Opt-in auto-route"* ]]; then
+        test_pass
+    else
+        test_fail "expected suggest-only context, got: ${output:-<empty>}"
+    fi
+
+    test_case "opt-in routing wording is advisory, never mandatory"
+    output="$(run_prompt_hook "should we use Redis or Memcached for session state?")"
+    if [[ "$output" == *"Opt-in auto-route: debate"* ]] && [[ "$output" != *"MANDATORY"* ]]; then
+        test_pass
+    else
+        test_fail "expected advisory auto-route without MANDATORY, got: ${output:-<empty>}"
+    fi
+
+    test_case "system notification prompts are never routed"
+    output="$(run_prompt_hook "[SYSTEM NOTIFICATION - NOT USER INPUT] should we use Redis or Memcached?")"
+    if [[ -z "$output" ]]; then
+        test_pass
+    else
+        test_fail "expected no routing for system notification, got: $output"
+    fi
+
+    test_case "task-notification prompts are never routed"
+    output="$(run_prompt_hook "<task-notification>research OAuth options for the deploy task</task-notification>")"
+    if [[ -z "$output" ]]; then
+        test_pass
+    else
+        test_fail "expected no routing for task-notification, got: $output"
+    fi
+
+    test_case "system-reminder prompts are never routed"
+    output="$(run_prompt_hook "<system-reminder>review this PR for regressions</system-reminder>")"
+    if [[ -z "$output" ]]; then
+        test_pass
+    else
+        test_fail "expected no routing for system-reminder, got: $output"
+    fi
+
+    test_case "off mode leaves prompt untouched"
+    output="$(run_prompt_hook "review this PR for regressions" "off")"
+    if [[ -z "$output" ]]; then
+        test_pass
+    else
+        test_fail "expected empty output when off, got: $output"
+    fi
+
+    test_case "Cursor output uses additional_context without Claude hookSpecificOutput"
+    output="$(run_cursor_prompt_hook "review this PR for regressions")"
+    if [[ "$output" == *'"additional_context"'* ]] && [[ "$output" != *'hookSpecificOutput'* ]]; then
+        test_pass
+    else
+        test_fail "expected Cursor-style additional_context only, got: ${output:-<empty>}"
+    fi
+
+    test_case "SessionStart auto-router is silent by default"
+    if [[ -x "$SESSION_HOOK" ]]; then
+        output="$(HOME="$TEST_TMP_DIR/home-session" CLAUDE_PLUGIN_ROOT="$PROJECT_ROOT" "$SESSION_HOOK" <<< '{"hook_event_name":"SessionStart"}')"
+        if [[ -z "$output" ]]; then
+            test_pass
+        else
+            test_fail "expected no default routing contract, got: ${output:-<empty>}"
+        fi
+    else
+        test_fail "missing executable hook: $SESSION_HOOK"
+    fi
+
+    test_case "SessionStart auto-router emits a contract after explicit opt-in"
+    output="$(HOME="$TEST_TMP_DIR/home-session-opt-in" CLAUDE_PLUGIN_ROOT="$PROJECT_ROOT" OCTOPUS_AUTO_ROUTER_MODE=invoke "$SESSION_HOOK" <<< '{"hook_event_name":"SessionStart"}')"
+    if [[ "$output" == *"OCTOPUS-AUTO-ROUTER"* ]] && [[ "$output" == *"commands/debate.md"* ]]; then
+        test_pass
+    else
+        test_fail "expected opt-in routing contract output, got: ${output:-<empty>}"
+    fi
+
+    test_summary
+}
+
+prompt_submit_v2_cases() {
+    # Tests for v9.6.0 enhanced UserPromptSubmit hook
+
+
+    test_suite "v9.6.0 enhanced UserPromptSubmit hook"
+
+    HOOK="$PROJECT_ROOT/hooks/user-prompt-submit.sh"
+
+    pass() { test_case "$1"; test_pass; }
+    fail() { test_case "$1"; test_fail "${2:-$1}"; }
+
+    # ── Confidence levels ───────────────────────────────────────────────
+
+    if grep -q 'CONFIDENCE' "$HOOK" 2>/dev/null; then
+        pass "Has CONFIDENCE variable"
+    else
+        fail "Has CONFIDENCE variable" "missing CONFIDENCE"
+    fi
+
+    if grep -q '"HIGH"' "$HOOK" 2>/dev/null; then
+        pass "Has HIGH confidence level"
+    else
+        fail "Has HIGH confidence level" "missing HIGH"
+    fi
+
+    if grep -q '"LOW"' "$HOOK" 2>/dev/null; then
+        pass "Has LOW confidence level"
+    else
+        fail "Has LOW confidence level" "missing LOW"
+    fi
+
+    # ── Multi-keyword detection for HIGH confidence ─────────────────────
+
+    if grep -q 'KEYWORD_HITS' "$HOOK" 2>/dev/null; then
+        pass "Tracks keyword hit count"
+    else
+        fail "Tracks keyword hit count" "missing KEYWORD_HITS"
+    fi
+
+    if grep -qE 'KEYWORD_HITS.*2|HITS -ge 2' "$HOOK" 2>/dev/null; then
+        pass "HIGH confidence requires 2+ keyword hits"
+    else
+        fail "HIGH confidence requires 2+ keyword hits" "missing threshold"
+    fi
+
+    # ── Persona context injection on HIGH confidence ─────────────────────
+
+    if grep -q 'PERSONA_HINT\|persona' "$HOOK" 2>/dev/null; then
+        pass "Has persona context injection"
+    else
+        fail "Has persona context injection" "missing PERSONA_HINT"
+    fi
+
+    if grep -q 'Security auditor\|security-audit.*persona' "$HOOK" 2>/dev/null; then
+        pass "Maps security-audit to security auditor persona"
+    else
+        fail "Maps security-audit to security auditor persona" "missing mapping"
+    fi
+
+    if grep -q 'Code reviewer\|code-review.*persona' "$HOOK" 2>/dev/null; then
+        pass "Maps code-review to code reviewer persona"
+    else
+        fail "Maps code-review to code reviewer persona" "missing mapping"
+    fi
+
+    # ── Provider pre-warming ────────────────────────────────────────────
+
+    if grep -q 'primed_providers' "$HOOK" 2>/dev/null; then
+        pass "Writes primed_providers to session"
+    else
+        fail "Writes primed_providers to session" "missing provider priming"
+    fi
+
+    if grep -q 'OPENAI_API_KEY\|codex' "$HOOK" 2>/dev/null; then
+        pass "Checks for Codex/OpenAI provider"
+    else
+        fail "Checks for Codex/OpenAI provider" "missing codex check"
+    fi
+
+    if grep -q 'AGY_AUTH_TOKEN\|command -v agy\|agy' "$HOOK" 2>/dev/null; then
+        pass "Checks for Antigravity provider"
+    else
+        fail "Checks for Antigravity provider" "missing agy check"
+    fi
+
+    # ── Octopus branding ────────────────────────────────────────────────
+
+    if grep -q '🐙' "$HOOK" 2>/dev/null; then
+        pass "Uses 🐙 branding in output"
+    else
+        fail "Uses 🐙 branding in output" "missing octopus emoji"
+    fi
+    test_summary
+}
+
+run_isolated_test_groups --supervised \
+    explicit_activation_cases \
+    auto_router_hooks_cases \
+    prompt_submit_v2_cases
