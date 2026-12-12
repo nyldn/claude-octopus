@@ -96,8 +96,13 @@ function quoted_paragraph(text, column,    matched, marker_pos, indent, width, p
         indent = indentation_columns(text, 1, marker_pos, column) - column
         width = quote_indents[matched + 1]
         if (width) {
-            # An empty line can continue a list item inside an explicit quote.
-            if (indent < width && marker_pos <= length(text)) break
+            # A blank can continue an item only after the item has content.
+            if (marker_pos > length(text)) {
+                if (quote_empty_items[matched + 1]) break
+            } else {
+                if (indent < width) break
+                quote_empty_items[matched + 1] = 0
+            }
             text = skip_columns(text, width, column)
             column += width
         } else {
@@ -168,7 +173,8 @@ function quoted_paragraph(text, column,    matched, marker_pos, indent, width, p
         padding = column - marker_column
         width = indent + marker_end - position
         quote_list_markers[++quote_containers] = substr(text, marker_end - 1, 1)
-        if (content_start > length(text) || padding > 4) {
+        quote_empty_items[quote_containers] = content_start > length(text)
+        if (quote_empty_items[quote_containers] || padding > 4) {
             quote_indents[quote_containers] = width + 1
             return 0
         }

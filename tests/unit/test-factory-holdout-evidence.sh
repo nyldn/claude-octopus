@@ -1185,6 +1185,8 @@ maturity_cases=(prose nested-heading fenced-example indented-code list-heading a
     draft-quote-after-root-list-html draft-quote-after-nested-root-list-html quote-root-list-literal-html
     draft-quote-list-quote-html draft-quote-list-quote-continuation-html
     quote-fenced-marked-blank-html quote-list-nested-literal-html
+    quote-empty-list-blank-html draft-quote-nonempty-list-blank-html
+    draft-quote-empty-list-continuation-html draft-quote-empty-list-filled-before-blank-html
     draft-literal-pre draft-literal-script draft-literal-style draft-literal-textarea)
 for maturity_case in "${maturity_cases[@]}"; do
     test_case "Factory admits only real specification sections for maturity ($maturity_case)"
@@ -1320,6 +1322,18 @@ for maturity_case in "${maturity_cases[@]}"; do
                         ;;
                     quote-fenced-marked-blank-html)
                         printf '%s\n' '> ~~~' '>' '> Record events.' '<sample>'
+                        ;;
+                    quote-empty-list-blank-html)
+                        printf '%s\n' '> -' '>' '>     text' '<sample>'
+                        ;;
+                    draft-quote-nonempty-list-blank-html)
+                        printf '%s\n' '> - first paragraph' '>' '>     second paragraph' '<sample>'
+                        ;;
+                    draft-quote-empty-list-continuation-html)
+                        printf '%s\n' '> -' '>     first paragraph' '<sample>'
+                        ;;
+                    draft-quote-empty-list-filled-before-blank-html)
+                        printf '%s\n' '> -' '>     first paragraph' '>' '>     second paragraph' '<sample>'
                         ;;
                     quote-list-nested-literal-html)
                         printf '%s\n' '> - > <!--' '>   > > Literal text.' '<sample>'
