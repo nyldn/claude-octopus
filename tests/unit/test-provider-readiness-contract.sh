@@ -1126,7 +1126,7 @@ MOCK
     chmod +x "$mock_bin/curl"
 
     local line
-    line="$(WORKSPACE_DIR="$workspace" \
+    line="$(HOME="$workspace" WORKSPACE_DIR="$workspace" \
         PERPLEXITY_API_KEY="sk-test" \
         OCTOPUS_PREFLIGHT_PROBE="$probe_enabled" \
         PATH="$mock_bin:/usr/bin:/bin" \

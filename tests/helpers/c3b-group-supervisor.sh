@@ -165,6 +165,39 @@ record_cleanup_signal() {
     cleanup_sig=$1
 }
 
+# Only record directories for which our mkdir succeeded. Another supervisor
+# may be setting up the same base at the same time.
+create_temp_base() {
+    local dir=$1 parent=${1%/*}
+    [[ -d $dir ]] && return 0
+    create_temp_base "${parent:-/}" || return 1
+    [[ -d $dir ]] && return 0  # A trailing /, /. or /.. may now resolve.
+    if (trap '' INT TERM HUP; exec mkdir -- "$dir"); then
+        created_base_dirs+=("$dir")
+    else
+        [[ -d $dir ]] || return 1
+    fi
+}
+
+remove_suite_tmp() (
+    # The parent records group-wide cancellation while these children finish.
+    trap '' INT TERM HUP
+    local i status=0
+    if [[ -n $_suite_tmp ]]; then
+        if [[ ! -L $_suite_tmp ]]; then
+            chmod -R u+rwx -- "$_suite_tmp" 2>/dev/null || :
+        fi
+        if ! rm -rf -- "$_suite_tmp"; then
+            printf 'C3b could not remove %s\n' "$_suite_tmp" >&2
+            status=1
+        fi
+    fi
+    for ((i=${#created_base_dirs[@]}-1; i>=0; i--)); do
+        rmdir -- "${created_base_dirs[i]}" 2>/dev/null || :
+    done
+    return "$status"
+)
+
 cleanup_suite() {
     local status=$1 cleanup_sig=${2:-}
     if [[ -n $cleanup_sig ]]; then
@@ -179,14 +212,8 @@ cleanup_suite() {
         printf '%s\n' 'C3b group cleanup failed during suite exit' >&2
         status=1
     fi
-    if [[ -n $_suite_tmp ]]; then
-        if [[ ! -L $_suite_tmp ]]; then
-            chmod -R u+rwx -- "$_suite_tmp" 2>/dev/null || :
-        fi
-        if ! rm -rf -- "$_suite_tmp"; then
-            printf 'C3b could not remove %s\n' "$_suite_tmp" >&2
-            status=1
-        fi
+    if ! remove_suite_tmp; then
+        status=1
     fi
 
     if [[ -n $cleanup_sig ]]; then
@@ -200,17 +227,13 @@ cleanup_suite() {
 c3b_run_groups() {
     local suite=$1
     shift
-    local orig_pwd temp_base candidate group dir status=0 cleanup_sig=
+    local orig_pwd temp_base candidate group dir status=0
     orig_pwd=$(pwd -P)
     temp_base=${TEST_TMP_DIR:-${TMPDIR:-/tmp}}
     case $temp_base in
         /*) ;;
         *) temp_base=$orig_pwd/$temp_base ;;
     esac
-    if [[ -n ${TEST_TMP_DIR:-} ]]; then
-        mkdir -p -- "$temp_base" || return 1
-    fi
-    temp_base=$(CDPATH='' cd -P -- "$temp_base" && pwd -P)
     if [[ $suite != /* ]]; then
         suite=$orig_pwd/$suite
     fi
@@ -218,21 +241,28 @@ c3b_run_groups() {
     _suite_tmp=
     group_pid=
     group_tag=
-    trap 'cleanup_suite "$?"' EXIT
-    trap 'cleanup_suite 1 INT' INT
-    trap 'cleanup_suite 1 TERM' TERM
-    trap 'cleanup_suite 1 HUP' HUP
+    cleanup_sig=
+    created_base_dirs=()
+    trap 'cleanup_suite "$?" "${cleanup_sig:-}"' EXIT
+    # Defer cancellation until mkdir ownership is recorded for EXIT cleanup.
+    trap 'record_cleanup_signal INT' INT
+    trap 'record_cleanup_signal TERM' TERM
+    trap 'record_cleanup_signal HUP' HUP
+    create_temp_base "$temp_base" || return 1
+    temp_base=$(CDPATH='' cd -P -- "$temp_base" && pwd -P) || return 1
+
+    for group in "$@"; do
+        if [[ $temp_base/$group == *:* ]]; then
+            printf 'C3b scratch path contains a colon and cannot be a Git ceiling: %s\n' "$temp_base/$group" >&2
+            return 1
+        fi
+    done
 
     candidate=${temp_base%/}/octo-c3b-$$-$RANDOM-$RANDOM
     if [[ -e $candidate || -L $candidate ]]; then
         printf 'C3b temporary path already exists: %s\n' "$candidate" >&2
         return 1
     fi
-    # Defer cancellation just long enough to learn whether mkdir acquired
-    # ownership. A failed mkdir can leave a path created by another process.
-    trap 'record_cleanup_signal INT' INT
-    trap 'record_cleanup_signal TERM' TERM
-    trap 'record_cleanup_signal HUP' HUP
     _suite_tmp=$candidate
     if ! (trap '' INT TERM HUP; exec mkdir -- "$candidate"); then
         _suite_tmp=
@@ -261,6 +291,13 @@ import sys
 bash, suite, group, directory = sys.argv[1:]
 for sig in (signal.SIGINT, signal.SIGQUIT):
     signal.signal(sig, signal.SIG_DFL)
+# Keep relative and empty PATH entries anchored to the caller across chdir.
+if "PATH" in os.environ:
+    caller_cwd = os.getcwd()
+    os.environ["PATH"] = os.pathsep.join(
+        os.path.join(caller_cwd, entry) if entry else caller_cwd
+        for entry in os.environ["PATH"].split(os.pathsep)
+    )
 os.chdir(os.path.join(directory, "cwd"))
 os.execv(bash, [bash, suite, "--group", group, directory])
 PY

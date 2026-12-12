@@ -1077,12 +1077,12 @@ test_debate_dry_run() {
     fi
 
     # Dry-run should not fail (it shows info, doesn't execute debate)
-    local output=$("$PROJECT_ROOT/scripts/orchestrate.sh" debate 2>&1 || true)
-
-    if echo "$output" | grep -q "AI Debate Hub"; then
+    local output
+    if output=$(cd "$PROJECT_ROOT" && ./scripts/orchestrate.sh debate 2>&1) &&
+       [[ $output == *"AI Debate Hub is active"* ]]; then
         test_pass
     else
-        test_fail "Dry-run output missing expected content"
+        test_fail "Expected an active Debate Hub from the dry-run, got: $output"
         return 1
     fi
 }
