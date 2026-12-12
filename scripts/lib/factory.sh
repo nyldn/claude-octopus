@@ -562,7 +562,8 @@ Implement the specification above. Ensure all visible test scenarios pass."
 
     # ── Retry logic ──────────────────────────────────────────────────────
     local retry_count=0
-    while [[ "$verdict" == "FAIL" && $retry_count -lt $max_retries ]]; do
+    # The session parser accepts decimal integers, including leading zeros.
+    while [[ "$verdict" == "FAIL" ]] && (( retry_count < 10#$max_retries )); do
         # Verify the archived input before retiring the previous attempt's evidence.
         if ! _factory_saved_spec_matches "$archived_spec" "$spec_content"; then
             log ERROR "Cannot retry Factory with a missing or changed saved specification in $run_dir"
