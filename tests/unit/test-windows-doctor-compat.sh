@@ -1,4 +1,29 @@
 #!/usr/bin/env bash
+set -euo pipefail
+
+suite_path=${BASH_SOURCE[0]}
+orig_pwd=$(pwd -P)
+case $suite_path in
+    /*) ;;
+    *) suite_path=$orig_pwd/$suite_path ;;
+esac
+SUITE_DIR=$(CDPATH='' cd -P -- "${suite_path%/*}" && pwd -P)
+
+# shellcheck source=tests/helpers/c3b-group-supervisor.sh
+source "$SUITE_DIR/../helpers/c3b-group-supervisor.sh"
+
+if [[ ${1:-} != --group ]]; then
+    c3b_run_groups "$suite_path" \
+        windows-doctor-compat
+    exit
+fi
+
+c3b_enter_group "$@"
+group_name=$2
+shift 3
+
+case $group_name in
+windows-doctor-compat)
 # Tests for Windows Git Bash doctor/plugin-root compatibility.
 
 set -euo pipefail
@@ -9,7 +34,7 @@ set -euo pipefail
 # named "shim points at real plugin root". A logically-derived PROJECT_ROOT
 # agrees under a normal checkout and diverges behind a symlink, so the case
 # failed in the symlinked-path job while the code was correct.
-SCRIPT_DIR="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT_DIR="$SUITE_DIR"
 PROJECT_ROOT="$(cd -P "$SCRIPT_DIR/../.." && pwd)"
 source "$PROJECT_ROOT/tests/helpers/test-framework.sh"
 
@@ -125,7 +150,7 @@ else
 fi
 
 test_case "Python helpers distinguish missing fcntl from native Windows"
-python_output="$(PROJECT_ROOT="$PROJECT_ROOT" python3 - <<'PY'
+python_output="$(PROJECT_ROOT="$PROJECT_ROOT" python3 -I - <<'PY'
 import builtins
 import contextlib
 import importlib.util
@@ -302,3 +327,6 @@ else
 fi
 
 test_summary
+;;
+*) printf 'Unknown C3b group: %s\n' "$group_name" >&2; exit 2 ;;
+esac
