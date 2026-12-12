@@ -326,11 +326,16 @@ execute_workflow_phase() {
     # holds completed spawned_tasks entries.
     local sib_providers=()
     local sib_outputs=()
-    # Providers skipped for unavailability never enter spawned_tasks, so
+    # Skipped providers never enter spawned_tasks, so
     # they'd be lost on every sib_providers/sib_outputs rebuild — tracked
     # separately here and merged back in each time instead.
     local skipped_providers=()
     local skipped_outputs=()
+    local refused_count=0
+    local factory_implementation=false
+    if [[ "$phase_name" == tangle && "${OCTOPUS_FACTORY_MODE:-false}" == true ]]; then
+        factory_implementation=true
+    fi
     local done_dir="${WORKSPACE_DIR:-${HOME}/.claude-octopus}/.octo/agents"
 
     # Update session state for hooks
@@ -458,23 +463,16 @@ execute_workflow_phase() {
         agent_prompt=$(yaml_get_agent_prompt "$yaml_file" "$phase_name" "$provider")
         if [[ -n "$agent_prompt" ]]; then
             local sibling_args=()
-            local _si
+            local _si sibling_key unchecked_template
+            # Check the template alone. Request text and sibling results may
+            # contain literal placeholders, including this phase's prefix.
+            unchecked_template=$(resolve_prompt_template "$agent_prompt" "" "")
             for (( _si=0; _si<${#sib_providers[@]}; _si++ )); do
-                sibling_args+=("${phase_name}_${sib_providers[$_si]}" "${sib_outputs[$_si]}")
+                sibling_key="${phase_name}_${sib_providers[$_si]}"
+                sibling_args+=("$sibling_key" "${sib_outputs[$_si]}")
+                unchecked_template="${unchecked_template//\{\{$sibling_key\}\}/}"
             done
-            if [[ ${#sibling_args[@]} -gt 0 ]]; then
-                agent_prompt=$(resolve_prompt_template "$agent_prompt" "$prompt" "$previous_output" "${sibling_args[@]}")
-            else
-                agent_prompt=$(resolve_prompt_template "$agent_prompt" "$prompt" "$previous_output")
-            fi
-            # Only flag a placeholder shaped like this phase's own
-            # {{<phase_name>_<provider>}} sibling-var convention — a blind
-            # "any {{...}} left" scan would also trip on literal
-            # double-curly-brace text substituted verbatim via {{prompt}} or
-            # {{grasp_consensus}}/{{tangle_implementation}} (a user's own
-            # request or a prior phase's AI output quoting a Jinja/Helm/GH
-            # Actions template), which is not a resolution failure at all.
-            if [[ "$agent_prompt" =~ \{\{${phase_name}_[A-Za-z0-9_-]+\}\} ]]; then
+            if [[ "$unchecked_template" =~ \{\{${phase_name}_[A-Za-z0-9_-]+\}\} ]]; then
                 log "ERROR" "Phase $phase_name: unresolved sibling template placeholder in $provider prompt — halting phase"
                 # Drain any parallel siblings already spawned earlier in this
                 # phase and close out fleet_dispatch_begin so this early exit
@@ -485,6 +483,20 @@ execute_workflow_phase() {
                 fi
                 fleet_dispatch_end
                 return 1
+            fi
+            if [[ ${#sibling_args[@]} -gt 0 ]]; then
+                agent_prompt=$(resolve_prompt_template "$agent_prompt" "$prompt" "$previous_output" "${sibling_args[@]}")
+            else
+                agent_prompt=$(resolve_prompt_template "$agent_prompt" "$prompt" "$previous_output")
+            fi
+            # Factory's original prompt carries the saved spec and test evidence.
+            # Define output is advisory and can omit requirements.
+            if [[ "$factory_implementation" == true ]]; then
+                agent_prompt="$agent_prompt
+
+## Factory implementation input
+
+$prompt"
             fi
         else
             # Fallback: construct prompt from role
@@ -497,18 +509,29 @@ $previous_output"
             fi
         fi
 
+        local pid spawn_status=0
+        pid=$(spawn_agent_capture_pid "$agent_type" "$agent_prompt" "$task_id" "$role" "$phase_name" false "$task_id" 0 true) || spawn_status=$?
+        if [[ "$spawn_status" -eq 75 && -z "$pid" ]]; then
+            log WARN "Phase $phase_name: $provider refused dispatch before launch"
+            skipped_providers+=("$provider")
+            skipped_outputs+=("($provider refused dispatch before launch)")
+            ((refused_count++)) || true
+            ((agent_idx++)) || true
+            continue
+        fi
+        if [[ "$spawn_status" -ne 0 || ! "$pid" =~ ^[1-9][0-9]*$ ]]; then
+            log ERROR "Phase $phase_name: could not confirm $provider launch — halting phase"
+            if [[ ${#pids[@]} -gt 0 ]]; then
+                _yaml_wait_for_pids "${TIMEOUT:-600}" "${pids[@]}"
+            fi
+            fleet_dispatch_end
+            return 1
+        fi
+
         if [[ "$is_parallel" == "true" ]]; then
-            local pid
-            pid=$(spawn_agent_capture_pid "$agent_type" "$agent_prompt" "$task_id" "$role" "$phase_name")
             pids+=("$pid")
         else
-            # spawn_agent backgrounds the provider internally, so capture the
-            # PID and block until it exits. Without this the phase synthesized
-            # and moved on while its sequential agent was still running, losing
-            # that agent's output from the synthesis handed to the next phase.
-            local seq_pid
-            seq_pid=$(spawn_agent_capture_pid "$agent_type" "$agent_prompt" "$task_id" "$role" "$phase_name")
-            _yaml_wait_for_pids "${TIMEOUT:-600}" "$seq_pid"
+            _yaml_wait_for_pids "${TIMEOUT:-600}" "$pid"
         fi
         spawned_tasks+=("$task_id")
         spawned_providers+=("$provider")
@@ -564,13 +587,27 @@ $previous_output"
     # completed_tasks from the ledger, but nothing ever marked tasks complete,
     # so every gate evaluated as 0/N and "did not pass" on every phase.
     local done_dir="${WORKSPACE_DIR:-${HOME}/.claude-octopus}/.octo/agents"
-    local _task_id _agent_exit
+    local _task_id _agent_exit task_idx implementation_result launcher_status
+    local implementation_completed=false
     if [[ ${#spawned_tasks[@]} -gt 0 ]]; then
-        for _task_id in "${spawned_tasks[@]}"; do
+        for task_idx in "${!spawned_tasks[@]}"; do
+            _task_id="${spawned_tasks[$task_idx]}"
             [[ -f "${done_dir}/${_task_id}.done" ]] || continue
             _agent_exit=$(cat "${done_dir}/${_task_id}.done" 2>/dev/null)
             if [[ "$_agent_exit" == "0" ]]; then
                 bridge_mark_task_complete "$_task_id" "completed" 2>/dev/null || true
+                if [[ "$factory_implementation" == true && "$implementation_completed" == false ]]; then
+                    case "${spawned_providers[$task_idx]}" in
+                        codex) implementation_result="$RESULTS_DIR/codex-${_task_id}.md" ;;
+                        claude) implementation_result="$RESULTS_DIR/claude-sonnet-${_task_id}.md" ;;
+                        *) continue ;;
+                    esac
+                    if [[ -s "$implementation_result" ]] && verify_result_integrity "$implementation_result" &&
+                        launcher_status=$(octo_result_launcher_status "$implementation_result") &&
+                        [[ "$launcher_status" == "## Status: SUCCESS"* ]]; then
+                        implementation_completed=true
+                    fi
+                fi
             else
                 bridge_mark_task_complete "$_task_id" "failed" 2>/dev/null || true
             fi
@@ -611,25 +648,31 @@ $previous_output"
         echo "$phase_output" >> "$synthesis_file"
     fi
 
-    # Evaluate quality gate: results produced vs agents spawned
+    # Confirmed refusals still count against the usual gate. Factory Tangle
+    # can skip a refused provider, but an implementation route must finish.
     local qg_threshold
     qg_threshold=$(yaml_get_phase_config "$yaml_file" "$phase_name" "threshold") || qg_threshold="0.5"
     local result_count=0
     [[ -n "$result_files" ]] && result_count=$(echo "$result_files" | wc -l | tr -d ' ')
-    local spawned_count=${#spawned_tasks[@]}
+    local expected_count=${#spawned_tasks[@]}
+    if [[ "$factory_implementation" == false ]]; then
+        expected_count=$((expected_count + refused_count))
+    fi
 
     local gate_passed=false
-    if [[ $spawned_count -gt 0 && $result_count -gt 0 ]]; then
-        if awk -v r="$result_count" -v s="$spawned_count" -v t="$qg_threshold" \
+    if [[ "$factory_implementation" == true && "$implementation_completed" == false ]]; then
+        log ERROR "Phase $phase_name: no Factory implementation provider completed with a valid result"
+    elif [[ $expected_count -gt 0 && $result_count -gt 0 ]]; then
+        if awk -v r="$result_count" -v s="$expected_count" -v t="$qg_threshold" \
                'BEGIN { exit !((r / s) >= t) }'; then
             gate_passed=true
         fi
     fi
 
     if [[ "$gate_passed" == "true" ]]; then
-        log "INFO" "Phase $phase_name quality gate PASSED: $result_count/$spawned_count results (threshold: $qg_threshold)"
+        log "INFO" "Phase $phase_name quality gate PASSED: $result_count/$expected_count results (threshold: $qg_threshold)"
     else
-        log "ERROR" "Phase $phase_name quality gate FAILED: $result_count/$spawned_count results (threshold: $qg_threshold)"
+        log "ERROR" "Phase $phase_name quality gate FAILED: $result_count/$expected_count results (threshold: $qg_threshold)"
     fi
 
     log "INFO" "YAML Runtime: Phase '$phase_name' complete ($result_count agent results)"
@@ -644,12 +687,63 @@ $previous_output"
     [[ "$gate_passed" == "true" ]]
 }
 
+# Publish a phase update without replacing the existing resume checkpoints.
+_yaml_write_phase_state() {
+    local session_path="$1" phase="$2" phase_status="$3" completed="$4"
+    local session_tmp
+    session_tmp=$(mktemp "${session_path}.tmp.XXXXXX") || return 1
+    if jq -es --arg phase "$phase" --arg status "$phase_status" \
+        --argjson completed "$completed" '
+        if length != 1 or (.[0] | type) != "object" then error("invalid session state")
+        else .[0] end |
+        .current_phase = $phase | .phase_status = $status |
+        .phase_runtime = "yaml" | .completed_phases = $completed |
+        if $status == "failed" then .quality_gates = {passed: false, failed: true}
+        else . end
+    ' "$session_path" > "$session_tmp" && mv "$session_tmp" "$session_path"; then
+        return 0
+    fi
+    rm -f "$session_tmp"
+    return 1
+}
+
+_yaml_record_phase_state() {
+    local phase="$1" phase_status="$2" completed="$3"
+    local checkpoint_path="${SESSION_FILE:-}" hook_path="${HOME}/.claude-octopus/session.json"
+    local shares_checkpoint=false
+
+    if [[ -n "$checkpoint_path" ]]; then
+        # A recorded phase start is needed before dispatch so --resume can
+        # recognize interrupted work in a separate workspace.
+        if [[ ! -f "$checkpoint_path" ]] ||
+           ! _yaml_write_phase_state "$checkpoint_path" "$phase" "$phase_status" "$completed"; then
+            log ERROR "YAML Runtime: Could not record $phase as $phase_status in the session checkpoint"
+            return 1
+        fi
+        if [[ "$checkpoint_path" -ef "$hook_path" ]]; then
+            shares_checkpoint=true
+        fi
+    fi
+    if [[ "$shares_checkpoint" == false && -f "$hook_path" ]] && command -v jq &>/dev/null; then
+        _yaml_write_phase_state "$hook_path" "$phase" "$phase_status" "$completed" 2>/dev/null ||
+            log WARN "YAML Runtime: Could not update phase state for hooks"
+    fi
+    return 0
+}
+
 # Top-level YAML workflow runner
 # Loads a workflow YAML file and executes all phases in sequence
 run_yaml_workflow() {
     local workflow_name="$1"
     local prompt="$2"
     local task_group="${3:-$(date +%s)}"
+    local original_prompt="${4-$prompt}"
+
+    if [[ "${OCTOPUS_FACTORY_MODE:-false}" == true ]] &&
+        ! _factory_spec_dispatch_is_lossless "$original_prompt"; then
+        log ERROR "Factory implementation input contains reserved dispatch markers"
+        return 1
+    fi
 
     local yaml_file="${PLUGIN_DIR}/config/workflows/${workflow_name}.yaml"
 
@@ -676,7 +770,6 @@ run_yaml_workflow() {
 
     local phase_num=0
     local previous_output=""
-    local all_outputs=()
 
     while IFS= read -r phase_name; do
         [[ -z "$phase_name" ]] && continue
@@ -696,18 +789,9 @@ run_yaml_workflow() {
         export OCTOPUS_WORKFLOW_PHASE="$phase_name"
         export OCTOPUS_COMPLETED_PHASES=$((phase_num - 1))
 
-        # Update session.json for hooks
-        local session_dir="${HOME}/.claude-octopus"
-        if command -v jq &>/dev/null && [[ -f "$session_dir/session.json" ]]; then
-            local phase_start_tmp=""
-            if phase_start_tmp=$(mktemp "$session_dir/session.json.tmp.XXXXXX"); then
-                jq --arg phase "$phase_name" --arg status "running" \
-               --argjson completed "$((phase_num - 1))" \
-               '.current_phase = $phase | .phase_status = $status | .completed_phases = $completed' \
-               "$session_dir/session.json" > "$phase_start_tmp" \
-               && mv "$phase_start_tmp" "$session_dir/session.json" 2>/dev/null || rm -f "$phase_start_tmp"
-            fi
-        fi
+        # EX_CANTCREAT means this phase never started. Embrace must keep the
+        # last completed checkpoint when reporting this failure.
+        _yaml_record_phase_state "$phase_name" running "$((phase_num - 1))" || return 73
 
         # Read previous phase output if available
         if [[ -n "$previous_output" && -f "$previous_output" ]]; then
@@ -719,36 +803,20 @@ run_yaml_workflow() {
 
         # Execute phase — halt the workflow when a phase's quality gate fails
         # (fail fast; later phases would only compound on missing output)
-        local phase_result
-        if ! phase_result=$(execute_workflow_phase "$yaml_file" "$phase_name" "$prompt" "$prev_content" "$task_group"); then
+        local phase_result phase_prompt="$prompt"
+        if [[ "$phase_name" == tangle && "${OCTOPUS_FACTORY_MODE:-false}" == true ]]; then
+            # Factory implementation gets the original input before Embrace adds observations.
+            phase_prompt="$original_prompt"
+        fi
+        if ! phase_result=$(execute_workflow_phase "$yaml_file" "$phase_name" "$phase_prompt" "$prev_content" "$task_group"); then
             log "ERROR" "YAML Runtime: Halting workflow '$workflow_name' — phase '$phase_name' failed its quality gate"
-            if command -v jq &>/dev/null && [[ -f "$session_dir/session.json" ]]; then
-                local phase_failed_tmp=""
-                if phase_failed_tmp=$(mktemp "$session_dir/session.json.tmp.XXXXXX"); then
-                    jq --arg phase "$phase_name" --arg status "failed" \
-                   '.current_phase = $phase | .phase_status = $status |
-                    .quality_gates = {passed: false, failed: true}' \
-                   "$session_dir/session.json" > "$phase_failed_tmp" \
-                   && mv "$phase_failed_tmp" "$session_dir/session.json" 2>/dev/null || rm -f "$phase_failed_tmp"
-                fi
-            fi
+            _yaml_record_phase_state "$phase_name" failed "$((phase_num - 1))" || true
             return 1
         fi
 
         previous_output="$phase_result"
-        all_outputs+=("$phase_result")
 
-        # Update session state
-        if command -v jq &>/dev/null && [[ -f "$session_dir/session.json" ]]; then
-            local phase_complete_tmp=""
-            if phase_complete_tmp=$(mktemp "$session_dir/session.json.tmp.XXXXXX"); then
-                jq --arg phase "$phase_name" --arg status "completed" \
-               --argjson completed "$phase_num" \
-               '.current_phase = $phase | .phase_status = $status | .completed_phases = $completed' \
-               "$session_dir/session.json" > "$phase_complete_tmp" \
-               && mv "$phase_complete_tmp" "$session_dir/session.json" 2>/dev/null || rm -f "$phase_complete_tmp"
-            fi
-        fi
+        _yaml_record_phase_state "$phase_name" completed "$phase_num" || return 1
 
         # Handle autonomy checkpoint
         handle_autonomy_checkpoint "$phase_name" "completed" 2>/dev/null || true
@@ -764,7 +832,7 @@ run_yaml_workflow() {
     log "INFO" "YAML Runtime: Workflow '$workflow_name' complete ($phase_num phases executed)"
 
     # Return the last synthesis file path
-    echo "${all_outputs[-1]:-}"
+    printf '%s\n' "$previous_output"
 }
 
 # v8.54.0: Single-agent probe for multi-agentic skill dispatch

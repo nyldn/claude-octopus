@@ -1123,10 +1123,19 @@ split exceeds 8,000 characters. The Embrace prompt contains the complete
 saved specification and the visible scenarios. Factory retries after a `FAIL`
 verdict on the weighted satisfaction score, within the configured retry limit.
 The retry passes the complete specification and an excerpt from the holdout
-results into Embrace. For both runs, the YAML runtime builds implementation
-requests from up to 8,000 bytes of the preceding Define output. Octopus checks
-each prepared provider prompt against its context budget and skips that dispatch
-if the prompt is too large.
+results into Embrace. For both runs, YAML implementation providers receive the
+original Factory input and up to 8,000 bytes of the preceding Define output.
+Prior-session observations can inform earlier phases and are excluded from the
+direct Factory input to implementation providers. Octopus checks each prepared
+prompt against the provider's context budget and skips that dispatch if the
+prompt is too large. The implementation phase needs a successful result from
+Codex or Claude. Antigravity contributes advisory results. If the original
+Factory input contains reserved dispatch markers in generated evidence, the
+YAML workflow stops before dispatch.
+If implementation stops early, providers may already have changed files.
+Inspect the checkout and saved results before rerunning
+`/octo:factory --spec <path-to-spec.md>`. For a standalone Embrace run, inspect
+the checkout and saved results before restarting Embrace without `--resume`.
 Failed providers cannot supply scenario evidence. Implementation, evaluation,
 and evidence-write failures stop the run. Holdouts with multiple scenarios
 require one verdict per scenario. Factory checks the saved holdout against

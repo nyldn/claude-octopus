@@ -490,6 +490,7 @@ save_session_checkpoint() {
     local status="$2"
     local output_file="$3"
     local results_root="${4:-}"
+    local runtime="${5:-}"
 
     if [[ ! -f "$SESSION_FILE" ]] || ! command -v jq &> /dev/null; then
         return 0
@@ -504,9 +505,11 @@ save_session_checkpoint() {
        --arg status "$status" \
        --arg output "$output_file" \
        --arg results_root "$results_root" \
+       --arg runtime "$runtime" \
        --arg time "$timestamp" \
        '.phases[$phase] = ({status: $status, output: $output, timestamp: $time}
-          + (if $results_root == "" then {} else {results_root: $results_root} end))
+          + (if $results_root == "" then {} else {results_root: $results_root} end)
+          + (if $runtime == "" then {} else {runtime: $runtime} end))
         | .last_checkpoint = $time | .current_phase = $phase' \
        "$SESSION_FILE" > "$session_tmp" || ! mv "$session_tmp" "$SESSION_FILE"; then
         rm -f "$session_tmp"

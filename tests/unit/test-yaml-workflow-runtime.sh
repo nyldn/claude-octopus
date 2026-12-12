@@ -35,6 +35,8 @@ log() { :; }
 
 # shellcheck source=/dev/null
 source "$YAML_LIB"
+source "$PROJECT_ROOT/scripts/lib/result-file.sh"
+source "$PROJECT_ROOT/scripts/lib/factory-spec.sh"
 
 # Force the awk fallback paths even when yq is installed on the host: the
 # machines this bug bit had no yq, and the fallback must stand on its own.
@@ -95,12 +97,14 @@ fi
 
 # ── execute_workflow_phase behavior (stubbed spawns) ─────────────────────────
 
-TEST_TMP_DIR="/tmp/octopus-tests-$$"
+TEST_TMP_DIR=$(mktemp -d "${TMPDIR:-/tmp}/octopus-yaml-runtime.XXXXXXXX") || exit 1
 trap 'rm -rf "$TEST_TMP_DIR"' EXIT INT TERM
+# The real YAML runner writes phase state under HOME, even with inert workers.
+export HOME="$TEST_TMP_DIR/home"
 RESULTS_DIR="$TEST_TMP_DIR/results"
 WORKSPACE_DIR="$TEST_TMP_DIR/workspace"
 PLUGIN_DIR="$PROJECT_ROOT"
-mkdir -p "$RESULTS_DIR" "$WORKSPACE_DIR/.octo/agents"
+mkdir -p "$HOME" "$RESULTS_DIR" "$WORKSPACE_DIR/.octo/agents" || exit 1
 
 CYAN="" GREEN="" MAGENTA="" NC="" _BOX_TOP="" _BOX_BOT=""
 OCTOPUS_CONVERGENCE_ENABLED=false
@@ -646,6 +650,161 @@ if execute_workflow_phase "$GAMMA_YAML" "gamma" "test prompt" "" "tg-fail" >/dev
 else
     test_pass
 fi
+
+for factory_case in initial remediation ordinary reserved-initial reserved-remediation literal-sibling; do
+    test_case "YAML Embrace preserves Factory implementation input on all routes ($factory_case)"
+    if (
+        export HOME="$TEST_TMP_DIR/home-$factory_case"
+        export "OPENAI_API_KEY=test-key" "ANTIGRAVITY_API_KEY=test-key"
+        export OCTOPUS_FACTORY_MODE=true
+        bridge_init_ledger() { :; }
+        handle_autonomy_checkpoint() { :; }
+        # This test checks prompt transport. The earlier tests cover async waits.
+        sleep() { :; }
+        spawn_agent_capture_pid() {
+            printf '%s\n' "$2" > "$TEST_TMP_DIR/prompt-$3.txt"
+            printf 'output of %s for %s\n## Status: SUCCESS\n' "$1" "$3" > "$RESULTS_DIR/$1-$3.md"
+            if [[ "$factory_case" == literal-sibling && "$5" == tangle ]]; then
+                printf '%s\n' "$2" >> "$RESULTS_DIR/$1-$3.md"
+            fi
+            printf '0\n' > "$WORKSPACE_DIR/.octo/agents/$3.done"
+            printf '99999999\n'
+        }
+        define_output="for grasp-tg-$factory_case-0"
+        tail_requirement='The audit log must survive a restart.'
+        case "$factory_case" in
+            initial|reserved-initial) heading='## Test Scenarios to Satisfy' ;;
+            remediation|reserved-remediation) heading='## Holdout Failures to Fix' ;;
+            literal-sibling)
+                heading='## Test Scenarios to Satisfy'
+                tail_requirement='Preserve the literal {{tangle_custom}} placeholder.'
+                ;;
+            ordinary)
+                heading='Ordinary input'
+                OCTOPUS_FACTORY_MODE=false
+                ;;
+        esac
+        prompt=$(printf '## Factory specification\n%09000d\n%s\n%s\n' 0 "$heading" "$tail_requirement")
+        if [[ "$factory_case" == reserved-* ]]; then
+            source "$PROJECT_ROOT/scripts/lib/json-contract.sh"
+            fixture=$(octo_protect_json_contract 'Fixture text') || exit 1
+            prompt=$(printf '%s\n%s' "$prompt" "$fixture")
+        fi
+        observation='Prior-session observation found outside the Factory spec.'
+        workflow_prompt=$(printf '%s\n\n%s' "$prompt" "$observation")
+        if [[ "$factory_case" == reserved-* ]]; then
+            log() { printf '%s\n' "$*" >&2; }
+            run_yaml_workflow embrace "$workflow_prompt" "tg-$factory_case" "$prompt" \
+                > /dev/null 2> "$TEST_TMP_DIR/factory-$factory_case.err" && exit 1
+            [[ ! -e "$TEST_TMP_DIR/prompt-probe-tg-$factory_case-0.txt" ]] &&
+                grep -Fq 'reserved dispatch markers' "$TEST_TMP_DIR/factory-$factory_case.err"
+            exit $?
+        fi
+        result=$(run_yaml_workflow embrace "$workflow_prompt" "tg-$factory_case" "$prompt" 2>/dev/null) || exit 1
+        [[ "$result" == "$RESULTS_DIR/ink-synthesis-tg-$factory_case.md" && -f "$result" ]] || exit 1
+        grep -Fq -- "$observation" "$TEST_TMP_DIR/prompt-probe-tg-$factory_case-0.txt" || exit 1
+        for route in 0 1 2; do
+            route_prompt=$(cat "$TEST_TMP_DIR/prompt-tangle-tg-$factory_case-$route.txt") || exit 1
+            [[ "$route_prompt" == *"$define_output"* ]] || exit 1
+            if [[ "$factory_case" == ordinary ]]; then
+                [[ "$route_prompt" != *"$tail_requirement"* ]] || exit 1
+            else
+                [[ "$route_prompt" == *"$prompt"* && "$route_prompt" != *"$observation"* ]] || exit 1
+            fi
+        done
+    ); then
+        test_pass
+    else
+        test_fail "a YAML implementation route received the wrong Factory inputs ($factory_case)"
+    fi
+done
+
+for launch_outcome in refused unknown probe-refused; do
+    test_case "Factory YAML distinguishes a confirmed refusal from an unknown launch ($launch_outcome)"
+    if (
+        export "OPENAI_API_KEY=test-key" "ANTIGRAVITY_API_KEY=test-key"
+        export OCTOPUS_FACTORY_MODE=true
+        OCTOPUS_YAML_DONE_WAIT=1
+        source "$PROJECT_ROOT/scripts/lib/spawn.sh"
+        spawn_agent() {
+            local task_id="$3"
+            if [[ "$task_id" == *-0 ]]; then
+                if [[ "$launch_outcome" != unknown && "${8:-}" == true ]]; then
+                    printf '%s\n' 'octopus: refused before worker launch'
+                fi
+                return 1
+            fi
+            printf '%s\n' "$2" > "$TEST_TMP_DIR/prompt-$task_id.txt"
+            printf 'output of %s\n## Status: SUCCESS\n' "$1" > "$RESULTS_DIR/$1-$task_id.md"
+            printf '0\n' > "$WORKSPACE_DIR/.octo/agents/$task_id.done"
+            printf '99999999\n'
+        }
+        group="launch-$launch_outcome"
+        phase=tangle
+        [[ "$launch_outcome" != probe-refused ]] || phase=probe
+        status=0
+        result=$(execute_workflow_phase "$EMBRACE_YAML" "$phase" "Factory input" "Define output" "$group" 2>/dev/null) || status=$?
+        if [[ "$launch_outcome" != unknown ]]; then
+            [[ "$status" == 0 && -f "$result" &&
+                -f "$TEST_TMP_DIR/prompt-$phase-$group-2.txt" &&
+                ! -e "$WORKSPACE_DIR/.octo/agents/$phase-$group-0.done" ]]
+        else
+            [[ "$status" != 0 && ! -e "$TEST_TMP_DIR/prompt-tangle-$group-1.txt" &&
+                ! -e "$TEST_TMP_DIR/prompt-tangle-$group-2.txt" ]]
+        fi
+    ); then
+        test_pass
+    else
+        test_fail "Factory YAML handled $launch_outcome as a launched worker"
+    fi
+done
+
+for gate_case in advisory-only failed-implementer empty-success-exit tampered-implementer one-implementer ink-refused; do
+    test_case "YAML gate requires completed work beyond advisory results ($gate_case)"
+    if (
+        export "OPENAI_API_KEY=test-key" "ANTIGRAVITY_API_KEY=test-key"
+        export OCTOPUS_FACTORY_MODE=true
+        sleep() { :; }
+        verify_result_integrity() {
+            [[ "$gate_case" != tampered-implementer || "${1##*/}" != claude-sonnet-* ]]
+        }
+        spawn_agent_capture_pid() {
+            local exit_code=0 launcher_status=SUCCESS
+            case "$gate_case:$1" in
+                advisory-only:codex|advisory-only:claude-sonnet|ink-refused:agy|one-implementer:codex|failed-implementer:codex|tampered-implementer:codex)
+                    return 75 ;;
+                failed-implementer:claude-sonnet) exit_code=1 ;;
+                empty-success-exit:claude-sonnet) launcher_status='FAILED (Empty output)' ;;
+            esac
+            printf '# Inert result transcript\n## Status: %s\n' "$launcher_status" > "$RESULTS_DIR/$1-$3.md"
+            printf '%s\n' "$exit_code" > "$WORKSPACE_DIR/.octo/agents/$3.done"
+            printf '%s\n' 99999999
+        }
+        phase=tangle
+        if [[ "$gate_case" == empty-success-exit ]]; then
+            unset OPENAI_API_KEY ANTIGRAVITY_API_KEY
+            command() {
+                if [[ "$1" == "-v" && "$2" =~ ^(yq|codex|agy)$ ]]; then return 1; fi
+                builtin command "$@"
+            }
+        fi
+        if [[ "$gate_case" == ink-refused ]]; then
+            OCTOPUS_FACTORY_MODE=false
+            phase=ink
+        fi
+        status=0
+        result=$(execute_workflow_phase "$EMBRACE_YAML" "$phase" 'Factory input' 'Previous output' "gate-$gate_case" 2>/dev/null) || status=$?
+        if [[ "$gate_case" == one-implementer ]]; then
+            [[ "$status" == 0 && -s "$result" ]]
+        else
+            [[ "$status" != 0 && -s "$result" ]]
+        fi
+    ); then
+        test_pass
+    else
+        test_fail "YAML quality gate returned the wrong outcome ($gate_case)"
+    fi
+done
 
 test_case "phase fails its gate when no results are produced"
 spawn_agent_capture_pid() {

@@ -7122,6 +7122,7 @@ EOF
 # ── embrace_full_workflow (moved from orchestrate.sh v9.22.1) ──
 embrace_full_workflow() {
     local prompt="$1"
+    local original_prompt="$prompt"
     local task_group
     task_group=$(date +%s)
     local resume_from=""
@@ -7192,10 +7193,15 @@ ${obs_ctx}"
         local session_dir="${HOME}/.claude-octopus"
         local session_file="${HOME}/.claude-octopus/session.json"
         local session_tmp=""
+        local checkpoint_input=/dev/null
         mkdir -p "$session_dir"
         if command -v jq &> /dev/null; then
+            # The default workspace shares this file with the checkpoint reader.
+            if [[ -f "$session_file" && "$session_file" -ef "${SESSION_FILE:-}" ]]; then
+                checkpoint_input="$session_file"
+            fi
             session_tmp=$(mktemp "${session_file}.tmp.XXXXXX") || return 0
-            if jq -n \
+            if jq -s \
                 --arg phase "$phase" \
                 --arg status "$status" \
                 --arg workflow "embrace" \
@@ -7204,7 +7210,7 @@ ${obs_ctx}"
                 --arg autonomy "$AUTONOMY_MODE" \
                 --argjson completed "$OCTOPUS_COMPLETED_PHASES" \
                 --argjson total "$OCTOPUS_TOTAL_PHASES" \
-                '{workflow: $workflow, host_session_id: $host_session_id, current_phase: $phase, phase_status: $status,
+                '(.[0] // {}) + {workflow: $workflow, host_session_id: $host_session_id, current_phase: $phase, phase_status: $status,
                   task_group: $group, autonomy_mode: $autonomy,
                   completed_phases: $completed, total_phases: $total,
                   phase_map: {probe: "grasp", grasp: "tangle", tangle: "ink", ink: "complete"},
@@ -7212,7 +7218,7 @@ ${obs_ctx}"
                   agent_queue: [],
                   quality_gates: {passed: false, failed: false},
                   updated_at: now | todate}' \
-                > "$session_tmp" 2>/dev/null &&
+                "$checkpoint_input" > "$session_tmp" 2>/dev/null &&
                mv "$session_tmp" "$session_file" 2>/dev/null; then
                 :
             else
@@ -7251,13 +7257,12 @@ ${obs_ctx}"
         echo ""
 
         _write_embrace_session_state "$phase" "failed"
-        save_session_checkpoint "$phase" "failed" "$output"
+        save_session_checkpoint "$phase" "failed" "$output" "" "${4:-}"
         handle_autonomy_checkpoint "$phase" "failed"
         _cleanup_embrace_exports
         return 1
     }
 
-    _write_embrace_session_state "init" "starting"
     echo ""
 
     if [[ "$DRY_RUN" == "true" ]]; then
@@ -7267,12 +7272,46 @@ ${obs_ctx}"
     fi
 
     # Session recovery check
-    if [[ "$RESUME_SESSION" == "true" ]] && check_resume_session; then
-        resume_from=$(get_resume_phase)
-        log INFO "Resuming from phase: $resume_from"
-    else
-        init_session "embrace" "$prompt"
+    if [[ "$RESUME_SESSION" == "true" ]]; then
+        local saved_phase
+        saved_phase=$(get_resume_phase)
+        case "$saved_phase" in
+            ""|null|init) ;;
+            *)
+                if [[ -f "${SESSION_FILE:-}" ]] && jq -e --arg phase "$saved_phase" '
+                    .current_phase == $phase and (
+                        (.phases[$phase] | .runtime == "yaml" and .status == "failed") or
+                        (.status == "in_progress" and .phase_runtime == "yaml")
+                    )' "$SESSION_FILE" >/dev/null; then
+                    local recovery_command="Embrace without --resume"
+                    if [[ "${OCTOPUS_FACTORY_MODE:-false}" == true ]]; then
+                        recovery_command='/octo:factory --spec <path-to-spec.md>'
+                    fi
+                    printf '%s\n' "YAML stopped at $saved_phase. Please inspect the checkout and rerun $recovery_command." >&2
+                    _cleanup_embrace_exports
+                    return 1
+                fi
+                ;;
+        esac
+        if check_resume_session; then
+            resume_from=$(get_resume_phase)
+        fi
     fi
+    case "$resume_from" in
+        ""|null|init)
+            # Init has no phase output to resume. Select the runtime as a fresh run.
+            resume_from=""
+            if ! init_session "embrace" "$prompt"; then
+                log ERROR "Could not initialize the Embrace session. No phases were dispatched."
+                _cleanup_embrace_exports
+                return 1
+            fi
+            _write_embrace_session_state "init" "starting"
+            ;;
+        *)
+            log INFO "Resuming from phase: $resume_from"
+            ;;
+    esac
 
     # Cost transparency (v7.18.0 - P0.0)
     # Display estimated costs and require user approval BEFORE execution
@@ -7343,17 +7382,31 @@ ${obs_ctx}"
         echo -e "${CYAN}Using YAML-driven workflow runtime (embrace.yaml)${NC}"
         echo ""
 
-        local yaml_result
-        if ! yaml_result=$(run_yaml_workflow "embrace" "$prompt" "$task_group"); then
+        local yaml_result yaml_status=0
+        yaml_result=$(run_yaml_workflow "embrace" "$prompt" "$task_group" "$original_prompt") || yaml_status=$?
+        if [[ "$yaml_status" -ne 0 ]]; then
+            if [[ "$yaml_status" -eq 73 ]]; then
+                printf '%s\n' 'YAML could not record the next phase. Inspect the checkout and saved results before retrying.' >&2
+                _cleanup_embrace_exports
+                return 1
+            fi
             # run_yaml_workflow runs in a command-substitution subshell, so its
             # phase exports cannot reach this scope. It records the failed
             # phase in session.json before returning — read it from there.
             local _failed_phase=""
-            if command -v jq &>/dev/null && [[ -f "${HOME}/.claude-octopus/session.json" ]]; then
-                _failed_phase=$(jq -r '.current_phase // empty' "${HOME}/.claude-octopus/session.json" 2>/dev/null)
+            if command -v jq &>/dev/null; then
+                if [[ -f "${SESSION_FILE:-}" ]]; then
+                    _failed_phase=$(jq -r 'select(.phase_runtime == "yaml") | .current_phase // empty' "$SESSION_FILE" 2>/dev/null)
+                fi
+                if [[ -z "$_failed_phase" && -f "${HOME}/.claude-octopus/session.json" ]]; then
+                    _failed_phase=$(jq -r '.current_phase // empty' "${HOME}/.claude-octopus/session.json" 2>/dev/null)
+                fi
             fi
-            _abort_embrace_phase "${_failed_phase:-unknown}" \
-                "YAML runtime failed" "$yaml_result"
+            local failure_reason="YAML runtime failed"
+            if [[ "$_failed_phase" == tangle && "${OCTOPUS_FACTORY_MODE:-false}" == true ]]; then
+                failure_reason="Factory implementation failed. Providers that already ran may have changed files. Inspect the checkout and saved results before retrying."
+            fi
+            _abort_embrace_phase "${_failed_phase:-unknown}" "$failure_reason" "$yaml_result" yaml
             return 1
         fi
 
