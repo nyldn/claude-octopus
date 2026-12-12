@@ -28,7 +28,16 @@ class SafetyContract(unittest.TestCase):
         (self.inside / "file-link").symlink_to(self.outside / "missing.txt")
         (self.inside / "loop").symlink_to("loop")
         self.sid = "codex-safety-" + uuid.uuid4().hex
-        self.env = {"PATH": os.environ["PATH"], "LANG": "C.UTF-8"}
+        self.env = {
+            "PATH": os.environ["PATH"],
+            "LANG": "C.UTF-8",
+            "PYTHONDONTWRITEBYTECODE": "1",
+        }
+        for name in ("HOME", "TMPDIR", "TEST_TMP_DIR", "WORKSPACE_DIR",
+                     "CLAUDE_PLUGIN_DATA", "CLAUDE_OCTOPUS_WORKSPACE", "CODEX_HOME"):
+            fixture = self.cwd / name.lower()
+            fixture.mkdir()
+            self.env[name] = str(fixture)
         self.hook_root = REPO / "hooks"
         self.states = {}
         for mode in ("careful", "freeze"):

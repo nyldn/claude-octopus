@@ -1,4 +1,50 @@
 #!/usr/bin/env bash
+set -euo pipefail
+
+# Run each contract in its own shell state and temporary directory. A group can
+# retain its own framework summary, traps, mocks, and errexit behavior.
+suite_tmp_base="${TEST_TMP_DIR:-${TMPDIR:-/tmp}}"
+mkdir -p -- "$suite_tmp_base" || exit 1
+suite_tmp_base="$(CDPATH='' cd -P -- "$suite_tmp_base" && pwd -P)" || exit 1
+suite_tmp="$(mktemp -d "$suite_tmp_base/octo-test.XXXXXX")" || exit 1
+cleanup_suite() {
+    chmod -R u+rwx -- "$suite_tmp" 2>/dev/null || true
+    rm -rf -- "$suite_tmp"
+}
+trap cleanup_suite EXIT
+export PYTHONDONTWRITEBYTECODE=1 OCTOPUS_SKIP_PROVIDER_PROBES=true
+unset CLAUDE_CODE_SESSION_ID CLAUDE_SESSION_ID CLAUDE_CONFIG_DIR CODEX_SESSION_ID CODEX_THREAD_ID
+unset OPENAI_API_KEY ANTHROPIC_API_KEY GEMINI_API_KEY GOOGLE_API_KEY
+
+prepare_group() {
+    local group_root="$suite_tmp/$1"
+    export HOME="$group_root/home" TMPDIR="$group_root/tmp"
+    export TEST_TMP_DIR="$group_root/test" WORKSPACE_DIR="$HOME/.claude-octopus"
+    export CLAUDE_OCTOPUS_WORKSPACE="$WORKSPACE_DIR"
+    export CLAUDE_PLUGIN_DATA="$group_root/plugin-data" CODEX_HOME="$group_root/codex"
+    mkdir -p "$HOME" "$TMPDIR"
+}
+
+group_failures=0
+record_group() {
+    if (( $2 == 130 )); then
+        if ! cleanup_suite; then
+            printf 'Warning: failed to clean up %s after interruption\n' "$suite_tmp" >&2
+        fi
+        trap - EXIT
+        exit 130
+    fi
+    if (( $2 != 0 )); then
+        printf 'Test group %s failed (status %d)\n' "$1" "$2" >&2
+        group_failures=$((group_failures + 1))
+    fi
+}
+
+# Octo state
+set +e
+(
+prepare_group 1 || exit 1
+set +uo pipefail
 # Test octo-state.sh functionality
 # Validates project state management for Claude Octopus v7.22.0
 
@@ -12,10 +58,6 @@ test_suite "octo-state.sh functionality"
 
 OCTO_STATE="$PROJECT_ROOT/scripts/octo-state.sh"
 
-
-TEST_COUNT=0
-PASS_COUNT=0
-FAIL_COUNT=0
 
 # Test directory (created fresh each run)
 TEST_DIR=""
@@ -435,3 +477,274 @@ echo ""
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 echo -e "${BLUE}Test Summary${NC}"
 test_summary
+)
+group_status=$?
+set -e
+record_group octo-state "$group_status"
+
+# Metric loop
+set +e
+(
+prepare_group 2 || exit 1
+set +uo pipefail
+# Validate the host-managed metric-loop instruction contract and its adapter.
+set -euo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+source "$ROOT/tests/helpers/test-framework.sh"
+test_suite "Bounded metric candidate workflow contract"
+test_case "source and generated metric contracts preserve work and finite budgets"
+if python3 - "$ROOT" <<'CONTRACT'
+from pathlib import Path
+import re, sys
+root = Path(sys.argv[1])
+for file in ['.claude/skills/skill-iterative-loop/SKILL.md','skills/skill-iterative-loop/SKILL.md']:
+    full=(root/file).read_text()
+    metric=full.split('## Metric Verification Mode',1)[1].split('## The Bottom Line',1)[0]
+    compact=' '.join(metric.split())
+    assert not re.search(r'git\s+(?:add\s+(?:-A|--all|\.(?:\s|$))|revert\s+HEAD|commit\s+-m)|default: unbounded',metric),file
+    assert 'five iterations, 30 elapsed minutes, and 14 additional model calls' in compact,file
+    assert 'Never reset elapsed time or consumed calls on resume' in compact,file
+    assert 'Preserve the original index exactly' in compact,file
+    assert 'Do not silently substitute HEAD for a dirty baseline' in compact,file
+    assert 'On a concurrent edit or index change, stop' in compact,file
+    assert 'Without a guard, accept only a measured improvement and report that no guard ran; do not claim safety validation' in compact,file
+    assert 'Metric Verification Mode replaces the general iteration limits' in ' '.join(full.split()),file
+    assert 'subprocess deadline' in compact and 'missing capability and stop' in compact,file
+    assert all(key in metric for key in ['Metric:','Direction: higher','Direction: lower','Guard:','Iterations:','Minutes:','Calls:']),file
+    assert all('"'+key+'"' in metric for key in ['iteration','timestamp','metric','best','status','description','artifact_sha256','elapsed_seconds','calls_used']),file
+    assert 'explicitly selected run directory' in compact and 'never from a shared per-day log' in compact,file
+    assert '## The Process' in full,file
+for file in ['commands/loop.md','.cursor-plugin/commands/octo-loop.md']:
+    command=(root/file).read_text()
+    compact=' '.join(command.split())
+    assert all(key in command for key in ['Metric:','Direction:','Guard:','Iterations:','Minutes:','Calls:']),file
+    assert 'five iterations, 30 elapsed minutes, and 14 additional model calls' in compact,file
+    assert 'Without a guard, accept only a measured improvement and report that no guard ran; do not claim safety validation' in compact,file
+    assert 'See the delegated skill for the complete preservation, scoring, timeout, and resume contract' in compact,file
+    assert 'default: unbounded' not in command,file
+CONTRACT
+then test_pass; else test_fail "metric instruction contract regression"; fi
+test_summary
+)
+group_status=$?
+set -e
+record_group metric-loop "$group_status"
+
+# Loop self regulation
+set +e
+(
+prepare_group 3 || exit 1
+set +uo pipefail
+# Tests for Loop Self-Regulation (CONSOLIDATED-02)
+# Validates: sliding-window detection, WTF scoring, 3-strike rule, verification gates
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+
+source "$SCRIPT_DIR/../helpers/test-framework.sh"
+test_suite "Loop Self-Regulation (CONSOLIDATED-02)"
+
+
+LOOP_SKILL="$(resolve_claude_skill_path "skill-iterative-loop")"
+DEBUG_SKILL="$(resolve_claude_skill_path "skill-debug")"
+DELIVER_SKILL="$(resolve_claude_skill_path "flow-deliver")"
+
+pass() { test_case "$1"; test_pass; }
+fail() { test_case "$1"; test_fail "${2:-$1}"; }
+
+# ── Self-Regulation section exists ────────────────────────────────────────────
+
+if grep -q '## Self-Regulation' "$LOOP_SKILL" 2>/dev/null; then
+    pass "skill-iterative-loop has Self-Regulation section"
+else
+    fail "skill-iterative-loop has Self-Regulation section" "missing section"
+fi
+
+# ── Sliding-window detection ─────────────────────────────────────────────────
+
+if grep -qi 'sliding.window\|sliding window' "$LOOP_SKILL" 2>/dev/null; then
+    pass "Mentions sliding-window stuck detection"
+else
+    fail "Mentions sliding-window stuck detection" "missing sliding window"
+fi
+
+if grep -qi 'last 10 iterations' "$LOOP_SKILL" 2>/dev/null; then
+    pass "Window size is 10 iterations"
+else
+    fail "Window size is 10 iterations" "missing window size"
+fi
+
+if grep -qi 'cycle.*detect\|A.*B.*A.*B\|multi.step cycle' "$LOOP_SKILL" 2>/dev/null; then
+    pass "Detects multi-step cycles (A→B→A→B)"
+else
+    fail "Detects multi-step cycles (A→B→A→B)" "missing cycle detection"
+fi
+
+if grep -qi 'first detection.*diagnostic\|first detection.*retry' "$LOOP_SKILL" 2>/dev/null; then
+    pass "First detection triggers diagnostic retry"
+else
+    fail "First detection triggers diagnostic retry" "missing first-detection behavior"
+fi
+
+if grep -qi 'second detection.*HALT\|second detection.*stop' "$LOOP_SKILL" 2>/dev/null; then
+    pass "Second detection halts the loop"
+else
+    fail "Second detection halts the loop" "missing second-detection halt"
+fi
+
+# ── WTF-Likelihood scoring ────────────────────────────────────────────────────
+
+if grep -q 'WTF' "$LOOP_SKILL" 2>/dev/null; then
+    pass "WTF-Likelihood scoring present"
+else
+    fail "WTF-Likelihood scoring present" "missing WTF scoring"
+fi
+
+if grep -q '+15%' "$LOOP_SKILL" 2>/dev/null; then
+    pass "Revert penalty is +15%"
+else
+    fail "Revert penalty is +15%" "missing revert weight"
+fi
+
+if grep -q '+20%' "$LOOP_SKILL" 2>/dev/null; then
+    pass "Unrelated files penalty is +20%"
+else
+    fail "Unrelated files penalty is +20%" "missing unrelated files weight"
+fi
+
+if grep -q '20%' "$LOOP_SKILL" 2>/dev/null && grep -qi 'exceeds 20%.*STOP\|score.*20%' "$LOOP_SKILL" 2>/dev/null; then
+    pass "WTF threshold triggers stop at 20%"
+else
+    fail "WTF threshold triggers stop at 20%" "missing 20% threshold"
+fi
+
+if grep -q 'HARD_CAP.*50\|Hard cap.*50\|50 iterations' "$LOOP_SKILL" 2>/dev/null; then
+    pass "Hard cap at 50 iterations"
+else
+    fail "Hard cap at 50 iterations" "missing hard cap"
+fi
+
+# ── Score visible in iteration summary ─────────────────────────────────────
+
+if grep -q 'Self-regulation:' "$LOOP_SKILL" 2>/dev/null; then
+    pass "Self-regulation score visible in iteration summary"
+else
+    fail "Self-regulation score visible in iteration summary" "score not shown in output"
+fi
+
+# ── Debug skill 3-strike rule ─────────────────────────────────────────────────
+
+if grep -q '3-Strike' "$DEBUG_SKILL" 2>/dev/null; then
+    pass "Debug skill has 3-Strike Rule"
+else
+    fail "Debug skill has 3-Strike Rule" "missing 3-strike heading"
+fi
+
+if grep -qi 'anti.rationalization\|Should work now.*RUN IT' "$DEBUG_SKILL" 2>/dev/null; then
+    pass "Debug skill has anti-rationalization prompts"
+else
+    fail "Debug skill has anti-rationalization prompts" "missing anti-rationalization"
+fi
+
+if grep -qi '4th fix.*user approval\|Do not attempt a 4th' "$DEBUG_SKILL" 2>/dev/null; then
+    pass "Debug skill blocks 4th fix without user approval"
+else
+    fail "Debug skill blocks 4th fix without user approval" "missing 4th fix block"
+fi
+
+# ── Deliver verification gate ─────────────────────────────────────────────────
+
+if grep -qi 'Verify Execution.*MANDATORY\|Validation Gate' "$DELIVER_SKILL" 2>/dev/null; then
+    pass "Deliver has verification gate"
+else
+    fail "Deliver has verification gate" "missing verification gate"
+fi
+
+if grep -qi 'simulating.*workflow\|evidence\|CANNOT SKIP' "$DELIVER_SKILL" 2>/dev/null; then
+    pass "Deliver has anti-rationalization prompts"
+else
+    fail "Deliver has anti-rationalization prompts" "missing prompts"
+fi
+
+# ── Configurable weights via config file ─────────────────────────────────────
+
+if grep -q 'loop-config.conf' "$LOOP_SKILL" 2>/dev/null; then
+    pass "References loop-config.conf for configurable weights"
+else
+    fail "References loop-config.conf for configurable weights" "missing config file reference"
+fi
+
+if grep -qi 'WINDOW_SIZE\|REVERT_PENALTY\|WTF_THRESHOLD' "$LOOP_SKILL" 2>/dev/null; then
+    pass "Config file documents key=value format"
+else
+    fail "Config file documents key=value format" "missing config key examples"
+fi
+
+if grep -qi 'defaults\|default.*weight\|not exist.*use' "$LOOP_SKILL" 2>/dev/null; then
+    pass "Falls back to defaults when config absent"
+else
+    fail "Falls back to defaults when config absent" "missing fallback behavior"
+fi
+
+# ── Self-regulation available for flow-develop (via skill-iterative-loop) ────
+# Note: Self-regulation lives in skill-iterative-loop.md, not flow-develop.md.
+# flow-develop invokes loop skills when iterating, which loads self-regulation.
+
+DEVELOP_SKILL="$(resolve_claude_skill_path "flow-develop")"
+
+if [[ -f "$DEVELOP_SKILL" ]]; then
+    pass "flow-develop skill exists (self-regulation via iterative-loop)"
+else
+    fail "flow-develop skill exists" "missing flow-develop.md"
+fi
+
+# ── Self-regulation wired into skill-debug ───────────────────────────────────
+
+if grep -qi 'Self-Regulation Score.*Debug\|WTF score' "$DEBUG_SKILL" 2>/dev/null; then
+    pass "skill-debug has WTF scoring section"
+else
+    fail "skill-debug has WTF scoring section" "missing WTF scoring in debug"
+fi
+
+if grep -q 'loop-config.conf' "$DEBUG_SKILL" 2>/dev/null; then
+    pass "skill-debug references config file"
+else
+    fail "skill-debug references config file" "missing config reference"
+fi
+
+if grep -q '+15%' "$DEBUG_SKILL" 2>/dev/null; then
+    pass "skill-debug has revert penalty"
+else
+    fail "skill-debug has revert penalty" "missing revert weight in debug"
+fi
+
+if grep -qi 'exceeds 20%.*STOP\|score.*20%' "$DEBUG_SKILL" 2>/dev/null; then
+    pass "skill-debug WTF threshold triggers stop"
+else
+    fail "skill-debug WTF threshold triggers stop" "missing threshold in debug"
+fi
+
+if grep -q 'Self-regulation:' "$DEBUG_SKILL" 2>/dev/null; then
+    pass "skill-debug shows score in fix attempts"
+else
+    fail "skill-debug shows score in fix attempts" "missing score display in debug"
+fi
+
+# ── No attribution references ─────────────────────────────────────────────────
+
+for f in "$LOOP_SKILL" "$DEBUG_SKILL" "$DELIVER_SKILL" "$DEVELOP_SKILL"; do
+    fname=$(basename "$f")
+    if grep -qi 'gstack\|gsd-2\|temm1e' "$f" 2>/dev/null; then
+        fail "$fname has no attribution" "found prohibited reference"
+    else
+        pass "$fname has no attribution"
+    fi
+done
+test_summary
+)
+group_status=$?
+set -e
+record_group loop-self-regulation "$group_status"
+
+(( group_failures == 0 ))
