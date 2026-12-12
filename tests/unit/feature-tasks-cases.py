@@ -1272,11 +1272,24 @@ printf 'inactive-safe\\n'
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=35)
         return result, runtime
 
+    def real_dispatcher_diagnostics(self, result, runtime):
+        parts = [(result.stdout + result.stderr).decode(errors="replace")]
+        log_path = runtime / "log"
+        if log_path.exists():
+            parts.append("runtime log:\n" + log_path.read_text(errors="replace"))
+        for report_path in sorted((runtime / "feature/task-runs").glob("*/*-parallel-report.json")):
+            parts.append(f"{report_path.name}:\n" + report_path.read_text(errors="replace"))
+        results_dir = runtime / "results"
+        if results_dir.exists():
+            parts.append("results: " + ", ".join(sorted(p.name for p in results_dir.iterdir())))
+        return "\n".join(parts)
+
     def test_real_launcher_and_parent_validator_accept_matching_stable_parallel_ids(self):
         result, runtime = self.run_real_dispatcher()
-        self.assertEqual(result.returncode, 0, (result.stdout + result.stderr).decode())
+        diag = self.real_dispatcher_diagnostics(result, runtime)
+        self.assertEqual(result.returncode, 0, diag)
         reports = list((runtime / "results").glob("tangle-validation-*.md"))
-        self.assertEqual(len(reports), 1)
+        self.assertEqual(len(reports), 1, diag)
         self.assertIn("Successful: 1/1 result files", reports[0].read_text())
         self.assertIn("Terminal Outcomes: 1 succeeded", reports[0].read_text())
         self.assertIn("Tangle produced worktree changes:", reports[0].read_text())
@@ -1288,8 +1301,11 @@ printf 'inactive-safe\\n'
 
     def test_real_parent_validator_rejects_success_without_coding_changes(self):
         result, runtime = self.run_real_dispatcher(NO_CHANGES="true")
-        self.assertNotEqual(result.returncode, 0)
-        report = next((runtime / "results").glob("tangle-validation-*.md")).read_text()
+        diag = self.real_dispatcher_diagnostics(result, runtime)
+        self.assertNotEqual(result.returncode, 0, diag)
+        reports = list((runtime / "results").glob("tangle-validation-*.md"))
+        self.assertTrue(reports, diag)
+        report = reports[0].read_text()
         self.assertIn("Missing Worktree Changes", report)
         proof = json.loads(next((runtime / "feature/task-runs").glob("*/completed.json")).read_text())
         self.assertEqual(proof["tasks"][0]["status"], "failed")
@@ -1371,9 +1387,10 @@ printf 'inactive-safe\\n'
         if probe.with_name("caseprobe").exists() and os.path.samefile(probe, probe.with_name("caseprobe")):
             self.skipTest("physical case-distinct files require a case-sensitive filesystem")
         result, runtime = self.run_real_dispatcher(UNAUTHORIZED_TARGET="src/File1.py")
-        self.assertNotEqual(result.returncode, 0, (result.stdout + result.stderr).decode())
-        self.assertEqual((self.root / "src/file1.py").read_text(), "pass\n")
-        self.assertEqual((self.root / "src/File1.py").read_text(), "validated T001\n")
+        diag = self.real_dispatcher_diagnostics(result, runtime)
+        self.assertNotEqual(result.returncode, 0, diag)
+        self.assertEqual((self.root / "src/file1.py").read_text(), "pass\n", diag)
+        self.assertEqual((self.root / "src/File1.py").read_text(), "validated T001\n", diag)
         proof = json.loads(next((runtime / "feature/task-runs").glob("*/completed.json")).read_text())
         self.assertFalse(any(item["status"] == "completed" for item in proof["tasks"]))
 
@@ -1491,6 +1508,9 @@ FR-001: Export in a user-selected format.
 # away from pool contention.
 SERIAL_TESTS = (
     "test_scan_bounds_and_contract_tampering",
+    "test_real_launcher_and_parent_validator_accept_matching_stable_parallel_ids",
+    "test_real_parent_validator_rejects_success_without_coding_changes",
+    "test_real_parent_rejects_case_distinct_unauthorized_write",
     "test_actual_generic_parallel_uses_the_same_six_task_validator",
     "test_actual_tangle_dispatches_six_workers_with_stable_result_ids",
     "test_six_worker_rendezvous_rejects_four_worker_waves",
