@@ -28,6 +28,11 @@ These fixes address part of [#1304](https://github.com/nyldn/claude-octopus/issu
 - Run Council supersede, deadline, and wait tests faster with controlled
   timing fixtures.
   ([#1627](https://github.com/nyldn/claude-octopus/pull/1627))
+- Run Council quote-grounding tests in parallel with Bash 3.2 compatibility.
+  ([#1623](https://github.com/nyldn/claude-octopus/pull/1623))
+- Run Council command tests in parallel with shared fixtures and managed
+  process cleanup.
+  ([#1628](https://github.com/nyldn/claude-octopus/pull/1628))
 
 ## [11.33.5] - 2026-12-11
 
