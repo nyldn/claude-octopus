@@ -1,5 +1,50 @@
-#!/bin/bash
-# tests/smoke/test-fleet-dispatch-guard.sh
+#!/usr/bin/env bash
+
+# Keep fixture state, shell options and framework counters local to each group.
+suite_tmp=$(mktemp -d "${TMPDIR:-/tmp}/octo-suite.XXXXXX") || exit 1
+cleanup_suite() {
+    rm -rf -- "$suite_tmp"
+}
+interrupt_suite() {
+    local signal=$1 pid
+    for pid in $(jobs -p); do
+        wait "$pid"
+    done
+    cleanup_suite
+    trap - EXIT "$signal"
+    kill -s "$signal" "$$"
+}
+trap cleanup_suite EXIT
+trap 'interrupt_suite INT' INT
+trap 'interrupt_suite TERM' TERM
+trap 'interrupt_suite HUP' HUP
+
+export PYTHONDONTWRITEBYTECODE=1 OCTOPUS_SKIP_PROVIDER_PROBES=true
+unset CLAUDE_CODE_SESSION_ID CLAUDE_SESSION_ID CLAUDE_CONFIG_DIR CODEX_SESSION_ID CODEX_THREAD_ID
+unset OPENAI_API_KEY ANTHROPIC_API_KEY GEMINI_API_KEY GOOGLE_API_KEY
+
+prepare_group() {
+    local group="$suite_tmp/$1"
+    export HOME="$group/home" TMPDIR="$group/tmp" TEST_TMP_DIR="$group/test"
+    export WORKSPACE_DIR="$HOME/.claude-octopus" CLAUDE_OCTOPUS_WORKSPACE="$HOME/.claude-octopus"
+    export CLAUDE_PLUGIN_DATA="$group/plugin-data" CODEX_HOME="$group/codex"
+    export OCTOPUS_WORKFLOW_STATE_DIR="$group/workflow-state" XDG_CONFIG_HOME="$HOME/.config"
+    export XDG_CACHE_HOME="$HOME/.cache" XDG_DATA_HOME="$HOME/.local/share"
+    mkdir -p "$HOME" "$TMPDIR"
+}
+
+group_failures=0
+record_group() {
+    local name=$1 status=$2
+    if (( status != 0 )); then
+        printf 'Test group %s failed (status %d)\n' "$name" "$status" >&2
+        group_failures=$((group_failures + 1))
+    fi
+}
+
+# Fleet dispatch guard
+(
+prepare_group fleet-dispatch-guard || exit 1
 # Ensures every parallel spawn_agent call site is wrapped with fleet_dispatch_begin/end.
 # Prevents regression of issue #289 / #288: Agent Teams dispatch silently drops results
 # when orchestrate.sh runs as a Bash tool subprocess.
@@ -147,3 +192,126 @@ test_hooks_json_matchers
 test_provider_pid_capture
 
 test_summary
+)
+group_status=$?
+record_group fleet-dispatch-guard "$group_status"
+
+# Dry run all
+(
+prepare_group dry-run-all || exit 1
+# Tests dry-run mode for all commands
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+
+source "$SCRIPT_DIR/../helpers/test-framework.sh"
+
+test_suite "Dry Run Mode"
+
+test_probe_dry_run() {
+    test_case "probe -n executes without errors"
+
+    local output
+    output=$(OCTOPUS_PROJECT_DIR="$PROJECT_ROOT" bash "$PROJECT_ROOT/scripts/orchestrate.sh" -n probe "test prompt" 2>&1)
+    local exit_code=$?
+
+    if [[ $exit_code -eq 0 ]]; then
+        test_pass
+    else
+        test_fail "probe dry-run failed with exit code $exit_code"
+        return 1
+    fi
+}
+
+test_grasp_dry_run() {
+    test_case "grasp -n executes without errors"
+
+    local output
+    output=$(OCTOPUS_PROJECT_DIR="$PROJECT_ROOT" bash "$PROJECT_ROOT/scripts/orchestrate.sh" -n grasp "test prompt" 2>&1)
+    local exit_code=$?
+
+    if [[ $exit_code -eq 0 ]]; then
+        test_pass
+    else
+        test_fail "grasp dry-run failed with exit code $exit_code"
+        return 1
+    fi
+}
+
+test_tangle_dry_run() {
+    test_case "tangle -n executes without errors"
+
+    local output
+    output=$(OCTOPUS_PROJECT_DIR="$PROJECT_ROOT" bash "$PROJECT_ROOT/scripts/orchestrate.sh" -n tangle "test prompt" 2>&1)
+    local exit_code=$?
+
+    if [[ $exit_code -eq 0 ]]; then
+        test_pass
+    else
+        test_fail "tangle dry-run failed with exit code $exit_code"
+        return 1
+    fi
+}
+
+test_ink_dry_run() {
+    test_case "ink -n executes without errors"
+
+    local output
+    output=$(OCTOPUS_PROJECT_DIR="$PROJECT_ROOT" bash "$PROJECT_ROOT/scripts/orchestrate.sh" -n ink "test prompt" 2>&1)
+    local exit_code=$?
+
+    if [[ $exit_code -eq 0 ]]; then
+        test_pass
+    else
+        test_fail "ink dry-run failed with exit code $exit_code"
+        return 1
+    fi
+}
+
+test_embrace_dry_run() {
+    test_case "embrace -n executes without errors"
+
+    local output
+    output=$(OCTOPUS_PROJECT_DIR="$PROJECT_ROOT" bash "$PROJECT_ROOT/scripts/orchestrate.sh" -n embrace "test prompt" 2>&1)
+    local exit_code=$?
+
+    if [[ $exit_code -eq 0 ]]; then
+        test_pass
+    else
+        test_fail "embrace dry-run failed with exit code $exit_code"
+        return 1
+    fi
+}
+
+test_dry_run_no_api_calls() {
+    test_case "Dry run doesn't make actual API calls"
+
+    # Verify -n flag output contains dry-run indicators
+    local output
+    output=$(OCTOPUS_PROJECT_DIR="$PROJECT_ROOT" bash "$PROJECT_ROOT/scripts/orchestrate.sh" -n probe "test" 2>&1)
+
+    if [[ "$(uname)" == "Darwin" && -z "$output" ]]; then
+        test_skip "orchestrate dry-run returned empty output on macOS CI shell; command smoke is covered on ubuntu"
+        return 0
+    elif grep -Eqi "dry-run|would" <<< "$output"; then
+        test_pass
+    else
+        test_fail "Dry-run output missing expected indicators"
+        return 1
+    fi
+}
+
+# Run all tests
+test_probe_dry_run
+test_grasp_dry_run
+test_tangle_dry_run
+test_ink_dry_run
+test_embrace_dry_run
+test_dry_run_no_api_calls
+
+test_summary
+)
+group_status=$?
+record_group dry-run-all "$group_status"
+
+(( group_failures == 0 ))
