@@ -1,6 +1,7 @@
 import { readdirSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
+import { constants } from 'node:os';
 
 const unitDir = realpathSync(new URL('../unit/', import.meta.url));
 const suites = readdirSync(unitDir, { withFileTypes: true })
@@ -8,8 +9,12 @@ const suites = readdirSync(unitDir, { withFileTypes: true })
     .map(entry => entry.name)
     .sort();
 const args = process.argv.slice(2);
-const filters = args.filter(arg => arg !== '--list')
-    .map(arg => arg.replace(/^(?:tests\/)?unit\//, ''));
+const unitPrefix = unitDir.replaceAll('\\', '/') + '/';
+const filters = args.filter(arg => arg !== '--list').map(arg => {
+    const path = arg.replaceAll('\\', '/').replace(/^(?:\.\/)+/, '');
+    if (path.startsWith(unitPrefix)) return path.slice(unitPrefix.length);
+    return path.replace(/^(?:tests\/)?unit\//, '');
+});
 
 if (filters.some(name => !suites.includes(name))) {
     console.error('Usage: run-node-tests.mjs [--list] [suite.test.mjs ...]');
@@ -23,12 +28,35 @@ if (filters.some(name => !suites.includes(name))) {
         process.exitCode = 2;
     } else {
         const env = { ...process.env };
-        // A caller can itself be a node:test worker. Start an independent run.
+        // Run every case independently of the caller's node:test settings.
         delete env.NODE_TEST_CONTEXT;
-        const result = spawnSync(process.execPath, ['--test', ...selected.map(name => join(unitDir, name))], {
-            env, stdio: 'inherit',
+        delete env.NODE_OPTIONS;
+
+        // On POSIX, signal the test runner and its workers together, including on HUP.
+        const ownGroup = process.platform !== 'win32';
+        let child;
+        const signals = ['SIGINT', 'SIGTERM', 'SIGHUP'];
+        let caughtSignal;
+        function forwardSignal(signal) {
+            caughtSignal ??= signal;
+            if (!child?.pid) return;
+            try {
+                if (ownGroup) process.kill(-child.pid, signal);
+                else child.kill(signal);
+            } catch (error) {
+                if (error.code !== 'ESRCH') throw error;
+            }
+        }
+
+        for (const signal of signals) process.on(signal, forwardSignal);
+        child = spawn(process.execPath, ['--test', ...selected.map(name => join(unitDir, name))], {
+            env, stdio: 'inherit', detached: ownGroup,
         });
-        if (result.error) console.error(result.error.message);
-        process.exitCode = result.status ?? 1;
+        child.on('error', error => console.error(error.message));
+        child.once('close', (code, signal) => {
+            for (const name of signals) process.removeListener(name, forwardSignal);
+            const termination = caughtSignal ?? signal;
+            process.exitCode = termination ? 128 + constants.signals[termination] : code ?? 1;
+        });
     }
 }

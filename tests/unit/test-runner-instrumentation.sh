@@ -693,14 +693,33 @@ NODE_TREE="$TEST_TMP_DIR/node/tests"
 make_tree "$NODE_TREE"
 cp "$PROJECT_ROOT/tests/helpers/node-case-reporter.mjs" "$NODE_TREE/helpers/"
 cat > "$NODE_TREE/unit/a-hang.test.mjs" <<'EOF'
-import test from 'node:test';
-import { renameSync, writeFileSync } from 'node:fs';
-test('waiting Node case', () => {
+import assert from 'node:assert/strict';
+import { mkdtempSync, renameSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, test } from 'node:test';
+
+function hang() {
+    assert.equal(process.env.TMP, tmpdir());
+    assert.equal(process.env.TEMP, tmpdir());
+    const temp = mkdtempSync(join(tmpdir(), 'octopus-node-'));
     const ready = process.env.FIXTURE_READY;
-    writeFileSync(ready + '.pending', JSON.stringify([process.pid, process.ppid]));
+    writeFileSync(ready + '.pending', JSON.stringify({ pids: [process.pid, process.ppid], temp }));
     renameSync(ready + '.pending', ready);
     return new Promise(() => setTimeout(() => {}, 30000));
-});
+}
+
+if (process.env.FIXTURE_HANG_SECOND === 'yes') {
+    test('first Node case', () => {});
+    describe('outer', () => {
+        describe('inner', () => {
+            test('second Node case', hang);
+        });
+    });
+} else {
+    test('first Node case', hang);
+    test('queued Node case', () => assert.fail('queued case ran'));
+}
 EOF
 cat > "$NODE_TREE/unit/z-pass.test.mjs" <<'EOF'
 import test from 'node:test';
@@ -738,19 +757,34 @@ assert case["case_name"] == "passing Node case" and case["status"] == "pass", ca
 assert case["duration_ms"] >= 0, case
 next_case.unlink()
 
-for sent in (signal.SIGINT, signal.SIGTERM):
-    ready = root / f"ready-{sent}"
-    report = root / f"interrupt-{sent}.jsonl"
-    env["FIXTURE_READY"] = str(ready)
+def cancel(sent, hang_second):
+    ready = root / f"ready-{sent}-{hang_second}"
+    report = root / f"interrupt-{sent}-{hang_second}.jsonl"
+    expected = "second Node case" if hang_second else "first Node case"
+    case_dir = pathlib.Path(str(report) + ".cases")
     proc = subprocess.Popen(runner + ["--unit", f"--report-jsonl={report}"],
-                            env=env, stdout=subprocess.DEVNULL, start_new_session=True)
+                            env=dict(env, FIXTURE_READY=str(ready),
+                                     FIXTURE_HANG_SECOND="yes" if hang_second else "no"),
+                            stdout=subprocess.DEVNULL, start_new_session=True)
     node_pids = []
     try:
         deadline = time.monotonic() + 10
         while not ready.exists():
             assert proc.poll() is None and time.monotonic() < deadline, sent
             time.sleep(0.02)
-        node_pids = json.loads(ready.read_text())
+        state = json.loads(ready.read_text())
+        node_pids = state["pids"]
+        temp = pathlib.Path(state["temp"])
+        assert temp.is_dir(), state
+
+        # Readiness comes from the worker. Give its dequeue event time to
+        # reach the reporter process before cancelling.
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline:
+            if any(p.read_text().strip() == json.dumps(expected) for p in case_dir.glob("*.last")):
+                break
+            time.sleep(0.01)
+
         proc.send_signal(sent)
         started = time.monotonic()
         rc = proc.wait(timeout=8)
@@ -760,6 +794,7 @@ for sent in (signal.SIGINT, signal.SIGTERM):
         row = json.loads(report.read_text())
         assert row["suite_id"] == ids[0] and row["status"] == "interrupted", row
         assert row["exit_code"] == 128 + sent and row["duration_ms"] > 0, row
+        assert row["last_started_case"] == expected, row
         for pid in node_pids[:]:
             try:
                 os.kill(pid, 0)
@@ -767,9 +802,14 @@ for sent in (signal.SIGINT, signal.SIGTERM):
                 node_pids.remove(pid)
             else:
                 raise AssertionError(f"orphaned Node process {pid}")
-        assert not list(tmpdir.iterdir()), list(tmpdir.iterdir())
-        assert not list(pathlib.Path(str(report) + ".cases").iterdir())
-        print(f"Node suite {sent.name}: {elapsed:.3f}s, exit {rc}, zero leaked workers or temp files")
+        assert not temp.exists() and not list(tmpdir.iterdir()), list(tmpdir.iterdir())
+        assert temp.parents[2] == tmpdir and temp.parents[1].name.startswith("octo-runner."), temp
+        if hang_second:
+            cases = [json.loads(line)["case_name"] for line in pathlib.Path(row["cases_jsonl"]).read_text().splitlines()]
+            assert cases == ["first Node case"], cases
+        else:
+            assert not list(case_dir.iterdir())
+        print(f"Node suite {sent.name}: {elapsed:.3f}s, last case {expected!r}, zero leaked workers or temp files")
     finally:
         if proc.poll() is None:
             os.killpg(proc.pid, signal.SIGKILL)
@@ -779,11 +819,73 @@ for sent in (signal.SIGINT, signal.SIGTERM):
                 os.kill(pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
+
+for sent in (signal.SIGINT, signal.SIGTERM):
+    for hang_second in (False, True):
+        cancel(sent, hang_second)
 PYTEST
 then
     test_pass
 else
     test_fail "Node runner discovery, timing, or cancellation differed"
+fi
+
+test_case "Both Node launchers run failing cases despite ambient Node settings"
+cp "$PROJECT_ROOT/tests/helpers/run-node-tests.mjs" "$NODE_TREE/helpers/"
+cat > "$NODE_TREE/unit/fail.test.mjs" <<'EOF'
+import test from 'node:test';
+test('fixture fails', () => { throw new Error('intentional Node failure'); });
+EOF
+if clean python3 - "$NODE_TREE" <<'PYTEST'
+import os, pathlib, subprocess, sys
+
+tree = pathlib.Path(sys.argv[1])
+runner = ["bash", str(tree / "run-all-tests.sh"), "--suite=unit/fail.test.mjs"]
+helper = str(tree / "helpers/run-node-tests.mjs")
+direct = ["node", helper, "fail.test.mjs"]
+settings = (
+    ("NODE_TEST_CONTEXT", "child-v8"),
+    ("NODE_OPTIONS", "--test-name-pattern=zzz"),
+    ("NODE_OPTIONS", "--test-only"),
+    ("NODE_OPTIONS", "--test-skip-pattern=fails"),
+    ("NODE_OPTIONS", "--import=data:text/javascript,process.exit(0)"),
+)
+clean_env = {key: value for key, value in os.environ.items()
+             if key not in {"NODE_TEST_CONTEXT", "NODE_OPTIONS"}}
+
+def run(command, env):
+    return subprocess.run(command, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                          text=True, timeout=15)
+
+for key, value in settings:
+    ambient = dict(clean_env, **{key: value})
+    result = run(runner, ambient)
+    assert result.returncode == 1 and "intentional Node failure" in result.stdout, (value, result.stdout)
+    if value.startswith("--import="):
+        # Node runs preloads before any launcher code. Inject this option
+        # after startup to exercise inheritance at the helper's spawn boundary.
+        code = """import { pathToFileURL } from 'node:url';
+            process.env.NODE_OPTIONS = process.env.FIXTURE_NODE_OPTIONS;
+            await import(pathToFileURL(process.argv[1]));"""
+        command = ["node", "--input-type=module", "-e", code, *direct[1:]]
+        result = run(command, dict(clean_env, FIXTURE_NODE_OPTIONS=value))
+    else:
+        result = run(direct, ambient)
+    assert result.returncode == 1 and "intentional Node failure" in result.stdout, (value, result.stdout)
+
+for arg in ("./tests/unit/fail.test.mjs", r".\tests\unit\fail.test.mjs",
+            str(tree / "unit/fail.test.mjs")):
+    result = run(["node", helper, "--list", arg], clean_env)
+    assert (result.returncode, result.stdout.strip()) == (0, "unit/fail.test.mjs"), (arg, result.stdout)
+for arg in ("unit/../unit/fail.test.mjs", r"..\unit\fail.test.mjs",
+            str(tree / "fail.test.mjs"), "unit/nested/fail.test.mjs", "missing.test.mjs"):
+    result = run(["node", helper, "--list", arg], clean_env)
+    assert result.returncode == 2, (arg, result.stdout)
+PYTEST
+then
+    test_pass
+else
+    test_fail "Node runner environment isolation or path handling differed"
 fi
 
 test_case "--inventory-json on an empty category prints []"

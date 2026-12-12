@@ -3,12 +3,25 @@ import { appendFileSync, writeFileSync } from 'node:fs';
 
 export default async function* reportCases(events) {
     const { OCTO_CASE_TIMING_FILE: cases, OCTO_LAST_CASE_FILE: last } = process.env;
+    const pending = new Map();
     for await (const { type, data } of events) {
-        // File-level failures belong to the suite result.
-        if (data.name === data.file || data.details?.type === 'suite') continue;
-        if (type === 'test:start') {
-            writeFileSync(last, JSON.stringify(data.name) + '\n');
+        // Node uses the suite path as the name of the file-level container.
+        if (data.name === data.file) continue;
+        if (type === 'test:enqueue' || type === 'test:dequeue') {
+            // Dequeue tracks execution. On Node 22 a queued test can report its
+            // parent's type on dequeue, so use the type from enqueue.
+            const key = JSON.stringify([data.file, data.nesting, data.line, data.column, data.name]);
+            const types = pending.get(key) ?? [];
+            if (type === 'test:enqueue') {
+                types.push(data.type);
+                pending.set(key, types);
+            } else {
+                const startedType = types.shift() ?? data.type;
+                if (!types.length) pending.delete(key);
+                if (startedType === 'test') writeFileSync(last, JSON.stringify(data.name) + '\n');
+            }
         } else if (type === 'test:pass' || type === 'test:fail') {
+            if (data.details?.type === 'suite') continue;
             const status = data.skip || data.todo ? 'skip' : type === 'test:pass' ? 'pass' : 'fail';
             appendFileSync(cases, JSON.stringify({
                 case_name: data.name,

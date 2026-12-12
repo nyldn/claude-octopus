@@ -1040,7 +1040,7 @@ run_test_suite() {
     echo ""
 
     TOTAL_SUITES=$((TOTAL_SUITES + 1))
-    local report_start=0 case_file="" last_file=""
+    local report_start=0 case_file="" last_file="" node_tmp_dir=""
     if [[ -n "$REPORT_JSONL" ]]; then
         # One fresh case file per execution, created exclusively with a short
         # name so reruns never collide and long suite names never hit NAME_MAX.
@@ -1055,7 +1055,18 @@ run_test_suite() {
     local suite_command=(bash "$test_file")
     [[ "$test_file" != "$SCRIPT_DIR/live/"* ]] || skip_probes=false
     if [[ "$test_file" == *.test.mjs ]]; then
-        suite_command=(node --test)
+        if [[ -z "$RUNNER_TMP_DIR" ]] ||
+           ! node_tmp_dir="$(mktemp -d "$RUNNER_TMP_DIR/node.XXXXXX" 2>/dev/null)"; then
+            echo -e "${RED}Cannot create temporary directory for: $test_name${NC}" >&2
+            rm -f "$case_file"
+            exit 2
+        fi
+        suite_command=("${BASH:-bash}" -c '
+            unset NODE_TEST_CONTEXT NODE_OPTIONS
+            export TMPDIR="$1" TMP="$1" TEMP="$1"
+            shift
+            exec node --test "$@"
+        ' _ "$node_tmp_dir")
         if [[ -n "$case_file" ]]; then
             suite_command+=(--test-reporter=tap "--test-reporter=$SCRIPT_DIR/helpers/node-case-reporter.mjs")
             suite_command+=(--test-reporter-destination=stdout --test-reporter-destination=stdout)
@@ -1226,6 +1237,7 @@ exec @ARGV or exit 127;
     ACTIVE_CHILD_PID=""
     ACTIVE_VERIFIED_PGID=0
     [[ -z "$int_file" ]] || rm -rf "$int_file" "${int_file}.held" "${int_file}.lock" "${int_file}.pgid" "${int_file}.spid" 2>/dev/null || true
+    [[ -z "$node_tmp_dir" ]] || rm -rf "$node_tmp_dir"
     suite_end="$(date +%s)"
     suite_duration=$((suite_end - suite_start))
     SUITE_TIMINGS+=("${suite_duration}"$'\t'"${test_name}")
