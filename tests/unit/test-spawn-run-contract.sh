@@ -54,6 +54,15 @@ if [[ "${1:-}" == --fixture-child ]]; then
     suite_tmp_dir="$TEST_TMP_DIR"
     write_fake_provider "$suite_tmp_dir/fake-background-provider.sh"
 
+    # Resolve the PID ledger interpreter once before parallel groups contend
+    # for its 1-second capability probe on busy runners.
+    if [[ -z "${OCTOPUS_PYTHON:-}" ]]; then
+        # shellcheck source=../../scripts/lib/pid-ledger.sh
+        source "$PROJECT_ROOT/scripts/lib/pid-ledger.sh"
+        OCTOPUS_PYTHON="$(octopus_pid_python_resolve)"
+        export OCTOPUS_PYTHON
+    fi
+
     groups=(launch providers results)
     group_seen=(0 0 0)
 
@@ -547,19 +556,33 @@ run_tangle_spawn_retry_fixture() (
         return
     fi
 
-    tangle_spawn_subtask codex "Implement the fixture" "$task" reviewer "Subtask" 0 || return 1
-    [[ "$TANGLE_SPAWNED_PID" =~ ^[1-9][0-9]*$ &&
-       "${OCTOPUS_ACTIVE_TANGLE_AGENTS[0]}" == claude-sonnet &&
-       "$(transitions_for "spawn-$task")" == planned,skipped ]] || return 1
+    local tangle_rc=0
+    tangle_spawn_subtask codex "Implement the fixture" "$task" reviewer "Subtask" 0 || tangle_rc=$?
+    if [[ "$tangle_rc" -ne 0 ]] ||
+       ! [[ "$TANGLE_SPAWNED_PID" =~ ^[1-9][0-9]*$ &&
+            "${OCTOPUS_ACTIVE_TANGLE_AGENTS[0]:-}" == claude-sonnet &&
+            "$(transitions_for "spawn-$task")" == planned,skipped ]]; then
+        printf 'tangle retry failed (mode=%s rc=%s pid=%s agent=%s seat1=%s seat2=%s)\n' \
+            "$mode" "$tangle_rc" "${TANGLE_SPAWNED_PID:-}" "${OCTOPUS_ACTIVE_TANGLE_AGENTS[0]:-}" \
+            "$(transitions_for "spawn-$task" 2>/dev/null || true)" \
+            "$(transitions_for "spawn-${task}:attempt-2" 2>/dev/null || true)" >&2
+        return 1
+    fi
 
     local deadline=$((SECONDS + 10))
     while (( SECONDS < deadline )); do
         if [[ "$(run_contract_latest_transition "spawn-${task}:attempt-2")" == contributed ]]; then
-            [[ -f "$RESULTS_DIR/claude-sonnet-$task.md" ]]
-            return
+            if [[ -f "$RESULTS_DIR/claude-sonnet-$task.md" ]]; then
+                return 0
+            fi
+            printf 'tangle retry missing result file (mode=%s path=%s)\n' \
+                "$mode" "$RESULTS_DIR/claude-sonnet-$task.md" >&2
+            return 1
         fi
         sleep 0.1
     done
+    printf 'tangle retry timed out (mode=%s seat2=%s)\n' \
+        "$mode" "$(transitions_for "spawn-${task}:attempt-2" 2>/dev/null || true)" >&2
     return 1
 )
 
@@ -577,6 +600,9 @@ setup_fixture_group() {
     PID_FILE="$WORKSPACE_DIR/pids"
     ledger="$WORKSPACE_DIR/runs/$OCTOPUS_RUN_ID/seats.jsonl"
     mkdir -p "$RESULTS_DIR" "$WORKSPACE_DIR/agent-teams" "$MOCK_BIN_DIR"
+    # Populate the in-shell PID ledger interpreter cache before subshell tests
+    # invoke spawn_agent_capture_pid under parallel group load.
+    octopus_pid_python_resolve >/dev/null || octopus_pid_python_resolve >/dev/null
 }
 
 run_lifecycle_cases() {
