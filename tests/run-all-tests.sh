@@ -1053,7 +1053,9 @@ run_test_suite() {
     fi
     local skip_probes=true
     local suite_command=(bash "$test_file")
-    [[ "$test_file" != "$SCRIPT_DIR/live/"* ]] || skip_probes=false
+    if [[ "$test_file" == "$SCRIPT_DIR/live/"* ]]; then
+        skip_probes=false
+    fi
     if [[ "$test_file" == *.test.mjs ]]; then
         if [[ -z "$RUNNER_TMP_DIR" ]] ||
            ! node_tmp_dir="$(mktemp -d "$RUNNER_TMP_DIR/node.XXXXXX" 2>/dev/null)"; then
@@ -1190,8 +1192,17 @@ exec @ARGV or exit 127;
                 if [[ -n "$case_file" ]]; then
                     export OCTO_CASE_TIMING_FILE="$case_file" OCTO_LAST_CASE_FILE="$last_file"
                 fi
-                [[ "$skip_probes" == false ]] || export OCTOPUS_SKIP_PROVIDER_PROBES=true
-                "${suite_command[@]}"
+                if [[ "$test_file" == *.test.mjs ]]; then
+                    if [[ "$skip_probes" == false ]]; then
+                        "${suite_command[@]}"
+                    else
+                        OCTOPUS_SKIP_PROVIDER_PROBES=true "${suite_command[@]}"
+                    fi
+                elif [[ "$test_file" == "$SCRIPT_DIR/live/"* ]]; then
+                    bash "$test_file"
+                else
+                    OCTOPUS_SKIP_PROVIDER_PROBES=true bash "$test_file"
+                fi
             ) <&0 || suite_rc=$?
             if [[ -n "$int_file" && -e "$int_file" ]]; then
                 : > "${int_file}.held" 2>/dev/null || true
@@ -1218,8 +1229,17 @@ exec @ARGV or exit 127;
             if [[ -n "$case_file" ]]; then
                 export OCTO_CASE_TIMING_FILE="$case_file" OCTO_LAST_CASE_FILE="$last_file"
             fi
-            [[ "$skip_probes" == false ]] || export OCTOPUS_SKIP_PROVIDER_PROBES=true
-            "${suite_command[@]}"
+            if [[ "$test_file" == *.test.mjs ]]; then
+                if [[ "$skip_probes" == false ]]; then
+                    "${suite_command[@]}"
+                else
+                    OCTOPUS_SKIP_PROVIDER_PROBES=true "${suite_command[@]}"
+                fi
+            elif [[ "$test_file" == "$SCRIPT_DIR/live/"* ]]; then
+                bash "$test_file"
+            else
+                OCTOPUS_SKIP_PROVIDER_PROBES=true bash "$test_file"
+            fi
         ) <&0 &
         child_pid=$!
     fi
