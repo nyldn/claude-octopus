@@ -39,6 +39,14 @@ c3b_enter_group "$@"
 group_name=$2
 shift 3
 
+# Isolate every group from ambient provider model allowlists (explicit restriction
+# tests set their own allowlists inline).
+while IFS= read -r _allowlist_var; do
+    if [[ "$_allowlist_var" == *_ALLOWED_MODELS ]]; then
+        unset "$_allowlist_var" 2>/dev/null || true
+    fi
+done < <(compgen -v || true)
+
 case $group_name in
 routing-evals-v10)
 # Deterministic v10 routing and Fable dispatch-gate evaluations.
@@ -49,11 +57,6 @@ SCRIPT_DIR="$SUITE_DIR"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
 source "$SCRIPT_DIR/../helpers/test-framework.sh"
-while IFS= read -r _allowlist_var; do
-    if [[ "$_allowlist_var" == *_ALLOWED_MODELS ]]; then
-        unset "$_allowlist_var"
-    fi
-done < <(compgen -v || true)
 test_suite "v10 routing evaluations"
 
 PROFILE_LIB="$PROJECT_ROOT/scripts/lib/execution-profile.sh"
@@ -1765,12 +1768,6 @@ source scripts/lib/dispatch.sh
 # and any ambient provider model allowlists (restriction rejection is tested below).
 # Provider catalog membership is covered by test-agy-provider.sh.
 validate_agy_model_name() { validate_model_name "$1"; }
-unset OCTOPUS_CODEX_ALLOWED_MODELS
-while IFS= read -r _allowlist_var; do
-    if [[ "$_allowlist_var" == *_ALLOWED_MODELS ]]; then
-        unset "$_allowlist_var"
-    fi
-done < <(compgen -v || true)
 
 test_case "model-qualified dispatch preserves CommandCode and Codex pins"
 cc_model="$(get_agent_model 'commandcode:stealth/ox-alpha' ceremony code-reviewer)"
