@@ -44,6 +44,7 @@ unit/test-council-seat-telemetry.sh	106
 unit/test-octo-events.sh	102
 unit/test-feature-workflow.sh	98
 unit/test-council-evidence-and-claims.sh	89
+unit/test-runner-parallel.sh	85
 unit/test-vibe-keyring.sh	83
 unit/test-cli-flag-after-subcommand.sh	80
 unit/test-council-aggregate-deadline.sh	74
@@ -126,11 +127,11 @@ unit/test-anthropic-api-provider.sh	12
 unit/test-codex-safety-contract.sh	12
 unit/test-flow-parallel-worktree-isolation.sh	12
 unit/test-pid-ledger-python.sh	12
+unit/test-provider-routing-regressions.sh	12
 unit/test-run-contract-ledger-size.sh	12
 unit/test-setup-state.sh	12
 unit/test-tangle-context-review-loop.sh	12
 unit/test-tangle-memory-keeper-decomposition.sh	12
-unit/test-provider-routing-regressions.sh	12
 unit/test-claude-native-integrations.sh	11
 unit/test-litellm-provider.sh	11
 unit/test-parallel-contract-cancellation.sh	11
@@ -164,6 +165,7 @@ unit/test-agent-timeout-budget.sh	7
 unit/test-api-route-provider.sh	7
 unit/test-auto-route-parallel-handoff.sh	7
 unit/test-bare-auth-probe-timeout.sh	7
+unit/test-cc-host-sync-contracts.sh	7
 unit/test-mcp-server.sh	7
 unit/test-rollback-preview-binding.sh	7
 unit/test-run-observability-v10.sh	7
@@ -171,7 +173,6 @@ unit/test-sentinel.sh	7
 unit/test-setup-suggest-routing.sh	7
 unit/test-skill-doctor-stable-link.sh	7
 unit/test-windows-doctor-compat.sh	7
-unit/test-cc-host-sync-contracts.sh	7
 unit/test-cc-version-detection.sh	6
 unit/test-council-contribution-contract.sh	6
 unit/test-doctor-v10.sh	6
