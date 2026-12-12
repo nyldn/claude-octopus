@@ -587,9 +587,17 @@ case "$FIXTURE_SCENARIO" in
 esac
 EOF
 chmod 755 "$fixture_provider"
-# Dispatch commands are parsed by octo_dispatch_command_to_argv; escape the
-# executable so a spaced TMPDIR still yields one argv element.
-printf -v fixture_provider_arg '%q' "$fixture_provider"
+# Dispatch commands are parsed by octo_dispatch_command_to_argv; POSIX single-quote
+# the executable so spaced and non-ASCII TMPDIR values under LC_ALL=C stay one literal argv element.
+_octo_single_quote_argv() {
+    local out="" rest="$1"
+    while [[ "$rest" == *"'"* ]]; do
+        out="${out}${rest%%"'"*}'\\''"
+        rest="${rest#*"'"}"
+    done
+    printf "'%s%s'" "$out" "$rest"
+}
+fixture_provider_arg="$(_octo_single_quote_argv "$fixture_provider")"
 
 kimi_config_bin="$TEST_TMP_DIR/kimi-config-bin"
 mkdir -p "$kimi_config_bin"

@@ -576,11 +576,27 @@ test_gemini_variants() {
 test_dry_run_includes_sentinel() {
     test_case "Dry-run probe still works with lockout code present"
 
-    local output dry_home="$TEST_TMP_DIR/lockout-dry-run-home"
-    mkdir -p "$dry_home"
-    # Disposable HOME and state: orchestrate init consumes ~/.claude-octopus markers.
+    local output dry_home="$TEST_TMP_DIR/lockout-dry-run-home" dry_bin="$TEST_TMP_DIR/lockout-dry-run-bin" cli
+    mkdir -p "$dry_home" "$dry_bin"
+    for cli in claude droid codex gemini opencode agy copilot qwen kimi vibe perplexity ollama; do
+        cat > "$dry_bin/$cli" <<'STUB'
+#!/usr/bin/env bash
+case "${1:-}" in
+    --version|-v|-V) printf '2.1.120 (stub)\n' ;;
+    --help|-h) printf 'Usage: stub --effort\n' ;;
+esac
+exit 0
+STUB
+        chmod 755 "$dry_bin/$cli"
+    done
+    # Disposable HOME, state, and stubbed provider CLIs: orchestrate init probes
+    # host version/capabilities and consumes ~/.claude-octopus markers before dry-run.
     output=$(env -u CLAUDE_PLUGIN_DATA -u CLAUDE_OCTOPUS_WORKSPACE -u OCTOPUS_STATE_DIR \
-        -u OCTOPUS_STATE_PROJECT_ROOT "HOME=$dry_home" \
+        -u OCTOPUS_STATE_PROJECT_ROOT -u OCTOPUS_HOST -u CLAUDE_CODE_VERSION \
+        -u OCTOPUS_CLAUDE_BIN -u OCTOPUS_CODEX_BIN -u OCTOPUS_GEMINI_BIN \
+        -u OCTOPUS_OPENCODE_BIN -u OCTOPUS_AGY_BIN -u OCTOPUS_COPILOT_BIN \
+        -u OCTOPUS_QWEN_BIN -u OCTOPUS_KIMI_BIN -u OCTOPUS_VIBE_BIN \
+        "HOME=$dry_home" "PATH=$dry_bin:$PATH" \
         "OCTOPUS_WORKFLOW_STATE_DIR=$TEST_TMP_DIR/lockout-dry-run-state" \
         "$PROJECT_ROOT/scripts/orchestrate.sh" -n probe "test" </dev/null 2>&1)
     local exit_code=$?

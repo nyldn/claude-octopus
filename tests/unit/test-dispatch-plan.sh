@@ -445,8 +445,18 @@ cat > "$TEST_TMP_DIR/bin/claude" <<'FIXTURE'
 printf '2.1.260 (Claude Code)\n'
 FIXTURE
 chmod +x "$TEST_TMP_DIR/bin/claude"
-printf -v OCTOPUS_CLAUDE_BIN '%q' "$TEST_TMP_DIR/bin/claude"
-export PATH="$TEST_TMP_DIR/bin:$PATH" OCTOPUS_CLAUDE_ADVISOR=opus OCTOPUS_CLAUDE_BIN
+# Encode the fixture path with POSIX single quotes supported by octo_dispatch_command_to_argv
+# (printf %q emits ANSI-C $'...' under LC_ALL=C for non-ASCII paths, which command-argv does not decode).
+_octo_single_quote_argv() {
+    local out="" rest="$1"
+    while [[ "$rest" == *"'"* ]]; do
+        out="${out}${rest%%"'"*}'\\''"
+        rest="${rest#*"'"}"
+    done
+    printf "'%s%s'" "$out" "$rest"
+}
+OCTOPUS_CLAUDE_BIN="$(_octo_single_quote_argv "$TEST_TMP_DIR/bin/claude")"
+export PATH="$TEST_TMP_DIR/bin:$PATH" OCTOPUS_CLAUDE_BIN OCTOPUS_CLAUDE_ADVISOR=opus
 unset CLAUDE_CODE_VERSION
 cmd=$(get_agent_command claude-sonnet review code-reviewer)
 assert_contains "$cmd" "--advisor opus"
