@@ -65,21 +65,29 @@ Bash invocation as this block.
 (
   : "${PRD_FEATURE:?Set PRD_FEATURE to the clarified feature}"
   OCTO_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${OCTO_ROOT:-${HOME}/.claude-octopus/plugin}}}"
+  OCTO_ROOT=$(cd -- "$OCTO_ROOT" && pwd -P) || exit 1
   if ! command -v codex >/dev/null 2>&1 && ! command -v agy >/dev/null 2>&1; then
     exit 1
   fi
-  research_dir=$(mktemp -d "${TMPDIR:-/tmp}/octo-prd.XXXXXXXX") || exit 1
+  research_base=$(cd -- "${TMPDIR:-/tmp}" && pwd -P) || exit 1
+  research_dir=$(mktemp -d "$research_base/octo-prd.XXXXXXXX") || exit 1
   trap 'rm -rf -- "$research_dir"' EXIT
   providers=()
   pids=()
 
   start_research() {
     local provider="${1}" perspective="${2}"
-    OCTOPUS_SPAWN_ROLE=advisor "${OCTO_ROOT}/scripts/orchestrate.sh" --timeout 60 \
-      spawn --response-file "$research_dir/$provider.md" "$provider" \
-      "Research this proposed feature: ${PRD_FEATURE}
+    (
+      workspace="$research_dir/$provider"
+      response="$research_dir/$provider.md"
+      mkdir -m 700 -- "$workspace" && cd -- "$workspace" || exit 1
+      OCTOPUS_SPAWN_ROLE=advisor OCTOPUS_CODEX_SANDBOX=read-only OCTOPUS_AGY_RESEARCH_ONLY=1 \
+        "${OCTO_ROOT}/scripts/orchestrate.sh" --timeout 60 --dir "$PWD" \
+        spawn --response-file "$response" "$provider" \
+        "Research this proposed feature: ${PRD_FEATURE}
 Focus on ${perspective}. Return concise evidence and links for a PRD. Flag assumptions." \
-      >/dev/null &
+        >/dev/null
+    ) &
     providers+=("$provider")
     pids+=("$!")
   }

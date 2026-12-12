@@ -848,6 +848,7 @@ test_agy_isolated_env_forwards_adapter_controls() {
         OCTOPUS_AGY_NO_PTY_FALLBACK='1' \
         OCTOPUS_AGY_NO_RETRY='1' \
         OCTOPUS_AGY_SANDBOX='off' \
+        OCTOPUS_AGY_RESEARCH_ONLY='1' \
         OCTOPUS_AGY_INCLUDE_DIRS='/tmp/one,/tmp/two' \
         OCTOPUS_AGY_FALLBACK_MODELS='Gemini 4 Carbon (High),gemini-4-argon-high' \
         _OCTOPUS_AGY_MODEL_USED_FILE='/tmp/models/00-seat.txt' \
@@ -866,6 +867,7 @@ test_agy_isolated_env_forwards_adapter_controls() {
         'OCTOPUS_AGY_NO_PTY_FALLBACK=1' \
         'OCTOPUS_AGY_NO_RETRY=1' \
         'OCTOPUS_AGY_SANDBOX=off' \
+        'OCTOPUS_AGY_RESEARCH_ONLY=1' \
         'OCTOPUS_AGY_INCLUDE_DIRS=/tmp/one,/tmp/two' \
         'OCTOPUS_AGY_FALLBACK_MODELS=Gemini 4 Carbon (High),gemini-4-argon-high' \
         '_OCTOPUS_AGY_MODEL_USED_FILE=/tmp/models/00-seat.txt'; do

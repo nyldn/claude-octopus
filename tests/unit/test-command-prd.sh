@@ -8,11 +8,15 @@ test_suite "/octo:prd research dispatch"
 
 fixture="$TEST_TMP_DIR/prd"
 mkdir -p "$fixture/scripts" "$fixture/tmp"
+fixture=$(cd -- "$fixture" && pwd -P)
 cat > "$fixture/scripts/orchestrate.sh" <<'MOCK'
 #!/usr/bin/env bash
 set -euo pipefail
-[[ $# == 7 && "$1" == --timeout && "$2" == 60 && "$3" == spawn &&
-   "$4" == --response-file && "${OCTOPUS_SPAWN_ROLE:-}" == advisor ]] || exit 97
+[[ $# == 9 && "$1" == --timeout && "$2" == 60 && "$3" == --dir && "$4" == "$PWD" &&
+   "$5" == spawn && "$6" == --response-file && "${OCTOPUS_SPAWN_ROLE:-}" == advisor &&
+   "${OCTOPUS_CODEX_SANDBOX:-}" == read-only && "${OCTOPUS_AGY_RESEARCH_ONLY:-}" == 1 ]] || exit 97
+[[ "$PWD" == "$OCTO_ROOT/tmp/"* && "${PWD##*/}" == "$8" && -z "$(ls -A)" ]] || exit 96
+shift 2
 [[ "$7" == *"$PRD_FEATURE"* ]] || exit 98
 case "$6" in
     codex) [[ "$7" == *"architecture precedents"* ]] || exit 99; response="$CODEX_RESPONSE" ;;
@@ -61,6 +65,7 @@ for command in commands/prd.md .cursor-plugin/commands/octo-prd.md; do
         rm -f "$fixture/called-codex" "$fixture/called-agy"
         status=0
         output=$(env "CLAUDE_PLUGIN_ROOT=$fixture" "OCTO_ROOT=$fixture" "TMPDIR=$fixture/tmp" \
+            OCTOPUS_CODEX_SANDBOX=workspace-write OCTOPUS_AGY_SANDBOX=off \
             'PRD_FEATURE=Support $10 plans and "quoted" export labels' \
             "CODEX_AVAILABLE=$codex_available" "AGY_AVAILABLE=$agy_available" \
             "CODEX_RESPONSE=$codex_response" "AGY_RESPONSE=$agy_response" \
@@ -87,4 +92,25 @@ for command in commands/prd.md .cursor-plugin/commands/octo-prd.md; do
         fi
     done
 done
+
+test_case "Antigravity research enforces plan mode and keeps approvals enabled"
+mkdir -p "$fixture/bin"
+cat > "$fixture/bin/agy" <<'MOCK'
+#!/usr/bin/env bash
+printf '%s\n' "$@" > "$AGY_ARGS_FIXTURE"
+printf '%s\n' 'Antigravity research evidence.'
+MOCK
+chmod +x "$fixture/bin/agy"
+if env "PATH=$fixture/bin:$PATH" "AGY_ARGS_FIXTURE=$fixture/agy-args" \
+    OCTOPUS_AGY_RESEARCH_ONLY=1 OCTOPUS_AGY_SANDBOX=off OCTOPUS_AGY_INCLUDE_DIRS=/example \
+    bash "$PROJECT_ROOT/scripts/helpers/agy-exec.sh" <<< 'Research this example.' > "$fixture/agy-result" &&
+   grep -Fxq -- '--sandbox' "$fixture/agy-args" &&
+   grep -Fxq -- '--disable-slash-commands' "$fixture/agy-args" &&
+   awk '/^--mode$/ { getline; found = ($0 == "plan") } END { exit !found }' "$fixture/agy-args" &&
+   ! grep -Exq -- '--(add-dir|dangerously-skip-permissions)' "$fixture/agy-args" &&
+   grep -Fxq 'Antigravity research evidence.' "$fixture/agy-result"; then
+    test_pass
+else
+    test_fail "research mode did not enforce the restricted Antigravity arguments"
+fi
 test_summary
