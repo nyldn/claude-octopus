@@ -70,10 +70,9 @@ if [[ -z "$_B2_SHARD" ]]; then
     # that moved to their own process group), then kill them all. Targets are
     # pids plus "-pgid" entries, so a group member forked after a listing, or
     # a reparented orphan, is still frozen and killed through its group.
-    # Returns 0 only when discovery converged with no ps error.
     # shellcheck disable=SC2329 # invoked from the traps below
     _b2_kill_tree() {
-        local new round=0 converged=0
+        local new round=0
         local -a all=("$@") found=()
         _B2_LAST_TARGETS=()
         (( ${#all[@]} > 0 )) || return 0
@@ -99,21 +98,16 @@ if [[ -z "$_B2_SHARD" ]]; then
                     } while (grew)
                     print out
                 }')"; then
-                converged=0
                 break
             fi
             found=()
             read -r -a found <<< "$new" || true
-            if (( ${#found[@]} == 0 )); then
-                converged=1
-                break
-            fi
+            (( ${#found[@]} > 0 )) || break
             kill -STOP -- "${found[@]}" 2>/dev/null || true
             all+=("${found[@]}")
         done
         kill -KILL -- "${all[@]}" 2>/dev/null || true
         _B2_LAST_TARGETS=("${all[@]}")
-        (( converged == 1 ))
     }
 
     # Confirm every target pid / -pgid in a reaped worker's killed tree has
@@ -219,9 +213,11 @@ if [[ -z "$_B2_SHARD" ]]; then
                 wait "$pid" || rc=$?
                 _b2_drop_run "$pid"
                 printf '%s\n' "$rc" > "$_B2_POOL/shard-${entry#*:}/rc"
-                # A crashed worker can orphan verifier subprocesses; clear its group
-                # now and retire the PGID once cleanup confirms 0 live members.
-                if _b2_kill_tree "-$pid" 2>/dev/null && _b2_confirm_dead ${_B2_LAST_TARGETS[@]+"${_B2_LAST_TARGETS[@]}"}; then
+                # A crashed worker can orphan verifier subprocesses; clear its group now.
+                # Always retire the PGID once its process group has 0 live members (even
+                # after a transient ps failure), because once empty the OS can recycle it.
+                _b2_kill_tree "-$pid" 2>/dev/null || true
+                if _b2_confirm_dead ${_B2_LAST_TARGETS[@]+"${_B2_LAST_TARGETS[@]}"} || ! kill -0 -- "-$pid" 2>/dev/null; then
                     _b2_retire_pgid "$pid"
                 fi
             done
