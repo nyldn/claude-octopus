@@ -10,7 +10,7 @@ source "$SCRIPT_DIR/../helpers/test-framework.sh"
 council_run_state_cases() {
     test_suite "Council run-state filesystem and locale safety"
     test_case "status updates preserve metadata and tolerate sibling scan failures"
-    if OCTOPUS_TEST_PROJECT_ROOT="$PROJECT_ROOT" python3 - <<'PY'
+    if OCTOPUS_TEST_PROJECT_ROOT="$PROJECT_ROOT" python3 -I - <<'PY'
 """Exercise council status updates under locale changes and filesystem races."""
 
 import importlib.util

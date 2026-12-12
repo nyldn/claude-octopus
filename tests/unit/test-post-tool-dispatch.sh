@@ -17,7 +17,15 @@ post_tool_dispatch_cases() {
 
     SESSION="test-ptd-$$"
     DEBOUNCE_FILE="/tmp/octopus-compress-debounce-${SESSION}.count"
-    trap 'rm -f "$DEBOUNCE_FILE"; cleanup_test_environment' EXIT
+    DEFAULT_OFF_DEBOUNCE="/tmp/octopus-compress-debounce-${SESSION}-default-off.count"
+    CTX_BRIDGE="/tmp/octopus-ctx-${SESSION}-default-off.json"
+    CTX_DEBOUNCE="/tmp/octopus-ctx-debounce-${SESSION}-default-off.count"
+    CTX_SEVERITY="/tmp/octopus-ctx-severity-${SESSION}-default-off.level"
+    if [[ -n "${_CT_SUPERVISED_ROOT:-}" ]]; then
+        printf '%s\n' "$DEBOUNCE_FILE" "$DEFAULT_OFF_DEBOUNCE" "$CTX_BRIDGE" "$CTX_DEBOUNCE" "$CTX_SEVERITY" \
+            >> "$_CT_SUPERVISED_ROOT/.cleanup-paths"
+    fi
+    trap 'rm -f -- "$DEBOUNCE_FILE" "$DEFAULT_OFF_DEBOUNCE" "$CTX_BRIDGE" "$CTX_DEBOUNCE" "$CTX_SEVERITY"; cleanup_test_environment' EXIT
 
     # Build a >3000-char, >40-line, non-timestamped payload so output-compressor.sh
     # classifies it as "verbose" and produces a compressed summary.
@@ -77,14 +85,15 @@ post_tool_dispatch_cases() {
     fi
 
     test_case "statusline bridge alone does not activate context injection"
-    bridge="/tmp/octopus-ctx-${SESSION}-default-off.json"
-    printf '{"used_pct":60}\n' > "$bridge"
-    output="$(printf 'ok' | CLAUDE_SESSION_ID="$SESSION-default-off" bash "$HOOK")"
-    rm -f "$bridge"
-    if [[ -z "$output" ]]; then
+    rm -f -- "$CTX_BRIDGE" "$CTX_DEBOUNCE" "$CTX_SEVERITY"
+    printf '{"used_pct":85}\n' > "$CTX_BRIDGE"
+    output_off="$(printf 'ok' | env -u OCTOPUS_CONTEXT_AWARENESS CLAUDE_SESSION_ID="$SESSION-default-off" bash "$HOOK")"
+    output_on="$(printf 'ok' | CLAUDE_SESSION_ID="$SESSION-default-off" OCTOPUS_CONTEXT_AWARENESS=on bash "$HOOK")"
+    rm -f -- "$CTX_BRIDGE" "$CTX_DEBOUNCE" "$CTX_SEVERITY"
+    if [[ -z "$output_off" && "$output_on" == *'"additionalContext"'* ]]; then
         test_pass
     else
-        test_fail "statusline state activated PostToolUse context: ${output:-<empty>}"
+        test_fail "expected silent opt-out and context on opt-in, got off=${output_off:-<empty>} on=${output_on:-<empty>}"
     fi
 
     test_case "installed dispatcher subscribes to the tools it compresses"
@@ -199,8 +208,8 @@ subagent_stop_gate_cases() {
     test_suite "SubagentStop gate"
 
     HOOK="$PROJECT_ROOT/hooks/subagent-stop-gate.sh"
-    TMP_DIR="$(mktemp -d)"
-    trap 'rm -rf "$TMP_DIR"' EXIT
+    TMP_DIR="$TEST_TMP_DIR/subagent-stop-workspace"
+    mkdir -p "$TMP_DIR"
 
     run_hook() {
         local payload="$1"; shift
@@ -287,7 +296,9 @@ print(r['quality'])")
 cleanup_test_group_fixtures() {
     rm -f -- "/tmp/octopus-compress-debounce-test-ptd-$$.count" \
         "/tmp/octopus-compress-debounce-test-ptd-$$-default-off.count" \
-        "/tmp/octopus-ctx-test-ptd-$$-default-off.json"
+        "/tmp/octopus-ctx-test-ptd-$$-default-off.json" \
+        "/tmp/octopus-ctx-debounce-test-ptd-$$-default-off.count" \
+        "/tmp/octopus-ctx-severity-test-ptd-$$-default-off.level"
 }
 
 run_isolated_test_groups --supervised \

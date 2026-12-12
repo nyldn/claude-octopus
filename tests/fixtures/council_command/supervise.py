@@ -221,7 +221,27 @@ def make_root():
         os.makedirs(base, exist_ok=True)
         return tempfile.mkdtemp(prefix="council-run.", dir=base)
     base = os.path.abspath(os.environ.get("TMPDIR") or "/tmp")
+    os.makedirs(base, exist_ok=True)
     return tempfile.mkdtemp(prefix="octopus-tests-council.", dir=base)
+
+
+def cleanup_registered_paths(root):
+    manifest = os.path.join(root, ".cleanup-paths")
+    try:
+        with open(manifest, "rb") as handle:
+            entries = handle.read().splitlines()
+    except OSError:
+        return
+    for raw in entries:
+        if not raw:
+            continue
+        path = os.fsdecode(raw)
+        if not os.path.isabs(path):
+            continue
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
 
 
 def watch(trigger, result, path_write, ready_write, session, entry):
@@ -259,6 +279,7 @@ def watch(trigger, result, path_write, ready_write, session, entry):
             stop_run(session, entry)
         finally:
             if root is not None:
+                cleanup_registered_paths(root)
                 shutil.rmtree(root, ignore_errors=True)
                 if os.path.exists(root):
                     raise RuntimeError(f"could not remove {root}")

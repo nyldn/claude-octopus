@@ -10,7 +10,7 @@ source "$SCRIPT_DIR/../helpers/test-framework.sh"
 council_policy_findings_cases() {
     test_suite "Council policy findings"
     test_case "policy extraction and quote exemptions agree"
-    if OCTOPUS_TEST_PROJECT_ROOT="$PROJECT_ROOT" python3 - <<'PY'
+    if OCTOPUS_TEST_PROJECT_ROOT="$PROJECT_ROOT" python3 -I - <<'PY'
 """Keep policy extraction and council quote exemptions on the same wire format."""
 import importlib.util
 import json

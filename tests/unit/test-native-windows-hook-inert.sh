@@ -8,7 +8,9 @@ PROJECT_ROOT="$(cd -P "$SCRIPT_DIR/../.." && pwd)"
 source "$SCRIPT_DIR/../helpers/test-framework.sh"
 
 native_windows_hook_inert_cases() {
-    OCTOPUS_TEST_PROJECT_ROOT="$PROJECT_ROOT" python3 - <<'PY'
+    test_suite "Native Windows hooks stay inert"
+    test_case "every registered Claude Code hook is inert on native Windows shells"
+    if OCTOPUS_TEST_PROJECT_ROOT="$PROJECT_ROOT" python3 -I - <<'PY'
 """Every registered Claude Code hook must be inert on native Windows shells."""
 import json
 import os
@@ -52,6 +54,12 @@ class NativeWindowsHooks(unittest.TestCase):
 if __name__ == "__main__":
     unittest.main()
 PY
+    then
+        test_pass
+    else
+        test_fail "one or more registered hooks were not inert on native Windows shells"
+    fi
+    test_summary
 }
 
 run_isolated_test_groups --supervised native_windows_hook_inert_cases
