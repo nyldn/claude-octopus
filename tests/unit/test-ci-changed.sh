@@ -218,13 +218,14 @@ fi
 
 test_case "v10 owned surfaces select their focused contract suites"
 run_contract_plan="$(plan_for 'scripts/lib/run-contract.sh')"
+run_contract_selected="$(sed -n '/^Selected suites:/,$p' <<< "$run_contract_plan")"
 doctor_plan="$(plan_for 'scripts/lib/doctor.sh')"
 registry_plan="$(plan_for 'scripts/lib/provider-registry.sh')"
 observability_plan="$(plan_for 'scripts/lib/error-tracking.sh')"
 routing_plan="$(plan_for 'data/routing/v10-eval-cases.json')"
 if grep -q '^Mode: focused$' <<< "$run_contract_plan" &&
-   grep -q 'test-run-contract-v10.sh' <<< "$run_contract_plan" &&
-   grep -q 'test-runtime-lifecycle-regressions.sh' <<< "$run_contract_plan" &&
+   grep -Fq 'tests/unit/test-run-contract-v10.sh' <<< "$run_contract_selected" &&
+   grep -Fq 'tests/unit/test-runtime-lifecycle-regressions.sh' <<< "$run_contract_selected" &&
    grep -q '^Mode: focused$' <<< "$doctor_plan" &&
    grep -q 'test-doctor-v10.sh' <<< "$doctor_plan" &&
    grep -q '^Mode: focused$' <<< "$registry_plan" &&

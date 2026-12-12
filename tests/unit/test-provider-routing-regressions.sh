@@ -166,16 +166,18 @@ check "#738 heartbeat guards the supervisor timer kill and wait with || true" \
     bash -c 'grep -qF "kill -KILL -- \"-\$timer_pid\" 2>/dev/null || true" "$1" && grep -qF "wait \"\$timer_pid\" 2>/dev/null || true" "$1"' \
     _ "$PROJECT_ROOT/scripts/lib/heartbeat.sh"
 test_case "#738 run_with_timeout's in-process fallback returns a fast function's output"
+seat_rc=0
 seat_out=$(bash -c '
     source "$1/scripts/lib/heartbeat.sh" 2>/dev/null || exit 2
     quick_ok() { echo "seat-output"; return 0; }
     export -f quick_ok
     _cmd_is_function=true
     run_with_timeout 5 quick_ok
-' _ "$PROJECT_ROOT" 2>/dev/null) || true
-if [[ "$seat_out" == "seat-output" ]]; then test_pass; else test_fail "expected seat-output, got: '$seat_out'"; fi
+' _ "$PROJECT_ROOT" 2>/dev/null) || seat_rc=$?
+if [[ "$seat_rc" -eq 0 && "$seat_out" == "seat-output" ]]; then test_pass; else test_fail "expected rc=0 seat-output, got rc=$seat_rc output='$seat_out'"; fi
 
 test_case "#307 run_with_timeout preserves stdin into a background shell function"
+stdin_rc=0
 stdin_out=$(bash -c '
     set +m
     source "$1/scripts/lib/heartbeat.sh" 2>/dev/null || exit 2
@@ -183,8 +185,8 @@ stdin_out=$(bash -c '
     export -f read_stdin
     _cmd_is_function=true
     printf "hello world" | run_with_timeout 5 read_stdin
-' _ "$PROJECT_ROOT" 2>/dev/null) || true
-if [[ "$stdin_out" == "stdin:[hello world]" ]]; then test_pass; else test_fail "expected stdin:[hello world], got: $stdin_out"; fi
+' _ "$PROJECT_ROOT" 2>/dev/null) || stdin_rc=$?
+if [[ "$stdin_rc" -eq 0 && "$stdin_out" == "stdin:[hello world]" ]]; then test_pass; else test_fail "expected rc=0 stdin:[hello world], got rc=$stdin_rc output='$stdin_out'"; fi
 check "#307 heartbeat background job inherits stdin with <&0" src_has_e '"\$@" <&0 &' "$PROJECT_ROOT/scripts/lib/heartbeat.sh"
 check "#307 OpenAI-compatible replies are read from .choices[0].message.content" \
     bash -c '! grep -q "json_extract \"\$response\" \"content\"" "$1" && [[ "$(grep -c "\.choices\[0\]\.message\.content" "$1")" -ge 2 ]]' \
@@ -400,11 +402,15 @@ check "probe adds a key-gated live-web Perplexity seat" \
     bash -c 'grep -B5 "probe_agents+=(\"perplexity\")" "$1" | grep -q PERPLEXITY_API_KEY && grep -q "Web Research" "$1" &&
              grep -q "live web" "$1" && grep -q "source URLs" "$1"' _ "$SRC"
 MCP_DETECT="$PROJECT_ROOT/scripts/mcp-provider-detection.sh"
+mcp_stub_bin="$TEST_TMP_DIR/mcp-stub-bin"
+mkdir -p "$mcp_stub_bin"
+printf '#!/bin/sh\nexit 1\n' > "$mcp_stub_bin/mcp"
+chmod +x "$mcp_stub_bin/mcp"
 check "MCP detection reports Perplexity unavailable without a key" \
-    bash -c 'unset PERPLEXITY_API_KEY; bash "$1" detect-all cli | jq -e ".providers.perplexity == {status:\"unavailable\",emoji:\"🟣\"}"' _ "$MCP_DETECT"
+    bash -c 'export PATH="$2:$PATH"; unset PERPLEXITY_API_KEY; bash "$1" detect-all cli | jq -e ".providers.perplexity == {status:\"unavailable\",emoji:\"🟣\"}"' _ "$MCP_DETECT" "$mcp_stub_bin"
 check "MCP detection and banner report Perplexity with a key" \
-    bash -c 'export "PERPLEXITY_API_KEY=fixture-key"; bash "$1" detect-all cli | jq -e ".providers.perplexity.status == \"available\"" &&
-             bash "$1" banner | grep -q "🟣 Perplexity: Available" && grep "Providers:" "$1" | grep -q perplexity' _ "$MCP_DETECT"
+    bash -c 'export PATH="$2:$PATH" "PERPLEXITY_API_KEY=fixture-key"; bash "$1" detect-all cli | jq -e ".providers.perplexity.status == \"available\"" &&
+             bash "$1" banner cli | grep -q "🟣 Perplexity: Available" && grep "Providers:" "$1" | grep -q perplexity' _ "$MCP_DETECT" "$mcp_stub_bin"
 check "state manager tracks and displays Perplexity usage" \
     bash -c 'grep -q "\"perplexity\": 0" "$1" && grep -q "Perplexity:" "$1"' _ "$PROJECT_ROOT/scripts/state-manager.sh"
 check "CLAUDE.md, discover references, and embrace show the 🟣 Perplexity indicator and cost" \

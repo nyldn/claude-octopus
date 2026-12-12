@@ -161,6 +161,16 @@ for label in "Continuation: true" "Persistent Memory" "Hook Events" "Agent Type 
     grep -qF "$label" "$DETECT_LOG.2.1.284" || missing_labels="$missing_labels [$label]"
 done
 if [[ -z "$missing_labels" ]]; then test_pass; else test_fail "missing log labels:$missing_labels"; fi
+check "pruned v2.1.70-71 banner flags and detection blocks stay removed" \
+    bash -c 'for flag in SUPPORTS_VSCODE_PLAN_VIEW SUPPORTS_IMAGE_CACHE_COMPACTION \
+                 SUPPORTS_RENAME_WHILE_PROCESSING SUPPORTS_NATIVE_LOOP \
+                 SUPPORTS_RUNTIME_DEBUG SUPPORTS_FAST_BRIDGE_RECONNECT; do
+                 ! grep -q "^${flag}=false" "$1" || exit 1
+             done
+             ! grep -q "version_compare.*\"2\\.1\\.70\"" "$1" &&
+             ! grep -q "version_compare.*\"2\\.1\\.71\"" "$1" &&
+             ! grep -q "VSCode Plan:.*SUPPORTS_VSCODE_PLAN_VIEW" "$1" &&
+             ! grep -q "Native Loop:.*SUPPORTS_NATIVE_LOOP" "$1"' _ "$SRC"
 check "version detection tolerates a missing Claude CLI" src_has 'detect_claude_code_version.*2>/dev/null.*|| true'
 check "--bare is probed, exported, and defaulted for subprocess dispatch" \
     bash -c 'grep -q "export _BARE_OPT" "$1" && grep -q _BARE_OPT "$2" && grep -q "_BARE_OPT=\"\${_BARE_OPT:-}\"" "$3"' \

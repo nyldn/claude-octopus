@@ -108,7 +108,7 @@ chmod +x "$factory_bin/claude"
 factory_cli() {
     (
         cd "$factory_proj"
-        unset CLAUDE_OCTOPUS_WORKSPACE
+        unset CLAUDE_OCTOPUS_WORKSPACE OCTOPUS_WORKFLOW_STATE_DIR OCTOPUS_STATE_DIR
         HOME="$factory_home" \
         CLAUDE_PLUGIN_DATA="$factory_data" \
         WORKSPACE_DIR="$factory_ws" \

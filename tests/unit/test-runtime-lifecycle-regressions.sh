@@ -23,8 +23,16 @@ printf 'parent fixture\n' > "$PARENT_SENTINEL"
 
 tree_parent="" tree_child="" concurrent_pids=""
 cleanup_tree() {
-    [[ "$tree_parent" =~ ^[0-9]+$ ]] && kill -KILL "$tree_parent" 2>/dev/null || true
-    [[ "$tree_child" =~ ^[0-9]+$ ]] && kill -KILL "$tree_child" 2>/dev/null || true
+    if [[ "${tree_parent:-}" =~ ^[0-9]+$ ]]; then
+        kill -TERM -- "-$tree_parent" "$tree_parent" 2>/dev/null || true
+        kill -KILL -- "-$tree_parent" "$tree_parent" 2>/dev/null || true
+        wait "$tree_parent" 2>/dev/null || true
+    fi
+    if [[ "${tree_child:-}" =~ ^[0-9]+$ ]]; then
+        kill -KILL "$tree_child" 2>/dev/null || true
+    fi
+    tree_parent=""
+    tree_child=""
 }
 # atomic_json_update swaps and restores the caller's EXIT trap; a background
 # writer subshell can then run it. Only the top-level shell may delete fixtures.
@@ -180,84 +188,58 @@ fi
 unset -f compute_dynamic_timeout
 
 # ── end-to-end wiring: spawn_agent_capture_pid actually uses the derived
-# default (not just computing and discarding it), exercised at a small, fast
-# timescale so the suite stays quick ──────────────────────────────────────
+# default (not just computing and discarding it) and honors an explicit
+# OCTOPUS_SPAWN_PID_WAIT_ATTEMPTS override with observably distinct counts ──
+#
+# Both cases share one deterministic counted-poll fixture: the loop's own
+# `sleep 0.1` (called once per iteration before `((attempts++))`) is shadowed
+# to append a tick byte instead of delaying, while `spawn_agent` runs a long
+# background sleep and never writes a PID. The loop therefore runs until
+# `attempts` hits `max_attempts`, leaving the exact poll count in `tick_file`:
+# 20 when OCTOPUS_SPAWN_PID_WAIT_ATTEMPTS=20 overrides the 13s/1250-attempt
+# derived window, and 1250 when the override is unset (1200 would mean the old
+# hardcoded default is still in effect).
+run_counted_pid_wait() {
+    local task_name="$1" override="${2:-}"
+    if [[ -n "$override" ]]; then
+        export "OCTOPUS_SPAWN_PID_WAIT_ATTEMPTS=$override"
+    else
+        unset OCTOPUS_SPAWN_PID_WAIT_ATTEMPTS 2>/dev/null || true
+    fi
+    compute_dynamic_timeout() { echo 13; }   # derives (13*5+60)*10 = 1250 attempts, just above the old 1200 default
+    tick_file=$(mktemp "$TEST_TMP_DIR/sleep-ticks.XXXXXX")
+    : >"$tick_file"
+    sleep_pid_file=$(mktemp "$TEST_TMP_DIR/agent-sleep-pid.XXXXXX")
+    sleep() { printf 'x' >>"$tick_file"; }   # no real delay; each call just ticks the counter
+    spawn_agent() {
+        # Outlives the loop's spin; never writes a PID. Backgrounded with
+        # `exec` so the recorded PID is the sleep process itself and can be
+        # reaped explicitly right after the loop finishes.
+        (exec sleep 600) &
+        echo $! >"$sleep_pid_file"
+        wait
+    }
+    pid=$(spawn_agent_capture_pid codex prompt "$task_name" implementer tangle 2>/dev/null) || true
+    unset OCTOPUS_SPAWN_PID_WAIT_ATTEMPTS 2>/dev/null || true
+    unset -f compute_dynamic_timeout sleep spawn_agent
+    tick_count=$(wc -c <"$tick_file" 2>/dev/null | tr -d '[:space:]' || echo 0)
+    if [[ -f "$sleep_pid_file" && -s "$sleep_pid_file" ]]; then
+        kill "$(cat "$sleep_pid_file")" 2>/dev/null || true
+    fi
+    rm -f "$tick_file" "$sleep_pid_file"
+    sleep_pid_file=""
+}
 
 test_case "an explicit OCTOPUS_SPAWN_PID_WAIT_ATTEMPTS override still takes priority over the derived default"
-compute_dynamic_timeout() { echo 900; }  # would derive a huge default if it were consulted
-spawn_agent() { sleep 0.2; printf '%s\n' 555555; }
-export "OCTOPUS_SPAWN_PID_WAIT_ATTEMPTS=20"
-pid=$(spawn_agent_capture_pid codex prompt override-task implementer tangle) || true
-unset OCTOPUS_SPAWN_PID_WAIT_ATTEMPTS
-unset -f compute_dynamic_timeout
-if [[ "$pid" == "555555" ]]; then
+run_counted_pid_wait override-task 20
+if [[ -z "$pid" && "$tick_count" -eq 20 ]]; then
     test_pass
 else
-    test_fail "expected explicit override to still take priority, got: ${pid:-empty}"
+    test_fail "expected an empty pid and exactly 20 polling attempts (explicit override over 1250 derived default), got pid='${pid:-empty}' tick_count=$tick_count"
 fi
 
 test_case "spawn_agent_capture_pid actually uses the derived default window, not just OCTOPUS_SPAWN_PID_WAIT_ATTEMPTS"
-# No explicit OCTOPUS_SPAWN_PID_WAIT_ATTEMPTS override here: this must fail
-# if spawn_agent_capture_pid ignores the derived value and keeps the old
-# hardcoded 1200-attempt/120s default. A prior version of this test stubbed
-# compute_dynamic_timeout to 6s, which derives (6*5+60)*10 = 900 attempts,
-# below the 1200 floor, so it silently floors back UP to 1200, the exact old
-# default. That made the test pass identically whether or not the derived
-# value was ever consulted.
-#
-# A second version tried to prove the >1200 cap by having spawn_agent race a
-# shared counter file against the outer loop (spawn_agent polling for a
-# threshold tick count while the loop's shadowed `awk` wrote to the same
-# file). That passed on Linux CI but failed on macOS CI (0s, empty pid),
-# two independently forked processes polling one file for a threshold is
-# exactly the kind of cross-platform timing race this rewrite avoids.
-#
-# This version has no second process and no threshold race at all: the
-# loop's own `sleep 0.1` (called exactly once per iteration, immediately
-# before `((attempts++))`) is shadowed to a no-op that just ticks a counter
-# file instead of waiting, so the loop spins to its true conclusion almost
-# instantly. `spawn_agent` is a single background process that outlives that
-# entire spin (a real, generously long sleep) and never writes a PID, so the
-# loop is guaranteed to run until `attempts` naturally reaches `max_attempts`
-# rather than exiting early via the pid-found or wrapper-died branches. The
-# number of ticks left behind is then an exact, deterministic record of
-# max_attempts: 1250 if the derived value from a 13s dynamic timeout was
-# used, 1200 if the code regressed to the old hardcoded default.
-unset OCTOPUS_SPAWN_PID_WAIT_ATTEMPTS 2>/dev/null || true
-compute_dynamic_timeout() { echo 13; }   # derives (13*5+60)*10 = 1250 attempts, just above the old 1200 default
-tick_file=$(mktemp "$TEST_TMP_DIR/sleep-ticks.XXXXXX")
-: >"$tick_file"
-sleep_pid_file=$(mktemp "$TEST_TMP_DIR/agent-sleep-pid.XXXXXX")
-sleep() { printf 'x' >>"$tick_file"; }   # no real delay; each call just ticks the counter
-spawn_agent() {
-    # Outlives the loop's spin; never writes a PID. This is a ceiling, not a
-    # target: the test's own runtime is bounded by how long the loop's 1250
-    # iterations actually take (awk+kill overhead per iteration, a few
-    # seconds locally, but CI runners vary), and spawn_agent_capture_pid
-    # kills this early via the reaping below the moment the loop finishes.
-    # It only needs to outlast whatever that takes; a short duration risks
-    # the loop being cut off mid-spin on a slower runner, undercounting
-    # tick_count and failing the assertion below for a reason that has
-    # nothing to do with the code under test, so it errs generously long
-    # rather than being tuned tightly to an environment-dependent number.
-    #
-    # `command sleep` (not `wait`ed on by spawn_agent_capture_pid's own
-    # error-path kill, which only reaches this function's own wrapper PID,
-    # not its child) would otherwise leak a real orphaned sleep process for
-    # the rest of its duration once the loop gives up, backgrounding it
-    # here and recording its own PID lets the test reap it explicitly below
-    # instead.
-    (exec sleep 600) &
-    echo $! >"$sleep_pid_file"
-    wait
-}
-pid=$(spawn_agent_capture_pid codex prompt counted-task implementer tangle 2>/dev/null) || true
-unset -f compute_dynamic_timeout sleep spawn_agent
-tick_count=$(wc -c <"$tick_file" 2>/dev/null || echo 0)
-if [[ -f "$sleep_pid_file" ]]; then
-    kill "$(cat "$sleep_pid_file")" 2>/dev/null || true
-fi
-rm -f "$tick_file" "$sleep_pid_file"
+run_counted_pid_wait counted-task ""
 if [[ -z "$pid" && "$tick_count" -eq 1250 ]]; then
     test_pass
 else
@@ -478,6 +460,16 @@ cat > "$profile_cfg" <<'JSON'
 }
 JSON
 source "$PROJECT_ROOT/scripts/lib/execution-profile.sh"
+unset OCTOPUS_REASONING_LEVEL \
+    OCTOPUS_CODEX_REASONING OCTOPUS_CLAUDE_REASONING \
+    OCTOPUS_OPENAI_COMPATIBLE_AGENT_REASONING OCTOPUS_OPENAI_COMPATIBLE_REASONING \
+    OCTOPUS_COUNCIL_REASONING OCTOPUS_BUILD_REASONING OCTOPUS_REVIEW_REASONING OCTOPUS_RESEARCH_REASONING \
+    OCTOPUS_LOGIC_REVIEWER_REASONING OCTOPUS_QUICK_CHECKER_REASONING \
+    OCTOPUS_IMPLEMENTER_REASONING OCTOPUS_LEGACY_REVIEWER_REASONING \
+    OCTOPUS_COUNCIL_LOGIC_REVIEWER_REASONING OCTOPUS_COUNCIL_QUICK_CHECKER_REASONING \
+    OCTOPUS_BUILD_IMPLEMENTER_REASONING OCTOPUS_REVIEW_LEGACY_REVIEWER_REASONING \
+    OCTOPUS_COUNCIL_LOGIC_REVIEWER_AGENT OCTOPUS_COUNCIL_QUICK_CHECKER_AGENT \
+    OCTOPUS_BUILD_IMPLEMENTER_AGENT OCTOPUS_REVIEW_LEGACY_REVIEWER_AGENT OCTOPUS_RESEARCH_UNKNOWN_AGENT
 export OCTOPUS_PROVIDERS_CONFIG="$profile_cfg"
 profile_eq() {
     local actual="$1" expected="$2" desc="$3"
@@ -528,25 +520,18 @@ unset OCTOPUS_PROVIDERS_CONFIG
 # ════════════════════════════════════════════════════════════════════════════
 HOOK="$PLUGIN_DIR/hooks/subagent-result-capture.sh"
 
-test_case "SubagentStop records the subagent agent_type in the result file"
-if grep -q 'Agent-Type' "$HOOK"; then
-    test_pass
-else
-    test_fail "subagent-result-capture.sh no longer writes Agent-Type"
-fi
-
 test_case "SubagentStop completion upserts the matching progress task exactly once"
 HOOK_WORKSPACE="$TEST_TMP_DIR/hook-workspace"
 HOOK_RESULTS="$HOOK_WORKSPACE/results"
 HOOK_TEAMS="$HOOK_WORKSPACE/agent-teams"
 mkdir -p "$HOOK_RESULTS" "$HOOK_TEAMS"
 HOOK_RESULT_FILE="$HOOK_RESULTS/claude-task-1.md"
-cat > "$HOOK_TEAMS/task-1.json" <<EOF
-{"dispatch_method":"agent_teams","result_file":"$HOOK_RESULT_FILE"}
-EOF
-cat > "$HOOK_WORKSPACE/progress.json" <<EOF
-{"phase":"develop","total_agents":2,"completed_agents":1,"total_time_ms":0,"agents":[{"name":"claude","task_id":"task-1","phase":"develop","status":"running","started_at":"2026-08-11T00:00:00Z","elapsed_ms":0,"cost":0,"output_file":"$HOOK_RESULTS/../results/claude-task-1.md"},{"name":"legacy","task_id":"legacy-terminal","phase":"develop","status":"completed","started_at":"","elapsed_ms":null,"cost":null,"output_file":""}]}
-EOF
+jq -cn --arg result "$HOOK_RESULT_FILE" \
+  '{dispatch_method:"agent_teams",result_file:$result}' \
+  > "$HOOK_TEAMS/task-1.json"
+jq -cn --arg output "$HOOK_RESULTS/../results/claude-task-1.md" \
+  '{phase:"develop",total_agents:2,completed_agents:1,total_time_ms:0,agents:[{name:"claude",task_id:"task-1",phase:"develop",status:"running",started_at:"2026-08-11T00:00:00Z",elapsed_ms:0,cost:0,output_file:$output},{name:"legacy",task_id:"legacy-terminal",phase:"develop",status:"completed",started_at:"",elapsed_ms:null,cost:null,output_file:""}]}' \
+  > "$HOOK_WORKSPACE/progress.json"
 HOOK_INPUT='{"last_assistant_message":"Implemented the requested change.","agent_id":"agent-1","agent_type":"claude"}'
 printf '%s' "$HOOK_INPUT" | OCTOPUS_WORKSPACE="$HOOK_WORKSPACE" "$HOOK"
 printf '%s' "$HOOK_INPUT" | OCTOPUS_WORKSPACE="$HOOK_WORKSPACE" "$HOOK"
@@ -564,6 +549,13 @@ if jq -e '
   test_pass
 else
   test_fail "hook failed canonical-path matching, numeric coercion, or idempotent counting"
+fi
+
+test_case "SubagentStop records the subagent agent_type in the result file"
+if grep -Fq '## Agent-Type: claude' "$HOOK_RESULT_FILE"; then
+    test_pass
+else
+    test_fail "subagent-result-capture.sh did not record '## Agent-Type: claude' in $HOOK_RESULT_FILE"
 fi
 
 test_case "SubagentStop releases the shared lock for later shell progress updates"
@@ -597,6 +589,10 @@ for i in $(seq 1 24); do
     '{name:"claude",task_id:$task,phase:"develop",status:"running",started_at:"2026-08-11T00:00:00Z",elapsed_ms:0,cost:0,output_file:$result}' \
     >> "$CONCURRENT_AGENTS"
 done
+shell_writer_result="$CONCURRENT_RESULTS/claude-task-25.md"
+jq -cn --arg task "task-25" --arg result "$shell_writer_result" \
+  '{name:"claude",task_id:$task,phase:"develop",status:"running",started_at:"2026-08-11T00:00:00Z",elapsed_ms:0,cost:0,output_file:$result}' \
+  >> "$CONCURRENT_AGENTS"
 jq -s '{phase:"develop",total_agents:length,completed_agents:0,total_time_ms:0,agents:.}' \
   "$CONCURRENT_AGENTS" > "$CONCURRENT_WORKSPACE/progress.json"
 
@@ -622,24 +618,26 @@ done
   PROGRESS_FILE="$CONCURRENT_WORKSPACE/progress.json"
   OCTO_LOCK_WAIT_SECS=15 OCTO_LOCK_RETRY_MILLIS=100 \
     update_agent_status "claude" "completed" 456 0 600 \
-    "task-1" "develop" "$CONCURRENT_RESULTS/claude-task-1.md"
+    "task-25" "develop" "$shell_writer_result"
 ) &
 concurrent_pids="$concurrent_pids $!"
 [[ "$_runtime_parent_monitor" == true ]] || set +m
+concurrent_wait_failures=0
 for concurrent_pid in $concurrent_pids; do
-  wait "$concurrent_pid" || true
+  wait "$concurrent_pid" || concurrent_wait_failures=$((concurrent_wait_failures + 1))
 done
 concurrent_pids=""
-if jq -e '
-  .total_agents == 24 and
-  .completed_agents == 24 and
-  .successful_agents == 24 and
-  (.agents | length) == 24 and
-  ([.agents[] | select(.status == "running")] | length) == 0
+if [[ "$concurrent_wait_failures" -eq 0 ]] && jq -e '
+  .total_agents == 25 and
+  .completed_agents == 25 and
+  .successful_agents == 25 and
+  (.agents | length) == 25 and
+  ([.agents[] | select(.status == "running")] | length) == 0 and
+  any(.agents[]; .task_id == "task-25" and .status == "completed")
 ' "$CONCURRENT_WORKSPACE/progress.json" >/dev/null; then
   test_pass
 else
-  test_fail "concurrent hook/shell rewrites lost one or more terminal updates"
+  test_fail "concurrent hook/shell rewrites lost one or more terminal updates (wait_failures=$concurrent_wait_failures)"
 fi
 
 test_case "concurrent progress writers preserve parent test fixtures"
@@ -655,16 +653,16 @@ LOCK_RESULTS="$LOCK_WORKSPACE/results"
 LOCK_TEAMS="$LOCK_WORKSPACE/agent-teams"
 LOCK_RESULT_FILE="$LOCK_RESULTS/claude-lock-task.md"
 mkdir -p "$LOCK_RESULTS" "$LOCK_TEAMS" "$LOCK_WORKSPACE/progress.json.lock"
-cat > "$LOCK_TEAMS/lock-task.json" <<EOF
-{"agent_id":"lock-agent","dispatch_method":"agent_teams","result_file":"$LOCK_RESULT_FILE"}
-EOF
-cat > "$LOCK_WORKSPACE/progress.json" <<EOF
-{"phase":"develop","total_agents":1,"completed_agents":0,"agents":[{"name":"claude","task_id":"lock-task","phase":"develop","status":"running","started_at":"2026-08-11T00:00:00Z","elapsed_ms":0,"cost":0,"output_file":"$LOCK_RESULT_FILE"}]}
-EOF
+jq -cn --arg result "$LOCK_RESULT_FILE" \
+  '{agent_id:"lock-agent",dispatch_method:"agent_teams",result_file:$result}' \
+  > "$LOCK_TEAMS/lock-task.json"
+jq -cn --arg output "$LOCK_RESULT_FILE" \
+  '{phase:"develop",total_agents:1,completed_agents:0,agents:[{name:"claude",task_id:"lock-task",phase:"develop",status:"running",started_at:"2026-08-11T00:00:00Z",elapsed_ms:0,cost:0,output_file:$output}]}' \
+  > "$LOCK_WORKSPACE/progress.json"
 printf '%s\n' "$$" > "$LOCK_WORKSPACE/progress.json.lock/pid"
 printf '%s\n' "$(( $(date +%s) - 120 ))" > "$LOCK_WORKSPACE/progress.json.lock/ts"
 LOCK_INPUT='{"last_assistant_message":"Finished after lock release.","agent_id":"lock-agent","agent_type":"claude"}'
-printf '%s' "$LOCK_INPUT" | OCTO_LOCK_WAIT_SECS=1 OCTO_LOCK_RETRY_MILLIS=100 \
+printf '%s' "$LOCK_INPUT" | OCTO_LOCK_STALE_SECS=30 OCTO_LOCK_WAIT_SECS=1 OCTO_LOCK_RETRY_MILLIS=100 \
   OCTOPUS_WORKSPACE="$LOCK_WORKSPACE" "$HOOK"
 lock_preserved=false
 if [[ -d "$LOCK_WORKSPACE/progress.json.lock" ]] &&
@@ -672,7 +670,7 @@ if [[ -d "$LOCK_WORKSPACE/progress.json.lock" ]] &&
   lock_preserved=true
 fi
 rm -rf "$LOCK_WORKSPACE/progress.json.lock"
-printf '%s' "$LOCK_INPUT" | OCTO_LOCK_WAIT_SECS=1 OCTO_LOCK_RETRY_MILLIS=100 \
+printf '%s' "$LOCK_INPUT" | OCTO_LOCK_STALE_SECS=30 OCTO_LOCK_WAIT_SECS=1 OCTO_LOCK_RETRY_MILLIS=100 \
   OCTOPUS_WORKSPACE="$LOCK_WORKSPACE" "$HOOK"
 if [[ "$lock_preserved" == "true" ]] &&
    jq -e '.completed_agents == 1 and .agents[0].status == "completed"' \
@@ -689,12 +687,12 @@ AGED_LOCK_RESULTS="$AGED_LOCK_WORKSPACE/results"
 AGED_LOCK_TEAMS="$AGED_LOCK_WORKSPACE/agent-teams"
 AGED_LOCK_RESULT_FILE="$AGED_LOCK_RESULTS/claude-aged-lock-task.md"
 mkdir -p "$AGED_LOCK_RESULTS" "$AGED_LOCK_TEAMS" "$AGED_LOCK_WORKSPACE/progress.json.lock"
-cat > "$AGED_LOCK_TEAMS/aged-lock-task.json" <<EOF
-{"agent_id":"aged-lock-agent","dispatch_method":"agent_teams","result_file":"$AGED_LOCK_RESULT_FILE"}
-EOF
-cat > "$AGED_LOCK_WORKSPACE/progress.json" <<EOF
-{"phase":"develop","total_agents":1,"completed_agents":0,"agents":[{"name":"claude","task_id":"aged-lock-task","phase":"develop","status":"running","started_at":"2026-08-11T00:00:00Z","elapsed_ms":0,"cost":0,"output_file":"$AGED_LOCK_RESULT_FILE"}]}
-EOF
+jq -cn --arg result "$AGED_LOCK_RESULT_FILE" \
+  '{agent_id:"aged-lock-agent",dispatch_method:"agent_teams",result_file:$result}' \
+  > "$AGED_LOCK_TEAMS/aged-lock-task.json"
+jq -cn --arg output "$AGED_LOCK_RESULT_FILE" \
+  '{phase:"develop",total_agents:1,completed_agents:0,agents:[{name:"claude",task_id:"aged-lock-task",phase:"develop",status:"running",started_at:"2026-08-11T00:00:00Z",elapsed_ms:0,cost:0,output_file:$output}]}' \
+  > "$AGED_LOCK_WORKSPACE/progress.json"
 printf '%s\n' "$$" > "$AGED_LOCK_WORKSPACE/progress.json.lock/pid"
 printf '%s\n' "$(( $(date +%s) - 301 ))" > "$AGED_LOCK_WORKSPACE/progress.json.lock/ts"
 AGED_LOCK_INPUT='{"last_assistant_message":"Finished after stale lock recovery.","agent_id":"aged-lock-agent","agent_type":"claude"}'
@@ -737,13 +735,18 @@ printf 'partial output\n' > "$result_file"
 octo_spawn_contract_begin "$task_id" codex fixture-model low probe researcher
 
 child_file="$TEST_TMP_DIR/tree-child.pid"
+_cancel_parent_monitor=false
+[[ "$-" == *m* ]] && _cancel_parent_monitor=true
+set -m
 bash -c '
+  set +m
   trap "" TERM
   sleep 300 &
   printf "%s\n" "$!" > "$1"
   wait
 ' _ "$child_file" &
 tree_parent=$!
+[[ "$_cancel_parent_monitor" == true ]] || set +m
 for _attempt in $(seq 1 100); do [[ -s "$child_file" ]] && break; sleep 0.02; done
 tree_child="$(<"$child_file")"
 octopus_pid_register "$tree_parent" codex "$task_id" >/dev/null
@@ -765,7 +768,7 @@ if kill -0 "$tree_parent" 2>/dev/null || kill -0 "$tree_child" 2>/dev/null; then
     tree_survived=true
     cleanup_tree
 fi
-wait "$tree_parent" 2>/dev/null || true
+[[ -n "$tree_parent" ]] && wait "$tree_parent" 2>/dev/null || true
 
 snapshot="$WORKSPACE_DIR/runs/$OCTOPUS_RUN_ID/seats.json"
 if [[ "$tree_survived" == false ]] &&
@@ -779,6 +782,8 @@ if [[ "$tree_survived" == false ]] &&
 else
     test_fail "process tree survived or cancellation lacks cleanup evidence"
 fi
+tree_parent=""
+tree_child=""
 
 test_case "stale running record reconciles after process exit"
 stale_seat="stale-seat"
