@@ -586,7 +586,7 @@ EOF
 
     test_case "Codex TOML fallback resolves the same effective provider"
     fallback_key=$(OCTOPUS_FORCE_CODEX_TOML_FALLBACK=1 \
-        python3 "$PLUGIN_DIR/scripts/helpers/read-codex-config.py" "$CODEX_PROFILE_HOME/config.toml")
+        python3 -I "$PLUGIN_DIR/scripts/helpers/read-codex-config.py" "$CODEX_PROFILE_HOME/config.toml")
     if [[ "$fallback_key" == "ROUTER_API_KEY" ]]; then
         test_pass
     else

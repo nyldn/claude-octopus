@@ -198,7 +198,7 @@ api.urlopen = transport
 sys.argv = [helper] + argv
 sys.exit(api.main())
 PYDRIVER
-    printf '#!/usr/bin/env bash\nexec "%s" "%s/driver.py" "$@"\n' "$real_python" "$fixture" >"$fixture/python3"
+    printf '#!/usr/bin/env bash\nexec %q %q "$@"\n' "$real_python" "$fixture/driver.py" >"$fixture/python3"
     chmod +x "$fixture/python3"
 
     export ANTHROPIC_API_KEY=inert-fixture OPENAI_API_KEY=unrelated-fixture CLAUDE_SDK_API_KEY=unrelated-sdk
@@ -216,7 +216,7 @@ PYDRIVER
     build_provider_env anthropic-api
     test_case "actual isolated adapter emits between_tools and returns text without leaking parent credentials"
     out="$(printf 'supplied evidence' | "${PROVIDER_ENV_ARRAY[@]}" "${argv[@]}")"
-    if [[ "$out" == 'fixture answer' ]] && "$real_python" - "$fixture" <<'PYASSERT'
+    if [[ "$out" == 'fixture answer' ]] && "$real_python" -I - "$fixture" <<'PYASSERT'
 import json, pathlib, sys
 base = pathlib.Path(sys.argv[1])
 payload = json.loads((base / 'request.json').read_text())
@@ -237,7 +237,7 @@ PYASSERT
     read -r -a auto_argv <<<"$auto_command"
     if validate_agent_command "$auto_command" &&
         printf 'supplied evidence' | "${PROVIDER_ENV_ARRAY[@]}" "${auto_argv[@]}" >"$TEST_TMP_DIR/auto-answer" &&
-        [[ "$(cat "$TEST_TMP_DIR/auto-answer")" == 'fixture answer' ]] && "$real_python" - "$fixture" <<'PYASSERT'
+        [[ "$(cat "$TEST_TMP_DIR/auto-answer")" == 'fixture answer' ]] && "$real_python" -I - "$fixture" <<'PYASSERT'
 import json, pathlib, sys
 payload = json.loads((pathlib.Path(sys.argv[1]) / 'request.json').read_text())
 assert 'output_config' not in payload

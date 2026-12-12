@@ -17,8 +17,13 @@ group_openai_compatible_provider_config() {
     export HOME="$TEST_TMP_DIR/home"
     mkdir -p "$HOME/.claude-octopus/config"
     export PLUGIN_DIR="$PROJECT_ROOT"
-    export PWD="$TEST_TMP_DIR/project"
-    mkdir -p "$PWD"
+    safe_cwd="$TEST_TMP_DIR/project"
+    mkdir -p "$safe_cwd"
+    if [[ "$safe_cwd" =~ ^[A-Za-z0-9._/@:+-]+$ ]]; then
+        export PWD="$safe_cwd"
+    else
+        export PWD="/tmp"
+    fi
     log() {
         local level="$1"
         shift

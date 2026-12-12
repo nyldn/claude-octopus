@@ -210,6 +210,23 @@ while True:
 PY
 }
 
+_provider_remove_dir() {
+    local dir="${1:-}" pass=0
+    [[ -n "$dir" && -d "$dir" ]] || return 0
+    if rm -rf -- "$dir" 2>/dev/null; then
+        return 0
+    fi
+    while [[ -d "$dir" && "$pass" -lt 8 ]]; do
+        chmod u+rwx -- "$dir" 2>/dev/null || :
+        find "$dir" -type d -exec chmod u+rwx {} + 2>/dev/null || :
+        if rm -rf -- "$dir" 2>/dev/null; then
+            return 0
+        fi
+        pass=$((pass + 1))
+    done
+    [[ ! -d "$dir" ]]
+}
+
 stop_group() {
     local suite_stop_status=0
     if [[ -n "$group_tag" ]]; then
@@ -222,16 +239,30 @@ stop_group() {
         fi
     fi
     group_pid=
-    group_tag=
+    if [[ "$suite_stop_status" -eq 0 ]]; then
+        group_tag=
+    fi
     return "$suite_stop_status"
 }
 
 cleanup_suite() {
-    trap '' INT TERM HUP
-    local suite_cleanup_status=0
+    local exit_rc=$?
+    local cleanup_sig="" suite_cleanup_status=0
+    trap 'cleanup_sig=INT; trap "" INT TERM HUP' INT
+    trap 'cleanup_sig=TERM; trap "" INT TERM HUP' TERM
+    trap 'cleanup_sig=HUP; trap "" INT TERM HUP' HUP
     stop_group || suite_cleanup_status=$?
-    chmod -R u+rwx -- "$suite_tmp" 2>/dev/null || true
-    rm -rf -- "$suite_tmp" || suite_cleanup_status=$?
+    if [[ -n "${suite_tmp:-}" ]]; then
+        _provider_remove_dir "$suite_tmp" || suite_cleanup_status=1
+    fi
+    if [[ -n "$cleanup_sig" ]]; then
+        trap - EXIT "$cleanup_sig"
+        kill -s "$cleanup_sig" "$$"
+    fi
+    if [[ "$suite_cleanup_status" -ne 0 && "$exit_rc" -eq 0 ]]; then
+        trap - EXIT
+        exit 1
+    fi
     return "$suite_cleanup_status"
 }
 
@@ -239,15 +270,18 @@ interrupt_suite() {
     trap '' INT TERM HUP
     local sig="$1"
     if [[ -z "$group_pid" ]]; then
-        group_pid="$(jobs -p)"
+        group_pid="$(jobs -p 2>/dev/null | head -n 1 || true)"
     fi
-    cleanup_suite || printf 'warning: cleanup_suite failed\n' >&2
+    stop_group || printf 'warning: group teardown failed during %s\n' "$sig" >&2
+    if [[ -n "${suite_tmp:-}" ]]; then
+        _provider_remove_dir "$suite_tmp" || printf 'warning: temp cleanup failed during %s\n' "$sig" >&2
+    fi
     trap - EXIT "$sig"
     kill -s "$sig" "$$"
 }
 
 run_group() {
-    local suite_group="$1" group_status suite_stop_status=0
+    local suite_group="$1" group_status=0 suite_stop_status=0
     group_tag="$$.${suite_group}.${RANDOM}.$(date +%s)"
     set +e
     (
@@ -257,15 +291,12 @@ run_group() {
         exec "$BASH" "$suite_entry" --provider-suite-worker "$suite_group" "$suite_tmp/$suite_group"
     ) &
     group_pid=$!
-    wait "$group_pid"
-    group_status=$?
+    wait "$group_pid" || group_status=$?
     group_pid=
     stop_group || suite_stop_status=$?
     set -e
     if [[ "$group_status" -eq 130 ]]; then
-        cleanup_suite || printf 'warning: cleanup_suite failed\n' >&2
-        trap - EXIT
-        exit 130
+        interrupt_suite INT
     fi
     if [[ "$group_status" -ne 0 || "$suite_stop_status" -ne 0 ]]; then
         printf 'Provider test group %s failed (status=%s, cleanup=%s)\n' \
@@ -293,16 +324,35 @@ run_provider_suite() {
     [[ ${1:-} == -- ]] || return 2
     shift
 
-    local suite_entry="$0" suite_status=0
-    local suite_tmp_base suite_tmp group_pid='' group_tag=''
-    suite_tmp_base="${TEST_TMP_DIR:-${TMPDIR:-/tmp}}"
-    mkdir -p -- "$suite_tmp_base" || exit 1
-    suite_tmp_base="$(CDPATH='' cd -P -- "$suite_tmp_base" && pwd -P)" || exit 1
-    suite_tmp="$(mktemp -d "$suite_tmp_base/octo-suite.XXXXXX")" || exit 1
-    trap 'cleanup_suite || exit 1' EXIT
+    local orig_pwd suite_entry="$0" suite_status=0
+    local suite_tmp_base candidate_tmp suite_tmp='' group_pid='' group_tag=''
+    orig_pwd="$(pwd -P)"
+    case "$suite_entry" in
+        /*) ;;
+        *) suite_entry="${orig_pwd%/}/$suite_entry" ;;
+    esac
+    trap 'cleanup_suite' EXIT
     trap 'interrupt_suite INT' INT
     trap 'interrupt_suite TERM' TERM
     trap 'interrupt_suite HUP' HUP
+
+    suite_tmp_base="${TEST_TMP_DIR:-${TMPDIR:-/tmp}}"
+    case "$suite_tmp_base" in
+        /*) ;;
+        *) suite_tmp_base="${orig_pwd%/}/$suite_tmp_base" ;;
+    esac
+    mkdir -p -- "$suite_tmp_base" || exit 1
+    suite_tmp_base="$(CDPATH='' cd -P -- "$suite_tmp_base" && pwd -P)" || exit 1
+    candidate_tmp="${suite_tmp_base%/}/octo-suite.$$.${RANDOM}.${RANDOM}"
+    if [[ -e "$candidate_tmp" || -L "$candidate_tmp" ]]; then
+        printf 'ERROR: refusing to reuse existing suite temp path: %s\n' "$candidate_tmp" >&2
+        exit 1
+    fi
+    suite_tmp="$candidate_tmp"
+    if ! mkdir -- "$candidate_tmp"; then
+        suite_tmp=''
+        exit 1
+    fi
     for suite_group in "$@"; do
         run_group "$suite_group"
     done
@@ -721,7 +771,7 @@ group_provider_registry_parity() {
     for id in $all_ids; do
         [[ "$(octo_provider_canonical "$id")" == "$id" ]] || {
             test_fail "$id canonicalized incorrectly"
-            exit 0
+            exit 1
         }
     done
     test_pass
@@ -741,7 +791,7 @@ group_provider_registry_parity() {
             actual=$(octo_provider_canonical "$probe" || true)
             [[ "$actual" == "$id" ]] || {
                 test_fail "alias $probe expected $id, got $actual"
-                exit 0
+                exit 1
             }
             IFS=','
         done
@@ -767,15 +817,15 @@ EOF
     for id in $all_ids; do
         [[ -n "$(octo_provider_command "$id")" ]] || {
             test_fail "$id missing command"
-            exit 0
+            exit 1
         }
         [[ -n "$(octo_provider_org "$id")" ]] || {
             test_fail "$id missing organization"
-            exit 0
+            exit 1
         }
         [[ -n "$(octo_provider_field "$id" capabilities)" ]] || {
             test_fail "$id missing capabilities"
-            exit 0
+            exit 1
         }
     done
     test_pass
@@ -925,7 +975,7 @@ EOF
     expected=$(octo_provider_ids model-config)
     [[ "$OCTO_MODEL_CONFIG_PROVIDERS" == "$expected" ]] || {
         test_fail "provider-routing model list drift"
-        exit 0
+        exit 1
     }
     registry_home="$(mktemp -d)"
     original_home="$HOME"
@@ -935,7 +985,7 @@ EOF
     rm -rf "$registry_home"
     [[ "$KNOWN_PROVIDERS" == "$expected" ]] || {
         test_fail "model-config helper list drift"
-        exit 0
+        exit 1
     }
     test_pass
 
@@ -945,7 +995,7 @@ EOF
         if octo_provider_has_capability "$id" council; then
             council_validate_provider_list "$id" >/dev/null 2>&1 || {
                 test_fail "Council rejected $id"
-                exit 0
+                exit 1
             }
         else
             if council_validate_provider_list "$id" >/dev/null 2>&1; then
@@ -1010,8 +1060,8 @@ EOF
     fi
 
     test_case "Council default policy is configurable without changing registry support"
-    defaults=$(bash -c 'source "'$PROJECT_ROOT'/scripts/lib/council.sh"; printf "%s" "$COUNCIL_DEFAULT_PROVIDERS"')
-    override=$(env "OCTOPUS_COUNCIL_DEFAULT_PROVIDERS=commandcode,claude" bash -c 'source "'$PROJECT_ROOT'/scripts/lib/council.sh"; printf "%s" "$COUNCIL_DEFAULT_PROVIDERS"')
+    defaults=$(bash -c 'source "$1/scripts/lib/council.sh"; printf "%s" "$COUNCIL_DEFAULT_PROVIDERS"' _ "$PROJECT_ROOT")
+    override=$(env "OCTOPUS_COUNCIL_DEFAULT_PROVIDERS=commandcode,claude" bash -c 'source "$1/scripts/lib/council.sh"; printf "%s" "$COUNCIL_DEFAULT_PROVIDERS"' _ "$PROJECT_ROOT")
     if [[ "$defaults" == "claude,codex,agy,qwen,opencode,openrouter,openai-compatible,openai-tools" && "$override" == "commandcode,claude" ]]; then
         test_pass
     else
@@ -1026,7 +1076,7 @@ EOF
         for id in $(printf '%s' "$OCTOPUS_COUNCIL_DEFAULT_PROVIDERS_DEFAULT" | tr ',' ' ') $OCTOPUS_SMOKE_ROUTING_PROVIDERS_DEFAULT; do
             octo_provider_valid "$id" || {
                 test_fail "policy references unknown provider $id"
-                exit 0
+                exit 1
             }
         done
         test_pass
