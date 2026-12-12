@@ -8,6 +8,12 @@ OUTPUT=human
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --json|json) OUTPUT=json ;;
+        --prd-research)
+            # A newer command recipe can check the isolated PRD dispatch contract
+            # before passing its prompt to this installation.
+            [[ $# -eq 1 ]] || exit 2
+            exit 0
+            ;;
         --help|-h)
             printf 'Usage: %s [--json]\n' "$(basename "$0")"
             exit 0
