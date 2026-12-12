@@ -241,11 +241,23 @@ def sweep_session(leader, tag_entry, sessions_dir=None, known_owned=None):
     self_pid = os.getpid()
     owned_sessions = _load_owned_sessions(sessions_dir)
     if LINUX:
+        fd_error = None
         for name in os.listdir("/proc"):
             if name.isdecimal():
                 pid = int(name)
-                if pid != self_pid and linux_kill(pid, leader, tag_entry, owned_sessions):
-                    found = True
+                if pid == self_pid:
+                    continue
+                try:
+                    if linux_kill(pid, leader, tag_entry, owned_sessions):
+                        found = True
+                except OSError as error:
+                    if error.errno in FD_EXHAUSTION:
+                        if fd_error is None:
+                            fd_error = error
+                        continue
+                    raise
+        if fd_error is not None:
+            raise fd_error
     else:
         rows = subprocess.check_output(
             ["/bin/ps", "-ax", "-o", "pid=", "-o", "ppid=", "-o", "stat=", "-o", "lstart="],
@@ -296,15 +308,27 @@ def sweep_session(leader, tag_entry, sessions_dir=None, known_owned=None):
         ordered = [pid for pid in owned if pid != leader]
         if leader in owned:
             ordered.append(leader)
+        fd_error = None
         for pid in ordered:
             expected_start = procs[pid][2]
-            if pid != leader and _darwin_start_token(pid) != expected_start:
-                continue
+            if pid != leader:
+                try:
+                    start = _darwin_start_token(pid)
+                except OSError as error:
+                    if error.errno in FD_EXHAUSTION:
+                        if fd_error is None:
+                            fd_error = error
+                        continue
+                    raise
+                if start != expected_start:
+                    continue
             try:
                 os.kill(pid, signal.SIGKILL)
                 found = True
             except (ProcessLookupError, PermissionError):
                 continue
+        if fd_error is not None:
+            raise fd_error
     return found
 
 
