@@ -1,5 +1,5 @@
 // Runs zero-dependency node:test unit suites directly.
-// Requires Node.js >= 18.17.0 (matching the test runner's reporter contract).
+// Requires Node.js >= 18.17.0 (JSONL case timing via node-case-reporter.mjs requires >= 22.15.0).
 import { readdirSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawn } from 'node:child_process';
