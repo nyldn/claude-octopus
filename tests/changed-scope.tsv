@@ -118,8 +118,8 @@ tests/changed-scope.tsv	@full
 tests/run-all*.sh	@full
 tests/shard-weights.tsv	tests/unit/test-runner-sharding.sh
 tests/symlink-sensitive.txt	tests/unit/test-runner-sharding.sh
-tests/serial-only-suites.txt	tests/unit/test-runner-parallel.sh
-tests/helpers/parallel-suite-runner.py	tests/unit/test-runner-parallel.sh
+tests/serial-only-suites.txt	@full
+tests/helpers/parallel-suite-runner.py	@full
 tests/helpers/fixture-isolation.sh	tests/unit/test-runner-parallel.sh
 Makefile	@full
 .github/workflows/*	@full

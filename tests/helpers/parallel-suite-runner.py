@@ -4,13 +4,20 @@
 The runner execs this helper (as ``python3 -I``) only for ``--jobs=N`` with
 N > 1 or ``--suite-timeout``. Each suite runs in its own session with private
 TMPDIR/TEST_TMP_DIR (plus HOME and XDG roots for parallel-safe suites), a
-private log that is replayed whole when the suite ends, and a deadline. Leaked
-descendants are found by session, process group, parent chain and, on Linux,
-an inherited token on orphans this subreaper adopts, then killed.
+private log that is replayed whole when the suite ends, and a deadline.
 
-A runner signal (INT, TERM, HUP) stops scheduling, tears down every in-flight
-suite, writes ``interrupted`` records, removes the temp root and re-raises the
-signal so callers observe signal termination.
+A suite owns every process in its session or process group, their
+descendants, every orphan carrying its inherited token (Linux /proc environ,
+Darwin KERN_PROCARGS2) and, on Linux, every orphan this subreaper adopted that
+still holds the suite's inherited marker descriptor (which survives ``env -i``
+and ``setsid``). Owned PIDs found before TERM stay tracked through KILL even
+after they reparent or lose the token.
+
+A runner signal (INT, TERM, HUP) or --fail-fast stops scheduling, signals every
+in-flight suite together under one shared grace deadline, kills what is left,
+writes ``interrupted`` records, removes the temp root and (for signals)
+re-raises so callers observe signal termination. Survivors, unverifiable
+process scans and undeletable temp trees are reported as cleanup failures.
 """
 
 from __future__ import annotations
@@ -22,9 +29,9 @@ import json
 import math
 import os
 import secrets
-import shutil
 import signal
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -39,8 +46,19 @@ NC = "\033[0m"
 RULE = "━" * 56
 TOKEN_VAR = "OCTO_RUNNER_SUITE_TOKENS"
 LINUX = sys.platform.startswith("linux")
-INTERRUPT_GRACE = 0.15  # run-ci-step.py sends SIGKILL 0.5s after its TERM
+DARWIN = sys.platform == "darwin"
+# run-ci-step.py sends SIGKILL 0.5s after its TERM: one shared grace for all
+# workers plus the kill window and record flush must fit inside that.
+INTERRUPT_GRACE = 0.15
+KILL_WINDOW = 0.15
 LEAK_GRACE = 0.5
+MY_UID = os.getuid()
+NOFOLLOW = os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | NOFOLLOW
+
+
+class SetupError(Exception):
+    pass
 
 
 def positive_seconds(value: str) -> float:
@@ -69,80 +87,169 @@ def err(text: str) -> None:
         pass
 
 
+def close_fd(fd: int) -> None:
+    if fd >= 0:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+
+
 # ---------------------------------------------------------------- processes
 
 def proc_table():
-    """Return {pid: (ppid, pgid, sid, state)} for live processes."""
+    """Return ({pid: (ppid, pgid, sid, state, uid, ident)}, scan_ok)."""
     table = {}
     if LINUX:
-        for name in os.listdir("/proc"):
+        try:
+            names = os.listdir("/proc")
+        except OSError:
+            return table, False
+        for name in names:
             if not name.isdigit():
                 continue
             try:
                 with open(f"/proc/{name}/stat", "rb") as handle:
                     data = handle.read().decode("latin1")
+                uid = os.stat(f"/proc/{name}").st_uid
             except OSError:
                 continue
             fields = data[data.rfind(")") + 2:].split()
-            if len(fields) >= 4:
-                table[int(name)] = (int(fields[1]), int(fields[2]), int(fields[3]), fields[0])
-        return table
-    # shortcut: without /proc, a descendant that setsid()s and loses its parent
-    # escapes to launchd; add a platform reaper (kqueue NOTE_TRACK) if that bites.
+            if len(fields) >= 20:
+                # starttime pins identity so a recycled PID is never signalled.
+                table[int(name)] = (int(fields[1]), int(fields[2]), int(fields[3]),
+                                    fields[0], uid, fields[19])
+        return table, bool(table)
+    # Separate -o flags: BSD/macOS ps takes everything after the first '=' as
+    # the header of that column, so combined renamed columns misparse.
     try:
-        rows = subprocess.run(
-            ["ps", "-ax", "-o", "pid=,ppid=,pgid=,sess=,stat="],
+        result = subprocess.run(
+            ["/bin/ps", "-ax", "-o", "pid=", "-o", "ppid=", "-o", "pgid=",
+             "-o", "uid=", "-o", "stat=", "-o", "lstart="],
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=2, check=False,
-        ).stdout.decode("latin1").splitlines()
+        )
     except (OSError, subprocess.SubprocessError):
-        return table
-    for row in rows:
-        parts = row.split()
-        if len(parts) >= 5 and all(p.lstrip("-").isdigit() for p in parts[:4]):
-            table[int(parts[0])] = (int(parts[1]), int(parts[2]), int(parts[3]), parts[4][:1])
-    return table
+        return table, False
+    for row in result.stdout.decode("latin1").splitlines():
+        parts = row.split(None, 5)
+        if len(parts) < 5 or not all(p.isdigit() for p in parts[:4]):
+            continue
+        pid = int(parts[0])
+        try:
+            sid = os.getsid(pid)
+        except OSError:
+            sid = -1
+        table[pid] = (int(parts[1]), int(parts[2]), sid, parts[4][:1], int(parts[3]),
+                      parts[5].strip() if len(parts) > 5 else "")
+    return table, result.returncode == 0 and bool(table)
+
+
+def procargs2_env(buf: bytes):
+    """Environment entries from a Darwin KERN_PROCARGS2 buffer, skipping argv."""
+    argc = int.from_bytes(buf[:4], sys.byteorder)
+    rest = buf[4:]
+    end = rest.find(b"\0")
+    if end < 0:
+        return []
+    end += 1
+    pos = end + (-end) % struct.calcsize("P")
+    if rest[end:pos].strip(b"\0"):
+        pos = end
+    env = []
+    for field in rest[pos:].split(b"\0")[argc:]:
+        if not field:
+            break
+        env.append(field)
+    return env
+
+
+def process_env(pid: int):
+    if LINUX:
+        try:
+            with open(f"/proc/{pid}/environ", "rb") as handle:
+                return handle.read().split(b"\0")
+        except OSError:
+            return []
+    if not DARWIN:
+        return []
+    try:
+        libc = ctypes.CDLL(None, use_errno=True)
+        size = ctypes.c_size_t(ctypes.sizeof(ctypes.c_int))
+        argmax = ctypes.c_int(0)
+        mib = (ctypes.c_int * 3)(1, 8, 0)  # CTL_KERN, KERN_ARGMAX
+        if libc.sysctl(mib, 2, ctypes.byref(argmax), ctypes.byref(size), None, 0) != 0:
+            return []
+        buf = ctypes.create_string_buffer(argmax.value)
+        size = ctypes.c_size_t(argmax.value)
+        mib = (ctypes.c_int * 3)(1, 49, pid)  # CTL_KERN, KERN_PROCARGS2
+        if libc.sysctl(mib, 3, buf, ctypes.byref(size), None, 0) != 0:
+            return []
+        return procargs2_env(buf.raw[: size.value])
+    except (OSError, AttributeError, ValueError):
+        return []
 
 
 def env_tokens(pid: int):
-    try:
-        with open(f"/proc/{pid}/environ", "rb") as handle:
-            data = handle.read()
-    except OSError:
-        return ()
     prefix = TOKEN_VAR.encode() + b"="
-    for item in data.split(b"\0"):
+    for item in process_env(pid):
         if item.startswith(prefix):
             return item[len(prefix):].decode("latin1").split()
     return ()
 
 
-def members(leader: int, token: str, table, all_orphans=False):
-    """PIDs owned by one suite: session, group, adopted token orphans, children.
+def holds_marker(pid: int, marker: str) -> bool:
+    """Linux: does pid hold the suite's inherited marker descriptor?"""
+    try:
+        fds = os.listdir(f"/proc/{pid}/fd")
+    except OSError:
+        return False
+    for fd in fds:
+        try:
+            if os.readlink(f"/proc/{pid}/fd/{fd}") == marker:
+                return True
+        except OSError:
+            continue
+    return False
 
-    all_orphans (final sweep, no suite running) claims every adopted orphan.
-    """
+
+def owned(suite, table, sweep=False):
+    """Live PIDs owned by suite (or, with sweep, by any finished suite)."""
     me = os.getpid()
     found = set()
-    for pid, (ppid, pgid, sid, state) in table.items():
-        if pid == me or state == "Z":
+    for pid, known_ident in list(suite.known.items()):
+        row = table.get(pid)
+        if row is not None and row[5] == known_ident and row[3] != "Z":
+            found.add(pid)
+    leader = suite.pid
+    for pid, (ppid, pgid, sid, state, uid, _ident) in table.items():
+        if pid == me or state == "Z" or pid in found:
             continue
         if leader > 0 and (sid == leader or pgid == leader):
             found.add(pid)
         elif LINUX and ppid == me and pid not in RUNNING_LEADERS:
-            if all_orphans or token in env_tokens(pid):
+            if sweep or suite.token in env_tokens(pid) or holds_marker(pid, suite.marker):
+                found.add(pid)
+        elif DARWIN and ppid == 1 and uid == MY_UID and suite.token:
+            # shortcut: a Darwin orphan that dropped the token (env -i) before
+            # any scan saw it escapes; add a libproc fd-marker probe if it bites.
+            if suite.token in env_tokens(pid):
                 found.add(pid)
     changed = True
     while changed:
         changed = False
-        for pid, (ppid, _pgid, _sid, state) in table.items():
+        for pid, (ppid, _pgid, _sid, state, _uid, _ident) in table.items():
             if pid not in found and pid != me and state != "Z" and ppid in found:
                 found.add(pid)
                 changed = True
+    for pid in found:
+        suite.known.setdefault(pid, table[pid][5])
     return found
 
 
 def signal_all(pids, signum) -> None:
     for pid in pids:
+        if pid <= 1 or pid == os.getpid():
+            continue
         try:
             os.kill(pid, signum)
         except (ProcessLookupError, PermissionError):
@@ -165,82 +272,120 @@ def reap_children() -> None:
             suite.finish_status(status)
 
 
-def teardown(leader: int, token: str, grace: float, orphans=False) -> None:
-    """TERM the suite's processes, wait up to grace, then KILL to a fixpoint."""
-    pids = members(leader, token, proc_table(), orphans)
-    if not pids:
-        return
+def teardown(suites, grace: float, stop=None) -> bool:
+    """TERM every owned process of all suites, share one grace, then KILL.
+
+    Returns True only when a successful scan shows nothing left and every
+    leader has been reaped. Never blocks in waitpid.
+    """
+    def live(table, ok):
+        pids = set()
+        for suite in suites:
+            pids |= owned(suite, table, sweep=suite.sweep)
+            if not ok:  # unverifiable scan: assume everything known still lives
+                pids |= set(suite.known)
+        return pids
+
+    def leaders_done():
+        return all(s.rc is not None for s in suites if s.pid > 0)
+
+    reap_children()
+    table, ok = proc_table()
+    pids = live(table, ok)
+    for suite in suites:
+        if suite.pid > 0 and suite.rc is None:
+            pids.add(suite.pid)
+            suite.known.setdefault(suite.pid, table.get(suite.pid, (0,) * 6)[5])
+    if not pids and ok and leaders_done():
+        return True
     signal_all(pids, signal.SIGTERM)
     deadline = time.monotonic() + grace
-    while time.monotonic() < deadline:
-        reap_children()
-        if not members(leader, token, proc_table(), orphans):
-            return
+    while time.monotonic() < deadline and not (stop and stop()):
         time.sleep(0.02)
-    for _ in range(50):
         reap_children()
-        pids = members(leader, token, proc_table(), orphans)
-        if not pids:
-            return
+        table, ok = proc_table()
+        pids = live(table, ok)
+        if not pids and ok and leaders_done():
+            return True
+        signal_all(pids, signal.SIGTERM)  # newly discovered members too
+    deadline = time.monotonic() + KILL_WINDOW
+    while True:
+        reap_children()
+        table, ok = proc_table()
+        pids = live(table, ok)
+        if not pids and ok and leaders_done():
+            return True
+        if time.monotonic() >= deadline:
+            break
         signal_all(pids, signal.SIGSTOP)
-        signal_all(members(leader, token, proc_table(), orphans) | pids, signal.SIGKILL)
+        signal_all(pids, signal.SIGKILL)
+        for suite in suites:  # a failed scan still reaches the session group
+            if not ok and suite.pid > 0:
+                try:
+                    os.killpg(suite.pid, signal.SIGKILL)
+                except OSError:
+                    pass
         time.sleep(0.01)
+    for suite in suites:
+        if suite.pid > 0 and suite.rc is None:
+            suite.rc = 128 + signal.SIGKILL
+    return False
 
 
 # ------------------------------------------------------------------- report
 
-def finalize_case_file(path: str) -> bool:
-    """Keep only complete JSON object lines; drop the file when none remain."""
+def read_fd(fd: int) -> bytes:
+    chunks = []
+    offset = 0
+    while True:
+        chunk = os.pread(fd, 1 << 20, offset)
+        if not chunk:
+            return b"".join(chunks)
+        chunks.append(chunk)
+        offset += len(chunk)
+
+
+def finalize_case_fd(fd: int) -> bool:
+    """Keep only complete JSON object lines; a blank line ends the valid prefix."""
     try:
-        with open(path, "r+b") as handle:
-            data = handle.read()
-            end = valid = pos = 0
-            while pos < len(data):
-                newline = data.find(b"\n", pos)
-                if newline == -1:
+        data = read_fd(fd)
+        end = valid = pos = 0
+        while pos < len(data):
+            newline = data.find(b"\n", pos)
+            if newline == -1:
+                break
+            line = data[pos:newline]
+            try:
+                if not line.strip() or not isinstance(json.loads(line.decode("utf-8")), dict):
                     break
-                line = data[pos:newline]
-                if line.strip():
-                    try:
-                        if not isinstance(json.loads(line.decode("utf-8")), dict):
-                            break
-                    except ValueError:
-                        break
-                    valid += 1
-                pos = newline + 1
-                if valid:
-                    end = pos
-            if valid:
-                handle.truncate(end)
+            except ValueError:
+                break
+            valid += 1
+            pos = end = newline + 1
+        if valid:
+            os.ftruncate(fd, end)
+        return bool(valid)
     except OSError:
-        valid = 0
-    if not valid:
-        try:
-            os.unlink(path)
-        except OSError:
-            pass
-    return bool(valid)
+        return False
 
 
-def append_record(path: str, record: dict) -> bool:
-    """Append one line under flock, rolling back a short write."""
+def append_record(fd: int, record: dict) -> bool:
+    """Append one line to the retained report fd under flock, rolling back a short write."""
     data = (json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
     if hasattr(signal, "SIGXFSZ"):
         signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+    deadline = time.monotonic() + 2.0
+    while True:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            break
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.01)
+        except OSError:
+            return False
     try:
-        fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_APPEND, 0o666)
-    except OSError:
-        return False
-    try:
-        deadline = time.monotonic() + 2.0
-        while True:
-            try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                break
-            except BlockingIOError:
-                if time.monotonic() >= deadline:
-                    return False
-                time.sleep(0.01)
         size = os.fstat(fd).st_size
         if size and os.pread(fd, 1, size - 1) != b"\n":
             return False
@@ -260,37 +405,107 @@ def append_record(path: str, record: dict) -> bool:
             return False
         return True
     finally:
-        os.close(fd)
-
-
-def last_started_case(path: str):
-    try:
-        with open(path, "rb") as handle:
-            line = handle.readline().rstrip(b"\n").decode("utf-8")
-        value = json.loads(line)
-        return value if isinstance(value, str) else None
-    except (OSError, ValueError):
-        return None
-
-
-def remove_tree(path: str) -> None:
-    """Remove a temp tree even when a suite left unreadable directories."""
-    def fix(_func, target, _exc):
-        # Restore owner access; the next rmtree pass removes what this unblocks.
-        for item in (os.path.dirname(target), target):
-            try:
-                if os.path.isdir(item) and not os.path.islink(item):
-                    os.chmod(item, 0o700)
-            except OSError:
-                pass
-    handler = {"onexc": fix} if sys.version_info >= (3, 12) else {"onerror": fix}
-    for _ in range(8):
-        if not os.path.lexists(path):
-            return
         try:
-            shutil.rmtree(path, **handler)
+            fcntl.flock(fd, fcntl.LOCK_UN)
         except OSError:
             pass
+
+
+def check_dir_fd(fd: int, label: str, private: bool) -> None:
+    st = os.fstat(fd)
+    if not stat.S_ISDIR(st.st_mode):
+        raise SetupError(f"{label} is not a directory")
+    if private:
+        if st.st_uid != MY_UID:
+            raise SetupError(f"{label} is not owned by the current user")
+    elif st.st_uid != MY_UID and (st.st_uid != 0 or (st.st_mode & 0o022 and not st.st_mode & stat.S_ISVTX)):
+        raise SetupError(f"{label} must be owned by the current user, or by root and not shared-writable")
+
+
+def open_dir(name: str, dir_fd, label: str, create: bool) -> int:
+    """Open (creating if asked) a private directory without following a symlink."""
+    if create:
+        try:
+            os.mkdir(name, 0o700, dir_fd=dir_fd)
+        except FileExistsError:
+            pass
+        except OSError as error:
+            raise SetupError(f"cannot create {label}: {error.strerror}")
+    try:
+        fd = os.open(name, DIR_FLAGS, dir_fd=dir_fd)
+    except OSError as error:
+        raise SetupError(f"{label} must be a real directory (not a symlink or file): {error.strerror}")
+    try:
+        check_dir_fd(fd, label, private=True)
+    except SetupError:
+        os.close(fd)
+        raise
+    return fd
+
+
+def remove_entries(dfd: int) -> None:
+    """Delete everything under an open directory, repairing modes bottom-up."""
+    try:
+        os.fchmod(dfd, 0o700)
+    except OSError:
+        pass
+    with os.scandir(dfd) as entries:
+        names = [entry.name for entry in entries]
+    for name in names:
+        try:
+            st = os.stat(name, dir_fd=dfd, follow_symlinks=False)
+        except FileNotFoundError:
+            continue
+        if not stat.S_ISDIR(st.st_mode):
+            os.unlink(name, dir_fd=dfd)
+            continue
+        try:
+            child = os.open(name, DIR_FLAGS, dir_fd=dfd)
+        except PermissionError:
+            # 0100/0000 directories cannot be opened for reading until repaired;
+            # the lstat above proved it is a directory, not a symlink.
+            try:
+                os.chmod(name, 0o700, dir_fd=dfd, follow_symlinks=False)
+            except (NotImplementedError, OSError):
+                os.chmod(name, 0o700, dir_fd=dfd)
+            child = os.open(name, DIR_FLAGS, dir_fd=dfd)
+        try:
+            remove_entries(child)
+        finally:
+            os.close(child)
+        os.rmdir(name, dir_fd=dfd)
+
+
+def remove_tree(path: str) -> bool:
+    """Remove path without following symlinks; True only when it is gone."""
+    parent, name = os.path.split(path.rstrip("/"))
+    try:
+        pfd = os.open(parent or "/", os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_CLOEXEC", 0))
+    except OSError:
+        return not os.path.lexists(path)
+    try:
+        try:
+            st = os.stat(name, dir_fd=pfd, follow_symlinks=False)
+        except FileNotFoundError:
+            return True
+        if stat.S_ISDIR(st.st_mode):
+            try:
+                child = os.open(name, DIR_FLAGS, dir_fd=pfd)
+            except PermissionError:
+                os.chmod(name, 0o700, dir_fd=pfd)
+                child = os.open(name, DIR_FLAGS, dir_fd=pfd)
+            try:
+                remove_entries(child)
+            finally:
+                os.close(child)
+            os.rmdir(name, dir_fd=pfd)
+        else:
+            os.unlink(name, dir_fd=pfd)
+    except OSError:
+        pass
+    finally:
+        os.close(pfd)
+    return not os.path.lexists(path)
 
 
 # -------------------------------------------------------------------- suites
@@ -303,14 +518,20 @@ class Suite:
         self.serial = serial
         self.isolate_home = isolate_home
         self.token = secrets.token_hex(8)
+        self.marker = ""
+        self.known = {}
+        self.sweep = False
         self.proc = None
         self.pid = 0
         self.root = ""
-        self.log_path = ""
-        self.case_file = ""
+        self.log_name = ""
+        self.log_fd = -1
+        self.case_name = ""
+        self.case_fd = -1
         self.start = 0.0
         self.rc = None
         self.timed_out = False
+        self.launch_error = ""
 
     def finish_status(self, status: int) -> None:
         if os.WIFSIGNALED(status):
@@ -333,22 +554,76 @@ class Scheduler:
         self.signum = 0
         self.passed = self.failed = self.cancelled = self.total = 0
         self.report_failed = False
+        self.cleanup_failed = False
         self.timings = []
         self.running = []
+        self.report_fd = self.cases_fd = self.logs_fd = -1
+        self.temp_root = ""
         base = os.path.abspath(os.environ.get("TMPDIR") or "/tmp")
-        self.temp_root = tempfile.mkdtemp(prefix="octo-parallel.", dir=base)
-        if self.report:
+        try:
+            self.temp_root = tempfile.mkdtemp(prefix="octo-parallel.", dir=base)
+            self.root_fd = open_dir(self.temp_root, None, "scheduler temp root", create=False)
+            if self.report:
+                self.open_report()
+            else:
+                self.log_dir = os.path.join(self.temp_root, "logs")
+                self.logs_fd = open_dir("logs", self.root_fd, "scheduler log directory", create=True)
+        except BaseException:
+            self.close()
+            raise
+
+    def open_report(self) -> None:
+        parent, name = os.path.split(self.report)
+        try:
+            pfd = os.open(parent or ".", os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_CLOEXEC", 0))
+        except OSError as error:
+            raise SetupError(f"cannot open --report-jsonl directory: {error.strerror}")
+        try:
+            check_dir_fd(pfd, "--report-jsonl directory", private=False)
+            try:
+                self.report_fd = os.open(name, os.O_RDWR | os.O_APPEND | os.O_CREAT | NOFOLLOW,
+                                         0o644, dir_fd=pfd)
+            except OSError as error:
+                raise SetupError(f"--report-jsonl must be a regular file, not a symlink: {error.strerror}")
+            st = os.fstat(self.report_fd)
+            if not stat.S_ISREG(st.st_mode) or st.st_uid != MY_UID:
+                raise SetupError("--report-jsonl must be a regular file owned by the current user")
+            self.cases_fd = open_dir(name + ".cases", pfd, "--report-jsonl case directory", create=True)
             self.log_dir = self.report + ".logs"
-            os.makedirs(self.log_dir, mode=0o700, exist_ok=True)
-        else:
-            self.log_dir = os.path.join(self.temp_root, "logs")
-            os.mkdir(self.log_dir, 0o700)
+            self.logs_fd = open_dir(name + ".logs", pfd, "--report-jsonl log directory", create=True)
+        finally:
+            os.close(pfd)
+
+    def close(self) -> None:
+        for attr in ("report_fd", "cases_fd", "logs_fd", "root_fd"):
+            close_fd(getattr(self, attr, -1))
+            setattr(self, attr, -1)
+        if self.temp_root and not remove_tree(self.temp_root):
+            err(f"{RED}Cleanup failed: could not remove {self.temp_root}{NC}")
+            self.cleanup_failed = True
 
     # ---------------------------------------------------------------- launch
     def launch(self, suite: Suite) -> None:
+        self.running.append(suite)
+        suite.start = time.monotonic()
+        try:
+            self.prepare_and_spawn(suite)
+        except (OSError, SetupError, subprocess.SubprocessError) as error:
+            suite.rc = 127
+            suite.launch_error = f"could not launch {suite.path} with {self.args.bash}: {error}"
+            if suite.log_fd >= 0:
+                try:
+                    os.write(suite.log_fd, (suite.launch_error + "\n").encode("utf-8", "replace"))
+                except OSError:
+                    pass
+
+    def prepare_and_spawn(self, suite: Suite) -> None:
         suite.root = os.path.join(self.temp_root, f"s{suite.index}")
         tmp = os.path.join(suite.root, "tmp")
         os.makedirs(os.path.join(tmp, "octopus-tests"), mode=0o700)
+        suite.log_name = f"suite.{suite.index}.{suite.token}.log"
+        suite.log_fd = os.open(suite.log_name, os.O_RDWR | os.O_CREAT | os.O_EXCL | NOFOLLOW,
+                               0o600, dir_fd=self.logs_fd)
         env = dict(os.environ)
         env.update(TMPDIR=tmp, TEST_TMP_DIR=os.path.join(tmp, "octopus-tests"))
         if suite.isolate_home:
@@ -360,51 +635,52 @@ class Scheduler:
         for key in ("OCTO_CASE_TIMING_FILE", "OCTO_LAST_CASE_FILE", "OCTO_TEST_REPORT_JSONL"):
             env.pop(key, None)
         if self.report:
-            fd, suite.case_file = tempfile.mkstemp(prefix="suite.", dir=self.report + ".cases")
-            os.close(fd)
-            env["OCTO_CASE_TIMING_FILE"] = suite.case_file
-            env["OCTO_LAST_CASE_FILE"] = suite.case_file + ".last"
+            suite.case_name = f"suite.{suite.index}.{suite.token}"
+            suite.case_fd = os.open(suite.case_name, os.O_RDWR | os.O_CREAT | os.O_EXCL | NOFOLLOW,
+                                    0o600, dir_fd=self.cases_fd)
+            env["OCTO_CASE_TIMING_FILE"] = os.path.join(self.report + ".cases", suite.case_name)
+            env["OCTO_LAST_CASE_FILE"] = env["OCTO_CASE_TIMING_FILE"] + ".last"
         if suite.suite_id.startswith("live/"):
             env.pop("OCTOPUS_SKIP_PROVIDER_PROBES", None)
         else:
             env["OCTOPUS_SKIP_PROVIDER_PROBES"] = "true"
-        fd, suite.log_path = tempfile.mkstemp(prefix="suite.", suffix=".log", dir=self.log_dir)
+        # The marker descriptor survives env -i and setsid, so adopted orphans
+        # stay attributable to this suite.
+        suite.marker = os.path.join(suite.root, "owner")
+        marker_fd = os.open(suite.marker, os.O_RDONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        suite.marker = os.path.realpath(suite.marker)  # /proc/PID/fd links are resolved
         try:
-            suite.start = time.monotonic()
             suite.proc = subprocess.Popen(
-                [self.args.bash, suite.path], stdin=subprocess.DEVNULL, stdout=fd,
-                stderr=subprocess.STDOUT, env=env, close_fds=True, start_new_session=True,
+                [self.args.bash, suite.path], stdin=subprocess.DEVNULL, stdout=suite.log_fd,
+                stderr=subprocess.STDOUT, env=env, close_fds=True, pass_fds=(marker_fd,),
+                start_new_session=True,
             )
         finally:
-            os.close(fd)
+            os.close(marker_fd)
         suite.pid = suite.proc.pid
         RUNNING_LEADERS[suite.pid] = suite
-        self.running.append(suite)
 
     # ---------------------------------------------------------------- finish
-    def complete(self, suite: Suite, status: str, grace: float) -> None:
-        """Tear down, report, replay output, and release one suite."""
-        if suite.rc is None:
-            teardown(suite.pid, suite.token, grace)
-            reap_children()
-            if suite.rc is None:  # leader survived KILL bookkeeping; reap it directly
-                try:
-                    _pid, raw = os.waitpid(suite.pid, 0)
-                    RUNNING_LEADERS.pop(suite.pid, None)
-                    suite.finish_status(raw)
-                except ChildProcessError:
-                    suite.rc = 128 + signal.SIGKILL
-        else:
-            teardown(suite.pid, suite.token, grace)
+    def finish(self, suite: Suite, status, clean: bool) -> None:
+        """Report, replay output, and release one torn-down suite."""
         duration_ms = int((time.monotonic() - suite.start) * 1000)
         self.running.remove(suite)
-        rc = suite.rc
+        RUNNING_LEADERS.pop(suite.pid, None)
+        rc = suite.rc if suite.rc is not None else 128 + signal.SIGKILL
         if status == "timeout":
             rc = 124
         elif status == "interrupted":
             rc = 128 + (self.signum or signal.SIGTERM)
         elif status is None:
             status = "pass" if rc == 0 else ("timeout" if rc == 124 else "fail")
+        if not clean:
+            self.cleanup_failed = True
+            err(f"{RED}Cleanup failed: processes of {suite.suite_id} survived teardown "
+                f"or could not be verified{NC}")
+            if status == "pass":
+                status, rc = "fail", 1
+        if suite.launch_error:
+            err(f"{RED}{suite.launch_error}{NC}")
         self.total += 1
         self.timings.append((duration_ms // 1000, suite.suite_id))
         if status == "pass":
@@ -413,40 +689,90 @@ class Scheduler:
             self.cancelled += 1
         else:
             self.failed += 1
+        log = self.read_log(suite)
         if self.report:
-            last = None
-            if status != "pass":
-                last = last_started_case(suite.case_file + ".last")
-            try:
-                os.unlink(suite.case_file + ".last")
-            except OSError:
-                pass
-            cases = suite.case_file if finalize_case_file(suite.case_file) else None
             record = {
                 "suite_id": suite.suite_id,
                 "category": suite.suite_id.split("/", 1)[0] if "/" in suite.suite_id else "root",
                 "status": status, "exit_code": rc, "duration_ms": duration_ms,
-                "log_path": suite.log_path, "last_started_case": last,
-                "cases_jsonl": cases, "timed_out": suite.timed_out,
+                "log_path": os.path.join(self.log_dir, suite.log_name) if log is not None else None,
+                "last_started_case": self.last_case(suite) if status != "pass" else None,
+                "cases_jsonl": self.cases(suite), "timed_out": suite.timed_out,
+                "cleanup_failed": not clean,
             }
-            if not append_record(self.report, record):
+            self.drop_last(suite)
+            if not append_record(self.report_fd, record):
                 self.report_failed = True
                 err(f"{RED}Warning: failed to append suite record to --report-jsonl: {self.report}{NC}")
-        self.replay(suite, status)
-        remove_tree(suite.root)
-        if not self.report:
+        self.replay(suite, status, log)
+        close_fd(suite.log_fd)
+        close_fd(suite.case_fd)
+        suite.log_fd = suite.case_fd = -1
+        if suite.root and not remove_tree(suite.root):
+            self.cleanup_failed = True
+            err(f"{RED}Cleanup failed: could not remove {suite.root}{NC}")
+        if not self.report and suite.log_name:
             try:
-                os.unlink(suite.log_path)
+                os.unlink(suite.log_name, dir_fd=self.logs_fd)
             except OSError:
                 pass
 
-    def replay(self, suite: Suite, status: str) -> None:
-        out(f"\n{BLUE}{RULE}{NC}\n{CYAN}Running: {suite.suite_id}{NC}\n{BLUE}{RULE}{NC}\n\n")
+    def read_log(self, suite: Suite):
+        if suite.log_fd < 0:
+            return None
         try:
-            with open(suite.log_path, "rb") as handle:
-                shutil.copyfileobj(handle, _StdoutBytes())
+            return read_fd(suite.log_fd)
+        except OSError as error:
+            err(f"{RED}Warning: could not read log of {suite.suite_id}: {error}{NC}")
+            return None
+
+    def cases(self, suite: Suite):
+        if suite.case_fd < 0:
+            return None
+        keep = False
+        try:
+            st = os.fstat(suite.case_fd)
+            now = os.stat(suite.case_name, dir_fd=self.cases_fd, follow_symlinks=False)
+            # The suite may delete or replace the file; never advertise a stranger.
+            if st.st_nlink and (st.st_dev, st.st_ino) == (now.st_dev, now.st_ino):
+                keep = finalize_case_fd(suite.case_fd)
+        except OSError:
+            keep = False
+        if keep:
+            return os.path.join(self.report + ".cases", suite.case_name)
+        try:
+            os.unlink(suite.case_name, dir_fd=self.cases_fd)
         except OSError:
             pass
+        return None
+
+    def last_case(self, suite: Suite):
+        if not suite.case_name:
+            return None
+        try:
+            fd = os.open(suite.case_name + ".last", os.O_RDONLY | NOFOLLOW, dir_fd=self.cases_fd)
+        except OSError:
+            return None
+        try:
+            line = read_fd(fd).split(b"\n", 1)[0].decode("utf-8")
+            value = json.loads(line)
+            return value if isinstance(value, str) else None
+        except (OSError, ValueError):
+            return None
+        finally:
+            os.close(fd)
+
+    def drop_last(self, suite: Suite) -> None:
+        if suite.case_name:
+            try:
+                os.unlink(suite.case_name + ".last", dir_fd=self.cases_fd)
+            except OSError:
+                pass
+
+    def replay(self, suite: Suite, status: str, log) -> None:
+        out(f"\n{BLUE}{RULE}{NC}\n{CYAN}Running: {suite.suite_id}{NC}\n{BLUE}{RULE}{NC}\n\n")
+        if log:
+            out(log)
         colour, label = {
             "pass": (GREEN, "PASS"), "timeout": (RED, "TIMEOUT"),
             "interrupted": (YELLOW, "INTERRUPTED"),
@@ -472,18 +798,19 @@ class Scheduler:
                 pass
         pending = list(suites)
         fail_fast_hit = False
+        interrupted = lambda: bool(self.signum)  # noqa: E731
         try:
             while (pending or self.running) and not self.signum:
                 reap_children()
                 now = time.monotonic()
                 for suite in list(self.running):
                     if suite.rc is not None:
-                        self.complete(suite, None, LEAK_GRACE)
+                        self.finish(suite, None, teardown([suite], LEAK_GRACE, interrupted))
                         if self.args.fail_fast and self.failed:
                             fail_fast_hit = True
                     elif self.timeout and now - suite.start >= self.timeout:
                         suite.timed_out = True
-                        self.complete(suite, "timeout", LEAK_GRACE)
+                        self.finish(suite, "timeout", teardown([suite], LEAK_GRACE, interrupted))
                         if self.args.fail_fast:
                             fail_fast_hit = True
                     if fail_fast_hit or self.signum:
@@ -505,12 +832,19 @@ class Scheduler:
             if self.signum or fail_fast_hit:
                 for name in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
                     signal.signal(name, signal.SIG_IGN)
-            for suite in list(self.running):
-                self.complete(suite, "interrupted", INTERRUPT_GRACE)
+            active = list(self.running)
+            if active:
+                clean = teardown(active, INTERRUPT_GRACE)
+                for suite in active:
+                    self.finish(suite, "interrupted", clean)
             # Any adopted orphan left now belongs to a finished suite.
-            teardown(0, "", INTERRUPT_GRACE, orphans=True)
+            sweeper = Suite(0, "", "", False, False)
+            sweeper.token, sweeper.sweep = "", True
+            if not teardown([sweeper], INTERRUPT_GRACE):
+                self.cleanup_failed = True
+                err(f"{RED}Cleanup failed: orphaned suite processes survived teardown{NC}")
             reap_children()
-            remove_tree(self.temp_root)
+            self.close()
         if self.signum:
             err(f"{YELLOW}Interrupted by signal {self.signum}; stopped in-flight suites{NC}")
             return -self.signum
@@ -519,7 +853,9 @@ class Scheduler:
         self.summary()
         if self.report_failed:
             err(f"{RED}Error: --report-jsonl output is incomplete: {self.report}{NC}")
-        if self.failed or fail_fast_hit:
+        if self.cleanup_failed:
+            err(f"{RED}Error: suite cleanup failed; see messages above{NC}")
+        if self.failed or fail_fast_hit or self.cleanup_failed:
             return 1
         return 2 if self.report_failed else 0
 
@@ -543,12 +879,6 @@ class Scheduler:
         else:
             lines.append(f"{GREEN}  ALL TESTS PASSED  {NC}")
         out("\n".join(lines) + "\n\n")
-
-
-class _StdoutBytes:
-    def write(self, data) -> int:
-        out(data)
-        return len(data)
 
 
 def load_serial_manifest(path: str, script_dir: str):
@@ -594,7 +924,11 @@ def main() -> int:
         suite_id = path[len(prefix):] if path.startswith(prefix) else path
         is_serial = suite_id in serial or suite_id.startswith("live/")
         suites.append(Suite(index, path, suite_id, is_serial, isolate_home=not is_serial))
-    scheduler = Scheduler(args)
+    try:
+        scheduler = Scheduler(args)
+    except (OSError, SetupError) as error:
+        err(f"{RED}Cannot start parallel runner: {error}{NC}")
+        return 2
     status = scheduler.run(suites)
     if status < 0:
         try:

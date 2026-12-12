@@ -2045,6 +2045,10 @@ if [[ -n "$REPORT_JSONL" ]]; then
             exit 2
         fi
     done
+    if [[ -L "$REPORT_JSONL" || -L "$REPORT_JSONL.cases" || -L "$REPORT_JSONL.logs" ]]; then
+        echo -e "${RED}Cannot write --report-jsonl file (symlinks are refused): $REPORT_JSONL${NC}" >&2
+        exit 2
+    fi
     if [[ -e "$REPORT_JSONL" && ! -f "$REPORT_JSONL" ]]; then
         echo -e "${RED}Cannot write --report-jsonl file (not a regular file): $REPORT_JSONL${NC}" >&2
         exit 2

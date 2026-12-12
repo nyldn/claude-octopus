@@ -26,6 +26,10 @@ fixture_isolate() {
         fi
     fi
     case "$root" in /*) ;; *) root="$(pwd -P)/$root" ;; esac
+    if [[ -L "$root" ]]; then
+        echo "fixture_isolate: refusing symlink: $root" >&2
+        return 1
+    fi
     if [[ -e "$root" && ! -d "$root" ]]; then
         echo "fixture_isolate: not a directory: $root" >&2
         return 1
@@ -53,23 +57,35 @@ fixture_isolate() {
 }
 
 # Write an executable stub NAME whose body is $2 (a bash script fragment).
+# The stub is built in a fresh temp file and renamed into place, so nothing is
+# ever written or chmod-ed through an existing link.
 fixture_mock_command() {
-    local name="$1" body="${2:-exit 0}"
-    if [[ -z "${FIXTURE_MOCK_BIN:-}" || ! -d "$FIXTURE_MOCK_BIN" ]]; then
+    local name="$1" body="${2:-exit 0}" target tmp
+    if [[ -z "${FIXTURE_MOCK_BIN:-}" || -L "$FIXTURE_MOCK_BIN" || ! -d "$FIXTURE_MOCK_BIN" ]]; then
         echo "fixture_mock_command: call fixture_isolate first" >&2
         return 1
     fi
     case "$name" in
         ''|*/*|.|..) echo "fixture_mock_command: invalid name: $name" >&2; return 1 ;;
     esac
-    printf '#!/usr/bin/env bash\n%s\n' "$body" > "$FIXTURE_MOCK_BIN/$name" || return 1
-    chmod 755 "$FIXTURE_MOCK_BIN/$name"
+    target="$FIXTURE_MOCK_BIN/$name"
+    if [[ -L "$target" || ( -e "$target" && ! -f "$target" ) ]]; then
+        echo "fixture_mock_command: refusing non-regular target: $target" >&2
+        return 1
+    fi
+    tmp="$(mktemp "$FIXTURE_MOCK_BIN/.mock.XXXXXX")" || return 1
+    if ! printf '#!/usr/bin/env bash\n%s\n' "$body" > "$tmp" || ! chmod 755 "$tmp" \
+        || ! mv -f "$tmp" "$target"; then
+        rm -f "$tmp"
+        return 1
+    fi
 }
 
 # Make a template tree read-only so suites can share it without mutating it.
 # Only call this on templates you created in a temporary directory.
 fixture_template_seal() {
     local template="$1"
+    [[ ! -L "$template" ]] || { echo "fixture_template_seal: refusing symlink: $template" >&2; return 1; }
     [[ -d "$template" ]] || { echo "fixture_template_seal: missing: $template" >&2; return 1; }
     chmod -R a-w "$template"
 }
@@ -78,6 +94,7 @@ fixture_template_seal() {
 # writable. The template itself is only read.
 fixture_template_clone() {
     local template="$1" dest="$2"
+    [[ ! -L "$template" ]] || { echo "fixture_template_clone: refusing symlink: $template" >&2; return 1; }
     [[ -d "$template" ]] || { echo "fixture_template_clone: missing: $template" >&2; return 1; }
     if [[ -e "$dest" || -L "$dest" ]]; then
         echo "fixture_template_clone: destination exists: $dest" >&2
