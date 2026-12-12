@@ -293,23 +293,27 @@ test_version_consistency() {
     local package_json="$PROJECT_ROOT/package.json"
     local marketplace_json="$PROJECT_ROOT/.claude-plugin/marketplace.json"
 
-    local plugin_version
-    plugin_version=$(grep '"version"' "$plugin_json" | head -1 | sed 's/.*"version": *"\([^"]*\)".*/\1/')
-    local package_version
-    package_version=$(grep '"version"' "$package_json" | head -1 | sed 's/.*"version": *"\([^"]*\)".*/\1/')
-
     if ! command -v jq >/dev/null 2>&1; then
-        test_fail "jq is required to parse marketplace.json"
+        test_fail "jq is required to parse manifest versions"
         return 1
     fi
 
-    local marketplace_version
+    local plugin_version package_version marketplace_version
+    if ! plugin_version=$(jq -r '.version // empty' "$plugin_json"); then
+        test_fail "Unable to parse version from plugin.json"
+        return 1
+    fi
+    if ! package_version=$(jq -r '.version // empty' "$package_json"); then
+        test_fail "Unable to parse version from package.json"
+        return 1
+    fi
     if ! marketplace_version=$(jq -r '.plugins[] | select(.name == "octo") | .version // empty' "$marketplace_json"); then
         test_fail "Unable to parse octo version from marketplace.json"
         return 1
     fi
 
-    if [[ "$plugin_version" == "$package_version" ]] && \
+    if [[ -n "$plugin_version" && -n "$package_version" && -n "$marketplace_version" ]] && \
+       [[ "$plugin_version" == "$package_version" ]] && \
        [[ "$package_version" == "$marketplace_version" ]]; then
         test_pass
     else

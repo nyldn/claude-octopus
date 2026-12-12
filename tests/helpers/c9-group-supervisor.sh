@@ -203,7 +203,7 @@ def load_state():
 
 def save_state(leader_pid, leader_start, retained):
     if not state_file:
-        return
+        return True
     payload = {
         "leader": [leader_pid, leader_start] if (leader_pid and leader_start) else None,
         "retained": {str(pid): tok for pid, tok in sorted(retained.items()) if tok},
@@ -213,11 +213,16 @@ def save_state(leader_pid, leader_start, retained):
         with open(tmp_path, "w", encoding="utf-8") as handle:
             json.dump(payload, handle)
         os.replace(tmp_path, state_file)
-    except OSError:
+        return True
+    except OSError as exc:
+        sys.stderr.write(
+            f"group cleanup failed to persist retry identities to {state_file}: {exc}\n"
+        )
         try:
             os.unlink(tmp_path)
         except OSError:
             pass
+        return False
 
 
 def safe_kill(pid, signum, expected_start):
@@ -415,13 +420,13 @@ while time.monotonic() < deadline:
     time.sleep(0.01)
 
 if rem:
-    save_state(leader_pid, leader_start, retained_identities)
+    persisted = save_state(leader_pid, leader_start, retained_identities)
     sys.stderr.write(f"group cleanup timed out with remaining PIDs: {sorted(rem)}\n")
-    sys.exit(3)
+    sys.exit(3 if persisted else 4)
 if not verified_clean or not term_scan_ok:
-    save_state(leader_pid, leader_start, retained_identities)
+    persisted = save_state(leader_pid, leader_start, retained_identities)
     sys.stderr.write("group cleanup could not verify process discovery\n")
-    sys.exit(2)
+    sys.exit(2 if persisted else 4)
 sys.exit(0)
 PY_TREE
 }
@@ -475,6 +480,9 @@ stop_group() {
         group_state_file=""
         return 0
     fi
+    if [[ "$stop_rc" -eq 4 ]]; then
+        _c9_unverified_cleanup=1
+    fi
     return "$stop_rc"
 }
 
@@ -489,6 +497,9 @@ _c9_cleanup_uncleaned_groups() {
             saved_state="${rest#*|}"
             retry_rc=0
             _group_signal_tree kill 0 "${saved_pgid:-0}" "$saved_tag" "$saved_state" || retry_rc=$?
+            if [[ "$retry_rc" -eq 4 ]]; then
+                _c9_unverified_cleanup=1
+            fi
             if [[ "$retry_rc" -eq 0 ]]; then
                 if [[ -n "$saved_state" ]]; then
                     rm -f -- "$saved_state" 2>/dev/null || :
@@ -503,6 +514,9 @@ _c9_cleanup_uncleaned_groups() {
         else
             _c9_uncleaned_groups=()
         fi
+    fi
+    if [[ "${_c9_unverified_cleanup:-0}" -ne 0 ]]; then
+        rc=1
     fi
     return "$rc"
 }
@@ -684,6 +698,7 @@ c9_supervisor_init() {
     _c9_self_pgid="$(ps -o pgid= -p "$$" 2>/dev/null | tr -d '[:space:]' || true)"
     _c9_suite_tmp=""
     suite_tmp=""
+    _c9_unverified_cleanup=0
 
     # Register cleanup and signal handlers before creating the suite directory.
     # Defer cancellation across mkdir so _c9_suite_tmp is recorded only after
@@ -698,8 +713,24 @@ c9_supervisor_init() {
         /*) ;;
         *) temp_base="${orig_pwd%/}/$temp_base" ;;
     esac
-    mkdir -p -- "$temp_base" || exit 1
-    temp_base="$(CDPATH='' cd -P -- "$temp_base" && pwd -P)" || exit 1
+    if ! mkdir -p -- "$temp_base"; then
+        trap 'interrupt_suite INT' INT
+        trap 'interrupt_suite TERM' TERM
+        trap 'interrupt_suite HUP' HUP
+        if [[ -n "$pending_sig" ]]; then
+            interrupt_suite "$pending_sig"
+        fi
+        exit 1
+    fi
+    if ! temp_base="$(CDPATH='' cd -P -- "$temp_base" && pwd -P)"; then
+        trap 'interrupt_suite INT' INT
+        trap 'interrupt_suite TERM' TERM
+        trap 'interrupt_suite HUP' HUP
+        if [[ -n "$pending_sig" ]]; then
+            interrupt_suite "$pending_sig"
+        fi
+        exit 1
+    fi
 
     candidate_tmp="${temp_base%/}/octo-suite.$$.${RANDOM}.${RANDOM}"
     if [[ -e "$candidate_tmp" || -L "$candidate_tmp" ]]; then

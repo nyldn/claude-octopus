@@ -45,7 +45,13 @@ chmod +x "$PREFLIGHT_STUB_BIN/codex"
 cp "$PREFLIGHT_STUB_BIN/codex" "$PREFLIGHT_CLEAN_BIN/codex"
 for _tool in bash sh dirname basename sed awk grep head tail tr cat date jq python3 xargs wc cut sort uniq mktemp rm mkdir timeout gtimeout uname env git; do
     _tool_path="$(command -v "$_tool" 2>/dev/null || true)"
-    [[ -n "$_tool_path" && -x "$_tool_path" ]] && ln -sf "$_tool_path" "$PREFLIGHT_CLEAN_BIN/$_tool"
+    if [[ -n "$_tool_path" && -x "$_tool_path" ]]; then
+        case "$_tool_path" in
+            /*) ;;
+            *) _tool_path="$(CDPATH='' cd -- "$(dirname -- "$_tool_path")" && pwd)/${_tool_path##*/}" ;;
+        esac
+        ln -sf "$_tool_path" "$PREFLIGHT_CLEAN_BIN/$_tool"
+    fi
 done
 
 # Helper: assert that the captured JSON has a top-level key. Uses pure grep on
@@ -238,7 +244,6 @@ test_suite "check-versions.sh"
 
 CHECK_VERSIONS="$PROJECT_ROOT/scripts/helpers/check-versions.sh"
 PROVIDER_VERSIONS="$PROJECT_ROOT/scripts/lib/provider-versions.sh"
-export OCTO_CODEX_MIN_VERSION="1.0.0"
 CHECK_VERSIONS_STUB_BIN="$TEST_TMP_DIR/check-versions-stub-bin"
 mkdir -p "$CHECK_VERSIONS_STUB_BIN"
 cat > "$CHECK_VERSIONS_STUB_BIN/codex" <<'STUB'
@@ -292,9 +297,9 @@ test_provider_versions_syntax_clean() {
 test_default_mode_runs() {
     test_case "default mode exits 0 and produces output"
     local installed_out="" installed_rc=0 empty_out="" empty_rc=0
-    installed_out=$(OCTO_ROOT="$PROJECT_ROOT" PATH="$CHECK_VERSIONS_STUB_BIN:$PATH" \
+    installed_out=$(OCTO_ROOT="$PROJECT_ROOT" OCTO_CODEX_MIN_VERSION="1.0.0" PATH="$CHECK_VERSIONS_STUB_BIN:$PATH" \
         OCTOPUS_PREFLIGHT_DIAGNOSTIC_PROVIDERS="codex" bash "$CHECK_VERSIONS" 2>/dev/null) || installed_rc=$?
-    empty_out=$(OCTO_ROOT="$PROJECT_ROOT" \
+    empty_out=$(OCTO_ROOT="$PROJECT_ROOT" OCTO_CODEX_MIN_VERSION="1.0.0" \
         OCTOPUS_PREFLIGHT_DIAGNOSTIC_PROVIDERS="nonexistent-provider" bash "$CHECK_VERSIONS" 2>/dev/null) || empty_rc=$?
     if [[ $installed_rc -ne 0 || $empty_rc -ne 0 ]]; then
         test_fail "Unexpected exit codes (installed=$installed_rc, empty=$empty_rc)"
@@ -312,9 +317,9 @@ test_default_mode_runs() {
 test_exit_code_mode_exits_0_when_all_ok() {
     test_case "--exit-code mode produces no output and exits 0 or 1"
     local installed_out="" installed_rc=0 empty_out="" empty_rc=0
-    installed_out=$(OCTO_ROOT="$PROJECT_ROOT" PATH="$CHECK_VERSIONS_STUB_BIN:$PATH" \
+    installed_out=$(OCTO_ROOT="$PROJECT_ROOT" OCTO_CODEX_MIN_VERSION="1.0.0" PATH="$CHECK_VERSIONS_STUB_BIN:$PATH" \
         OCTOPUS_PREFLIGHT_DIAGNOSTIC_PROVIDERS="codex" bash "$CHECK_VERSIONS" --exit-code 2>/dev/null) || installed_rc=$?
-    empty_out=$(OCTO_ROOT="$PROJECT_ROOT" \
+    empty_out=$(OCTO_ROOT="$PROJECT_ROOT" OCTO_CODEX_MIN_VERSION="1.0.0" \
         OCTOPUS_PREFLIGHT_DIAGNOSTIC_PROVIDERS="nonexistent-provider" bash "$CHECK_VERSIONS" --exit-code 2>/dev/null) || empty_rc=$?
     if [[ $installed_rc -eq 0 && $empty_rc -eq 0 && -z "$installed_out" && -z "$empty_out" ]]; then
         test_pass
@@ -328,9 +333,9 @@ test_exit_code_mode_exits_0_when_all_ok() {
 test_json_mode_valid_json_structure() {
     test_case "--json mode outputs valid JSON with required keys"
     local installed_out="" installed_rc=0 empty_out="" empty_rc=0
-    installed_out=$(OCTO_ROOT="$PROJECT_ROOT" PATH="$CHECK_VERSIONS_STUB_BIN:$PATH" \
+    installed_out=$(OCTO_ROOT="$PROJECT_ROOT" OCTO_CODEX_MIN_VERSION="1.0.0" PATH="$CHECK_VERSIONS_STUB_BIN:$PATH" \
         OCTOPUS_PREFLIGHT_DIAGNOSTIC_PROVIDERS="codex" bash "$CHECK_VERSIONS" --json 2>/dev/null) || installed_rc=$?
-    empty_out=$(OCTO_ROOT="$PROJECT_ROOT" \
+    empty_out=$(OCTO_ROOT="$PROJECT_ROOT" OCTO_CODEX_MIN_VERSION="1.0.0" \
         OCTOPUS_PREFLIGHT_DIAGNOSTIC_PROVIDERS="nonexistent-provider" bash "$CHECK_VERSIONS" --json 2>/dev/null) || empty_rc=$?
     if [[ $installed_rc -eq 0 && $empty_rc -eq 0 ]] && \
        printf '%s' "$installed_out" | python3 -I -S -c '
@@ -354,9 +359,9 @@ assert data.get("any_below_floor") is False and data.get("results") == [], data
 test_json_mode_no_stderr_errors() {
     test_case "--json mode produces no errors on stderr"
     local installed_err="" empty_err="" installed_rc=0 empty_rc=0
-    installed_err=$(OCTO_ROOT="$PROJECT_ROOT" PATH="$CHECK_VERSIONS_STUB_BIN:$PATH" \
+    installed_err=$(OCTO_ROOT="$PROJECT_ROOT" OCTO_CODEX_MIN_VERSION="1.0.0" PATH="$CHECK_VERSIONS_STUB_BIN:$PATH" \
         OCTOPUS_PREFLIGHT_DIAGNOSTIC_PROVIDERS="codex" bash "$CHECK_VERSIONS" --json 2>&1 >/dev/null) || installed_rc=$?
-    empty_err=$(OCTO_ROOT="$PROJECT_ROOT" \
+    empty_err=$(OCTO_ROOT="$PROJECT_ROOT" OCTO_CODEX_MIN_VERSION="1.0.0" \
         OCTOPUS_PREFLIGHT_DIAGNOSTIC_PROVIDERS="nonexistent-provider" bash "$CHECK_VERSIONS" --json 2>&1 >/dev/null) || empty_rc=$?
     if [[ $installed_rc -eq 0 && $empty_rc -eq 0 && -z "$installed_err" && -z "$empty_err" ]]; then
         test_pass
@@ -437,16 +442,21 @@ test_version_ok_09_not_octal() {
 
 test_floor_constants_defined() {
     test_case "All floor constants are non-empty"
-    # shellcheck source=/dev/null
-    source "$PROVIDER_VERSIONS"
-    local failed=0
-    for var in OCTO_CODEX_MIN_VERSION OCTO_AGY_MIN_VERSION OCTO_QWEN_MIN_VERSION                OCTO_GH_MIN_VERSION OCTO_OPENCODE_MIN_VERSION; do
-        if [[ -z "${!var:-}" ]]; then
-            echo "  Missing: $var"
-            failed=1
-        fi
-    done
-    if [[ $failed -eq 0 ]]; then
+    if (
+        unset OCTO_CODEX_MIN_VERSION OCTO_AGY_MIN_VERSION OCTO_QWEN_MIN_VERSION \
+            OCTO_GH_MIN_VERSION OCTO_OPENCODE_MIN_VERSION
+        # shellcheck source=/dev/null
+        source "$PROVIDER_VERSIONS"
+        failed=0
+        for var in OCTO_CODEX_MIN_VERSION OCTO_AGY_MIN_VERSION OCTO_QWEN_MIN_VERSION \
+            OCTO_GH_MIN_VERSION OCTO_OPENCODE_MIN_VERSION; do
+            if [[ -z "${!var:-}" ]]; then
+                echo "  Missing: $var"
+                failed=1
+            fi
+        done
+        exit "$failed"
+    ); then
         test_pass
     else
         test_fail "One or more floor constants are empty or undefined"
@@ -507,20 +517,22 @@ import os, sys
 exclude = {
     "codex", "agy", "antigravity", "gemini", "claude", "opencode",
     "copilot", "ollama", "qwen", "kimi", "perplexity", "vibe", "grok",
+    "agent",
 }
 dst = sys.argv[1]
 seen = set()
 for d in os.environ.get("PATH", "").split(":"):
     if not d or not os.path.isdir(d):
         continue
+    abs_d = os.path.abspath(d)
     try:
-        names = os.listdir(d)
+        names = os.listdir(abs_d)
     except OSError:
         continue
     for item in names:
         if item in exclude or item in seen:
             continue
-        full = os.path.join(d, item)
+        full = os.path.join(abs_d, item)
         if os.path.isfile(full) and os.access(full, os.X_OK):
             seen.add(item)
             try:
