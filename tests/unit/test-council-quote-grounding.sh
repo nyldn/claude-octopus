@@ -99,7 +99,10 @@ if [[ -z "$_B2_SHARD" ]]; then
                     } while (grew)
                     print out
                 }')"; then
-                break
+                if (( round < 5 )); then
+                    sleep 0.01
+                fi
+                continue
             fi
             found=()
             read -r -a found <<< "$new" || true
