@@ -72,10 +72,23 @@ esac
 # NOTE: --print is deliberately NOT in this array — it must come LAST with the
 # prompt as its value (see prompt-delivery note in the header).
 cmd=(agy)
-if [[ "${OCTOPUS_AGY_SANDBOX:-on}" != "off" ]]; then
-    cmd+=(--sandbox)
+if [[ "${OCTOPUS_AGY_RESEARCH_ONLY:-0}" == "1" ]]; then
+    # Antigravity CLI 1.1.12 fixed headless runs ignoring --mode.
+    # Earlier versions cannot enforce the plan mode this workflow requires.
+    source "$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" && pwd -P)/provider-versions.sh"
+    agy_version=$(agy --version 2>/dev/null | grep -m1 -oE '[0-9]+\.[0-9]+\.[0-9]+' || true)
+    if [[ -z "$agy_version" ]] || ! octo_version_ok "$agy_version" 1.1.12; then
+        printf '%s\n' 'agy-exec.sh: PRD research requires Antigravity CLI 1.1.12 or later' >&2
+        exit 2
+    fi
+    cmd+=(--sandbox --mode plan --disable-slash-commands)
+else
+    if [[ "${OCTOPUS_AGY_SANDBOX:-on}" != "off" ]]; then
+        cmd+=(--sandbox)
+    fi
+    cmd+=(--dangerously-skip-permissions)
 fi
-cmd+=(--dangerously-skip-permissions --print-timeout "$print_timeout")
+cmd+=(--print-timeout "$print_timeout")
 
 # Model-pin guard adopted from #555: query-free, treats agy/default as "no pin".
 # The --model flag is added when the command runs (agy_command), so a
@@ -91,7 +104,7 @@ esac
 
 # agy confines reads to its workspace; whitelist extra dirs (e.g. a /tmp staging
 # dir) the prompt references. Comma-separated.
-if [[ -n "${OCTOPUS_AGY_INCLUDE_DIRS:-}" ]]; then
+if [[ "${OCTOPUS_AGY_RESEARCH_ONLY:-0}" != "1" && -n "${OCTOPUS_AGY_INCLUDE_DIRS:-}" ]]; then
     IFS=',' read -r -a _agy_dirs <<< "$OCTOPUS_AGY_INCLUDE_DIRS"
     for _d in "${_agy_dirs[@]}"; do
         [[ -n "$_d" ]] && cmd+=(--add-dir "$_d")
@@ -219,6 +232,10 @@ fi
 # inline branch would build (directive + prompt), not the prompt alone, so the
 # prepended directive can never push a near-ceiling prompt past the limit.
 if (( $(byte_length "${AGY_INLINE_DIRECTIVE}${prompt_content}") > 100000 )); then
+    if [[ "${OCTOPUS_AGY_RESEARCH_ONLY:-0}" == "1" ]]; then
+        echo "agy-exec.sh: research prompt exceeds the inline limit" >&2
+        exit 2
+    fi
     cmd+=(--add-dir "$(dirname "$prompt_file")")
     cmd+=(--print "${AGY_INLINE_DIRECTIVE_FILE}Read the file '${prompt_file}' and follow the instructions in it as your task prompt. Do not summarize the file; execute it.")
 else

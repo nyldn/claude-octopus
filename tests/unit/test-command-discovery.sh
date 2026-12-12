@@ -126,7 +126,13 @@ cases = [({'CLAUDE_PLUGIN_ROOT': '/claude root', 'CODEX_PLUGIN_ROOT': '/codex ro
          ({'OCTO_ROOT': ''}, '/fixture home/.claude-octopus/plugin'),
          ({}, '/fixture home/.claude-octopus/plugin')]
 for relative in ('commands/prd.md', '.cursor-plugin/commands/octo-prd.md'):
-    assignments = re.findall(r'^OCTO_ROOT=.+$', (root / relative).read_text(), re.M)
+    text = (root / relative).read_text()
+    blocks = re.findall(r'^```bash\n(.*?)^```$', text, re.M | re.S)
+    assignments = []
+    for block in blocks:
+        assignment = re.search(r'^[ \t]*(OCTO_ROOT=.+)$', block, re.M)
+        if assignment:
+            assignments.append(assignment.group(1))
     assert len(assignments) == 2, (relative, assignments)
     for assignment in assignments:
         for pins, expected in cases:
