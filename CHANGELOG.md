@@ -7,10 +7,12 @@
 ### Fixed
 
 - Factory requires one verdict per evaluated scenario when a holdout contains
-  multiple scenarios. A repeated or unrelated scenario ID stops scoring.
+  multiple scenarios. Repeated verdicts or verdicts for unrelated scenarios
+  stop scoring.
   ([#1609](https://github.com/nyldn/claude-octopus/pull/1609))
-- Factory publishes its report only after verifying that the saved satisfaction
-  scorecard is complete and matches the run's scores and verdict.
+- Factory requires a complete satisfaction scorecard with component scores
+  in range. The saved composite score, verdict, and holdout score must match
+  the values calculated for the run.
   ([#1588](https://github.com/nyldn/claude-octopus/pull/1588))
 - Factory stops before evaluating a holdout if it changed after the original
   split. This check applies after implementation and after remediation.

@@ -161,9 +161,9 @@ scorecard. Factory checks maturity against the saved specification, verifies
 the saved scenario list before splitting it, and stops if satisfaction
 scoring receives a truncated response. Factory averages validated scenario
 verdicts when the evaluator provides them. A single-scenario holdout can still
-return only a score. Factory checks that the original blind holdout survives
-implementation and retries, matches verdicts to the scenarios it evaluated,
-and verifies the satisfaction scorecard before publishing its report.
+return only a score. Factory checks the original blind holdout before each
+evaluation, matches verdicts to the scenarios it evaluated, and validates
+the satisfaction scorecard before publishing its report.
 When you ask to proceed to the next task, Task Management refreshes
 the queue, checks dependencies, and starts work only after confirming the
 task's status. Define checks its validated report before recording completion.
