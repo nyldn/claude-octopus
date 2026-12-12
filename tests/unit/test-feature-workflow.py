@@ -65,6 +65,7 @@ class Workflow(unittest.TestCase):
         for key in tuple(self.env):
             if key.startswith(('FEATURE_', 'GIT_', 'OCTOPUS_FEATURE', 'OCTOPUS_WORKFLOW_STATE')):
                 self.env.pop(key, None)
+        self.env['GIT_CONFIG_NOSYSTEM'] = '1'
         self.spec = self.base / 'draft.md'
         self.spec.write_text('''# Example
 ## Purpose
