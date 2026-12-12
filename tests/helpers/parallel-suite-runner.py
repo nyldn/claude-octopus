@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import ctypes
+import errno
 import fcntl
 import json
 import math
@@ -167,34 +168,44 @@ def process_env(pid: int):
     if LINUX:
         try:
             with open(f"/proc/{pid}/environ", "rb") as handle:
-                return handle.read().split(b"\0")
-        except OSError:
-            return []
+                return handle.read().split(b"\0"), True
+        except OSError as error:
+            if error.errno in (errno.ENOENT, errno.ESRCH, errno.EACCES, errno.EPERM):
+                return [], True
+            return [], False
     if not DARWIN:
-        return []
+        return [], True
     try:
         libc = ctypes.CDLL(None, use_errno=True)
         size = ctypes.c_size_t(ctypes.sizeof(ctypes.c_int))
         argmax = ctypes.c_int(0)
         mib = (ctypes.c_int * 3)(1, 8, 0)  # CTL_KERN, KERN_ARGMAX
         if libc.sysctl(mib, 2, ctypes.byref(argmax), ctypes.byref(size), None, 0) != 0:
-            return []
+            return [], False
+        if argmax.value <= 0:
+            return [], False
         buf = ctypes.create_string_buffer(argmax.value)
         size = ctypes.c_size_t(argmax.value)
         mib = (ctypes.c_int * 3)(1, 49, pid)  # CTL_KERN, KERN_PROCARGS2
         if libc.sysctl(mib, 3, buf, ctypes.byref(size), None, 0) != 0:
-            return []
-        return procargs2_env(buf.raw[: size.value])
+            err_no = ctypes.get_errno()
+            if err_no == errno.ESRCH:
+                return [], True
+            return [], False
+        return procargs2_env(buf.raw[: size.value]), True
     except (OSError, AttributeError, ValueError):
-        return []
+        return [], False
 
 
 def env_tokens(pid: int):
     prefix = TOKEN_VAR.encode() + b"="
-    for item in process_env(pid):
+    items, ok = process_env(pid)
+    if not ok:
+        return (), False
+    for item in items:
         if item.startswith(prefix):
-            return item[len(prefix):].decode("latin1").split()
-    return ()
+            return item[len(prefix):].decode("latin1").split(), True
+    return (), True
 
 
 def holds_marker(pid: int, marker: str) -> bool:
@@ -213,9 +224,10 @@ def holds_marker(pid: int, marker: str) -> bool:
 
 
 def owned(suite, table, sweep=False):
-    """Live PIDs owned by suite (or, with sweep, by any finished suite)."""
+    """Live PIDs owned by suite and whether discovery verified cleanly."""
     me = os.getpid()
     found = set()
+    scan_ok = True
     for pid, known_ident in list(suite.known.items()):
         row = table.get(pid)
         if row is not None and row[5] == known_ident and row[3] != "Z":
@@ -227,12 +239,23 @@ def owned(suite, table, sweep=False):
         if leader > 0 and (sid == leader or pgid == leader):
             found.add(pid)
         elif LINUX and ppid == me and pid not in RUNNING_LEADERS:
-            if sweep or suite.token in env_tokens(pid) or holds_marker(pid, suite.marker):
+            if sweep:
                 found.add(pid)
+            else:
+                tokens, tok_ok = env_tokens(pid)
+                if not tok_ok:
+                    scan_ok = False
+                if suite.token in tokens or holds_marker(pid, suite.marker):
+                    found.add(pid)
         elif DARWIN and ppid == 1 and uid == MY_UID and suite.token:
+            if (pid, _ident) in BASELINE_ORPHANS:
+                continue
             # shortcut: a Darwin orphan that dropped the token (env -i) before
             # any scan saw it escapes; add a libproc fd-marker probe if it bites.
-            if suite.token in env_tokens(pid):
+            tokens, tok_ok = env_tokens(pid)
+            if not tok_ok:
+                scan_ok = False
+            elif suite.token in tokens:
                 found.add(pid)
     changed = True
     while changed:
@@ -243,7 +266,7 @@ def owned(suite, table, sweep=False):
                 changed = True
     for pid in found:
         suite.known.setdefault(pid, table[pid][5])
-    return found
+    return found, scan_ok
 
 
 def signal_all(pids, signum) -> None:
@@ -276,27 +299,32 @@ def teardown(suites, grace: float, stop=None) -> bool:
     """TERM every owned process of all suites, share one grace, then KILL.
 
     Returns True only when a successful scan shows nothing left and every
-    leader has been reaped. Never blocks in waitpid.
+    leader has been reaped. Never blocks in waitpid and never signals a PID
+    whose identity cannot be verified against the current process table.
     """
     def live(table, ok):
         pids = set()
+        all_ok = ok
         for suite in suites:
-            pids |= owned(suite, table, sweep=suite.sweep)
-            if not ok:  # unverifiable scan: assume everything known still lives
-                pids |= set(suite.known)
-        return pids
+            suite_pids, owned_ok = owned(suite, table, sweep=suite.sweep)
+            pids |= suite_pids
+            if not owned_ok:
+                all_ok = False
+            # An unreaped direct child cannot have its PID reused before waitpid.
+            if suite.pid > 0 and suite.rc is None:
+                pids.add(suite.pid)
+                row = table.get(suite.pid)
+                if row is not None:
+                    suite.known.setdefault(suite.pid, row[5])
+        return pids, all_ok
 
     def leaders_done():
         return all(s.rc is not None for s in suites if s.pid > 0)
 
     reap_children()
     table, ok = proc_table()
-    pids = live(table, ok)
-    for suite in suites:
-        if suite.pid > 0 and suite.rc is None:
-            pids.add(suite.pid)
-            suite.known.setdefault(suite.pid, table.get(suite.pid, (0,) * 6)[5])
-    if not pids and ok and leaders_done():
+    pids, all_ok = live(table, ok)
+    if not pids and all_ok and leaders_done():
         return True
     signal_all(pids, signal.SIGTERM)
     deadline = time.monotonic() + grace
@@ -304,23 +332,23 @@ def teardown(suites, grace: float, stop=None) -> bool:
         time.sleep(0.02)
         reap_children()
         table, ok = proc_table()
-        pids = live(table, ok)
-        if not pids and ok and leaders_done():
+        pids, all_ok = live(table, ok)
+        if not pids and all_ok and leaders_done():
             return True
         signal_all(pids, signal.SIGTERM)  # newly discovered members too
     deadline = time.monotonic() + KILL_WINDOW
     while True:
         reap_children()
         table, ok = proc_table()
-        pids = live(table, ok)
-        if not pids and ok and leaders_done():
+        pids, all_ok = live(table, ok)
+        if not pids and all_ok and leaders_done():
             return True
         if time.monotonic() >= deadline:
             break
         signal_all(pids, signal.SIGSTOP)
         signal_all(pids, signal.SIGKILL)
-        for suite in suites:  # a failed scan still reaches the session group
-            if not ok and suite.pid > 0:
+        for suite in suites:  # unreaped session leader still owns its pgid
+            if not ok and suite.pid > 0 and suite.rc is None:
                 try:
                     os.killpg(suite.pid, signal.SIGKILL)
                 except OSError:
@@ -343,6 +371,20 @@ def read_fd(fd: int) -> bytes:
             return b"".join(chunks)
         chunks.append(chunk)
         offset += len(chunk)
+
+
+def stream_fd(fd: int) -> bool:
+    """Stream fd to stdout in fixed-size chunks without buffering whole logs."""
+    offset = 0
+    try:
+        while True:
+            chunk = os.pread(fd, 65536, offset)
+            if not chunk:
+                return True
+            out(chunk)
+            offset += len(chunk)
+    except OSError:
+        return False
 
 
 def finalize_case_fd(fd: int) -> bool:
@@ -443,6 +485,22 @@ def open_dir(name: str, dir_fd, label: str, create: bool) -> int:
     return fd
 
 
+def _repair_dir_mode(name: str, dfd: int) -> None:
+    """Restore owner rwx on a sealed directory without following symlinks."""
+    if LINUX and hasattr(os, "O_PATH"):
+        pfd = os.open(
+            name,
+            os.O_PATH | os.O_DIRECTORY | NOFOLLOW | getattr(os, "O_CLOEXEC", 0),
+            dir_fd=dfd,
+        )
+        try:
+            os.chmod(f"/proc/self/fd/{pfd}", 0o700)
+        finally:
+            os.close(pfd)
+        return
+    os.chmod(name, 0o700, dir_fd=dfd, follow_symlinks=False)
+
+
 def remove_entries(dfd: int) -> None:
     """Delete everything under an open directory, repairing modes bottom-up."""
     try:
@@ -462,12 +520,7 @@ def remove_entries(dfd: int) -> None:
         try:
             child = os.open(name, DIR_FLAGS, dir_fd=dfd)
         except PermissionError:
-            # 0100/0000 directories cannot be opened for reading until repaired;
-            # the lstat above proved it is a directory, not a symlink.
-            try:
-                os.chmod(name, 0o700, dir_fd=dfd, follow_symlinks=False)
-            except (NotImplementedError, OSError):
-                os.chmod(name, 0o700, dir_fd=dfd)
+            _repair_dir_mode(name, dfd)
             child = os.open(name, DIR_FLAGS, dir_fd=dfd)
         try:
             remove_entries(child)
@@ -492,7 +545,7 @@ def remove_tree(path: str) -> bool:
             try:
                 child = os.open(name, DIR_FLAGS, dir_fd=pfd)
             except PermissionError:
-                os.chmod(name, 0o700, dir_fd=pfd)
+                _repair_dir_mode(name, pfd)
                 child = os.open(name, DIR_FLAGS, dir_fd=pfd)
             try:
                 remove_entries(child)
@@ -543,6 +596,7 @@ class Suite:
 
 
 RUNNING_LEADERS = {}
+BASELINE_ORPHANS = set()
 
 
 class Scheduler:
@@ -679,6 +733,12 @@ class Scheduler:
                 f"or could not be verified{NC}")
             if status == "pass":
                 status, rc = "fail", 1
+        if suite.root and not remove_tree(suite.root):
+            clean = False
+            self.cleanup_failed = True
+            err(f"{RED}Cleanup failed: could not remove {suite.root}{NC}")
+            if status == "pass":
+                status, rc = "fail", 1
         if suite.launch_error:
             err(f"{RED}{suite.launch_error}{NC}")
         self.total += 1
@@ -689,13 +749,13 @@ class Scheduler:
             self.cancelled += 1
         else:
             self.failed += 1
-        log = self.read_log(suite)
+        log_path = self.verified_log_path(suite)
         if self.report:
             record = {
                 "suite_id": suite.suite_id,
                 "category": suite.suite_id.split("/", 1)[0] if "/" in suite.suite_id else "root",
                 "status": status, "exit_code": rc, "duration_ms": duration_ms,
-                "log_path": os.path.join(self.log_dir, suite.log_name) if log is not None else None,
+                "log_path": log_path,
                 "last_started_case": self.last_case(suite) if status != "pass" else None,
                 "cases_jsonl": self.cases(suite), "timed_out": suite.timed_out,
                 "cleanup_failed": not clean,
@@ -704,27 +764,27 @@ class Scheduler:
             if not append_record(self.report_fd, record):
                 self.report_failed = True
                 err(f"{RED}Warning: failed to append suite record to --report-jsonl: {self.report}{NC}")
-        self.replay(suite, status, log)
+        self.replay(suite, status)
         close_fd(suite.log_fd)
         close_fd(suite.case_fd)
         suite.log_fd = suite.case_fd = -1
-        if suite.root and not remove_tree(suite.root):
-            self.cleanup_failed = True
-            err(f"{RED}Cleanup failed: could not remove {suite.root}{NC}")
         if not self.report and suite.log_name:
             try:
                 os.unlink(suite.log_name, dir_fd=self.logs_fd)
             except OSError:
                 pass
 
-    def read_log(self, suite: Suite):
-        if suite.log_fd < 0:
+    def verified_log_path(self, suite: Suite):
+        if suite.log_fd < 0 or not suite.log_name or self.logs_fd < 0:
             return None
         try:
-            return read_fd(suite.log_fd)
-        except OSError as error:
-            err(f"{RED}Warning: could not read log of {suite.suite_id}: {error}{NC}")
-            return None
+            st = os.fstat(suite.log_fd)
+            now = os.stat(suite.log_name, dir_fd=self.logs_fd, follow_symlinks=False)
+            if st.st_nlink and (st.st_dev, st.st_ino) == (now.st_dev, now.st_ino):
+                return os.path.join(self.log_dir, suite.log_name)
+        except OSError:
+            pass
+        return None
 
     def cases(self, suite: Suite):
         if suite.case_fd < 0:
@@ -769,10 +829,10 @@ class Scheduler:
             except OSError:
                 pass
 
-    def replay(self, suite: Suite, status: str, log) -> None:
+    def replay(self, suite: Suite, status: str) -> None:
         out(f"\n{BLUE}{RULE}{NC}\n{CYAN}Running: {suite.suite_id}{NC}\n{BLUE}{RULE}{NC}\n\n")
-        if log:
-            out(log)
+        if suite.log_fd >= 0 and not stream_fd(suite.log_fd):
+            err(f"{RED}Warning: could not read log of {suite.suite_id}{NC}")
         colour, label = {
             "pass": (GREEN, "PASS"), "timeout": (RED, "TIMEOUT"),
             "interrupted": (YELLOW, "INTERRUPTED"),
@@ -796,6 +856,13 @@ class Scheduler:
                 ctypes.CDLL(None, use_errno=True).prctl(36, 1, 0, 0, 0)  # PR_SET_CHILD_SUBREAPER
             except (OSError, AttributeError):
                 pass
+        elif DARWIN:
+            init_table, init_ok = proc_table()
+            if init_ok:
+                BASELINE_ORPHANS.update(
+                    (pid, row[5]) for pid, row in init_table.items()
+                    if row[0] == 1 and row[4] == MY_UID
+                )
         pending = list(suites)
         fail_fast_hit = False
         interrupted = lambda: bool(self.signum)  # noqa: E731
