@@ -6,9 +6,9 @@
 
 ### Fixed
 
-- Factory requires one verdict per evaluated scenario when a holdout contains
-  multiple scenarios. Repeated verdicts or verdicts for unrelated scenarios
-  stop scoring.
+- For holdouts with multiple scenarios, Factory requires one verdict per
+  evaluated scenario ID. It assigns verdicts to the latest `### Scenario N`
+  heading and rejects duplicates or unexpected IDs detected by that rule.
   ([#1609](https://github.com/nyldn/claude-octopus/pull/1609))
 - Factory requires a complete satisfaction scorecard with component scores
   in range. The saved composite score, verdict, and holdout score must match
