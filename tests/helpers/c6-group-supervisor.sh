@@ -122,8 +122,9 @@ def scan_procs():
         try:
             names = os.listdir("/proc")
         except OSError:
-            return procs, False
+            return procs, False, None
         scan_ok = True
+        unreadable = set()
         for name in names:
             if not name.isdecimal():
                 continue
@@ -131,9 +132,10 @@ def scan_procs():
             info, entry_ok = linux_proc_info(pid)
             if not entry_ok:
                 scan_ok = False
+                unreadable.add(pid)
             elif info is not None:
                 procs[pid] = info
-        return procs, scan_ok and bool(procs)
+        return procs, scan_ok and bool(procs), unreadable
     try:
         # Separate -o flags: BSD ps treats text after the first '=' as a header.
         out = subprocess.check_output(
@@ -142,7 +144,7 @@ def scan_procs():
             stderr=subprocess.DEVNULL,
         )
     except (OSError, subprocess.SubprocessError):
-        return procs, False
+        return procs, False, None
     for line in out.splitlines():
         parts = line.split(None, 4)
         if len(parts) < 5 or not (parts[0].isdecimal() and parts[1].isdecimal() and parts[2].isdecimal()):
@@ -150,7 +152,7 @@ def scan_procs():
         if parts[3].startswith("Z"):
             continue
         procs[int(parts[0])] = (int(parts[1]), int(parts[2]), parts[4].strip())
-    return procs, bool(procs)
+    return procs, bool(procs), set()
 
 
 def identity_matches(pid, expected_start):
@@ -252,7 +254,7 @@ root_reused = False
 
 def scan_owned(retained):
     global root_reused
-    procs, scan_ok = scan_procs()
+    procs, scan_ok, unreadable = scan_procs()
     owned = {}
     check_root = root if root not in skip else leader_pid
     if check_root not in skip and leader_start is not None and check_root in procs:
@@ -261,6 +263,33 @@ def scan_owned(retained):
             root_reused = True
         else:
             owned[check_root] = (r_pgid, r_start)
+    if (
+        not root_reused
+        and leader_start is not None
+        and target_pgid > 1
+        and target_pgid in procs
+        and procs[target_pgid][2] != leader_start
+    ):
+        root_reused = True
+
+    # Distinguish a leader confirmed gone from one whose stat could not be read.
+    # Defer ownership inferred solely from numeric leader PID/PGID when the leader
+    # is neither verified alive with our exact leader_start nor confirmed absent.
+    root_verified_alive = check_root in owned
+    root_confirmed_gone = (
+        not root_verified_alive
+        and not root_reused
+        and check_root not in procs
+        and unreadable is not None
+        and check_root not in unreadable
+        and target_pgid not in unreadable
+        and scan_ok
+    )
+    leader_trustworthy = (
+        not root_reused
+        and leader_start is not None
+        and (root_verified_alive or root_confirmed_gone)
+    )
 
     for pid, (ppid, pgid, start_tok) in procs.items():
         if pid in skip:
@@ -274,18 +303,12 @@ def scan_owned(retained):
                 del retained[pid]
         if (
             not matched
-            and not root_reused
-            and leader_start is not None
+            and leader_trustworthy
             and target_pgid > 1
             and target_pgid != my_pgid
             and pgid == target_pgid
         ):
-            # Guard against a recycled leader starting a new process group with the old PGID,
-            # or an older pre-existing process whose start time predates our leader.
-            leader_info = procs.get(target_pgid)
-            if leader_info is not None and leader_info[2] != leader_start:
-                root_reused = True
-            elif (
+            if (
                 sys.platform.startswith("linux")
                 and leader_start.isdecimal()
                 and start_tok.isdecimal()
@@ -296,8 +319,7 @@ def scan_owned(retained):
                 matched = True
         if (
             not matched
-            and not root_reused
-            and leader_start is not None
+            and leader_trustworthy
             and check_root > 1
             and (check_root in owned or check_root not in procs)
         ):
