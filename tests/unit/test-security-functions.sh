@@ -1,4 +1,33 @@
-#!/bin/bash
+#!/usr/bin/env bash
+
+# Run each contract in its own shell state and temporary directory. A group can
+# retain its own framework summary, traps, mocks, and errexit behavior.
+suite_tmp=$(mktemp -d "${TMPDIR:-/tmp}/octo-test.XXXXXX") || exit 1
+trap 'rm -rf -- "$suite_tmp"' EXIT
+export PYTHONDONTWRITEBYTECODE=1 OCTOPUS_SKIP_PROVIDER_PROBES=true
+unset CLAUDE_CODE_SESSION_ID CLAUDE_SESSION_ID CLAUDE_CONFIG_DIR CODEX_SESSION_ID CODEX_THREAD_ID
+unset OPENAI_API_KEY ANTHROPIC_API_KEY GEMINI_API_KEY GOOGLE_API_KEY
+
+prepare_group() {
+    local group_root="$suite_tmp/$1"
+    export HOME="$group_root/home" TMPDIR="$group_root/tmp"
+    export TEST_TMP_DIR="$group_root/test" WORKSPACE_DIR="$HOME/.claude-octopus"
+    export CLAUDE_OCTOPUS_WORKSPACE="$WORKSPACE_DIR"
+    export CLAUDE_PLUGIN_DATA="$group_root/plugin-data" CODEX_HOME="$group_root/codex"
+    mkdir -p "$HOME" "$TMPDIR"
+}
+
+group_failures=0
+record_group() {
+    if (( $2 != 0 )); then
+        printf 'Test group %s failed (status %d)\n' "$1" "$2" >&2
+        group_failures=$((group_failures + 1))
+    fi
+}
+
+# Security functions
+(
+prepare_group 1 || exit 1
 # Test Suite: Security Functions (v7.9.0)
 # Tests URL validation, content wrapping, and security framing functions
 
@@ -7,13 +36,6 @@
 
 
 # Counters
-TOTAL_TESTS=0
-PASSED_TESTS=0
-FAILED_TESTS=0
-
-# Test result tracking
-declare -a FAILURES
-
 # Script directory
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
@@ -213,7 +235,8 @@ test_security_skill_exists() {
 test_security_skill_frontmatter() {
     info "\n=== Testing: skill-security-framing.md has valid frontmatter ==="
     
-    local skill_file="$(resolve_claude_skill_path "skill-security-framing")"
+    local skill_file
+    skill_file="$(resolve_claude_skill_path "skill-security-framing")"
     
     if [[ ! -f "$skill_file" ]]; then
         fail "skill-security-framing.md not found - skipping frontmatter test"
@@ -248,7 +271,8 @@ test_security_skill_frontmatter() {
 test_security_skill_url_docs() {
     info "\n=== Testing: Security skill documents URL validation ==="
     
-    local skill_file="$(resolve_claude_skill_path "skill-security-framing")"
+    local skill_file
+    skill_file="$(resolve_claude_skill_path "skill-security-framing")"
     
     if [[ ! -f "$skill_file" ]]; then
         fail "skill-security-framing.md not found"
@@ -268,7 +292,8 @@ test_security_skill_url_docs() {
 test_security_skill_wrapping_docs() {
     info "\n=== Testing: Security skill documents content wrapping ==="
     
-    local skill_file="$(resolve_claude_skill_path "skill-security-framing")"
+    local skill_file
+    skill_file="$(resolve_claude_skill_path "skill-security-framing")"
     
     if [[ ! -f "$skill_file" ]]; then
         fail "skill-security-framing.md not found"
@@ -290,7 +315,7 @@ echo "  Security Functions Test Suite (v7.9.0)"
 echo "================================================================"
 echo
 
-cd "$PROJECT_ROOT"
+cd "$PROJECT_ROOT" || exit 1
 
 # Function existence tests
 test_validate_url_function_exists
@@ -340,3 +365,275 @@ echo "  Test Results Summary"
 echo "================================================================"
 echo
 test_summary
+)
+group_status=$?
+record_group security-functions "$group_status"
+
+# Confined read
+(
+prepare_group 2 || exit 1
+# Descriptor reads must reject replacement links and bound long single lines.
+set -euo pipefail
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+# shellcheck source=/dev/null
+source "$SCRIPT_DIR/../helpers/test-framework.sh"
+test_suite "Confined preview reader"
+test_case "descriptor confinement, replacement races, and bounded reads"
+if PYTHONDONTWRITEBYTECODE=1 python3 - "$SCRIPT_DIR/../../scripts/helpers/confined-read.py" "$TEST_TMP_DIR" <<'PY'
+import importlib.util
+import os
+from pathlib import Path
+import sys
+from unittest.mock import patch
+
+spec = importlib.util.spec_from_file_location("confined_read", sys.argv[1])
+reader = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(reader)
+root = Path(sys.argv[2]).resolve() / "corpus"
+root.mkdir()
+secret = root.parent / "secret"
+secret.write_text("EXTERNAL_SECRET")
+target = root / "report.md"
+target.write_text("safe preview\n")
+assert reader.read_preview(str(root), str(target), 100, 80) == "safe preview\n"
+
+# Linux path descriptors need search permission, not directory-list permission.
+if hasattr(os, 'O_PATH') and os.geteuid() != 0:
+    ancestor = root.parent / 'search-only'
+    searchable_root = ancestor / 'readable'
+    searchable_root.mkdir(parents=True)
+    readable = searchable_root / 'report.md'
+    readable.write_text('reachable without listing ancestors')
+    ancestor.chmod(0o100)
+    try:
+        assert readable.read_text() == 'reachable without listing ancestors'
+        assert reader.read_preview(str(searchable_root), str(readable), 100, 80) == readable.read_text()
+    finally:
+        ancestor.chmod(0o700)
+
+def rejects(path):
+    try:
+        reader.read_preview(str(root), str(path), 100, 80)
+    except (OSError, ValueError):
+        return
+    raise AssertionError("unsafe path accepted")
+
+rejects(secret)
+target.unlink()
+target.symlink_to(secret)
+rejects(target)
+target.unlink()
+target.write_text("safe preview")
+real_open = os.open
+
+def replace_before_open(path, flags, **kwargs):
+    if path == "report.md":
+        target.unlink()
+        target.symlink_to(secret)
+    return real_open(path, flags, **kwargs)
+
+# The swap occurs after the directory was opened, exactly before the leaf open.
+with patch.object(reader.os, "open", replace_before_open):
+    rejects(target)
+target.unlink()
+target.write_text("safe preview")
+directory = root / "nested"
+directory.mkdir()
+(directory / "report.md").write_text("safe nested")
+outside = root.parent / "external"
+outside.mkdir()
+(outside / "report.md").write_text("EXTERNAL_SECRET")
+
+def replace_directory(path, flags, **kwargs):
+    if path == "nested":
+        directory.rename(root / "original")
+        directory.symlink_to(outside)
+    return real_open(path, flags, **kwargs)
+
+with patch.object(reader.os, "open", replace_directory):
+    rejects(directory / "report.md")
+
+target.write_text("x" * 2000000)
+assert len(reader.read_preview(str(root), str(target), 16384, 80)) == 16384
+target.write_text("a\n" * 100)
+assert reader.read_preview(str(root), str(target), 1000, 80).count("\n") == 79
+target.unlink()
+os.mkfifo(target)
+rejects(target)
+PY
+then test_pass
+else test_fail "confined read regression failed"
+fi
+test_summary
+)
+group_status=$?
+record_group confined-read "$group_status"
+
+# Persona confined content
+(
+prepare_group 3 || exit 1
+# Persona prompt reads must keep the approved root through replacement races.
+set -euo pipefail
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+# shellcheck source=/dev/null
+source "$SCRIPT_DIR/../helpers/test-framework.sh"
+# shellcheck source=/dev/null
+source "$SCRIPT_DIR/../../scripts/lib/personas.sh"
+test_suite "Persona confined content"
+fixture=$(cd -P "$TEST_TMP_DIR" && pwd)
+export WORKSPACE_DIR="$fixture/workspace"
+pack_dir="$fixture/pack"
+outside="$fixture/external"
+mkdir -p "$pack_dir" "$outside" "$WORKSPACE_DIR/.octo"
+printf 'name: pack\npersonas:\n  - file: persona.md\n    replaces: debugger\n' > "$pack_dir/pack.yaml"
+cp "$pack_dir/pack.yaml" "$outside/pack.yaml"
+printf 'safe persona\n' > "$pack_dir/persona.md"
+printf 'external-secret-marker\n' > "$outside/persona.md"
+printf '{"pack":{"dir":"%s","persona_count":1}}\n' "$pack_dir" > "$WORKSPACE_DIR/.octo/active-packs.json"
+export OCTOPUS_PERSONA_PACKS="$pack_dir"
+test_case "approved regular persona contents reach the prompt reader"
+if [[ "$(get_persona_override_content debugger)" == 'safe persona' ]]; then test_pass
+else test_fail "regular persona content missing"
+fi
+
+test_case "persona replacement after resolution cannot disclose a secret"
+eval "$(declare -f resolve_persona_file | sed '1s/resolve_persona_file/original_resolve_persona_file/')"
+resolve_persona_file() {
+    local path
+    path=$(original_resolve_persona_file "$@") || return 1
+    rm "$pack_dir/persona.md"
+    ln -s "$outside/persona.md" "$pack_dir/persona.md"
+    printf '%s\n' "$path"
+}
+content=$(get_persona_override_content debugger)
+if [[ "$content" != *'external-secret-marker'* ]]; then test_pass
+else test_fail "persona reader reopened the replaced pathname"
+fi
+eval "$(declare -f original_resolve_persona_file | sed '1s/original_resolve_persona_file/resolve_persona_file/')"
+rm "$pack_dir/persona.md"
+printf 'safe persona\n' > "$pack_dir/persona.md"
+
+test_case "pack replacement after approval cannot change the trusted root"
+eval "$(declare -f persona_pack_approved_root | sed '1s/persona_pack_approved_root/original_persona_pack_approved_root/')"
+persona_pack_approved_root() {
+    original_persona_pack_approved_root "$@" || return 1
+    mv "$pack_dir" "$fixture/original-pack"
+    ln -s "$outside" "$pack_dir"
+}
+content=$(get_persona_override_content debugger)
+if [[ "$content" != *'external-secret-marker'* ]]; then test_pass
+else test_fail "pack replacement changed the approved root"
+fi
+test_summary
+)
+group_status=$?
+record_group persona-confined-content "$group_status"
+
+# Sentinel
+(
+prepare_group 4 || exit 1
+# Tests sentinel work monitor (v8.18.0)
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+
+source "$SCRIPT_DIR/../helpers/test-framework.sh"
+
+test_suite "Sentinel Work Monitor"
+
+test_sentinel_disabled_by_default() {
+    test_case "Sentinel is disabled by default"
+
+    local output
+    output=$("$PROJECT_ROOT/scripts/orchestrate.sh" sentinel 2>&1) || true
+
+    if echo "$output" | grep -qi "disabled\|OCTOPUS_SENTINEL_ENABLED"; then
+        test_pass
+    else
+        test_fail "Expected disabled message, got: ${output:0:200}"
+    fi
+}
+
+test_sentinel_requires_gh() {
+    test_case "Sentinel reports when gh CLI is missing"
+
+    local output
+    cat > "$TEST_TMP_DIR/no-gh.sh" <<'BASH_FIXTURE'
+command() {
+    if [[ "$#" == 2 && "$1" == -v && "$2" == gh ]]; then
+        return 1
+    fi
+    builtin command "$@"
+}
+BASH_FIXTURE
+    output=$(OCTOPUS_SENTINEL_ENABLED=true BASH_ENV="$TEST_TMP_DIR/no-gh.sh" \
+        "$PROJECT_ROOT/scripts/orchestrate.sh" sentinel 2>&1) || true
+
+    # Keep the existing output contract when the CLI is unavailable.
+    if echo "$output" | grep -qi "gh\|GitHub CLI\|sentinel\|triage\|Scanning"; then
+        test_pass
+    else
+        test_fail "Expected sentinel output, got: ${output:0:200}"
+    fi
+}
+
+test_sentinel_help() {
+    test_case "Sentinel --help shows usage"
+
+    local output
+    output=$("$PROJECT_ROOT/scripts/orchestrate.sh" sentinel --help 2>&1) || true
+
+    if echo "$output" | grep -qi "sentinel\|usage\|OCTOPUS_SENTINEL_ENABLED"; then
+        test_pass
+    else
+        test_fail "Expected help output, got: ${output:0:200}"
+    fi
+}
+
+test_sentinel_command_registered() {
+    test_case "Sentinel command is registered in plugin.json"
+
+    if grep -q "sentinel.md" "$PROJECT_ROOT/.claude-plugin/plugin.json"; then
+        test_pass
+    else
+        test_fail "sentinel.md not found in plugin.json commands"
+    fi
+}
+
+test_sentinel_command_file_exists() {
+    test_case "Sentinel command file exists"
+
+    if [[ -f "$PROJECT_ROOT/commands/sentinel.md" ]]; then
+        test_pass
+    else
+        test_fail "sentinel.md command file not found"
+    fi
+}
+
+test_sentinel_dry_run_no_crash() {
+    test_case "Dry-run probe still works with sentinel code present"
+
+    local output exit_code
+    output=$("$PROJECT_ROOT/scripts/orchestrate.sh" -n probe "test" 2>&1) && exit_code=$? || exit_code=$?
+
+    if [[ $exit_code -eq 0 ]]; then
+        test_pass
+    else
+        test_fail "Dry-run probe failed with exit code $exit_code: ${output:0:200}"
+    fi
+}
+
+# Run all tests
+test_sentinel_disabled_by_default
+test_sentinel_requires_gh
+test_sentinel_help
+test_sentinel_command_registered
+test_sentinel_command_file_exists
+test_sentinel_dry_run_no_crash
+
+test_summary
+)
+group_status=$?
+record_group sentinel "$group_status"
+
+(( group_failures == 0 ))

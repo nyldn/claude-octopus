@@ -1,4 +1,33 @@
 #!/usr/bin/env bash
+
+# Run each contract in its own shell state and temporary directory. A group can
+# retain its own framework summary, traps, mocks, and errexit behavior.
+suite_tmp=$(mktemp -d "${TMPDIR:-/tmp}/octo-test.XXXXXX") || exit 1
+trap 'rm -rf -- "$suite_tmp"' EXIT
+export PYTHONDONTWRITEBYTECODE=1 OCTOPUS_SKIP_PROVIDER_PROBES=true
+unset CLAUDE_CODE_SESSION_ID CLAUDE_SESSION_ID CLAUDE_CONFIG_DIR CODEX_SESSION_ID CODEX_THREAD_ID
+unset OPENAI_API_KEY ANTHROPIC_API_KEY GEMINI_API_KEY GOOGLE_API_KEY
+
+prepare_group() {
+    local group_root="$suite_tmp/$1"
+    export HOME="$group_root/home" TMPDIR="$group_root/tmp"
+    export TEST_TMP_DIR="$group_root/test" WORKSPACE_DIR="$HOME/.claude-octopus"
+    export CLAUDE_OCTOPUS_WORKSPACE="$WORKSPACE_DIR"
+    export CLAUDE_PLUGIN_DATA="$group_root/plugin-data" CODEX_HOME="$group_root/codex"
+    mkdir -p "$HOME" "$TMPDIR"
+}
+
+group_failures=0
+record_group() {
+    if (( $2 != 0 )); then
+        printf 'Test group %s failed (status %d)\n' "$1" "$2" >&2
+        group_failures=$((group_failures + 1))
+    fi
+}
+
+# Context awareness v2
+(
+prepare_group 1 || exit 1
 # Tests for v9.6.0 workflow-aware context awareness hook
 set -euo pipefail
 
@@ -113,3 +142,221 @@ else
     fail "Severity escalation bypass present" "missing escalation"
 fi
 test_summary
+)
+group_status=$?
+record_group context-awareness-v2 "$group_status"
+
+# Context bridge
+(
+prepare_group 2 || exit 1
+# Tests for context bridge — verify bridge write in statusline hooks
+# and context-awareness.sh exists with threshold patterns
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+
+source "$SCRIPT_DIR/../helpers/test-framework.sh"
+test_suite "context bridge — verify bridge write in statusline hooks"
+
+HOOKS_DIR="$PROJECT_ROOT/hooks"
+
+pass() { test_case "$1"; test_pass; }
+fail() { test_case "$1"; test_fail "${2:-$1}"; }
+
+# ── Bridge write in bash statusline ─────────────────────────────────────────
+
+if grep -q 'octopus-ctx-' "$HOOKS_DIR/octopus-statusline.sh" 2>/dev/null; then
+    pass "octopus-statusline.sh writes bridge file"
+else
+    fail "octopus-statusline.sh writes bridge file" "no octopus-ctx- pattern"
+fi
+
+if grep -q 'used_pct' "$HOOKS_DIR/octopus-statusline.sh" 2>/dev/null; then
+    pass "octopus-statusline.sh bridge has used_pct field"
+else
+    fail "octopus-statusline.sh bridge has used_pct field" "missing used_pct"
+fi
+
+# ── Bridge write in Node.js HUD ────────────────────────────────────────────
+
+if grep -q 'octopus-ctx-' "$HOOKS_DIR/octopus-hud.mjs" 2>/dev/null; then
+    pass "octopus-hud.mjs writes bridge file"
+else
+    fail "octopus-hud.mjs writes bridge file" "no octopus-ctx- pattern"
+fi
+
+if grep -q 'used_pct' "$HOOKS_DIR/octopus-hud.mjs" 2>/dev/null; then
+    pass "octopus-hud.mjs bridge has used_pct field"
+else
+    fail "octopus-hud.mjs bridge has used_pct field" "missing used_pct"
+fi
+
+# ── context-awareness.sh exists ─────────────────────────────────────────────
+
+AWARENESS="$HOOKS_DIR/context-awareness.sh"
+if [[ -f "$AWARENESS" ]]; then
+    pass "context-awareness.sh exists"
+else
+    fail "context-awareness.sh exists" "file not found"
+    echo ""; echo "FAILURES: $FAIL_COUNT"; exit 1
+fi
+
+if [[ -x "$AWARENESS" ]]; then
+    pass "context-awareness.sh is executable"
+else
+    fail "context-awareness.sh is executable" "not executable"
+fi
+
+# ── Threshold patterns in context-awareness.sh ──────────────────────────────
+
+if grep -q '65' "$AWARENESS" && grep -q '75' "$AWARENESS"; then
+    pass "context-awareness.sh has 65/75 thresholds"
+else
+    fail "context-awareness.sh has 65/75 thresholds" "missing threshold values"
+fi
+
+if grep -q 'WARNING' "$AWARENESS" && grep -q 'CRITICAL' "$AWARENESS"; then
+    pass "context-awareness.sh has WARNING/CRITICAL severity levels"
+else
+    fail "context-awareness.sh has WARNING/CRITICAL severity levels" "missing severity"
+fi
+
+# ── Debounce mechanism ──────────────────────────────────────────────────────
+
+if grep -q 'debounce' "$AWARENESS" 2>/dev/null; then
+    pass "context-awareness.sh has debounce mechanism"
+else
+    fail "context-awareness.sh has debounce mechanism" "no debounce pattern"
+fi
+
+if grep -qE 'COUNT.*%.*5|5.*tool' "$AWARENESS" 2>/dev/null; then
+    pass "context-awareness.sh fires every 5 tool calls"
+else
+    fail "context-awareness.sh fires every 5 tool calls" "missing modulo-5 pattern"
+fi
+
+# ── Severity escalation bypasses debounce ───────────────────────────────────
+
+if grep -qi 'escalat' "$AWARENESS" 2>/dev/null; then
+    pass "context-awareness.sh has severity escalation bypass"
+else
+    fail "context-awareness.sh has severity escalation bypass" "no escalation pattern"
+fi
+
+# ── Hook exists on disk (not registered in hooks.json — opt-in only) ────────
+
+if [[ -x "$PROJECT_ROOT/hooks/context-awareness.sh" ]]; then
+    pass "context-awareness.sh exists and is executable"
+else
+    fail "context-awareness.sh exists and is executable" "not found or not executable"
+fi
+test_summary
+)
+group_status=$?
+record_group context-bridge "$group_status"
+
+# Runtime context
+(
+prepare_group 3 || exit 1
+# Tests for RUNTIME.md convention
+# Verifies: template exists, has expected sections, doctor references it, no attribution leaks
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+
+source "$SCRIPT_DIR/../helpers/test-framework.sh"
+test_suite "RUNTIME.md convention"
+
+TEMPLATE="$PROJECT_ROOT/config/templates/RUNTIME.md"
+DOCTOR="$(resolve_claude_skill_path "skill-doctor")"
+
+pass() { test_case "$1"; test_pass; }
+fail() { test_case "$1"; test_fail "${2:-$1}"; }
+
+# ── Template existence ───────────────────────────────────────────────────────
+
+if [[ -f "$TEMPLATE" ]]; then
+    pass "RUNTIME.md template exists in config/templates/"
+else
+    fail "RUNTIME.md template exists in config/templates/" "not found at $TEMPLATE"
+fi
+
+# ── Template has expected sections ───────────────────────────────────────────
+
+if grep -q '## API Endpoints' "$TEMPLATE" 2>/dev/null; then
+    pass "template has API Endpoints section"
+else
+    fail "template has API Endpoints section" "missing ## API Endpoints"
+fi
+
+if grep -q '## Environment Variables' "$TEMPLATE" 2>/dev/null; then
+    pass "template has Environment Variables section"
+else
+    fail "template has Environment Variables section" "missing ## Environment Variables"
+fi
+
+if grep -q '## Test Commands' "$TEMPLATE" 2>/dev/null; then
+    pass "template has Test Commands section"
+else
+    fail "template has Test Commands section" "missing ## Test Commands"
+fi
+
+if grep -q '## Build & Deploy' "$TEMPLATE" 2>/dev/null; then
+    pass "template has Build & Deploy section"
+else
+    fail "template has Build & Deploy section" "missing ## Build & Deploy"
+fi
+
+if grep -q '## Project Notes' "$TEMPLATE" 2>/dev/null; then
+    pass "template has Project Notes section"
+else
+    fail "template has Project Notes section" "missing ## Project Notes"
+fi
+
+# ── Template has instructional header ────────────────────────────────────────
+
+if grep -q 'runtime context' "$TEMPLATE" 2>/dev/null; then
+    pass "template mentions runtime context in description"
+else
+    fail "template mentions runtime context in description" "missing runtime context reference"
+fi
+
+# ── skill-doctor.md references RUNTIME.md ────────────────────────────────────
+
+if grep -q 'RUNTIME.md' "$DOCTOR" 2>/dev/null; then
+    pass "skill-doctor.md mentions RUNTIME.md"
+else
+    fail "skill-doctor.md mentions RUNTIME.md" "no RUNTIME.md reference found"
+fi
+
+if grep -q 'Runtime Context' "$DOCTOR" 2>/dev/null; then
+    pass "skill-doctor.md has Runtime Context section"
+else
+    fail "skill-doctor.md has Runtime Context section" "missing ## Runtime Context heading"
+fi
+
+# ── No attribution references ────────────────────────────────────────────────
+
+gsd_found=0
+for check_file in "$TEMPLATE" "$DOCTOR"; do
+    if grep -qi 'gsd' "$check_file" 2>/dev/null; then
+        gsd_found=1
+    fi
+    if grep -qi '\.gsd/RUNTIME' "$check_file" 2>/dev/null; then
+        gsd_found=1
+    fi
+done
+
+if [[ "$gsd_found" -eq 0 ]]; then
+    pass "no attribution references (gsd, .gsd/RUNTIME) in template or doctor"
+else
+    fail "no attribution references (gsd, .gsd/RUNTIME) in template or doctor" "found gsd reference"
+fi
+test_summary
+)
+group_status=$?
+record_group runtime-context "$group_status"
+
+(( group_failures == 0 ))

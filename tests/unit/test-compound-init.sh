@@ -1,4 +1,33 @@
 #!/usr/bin/env bash
+
+# Run each contract in its own shell state and temporary directory. A group can
+# retain its own framework summary, traps, mocks, and errexit behavior.
+suite_tmp=$(mktemp -d "${TMPDIR:-/tmp}/octo-test.XXXXXX") || exit 1
+trap 'rm -rf -- "$suite_tmp"' EXIT
+export PYTHONDONTWRITEBYTECODE=1 OCTOPUS_SKIP_PROVIDER_PROBES=true
+unset CLAUDE_CODE_SESSION_ID CLAUDE_SESSION_ID CLAUDE_CONFIG_DIR CODEX_SESSION_ID CODEX_THREAD_ID
+unset OPENAI_API_KEY ANTHROPIC_API_KEY GEMINI_API_KEY GOOGLE_API_KEY
+
+prepare_group() {
+    local group_root="$suite_tmp/$1"
+    export HOME="$group_root/home" TMPDIR="$group_root/tmp"
+    export TEST_TMP_DIR="$group_root/test" WORKSPACE_DIR="$HOME/.claude-octopus"
+    export CLAUDE_OCTOPUS_WORKSPACE="$WORKSPACE_DIR"
+    export CLAUDE_PLUGIN_DATA="$group_root/plugin-data" CODEX_HOME="$group_root/codex"
+    mkdir -p "$HOME" "$TMPDIR"
+}
+
+group_failures=0
+record_group() {
+    if (( $2 != 0 )); then
+        printf 'Test group %s failed (status %d)\n' "$1" "$2" >&2
+        group_failures=$((group_failures + 1))
+    fi
+}
+
+# Compound init
+(
+prepare_group 1 || exit 1
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
@@ -17,7 +46,9 @@ source "$PROJECT_ROOT/scripts/lib/model-resolver.sh"
 source "$PROJECT_ROOT/scripts/lib/dispatch.sh"
 # Disable only persistent caching; exercise the real provider and model resolvers.
 octo_model_cache_file() { return 1; }
+# shellcheck disable=SC2034
 SUPPORTS_SONNET_5=true
+# shellcheck disable=SC2034
 SUPPORTS_OPUS_5=true
 unset OCTOPUS_CODEX_MODEL OCTOPUS_CLAUDE_MODEL OCTOPUS_OPUS_MODEL CLAUDE_MODEL
 printf '%s\n' '{"routing":{"roles":{},"phases":{}}}' > "$OCTOPUS_PROVIDERS_CONFIG"
@@ -98,7 +129,7 @@ if (
 test_case "init-workflow keeps its exit status and stdout contract when diagnostics cannot be written"
 if (
     unset CI GITHUB_ACTIONS GITLAB_CI JENKINS_URL CLAUDE_CODE_DISABLE_BACKGROUND_TASKS
-    python3 -I - "$TEST_TMP_DIR" "$BASH" "$PROJECT_ROOT/scripts/orchestrate.sh" <<'PYTEST'
+    python3 -IB - "$TEST_TMP_DIR" "$BASH" "$PROJECT_ROOT/scripts/orchestrate.sh" <<'PYTEST'
 import json
 import os
 from pathlib import Path
@@ -290,7 +321,7 @@ sys.exit(result.returncode if result.returncode >= 0 else 128 - result.returncod
 test_case "init-workflow completes with a full stderr pipe in CI"
 if (
     unset OCTOPUS_PROJECT_DIR CLAUDE_PROJECT_DIR
-    python3 -I - "$TEST_TMP_DIR" "$BASH" "$PROJECT_ROOT/scripts/orchestrate.sh" <<'PYTEST'
+    python3 -IB - "$TEST_TMP_DIR" "$BASH" "$PROJECT_ROOT/scripts/orchestrate.sh" <<'PYTEST'
 import json
 import os
 from pathlib import Path
@@ -400,3 +431,153 @@ if (
 ); then test_pass; else test_fail "a diagnostic log open failure changed the response or leaked temporary files"; fi
 
 test_summary
+)
+group_status=$?
+record_group compound-init "$group_status"
+
+# Local issue initialization
+(
+prepare_group 2 || exit 1
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+source "$SCRIPT_DIR/../helpers/test-framework.sh"
+
+test_suite "local issue initialization"
+
+for entry in .claude/skills/skill-issues skills/skill-issues codex-skills/skill-issues; do
+    test_case "$entry creates a complete ledger and preserves an existing one"
+    if python3 - "$PROJECT_ROOT" "$entry" "$TEST_TMP_DIR" <<'PY'
+from pathlib import Path
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+
+root, entry, temp_root = sys.argv[1:]
+skill = (Path(root) / entry / "SKILL.md").read_text(encoding="utf-8")
+initializer = skill.split("### Initialize ISSUES.md\n", 1)[1].split("```bash\n", 1)[1].split("\n```", 1)[0]
+template_path = Path("config/templates/ISSUES.md.template")
+template = (Path(root) / template_path).read_text(encoding="utf-8")
+
+with tempfile.TemporaryDirectory(dir=temp_root) as directory:
+    work = Path(directory)
+    plugins = [work / "plugin", work / "installed plugin"]
+    for plugin in plugins:
+        packed_template = plugin / template_path
+        packed_template.parent.mkdir(parents=True)
+        shutil.copyfile(Path(root) / template_path, packed_template)
+    for project_name, plugin in [
+        ("ordinary-project", plugins[0]),
+        ("Design & QA\\tools", plugins[1]),
+        ("Design\nQA", plugins[1]),
+    ]:
+        project = work / project_name
+        project.mkdir()
+        env = {"HOME": str(work), "PATH": os.environ["PATH"]}
+        root_var = "CODEX_PLUGIN_ROOT" if entry.startswith("codex-skills") else "CLAUDE_PLUGIN_ROOT"
+        env[root_var] = str(plugin)
+        ledger = project / ".octo/ISSUES.md"
+        result = subprocess.run(["bash", "-ec", initializer], cwd=project, env=env, capture_output=True, text=True)
+        expected = template.replace("{{PROJECT_NAME}}", project_name.replace("\n", " "))
+        if result.returncode or not ledger.exists() or ledger.read_text(encoding="utf-8") != expected:
+            print(f"{project_name!r}: did not render the complete ledger: {result.stderr}", file=sys.stderr)
+            sys.exit(1)
+        ledger.write_text("Existing issues\n", encoding="utf-8")
+        subprocess.run(["bash", "-ec", initializer], cwd=project, env=env, check=True)
+        if ledger.read_text(encoding="utf-8") != "Existing issues\n":
+            sys.exit("repeat initialization overwrote existing issues")
+
+    missing = work / "missing-template"
+    missing.mkdir()
+    packed_template.unlink()
+    result = subprocess.run(["bash", "-ec", initializer], cwd=missing, env=env, capture_output=True, text=True)
+    if result.returncode == 0 or (missing / ".octo/ISSUES.md").exists():
+        sys.exit("missing template did not fail cleanly")
+PY
+    then
+        test_pass
+    else
+        test_fail "the issue initializer did not preserve the ledger contract"
+    fi
+done
+
+test_summary
+)
+group_status=$?
+record_group local-issue-initialization "$group_status"
+
+# Local issue resolution
+(
+prepare_group 3 || exit 1
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+source "$SCRIPT_DIR/../helpers/test-framework.sh"
+
+test_suite "local issue resolution"
+
+for entry in .claude/skills/skill-issues skills/skill-issues codex-skills/skill-issues; do
+    test_case "$entry resolves only an exact ID in the Open Issues table"
+    if python3 - "$PROJECT_ROOT/$entry/SKILL.md" "$PROJECT_ROOT/config/templates/ISSUES.md.template" "$TEST_TMP_DIR" <<'PY'
+from pathlib import Path
+import os
+import subprocess
+import sys
+import tempfile
+
+skill, template = (Path(path).read_text() for path in sys.argv[1:3])
+resolve_steps = skill.split("### 3. Resolve Issue\n", 1)[1]
+check_issue = resolve_steps.split("```bash\n", 1)[1].split("\n```", 1)[0]
+issue_id = "ISS-20260203-001"
+cases = [
+    ("open", issue_id, f"| {issue_id} | high | integration | Login fails | 2026-02-03 | Develop |", "", True),
+    ("open with long sequence", issue_id + "0", f"| {issue_id}0 | high | integration | Login fails | 2026-02-03 | Develop |", "", True),
+    ("resolved only", issue_id, "", f"| {issue_id} | high | integration | Login fails | 2026-02-03 | 2026-02-04 | Fixed |", False),
+    ("similarly named open ID", issue_id, f"| {issue_id}0 | high | integration | Login fails | 2026-02-03 | Develop |", "", False),
+    ("ID in another issue's description", issue_id, f"| ISS-20260203-002 | high | integration | Follow up {issue_id} | 2026-02-03 | Develop |", "", False),
+    ("ID in notes", issue_id, "", f"\n## Notes\n\n| {issue_id} | Historical reference |", False),
+    ("nested subsection", issue_id, f"\n### References\n\n| {issue_id} | Historical reference |", "", False),
+    ("separate reference table", issue_id, f"\n| ID | Note |\n|----|------|\n| {issue_id} | Historical reference |", "", False),
+    ("matching row after prose", issue_id, f"\nHistorical reference:\n\n| {issue_id} | Historical reference |", "", False),
+    ("table header", "ID", "", "", False),
+    ("table separator", "----", "", "", False),
+    ("short date", "ISS-2026020-001", "| ISS-2026020-001 | high | integration | Invalid date width | 2026-02-03 | Develop |", "", False),
+    ("short sequence", "ISS-20260203-01", "| ISS-20260203-01 | high | integration | Invalid sequence width | 2026-02-03 | Develop |", "", False),
+]
+
+failed = False
+with tempfile.TemporaryDirectory(dir=sys.argv[3]) as workdir:
+    state = Path(workdir) / ".octo"
+    state.mkdir()
+    for name, requested_id, open_rows, resolved_rows, should_succeed in cases:
+        ledger = template.replace("| <!-- Issues will be appended here --> |", open_rows)
+        ledger = ledger.replace("| <!-- Resolved issues moved here --> |", resolved_rows)
+        for newline in ("\n", "\r\n"):
+            (state / "ISSUES.md").write_bytes(ledger.replace("\n", newline).encode())
+            result = subprocess.run(
+                ["bash", "-c", check_issue], cwd=workdir,
+                env={"ISSUE_ID": requested_id, "PATH": os.environ.get("PATH", os.defpath)},
+                capture_output=True, text=True,
+            )
+            if (result.returncode == 0) != should_succeed:
+                print(f"{name} with {newline!r}: unexpected status {result.returncode}", file=sys.stderr)
+                failed = True
+sys.exit(failed)
+PY
+    then
+        test_pass
+    else
+        test_fail "the Resolve issue recipe accepted an invalid match or rejected an open issue"
+    fi
+done
+
+test_summary
+)
+group_status=$?
+record_group local-issue-resolution "$group_status"
+
+(( group_failures == 0 ))
