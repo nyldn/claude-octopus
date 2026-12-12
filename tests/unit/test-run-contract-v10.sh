@@ -1160,9 +1160,13 @@ if (
     eval "$fixture_env_definition"
     eval "$(declare -f get_agent_command | sed '1s/get_agent_command/_cheaper_actual_get_agent_command/')"
     get_agent_command() {
-        local actual
+        local actual needle="${PLUGIN_DIR}/scripts/helpers/openai-compatible-agent.py"
         actual="$(_cheaper_actual_get_agent_command "$@")" || return 1
-        printf '%s\n' "${actual/${PLUGIN_DIR}\/scripts\/helpers\/openai-compatible-agent.py/$fixture_provider_arg}"
+        if [[ "$actual" == *"$needle"* ]]; then
+            printf '%s%s%s\n' "${actual%%"$needle"*}" "$fixture_provider_arg" "${actual#*"$needle"}"
+        else
+            printf '%s\n' "$actual"
+        fi
     }
     get_provider_context_limit() { printf '10000\n'; }
     export HOME="$TEST_TMP_DIR/cheaper-home"
