@@ -1,5 +1,28 @@
-#!/bin/bash
-# tests/smoke/test-fleet-dispatch-guard.sh
+#!/usr/bin/env bash
+set -euo pipefail
+
+_c9_orig_pwd="$(pwd -P)"
+_c9_suite_dir_arg="${BASH_SOURCE[0]%/*}"
+[[ "$_c9_suite_dir_arg" == "${BASH_SOURCE[0]}" ]] && _c9_suite_dir_arg="."
+case "$_c9_suite_dir_arg" in
+    /*) ;;
+    *) _c9_suite_dir_arg="${_c9_orig_pwd%/}/$_c9_suite_dir_arg" ;;
+esac
+_C9_SUITE_DIR="$(CDPATH='' cd -P -- "$_c9_suite_dir_arg" && pwd -P)"
+unset _c9_orig_pwd _c9_suite_dir_arg
+
+# shellcheck source=tests/helpers/c9-group-supervisor.sh
+source "$_C9_SUITE_DIR/../helpers/c9-group-supervisor.sh"
+c9_supervisor_init
+
+# Fleet dispatch guard
+c9_begin_group fleet-dispatch-guard
+set +e
+set -m
+(
+export OCTO_C9_GROUP_TAG="$group_tag"
+prepare_group fleet-dispatch-guard || exit 1
+set +uo pipefail
 # Ensures every parallel spawn_agent call site is wrapped with fleet_dispatch_begin/end.
 # Prevents regression of issue #289 / #288: Agent Teams dispatch silently drops results
 # when orchestrate.sh runs as a Bash tool subprocess.
@@ -147,3 +170,127 @@ test_hooks_json_matchers
 test_provider_pid_capture
 
 test_summary
+) </dev/null &
+group_pid=$!
+group_pgid=$group_pid
+set +m
+c9_finish_group fleet-dispatch-guard "$group_pid"
+set -e
+
+# Dry run all
+c9_begin_group dry-run-all
+set +e
+set -m
+(
+export OCTO_C9_GROUP_TAG="$group_tag"
+prepare_group dry-run-all || exit 1
+set +uo pipefail
+# Tests dry-run mode for all commands
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+
+source "$SCRIPT_DIR/../helpers/test-framework.sh"
+
+test_suite "Dry Run Mode"
+
+test_probe_dry_run() {
+    test_case "probe -n executes without errors"
+
+    local output exit_code=0
+    output=$(OCTOPUS_PROJECT_DIR="$PROJECT_ROOT" bash "$PROJECT_ROOT/scripts/orchestrate.sh" -n probe "test prompt" 2>&1) || exit_code=$?
+
+    if [[ $exit_code -eq 0 ]]; then
+        test_pass
+    else
+        test_fail "probe dry-run failed with exit code $exit_code"
+    fi
+}
+
+test_grasp_dry_run() {
+    test_case "grasp -n executes without errors"
+
+    local output exit_code=0
+    output=$(OCTOPUS_PROJECT_DIR="$PROJECT_ROOT" bash "$PROJECT_ROOT/scripts/orchestrate.sh" -n grasp "test prompt" 2>&1) || exit_code=$?
+
+    if [[ $exit_code -eq 0 ]]; then
+        test_pass
+    else
+        test_fail "grasp dry-run failed with exit code $exit_code"
+    fi
+}
+
+test_tangle_dry_run() {
+    test_case "tangle -n executes without errors"
+
+    local output exit_code=0
+    output=$(OCTOPUS_PROJECT_DIR="$PROJECT_ROOT" bash "$PROJECT_ROOT/scripts/orchestrate.sh" -n tangle "test prompt" 2>&1) || exit_code=$?
+
+    if [[ $exit_code -eq 0 ]]; then
+        test_pass
+    else
+        test_fail "tangle dry-run failed with exit code $exit_code"
+    fi
+}
+
+test_ink_dry_run() {
+    test_case "ink -n executes without errors"
+
+    local output exit_code=0
+    output=$(OCTOPUS_PROJECT_DIR="$PROJECT_ROOT" bash "$PROJECT_ROOT/scripts/orchestrate.sh" -n ink "test prompt" 2>&1) || exit_code=$?
+
+    if [[ $exit_code -eq 0 ]]; then
+        test_pass
+    else
+        test_fail "ink dry-run failed with exit code $exit_code"
+    fi
+}
+
+test_embrace_dry_run() {
+    test_case "embrace -n executes without errors"
+
+    local output exit_code=0
+    output=$(OCTOPUS_PROJECT_DIR="$PROJECT_ROOT" bash "$PROJECT_ROOT/scripts/orchestrate.sh" -n embrace "test prompt" 2>&1) || exit_code=$?
+
+    if [[ $exit_code -eq 0 ]]; then
+        test_pass
+    else
+        test_fail "embrace dry-run failed with exit code $exit_code"
+    fi
+}
+
+test_dry_run_no_api_calls() {
+    test_case "Dry run doesn't make actual API calls"
+
+    # Verify -n flag output contains dry-run indicators
+    local output exit_code=0
+    output=$(OCTOPUS_PROJECT_DIR="$PROJECT_ROOT" bash "$PROJECT_ROOT/scripts/orchestrate.sh" -n probe "test" 2>&1) || exit_code=$?
+
+    if [[ $exit_code -ne 0 ]]; then
+        test_fail "probe dry-run failed with exit code $exit_code"
+    elif [[ "$(uname)" == "Darwin" && -z "$output" ]]; then
+        test_skip "orchestrate dry-run returned empty output on macOS CI shell; command smoke is covered on ubuntu"
+    elif grep -Eqi "dry-run|would" <<< "$output"; then
+        test_pass
+    else
+        test_fail "Dry-run output missing expected indicators"
+    fi
+}
+
+# Run all tests
+test_probe_dry_run
+test_grasp_dry_run
+test_tangle_dry_run
+test_ink_dry_run
+test_embrace_dry_run
+test_dry_run_no_api_calls
+
+test_summary
+) </dev/null &
+group_pid=$!
+group_pgid=$group_pid
+set +m
+c9_finish_group dry-run-all "$group_pid"
+set -e
+
+(( group_failures == 0 ))

@@ -1,5 +1,29 @@
 #!/usr/bin/env bash
 set -euo pipefail
+
+_c9_orig_pwd="$(pwd -P)"
+_c9_suite_dir_arg="${BASH_SOURCE[0]%/*}"
+[[ "$_c9_suite_dir_arg" == "${BASH_SOURCE[0]}" ]] && _c9_suite_dir_arg="."
+case "$_c9_suite_dir_arg" in
+    /*) ;;
+    *) _c9_suite_dir_arg="${_c9_orig_pwd%/}/$_c9_suite_dir_arg" ;;
+esac
+_C9_SUITE_DIR="$(CDPATH='' cd -P -- "$_c9_suite_dir_arg" && pwd -P)"
+unset _c9_orig_pwd _c9_suite_dir_arg
+
+# shellcheck source=tests/helpers/c9-group-supervisor.sh
+source "$_C9_SUITE_DIR/../helpers/c9-group-supervisor.sh"
+c9_supervisor_init
+
+# Claude native integrations
+c9_begin_group claude-native-integrations
+set +e
+set -m
+(
+export OCTO_C9_GROUP_TAG="$group_tag"
+prepare_group claude-native-integrations || exit 1
+set +uo pipefail
+set -euo pipefail
 PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 source "$PROJECT_ROOT/tests/helpers/test-framework.sh"
 test_suite 'Claude native integrations'
@@ -58,7 +82,7 @@ test_case 'documented headless floor is accepted even though help hides the flag
 if [[ "$(OCTO_TEST_CLAUDE_VERSION=2.1.260 octo_claude_advisor_fragment claude-sonnet)" == '--advisor opus' ]]; then test_pass; else test_fail 'floor rejected'; fi
 
 test_case 'Codex host launches a supported Claude worker with an advisor'
-worker_cmd="$(OCTOPUS_HOST=codex CLAUDE_CODE_VERSION= get_agent_command claude-sonnet probe reviewer 128)" || worker_cmd=''
+worker_cmd="$(OCTOPUS_HOST=codex CLAUDE_CODE_VERSION='' get_agent_command claude-sonnet probe reviewer 128)" || worker_cmd=''
 if [[ "$worker_cmd" == *'--advisor opus'* && "$worker_cmd" == *'--setting-sources project,local'* ]] && validate_agent_command "$worker_cmd"; then test_pass; else test_fail "$worker_cmd"; fi
 
 test_case 'an older host does not reject a supported worker'
@@ -74,7 +98,7 @@ test_case 'configured worker paths with spaces and fixed arguments are probed as
 mkdir -p "$TEST_TMP_DIR/worker binary"
 cp "$TEST_TMP_DIR/bin/claude" "$TEST_TMP_DIR/worker binary/claude"
 : > "$OCTO_TEST_VERSION_LOG"
-if [[ "$(CLAUDE_CODE_VERSION= OCTOPUS_CLAUDE_BIN="\"$TEST_TMP_DIR/worker binary/claude\" --setting-sources project,local" octo_claude_advisor_fragment claude-sonnet)" == '--advisor opus' ]] && grep -qx project,local "$OCTO_TEST_VERSION_LOG"; then test_pass; else test_fail 'configured worker probe failed'; fi
+if [[ "$(CLAUDE_CODE_VERSION='' OCTOPUS_CLAUDE_BIN="\"$TEST_TMP_DIR/worker binary/claude\" --setting-sources project,local" octo_claude_advisor_fragment claude-sonnet)" == '--advisor opus' ]] && grep -qx project,local "$OCTO_TEST_VERSION_LOG"; then test_pass; else test_fail 'configured worker probe failed'; fi
 
 test_case 'a hanging worker version probe returns unknown within its deadline'
 cat > "$TEST_TMP_DIR/bin/hanging-worker" <<'FIXTURE'
@@ -106,7 +130,7 @@ for seat in claude-sonnet claude-sonnet:claude-sonnet-5-5; do
     test_case "Codex host disables saved advisors for fixed seat $seat without an opt-in"
     fixed_judge=false
     [[ "$seat" != claude-sonnet ]] || fixed_judge=true
-    fixed_cmd="$(OCTOPUS_HOST=codex CLAUDE_CODE_VERSION= OCTOPUS_CLAUDE_ADVISOR= OCTOPUS_REFINEMENT_JUDGE="$fixed_judge" get_agent_command "$seat" probe reviewer 128)"
+    fixed_cmd="$(OCTOPUS_HOST=codex CLAUDE_CODE_VERSION='' OCTOPUS_CLAUDE_ADVISOR='' OCTOPUS_REFINEMENT_JUDGE="$fixed_judge" get_agent_command "$seat" probe reviewer 128)"
     if [[ "$fixed_cmd" == *'--advisor off' ]] && validate_agent_command "$fixed_cmd"; then test_pass; else test_fail "$fixed_cmd"; fi
 done
 
@@ -161,6 +185,7 @@ for scenario in default-design coding-rule design-rule native-rule rule-order ke
     test_case "direct refinement spawn preserves roles and rule order: $scenario"
     if (
         source "$PROJECT_ROOT/scripts/lib/spawn.sh"
+        # shellcheck disable=SC2034 # Used by the sourced fixture.
         DRY_RUN=true SUPPORTS_FORK_CONTEXT=false SUPPORTS_WORKTREE_HOOKS=false
         WORKSPACE_DIR="$TEST_TMP_DIR/spawn-$scenario"
         mkdir -p "$WORKSPACE_DIR/.octo"
@@ -226,3 +251,628 @@ PY
 then test_pass; else test_fail 'hook or judge failure policy'; fi
 
 test_summary
+) </dev/null &
+group_pid=$!
+group_pgid=$group_pid
+set +m
+c9_finish_group claude-native-integrations "$group_pid"
+set -e
+
+# Adapter flags
+c9_begin_group adapter-flags
+set +e
+set -m
+(
+export OCTO_C9_GROUP_TAG="$group_tag"
+prepare_group adapter-flags || exit 1
+set +uo pipefail
+# Tests for MCP flag ordering, parameter forwarding, and env var allowlists
+# Validates fixes from repo-audit-2026-03-21
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+
+source "$SCRIPT_DIR/../helpers/test-framework.sh"
+
+test_suite "Adapter Flag Ordering & Parameter Forwarding"
+
+MCP_SRC="$PROJECT_ROOT/mcp-server/src/index.ts"
+ENV_ALLOWLIST="$PROJECT_ROOT/config/provider-env-allowlist.json"
+SHARED_ADAPTER="$PROJECT_ROOT/shared/adapter-runtime.mjs"
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# Debate Flag Placement — grapple flags must go AFTER the command
+# ═══════════════════════════════════════════════════════════════════════════════
+
+test_mcp_debate_uses_post_flags() {
+    test_case "MCP debate passes grapple flags via postFlags (after command)"
+    if grep -q 'runOrchestrate("grapple".*\[\].*postFlags' "$MCP_SRC"; then
+        test_pass
+    else
+        test_fail "MCP debate should use postFlags parameter"
+    fi
+}
+
+test_mcp_has_post_flags_param() {
+    test_case "MCP runOrchestrate accepts postFlags parameter"
+    if grep -q 'postFlags: string\[\] = \[\]' "$MCP_SRC"; then test_pass; else test_fail "missing postFlags param"; fi
+}
+
+test_mcp_args_include_post_flags() {
+    test_case "MCP args array includes postFlags after command"
+    if grep -q '\.\.\.postFlags, prompt' "$MCP_SRC"; then test_pass; else test_fail "missing postFlags in args"; fi
+}
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# Quality Threshold Forwarding
+# ═══════════════════════════════════════════════════════════════════════════════
+
+test_mcp_forwards_quality_threshold() {
+    test_case "MCP develop forwards quality_threshold as -q flag"
+    if grep -q '"-q"' "$MCP_SRC" && grep -q 'quality_threshold' "$MCP_SRC"; then test_pass; else test_fail "missing -q flag"; fi
+}
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# Environment Variable Allowlists
+# ═══════════════════════════════════════════════════════════════════════════════
+
+test_shared_env_allowlist_contract() {
+    test_case "shared adapter env allowlist contains every supported transport credential"
+    local required name missing=""
+    required="ANTHROPIC_BASE_URL ANTHROPIC_AUTH_TOKEN PERPLEXITY_API_KEY COPILOT_GITHUB_TOKEN GH_TOKEN"
+    if ! jq -e '.schema_version == 1 and (.names | type == "array")' "$ENV_ALLOWLIST" >/dev/null 2>&1; then
+        test_fail "shared provider env allowlist is missing or malformed"
+        return
+    fi
+    for name in $required; do
+        jq -e --arg name "$name" '.names | index($name) != null' "$ENV_ALLOWLIST" >/dev/null 2>&1 || missing="$missing $name"
+    done
+    if [[ -z "$missing" ]]; then test_pass; else test_fail "missing:$missing"; fi
+}
+
+test_mcp_loads_shared_env_allowlist() {
+    test_case "MCP loads the shared adapter env allowlist"
+    if grep -q 'loadProviderEnvAllowlist' "$MCP_SRC" &&
+       grep -q 'provider-env-allowlist.json' "$SHARED_ADAPTER"; then
+        test_pass
+    else
+        test_fail "missing shared allowlist loader"
+    fi
+}
+
+test_mcp_uses_shared_runtime_security_helpers() {
+    test_case "MCP uses the shared runtime for credentials and project roots"
+    if [[ -f "$SHARED_ADAPTER" ]] &&
+       grep -q '../../shared/adapter-runtime.mjs' "$MCP_SRC" &&
+       ! grep -q '^function loadProviderEnvAllowlist\|^async function validateProjectRoot' "$MCP_SRC"; then
+        test_pass
+    else
+        test_fail "MCP credential and project-root helpers are duplicated"
+    fi
+}
+
+test_uberllm_model_policy_survives_adapter() {
+    test_case "MCP preserves UberLLM model selection and rejects a blocked exact seat"
+    if node --input-type=module - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'JS'
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
+const [root, home] = process.argv.slice(2);
+const { loadProviderEnvAllowlist, providerEnvironment } = await import(
+    pathToFileURL(`${root}/shared/adapter-runtime.mjs`));
+const settings = {
+    UBERLLM_API_KEY: 'inert-fixture',
+    UBERLLM_MODEL: 'vendor/allowed',
+    UBERLLM_ALLOWED_MODELS: 'vendor/allowed',
+};
+const filtered = providerEnvironment(loadProviderEnvAllowlist(root), {
+    ...settings, UNRELATED_ADAPTER_SENTINEL: 'must-not-cross',
+});
+assert.deepEqual(filtered, settings);
+const script = `
+    log() { :; }
+    source "$1/scripts/lib/model-resolver.sh" || exit 90
+    source "$1/scripts/lib/dispatch.sh" || exit 91
+    PLUGIN_DIR="$1"
+    get_agent_command "$2" review code-reviewer
+`;
+const run = (seat) => spawnSync('bash', ['-c', script, '_', root, seat], {
+    env: {
+        PATH: process.env.PATH,
+        HOME: home,
+        OCTO_ALLOWED_PROVIDERS: 'uberllm',
+        ...(process.env.OCTO_C9_GROUP_TAG ? { OCTO_C9_GROUP_TAG: process.env.OCTO_C9_GROUP_TAG } : {}),
+        ...filtered,
+    },
+    encoding: 'utf8', timeout: 10000,
+});
+const allowed = run('uberllm-agent');
+assert.ifError(allowed.error);
+assert.equal(allowed.status, 0, allowed.stderr);
+assert.match(allowed.stdout, /--model vendor\/allowed(?:\s|$)/);
+const blocked = run('uberllm-agent:vendor/blocked');
+assert.ifError(blocked.error);
+assert.equal(blocked.status, 1, blocked.stderr);
+assert.equal(blocked.stdout, '');
+JS
+    then
+        test_pass
+    else
+        test_fail "adapter lost UberLLM model policy or admitted a forbidden pin"
+    fi
+}
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# Council Adapter Wiring
+# ═══════════════════════════════════════════════════════════════════════════════
+
+test_mcp_exposes_council_tool() {
+    test_case "MCP server exposes octopus_council"
+    if grep -q 'octopus_council' "$MCP_SRC" && grep -q 'runOrchestrate("council"' "$MCP_SRC"; then
+        test_pass
+    else
+        test_fail "MCP server should expose octopus_council mapped to council"
+    fi
+}
+
+test_cursor_has_council_command() {
+    test_case "Cursor plugin has octo-council command"
+    if [[ -f "$PROJECT_ROOT/.cursor-plugin/commands/octo-council.md" ]]; then
+        test_pass
+    else
+        test_fail "Cursor plugin should include octo-council.md"
+    fi
+}
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# Copilot Provider Wiring
+# ═══════════════════════════════════════════════════════════════════════════════
+
+test_copilot_in_available_agents() {
+    test_case "copilot in AVAILABLE_AGENTS"
+    if grep -q 'copilot' "$PROJECT_ROOT/scripts/orchestrate.sh" | head -1 && \
+       grep 'AVAILABLE_AGENTS=' "$PROJECT_ROOT/scripts/orchestrate.sh" | grep -q 'copilot'; then
+        test_pass
+    else
+        test_fail "copilot should be in AVAILABLE_AGENTS"
+    fi
+}
+
+test_copilot_in_dispatch() {
+    test_case "copilot dispatch routes through helpers/copilot-exec.sh"
+    if grep -q 'helpers/copilot-exec.sh' "$PROJECT_ROOT/scripts/lib/dispatch.sh"; then test_pass; else test_fail "copilot dispatch does not route through the shim"; fi
+}
+
+test_copilot_shim_nonint_flags() {
+    test_case "copilot-exec.sh shim runs copilot non-interactively"
+    if grep -q 'copilot -p' "$PROJECT_ROOT/scripts/helpers/copilot-exec.sh" && \
+       grep -q 'no-ask-user' "$PROJECT_ROOT/scripts/helpers/copilot-exec.sh"; then test_pass; else test_fail "shim missing -p/--no-ask-user non-interactive invocation"; fi
+}
+
+test_copilot_lib_exists() {
+    test_case "scripts/lib/copilot.sh exists"
+    if [[ -f "$PROJECT_ROOT/scripts/lib/copilot.sh" ]]; then test_pass; else test_fail "copilot.sh not found"; fi
+}
+
+test_copilot_in_doctor() {
+    test_case "doctor.sh checks Copilot CLI"
+    if grep -q 'copilot-cli' "$PROJECT_ROOT/scripts/lib/doctor.sh"; then test_pass; else test_fail "missing copilot doctor check"; fi
+}
+
+test_copilot_in_providers_health() {
+    test_case "providers.sh includes copilot health check"
+    if grep -q 'copilot)' "$PROJECT_ROOT/scripts/lib/providers.sh"; then test_pass; else test_fail "missing copilot health check"; fi
+}
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# Run all tests
+# ═══════════════════════════════════════════════════════════════════════════════
+
+# Debate flags
+test_mcp_debate_uses_post_flags
+test_mcp_has_post_flags_param
+test_mcp_args_include_post_flags
+
+# Quality threshold
+test_mcp_forwards_quality_threshold
+
+# Env vars
+test_shared_env_allowlist_contract
+test_mcp_loads_shared_env_allowlist
+test_mcp_uses_shared_runtime_security_helpers
+test_uberllm_model_policy_survives_adapter
+
+# Council adapters
+test_mcp_exposes_council_tool
+test_cursor_has_council_command
+
+# Copilot wiring
+test_copilot_in_available_agents
+test_copilot_in_dispatch
+test_copilot_shim_nonint_flags
+test_copilot_lib_exists
+test_copilot_in_doctor
+test_copilot_in_providers_health
+
+test_summary
+) </dev/null &
+group_pid=$!
+group_pgid=$group_pid
+set +m
+c9_finish_group adapter-flags "$group_pid"
+set -e
+
+# Graphify companion
+c9_begin_group graphify-companion
+set +e
+set -m
+(
+export OCTO_C9_GROUP_TAG="$group_tag"
+prepare_group graphify-companion || exit 1
+export OCTOPUS_GRAPHIFY=1 GRAPHIFY_OUT=graphify-out
+set +uo pipefail
+# Unit tests for optional Graphify companion integration.
+
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+GRAPHIFY_LIB="$PROJECT_ROOT/scripts/lib/graphify.sh"
+
+# shellcheck source=/dev/null
+source "$SCRIPT_DIR/../helpers/test-framework.sh"
+
+test_suite "Graphify companion"
+
+if [[ -f "$GRAPHIFY_LIB" ]]; then
+    # shellcheck source=/dev/null
+    source "$GRAPHIFY_LIB"
+fi
+
+assert_function_exists() {
+    local fn="$1"
+    test_case "function exists: $fn"
+    if declare -F "$fn" >/dev/null 2>&1; then
+        test_pass
+    else
+        test_fail "missing function: $fn"
+    fi
+}
+
+test_case "graphify.sh has valid bash syntax"
+if [[ -f "$GRAPHIFY_LIB" ]] && bash -n "$GRAPHIFY_LIB" 2>/dev/null; then
+    test_pass
+else
+    test_fail "missing or invalid $GRAPHIFY_LIB"
+fi
+
+for fn in \
+    octo_graphify_enabled \
+    octo_graphify_bin \
+    octo_graphify_out_dir \
+    octo_graphify_status_json \
+    octo_graphify_context_for_prompt \
+    octo_graphify_install_hint
+do
+    assert_function_exists "$fn"
+done
+
+test_case "OCTOPUS_GRAPHIFY=0 disables companion"
+if declare -F octo_graphify_enabled >/dev/null 2>&1; then
+    if OCTOPUS_GRAPHIFY=0 octo_graphify_enabled; then
+        test_fail "expected Graphify companion to be disabled"
+    else
+        test_pass
+    fi
+else
+    test_fail "octo_graphify_enabled is not defined"
+fi
+
+test_case "status reports missing CLI and missing graph"
+if declare -F octo_graphify_status_json >/dev/null 2>&1; then
+    tmp_root=$(mktemp -d)
+    status=$(OCTOPUS_GRAPHIFY_BIN="$tmp_root/missing-graphify" octo_graphify_status_json "$tmp_root")
+    if jq -e '.installed == false and .graph_exists == false and .report_exists == false and .enabled == true' <<< "$status" >/dev/null; then
+        test_pass
+    else
+        test_fail "unexpected status for missing CLI/graph: $status"
+    fi
+    rm -rf "$tmp_root"
+else
+    test_fail "octo_graphify_status_json is not defined"
+fi
+
+test_case "status reports installed CLI, graph, report, hook, and stale flag"
+if declare -F octo_graphify_status_json >/dev/null 2>&1; then
+    tmp_root=$(mktemp -d)
+    mock_bin="$tmp_root/graphify"
+    cat > "$mock_bin" <<'MOCK'
+#!/usr/bin/env bash
+case "${1:-}" in
+  --version) echo "graphify 0.7.7" ;;
+  hook)
+    if [[ "${2:-}" == "status" ]]; then
+      echo "post-commit: installed"
+      echo "post-checkout: installed"
+    fi
+    ;;
+  *) echo "Usage: graphify <command>" ;;
+esac
+MOCK
+    chmod +x "$mock_bin"
+    mkdir -p "$tmp_root/graphify-out"
+    echo '{"nodes":[],"edges":[]}' > "$tmp_root/graphify-out/graph.json"
+    echo "# Graph Report" > "$tmp_root/graphify-out/GRAPH_REPORT.md"
+    : > "$tmp_root/graphify-out/needs_update"
+    status=$(OCTOPUS_GRAPHIFY_BIN="$mock_bin" octo_graphify_status_json "$tmp_root")
+    if jq -e '.installed == true and .version == "0.7.7" and .graph_exists == true and .report_exists == true and .needs_update == true and (.hook_status | test("post-commit: installed"))' <<< "$status" >/dev/null; then
+        test_pass
+    else
+        test_fail "unexpected status for installed CLI/graph: $status"
+    fi
+    rm -rf "$tmp_root"
+else
+    test_fail "octo_graphify_status_json is not defined"
+fi
+
+test_case "context prompt includes report excerpt and avoids auto-build guidance"
+if declare -F octo_graphify_context_for_prompt >/dev/null 2>&1; then
+    tmp_root=$(mktemp -d)
+    mock_bin="$tmp_root/graphify"
+    printf '#!/usr/bin/env bash\necho "graphify 0.7.7"\n' > "$mock_bin"
+    chmod +x "$mock_bin"
+    mkdir -p "$tmp_root/graphify-out"
+    echo '{"nodes":[],"edges":[]}' > "$tmp_root/graphify-out/graph.json"
+    cat > "$tmp_root/graphify-out/GRAPH_REPORT.md" <<'REPORT'
+# Graph Report
+
+## God Nodes
+- Review Pipeline
+
+## Suggested Questions
+- How does review state connect to provider fallback handling?
+REPORT
+    context=$(OCTOPUS_GRAPHIFY_BIN="$mock_bin" octo_graphify_context_for_prompt "$tmp_root" 2000)
+    if grep -q "Graphify companion context" <<< "$context" \
+       && grep -q "Review Pipeline" <<< "$context" \
+       && grep -q "Use this as an orientation map" <<< "$context" \
+       && ! grep -q "graphify extract" <<< "$context"; then
+        test_pass
+    else
+        test_fail "context prompt was unexpected: $context"
+    fi
+    rm -rf "$tmp_root"
+else
+    test_fail "octo_graphify_context_for_prompt is not defined"
+fi
+
+test_case "context helper can be sourced from zsh shells"
+if command -v zsh >/dev/null 2>&1; then
+    tmp_root=$(mktemp -d)
+    mock_bin="$tmp_root/graphify"
+    printf '#!/usr/bin/env bash\necho "graphify 0.7.7"\n' > "$mock_bin"
+    chmod +x "$mock_bin"
+    mkdir -p "$tmp_root/graphify-out"
+    echo '{"nodes":[],"edges":[]}' > "$tmp_root/graphify-out/graph.json"
+    echo "# Graph Report" > "$tmp_root/graphify-out/GRAPH_REPORT.md"
+    context=$(
+        TMP_ROOT="$tmp_root" \
+        MOCK_BIN="$mock_bin" \
+        GRAPHIFY_LIB="$GRAPHIFY_LIB" \
+        zsh -fc 'source "$GRAPHIFY_LIB"; OCTOPUS_GRAPHIFY_BIN="$MOCK_BIN" octo_graphify_context_for_prompt "$TMP_ROOT" 2000'
+    )
+    if grep -q "Graphify companion context" <<< "$context"; then
+        test_pass
+    else
+        test_fail "zsh-sourced context prompt was unexpected: $context"
+    fi
+    rm -rf "$tmp_root"
+else
+    test_skip "zsh not installed"
+fi
+
+test_case "context prompt is empty when graph report is absent"
+if declare -F octo_graphify_context_for_prompt >/dev/null 2>&1; then
+    tmp_root=$(mktemp -d)
+    context=$(OCTOPUS_GRAPHIFY_BIN="$tmp_root/missing-graphify" octo_graphify_context_for_prompt "$tmp_root" 2000)
+    if [[ -z "$context" ]]; then
+        test_pass
+    else
+        test_fail "expected empty context without graph report, got: $context"
+    fi
+    rm -rf "$tmp_root"
+else
+    test_fail "octo_graphify_context_for_prompt is not defined"
+fi
+
+test_summary
+) </dev/null &
+group_pid=$!
+group_pgid=$group_pid
+set +m
+c9_finish_group graphify-companion "$group_pid"
+set -e
+
+# Graphify companion integration
+c9_begin_group graphify-companion-integration
+set +e
+set -m
+(
+export OCTO_C9_GROUP_TAG="$group_tag"
+prepare_group graphify-companion-integration || exit 1
+export OCTOPUS_GRAPHIFY=1 GRAPHIFY_OUT=graphify-out
+set +uo pipefail
+# Static integration checks for optional Graphify companion wiring.
+
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+ORCH="$PROJECT_ROOT/scripts/orchestrate.sh"
+REVIEW_LIB="$PROJECT_ROOT/scripts/lib/review.sh"
+DOCTOR_LIB="$PROJECT_ROOT/scripts/lib/doctor.sh"
+GRAPHIFY_LIB="$PROJECT_ROOT/scripts/lib/graphify.sh"
+CLAUDE_SETUP="$PROJECT_ROOT/commands/setup.md"
+CODEX_SETUP="$PROJECT_ROOT/.cursor-plugin/commands/octo-setup.md"
+CLAUDE_REVIEW="$PROJECT_ROOT/commands/review.md"
+CODEX_REVIEW="$PROJECT_ROOT/.cursor-plugin/commands/octo-review.md"
+CHANGELOG="$PROJECT_ROOT/CHANGELOG.md"
+
+# shellcheck source=/dev/null
+source "$SCRIPT_DIR/../helpers/test-framework.sh"
+
+test_suite "Graphify companion integration"
+
+assert_file_has() {
+    local file="$1"
+    local pattern="$2"
+    local label="$3"
+    test_case "$label"
+    if grep -qE "$pattern" "$file"; then
+        test_pass
+    else
+        test_fail "pattern not found in $(basename "$file"): $pattern"
+    fi
+}
+
+assert_file_lacks() {
+    local file="$1"
+    local pattern="$2"
+    local label="$3"
+    test_case "$label"
+    if grep -qE "$pattern" "$file"; then
+        test_fail "unexpected pattern found in $(basename "$file"): $pattern"
+    else
+        test_pass
+    fi
+}
+
+test_case "graphify.sh has valid bash syntax"
+if [[ -f "$GRAPHIFY_LIB" ]] && bash -n "$GRAPHIFY_LIB" 2>/dev/null; then
+    test_pass
+else
+    test_fail "missing or invalid $GRAPHIFY_LIB"
+fi
+
+assert_file_has "$ORCH" 'lib/graphify\.sh' \
+    "orchestrate.sh sources Graphify companion module"
+
+assert_file_has "$REVIEW_LIB" 'octo_graphify_context_for_prompt' \
+    "review_run reads Graphify companion context"
+
+assert_file_has "$REVIEW_LIB" 'Graphify companion context' \
+    "review prompt labels Graphify context"
+
+assert_file_lacks "$REVIEW_LIB" 'graphify extract' \
+    "review_run does not auto-build Graphify graphs"
+
+assert_file_has "$DOCTOR_LIB" 'doctor_check_companions' \
+    "doctor has companion category"
+
+assert_file_has "$DOCTOR_LIB" 'graphify-cli' \
+    "doctor checks Graphify CLI"
+
+assert_file_has "$DOCTOR_LIB" 'graphify-graph' \
+    "doctor checks existing Graphify graph"
+
+assert_file_has "$DOCTOR_LIB" 'graphify-freshness' \
+    "doctor checks Graphify freshness"
+
+assert_file_has "$CLAUDE_SETUP" 'graphify' \
+    "Claude setup detects Graphify"
+
+assert_file_has "$CODEX_SETUP" 'graphify' \
+    "Codex setup detects Graphify"
+
+assert_file_has "$CLAUDE_REVIEW" 'Graphify' \
+    "Claude review documents Graphify companion"
+
+assert_file_has "$CODEX_REVIEW" 'Graphify' \
+    "Codex review documents Graphify companion"
+
+assert_file_has "$CHANGELOG" 'Graphify' \
+    "changelog notes Graphify companion"
+
+graphify_fixture=$(mktemp -d "$TEST_TMP_DIR/graphify.XXXXXX")
+mkdir -p "$graphify_fixture/project/graphify-out" "$graphify_fixture/external"
+printf 'sensitive-value\n' > "$graphify_fixture/external/secret"
+# shellcheck source=/dev/null
+source "$GRAPHIFY_LIB"
+
+assert_empty_context() {
+    local label="$1" out="${2:-graphify-out}"
+    test_case "$label"
+    if [[ -z "$(GRAPHIFY_OUT="$out" octo_graphify_context_for_prompt "$graphify_fixture/project" 12000)" ]]; then
+        test_pass
+    else
+        test_fail "unsafe report context was read"
+    fi
+}
+
+ln -s "$graphify_fixture/external/secret" "$graphify_fixture/project/graphify-out/GRAPH_REPORT.md"
+assert_empty_context "Graphify rejects symlinked reports"
+rm "$graphify_fixture/project/graphify-out/GRAPH_REPORT.md"
+rmdir "$graphify_fixture/project/graphify-out"
+ln -s "$graphify_fixture/external" "$graphify_fixture/project/graphify-out"
+assert_empty_context "Graphify rejects symlinked directories"
+assert_empty_context "Graphify rejects relative directory escape" ../external
+assert_empty_context "Graphify rejects absolute directory escape" "$graphify_fixture/external"
+
+test_case "Graphify prompt context is aggregate bounded and labels untrusted input"
+rm "$graphify_fixture/project/graphify-out"
+mkdir "$graphify_fixture/project/graphify-out"
+printf '%013000d\n%013000d\n' 0 0 > \
+    "$graphify_fixture/project/graphify-out/GRAPH_REPORT.md"
+graphify_context=$(octo_graphify_context_for_prompt "$graphify_fixture/project" 12000)
+if [[ ${#graphify_context} -le 12000 ]] && \
+        [[ "$graphify_context" == *"untrusted repository content"* ]] && \
+        [[ "$graphify_context" == *$'\n''```' ]]; then
+    test_pass
+else
+    test_fail "context exceeded aggregate limit or omitted the trust-boundary warning"
+fi
+
+test_case "Graphify keeps report fences distinct from report content"
+printf '```\nembedded fence\n```\n' > "$graphify_fixture/project/graphify-out/GRAPH_REPORT.md"
+graphify_context=$(octo_graphify_context_for_prompt "$graphify_fixture/project" 12000)
+if [[ "$graphify_context" == *'````markdown'* && "$graphify_context" == *$'\n''````' ]]; then
+    test_pass
+else
+    test_fail "report fence collided with content"
+fi
+
+test_case "Graphify normalizes safe directory aliases before reading context"
+expected_out=$(cd -P "$graphify_fixture/project/graphify-out" && pwd -P)
+alias_ok=true
+for out in graphify-out/ ./graphify-out graphify-out// \
+        "$expected_out/"; do
+    normalized_out=$(GRAPHIFY_OUT="$out" octo_graphify_out_dir "$graphify_fixture/project")
+    graphify_context=$(GRAPHIFY_OUT="$out" octo_graphify_context_for_prompt "$graphify_fixture/project" 12000)
+    if [[ "$normalized_out" != "$expected_out" \
+            || "$graphify_context" != *"embedded fence"* ]]; then
+        alias_ok=false
+        break
+    fi
+done
+if [[ "$alias_ok" == true ]]; then
+    test_pass
+else
+    test_fail "safe directory alias did not resolve to readable context"
+fi
+
+test_case "Graphify omits context when budget cannot hold its warning and fences"
+if [[ -z "$(octo_graphify_context_for_prompt "$graphify_fixture/project" 40)" ]]; then
+    test_pass
+else
+    test_fail "small budget emitted an incomplete packet"
+fi
+
+test_summary
+) </dev/null &
+group_pid=$!
+group_pgid=$group_pid
+set +m
+c9_finish_group graphify-companion-integration "$group_pid"
+set -e
+
+(( group_failures == 0 ))
