@@ -56,6 +56,7 @@ unit/test-octo-events.sh	102
 unit/test-openai-compatible-provider-config.sh	98
 unit/test-council-evidence-and-claims.sh	89
 unit/test-parallel-aggregation-scope.sh	89
+unit/test-runner-parallel.sh	85
 unit/test-feature-delivery.sh	83
 unit/test-vibe-keyring.sh	83
 unit/test-cli-flag-after-subcommand.sh	80

@@ -835,7 +835,11 @@ EOF
 cleanup_test_environment() {
     # Remove temporary directories (includes all mocks)
     if [[ -d "$TEST_TMP_DIR" ]]; then
-        rm -rf "$TEST_TMP_DIR"
+        # Sealed read-only fixture templates need write access back first.
+        rm -rf "$TEST_TMP_DIR" 2>/dev/null || {
+            chmod -R u+rwX "$TEST_TMP_DIR" 2>/dev/null
+            rm -rf "$TEST_TMP_DIR"
+        }
     fi
 }
 
