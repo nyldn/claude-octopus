@@ -1133,8 +1133,8 @@ Failed providers cannot supply scenario evidence. Implementation, evaluation,
 and evidence-write failures stop the run. Holdouts with multiple scenarios
 require one verdict per scenario. Factory checks the saved holdout against
 the original split before each evaluation, including after remediation.
-Factory assigns each verdict to the nearest preceding `### Scenario N` heading
-that starts at the beginning of its line.
+Factory assigns each verdict to the nearest preceding `### Scenario N` reply
+heading that starts at the beginning of its line. The match ignores letter case.
 When a reply includes verdicts, coverage validation fails if a line starts
 with `### Scenario` and lacks a valid numeric ID. Indented headings and
 level-two headings such as `## Notes` or `## Scenario 99` leave the previous
