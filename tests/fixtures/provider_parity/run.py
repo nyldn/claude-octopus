@@ -222,6 +222,14 @@ def remove_tree(root):
         raise RuntimeError(f"could not remove {root}")
 
 
+def wait_readable(fds, timeout=None):
+    poller = select.poll()
+    for fd in fds:
+        poller.register(fd, select.POLLIN)
+    timeout_ms = None if timeout is None else max(0, int(timeout * 1000))
+    return {fd for fd, _ in poller.poll(timeout_ms)}
+
+
 def watch(trigger, result, path_write, ready_write, session, entry):
     os.setpgrp()
     for signum in SIGNALS:
@@ -236,11 +244,10 @@ def watch(trigger, result, path_write, ready_write, session, entry):
     root = None
     try:
         # If teardown already fired before root creation, skip mkdtemp.
-        readable, _, _ = select.select([trigger], [], [], 0)
-        if not readable:
+        if not wait_readable([trigger], 0):
             root = make_root()
             try:
-                os.write(path_write, root.encode())
+                os.write(path_write, os.fsencode(root))
             except BrokenPipeError:
                 pass
             else:
@@ -274,7 +281,7 @@ def read_all(fd):
 
 def launch_suite(trigger, result, ready_write, tag):
     os.setsid()
-    for signum in (*SIGNALS, signal.SIGPIPE):
+    for signum in SIGNALS:
         signal.signal(signum, signal.SIG_DFL)
     signal.pthread_sigmask(signal.SIG_UNBLOCK, SIGNALS)
 
@@ -309,6 +316,7 @@ def launch_suite(trigger, result, ready_write, tag):
     )
     env[TAG] = tag
     bash, script, *args = sys.argv[1:]
+    signal.signal(signal.SIGPIPE, signal.SIG_DFL)
     os.execvpe(bash, [bash, script, "--parity-worker", *args], env)
 
 
@@ -405,12 +413,12 @@ def main():
             pass
         os.close(guard_ready_write)
 
-        readable, _, _ = select.select([ready_read, trigger_read, result_read], [], [])
+        readable = wait_readable([ready_read, trigger_read, result_read])
         watchdog_ready = False
         if ready_read in readable:
             watchdog_ready = os.read(ready_read, 1) == b"1"
         elif trigger_read in readable and result_read not in readable:
-            r2, _, _ = select.select([ready_read, result_read], [], [], 0.02)
+            r2 = wait_readable([ready_read, result_read], 0.02)
             if ready_read in r2:
                 watchdog_ready = os.read(ready_read, 1) == b"1"
             if not watchdog_ready and result_read not in r2:
@@ -455,7 +463,7 @@ def main():
         os.close(trigger_write)  # starts teardown
 
         watchdog_ready = False
-        readable, _, _ = select.select([ready_read, result_read], [], [], 0.02)
+        readable = wait_readable([ready_read, result_read], 0.02)
         if ready_read in readable:
             watchdog_ready = os.read(ready_read, 1) == b"1"
         if not watchdog_ready and result_read not in readable:
@@ -465,7 +473,7 @@ def main():
 
         cleaned = os.read(result_read, 1)
         if not watchdog_ready:
-            ready_late, _, _ = select.select([ready_read], [], [], 0)
+            ready_late = wait_readable([ready_read], 0)
             if ready_read in ready_late:
                 watchdog_ready = os.read(ready_read, 1) == b"1"
         os.close(ready_read)

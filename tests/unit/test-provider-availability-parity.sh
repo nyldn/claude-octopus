@@ -214,4 +214,65 @@ for model in openai/gpt-5.6-sol vendor/blocked; do
 done
 
 parity_finish
+
+test_case "parity supervisor stops descendant processes and removes scratch on SIGTERM"
+probe_dir="$TEST_TMP_DIR/supervisor-cancel-probe"
+mkdir -p "$probe_dir/tmp"
+probe_script="$probe_dir/fixture.sh"
+probe_pid_file="$probe_dir/descendant.pid"
+probe_root_file="$probe_dir/inner.root"
+cat > "$probe_script" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+[[ "${1:-}" == "--parity-worker" ]] && shift
+python3 - "$1" <<'PY' >/dev/null 2>&1 &
+import os, sys, time
+os.setpgrp()
+with open(sys.argv[1], "w", encoding="utf-8") as handle:
+    handle.write(f"{os.getpid()}\n")
+time.sleep(60)
+PY
+printf '%s\n' "$TEST_TMP_DIR" > "$2"
+sleep 60
+EOF
+chmod +x "$probe_script"
+
+TEST_TMP_DIR="$probe_dir/tmp" \
+    python3 "$PROJECT_ROOT/tests/fixtures/provider_parity/run.py" \
+    "$BASH" "$probe_script" "$probe_pid_file" "$probe_root_file" >/dev/null 2>&1 &
+sup_pid=$!
+
+waited=0
+while [[ ( ! -s "$probe_pid_file" || ! -s "$probe_root_file" ) && "$waited" -lt 200 ]]; do
+    sleep 0.05
+    waited=$((waited + 1))
+done
+
+if [[ ! -s "$probe_pid_file" || ! -s "$probe_root_file" ]]; then
+    kill -KILL "$sup_pid" 2>/dev/null || true
+    wait "$sup_pid" 2>/dev/null || true
+    test_fail "parity cancellation fixture never published descendant PID and scratch root"
+else
+    desc_pid="$(tr -d '[:space:]' < "$probe_pid_file")"
+    inner_root="$(tr -d '\r\n' < "$probe_root_file")"
+    kill -TERM "$sup_pid" 2>/dev/null || true
+    sup_rc=0
+    wait "$sup_pid" || sup_rc=$?
+    desc_stat="$(ps -p "$desc_pid" -o stat= 2>/dev/null | tr -d '[:space:]' || true)"
+    desc_alive=0
+    if [[ -n "$desc_stat" && "${desc_stat#Z}" == "$desc_stat" ]]; then
+        desc_alive=1
+        kill -KILL "$desc_pid" 2>/dev/null || true
+    fi
+    if [[ "$sup_rc" -ne 143 ]]; then
+        test_fail "expected supervisor exit 143 on SIGTERM, got $sup_rc (desc_alive=$desc_alive)"
+    elif [[ "$desc_alive" -ne 0 ]]; then
+        test_fail "descendant PID $desc_pid stayed alive (stat=$desc_stat) after supervisor exited"
+    elif [[ -e "$inner_root" ]]; then
+        test_fail "inner scratch root $inner_root remained after supervisor SIGTERM"
+    else
+        test_pass
+    fi
+fi
+
 test_summary
