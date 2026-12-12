@@ -96,7 +96,30 @@ check "progressive synthesis starts from two results" \
 # v8.25 Dark Factory: CLI, defaults, command, and skill contract. Pipeline
 # behavior (holdout split, scoring, retries) lives in test-factory-holdout-evidence.sh.
 # ════════════════════════════════════════════════════════════════════════════
-factory_cli() { (cd "$TEST_TMP_DIR" && OCTOPUS_PROJECT_DIR="$TEST_TMP_DIR" bash "$ORCH" factory "$@" 2>&1) || true; }
+factory_bin="$TEST_TMP_DIR/factory-bin"
+factory_home="$TEST_TMP_DIR/factory-home"
+factory_data="$TEST_TMP_DIR/factory-data"
+factory_ws="$TEST_TMP_DIR/factory-ws"
+factory_proj="$TEST_TMP_DIR/factory-proj"
+factory_tmp="$TEST_TMP_DIR/factory-tmp"
+mkdir -p "$factory_bin" "$factory_home" "$factory_data" "$factory_ws" "$factory_proj" "$factory_tmp"
+printf '#!/bin/sh\n[ "$1" = --version ] && echo "2.1.132 (Claude Code)"\nexit 0\n' > "$factory_bin/claude"
+chmod +x "$factory_bin/claude"
+factory_cli() {
+    (
+        cd "$factory_proj"
+        unset CLAUDE_OCTOPUS_WORKSPACE
+        HOME="$factory_home" \
+        CLAUDE_PLUGIN_DATA="$factory_data" \
+        WORKSPACE_DIR="$factory_ws" \
+        OCTOPUS_WORKSPACE="$factory_ws" \
+        OCTOPUS_PROJECT_DIR="$factory_proj" \
+        TMPDIR="$factory_tmp" \
+        OCTOPUS_SKIP_PROVIDER_PROBES=true \
+        PATH="$factory_bin:$PATH" \
+            bash "$ORCH" factory "$@" 2>&1
+    ) || true
+}
 check "orchestrate.sh factory --help prints Dark Factory usage" bash -c 'grep -q "Dark Factory Mode" <<< "$1"' _ "$(factory_cli --help)"
 check "orchestrate.sh factory without --spec reports the missing spec" bash -c 'grep -q "Missing --spec" <<< "$1"' _ "$(factory_cli)"
 check "factory parses --spec, --holdout-ratio, --max-retries, and --ci" \

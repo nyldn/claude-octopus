@@ -16,11 +16,12 @@ source "$SCRIPT_DIR/../helpers/test-framework.sh"
 test_suite "Runtime lifecycle regressions"
 
 export HOME="$TEST_TMP_DIR/home"
-mkdir -p "$HOME"
+export TMPDIR="$TEST_TMP_DIR/tmp"
+mkdir -p "$HOME" "$TMPDIR"
 PARENT_SENTINEL="$TEST_TMP_DIR/parent-sentinel"
 printf 'parent fixture\n' > "$PARENT_SENTINEL"
 
-tree_parent="" tree_child=""
+tree_parent="" tree_child="" concurrent_pids=""
 cleanup_tree() {
     [[ "$tree_parent" =~ ^[0-9]+$ ]] && kill -KILL "$tree_parent" 2>/dev/null || true
     [[ "$tree_child" =~ ^[0-9]+$ ]] && kill -KILL "$tree_child" 2>/dev/null || true
@@ -29,14 +30,30 @@ cleanup_tree() {
 # writer subshell can then run it. Only the top-level shell may delete fixtures.
 cleanup_runtime_suite() {
     [[ "${BASH_SUBSHELL:-0}" -eq 0 ]] || return 0
+    trap '' INT TERM HUP
     cleanup_tree
+    if [[ -n "${concurrent_pids:-}" ]]; then
+        local cpid
+        for cpid in $concurrent_pids; do
+            kill -TERM -- "-$cpid" "$cpid" 2>/dev/null || true
+        done
+        for cpid in $concurrent_pids; do
+            kill -KILL -- "-$cpid" "$cpid" 2>/dev/null || true
+        done
+        for cpid in $concurrent_pids; do
+            wait "$cpid" 2>/dev/null || true
+        done
+        concurrent_pids=""
+    fi
     if [[ -n "${sleep_pid_file:-}" && -s "$sleep_pid_file" ]]; then
-        kill "$(cat "$sleep_pid_file")" 2>/dev/null || true
+        kill -KILL "$(cat "$sleep_pid_file")" 2>/dev/null || true
     fi
     cleanup_test_environment
 }
 trap cleanup_runtime_suite EXIT
-trap 'cleanup_runtime_suite; exit 130' INT TERM HUP
+trap 'trap - EXIT INT; cleanup_runtime_suite; kill -INT $$' INT
+trap 'trap - EXIT TERM; cleanup_runtime_suite; kill -TERM $$' TERM
+trap 'trap - EXIT HUP; cleanup_runtime_suite; kill -HUP $$' HUP
 
 # ════════════════════════════════════════════════════════════════════════════
 # #947: spawn_agent_capture_pid's PID-wait window must follow the summarizer
@@ -323,6 +340,69 @@ else
     test_fail "resume contract incomplete: $resume_out"
 fi
 
+test_case "retry_failed_subtasks falls back to one cold dispatch when resume_agent fails"
+failed_resume_dir="$TEST_TMP_DIR/failed-resume-fallback"
+mkdir -p "$failed_resume_dir/results"
+failed_resume_result="$failed_resume_dir/codex-tangle-42-2.md"
+cat > "$failed_resume_result" <<'EOF_FAILED_RESUME'
+# Agent: codex
+# Task ID: tangle-42-2
+# Role: implementer
+# Prompt: Implement the failed seat
+# Started: Mon Jun 29 13:41:36 WEST 2026
+
+## Output
+incomplete attempt
+
+## Status: FAILED (Missing completion marker)
+EOF_FAILED_RESUME
+if (
+    source "$PROJECT_ROOT/scripts/lib/agent-utils.sh"
+    WORKSPACE_DIR="$failed_resume_dir"
+    RESULTS_DIR="$failed_resume_dir/results"
+    FAILED_SUBTASKS="result:${failed_resume_result}"$'\n'
+    MAX_QUALITY_RETRIES=1
+    SUPPORTS_CONTINUATION=true
+    OCTOPUS_TANGLE_RETRY_SWITCH_PROVIDER=false
+    log() { :; }
+    is_provider_locked() { return 0; }
+    search_similar_errors() { echo 0; }
+    flag_repeat_error() { :; }
+    should_use_agent_teams() { return 1; }
+    bridge_get_agent_id() {
+        printf '%s\n' "$1" >> "$failed_resume_dir/lookups.log"
+        [[ "$1" == "tangle-42-2" ]] && printf '%s\n' "prev-agent-42"
+    }
+    resume_agent() {
+        printf '%s|%s\n' "$1" "$3" >> "$failed_resume_dir/resume-attempts.log"
+        return 1
+    }
+    spawn_agent_capture_pid() {
+        printf '%s|%s|%s\n' "$1" "$3" "$4" >> "$failed_resume_dir/cold-dispatches.log"
+        printf '%s\n' "99999"
+        return 0
+    }
+    tangle_spawn_subtask() {
+        printf '%s|%s|%s\n' "$1" "$3" "$4" >> "$failed_resume_dir/cold-dispatches.log"
+        TANGLE_SPAWNED_PID="99999"
+        return 0
+    }
+    tangle_wait_for_subtasks() { :; }
+    octopus_tangle_cancel_active() { :; }
+    _octopus_tangle_restore_traps() { :; }
+    review_kill_process_tree_frozen() { :; }
+    review_kill_descendants_frozen() { :; }
+    retry_failed_subtasks "42" "1"
+) &&
+   [[ "$(wc -l < "$failed_resume_dir/resume-attempts.log" | tr -d '[:space:]')" == "1" ]] &&
+   grep -Fxq 'prev-agent-42|tangle-42-retry1-2' "$failed_resume_dir/resume-attempts.log" &&
+   [[ "$(wc -l < "$failed_resume_dir/cold-dispatches.log" | tr -d '[:space:]')" == "1" ]] &&
+   grep -Fxq 'codex|tangle-42-retry1-2|implementer' "$failed_resume_dir/cold-dispatches.log"; then
+    test_pass
+else
+    test_fail "failed resume did not fall back to exactly one cold dispatch"
+fi
+
 run_bridge() {
     local mode="$1"
     (
@@ -519,13 +599,20 @@ jq -s '{phase:"develop",total_agents:length,completed_agents:0,total_time_ms:0,a
   "$CONCURRENT_AGENTS" > "$CONCURRENT_WORKSPACE/progress.json"
 
 concurrent_pids=""
+_runtime_parent_monitor=false
+[[ "$-" == *m* ]] && _runtime_parent_monitor=true
+set -m
 for i in $(seq 1 24); do
-  (printf '{"last_assistant_message":"Done %s","agent_id":"agent-%s","agent_type":"claude"}' "$i" "$i" |
-    OCTO_LOCK_WAIT_SECS=15 OCTO_LOCK_RETRY_MILLIS=100 \
-    OCTOPUS_WORKSPACE="$CONCURRENT_WORKSPACE" "$HOOK") &
+  (
+    set +m
+    printf '{"last_assistant_message":"Done %s","agent_id":"agent-%s","agent_type":"claude"}' "$i" "$i" |
+      OCTO_LOCK_WAIT_SECS=15 OCTO_LOCK_RETRY_MILLIS=100 \
+      OCTOPUS_WORKSPACE="$CONCURRENT_WORKSPACE" "$HOOK"
+  ) &
   concurrent_pids="$concurrent_pids $!"
 done
 (
+  set +m
   source "$PLUGIN_DIR/scripts/lib/validation.sh"
   source "$PLUGIN_DIR/scripts/lib/agents.sh"
   log() { :; }
@@ -536,9 +623,11 @@ done
     "task-1" "develop" "$CONCURRENT_RESULTS/claude-task-1.md"
 ) &
 concurrent_pids="$concurrent_pids $!"
+[[ "$_runtime_parent_monitor" == true ]] || set +m
 for concurrent_pid in $concurrent_pids; do
   wait "$concurrent_pid" || true
 done
+concurrent_pids=""
 if jq -e '
   .total_agents == 24 and
   .completed_agents == 24 and

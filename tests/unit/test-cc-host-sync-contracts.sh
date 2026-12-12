@@ -12,10 +12,12 @@ PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 source "$SCRIPT_DIR/../helpers/test-framework.sh"
 test_suite "Claude Code host-sync contracts"
 
-export HOME="$TEST_TMP_DIR/home" TMPDIR="$TEST_TMP_DIR"
+export HOME="$TEST_TMP_DIR/home" TMPDIR="$TEST_TMP_DIR" PYTHONDONTWRITEBYTECODE=1
 mkdir -p "$HOME"
 trap 'cleanup_test_environment' EXIT
-trap 'cleanup_test_environment; exit 130' INT TERM HUP
+trap 'trap - EXIT INT; cleanup_test_environment; kill -INT $$' INT
+trap 'trap - EXIT TERM; cleanup_test_environment; kill -TERM $$' TERM
+trap 'trap - EXIT HUP; cleanup_test_environment; kill -HUP $$' HUP
 
 ORCH="$PROJECT_ROOT/scripts/orchestrate.sh"
 PROVIDERS="$PROJECT_ROOT/scripts/lib/providers.sh"
@@ -85,22 +87,20 @@ enabled_between 2.1.77 2.1.78 STOP_FAILURE_HOOK PLUGIN_DATA_DIR AGENT_EFFORT
 enabled_between 2.1.79 2.1.80 SKILL_EFFORT RATE_LIMIT_STATUSLINE
 enabled_between 2.1.82 2.1.83 CWD_CHANGED_HOOK FILE_CHANGED_HOOK MANAGED_SETTINGS_D ENV_SCRUB \
     AGENT_INITIAL_PROMPT TASKOUTPUT_DEPRECATED
-enabled_between 2.1.83 2.1.91 TASK_CREATED_HOOK SKILL_PATHS USER_CONFIG HOOK_CONDITIONAL_IF HOOK_ASK_ANSWER \
-    SKILL_DESC_250 BARE_FLAG MODEL_CAP_ENV_VARS CONSOLE_AUTH WORKTREE_HTTP_HOOKS SESSION_ID_HEADER \
-    DEEP_LINK_5K MARKETPLACE_OFFLINE PLUGIN_EXECUTABLES MCP_RESULT_SIZE DISABLE_SKILL_SHELL MULTILINE_DEEP_LINKS
+enabled_between 2.1.83 2.1.84 TASK_CREATED_HOOK SKILL_PATHS USER_CONFIG
+enabled_between 2.1.84 2.1.85 HOOK_CONDITIONAL_IF HOOK_ASK_ANSWER
+enabled_between 2.1.85 2.1.86 SKILL_DESC_250
+enabled_between 2.1.86 2.1.87 BARE_FLAG MODEL_CAP_ENV_VARS CONSOLE_AUTH WORKTREE_HTTP_HOOKS
+enabled_between 2.1.87 2.1.88 DEEP_LINK_5K
+enabled_between 2.1.88 2.1.89 SESSION_ID_HEADER PERMISSION_DENIED_HOOK DEFER_PERMISSION NO_FLICKER
+enabled_between 2.1.89 2.1.90 MARKETPLACE_OFFLINE
+enabled_between 2.1.90 2.1.91 PLUGIN_EXECUTABLES MCP_RESULT_SIZE DISABLE_SKILL_SHELL MULTILINE_DEEP_LINKS
 enabled_between 2.1.125 2.1.126 GATEWAY_MODEL_DISCOVERY PROJECT_PURGE SKILL_ACTIVATED_OTEL_TRIGGER
 enabled_between 2.1.127 2.1.128 PLUGIN_ZIP_DIR MCP_TOOL_COUNTS MCP_WORKSPACE_RESERVED LOCAL_SETTINGS_SUGGESTIONS \
     SUBPROCESS_OTEL_SCRUB INIT_PLUGIN_ERRORS PARALLEL_SHELL_READONLY_RESILIENCE PLUGIN_UPDATE_NPM
 enabled_between 2.1.128 2.1.129 PLUGIN_URL FORCE_SYNC_OUTPUT PACKAGE_MANAGER_AUTO_UPDATE EXPERIMENTAL_MANIFEST_KEYS \
     GATEWAY_MODEL_DISCOVERY_OPT_IN SKILL_OVERRIDES PR_COUNT_MCP_OTEL
 enabled_between 2.1.131 2.1.132 BASH_SESSION_ID_ENV
-
-test_case "each Claude Code release v2.1.84 through v2.1.91 enables at least one capability"
-silent_releases=""
-for patch in 84 85 86 87 88 89 90 91; do
-    [[ "$(flags_at "2.1.$patch")" != "$(flags_at "2.1.$((patch - 1))")" ]] || silent_releases="$silent_releases 2.1.$patch"
-done
-if [[ -z "$silent_releases" ]]; then test_pass; else test_fail "no capability change at:$silent_releases"; fi
 
 test_case "every boundary-tested capability is declared false in orchestrate.sh"
 undeclared=""
@@ -111,7 +111,8 @@ for flag in TASK_MANAGEMENT FORK_CONTEXT BASH_WILDCARDS AGENT_FIELD PERSISTENT_M
     CWD_CHANGED_HOOK FILE_CHANGED_HOOK MANAGED_SETTINGS_D ENV_SCRUB AGENT_INITIAL_PROMPT SKILL_EFFORT \
     RATE_LIMIT_STATUSLINE TASK_CREATED_HOOK SKILL_PATHS USER_CONFIG HOOK_CONDITIONAL_IF HOOK_ASK_ANSWER \
     SKILL_DESC_250 TASKOUTPUT_DEPRECATED POST_COMPACT_HOOK ELICITATION_HOOKS BARE_FLAG MODEL_CAP_ENV_VARS \
-    CONSOLE_AUTH WORKTREE_HTTP_HOOKS SESSION_ID_HEADER DEEP_LINK_5K MARKETPLACE_OFFLINE PLUGIN_EXECUTABLES \
+    CONSOLE_AUTH WORKTREE_HTTP_HOOKS SESSION_ID_HEADER PERMISSION_DENIED_HOOK DEFER_PERMISSION NO_FLICKER \
+    DEEP_LINK_5K MARKETPLACE_OFFLINE PLUGIN_EXECUTABLES \
     MCP_RESULT_SIZE DISABLE_SKILL_SHELL MULTILINE_DEEP_LINKS GATEWAY_MODEL_DISCOVERY PROJECT_PURGE \
     SKILL_ACTIVATED_OTEL_TRIGGER PLUGIN_ZIP_DIR MCP_TOOL_COUNTS MCP_WORKSPACE_RESERVED LOCAL_SETTINGS_SUGGESTIONS \
     SUBPROCESS_OTEL_SCRUB INIT_PLUGIN_ERRORS PARALLEL_SHELL_READONLY_RESILIENCE PLUGIN_UPDATE_NPM PLUGIN_URL \
@@ -170,8 +171,59 @@ check "doctor covers StopFailure, CwdChanged, plugin data, gateway opt-in, skill
 VALIDATE_RELEASE="$PROJECT_ROOT/scripts/validate-release.sh"
 check "release validation smoke-tests --plugin-dir zips and --plugin-url" \
     bash -c 'grep -Fq "claude --plugin-dir \"\$PLUGIN_ZIP\"" "$1" && grep -q -- "--plugin-url" "$1"' _ "$VALIDATE_RELEASE"
-check "runtime release smoke stays opt-in behind OCTOPUS_RELEASE_RUNTIME_SMOKE" \
-    bash -c 'grep -q "OCTOPUS_RELEASE_RUNTIME_SMOKE" "$1"' _ "$VALIDATE_RELEASE"
+test_case "runtime release smoke stays opt-in when OCTOPUS_RELEASE_RUNTIME_SMOKE is unset and runs when enabled"
+release_smoke_bin="$TEST_TMP_DIR/release-smoke-bin"
+release_smoke_calls="$TEST_TMP_DIR/release-smoke-claude.calls"
+release_smoke_tmp="$TEST_TMP_DIR/release-smoke-tmp"
+mkdir -p "$release_smoke_bin" "$release_smoke_tmp"
+cat > "$release_smoke_bin/claude" <<'EOF_CLAUDE_SMOKE'
+#!/bin/sh
+printf '%s\n' "$*" >> "$RELEASE_SMOKE_CALLS"
+if [ "${1:-}" = "--help" ]; then
+    printf '%s\n' "  --plugin-dir <path>  Load plugin directory or .zip archive" "  --plugin-url <url>   Load plugin archive URL"
+fi
+exit 0
+EOF_CLAUDE_SMOKE
+cat > "$release_smoke_bin/zip" <<'EOF_ZIP_SMOKE'
+#!/bin/sh
+printf 'PK\n' > "$2"
+exit 0
+EOF_ZIP_SMOKE
+real_python3="$(command -v python3)"
+cat > "$release_smoke_bin/python3" <<EOF_PY_SMOKE
+#!/bin/sh
+exec "$real_python3" -B "\$@"
+EOF_PY_SMOKE
+chmod +x "$release_smoke_bin/claude" "$release_smoke_bin/zip" "$release_smoke_bin/python3"
+release_smoke_port="$(python3 -B -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')"
+: > "$release_smoke_calls"
+release_out_off="$(
+    unset OCTOPUS_RELEASE_RUNTIME_SMOKE
+    PATH="$release_smoke_bin:$PATH" TMPDIR="$release_smoke_tmp" \
+    RELEASE_SMOKE_CALLS="$release_smoke_calls" \
+        bash "$VALIDATE_RELEASE" 2>&1
+)" || true
+calls_off="$(cat "$release_smoke_calls")"
+: > "$release_smoke_calls"
+release_out_on="$(
+    PATH="$release_smoke_bin:$PATH" TMPDIR="$release_smoke_tmp" \
+    RELEASE_SMOKE_CALLS="$release_smoke_calls" \
+    OCTOPUS_RELEASE_RUNTIME_SMOKE=1 \
+    OCTOPUS_RELEASE_SMOKE_PORT="$release_smoke_port" \
+        bash "$VALIDATE_RELEASE" 2>&1
+)" || true
+calls_on="$(cat "$release_smoke_calls")"
+if grep -Fq "Runtime plugin load smoke is opt-in" <<< "$release_out_off" &&
+   ! grep -Fq -- "--plugin-dir" <<< "$calls_off" &&
+   ! grep -Fq -- "--plugin-url" <<< "$calls_off" &&
+   grep -Fq "Runtime --plugin-dir zip smoke passed" <<< "$release_out_on" &&
+   grep -Fq "Runtime --plugin-url smoke passed" <<< "$release_out_on" &&
+   grep -Fq -- "--plugin-dir" <<< "$calls_on" &&
+   grep -Fq -- "--plugin-url" <<< "$calls_on"; then
+    test_pass
+else
+    test_fail "release smoke gate did not honor OCTOPUS_RELEASE_RUNTIME_SMOKE unset vs 1"
+fi
 
 # ════════════════════════════════════════════════════════════════════════════
 # Session identity (v2.1.132) and persistent plugin data (v2.1.78).
@@ -331,7 +383,7 @@ for skill in flow-discover flow-define flow-develop flow-deliver; do
     if [[ "$skill" == flow-discover ]] && grep -qE '^(agent|context):' "$skill_path"; then
         flow_gaps="$flow_gaps flow-discover(main-context)"
     fi
-    agent=$(python3 - "$PROJECT_ROOT" "$skill_path" <<'PY_AGENT'
+    agent=$(python3 -B - "$PROJECT_ROOT" "$skill_path" <<'PY_AGENT'
 import importlib.util
 from pathlib import Path
 import sys

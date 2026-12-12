@@ -209,8 +209,10 @@ check "#738 council admits OpenRouter on OPENROUTER_API_KEY alone (no binary on 
 check "#738 council reports OpenRouter missing without OPENROUTER_API_KEY" \
     test "$(council_openrouter_status "")" = missing
 
-openrouter_model() {
-    local model_file="$TEST_TMP_DIR/openrouter-model"
+assert_openrouter_model() {
+    local label="$1" mode="$2" expected="$3"
+    local model_file="$TEST_TMP_DIR/openrouter-model" rc=0 actual=""
+    test_case "$label"
     rm -f "$model_file"
     bash -c '
         log() { :; }
@@ -223,12 +225,17 @@ openrouter_model() {
         case "$2" in *env*) export "OCTOPUS_OPENROUTER_MODEL=env-pinned-model" ;; esac
         get_openrouter_model() { echo table-fallback-model; }
         openrouter_execute "test prompt" general 2 "" >/dev/null
-    ' _ "$PROJECT_ROOT" "$1" "$model_file" 2>/dev/null || true
-    cat "$model_file" 2>/dev/null || true
+    ' _ "$PROJECT_ROOT" "$mode" "$model_file" 2>/dev/null || rc=$?
+    actual="$(cat "$model_file" 2>/dev/null || true)"
+    if [[ "$rc" -eq 0 && "$actual" == "$expected" ]]; then
+        test_pass
+    else
+        test_fail "expected rc=0 model=$expected, got rc=$rc model=$actual"
+    fi
 }
-check "#738 openrouter_execute prefers OCTOPUS_OPENROUTER_MODEL over the resolver" test "$(openrouter_model env-and-resolver)" = env-pinned-model
-check "#738 openrouter_execute falls back to resolve_octopus_model" test "$(openrouter_model resolver)" = resolver-model
-check "#738 openrouter_execute falls back to the task-type table last" test "$(openrouter_model plain)" = table-fallback-model
+assert_openrouter_model "#738 openrouter_execute prefers OCTOPUS_OPENROUTER_MODEL over the resolver" env-and-resolver env-pinned-model
+assert_openrouter_model "#738 openrouter_execute falls back to resolve_octopus_model" resolver resolver-model
+assert_openrouter_model "#738 openrouter_execute falls back to the task-type table last" plain table-fallback-model
 
 # ════════════════════════════════════════════════════════════════════════════
 # v9.29 role mapping and agent command construction.
@@ -264,13 +271,24 @@ role_is security-reviewer codex-review:gpt-5.5 legacy
 role_is strategist claude-opus:claude-opus-4.6 legacy
 check "get_role_agent architect resolves claude-opus" test "$(get_role_agent architect)" = claude-opus
 check "get_role_model code-reviewer resolves gpt-6.2-sol" test "$(get_role_model code-reviewer)" = gpt-6.2-sol
-test_case "OCTOPUS_CODEX_MODEL carries GPT-6.2 Sol onto the codex-review CLI"
-review_command=$(
+test_case "OCTOPUS_CODEX_MODEL overrides the codex-review default with a nondefault model"
+review_command_default=$(
     octo_codex_installed_version() { echo 0.171.0; }
-    export "OCTOPUS_CODEX_MODEL=gpt-6.2-sol"
+    unset OCTOPUS_CODEX_MODEL
     get_agent_command codex-review review code-reviewer
 )
-if [[ "$review_command" == *"codex exec review --model gpt-6.2-sol"* ]]; then test_pass; else test_fail "got $review_command"; fi
+review_command_pinned=$(
+    octo_codex_installed_version() { echo 0.171.0; }
+    export "OCTOPUS_CODEX_MODEL=gpt-6.1-terra"
+    get_agent_command codex-review review code-reviewer
+)
+if [[ "$review_command_default" == *"codex exec review --model gpt-6.2-sol"* ]] &&
+   [[ "$review_command_pinned" == *"codex exec review --model gpt-6.1-terra"* ]] &&
+   [[ "$review_command_pinned" != *"gpt-6.2-sol"* ]]; then
+    test_pass
+else
+    test_fail "default=$review_command_default pinned=$review_command_pinned"
+fi
 for agent in perplexity perplexity-fast; do
     check "get_agent_command routes $agent to perplexity_execute" \
         bash -c '[[ "$1" == *perplexity_execute* ]]' _ "$(get_agent_command "$agent" probe researcher 2>/dev/null || true)"
@@ -406,19 +424,24 @@ check "version_compare: 1.9.9 < 2.1.10" version_lt 1.9.9 2.1.10
 check "version_compare: three-digit patch 2.1.131 >= 2.1.14" version_ge 2.1.131 2.1.14
 
 fake_claude_dir="$TEST_TMP_DIR/fake-claude"
-mkdir -p "$fake_claude_dir"
+no_claude_dir="$TEST_TMP_DIR/no-claude-bin"
+mkdir -p "$fake_claude_dir" "$no_claude_dir"
 printf '#!/bin/sh\n[ "$1" = --version ] && echo "$OCTOPUS_TEST_VERSION (Claude Code)"\nexit 0\n' > "$fake_claude_dir/claude"
 chmod +x "$fake_claude_dir/claude"
+for util in sh bash tr sed grep awk head cut sort env; do
+    util_path="$(command -v "$util" 2>/dev/null || true)"
+    [[ -n "$util_path" ]] && ln -sf "$util_path" "$no_claude_dir/$util"
+done
 claude_version_status() {
     (
         log() { :; }
         source "$PROJECT_ROOT/scripts/lib/providers.sh"
         eval "$(sed -n '/^check_claude_version() {/,/^}/p' "$ORCH")"
         if [[ "$1" == none ]]; then
-            PATH="/usr/bin:/bin"
+            PATH="$no_claude_dir"
         else
             export OCTOPUS_TEST_VERSION="$1"
-            PATH="$fake_claude_dir:$PATH"
+            PATH="$fake_claude_dir:$no_claude_dir"
         fi
         check_claude_version | tr '\n' ' '
     )
