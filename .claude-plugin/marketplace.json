@@ -15,7 +15,7 @@
         "source": "url",
         "url": "https://github.com/nyldn/claude-octopus.git"
       },
-      "description": "v11.33.6 - Factory checks holdout evidence and satisfaction scorecards before reporting. 31 personas, 56 commands, 64 skills. Run /octo:setup.",
+      "description": "v11.33.6 - Factory checks holdout evidence before reporting, and /octo:prd runs external research again. 31 personas, 56 commands, 64 skills. Run /octo:setup.",
       "version": "11.33.6",
       "author": {
         "name": "nyldn",

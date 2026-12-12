@@ -847,7 +847,9 @@ Write an AI-optimized PRD using multi-AI orchestration and 100-point scoring fra
 
 **What it does:**
 1. Clarification phase — target users, core problem, success criteria, constraints
-2. Quick research (2 web searches max)
+2. Runs research with available Codex and Antigravity CLIs in temporary workspaces.
+   Antigravity research requires CLI 1.1.12 or later. If neither seat returns
+   evidence, the command falls back to at most two web searches.
 3. Generates structured PRD with sequential phases, explicit non-goals, FR codes, P0/P1/P2 priorities
 4. Scores against 100-point AI-optimization framework
 5. Saves to file

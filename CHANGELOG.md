@@ -6,6 +6,9 @@
 
 ### Fixed
 
+- `/octo:prd` runs research with compatible Codex and Antigravity CLIs again.
+  ([#1626](https://github.com/nyldn/claude-octopus/pull/1626),
+  [#1624](https://github.com/nyldn/claude-octopus/issues/1624))
 - Factory requires one verdict per evaluated scenario in a multi-scenario holdout.
   ([#1609](https://github.com/nyldn/claude-octopus/pull/1609))
 - Factory checks satisfaction scorecard completeness and component score ranges.
