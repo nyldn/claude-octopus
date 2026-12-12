@@ -20,7 +20,7 @@
 
 These fixes address part of [#1304](https://github.com/nyldn/claude-octopus/issues/1304).
 
-### Internal
+### Changed
 
 - Run OpenCode v2 compatibility tests with bounded parallelism and fewer
   environment setups.
