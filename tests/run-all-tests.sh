@@ -1421,24 +1421,36 @@ flock($fh, LOCK_UN); close($fh); exit 0;
 # before advertising its path. Truncates any incomplete trailing fragment in
 # place and removes the file if no complete records remain.
 finalize_case_file() {
-    local case_file="$1"
+    local case_file="$1" short_budget="${2:-false}"
     [[ -n "$case_file" && -s "$case_file" ]] || {
         [[ -z "$case_file" ]] || rm -f "$case_file" 2>/dev/null || true
         return 1
     }
     if command -v python3 >/dev/null 2>&1; then
-        python3 - "$case_file" <<'PY'
-import json, os, sys
+        python3 - "$case_file" "$short_budget" <<'PY'
+import json, os, sys, time
 
 path = sys.argv[1]
+short_budget = sys.argv[2] == "true"
+deadline = (time.monotonic() + 0.05) if short_budget else None
 valid_end = 0
 valid_records = 0
 try:
+    if short_budget and os.path.getsize(path) > 2 * 1024 * 1024:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+        sys.exit(1)
     with open(path, "r+b") as fh:
         data = fh.read()
         pos = 0
         n = len(data)
+        lines_seen = 0
         while pos < n:
+            if deadline is not None and (lines_seen & 63) == 0 and time.monotonic() >= deadline:
+                sys.exit(2)
+            lines_seen += 1
             nl = data.find(b"\n", pos)
             if nl == -1:
                 break
@@ -1473,10 +1485,18 @@ if valid_records == 0:
     sys.exit(1)
 sys.exit(0)
 PY
-        return $?
+        local py_rc=$?
+        if [[ "$py_rc" -ne 0 ]]; then
+            rm -f "$case_file" 2>/dev/null || true
+        fi
+        return "$py_rc"
     fi
     if [[ "$(tail -c 1 "$case_file" 2>/dev/null | od -An -tx1 2>/dev/null | tr -d '[:space:]')" == "0a" ]]; then
         return 0
+    fi
+    if [[ "$short_budget" == true ]]; then
+        rm -f "$case_file" 2>/dev/null || true
+        return 1
     fi
     if command -v perl >/dev/null 2>&1; then
         perl -e '
@@ -1533,7 +1553,8 @@ write_suite_record() {
             last="$(report_sanitize_utf8_json "$line")"
         fi
     fi
-    if finalize_case_file "$case_file"; then
+    [[ -z "${REPORT_SIGNAL:-}" ]] || lock_short=true
+    if finalize_case_file "$case_file" "$lock_short"; then
         cases="$(report_json_str "$case_file")"
     else
         [[ -z "$case_file" ]] || rm -f "$case_file"
@@ -1541,7 +1562,6 @@ write_suite_record() {
     printf -v record '{"suite_id":%s,"category":%s,"status":"%s","exit_code":%d,"duration_ms":%s,"log_path":null,"last_started_case":%s,"cases_jsonl":%s}\n' \
         "$(report_json_str "$test_name")" "$(report_json_str "$(suite_category "$test_name")")" \
         "$status" "$rc" "$duration_field" "$last" "$cases"
-    [[ -z "${REPORT_SIGNAL:-}" ]] || lock_short=true
     if ! printf '%s' "$record" | report_locked_op append "$REPORT_JSONL" "$lock_short" "$start_ms_arg"; then
         REPORT_WRITE_FAILED=true
         echo -e "${RED}Warning: failed to append suite record to --report-jsonl: $REPORT_JSONL${NC}" >&2
