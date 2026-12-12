@@ -66,7 +66,7 @@ octo_hook_workflow_active() {
 
     [[ -r "$state_file" ]] || return 1
     command -v jq >/dev/null 2>&1 || return 1
-    jq -e 'type == "object"' "$state_file" >/dev/null 2>&1 || return 1
+    jq -e 'type == "object" and .phase_status != "failed"' "$state_file" >/dev/null 2>&1 || return 1
 
     hook_session="$(octo_hook_session_id "$input" 2>/dev/null || true)"
     [[ -n "$hook_session" ]] || return 1

@@ -417,6 +417,9 @@ generate_session_name() {
 init_session() {
     local workflow="$1"
     local prompt="$2"
+    local request="${3-$prompt}"
+    local project_dir
+    project_dir=$(CDPATH='' cd -- "${PROJECT_ROOT:-.}" && pwd -P) || return 1
 
     # v8.32.0: Check for mid-session config changes before starting workflow
     check_config_reload
@@ -436,7 +439,8 @@ init_session() {
     # v8.8: Auto-name session via claude rename (non-blocking, best-effort)
     if [[ "$SUPPORTS_AUTH_CLI" == "true" ]] && [[ -n "$CLAUDE_CODE_SESSION" ]]; then
         # Use /rename auto-naming by setting a meaningful name
-        claude --no-input --print "Session: ${session_name}" &>/dev/null &
+        # Detached helpers must not inherit the Embrace session lock.
+        claude --no-input --print "Session: ${session_name}" 8>&- &>/dev/null &
         log "DEBUG" "Auto-naming session: ${session_name}"
     fi
 
@@ -457,22 +461,28 @@ init_session() {
         log ERROR "Could not allocate temporary session state"
         return 1
     }
-    if ! jq -n \
+    # Stream the prompt so the OS's per-argument size limit cannot block session creation.
+    if ! printf '%s' "$prompt" | jq -n \
         --arg session_id "$session_id" \
         --arg host_session_id "${CLAUDE_CODE_SESSION:-}" \
         --arg session_name "$session_name" \
         --arg workflow "$workflow" \
+        --arg project_dir "$project_dir" \
         --arg started_at "$started_at" \
-        --arg prompt "$prompt" \
+        --rawfile prompt /dev/stdin \
+        --rawfile request /dev/fd/3 \
         '{session_id: $session_id, host_session_id: $host_session_id, session_name: $session_name,
-          workflow: $workflow, status: "in_progress", current_phase: null,
+          workflow: $workflow, project_dir: $project_dir, status: "in_progress", current_phase: null,
           started_at: $started_at, last_checkpoint: null,
-          prompt: $prompt, phases: {}}' > "$session_tmp" 2>/dev/null; then
+          prompt: $prompt, request: $request, phases: {}}' \
+        3< <(printf '%s' "$request") > "$session_tmp" 2>/dev/null; then
         rm -f "$session_tmp"
         log ERROR "Could not render session state"
         return 1
     fi
-    if ! mv "$session_tmp" "$SESSION_FILE"; then
+    # Replace the named file. An existing directory must fail publication.
+    if ! python3 -I -c 'import os, sys; os.replace(sys.argv[1], sys.argv[2])' \
+        "$session_tmp" "$SESSION_FILE" 2>/dev/null; then
         rm -f "$session_tmp"
         log ERROR "Could not publish session state"
         return 1
@@ -505,7 +515,18 @@ save_session_checkpoint() {
        --arg output "$output_file" \
        --arg results_root "$results_root" \
        --arg time "$timestamp" \
-       '.phases[$phase] = ({status: $status, output: $output, timestamp: $time}
+       'if .workflow != "embrace" then .
+        # A replacement upstream checkpoint invalidates the artifacts built from it.
+        elif $phase == "probe" then
+            del(.phases.grasp, .phases["debate-define-develop"], .phases.tangle,
+                .phases["debate-develop-deliver"], .phases.ink)
+        elif $phase == "grasp" then
+            del(.phases["debate-define-develop"], .phases.tangle,
+                .phases["debate-develop-deliver"], .phases.ink)
+        elif $phase == "tangle" then
+            del(.phases["debate-develop-deliver"], .phases.ink)
+        else . end
+        | .phases[$phase] = ({status: $status, output: $output, timestamp: $time}
           + (if $results_root == "" then {} else {results_root: $results_root} end))
         | .last_checkpoint = $time | .current_phase = $phase' \
        "$SESSION_FILE" > "$session_tmp" || ! mv "$session_tmp" "$SESSION_FILE"; then
@@ -525,7 +546,7 @@ save_session_checkpoint() {
         memory_observe "decision" \
             "Octopus ${phase} phase ${status}" \
             "Workflow: ${workflow_name}, Phase: ${phase}, Status: ${status}, Output: ${output_file}" \
-            2>/dev/null &
+            8>&- 2>/dev/null &
     fi
 
     log DEBUG "Checkpoint saved: $phase ($status)"
@@ -537,12 +558,12 @@ check_resume_session() {
         return 1
     fi
 
-    local status workflow phase
+    local status workflow phase="${1:-}"
     status=$(jq -r '.status' "$SESSION_FILE" 2>/dev/null)
 
     if [[ "$status" == "in_progress" ]]; then
         workflow=$(jq -r '.workflow' "$SESSION_FILE")
-        phase=$(jq -r '.current_phase // "none"' "$SESSION_FILE")
+        [[ -n "$phase" ]] || phase=$(jq -r '.current_phase // "none"' "$SESSION_FILE")
 
         # Claude Code v2.1.9: CI mode auto-declines session resume
         if [[ "$CI_MODE" == "true" ]]; then
@@ -567,11 +588,26 @@ check_resume_session() {
     return 1  # Start fresh
 }
 
-# Get the phase to resume from
+# Find the last completed Embrace checkpoint for this request. Hook state can
+# point at a phase that has only started, or come from a different invocation.
 get_resume_phase() {
-    if [[ -f "$SESSION_FILE" ]] && command -v jq &> /dev/null; then
-        jq -r '.current_phase // ""' "$SESSION_FILE"
-    fi
+    [[ -f "$SESSION_FILE" ]] && command -v jq &>/dev/null || return 1
+    local project_dir
+    project_dir=$(CDPATH='' cd -- "${PROJECT_ROOT:-.}" && pwd -P) || return 1
+    printf '%s' "$1" | jq -er --rawfile request /dev/stdin --arg project_dir "$project_dir" \
+        --arg host_session_id "${CLAUDE_CODE_SESSION:-}" '
+        def saved($phase; $statuses):
+            .phases[$phase] as $checkpoint |
+            ($statuses | index($checkpoint.status)) != null
+            and ($checkpoint.output | type == "string" and length > 0);
+        select(.workflow == "embrace" and .status == "in_progress"
+               and .project_dir == $project_dir and .host_session_id == $host_session_id
+               and (.request // .prompt) == $request)
+        | select(saved("probe"; ["completed"]))
+        | if saved("grasp"; ["completed"]) then
+              if saved("tangle"; ["completed", "warning"]) then "tangle" else "grasp" end
+          else "probe" end
+    ' "$SESSION_FILE" 2>/dev/null
 }
 
 # Get saved output file for a phase
