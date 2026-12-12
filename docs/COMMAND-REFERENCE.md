@@ -1115,6 +1115,8 @@ holdout ratio and keeps at least one scenario in each group. A holdout ratio of
 or starting implementation if a heading lacks a valid numeric ID. A scenario
 heading starts at the beginning of a line with exactly three hashes and one
 space before `Scenario`. Factory also rejects level-two scenario headings.
+Factory skips scenario generator responses that exceed the output cap.
+It stops before implementation if no provider returns a complete scenario list.
 Before splitting, Factory checks that the saved scenario list matches the
 generated scenarios. It stops before implementation if that list is missing or
 has changed. Factory includes the full visible scenario split when building the initial
