@@ -482,8 +482,17 @@ score_satisfaction() {
 
     local archived_spec="$run_dir/spec.md"
     local spec_content
-    if [[ ! -f "$archived_spec" ]] || ! spec_content=$(<"$archived_spec") ||
-       [[ "$spec_content" != *[![:space:]]* ]]; then
+    if [[ $# -ge 4 ]]; then
+        # Grade the original snapshot after confirming the saved file still matches it.
+        if ! _factory_saved_spec_matches "$archived_spec" "$4"; then
+            log ERROR "Cannot evaluate satisfaction without the saved Factory specification matching the original snapshot: $archived_spec"
+            return 1
+        fi
+        spec_content="$4"
+    elif [[ ! -f "$archived_spec" ]] || ! spec_content=$(<"$archived_spec"); then
+        spec_content=''
+    fi
+    if [[ "$spec_content" != *[![:space:]]* ]]; then
         log ERROR "Cannot evaluate satisfaction without the saved Factory specification: $archived_spec"
         return 1
     fi
@@ -512,14 +521,22 @@ constraint_adherence: X.XX
 quality: X.XX
 justification: <2-3 sentences>"
 
-    local scoring_result="" evaluator
+    local scoring_result="" evaluator evaluator_status
     for evaluator in claude-sonnet claude; do
-        if scoring_result=$(OCTOPUS_OVERSIZE_STRATEGY=fail run_agent_sync \
-                "$evaluator" "$scoring_prompt" 120 "evaluator" "factory" "" require-complete 2>/dev/null); then
-            [[ "$scoring_result" != *[![:space:]]* ]] || break
-        elif [[ "$?" -eq 65 ]]; then
+        evaluator_status=0
+        scoring_result=$(OCTOPUS_OVERSIZE_STRATEGY=fail run_agent_sync \
+            "$evaluator" "$scoring_prompt" 120 "evaluator" "factory" "" require-complete 2>/dev/null) ||
+            evaluator_status=$?
+        if [[ $# -ge 4 ]] && ! _factory_saved_spec_matches "$archived_spec" "$spec_content"; then
+            log ERROR "Cannot finish satisfaction evaluation without the saved Factory specification matching the original snapshot: $archived_spec"
+            return 1
+        fi
+        if [[ "$evaluator_status" -eq 65 ]]; then
             log ERROR "Satisfaction evaluation output was truncated"
             return 1
+        fi
+        if [[ "$evaluator_status" -eq 0 && "$scoring_result" == *[![:space:]]* ]]; then
+            break
         fi
         scoring_result=""
     done
