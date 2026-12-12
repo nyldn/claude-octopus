@@ -146,11 +146,172 @@ test_suite() {
     fi
 }
 
+# Opt-in instrumentation for tests/run-all-tests.sh --report-jsonl. Both are
+# no-ops unless OCTO_LAST_CASE_FILE or OCTO_CASE_TIMING_FILE is set.
+# shortcut: EPOCHREALTIME is wall-clock (bash 5+; whole seconds on bash 3.2),
+# switch to a monotonic source if sub-second case timing must survive clock steps.
+_octo_case_now_ms() {
+    if [[ -n "${EPOCHREALTIME:-}" ]]; then
+        local us="${EPOCHREALTIME/[.,]/}"
+        echo $((us / 1000))
+    else
+        echo $(( $(date +%s) * 1000 ))
+    fi
+}
+
+# Replace any invalid UTF-8 byte sequence with \ufffd while preserving valid
+# UTF-8 characters (RFC 3629). Fast-paths pure ASCII with zero iteration.
+_octo_sanitize_utf8_json() {
+    local LC_ALL=C
+    local s="$1"
+    if [[ "$s" != *[![:ascii:]]* ]]; then
+        printf '%s' "$s"
+        return 0
+    fi
+    local out="" len=${#s} i=0 b0 b1 b2 b3
+    while [[ $i -lt $len ]]; do
+        printf -v b0 '%d' "'${s:i:1}"
+        b0=$((b0 & 255))
+        if [[ $b0 -ge 0 && $b0 -lt 128 ]]; then
+            out+="${s:i:1}"
+            i=$((i + 1))
+        elif [[ $b0 -ge 194 && $b0 -le 223 && $((i + 1)) -lt $len ]]; then
+            printf -v b1 '%d' "'${s:i+1:1}"
+            b1=$((b1 & 255))
+            if [[ $b1 -ge 128 && $b1 -le 191 ]]; then
+                out+="${s:i:2}"
+                i=$((i + 2))
+            else
+                out+='\ufffd'
+                i=$((i + 1))
+            fi
+        elif [[ $b0 -ge 224 && $b0 -le 239 && $((i + 2)) -lt $len ]]; then
+            printf -v b1 '%d' "'${s:i+1:1}"
+            printf -v b2 '%d' "'${s:i+2:1}"
+            b1=$((b1 & 255))
+            b2=$((b2 & 255))
+            if [[ $b2 -ge 128 && $b2 -le 191 ]] && {
+                [[ $b0 -eq 224 && $b1 -ge 160 && $b1 -le 191 ]] ||
+                [[ $b0 -eq 237 && $b1 -ge 128 && $b1 -le 159 ]] ||
+                [[ $b0 -ne 224 && $b0 -ne 237 && $b1 -ge 128 && $b1 -le 191 ]]
+            }; then
+                out+="${s:i:3}"
+                i=$((i + 3))
+            else
+                out+='\ufffd'
+                i=$((i + 1))
+            fi
+        elif [[ $b0 -ge 240 && $b0 -le 244 && $((i + 3)) -lt $len ]]; then
+            printf -v b1 '%d' "'${s:i+1:1}"
+            printf -v b2 '%d' "'${s:i+2:1}"
+            printf -v b3 '%d' "'${s:i+3:1}"
+            b1=$((b1 & 255))
+            b2=$((b2 & 255))
+            b3=$((b3 & 255))
+            if [[ $b2 -ge 128 && $b2 -le 191 && $b3 -ge 128 && $b3 -le 191 ]] && {
+                [[ $b0 -eq 240 && $b1 -ge 144 && $b1 -le 191 ]] ||
+                [[ $b0 -eq 244 && $b1 -ge 128 && $b1 -le 143 ]] ||
+                [[ $b0 -ge 241 && $b0 -le 243 && $b1 -ge 128 && $b1 -le 191 ]]
+            }; then
+                out+="${s:i:4}"
+                i=$((i + 4))
+            else
+                out+='\ufffd'
+                i=$((i + 1))
+            fi
+        else
+            out+='\ufffd'
+            i=$((i + 1))
+        fi
+    done
+    printf '%s' "$out"
+}
+
+# Print a string as a valid UTF-8 JSON string literal (same policy as
+# report_json_str in tests/run-all-tests.sh: valid UTF-8 and C0 controls are
+# preserved/escaped, invalid UTF-8 bytes become \ufffd). Pure bash so per-case
+# instrumentation does not fork python3.
+_octo_json_str() {
+    local LC_ALL=C
+    local s="$1" code oct hex ch
+    s="${s//\\/\\\\}"
+    s="${s//\"/\\\"}"
+    s="${s//$'\b'/\\b}"
+    s="${s//$'\f'/\\f}"
+    s="${s//$'\n'/\\n}"
+    s="${s//$'\r'/\\r}"
+    s="${s//$'\t'/\\t}"
+    if [[ "$s" == *[[:cntrl:]]* ]]; then
+        for code in 1 2 3 4 5 6 7 11 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 127; do
+            printf -v oct '%o' "$code"
+            printf -v ch '%b' "\\0$oct"
+            if [[ "$s" == *"$ch"* ]]; then
+                printf -v hex '%02x' "$code"
+                s="${s//"$ch"/\\u00$hex}"
+            fi
+        done
+    fi
+    if [[ "$s" == *[![:ascii:]]* ]]; then
+        s="$(_octo_sanitize_utf8_json "$s")"
+    fi
+    printf '"%s"' "$s"
+}
+
+_octo_case_started() {
+    if [[ -n "${OCTO_LAST_CASE_FILE:-}" ]]; then
+        # One JSON string on one line, so multi-line names survive. Reject
+        # directory destinations (using mv -fT when supported, else -d guard)
+        # so a temporary marker is never moved inside a directory.
+        if [[ ! -d "$OCTO_LAST_CASE_FILE" ]]; then
+            local tmp="$OCTO_LAST_CASE_FILE.${BASHPID:-$$}.$RANDOM"
+            # Run in a subshell with SIGXFSZ ignored so write failures (e.g.
+            # ulimit -f 0) cannot kill the suite or leave unflushed bytes in
+            # Bash 3.2's parent stdio buffer.
+            if ( trap '' XFSZ 2>/dev/null || true; _octo_json_str "$1"; printf '\n' ) > "$tmp" 2>/dev/null; then
+                if ! mv -fT "$tmp" "$OCTO_LAST_CASE_FILE" 2>/dev/null; then
+                    if [[ ! -d "$OCTO_LAST_CASE_FILE" ]] && mv -f "$tmp" "$OCTO_LAST_CASE_FILE" 2>/dev/null; then
+                        :
+                    else
+                        rm -f "$tmp" 2>/dev/null || true
+                    fi
+                fi
+            else
+                rm -f "$tmp" 2>/dev/null || true
+            fi
+        fi
+    fi
+    if [[ -n "${OCTO_CASE_TIMING_FILE:-}" ]]; then
+        _OCTO_CASE_OPEN=1
+        _OCTO_CASE_START_MS="$(_octo_case_now_ms)"
+    fi
+}
+
+# Record the first outcome of the open case as one JSONL line.
+_octo_case_finished() {
+    [[ -n "${OCTO_CASE_TIMING_FILE:-}" && "${_OCTO_CASE_OPEN:-0}" == 1 ]] || return 0
+    _OCTO_CASE_OPEN=0
+    [[ "${_OCTO_CASE_TIMING_BROKEN:-0}" == 0 ]] || return 0
+    local duration=$(( $(_octo_case_now_ms) - ${_OCTO_CASE_START_MS:-0} ))
+    [[ "$duration" -ge 0 ]] || duration=0
+    if ! (
+        trap '' XFSZ 2>/dev/null || true
+        printf '{"case_name":%s,"status":"%s","duration_ms":%d}\n' \
+            "$(_octo_json_str "$TEST_CASE_NAME")" "$1" "$duration" >> "$OCTO_CASE_TIMING_FILE"
+    ) 2>/dev/null; then
+        # A short write under ulimit -f can leave an unterminated JSON fragment;
+        # discard the file and disable further appends so the runner never
+        # advertises a corrupt cases_jsonl file.
+        _OCTO_CASE_TIMING_BROKEN=1
+        rm -f "$OCTO_CASE_TIMING_FILE" 2>/dev/null || : > "$OCTO_CASE_TIMING_FILE" 2>/dev/null || true
+    fi
+}
+
 test_case() {
     local name="$1"
     TEST_CASE_NAME="$name"
     TESTS_TOTAL=$((TESTS_TOTAL + 1))
     TEST_START_TIME=$(date +%s)
+    _octo_case_started "$name"
 
     echo -e "\n${BLUE}▶ $name${NC}"
 
@@ -162,6 +323,7 @@ test_case() {
 
 test_pass() {
     TESTS_PASSED=$((TESTS_PASSED + 1))
+    _octo_case_finished pass
     local duration=$(($(date +%s) - TEST_START_TIME))
     echo -e "${GREEN}  ✓ PASS${NC} (${duration}s)"
 
@@ -175,6 +337,7 @@ test_fail() {
     local message="$1"
     TESTS_FAILED=$((TESTS_FAILED + 1))
     FAILED_TESTS+=("$TEST_CASE_NAME: $message")
+    _octo_case_finished fail
     local duration=$(($(date +%s) - TEST_START_TIME))
     echo -e "${RED}  ✗ FAIL${NC} (${duration}s)"
     echo -e "${RED}    $message${NC}"
@@ -189,6 +352,7 @@ test_skip() {
     local reason="$1"
     TESTS_SKIPPED=$((TESTS_SKIPPED + 1))
     SKIPPED_TESTS+=("$TEST_CASE_NAME: $reason")
+    _octo_case_finished skip
     echo -e "${YELLOW}  ⊘ SKIP${NC} - $reason"
 }
 
@@ -420,8 +584,9 @@ assert_json_equals() {
     local message="${3:-JSON values not equal}"
 
     # Normalize JSON (remove whitespace differences)
-    local norm_expected=$(echo "$expected" | tr -d '[:space:]')
-    local norm_actual=$(echo "$actual" | tr -d '[:space:]')
+    local norm_expected norm_actual
+    norm_expected=$(echo "$expected" | tr -d '[:space:]')
+    norm_actual=$(echo "$actual" | tr -d '[:space:]')
 
     if [[ "$norm_expected" == "$norm_actual" ]]; then
         return 0
@@ -456,9 +621,10 @@ assert_within_time() {
     local command="$2"
     local message="${3:-Command took too long}"
 
-    local start_time=$(date +%s)
+    local start_time end_time
+    start_time=$(date +%s)
     eval "$command" >/dev/null 2>&1
-    local end_time=$(date +%s)
+    end_time=$(date +%s)
     local duration=$((end_time - start_time))
 
     if [[ "$duration" -le "$max_seconds" ]]; then
@@ -527,7 +693,8 @@ assert_mock_called() {
         return 1
     fi
 
-    local actual_count=$(cat "$count_file")
+    local actual_count
+    actual_count=$(cat "$count_file")
     if [[ "$actual_count" -eq "$expected_times" ]]; then
         return 0
     else
@@ -675,6 +842,82 @@ cleanup_test_environment() {
 # Trap to ensure cleanup on exit
 trap cleanup_test_environment EXIT
 
+# Call as the suite's last command. Run every case group in a separate shell
+# under the Council session supervisor so teardown stops all descendants even
+# after a group fails, Ctrl-C, or caller-group SIGKILL.
+run_isolated_test_groups() {
+    if [[ "${1:-}" == --supervised ]]; then
+        shift
+    fi
+    if [[ $# -eq 0 ]]; then
+        printf 'run_isolated_test_groups requires at least one group\n' >&2
+        return 1
+    fi
+    if [[ -z "${_CT_SUPERVISED_ROOT:-}" || "$_CT_SUPERVISED_ROOT" != "${TMPDIR:-}" ]]; then
+        local _supervisor_bash="$BASH"
+        if ! "$_supervisor_bash" -c : >/dev/null 2>&1; then
+            _supervisor_bash="$(command -v bash)"
+        fi
+        exec python3 -S "$SCRIPT_DIR/../fixtures/council_command/supervise.py" "$_supervisor_bash" "$0"
+    fi
+
+    local group result=0 failed_groups="" _test_group_root="" _test_group_pid=""
+    trap _cleanup_test_groups EXIT
+    trap '_cleanup_test_groups; trap - EXIT INT; kill -INT $$' INT
+    trap '_cleanup_test_groups; trap - EXIT TERM; kill -TERM $$' TERM
+    trap '_cleanup_test_groups; trap - EXIT HUP; kill -HUP $$' HUP
+    _test_group_root="$(mktemp -d "${TMPDIR:-/tmp}/octopus-groups.XXXXXX")"
+    set -m
+
+    for group in "$@"; do
+        (
+            set +m
+            TMPDIR="$_test_group_root/$group"
+            TEST_TMP_DIR="$TMPDIR/tests"
+            MOCK_BIN_DIR="$TEST_TMP_DIR/mock-bin"
+            trap cleanup_test_environment EXIT
+            mkdir -p "$TMPDIR"
+            export TMPDIR
+            "$group"
+        ) </dev/null &
+        _test_group_pid=$!
+        if ! wait "$_test_group_pid"; then
+            result=1
+            failed_groups="$failed_groups $group"
+        fi
+        _stop_test_group "$_test_group_pid"
+        _test_group_pid=""
+    done
+
+    if [[ "$result" -ne 0 ]]; then
+        printf 'Failed test groups:%s\n' "$failed_groups" >&2
+    fi
+    exit "$result"
+}
+
+_stop_test_group() {
+    kill -KILL -- "-$1" 2>/dev/null || true
+    wait "$1" 2>/dev/null || true
+}
+
+_cleanup_test_groups() {
+    trap '' INT TERM HUP
+    local pid
+    # A signal can arrive while Bash is starting a group, before $! is saved.
+    for pid in ${_test_group_pid:-$(jobs -p)}; do
+        _stop_test_group "$pid"
+    done
+    if [[ -n "$_test_group_root" ]]; then
+        rm -rf -- "$_test_group_root"
+    fi
+    if declare -F cleanup_test_group_fixtures >/dev/null; then
+        cleanup_test_group_fixtures
+    fi
+    if [[ -z "${_CT_SUPERVISED_ROOT:-}" || "${TEST_TMP_DIR:-}" != "$_CT_SUPERVISED_ROOT" ]]; then
+        cleanup_test_environment
+    fi
+}
+
 #==============================================================================
 # Helper Functions
 #==============================================================================
@@ -703,6 +946,7 @@ use_stub_codex_version() {
 
 # Export functions for use in test scripts
 export -f test_suite test_case test_pass test_fail test_skip skip_if
+export -f _octo_json_str _octo_case_now_ms _octo_case_started _octo_case_finished
 export -f before_each after_each before_all after_all
 export -f assert_equals assert_not_equals assert_contains assert_not_contains
 export -f assert_matches assert_true assert_false

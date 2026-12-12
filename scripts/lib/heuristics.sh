@@ -708,9 +708,13 @@ $synthesis
 EOF
 
     if declare -F research_synthesis_publish >/dev/null 2>&1; then
-        if ! research_synthesis_publish "$draft_file" "$synthesis_file"; then
+        local publish_status=0
+        research_synthesis_publish "$draft_file" "$synthesis_file" || publish_status=$?
+        if [[ "$publish_status" == 1 ]]; then
             probe_synthesis_repair "$synthesis_agent" "$draft_file" "$evidence_catalog" "$local_evidence_root" "$original_prompt" || return 1
             research_synthesis_publish "$draft_file" "$synthesis_file" || return 1
+        elif [[ "$publish_status" != 0 ]]; then
+            return 1
         fi
     fi
 
