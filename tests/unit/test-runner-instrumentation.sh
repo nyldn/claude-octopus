@@ -861,9 +861,10 @@ for key, value in settings:
     ambient = dict(clean_env, **{key: value})
     result = run(runner, ambient)
     assert result.returncode == 1 and "intentional Node failure" in result.stdout, (value, result.stdout)
-    if value.startswith("--import="):
-        # Node runs preloads before any launcher code. Inject this option
-        # after startup to exercise inheritance at the helper's spawn boundary.
+    if key == "NODE_OPTIONS":
+        # Node rejects some test flags in NODE_OPTIONS on Node 18 and runs
+        # preloads before launcher code. Inject NODE_OPTIONS after startup to
+        # exercise scrubbing at the helper's spawn boundary.
         code = """import { pathToFileURL } from 'node:url';
             process.env.NODE_OPTIONS = process.env.FIXTURE_NODE_OPTIONS;
             await import(pathToFileURL(process.argv[1]));"""
@@ -874,7 +875,7 @@ for key, value in settings:
     assert result.returncode == 1 and "intentional Node failure" in result.stdout, (value, result.stdout)
 
 for arg in ("./tests/unit/fail.test.mjs", r".\tests\unit\fail.test.mjs",
-            str(tree / "unit/fail.test.mjs")):
+            str((tree / "unit/fail.test.mjs").resolve())):
     result = run(["node", helper, "--list", arg], clean_env)
     assert (result.returncode, result.stdout.strip()) == (0, "unit/fail.test.mjs"), (arg, result.stdout)
 for arg in ("unit/../unit/fail.test.mjs", r"..\unit\fail.test.mjs",

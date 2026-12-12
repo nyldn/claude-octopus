@@ -1,5 +1,11 @@
 // Used alongside TAP in the Bash runner when JSONL case timing is enabled.
+// Requires Node.js >= 18.17.0 for test:enqueue/test:dequeue start events.
 import { appendFileSync, writeFileSync } from 'node:fs';
+
+const [nodeMajor, nodeMinor] = process.versions.node.split('.').map(part => Number.parseInt(part, 10));
+if (!(nodeMajor > 18 || (nodeMajor === 18 && nodeMinor >= 17))) {
+    throw new Error(`node-case-reporter.mjs requires Node.js >= 18.17.0 (found ${process.versions.node}).`);
+}
 
 export default async function* reportCases(events) {
     const { OCTO_CASE_TIMING_FILE: cases, OCTO_LAST_CASE_FILE: last } = process.env;
