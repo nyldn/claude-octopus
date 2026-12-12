@@ -284,8 +284,9 @@ suite_alive_fast() {
 }
 
 # Monotonic millisecond clock for cancellation deadline accounting (never reads
-# wall-clock EPOCHREALTIME). Returns empty string if no monotonic clock exists,
-# letting callers fall back to finite iteration caps.
+# wall-clock EPOCHREALTIME and never forks python3 per tick, which would burn
+# run-ci-step.py's 500ms SIGKILL grace on macOS). Returns empty string if no
+# zero-fork monotonic clock exists, letting callers fall back to finite tick caps.
 cleanup_now_ms() {
     local up="" secs="" cs=""
     if [[ -r /proc/uptime ]]; then
@@ -300,9 +301,6 @@ cleanup_now_ms() {
                 return 0
             fi
         fi
-    fi
-    if command -v python3 >/dev/null 2>&1; then
-        python3 -c 'import time; print(int(time.monotonic() * 1000))' 2>/dev/null || true
     fi
 }
 
@@ -320,7 +318,9 @@ scan_pgrep_descendants() {
             queue+=("$cur")
         fi
     done
-    while [[ "$idx" -lt "${#queue[@]}" && "$idx" -lt 32 ]]; do
+    local max_nodes=32
+    [[ -n "$deadline_ms" ]] || max_nodes=12
+    while [[ "$idx" -lt "${#queue[@]}" && "$idx" -lt "$max_nodes" ]]; do
         if [[ -n "$deadline_ms" ]]; then
             now_ms="$(cleanup_now_ms)"
             [[ -z "$now_ms" || "$now_ms" -lt "$deadline_ms" ]] || break
@@ -684,7 +684,9 @@ cleanup_interrupted_suite() {
             fi
             scan_out=""
             scan_rc=0
-            scan_out="$(scan_suite_procs_bounded "$pid" "$use_pgid_flag" "$verified_pgid" "$tracked" 4)" || scan_rc=$?
+            pass_ticks=4
+            [[ -r /proc/self/stat ]] || pass_ticks=3
+            scan_out="$(scan_suite_procs_bounded "$pid" "$use_pgid_flag" "$verified_pgid" "$tracked" "$pass_ticks")" || scan_rc=$?
             if [[ "$scan_rc" -ne 0 ]]; then
                 [[ "$scan_rc" -eq 124 ]] && scan_timed_out=true
                 # On Linux, /proc walk succeeds in <15ms even when ps fails or hangs.
@@ -749,7 +751,9 @@ cleanup_interrupted_suite() {
             fi
             # Grace window bounded by both monotonic clock and a finite tick cap
             # (never waits for wall time to catch up and never invokes blocking ps).
-            while [[ "$grace_ticks" -lt 4 ]]; do
+            local max_grace_ticks=4
+            [[ -n "$grace_until_ms" ]] || max_grace_ticks=3
+            while [[ "$grace_ticks" -lt "$max_grace_ticks" ]]; do
                 if [[ -n "$grace_until_ms" ]]; then
                     now_ms="$(cleanup_now_ms)"
                     [[ -z "$now_ms" || "$now_ms" -lt "$grace_until_ms" ]] || break
@@ -1187,6 +1191,9 @@ try:
     if mode == "validate":
         sys.exit(0)
     try:
+        # Advance fg_offset to EOF before writing: on Darwin/XNU, vn_write checks
+        # RLIMIT_FSIZE against fp->fg_offset before IO_APPEND jumps to EOF.
+        os.lseek(fd, 0, os.SEEK_END)
         view = memoryview(record)
         written = 0
         while written < len(record):
@@ -1252,6 +1259,7 @@ if ($prev_size > 0) {
     }
 }
 if ($mode eq "validate") { flock($fh, LOCK_UN); close($fh); exit 0; }
+sysseek($fh, 0, SEEK_END);
 my ($off, $len, $ok) = (0, length($record), 1);
 while ($off < $len) {
     my $n = syswrite($fh, $record, $len - $off, $off);
