@@ -24,7 +24,8 @@ export default async function* reportCases(events) {
             } else {
                 const startedType = types.shift() ?? data.type;
                 if (!types.length) pending.delete(key);
-                if (startedType === 'test') writeFileSync(last, JSON.stringify(data.name) + '\n');
+                // Node 18.17+ emits enqueue/dequeue without data.type; only skip explicit suites.
+                if (startedType !== 'suite') writeFileSync(last, JSON.stringify(data.name) + '\n');
             }
         } else if (type === 'test:pass' || type === 'test:fail') {
             if (data.details?.type === 'suite') continue;

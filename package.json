@@ -71,7 +71,7 @@
   "author": "nyldn",
   "license": "MIT",
   "engines": {
-    "node": ">=18.17.0"
+    "node": ">=18"
   },
   "publishConfig": {
     "access": "public",
