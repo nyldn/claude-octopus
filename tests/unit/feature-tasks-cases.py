@@ -1,25 +1,127 @@
 #!/usr/bin/env python3
 """Exercise task identity and scheduling with disposable Git repositories."""
 
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager, suppress
 import importlib.util
 import json
 import os
 from pathlib import Path
+import shutil
+import signal
 import subprocess
 import sys
 import tempfile
 import time
-import signal
 import unittest
 import uuid
 
-PLUGIN = Path(sys.argv.pop(1)).resolve()
+
+PLUGIN = Path(__file__).resolve().parents[2]
+stop_signal = None
 spec = importlib.util.spec_from_file_location("feature_tasks", PLUGIN / "scripts/helpers/feature-tasks.py")
 helper = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(helper)
+
+
+def request_stop(signum, _frame):
+    # The main thread can receive a signal while it holds a threading lock.
+    # Publish a flag and let the running cases check it at their next poll.
+    global stop_signal
+    if stop_signal is None:
+        stop_signal = signum
+
+
+def check_stop():
+    if stop_signal is not None:
+        raise KeyboardInterrupt
+
+
+def kill_session(process):
+    # The real launcher uses Bash job control to create additional process
+    # groups in this session. Stop the dispatch shell before looking for them.
+    with suppress(ProcessLookupError):
+        os.killpg(process.pid, signal.SIGSTOP)
+    rows = subprocess.check_output(
+        ["/bin/ps", "-ax", "-o", "pid=", "-o", "stat="], text=True,
+    )
+    groups = {process.pid}
+    for row in rows.splitlines():
+        pid_text, status = row.split()
+        pid = int(pid_text)
+        if status.startswith("Z"):
+            continue
+        with suppress(ProcessLookupError):
+            if os.getsid(pid) == process.pid:
+                groups.add(os.getpgid(pid))
+    for group in groups:
+        with suppress(ProcessLookupError):
+            os.killpg(group, signal.SIGKILL)
+
+
+@contextmanager
+def fixture_process(args, **kwargs):
+    check_stop()
+    with subprocess.Popen(args, start_new_session=True, **kwargs) as process:
+        try:
+            yield process
+        except BaseException:
+            if args[0] == "/bin/bash":
+                kill_session(process)
+            elif process.poll() is None:
+                process.kill()
+            raise
+
+
+def run_process(args, *, input=None, timeout=None, capture_output=False, check=False, **kwargs):
+    if input is not None:
+        kwargs["stdin"] = subprocess.PIPE
+    if capture_output:
+        kwargs.update(stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    with fixture_process(args, **kwargs) as process:
+        deadline = time.monotonic() + timeout if timeout is not None else None
+        while True:
+            check_stop()
+            remaining = 0.025 if deadline is None else deadline - time.monotonic()
+            try:
+                stdout, stderr = process.communicate(input, timeout=max(0, min(0.025, remaining)))
+                break
+            except subprocess.TimeoutExpired as error:
+                if remaining <= 0:
+                    raise subprocess.TimeoutExpired(args, timeout, error.output, error.stderr) from None
+                input = None
+        result = subprocess.CompletedProcess(args, process.returncode, stdout, stderr)
+        if check:
+            result.check_returncode()
+        return result
+
+
+def git(root, *args):
+    return run_process(["git", "-C", str(root), *args], check=True, capture_output=True).stdout
+
+
+# Poll real completion markers more often in the dispatch fixtures. Leave every
+# deadline and sleep outside the production marker loop on the real clock.
+MARKER_POLL = r'''
+sleep() {
+    if [[ "${FUNCNAME[1]:-}" == tangle_wait_for_subtasks && "$1" == 2 ]]; then
+        local task_id="" pass
+        for ((pass=0; pass<10; pass++)); do
+            for task_id in "${task_ids[@]}"; do
+                [[ -f "$_done_dir/$task_id.done" ]] || break
+            done
+            [[ -z "$task_id" || -f "$_done_dir/$task_id.done" ]] && return 0
+            command sleep 0.05
+        done
+    else
+        command sleep "$@"
+    fi
+}
+'''
+
 FID = "cb796828-bdc3-4a2a-aea4-bf5f74722f61"
 
-RUNTIME_SHELL = r'''
+RUNTIME_SHELL = MARKER_POLL + r'''
 set -u
 source "$PLUGIN/scripts/lib/testing.sh"
 source "$PLUGIN/scripts/lib/workflows.sh"
@@ -76,10 +178,13 @@ run_agent_sync_consultative() {
 }
 spawn_agent_capture_pid() {
     local id="$3"
-    if [[ -n "${FIXTURE_LAUNCH_DELAY:-}" ]]; then sleep "$FIXTURE_LAUNCH_DELAY"; fi
+    if [[ -n "${FIXTURE_LAUNCH_DELAY:-}" && "$id" != *-T001 ]]; then
+        sleep "$FIXTURE_LAUNCH_DELAY"
+    fi
     python3 "$FIXTURE_RUNTIME/worker.py" "$id" "$OCTOPUS_FEATURE_WAVE_JSON" "$EXEC_ROOT" "$FIXTURE_RUNTIME" "$WORKSPACE_DIR" "$RESULTS_DIR" > /dev/null 2>&1 &
     local worker_pid="$!"
     octopus_pid_register "$worker_pid" codex "$id" >/dev/null || return 1
+    : > "$FIXTURE_RUNTIME/$id.$worker_pid.registered"
     printf '%s\n' "$worker_pid"
 }
 if [[ "${MUTATE_NEXT:-false}" == true ]]; then
@@ -97,7 +202,8 @@ if [[ -n "${FEATURE_TASK_HISTORY_COMPLETION:-}" && "${FIXTURE_RESUME_VERIFIER:-p
 import json,sys
 from pathlib import Path
 candidates=json.load(open(sys.argv[1]))
-assert candidates["tasks"] and Path(sys.argv[2], "src/file1.py").read_text()=="validated T001\n"
+if not (candidates["tasks"] and Path(sys.argv[2], "src/file1.py").read_text()=="validated T001\n"):
+    raise AssertionError("resume verifier did not receive the expected candidate")
 VERIFY
         local rc=$?
         if [[ "${FIXTURE_RESUME_MUTATE:-false}" == true ]]; then printf 'user after verify\n' > "$EXEC_ROOT/src/file1.py"; fi
@@ -138,7 +244,8 @@ import fcntl,json,os,sys,time
 from pathlib import Path
 task_id,wave_path,root,runtime,workspace,results=sys.argv[1:]
 tid=task_id.rsplit("-",1)[-1]
-task=next(item for item in json.load(open(wave_path))["selected"] if item["id"]==tid)
+selected=json.load(open(wave_path))["selected"]
+task=next(item for item in selected if item["id"]==tid)
 def event(kind):
     with open(Path(runtime)/"events.jsonl", "a") as handle:
         fcntl.flock(handle,fcntl.LOCK_EX)
@@ -148,6 +255,7 @@ def rendezvous():
     expected=int(os.environ.get("FIXTURE_EXPECTED_CONCURRENCY", "0"))
     if not expected:
         return True
+    gap=float(os.environ.get("FIXTURE_RENDEZVOUS_GAP", "8"))
     state_path=Path(runtime)/"rendezvous.json"
     lock_path=Path(runtime)/"rendezvous.lock"
     joined=False
@@ -155,7 +263,7 @@ def rendezvous():
         with open(lock_path, "a") as lock:
             fcntl.flock(lock,fcntl.LOCK_EX)
             state=json.loads(state_path.read_text()) if state_path.exists() else {
-                "participants":[], "deadline":time.monotonic()+8, "released":False, "failed":False}
+                "participants":[], "deadline":time.monotonic()+gap, "released":False, "failed":False}
             now=time.monotonic()
             if not state["released"] and now >= state["deadline"]:
                 state["failed"]=True
@@ -165,21 +273,33 @@ def rendezvous():
                 # Bound the gap between joins, so slow healthy launches may
                 # take more than eight seconds in total. Expiry stays final.
                 if not state["failed"] and not state["released"]:
-                    state["deadline"]=now+8
+                    state["deadline"]=now+gap
             if not state["failed"] and len(state["participants"]) == expected:
                 state["released"]=True
             state_path.write_text(json.dumps(state))
         if state["failed"] or state["released"]:
             return state["released"] and not state["failed"]
         time.sleep(0.02)
+# A fast fixture worker must stay available until the real ledger has
+# registered it. Bound the wait if the dispatcher fails before registration.
+registered=Path(runtime)/f"{task_id}.{os.getpid()}.registered"
+registration_deadline=time.monotonic()+10
+while not registered.exists():
+    if time.monotonic() >= registration_deadline:
+        sys.exit("fixture worker was never registered")
+    time.sleep(0.02)
 if os.environ.get("FIXTURE_STALL_ID")==tid:
-    time.sleep(9)
+    time.sleep(float(os.environ["FIXTURE_RENDEZVOUS_GAP"])+1)
 event("start")
 # Keep real workers alive until the whole six-task wave has started. A slow
 # launcher must not turn the capacity assertion into a 1.2-second race.
 ready=rendezvous()
 if ready:
-    time.sleep(1.2)
+    hold=os.environ.get("FIXTURE_WORKER_HOLD")
+    if hold is not None:
+        time.sleep(float(hold))
+    elif len(selected)>1:
+        time.sleep(1.2)
 failed=not ready or os.environ.get("FIXTURE_FAIL_ID")==tid
 if not failed:
     target=Path(root)/(task["files"] or task["creates"])[0]
@@ -192,7 +312,7 @@ marker=Path(workspace)/".octo/agents"/(task_id+".done")
 marker.write_text("1" if failed else "0")
 '''
 
-REAL_RUNTIME = r'''
+REAL_RUNTIME = MARKER_POLL + r'''
 source "$PLUGIN/scripts/lib/testing.sh"
 source "$PLUGIN/scripts/lib/workflows.sh"
 source "$PLUGIN/scripts/lib/parallel.sh"
@@ -266,7 +386,8 @@ import json,os,sys
 from pathlib import Path
 prompt=sys.stdin.read()
 wave=json.loads(Path(os.environ['OCTOPUS_FEATURE_WAVE_JSON']).read_text())
-assert len(wave['selected']) == 1
+if len(wave['selected']) != 1:
+    raise AssertionError("provider expected one selected task")
 task=wave['selected'][0]
 root=Path(os.environ['OCTOPUS_PROJECT_DIR'])
 with open(Path(os.environ['FIXTURE_RUNTIME'])/'dispatches.jsonl','a') as out:
@@ -282,24 +403,41 @@ print('Implemented '+str(target.relative_to(root))+' for '+task['id']+'. Verifie
 '''
 
 class TaskCases(unittest.TestCase):
-    def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(prefix="octopus-feature-tasks-")
-        self.root = Path(self.temp.name) / "source"
-        self.root.mkdir()
-        self.git("init", "-q")
-        self.git("config", "user.name", "Fixture")
-        self.git("config", "user.email", "fixture@example.invalid")
-        (self.root / "src").mkdir()
+    @classmethod
+    def setUpClass(cls):
+        template = tempfile.TemporaryDirectory(prefix="octopus-feature-template-")
+        cls.addClassCleanup(template.cleanup)
+        cls.template = Path(template.name)
+        git(cls.template, "init", "-q")
+        git(cls.template, "config", "user.name", "Fixture")
+        git(cls.template, "config", "user.email", "fixture@example.invalid")
+        (cls.template / "src").mkdir()
         for index in range(1, 8):
-            (self.root / "src" / ("file%d.py" % index)).write_text("pass\n")
-        self.git("add", ".")
-        self.git("commit", "-qm", "fixture")
+            (cls.template / "src" / ("file%d.py" % index)).write_text("pass\n")
+        git(cls.template, "add", ".")
+        git(cls.template, "commit", "-qm", "fixture")
 
-    def tearDown(self):
-        self.temp.cleanup()
+    def setUp(self):
+        check_stop()
+        self.temp = tempfile.TemporaryDirectory(prefix="octopus-feature-tasks-")
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name) / "source"
+        # Copy the Git index, configuration and objects without shared links.
+        shutil.copytree(self.template, self.root)
+
+    def run(self, result=None):
+        try:
+            return super().run(result)
+        except KeyboardInterrupt:
+            self.doCleanups()
+            raise
 
     def git(self, *args):
-        return subprocess.run(["git", "-C", str(self.root), *args], check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE).stdout
+        return git(self.root, *args)
+
+    def process(self, args, *, env=None, **kwargs):
+        env = dict(os.environ if env is None else env, TMPDIR=self.temp.name)
+        return run_process(args, env=env, **kwargs)
 
     def task(self, index, **changes):
         return {"id": "T%03d" % index, "title": "Task %d" % index, "requirements": ["FR-%03d" % index],
@@ -388,7 +526,7 @@ class TaskCases(unittest.TestCase):
                        if not key.startswith(("FEATURE_", "GIT_", "OCTOPUS_FEATURE", "OCTOPUS_WORKFLOW_STATE"))}
         environment.update(HOME=str(home), OCTOPUS_PROJECT_DIR=str(self.root),
                            CLAUDE_OCTOPUS_WORKSPACE=str(Path(self.temp.name) / "workflow-runtime"))
-        result = subprocess.run(["/bin/bash", str(PLUGIN / "scripts/helpers/feature-workflow.sh"), *args],
+        result = self.process(["/bin/bash", str(PLUGIN / "scripts/helpers/feature-workflow.sh"), *args],
                                 cwd=self.root, env=environment, capture_output=True, text=True, timeout=20)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         return [json.loads(line) for line in result.stdout.splitlines() if line.startswith("{")][-1]
@@ -431,7 +569,7 @@ class TaskCases(unittest.TestCase):
 
     def test_inactive_plan_completion_needs_no_feature_identity(self):
         environment = {**os.environ, "PLUGIN": str(PLUGIN)}
-        result = subprocess.run(["/bin/bash"], input='''set -eu
+        result = self.process(["/bin/bash"], input='''set -eu
 source "$PLUGIN/scripts/lib/feature-workflow.sh"
 FEATURE_ACTIVE=false
 unset FEATURE_ID
@@ -502,7 +640,7 @@ printf 'inactive-safe\\n'
                      "- [ ] T001 [P] [FR-001] Edit `src/file1.py`\n- [ ] T002 [FR-002] Edit `src/file2.py`\n"):
             with self.subTest(text=text):
                 tasks.write_text(text)
-                result = subprocess.run([sys.executable, str(PLUGIN / "scripts/helpers/feature-tasks.py"),
+                result = self.process([sys.executable, str(PLUGIN / "scripts/helpers/feature-tasks.py"),
                                          "parse", "--tasks", str(tasks), "--feature-id", FID, "--raw"],
                                         capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -687,7 +825,7 @@ printf 'inactive-safe\\n'
     def test_cli_rejects_invalid_metadata_with_json_and_no_input_echo(self):
         tasks = self.root / "tasks.md"
         tasks.write_text('```octopus-tasks\n{"schema_version":9,"private":"DO-NOT-ECHO"}\n```\n')
-        result = subprocess.run([sys.executable, str(PLUGIN / "scripts/helpers/feature-tasks.py"), "parse", "--tasks", str(tasks), "--feature-id", FID], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        result = self.process([sys.executable, str(PLUGIN / "scripts/helpers/feature-tasks.py"), "parse", "--tasks", str(tasks), "--feature-id", FID], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         self.assertEqual(result.returncode, 2)
         self.assertEqual(json.loads(result.stdout)["error"], "invalid-task-metadata")
         self.assertNotIn(b"DO-NOT-ECHO", result.stdout + result.stderr)
@@ -699,7 +837,7 @@ printf 'inactive-safe\\n'
         (runtime / "worker.py").write_text(WORKER)
         environment = {**os.environ, "PLUGIN": str(PLUGIN), "EXEC_ROOT": str(self.root),
                        "FIXTURE_RUNTIME": str(runtime), "EXEC_MODE": mode, **changes}
-        result = subprocess.run(["/bin/bash"], input=RUNTIME_SHELL.encode(), env=environment,
+        result = self.process(["/bin/bash"], input=RUNTIME_SHELL.encode(), env=environment,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=35)
         events = [json.loads(line) for line in (runtime / "events.jsonl").read_text().splitlines()] if (runtime / "events.jsonl").exists() else []
         return result, runtime, events
@@ -896,7 +1034,7 @@ printf 'inactive-safe\\n'
         provider.write_text(REAL_PROVIDER)
         environment = {key: value for key, value in os.environ.items() if not key.startswith(("FEATURE_", "GIT_", "OCTOPUS_", "CLAUDE_", "CODEX_", "AGY_", "GEMINI_", "ANTHROPIC_", "OPENAI_")) and not key.endswith(("_API_KEY", "_TOKEN"))}
         environment.update(PLUGIN=str(PLUGIN), HOME=str(home), FIXTURE_RUNTIME=str(runtime), OCTOPUS_PROJECT_DIR=str(self.root), PROVIDER=str(provider), RUN_ID="actual-launcher-fixture", **changes)
-        result = subprocess.run(["/bin/bash"], input=REAL_RUNTIME.encode(), env=environment,
+        result = self.process(["/bin/bash"], input=REAL_RUNTIME.encode(), env=environment,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=35)
         return result, runtime
 
@@ -926,7 +1064,7 @@ printf 'inactive-safe\\n'
     def test_actual_generic_parallel_uses_the_same_six_task_validator(self):
         contract = self.contract(*(self.task(index) for index in range(1, 7)))
         result, runtime, events = self.run_dispatcher(
-            contract, mode="parallel", FIXTURE_EXPECTED_CONCURRENCY="6", FIXTURE_LAUNCH_DELAY="1.8")
+            contract, mode="parallel", FIXTURE_EXPECTED_CONCURRENCY="6", FIXTURE_LAUNCH_DELAY="1.65")
         self.assertEqual(result.returncode, 0, (result.stdout + result.stderr).decode())
         self.assertEqual(self.concurrent_max(events), 6)
         starts = [event for event in events if event["event"] == "start"]
@@ -936,8 +1074,11 @@ printf 'inactive-safe\\n'
 
     def assert_six_worker_rendezvous_rejects(self, **changes):
         contract = self.contract(*(self.task(index) for index in range(1, 7)))
+        # The negative controls only need to outlive the fixture's join gap.
+        # The healthy staggered launch keeps the original eight-second gap.
         result, runtime, events = self.run_dispatcher(
-            contract, mode="parallel", FIXTURE_EXPECTED_CONCURRENCY="6", **changes)
+            contract, mode="parallel", FIXTURE_EXPECTED_CONCURRENCY="6",
+            FIXTURE_RENDEZVOUS_GAP="0.75", **changes)
         self.assertNotEqual(result.returncode, 0, (result.stdout + result.stderr).decode())
         state = json.loads((runtime / "rendezvous.json").read_text())
         self.assertTrue(state["failed"])
@@ -1023,7 +1164,7 @@ FR-001: Export in a user-selected format.
 [{"kind":"user_decision","id":"C001","question":"Which format?","requirements":["FR-001"],"phases":["develop"],"blocking_phases":["develop"],"blocking_reason":"The output contract depends on the format."}]
 ```
 """)
-        marker_result = subprocess.run([sys.executable, str(clarification_helper), "collect", "--spec", str(specification)],
+        marker_result = self.process([sys.executable, str(clarification_helper), "collect", "--spec", str(specification)],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=5)
         self.assertEqual(marker_result.returncode, 0, marker_result.stderr.decode())
         markers = json.loads(marker_result.stdout)
@@ -1080,22 +1221,27 @@ FR-001: Export in a user-selected format.
         (runtime / "contract.json").write_text(json.dumps(contract))
         (runtime / "worker.py").write_text(WORKER)
         environment = {**os.environ, "PLUGIN": str(PLUGIN), "EXEC_ROOT": str(self.root),
-                       "FIXTURE_RUNTIME": str(runtime), "EXEC_MODE": "tangle"}
-        process = subprocess.Popen(["/bin/bash"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                   stderr=subprocess.PIPE, env=environment)
-        process.stdin.write(RUNTIME_SHELL.encode())
-        process.stdin.close()
-        deadline = time.monotonic() + 8
-        event_file = runtime / "events.jsonl"
-        while time.monotonic() < deadline and not event_file.exists():
-            time.sleep(0.02)
-        if not event_file.exists():
-            process.kill()
-            process.wait()
-            self.fail("worker did not start before cancellation")
-        process.send_signal(signal.SIGTERM)
-        process.wait(timeout=12)
-        output = process.stdout.read() + process.stderr.read()
+                       "FIXTURE_RUNTIME": str(runtime), "EXEC_MODE": "tangle",
+                       "FIXTURE_WORKER_HOLD": "1.2", "TMPDIR": self.temp.name}
+        with fixture_process(["/bin/bash"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, env=environment) as process:
+            process.stdin.write(RUNTIME_SHELL.encode())
+            process.stdin.close()
+            deadline = time.monotonic() + 8
+            event_file = runtime / "events.jsonl"
+            while time.monotonic() < deadline and not event_file.exists():
+                check_stop()
+                time.sleep(0.02)
+            if not event_file.exists():
+                self.fail("worker did not start before cancellation")
+            process.send_signal(signal.SIGTERM)
+            deadline = time.monotonic() + 12
+            while process.poll() is None:
+                check_stop()
+                if time.monotonic() >= deadline:
+                    raise subprocess.TimeoutExpired(process.args, 12)
+                time.sleep(0.02)
+            output = process.stdout.read() + process.stderr.read()
         self.assertNotEqual(process.returncode, 0, output.decode())
         markers = list((runtime / "workspace/.octo/agents").glob("*.done"))
         self.assertTrue(markers, output.decode())
@@ -1104,9 +1250,94 @@ FR-001: Export in a user-selected format.
         completions = list((runtime / "features/task-runs").glob("*/completed.json"))
         self.assertTrue(completions)
         self.assertEqual(json.loads(completions[0].read_text())["tasks"], [])
-        process.stdout.close()
-        process.stderr.close()
+
+
+# Keep real-time concurrency and cancellation cases away from pool contention.
+SERIAL_TESTS = (
+    "test_actual_generic_parallel_uses_the_same_six_task_validator",
+    "test_actual_tangle_dispatches_six_workers_with_stable_result_ids",
+    "test_six_worker_rendezvous_rejects_four_worker_waves",
+    "test_six_worker_rendezvous_rejects_serial_dispatch",
+    "test_six_worker_rendezvous_rejects_stalled_launch",
+    "test_actual_tangle_cancellation_preserves_stable_marker_mapping",
+)
+
+
+def run_case(case):
+    if stop_signal is not None:
+        return None
+    print(f"Running {case.id()}", file=sys.stderr, flush=True)
+    result = unittest.TestResult()
+    try:
+        case.run(result)
+    except KeyboardInterrupt:
+        if stop_signal is None:
+            raise
+    return result
+
+
+def merge_results(result, case_result):
+    if case_result is None:
+        return
+    result.testsRun += case_result.testsRun
+    for outcome in ("failures", "errors", "skipped", "expectedFailures", "unexpectedSuccesses"):
+        getattr(result, outcome).extend(getattr(case_result, outcome))
+
+
+def run_parallel(result):
+    cases = {case.id().rsplit(".", 1)[-1]: case
+             for case in unittest.defaultTestLoader.loadTestsFromTestCase(TaskCases)}
+    serial_cases = [cases.pop(name) for name in SERIAL_TESTS]
+    # Start multi-dispatch cases early so they overlap independent cases.
+    long_cases = [cases.pop(name) for name in (
+        "test_forged_history_bytes_and_failed_or_missing_verifier_do_not_skip_tasks",
+        "test_actual_adapter_replans_add_edit_reorder_delete_and_preserve_history",
+        "test_actual_tangle_wave_preserves_embrace_consensus_root",
+        "test_actual_reasoning_wave_requires_nonempty_result_and_preserves_context",
+    )]
+    cpus = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count() or 1
+    try:
+        TaskCases.setUpClass()
+        with ThreadPoolExecutor(max_workers=min(6, cpus)) as executor:
+            for case_result in executor.map(run_case, [*long_cases, *cases.values()]):
+                merge_results(result, case_result)
+        for case in serial_cases:
+            if stop_signal is not None:
+                break
+            merge_results(result, run_case(case))
+    except KeyboardInterrupt:
+        if stop_signal is None:
+            raise
+    except Exception:
+        result.addError(unittest.FunctionTestCase(TaskCases.setUpClass), sys.exc_info())
+    finally:
+        TaskCases.doClassCleanups()
+        for error in TaskCases.tearDown_exceptions:
+            result.addError(unittest.FunctionTestCase(TaskCases.doClassCleanups), error)
+
+
+def main():
+    for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(signum, request_stop)
+    ready = os.environ.get("OCTO_FEATURE_TASKS_READY")
+    if ready:
+        ready = Path(ready)
+        pending = ready.with_suffix(".tmp")
+        pending.write_text("ready\n")
+        pending.replace(ready)
+    try:
+        if len(sys.argv) > 1:
+            result = unittest.main(verbosity=2, exit=False).result
+        else:
+            result = unittest.TextTestRunner().run(run_parallel)
+    except KeyboardInterrupt:
+        if stop_signal is None:
+            raise
+        TaskCases.doClassCleanups()
+    if stop_signal is not None:
+        return 128 + stop_signal
+    return int(not result.wasSuccessful())
 
 
 if __name__ == "__main__":
-    unittest.main(verbosity=2)
+    sys.exit(main())
