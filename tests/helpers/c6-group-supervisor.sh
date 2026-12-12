@@ -10,9 +10,9 @@ group_tag=""
 group_state_file=""
 
 octo_reap() {
-    local mode="$1" root="${2:-0}" target_pgid="${3:-0}" tag="${4:-}" state_file="${5:-}" live_child="${6:-0}"
+    local mode="$1" root="${2:-0}" target_pgid="${3:-0}" tag="${4:-}" state_file="${5:-}"
     local py_bin="${OCTO_C6_REAPER_PYTHON:-${OCTO_C6_PYTHON:-python3}}"
-    "$py_bin" -I -S - "$mode" "$root" "$target_pgid" "$tag" "$state_file" "$$" "$live_child" <<'OCTO_REAP_PY'
+    "$py_bin" -I -S - "$mode" "$root" "$target_pgid" "$tag" "$state_file" "$$" <<'OCTO_REAP_PY'
 import ctypes
 import errno
 import json
@@ -23,11 +23,10 @@ import subprocess
 import sys
 import time
 
-mode, root_s, pgid_s, tag, state_file, self_s, live_child_s = sys.argv[1:8]
+mode, root_s, pgid_s, tag, state_file, self_s = sys.argv[1:7]
 root = int(root_s) if root_s.isdigit() else 0
 target_pgid = int(pgid_s) if pgid_s.isdigit() else 0
 self_pid = int(self_s)
-root_is_live_child = live_child_s == "1"
 my_pgid = os.getpgrp()
 entry = f"OCTO_GROUP_TAG={tag}".encode() if tag else b""
 skip = {0, 1, self_pid, os.getpid()}
@@ -100,10 +99,21 @@ def linux_proc_info(pid):
         with open(f"/proc/{pid}/stat", "rb") as handle:
             fields = handle.read().rsplit(b")", 1)[1].split()
         if fields[0] in (b"Z", b"X"):
-            return None
-        return int(fields[1]), int(fields[2]), fields[19].decode("ascii")
-    except (OSError, IndexError, ValueError, UnicodeDecodeError):
-        return None
+            return None, True
+        return (int(fields[1]), int(fields[2]), fields[19].decode("ascii")), True
+    except OSError as exc:
+        if exc.errno in (errno.ENOENT, errno.ESRCH):
+            return None, True
+        if exc.errno in (errno.EACCES, errno.EPERM):
+            try:
+                if os.stat(f"/proc/{pid}").st_uid != os.getuid():
+                    return None, True
+            except OSError as stat_exc:
+                if stat_exc.errno in (errno.ENOENT, errno.ESRCH):
+                    return None, True
+        return None, False
+    except (IndexError, ValueError, UnicodeDecodeError):
+        return None, False
 
 
 def scan_procs():
@@ -113,14 +123,17 @@ def scan_procs():
             names = os.listdir("/proc")
         except OSError:
             return procs, False
+        scan_ok = True
         for name in names:
             if not name.isdecimal():
                 continue
             pid = int(name)
-            info = linux_proc_info(pid)
-            if info is not None:
+            info, entry_ok = linux_proc_info(pid)
+            if not entry_ok:
+                scan_ok = False
+            elif info is not None:
                 procs[pid] = info
-        return procs, bool(procs)
+        return procs, scan_ok and bool(procs)
     try:
         # Separate -o flags: BSD ps treats text after the first '=' as a header.
         out = subprocess.check_output(
@@ -144,7 +157,7 @@ def identity_matches(pid, expected_start):
     if expected_start is None:
         return False
     if sys.platform.startswith("linux"):
-        info = linux_proc_info(pid)
+        info, _ok = linux_proc_info(pid)
         return info is not None and info[2] == expected_start
     try:
         out = subprocess.check_output(
@@ -204,13 +217,10 @@ def save_state(leader_pid, leader_start, retained):
             pass
 
 
-def safe_kill(pid, signum, expected_start=None, allow_unverified_root=False):
-    if pid in skip:
+def safe_kill(pid, signum, expected_start):
+    if pid in skip or expected_start is None:
         return
-    if expected_start is not None:
-        if not identity_matches(pid, expected_start):
-            return
-    elif not (allow_unverified_root and root_is_live_child and pid == root):
+    if not identity_matches(pid, expected_start):
         return
     try:
         os.kill(pid, signum)
@@ -218,10 +228,10 @@ def safe_kill(pid, signum, expected_start=None, allow_unverified_root=False):
         pass
 
 
-def safe_killpg(pgid, signum, procs, owned, root_reused):
-    if pgid <= 1 or pgid == my_pgid:
+def safe_killpg(pgid, signum, procs, owned, root_reused, scan_ok):
+    if not scan_ok or pgid <= 1 or pgid == my_pgid:
         return
-    if pgid == target_pgid and root_reused:
+    if pgid == target_pgid and (root_reused or leader_start is None):
         return
     if pgid in procs and pgid not in owned:
         return
@@ -241,25 +251,16 @@ root_reused = False
 
 
 def scan_owned(retained):
-    global leader_start, root_reused
+    global root_reused
     procs, scan_ok = scan_procs()
     owned = {}
     check_root = root if root not in skip else leader_pid
-    if check_root not in skip and check_root in procs:
+    if check_root not in skip and leader_start is not None and check_root in procs:
         _r_ppid, r_pgid, r_start = procs[check_root]
-        if leader_start is not None and r_start != leader_start:
+        if r_start != leader_start:
             root_reused = True
         else:
-            if leader_start is None and root_is_live_child and check_root == root:
-                leader_start = r_start
-            if leader_start is not None and r_start == leader_start:
-                owned[check_root] = (r_pgid, r_start)
-    elif root not in skip and root_is_live_child and not procs:
-        try:
-            os.kill(root, 0)
-            owned[root] = (os.getpgid(root), leader_start)
-        except OSError:
-            pass
+            owned[check_root] = (r_pgid, r_start)
 
     for pid, (ppid, pgid, start_tok) in procs.items():
         if pid in skip:
@@ -271,15 +272,21 @@ def scan_owned(retained):
             else:
                 # PID was recycled by an unrelated process; forget the dead identity.
                 del retained[pid]
-        if not matched and not root_reused and target_pgid > 1 and target_pgid != my_pgid and pgid == target_pgid:
+        if (
+            not matched
+            and not root_reused
+            and leader_start is not None
+            and target_pgid > 1
+            and target_pgid != my_pgid
+            and pgid == target_pgid
+        ):
             # Guard against a recycled leader starting a new process group with the old PGID,
             # or an older pre-existing process whose start time predates our leader.
             leader_info = procs.get(target_pgid)
-            if leader_info is not None and leader_start is not None and leader_info[2] != leader_start:
+            if leader_info is not None and leader_info[2] != leader_start:
                 root_reused = True
             elif (
                 sys.platform.startswith("linux")
-                and leader_start is not None
                 and leader_start.isdecimal()
                 and start_tok.isdecimal()
                 and int(start_tok) < int(leader_start)
@@ -287,7 +294,13 @@ def scan_owned(retained):
                 pass
             else:
                 matched = True
-        if not matched and not root_reused and check_root > 1 and (check_root in owned or check_root not in procs):
+        if (
+            not matched
+            and not root_reused
+            and leader_start is not None
+            and check_root > 1
+            and (check_root in owned or check_root not in procs)
+        ):
             cur = pid
             seen = set()
             while cur > 1 and cur not in seen:
@@ -343,11 +356,11 @@ if mode == "stop" and root not in skip:
     if root in owned:
         ordered.append((root, owned[root]))
     if target_pgid > 1 and target_pgid != my_pgid:
-        safe_killpg(target_pgid, signal.SIGTERM, procs, owned, root_reused)
+        safe_killpg(target_pgid, signal.SIGTERM, procs, owned, root_reused, ok)
     for pid, (pgid, start_tok) in ordered:
-        safe_kill(pid, signal.SIGTERM, start_tok, allow_unverified_root=True)
+        safe_kill(pid, signal.SIGTERM, start_tok)
         if pid == pgid and pid not in skip and pgid != my_pgid:
-            safe_killpg(pgid, signal.SIGTERM, procs, owned, root_reused)
+            safe_killpg(pgid, signal.SIGTERM, procs, owned, root_reused, ok)
     # Stay inside run-ci-step.py's 0.5s TERM-to-KILL grace window.
     grace_deadline = time.monotonic() + 0.2
     while time.monotonic() < grace_deadline:
@@ -361,30 +374,30 @@ if mode == "stop" and root not in skip:
 stopped = {}
 for _ in range(30):
     found_new = False
-    owned, procs, _ok = scan_owned(retained_identities)
+    owned, procs, ok = scan_owned(retained_identities)
     if target_pgid > 1 and target_pgid != my_pgid:
-        safe_killpg(target_pgid, signal.SIGSTOP, procs, owned, root_reused)
+        safe_killpg(target_pgid, signal.SIGSTOP, procs, owned, root_reused, ok)
     for pid, (pgid, start_tok) in owned.items():
         if stopped.get(pid) != start_tok:
             found_new = True
             stopped[pid] = start_tok
-            safe_kill(pid, signal.SIGSTOP, start_tok, allow_unverified_root=True)
+            safe_kill(pid, signal.SIGSTOP, start_tok)
             if pid == pgid and pid not in skip and pgid != my_pgid:
-                safe_killpg(pgid, signal.SIGSTOP, procs, owned, root_reused)
+                safe_killpg(pgid, signal.SIGSTOP, procs, owned, root_reused, ok)
     if not found_new:
         break
     time.sleep(0.005)
 
-owned_now, procs_now, _ok = scan_owned(retained_identities)
+owned_now, procs_now, ok_now = scan_owned(retained_identities)
 if target_pgid > 1 and target_pgid != my_pgid:
-    safe_killpg(target_pgid, signal.SIGKILL, procs_now, owned_now, root_reused)
+    safe_killpg(target_pgid, signal.SIGKILL, procs_now, owned_now, root_reused, ok_now)
 for pid, (pgid, start_tok) in owned_now.items():
     if pid == pgid and pid not in skip and pgid != my_pgid:
-        safe_killpg(pgid, signal.SIGKILL, procs_now, owned_now, root_reused)
+        safe_killpg(pgid, signal.SIGKILL, procs_now, owned_now, root_reused, ok_now)
 for pid, start_tok in stopped.items():
-    safe_kill(pid, signal.SIGKILL, start_tok, allow_unverified_root=True)
+    safe_kill(pid, signal.SIGKILL, start_tok)
 for pid, (_pgid, start_tok) in owned_now.items():
-    safe_kill(pid, signal.SIGKILL, start_tok, allow_unverified_root=True)
+    safe_kill(pid, signal.SIGKILL, start_tok)
 
 deadline = time.monotonic() + 2.0
 verified_clean = False
@@ -400,11 +413,11 @@ while time.monotonic() < deadline:
         if failed_scans >= 3:
             break
     if target_pgid > 1 and target_pgid != my_pgid:
-        safe_killpg(target_pgid, signal.SIGKILL, procs, rem, root_reused)
+        safe_killpg(target_pgid, signal.SIGKILL, procs, rem, root_reused, ok)
     for pid, (pgid, start_tok) in rem.items():
-        safe_kill(pid, signal.SIGKILL, start_tok, allow_unverified_root=True)
+        safe_kill(pid, signal.SIGKILL, start_tok)
         if pid == pgid and pid not in skip and pgid != my_pgid:
-            safe_killpg(pgid, signal.SIGKILL, procs, rem, root_reused)
+            safe_killpg(pgid, signal.SIGKILL, procs, rem, root_reused, ok)
     time.sleep(0.01)
 
 if rem:
@@ -447,14 +460,12 @@ stop_group() {
         return 0
     fi
     if [[ -n "$pid" ]]; then
-        octo_reap stop "$pid" "$pgid" "$tag" "$state_file" 1 || stop_rc=$?
-        if [[ "$stop_rc" -ne 0 ]]; then
-            # pid is still our direct unwaited child, so POSIX guarantees its PID cannot be reused until wait.
-            kill -KILL "$pid" 2>/dev/null || :
+        octo_reap stop "$pid" "$pgid" "$tag" "$state_file" || stop_rc=$?
+        if [[ "$stop_rc" -eq 0 ]]; then
+            wait "$pid" 2>/dev/null || :
         fi
-        wait "$pid" 2>/dev/null || :
     else
-        octo_reap kill 0 "$pgid" "$tag" "$state_file" 0 || stop_rc=$?
+        octo_reap kill 0 "$pgid" "$tag" "$state_file" || stop_rc=$?
     fi
     group_pid=""
     if [[ "$stop_rc" -eq 0 ]]; then
@@ -480,7 +491,7 @@ _c6_cleanup_uncleaned_groups() {
             saved_tag="${rest%%|*}"
             saved_state="${rest#*|}"
             retry_rc=0
-            octo_reap kill 0 "${saved_pgid:-0}" "$saved_tag" "$saved_state" 0 || retry_rc=$?
+            octo_reap kill 0 "${saved_pgid:-0}" "$saved_tag" "$saved_state" || retry_rc=$?
             if [[ "$retry_rc" -eq 0 ]]; then
                 if [[ -n "$saved_state" ]]; then
                     rm -f -- "$saved_state" 2>/dev/null || :
@@ -654,17 +665,22 @@ else:
     except (OSError, subprocess.SubprocessError):
         start_tok = None
 
-if state_file and start_tok:
-    tmp_path = f"{state_file}.tmp.{my_pid}"
+if not state_file or not start_tok:
+    sys.stderr.write("ERROR: failed to determine worker process identity before launch\n")
+    sys.exit(1)
+
+tmp_path = f"{state_file}.tmp.{my_pid}"
+try:
+    with open(tmp_path, "w", encoding="utf-8") as handle:
+        json.dump({"leader": [my_pid, start_tok], "retained": {str(my_pid): start_tok}}, handle)
+    os.replace(tmp_path, state_file)
+except OSError as exc:
     try:
-        with open(tmp_path, "w", encoding="utf-8") as handle:
-            json.dump({"leader": [my_pid, start_tok], "retained": {str(my_pid): start_tok}}, handle)
-        os.replace(tmp_path, state_file)
+        os.unlink(tmp_path)
     except OSError:
-        try:
-            os.unlink(tmp_path)
-        except OSError:
-            pass
+        pass
+    sys.stderr.write(f"ERROR: failed to persist worker process identity: {exc}\n")
+    sys.exit(1)
 
 devnull = os.open(os.devnull, os.O_RDONLY)
 os.dup2(devnull, 0)
