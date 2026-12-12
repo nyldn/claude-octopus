@@ -125,12 +125,18 @@ def stop_session(leader):
         time.sleep(0.01)
 
 
+def control_ready(control, timeout_ms):
+    poller = select.poll()
+    poller.register(control, select.POLLIN)
+    return bool(poller.poll(timeout_ms))
+
+
 def wait_for_end(leader, control):
     """Wait for caller EOF or worker exit, keeping the worker PID reserved."""
     if hasattr(os, "waitid"):
         flags = os.WEXITED | os.WNOHANG | os.WNOWAIT
         while os.waitid(os.P_PID, leader, flags) is None:
-            if select.select([control], [], [], 0.025)[0]:
+            if control_ready(control, 25):
                 break
     else:
         # Python < 3.13 on macOS has no waitid. kqueue observes the exit
@@ -159,14 +165,17 @@ def watch(control, cleaned, command):
     status = 0
     try:
         try:
-            if not select.select([control], [], [], 0)[0]:
+            if not control_ready(control, 0):
                 root = make_root()
-                if not select.select([control], [], [], 0)[0]:
+                if not control_ready(control, 0):
                     leader = os.fork()
                     if leader == 0:
                         try:
                             os.setsid()
-                            for signum in SIGNALS:
+                            reset_signals = (*SIGNALS, signal.SIGPIPE)
+                            if hasattr(signal, "SIGXFSZ"):
+                                reset_signals = (*reset_signals, signal.SIGXFSZ)
+                            for signum in reset_signals:
                                 signal.signal(signum, signal.SIG_DFL)
                             env = dict(os.environ, TMPDIR=root, TEST_TMP_DIR=f"{root}/framework")
                             os.execvpe(command[0], command, env)
@@ -228,6 +237,8 @@ def main(command):
     if not success:
         report("Vibe keyring watchdog did not complete teardown")
     if interrupted:
+        signal.signal(interrupted, signal.SIG_DFL)
+        os.kill(os.getpid(), interrupted)
         return 128 + interrupted
     return exit_code(status) if success else 1
 
