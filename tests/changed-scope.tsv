@@ -6,11 +6,11 @@
 .claude/skills/flow-define/SKILL.md	tests/unit/test-define-state-failures.sh
 skills/flow-define/SKILL.md	tests/unit/test-define-state-failures.sh
 
-scripts/lib/review.sh	tests/unit/test-review-*.sh tests/unit/test-pr-review-*.sh tests/unit/test-v10-cancellation-recovery.sh tests/unit/test-pid-ledger-python.sh tests/integration/test-plugin-expert-review.sh
+scripts/lib/review.sh	tests/unit/test-review-*.sh tests/unit/test-pr-review-*.sh tests/unit/test-runtime-lifecycle-regressions.sh tests/unit/test-pid-ledger-python.sh tests/integration/test-plugin-expert-review.sh
 scripts/helpers/review-diff-filter.py	tests/unit/test-review-skip.sh tests/unit/test-review-empty-round1.sh tests/unit/test-review-run.sh
 scripts/lib/model-resolver.sh	tests/unit/test-resolve-model.sh tests/unit/test-agy-provider.sh tests/unit/test-current-provider-model-defaults.sh tests/unit/test-model-config-role-routing.sh tests/unit/test-model-metadata-parity.sh tests/unit/test-bare-auth-probe-timeout.sh tests/unit/test-provider-auth-validity.sh tests/unit/test-frontier-model-policy.sh tests/unit/test-doctor-early-dispatch.sh
-scripts/lib/preflight.sh	tests/unit/test-agy-provider.sh tests/unit/test-provider-availability-parity.sh tests/unit/test-provider-banner-auth.sh tests/unit/test-provider-registry*.sh tests/test-version-check.sh
-scripts/lib/run-contract.sh	tests/unit/test-run-contract-v10.sh tests/unit/test-agent-sync-run-contract.sh tests/unit/test-spawn-run-contract.sh tests/unit/test-v10-cancellation-recovery.sh tests/unit/test-run-observability-v10.sh tests/unit/test-run-contract-ledger-size.sh tests/unit/test-parallel-contract-cancellation.sh tests/unit/test-parallel-aggregation-scope.sh
+scripts/lib/preflight.sh	tests/unit/test-agy-provider.sh tests/unit/test-provider-availability-parity.sh tests/unit/test-provider-banner-auth.sh tests/unit/test-provider-registry*.sh tests/unit/test-provider-routing-regressions.sh
+scripts/lib/run-contract.sh	tests/unit/test-run-contract-v10.sh tests/unit/test-agent-sync-run-contract.sh tests/unit/test-spawn-run-contract.sh tests/unit/test-runtime-lifecycle-regressions.sh tests/unit/test-run-observability-v10.sh tests/unit/test-run-contract-ledger-size.sh tests/unit/test-parallel-contract-cancellation.sh tests/unit/test-parallel-aggregation-scope.sh
 scripts/lib/consultative-advisors.sh	tests/unit/test-consultative-host-identity.sh tests/unit/test-consultative-advisor-launch.sh tests/unit/test-provider-allowlist.sh tests/unit/test-agy-provider.sh tests/unit/test-host-shell-bash-blocks.sh
 scripts/lib/claude-native.sh	tests/unit/test-claude-native-integrations.sh tests/unit/test-sonnet-55-routing.sh tests/unit/test-refinement-judge.sh
 evals/*	tests/unit/test-claude-native-integrations.sh tests/smoke/test-packaging-integrity.sh
@@ -20,7 +20,7 @@ scripts/lib/pid-ledger.sh	tests/unit/test-pid-ledger-python.sh tests/unit/test-p
 scripts/helpers/pid-ledger.py	tests/unit/test-pid-ledger-python.sh tests/unit/test-process-control.sh tests/unit/test-orchestrator-review-regressions.sh tests/unit/test-tangle-cancellation-cleanup.sh
 scripts/helpers/process_control.py	tests/unit/test-pid-ledger-python.sh tests/unit/test-process-control.sh tests/unit/test-orchestrator-review-regressions.sh tests/unit/test-tangle-cancellation-cleanup.sh
 scripts/helpers/output-claim.py	tests/unit/test-parallel-aggregation-scope.sh
-scripts/lib/host-runtime.sh	tests/unit/test-host-runtime-detection.sh tests/unit/test-council-host-self-dispatch.sh tests/unit/test-install-readiness.sh tests/unit/test-plugin-update-health.sh tests/unit/test-doctor-v10.sh
+scripts/lib/host-runtime.sh	tests/unit/test-host-runtime-detection.sh tests/unit/test-council-roster-and-providers.sh tests/unit/test-install-readiness.sh tests/unit/test-plugin-update-health.sh tests/unit/test-doctor-v10.sh
 scripts/lib/lifecycle.sh	tests/unit/test-install-readiness.sh tests/unit/test-doctor-v10.sh tests/unit/test-host-runtime-detection.sh
 scripts/lib/install-root.sh	tests/unit/test-install-root-safety.sh tests/unit/test-install-readiness.sh
 scripts/lib/lifecycle.sh	tests/unit/test-install-root-safety.sh
@@ -48,7 +48,7 @@ scripts/lib/provider-registry.sh	tests/unit/test-provider-registry*.sh tests/uni
 scripts/lib/provider-routing.sh	tests/unit/test-provider-registry*.sh tests/unit/test-routing-evals-v10.sh tests/unit/test-model-config-role-routing.sh tests/unit/test-agy-provider.sh tests/unit/test-provider-auth-validity.sh tests/unit/test-frontier-model-policy.sh tests/unit/test-migrate-*.sh
 scripts/lib/probe-results.sh	tests/unit/test-probe-result-classification.sh tests/unit/test-cache-alignment.sh tests/unit/test-run-observability-v10.sh
 scripts/lib/semantic-cache.sh	tests/unit/test-cache-alignment.sh tests/unit/test-cache-hygiene.sh tests/unit/test-run-observability-v10.sh
-scripts/lib/error-tracking.sh	tests/unit/test-run-observability-v10.sh tests/unit/test-v10-cancellation-recovery.sh tests/unit/test-agent-lifecycle-events.sh
+scripts/lib/error-tracking.sh	tests/unit/test-run-observability-v10.sh tests/unit/test-runtime-lifecycle-regressions.sh tests/unit/test-agent-lifecycle-events.sh
 scripts/lib/execution-profile.sh	tests/unit/test-run-observability-v10.sh tests/unit/test-routing-evals-v10.sh tests/unit/test-fable5-mode.sh tests/unit/test-role-mapping-production-reachability.sh tests/unit/test-tier-reasoning.sh
 scripts/lib/automatic-peer.sh	tests/unit/test-automatic-peer.sh
 scripts/lib/auto-route.sh	tests/unit/test-automatic-peer.sh tests/unit/test-auto-route-parallel-handoff.sh
@@ -64,12 +64,12 @@ scripts/lib/research-evidence.sh	tests/unit/test-research-evidence.sh tests/unit
 scripts/lib/provider-routing.sh	tests/unit/test-provider-child-boundary.sh
 scripts/lib/usage-help.sh	tests/smoke/test-help-commands.sh
 hooks/codex-exec-guard.sh	tests/unit/test-codex-exec-guard.sh
-hooks/post-compact.sh	tests/unit/test-post-compact-snapshot-shapes.sh tests/unit/test-execution-mechanism.sh tests/unit/test-cc-v2184-91-sync.sh
-hooks/claude-hooks.json	tests/unit/test-codex-hook-compat.sh tests/unit/test-codex-manifest.sh tests/unit/test-explicit-activation.sh tests/unit/test-docs-sync.sh tests/unit/test-hook-err-traps.sh tests/unit/test-install-readiness.sh tests/unit/test-cc-v2183-sync.sh tests/unit/test-post-tool-dispatch.sh tests/smoke/test-safety-hooks.sh tests/smoke/test-packaging-integrity.sh tests/integration/test-plugin-expert-review.sh
+hooks/post-compact.sh	tests/unit/test-post-compact-snapshot-shapes.sh tests/unit/test-execution-mechanism.sh tests/unit/test-cc-host-sync-contracts.sh
+hooks/claude-hooks.json	tests/unit/test-codex-hook-compat.sh tests/unit/test-codex-manifest.sh tests/unit/test-explicit-activation.sh tests/unit/test-docs-sync.sh tests/unit/test-hook-err-traps.sh tests/unit/test-install-readiness.sh tests/unit/test-cc-host-sync-contracts.sh tests/unit/test-post-tool-dispatch.sh tests/smoke/test-safety-hooks.sh tests/smoke/test-packaging-integrity.sh tests/integration/test-plugin-expert-review.sh
 hooks/*	@full
 
-AGENTS.md	tests/unit/test-v8.2.0-agent-fields.sh tests/integration/test-native-first-docs.sh
-CLAUDE.md	tests/unit/test-v8.2.0-agent-fields.sh tests/integration/test-native-first-docs.sh
+AGENTS.md	tests/unit/test-cc-host-sync-contracts.sh tests/integration/test-native-first-docs.sh
+CLAUDE.md	tests/unit/test-cc-host-sync-contracts.sh tests/integration/test-native-first-docs.sh
 .claude/skills/*	tests/unit/test-public-reference-integrity.sh tests/integration/test-native-first-docs.sh tests/unit/test-argument-placeholder-safety.sh tests/unit/test-host-shell-bash-blocks.sh
 commands/preflight.md	tests/unit/test-command-frontmatter.sh tests/unit/test-provider-readiness-contract.sh
 commands/setup.md	tests/unit/test-command-frontmatter.sh tests/unit/test-setup-first-success.sh tests/unit/test-setup-suggest-routing.sh tests/unit/test-setup-state.sh
