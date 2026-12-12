@@ -14,12 +14,16 @@ import sys
 import tempfile
 
 
+class HandoffBusyError(RuntimeError):
+    """The current handoff can be retried after its lock is released."""
+
+
 def project_root():
     """Use the same physical project override as state-manager.sh."""
     return Path(os.environ.get('OCTOPUS_STATE_PROJECT_ROOT') or os.getcwd()).resolve()
 
 
-def locate(workspace, legacy_hint=None):
+def locate(workspace, legacy_hint=None, *, blocking=True):
     """Keep a physical project's handoff location stable across remote changes.
 
     Adopt a single legacy record in place, preserving its existing lock and any
@@ -28,7 +32,7 @@ def locate(workspace, legacy_hint=None):
     workspace = Path(workspace).resolve()
     identity = hashlib.sha256(os.fsencode(str(project_root()))).hexdigest()
     stable = workspace / 'handoffs' / identity / 'discovery-handoff.json'
-    with locked(stable) as (stable_record, _):
+    with locked(stable, blocking=blocking) as (stable_record, _):
         index = stable.parent / 'location.json'
         hint = None if legacy_hint is None else Path(legacy_hint).parent.resolve() / 'discovery-handoff.json'
         if index.exists():
@@ -49,7 +53,7 @@ def locate(workspace, legacy_hint=None):
                 # Atomic legacy records can be filtered before acquiring a lock;
                 # unrelated project directories must remain untouched.
                 load(candidate)
-                with locked(candidate) as (legacy, _):
+                with locked(candidate, blocking=blocking) as (legacy, _):
                     load(legacy)
                 candidates.append(candidate)
             except (OSError, ValueError, KeyError, TypeError, AttributeError):
@@ -100,14 +104,18 @@ def research_bytes(value, run_id):
 
 
 @contextmanager
-def locked(state_file):
+def locked(state_file, *, blocking=True):
     """Serialize handoff operations without racing unrelated lifecycle writers."""
     directory = Path(state_file).parent
     directory.mkdir(parents=True, exist_ok=True)
     descriptor = os.open(directory / 'discovery-handoff.lock',
                          os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
     try:
-        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        operation = fcntl.LOCK_EX if blocking else fcntl.LOCK_EX | fcntl.LOCK_NB
+        try:
+            fcntl.flock(descriptor, operation)
+        except BlockingIOError as error:
+            raise HandoffBusyError('discovery handoff is busy; retry setup after it finishes') from error
         yield directory / 'discovery-handoff.json', descriptor
     finally:
         os.close(descriptor)
@@ -239,10 +247,14 @@ def begin(state_file, run_id):
                     'status': 'discarded' if run_id is None else 'running', 'artifact': None})
 
 
-def project_prepare(state_file, run_id):
-    """Initialize opted-in project state only while this discovery is current."""
-    with locked(state_file) as (path, lock_fd):
+def project_prepare(state_file, run_id, host_publication=None):
+    """Prepare project state and publish the staged host phase under one handoff lock."""
+    # The staged publisher already holds the host writer lock. Fail promptly
+    # if another handoff operation is busy so other host writers can continue.
+    with locked(state_file, blocking=host_publication is None) as (path, lock_fd):
         state = current(path, run_id)
+        if host_publication is not None and state['status'] != 'running':
+            raise ValueError('discovery setup requires a running handoff')
         try:
             # Validate .octo before invoking the existing lifecycle API.
             backup_project('.octo/STATE.md')
@@ -253,10 +265,25 @@ def project_prepare(state_file, run_id):
                             'Discovery', '--status', 'in_progress'], cwd=project_root(), check=True, pass_fds=(lock_fd,))
             state['project_prepared'] = True
             save(path, state)
+            if host_publication is not None:
+                os.replace(*host_publication)
         except Exception:
-            state.update(status='failed', artifact=None)
+            state.pop('project_prepared', None)
+            state.update(status='failed', artifact=None, setup_failed=True)
             save(path, state)
             raise
+
+
+def fail_setup(state_file, run_id):
+    """Retire the current run after setup fails, even after a failed publication."""
+    with locked(state_file) as (path, _):
+        state = load(path)
+        if state['run_id'] != run_id or not run_id:
+            raise ValueError('another discovery superseded this run')
+        if state['status'] in ('running', 'failed', 'committing'):
+            # Keep any interrupted publication journal for recovery.
+            state.update(status='failed', artifact=None, setup_failed=True)
+            save(path, state)
 
 
 def publish(state_file, run_id, value):
@@ -265,6 +292,8 @@ def publish(state_file, run_id, value):
         raise ValueError('invalid discovery run identity')
     with locked(state_file) as (path, lock_fd):
         state = current(path, run_id)
+        if state.get('setup_failed'):
+            raise ValueError('discovery setup failed; start a new run before publishing research')
         try:
             artifact, contents = research_bytes(value, run_id)
             with tempfile.TemporaryDirectory(prefix='.discovery-complete-', dir=path.parent) as temporary:
@@ -342,12 +371,17 @@ def main():
     """Expose lifecycle, recovery and snapshot commands to the shipped skills."""
     try:
         args = sys.argv[1:]
-        if len(args) in (2, 3) and args[0] == 'locate':
-            print(locate(args[1], args[2] if len(args) == 3 else None))
+        if len(args) in (2, 3) and args[0] in ('locate', 'locate-nowait'):
+            print(locate(args[1], args[2] if len(args) == 3 else None,
+                         blocking=args[0] == 'locate'))
         elif len(args) == 3 and args[0] == 'begin':
             begin(args[1], args[2])
         elif len(args) == 3 and args[0] == 'prepare':
             project_prepare(args[1], args[2])
+        elif len(args) == 5 and args[0] == 'start':
+            project_prepare(args[1], args[2], args[3:])
+        elif len(args) == 3 and args[0] == 'fail-setup':
+            fail_setup(args[1], args[2])
         elif len(args) == 4 and args[0] == 'publish':
             publish(args[1], args[2], args[3])
         elif len(args) == 3 and args[0] == 'snapshot':
@@ -355,7 +389,12 @@ def main():
         elif len(args) == 2 and args[0] == 'discard':
             begin(args[1], None)
         else:
-            raise ValueError('expected locate WORKSPACE [LEGACY_STATE], begin/prepare STATE RUN, publish STATE RUN FILE, snapshot STATE DIRECTORY, or discard STATE')
+            raise ValueError('expected locate/locate-nowait WORKSPACE [LEGACY_STATE], begin/prepare/fail-setup STATE RUN, '
+                             'start STATE RUN STAGED_HOST_JSON HOST_JSON, publish STATE RUN FILE, '
+                             'snapshot STATE DIRECTORY, or discard STATE')
+    except HandoffBusyError as error:
+        print(f'Discovery handoff rejected: {error}', file=sys.stderr)
+        return os.EX_TEMPFAIL
     except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.CalledProcessError) as error:
         print('Discovery handoff rejected: ' + str(error), file=sys.stderr)
         return 1

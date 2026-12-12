@@ -135,10 +135,10 @@ atomic_write() {
     local temp_file="${target_file}.tmp.$$"
     
     # Ensure directory exists
-    mkdir -p "$(dirname "$target_file")"
+    mkdir -p "$(dirname "$target_file")" || return 1
     
-    # Write to temp file
-    echo "$content" > "$temp_file"
+    # Callers may handle publication failure explicitly under the writer lock.
+    printf '%s\n' "$content" > "$temp_file" || return 1
     
     # Verify temp file was written
     if [[ ! -f "$temp_file" ]]; then
@@ -532,12 +532,21 @@ read_current_phase_at_most() {
     printf '%s\n' "$phase"
 }
 
-write_state() {
-    [[ -f "$STATE_FILE" ]] || error "State file not found. Run 'init_project' first."
+with_project_state_lock() {
     local script_dir
     script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P) || return 1
-    python3 -I "$script_dir/helpers/project-state-lock.py" "$OCTO_DIR/.state-writer.lock" \
-        "$BASH" -c 'source "$1"; shift; write_state_locked "$@"' _ "$script_dir/octo-state.sh" "$@"
+    local -a writer=(python3 -I "$script_dir/helpers/project-state-lock.py" "$OCTO_DIR/.state-writer.lock"
+        "$BASH" -c 'source "$1"; shift; "$@"' _ "$script_dir/octo-state.sh" "$@")
+    if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+        # Deliver signals to the locked writer at the original CLI PID.
+        exec "${writer[@]}"
+    fi
+    "${writer[@]}"
+}
+
+write_state() {
+    [[ -f "$STATE_FILE" ]] || error "State file not found. Run 'init_project' first."
+    with_project_state_lock write_state_locked "$@"
 }
 
 write_state_locked() {
@@ -698,9 +707,54 @@ $history
 EOF
 )
     
-    atomic_write "$STATE_FILE" "$new_content"
+    atomic_write "$STATE_FILE" "$new_content" || return 1
     success "Updated STATE.md (phase=$new_phase, status=$new_status)"
 }
+
+# Internal phase entry used by state-manager.sh, with both writer locks held.
+write_state_with_workflow_locked() (
+    local phase="$1" position="$2" staged="$3" destination="$4" previous output status
+    local keep_previous=false
+    [[ ! -L "$OCTO_DIR" && -f "$STATE_FILE" && ! -L "$STATE_FILE" ]] ||
+        error "Project phase entry requires a regular STATE.md"
+    previous=$(mktemp "${STATE_FILE}.tmp.rollback.XXXXXX") || return 1
+    trap '[[ "$keep_previous" == true ]] || rm -f -- "$previous"' EXIT
+    cp -p -- "$STATE_FILE" "$previous" || return 1
+    # Keep the staged inode open so a failed publisher cannot hide an already
+    # committed rename. Both writer locks remain held during this check.
+    exec 8< "$staged" || return 1
+
+    # Keep the recovery copy if the writer is interrupted during publication.
+    keep_previous=true
+    if output=$(write_state_locked --phase "$phase" --max-current-phase "$phase" \
+        --position "$position" --status in_progress) && {
+        publish_state_file "$staged" "$destination" 8<&- || {
+            # Compare the open descriptor directly. /dev/fd entries do not
+            # reliably identify the underlying inode on macOS.
+            [[ ! -e "$staged" ]] && python3 -I -c '
+import os
+import sys
+
+try:
+    published = os.lstat(sys.argv[1])
+    staged = os.fstat(sys.stdin.fileno())
+except OSError:
+    sys.exit(1)
+sys.exit(0 if os.path.samestat(published, staged) else 1)
+' "$destination" <&8
+        }
+    }; then
+        keep_previous=false
+        printf '%s\n' "$output"
+    else
+        status=$?
+        if ! cmp -s "$previous" "$STATE_FILE" && ! publish_state_file "$previous" "$STATE_FILE"; then
+            error "Project state rollback failed. The previous state is saved at $PWD/$previous"
+        fi
+        keep_previous=false
+        return "$status"
+    fi
+)
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # UPDATE_PHASE
@@ -768,10 +822,24 @@ get_phase_status() {
     fi
 }
 
-# Keep cancellation in the public CLI process before it can replace the roadmap.
 update_roadmap() {
-    [[ $# -eq 2 && "$1" == "--from-synthesis" ]] || error "Usage: update_roadmap --from-synthesis <file>"
-    local source_file="$2" content_bytes temp_file roadmap_mode
+    if [[ $# -eq 4 && "$1" == "--from-synthesis" && "$3" == "--max-current-phase" ]]; then
+        [[ -f "$STATE_FILE" ]] || error "State file not found. Run 'init_project' first."
+        with_project_state_lock update_roadmap_locked "$2" "$4"
+    elif [[ $# -eq 2 && "$1" == "--from-synthesis" ]]; then
+        import_roadmap "$2"
+    else
+        error "Usage: update_roadmap --from-synthesis <file> [--max-current-phase <N>]"
+    fi
+}
+
+update_roadmap_locked() {
+    read_current_phase_at_most "$2" >/dev/null || return 1
+    import_roadmap "$1"
+}
+
+import_roadmap() {
+    local source_file="$1" content_bytes temp_file roadmap_mode cleanup
     [[ ! -L "$ROADMAP_FILE" ]] || error "Roadmap file must not be a symlink"
     [[ -f "$ROADMAP_FILE" ]] || error "Roadmap file not found. Run 'init_project' first."
     roadmap_mode=$(stat -c '%a' "$ROADMAP_FILE" 2>/dev/null || stat -f '%Lp' "$ROADMAP_FILE" 2>/dev/null) || error "Failed to read roadmap permissions"
@@ -784,7 +852,9 @@ update_roadmap() {
         error "Synthesis contains reserved roadmap markers"
     fi
     temp_file=$(mktemp "${ROADMAP_FILE}.tmp.XXXXXX") || error "Failed to allocate temporary roadmap"
-    trap 'rm -f -- "$temp_file"' EXIT
+    # EXIT can run after Bash has unwound this function's local variables.
+    printf -v cleanup 'rm -f -- %q' "$temp_file"
+    trap "$cleanup" EXIT
     trap 'exit 130' INT
     trap 'exit 143' TERM
     trap 'exit 129' HUP
@@ -1003,6 +1073,7 @@ Commands:
   get_phase_status <phase>           Read current or recorded phase status, or unknown
   update_roadmap --from-synthesis <file>
                                      Import at most 1 MiB without replacing phase plans
+                                     --max-current-phase <N>  Reject a later phase under the writer lock
 
   update_project [options]           Replace one PROJECT.md section atomically
                                      --section <name>   vision, requirements, constraints, decisions
