@@ -66,102 +66,133 @@ if [[ "${1:-}" == --fixture-child ]]; then
     fi
 
     groups=(launch providers results)
-    group_seen=(0 0 0)
-    group_done=(0 0 0)
-    group_statuses=(0 0 0)
 
-    emit_group_progress() {
-        local index group cases_file seen n line
-        for index in "${!groups[@]}"; do
-            group="${groups[$index]}"
-            cases_file="$suite_tmp_dir/$group.cases"
-            [[ -f "$cases_file" ]] || continue
-            seen="${group_seen[$index]}"
-            n=0
-            while IFS= read -r line; do
-                n=$((n + 1))
-                if [[ "$n" -gt "$seen" ]]; then
-                    ( trap '' PIPE; printf '[%s] ▶ %s\n' "$group" "$line" >&2 ) || true
-                    seen=$n
-                fi
-            done < "$cases_file"
-            group_seen[index]="$seen"
-        done
-    }
+    # Launch each group via Python subprocess.Popen with default signal
+    # dispositions (SIG_DFL on INT/QUIT/TERM/HUP/PIPE) instead of Bash `&`,
+    # avoiding inherited SIG_IGN dispositions while staying inside supervise.py's
+    # session for atomic teardown.
+    python3 -I - "$BASH" "$SCRIPT_DIR/${BASH_SOURCE[0]##*/}" "$suite_tmp_dir" <<'PY_GROUPS'
+import os
+import signal
+import subprocess
+import sys
+import time
 
-    emit_completed_group_diagnostics() {
-        local group="$1" status="$2"
-        if [[ "$status" -ne 0 ]]; then
-            (
-                trap '' PIPE
-                printf '[%s] Fixture group exited with status %s\n' "$group" "$status" >&2
-                [[ -s "$suite_tmp_dir/$group.log" ]] && tail -n 40 "$suite_tmp_dir/$group.log" >&2
-            ) || true
-        elif [[ ! -f "$suite_tmp_dir/$group.counts" ]]; then
-            (
-                trap '' PIPE
-                printf '[%s] Fixture group exited cleanly without writing counts\n' "$group" >&2
-                [[ -s "$suite_tmp_dir/$group.log" ]] && tail -n 40 "$suite_tmp_dir/$group.log" >&2
-            ) || true
-        elif [[ -s "$suite_tmp_dir/$group.failed" ]]; then
-            (
-                trap '' PIPE
-                printf '[%s] Completed with failed assertions:\n' "$group" >&2
-                sed 's/^/  • /' "$suite_tmp_dir/$group.failed" >&2
-                grep -n -B 2 -A 6 'FAIL' "$suite_tmp_dir/$group.log" 2>/dev/null | tail -n 40 >&2 || true
-            ) || true
-        fi
-    }
+bash_bin, suite_script, tmp_dir = sys.argv[1:4]
+groups = [
+    ("launch", ["run_lifecycle_cases", "run_launch_cases", "run_large_output_cases", "run_quota_recovery_case"]),
+    ("providers", ["run_provider_cases", "run_failure_cases"]),
+    ("results", ["run_result_cases"]),
+]
 
-    # Run each group in a fresh top-level Bash process inside supervise.py's
-    # session so monitor mode (`set -m`) inside spawn_agent never runs inside a
-    # forked background subshell or nested process-group leader.
-    _SPAWN_RECORD_PROGRESS=1 "$BASH" "$SCRIPT_DIR/${BASH_SOURCE[0]##*/}" \
-        --fixture-group "$suite_tmp_dir" launch \
-        run_lifecycle_cases run_launch_cases run_large_output_cases run_quota_recovery_case \
-        > "$suite_tmp_dir/launch.log" 2>&1 &
-    group_pids=("$!")
-    _SPAWN_RECORD_PROGRESS=1 "$BASH" "$SCRIPT_DIR/${BASH_SOURCE[0]##*/}" \
-        --fixture-group "$suite_tmp_dir" providers \
-        run_provider_cases run_failure_cases \
-        > "$suite_tmp_dir/providers.log" 2>&1 &
-    group_pids+=("$!")
-    _SPAWN_RECORD_PROGRESS=1 "$BASH" "$SCRIPT_DIR/${BASH_SOURCE[0]##*/}" \
-        --fixture-group "$suite_tmp_dir" results \
-        run_result_cases \
-        > "$suite_tmp_dir/results.log" 2>&1 &
-    group_pids+=("$!")
 
-    # Stream group-tagged case names and completed-group failure diagnostics to
-    # stderr while parallel groups run so CI timeout logs retain both active
-    # cases and any already-failed group's details even if another group stalls.
-    while :; do
-        emit_group_progress
-        any_alive=0
-        for index in "${!groups[@]}"; do
-            [[ "${group_done[$index]}" -eq 1 ]] && continue
-            group="${groups[$index]}"
-            if [[ -f "$suite_tmp_dir/$group.exit" ]] || ! kill -0 "${group_pids[$index]}" 2>/dev/null; then
-                group_status=0
-                wait "${group_pids[$index]}" || group_status=$?
-                group_done[index]=1
-                group_statuses[index]="$group_status"
-                emit_group_progress
-                emit_completed_group_diagnostics "$group" "$group_status"
-            else
-                any_alive=1
-            fi
-        done
-        [[ "$any_alive" -eq 1 ]] || break
-        sleep 0.2
-    done
-    emit_group_progress
+def reset_signals():
+    sigs = [signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT, signal.SIGPIPE]
+    if hasattr(signal, "SIGXFSZ"):
+        sigs.append(signal.SIGXFSZ)
+    for signum in sigs:
+        signal.signal(signum, signal.SIG_DFL)
+
+
+def safe_stderr(text):
+    try:
+        os.write(sys.stderr.fileno(), text.encode("utf-8", errors="replace"))
+    except OSError:
+        pass
+
+
+env = dict(os.environ, _SPAWN_RECORD_PROGRESS="1")
+procs = {}
+logs = {}
+seen = {name: 0 for name, _ in groups}
+statuses = {}
+
+try:
+    for name, funcs in groups:
+        log_handle = open(os.path.join(tmp_dir, f"{name}.log"), "wb")
+        logs[name] = log_handle
+        procs[name] = subprocess.Popen(
+            [bash_bin, suite_script, "--fixture-group", tmp_dir, name, *funcs],
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=log_handle,
+            stderr=subprocess.STDOUT,
+            preexec_fn=reset_signals,
+        )
+
+    def emit_progress():
+        for name, _ in groups:
+            cases_path = os.path.join(tmp_dir, f"{name}.cases")
+            if not os.path.isfile(cases_path):
+                continue
+            try:
+                lines = open(cases_path, encoding="utf-8", errors="replace").read().splitlines()
+            except OSError:
+                continue
+            while seen[name] < len(lines):
+                safe_stderr(f"[{name}] ▶ {lines[seen[name]]}\n")
+                seen[name] += 1
+
+    def emit_diagnostics(name, rc):
+        log_path = os.path.join(tmp_dir, f"{name}.log")
+        counts_path = os.path.join(tmp_dir, f"{name}.counts")
+        failed_path = os.path.join(tmp_dir, f"{name}.failed")
+        log_lines = []
+        if os.path.isfile(log_path):
+            log_lines = open(log_path, encoding="utf-8", errors="replace").read().splitlines()
+        if rc != 0:
+            safe_stderr(f"[{name}] Fixture group exited with status {rc}\n")
+            if log_lines:
+                safe_stderr("\n".join(log_lines[-40:]) + "\n")
+        elif not os.path.isfile(counts_path):
+            safe_stderr(f"[{name}] Fixture group exited cleanly without writing counts\n")
+            if log_lines:
+                safe_stderr("\n".join(log_lines[-40:]) + "\n")
+        elif os.path.isfile(failed_path) and os.path.getsize(failed_path) > 0:
+            failed_lines = open(failed_path, encoding="utf-8", errors="replace").read().splitlines()
+            safe_stderr(f"[{name}] Completed with failed assertions:\n")
+            for item in failed_lines:
+                safe_stderr(f"  • {item}\n")
+            fail_excerpt = []
+            for idx, line in enumerate(log_lines):
+                if "FAIL" in line:
+                    start = max(0, idx - 2)
+                    end = min(len(log_lines), idx + 7)
+                    fail_excerpt.extend(f"{j + 1}-{log_lines[j]}" for j in range(start, end))
+            if fail_excerpt:
+                safe_stderr("\n".join(fail_excerpt[-40:]) + "\n")
+
+    while len(statuses) < len(groups):
+        emit_progress()
+        for name, _ in groups:
+            if name in statuses:
+                continue
+            rc = procs[name].poll()
+            if rc is not None:
+                statuses[name] = rc if rc >= 0 else 128 - rc
+                emit_progress()
+                emit_diagnostics(name, statuses[name])
+        if len(statuses) < len(groups):
+            time.sleep(0.2)
+    emit_progress()
+finally:
+    for handle in logs.values():
+        try:
+            handle.close()
+        except OSError:
+            pass
+
+with open(os.path.join(tmp_dir, "group-statuses.tsv"), "w", encoding="utf-8") as out:
+    for name, _ in groups:
+        out.write(f"{name}\t{statuses.get(name, 1)}\n")
+PY_GROUPS
 
     # Verify every parallel group before replaying full logs in deterministic order.
     group_failed=0
     for index in "${!groups[@]}"; do
         group="${groups[$index]}"
-        group_status="${group_statuses[$index]}"
+        group_status="$(awk -F'\t' -v g="$group" '$1 == g { print $2 }' "$suite_tmp_dir/group-statuses.tsv" 2>/dev/null || true)"
+        [[ "$group_status" =~ ^[0-9]+$ ]] || group_status=1
         if [[ "$group_status" -ne 0 ]]; then
             printf 'Fixture group %s exited with status %s\n' "$group" "$group_status" >&2
             group_failed=1
@@ -607,6 +638,7 @@ run_tangle_spawn_retry_fixture() (
             printf 'tangle retry log (%s):\n' "$mode" >&2
             tail -n 30 "$tangle_debug_log" >&2
         fi
+        printf 'tangle retry results (%s): %s\n' "$mode" "$(ls -la "$RESULTS_DIR" 2>&1 | tr '\n' ';')" >&2
         return 1
     fi
 

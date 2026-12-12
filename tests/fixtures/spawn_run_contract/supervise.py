@@ -83,7 +83,10 @@ def watch_session(control, result, root, session):
 
 def launch_fixture(control, result):
     os.setsid()
-    for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+    reset_signals = [signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT, signal.SIGPIPE]
+    if hasattr(signal, "SIGXFSZ"):
+        reset_signals.append(signal.SIGXFSZ)
+    for signum in reset_signals:
         signal.signal(signum, signal.SIG_DFL)
 
     base = Path(tempfile.gettempdir()).resolve()
@@ -172,6 +175,8 @@ def main():
                 )
             except OSError:
                 pass
+        signal.signal(interrupted, signal.SIG_DFL)
+        os.kill(os.getpid(), interrupted)
         return 128 + interrupted
     if cleaned != b"0":
         raise RuntimeError("spawn fixture watchdog did not complete teardown")
