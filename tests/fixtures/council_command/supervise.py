@@ -206,7 +206,7 @@ def watch(trigger, result, path_write, ready_write, session, entry):
     for signum in SIGNALS:
         signal.signal(signum, signal.SIG_IGN)
     try:
-        os.write(ready_write, b"1")
+        os.write(ready_write, b"11")  # one byte each for startup_owner and sentinel
     except BrokenPipeError:
         pass
     finally:
@@ -322,11 +322,32 @@ def main():
     result_read, result_write = os.pipe()
     start_read, start_write = os.pipe()
     ready_read, ready_write = os.pipe()
+    guard_ready_read, guard_ready_write = os.pipe()
     fixture = None
     fixture_pidfd = None
+    caller_pgid = os.getpgrp()
+
+    def kill_pre_watchdog_fixture():
+        try:
+            if fixture_pidfd is not None:
+                signal.pidfd_send_signal(fixture_pidfd, signal.SIGKILL)
+            else:
+                if os.getsid(fixture) == fixture or os.getpgid(fixture) == caller_pgid:
+                    os.kill(fixture, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
 
     def suite():
-        for fd in (control_read, control_write, trigger_write, result_read, start_write, ready_read):
+        for fd in (
+            control_read,
+            control_write,
+            trigger_write,
+            result_read,
+            start_write,
+            ready_read,
+            guard_ready_read,
+            guard_ready_write,
+        ):
             os.close(fd)
         go = os.read(start_read, 1)
         os.close(start_read)
@@ -336,8 +357,58 @@ def main():
             return
         launch_suite(trigger_read, result_write, ready_write, tag)
 
+    def startup_owner():
+        # Leave the caller's kill group before fixture can call setsid(), so
+        # zero-grace group SIGKILL of supervisor + sentinel still leaves an
+        # owner alive to kill a stopped pre-watchdog leader.
+        os.setpgrp()
+        for signum in SIGNALS:
+            signal.signal(signum, signal.SIG_IGN)
+        for fd in (
+            control_read,
+            control_write,
+            trigger_write,
+            result_write,
+            start_read,
+            start_write,
+            ready_write,
+            guard_ready_read,
+        ):
+            os.close(fd)
+        try:
+            os.write(guard_ready_write, b"1")
+        except BrokenPipeError:
+            pass
+        os.close(guard_ready_write)
+
+        readable, _, _ = select.select([ready_read, trigger_read, result_read], [], [])
+        watchdog_ready = False
+        if ready_read in readable:
+            watchdog_ready = os.read(ready_read, 1) == b"1"
+        elif trigger_read in readable and result_read not in readable:
+            # Caller group exited or was killed during startup: wait briefly
+            # in case watchdog is just finishing fork, then kill fixture directly.
+            r2, _, _ = select.select([ready_read, result_read], [], [], 0.02)
+            if ready_read in r2:
+                watchdog_ready = os.read(ready_read, 1) == b"1"
+            if not watchdog_ready and result_read not in r2:
+                kill_pre_watchdog_fixture()
+        if fixture_pidfd is not None:
+            os.close(fixture_pidfd)
+        for fd in (ready_read, trigger_read, result_read):
+            os.close(fd)
+
     def sentinel():
-        for fd in (control_write, trigger_read, result_write, start_read, start_write, ready_write):
+        for fd in (
+            control_write,
+            trigger_read,
+            result_write,
+            start_read,
+            start_write,
+            ready_write,
+            guard_ready_read,
+            guard_ready_write,
+        ):
             os.close(fd)
 
         triggered = False
@@ -369,14 +440,7 @@ def main():
         if ready_read in readable:
             watchdog_ready = os.read(ready_read, 1) == b"1"
         if not watchdog_ready and result_read not in readable:
-            try:
-                if fixture_pidfd is not None:
-                    signal.pidfd_send_signal(fixture_pidfd, signal.SIGKILL)
-                else:
-                    if os.getsid(fixture) == fixture or os.getpgid(fixture) == os.getpgrp():
-                        os.kill(fixture, signal.SIGKILL)
-            except (ProcessLookupError, PermissionError):
-                pass
+            kill_pre_watchdog_fixture()
         if fixture_pidfd is not None:
             os.close(fixture_pidfd)
 
@@ -411,13 +475,16 @@ def main():
             start_write,
             ready_read,
             ready_write,
+            guard_ready_read,
+            guard_ready_write,
         ):
             os.close(fd)
         return 128 + interrupted
 
-    # Fork fixture first behind the start_read barrier so sentinel inherits
-    # its PID and pidfd before fixture can call setsid().
+    # Fork fixture first behind the start_read barrier so both sentinel and the
+    # out-of-group startup_owner inherit its PID and pidfd before setsid().
     signal.pthread_sigmask(signal.SIG_BLOCK, SIGNALS)
+    startup_pid = None
     try:
         fixture = child(suite)
         if HAS_PIDFD:
@@ -426,6 +493,7 @@ def main():
             except OSError:
                 fixture_pidfd = None
         guard = child(sentinel)
+        startup_pid = child(startup_owner)
     except BaseException:
         if fixture_pidfd is not None:
             os.close(fixture_pidfd)
@@ -435,12 +503,26 @@ def main():
 
     if fixture_pidfd is not None:
         os.close(fixture_pidfd)
-    for fd in (control_read, trigger_write, trigger_read, result_write, start_read, ready_read, ready_write):
+    for fd in (
+        control_read,
+        trigger_write,
+        trigger_read,
+        result_write,
+        start_read,
+        ready_read,
+        ready_write,
+        guard_ready_write,
+    ):
         os.close(fd)
-    try:
-        os.write(start_write, b"1")
-    except BrokenPipeError:
-        pass
+    # Wait until startup_owner has left the caller's kill group before releasing
+    # fixture to call os.setsid().
+    guard_ok = os.read(guard_ready_read, 1) == b"1"
+    os.close(guard_ready_read)
+    if guard_ok:
+        try:
+            os.write(start_write, b"1")
+        except BrokenPipeError:
+            pass
     os.close(start_write)
     signal.pthread_sigmask(signal.SIG_UNBLOCK, SIGNALS)
 
@@ -458,7 +540,9 @@ def main():
         os.close(control_write)
         cleaned = os.read(result_read, 1)
         os.close(result_read)
-        for pid in (guard, fixture):
+        for pid in (guard, startup_pid, fixture):
+            if pid is None:
+                continue
             try:
                 os.waitpid(pid, 0)
             except ChildProcessError:

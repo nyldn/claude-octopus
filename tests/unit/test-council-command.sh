@@ -20,10 +20,19 @@ if [[ -z "${_CT_SUPERVISED_ROOT:-}" || "$_CT_SUPERVISED_ROOT" != "${TEST_TMP_DIR
     echo "test-council-command.sh: --council-child is internal; run the suite without it" >&2
     exit 2
 fi
+_CT_OWNED_ROOT="$_CT_SUPERVISED_ROOT"
 unset _CT_SUPERVISED_ROOT
 shift
 
 source "$SCRIPT_DIR/../helpers/test-framework.sh"
+
+# supervise.py's watchdog owns $_CT_OWNED_ROOT and removes it only after
+# stopping all workers; prevent the framework EXIT trap from deleting it early.
+cleanup_test_environment() {
+    if [[ -n "${TEST_TMP_DIR:-}" && "$TEST_TMP_DIR" != "$_CT_OWNED_ROOT" && -d "$TEST_TMP_DIR" ]]; then
+        rm -rf "$TEST_TMP_DIR"
+    fi
+}
 
 _CT_RUN="$TEST_TMP_DIR"
 _CT_DIR="$_CT_RUN/cases"
@@ -136,7 +145,8 @@ prepare_cached_quick_dry_run() {
     [[ -f "$CACHED_COUNCIL_QUICK_DRY_RUN_SUMMARY" ]] && return 0
     local tmp_dir="$COUNCIL_TEST_CACHE_DIR/quick-dry-run"
     if mkdir "$tmp_dir" 2>/dev/null; then
-        council_run --dry-run --goal advice --depth quick --benchmark auto \
+        OCTOPUS_COUNCIL_PROVIDER_FIXTURE='claude:available,codex:available,agy:available' \
+            council_run --dry-run --goal advice --depth quick --benchmark auto \
             --output-dir "$tmp_dir" "Should we use Redis?" && : > "$tmp_dir.ready"
     fi
     [[ -f "$tmp_dir.ready" ]] || return 1
@@ -3982,6 +3992,7 @@ _ct_child_report() {
 _ct_launch() {
     local i="$1"
     _CT_BASE="$_CT_DIR/$i"
+    ( trap '' PIPE; printf '[council] ▶ %s\n' "${_CT_NAMES[i]}" >&2 ) || true
     _ct_child "${_CT_NAMES[i]}" "${_CT_KINDS[i]}" </dev/null >"$_CT_BASE.out" 2>&1 &
     _CT_PIDS[i]=$!
     _CT_ACTIVE="$_CT_ACTIVE $i"
@@ -4200,7 +4211,9 @@ _ct_case test_council_reused_member_chair_fallback_preserves_quorum
 _ct_cached test_council_seats_array_makes_quorum_inspectable
 
 COUNCIL_TEST_JOBS="${COUNCIL_TEST_JOBS:-$(_ct_default_jobs)}"
-[[ "$COUNCIL_TEST_JOBS" =~ ^[1-9][0-9]*$ ]] || COUNCIL_TEST_JOBS="$(_ct_default_jobs)"
+if [[ ! "$COUNCIL_TEST_JOBS" =~ ^[1-9][0-9]{0,2}$ ]] || (( COUNCIL_TEST_JOBS > 64 )); then
+    COUNCIL_TEST_JOBS="$(_ct_default_jobs)"
+fi
 
 load_council_lib || true
 set -m
