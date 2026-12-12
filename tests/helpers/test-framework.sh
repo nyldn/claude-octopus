@@ -171,11 +171,13 @@ _octo_sanitize_utf8_json() {
     local out="" len=${#s} i=0 b0 b1 b2 b3
     while [[ $i -lt $len ]]; do
         printf -v b0 '%d' "'${s:i:1}"
+        b0=$((b0 & 255))
         if [[ $b0 -ge 0 && $b0 -lt 128 ]]; then
             out+="${s:i:1}"
             i=$((i + 1))
         elif [[ $b0 -ge 194 && $b0 -le 223 && $((i + 1)) -lt $len ]]; then
             printf -v b1 '%d' "'${s:i+1:1}"
+            b1=$((b1 & 255))
             if [[ $b1 -ge 128 && $b1 -le 191 ]]; then
                 out+="${s:i:2}"
                 i=$((i + 2))
@@ -186,6 +188,8 @@ _octo_sanitize_utf8_json() {
         elif [[ $b0 -ge 224 && $b0 -le 239 && $((i + 2)) -lt $len ]]; then
             printf -v b1 '%d' "'${s:i+1:1}"
             printf -v b2 '%d' "'${s:i+2:1}"
+            b1=$((b1 & 255))
+            b2=$((b2 & 255))
             if [[ $b2 -ge 128 && $b2 -le 191 ]] && {
                 [[ $b0 -eq 224 && $b1 -ge 160 && $b1 -le 191 ]] ||
                 [[ $b0 -eq 237 && $b1 -ge 128 && $b1 -le 159 ]] ||
@@ -201,6 +205,9 @@ _octo_sanitize_utf8_json() {
             printf -v b1 '%d' "'${s:i+1:1}"
             printf -v b2 '%d' "'${s:i+2:1}"
             printf -v b3 '%d' "'${s:i+3:1}"
+            b1=$((b1 & 255))
+            b2=$((b2 & 255))
+            b3=$((b3 & 255))
             if [[ $b2 -ge 128 && $b2 -le 191 && $b3 -ge 128 && $b3 -le 191 ]] && {
                 [[ $b0 -eq 240 && $b1 -ge 144 && $b1 -le 191 ]] ||
                 [[ $b0 -eq 244 && $b1 -ge 128 && $b1 -le 143 ]] ||
@@ -257,7 +264,10 @@ _octo_case_started() {
         # so a temporary marker is never moved inside a directory.
         if [[ ! -d "$OCTO_LAST_CASE_FILE" ]]; then
             local tmp="$OCTO_LAST_CASE_FILE.${BASHPID:-$$}.$RANDOM"
-            if { _octo_json_str "$1"; printf '\n'; } > "$tmp" 2>/dev/null; then
+            # Run in a subshell with SIGXFSZ ignored so write failures (e.g.
+            # ulimit -f 0) cannot kill the suite or leave unflushed bytes in
+            # Bash 3.2's parent stdio buffer.
+            if ( trap '' XFSZ 2>/dev/null || true; _octo_json_str "$1"; printf '\n' ) > "$tmp" 2>/dev/null; then
                 if ! mv -fT "$tmp" "$OCTO_LAST_CASE_FILE" 2>/dev/null; then
                     if [[ ! -d "$OCTO_LAST_CASE_FILE" ]] && mv -f "$tmp" "$OCTO_LAST_CASE_FILE" 2>/dev/null; then
                         :
@@ -282,8 +292,11 @@ _octo_case_finished() {
     _OCTO_CASE_OPEN=0
     local duration=$(( $(_octo_case_now_ms) - ${_OCTO_CASE_START_MS:-0} ))
     [[ "$duration" -ge 0 ]] || duration=0
-    { printf '{"case_name":%s,"status":"%s","duration_ms":%d}\n' \
-        "$(_octo_json_str "$TEST_CASE_NAME")" "$1" "$duration" >> "$OCTO_CASE_TIMING_FILE"; } 2>/dev/null || true
+    (
+        trap '' XFSZ 2>/dev/null || true
+        printf '{"case_name":%s,"status":"%s","duration_ms":%d}\n' \
+            "$(_octo_json_str "$TEST_CASE_NAME")" "$1" "$duration" >> "$OCTO_CASE_TIMING_FILE"
+    ) 2>/dev/null || true
 }
 
 test_case() {

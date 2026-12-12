@@ -164,11 +164,13 @@ report_sanitize_utf8_json() {
     local out="" len=${#s} i=0 b0 b1 b2 b3
     while [[ $i -lt $len ]]; do
         printf -v b0 '%d' "'${s:i:1}"
+        b0=$((b0 & 255))
         if [[ $b0 -ge 0 && $b0 -lt 128 ]]; then
             out+="${s:i:1}"
             i=$((i + 1))
         elif [[ $b0 -ge 194 && $b0 -le 223 && $((i + 1)) -lt $len ]]; then
             printf -v b1 '%d' "'${s:i+1:1}"
+            b1=$((b1 & 255))
             if [[ $b1 -ge 128 && $b1 -le 191 ]]; then
                 out+="${s:i:2}"
                 i=$((i + 2))
@@ -179,6 +181,8 @@ report_sanitize_utf8_json() {
         elif [[ $b0 -ge 224 && $b0 -le 239 && $((i + 2)) -lt $len ]]; then
             printf -v b1 '%d' "'${s:i+1:1}"
             printf -v b2 '%d' "'${s:i+2:1}"
+            b1=$((b1 & 255))
+            b2=$((b2 & 255))
             if [[ $b2 -ge 128 && $b2 -le 191 ]] && {
                 [[ $b0 -eq 224 && $b1 -ge 160 && $b1 -le 191 ]] ||
                 [[ $b0 -eq 237 && $b1 -ge 128 && $b1 -le 159 ]] ||
@@ -194,6 +198,9 @@ report_sanitize_utf8_json() {
             printf -v b1 '%d' "'${s:i+1:1}"
             printf -v b2 '%d' "'${s:i+2:1}"
             printf -v b3 '%d' "'${s:i+3:1}"
+            b1=$((b1 & 255))
+            b2=$((b2 & 255))
+            b3=$((b3 & 255))
             if [[ $b2 -ge 128 && $b2 -le 191 && $b3 -ge 128 && $b3 -le 191 ]] && {
                 [[ $b0 -eq 240 && $b1 -ge 144 && $b1 -le 191 ]] ||
                 [[ $b0 -eq 244 && $b1 -ge 128 && $b1 -le 143 ]] ||
@@ -396,6 +403,7 @@ scan_suite_procs_bounded() {
     rc_file="${base}.rc"
     (
         trap - HUP INT TERM PIPE
+        trap '' XFSZ 2>/dev/null || true
         ps -ax -o pid=,ppid=,pgid=,stat= > "$ps_file" 2>/dev/null &
         p=$!
         printf '%s\n' "$p" > "$pid_file" 2>/dev/null || true
@@ -596,6 +604,24 @@ fi
 exit "$suite_rc"
 '
 
+# Split space-separated PIDs into extra_arr without <<< (Bash 3.2 writes
+# here-strings to a temp file, which fails with SIGXFSZ under ulimit -f 0).
+cleanup_split_pids() {
+    local rest="$1" tok=""
+    extra_arr=()
+    while [[ -n "$rest" ]]; do
+        rest="${rest#"${rest%%[! ]*}"}"
+        [[ -n "$rest" ]] || break
+        tok="${rest%% *}"
+        extra_arr+=("$tok")
+        if [[ "$rest" == *" "* ]]; then
+            rest="${rest#* }"
+        else
+            rest=""
+        fi
+    done
+}
+
 # Terminate the active suite (private process group plus any setsid descendants),
 # record the interruption, and exit. Atomic noclobber lock ($int_file.lock) is
 # acquired in-process so neither leader nor cleanup can deadlock on group TERM.
@@ -612,7 +638,7 @@ cleanup_interrupted_suite() {
     local extra_arr=()
     IN_SUITE_WAIT=0
     ACTIVE_CHILD_PID=""
-    trap '' HUP INT TERM PIPE
+    trap '' HUP INT TERM PIPE XFSZ 2>/dev/null || trap '' HUP INT TERM PIPE
     start_ms="$(cleanup_now_ms)"
     if [[ "$start_ms" =~ ^[0-9]+$ ]]; then
         deadline_ms=$((start_ms + 280))
@@ -660,7 +686,7 @@ cleanup_interrupted_suite() {
                     # BEFORE signaling $spid so children cannot be orphaned first.
                     pgrep_out="$(scan_pgrep_descendants "${grace_until_ms:-}" "$pid" "$spid" 2>/dev/null || true)"
                     if [[ -n "$pgrep_out" ]]; then
-                        IFS=' ' read -r -a extra_arr <<< "$pgrep_out"
+                        cleanup_split_pids "$pgrep_out"
                         for p in ${extra_arr[@]+"${extra_arr[@]}"}; do
                             if [[ " $tracked " != *" $p "* ]]; then
                                 tracked="${tracked:+$tracked }$p"
@@ -670,7 +696,12 @@ cleanup_interrupted_suite() {
                 fi
             fi
             if [[ "$scan_rc" -eq 0 && -n "$scan_out" ]]; then
-                IFS=$'\t' read -r scanned_group extras <<< "$scan_out"
+                scanned_group="${scan_out%%$'\t'*}"
+                if [[ "$scan_out" == *$'\t'* ]]; then
+                    extras="${scan_out#*$'\t'}"
+                else
+                    extras=""
+                fi
                 if [[ "$scanned_group" -eq 1 ]]; then
                     verified_pgid=1
                     if [[ "$own_pgid" -ne 1 ]]; then
@@ -682,7 +713,7 @@ cleanup_interrupted_suite() {
                     scan_confirmed_empty=true
                 fi
                 if [[ -n "$extras" ]]; then
-                    IFS=' ' read -r -a extra_arr <<< "$extras"
+                    cleanup_split_pids "$extras"
                     for p in ${extra_arr[@]+"${extra_arr[@]}"}; do
                         if [[ " $tracked " != *" $p "* ]]; then
                             tracked="${tracked:+$tracked }$p"
@@ -693,7 +724,7 @@ cleanup_interrupted_suite() {
             # Deliver TERM to all recorded non-PGID/foreground descendants (children
             # first, then $spid and $pid on foreground runs).
             if [[ -n "$tracked" ]]; then
-                IFS=' ' read -r -a extra_arr <<< "$tracked"
+                cleanup_split_pids "$tracked"
                 for p in ${extra_arr[@]+"${extra_arr[@]}"}; do
                     [[ "$p" == "$pid" || ( -n "$spid" && "$p" == "$spid" ) ]] && continue
                     kill -TERM "$p" 2>/dev/null || true
@@ -773,7 +804,7 @@ cleanup_interrupted_suite() {
                     if [[ "$own_pgid" -ne 1 && ! -r /proc/self/stat ]]; then
                         pgrep_out="$(scan_pgrep_descendants "${deadline_ms:-}" "$pid" "$spid" 2>/dev/null || true)"
                         if [[ -n "$pgrep_out" ]]; then
-                            IFS=' ' read -r -a extra_arr <<< "$pgrep_out"
+                            cleanup_split_pids "$pgrep_out"
                             for p in ${extra_arr[@]+"${extra_arr[@]}"}; do
                                 [[ "$p" == "$pid" ]] && continue
                                 if [[ " $tracked " != *" $p "* ]]; then
@@ -789,7 +820,12 @@ cleanup_interrupted_suite() {
                     fi
                     break
                 fi
-                IFS=$'\t' read -r scanned_group extras <<< "$scan_out"
+                scanned_group="${scan_out%%$'\t'*}"
+                if [[ "$scan_out" == *$'\t'* ]]; then
+                    extras="${scan_out#*$'\t'}"
+                else
+                    extras=""
+                fi
                 if [[ "$scanned_group" -eq 1 ]]; then
                     verified_pgid=1
                     if [[ "$own_pgid" -ne 1 ]]; then
@@ -800,7 +836,7 @@ cleanup_interrupted_suite() {
                     own_pgid=0
                 fi
                 if [[ -n "$extras" ]]; then
-                    IFS=' ' read -r -a extra_arr <<< "$extras"
+                    cleanup_split_pids "$extras"
                     for p in ${extra_arr[@]+"${extra_arr[@]}"}; do
                         [[ "$p" == "$pid" ]] && continue
                         if [[ " $tracked " != *" $p "* ]]; then
@@ -819,7 +855,7 @@ cleanup_interrupted_suite() {
                 kill -KILL -- "-$pid" 2>/dev/null || true
             fi
             if [[ -n "$tracked" ]]; then
-                IFS=' ' read -r -a extra_arr <<< "$tracked"
+                cleanup_split_pids "$tracked"
                 for p in ${extra_arr[@]+"${extra_arr[@]}"}; do
                     [[ "$p" == "$pid" ]] || kill -KILL "$p" 2>/dev/null || true
                 done
