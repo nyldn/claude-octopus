@@ -51,9 +51,9 @@ cleanup_runtime_suite() {
     cleanup_test_environment
 }
 trap cleanup_runtime_suite EXIT
-trap 'trap - EXIT INT; cleanup_runtime_suite; kill -INT $$' INT
-trap 'trap - EXIT TERM; cleanup_runtime_suite; kill -TERM $$' TERM
-trap 'trap - EXIT HUP; cleanup_runtime_suite; kill -HUP $$' HUP
+trap 'cleanup_runtime_suite; trap - EXIT INT; kill -INT $$' INT
+trap 'cleanup_runtime_suite; trap - EXIT TERM; kill -TERM $$' TERM
+trap 'cleanup_runtime_suite; trap - EXIT HUP; kill -HUP $$' HUP
 
 # ════════════════════════════════════════════════════════════════════════════
 # #947: spawn_agent_capture_pid's PID-wait window must follow the summarizer
@@ -245,7 +245,7 @@ spawn_agent() {
     # the rest of its duration once the loop gives up, backgrounding it
     # here and recording its own PID lets the test reap it explicitly below
     # instead.
-    command sleep 600 &
+    (exec sleep 600) &
     echo $! >"$sleep_pid_file"
     wait
 }
