@@ -14,10 +14,27 @@ test_suite "Claude Code host-sync contracts"
 
 export HOME="$TEST_TMP_DIR/home" TMPDIR="$TEST_TMP_DIR" PYTHONDONTWRITEBYTECODE=1
 mkdir -p "$HOME"
-trap 'cleanup_test_environment' EXIT
-trap 'trap - EXIT INT; cleanup_test_environment; kill -INT $$' INT
-trap 'trap - EXIT TERM; cleanup_test_environment; kill -TERM $$' TERM
-trap 'trap - EXIT HUP; cleanup_test_environment; kill -HUP $$' HUP
+release_smoke_pids="$TEST_TMP_DIR/release-smoke-http.pids"
+reap_release_smoke_servers() {
+    local spid=""
+    if [[ -s "${release_smoke_pids:-}" ]]; then
+        while IFS= read -r spid; do
+            [[ "$spid" =~ ^[0-9]+$ ]] || continue
+            kill -TERM "$spid" 2>/dev/null || true
+            kill -KILL "$spid" 2>/dev/null || true
+        done < "$release_smoke_pids"
+        : > "$release_smoke_pids" 2>/dev/null || true
+    fi
+}
+cleanup_host_sync_suite() {
+    trap '' INT TERM HUP
+    reap_release_smoke_servers
+    cleanup_test_environment
+}
+trap cleanup_host_sync_suite EXIT
+trap 'cleanup_host_sync_suite; trap - EXIT INT; kill -INT $$' INT
+trap 'cleanup_host_sync_suite; trap - EXIT TERM; kill -TERM $$' TERM
+trap 'cleanup_host_sync_suite; trap - EXIT HUP; kill -HUP $$' HUP
 
 ORCH="$PROJECT_ROOT/scripts/orchestrate.sh"
 PROVIDERS="$PROJECT_ROOT/scripts/lib/providers.sh"
@@ -192,26 +209,38 @@ EOF_ZIP_SMOKE
 real_python3="$(command -v python3)"
 cat > "$release_smoke_bin/python3" <<EOF_PY_SMOKE
 #!/bin/sh
+case " \$* " in
+    *" http.server "*)
+        if [ -n "\${RELEASE_SMOKE_PIDS:-}" ]; then
+            printf '%s\n' "\$\$" >> "\$RELEASE_SMOKE_PIDS"
+        fi
+        ;;
+esac
 exec "$real_python3" -B "\$@"
 EOF_PY_SMOKE
 chmod +x "$release_smoke_bin/claude" "$release_smoke_bin/zip" "$release_smoke_bin/python3"
 release_smoke_port="$(python3 -B -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')"
 : > "$release_smoke_calls"
+: > "$release_smoke_pids"
 release_out_off="$(
     unset OCTOPUS_RELEASE_RUNTIME_SMOKE
     PATH="$release_smoke_bin:$PATH" TMPDIR="$release_smoke_tmp" \
     RELEASE_SMOKE_CALLS="$release_smoke_calls" \
+    RELEASE_SMOKE_PIDS="$release_smoke_pids" \
         bash "$VALIDATE_RELEASE" 2>&1
 )" || true
+reap_release_smoke_servers
 calls_off="$(cat "$release_smoke_calls")"
 : > "$release_smoke_calls"
 release_out_on="$(
     PATH="$release_smoke_bin:$PATH" TMPDIR="$release_smoke_tmp" \
     RELEASE_SMOKE_CALLS="$release_smoke_calls" \
+    RELEASE_SMOKE_PIDS="$release_smoke_pids" \
     OCTOPUS_RELEASE_RUNTIME_SMOKE=1 \
     OCTOPUS_RELEASE_SMOKE_PORT="$release_smoke_port" \
         bash "$VALIDATE_RELEASE" 2>&1
 )" || true
+reap_release_smoke_servers
 calls_on="$(cat "$release_smoke_calls")"
 if grep -Fq "Runtime plugin load smoke is opt-in" <<< "$release_out_off" &&
    ! grep -Fq -- "--plugin-dir" <<< "$calls_off" &&
