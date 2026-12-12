@@ -1,8 +1,13 @@
 #!/usr/bin/env bash
+set -euo pipefail
 
 # Keep fixture state, shell options and framework counters local to each group.
-suite_tmp=$(mktemp -d "${TMPDIR:-/tmp}/octo-suite.XXXXXX") || exit 1
+suite_tmp_base="${TEST_TMP_DIR:-${TMPDIR:-/tmp}}"
+mkdir -p -- "$suite_tmp_base" || exit 1
+suite_tmp_base="$(cd -P -- "$suite_tmp_base" && pwd -P)" || exit 1
+suite_tmp="$(mktemp -d "$suite_tmp_base/octo-suite.XXXXXX")" || exit 1
 cleanup_suite() {
+    chmod -R u+rwx -- "$suite_tmp" 2>/dev/null || true
     rm -rf -- "$suite_tmp"
 }
 interrupt_suite() {
@@ -43,8 +48,10 @@ record_group() {
 }
 
 # Validate release skill registration
+set +e
 (
 prepare_group validate-release-skill-registration || exit 1
+set +uo pipefail
 # Regression test for issue #829.
 #
 # validate-release.sh's skill registration check only searched
@@ -152,11 +159,14 @@ then test_pass; else test_fail "release and assembly disagree on supported regis
 test_summary
 )
 group_status=$?
+set -e
 record_group validate-release-skill-registration "$group_status"
 
 # Validate release tag scope
+set +e
 (
 prepare_group validate-release-tag-scope || exit 1
+set +uo pipefail
 # Feature branches may validate release contents without impersonating a release commit.
 set -euo pipefail
 
@@ -360,6 +370,7 @@ then test_pass; else test_fail "validator mutated release state or lost validati
 test_summary
 )
 group_status=$?
+set -e
 record_group validate-release-tag-scope "$group_status"
 
 (( group_failures == 0 ))

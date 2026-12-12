@@ -1,8 +1,13 @@
 #!/usr/bin/env bash
+set -euo pipefail
 
 # Keep fixture state, shell options and framework counters local to each group.
-suite_tmp=$(mktemp -d "${TMPDIR:-/tmp}/octo-suite.XXXXXX") || exit 1
+suite_tmp_base="${TEST_TMP_DIR:-${TMPDIR:-/tmp}}"
+mkdir -p -- "$suite_tmp_base" || exit 1
+suite_tmp_base="$(cd -P -- "$suite_tmp_base" && pwd -P)" || exit 1
+suite_tmp="$(mktemp -d "$suite_tmp_base/octo-suite.XXXXXX")" || exit 1
 cleanup_suite() {
+    chmod -R u+rwx -- "$suite_tmp" 2>/dev/null || true
     rm -rf -- "$suite_tmp"
 }
 interrupt_suite() {
@@ -43,8 +48,10 @@ record_group() {
 }
 
 # Command registration
+set +e
 (
 prepare_group command-registration || exit 1
+set +uo pipefail
 # Test command registration and file integrity
 # Validates that all command files exist and are registered
 
@@ -250,11 +257,14 @@ echo -e "${BLUE}Test Summary${NC}"
 test_summary
 )
 group_status=$?
+set -e
 record_group command-registration "$group_status"
 
 # Command compatibility redirects
+set +e
 (
 prepare_group command-compatibility-redirects || exit 1
+set +uo pipefail
 # Test deterministic command compatibility redirects and their removal metadata.
 
 set -euo pipefail
@@ -370,11 +380,14 @@ fi
 test_summary
 )
 group_status=$?
+set -e
 record_group command-compatibility-redirects "$group_status"
 
 # Command meta prompt
+set +e
 (
 prepare_group command-meta-prompt || exit 1
+set +uo pipefail
 # Tests for /octo:meta-prompt command file integrity
 # Validates: file exists, frontmatter, skill reference, core techniques, registration
 set -euo pipefail
@@ -453,11 +466,14 @@ fi
 test_summary
 )
 group_status=$?
+set -e
 record_group command-meta-prompt "$group_status"
 
 # Command workflow efficiency
+set +e
 (
 prepare_group command-workflow-efficiency || exit 1
+set +uo pipefail
 # Inert fixtures for the workflow efficiency changes.
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -844,6 +860,7 @@ fi
 test_summary
 )
 group_status=$?
+set -e
 record_group command-workflow-efficiency "$group_status"
 
 (( group_failures == 0 ))

@@ -1,8 +1,13 @@
 #!/usr/bin/env bash
+set -euo pipefail
 
 # Keep fixture state, shell options and framework counters local to each group.
-suite_tmp=$(mktemp -d "${TMPDIR:-/tmp}/octo-suite.XXXXXX") || exit 1
+suite_tmp_base="${TEST_TMP_DIR:-${TMPDIR:-/tmp}}"
+mkdir -p -- "$suite_tmp_base" || exit 1
+suite_tmp_base="$(cd -P -- "$suite_tmp_base" && pwd -P)" || exit 1
+suite_tmp="$(mktemp -d "$suite_tmp_base/octo-suite.XXXXXX")" || exit 1
 cleanup_suite() {
+    chmod -R u+rwx -- "$suite_tmp" 2>/dev/null || true
     rm -rf -- "$suite_tmp"
 }
 interrupt_suite() {
@@ -43,8 +48,10 @@ record_group() {
 }
 
 # V10 failure injection
+set +e
 (
 prepare_group v10-failure-injection || exit 1
+set +uo pipefail
 # End-to-end v10 failure injection through scripts/orchestrate.sh.
 
 set -euo pipefail
@@ -187,11 +194,14 @@ fi
 test_summary
 )
 group_status=$?
+set -e
 record_group v10-failure-injection "$group_status"
 
 # Probe workflow
+set +e
 (
 prepare_group probe-workflow || exit 1
+set +uo pipefail
 # Tests probe (research) workflow
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -322,11 +332,14 @@ test_probe_parallel_mode
 test_summary
 )
 group_status=$?
+set -e
 record_group probe-workflow "$group_status"
 
 # Scheduler lifecycle
+set +e
 (
 prepare_group scheduler-lifecycle || exit 1
+set +uo pipefail
 # Test: Scheduler Lifecycle Integration
 # Tests daemon start/stop, job add/list/remove, policy enforcement, and kill switches
 
@@ -612,6 +625,7 @@ rm -rf "$HOME"
 test_summary
 )
 group_status=$?
+set -e
 record_group scheduler-lifecycle "$group_status"
 
 (( group_failures == 0 ))

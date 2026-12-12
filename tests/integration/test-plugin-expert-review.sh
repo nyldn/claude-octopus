@@ -1,8 +1,13 @@
 #!/usr/bin/env bash
+set -euo pipefail
 
 # Keep fixture state, shell options and framework counters local to each group.
-suite_tmp=$(mktemp -d "${TMPDIR:-/tmp}/octo-suite.XXXXXX") || exit 1
+suite_tmp_base="${TEST_TMP_DIR:-${TMPDIR:-/tmp}}"
+mkdir -p -- "$suite_tmp_base" || exit 1
+suite_tmp_base="$(cd -P -- "$suite_tmp_base" && pwd -P)" || exit 1
+suite_tmp="$(mktemp -d "$suite_tmp_base/octo-suite.XXXXXX")" || exit 1
 cleanup_suite() {
+    chmod -R u+rwx -- "$suite_tmp" 2>/dev/null || true
     rm -rf -- "$suite_tmp"
 }
 interrupt_suite() {
@@ -43,8 +48,10 @@ record_group() {
 }
 
 # Plugin expert review
+set +e
 (
 prepare_group plugin-expert-review || exit 1
+set +uo pipefail
 # Expert review of claude-octopus as a Claude Code plugin
 # Reviews: plugin structure, skills quality, commands, hooks, marketplace readiness
 
@@ -455,11 +462,14 @@ if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
 fi
 )
 group_status=$?
+set -e
 record_group plugin-expert-review "$group_status"
 
 # Plugin lifecycle
+set +e
 (
 prepare_group plugin-lifecycle || exit 1
+set +uo pipefail
 # Hermetic lifecycle checks for the current plugin candidate.
 # Native Claude CLI installation is opt-in and still uses an isolated host home.
 
@@ -686,6 +696,7 @@ run_native_claude_acceptance
 test_summary
 )
 group_status=$?
+set -e
 record_group plugin-lifecycle "$group_status"
 
 (( group_failures == 0 ))

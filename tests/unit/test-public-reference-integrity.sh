@@ -1,8 +1,13 @@
 #!/usr/bin/env bash
+set -euo pipefail
 
 # Keep fixture state, shell options and framework counters local to each group.
-suite_tmp=$(mktemp -d "${TMPDIR:-/tmp}/octo-suite.XXXXXX") || exit 1
+suite_tmp_base="${TEST_TMP_DIR:-${TMPDIR:-/tmp}}"
+mkdir -p -- "$suite_tmp_base" || exit 1
+suite_tmp_base="$(cd -P -- "$suite_tmp_base" && pwd -P)" || exit 1
+suite_tmp="$(mktemp -d "$suite_tmp_base/octo-suite.XXXXXX")" || exit 1
 cleanup_suite() {
+    chmod -R u+rwx -- "$suite_tmp" 2>/dev/null || true
     rm -rf -- "$suite_tmp"
 }
 interrupt_suite() {
@@ -43,8 +48,10 @@ record_group() {
 }
 
 # Public reference integrity
+set +e
 (
 prepare_group public-reference-integrity || exit 1
+set +uo pipefail
 # Test that live public references resolve to installed commands, skills, or files.
 
 set -euo pipefail
@@ -240,11 +247,14 @@ fi
 test_summary
 )
 group_status=$?
+set -e
 record_group public-reference-integrity "$group_status"
 
 # Reference integrity absolute urls
+set +e
 (
 prepare_group reference-integrity-absolute-urls || exit 1
+set +uo pipefail
 # Regression: server-root-absolute asset URLs must not be reported as missing files.
 set -euo pipefail
 
@@ -290,11 +300,14 @@ assert_contains "$output" "references missing stylesheet: nope.css" "missing rel
 test_summary
 )
 group_status=$?
+set -e
 record_group reference-integrity-absolute-urls "$group_status"
 
 # Reference integrity shell source
+set +e
 (
 prepare_group reference-integrity-shell-source || exit 1
+set +uo pipefail
 # Regression: jq/awk program lines such as `. as $x` inside a shell script are not `source` statements.
 set -euo pipefail
 
@@ -472,6 +485,7 @@ assert_contains "$output" "sources missing file: shared files/single quoted.sh.b
 test_summary
 )
 group_status=$?
+set -e
 record_group reference-integrity-shell-source "$group_status"
 
 (( group_failures == 0 ))

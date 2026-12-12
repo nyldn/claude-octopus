@@ -1,8 +1,13 @@
 #!/usr/bin/env bash
+set -euo pipefail
 
 # Keep fixture state, shell options and framework counters local to each group.
-suite_tmp=$(mktemp -d "${TMPDIR:-/tmp}/octo-suite.XXXXXX") || exit 1
+suite_tmp_base="${TEST_TMP_DIR:-${TMPDIR:-/tmp}}"
+mkdir -p -- "$suite_tmp_base" || exit 1
+suite_tmp_base="$(cd -P -- "$suite_tmp_base" && pwd -P)" || exit 1
+suite_tmp="$(mktemp -d "$suite_tmp_base/octo-suite.XXXXXX")" || exit 1
 cleanup_suite() {
+    chmod -R u+rwx -- "$suite_tmp" 2>/dev/null || true
     rm -rf -- "$suite_tmp"
 }
 interrupt_suite() {
@@ -43,8 +48,10 @@ record_group() {
 }
 
 # Claude native integrations
+set +e
 (
 prepare_group claude-native-integrations || exit 1
+set +uo pipefail
 set -euo pipefail
 PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 source "$PROJECT_ROOT/tests/helpers/test-framework.sh"
@@ -275,11 +282,14 @@ then test_pass; else test_fail 'hook or judge failure policy'; fi
 test_summary
 )
 group_status=$?
+set -e
 record_group claude-native-integrations "$group_status"
 
 # Adapter flags
+set +e
 (
 prepare_group adapter-flags || exit 1
+set +uo pipefail
 # Tests for MCP flag ordering, parameter forwarding, and env var allowlists
 # Validates fixes from repo-audit-2026-03-21
 
@@ -505,11 +515,14 @@ test_copilot_in_providers_health
 test_summary
 )
 group_status=$?
+set -e
 record_group adapter-flags "$group_status"
 
 # Graphify companion
+set +e
 (
 prepare_group graphify-companion || exit 1
+set +uo pipefail
 # Unit tests for optional Graphify companion integration.
 
 set -euo pipefail
@@ -687,11 +700,14 @@ fi
 test_summary
 )
 group_status=$?
+set -e
 record_group graphify-companion "$group_status"
 
 # Graphify companion integration
+set +e
 (
 prepare_group graphify-companion-integration || exit 1
+set +uo pipefail
 # Static integration checks for optional Graphify companion wiring.
 
 set -euo pipefail
@@ -860,6 +876,7 @@ fi
 test_summary
 )
 group_status=$?
+set -e
 record_group graphify-companion-integration "$group_status"
 
 (( group_failures == 0 ))

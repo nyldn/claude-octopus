@@ -1,8 +1,13 @@
 #!/usr/bin/env bash
+set -euo pipefail
 
 # Keep fixture state, shell options and framework counters local to each group.
-suite_tmp=$(mktemp -d "${TMPDIR:-/tmp}/octo-suite.XXXXXX") || exit 1
+suite_tmp_base="${TEST_TMP_DIR:-${TMPDIR:-/tmp}}"
+mkdir -p -- "$suite_tmp_base" || exit 1
+suite_tmp_base="$(cd -P -- "$suite_tmp_base" && pwd -P)" || exit 1
+suite_tmp="$(mktemp -d "$suite_tmp_base/octo-suite.XXXXXX")" || exit 1
 cleanup_suite() {
+    chmod -R u+rwx -- "$suite_tmp" 2>/dev/null || true
     rm -rf -- "$suite_tmp"
 }
 interrupt_suite() {
@@ -43,8 +48,10 @@ record_group() {
 }
 
 # Native skill registration
+set +e
 (
 prepare_group native-skill-registration || exit 1
+set +uo pipefail
 # Claude must discover native skills while Codex keeps its adapted tree.
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -105,11 +112,14 @@ then test_pass; else test_fail "host-specific skill registration contract failed
 test_summary
 )
 group_status=$?
+set -e
 record_group native-skill-registration "$group_status"
 
 # Skill frontmatter
+set +e
 (
 prepare_group skill-frontmatter || exit 1
+set +uo pipefail
 # Test Suite: YAML Frontmatter Validation
 # Ensures all skills have proper YAML frontmatter for Claude Code recognition
 
@@ -284,11 +294,14 @@ echo
 test_summary
 )
 group_status=$?
+set -e
 record_group skill-frontmatter "$group_status"
 
 # Skill sources
+set +e
 (
 prepare_group skill-sources || exit 1
+set +uo pipefail
 # Verify skill source ownership and the legacy generator entry point.
 set -euo pipefail
 
@@ -447,6 +460,7 @@ fi
 test_summary
 )
 group_status=$?
+set -e
 record_group skill-sources "$group_status"
 
 (( group_failures == 0 ))

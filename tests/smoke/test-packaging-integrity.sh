@@ -1,8 +1,13 @@
 #!/usr/bin/env bash
+set -euo pipefail
 
 # Keep fixture state, shell options and framework counters local to each group.
-suite_tmp=$(mktemp -d "${TMPDIR:-/tmp}/octo-suite.XXXXXX") || exit 1
+suite_tmp_base="${TEST_TMP_DIR:-${TMPDIR:-/tmp}}"
+mkdir -p -- "$suite_tmp_base" || exit 1
+suite_tmp_base="$(cd -P -- "$suite_tmp_base" && pwd -P)" || exit 1
+suite_tmp="$(mktemp -d "$suite_tmp_base/octo-suite.XXXXXX")" || exit 1
 cleanup_suite() {
+    chmod -R u+rwx -- "$suite_tmp" 2>/dev/null || true
     rm -rf -- "$suite_tmp"
 }
 interrupt_suite() {
@@ -43,8 +48,10 @@ record_group() {
 }
 
 # Packaging integrity
+set +e
 (
 prepare_group packaging-integrity || exit 1
+set +uo pipefail
 # Validates all sourced scripts and required files exist in the package
 # Regression test for issue #19 (missing metrics-tracker.sh)
 
@@ -609,11 +616,14 @@ test_package_integrity_checkout_is_hardened
 test_summary
 )
 group_status=$?
+set -e
 record_group packaging-integrity "$group_status"
 
 # Monolith guard
+set +e
 (
 prepare_group monolith-guard || exit 1
+set +uo pipefail
 # Monolith guard — prevents orchestrate.sh from growing past its extraction target
 # Added in Wave 1 of the decomposition plan (v9.3.0)
 set -euo pipefail
@@ -676,11 +686,14 @@ done
 test_summary
 )
 group_status=$?
+set -e
 record_group monolith-guard "$group_status"
 
 # Syntax
+set +e
 (
 prepare_group syntax || exit 1
+set +uo pipefail
 # Validates shell script syntax
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -813,6 +826,7 @@ test_executable_permissions
 test_summary
 )
 group_status=$?
+set -e
 record_group syntax "$group_status"
 
 (( group_failures == 0 ))

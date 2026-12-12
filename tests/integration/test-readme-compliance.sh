@@ -1,8 +1,13 @@
 #!/usr/bin/env bash
+set -euo pipefail
 
 # Keep fixture state, shell options and framework counters local to each group.
-suite_tmp=$(mktemp -d "${TMPDIR:-/tmp}/octo-suite.XXXXXX") || exit 1
+suite_tmp_base="${TEST_TMP_DIR:-${TMPDIR:-/tmp}}"
+mkdir -p -- "$suite_tmp_base" || exit 1
+suite_tmp_base="$(cd -P -- "$suite_tmp_base" && pwd -P)" || exit 1
+suite_tmp="$(mktemp -d "$suite_tmp_base/octo-suite.XXXXXX")" || exit 1
 cleanup_suite() {
+    chmod -R u+rwx -- "$suite_tmp" 2>/dev/null || true
     rm -rf -- "$suite_tmp"
 }
 interrupt_suite() {
@@ -43,8 +48,10 @@ record_group() {
 }
 
 # Readme compliance
+set +e
 (
 prepare_group readme-compliance || exit 1
+set +uo pipefail
 # Integration Test: README.md Compliance
 # Validates that documented features/instructions match actual functionality
 
@@ -401,11 +408,14 @@ else
 fi
 )
 group_status=$?
+set -e
 record_group readme-compliance "$group_status"
 
 # Value proposition
+set +e
 (
 prepare_group value-proposition || exit 1
+set +uo pipefail
 # Integration Test: Value Proposition Validation
 # Quick smoke test to verify Claude Octopus adds value over single-agent execution
 # This test runs quickly and doesn't require Claude CLI
@@ -804,6 +814,7 @@ echo -e "${YELLOW}Test Summary${NC}"
 test_summary
 )
 group_status=$?
+set -e
 record_group value-proposition "$group_status"
 
 (( group_failures == 0 ))

@@ -1,8 +1,13 @@
 #!/usr/bin/env bash
+set -euo pipefail
 
 # Keep fixture state, shell options and framework counters local to each group.
-suite_tmp=$(mktemp -d "${TMPDIR:-/tmp}/octo-suite.XXXXXX") || exit 1
+suite_tmp_base="${TEST_TMP_DIR:-${TMPDIR:-/tmp}}"
+mkdir -p -- "$suite_tmp_base" || exit 1
+suite_tmp_base="$(cd -P -- "$suite_tmp_base" && pwd -P)" || exit 1
+suite_tmp="$(mktemp -d "$suite_tmp_base/octo-suite.XXXXXX")" || exit 1
 cleanup_suite() {
+    chmod -R u+rwx -- "$suite_tmp" 2>/dev/null || true
     rm -rf -- "$suite_tmp"
 }
 interrupt_suite() {
@@ -43,8 +48,10 @@ record_group() {
 }
 
 # Preflight json
+set +e
 (
 prepare_group preflight-json || exit 1
+set +uo pipefail
 # Smoke tests for scripts/helpers/preflight.sh --json mode.
 # Validates: exit code 0, valid JSON, required keys, embedded versions object structure.
 
@@ -209,11 +216,14 @@ test_missing_jq_reports_clean_error
 test_summary
 )
 group_status=$?
+set -e
 record_group preflight-json "$group_status"
 
 # Check versions
+set +e
 (
 prepare_group check-versions || exit 1
+set +uo pipefail
 # Smoke tests for scripts/helpers/check-versions.sh
 # Validates: file exists, syntax clean, all three output modes, floor comparison logic.
 
@@ -436,11 +446,14 @@ test_floor_constants_defined
 test_summary
 )
 group_status=$?
+set -e
 record_group check-versions "$group_status"
 
 # Detect providers
+set +e
 (
 prepare_group detect-providers || exit 1
+set +uo pipefail
 # Tests provider detection logic
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -518,11 +531,14 @@ test_provider_version_check
 test_summary
 )
 group_status=$?
+set -e
 record_group detect-providers "$group_status"
 
 # Ollama models
+set +e
 (
 prepare_group ollama-models || exit 1
+set +uo pipefail
 # Smoke tests for scripts/helpers/check-ollama-models.sh
 # Uses OCTO_OLLAMA_API_URL=file:///tmp/... to mock the Ollama API.
 
@@ -747,6 +763,7 @@ test_age_ok_fresh_passes
 test_summary
 )
 group_status=$?
+set -e
 record_group ollama-models "$group_status"
 
 (( group_failures == 0 ))

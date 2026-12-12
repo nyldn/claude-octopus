@@ -1,8 +1,13 @@
 #!/usr/bin/env bash
+set -euo pipefail
 
 # Keep fixture state, shell options and framework counters local to each group.
-suite_tmp=$(mktemp -d "${TMPDIR:-/tmp}/octo-suite.XXXXXX") || exit 1
+suite_tmp_base="${TEST_TMP_DIR:-${TMPDIR:-/tmp}}"
+mkdir -p -- "$suite_tmp_base" || exit 1
+suite_tmp_base="$(cd -P -- "$suite_tmp_base" && pwd -P)" || exit 1
+suite_tmp="$(mktemp -d "$suite_tmp_base/octo-suite.XXXXXX")" || exit 1
 cleanup_suite() {
+    chmod -R u+rwx -- "$suite_tmp" 2>/dev/null || true
     rm -rf -- "$suite_tmp"
 }
 interrupt_suite() {
@@ -43,8 +48,10 @@ record_group() {
 }
 
 # Install readiness
+set +e
 (
 prepare_group install-readiness || exit 1
+set +uo pipefail
 # Focused contract coverage for install readiness and lightweight hook profiles.
 set -euo pipefail
 
@@ -515,11 +522,14 @@ fi
 test_summary
 )
 group_status=$?
+set -e
 record_group install-readiness "$group_status"
 
 # Plugin assembly standard
+set +e
 (
 prepare_group plugin-assembly-standard || exit 1
+set +uo pipefail
 # Test: Plugin assembly standard and structural validator
 # Ensures Octopus keeps skills, agents, commands, and connector metadata in a
 # disciplined Claude Code plugin shape.
@@ -971,11 +981,14 @@ then test_pass; else test_fail "registered hook path split into shell words"; fi
 test_summary
 )
 group_status=$?
+set -e
 record_group plugin-assembly-standard "$group_status"
 
 # Retired claw admin
+set +e
 (
 prepare_group retired-claw-admin || exit 1
+set +uo pipefail
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -1040,11 +1053,14 @@ assert_text_absent SECURITY.md 'sysadmin-safety-gate' \
 test_summary
 )
 group_status=$?
+set -e
 record_group retired-claw-admin "$group_status"
 
 # Retired openclaw
+set +e
 (
 prepare_group retired-openclaw || exit 1
+set +uo pipefail
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -1155,6 +1171,7 @@ fi
 test_summary
 )
 group_status=$?
+set -e
 record_group retired-openclaw "$group_status"
 
 (( group_failures == 0 ))

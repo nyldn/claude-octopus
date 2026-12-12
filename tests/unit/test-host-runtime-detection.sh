@@ -1,8 +1,13 @@
 #!/usr/bin/env bash
+set -euo pipefail
 
 # Keep fixture state, shell options and framework counters local to each group.
-suite_tmp=$(mktemp -d "${TMPDIR:-/tmp}/octo-suite.XXXXXX") || exit 1
+suite_tmp_base="${TEST_TMP_DIR:-${TMPDIR:-/tmp}}"
+mkdir -p -- "$suite_tmp_base" || exit 1
+suite_tmp_base="$(cd -P -- "$suite_tmp_base" && pwd -P)" || exit 1
+suite_tmp="$(mktemp -d "$suite_tmp_base/octo-suite.XXXXXX")" || exit 1
 cleanup_suite() {
+    chmod -R u+rwx -- "$suite_tmp" 2>/dev/null || true
     rm -rf -- "$suite_tmp"
 }
 interrupt_suite() {
@@ -43,8 +48,10 @@ record_group() {
 }
 
 # Host runtime detection
+set +e
 (
 prepare_group host-runtime-detection || exit 1
+set +uo pipefail
 # Host runtime detection: runtime markers must outrank the CODEX_HOME config
 # hint. An exported CODEX_HOME inside Claude Code made Octopus treat the session
 # as a Codex host, so council marked codex seats host-native (same quorum loss
@@ -200,11 +207,14 @@ fi
 test_summary
 )
 group_status=$?
+set -e
 record_group host-runtime-detection "$group_status"
 
 # Configurable fallback chains
+set +e
 (
 prepare_group configurable-fallback-chains || exit 1
+set +uo pipefail
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -782,11 +792,14 @@ fi
 test_summary
 )
 group_status=$?
+set -e
 record_group configurable-fallback-chains "$group_status"
 
 # Rtk detection
+set +e
 (
 prepare_group rtk-detection || exit 1
+set +uo pipefail
 # Tests for RTK companion detection
 # Validates: install-deps check, doctor skill mention, context-awareness tip, no hard dependency
 set -euo pipefail
@@ -915,6 +928,7 @@ done
 test_summary
 )
 group_status=$?
+set -e
 record_group rtk-detection "$group_status"
 
 (( group_failures == 0 ))

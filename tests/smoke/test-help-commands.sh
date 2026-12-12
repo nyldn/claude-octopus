@@ -1,8 +1,13 @@
 #!/usr/bin/env bash
+set -euo pipefail
 
 # Keep fixture state, shell options and framework counters local to each group.
-suite_tmp=$(mktemp -d "${TMPDIR:-/tmp}/octo-suite.XXXXXX") || exit 1
+suite_tmp_base="${TEST_TMP_DIR:-${TMPDIR:-/tmp}}"
+mkdir -p -- "$suite_tmp_base" || exit 1
+suite_tmp_base="$(cd -P -- "$suite_tmp_base" && pwd -P)" || exit 1
+suite_tmp="$(mktemp -d "$suite_tmp_base/octo-suite.XXXXXX")" || exit 1
 cleanup_suite() {
+    chmod -R u+rwx -- "$suite_tmp" 2>/dev/null || true
     rm -rf -- "$suite_tmp"
 }
 interrupt_suite() {
@@ -43,8 +48,10 @@ record_group() {
 }
 
 # Help commands
+set +e
 (
 prepare_group help-commands || exit 1
+set +uo pipefail
 # Tests help and usage commands
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -158,11 +165,14 @@ test_no_arguments
 test_summary
 )
 group_status=$?
+set -e
 record_group help-commands "$group_status"
 
 # Costs command
+set +e
 (
 prepare_group costs-command || exit 1
+set +uo pipefail
 # Static analysis tests for the /octo:costs command
 # Validates: file existence, frontmatter, plugin.json registration, content correctness
 
@@ -346,11 +356,14 @@ test_costs_no_attribution_references
 test_summary
 )
 group_status=$?
+set -e
 record_group costs-command "$group_status"
 
 # Retro command
+set +e
 (
 prepare_group retro-command || exit 1
+set +uo pipefail
 # Smoke tests for /octo:retro engineering retrospective command
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -521,11 +534,14 @@ test_no_gstack_attribution
 test_summary
 )
 group_status=$?
+set -e
 record_group retro-command "$group_status"
 
 # Sentinel command
+set +e
 (
 prepare_group sentinel-command || exit 1
+set +uo pipefail
 # Smoke test: sentinel command accessible and responds
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -599,6 +615,7 @@ test_full_help_does_not_execute_provider_login
 test_summary
 )
 group_status=$?
+set -e
 record_group sentinel-command "$group_status"
 
 (( group_failures == 0 ))

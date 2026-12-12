@@ -1,8 +1,13 @@
 #!/usr/bin/env bash
+set -euo pipefail
 
 # Keep fixture state, shell options and framework counters local to each group.
-suite_tmp=$(mktemp -d "${TMPDIR:-/tmp}/octo-suite.XXXXXX") || exit 1
+suite_tmp_base="${TEST_TMP_DIR:-${TMPDIR:-/tmp}}"
+mkdir -p -- "$suite_tmp_base" || exit 1
+suite_tmp_base="$(cd -P -- "$suite_tmp_base" && pwd -P)" || exit 1
+suite_tmp="$(mktemp -d "$suite_tmp_base/octo-suite.XXXXXX")" || exit 1
 cleanup_suite() {
+    chmod -R u+rwx -- "$suite_tmp" 2>/dev/null || true
     rm -rf -- "$suite_tmp"
 }
 interrupt_suite() {
@@ -43,8 +48,10 @@ record_group() {
 }
 
 # Docs sync
+set +e
 (
 prepare_group docs-sync || exit 1
+set +uo pipefail
 set -e
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -521,11 +528,14 @@ echo
 test_summary
 )
 group_status=$?
+set -e
 record_group docs-sync "$group_status"
 
 # Doc sync
+set +e
 (
 prepare_group doc-sync || exit 1
+set +uo pipefail
 # Tests for skill-doc-sync: post-ship documentation synchronization
 set -euo pipefail
 
@@ -998,11 +1008,14 @@ fi
 test_summary
 )
 group_status=$?
+set -e
 record_group doc-sync "$group_status"
 
 # Uninstall guidance
+set +e
 (
 prepare_group uninstall-guidance || exit 1
+set +uo pipefail
 # Public uninstall docs must separate plugin removal from retained user data.
 
 set -euo pipefail
@@ -1074,6 +1087,7 @@ fi
 test_summary
 )
 group_status=$?
+set -e
 record_group uninstall-guidance "$group_status"
 
 (( group_failures == 0 ))

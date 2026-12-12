@@ -1,8 +1,13 @@
 #!/usr/bin/env bash
+set -euo pipefail
 
 # Keep fixture state, shell options and framework counters local to each group.
-suite_tmp=$(mktemp -d "${TMPDIR:-/tmp}/octo-suite.XXXXXX") || exit 1
+suite_tmp_base="${TEST_TMP_DIR:-${TMPDIR:-/tmp}}"
+mkdir -p -- "$suite_tmp_base" || exit 1
+suite_tmp_base="$(cd -P -- "$suite_tmp_base" && pwd -P)" || exit 1
+suite_tmp="$(mktemp -d "$suite_tmp_base/octo-suite.XXXXXX")" || exit 1
 cleanup_suite() {
+    chmod -R u+rwx -- "$suite_tmp" 2>/dev/null || true
     rm -rf -- "$suite_tmp"
 }
 interrupt_suite() {
@@ -43,8 +48,10 @@ record_group() {
 }
 
 # Fleet dispatch guard
+set +e
 (
 prepare_group fleet-dispatch-guard || exit 1
+set +uo pipefail
 # Ensures every parallel spawn_agent call site is wrapped with fleet_dispatch_begin/end.
 # Prevents regression of issue #289 / #288: Agent Teams dispatch silently drops results
 # when orchestrate.sh runs as a Bash tool subprocess.
@@ -194,11 +201,14 @@ test_provider_pid_capture
 test_summary
 )
 group_status=$?
+set -e
 record_group fleet-dispatch-guard "$group_status"
 
 # Dry run all
+set +e
 (
 prepare_group dry-run-all || exit 1
+set +uo pipefail
 # Tests dry-run mode for all commands
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -312,6 +322,7 @@ test_dry_run_no_api_calls
 test_summary
 )
 group_status=$?
+set -e
 record_group dry-run-all "$group_status"
 
 (( group_failures == 0 ))

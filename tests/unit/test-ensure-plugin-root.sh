@@ -1,8 +1,13 @@
 #!/usr/bin/env bash
+set -euo pipefail
 
 # Keep fixture state, shell options and framework counters local to each group.
-suite_tmp=$(mktemp -d "${TMPDIR:-/tmp}/octo-suite.XXXXXX") || exit 1
+suite_tmp_base="${TEST_TMP_DIR:-${TMPDIR:-/tmp}}"
+mkdir -p -- "$suite_tmp_base" || exit 1
+suite_tmp_base="$(cd -P -- "$suite_tmp_base" && pwd -P)" || exit 1
+suite_tmp="$(mktemp -d "$suite_tmp_base/octo-suite.XXXXXX")" || exit 1
 cleanup_suite() {
+    chmod -R u+rwx -- "$suite_tmp" 2>/dev/null || true
     rm -rf -- "$suite_tmp"
 }
 interrupt_suite() {
@@ -43,8 +48,10 @@ record_group() {
 }
 
 # Ensure plugin root
+set +e
 (
 prepare_group ensure-plugin-root || exit 1
+set +uo pipefail
 # Stable plugin entrypoint must advance to the version loaded by the host.
 set -euo pipefail
 
@@ -109,11 +116,14 @@ fi
 test_summary
 )
 group_status=$?
+set -e
 record_group ensure-plugin-root "$group_status"
 
 # Octo init symlink
+set +e
 (
 prepare_group octo-init-symlink || exit 1
+set +uo pipefail
 # Existing .octo links must not redirect project initialization (#1304).
 set -euo pipefail
 
@@ -228,6 +238,7 @@ fi
 test_summary
 )
 group_status=$?
+set -e
 record_group octo-init-symlink "$group_status"
 
 (( group_failures == 0 ))
