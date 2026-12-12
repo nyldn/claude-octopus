@@ -5,68 +5,228 @@ set -euo pipefail
 SUITE_FILE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/${BASH_SOURCE[0]##*/}"
 SUITE_DIR="${SUITE_FILE%/*}"
 
-_section_collect_tree() {
-    local root="$1" skip_root="${2:-0}"
-    ps -ax -o pid= -o ppid= -o pgid= 2>/dev/null | awk -v root="$root" -v skip="$skip_root" '
-        $1 ~ /^[0-9]+$/ && $2 ~ /^[0-9]+$/ { parent[$1] = $2; group[$1] = $3 }
-        END {
-            for (p in parent) {
-                if (skip == 1 && p == root) continue
-                cur = p
-                while (cur != "" && cur > 1) {
-                    if (cur == root) {
-                        print p, group[p]
-                        break
-                    }
-                    if (!(cur in parent)) break
-                    cur = parent[cur]
-                }
-            }
-        }'
-}
+_section_signal_tree() {
+    local mode="$1" root="${2:-0}" skip_root="${3:-0}" tag="${4:-}"
+    python3 -I - "$mode" "$root" "$skip_root" "$tag" "$$" <<'PY_TREE'
+import ctypes
+import os
+import signal
+import struct
+import subprocess
+import sys
+import time
 
-_section_kill_tree() {
-    local root="$1" skip_root="${2:-0}" my_pgid snap1 snap2 p g pid group
-    local -a all_pids=() all_groups=()
-    my_pgid="$(ps -o pgid= -p "$$" 2>/dev/null | tr -d '[:space:]')" || my_pgid=""
-    snap1="$(_section_collect_tree "$root" "$skip_root" || true)"
-    while IFS=' ' read -r p g; do
-        [[ -n "$p" ]] || continue
-        kill -STOP "$p" 2>/dev/null || :
-        if [[ "$p" == "$g" && "$p" != "$$" && "$g" != "$my_pgid" ]]; then
-            kill -STOP -- "-$g" 2>/dev/null || :
-            all_groups+=("$g")
-        fi
-        all_pids+=("$p")
-    done <<< "$snap1"
-    snap2="$(_section_collect_tree "$root" "$skip_root" || true)"
-    while IFS=' ' read -r p g; do
-        [[ -n "$p" ]] || continue
-        if [[ "$p" == "$g" && "$p" != "$$" && "$g" != "$my_pgid" ]]; then
-            all_groups+=("$g")
-        fi
-        all_pids+=("$p")
-    done <<< "$snap2"
-    if [[ ${#all_groups[@]} -gt 0 ]]; then
-        for group in "${all_groups[@]}"; do
-            kill -KILL -- "-$group" 2>/dev/null || :
-        done
-    fi
-    if [[ ${#all_pids[@]} -gt 0 ]]; then
-        for pid in "${all_pids[@]}"; do
-            kill -KILL "$pid" 2>/dev/null || :
-        done
-    fi
+mode, root_s, skip_s, tag, self_s = sys.argv[1:6]
+root = int(root_s) if root_s.isdigit() else 0
+skip_root = skip_s == "1"
+self_pid = int(self_s)
+my_pgid = os.getpgrp()
+entry = f"OCTO_C5_SECTION_TAG={tag}".encode() if tag else b""
+
+
+def procargs2_env(buf):
+    argc = int.from_bytes(buf[:4], sys.byteorder)
+    rest = buf[4:]
+    end = rest.find(b"\0")
+    if end < 0:
+        return []
+    end += 1
+    pos = end + (-end) % struct.calcsize("P")
+    if rest[end:pos].strip(b"\0"):
+        pos = end
+    fields = rest[pos:].split(b"\0")
+    env = []
+    for field in fields[argc:]:
+        if not field:
+            break
+        env.append(field)
+    return env
+
+
+_DARWIN_LIBC = None
+_DARWIN_ARGMAX = None
+
+
+def darwin_env(pid):
+    global _DARWIN_LIBC, _DARWIN_ARGMAX
+    if _DARWIN_LIBC is None:
+        _DARWIN_LIBC = ctypes.CDLL(None, use_errno=True)
+        size = ctypes.c_size_t(ctypes.sizeof(ctypes.c_int))
+        argmax = ctypes.c_int(0)
+        mib = (ctypes.c_int * 3)(1, 8, 0)
+        if _DARWIN_LIBC.sysctl(mib, 2, ctypes.byref(argmax), ctypes.byref(size), None, 0) != 0:
+            _DARWIN_ARGMAX = 0
+        else:
+            _DARWIN_ARGMAX = argmax.value
+    if not _DARWIN_ARGMAX:
+        return []
+    buf = ctypes.create_string_buffer(_DARWIN_ARGMAX)
+    size = ctypes.c_size_t(_DARWIN_ARGMAX)
+    mib = (ctypes.c_int * 3)(1, 49, pid)
+    if _DARWIN_LIBC.sysctl(mib, 3, buf, ctypes.byref(size), None, 0) != 0:
+        return []
+    return procargs2_env(buf.raw[: size.value])
+
+
+def has_tag(pid):
+    if not entry:
+        return False
+    try:
+        if sys.platform.startswith("linux"):
+            with open(f"/proc/{pid}/environ", "rb") as handle:
+                return entry in handle.read().split(b"\0")
+        return entry in darwin_env(pid)
+    except OSError:
+        return False
+
+
+def scan_procs():
+    procs = {}
+    if sys.platform.startswith("linux"):
+        try:
+            names = os.listdir("/proc")
+        except OSError:
+            return procs
+        for name in names:
+            if not name.isdecimal():
+                continue
+            pid = int(name)
+            try:
+                with open(f"/proc/{pid}/stat", "rb") as handle:
+                    fields = handle.read().rsplit(b")", 1)[1].split()
+                if fields[0] == b"Z":
+                    continue
+                procs[pid] = (int(fields[1]), int(fields[2]))
+            except (OSError, IndexError, ValueError):
+                continue
+        return procs
+    try:
+        out = subprocess.check_output(
+            ["/bin/ps", "-ax", "-o", "pid=", "-o", "ppid=", "-o", "pgid=", "-o", "stat="],
+            text=True,
+            stderr=subprocess.DEVNULL,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return procs
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) < 4 or not (parts[0].isdecimal() and parts[1].isdecimal() and parts[2].isdecimal()):
+            continue
+        if parts[3].startswith("Z"):
+            continue
+        procs[int(parts[0])] = (int(parts[1]), int(parts[2]))
+    return procs
+
+
+def scan_owned():
+    procs = scan_procs()
+    owned = {}
+    if root > 1 and not skip_root and root != self_pid and root in procs:
+        owned[root] = procs[root][1]
+    elif root > 1 and not skip_root and root != self_pid and not procs:
+        # ps/proc unavailable: still target the known worker PID directly.
+        try:
+            os.kill(root, 0)
+            owned[root] = os.getpgid(root)
+        except OSError:
+            pass
+    for pid, (ppid, pgid) in procs.items():
+        if pid == self_pid or pid == os.getpid():
+            continue
+        if skip_root and pid == root:
+            continue
+        matched = False
+        if root > 1:
+            cur = pid
+            seen = set()
+            while cur > 1 and cur not in seen:
+                if cur == root:
+                    matched = True
+                    break
+                seen.add(cur)
+                info = procs.get(cur)
+                if info is None:
+                    break
+                cur = info[0]
+        if not matched and has_tag(pid):
+            matched = True
+        if matched:
+            owned[pid] = pgid
+    return owned
+
+
+if mode == "term":
+    for pid, pgid in scan_owned().items():
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except (ProcessLookupError, PermissionError):
+            pass
+        if pid == pgid and pid != self_pid and pgid != my_pgid:
+            try:
+                os.killpg(pgid, signal.SIGTERM)
+            except (ProcessLookupError, PermissionError):
+                pass
+    sys.exit(0)
+
+# mode == "kill": stop newly discovered descendants until quiescent, then SIGKILL and verify gone.
+stopped = set()
+groups = set()
+for _ in range(30):
+    found_new = False
+    for pid, pgid in scan_owned().items():
+        if pid not in stopped:
+            found_new = True
+            stopped.add(pid)
+            try:
+                os.kill(pid, signal.SIGSTOP)
+            except (ProcessLookupError, PermissionError):
+                pass
+            if pid == pgid and pid != self_pid and pgid != my_pgid:
+                groups.add(pgid)
+                try:
+                    os.killpg(pgid, signal.SIGSTOP)
+                except (ProcessLookupError, PermissionError):
+                    pass
+    if not found_new:
+        break
+    time.sleep(0.005)
+
+for pgid in groups:
+    try:
+        os.killpg(pgid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+for pid in stopped:
+    try:
+        os.kill(pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+
+deadline = time.monotonic() + 2.0
+while time.monotonic() < deadline:
+    rem = scan_owned()
+    if not rem:
+        break
+    for pid, pgid in rem.items():
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+        if pid == pgid and pid != self_pid and pgid != my_pgid:
+            try:
+                os.killpg(pgid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+    time.sleep(0.01)
+PY_TREE
 }
 
 # Keep the framework counters in the supervisor. Each section starts a fresh
 # Bash with its own fixtures and writes its results before its EXIT trap runs.
 if [[ "${1:-}" != --section ]]; then
-    temp_base="${TMPDIR:-/var/tmp}"
-    temp_base="$(cd "$temp_base" && pwd -P)"
-    case "$temp_base" in
-        /tmp|/tmp/*|/private/tmp|/private/tmp/*) temp_base=/var/tmp ;;
-    esac
+    temp_base="${TEST_TMP_DIR:-${TMPDIR:-/tmp}}"
+    mkdir -p -- "$temp_base" || exit 1
+    temp_base="$(CDPATH='' cd -P -- "$temp_base" && pwd -P)" || exit 1
     TEST_TMP_DIR="$(mktemp -d "$temp_base/octopus-merged.XXXXXXXX")"
     # shellcheck source=tests/helpers/test-framework.sh
     source "$SUITE_DIR/../helpers/test-framework.sh"
@@ -77,36 +237,36 @@ if [[ "${1:-}" != --section ]]; then
     fi
 
     section_pid=
+    section_tag=
     stop_section() {
-        local target="${section_pid:-}" snap p _g tries=0 stat
-        local -a pids=()
-        if [[ -z "$target" ]]; then
+        local target="${section_pid:-}" tag="${section_tag:-}" tries=0 stat="" ps_rc=0
+        if [[ -z "$target" && -z "$tag" ]]; then
             return 0
         fi
-        snap="$(_section_collect_tree "$target" 0 || true)"
-        while IFS=' ' read -r p _g; do
-            [[ -n "$p" ]] || continue
-            pids+=("$p")
-        done <<< "$snap"
-        if [[ ${#pids[@]} -gt 0 ]]; then
-            for p in "${pids[@]}"; do
-                kill -TERM "$p" 2>/dev/null || :
-            done
+        if [[ -n "$target" ]]; then
+            kill -TERM "$target" 2>/dev/null || :
+            _section_signal_tree term "$target" 0 "$tag" || :
             while [[ "$tries" -lt 40 ]]; do
-                stat="$(ps -o stat= -p "$target" 2>/dev/null | tr -d '[:space:]')" || stat=""
-                if [[ -z "$stat" || "$stat" == Z* ]]; then
+                ps_rc=0
+                stat="$(ps -o stat= -p "$target" 2>/dev/null | tr -d '[:space:]')" || ps_rc=$?
+                if [[ "$ps_rc" -ne 0 ]]; then
+                    if ! kill -0 "$target" 2>/dev/null; then
+                        break
+                    fi
+                elif [[ -z "$stat" || "$stat" == Z* ]]; then
                     break
                 fi
                 sleep 0.02
                 tries=$((tries + 1))
             done
-            _section_kill_tree "$target" 0
-            for p in "${pids[@]}"; do
-                kill -KILL "$p" 2>/dev/null || :
-            done
         fi
-        wait "$target" 2>/dev/null || :
+        _section_signal_tree kill "${target:-0}" 0 "$tag" || :
+        if [[ -n "$target" ]]; then
+            kill -KILL "$target" 2>/dev/null || :
+            wait "$target" 2>/dev/null || :
+        fi
         section_pid=
+        section_tag=
     }
 
     cleanup_suite() {
@@ -120,10 +280,12 @@ if [[ "${1:-}" != --section ]]; then
         local total passed failed skipped kind detail
         mkdir -p "$section"/{home,tmp,workspace,data,fixtures/mock-bin}
 
+        section_tag="$$.${name}.${RANDOM}.$(date +%s)"
         # Stay in the caller's process group so SIGKILL to the caller stops workers.
-        "$section_bash" "$SUITE_FILE" --section "$name" "$section" </dev/null &
+        OCTO_C5_SECTION_TAG="$section_tag" "$section_bash" "$SUITE_FILE" --section "$name" "$section" </dev/null &
         section_pid=$!
         wait "$section_pid" || status=$?
+        section_pid=
         stop_section
 
         if [[ "$status" -ne 0 || ! -f "$section/results" ]]; then
@@ -149,42 +311,16 @@ if [[ "${1:-}" != --section ]]; then
 
     trap cleanup_suite EXIT
     interrupt_suite() {
-        local sig="$1" groups group
+        local sig="$1"
         trap '' INT TERM HUP
-        # Some fixtures deliberately create their own sessions. Capture their
-        # process groups while they are still descendants of this worker.
         if [[ -z "${section_pid:-}" ]]; then
             section_pid="$(jobs -p 2>/dev/null | head -n 1 || true)"
         fi
-        if [[ -n "${section_pid:-}" ]]; then
-            groups="$(ps -ax -o pid= -o ppid= -o pgid= 2>/dev/null | awk -v root="$section_pid" '
-                { parent[$1] = $2; group[$1] = $3 }
-                END {
-                    for (pid in parent) {
-                        if (pid == root || pid != group[pid]) continue
-                        for (ancestor = parent[pid]; ancestor in parent && ancestor > 1; ancestor = parent[ancestor]) {
-                            if (ancestor == root) {
-                                print pid
-                                break
-                            }
-                        }
-                    }
-                }')"
-            while IFS= read -r group; do
-                [[ -n "$group" ]] || continue
-                kill -TERM -- "-$group" 2>/dev/null || :
-            done <<< "$groups"
-            stop_section
-            while IFS= read -r group; do
-                [[ -n "$group" ]] || continue
-                kill -KILL -- "-$group" 2>/dev/null || :
-            done <<< "$groups"
-        fi
+        stop_section
         cleanup_test_environment
         trap - EXIT "$sig"
         kill -"$sig" $$
     }
-
     trap 'interrupt_suite INT' INT
     trap 'interrupt_suite TERM' TERM
     trap 'interrupt_suite HUP' HUP
@@ -208,11 +344,13 @@ _section_interrupt() {
         INT) sig_num=2 ;;
         TERM) sig_num=15 ;;
     esac
-    _section_kill_tree "$$" 1
+    _section_signal_tree kill "$$" 1 "${OCTO_C5_SECTION_TAG:-}" || :
     trap - EXIT INT TERM HUP
     kill -"$sig" "$$" 2>/dev/null || :
     exit $((128 + sig_num))
 }
+# INT is inert when launched in the background without job control; SIGINT
+# teardown arrives via the supervisor's TERM signal.
 trap '_section_interrupt INT' INT
 trap '_section_interrupt TERM' TERM
 trap '_section_interrupt HUP' HUP
