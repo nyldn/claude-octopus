@@ -27,18 +27,18 @@ OCTOPUS_ANTHROPIC_API_MAX_TOKENS	covered-by	test-anthropic-api-provider.sh
 OCTOPUS_ANTHROPIC_API_MODEL	covered-by	test-anthropic-api-provider.sh
 OCTOPUS_ANTHROPIC_API_REASONING	covered-by	test-anthropic-api-provider.sh
 OCTOPUS_ANTHROPIC_API_THINKING	covered-by	test-anthropic-api-provider.sh
-OCTOPUS_ANTHROPIC_API_TIMEOUT	covered-by	test-anthropic-api-provider.py
+OCTOPUS_ANTHROPIC_API_TIMEOUT	covered-by	test-anthropic-api-provider.sh
 OCTOPUS_API_ROUTE_MODEL	covered-by	test-api-route-provider.sh
 OCTOPUS_AUTO_TITLE	skip	sets the Claude Code session title; observable only in the host UI
 OCTOPUS_AUTO_ROUTER_MODE	covered-by	test-explicit-activation.sh
 OCTOPUS_CHEAPERINFERENCE_MODEL	covered-by	test-cheaperinference-config-parity.sh
 OCTOPUS_SPAWN_ROLE	covered-by	test-consultative-advisor-launch.sh
-OCTOPUS_UBERLLM_MODEL	covered-by	test-uberllm-config-parity.sh
+OCTOPUS_UBERLLM_MODEL	covered-by	test-api-route-provider.sh
 OCTOPUS_CLAUDE_ADVISOR	covered-by	test-claude-native-integrations.sh
 OCTOPUS_CLAUDE_BIN	covered-by	test-agent-command-validation.sh
 OCTOPUS_CLAUDE_CONTEXT_BUDGET	covered-by	test-probe-compact-synthesis.sh
 OCTOPUS_CLAUDE_MODEL	covered-by	test-fable5-mode.sh
-OCTOPUS_CLAUDE_SDK_MODEL	covered-by	test-claude-sdk-provider.sh
+OCTOPUS_CLAUDE_SDK_MODEL	covered-by	test-anthropic-api-provider.sh
 OCTOPUS_CLAUDE_SMOKE_TIMEOUT	covered-by	test-agent-summary.sh
 OCTOPUS_CODEX_ACTIVE_SESSION	covered-by	test-plugin-update-health.sh
 OCTOPUS_CODEX_MODEL	covered-by	test-role-mapping-v929.sh
@@ -71,24 +71,24 @@ OCTOPUS_COUNCIL_TIMEOUT_	placeholder	doc template fragment for OCTOPUS_COUNCIL_T
 OCTOPUS_CREDENTIAL_ENV_NAMES	covered-by	test-mcp-server.sh
 OCTOPUS_EFFORT_OVERRIDE	covered-by	test-execution-mechanism.sh
 OCTOPUS_FABLE5_FALLBACK_MODEL	covered-by	test-fable5-mode.sh
-OCTOPUS_FABLE5_MAX_EFFORT	covered-by	test-fable5-escalation.sh
+OCTOPUS_FABLE5_MAX_EFFORT	covered-by	test-fable5-mode.sh
 OCTOPUS_FABLE5_MAX_INPUT_BYTES	covered-by	test-routing-evals-v10.sh
 OCTOPUS_FABLE5_MODE	covered-by	test-fable5-mode.sh
 OCTOPUS_FABLE5_NO_RETRY	covered-by	test-fable5-mode.sh
-OCTOPUS_FABLE5_ROUTING	covered-by	test-fable5-escalation.sh
+OCTOPUS_FABLE5_ROUTING	covered-by	test-fable5-mode.sh
 OCTOPUS_HOST	covered-by	codex_safety_contract_test.py
 OCTOPUS_IDE_	placeholder	doc template fragment, not a real variable
 OCTOPUS_JOB_ID	skip	opaque correlation id passed through to logs; no behavioural delta
 OCTOPUS_KIMI_MODEL	covered-by	test-kimi-provider.sh
-OCTOPUS_LEGACY_ROLES	covered-by	test-agy-research-defaults.sh
-OCTOPUS_LITELLM_MODEL	covered-by	test-litellm-provider.sh
+OCTOPUS_LEGACY_ROLES	covered-by	test-agy-workflow-routing.sh
+OCTOPUS_LITELLM_MODEL	covered-by	test-api-route-provider.sh
 OCTOPUS_MAX_COST_USD	skip	aborts a run mid-dispatch; needs a live provider to reach the check
 OCTOPUS_OLLAMA_ALLOW_PULL	covered-by	test-codex-pull-guard.sh
 OCTOPUS_OLLAMA_MAX_PULL_GB	covered-by	test-codex-pull-guard.sh
-OCTOPUS_OPUS5_AUTO_XHIGH	covered-by	test-opus-48-routing.sh
+OCTOPUS_OPUS5_AUTO_XHIGH	covered-by	test-sonnet-55-routing.sh
 OCTOPUS_OPUS_MODE	covered-by	test-execution-mechanism.sh
-OCTOPUS_OPUS_MODEL	covered-by	test-fable5-escalation.sh
-OCTOPUS_REASONING_LEVEL	covered-by	test-claude-opus-command-contract.sh
+OCTOPUS_OPUS_MODEL	covered-by	test-fable5-mode.sh
+OCTOPUS_REASONING_LEVEL	covered-by	test-sonnet-55-routing.sh
 OCTOPUS_OVERSIZE_STRATEGY	covered-by	test-dispatch-oversize.sh
 OCTOPUS_PREFLIGHT_CONTEXT_BUDGET_ADDITIVE	covered-by	test-context-budget.sh
 OCTOPUS_PREFLIGHT_CONTEXT_BUDGET_RATIO	covered-by	test-context-budget.sh
@@ -117,7 +117,7 @@ OCTOPUS_REVIEW_SECURITY_AGENT	covered-by	test-contextual-review-seat-overrides.s
 OCTOPUS_REVIEW_SINGLE_PROVIDER	covered-by	test-contextual-review-seat-overrides.sh
 OCTOPUS_REVIEW_SYNTHESIZER_AGENT	covered-by	test-contextual-review-seat-overrides.sh
 OCTOPUS_REVIEW_VERIFIER_AGENT	covered-by	test-contextual-review-seat-overrides.sh
-OCTOPUS_REVIEWER_FLIP	covered-by	test-fable5-escalation.sh
+OCTOPUS_REVIEWER_FLIP	covered-by	test-fable5-mode.sh
 OCTOPUS_ROUTING_POLICY	covered-by	test-routing-evals-v10.sh
 OCTOPUS_RUN_ID	covered-by	test-agent-summary.sh
 OCTOPUS_SENTINEL_ENABLED	covered-by	test-sentinel.sh

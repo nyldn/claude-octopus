@@ -1,38 +1,59 @@
 #!/usr/bin/env bash
-# Tests for OpenAI-compatible tool-loop agent dispatch.
-
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+SCRIPT_DIR="$(CDPATH='' cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
+# shellcheck source=tests/unit/test-provider-registry.sh
+source "$SCRIPT_DIR/test-provider-registry.sh"
 
-source "$SCRIPT_DIR/../helpers/test-framework.sh"
-test_suite "OpenAI-compatible tool-loop agent"
+group_openai_compatible_agent() {
+    # Tests for OpenAI-compatible tool-loop agent dispatch.
 
-# Keep cache-key assertions independent of the caller's configured cost mode.
-unset OCTOPUS_COST_MODE
+    set -euo pipefail
 
-pass() { test_case "$1"; test_pass; }
-fail() { test_case "$1"; test_fail "${2:-$1}"; }
+    PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
-MODEL_RESOLVER="$PROJECT_ROOT/scripts/lib/model-resolver.sh"
-DISPATCH="$PROJECT_ROOT/scripts/lib/dispatch.sh"
-HELPER="$PROJECT_ROOT/scripts/helpers/openai-compatible-agent.py"
+    source "$SCRIPT_DIR/../helpers/test-framework.sh"
+    test_suite "OpenAI-compatible tool-loop agent"
 
-log() { :; }
-migrate_provider_config() { :; }
-validate_model_allowed() { return 0; }
-opus_default_model() { echo "claude-opus-4.8"; }
-PROVIDER_CODEX_INSTALLED="false"
+    # Keep cache-key assertions independent of the caller's configured cost mode.
+    unset OCTOPUS_COST_MODE
 
-if bash -n "$DISPATCH" "$MODEL_RESOLVER" && python3 -m py_compile "$HELPER"; then
-    pass "agent scripts have valid syntax"
-else
-    fail "agent scripts have valid syntax" "syntax error"
-fi
+    pass() {
+        test_case "$1"
+        test_pass
+    }
+    fail() {
+        test_case "$1"
+        test_fail "${2:-$1}"
+    }
 
-test_case "openai-compatible agent blocks quoted home-directory deletes"
-if python3 - "$HELPER" <<'PY'
+    MODEL_RESOLVER="$PROJECT_ROOT/scripts/lib/model-resolver.sh"
+    DISPATCH="$PROJECT_ROOT/scripts/lib/dispatch.sh"
+    HELPER="$PROJECT_ROOT/scripts/helpers/openai-compatible-agent.py"
+
+    log() { :; }
+    migrate_provider_config() { :; }
+    validate_model_allowed() { return 0; }
+    opus_default_model() { echo "claude-opus-4.8"; }
+    # Read by the sourced provider code.
+    # shellcheck disable=SC2034
+    PROVIDER_CODEX_INSTALLED="false"
+
+    if bash -n "$DISPATCH" && bash -n "$MODEL_RESOLVER" && python3 -I -B - "$HELPER" <<'PY'
+from pathlib import Path
+import sys
+
+path = Path(sys.argv[1])
+compile(path.read_bytes(), str(path), "exec")
+PY
+    then
+        pass "agent scripts have valid syntax"
+    else
+        fail "agent scripts have valid syntax" "syntax error"
+    fi
+
+    test_case "openai-compatible agent blocks quoted home-directory deletes"
+    if python3 -I -B - "$HELPER" <<'PY'
 import importlib.util
 from pathlib import Path
 import sys
@@ -53,50 +74,52 @@ blocked = (
 assert all(module.command_is_blocked(command) for command in blocked)
 assert module.command_is_blocked("rm -rf relative-cache") is None
 PY
-then
-    test_pass
-else
-    test_fail "quoted or braced home-directory delete bypassed the command guardrail"
-fi
+    then
+        test_pass
+    else
+        test_fail "quoted or braced home-directory delete bypassed the command guardrail"
+    fi
 
-TEST_HOME="$TEST_TMP_DIR/home"
-mkdir -p "$TEST_HOME"
+    TEST_HOME="$TEST_TMP_DIR/home"
+    mkdir -p "$TEST_HOME"
 
-source "$MODEL_RESOLVER"
-source "$DISPATCH"
+    # shellcheck source=scripts/lib/model-resolver.sh
+    source "$MODEL_RESOLVER"
+    # shellcheck source=scripts/lib/dispatch.sh
+    source "$DISPATCH"
 
-export PLUGIN_DIR="$PROJECT_ROOT"
-export OPENAI_COMPAT_BASE_URL="https://example.invalid/v1"
-export OPENAI_API_KEY="test-key"
+    export PLUGIN_DIR="$PROJECT_ROOT"
+    export OPENAI_COMPAT_BASE_URL="https://example.invalid/v1"
+    export OPENAI_API_KEY="test-key"
 
-test_case "openai-compatible-agent honors OPENAI_COMPAT_MODEL"
-model=$(HOME="$TEST_HOME" USER="octo-test-$$" CLAUDE_CODE_SESSION="compat-agent" OPENAI_COMPAT_MODEL="vendor/model-pro" get_agent_model openai-compatible-agent 2>/dev/null)
-if [[ "$model" == "vendor/model-pro" ]]; then
-    test_pass
-else
-    test_fail "expected vendor/model-pro, got ${model:-<empty>}"
-fi
+    test_case "openai-compatible-agent honors OPENAI_COMPAT_MODEL"
+    model=$(HOME="$TEST_HOME" USER="octo-test-$$" CLAUDE_CODE_SESSION="compat-agent" OPENAI_COMPAT_MODEL="vendor/model-pro" get_agent_model openai-compatible-agent 2>/dev/null)
+    if [[ "$model" == "vendor/model-pro" ]]; then
+        test_pass
+    else
+        test_fail "expected vendor/model-pro, got ${model:-<empty>}"
+    fi
 
-test_case "openai-compatible-agent is available with default OPENAI_API_KEY"
-if OPENAI_COMPAT_BASE_URL="https://example.invalid/v1" OPENAI_API_KEY="test-key" is_agent_available_v2 openai-compatible-agent; then
-    test_pass
-else
-    test_fail "expected default OPENAI_API_KEY configuration to be available"
-fi
+    test_case "openai-compatible-agent is available with default OPENAI_API_KEY"
+    if OPENAI_COMPAT_BASE_URL="https://example.invalid/v1" OPENAI_API_KEY="test-key" is_agent_available_v2 openai-compatible-agent; then
+        test_pass
+    else
+        test_fail "expected default OPENAI_API_KEY configuration to be available"
+    fi
 
-test_case "openai-compatible-agent dispatch uses generic helper and cwd"
-cmd=$(HOME="$TEST_HOME" USER="octo-test-$$" CLAUDE_CODE_SESSION="compat-cmd" PWD="/tmp/octo-cwd" OPENAI_COMPAT_MODEL="vendor/model-fast" get_agent_command openai-compatible-agent 2>/dev/null)
-if assert_contains "$cmd" "scripts/helpers/openai-compatible-agent.py" "helper path" &&
-   assert_contains "$cmd" "--provider generic" "generic provider" &&
-   assert_contains "$cmd" "--model vendor/model-fast" "configured model" &&
-   assert_contains "$cmd" "--cwd /tmp/octo-cwd" "cwd flag"; then
-    test_pass
-fi
+    test_case "openai-compatible-agent dispatch uses generic helper and cwd"
+    cmd=$(HOME="$TEST_HOME" USER="octo-test-$$" CLAUDE_CODE_SESSION="compat-cmd" PWD="/tmp/octo-cwd" OPENAI_COMPAT_MODEL="vendor/model-fast" get_agent_command openai-compatible-agent 2>/dev/null)
+    if assert_contains "$cmd" "scripts/helpers/openai-compatible-agent.py" "helper path" &&
+        assert_contains "$cmd" "--provider generic" "generic provider" &&
+        assert_contains "$cmd" "--model vendor/model-fast" "configured model" &&
+        assert_contains "$cmd" "--cwd /tmp/octo-cwd" "cwd flag"; then
+        test_pass
+    fi
 
-test_case "qualified openai-compatible seat uses provider-file runtime config and exact model"
-CONFIG_ONLY_HOME="$TEST_TMP_DIR/config-only-home"
-mkdir -p "$CONFIG_ONLY_HOME/.claude-octopus/config"
-cat > "$CONFIG_ONLY_HOME/.claude-octopus/config/providers.json" <<'JSON'
+    test_case "qualified openai-compatible seat uses provider-file runtime config and exact model"
+    CONFIG_ONLY_HOME="$TEST_TMP_DIR/config-only-home"
+    mkdir -p "$CONFIG_ONLY_HOME/.claude-octopus/config"
+    cat >"$CONFIG_ONLY_HOME/.claude-octopus/config/providers.json" <<'JSON'
 {
   "version": "3.0",
   "providers": {
@@ -107,78 +130,78 @@ cat > "$CONFIG_ONLY_HOME/.claude-octopus/config/providers.json" <<'JSON'
   }
 }
 JSON
-qualified_cmd="$({
-    unset OPENAI_COMPAT_BASE_URL OPENAI_COMPAT_API_KEY_ENV OPENAI_API_KEY
-    HOME="$CONFIG_ONLY_HOME" USER="octo-test-$$" CLAUDE_CODE_SESSION="compat-qualified" \
-      CONFIG_ONLY_COMPAT_KEY="config-key" \
-      get_agent_command 'openai-compatible-agent:vendor/exact-model' review code-reviewer
-} 2>/dev/null || true)"
-if assert_contains "$qualified_cmd" "--base-url https://config-only.invalid/v1" "provider-file base URL" &&
-   assert_contains "$qualified_cmd" "--api-key-env CONFIG_ONLY_COMPAT_KEY" "provider-file credential name" &&
-   assert_contains "$qualified_cmd" "--model vendor/exact-model" "exact qualified model"; then
-    test_pass
-fi
+    qualified_cmd="$({
+        unset OPENAI_COMPAT_BASE_URL OPENAI_COMPAT_API_KEY_ENV OPENAI_API_KEY
+        HOME="$CONFIG_ONLY_HOME" USER="octo-test-$$" CLAUDE_CODE_SESSION="compat-qualified" \
+            CONFIG_ONLY_COMPAT_KEY="config-key" \
+            get_agent_command 'openai-compatible-agent:vendor/exact-model' review code-reviewer
+    } 2>/dev/null || true)"
+    if assert_contains "$qualified_cmd" "--base-url https://config-only.invalid/v1" "provider-file base URL" &&
+        assert_contains "$qualified_cmd" "--api-key-env CONFIG_ONLY_COMPAT_KEY" "provider-file credential name" &&
+        assert_contains "$qualified_cmd" "--model vendor/exact-model" "exact qualified model"; then
+        test_pass
+    fi
 
-test_case "openai-compatible review dispatch disables model tools"
-cmd=$(HOME="$TEST_HOME" USER="octo-test-$$" CLAUDE_CODE_SESSION="compat-review-no-tools" PWD="/tmp/octo-cwd" OPENAI_COMPAT_MODEL="vendor/model-fast" get_agent_command openai-compatible-agent review code-reviewer 2>/dev/null)
-if assert_contains "$cmd" "--tool-policy none" "review tool policy"; then
-    test_pass
-fi
+    test_case "openai-compatible review dispatch disables model tools"
+    cmd=$(HOME="$TEST_HOME" USER="octo-test-$$" CLAUDE_CODE_SESSION="compat-review-no-tools" PWD="/tmp/octo-cwd" OPENAI_COMPAT_MODEL="vendor/model-fast" get_agent_command openai-compatible-agent review code-reviewer 2>/dev/null)
+    if assert_contains "$cmd" "--tool-policy none" "review tool policy"; then
+        test_pass
+    fi
 
-test_case "OpenAI-compatible constrained role disables model tools outside review"
-cmd=$(HOME="$TEST_HOME" USER="octo-test-$$" CLAUDE_CODE_SESSION="compat-role-no-tools" PWD="/tmp/octo-cwd" OPENAI_COMPAT_MODEL="vendor/model-fast" get_agent_command openai-compatible-agent implementation code-reviewer 2>/dev/null)
-if assert_contains "$cmd" "--tool-policy none" "constrained role tool policy"; then
-    test_pass
-fi
+    test_case "OpenAI-compatible constrained role disables model tools outside review"
+    cmd=$(HOME="$TEST_HOME" USER="octo-test-$$" CLAUDE_CODE_SESSION="compat-role-no-tools" PWD="/tmp/octo-cwd" OPENAI_COMPAT_MODEL="vendor/model-fast" get_agent_command openai-compatible-agent implementation code-reviewer 2>/dev/null)
+    if assert_contains "$cmd" "--tool-policy none" "constrained role tool policy"; then
+        test_pass
+    fi
 
-test_case "Atlas review dispatch disables model tools"
-cmd=$(HOME="$TEST_HOME" USER="octo-test-$$" CLAUDE_CODE_SESSION="atlas-review-no-tools" PWD="/tmp/octo-cwd" ATLASCLOUD_MODEL="qwen/model" get_agent_command atlascloud-agent review code-reviewer 2>/dev/null)
-if assert_contains "$cmd" "--provider atlascloud" "Atlas provider" &&
-   assert_contains "$cmd" "--tool-policy none" "Atlas review tool policy"; then
-    test_pass
-fi
+    test_case "Atlas review dispatch disables model tools"
+    cmd=$(HOME="$TEST_HOME" USER="octo-test-$$" CLAUDE_CODE_SESSION="atlas-review-no-tools" PWD="/tmp/octo-cwd" ATLASCLOUD_MODEL="qwen/model" get_agent_command atlascloud-agent review code-reviewer 2>/dev/null)
+    if assert_contains "$cmd" "--provider atlascloud" "Atlas provider" &&
+        assert_contains "$cmd" "--tool-policy none" "Atlas review tool policy"; then
+        test_pass
+    fi
 
-test_case "Atlas readonly persona disables model tools outside review"
-cmd=$(HOME="$TEST_HOME" USER="octo-test-$$" CLAUDE_CODE_SESSION="atlas-role-no-tools" PWD="/tmp/octo-cwd" ATLASCLOUD_MODEL="qwen/model" get_agent_command atlascloud-agent implementation backend-architect 2>/dev/null)
-if assert_contains "$cmd" "--tool-policy none" "Atlas readonly persona policy"; then
-    test_pass
-fi
+    test_case "Atlas readonly persona disables model tools outside review"
+    cmd=$(HOME="$TEST_HOME" USER="octo-test-$$" CLAUDE_CODE_SESSION="atlas-role-no-tools" PWD="/tmp/octo-cwd" ATLASCLOUD_MODEL="qwen/model" get_agent_command atlascloud-agent implementation backend-architect 2>/dev/null)
+    if assert_contains "$cmd" "--tool-policy none" "Atlas readonly persona policy"; then
+        test_pass
+    fi
 
-test_case "Cheaper Inference review dispatch disables model tools"
-cmd=$(HOME="$TEST_HOME" USER="octo-test-$$" CLAUDE_CODE_SESSION="ci-review-no-tools" PWD="/tmp/octo-cwd" CHEAPER_INFERENCE_MODEL="gpt-5.4-mini" get_agent_command cheaperinference-agent review code-reviewer 2>/dev/null)
-if assert_contains "$cmd" "--provider cheaperinference" "Cheaper Inference provider" &&
-   assert_contains "$cmd" "--model gpt-5.4-mini" "Cheaper Inference model" &&
-   assert_contains "$cmd" "--tool-policy none" "Cheaper Inference review tool policy"; then
-    test_pass
-fi
+    test_case "Cheaper Inference review dispatch disables model tools"
+    cmd=$(HOME="$TEST_HOME" USER="octo-test-$$" CLAUDE_CODE_SESSION="ci-review-no-tools" PWD="/tmp/octo-cwd" CHEAPER_INFERENCE_MODEL="gpt-5.4-mini" get_agent_command cheaperinference-agent review code-reviewer 2>/dev/null)
+    if assert_contains "$cmd" "--provider cheaperinference" "Cheaper Inference provider" &&
+        assert_contains "$cmd" "--model gpt-5.4-mini" "Cheaper Inference model" &&
+        assert_contains "$cmd" "--tool-policy none" "Cheaper Inference review tool policy"; then
+        test_pass
+    fi
 
-test_case "Cheaper Inference dispatch fails closed without a model"
-if HOME="$TEST_HOME" USER="octo-test-$$" CLAUDE_CODE_SESSION="ci-no-model" PWD="/tmp/octo-cwd" CHEAPER_INFERENCE_MODEL="" OCTOPUS_CHEAPERINFERENCE_MODEL="" OPENAI_COMPAT_MODEL="" get_agent_command cheaperinference-agent implementation implementer >/dev/null 2>&1; then
-    test_fail "expected cheaperinference-agent without a model to be rejected"
-else
-    test_pass
-fi
+    test_case "Cheaper Inference dispatch fails closed without a model"
+    if HOME="$TEST_HOME" USER="octo-test-$$" CLAUDE_CODE_SESSION="ci-no-model" PWD="/tmp/octo-cwd" CHEAPER_INFERENCE_MODEL="" OCTOPUS_CHEAPERINFERENCE_MODEL="" OPENAI_COMPAT_MODEL="" get_agent_command cheaperinference-agent implementation implementer >/dev/null 2>&1; then
+        test_fail "expected cheaperinference-agent without a model to be rejected"
+    else
+        test_pass
+    fi
 
-test_case "UberLLM review dispatch disables model tools"
-cmd=$(HOME="$TEST_HOME" USER="octo-test-$$" CLAUDE_CODE_SESSION="ull-review-no-tools" PWD="/tmp/octo-cwd" UBERLLM_MODEL="deepseek/deepseek-v4-flash" get_agent_command uberllm-agent review code-reviewer 2>/dev/null)
-if assert_contains "$cmd" "--provider uberllm" "UberLLM provider" &&
-   assert_contains "$cmd" "--model deepseek/deepseek-v4-flash" "UberLLM model" &&
-   assert_contains "$cmd" "--tool-policy none" "UberLLM review tool policy"; then
-    test_pass
-fi
+    test_case "UberLLM review dispatch disables model tools"
+    cmd=$(HOME="$TEST_HOME" USER="octo-test-$$" CLAUDE_CODE_SESSION="ull-review-no-tools" PWD="/tmp/octo-cwd" UBERLLM_MODEL="deepseek/deepseek-v4-flash" get_agent_command uberllm-agent review code-reviewer 2>/dev/null)
+    if assert_contains "$cmd" "--provider uberllm" "UberLLM provider" &&
+        assert_contains "$cmd" "--model deepseek/deepseek-v4-flash" "UberLLM model" &&
+        assert_contains "$cmd" "--tool-policy none" "UberLLM review tool policy"; then
+        test_pass
+    fi
 
-test_case "UberLLM dispatch fails closed without a model"
-if HOME="$TEST_HOME" USER="octo-test-$$" CLAUDE_CODE_SESSION="ull-no-model" PWD="/tmp/octo-cwd" UBERLLM_MODEL="" OCTOPUS_UBERLLM_MODEL="" OPENAI_COMPAT_MODEL="" get_agent_command uberllm-agent implementation implementer >/dev/null 2>&1; then
-    test_fail "expected uberllm-agent without a model to be rejected"
-else
-    test_pass
-fi
+    test_case "UberLLM dispatch fails closed without a model"
+    if HOME="$TEST_HOME" USER="octo-test-$$" CLAUDE_CODE_SESSION="ull-no-model" PWD="/tmp/octo-cwd" UBERLLM_MODEL="" OCTOPUS_UBERLLM_MODEL="" OPENAI_COMPAT_MODEL="" get_agent_command uberllm-agent implementation implementer >/dev/null 2>&1; then
+        test_fail "expected uberllm-agent without a model to be rejected"
+    else
+        test_pass
+    fi
 
-test_case "UberLLM dispatch binds endpoint and credential despite generic overrides"
-cmd=$(HOME="$TEST_HOME" USER="octo-test-$$" CLAUDE_CODE_SESSION="ull-bound-endpoint" \
-    PWD="$TEST_HOME" UBERLLM_MODEL="vendor/model" OCTOPUS_SECURITY_V870=false \
-    get_agent_command uberllm-agent review code-reviewer 2>/dev/null)
-if python3 - "$HELPER" "$cmd" <<'PY'
+    test_case "UberLLM dispatch binds endpoint and credential despite generic overrides"
+    cmd=$(HOME="$TEST_HOME" USER="octo-test-$$" CLAUDE_CODE_SESSION="ull-bound-endpoint" \
+        PWD="$TEST_HOME" UBERLLM_MODEL="vendor/model" OCTOPUS_SECURITY_V870=false \
+        get_agent_command uberllm-agent review code-reviewer 2>/dev/null)
+    if python3 -I -B - "$HELPER" "$cmd" <<'PY'
 import importlib.util
 import os
 import shlex
@@ -200,88 +223,81 @@ sys.argv = command + ["--prompt", "inert fixture"]
 assert module.main() == 0
 assert seen == [("https://api.uberllm.dev/v1", "uberllm-fixture", "vendor/model", "none")], seen
 PY
-then
-    test_pass
-else
-    test_fail "generic endpoint or credential selector redirected named-provider dispatch"
-fi
+    then
+        test_pass
+    else
+        test_fail "generic endpoint or credential selector redirected named-provider dispatch"
+    fi
 
-test_case "write-capable tool-loop roles retain tools"
-generic_cmd=$(HOME="$TEST_HOME" USER="octo-test-$$" CLAUDE_CODE_SESSION="compat-write-tools" PWD="/tmp/octo-cwd" OPENAI_COMPAT_MODEL="vendor/model-fast" get_agent_command openai-compatible-agent implementation implementer 2>/dev/null)
-atlas_cmd=$(HOME="$TEST_HOME" USER="octo-test-$$" CLAUDE_CODE_SESSION="atlas-write-tools" PWD="/tmp/octo-cwd" ATLASCLOUD_MODEL="qwen/model" get_agent_command atlascloud-agent implementation implementer 2>/dev/null)
-if [[ "$generic_cmd" == *"--tool-policy none"* || "$atlas_cmd" == *"--tool-policy none"* ]]; then
-    test_fail "write-capable implementer unexpectedly lost tool access"
-else
-    test_pass
-fi
-
-
-test_case "openai-compatible-agent rejects unsafe model names before dispatch"
-if HOME="$TEST_HOME" USER="octo-test-$$" CLAUDE_CODE_SESSION="compat-cmd-unsafe" PWD="/tmp/octo-cwd" OPENAI_COMPAT_MODEL="bad;touch" get_agent_command openai-compatible-agent unsafe-phase >/dev/null 2>&1; then
-    test_fail "expected unsafe OPENAI_COMPAT_MODEL to be rejected"
-else
-    test_pass
-fi
-
-
-test_case "openai-compatible-agent rejects unsafe cwd before dispatch"
-if HOME="$TEST_HOME" USER="octo-test-$$" CLAUDE_CODE_SESSION="compat-cwd-unsafe" PWD="/tmp/octo cwd" OPENAI_COMPAT_MODEL="vendor/model-fast" get_agent_command openai-compatible-agent cwd-phase >/dev/null 2>&1; then
-    test_fail "expected unsafe PWD to be rejected"
-else
-    test_pass
-fi
-
-
-test_case "openai-compatible-agent rejects model env override metacharacters"
-if HOME="$TEST_HOME" USER="octo-test-$$" CLAUDE_CODE_SESSION="compat-env-unsafe" OCTOPUS_OPENAI_COMPATIBLE_AGENT_MODEL="bad;touch" get_agent_model openai-compatible-agent env-phase >/dev/null 2>&1; then
-    test_fail "expected unsafe OCTOPUS_OPENAI_COMPATIBLE_AGENT_MODEL to be rejected"
-else
-    test_pass
-fi
-
-
-test_case "openai-compatible-agent rejects invalid allowlist fallback model"
-if HOME="$TEST_HOME" USER="octo-test-$$" CLAUDE_CODE_SESSION="compat-fallback-unsafe" OPENAI_COMPAT_MODEL="vendor/model-fast" OPENAI_COMPAT_ALLOWED_MODELS="/tmp/model" get_agent_model openai-compatible-agent fallback-phase >/dev/null 2>&1; then
-    test_fail "expected invalid allowlist fallback model to be rejected"
-else
-    test_pass
-fi
-
-
-test_case "openai-compatible-agent reads valid memory cache and clears unsafe entries"
-cache_key="MC_V2_openai_compatible_agent_A_openai_compatible_agent_P_memcache_R__M_standard_RP_off_TC_none_C_no_config"
-cache_var="_OCTO_MODEL_CACHE_${cache_key}"
-out_file="$TEST_TMP_DIR/openai-compatible-memory-cache-model.out"
-printf -v "$cache_var" "%s" "vendor/model-fast"
-if ! HOME="$TEST_HOME" USER="octo-test-$$" CLAUDE_CODE_SESSION="compat-memcache" resolve_octopus_model openai-compatible-agent openai-compatible-agent memcache "" >"$out_file" 2>/dev/null; then
-    test_fail "expected resolver to read valid memory cache entry"
-elif [[ "$(cat "$out_file")" != "vendor/model-fast" ]]; then
-    test_fail "expected resolver to return the seeded valid memory cache entry"
-else
-    printf -v "$cache_var" "%s" "bad;touch"
-    if HOME="$TEST_HOME" USER="octo-test-$$" CLAUDE_CODE_SESSION="compat-memcache" resolve_octopus_model openai-compatible-agent openai-compatible-agent memcache "" >"$out_file" 2>/dev/null; then
-        test_fail "expected resolver to fail closed after rejecting an unsafe cache entry without an explicit generic model"
-    elif [[ "$(cat "$out_file")" == "bad;touch" ]]; then
-        test_fail "expected unsafe memory cache model not to be returned"
-    elif [[ -n "${!cache_var:-}" ]]; then
-        test_fail "expected unsafe memory cache entry to be cleared after being read"
+    test_case "write-capable tool-loop roles retain tools"
+    generic_cmd=$(HOME="$TEST_HOME" USER="octo-test-$$" CLAUDE_CODE_SESSION="compat-write-tools" PWD="/tmp/octo-cwd" OPENAI_COMPAT_MODEL="vendor/model-fast" get_agent_command openai-compatible-agent implementation implementer 2>/dev/null)
+    atlas_cmd=$(HOME="$TEST_HOME" USER="octo-test-$$" CLAUDE_CODE_SESSION="atlas-write-tools" PWD="/tmp/octo-cwd" ATLASCLOUD_MODEL="qwen/model" get_agent_command atlascloud-agent implementation implementer 2>/dev/null)
+    if [[ "$generic_cmd" == *"--tool-policy none"* || "$atlas_cmd" == *"--tool-policy none"* ]]; then
+        test_fail "write-capable implementer unexpectedly lost tool access"
     else
         test_pass
     fi
-fi
-unset "$cache_var" 2>/dev/null || true
 
+    test_case "openai-compatible-agent rejects unsafe model names before dispatch"
+    if HOME="$TEST_HOME" USER="octo-test-$$" CLAUDE_CODE_SESSION="compat-cmd-unsafe" PWD="/tmp/octo-cwd" OPENAI_COMPAT_MODEL="bad;touch" get_agent_command openai-compatible-agent unsafe-phase >/dev/null 2>&1; then
+        test_fail "expected unsafe OPENAI_COMPAT_MODEL to be rejected"
+    else
+        test_pass
+    fi
 
-test_case "openai-compatible-agent rejects model names with backslashes"
-if HOME="$TEST_HOME" USER="octo-test-$$" CLAUDE_CODE_SESSION="compat-backslash" PWD="/tmp/octo-cwd" OPENAI_COMPAT_MODEL='vendor/model\' get_agent_command openai-compatible-agent backslash-phase >/dev/null 2>&1; then
-    test_fail "expected model ending in backslash to be rejected"
-else
-    test_pass
-fi
+    test_case "openai-compatible-agent rejects unsafe cwd before dispatch"
+    if HOME="$TEST_HOME" USER="octo-test-$$" CLAUDE_CODE_SESSION="compat-cwd-unsafe" PWD="/tmp/octo cwd" OPENAI_COMPAT_MODEL="vendor/model-fast" get_agent_command openai-compatible-agent cwd-phase >/dev/null 2>&1; then
+        test_fail "expected unsafe PWD to be rejected"
+    else
+        test_pass
+    fi
 
+    test_case "openai-compatible-agent rejects model env override metacharacters"
+    if HOME="$TEST_HOME" USER="octo-test-$$" CLAUDE_CODE_SESSION="compat-env-unsafe" OCTOPUS_OPENAI_COMPATIBLE_AGENT_MODEL="bad;touch" get_agent_model openai-compatible-agent env-phase >/dev/null 2>&1; then
+        test_fail "expected unsafe OCTOPUS_OPENAI_COMPATIBLE_AGENT_MODEL to be rejected"
+    else
+        test_pass
+    fi
 
-test_case "openai-compatible-agent omits max_tokens when configured as provider default"
-if HELPER="$HELPER" python3 - <<'PYTEST'
+    test_case "openai-compatible-agent rejects invalid allowlist fallback model"
+    if HOME="$TEST_HOME" USER="octo-test-$$" CLAUDE_CODE_SESSION="compat-fallback-unsafe" OPENAI_COMPAT_MODEL="vendor/model-fast" OPENAI_COMPAT_ALLOWED_MODELS="/tmp/model" get_agent_model openai-compatible-agent fallback-phase >/dev/null 2>&1; then
+        test_fail "expected invalid allowlist fallback model to be rejected"
+    else
+        test_pass
+    fi
+
+    test_case "openai-compatible-agent reads valid memory cache and clears unsafe entries"
+    cache_key="MC_V2_openai_compatible_agent_A_openai_compatible_agent_P_memcache_R__M_standard_RP_off_TC_none_C_no_config"
+    cache_var="_OCTO_MODEL_CACHE_${cache_key}"
+    out_file="$TEST_TMP_DIR/openai-compatible-memory-cache-model.out"
+    printf -v "$cache_var" "%s" "vendor/model-fast"
+    if ! HOME="$TEST_HOME" USER="octo-test-$$" CLAUDE_CODE_SESSION="compat-memcache" resolve_octopus_model openai-compatible-agent openai-compatible-agent memcache "" >"$out_file" 2>/dev/null; then
+        test_fail "expected resolver to read valid memory cache entry"
+    elif [[ "$(cat "$out_file")" != "vendor/model-fast" ]]; then
+        test_fail "expected resolver to return the seeded valid memory cache entry"
+    else
+        printf -v "$cache_var" "%s" "bad;touch"
+        if HOME="$TEST_HOME" USER="octo-test-$$" CLAUDE_CODE_SESSION="compat-memcache" resolve_octopus_model openai-compatible-agent openai-compatible-agent memcache "" >"$out_file" 2>/dev/null; then
+            test_fail "expected resolver to fail closed after rejecting an unsafe cache entry without an explicit generic model"
+        elif [[ "$(cat "$out_file")" == "bad;touch" ]]; then
+            test_fail "expected unsafe memory cache model not to be returned"
+        elif [[ -n "${!cache_var:-}" ]]; then
+            test_fail "expected unsafe memory cache entry to be cleared after being read"
+        else
+            test_pass
+        fi
+    fi
+    unset "$cache_var" 2>/dev/null || true
+
+    test_case "openai-compatible-agent rejects model names with backslashes"
+    if HOME="$TEST_HOME" USER="octo-test-$$" CLAUDE_CODE_SESSION="compat-backslash" PWD="/tmp/octo-cwd" OPENAI_COMPAT_MODEL='vendor/model\' get_agent_command openai-compatible-agent backslash-phase >/dev/null 2>&1; then
+        test_fail "expected model ending in backslash to be rejected"
+    else
+        test_pass
+    fi
+
+    test_case "openai-compatible-agent omits max_tokens when configured as provider default"
+    if HELPER="$HELPER" python3 -I -B - <<'PYTEST'
 import importlib.util, json, os
 helper_path = os.environ["HELPER"]
 spec = importlib.util.spec_from_file_location("openai_compatible_agent", helper_path)
@@ -303,14 +319,14 @@ assert "max_tokens" not in seen[-1], seen[-1]
 mod.api_call("https://example.invalid/v1", "key", "model", {}, [{"role":"user","content":"hi"}], max_tokens=123, request_timeout=1, max_retries=1)
 assert seen[-1]["max_tokens"] == 123, seen[-1]
 PYTEST
-then
-    test_pass
-else
-    test_fail "expected provider-default and max_tokens=0 to omit max_tokens from request payload"
-fi
+    then
+        test_pass
+    else
+        test_fail "expected provider-default and max_tokens=0 to omit max_tokens from request payload"
+    fi
 
-test_case "openai-compatible-agent omits tools in no-tools mode"
-if HELPER="$HELPER" python3 - <<'PYTEST'
+    test_case "openai-compatible-agent omits tools in no-tools mode"
+    if HELPER="$HELPER" python3 -I -B - <<'PYTEST'
 import importlib.util, json, os
 helper_path = os.environ["HELPER"]
 spec = importlib.util.spec_from_file_location("openai_compatible_agent_no_tools", helper_path)
@@ -333,14 +349,14 @@ mod.api_call("https://example.invalid/v1", "key", "model", {}, messages, request
 assert seen[-1]["tools"], seen[-1]
 assert seen[-1]["tool_choice"] == "auto", seen[-1]
 PYTEST
-then
-    test_pass
-else
-    test_fail "no-tools mode still exposed file or shell tools to the review model"
-fi
+    then
+        test_pass
+    else
+        test_fail "no-tools mode still exposed file or shell tools to the review model"
+    fi
 
-test_case "OpenAI-compatible Astra guard recognizes provider namespaces"
-if HELPER="$HELPER" python3 - <<'PYTEST'
+    test_case "OpenAI-compatible Astra guard recognizes provider namespaces"
+    if HELPER="$HELPER" python3 -I -B - <<'PYTEST'
 import importlib.util, os
 helper_path = os.environ["HELPER"]
 spec = importlib.util.spec_from_file_location("openai_compatible_agent_astra", helper_path)
@@ -351,15 +367,14 @@ assert mod.is_astra_model("openai/gpt-6-astra")
 assert mod.is_astra_model("openrouter:openai/gpt-6-astra")
 assert not mod.is_astra_model("gpt-6-astra-preview")
 PYTEST
-then
-    test_pass
-else
-    test_fail "provider namespace bypassed the Astra Chat Completions guard"
-fi
+    then
+        test_pass
+    else
+        test_fail "provider namespace bypassed the Astra Chat Completions guard"
+    fi
 
-
-test_case "GPT-6 Chat Completions validates effort and tools before any request"
-if HELPER="$HELPER" python3 - <<'PYTEST'
+    test_case "GPT-6 Chat Completions validates effort and tools before any request"
+    if HELPER="$HELPER" python3 -I -B - <<'PYTEST'
 import importlib.util, json, os
 spec = importlib.util.spec_from_file_location("chat_model_contract", os.environ["HELPER"])
 mod = importlib.util.module_from_spec(spec)
@@ -417,14 +432,14 @@ for transport in ("gpt-6.1-terra", "openai/gpt-6.1-terra", "openrouter:openai/gp
 call("gpt-6.1-sol-preview", None, "auto")
 assert seen[-1]["temperature"] == 0 and seen[-1]["tools"], seen[-1]
 PYTEST
-then
-    test_pass
-else
-    test_fail "GPT-6 request guard allowed unsupported tools, effort, or sampling"
-fi
+    then
+        test_pass
+    else
+        test_fail "GPT-6 request guard allowed unsupported tools, effort, or sampling"
+    fi
 
-test_case "GPT-6 required none effort cannot be dropped after gateway rejection"
-if HELPER="$HELPER" python3 - <<'PYTEST'
+    test_case "GPT-6 required none effort cannot be dropped after gateway rejection"
+    if HELPER="$HELPER" python3 -I -B - <<'PYTEST'
 import importlib.util, io, os, urllib.error
 spec = importlib.util.spec_from_file_location("required_chat_effort", os.environ["HELPER"])
 mod = importlib.util.module_from_spec(spec)
@@ -443,14 +458,14 @@ for model in ("gpt-6-sol", "openai/gpt-6-luna:nitro"):
     else: raise AssertionError("required reasoning effort was dropped")
     assert len(seen) == before + 1, "invalid retry reached the gateway"
 PYTEST
-then
-    test_pass
-else
-    test_fail "gateway rejection dropped required none effort or hid the cause"
-fi
+    then
+        test_pass
+    else
+        test_fail "gateway rejection dropped required none effort or hid the cause"
+    fi
 
-test_case "openai-compatible-agent main treats unset and zero as provider default"
-if HELPER="$HELPER" python3 - <<'PYTEST'
+    test_case "openai-compatible-agent main treats unset and zero as provider default"
+    if HELPER="$HELPER" python3 -I -B - <<'PYTEST'
 import importlib.util, os, pathlib, sys, tempfile
 
 helper_path = os.environ["HELPER"]
@@ -505,14 +520,14 @@ with tempfile.TemporaryDirectory() as cwd:
         else:
             os.environ["OPENAI_COMPAT_MAX_TOKENS"] = old_limit
 PYTEST
-then
-    test_pass
-else
-    test_fail "expected main() to omit provider limit for unset/0 and forward positive overrides"
-fi
+    then
+        test_pass
+    else
+        test_fail "expected main() to omit provider limit for unset/0 and forward positive overrides"
+    fi
 
-test_case "openai-compatible-agent does not impose an Octopus turn cap"
-if HELPER="$HELPER" python3 - <<'PYTEST'
+    test_case "openai-compatible-agent does not impose an Octopus turn cap"
+    if HELPER="$HELPER" python3 -I -B - <<'PYTEST'
 import importlib.util, os, sys, tempfile
 
 helper_path = os.environ["HELPER"]
@@ -564,14 +579,14 @@ with tempfile.TemporaryDirectory() as cwd:
         else:
             os.environ["TEST_PROVIDER_KEY"] = old_key
 PYTEST
-then
-    test_pass
-else
-    test_fail "expected the provider loop to continue past the former 20-turn Octopus cap"
-fi
+    then
+        test_pass
+    else
+        test_fail "expected the provider loop to continue past the former 20-turn Octopus cap"
+    fi
 
-test_case "openai-compatible-agent retries transient HTTP errors"
-if HELPER="$HELPER" python3 - <<'PYTEST'
+    test_case "openai-compatible-agent retries transient HTTP errors"
+    if HELPER="$HELPER" python3 -I -B - <<'PYTEST'
 import importlib.util, io, os, urllib.error
 helper_path = os.environ["HELPER"]
 spec = importlib.util.spec_from_file_location("openai_compatible_agent", helper_path)
@@ -593,15 +608,14 @@ result = mod.api_call("https://example.invalid/v1", "key", "model", {}, [{"role"
 assert calls["n"] == 2, calls
 assert result["choices"][0]["message"]["content"] == "ok"
 PYTEST
-then
-    test_pass
-else
-    test_fail "expected transient HTTP failure to be retried"
-fi
+    then
+        test_pass
+    else
+        test_fail "expected transient HTTP failure to be retried"
+    fi
 
-
-test_case "openai-compatible-agent rejects unsafe non-loopback URLs before transport"
-if HELPER="$HELPER" python3 - <<'PYTEST'
+    test_case "openai-compatible-agent rejects unsafe non-loopback URLs before transport"
+    if HELPER="$HELPER" python3 -I -B - <<'PYTEST'
 import importlib.util, os
 helper_path = os.environ["HELPER"]
 spec = importlib.util.spec_from_file_location("openai_compatible_agent", helper_path)
@@ -618,46 +632,44 @@ for base_url, expected in (
     else:
         raise AssertionError(f"expected ValueError for {base_url}")
 PYTEST
-then
-    test_pass
-else
-    test_fail "expected remote HTTP and non-HTTP base URLs to be rejected"
-fi
+    then
+        test_pass
+    else
+        test_fail "expected remote HTTP and non-HTTP base URLs to be rejected"
+    fi
 
+    test_case "OpenAI-compatible aliases are in AVAILABLE_AGENTS"
+    if grep "AVAILABLE_AGENTS=" "$PROJECT_ROOT/scripts/orchestrate.sh" | grep -q " openai-compatible " &&
+        grep "AVAILABLE_AGENTS=" "$PROJECT_ROOT/scripts/orchestrate.sh" | grep -q " openai-tools "; then
+        test_pass
+    else
+        test_fail "expected openai-compatible and openai-tools aliases in AVAILABLE_AGENTS"
+    fi
 
+    test_case "openai-tools alias dispatches through generic helper"
+    cmd=$(HOME="$TEST_HOME" USER="octo-test-$$" CLAUDE_CODE_SESSION="compat-tools-alias" PWD="/tmp/octo-cwd" OPENAI_COMPAT_MODEL="vendor/model-fast" get_agent_command openai-tools 2>/dev/null)
+    if assert_contains "$cmd" "scripts/helpers/openai-compatible-agent.py" "helper path" &&
+        assert_contains "$cmd" "--provider generic" "generic provider" &&
+        assert_contains "$cmd" "--model vendor/model-fast" "configured model"; then
+        test_pass
+    fi
 
-test_case "OpenAI-compatible aliases are in AVAILABLE_AGENTS"
-if grep "AVAILABLE_AGENTS=" "$PROJECT_ROOT/scripts/orchestrate.sh" | grep -q " openai-compatible " && \
-   grep "AVAILABLE_AGENTS=" "$PROJECT_ROOT/scripts/orchestrate.sh" | grep -q " openai-tools "; then
-    test_pass
-else
-    test_fail "expected openai-compatible and openai-tools aliases in AVAILABLE_AGENTS"
-fi
+    test_case "openai-compatible-agent forwards CLI reasoning policy"
+    if grep -q 'reasoning_policy=args.reasoning_policy' "$HELPER"; then
+        test_pass
+    else
+        test_fail "expected CLI reasoning policy to be forwarded to api_call"
+    fi
 
-test_case "openai-tools alias dispatches through generic helper"
-cmd=$(HOME="$TEST_HOME" USER="octo-test-$$" CLAUDE_CODE_SESSION="compat-tools-alias" PWD="/tmp/octo-cwd" OPENAI_COMPAT_MODEL="vendor/model-fast" get_agent_command openai-tools 2>/dev/null)
-if assert_contains "$cmd" "scripts/helpers/openai-compatible-agent.py" "helper path" &&
-   assert_contains "$cmd" "--provider generic" "generic provider" &&
-   assert_contains "$cmd" "--model vendor/model-fast" "configured model"; then
-    test_pass
-fi
+    test_case "openai-compatible-agent logs requested reasoning safely"
+    if grep -q 'chat_reasoning requested=' "$HELPER"; then
+        test_pass
+    else
+        test_fail "expected reasoning request marker in stderr"
+    fi
 
-test_case "openai-compatible-agent forwards CLI reasoning policy"
-if grep -q 'reasoning_policy=args.reasoning_policy' "$HELPER"; then
-    test_pass
-else
-    test_fail "expected CLI reasoning policy to be forwarded to api_call"
-fi
-
-test_case "openai-compatible-agent logs requested reasoning safely"
-if grep -q 'chat_reasoning requested=' "$HELPER"; then
-    test_pass
-else
-    test_fail "expected reasoning request marker in stderr"
-fi
-
-test_case "run_command completes normally under process supervision"
-if HELPER="$HELPER" python3 - <<'PYTEST'
+    test_case "run_command completes normally under process supervision"
+    if HELPER="$HELPER" python3 -I -B - <<'PYTEST'
 import importlib.util
 import os
 import tempfile
@@ -670,14 +682,14 @@ with tempfile.TemporaryDirectory() as cwd:
     result = mod.tool_exec(Path(cwd), "run_command", {"command": "printf supervised"})
 assert result == "exit=0\nsupervised", result
 PYTEST
-then
-    test_pass
-else
-    test_fail "normal command did not complete through the supervisor"
-fi
+    then
+        test_pass
+    else
+        test_fail "normal command did not complete through the supervisor"
+    fi
 
-test_case "shared non-POSIX process supervision has no unreachable POSIX assignment"
-if SUPERVISOR="$PROJECT_ROOT/shared/process_supervisor.py" python3 - <<'PYTEST'
+    test_case "shared non-POSIX process supervision has no unreachable POSIX assignment"
+    if SUPERVISOR="$PROJECT_ROOT/shared/process_supervisor.py" python3 -I -B - <<'PYTEST'
 import ast
 import importlib.util
 import inspect
@@ -697,14 +709,14 @@ assignments = [
 assert len(assignments) == 1, assignments
 assert isinstance(assignments[0], ast.Constant) and assignments[0].value is None, ast.dump(assignments[0])
 PYTEST
-then
-    test_pass
-else
-    test_fail "shared non-POSIX path retained an unreachable POSIX process-group condition"
-fi
+    then
+        test_pass
+    else
+        test_fail "shared non-POSIX path retained an unreachable POSIX process-group condition"
+    fi
 
-test_case "tool timeouts retain bounded captured output tails"
-if HELPER="$HELPER" python3 - <<'PYTEST'
+    test_case "tool timeouts retain bounded captured output tails"
+    if HELPER="$HELPER" python3 -I -B - <<'PYTEST'
 import importlib.util
 import os
 import subprocess
@@ -730,14 +742,14 @@ for result, limit in ((run_result, 20000), (diff_result, 30000)):
     assert result.endswith("TAIL"), result[-80:]
     assert len(result) <= limit, len(result)
 PYTEST
-then
-    test_pass
-else
-    test_fail "tool timeout discarded its captured output or marker"
-fi
+    then
+        test_pass
+    else
+        test_fail "tool timeout discarded its captured output or marker"
+    fi
 
-test_case "run_command timeout prevents descendant late writes"
-if HELPER="$HELPER" python3 - <<'PYTEST'
+    test_case "run_command timeout prevents descendant late writes"
+    if HELPER="$HELPER" python3 -I -B - <<'PYTEST'
 import importlib.util
 import os
 import shlex
@@ -755,7 +767,8 @@ try:
     with tempfile.TemporaryDirectory() as cwd:
         marker = Path(cwd, "late-write")
         child = "import time; from pathlib import Path; time.sleep(0.6); Path('late-write').write_text('late')"
-        command = f"{shlex.quote(sys.executable)} -c {shlex.quote(child)} & sleep 5"
+        Path(cwd, "child.py").write_text(child)
+        command = f"{shlex.quote(sys.executable)} -I -B child.py & sleep 5"
         result = mod.tool_exec(Path(cwd), "run_command", {"command": command})
         assert result.startswith("exit=timeout after 0.1s\n"), result
         time.sleep(0.8)
@@ -766,14 +779,14 @@ finally:
     else:
         os.environ["OPENAI_COMPAT_COMMAND_TIMEOUT"] = old_timeout
 PYTEST
-then
-    test_pass
-else
-    test_fail "timed-out descendant wrote after the tool returned"
-fi
+    then
+        test_pass
+    else
+        test_fail "timed-out descendant wrote after the tool returned"
+    fi
 
-test_case "run_command escalates and reaps a TERM-resistant descendant"
-if HELPER="$HELPER" python3 - <<'PYTEST'
+    test_case "run_command escalates and reaps a TERM-resistant descendant"
+    if HELPER="$HELPER" python3 -I -B - <<'PYTEST'
 import importlib.util
 import os
 import shlex
@@ -797,7 +810,8 @@ try:
             "signal.signal(signal.SIGTERM, signal.SIG_IGN); "
             "time.sleep(0.6); Path('resistant-write').write_text('late')"
         )
-        command = f"{shlex.quote(sys.executable)} -c {shlex.quote(child)} & sleep 5"
+        Path(cwd, "child.py").write_text(child)
+        command = f"{shlex.quote(sys.executable)} -I -B child.py & sleep 5"
         started = time.monotonic()
         result = mod.tool_exec(Path(cwd), "run_command", {"command": command})
         elapsed = time.monotonic() - started
@@ -815,14 +829,14 @@ finally:
     else:
         os.environ["OPENAI_COMPAT_COMMAND_KILL_GRACE"] = old_grace
 PYTEST
-then
-    test_pass
-else
-    test_fail "TERM-resistant descendant survived timeout escalation"
-fi
+    then
+        test_pass
+    else
+        test_fail "TERM-resistant descendant survived timeout escalation"
+    fi
 
-test_case "process supervisor bounds output while preserving the tail"
-if HELPER="$HELPER" python3 - <<'PYTEST'
+    test_case "process supervisor bounds output while preserving the tail"
+    if HELPER="$HELPER" python3 -I -B - <<'PYTEST'
 import importlib.util
 import os
 import shlex
@@ -835,20 +849,21 @@ mod = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mod)
 with tempfile.TemporaryDirectory() as cwd:
     script = "import sys; sys.stdout.write('x' * 100000 + 'TAIL'); sys.stdout.flush()"
-    command = f"{shlex.quote(sys.executable)} -c {shlex.quote(script)}"
+    Path(cwd, "output.py").write_text(script)
+    command = f"{shlex.quote(sys.executable)} -I -B output.py"
     returncode, output = mod.run_bounded_process(command, Path(cwd), 2, shell=True, output_limit=1024)
 assert returncode == 0, returncode
 assert len(output.encode("utf-8")) <= 1024, len(output)
 assert output.endswith("TAIL"), output[-20:]
 PYTEST
-then
-    test_pass
-else
-    test_fail "process output was not bounded during execution"
-fi
+    then
+        test_pass
+    else
+        test_fail "process output was not bounded during execution"
+    fi
 
-test_case "normal shell exit does not orphan a detached-output descendant"
-if HELPER="$HELPER" python3 - <<'PYTEST'
+    test_case "normal shell exit does not orphan a detached-output descendant"
+    if HELPER="$HELPER" python3 -I -B - <<'PYTEST'
 import importlib.util
 import os
 import shlex
@@ -864,25 +879,26 @@ mod = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mod)
 with tempfile.TemporaryDirectory() as cwd:
     child = "import time; from pathlib import Path; time.sleep(0.5); Path('orphan-write').write_text('late')"
-    launcher = (
+    Path(cwd, "child.py").write_text(child)
+    Path(cwd, "launcher.py").write_text(
         "import subprocess,sys; "
-        f"subprocess.Popen([sys.executable, '-c', {child!r}], "
+        "subprocess.Popen([sys.executable, '-I', '-B', 'child.py'], "
         "stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)"
     )
-    command = f"{shlex.quote(sys.executable)} -c {shlex.quote(launcher)}"
+    command = f"{shlex.quote(sys.executable)} -I -B launcher.py"
     returncode, _ = mod.run_bounded_process(command, Path(cwd), 2, shell=True, output_limit=1024)
     assert returncode == 0, returncode
     time.sleep(0.7)
     assert not Path(cwd, "orphan-write").exists()
 PYTEST
-then
-    test_pass
-else
-    test_fail "successful shell exit left a descendant running"
-fi
+    then
+        test_pass
+    else
+        test_fail "successful shell exit left a descendant running"
+    fi
 
-test_case "escaped pipe holder cannot own the supervisor drain deadline"
-if SUPERVISOR="$PROJECT_ROOT/shared/process_supervisor.py" python3 - <<'PYTEST'
+    test_case "escaped pipe holder cannot own the supervisor drain deadline"
+    if SUPERVISOR="$PROJECT_ROOT/shared/process_supervisor.py" python3 -I -B - <<'PYTEST'
 import importlib.util
 import os
 import sys
@@ -897,24 +913,28 @@ mod = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mod)
 with tempfile.TemporaryDirectory() as cwd:
     child = "import os,time; os.setsid(); time.sleep(1.5)"
-    launcher = "import subprocess,sys; subprocess.Popen([sys.executable,'-c',%r]); print('root-done')" % child
+    Path(cwd, "child.py").write_text(child)
+    Path(cwd, "launcher.py").write_text(
+        "import subprocess,sys; subprocess.Popen([sys.executable, '-I', '-B', 'child.py']); "
+        "print('root-done')"
+    )
     started = time.monotonic()
     rc, output = mod.run_bounded_process(
-        [sys.executable, "-c", launcher], Path(cwd), 3,
+        [sys.executable, "-I", "-B", "launcher.py"], Path(cwd), 3,
         shell=False, output_limit=1024, kill_grace=0.1,
     )
     elapsed = time.monotonic() - started
     assert rc == 0 and "root-done" in output, (rc, output)
     assert elapsed < 0.8, elapsed
 PYTEST
-then
-    test_pass
-else
-    test_fail "escaped descendant kept the output pipe past the bounded drain window"
-fi
+    then
+        test_pass
+    else
+        test_fail "escaped descendant kept the output pipe past the bounded drain window"
+    fi
 
-test_case "caller interruption cancels an output-producing descendant"
-if HELPER="$HELPER" python3 - <<'PYTEST'
+    test_case "caller interruption cancels an output-producing descendant"
+    if HELPER="$HELPER" python3 -I -B - <<'PYTEST'
 import importlib.util
 import os
 import shlex
@@ -954,7 +974,8 @@ while not Path("release").exists() and time.monotonic() < deadline:
     time.sleep(0.01)
 Path("late-interrupt").write_text("late")
 """
-        command = f"{shlex.quote(sys.executable)} -c {shlex.quote(child)}"
+        Path(cwd, "child.py").write_text(child)
+        command = f"{shlex.quote(sys.executable)} -I -B child.py"
         try:
             mod.run_bounded_process(command, Path(cwd), 10, shell=True, output_limit=1024)
         except KeyboardInterrupt:
@@ -983,10 +1004,344 @@ Path("late-interrupt").write_text("late")
     time.sleep(0.5)
     assert not Path(cwd, "late-interrupt").exists()
 PYTEST
-then
-    test_pass
-else
-    test_fail "caller interruption left a descendant running"
-fi
+    then
+        test_pass
+    else
+        test_fail "caller interruption left a descendant running"
+    fi
 
-test_summary
+    test_summary
+}
+
+group_openai_reasoning_fallback() {
+    source "$SCRIPT_DIR/../helpers/test-framework.sh"
+    test_suite "Reasoning policy falls back once in best-effort mode and fails in strict mode"
+    test_case "Reasoning policy falls back once in best-effort mode and fails in strict mode"
+    if python3 -I -B - "$SCRIPT_DIR/../.." <<'PY_REASONING'
+import importlib.util
+import io
+import json
+import sys
+import urllib.error
+from pathlib import Path
+from unittest.mock import patch
+
+path = Path(sys.argv[1]) / "scripts/helpers/openai-compatible-agent.py"
+spec = importlib.util.spec_from_file_location("agent", path)
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+class Resp:
+    def __enter__(self): return self
+    def __exit__(self, *args): return False
+    def read(self): return b'{"choices":[{"message":{"content":"ok"}}]}'
+
+seen = []
+def fallback_urlopen(req, timeout=None):
+    payload = json.loads(req.data.decode())
+    seen.append(payload)
+    if "reasoning_effort" in payload:
+        raise urllib.error.HTTPError(
+            req.full_url, 400, "bad request", {},
+            io.BytesIO(b'{"error":"unknown field reasoning_effort"}')
+        )
+    return Resp()
+
+with patch.object(mod, "open_credentialed_request", side_effect=fallback_urlopen):
+    result = mod.api_call(
+        "https://example.test", "k", "m", {}, [{"role":"user","content":"x"}],
+        max_retries=1, reasoning_effort="medium", reasoning_policy="best_effort"
+    )
+assert result["choices"][0]["message"]["content"] == "ok"
+assert len(seen) == 2, seen
+assert seen[0]["reasoning_effort"] == "medium"
+assert "reasoning_effort" not in seen[1]
+
+strict_seen = []
+def strict_urlopen(req, timeout=None):
+    strict_seen.append(json.loads(req.data.decode()))
+    raise urllib.error.HTTPError(
+        req.full_url, 400, "bad request", {},
+        io.BytesIO(b'{"error":"unknown field reasoning_effort"}')
+    )
+
+with patch.object(mod, "open_credentialed_request", side_effect=strict_urlopen):
+    try:
+        mod.api_call(
+            "https://example.test", "k", "m", {}, [{"role":"user","content":"x"}],
+            max_retries=1, reasoning_effort="medium", reasoning_policy="strict"
+        )
+    except RuntimeError as exc:
+        assert "HTTP 400" in str(exc)
+    else:
+        raise AssertionError("strict policy should not fall back")
+assert len(strict_seen) == 1, strict_seen
+print("PASS test-openai-reasoning-fallback")
+PY_REASONING
+    then
+        test_pass
+    else
+        test_fail "Reasoning policy falls back once in best-effort mode and fails in strict mode"
+    fi
+    test_summary
+}
+
+group_openai_reasoning_payload() {
+    source "$SCRIPT_DIR/../helpers/test-framework.sh"
+    test_suite "Reasoning payloads and credentialed transport enforce adapter policy"
+    test_case "Reasoning payloads and credentialed transport enforce adapter policy"
+    if python3 -I -B - "$SCRIPT_DIR/../.." <<'PY_REASONING'
+import importlib.util
+import io
+import json
+import sys
+import urllib.error
+from pathlib import Path
+from unittest.mock import patch
+
+path = Path(sys.argv[1]) / "scripts/helpers/openai-compatible-agent.py"
+spec = importlib.util.spec_from_file_location("agent", path)
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+
+# Credentialed redirects must stay on the original origin. In particular, an
+# HTTPS endpoint cannot redirect a bearer token to cleartext HTTP.
+redirect_handler = mod.SameOriginRedirectHandler()
+redirect_request = urllib.request.Request(
+    "https://example.test/v1/chat/completions",
+    data=b"{}",
+    headers={"Authorization": "Bearer secret"},
+    method="POST",
+)
+for unsafe_target in (
+    "http://example.test/v1/chat/completions",
+    "https://other.example/v1/chat/completions",
+):
+    try:
+        redirect_handler.redirect_request(
+            redirect_request,
+            None,
+            302,
+            "redirect",
+            {"Location": unsafe_target},
+            unsafe_target,
+        )
+    except urllib.error.HTTPError as exc:
+        assert "cross-origin" in str(exc), exc
+    else:
+        raise AssertionError(f"credentialed redirect escaped its origin: {unsafe_target}")
+
+same_origin = redirect_handler.redirect_request(
+    redirect_request,
+    None,
+    302,
+    "redirect",
+    {"Location": "https://example.test/v2/chat/completions"},
+    "https://example.test/v2/chat/completions",
+)
+assert same_origin.full_url == "https://example.test/v2/chat/completions", same_origin.full_url
+
+
+class Resp:
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+    def read(self):
+        return b'{"choices":[{"message":{"content":"ok"}}]}'
+
+
+seen = []
+
+
+def fake(req, timeout=None):
+    del timeout
+    seen.append(json.loads(req.data.decode()))
+    return Resp()
+
+
+with patch.object(mod, "open_credentialed_request", side_effect=fake):
+    mod.api_call(
+        "https://example.test",
+        "k",
+        "m",
+        {},
+        [{"role": "user", "content": "x"}],
+        reasoning_effort="medium",
+    )
+    mod.api_call(
+        "https://example.test",
+        "k",
+        "m",
+        {},
+        [{"role": "user", "content": "x"}],
+    )
+
+assert seen[0]["reasoning_effort"] == "medium", seen
+assert "reasoning_effort" not in seen[1], seen
+assert mod.normalize_reasoning_effort("xhigh") == "high"
+assert mod.normalize_reasoning_effort("max") == "high"
+assert mod.normalize_reasoning_effort("medium") == "medium"
+
+with patch.object(mod, "open_credentialed_request") as mocked:
+    try:
+        mod.api_call(
+            "http://example.test",
+            "k",
+            "m",
+            {},
+            [{"role": "user", "content": "x"}],
+        )
+    except ValueError as exc:
+        assert "must use HTTPS" in str(exc), exc
+    else:
+        raise AssertionError("credentialed remote HTTP adapter request was accepted")
+    mocked.assert_not_called()
+
+loopback_seen = []
+
+
+def fake_loopback(req, timeout=None):
+    del timeout
+    loopback_seen.append(req.full_url)
+    return Resp()
+
+
+with patch.object(mod, "open_credentialed_request", side_effect=fake_loopback):
+    mod.api_call(
+        "http://127.0.0.1:8000/v1",
+        "k",
+        "m",
+        {},
+        [{"role": "user", "content": "x"}],
+    )
+
+assert loopback_seen == ["http://127.0.0.1:8000/v1/chat/completions"], loopback_seen
+
+# Astra's full tool path requires the Responses API. The generic adapter still
+# uses Chat Completions, so it may run no-tool review prompts but must fail
+# before transport when tools are requested.
+with patch.object(mod, "open_credentialed_request") as mocked:
+    try:
+        mod.api_call(
+            "https://example.test",
+            "k",
+            "gpt-6-astra",
+            {},
+            [{"role": "user", "content": "x"}],
+            tool_policy="auto",
+        )
+    except ValueError as exc:
+        assert "Responses API" in str(exc), exc
+    else:
+        raise AssertionError("Astra tools were sent through Chat Completions")
+    mocked.assert_not_called()
+
+astra_seen = []
+
+
+def fake_astra(req, timeout=None):
+    del timeout
+    astra_seen.append(json.loads(req.data.decode()))
+    return Resp()
+
+
+with patch.object(mod, "open_credentialed_request", side_effect=fake_astra):
+    mod.api_call(
+        "https://example.test",
+        "k",
+        "gpt-6-astra",
+        {},
+        [{"role": "user", "content": "x"}],
+        tool_policy="none",
+        reasoning_effort="high",
+    )
+
+assert "tools" not in astra_seen[0], astra_seen
+assert "temperature" not in astra_seen[0], astra_seen
+assert astra_seen[0]["reasoning_effort"] == "high", astra_seen
+
+# A field-named value error must not be mistaken for rejection of the field and
+# retried without it.
+for generic_body in (
+    b'{"error":"invalid reasoning_effort value"}',
+    b'{"error":"unsupported value for reasoning_effort"}',
+    b'{"error":"unsupported field: reasoning_effort_mode"}',
+):
+    error = urllib.error.HTTPError(
+        "https://example.test/chat/completions",
+        400,
+        "bad request",
+        {},
+        io.BytesIO(generic_body),
+    )
+    with patch.object(mod, "open_credentialed_request", side_effect=error) as mocked:
+        try:
+            mod.api_call(
+                "https://example.test",
+                "k",
+                "m",
+                {},
+                [{"role": "user", "content": "x"}],
+                reasoning_effort="medium",
+                reasoning_policy="best_effort",
+            )
+        except RuntimeError:
+            pass
+        else:
+            raise AssertionError("generic reasoning error unexpectedly triggered fallback")
+    assert mocked.call_count == 1, (generic_body, mocked.call_count)
+
+# A 400 response that explicitly rejects the reasoning_effort field retries
+# once without that field when best-effort reasoning is enabled.
+field_error = urllib.error.HTTPError(
+    "https://example.test/chat/completions",
+    400,
+    "bad request",
+    {},
+    io.BytesIO(b'{"error":"unsupported field: reasoning_effort"}'),
+)
+fallback_seen = []
+
+
+def fake_reasoning_fallback(req, timeout=None):
+    del timeout
+    fallback_seen.append(json.loads(req.data.decode()))
+    if len(fallback_seen) == 1:
+        raise field_error
+    return Resp()
+
+
+with patch.object(mod, "open_credentialed_request", side_effect=fake_reasoning_fallback) as mocked:
+    result = mod.api_call(
+        "https://example.test",
+        "k",
+        "m",
+        {},
+        [{"role": "user", "content": "x"}],
+        reasoning_effort="medium",
+        reasoning_policy="best_effort",
+    )
+
+assert result["choices"][0]["message"]["content"] == "ok", result
+assert mocked.call_count == 2, mocked.call_count
+assert fallback_seen[0]["reasoning_effort"] == "medium", fallback_seen
+assert "reasoning_effort" not in fallback_seen[1], fallback_seen
+
+print("PASS test-openai-reasoning-payload")
+PY_REASONING
+    then
+        test_pass
+    else
+        test_fail "Reasoning payloads and credentialed transport enforce adapter policy"
+    fi
+    test_summary
+}
+
+run_provider_suite "$@" -- \
+    group_openai_compatible_agent \
+    group_openai_reasoning_fallback \
+    group_openai_reasoning_payload
