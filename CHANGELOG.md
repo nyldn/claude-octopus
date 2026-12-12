@@ -2,6 +2,59 @@
 
 ## [Unreleased]
 
+## [11.33.6] - 2026-12-11
+
+### Fixed
+
+- `/octo:prd` runs research with compatible Codex and Antigravity CLIs again.
+  ([#1626](https://github.com/nyldn/claude-octopus/pull/1626),
+  [#1624](https://github.com/nyldn/claude-octopus/issues/1624))
+- Factory requires one verdict per evaluated scenario in a multi-scenario holdout.
+  ([#1609](https://github.com/nyldn/claude-octopus/pull/1609))
+- Factory checks satisfaction scorecard completeness and component score ranges.
+  ([#1588](https://github.com/nyldn/claude-octopus/pull/1588))
+- The saved composite, verdict, and holdout score must also match the run values.
+  ([#1588](https://github.com/nyldn/claude-octopus/pull/1588))
+- Factory stops if the holdout differs from the original split at the pre-evaluation check.
+  ([#1618](https://github.com/nyldn/claude-octopus/pull/1618))
+
+These fixes address part of [#1304](https://github.com/nyldn/claude-octopus/issues/1304).
+
+### Changed
+
+- Run OpenCode v2 compatibility tests with bounded parallelism and fewer
+  environment setups.
+  ([#1619](https://github.com/nyldn/claude-octopus/pull/1619))
+- Run Council supersede, deadline, and wait tests faster with controlled
+  timing fixtures.
+  ([#1627](https://github.com/nyldn/claude-octopus/pull/1627))
+- Run Council quote-grounding tests in parallel with Bash 3.2 compatibility.
+  ([#1623](https://github.com/nyldn/claude-octopus/pull/1623))
+- Run Council command tests in parallel with shared fixtures and managed
+  process cleanup.
+  ([#1628](https://github.com/nyldn/claude-octopus/pull/1628))
+- Speed up advisor launch and event tests with controlled clocks and parallel
+  fixtures.
+  ([#1629](https://github.com/nyldn/claude-octopus/pull/1629))
+- Run Doctor early-dispatch tests in parallel with isolated fixtures.
+  ([#1630](https://github.com/nyldn/claude-octopus/pull/1630))
+- Parallelize provider availability parity tests and batch CheaperInference
+  configuration checks.
+  ([#1633](https://github.com/nyldn/claude-octopus/pull/1633))
+- Run feature workflow tests in parallel with isolated fixtures and managed
+  process cleanup.
+  ([#1632](https://github.com/nyldn/claude-octopus/pull/1632))
+- Consolidate agent UX and utility test suites.
+  ([#1635](https://github.com/nyldn/claude-octopus/pull/1635))
+- Run Vibe keyring tests in parallel with managed process cleanup.
+  ([#1634](https://github.com/nyldn/claude-octopus/pull/1634))
+- Add timing reports and a test inventory to the local test runner.
+  ([#1620](https://github.com/nyldn/claude-octopus/pull/1620))
+- Consolidate legacy-root and historical tests into four unit suites.
+  ([#1636](https://github.com/nyldn/claude-octopus/pull/1636))
+- Consolidate Council, Factory, and hook tests into 21 suites.
+  ([#1637](https://github.com/nyldn/claude-octopus/pull/1637))
+
 ## [11.33.5] - 2026-12-11
 
 ### Fixed

@@ -19,7 +19,7 @@ OCTOPUS_HOOK_PROFILE	covered-by	test-install-readiness.sh
 OCTOPUS_AGENT_	placeholder	doc template fragment, not a real variable
 OCTOPUS_AGENT_LIFECYCLE_HOOK	covered-by	test-agent-lifecycle-events.sh
 OCTOPUS_AGENT_LIFECYCLE_HOOK_LOG	covered-by	test-agent-lifecycle-events.sh
-OCTOPUS_AGENT_TIMEOUT	covered-by	test-grasp-timeout-resilience.sh
+OCTOPUS_AGENT_TIMEOUT	covered-by	test-heartbeat-timeout.sh
 OCTOPUS_AGY_MODEL	covered-by	test-agy-provider.sh
 OCTOPUS_ALLOW_FULL_KIMI_ENV	covered-by	test-kimi-provider.sh
 OCTOPUS_ANTHROPIC_API_CONTEXT_BUDGET	covered-by	test-anthropic-api-provider.sh
@@ -27,22 +27,22 @@ OCTOPUS_ANTHROPIC_API_MAX_TOKENS	covered-by	test-anthropic-api-provider.sh
 OCTOPUS_ANTHROPIC_API_MODEL	covered-by	test-anthropic-api-provider.sh
 OCTOPUS_ANTHROPIC_API_REASONING	covered-by	test-anthropic-api-provider.sh
 OCTOPUS_ANTHROPIC_API_THINKING	covered-by	test-anthropic-api-provider.sh
-OCTOPUS_ANTHROPIC_API_TIMEOUT	covered-by	test-anthropic-api-provider.py
+OCTOPUS_ANTHROPIC_API_TIMEOUT	covered-by	test-anthropic-api-provider.sh
 OCTOPUS_API_ROUTE_MODEL	covered-by	test-api-route-provider.sh
 OCTOPUS_AUTO_TITLE	skip	sets the Claude Code session title; observable only in the host UI
 OCTOPUS_AUTO_ROUTER_MODE	covered-by	test-explicit-activation.sh
 OCTOPUS_CHEAPERINFERENCE_MODEL	covered-by	test-cheaperinference-config-parity.sh
 OCTOPUS_SPAWN_ROLE	covered-by	test-consultative-advisor-launch.sh
-OCTOPUS_UBERLLM_MODEL	covered-by	test-uberllm-config-parity.sh
+OCTOPUS_UBERLLM_MODEL	covered-by	test-api-route-provider.sh
 OCTOPUS_CLAUDE_ADVISOR	covered-by	test-claude-native-integrations.sh
 OCTOPUS_CLAUDE_BIN	covered-by	test-agent-command-validation.sh
 OCTOPUS_CLAUDE_CONTEXT_BUDGET	covered-by	test-probe-compact-synthesis.sh
 OCTOPUS_CLAUDE_MODEL	covered-by	test-fable5-mode.sh
-OCTOPUS_CLAUDE_SDK_MODEL	covered-by	test-claude-sdk-provider.sh
+OCTOPUS_CLAUDE_SDK_MODEL	covered-by	test-anthropic-api-provider.sh
 OCTOPUS_CLAUDE_SMOKE_TIMEOUT	covered-by	test-agent-summary.sh
 OCTOPUS_CODEX_ACTIVE_SESSION	covered-by	test-plugin-update-health.sh
 OCTOPUS_CODEX_MODEL	covered-by	test-provider-routing-regressions.sh
-OCTOPUS_CODEX_REASONING	covered-by	test-execution-profile-dispatch.sh
+OCTOPUS_CODEX_REASONING	covered-by	test-dispatch-plan.sh
 OCTOPUS_CODEX_SANDBOX	covered-by	test-codex-sandbox-mode.sh
 OCTOPUS_CODEX_CACHED_INPUT_RATIO	covered-by	test-council-seat-telemetry.sh
 OCTOPUS_GROK_APPROVE	covered-by	test-grok-provider.sh
@@ -71,24 +71,24 @@ OCTOPUS_COUNCIL_TIMEOUT_	placeholder	doc template fragment for OCTOPUS_COUNCIL_T
 OCTOPUS_CREDENTIAL_ENV_NAMES	covered-by	test-mcp-server.sh
 OCTOPUS_EFFORT_OVERRIDE	covered-by	test-execution-mechanism.sh
 OCTOPUS_FABLE5_FALLBACK_MODEL	covered-by	test-fable5-mode.sh
-OCTOPUS_FABLE5_MAX_EFFORT	covered-by	test-fable5-escalation.sh
+OCTOPUS_FABLE5_MAX_EFFORT	covered-by	test-fable5-mode.sh
 OCTOPUS_FABLE5_MAX_INPUT_BYTES	covered-by	test-routing-evals-v10.sh
 OCTOPUS_FABLE5_MODE	covered-by	test-fable5-mode.sh
 OCTOPUS_FABLE5_NO_RETRY	covered-by	test-fable5-mode.sh
-OCTOPUS_FABLE5_ROUTING	covered-by	test-fable5-escalation.sh
+OCTOPUS_FABLE5_ROUTING	covered-by	test-fable5-mode.sh
 OCTOPUS_HOST	covered-by	codex_safety_contract_test.py
 OCTOPUS_IDE_	placeholder	doc template fragment, not a real variable
 OCTOPUS_JOB_ID	skip	opaque correlation id passed through to logs; no behavioural delta
 OCTOPUS_KIMI_MODEL	covered-by	test-kimi-provider.sh
-OCTOPUS_LEGACY_ROLES	covered-by	test-agy-research-defaults.sh
-OCTOPUS_LITELLM_MODEL	covered-by	test-litellm-provider.sh
+OCTOPUS_LEGACY_ROLES	covered-by	test-agy-workflow-routing.sh
+OCTOPUS_LITELLM_MODEL	covered-by	test-api-route-provider.sh
 OCTOPUS_MAX_COST_USD	skip	aborts a run mid-dispatch; needs a live provider to reach the check
 OCTOPUS_OLLAMA_ALLOW_PULL	covered-by	test-codex-pull-guard.sh
 OCTOPUS_OLLAMA_MAX_PULL_GB	covered-by	test-codex-pull-guard.sh
-OCTOPUS_OPUS5_AUTO_XHIGH	covered-by	test-opus-48-routing.sh
+OCTOPUS_OPUS5_AUTO_XHIGH	covered-by	test-sonnet-55-routing.sh
 OCTOPUS_OPUS_MODE	covered-by	test-execution-mechanism.sh
-OCTOPUS_OPUS_MODEL	covered-by	test-fable5-escalation.sh
-OCTOPUS_REASONING_LEVEL	covered-by	test-claude-opus-command-contract.sh
+OCTOPUS_OPUS_MODEL	covered-by	test-fable5-mode.sh
+OCTOPUS_REASONING_LEVEL	covered-by	test-sonnet-55-routing.sh
 OCTOPUS_OVERSIZE_STRATEGY	covered-by	test-dispatch-oversize.sh
 OCTOPUS_PREFLIGHT_CONTEXT_BUDGET_ADDITIVE	covered-by	test-context-budget.sh
 OCTOPUS_PREFLIGHT_CONTEXT_BUDGET_RATIO	covered-by	test-context-budget.sh
@@ -117,31 +117,31 @@ OCTOPUS_REVIEW_SECURITY_AGENT	covered-by	test-contextual-review-seat-overrides.s
 OCTOPUS_REVIEW_SINGLE_PROVIDER	covered-by	test-contextual-review-seat-overrides.sh
 OCTOPUS_REVIEW_SYNTHESIZER_AGENT	covered-by	test-contextual-review-seat-overrides.sh
 OCTOPUS_REVIEW_VERIFIER_AGENT	covered-by	test-contextual-review-seat-overrides.sh
-OCTOPUS_REVIEWER_FLIP	covered-by	test-fable5-escalation.sh
+OCTOPUS_REVIEWER_FLIP	covered-by	test-fable5-mode.sh
 OCTOPUS_ROUTING_POLICY	covered-by	test-routing-evals-v10.sh
 OCTOPUS_RUN_ID	covered-by	test-agent-summary.sh
 OCTOPUS_SENTINEL_ENABLED	covered-by	test-sentinel.sh
 OCTOPUS_SYNC_FAILURE_OUTPUT_TAIL_BYTES	covered-by	test-agent-sync-signal-retry.sh
-OCTOPUS_TANGLE_ALLOW_DB_APPLY	covered-by	test-tangle-subtask-context.sh
-OCTOPUS_TANGLE_ADEQUACY_CONTEXT_BUDGET_RATIO	covered-by	test-tangle-adequacy-json-v1.sh
-OCTOPUS_TANGLE_RECONSIDERATION_CONTEXT_BUDGET_RATIO	covered-by	test-tangle-reconsideration-json-v1.sh
+OCTOPUS_TANGLE_ALLOW_DB_APPLY	covered-by	test-tangle-decomposition-adequacy.sh
+OCTOPUS_TANGLE_ADEQUACY_CONTEXT_BUDGET_RATIO	covered-by	test-tangle-decomposition-adequacy.sh
+OCTOPUS_TANGLE_RECONSIDERATION_CONTEXT_BUDGET_RATIO	covered-by	test-tangle-decomposition-adequacy.sh
 OCTOPUS_TANGLE_ALLOW_UNVERIFIED_MIGRATIONS	covered-by	test-tangle-worktree-evidence.sh
 OCTOPUS_TANGLE_CODING_AGENT	covered-by	test-routing-evals-v10.sh
 OCTOPUS_TANGLE_DEADLINE	covered-by	test-tangle-retry-supervision.sh
 OCTOPUS_TANGLE_MISSING_MARKER_GRACE	covered-by	test-tangle-retry-supervision.sh
-OCTOPUS_TANGLE_CONTEXTUAL_READ_ROOTS	covered-by	test-tangle-contextual-read-scope.sh
-OCTOPUS_TANGLE_READ_SCOPE_MODE	covered-by	test-tangle-contextual-read-scope.sh
+OCTOPUS_TANGLE_CONTEXTUAL_READ_ROOTS	covered-by	test-tangle-clean-baseline.sh
+OCTOPUS_TANGLE_READ_SCOPE_MODE	covered-by	test-tangle-clean-baseline.sh
 OCTOPUS_TANGLE_RUN_WORKTREE	covered-by	test-tangle-run-worktree.sh
 OCTOPUS_TRACE_MODELS	skip	emits trace lines to stderr; covered indirectly by model-resolver suites
-OCTOPUS_WORKFLOW_STATE_DIR	covered-by	test-probe-cancellation-cleanup.sh
+OCTOPUS_WORKFLOW_STATE_DIR	covered-by	test-process-control.sh
 OCTOPUS_WORKSPACE	covered-by	test-post-tool-dispatch.sh
 OCTOPUS_X_MODEL	placeholder	doc template fragment, not a real variable
 OCTOPUS_CURSOR_AGENT_MODE	covered-by	test-cursor-agent-provider.sh
 OCTOPUS_CURSOR_AGENT_STATUS_TIMEOUT	covered-by	test-cursor-agent-provider.sh
 OCTOPUS_CURSOR_AGENT_AUTH_CACHE_FILE	covered-by	test-cursor-agent-provider.sh
-OCTOPUS_TANGLE_STALL_POLL_SECS	covered-by	test-tangle-adaptive-timeout-policy.sh
-OCTOPUS_TANGLE_STALL_WINDOW	covered-by	test-tangle-adaptive-timeout-policy.sh
-OCTOPUS_TANGLE_TIMEOUT	covered-by	test-tangle-adaptive-timeout-policy.sh
+OCTOPUS_TANGLE_STALL_POLL_SECS	covered-by	test-tangle-retry-supervision.sh
+OCTOPUS_TANGLE_STALL_WINDOW	covered-by	test-tangle-retry-supervision.sh
+OCTOPUS_TANGLE_TIMEOUT	covered-by	test-tangle-retry-supervision.sh
 OCTOPUS_FEATURE	covered-by	test-feature-workflow.py
 OCTOPUS_FEATURE_LAYOUT	covered-by	test-feature-workflow.py
 OCTOPUS_PROJECT_POLICY	covered-by	test-feature-workflow.py

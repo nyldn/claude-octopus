@@ -213,7 +213,9 @@ EOF
     # Temporary file for response headers (needed for Retry-After parsing)
     local header_file
     header_file=$(mktemp "${TMPDIR:-/tmp}/octo-orca-headers.XXXXXX") || return 1
-    trap 'rm -f "$header_file"' EXIT
+    # Save the quoted path now. Bash 3.2 can unwind function locals before EXIT.
+    # shellcheck disable=SC2064
+    trap "$(printf 'rm -f -- %q' "$header_file")" EXIT
     trap 'exit 130' INT
     trap 'exit 143' TERM
 
