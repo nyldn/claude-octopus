@@ -78,6 +78,14 @@ run_scenario() {
     export OCTOPUS_RESEARCH_RESUME=false
     research_run_begin "$task_group" "$question" "quick" >/dev/null 2>&1
     research_collect_sources "$task_group" >/dev/null 2>&1
+    if [[ "$name" == stale-findings ]]; then
+        printf '%s\n' "$ELIDED_LINE" > "$RESEARCH_RUN_DIR/earlier-draft.md"
+        if research_verify_synthesis "$RESEARCH_RUN_DIR/earlier-draft.md"; then
+            return 1
+        fi
+        rm -f -- "$RESEARCH_RUN_DIR/claims.jsonl"
+        mkdir "$RESEARCH_RUN_DIR/claims.jsonl"
+    fi
     scenario_status=0
     synthesize_probe_results "$task_group" "$question" 1 >/dev/null 2>&1 || scenario_status=$?
     agent_calls=$(wc -l < "$CALLS" | tr -d ' ')
@@ -179,6 +187,16 @@ if [[ "$scenario_status" -eq 0 && "$agent_calls" -eq 1 && -f "$synthesis_file" ]
     test_pass
 else
     test_fail "expected no repair for a passing synthesis (status=$scenario_status calls=$agent_calls)"
+fi
+
+run_scenario "stale-findings" "$GOOD_LINE" 'The repair used an earlier draft.'
+test_case "a verification write failure cannot request a repair from earlier findings"
+if [[ "$scenario_status" -ne 0 && "$agent_calls" -eq 1 && ! -e "$synthesis_file" ]] &&
+    grep -qxF "$GOOD_LINE" "$OCTOPUS_RESEARCH_ROOT/run-stale-findings/synthesis-draft.md" &&
+    grep -qF 'missing_citation' "$OCTOPUS_RESEARCH_ROOT/run-stale-findings/verification.json"; then
+    test_pass
+else
+    test_fail "expected one synthesis call and the current draft (status=$scenario_status calls=$agent_calls)"
 fi
 
 TICKET_QUESTION='Do PLAT-1928 and PLAT-1931 share the loader?'

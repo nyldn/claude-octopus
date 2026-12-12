@@ -507,6 +507,121 @@ else
     test_fail "verification published outside the unique run path: $verify_output"
 fi
 
+for research_command in research-resume research-verify; do
+    for publication_case in directory missing-parent manifest-failure success no-python linked-directory; do
+        test_case "$research_command reports the actual publication result ($publication_case)"
+        if (
+            fixture="$tmp_root/publication-$research_command-$publication_case"
+            WORKSPACE_DIR="$fixture/workspace"
+            RESULTS_DIR="$fixture/results"
+            mkdir -p "$RESULTS_DIR" || exit 1
+            OCTOPUS_RESEARCH_RUN_ID=publication
+            OCTOPUS_RESEARCH_RESUME=false
+            OCTOPUS_RESEARCH_FETCH_MAX=0
+            research_run_begin 1700000006 'Verify a publication fixture' quick || exit 1
+            draft="$fixture/input.md"
+            manifest="$RESEARCH_RUN_DIR/manifest.json"
+            final="$RESULTS_DIR/probe-synthesis-publication.md"
+            printf '%s\n' '# Verified synthesis' 'No external claims.' > "$draft" || exit 1
+            args=(publication "$draft")
+            if [[ "$research_command" == research-resume ]]; then
+                cp "$draft" "$RESEARCH_RUN_DIR/synthesis-draft.md" || exit 1
+                args=(publication)
+            fi
+
+            case "$publication_case" in
+                directory) mkdir "$final" || exit 1 ;;
+                missing-parent) rmdir "$RESULTS_DIR" || exit 1 ;;
+                no-python)
+                    printf '%s\n' 'Previous synthesis' > "$final" || exit 1
+                    python3() { return 127; }
+                    ;;
+                linked-directory)
+                    mkdir "$fixture/linked" || exit 1
+                    ln -s "$fixture/linked" "$final" || exit 1
+                    ;;
+                manifest-failure)
+                    mv() {
+                        # Allow the earlier manifest updates and fail only at completion.
+                        if [[ "${*: -1}" == "$manifest" ]] &&
+                           jq -e '.stage == "complete"' "$RESEARCH_RUN_DIR/.manifest.$$" >/dev/null; then
+                            return 73
+                        fi
+                        command mv "$@"
+                    }
+                    ;;
+            esac
+
+            status=0
+            output=$(research_dispatch_command "$research_command" "${args[@]}") || status=$?
+            case "$publication_case" in
+                success|no-python|linked-directory)
+                    [[ "$status" == 0 && "$output" == "$final" && ! -L "$final" ]] &&
+                        cmp -s "$draft" "$final" &&
+                        { [[ "$publication_case" != linked-directory ]] ||
+                          [[ -z "$(ls -A "$fixture/linked")" ]]; } &&
+                        jq -e '.stage == "complete" and .status == "completed"' "$manifest" >/dev/null
+                    ;;
+                *)
+                    [[ "$status" != 0 && -z "$output" ]] &&
+                        jq -e '.stage != "complete" and .status == "running"' "$manifest" >/dev/null &&
+                        { [[ "$publication_case" != directory ]] ||
+                          [[ -d "$final" && -z "$(ls -A "$final")" ]]; }
+                    ;;
+            esac
+        ) > "$tmp_root/publication.log" 2>&1; then
+            test_pass
+        else
+            cat "$tmp_root/publication.log"
+            test_fail "Research reported completion without publishing the exact result and run state"
+        fi
+    done
+done
+
+for research_command in research-resume research-verify; do
+    for evidence_name in claims.jsonl verification.json; do
+        test_case "$research_command requires writable verification evidence ($evidence_name)"
+        if (
+            fixture="$tmp_root/evidence-write-$research_command-$evidence_name"
+            WORKSPACE_DIR="$fixture/workspace"
+            RESULTS_DIR="$fixture/results"
+            mkdir -p "$RESULTS_DIR" || exit 1
+            OCTOPUS_RESEARCH_RUN_ID=evidence-write
+            OCTOPUS_RESEARCH_RESUME=false
+            OCTOPUS_RESEARCH_FETCH_MAX=0
+            research_run_begin 1700000006 'Verify a publication fixture' quick || exit 1
+            draft="$fixture/input.md"
+            saved_draft="$RESEARCH_RUN_DIR/synthesis-draft.md"
+            evidence="$RESEARCH_RUN_DIR/$evidence_name"
+            final="$RESULTS_DIR/probe-synthesis-evidence-write.md"
+            printf '%s\n' '# Verified synthesis' 'No external claims.' > "$draft" || exit 1
+            args=(evidence-write "$draft")
+            if [[ "$research_command" == research-resume ]]; then
+                cp "$draft" "$saved_draft" || exit 1
+                args=(evidence-write)
+            fi
+            mkdir "$evidence" || exit 1
+
+            status=0
+            output=$(research_dispatch_command "$research_command" "${args[@]}") || status=$?
+            [[ "$status" != 0 && -z "$output" && ! -e "$final" ]] || exit 1
+            cmp -s "$draft" "$saved_draft" || exit 1
+            jq -e '.status != "completed"' "$RESEARCH_RUN_DIR/manifest.json" >/dev/null || exit 1
+
+            rmdir "$evidence" || exit 1
+            output=$(research_dispatch_command "$research_command" "${args[@]}") || exit 1
+            [[ "$output" == "$final" && -f "$evidence" ]] && cmp -s "$draft" "$final" &&
+                jq -e '.status == "passed"' "$RESEARCH_RUN_DIR/verification.json" >/dev/null &&
+                jq -e '.status == "completed"' "$RESEARCH_RUN_DIR/manifest.json" >/dev/null
+        ) > "$tmp_root/evidence-write.log" 2>&1; then
+            test_pass
+        else
+            cat "$tmp_root/evidence-write.log"
+            test_fail "Research accepted missing verification evidence or did not recover on retry"
+        fi
+    done
+done
+
 test_case "source extraction drops JSON-escaped whitespace from URLs"
 WORKSPACE_DIR="$tmp_root/escaped-workspace"
 RESULTS_DIR="$tmp_root/escaped-results"
