@@ -11,9 +11,9 @@ group_tag=""
 group_failures=0
 
 _group_signal_tree() {
-    local mode="$1" root="${2:-0}" target_pgid="${3:-0}" tag="${4:-}" pid_file="${5:-}"
+    local mode="$1" root="${2:-0}" target_pgid="${3:-0}" tag="${4:-}"
     local py_bin="${OCTO_C9_PYTHON:-python3}"
-    "$py_bin" -I - "$mode" "$root" "$target_pgid" "$tag" "$pid_file" "$$" <<'PY_TREE'
+    "$py_bin" -I - "$mode" "$root" "$target_pgid" "$tag" "$$" <<'PY_TREE'
 import ctypes
 import os
 import signal
@@ -22,12 +22,13 @@ import subprocess
 import sys
 import time
 
-mode, root_s, pgid_s, tag, pid_file, self_s = sys.argv[1:7]
+mode, root_s, pgid_s, tag, self_s = sys.argv[1:6]
 root = int(root_s) if root_s.isdigit() else 0
 target_pgid = int(pgid_s) if pgid_s.isdigit() else 0
 self_pid = int(self_s)
 my_pgid = os.getpgrp()
 entry = f"OCTO_C9_GROUP_TAG={tag}".encode() if tag else b""
+skip = {0, 1, self_pid, os.getpid()}
 _DARWIN_LIBC = None
 _DARWIN_ARGMAX = None
 
@@ -87,6 +88,17 @@ def has_tag(pid):
         return False, True
 
 
+def linux_proc_info(pid):
+    try:
+        with open(f"/proc/{pid}/stat", "rb") as handle:
+            fields = handle.read().rsplit(b")", 1)[1].split()
+        if fields[0] in (b"Z", b"X"):
+            return None
+        return int(fields[1]), int(fields[2]), fields[19]
+    except (OSError, IndexError, ValueError):
+        return None
+
+
 def scan_procs():
     procs = {}
     if sys.platform.startswith("linux"):
@@ -98,65 +110,76 @@ def scan_procs():
             if not name.isdecimal():
                 continue
             pid = int(name)
-            try:
-                with open(f"/proc/{pid}/stat", "rb") as handle:
-                    fields = handle.read().rsplit(b")", 1)[1].split()
-                if fields[0] == b"Z":
-                    continue
-                procs[pid] = (int(fields[1]), int(fields[2]))
-            except (OSError, IndexError, ValueError):
-                continue
+            info = linux_proc_info(pid)
+            if info is not None:
+                procs[pid] = info
         return procs, bool(procs)
     try:
         out = subprocess.check_output(
-            ["/bin/ps", "-ax", "-o", "pid=", "-o", "ppid=", "-o", "pgid=", "-o", "stat="],
+            ["/bin/ps", "-ax", "-o", "pid=", "-o", "ppid=", "-o", "pgid=", "-o", "stat=", "-o", "lstart="],
             text=True,
             stderr=subprocess.DEVNULL,
         )
     except (OSError, subprocess.SubprocessError):
         return procs, False
     for line in out.splitlines():
-        parts = line.split()
-        if len(parts) < 4 or not (parts[0].isdecimal() and parts[1].isdecimal() and parts[2].isdecimal()):
+        parts = line.split(None, 4)
+        if len(parts) < 5 or not (parts[0].isdecimal() and parts[1].isdecimal() and parts[2].isdecimal()):
             continue
         if parts[3].startswith("Z"):
             continue
-        procs[int(parts[0])] = (int(parts[1]), int(parts[2]))
+        procs[int(parts[0])] = (int(parts[1]), int(parts[2]), parts[4].strip())
     return procs, bool(procs)
 
 
-def load_retained():
-    retained = set()
-    if pid_file and os.path.isfile(pid_file):
-        try:
-            for token in open(pid_file, encoding="utf-8").read().split():
-                if token.isdecimal():
-                    pid = int(token)
-                    if pid > 1 and pid != self_pid and pid != os.getpid():
-                        retained.add(pid)
-        except OSError:
-            pass
-    return retained
+def identity_matches(pid, expected_start):
+    if expected_start is None:
+        return True
+    if sys.platform.startswith("linux"):
+        info = linux_proc_info(pid)
+        return info is not None and info[2] == expected_start
+    try:
+        out = subprocess.check_output(
+            ["/bin/ps", "-p", str(pid), "-o", "stat=", "-o", "lstart="],
+            text=True,
+            stderr=subprocess.DEVNULL,
+        ).strip()
+    except (OSError, subprocess.SubprocessError):
+        return False
+    parts = out.split(None, 1)
+    return len(parts) == 2 and not parts[0].startswith("Z") and parts[1].strip() == expected_start
+
+
+def safe_kill(pid, signum, expected_start=None):
+    if pid in skip:
+        return
+    if expected_start is not None and not identity_matches(pid, expected_start):
+        return
+    try:
+        os.kill(pid, signum)
+    except (ProcessLookupError, PermissionError):
+        pass
 
 
 def scan_owned(retained):
     procs, scan_ok = scan_procs()
     owned = {}
-    if root > 1 and root != self_pid and root in procs:
-        owned[root] = procs[root][1]
-    elif root > 1 and root != self_pid and not procs:
+    if root not in skip and root in procs:
+        _ppid, pgid, start_tok = procs[root]
+        owned[root] = (pgid, start_tok)
+    elif root not in skip and not procs:
         try:
             os.kill(root, 0)
-            owned[root] = os.getpgid(root)
+            owned[root] = (os.getpgid(root), None)
         except OSError:
             pass
-    for pid, (ppid, pgid) in procs.items():
-        if pid == self_pid or pid == os.getpid():
+    for pid, (ppid, pgid, start_tok) in procs.items():
+        if pid in skip:
             continue
         matched = False
         if target_pgid > 1 and target_pgid != my_pgid and pgid == target_pgid:
             matched = True
-        if not matched and pid in retained:
+        if not matched and pid in retained and retained[pid] == start_tok:
             matched = True
         if not matched and root > 1:
             cur = pid
@@ -177,22 +200,30 @@ def scan_owned(retained):
             elif tagged:
                 matched = True
         if matched:
-            owned[pid] = pgid
+            owned[pid] = (pgid, start_tok)
+    children = {}
+    for pid, (ppid, _pgid, _start_tok) in procs.items():
+        children.setdefault(ppid, []).append(pid)
+    stack = list(owned)
+    while stack:
+        parent = stack.pop()
+        for child in children.get(parent, ()):
+            if child not in skip and child not in owned and child in procs:
+                owned[child] = (procs[child][1], procs[child][2])
+                stack.append(child)
+    for pid, (_pgid, start_tok) in owned.items():
+        if start_tok is not None:
+            retained[pid] = start_tok
     return owned, scan_ok
 
 
-retained_pids = load_retained()
+retained_identities = {}
+term_scan_ok = True
 
-if mode == "term":
-    owned, ok = scan_owned(retained_pids)
-    if pid_file and owned:
-        try:
-            with open(pid_file, "w", encoding="utf-8") as handle:
-                for pid in sorted(owned):
-                    handle.write(f"{pid}\n")
-        except OSError:
-            pass
-    # Signal descendants and dedicated process group before signaling the root leader.
+if mode == "stop" and root not in skip:
+    owned, ok = scan_owned(retained_identities)
+    if not ok:
+        term_scan_ok = False
     ordered = [item for item in owned.items() if item[0] != root]
     if root in owned:
         ordered.append((root, owned[root]))
@@ -201,19 +232,24 @@ if mode == "term":
             os.killpg(target_pgid, signal.SIGTERM)
         except (ProcessLookupError, PermissionError):
             pass
-    for pid, pgid in ordered:
-        try:
-            os.kill(pid, signal.SIGTERM)
-        except (ProcessLookupError, PermissionError):
-            pass
-        if pid == pgid and pid != self_pid and pgid != my_pgid:
+    for pid, (pgid, start_tok) in ordered:
+        safe_kill(pid, signal.SIGTERM, start_tok)
+        if pid == pgid and pid not in skip and pgid != my_pgid and identity_matches(pid, start_tok):
             try:
                 os.killpg(pgid, signal.SIGTERM)
             except (ProcessLookupError, PermissionError):
                 pass
-    sys.exit(0 if ok else 2)
+    # Stay within run-ci-step.py's 0.5s TERM-to-KILL grace window.
+    grace_deadline = time.monotonic() + 0.2
+    while time.monotonic() < grace_deadline:
+        rem_now, ok_now = scan_owned(retained_identities)
+        if ok_now and not rem_now:
+            if term_scan_ok:
+                sys.exit(0)
+            break
+        time.sleep(0.02)
 
-stopped = set()
+stopped = {}
 groups = set()
 if target_pgid > 1 and target_pgid != my_pgid:
     groups.add(target_pgid)
@@ -224,16 +260,13 @@ if target_pgid > 1 and target_pgid != my_pgid:
 
 for _ in range(30):
     found_new = False
-    owned, _ = scan_owned(retained_pids)
-    for pid, pgid in owned.items():
-        if pid not in stopped:
+    owned, _ = scan_owned(retained_identities)
+    for pid, (pgid, start_tok) in owned.items():
+        if stopped.get(pid) != start_tok:
             found_new = True
-            stopped.add(pid)
-            try:
-                os.kill(pid, signal.SIGSTOP)
-            except (ProcessLookupError, PermissionError):
-                pass
-            if pid == pgid and pid != self_pid and pgid != my_pgid:
+            stopped[pid] = start_tok
+            safe_kill(pid, signal.SIGSTOP, start_tok)
+            if pid == pgid and pid not in skip and pgid != my_pgid and identity_matches(pid, start_tok):
                 groups.add(pgid)
                 try:
                     os.killpg(pgid, signal.SIGSTOP)
@@ -248,18 +281,15 @@ for pgid in groups:
         os.killpg(pgid, signal.SIGKILL)
     except (ProcessLookupError, PermissionError):
         pass
-for pid in stopped:
-    try:
-        os.kill(pid, signal.SIGKILL)
-    except (ProcessLookupError, PermissionError):
-        pass
+for pid, start_tok in stopped.items():
+    safe_kill(pid, signal.SIGKILL, start_tok)
 
 deadline = time.monotonic() + 2.0
 verified_clean = False
 rem = {}
 failed_scans = 0
 while time.monotonic() < deadline:
-    rem, ok = scan_owned(retained_pids)
+    rem, ok = scan_owned(retained_identities)
     if ok and not rem:
         verified_clean = True
         break
@@ -272,25 +302,22 @@ while time.monotonic() < deadline:
             os.killpg(pgid, signal.SIGKILL)
         except (ProcessLookupError, PermissionError):
             pass
-    for pid, pgid in rem.items():
-        try:
-            os.kill(pid, signal.SIGKILL)
-        except (ProcessLookupError, PermissionError):
-            pass
-        if pid == pgid and pid != self_pid and pgid != my_pgid:
+    for pid, (pgid, start_tok) in rem.items():
+        safe_kill(pid, signal.SIGKILL, start_tok)
+        if pid == pgid and pid not in skip and pgid != my_pgid and identity_matches(pid, start_tok):
             try:
                 os.killpg(pgid, signal.SIGKILL)
             except (ProcessLookupError, PermissionError):
                 pass
     time.sleep(0.01)
 
-if verified_clean:
-    sys.exit(0)
 if rem:
     sys.stderr.write(f"group cleanup timed out with remaining PIDs: {sorted(rem)}\n")
     sys.exit(3)
-sys.stderr.write("group cleanup could not verify process discovery\n")
-sys.exit(2)
+if not verified_clean or not term_scan_ok:
+    sys.stderr.write("group cleanup could not verify process discovery\n")
+    sys.exit(2)
+sys.exit(0)
 PY_TREE
 }
 
@@ -321,38 +348,14 @@ _c9_remove_dir() {
 
 stop_group() {
     local target="${group_pid:-}" pgid="${group_pgid:-0}" tag="${group_tag:-}"
-    local tries=0 stat="" ps_rc=0 kill_rc=0 pid_file=""
+    local stop_rc=0
     if [[ -z "$target" && ( -z "$pgid" || "$pgid" == "0" ) && -z "$tag" ]]; then
         return 0
     fi
-    if [[ -n "${_c9_suite_tmp:-}" && -d "$_c9_suite_tmp" ]]; then
-        pid_file="$_c9_suite_tmp/.cleanup-pids.${RANDOM}"
-    fi
     if [[ -n "$target" ]]; then
-        # Discover and retain descendant PIDs before terminating the leader.
-        _group_signal_tree term "$target" "$pgid" "$tag" "$pid_file" || :
-        if [[ "$pgid" =~ ^[1-9][0-9]*$ && "$pgid" != "$$" && "$pgid" != "${_c9_self_pgid:-0}" ]]; then
-            kill -TERM -- "-$pgid" 2>/dev/null || :
-        fi
-        kill -TERM "$target" 2>/dev/null || :
-        # Stay within run-ci-step.py's 0.5s TERM-to-KILL grace window.
-        while [[ "$tries" -lt 10 ]]; do
-            ps_rc=0
-            stat="$(ps -o stat= -p "$target" 2>/dev/null | tr -d '[:space:]')" || ps_rc=$?
-            if [[ "$ps_rc" -ne 0 ]]; then
-                if ! kill -0 "$target" 2>/dev/null; then
-                    break
-                fi
-            elif [[ -z "$stat" || "$stat" == Z* ]]; then
-                break
-            fi
-            sleep 0.02
-            tries=$((tries + 1))
-        done
-    fi
-    _group_signal_tree kill "${target:-0}" "$pgid" "$tag" "$pid_file" || kill_rc=$?
-    if [[ -n "$pid_file" ]]; then
-        rm -f -- "$pid_file" 2>/dev/null || :
+        _group_signal_tree stop "$target" "$pgid" "$tag" || stop_rc=$?
+    else
+        _group_signal_tree kill 0 "$pgid" "$tag" || stop_rc=$?
     fi
     if [[ "$pgid" =~ ^[1-9][0-9]*$ && "$pgid" != "$$" && "$pgid" != "${_c9_self_pgid:-0}" ]]; then
         kill -KILL -- "-$pgid" 2>/dev/null || :
@@ -362,12 +365,12 @@ stop_group() {
         wait "$target" 2>/dev/null || :
     fi
     group_pid=""
-    if [[ "$kill_rc" -eq 0 ]]; then
+    if [[ "$stop_rc" -eq 0 ]]; then
         group_pgid=""
         group_tag=""
         return 0
     fi
-    return "$kill_rc"
+    return "$stop_rc"
 }
 
 _c9_cleanup_uncleaned_groups() {
@@ -376,19 +379,35 @@ _c9_cleanup_uncleaned_groups() {
         for entry in "${_c9_uncleaned_groups[@]}"; do
             saved_pgid="${entry%%|*}"
             saved_tag="${entry#*|}"
-            _group_signal_tree kill 0 "${saved_pgid:-0}" "$saved_tag" "" || :
+            _group_signal_tree kill 0 "${saved_pgid:-0}" "$saved_tag" || :
         done
         _c9_uncleaned_groups=()
     fi
 }
 
 _c9_cleanup_extra_paths() {
-    local extra
+    local extra rc=0 remaining=()
     if [[ ${#_c9_extra_cleanup_paths[@]} -gt 0 ]]; then
         for extra in "${_c9_extra_cleanup_paths[@]}"; do
-            rm -rf -- "$extra" 2>/dev/null || :
+            if [[ -d "$extra" && ! -L "$extra" ]]; then
+                _c9_remove_dir "$extra" || rc=1
+            elif [[ -e "$extra" || -L "$extra" ]]; then
+                if ! rm -f -- "$extra" 2>/dev/null || [[ -e "$extra" || -L "$extra" ]]; then
+                    printf 'warning: failed to remove registered cleanup path: %s\n' "$extra" >&2
+                    rc=1
+                fi
+            fi
+            if [[ -e "$extra" || -L "$extra" ]]; then
+                remaining+=("$extra")
+            fi
         done
+        if [[ ${#remaining[@]} -gt 0 ]]; then
+            _c9_extra_cleanup_paths=("${remaining[@]}")
+        else
+            _c9_extra_cleanup_paths=()
+        fi
     fi
+    return "$rc"
 }
 
 cleanup_suite() {
@@ -404,7 +423,9 @@ cleanup_suite() {
         cleanup_failed=1
     fi
     _c9_cleanup_uncleaned_groups
-    _c9_cleanup_extra_paths
+    if ! _c9_cleanup_extra_paths; then
+        cleanup_failed=1
+    fi
     if [[ -n "${_c9_suite_tmp:-}" ]]; then
         _c9_remove_dir "$_c9_suite_tmp" || cleanup_failed=1
     fi
@@ -433,7 +454,7 @@ interrupt_suite() {
         printf 'warning: group teardown failed during %s (status %d)\n' "$sig" "$stop_rc" >&2
     fi
     _c9_cleanup_uncleaned_groups
-    _c9_cleanup_extra_paths
+    _c9_cleanup_extra_paths || :
     if [[ -n "${_c9_suite_tmp:-}" ]]; then
         _c9_remove_dir "$_c9_suite_tmp" || :
     fi
@@ -465,13 +486,16 @@ c9_begin_group() {
 
 c9_finish_group() {
     local name="$1" pid="$2"
-    local group_status=0 cleanup_status=0
+    local group_status=0 cleanup_status=0 extra_status=0
     group_pid="$pid"
     group_pgid="$pid"
     wait "$group_pid" || group_status=$?
     group_pid=""
     stop_group || cleanup_status=$?
-    _c9_cleanup_extra_paths
+    _c9_cleanup_extra_paths || extra_status=$?
+    if (( cleanup_status == 0 && extra_status != 0 )); then
+        cleanup_status="$extra_status"
+    fi
     record_group "$name" "$group_status" "$cleanup_status"
 }
 

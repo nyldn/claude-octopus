@@ -291,13 +291,12 @@ test_probe_parallel_mode() {
     mock_codex "$response_file" 0
 
     # Test with parallel flag if available
-    local output
-    output=$("$PROJECT_ROOT/scripts/orchestrate.sh" -n probe "Research microservices" 2>&1)
-    local exit_code=$?
+    local output exit_code=0
+    output=$("$PROJECT_ROOT/scripts/orchestrate.sh" -n probe "Research microservices" 2>&1) || exit_code=$?
 
-    assert_success "$exit_code" "Parallel probe should succeed"
-
-    test_pass
+    if assert_success "$exit_code" "Parallel probe should succeed"; then
+        test_pass
+    fi
 }
 
 # Run all tests

@@ -35,12 +35,18 @@ test_suite "preflight.sh --json"
 
 PREFLIGHT="$PROJECT_ROOT/scripts/helpers/preflight.sh"
 PREFLIGHT_STUB_BIN="$TEST_TMP_DIR/preflight-stub-bin"
-mkdir -p "$PREFLIGHT_STUB_BIN"
+PREFLIGHT_CLEAN_BIN="$TEST_TMP_DIR/preflight-clean-bin"
+mkdir -p "$PREFLIGHT_STUB_BIN" "$PREFLIGHT_CLEAN_BIN"
 cat > "$PREFLIGHT_STUB_BIN/codex" <<'STUB'
 #!/usr/bin/env bash
 printf 'codex-cli 99.0.0\n'
 STUB
 chmod +x "$PREFLIGHT_STUB_BIN/codex"
+cp "$PREFLIGHT_STUB_BIN/codex" "$PREFLIGHT_CLEAN_BIN/codex"
+for _tool in bash sh dirname basename sed awk grep head tail tr cat date jq python3 xargs wc cut sort uniq mktemp rm mkdir timeout gtimeout uname env git; do
+    _tool_path="$(command -v "$_tool" 2>/dev/null || true)"
+    [[ -n "$_tool_path" && -x "$_tool_path" ]] && ln -sf "$_tool_path" "$PREFLIGHT_CLEAN_BIN/$_tool"
+done
 
 # Helper: assert that the captured JSON has a top-level key. Uses pure grep on
 # the rendered JSON to avoid relying on jq or multi-line python -c invocations
@@ -56,6 +62,12 @@ _has_key() {
 
 run_preflight_json() {
     PATH="$PREFLIGHT_STUB_BIN:$PATH" OCTOPUS_PREFLIGHT_PROVIDERS="codex" \
+        bash "$PREFLIGHT" --json 2>/dev/null
+}
+
+run_preflight_default_json() {
+    PATH="$PREFLIGHT_CLEAN_BIN" OCTOPUS_PREFLIGHT_PROVIDERS="" \
+        OCTOPUS_COUNCIL_DEFAULT_PROVIDERS="" \
         bash "$PREFLIGHT" --json 2>/dev/null
 }
 
@@ -114,12 +126,14 @@ test_json_versions_has_floor_field() {
 
 test_json_results_entries_well_formed() {
     test_case "--json results entries expose the shared readiness schema"
-    local out
-    out=$(run_preflight_json)
-    if echo "$out" | python3 -c 'import json,sys; data=json.load(sys.stdin); results=data.get("results", []); required={"provider","status","reason_code","check_kind","checked_at","duration_ms","remediation"}; assert results and all(required <= set(r) for r in results)' 2>/dev/null; then
+    local panel_out default_out
+    panel_out=$(run_preflight_json)
+    default_out=$(run_preflight_default_json)
+    if echo "$panel_out" | python3 -I -c 'import json,sys; data=json.load(sys.stdin); results=data.get("results", []); required={"provider","status","reason_code","check_kind","checked_at","duration_ms","remediation"}; assert results and all(required <= set(r) for r in results)' 2>/dev/null && \
+       echo "$default_out" | python3 -I -c 'import json,sys; data=json.load(sys.stdin); results=data.get("results", []); required={"provider","status","reason_code","check_kind","checked_at","duration_ms","remediation"}; assert len(results) > 1 and all(required <= set(r) for r in results)' 2>/dev/null; then
         test_pass
     else
-        test_fail "No well-formed shared readiness entries found"
+        test_fail "No well-formed shared readiness entries found (panel/default)"
     fi
 }
 
@@ -328,13 +342,15 @@ test_json_mode_valid_json_structure() {
 
 test_json_mode_no_stderr_errors() {
     test_case "--json mode produces no errors on stderr"
-    local err=""
-    err=$(OCTO_ROOT="$PROJECT_ROOT" PATH="$CHECK_VERSIONS_STUB_BIN:$PATH" \
-        OCTOPUS_PREFLIGHT_DIAGNOSTIC_PROVIDERS="codex" bash "$CHECK_VERSIONS" --json 2>&1 >/dev/null || true)
-    if [[ -z "$err" ]]; then
+    local installed_err="" empty_err="" installed_rc=0 empty_rc=0
+    installed_err=$(OCTO_ROOT="$PROJECT_ROOT" PATH="$CHECK_VERSIONS_STUB_BIN:$PATH" \
+        OCTOPUS_PREFLIGHT_DIAGNOSTIC_PROVIDERS="codex" bash "$CHECK_VERSIONS" --json 2>&1 >/dev/null) || installed_rc=$?
+    empty_err=$(OCTO_ROOT="$PROJECT_ROOT" \
+        OCTOPUS_PREFLIGHT_DIAGNOSTIC_PROVIDERS="nonexistent-provider" bash "$CHECK_VERSIONS" --json 2>&1 >/dev/null) || empty_rc=$?
+    if [[ $installed_rc -eq 0 && $empty_rc -eq 0 && -z "$installed_err" && -z "$empty_err" ]]; then
         test_pass
     else
-        test_fail "Unexpected stderr: $err"
+        test_fail "Unexpected stderr or exit status (installed=$installed_rc:'$installed_err' empty=$empty_rc:'$empty_err')"
     fi
 }
 

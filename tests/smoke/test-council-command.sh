@@ -247,10 +247,10 @@ test_debate_command_routing() {
     test_case "Debate command routing exists in orchestrate.sh"
 
     local orch="$PROJECT_ROOT/scripts/orchestrate.sh"
-    local libs="$PROJECT_ROOT/scripts/lib/*.sh"
+    local libs=("$PROJECT_ROOT"/scripts/lib/*.sh)
 
-    if grep -rq "debate|deliberate|consensus)" $orch $libs && \
-       grep -rq "wolverin0" $orch $libs; then
+    if grep -rq "debate|deliberate|consensus)" "$orch" "${libs[@]}" && \
+       grep -rq "wolverin0" "$orch" "${libs[@]}"; then
         test_pass
     else
         test_fail "orchestrate.sh/lib missing debate command routing or attribution"
