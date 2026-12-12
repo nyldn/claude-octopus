@@ -1,25 +1,390 @@
 #!/usr/bin/env python3
 """Exercise task identity and scheduling with disposable Git repositories."""
 
+import atexit
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager, suppress
+import errno
 import importlib.util
 import json
 import os
 from pathlib import Path
+import resource
+import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
-import signal
 import unittest
 import uuid
 
-PLUGIN = Path(sys.argv.pop(1)).resolve()
+
+PLUGIN = Path(__file__).resolve().parents[2]
+HAS_PIDFD = hasattr(os, "pidfd_open") and hasattr(signal, "pidfd_send_signal")
+stop_signal = None
+active_sessions = {}
+cleanup_incomplete = False
+_reserve_lock = threading.Lock()
+_reserve_fds = []
 spec = importlib.util.spec_from_file_location("feature_tasks", PLUGIN / "scripts/helpers/feature-tasks.py")
 helper = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(helper)
+
+
+def _reserve_target():
+    try:
+        soft, _ = resource.getrlimit(resource.RLIMIT_NOFILE)
+    except (OSError, ValueError):
+        return 4
+    if soft >= 32:
+        return 4
+    if soft >= 16:
+        return 1
+    return 0
+
+
+def replenish_cleanup_reserve():
+    target = _reserve_target()
+    with _reserve_lock:
+        while len(_reserve_fds) < target:
+            try:
+                fd = os.open(os.devnull, os.O_RDONLY | getattr(os, "O_CLOEXEC", 0))
+            except OSError:
+                break
+            _reserve_fds.append(fd)
+
+
+def release_cleanup_reserve():
+    released = 0
+    with _reserve_lock:
+        while _reserve_fds:
+            fd = _reserve_fds.pop()
+            with suppress(OSError):
+                os.close(fd)
+            released += 1
+    return released > 0
+
+
+atexit.register(release_cleanup_reserve)
+replenish_cleanup_reserve()
+
+
+def write_stderr_unbuffered(message):
+    try:
+        os.write(sys.stderr.fileno(), message.encode("utf-8", errors="replace"))
+    except OSError:
+        pass
+
+
+def request_stop(signum, _frame):
+    # The main thread can receive a signal while it holds a threading lock.
+    # Publish a flag and immediately SIGKILL active fixture leader groups so a
+    # tight supervisor grace window can never strand live or stopped sessions.
+    global stop_signal
+    if stop_signal is None:
+        stop_signal = signum
+    for sid in tuple(active_sessions):
+        with suppress(OSError):
+            os.killpg(sid, signal.SIGKILL)
+
+
+def check_stop():
+    if stop_signal is not None:
+        raise KeyboardInterrupt
+
+
+def session_members(session):
+    if sys.platform.startswith("linux"):
+        try:
+            entries = os.listdir("/proc")
+        except OSError as err:
+            if err.errno in (errno.EMFILE, errno.ENFILE) and release_cleanup_reserve():
+                try:
+                    entries = os.listdir("/proc")
+                except OSError:
+                    return [], True
+            else:
+                return [], True
+        members = []
+        scan_failed = False
+        for name in entries:
+            if not name.isdecimal():
+                continue
+            pid = int(name)
+            try:
+                if os.getsid(pid) != session:
+                    continue
+            except OSError:
+                continue
+            try:
+                with open(f"/proc/{pid}/stat", "rb") as handle:
+                    stat_data = handle.read()
+            except OSError as err:
+                if err.errno in (errno.EMFILE, errno.ENFILE):
+                    if release_cleanup_reserve():
+                        try:
+                            with open(f"/proc/{pid}/stat", "rb") as handle:
+                                stat_data = handle.read()
+                        except OSError as retry_err:
+                            if retry_err.errno in (errno.EMFILE, errno.ENFILE):
+                                scan_failed = True
+                                members.append(pid)
+                            continue
+                    else:
+                        scan_failed = True
+                        members.append(pid)
+                        continue
+                else:
+                    continue
+            try:
+                if stat_data.rsplit(b")", 1)[1].split()[0] == b"Z":
+                    continue
+            except IndexError:
+                continue
+            members.append(pid)
+        return members, scan_failed
+    try:
+        rows = subprocess.check_output(
+            ["/bin/ps", "-ax", "-o", "pid=", "-o", "stat="], text=True,
+        )
+    except (OSError, subprocess.SubprocessError) as err:
+        if getattr(err, "errno", None) in (errno.EMFILE, errno.ENFILE) and release_cleanup_reserve():
+            try:
+                rows = subprocess.check_output(
+                    ["/bin/ps", "-ax", "-o", "pid=", "-o", "stat="], text=True,
+                )
+            except (OSError, subprocess.SubprocessError):
+                return [], True
+        else:
+            return [], True
+    members = []
+    for row in rows.splitlines():
+        parts = row.split()
+        if len(parts) < 2 or not parts[0].isdecimal() or parts[1].startswith("Z"):
+            continue
+        pid = int(parts[0])
+        try:
+            if os.getsid(pid) == session:
+                members.append(pid)
+        except OSError:
+            continue
+    return members, False
+
+
+def kill_pid_in_session(pid, session):
+    pidfd = None
+    if HAS_PIDFD:
+        try:
+            pidfd = os.pidfd_open(pid)
+        except ProcessLookupError:
+            return "gone"
+        except OSError as err:
+            if err.errno in (errno.EMFILE, errno.ENFILE) and release_cleanup_reserve():
+                try:
+                    pidfd = os.pidfd_open(pid)
+                except ProcessLookupError:
+                    return "gone"
+                except OSError as retry_err:
+                    err = retry_err
+            if pidfd is None:
+                if err.errno != errno.ENOSYS:
+                    # Never downgrade EMFILE/ENFILE to numeric kill or killpg.
+                    try:
+                        return "blocked" if os.getsid(pid) == session else "gone"
+                    except OSError:
+                        return "gone"
+    try:
+        try:
+            if os.getsid(pid) != session:
+                return "gone"
+        except OSError:
+            return "gone"
+        try:
+            if pidfd is not None:
+                signal.pidfd_send_signal(pidfd, signal.SIGKILL)
+            else:
+                os.kill(pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            return "gone"
+        return "killed"
+    finally:
+        if pidfd is not None:
+            os.close(pidfd)
+
+
+def kill_session(process):
+    # SIGKILL the leader group first (never SIGSTOP) so an external supervisor
+    # kill can never strand stopped processes, then kill remaining session
+    # members created by Bash job control until none remain.
+    global cleanup_incomplete
+    for name in ("stdin", "stdout", "stderr"):
+        stream = getattr(process, name, None)
+        if stream is not None:
+            with suppress(OSError):
+                stream.close()
+    session = process.pid
+    deadline = time.monotonic() + 3.0
+    scan_failed = False
+    blocked = False
+    members = []
+    while True:
+        with suppress(OSError):
+            os.killpg(session, signal.SIGKILL)
+        members, scan_failed = session_members(session)
+        found = False
+        blocked = False
+        for pid in members:
+            outcome = kill_pid_in_session(pid, session)
+            if outcome == "killed":
+                found = True
+            elif outcome == "blocked":
+                blocked = True
+        if not found and not scan_failed and not blocked:
+            replenish_cleanup_reserve()
+            return True
+        if time.monotonic() >= deadline:
+            break
+        time.sleep(0.01)
+    with suppress(OSError):
+        os.killpg(session, signal.SIGKILL)
+    members, scan_failed = session_members(session)
+    replenish_cleanup_reserve()
+    if not members and not scan_failed:
+        return True
+    cleanup_incomplete = True
+    write_stderr_unbuffered(
+        f"Incomplete session cleanup for session {session} "
+        f"(scan_failed={scan_failed}, blocked={blocked}, remaining={members})\n"
+    )
+    return False
+
+
+def _record_owned_session(pid):
+    sessions_dir = os.environ.get("OCTO_FEATURE_TASKS_SESSIONS_DIR")
+    if not sessions_dir or not os.path.isdir(sessions_dir):
+        return None
+    start_tok = ""
+    if sys.platform.startswith("linux"):
+        with suppress(OSError, IndexError, ValueError, UnicodeDecodeError):
+            fields = Path(f"/proc/{pid}/stat").read_bytes().rsplit(b")", 1)[1].split()
+            if fields[0] not in (b"Z", b"X"):
+                start_tok = fields[19].decode("ascii")
+    else:
+        with suppress(OSError, subprocess.SubprocessError):
+            out = subprocess.check_output(
+                ["/bin/ps", "-p", str(pid), "-o", "stat=", "-o", "lstart="],
+                text=True,
+                stderr=subprocess.DEVNULL,
+            ).strip()
+            parts = out.split(None, 1)
+            if len(parts) == 2 and not parts[0].startswith("Z"):
+                start_tok = parts[1].strip()
+    if not start_tok:
+        return None
+    target = Path(sessions_dir) / f"{pid}.{time.monotonic_ns()}"
+    tmp = Path(sessions_dir) / f".tmp.{pid}.{time.monotonic_ns()}"
+    try:
+        tmp.write_text(f"{pid}\t{start_tok}\n", encoding="utf-8")
+        os.replace(tmp, target)
+        return target
+    except OSError:
+        with suppress(OSError):
+            tmp.unlink()
+        return None
+
+
+@contextmanager
+def fixture_process(args, **kwargs):
+    check_stop()
+    with subprocess.Popen(args, start_new_session=True, **kwargs) as process:
+        active_sessions[process.pid] = True
+        session_record = _record_owned_session(process.pid)
+        cleaned = True
+        try:
+            if stop_signal is not None:
+                raise KeyboardInterrupt
+            yield process
+        except BaseException:
+            cleaned = kill_session(process)
+            raise
+        finally:
+            active_sessions.pop(process.pid, None)
+            if session_record is not None and cleaned and process.poll() is not None:
+                with suppress(OSError):
+                    session_record.unlink()
+
+
+def run_process(args, *, stdin_data=None, timeout=None, capture_output=False, check=False, **kwargs):
+    if capture_output:
+        kwargs.update(stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    stdin_file = None
+    try:
+        if stdin_data is not None:
+            tmp_dir = None
+            env = kwargs.get("env")
+            if isinstance(env, dict):
+                candidate = env.get("TMPDIR")
+                if candidate and os.path.isdir(candidate):
+                    tmp_dir = candidate
+            stdin_file = tempfile.TemporaryFile(dir=tmp_dir)
+            payload = stdin_data.encode("utf-8") if isinstance(stdin_data, str) else stdin_data
+            stdin_file.write(payload)
+            stdin_file.flush()
+            stdin_file.seek(0)
+            kwargs["stdin"] = stdin_file
+        with fixture_process(args, **kwargs) as process:
+            if stdin_file is not None:
+                stdin_file.close()
+                stdin_file = None
+            deadline = time.monotonic() + timeout if timeout is not None else None
+            while True:
+                check_stop()
+                remaining = 0.025 if deadline is None else deadline - time.monotonic()
+                try:
+                    stdout, stderr = process.communicate(timeout=max(0, min(0.025, remaining)))
+                    break
+                except subprocess.TimeoutExpired as error:
+                    if remaining <= 0:
+                        raise subprocess.TimeoutExpired(args, timeout, error.output, error.stderr) from None
+            check_stop()
+            result = subprocess.CompletedProcess(args, process.returncode, stdout, stderr)
+            if check:
+                result.check_returncode()
+            return result
+    finally:
+        if stdin_file is not None:
+            with suppress(OSError):
+                stdin_file.close()
+
+
+def git(root, *args):
+    return run_process(["git", "-C", str(root), *args], check=True, capture_output=True).stdout
+
+
+# Poll real completion markers more often in the dispatch fixtures. Leave every
+# deadline and sleep outside the production marker loop on the real clock.
+MARKER_POLL = r'''
+sleep() {
+    if [[ "${FUNCNAME[1]:-}" == tangle_wait_for_subtasks && "$1" == 2 ]]; then
+        local task_id="" pass
+        for ((pass=0; pass<10; pass++)); do
+            for task_id in "${task_ids[@]}"; do
+                [[ -f "$_done_dir/$task_id.done" ]] || break
+            done
+            [[ -z "$task_id" || -f "$_done_dir/$task_id.done" ]] && return 0
+            command sleep 0.05
+        done
+    else
+        command sleep "$@"
+    fi
+}
+'''
+
 FID = "cb796828-bdc3-4a2a-aea4-bf5f74722f61"
 
-RUNTIME_SHELL = r'''
+RUNTIME_SHELL = MARKER_POLL + r'''
 set -u
 source "$PLUGIN/scripts/lib/testing.sh"
 source "$PLUGIN/scripts/lib/workflows.sh"
@@ -76,10 +441,20 @@ run_agent_sync_consultative() {
 }
 spawn_agent_capture_pid() {
     local id="$3"
-    if [[ -n "${FIXTURE_LAUNCH_DELAY:-}" ]]; then sleep "$FIXTURE_LAUNCH_DELAY"; fi
+    if [[ -n "${FIXTURE_LAUNCH_DELAY:-}" && "$id" != *-T001 ]]; then
+        if [[ "$id" == *-T002 ]]; then
+            local waited=0
+            while [[ ! -f "$FIXTURE_RUNTIME/first-worker.started" && "$waited" -lt 500 ]]; do
+                command sleep 0.02
+                waited=$((waited + 1))
+            done
+        fi
+        command sleep "$FIXTURE_LAUNCH_DELAY"
+    fi
     python3 "$FIXTURE_RUNTIME/worker.py" "$id" "$OCTOPUS_FEATURE_WAVE_JSON" "$EXEC_ROOT" "$FIXTURE_RUNTIME" "$WORKSPACE_DIR" "$RESULTS_DIR" > /dev/null 2>&1 &
     local worker_pid="$!"
     octopus_pid_register "$worker_pid" codex "$id" >/dev/null || return 1
+    : > "$FIXTURE_RUNTIME/$id.$worker_pid.registered"
     printf '%s\n' "$worker_pid"
 }
 if [[ "${MUTATE_NEXT:-false}" == true ]]; then
@@ -97,7 +472,8 @@ if [[ -n "${FEATURE_TASK_HISTORY_COMPLETION:-}" && "${FIXTURE_RESUME_VERIFIER:-p
 import json,sys
 from pathlib import Path
 candidates=json.load(open(sys.argv[1]))
-assert candidates["tasks"] and Path(sys.argv[2], "src/file1.py").read_text()=="validated T001\n"
+if not (candidates["tasks"] and Path(sys.argv[2], "src/file1.py").read_text()=="validated T001\n"):
+    raise AssertionError("resume verifier did not receive the expected candidate")
 VERIFY
         local rc=$?
         if [[ "${FIXTURE_RESUME_MUTATE:-false}" == true ]]; then printf 'user after verify\n' > "$EXEC_ROOT/src/file1.py"; fi
@@ -138,7 +514,8 @@ import fcntl,json,os,sys,time
 from pathlib import Path
 task_id,wave_path,root,runtime,workspace,results=sys.argv[1:]
 tid=task_id.rsplit("-",1)[-1]
-task=next(item for item in json.load(open(wave_path))["selected"] if item["id"]==tid)
+selected=json.load(open(wave_path))["selected"]
+task=next(item for item in selected if item["id"]==tid)
 def event(kind):
     with open(Path(runtime)/"events.jsonl", "a") as handle:
         fcntl.flock(handle,fcntl.LOCK_EX)
@@ -148,6 +525,7 @@ def rendezvous():
     expected=int(os.environ.get("FIXTURE_EXPECTED_CONCURRENCY", "0"))
     if not expected:
         return True
+    gap=float(os.environ.get("FIXTURE_RENDEZVOUS_GAP", "8"))
     state_path=Path(runtime)/"rendezvous.json"
     lock_path=Path(runtime)/"rendezvous.lock"
     joined=False
@@ -155,7 +533,7 @@ def rendezvous():
         with open(lock_path, "a") as lock:
             fcntl.flock(lock,fcntl.LOCK_EX)
             state=json.loads(state_path.read_text()) if state_path.exists() else {
-                "participants":[], "deadline":time.monotonic()+8, "released":False, "failed":False}
+                "participants":[], "deadline":time.monotonic()+gap, "released":False, "failed":False}
             now=time.monotonic()
             if not state["released"] and now >= state["deadline"]:
                 state["failed"]=True
@@ -165,21 +543,35 @@ def rendezvous():
                 # Bound the gap between joins, so slow healthy launches may
                 # take more than eight seconds in total. Expiry stays final.
                 if not state["failed"] and not state["released"]:
-                    state["deadline"]=now+8
+                    state["deadline"]=now+gap
             if not state["failed"] and len(state["participants"]) == expected:
                 state["released"]=True
             state_path.write_text(json.dumps(state))
         if state["failed"] or state["released"]:
             return state["released"] and not state["failed"]
         time.sleep(0.02)
+# A fast fixture worker must stay available until the real ledger has
+# registered it. Bound the wait if the dispatcher fails before registration.
+registered=Path(runtime)/f"{task_id}.{os.getpid()}.registered"
+registration_deadline=time.monotonic()+10
+while not registered.exists():
+    if time.monotonic() >= registration_deadline:
+        sys.exit("fixture worker was never registered")
+    time.sleep(0.02)
 if os.environ.get("FIXTURE_STALL_ID")==tid:
-    time.sleep(9)
+    time.sleep(float(os.environ["FIXTURE_RENDEZVOUS_GAP"])+1)
 event("start")
+if tid == "T001":
+    (Path(runtime) / "first-worker.started").write_text(f"{os.getpid()}\n")
 # Keep real workers alive until the whole six-task wave has started. A slow
 # launcher must not turn the capacity assertion into a 1.2-second race.
 ready=rendezvous()
 if ready:
-    time.sleep(1.2)
+    hold=os.environ.get("FIXTURE_WORKER_HOLD")
+    if hold is not None:
+        time.sleep(float(hold))
+    elif len(selected)>1:
+        time.sleep(1.2)
 failed=not ready or os.environ.get("FIXTURE_FAIL_ID")==tid
 if not failed:
     target=Path(root)/(task["files"] or task["creates"])[0]
@@ -266,7 +658,8 @@ import json,os,sys
 from pathlib import Path
 prompt=sys.stdin.read()
 wave=json.loads(Path(os.environ['OCTOPUS_FEATURE_WAVE_JSON']).read_text())
-assert len(wave['selected']) == 1
+if len(wave['selected']) != 1:
+    raise AssertionError("provider expected one selected task")
 task=wave['selected'][0]
 root=Path(os.environ['OCTOPUS_PROJECT_DIR'])
 with open(Path(os.environ['FIXTURE_RUNTIME'])/'dispatches.jsonl','a') as out:
@@ -282,24 +675,42 @@ print('Implemented '+str(target.relative_to(root))+' for '+task['id']+'. Verifie
 '''
 
 class TaskCases(unittest.TestCase):
-    def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(prefix="octopus-feature-tasks-")
-        self.root = Path(self.temp.name) / "source"
-        self.root.mkdir()
-        self.git("init", "-q")
-        self.git("config", "user.name", "Fixture")
-        self.git("config", "user.email", "fixture@example.invalid")
-        (self.root / "src").mkdir()
+    @classmethod
+    def setUpClass(cls):
+        template = tempfile.TemporaryDirectory(prefix="octopus-feature-template-")
+        cls.addClassCleanup(template.cleanup)
+        cls.template = Path(template.name)
+        git(cls.template, "init", "-q")
+        git(cls.template, "config", "user.name", "Fixture")
+        git(cls.template, "config", "user.email", "fixture@example.invalid")
+        (cls.template / "src").mkdir()
         for index in range(1, 8):
-            (self.root / "src" / ("file%d.py" % index)).write_text("pass\n")
-        self.git("add", ".")
-        self.git("commit", "-qm", "fixture")
+            (cls.template / "src" / ("file%d.py" % index)).write_text("pass\n")
+        git(cls.template, "add", ".")
+        git(cls.template, "commit", "-qm", "fixture")
 
-    def tearDown(self):
-        self.temp.cleanup()
+    def setUp(self):
+        check_stop()
+        self.temp = tempfile.TemporaryDirectory(prefix="octopus-feature-tasks-")
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name) / "source"
+        # Copy the Git index, configuration and objects without shared links.
+        shutil.copytree(self.template, self.root)
+
+    def run(self, result=None):
+        try:
+            return super().run(result)
+        except KeyboardInterrupt:
+            if not self.doCleanups():
+                write_stderr_unbuffered(f"Cleanup failed during interrupt for {self.id()}\n")
+            raise
 
     def git(self, *args):
-        return subprocess.run(["git", "-C", str(self.root), *args], check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE).stdout
+        return git(self.root, *args)
+
+    def process(self, args, *, env=None, **kwargs):
+        env = dict(os.environ if env is None else env, TMPDIR=self.temp.name)
+        return run_process(args, env=env, **kwargs)
 
     def task(self, index, **changes):
         return {"id": "T%03d" % index, "title": "Task %d" % index, "requirements": ["FR-%03d" % index],
@@ -388,7 +799,7 @@ class TaskCases(unittest.TestCase):
                        if not key.startswith(("FEATURE_", "GIT_", "OCTOPUS_FEATURE", "OCTOPUS_WORKFLOW_STATE"))}
         environment.update(HOME=str(home), OCTOPUS_PROJECT_DIR=str(self.root),
                            CLAUDE_OCTOPUS_WORKSPACE=str(Path(self.temp.name) / "workflow-runtime"))
-        result = subprocess.run(["/bin/bash", str(PLUGIN / "scripts/helpers/feature-workflow.sh"), *args],
+        result = self.process(["/bin/bash", str(PLUGIN / "scripts/helpers/feature-workflow.sh"), *args],
                                 cwd=self.root, env=environment, capture_output=True, text=True, timeout=20)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         return [json.loads(line) for line in result.stdout.splitlines() if line.startswith("{")][-1]
@@ -431,7 +842,7 @@ class TaskCases(unittest.TestCase):
 
     def test_inactive_plan_completion_needs_no_feature_identity(self):
         environment = {**os.environ, "PLUGIN": str(PLUGIN)}
-        result = subprocess.run(["/bin/bash"], input='''set -eu
+        result = self.process(["/bin/bash"], stdin_data='''set -eu
 source "$PLUGIN/scripts/lib/feature-workflow.sh"
 FEATURE_ACTIVE=false
 unset FEATURE_ID
@@ -502,7 +913,7 @@ printf 'inactive-safe\\n'
                      "- [ ] T001 [P] [FR-001] Edit `src/file1.py`\n- [ ] T002 [FR-002] Edit `src/file2.py`\n"):
             with self.subTest(text=text):
                 tasks.write_text(text)
-                result = subprocess.run([sys.executable, str(PLUGIN / "scripts/helpers/feature-tasks.py"),
+                result = self.process([sys.executable, str(PLUGIN / "scripts/helpers/feature-tasks.py"),
                                          "parse", "--tasks", str(tasks), "--feature-id", FID, "--raw"],
                                         capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -687,7 +1098,7 @@ printf 'inactive-safe\\n'
     def test_cli_rejects_invalid_metadata_with_json_and_no_input_echo(self):
         tasks = self.root / "tasks.md"
         tasks.write_text('```octopus-tasks\n{"schema_version":9,"private":"DO-NOT-ECHO"}\n```\n')
-        result = subprocess.run([sys.executable, str(PLUGIN / "scripts/helpers/feature-tasks.py"), "parse", "--tasks", str(tasks), "--feature-id", FID], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        result = self.process([sys.executable, str(PLUGIN / "scripts/helpers/feature-tasks.py"), "parse", "--tasks", str(tasks), "--feature-id", FID], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         self.assertEqual(result.returncode, 2)
         self.assertEqual(json.loads(result.stdout)["error"], "invalid-task-metadata")
         self.assertNotIn(b"DO-NOT-ECHO", result.stdout + result.stderr)
@@ -699,7 +1110,7 @@ printf 'inactive-safe\\n'
         (runtime / "worker.py").write_text(WORKER)
         environment = {**os.environ, "PLUGIN": str(PLUGIN), "EXEC_ROOT": str(self.root),
                        "FIXTURE_RUNTIME": str(runtime), "EXEC_MODE": mode, **changes}
-        result = subprocess.run(["/bin/bash"], input=RUNTIME_SHELL.encode(), env=environment,
+        result = self.process(["/bin/bash"], stdin_data=RUNTIME_SHELL.encode(), env=environment,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=35)
         events = [json.loads(line) for line in (runtime / "events.jsonl").read_text().splitlines()] if (runtime / "events.jsonl").exists() else []
         return result, runtime, events
@@ -900,11 +1311,26 @@ printf 'inactive-safe\\n'
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=35)
         return result, runtime
 
+    def real_dispatcher_diagnostics(self, result, runtime):
+        parts = [(result.stdout + result.stderr).decode(errors="replace")]
+        log_path = runtime / "log"
+        if log_path.exists():
+            parts.append("runtime log:\n" + log_path.read_text(errors="replace"))
+        for report_path in sorted((runtime / "feature/task-runs").glob("*/*-parallel-report.json")):
+            parts.append(f"{report_path.name}:\n" + report_path.read_text(errors="replace"))
+        results_dir = runtime / "results"
+        if results_dir.exists():
+            parts.append("results: " + ", ".join(sorted(p.name for p in results_dir.iterdir())))
+            for ready_path in sorted(results_dir.glob(".spawn-ready.*")):
+                parts.append(f"{ready_path.name}: {ready_path.read_text(errors='replace')!r}")
+        return "\n".join(parts)
+
     def test_real_launcher_and_parent_validator_accept_matching_stable_parallel_ids(self):
         result, runtime = self.run_real_dispatcher()
-        self.assertEqual(result.returncode, 0, (result.stdout + result.stderr).decode())
+        diag = self.real_dispatcher_diagnostics(result, runtime)
+        self.assertEqual(result.returncode, 0, diag)
         reports = list((runtime / "results").glob("tangle-validation-*.md"))
-        self.assertEqual(len(reports), 1)
+        self.assertEqual(len(reports), 1, diag)
         self.assertIn("Successful: 1/1 result files", reports[0].read_text())
         self.assertIn("Terminal Outcomes: 1 succeeded", reports[0].read_text())
         self.assertIn("Tangle produced worktree changes:", reports[0].read_text())
@@ -916,8 +1342,11 @@ printf 'inactive-safe\\n'
 
     def test_real_parent_validator_rejects_success_without_coding_changes(self):
         result, runtime = self.run_real_dispatcher(NO_CHANGES="true")
-        self.assertNotEqual(result.returncode, 0)
-        report = next((runtime / "results").glob("tangle-validation-*.md")).read_text()
+        diag = self.real_dispatcher_diagnostics(result, runtime)
+        self.assertNotEqual(result.returncode, 0, diag)
+        reports = list((runtime / "results").glob("tangle-validation-*.md"))
+        self.assertTrue(reports, diag)
+        report = reports[0].read_text()
         self.assertIn("Missing Worktree Changes", report)
         proof = json.loads(next((runtime / "feature/task-runs").glob("*/completed.json")).read_text())
         self.assertEqual(proof["tasks"][0]["status"], "failed")
@@ -926,7 +1355,7 @@ printf 'inactive-safe\\n'
     def test_actual_generic_parallel_uses_the_same_six_task_validator(self):
         contract = self.contract(*(self.task(index) for index in range(1, 7)))
         result, runtime, events = self.run_dispatcher(
-            contract, mode="parallel", FIXTURE_EXPECTED_CONCURRENCY="6", FIXTURE_LAUNCH_DELAY="1.8")
+            contract, mode="parallel", FIXTURE_EXPECTED_CONCURRENCY="6", FIXTURE_LAUNCH_DELAY="1.65")
         self.assertEqual(result.returncode, 0, (result.stdout + result.stderr).decode())
         self.assertEqual(self.concurrent_max(events), 6)
         starts = [event for event in events if event["event"] == "start"]
@@ -936,8 +1365,11 @@ printf 'inactive-safe\\n'
 
     def assert_six_worker_rendezvous_rejects(self, **changes):
         contract = self.contract(*(self.task(index) for index in range(1, 7)))
+        # The negative controls only need to outlive the fixture's join gap.
+        # The healthy staggered launch keeps the original eight-second gap.
         result, runtime, events = self.run_dispatcher(
-            contract, mode="parallel", FIXTURE_EXPECTED_CONCURRENCY="6", **changes)
+            contract, mode="parallel", FIXTURE_EXPECTED_CONCURRENCY="6",
+            FIXTURE_RENDEZVOUS_GAP="0.75", **changes)
         self.assertNotEqual(result.returncode, 0, (result.stdout + result.stderr).decode())
         state = json.loads((runtime / "rendezvous.json").read_text())
         self.assertTrue(state["failed"])
@@ -996,9 +1428,10 @@ printf 'inactive-safe\\n'
         if probe.with_name("caseprobe").exists() and os.path.samefile(probe, probe.with_name("caseprobe")):
             self.skipTest("physical case-distinct files require a case-sensitive filesystem")
         result, runtime = self.run_real_dispatcher(UNAUTHORIZED_TARGET="src/File1.py")
-        self.assertNotEqual(result.returncode, 0, (result.stdout + result.stderr).decode())
-        self.assertEqual((self.root / "src/file1.py").read_text(), "pass\n")
-        self.assertEqual((self.root / "src/File1.py").read_text(), "validated T001\n")
+        diag = self.real_dispatcher_diagnostics(result, runtime)
+        self.assertNotEqual(result.returncode, 0, diag)
+        self.assertEqual((self.root / "src/file1.py").read_text(), "pass\n", diag)
+        self.assertEqual((self.root / "src/File1.py").read_text(), "validated T001\n", diag)
         proof = json.loads(next((runtime / "feature/task-runs").glob("*/completed.json")).read_text())
         self.assertFalse(any(item["status"] == "completed" for item in proof["tasks"]))
 
@@ -1023,7 +1456,7 @@ FR-001: Export in a user-selected format.
 [{"kind":"user_decision","id":"C001","question":"Which format?","requirements":["FR-001"],"phases":["develop"],"blocking_phases":["develop"],"blocking_reason":"The output contract depends on the format."}]
 ```
 """)
-        marker_result = subprocess.run([sys.executable, str(clarification_helper), "collect", "--spec", str(specification)],
+        marker_result = self.process([sys.executable, str(clarification_helper), "collect", "--spec", str(specification)],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=5)
         self.assertEqual(marker_result.returncode, 0, marker_result.stderr.decode())
         markers = json.loads(marker_result.stdout)
@@ -1080,22 +1513,28 @@ FR-001: Export in a user-selected format.
         (runtime / "contract.json").write_text(json.dumps(contract))
         (runtime / "worker.py").write_text(WORKER)
         environment = {**os.environ, "PLUGIN": str(PLUGIN), "EXEC_ROOT": str(self.root),
-                       "FIXTURE_RUNTIME": str(runtime), "EXEC_MODE": "tangle"}
-        process = subprocess.Popen(["/bin/bash"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                   stderr=subprocess.PIPE, env=environment)
-        process.stdin.write(RUNTIME_SHELL.encode())
-        process.stdin.close()
-        deadline = time.monotonic() + 8
-        event_file = runtime / "events.jsonl"
-        while time.monotonic() < deadline and not event_file.exists():
-            time.sleep(0.02)
-        if not event_file.exists():
-            process.kill()
-            process.wait()
-            self.fail("worker did not start before cancellation")
-        process.send_signal(signal.SIGTERM)
-        process.wait(timeout=12)
-        output = process.stdout.read() + process.stderr.read()
+                       "FIXTURE_RUNTIME": str(runtime), "EXEC_MODE": "tangle",
+                       "FIXTURE_WORKER_HOLD": "1.2", "TMPDIR": self.temp.name}
+        with fixture_process(["/bin/bash"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, env=environment) as process:
+            process.stdin.write(RUNTIME_SHELL.encode())
+            process.stdin.close()
+            deadline = time.monotonic() + 8
+            event_file = runtime / "events.jsonl"
+            while time.monotonic() < deadline and not event_file.exists():
+                check_stop()
+                time.sleep(0.02)
+            if not event_file.exists():
+                self.fail("worker did not start before cancellation")
+            process.send_signal(signal.SIGTERM)
+            deadline = time.monotonic() + 12
+            while process.poll() is None:
+                check_stop()
+                if time.monotonic() >= deadline:
+                    raise subprocess.TimeoutExpired(process.args, 12)
+                time.sleep(0.02)
+            output = process.stdout.read() + process.stderr.read()
+            check_stop()
         self.assertNotEqual(process.returncode, 0, output.decode())
         markers = list((runtime / "workspace/.octo/agents").glob("*.done"))
         self.assertTrue(markers, output.decode())
@@ -1104,9 +1543,104 @@ FR-001: Export in a user-selected format.
         completions = list((runtime / "features/task-runs").glob("*/completed.json"))
         self.assertTrue(completions)
         self.assertEqual(json.loads(completions[0].read_text())["tasks"], [])
-        process.stdout.close()
-        process.stderr.close()
+
+
+# Keep real-time concurrency, cancellation, and process-global mutation cases
+# away from pool contention.
+SERIAL_TESTS = (
+    "test_scan_bounds_and_contract_tampering",
+    "test_real_launcher_and_parent_validator_accept_matching_stable_parallel_ids",
+    "test_real_parent_validator_rejects_success_without_coding_changes",
+    "test_real_parent_rejects_case_distinct_unauthorized_write",
+    "test_actual_generic_parallel_uses_the_same_six_task_validator",
+    "test_actual_tangle_dispatches_six_workers_with_stable_result_ids",
+    "test_six_worker_rendezvous_rejects_four_worker_waves",
+    "test_six_worker_rendezvous_rejects_serial_dispatch",
+    "test_six_worker_rendezvous_rejects_stalled_launch",
+    "test_actual_tangle_cancellation_preserves_stable_marker_mapping",
+)
+
+
+def run_case(case):
+    if stop_signal is not None:
+        return None
+    write_stderr_unbuffered(f"Running {case.id()}\n")
+    result = unittest.TestResult()
+    try:
+        case.run(result)
+    except KeyboardInterrupt:
+        if stop_signal is None:
+            raise
+    return result
+
+
+def merge_results(result, case_result):
+    if case_result is None:
+        return
+    result.testsRun += case_result.testsRun
+    for outcome in ("failures", "errors", "skipped", "expectedFailures", "unexpectedSuccesses"):
+        getattr(result, outcome).extend(getattr(case_result, outcome))
+
+
+def run_parallel(result):
+    cases = {case.id().rsplit(".", 1)[-1]: case
+             for case in unittest.defaultTestLoader.loadTestsFromTestCase(TaskCases)}
+    serial_cases = [cases.pop(name) for name in SERIAL_TESTS]
+    # Start multi-dispatch cases early so they overlap independent cases.
+    long_cases = [cases.pop(name) for name in (
+        "test_forged_history_bytes_and_failed_or_missing_verifier_do_not_skip_tasks",
+        "test_actual_adapter_replans_add_edit_reorder_delete_and_preserve_history",
+        "test_actual_tangle_wave_preserves_embrace_consensus_root",
+        "test_actual_reasoning_wave_requires_nonempty_result_and_preserves_context",
+    )]
+    cpus = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count() or 1
+    try:
+        TaskCases.setUpClass()
+        with ThreadPoolExecutor(max_workers=min(6, cpus)) as executor:
+            for case_result in executor.map(run_case, [*long_cases, *cases.values()]):
+                merge_results(result, case_result)
+        for case in serial_cases:
+            if stop_signal is not None:
+                break
+            merge_results(result, run_case(case))
+    except KeyboardInterrupt:
+        if stop_signal is None:
+            raise
+    except Exception:
+        result.addError(unittest.FunctionTestCase(TaskCases.setUpClass), sys.exc_info())
+    finally:
+        TaskCases.doClassCleanups()
+        for error in TaskCases.tearDown_exceptions:
+            if stop_signal is not None:
+                write_stderr_unbuffered(f"Class cleanup failed during interrupt: {error[1]}\n")
+            result.addError(unittest.FunctionTestCase(TaskCases.doClassCleanups), error)
+
+
+def main():
+    for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(signum, request_stop)
+    ready = os.environ.get("OCTO_FEATURE_TASKS_READY")
+    if ready:
+        ready = Path(ready)
+        pending = ready.with_suffix(".tmp")
+        pending.write_text("ready\n")
+        pending.replace(ready)
+    try:
+        if len(sys.argv) > 1:
+            result = unittest.main(verbosity=2, exit=False).result
+        else:
+            result = unittest.TextTestRunner().run(run_parallel)
+    except KeyboardInterrupt:
+        if stop_signal is None:
+            raise
+        TaskCases.doClassCleanups()
+    if stop_signal is not None:
+        return 128 + stop_signal
+    if cleanup_incomplete:
+        write_stderr_unbuffered("Fixture session cleanup reported incomplete termination.\n")
+        return 1
+    return int(not result.wasSuccessful())
 
 
 if __name__ == "__main__":
-    unittest.main(verbosity=2)
+    sys.exit(main())
