@@ -94,12 +94,16 @@ def pids():
     return result
 
 
+def has_tag_checked(pid, entry):
+    if sys.platform.startswith("linux"):
+        with open(f"/proc/{pid}/environ", "rb") as handle:
+            return entry in handle.read().split(b"\0")
+    return entry in darwin_env(pid)
+
+
 def has_tag(pid, entry):
     try:
-        if sys.platform.startswith("linux"):
-            with open(f"/proc/{pid}/environ", "rb") as handle:
-                return entry in handle.read().split(b"\0")
-        return entry in darwin_env(pid)
+        return has_tag_checked(pid, entry)
     except OSError:
         return False
 
@@ -125,14 +129,19 @@ def kill_owned(pid, session, entry):
         except OSError as err:
             if err.errno != errno.ENOSYS:
                 # Never downgrade EMFILE/ENFILE/etc. to numeric kill or killpg.
-                # If the process is in our pinned session, report it alive so
-                # stop_run retries the session kill and pidfd open on the next pass.
+                # Keep stop_run retrying if the process belongs to our session,
+                # carries our run tag, or cannot be checked due to FD exhaustion.
                 if zombie(pid):
                     return False
                 try:
-                    return os.getsid(pid) == session
+                    if os.getsid(pid) == session:
+                        return True
                 except (ProcessLookupError, PermissionError):
                     return False
+                try:
+                    return has_tag_checked(pid, entry)
+                except OSError as tag_err:
+                    return tag_err.errno in (errno.EMFILE, errno.ENFILE)
             pidfd = None  # kernel without pidfd support
     try:
         if zombie(pid):
@@ -223,11 +232,13 @@ def watch(trigger, result, path_write, ready_write, session, entry):
                 os.close(path_write)
             except OSError:
                 pass
-        stop_run(session, entry)
-        if root is not None:
-            shutil.rmtree(root, ignore_errors=True)
-            if os.path.exists(root):
-                raise RuntimeError(f"could not remove {root}")
+        try:
+            stop_run(session, entry)
+        finally:
+            if root is not None:
+                shutil.rmtree(root, ignore_errors=True)
+                if os.path.exists(root):
+                    raise RuntimeError(f"could not remove {root}")
     try:
         os.write(result, b"00")  # one byte each for the supervisor and the sentinel
     except BrokenPipeError:
@@ -381,12 +392,11 @@ def main():
         os.close(control_read)
         if watchdog_ready and cleaned != b"0":
             try:
-                print(
-                    "council watchdog did not complete teardown",
-                    file=sys.stderr,
-                    flush=True,
+                os.write(
+                    sys.stderr.fileno(),
+                    b"council watchdog did not complete teardown\n",
                 )
-            except BrokenPipeError:
+            except OSError:
                 pass
 
     if interrupted:
