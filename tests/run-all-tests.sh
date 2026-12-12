@@ -108,6 +108,10 @@ run_test_suite() {
         PASSED_SUITES=$((PASSED_SUITES + 1))
         echo ""
         echo -e "${GREEN}  PASS: ${test_name}${NC}"
+    elif [[ "$test_rc" -eq 130 ]]; then
+        echo ""
+        echo -e "${YELLOW}  INTERRUPTED: ${test_name}${NC}"
+        exit 130
     else
         FAILED_SUITES=$((FAILED_SUITES + 1))
         echo ""

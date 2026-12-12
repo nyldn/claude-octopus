@@ -1,9 +1,17 @@
 #!/usr/bin/env bash
+set -euo pipefail
 
 # Run each contract in its own shell state and temporary directory. A group can
 # retain its own framework summary, traps, mocks, and errexit behavior.
-suite_tmp=$(mktemp -d "${TMPDIR:-/tmp}/octo-test.XXXXXX") || exit 1
-trap 'rm -rf -- "$suite_tmp"' EXIT
+suite_tmp_base="${TEST_TMP_DIR:-${TMPDIR:-/tmp}}"
+mkdir -p -- "$suite_tmp_base" || exit 1
+suite_tmp_base="$(cd -P -- "$suite_tmp_base" && pwd -P)" || exit 1
+suite_tmp="$(mktemp -d "$suite_tmp_base/octo-test.XXXXXX")" || exit 1
+cleanup_suite() {
+    chmod -R u+rwx -- "$suite_tmp" 2>/dev/null || true
+    rm -rf -- "$suite_tmp"
+}
+trap cleanup_suite EXIT
 export PYTHONDONTWRITEBYTECODE=1 OCTOPUS_SKIP_PROVIDER_PROBES=true
 unset CLAUDE_CODE_SESSION_ID CLAUDE_SESSION_ID CLAUDE_CONFIG_DIR CODEX_SESSION_ID CODEX_THREAD_ID
 unset OPENAI_API_KEY ANTHROPIC_API_KEY GEMINI_API_KEY GOOGLE_API_KEY
@@ -19,6 +27,11 @@ prepare_group() {
 
 group_failures=0
 record_group() {
+    if (( $2 == 130 )); then
+        cleanup_suite
+        trap - EXIT
+        exit 130
+    fi
     if (( $2 != 0 )); then
         printf 'Test group %s failed (status %d)\n' "$1" "$2" >&2
         group_failures=$((group_failures + 1))
@@ -26,8 +39,10 @@ record_group() {
 }
 
 # Security functions
+set +e
 (
 prepare_group 1 || exit 1
+set +uo pipefail
 # Test Suite: Security Functions (v7.9.0)
 # Tests URL validation, content wrapping, and security framing functions
 
@@ -367,11 +382,14 @@ echo
 test_summary
 )
 group_status=$?
+set -e
 record_group security-functions "$group_status"
 
 # Confined read
+set +e
 (
 prepare_group 2 || exit 1
+set +uo pipefail
 # Descriptor reads must reject replacement links and bound long single lines.
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
@@ -467,11 +485,14 @@ fi
 test_summary
 )
 group_status=$?
+set -e
 record_group confined-read "$group_status"
 
 # Persona confined content
+set +e
 (
 prepare_group 3 || exit 1
+set +uo pipefail
 # Persona prompt reads must keep the approved root through replacement races.
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
@@ -527,11 +548,14 @@ fi
 test_summary
 )
 group_status=$?
+set -e
 record_group persona-confined-content "$group_status"
 
 # Sentinel
+set +e
 (
 prepare_group 4 || exit 1
+set +uo pipefail
 # Tests sentinel work monitor (v8.18.0)
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -544,13 +568,24 @@ test_suite "Sentinel Work Monitor"
 test_sentinel_disabled_by_default() {
     test_case "Sentinel is disabled by default"
 
-    local output
-    output=$("$PROJECT_ROOT/scripts/orchestrate.sh" sentinel 2>&1) || true
+    local stub_bin="$TEST_TMP_DIR/sentinel-default-bin"
+    local gh_log="$TEST_TMP_DIR/sentinel-default-gh.log"
+    mkdir -p "$stub_bin"
+    cat > "$stub_bin/gh" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$SENTINEL_DEFAULT_GH_LOG"
+exit 99
+SH
+    chmod +x "$stub_bin/gh"
 
-    if echo "$output" | grep -qi "disabled\|OCTOPUS_SENTINEL_ENABLED"; then
+    local output
+    output=$(env -u OCTOPUS_SENTINEL_ENABLED PATH="$stub_bin:$PATH" SENTINEL_DEFAULT_GH_LOG="$gh_log" \
+        "$PROJECT_ROOT/scripts/orchestrate.sh" sentinel 2>&1) || true
+
+    if [[ ! -s "$gh_log" ]] && echo "$output" | grep -qi "disabled\|OCTOPUS_SENTINEL_ENABLED"; then
         test_pass
     else
-        test_fail "Expected disabled message, got: ${output:0:200}"
+        test_fail "Expected disabled message without invoking gh, got: ${output:0:200}"
     fi
 }
 
@@ -634,6 +669,7 @@ test_sentinel_dry_run_no_crash
 test_summary
 )
 group_status=$?
+set -e
 record_group sentinel "$group_status"
 
 (( group_failures == 0 ))

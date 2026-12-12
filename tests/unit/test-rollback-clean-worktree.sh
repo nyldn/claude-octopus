@@ -1,9 +1,17 @@
 #!/usr/bin/env bash
+set -euo pipefail
 
 # Run each contract in its own shell state and temporary directory. A group can
 # retain its own framework summary, traps, mocks, and errexit behavior.
-suite_tmp=$(mktemp -d "${TMPDIR:-/tmp}/octo-test.XXXXXX") || exit 1
-trap 'rm -rf -- "$suite_tmp"' EXIT
+suite_tmp_base="${TEST_TMP_DIR:-${TMPDIR:-/tmp}}"
+mkdir -p -- "$suite_tmp_base" || exit 1
+suite_tmp_base="$(cd -P -- "$suite_tmp_base" && pwd -P)" || exit 1
+suite_tmp="$(mktemp -d "$suite_tmp_base/octo-test.XXXXXX")" || exit 1
+cleanup_suite() {
+    chmod -R u+rwx -- "$suite_tmp" 2>/dev/null || true
+    rm -rf -- "$suite_tmp"
+}
+trap cleanup_suite EXIT
 export PYTHONDONTWRITEBYTECODE=1 OCTOPUS_SKIP_PROVIDER_PROBES=true
 unset CLAUDE_CODE_SESSION_ID CLAUDE_SESSION_ID CLAUDE_CONFIG_DIR CODEX_SESSION_ID CODEX_THREAD_ID
 unset OPENAI_API_KEY ANTHROPIC_API_KEY GEMINI_API_KEY GOOGLE_API_KEY
@@ -19,6 +27,11 @@ prepare_group() {
 
 group_failures=0
 record_group() {
+    if (( $2 == 130 )); then
+        cleanup_suite
+        trap - EXIT
+        exit 130
+    fi
     if (( $2 != 0 )); then
         printf 'Test group %s failed (status %d)\n' "$1" "$2" >&2
         group_failures=$((group_failures + 1))
@@ -26,8 +39,10 @@ record_group() {
 }
 
 # Rollback clean worktree
+set +e
 (
 prepare_group 1 || exit 1
+set +uo pipefail
 # Execute the rollback recipes against disposable repositories with user work.
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -370,11 +385,14 @@ then test_pass; else test_fail "rollback modified user work or rejected a clean 
 test_summary
 )
 group_status=$?
+set -e
 record_group rollback-clean-worktree "$group_status"
 
 # Rollback lessons backup
+set +e
 (
 prepare_group 2 || exit 1
+set +uo pipefail
 # Exercise the authored backup and restore recipes across separate shells.
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -530,11 +548,14 @@ then test_pass; else test_fail "rollback backup or recovery boundary failed"; fi
 test_summary
 )
 group_status=$?
+set -e
 record_group rollback-lessons-backup "$group_status"
 
 # Rollback submodule boundary
+set +e
 (
 prepare_group 3 || exit 1
+set +uo pipefail
 # Rollback must not claim to restore a submodule by changing its gitlink alone.
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -638,11 +659,14 @@ then test_pass; else test_fail "rollback changed a gitlink without restoring its
 test_summary
 )
 group_status=$?
+set -e
 record_group rollback-submodule-boundary "$group_status"
 
 # Rollback tree boundary
+set +e
 (
 prepare_group 4 || exit 1
+set +uo pipefail
 # Exercise the actual restore recipe where Git can leave a partial tree.
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -783,6 +807,7 @@ then test_pass; else test_fail "rollback accepted a partial or linked protected 
 test_summary
 )
 group_status=$?
+set -e
 record_group rollback-tree-boundary "$group_status"
 
 (( group_failures == 0 ))

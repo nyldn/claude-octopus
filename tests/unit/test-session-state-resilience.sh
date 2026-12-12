@@ -1,9 +1,77 @@
 #!/usr/bin/env bash
+set -euo pipefail
 
 # Run each contract in its own shell state and temporary directory. A group can
 # retain its own framework summary, traps, mocks, and errexit behavior.
-suite_tmp=$(mktemp -d "${TMPDIR:-/tmp}/octo-test.XXXXXX") || exit 1
-trap 'rm -rf -- "$suite_tmp"' EXIT
+suite_tmp_base="${TEST_TMP_DIR:-${TMPDIR:-/tmp}}"
+mkdir -p -- "$suite_tmp_base" || exit 1
+suite_tmp_base="$(cd -P -- "$suite_tmp_base" && pwd -P)" || exit 1
+suite_tmp="$(mktemp -d "$suite_tmp_base/octo-test.XXXXXX")" || exit 1
+cleanup_freeze_paths() {
+    local manifest path
+    for manifest in "$suite_tmp"/*/test/freeze-cleanup.paths; do
+        [[ -f "$manifest" ]] || continue
+        while IFS= read -r path; do
+            case "$path" in
+                /tmp/octopus-freeze-*.txt)
+                    rm -rf -- "$path" 2>/dev/null || true
+                    ;;
+            esac
+        done < "$manifest"
+    done
+}
+stop_suite_children() {
+    local pids pid tries=0 alive
+    pids="$(ps -ax -o pid= -o ppid= 2>/dev/null | awk -v root="$$" '
+        $1 ~ /^[0-9]+$/ && $2 ~ /^[0-9]+$/ { parent[$1] = $2 }
+        END {
+            for (p in parent) {
+                if (p == root) continue
+                cur = p
+                while (cur != "" && cur > 1) {
+                    if (cur == root) { print p; break }
+                    if (!(cur in parent)) break
+                    cur = parent[cur]
+                }
+            }
+        }' || true)"
+    for pid in $pids; do
+        kill -TERM "$pid" 2>/dev/null || true
+    done
+    while [[ "$tries" -lt 25 ]]; do
+        alive=0
+        for pid in $pids; do
+            if kill -0 "$pid" 2>/dev/null; then
+                alive=1
+                break
+            fi
+        done
+        [[ "$alive" -eq 0 ]] && break
+        sleep 0.02
+        tries=$((tries + 1))
+    done
+    for pid in $pids; do
+        kill -KILL "$pid" 2>/dev/null || true
+    done
+    wait 2>/dev/null || true
+}
+cleanup_suite() {
+    cleanup_freeze_paths
+    chmod -R u+rwx -- "$suite_tmp" 2>/dev/null || true
+    rm -rf -- "$suite_tmp"
+}
+interrupt_suite() {
+    local sig="$1"
+    trap '' INT TERM HUP
+    stop_suite_children
+    cleanup_suite
+    trap - EXIT "$sig"
+    kill -"$sig" $$
+}
+trap cleanup_suite EXIT
+trap 'interrupt_suite INT' INT
+trap 'interrupt_suite TERM' TERM
+trap 'interrupt_suite HUP' HUP
 export PYTHONDONTWRITEBYTECODE=1 OCTOPUS_SKIP_PROVIDER_PROBES=true
 unset CLAUDE_CODE_SESSION_ID CLAUDE_SESSION_ID CLAUDE_CONFIG_DIR CODEX_SESSION_ID CODEX_THREAD_ID
 unset OPENAI_API_KEY ANTHROPIC_API_KEY GEMINI_API_KEY GOOGLE_API_KEY
@@ -19,6 +87,11 @@ prepare_group() {
 
 group_failures=0
 record_group() {
+    if (( $2 == 130 )); then
+        cleanup_suite
+        trap - EXIT
+        exit 130
+    fi
     if (( $2 != 0 )); then
         printf 'Test group %s failed (status %d)\n' "$1" "$2" >&2
         group_failures=$((group_failures + 1))
@@ -26,8 +99,10 @@ record_group() {
 }
 
 # Session state resilience
+set +e
 (
 prepare_group 1 || exit 1
+set +uo pipefail
 # Regression coverage for #894: persistent Octopus state is optional cache,
 # not a reason for lifecycle hooks to fail or for readers to see partial JSON.
 
@@ -191,11 +266,14 @@ fi
 test_summary
 )
 group_status=$?
+set -e
 record_group session-state-resilience "$group_status"
 
 # Debug freeze state
+set +e
 (
 prepare_group 2 || exit 1
+set +uo pipefail
 # Execute the documented freeze activation against synthetic state only.
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -232,6 +310,34 @@ mirrors = [".claude/skills/skill-debug/SKILL.md", "skills/skill-debug/SKILL.md"]
 
 with tempfile.TemporaryDirectory(prefix="octo-debug-freeze-test-") as tmp:
     root = Path(tmp).resolve()
+    cleanup_manifest = root / "freeze-cleanup.paths"
+    active_worker = [None]
+
+    def register_cleanup_path(path_obj):
+        with cleanup_manifest.open("a", encoding="utf-8") as mf:
+            mf.write(str(path_obj) + "\n")
+            mf.flush()
+
+    def stop_active_worker():
+        w = active_worker[0]
+        if w is not None and w.poll() is None:
+            try:
+                os.killpg(w.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            try:
+                w.wait(timeout=2)
+            except Exception:
+                pass
+        active_worker[0] = None
+
+    def handle_cancel(signum, _frame):
+        stop_active_worker()
+        raise SystemExit(128 + signum)
+
+    for _sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(_sig, handle_cancel)
+
     module = root / "module"
     module.mkdir()
     other = root / "other"
@@ -279,6 +385,8 @@ with tempfile.TemporaryDirectory(prefix="octo-debug-freeze-test-") as tmp:
             pid_state_owned = False
             trace = root / uuid.uuid4().hex
             env["FREEZE_PROBE_PATH"] = str(trace)
+            register_cleanup_path(state)
+            register_cleanup_path(legacy)
             try:
                 if case == "valid-existing":
                     state.write_text(str(other) + "\n")
@@ -320,6 +428,7 @@ with tempfile.TemporaryDirectory(prefix="octo-debug-freeze-test-") as tmp:
                     "<module-directory>", str(module))], env=env,
                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                     start_new_session=True)
+                active_worker[0] = worker
                 try:
                     pid_state = Path("/tmp/octopus-freeze-" + str(worker.pid) + ".txt")
                     if missing_id and (pid_state.exists() or pid_state.is_symlink()):
@@ -327,7 +436,10 @@ with tempfile.TemporaryDirectory(prefix="octo-debug-freeze-test-") as tmp:
                         worker.communicate()
                         raise AssertionError("PID fixture already exists; refused to touch it")
                     pid_state_owned = missing_id
+                    if pid_state_owned:
+                        register_cleanup_path(pid_state)
                     stdout, stderr = worker.communicate("\n", timeout=2)
+                    active_worker[0] = None
                 except subprocess.TimeoutExpired:
                     # The new session's group contains only this probe and its children.
                     try:
@@ -390,6 +502,7 @@ with tempfile.TemporaryDirectory(prefix="octo-debug-freeze-test-") as tmp:
             except Exception as error:
                 print("FAIL\t" + mirror + ": " + case + ": " + str(error))
             finally:
+                stop_active_worker()
                 if state.is_dir() and not state.is_symlink():
                     state.rmdir()
                 else:
@@ -412,6 +525,7 @@ done < "$probe_results"
 test_summary
 )
 group_status=$?
+set -e
 record_group debug-freeze-state "$group_status"
 
 (( group_failures == 0 ))

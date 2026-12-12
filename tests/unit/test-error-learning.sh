@@ -1,9 +1,17 @@
 #!/usr/bin/env bash
+set -euo pipefail
 
 # Run each contract in its own shell state and temporary directory. A group can
 # retain its own framework summary, traps, mocks, and errexit behavior.
-suite_tmp=$(mktemp -d "${TMPDIR:-/tmp}/octo-test.XXXXXX") || exit 1
-trap 'rm -rf -- "$suite_tmp"' EXIT
+suite_tmp_base="${TEST_TMP_DIR:-${TMPDIR:-/tmp}}"
+mkdir -p -- "$suite_tmp_base" || exit 1
+suite_tmp_base="$(cd -P -- "$suite_tmp_base" && pwd -P)" || exit 1
+suite_tmp="$(mktemp -d "$suite_tmp_base/octo-test.XXXXXX")" || exit 1
+cleanup_suite() {
+    chmod -R u+rwx -- "$suite_tmp" 2>/dev/null || true
+    rm -rf -- "$suite_tmp"
+}
+trap cleanup_suite EXIT
 export PYTHONDONTWRITEBYTECODE=1 OCTOPUS_SKIP_PROVIDER_PROBES=true
 unset CLAUDE_CODE_SESSION_ID CLAUDE_SESSION_ID CLAUDE_CONFIG_DIR CODEX_SESSION_ID CODEX_THREAD_ID
 unset OPENAI_API_KEY ANTHROPIC_API_KEY GEMINI_API_KEY GOOGLE_API_KEY
@@ -19,6 +27,11 @@ prepare_group() {
 
 group_failures=0
 record_group() {
+    if (( $2 == 130 )); then
+        cleanup_suite
+        trap - EXIT
+        exit 130
+    fi
     if (( $2 != 0 )); then
         printf 'Test group %s failed (status %d)\n' "$1" "$2" >&2
         group_failures=$((group_failures + 1))
@@ -26,8 +39,10 @@ record_group() {
 }
 
 # Error learning
+set +e
 (
 prepare_group 1 || exit 1
+set +uo pipefail
 # tests/unit/test-error-learning.sh
 # Tests error learning loop (v8.19.0)
 
@@ -165,6 +180,9 @@ test_dry_run_with_error_learning() {
     local output
     output=$("$PROJECT_ROOT/scripts/orchestrate.sh" -n tangle "test" 2>&1)
     local exit_code=$?
+    if [[ $exit_code -eq 130 ]]; then
+        exit 130
+    fi
 
     if [[ $exit_code -eq 0 ]]; then
         test_pass
@@ -189,11 +207,14 @@ rm -f "$ALL_SRC"
 test_summary
 )
 group_status=$?
+set -e
 record_group error-learning "$group_status"
 
 # Learning scope
+set +e
 (
 prepare_group 2 || exit 1
+set +uo pipefail
 # Learned state never crosses projects or worktrees (sail-cruisey #3244: a
 # codex prompt for one worktree carried another worktree's review-prompt path
 # through the global heuristic pattern store).
@@ -278,11 +299,14 @@ else test_fail "B: '${ctx_b:0:80}' A: '${ctx_a:0:80}'"; fi
 test_summary
 )
 group_status=$?
+set -e
 record_group learning-scope "$group_status"
 
 # Strategy rotation
+set +e
 (
 prepare_group 3 || exit 1
+set +uo pipefail
 # Tests for strategy-rotation PostToolUse hook
 set -euo pipefail
 
@@ -478,6 +502,7 @@ fi
 test_summary
 )
 group_status=$?
+set -e
 record_group strategy-rotation "$group_status"
 
 (( group_failures == 0 ))

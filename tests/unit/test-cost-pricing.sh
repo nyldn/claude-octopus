@@ -1,9 +1,17 @@
 #!/usr/bin/env bash
+set -euo pipefail
 
 # Run each contract in its own shell state and temporary directory. A group can
 # retain its own framework summary, traps, mocks, and errexit behavior.
-suite_tmp=$(mktemp -d "${TMPDIR:-/tmp}/octo-test.XXXXXX") || exit 1
-trap 'rm -rf -- "$suite_tmp"' EXIT
+suite_tmp_base="${TEST_TMP_DIR:-${TMPDIR:-/tmp}}"
+mkdir -p -- "$suite_tmp_base" || exit 1
+suite_tmp_base="$(cd -P -- "$suite_tmp_base" && pwd -P)" || exit 1
+suite_tmp="$(mktemp -d "$suite_tmp_base/octo-test.XXXXXX")" || exit 1
+cleanup_suite() {
+    chmod -R u+rwx -- "$suite_tmp" 2>/dev/null || true
+    rm -rf -- "$suite_tmp"
+}
+trap cleanup_suite EXIT
 export PYTHONDONTWRITEBYTECODE=1 OCTOPUS_SKIP_PROVIDER_PROBES=true
 unset CLAUDE_CODE_SESSION_ID CLAUDE_SESSION_ID CLAUDE_CONFIG_DIR CODEX_SESSION_ID CODEX_THREAD_ID
 unset OPENAI_API_KEY ANTHROPIC_API_KEY GEMINI_API_KEY GOOGLE_API_KEY
@@ -19,6 +27,11 @@ prepare_group() {
 
 group_failures=0
 record_group() {
+    if (( $2 == 130 )); then
+        cleanup_suite
+        trap - EXIT
+        exit 130
+    fi
     if (( $2 != 0 )); then
         printf 'Test group %s failed (status %d)\n' "$1" "$2" >&2
         group_failures=$((group_failures + 1))
@@ -26,8 +39,10 @@ record_group() {
 }
 
 # Cost pricing
+set +e
 (
 prepare_group 1 || exit 1
+set +uo pipefail
 # Focused token-component pricing behavior.
 set -euo pipefail
 
@@ -306,11 +321,14 @@ fi
 test_summary
 )
 group_status=$?
+set -e
 record_group cost-pricing "$group_status"
 
 # Cost projections
+set +e
 (
 prepare_group 2 || exit 1
+set +uo pipefail
 # Tests for skill-cost-projections: HUD cost projection from per-phase averages
 set -euo pipefail
 
@@ -583,6 +601,7 @@ done
 test_summary
 )
 group_status=$?
+set -e
 record_group cost-projections "$group_status"
 
 (( group_failures == 0 ))

@@ -1,9 +1,17 @@
 #!/usr/bin/env bash
+set -euo pipefail
 
 # Run each contract in its own shell state and temporary directory. A group can
 # retain its own framework summary, traps, mocks, and errexit behavior.
-suite_tmp=$(mktemp -d "${TMPDIR:-/tmp}/octo-test.XXXXXX") || exit 1
-trap 'rm -rf -- "$suite_tmp"' EXIT
+suite_tmp_base="${TEST_TMP_DIR:-${TMPDIR:-/tmp}}"
+mkdir -p -- "$suite_tmp_base" || exit 1
+suite_tmp_base="$(cd -P -- "$suite_tmp_base" && pwd -P)" || exit 1
+suite_tmp="$(mktemp -d "$suite_tmp_base/octo-test.XXXXXX")" || exit 1
+cleanup_suite() {
+    chmod -R u+rwx -- "$suite_tmp" 2>/dev/null || true
+    rm -rf -- "$suite_tmp"
+}
+trap cleanup_suite EXIT
 export PYTHONDONTWRITEBYTECODE=1 OCTOPUS_SKIP_PROVIDER_PROBES=true
 unset CLAUDE_CODE_SESSION_ID CLAUDE_SESSION_ID CLAUDE_CONFIG_DIR CODEX_SESSION_ID CODEX_THREAD_ID
 unset OPENAI_API_KEY ANTHROPIC_API_KEY GEMINI_API_KEY GOOGLE_API_KEY
@@ -19,6 +27,11 @@ prepare_group() {
 
 group_failures=0
 record_group() {
+    if (( $2 == 130 )); then
+        cleanup_suite
+        trap - EXIT
+        exit 130
+    fi
     if (( $2 != 0 )); then
         printf 'Test group %s failed (status %d)\n' "$1" "$2" >&2
         group_failures=$((group_failures + 1))
@@ -26,8 +39,10 @@ record_group() {
 }
 
 # Codex sandbox mode
+set +e
 (
 prepare_group 1 || exit 1
+set +uo pipefail
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -113,11 +128,14 @@ fi
 test_summary
 )
 group_status=$?
+set -e
 record_group codex-sandbox-mode "$group_status"
 
 # Codex sandbox persistence
+set +e
 (
 prepare_group 2 || exit 1
+set +uo pipefail
 # Regression coverage for issue #648: restricted Codex hosts must not let
 # optional Octopus persistence block an otherwise healthy provider call.
 
@@ -249,6 +267,9 @@ set +e
 spawn_rc=$?
 set -e
 
+if [[ "$spawn_rc" -eq 130 ]]; then
+    exit 130
+fi
 if [[ "$spawn_rc" -eq 74 ]] && [[ ! -e "$spawn_marker" ]] && \
    grep -Fq 'Unable to persist planned execution contract' "$TEST_TMP_DIR/spawn.stderr"; then
     test_pass
@@ -276,6 +297,9 @@ set +e
 dry_run_rc=$?
 set -e
 
+if [[ "$dry_run_rc" -eq 130 ]]; then
+    exit 130
+fi
 if [[ "$dry_run_rc" -eq 0 ]] && [[ ! -e "$dry_run_marker" ]]; then
     test_pass
 else
@@ -350,6 +374,7 @@ fi
 test_summary
 )
 group_status=$?
+set -e
 record_group codex-sandbox-persistence "$group_status"
 
 (( group_failures == 0 ))
