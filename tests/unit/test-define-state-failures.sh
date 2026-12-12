@@ -5,6 +5,60 @@ set -euo pipefail
 SUITE_FILE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/${BASH_SOURCE[0]##*/}"
 SUITE_DIR="${SUITE_FILE%/*}"
 
+_section_collect_tree() {
+    local root="$1" skip_root="${2:-0}"
+    ps -ax -o pid= -o ppid= -o pgid= 2>/dev/null | awk -v root="$root" -v skip="$skip_root" '
+        $1 ~ /^[0-9]+$/ && $2 ~ /^[0-9]+$/ { parent[$1] = $2; group[$1] = $3 }
+        END {
+            for (p in parent) {
+                if (skip == 1 && p == root) continue
+                cur = p
+                while (cur != "" && cur > 1) {
+                    if (cur == root) {
+                        print p, group[p]
+                        break
+                    }
+                    if (!(cur in parent)) break
+                    cur = parent[cur]
+                }
+            }
+        }'
+}
+
+_section_kill_tree() {
+    local root="$1" skip_root="${2:-0}" my_pgid snap1 snap2 p g pid group
+    local -a all_pids=() all_groups=()
+    my_pgid="$(ps -o pgid= -p "$$" 2>/dev/null | tr -d '[:space:]')" || my_pgid=""
+    snap1="$(_section_collect_tree "$root" "$skip_root" || true)"
+    while IFS=' ' read -r p g; do
+        [[ -n "$p" ]] || continue
+        kill -STOP "$p" 2>/dev/null || :
+        if [[ "$p" == "$g" && "$p" != "$$" && "$g" != "$my_pgid" ]]; then
+            kill -STOP -- "-$g" 2>/dev/null || :
+            all_groups+=("$g")
+        fi
+        all_pids+=("$p")
+    done <<< "$snap1"
+    snap2="$(_section_collect_tree "$root" "$skip_root" || true)"
+    while IFS=' ' read -r p g; do
+        [[ -n "$p" ]] || continue
+        if [[ "$p" == "$g" && "$p" != "$$" && "$g" != "$my_pgid" ]]; then
+            all_groups+=("$g")
+        fi
+        all_pids+=("$p")
+    done <<< "$snap2"
+    if [[ ${#all_groups[@]} -gt 0 ]]; then
+        for group in "${all_groups[@]}"; do
+            kill -KILL -- "-$group" 2>/dev/null || :
+        done
+    fi
+    if [[ ${#all_pids[@]} -gt 0 ]]; then
+        for pid in "${all_pids[@]}"; do
+            kill -KILL "$pid" 2>/dev/null || :
+        done
+    fi
+}
+
 # Keep the framework counters in the supervisor. Each section starts a fresh
 # Bash with its own fixtures and writes its results before its EXIT trap runs.
 if [[ "${1:-}" != --section ]]; then
@@ -24,27 +78,21 @@ if [[ "${1:-}" != --section ]]; then
 
     section_pid=
     stop_section() {
-        local target="${section_pid:-}" pids pid tries=0 stat
+        local target="${section_pid:-}" snap p _g tries=0 stat
+        local -a pids=()
         if [[ -z "$target" ]]; then
             return 0
         fi
-        pids="$(ps -ax -o pid= -o ppid= 2>/dev/null | awk -v root="$target" '
-            { parent[$1] = $2 }
-            END {
-                for (p in parent) {
-                    cur = p
-                    while (cur != "" && cur > 1) {
-                        if (cur == root) { print p; break }
-                        if (!(cur in parent)) break
-                        cur = parent[cur]
-                    }
-                }
-            }')"
-        if [[ -n "$pids" ]]; then
-            for pid in $pids; do
-                kill -TERM "$pid" 2>/dev/null || :
+        snap="$(_section_collect_tree "$target" 0 || true)"
+        while IFS=' ' read -r p _g; do
+            [[ -n "$p" ]] || continue
+            pids+=("$p")
+        done <<< "$snap"
+        if [[ ${#pids[@]} -gt 0 ]]; then
+            for p in "${pids[@]}"; do
+                kill -TERM "$p" 2>/dev/null || :
             done
-            while [[ "$tries" -lt 15 ]]; do
+            while [[ "$tries" -lt 40 ]]; do
                 stat="$(ps -o stat= -p "$target" 2>/dev/null | tr -d '[:space:]')" || stat=""
                 if [[ -z "$stat" || "$stat" == Z* ]]; then
                     break
@@ -52,8 +100,9 @@ if [[ "${1:-}" != --section ]]; then
                 sleep 0.02
                 tries=$((tries + 1))
             done
-            for pid in $pids; do
-                kill -KILL "$pid" 2>/dev/null || :
+            _section_kill_tree "$target" 0
+            for p in "${pids[@]}"; do
+                kill -KILL "$p" 2>/dev/null || :
             done
         fi
         wait "$target" 2>/dev/null || :
@@ -150,6 +199,23 @@ if [[ "${1:-}" != --section ]]; then
     test_summary
     exit
 fi
+
+_section_interrupt() {
+    local sig="$1" sig_num=15
+    trap '' INT TERM HUP
+    case "$sig" in
+        HUP) sig_num=1 ;;
+        INT) sig_num=2 ;;
+        TERM) sig_num=15 ;;
+    esac
+    _section_kill_tree "$$" 1
+    trap - EXIT INT TERM HUP
+    kill -"$sig" "$$" 2>/dev/null || :
+    exit $((128 + sig_num))
+}
+trap '_section_interrupt INT' INT
+trap '_section_interrupt TERM' TERM
+trap '_section_interrupt HUP' HUP
 
 SECTION_NAME="$2"
 SECTION_DIR="$3"
