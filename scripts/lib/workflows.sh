@@ -7298,8 +7298,16 @@ ${obs_ctx}"
     fi
 
     # Session recovery check
-    if [[ "$RESUME_SESSION" == "true" ]] &&
-       resume_from=$(get_resume_phase "$request") && check_resume_session "$resume_from"; then
+    if [[ "$RESUME_SESSION" == "true" ]]; then
+        resume_from=$(get_resume_phase "$request") || resume_from=""
+        if [[ -n "$resume_from" && "$OCTOPUS_YAML_RUNTIME" == enabled &&
+              "$requested_debate_gates" != define && "$requested_debate_gates" != both ]]; then
+            log ERROR "YAML runtime cannot resume an Embrace checkpoint. Select auto or disabled to resume the saved work."
+            _cleanup_embrace_exports
+            return 1
+        fi
+    fi
+    if [[ -n "$resume_from" ]] && check_resume_session "$resume_from"; then
         log INFO "Resuming from phase: $resume_from"
     else
         resume_from=""

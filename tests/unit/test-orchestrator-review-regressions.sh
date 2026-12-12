@@ -1,10 +1,31 @@
 #!/usr/bin/env bash
+
 set -euo pipefail
 
+_suite_dir_arg="${BASH_SOURCE[0]%/*}"
+[[ "$_suite_dir_arg" == "${BASH_SOURCE[0]}" ]] && _suite_dir_arg="."
+[[ "$_suite_dir_arg" == /* ]] || _suite_dir_arg="$PWD/$_suite_dir_arg"
+SUITE_DIR="$(CDPATH='' cd -P -- "$_suite_dir_arg" && pwd -P)"
+SUITE_FILE="$SUITE_DIR/${BASH_SOURCE[0]##*/}"
+unset _suite_dir_arg
+# shellcheck source=tests/helpers/section-supervisor.sh
+source "$SUITE_DIR/../helpers/section-supervisor.sh"
+
+if [[ "${1:-}" != --section ]]; then
+    section_supervisor_run "Orchestrator review regressions" \
+        orchestrator-review-regressions \
+        rollback-preview-binding \
+        tool-policy \
+        contract-eval-replay
+fi
+
+section_worker_init "$@"
+shift 3
+
+case "$SECTION_NAME" in
+orchestrator-review-regressions)
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
-source "$SCRIPT_DIR/../helpers/test-framework.sh"
-test_suite "Orchestrator review regressions"
 ORCHESTRATOR="$PROJECT_ROOT/scripts/orchestrate.sh"
 log() { :; }
 
@@ -40,6 +61,7 @@ else
 fi
 
 test_case "concurrent registration, pruning and retirement retain every active task"
+# shellcheck disable=SC2034
 obsolete_token="$(octopus_pid_register "$$" codex obsolete-task)"
 retire_token="$(octopus_pid_register "$$" codex retire-target)"
 jobs_to_wait=()
@@ -62,6 +84,7 @@ fi
 test_case "provider-qualified agent names round-trip without shifting ledger fields"
 qualified_token="$(octopus_pid_register "$$" 'codex:gpt-test%3A' qualified)"
 qualified_row="$(awk -F: '$3 == "qualified" {print}' "$PID_FILE")"
+# shellcheck disable=SC2034
 IFS=: read -r qualified_pid qualified_agent qualified_task recorded_token <<< "$qualified_row"
 if [[ "$(octopus_pid_agent_name "$qualified_agent")" == 'codex:gpt-test%3A' && "$recorded_token" == "$qualified_token" ]]; then
     test_pass
@@ -96,6 +119,7 @@ fi
 
 test_case "dry-run release never invokes backend"
 rm -f "$RELEASE_CAPTURE"
+# shellcheck disable=SC2034
 DRY_RUN=true
 do_release 11.2.1 'Preview only' >/dev/null
 if [[ ! -e "$RELEASE_CAPTURE" ]]; then test_pass; else test_fail "dry-run invoked release"; fi
@@ -236,7 +260,9 @@ for workflow in probe tangle scoped; do
                     OCTOPUS_ACTIVE_PROBE_AGENTS=(codex)
                     OCTOPUS_ACTIVE_PROBE_TASK_IDS=("$task")
                 fi
+                # shellcheck disable=SC2034
                 OCTOPUS_ACTIVE_PROBE_SYNTHESIS_PID=""
+                # shellcheck disable=SC2034
                 OCTOPUS_ACTIVE_PROBE_SYNTHESIS_LAUNCHING=false
                 octopus_probe_cancel_active TERM
                 ;;
@@ -285,16 +311,25 @@ for workflow in probe tangle; do
     octopus_pid_register "$$" codex "$task" >/dev/null
     _octopus_probe_terminate_tree() { OCTO_PROCESS_CLEANUP_RESULT=unverified; return 1; }
     if [[ "$workflow" == probe ]]; then
+        # shellcheck disable=SC2034
         OCTOPUS_ACTIVE_PROBE_TASK_GROUP=retained
+        # shellcheck disable=SC2034
         OCTOPUS_ACTIVE_PROBE_PIDS=()
+        # shellcheck disable=SC2034
         OCTOPUS_ACTIVE_PROBE_AGENTS=()
+        # shellcheck disable=SC2034
         OCTOPUS_ACTIVE_PROBE_TASK_IDS=()
         octopus_probe_cancel_active TERM || true
     else
+        # shellcheck disable=SC2034
         review_kill_process_tree_frozen() { OCTO_PROCESS_CLEANUP_RESULT=unverified; return 1; }
+        # shellcheck disable=SC2034
         OCTOPUS_ACTIVE_TANGLE_TASK_GROUP=retained
+        # shellcheck disable=SC2034
         OCTOPUS_ACTIVE_TANGLE_PIDS=()
+        # shellcheck disable=SC2034
         OCTOPUS_ACTIVE_TANGLE_AGENTS=()
+        # shellcheck disable=SC2034
         OCTOPUS_ACTIVE_TANGLE_TASK_IDS=()
         octopus_tangle_cancel_active TERM || true
     fi
@@ -320,5 +355,412 @@ if [[ "$(printf '%s\n' "$verified_rows" | wc -l | tr -d ' ')" == 2 \
 else
     test_fail "batch verification repeated helpers or admitted an unrelated/unverifiable row"
 fi
+    ;;
 
-test_summary
+rollback-preview-binding)
+# Run rollback recipes in fresh shells after the confirmed Git context changes.
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+test_case "changed repositories, revisions, branches and targets require a new preview"
+if python3 -I - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY'
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+root = Path(sys.argv[1])
+checks = 0
+for tree in ('.claude/skills', 'skills'):
+    text = (root / tree / 'skill-rollback/SKILL.md').read_text().split('## Mode: ROLLBACK\n', 1)[1]
+    def recipe(step):
+        section = text.split('### Step ' + str(step) + ':', 1)[1]
+        return re.search(r'```bash\n(.*?)\n```', section, re.S)[1]
+    for step in (4, 6):
+        for change in ('head', 'branch', 'target', 'repository', 'missing-head',
+                       'missing-root', 'missing-ref', 'missing-target'):
+            with tempfile.TemporaryDirectory(dir=sys.argv[2]) as temporary:
+                repo = Path(temporary) / 'repo'
+                repo.mkdir()
+                env = dict(os.environ, GIT_CONFIG_GLOBAL='/dev/null', GIT_CONFIG_NOSYSTEM='1',
+                           GIT_AUTHOR_NAME='Fixture', GIT_AUTHOR_EMAIL='fixture@example.invalid',
+                           GIT_COMMITTER_NAME='Fixture', GIT_COMMITTER_EMAIL='fixture@example.invalid',
+                           CHECKPOINT_TAG='octo-checkpoint-fixture', LESSONS_PRESERVED='false')
+                def git(*args):
+                    return subprocess.check_output(['git', '-C', str(repo), *args], env=env,
+                                                   stderr=subprocess.DEVNULL)
+                git('init', '-q', '-b', 'main')
+                file = repo / 'work.txt'
+                file.write_text('checkpoint\n')
+                git('add', '.')
+                git('commit', '-qm', 'checkpoint')
+                git('tag', env['CHECKPOINT_TAG'])
+                file.write_text('current\n')
+                git('commit', '-qam', 'current')
+                preview = subprocess.run(['bash', '-c', recipe(2)], cwd=repo, env=env,
+                                         capture_output=True, text=True, check=True)
+                for line in preview.stdout.splitlines():
+                    if line.startswith(('ROLLBACK_PREVIEW_', 'ROLLBACK_TARGET_COMMIT=')):
+                        name, value = line.split('=', 1)
+                        env[name] = value
+                expected = {'ROLLBACK_PREVIEW_ROOT': str(repo.resolve()),
+                            'ROLLBACK_PREVIEW_HEAD': git('rev-parse', 'HEAD').decode().strip(),
+                            'ROLLBACK_PREVIEW_REF': git('symbolic-ref', 'HEAD').decode().strip(),
+                            'ROLLBACK_TARGET_COMMIT': git('rev-parse', env['CHECKPOINT_TAG'] + '^{commit}').decode().strip()}
+                for name, value in expected.items():
+                    assert env.get(name) == value, (tree, step, change, name, 'preview context missing or wrong')
+                if change == 'head':
+                    git('commit', '--allow-empty', '-qm', 'later commit')
+                elif change == 'branch':
+                    git('checkout', '-qb', 'other-branch')
+                elif change == 'target':
+                    git('tag', '-f', env['CHECKPOINT_TAG'], 'HEAD')
+                elif change == 'repository':
+                    other = Path(temporary) / 'other'
+                    git('clone', '-q', '--shared', str(repo), str(other))
+                    repo = other
+                    file = repo / 'work.txt'
+                else:
+                    env.pop({'missing-head': 'ROLLBACK_PREVIEW_HEAD',
+                             'missing-root': 'ROLLBACK_PREVIEW_ROOT',
+                             'missing-ref': 'ROLLBACK_PREVIEW_REF',
+                             'missing-target': 'ROLLBACK_TARGET_COMMIT'}[change], None)
+                before = (git('rev-parse', 'HEAD'), git('write-tree'), git('show-ref'), file.read_bytes())
+                result = subprocess.run(['bash', '-c', recipe(step)], cwd=repo, env=env,
+                                        capture_output=True, text=True, timeout=5)
+                assert result.returncode != 0, (tree, step, change, result.stdout)
+                diagnostic = 'Restore the confirmed preview' if change.startswith('missing-') else 'Rollback context changed'
+                assert diagnostic in result.stderr, (tree, step, change, result.stderr)
+                after = (git('rev-parse', 'HEAD'), git('write-tree'), git('show-ref'), file.read_bytes())
+                assert after == before, (tree, step, change, 'rollback mutated a different context')
+                checks += 1
+print(f'{checks} changed-context cases stopped without mutations')
+PY
+then test_pass; else test_fail "rollback accepted a changed or missing preview"; fi
+    ;;
+
+tool-policy)
+# Tests tool policy RBAC for personas (v8.19.0)
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+
+
+
+# Combined search target (functions decomposed to lib/ in v9.7.7+)
+ALL_SRC=$(mktemp)
+cat "$PROJECT_ROOT/scripts/orchestrate.sh" "$PROJECT_ROOT/scripts/lib/"*.sh > "$ALL_SRC" 2>/dev/null
+
+test_get_tool_policy_function_exists() {
+    test_case "get_tool_policy function exists"
+
+    if grep -q "get_tool_policy()" "$ALL_SRC"; then
+        test_pass
+    else
+        test_fail "get_tool_policy function not found"
+    fi
+}
+
+test_apply_tool_policy_function_exists() {
+    test_case "apply_tool_policy function exists"
+
+    if grep -q "apply_tool_policy()" "$ALL_SRC"; then
+        test_pass
+    else
+        test_fail "apply_tool_policy function not found"
+    fi
+}
+
+test_tool_policy_env_var() {
+    test_case "OCTOPUS_TOOL_POLICIES env var defaults to true"
+
+    if grep -q 'OCTOPUS_TOOL_POLICIES.*true' "$ALL_SRC"; then
+        test_pass
+    else
+        test_fail "OCTOPUS_TOOL_POLICIES default not true"
+    fi
+}
+
+test_researcher_policy() {
+    test_case "Researcher role gets read_search policy"
+
+    local func_body
+    func_body=$(sed -n '/^get_tool_policy()/,/^}/p' "$ALL_SRC")
+
+    if echo "$func_body" | grep -q "researcher.*read_search\|researcher.*)" && \
+       echo "$func_body" | grep -q "read_search"; then
+        test_pass
+    else
+        test_fail "Researcher not mapped to read_search"
+    fi
+}
+
+test_implementer_policy() {
+    test_case "Implementer role gets full policy"
+
+    local func_body
+    func_body=$(sed -n '/^get_tool_policy()/,/^}/p' "$ALL_SRC")
+
+    if echo "$func_body" | grep -q "implementer"; then
+        test_pass
+    else
+        test_fail "Implementer not found in policy mapping"
+    fi
+}
+
+test_code_reviewer_policy() {
+    test_case "Code-reviewer role gets read_exec policy"
+
+    local func_body
+    func_body=$(sed -n '/^get_tool_policy()/,/^}/p' "$ALL_SRC")
+
+    if echo "$func_body" | grep -q "code-reviewer" && echo "$func_body" | grep -q "read_exec"; then
+        test_pass
+    else
+        test_fail "Code-reviewer not mapped to read_exec"
+    fi
+}
+
+test_synthesizer_policy() {
+    test_case "Synthesizer role gets read_communicate policy"
+
+    local func_body
+    func_body=$(sed -n '/^get_tool_policy()/,/^}/p' "$ALL_SRC")
+
+    if echo "$func_body" | grep -q "synthesizer" && echo "$func_body" | grep -q "read_communicate"; then
+        test_pass
+    else
+        test_fail "Synthesizer not mapped to read_communicate"
+    fi
+}
+
+test_full_no_restriction() {
+    test_case "Full policy adds no restriction text"
+
+    local func_body
+    func_body=$(sed -n '/^apply_tool_policy()/,/^}/p' "$ALL_SRC")
+
+    if echo "$func_body" | grep -q 'full)'; then
+        test_pass
+    else
+        test_fail "Full policy handling not found"
+    fi
+}
+
+test_unknown_role_defaults_full() {
+    test_case "Unknown role defaults to full policy"
+
+    local func_body
+    func_body=$(sed -n '/^get_tool_policy()/,/^}/p' "$ALL_SRC")
+
+    if echo "$func_body" | grep -q '\*)' && echo "$func_body" | grep -q '"full"'; then
+        test_pass
+    else
+        test_fail "Unknown role default not full"
+    fi
+}
+
+test_env_var_disable() {
+    test_case "OCTOPUS_TOOL_POLICIES=false disables policies"
+
+    local func_body
+    func_body=$(sed -n '/^apply_tool_policy()/,/^}/p' "$ALL_SRC")
+
+    if echo "$func_body" | grep -q "OCTOPUS_TOOL_POLICIES"; then
+        test_pass
+    else
+        test_fail "Env var disable check not found"
+    fi
+}
+
+test_policy_applied_in_persona() {
+    test_case "Tool policy applied in apply_persona function"
+
+    if grep -A 40 "apply_persona()" "$ALL_SRC" | grep -q "apply_tool_policy"; then
+        test_pass
+    else
+        test_fail "apply_tool_policy not called in apply_persona"
+    fi
+}
+
+test_config_yaml_documentation() {
+    test_case "Tool policy documented in agents/config.yaml"
+
+    if grep -q "tool_policy\|Tool Policy\|tool policy" "$PROJECT_ROOT/agents/config.yaml"; then
+        test_pass
+    else
+        test_fail "Tool policy not documented in config.yaml"
+    fi
+}
+
+test_dry_run_with_tool_policy() {
+    test_case "Dry-run works with tool policy code"
+
+    local output
+    # shellcheck disable=SC2034
+    output=$("$PROJECT_ROOT/scripts/orchestrate.sh" -n tangle "test" 2>&1)
+    local exit_code=$?
+
+    if [[ $exit_code -eq 0 ]]; then
+        test_pass
+    else
+        test_fail "Dry-run failed: $exit_code"
+    fi
+}
+
+# Run tests
+test_get_tool_policy_function_exists
+test_apply_tool_policy_function_exists
+test_tool_policy_env_var
+test_researcher_policy
+test_implementer_policy
+test_code_reviewer_policy
+test_synthesizer_policy
+test_full_no_restriction
+test_unknown_role_defaults_full
+test_env_var_disable
+test_policy_applied_in_persona
+test_config_yaml_documentation
+test_dry_run_with_tool_policy
+
+for scenario in advisor reviewer unknown disabled skipped; do
+    test_case "roles without a persona preserve tool-policy behavior: $scenario"
+    if (
+        source "$PROJECT_ROOT/scripts/lib/dispatch.sh"
+        get_persona_instruction() { printf ''; }
+        # shellcheck disable=SC2034
+        DISABLE_PERSONAS=false OCTOPUS_TOOL_POLICIES=true
+        role=advisor skip=false expected='TOOL POLICY: You MUST NOT use Write, Edit, or Bash for modifications.'
+        case "$scenario" in
+            reviewer) role=code-reviewer; expected='TOOL POLICY: You MUST NOT use Write or Edit.' ;;
+            unknown) role=fixture-unknown; expected='fixture task' ;;
+            disabled)
+                # shellcheck disable=SC2034
+                OCTOPUS_TOOL_POLICIES=false
+                expected='fixture task'
+                ;;
+            skipped) skip=true; expected='fixture task' ;;
+        esac
+        observed="$(apply_persona "$role" 'fixture task' "$skip" '')"
+        if [[ "$expected" == 'fixture task' ]]; then
+            [[ "$observed" == "$expected" ]]
+        else
+            [[ "$observed" == *"$expected"* && "$observed" == *'fixture task'* ]]
+        fi
+    ); then test_pass; else test_fail "$scenario policy mismatch"; fi
+done
+
+rm -f "$ALL_SRC"
+    ;;
+
+contract-eval-replay)
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+
+test_case "every sanitized audit regression reaches its owning local contract"
+replay="$("$PROJECT_ROOT/scripts/helpers/replay-contract-evals.sh")"
+if jq -e '.total == 9 and .passed == 9 and .failed == 0 and all(.results[]; .matched)' <<< "$replay" >/dev/null; then
+    test_pass
+else
+    test_fail "contract replay failed: $replay"
+fi
+
+test_case "fleet scoring rewards validated recall and preserves minority misses"
+score_input="$TEST_TMP_DIR/score-input.json"
+printf '%s\n' '{
+  "schema_version": 1,
+  "ground_truth_finding_ids": ["A", "B"],
+  "runs": [
+    {"strategy":"owner-verifier","latency_ms":1000,"tokens":100,"cost_usd":0.1,
+     "findings":[
+       {"id":"A","validated":true,"reviewers":["owner"],"included":true},
+       {"id":"B","validated":true,"reviewers":["verifier"],"included":false}]},
+    {"strategy":"large-council","latency_ms":3000,"tokens":500,"cost_usd":0.8,
+     "findings":[
+       {"id":"A","validated":true,"reviewers":["seat-1","seat-2"],"included":true},
+       {"id":"C","validated":false,"reviewers":["seat-3"],"included":true}]}
+  ]
+}' > "$score_input"
+score="$(python3 "$PROJECT_ROOT/scripts/helpers/score-review-fleet.py" "$score_input")"
+if jq -e '
+    (.strategies[] | select(.strategy=="owner-verifier") |
+      .ground_truth_findings==2 and .unique_validated_findings==2 and
+      .surfaced_validated_findings==1 and
+      .unresolved_minority_findings==1 and .validated_finding_recall==0.5 and
+      .total_tokens==100 and .total_cost_usd==0.1) and
+    (.strategies[] | select(.strategy=="large-council") |
+      .unique_validated_findings==1 and .surfaced_validated_findings==1 and
+      .unresolved_minority_findings==0 and .validated_finding_recall==0.5 and
+      .total_tokens==500 and .total_cost_usd==0.8)
+  ' <<< "$score" >/dev/null; then
+    test_pass
+else
+    test_fail "evidence-weighted fleet score mismatch: $score"
+fi
+
+test_case "invalid scorer input fails closed"
+if printf '{"schema_version":1,"ground_truth_finding_ids":[],"runs":[]}' |
+   python3 "$PROJECT_ROOT/scripts/helpers/score-review-fleet.py" >/dev/null 2>&1; then
+    test_fail "invalid scorer schema was accepted"
+else
+    test_pass
+fi
+
+test_case "fleet scoring treats unavailable numeric metrics as zero"
+score_input="$TEST_TMP_DIR/score-null-metrics.json"
+printf '%s\n' '{
+  "schema_version": 1,
+  "ground_truth_finding_ids": ["A"],
+  "runs": [
+    {"strategy":"partial","latency_ms":null,"tokens":"n/a","cost_usd":null,"findings":[]}
+  ]
+}' > "$score_input"
+if score="$(python3 "$PROJECT_ROOT/scripts/helpers/score-review-fleet.py" "$score_input")" &&
+   jq -e '.strategies[0].median_latency_ms == 0 and .strategies[0].total_tokens == 0 and .strategies[0].total_cost_usd == 0' <<< "$score" >/dev/null; then
+    test_pass
+else
+    test_fail "unavailable numeric metrics crashed or changed zero defaults"
+fi
+
+test_case "fleet scoring rejects malformed findings without a traceback"
+score_input="$TEST_TMP_DIR/score-malformed-findings.json"
+printf '%s\n' '{
+  "schema_version": 1,
+  "ground_truth_finding_ids": ["A"],
+  "runs": [
+    {"strategy":"partial","findings":{"id":"A","validated":true}}
+  ]
+}' > "$score_input"
+score_error="$TEST_TMP_DIR/score-malformed-findings.err"
+if python3 "$PROJECT_ROOT/scripts/helpers/score-review-fleet.py" "$score_input" > /dev/null 2> "$score_error"; then
+    test_fail "malformed findings object was accepted"
+elif grep -Fq 'Traceback' "$score_error"; then
+    test_fail "malformed findings emitted a traceback: $(cat "$score_error")"
+else
+    test_pass
+fi
+
+test_case "fleet scoring rejects malformed reviewers without a traceback"
+score_input="$TEST_TMP_DIR/score-malformed-reviewers.json"
+printf '%s\n' '{
+  "schema_version": 1,
+  "ground_truth_finding_ids": ["A"],
+  "runs": [
+    {"strategy":"partial","findings":[{"id":"A","validated":true,"reviewers":null}]}
+  ]
+}' > "$score_input"
+score_error="$TEST_TMP_DIR/score-malformed-reviewers.err"
+if python3 "$PROJECT_ROOT/scripts/helpers/score-review-fleet.py" "$score_input" > /dev/null 2> "$score_error"; then
+    test_fail "malformed reviewers value was accepted"
+elif grep -Fq 'Traceback' "$score_error"; then
+    test_fail "malformed reviewers emitted a traceback: $(cat "$score_error")"
+else
+    test_pass
+fi
+    ;;
+
+    *) exit 2 ;;
+esac
+
+section_worker_finish

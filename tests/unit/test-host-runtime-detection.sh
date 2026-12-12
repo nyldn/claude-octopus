@@ -1,4 +1,28 @@
 #!/usr/bin/env bash
+set -euo pipefail
+
+_c9_orig_pwd="$(pwd -P)"
+_c9_suite_dir_arg="${BASH_SOURCE[0]%/*}"
+[[ "$_c9_suite_dir_arg" == "${BASH_SOURCE[0]}" ]] && _c9_suite_dir_arg="."
+case "$_c9_suite_dir_arg" in
+    /*) ;;
+    *) _c9_suite_dir_arg="${_c9_orig_pwd%/}/$_c9_suite_dir_arg" ;;
+esac
+_C9_SUITE_DIR="$(CDPATH='' cd -P -- "$_c9_suite_dir_arg" && pwd -P)"
+unset _c9_orig_pwd _c9_suite_dir_arg
+
+# shellcheck source=tests/helpers/c9-group-supervisor.sh
+source "$_C9_SUITE_DIR/../helpers/c9-group-supervisor.sh"
+c9_supervisor_init
+
+# Host runtime detection
+c9_begin_group host-runtime-detection
+set +e
+set -m
+(
+export OCTO_C9_GROUP_TAG="$group_tag"
+prepare_group host-runtime-detection || exit 1
+set +uo pipefail
 # Host runtime detection: runtime markers must outrank the CODEX_HOME config
 # hint. An exported CODEX_HOME inside Claude Code made Octopus treat the session
 # as a Codex host, so council marked codex seats host-native (same quorum loss
@@ -22,7 +46,9 @@ CHECKOUT="/home/u/src/claude-octopus"
 detect() {
     local fn="$1" root="$2"
     shift 2
-    env -i "PATH=${PATH}" "HOME=${TEST_TMP_DIR}" "$@" bash -c '
+    local tag_env=()
+    [[ -n "${OCTO_C9_GROUP_TAG:-}" ]] && tag_env=("OCTO_C9_GROUP_TAG=$OCTO_C9_GROUP_TAG")
+    env -i "PATH=${PATH}" "HOME=${TEST_TMP_DIR}" "${tag_env[@]+"${tag_env[@]}"}" "$@" bash -c '
         source "$1/scripts/lib/host-runtime.sh"
         source "$1/scripts/lib/lifecycle.sh" >/dev/null 2>&1 || true
         source "$1/scripts/lib/plugin-update.sh" >/dev/null 2>&1 || true
@@ -152,3 +178,742 @@ else
 fi
 
 test_summary
+) </dev/null &
+group_pid=$!
+group_pgid=$group_pid
+set +m
+c9_finish_group host-runtime-detection "$group_pid"
+set -e
+
+# Configurable fallback chains
+c9_begin_group configurable-fallback-chains
+set +e
+set -m
+(
+export OCTO_C9_GROUP_TAG="$group_tag"
+prepare_group configurable-fallback-chains || exit 1
+set +uo pipefail
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+source "$SCRIPT_DIR/../helpers/test-framework.sh"
+source "$PROJECT_ROOT/scripts/lib/model-resolver.sh"
+source "$PROJECT_ROOT/scripts/lib/workflows.sh"
+
+test_suite "configurable fallback chains"
+
+TMP_ROOT="$TEST_TMP_DIR"
+CFG="$TEST_TMP_DIR/providers.json"
+mkdir -p "$TEST_TMP_DIR/model-cache"
+mkdir -p "$TEST_TMP_DIR/provider-allowlist"
+export TMPDIR="$TEST_TMP_DIR/model-cache"
+export OCTOPUS_PROVIDERS_CONFIG="$CFG"
+unset OCTO_ALLOWED_PROVIDERS
+export OCTOPUS_CONFIG_DIR="$TEST_TMP_DIR/provider-allowlist"
+
+write_config() {
+    cat > "$CFG" <<'JSON'
+{
+  "providers": {
+    "codex": {
+      "default": "gpt-5.6-terra",
+      "council": "gpt-5.5"
+    },
+    "claude": {
+      "default": "claude-sonnet-5"
+    }
+  },
+  "routing": {
+    "roles": {
+      "code-reviewer": {"provider":"codex","model":"gpt-5.6-luna"},
+      "implementer-heavy": {"provider":"codex","model":"gpt-5.6-sol"},
+      "architect": {"provider":"claude","model":"claude-opus-4.8"}
+    }
+  }
+}
+JSON
+}
+write_config
+
+test_case "built-in default chain is code-reviewer -> implementer-heavy -> architect"
+chain=$(octo_fallback_builtin_chain_json default | jq -r '[.[].role] | join(",")')
+if [[ "$chain" == "code-reviewer,implementer-heavy,architect" ]]; then test_pass; else test_fail "unexpected default: $chain"; fi
+
+test_case "default roles resolve through routing.roles provider and model"
+specs=$(octo_fallback_chain_agent_specs default)
+expected=$'codex:gpt-5.6-luna\ncodex:gpt-5.6-sol\nclaude:claude-opus-4.8'
+if [[ "$specs" == "$expected" ]]; then test_pass; else test_fail "unexpected specs: [$specs]"; fi
+
+test_case "built-in role defaults remain bare so session model precedence is preserved"
+printf '%s\n' '{"routing":{"fallbackChains":{"default":[{"role":"code-reviewer"}]}}}' > "$CFG"
+specs=$(octo_fallback_chain_agent_specs default)
+resolved=$(OCTOPUS_CODEX_MODEL=gpt-session-override resolve_octopus_model codex "$specs" "tangle" "code-reviewer")
+if [[ "$specs" == "codex-review" && "$resolved" == "gpt-session-override" ]]; then
+    test_pass
+else
+    test_fail "role default became an exact pin or bypassed session precedence: spec=[$specs] model=[$resolved]"
+fi
+write_config
+
+test_case "session model overrides beat configured fallback role models"
+printf '%s\n' '{"routing":{"roles":{"code-reviewer":{"provider":"codex","model":"gpt-role-default"}},"fallbackChains":{"default":[{"role":"code-reviewer"}]}}}' > "$CFG"
+specs=$(OCTOPUS_CODEX_MODEL=gpt-session-override octo_fallback_chain_agent_specs default)
+if [[ "$specs" == "codex:gpt-session-override" ]]; then
+    test_pass
+else
+    test_fail "configured role model bypassed session precedence: [$specs]"
+fi
+write_config
+
+test_case "session model overrides beat legacy string role models"
+printf '%s\n' '{"routing":{"roles":{"code-reviewer":"gpt-role-default"},"fallbackChains":{"default":[{"role":"code-reviewer"}]}}}' > "$CFG"
+specs=$(OCTOPUS_CODEX_MODEL=gpt-session-override octo_fallback_chain_agent_specs default)
+if [[ "$specs" == "codex-review:gpt-session-override" ]]; then
+    test_pass
+else
+    test_fail "legacy role model bypassed session precedence: [$specs]"
+fi
+write_config
+
+test_case "bare-provider role routes clear the inherited static-role model"
+jq '.routing.roles["code-reviewer"]="claude" | .routing.fallbackChains.default=[{"role":"code-reviewer"}]' "$CFG" > "$CFG.tmp"
+mv "$CFG.tmp" "$CFG"
+specs=$(octo_fallback_chain_agent_specs default)
+if [[ "$specs" == "claude" ]]; then test_pass; else test_fail "bare provider retained the prior role model: [$specs]"; fi
+
+test_case "legacy agy-research role routes remain on the AGY provider"
+jq '.routing.roles["code-reviewer"]="agy-research" | .routing.fallbackChains.default=[{"role":"code-reviewer"}]' "$CFG" > "$CFG.tmp"
+mv "$CFG.tmp" "$CFG"
+specs=$(octo_fallback_chain_agent_specs default)
+if [[ "$specs" == "agy" ]]; then test_pass; else test_fail "agy-research was treated as a model or rerouted: [$specs]"; fi
+
+test_case "provider capability role routes resolve to a concrete model"
+jq '.routing.roles["code-reviewer"]="codex:council" | .routing.fallbackChains.default=[{"role":"code-reviewer"}]' "$CFG" > "$CFG.tmp"
+mv "$CFG.tmp" "$CFG"
+specs=$(octo_fallback_chain_agent_specs default)
+if [[ "$specs" == "codex:gpt-5.5" ]]; then test_pass; else test_fail "provider capability was not recursively resolved: [$specs]"; fi
+write_config
+
+test_case "providers.json may replace the fallback chain"
+jq '.routing.fallbackChains.default=[{"role":"architect"},{"provider":"commandcode","model":"custom/model"}]' "$CFG" > "$CFG.tmp"
+mv "$CFG.tmp" "$CFG"
+specs=$(octo_fallback_chain_agent_specs default)
+expected=$'claude:claude-opus-4.8\ncommandcode:custom/model'
+if [[ "$specs" == "$expected" ]]; then test_pass; else test_fail "override not honored: [$specs]"; fi
+
+test_case "configured fallback cannot select explicit-only Astra without an invocation grant"
+jq '.routing.fallbackChains.default=[{"provider":"codex","model":"gpt-6-astra"}]' "$CFG" > "$CFG.tmp"
+mv "$CFG.tmp" "$CFG"
+specs=""
+rc=0
+specs=$(octo_fallback_chain_agent_specs default review 2>/dev/null) || rc=$?
+if [[ "$rc" -ne 0 && -z "$specs" ]]; then
+    test_pass
+else
+    test_fail "automatic fallback admitted Astra: rc=$rc specs=[$specs]"
+fi
+
+test_case "invocation-scoped fallback grant admits only its exact frontier model"
+specs=$(octo_fallback_chain_agent_specs default review gpt-6-astra 2>/dev/null || true)
+if [[ "$specs" == "codex:gpt-6-astra" ]]; then
+    test_pass
+else
+    test_fail "exact invocation grant did not admit Astra: [$specs]"
+fi
+
+test_case "provider-native Astra namespace remains explicit-only in fallback chains"
+jq '.routing.fallbackChains.default=[{"provider":"commandcode","model":"openai/gpt-6-astra"}]' "$CFG" > "$CFG.tmp"
+mv "$CFG.tmp" "$CFG"
+specs=""
+rc=0
+specs=$(octo_fallback_chain_agent_specs default review 2>/dev/null) || rc=$?
+if [[ "$rc" -ne 0 && -z "$specs" ]]; then
+    test_pass
+else
+    test_fail "provider-native Astra bypassed fallback admission: rc=$rc specs=[$specs]"
+fi
+write_config
+
+test_case "provider aliases canonicalize and equivalent candidates are deduplicated"
+printf '%s\n' '{"routing":{"fallbackChains":{"default":[{"provider":"anthropic","model":"claude-opus-4.8"},{"provider":"agy"},{"provider":"antigravity"},{"provider":"gemini"}]}}}' > "$CFG"
+specs=$(octo_fallback_chain_agent_specs default)
+expected=$'claude:claude-opus-4.8\nagy'
+if [[ "$specs" == "$expected" ]]; then
+    test_pass
+else
+    test_fail "aliases were rejected or retried: [$specs]"
+fi
+
+assert_invalid_chain_fails_closed() {
+    local description="$1" contents="$2" output="" rc=0
+    test_case "$description"
+    printf '%s\n' "$contents" > "$CFG"
+    output=$(octo_fallback_chain_agent_specs default 2>/dev/null) || rc=$?
+    if [[ "$rc" -ne 0 && -z "$output" ]]; then
+        test_pass
+    else
+        test_fail "invalid chain fell back or partially dispatched: rc=$rc output=[$output]"
+    fi
+}
+
+assert_invalid_chain_fails_closed \
+    "malformed providers JSON fails closed" \
+    '{"routing":{"fallbackChains":'
+assert_invalid_chain_fails_closed \
+    "wrong fallback chain type fails closed" \
+    '{"routing":{"fallbackChains":{"default":{"attempts":"codex"}}}}'
+assert_invalid_chain_fails_closed \
+    "wrong routing object type fails closed" \
+    '{"routing":"codex"}'
+assert_invalid_chain_fails_closed \
+    "wrong routing roles type fails closed" \
+    '{"routing":{"roles":"broken"}}'
+assert_invalid_chain_fails_closed \
+    "wrong routing phases type fails closed" \
+    '{"routing":{"phases":["codex"]}}'
+assert_invalid_chain_fails_closed \
+    "unknown fallback role fails closed" \
+    '{"routing":{"fallbackChains":{"default":[{"role":"made-up-role"}]}}}'
+assert_invalid_chain_fails_closed \
+    "invalid fallback candidate fails the whole chain" \
+    '{"routing":{"fallbackChains":{"default":[{"provider":"claude"},{"provider":"not-a-provider"}]}}}'
+
+test_case "malformed nested routing blocks every runtime dispatch"
+printf '%s\n' '{"routing":{"roles":"broken"}}' > "$CFG"
+dispatch_marker="$TEST_TMP_DIR/malformed-routing-dispatched"
+rm -f "$dispatch_marker"
+malformed_rc=0
+malformed_output="$({
+    run_agent_sync() {
+        : > "$dispatch_marker"
+        printf '%s\n' 'usable result'
+    }
+    run_agent_sync_fallback_chain agy 'plan it' 30 researcher tangle '' default
+} 2>/dev/null)" || malformed_rc=$?
+if [[ "$malformed_rc" -ne 0 && -z "$malformed_output" && ! -e "$dispatch_marker" ]]; then
+    test_pass
+else
+    test_fail "malformed nested routing dispatched: rc=$malformed_rc output=[$malformed_output]"
+fi
+
+write_config
+is_agent_available_v2() { [[ "$1" == "claude" ]]; }
+test_case "technical availability uses the same configured/default chain"
+chosen=$(octo_fallback_first_available default commandcode)
+if [[ "$chosen" == "claude:claude-opus-4.8" ]]; then test_pass; else test_fail "expected qualified claude spec, got $chosen"; fi
+
+test_case "technical fallback prefers fail-closed v2 availability when present"
+is_agent_available() { return 0; }
+is_agent_available_v2() { [[ "$1" == "claude" ]]; }
+chosen=$(octo_fallback_first_available default commandcode)
+if [[ "$chosen" == "claude:claude-opus-4.8" ]]; then test_pass; else test_fail "legacy fail-open availability leaked into fallback selection: $chosen"; fi
+
+test_case "technical fallback fails closed when v2 availability is absent"
+unset -f is_agent_available_v2
+is_agent_available() { return 0; }
+chain_specs="$(octo_fallback_chain_agent_specs default)"
+if [[ -z "$chain_specs" ]]; then
+  test_fail "default fallback chain unexpectedly empty; fail-closed assertion would be vacuous"
+elif chosen=$(octo_fallback_first_available default commandcode); then
+  test_fail "legacy fail-open availability selected an unverified fallback: $chosen"
+else
+  test_pass
+fi
+is_agent_available_v2() { [[ "$1" == "claude" ]]; }
+
+test_case "technical fallback preserves explicit provider:model candidates"
+jq '.routing.fallbackChains.default=[{"provider":"claude","model":"claude-opus-4.8"}]' "$CFG" > "$CFG.tmp"
+mv "$CFG.tmp" "$CFG"
+chosen=$(octo_fallback_first_available default commandcode)
+if [[ "$chosen" == "claude:claude-opus-4.8" ]]; then test_pass; else test_fail "explicit model was lost: $chosen"; fi
+write_config
+
+test_case "technical fallback rejects a chain containing an invalid qualified candidate"
+jq '.routing.fallbackChains.default=[{"provider":"claude","model":"bad model"},{"provider":"claude","model":"claude-opus-4.8"}]' "$CFG" > "$CFG.tmp"
+mv "$CFG.tmp" "$CFG"
+chosen=""
+rc=0
+chosen=$(octo_fallback_first_available default commandcode) || rc=$?
+if [[ "$rc" -ne 0 && -z "$chosen" ]]; then test_pass; else test_fail "invalid qualified candidate was skipped: rc=$rc chosen=[$chosen]"; fi
+
+test_case "technical fallback fails closed when every qualified candidate is invalid"
+jq '.routing.fallbackChains.default=[{"provider":"claude","model":"bad model"},{"provider":"claude","model":"also\tbad"}]' "$CFG" > "$CFG.tmp"
+mv "$CFG.tmp" "$CFG"
+if chosen=$(octo_fallback_first_available default commandcode); then
+  test_fail "invalid qualified chain selected a candidate: $chosen"
+else
+  test_pass
+fi
+write_config
+
+ATTEMPTS="$TMP_ROOT/attempts.log"
+: > "$ATTEMPTS"
+validate_protocol() {
+    [[ "$1" == *"DECISIONS:"* && "$1" == *"DECOMPOSITION:"* ]]
+}
+run_agent_sync() {
+    local spec="$1" role="$4" phase="$5"
+    printf '%s|%s|%s\n' "$spec" "$role" "$phase" >> "$ATTEMPTS"
+    case "$spec" in
+        commandcode:primary) printf '   \n'; return 0 ;;
+        codex:gpt-5.6-luna) printf 'I will inspect this first.\n'; return 0 ;;
+        codex:gpt-5.6-sol) printf 'DECISIONS:\n- ACCEPT fix\nDECOMPOSITION:\n1. [CODING] valid\n'; return 0 ;;
+        claude:claude-opus-4.8) printf 'DECISIONS:\n- ACCEPT last\nDECOMPOSITION:\n1. [CODING] last\n'; return 0 ;;
+        commandcode:technical-fail) return 42 ;;
+        *) return 7 ;;
+    esac
+}
+log() { :; }
+
+test_case "empty and semantically invalid success both advance the same chain"
+: > "$ATTEMPTS"
+out=$(run_agent_sync_fallback_chain commandcode:primary 'plan it' 30 researcher tangle validate_protocol default)
+count=$(wc -l < "$ATTEMPTS" | tr -d ' ')
+roles=$(cut -d'|' -f2 "$ATTEMPTS" | sort -u)
+phases=$(cut -d'|' -f3 "$ATTEMPTS" | sort -u)
+if [[ "$out" == *"DECOMPOSITION:"* && "$count" -eq 3 && "$roles" == "researcher" && "$phases" == "tangle" ]]; then
+    test_pass
+else
+    test_fail "semantic fallback failed: count=$count roles=$roles phases=$phases out=[$out]"
+fi
+
+test_case "process failure advances through the same chain"
+: > "$ATTEMPTS"
+out=$(run_agent_sync_fallback_chain commandcode:technical-fail 'plan it' 30 researcher tangle validate_protocol default)
+first=$(sed -n '1p' "$ATTEMPTS" | cut -d'|' -f1)
+second=$(sed -n '2p' "$ATTEMPTS" | cut -d'|' -f1)
+if [[ "$first" == "commandcode:technical-fail" && "$second" == "codex:gpt-5.6-luna" && "$out" == *"DECOMPOSITION:"* ]]; then
+    # Luna is semantically invalid, so Sol should ultimately satisfy the validator.
+    [[ $(wc -l < "$ATTEMPTS") -eq 3 ]] && test_pass || test_fail "expected three attempts"
+else
+    test_fail "technical fallback did not use common chain"
+fi
+
+test_case "chain exhausts and fails closed when every candidate is unusable"
+run_agent_sync() {
+    printf '%s\n' "$1" >> "$ATTEMPTS"
+    printf 'not-valid\n'
+    return 0
+}
+: > "$ATTEMPTS"
+rc=0
+run_agent_sync_fallback_chain commandcode:primary 'plan it' 30 researcher tangle validate_protocol default >/dev/null || rc=$?
+if [[ "$rc" -ne 0 ]] && grep -c 'claude:claude-opus-4.8' "$ATTEMPTS" >/dev/null; then test_pass; else test_fail "chain did not exhaust safely"; fi
+
+test_case "runtime, empty, and semantic failures use one real decomposition fallback path"
+if (
+    : > "$ATTEMPTS"
+    tangle_decomposition_output_usable() { validate_protocol "$1"; }
+    octo_fallback_chain_agent_specs() {
+        printf '%s\n' agy antigravity gemini codex:gpt-5.6-luna codex:gpt-5.6-sol
+    }
+    run_agent_sync() {
+        local spec="$1" role="$4" phase="$5"
+        printf '%s|%s|%s\n' "$spec" "$role" "$phase" >> "$ATTEMPTS"
+        case "$spec" in
+            commandcode:primary) return 42 ;;
+            codex:gpt-5.5) printf '   \n' ;;
+            agy) printf 'not a decomposition\n' ;;
+            codex:gpt-5.6-luna) printf 'still not a decomposition\n' ;;
+            codex:gpt-5.6-sol) printf 'DECISIONS:\n- ACCEPT\nDECOMPOSITION:\n1. [CODING] valid\n' ;;
+            *) return 7 ;;
+        esac
+    }
+    out=$(tangle_run_decomposition_fallbacks commandcode:primary codex:gpt-5.5 'plan it' 30)
+    attempted_specs=$(cut -d'|' -f1 "$ATTEMPTS" | paste -sd, -)
+    [[ "$out" == *"DECOMPOSITION:"* ]] && \
+        [[ "$attempted_specs" == "commandcode:primary,codex:gpt-5.5,agy,codex:gpt-5.6-luna,codex:gpt-5.6-sol" ]]
+); then
+    test_pass
+else
+    test_fail "real fallback path did not handle all failure classes or deduplicate aliases"
+fi
+
+ALLOWLIST_LOG="$TMP_ROOT/allowlist.log"
+run_agent_sync() {
+    printf '%s\n' "$1" >> "$ATTEMPTS"
+    case "$1" in
+        codex|codex:*|codex-review|codex-review:*) return 1 ;;
+        claude:claude-opus-4.8) printf 'DECISIONS:\n- ACCEPT\nDECOMPOSITION:\n1. [CODING] allowed\n' ;;
+        *) printf 'DECISIONS:\n- ACCEPT\nDECOMPOSITION:\n1. [CODING] disallowed\n' ;;
+    esac
+}
+log() { printf '%s %s\n' "$1" "$2" >> "$ALLOWLIST_LOG"; }
+
+test_case "fallback chain never dispatches a candidate outside the provider allowlist"
+: > "$ATTEMPTS"
+: > "$ALLOWLIST_LOG"
+out=$(OCTO_ALLOWED_PROVIDERS="codex claude" run_agent_sync_fallback_chain agy 'plan it' 30 researcher tangle validate_protocol default codex)
+attempted=$(paste -sd, - < "$ATTEMPTS")
+if [[ "$attempted" == "codex,codex:gpt-5.6-luna,codex:gpt-5.6-sol,claude:claude-opus-4.8" && \
+      "$out" == *"[CODING] allowed"* ]] && \
+   grep -q "skipping agy (not in the provider allowlist)" "$ALLOWLIST_LOG"; then
+    test_pass
+else
+    test_fail "allowlist was bypassed: attempted=[$attempted] out=[$out] log=[$(cat "$ALLOWLIST_LOG")]"
+fi
+
+test_case "fallback chain fails closed without dispatch when the allowlist admits no candidate"
+: > "$ATTEMPTS"
+rc=0
+out=$(OCTO_ALLOWED_PROVIDERS="perplexity" run_agent_sync_fallback_chain agy 'plan it' 30 researcher tangle validate_protocol default codex) || rc=$?
+if [[ "$rc" -ne 0 && -z "$out" && ! -s "$ATTEMPTS" ]]; then
+    test_pass
+else
+    test_fail "disallowed candidates dispatched: rc=$rc attempted=[$(paste -sd, - < "$ATTEMPTS")]"
+fi
+
+test_case "tangle decomposition skips a disallowed agy primary"
+: > "$ATTEMPTS"
+run_agent_sync() {
+    printf '%s\n' "$1" >> "$ATTEMPTS"
+    case "$1" in
+        codex|codex:*|codex-review|codex-review:*) return 1 ;;
+        *) printf '%s\n' '{"schema_version":1,"subtasks":[{"id":1,"kind":"coding","title":"Fix","reads":[],"files":["scripts/lib/fallback-chain.sh"],"creates":[],"task":"Fix it"}]}' ;;
+    esac
+}
+rc=0
+out=$(OCTO_ALLOWED_PROVIDERS="codex claude" tangle_run_decomposition_fallbacks agy codex 'plan it' 0) || rc=$?
+attempted=$(paste -sd, - < "$ATTEMPTS")
+if [[ "$rc" -eq 0 && "$out" == "1. [CODING] Fix — Files: scripts/lib/fallback-chain.sh — Task: Fix it" && \
+      ",$attempted," != *",agy,"* && "$attempted" == *"claude:claude-opus-4.8" ]]; then
+    test_pass
+else
+    test_fail "decomposition dispatched outside the allowlist: rc=$rc attempted=[$attempted] out=[$out]"
+fi
+
+test_case "technical fallback availability honours the provider allowlist"
+is_agent_available_v2() { return 0; }
+chosen=$(OCTO_ALLOWED_PROVIDERS="claude" get_fallback_agent agy research 2>/dev/null || true)
+if ! OCTO_ALLOWED_PROVIDERS="claude" octo_fallback_agent_available agy && \
+   octo_fallback_agent_available agy && \
+   [[ "$chosen" == "claude:claude-opus-4.8" ]]; then
+    test_pass
+else
+    test_fail "availability ignored the allowlist: chosen=[$chosen]"
+fi
+is_agent_available_v2() { [[ "$1" == "claude" ]]; }
+
+test_case "fallback dispatch fails closed when the allowlist helper is unavailable"
+: > "$ATTEMPTS"
+if (
+    unset -f octo_provider_allowed
+    export OCTO_ALLOWED_PROVIDERS=codex
+    rc=0
+    run_agent_sync_fallback_chain agy 'plan it' 30 researcher tangle validate_protocol default codex >/dev/null || rc=$?
+    [[ "$rc" -ne 0 && ! -s "$ATTEMPTS" ]]
+); then
+    test_pass
+else
+    test_fail "fallback dispatched without the allowlist helper"
+fi
+
+test_case "standalone fallback preserves the distinct Claude SDK provider"
+if (
+    unset -f octo_agent_spec_provider
+    export OCTO_ALLOWED_PROVIDERS=claude
+    ! octo_fallback_spec_allowed claude-sdk && octo_fallback_spec_allowed claude
+); then
+    test_pass
+else
+    test_fail "standalone fallback admitted Claude SDK under a Claude-only allowlist"
+fi
+
+test_case "a semantic-invalid rejection logs the reason and saves the candidate only in debug mode"
+if (
+    REJECT_LOG="$TMP_ROOT/reject.log"
+    export RESULTS_DIR="$TMP_ROOT/reject-results"
+    : > "$REJECT_LOG"
+    log() { printf '%s %s\n' "$1" "$2" >> "$REJECT_LOG"; }
+    octo_fallback_chain_agent_specs() { printf '%s\n' claude:claude-opus-4.8; }
+    rejected='{"schema_version":1,"subtasks":[{"id":1,"kind":"reasoning","title":"Audit","reads":[],"files":[],"creates":[],"task":"Audit."},{"id":2,"kind":"coding","title":"Fix","reads":[],"files":[],"creates":[],"task":"Fix it"}]}'
+    run_agent_sync() {
+        case "$1" in
+            codex:gpt-5.6-luna) printf '%s\n' "$rejected" ;;
+            *) printf '%s\n' '{"schema_version":1,"subtasks":[{"id":1,"kind":"coding","title":"Fix","reads":[],"files":["src/a.sh"],"creates":[],"task":"Fix it"}]}' ;;
+        esac
+    }
+    reason="WARN Fallback chain 'default': codex:gpt-5.6-luna failed (semantic-invalid: Tangle decomposition JSON v1 rejected: subtask 2 is coding with no files or creates entry"
+    OCTOPUS_DEBUG=false run_agent_sync_fallback_chain codex:gpt-5.6-luna 'plan it' 30 researcher tangle tangle_decomposition_output_usable default >/dev/null || exit 1
+    [[ "$(cat "$REJECT_LOG")" == "$reason); trying next candidate" && ! -e "$RESULTS_DIR" ]] || exit 1
+    : > "$REJECT_LOG"
+    out=$(OCTOPUS_DEBUG=true run_agent_sync_fallback_chain codex:gpt-5.6-luna 'plan it' 30 researcher tangle tangle_decomposition_output_usable default)
+    warn=$(grep '^WARN ' "$REJECT_LOG")
+    saved=$(printf '%s\n' "$warn" | sed -nE 's/.*; output saved to ([^)]*)\).*/\1/p')
+    printf '%s\n' 'accepted result fixture' > "$RESULTS_DIR/accepted.md"
+    context=$(build_ink_delivery_context "")
+    [[ "$out" == *'"src/a.sh"'* ]] && \
+        [[ "$warn" == "$reason; output saved to "*"); trying next candidate" ]] && \
+        [[ "$saved" == "$RESULTS_DIR"/.fallback-debug/fallback-rejected-*-codex_gpt-5.6-luna.md && -f "$saved" ]] && \
+        [[ "$(cat "$saved")" == "$rejected" ]] && \
+        [[ "$context" == *'accepted result fixture'* && "$context" != *"$rejected"* ]] && \
+        [[ "$(stat -c %a "$saved" 2>/dev/null || stat -f %Lp "$saved")" == 600 ]]
+); then
+    test_pass
+else
+    test_fail "rejection reason or saved candidate missing: log=[$(cat "$TMP_ROOT/reject.log")]"
+fi
+
+test_case "a long rejection reason is bounded and the saved candidate is capped"
+if (
+    REJECT_LOG="$TMP_ROOT/reject-long.log"
+    export RESULTS_DIR="$TMP_ROOT/reject-long-results"
+    export OCTOPUS_AGENT_MAX_OUTPUT_BYTES=64
+    export OCTOPUS_DEBUG=true
+    : > "$REJECT_LOG"
+    log() { printf '%s %s\n' "$1" "$2" >> "$REJECT_LOG"; }
+    octo_fallback_chain_agent_specs() { :; }
+    noisy_validator() { printf 'line one\n%s\n' "$(printf '%2000s' '' | tr ' ' x)" >&2; return 1; }
+    run_agent_sync() { printf '%01048576d\n' 0; }
+    rc=0
+    run_agent_sync_fallback_chain codex:gpt-5.6-luna 'plan it' 30 researcher tangle noisy_validator default >/dev/null || rc=$?
+    warn=$(grep '^WARN ' "$REJECT_LOG")
+    detail=$(printf '%s\n' "$warn" | sed -nE 's/.*\(semantic-invalid: (.*); output saved to .*/\1/p')
+    saved=$(printf '%s\n' "$warn" | sed -nE 's/.*; output saved to ([^)]*)\).*/\1/p')
+    [[ "$rc" -ne 0 && "$(printf '%s\n' "$warn" | wc -l | tr -d ' ')" == 1 ]] && \
+        [[ "$detail" == "line one xxx"*"..." && "${#detail}" -le 303 ]] && \
+        [[ -f "$saved" && "$(cat "$saved")" == "$(printf '%064d' 0)" ]]
+); then
+    test_pass
+else
+    test_fail "unbounded rejection reason or candidate: log=[$(cat "$TMP_ROOT/reject-long.log")]"
+fi
+
+test_case "a failed debug write leaves no published or temporary rejection file"
+if (
+    RESULTS_DIR="$TMP_ROOT/reject-write-failure"
+    head() { return 74; }
+    ! octo_fallback_save_rejected_output codex rejected && \
+        [[ -d "$RESULTS_DIR/.fallback-debug" && -z "$(ls -A "$RESULTS_DIR/.fallback-debug")" ]]
+); then
+    test_pass
+else
+    test_fail "rejection save succeeded or leaked a file after a failed write"
+fi
+
+test_case "TERM during validation removes its private stderr capture"
+validator_tmp="$TMP_ROOT/interrupted-validator"
+mkdir "$validator_tmp"
+validator_rc=0
+TMPDIR="$validator_tmp" "$BASH" -c '
+    source "$1"
+    interrupted_validator() {
+        printf "partial validation diagnostic\n" >&2
+        sh -c '\''kill -TERM "$PPID"; :'\''
+        return 1
+    }
+    octo_fallback_output_usable rejected interrupted_validator
+' bash "$PROJECT_ROOT/scripts/lib/fallback-chain.sh" >/dev/null 2>&1 || validator_rc=$?
+if [[ "$validator_rc" != 143 ]]; then
+    test_fail "interrupted validator returned $validator_rc instead of 143"
+elif [[ -n "$(ls -A "$validator_tmp")" ]]; then
+    test_fail "interrupted validator left its stderr capture behind"
+else
+    test_pass
+fi
+
+test_case "TERM before publishing a debug copy removes its staging file"
+interrupted_results="$TMP_ROOT/interrupted-debug"
+debug_rc=0
+RESULTS_DIR="$interrupted_results" "$BASH" -c '
+    source "$1"
+    mv() {
+        sh -c '\''kill -TERM "$PPID"; :'\''
+        return 1
+    }
+    saved="$(octo_fallback_save_rejected_output codex rejected)"
+' bash "$PROJECT_ROOT/scripts/lib/fallback-chain.sh" >/dev/null 2>&1 || debug_rc=$?
+if [[ "$debug_rc" != 143 ]]; then
+    test_fail "interrupted debug save returned $debug_rc instead of 143"
+elif [[ ! -d "$interrupted_results/.fallback-debug" || -n "$(ls -A "$interrupted_results/.fallback-debug")" ]]; then
+    test_fail "interrupted debug save left its staging file behind"
+else
+    test_pass
+fi
+
+test_case "accepted validator stderr and caller traps are preserved"
+if (
+    trap ':' HUP INT TERM
+    trap 'true' EXIT
+    trap -p > "$TMP_ROOT/caller-traps-before"
+    accepted_validator() { printf 'suppressed\n'; printf 'accepted diagnostic\n\n' >&2; }
+    octo_fallback_output_usable accepted accepted_validator > "$TMP_ROOT/validator-stdout" 2> "$TMP_ROOT/validator-stderr" &&
+        [[ -z "$OCTO_FALLBACK_REJECTION" && ! -s "$TMP_ROOT/validator-stdout" ]] &&
+        printf 'accepted diagnostic\n\n' | cmp -s - "$TMP_ROOT/validator-stderr" &&
+        trap -p > "$TMP_ROOT/caller-traps-after" &&
+        cmp -s "$TMP_ROOT/caller-traps-before" "$TMP_ROOT/caller-traps-after"
+); then
+    test_pass
+else
+    test_fail "validation changed caller traps or diagnostic output"
+fi
+
+test_case "an empty candidate is reported as empty and not saved"
+if (
+    REJECT_LOG="$TMP_ROOT/reject-empty.log"
+    export RESULTS_DIR="$TMP_ROOT/reject-empty-results"
+    export OCTOPUS_DEBUG=true
+    : > "$REJECT_LOG"
+    log() { printf '%s %s\n' "$1" "$2" >> "$REJECT_LOG"; }
+    octo_fallback_chain_agent_specs() { :; }
+    run_agent_sync() { printf '   \n'; }
+    run_agent_sync_fallback_chain codex:gpt-5.6-luna 'plan it' 30 researcher tangle validate_protocol default >/dev/null || true
+    grep -qxF "WARN Fallback chain 'default': codex:gpt-5.6-luna failed (semantic-invalid: empty output); trying next candidate" "$REJECT_LOG" && \
+        [[ -z "$(ls -A "$RESULTS_DIR" 2>/dev/null)" ]]
+); then
+    test_pass
+else
+    test_fail "empty candidate misreported: log=[$(cat "$TMP_ROOT/reject-empty.log")]"
+fi
+
+test_summary
+) </dev/null &
+group_pid=$!
+group_pgid=$group_pid
+set +m
+c9_finish_group configurable-fallback-chains "$group_pid"
+set -e
+
+# Rtk detection
+c9_begin_group rtk-detection
+set +e
+set -m
+(
+export OCTO_C9_GROUP_TAG="$group_tag"
+prepare_group rtk-detection || exit 1
+set +uo pipefail
+# Tests for RTK companion detection
+# Validates: install-deps check, doctor skill mention, context-awareness tip, no hard dependency
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+
+source "$SCRIPT_DIR/../helpers/test-framework.sh"
+test_suite "RTK companion detection"
+
+
+pass() { test_case "$1"; test_pass; }
+fail() { test_case "$1"; test_fail "${2:-$1}"; }
+
+# ── install-deps.sh contains RTK check ──────────────────────────────────────
+
+INSTALL_DEPS="$PROJECT_ROOT/scripts/install-deps.sh"
+
+if [[ -f "$INSTALL_DEPS" ]]; then
+    pass "install-deps.sh exists"
+else
+    fail "install-deps.sh exists" "not found"
+fi
+
+if grep -q 'has_cmd rtk\|command -v rtk' "$INSTALL_DEPS" 2>/dev/null; then
+    pass "install-deps.sh checks for RTK"
+else
+    fail "install-deps.sh checks for RTK" "rtk detection not found"
+fi
+
+if grep -q 'rtk.*optional' "$INSTALL_DEPS" 2>/dev/null; then
+    pass "install-deps.sh marks RTK as optional"
+else
+    fail "install-deps.sh marks RTK as optional" "missing optional label"
+fi
+
+if grep -q 'brew install rtk' "$INSTALL_DEPS" 2>/dev/null; then
+    pass "install-deps.sh shows RTK install command"
+else
+    fail "install-deps.sh shows RTK install command" "missing install instructions"
+fi
+
+# ── skill-doctor.md mentions RTK ────────────────────────────────────────────
+
+DOCTOR_CLAUDE="$(resolve_claude_skill_path "skill-doctor")"
+DOCTOR_SKILL="$PROJECT_ROOT/skills/skill-doctor/SKILL.md"
+
+if grep -qi 'RTK' "$DOCTOR_CLAUDE" 2>/dev/null; then
+    pass "Doctor skill (.claude/skills) mentions RTK"
+else
+    fail "Doctor skill (.claude/skills) mentions RTK" "RTK not mentioned"
+fi
+
+if grep -qi 'RTK' "$DOCTOR_SKILL" 2>/dev/null; then
+    pass "Doctor skill (skills/) mentions RTK"
+else
+    fail "Doctor skill (skills/) mentions RTK" "RTK not mentioned"
+fi
+
+if grep -q 'RTK token compression' "$DOCTOR_CLAUDE" 2>/dev/null; then
+    pass "Doctor deps category lists RTK"
+else
+    fail "Doctor deps category lists RTK" "missing from deps category"
+fi
+
+if grep -q 'brew install rtk' "$DOCTOR_CLAUDE" 2>/dev/null; then
+    pass "Doctor shows RTK install command"
+else
+    fail "Doctor shows RTK install command" "missing install instructions"
+fi
+
+# ── context-awareness.sh mentions RTK ───────────────────────────────────────
+
+CTX_HOOK="$PROJECT_ROOT/hooks/context-awareness.sh"
+
+if grep -q 'rtk' "$CTX_HOOK" 2>/dev/null; then
+    pass "context-awareness.sh references RTK"
+else
+    fail "context-awareness.sh references RTK" "RTK not found"
+fi
+
+if grep -q 'command -v rtk' "$CTX_HOOK" 2>/dev/null; then
+    pass "context-awareness.sh detects RTK presence"
+else
+    fail "context-awareness.sh detects RTK presence" "missing RTK detection"
+fi
+
+if grep -q 'WARNING.*RTK_TIP\|RTK_TIP.*WARNING\|SEVERITY.*WARNING.*rtk' "$CTX_HOOK" 2>/dev/null; then
+    pass "RTK tip only shows at WARNING level"
+else
+    # Broader check: ensure RTK_TIP is gated on WARNING severity
+    if grep -q 'SEVERITY.*WARNING' "$CTX_HOOK" 2>/dev/null && grep -q 'RTK_TIP' "$CTX_HOOK" 2>/dev/null; then
+        pass "RTK tip only shows at WARNING level"
+    else
+        fail "RTK tip only shows at WARNING level" "not gated on WARNING"
+    fi
+fi
+
+# ── No hard dependency on RTK ───────────────────────────────────────────────
+
+ORCHESTRATE="$PROJECT_ROOT/scripts/orchestrate.sh"
+
+if grep -qi 'rtk' "$ORCHESTRATE" 2>/dev/null; then
+    fail "No hard RTK dependency in orchestrate.sh" "found rtk reference in orchestrate.sh"
+else
+    pass "No hard RTK dependency in orchestrate.sh"
+fi
+
+# Verify RTK is in warnings/optional, not in missing/required in install-deps
+if grep -q 'missing.*rtk\|rtk.*required' "$INSTALL_DEPS" 2>/dev/null; then
+    fail "RTK is not a required dependency" "found RTK in required deps"
+else
+    pass "RTK is not a required dependency"
+fi
+
+# ── Attribution check — no prohibited references ────────────────────────────
+
+for f in "$INSTALL_DEPS" "$CTX_HOOK" "$DOCTOR_CLAUDE" "$DOCTOR_SKILL"; do
+    fname=$(basename "$f")
+    if grep -qi 'rtk-ai\|chopratejas\|headroom' "$f" 2>/dev/null; then
+        fail "No prohibited attribution in $fname" "found prohibited reference"
+    else
+        pass "No prohibited attribution in $fname"
+    fi
+done
+test_summary
+) </dev/null &
+group_pid=$!
+group_pgid=$group_pid
+set +m
+c9_finish_group rtk-detection "$group_pid"
+set -e
+
+(( group_failures == 0 ))
