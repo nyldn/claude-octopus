@@ -175,6 +175,9 @@ mkdir -p "$XTREE/live"
 clean() {
     env -u OCTO_TEST_REPORT_JSONL -u OCTO_CASE_TIMING_FILE -u OCTO_LAST_CASE_FILE -u TEST_TMP_DIR "$@"
 }
+# The copied minimal runner has no parallel scheduler; a caller's
+# OCTO_TEST_JOBS must not route its runs (clean or not) into that branch.
+unset OCTO_TEST_JOBS
 
 # Drop second-granularity durations (and the duration-sorted slowest list) so
 # two runs compare byte for byte.

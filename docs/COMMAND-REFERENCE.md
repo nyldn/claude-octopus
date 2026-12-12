@@ -847,7 +847,9 @@ Write an AI-optimized PRD using multi-AI orchestration and 100-point scoring fra
 
 **What it does:**
 1. Clarification phase — target users, core problem, success criteria, constraints
-2. Quick research (2 web searches max)
+2. Runs research with available Codex and Antigravity CLIs in temporary workspaces.
+   Antigravity research requires CLI 1.1.12 or later. If neither seat returns
+   evidence, the command falls back to at most two web searches.
 3. Generates structured PRD with sequential phases, explicit non-goals, FR codes, P0/P1/P2 priorities
 4. Scores against 100-point AI-optimization framework
 5. Saves to file
@@ -1115,6 +1117,8 @@ holdout ratio and keeps at least one scenario in each group. A holdout ratio of
 or starting implementation if a heading lacks a valid numeric ID. A scenario
 heading starts at the beginning of a line with exactly three hashes and one
 space before `Scenario`. Factory also rejects level-two scenario headings.
+Factory skips scenario generator responses that exceed the output cap.
+It stops before implementation if no provider returns a complete scenario list.
 Before splitting, Factory checks that the saved scenario list matches the
 generated scenarios. It stops before implementation if that list is missing or
 has changed. Factory includes the full visible scenario split when building the initial
@@ -1131,13 +1135,22 @@ Failed providers cannot supply scenario evidence. Implementation, evaluation,
 and evidence-write failures stop the run. Holdouts with multiple scenarios
 require one verdict per scenario. Factory checks the saved holdout against
 the original split before each evaluation, including after remediation.
-It checks verdicts against the scenarios sent to the evaluator and stops
-before fallback or publication if the saved holdout changes during an
-evaluator call. Factory averages the validated
-verdicts before weighing the holdout score. Any evaluator summary must agree
-with that average within the rounding tolerance. Scenario text can quote the
-empty-holdout diagnostic. A single-scenario holdout can also use a score from 0 to 1. Final
-scoring preserves that validated value, including zero.
+Factory assigns each verdict to the nearest preceding `### Scenario N` reply
+heading that starts at the beginning of its line. The match ignores letter case.
+When a reply includes verdicts, coverage validation fails if a line starts
+with `### Scenario` and lacks a valid numeric ID. Indented headings and
+level-two headings such as `## Notes` or `## Scenario 99` leave the previous
+attribution in place. In a single-scenario holdout, a
+verdict with no preceding scenario heading is assigned to the only scenario.
+Duplicate verdicts or verdicts attributed to unexpected IDs stop scoring.
+After the evaluator returns, Factory checks that the saved holdout still
+matches the evaluated copy. A mismatch stops the run before fallback or
+publication. Factory averages the validated verdicts
+before weighing the holdout score. Any evaluator summary must agree with that
+average within the rounding tolerance. Scenario text can quote the
+empty-holdout diagnostic. A single-scenario holdout can
+also use a score from 0 to 1. Final scoring preserves that validated value,
+including zero.
 
 Factory rejects saved specifications that contain NUL bytes before contacting
 a provider. The maturity check uses the saved specification from the current
