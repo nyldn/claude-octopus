@@ -55,16 +55,20 @@ if [[ "${1:-}" == --fixture-child ]]; then
     write_fake_provider "$suite_tmp_dir/fake-background-provider.sh"
 
     # Resolve the PID ledger interpreter once before parallel groups contend
-    # for its 1-second capability probe on busy runners.
+    # for its 1-second capability probe on busy runners. Keep operator-supplied
+    # OCTOPUS_PYTHON on its override path instead of turning autodetection into
+    # a forced override.
     if [[ -z "${OCTOPUS_PYTHON:-}" ]]; then
         # shellcheck source=../../scripts/lib/pid-ledger.sh
         source "$PROJECT_ROOT/scripts/lib/pid-ledger.sh"
-        OCTOPUS_PYTHON="$(octopus_pid_python_resolve)"
-        export OCTOPUS_PYTHON
+        _SPAWN_CACHED_PID_PYTHON="$(octopus_pid_python_resolve)"
+        export _SPAWN_CACHED_PID_PYTHON
     fi
 
     groups=(launch providers results)
     group_seen=(0 0 0)
+    group_done=(0 0 0)
+    group_statuses=(0 0 0)
 
     emit_group_progress() {
         local index group cases_file seen n line
@@ -85,12 +89,33 @@ if [[ "${1:-}" == --fixture-child ]]; then
         done
     }
 
-    # Run each group in a fresh top-level Bash process and private process group
-    # inside supervise.py's session so monitor mode (`set -m`) inside spawn_agent
-    # never executes inside a forked background subshell.
-    _spawn_parent_monitor=false
-    [[ "$-" == *m* ]] && _spawn_parent_monitor=true
-    set -m
+    emit_completed_group_diagnostics() {
+        local group="$1" status="$2"
+        if [[ "$status" -ne 0 ]]; then
+            (
+                trap '' PIPE
+                printf '[%s] Fixture group exited with status %s\n' "$group" "$status" >&2
+                [[ -s "$suite_tmp_dir/$group.log" ]] && tail -n 40 "$suite_tmp_dir/$group.log" >&2
+            ) || true
+        elif [[ ! -f "$suite_tmp_dir/$group.counts" ]]; then
+            (
+                trap '' PIPE
+                printf '[%s] Fixture group exited cleanly without writing counts\n' "$group" >&2
+                [[ -s "$suite_tmp_dir/$group.log" ]] && tail -n 40 "$suite_tmp_dir/$group.log" >&2
+            ) || true
+        elif [[ -s "$suite_tmp_dir/$group.failed" ]]; then
+            (
+                trap '' PIPE
+                printf '[%s] Completed with failed assertions:\n' "$group" >&2
+                sed 's/^/  • /' "$suite_tmp_dir/$group.failed" >&2
+                grep -n -B 2 -A 6 'FAIL' "$suite_tmp_dir/$group.log" 2>/dev/null | tail -n 40 >&2 || true
+            ) || true
+        fi
+    }
+
+    # Run each group in a fresh top-level Bash process inside supervise.py's
+    # session so monitor mode (`set -m`) inside spawn_agent never runs inside a
+    # forked background subshell or nested process-group leader.
     _SPAWN_RECORD_PROGRESS=1 "$BASH" "$SCRIPT_DIR/${BASH_SOURCE[0]##*/}" \
         --fixture-group "$suite_tmp_dir" launch \
         run_lifecycle_cases run_launch_cases run_large_output_cases run_quota_recovery_case \
@@ -106,17 +131,25 @@ if [[ "${1:-}" == --fixture-child ]]; then
         run_result_cases \
         > "$suite_tmp_dir/results.log" 2>&1 &
     group_pids+=("$!")
-    [[ "$_spawn_parent_monitor" == true ]] || set +m
 
-    # Stream group-tagged case names to stderr while parallel groups run so CI
-    # timeout logs retain the active case even if a group hangs before replay.
+    # Stream group-tagged case names and completed-group failure diagnostics to
+    # stderr while parallel groups run so CI timeout logs retain both active
+    # cases and any already-failed group's details even if another group stalls.
     while :; do
         emit_group_progress
         any_alive=0
-        for pid in "${group_pids[@]}"; do
-            if kill -0 "$pid" 2>/dev/null; then
+        for index in "${!groups[@]}"; do
+            [[ "${group_done[$index]}" -eq 1 ]] && continue
+            group="${groups[$index]}"
+            if [[ -f "$suite_tmp_dir/$group.exit" ]] || ! kill -0 "${group_pids[$index]}" 2>/dev/null; then
+                group_status=0
+                wait "${group_pids[$index]}" || group_status=$?
+                group_done[index]=1
+                group_statuses[index]="$group_status"
+                emit_group_progress
+                emit_completed_group_diagnostics "$group" "$group_status"
+            else
                 any_alive=1
-                break
             fi
         done
         [[ "$any_alive" -eq 1 ]] || break
@@ -124,12 +157,11 @@ if [[ "${1:-}" == --fixture-child ]]; then
     done
     emit_group_progress
 
-    # Wait for every parallel group before replaying output in deterministic order.
+    # Verify every parallel group before replaying full logs in deterministic order.
     group_failed=0
     for index in "${!groups[@]}"; do
         group="${groups[$index]}"
-        group_status=0
-        wait "${group_pids[$index]}" || group_status=$?
+        group_status="${group_statuses[$index]}"
         if [[ "$group_status" -ne 0 ]]; then
             printf 'Fixture group %s exited with status %s\n' "$group" "$group_status" >&2
             group_failed=1
@@ -191,6 +223,7 @@ _fixture_group_on_exit() {
         printf 'Fixture group %s terminated early (rc=%s, last_case=%s)\n' \
             "$fixture_group" "$rc" "${TEST_CASE_NAME:-none}" >&2
     fi
+    printf '%s\n' "$rc" > "$suite_tmp_dir/$fixture_group.exit" 2>/dev/null || true
     cleanup_test_environment
 }
 trap _fixture_group_on_exit EXIT
@@ -556,6 +589,10 @@ run_tangle_spawn_retry_fixture() (
         return
     fi
 
+    local tangle_debug_log="$TEST_TMP_DIR/$task.debug.log"
+    : > "$tangle_debug_log"
+    log() { printf '%s\n' "$*" >> "$tangle_debug_log"; }
+
     local tangle_rc=0
     tangle_spawn_subtask codex "Implement the fixture" "$task" reviewer "Subtask" 0 || tangle_rc=$?
     if [[ "$tangle_rc" -ne 0 ]] ||
@@ -566,6 +603,10 @@ run_tangle_spawn_retry_fixture() (
             "$mode" "$tangle_rc" "${TANGLE_SPAWNED_PID:-}" "${OCTOPUS_ACTIVE_TANGLE_AGENTS[0]:-}" \
             "$(transitions_for "spawn-$task" 2>/dev/null || true)" \
             "$(transitions_for "spawn-${task}:attempt-2" 2>/dev/null || true)" >&2
+        if [[ -s "$tangle_debug_log" ]]; then
+            printf 'tangle retry log (%s):\n' "$mode" >&2
+            tail -n 30 "$tangle_debug_log" >&2
+        fi
         return 1
     fi
 
@@ -600,9 +641,13 @@ setup_fixture_group() {
     PID_FILE="$WORKSPACE_DIR/pids"
     ledger="$WORKSPACE_DIR/runs/$OCTOPUS_RUN_ID/seats.jsonl"
     mkdir -p "$RESULTS_DIR" "$WORKSPACE_DIR/agent-teams" "$MOCK_BIN_DIR"
-    # Populate the in-shell PID ledger interpreter cache before subshell tests
-    # invoke spawn_agent_capture_pid under parallel group load.
-    octopus_pid_python_resolve >/dev/null || octopus_pid_python_resolve >/dev/null
+    # Reuse the parent's validated autodetection cache without turning it into
+    # a forced OCTOPUS_PYTHON override. Operator-supplied OCTOPUS_PYTHON keeps
+    # its normal validation path.
+    if [[ -z "${OCTOPUS_PYTHON:-}" && -n "${_SPAWN_CACHED_PID_PYTHON:-}" ]]; then
+        # shellcheck disable=SC2034
+        _OCTO_PID_LEDGER_PYTHON="$_SPAWN_CACHED_PID_PYTHON"
+    fi
 }
 
 run_lifecycle_cases() {
