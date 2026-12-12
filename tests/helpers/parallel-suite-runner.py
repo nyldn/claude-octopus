@@ -23,9 +23,11 @@ session (``setsid``), changes directory out of the suite root (for example
 attributed and escapes teardown. Linux has no such gap (subreaper plus the
 marker descriptor).
 
-Deadlines are checked for every active suite before any blocking teardown, and
-a suite that is reaped only after its deadline is reported as timed out even
-if it exited cleanly meanwhile.
+Deadlines are checked for every active suite before any blocking teardown. A
+per-leader watcher thread records when the leader exits (without reaping it),
+so a suite is judged by its exit time, not by when the loop reaped it: one that
+exited after its deadline is a timeout even with status 0, and one that exited
+in time keeps its status even when reaping or reporting ran late.
 
 A runner signal (INT, TERM, HUP) or --fail-fast stops scheduling, signals every
 in-flight suite together under one shared grace deadline, kills what is left,
@@ -45,12 +47,14 @@ import math
 import os
 import posixpath
 import secrets
+import select
 import signal
 import stat
 import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 RED = "\033[0;31m"
@@ -352,6 +356,44 @@ def reap_children() -> None:
         suite = RUNNING_LEADERS.pop(pid, None)
         if suite is not None:
             suite.finish_status(status)
+
+
+EXIT_LOCK = threading.Lock()
+EXIT_SEEN = threading.Event()
+
+
+def record_exit(suite) -> float:
+    """First observer of a leader's exit (watcher or reaper) sets its exit time."""
+    with EXIT_LOCK:
+        if suite.exit_time is None:
+            suite.exit_time = time.monotonic()
+        return suite.exit_time
+
+
+def watch_exit(suite) -> None:
+    """Block until the leader exits, without reaping it; reap_children owns waitpid."""
+    try:
+        if hasattr(os, "waitid"):
+            while True:
+                try:
+                    os.waitid(os.P_PID, suite.pid, os.WEXITED | os.WNOWAIT)
+                    break
+                except InterruptedError:
+                    continue
+        elif hasattr(select, "kqueue"):  # CPython on macOS has no os.waitid
+            kq = select.kqueue()
+            try:
+                kq.control([select.kevent(suite.pid, select.KQ_FILTER_PROC,
+                                          select.KQ_EV_ADD | select.KQ_EV_ONESHOT,
+                                          select.KQ_NOTE_EXIT)], 1, None)
+            finally:
+                kq.close()
+        else:
+            return  # no watcher: the reap time stands in for the exit time
+    except OSError:
+        pass  # already exited or reaped; record_exit keeps the earliest time
+    record_exit(suite)
+    EXIT_SEEN.set()
 
 
 def teardown(suites, grace: float, stop=None) -> bool:
@@ -687,13 +729,16 @@ class Suite:
         self.rc = None
         self.timed_out = False
         self.deadline = math.inf
+        self.exit_time = None
+        self.watcher = None
         self.real_root = ""
         self.live = False
         self.launch_error = ""
 
     def finish_status(self, status: int) -> None:
-        # Reaped after the deadline: the suite did not finish in time.
-        if time.monotonic() >= self.deadline:
+        # Exited after the deadline: the suite did not finish in time, whatever
+        # its status. A late reap of an in-time exit is not a timeout.
+        if record_exit(self) > self.deadline:
             self.timed_out = True
         if os.WIFSIGNALED(status):
             self.rc = 128 + os.WTERMSIG(status)
@@ -824,6 +869,8 @@ class Scheduler:
             os.close(marker_fd)
         suite.pid = suite.proc.pid
         RUNNING_LEADERS[suite.pid] = suite
+        suite.watcher = threading.Thread(target=watch_exit, args=(suite,), daemon=True)
+        suite.watcher.start()
 
     # ---------------------------------------------------------------- finish
     def finish(self, suite: Suite, status, clean: bool) -> None:
@@ -988,7 +1035,8 @@ class Scheduler:
                 now = time.monotonic()
                 # Scan every deadline before any blocking teardown; expired
                 # suites share one grace window, like cancellation.
-                expired = [s for s in self.running if s.rc is None and now >= s.deadline]
+                expired = [s for s in self.running if s.rc is None and now >= s.deadline
+                           and not (s.exit_time is not None and s.exit_time <= s.deadline)]
                 done = [s for s in self.running if s.rc is not None]
                 if expired:
                     for suite in expired:
@@ -1001,7 +1049,7 @@ class Scheduler:
                 for suite in done:
                     if fail_fast_hit or self.signum:
                         break
-                    # finish() reports a suite reaped after its deadline as timeout.
+                    # finish() reports a suite that exited after its deadline as timeout.
                     self.finish(suite, None, teardown([suite], LEAK_GRACE, interrupted))
                     if self.args.fail_fast and self.failed:
                         fail_fast_hit = True
@@ -1017,7 +1065,8 @@ class Scheduler:
                     self.launch(pending.pop(0))
                     if head.serial:
                         break
-                time.sleep(0.02)
+                if EXIT_SEEN.wait(0.02):  # a leader exit wakes the loop at once
+                    EXIT_SEEN.clear()
         finally:
             if self.signum or fail_fast_hit:
                 for name in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
@@ -1034,6 +1083,9 @@ class Scheduler:
                 self.cleanup_failed = True
                 err(f"{RED}Cleanup failed: orphaned suite processes survived teardown{NC}")
             reap_children()
+            for suite in suites:  # every reaped leader has released its watcher
+                if suite.watcher is not None:
+                    suite.watcher.join(0.5)
             self.close()
         if self.signum:
             err(f"{YELLOW}Interrupted by signal {self.signum}; stopped in-flight suites{NC}")

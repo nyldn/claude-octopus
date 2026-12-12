@@ -414,8 +414,10 @@ mkdir -p "$REL/-"
 rc=0
 (cd "$REL" && CDPATH=. TMPDIR=- OCTO_PAR_REAL_HOME="$HOME" "$RB" "$T/run-all-tests.sh" "${I_ARGS[@]}" --jobs=2 \
     > "$TEST_TMP_DIR/rel.out" 2>&1) || rc=$?
-left="$(find "$REL" -mindepth 1 2>/dev/null | grep -v "^$REL/-$" | head -3 | tr '\n' ' ' || true)"
-used="$(P="$REL/-/" awk 'index($0, ENVIRON["P"]) == 1 { n++ } END { print n + 0 }' "$SHARED/iso-dirs")"
+left="$(find "$REL" -mindepth 1 2>/dev/null | grep -Fxv -- "$REL/-" | head -3 | tr '\n' ' ' || true)"
+# The runner resolves TMPDIR physically (macOS /var -> /private/var).
+REL_REAL="$(CDPATH='' cd -P -- "$REL/-" && pwd -P)"
+used="$(P="$REL_REAL/" awk 'index($0, ENVIRON["P"]) == 1 { n++ } END { print n + 0 }' "$SHARED/iso-dirs")"
 if [[ "$rc" -eq 0 && -z "$left" && "$used" -eq 9 ]]; then
     test_pass
 else
@@ -594,6 +596,39 @@ else
     test_fail "rc=$rc rows=[$rows]"
 fi
 reap_recorded "$SHARED"/pids.*
+
+test_case "timeouts follow the exit time, not the reap time"
+# Controlled clock: an exit after the deadline is a timeout even with status 0;
+# an in-time exit reaped after the deadline (report lock, poll lag) keeps it.
+if out="$(python3 -BI - "$SCHED" 2>&1 <<'PY'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("parallel_suite_runner", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+clock = [0.0]
+mod.time.monotonic = lambda: clock[0]
+got = []
+for exit_at in (11.0, 9.0):
+    s = mod.Suite(1, "x", "unit/x.sh", False, False)
+    s.deadline = 10.0
+    clock[0] = exit_at
+    mod.record_exit(s)          # the watcher saw the exit
+    clock[0] = 25.0             # reaped long after the deadline
+    s.finish_status(0)
+    got.append((s.timed_out, s.rc))
+assert got == [(True, 0), (False, 0)], got
+s = mod.Suite(1, "x", "unit/x.sh", False, False)
+s.deadline = 10.0
+clock[0] = 12.0                 # no watcher: the reap time stands in
+s.finish_status(0)
+assert s.timed_out, "late reap without an exit time must time out"
+print("ok")
+PY
+)"; then
+    test_pass
+else
+    test_fail "$out"
+fi
 
 # --------------------------------------------- per-suite cleanup and errors
 fixture "$T" test-deep.sh <<'EOF'
@@ -829,7 +864,7 @@ fi
 
 test_case "the repository serial-only manifest names existing suites"
 # Use the scheduler's own loader so whitespace and comment rules stay identical.
-if out="$(python3 -I - "$SCHED" "$PROJECT_ROOT/tests/serial-only-suites.txt" "$PROJECT_ROOT/tests" 2>&1 <<'PY'
+if out="$(python3 -BI - "$SCHED" "$PROJECT_ROOT/tests/serial-only-suites.txt" "$PROJECT_ROOT/tests" 2>&1 <<'PY'
 import importlib.util, sys
 spec = importlib.util.spec_from_file_location("parallel_suite_runner", sys.argv[1])
 mod = importlib.util.module_from_spec(spec)
@@ -856,7 +891,7 @@ before="$(modes)"
 bad=""
 list_out="$("$RB" "$C/run-all-tests.sh" --unit --list 2>&1)" || bad="$bad list-rc"
 inv_out="$("$RB" "$C/run-all-tests.sh" --unit --inventory-json 2>&1)" || bad="$bad inventory-rc"
-ser_out="$("$RB" "$C/run-all-tests.sh" --unit 2>&1)" || bad="$bad serial-rc"
+ser_out="$("$RB" "$C/run-all-tests.sh" --unit --jobs=1 2>&1)" || bad="$bad serial-rc"
 par_out="$("$RB" "$C/run-all-tests.sh" --unit --jobs=2 2>&1)" || bad="$bad jobs2-rc"
 for s in unit/test-p1.sh unit/test-p3.sh; do
     [[ "$list_out" == *"$s"* ]] || bad="$bad list:$s"

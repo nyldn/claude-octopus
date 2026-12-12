@@ -12,14 +12,19 @@
 # FIXTURE_REPORTS and FIXTURE_MOCK_BIN. Everything lives under one root that
 # the framework's TEST_TMP_DIR cleanup removes.
 
-_FIXTURE_SUBDIRS="home tmp xdg xdg/config xdg/cache xdg/state workspace logs reports mock-bin"
+# An indexed array, so a caller's IFS cannot merge entries and skip a check.
+_FIXTURE_SUBDIRS=(home tmp xdg xdg/config xdg/cache xdg/state workspace logs reports mock-bin)
 
 # Refuse a fixture root whose existing parts are symlinks, non-directories or
 # resolve outside the root (an absent part is fine; mkdir creates it).
 _fixture_check_root() {
     local root="$1" phys sub
     phys="$(CDPATH='' cd -P -- "$root" && pwd -P)" || return 1
-    for sub in $_FIXTURE_SUBDIRS; do
+    if [[ "$phys" == *:* ]]; then
+        echo "fixture_isolate: refusing root containing ':' (cannot be a PATH entry): $phys" >&2
+        return 1
+    fi
+    for sub in "${_FIXTURE_SUBDIRS[@]}"; do
         if [[ -L "$root/$sub" ]] || { [[ -e "$root/$sub" ]] && { [[ ! -d "$root/$sub" ]] \
             || [[ "$(CDPATH='' cd -P -- "$root/$sub" && pwd -P)" != "$phys/$sub" ]]; }; }; then
             echo "fixture_isolate: refusing redirected or non-directory path: $root/$sub" >&2
@@ -39,7 +44,7 @@ _fixture_path_remove() {
 # Create and export an isolated environment under $1 (default
 # $TEST_TMP_DIR/fixture, else a new directory in $TMPDIR).
 fixture_isolate() {
-    local root="${1:-}" base
+    local root="${1:-}" base sub
     if [[ -z "$root" ]]; then
         if [[ -n "${TEST_TMP_DIR:-}" ]]; then
             root="$TEST_TMP_DIR/fixture"
@@ -50,6 +55,12 @@ fixture_isolate() {
         fi
     fi
     case "$root" in /*) ;; *) root="$(pwd -P)/$root" ;; esac
+    # Strip trailing slashes so -L sees a symlink passed as "link/".
+    while [[ "$root" == */ && "$root" != / ]]; do root="${root%/}"; done
+    if [[ "$root" == *:* ]]; then
+        echo "fixture_isolate: refusing root containing ':' (cannot be a PATH entry): $root" >&2
+        return 1
+    fi
     if [[ -L "$root" ]]; then
         echo "fixture_isolate: refusing symlink: $root" >&2
         return 1
@@ -59,9 +70,8 @@ fixture_isolate() {
         return 1
     fi
     if [[ -d "$root" ]]; then _fixture_check_root "$root" || return 1; fi
-    (umask 077 && mkdir -p "$root/home" "$root/xdg/config" "$root/xdg/cache" \
-        "$root/xdg/state" "$root/tmp" "$root/workspace" "$root/logs" \
-        "$root/reports" "$root/mock-bin") || return 1
+    (umask 077 && for sub in "${_FIXTURE_SUBDIRS[@]}"; do mkdir -p "$root/$sub" || exit 1; done) \
+        || return 1
     _fixture_check_root "$root" || return 1
     FIXTURE_ROOT="$root"
     FIXTURE_WORKSPACE="$root/workspace"
