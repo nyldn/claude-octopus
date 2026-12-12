@@ -347,20 +347,24 @@ log() { :; }
 # filesystems after each fake provider call adds unrelated host I/O.
 sync() { :; }
 
+# Apple's Bash 3.2 can exec an external utility in place of a background
+# function that calls it via the command builtin. The spawn wrapper still
+# needs to publish its worker PID after sleeping in the readiness loop.
+fixture_sleep="$(type -P sleep)"
 sleep() {
     case "${FUNCNAME[1]:-}:${FAKE_SCENARIO:-}:$1" in
         spawn_agent:auth-budget:5|spawn_agent:auth-budget:10|spawn_agent:tempfail-auth:5)
             # Retry tests count real invocations and use a separate deadline.
-            command sleep 0.01
+            set -- 0.01
             ;;
         octo_real_start_quota_watcher:quota-held:2|octo_real_start_quota_watcher:auth-held:2|\
         octo_real_start_quota_watcher:quota-injection:2|octo_real_start_quota_watcher:quota-marker-failure:2)
             # Keep both real watcher polls and the real stop callback. The fake
             # provider stays alive for 30 s and the execution deadline is intact.
-            command sleep 0.4
+            set -- 0.4
             ;;
-        *) command sleep "$@" ;;
     esac
+    "$fixture_sleep" "$@"
 }
 
 octo_provider_identity_from_agent_type() { printf '%s\n' "${1%%-*}"; }
@@ -633,14 +637,6 @@ run_tangle_spawn_retry_fixture() (
     local tangle_debug_log="$TEST_TMP_DIR/$task.debug.log"
     : > "$tangle_debug_log"
     log() { printf '%s\n' "$*" >> "$tangle_debug_log"; }
-    eval "$(declare -f spawn_agent | sed '1s/^spawn_agent/octo_diag_spawn_agent/')"
-    spawn_agent() {
-        local _diag_trap
-        printf -v _diag_trap 'printf "WRAPPER_EXIT rc=%%s flags=%%s\\n" "$?" "$-" >> %q' "$tangle_debug_log"
-        # shellcheck disable=SC2064
-        trap "$_diag_trap" EXIT
-        octo_diag_spawn_agent "$@"
-    }
 
     local tangle_rc=0
     tangle_spawn_subtask codex "Implement the fixture" "$task" reviewer "Subtask" 0 || tangle_rc=$?
