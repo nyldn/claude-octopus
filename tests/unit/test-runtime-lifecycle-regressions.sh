@@ -32,15 +32,17 @@ cleanup_runtime_suite() {
     [[ "${BASH_SUBSHELL:-0}" -eq 0 ]] || return 0
     trap '' INT TERM HUP
     cleanup_tree
-    if [[ -n "${concurrent_pids:-}" ]]; then
+    local job_pids=""
+    job_pids="$(jobs -p 2>/dev/null || true)"
+    if [[ -n "${concurrent_pids:-}${job_pids}" ]]; then
         local cpid
-        for cpid in $concurrent_pids; do
+        for cpid in $concurrent_pids $job_pids; do
             kill -TERM -- "-$cpid" "$cpid" 2>/dev/null || true
         done
-        for cpid in $concurrent_pids; do
+        for cpid in $concurrent_pids $job_pids; do
             kill -KILL -- "-$cpid" "$cpid" 2>/dev/null || true
         done
-        for cpid in $concurrent_pids; do
+        for cpid in $concurrent_pids $job_pids; do
             wait "$cpid" 2>/dev/null || true
         done
         concurrent_pids=""
