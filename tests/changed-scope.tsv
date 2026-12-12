@@ -93,6 +93,7 @@ CHANGELOG.md	tests/unit/test-readme-release-sync.sh
 .octo-continue.md	@ignore
 .github/PULL_REQUEST_TEMPLATE.md	@ignore
 
+tests/unit/test-provider-registry.sh	@full
 tests/unit/test-*.sh	@self
 tests/integration/test-*.sh	@self
 tests/smoke/test-*.sh	@self

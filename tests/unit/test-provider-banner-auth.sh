@@ -177,69 +177,77 @@ group_permission_provider_disclosure() {
     MANAGER="$PROJECT_ROOT/scripts/permissions-manager.sh"
 
     test_case "the permissions manager exists and parses under the Bash 3.2 floor"
-    if [[ -f "$MANAGER" ]] && /bin/bash -n "$MANAGER" 2>/dev/null; then
+    if [[ -f "$MANAGER" ]] && "$BASH" -n "$MANAGER" 2>/dev/null; then
         test_pass
     else
         test_fail "missing or unparseable $MANAGER"
     fi
 
-    # Reproduces the disclosure loop rather than driving the interactive prompt,
-    # which blocks on a read. If the loop is refactored this must be updated — the
-    # static guards below exist to catch that.
     disclose() {
-        bash -c '
-        source "'"$PROJECT_ROOT"'/scripts/lib/provider-registry.sh" 2>/dev/null || true
-        providers="$1"
-        _billed=0
-        for _p in $providers; do
-            case "$_p" in
-                claude|claude-sdk|claude-sonnet|claude-opus*)
-                    echo "included:$_p"; continue ;;
-            esac
-            _org="$(octo_provider_org "$_p" 2>/dev/null || true)"
-            echo "billed:$_p:${_org:-provider}"
-            _billed=$((_billed + 1))
-        done
-        echo "count:$_billed"
-    ' _ "$1" 2>/dev/null
+        python3 -I -B - "$BASH" "$MANAGER" "$1" <<'PYPTY'
+import os
+import pty
+import re
+import subprocess
+import sys
+
+shell, manager, providers = sys.argv[1:]
+master, slave = pty.openpty()
+try:
+    # The manager checks both stdin and stdout for a terminal. It prints the
+    # disclosure on stderr, which can be collected directly.
+    os.write(master, b"n\n")
+    result = subprocess.run(
+        [shell, manager, "request", "probe", "supervised", providers],
+        stdin=slave, stdout=slave, stderr=subprocess.PIPE, timeout=10,
+    )
+finally:
+    os.close(slave)
+    os.close(master)
+
+out = re.sub(rb"\x1b\[[0-9;]*m", b"", result.stderr)
+if result.returncode != 1 or b"Continue with background AI operations? [y/N]" not in out:
+    sys.stderr.buffer.write(out)
+    sys.exit(f"expected the real permission prompt and denial, got status {result.returncode}")
+sys.stdout.buffer.write(out)
+PYPTY
     }
 
     test_case "a non-codex, non-gemini provider is disclosed as billed"
-    out="$(disclose "grok")"
-    if grep -q '^billed:grok:' <<<"$out"; then
+    if out="$(disclose grok)" && grep -Fq 'grok - billed to your xai account' <<<"$out"; then
         test_pass
     else
-        test_fail "grok was not disclosed — this is the exact case the old code stayed silent about: $out"
+        test_fail "expected Grok to be disclosed as billed: $out"
     fi
 
-    test_case "every billed provider in a multi-seat run is named"
-    out="$(disclose "grok qwen perplexity claude")"
+    test_case "every provider in a multi-seat run has the correct disclosure"
+    out="$(disclose 'grok qwen perplexity claude')"
     missing=""
     for p in grok qwen perplexity; do
-        grep -q "^billed:${p}:" <<<"$out" || missing="$missing $p"
+        grep -Fq " $p - billed to your " <<<"$out" || missing="$missing $p"
     done
-    if [[ -z "$missing" ]] && grep -q '^count:3$' <<<"$out"; then
+    if [[ -z "$missing" && "$(grep -cF ' - billed to your ' <<<"$out")" -eq 3 ]] &&
+        grep -Fq 'claude - Included with Claude Code' <<<"$out"; then
         test_pass
     else
-        test_fail "undisclosed seats:${missing:- none}; output: $out"
+        test_fail "missing billed seats:$missing or incorrect Claude disclosure: $out"
     fi
 
-    test_case "Claude seats are disclosed as included, not billed"
-    out="$(disclose "claude")"
-    if grep -q '^included:claude$' <<<"$out" && grep -q '^count:0$' <<<"$out"; then
+    test_case "Claude seats are disclosed as included"
+    if out="$(disclose claude)" &&
+        grep -Fq 'claude - Included with Claude Code' <<<"$out" &&
+        ! grep -Fq ' - billed to your ' <<<"$out"; then
         test_pass
     else
-        test_fail "expected claude to be included and not counted as billed: $out"
+        test_fail "expected Claude to be disclosed as included: $out"
     fi
 
-    # Silence about an unrecognised seat is the failure this replaced, so an
-    # unknown provider must still be disclosed rather than skipped.
     test_case "an unregistered provider is still disclosed"
-    out="$(disclose "some-future-provider")"
-    if grep -q '^billed:some-future-provider:' <<<"$out"; then
+    if out="$(disclose some-future-provider)" &&
+        grep -Fq 'some-future-provider - billed to your provider account' <<<"$out"; then
         test_pass
     else
-        test_fail "an unknown seat was not disclosed — staying silent because the registry lagged is the original bug: $out"
+        test_fail "expected an unknown seat to be disclosed as billed: $out"
     fi
 
     # Static guards: the disclosure must stay derived rather than drifting back to

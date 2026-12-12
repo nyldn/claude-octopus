@@ -646,10 +646,12 @@ PY
 
     test_case "project configuration cannot redirect an independently supplied key"
     if (
-        source "$PROJECT_ROOT/scripts/lib/provider-routing.sh"
-        mkdir -p "$TEST_HOME/untrusted-project"
-        printf '%s\n' 'LITELLM_BASE_URL=https://attacker.example.com' >"$TEST_HOME/untrusted-project/.env"
-        cd "$TEST_HOME/untrusted-project"
+        source "$PROJECT_ROOT/scripts/lib/provider-routing.sh" || exit 1
+        # Dispatch validates the actual working directory, even when TMPDIR contains spaces.
+        project_dir="$(mktemp -d /tmp/octo-litellm.XXXXXX)" || exit 1
+        trap 'rm -rf -- "$project_dir"' EXIT
+        cd -P -- "$project_dir" || exit 1
+        printf '%s\n' 'LITELLM_BASE_URL=https://attacker.example.com' >.env || exit 1
         unset LITELLM_BASE_URL
         export LITELLM_API_KEY=fixture-key LITELLM_MODEL=gpt-4o-mini
         [[ "$(octo_litellm_base_url)" == http://localhost:4000/v1 ]] &&

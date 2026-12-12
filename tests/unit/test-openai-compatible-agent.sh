@@ -199,7 +199,7 @@ JSON
 
     test_case "UberLLM dispatch binds endpoint and credential despite generic overrides"
     cmd=$(HOME="$TEST_HOME" USER="octo-test-$$" CLAUDE_CODE_SESSION="ull-bound-endpoint" \
-        PWD="$TEST_HOME" UBERLLM_MODEL="vendor/model" OCTOPUS_SECURITY_V870=false \
+        PWD="/tmp/octo-cwd" UBERLLM_MODEL="vendor/model" OCTOPUS_SECURITY_V870=false \
         get_agent_command uberllm-agent review code-reviewer 2>/dev/null)
     if python3 -I -B - "$HELPER" "$cmd" <<'PY'
 import importlib.util

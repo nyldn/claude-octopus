@@ -198,7 +198,7 @@ api.urlopen = transport
 sys.argv = [helper] + argv
 sys.exit(api.main())
 PYDRIVER
-    printf '#!/usr/bin/env bash\nexec %q %q "$@"\n' "$real_python" "$fixture/driver.py" >"$fixture/python3"
+    printf '#!/usr/bin/env bash\nexec %q -I -B %q "$@"\n' "$real_python" "$fixture/driver.py" >"$fixture/python3"
     chmod +x "$fixture/python3"
 
     export ANTHROPIC_API_KEY=inert-fixture OPENAI_API_KEY=unrelated-fixture CLAUDE_SDK_API_KEY=unrelated-sdk
@@ -288,8 +288,8 @@ group_claude_sdk_provider() {
     test_suite "claude-sdk provider"
 
     SHIM="$PROJECT_ROOT/scripts/helpers/claude-sdk-exec.sh"
-    TMP_DIR="$(mktemp -d)"
-    trap 'rm -rf "$TMP_DIR"' EXIT
+    TMP_DIR="$TEST_TMP_DIR/claude-sdk"
+    mkdir -p "$TMP_DIR"
 
     test_case "shim refuses to run without CLAUDE_SDK_API_KEY"
     set +e
@@ -381,7 +381,10 @@ echo "max:${CLAUDE_CODE_MAX_OUTPUT_TOKENS:-unset}"
 cat
 STUB
     chmod +x "$CLI_DIR/claude"
-    out=$(printf 'fallback prompt' | env "PATH=$CLI_DIR:/usr/bin:/bin" \
+    ln -s "$BASH" "$CLI_DIR/bash"
+    ln -s "$(command -v cat)" "$CLI_DIR/cat"
+    ln -s "$(command -v env)" "$CLI_DIR/env"
+    out=$(printf 'fallback prompt' | env "PATH=$CLI_DIR" \
         "CLAUDE_SDK_API_KEY=k" "OCTOPUS_CLAUDE_SDK_MAX_TOKENS=777" bash "$SHIM")
     if [[ "$out" == *"--model claude-opus-5"* &&
         "$out" == *"max:777"* &&

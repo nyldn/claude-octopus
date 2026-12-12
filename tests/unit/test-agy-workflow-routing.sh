@@ -6,7 +6,7 @@ SCRIPT_DIR="$(CDPATH='' cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 source "$SCRIPT_DIR/test-provider-registry.sh"
 
 group_agy_workflow_routing() {
-    set -uo pipefail
+    set -euo pipefail
 
     PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
@@ -18,7 +18,7 @@ group_agy_workflow_routing() {
         test_case "get_agent_for_task routes research/design/copywriting to agy"
         local out
         out="$(bash -c 'source "'"$PROJECT_ROOT"'/scripts/lib/agents.sh" 2>/dev/null
-        for r in research design copywriting; do get_agent_for_task "$r"; done')"
+        for r in research design copywriting; do get_agent_for_task "$r" || exit; done')"
         if [[ "$(echo "$out" | grep -c '^agy$')" == "3" ]]; then
             test_pass
         else test_fail "expected 3x agy, got: $(echo "$out" | tr '\n' ' ')"; fi
@@ -34,10 +34,10 @@ group_agy_workflow_routing() {
         is_agent_available(){ [[ "$1" == agy ]]; }
         is_agent_available_v2(){ [[ "$1" == agy ]]; }
         get_fallback_agent codex coding')" || rc=$?
-        if [[ "$rc" -ne 0 && -z "$out" ]]; then
+        if [[ "$rc" -eq 1 && -z "$out" ]]; then
             test_pass
         else
-            test_fail "expected empty output and non-zero status, got rc=$rc out=[$out]"
+            test_fail "expected empty output and status 1, got rc=$rc out=[$out]"
         fi
     }
 
@@ -53,7 +53,7 @@ group_agy_workflow_routing() {
         get_resource_adjusted_tier(){ printf "%s\n" "$1"; }
         is_agent_available_v2(){ return 1; }
         get_tiered_agent coding 2' 2>/dev/null)" || rc=$?
-        if [[ "$rc" -ne 0 && -z "$out" ]]; then
+        if [[ "$rc" -eq 1 && -z "$out" ]]; then
             test_pass
         else
             test_fail "expected routing failure to propagate, got rc=$rc out=[$out]"
@@ -79,15 +79,17 @@ JSON
 
     test_no_functional_gemini_dispatch() {
         test_case "no functional gemini dispatch remains in the workflow libs"
-        local hits
+        local hits rc=0
         hits=$(grep -nE 'run_agent_sync "gemini"|echo "gemini"|agent="gemini"' \
             "$PROJECT_ROOT/scripts/lib/workflows.sh" \
             "$PROJECT_ROOT/scripts/lib/agents.sh" \
             "$PROJECT_ROOT/scripts/lib/quality.sh" \
-            "$PROJECT_ROOT/scripts/lib/model-resolver.sh" 2>/dev/null || true)
-        if [[ -z "$hits" ]]; then
-            test_pass
-        else test_fail "stale gemini dispatch: $hits"; fi
+            "$PROJECT_ROOT/scripts/lib/model-resolver.sh" 2>&1) || rc=$?
+        case "$rc" in
+            0) test_fail "stale gemini dispatch: $hits" ;;
+            1) test_pass ;;
+            *) test_fail "gemini dispatch scan failed (status=$rc): $hits" ;;
+        esac
     }
 
     test_tangle_decompose_default_is_agy() {
@@ -143,7 +145,7 @@ JSON
         printf 'codex:\n  installed: true\n  auth_method: none\nclaude:\n  installed: false\n' >"$state"
         rc=0
         out="$(provider_state_fallback "$state" research)" || rc=$?
-        if [[ "$rc" -ne 0 && -z "$out" ]]; then
+        if [[ "$rc" -eq 1 && -z "$out" ]]; then
             test_pass
         else test_fail "expected fallback exhaustion, got rc=$rc out=[$out]"; fi
     }

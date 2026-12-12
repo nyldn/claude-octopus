@@ -288,6 +288,7 @@ run_group() {
         # Start a new Bash so the tag is present in the worker's initial
         # environment, including in children that fork but never exec.
         export OCTO_GROUP_TAG="$group_tag"
+        unset BASH_ENV
         exec "$BASH" "$suite_entry" --provider-suite-worker "$suite_group" "$suite_tmp/$suite_group"
     ) &
     group_pid=$!
@@ -355,6 +356,8 @@ run_provider_suite() {
     fi
     for suite_group in "$@"; do
         run_group "$suite_group"
+        # A retained tag means the EXIT trap still needs to retry teardown.
+        [[ -z "$group_tag" ]] || break
     done
     # Locals stay in scope while the EXIT trap tears down the suite.
     exit "$suite_status"

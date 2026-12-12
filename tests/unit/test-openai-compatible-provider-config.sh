@@ -6,7 +6,7 @@ SCRIPT_DIR="$(CDPATH='' cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 source "$SCRIPT_DIR/test-provider-registry.sh"
 
 group_openai_compatible_provider_config() {
-    set -e
+    set -euo pipefail
     PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
     source "$SCRIPT_DIR/../helpers/test-framework.sh"
     source "$PROJECT_ROOT/scripts/lib/execution-profile.sh"

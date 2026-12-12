@@ -43,8 +43,8 @@ group_provider_auth_validity() {
         fi
     done
 
-    FIXTURE="$(mktemp -d)"
-    trap 'rm -rf "$FIXTURE"' EXIT
+    FIXTURE="$TEST_TMP_DIR/auth"
+    mkdir -p "$FIXTURE"
 
     now="$(date +%s)"
     echo '{"expiry_date": 1776902104264}' >"$FIXTURE/past.json"                # 2026-04-22
@@ -806,11 +806,22 @@ EOF
     # ─────────────────────────────────────────────────────────────────────
     suite "2. spawn_agent() Integration"
 
-    # 2.1 spawn_agent calls build_provider_env
-    if grep -c 'build_provider_env' "$ALL_SRC" | grep -q '^[2-9]\|^[1-9][0-9]'; then
-        pass "build_provider_env called from spawn_agent (not just defined)"
+    # 2.1 spawn_agent builds the provider environment before dispatch.
+    spawn_body="$(
+        source "$PROJECT_ROOT/scripts/lib/spawn.sh" || exit 1
+        declare -f spawn_agent
+    )"
+    if awk '
+        /^[[:space:]]*if ! build_provider_env[[:space:]]/ { env_built = 1 }
+        /^[[:space:]]*(el)?if .*octopus_capture_provider_output[[:space:]]/ {
+            launch_found = 1
+            if (!env_built) exit 1
+        }
+        END { if (!launch_found) exit 1 }
+    ' <<<"$spawn_body"; then
+        pass "spawn_agent builds the provider environment before launch"
     else
-        fail "build_provider_env is dead code — only defined, never called"
+        fail "spawn_agent must call build_provider_env before launching a provider"
     fi
 
     # 2.2 Credential isolation log line exists

@@ -137,21 +137,18 @@ group_shell_safe_provider_snippets() {
     source "$SCRIPT_DIR/../helpers/test-framework.sh"
     test_suite "Guard against command-substitution provider checks in user-facing docs."
 
-    FAILED=0
-
     check_tree() {
         local label="$1"
         local path="$2"
-        local hits
+        local hits scan_rc=0
 
-        hits=$(grep -R -nE '=\$\(command -v (codex|gemini|opencode)' "$path" 2>/dev/null || true)
-        if [[ -n "$hits" ]]; then
-            echo "FAIL: $label contains command-substitution provider checks"
-            echo "$hits"
-            FAILED=1
-        else
-            echo "PASS: $label uses shell-safe provider checks"
-        fi
+        test_case "$label uses shell-safe provider checks"
+        hits=$(grep -R -nE '=\$\(command -v (codex|gemini|opencode)' "$path" 2>&1) || scan_rc=$?
+        case "$scan_rc" in
+            0) test_fail "$label contains command-substitution provider checks: $hits" ;;
+            1) test_pass ;;
+            *) test_fail "$label scan failed (status=$scan_rc): $hits" ;;
+        esac
     }
 
     check_tree "source command docs" "$PROJECT_ROOT/commands"
@@ -159,7 +156,6 @@ group_shell_safe_provider_snippets() {
     check_tree "packaged command docs" "$PROJECT_ROOT/.cursor-plugin/commands"
     check_tree "packaged skill docs" "$PROJECT_ROOT/skills"
     test_summary
-    return "$FAILED"
 }
 
 run_provider_suite "$@" -- \

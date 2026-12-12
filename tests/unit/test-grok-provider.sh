@@ -673,22 +673,30 @@ group_orcarouter_provider() {
     interrupt_tmp="$TEST_TMP_DIR/orcarouter-interrupt"
     mkdir -p "$interrupt_tmp"
     TMPDIR="$interrupt_tmp" ORCAROUTER_API_KEY="sk-orca-interrupt-test" \
-        bash -c '
+        "$BASH" -c '
         log() { :; }
         json_escape() { printf "%s" "$1"; }
         curl() {
-            local header_file=""
-            printf "%s\n" "$BASHPID" > "$TMPDIR/request.pid"
-            while [[ $# -gt 0 ]]; do
+            while [[ $# -gt 1 ]]; do
                 if [[ "$1" == "-D" ]]; then
-                    header_file="$2"
-                    shift 2
-                else
-                    shift
+                    printf "Retry-After: 2\r\n" > "$2"
+                    printf "%s\n" "$2" > "$TMPDIR/header.path"
+                    printf "%s" "{}429"
+                    return
                 fi
+                shift
             done
-            printf "Retry-After: 2\r\n" > "$header_file"
-            printf "%s" "{}429"
+            return 1
+        }
+        sleep() {
+            # This function runs in the header-owning shell, outside the
+            # curl command substitution. A new child reports its parent PID.
+            "$BASH" -c '\''printf "%s\n" "$PPID"'\'' > "$TMPDIR/request.pid"
+            local attempt
+            for ((attempt=0; attempt<250; attempt++)); do
+                [[ ! -e "$TMPDIR/term-sent" ]] || return 0
+                command sleep 0.02
+            done
         }
         # Read by the sourced provider code.
         # shellcheck disable=SC2034
@@ -697,27 +705,27 @@ group_orcarouter_provider() {
         orcarouter_execute_model "anthropic/claude-sonnet-4.6" "review this" review 2
     ' _ "$PROJECT_ROOT" >"$interrupt_tmp/output" 2>&1 &
     interrupt_pid=$!
-    header_created="false"
-    for _attempt in {1..100}; do
+    term_sent=false
+    header_file=""
+    for _attempt in {1..250}; do
         if [[ -s "$interrupt_tmp/request.pid" ]] &&
-            find "$interrupt_tmp" -maxdepth 1 -name 'octo-orca-headers.*' -print -quit | grep -q .; then
-            header_created="true"
+            read -r request_pid <"$interrupt_tmp/request.pid" &&
+            read -r header_file <"$interrupt_tmp/header.path" &&
+            [[ -f "$header_file" ]]; then
+            if kill -TERM "$request_pid" 2>/dev/null; then
+                term_sent=true
+            fi
             break
         fi
         sleep 0.02
     done
-    request_pid=""
-    [[ -s "$interrupt_tmp/request.pid" ]] && request_pid="$(<"$interrupt_tmp/request.pid")"
-    [[ -n "$request_pid" ]] && kill -TERM "$request_pid" 2>/dev/null || true
-    set +e
-    wait "$interrupt_pid" 2>/dev/null
-    interrupt_rc=$?
-    set -e
-    if [[ "$header_created" == "true" && "$interrupt_rc" -ne 0 ]] &&
-        ! find "$interrupt_tmp" -maxdepth 1 -name 'octo-orca-headers.*' -print -quit | grep -q .; then
+    : >"$interrupt_tmp/term-sent"
+    interrupt_rc=0
+    wait "$interrupt_pid" 2>/dev/null || interrupt_rc=$?
+    if [[ "$term_sent" == true && "$interrupt_rc" -eq 143 && ! -e "$header_file" ]]; then
         test_pass
     else
-        test_fail "interrupted OrcaRouter call left a response-header file"
+        test_fail "expected delivered TERM, exit 143, and header removal (sent=$term_sent, status=$interrupt_rc, header=$header_file)"
     fi
 
     # Detection: an ORCAROUTER_API_KEY alone must surface orcarouter in the
