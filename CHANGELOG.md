@@ -25,6 +25,9 @@ These fixes address part of [#1304](https://github.com/nyldn/claude-octopus/issu
 - Run OpenCode v2 compatibility tests with bounded parallelism and fewer
   environment setups.
   ([#1619](https://github.com/nyldn/claude-octopus/pull/1619))
+- Run Council supersede, deadline, and wait tests faster with controlled
+  timing fixtures.
+  ([#1627](https://github.com/nyldn/claude-octopus/pull/1627))
 
 ## [11.33.5] - 2026-12-11
 
