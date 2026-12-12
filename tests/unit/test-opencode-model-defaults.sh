@@ -1,9 +1,34 @@
 #!/usr/bin/env bash
+set -euo pipefail
+
+suite_path=${BASH_SOURCE[0]}
+orig_pwd=$(pwd -P)
+case $suite_path in
+    /*) ;;
+    *) suite_path=$orig_pwd/$suite_path ;;
+esac
+SUITE_DIR=$(CDPATH='' cd -P -- "${suite_path%/*}" && pwd -P)
+
+# shellcheck source=tests/helpers/c3b-group-supervisor.sh
+source "$SUITE_DIR/../helpers/c3b-group-supervisor.sh"
+
+if [[ ${1:-} != --group ]]; then
+    c3b_run_groups "$suite_path" \
+        opencode-model-defaults
+    exit
+fi
+
+c3b_enter_group "$@"
+group_name=$2
+shift 3
+
+case $group_name in
+opencode-model-defaults)
 # Tests for OpenCode hardcoded model defaults.
 
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT_DIR="$SUITE_DIR"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
 source "$SCRIPT_DIR/../helpers/test-framework.sh"
@@ -166,3 +191,6 @@ else
 fi
 
 test_summary
+;;
+*) printf 'Unknown C3b group: %s\n' "$group_name" >&2; exit 2 ;;
+esac
