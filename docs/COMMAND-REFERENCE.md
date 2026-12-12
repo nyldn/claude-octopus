@@ -1117,10 +1117,10 @@ heading starts at the beginning of a line with exactly three hashes and one
 space before `Scenario`. Factory also rejects level-two scenario headings.
 Before splitting, Factory checks that the saved scenario list matches the
 generated scenarios. It stops before implementation if that list is missing or
-has changed. Factory includes the full visible scenario split when building the initial
-implementation prompt. It stops before implementation dispatch if the visible
-split exceeds 8,000 characters. The Embrace prompt contains the complete
-saved specification and the visible scenarios. Factory retries after a `FAIL`
+has changed. The initial Embrace prompt includes the complete saved
+specification and the full visible scenario split. Factory stops before
+implementation if the saved visible split is missing, differs from what the
+splitter produced, or exceeds 8,000 characters. Factory retries after a `FAIL`
 verdict on the weighted satisfaction score, within the configured retry limit.
 The retry passes the complete specification and an excerpt from the holdout
 results into Embrace. For both runs, the YAML runtime builds implementation
