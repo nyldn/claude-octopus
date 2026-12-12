@@ -15,6 +15,12 @@ PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 if [[ "${1:-}" != --council-child ]]; then
     exec python3 -S "$SCRIPT_DIR/../fixtures/council_command/supervise.py" "$BASH" "$0" "$@"
 fi
+# Checked before test-framework.sh installs its EXIT trap, which deletes TEST_TMP_DIR.
+if [[ -z "${_CT_SUPERVISED_ROOT:-}" || "$_CT_SUPERVISED_ROOT" != "${TEST_TMP_DIR:-}" || ! -d "$_CT_SUPERVISED_ROOT" ]]; then
+    echo "test-council-command.sh: --council-child is internal; run the suite without it" >&2
+    exit 2
+fi
+unset _CT_SUPERVISED_ROOT
 shift
 
 source "$SCRIPT_DIR/../helpers/test-framework.sh"

@@ -2,18 +2,22 @@
 
 Processes:
   supervisor  the PID the caller started; returns the suite's status.
-  sentinel    stays in the supervisor's process group. It exits when that
-              group is signalled (even while the supervisor is stopped) or
-              when the supervisor exits, and its exit starts teardown.
+  sentinel    stays in the supervisor's process group. When that group is
+              signalled (even while the supervisor is stopped) or the
+              supervisor exits, it starts teardown and waits for it.
   suite       Bash, in a new session. Every fork inherits the session ID
               atomically, so unregistered workers are still found.
-  watchdog    in the suite's session but its own group. When the sentinel
-              exits it kills the session and any process whose environment
-              (never argv) carries this run's tag, then removes the run dir.
+  watchdog    in the suite's session but its own group, forked before the run
+              directory exists and the only process that creates or removes
+              it. Its session membership keeps the session ID from being
+              reused. When teardown starts it kills the session and any
+              process whose environment (never argv) carries this run's tag,
+              then removes the run directory.
 """
 
 import os
 import shutil
+import struct
 import signal
 import subprocess
 import sys
@@ -29,14 +33,21 @@ class Interrupted(Exception):
 
 
 def procargs2_env(buf):
-    """Environment entries from a Darwin KERN_PROCARGS2 buffer, skipping argv."""
+    """Environment entries from a Darwin KERN_PROCARGS2 buffer, skipping argv.
+
+    Layout: int argc, exec path, NULs padding the path to a pointer boundary
+    (counted from the path's start), argc argv strings, then the environment.
+    Skipping every NUL after the path would also swallow an empty argv[0].
+    """
     argc = int.from_bytes(buf[:4], sys.byteorder)
     rest = buf[4:]
-    pos = rest.find(b"\0")
-    if pos < 0:
+    end = rest.find(b"\0")
+    if end < 0:
         return []
-    while pos < len(rest) and rest[pos] == 0:
-        pos += 1  # exec path padding
+    end += 1
+    pos = end + (-end) % struct.calcsize("P")
+    if rest[end:pos].strip(b"\0"):
+        pos = end  # no alignment padding here
     fields = rest[pos:].split(b"\0")
     env = []
     for field in fields[argc:]:
@@ -90,10 +101,50 @@ def zombie(pid):
         return False
 
 
+def kill_owned(pid, session, entry):
+    """SIGKILL pid if it is in the session or carries the tag; report whether it was."""
+    pidfd = None
+    if hasattr(os, "pidfd_open") and hasattr(signal, "pidfd_send_signal"):
+        try:
+            pidfd = os.pidfd_open(pid)  # pinned before the ownership check
+        except ProcessLookupError:
+            return False
+        except OSError:
+            pidfd = None  # kernel without pidfd support
+    try:
+        if zombie(pid):
+            return False
+        try:
+            owned = os.getsid(pid) == session
+        except (ProcessLookupError, PermissionError):
+            return False
+        if not (owned or has_tag(pid, entry)):
+            return False
+        try:
+            if pidfd is not None:
+                # The pidfd names the instance checked above, never a recycled PID.
+                signal.pidfd_send_signal(pidfd, signal.SIGKILL)
+            else:
+                # shortcut: no pidfd (Darwin), so a PID recycled between the
+                # check and the kill could be hit; use a pidfd-like API if one appears.
+                if owned:
+                    group = os.getpgid(pid)
+                    if group != os.getpgrp():
+                        os.killpg(group, signal.SIGKILL)
+                os.kill(pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            return False
+        return True
+    finally:
+        if pidfd is not None:
+            os.close(pidfd)
+
+
 def stop_run(session, entry):
     """SIGKILL the session and tagged escapees until none remain."""
     me = os.getpid()
     try:
+        # The watchdog is in this session, so the ID cannot name another group.
         os.killpg(session, signal.SIGKILL)
     except ProcessLookupError:
         pass
@@ -101,18 +152,8 @@ def stop_run(session, entry):
     while True:
         found = False
         for pid in pids():
-            if pid == me or zombie(pid):
-                continue
-            try:
-                owned = os.getsid(pid) == session
-            except (ProcessLookupError, PermissionError):
-                continue
-            if owned or has_tag(pid, entry):
-                try:
-                    os.kill(pid, signal.SIGKILL)
-                    found = True
-                except (ProcessLookupError, PermissionError):
-                    pass
+            if pid != me and kill_owned(pid, session, entry):
+                found = True
         if not found:
             return
         if time.monotonic() >= deadline:
@@ -120,22 +161,39 @@ def stop_run(session, entry):
         time.sleep(0.01)
 
 
-def watch(trigger, result, root, parent, session, entry):
+def make_root():
+    explicit = os.environ.get("TEST_TMP_DIR", "")
+    if explicit:
+        # The caller owns this directory (a retry may share it): own one subdirectory.
+        base = os.path.abspath(explicit)
+        os.makedirs(base, exist_ok=True)
+        return tempfile.mkdtemp(prefix="council-run.", dir=base)
+    base = os.path.abspath(os.environ.get("TMPDIR") or "/tmp")
+    return tempfile.mkdtemp(prefix="octopus-tests-council.", dir=base)
+
+
+def watch(trigger, result, path_write, session, entry):
     os.setpgrp()
+    root = make_root()
+    os.write(path_write, root.encode())
+    os.close(path_write)
     os.read(trigger, 1)
     stop_run(session, entry)
     shutil.rmtree(root, ignore_errors=True)
-    if parent:
-        try:
-            os.rmdir(parent)  # only if this run created it and nothing else is inside
-        except OSError:
-            pass
     if os.path.exists(root):
         raise RuntimeError(f"could not remove {root}")
     try:
-        os.write(result, b"0")
+        os.write(result, b"00")  # one byte each for the supervisor and the sentinel
     except BrokenPipeError:
-        pass  # the supervisor was killed
+        pass  # both were killed
+
+
+def read_all(fd):
+    data = b""
+    while chunk := os.read(fd, 4096):
+        data += chunk
+    os.close(fd)
+    return data
 
 
 def launch_suite(trigger, result, tag):
@@ -143,29 +201,15 @@ def launch_suite(trigger, result, tag):
     for signum in SIGNALS:
         signal.signal(signum, signal.SIG_DFL)
 
-    parent = None
-    explicit = os.environ.get("TEST_TMP_DIR", "")
-    if explicit:
-        # A caller-supplied directory may be shared by a retry: own one subdirectory.
-        base = os.path.abspath(explicit)
-        if not os.path.isdir(base):
-            os.makedirs(base)
-            parent = base
-        root = tempfile.mkdtemp(prefix="council-run.", dir=base)
-    else:
-        base = os.path.abspath(os.environ.get("TMPDIR") or "/tmp")
-        root = tempfile.mkdtemp(prefix="octopus-tests-council.", dir=base)
-
     session = os.getpid()
     entry = f"{TAG}={tag}".encode()
-    try:
-        watchdog = os.fork()
-    except OSError:
-        shutil.rmtree(root)
-        raise
+    path_read, path_write = os.pipe()
+    # The watchdog exists before the run directory, so the directory is never unowned.
+    watchdog = os.fork()
     if watchdog == 0:
+        os.close(path_read)
         try:
-            watch(trigger, result, root, parent, session, entry)
+            watch(trigger, result, path_write, session, entry)
         except BaseException:
             import traceback
 
@@ -175,7 +219,11 @@ def launch_suite(trigger, result, tag):
 
     os.close(trigger)
     os.close(result)
-    env = dict(os.environ, TEST_TMP_DIR=root, TMPDIR=root)
+    os.close(path_write)
+    root = os.fsdecode(read_all(path_read))
+    if not root:
+        sys.exit("council watchdog could not create the run directory")
+    env = dict(os.environ, TEST_TMP_DIR=root, TMPDIR=root, _CT_SUPERVISED_ROOT=root)
     env[TAG] = tag  # in the exec-time environment, so /proc/PID/environ has it
     bash, script, *args = sys.argv[1:]
     os.execve(bash, [bash, script, "--council-child", *args], env)
@@ -215,11 +263,25 @@ def main():
     result_read, result_write = os.pipe()
 
     def sentinel():
-        for fd in (control_write, trigger_read, result_read, result_write):
+        for fd in (control_write, trigger_read, result_write):
             os.close(fd)
+
+        def stop(_signum, _frame):
+            raise Interrupted
+
         for signum in SIGNALS:
-            signal.signal(signum, signal.SIG_DFL)
-        os.read(control_read, 1)  # EOF when the supervisor exits or finishes
+            signal.signal(signum, stop)
+        try:
+            signal.pthread_sigmask(signal.SIG_UNBLOCK, SIGNALS)
+            os.read(control_read, 1)  # EOF when the supervisor exits or finishes
+        except Interrupted:
+            pass
+        for signum in SIGNALS:
+            signal.signal(signum, signal.SIG_IGN)
+        os.close(trigger_write)  # starts teardown
+        # Hold the group open until teardown ends, so a caller that waits for
+        # the group (even with the supervisor stopped) also waits for cleanup.
+        os.read(result_read, 1)
 
     def suite():
         # The supervisor closed control_read and trigger_write before this fork.
@@ -229,7 +291,10 @@ def main():
 
     if interrupted:
         return 128 + interrupted
+    # Blocked across the fork so the sentinel cannot miss an early signal.
+    signal.pthread_sigmask(signal.SIG_BLOCK, SIGNALS)
     guard = child(sentinel)
+    signal.pthread_sigmask(signal.SIG_UNBLOCK, SIGNALS)
     os.close(control_read)
     os.close(trigger_write)
     fixture = child(suite)
