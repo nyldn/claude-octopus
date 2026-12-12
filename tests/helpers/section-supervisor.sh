@@ -309,6 +309,29 @@ section_supervisor_run() {
         fi
     }
 
+    _remove_suite_tmp() {
+        local dir="${1:-}" pass=0
+        [[ -n "$dir" && -d "$dir" ]] || return 0
+        if rm -rf -- "$dir" 2>/dev/null; then
+            return 0
+        fi
+        # Restore owner rwx on restricted fixture directories (such as 0100
+        # permission-boundary fixtures) without following symlinks.
+        while [[ -d "$dir" && "$pass" -lt 8 ]]; do
+            chmod u+rwx -- "$dir" 2>/dev/null || :
+            find "$dir" -type d -exec chmod u+rwx {} + 2>/dev/null || :
+            if rm -rf -- "$dir" 2>/dev/null; then
+                return 0
+            fi
+            pass=$((pass + 1))
+        done
+        if [[ -d "$dir" ]]; then
+            echo "WARNING: failed to remove suite temp directory: $dir" >&2
+            return 1
+        fi
+        return 0
+    }
+
     cleanup_suite() {
         local cleanup_sig=""
         # Keep the first signal observable if it arrives during normal EXIT
@@ -318,11 +341,11 @@ section_supervisor_run() {
         trap 'cleanup_sig=HUP; trap "" INT TERM HUP' HUP
         stop_section || :
         _cleanup_remaining_tags
-        if [[ -n "${_supervisor_suite_tmp:-}" && -d "$_supervisor_suite_tmp" ]]; then
-            rm -rf -- "$_supervisor_suite_tmp"
+        if [[ -n "${_supervisor_suite_tmp:-}" ]]; then
+            _remove_suite_tmp "$_supervisor_suite_tmp" || :
         fi
         if [[ "${_supervisor_framework_loaded:-0}" -eq 1 ]] && declare -F cleanup_test_environment >/dev/null 2>&1; then
-            cleanup_test_environment
+            cleanup_test_environment || :
         fi
         if [[ -n "$cleanup_sig" ]]; then
             trap - EXIT "$cleanup_sig"
@@ -338,11 +361,11 @@ section_supervisor_run() {
         fi
         stop_section || :
         _cleanup_remaining_tags
-        if [[ -n "${_supervisor_suite_tmp:-}" && -d "$_supervisor_suite_tmp" ]]; then
-            rm -rf -- "$_supervisor_suite_tmp"
+        if [[ -n "${_supervisor_suite_tmp:-}" ]]; then
+            _remove_suite_tmp "$_supervisor_suite_tmp" || :
         fi
         if [[ "${_supervisor_framework_loaded:-0}" -eq 1 ]] && declare -F cleanup_test_environment >/dev/null 2>&1; then
-            cleanup_test_environment
+            cleanup_test_environment || :
         fi
         trap - EXIT "$sig"
         kill -"$sig" $$
