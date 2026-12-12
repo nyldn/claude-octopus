@@ -323,7 +323,7 @@ bash "$ADAPTER" prepare plan feature spec.md
     def test_project_switch_rebinds_state_even_when_previous_runtime_was_overridden(self):
         previous_root = self.base / 'previous-repo'
         previous_root.mkdir()
-        subprocess.run(['git', 'init', '-q', str(previous_root)], check=True)
+        subprocess.run(['git', 'init', '-q', str(previous_root)], env=self.env, check=True)
         previous_state = self.base / 'previous-state'
         override_state = self.base / 'previous-runtime-state'
         previous_runtime = override_state / 'feature-contract'
@@ -836,9 +836,10 @@ if feature_workflow_gate develop "" "" "" "$(cat "$RESPONSE")"; then echo design
     def test_actual_tangle_binds_alternate_plan_before_decomposition(self):
         plan = self.root / 'alternate-plan.md'
         plan.write_text('Remove the public API.\n')
-        subprocess.run(['git', '-C', str(self.root), 'add', 'alternate-plan.md'], check=True)
+        subprocess.run(['git', '-C', str(self.root), 'add', 'alternate-plan.md'], env=self.env, check=True)
         subprocess.run(['git', '-C', str(self.root), '-c', 'user.name=Fixture',
-                     '-c', 'user.email=fixture@example.invalid', 'commit', '--amend', '--no-edit', '-q'], check=True)
+                        '-c', 'user.email=fixture@example.invalid', 'commit', '--amend', '--no-edit', '-q'],
+                       env=self.env, check=True)
         finding = {'source': 'AGENTS.md',
                    'digest': hashlib.sha256((self.root / 'AGENTS.md').read_bytes()).hexdigest(),
                    'line_start': 1, 'line_end': 1, 'quote': 'Keep the public API stable.',
@@ -1390,8 +1391,10 @@ feature_workflow_prompt ink 'Review the plan.'
         plan = self.base / 'plan.md'
         plan.write_text('```octopus-tasks\n' + json.dumps({'schema_version': 1, 'feature_id': context['feature_id'], 'tasks': [task]}) + '\n```\n')
         self.adapter('save', 'plan', str(plan), 'claude', 'unknown', 'run-7-plan', context['feature'])
-        subprocess.run(['git', '-C', str(self.root), 'add', '.'], check=True)
-        subprocess.run(['git', '-C', str(self.root), '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'baseline'], check=True)
+        subprocess.run(['git', '-C', str(self.root), 'add', '.'], env=self.env, check=True)
+        subprocess.run(['git', '-C', str(self.root), '-c', 'user.name=Fixture',
+                        '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'baseline'],
+                       env=self.env, check=True)
         manifest = json.loads((self.root / context['feature'] / 'feature.json').read_text())
         contract = manifest['task_history']
         task = contract['tasks'][0]
