@@ -166,12 +166,11 @@ def main():
             pass
         if cleaned != b"0":
             try:
-                print(
-                    "spawn fixture watchdog did not complete teardown",
-                    file=sys.stderr,
-                    flush=True,
+                os.write(
+                    sys.stderr.fileno(),
+                    b"spawn fixture watchdog did not complete teardown\n",
                 )
-            except BrokenPipeError:
+            except OSError:
                 pass
         return 128 + interrupted
     if cleaned != b"0":
