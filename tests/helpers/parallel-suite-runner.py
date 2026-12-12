@@ -227,16 +227,30 @@ def owned(suite, table, sweep=False):
     """Live PIDs owned by suite and whether discovery verified cleanly."""
     me = os.getpid()
     found = set()
+    reused = set()
     scan_ok = True
     for pid, known_ident in list(suite.known.items()):
         row = table.get(pid)
-        if row is not None and row[5] == known_ident and row[3] != "Z":
-            found.add(pid)
+        if row is None:
+            continue
+        if row[5] == known_ident:
+            if row[3] != "Z":
+                found.add(pid)
+        else:
+            reused.add(pid)
     leader = suite.pid
+    leader_reused = getattr(suite, "leader_reused", False)
+    if leader > 0 and not leader_reused:
+        leader_row = table.get(leader)
+        if leader in reused or (
+            suite.rc is not None and leader_row is not None and leader_row[3] != "Z"
+        ):
+            leader_reused = True
+            suite.leader_reused = True
     for pid, (ppid, pgid, sid, state, uid, _ident) in table.items():
         if pid == me or state == "Z" or pid in found:
             continue
-        if leader > 0 and (sid == leader or pgid == leader):
+        if leader > 0 and not leader_reused and (sid == leader or pgid == leader):
             found.add(pid)
         elif LINUX and ppid == me and pid not in RUNNING_LEADERS:
             if sweep:
@@ -573,6 +587,7 @@ class Suite:
         self.token = secrets.token_hex(8)
         self.marker = ""
         self.known = {}
+        self.leader_reused = False
         self.sweep = False
         self.proc = None
         self.pid = 0
