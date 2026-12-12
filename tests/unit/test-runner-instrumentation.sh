@@ -1056,25 +1056,50 @@ def assert_dead(pid_path, label):
             raise AssertionError(f"{label}: sleeper {pid} survived cancellation")
         time.sleep(0.05)
 
+def cleanup_fixture(proc_obj, pid_path):
+    if os.path.exists(pid_path):
+        try:
+            spid = int(open(pid_path).read().strip())
+            os.kill(spid, signal.SIGKILL)
+        except (OSError, ValueError):
+            pass
+    if proc_obj is not None:
+        if proc_obj.poll() is None:
+            try:
+                os.killpg(proc_obj.pid, signal.SIGKILL)
+            except OSError:
+                try:
+                    proc_obj.kill()
+                except OSError:
+                    pass
+        try:
+            proc_obj.wait(timeout=5)
+        except Exception:
+            pass
+
 # Case 1: failing ps in a non-PTY isolated session preserves exit 143, kills sleeper, writes record
 for p in (ready, pid_file, fail_rep):
     if os.path.exists(p):
         os.unlink(p)
 env1 = os.environ.copy()
 env1["PATH"] = f"{fail_bin}:{env1.get('PATH', '')}"
-proc = subprocess.Popen(
-    ["bash", runner, "--unit", "--report-jsonl", fail_rep],
-    env=env1, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-    start_new_session=True,
-)
-deadline = time.monotonic() + 5.0
-while not os.path.exists(ready):
-    assert time.monotonic() < deadline, "case 1 fixture never became ready"
-    time.sleep(0.02)
-os.kill(proc.pid, signal.SIGTERM)
-rc1 = proc.wait(timeout=5)
-assert rc1 == 143, f"case 1 expected rc=143, got {rc1}"
-assert_dead(pid_file, "case 1 (failing ps)")
+proc = None
+try:
+    proc = subprocess.Popen(
+        ["bash", runner, "--unit", "--report-jsonl", fail_rep],
+        env=env1, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    deadline = time.monotonic() + 5.0
+    while not os.path.exists(ready):
+        assert time.monotonic() < deadline, "case 1 fixture never became ready"
+        time.sleep(0.02)
+    os.kill(proc.pid, signal.SIGTERM)
+    rc1 = proc.wait(timeout=5)
+    assert rc1 == 143, f"case 1 expected rc=143, got {rc1}"
+    assert_dead(pid_file, "case 1 (failing ps)")
+finally:
+    cleanup_fixture(proc, pid_file)
 
 # Case 2: slow ps (sleep 5) under run-ci-step.py 2s timeout (0.5s SIGKILL grace)
 for p in (ready, pid_file, slow_rep):
@@ -1108,6 +1133,7 @@ def _drain_pty(fd):
                 break
         except OSError:
             break
+proc3 = None
 try:
     env3 = os.environ.copy()
     env3["PATH"] = f"{slow_bin}:{env3.get('PATH', '')}"
@@ -1137,6 +1163,7 @@ try:
     assert rc3 == 143, f"case 3 expected rc=143, got {rc3}"
     assert_dead(pid_file, "case 3 (controlling-tty slow ps)")
 finally:
+    cleanup_fixture(proc3, pid_file)
     if slave_fd >= 0:
         os.close(slave_fd)
     os.close(master_fd)
@@ -1365,6 +1392,71 @@ then
     test_pass
 else
     test_fail "perl flock fallback or no-flock fail-closed check failed"
+fi
+
+test_case "slow ps scan does not stall normal suite completion"
+PS_PASS_TREE="$TEST_TMP_DIR/ps-pass-tree"
+make_tree "$PS_PASS_TREE"
+fixture "$PS_PASS_TREE" test-quick-pass.sh <<'EOF'
+test_case "quick pass"
+test_pass
+EOF
+if clean python3 - "$PS_PASS_TREE/run-all-tests.sh" "$PS_SLOW_BIN" <<'PY'
+import os, subprocess, sys, time
+
+runner, slow_bin = sys.argv[1:]
+env = os.environ.copy()
+env["PATH"] = f"{slow_bin}:{env.get('PATH', '')}"
+t0 = time.monotonic()
+res = subprocess.run(
+    ["bash", runner, "--unit"],
+    env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    timeout=4, check=False,
+)
+elapsed = time.monotonic() - t0
+assert res.returncode == 0, f"expected rc=0 under slow ps, got {res.returncode}"
+assert elapsed < 3.5, f"normal suite completion stalled on slow ps ({elapsed:.2f}s)"
+PY
+then
+    test_pass
+else
+    test_fail "slow ps stalled normal suite completion"
+fi
+
+test_case "incomplete trailing cases_jsonl record is trimmed or withheld"
+PARTIAL_TREE="$TEST_TMP_DIR/partial-cases-tree"
+make_tree "$PARTIAL_TREE"
+fixture "$PARTIAL_TREE" test-partial-with-valid.sh <<'EOF'
+test_case "valid first case"
+test_pass
+printf '{"case_name":"truncated' >> "$OCTO_CASE_TIMING_FILE"
+EOF
+fixture "$PARTIAL_TREE" test-partial-only.sh <<'EOF'
+printf '{"case_name":"only truncated' >> "$OCTO_CASE_TIMING_FILE"
+EOF
+PARTIAL_REPORT="$TEST_TMP_DIR/partial-cases.jsonl"
+if clean python3 - "$PARTIAL_TREE/run-all-tests.sh" "$PARTIAL_REPORT" <<'PY'
+import json, os, subprocess, sys
+
+runner, report = sys.argv[1:]
+res = subprocess.run(
+    ["bash", runner, "--unit", "--report-jsonl", report],
+    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    timeout=15, check=False,
+)
+assert res.returncode == 0, f"expected rc=0, got {res.returncode}"
+rows = {r["suite_id"]: r for r in (json.loads(line) for line in open(report, encoding="utf-8") if line.strip())}
+r_mixed = rows["unit/test-partial-with-valid.sh"]
+assert r_mixed["cases_jsonl"], f"expected preserved valid case record, got {r_mixed}"
+case_rows = [json.loads(line) for line in open(r_mixed["cases_jsonl"], encoding="utf-8")]
+assert len(case_rows) == 1 and case_rows[0]["case_name"] == "valid first case", case_rows
+r_only = rows["unit/test-partial-only.sh"]
+assert r_only["cases_jsonl"] is None, f"expected null cases_jsonl for incomplete-only file, got {r_only}"
+PY
+then
+    test_pass
+else
+    test_fail "incomplete trailing cases_jsonl record was advertised as-is"
 fi
 
 test_summary

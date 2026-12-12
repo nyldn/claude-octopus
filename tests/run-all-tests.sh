@@ -503,13 +503,64 @@ scan_suite_procs_bounded() {
 }
 
 # Clean up leaked PGID siblings and full descendant tree before leader exits.
+# Bounds each ps scan so a stalled ps cannot block suite completion.
 kill_pgid_siblings() {
-    local pgid="$1" int_file="${2:-}" pid killed
+    local pgid="$1" int_file="${2:-}" pid killed passes=0 ticks ps_timed_out
+    local ps_dir="${RUNNER_TMP_DIR:-${TMPDIR:-/tmp}}" ps_tmp="" sub_pid ps_child_p ps_rc
     [[ "$pgid" =~ ^[1-9][0-9]*$ && "$pgid" != "1" ]] || return 0
-    while :; do
-        [[ -z "$int_file" || ! -e "$int_file" ]] || return 0
+    if [[ -n "$int_file" ]]; then
+        ps_tmp="${int_file}.pgid.ps"
+    else
+        ps_tmp="$(mktemp "${ps_dir%/}/octo-pgid-ps.XXXXXX" 2>/dev/null)" || return 0
+    fi
+    while [[ "$passes" -lt 10 ]]; do
+        [[ -z "$int_file" || ! -e "$int_file" ]] || break
+        passes=$((passes + 1))
         killed=false
-        for pid in $(ps -ax -o pid=,pgid=,ppid=,stat= 2>/dev/null | awk -v root="$pgid" '
+        rm -f "$ps_tmp" "${ps_tmp}.pid" "${ps_tmp}.rc" 2>/dev/null || true
+        (
+            trap - HUP INT TERM PIPE
+            trap '' XFSZ 2>/dev/null || true
+            ps -ax -o pid=,pgid=,ppid=,stat= > "$ps_tmp" 2>/dev/null &
+            p=$!
+            printf '%s\n' "$p" > "${ps_tmp}.pid" 2>/dev/null || true
+            s_rc=0
+            wait "$p" 2>/dev/null || s_rc=$?
+            printf '%s\n' "$s_rc" > "${ps_tmp}.rc" 2>/dev/null || true
+        ) >/dev/null 2>&1 &
+        sub_pid=$!
+        ticks=0
+        ps_timed_out=false
+        while [[ ! -s "${ps_tmp}.rc" ]]; do
+            if [[ -n "$int_file" && -e "$int_file" ]] || [[ "$ticks" -ge 20 ]]; then
+                ps_child_p=""
+                if [[ -s "${ps_tmp}.pid" ]]; then
+                    IFS= read -r ps_child_p < "${ps_tmp}.pid" || true
+                fi
+                if [[ -n "$ps_child_p" ]]; then
+                    pkill -KILL -P "$ps_child_p" 2>/dev/null || true
+                    kill -KILL "$ps_child_p" 2>/dev/null || true
+                fi
+                kill -KILL "$sub_pid" 2>/dev/null || true
+                wait "$sub_pid" 2>/dev/null || true
+                ps_timed_out=true
+                break
+            fi
+            sleep 0.02
+            ticks=$((ticks + 1))
+        done
+        if [[ "$ps_timed_out" == true ]]; then
+            break
+        fi
+        wait "$sub_pid" 2>/dev/null || true
+        ps_rc=""
+        IFS= read -r ps_rc < "${ps_tmp}.rc" || ps_rc=1
+        [[ "$ps_rc" == "0" ]] || break
+        ps_child_p=""
+        if [[ -s "${ps_tmp}.pid" ]]; then
+            IFS= read -r ps_child_p < "${ps_tmp}.pid" || true
+        fi
+        for pid in $(awk -v root="$pgid" -v skip1="$sub_pid" -v skip2="$ps_child_p" '
             function is_desc(p,    cur) {
                 ++gen
                 cur = p
@@ -524,17 +575,18 @@ kill_pgid_siblings() {
             END {
                 for (i = 1; i <= n; i++) {
                     p = pids[i]
-                    if (p == root || substr(stat[p], 1, 1) == "Z") continue
+                    if (p == root || p == skip1 || (skip2 != "" && p == skip2) || substr(stat[p], 1, 1) == "Z") continue
                     if (pgid[p] == root || is_desc(p)) print p
                 }
             }
-        '); do
+        ' "$ps_tmp" 2>/dev/null); do
             if kill -KILL "$pid" 2>/dev/null; then
                 killed=true
             fi
         done
         [[ "$killed" == true ]] || break
     done
+    rm -f "$ps_tmp" "${ps_tmp}.pid" "${ps_tmp}.rc" 2>/dev/null || true
 }
 
 # Suite leader wrapper executed in its own bash process when python3 is present
@@ -567,35 +619,89 @@ if [[ -n "$int_file" && -e "$int_file" ]]; then
     : > "${int_file}.held" 2>/dev/null || true
     while :; do sleep 1; done
 fi
-while :; do
-    [[ -z "$int_file" || ! -e "$int_file" ]] || break
-    killed=false
-    for pid in $(ps -ax -o pid=,pgid=,ppid=,stat= 2>/dev/null | awk -v root="$$" -v own="$own_pgid" '\''
-        function is_desc(p,    cur) {
-            ++gen
-            cur = p
-            while (cur != "" && cur != "0" && seen[cur] != gen) {
-                seen[cur] = gen
-                if (cur == root || (own == 1 && pgid[cur] == root)) return 1
-                cur = ppid[cur]
-            }
-            return 0
-        }
-        { p = $1; pgid[p] = $2; ppid[p] = $3; stat[p] = $4; pids[++n] = p }
-        END {
-            for (i = 1; i <= n; i++) {
-                p = pids[i]
-                if (p == root || substr(stat[p], 1, 1) == "Z") continue
-                if ((own == 1 && pgid[p] == root) || is_desc(p)) print p
-            }
-        }
-    '\''); do
-        if kill -KILL "$pid" 2>/dev/null; then
-            killed=true
+ps_tmp=""
+if [[ -n "$int_file" ]]; then
+    ps_tmp="${int_file}.leader.ps"
+else
+    ps_tmp="$(mktemp "${TMPDIR:-/tmp}/octo-leader-ps.XXXXXX" 2>/dev/null)" || ps_tmp=""
+fi
+if [[ -n "$ps_tmp" ]]; then
+    passes=0
+    while [[ "$passes" -lt 10 ]]; do
+        [[ -z "$int_file" || ! -e "$int_file" ]] || break
+        passes=$((passes + 1))
+        killed=false
+        rm -f "$ps_tmp" "${ps_tmp}.pid" "${ps_tmp}.rc" 2>/dev/null || true
+        (
+            trap - HUP INT TERM PIPE
+            trap "" XFSZ 2>/dev/null || true
+            ps -ax -o pid=,pgid=,ppid=,stat= > "$ps_tmp" 2>/dev/null &
+            p=$!
+            printf "%s\n" "$p" > "${ps_tmp}.pid" 2>/dev/null || true
+            s_rc=0
+            wait "$p" 2>/dev/null || s_rc=$?
+            printf "%s\n" "$s_rc" > "${ps_tmp}.rc" 2>/dev/null || true
+        ) >/dev/null 2>&1 &
+        sub_pid=$!
+        ticks=0
+        ps_timed_out=false
+        while [[ ! -s "${ps_tmp}.rc" ]]; do
+            if [[ -n "$int_file" && -e "$int_file" ]] || [[ "$ticks" -ge 20 ]]; then
+                ps_child_p=""
+                if [[ -s "${ps_tmp}.pid" ]]; then
+                    IFS= read -r ps_child_p < "${ps_tmp}.pid" || true
+                fi
+                if [[ -n "$ps_child_p" ]]; then
+                    pkill -KILL -P "$ps_child_p" 2>/dev/null || true
+                    kill -KILL "$ps_child_p" 2>/dev/null || true
+                fi
+                kill -KILL "$sub_pid" 2>/dev/null || true
+                wait "$sub_pid" 2>/dev/null || true
+                ps_timed_out=true
+                break
+            fi
+            sleep 0.02
+            ticks=$((ticks + 1))
+        done
+        if [[ "$ps_timed_out" == true ]]; then
+            break
         fi
+        wait "$sub_pid" 2>/dev/null || true
+        ps_rc=""
+        IFS= read -r ps_rc < "${ps_tmp}.rc" || ps_rc=1
+        [[ "$ps_rc" == "0" ]] || break
+        ps_child_p=""
+        if [[ -s "${ps_tmp}.pid" ]]; then
+            IFS= read -r ps_child_p < "${ps_tmp}.pid" || true
+        fi
+        for pid in $(awk -v root="$$" -v own="$own_pgid" -v skip1="$sub_pid" -v skip2="$ps_child_p" '\''
+            function is_desc(p,    cur) {
+                ++gen
+                cur = p
+                while (cur != "" && cur != "0" && seen[cur] != gen) {
+                    seen[cur] = gen
+                    if (cur == root || (own == 1 && pgid[cur] == root)) return 1
+                    cur = ppid[cur]
+                }
+                return 0
+            }
+            { p = $1; pgid[p] = $2; ppid[p] = $3; stat[p] = $4; pids[++n] = p }
+            END {
+                for (i = 1; i <= n; i++) {
+                    p = pids[i]
+                    if (p == root || p == skip1 || (skip2 != "" && p == skip2) || substr(stat[p], 1, 1) == "Z") continue
+                    if ((own == 1 && pgid[p] == root) || is_desc(p)) print p
+                }
+            }
+        '\'' "$ps_tmp" 2>/dev/null); do
+            if kill -KILL "$pid" 2>/dev/null; then
+                killed=true
+            fi
+        done
+        [[ "$killed" == true ]] || break
     done
-    [[ "$killed" == true ]] || break
-done
+    rm -f "$ps_tmp" "${ps_tmp}.pid" "${ps_tmp}.rc" 2>/dev/null || true
+fi
 if [[ -n "$int_file" ]]; then
     # In-process atomic O_CREAT|O_EXCL mutex (no external mkdir child that a
     # group TERM could kill after creating the lock): whichever wins owns exit.
@@ -1311,6 +1417,90 @@ flock($fh, LOCK_UN); close($fh); exit 0;
     return 3
 }
 
+# Ensure cases_jsonl contains only complete, newline-terminated JSON objects
+# before advertising its path. Truncates any incomplete trailing fragment in
+# place and removes the file if no complete records remain.
+finalize_case_file() {
+    local case_file="$1"
+    [[ -n "$case_file" && -s "$case_file" ]] || {
+        [[ -z "$case_file" ]] || rm -f "$case_file" 2>/dev/null || true
+        return 1
+    }
+    if command -v python3 >/dev/null 2>&1; then
+        python3 - "$case_file" <<'PY'
+import json, os, sys
+
+path = sys.argv[1]
+valid_end = 0
+valid_records = 0
+try:
+    with open(path, "r+b") as fh:
+        data = fh.read()
+        pos = 0
+        n = len(data)
+        while pos < n:
+            nl = data.find(b"\n", pos)
+            if nl == -1:
+                break
+            raw_line = data[pos:nl]
+            try:
+                if raw_line.strip():
+                    obj = json.loads(raw_line.decode("utf-8"))
+                    if not isinstance(obj, dict):
+                        break
+                    valid_records += 1
+            except (UnicodeDecodeError, ValueError):
+                break
+            pos = nl + 1
+            if valid_records > 0:
+                valid_end = pos
+        if valid_records == 0:
+            fh.truncate(0)
+        elif valid_end < n:
+            fh.truncate(valid_end)
+except OSError:
+    try:
+        os.unlink(path)
+    except OSError:
+        pass
+    sys.exit(1)
+
+if valid_records == 0:
+    try:
+        os.unlink(path)
+    except OSError:
+        pass
+    sys.exit(1)
+sys.exit(0)
+PY
+        return $?
+    fi
+    if [[ "$(tail -c 1 "$case_file" 2>/dev/null | od -An -tx1 2>/dev/null | tr -d '[:space:]')" == "0a" ]]; then
+        return 0
+    fi
+    if command -v perl >/dev/null 2>&1; then
+        perl -e '
+            my ($path) = @ARGV;
+            open my $fh, "+<", $path or exit 1;
+            binmode $fh;
+            local $/;
+            my $data = <$fh>;
+            $data = "" unless defined $data;
+            my $idx = rindex($data, "\n");
+            if ($idx < 0) {
+                close $fh;
+                unlink $path;
+                exit 1;
+            }
+            truncate($fh, $idx + 1) or do { close $fh; unlink $path; exit 1; };
+            close $fh;
+            exit 0;
+        ' "$case_file" 2>/dev/null && return 0
+    fi
+    rm -f "$case_file" 2>/dev/null || true
+    return 1
+}
+
 # Append one suite result. Records hold only ids, statuses, timings and paths.
 # Returns non-zero and marks REPORT_WRITE_FAILED on append failure without
 # killing the runner via SIGXFSZ, aborting suite accounting, or leaving a
@@ -1343,10 +1533,10 @@ write_suite_record() {
             last="$(report_sanitize_utf8_json "$line")"
         fi
     fi
-    if [[ -s "$case_file" ]]; then
+    if finalize_case_file "$case_file"; then
         cases="$(report_json_str "$case_file")"
     else
-        rm -f "$case_file"
+        [[ -z "$case_file" ]] || rm -f "$case_file"
     fi
     printf -v record '{"suite_id":%s,"category":%s,"status":"%s","exit_code":%d,"duration_ms":%s,"log_path":null,"last_started_case":%s,"cases_jsonl":%s}\n' \
         "$(report_json_str "$test_name")" "$(report_json_str "$(suite_category "$test_name")")" \
