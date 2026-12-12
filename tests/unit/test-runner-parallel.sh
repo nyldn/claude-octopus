@@ -322,8 +322,8 @@ PY
 )"
 if $ok && [[ "$logs_ok" == ok ]]; then test_pass; else test_fail "interleaved output or bad logs ($logs_ok)"; fi
 
-REAL_SUITES=(unit/test-atomic-lock-recovery.sh unit/test-cost-tracking.sh unit/test-gate-thresholds.sh
-    unit/test-handoff.sh unit/test-credential-isolation.sh)
+REAL_SUITES=(unit/test-agent-command-validation.sh unit/test-command-discovery.sh unit/test-cost-tracking.sh
+    unit/test-error-learning.sh unit/test-handoff.sh)
 test_case "real unit suites: --jobs=1 and --jobs=2 give identical outcomes and case IDs"
 r_args=()
 for s in "${REAL_SUITES[@]}"; do r_args+=("--suite=$s"); done
