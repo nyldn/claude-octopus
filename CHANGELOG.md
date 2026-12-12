@@ -48,6 +48,8 @@ These fixes address part of [#1304](https://github.com/nyldn/claude-octopus/issu
   ([#1635](https://github.com/nyldn/claude-octopus/pull/1635))
 - Run Vibe keyring tests in parallel with managed process cleanup.
   ([#1634](https://github.com/nyldn/claude-octopus/pull/1634))
+- Add timing reports and a test inventory to the local test runner.
+  ([#1620](https://github.com/nyldn/claude-octopus/pull/1620))
 
 ## [11.33.5] - 2026-12-11
 
