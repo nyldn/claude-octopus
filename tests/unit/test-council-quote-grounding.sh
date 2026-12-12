@@ -44,6 +44,7 @@ if [[ -z "$_B2_SHARD" ]]; then
     _B2_ALL=""  # worker pgids not yet confirmed dead (retired once cleanup verifies 0 live members)
     _B2_LAST_TARGETS=()
     _B2_TEARDOWN_DONE=0
+    _B2_COLLECTED=0
     _B2_IN_LAUNCH=0
     _B2_PENDING_SIG=""
     _B2_POOL=""
@@ -154,7 +155,7 @@ if [[ -z "$_B2_SHARD" ]]; then
         local entry
         local -a seeds=()
         [[ "$_B2_TEARDOWN_DONE" == 0 ]] || return 0
-        trap - INT TERM
+        trap - HUP INT TERM
         for entry in $_B2_RUN; do seeds+=("${entry%%:*}"); done
         for entry in $_B2_ALL; do seeds+=("-$entry"); done
         if (( ${#seeds[@]} > 0 )); then
@@ -167,6 +168,34 @@ if [[ -z "$_B2_SHARD" ]]; then
         _B2_ALL=""
         _B2_TEARDOWN_DONE=1
     }
+    # Print a bounded tail of every started shard before cleanup removes $_B2_POOL
+    # so timeout/interruption logs show the last named test case in flight.
+    # Completed shards appear first; in-flight shards appear last at the log tail.
+    # shellcheck disable=SC2329 # invoked from the traps below
+    _b2_dump_interrupted_tails() {
+        local id dir out
+        local -a done_ids=() active_ids=()
+        [[ -n "$_B2_POOL" && -d "$_B2_POOL" && "${_B2_COLLECTED:-0}" == 0 ]] || return 0
+        for id in $_B2_SHARDS; do
+            dir="$_B2_POOL/shard-$id"
+            out="$dir/out"
+            [[ -s "$out" ]] || continue
+            if [[ -f "$dir/summary" ]]; then
+                done_ids+=("$id")
+            else
+                active_ids+=("$id")
+            fi
+        done
+        for id in ${done_ids[@]+"${done_ids[@]}"}; do
+            printf '\n--- shard %s (completed before interrupt; tail) ---\n' "$id" || true
+            tail -n 8 "$_B2_POOL/shard-$id/out" 2>/dev/null || true
+        done
+        for id in ${active_ids[@]+"${active_ids[@]}"}; do
+            printf '\n--- shard %s (in-flight at interrupt; tail) ---\n' "$id" || true
+            tail -n 20 "$_B2_POOL/shard-$id/out" 2>/dev/null || true
+        done
+    }
+
     # A signal that lands while a worker is being launched is held until its
     # pid is recorded, so teardown can never miss the newest worker.
     # shellcheck disable=SC2329 # invoked from the traps below
@@ -175,10 +204,13 @@ if [[ -z "$_B2_SHARD" ]]; then
             _B2_PENDING_SIG="$1"
             return 0
         fi
+        trap '' PIPE
         _b2_teardown
+        _b2_dump_interrupted_tails
         exit "$1"
     }
     trap '_b2_teardown; cleanup_test_environment' EXIT
+    trap '_b2_on_signal 129' HUP
     trap '_b2_on_signal 130' INT
     trap '_b2_on_signal 143' TERM
 
@@ -264,6 +296,7 @@ if [[ -z "$_B2_SHARD" ]]; then
     # shellcheck disable=SC2086 # shard lists
     _b2_run_pool 1 $_B2_TAIL
     _b2_collect
+    _B2_COLLECTED=1
     test_summary
     exit 0
 fi
