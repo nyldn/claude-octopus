@@ -1131,12 +1131,16 @@ Failed providers cannot supply scenario evidence. Implementation, evaluation,
 and evidence-write failures stop the run. Holdouts with multiple scenarios
 require one verdict per scenario. Factory checks the saved holdout against
 the original split before each evaluation, including after remediation.
-Factory attributes each verdict to the latest `### Scenario N` heading and
-rejects duplicate verdicts or unexpected IDs under that rule. Other headings,
-such as `## Notes` or `## Scenario 99`, leave that attribution in place. After
-the evaluator returns, Factory checks
-that the saved holdout still matches the evaluated copy. A mismatch stops the
-run before fallback or publication. Factory averages the validated verdicts
+For each verdict with a preceding `### Scenario N` heading, Factory uses the
+nearest such heading to determine the scenario ID.
+If a line starts with `### Scenario` and lacks a valid numeric ID, coverage
+validation fails. Level-two headings such as `## Notes` or `## Scenario 99`
+leave the previous attribution in place. In a single-scenario holdout, a
+verdict with no preceding scenario heading is assigned to the only scenario.
+Duplicate verdicts or verdicts attributed to unexpected IDs stop scoring.
+After the evaluator returns, Factory checks that the saved holdout still
+matches the evaluated copy. A mismatch stops the run before fallback or
+publication. Factory averages the validated verdicts
 before weighing the holdout score. Any evaluator summary must agree with that
 average within the rounding tolerance. Scenario text can quote the
 empty-holdout diagnostic. A single-scenario holdout can
