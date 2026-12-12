@@ -4,6 +4,10 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+if [[ "${1:-}" != --fixture-child ]]; then
+    exec python3 -S "$PROJECT_ROOT/tests/fixtures/council_timing/supervise.py" "$BASH" "$SCRIPT_DIR/${0##*/}"
+fi
+
 source "$SCRIPT_DIR/../helpers/test-framework.sh"
 
 WAIT="$PROJECT_ROOT/scripts/helpers/council-wait.sh"
@@ -13,7 +17,24 @@ test_suite "council-wait"
 # Guarded runner: captures stdout in $out and exit code in $rc without tripping
 # set -e on the helper's intentional non-zero exits (timeout=2, usage=64).
 out=""; rc=0
-_runwait() { rc=0; out="$(bash "$WAIT" "$@" 2>/dev/null)" || rc=$?; }
+WAIT_CLOCK="$PROJECT_ROOT/tests/fixtures/council_timing/wait-clock.sh"
+_clock_wait() {
+    BASH_ENV="$WAIT_CLOCK" python3 -S "$PROJECT_ROOT/tests/fixtures/council_timing/bounded-wait.py" \
+        "$BASH" "$WAIT" "$@"
+}
+
+_runwait() {
+    rc=0
+    if [[ -n "${WAIT_ENV:-}" ]]; then
+        out="$(BASH_ENV="$WAIT_ENV" "$BASH" "$WAIT" "$@" 2>/dev/null)" || rc=$?
+    else
+        out="$(_clock_wait "$@" 2>/dev/null)" || rc=$?
+        if [[ $rc -eq 124 ]]; then
+            test_fail "logical-clock waiter exceeded its 5-second wall-clock limit"
+            test_summary
+        fi
+    fi
+}
 
 # The waiter's sleep occurs only after it has inspected the selected run. Keep
 # this observation hook in the fixture PATH so production code needs no test flag.
@@ -73,7 +94,41 @@ _runwait --pool "$pool" --interval 1 --timeout 2
 if [[ $rc -eq 2 ]]; then test_pass; else test_fail "reported complete on invalid summary (rc=$rc)"; fi
 
 test_case "repairing an old summary preserves the keyed settle hold"
-if TMPDIR="$TEST_TMP_DIR" python3 "$PROJECT_ROOT/tests/fixtures/council-wait-settle.py" "$WAIT"; then
+pool="$(mktemp -d "$TEST_TMP_DIR/repair.XXXXXX")"
+repair_key=repair:summary
+cat > "$pool/repair-after-poll" <<'SH'
+#!/bin/bash
+set -e
+case "$1" in
+    1)
+        printf '{"status":"completed"}\n' > "$COUNCIL_WAIT_OLD/summary.json"
+        printf '{"state":"finished","run_id":"%s","supersede_key":"repair:summary","created_order":1}\n' \
+            "${COUNCIL_WAIT_OLD##*/}" > "$COUNCIL_WAIT_OLD/run-status.json"
+        ;;
+    2)
+        mkdir "$COUNCIL_WAIT_NEW"
+        printf '{"state":"running","run_id":"%s","supersede_key":"repair:summary","created_order":2}\n' \
+            "${COUNCIL_WAIT_NEW##*/}" > "$COUNCIL_WAIT_NEW/run-status.json"
+        ;;
+    3)
+        printf '{"status":"completed"}\n' > "$COUNCIL_WAIT_NEW/summary.json"
+        printf '{"state":"finished","run_id":"%s","supersede_key":"repair:summary","created_order":2}\n' \
+            "${COUNCIL_WAIT_NEW##*/}" > "$COUNCIL_WAIT_NEW/run-status.json"
+        ;;
+esac
+SH
+chmod +x "$pool/repair-after-poll"
+repair_ok=yes
+for state in finished unknown; do
+    scenario="$pool/$state"
+    old="$(_mkrun "$scenario" 20260101-000000-aaaaaa "$state" no "$repair_key" 1)"
+    printf '{torn' > "$old/summary.json"
+    new="$scenario/20260101-000001-bbbbbb"
+    COUNCIL_WAIT_POLL_ACTION="$pool/repair-after-poll" COUNCIL_WAIT_OLD="$old" COUNCIL_WAIT_NEW="$new" \
+        _runwait --pool "$scenario" --supersede-key "$repair_key" --settle 8 --interval 1 --timeout 12
+    [[ "$rc" == 0 && "$out" == "$new/summary.json" ]] || repair_ok=no
+done
+if [[ "$repair_ok" == yes ]]; then
     test_pass
 else
     test_fail "an invalid summary or unknown beacon impersonated a running round"
@@ -82,13 +137,20 @@ fi
 test_case "returns promptly when the run flips to finished mid-wait"
 pool="$(mktemp -d "$TEST_TMP_DIR/p5.XXXXXX")"
 rd="$(_mkrun "$pool" 20260101-020000-00eeee running)"
-( sleep 2; printf '{"status":"completed"}\n' > "$rd/summary.json"
-  printf '{"state":"finished","run_id":"20260101-020000-00eeee"}\n' > "$rd/run-status.json" ) &
-flip_pid=$!
+finish_run="$TEST_TMP_DIR/finish-run"
+cat > "$finish_run" <<'SH'
+#!/bin/bash
+set -e
+[[ "$1" == 1 ]] || exit 0
+printf '{"status":"completed"}\n' > "$COUNCIL_WAIT_RUN/summary.json"
+printf '{"state":"finished","run_id":"%s"}\n' "${COUNCIL_WAIT_RUN##*/}" > "$COUNCIL_WAIT_RUN/run-status.json"
+: > "$COUNCIL_WAIT_PUBLISHED"
+SH
+chmod +x "$finish_run"
 start=$(date +%s)
-_runwait --pool "$pool" --interval 1 --timeout 20
+COUNCIL_WAIT_POLL_ACTION="$finish_run" COUNCIL_WAIT_RUN="$rd" COUNCIL_WAIT_PUBLISHED="$pool/published" \
+    _runwait --pool "$pool" --interval 1 --timeout 20
 elapsed=$(( $(date +%s) - start ))
-wait "$flip_pid" 2>/dev/null || true
 if [[ $rc -eq 0 && "$out" == "$rd/summary.json" && $elapsed -lt 15 ]]; then test_pass; else test_fail "rc=$rc elapsed=${elapsed}s out=$out"; fi
 
 test_case "--supersede-key resolves the pool's latest-<slug> pointer"
@@ -127,7 +189,7 @@ rd="$(_mkrun "$pool" 20260101-000000-00aaaa running)"
 if python3 - "$WAIT" "$rd" <<'PY'
 import os, signal, subprocess, sys, time
 started = time.monotonic()
-child = subprocess.Popen(["/bin/bash",sys.argv[1],"--run-dir",sys.argv[2],"--interval","6","--timeout","1"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,start_new_session=True)
+child = subprocess.Popen(["/bin/bash",sys.argv[1],"--run-dir",sys.argv[2],"--interval","6","--timeout","1"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,preexec_fn=os.setpgrp)
 try:
     child.communicate(timeout=5)
 except subprocess.TimeoutExpired:
@@ -190,10 +252,14 @@ pool="$(mktemp -d "$TEST_TMP_DIR/key-flip.XXXXXX")"
 _mkrun "$pool" 20260101-000000-00aaaa running yes "$key" 1 >/dev/null
 rd="$(_mkrun "$pool" 20260101-000001-00bbbb finished yes "$key" 2)"
 printf '%s\n' 20260101-000000-00aaaa > "$pool/latest-$slug"
-( sleep 1; printf '%s\n' 20260101-000001-00bbbb > "$pool/latest-$slug" ) &
-flip_pid=$!
-_runwait --pool "$pool" --supersede-key "$key" --interval 1 --timeout 4
-wait "$flip_pid" || true
+cat > "$pool/flip-pointer" <<'SH'
+#!/bin/bash
+[[ "$1" == 1 ]] || exit 0
+printf '%s\n' 20260101-000001-00bbbb > "$COUNCIL_WAIT_POINTER"
+SH
+chmod +x "$pool/flip-pointer"
+COUNCIL_WAIT_POLL_ACTION="$pool/flip-pointer" COUNCIL_WAIT_POINTER="$pool/latest-$slug" \
+    _runwait --pool "$pool" --supersede-key "$key" --interval 1 --timeout 4
 if [[ "$rc" == 0 && "$out" == "$rd/summary.json" ]]; then test_pass; else test_fail "remained latched on older keyed run"; fi
 
 test_case "keyed polling follows an earlier finished pointer despite a newer running round"
@@ -221,18 +287,24 @@ exit "$result"
 SH
 chmod +x "$barrier_bin/jq"
 # A pool scan keeps selecting the newer running round after this pointer changes.
-( observe_deadline=$((SECONDS + 6))
-  while [[ ! -f "$observed" ]] && (( SECONDS < observe_deadline )); do /bin/sleep 0.1; done
-  [[ -f "$observed" ]] || exit 1
-  printf '%s\n' 20260101-040000-00f500 > "$pool/latest-next"
-  mv "$pool/latest-next" "$pool/latest-$slug"
-  : > "$flipped" ) &
-flip_pid=$!
+# Change it at the poll boundary, after the real jq state read.
+cat > "$barrier_bin/flip" <<'SH'
+#!/bin/bash
+set -e
+[[ "$1" == 1 ]] || exit 0
+[[ -f "$WAITER_INITIAL_OBSERVED" ]]
+printf '%s\n' 20260101-040000-00f500 > "$WAITER_POINTER.next"
+mv "$WAITER_POINTER.next" "$WAITER_POINTER"
+: > "$WAITER_POINTER_FLIPPED"
+SH
+chmod +x "$barrier_bin/flip"
 PATH="$barrier_bin:$PATH" WAITER_REAL_JQ="$real_jq" \
     WAITER_RUNNING_STATUS="$pool/20260101-050000-00f501/run-status.json" \
-    WAITER_INITIAL_OBSERVED="$observed" \
+    WAITER_INITIAL_OBSERVED="$observed" WAITER_POINTER="$pool/latest-$slug" \
+    WAITER_POINTER_FLIPPED="$flipped" COUNCIL_WAIT_POLL_ACTION="$barrier_bin/flip" \
     _runwait --pool "$pool" --supersede-key "$key" --interval 1 --timeout 6
-flip_rc=0; wait "$flip_pid" || flip_rc=$?
+flip_rc=0
+[[ "$rc" != 94 ]] || flip_rc=94
 if [[ "$flip_rc" == 0 && -f "$observed" && -f "$flipped" && "$rc" == 0 && "$out" == "$rd/summary.json" ]]; then test_pass; else test_fail "earlier pointer flip not honored: barrier=$flip_rc rc=$rc out=$out want=$rd/summary.json"; fi
 
 test_case "a key pointer cannot leave its pool or accept a symlinked run"
@@ -309,7 +381,7 @@ for index in range(1,1501):
     directory.mkdir()
     (directory/"run-status.json").write_text(json.dumps({"state":"running" if index==1500 else "finished","run_id":rid,"created_order":index}))
     (directory/"summary.json").write_text(json.dumps({"status":"completed","run_id":rid}))
-child=subprocess.Popen(["/bin/bash",sys.argv[1],"--pool",str(pool),"--timeout","1"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,start_new_session=True)
+child=subprocess.Popen(["/bin/bash",sys.argv[1],"--pool",str(pool),"--timeout","1"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,preexec_fn=os.setpgrp)
 try:
     output,_=child.communicate(timeout=5)
 except subprocess.TimeoutExpired:
@@ -399,7 +471,7 @@ printf '%s\n' "${first##*/}" > "$pool/session-aaa-1/latest-$slug"
 printf '%s\n' "${second##*/}" > "$pool/session-bbb-2/latest-$slug"
 printf '%s\n' "session-aaa-1/${first##*/}" > "$pool/latest-$slug"
 ambiguous_rc=0
-ambiguous_out="$(/bin/bash "$WAIT" --pool "$pool" --supersede-key "$key" --timeout 1 2>"$pool/wait.stderr")" || ambiguous_rc=$?
+ambiguous_out="$(_clock_wait --pool "$pool" --supersede-key "$key" --timeout 1 2>"$pool/wait.stderr")" || ambiguous_rc=$?
 _runwait --run-dir "$second" --timeout 2
 if [[ "$ambiguous_rc" -eq 2 && -z "$ambiguous_out" && $rc -eq 0 && "$out" == "$second/summary.json" ]] && grep -qF 'ambiguous runs created in the same UTC second' "$pool/wait.stderr"; then test_pass; else test_fail "ambiguous=$ambiguous_rc explicit=$rc out=$out"; fi
 
@@ -496,7 +568,7 @@ next_pid=$!
 PATH="$pool/wait-bin:$PATH" COUNCIL_WAIT_OBSERVED="$observed" \
     COUNCIL_WAIT_REAL_JQ="$real_jq" COUNCIL_WAIT_NEXT_RUN="$next_run" \
     COUNCIL_WAIT_RUNNING_OBSERVED="$running_observed" \
-    _runwait --pool "$pool" --supersede-key "$key" --interval 1 --timeout 30
+    WAIT_ENV=/dev/null _runwait --pool "$pool" --supersede-key "$key" --interval 1 --timeout 30
 publish_rc=0; wait "$next_pid" 2>/dev/null || publish_rc=$?
 if [[ "$publish_rc" -eq 0 && -f "$running_observed" && $rc -eq 0 && "$out" == "$pool/20260101-173700-00bbbb/summary.json" ]]; then test_pass; else test_fail "rc=$rc out=$out (previous round: $prev)"; fi
 
@@ -505,7 +577,7 @@ pool="$(mktemp -d "$TEST_TMP_DIR/settle-only.XXXXXX")"
 rd="$(_mkrun "$pool" 20260101-172823-00aaaa finished yes "$key" 1)"
 printf '%s\n' 20260101-172823-00aaaa > "$pool/latest-$slug"
 start=$SECONDS
-_runwait --pool "$pool" --supersede-key "$key" --settle 2 --interval 1 --timeout 30
+WAIT_ENV=/dev/null _runwait --pool "$pool" --supersede-key "$key" --settle 2 --interval 1 --timeout 30
 elapsed=$(( SECONDS - start ))
 if [[ $rc -eq 0 && "$out" == "$rd/summary.json" && $elapsed -ge 2 ]]; then test_pass; else test_fail "rc=$rc elapsed=${elapsed}s out=$out"; fi
 
@@ -516,22 +588,18 @@ printf '%s\n' 20260101-172823-00aaaa > "$pool/latest-$slug"
 _observe_waiter "$pool"
 observed="$pool/observed"
 PATH="$pool/wait-bin:$PATH" COUNCIL_WAIT_OBSERVED="$observed" \
-    _runwait --pool "$pool" --supersede-key "$key" --since 1767288000 --interval 1 --timeout 30
+    WAIT_ENV=/dev/null _runwait --pool "$pool" --supersede-key "$key" --since 1767288000 --interval 1 --timeout 30
 if [[ $rc -eq 0 && "$out" == "$rd/summary.json" && ! -e "$observed" ]]; then test_pass; else test_fail "rc=$rc slept=$([[ -e "$observed" ]] && echo yes || echo no) out=$out"; fi
 
 test_case "--background waits past the default bound's role and rejects --timeout"
 pool="$(mktemp -d "$TEST_TMP_DIR/background.XXXXXX")"
 rd="$(_mkrun "$pool" 20260101-020000-00eeee running)"
-_observe_waiter "$pool"
 observed="$pool/observed"
-( observation_rc=0; _await_observation "$observed" || observation_rc=$?
-  printf '{"status":"completed"}\n' > "$rd/summary.json"
-  printf '{"state":"finished","run_id":"20260101-020000-00eeee"}\n' > "$rd/run-status.json"
-  exit "$observation_rc" ) &
-flip_pid=$!
-PATH="$pool/wait-bin:$PATH" COUNCIL_WAIT_OBSERVED="$observed"     _runwait --pool "$pool" --interval 1 --background
+COUNCIL_WAIT_POLL_ACTION="$finish_run" COUNCIL_WAIT_RUN="$rd" COUNCIL_WAIT_PUBLISHED="$observed" \
+    _runwait --pool "$pool" --interval 1 --background
 bg_rc=$rc bg_out=$out
-publish_rc=0; wait "$flip_pid" 2>/dev/null || publish_rc=$?
+publish_rc=0
+[[ "$bg_rc" != 94 ]] || publish_rc=94
 _runwait --pool "$pool" --background --timeout 5
 if [[ "$publish_rc" -eq 0 && -f "$observed" && $bg_rc -eq 0 && "$bg_out" == "$rd/summary.json" && $rc -eq 64 ]]; then test_pass; else test_fail "bg_rc=$bg_rc bg_out=$bg_out conflict_rc=$rc"; fi
 
