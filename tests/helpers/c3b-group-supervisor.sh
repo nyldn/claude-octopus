@@ -207,6 +207,9 @@ c3b_run_groups() {
         /*) ;;
         *) temp_base=$orig_pwd/$temp_base ;;
     esac
+    if [[ -n ${TEST_TMP_DIR:-} ]]; then
+        mkdir -p -- "$temp_base" || return 1
+    fi
     temp_base=$(CDPATH='' cd -P -- "$temp_base" && pwd -P)
     if [[ $suite != /* ]]; then
         suite=$orig_pwd/$suite
