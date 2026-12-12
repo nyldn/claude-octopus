@@ -1133,8 +1133,9 @@ require one verdict per scenario. Factory checks the saved holdout against
 the original split before each evaluation, including after remediation.
 For each verdict with a preceding `### Scenario N` heading, Factory uses the
 nearest such heading to determine the scenario ID.
-If a line starts with `### Scenario` and lacks a valid numeric ID, coverage
-validation fails. Level-two headings such as `## Notes` or `## Scenario 99`
+When a reply includes verdicts, coverage validation fails if a line starts
+with `### Scenario` and lacks a valid numeric ID. Level-two headings such as
+`## Notes` or `## Scenario 99`
 leave the previous attribution in place. In a single-scenario holdout, a
 verdict with no preceding scenario heading is assigned to the only scenario.
 Duplicate verdicts or verdicts attributed to unexpected IDs stop scoring.
