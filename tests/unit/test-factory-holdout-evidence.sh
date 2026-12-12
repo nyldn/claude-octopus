@@ -1167,7 +1167,8 @@ maturity_cases=(prose nested-heading fenced-example indented-code list-heading a
     draft-nonseparator-form-feed raw-html-closing-heading raw-html-prefix-heading setext-fence mixed-endings
     draft draft-bullet-fence draft-ordered-fence
     draft-unclosed-list-fence draft-continuation-fence draft-lazy-continuation
-    draft-ordered-paragraph draft-ordered-sibling draft-link-reference draft-inline-reference
+    draft-ordered-paragraph draft-ordered-sibling draft-ordered-list-code-outdent
+    draft-link-reference draft-inline-reference
     reference-fence reference-list-after-blank reference-list-starts-at-one
     draft-comment-fence draft-raw-html-fence draft-raw-html-blank draft-cr draft-bom draft-bom-crlf bom-fenced-example
     draft-deep-list draft-quote-lazy-html draft-nested-quote-lazy-html draft-quote-lazy-text-html
@@ -1240,6 +1241,10 @@ for maturity_case in "${maturity_cases[@]}"; do
             draft-ordered-sibling)
                 printf '%s\n' '' '1. intro' '2. ~~~text' '   ## Actors' \
                     '## Behaviors' 'Store the event.' >> spec.md
+                ;;
+            draft-ordered-list-code-outdent)
+                printf '%s\n' '## Purpose' '' '100. ## Example' '    code' '     text' \
+                    '<sample>' '~~~' '' '## Behaviors' > spec.md
                 ;;
             draft-link-reference)
                 printf '%s\n' '## Purpose' '[event]: /log(v1) "Record"' '2. item' \

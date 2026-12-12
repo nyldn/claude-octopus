@@ -230,7 +230,12 @@ BEGIN {
         next
     }
     if (indent - list_indent >= 4) {
-        if (!quote_paragraph) clear_quote()
+        if (!quote_paragraph) {
+            clear_quote()
+            # Indented code outside an ended list must not inherit its depth.
+            # An open paragraph can still take an indented continuation.
+            if (!paragraph) list_depth = enclosing_depth
+        }
         next
     }
 
