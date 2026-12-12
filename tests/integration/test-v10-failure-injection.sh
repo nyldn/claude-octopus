@@ -334,8 +334,9 @@ source "$SCRIPT_DIR/../helpers/test-framework.sh"
 test_suite "Scheduler Lifecycle Integration"
 
 
-# Use a temporary scheduler directory to avoid polluting real state
-HOME="$(mktemp -d)"
+# Use a temporary scheduler directory under TEST_TMP_DIR so the framework owns cleanup
+HOME="$TEST_TMP_DIR/home"
+mkdir -p "$HOME"
 export HOME
 SCHEDULER_DIR="${HOME}/.claude-octopus/scheduler"
 
@@ -601,9 +602,7 @@ else
 fi
 
 # --- Cleanup ---
-echo ""
-echo "Cleaning up temp HOME: $HOME"
-rm -rf "$HOME"
+# Framework owns TEST_TMP_DIR cleanup on exit.
 test_summary
 ) </dev/null &
 group_pid=$!

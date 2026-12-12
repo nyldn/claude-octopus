@@ -66,8 +66,8 @@ run_preflight_json() {
 }
 
 run_preflight_default_json() {
-    PATH="$PREFLIGHT_CLEAN_BIN" OCTOPUS_PREFLIGHT_PROVIDERS="" \
-        OCTOPUS_COUNCIL_DEFAULT_PROVIDERS="" \
+    env -i HOME="$HOME" TMPDIR="$TMPDIR" PATH="$PREFLIGHT_CLEAN_BIN" \
+        OCTOPUS_SKIP_PROVIDER_PROBES=true \
         bash "$PREFLIGHT" --json 2>/dev/null
 }
 
@@ -238,6 +238,7 @@ test_suite "check-versions.sh"
 
 CHECK_VERSIONS="$PROJECT_ROOT/scripts/helpers/check-versions.sh"
 PROVIDER_VERSIONS="$PROJECT_ROOT/scripts/lib/provider-versions.sh"
+export OCTO_CODEX_MIN_VERSION="1.0.0"
 CHECK_VERSIONS_STUB_BIN="$TEST_TMP_DIR/check-versions-stub-bin"
 mkdir -p "$CHECK_VERSIONS_STUB_BIN"
 cat > "$CHECK_VERSIONS_STUB_BIN/codex" <<'STUB'
@@ -332,11 +333,21 @@ test_json_mode_valid_json_structure() {
     empty_out=$(OCTO_ROOT="$PROJECT_ROOT" \
         OCTOPUS_PREFLIGHT_DIAGNOSTIC_PROVIDERS="nonexistent-provider" bash "$CHECK_VERSIONS" --json 2>/dev/null) || empty_rc=$?
     if [[ $installed_rc -eq 0 && $empty_rc -eq 0 ]] && \
-       grep -q '"any_below_floor"' <<< "$installed_out" && grep -q '"results"' <<< "$installed_out" && grep -q 'codex v99.0.0' <<< "$installed_out" && \
-       grep -q '"any_below_floor"' <<< "$empty_out" && grep -q '"results"' <<< "$empty_out"; then
+       printf '%s' "$installed_out" | python3 -I -S -c '
+import json, sys
+data = json.load(sys.stdin)
+assert data.get("any_below_floor") is False, data
+results = data.get("results")
+assert isinstance(results, list) and any(r.get("name") == "codex v99.0.0" and r.get("status") == "ok" for r in results), data
+' 2>/dev/null && \
+       printf '%s' "$empty_out" | python3 -I -S -c '
+import json, sys
+data = json.load(sys.stdin)
+assert data.get("any_below_floor") is False and data.get("results") == [], data
+' 2>/dev/null; then
         test_pass
     else
-        test_fail "JSON missing expected keys (installed_rc=$installed_rc empty_rc=$empty_rc): ${installed_out:0:120}"
+        test_fail "JSON missing expected keys or structure (installed_rc=$installed_rc empty_rc=$empty_rc): installed=${installed_out:0:120} empty=${empty_out:0:120}"
     fi
 }
 
@@ -485,20 +496,74 @@ source "$SCRIPT_DIR/../helpers/mock-helpers.sh"
 
 test_suite "Provider Detection"
 
+_build_provider_fixture_env() {
+    local name="$1"
+    shift
+    local bin_dir="$TEST_TMP_DIR/detect-bin-$name"
+    local home_dir="$TEST_TMP_DIR/detect-home-$name"
+    mkdir -p "$bin_dir" "$home_dir/.codex"
+    python3 -I -S - "$bin_dir" <<'PY_CLEAN_PATH'
+import os, sys
+exclude = {
+    "codex", "agy", "antigravity", "gemini", "claude", "opencode",
+    "copilot", "ollama", "qwen", "kimi", "perplexity", "vibe", "grok",
+}
+dst = sys.argv[1]
+seen = set()
+for d in os.environ.get("PATH", "").split(":"):
+    if not d or not os.path.isdir(d):
+        continue
+    try:
+        names = os.listdir(d)
+    except OSError:
+        continue
+    for item in names:
+        if item in exclude or item in seen:
+            continue
+        full = os.path.join(d, item)
+        if os.path.isfile(full) and os.access(full, os.X_OK):
+            seen.add(item)
+            try:
+                os.symlink(full, os.path.join(dst, item))
+            except FileExistsError:
+                pass
+PY_CLEAN_PATH
+    local provider
+    for provider in "$@"; do
+        case "$provider" in
+            codex)
+                printf '%s\n' '#!/usr/bin/env bash' 'printf "codex-cli 99.0.0\n"' > "$bin_dir/codex"
+                chmod +x "$bin_dir/codex"
+                printf '{"tokens":{"access_token":"fixture-token"}}\n' > "$home_dir/.codex/auth.json"
+                ;;
+            agy)
+                printf '%s\n' '#!/usr/bin/env bash' 'printf "antigravity 1.0.0\n"' > "$bin_dir/agy"
+                chmod +x "$bin_dir/agy"
+                ;;
+        esac
+    done
+}
+
 test_detect_both_providers() {
     test_case "Detects both Codex and Antigravity when available"
 
-    # Test detection logic (dry run) - flag must come before command
-    local output exit_code=0
-    output=$(OCTOPUS_PROJECT_DIR="$PROJECT_ROOT" bash "$PROJECT_ROOT/scripts/orchestrate.sh" -n probe "test" 2>&1) || exit_code=$?
+    _build_provider_fixture_env both codex agy
+    local bin_dir="$TEST_TMP_DIR/detect-bin-both"
+    local home_dir="$TEST_TMP_DIR/detect-home-both"
+    local status_out="" probe_out="" status_rc=0 probe_rc=0
+    status_out=$(env -i HOME="$home_dir" TMPDIR="$TMPDIR" PATH="$bin_dir" \
+        OCTOPUS_PROJECT_DIR="$PROJECT_ROOT" OCTOPUS_SKIP_PROVIDER_PROBES=true \
+        bash "$PROJECT_ROOT/scripts/orchestrate.sh" status 2>&1) || status_rc=$?
+    probe_out=$(env -i HOME="$home_dir" TMPDIR="$TMPDIR" PATH="$bin_dir" \
+        OCTOPUS_PROJECT_DIR="$PROJECT_ROOT" OCTOPUS_SKIP_PROVIDER_PROBES=true \
+        bash "$PROJECT_ROOT/scripts/orchestrate.sh" -n probe "test" 2>&1) || probe_rc=$?
 
-    if [[ $exit_code -eq 0 ]]; then
+    if [[ $status_rc -eq 0 && $probe_rc -eq 0 ]] && \
+       grep -qE 'Codex/OpenAI:.*✓' <<< "$status_out" && \
+       grep -qE 'Antigravity:.*✓' <<< "$status_out"; then
         test_pass
-    elif [[ "$(uname)" == "Darwin" && -z "$output" ]]; then
-        test_skip "orchestrate provider detection returned empty output on macOS CI shell; command smoke is covered on ubuntu"
-        return 0
     else
-        test_fail "Provider detection dry-run failed (exit $exit_code): $output"
+        test_fail "Both-provider detection failed (status_rc=$status_rc probe_rc=$probe_rc): ${status_out:0:400} ${probe_out:0:200}"
         return 1
     fi
 }
@@ -506,17 +571,23 @@ test_detect_both_providers() {
 test_detect_single_provider() {
     test_case "Works with single provider available"
 
-    # Test detection (dry run) - flag must come before command
-    local output exit_code=0
-    output=$(OCTOPUS_PROJECT_DIR="$PROJECT_ROOT" bash "$PROJECT_ROOT/scripts/orchestrate.sh" -n probe "test" 2>&1) || exit_code=$?
+    _build_provider_fixture_env single codex
+    local bin_dir="$TEST_TMP_DIR/detect-bin-single"
+    local home_dir="$TEST_TMP_DIR/detect-home-single"
+    local status_out="" probe_out="" status_rc=0 probe_rc=0
+    status_out=$(env -i HOME="$home_dir" TMPDIR="$TMPDIR" PATH="$bin_dir" \
+        OCTOPUS_PROJECT_DIR="$PROJECT_ROOT" OCTOPUS_SKIP_PROVIDER_PROBES=true \
+        bash "$PROJECT_ROOT/scripts/orchestrate.sh" status 2>&1) || status_rc=$?
+    probe_out=$(env -i HOME="$home_dir" TMPDIR="$TMPDIR" PATH="$bin_dir" \
+        OCTOPUS_PROJECT_DIR="$PROJECT_ROOT" OCTOPUS_SKIP_PROVIDER_PROBES=true \
+        bash "$PROJECT_ROOT/scripts/orchestrate.sh" -n probe "test" 2>&1) || probe_rc=$?
 
-    if [[ $exit_code -eq 0 ]]; then
+    if [[ $status_rc -eq 0 && $probe_rc -eq 0 ]] && \
+       grep -qE 'Codex/OpenAI:.*✓' <<< "$status_out" && \
+       grep -qE 'Antigravity:.*✗' <<< "$status_out"; then
         test_pass
-    elif [[ "$(uname)" == "Darwin" && -z "$output" ]]; then
-        test_skip "single-provider orchestrate detection returned empty output on macOS CI shell; command smoke is covered on ubuntu"
-        return 0
     else
-        test_fail "Single provider dry-run should work (exit $exit_code): $output"
+        test_fail "Single-provider detection failed (status_rc=$status_rc probe_rc=$probe_rc): ${status_out:0:400} ${probe_out:0:200}"
         return 1
     fi
 }
@@ -579,8 +650,14 @@ set -e
 
 CHECK_SCRIPT="$PROJECT_ROOT/scripts/helpers/check-ollama-models.sh"
 PROVIDER_VERSIONS="$PROJECT_ROOT/scripts/lib/provider-versions.sh"
+export OCTO_OLLAMA_STALE_DAYS=30
 
-mkdir -p "$TEST_TMP_DIR"
+mkdir -p "$TEST_TMP_DIR" "$TEST_TMP_DIR/offline-curl-bin"
+cat > "$TEST_TMP_DIR/offline-curl-bin/curl" <<'STUB'
+#!/usr/bin/env bash
+exit 7
+STUB
+chmod +x "$TEST_TMP_DIR/offline-curl-bin/curl"
 
 # Build a fixture with 1 fresh model, 1 stale model
 build_mixed_fixture() {
@@ -730,7 +807,7 @@ test_empty_fixture_count_zero() {
 
 test_unreachable_server_exit_zero() {
     test_case "Unreachable server: exits 0 (fail open)"
-    OCTO_OLLAMA_API_URL="http://localhost:65530" bash "$CHECK_SCRIPT" --exit-code 2>/dev/null
+    PATH="$TEST_TMP_DIR/offline-curl-bin:$PATH" OCTO_OLLAMA_API_URL="http://localhost:65530" bash "$CHECK_SCRIPT" --exit-code 2>/dev/null
     local rc=$?
     [[ "$rc" -eq 0 ]] && test_pass || test_fail "Expected exit 0, got $rc"
 }
@@ -738,7 +815,7 @@ test_unreachable_server_exit_zero() {
 test_unreachable_count_stale_zero() {
     test_case "Unreachable server: --count-stale returns 0"
     local count
-    count=$(OCTO_OLLAMA_API_URL="http://localhost:65530" bash "$CHECK_SCRIPT" --count-stale 2>/dev/null)
+    count=$(PATH="$TEST_TMP_DIR/offline-curl-bin:$PATH" OCTO_OLLAMA_API_URL="http://localhost:65530" bash "$CHECK_SCRIPT" --count-stale 2>/dev/null)
     [[ "$count" == "0" ]] && test_pass || test_fail "Expected 0, got '$count'"
 }
 

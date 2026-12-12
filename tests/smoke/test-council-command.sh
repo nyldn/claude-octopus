@@ -278,7 +278,7 @@ test_changelog_attribution() {
 
     local changelog="$PROJECT_ROOT/CHANGELOG.md"
 
-    if [[ -f "$changelog" ]] && grep -q '\[8\.' "$changelog"; then
+    if [[ -f "$changelog" ]] && grep -qE '^## \[[0-9]+\.[0-9]+\.[0-9]+\]' "$changelog"; then
         test_pass
     else
         test_fail "CHANGELOG.md missing or has no version entries"
