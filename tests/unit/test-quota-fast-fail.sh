@@ -1,4 +1,26 @@
 #!/usr/bin/env bash
+set -euo pipefail
+
+# Consolidated runtime suite: quota fast-fail, watcher, smoke cache and quality retry contracts.
+# Each group below is a former standalone suite with its cases unchanged. The
+# wrapper reruns this file once per group (--octo-group NAME) in a fresh Bash
+# whose SIGINT and SIGQUIT are reset to SIG_DFL, so signal, timeout and
+# cancellation contracts see the dispositions of a directly launched suite.
+#
+# Groups, each formerly tests/unit/test-<group>.sh:
+#   quota-fast-fail
+#   quota-watcher
+#   smoke-quota-cache
+#   quality-retry-env-and-unlimited
+
+octo_groups=(quota-fast-fail quota-watcher smoke-quota-cache quality-retry-env-and-unlimited)
+
+if [[ "${1:-}" == --octo-group && $# -eq 2 ]]; then
+octo_group="$2"
+set --
+set +euo pipefail
+case "$octo_group" in
+quota-fast-fail)
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -839,3 +861,526 @@ test_quota_cleanup_retries_refusal
 test_quota_cleanup_refuses_unverified_processes
 
 test_summary
+;;
+quota-watcher)
+# Unit tests for shared quota fast-fail watcher helpers.
+
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+
+# shellcheck source=/dev/null
+source "$SCRIPT_DIR/../helpers/test-framework.sh"
+# shellcheck source=/dev/null
+source "$PROJECT_ROOT/scripts/lib/quota-watcher.sh"
+
+test_suite "quota watcher helper"
+
+log() { :; }
+
+test_case "quota_watcher_has_match detects quota text in stderr"
+tmp_dir="$(mktemp -d)"
+trap 'rm -rf "$tmp_dir"' EXIT
+err_file="$tmp_dir/agent.err"
+out_file="$tmp_dir/agent.out"
+printf '%s\n' "RetryableQuotaError: exhausted your capacity" > "$err_file"
+touch "$out_file"
+if quota_watcher_has_match "$err_file" "$out_file"; then
+    test_pass
+else
+    test_fail "quota pattern was not detected"
+fi
+
+test_case "quota_watcher_has_match detects the codex usage-limit error line"
+printf '%s\n' "ERROR: You've hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/codex/settings/usage to purchase more credits or try again at 10:25 PM." > "$out_file"
+: > "$err_file"
+if quota_watcher_has_match "$err_file" "$out_file"; then
+    test_pass
+else
+    test_fail "codex usage-limit error line was not detected"
+fi
+
+test_case "quota_watcher_has_match ignores the codex message quoted in grep output"
+printf '%s\n' "scripts/lib/quota-watcher.sh:22:#   \"ERROR: You've hit your usage limit\" — codex CLI" > "$out_file"
+if quota_watcher_has_match "$err_file" "$out_file"; then
+    test_fail "a grepped quote of the codex message matched as a live quota error"
+else
+    test_pass
+fi
+
+test_case "quota_watcher_has_match detects the claude session-limit line (sail-cruisey council 2026-11-05)"
+printf '%s\n' "You've hit your session limit · resets 7:10pm (America/New_York)" > "$out_file"
+: > "$err_file"
+if quota_watcher_has_match "$err_file" "$out_file"; then
+    test_pass
+else
+    test_fail "claude session-limit line was not detected"
+fi
+
+test_case "quota_watcher_has_match ignores the claude message quoted mid-line"
+printf '%s\n' "The seat wrote: You've hit your session limit, so I stopped." > "$out_file"
+if quota_watcher_has_match "$err_file" "$out_file"; then
+    test_fail "a quoted session-limit message matched as a live quota error"
+else
+    test_pass
+fi
+
+test_case "quota_watcher_mark_after_exit marks a provider that failed on a quota error"
+export WORKSPACE_DIR="$tmp_dir/workspace"
+printf '%s\n' "ERROR: You've hit your usage limit. Try again at 10:25 PM." > "$err_file"
+: > "$out_file"
+quota_watcher_mark_after_exit 1 "$err_file" "$out_file" codex
+if octo_quota_is_dead codex; then
+    test_pass
+else
+    test_fail "codex was not marked quota-dead after a failed exit with the usage-limit error"
+fi
+
+test_case "quota_watcher_mark_after_exit leaves a successful exit unmarked"
+octo_quota_clear_dead codex
+quota_watcher_mark_after_exit 0 "$err_file" "$out_file" codex
+if octo_quota_is_dead codex; then
+    test_fail "a zero exit was marked quota-dead"
+else
+    test_pass
+fi
+
+test_case "quota_watcher_mark_after_exit leaves a failure without a quota signature unmarked"
+printf '%s\n' "error: unexpected argument '--foo' found" > "$err_file"
+quota_watcher_mark_after_exit 2 "$err_file" "$out_file" codex
+if octo_quota_is_dead codex; then
+    test_fail "a non-quota failure was marked quota-dead"
+else
+    test_pass
+fi
+unset WORKSPACE_DIR
+
+test_case "streaming session-limit text cannot stop a provider before it exits"
+printf '%s\n' "You've hit your session limit · resets 7:10pm" > "$out_file"
+: > "$err_file"
+if quota_watcher_has_match "$err_file" "$out_file" stream; then
+    test_fail "an incomplete stdout reply was treated as a terminal CLI status"
+else
+    test_pass
+fi
+
+test_case "a failed standalone session-limit status marks Claude unavailable"
+export WORKSPACE_DIR="$tmp_dir/session-status"
+quota_watcher_mark_after_exit 1 "$err_file" "$out_file" claude
+if octo_quota_is_dead claude; then test_pass; else test_fail "standalone failed CLI status was ignored"; fi
+
+for quote_style in fence context; do
+    test_case "a session-limit line inside $quote_style reply text leaves the provider available"
+    octo_quota_clear_dead claude
+    if [[ "$quote_style" == fence ]]; then
+        printf '%s\n' '```text' "You've hit your session limit · resets 7:10pm" '```' > "$out_file"
+    else
+        printf '%s\n' 'The fixture printed this diagnostic:' "You've hit your session limit · resets 7:10pm" > "$out_file"
+    fi
+    quota_watcher_mark_after_exit 1 "$err_file" "$out_file" claude
+    if octo_quota_is_dead claude; then test_fail "quoted status marked a healthy provider dead"; else test_pass; fi
+done
+unset WORKSPACE_DIR
+
+test_case "start_quota_watcher invokes callback and stops target"
+flag_file="$tmp_dir/callback.flag"
+test_quota_callback() {
+    local target_pid="$1"
+    printf '%s\n' "$target_pid" > "$flag_file"
+    kill "$target_pid" 2>/dev/null || true
+}
+
+( trap 'exit 0' TERM; while true; do sleep 1; done ) &
+target_pid=$!
+watcher_pid=$(start_quota_watcher "$target_pid" "$err_file" "$out_file" test_quota_callback "quota test")
+printf '%s\n' "TerminalQuotaError" > "$out_file"
+
+for _ in 1 2 3 4 5; do
+    [[ -s "$flag_file" ]] && break
+    sleep 1
+done
+stop_quota_watcher "$watcher_pid"
+kill "$target_pid" 2>/dev/null || true
+wait "$target_pid" 2>/dev/null || true
+
+if [[ -s "$flag_file" ]]; then
+    test_pass
+else
+    test_fail "quota watcher did not invoke callback"
+fi
+
+test_summary
+;;
+smoke-quota-cache)
+# A smoke-test failure that is not a definitive quota or auth rejection must not
+# outlive the run that saw it. An unknown error, a timeout or a sandbox denial
+# once wrote the provider to the quota-dead cache, and the next preflight then
+# reported it as "degraded (quota)" without calling it (sail-cruisey #2905).
+
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+
+# shellcheck source=/dev/null
+source "$SCRIPT_DIR/../helpers/test-framework.sh"
+
+test_suite "smoke failures and the quota-dead cache"
+
+log() { :; }
+unset CODEX_SANDBOX SANDBOX_RUNTIME OCTOPUS_QUOTA_DEAD_TTL || true
+
+WORKSPACE_DIR="$TEST_TMP_DIR/workspace"
+HOME="$TEST_TMP_DIR/home"
+mkdir -p "$WORKSPACE_DIR" "$HOME"
+
+# shellcheck source=/dev/null
+source "$PROJECT_ROOT/scripts/lib/quota-watcher.sh"
+# shellcheck source=/dev/null
+source "$PROJECT_ROOT/scripts/lib/smoke.sh"
+
+pass_count=0
+fail_count=0
+skip_count=0
+
+reset_cache() {
+    rm -f "$(octo_quota_dead_file)" "$(octo_quota_dead_meta_file)"
+    _OCTO_QUOTA_RUN_DEAD=" "
+    _OCTO_QUOTA_RUN_RECHECK=" "
+}
+
+# A fresh shell that sources the libraries again: what the next preflight sees.
+next_run_is_dead() {
+    WORKSPACE_DIR="$WORKSPACE_DIR" bash -c '
+        log() { :; }
+        source "$1/scripts/lib/quota-watcher.sh"
+        octo_quota_is_dead "$2"' _ "$PROJECT_ROOT" "$1"
+}
+
+for result in "UNKNOWN:model" "TIMEOUT:model" "SANDBOX_DENIED:model" "MODEL_NOT_FOUND:model" "POLICY_BLOCKED:model"; do
+    test_case "a ${result%%:*} smoke result is not written to the quota-dead cache"
+    reset_cache
+    _smoke_tally_result "claude" "$result"
+    if [[ ! -s "$(octo_quota_dead_file)" ]] && ! next_run_is_dead claude; then
+        test_pass
+    else
+        test_fail "${result%%:*} was cached: $(cat "$(octo_quota_dead_file)" 2>/dev/null)"
+    fi
+done
+
+test_case "an unknown smoke failure still excludes the provider for the rest of this run"
+reset_cache
+_smoke_tally_result "claude" "UNKNOWN:model"
+if octo_quota_is_dead claude; then
+    test_pass
+else
+    test_fail "a provider that just failed its smoke test is selectable again in the same run"
+fi
+
+test_case "a passing smoke result clears the run-local exclusion"
+_smoke_tally_result "claude" "PASS"
+if ! octo_quota_is_dead claude; then
+    test_pass
+else
+    test_fail "claude passed but stayed excluded"
+fi
+
+for result in "AUTH_FAILURE:model" "RATE_LIMITED:model"; do
+    test_case "a ${result%%:*} smoke result is cached with its own timestamp"
+    reset_cache
+    _smoke_tally_result "agy" "$result"
+    if grep -qxF agy "$(octo_quota_dead_file)" 2>/dev/null &&
+       grep -qE '^agy	[0-9]+	default$' "$(octo_quota_dead_meta_file)" 2>/dev/null &&
+       next_run_is_dead agy; then
+        test_pass
+    else
+        test_fail "${result%%:*} was not cached per provider: file=$(cat "$(octo_quota_dead_file)" 2>/dev/null) meta=$(cat "$(octo_quota_dead_meta_file)" 2>/dev/null)"
+    fi
+done
+
+test_case "a smoke default and a provider reset retain the explicit window in either order"
+reset_cache
+reset_line="$TEST_TMP_DIR/reset.err"
+printf "ERROR: You've hit your usage limit. Try again in 2m.\n" > "$reset_line"
+_smoke_tally_result codex RATE_LIMITED:model
+quota_watcher_mark_after_exit 1 "$reset_line" /dev/null codex
+if grep -q $'^codex\t[0-9]*\t180$' "$(octo_quota_dead_meta_file)"; then
+    _smoke_tally_result codex AUTH_FAILURE:model
+    if grep -q $'^codex\t[0-9]*\t180$' "$(octo_quota_dead_meta_file)"; then
+        test_pass
+    else
+        test_fail "the later smoke result replaced the provider reset"
+    fi
+else
+    test_fail "the earlier smoke result prevented a provider reset"
+fi
+
+test_case "nothing is cached while running inside a Codex sandbox"
+reset_cache
+CODEX_SANDBOX=seatbelt _smoke_tally_result "agy" "AUTH_FAILURE:model"
+if [[ ! -s "$(octo_quota_dead_file)" ]] && ! next_run_is_dead agy && octo_quota_is_dead agy; then
+    test_pass
+else
+    test_fail "a sandboxed auth failure was cached: $(cat "$(octo_quota_dead_file)" 2>/dev/null)"
+fi
+
+test_case "nothing is cached while running inside a sandbox runtime"
+reset_cache
+SANDBOX_RUNTIME=1 _smoke_tally_result "agy" "RATE_LIMITED:model"
+if [[ ! -s "$(octo_quota_dead_file)" ]]; then
+    test_pass
+else
+    test_fail "a sandboxed rate-limit failure was cached"
+fi
+
+test_case "Operation not permitted is classified as a sandbox denial"
+if [[ "$(_classify_smoke_error 'bash: /dev/fd/62: Operation not permitted')" == SANDBOX_DENIED ]] &&
+   [[ "$(_classify_smoke_error 'connect EPERM 127.0.0.1:443 (forbidden by sandbox)')" == SANDBOX_DENIED ]] &&
+   [[ "$(_classify_smoke_error 'Error: 401 Unauthorized')" == AUTH_FAILURE ]]; then
+    test_pass
+else
+    test_fail "sandbox stderr was not classified as SANDBOX_DENIED"
+fi
+
+test_case "the sandbox denial message names the sandbox, not the provider"
+out="$(RED="" YELLOW="" NC="" DIM="" _display_smoke_test_error claude SANDBOX_DENIED model)"
+if [[ "$out" == *sandbox* && "$out" != *"unknown error"* ]]; then
+    test_pass
+else
+    test_fail "unexpected message: $out"
+fi
+
+test_case "preflight labels a cached quota entry as cached, with when it was written"
+reset_cache
+octo_quota_mark_dead codex 3600
+marked="$(cut -f2 "$(octo_quota_dead_meta_file)")"
+expected_time="$(date -r "$marked" +%H:%M 2>/dev/null || date -d "@$marked" +%H:%M)"
+readiness="$(
+    log() { :; }
+    source "$PROJECT_ROOT/scripts/lib/preflight.sh" 2>/dev/null
+    codex() { :; }
+    export "OPENAI_API_KEY=sk-test-not-a-real-key"
+    octo_provider_readiness_result codex static 2>/dev/null
+)"
+if jq -e --arg t "$expected_time" '.reason_code == "quota" and (.remediation | test("cached " + $t)) and (.remediation | test("not re-checked"))' <<< "$readiness" >/dev/null 2>&1; then
+    test_pass
+else
+    test_fail "readiness did not label the cached entry: $readiness"
+fi
+
+test_case "a run-local failure is reported as this run's failure, not a cached quota mark"
+reset_cache
+octo_quota_mark_failed_this_run codex
+readiness="$(
+    log() { :; }
+    source "$PROJECT_ROOT/scripts/lib/preflight.sh" 2>/dev/null
+    codex() { :; }
+    export "OPENAI_API_KEY=sk-test-not-a-real-key"
+    octo_provider_readiness_result codex static 2>/dev/null
+)"
+if jq -e '.status == "degraded" and .reason_code == "health-failed" and (.remediation | test("not cached")) and (.remediation | test("[Cc]ached [0-9]|quota") | not)' <<< "$readiness" >/dev/null 2>&1; then
+    test_pass
+else
+    test_fail "run-local failure reported as: $readiness"
+fi
+
+test_case "a cached mark without its own timestamp is labelled cached with no time"
+reset_cache
+octo_quota_mark_dead agy 3600
+# Simulate a provider marked by a version that only wrote the membership file.
+printf '%s\n' codex >> "$(octo_quota_dead_file)"
+readiness="$(
+    log() { :; }
+    source "$PROJECT_ROOT/scripts/lib/preflight.sh" 2>/dev/null
+    codex() { :; }
+    export "OPENAI_API_KEY=sk-test-not-a-real-key"
+    octo_provider_readiness_result codex static 2>/dev/null
+)"
+if jq -e '.reason_code == "quota" and (.remediation | test("\\(cached, not re-checked\\)"))' <<< "$readiness" >/dev/null 2>&1; then
+    test_pass
+else
+    test_fail "a shared mtime was shown as codex's mark time: $readiness"
+fi
+
+# provider_smoke_test with every probe stubbed: claude passes, agy as given.
+smoke_bin="$TEST_TMP_DIR/smoke-bin"
+mkdir -p "$smoke_bin"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$smoke_bin/agy"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$smoke_bin/claude"
+chmod +x "$smoke_bin/agy" "$smoke_bin/claude"
+secure_tempfile() { mktemp "$TEST_TMP_DIR/${1:-tmp}.XXXXXX"; }
+STUB_AGY_RESULT="PASS"
+_smoke_test_provider() {
+    case "$1" in
+        claude) echo "PASS" > "$3" ;;
+        agy) echo "$STUB_AGY_RESULT" > "$3" ;;
+        *) echo "SKIP" > "$3" ;;
+    esac
+}
+SKIP_SMOKE_TEST=false
+SMOKE_TEST_CACHE_FILE="$WORKSPACE_DIR/.smoke-cache"
+PREFLIGHT_CACHE_TTL=3600
+run_smoke() {
+    reset_cache
+    rm -f "$SMOKE_TEST_CACHE_FILE"
+    pass_count=0 fail_count=0 skip_count=0
+    (
+        unset OCTOPUS_SKIP_PROVIDER_PROBES CLAUDE_CODE_REMOTE OCTOPUS_REMOTE_SESSION OCTOPUS_COUNCIL_DEFAULT_PROVIDERS
+        RED="" YELLOW="" GREEN="" NC="" DIM="" CYAN=""
+        PATH="$smoke_bin:/usr/bin:/bin" provider_smoke_test true >/dev/null 2>&1
+    )
+}
+
+test_case "a degraded smoke pass with an unknown failure does not cache a pass"
+STUB_AGY_RESULT="UNKNOWN:model"
+if run_smoke && [[ "$(sed -n '3p' "$SMOKE_TEST_CACHE_FILE" 2>/dev/null)" == 1 ]] && ! smoke_test_cache_valid; then
+    test_pass
+else
+    test_fail "the next process would reuse a pass: cache=$(tr '\n' '|' < "$SMOKE_TEST_CACHE_FILE" 2>/dev/null)"
+fi
+
+test_case "a timeout does not stop a smoke pass from being cached (slow is not dead)"
+STUB_AGY_RESULT="TIMEOUT:model"
+if run_smoke && [[ "$(sed -n '3p' "$SMOKE_TEST_CACHE_FILE" 2>/dev/null)" == 0 ]]; then
+    test_pass
+else
+    test_fail "cache=$(tr '\n' '|' < "$SMOKE_TEST_CACHE_FILE" 2>/dev/null)"
+fi
+
+test_case "a clean smoke pass is still cached"
+STUB_AGY_RESULT="PASS"
+if run_smoke && [[ "$(sed -n '3p' "$SMOKE_TEST_CACHE_FILE" 2>/dev/null)" == 0 ]]; then
+    test_pass
+else
+    test_fail "cache=$(tr '\n' '|' < "$SMOKE_TEST_CACHE_FILE" 2>/dev/null)"
+fi
+
+test_case "preflight does not cache a pass after an inconclusive smoke failure"
+pf_out="$(
+    log() { :; }
+    source "$PROJECT_ROOT/scripts/lib/config-display.sh" 2>/dev/null
+    source "$PROJECT_ROOT/scripts/lib/preflight.sh" 2>/dev/null
+    PREFLIGHT_CACHE_FILE="$WORKSPACE_DIR/.preflight-cache"
+    rm -f "$PREFLIGHT_CACHE_FILE"
+    RED="" YELLOW="" GREEN="" NC="" DIM="" CYAN=""
+    octo_provider_readiness_result() { printf '{"provider":"%s","status":"available","reason_code":"ready","remediation":""}\n' "$1"; }
+    check_codex_auth_freshness() { return 0; }
+    detect_enterprise_backend() { :; }
+    init_workspace() { :; }
+    provider_smoke_test() { octo_quota_mark_failed_this_run agy; return 0; }
+    preflight_check true >/dev/null 2>&1; rc=$?
+    printf '%s %s\n' "$rc" "$(preflight_cache_read 2>/dev/null)"
+)"
+if [[ "$pf_out" == "0 1" ]]; then
+    test_pass
+else
+    test_fail "rc and cached status: $pf_out"
+fi
+
+test_summary
+;;
+quality-retry-env-and-unlimited)
+# Regression checks for quality retry environment overrides and unlimited retry mode.
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+TEST_TMP_DIR="${TEST_TMP_DIR:-/tmp/octopus-tests-$$}"
+trap 'rm -rf "$TEST_TMP_DIR"' EXIT INT TERM
+
+source "$SCRIPT_DIR/../helpers/test-framework.sh"
+test_suite "quality retry env and unlimited"
+
+prepare_quality_fixture() {
+    export WORKSPACE_DIR="$TEST_TMP_DIR/workspace"
+    export RESULTS_DIR="$TEST_TMP_DIR/results"
+    mkdir -p "$WORKSPACE_DIR" "$RESULTS_DIR"
+}
+
+test_case "quality.sh preserves LOOP_UNTIL_APPROVED and MAX_QUALITY_RETRIES from env"
+if (
+    prepare_quality_fixture
+    export LOOP_UNTIL_APPROVED=true
+    export MAX_QUALITY_RETRIES=unlimited
+    export CLAUDE_OCTOPUS_MAX_RETRIES=3
+    source "$PROJECT_ROOT/scripts/lib/quality.sh"
+    [[ "$LOOP_UNTIL_APPROVED" == "true" ]] && [[ "$MAX_QUALITY_RETRIES" == "unlimited" ]]
+); then
+    test_pass
+else
+    test_fail "quality.sh overwrote retry env overrides"
+fi
+
+test_case "unlimited retry mode keeps retrying regardless of retry count"
+if (
+    prepare_quality_fixture
+    export LOOP_UNTIL_APPROVED=true
+    source "$PROJECT_ROOT/scripts/lib/quality.sh"
+    for unlimited_alias in unlimited infinite inf forever -1 UNLIMITED; do
+        export MAX_QUALITY_RETRIES="$unlimited_alias"
+        [[ "$(evaluate_quality_branch 66 0)" == "retry" ]] || exit 1
+        [[ "$(evaluate_quality_branch 66 1000)" == "retry" ]] || exit 1
+        [[ "$(quality_retry_limit)" == "∞" ]] || exit 1
+    done
+); then
+    test_pass
+else
+    test_fail "unlimited retry mode did not keep retry branch open"
+fi
+
+test_case "finite retry mode still stops at configured limit"
+if (
+    prepare_quality_fixture
+    export LOOP_UNTIL_APPROVED=true
+    export MAX_QUALITY_RETRIES=2
+    source "$PROJECT_ROOT/scripts/lib/quality.sh"
+    [[ "$(evaluate_quality_branch 66 0)" == "retry" ]] &&
+    [[ "$(evaluate_quality_branch 66 1)" == "retry" ]] &&
+    [[ "$(evaluate_quality_branch 66 2)" == "abort" ]]
+); then
+    test_pass
+else
+    test_fail "finite retry limit no longer stops at configured max"
+fi
+
+test_case "CLAUDE_OCTOPUS_MAX_RETRIES remains fallback when MAX_QUALITY_RETRIES unset"
+if (
+    prepare_quality_fixture
+    unset MAX_QUALITY_RETRIES || true
+    export LOOP_UNTIL_APPROVED=true
+    export CLAUDE_OCTOPUS_MAX_RETRIES=5
+    source "$PROJECT_ROOT/scripts/lib/quality.sh"
+    [[ "$MAX_QUALITY_RETRIES" == "5" ]] &&
+    [[ "$(quality_retry_limit)" == "5" ]] &&
+    [[ "$(evaluate_quality_branch 66 4)" == "retry" ]] &&
+    [[ "$(evaluate_quality_branch 66 5)" == "abort" ]]
+); then
+    test_pass
+else
+    test_fail "CLAUDE_OCTOPUS_MAX_RETRIES fallback no longer works"
+fi
+
+test_summary
+;;
+*)
+    printf 'unknown test group: %s\n' "$octo_group" >&2
+    exit 2
+    ;;
+esac
+exit
+fi
+
+_c6_orig_pwd="$(pwd -P)"
+_c6_dir_arg="${BASH_SOURCE[0]%/*}"
+[[ "$_c6_dir_arg" == "${BASH_SOURCE[0]}" ]] && _c6_dir_arg="."
+case "$_c6_dir_arg" in
+    /*) ;;
+    *) _c6_dir_arg="${_c6_orig_pwd%/}/$_c6_dir_arg" ;;
+esac
+_C6_SUITE_DIR="$(CDPATH='' cd -P -- "$_c6_dir_arg" && pwd -P)"
+unset _c6_orig_pwd _c6_dir_arg
+
+# shellcheck source=tests/helpers/c6-group-supervisor.sh
+source "$_C6_SUITE_DIR/../helpers/c6-group-supervisor.sh"
+c6_run_suite_groups "${BASH_SOURCE[0]}" "${octo_groups[@]}"
