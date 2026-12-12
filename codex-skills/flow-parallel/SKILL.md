@@ -133,11 +133,16 @@ Claude analyzes the compound task and produces a Work Breakdown Structure.
 
 ```bash
 # Create parallel coordination directory
-mkdir -p .octo/parallel
+mkdir -p .octo/parallel || exit 1
+RUN_ID=$(python3 -I -c 'import uuid; print(uuid.uuid4().hex)') || exit 1
+PARALLEL_DIR=".octo/parallel/$RUN_ID"
+mkdir -m 700 "$PARALLEL_DIR" || exit 1
+printf 'RUN_ID=%s\n' "$RUN_ID"
 
 # Write wbs.json
-cat > .octo/parallel/wbs.json << 'WBSEOF'
+cat > "$PARALLEL_DIR/wbs.json" << 'WBSEOF'
 {
+  "run_id": "<run-id>",
   "task": "<compound task description>",
   "created": "<ISO timestamp>",
   "work_packages": [
@@ -148,7 +153,7 @@ cat > .octo/parallel/wbs.json << 'WBSEOF'
       "expected_outputs": ["<list of files this WP should produce>"],
       "dependencies": [],
       "wave": 1,
-      "branch": "<a branch name unique to this work package>",
+      "branch": "octo/parallel/<run-id>/WP-1",
       "status": "pending"
     }
   ]
@@ -158,15 +163,29 @@ WBSEOF
 
 **You MUST write actual WBS content** based on your analysis of the compound task. The JSON above is a template — populate it with real decomposition. Template or placeholder WBS produces vague instructions that agents interpret differently, causing duplicate work or missed scope.
 
-**Validation gate `wbs_generated`** checks that `.octo/parallel/wbs.json` has a nonempty list of uniquely identified work packages. When a package declares dependencies, they must be a list of `WP-N` IDs.
+Replace `<run-id>` in the saved `run_id` and every branch with the printed
+`RUN_ID`. Use each package's exact ID at the end of its branch. Generate a new
+ID for a new invocation. Record the printed ID in the conversation and pass it
+explicitly to every later block. For a retry, select the same saved run directory
+and reuse its branch names after the earlier coordinator and workers have stopped.
+Each new invocation writes its WBS, launchers and results under its own directory.
+Existing results in the legacy shared directory can still be read in Step 7.
+
+**Validation gate `wbs_generated`** checks that the selected run's `wbs.json` has a nonempty list of uniquely identified work packages. When a package declares dependencies, they must be a list of `WP-N` IDs.
 
 ```bash
 # Validate WBS was created
-if [[ ! -f ".octo/parallel/wbs.json" ]]; then
+RUN_ID="<run-id>"
+if [[ ! "$RUN_ID" =~ ^[0-9a-f]{32}$ ]]; then
+  printf 'ERROR: select the saved Parallel run ID\n' >&2
+  exit 1
+fi
+PARALLEL_DIR=".octo/parallel/$RUN_ID"
+if [[ ! -f "$PARALLEL_DIR/wbs.json" ]]; then
   printf '%s\n' 'WBS validation: FAILED - file not found' >&2
   exit 1
 fi
-python3 -I - <<'PY_WBS' || exit 1
+python3 -I - "$PARALLEL_DIR/wbs.json" <<'PY_WBS' || exit 1
 import json
 import re
 import sys
@@ -177,7 +196,7 @@ def reject_constant(value):
 
 
 try:
-    with open(".octo/parallel/wbs.json", encoding="utf-8") as wbs:
+    with open(sys.argv[1], encoding="utf-8") as wbs:
         document = json.load(wbs, parse_constant=reject_constant)
 except (OSError, RecursionError, ValueError):
     sys.exit("WBS validation: FAILED - could not read valid JSON")
@@ -214,7 +233,13 @@ printf '%s\n' 'WBS validation: PASSED'
 **If an external provider is available, dispatch the WBS for adversarial review through Octopus routing:**
 
 ```bash
-WBS_CONTENT=$(<".octo/parallel/wbs.json")
+RUN_ID="<run-id>"
+if [[ ! "$RUN_ID" =~ ^[0-9a-f]{32}$ ]]; then
+  printf 'ERROR: select the saved Parallel run ID\n' >&2
+  exit 1
+fi
+PARALLEL_DIR=".octo/parallel/$RUN_ID"
+WBS_CONTENT=$(<"$PARALLEL_DIR/wbs.json")
 review_provider=""
 command -v codex >/dev/null 2>&1 && review_provider="codex"
 [[ -z "$review_provider" ]] && command -v agy >/dev/null 2>&1 && review_provider="agy"
@@ -251,10 +276,16 @@ If any work package has non-empty `dependencies`, validate the dependency graph 
 **Run dependency validation and wave assignment:**
 
 ```bash
-python3 << 'DEPEOF'
+RUN_ID="<run-id>"
+if [[ ! "$RUN_ID" =~ ^[0-9a-f]{32}$ ]]; then
+  printf 'ERROR: select the saved Parallel run ID\n' >&2
+  exit 1
+fi
+PARALLEL_DIR=".octo/parallel/$RUN_ID"
+python3 - "$PARALLEL_DIR/wbs.json" << 'DEPEOF'
 import json, sys
 
-with open('.octo/parallel/wbs.json') as f:
+with open(sys.argv[1], encoding="utf-8") as f:
     wbs = json.load(f)
 
 packages = wbs['work_packages']
@@ -319,7 +350,7 @@ for wp_id in ids:
 for wp in packages:
     wp['wave'] = waves[wp['id']]
 
-with open('.octo/parallel/wbs.json', 'w') as f:
+with open(sys.argv[1], "w", encoding="utf-8") as f:
     json.dump(wbs, f, indent=2)
 
 max_wave = max(waves.values())
@@ -354,15 +385,23 @@ printf 'BASE_COMMIT=%s\n' "$BASE_COMMIT"
 
 For each work package in the WBS, create an instructions file and a launch script.
 Replace `<base-ref>` below with that same full `BASE_COMMIT`, never a branch name.
+Use `run_id` and the package's branch from the saved WBS when rendering each
+launcher, including when picking up a retry in a fresh shell.
 
 **For each WP-N, create:**
 
 #### `instructions.md`
 
 ```bash
-mkdir -p ".octo/parallel/WP-N"
+RUN_ID="<run-id>"
+if [[ ! "$RUN_ID" =~ ^[0-9a-f]{32}$ ]]; then
+  printf 'ERROR: select the saved Parallel run ID\n' >&2
+  exit 1
+fi
+PARALLEL_DIR=".octo/parallel/$RUN_ID"
+mkdir -p "$PARALLEL_DIR/WP-N" || exit 1
 
-cat > ".octo/parallel/WP-N/instructions.md" << 'INSTREOF'
+cat > "$PARALLEL_DIR/WP-N/instructions.md" << 'INSTREOF'
 # Work Package WP-N: <name>
 
 ## Task
@@ -391,8 +430,8 @@ cat > ".octo/parallel/WP-N/instructions.md" << 'INSTREOF'
 - If you break existing tests, fix them — do not delete or skip them
 
 ## Committing (MANDATORY if you changed any file)
-- Commit your work to this package's own branch before you finish. The worktree is removed once
-  your commit exists and the tree is clean. Uncommitted work is retained for recovery.
+- Commit your work to this package's own branch before you finish. The launcher retains
+  the worktree for review and recovery.
 - Stage explicit paths. Never `git add -A` or `git add .` — the coordination directory and other
   packages' stray files must not enter your commit.
 
@@ -409,30 +448,131 @@ INSTREOF
 **v8.44.0: Each work package runs in its own git worktree** for full file isolation. This prevents write contention when multiple agents modify files simultaneously.
 
 ```bash
-cat > ".octo/parallel/WP-N/launch.sh" << 'LAUNCHEOF'
+RUN_ID="<run-id>"
+if [[ ! "$RUN_ID" =~ ^[0-9a-f]{32}$ ]]; then
+  printf 'ERROR: select the saved Parallel run ID\n' >&2
+  exit 1
+fi
+PARALLEL_DIR=".octo/parallel/$RUN_ID"
+cat > "$PARALLEL_DIR/WP-N/launch.sh" << 'LAUNCHEOF'
 #!/bin/bash
 SCRIPT_DIR="$(cd "$(dirname "${0}")" && pwd)"
 PROJECT_ROOT="<absolute-project-root-path>"
 WP_ID="WP-N"
 WP_BRANCH="<wp-branch-name>"
+RUN_ID="<run-id>"
+REGISTRY_ID="parallel-$RUN_ID-$WP_ID"
+# The coordinator passes a fresh ID for its launch. A direct retry gets its own.
+ATTEMPT_ID="${1:-}"
+if [[ -z "$ATTEMPT_ID" ]]; then
+    ATTEMPT_ID="$(python3 -I -c 'import uuid; print(uuid.uuid4().hex)')" || exit 1
+fi
+[[ "$ATTEMPT_ID" =~ ^[0-9a-f]{32}$ ]] || { echo "ERROR: invalid Parallel attempt ID" >&2; exit 1; }
 BASE_REF="<base-ref>"
 PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
 REGISTRY=""
+WORKER_LOG=""
+LOG_FINALIZED=false
 
-# Leave exit-code and .done behind when handling a worker failure so it can be
-# diagnosed from the retained evidence.
-fail() {
-    echo "${1}" >&2
-    if [[ -x "$REGISTRY" ]]; then
-        "$REGISTRY" update "$WP_ID" --status failed --error "${1}" 2>/dev/null || true
-    fi
-    echo "${2:-1}" > "$SCRIPT_DIR/exit-code"
-    touch "$SCRIPT_DIR/.done"
-    exit "${2:-1}"
+write_evidence() {
+    python3 -I - "$SCRIPT_DIR/${1}" "${2:-}" <<'PYTHON'
+import os
+from pathlib import Path
+import stat
+import sys
+from tempfile import TemporaryDirectory
+
+path = Path(sys.argv[1])
+try:
+    if path.name != ".done":
+        try:
+            mode = path.lstat().st_mode
+        except FileNotFoundError:
+            pass
+        else:
+            if not stat.S_ISREG(mode):
+                raise OSError("expected a regular evidence file")
+    with TemporaryDirectory(prefix=".evidence-", dir=path.parent) as directory:
+        staged = Path(directory) / path.name
+        value = sys.argv[2]
+        staged.write_text(value + "\n" if value else "", encoding="ascii")
+        if path.name == ".done":
+            # Link the complete marker into place without replacing an existing path.
+            os.link(staged, path)
+        else:
+            staged.replace(path)
+except OSError as error:
+    sys.exit(f"{path}: {error}")
+PYTHON
 }
 
-# A retry must not inherit the previous run's completion status.
+publish_log() {
+    if [[ "$LOG_FINALIZED" == false ]]; then
+        LOG_FINALIZED=true
+        if python3 -I -c '
+import os
+from pathlib import Path
+import sys
+
+source = Path(sys.argv[1])
+os.replace(source, sys.argv[2])
+source.unlink(missing_ok=True)  # rename can be a no-op for two links to the same file
+' \
+            "$WORKER_LOG" "$SCRIPT_DIR/agent.log"; then
+            rmdir "${WORKER_LOG%/*}" 2>/dev/null || true
+        else
+            printf 'WARNING: cannot publish agent.log; see %s\n' "$WORKER_LOG" >&2
+        fi
+    fi
+}
+
+fail() {
+    local failure_code="${2:-1}"
+    printf '%s\n' "${1}" >&2
+    if [[ -n "$WORKER_LOG" ]]; then
+        printf '%s\n' "${1}" >&3
+        publish_log
+    fi
+    if [[ -x "$REGISTRY" ]]; then
+        "$REGISTRY" update "$REGISTRY_ID" --status failed --error "${1}" --if-attempt "$ATTEMPT_ID" 2>/dev/null || true
+    fi
+    if ! write_evidence exit-code "$failure_code" || ! write_evidence .done "$ATTEMPT_ID"; then
+        printf 'ERROR: cannot record failure evidence for %s\n' "$WP_ID" >&2
+    fi
+    exit "$failure_code"
+}
+
+# Refuse a simultaneous retry before clearing or publishing any evidence.
+[[ "$RUN_ID" =~ ^[0-9a-f]{32}$ ]] || { echo "ERROR: expected the saved Parallel run ID" >&2; exit 1; }
+exec 9< "$SCRIPT_DIR" || exit 1
+python3 -I - <<'WORKERLOCK' || exit 1
+import fcntl
+import sys
+
+try:
+    fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except BlockingIOError:
+    sys.exit("ERROR: this Parallel work package already has an active launcher")
+WORKERLOCK
+# Record the admitted attempt outside the work package so a retry still
+# supersedes the old result if its package directory has become read-only.
+write_evidence "../.$WP_ID.attempt" "$ATTEMPT_ID" || {
+    # Keep an earlier result from counting as this retry when the run record is unwritable.
+    rm -f -- "$SCRIPT_DIR/.done" "$SCRIPT_DIR/exit-code" ||
+        printf 'ERROR: cannot clear completion markers for %s\n' "$WP_ID" >&2
+    printf 'ERROR: cannot record the attempt for %s; retry stopped\n' "$WP_ID" >&2
+    exit 1
+}
 rm -f "$SCRIPT_DIR/.done" "$SCRIPT_DIR/exit-code" || fail "ERROR: cannot clear completion markers"
+# Keep the previous log before the retry can replace its public path.
+if [[ -f "$SCRIPT_DIR/agent.log" && ! -L "$SCRIPT_DIR/agent.log" ]]; then
+    PREVIOUS_LOG_DIR="$(mktemp -d "$SCRIPT_DIR/.previous-worker-log.XXXXXXXXXX")" || exit 1
+    if ! ln "$SCRIPT_DIR/agent.log" "$PREVIOUS_LOG_DIR/agent.log"; then
+        rmdir "$PREVIOUS_LOG_DIR" 2>/dev/null || true
+        printf 'ERROR: cannot preserve the previous worker log; retry stopped\n' >&2
+        exit 1
+    fi
+fi
 # Resolve plugin inputs before creating the package worktree.
 RESOLVED_PLUGIN_ROOT="$(cd -- "$PLUGIN_ROOT" 2>/dev/null && pwd -P)" ||
     fail "ERROR: cannot resolve the Octopus plugin directory"
@@ -450,7 +590,7 @@ cd "$PROJECT_ROOT" || fail "ERROR: cannot enter $PROJECT_ROOT"
 PROJECT_ROOT="$(pwd -P)"
 RESOLVED_BASE=$(git rev-parse --verify "$BASE_REF^{commit}") || fail "ERROR: shared base commit is unavailable"
 [[ "$BASE_REF" == "$RESOLVED_BASE" ]] || fail "ERROR: shared base must be the frozen full commit ID"
-WORKTREE_DIR="${PROJECT_ROOT}/../.octo-worktree-${PROJECT_ROOT##*/}-${WP_ID}"
+WORKTREE_DIR="${PROJECT_ROOT}/../.octo-worktree-${PROJECT_ROOT##*/}-${RUN_ID}-${WP_ID}"
 COMMON_DIR="$(git rev-parse --git-common-dir)" || fail "ERROR: not a Git repository"
 COMMON_DIR="$(cd "$COMMON_DIR" && pwd -P)" || fail "ERROR: cannot resolve repository identity"
 git worktree prune 2>/dev/null || true
@@ -481,38 +621,46 @@ validate_worktree() {
 }
 validate_worktree
 
-# Register agent in registry
+# Reactions looks up the originating checkout. Keep the isolated worktree
+# as a separate field and run the worker from that worktree.
 if [[ -x "$REGISTRY" ]]; then
-    "$REGISTRY" register "$WP_ID" "$WP_BRANCH" "$WORKTREE_DIR" 2>/dev/null || true
+    (
+        cd "$PROJECT_ROOT" &&
+        OCTOPUS_REGISTRY_ATTEMPT_ID="$ATTEMPT_ID" \
+            "$REGISTRY" register "$REGISTRY_ID" "$WP_BRANCH" "$WORKTREE_DIR"
+    ) 2>/dev/null || true
 fi
 
-cd "$WORKTREE_DIR" || fail "ERROR: cannot enter $WORKTREE_DIR"
 unset CLAUDECODE
 # v8.32.0: Credential isolation — work packages don't need provider keys
 unset OPENAI_API_KEY AGY_AUTH_TOKEN ANTIGRAVITY_API_KEY OPENROUTER_API_KEY PERPLEXITY_API_KEY
 # No `set -e` around this call: a non-zero claude -p must still record its exit
 # code and .done rather than abort the script before either is written.
-claude -p --plugin-dir "$RESOLVED_PLUGIN_ROOT" < "$SCRIPT_DIR/instructions.md" > "$SCRIPT_DIR/output.md" 2>"$SCRIPT_DIR/agent.log"
+# Publish from a separate path so replacement of agent.log during a worker
+# call cannot detach stderr and retention diagnostics from the saved log.
+LOG_DIR="$(mktemp -d "$SCRIPT_DIR/.worker-log.XXXXXXXXXX")" ||
+    fail "ERROR: cannot prepare the worker log; retained $WORKTREE_DIR"
+(umask 077; : > "$LOG_DIR/agent.log") &&
+    exec 3>>"$LOG_DIR/agent.log" || fail "ERROR: cannot open the worker log; retained $WORKTREE_DIR"
+WORKER_LOG="$LOG_DIR/agent.log"
+# Keep the normal path readable while the worker runs. The private name
+# retains the underlying file if the worker replaces the public path.
+if ! { ln "$WORKER_LOG" "$LOG_DIR/live" &&
+       python3 -I -c 'import os, sys; os.replace(sys.argv[1], sys.argv[2])' \
+           "$LOG_DIR/live" "$SCRIPT_DIR/agent.log"; }; then
+    rm -f "$LOG_DIR/live"
+    printf 'WARNING: cannot publish live agent.log; see %s\n' "$WORKER_LOG" >&2
+fi
+claude -p --plugin-dir "$RESOLVED_PLUGIN_ROOT" < "$SCRIPT_DIR/instructions.md" > "$SCRIPT_DIR/output.md" 2>&3 3>&- 9<&-
 EXIT_CODE=$?
 # The worker can change branches, detach HEAD or replace the repository. Admit
-# the resulting worktree again before reporting completion or removing it.
+# the resulting worktree again before reporting completion.
 validate_worktree
-echo $EXIT_CODE > "$SCRIPT_DIR/exit-code"
-
-# Update agent registry with completion status
-if [[ -x "$REGISTRY" ]]; then
-    if [[ "$EXIT_CODE" -eq 0 ]]; then
-        "$REGISTRY" update "$WP_ID" --status done 2>/dev/null || true
-    else
-        "$REGISTRY" update "$WP_ID" --status failed --error "Exit code $EXIT_CODE" 2>/dev/null || true
-    fi
-fi
-
-# Remove only clean worktrees with commits on the package branch. Git can
-# remove a worktree containing ignored files even without a force flag.
+# Describe the retained checkout for the operator. Git status is a snapshot,
+# so it cannot establish that a background writer has stopped using the checkout.
 LOCAL_FILES="$(git -C "$WORKTREE_DIR" status --porcelain --untracked-files=normal --ignored 2>/dev/null)" ||
     fail "ERROR: cannot inspect worktree status; retained $WORKTREE_DIR"
-# Status and worktree removal both honor index flags that can hide local work.
+# Status honors index flags that can hide local work.
 # Read NUL-delimited entries so unusual filenames cannot hide a flagged entry.
 HIDDEN_INDEX="$(python3 - "$WORKTREE_DIR" <<'PY'
 import subprocess
@@ -526,50 +674,74 @@ PY
 )" || fail "ERROR: cannot inspect worktree index flags; retained $WORKTREE_DIR"
 COMMITS="$(git -C "$WORKTREE_DIR" rev-list --count "$BASE_REF..HEAD" 2>/dev/null)" ||
     fail "ERROR: cannot inspect worktree commits; retained $WORKTREE_DIR"
-echo "$COMMITS" > "$SCRIPT_DIR/commit-count"
-cd "$PROJECT_ROOT"
-if [[ "$HIDDEN_INDEX" == 1 ]]; then
-    echo "KEPT $WORKTREE_DIR: index flags may hide uncommitted work on $WP_BRANCH" \
-        >> "$SCRIPT_DIR/agent.log"
-elif [[ -z "$LOCAL_FILES" && "$COMMITS" -gt 0 ]]; then
-    git worktree remove "$WORKTREE_DIR" 2>/dev/null ||
-        fail "ERROR: cannot remove worktree; retained $WORKTREE_DIR"
-elif [[ -n "$LOCAL_FILES" ]]; then
-    echo "KEPT $WORKTREE_DIR: uncommitted changes or ignored files present on $WP_BRANCH" \
-        >> "$SCRIPT_DIR/agent.log"
-else
-    echo "KEPT $WORKTREE_DIR: no commits beyond $BASE_REF on $WP_BRANCH" \
-        >> "$SCRIPT_DIR/agent.log"
+write_evidence commit-count "$COMMITS" ||
+    fail "ERROR: cannot write commit-count; retained $WORKTREE_DIR"
+cd "$PROJECT_ROOT" || fail "ERROR: cannot enter $PROJECT_ROOT; retained $WORKTREE_DIR"
+if [[ -e "$SCRIPT_DIR/.done" || -L "$SCRIPT_DIR/.done" ]]; then
+    fail "ERROR: completion marker path is occupied; retained $WORKTREE_DIR"
 fi
-touch "$SCRIPT_DIR/.done"
+write_evidence exit-code "$EXIT_CODE" ||
+    fail "ERROR: cannot write exit-code; retained $WORKTREE_DIR"
+if [[ "$EXIT_CODE" -ne 0 ]]; then
+    printf 'KEPT %s: worker exited with status %s\n' "$WORKTREE_DIR" "$EXIT_CODE" >&3
+elif [[ "$HIDDEN_INDEX" == 1 ]]; then
+    echo "KEPT $WORKTREE_DIR: index flags may hide uncommitted work on $WP_BRANCH" >&3
+elif [[ -n "$LOCAL_FILES" ]]; then
+    echo "KEPT $WORKTREE_DIR: uncommitted changes or ignored files present on $WP_BRANCH" >&3
+elif [[ "$COMMITS" -eq 0 ]]; then
+    echo "KEPT $WORKTREE_DIR: no commits beyond $BASE_REF on $WP_BRANCH" >&3
+else
+    echo "KEPT $WORKTREE_DIR: review the checkout before removing it" >&3
+fi
+# Finalize the worktree diagnostics and completion evidence before recording
+# the advisory registry status. The wave separately collects the launcher exit.
+publish_log
+write_evidence .done "$ATTEMPT_ID" ||
+    fail "ERROR: cannot write the completion marker; retained $WORKTREE_DIR"
+if [[ -x "$REGISTRY" ]]; then
+    if [[ "$EXIT_CODE" -eq 0 ]]; then
+        "$REGISTRY" update "$REGISTRY_ID" --status done --if-attempt "$ATTEMPT_ID" 2>/dev/null ||
+            printf 'WARNING: could not record registry completion for %s\n' "$WP_ID" >&2
+    else
+        "$REGISTRY" update "$REGISTRY_ID" --status failed --error "Exit code $EXIT_CODE" --if-attempt "$ATTEMPT_ID" 2>/dev/null ||
+            printf 'WARNING: could not record registry failure for %s\n' "$WP_ID" >&2
+    fi
+fi
+exit "$EXIT_CODE"
 LAUNCHEOF
 
-chmod +x ".octo/parallel/WP-N/launch.sh"
+chmod +x "$PARALLEL_DIR/WP-N/launch.sh"
 ```
 
-**You MUST replace all three placeholders:** `<absolute-project-root-path>` with the actual project
-root (use `pwd`), `<wp-branch-name>` with this package's own branch from the WBS, and `<base-ref>`
-with the full `BASE_COMMIT` printed above. Embed that same commit ID in every
-package and wave, never a moving ref such as `origin/<trunk>`.
+Replace `<absolute-project-root-path>` with the actual project root, `<wp-branch-name>`
+and `<run-id>` with their saved WBS values, and `<base-ref>` with the full
+`BASE_COMMIT` printed above. Embed the same commit ID in every package and wave.
 
-**Worktree fallback:** if git worktree is unavailable (shallow clone, detached HEAD), the launch
-script fails closed and records a non-zero exit code plus `.done`, so the wave reports the failure
-instead of hanging. A worktree that still holds uncommitted changes or ignored files is kept, and the
-reason is appended to `agent.log`.
-Worktrees with skip-worktree or assume-unchanged index flags are also retained,
-because Git status can hide local edits or deletions under those flags.
+**Worktree fallback:** if Git cannot create the worktree, the launcher exits with a nonzero
+status and records failure evidence when it can. The launcher retains every worker worktree
+and logs its path in `agent.log`. If that path cannot be published, read the
+retained log path printed to launcher stderr. Background processes may still be writing when the provider
+exits, and Git can delete ignored files when removing a worktree. After workers have stopped,
+inspect the checkout for local changes, ignored files, and skip-worktree or assume-unchanged
+index flags before removing it explicitly.
 
 **Validation gate: `instructions_written`** — Verify all instruction files exist:
 
 ```bash
 # Read the declared IDs so gaps in numbering do not change which workers are checked.
+RUN_ID="<run-id>"
+if [[ ! "$RUN_ID" =~ ^[0-9a-f]{32}$ ]]; then
+  printf 'ERROR: select the saved Parallel run ID\n' >&2
+  exit 1
+fi
+PARALLEL_DIR=".octo/parallel/$RUN_ID"
 if ! package_ids=$(jq -ers '
   if length == 1 then .[0].work_packages else error("expected one WBS document") end
   | if type == "array" and length > 0 then map(.id) else error("expected work packages") end
   | if all(.[]; type == "string" and test("\\AWP-[1-9][0-9]*\\z"))
        and length == (unique | length)
     then .[] else error("expected unique WP-N IDs") end
-' .octo/parallel/wbs.json); then
+' "$PARALLEL_DIR/wbs.json"); then
   printf '%s\n' 'Instruction files validation: FAILED - could not read valid work package IDs' >&2
   exit 1
 fi
@@ -579,7 +751,7 @@ wp_count=0
 while IFS= read -r package_id; do
   wp_count=$((wp_count + 1))
   for file in instructions.md launch.sh; do
-    path=".octo/parallel/$package_id/$file"
+    path="$PARALLEL_DIR/$package_id/$file"
     if [[ ! -f "$path" ]]; then
       printf 'MISSING: %s\n' "$path"
       missing=$((missing + 1))
@@ -614,7 +786,24 @@ alone does not declare a dependency.
 
 ```bash
 PROJECT_ROOT="$(pwd)"
-WBS_FILE=".octo/parallel/wbs.json"
+RUN_ID="<run-id>"
+if [[ ! "$RUN_ID" =~ ^[0-9a-f]{32}$ ]]; then
+  printf 'ERROR: select the saved Parallel run ID\n' >&2
+  exit 1
+fi
+PARALLEL_DIR=".octo/parallel/$RUN_ID"
+# Hold the run directory lock until the coordinator exits.
+exec 8< "$PARALLEL_DIR" || exit 1
+python3 -I - <<'WAVELOCK' || exit 1
+import fcntl
+import sys
+
+try:
+    fcntl.flock(8, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except BlockingIOError:
+    sys.exit("ERROR: this Parallel run already has an active coordinator")
+WAVELOCK
+WBS_FILE="$PARALLEL_DIR/wbs.json"
 # Capture the plan once. Step 5 may have run in a different shell.
 WAVE_PLAN=$(python3 - "$WBS_FILE" <<'WAVEPLAN'
 import json
@@ -687,26 +876,107 @@ WAVEPLAN
 read -r MAX_WAVE <<< "$WAVE_PLAN"
 TIMEOUT=600  # 10 minutes per wave
 
+read_successful_attempt() (
+  local package_dir="${1}" expected_attempt="${2}"
+  exec 7< "$package_dir" || return 1
+  python3 -I - <<'EVIDENCELOCK' || return 1
+import fcntl
+import sys
+
+try:
+    fcntl.flock(7, fcntl.LOCK_SH | fcntl.LOCK_NB)
+except BlockingIOError:
+    sys.exit(1)
+EVIDENCELOCK
+  [[ -n "$expected_attempt" && -f "$package_dir/.done" && -f "$package_dir/exit-code" &&
+     "$(cat "$package_dir/.done")" == "$expected_attempt" &&
+     "$(cat "$package_dir/exit-code")" == 0 ]] || return 1
+  if [[ $# -eq 3 && -f "$package_dir/output.md" ]]; then
+    head -c 4000 "$package_dir/output.md" || return 1
+    printf '\n'
+  fi
+)
+
+invalidate_failed_completion() {
+  python3 -I - "${1}" "$WAVE_ATTEMPT_ID" <<'CANCELLED'
+import fcntl
+import os
+from pathlib import Path
+import stat
+import sys
+
+package = Path(sys.argv[1])
+marker = package / ".done"
+exit_code = package / "exit-code"
+try:
+    lock = os.open(package, os.O_RDONLY | os.O_DIRECTORY)
+    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    if (stat.S_ISREG(marker.lstat().st_mode)
+            and marker.read_bytes().strip() == sys.argv[2].encode("ascii")
+            and stat.S_ISREG(exit_code.lstat().st_mode)
+            and exit_code.read_bytes().strip() == b"0"):
+        marker.unlink()
+        print("invalidated")
+except (FileNotFoundError, BlockingIOError):
+    # A newer attempt may already own the package and clear its old markers.
+    pass
+CANCELLED
+}
+
 stop_failed_wave() {
-  local pid
+  local index pid package_dir launcher_status invalidated
   local -a stopping=()
-  for pid in "$@"; do
+  for index in "${!WAVE_PIDS[@]}"; do
+    pid="${WAVE_PIDS[index]}"
     if kill -TERM -- "-$pid" 2>/dev/null; then
-      stopping+=("$pid")
+      stopping+=("$index")
     fi
   done
   if [[ "${#stopping[@]}" -gt 0 ]]; then
     sleep 1
-    for pid in "${stopping[@]}"; do
-      kill -KILL -- "-$pid" 2>/dev/null || true
+    for index in "${stopping[@]}"; do
+      kill -KILL -- "-${WAVE_PIDS[index]}" 2>/dev/null || true
     done
   fi
-  for pid in "$@"; do
-    wait "$pid" 2>/dev/null || true
+  local registry="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/agent-registry.sh"
+  # A zero worker exit-code can appear before the launcher itself exits.
+  # Reconcile both records for this attempt, including for an exited group.
+  for index in "${!WAVE_PIDS[@]}"; do
+    launcher_status=0
+    wait "${WAVE_PIDS[index]}" 2>/dev/null || launcher_status=$?
+    package_dir="$PARALLEL_DIR/${WAVE_IDS[index]}"
+    if [[ "$launcher_status" == 0 && -f "$package_dir/.done" && -f "$package_dir/exit-code" &&
+          "$(cat "$package_dir/.done")" == "$WAVE_ATTEMPT_ID" &&
+          "$(cat "$package_dir/exit-code")" == 0 ]]; then
+      if [[ -x "$registry" ]]; then
+        "$registry" update "parallel-$RUN_ID-${WAVE_IDS[index]}" --if-attempt "$WAVE_ATTEMPT_ID" \
+          --if-active --status done >/dev/null ||
+          printf 'Could not record completion for %s in the agent registry.\n' "${WAVE_IDS[index]}" >&2
+      fi
+    else
+      invalidated=""
+      if [[ "$launcher_status" != 0 ]]; then
+        invalidated=$(invalidate_failed_completion "$package_dir") ||
+          printf 'Could not invalidate the completion marker for %s.\n' "${WAVE_IDS[index]}" >&2
+      fi
+      if [[ -x "$registry" ]]; then
+        # A cancelled launcher may have recorded done before exiting. Its
+        # invalidated marker identifies the completion that must be reversed.
+        if [[ "$invalidated" == invalidated ]]; then
+          "$registry" update "parallel-$RUN_ID-${WAVE_IDS[index]}" --if-attempt "$WAVE_ATTEMPT_ID" \
+            --if-status done --status failed --error "Cancelled after a failure in Parallel wave $WAVE" >/dev/null ||
+            printf 'Could not reverse completion for %s in the agent registry.\n' "${WAVE_IDS[index]}" >&2
+        fi
+        "$registry" update "parallel-$RUN_ID-${WAVE_IDS[index]}" --if-attempt "$WAVE_ATTEMPT_ID" --if-active --status failed \
+          --error "Cancelled after a failure in Parallel wave $WAVE" >/dev/null ||
+          printf 'Could not record cancellation for %s in the agent registry.\n' "${WAVE_IDS[index]}" >&2
+      fi
+    fi
   done
 }
 
 echo "Executing $MAX_WAVE wave(s)..."
+WAVE_ATTEMPTS=()
 
 for ((WAVE=1; WAVE<=MAX_WAVE; WAVE++)); do
   echo ""
@@ -719,8 +989,9 @@ for ((WAVE=1; WAVE<=MAX_WAVE; WAVE++)); do
   for WP_ID in $WAVE_WPS; do
     DEPS=$(awk -v id="$WP_ID" '$(2) == id { for (i = 3; i <= NF; i++) print $i }' <<< "$WAVE_PLAN") || exit 1
     for DEP in $DEPS; do
-      DEP_DIR=".octo/parallel/$DEP"
-      if [[ ! -f "$DEP_DIR/.done" || "$(cat "$DEP_DIR/exit-code" 2>/dev/null)" != 0 ]]; then
+      DEP_DIR="$PARALLEL_DIR/$DEP"
+      DEP_WAVE=$(awk -v id="$DEP" '$(2) == id { print $(1) }' <<< "$WAVE_PLAN") || exit 1
+      if ! read_successful_attempt "$DEP_DIR" "${WAVE_ATTEMPTS[DEP_WAVE]}"; then
         echo "Wave $WAVE blocked: dependency $DEP of $WP_ID has not completed successfully. Inspect its retained evidence before retrying." >&2
         exit 1
       fi
@@ -730,7 +1001,7 @@ for ((WAVE=1; WAVE<=MAX_WAVE; WAVE++)); do
   # Inject outputs from successful dependency WPs into instructions
   for WP_ID in $WAVE_WPS; do
     WP_NUM="${WP_ID#WP-}"
-    WP_DIR=".octo/parallel/$WP_ID"
+    WP_DIR="$PARALLEL_DIR/$WP_ID"
 
     DEPS=$(awk -v id="$WP_ID" '$(2) == id { for (i = 3; i <= NF; i++) print $i }' <<< "$WAVE_PLAN") || exit 1
 
@@ -739,11 +1010,16 @@ for ((WAVE=1; WAVE<=MAX_WAVE; WAVE++)); do
       echo "" >> "$WP_DIR/instructions.md"
       echo "## Outputs from Dependencies" >> "$WP_DIR/instructions.md"
       for DEP in $DEPS; do
-        DEP_DIR=".octo/parallel/$DEP"
-        if [[ -f "$DEP_DIR/output.md" ]]; then
+        DEP_DIR="$PARALLEL_DIR/$DEP"
+        DEP_WAVE=$(awk -v id="$DEP" '$(2) == id { print $(1) }' <<< "$WAVE_PLAN") || exit 1
+        if ! DEP_OUTPUT=$(read_successful_attempt "$DEP_DIR" "${WAVE_ATTEMPTS[DEP_WAVE]}" output); then
+          echo "Wave $WAVE blocked: dependency $DEP of $WP_ID changed before its output was read." >&2
+          exit 1
+        fi
+        if [[ -n "$DEP_OUTPUT" ]]; then
           echo "" >> "$WP_DIR/instructions.md"
           echo "### From $DEP:" >> "$WP_DIR/instructions.md"
-          head -c 4000 "$DEP_DIR/output.md" >> "$WP_DIR/instructions.md"
+          printf '%s\n' "$DEP_OUTPUT" >> "$WP_DIR/instructions.md"
         fi
       done
     fi
@@ -753,22 +1029,19 @@ for ((WAVE=1; WAVE<=MAX_WAVE; WAVE++)); do
   WAVE_COUNT=0
   WAVE_IDS=()
   WAVE_PIDS=()
+  WAVE_ATTEMPT_ID="$(python3 -I -c 'import uuid; print(uuid.uuid4().hex)')" || exit 1
+  WAVE_ATTEMPTS[WAVE]="$WAVE_ATTEMPT_ID"
   # Job control gives each background launcher its own process group, so a
   # failed wave can stop the launcher and its provider together.
   set -m || exit 1
   for WP_ID in $WAVE_WPS; do
     WP_NUM="${WP_ID#WP-}"
     echo "Launching $WP_ID at $(date '+%H:%M:%S')..."
-    # Clear before background launch, so the monitor cannot see a stale result.
-    if ! rm -f ".octo/parallel/$WP_ID/.done" ".octo/parallel/$WP_ID/exit-code"; then
-      stop_failed_wave "${WAVE_PIDS[@]}"
-      exit 1
-    fi
-    bash ".octo/parallel/$WP_ID/launch.sh" &
+    bash "$PARALLEL_DIR/$WP_ID/launch.sh" "$WAVE_ATTEMPT_ID" 8<&- &
     WP_PID=$!
     WAVE_IDS+=("$WP_ID")
     WAVE_PIDS+=("$WP_PID")
-    echo "$WP_PID" > ".octo/parallel/$WP_ID/pid"
+    echo "$WP_PID" > "$PARALLEL_DIR/$WP_ID/pid"
     echo "  $WP_ID launched (PID: $WP_PID)"
     WAVE_COUNT=$((WAVE_COUNT + 1))
 
@@ -798,17 +1071,16 @@ for ((WAVE=1; WAVE<=MAX_WAVE; WAVE++)); do
       fi
       launcher_status=0
       wait "$WP_PID" || launcher_status=$?
-      if [[ "$launcher_status" -ne 0 || ! -f ".octo/parallel/$WP_ID/.done" ]]; then
+      if [[ "$launcher_status" -ne 0 || ! -f "$PARALLEL_DIR/$WP_ID/.done" ]]; then
         printf 'Wave %s failed: %s launcher exited with status %s without a successful completion. Inspect its retained evidence before retrying.\n' \
           "$WAVE" "$WP_ID" "$launcher_status" >&2
-        stop_failed_wave "${WAVE_PIDS[@]}"
+        stop_failed_wave
         exit 1
       fi
-      # A completion marker proves termination. Check the reported result
-      # before waiting for other workers in the same wave.
-      if [[ "$(cat ".octo/parallel/$WP_ID/exit-code" 2>/dev/null)" != 0 ]]; then
-        echo "Wave $WAVE failed: $WP_ID has no successful exit status. Inspect its retained evidence before retrying." >&2
-        stop_failed_wave "${WAVE_PIDS[@]}"
+      # Match the evidence to the launcher that just exited.
+      if ! read_successful_attempt "$PARALLEL_DIR/$WP_ID" "$WAVE_ATTEMPT_ID"; then
+        echo "Wave $WAVE failed: $WP_ID has no successful exit status for the current attempt. Inspect its retained evidence before retrying." >&2
+        stop_failed_wave
         exit 1
       fi
       unset 'WAVE_PIDS[WP_INDEX]'
@@ -853,27 +1125,61 @@ After all work packages complete (or timeout), aggregate results.
 
 **Read all outputs and exit codes:**
 
+Use the saved run ID. A failed retry can leave earlier evidence on disk.
+When an attempt record exists, only report completion for that attempt. For
+a completed run created with the former shared layout, enter `legacy` as
+the run ID to inspect its existing results.
+
 ```bash
 # Read the declared IDs in this shell before reading any worker results.
+RUN_ID="<run-id>"
+PARALLEL_DIR=".octo/parallel"
+if [[ "$RUN_ID" =~ ^[0-9a-f]{32}$ ]]; then
+  PARALLEL_DIR="$PARALLEL_DIR/$RUN_ID"
+elif [[ "$RUN_ID" != legacy ]]; then
+  printf 'ERROR: select the saved Parallel run ID\n' >&2
+  exit 1
+fi
 package_ids=$(jq -ers '
   if length == 1 then .[0].work_packages else error("expected one WBS document") end
   | if type == "array" and length > 0 then map(.id) else error("expected work packages") end
   | if all(.[]; type == "string" and test("\\AWP-[1-9][0-9]*\\z"))
        and length == (unique | length)
     then .[] else error("expected unique WP-N IDs") end
-' .octo/parallel/wbs.json) || exit 1
+' "$PARALLEL_DIR/wbs.json") || exit 1
 echo "=== WORK PACKAGE RESULTS ==="
 echo ""
 
 FAILED=0
 SUCCEEDED=0
 
-while IFS= read -r package_id; do
-  WP_DIR=".octo/parallel/$package_id"
+read_package_exit() (
+  local package_dir="${1}" attempt_file="${2}" latest_attempt
+  # Use the launcher's package lock while reading its separate evidence files.
+  exec 7< "$package_dir" || return 1
+  python3 -I - <<'EVIDENCELOCK' || return 1
+import fcntl
+import sys
 
-  if [[ -f "$WP_DIR/.done" && -f "$WP_DIR/exit-code" ]]; then
-    EXIT_CODE=$(cat "$WP_DIR/exit-code")
-  else
+try:
+    fcntl.flock(7, fcntl.LOCK_SH | fcntl.LOCK_NB)
+except BlockingIOError:
+    sys.exit(1)
+EVIDENCELOCK
+  [[ -f "$package_dir/.done" && -f "$package_dir/exit-code" ]] || return 1
+  if [[ "$RUN_ID" != legacy && ( -e "$attempt_file" || -L "$attempt_file" ) ]]; then
+    [[ -f "$attempt_file" && ! -L "$attempt_file" ]] || return 1
+    latest_attempt=$(cat "$attempt_file") || return 1
+    [[ "$latest_attempt" =~ ^[0-9a-f]{32}$ &&
+       "$(cat "$package_dir/.done")" == "$latest_attempt" ]] || return 1
+  fi
+  cat "$package_dir/exit-code"
+)
+
+while IFS= read -r package_id; do
+  WP_DIR="$PARALLEL_DIR/$package_id"
+
+  if ! EXIT_CODE=$(read_package_exit "$WP_DIR" "$PARALLEL_DIR/.$package_id.attempt"); then
     EXIT_CODE="N/A (not completed)"
   fi
 
@@ -936,7 +1242,7 @@ Integration Notes:
 Failed Work Packages (if any):
 - WP-X: <error summary from agent.log>
 
-Coordination Files: .octo/parallel/
+Coordination Files: .octo/parallel/<run-id>/
 ```
 
 **Validation gate: `all_work_packages_complete`** — All WPs have `.done` files and exit codes checked.
@@ -945,11 +1251,17 @@ Coordination Files: .octo/parallel/
 
 ```bash
 # Show agent registry status for this parallel run
+RUN_ID="<run-id>"
+if [[ ! "$RUN_ID" =~ ^[0-9a-f]{32}$ ]]; then
+  printf 'ERROR: select the saved Parallel run ID\n' >&2
+  exit 1
+fi
 REGISTRY="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/agent-registry.sh"
 if [[ -x "$REGISTRY" ]]; then
   echo ""
   echo "=== AGENT REGISTRY ==="
-  "$REGISTRY" list
+  "$REGISTRY" list --json | jq --arg prefix "parallel-$RUN_ID-" \
+    '.[] | select(.id | startswith($prefix)) | {id, branch, status}'
 fi
 ```
 
@@ -959,7 +1271,7 @@ fi
 Created and managed by this skill:
 
 ```
-.octo/parallel/
+.octo/parallel/<run-id>/
   wbs.json              # Work Breakdown Structure
   WP-1/
     instructions.md     # Task instructions for this WP
@@ -994,7 +1306,8 @@ Created and managed by this skill:
 ## Error Handling
 
 **If a work package fails (non-zero exit code):**
-1. Read its `agent.log` for error details
+1. Read its `agent.log` for error details. Earlier attempts are kept in
+   `.previous-worker-log.*/agent.log` within the same package directory.
 2. Present the error to the user
 3. Offer to retry the failed WP individually
 4. Do NOT re-run succeeded WPs

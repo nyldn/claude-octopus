@@ -30,37 +30,73 @@ BLUE='\033[0;34m'
 CYAN='\033[0;36m'
 NC='\033[0m'
 
-# Initialize registry
-_init() {
-    mkdir -p "$REGISTRY_DIR" "$ARCHIVE_DIR"
-    if [[ ! -f "$REGISTRY_FILE" ]]; then
-        echo '{"agents":[],"version":"1.0.0"}' > "$REGISTRY_FILE"
+# Keep registry initialization and read/modify/write operations under the
+# same directory lock. The command subshell releases it on every exit.
+_lock_registry() {
+    mkdir -p "$REGISTRY_DIR" "$ARCHIVE_DIR" || return 1
+    if ! command -v python3 >/dev/null 2>&1; then
+        printf '%s\n' 'ERROR: agent registry writes require Python 3' >&2
+        return 1
     fi
+    exec 9< "$REGISTRY_DIR" || return 1
+    python3 -I - <<'LOCK'
+import fcntl
+import sys
+import time
+
+deadline = time.monotonic() + 10
+while True:
+    try:
+        fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        break
+    except BlockingIOError:
+        if time.monotonic() >= deadline:
+            sys.exit("ERROR: Timed out waiting for the agent registry writer")
+        time.sleep(0.05)
+LOCK
 }
 
-# Atomic JSON write (same pattern as scheduler/store.sh)
+# Publish the first complete document without overwriting another command's
+# record. Readers only need jq and the usual shell utilities.
+_init() {
+    [[ ! -f "$REGISTRY_FILE" ]] || return 0
+    mkdir -p "$REGISTRY_DIR" "$ARCHIVE_DIR" || return 1
+    [[ ! -e "$REGISTRY_FILE" && ! -L "$REGISTRY_FILE" ]] || [[ -f "$REGISTRY_FILE" ]] || return 1
+
+    local temp_file
+    temp_file=$(mktemp "$REGISTRY_DIR/.registry-init.XXXXXXXX") || return 1
+    if printf '%s\n' '{"agents":[],"version":"1.0.0"}' > "$temp_file" &&
+       { ln "$temp_file" "$REGISTRY_FILE" 2>/dev/null || [[ -f "$REGISTRY_FILE" ]]; }; then
+        rm -f "$temp_file"
+        return 0
+    fi
+
+    rm -f "$temp_file" || true
+    printf '%s\n' 'ERROR: could not initialize the agent registry' >&2
+    return 1
+}
+
+# Readers see a complete record before or after the rename.
 _atomic_write() {
     local target="$1"
     local content="$2"
-    local temp_file="${target}.tmp.$$"
+    local temp_file
+    temp_file=$(mktemp "${target}.tmp.XXXXXXXX") || return 1
 
-    echo "$content" > "$temp_file"
-
-    if ! jq empty "$temp_file" 2>/dev/null; then
-        rm -f "$temp_file"
-        echo "ERROR: invalid JSON, write aborted" >&2
-        return 1
+    if printf '%s\n' "$content" > "$temp_file" &&
+       jq -e 'type == "object"' "$temp_file" >/dev/null 2>&1 &&
+       { [[ ! -f "$target" ]] || cp "$target" "${target}.bak"; } &&
+       mv "$temp_file" "$target"; then
+        return 0
     fi
 
-    if [[ -f "$target" ]]; then
-        cp "$target" "${target}.bak"
-    fi
-
-    mv "$temp_file" "$target"
+    rm -f "$temp_file" || true
+    printf '%s\n' 'ERROR: could not save the agent registry' >&2
+    return 1
 }
 
 # Register a new agent
-cmd_register() {
+cmd_register() (
     local id="$1"
     local branch="$2"
     local worktree="${3:-}"
@@ -70,7 +106,7 @@ cmd_register() {
         return 1
     fi
 
-    _init
+    _lock_registry && _init || return 1
 
     local now
     now=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
@@ -87,6 +123,7 @@ cmd_register() {
         --arg started "$now" \
         --arg project "$project_root" \
         --arg session "${CLAUDE_SESSION_ID:-unknown}" \
+        --arg attempt_id "${OCTOPUS_REGISTRY_ATTEMPT_ID:-}" \
         '{
             id: $id,
             branch: $branch,
@@ -101,7 +138,7 @@ cmd_register() {
             session: $session,
             retries: 0,
             error: null
-        }')
+        } + (if $attempt_id == "" then {} else {attempt_id: $attempt_id} end)')
 
     local updated
     updated=$(jq --argjson agent "$new_agent" '
@@ -110,10 +147,10 @@ cmd_register() {
 
     _atomic_write "$REGISTRY_FILE" "$updated"
     echo "Registered agent: $id (branch: $branch)"
-}
+)
 
 # Update an agent's status
-cmd_update() {
+cmd_update() (
     local id="$1"
     shift
 
@@ -122,24 +159,24 @@ cmd_update() {
         return 1
     fi
 
-    _init
+    _lock_registry && _init || return 1
 
-    local status="" pr="" ci="" error=""
+    local status="" pr="" ci="" error="" if_status="" if_attempt="" if_active=false retry=false
+    local match_attempt=false
     while [[ $# -gt 0 ]]; do
         case "$1" in
             --status) status="$2"; shift 2 ;;
+            --if-status)
+                [[ -n "${2:-}" ]] || { echo "ERROR: --if-status requires a status" >&2; return 1; }
+                if_status="$2"; shift 2 ;;
+            --if-active) if_active=true; shift ;;
+            --if-attempt)
+                [[ $# -ge 2 ]] || { echo "ERROR: --if-attempt requires an attempt ID argument" >&2; return 1; }
+                match_attempt=true; if_attempt="$2"; shift 2 ;;
             --pr) pr="$2"; shift 2 ;;
             --ci) ci="$2"; shift 2 ;;
             --error) error="$2"; shift 2 ;;
-            --retry)
-                local updated
-                updated=$(jq --arg id "$id" '
-                    .agents = [.agents[] | if .id == $id then .retries += 1 | .status = "retrying" else . end]
-                ' "$REGISTRY_FILE")
-                _atomic_write "$REGISTRY_FILE" "$updated"
-                echo "Agent $id: retry count incremented"
-                return 0
-                ;;
+            --retry) retry=true; shift ;;
             *) shift ;;
         esac
     done
@@ -150,23 +187,42 @@ cmd_update() {
     local updated
     updated=$(jq --arg id "$id" \
         --arg status "$status" \
+        --arg if_status "$if_status" \
+        --arg if_attempt "$if_attempt" \
+        --argjson match_attempt "$match_attempt" \
+        --argjson if_active "$if_active" \
+        --argjson retry "$retry" \
         --arg pr "$pr" \
         --arg ci "$ci" \
         --arg error "$error" \
         --arg now "$now" '
-        .agents = [.agents[] | if .id == $id then
+        def matches_guard:
+            .id == $id and ($if_status == "" or .status == $if_status)
+            and (if $match_attempt then (.attempt_id // "") == $if_attempt else true end)
+            and (if $if_active then .status != "done" and .status != "failed" and .status != "merged" else true end);
+        if ($if_status != "" or $match_attempt or $if_active) and (any(.agents[]; matches_guard) | not)
+        then null
+        else .agents = [.agents[] | if matches_guard then
+          if $retry then .retries += 1 | .status = "retrying"
+          else
             (if $status != "" then .status = $status else . end) |
             (if $pr != "" then .pr = ($pr | tonumber) else . end) |
             (if $ci != "" then .ci = $ci else . end) |
             (if $error != "" then .error = $error else . end) |
             .updated_at = $now |
             (if ($status == "done" or $status == "failed" or $status == "merged") then .completed_at = $now else . end)
-        else . end]
-    ' "$REGISTRY_FILE")
+          end
+        else . end] end
+    ' "$REGISTRY_FILE") || return 1
 
-    _atomic_write "$REGISTRY_FILE" "$updated"
-    echo "Updated agent: $id"
-}
+    [[ "$updated" == null ]] && return 0
+    _atomic_write "$REGISTRY_FILE" "$updated" || return 1
+    if [[ "$retry" == true ]]; then
+        echo "Agent $id: retry count incremented"
+    else
+        echo "Updated agent: $id"
+    fi
+)
 
 # Get a single agent
 cmd_get() {
@@ -275,10 +331,14 @@ cmd_health() {
 
     local REACTIONS="${SCRIPT_DIR:-$(cd "$(dirname "$0")" && pwd -P)}/reactions.sh"
 
-    echo "$active_agents" | jq -r '.[].id' | while read -r id; do
-        local branch current_status
-        branch=$(echo "$active_agents" | jq -r --arg id "$id" '.[] | select(.id == $id) | .branch')
-        current_status=$(echo "$active_agents" | jq -r --arg id "$id" '.[] | select(.id == $id) | .status')
+    jq -c '.[]' <<< "$active_agents" | while IFS= read -r agent; do
+        local id branch current_status attempt_id worktree
+        id=$(jq -r '.id' <<< "$agent")
+        branch=$(jq -r '.branch' <<< "$agent")
+        current_status=$(jq -r '.status' <<< "$agent")
+        attempt_id=$(jq -r '.attempt_id // ""' <<< "$agent")
+        worktree=$(jq -r '.worktree // ""' <<< "$agent")
+        local -a update_guard=(--if-active --if-attempt "$attempt_id")
 
         echo -n "  $id ($branch) [$current_status]: "
 
@@ -298,10 +358,10 @@ cmd_health() {
             if [[ "$pr_state" == "MERGED" ]]; then
                 echo " — merged"
                 if [[ "$auto_update" == true ]]; then
-                    cmd_update "$id" --status "merged" --pr "$pr_num"
+                    cmd_update "$id" "${update_guard[@]}" --status "merged" --pr "$pr_num"
                 fi
                 if [[ "$react_mode" == true && -x "$REACTIONS" ]]; then
-                    "$REACTIONS" react "$id" "merged" 2>/dev/null || true
+                    "$REACTIONS" react "$id" "merged" "$attempt_id" 2>/dev/null || true
                 fi
                 continue
             fi
@@ -325,7 +385,7 @@ cmd_health() {
             echo ""
 
             if [[ "$auto_update" == true ]]; then
-                cmd_update "$id" --pr "$pr_num" --ci "$ci_status"
+                cmd_update "$id" "${update_guard[@]}" --pr "$pr_num" --ci "$ci_status"
 
                 # v8.45.0: Set granular status based on PR lifecycle
                 local new_status="$current_status"
@@ -346,19 +406,16 @@ cmd_health() {
                 fi
 
                 if [[ "$new_status" != "$current_status" ]]; then
-                    cmd_update "$id" --status "$new_status"
+                    cmd_update "$id" "${update_guard[@]}" --status "$new_status"
                 fi
             fi
 
             # v8.45.0: Fire reactions
             if [[ "$react_mode" == true && -x "$REACTIONS" ]]; then
-                "$REACTIONS" check "$id" 2>/dev/null || true
+                "$REACTIONS" check "$id" "$attempt_id" 2>/dev/null || true
             fi
         else
             # No PR yet — check if worktree process is alive
-            local worktree
-            worktree=$(jq -r --arg id "$id" '.agents[] | select(.id == $id) | .worktree // ""' "$REGISTRY_FILE")
-
             if [[ -n "$worktree" && -d "$worktree" ]]; then
                 # Check if any claude process is running in the worktree
                 if pgrep -f "claude.*$worktree" >/dev/null 2>&1; then
@@ -366,13 +423,13 @@ cmd_health() {
                 else
                     echo -e "${YELLOW}process not found${NC} (may have completed or crashed)"
                     if [[ "$auto_update" == true ]]; then
-                        cmd_update "$id" --status "failed" --error "Process not found"
+                        cmd_update "$id" "${update_guard[@]}" --status "failed" --error "Process not found"
                     fi
                 fi
             else
                 # Check for stuck agent
                 if [[ "$react_mode" == true && -x "$REACTIONS" ]]; then
-                    "$REACTIONS" check "$id" 2>/dev/null || true
+                    "$REACTIONS" check "$id" "$attempt_id" 2>/dev/null || true
                 fi
                 echo "no PR, no worktree — status unknown"
             fi
@@ -381,8 +438,8 @@ cmd_health() {
 }
 
 # Cleanup completed/failed agents older than N days
-cmd_cleanup() {
-    _init
+cmd_cleanup() (
+    _lock_registry && _init || return 1
 
     local max_age_days=7
     [[ "${1:-}" == "--max-age" ]] && max_age_days="${2:-7}"
@@ -444,7 +501,7 @@ cmd_cleanup() {
             echo "WARNING: Worktree $wt no longer exists"
         fi
     done
-}
+)
 
 # Main dispatcher
 case "${1:-}" in
@@ -461,6 +518,9 @@ Usage: agent-registry.sh COMMAND [ARGS]
 Commands:
   register <id> <branch> [worktree]  Register a new coding agent
   update   <id> --status <s> ...     Update agent status, PR, CI
+           [--if-status <s>]         Only update an agent in the given status
+           [--if-active]             Only update an existing nonterminal agent
+           [--if-attempt <id>]       Only update this attempt (empty for legacy rows)
   get      <id>                      Get agent details (JSON)
   list     [--status <s>] [--json]   List agents
   health   [--auto-update] [--react] Check health + fire reactions
@@ -470,6 +530,7 @@ Statuses: running, retrying, pr_open, ci_pending, ci_failed,
           review_pending, changes_requested, approved, mergeable,
           merged, done, failed, stuck
 CI values: pass, fail, pending
+Registry writes require Python 3. Read commands require jq.
 EOF
         exit 1
         ;;

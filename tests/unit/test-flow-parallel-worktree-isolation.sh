@@ -27,13 +27,15 @@ SKILL_FILES=(
     "$PROJECT_ROOT/codex-skills/flow-parallel/SKILL.md"
 )
 
+FIXTURE_RUN_ID=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+
 # Run the shipped validation block in a fresh shell for each artifact.
 for skill in "${SKILL_FILES[@]}"; do
     gate="$TEST_TMP_DIR/wbs-gate.sh"
-    awk '/^# Validate WBS was created$/{grab=1} grab && /^```$/{exit} grab' "$skill" > "$gate"
+    awk '/^# Validate WBS was created$/{grab=1} grab && /^```$/{exit} grab' "$skill" | sed "s/<run-id>/$FIXTURE_RUN_ID/g" > "$gate"
     fixture="$TEST_TMP_DIR/wbs"
-    mkdir -p "$fixture/.octo/parallel"
-    wbs="$fixture/.octo/parallel/wbs.json"
+    mkdir -p "$fixture/.octo/parallel/$FIXTURE_RUN_ID"
+    wbs="$fixture/.octo/parallel/$FIXTURE_RUN_ID/wbs.json"
     rm -f "$wbs"
 
     for state in missing malformed invalid-utf8 NaN Infinity -Infinity null missing-packages object-packages \
@@ -128,11 +130,11 @@ done
 # Step 5 must fail in a plain shell before the workflow launches workers.
 for skill in "${SKILL_FILES[@]}"; do
     gate="$TEST_TMP_DIR/instructions-gate.sh"
-    awk '/^# Read the declared IDs so gaps in numbering do not change which workers are checked\.$/{grab=1} grab && /^```$/{exit} grab' "$skill" > "$gate"
+    awk '/^# Read the declared IDs so gaps in numbering do not change which workers are checked\.$/{grab=1} grab && /^```$/{exit} grab' "$skill" | sed "s/<run-id>/$FIXTURE_RUN_ID/g" > "$gate"
     for state in missing-wbs malformed-wbs empty-packages missing-instructions missing-launch complete sparse-complete sparse-missing-launch; do
         test_case "${skill#"$PROJECT_ROOT"/} instruction validation with $state"
         fixture="$TEST_TMP_DIR/instructions-$state"
-        parallel="$fixture/.octo/parallel"
+        parallel="$fixture/.octo/parallel/$FIXTURE_RUN_ID"
         mkdir -p "$parallel/WP-1" "$parallel/WP-2"
         printf '%s\n' '{"work_packages":[{"id":"WP-1"},{"id":"WP-2"}]}' > "$parallel/wbs.json"
         touch "$parallel/WP-1/instructions.md" "$parallel/WP-1/launch.sh"
@@ -168,12 +170,46 @@ for skill in "${SKILL_FILES[@]}"; do
     done
 done
 
+# Run the complete launcher-writing block, including its outer-shell setup.
+for index in "${!SKILL_FILES[@]}"; do
+    skill="${SKILL_FILES[$index]}"
+    writer="$TEST_TMP_DIR/launch-writer.sh"
+    fixture="$TEST_TMP_DIR/launch-writer-$index"
+    package="$fixture/.octo/parallel/$FIXTURE_RUN_ID/WP-1"
+    mkdir -p "$package"
+    awk '/^#### `launch[.]sh`$/{section=1}
+         code && /^```$/{exit}
+         code {print}
+         section && /^```bash$/{code=1}' "$skill" > "$writer"
+
+    test_case "${skill#"$PROJECT_ROOT"/} writes the launcher from a fresh shell"
+    sed -e "s/<run-id>/$FIXTURE_RUN_ID/g" -e 's/WP-N/WP-1/g' "$writer" > "$fixture/render.sh"
+    if (cd "$fixture" && unset RUN_ID PARALLEL_DIR && bash "$fixture/render.sh") &&
+       [[ -x "$package/launch.sh" ]] && bash -n "$package/launch.sh"; then
+        test_pass
+    else
+        test_fail "expected an executable launcher inside the selected run"
+    fi
+
+    test_case "${skill#"$PROJECT_ROOT"/} rejects an invalid launcher run ID"
+    rm -f "$package/launch.sh"
+    sed -e 's/<run-id>/invalid/g' -e 's/WP-N/WP-1/g' "$writer" > "$fixture/render.sh"
+    rc=0
+    output="$(cd "$fixture" && PARALLEL_DIR="${package%/*}" bash "$fixture/render.sh" 2>&1)" || rc=$?
+    if [[ "$rc" == 1 && "$output" == 'ERROR: select the saved Parallel run ID' &&
+          ! -e "$package/launch.sh" ]]; then
+        test_pass
+    else
+        test_fail "expected invalid run ID to stop before writing a launcher"
+    fi
+done
+
 # The launch template lives in a fenced heredoc inside the skill. Render it the
 # way the orchestrator does rather than re-stating it here, so the test tracks
 # the shipped text.
 extract_launch_template() {
     # Read the authored heredoc so the test exercises the shipped launcher.
-    awk '/^cat > "\.octo\/parallel\/WP-N\/launch\.sh" << .LAUNCHEOF.$/ {grab=1; next}
+    awk '/^cat > "[^"]+\/WP-N\/launch\.sh" << .LAUNCHEOF.$/ {grab=1; next}
          grab && /^LAUNCHEOF$/ {exit}
          grab {print}' "$1"
 }
@@ -181,11 +217,13 @@ extract_launch_template() {
 render_launch() {
     # Substitute the package's explicit project, branch, and base ref.
     local skill="$1" root="$2" wp_id="$3" branch="$4" base="$5" out="$6"
+    local run_id="${7:-$FIXTURE_RUN_ID}"
     base="$(git -C "$root" rev-parse --verify "$base^{commit}")" || return 1
     extract_launch_template "$skill" \
         | sed -e "s|<absolute-project-root-path>|$root|g" \
               -e "s|WP_ID=\"WP-N\"|WP_ID=\"$wp_id\"|" \
               -e "s|<wp-branch-name>|$branch|g" \
+              -e "s|<run-id>|$run_id|g" \
               -e "s|<base-ref>|$base|g" > "$out"
     chmod +x "$out"
 }
@@ -254,7 +292,8 @@ run_package() {
     mkdir -p "$dir"
     printf 'do the thing\n' > "$dir/instructions.md"
     render_launch "$skill" "$root" "$wp_id" "$branch" "$base" "$dir/launch.sh"
-    ( PATH="$STUB_BIN:$PATH" HOME="$TEST_TMP_DIR/home" bash "$dir/launch.sh" ) >/dev/null 2>&1 || true
+    PACKAGE_LAUNCH_STATUS=0
+    ( PATH="$STUB_BIN:$PATH" HOME="$TEST_TMP_DIR/home" bash "$dir/launch.sh" ) >/dev/null 2>&1 || PACKAGE_LAUNCH_STATUS=$?
 }
 
 test_case "Claude and Codex launchers load the selected Octopus plugin explicitly"
@@ -339,7 +378,7 @@ for index in "${!SKILL_FILES[@]}"; do
 done
 
 test_case "a retry refuses a worktree that predates its frozen base"
-stale_dir="$TEST_TMP_DIR/.octo-worktree-repo-WP-STALEBASE"
+stale_dir="$TEST_TMP_DIR/.octo-worktree-repo-$FIXTURE_RUN_ID-WP-STALEBASE"
 git -C "$FIXTURE" worktree add --quiet -b octo/stale-base "$stale_dir" main
 make_stub 'echo AGENT_RAN'
 run_package WP-STALEBASE octo/stale-base "$FIXTURE" session/in-progress
@@ -367,15 +406,15 @@ else
     test_fail "done=$both_done branches='$branches' (second package used to fail on the shared branch)"
 fi
 
-test_case "a committed package lands its commit and its worktree is reclaimed"
+test_case "a committed package keeps its commit and checkout for review"
 run_package WP-CLEAN octo/wp-clean
 commits="$(git -C "$FIXTURE" rev-list --count main..octo/wp-clean 2>/dev/null || echo 0)"
 registered="$(git -C "$FIXTURE" worktree list --porcelain)"
-if [[ "$commits" == "1" && ! -d "$FIXTURE/../.octo-worktree-repo-WP-CLEAN" ]] &&
-    ! grep -q '^branch refs/heads/octo/wp-clean$' <<< "$registered"; then
+if [[ "$commits" == "1" && -f "$FIXTURE/../.octo-worktree-repo-$FIXTURE_RUN_ID-WP-CLEAN/wp.txt" ]] &&
+    grep -q '^branch refs/heads/octo/wp-clean$' <<< "$registered"; then
     test_pass
 else
-    test_fail "commits=$commits; committed package worktree or registration was not reclaimed"
+    test_fail "commits=$commits; committed package worktree or registration was lost"
 fi
 
 test_case "a retry retains an existing descendant branch instead of resetting it"
@@ -393,7 +432,7 @@ fi
 test_case "uncommitted work is kept, not force-removed"
 make_stub 'printf "unsaved\n" > stranded.txt; echo done'
 run_package WP-3 octo/wp-3
-kept_dir="$FIXTURE/../.octo-worktree-repo-WP-3"
+kept_dir="$FIXTURE/../.octo-worktree-repo-$FIXTURE_RUN_ID-WP-3"
 if [[ -f "$kept_dir/stranded.txt" ]]; then
     test_pass
 else
@@ -410,7 +449,7 @@ git add .gitignore && git commit --quiet -m "worker commit" || exit 1
 mkdir -p "worker output"
 printf "fixture bytes\n" > "'"$ignored_path"'"'
         run_package "$wp" "octo/$wp" "$FIXTURE" main "${SKILL_FILES[$index]}"
-        retained="$TEST_TMP_DIR/.octo-worktree-repo-$wp"
+        retained="$TEST_TMP_DIR/.octo-worktree-repo-$FIXTURE_RUN_ID-$wp"
         commits="$(git -C "$FIXTURE" rev-list --count "main..octo/$wp")"
         code="$(cat "$TEST_TMP_DIR/$wp/exit-code")"
         if [[ "$commits" == 1 && "$code" == 0 && -f "$TEST_TMP_DIR/$wp/.done" &&
@@ -434,7 +473,7 @@ if [[ -f "$TEST_TMP_DIR/WP-4/.done" && "$code" == "42" ]]; then
 else
     test_fail "exit-code=$code done=$([[ -f "$TEST_TMP_DIR/WP-4/.done" ]] && echo yes || echo no)"
 fi
-git -C "$FIXTURE" worktree remove "$FIXTURE/../.octo-worktree-repo-WP-4" --force 2>/dev/null || true
+git -C "$FIXTURE" worktree remove "$FIXTURE/../.octo-worktree-repo-$FIXTURE_RUN_ID-WP-4" --force 2>/dev/null || true
 
 test_case "sibling projects keep separate worktrees for the same package ID"
 OTHER_FIXTURE="$TEST_TMP_DIR/other-repo"
@@ -443,15 +482,15 @@ git -C "$OTHER_FIXTURE" checkout --quiet main
 make_stub 'printf "retained\n" > retained.txt; echo done'
 run_package WP-SIB octo/wp-sibling
 run_package WP-SIB octo/wp-sibling "$OTHER_FIXTURE"
-if [[ -f "$TEST_TMP_DIR/.octo-worktree-repo-WP-SIB/retained.txt" &&
-      -f "$TEST_TMP_DIR/.octo-worktree-other-repo-WP-SIB/retained.txt" ]]; then
+if [[ -f "$TEST_TMP_DIR/.octo-worktree-repo-$FIXTURE_RUN_ID-WP-SIB/retained.txt" &&
+      -f "$TEST_TMP_DIR/.octo-worktree-other-repo-$FIXTURE_RUN_ID-WP-SIB/retained.txt" ]]; then
     test_pass
 else
     test_fail "sibling projects shared or lost their worktree"
 fi
 
 test_case "an existing worktree from another repository is rejected"
-foreign_dir="$TEST_TMP_DIR/.octo-worktree-repo-WP-FOREIGN"
+foreign_dir="$TEST_TMP_DIR/.octo-worktree-repo-$FIXTURE_RUN_ID-WP-FOREIGN"
 git -C "$OTHER_FIXTURE" worktree add --quiet -b octo/wp-foreign "$foreign_dir" main
 run_package WP-FOREIGN octo/wp-foreign
 if [[ "$(cat "$TEST_TMP_DIR/WP-FOREIGN/exit-code")" == "1" &&
@@ -463,7 +502,7 @@ else
 fi
 
 test_case "an existing worktree on the wrong branch is rejected"
-wrong_dir="$TEST_TMP_DIR/.octo-worktree-repo-WP-WRONG"
+wrong_dir="$TEST_TMP_DIR/.octo-worktree-repo-$FIXTURE_RUN_ID-WP-WRONG"
 git -C "$FIXTURE" worktree add --quiet -b octo/wrong-branch "$wrong_dir" main
 run_package WP-WRONG octo/expected-branch
 if [[ "$(cat "$TEST_TMP_DIR/WP-WRONG/exit-code")" == "1" &&
@@ -498,7 +537,7 @@ else
     test_fail "the clean retry was described as containing uncommitted work"
 fi
 
-# Execute the actual cleanup after a worker commits, then hides a local change.
+# A worker can hide a local change after committing.
 for index in "${!SKILL_FILES[@]}"; do
     for flag in assume-unchanged skip-worktree; do
         for change in edit delete; do
@@ -508,7 +547,7 @@ for index in "${!SKILL_FILES[@]}"; do
             [[ "$change" != delete ]] || action='rm wp.txt'
             make_stub "printf 'committed\\n' > wp.txt; git add wp.txt; git commit --quiet -m 'worker commit'; git update-index --$flag wp.txt; $action"
             run_package "$wp" "octo/$wp" "$FIXTURE" main "${SKILL_FILES[$index]}"
-            retained="$TEST_TMP_DIR/.octo-worktree-repo-$wp"
+            retained="$TEST_TMP_DIR/.octo-worktree-repo-$FIXTURE_RUN_ID-$wp"
             if [[ -d "$retained" ]] &&
                [[ "$(git -C "$retained" rev-list --count main..HEAD)" == 1 ]] &&
                [[ "$(cat "$TEST_TMP_DIR/$wp/exit-code")" == 0 && -f "$TEST_TMP_DIR/$wp/.done" ]] &&
@@ -533,7 +572,7 @@ GITSTUB
 chmod +x "$STUB_BIN/git"
 make_stub 'printf "committed\n" > wp.txt; git add wp.txt; git commit --quiet -m "worker commit"'
 run_package WP-INDEXFAIL octo/wp-indexfail
-if [[ -f "$TEST_TMP_DIR/.octo-worktree-repo-WP-INDEXFAIL/wp.txt" &&
+if [[ -f "$TEST_TMP_DIR/.octo-worktree-repo-$FIXTURE_RUN_ID-WP-INDEXFAIL/wp.txt" &&
       "$(cat "$TEST_TMP_DIR/WP-INDEXFAIL/exit-code")" == 1 &&
       -f "$TEST_TMP_DIR/WP-INDEXFAIL/.done" ]]; then
     test_pass
@@ -553,7 +592,7 @@ GITSTUB
 chmod +x "$STUB_BIN/git"
 make_stub 'printf "committed\n" > wp.txt; git add wp.txt; git commit --quiet -m "committed work"; printf "retained\n" >> wp.txt; echo done'
 run_package WP-STATUSFAIL octo/wp-statusfail
-failed_dir="$TEST_TMP_DIR/.octo-worktree-repo-WP-STATUSFAIL"
+failed_dir="$TEST_TMP_DIR/.octo-worktree-repo-$FIXTURE_RUN_ID-WP-STATUSFAIL"
 if [[ "$(cat "$TEST_TMP_DIR/WP-STATUSFAIL/exit-code")" == "1" &&
       -f "$TEST_TMP_DIR/WP-STATUSFAIL/.done" && -f "$failed_dir/wp.txt" ]] &&
     grep -q 'retained' "$failed_dir/wp.txt"; then
@@ -576,7 +615,7 @@ for index in "${!SKILL_FILES[@]}"; do
         esac
         make_stub "printf 'package work\\n' > wp.txt; git add wp.txt; git commit --quiet -m 'worker commit'; $action"
         run_package "$wp" "$branch" "$FIXTURE" main "${SKILL_FILES[$index]}"
-        retained="$TEST_TMP_DIR/.octo-worktree-repo-$wp"
+        retained="$TEST_TMP_DIR/.octo-worktree-repo-$FIXTURE_RUN_ID-$wp"
         if [[ -f "$retained/wp.txt" || "$change" == ancestry && -d "$retained" ]] &&
            [[ "$(cat "$TEST_TMP_DIR/$wp/exit-code")" == 1 && -f "$TEST_TMP_DIR/$wp/.done" ]] &&
            [[ ! -e "$TEST_TMP_DIR/$wp/commit-count" ]] &&
@@ -586,6 +625,802 @@ for index in "${!SKILL_FILES[@]}"; do
             test_fail "changed $change was accepted or discarded: host $index"
         fi
     done
+done
+
+# An otherwise successful worker must not report success when final evidence
+# cannot be written. The fixture obstructs each path only after launch.
+mkdir -p "$PLUGIN_DIR/scripts"
+cat > "$PLUGIN_DIR/scripts/agent-registry.sh" <<'REGISTRYSTUB'
+#!/usr/bin/env bash
+if [[ "$1" == update ]]; then
+    printf '%s\n' "$4" >> "$MARKER_DIR/registry-status"
+    if [[ "$4" == done ]]; then
+        if [[ ! -f "$MARKER_DIR/.done" || "$(cat "$MARKER_DIR/exit-code")" != 0 ]]; then
+            : > "$MARKER_DIR/premature-completion"
+        fi
+        if [[ -n "${LATE_WORKTREE_WRITE:-}" ]]; then
+            printf 'late worker output\n' > "$LATE_WORKTREE_WRITE"
+        fi
+    fi
+fi
+REGISTRYSTUB
+chmod +x "$PLUGIN_DIR/scripts/agent-registry.sh"
+
+make_stub 'printf "late.txt\n" > .gitignore; git add .gitignore; git commit --quiet -m "ignore worker output"'
+for index in "${!SKILL_FILES[@]}"; do
+    wp="WP-LATE-WRITE-$index"
+    marker_dir="$TEST_TMP_DIR/$wp"
+    retained="$TEST_TMP_DIR/.octo-worktree-repo-$FIXTURE_RUN_ID-$wp"
+    test_case "${SKILL_FILES[$index]#"$PROJECT_ROOT"/} retains ignored output written during finalization"
+    MARKER_DIR="$marker_dir" LATE_WORKTREE_WRITE="$retained/late.txt" \
+        run_package "$wp" "octo/$wp" "$FIXTURE" main "${SKILL_FILES[$index]}"
+    if [[ "$PACKAGE_LAUNCH_STATUS" == 0 && -f "$marker_dir/.done" && -f "$retained/late.txt" ]] &&
+       [[ "$(cat "$retained/late.txt")" == 'late worker output' ]] &&
+       git -C "$retained" check-ignore -q -- late.txt; then
+        test_pass
+    else
+        test_fail "successful finalization lost ignored worker output"
+    fi
+done
+
+make_stub 'printf "committed\n" > wp.txt; git add wp.txt; git commit --quiet -m "worker commit"; mkdir "$MARKER_DIR/$OBSTRUCTED_EVIDENCE"'
+for index in "${!SKILL_FILES[@]}"; do
+    for evidence in commit-count exit-code .done; do
+        wp="WP-EVIDENCE-$index-${evidence#.}"
+        test_case "${SKILL_FILES[$index]#"$PROJECT_ROOT"/} fails safely when $evidence cannot be written"
+        marker_dir="$TEST_TMP_DIR/$wp"
+        MARKER_DIR="$marker_dir" OBSTRUCTED_EVIDENCE="$evidence" \
+            run_package "$wp" "octo/$wp" "$FIXTURE" main "${SKILL_FILES[$index]}"
+        retained="$TEST_TMP_DIR/.octo-worktree-repo-$FIXTURE_RUN_ID-$wp"
+        evidence_ok=false
+        case "$evidence" in
+            commit-count)
+                [[ -f "$marker_dir/.done" && "$(cat "$marker_dir/exit-code")" == 1 ]] && evidence_ok=true
+                ;;
+            exit-code)
+                [[ ! -e "$marker_dir/.done" ]] && evidence_ok=true
+                ;;
+            .done)
+                [[ ! -f "$marker_dir/.done" && "$(cat "$marker_dir/exit-code")" == 1 ]] && evidence_ok=true
+                ;;
+        esac
+        if [[ "$PACKAGE_LAUNCH_STATUS" == 1 && "$evidence_ok" == true &&
+              -d "$marker_dir/$evidence" && -f "$retained/wp.txt" &&
+              "$(cat "$marker_dir/registry-status")" == failed ]] &&
+           grep -Fq 'retained ' "$marker_dir/agent.log"; then
+            test_pass
+        else
+            test_fail "worker reported success or discarded its worktree after a failed $evidence write"
+        fi
+    done
+done
+
+# Bound the real launcher and its children so an evidence FIFO fails the test
+# promptly even when the broken launcher waits indefinitely for a reader.
+run_bounded_launcher() (
+    local launch="$1"
+    PATH="$STUB_BIN:$PATH" HOME="$TEST_TMP_DIR/home" exec python3 - "$launch" <<'PYTHON'
+import os
+import signal
+import subprocess
+import sys
+
+launcher = None
+cancelled = None
+timed_out = False
+
+
+def cancel(signum, _frame):
+    global cancelled
+    cancelled = signum
+    if launcher is not None:
+        raise SystemExit(128 + signum)
+
+
+signals = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+for signum in signals:
+    signal.signal(signum, cancel)
+try:
+    launcher = subprocess.Popen(
+        ["bash", sys.argv[1]], start_new_session=True,
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+    if cancelled is not None:
+        sys.exit(128 + cancelled)
+    sys.exit(launcher.wait(timeout=5))
+except subprocess.TimeoutExpired:
+    timed_out = True
+    sys.exit(124)
+finally:
+    for signum in signals:
+        signal.signal(signum, signal.SIG_IGN)
+    if launcher is not None and (timed_out or cancelled is not None or launcher.poll() is None):
+        try:
+            os.killpg(launcher.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        launcher.wait()
+PYTHON
+)
+
+test_case "cancelling the bounded fixture reaps its detached launcher"
+if (
+    cancel_dir="$TEST_TMP_DIR/cancel-launcher"
+    mkdir -p "$cancel_dir"
+    cat > "$cancel_dir/blocked.sh" <<'CANCELSTUB'
+printf '%s %s\n' "$PPID" "$$" > "$0.tmp"
+mv "$0.tmp" "$0.pids"
+exec sleep 30
+CANCELSTUB
+    STUB_BIN="$STUB_BIN" TEST_TMP_DIR="$TEST_TMP_DIR" python3 - \
+        "$(declare -f run_bounded_launcher)" "$cancel_dir/blocked.sh" <<'PYTHON'
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+import time
+
+definition, script = sys.argv[1:]
+pid_file = Path(script + '.pids')
+launcher_pid = None
+with subprocess.Popen(['bash', '-c', definition + '\nrun_bounded_launcher "$1"', 'test', script]) as driver:
+    try:
+        deadline = time.monotonic() + 3
+        while not pid_file.is_file() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        supervisor_pid, launcher_pid = map(int, pid_file.read_text().split())
+        os.kill(supervisor_pid, signal.SIGTERM)
+        assert driver.wait(timeout=3) == 143
+        try:
+            os.kill(launcher_pid, 0)
+        except ProcessLookupError:
+            launcher_pid = None
+        else:
+            raise AssertionError('detached launcher survived cancellation')
+    finally:
+        if launcher_pid is not None:
+            try:
+                os.killpg(launcher_pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        if driver.poll() is None:
+            driver.kill()
+PYTHON
+); then
+    test_pass
+else
+    test_fail "bounded fixture left its detached child running"
+fi
+
+make_stub 'printf "committed\n" > wp.txt; git add wp.txt; git commit --quiet -m "worker commit"; mkfifo "$MARKER_DIR/$OBSTRUCTED_EVIDENCE"'
+for index in "${!SKILL_FILES[@]}"; do
+    for evidence in .done exit-code commit-count; do
+        wp="WP-FIFO-$index-${evidence#.}"
+        marker_dir="$TEST_TMP_DIR/$wp"
+        mkdir -p "$marker_dir"
+        printf 'do the thing\n' > "$marker_dir/instructions.md"
+        render_launch "${SKILL_FILES[$index]}" "$FIXTURE" "$wp" "octo/$wp" main "$marker_dir/launch.sh"
+        test_case "${SKILL_FILES[$index]#"$PROJECT_ROOT"/} does not block on a FIFO at $evidence"
+        rc=0
+        MARKER_DIR="$marker_dir" OBSTRUCTED_EVIDENCE="$evidence" \
+            run_bounded_launcher "$marker_dir/launch.sh" || rc=$?
+        if [[ "$rc" == 1 && -p "$marker_dir/$evidence" &&
+              -f "$TEST_TMP_DIR/.octo-worktree-repo-$FIXTURE_RUN_ID-$wp/wp.txt" &&
+              -f "$marker_dir/registry-status" && "$(cat "$marker_dir/registry-status")" == failed ]]; then
+            test_pass
+        else
+            test_fail "expected a recorded failure and retained worktree, got launcher status $rc"
+        fi
+    done
+done
+
+test_case "interrupted marker writes cannot publish completion evidence"
+if python3 -I - "$TEST_TMP_DIR" "${SKILL_FILES[@]}" <<'PYTHON'
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+interrupt = """
+import os
+from pathlib import Path
+
+original_open = Path.open
+
+def interrupt_write(path, mode="r", *args, **kwargs):
+    handle = original_open(path, mode, *args, **kwargs)
+    if path.name == ".done" and mode in ("w", "x"):
+        os._exit(79)
+    return handle
+
+Path.open = interrupt_write
+"""
+for skill in sys.argv[2:]:
+    recipe = Path(skill).read_text().split("write_evidence() {", 1)[1]
+    code = recipe.split("<<'PYTHON'\n", 1)[1].split("\nPYTHON", 1)[0]
+    with tempfile.TemporaryDirectory(dir=sys.argv[1]) as directory:
+        marker = Path(directory) / ".done"
+        attempt = "a" * 32
+        result = subprocess.run([sys.executable, "-I", "-c", interrupt + code, str(marker), attempt],
+                                timeout=2, check=False)
+        assert result.returncode == 79, (skill, result.returncode)
+        assert not marker.exists(), f"{skill}: interrupted write published the completion marker"
+        subprocess.run([sys.executable, "-I", "-c", code, str(marker), attempt], timeout=2, check=True)
+        assert marker.read_text() == attempt + "\n", skill
+PYTHON
+then test_pass; else test_fail "marker was published before the full attempt ID was written"; fi
+
+make_stub 'printf "committed\n" > wp.txt; git add wp.txt; git commit --quiet -m "worker commit"'
+real_python="$(command -v python3)"
+mkdir -p "$TEST_TMP_DIR/marker-bin"
+cat > "$TEST_TMP_DIR/marker-bin/python3" <<'PYTHONSTUB'
+#!/bin/bash
+if [[ "$#" == 4 && "$3" == "$MARKER_DIR/.done" && ! -e "$3" ]]; then
+    mkdir "$3" || exit 1
+fi
+exec "$PARALLEL_TEST_PYTHON" "$@"
+PYTHONSTUB
+chmod +x "$TEST_TMP_DIR/marker-bin/python3"
+for index in "${!SKILL_FILES[@]}"; do
+    wp="WP-LATE-MARKER-$index"
+    marker_dir="$TEST_TMP_DIR/$wp"
+    test_case "${SKILL_FILES[$index]#"$PROJECT_ROOT"/} retains the worktree if the final marker cannot publish"
+    MARKER_DIR="$marker_dir" PARALLEL_TEST_PYTHON="$real_python" PATH="$TEST_TMP_DIR/marker-bin:$PATH" \
+        run_package "$wp" "octo/$wp" "$FIXTURE" main "${SKILL_FILES[$index]}"
+    if [[ "$PACKAGE_LAUNCH_STATUS" == 1 && -d "$marker_dir/.done" &&
+          "$(cat "$marker_dir/exit-code")" == 1 &&
+          "$(cat "$marker_dir/registry-status")" == failed &&
+          -f "$TEST_TMP_DIR/.octo-worktree-repo-$FIXTURE_RUN_ID-$wp/wp.txt" ]]; then
+        test_pass
+    else
+        test_fail "late marker failure lost its checkout or failed to record failure"
+    fi
+done
+
+make_stub 'printf "committed\n" > wp.txt; git add wp.txt; git commit --quiet -m "worker commit"'
+for index in "${!SKILL_FILES[@]}"; do
+    wp="WP-FINALIZE-$index"
+    marker_dir="$TEST_TMP_DIR/$wp"
+    test_case "${SKILL_FILES[$index]#"$PROJECT_ROOT"/} publishes completion evidence before recording registry success"
+    MARKER_DIR="$marker_dir" run_package "$wp" "octo/$wp" "$FIXTURE" main "${SKILL_FILES[$index]}"
+    if [[ "$PACKAGE_LAUNCH_STATUS" == 0 && -f "$marker_dir/.done" &&
+          "$(cat "$marker_dir/exit-code")" == 0 && "$(cat "$marker_dir/registry-status")" == done &&
+          ! -e "$marker_dir/premature-completion" ]]; then
+        test_pass
+    else
+        test_fail "worker recorded registry success before publishing its success marker"
+    fi
+done
+
+make_stub 'printf "committed\n" > wp.txt; git add wp.txt; git commit --quiet -m "worker commit"; git worktree lock "$PWD"'
+for index in "${!SKILL_FILES[@]}"; do
+    wp="WP-CLEANUP-$index"
+    marker_dir="$TEST_TMP_DIR/$wp"
+    test_case "${SKILL_FILES[$index]#"$PROJECT_ROOT"/} publishes success and retains a locked worktree"
+    MARKER_DIR="$marker_dir" run_package "$wp" "octo/$wp" "$FIXTURE" main "${SKILL_FILES[$index]}"
+    if [[ "$PACKAGE_LAUNCH_STATUS" == 0 && -f "$marker_dir/.done" &&
+          "$(cat "$marker_dir/exit-code")" == 0 && "$(cat "$marker_dir/registry-status")" == done &&
+          -f "$TEST_TMP_DIR/.octo-worktree-repo-$FIXTURE_RUN_ID-$wp/wp.txt" ]] &&
+       grep -q 'review the checkout before removing it' "$marker_dir/agent.log"; then
+        test_pass
+    else
+        test_fail "cleanup failure changed the worker result or lost the checkout"
+    fi
+done
+
+make_stub '[[ -f "$MARKER_DIR/agent.log" ]] || exit 81; printf "uncommitted\n" > wp.txt; rm "$MARKER_DIR/agent.log"; mkfifo "$MARKER_DIR/agent.log"; printf "worker stderr\n" >&2'
+for index in "${!SKILL_FILES[@]}"; do
+    wp="WP-LOG-FIFO-$index"
+    marker_dir="$TEST_TMP_DIR/$wp"
+    mkdir -p "$marker_dir"
+    printf 'do the thing\n' > "$marker_dir/instructions.md"
+    render_launch "${SKILL_FILES[$index]}" "$FIXTURE" "$wp" "octo/$wp" main "$marker_dir/launch.sh"
+    test_case "${SKILL_FILES[$index]#"$PROJECT_ROOT"/} preserves diagnostics when the agent log path is replaced"
+    rc=0
+    MARKER_DIR="$marker_dir" run_bounded_launcher "$marker_dir/launch.sh" || rc=$?
+    if [[ "$rc" == 0 && -f "$marker_dir/agent.log" && -f "$marker_dir/.done" &&
+          "$(cat "$marker_dir/exit-code")" == 0 &&
+          -f "$TEST_TMP_DIR/.octo-worktree-repo-$FIXTURE_RUN_ID-$wp/wp.txt" ]] &&
+       grep -Fxq 'worker stderr' "$marker_dir/agent.log" &&
+       grep -Fq 'uncommitted changes or ignored files present' "$marker_dir/agent.log"; then
+        test_pass
+    else
+        test_fail "expected a completed launcher with a retained checkout, got status $rc"
+    fi
+done
+
+make_stub 'rm "$MARKER_DIR/agent.log" && mkdir "$MARKER_DIR/agent.log" || exit 82; printf "worker stderr\n" >&2'
+for index in "${!SKILL_FILES[@]}"; do
+    wp="WP-LOG-DIR-$index"
+    marker_dir="$TEST_TMP_DIR/$wp"
+    test_case "${SKILL_FILES[$index]#"$PROJECT_ROOT"/} retains the private log if agent.log is a directory"
+    MARKER_DIR="$marker_dir" run_package "$wp" "octo/$wp" "$FIXTURE" main "${SKILL_FILES[$index]}"
+    retained_logs=("$marker_dir"/.worker-log.*/agent.log)
+    if [[ "$PACKAGE_LAUNCH_STATUS" == 0 && -d "$marker_dir/agent.log" &&
+          -f "$marker_dir/.done" && -f "${retained_logs[0]}" ]] &&
+       grep -Fxq 'worker stderr' "${retained_logs[0]}" &&
+       grep -Fq 'no commits beyond' "${retained_logs[0]}"; then
+        test_pass
+    else
+        test_fail "could not find preserved worker and launcher diagnostics"
+    fi
+done
+
+make_stub 'printf "started\n" >> visits.txt; printf "attempt %s\n" "$(wc -l < visits.txt | tr -d " ")" >&2'
+for index in "${!SKILL_FILES[@]}"; do
+    wp="WP-RUN-$index"
+    first_run=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+    second_run=cccccccccccccccccccccccccccccccc
+    first_branch="octo/parallel/$first_run/$wp"
+    second_branch="octo/parallel/$second_run/$wp"
+    marker_dir="$TEST_TMP_DIR/$wp"
+    mkdir -p "$marker_dir"
+    printf 'do the thing\n' > "$marker_dir/instructions.md"
+    render_launch "${SKILL_FILES[$index]}" "$FIXTURE" "$wp" "$first_branch" main "$marker_dir/launch.sh" "$first_run"
+    first_rc=0
+    run_bounded_launcher "$marker_dir/launch.sh" &&
+        chmod 600 "$marker_dir/agent.log" &&
+        run_bounded_launcher "$marker_dir/launch.sh" || first_rc=$?
+    test_case "${SKILL_FILES[$index]#"$PROJECT_ROOT"/} preserves earlier retry diagnostics"
+    previous_logs=("$marker_dir"/.previous-worker-log.*/agent.log)
+    if [[ -f "${previous_logs[0]}" ]] &&
+       grep -Fxq 'attempt 1' "${previous_logs[0]}" &&
+       grep -Fxq 'attempt 2' "$marker_dir/agent.log"; then
+        test_pass
+    else
+        test_fail "the second attempt replaced the first attempt's diagnostics"
+    fi
+    test_case "${SKILL_FILES[$index]#"$PROJECT_ROOT"/} preserves same-run retries and isolates a new run with the same package ID"
+    render_launch "${SKILL_FILES[$index]}" "$FIXTURE" "$wp" "$second_branch" main "$marker_dir/launch.sh" "$second_run"
+    second_rc=0
+    run_bounded_launcher "$marker_dir/launch.sh" || second_rc=$?
+    first_tree="$(git -C "$FIXTURE" worktree list --porcelain | awk -v branch="refs/heads/$first_branch" '$1 == "worktree" {path = substr($0, 10)} $1 == "branch" && $2 == branch {print path}')"
+    second_tree="$(git -C "$FIXTURE" worktree list --porcelain | awk -v branch="refs/heads/$second_branch" '$1 == "worktree" {path = substr($0, 10)} $1 == "branch" && $2 == branch {print path}')"
+    if [[ "$first_rc" == 0 && "$second_rc" == 0 && -n "$first_tree" && -n "$second_tree" &&
+          "$first_tree" != "$second_tree" && "$(cat "$first_tree/visits.txt")" == $'started\nstarted' &&
+          "$(cat "$second_tree/visits.txt")" == started ]]; then
+        test_pass
+    else
+        test_fail "first run/retry status $first_rc, new run status $second_rc or checkout reused"
+    fi
+done
+
+
+test_case "overlapping Parallel runs preserve separate WBS, worker evidence, and registry entries"
+cp "$PROJECT_ROOT/scripts/agent-registry.sh" "$PLUGIN_DIR/scripts/agent-registry.sh"
+if python3 -I - "$PROJECT_ROOT" "$TEST_TMP_DIR" "$PLUGIN_FIXTURE" <<'PYTHON'
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+
+root, fixture, plugin = map(Path, sys.argv[1:])
+first = None
+cancelled = None
+
+
+def cancel(signum, _frame):
+    global cancelled
+    cancelled = signum
+    if first is not None:
+        raise SystemExit(128 + signum)
+
+
+signals = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+for signum in signals:
+    signal.signal(signum, cancel)
+
+for host in ('.claude/skills', 'skills', 'codex-skills'):
+    skill = (root / host / 'flow-parallel/SKILL.md').read_text()
+    setup = re.search(r'^# Create parallel coordination directory\n.*?^WBSEOF$', skill, re.M | re.S)[0]
+    template = re.search(r'^cat > "[^"\n]+/WP-N/launch.sh" << \'LAUNCHEOF\'\n(.*?)^LAUNCHEOF$',
+                         skill, re.M | re.S)[1]
+    with tempfile.TemporaryDirectory(dir=fixture) as scratch:
+        top = Path(scratch)
+        project = top / 'project'
+        project.mkdir()
+        env = dict(os.environ, CLAUDE_PLUGIN_ROOT=str(plugin), CODEX_PLUGIN_ROOT=str(plugin),
+                   PATH=f"{top}:{os.environ['PATH']}", HOME=str(top / 'operator'))
+        subprocess.run(['git', 'init', '-qb', 'main', str(project)], check=True)
+        subprocess.run(['git', '-C', str(project), '-c', 'user.name=test', '-c', 'user.email=test@example.com',
+                        'commit', '--allow-empty', '-qm', 'seed'], check=True)
+        base = subprocess.check_output(['git', '-C', str(project), 'rev-parse', 'HEAD'], text=True).strip()
+        stub = top / 'claude'
+        stub.write_text("""#!/bin/bash
+read -r label
+printf '%s\n' "$label"
+if [[ "$label" == first ]]; then
+  touch "$FIXTURE_GATE"
+  while [[ ! -e "$FIXTURE_GATE.release" ]]; do sleep .03; done
+fi
+""")
+        stub.chmod(0o755)
+        gate = top / 'ready'
+        env['FIXTURE_GATE'] = str(gate)
+
+        runs = []
+        for label in ('first', 'second'):
+            output = subprocess.check_output(['bash', '-c', setup], env=env, cwd=project, text=True)
+            run_id = re.search(r'^RUN_ID=([0-9a-f]{32})$', output, re.M)[1]
+            directory = project / '.octo/parallel' / run_id
+            wbs = directory / 'wbs.json'
+            plan = json.loads(wbs.read_text().replace('<run-id>', run_id))
+            plan['task'] = label
+            wbs.write_text(json.dumps(plan))
+            package = directory / 'WP-1'
+            package.mkdir()
+            (package / 'instructions.md').write_text(label + '\n')
+            launch = template.replace('<absolute-project-root-path>', str(project))
+            launch = launch.replace('<wp-branch-name>', f'octo/parallel/{run_id}/WP-1')
+            launch = launch.replace('<run-id>', run_id).replace('<base-ref>', base)
+            launch = launch.replace('WP_ID="WP-N"', 'WP_ID="WP-1"')
+            (package / 'launch.sh').write_text(launch)
+            runs.append((run_id, wbs, package))
+
+        first_id, first_plan, first_package = runs[0]
+        second_id, second_plan, second_package = runs[1]
+        first_launch = ['bash', str(first_package / 'launch.sh')]
+        try:
+            first = subprocess.Popen(first_launch, env=env, start_new_session=True,
+                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            if cancelled is not None:
+                sys.exit(128 + cancelled)
+            deadline = time.monotonic() + 5
+            while not gate.exists() and first.poll() is None and time.monotonic() < deadline:
+                time.sleep(.03)
+            assert gate.exists(), (host, first.poll())
+            duplicate = subprocess.run(first_launch, env=env, capture_output=True, text=True, timeout=5)
+            assert duplicate.returncode and 'already has an active launcher' in duplicate.stderr, duplicate
+            second = subprocess.run(['bash', str(second_package / 'launch.sh')], env=env,
+                                    capture_output=True, text=True, timeout=5)
+            assert second.returncode == 0, second.stderr
+            assert not (first_package / '.done').exists()
+            assert (first_package / 'output.md').read_text() == 'first\n'
+            assert (second_package / 'output.md').read_text() == 'second\n'
+            Path(str(gate) + '.release').touch()
+            assert first.wait(timeout=5) == 0
+        finally:
+            for signum in signals:
+                signal.signal(signum, signal.SIG_IGN)
+            if first is not None and first.poll() is None:
+                try:
+                    os.killpg(first.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                first.wait()
+            first = None
+            for signum in signals:
+                signal.signal(signum, cancel)
+
+        assert json.loads(first_plan.read_text())['task'] == 'first'
+        assert json.loads(second_plan.read_text())['task'] == 'second'
+        for _, _, package in runs:
+            assert (package / '.done').is_file() and (package / 'exit-code').read_text() == '0\n'
+        registry = subprocess.check_output(['bash', str(plugin / 'scripts/agent-registry.sh'), 'list', '--json'],
+                                           cwd=project, env=env, text=True)
+        assert {row['id']: row['status'] for row in json.loads(registry)} == {
+            f'parallel-{first_id}-WP-1': 'done', f'parallel-{second_id}-WP-1': 'done',
+        }
+
+# The registry can initialize and read without Python. A failed temporary
+# initialization write must leave the live path absent and report failure.
+with tempfile.TemporaryDirectory(dir=fixture) as scratch:
+    top = Path(scratch)
+    commands = top / 'bin'
+    commands.mkdir()
+    for command in ('dirname', 'jq', 'ln', 'mkdir', 'mktemp', 'rm'):
+        (commands / command).symlink_to(shutil.which(command))
+    registry = ['/bin/bash', str(plugin / 'scripts/agent-registry.sh'), 'list', '--json']
+    env = dict(os.environ, PATH=str(commands), HOME=str(top / 'operator'))
+    assert json.loads(subprocess.check_output(registry, env=env, text=True)) == []
+    record = top / 'operator/.claude-octopus/agents/registry.json'
+    assert json.loads(record.read_text())['agents'] == []
+
+    broken = top / 'unwritable-file'
+    broken.mkdir()
+    (commands / 'mktemp').unlink()
+    replacement = commands / 'mktemp'
+    replacement.write_text('#!/bin/bash\nprintf "%s\\n" "$FIXTURE_OBSTRUCTION"\n')
+    replacement.chmod(0o755)
+    env.update(HOME=str(top / 'broken-operator'), FIXTURE_OBSTRUCTION=str(broken))
+    failed = subprocess.run(registry, env=env, capture_output=True, text=True)
+    assert failed.returncode and 'could not initialize' in failed.stderr, failed
+    assert not (top / 'broken-operator/.claude-octopus/agents/registry.json').exists()
+PYTHON
+then test_pass; else test_fail "Parallel runs shared a coordination path or registry entry"; fi
+
+test_case "registry retry guards preserve terminal rows and allow active retries"
+if (
+    export HOME="$TEST_TMP_DIR/retry-home"
+    registry="$PROJECT_ROOT/scripts/agent-registry.sh"
+    "$registry" register retry-fixture fixture-branch >/dev/null &&
+    "$registry" update retry-fixture --status done >/dev/null &&
+    "$registry" update retry-fixture --if-status failed --retry >/dev/null &&
+    "$registry" update retry-fixture --retry --if-status failed >/dev/null &&
+    "$registry" update retry-fixture --if-active --status retrying >/dev/null &&
+    "$registry" get retry-fixture | jq -e '.status == "done" and .retries == 0' >/dev/null &&
+    "$registry" update retry-fixture --retry --if-status done >/dev/null &&
+    "$registry" update retry-fixture --retry >/dev/null &&
+    "$registry" get retry-fixture | jq -e '.status == "retrying" and .retries == 2' >/dev/null
+); then
+    test_pass
+else
+    test_fail "guarded or unconditional retry changed the wrong status"
+fi
+
+reaction_bin="$TEST_TMP_DIR/reaction-bin"
+mkdir -p "$reaction_bin"
+cat > "$reaction_bin/gh" <<'INERTGH'
+#!/bin/bash
+finish_agent() {
+    "$FIXTURE_AGENT_REGISTRY" update reaction-fixture --status done >/dev/null || exit 1
+}
+replace_agent() {
+    OCTOPUS_REGISTRY_ATTEMPT_ID=new-attempt \
+        "$FIXTURE_AGENT_REGISTRY" register reaction-fixture replacement-branch >/dev/null || exit 1
+}
+case "$1:$2:$5" in
+  pr:list:*)
+    printf '%s\n' 42
+    ;;
+  pr:view:state)
+    if [[ "$REACTION_CASE" == replace-merge ]]; then
+        replace_agent
+        printf '%s\n' MERGED
+    else
+        printf '%s\n' OPEN
+    fi
+    ;;
+  pr:view:reviewDecision)
+    if [[ "$REACTION_CASE" == review-state ]]; then finish_agent; fi
+    if [[ "$REACTION_CASE" == replace-review ]]; then replace_agent; fi
+    printf '%s\n' CHANGES_REQUESTED
+    ;;
+  pr:checks:*)
+    if [[ "$REACTION_CASE" == ci-fetch ]]; then finish_agent; fi
+    if [[ "$REACTION_CASE" == replace-ci-fetch ]]; then replace_agent; fi
+    printf '%s\n' 'test failure'
+    ;;
+  api:*/reviews:*)
+    if [[ "$REACTION_CASE" == review-fetch ]]; then finish_agent; fi
+    printf '%s\n' 'test review request'
+    ;;
+  api:*/comments:*) ;;
+  *) exit 1 ;;
+esac
+INERTGH
+chmod +x "$reaction_bin/gh"
+for reaction_case in ci-fetch review-state review-fetch active-ci active-review replace-merge replace-review replace-ci-fetch legacy-replace-ci-fetch; do
+    test_case "Reactions updates only the originating active attempt ($reaction_case)"
+    if (
+        export HOME="$TEST_TMP_DIR/reaction-home-$reaction_case"
+        export FIXTURE_AGENT_REGISTRY="$PROJECT_ROOT/scripts/agent-registry.sh"
+        workspace="$TEST_TMP_DIR/reaction-workspace-$reaction_case"
+        git init -q "$workspace" && cd "$workspace" || exit 1
+        ci=pass
+        expected_status=done
+        expected_retries=0
+        expected_attempt=first-attempt
+        attempt=first-attempt
+        stub_case="$reaction_case"
+        if [[ "$reaction_case" == ci-fetch || "$reaction_case" == active-ci ||
+              "$reaction_case" == *replace-ci-fetch ]]; then ci=fail; fi
+        if [[ "$reaction_case" == active-* ]]; then
+            expected_status=retrying
+            expected_retries=1
+        fi
+        if [[ "$reaction_case" == *replace-* ]]; then
+            expected_status=running
+            expected_attempt=new-attempt
+        fi
+        if [[ "$reaction_case" == legacy-replace-ci-fetch ]]; then
+            attempt=
+            stub_case=replace-ci-fetch
+        fi
+        OCTOPUS_REGISTRY_ATTEMPT_ID="$attempt" "$FIXTURE_AGENT_REGISTRY" register reaction-fixture fixture-branch >/dev/null &&
+        "$FIXTURE_AGENT_REGISTRY" update reaction-fixture --pr 42 --ci "$ci" >/dev/null &&
+        REACTION_CASE="$stub_case" PATH="$reaction_bin:$PATH" \
+            bash "$PROJECT_ROOT/scripts/reactions.sh" check reaction-fixture >/dev/null &&
+        "$FIXTURE_AGENT_REGISTRY" get reaction-fixture |
+            jq -e --arg status "$expected_status" --argjson retries "$expected_retries" --arg attempt "$expected_attempt" \
+                '.status == $status and .retries == $retries and .attempt_id == $attempt' >/dev/null
+    ); then
+        test_pass
+    else
+        test_fail "Reactions changed the wrong status or retry count"
+    fi
+done
+
+for health_case in replace-merge legacy-replace-merge review-state active-review; do
+    test_case "Registry health updates only the observed active attempt ($health_case)"
+    if (
+        export HOME="$TEST_TMP_DIR/health-home-$health_case"
+        export FIXTURE_AGENT_REGISTRY="$PROJECT_ROOT/scripts/agent-registry.sh"
+        workspace="$TEST_TMP_DIR/health-workspace-$health_case"
+        git init -q "$workspace" && cd "$workspace" || exit 1
+        attempt=first-attempt
+        stub_case="$health_case"
+        if [[ "$health_case" == legacy-replace-merge ]]; then
+            attempt=
+            stub_case=replace-merge
+        fi
+        OCTOPUS_REGISTRY_ATTEMPT_ID="$attempt" \
+            "$FIXTURE_AGENT_REGISTRY" register reaction-fixture fixture-branch >/dev/null || exit 1
+        REACTION_CASE="$stub_case" PATH="$reaction_bin:$PATH" \
+            "$FIXTURE_AGENT_REGISTRY" health --auto-update >/dev/null || exit 1
+        case "$health_case" in
+            *replace-merge) expectation='.attempt_id == "new-attempt" and .status == "running" and .pr == null' ;;
+            review-state) expectation='.attempt_id == "first-attempt" and .status == "done" and .pr == null' ;;
+            active-review) expectation='.attempt_id == "first-attempt" and .status == "ci_failed" and .pr == 42' ;;
+        esac
+        "$FIXTURE_AGENT_REGISTRY" get reaction-fixture | jq -e "$expectation" >/dev/null
+    ); then
+        test_pass
+    else
+        test_fail "Registry health changed the wrong attempt or suppressed an active update"
+    fi
+done
+
+test_case "Reactions scans only active rows registered to the current project"
+if (
+    export HOME="$TEST_TMP_DIR/project-reactions-home"
+    export FIXTURE_AGENT_REGISTRY="$PROJECT_ROOT/scripts/agent-registry.sh"
+    current="$TEST_TMP_DIR/reaction-current"
+    other="$TEST_TMP_DIR/reaction-other"
+    git init -q "$current" && git init -q "$other" || exit 1
+    (cd "$current" && "$FIXTURE_AGENT_REGISTRY" register local-row work-local >/dev/null) || exit 1
+    (cd "$other" && "$FIXTURE_AGENT_REGISTRY" register other-row work-other >/dev/null) || exit 1
+    "$FIXTURE_AGENT_REGISTRY" update local-row --pr 42 --ci pass >/dev/null || exit 1
+    "$FIXTURE_AGENT_REGISTRY" update other-row --pr 42 --ci pass >/dev/null || exit 1
+    mkdir "$current/subdir" || exit 1
+    (
+        cd "$current/subdir" &&
+        REACTION_CASE=active-review PATH="$reaction_bin:$PATH" \
+            bash "$PROJECT_ROOT/scripts/reactions.sh" check-all >/dev/null
+    ) || exit 1
+    "$FIXTURE_AGENT_REGISTRY" list --json |
+        jq -e 'any(.[]; .id == "local-row" and .status == "retrying" and .retries == 1)
+           and any(.[]; .id == "other-row" and .status == "running" and .retries == 0)' >/dev/null
+); then
+    test_pass
+else
+    test_fail "Reactions did not limit the scan to the current project"
+fi
+
+for replacement_case in modern-attempt legacy-project; do
+    test_case "Reactions skips a registration replaced after the project scan ($replacement_case)"
+    if (
+        fixture="$TEST_TMP_DIR/reaction-snapshot-$replacement_case"
+        export HOME="$fixture/home"
+        export FIXTURE_AGENT_REGISTRY="$PROJECT_ROOT/scripts/agent-registry.sh"
+        export REPLACEMENT_MARKER="$fixture/replaced"
+        current="$fixture/current"
+        export REPLACEMENT_ROOT="$fixture/other"
+        export REPLACEMENT_ATTEMPT=""
+        attempt=""
+        if [[ "$replacement_case" == modern-attempt ]]; then
+            attempt=first-attempt
+            REPLACEMENT_ATTEMPT=second-attempt
+            REPLACEMENT_ROOT="$current"
+        fi
+        mkdir -p "$fixture/bin" && git init -q "$current" && git init -q "$REPLACEMENT_ROOT" || exit 1
+        cp "$PROJECT_ROOT/scripts/reactions.sh" "$fixture/bin/reactions.sh" || exit 1
+        cat > "$fixture/bin/agent-registry.sh" <<'REGISTRY'
+#!/bin/bash
+set -e
+if [[ "$1" == get && "$2" == reaction-fixture && ! -e "$REPLACEMENT_MARKER" ]]; then
+    (
+        cd "$REPLACEMENT_ROOT"
+        OCTOPUS_REGISTRY_ATTEMPT_ID="$REPLACEMENT_ATTEMPT" \
+            "$FIXTURE_AGENT_REGISTRY" register reaction-fixture replacement-branch >/dev/null
+        "$FIXTURE_AGENT_REGISTRY" update reaction-fixture --pr 42 --ci pass >/dev/null
+    )
+    touch "$REPLACEMENT_MARKER"
+fi
+exec "$FIXTURE_AGENT_REGISTRY" "$@"
+REGISTRY
+        chmod +x "$fixture/bin/agent-registry.sh" || exit 1
+        cd "$current" || exit 1
+        OCTOPUS_REGISTRY_ATTEMPT_ID="$attempt" \
+            "$FIXTURE_AGENT_REGISTRY" register reaction-fixture original-branch >/dev/null || exit 1
+        REACTION_CASE=active-review PATH="$reaction_bin:$PATH" \
+            bash "$fixture/bin/reactions.sh" check-all >/dev/null || exit 1
+        [[ -f "$REPLACEMENT_MARKER" ]] &&
+            "$FIXTURE_AGENT_REGISTRY" get reaction-fixture | jq -e \
+                '.branch == "replacement-branch" and .status == "running" and .retries == 0' >/dev/null
+    ); then
+        test_pass
+    else
+        test_fail "the project scan acted on a replacement registration"
+    fi
+done
+
+test_case "Reactions includes legacy Parallel worktrees belonging to the originating checkout"
+if (
+    export HOME="$TEST_TMP_DIR/legacy-reactions-home"
+    export FIXTURE_AGENT_REGISTRY="$PROJECT_ROOT/scripts/agent-registry.sh"
+    mkdir "$TEST_TMP_DIR/legacy-reactions" || exit 1
+    parent=$(cd "$TEST_TMP_DIR/legacy-reactions" && pwd -P) || exit 1
+    repo="$parent/repo"
+    unrelated="$parent/unrelated"
+    current="$parent/current"
+    sibling="$parent/sibling"
+    own_worker="$parent/.octo-worktree-current-WP-1"
+    sibling_worker="$parent/.octo-worktree-sibling-WP-2"
+    other_worker="$parent/.octo-worktree-current-WP-3"
+    git init -q "$repo" &&
+        git -C "$repo" -c user.name=test -c user.email=test@example.com commit -qm base --allow-empty &&
+        git -C "$repo" worktree add -qb current "$current" &&
+        git -C "$repo" worktree add -qb sibling "$sibling" &&
+        git -C "$repo" worktree add -qb worker "$own_worker" &&
+        git -C "$repo" worktree add -qb sibling-worker "$sibling_worker" &&
+        git init -q "$unrelated" &&
+        git -C "$unrelated" -c user.name=test -c user.email=test@example.com commit -qm base --allow-empty &&
+        git -C "$unrelated" worktree add -qb unrelated-worker "$other_worker" || exit 1
+    (cd "$own_worker" && "$FIXTURE_AGENT_REGISTRY" register WP-1 worker "$own_worker" >/dev/null) || exit 1
+    (cd "$sibling_worker" && "$FIXTURE_AGENT_REGISTRY" register WP-2 sibling-worker "$sibling_worker" >/dev/null) || exit 1
+    (cd "$other_worker" && "$FIXTURE_AGENT_REGISTRY" register WP-3 unrelated-worker "$other_worker" >/dev/null) || exit 1
+    for id in WP-1 WP-2 WP-3; do
+        "$FIXTURE_AGENT_REGISTRY" update "$id" --pr 42 --ci pass >/dev/null || exit 1
+    done
+    (
+        cd "$current" &&
+        REACTION_CASE=active-review PATH="$reaction_bin:$PATH" \
+            bash "$PROJECT_ROOT/scripts/reactions.sh" check-all >/dev/null
+    ) || exit 1
+    "$FIXTURE_AGENT_REGISTRY" list --json |
+        jq -e 'any(.[]; .id == "WP-1" and .status == "retrying" and .retries == 1)
+          and ([.[] | select(.id == "WP-2" or .id == "WP-3")
+                   | select(.status == "running" and .retries == 0)] | length == 2)' >/dev/null
+); then
+    test_pass
+else
+    test_fail "Reactions did not isolate legacy registrations by originating checkout"
+fi
+
+for index in "${!SKILL_FILES[@]}"; do
+    skill="${SKILL_FILES[$index]}"
+    wp="WP-REGISTRY-$index"
+    branch="octo/registry-$index"
+    make_stub 'echo completed'
+    run_package "$wp" "$branch" "$FIXTURE" main "$skill"
+
+    test_case "${skill#"$PROJECT_ROOT"/} records the parent project and worker worktree"
+    fixture_root=$(cd "$FIXTURE" && pwd -P)
+    worker_dir="${fixture_root%/*}/.octo-worktree-repo-$FIXTURE_RUN_ID-$wp"
+    if [[ "$PACKAGE_LAUNCH_STATUS" == 0 ]] &&
+        HOME="$TEST_TMP_DIR/home" "$PLUGIN_DIR/scripts/agent-registry.sh" get "parallel-$FIXTURE_RUN_ID-$wp" |
+        jq -e --arg project "$fixture_root" --arg worker "$worker_dir" \
+            '.project == $project and .worktree == $worker and .status == "done"' >/dev/null; then
+        test_pass
+    else
+        test_fail "worker registry row does not belong to the originating project"
+    fi
+
+    test_case "${skill#"$PROJECT_ROOT"/} invalidates a prior success if log preservation fails"
+    mkdir -p "$TEST_TMP_DIR/fail-log-archive"
+    cat > "$TEST_TMP_DIR/fail-log-archive/mktemp" <<'INERTMKTEMP'
+#!/bin/bash
+case "$*" in
+    */.previous-worker-log.*) exit 1 ;;
+esac
+exec /usr/bin/mktemp "$@"
+INERTMKTEMP
+    chmod +x "$TEST_TMP_DIR/fail-log-archive/mktemp"
+    PATH="$TEST_TMP_DIR/fail-log-archive:$PATH" run_package "$wp" "$branch" "$FIXTURE" main "$skill"
+    if [[ "$PACKAGE_LAUNCH_STATUS" != 0 && ! -e "$TEST_TMP_DIR/$wp/.done" &&
+          ! -e "$TEST_TMP_DIR/$wp/exit-code" && -f "$TEST_TMP_DIR/$wp/agent.log" ]]; then
+        test_pass
+    else
+        test_fail "failed retry can still be read as an earlier success"
+    fi
 done
 
 test_summary
