@@ -1092,12 +1092,22 @@ assert res2.returncode == 124, f"case 2 expected rc=124, got {res2.returncode}"
 assert_dead(pid_file, "case 2 (slow ps)")
 
 # Case 3: controlling-terminal foreground suite under slow ps still terminates sleeper
-import pty
+import pty, select
 tty_rep = fail_rep + ".tty"
 for p in (ready, pid_file, tty_rep):
     if os.path.exists(p):
         os.unlink(p)
 master_fd, slave_fd = pty.openpty()
+def _drain_pty(fd):
+    while True:
+        r, _, _ = select.select([fd], [], [], 0)
+        if not r:
+            break
+        try:
+            if not os.read(fd, 4096):
+                break
+        except OSError:
+            break
 try:
     env3 = os.environ.copy()
     env3["PATH"] = f"{slow_bin}:{env3.get('PATH', '')}"
@@ -1114,10 +1124,16 @@ try:
     slave_fd = -1
     deadline = time.monotonic() + 5.0
     while not os.path.exists(ready):
+        _drain_pty(master_fd)
         assert time.monotonic() < deadline, "case 3 fixture never became ready"
         time.sleep(0.02)
     os.kill(proc3.pid, signal.SIGTERM)
-    rc3 = proc3.wait(timeout=5)
+    wait_deadline = time.monotonic() + 5.0
+    while proc3.poll() is None:
+        _drain_pty(master_fd)
+        assert time.monotonic() < wait_deadline, "case 3 runner did not exit after SIGTERM"
+        time.sleep(0.02)
+    rc3 = proc3.returncode
     assert rc3 == 143, f"case 3 expected rc=143, got {rc3}"
     assert_dead(pid_file, "case 3 (controlling-tty slow ps)")
 finally:
@@ -1185,12 +1201,14 @@ then
     wf_int_rc=143
 fi
 if [[ "$wf_rc" -eq 2 && "$wf_out" == *"PASS: unit/test-1-pass.sh"* && "$wf_out" == *"PASS: unit/test-2-pass.sh"* && "$wf_out" == *"incomplete"* && "$wf_int_rc" -eq 143 ]]; then
-    # Verify short write under ulimit -f 1 rolls back partial bytes so a subsequent
-    # append never glues a new record onto an unterminated JSON fragment.
+    # Verify short write under RLIMIT_FSIZE rolls back partial bytes so a subsequent
+    # append never glues a new record onto an unterminated JSON fragment. Use a
+    # 16 KiB limit via resource.setrlimit (above APFS/Apple Silicon 16 KiB page
+    # size and independent of Bash 3.2 vs 5 ulimit -f block units).
     SW_REPORT="$TEST_TMP_DIR/short-write.jsonl"
     SW_TREE="$TEST_TMP_DIR/sw-tree"
     make_tree "$SW_TREE"
-    python3 -c 'import json, sys; open(sys.argv[1], "w").write(json.dumps({"seed": "a" * 680}) + "\n")' "$SW_REPORT"
+    python3 -c 'import json, sys; open(sys.argv[1], "w").write(json.dumps({"seed": "a" * 16180}) + "\n")' "$SW_REPORT"
     sw_seed_size="$(wc -c < "$SW_REPORT" | tr -d '[:space:]')"
     long_name="test-$(printf 'x%.0s' $(seq 1 180)).sh"
     fixture "$SW_TREE" "$long_name" <<'EOF'
@@ -1199,7 +1217,11 @@ test_pass
 test_summary
 EOF
     sw_rc=0
-    clean bash -c 'ulimit -f 1; exec bash "$1" --unit --report-jsonl "$2"' _ "$SW_TREE/run-all-tests.sh" "$SW_REPORT" >/dev/null 2>&1 || sw_rc=$?
+    clean python3 -c '
+import os, resource, sys
+resource.setrlimit(resource.RLIMIT_FSIZE, (16384, 16384))
+os.execvp("bash", ["bash", sys.argv[1], "--unit", "--report-jsonl", sys.argv[2]])
+' "$SW_TREE/run-all-tests.sh" "$SW_REPORT" >/dev/null 2>&1 || sw_rc=$?
     # Also verify preflight rejects a pre-existing file with an unterminated trailing line.
     PARTIAL_REPORT="$TEST_TMP_DIR/partial.jsonl"
     printf '{"partial":true' > "$PARTIAL_REPORT"

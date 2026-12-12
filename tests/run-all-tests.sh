@@ -640,7 +640,7 @@ cleanup_interrupted_suite() {
     local test_rc=0 use_pgid_flag=0 locked=false
     local scan_out="" own_pgid=0 scanned_group=0 extras="" tracked="" spid="" pgrep_out="" p
     local scan_rc=0 scan_timed_out=false scan_confirmed_empty=false scan_pass=0 grace_ticks=0
-    local newly_stopped stopped_pids=""
+    local newly_stopped stopped_pids="" sent_pgid_term=false
     local start_ms="" deadline_ms="" grace_until_ms="" now_ms="" rem_ms=0 pass_ticks=0
     local extra_arr=()
     IN_SUITE_WAIT=0
@@ -670,13 +670,16 @@ cleanup_interrupted_suite() {
                 [[ "$spid" =~ ^[1-9][0-9]*$ && "$spid" != "1" ]] || spid=""
             fi
             own_pgid="$verified_pgid"
-            # For an isolated private process group, signal the group immediately
-            # before any ps scan. For a foreground controlling-TTY suite (own_pgid=0),
-            # record descendants BEFORE signaling $spid so background children are
-            # captured before $spid can exit and orphan them on non-/proc systems.
-            if [[ "$own_pgid" -eq 1 ]]; then
+            # On Linux (where PR_SET_CHILD_SUBREAPER keeps setsid descendants under
+            # $pid), signal an isolated private process group immediately before any
+            # ps scan. On non-Linux (macOS/BSD, no subreaper) and foreground
+            # controlling-TTY suites, run the bounded scan first so setsid/background
+            # descendants are recorded before their parent exits and reparents them
+            # to PID 1.
+            if [[ "$own_pgid" -eq 1 && -r /proc/self/stat ]]; then
                 kill -TERM -- "-$pid" 2>/dev/null || true
-            elif [[ -n "$spid" ]]; then
+                sent_pgid_term=true
+            elif [[ "$own_pgid" -ne 1 && -n "$spid" ]]; then
                 tracked="$spid"
             fi
             scan_out=""
@@ -711,10 +714,7 @@ cleanup_interrupted_suite() {
                 fi
                 if [[ "$scanned_group" -eq 1 ]]; then
                     verified_pgid=1
-                    if [[ "$own_pgid" -ne 1 ]]; then
-                        own_pgid=1
-                        kill -TERM -- "-$pid" 2>/dev/null || true
-                    fi
+                    own_pgid=1
                 else
                     own_pgid=0
                     scan_confirmed_empty=true
@@ -728,8 +728,13 @@ cleanup_interrupted_suite() {
                     done
                 fi
             fi
-            # Deliver TERM to all recorded non-PGID/foreground descendants (children
-            # first, then $spid and $pid on foreground runs).
+            # Deliver TERM to the isolated PGID (if not already sent pre-scan) and
+            # to all recorded non-PGID/foreground descendants (children first, then
+            # $spid and $pid on foreground runs).
+            if [[ "$own_pgid" -eq 1 && "$sent_pgid_term" == false ]]; then
+                kill -TERM -- "-$pid" 2>/dev/null || true
+                sent_pgid_term=true
+            fi
             if [[ -n "$tracked" ]]; then
                 cleanup_split_pids "$tracked"
                 for p in ${extra_arr[@]+"${extra_arr[@]}"}; do
