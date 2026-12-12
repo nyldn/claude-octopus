@@ -51,43 +51,63 @@ Wait only for material missing or contradictory answers. When the supplied infor
 
 ## PHASE 1: QUICK RESEARCH (Max 60 seconds)
 
-**Check provider availability first:**
-
-```bash
-set -euo pipefail
-OCTO_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${OCTO_ROOT:-${HOME}/.claude-octopus/plugin}}}"
-
-# Check if multi-provider research is available
-CODEX_AVAILABLE="false"
-if command -v codex >/dev/null 2>&1; then
-  CODEX_AVAILABLE="true"
-fi
-
-AGY_AVAILABLE="false"
-if command -v agy >/dev/null 2>&1; then
-  AGY_AVAILABLE="true"
-fi
-```
-
-**If multiple providers are available**, dispatch parallel research for richer context:
+Check for Codex and Antigravity and dispatch each available provider for research:
 
 🐙 **Multi-provider research mode:**
 - 🔴 Codex CLI — Technical implementation patterns and architecture precedents
 - 🧭 Antigravity CLI — Market landscape, competitive products, industry trends
 - 🔵 Claude — Domain analysis and strategic synthesis
 
+Set `PRD_FEATURE` to the clarified feature as a safely quoted value in the same
+Bash invocation as this block.
+
 ```bash
-# Parallel research dispatch (if providers available)
-if [[ "$CODEX_AVAILABLE" == "true" ]]; then
-  "${OCTO_ROOT}/scripts/orchestrate.sh" prd-research "<feature>" codex &
-fi
-if [[ "$AGY_AVAILABLE" == "true" ]]; then
-  "${OCTO_ROOT}/scripts/orchestrate.sh" prd-research "<feature>" agy &
-fi
-wait
+(
+  : "${PRD_FEATURE:?Set PRD_FEATURE to the clarified feature}"
+  OCTO_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${OCTO_ROOT:-${HOME}/.claude-octopus/plugin}}}"
+  if ! command -v codex >/dev/null 2>&1 && ! command -v agy >/dev/null 2>&1; then
+    exit 1
+  fi
+  research_dir=$(mktemp -d "${TMPDIR:-/tmp}/octo-prd.XXXXXXXX") || exit 1
+  trap 'rm -rf -- "$research_dir"' EXIT
+  providers=()
+  pids=()
+
+  start_research() {
+    local provider="${1}" perspective="${2}"
+    OCTOPUS_SPAWN_ROLE=advisor "${OCTO_ROOT}/scripts/orchestrate.sh" --timeout 60 \
+      spawn --response-file "$research_dir/$provider.md" "$provider" \
+      "Research this proposed feature: ${PRD_FEATURE}
+Focus on ${perspective}. Return concise evidence and links for a PRD. Flag assumptions." \
+      >/dev/null &
+    providers+=("$provider")
+    pids+=("$!")
+  }
+
+  if command -v codex >/dev/null 2>&1; then
+    start_research codex "implementation patterns and architecture precedents"
+  fi
+  if command -v agy >/dev/null 2>&1; then
+    start_research agy "market context and comparable products"
+  fi
+
+  found_research=false
+  for index in "${!providers[@]}"; do
+    provider="${providers[$index]}"
+    if wait "${pids[$index]}" && [[ -s "$research_dir/$provider.md" ]]; then
+      printf '\n--- %s research ---\n' "$provider"
+      cat -- "$research_dir/$provider.md" || exit 1
+      found_research=true
+    else
+      printf 'PRD research failed or returned no evidence for %s.\n' "$provider" >&2
+    fi
+  done
+  [[ "$found_research" == "true" ]]
+)
 ```
 
-**If single-provider only**, do MAX 2 web searches:
+Use the successful provider results and disclose any failed seats. **If no external
+provider is available or the research block exits unsuccessfully**, do MAX 2 web searches:
 - One for domain/market context
 - One for technical patterns (only if needed)
 
