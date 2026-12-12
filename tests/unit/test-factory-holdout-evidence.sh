@@ -1750,7 +1750,7 @@ for threshold_case in '0.899|FAIL' '0.90|WARN' '0.949|WARN' '0.95|PASS'; do
     ); then test_pass; else test_fail "Factory rounded the score across a verdict boundary"; fi
 done
 
-for spec_change in holdout:initial holdout:retry scoring:initial scoring:retry scoring-fallback:initial; do
+for spec_change in holdout:initial holdout:retry scoring:initial scoring:retry scoring-fallback:initial report:initial report:retry; do
     change_phase=${spec_change%:*}
     attempt=${spec_change#*:}
     test_case "Factory stops when $change_phase changes its saved spec on the $attempt attempt"
@@ -1780,6 +1780,12 @@ for spec_change in holdout:initial holdout:retry scoring:initial scoring:retry s
             local saved_specs=(.octo/factory/*/spec.md)
             printf '## Purpose\nGrade an unrelated request.\n' > "${saved_specs[0]}"
         }
+        log() {
+            printf '%s\n' "$*" >&2
+            if [[ "$change_phase" == report && "$*" == 'INFO Generating factory report...' ]]; then
+                change_saved_spec
+            fi
+        }
         run_agent_sync() {
             case "$4" in
                 qa-reviewer)
@@ -1792,8 +1798,10 @@ for spec_change in holdout:initial holdout:retry scoring:initial scoring:retry s
                 evaluator)
                     printf 'satisfaction\n' >> events
                     if [[ "$change_phase" != holdout ]] && mutation_due; then
-                        change_saved_spec || return 1
-                        [[ "$change_phase" != scoring-fallback || "$1" != claude-sonnet ]] || return 42
+                        if [[ "$change_phase" != report ]]; then
+                            change_saved_spec || return 1
+                            [[ "$change_phase" != scoring-fallback || "$1" != claude-sonnet ]] || return 42
+                        fi
                         printf 'behavior_coverage: 1\nconstraint_adherence: 1\nquality: 1\n'
                     else
                         printf 'behavior_coverage: 0\nconstraint_adherence: 0\nquality: 0\n'
@@ -1817,13 +1825,18 @@ for spec_change in holdout:initial holdout:retry scoring:initial scoring:retry s
             cat events output >&2
             exit 1
         fi
+        score_file="${run_dirs[0]}/satisfaction-scores.json"
+        if [[ "$change_phase" == report ]]; then
+            jq -e '.verdict == "PASS"' "$score_file" >/dev/null || exit 1
+        else
+            [[ ! -e "$score_file" ]] || exit 1
+        fi
         grep -Fxq 'Grade an unrelated request.' "${run_dirs[0]}/spec.md" &&
         [[ -s "${run_dirs[0]}/holdout-results.md" &&
-           ! -e "${run_dirs[0]}/satisfaction-scores.json" &&
            ! -e "${run_dirs[0]}/factory-report.md" &&
            -z ${OCTOPUS_FACTORY_MODE+x} && -z ${OCTOPUS_SKIP_PHASE_COST_PROMPT+x} ]] &&
             jq -e '.status == "initialized"' "${run_dirs[0]}/session.json" >/dev/null
-    ); then test_pass; else test_fail "Factory scored a run after its saved specification changed"; fi
+    ); then test_pass; else test_fail "Factory advanced a run after its saved specification changed"; fi
 done
 
 test_summary

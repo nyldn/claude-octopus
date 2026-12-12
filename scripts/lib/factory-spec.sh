@@ -660,6 +660,11 @@ generate_factory_report() {
         return 1
     fi
 
+    if [[ $# -ge 6 ]] && ! _factory_saved_spec_matches "$run_dir/spec.md" "$6"; then
+        log ERROR "Cannot publish a Factory report without the saved specification matching the original snapshot: $run_dir/spec.md"
+        return 1
+    fi
+
     cat > "$run_dir/factory-report.md" << REPORTEOF || return 1
 # Dark Factory Report
 

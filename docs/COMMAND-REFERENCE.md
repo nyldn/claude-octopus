@@ -1163,6 +1163,9 @@ remediation before dispatching the holdout tests. Satisfaction scoring verifies
 the saved copy again after holdout evaluation and grades the bytes it verified.
 If the saved copy changes during an evaluator call, Factory stops before a
 fallback call or report publication and keeps the existing holdout evidence.
+Before writing the report, Factory checks the saved specification again. If it
+changed after scoring, Factory keeps the score and holdout evidence and leaves
+the run incomplete.
 
 Satisfaction scoring requires one value from 0 to 1 for each dimension. Failed or
 empty evaluator calls try the existing fallback. Truncated responses and missing,
