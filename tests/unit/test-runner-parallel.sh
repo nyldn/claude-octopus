@@ -3,7 +3,7 @@
 # signal teardown, serial-only manifest, chmod-free discovery, python3 -I, and
 # the opt-in fixture isolation helper. Fixtures live in disposable tests/ trees.
 set -euo pipefail
-unset PYTHONOPTIMIZE
+unset PYTHONOPTIMIZE OCTO_TEST_JOBS
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
@@ -24,6 +24,40 @@ MARK="octo-par-$$-$RANDOM"
 export OCTO_PAR_MARK="$MARK"
 
 now_ms() { python3 -I -S -c 'import time; print(int(time.monotonic() * 1000))'; }
+
+# Scan an existing directory for unexpected entries; fail explicitly if the
+# directory disappeared or find exits non-zero rather than treating it as empty.
+dir_leftovers() {  # <dir> [extra find args...]
+    local dir="$1" out="" rc=0
+    shift
+    [[ -d "$dir" ]] || { printf 'missing-dir:%s\n' "$dir"; return 1; }
+    out="$(find "$dir" -mindepth 1 "$@" 2>/dev/null)" || rc=$?
+    if [[ "$rc" -ne 0 ]]; then
+        printf 'find-failed(%s):%s\n' "$rc" "$dir"
+        return 1
+    fi
+    if [[ -n "$out" ]]; then
+        printf '%s\n' "$out" | head -3 | tr '\n' ' '
+        return 1
+    fi
+    return 0
+}
+
+rel_leftovers() {  # <dir> <expected_subdir>
+    local dir="$1" keep="$2" out="" filtered="" rc=0
+    [[ -d "$dir" && -d "$keep" ]] || { printf 'missing-dir:%s\n' "$dir"; return 1; }
+    out="$(find "$dir" -mindepth 1 2>/dev/null)" || rc=$?
+    if [[ "$rc" -ne 0 ]]; then
+        printf 'find-failed(%s):%s\n' "$rc" "$dir"
+        return 1
+    fi
+    filtered="$(printf '%s\n' "$out" | grep -Fxv -- "$keep" || true)"
+    if [[ -n "$filtered" ]]; then
+        printf '%s\n' "$filtered" | head -3 | tr '\n' ' '
+        return 1
+    fi
+    return 0
+}
 PY3="$(command -v python3)"
 
 # Portable process probe: Linux /proc, Darwin ps (separate -o flags) plus
@@ -400,8 +434,9 @@ rc=0
 OCTO_PAR_REAL_HOME="$HOME" TMPDIR="$CALLER_TMP" "$RB" "$T/run-all-tests.sh" "${I_ARGS[@]}" --jobs=3 \
     > "$TEST_TMP_DIR/iso.out" 2>&1 || rc=$?
 distinct="$(sort -u "$SHARED/iso-dirs" | grep -c . || true)"
-left="$(find "$CALLER_TMP" -mindepth 1 2>/dev/null | head -3 | tr '\n' ' ' || true)"
-if [[ "$rc" -eq 0 && "$distinct" -eq 9 && -z "$left" ]]; then
+left_ok=true
+left="$(dir_leftovers "$CALLER_TMP")" || left_ok=false
+if [[ "$rc" -eq 0 && "$distinct" -eq 9 && "$left_ok" == true ]]; then
     test_pass
 else
     test_fail "rc=$rc distinct=$distinct leftovers=[$left] $(tail -5 "$TEST_TMP_DIR/iso.out" | tr '\n' ' ')"
@@ -414,11 +449,14 @@ mkdir -p "$REL/-"
 rc=0
 (cd "$REL" && CDPATH=. TMPDIR=- OCTO_PAR_REAL_HOME="$HOME" "$RB" "$T/run-all-tests.sh" "${I_ARGS[@]}" --jobs=2 \
     > "$TEST_TMP_DIR/rel.out" 2>&1) || rc=$?
-left="$(find "$REL" -mindepth 1 2>/dev/null | grep -Fxv -- "$REL/-" | head -3 | tr '\n' ' ' || true)"
+left_ok=true
+left="$(rel_leftovers "$REL" "$REL/-")" || left_ok=false
 # The runner resolves TMPDIR physically (macOS /var -> /private/var).
-REL_REAL="$(CDPATH='' cd -P -- "$REL/-" && pwd -P)"
-used="$(P="$REL_REAL/" awk 'index($0, ENVIRON["P"]) == 1 { n++ } END { print n + 0 }' "$SHARED/iso-dirs")"
-if [[ "$rc" -eq 0 && -z "$left" && "$used" -eq 9 ]]; then
+REL_REAL=""
+[[ -d "$REL/-" ]] && REL_REAL="$(CDPATH='' cd -P -- "$REL/-" && pwd -P)"
+used=0
+[[ -n "$REL_REAL" ]] && used="$(P="$REL_REAL/" awk 'index($0, ENVIRON["P"]) == 1 { n++ } END { print n + 0 }' "$SHARED/iso-dirs")"
+if [[ "$rc" -eq 0 && "$left_ok" == true && "$used" -eq 9 ]]; then
     test_pass
 else
     test_fail "rc=$rc leftovers=[$left] used=$used"
@@ -444,7 +482,16 @@ EOF
 done
 fixture "$T" test-hang0-fail.sh <<'EOF'
 test_case "fails after hangs are ready"
-while [[ ! -e "$OCTO_PAR_SHARED/ready.test-hang1" ]]; do sleep 0.05; done
+_wait_ticks=0
+while [[ ! -e "$OCTO_PAR_SHARED/ready.test-hang1" ]]; do
+    _wait_ticks=$((_wait_ticks + 1))
+    if [[ "$_wait_ticks" -ge 300 ]]; then
+        test_fail "timed out waiting for test-hang1 readiness"
+        test_summary
+        exit 1
+    fi
+    sleep 0.05
+done
 test_fail "deliberate"
 test_summary
 EOF
@@ -458,14 +505,14 @@ EOF
 reset_shared() { rm -f "$SHARED"/pids.* "$SHARED"/ready.* "$SHARED"/started.*; }
 dtmp() { rm -rf "$TEST_TMP_DIR/dtmp"; mkdir -p "$TEST_TMP_DIR/dtmp"; echo "$TEST_TMP_DIR/dtmp"; }
 teardown_ok() {  # <jsonl> -> checks readiness, survivors, temp root, JSONL validity
-    local s rows dead=0
+    local s rows dead=0 leftovers=""
     hang_ready test-hang1 || { echo "hang1 never recorded all four descendants"; return 1; }
     s="$(survivors)" || { echo "survivor probe failed"; return 1; }
     rows="$(jsonl_rows "$1" 2>&1)" || { echo "invalid jsonl: $rows"; return 1; }
     [[ -z "$s" ]] || { echo "survivors: $s"; return 1; }
     all_dead "$SHARED/pids.test-hang1" || dead=$?
     [[ "$dead" -eq 0 ]] || { echo "recorded pids alive or unverifiable (rc=$dead)"; return 1; }
-    [[ -z "$(find "$DT" -mindepth 1 2>/dev/null)" ]] || { echo "temp leftovers"; return 1; }
+    leftovers="$(dir_leftovers "$DT")" || { echo "temp leftovers: $leftovers"; return 1; }
     [[ ! -e "$SHARED/started.later" ]] || { echo "extra suite started"; return 1; }
     echo "$rows"
 }
@@ -543,34 +590,82 @@ for spec in "pg INT" "pid TERM" "pid HUP"; do
     reap_recorded "$SHARED"/pids.*
 done
 
-# Four suites that ignore TERM (their sleeps inherit SIG_IGN) must all be
-# killed and recorded inside run-ci-step.py's 0.5s TERM-to-KILL window.
+# Four suites that ignore TERM (their sleep descendants inherit SIG_IGN) must
+# all reach readiness before cancellation and then be killed and recorded inside
+# run-ci-step.py's TERM-to-KILL window.
 for n in 1 2 3 4; do
     fixture "$T" "test-term$n.sh" <<'EOF'
 test_case "ignores TERM"
 trap '' TERM
 me="$(basename "$0" .sh)"
 echo $$ >> "$OCTO_PAR_SHARED/pids.$me"
+sleep 60 & echo $! >> "$OCTO_PAR_SHARED/pids.$me"
 touch "$OCTO_PAR_SHARED/ready.$me"
 while :; do sleep 0.05; done
 EOF
 done
-test_case "4 TERM-ignoring suites under run-ci-step.py --timeout=1: exit 124, 4 interrupted records, no survivors"
-reset_shared; DT="$(dtmp)"; rc=0
+test_case "4 TERM-ignoring suites under run-ci-step.py: readiness then cancellation leaves 4 interrupted records and no survivors"
+reset_shared; DT="$(dtmp)"
 mkdir -p "$TEST_TMP_DIR/ci-step"; chmod 700 "$TEST_TMP_DIR/ci-step"
 rm -f "$TEST_TMP_DIR/term.jsonl"
-TMPDIR="$DT" python3 -I "$PROJECT_ROOT/tests/helpers/run-ci-step.py" --timeout=1 --log "$TEST_TMP_DIR/ci-step/log" \
-    -- "$RB" "$T/run-all-tests.sh" --suite=unit/test-term1.sh --suite=unit/test-term2.sh --suite=unit/test-term3.sh \
-    --suite=unit/test-term4.sh --jobs=4 --report-jsonl "$TEST_TMP_DIR/term.jsonl" > "$TEST_TMP_DIR/term.out" 2>&1 || rc=$?
+term_driver="$(
+    TMPDIR="$DT" OCTO_SURVIVOR_PROBE=1 python3 -I -S - \
+        "$PROJECT_ROOT/tests/helpers/run-ci-step.py" \
+        "$TEST_TMP_DIR/ci-step/log" \
+        "$RB" "$T/run-all-tests.sh" "$TEST_TMP_DIR/term.jsonl" "$SHARED" "$TEST_TMP_DIR/term.out" <<'PY'
+import os, signal, subprocess, sys, time
+ci_step, log_path, bash, runner, report, shared, out_path = sys.argv[1:8]
+cmd = [
+    sys.executable, "-I", "-B", ci_step,
+    "--timeout=30", "--log", log_path, "--",
+    bash, runner,
+    "--suite=unit/test-term1.sh", "--suite=unit/test-term2.sh",
+    "--suite=unit/test-term3.sh", "--suite=unit/test-term4.sh",
+    "--jobs=4", "--report-jsonl", report,
+]
+with open(out_path, "wb") as out_fh:
+    proc = subprocess.Popen(cmd, stdout=out_fh, stderr=subprocess.STDOUT, start_new_session=True)
+    deadline = time.monotonic() + 20
+    expected = [os.path.join(shared, f"ready.test-term{i}") for i in (1, 2, 3, 4)]
+    ready = False
+    while time.monotonic() < deadline and proc.poll() is None:
+        if all(os.path.exists(f) for f in expected):
+            ready = True
+            break
+        time.sleep(0.05)
+    if proc.poll() is None:
+        os.kill(proc.pid, signal.SIGTERM)
+    try:
+        rc = proc.wait(timeout=15)
+    except subprocess.TimeoutExpired:
+        os.killpg(proc.pid, signal.SIGKILL)
+        rc = -9
+print(f"ready={'ok' if ready else 'timeout'} rc={rc}")
+PY
+)"
 rows="$(jsonl_rows "$TEST_TMP_DIR/term.jsonl" 2>&1 || true)"
 n_int="$(printf '%s\n' "$rows" | grep -c ' interrupted 143 ' || true)"
 s="$(survivors)" || s="survivor-probe-failed"
-alive="$(python3 -I -S "$PROBE" alive "$SHARED"/pids.test-term*)" || alive="alive-probe-failed"
-left="$(find "$DT" -mindepth 1 2>/dev/null | head -3 | tr '\n' ' ')"
-if [[ "$rc" -eq 124 && "$n_int" -eq 4 && -z "$s" && -z "$alive" && -z "$left" ]]; then
+term_pids_ok=true
+term_pid_files=()
+for n in 1 2 3 4; do
+    pf="$SHARED/pids.test-term$n"
+    term_pid_files+=("$pf")
+    if [[ ! -f "$pf" ]] || [[ "$(grep -cE '^[0-9]+$' "$pf" 2>/dev/null || true)" -lt 2 ]]; then
+        term_pids_ok=false
+    fi
+done
+if [[ "$term_pids_ok" == true ]]; then
+    alive="$(python3 -I -S "$PROBE" alive "${term_pid_files[@]}")" || alive="alive-probe-failed"
+else
+    alive="missing-term-pid-files"
+fi
+left_ok=true
+left="$(dir_leftovers "$DT")" || left_ok=false
+if [[ "$term_driver" == "ready=ok rc=143" && "$n_int" -eq 4 && -z "$s" && "$term_pids_ok" == true && -z "$alive" && "$left_ok" == true ]]; then
     test_pass
 else
-    test_fail "rc=$rc interrupted=$n_int rows=[$rows] survivors=[$s] alive=[$alive] temp=[$left]"
+    test_fail "driver=[$term_driver] interrupted=$n_int rows=[$rows] survivors=[$s] pids_ok=$term_pids_ok alive=[$alive] temp=[$left]"
 fi
 reap_recorded "$SHARED"/pids.*
 
@@ -645,8 +740,9 @@ test_case "24 nested 0100 directories are removed with no temp leftovers"
 DT="$(dtmp)"; rc=0
 TMPDIR="$DT" "$RB" "$T/run-all-tests.sh" --suite=unit/test-deep.sh --suite=unit/test-p1.sh --jobs=2 \
     > "$TEST_TMP_DIR/deep.out" 2>&1 || rc=$?
-left="$(find "$DT" -mindepth 1 -maxdepth 2 2>/dev/null | head -3 | tr '\n' ' ')"
-if [[ "$rc" -eq 0 && -z "$left" ]]; then
+left_ok=true
+left="$(dir_leftovers "$DT" -maxdepth 2)" || left_ok=false
+if [[ "$rc" -eq 0 && "$left_ok" == true ]]; then
     test_pass
 else
     test_fail "rc=$rc leftovers=[$left] $(tail -3 "$TEST_TMP_DIR/deep.out" | tr '\n' ' ')"
@@ -660,8 +756,9 @@ TMPDIR="$DT" python3 -I "$SCHED" --jobs 2 --script-dir "$T" --serial-file "$T/se
     --bash "$TEST_TMP_DIR/no-such-bash" --report-jsonl "$TEST_TMP_DIR/nb.jsonl" \
     -- "$T/unit/test-p1.sh" "$T/unit/test-p3.sh" > "$TEST_TMP_DIR/nb.out" 2>&1 || rc=$?
 rows="$(jsonl_rows "$TEST_TMP_DIR/nb.jsonl" 2>&1 || true)"
-left="$(find "$DT" -mindepth 1 2>/dev/null | head -3 | tr '\n' ' ')"
-if [[ "$rc" -eq 1 && "$rows" == *"unit/test-p1.sh fail 127"* && "$rows" == *"unit/test-p3.sh fail 127"* && -z "$left" ]] \
+left_ok=true
+left="$(dir_leftovers "$DT")" || left_ok=false
+if [[ "$rc" -eq 1 && "$rows" == *"unit/test-p1.sh fail 127"* && "$rows" == *"unit/test-p3.sh fail 127"* && "$left_ok" == true ]] \
       && grep -q "could not launch" "$TEST_TMP_DIR/nb.out" && ! grep -q Traceback "$TEST_TMP_DIR/nb.out"; then
     test_pass
 else
@@ -674,8 +771,9 @@ rm -rf "$TEST_TMP_DIR/lg.jsonl"*
 : > "$TEST_TMP_DIR/lg.jsonl.logs"
 TMPDIR="$DT" "$RB" "$T/run-all-tests.sh" --suite=unit/test-p1.sh --jobs=2 --report-jsonl "$TEST_TMP_DIR/lg.jsonl" \
     > "$TEST_TMP_DIR/lg.out" 2>&1 || rc=$?
-left="$(find "$DT" -mindepth 1 2>/dev/null | head -3 | tr '\n' ' ')"
-if [[ "$rc" -eq 2 && -z "$left" ]] && grep -q "log directory" "$TEST_TMP_DIR/lg.out" \
+left_ok=true
+left="$(dir_leftovers "$DT")" || left_ok=false
+if [[ "$rc" -eq 2 && "$left_ok" == true ]] && grep -q "log directory" "$TEST_TMP_DIR/lg.out" \
       && ! grep -q Traceback "$TEST_TMP_DIR/lg.out"; then
     test_pass
 else
@@ -918,7 +1016,7 @@ for m in json fcntl signal time os ctypes shutil subprocess tempfile secrets arg
     printf 'open(__file__.rsplit("/", 1)[0] + "/hit", "a").write("%s\\n")\n' "$m" > "$POISON/$m.py"
 done
 rc1=0; rc2=0
-(cd "$POISON" && "$RB" "$T/run-all-tests.sh" --suite=unit/test-p1.sh --report-jsonl r1.jsonl >/dev/null 2>&1) || rc1=$?
+(cd "$POISON" && "$RB" "$T/run-all-tests.sh" --jobs=1 --suite=unit/test-p1.sh --report-jsonl r1.jsonl >/dev/null 2>&1) || rc1=$?
 (cd "$POISON" && "$RB" "$T/run-all-tests.sh" --suite=unit/test-p1.sh --jobs=2 --report-jsonl r2.jsonl >/dev/null 2>&1) || rc2=$?
 if [[ "$rc1" -eq 0 && "$rc2" -eq 0 && ! -e "$POISON/hit" ]]; then
     test_pass
