@@ -56,16 +56,16 @@ unit/test-atlascloud-config-parity.sh	54
 unit/test-council-grounding-citations.sh	54
 unit/test-feature-delivery.sh	54
 unit/test-ship-checkpoint-provenance.sh	52
-unit/test-workflow-result.sh	51
 unit/test-consultative-host-identity.sh	51
-unit/test-uberllm-config-parity.sh	49
+unit/test-workflow-result.sh	51
 unit/test-staged-review-input-coverage.sh	49
+unit/test-uberllm-config-parity.sh	49
 unit/test-kimi-provider.sh	48
 unit/test-consultative-workspace-gitignore.sh	45
 unit/test-finish-branch-review-coverage.sh	45
 unit/test-council-workers.sh	43
-unit/test-parallel-aggregation-scope.sh	42
 unit/test-contextual-review-seat-overrides.sh	42
+unit/test-parallel-aggregation-scope.sh	42
 unit/test-documented-orchestrate-examples.sh	40
 unit/test-run-contract-v10.sh	40
 unit/test-council-seat-stderr.sh	38
@@ -73,6 +73,7 @@ unit/test-routing.sh	38
 unit/test-quota-fast-fail.sh	37
 unit/test-review-aggregation-robustness.sh	36
 unit/test-agent-sync-signal-retry.sh	35
+unit/test-runner-instrumentation.sh	35
 unit/test-council-diff-short-circuit.sh	33
 unit/test-event-lock-admission.sh	33
 unit/test-provider-auth-validity.sh	33
@@ -82,7 +83,6 @@ unit/test-provider-stall-watchdog.sh	32
 unit/test-agent-lifecycle-events.sh	29
 unit/test-install-root-safety.sh	29
 unit/test-install-readiness.sh	28
-unit/test-issue-947-pid-wait-window.sh	28
 unit/test-define-state-failures.sh	27
 unit/test-research-evidence.sh	27
 unit/test-review-run.sh	27
@@ -93,9 +93,9 @@ unit/test-codex-sandbox-persistence.sh	25
 unit/test-council-policy-findings.sh	25
 unit/test-keenable-search.sh	24
 unit/test-command-safety-regressions.sh	23
+unit/test-probe-compact-synthesis.sh	21
 unit/test-provider-allowlist.sh	21
 unit/test-runner-sharding.sh	21
-unit/test-probe-compact-synthesis.sh	21
 unit/test-configurable-fallback-chains.sh	20
 unit/test-develop-md-file-resolution.sh	20
 unit/test-feature-analysis-runtime.sh	20
@@ -113,10 +113,11 @@ unit/test-provider-registry-parity.sh	16
 unit/test-readme-release-sync.sh	16
 unit/test-tier-reasoning.sh	16
 unit/test-preflight-roster.sh	15
+unit/test-runtime-lifecycle-regressions.sh	15
 unit/test-document-renderer.sh	14
 unit/test-fan-out-bounds.sh	14
-unit/test-provider-registry-contracts.sh	14
 unit/test-orchestrator-review-regressions.sh	14
+unit/test-provider-registry-contracts.sh	14
 unit/test-ci-step-timeout.sh	13
 unit/test-council-source-subjects.sh	13
 unit/test-grok-provider.sh	13
@@ -128,6 +129,7 @@ unit/test-anthropic-api-provider.sh	12
 unit/test-codex-safety-contract.sh	12
 unit/test-flow-parallel-worktree-isolation.sh	12
 unit/test-pid-ledger-python.sh	12
+unit/test-provider-routing-regressions.sh	12
 unit/test-run-contract-ledger-size.sh	12
 unit/test-setup-state.sh	12
 unit/test-tangle-context-review-loop.sh	12
@@ -159,12 +161,12 @@ unit/test-review-verifier-batches.sh	8
 unit/test-spawn-agent-capture-pid.sh	8
 unit/test-tangle-cancellation-cleanup.sh	8
 unit/test-tangle-file-coverage.sh	8
-unit/test-v8.40.0-cc-feature-sync.sh	8
 unit/test-agent-summary.sh	7
 unit/test-agent-timeout-budget.sh	7
 unit/test-api-route-provider.sh	7
 unit/test-auto-route-parallel-handoff.sh	7
 unit/test-bare-auth-probe-timeout.sh	7
+unit/test-cc-host-sync-contracts.sh	7
 unit/test-council-model-selection-fixes.sh	7
 unit/test-mcp-server.sh	7
 unit/test-run-observability-v10.sh	7
@@ -186,7 +188,6 @@ unit/test-progress-tracking-consistency.sh	6
 unit/test-quota-watcher.sh	6
 unit/test-reported-issue-pattern-coverage.sh	6
 unit/test-session-auto-memory-path.sh	6
-unit/test-v10-cancellation-recovery.sh	6
 unit/test-adapted-workflow-skills.sh	5
 unit/test-compound-init.sh	5
 unit/test-develop-checkpoint-failures.sh	5
@@ -201,7 +202,7 @@ unit/test-rollback-clean-worktree.sh	5
 unit/test-tangle-overlap-consolidation.sh	5
 unit/test-tangle-post-execution-scope-contract.sh	5
 unit/test-tangle-retry-supervision.sh	5
-unit/test-v8.25.0-dark-factory.sh	5
+unit/test-workflow-feature-contracts.sh	5
 unit/test-context-budget.sh	4
 unit/test-cost-pricing.sh	4
 unit/test-crash-recovery.sh	4
@@ -212,12 +213,12 @@ unit/test-perplexity-agent-api.sh	4
 unit/test-persona-packs.sh	4
 unit/test-probe-single.sh	4
 unit/test-quick-commit-isolation.sh	4
+unit/test-refinement-judge.sh	4
 unit/test-ship-state-boundary.sh	4
 unit/test-tangle-decomposition-json-v1.sh	4
 unit/test-tangle-retry-propagation.sh	4
 unit/test-tangle-worktree-evidence.sh	4
 unit/test-validate-release-skill-registration.sh	4
-unit/test-refinement-judge.sh	4
 unit/test-agy-research-defaults.sh	3
 unit/test-anomaly-truncation.sh	3
 unit/test-auto-router-hooks.sh	3
@@ -271,7 +272,6 @@ unit/test-validate-release-tag-scope.sh	3
 unit/test-agent-command-validation.sh	2
 unit/test-agy-parallel-decompose.sh	2
 unit/test-atomic-lock-recovery.sh	2
-unit/test-cc-v2184-91-sync.sh	2
 unit/test-command-discovery.sh	2
 unit/test-cost-tracking.sh	2
 unit/test-council-content-match-proximity.sh	2
@@ -305,6 +305,4 @@ unit/test-tangle-direct-fallback.sh	2
 unit/test-tangle-dispatch-stdin-isolation.sh	2
 unit/test-tangle-retry-feedback.sh	2
 unit/test-tangle-subtask-context.sh	2
-unit/test-ux-features-v7.16.0.sh	2
-unit/test-v8.41.0-feature-adoption.sh	2
 unit/test-workflow-meta-contracts.sh	2
