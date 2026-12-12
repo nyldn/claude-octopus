@@ -167,7 +167,12 @@ list_contexts() {
     fi
 
     echo "Context files in $CONTEXT_DIR:"
-    ls -lh "$CONTEXT_DIR"/*.md 2>/dev/null | awk '{print $9, "(" $5 ")"}'
+    local file size
+    for file in "$CONTEXT_DIR"/*.md; do
+        [ -e "$file" ] || continue
+        size=$(ls -lh "$file" 2>/dev/null | awk '{print $5}')
+        echo "$file ($size)"
+    done
 }
 
 # Create a templated context file with standard sections

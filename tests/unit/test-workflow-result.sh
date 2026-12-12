@@ -577,10 +577,12 @@ EOF
     check_provider_health() { return 0; }
     record_agent_call() { :; }
     get_agent_command() {
+        local bin_path
         case "$1" in
-            codex*) printf '%s\n' "$FIXTURE_ROOT/codex" ;;
-            *) printf '%s\n' "$FIXTURE_ROOT/claude" ;;
+            codex*) bin_path="$FIXTURE_ROOT/codex" ;;
+            *) bin_path="$FIXTURE_ROOT/claude" ;;
         esac
+        printf "'%s'\n" "${bin_path//\'/\'\\\'\'}"
     }
     build_provider_env() { PROVIDER_ENV_ARRAY=(); }
     run_with_timeout() { shift; "$@"; }

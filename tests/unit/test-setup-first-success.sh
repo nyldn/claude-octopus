@@ -513,7 +513,7 @@ from pathlib import Path
 
 helper = os.environ["HELPER"]
 root = os.environ["PROJECT_ROOT"]
-with tempfile.TemporaryDirectory() as home:
+with tempfile.TemporaryDirectory(dir=os.environ["TEST_TMP_DIR"]) as home:
     env = dict(os.environ, HOME=home)
     def call(request, expected=0):
         result = subprocess.run([helper, "--input", "-"], input=json.dumps(request), text=True, capture_output=True, env=env)
@@ -545,7 +545,7 @@ if HELPER="$HELPER" PROJECT_ROOT="$PROJECT_ROOT" python3 -I -B - <<'PYTEST'
 import json, os, subprocess, tempfile
 from pathlib import Path
 helper=os.environ["HELPER"]; root=os.environ["PROJECT_ROOT"]
-with tempfile.TemporaryDirectory() as home:
+with tempfile.TemporaryDirectory(dir=os.environ["TEST_TMP_DIR"]) as home:
     env=dict(os.environ, HOME=home)
     base={"schema_version":1,"action":"record","host":"claude","plugin_root":root,"expected_revision":0,"flow":"one-provider","provider":"codex","stage":"selected","verification":None}
     first=subprocess.run([helper,"--input","-"],input=json.dumps(base),text=True,capture_output=True,env=env)
@@ -564,7 +564,7 @@ test_case "selection change invalidates old verification and completion"
 if HELPER="$HELPER" PROJECT_ROOT="$PROJECT_ROOT" python3 -I -B - <<'PYTEST'
 import json, os, subprocess, tempfile
 helper=os.environ["HELPER"]; root=os.environ["PROJECT_ROOT"]
-with tempfile.TemporaryDirectory() as home:
+with tempfile.TemporaryDirectory(dir=os.environ["TEST_TMP_DIR"]) as home:
     env=dict(os.environ, HOME=home)
     def call(req, expected=0):
         p=subprocess.run([helper,"--input","-"],input=json.dumps(req),text=True,capture_output=True,env=env)
@@ -590,7 +590,7 @@ test_case "failed readiness recheck clears a previously completed flow"
 if HELPER="$HELPER" PROJECT_ROOT="$PROJECT_ROOT" python3 -I -B - <<'PYTEST'
 import json, os, subprocess, tempfile
 helper=os.environ["HELPER"]; root=os.environ["PROJECT_ROOT"]
-with tempfile.TemporaryDirectory() as home:
+with tempfile.TemporaryDirectory(dir=os.environ["TEST_TMP_DIR"]) as home:
     env=dict(os.environ,HOME=home)
     def call(req):
         p=subprocess.run([helper,"--input","-"],input=json.dumps(req),text=True,capture_output=True,env=env)
@@ -617,7 +617,7 @@ if HELPER="$HELPER" USER_CONFIG="$USER_CONFIG" python3 -I -B - <<'PYTEST'
 import os, subprocess, tempfile
 from pathlib import Path
 helper=os.environ["HELPER"]; library=os.environ["USER_CONFIG"]
-with tempfile.TemporaryDirectory() as home:
+with tempfile.TemporaryDirectory(dir=os.environ["TEST_TMP_DIR"]) as home:
     config=Path(home,".claude-octopus","user-config.json")
     config.parent.mkdir(mode=0o700)
     original=b'{not-json\n'
@@ -641,7 +641,7 @@ from pathlib import Path
 helper=os.environ["HELPER"]
 request='{"schema_version":1,"action":"legacy-update","key":"safe","value":true}'
 for kind in ("symlink","hardlink"):
-    with tempfile.TemporaryDirectory() as home:
+    with tempfile.TemporaryDirectory(dir=os.environ["TEST_TMP_DIR"]) as home:
         base=Path(home,".claude-octopus"); base.mkdir(mode=0o700)
         outside=Path(home,"outside.json"); outside.write_text('{"keep":true}\n')
         target=base/"user-config.json"
@@ -664,7 +664,7 @@ helper=os.environ["HELPER"]; root=os.environ["PROJECT_ROOT"]
 common={"schema_version":1,"host":"claude","plugin_root":root}
 record=dict(common,action="record",expected_revision=0,flow="host-only",provider="",stage="selected",verification=None)
 for kind in ("symlink","hardlink","malformed"):
-    with tempfile.TemporaryDirectory() as home:
+    with tempfile.TemporaryDirectory(dir=os.environ["TEST_TMP_DIR"]) as home:
         env=dict(os.environ,HOME=home)
         made=subprocess.run([helper,"--input","-"],input=json.dumps(record),text=True,capture_output=True,env=env)
         assert made.returncode == 0, made.stderr
@@ -696,7 +696,7 @@ mutations=[
     {"flow":"host-only","provider":"codex"},
 ]
 for mutation in mutations:
-    with tempfile.TemporaryDirectory() as home:
+    with tempfile.TemporaryDirectory(dir=os.environ["TEST_TMP_DIR"]) as home:
         env=dict(os.environ,HOME=home)
         common={"schema_version":1,"host":"claude","plugin_root":root}
         made=subprocess.run(
@@ -724,7 +724,7 @@ if HELPER="$HELPER" python3 -I -B - <<'PYTEST'
 import json, os, subprocess, tempfile
 from pathlib import Path
 helper=os.environ["HELPER"]
-with tempfile.TemporaryDirectory() as home:
+with tempfile.TemporaryDirectory(dir=os.environ["TEST_TMP_DIR"]) as home:
     for iteration in range(25):
         iteration_home=Path(home,str(iteration)); iteration_home.mkdir()
         env=dict(os.environ,HOME=str(iteration_home))
@@ -789,7 +789,7 @@ invalid=[
     {"schema_version":1,"action":"legacy-update","key":"bad","value":{"nested":"before\0after"}},
     {"schema_version":1,"action":"legacy-reset","\ud800":True},
 ]
-with tempfile.TemporaryDirectory() as home:
+with tempfile.TemporaryDirectory(dir=os.environ["TEST_TMP_DIR"]) as home:
     env=dict(os.environ,HOME=home)
     for request in invalid:
         result=subprocess.run([helper,"--input","-"],input=json.dumps(request),text=True,capture_output=True,env=env)
@@ -812,7 +812,7 @@ if HELPER="$HELPER" PROJECT_ROOT="$PROJECT_ROOT" python3 -I -B - <<'PYTEST'
 import json, os, subprocess, tempfile
 from pathlib import Path
 helper=os.environ["HELPER"]; root=os.environ["PROJECT_ROOT"]
-with tempfile.TemporaryDirectory() as home:
+with tempfile.TemporaryDirectory(dir=os.environ["TEST_TMP_DIR"]) as home:
     env=dict(os.environ,HOME=home)
     common={"schema_version":1,"host":"codex","plugin_root":root}
     made=subprocess.run(
@@ -826,7 +826,7 @@ with tempfile.TemporaryDirectory() as home:
     read=subprocess.run([helper,"--input","-"],input=json.dumps(dict(common,action="read")),text=True,capture_output=True,env=env)
     assert read.returncode == 3 and not read.stdout and "Traceback" not in read.stderr
 
-with tempfile.TemporaryDirectory() as home:
+with tempfile.TemporaryDirectory(dir=os.environ["TEST_TMP_DIR"]) as home:
     base=Path(home,".claude-octopus"); base.mkdir(mode=0o700)
     config=base/"user-config.json"
     config.write_text('{"deep":' + "["*1200 + "0" + "]"*1200 + "}")
@@ -850,7 +850,7 @@ import json, os, subprocess, tempfile
 from pathlib import Path
 helper=os.environ["HELPER"]; root=os.environ["PROJECT_ROOT"]
 common={"schema_version":1,"host":"codex","plugin_root":root}
-with tempfile.TemporaryDirectory() as home:
+with tempfile.TemporaryDirectory(dir=os.environ["TEST_TMP_DIR"]) as home:
     env=dict(os.environ,HOME=home)
     request=dict(common,action="record",expected_revision=0,flow="host-only",provider="",stage="selected",verification=None)
     made=subprocess.run([helper,"--input","-"],input=json.dumps(request),text=True,capture_output=True,env=env)
@@ -866,7 +866,7 @@ with tempfile.TemporaryDirectory() as home:
 
 for raw in ('{"bad":"before\\u0000after"}', '{"bad":"\\ud800"}', '{broken'):
     for action in ("legacy-update", "legacy-reset"):
-        with tempfile.TemporaryDirectory() as home:
+        with tempfile.TemporaryDirectory(dir=os.environ["TEST_TMP_DIR"]) as home:
             base=Path(home,".claude-octopus"); base.mkdir(mode=0o700)
             config=base/"user-config.json"
             config.write_text(raw); os.chmod(config,0o600)
@@ -905,7 +905,7 @@ def update(home,key,value,expected):
     assert "Traceback" not in result.stderr
     return result
 
-with tempfile.TemporaryDirectory() as home:
+with tempfile.TemporaryDirectory(dir=os.environ["TEST_TMP_DIR"]) as home:
     update(home,"nested",nested(63),0)
     update(home,"round_trip",True,0)
     target=Path(home,".claude-octopus","user-config.json")
@@ -914,7 +914,7 @@ with tempfile.TemporaryDirectory() as home:
     assert target.read_bytes() == before
     assert json.loads(target.read_text())["round_trip"] is True
 
-with tempfile.TemporaryDirectory() as home:
+with tempfile.TemporaryDirectory(dir=os.environ["TEST_TMP_DIR"]) as home:
     update(home,"wide",[0]*99998,0)
     target=Path(home,".claude-octopus","user-config.json")
     before=target.read_bytes()
@@ -935,7 +935,7 @@ from pathlib import Path
 from unittest.mock import patch
 spec=importlib.util.spec_from_file_location("setup_state_read_only",os.environ["HELPER"])
 module=importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
-with tempfile.TemporaryDirectory() as home:
+with tempfile.TemporaryDirectory(dir=os.environ["TEST_TMP_DIR"]) as home:
     base=Path(home,".claude-octopus"); setup=base/"setup"
     setup.mkdir(parents=True,mode=0o700); os.chmod(base,0o700); os.chmod(setup,0o700)
     request={"schema_version":1,"action":"read","host":"codex","plugin_root":os.environ["PROJECT_ROOT"]}
@@ -960,7 +960,7 @@ if HELPER="$HELPER" PROJECT_ROOT="$PROJECT_ROOT" python3 -I -B - <<'PYTEST'
 import hashlib, json, os, subprocess, tempfile
 from pathlib import Path
 helper=os.environ["HELPER"]; root=str(Path(os.environ["PROJECT_ROOT"]).resolve())
-with tempfile.TemporaryDirectory() as home:
+with tempfile.TemporaryDirectory(dir=os.environ["TEST_TMP_DIR"]) as home:
     base=Path(home,".claude-octopus"); setup=base/"setup"; setup.mkdir(parents=True,mode=0o700)
     os.mkfifo(base/"user-config.json")
     legacy=subprocess.run([helper,"--input","-"],input='{"schema_version":1,"action":"legacy-update","key":"x","value":1}',text=True,capture_output=True,env=dict(os.environ,HOME=home),timeout=1)
@@ -982,7 +982,7 @@ if HELPER="$HELPER" python3 -I -B - <<'PYTEST'
 import json, os, subprocess, tempfile
 from pathlib import Path
 helper=os.environ["HELPER"]
-with tempfile.TemporaryDirectory() as home:
+with tempfile.TemporaryDirectory(dir=os.environ["TEST_TMP_DIR"]) as home:
     base=Path(home,".claude-octopus"); base.mkdir(mode=0o700)
     target=base/"user-config.json"
     original={"old":"a"*600000}; target.write_text(json.dumps(original)); os.chmod(target,0o600)
@@ -1003,7 +1003,7 @@ import importlib.util, os, tempfile, threading
 from pathlib import Path
 spec=importlib.util.spec_from_file_location("setup_state_directory_race",os.environ["HELPER"])
 module=importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
-with tempfile.TemporaryDirectory() as home:
+with tempfile.TemporaryDirectory(dir=os.environ["TEST_TMP_DIR"]) as home:
     base=Path(home,".claude-octopus"); (base/"setup").mkdir(parents=True,mode=0o700)
     old_home=os.environ.get("HOME"); os.environ["HOME"]=home
     real_open=module.os.open; ready=threading.Event(); replaced=threading.Event(); swapped=[False]
@@ -1039,7 +1039,7 @@ if HELPER="$HELPER" python3 -I -B - <<'PYTEST'
 import fcntl, os, subprocess, tempfile, time
 from pathlib import Path
 helper=os.environ["HELPER"]
-with tempfile.TemporaryDirectory() as home:
+with tempfile.TemporaryDirectory(dir=os.environ["TEST_TMP_DIR"]) as home:
     base=Path(home,".claude-octopus"); base.mkdir(mode=0o700)
     lock=base/"user-config.json.lock"
     with lock.open("w") as handle:

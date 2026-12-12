@@ -2,13 +2,16 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(CDPATH='' cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
+_C4_HELPER_DIR="$SCRIPT_DIR"
 
 # Sourced by the consolidated feature and Tangle suites. Keep worker setup and
 # shutdown here so each suite follows the same process ownership rules.
 prepare_group() {
     local group_tmp variable
     group_tmp="$(mktemp -d "$1/g.XXXXXX")" || return 1
-    unset CDPATH WORKSPACE_DIR CLAUDE_OCTOPUS_WORKSPACE CLAUDE_PLUGIN_DATA OCTOPUS_WORKFLOW_STATE_DIR
+    unset CDPATH WORKSPACE_DIR CLAUDE_OCTOPUS_WORKSPACE CLAUDE_PLUGIN_DATA OCTOPUS_WORKFLOW_STATE_DIR \
+        GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES \
+        GIT_COMMON_DIR GIT_NAMESPACE GIT_PREFIX
     while IFS= read -r variable; do
         case "$variable" in
             CLAUDE_*SESSION*|CODEX_*|XDG_*|*_API_KEY|*_AUTH_TOKEN|GH_TOKEN|GITHUB_TOKEN|COPILOT_GITHUB_TOKEN)
@@ -24,7 +27,8 @@ prepare_group() {
 stop_group() {
     local status=0
     if [[ -n "$group_tag" ]]; then
-        python3 -I -B - "$group_pid" "$group_tag" "$$" "$SCRIPT_DIR/../fixtures/provider_parity/run.py" <<'PY' || status=$?
+        python3 -I -B - "$group_pid" "$group_tag" "$$" "$_C4_HELPER_DIR/../fixtures/provider_parity/run.py" "$group_id_file" <<'PY' || status=$?
+import errno
 import os
 import runpy
 import signal
@@ -32,18 +36,31 @@ import subprocess
 import sys
 import time
 
-worker, tag, wrapper, parity_script = sys.argv[1:]
+worker, tag, wrapper, parity_script, id_file = sys.argv[1:]
 worker = int(worker or 0)
 wrapper = int(wrapper)
 entry = b"OCTO_GROUP_TAG=" + os.fsencode(tag)
 linux = sys.platform.startswith("linux")
 known = {}
+leader_pid = 0
+leader_start = None
+leader_reused = False
+
+if id_file and os.path.isfile(id_file):
+    try:
+        with open(id_file, "rb") as stream:
+            lines = stream.read().splitlines()
+        if len(lines) >= 2 and lines[0].isdigit():
+            leader_pid = int(lines[0])
+            leader_start = lines[1] if linux else lines[1].decode("utf-8", "surrogateescape")
+    except OSError:
+        pass
 
 
 def linux_process(pid):
     with open(f"/proc/{pid}/stat", "rb") as stream:
         fields = stream.read().rsplit(b")", 1)[1].split()
-    return int(fields[1]), fields[0].decode("ascii"), fields[19]
+    return int(fields[1]), int(fields[3]), fields[0].decode("ascii"), fields[19]
 
 
 if not linux:
@@ -74,59 +91,101 @@ def tagged(pid):
 
 
 def snapshot():
+    global leader_reused
     if linux:
         processes = {}
+        scan_ok = True
+        my_uid = os.getuid()
         for name in os.listdir("/proc"):
             if not name.isdecimal():
                 continue
             pid = int(name)
             try:
                 processes[pid] = linux_process(pid)
-            except (FileNotFoundError, ProcessLookupError, PermissionError):
+            except (FileNotFoundError, ProcessLookupError):
                 continue
-        return processes
+            except PermissionError:
+                try:
+                    if os.stat(f"/proc/{pid}").st_uid != my_uid:
+                        if leader_pid and pid == leader_pid:
+                            leader_reused = True
+                            scan_ok = False
+                        continue
+                except OSError:
+                    pass
+                scan_ok = False
+            except OSError as exc:
+                if exc.errno in (errno.ENOENT, errno.ESRCH):
+                    continue
+                scan_ok = False
+        return processes, scan_ok
     rows = subprocess.check_output(
         ["/bin/ps", "-ax", "-o", "pid=", "-o", "ppid=", "-o", "stat=", "-o", "lstart="],
         text=True,
     )
     processes = {}
     for row in rows.splitlines():
-        pid, parent, status, started = row.split(None, 3)
-        processes[int(pid)] = (int(parent), status, started)
-    return processes
+        pid_s, parent_s, status, started = row.split(None, 3)
+        pid_i = int(pid_s)
+        try:
+            sid_i = os.getsid(pid_i)
+        except OSError:
+            sid_i = -1
+        processes[pid_i] = (int(parent_s), sid_i, status, started.strip())
+    return processes, True
 
 
 def owned_processes():
-    processes = snapshot()
-    owned = {
-        pid for pid, (parent, status, started) in processes.items()
-        if pid != os.getpid() and not status.startswith("Z") and (
-            (pid == worker and parent == wrapper)
-            or known.get(pid) == started
-            or tagged(pid)
+    global leader_reused
+    processes, scan_ok = snapshot()
+    if leader_pid and leader_pid in processes:
+        if processes[leader_pid][3] != leader_start:
+            leader_reused = True
+    owned = set()
+    for pid, (parent, sid, status, started) in processes.items():
+        if pid == os.getpid() or status.startswith("Z"):
+            continue
+        is_direct_worker = worker and pid == worker and parent == wrapper
+        is_known = known.get(pid) == started
+        is_session_member = (
+            not leader_reused
+            and leader_pid > 0
+            and (
+                sid == leader_pid
+                or (pid == leader_pid and started == leader_start)
+            )
         )
-    }
+        if is_direct_worker or is_known or is_session_member or tagged(pid):
+            owned.add(pid)
     # Close over the tree so children that deliberately clear their environment
     # are owned too. Keep their identities for later scans after reparenting.
     children = {}
-    for pid, (parent, _, _) in processes.items():
+    for pid, (parent, _, _, _) in processes.items():
         children.setdefault(parent, []).append(pid)
     pending = list(owned)
     while pending:
         for pid in children.get(pending.pop(), ()):
-            if pid not in owned and not processes[pid][1].startswith("Z"):
+            if pid not in owned and not processes[pid][2].startswith("Z"):
                 owned.add(pid)
                 pending.append(pid)
-    known.update((pid, processes[pid][2]) for pid in owned)
-    return {pid: processes[pid][1] for pid in owned}
+    known.update((pid, processes[pid][3]) for pid in owned)
+    return {pid: processes[pid][2] for pid in owned}, scan_ok
 
 
 def send(pid, sig):
     try:
-        if linux and linux_process(pid)[2] != known[pid]:
-            return
+        if linux:
+            if linux_process(pid)[3] != known[pid]:
+                return
+        else:
+            row = subprocess.check_output(
+                ["/bin/ps", "-o", "lstart=", "-p", str(pid)],
+                stderr=subprocess.DEVNULL, text=True,
+            ).strip()
+            if not row or row != known[pid]:
+                return
         os.kill(pid, sig)
-    except (FileNotFoundError, ProcessLookupError):
+    except (FileNotFoundError, ProcessLookupError, subprocess.CalledProcessError, OSError):
         pass
 
 
@@ -150,36 +209,55 @@ def running(pids):
 
 
 if worker:
-    for pid in owned_processes():
+    initial_owned, _ = owned_processes()
+    for pid in initial_owned:
         send(pid, signal.SIGTERM)
-    grace = time.monotonic() + 0.8
+    grace = time.monotonic() + 0.3
     while time.monotonic() < grace and running(known):
         time.sleep(0.02)
 
 # Stop the tree before killing it so a worker cannot fork between the scan and
 # the kill. Rescan for new children, including tagged processes adopted by PID 1.
 deadline = time.monotonic() + 5
-while (owned := owned_processes()):
+scan_failed = False
+while True:
+    owned, scan_ok = owned_processes()
+    if not scan_ok:
+        scan_failed = True
+    if not owned:
+        break
     while any(not status.startswith(("T", "t")) for status in owned.values()):
         for pid in owned:
             send(pid, signal.SIGSTOP)
         if time.monotonic() >= deadline:
+            # Best-effort kill pass over all revalidated owned processes so
+            # already-stopped siblings are not left suspended on timeout.
+            final_owned, _ = owned_processes()
+            for pid in final_owned:
+                send(pid, signal.SIGKILL)
             sys.exit("Could not stop the test group")
         time.sleep(0.01)
-        owned = owned_processes()
+        owned, scan_ok = owned_processes()
+        if not scan_ok:
+            scan_failed = True
     for pid in owned:
         send(pid, signal.SIGKILL)
     if time.monotonic() >= deadline:
         sys.exit("Test group processes survived cleanup")
     time.sleep(0.01)
+if scan_failed:
+    sys.exit("Incomplete process scan during test group cleanup")
 PY
     fi
     if [[ -n "$group_pid" ]]; then
-        kill -KILL "$group_pid" 2>/dev/null || :
         wait "$group_pid" 2>/dev/null || :
     fi
     group_pid=""
-    group_tag=""
+    if [[ "$status" -eq 0 ]]; then
+        [[ -n "$group_id_file" ]] && rm -f -- "$group_id_file" 2>/dev/null || :
+        group_id_file=""
+        group_tag=""
+    fi
     return "$status"
 }
 
@@ -211,19 +289,41 @@ run_group() {
     local name=$1 group_status cleanup_status
     shift
     group_tag="$$.$name.$RANDOM.$(date +%s)"
+    group_id_file="$suite_tmp/.group-id.$name.$$.$RANDOM"
+    rm -f -- "$group_id_file"
     set +e
     (
         export OCTO_GROUP_TAG="$group_tag"
-        # Restore signals ignored by asynchronous Bash commands or Python
-        # before exec so the fixture gets ordinary shell signal handling.
-        exec python3 -I - "$BASH" "$suite_file" "$name" "$suite_tmp" "$@" <<'PY'
+        unset BASH_ENV
+        # Restore signals ignored by asynchronous Bash commands or Python,
+        # start a dedicated session for ownership of env-cleared descendants,
+        # and publish the verified (pid, start_token) identity before exec.
+        exec python3 -I -B - "$BASH" "$suite_file" "$name" "$suite_tmp" "$group_id_file" "$@" <<'PY'
 import os
 import signal
+import subprocess
 import sys
 
 for sig in (signal.SIGHUP, signal.SIGINT, signal.SIGQUIT, signal.SIGTERM, signal.SIGPIPE):
     signal.signal(sig, signal.SIG_DFL)
-bash, suite, name, root, *args = sys.argv[1:]
+os.setsid()
+bash, suite, name, root, id_file, *args = sys.argv[1:]
+pid = os.getpid()
+if sys.platform.startswith("linux"):
+    with open(f"/proc/{pid}/stat", "rb") as stream:
+        start_token = stream.read().rsplit(b")", 1)[1].split()[19]
+    payload = f"{pid}\n".encode("ascii") + start_token + b"\n"
+else:
+    start_token = subprocess.check_output(
+        ["/bin/ps", "-o", "lstart=", "-p", str(pid)], text=True
+    ).strip()
+    if not start_token:
+        sys.exit("Unable to capture leader start time")
+    payload = f"{pid}\n{start_token}\n".encode("utf-8", "surrogateescape")
+tmp_id = f"{id_file}.tmp"
+with open(tmp_id, "wb") as stream:
+    stream.write(payload)
+os.replace(tmp_id, id_file)
 os.execv(bash, [bash, suite, "--c4-group", name, root, *args])
 PY
     ) &
@@ -240,36 +340,64 @@ PY
         trap - EXIT
         exit 130
     fi
-    if [[ "$group_status" -ne 0 || "$cleanup_status" -ne 0 ]]; then
+    if [[ "$cleanup_status" -ne 0 ]]; then
+        printf 'Group %s exited %s (cleanup %s)\n' "$name" "$group_status" "$cleanup_status" >&2
+        suite_status=1
+        group_cleanup_failed=1
+        return 0
+    fi
+    if [[ "$group_status" -ne 0 ]]; then
         printf 'Group %s exited %s (cleanup %s)\n' "$name" "$group_status" "$cleanup_status" >&2
         suite_status=1
     fi
 }
 
 run_groups() {
-    local groups=$1 name suite_tmp_base
+    local groups=$1 name suite_tmp_base _suite_dir_logical _pending_sig="" _candidate_tmp="" _mk_attempt=0
     local -a names
     shift
     IFS=' ' read -r -a names <<< "${groups//$'\n'/ }"
-    suite_file="$SCRIPT_DIR/${0##*/}"
+    _suite_dir_logical="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -L)" || exit 1
+    suite_file="$_suite_dir_logical/${0##*/}"
     suite_status=0
+    group_cleanup_failed=0
     suite_tmp=""
     group_pid=""
     group_tag=""
+    group_id_file=""
     set +m
 
     suite_tmp_base="${TEST_TMP_DIR:-${TMPDIR:-/tmp}}"
     mkdir -p -- "$suite_tmp_base" || exit 1
     suite_tmp_base="$(CDPATH='' cd -P -- "$suite_tmp_base" && pwd -P)" || exit 1
-    suite_tmp="$(mktemp -d "$suite_tmp_base/octo-suite.XXXXXX")" || exit 1
+    trap '_pending_sig=INT' INT
+    trap '_pending_sig=TERM' TERM
+    trap '_pending_sig=HUP' HUP
     trap cleanup_suite EXIT
+    while :; do
+        _mk_attempt=$((_mk_attempt + 1))
+        _candidate_tmp="$suite_tmp_base/octo-suite.$$.${RANDOM}.${_mk_attempt}"
+        if ( umask 077 && mkdir -- "$_candidate_tmp" ) 2>/dev/null; then
+            suite_tmp="$_candidate_tmp"
+            break
+        fi
+        if [[ "$_mk_attempt" -ge 100 ]]; then
+            exit 1
+        fi
+    done
     trap 'interrupt_suite INT' INT
     trap 'interrupt_suite TERM' TERM
     trap 'interrupt_suite HUP' HUP
+    if [[ -n "$_pending_sig" ]]; then
+        interrupt_suite "$_pending_sig"
+    fi
 
     for name in "${names[@]}"; do
         run_group "$name" "$@"
         set --
+        if [[ "$group_cleanup_failed" -ne 0 ]]; then
+            break
+        fi
     done
     cleanup_suite || suite_status=1
     trap - EXIT
@@ -2126,8 +2254,8 @@ source "$SCRIPT_DIR/../helpers/test-framework.sh"
 test_suite "Phase context slots (#724)"
 
 SESSION_LIB="$PROJECT_ROOT/scripts/lib/session.sh"
-FIXTURE="$(mktemp -d)"
-trap 'rm -rf "$FIXTURE"' EXIT
+FIXTURE="$TEST_TMP_DIR/phase-context-slots"
+mkdir -p -- "$FIXTURE"
 
 # Extract only the slot functions. Sourcing session.sh wholesale runs top-level
 # code (check_resume_session carries a `read -p`), which hangs a test run.
@@ -2276,8 +2404,8 @@ source "$SCRIPT_DIR/../helpers/test-framework.sh"
 test_suite "Phase output registry round-trip (#724)"
 
 SESSION_LIB="$PROJECT_ROOT/scripts/lib/session.sh"
-FIXTURE="$(mktemp -d)"
-trap 'rm -rf "$FIXTURE"' EXIT
+FIXTURE="$TEST_TMP_DIR/phase-output-registry"
+mkdir -p -- "$FIXTURE"
 
 # Extract only the reader. Sourcing session.sh wholesale executes top-level code
 # (check_resume_session carries a `read -p`), which hangs a test run.

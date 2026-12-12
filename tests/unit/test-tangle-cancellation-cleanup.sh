@@ -7,6 +7,9 @@ SCRIPT_DIR="$(CDPATH='' cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 source "$SCRIPT_DIR/test-flow-state-api.sh"
 
 if [[ "${1:-}" != --c4-group ]]; then
+    if [[ $# -gt 0 ]]; then
+        export _C4_DEADLINE_SOURCE_ROOT="$1"
+    fi
     run_groups 'tangle-cancellation-cleanup
         tangle-deadline-exit-race
         tangle-missing-done-marker
@@ -510,7 +513,7 @@ tangle-deadline-exit-race)
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
-SOURCE_ROOT="${1:-$PROJECT_ROOT}"
+SOURCE_ROOT="${1:-${_C4_DEADLINE_SOURCE_ROOT:-$PROJECT_ROOT}}"
 source "$SCRIPT_DIR/../helpers/test-framework.sh"
 test_suite "Tangle deadline identity exit race"
 
