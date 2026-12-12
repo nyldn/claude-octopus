@@ -1,4 +1,25 @@
 #!/usr/bin/env bash
+set -euo pipefail
+
+# Consolidated runtime suite: agent lifecycle and event-monitor contracts.
+# Each group below is a former standalone suite with its cases unchanged. The
+# wrapper reruns this file once per group (--octo-group NAME) in a fresh Bash
+# whose SIGINT and SIGQUIT are reset to SIG_DFL, so signal, timeout and
+# cancellation contracts see the dispositions of a directly launched suite.
+#
+# Groups, each formerly tests/unit/test-<group>.sh:
+#   agent-lifecycle-events
+#   lifecycle-events-498
+#   event-monitor
+
+octo_groups=(agent-lifecycle-events lifecycle-events-498 event-monitor)
+
+if [[ "${1:-}" == --octo-group && $# -eq 2 ]]; then
+octo_group="$2"
+set --
+set +euo pipefail
+case "$octo_group" in
+agent-lifecycle-events)
 # Regression coverage for agent lifecycle events and optional observer hook.
 
 set -euo pipefail
@@ -277,3 +298,237 @@ else
 fi
 
 test_summary
+;;
+lifecycle-events-498)
+# #498: coverage for the review.finding + synthesis lifecycle events —
+# event contract (emit shape) + HUD rendering (no write-only telemetry) +
+# the jq extraction review.sh uses to derive per-finding attributes.
+
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+
+# shellcheck source=/dev/null
+source "$SCRIPT_DIR/../helpers/test-framework.sh"
+log() { :; }
+# shellcheck source=/dev/null
+source "$PROJECT_ROOT/scripts/lib/events.sh"
+# shellcheck source=/dev/null
+source "$PROJECT_ROOT/scripts/lib/event-monitor.sh"
+
+test_suite "lifecycle events: review.finding + synthesis (#498)"
+
+FIXTURE="$(mktemp -d)"
+trap 'rm -rf "$FIXTURE"' EXIT INT TERM
+
+# ── review.finding event shape ────────────────────────────────────────────
+test_review_finding_shape() {
+    test_case "review.finding emits provider/severity/message/round attributes"
+    export OCTO_EVENT_LOG="$FIXTURE/rf.jsonl"
+    : > "$OCTO_EVENT_LOG"
+    octo_event_emit "review.finding" provider=codex severity=normal message="null deref in auth" round=1
+    if command -v python3 >/dev/null 2>&1; then
+        python3 -I - "$OCTO_EVENT_LOG" <<'PY' || { test_fail "review.finding JSON invalid"; return; }
+import json, sys
+row = json.loads(open(sys.argv[1]).readline())
+a = row["attributes"]
+assert row["event"] == "review.finding", row["event"]
+assert a["provider"] == "codex"
+assert a["severity"] == "normal"
+assert a["message"] == "null deref in auth"
+assert a["round"] == "1"
+PY
+    else
+        grep -q '"event":"review.finding"' "$OCTO_EVENT_LOG" || { test_fail "event name missing"; return; }
+    fi
+    test_pass
+}
+
+# ── synthesis event shape ───────────────────────────────────────────────────
+test_synthesis_shape() {
+    test_case "synthesis emits phase/provider/count attributes"
+    export OCTO_EVENT_LOG="$FIXTURE/syn.jsonl"
+    : > "$OCTO_EVENT_LOG"
+    octo_event_emit "synthesis" phase=review provider=claude-sonnet count=7
+    if command -v python3 >/dev/null 2>&1; then
+        python3 -I - "$OCTO_EVENT_LOG" <<'PY' || { test_fail "synthesis JSON invalid"; return; }
+import json, sys
+row = json.loads(open(sys.argv[1]).readline())
+a = row["attributes"]
+assert row["event"] == "synthesis", row["event"]
+assert a["phase"] == "review"
+assert a["provider"] == "claude-sonnet"
+assert a["count"] == "7"
+PY
+    else
+        grep -q '"event":"synthesis"' "$OCTO_EVENT_LOG" || { test_fail "event name missing"; return; }
+    fi
+    test_pass
+}
+
+# ── HUD renders the new events (no write-only telemetry) ─────────────────────
+test_hud_renders_review_finding() {
+    test_case "HUD formatter surfaces review.finding severity + message"
+    local line out
+    line='{"timestamp":"2026-07-01T00:00:00Z","event":"review.finding","source":"octopus","pid":1,"session_id":"s","attributes":{"provider":"codex","severity":"normal","message":"boom","round":"1"}}'
+    out="$(octo_hud_format_line "$line")" || { test_fail "formatter returned non-zero"; return; }
+    assert_contains "$out" "review.finding"
+    assert_contains "$out" "provider=codex"
+    assert_contains "$out" "severity=normal"
+    assert_contains "$out" "msg=boom"
+    test_pass
+}
+
+test_hud_renders_synthesis() {
+    test_case "HUD formatter surfaces synthesis count"
+    local line out
+    line='{"timestamp":"2026-07-01T00:00:00Z","event":"synthesis","source":"octopus","pid":1,"session_id":"s","attributes":{"phase":"parallel","provider":"agy","count":"5"}}'
+    out="$(octo_hud_format_line "$line")" || { test_fail "formatter returned non-zero"; return; }
+    assert_contains "$out" "synthesis"
+    assert_contains "$out" "provider=agy"
+    assert_contains "$out" "count=5"
+    test_pass
+}
+
+# ── the jq extraction review.sh uses to derive per-finding attributes ────────
+test_review_finding_extraction() {
+    test_case "review.sh jq extraction yields severity<TAB>title per finding"
+    local findings tsv
+    findings='[{"severity":"normal","title":"A","file":"x"},{"title":"B"},{"severity":"nit"}]'
+    tsv="$(printf '%s' "$findings" | jq -r '.[]? | [(.severity // "unknown"), (.title // .message // "")] | @tsv' 2>/dev/null)"
+    # 3 findings → 3 lines; missing severity → "unknown"; missing title → ""
+    assert_equals "3" "$(printf '%s\n' "$tsv" | grep -c .)"
+    assert_contains "$tsv" "normal	A"
+    assert_contains "$tsv" "unknown	B"
+    assert_contains "$tsv" "nit	"
+    test_pass
+}
+
+# ── council.sh attribution extraction (chair provider + member count) ────────
+test_council_synthesis_extraction() {
+    test_case "council.sh derives chair provider and member count for synthesis"
+    local chair provider members count
+    chair='{"persona":"planner","provider":"codex","seat":"chair"}'
+    provider="$(printf '%s' "$chair" | jq -r '.provider // "chair"' 2>/dev/null || echo chair)"
+    assert_equals "codex" "$provider"
+    # missing provider falls back to "chair"
+    provider="$(printf '%s' '{"seat":"chair"}' | jq -r '.provider // "chair"' 2>/dev/null || echo chair)"
+    assert_equals "chair" "$provider"
+    # member count tolerates comma- and space-separated rosters
+    members="planner, skeptic builder"
+    count="$(printf '%s' "$members" | tr ', ' '\n\n' | grep -c . 2>/dev/null || echo 0)"
+    assert_equals "3" "$count"
+    test_pass
+}
+
+# ── synthesis event carries council/debate phase attribution ─────────────────
+test_synthesis_phase_variants() {
+    test_case "synthesis event + HUD handle council and debate phases"
+    export OCTO_EVENT_LOG="$FIXTURE/syn-variants.jsonl"
+    : > "$OCTO_EVENT_LOG"
+    octo_event_emit "synthesis" phase=council provider=codex count=3
+    octo_event_emit "synthesis" phase=debate provider=quorum count=3
+    assert_equals "2" "$(grep -c '"event":"synthesis"' "$OCTO_EVENT_LOG")"
+    local out
+    out="$(octo_hud_format_line "$(head -1 "$OCTO_EVENT_LOG")")"
+    assert_contains "$out" "provider=codex"
+    assert_contains "$out" "count=3"
+    test_pass
+}
+
+test_review_finding_shape
+test_synthesis_shape
+test_hud_renders_review_finding
+test_hud_renders_synthesis
+test_review_finding_extraction
+test_council_synthesis_extraction
+test_synthesis_phase_variants
+
+test_summary
+;;
+event-monitor)
+set -uo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+
+source "$SCRIPT_DIR/../helpers/test-framework.sh"
+test_suite "Event monitor HUD (oco-8gw)"
+
+# shellcheck disable=SC1091
+source "$PROJECT_ROOT/scripts/lib/event-monitor.sh"
+
+FIXTURE="$(mktemp -d)"
+trap 'rm -rf "$FIXTURE"' EXIT
+
+_dispatch_end='{"timestamp":"2026-06-15T01:00:00Z","event":"dispatch.end","attributes":{"command":"codex","outcome":"ok","exit_code":"0"}}'
+_provider_status='{"timestamp":"2026-06-15T01:00:01Z","event":"provider.status","attributes":{"provider":"gemini","status":"degraded"}}'
+
+test_format_parses_event() {
+    test_case "octo_hud_format_line renders event name + key attributes"
+    local out
+    out="$(octo_hud_format_line "$_dispatch_end")"
+    if [[ "$out" == *dispatch.end* && "$out" == *codex* && "$out" == *outcome=ok* ]]; then
+        test_pass
+    else test_fail "unexpected format: $out"; fi
+}
+
+test_format_provider_status() {
+    test_case "octo_hud_format_line surfaces provider + status"
+    local out
+    out="$(octo_hud_format_line "$_provider_status")"
+    if [[ "$out" == *provider=gemini* && "$out" == *status=degraded* ]]; then
+        test_pass
+    else test_fail "unexpected: $out"; fi
+}
+
+test_malformed_skipped() {
+    test_case "malformed / blank input is skipped without error"
+    local rc1=0 rc2=0 rc3=0
+    octo_hud_format_line "not json at all" >/dev/null 2>&1 || rc1=$?
+    octo_hud_format_line "" >/dev/null 2>&1 || rc2=$?
+    octo_hud_format_line "{}" >/dev/null 2>&1 || rc3=$?
+    # All should return non-zero (nothing rendered) and not crash the caller.
+    if [[ "$rc1" -ne 0 && "$rc2" -ne 0 && "$rc3" -ne 0 ]]; then test_pass
+    else test_fail "expected non-zero for malformed (got $rc1/$rc2/$rc3)"; fi
+}
+
+test_degrades_when_not_tty() {
+    test_case "octo_hud_run is a no-op when stdout is not a TTY"
+    local f="$FIXTURE/ev.jsonl"; printf '%s\n' "$_dispatch_end" > "$f"
+    # stdout is captured (a pipe, not a TTY) → expect no output, clean exit.
+    local out rc
+    out="$(octo_hud_run "$f" 2>/dev/null)"; rc=$?
+    if [[ -z "$out" && "$rc" -eq 0 ]]; then test_pass
+    else test_fail "expected no output + rc=0 in non-TTY (rc=$rc, out='${out:0:40}')"; fi
+}
+
+test_format_parses_event
+test_format_provider_status
+test_malformed_skipped
+test_degrades_when_not_tty
+
+test_summary
+;;
+*)
+    printf 'unknown test group: %s\n' "$octo_group" >&2
+    exit 2
+    ;;
+esac
+exit
+fi
+
+_c6_orig_pwd="$(pwd -P)"
+_c6_dir_arg="${BASH_SOURCE[0]%/*}"
+[[ "$_c6_dir_arg" == "${BASH_SOURCE[0]}" ]] && _c6_dir_arg="."
+case "$_c6_dir_arg" in
+    /*) ;;
+    *) _c6_dir_arg="${_c6_orig_pwd%/}/$_c6_dir_arg" ;;
+esac
+_C6_SUITE_DIR="$(CDPATH='' cd -P -- "$_c6_dir_arg" && pwd -P)"
+unset _c6_orig_pwd _c6_dir_arg
+
+# shellcheck source=tests/helpers/c6-group-supervisor.sh
+source "$_C6_SUITE_DIR/../helpers/c6-group-supervisor.sh"
+c6_run_suite_groups "${BASH_SOURCE[0]}" "${octo_groups[@]}"

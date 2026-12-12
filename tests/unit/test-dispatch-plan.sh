@@ -1,6 +1,28 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Consolidated runtime suite: dispatch plan, round-trip, profile and smoke exclusion contracts.
+# Each group below is a former standalone suite with its cases unchanged. The
+# wrapper reruns this file once per group (--octo-group NAME) in a fresh Bash
+# whose SIGINT and SIGQUIT are reset to SIG_DFL, so signal, timeout and
+# cancellation contracts see the dispositions of a directly launched suite.
+#
+# Groups, each formerly tests/unit/test-<group>.sh:
+#   dispatch-plan
+#   dispatch-round-trip
+#   execution-profile-dispatch
+#   smoke-test-dispatch-exclusion
+
+octo_groups=(dispatch-plan dispatch-round-trip execution-profile-dispatch smoke-test-dispatch-exclusion)
+
+if [[ "${1:-}" == --octo-group && $# -eq 2 ]]; then
+octo_group="$2"
+set --
+set +euo pipefail
+case "$octo_group" in
+dispatch-plan)
+set -euo pipefail
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT_SOURCE="$(cd "$SCRIPT_DIR/../.." && pwd)"
 source "$SCRIPT_DIR/../helpers/test-framework.sh"
@@ -173,3 +195,425 @@ else
 fi
 
 test_summary
+;;
+dispatch-round-trip)
+# Every provider's emitted dispatch command must survive validation (#750).
+#
+# validate_agent_command has been asserted shim-by-shim: a test names one shim,
+# checks it is allowed, and the next provider added to dispatch has no such
+# test. That has failed four times in one cycle, each time silently, each time
+# only discovered when a user's dispatch aborted with "Invalid agent command":
+#
+#   #696  commandcode   rejected by the model-config whitelist
+#   #697  copilot       copilot-exec.sh missing from the shim allowlist
+#   #705  agy           agy-exec.sh missing from the shim allowlist
+#   #769  grok          grok-exec.sh missing, plus the env-prefixed form
+#         claude-sdk    claude-sdk-exec.sh missing, same
+#
+# This suite closes the loop by deriving its work list from the provider
+# registry rather than a hand-kept list, so a provider added to the registry is
+# covered here the moment it exists.
+#
+# Design note, learned by getting it wrong first. The obvious version of this
+# test iterates the shim files in scripts/helpers/ and asserts each path
+# validates. That produces false failures: dispatch never emits a bare
+# gemini-exec.sh path, only `env NODE_NO_WARNINGS=1 .../gemini-exec.sh <model>`,
+# and the bare path is correctly rejected. The command that matters is the one
+# get_agent_command actually emits, so that is what this asserts.
+set -uo pipefail
+
+SCRIPT_DIR="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_ROOT="$(cd -P "$SCRIPT_DIR/../.." && pwd)"
+
+source "$SCRIPT_DIR/../helpers/test-framework.sh"
+test_suite "Dispatch command round-trip (#750)"
+
+# dispatch.sh reaches model-resolver.sh and provider-routing.sh at call time;
+# without them get_agent_command returns empty for every provider and the whole
+# suite would pass vacuously. The count guard below is what catches that.
+export _BARE_OPT="${_BARE_OPT:-}"
+export OCTOPUS_PLATFORM="${OCTOPUS_PLATFORM:-Linux}"
+export PLUGIN_DIR="${PLUGIN_DIR:-$PROJECT_ROOT}"
+export CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT:-$PROJECT_ROOT}"
+
+for _lib in provider-registry utils model-resolver provider-routing dispatch; do
+    # shellcheck source=/dev/null
+    source "$PROJECT_ROOT/scripts/lib/${_lib}.sh" 2>/dev/null || true
+done
+
+test_case "the dispatch and validation entry points are loaded"
+if declare -f get_agent_command >/dev/null 2>&1 &&
+   declare -f validate_agent_command >/dev/null 2>&1 &&
+   declare -f octo_provider_ids >/dev/null 2>&1; then
+    test_pass
+else
+    test_fail "get_agent_command, validate_agent_command or octo_provider_ids is undefined — the suite cannot judge anything"
+fi
+
+# Derived from the registry (#762), not hardcoded. A provider registered on the
+# model-config surface is dispatched from it, so that is the right work list.
+# octo_provider_ids emits a single space-separated line; normalise to one per
+# line here so every consumer below can read it the same way. Reading it as
+# newline-delimited treats the whole roster as one provider name, which yields
+# an empty command for it and a silently vacuous pass.
+providers="$(octo_provider_ids model-config 2>/dev/null | tr ' ' '\n' | grep -v '^$' || true)"
+
+test_case "the provider registry yields a work list"
+provider_count="$(printf '%s\n' "$providers" | grep -c . || true)"
+if [[ "${provider_count:-0}" -ge 10 ]]; then
+    test_pass
+else
+    test_fail "registry returned ${provider_count} providers — expected at least 10, so every assertion below would be near-vacuous"
+fi
+
+# The assertion. Each provider's *emitted* command must validate.
+#
+# Providers whose command is empty are recorded, not failed: several
+# (atlascloud, the openai-compatible family) resolve a model only when their
+# API key or config is present, and CI has neither. An empty command is not a
+# dispatch that would be rejected — it is a provider that never dispatches.
+# The emitted count is asserted separately so this cannot pass by emitting
+# nothing at all.
+rejected=""
+emitted=0
+skipped=""
+while IFS= read -r provider; do
+    [[ -n "$provider" ]] || continue
+    cmd="$(get_agent_command "$provider" probe researcher 2>/dev/null || true)"
+    if [[ -z "$cmd" ]]; then
+        skipped="$skipped $provider"
+        continue
+    fi
+    emitted=$((emitted + 1))
+    if ! validate_agent_command "$cmd" >/dev/null 2>&1; then
+        rejected="$rejected ${provider}"
+    fi
+done < <(printf '%s\n' "$providers")
+
+test_case "every emitted dispatch command passes validate_agent_command"
+if [[ -z "$rejected" ]]; then
+    test_pass
+else
+    test_fail "dispatch emits commands that validation rejects, so these providers abort before their CLI runs:${rejected} — add the shape to validate_agent_command's allowlist (see #769)"
+fi
+
+# Guards a vacuous pass: if model resolution breaks, every command would be
+# empty and the assertion above would be trivially satisfied.
+test_case "most registered providers actually emit a command"
+if [[ "$emitted" -ge 10 ]]; then
+    test_pass
+else
+    test_fail "only ${emitted} of ${provider_count} providers emitted a command (skipped:${skipped:-none}) — model resolution is probably broken, which would make the round-trip assertion vacuous"
+fi
+
+# The specific regressions this suite exists to prevent, pinned by name. If the
+# derivation above ever stops covering them, these still fail.
+test_case "the four providers with a history of silent rejection are covered"
+missing=""
+for provider in commandcode copilot agy grok; do
+    printf '%s\n' "$providers" | grep -qx "$provider" || missing="$missing $provider"
+done
+if [[ -z "$missing" ]]; then
+    test_pass
+else
+    test_fail "registry no longer lists:${missing} — #696, #697, #705 and #769 would go uncovered"
+fi
+
+# A validator that accepts everything would make all of the above meaningless.
+test_case "validate_agent_command still rejects a command it should"
+if validate_agent_command "/tmp/definitely-not-a-shim.sh --pwn" >/dev/null 2>&1; then
+    test_fail "validation accepted an arbitrary path — the assertions above prove nothing"
+else
+    test_pass
+fi
+
+test_summary
+;;
+execution-profile-dispatch)
+set -euo pipefail
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+source "$ROOT/tests/helpers/test-framework.sh"
+test_suite "execution profile dispatch"
+export PLUGIN_DIR="$ROOT"
+export OCTOPUS_PLATFORM=Linux
+export OPENAI_COMPAT_BASE_URL=https://example.invalid/v1
+export OPENAI_API_KEY=test-key
+export _BARE_OPT=""
+log(){ :; }
+migrate_provider_config(){ :; }
+resolve_octopus_model(){ echo model; }
+get_agent_model(){ case "$1" in codex*) echo gpt-5.6;; claude*) echo sonnet;; openai-*) echo deepseek-ai/DeepSeek-V4-Pro;; *) echo model;; esac; }
+validate_model_name(){ return 0; }
+source "$ROOT/scripts/lib/execution-profile.sh"
+source "$ROOT/scripts/lib/dispatch.sh"
+get_agent_model(){ case "$1" in codex*) echo gpt-5.6;; claude*) echo sonnet;; openai-*) echo deepseek-ai/DeepSeek-V4-Pro;; *) echo model;; esac; }
+validate_model_name(){ return 0; }
+assert_contains() {
+  local haystack="$1" needle="$2"
+  test_case "contains: $needle"
+  if [[ "$haystack" == *"$needle"* ]]; then test_pass; else test_fail "missing [$needle] in [$haystack]"; return 0; fi
+}
+assert_not_contains() {
+  local haystack="$1" needle="$2"
+  test_case "does not contain: $needle"
+  if [[ "$haystack" != *"$needle"* ]]; then test_pass; else test_fail "unexpected [$needle] in [$haystack]"; return 0; fi
+}
+export OCTOPUS_REASONING_POLICY=strict
+export OCTOPUS_CODEX_REASONING=medium
+cmd=$(get_agent_command codex council logic-reviewer)
+assert_contains "$cmd" "--model gpt-5.6"
+assert_contains "$cmd" 'model_reasoning_effort="medium"'
+unset OCTOPUS_CODEX_REASONING
+export OCTOPUS_CLAUDE_REASONING=high
+export SUPPORTS_EFFORT_COMMAND=true
+export SUPPORTS_EFFORT_CLI_FLAG=true
+cmd=$(get_agent_command claude-sonnet review code-reviewer)
+assert_contains "$cmd" "--model sonnet"
+assert_contains "$cmd" "--effort high"
+export SUPPORTS_EFFORT_COMMAND=false
+cmd=$(get_agent_command claude-sonnet review code-reviewer)
+assert_not_contains "$cmd" "--effort"
+export SUPPORTS_EFFORT_COMMAND=true
+unset OCTOPUS_CLAUDE_REASONING
+export OCTOPUS_OPENAI_COMPATIBLE_AGENT_REASONING=medium
+cmd=$(get_agent_command openai-compatible-agent develop implementer)
+assert_contains "$cmd" "--model deepseek-ai/DeepSeek-V4-Pro"
+assert_contains "$cmd" "--reasoning-effort medium"
+unset OCTOPUS_OPENAI_COMPATIBLE_AGENT_REASONING
+# Legacy Gemini identifiers are canonicalized to the AGY Google seat. AGY
+# selects its own model/reasoning policy, so Octopus emits only the wrapper.
+cmd=$(get_agent_command gemini research researcher)
+assert_contains "$cmd" "agy-exec.sh"
+# Workflow roles are prose ("Technical implementation analysis"); the resolver
+# must sanitize them into valid env-var names instead of aborting dispatch.
+cmd=$(get_agent_command codex probe "Technical implementation analysis")
+assert_contains "$cmd" "--model gpt-5.6"
+export OCTOPUS_PROBE_TECHNICAL_IMPLEMENTATION_ANALYSIS_REASONING=medium
+cmd=$(get_agent_command codex probe "Technical implementation analysis")
+assert_contains "$cmd" 'model_reasoning_effort="medium"'
+unset OCTOPUS_PROBE_TECHNICAL_IMPLEMENTATION_ANALYSIS_REASONING
+# providers.<p>.reasoning is the v3.0 model slot, so provider-level effort
+# lives in reasoning_effort/reasoning_policy beside it.
+unset OCTOPUS_REASONING_POLICY
+export OCTOPUS_PROVIDERS_CONFIG="$TEST_TMP_DIR/providers.json"
+cat > "$OCTOPUS_PROVIDERS_CONFIG" <<'JSON'
+{
+  "version": "3.0",
+  "providers": {
+    "codex": {"default": "gpt-5.6-sol", "reasoning": "gpt-5.6-sol", "reasoning_effort": "medium"},
+    "openai-compatible-agent": {"reasoning_effort": "low", "reasoning_policy": "strict"}
+  }
+}
+JSON
+cmd=$(get_agent_command codex review code-reviewer)
+assert_contains "$cmd" 'model_reasoning_effort="medium"'
+cmd=$(get_agent_command openai-compatible-agent develop implementer)
+assert_contains "$cmd" "--reasoning-effort low --reasoning-policy strict"
+cat > "$OCTOPUS_PROVIDERS_CONFIG" <<'JSON'
+{
+  "version": "3.0",
+  "providers": {
+    "codex": {"reasoning": {"default": "high", "policy": "best_effort"}}
+  }
+}
+JSON
+cmd=$(get_agent_command codex review code-reviewer)
+assert_contains "$cmd" 'model_reasoning_effort="high"'
+unset OCTOPUS_PROVIDERS_CONFIG
+# ultra is a Codex reasoning effort (GPT-6 Astra and Sol); other providers clamp it to their top level.
+export OCTOPUS_REASONING_POLICY=strict
+export OCTOPUS_CODEX_REASONING=ultra
+cmd=$(get_agent_command codex develop implementer)
+assert_contains "$cmd" 'model_reasoning_effort="ultra"'
+unset OCTOPUS_CODEX_REASONING
+export OCTOPUS_CLAUDE_REASONING=ultra
+cmd=$(get_agent_command claude-sonnet review code-reviewer)
+assert_contains "$cmd" "--effort max"
+assert_not_contains "$cmd" "--effort ultra"
+unset OCTOPUS_CLAUDE_REASONING
+export OCTOPUS_OPENAI_COMPATIBLE_AGENT_REASONING=ultra
+cmd=$(get_agent_command openai-compatible-agent develop implementer)
+assert_contains "$cmd" "--reasoning-effort high"
+unset OCTOPUS_OPENAI_COMPATIBLE_AGENT_REASONING
+unset OCTOPUS_REASONING_POLICY
+# Standalone dispatch does not source providers.sh or its version_compare helper.
+mkdir -p "$TEST_TMP_DIR/bin"
+cat > "$TEST_TMP_DIR/bin/claude" <<'FIXTURE'
+#!/usr/bin/env bash
+printf '2.1.260 (Claude Code)\n'
+FIXTURE
+chmod +x "$TEST_TMP_DIR/bin/claude"
+export PATH="$TEST_TMP_DIR/bin:$PATH" OCTOPUS_CLAUDE_ADVISOR=opus
+unset CLAUDE_CODE_VERSION
+cmd=$(get_agent_command claude-sonnet review code-reviewer)
+assert_contains "$cmd" "--advisor opus"
+cmd=$(OCTOPUS_REFINEMENT_JUDGE=true get_agent_command claude-sonnet review code-reviewer)
+assert_contains "$cmd" "--advisor off"
+assert_not_contains "$cmd" "--advisor opus"
+cmd=$(get_agent_command claude-sonnet:claude-sonnet-5-5 review code-reviewer)
+assert_contains "$cmd" "--advisor off"
+assert_not_contains "$cmd" "--advisor opus"
+unset CLAUDE_CODE_VERSION OCTOPUS_CLAUDE_ADVISOR
+test_summary
+;;
+smoke-test-dispatch-exclusion)
+# Regression coverage for #840: a provider that fails the current run's
+# smoke test must not be selected into probe/discover dispatch a moment later.
+#
+# Two things had to be true for that to hold, and each half is its own bug:
+#   1. provider_smoke_test() (lib/smoke.sh) must record *which* provider
+#      failed somewhere a later dispatch decision can see.
+#   2. get_dispatch_strategy() (lib/embrace.sh) must actually consult that
+#      record, not just `command -v <provider>`.
+
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+
+# shellcheck source=/dev/null
+source "$SCRIPT_DIR/../helpers/test-framework.sh"
+
+test_suite "smoke test failures exclude providers from dispatch"
+
+log() { :; }
+
+WORKSPACE_DIR="$TEST_TMP_DIR/workspace"
+HOME="$TEST_TMP_DIR/home"
+FAKE_BIN_DIR="$TEST_TMP_DIR/bin"
+mkdir -p "$WORKSPACE_DIR" "$HOME" "$FAKE_BIN_DIR"
+
+# ─── Part 1: provider_smoke_test's per-result tally marks failures dead ───
+
+# shellcheck source=/dev/null
+source "$PROJECT_ROOT/scripts/lib/quota-watcher.sh"
+# shellcheck source=/dev/null
+source "$PROJECT_ROOT/scripts/lib/smoke.sh"
+
+pass_count=0
+fail_count=0
+skip_count=0
+
+# Simulate a provider that failed an earlier smoke test but has now recovered.
+octo_quota_mark_dead "codex" 0
+_smoke_tally_result "codex" "PASS"
+_smoke_tally_result "gemini" "UNKNOWN:gemini-3.1-pro-preview"
+_smoke_tally_result "agy" "SKIP"
+
+test_case "_smoke_tally_result marks a failed provider quota-dead"
+if octo_quota_is_dead "gemini"; then
+    test_pass
+else
+    test_fail "gemini failed its smoke test but was not marked quota-dead"
+fi
+
+test_case "_smoke_tally_result clears a passing provider's stale dead marker"
+if ! octo_quota_is_dead "codex"; then
+    test_pass
+else
+    test_fail "codex passed its smoke test but its stale dead marker remained"
+fi
+
+test_case "successful smoke also clears stale per-provider expiry metadata"
+if ! grep -q "^codex	" "$(octo_quota_dead_meta_file)" 2>/dev/null; then
+    test_pass
+else
+    test_fail "codex passed its smoke test but stale permanent metadata remained"
+fi
+
+test_case "_smoke_tally_result does not mark a skipped provider quota-dead"
+if ! octo_quota_is_dead "agy"; then
+    test_pass
+else
+    test_fail "agy was skipped (not tested) but was marked quota-dead anyway"
+fi
+
+test_case "_smoke_tally_result tallies pass/fail/skip correctly"
+if [[ "$pass_count" -eq 1 && "$fail_count" -eq 1 && "$skip_count" -eq 1 ]]; then
+    test_pass
+else
+    test_fail "expected 1 pass / 1 fail / 1 skip, got ${pass_count}/${fail_count}/${skip_count}"
+fi
+
+# ─── Part 2: get_dispatch_strategy honors the quota-dead marker ───
+
+cat > "$FAKE_BIN_DIR/codex" <<'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
+cat > "$FAKE_BIN_DIR/gemini" <<'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
+cat > "$FAKE_BIN_DIR/agy" <<'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
+chmod +x "$FAKE_BIN_DIR/codex" "$FAKE_BIN_DIR/gemini" "$FAKE_BIN_DIR/agy"
+export PATH="$FAKE_BIN_DIR:$PATH"
+
+# shellcheck source=/dev/null
+source "$PROJECT_ROOT/scripts/lib/embrace.sh"
+
+# gemini "just failed" this run's smoke test; codex passed.
+octo_quota_mark_dead "gemini"
+
+OCTOPUS_DISPATCH_STRATEGY="smart"
+result="$(get_dispatch_strategy "research this topic" "research")"
+
+test_case "get_dispatch_strategy excludes a provider marked quota-dead by smoke test"
+if [[ "$result" != *"gemini"* ]]; then
+    test_pass
+else
+    test_fail "gemini was marked quota-dead but still appeared in dispatch: $result"
+fi
+
+test_case "get_dispatch_strategy still selects a provider that is not quota-dead"
+if [[ "$result" == *"codex"* ]]; then
+    test_pass
+else
+    test_fail "codex is healthy and on PATH but was excluded from dispatch: $result"
+fi
+
+full_result="$(OCTOPUS_DISPATCH_STRATEGY=full get_dispatch_strategy "unused" "unused")"
+
+test_case "get_dispatch_strategy (full) also excludes a quota-dead provider"
+if [[ "$full_result" != *"gemini"* && "$full_result" == *"codex"* ]]; then
+    test_pass
+else
+    test_fail "full strategy did not exclude quota-dead gemini while keeping codex: $full_result"
+fi
+
+octo_quota_mark_dead "agy"
+minimal_result="$(OCTOPUS_DISPATCH_STRATEGY=minimal get_dispatch_strategy "unused" "unused")"
+
+test_case "get_dispatch_strategy (minimal) falls through dead Google seats to codex"
+if [[ "$minimal_result" == *"codex"* && "$minimal_result" != *"gemini"* && "$minimal_result" != *"agy"* ]]; then
+    test_pass
+else
+    test_fail "minimal strategy did not fall through dead gemini/agy seats to codex: $minimal_result"
+fi
+
+test_summary
+;;
+*)
+    printf 'unknown test group: %s\n' "$octo_group" >&2
+    exit 2
+    ;;
+esac
+exit
+fi
+
+_c6_orig_pwd="$(pwd -P)"
+_c6_dir_arg="${BASH_SOURCE[0]%/*}"
+[[ "$_c6_dir_arg" == "${BASH_SOURCE[0]}" ]] && _c6_dir_arg="."
+case "$_c6_dir_arg" in
+    /*) ;;
+    *) _c6_dir_arg="${_c6_orig_pwd%/}/$_c6_dir_arg" ;;
+esac
+_C6_SUITE_DIR="$(CDPATH='' cd -P -- "$_c6_dir_arg" && pwd -P)"
+unset _c6_orig_pwd _c6_dir_arg
+
+# shellcheck source=tests/helpers/c6-group-supervisor.sh
+source "$_C6_SUITE_DIR/../helpers/c6-group-supervisor.sh"
+c6_run_suite_groups "${BASH_SOURCE[0]}" "${octo_groups[@]}"

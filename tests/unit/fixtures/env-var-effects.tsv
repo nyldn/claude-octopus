@@ -19,7 +19,7 @@ OCTOPUS_HOOK_PROFILE	covered-by	test-install-readiness.sh
 OCTOPUS_AGENT_	placeholder	doc template fragment, not a real variable
 OCTOPUS_AGENT_LIFECYCLE_HOOK	covered-by	test-agent-lifecycle-events.sh
 OCTOPUS_AGENT_LIFECYCLE_HOOK_LOG	covered-by	test-agent-lifecycle-events.sh
-OCTOPUS_AGENT_TIMEOUT	covered-by	test-grasp-timeout-resilience.sh
+OCTOPUS_AGENT_TIMEOUT	covered-by	test-heartbeat-timeout.sh
 OCTOPUS_AGY_MODEL	covered-by	test-agy-provider.sh
 OCTOPUS_ALLOW_FULL_KIMI_ENV	covered-by	test-kimi-provider.sh
 OCTOPUS_ANTHROPIC_API_CONTEXT_BUDGET	covered-by	test-anthropic-api-provider.sh
@@ -42,7 +42,7 @@ OCTOPUS_CLAUDE_SDK_MODEL	covered-by	test-claude-sdk-provider.sh
 OCTOPUS_CLAUDE_SMOKE_TIMEOUT	covered-by	test-agent-summary.sh
 OCTOPUS_CODEX_ACTIVE_SESSION	covered-by	test-plugin-update-health.sh
 OCTOPUS_CODEX_MODEL	covered-by	test-provider-routing-regressions.sh
-OCTOPUS_CODEX_REASONING	covered-by	test-execution-profile-dispatch.sh
+OCTOPUS_CODEX_REASONING	covered-by	test-dispatch-plan.sh
 OCTOPUS_CODEX_SANDBOX	covered-by	test-codex-sandbox-mode.sh
 OCTOPUS_CODEX_CACHED_INPUT_RATIO	covered-by	test-council-seat-telemetry.sh
 OCTOPUS_GROK_APPROVE	covered-by	test-grok-provider.sh
@@ -133,7 +133,7 @@ OCTOPUS_TANGLE_CONTEXTUAL_READ_ROOTS	covered-by	test-tangle-contextual-read-scop
 OCTOPUS_TANGLE_READ_SCOPE_MODE	covered-by	test-tangle-contextual-read-scope.sh
 OCTOPUS_TANGLE_RUN_WORKTREE	covered-by	test-tangle-run-worktree.sh
 OCTOPUS_TRACE_MODELS	skip	emits trace lines to stderr; covered indirectly by model-resolver suites
-OCTOPUS_WORKFLOW_STATE_DIR	covered-by	test-probe-cancellation-cleanup.sh
+OCTOPUS_WORKFLOW_STATE_DIR	covered-by	test-process-control.sh
 OCTOPUS_WORKSPACE	covered-by	test-post-tool-dispatch.sh
 OCTOPUS_X_MODEL	placeholder	doc template fragment, not a real variable
 OCTOPUS_CURSOR_AGENT_MODE	covered-by	test-cursor-agent-provider.sh

@@ -1,6 +1,27 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Consolidated runtime suite: PID ledger, crash recovery and result retention contracts.
+# Each group below is a former standalone suite with its cases unchanged. The
+# wrapper reruns this file once per group (--octo-group NAME) in a fresh Bash
+# whose SIGINT and SIGQUIT are reset to SIG_DFL, so signal, timeout and
+# cancellation contracts see the dispositions of a directly launched suite.
+#
+# Groups, each formerly tests/unit/test-<group>.sh:
+#   pid-ledger-python
+#   crash-recovery
+#   result-retention
+
+octo_groups=(pid-ledger-python crash-recovery result-retention)
+
+if [[ "${1:-}" == --octo-group && $# -eq 2 ]]; then
+octo_group="$2"
+set --
+set +euo pipefail
+case "$octo_group" in
+pid-ledger-python)
+set -euo pipefail
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 source "$SCRIPT_DIR/../helpers/test-framework.sh"
@@ -306,3 +327,390 @@ else
 fi
 
 test_summary
+;;
+crash-recovery)
+# Group: crash-recovery
+# Tests crash-recovery with secret sanitization (v8.19.0)
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+
+source "$SCRIPT_DIR/../helpers/test-framework.sh"
+
+test_suite "Crash-Recovery with Secret Sanitization"
+
+# Combined search target (functions decomposed to lib/ in v9.7.7+)
+ALL_SRC=$(mktemp)
+trap 'rm -f "$ALL_SRC"' EXIT
+cat "$PROJECT_ROOT/scripts/orchestrate.sh" "$PROJECT_ROOT/scripts/lib/"*.sh > "$ALL_SRC" 2>/dev/null
+
+test_sanitize_secrets_function_exists() {
+    test_case "sanitize_secrets function exists"
+
+    if grep -q "sanitize_secrets()" "$ALL_SRC"; then
+        test_pass
+    else
+        test_fail "sanitize_secrets function not found"
+    fi
+}
+
+test_checkpoint_functions_exist() {
+    test_case "Checkpoint functions exist"
+
+    if grep -q "save_agent_checkpoint()" "$ALL_SRC" && \
+       grep -q "load_agent_checkpoint()" "$ALL_SRC" && \
+       grep -q "cleanup_expired_checkpoints()" "$ALL_SRC"; then
+        test_pass
+    else
+        test_fail "Not all checkpoint functions found"
+    fi
+}
+
+test_sanitize_api_keys() {
+    test_case "Sanitizes sk-* API keys"
+
+    local func_body
+    func_body=$(sed -n '/^sanitize_secrets()/,/^}/p' "$ALL_SRC")
+
+    if grep -q 'sk-.*REDACTED' <<< "$func_body"; then
+        test_pass
+    else
+        test_fail "sk-* API key sanitization not found"
+    fi
+}
+
+test_sanitize_aws_keys() {
+    test_case "Sanitizes AKIA* AWS keys"
+
+    local func_body
+    func_body=$(sed -n '/^sanitize_secrets()/,/^}/p' "$ALL_SRC")
+
+    if grep -q 'AKIA.*REDACTED' <<< "$func_body"; then
+        test_pass
+    else
+        test_fail "AKIA* AWS key sanitization not found"
+    fi
+}
+
+test_sanitize_github_tokens() {
+    test_case "Sanitizes ghp_/gho_* GitHub tokens"
+
+    local func_body
+    func_body=$(sed -n '/^sanitize_secrets()/,/^}/p' "$ALL_SRC")
+
+    if grep -q 'ghp_.*REDACTED' <<< "$func_body" && grep -q 'gho_.*REDACTED' <<< "$func_body"; then
+        test_pass
+    else
+        test_fail "GitHub token sanitization not found"
+    fi
+}
+
+test_sanitize_bearer_tokens() {
+    test_case "Sanitizes Bearer tokens"
+
+    # Check behavior rather than the spelling of the sanitizer's regex.
+    # shellcheck source=/dev/null
+    source "$PROJECT_ROOT/scripts/lib/secure.sh"
+    local scheme input expected
+    for scheme in Bearer bearer bEaReR; do
+        input="Authorization: $scheme fixture-credential-value-12345"
+        expected="Authorization: $scheme [REDACTED-BEARER]"
+        if [[ "$(sanitize_secrets "$input")" != "$expected" ]]; then
+            test_fail "Bearer token was retained for scheme $scheme"
+            return
+        fi
+    done
+    test_pass
+}
+
+test_sanitize_jwt_tokens() {
+    test_case "Sanitizes JWT tokens"
+
+    local func_body
+    func_body=$(sed -n '/^sanitize_secrets()/,/^}/p' "$ALL_SRC")
+
+    if grep -q 'eyJ.*REDACTED' <<< "$func_body"; then
+        test_pass
+    else
+        test_fail "JWT token sanitization not found"
+    fi
+}
+
+test_sanitize_private_keys() {
+    test_case "Sanitizes private key blocks"
+
+    local func_body
+    func_body=$(sed -n '/^sanitize_secrets()/,/^}/p' "$ALL_SRC")
+
+    if grep -qE 'PRIVATE KEY.*REDACTED|BEGIN.*REDACTED' <<< "$func_body"; then
+        test_pass
+    else
+        test_fail "Private key sanitization not found"
+    fi
+}
+
+test_sanitize_connection_strings() {
+    test_case "Sanitizes database connection strings"
+
+    local func_body
+    func_body=$(sed -n '/^sanitize_secrets()/,/^}/p' "$ALL_SRC")
+
+    if grep -q 'postgres://.*REDACTED' <<< "$func_body" && \
+       grep -q 'mysql://.*REDACTED' <<< "$func_body" && \
+       grep -q 'mongodb://.*REDACTED' <<< "$func_body" && \
+       grep -q 'redis://.*REDACTED' <<< "$func_body"; then
+        test_pass
+    else
+        test_fail "Connection string sanitization not found"
+    fi
+}
+
+test_sanitize_password_patterns() {
+    test_case "Sanitizes password= patterns"
+
+    local func_body
+    func_body=$(sed -n '/^sanitize_secrets()/,/^}/p' "$ALL_SRC")
+
+    if grep -q 'password=.*REDACTED' <<< "$func_body"; then
+        test_pass
+    else
+        test_fail "Password pattern sanitization not found"
+    fi
+}
+
+test_sanitize_gitlab_slack() {
+    test_case "Sanitizes GitLab PATs and Slack tokens"
+
+    local func_body
+    func_body=$(sed -n '/^sanitize_secrets()/,/^}/p' "$ALL_SRC")
+
+    if grep -q 'glpat-.*REDACTED' <<< "$func_body" && \
+       grep -q 'xox.*REDACTED' <<< "$func_body"; then
+        test_pass
+    else
+        test_fail "GitLab/Slack sanitization not found"
+    fi
+}
+
+test_checkpoint_debounce() {
+    test_case "Checkpoint has 5-minute debounce"
+
+    local func_body
+    func_body=$(sed -n '/^save_agent_checkpoint()/,/^}/p' "$ALL_SRC")
+
+    if grep -qE "300|5 min" <<< "$func_body"; then
+        test_pass
+    else
+        test_fail "5-minute debounce not found"
+    fi
+}
+
+test_checkpoint_expiry() {
+    test_case "Checkpoints expire after 24h"
+
+    local func_body
+    func_body=$(sed -n '/^load_agent_checkpoint()/,/^}/p' "$ALL_SRC")
+
+    if grep -q "86400" <<< "$func_body"; then
+        test_pass
+    else
+        test_fail "24h expiry (86400) not found"
+    fi
+}
+
+test_checkpoint_truncation() {
+    test_case "Checkpoint output truncated to 4096 chars"
+
+    local func_body
+    func_body=$(sed -n '/^save_agent_checkpoint()/,/^}/p' "$ALL_SRC")
+
+    if grep -q "4096" <<< "$func_body"; then
+        test_pass
+    else
+        test_fail "4096 char truncation not found"
+    fi
+}
+
+test_checkpoint_in_spawn_agent_failure() {
+    test_case "Checkpoint saved in spawn_agent failure path"
+
+    local failure_context
+    failure_context=$(grep -B 5 -A 5 "save_agent_checkpoint" "$ALL_SRC" || true)
+    if grep -qE "FAILED|failed|spawn_agent" <<< "$failure_context"; then
+        test_pass
+    else
+        test_fail "Checkpoint not saved on failure"
+    fi
+}
+
+test_checkpoint_in_spawn_agent_start() {
+    test_case "Checkpoint loaded in spawn_agent start"
+
+    local spawn_body
+    spawn_body="$(awk '
+        /^spawn_agent\(\)/ { in_spawn=1 }
+        in_spawn && /^[[:alnum:]_]+\(\)/ && $0 !~ /^spawn_agent\(\)/ { exit }
+        in_spawn { print }
+    ' "$ALL_SRC")"
+    if grep -q "load_agent_checkpoint" <<< "$spawn_body"; then
+        test_pass
+    else
+        test_fail "Checkpoint not loaded at spawn_agent start"
+    fi
+}
+
+test_cleanup_in_embrace() {
+    test_case "cleanup_expired_checkpoints called in embrace_full_workflow"
+
+    if grep -A 30 "embrace_full_workflow()" "$ALL_SRC" | grep -q "cleanup_expired_checkpoints"; then
+        test_pass
+    else
+        test_fail "Cleanup not called in embrace_full_workflow"
+    fi
+}
+
+test_dry_run_with_crash_recovery() {
+    test_case "Dry-run works with crash-recovery code"
+
+    local output
+    output=$("$PROJECT_ROOT/scripts/orchestrate.sh" -n tangle "test" 2>&1)
+    local exit_code=$?
+
+    if [[ $exit_code -eq 0 ]]; then
+        test_pass
+    else
+        test_fail "Dry-run failed: $exit_code"
+    fi
+}
+
+# Run tests
+test_sanitize_secrets_function_exists
+test_checkpoint_functions_exist
+test_sanitize_api_keys
+test_sanitize_aws_keys
+test_sanitize_github_tokens
+test_sanitize_bearer_tokens
+test_sanitize_jwt_tokens
+test_sanitize_private_keys
+test_sanitize_connection_strings
+test_sanitize_password_patterns
+test_sanitize_gitlab_slack
+test_checkpoint_debounce
+test_checkpoint_expiry
+test_checkpoint_truncation
+test_checkpoint_in_spawn_agent_failure
+test_checkpoint_in_spawn_agent_start
+test_cleanup_in_embrace
+test_dry_run_with_crash_recovery
+
+test_summary
+;;
+result-retention)
+# Result retention owns stderr sidecars, including those newer than the result.
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+source "$SCRIPT_DIR/../helpers/test-framework.sh"
+source "$PROJECT_ROOT/scripts/lib/semantic-cache.sh"
+test_suite "Result transcript retention"
+
+RESULTS_DIR="$TEST_TMP_DIR/results"
+DRY_RUN=false
+OCTOPUS_RESULT_RETENTION_HOURS=24
+log() { :; }
+mkdir -p "$RESULTS_DIR/nested space" "$RESULTS_DIR/.fallback-debug"
+
+# Set explicit ages portably, without depending on GNU touch or BSD date flags.
+python3 -I - "$RESULTS_DIR" <<'PY'
+import os
+import pathlib
+import sys
+import time
+
+root = pathlib.Path(sys.argv[1])
+for name, age in [
+    ("expired.md", 90000), ("expired.stderr.log", 0),
+    ("fresh.md", 0), ("fresh.stderr.log", 90000),
+    ("probe-synthesis-kept.md", 90000), ("probe-synthesis-kept.stderr.log", 90000),
+    ("nested space/expired [seat].md", 90000),
+    ("nested space/expired [seat].stderr.log", 0),
+    ("linked.md", 90000), ("victim", 0),
+    ("expired.marker", 90000), ("dry-run.md", 90000),
+    ("dry-run.stderr.log", 90000),
+    (".fallback-debug/.fallback-rejected.abc123", 90000),
+    (".fallback-debug/.fallback-rejected.def456", 0),
+    (".fallback-debug/fallback-rejected-old.md", 90000),
+]:
+    path = root / name
+    path.write_text("fixture\n")
+    os.utime(path, (time.time() - age, time.time() - age))
+(root / "linked.stderr.log").symlink_to(root / "victim")
+PY
+
+test_case "dry runs preserve expired results and transcripts"
+DRY_RUN=true cleanup_old_results
+if [[ -f "$RESULTS_DIR/dry-run.md" && -f "$RESULTS_DIR/dry-run.stderr.log" ]]; then
+    test_pass
+else
+    test_fail "dry run deleted result artifacts"
+fi
+
+cleanup_old_results
+test_case "expiry removes matching transcripts regardless of transcript age"
+if [[ ! -e "$RESULTS_DIR/expired.md" && ! -e "$RESULTS_DIR/expired.stderr.log" &&
+      ! -e "$RESULTS_DIR/nested space/expired [seat].stderr.log" &&
+      ! -e "$RESULTS_DIR/dry-run.stderr.log" && ! -e "$RESULTS_DIR/expired.marker" ]]; then
+    test_pass
+else
+    test_fail "expired result artifacts survived cleanup"
+fi
+
+test_case "fresh results and retained synthesis keep their transcripts"
+if [[ -f "$RESULTS_DIR/fresh.md" && -f "$RESULTS_DIR/fresh.stderr.log" &&
+      -f "$RESULTS_DIR/probe-synthesis-kept.md" &&
+      -f "$RESULTS_DIR/probe-synthesis-kept.stderr.log" ]]; then
+    test_pass
+else
+    test_fail "cleanup removed a retained result or transcript"
+fi
+
+test_case "expiry unlinks a transcript symlink without touching its target"
+if [[ ! -L "$RESULTS_DIR/linked.stderr.log" && -f "$RESULTS_DIR/victim" ]]; then
+    test_pass
+else
+    test_fail "transcript symlink survived or its target was deleted"
+fi
+
+test_case "fallback debug copies and abandoned staging files expire without touching active writes"
+if [[ ! -e "$RESULTS_DIR/.fallback-debug/fallback-rejected-old.md" &&
+      ! -e "$RESULTS_DIR/.fallback-debug/.fallback-rejected.abc123" &&
+      -f "$RESULTS_DIR/.fallback-debug/.fallback-rejected.def456" ]]; then
+    test_pass
+else
+    test_fail "fallback debug artifact retention did not preserve the expected files"
+fi
+
+test_summary
+;;
+*)
+    printf 'unknown test group: %s\n' "$octo_group" >&2
+    exit 2
+    ;;
+esac
+exit
+fi
+
+_c6_orig_pwd="$(pwd -P)"
+_c6_dir_arg="${BASH_SOURCE[0]%/*}"
+[[ "$_c6_dir_arg" == "${BASH_SOURCE[0]}" ]] && _c6_dir_arg="."
+case "$_c6_dir_arg" in
+    /*) ;;
+    *) _c6_dir_arg="${_c6_orig_pwd%/}/$_c6_dir_arg" ;;
+esac
+_C6_SUITE_DIR="$(CDPATH='' cd -P -- "$_c6_dir_arg" && pwd -P)"
+unset _c6_orig_pwd _c6_dir_arg
+
+# shellcheck source=tests/helpers/c6-group-supervisor.sh
+source "$_C6_SUITE_DIR/../helpers/c6-group-supervisor.sh"
+c6_run_suite_groups "${BASH_SOURCE[0]}" "${octo_groups[@]}"

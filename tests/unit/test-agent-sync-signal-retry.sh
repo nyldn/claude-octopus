@@ -1,4 +1,24 @@
 #!/usr/bin/env bash
+set -euo pipefail
+
+# Consolidated runtime suite: synchronous signal retry and caller process-group contracts.
+# Each group below is a former standalone suite with its cases unchanged. The
+# wrapper reruns this file once per group (--octo-group NAME) in a fresh Bash
+# whose SIGINT and SIGQUIT are reset to SIG_DFL, so signal, timeout and
+# cancellation contracts see the dispositions of a directly launched suite.
+#
+# Groups, each formerly tests/unit/test-<group>.sh:
+#   agent-sync-signal-retry
+#   preserve-caller-process-group
+
+octo_groups=(agent-sync-signal-retry preserve-caller-process-group)
+
+if [[ "${1:-}" == --octo-group && $# -eq 2 ]]; then
+octo_group="$2"
+set --
+set +euo pipefail
+case "$octo_group" in
+agent-sync-signal-retry)
 # Regression coverage for issue #943: intermittent AGY SIGSEGV failures must
 # receive one bounded retry, and signal stderr must remain inspectable.
 
@@ -217,7 +237,7 @@ literal_diagnostic='Not logged in: \e]0;provider-title\a \x1b[2J \c final diagno
 STDOUT_FAILURE="$literal_diagnostic" USE_PRODUCTION_LOGGER=true \
     run_sync_fixture openrouter 0 stdout-literal > /dev/null 2> "$stdout_log" && stdout_rc=0 || stdout_rc=$?
 if [[ "$stdout_rc" == 1 ]] && grep -Fq "Output tail: $literal_diagnostic" "$stdout_log" &&
-   python3 - "$stdout_log" <<'PY_LITERAL'
+   python3 -I - "$stdout_log" <<'PY_LITERAL'
 import pathlib
 import sys
 text = pathlib.Path(sys.argv[1]).read_bytes()
@@ -249,7 +269,7 @@ for diagnostic_stream in stdout stderr; do
         run_sync_fixture openrouter 0 "control-$diagnostic_stream" >/dev/null 2> "$control_log" && stdout_rc=0 || stdout_rc=$?
     _OCTOPUS_SEAT_STDERR_FILE="$control_seat" \
         octo_capture_seat_failure fixture 1 failed "$control_err" "$control_out"
-    if [[ "$stdout_rc" == 1 ]] && python3 - "$control_log" "$control_seat" <<'PY_CONTROLS'
+    if [[ "$stdout_rc" == 1 ]] && python3 -I - "$control_log" "$control_seat" <<'PY_CONTROLS'
 import pathlib
 import stat
 import sys
@@ -264,7 +284,7 @@ PY_CONTROLS
 done
 
 test_case "control cleanup preserves permitted whitespace and UTF-8 bytes"
-python3 - "$TEST_TMP_DIR/control-input" "$TEST_TMP_DIR/control-expected" <<'PY_CONTROL_BYTES'
+python3 -I - "$TEST_TMP_DIR/control-input" "$TEST_TMP_DIR/control-expected" <<'PY_CONTROL_BYTES'
 from pathlib import Path
 import sys
 suffix = 'Erreur dépassée\n\n'.encode()
@@ -435,7 +455,7 @@ for reason_stream in stderr stdout; do
         _OCTOPUS_SEAT_STDERR_FILE="$reason_seat" \
             octo_capture_seat_failure fixture 1 "$provider_reason" "$reason_err" "$reason_out"
     )
-    if python3 - "$reason_seat" <<'PY_REASON'
+    if python3 -I - "$reason_seat" <<'PY_REASON'
 from pathlib import Path
 import stat
 import sys
@@ -460,3 +480,90 @@ if [[ ! -e "$reason_seat" ]]; then test_pass; else test_fail "failed header clea
 # End seat-reason control-byte regression controls.
 
 test_summary
+;;
+preserve-caller-process-group)
+set -euo pipefail
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+source "$SCRIPT_DIR/../helpers/test-framework.sh"
+test_suite "Caller process-group preservation"
+log() { :; }
+source "$PROJECT_ROOT/scripts/lib/heartbeat.sh"
+
+test_case "preserve mode isolates the provider from the caller process group"
+parent_pgid="$(ps -o pgid= -p $$ | tr -d ' ')"
+child_pgid="$(OCTOPUS_PRESERVE_CALLER_PROCESS_GROUP=true run_with_timeout 5 sh -c 'ps -o pgid= -p $$ | tr -d " "')"
+if [[ -n "$child_pgid" && "$child_pgid" != "$parent_pgid" ]]; then
+    test_pass
+else
+    test_fail "provider was not isolated from caller PGID $parent_pgid: child=$child_pgid"
+fi
+
+test_case "preserve mode cleans up timed-out descendants"
+tmpdir="$TEST_TMP_DIR/preserve-timeout"
+mkdir -p "$tmpdir"
+pidfile="$tmpdir/child.pid"
+if (
+    export "OCTOPUS_PRESERVE_CALLER_PROCESS_GROUP=true"
+    run_with_timeout 1 sh -c 'sleep 30 & echo "$!" > "$1"; wait' sh "$pidfile" >/dev/null 2>&1
+); then
+    status=0
+else
+    status=$?
+fi
+child_pid="$(cat "$pidfile" 2>/dev/null || true)"
+sleep 0.3
+child_stat="$(ps -o stat= -p "$child_pid" 2>/dev/null | tr -d "[:space:]" || true)"
+if [[ -n "$child_stat" && "$child_stat" != Z* ]]; then
+    kill -KILL "$child_pid" 2>/dev/null || true
+    test_fail "descendant survived preserve-mode timeout: $child_pid (stat=$child_stat)"
+elif [[ "$status" -eq 124 ]]; then
+    test_pass
+else
+    test_fail "unexpected timeout status: $status"
+fi
+
+test_case "preserve mode never delegates containment to GNU timeout"
+fake_bin="$TEST_TMP_DIR/fake-timeout-bin"
+timeout_marker="$TEST_TMP_DIR/system-timeout-used"
+mkdir -p "$fake_bin"
+for timeout_name in gtimeout timeout; do
+    cat > "$fake_bin/$timeout_name" <<'SH'
+#!/bin/sh
+: > "$OCTO_TIMEOUT_MARKER"
+exit 99
+SH
+    chmod +x "$fake_bin/$timeout_name"
+done
+if PATH="$fake_bin:$PATH" OCTO_TIMEOUT_MARKER="$timeout_marker" \
+   OCTOPUS_PRESERVE_CALLER_PROCESS_GROUP=true \
+   run_with_timeout 5 sh -c 'exit 0' >/dev/null 2>&1 && \
+   [[ ! -e "$timeout_marker" ]]; then
+    test_pass
+else
+    test_fail "preserve mode invoked an external timeout implementation"
+fi
+
+test_summary
+;;
+*)
+    printf 'unknown test group: %s\n' "$octo_group" >&2
+    exit 2
+    ;;
+esac
+exit
+fi
+
+_c6_orig_pwd="$(pwd -P)"
+_c6_dir_arg="${BASH_SOURCE[0]%/*}"
+[[ "$_c6_dir_arg" == "${BASH_SOURCE[0]}" ]] && _c6_dir_arg="."
+case "$_c6_dir_arg" in
+    /*) ;;
+    *) _c6_dir_arg="${_c6_orig_pwd%/}/$_c6_dir_arg" ;;
+esac
+_C6_SUITE_DIR="$(CDPATH='' cd -P -- "$_c6_dir_arg" && pwd -P)"
+unset _c6_orig_pwd _c6_dir_arg
+
+# shellcheck source=tests/helpers/c6-group-supervisor.sh
+source "$_C6_SUITE_DIR/../helpers/c6-group-supervisor.sh"
+c6_run_suite_groups "${BASH_SOURCE[0]}" "${octo_groups[@]}"
