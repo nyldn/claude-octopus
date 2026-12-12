@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise task identity and scheduling with disposable Git repositories."""
 
+import atexit
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, suppress
 import errno
@@ -8,11 +9,13 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import resource
 import shutil
 import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 import uuid
@@ -22,9 +25,50 @@ PLUGIN = Path(__file__).resolve().parents[2]
 HAS_PIDFD = hasattr(os, "pidfd_open") and hasattr(signal, "pidfd_send_signal")
 stop_signal = None
 active_sessions = {}
+cleanup_incomplete = False
+_reserve_lock = threading.Lock()
+_reserve_fds = []
 spec = importlib.util.spec_from_file_location("feature_tasks", PLUGIN / "scripts/helpers/feature-tasks.py")
 helper = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(helper)
+
+
+def _reserve_target():
+    try:
+        soft, _ = resource.getrlimit(resource.RLIMIT_NOFILE)
+    except (OSError, ValueError):
+        return 4
+    if soft >= 32:
+        return 4
+    if soft >= 16:
+        return 1
+    return 0
+
+
+def replenish_cleanup_reserve():
+    target = _reserve_target()
+    with _reserve_lock:
+        while len(_reserve_fds) < target:
+            try:
+                fd = os.open(os.devnull, os.O_RDONLY | getattr(os, "O_CLOEXEC", 0))
+            except OSError:
+                break
+            _reserve_fds.append(fd)
+
+
+def release_cleanup_reserve():
+    released = 0
+    with _reserve_lock:
+        while _reserve_fds:
+            fd = _reserve_fds.pop()
+            with suppress(OSError):
+                os.close(fd)
+            released += 1
+    return released > 0
+
+
+atexit.register(release_cleanup_reserve)
+replenish_cleanup_reserve()
 
 
 def write_stderr_unbuffered(message):
@@ -55,9 +99,16 @@ def session_members(session):
     if sys.platform.startswith("linux"):
         try:
             entries = os.listdir("/proc")
-        except OSError:
-            return []
+        except OSError as err:
+            if err.errno in (errno.EMFILE, errno.ENFILE) and release_cleanup_reserve():
+                try:
+                    entries = os.listdir("/proc")
+                except OSError:
+                    return [], True
+            else:
+                return [], True
         members = []
+        scan_failed = False
         for name in entries:
             if not name.isdecimal():
                 continue
@@ -65,19 +116,49 @@ def session_members(session):
             try:
                 if os.getsid(pid) != session:
                     continue
-                with open(f"/proc/{pid}/stat", "rb") as handle:
-                    if handle.read().rsplit(b")", 1)[1].split()[0] == b"Z":
-                        continue
-                members.append(pid)
-            except (OSError, IndexError):
+            except OSError:
                 continue
-        return members
+            try:
+                with open(f"/proc/{pid}/stat", "rb") as handle:
+                    stat_data = handle.read()
+            except OSError as err:
+                if err.errno in (errno.EMFILE, errno.ENFILE):
+                    if release_cleanup_reserve():
+                        try:
+                            with open(f"/proc/{pid}/stat", "rb") as handle:
+                                stat_data = handle.read()
+                        except OSError as retry_err:
+                            if retry_err.errno in (errno.EMFILE, errno.ENFILE):
+                                scan_failed = True
+                                members.append(pid)
+                            continue
+                    else:
+                        scan_failed = True
+                        members.append(pid)
+                        continue
+                else:
+                    continue
+            try:
+                if stat_data.rsplit(b")", 1)[1].split()[0] == b"Z":
+                    continue
+            except IndexError:
+                continue
+            members.append(pid)
+        return members, scan_failed
     try:
         rows = subprocess.check_output(
             ["/bin/ps", "-ax", "-o", "pid=", "-o", "stat="], text=True,
         )
-    except OSError:
-        return []
+    except (OSError, subprocess.SubprocessError) as err:
+        if getattr(err, "errno", None) in (errno.EMFILE, errno.ENFILE) and release_cleanup_reserve():
+            try:
+                rows = subprocess.check_output(
+                    ["/bin/ps", "-ax", "-o", "pid=", "-o", "stat="], text=True,
+                )
+            except (OSError, subprocess.SubprocessError):
+                return [], True
+        else:
+            return [], True
     members = []
     for row in rows.splitlines():
         parts = row.split()
@@ -89,7 +170,7 @@ def session_members(session):
                 members.append(pid)
         except OSError:
             continue
-    return members
+    return members, False
 
 
 def kill_pid_in_session(pid, session):
@@ -98,29 +179,36 @@ def kill_pid_in_session(pid, session):
         try:
             pidfd = os.pidfd_open(pid)
         except ProcessLookupError:
-            return False
+            return "gone"
         except OSError as err:
-            if err.errno != errno.ENOSYS:
-                # Never downgrade EMFILE/ENFILE to numeric kill or killpg.
+            if err.errno in (errno.EMFILE, errno.ENFILE) and release_cleanup_reserve():
                 try:
-                    return os.getsid(pid) == session
-                except OSError:
-                    return False
-            pidfd = None
+                    pidfd = os.pidfd_open(pid)
+                except ProcessLookupError:
+                    return "gone"
+                except OSError as retry_err:
+                    err = retry_err
+            if pidfd is None:
+                if err.errno != errno.ENOSYS:
+                    # Never downgrade EMFILE/ENFILE to numeric kill or killpg.
+                    try:
+                        return "blocked" if os.getsid(pid) == session else "gone"
+                    except OSError:
+                        return "gone"
     try:
         try:
             if os.getsid(pid) != session:
-                return False
+                return "gone"
         except OSError:
-            return False
+            return "gone"
         try:
             if pidfd is not None:
                 signal.pidfd_send_signal(pidfd, signal.SIGKILL)
             else:
                 os.kill(pid, signal.SIGKILL)
         except (ProcessLookupError, PermissionError):
-            return False
-        return True
+            return "gone"
+        return "killed"
     finally:
         if pidfd is not None:
             os.close(pidfd)
@@ -130,20 +218,47 @@ def kill_session(process):
     # SIGKILL the leader group first (never SIGSTOP) so an external supervisor
     # kill can never strand stopped processes, then kill remaining session
     # members created by Bash job control until none remain.
+    global cleanup_incomplete
+    for name in ("stdin", "stdout", "stderr"):
+        stream = getattr(process, name, None)
+        if stream is not None:
+            with suppress(OSError):
+                stream.close()
     session = process.pid
     deadline = time.monotonic() + 3.0
+    scan_failed = False
+    blocked = False
+    members = []
     while True:
         with suppress(OSError):
             os.killpg(session, signal.SIGKILL)
+        members, scan_failed = session_members(session)
         found = False
-        for pid in session_members(session):
-            if kill_pid_in_session(pid, session):
+        blocked = False
+        for pid in members:
+            outcome = kill_pid_in_session(pid, session)
+            if outcome == "killed":
                 found = True
-        if not found or time.monotonic() >= deadline:
+            elif outcome == "blocked":
+                blocked = True
+        if not found and not scan_failed and not blocked:
+            replenish_cleanup_reserve()
+            return True
+        if time.monotonic() >= deadline:
             break
         time.sleep(0.01)
     with suppress(OSError):
         os.killpg(session, signal.SIGKILL)
+    members, scan_failed = session_members(session)
+    replenish_cleanup_reserve()
+    if not members and not scan_failed:
+        return True
+    cleanup_incomplete = True
+    write_stderr_unbuffered(
+        f"Incomplete session cleanup for session {session} "
+        f"(scan_failed={scan_failed}, blocked={blocked}, remaining={members})\n"
+    )
+    return False
 
 
 @contextmanager
@@ -162,27 +277,47 @@ def fixture_process(args, **kwargs):
             active_sessions.pop(process.pid, None)
 
 
-def run_process(args, *, input=None, timeout=None, capture_output=False, check=False, **kwargs):
-    if input is not None:
-        kwargs["stdin"] = subprocess.PIPE
+def run_process(args, *, stdin_data=None, timeout=None, capture_output=False, check=False, **kwargs):
     if capture_output:
         kwargs.update(stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    with fixture_process(args, **kwargs) as process:
-        deadline = time.monotonic() + timeout if timeout is not None else None
-        while True:
+    stdin_file = None
+    try:
+        if stdin_data is not None:
+            tmp_dir = None
+            env = kwargs.get("env")
+            if isinstance(env, dict):
+                candidate = env.get("TMPDIR")
+                if candidate and os.path.isdir(candidate):
+                    tmp_dir = candidate
+            stdin_file = tempfile.TemporaryFile(dir=tmp_dir)
+            payload = stdin_data.encode("utf-8") if isinstance(stdin_data, str) else stdin_data
+            stdin_file.write(payload)
+            stdin_file.flush()
+            stdin_file.seek(0)
+            kwargs["stdin"] = stdin_file
+        with fixture_process(args, **kwargs) as process:
+            if stdin_file is not None:
+                stdin_file.close()
+                stdin_file = None
+            deadline = time.monotonic() + timeout if timeout is not None else None
+            while True:
+                check_stop()
+                remaining = 0.025 if deadline is None else deadline - time.monotonic()
+                try:
+                    stdout, stderr = process.communicate(timeout=max(0, min(0.025, remaining)))
+                    break
+                except subprocess.TimeoutExpired as error:
+                    if remaining <= 0:
+                        raise subprocess.TimeoutExpired(args, timeout, error.output, error.stderr) from None
             check_stop()
-            remaining = 0.025 if deadline is None else deadline - time.monotonic()
-            try:
-                stdout, stderr = process.communicate(input, timeout=max(0, min(0.025, remaining)))
-                break
-            except subprocess.TimeoutExpired as error:
-                if remaining <= 0:
-                    raise subprocess.TimeoutExpired(args, timeout, error.output, error.stderr) from None
-                input = None
-        result = subprocess.CompletedProcess(args, process.returncode, stdout, stderr)
-        if check:
-            result.check_returncode()
-        return result
+            result = subprocess.CompletedProcess(args, process.returncode, stdout, stderr)
+            if check:
+                result.check_returncode()
+            return result
+    finally:
+        if stdin_file is not None:
+            with suppress(OSError):
+                stdin_file.close()
 
 
 def git(root, *args):
@@ -268,7 +403,14 @@ run_agent_sync_consultative() {
 spawn_agent_capture_pid() {
     local id="$3"
     if [[ -n "${FIXTURE_LAUNCH_DELAY:-}" && "$id" != *-T001 ]]; then
-        sleep "$FIXTURE_LAUNCH_DELAY"
+        if [[ "$id" == *-T002 ]]; then
+            local waited=0
+            while [[ ! -f "$FIXTURE_RUNTIME/first-worker.started" && "$waited" -lt 500 ]]; do
+                command sleep 0.02
+                waited=$((waited + 1))
+            done
+        fi
+        command sleep "$FIXTURE_LAUNCH_DELAY"
     fi
     python3 "$FIXTURE_RUNTIME/worker.py" "$id" "$OCTOPUS_FEATURE_WAVE_JSON" "$EXEC_ROOT" "$FIXTURE_RUNTIME" "$WORKSPACE_DIR" "$RESULTS_DIR" > /dev/null 2>&1 &
     local worker_pid="$!"
@@ -380,6 +522,8 @@ while not registered.exists():
 if os.environ.get("FIXTURE_STALL_ID")==tid:
     time.sleep(float(os.environ["FIXTURE_RENDEZVOUS_GAP"])+1)
 event("start")
+if tid == "T001":
+    (Path(runtime) / "first-worker.started").write_text(f"{os.getpid()}\n")
 # Keep real workers alive until the whole six-task wave has started. A slow
 # launcher must not turn the capacity assertion into a 1.2-second race.
 ready=rendezvous()
@@ -659,7 +803,7 @@ class TaskCases(unittest.TestCase):
 
     def test_inactive_plan_completion_needs_no_feature_identity(self):
         environment = {**os.environ, "PLUGIN": str(PLUGIN)}
-        result = self.process(["/bin/bash"], input='''set -eu
+        result = self.process(["/bin/bash"], stdin_data='''set -eu
 source "$PLUGIN/scripts/lib/feature-workflow.sh"
 FEATURE_ACTIVE=false
 unset FEATURE_ID
@@ -927,7 +1071,7 @@ printf 'inactive-safe\\n'
         (runtime / "worker.py").write_text(WORKER)
         environment = {**os.environ, "PLUGIN": str(PLUGIN), "EXEC_ROOT": str(self.root),
                        "FIXTURE_RUNTIME": str(runtime), "EXEC_MODE": mode, **changes}
-        result = self.process(["/bin/bash"], input=RUNTIME_SHELL.encode(), env=environment,
+        result = self.process(["/bin/bash"], stdin_data=RUNTIME_SHELL.encode(), env=environment,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=35)
         events = [json.loads(line) for line in (runtime / "events.jsonl").read_text().splitlines()] if (runtime / "events.jsonl").exists() else []
         return result, runtime, events
@@ -1124,7 +1268,7 @@ printf 'inactive-safe\\n'
         provider.write_text(REAL_PROVIDER)
         environment = {key: value for key, value in os.environ.items() if not key.startswith(("FEATURE_", "GIT_", "OCTOPUS_", "CLAUDE_", "CODEX_", "AGY_", "GEMINI_", "ANTHROPIC_", "OPENAI_")) and not key.endswith(("_API_KEY", "_TOKEN"))}
         environment.update(PLUGIN=str(PLUGIN), HOME=str(home), FIXTURE_RUNTIME=str(runtime), OCTOPUS_PROJECT_DIR=str(self.root), PROVIDER=str(provider), RUN_ID="actual-launcher-fixture", **changes)
-        result = self.process(["/bin/bash"], input=REAL_RUNTIME.encode(), env=environment,
+        result = self.process(["/bin/bash"], stdin_data=REAL_RUNTIME.encode(), env=environment,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=35)
         return result, runtime
 
@@ -1332,6 +1476,7 @@ FR-001: Export in a user-selected format.
                     raise subprocess.TimeoutExpired(process.args, 12)
                 time.sleep(0.02)
             output = process.stdout.read() + process.stderr.read()
+            check_stop()
         self.assertNotEqual(process.returncode, 0, output.decode())
         markers = list((runtime / "workspace/.octo/agents").glob("*.done"))
         self.assertTrue(markers, output.decode())
@@ -1430,6 +1575,9 @@ def main():
         TaskCases.doClassCleanups()
     if stop_signal is not None:
         return 128 + stop_signal
+    if cleanup_incomplete:
+        write_stderr_unbuffered("Fixture session cleanup reported incomplete termination.\n")
+        return 1
     return int(not result.wasSuccessful())
 
 
