@@ -26,6 +26,11 @@
 #   --report-jsonl PATH  Append one JSON result record per executed suite
 #                        (also --report-jsonl=PATH or OCTO_TEST_REPORT_JSONL)
 #   --inventory-json     Print the selected suites as JSON without running them
+#   --jobs=N        Run up to N suites concurrently (default 1 = serial; also
+#                   --jobs N or OCTO_TEST_JOBS). Suites in serial-only-suites.txt
+#                   and live/ suites never overlap another suite.
+#   --suite-timeout=SECS Per-suite deadline; a timed-out suite and its process
+#                   tree are stopped and reported as timeout (exit 124)
 
 set -euo pipefail
 # Clear inherited monitor mode (e.g. `bash -m`) so controlling-terminal suites
@@ -54,6 +59,8 @@ SHARD_COUNT=1
 SHARD_WEIGHTS_FILE="$SCRIPT_DIR/shard-weights.tsv"
 SUITE_TIMINGS=()
 REPORT_JSONL="${OCTO_TEST_REPORT_JSONL:-}"
+JOBS="${OCTO_TEST_JOBS:-1}"
+SUITE_TIMEOUT=""
 REPORT_WRITE_FAILED=false
 INVENTORY_JSON=false
 REPORT_SIGNAL=""
@@ -97,6 +104,9 @@ Options:
   --report-jsonl PATH  Append one JSON record per executed suite to PATH
                        (also OCTO_TEST_REPORT_JSONL); per-case files go to PATH.cases/
   --inventory-json     Print selected suites as a JSON array without running them
+  --jobs=N             Run up to N suites concurrently (default 1, or
+                       OCTO_TEST_JOBS); serial-only-suites.txt and live/ stay serial
+  --suite-timeout=SECS Stop and report a suite as timeout after SECS seconds
   -h, --help           Show this help and exit
 EOF
 }
@@ -345,7 +355,7 @@ scan_procfs_fallback() {
     local root="$1" use_pgid_flag="$2" verified_pgid="$3" tracked="$4"
     [[ -r /proc/self/stat ]] || return 1
     command -v python3 >/dev/null 2>&1 || return 1
-    python3 -S -c '
+    python3 -I -S -c '
 import os, sys
 root = sys.argv[1]
 use_pgid = sys.argv[2] == "1"
@@ -1003,7 +1013,7 @@ cleanup_interrupted_suite() {
 # Millisecond clock: monotonic via python3, else wall-clock seconds * 1000.
 report_now_ms() {
     if command -v python3 >/dev/null 2>&1; then
-        python3 -S -c 'import time; print(int(time.monotonic() * 1000))'
+        python3 -I -S -c 'import time; print(int(time.monotonic() * 1000))'
     else
         echo $(( $(date +%s) * 1000 ))
     fi
@@ -1088,7 +1098,7 @@ run_test_suite() {
         set +m 2>/dev/null || true
     fi
     if [[ "$has_python3" == true ]]; then
-        python3 -S -c '
+        python3 -I -S -c '
 import ctypes, os, signal, sys
 if sys.argv[1] == "1":
     try:
@@ -1247,7 +1257,7 @@ report_truncate_file() {
     local path="$1" size="$2"
     [[ "$size" =~ ^[0-9]+$ ]] || return 0
     if command -v python3 >/dev/null 2>&1; then
-        python3 -c 'import os, sys; os.truncate(sys.argv[1], int(sys.argv[2]))' "$path" "$size" 2>/dev/null || true
+        python3 -I -S -c 'import os, sys; os.truncate(sys.argv[1], int(sys.argv[2]))' "$path" "$size" 2>/dev/null || true
     elif command -v perl >/dev/null 2>&1; then
         perl -e 'truncate($ARGV[0], $ARGV[1])' "$path" "$size" 2>/dev/null || true
     elif command -v truncate >/dev/null 2>&1; then
@@ -1269,7 +1279,7 @@ report_locked_op() {
         lock_timeout="0.05"
     fi
     if command -v python3 >/dev/null 2>&1; then
-        python3 -S -c '
+        python3 -I -S -c '
 import fcntl, os, signal, sys, time
 
 mode, path, timeout = sys.argv[1], sys.argv[2], float(sys.argv[3])
@@ -1427,7 +1437,7 @@ finalize_case_file() {
         return 1
     }
     if command -v python3 >/dev/null 2>&1; then
-        python3 - "$case_file" "$short_budget" <<'PY'
+        python3 -I -S - "$case_file" "$short_budget" <<'PY'
 import json, os, sys, time
 
 path = sys.argv[1]
@@ -1650,6 +1660,20 @@ while [[ $# -gt 0 ]]; do
         --shard-weights=*) SHARD_WEIGHTS_FILE="${arg#--shard-weights=}" ;;
         --symlink-sensitive) SYMLINK_SENSITIVE=true ;;
         --inventory-json) INVENTORY_JSON=true ;;
+        --jobs=*) JOBS="${arg#--jobs=}" ;;
+        --jobs)
+            JOBS="${1-}"
+            [[ $# -eq 0 ]] || shift
+            ;;
+        --suite-timeout=*)
+            SUITE_TIMEOUT="${arg#--suite-timeout=}"
+            [[ -n "$SUITE_TIMEOUT" ]] || SUITE_TIMEOUT="missing"
+            ;;
+        --suite-timeout)
+            SUITE_TIMEOUT="${1-}"
+            [[ $# -eq 0 ]] || shift
+            [[ -n "$SUITE_TIMEOUT" ]] || SUITE_TIMEOUT="missing"
+            ;;
         --report-jsonl=*)
             REPORT_JSONL="${arg#--report-jsonl=}"
             if [[ -z "$REPORT_JSONL" ]]; then
@@ -1695,6 +1719,19 @@ if ! [[ "$SHARD_COUNT" =~ ^[1-9][0-9]*$ ]] ||
     exit 2
 fi
 SHARD_COUNT=$((10#$SHARD_COUNT))
+# Bounded digits keep 10# arithmetic from overflowing.
+if ! [[ "$JOBS" =~ ^[0-9]{1,4}$ ]] || [[ $((10#$JOBS)) -lt 1 ]]; then
+    echo -e "${RED}--jobs must be a positive integer: '$JOBS'${NC}" >&2
+    exit 2
+fi
+JOBS=$((10#$JOBS))
+if [[ -n "$SUITE_TIMEOUT" ]] && {
+    ! [[ "$SUITE_TIMEOUT" =~ ^([0-9]{1,6}(\.[0-9]{0,6})?|\.[0-9]{1,6})$ ]] ||
+    ! [[ "$SUITE_TIMEOUT" =~ [1-9] ]]
+}; then
+    echo -e "${RED}--suite-timeout must be positive, finite seconds: '$SUITE_TIMEOUT'${NC}" >&2
+    exit 2
+fi
 SHARD_INDEX=$((10#$SHARD_INDEX))
 if [[ "$SHARD_INDEX" -ge "$SHARD_COUNT" ]]; then
     echo -e "${RED}Shard index $SHARD_INDEX is outside shard count $SHARD_COUNT.${NC}" >&2
@@ -1979,6 +2016,9 @@ fi
 if $FAIL_FAST; then
     echo -e "${BLUE}Fail-fast:${NC} enabled"
 fi
+if [[ "$JOBS" -gt 1 || -n "$SUITE_TIMEOUT" ]]; then
+    echo -e "${BLUE}Jobs:${NC} $JOBS${SUITE_TIMEOUT:+ (suite timeout ${SUITE_TIMEOUT}s)}"
+fi
 echo ""
 echo -e "${BLUE}Suites:${NC}"
 for suite in "${TEST_SUITES[@]}"; do
@@ -2022,6 +2062,23 @@ if [[ -n "$REPORT_JSONL" ]]; then
         exit 2
     fi
 fi
+# Bounded concurrency and per-suite deadlines run under one Python scheduler
+# that owns isolation, output buffering, teardown and signal re-raise. -I keeps
+# caller cwd modules and PYTHON* variables out of the scheduler.
+if [[ "$JOBS" -gt 1 || -n "$SUITE_TIMEOUT" ]]; then
+    if ! command -v python3 >/dev/null 2>&1; then
+        echo -e "${RED}--jobs > 1 and --suite-timeout require python3${NC}" >&2
+        exit 2
+    fi
+    parallel_args=(--jobs "$JOBS" --script-dir "$SCRIPT_DIR" --bash "bash"
+        --serial-file "$SCRIPT_DIR/serial-only-suites.txt")
+    [[ -z "$SUITE_TIMEOUT" ]] || parallel_args+=(--suite-timeout "$SUITE_TIMEOUT")
+    [[ -z "$REPORT_JSONL" ]] || parallel_args+=(--report-jsonl "$REPORT_JSONL")
+    ! $FAIL_FAST || parallel_args+=(--fail-fast)
+    exec python3 -I "$SCRIPT_DIR/helpers/parallel-suite-runner.py" "${parallel_args[@]}" \
+        -- "${TEST_SUITES[@]}"
+fi
+
 # A signal stops the in-flight suite; with a report, its record names the
 # stalled case before the runner exits 128+signal.
 RUNNER_TMP_DIR="$(umask 077 && mktemp -d "${TMPDIR:-/tmp}/octo-runner.XXXXXX" 2>/dev/null || true)"
@@ -2030,11 +2087,7 @@ trap 'report_signal 129' HUP
 trap 'report_signal 130' INT
 trap 'report_signal 143' TERM
 
-# Make discovered test scripts executable
-for suite in "${TEST_SUITES[@]}"; do
-    chmod +x "$suite"
-done
-
+# Suites run as `bash FILE`, so discovery and execution never chmod the tree.
 for suite in "${TEST_SUITES[@]}"; do
     [[ -z "$REPORT_SIGNAL" ]] || exit "$REPORT_SIGNAL"
     run_test_suite "$suite"

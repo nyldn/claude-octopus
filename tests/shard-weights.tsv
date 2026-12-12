@@ -42,6 +42,7 @@ unit/test-consultative-advisor-launch.sh	110
 unit/test-provider-availability-parity.sh	108
 unit/test-octo-events.sh	102
 unit/test-feature-workflow.sh	98
+unit/test-runner-parallel.sh	85
 unit/test-vibe-keyring.sh	83
 unit/test-cli-flag-after-subcommand.sh	80
 unit/test-council-aggregate-deadline.sh	74
