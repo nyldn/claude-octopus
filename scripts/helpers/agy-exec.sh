@@ -73,6 +73,14 @@ esac
 # prompt as its value (see prompt-delivery note in the header).
 cmd=(agy)
 if [[ "${OCTOPUS_AGY_RESEARCH_ONLY:-0}" == "1" ]]; then
+    # Antigravity CLI 1.1.12 fixed headless runs ignoring --mode.
+    # Earlier versions cannot enforce the plan mode this workflow requires.
+    source "$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" && pwd -P)/provider-versions.sh"
+    agy_version=$(agy --version 2>/dev/null | grep -m1 -oE '[0-9]+\.[0-9]+\.[0-9]+' || true)
+    if [[ -z "$agy_version" ]] || ! octo_version_ok "$agy_version" 1.1.12; then
+        printf '%s\n' 'agy-exec.sh: PRD research requires Antigravity CLI 1.1.12 or later' >&2
+        exit 2
+    fi
     cmd+=(--sandbox --mode plan --disable-slash-commands)
 else
     if [[ "${OCTOPUS_AGY_SANDBOX:-on}" != "off" ]]; then

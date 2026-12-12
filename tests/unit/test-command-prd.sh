@@ -12,6 +12,11 @@ fixture=$(cd -- "$fixture" && pwd -P)
 cat > "$fixture/scripts/orchestrate.sh" <<'MOCK'
 #!/usr/bin/env bash
 set -euo pipefail
+if [[ "$*" == "capabilities --prd-research" ]]; then
+    [[ "${PRD_RUNTIME_SUPPORTED:-true}" == true ]]
+    exit
+fi
+[[ "$TMPDIR" == "$OCTO_ROOT/tmp" && "$OCTOPUS_AGENT_TIMEOUT" == 60 ]] || exit 95
 [[ $# == 9 && "$1" == --timeout && "$2" == 60 && "$3" == --dir && "$4" == "$PWD" &&
    "$5" == spawn && "$6" == --response-file && "${OCTOPUS_SPAWN_ROLE:-}" == advisor &&
    "${OCTOPUS_CODEX_SANDBOX:-}" == read-only && "${OCTOPUS_AGY_RESEARCH_ONLY:-}" == 1 ]] || exit 97
@@ -64,7 +69,7 @@ for command in commands/prd.md .cursor-plugin/commands/octo-prd.md; do
         esac
         rm -f "$fixture/called-codex" "$fixture/called-agy"
         status=0
-        output=$(env "CLAUDE_PLUGIN_ROOT=$fixture" "OCTO_ROOT=$fixture" "TMPDIR=$fixture/tmp" \
+        output=$(cd "$fixture" && env "CLAUDE_PLUGIN_ROOT=$fixture" "OCTO_ROOT=$fixture" TMPDIR=./tmp OCTOPUS_AGENT_TIMEOUT=0 \
             OCTOPUS_CODEX_SANDBOX=workspace-write OCTOPUS_AGY_SANDBOX=off \
             'PRD_FEATURE=Support $10 plans and "quoted" export labels' \
             "CODEX_AVAILABLE=$codex_available" "AGY_AVAILABLE=$agy_available" \
@@ -91,12 +96,30 @@ for command in commands/prd.md .cursor-plugin/commands/octo-prd.md; do
             test_fail "Unexpected research result (exit $status): $output $errors"
         fi
     done
+
+    test_case "$command skips external dispatch on an incompatible Octopus runtime"
+    status=0
+    output=$(env "CLAUDE_PLUGIN_ROOT=$fixture" "TMPDIR=$fixture/tmp" \
+        OCTOPUS_AGENT_TIMEOUT=0 PRD_RUNTIME_SUPPORTED=false PRD_FEATURE=Example \
+        CODEX_AVAILABLE=true AGY_AVAILABLE=true "BASH_ENV=$fixture/availability.sh" \
+        bash -eu "$fixture/research.sh" 2> "$fixture/errors") || status=$?
+    if [[ "$status" == 1 && -z "$output" && -z "$(ls -A "$fixture/tmp")" &&
+          ! -e "$fixture/called-codex" && ! -e "$fixture/called-agy" ]] &&
+       grep -Fq 'requires a compatible Octopus installation' "$fixture/errors"; then
+        test_pass
+    else
+        test_fail "incompatible runtime reached provider dispatch"
+    fi
 done
 
 test_case "Antigravity research enforces plan mode and keeps approvals enabled"
 mkdir -p "$fixture/bin"
 cat > "$fixture/bin/agy" <<'MOCK'
 #!/usr/bin/env bash
+if [[ "${1:-}" == --version ]]; then
+    printf 'Antigravity %s\n' "${AGY_VERSION_FIXTURE:-1.1.12}"
+    exit 0
+fi
 printf '%s\n' "$@" > "$AGY_ARGS_FIXTURE"
 printf '%s\n' 'Antigravity research evidence.'
 MOCK
@@ -113,4 +136,20 @@ if env "PATH=$fixture/bin:$PATH" "AGY_ARGS_FIXTURE=$fixture/agy-args" \
 else
     test_fail "research mode did not enforce the restricted Antigravity arguments"
 fi
+
+for version in 1.0.6 1.1.11 unknown; do
+    test_case "Antigravity research skips unsupported version $version"
+    rm -f "$fixture/agy-args"
+    status=0
+    env "PATH=$fixture/bin:$PATH" "AGY_ARGS_FIXTURE=$fixture/agy-args" \
+        "AGY_VERSION_FIXTURE=$version" OCTOPUS_AGY_RESEARCH_ONLY=1 \
+        bash "$PROJECT_ROOT/scripts/helpers/agy-exec.sh" <<< 'Research this example.' \
+        > "$fixture/agy-result" 2> "$fixture/errors" || status=$?
+    if [[ "$status" == 2 && ! -e "$fixture/agy-args" ]] &&
+       grep -Fq 'requires Antigravity CLI 1.1.12 or later' "$fixture/errors"; then
+        test_pass
+    else
+        test_fail "unsupported Antigravity version reached the prompt"
+    fi
+done
 test_summary
