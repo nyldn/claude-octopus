@@ -30,9 +30,12 @@ def session_members(session):
                 except (ProcessLookupError, FileNotFoundError, PermissionError):
                     continue
     else:
-        rows = subprocess.check_output(["/bin/ps", "-axo", "pid=,stat="], text=True)
+        rows = subprocess.check_output(["/bin/ps", "-ax", "-o", "pid=", "-o", "stat="], text=True)
         for row in rows.splitlines():
-            pid, state = row.split()
+            parts = row.split()
+            if len(parts) < 2:
+                continue
+            pid, state = parts[:2]
             yield int(pid), state.startswith("Z")
 
 
@@ -83,7 +86,7 @@ def launch_fixture(control, result):
 
     base = Path(tempfile.gettempdir()).resolve()
     # A repository initialized at /tmp can interfere with Council worktrees.
-    if base == Path("/tmp"):
+    if Path("/tmp").resolve() in (base, *base.parents):
         base = Path("/var/tmp").resolve()
 
     root = tempfile.mkdtemp(prefix="octopus-council-timing.", dir=base)
@@ -107,14 +110,18 @@ def main():
     interrupted = 0
     waiting = False
 
+    signals = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+
     def interrupt(signum, _frame):
         nonlocal interrupted
         if not interrupted:
             interrupted = signum
+            for pending in signals:
+                signal.signal(pending, signal.SIG_IGN)
             if waiting:
                 raise Interrupted
 
-    for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+    for signum in signals:
         signal.signal(signum, interrupt)
 
     control_read, control_write = os.pipe()

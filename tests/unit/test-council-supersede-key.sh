@@ -20,6 +20,12 @@ unset OCTOPUS_COUNCIL_DEFAULT_PROVIDERS OCTOPUS_COUNCIL_SUPERSEDE_KEY 2>/dev/nul
 
 test_suite "Council supersede-key"
 
+_run_keyed() {
+    OCTOPUS_COUNCIL_PROVIDER_FIXTURE=codex:available \
+        council_run --goal review --depth quick --dry-run --output-dir "$1" \
+        --supersede-key "$2" "task" >/dev/null 2>&1
+}
+
 _publish_round() {
     # Exercise the producer's real run directory and status writer, including
     # creation order. Provider phases are independent of those pool records.
@@ -49,9 +55,9 @@ test_same_key_supersedes_prior() {
     test_case "a keyed run supersedes the prior same-key run and updates the latest pointer"
     local pool r1 r2 slug
     pool="$(mktemp -d "$TEST_TMP_DIR/pool-same.XXXXXX")"
-    _publish_round "$pool" "2921:CP2"
+    _run_keyed "$pool" "2921:CP2"
     r1="$COUNCIL_RUN_DIR"
-    _publish_round "$pool" "2921:CP2"
+    _run_keyed "$pool" "2921:CP2"
     r2="$COUNCIL_RUN_DIR"
     slug="$(council_supersede_key_slug "2921:CP2")"
     if [[ "$r1" != "$r2" ]] \
@@ -77,8 +83,8 @@ test_different_keys_do_not_cross_supersede() {
     test_case "different keys (CP1 vs CP2) in one pool never supersede each other"
     local pool cp2 cp1
     pool="$(mktemp -d "$TEST_TMP_DIR/pool-mixed.XXXXXX")"
-    _publish_round "$pool" "2921:CP2"
-    _publish_round "$pool" "2921:CP1"
+    _run_keyed "$pool" "2921:CP2"
+    _run_keyed "$pool" "2921:CP1"
     # Find each round by its key.
     cp2=""; cp1=""
     local d k
@@ -118,8 +124,7 @@ test_summary_carries_supersede_key() {
     test_case "summary.json records the supersede_key"
     local pool run
     pool="$(mktemp -d "$TEST_TMP_DIR/pool-sum.XXXXXX")"
-    council_run --goal review --depth quick --dry-run --output-dir "$pool" \
-        --supersede-key "2921:CP2" "task" >/dev/null 2>&1
+    _run_keyed "$pool" "2921:CP2"
     run="$COUNCIL_RUN_DIR"
     if [[ "$(jq -r '.supersede_key' "$run/summary.json")" == "2921:CP2" ]]; then
         test_pass
@@ -271,6 +276,14 @@ test_missing_python_fails_before_creating_a_run() {
 }
 
 source "$PROJECT_ROOT/scripts/lib/council.sh"
+
+# The dry-run summary can use an empty roster. Provider selection does not
+# affect key resolution, run publication, or the summary's key field.
+council_build_roster() {
+    # shellcheck disable=SC2034 # Read by council_write_summary_json.
+    COUNCIL_ROSTER_JSON='[]'
+}
+
 council_reset_defaults
 
 test_supersede_key_slug_is_fs_safe

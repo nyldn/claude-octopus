@@ -18,7 +18,23 @@ test_suite "council-wait"
 # set -e on the helper's intentional non-zero exits (timeout=2, usage=64).
 out=""; rc=0
 WAIT_CLOCK="$PROJECT_ROOT/tests/fixtures/council_timing/wait-clock.sh"
-_runwait() { rc=0; out="$(BASH_ENV="${WAIT_ENV:-$WAIT_CLOCK}" "$BASH" "$WAIT" "$@" 2>/dev/null)" || rc=$?; }
+_clock_wait() {
+    BASH_ENV="$WAIT_CLOCK" python3 -S "$PROJECT_ROOT/tests/fixtures/council_timing/bounded-wait.py" \
+        "$BASH" "$WAIT" "$@"
+}
+
+_runwait() {
+    rc=0
+    if [[ -n "${WAIT_ENV:-}" ]]; then
+        out="$(BASH_ENV="$WAIT_ENV" "$BASH" "$WAIT" "$@" 2>/dev/null)" || rc=$?
+    else
+        out="$(_clock_wait "$@" 2>/dev/null)" || rc=$?
+        if [[ $rc -eq 124 ]]; then
+            test_fail "logical-clock waiter exceeded its 5-second wall-clock limit"
+            test_summary
+        fi
+    fi
+}
 
 # The waiter's sleep occurs only after it has inspected the selected run. Keep
 # this observation hook in the fixture PATH so production code needs no test flag.
@@ -455,7 +471,7 @@ printf '%s\n' "${first##*/}" > "$pool/session-aaa-1/latest-$slug"
 printf '%s\n' "${second##*/}" > "$pool/session-bbb-2/latest-$slug"
 printf '%s\n' "session-aaa-1/${first##*/}" > "$pool/latest-$slug"
 ambiguous_rc=0
-ambiguous_out="$(BASH_ENV="$WAIT_CLOCK" "$BASH" "$WAIT" --pool "$pool" --supersede-key "$key" --timeout 1 2>"$pool/wait.stderr")" || ambiguous_rc=$?
+ambiguous_out="$(_clock_wait --pool "$pool" --supersede-key "$key" --timeout 1 2>"$pool/wait.stderr")" || ambiguous_rc=$?
 _runwait --run-dir "$second" --timeout 2
 if [[ "$ambiguous_rc" -eq 2 && -z "$ambiguous_out" && $rc -eq 0 && "$out" == "$second/summary.json" ]] && grep -qF 'ambiguous runs created in the same UTC second' "$pool/wait.stderr"; then test_pass; else test_fail "ambiguous=$ambiguous_rc explicit=$rc out=$out"; fi
 
