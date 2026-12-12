@@ -160,8 +160,9 @@ the initial implementation prompt, and requires a complete specification
 scorecard. Factory checks maturity against the saved specification, verifies
 the saved scenario list before splitting it, and stops if satisfaction
 scoring receives a truncated response. When evaluating multiple scenarios,
-Factory assigns each verdict to the latest `### Scenario N` heading, even
-when a heading such as `## Notes` comes between them. A single-scenario
+Factory assigns each verdict to the latest `### Scenario N` heading that
+starts at the beginning of its line. Indented headings and headings such as
+`## Notes` leave that assignment in place. A single-scenario
 holdout also accepts a verdict without a scenario heading or a score alone.
 Factory checks the original blind holdout before each evaluation and
 validates the satisfaction scorecard before publishing its report.

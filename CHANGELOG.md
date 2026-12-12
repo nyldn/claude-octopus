@@ -6,16 +6,13 @@
 
 ### Fixed
 
-- For holdouts with multiple scenarios, Factory requires one verdict per
-  evaluated scenario ID. It assigns verdicts to the latest `### Scenario N`
-  heading and rejects duplicates or unexpected IDs detected by that rule.
+- Factory requires one verdict per evaluated scenario in a multi-scenario holdout.
   ([#1609](https://github.com/nyldn/claude-octopus/pull/1609))
-- Factory requires a complete satisfaction scorecard with component scores
-  in range. The saved composite score, verdict, and holdout score must match
-  the values calculated for the run.
+- Factory checks satisfaction scorecard completeness and component score ranges.
   ([#1588](https://github.com/nyldn/claude-octopus/pull/1588))
-- Before each evaluation, including after remediation, Factory compares the
-  saved holdout with the original split and stops if they differ.
+- The saved composite, verdict, and holdout score must also match the run values.
+  ([#1588](https://github.com/nyldn/claude-octopus/pull/1588))
+- Factory stops if the holdout differs from the original split at the pre-evaluation check.
   ([#1618](https://github.com/nyldn/claude-octopus/pull/1618))
 
 These fixes address part of [#1304](https://github.com/nyldn/claude-octopus/issues/1304).
@@ -50,6 +47,10 @@ These fixes address part of [#1304](https://github.com/nyldn/claude-octopus/issu
   ([#1634](https://github.com/nyldn/claude-octopus/pull/1634))
 - Add timing reports and a test inventory to the local test runner.
   ([#1620](https://github.com/nyldn/claude-octopus/pull/1620))
+- Consolidate legacy-root and historical tests into four unit suites.
+  ([#1636](https://github.com/nyldn/claude-octopus/pull/1636))
+- Consolidate Council, Factory, and hook tests into 21 suites.
+  ([#1637](https://github.com/nyldn/claude-octopus/pull/1637))
 
 ## [11.33.5] - 2026-12-11
 
