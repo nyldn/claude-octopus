@@ -104,7 +104,11 @@ def _darwin_start_token(pid):
             text=True,
             stderr=subprocess.DEVNULL,
         ).strip()
-    except (OSError, subprocess.SubprocessError):
+    except OSError as error:
+        if error.errno in FD_EXHAUSTION:
+            raise
+        return None
+    except subprocess.SubprocessError:
         return None
     parts = out.split(None, 1)
     if len(parts) != 2 or parts[0].startswith("Z"):
