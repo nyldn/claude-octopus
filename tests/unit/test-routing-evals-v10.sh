@@ -53,7 +53,7 @@ while IFS= read -r _allowlist_var; do
     if [[ "$_allowlist_var" == *_ALLOWED_MODELS ]]; then
         unset "$_allowlist_var"
     fi
-done < <(compgen -v OCTOPUS_ || true)
+done < <(compgen -v || true)
 test_suite "v10 routing evaluations"
 
 PROFILE_LIB="$PROJECT_ROOT/scripts/lib/execution-profile.sh"
@@ -1770,7 +1770,7 @@ while IFS= read -r _allowlist_var; do
     if [[ "$_allowlist_var" == *_ALLOWED_MODELS ]]; then
         unset "$_allowlist_var"
     fi
-done < <(compgen -v OCTOPUS_ || true)
+done < <(compgen -v || true)
 
 test_case "model-qualified dispatch preserves CommandCode and Codex pins"
 cc_model="$(get_agent_model 'commandcode:stealth/ox-alpha' ceremony code-reviewer)"
