@@ -452,70 +452,14 @@ mode_switching() {
     test_codex_knowledge_mode_recipe
 }
 
-# Define function inline for unit testing
+# Invoke the production detect_response_mode classifier in an isolated subshell
 fixture_detect_response_mode() {
-    local prompt="$1"
-    local task_type="${2:-}"
-    local prompt_lower
-    prompt_lower=$(echo "$prompt" | tr '[:upper:]' '[:lower:]')
-
-    if [[ "$OCTOPUS_RESPONSE_MODE" != "auto" ]]; then
-        echo "$OCTOPUS_RESPONSE_MODE"
-        return
-    fi
-
-    if echo "$prompt_lower" | grep -qwE "quick|fast|simple|brief|short"; then
-        echo "direct"
-        return
-    fi
-    if echo "$prompt_lower" | grep -qwE "thorough|comprehensive|complete|detailed|in-depth|exhaustive"; then
-        echo "full"
-        return
-    fi
-
-    case "${task_type}" in
-        crossfire-*)
-            echo "full"
-            return
-            ;;
-        image-*)
-            echo "lightweight"
-            return
-            ;;
-        diamond-*)
-            echo "standard"
-            return
-            ;;
-    esac
-
-    local word_count
-    word_count=$(echo "$prompt" | wc -w | tr -d ' ')
-
-    if [[ $word_count -lt 10 ]]; then
-        echo "direct"
-        return
-    fi
-    if [[ $word_count -gt 80 ]]; then
-        echo "full"
-        return
-    fi
-
-    local tech_score=0
-    local tech_keywords="api database schema migration authentication authorization security performance optimization architecture microservice docker kubernetes terraform infrastructure pipeline deployment integration webhook endpoint middleware"
-
-    for keyword in $tech_keywords; do
-        if echo "$prompt_lower" | grep -qw "$keyword"; then
-            ((tech_score++)) || true
-        fi
-    done
-
-    if [[ $tech_score -ge 3 ]]; then
-        echo "full"
-    elif [[ $tech_score -ge 1 ]]; then
-        echo "standard"
-    else
-        echo "standard"
-    fi
+    (
+        WORKSPACE_DIR="${group_tmp:-$TEST_TMP_DIR}/workspace"
+        # shellcheck source=/dev/null
+        source "$PROJECT_ROOT/scripts/lib/quality.sh"
+        detect_response_mode "$@"
+    )
 }
 
 # ── Tests ──
@@ -630,6 +574,7 @@ test_image_task_type() {
 test_env_var_override() {
     test_case "OCTOPUS_RESPONSE_MODE env var overrides auto-detection"
 
+    # shellcheck disable=SC2034
     local OCTOPUS_RESPONSE_MODE="full"
 
     local mode
@@ -686,6 +631,7 @@ test_response_mode_dry_run() {
 # Run all tests
 
 response_mode() {
+    # shellcheck disable=SC2034
     local group_tmp="$TEST_TMP_DIR/response" OCTOPUS_RESPONSE_MODE="auto"
 
     test_quick_signal

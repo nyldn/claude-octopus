@@ -51,16 +51,27 @@ run_group() {
         trap 'report_group "$?"' EXIT
         "$group"
     )
+    local group_status=$?
     set -e
+    if [[ $group_status -ne 0 ]]; then
+        test_case "$group completes"
+        test_fail "group exited with status $group_status"
+    fi
 
-    local total passed failed skipped
-    read -r total passed failed skipped < "$group_tmp/counts"
+    local total=0 passed=0 failed=0 skipped=0
+    if [[ -f "$group_tmp/counts" ]]; then
+        read -r total passed failed skipped < "$group_tmp/counts"
+    fi
     TESTS_TOTAL=$((TESTS_TOTAL + total))
     TESTS_PASSED=$((TESTS_PASSED + passed))
     TESTS_FAILED=$((TESTS_FAILED + failed))
     TESTS_SKIPPED=$((TESTS_SKIPPED + skipped))
-    while IFS= read -r -d '' result; do FAILED_TESTS+=("$result"); done < "$group_tmp/failures"
-    while IFS= read -r -d '' result; do SKIPPED_TESTS+=("$result"); done < "$group_tmp/skips"
+    if [[ -f "$group_tmp/failures" ]]; then
+        while IFS= read -r -d '' result; do FAILED_TESTS+=("$result"); done < "$group_tmp/failures"
+    fi
+    if [[ -f "$group_tmp/skips" ]]; then
+        while IFS= read -r -d '' result; do SKIPPED_TESTS+=("$result"); done < "$group_tmp/skips"
+    fi
 }
 
 
@@ -1095,7 +1106,9 @@ EOF
 
     write_fake_claude 'exit 124'
     mv "$FAKE_BIN_DIR/codex" "$TEST_TMP_DIR/codex.off"
+    OCTO_ALLOWED_PROVIDERS="claude"
     run_smoke
+    unset OCTO_ALLOWED_PROVIDERS
     mv "$TEST_TMP_DIR/codex.off" "$FAKE_BIN_DIR/codex"
 
     test_case "a Claude CLI timeout stays degraded when Claude is the only provider"

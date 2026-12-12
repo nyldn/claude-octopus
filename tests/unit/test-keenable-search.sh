@@ -4,29 +4,17 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/../helpers/test-framework.sh"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
-python_pid=
-cleanup_python_suite() {
-    if [[ -n "$python_pid" ]]; then
-        kill -TERM -- "-$python_pid" 2>/dev/null || true
-        wait "$python_pid" 2>/dev/null || true
-    fi
-    cleanup_test_environment
-}
-trap cleanup_python_suite EXIT
-trap 'exit 129' HUP
-trap 'exit 130' INT
-trap 'exit 143' TERM
-
 test_suite "Optional research search HTTP contract"
 test_case "offline transport, limits, allowlist and untrusted boundaries"
-set -m # Keep the Python subprocess tree in a group for signal cleanup.
-TMPDIR="$TEST_TMP_DIR" PYTHONDONTWRITEBYTECODE=1 python3 - "$PROJECT_ROOT" <<'PY' &
+mkdir -p "$TEST_TMP_DIR"
+if TMPDIR="$TEST_TMP_DIR" PYTHONDONTWRITEBYTECODE=1 python3 - "$PROJECT_ROOT" <<'PY'
 """Offline HTTP and prompt-boundary tests for optional research search."""
 import importlib.util
 import io
 import itertools
 import json
 import os
+import shlex
 import socket
 from pathlib import Path
 import subprocess
@@ -121,8 +109,21 @@ class SearchTests(unittest.TestCase):
         result = subprocess.run(["node", "--input-type=module", "-e", script], cwd=ROOT, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         isolation = 'source "$1/scripts/lib/provider-routing.sh"; build_provider_env codex; for entry in "${PROVIDER_ENV_ARRAY[@]}"; do case "$entry" in KEENABLE_API_KEY=*) exit 1;; esac; done'
-        result = subprocess.run(["bash", "-c", isolation, "fixture", str(ROOT)], env={**os.environ, "KEENABLE_API_KEY": "inert-fixture"}, capture_output=True, text=True)
-        self.assertEqual(result.returncode, 0, "search credential reached a model child or environment construction failed")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            home_dir = root / "home"
+            work_dir = root / "work"
+            home_dir.mkdir()
+            work_dir.mkdir()
+            iso_env = {
+                **os.environ,
+                "HOME": str(home_dir),
+                "CODEX_HOME": str(home_dir),
+                "OPENAI_API_KEY": "inert-openai-fixture",
+                "KEENABLE_API_KEY": "inert-fixture",
+            }
+            result = subprocess.run(["bash", "-c", isolation, "fixture", str(ROOT)], cwd=str(work_dir), env=iso_env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, "search credential reached a model child or environment construction failed")
 
     def test_cli_deadline_interrupts_a_slow_transport(self):
         """The CLI must stop a slow transport before its outer test timeout expires."""
@@ -142,12 +143,26 @@ child_status=$?
 [[ "$KEENABLE_API_KEY" == inert-fixture ]] || exit 2
 exit "$child_status"
 '''
-        for provider in ("codex", "claude-sonnet", "claude-sdk", "agy"):
-            with self.subTest(provider=provider):
-                result = subprocess.run(["bash", "-c", script, "fixture", str(ROOT), provider],
-                                        env={**os.environ, "KEENABLE_API_KEY": "inert-fixture"},
-                                        capture_output=True, text=True)
-                self.assertEqual(result.returncode, 0, "search key leaked or parent lost search access")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            home_dir = root / "home"
+            work_dir = root / "work"
+            home_dir.mkdir()
+            work_dir.mkdir()
+            iso_env = {
+                **os.environ,
+                "HOME": str(home_dir),
+                "CODEX_HOME": str(home_dir),
+                "OPENAI_API_KEY": "inert-openai-fixture",
+                "KEENABLE_API_KEY": "inert-fixture",
+            }
+            for provider in ("codex", "claude-sonnet", "claude-sdk", "agy"):
+                with self.subTest(provider=provider):
+                    result = subprocess.run(["bash", "-c", script, "fixture", str(ROOT), provider],
+                                            cwd=str(work_dir),
+                                            env=iso_env,
+                                            capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 0, "search key leaked or parent lost search access")
 
     def test_smoke_children_use_scoped_environment_and_fail_closed(self):
         """Exercise every smoke launch with inert providers and the real env builder."""
@@ -156,7 +171,7 @@ source "$1/scripts/lib/provider-routing.sh"
 log() { :; }
 secure_tempfile() { mktemp "$FIXTURE_DIR/stderr.XXXXXX"; }
 get_agent_model() { printf 'fixture-model'; }
-get_agent_command() { printf '%s --model fixture-model %s' "$FIXTURE_DIR/provider" "$FIXTURE_DIR/call"; }
+get_agent_command() { printf 'provider --model fixture-model'; }
 run_with_timeout() {
     printf '%s' "$1" > "$FIXTURE_DIR/timeout"
     shift
@@ -175,7 +190,13 @@ _display_smoke_test_error "$2" "${smoke_result%%:*}" fixture-model
             root = Path(directory)
             (root / "home").mkdir()
             provider = root / "provider"
-            provider.write_text('#!/usr/bin/env bash\n[[ -z "${KEENABLE_API_KEY+x}" ]] || exit 42\nprintf "%s\\n" "$1" "$2" > "$3"\ncat >> "$3"\n')
+            call_path = shlex.quote(str(root / "call"))
+            provider.write_text(
+                '#!/usr/bin/env bash\n'
+                '[[ -z "${KEENABLE_API_KEY+x}" ]] || exit 42\n'
+                f'printf "%s\\n" "$1" "$2" > {call_path}\n'
+                f'cat >> {call_path}\n'
+            )
             provider.chmod(0o755)
             for name, security, mode in itertools.product(
                     ("codex", "cursor-agent", "agy", "claude"),
@@ -184,7 +205,8 @@ _display_smoke_test_error "$2" "${smoke_result%%:*}" fixture-model
                     (root / "call").unlink(missing_ok=True)
                     (root / "timeout").unlink(missing_ok=True)
                     result = subprocess.run(["bash", "-c", script, "fixture", str(ROOT), name, mode],
-                        env={**os.environ, "HOME": str(root / "home"), "CODEX_HOME": str(root / "home"),
+                        env={**os.environ, "PATH": str(root) + os.pathsep + os.environ["PATH"],
+                             "HOME": str(root / "home"), "CODEX_HOME": str(root / "home"),
                              "FIXTURE_DIR": directory, "KEENABLE_API_KEY": "inert-fixture",
                              "OCTOPUS_SECURITY_V870": security}, capture_output=True, text=True)
                     self.assertEqual(result.returncode, 0, result.stderr)
@@ -571,12 +593,9 @@ probe_keenable_search_context question
 if __name__ == "__main__":
     unittest.main()
 PY
-python_pid=$!
-if wait "$python_pid"; then
+then
     test_pass
 else
     test_fail "optional search contract regression"
 fi
-python_pid=
-set +m
 test_summary

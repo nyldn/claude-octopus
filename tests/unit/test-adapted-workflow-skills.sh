@@ -907,7 +907,7 @@ lifecycle_commands() {
     echo "Test 11: Checking CHANGELOG.md has version entries..."
     CHANGELOG="$PROJECT_ROOT/CHANGELOG.md"
     if [[ -f "$CHANGELOG" ]]; then
-        if grep -q '\[8\.' "$CHANGELOG"; then
+        if grep -qE '^## \[[0-9]+\.[0-9]+\.[0-9]+\]' "$CHANGELOG"; then
             pass "CHANGELOG.md has version entries"
         else
             fail "CHANGELOG.md missing version entries" "Should have at least one version"
@@ -1232,11 +1232,29 @@ smart_router() {
     SKILLS_DIR="$PROJECT_ROOT/.claude/skills"
 
 
-    # ── auto.md exists and has v3.0 metadata ──────────────────────────────────────
+    # ── auto.md exists and has v3.0+ metadata ─────────────────────────────────────
 
     [[ -f "$OCTO_MD" ]] && pass "auto.md exists" || fail "auto.md exists" "file not found"
-    assert_file_matches "$OCTO_MD" "version: 3\\.0\\.0" "version is 3.0.0"
-    assert_file_matches "$OCTO_MD" "updated: 2026" "updated date is current year"
+    local router_version router_updated router_major router_minor router_patch
+    router_version="$(awk '/^---$/{c++; next} c==1 && /^version:/{print $2; exit}' "$OCTO_MD")"
+    if [[ "$router_version" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
+        router_major="${BASH_REMATCH[1]}"
+        router_minor="${BASH_REMATCH[2]}"
+        router_patch="${BASH_REMATCH[3]}"
+        if (( router_major > 3 || (router_major == 3 && (router_minor > 0 || router_patch >= 0)) )); then
+            pass "version is >= 3.0.0 ($router_version)"
+        else
+            fail "version is >= 3.0.0" "found $router_version"
+        fi
+    else
+        fail "version is >= 3.0.0" "invalid or missing frontmatter version: '$router_version'"
+    fi
+    router_updated="$(awk '/^---$/{c++; next} c==1 && /^updated:/{print $2; exit}' "$OCTO_MD")"
+    if [[ "$router_updated" =~ ^([0-9]{4})-([0-9]{2})-([0-9]{2})$ ]] && (( 10#${BASH_REMATCH[1]} >= 2026 )); then
+        pass "updated date is valid ISO date ($router_updated)"
+    else
+        fail "updated date is valid ISO date" "invalid or missing frontmatter updated: '$router_updated'"
+    fi
 
     # ── legacy octo.md exists and redirects to auto ──────────────────────────────
 
@@ -1284,11 +1302,27 @@ smart_router() {
       "octo:quick"
     )
 
+    local ROUTED_TARGETS
+    ROUTED_TARGETS="$(awk '
+        /^### STEP 3:/ { in_step3 = 1; next }
+        /^### STEP 4:/ { in_step3 = 0 }
+        in_step3 && /^\|/ {
+            n = split($0, cols, "|")
+            if (n >= 4) {
+                tok = cols[4]
+                gsub(/[`[:space:]]/, "", tok)
+                if (tok ~ /^octo:[a-z-]+$/) print tok
+            }
+        }
+    ' "$OCTO_MD")"
+
     for target in "${SKILL_TARGETS[@]}"; do
-      # Verify target appears in octo.md routing table
-      [[ $(grep -c "$target" "$OCTO_MD") -gt 0 ]] && \
-        pass "routes to $target" || \
-        fail "routes to $target" "not found in routing table"
+      # Verify target appears in the Routes To column of the STEP 3 routing tables
+      if printf '%s\n' "$ROUTED_TARGETS" | grep -Fxq "$target"; then
+        pass "routes to $target"
+      else
+        fail "routes to $target" "not found in STEP 3 routing tables Routes To column"
+      fi
     done
 
     # ── Verify each routed skill has a matching command or skill file ──────────────
@@ -1331,14 +1365,24 @@ smart_router() {
 
     assert_file_matches "$OCTO_MD" "help.*list.*commands" "meta command check includes help/list/commands"
 
-    # ── Complete fallback menu has 17 entries ──────────────────────────────────────
+    # ── Complete fallback menu lists all expected workflows ───────────────────────
 
-    # The menu section plus routing table references — at minimum 17 unique workflow mentions
-    UNIQUE_WORKFLOWS=$(grep -oE 'octo:[a-z-]+' "$OCTO_MD" | sort -u | wc -l | tr -d ' ')
-    if [[ $UNIQUE_WORKFLOWS -ge 17 ]]; then
-      pass "at least 17 unique workflow references ($UNIQUE_WORKFLOWS found)"
+    local MENU_WORKFLOWS missing_menu_targets=""
+    MENU_WORKFLOWS="$(awk '
+        /^\*\*STEP 5c/ { in_menu = 1; next }
+        /^### STEP 6:/ { in_menu = 0 }
+        in_menu { print }
+    ' "$OCTO_MD" | grep -oE 'octo:[a-z-]+' | sort -u)"
+    UNIQUE_WORKFLOWS="$(printf '%s\n' "$MENU_WORKFLOWS" | grep -c '^octo:' || true)"
+    for target in "${SKILL_TARGETS[@]}"; do
+        if ! printf '%s\n' "$MENU_WORKFLOWS" | grep -Fxq "$target"; then
+            missing_menu_targets="$missing_menu_targets $target"
+        fi
+    done
+    if [[ $UNIQUE_WORKFLOWS -ge 17 && -z "$missing_menu_targets" ]]; then
+      pass "fallback menu lists all expected workflows ($UNIQUE_WORKFLOWS found)"
     else
-      fail "at least 17 unique workflow references" "only $UNIQUE_WORKFLOWS found, expected >= 17"
+      fail "fallback menu lists all expected workflows" "found=$UNIQUE_WORKFLOWS missing=[${missing_menu_targets# }]"
     fi
 
     # ── Fallback menu has category groupings ──────────────────────────────────────

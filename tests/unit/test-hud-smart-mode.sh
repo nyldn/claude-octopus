@@ -235,14 +235,17 @@ test_hud_rendering() {
     local group_tmp="$TEST_TMP_DIR/hud"
     local session_id="hud-test-$$-$RANDOM" cache timestamp test_input hud_output stripped
     cache="$group_tmp/home/.claude-octopus/.hud-cache"
-    mkdir -p "$cache"
+    mkdir -p "$cache" "$group_tmp/bin"
+    # Stub macOS keychain lookup so isolated HUD runs never read developer credentials.
+    printf '#!/bin/sh\nexit 44\n' > "$group_tmp/bin/security"
+    chmod +x "$group_tmp/bin/security"
     # Seed fresh caches so rendering requires neither npm nor OAuth access.
     timestamp="$(date +%s)000"
     printf '{"timestamp":%s,"data":null,"error":true}\n' "$timestamp" > "$cache/usage-cache.json"
     printf '{"timestamp":%s,"data":"2.1.79"}\n' "$timestamp" > "$cache/version-check.json"
     hud_bridge_file="/tmp/octopus-ctx-$session_id.json"
     test_input=$(printf '{"session_id":"%s","model":{"id":"claude-opus-4-6","display_name":"Opus 4.6"},"context_window":{"used_percentage":25},"cost":{"total_cost_usd":1.5,"total_lines_added":10,"total_lines_removed":5},"version":"2.1.79","effort_level":"high"}' "$session_id")
-    hud_output=$(env -i PATH="$PATH" HOME="$group_tmp/home" node "$HUD" <<< "$test_input" 2>/dev/null) || hud_output=""
+    hud_output=$(env -i PATH="$group_tmp/bin:$PATH" HOME="$group_tmp/home" node "$HUD" <<< "$test_input" 2>/dev/null) || hud_output=""
 
     if [[ -n "$hud_output" ]]; then
         pass "HUD produces output from test data"

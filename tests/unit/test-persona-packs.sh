@@ -273,7 +273,9 @@ test_dry_run_no_crash() {
 
     local output exit_code=0
     mkdir -p "$group_tmp/home"
-    output=$(HOME="$group_tmp/home" WORKSPACE_DIR="$group_tmp/workspace" OCTOPUS_SKIP_PROVIDER_PROBES=true \
+    output=$(HOME="$group_tmp/home" WORKSPACE_DIR="$group_tmp/workspace" \
+        CLAUDE_PLUGIN_DATA="$group_tmp/workspace" CLAUDE_OCTOPUS_WORKSPACE="$group_tmp/workspace" \
+        OCTOPUS_SKIP_PROVIDER_PROBES=true \
         "$PROJECT_ROOT/scripts/orchestrate.sh" -n probe "test" 2>&1) || exit_code=$?
 
     if [[ $exit_code -eq 0 ]]; then
