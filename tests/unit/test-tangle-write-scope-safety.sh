@@ -663,14 +663,16 @@ TMP_ROOT="$TEST_TMP_DIR"
 TMP_REPO="$TMP_ROOT/repo"
 TMP_RESULTS="$TMP_ROOT/results"
 mkdir -p "$TMP_REPO/src" "$TMP_RESULTS"
-unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR GIT_NAMESPACE GIT_PREFIX
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES \
+    GIT_COMMON_DIR GIT_NAMESPACE GIT_PREFIX GIT_CONFIG GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT GIT_CONFIG_SYSTEM
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 git -C "$TMP_REPO" init -q
 git -C "$TMP_REPO" config user.email test@example.com
 git -C "$TMP_REPO" config user.name Test
 printf '%s\n' 'export const baseline = true;' > "$TMP_REPO/src/existing.ts"
 printf '%s\n' '{"name":"fixture"}' > "$TMP_REPO/package.json"
 git -C "$TMP_REPO" add src/existing.ts package.json
-git -C "$TMP_REPO" commit -qm baseline
+git -C "$TMP_REPO" -c commit.gpgsign=false commit -qm baseline
 
 PROJECT_ROOT="$TMP_REPO"
 RESULTS_DIR="$TMP_RESULTS"

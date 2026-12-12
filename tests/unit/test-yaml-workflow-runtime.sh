@@ -116,7 +116,7 @@ fi
 # ── execute_workflow_phase behavior (stubbed spawns) ─────────────────────────
 
 trap 'rm -rf "$TEST_TMP_DIR"' EXIT INT TERM
-RESULTS_DIR="$TEST_TMP_DIR/results"
+RESULTS_DIR="$TEST_TMP_DIR/workflow results"
 WORKSPACE_DIR="$TEST_TMP_DIR/workspace"
 PLUGIN_DIR="$PROJECT_ROOT"
 mkdir -p "$RESULTS_DIR" "$WORKSPACE_DIR/.octo/agents"
@@ -127,6 +127,7 @@ TIMEOUT=30
 OCTOPUS_YAML_DONE_WAIT=3
 
 SPAWN_LOG="$TEST_TMP_DIR/spawn.log"
+DEDUP_LOG="$TEST_TMP_DIR/dedup.log"
 : > "$SPAWN_LOG"
 
 # Stub the spawn/bridge/support surface used by execute_workflow_phase
@@ -139,7 +140,7 @@ bridge_evaluate_gate() { return 0; }
 bridge_mark_task_complete() { echo "bridge-complete:$1:$2" >> "$SPAWN_LOG"; }
 refresh_provider_stats() { :; }
 verify_result_integrity() { return 0; }
-deduplicate_results() { :; }
+deduplicate_results() { printf '%s\n' "$@" >> "$DEDUP_LOG"; }
 _ucfirst() { echo "$1"; }
 
 # Each stubbed spawn writes its result + done marker after a short delay from
@@ -198,12 +199,21 @@ else
     test_fail "rc=$phase_rc stdout='$phase_stdout'"
 fi
 
-test_case "sequential agent output present in phase synthesis"
-if grep -q "Sequential finisher\|alpha-tg1-1" "$RESULTS_DIR/alpha-synthesis-tg1.md" 2>/dev/null \
-   || grep -q "for alpha-tg1-1" "$RESULTS_DIR/alpha-synthesis-tg1.md" 2>/dev/null; then
+test_case "phase synthesis contains both worker outputs with spaced result paths"
+synthesis="$RESULTS_DIR/alpha-synthesis-tg1.md"
+if grep -Fq "output of claude-sonnet for alpha-tg1-0" "$synthesis" \
+   && grep -Fq "output of claude-sonnet for alpha-tg1-1" "$synthesis"; then
     test_pass
 else
-    test_fail "synthesis missing sequential agent output: $(cat "$RESULTS_DIR/alpha-synthesis-tg1.md" 2>/dev/null | head -c 200)"
+    test_fail "phase synthesis missing worker output: $(head -c 200 "$synthesis" 2>/dev/null)"
+fi
+
+test_case "deduplication receives each full spaced result path as one argument"
+if diff -u <(printf '%s\n' "$RESULTS_DIR/claude-sonnet-alpha-tg1-0.md" "$RESULTS_DIR/claude-sonnet-alpha-tg1-1.md") \
+    <(sort "$DEDUP_LOG"); then
+    test_pass
+else
+    test_fail "unexpected deduplication arguments"
 fi
 
 test_case "completions recorded in bridge ledger"
@@ -1208,9 +1218,8 @@ run_embrace_case() {
     return 0
 }
 
-run_embrace_case "all_ok" "none" || true
-
 test_case "no debate gates by default"
+run_embrace_case "all_ok" "none" || true
 if [[ "$EMBRACE_STATUS" -eq 0 ]] && \
    [[ "$PHASE_CALLS" == "probe grasp tangle ink " ]] && \
    [[ "$CHECKPOINTS" != *"debate-"* ]] && \
@@ -1220,9 +1229,8 @@ else
     test_fail "embrace ran debate gates even though none were requested"
 fi
 
-run_embrace_case "all_ok" "both" || true
-
 test_case "requested debate gates run before develop and deliver"
+run_embrace_case "all_ok" "both" || true
 if [[ "$EMBRACE_STATUS" -eq 0 ]] && \
    [[ "$PHASE_CALLS" == "probe grasp tangle ink " ]] && \
    [[ "$CHECKPOINTS" == *"debate-define-develop:completed:"* ]] && \
@@ -1234,9 +1242,8 @@ else
     test_fail "embrace did not run both requested debate gates"
 fi
 
-run_embrace_case "gate_agents_fail" "define" || true
-
 test_case "requested debate gate failure stops before tangle"
+run_embrace_case "gate_agents_fail" "define" || true
 if [[ "$EMBRACE_STATUS" -ne 0 ]] && \
    [[ "$PHASE_CALLS" == "probe grasp " ]] && \
    [[ "$CHECKPOINTS" == *"debate-define-develop:failed:"* ]]; then
@@ -1245,9 +1252,8 @@ else
     test_fail "embrace continued after requested debate gate failure"
 fi
 
-run_embrace_case "missing_probe_output" || true
-
 test_case "missing probe synthesis stops before grasp"
+run_embrace_case "missing_probe_output" || true
 if [[ "$EMBRACE_STATUS" -ne 0 ]] && \
    [[ "$PHASE_CALLS" == "probe " ]] && \
    [[ "$CHECKPOINTS" == *"probe:failed:"* ]]; then
@@ -1256,9 +1262,8 @@ else
     test_fail "embrace did not stop cleanly when probe produced no synthesis artifact"
 fi
 
-run_embrace_case "tangle_fails" || true
-
 test_case "tangle failure stops before ink"
+run_embrace_case "tangle_fails" || true
 if [[ "$EMBRACE_STATUS" -ne 0 ]] && \
    [[ "$PHASE_CALLS" == "probe grasp tangle " ]] && \
    [[ "$CHECKPOINTS" == *"tangle:failed:"* ]]; then
@@ -1267,9 +1272,8 @@ else
     test_fail "embrace did not stop cleanly when tangle returned non-zero"
 fi
 
-run_embrace_case "missing_ink_output" || true
-
 test_case "missing delivery artifact fails after ink"
+run_embrace_case "missing_ink_output" || true
 if [[ "$EMBRACE_STATUS" -ne 0 ]] && \
    [[ "$PHASE_CALLS" == "probe grasp tangle ink " ]] && \
    [[ "$CHECKPOINTS" == *"ink:failed:"* ]]; then
@@ -1287,10 +1291,9 @@ OCTOPUS_EMBRACE_DEBATE_GATES=none
 CASE_NAME=resume
 SAVED_GRASP="$RESULTS_DIR/grasp-consensus-test.md"
 PHASE_CALLS=""
+test_case "same-session resume supports older Grasp checkpoints without a results root"
 embrace_full_workflow "Resume the requested feature" >/dev/null 2>&1
 EMBRACE_STATUS=$?
-
-test_case "same-session resume supports older Grasp checkpoints without a results root"
 if [[ "$EMBRACE_STATUS" -eq 0 && "$PHASE_CALLS" == "tangle ink " ]]; then
     test_pass
 else
@@ -1300,10 +1303,9 @@ fi
 SAVED_GRASP=""
 PHASE_CALLS=""
 CHECKPOINTS=""
+test_case "resume refuses a missing Grasp checkpoint even with another result present"
 embrace_full_workflow "Resume the requested feature" >/dev/null 2>&1
 EMBRACE_STATUS=$?
-
-test_case "resume refuses a missing Grasp checkpoint even with another result present"
 if [[ "$EMBRACE_STATUS" -ne 0 && -z "$PHASE_CALLS" && "$CHECKPOINTS" == *"grasp:failed:"* ]]; then
     test_pass
 else

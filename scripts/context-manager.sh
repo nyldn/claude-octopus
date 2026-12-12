@@ -161,18 +161,20 @@ list_contexts() {
         return
     fi
 
-    if [ -z "$(ls -A "$CONTEXT_DIR"/*.md 2>/dev/null)" ]; then
-        echo "No context files found"
-        return
-    fi
-
-    echo "Context files in $CONTEXT_DIR:"
-    local file size
+    local file size found=0
     for file in "$CONTEXT_DIR"/*.md; do
-        [ -e "$file" ] || continue
-        size=$(ls -lh "$file" 2>/dev/null | awk '{print $5}')
+        [[ -f "$file" ]] || continue
+        size=$(ls -lh -- "$file" 2>/dev/null | awk '{print $5}') || continue
+        [[ -n "$size" ]] || continue
+        if [[ "$found" -eq 0 ]]; then
+            echo "Context files in $CONTEXT_DIR:"
+        fi
         echo "$file ($size)"
+        found=1
     done
+    if [[ "$found" -eq 0 ]]; then
+        echo "No context files found"
+    fi
 }
 
 # Create a templated context file with standard sections

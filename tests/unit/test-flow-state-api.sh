@@ -249,16 +249,18 @@ if scan_failed:
     sys.exit("Incomplete process scan during test group cleanup")
 PY
     fi
+    # A failed process scan can leave the worker running. Keep the group
+    # identity available to retry cleanup and report the failure without waiting.
+    if [[ "$status" -ne 0 ]]; then
+        return "$status"
+    fi
     if [[ -n "$group_pid" ]]; then
         wait "$group_pid" 2>/dev/null || :
     fi
     group_pid=""
-    if [[ "$status" -eq 0 ]]; then
-        [[ -n "$group_id_file" ]] && rm -f -- "$group_id_file" 2>/dev/null || :
-        group_id_file=""
-        group_tag=""
-    fi
-    return "$status"
+    [[ -n "$group_id_file" ]] && rm -f -- "$group_id_file" 2>/dev/null || :
+    group_id_file=""
+    group_tag=""
 }
 
 cleanup_suite() {
