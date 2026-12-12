@@ -1101,6 +1101,7 @@ run_test_suite() {
             exec node --test "$@"
         ' _ "$node_tmp_dir")
         if [[ -n "$case_file" ]]; then
+            suite_command+=("--import=$SCRIPT_DIR/helpers/node-case-reporter.mjs")
             suite_command+=(--test-reporter=tap "--test-reporter=$SCRIPT_DIR/helpers/node-case-reporter.mjs")
             suite_command+=(--test-reporter-destination=stdout --test-reporter-destination=stdout)
         fi

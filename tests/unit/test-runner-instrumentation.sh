@@ -892,6 +892,112 @@ else
     test_fail "Node runner environment isolation or path handling differed"
 fi
 
+test_case "Node reporter records sync busy-loop starts and execution-ordered concurrent completions"
+cp "$PROJECT_ROOT/tests/helpers/parallel-suite-runner.py" "$NODE_TREE/helpers/"
+: > "$NODE_TREE/serial-only-suites.txt"
+cat > "$NODE_TREE/unit/busy-sync.test.mjs" <<'EOF'
+import { writeFileSync } from 'node:fs';
+import test from 'node:test';
+
+test('setup case', () => {});
+test('sync busy loop', () => {
+    writeFileSync(process.env.OCTO_BUSY_ENTERED, 'yes');
+    const end = Date.now() + 10000;
+    while (Date.now() < end) {}
+});
+EOF
+cat > "$NODE_TREE/unit/concurrent-complete.test.mjs" <<'EOF'
+import { writeFileSync } from 'node:fs';
+import test from 'node:test';
+
+test('concurrent group', { concurrency: true }, async (t) => {
+    const slow = t.test('slow branch', async () => {
+        await new Promise((resolve) => setTimeout(resolve, 10000));
+    });
+    const fast = t.test('fast branch', () => {
+        writeFileSync(process.env.OCTO_FAST_DONE, 'yes');
+    });
+    await Promise.all([slow, fast]);
+});
+EOF
+if clean python3 - "$NODE_TREE" "${BASH:-bash}" <<'PYTEST'
+import json, os, pathlib, signal, subprocess, sys, time
+
+tree = pathlib.Path(sys.argv[1])
+bash_bin = sys.argv[2]
+runner = str(tree / "run-all-tests.sh")
+base_env = {k: v for k, v in os.environ.items() if k not in {"NODE_TEST_CONTEXT", "NODE_OPTIONS"}}
+
+def cancel_and_wait(proc):
+    try:
+        if proc.poll() is None:
+            os.kill(proc.pid, signal.SIGTERM)
+        proc.wait(timeout=15)
+    finally:
+        if proc.poll() is None:
+            os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait(timeout=5)
+
+for jobs in (1, 2):
+    entered = tree / f"busy-entered-{jobs}"
+    report = tree / f"busy-{jobs}.jsonl"
+    entered.unlink(missing_ok=True)
+    report.unlink(missing_ok=True)
+    env = dict(base_env, OCTO_BUSY_ENTERED=str(entered))
+    proc = subprocess.Popen(
+        [bash_bin, runner, f"--jobs={jobs}", "--suite=unit/busy-sync.test.mjs", "--report-jsonl", str(report)],
+        env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    try:
+        deadline = time.monotonic() + 15
+        while not entered.exists() and proc.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert entered.exists(), f"jobs={jobs}: busy loop never entered"
+    finally:
+        cancel_and_wait(proc)
+    rows = [json.loads(line) for line in report.read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert len(rows) == 1 and rows[0]["last_started_case"] == "sync busy loop", (jobs, rows)
+
+    fast_done = tree / f"fast-done-{jobs}"
+    conc_report = tree / f"conc-{jobs}.jsonl"
+    fast_done.unlink(missing_ok=True)
+    conc_report.unlink(missing_ok=True)
+    env = dict(base_env, OCTO_FAST_DONE=str(fast_done))
+    proc = subprocess.Popen(
+        [bash_bin, runner, f"--jobs={jobs}", "--suite=unit/concurrent-complete.test.mjs", "--report-jsonl", str(conc_report)],
+        env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    try:
+        deadline = time.monotonic() + 15
+        while not fast_done.exists() and proc.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert fast_done.exists(), f"jobs={jobs}: fast branch never completed"
+        # Wait briefly for test:complete IPC to flush before cancelling slow branch.
+        cases_dir = pathlib.Path(str(conc_report) + ".cases")
+        flush_deadline = time.monotonic() + 5
+        while time.monotonic() < flush_deadline and proc.poll() is None:
+            if cases_dir.is_dir() and any(
+                "fast branch" in f.read_text(encoding="utf-8", errors="ignore")
+                for f in cases_dir.iterdir()
+                if f.is_file() and not f.name.endswith(".last")
+            ):
+                break
+            time.sleep(0.02)
+    finally:
+        cancel_and_wait(proc)
+    rows = [json.loads(line) for line in conc_report.read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert len(rows) == 1 and rows[0]["cases_jsonl"], (jobs, rows)
+    cases = [json.loads(line) for line in pathlib.Path(rows[0]["cases_jsonl"]).read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert any(c["case_name"] == "fast branch" and c["status"] == "pass" for c in cases), (jobs, cases)
+PYTEST
+then
+    test_pass
+else
+    test_fail "Node reporter missed synchronous busy-loop start or concurrent test:complete case"
+fi
+
 test_case "--inventory-json on an empty category prints []"
 empty_rc=0
 empty_out="$(clean bash "$XTREE/run-all-tests.sh" --live --inventory-json 2>&1)" || empty_rc=$?

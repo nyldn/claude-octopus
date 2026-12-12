@@ -884,6 +884,7 @@ class Scheduler:
             if self.report:
                 reporter = os.path.join(self.args.script_dir, "helpers", "node-case-reporter.mjs")
                 cmd.extend([
+                    f"--import={reporter}",
                     "--test-reporter=tap",
                     f"--test-reporter={reporter}",
                     "--test-reporter-destination=stdout",
