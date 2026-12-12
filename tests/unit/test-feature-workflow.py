@@ -35,7 +35,8 @@ def setUpModule():
     unittest.addModuleCleanup(workspace.cleanup)
     template = Path(workspace.name)
     env = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
-    env.update(HOME=str(template), GIT_CONFIG_NOSYSTEM='1')
+    env.update(HOME=str(template), XDG_CONFIG_HOME=str(template / 'xdg'),
+               GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull)
     committed = template / 'committed'
     subprocess.run(['git', 'init', '-q', str(committed)], env=env, check=True)
     (committed / 'AGENTS.md').write_text('Keep the public API stable.\n')
@@ -60,12 +61,14 @@ class Workflow(unittest.TestCase):
         shutil.copytree(template / ('committed' if committed else 'unborn'), self.root)
         self.home = self.base / 'home'
         self.home.mkdir()
-        self.env = dict(os.environ, HOME=str(self.home), OCTOPUS_PROJECT_DIR=str(self.root),
+        self.env = dict(os.environ, HOME=str(self.home), XDG_CONFIG_HOME=str(self.home / '.config'),
+                        OCTOPUS_PROJECT_DIR=str(self.root),
                         CLAUDE_OCTOPUS_WORKSPACE=str(self.base / 'runtime'))
         for key in tuple(self.env):
             if key.startswith(('FEATURE_', 'GIT_', 'OCTOPUS_FEATURE', 'OCTOPUS_WORKFLOW_STATE')):
                 self.env.pop(key, None)
         self.env['GIT_CONFIG_NOSYSTEM'] = '1'
+        self.env['GIT_CONFIG_GLOBAL'] = os.devnull
         self.spec = self.base / 'draft.md'
         self.spec.write_text('''# Example
 ## Purpose
@@ -1484,12 +1487,13 @@ class ParallelWorkflowSuite(unittest.TestSuite):
         try:
             setUpModule()
             # This case delivers an actual TERM to its adapter shell.
-            completed = {test: run_case(test) for test in cases
+            completed = {index: run_case(test) for index, test in enumerate(cases)
                          if test._testMethodName == SIGNAL_CASE}
             with ThreadPoolExecutor(max_workers=WORKERS, thread_name_prefix='worker') as pool:
-                parallel = {test: pool.submit(run_case, test) for test in cases if test not in completed}
-            for test in cases:
-                events = completed[test] if test in completed else parallel[test].result()
+                parallel = {index: pool.submit(run_case, test)
+                            for index, test in enumerate(cases) if index not in completed}
+            for index, test in enumerate(cases):
+                events = completed[index] if index in completed else parallel[index].result()
                 result.startTest(test)
                 for name, args in events:
                     getattr(result, name)(*args)
