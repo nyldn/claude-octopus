@@ -512,9 +512,16 @@ else
     status=$?
 fi
 child_pid="$(cat "$pidfile" 2>/dev/null || true)"
+case "$child_pid" in ''|0*|*[!0-9]*) child_pid="" ;; esac
 sleep 0.3
-child_stat="$(ps -o stat= -p "$child_pid" 2>/dev/null | tr -d "[:space:]" || true)"
-if [[ -n "$child_stat" && "$child_stat" != Z* ]]; then
+child_stat=""
+if [[ -n "$child_pid" ]]; then
+    child_stat="$(ps -o stat= -p "$child_pid" 2>/dev/null | tr -d "[:space:]" || true)"
+fi
+if [[ -z "$child_pid" ]]; then
+    # No recorded descendant means the fixture never proved anything was contained.
+    test_fail "fixture did not record a descendant PID (status=$status)"
+elif [[ -n "$child_stat" && "$child_stat" != Z* ]]; then
     kill -KILL "$child_pid" 2>/dev/null || true
     test_fail "descendant survived preserve-mode timeout: $child_pid (stat=$child_stat)"
 elif [[ "$status" -eq 124 ]]; then

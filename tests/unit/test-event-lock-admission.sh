@@ -320,7 +320,13 @@ mkdir "$lockdir"
 printf '999999999\n' > "$lockdir/pid"
 printf '1\n' > "$lockdir/ts"
 (
-    while [[ ! -e "$fixture/reclaim-gap" ]]; do command sleep 0.001; done
+    # The reclaimer may return before its date stub opens the gap; then the
+    # parent's finish marker (or the deadline) releases this contender.
+    gap_deadline=$((SECONDS + 30))
+    while [[ ! -e "$fixture/reclaim-gap" ]]; do
+        [[ -e "$fixture/finish-contender" || $SECONDS -ge $gap_deadline ]] && exit 0
+        command sleep 0.001
+    done
     mkdir() { return 0; }
     sleep() { :; }
     date() { builtin printf '100\n'; }
@@ -348,8 +354,9 @@ rc=0
 ) || rc=$?
 contender_status="$(cat "$fixture/contender-status" 2>/dev/null || true)"
 touch "$fixture/finish-contender"
-wait "$contender"
-if [[ "$rc" == 0 && "$contender_status" == 75 ]]; then test_pass
+wait "$contender" || :
+if [[ ! -e "$fixture/reclaim-gap" ]]; then test_fail "reclaimer returned $rc before reaching the reclaim-gap barrier"
+elif [[ "$rc" == 0 && "$contender_status" == 75 ]]; then test_pass
 else test_fail "a contender entered the extant inode during stale cleanup"; fi
 
 test_case "missing Python stops lock admission before creating metadata"

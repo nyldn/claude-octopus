@@ -376,6 +376,15 @@ def scan_owned(retained):
     return owned, procs, scan_ok
 
 
+def confirmed_empty(retained):
+    # One empty scan can miss a TERM handler that forks a tagged child after
+    # /proc enumeration and exits before its own stat is read; rescan after a
+    # brief settle so that handoff is caught before teardown is certified.
+    time.sleep(0.02)
+    rem, procs, ok = scan_owned(retained)
+    return ok and not rem, rem, procs, ok
+
+
 term_scan_ok = True
 
 if mode == "stop" and root not in skip:
@@ -396,9 +405,11 @@ if mode == "stop" and root not in skip:
     while time.monotonic() < grace_deadline:
         rem_now, _procs_now, ok_now = scan_owned(retained_identities)
         if ok_now and not rem_now:
-            if term_scan_ok:
+            if not term_scan_ok:
+                break
+            if confirmed_empty(retained_identities)[0]:
                 sys.exit(0)
-            break
+            continue
         time.sleep(0.02)
 
 stopped = {}
@@ -436,8 +447,10 @@ failed_scans = 0
 while time.monotonic() < deadline:
     rem, procs, ok = scan_owned(retained_identities)
     if ok and not rem:
-        verified_clean = True
-        break
+        clean, rem, procs, ok = confirmed_empty(retained_identities)
+        if clean:
+            verified_clean = True
+            break
     if not ok and not rem:
         failed_scans += 1
         if failed_scans >= 3:
@@ -483,6 +496,14 @@ _c6_remove_dir() {
     return 0
 }
 
+_c6_is_job() {
+    local job
+    for job in $(jobs -p 2>/dev/null || true); do
+        [[ "$job" == "$1" ]] && return 0
+    done
+    return 1
+}
+
 stop_group() {
     local pid="${group_pid:-}" pgid="${group_pgid:-0}" tag="${group_tag:-}" state_file="${group_state_file:-}"
     local stop_rc=0
@@ -492,7 +513,14 @@ stop_group() {
     if [[ -n "$pid" ]]; then
         octo_reap stop "$pid" "$pgid" "$tag" "$state_file" || stop_rc=$?
         if [[ "$stop_rc" -eq 0 ]]; then
+            # A worker that has not yet published its identity is invisible to
+            # the reaper. While it is our unreaped job its PID cannot be
+            # recycled, so signal it directly, then reap anything it started.
+            if _c6_is_job "$pid"; then
+                kill -TERM "$pid" 2>/dev/null || :
+            fi
             wait "$pid" 2>/dev/null || :
+            octo_reap kill 0 "$pgid" "$tag" "$state_file" || stop_rc=$?
         fi
     else
         octo_reap kill 0 "$pgid" "$tag" "$state_file" || stop_rc=$?
@@ -576,9 +604,10 @@ interrupt_suite() {
             fi
             stop_group || :
         done
-    else
-        stop_group || :
     fi
+    # wait may already have reaped the leader and cleared group_pid; the saved
+    # PGID, tag and state file still let stop_group reap its descendants.
+    stop_group || :
     _c6_cleanup_uncleaned_groups || :
     if [[ -n "${_c6_suite_tmp:-}" ]]; then
         _c6_remove_dir "$_c6_suite_tmp" || :
@@ -670,8 +699,12 @@ try:
     os.setpgrp()
 except OSError:
     pass
-# Background lists start with SIGINT and SIGQUIT ignored; restore defaults.
-for signum in (signal.SIGINT, signal.SIGQUIT):
+if os.getpgrp() != os.getpid():
+    sys.stderr.write("ERROR: test group worker could not lead its own process group\n")
+    sys.exit(1)
+# Background lists start with SIGINT and SIGQUIT ignored, and Python ignores
+# SIGPIPE; restore defaults so the Bash worker matches a direct launch.
+for signum in (signal.SIGINT, signal.SIGQUIT, signal.SIGPIPE):
     signal.signal(signum, signal.SIG_DFL)
 
 state_file = sys.argv[4]

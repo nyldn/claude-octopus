@@ -587,6 +587,9 @@ case "$FIXTURE_SCENARIO" in
 esac
 EOF
 chmod 755 "$fixture_provider"
+# Dispatch commands are parsed by octo_dispatch_command_to_argv; escape the
+# executable so a spaced TMPDIR still yields one argv element.
+printf -v fixture_provider_arg '%q' "$fixture_provider"
 
 kimi_config_bin="$TEST_TMP_DIR/kimi-config-bin"
 mkdir -p "$kimi_config_bin"
@@ -656,10 +659,10 @@ get_agent_command() {
     fi
     printf '%s\n' "${4:-missing}" > "$FIXTURE_ROOT/prompt-bytes"
     if [[ "${FIXTURE_SCENARIO:-}" == agy-pin ]]; then
-        printf '%s\n' "$fixture_provider"
+        printf '%s\n' "$fixture_provider_arg"
         return 0
     fi
-    printf '%s\n' "$fixture_provider --model $command_model"
+    printf '%s\n' "$fixture_provider_arg --model $command_model"
 }
 build_provider_env() {
     PROVIDER_ENV_ARRAY=()
@@ -1151,7 +1154,7 @@ if (
     get_agent_command() {
         local actual
         actual="$(_cheaper_actual_get_agent_command "$@")" || return 1
-        printf '%s\n' "${actual/${PLUGIN_DIR}\/scripts\/helpers\/openai-compatible-agent.py/$fixture_provider}"
+        printf '%s\n' "${actual/${PLUGIN_DIR}\/scripts\/helpers\/openai-compatible-agent.py/$fixture_provider_arg}"
     }
     get_provider_context_limit() { printf '10000\n'; }
     export HOME="$TEST_TMP_DIR/cheaper-home"

@@ -738,7 +738,8 @@ EOF
 test_elapsed_measurement_is_single_shell_portable() {
     test_case "elapsed bounds use Bash SECONDS rather than separate Python clocks"
     local source bad_clock
-    source="$(< "$SCRIPT_DIR/test-heartbeat-timeout.sh")"
+    # Scope to this group so other groups' Python fixtures cannot trip the check.
+    source="$(sed -n '/^heartbeat-timeout-fallback)$/,/^;;$/p' "$SCRIPT_DIR/test-heartbeat-timeout.sh")"
     bad_clock='python3 -c'
     if ! grep -q "$bad_clock.*time.monotonic" <<< "$source" && \
        [[ "$source" == *'SECONDS=0'* ]] && [[ "$source" == *'elapsed_seconds=$SECONDS'* ]]; then

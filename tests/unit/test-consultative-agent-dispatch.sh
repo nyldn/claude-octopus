@@ -237,10 +237,6 @@ LOOP_SRC=$(sed -n '/^    fleet_dispatch_begin$/,/^    fleet_dispatch_end$/p' "$R
 if [[ -z "$LOOP_SRC" ]]; then
     test_fail "could not extract the Round 1 dispatch loop from review.sh (source drift?)"
 else
-    TEST_TMP_DIR="/tmp/octopus-tests-$$"
-    mkdir -p "$TEST_TMP_DIR"
-    trap 'rm -rf "$TEST_TMP_DIR"' EXIT
-
     HARNESS="$TEST_TMP_DIR/harness.sh"
     {
         echo '#!/usr/bin/env bash'
@@ -580,8 +576,13 @@ test_gemini_variants() {
 test_dry_run_includes_sentinel() {
     test_case "Dry-run probe still works with lockout code present"
 
-    local output
-    output=$("$PROJECT_ROOT/scripts/orchestrate.sh" -n probe "test" 2>&1)
+    local output dry_home="$TEST_TMP_DIR/lockout-dry-run-home"
+    mkdir -p "$dry_home"
+    # Disposable HOME and state: orchestrate init consumes ~/.claude-octopus markers.
+    output=$(env -u CLAUDE_PLUGIN_DATA -u CLAUDE_OCTOPUS_WORKSPACE -u OCTOPUS_STATE_DIR \
+        -u OCTOPUS_STATE_PROJECT_ROOT "HOME=$dry_home" \
+        "OCTOPUS_WORKFLOW_STATE_DIR=$TEST_TMP_DIR/lockout-dry-run-state" \
+        "$PROJECT_ROOT/scripts/orchestrate.sh" -n probe "test" </dev/null 2>&1)
     local exit_code=$?
 
     if [[ $exit_code -eq 0 ]]; then

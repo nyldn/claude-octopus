@@ -45,9 +45,6 @@ monotonic_millis() {
 
 test_suite "agent lifecycle events"
 
-TEST_TMP_DIR="/tmp/octopus-tests-$$"
-mkdir -p "$TEST_TMP_DIR"
-trap 'rm -rf "$TEST_TMP_DIR"' EXIT INT TERM
 TMP_DIR="$TEST_TMP_DIR"
 
 RESULTS_DIR="$TMP_DIR/results"
@@ -319,8 +316,8 @@ source "$PROJECT_ROOT/scripts/lib/event-monitor.sh"
 
 test_suite "lifecycle events: review.finding + synthesis (#498)"
 
-FIXTURE="$(mktemp -d)"
-trap 'rm -rf "$FIXTURE"' EXIT INT TERM
+FIXTURE="$TEST_TMP_DIR/fixture"
+mkdir -p "$FIXTURE"
 
 # ── review.finding event shape ────────────────────────────────────────────
 test_review_finding_shape() {
@@ -459,8 +456,8 @@ test_suite "Event monitor HUD (oco-8gw)"
 # shellcheck disable=SC1091
 source "$PROJECT_ROOT/scripts/lib/event-monitor.sh"
 
-FIXTURE="$(mktemp -d)"
-trap 'rm -rf "$FIXTURE"' EXIT
+FIXTURE="$TEST_TMP_DIR/fixture"
+mkdir -p "$FIXTURE"
 
 _dispatch_end='{"timestamp":"2026-06-15T01:00:00Z","event":"dispatch.end","attributes":{"command":"codex","outcome":"ok","exit_code":"0"}}'
 _provider_status='{"timestamp":"2026-06-15T01:00:01Z","event":"provider.status","attributes":{"provider":"gemini","status":"degraded"}}'

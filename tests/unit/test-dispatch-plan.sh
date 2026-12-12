@@ -339,6 +339,8 @@ export OCTOPUS_PLATFORM=Linux
 export OPENAI_COMPAT_BASE_URL=https://example.invalid/v1
 export OPENAI_API_KEY=test-key
 export _BARE_OPT=""
+# Inherited advisor, judge or binary overrides would make Claude dispatch probe a real worker.
+unset OCTOPUS_CLAUDE_ADVISOR OCTOPUS_REFINEMENT_JUDGE OCTOPUS_CLAUDE_BIN CLAUDE_CODE_VERSION
 log(){ :; }
 migrate_provider_config(){ :; }
 resolve_octopus_model(){ echo model; }
@@ -443,7 +445,8 @@ cat > "$TEST_TMP_DIR/bin/claude" <<'FIXTURE'
 printf '2.1.260 (Claude Code)\n'
 FIXTURE
 chmod +x "$TEST_TMP_DIR/bin/claude"
-export PATH="$TEST_TMP_DIR/bin:$PATH" OCTOPUS_CLAUDE_ADVISOR=opus
+printf -v OCTOPUS_CLAUDE_BIN '%q' "$TEST_TMP_DIR/bin/claude"
+export PATH="$TEST_TMP_DIR/bin:$PATH" OCTOPUS_CLAUDE_ADVISOR=opus OCTOPUS_CLAUDE_BIN
 unset CLAUDE_CODE_VERSION
 cmd=$(get_agent_command claude-sonnet review code-reviewer)
 assert_contains "$cmd" "--advisor opus"
@@ -453,7 +456,7 @@ assert_not_contains "$cmd" "--advisor opus"
 cmd=$(get_agent_command claude-sonnet:claude-sonnet-5-5 review code-reviewer)
 assert_contains "$cmd" "--advisor off"
 assert_not_contains "$cmd" "--advisor opus"
-unset CLAUDE_CODE_VERSION OCTOPUS_CLAUDE_ADVISOR
+unset CLAUDE_CODE_VERSION OCTOPUS_CLAUDE_ADVISOR OCTOPUS_CLAUDE_BIN
 test_summary
 ;;
 smoke-test-dispatch-exclusion)
