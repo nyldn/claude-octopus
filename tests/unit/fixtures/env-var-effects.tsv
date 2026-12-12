@@ -19,7 +19,7 @@ OCTOPUS_HOOK_PROFILE	covered-by	test-install-readiness.sh
 OCTOPUS_AGENT_	placeholder	doc template fragment, not a real variable
 OCTOPUS_AGENT_LIFECYCLE_HOOK	covered-by	test-agent-lifecycle-events.sh
 OCTOPUS_AGENT_LIFECYCLE_HOOK_LOG	covered-by	test-agent-lifecycle-events.sh
-OCTOPUS_AGENT_TIMEOUT	covered-by	test-grasp-timeout-resilience.sh
+OCTOPUS_AGENT_TIMEOUT	covered-by	test-heartbeat-timeout.sh
 OCTOPUS_AGY_MODEL	covered-by	test-agy-provider.sh
 OCTOPUS_ALLOW_FULL_KIMI_ENV	covered-by	test-kimi-provider.sh
 OCTOPUS_ANTHROPIC_API_CONTEXT_BUDGET	covered-by	test-anthropic-api-provider.sh
@@ -42,7 +42,7 @@ OCTOPUS_CLAUDE_SDK_MODEL	covered-by	test-anthropic-api-provider.sh
 OCTOPUS_CLAUDE_SMOKE_TIMEOUT	covered-by	test-agent-summary.sh
 OCTOPUS_CODEX_ACTIVE_SESSION	covered-by	test-plugin-update-health.sh
 OCTOPUS_CODEX_MODEL	covered-by	test-provider-routing-regressions.sh
-OCTOPUS_CODEX_REASONING	covered-by	test-execution-profile-dispatch.sh
+OCTOPUS_CODEX_REASONING	covered-by	test-dispatch-plan.sh
 OCTOPUS_CODEX_SANDBOX	covered-by	test-codex-sandbox-mode.sh
 OCTOPUS_CODEX_CACHED_INPUT_RATIO	covered-by	test-council-seat-telemetry.sh
 OCTOPUS_GROK_APPROVE	covered-by	test-grok-provider.sh
@@ -57,7 +57,7 @@ OCTOPUS_COMMANDCODE_MODEL	covered-by	test-commandcode-harness.sh
 OCTOPUS_COMPACT_BANNERS	skip	changes banner prose only; asserting it would pin cosmetic output
 OCTOPUS_CONTEXT_BUDGET	covered-by	test-context-budget.sh
 OCTOPUS_CONTEXT_SUMMARY_TRIGGER_RATIO	covered-by	test-context-budget.sh
-OCTOPUS_COST_MODE	covered-by	test-cost-mode-toggle.sh
+OCTOPUS_COST_MODE	covered-by	test-cost-tracking.sh
 OCTOPUS_COUNCIL_CONTENT_MATCH_PROXIMITY_CHARS	covered-by	test-council-evidence-and-claims.sh
 OCTOPUS_COUNCIL_DIFF_BASE	covered-by	test-council-quote-grounding.sh
 OCTOPUS_COUNCIL_QUOTE_VERIFY	covered-by	test-council-quote-grounding.sh
@@ -83,8 +83,8 @@ OCTOPUS_KIMI_MODEL	covered-by	test-kimi-provider.sh
 OCTOPUS_LEGACY_ROLES	covered-by	test-agy-workflow-routing.sh
 OCTOPUS_LITELLM_MODEL	covered-by	test-api-route-provider.sh
 OCTOPUS_MAX_COST_USD	skip	aborts a run mid-dispatch; needs a live provider to reach the check
-OCTOPUS_OLLAMA_ALLOW_PULL	covered-by	test-codex-pull-guard.sh
-OCTOPUS_OLLAMA_MAX_PULL_GB	covered-by	test-codex-pull-guard.sh
+OCTOPUS_OLLAMA_ALLOW_PULL	covered-by	test-codex-exec-guard.sh
+OCTOPUS_OLLAMA_MAX_PULL_GB	covered-by	test-codex-exec-guard.sh
 OCTOPUS_OPUS5_AUTO_XHIGH	covered-by	test-sonnet-55-routing.sh
 OCTOPUS_OPUS_MODE	covered-by	test-execution-mechanism.sh
 OCTOPUS_OPUS_MODEL	covered-by	test-fable5-mode.sh
@@ -92,8 +92,8 @@ OCTOPUS_REASONING_LEVEL	covered-by	test-sonnet-55-routing.sh
 OCTOPUS_OVERSIZE_STRATEGY	covered-by	test-dispatch-oversize.sh
 OCTOPUS_PREFLIGHT_CONTEXT_BUDGET_ADDITIVE	covered-by	test-context-budget.sh
 OCTOPUS_PREFLIGHT_CONTEXT_BUDGET_RATIO	covered-by	test-context-budget.sh
-OCTOPUS_PREFLIGHT_PROBE	covered-by	test-provider-health-probe.sh
-OCTOPUS_PREMIUM_PEER_CHECK	covered-by	test-automatic-peer.sh
+OCTOPUS_PREFLIGHT_PROBE	covered-by	test-provider-readiness-contract.sh
+OCTOPUS_PREMIUM_PEER_CHECK	covered-by	test-routing-evals-v10.sh
 OCTOPUS_PROBE_SYNTHESIS_CONTEXT_CHARS	covered-by	test-probe-compact-synthesis.sh
 OCTOPUS_PROBE_SYNTHESIS_FILE_CHARS	covered-by	test-probe-compact-synthesis.sh
 OCTOPUS_PROVIDERS_CONFIG	covered-by	test-cheaperinference-config-parity.sh
@@ -120,20 +120,20 @@ OCTOPUS_REVIEW_VERIFIER_AGENT	covered-by	test-contextual-review-seat-overrides.s
 OCTOPUS_REVIEWER_FLIP	covered-by	test-fable5-mode.sh
 OCTOPUS_ROUTING_POLICY	covered-by	test-routing-evals-v10.sh
 OCTOPUS_RUN_ID	covered-by	test-agent-summary.sh
-OCTOPUS_SENTINEL_ENABLED	covered-by	test-sentinel.sh
+OCTOPUS_SENTINEL_ENABLED	covered-by	test-security-functions.sh
 OCTOPUS_SYNC_FAILURE_OUTPUT_TAIL_BYTES	covered-by	test-agent-sync-signal-retry.sh
 OCTOPUS_TANGLE_ALLOW_DB_APPLY	covered-by	test-tangle-decomposition-adequacy.sh
 OCTOPUS_TANGLE_ADEQUACY_CONTEXT_BUDGET_RATIO	covered-by	test-tangle-decomposition-adequacy.sh
 OCTOPUS_TANGLE_RECONSIDERATION_CONTEXT_BUDGET_RATIO	covered-by	test-tangle-decomposition-adequacy.sh
 OCTOPUS_TANGLE_ALLOW_UNVERIFIED_MIGRATIONS	covered-by	test-tangle-worktree-evidence.sh
-OCTOPUS_TANGLE_CODING_AGENT	covered-by	test-routing-preview.sh
+OCTOPUS_TANGLE_CODING_AGENT	covered-by	test-routing-evals-v10.sh
 OCTOPUS_TANGLE_DEADLINE	covered-by	test-tangle-retry-supervision.sh
 OCTOPUS_TANGLE_MISSING_MARKER_GRACE	covered-by	test-tangle-retry-supervision.sh
 OCTOPUS_TANGLE_CONTEXTUAL_READ_ROOTS	covered-by	test-tangle-clean-baseline.sh
 OCTOPUS_TANGLE_READ_SCOPE_MODE	covered-by	test-tangle-clean-baseline.sh
 OCTOPUS_TANGLE_RUN_WORKTREE	covered-by	test-tangle-run-worktree.sh
 OCTOPUS_TRACE_MODELS	skip	emits trace lines to stderr; covered indirectly by model-resolver suites
-OCTOPUS_WORKFLOW_STATE_DIR	covered-by	test-probe-cancellation-cleanup.sh
+OCTOPUS_WORKFLOW_STATE_DIR	covered-by	test-process-control.sh
 OCTOPUS_WORKSPACE	covered-by	test-post-tool-dispatch.sh
 OCTOPUS_X_MODEL	placeholder	doc template fragment, not a real variable
 OCTOPUS_CURSOR_AGENT_MODE	covered-by	test-cursor-agent-provider.sh
@@ -151,8 +151,8 @@ OCTOPUS_COUNCIL_MAX_PARALLEL	covered-by	test-council-workers.sh
 OCTOPUS_COUNCIL_MAX_PARALLEL_	placeholder	template prefix for a provider-specific council concurrency limit
 OCTOPUS_COUNCIL_MAX_PARALLEL_CODEX	covered-by	test-council-workers.sh
 OCTOPUS_COUNCIL_PROVIDER_MAX_PARALLEL	covered-by	test-council-workers.sh
-OCTOPUS_PREFLIGHT_PROVIDERS	covered-by	test-refinement-efficiency.py
-OCTOPUS_PREFLIGHT_REPORT	covered-by	test-refinement-efficiency.py
-OCTOPUS_PREFLIGHT_RUN_ID	covered-by	test-refinement-efficiency.py
+OCTOPUS_PREFLIGHT_PROVIDERS	covered-by	test-refinement-efficiency.sh
+OCTOPUS_PREFLIGHT_REPORT	covered-by	test-refinement-efficiency.sh
+OCTOPUS_PREFLIGHT_RUN_ID	covered-by	test-refinement-efficiency.sh
 OCTOPUS_REFINEMENT_CONTEXT_BUDGET	covered-by	test-context-budget.sh
 OCTOPUS_RESEARCH_WEB_SEARCH	covered-by	test-probe-web-research-allowlist.sh

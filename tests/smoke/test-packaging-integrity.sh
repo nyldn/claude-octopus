@@ -1,5 +1,28 @@
-#!/bin/bash
-# tests/smoke/test-packaging-integrity.sh
+#!/usr/bin/env bash
+set -euo pipefail
+
+_c9_orig_pwd="$(pwd -P)"
+_c9_suite_dir_arg="${BASH_SOURCE[0]%/*}"
+[[ "$_c9_suite_dir_arg" == "${BASH_SOURCE[0]}" ]] && _c9_suite_dir_arg="."
+case "$_c9_suite_dir_arg" in
+    /*) ;;
+    *) _c9_suite_dir_arg="${_c9_orig_pwd%/}/$_c9_suite_dir_arg" ;;
+esac
+_C9_SUITE_DIR="$(CDPATH='' cd -P -- "$_c9_suite_dir_arg" && pwd -P)"
+unset _c9_orig_pwd _c9_suite_dir_arg
+
+# shellcheck source=tests/helpers/c9-group-supervisor.sh
+source "$_C9_SUITE_DIR/../helpers/c9-group-supervisor.sh"
+c9_supervisor_init
+
+# Packaging integrity
+c9_begin_group packaging-integrity
+set +e
+set -m
+(
+export OCTO_C9_GROUP_TAG="$group_tag"
+prepare_group packaging-integrity || exit 1
+set +uo pipefail
 # Validates all sourced scripts and required files exist in the package
 # Regression test for issue #19 (missing metrics-tracker.sh)
 
@@ -17,7 +40,7 @@ cleanup_packaging_fixture() {
     esac
     PACKAGING_FIXTURE_DIR=""
 }
-trap cleanup_packaging_fixture EXIT INT TERM
+trap cleanup_packaging_fixture EXIT
 
 ORCHESTRATE="$PROJECT_ROOT/scripts/orchestrate.sh"
 
@@ -29,15 +52,20 @@ packaged_health_command() (
     shift 4
     cd "$home" || return 1
 
+    local tag_env=()
+    [[ -n "${OCTO_C9_GROUP_TAG:-}" ]] && tag_env=("OCTO_C9_GROUP_TAG=$OCTO_C9_GROUP_TAG")
+
     case "$host" in
         claude)
             env -i HOME="$home" CLAUDE_CONFIG_DIR="$home/.claude" \
                 TMPDIR="$home/tmp" PATH="$PATH" \
+                "${tag_env[@]+"${tag_env[@]}"}" \
                 OCTOPUS_HOST=claude CLAUDE_PLUGIN_ROOT="$active_root" \
                 OCTOPUS_INSTALL_SCOPE=user "$package_root/bin/octopus" "$@"
             ;;
         codex)
             env -i HOME="$home" CLAUDE_CONFIG_DIR="$home/.claude" TMPDIR="$home/tmp" \
+                "${tag_env[@]+"${tag_env[@]}"}" \
                 CODEX_HOME="$home/.codex" PATH="$PATH" OCTOPUS_HOST=codex \
                 CODEX_PLUGIN_ROOT="$active_root" OCTOPUS_INSTALL_SCOPE=user \
                 "$package_root/bin/octopus" "$@"
@@ -186,8 +214,11 @@ test_public_publication_boundary() {
     test_case "public checkout excludes private development material"
     local output
     local boundary_home="$TEST_TMP_DIR/public-boundary-home"
+    local tag_env=()
+    [[ -n "${OCTO_C9_GROUP_TAG:-}" ]] && tag_env=("OCTO_C9_GROUP_TAG=$OCTO_C9_GROUP_TAG")
     mkdir -p "$boundary_home/npm-cache" "$boundary_home/tmp"
     if output=$(env -i HOME="$boundary_home" TMPDIR="$boundary_home/tmp" PATH="$PATH" \
+        "${tag_env[@]+"${tag_env[@]}"}" \
         NPM_CONFIG_CACHE="$boundary_home/npm-cache" NPM_CONFIG_USERCONFIG=/dev/null \
         bash "$PROJECT_ROOT/scripts/validate-no-hardcoded-paths.sh" 2>&1); then
         test_pass
@@ -369,9 +400,12 @@ PYFIXTURE
         test_fail "unable to prepare isolated package source"
         return 1
     fi
+    local tag_env=()
+    [[ -n "${OCTO_C9_GROUP_TAG:-}" ]] && tag_env=("OCTO_C9_GROUP_TAG=$OCTO_C9_GROUP_TAG")
     if ! pack_json=$(cd "$pack_source" && env -i \
         HOME="$PACKAGING_FIXTURE_DIR/npm-home" PATH="$PATH" \
         TMPDIR="$PACKAGING_FIXTURE_DIR/npm-home" \
+        "${tag_env[@]+"${tag_env[@]}"}" \
         NPM_CONFIG_CACHE="$PACKAGING_FIXTURE_DIR/npm-cache" NPM_CONFIG_USERCONFIG=/dev/null \
         npm pack --ignore-scripts --json --pack-destination "$PACKAGING_FIXTURE_DIR" \
         2>"$npm_error"); then
@@ -562,3 +596,231 @@ test_metadata_fast_path_validates_archive
 test_package_integrity_checkout_is_hardened
 
 test_summary
+) </dev/null &
+group_pid=$!
+group_pgid=$group_pid
+set +m
+c9_finish_group packaging-integrity "$group_pid"
+set -e
+
+# Monolith guard
+c9_begin_group monolith-guard
+set +e
+set -m
+(
+export OCTO_C9_GROUP_TAG="$group_tag"
+prepare_group monolith-guard || exit 1
+set +uo pipefail
+# Monolith guard — prevents orchestrate.sh from growing past its extraction target
+# Added in Wave 1 of the decomposition plan (v9.3.0)
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+source "$SCRIPT_DIR/../helpers/test-framework.sh"
+test_suite "Monolith guard — prevents orchestrate.sh from growing past its extraction target"
+
+ORCH="$SCRIPT_DIR/../../scripts/orchestrate.sh"
+
+pass() { test_case "$1"; test_pass; }
+fail() { test_case "$1"; test_fail "${2:-$1}"; }
+
+# ── 1. Line count threshold ────────────────────────────────────────
+MAX_LINES=3400
+line_count=$(wc -l < "$ORCH" | tr -d ' ')
+
+if [[ "$line_count" -le "$MAX_LINES" ]]; then
+    pass "orchestrate.sh line count ($line_count <= $MAX_LINES)"
+else
+    fail "orchestrate.sh exceeds line limit" "$line_count lines (max $MAX_LINES)"
+fi
+
+# ── 2. Wave 1 lib files exist and are sourced ──────────────────────
+for lib in utils.sh similarity.sh models.sh; do
+    lib_path="$SCRIPT_DIR/../../scripts/lib/$lib"
+    if [[ -f "$lib_path" ]]; then
+        pass "lib/$lib exists"
+    else
+        fail "lib/$lib exists" "file not found"
+    fi
+
+    if grep -c "source.*lib/$lib" "$ORCH" >/dev/null 2>&1; then
+        pass "lib/$lib sourced by orchestrate.sh"
+    else
+        fail "lib/$lib sourced by orchestrate.sh" "no source line found"
+    fi
+done
+
+# ── 3. Extracted functions NOT duplicated in orchestrate.sh ─────────
+for func in json_extract json_escape sanitize_external_content jaccard_similarity get_model_catalog; do
+    count="$(grep -c "^${func}()" "$ORCH" 2>/dev/null)" || count=0
+    if [[ "$count" -eq 0 ]]; then
+        pass "$func not duplicated in orchestrate.sh"
+    else
+        fail "$func not duplicated" "found $count definition(s) still in orchestrate.sh"
+    fi
+done
+
+# ── 4. Source guards present in lib files ───────────────────────────
+for lib in utils.sh similarity.sh models.sh; do
+    lib_path="$SCRIPT_DIR/../../scripts/lib/$lib"
+    if grep -c '_LOADED.*return 0' "$lib_path" >/dev/null 2>&1; then
+        pass "lib/$lib has source guard"
+    else
+        fail "lib/$lib has source guard" "no _LOADED guard found"
+    fi
+done
+test_summary
+) </dev/null &
+group_pid=$!
+group_pgid=$group_pid
+set +m
+c9_finish_group monolith-guard "$group_pid"
+set -e
+
+# Syntax
+c9_begin_group syntax
+set +e
+set -m
+(
+export OCTO_C9_GROUP_TAG="$group_tag"
+prepare_group syntax || exit 1
+set +uo pipefail
+# Validates shell script syntax
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+
+source "$SCRIPT_DIR/../helpers/test-framework.sh"
+
+test_suite "Syntax Validation"
+
+test_orchestrate_syntax() {
+    test_case "orchestrate.sh has valid syntax"
+
+    local orchestrate="$PROJECT_ROOT/scripts/orchestrate.sh"
+
+    if [[ ! -f "$orchestrate" ]]; then
+        test_fail "orchestrate.sh not found"
+        return 1
+    fi
+
+    # Run bash syntax check
+    if bash -n "$orchestrate" 2>/dev/null; then
+        test_pass
+    else
+        test_fail "Syntax error in orchestrate.sh"
+        return 1
+    fi
+}
+
+test_main_skill_syntax() {
+    test_case ".claude/skills/skill-parallel-agents has valid frontmatter"
+
+    local main_skill="$PROJECT_ROOT/.claude/skills/skill-parallel-agents.md"
+    if [[ ! -f "$main_skill" ]]; then
+        main_skill="$PROJECT_ROOT/.claude/skills/skill-parallel-agents/SKILL.md"
+    fi
+
+    if [[ ! -f "$main_skill" ]]; then
+        test_fail "skill-parallel-agents skill not found"
+        return 1
+    fi
+
+    # Check frontmatter exists
+    if head -n 1 "$main_skill" | grep -q "^---$"; then
+        test_pass
+    else
+        test_fail "No frontmatter found in skill-parallel-agents"
+        return 1
+    fi
+}
+
+test_helper_scripts_syntax() {
+    test_case "All test helper scripts have valid syntax"
+
+    local helpers_dir="$SCRIPT_DIR/../helpers"
+    local failed=0
+
+    for script in "$helpers_dir"/*.sh; do
+        if [[ -f "$script" ]]; then
+            if ! bash -n "$script" 2>/dev/null; then
+                echo "  Syntax error in: $(basename "$script")"
+                failed=1
+            fi
+        fi
+    done
+
+    if [[ $failed -eq 0 ]]; then
+        test_pass
+    else
+        test_fail "One or more helper scripts have syntax errors"
+        return 1
+    fi
+}
+
+test_executable_permissions() {
+    test_case "orchestrate.sh is executable"
+
+    local orchestrate="$PROJECT_ROOT/scripts/orchestrate.sh"
+
+    if [[ -x "$orchestrate" ]]; then
+        test_pass
+    else
+        test_fail "orchestrate.sh is not executable"
+        return 1
+    fi
+}
+
+# One authoritative syntax sweep over the shipped scripts.
+#
+# Previously only orchestrate.sh and tests/helpers/*.sh were checked here, so
+# scripts/lib/*.sh and scripts/helpers/*.sh had no syntax gate in CI at all.
+# Seven unit suites had each grown their own `workflows.sh has valid bash
+# syntax` case to compensate, and the only comprehensive sweeps lived in the
+# tests/ root files that no CI gate runs (#741). That is the worst of both:
+# the same file checked seven times, and 95 others not checked at all.
+test_shipped_scripts_syntax() {
+    test_case "All shipped scripts have valid bash syntax"
+
+    local failed=0 checked=0 script
+    for script in "$PROJECT_ROOT"/scripts/lib/*.sh "$PROJECT_ROOT"/scripts/helpers/*.sh; do
+        [[ -f "$script" ]] || continue
+        checked=$((checked + 1))
+        if ! bash -n "$script" 2>/dev/null; then
+            echo "  Syntax error in: ${script#"$PROJECT_ROOT"/}"
+            failed=1
+        fi
+    done
+
+    # Guards a vacuous pass: if the globs stop matching, every file would be
+    # skipped and this would report success having checked nothing.
+    if [[ "$checked" -lt 50 ]]; then
+        test_fail "only ${checked} scripts matched — the glob is wrong, so this assertion proves nothing"
+        return 1
+    fi
+
+    if [[ $failed -eq 0 ]]; then
+        test_pass
+    else
+        test_fail "One or more shipped scripts have syntax errors"
+        return 1
+    fi
+}
+
+# Run tests
+test_orchestrate_syntax
+test_main_skill_syntax
+test_helper_scripts_syntax
+test_shipped_scripts_syntax
+test_executable_permissions
+
+test_summary
+) </dev/null &
+group_pid=$!
+group_pgid=$group_pid
+set +m
+c9_finish_group syntax "$group_pid"
+set -e
+
+(( group_failures == 0 ))
