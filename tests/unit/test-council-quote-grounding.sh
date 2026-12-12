@@ -228,9 +228,33 @@ if [[ -z "$_B2_SHARD" ]]; then
         [[ -z "$_B2_PENDING_SIG" ]] || _b2_on_signal "$_B2_PENDING_SIG"
     }
 
+    # Stream tagged live progress for running shards to stderr while the CI
+    # output pipe is open (before process_supervisor.py closes it on timeout).
+    # Deduplicates per shard so stalled cases appear in the CI log within ~0.5s
+    # without altering stdout's ordered final replay.
+    _b2_emit_progress() {
+        local entry shard dir out line prev
+        for entry in $_B2_RUN; do
+            shard="${entry#*:}"
+            dir="$_B2_POOL/shard-$shard"
+            out="$dir/out"
+            [[ -s "$out" ]] || continue
+            line="$(awk '/▶ /{last=$0} END{if (last != "") print last}' "$out" 2>/dev/null || true)"
+            [[ -n "$line" ]] || continue
+            prev=""
+            if [[ -f "$dir/last_reported" ]]; then
+                IFS= read -r prev < "$dir/last_reported" || prev=""
+            fi
+            if [[ "$line" != "$prev" ]]; then
+                printf '%s\n' "$line" > "$dir/last_reported" 2>/dev/null || true
+                ( trap '' PIPE; printf '[shard %s] %s\n' "$shard" "$line" >&2 ) || true
+            fi
+        done
+    }
+
     # Usage: _b2_run_pool MAX SHARD...
     _b2_run_pool() {
-        local max="$1" current entry pid rc count
+        local max="$1" current entry pid rc count poll_tick=0
         shift
         while :; do
             current="$_B2_RUN"
@@ -259,6 +283,10 @@ if [[ -z "$_B2_SHARD" ]]; then
                 count=$((count + 1))
             done
             [[ -n "$_B2_RUN" ]] || break
+            poll_tick=$((poll_tick + 1))
+            if (( poll_tick % 10 == 0 )); then
+                _b2_emit_progress
+            fi
             sleep 0.05
         done
     }
