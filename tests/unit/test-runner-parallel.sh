@@ -14,6 +14,9 @@ source "$SCRIPT_DIR/../helpers/fixture-isolation.sh"
 test_suite "Bounded parallel runner and fixture isolation"
 
 mkdir -p "$TEST_TMP_DIR"
+# Nested runners and their fixtures must allocate their own TEST_TMP_DIR; an
+# inherited one would be reused and deleted under this suite.
+export -n TEST_TMP_DIR
 RB="${BASH:-bash}"
 REAL_RUNNER="$PROJECT_ROOT/tests/run-all-tests.sh"
 SCHED="$PROJECT_ROOT/tests/helpers/parallel-suite-runner.py"
@@ -27,6 +30,9 @@ PY3="$(command -v python3)"
 # KERN_PROCARGS2 for environments. Modes:
 #   survivors MARK      live non-probe PIDs whose environment carries MARK
 #   alive PIDFILE...    recorded PIDs that are still alive (not zombies)
+#   reap DETACH PIDFILE...  SIGKILL recorded PIDs that are still ours (MARK in
+#                       the environment or the DETACH helper in argv), so a
+#                       reused PID is never signalled; print any still alive
 PROBE="$TEST_TMP_DIR/probe.py"
 cat > "$PROBE" <<'PROBE_PY'
 import ctypes, os, struct, subprocess, sys
@@ -95,6 +101,29 @@ if sys.argv[1] == "survivors":
         env, cmd = environ(pid)
         if mark in env and not any(s in cmd for s in (b"OCTO_SURVIVOR_PROBE", b"test-runner-parallel.sh", b"probe.py")):
             print(pid, cmd.decode("latin1", "replace").strip())
+elif sys.argv[1] == "reap":
+    import signal, time
+    mark = ("OCTO_PAR_MARK=" + os.environ["OCTO_PAR_MARK"]).encode()
+    detach = sys.argv[2].encode()
+    mine = []
+    for path in sys.argv[3:]:
+        for line in open(path):
+            line = line.strip()
+            if line.isdigit() and rows.get(int(line), "Z") != "Z":
+                env, cmd = environ(int(line))
+                if mark in env or detach in cmd:
+                    mine.append(int(line))
+                    try:
+                        os.kill(int(line), signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+    deadline = time.monotonic() + 5
+    while mine and time.monotonic() < deadline:
+        time.sleep(0.05)
+        rows = table()
+        mine = [p for p in mine if rows.get(p, "Z") != "Z"]
+    for pid in mine:
+        print(pid)
 else:
     for path in sys.argv[2:]:
         for line in open(path):
@@ -137,20 +166,31 @@ fixture() {
 
 # Print live PIDs (other than the caller's tree) whose environment carries MARK.
 survivors() { python3 -I -S "$PROBE" survivors "$MARK"; }
-# Kill recorded PIDs so a failed assertion cannot leak sleepers.
+# Kill recorded PIDs that are verifiably still ours so a failed assertion
+# cannot leak sleepers, then retire the records so a reused PID is never hit.
 reap_recorded() {
-    local f p
-    for f in "$@"; do
-        [[ -f "$f" ]] || continue
-        while IFS= read -r p; do
-            [[ "$p" =~ ^[0-9]+$ ]] && kill -KILL "$p" 2>/dev/null || true
-        done < "$f"
-    done
+    local f files=() left
+    for f in "$@"; do [[ -f "$f" ]] && files+=("$f"); done
+    [[ ${#files[@]} -gt 0 ]] || return 0
+    if left="$(python3 -I -S "$PROBE" reap "$DETACH" "${files[@]}")"; then
+        [[ -z "$left" ]] || echo "    warning: recorded PIDs survived SIGKILL: $left" >&2
+        rm -f "${files[@]}"
+    else
+        echo "    warning: process probe failed while reaping ${files[*]}" >&2
+    fi
 }
+# Succeed when every recorded PID is dead; 1 when one is alive, 2 when a
+# record is missing or the probe itself failed (with a diagnostic).
 all_dead() {
-    local f
-    for f in "$@"; do [[ -f "$f" ]] || return 1; done
-    [[ -z "$(python3 -I -S "$PROBE" alive "$@")" ]]
+    local f alive
+    for f in "$@"; do [[ -f "$f" ]] || { echo "missing PID record: $f" >&2; return 2; }; done
+    alive="$(python3 -I -S "$PROBE" alive "$@")" || { echo "process probe failed" >&2; return 2; }
+    [[ -z "$alive" ]]
+}
+# Require the hang suite's readiness marker and all four descendant records.
+hang_ready() {
+    [[ -e "$SHARED/ready.$1" && -f "$SHARED/pids.$1" ]] &&
+        [[ "$(grep -c '^[0-9][0-9]*$' "$SHARED/pids.$1")" -eq 4 ]]
 }
 # Validate JSONL and print "suite_id status exit_code timed_out" rows, sorted.
 jsonl_rows() {
@@ -256,13 +296,17 @@ fi
 
 test_case "parallel output is buffered per suite (no interleaving) and log_path is private"
 ok=true
-for s in test-p1.sh test-p2.sh test-p3.sh test-p4.sh; do
-    # The suite's own case lines must appear between its banner and its verdict.
-    awk -v s="unit/$s" '
-        index($0, "Running: " s) { inside = 1; next }
+for spec in "test-p1.sh|p1 one|p1 two" "test-p2.sh|p2 ok|p2 broken" \
+            "test-p3.sh|p3 home is private" "test-p4.sh|p4 exits 3"; do
+    # Every case marker of the suite appears inside its own Running..verdict
+    # block and nowhere else; no other banner interrupts the block.
+    SPEC="$spec" awk '
+        BEGIN { n = split(ENVIRON["SPEC"], m, "|"); s = "unit/" m[1] }
+        index($0, "Running: " s) { inside = 1; banners++; next }
         inside && /Running: / { bad = 1 }
+        { for (i = 2; i <= n; i++) if (index($0, m[i])) { if (inside) seen[i] = 1; else bad = 1 } }
         inside && (index($0, "PASS: " s) || index($0, "FAIL: " s)) { done = 1; inside = 0 }
-        END { exit (done && !bad) ? 0 : 1 }
+        END { for (i = 2; i <= n; i++) if (!seen[i]) bad = 1; exit (done && banners == 1 && !bad) ? 0 : 1 }
     ' "$TEST_TMP_DIR/p-par.out" || ok=false
 done
 logs_ok="$(python3 -I -S - "$TEST_TMP_DIR/p-par.jsonl" <<'PY'
@@ -334,7 +378,7 @@ for d in "$HOME" "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME" "$XDG_STATE_HOME" "$TMPDIR
     [[ -d "$d" ]] || { echo "missing $d"; exit 1; }
     echo "$me" > "$d/owner"
 done
-printf '%s %s %s\n' "$HOME" "$TMPDIR" "$XDG_STATE_HOME" >> "$OCTO_PAR_SHARED/iso-dirs"
+printf '%s\n%s\n%s\n' "$HOME" "$TMPDIR" "$XDG_STATE_HOME" >> "$OCTO_PAR_SHARED/iso-dirs"
 sleep 0.6
 for d in "$HOME" "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME" "$XDG_STATE_HOME" "$TMPDIR" "$TEST_TMP_DIR"; do
     [[ "$(cat "$d/owner")" == "$me" ]] || { echo "bleed in $d"; exit 1; }
@@ -355,7 +399,7 @@ mkdir -p "$CALLER_TMP"
 rc=0
 OCTO_PAR_REAL_HOME="$HOME" TMPDIR="$CALLER_TMP" "$RB" "$T/run-all-tests.sh" "${I_ARGS[@]}" --jobs=3 \
     > "$TEST_TMP_DIR/iso.out" 2>&1 || rc=$?
-distinct="$(awk '{print $1; print $2; print $3}' "$SHARED/iso-dirs" | sort -u | grep -c . || true)"
+distinct="$(sort -u "$SHARED/iso-dirs" | grep -c . || true)"
 left="$(find "$CALLER_TMP" -mindepth 1 2>/dev/null | head -3 | tr '\n' ' ' || true)"
 if [[ "$rc" -eq 0 && "$distinct" -eq 9 && -z "$left" ]]; then
     test_pass
@@ -366,12 +410,13 @@ fi
 test_case "relative TMPDIR=- with CDPATH=. is honored and fully cleaned"
 REL="$TEST_TMP_DIR/rel"
 mkdir -p "$REL/-"
+: > "$SHARED/iso-dirs"
 rc=0
 (cd "$REL" && CDPATH=. TMPDIR=- OCTO_PAR_REAL_HOME="$HOME" "$RB" "$T/run-all-tests.sh" "${I_ARGS[@]}" --jobs=2 \
     > "$TEST_TMP_DIR/rel.out" 2>&1) || rc=$?
 left="$(find "$REL" -mindepth 1 2>/dev/null | grep -v "^$REL/-$" | head -3 | tr '\n' ' ' || true)"
-used="$(grep -c "^$REL/-/" "$SHARED/iso-dirs" || true)"
-if [[ "$rc" -eq 0 && -z "$left" && "$used" -ge 3 ]]; then
+used="$(P="$REL/-/" awk 'index($0, ENVIRON["P"]) == 1 { n++ } END { print n + 0 }' "$SHARED/iso-dirs")"
+if [[ "$rc" -eq 0 && -z "$left" && "$used" -eq 9 ]]; then
     test_pass
 else
     test_fail "rc=$rc leftovers=[$left] used=$used"
@@ -410,12 +455,14 @@ EOF
 
 reset_shared() { rm -f "$SHARED"/pids.* "$SHARED"/ready.* "$SHARED"/started.*; }
 dtmp() { rm -rf "$TEST_TMP_DIR/dtmp"; mkdir -p "$TEST_TMP_DIR/dtmp"; echo "$TEST_TMP_DIR/dtmp"; }
-teardown_ok() {  # <jsonl> -> checks survivors, temp root, JSONL validity
-    local s rows
-    s="$(survivors)"
+teardown_ok() {  # <jsonl> -> checks readiness, survivors, temp root, JSONL validity
+    local s rows dead=0
+    hang_ready test-hang1 || { echo "hang1 never recorded all four descendants"; return 1; }
+    s="$(survivors)" || { echo "survivor probe failed"; return 1; }
     rows="$(jsonl_rows "$1" 2>&1)" || { echo "invalid jsonl: $rows"; return 1; }
     [[ -z "$s" ]] || { echo "survivors: $s"; return 1; }
-    all_dead "$SHARED/pids.test-hang1" || { echo "recorded pids alive"; return 1; }
+    all_dead "$SHARED/pids.test-hang1" || dead=$?
+    [[ "$dead" -eq 0 ]] || { echo "recorded pids alive or unverifiable (rc=$dead)"; return 1; }
     [[ -z "$(find "$DT" -mindepth 1 2>/dev/null)" ]] || { echo "temp leftovers"; return 1; }
     [[ ! -e "$SHARED/started.later" ]] || { echo "extra suite started"; return 1; }
     echo "$rows"
@@ -438,7 +485,7 @@ test_case "--suite-timeout stops the timed-out suite tree and reports timeout"
 reset_shared; DT="$(dtmp)"; rc=0
 t0="$(now_ms)"
 TMPDIR="$DT" "$RB" "$T/run-all-tests.sh" --suite=unit/test-hang1.sh --suite=unit/test-p1.sh \
-    --suite-timeout=1.5 --report-jsonl "$TEST_TMP_DIR/to.jsonl" > "$TEST_TMP_DIR/to.out" 2>&1 || rc=$?
+    --suite-timeout=3 --report-jsonl "$TEST_TMP_DIR/to.jsonl" > "$TEST_TMP_DIR/to.out" 2>&1 || rc=$?
 el=$(( $(now_ms) - t0 ))
 res="$(teardown_ok "$TEST_TMP_DIR/to.jsonl")" || true
 if [[ "$rc" -eq 1 && "$el" -lt 15000 && "$res" == *"unit/test-hang1.sh timeout 124 true"* \
@@ -482,9 +529,11 @@ for spec in "pg INT" "pid TERM" "pid HUP"; do
     out="$(TMPDIR="$DT" signal_run "$mode" "$sig" "$TEST_TMP_DIR/sig-$sig.jsonl" || true)"
     want="rc=-$(python3 -I -S -c "import signal; print(int(signal.SIG$sig))")"
     res="$(teardown_ok "$TEST_TMP_DIR/sig-$sig.jsonl")" || true
+    hang_ready test-hang2 || res="$res hang2-not-ready"
     all_dead "$SHARED/pids.test-hang2" || res="$res hang2-alive"
     if [[ "$out" == "$want" && "$res" == *"unit/test-hang1.sh interrupted"* \
-          && "$res" == *"unit/test-hang2.sh interrupted"* && "$res" != *alive* && "$res" != *survivors* ]]; then
+          && "$res" == *"unit/test-hang2.sh interrupted"* && "$res" != *alive* && "$res" != *survivors* \
+          && "$res" != *not-ready* ]]; then
         test_pass
     else
         test_fail "want $want got $out; $res"
@@ -513,13 +562,36 @@ TMPDIR="$DT" python3 -I "$PROJECT_ROOT/tests/helpers/run-ci-step.py" --timeout=1
     --suite=unit/test-term4.sh --jobs=4 --report-jsonl "$TEST_TMP_DIR/term.jsonl" > "$TEST_TMP_DIR/term.out" 2>&1 || rc=$?
 rows="$(jsonl_rows "$TEST_TMP_DIR/term.jsonl" 2>&1 || true)"
 n_int="$(printf '%s\n' "$rows" | grep -c ' interrupted 143 ' || true)"
-s="$(survivors)"
-alive="$(python3 -I -S "$PROBE" alive "$SHARED"/pids.test-term* 2>/dev/null || true)"
+s="$(survivors)" || s="survivor-probe-failed"
+alive="$(python3 -I -S "$PROBE" alive "$SHARED"/pids.test-term*)" || alive="alive-probe-failed"
 left="$(find "$DT" -mindepth 1 2>/dev/null | head -3 | tr '\n' ' ')"
 if [[ "$rc" -eq 124 && "$n_int" -eq 4 && -z "$s" && -z "$alive" && -z "$left" ]]; then
     test_pass
 else
     test_fail "rc=$rc interrupted=$n_int rows=[$rows] survivors=[$s] alive=[$alive] temp=[$left]"
+fi
+reap_recorded "$SHARED"/pids.*
+
+fixture "$T" test-tsleep.sh <<'EOF'
+test_case "sleeps past the deadline, then passes"
+sleep 1.2
+test_pass
+test_summary
+EOF
+test_case "concurrent deadlines: a TERM-ignoring and a slow suite both time out at 1s"
+# The TERM-ignoring suite's teardown blocks while the slow suite (launched
+# after test-p1 frees a slot) runs past its own deadline and exits 0.
+reset_shared; DT="$(dtmp)"; rc=0
+rm -f "$TEST_TMP_DIR/dl.jsonl"
+TMPDIR="$DT" "$RB" "$T/run-all-tests.sh" --suite=unit/test-term1.sh --suite=unit/test-p1.sh \
+    --suite=unit/test-tsleep.sh --jobs=2 --suite-timeout=1 --report-jsonl "$TEST_TMP_DIR/dl.jsonl" \
+    > "$TEST_TMP_DIR/dl.out" 2>&1 || rc=$?
+rows="$(jsonl_rows "$TEST_TMP_DIR/dl.jsonl" 2>&1 || true)"
+if [[ "$rc" -eq 1 && "$rows" == *"unit/test-term1.sh timeout 124 true"* \
+      && "$rows" == *"unit/test-tsleep.sh timeout 124 true"* && "$rows" == *"unit/test-p1.sh pass 0 false"* ]]; then
+    test_pass
+else
+    test_fail "rc=$rc rows=[$rows]"
 fi
 reap_recorded "$SHARED"/pids.*
 
@@ -589,6 +661,58 @@ done
 [[ "$(cat "$TEST_TMP_DIR/sl/target")" == keep && ! -e "$TEST_TMP_DIR/sl/r.jsonl.cases" ]] || bad="$bad target-touched"
 if [[ -z "$bad" ]]; then test_pass; else test_fail "$bad"; fi
 
+test_case "a symlinked ancestor of --report-jsonl under TMPDIR is refused by runner and scheduler"
+rm -rf "$TEST_TMP_DIR/sla"; mkdir -p "$TEST_TMP_DIR/sla/real/deep"
+ln -s "$TEST_TMP_DIR/sla/real" "$TEST_TMP_DIR/sla/link"
+bad=""
+for j in 1 2; do
+    rc=0
+    "$RB" "$T/run-all-tests.sh" --suite=unit/test-p1.sh --jobs=$j \
+        --report-jsonl "$TEST_TMP_DIR/sla/link/deep/r.jsonl" > "$TEST_TMP_DIR/sla/out" 2>&1 || rc=$?
+    [[ "$rc" -eq 2 ]] && grep -q "symlinked ancestor" "$TEST_TMP_DIR/sla/out" || bad="$bad [jobs=$j rc=$rc]"
+done
+rc=0
+python3 -I "$SCHED" --jobs 2 --script-dir "$T" --serial-file "$T/serial-only-suites.txt" \
+    --report-jsonl "$TEST_TMP_DIR/sla/link/deep/r.jsonl" -- "$T/unit/test-p1.sh" > "$TEST_TMP_DIR/sla/out" 2>&1 || rc=$?
+[[ "$rc" -eq 2 ]] && grep -q "symlinked ancestor" "$TEST_TMP_DIR/sla/out" \
+    && ! grep -q Traceback "$TEST_TMP_DIR/sla/out" || bad="$bad [scheduler rc=$rc]"
+[[ -z "$(find "$TEST_TMP_DIR/sla/real" -mindepth 2)" ]] || bad="$bad target-touched"
+# A plain path through the real directory is still accepted.
+rc=0
+"$RB" "$T/run-all-tests.sh" --suite=unit/test-p1.sh --jobs=2 \
+    --report-jsonl "$TEST_TMP_DIR/sla/real/deep/r.jsonl" > "$TEST_TMP_DIR/sla/out" 2>&1 || rc=$?
+[[ "$rc" -eq 0 ]] || bad="$bad [real-path rc=$rc]"
+if [[ -z "$bad" ]]; then test_pass; else test_fail "$bad $(tail -2 "$TEST_TMP_DIR/sla/out" | tr '\n' ' ')"; fi
+
+test_case "a FIFO at the last-case marker never blocks the scheduler"
+fixture "$T" test-fifo.sh <<'EOF'
+test_case "fifo marker"
+rm -f "$OCTO_LAST_CASE_FILE"
+mkfifo "$OCTO_LAST_CASE_FILE"
+exit 1
+EOF
+rm -rf "$TEST_TMP_DIR/fifo.jsonl"*; rc=0
+OCTO_SURVIVOR_PROBE=1 python3 -I -S - "$RB" "$T/run-all-tests.sh" "$TEST_TMP_DIR/fifo.jsonl" \
+    > "$TEST_TMP_DIR/fifo.rc" 2>&1 <<'PY' || rc=$?
+import os, signal, subprocess, sys
+bash, runner, report = sys.argv[1:4]
+p = subprocess.Popen([bash, runner, "--suite=unit/test-fifo.sh", "--jobs=2", "--report-jsonl", report],
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+try:
+    print(f"rc={p.wait(timeout=20)}")
+except subprocess.TimeoutExpired:
+    os.killpg(p.pid, signal.SIGKILL)
+    print("rc=hung")
+PY
+rows="$(jsonl_rows "$TEST_TMP_DIR/fifo.jsonl" 2>&1 || true)"
+last="$(python3 -I -S -c 'import json, sys; print(json.loads(open(sys.argv[1]).readline())["last_started_case"])' \
+    "$TEST_TMP_DIR/fifo.jsonl" 2>&1 || true)"
+if [[ "$rc" -eq 0 && "$(cat "$TEST_TMP_DIR/fifo.rc")" == rc=1 && "$rows" == *"unit/test-fifo.sh fail 1"* && "$last" == None ]]; then
+    test_pass
+else
+    test_fail "rc=$rc $(cat "$TEST_TMP_DIR/fifo.rc") rows=[$rows] last=[$last]"
+fi
+
 fixture "$T" test-blank.sh <<'EOF'
 test_case "blank one"
 test_pass
@@ -613,13 +737,16 @@ if [[ "$rc" -eq 0 && "$got" == 1 ]]; then test_pass; else test_fail "rc=$rc case
 export OCTO_PAR_PROBE="$PROBE"
 fixture "$T" test-envi.sh <<'EOF'
 test_case "leaves an env -i detached orphan"
+cd "$TMPDIR"  # Darwin attributes the orphan by its cwd inside the suite root
 env -i "$OCTO_PAR_PY" -I -S "$OCTO_PAR_DETACH" orphan "$OCTO_PAR_SHARED/pids.envi" "$OCTO_PAR_SHARED/pids.envi.r"
 test_pass
 test_summary
 EOF
 fixture "$T" test-envi-check.sh <<'EOF'
 test_case "the previous suite's env -i orphan is already gone"
-if [[ -n "$("$OCTO_PAR_PY" -I -S "$OCTO_PAR_PROBE" alive "$OCTO_PAR_SHARED/pids.envi")" ]]; then
+if ! alive="$("$OCTO_PAR_PY" -I -S "$OCTO_PAR_PROBE" alive "$OCTO_PAR_SHARED/pids.envi")"; then
+    test_fail "process probe failed"
+elif [[ -n "$alive" ]]; then
     test_fail "orphan outlived its suite"
 else
     test_pass
@@ -627,10 +754,11 @@ fi
 test_summary
 EOF
 test_case "per-suite teardown reaps an env -i detached orphan before the next suite starts"
-if [[ "$(uname -s)" != Linux ]]; then
-    # shortcut: Darwin has no subreaper or fd-marker probe; an orphan that
-    # dropped its token before any scan escapes (see parallel-suite-runner.py).
-    test_skip "needs the Linux subreaper"
+# Linux: subreaper plus marker descriptor. Darwin: cwd inside the suite root.
+# Both verify actual exit through the recorded PID, never a timeout status.
+case "$(uname -s)" in Linux|Darwin) envi_supported=true ;; *) envi_supported=false ;; esac
+if ! $envi_supported; then
+    test_skip "needs Linux or Darwin process attribution"
 else
     reset_shared; rm -f "$SHARED"/pids.envi*; rc=0
     "$RB" "$T/run-all-tests.sh" --suite=unit/test-envi.sh --suite=unit/test-envi-check.sh --jobs=1 \
@@ -649,9 +777,10 @@ for n in 1 2 3 4; do
 test_case "overlap probe"
 me="$(basename "$0" .sh)"
 mkdir "$OCTO_PAR_SHARED/active.$me"
+shopt -s nullglob
 for _ in 1 2 3 4 5 6; do
-    n="$(ls -d "$OCTO_PAR_SHARED"/active.* | wc -l | tr -d ' ')"
-    echo "$me $n $(ls -d "$OCTO_PAR_SHARED"/active.* | tr '\n' ' ')" >> "$OCTO_PAR_SHARED/overlap.log"
+    active=("$OCTO_PAR_SHARED"/active.*)  # one snapshot for count and names
+    echo "$me ${#active[@]} ${active[*]}" >> "$OCTO_PAR_SHARED/overlap.log"
     sleep 0.15
 done
 rmdir "$OCTO_PAR_SHARED/active.$me"
@@ -673,6 +802,20 @@ else
     test_fail "rc=$rc max_parallel=$max_par serial_overlap=[$serial_overlap]"
 fi
 
+test_case "serial-only matching normalizes suite IDs (--suite=unit/./x, ./unit/x manifest entry)"
+printf './unit/test-ov2.sh\n' > "$T/serial-only-suites.txt"
+rm -rf "$SHARED"/active.* "$SHARED/overlap.log"
+rc=0
+"$RB" "$T/run-all-tests.sh" --suite=unit/test-ov1.sh --suite=unit/./test-ov2.sh --suite=unit/test-ov3.sh \
+    --suite=unit/test-ov4.sh --jobs=3 > "$TEST_TMP_DIR/ovn.out" 2>&1 || rc=$?
+: > "$T/serial-only-suites.txt"
+serial_overlap="$(awk '$1 == "test-ov2" && $2 != 1' "$SHARED/overlap.log"; grep -v '^test-ov2' "$SHARED/overlap.log" | grep 'active.test-ov2' || true)"
+if [[ "$rc" -eq 0 && -z "$serial_overlap" ]] && grep -q '^test-ov2 ' "$SHARED/overlap.log"; then
+    test_pass
+else
+    test_fail "rc=$rc serial_overlap=[$serial_overlap]"
+fi
+
 test_case "a stale serial-only entry fails the parallel run"
 printf 'unit/test-missing.sh\n' > "$T/serial-only-suites.txt"
 rc=0
@@ -685,12 +828,21 @@ else
 fi
 
 test_case "the repository serial-only manifest names existing suites"
-bad=""
-while IFS= read -r line || [[ -n "$line" ]]; do
-    case "$line" in ''|'#'*) continue ;; esac
-    [[ -f "$PROJECT_ROOT/tests/$line" ]] || bad="$bad $line"
-done < "$PROJECT_ROOT/tests/serial-only-suites.txt"
-if [[ -z "$bad" ]]; then test_pass; else test_fail "stale:$bad"; fi
+# Use the scheduler's own loader so whitespace and comment rules stay identical.
+if out="$(python3 -I - "$SCHED" "$PROJECT_ROOT/tests/serial-only-suites.txt" "$PROJECT_ROOT/tests" 2>&1 <<'PY'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("parallel_suite_runner", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+entries = mod.load_serial_manifest(sys.argv[2], sys.argv[3])
+assert entries, "empty serial-only manifest"
+print(len(entries))
+PY
+)"; then
+    test_pass
+else
+    test_fail "$out"
+fi
 
 # ------------------------------------------------------- (f) no chmod
 test_case "discovery, listing, inventory and runs never chmod suite files"
@@ -698,17 +850,24 @@ C="$TEST_TMP_DIR/ctree/tests"
 make_tree "$C"
 cp "$T/unit/test-p1.sh" "$T/unit/test-p3.sh" "$C/unit/"
 chmod 644 "$C/unit/"*.sh
-before="$(ls -l "$C/unit" "$C/run-all-tests.sh" | awk '{print $1, $NF}')"
-"$RB" "$C/run-all-tests.sh" --unit --list >/dev/null 2>&1 || true
-"$RB" "$C/run-all-tests.sh" --unit --inventory-json >/dev/null 2>&1 || true
-"$RB" "$C/run-all-tests.sh" --unit >/dev/null 2>&1 || true
-"$RB" "$C/run-all-tests.sh" --unit --jobs=2 >/dev/null 2>&1 || true
-after="$(ls -l "$C/unit" "$C/run-all-tests.sh" | awk '{print $1, $NF}')"
-if [[ "$before" == "$after" ]] && ! grep -nE '^[^#]*\bchmod\b' "$REAL_RUNNER" >/dev/null; then
-    test_pass
-else
-    test_fail "modes changed or runner still calls chmod"
-fi
+modes() { python3 -I -S -c 'import os, stat, sys
+for p in sorted(sys.argv[1:]): print(oct(stat.S_IMODE(os.lstat(p).st_mode)), os.path.basename(p))' "$C/unit/"* "$C/run-all-tests.sh"; }
+before="$(modes)"
+bad=""
+list_out="$("$RB" "$C/run-all-tests.sh" --unit --list 2>&1)" || bad="$bad list-rc"
+inv_out="$("$RB" "$C/run-all-tests.sh" --unit --inventory-json 2>&1)" || bad="$bad inventory-rc"
+ser_out="$("$RB" "$C/run-all-tests.sh" --unit 2>&1)" || bad="$bad serial-rc"
+par_out="$("$RB" "$C/run-all-tests.sh" --unit --jobs=2 2>&1)" || bad="$bad jobs2-rc"
+for s in unit/test-p1.sh unit/test-p3.sh; do
+    [[ "$list_out" == *"$s"* ]] || bad="$bad list:$s"
+    [[ "$inv_out" == *"$s"* ]] || bad="$bad inventory:$s"
+    [[ "$ser_out" == *"PASS: $s"* ]] || bad="$bad serial:$s"
+    [[ "$par_out" == *"PASS: $s"* ]] || bad="$bad jobs2:$s"
+done
+after="$(modes)"
+[[ "$before" == "$after" ]] || bad="$bad modes[$before -> $after]"
+! grep -nE '^[^#]*\bchmod\b' "$REAL_RUNNER" >/dev/null || bad="$bad runner-chmod"
+if [[ -z "$bad" ]]; then test_pass; else test_fail "$bad"; fi
 
 # --------------------------------------------------- (g) python3 -I
 test_case "every runner and scheduler python3 invocation is isolated (-I)"
@@ -767,13 +926,19 @@ echo changed > "$TEST_TMP_DIR/clone1/sub/file"
 touch "$TEST_TMP_DIR/clone1/new"
 rc=0
 fixture_template_clone "$TPL" "$TEST_TMP_DIR/clone1" 2>/dev/null || rc=$?
-write_rc=0
-( echo bad > "$TPL/sub/file" ) 2>/dev/null || write_rc=$?
+inner_rc=0
+fixture_template_clone "$TPL" "$TPL/sub/inner" 2>/dev/null || inner_rc=$?
+# Mode bits, not a write attempt: root with CAP_DAC_OVERRIDE writes anyway.
+writable="$(python3 -I -S -c 'import os, sys
+for d, dirs, files in os.walk(sys.argv[1]):
+    for p in [d] + [os.path.join(d, f) for f in files]:
+        if os.lstat(p).st_mode & 0o222: print(p)' "$TPL")"
 if [[ "$(digest "$TPL")" == "$d0" && "$(cat "$TEST_TMP_DIR/clone2/sub/file")" == original \
-      && "$rc" -ne 0 && "$write_rc" -ne 0 ]]; then
+      && "$(cat "$TEST_TMP_DIR/clone1/sub/file")" == changed && "$rc" -ne 0 && "$inner_rc" -ne 0 \
+      && -z "$writable" ]]; then
     test_pass
 else
-    test_fail "template mutated or clone guard missing (rc=$rc write=$write_rc)"
+    test_fail "template mutated or clone guard missing (rc=$rc inner=$inner_rc writable=[$writable])"
 fi
 
 test_case "fixture helpers refuse symlinked operands and mock targets"
@@ -796,6 +961,28 @@ out="$(
 [[ "$out" == ok && "$(cat "$SL/outside")" == outside ]] || bad="$bad mock[$out]"
 [[ -z "$(find "$SL/fx/mock-bin" -name '.mock.*')" ]] || bad="$bad mock-temp-left"
 if [[ -z "$bad" ]]; then test_pass; else test_fail "accepted:$bad"; fi
+
+test_case "fixture_isolate refuses redirected subdirectories and drops the previous mock PATH"
+FR="$TEST_TMP_DIR/fred"
+mkdir -p "$FR/r1" "$FR/r2" "$FR/away"
+ln -s "$FR/away" "$FR/r1/home"
+ln -s "$FR/away" "$FR/r2/xdg"
+bad=""
+( fixture_isolate "$FR/r1" >/dev/null ) 2>/dev/null && bad="$bad home-link"
+( fixture_isolate "$FR/r2" >/dev/null ) 2>/dev/null && bad="$bad xdg-link"
+[[ -z "$(find "$FR/away" -mindepth 1)" ]] || bad="$bad wrote-through-link"
+out="$(
+    fixture_isolate "$FR/a" >/dev/null
+    fixture_mock_command only-a 'echo a'
+    fixture_isolate "$FR/a" >/dev/null
+    printf '%s\n' "$PATH" | tr ':' '\n' | grep -cxF "$FR/a/mock-bin"
+    fixture_isolate "$FR/b" >/dev/null
+    command -v only-a >/dev/null && echo leaked
+    [[ ":$PATH:" != *":$FR/a/mock-bin:"* ]] || echo stale-a
+    [[ ":$PATH:" != *":$FR/b/mock-bin:"* ]] || echo has-b
+)"
+[[ "$out" == $'1\nhas-b' ]] || bad="$bad path[$out]"
+if [[ -z "$bad" ]]; then test_pass; else test_fail "$bad"; fi
 
 reap_recorded "$SHARED"/pids.* 2>/dev/null || true
 test_summary

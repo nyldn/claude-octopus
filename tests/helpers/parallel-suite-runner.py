@@ -2,16 +2,30 @@
 """Bounded-concurrency suite scheduler for tests/run-all-tests.sh.
 
 The runner execs this helper (as ``python3 -I``) only for ``--jobs=N`` with
-N > 1 or ``--suite-timeout``. Each suite runs in its own session with private
-TMPDIR/TEST_TMP_DIR (plus HOME and XDG roots for parallel-safe suites), a
-private log that is replayed whole when the suite ends, and a deadline.
+N > 1 or ``--suite-timeout``. Each suite runs in its own session with a
+private TMPDIR (plus HOME and XDG roots for parallel-safe suites), a private log
+that is replayed whole when the suite ends, and a deadline. TEST_TMP_DIR is
+never exported, so every test-framework.sh instance (including those of a
+nested runner) allocates its own directory under its own TMPDIR.
 
 A suite owns every process in its session or process group, their
 descendants, every orphan carrying its inherited token (Linux /proc environ,
 Darwin KERN_PROCARGS2) and, on Linux, every orphan this subreaper adopted that
 still holds the suite's inherited marker descriptor (which survives ``env -i``
-and ``setsid``). Owned PIDs found before TERM stay tracked through KILL even
-after they reparent or lose the token.
+and ``setsid``). On Darwin, an orphan reparented to launchd is also owned when
+its current directory lies inside the suite's private root. Owned PIDs found
+before TERM stay tracked through KILL even after they reparent or lose the
+token.
+
+Darwin boundary: a descendant that drops the token (``env -i``), leaves the
+session (``setsid``), changes directory out of the suite root (for example
+``cd /``) and is reparented to launchd before the first scan cannot be
+attributed and escapes teardown. Linux has no such gap (subreaper plus the
+marker descriptor).
+
+Deadlines are checked for every active suite before any blocking teardown, and
+a suite that is reaped only after its deadline is reported as timed out even
+if it exited cleanly meanwhile.
 
 A runner signal (INT, TERM, HUP) or --fail-fast stops scheduling, signals every
 in-flight suite together under one shared grace deadline, kills what is left,
@@ -29,6 +43,7 @@ import fcntl
 import json
 import math
 import os
+import posixpath
 import secrets
 import signal
 import stat
@@ -208,6 +223,36 @@ def env_tokens(pid: int):
     return (), True
 
 
+_LIBPROC = None
+PROC_PIDVNODEPATHINFO = 9
+# struct proc_vnodepathinfo: two vnode_info_path (152-byte vnode_info followed
+# by a MAXPATHLEN path); the first is the current directory.
+VNODEPATHINFO_SIZE = 2 * (152 + 1024)
+
+
+def darwin_cwd(pid: int) -> str:
+    """Darwin: pid's current directory via proc_pidinfo, or "" if unknown."""
+    global _LIBPROC
+    try:
+        if _LIBPROC is None:
+            libc = ctypes.CDLL(None, use_errno=True)
+            libc.proc_pidinfo.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_uint64,
+                                          ctypes.c_void_p, ctypes.c_int]
+            libc.proc_pidinfo.restype = ctypes.c_int
+            _LIBPROC = libc
+        buf = ctypes.create_string_buffer(VNODEPATHINFO_SIZE)
+        size = _LIBPROC.proc_pidinfo(pid, PROC_PIDVNODEPATHINFO, 0, buf, VNODEPATHINFO_SIZE)
+    except (OSError, AttributeError, ValueError):
+        return ""
+    if size != VNODEPATHINFO_SIZE:
+        return ""
+    return buf.raw[152:152 + 1024].split(b"\0", 1)[0].decode("utf-8", "surrogateescape")
+
+
+def inside(path: str, root: str) -> bool:
+    return bool(root) and (path == root or path.startswith(root.rstrip("/") + "/"))
+
+
 def holds_marker(pid: int, marker: str) -> bool:
     """Linux: does pid hold the suite's inherited marker descriptor?"""
     try:
@@ -264,12 +309,12 @@ def owned(suite, table, sweep=False):
         elif DARWIN and ppid == 1 and uid == MY_UID and suite.token:
             if (pid, _ident) in BASELINE_ORPHANS:
                 continue
-            # shortcut: a Darwin orphan that dropped the token (env -i) before
-            # any scan saw it escapes; add a libproc fd-marker probe if it bites.
+            # An env -i orphan is still owned while its cwd is inside the suite
+            # root; see the module docstring for the remaining Darwin boundary.
             tokens, tok_ok = env_tokens(pid)
             if not tok_ok:
                 scan_ok = False
-            elif suite.token in tokens:
+            if suite.token in tokens or inside(darwin_cwd(pid), suite.real_root):
                 found.add(pid)
     changed = True
     while changed:
@@ -478,6 +523,48 @@ def check_dir_fd(fd: int, label: str, private: bool) -> None:
         raise SetupError(f"{label} must be owned by the current user, or by root and not shared-writable")
 
 
+def open_trusted_dir(path: str, label: str) -> int:
+    """Open an absolute directory path from / without following user symlinks.
+
+    Only a root-owned symlink inside a root-owned directory that group and
+    others cannot write (macOS /var and /tmp) is followed.
+    """
+    parts = path.split("/")
+    fd = os.open("/", DIR_FLAGS)
+    hops = 0
+    try:
+        while parts:
+            name = parts.pop(0)
+            if name in ("", "."):
+                continue
+            try:
+                child = os.open(name, DIR_FLAGS, dir_fd=fd)
+            except OSError as error:
+                try:
+                    st = os.stat(name, dir_fd=fd, follow_symlinks=False)
+                except OSError:
+                    raise SetupError(f"cannot open {label}: {error.strerror}")
+                if not stat.S_ISLNK(st.st_mode):
+                    raise SetupError(f"cannot open {label}: {error.strerror}")
+                parent = os.fstat(fd)
+                if st.st_uid != 0 or parent.st_uid != 0 or parent.st_mode & 0o022 or hops >= 16:
+                    raise SetupError(f"{label} has a symlinked ancestor (symlinks are refused): {name}")
+                hops += 1
+                target = os.readlink(name, dir_fd=fd)
+                parts = target.split("/") + parts
+                if target.startswith("/"):
+                    os.close(fd)
+                    fd = -1
+                    fd = os.open("/", DIR_FLAGS)
+                continue
+            os.close(fd)
+            fd = child
+        return fd
+    except BaseException:
+        close_fd(fd)
+        raise
+
+
 def open_dir(name: str, dir_fd, label: str, create: bool) -> int:
     """Open (creating if asked) a private directory without following a symlink."""
     if create:
@@ -599,9 +686,15 @@ class Suite:
         self.start = 0.0
         self.rc = None
         self.timed_out = False
+        self.deadline = math.inf
+        self.real_root = ""
+        self.live = False
         self.launch_error = ""
 
     def finish_status(self, status: int) -> None:
+        # Reaped after the deadline: the suite did not finish in time.
+        if time.monotonic() >= self.deadline:
+            self.timed_out = True
         if os.WIFSIGNALED(status):
             self.rc = 128 + os.WTERMSIG(status)
         else:
@@ -642,11 +735,8 @@ class Scheduler:
             raise
 
     def open_report(self) -> None:
-        parent, name = os.path.split(self.report)
-        try:
-            pfd = os.open(parent or ".", os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_CLOEXEC", 0))
-        except OSError as error:
-            raise SetupError(f"cannot open --report-jsonl directory: {error.strerror}")
+        parent, name = os.path.split(os.path.abspath(self.report))
+        pfd = open_trusted_dir(parent, "--report-jsonl directory")
         try:
             check_dir_fd(pfd, "--report-jsonl directory", private=False)
             try:
@@ -675,6 +765,8 @@ class Scheduler:
     def launch(self, suite: Suite) -> None:
         self.running.append(suite)
         suite.start = time.monotonic()
+        if self.timeout:
+            suite.deadline = suite.start + self.timeout
         try:
             self.prepare_and_spawn(suite)
         except (OSError, SetupError, subprocess.SubprocessError) as error:
@@ -689,12 +781,16 @@ class Scheduler:
     def prepare_and_spawn(self, suite: Suite) -> None:
         suite.root = os.path.join(self.temp_root, f"s{suite.index}")
         tmp = os.path.join(suite.root, "tmp")
-        os.makedirs(os.path.join(tmp, "octopus-tests"), mode=0o700)
+        os.makedirs(tmp, mode=0o700)
+        suite.real_root = os.path.realpath(suite.root)
         suite.log_name = f"suite.{suite.index}.{suite.token}.log"
         suite.log_fd = os.open(suite.log_name, os.O_RDWR | os.O_CREAT | os.O_EXCL | NOFOLLOW,
                                0o600, dir_fd=self.logs_fd)
         env = dict(os.environ)
-        env.update(TMPDIR=tmp, TEST_TMP_DIR=os.path.join(tmp, "octopus-tests"))
+        env["TMPDIR"] = tmp
+        # An exported TEST_TMP_DIR would be reused (and deleted) by every nested
+        # test-framework.sh, including fixtures of a nested runner.
+        env.pop("TEST_TMP_DIR", None)
         if suite.isolate_home:
             for key, sub in (("HOME", "home"), ("XDG_CONFIG_HOME", "xdg/config"),
                              ("XDG_CACHE_HOME", "xdg/cache"), ("XDG_STATE_HOME", "xdg/state")):
@@ -709,7 +805,7 @@ class Scheduler:
                                     0o600, dir_fd=self.cases_fd)
             env["OCTO_CASE_TIMING_FILE"] = os.path.join(self.report + ".cases", suite.case_name)
             env["OCTO_LAST_CASE_FILE"] = env["OCTO_CASE_TIMING_FILE"] + ".last"
-        if suite.suite_id.startswith("live/"):
+        if suite.live:
             env.pop("OCTOPUS_SKIP_PROVIDER_PROBES", None)
         else:
             env["OCTOPUS_SKIP_PROVIDER_PROBES"] = "true"
@@ -736,6 +832,8 @@ class Scheduler:
         self.running.remove(suite)
         RUNNING_LEADERS.pop(suite.pid, None)
         rc = suite.rc if suite.rc is not None else 128 + signal.SIGKILL
+        if status is None and suite.timed_out:
+            status = "timeout"
         if status == "timeout":
             rc = 124
         elif status == "interrupted":
@@ -825,10 +923,13 @@ class Scheduler:
         if not suite.case_name:
             return None
         try:
-            fd = os.open(suite.case_name + ".last", os.O_RDONLY | NOFOLLOW, dir_fd=self.cases_fd)
+            fd = os.open(suite.case_name + ".last", os.O_RDONLY | os.O_NONBLOCK | NOFOLLOW,
+                         dir_fd=self.cases_fd)
         except OSError:
             return None
         try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                return None  # a FIFO or device must never block the scheduler
             line = read_fd(fd).split(b"\n", 1)[0].decode("utf-8")
             value = json.loads(line)
             return value if isinstance(value, str) else None
@@ -885,18 +986,25 @@ class Scheduler:
             while (pending or self.running) and not self.signum:
                 reap_children()
                 now = time.monotonic()
-                for suite in list(self.running):
-                    if suite.rc is not None:
-                        self.finish(suite, None, teardown([suite], LEAK_GRACE, interrupted))
-                        if self.args.fail_fast and self.failed:
-                            fail_fast_hit = True
-                    elif self.timeout and now - suite.start >= self.timeout:
+                # Scan every deadline before any blocking teardown; expired
+                # suites share one grace window, like cancellation.
+                expired = [s for s in self.running if s.rc is None and now >= s.deadline]
+                done = [s for s in self.running if s.rc is not None]
+                if expired:
+                    for suite in expired:
                         suite.timed_out = True
-                        self.finish(suite, "timeout", teardown([suite], LEAK_GRACE, interrupted))
-                        if self.args.fail_fast:
-                            fail_fast_hit = True
+                    clean = teardown(expired, LEAK_GRACE, interrupted)
+                    for suite in expired:
+                        self.finish(suite, "timeout", clean)
+                    if self.args.fail_fast:
+                        fail_fast_hit = True
+                for suite in done:
                     if fail_fast_hit or self.signum:
                         break
+                    # finish() reports a suite reaped after its deadline as timeout.
+                    self.finish(suite, None, teardown([suite], LEAK_GRACE, interrupted))
+                    if self.args.fail_fast and self.failed:
+                        fail_fast_hit = True
                 if fail_fast_hit or self.signum:
                     break
                 while pending and not self.signum:
@@ -963,6 +1071,14 @@ class Scheduler:
         out("\n".join(lines) + "\n\n")
 
 
+def suite_key(suite_id: str) -> str:
+    """Normalized suite ID for manifest and live/ comparisons (unit/./x -> unit/x)."""
+    key = posixpath.normpath(suite_id)
+    while key.startswith("./"):
+        key = key[2:]
+    return key
+
+
 def load_serial_manifest(path: str, script_dir: str):
     entries = set()
     if not os.path.exists(path):
@@ -978,7 +1094,7 @@ def load_serial_manifest(path: str, script_dir: str):
                     or not entry.endswith(".sh")
                     or not os.path.isfile(os.path.join(script_dir, entry))):
                 raise ValueError(f"Stale serial-only suite entry: {entry}")
-            entries.add(entry)
+            entries.add(suite_key(entry))
     return entries
 
 
@@ -1004,8 +1120,12 @@ def main() -> int:
     suites = []
     for index, path in enumerate(args.suites, 1):
         suite_id = path[len(prefix):] if path.startswith(prefix) else path
-        is_serial = suite_id in serial or suite_id.startswith("live/")
-        suites.append(Suite(index, path, suite_id, is_serial, isolate_home=not is_serial))
+        key = suite_key(suite_id)
+        live = key.startswith("live/")
+        is_serial = key in serial or live
+        suite = Suite(index, path, suite_id, is_serial, isolate_home=not is_serial)
+        suite.live = live
+        suites.append(suite)
     try:
         scheduler = Scheduler(args)
     except (OSError, SetupError) as error:

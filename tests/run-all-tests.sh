@@ -1010,6 +1010,27 @@ cleanup_interrupted_suite() {
     exit "$REPORT_SIGNAL"
 }
 
+# Print the first user-controlled symlink among the ancestors of $1 (absolute)
+# and succeed; fail when there is none. Root-owned links in root-owned
+# directories that group and others cannot write (macOS /var, /tmp) are trusted.
+report_symlink_ancestor() {
+    local rest="${1%/*}" cur="" part
+    rest="${rest#/}"
+    while [[ -n "$rest" ]]; do
+        part="${rest%%/*}"
+        if [[ "$rest" == */* ]]; then rest="${rest#*/}"; else rest=""; fi
+        [[ -n "$part" && "$part" != . ]] || continue
+        cur="$cur/$part"
+        [[ -L "$cur" ]] || continue
+        if [[ -z "$(find "$cur" -maxdepth 0 -user 0 -print 2>/dev/null)" ]] ||
+            [[ -z "$(find "${cur%/*}/" -maxdepth 0 -user 0 ! -perm -0020 ! -perm -0002 -print 2>/dev/null)" ]]; then
+            printf '%s\n' "$cur"
+            return 0
+        fi
+    done
+    return 1
+}
+
 # Millisecond clock: monotonic via python3, else wall-clock seconds * 1000.
 report_now_ms() {
     if command -v python3 >/dev/null 2>&1; then
@@ -2033,7 +2054,8 @@ fi
 
 if [[ -n "$REPORT_JSONL" ]]; then
     # Suites may cd, so per-suite marker paths must be absolute.
-    [[ "$REPORT_JSONL" == /* ]] || REPORT_JSONL="$PWD/$REPORT_JSONL"
+    # Physical cwd: a logical $PWD through a user symlink would be refused below.
+    [[ "$REPORT_JSONL" == /* ]] || REPORT_JSONL="$(pwd -P)/$REPORT_JSONL"
     if ! report_is_valid_utf8 "$REPORT_JSONL"; then
         echo -e "${RED}Cannot represent non-UTF-8 --report-jsonl path in JSON: $REPORT_JSONL${NC}" >&2
         exit 2
@@ -2047,6 +2069,10 @@ if [[ -n "$REPORT_JSONL" ]]; then
     done
     if [[ -L "$REPORT_JSONL" || -L "$REPORT_JSONL.cases" || -L "$REPORT_JSONL.logs" ]]; then
         echo -e "${RED}Cannot write --report-jsonl file (symlinks are refused): $REPORT_JSONL${NC}" >&2
+        exit 2
+    fi
+    if report_ancestor="$(report_symlink_ancestor "$REPORT_JSONL")"; then
+        echo -e "${RED}Cannot write --report-jsonl file (symlinks are refused; symlinked ancestor $report_ancestor): $REPORT_JSONL${NC}" >&2
         exit 2
     fi
     if [[ -e "$REPORT_JSONL" && ! -f "$REPORT_JSONL" ]]; then
