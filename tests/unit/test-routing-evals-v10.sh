@@ -49,6 +49,11 @@ SCRIPT_DIR="$SUITE_DIR"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
 source "$SCRIPT_DIR/../helpers/test-framework.sh"
+while IFS= read -r _allowlist_var; do
+    if [[ "$_allowlist_var" == *_ALLOWED_MODELS ]]; then
+        unset "$_allowlist_var"
+    fi
+done < <(compgen -v OCTOPUS_ || true)
 test_suite "v10 routing evaluations"
 
 PROFILE_LIB="$PROJECT_ROOT/scripts/lib/execution-profile.sh"
@@ -831,6 +836,10 @@ PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
 source "$SCRIPT_DIR/../helpers/test-framework.sh"
 
+export HOME="$TEST_TMP_DIR/home"
+export WORKSPACE_DIR="$TEST_TMP_DIR/workspace"
+mkdir -p "$HOME" "$WORKSPACE_DIR"
+
 test_suite "Cross-Model Review Scoring (4x10)"
 
 # Combined search target (functions decomposed to lib/ in v9.7.7+)
@@ -995,6 +1004,10 @@ SCRIPT_DIR="$SUITE_DIR"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
 source "$SCRIPT_DIR/../helpers/test-framework.sh"
+
+export HOME="$TEST_TMP_DIR/home"
+export WORKSPACE_DIR="$TEST_TMP_DIR/workspace"
+mkdir -p "$HOME" "$WORKSPACE_DIR"
 
 test_suite "Debate Command Routing"
 
@@ -1748,9 +1761,16 @@ source scripts/lib/validation.sh
 source scripts/lib/model-resolver.sh
 source scripts/lib/dispatch.sh
 
-# Keep exact-model command-shape coverage independent of the host AGY catalog.
+# Keep exact-model command-shape coverage independent of the host AGY catalog
+# and any ambient provider model allowlists (restriction rejection is tested below).
 # Provider catalog membership is covered by test-agy-provider.sh.
 validate_agy_model_name() { validate_model_name "$1"; }
+unset OCTOPUS_CODEX_ALLOWED_MODELS
+while IFS= read -r _allowlist_var; do
+    if [[ "$_allowlist_var" == *_ALLOWED_MODELS ]]; then
+        unset "$_allowlist_var"
+    fi
+done < <(compgen -v OCTOPUS_ || true)
 
 test_case "model-qualified dispatch preserves CommandCode and Codex pins"
 cc_model="$(get_agent_model 'commandcode:stealth/ox-alpha' ceremony code-reviewer)"
@@ -2052,6 +2072,10 @@ AGENTS_LIB="$PROJECT_ROOT/scripts/lib/agents.sh"
 source "$SCRIPT_DIR/../helpers/test-framework.sh"
 # shellcheck source=/dev/null
 source "$AGENTS_LIB"
+
+export HOME="$TEST_TMP_DIR/home"
+export WORKSPACE_DIR="$TEST_TMP_DIR/workspace"
+mkdir -p "$HOME" "$WORKSPACE_DIR"
 
 test_suite "persona spawn routing"
 # The GPT-6.2 Sol default needs Codex CLI 0.171.0+; don't depend on an installed one.
@@ -3159,6 +3183,10 @@ PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 source "$SCRIPT_DIR/../helpers/test-framework.sh"
 source "$SCRIPT_DIR/../helpers/mock-helpers.sh"
 
+export HOME="$TEST_TMP_DIR/home"
+export WORKSPACE_DIR="$TEST_TMP_DIR/workspace"
+mkdir -p "$HOME" "$WORKSPACE_DIR"
+
 test_suite "Provider Routing"
 
 test_provider_detection() {
@@ -3438,8 +3466,10 @@ test_suite "Offline routing preview"
 HELPER="$PROJECT_ROOT/scripts/helpers/preview-routing.py"
 SUPERVISOR="$PROJECT_ROOT/shared/process_supervisor.py"
 
+export PYTHONDONTWRITEBYTECODE=1
+
 run_preview() {
-    printf '%s\n' "$1" | python3 "$HELPER" --input -
+    printf '%s\n' "$1" | python3 -B "$HELPER" --input -
 }
 
 test_case "policy preview preserves resolver result and denies dispatch verification"
@@ -3510,7 +3540,7 @@ else
 fi
 
 test_case "malformed and oversized input fails closed while shell metacharacters remain prompt data"
-if HELPER="$HELPER" PROJECT_ROOT="$PROJECT_ROOT" python3 -I - <<'PYTEST'
+if HELPER="$HELPER" PROJECT_ROOT="$PROJECT_ROOT" python3 -I -B - <<'PYTEST'
 import json
 import os
 import subprocess
@@ -3607,7 +3637,7 @@ else
 fi
 
 test_case "strict supervisor rejects diagnostics truncated before valid JSON"
-if SUPERVISOR="$SUPERVISOR" python3 -I - <<'PYTEST'
+if SUPERVISOR="$SUPERVISOR" python3 -I -B - <<'PYTEST'
 import importlib.util
 import os
 import subprocess
@@ -3636,7 +3666,7 @@ else
 fi
 
 test_case "strict supervisor rejects output that never reaches EOF within its deadline"
-if SUPERVISOR="$SUPERVISOR" python3 -I - <<'PYTEST'
+if SUPERVISOR="$SUPERVISOR" python3 -I -B - <<'PYTEST'
 import importlib.util
 import os
 import subprocess
@@ -3672,7 +3702,7 @@ else
 fi
 
 test_case "SIGTERM exits cleanly and removes the helper-owned temporary directory"
-if HELPER="$HELPER" python3 -I - <<'PYTEST'
+if HELPER="$HELPER" python3 -I -B - <<'PYTEST'
 import os
 import signal
 import subprocess
@@ -3699,7 +3729,7 @@ mod.preview_policy=slow
 sys.argv=[helper_path, "--input", request_path]
 raise SystemExit(mod.main())
     '''
-    process = subprocess.Popen([sys.executable, "-c", program, helper, str(request), str(marker)])
+    process = subprocess.Popen([sys.executable, "-I", "-B", "-c", program, helper, str(request), str(marker)])
     deadline = time.monotonic() + 2
     while not marker.exists() and time.monotonic() < deadline:
         time.sleep(0.01)
@@ -3725,6 +3755,10 @@ SCRIPT_DIR="$SUITE_DIR"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
 source "$SCRIPT_DIR/../helpers/test-framework.sh"
+
+export HOME="$TEST_TMP_DIR/home"
+export WORKSPACE_DIR="$TEST_TMP_DIR/workspace"
+mkdir -p "$HOME" "$WORKSPACE_DIR"
 
 test_suite "Agent Routing Rules"
 
@@ -3843,6 +3877,7 @@ test_suite "summarizer routing feature"
 
 CFG="$TEST_TMP_DIR/providers.json"
 export OCTOPUS_PROVIDERS_CONFIG="$CFG"
+unset OCTOPUS_OVERSIZE_SUMMARIZER
 
 # Keep these tests focused on feature routing rather than the provider registry.
 validate_model_name_for_provider() { return 0; }
@@ -4124,6 +4159,16 @@ route() {
             unset OCTO_ALLOWED_PROVIDERS
         fi
         PATH="$stub_dir:/usr/bin:/bin"
+        command() {
+            if [[ "${1:-}" == "-v" && ( "${2:-}" == "agy" || "${2:-}" == "codex" ) ]]; then
+                if [[ -x "$stub_dir/$2" ]]; then
+                    printf '%s\n' "$stub_dir/$2"
+                    return 0
+                fi
+                return 1
+            fi
+            builtin command "$@"
+        }
         tangle_route_subtask_agent "$kind" "$agent"
     )
 }
@@ -4168,6 +4213,16 @@ run_step2_setup() (
     local RESULTS_DIR="$TEST_TMP_DIR"
     export OCTO_ALLOWED_PROVIDERS="$3"
     PATH="$STUB_NONE:/usr/bin:/bin"
+    command() {
+        if [[ "${1:-}" == "-v" && ( "${2:-}" == "agy" || "${2:-}" == "codex" ) ]]; then
+            if [[ -x "$STUB_NONE/$2" ]]; then
+                printf '%s\n' "$STUB_NONE/$2"
+                return 0
+            fi
+            return 1
+        fi
+        builtin command "$@"
+    }
     log() { printf '%s\n' "$2"; }
     fleet_dispatch_begin() { printf 'dispatch coding=%s\n' "$tangle_coding_agent"; }
     eval "$step2_setup"
