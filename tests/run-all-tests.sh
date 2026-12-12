@@ -1217,7 +1217,9 @@ exec @ARGV or exit 127;
     suite_duration=$((suite_end - suite_start))
     SUITE_TIMINGS+=("${suite_duration}"$'\t'"${test_name}")
     if [[ -n "$REPORT_JSONL" ]]; then
-        write_suite_record "$test_name" "$test_rc" "$report_start" "$case_file" "$last_file" false || true
+        local suite_interrupted=false
+        [[ "$test_rc" -eq 130 ]] && suite_interrupted=true
+        write_suite_record "$test_name" "$test_rc" "$report_start" "$case_file" "$last_file" "$suite_interrupted" || true
         rm -f "$last_file"
     fi
     [[ -z "$REPORT_SIGNAL" ]] || exit "$REPORT_SIGNAL"
