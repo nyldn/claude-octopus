@@ -224,7 +224,7 @@ observability_plan="$(plan_for 'scripts/lib/error-tracking.sh')"
 routing_plan="$(plan_for 'data/routing/v10-eval-cases.json')"
 if grep -q '^Mode: focused$' <<< "$run_contract_plan" &&
    grep -q 'test-run-contract-v10.sh' <<< "$run_contract_plan" &&
-   grep -q 'test-v10-cancellation-recovery.sh' <<< "$run_contract_plan" &&
+   grep -q 'test-runtime-lifecycle-regressions.sh' <<< "$run_contract_plan" &&
    grep -q '^Mode: focused$' <<< "$doctor_plan" &&
    grep -q 'test-doctor-v10.sh' <<< "$doctor_plan" &&
    grep -q '^Mode: focused$' <<< "$registry_plan" &&
