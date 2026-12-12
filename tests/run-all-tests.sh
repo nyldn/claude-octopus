@@ -691,9 +691,10 @@ cleanup_interrupted_suite() {
                 scan_out=""
                 if scan_out="$(scan_procfs_fallback "$pid" "$use_pgid_flag" "$verified_pgid" "$tracked")"; then
                     scan_rc=0
-                elif [[ "$own_pgid" -ne 1 ]]; then
-                    # On macOS (no /proc), record foreground descendants via pgrep -P
-                    # BEFORE signaling $spid so children cannot be orphaned first.
+                elif [[ "$own_pgid" -ne 1 || ! -r /proc/self/stat ]]; then
+                    # On systems without /proc (e.g. macOS/BSD), record descendants
+                    # via pgrep -P before signaling so foreground or setsid() children
+                    # cannot be orphaned first.
                     pgrep_out="$(scan_pgrep_descendants "${grace_until_ms:-}" "$pid" "$spid" 2>/dev/null || true)"
                     if [[ -n "$pgrep_out" ]]; then
                         cleanup_split_pids "$pgrep_out"
@@ -813,7 +814,7 @@ cleanup_interrupted_suite() {
                     fi
                 fi
                 if [[ "$scan_rc" -ne 0 || -z "$scan_out" ]]; then
-                    if [[ "$own_pgid" -ne 1 && ! -r /proc/self/stat ]]; then
+                    if [[ ! -r /proc/self/stat ]]; then
                         pgrep_out="$(scan_pgrep_descendants "${deadline_ms:-}" "$pid" "$spid" 2>/dev/null || true)"
                         if [[ -n "$pgrep_out" ]]; then
                             cleanup_split_pids "$pgrep_out"
