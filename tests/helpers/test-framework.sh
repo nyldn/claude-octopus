@@ -420,8 +420,9 @@ assert_json_equals() {
     local message="${3:-JSON values not equal}"
 
     # Normalize JSON (remove whitespace differences)
-    local norm_expected=$(echo "$expected" | tr -d '[:space:]')
-    local norm_actual=$(echo "$actual" | tr -d '[:space:]')
+    local norm_expected norm_actual
+    norm_expected=$(echo "$expected" | tr -d '[:space:]')
+    norm_actual=$(echo "$actual" | tr -d '[:space:]')
 
     if [[ "$norm_expected" == "$norm_actual" ]]; then
         return 0
@@ -456,9 +457,10 @@ assert_within_time() {
     local command="$2"
     local message="${3:-Command took too long}"
 
-    local start_time=$(date +%s)
+    local start_time end_time
+    start_time=$(date +%s)
     eval "$command" >/dev/null 2>&1
-    local end_time=$(date +%s)
+    end_time=$(date +%s)
     local duration=$((end_time - start_time))
 
     if [[ "$duration" -le "$max_seconds" ]]; then
@@ -527,7 +529,8 @@ assert_mock_called() {
         return 1
     fi
 
-    local actual_count=$(cat "$count_file")
+    local actual_count
+    actual_count=$(cat "$count_file")
     if [[ "$actual_count" -eq "$expected_times" ]]; then
         return 0
     else
@@ -674,6 +677,65 @@ cleanup_test_environment() {
 
 # Trap to ensure cleanup on exit
 trap cleanup_test_environment EXIT
+
+# Call as the suite's last command. Run every case group in a separate shell,
+# even after a group fails. Use the Council supervisor when a fixture can
+# launch a child in its own process group or session.
+run_isolated_test_groups() {
+    if [[ "$1" == --supervised ]]; then
+        shift
+        if [[ -z "${_CT_SUPERVISED_ROOT:-}" || "$_CT_SUPERVISED_ROOT" != "${TMPDIR:-}" ]]; then
+            exec python3 -S "$SCRIPT_DIR/../fixtures/council_command/supervise.py" "$BASH" "$0"
+        fi
+    fi
+
+    local group result=0 _test_group_root="" _test_group_pid=""
+    trap _cleanup_test_groups EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    trap 'exit 129' HUP
+    _test_group_root="$(mktemp -d "${TMPDIR:-/tmp}/octopus-groups.XXXXXX")"
+    set -m
+
+    for group in "$@"; do
+        (
+            set +m
+            TMPDIR="$_test_group_root/$group"
+            TEST_TMP_DIR="$TMPDIR/tests"
+            MOCK_BIN_DIR="$TEST_TMP_DIR/mock-bin"
+            trap cleanup_test_environment EXIT
+            mkdir -p "$TMPDIR"
+            export TMPDIR
+            "$group"
+        ) &
+        _test_group_pid=$!
+        wait "$_test_group_pid" || result=1
+        _stop_test_group "$_test_group_pid"
+        _test_group_pid=""
+    done
+
+    exit "$result"
+}
+
+_stop_test_group() {
+    kill -KILL -- "-$1" 2>/dev/null || true
+    wait "$1" 2>/dev/null || true
+}
+
+_cleanup_test_groups() {
+    trap '' INT TERM HUP
+    local pid
+    # A signal can arrive while Bash is starting a group, before $! is saved.
+    for pid in ${_test_group_pid:-$(jobs -p)}; do
+        _stop_test_group "$pid"
+    done
+    if [[ -n "$_test_group_root" ]]; then
+        rm -rf -- "$_test_group_root"
+    fi
+    if declare -F cleanup_test_group_fixtures >/dev/null; then
+        cleanup_test_group_fixtures
+    fi
+}
 
 #==============================================================================
 # Helper Functions
