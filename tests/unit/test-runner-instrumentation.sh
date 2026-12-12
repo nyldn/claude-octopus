@@ -688,6 +688,104 @@ else
     test_fail "inventory disagrees with --list or has the wrong schema"
 fi
 
+test_case "Node suites report cases and stop on SIGINT and SIGTERM without leaks"
+NODE_TREE="$TEST_TMP_DIR/node/tests"
+make_tree "$NODE_TREE"
+cp "$PROJECT_ROOT/tests/helpers/node-case-reporter.mjs" "$NODE_TREE/helpers/"
+cat > "$NODE_TREE/unit/a-hang.test.mjs" <<'EOF'
+import test from 'node:test';
+import { renameSync, writeFileSync } from 'node:fs';
+test('waiting Node case', () => {
+    const ready = process.env.FIXTURE_READY;
+    writeFileSync(ready + '.pending', JSON.stringify([process.pid, process.ppid]));
+    renameSync(ready + '.pending', ready);
+    return new Promise(() => setTimeout(() => {}, 30000));
+});
+EOF
+cat > "$NODE_TREE/unit/z-pass.test.mjs" <<'EOF'
+import test from 'node:test';
+import { writeFileSync } from 'node:fs';
+test('passing Node case', () => {
+    writeFileSync(process.env.FIXTURE_NEXT, 'ran');
+});
+EOF
+if clean python3 - "$NODE_TREE" <<'PYTEST'
+import json, os, pathlib, signal, subprocess, sys, time
+
+tree = pathlib.Path(sys.argv[1])
+root = tree.parent
+runner = ["bash", str(tree / "run-all-tests.sh")]
+ids = ["unit/a-hang.test.mjs", "unit/z-pass.test.mjs"]
+inventory = lambda *args: json.loads(subprocess.check_output(
+    runner + ["--unit", "--inventory-json", *args], text=True))
+assert [row["suite_id"] for row in inventory()] == ids
+assert [row["suite_id"] for lane in (1, 2)
+        for row in inventory(f"--shard={lane}/2")] == ids
+assert [row["suite_id"] for row in inventory("--exclude=" + ids[0])] == ids[1:]
+
+tmpdir = root / "tmp"
+tmpdir.mkdir()
+next_case = root / "next"
+env = dict(os.environ, TMPDIR=str(tmpdir), FIXTURE_NEXT=str(next_case))
+report = root / "pass.jsonl"
+subprocess.run(runner + ["--suite=" + ids[1], f"--report-jsonl={report}"],
+               env=env, check=True, stdout=subprocess.DEVNULL, timeout=15)
+row = json.loads(report.read_text())
+assert (row["suite_id"], row["status"], row["exit_code"]) == (ids[1], "pass", 0), row
+assert row["duration_ms"] >= 0, row
+case = json.loads(pathlib.Path(row["cases_jsonl"]).read_text())
+assert case["case_name"] == "passing Node case" and case["status"] == "pass", case
+assert case["duration_ms"] >= 0, case
+next_case.unlink()
+
+for sent in (signal.SIGINT, signal.SIGTERM):
+    ready = root / f"ready-{sent}"
+    report = root / f"interrupt-{sent}.jsonl"
+    env["FIXTURE_READY"] = str(ready)
+    proc = subprocess.Popen(runner + ["--unit", f"--report-jsonl={report}"],
+                            env=env, stdout=subprocess.DEVNULL, start_new_session=True)
+    node_pids = []
+    try:
+        deadline = time.monotonic() + 10
+        while not ready.exists():
+            assert proc.poll() is None and time.monotonic() < deadline, sent
+            time.sleep(0.02)
+        node_pids = json.loads(ready.read_text())
+        proc.send_signal(sent)
+        started = time.monotonic()
+        rc = proc.wait(timeout=8)
+        elapsed = time.monotonic() - started
+        assert rc == -sent, (sent, rc)
+        assert not next_case.exists(), sent
+        row = json.loads(report.read_text())
+        assert row["suite_id"] == ids[0] and row["status"] == "interrupted", row
+        assert row["exit_code"] == 128 + sent and row["duration_ms"] > 0, row
+        for pid in node_pids[:]:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                node_pids.remove(pid)
+            else:
+                raise AssertionError(f"orphaned Node process {pid}")
+        assert not list(tmpdir.iterdir()), list(tmpdir.iterdir())
+        assert not list(pathlib.Path(str(report) + ".cases").iterdir())
+        print(f"Node suite {sent.name}: {elapsed:.3f}s, exit {rc}, zero leaked workers or temp files")
+    finally:
+        if proc.poll() is None:
+            os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait()
+        for pid in node_pids:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+PYTEST
+then
+    test_pass
+else
+    test_fail "Node runner discovery, timing, or cancellation differed"
+fi
+
 test_case "--inventory-json on an empty category prints []"
 empty_rc=0
 empty_out="$(clean bash "$XTREE/run-all-tests.sh" --live --inventory-json 2>&1)" || empty_rc=$?

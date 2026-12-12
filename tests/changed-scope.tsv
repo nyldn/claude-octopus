@@ -65,7 +65,8 @@ scripts/lib/provider-routing.sh	tests/unit/test-provider-child-boundary.sh
 scripts/lib/usage-help.sh	tests/smoke/test-help-commands.sh
 hooks/codex-exec-guard.sh	tests/unit/test-codex-exec-guard.sh
 hooks/post-compact.sh	tests/unit/test-post-compact-snapshot-shapes.sh tests/unit/test-execution-mechanism.sh tests/unit/test-cc-host-sync-contracts.sh
-hooks/claude-hooks.json	tests/unit/test-codex-hook-compat.sh tests/unit/test-codex-manifest.sh tests/unit/test-explicit-activation.sh tests/unit/test-docs-sync.sh tests/unit/test-hook-err-traps.sh tests/unit/test-install-readiness.sh tests/unit/test-cc-host-sync-contracts.sh tests/unit/test-post-tool-dispatch.sh tests/smoke/test-safety-hooks.sh tests/smoke/test-packaging-integrity.sh tests/integration/test-plugin-expert-review.sh
+hooks/claude-hooks.json	tests/unit/test-codex-hook-compat.sh tests/unit/test-codex-manifest.sh tests/unit/test-explicit-activation.sh tests/unit/test-docs-sync.sh tests/unit/test-hook-err-traps.sh tests/unit/test-install-readiness.sh tests/unit/test-cc-host-sync-contracts.sh tests/unit/test-post-tool-dispatch.sh tests/smoke/test-safety-hooks.sh tests/smoke/test-packaging-integrity.sh tests/integration/test-plugin-expert-review.sh tests/unit/test-host-manifests.test.mjs
+hooks/hooks.json	tests/unit/test-host-manifests.test.mjs
 hooks/*	@full
 
 AGENTS.md	tests/unit/test-cc-host-sync-contracts.sh tests/integration/test-native-first-docs.sh
@@ -79,7 +80,7 @@ commands/discover.md	tests/unit/test-probe-single.sh
 .claude/skills/flow-parallel/SKILL.md	tests/unit/test-parallel-result-summary.sh
 commands/brainstorm.md	tests/unit/test-consultative-advisor-launch.sh
 .claude/skills/skill-debate/SKILL.md	tests/unit/test-consultative-host-identity.sh tests/unit/test-consultative-advisor-launch.sh tests/unit/test-debate-state-json.sh
-commands/*.md	tests/unit/test-command-frontmatter.sh tests/unit/test-command-registration.sh tests/unit/test-public-reference-integrity.sh tests/unit/test-argument-placeholder-safety.sh tests/unit/test-host-shell-bash-blocks.sh
+commands/*.md	tests/unit/test-host-install-boundaries.test.mjs tests/unit/test-command-frontmatter.sh tests/unit/test-command-registration.sh tests/unit/test-public-reference-integrity.sh tests/unit/test-argument-placeholder-safety.sh tests/unit/test-host-shell-bash-blocks.sh
 README.md	tests/unit/test-readme-release-sync.sh tests/integration/test-readme-compliance.sh
 PRODUCT.md	tests/unit/test-readme-release-sync.sh tests/integration/test-readme-compliance.sh
 docs/KNOWLEDGE-WORKERS.md	tests/unit/test-documented-orchestrate-examples.sh
@@ -93,6 +94,7 @@ CHANGELOG.md	tests/unit/test-readme-release-sync.sh
 .octo-continue.md	@ignore
 .github/PULL_REQUEST_TEMPLATE.md	@ignore
 
+tests/unit/*.test.mjs	@self
 tests/unit/test-*.sh	@self
 tests/integration/test-*.sh	@self
 tests/smoke/test-*.sh	@self
@@ -115,16 +117,19 @@ scripts/gen-*	@full
 scripts/validate-*	@full
 scripts/ci-changed.sh	@full
 tests/changed-scope.tsv	@full
+tests/helpers/run-node-tests.mjs	tests/unit/test-host-install-boundaries.test.mjs
+tests/helpers/host-contract-checks.mjs	tests/unit/test-host-*.test.mjs
+tests/helpers/node-case-reporter.mjs	tests/unit/test-runner-instrumentation.sh
 tests/run-all*.sh	@full
 tests/shard-weights.tsv	tests/unit/test-runner-sharding.sh
 tests/symlink-sensitive.txt	tests/unit/test-runner-sharding.sh
 Makefile	@full
 .github/workflows/*	@full
-.claude-plugin/*	tests/smoke/test-packaging-integrity.sh tests/unit/test-readme-release-sync.sh
-.codex-plugin/*	tests/smoke/test-packaging-integrity.sh tests/unit/test-readme-release-sync.sh
-.cursor-plugin/*	tests/smoke/test-packaging-integrity.sh tests/unit/test-readme-release-sync.sh tests/unit/test-argument-placeholder-safety.sh tests/unit/test-host-shell-bash-blocks.sh
-.factory-plugin/*	tests/smoke/test-packaging-integrity.sh tests/unit/test-readme-release-sync.sh
-package.json	tests/smoke/test-packaging-integrity.sh tests/unit/test-readme-release-sync.sh
+.claude-plugin/*	tests/smoke/test-packaging-integrity.sh tests/unit/test-readme-release-sync.sh tests/unit/test-host-manifests.test.mjs tests/unit/test-host-install-boundaries.test.mjs
+.codex-plugin/*	tests/smoke/test-packaging-integrity.sh tests/unit/test-readme-release-sync.sh tests/unit/test-host-manifests.test.mjs tests/unit/test-host-install-boundaries.test.mjs
+.cursor-plugin/*	tests/smoke/test-packaging-integrity.sh tests/unit/test-readme-release-sync.sh tests/unit/test-argument-placeholder-safety.sh tests/unit/test-host-shell-bash-blocks.sh tests/unit/test-host-manifests.test.mjs tests/unit/test-host-install-boundaries.test.mjs
+.factory-plugin/*	tests/smoke/test-packaging-integrity.sh tests/unit/test-readme-release-sync.sh tests/unit/test-host-manifests.test.mjs tests/unit/test-host-install-boundaries.test.mjs
+package.json	tests/smoke/test-packaging-integrity.sh tests/unit/test-readme-release-sync.sh tests/unit/test-host-manifests.test.mjs
 RELEASING.md	tests/unit/test-readme-release-sync.sh
 THIRD_PARTY_NOTICES.md	tests/smoke/test-packaging-integrity.sh
 data/evals/*	tests/unit/test-workflow-method-contracts.sh
@@ -137,6 +142,7 @@ scripts/helpers/readiness-contract.py	tests/unit/test-provider-readiness-contrac
 scripts/helpers/setup-state.py	tests/unit/test-setup-state.sh tests/unit/test-setup-first-success.sh
 scripts/lib/user-config.sh	tests/unit/test-setup-suggest-routing.sh tests/unit/test-setup-state.sh
 shared/process_supervisor.py	tests/unit/test-openai-compatible-agent.sh tests/unit/test-run-contract-v10.sh
+skills/skill-doctor/SKILL.md	tests/unit/test-host-install-boundaries.test.mjs
 skills/*	tests/unit/test-public-reference-integrity.sh tests/integration/test-native-first-docs.sh tests/unit/test-argument-placeholder-safety.sh tests/unit/test-host-shell-bash-blocks.sh
 config/*	@full
 
@@ -150,4 +156,4 @@ scripts/lib/engineering-methods.sh	@full
 scripts/safe-gh-comment.sh	tests/unit/test-safe-github-comments.sh tests/unit/test-feature-artifacts.sh
 tests/unit/test-feature-*.py	tests/unit/test-feature-*.sh
 
-codex-skills/*	tests/unit/test-native-skill-registration.sh tests/unit/test-codex-skill-references.sh tests/unit/test-human-only-skill-list.sh tests/unit/test-public-reference-integrity.sh tests/unit/test-argument-placeholder-safety.sh tests/unit/test-host-shell-bash-blocks.sh
+codex-skills/*	tests/unit/test-native-skill-registration.sh tests/unit/test-codex-skill-references.sh tests/unit/test-human-only-skill-list.sh tests/unit/test-public-reference-integrity.sh tests/unit/test-argument-placeholder-safety.sh tests/unit/test-host-shell-bash-blocks.sh tests/unit/test-host-install-boundaries.test.mjs

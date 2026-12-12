@@ -19,6 +19,7 @@
 #   --list          List discovered tests without running them
 #   --suite=PATH    Run one explicit suite path relative to tests/ (repeatable)
 #   --exclude=PATH  Exclude one discovered suite path relative to tests/ (repeatable)
+#   --shard=K/N   One-based shard number and shard count
 #   --shard-index=N Zero-based deterministic shard index (default: 0)
 #   --shard-count=N Number of deterministic shards (default: 1)
 #   --shard-weights=PATH Duration weights (default: tests/shard-weights.tsv)
@@ -90,6 +91,7 @@ Options:
   --exclude=PATH       Exclude one discovered suite relative to tests/; repeatable
   --fail-fast          Stop after the first failed suite
   --list               List selected suites without running them
+  --shard=K/N          One-based shard number and shard count
   --shard-index=N      Zero-based deterministic shard index
   --shard-count=N      Number of deterministic shards
   --shard-weights=PATH Duration weights; missing files use alphabetical fallback
@@ -593,7 +595,8 @@ kill_pgid_siblings() {
 # (giving private PGID when requested, restored SIGINT/SIGQUIT/SIGPIPE, and
 # Linux subreaper adoption even on controlling PTYs or Bash without job control).
 SUITE_LEADER_SCRIPT='
-test_file="$1"; SCRIPT_DIR="$2"; case_file="$3"; last_file="$4"; int_file="$5"; own_pgid="$6"
+case_file="$1"; last_file="$2"; int_file="$3"; own_pgid="$4"; skip_probes="$5"
+shift 5
 trap ":" HUP INT TERM PIPE
 suite_rc=0
 (
@@ -608,12 +611,8 @@ suite_rc=0
             sh -c '\''printf "%s\n" "$PPID"'\'' > "${int_file}.spid" 2>/dev/null || true
         fi
     fi
-    if [[ "$test_file" == "$SCRIPT_DIR/live/"* ]]; then
-        exec bash "$test_file"
-    else
-        export OCTOPUS_SKIP_PROVIDER_PROBES=true
-        exec bash "$test_file"
-    fi
+    [[ "$skip_probes" == false ]] || export OCTOPUS_SKIP_PROVIDER_PROBES=true
+    exec "$@"
 ) <&0 || suite_rc=$?
 if [[ -n "$int_file" && -e "$int_file" ]]; then
     : > "${int_file}.held" 2>/dev/null || true
@@ -991,11 +990,20 @@ cleanup_interrupted_suite() {
         wait "$pid" 2>/dev/null || test_rc=$?
     fi
     [[ -z "$int_file" ]] || rm -rf "$int_file" "${int_file}.held" "${int_file}.lock" "${int_file}.pgid" "${int_file}.spid" 2>/dev/null || true
-    [[ "$test_rc" -ne 0 && "$test_rc" -ne 127 ]] || test_rc="$REPORT_SIGNAL"
+    if [[ "$ACTIVE_SUITE_NAME" == *.test.mjs || "$test_rc" -eq 0 || "$test_rc" -eq 127 ]]; then
+        test_rc="$REPORT_SIGNAL"
+    fi
     if [[ -n "$REPORT_JSONL" ]]; then
         write_suite_record "$ACTIVE_SUITE_NAME" "$test_rc" "$ACTIVE_REPORT_START" \
             "$ACTIVE_CASE_FILE" "$ACTIVE_LAST_FILE" true || true
         rm -f "$ACTIVE_LAST_FILE" 2>/dev/null || true
+    fi
+    # Expose a Node suite's cancellation signal to the supervising process.
+    if [[ "$ACTIVE_SUITE_NAME" == *.test.mjs ]]; then
+        [[ -z "$RUNNER_TMP_DIR" ]] || rm -rf "$RUNNER_TMP_DIR"
+        local signal_number=$((REPORT_SIGNAL - 128))
+        trap - "$signal_number"
+        kill -s "$signal_number" "$$"
     fi
     exit "$REPORT_SIGNAL"
 }
@@ -1042,6 +1050,17 @@ run_test_suite() {
         }
         last_file="${case_file}.last"
         report_start="$(report_now_ms)"
+    fi
+    local skip_probes=true
+    local suite_command=(bash "$test_file")
+    [[ "$test_file" != "$SCRIPT_DIR/live/"* ]] || skip_probes=false
+    if [[ "$test_file" == *.test.mjs ]]; then
+        suite_command=(node --test)
+        if [[ -n "$case_file" ]]; then
+            suite_command+=(--test-reporter=tap "--test-reporter=$SCRIPT_DIR/helpers/node-case-reporter.mjs")
+            suite_command+=(--test-reporter-destination=stdout --test-reporter-destination=stdout)
+        fi
+        suite_command+=("$test_file")
     fi
     suite_start="$(date +%s)"
 
@@ -1110,7 +1129,7 @@ if sys.platform.startswith("linux"):
         pass
 os.execvp(sys.argv[3], sys.argv[3:])
 ' "$use_pgid_flag" "$int_file" "${BASH:-bash}" -c "$SUITE_LEADER_SCRIPT" _ \
-            "$test_file" "$SCRIPT_DIR" "$case_file" "$last_file" "$int_file" "$use_pgid_flag" <&0 &
+            "$case_file" "$last_file" "$int_file" "$use_pgid_flag" "$skip_probes" "${suite_command[@]}" <&0 &
         child_pid=$!
         [[ "$monitor_on" == false ]] || set +m 2>/dev/null || true
     elif [[ "$has_perl" == true ]]; then
@@ -1133,7 +1152,7 @@ if ($^O eq "linux") {
 }
 exec @ARGV or exit 127;
 ' "$use_pgid_flag" "$int_file" "${BASH:-bash}" -c "$SUITE_LEADER_SCRIPT" _ \
-            "$test_file" "$SCRIPT_DIR" "$case_file" "$last_file" "$int_file" "$use_pgid_flag" <&0 &
+            "$case_file" "$last_file" "$int_file" "$use_pgid_flag" "$skip_probes" "${suite_command[@]}" <&0 &
         child_pid=$!
         [[ "$monitor_on" == false ]] || set +m 2>/dev/null || true
     elif env --default-signal=INT,QUIT,PIPE true 2>/dev/null; then
@@ -1141,7 +1160,7 @@ exec @ARGV or exit 127;
         # A child that calls setsid() after its parent exits on a controlling terminal
         # requires an OS subreaper (python3/perl on Linux) and is outside shell containment.
         env --default-signal=INT,QUIT,PIPE "${BASH:-bash}" -c "$SUITE_LEADER_SCRIPT" _ \
-            "$test_file" "$SCRIPT_DIR" "$case_file" "$last_file" "$int_file" "$use_pgid_flag" <&0 &
+            "$case_file" "$last_file" "$int_file" "$use_pgid_flag" "$skip_probes" "${suite_command[@]}" <&0 &
         child_pid=$!
         [[ "$monitor_on" == false ]] || set +m 2>/dev/null || true
     elif [[ "$use_pgid" == true ]]; then
@@ -1160,11 +1179,8 @@ exec @ARGV or exit 127;
                 if [[ -n "$case_file" ]]; then
                     export OCTO_CASE_TIMING_FILE="$case_file" OCTO_LAST_CASE_FILE="$last_file"
                 fi
-                if [[ "$test_file" == "$SCRIPT_DIR/live/"* ]]; then
-                    bash "$test_file"
-                else
-                    OCTOPUS_SKIP_PROVIDER_PROBES=true bash "$test_file"
-                fi
+                [[ "$skip_probes" == false ]] || export OCTOPUS_SKIP_PROVIDER_PROBES=true
+                "${suite_command[@]}"
             ) <&0 || suite_rc=$?
             if [[ -n "$int_file" && -e "$int_file" ]]; then
                 : > "${int_file}.held" 2>/dev/null || true
@@ -1191,11 +1207,8 @@ exec @ARGV or exit 127;
             if [[ -n "$case_file" ]]; then
                 export OCTO_CASE_TIMING_FILE="$case_file" OCTO_LAST_CASE_FILE="$last_file"
             fi
-            if [[ "$test_file" == "$SCRIPT_DIR/live/"* ]]; then
-                bash "$test_file"
-            else
-                OCTOPUS_SKIP_PROVIDER_PROBES=true bash "$test_file"
-            fi
+            [[ "$skip_probes" == false ]] || export OCTOPUS_SKIP_PROVIDER_PROBES=true
+            "${suite_command[@]}"
         ) <&0 &
         child_pid=$!
     fi
@@ -1576,7 +1589,13 @@ discover_tests() {
         local files=()
         while IFS= read -r -d '' f; do
             files+=("$f")
-        done < <(find "$dir" -maxdepth 1 -name 'test-*.sh' -print0 | sort -z)
+        done < <(
+            if [[ "$dir" == "$SCRIPT_DIR/unit" ]]; then
+                find "$dir" -maxdepth 1 \( -name 'test-*.sh' -o -name '*.test.mjs' -type f \) -print0
+            else
+                find "$dir" -maxdepth 1 -name 'test-*.sh' -print0
+            fi | sort -z
+        )
         # Also pick up validate-*.sh at root level
         if [[ "$dir" == "$SCRIPT_DIR" ]]; then
             while IFS= read -r -d '' f; do
@@ -1645,6 +1664,16 @@ while [[ $# -gt 0 ]]; do
         -h|--help)      print_usage; exit 0 ;;
         --fail-fast)   FAIL_FAST=true ;;
         --list)        LIST_ONLY=true ;;
+        --shard=*)
+            shard_pair="${arg#--shard=}"
+            if ! [[ "$shard_pair" =~ ^[1-9][0-9]*/[1-9][0-9]*$ ]]; then
+                echo -e "${RED}--shard requires positive integers in K/N form.${NC}" >&2
+                exit 2
+            fi
+            shard_number="${shard_pair%/*}"
+            SHARD_INDEX=$((10#$shard_number - 1))
+            SHARD_COUNT="${shard_pair#*/}"
+            ;;
         --shard-index=*) SHARD_INDEX="${arg#--shard-index=}" ;;
         --shard-count=*) SHARD_COUNT="${arg#--shard-count=}" ;;
         --shard-weights=*) SHARD_WEIGHTS_FILE="${arg#--shard-weights=}" ;;
@@ -1775,11 +1804,16 @@ for suite_arg in ${EXPLICIT_SUITE_ARGS[@]+"${EXPLICIT_SUITE_ARGS[@]}"}; do
         tests/*) suite_path="$SCRIPT_DIR/${suite_arg#tests/}" ;;
         *)       suite_path="$SCRIPT_DIR/$suite_arg" ;;
     esac
-    suite_name="${suite_path##*/}"
-    case "$suite_name" in
+    case "${suite_path##*/}" in
         test-*.sh|validate-*.sh) ;;
+        *.test.mjs)
+            if [[ "$suite_path" != "$SCRIPT_DIR/unit/"* || "${suite_path#"$SCRIPT_DIR/unit/"}" == */* ]]; then
+                echo -e "${RED}Node suite must be directly under tests/unit/: $suite_arg${NC}" >&2
+                exit 2
+            fi
+            ;;
         *)
-            echo -e "${RED}Explicit suite must be test-*.sh or validate-*.sh: $suite_arg${NC}" >&2
+            echo -e "${RED}Explicit suite must be test-*.sh, validate-*.sh or unit/*.test.mjs: $suite_arg${NC}" >&2
             exit 2
             ;;
     esac
@@ -1821,11 +1855,16 @@ for exclude_arg in ${EXCLUDED_SUITE_ARGS[@]+"${EXCLUDED_SUITE_ARGS[@]}"}; do
         tests/*) exclude_path="$SCRIPT_DIR/${exclude_arg#tests/}" ;;
         *)       exclude_path="$SCRIPT_DIR/$exclude_arg" ;;
     esac
-    exclude_name="${exclude_path##*/}"
-    case "$exclude_name" in
+    case "${exclude_path##*/}" in
         test-*.sh|validate-*.sh) ;;
+        *.test.mjs)
+            if [[ "$exclude_path" != "$SCRIPT_DIR/unit/"* || "${exclude_path#"$SCRIPT_DIR/unit/"}" == */* ]]; then
+                echo -e "${RED}Node suite must be directly under tests/unit/: $exclude_arg${NC}" >&2
+                exit 2
+            fi
+            ;;
         *)
-            echo -e "${RED}Excluded suite must be test-*.sh or validate-*.sh: $exclude_arg${NC}" >&2
+            echo -e "${RED}Excluded suite must be test-*.sh, validate-*.sh or unit/*.test.mjs: $exclude_arg${NC}" >&2
             exit 2
             ;;
     esac
@@ -2030,9 +2069,9 @@ trap 'report_signal 129' HUP
 trap 'report_signal 130' INT
 trap 'report_signal 143' TERM
 
-# Make discovered test scripts executable
+# Preserve the shell-suite executable setup. Node reads its suites directly.
 for suite in "${TEST_SUITES[@]}"; do
-    chmod +x "$suite"
+    [[ "$suite" == *.test.mjs ]] || chmod +x "$suite"
 done
 
 for suite in "${TEST_SUITES[@]}"; do
