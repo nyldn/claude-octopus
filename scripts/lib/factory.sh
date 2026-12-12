@@ -372,8 +372,20 @@ factory_run() {
     local archived_spec="$run_dir/spec.md"
     _factory_archive_spec "$spec_path" "$archived_spec" || return 1
 
+    local spec_content
+    # Keep trailing newlines in the snapshot used to validate later phases.
+    if [[ ! -f "$archived_spec" ]] || ! spec_content=$(cat -- "$archived_spec" && printf '.'); then
+        log ERROR "Could not read the saved Factory specification in $run_dir"
+        return 1
+    fi
+    spec_content=${spec_content%.}
+
     local maturity_result maturity_level maturity_sections maturity_json
     maturity_result=$(assess_spec_maturity "$archived_spec") || return 1
+    if ! _factory_saved_spec_matches "$archived_spec" "$spec_content"; then
+        log ERROR "Factory has a missing or changed saved specification in $run_dir after assessing maturity"
+        return 1
+    fi
     maturity_level="${maturity_result%%|*}"
     local _mr_rest="${maturity_result#*|}"; maturity_sections="${_mr_rest%%|*}"
     local _mr_rest2="${maturity_result#*|}"; maturity_json="${_mr_rest2#*|}"
@@ -414,14 +426,6 @@ factory_run() {
         return 1
     fi
     echo -e "${GREEN}  ✓${NC} Satisfaction target: $satisfaction_target"
-
-    local spec_content
-    # Keep trailing newlines in the snapshot used to validate retries.
-    if [[ ! -f "$archived_spec" ]] || ! spec_content=$(cat -- "$archived_spec" && printf '.'); then
-        log ERROR "Could not read the saved Factory specification in $run_dir"
-        return 1
-    fi
-    spec_content=${spec_content%.}
 
     # Specification quality scoring can make the first provider request.
     if [[ "$ci_mode" != "true" ]] &&
