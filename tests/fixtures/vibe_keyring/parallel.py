@@ -102,8 +102,14 @@ def work_items(cases):
         yield from variants(case, name)
 
 
-def replay_case(case, futures, result):
-    if len(futures) == 1:
+def expected_variants(case):
+    name = case.id().rsplit(".", 1)[-1]
+    inputs = case.variant_inputs.get(name)
+    return len(inputs) if inputs else 1
+
+
+def replay_case(case, futures, expected_count, result):
+    if expected_count == 1 and len(futures) == 1:
         futures[0].result().replay(result)
         return
 
@@ -112,7 +118,7 @@ def replay_case(case, futures, result):
         outcomes = [future.result().replay(result, variant=True) for future in futures]
         if hasattr(result, "addDuration"):
             result.addDuration(case, sum(duration for _, duration in outcomes))
-        if all(success for success, _ in outcomes):
+        if len(futures) == expected_count and all(success for success, _ in outcomes):
             result.addSuccess(case)
     finally:
         result.stopTest(case)
@@ -126,6 +132,7 @@ class ParallelSuite(unittest.TestSuite):
             return super().run(result, debug)
 
         cases = list(self)
+        expected = {case: expected_variants(case) for case in cases}
         queue = work_items(cases)
         jobs = worker_count()
         futures = {}
@@ -146,5 +153,5 @@ class ParallelSuite(unittest.TestSuite):
 
         for case in cases:
             if case in futures:
-                replay_case(case, futures[case], result)
+                replay_case(case, futures[case], expected[case], result)
         return result
