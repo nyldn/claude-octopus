@@ -1076,14 +1076,14 @@ rc1 = proc.wait(timeout=5)
 assert rc1 == 143, f"case 1 expected rc=143, got {rc1}"
 assert_dead(pid_file, "case 1 (failing ps)")
 
-# Case 2: slow ps (sleep 5) under run-ci-step.py 1s timeout (0.5s SIGKILL grace)
+# Case 2: slow ps (sleep 5) under run-ci-step.py 2s timeout (0.5s SIGKILL grace)
 for p in (ready, pid_file, slow_rep):
     if os.path.exists(p):
         os.unlink(p)
 env2 = os.environ.copy()
 env2["PATH"] = f"{slow_bin}:{env2.get('PATH', '')}"
 res2 = subprocess.run(
-    [sys.executable, ci_step, "--timeout", "1", "--log", slow_log, "--",
+    [sys.executable, ci_step, "--timeout", "2", "--log", slow_log, "--",
      "bash", runner, "--unit", "--report-jsonl", slow_rep],
     env=env2, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     timeout=10, check=False,

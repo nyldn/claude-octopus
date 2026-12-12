@@ -345,7 +345,7 @@ scan_procfs_fallback() {
     local root="$1" use_pgid_flag="$2" verified_pgid="$3" tracked="$4"
     [[ -r /proc/self/stat ]] || return 1
     command -v python3 >/dev/null 2>&1 || return 1
-    python3 -c '
+    python3 -S -c '
 import os, sys
 root = sys.argv[1]
 use_pgid = sys.argv[2] == "1"
@@ -685,7 +685,7 @@ cleanup_interrupted_suite() {
             scan_out=""
             scan_rc=0
             pass_ticks=4
-            [[ -r /proc/self/stat ]] || pass_ticks=3
+            [[ -r /proc/self/stat ]] || pass_ticks=2
             scan_out="$(scan_suite_procs_bounded "$pid" "$use_pgid_flag" "$verified_pgid" "$tracked" "$pass_ticks")" || scan_rc=$?
             if [[ "$scan_rc" -ne 0 ]]; then
                 [[ "$scan_rc" -eq 124 ]] && scan_timed_out=true
@@ -753,6 +753,7 @@ cleanup_interrupted_suite() {
             # (never waits for wall time to catch up and never invokes blocking ps).
             local max_grace_ticks=4
             [[ -n "$grace_until_ms" ]] || max_grace_ticks=3
+            [[ "$scan_timed_out" == false ]] || max_grace_ticks=1
             while [[ "$grace_ticks" -lt "$max_grace_ticks" ]]; do
                 if [[ -n "$grace_until_ms" ]]; then
                     now_ms="$(cleanup_now_ms)"
@@ -896,7 +897,7 @@ cleanup_interrupted_suite() {
 # Millisecond clock: monotonic via python3, else wall-clock seconds * 1000.
 report_now_ms() {
     if command -v python3 >/dev/null 2>&1; then
-        python3 -c 'import time; print(int(time.monotonic() * 1000))'
+        python3 -S -c 'import time; print(int(time.monotonic() * 1000))'
     else
         echo $(( $(date +%s) * 1000 ))
     fi
@@ -981,7 +982,7 @@ run_test_suite() {
         set +m 2>/dev/null || true
     fi
     if [[ "$has_python3" == true ]]; then
-        python3 -c '
+        python3 -S -c '
 import ctypes, os, signal, sys
 if sys.argv[1] == "1":
     try:
@@ -1156,17 +1157,25 @@ report_truncate_file() {
 # Returns 0 on success, 2 on incomplete trailing record, 3 on missing lock/rollback
 # helper, and 1 on lock/I/O error.
 report_locked_op() {
-    local mode="$1" path="$2" short_wait="${3:-false}"
+    local mode="$1" path="$2" short_wait="${3:-false}" start_ms_arg="${4:-}"
     local lock_timeout="2.0"
     if [[ "$short_wait" == true || -n "${REPORT_SIGNAL:-}" ]]; then
         lock_timeout="0.05"
     fi
     if command -v python3 >/dev/null 2>&1; then
-        python3 -c '
+        python3 -S -c '
 import fcntl, os, signal, sys, time
 
 mode, path, timeout = sys.argv[1], sys.argv[2], float(sys.argv[3])
+start_ms_arg = sys.argv[4] if len(sys.argv) > 4 else ""
 record = sys.stdin.buffer.read() if mode == "append" else b""
+if mode == "append" and start_ms_arg.isdigit():
+    dur = max(0, int(time.monotonic() * 1000) - int(start_ms_arg))
+    record = record.replace(
+        b"\"duration_ms\":__OCTO_DURATION_MS__",
+        f"\"duration_ms\":{dur}".encode("ascii"),
+        1,
+    )
 if hasattr(signal, "SIGXFSZ"):
     signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
 try:
@@ -1214,7 +1223,7 @@ finally:
         except OSError:
             pass
     os.close(fd)
-' "$mode" "$path" "$lock_timeout" 2>/dev/null
+' "$mode" "$path" "$lock_timeout" "$start_ms_arg" 2>/dev/null
         return $?
     fi
     if command -v perl >/dev/null 2>&1; then
@@ -1318,8 +1327,15 @@ write_suite_record() {
     else
         status=fail
     fi
-    duration=$(( $(report_now_ms) - start_ms ))
-    [[ "$duration" -ge 0 ]] || duration=0
+    local duration_field="" start_ms_arg=""
+    if command -v python3 >/dev/null 2>&1; then
+        duration_field="__OCTO_DURATION_MS__"
+        start_ms_arg="$start_ms"
+    else
+        duration=$(( $(report_now_ms) - start_ms ))
+        [[ "$duration" -ge 0 ]] || duration=0
+        duration_field="$duration"
+    fi
     # The marker already holds one JSON string literal.
     if [[ "$status" != pass && -s "$last_file" ]]; then
         IFS= read -r line < "$last_file" || true
@@ -1332,11 +1348,11 @@ write_suite_record() {
     else
         rm -f "$case_file"
     fi
-    printf -v record '{"suite_id":%s,"category":%s,"status":"%s","exit_code":%d,"duration_ms":%d,"log_path":null,"last_started_case":%s,"cases_jsonl":%s}\n' \
+    printf -v record '{"suite_id":%s,"category":%s,"status":"%s","exit_code":%d,"duration_ms":%s,"log_path":null,"last_started_case":%s,"cases_jsonl":%s}\n' \
         "$(report_json_str "$test_name")" "$(report_json_str "$(suite_category "$test_name")")" \
-        "$status" "$rc" "$duration" "$last" "$cases"
+        "$status" "$rc" "$duration_field" "$last" "$cases"
     [[ -z "${REPORT_SIGNAL:-}" ]] || lock_short=true
-    if ! printf '%s' "$record" | report_locked_op append "$REPORT_JSONL" "$lock_short"; then
+    if ! printf '%s' "$record" | report_locked_op append "$REPORT_JSONL" "$lock_short" "$start_ms_arg"; then
         REPORT_WRITE_FAILED=true
         echo -e "${RED}Warning: failed to append suite record to --report-jsonl: $REPORT_JSONL${NC}" >&2
         return 1
