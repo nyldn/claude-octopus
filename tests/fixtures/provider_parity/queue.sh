@@ -2,6 +2,10 @@
 # Queue independent cases, each with a snapshot of the current fixture home.
 # The Python launcher owns the entire job group and scratch directory.
 parity_limit=$(nproc 2>/dev/null || sysctl -n hw.logicalcpu 2>/dev/null || printf '2\n')
+case "$parity_limit" in
+    ''|*[!0-9]*|0*) parity_limit=2 ;;
+    *) [[ ${#parity_limit} -le 2 ]] || parity_limit=6 ;;
+esac
 (( parity_limit <= 6 )) || parity_limit=6
 parity_started=0
 parity_replayed=0
@@ -9,6 +13,13 @@ parity_names=()
 parity_pids=()
 parity_results="$TEST_TMP_DIR/results"
 mkdir -p "$parity_results"
+
+# Under run.py supervision, the watchdog owns removing the scratch directory
+# only after stop_run confirms all session workers have exited.
+if [[ -n "${_PARITY_SUPERVISED_ROOT:-}" ]]; then
+    # shellcheck disable=SC2329
+    cleanup_test_environment() { :; }
+fi
 
 # If fixture setup fails after dispatch, keep the group leader alive until
 # the outstanding jobs finish. The launcher handles interrupted runs.
