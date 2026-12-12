@@ -44,7 +44,7 @@ OCTOPUS_CODEX_ACTIVE_SESSION	covered-by	test-plugin-update-health.sh
 OCTOPUS_CODEX_MODEL	covered-by	test-provider-routing-regressions.sh
 OCTOPUS_CODEX_REASONING	covered-by	test-execution-profile-dispatch.sh
 OCTOPUS_CODEX_SANDBOX	covered-by	test-codex-sandbox-mode.sh
-OCTOPUS_CODEX_CACHED_INPUT_RATIO	covered-by	test-council-seat-usage.sh
+OCTOPUS_CODEX_CACHED_INPUT_RATIO	covered-by	test-council-seat-telemetry.sh
 OCTOPUS_GROK_APPROVE	covered-by	test-grok-provider.sh
 OCTOPUS_GROK_MODEL	covered-by	test-grok-provider.sh
 OCTOPUS_GROK_SANDBOX	covered-by	test-grok-provider.sh
@@ -58,15 +58,15 @@ OCTOPUS_COMPACT_BANNERS	skip	changes banner prose only; asserting it would pin c
 OCTOPUS_CONTEXT_BUDGET	covered-by	test-context-budget.sh
 OCTOPUS_CONTEXT_SUMMARY_TRIGGER_RATIO	covered-by	test-context-budget.sh
 OCTOPUS_COST_MODE	covered-by	test-cost-tracking.sh
-OCTOPUS_COUNCIL_CONTENT_MATCH_PROXIMITY_CHARS	covered-by	test-council-content-match-proximity.sh
+OCTOPUS_COUNCIL_CONTENT_MATCH_PROXIMITY_CHARS	covered-by	test-council-evidence-and-claims.sh
 OCTOPUS_COUNCIL_DIFF_BASE	covered-by	test-council-quote-grounding.sh
 OCTOPUS_COUNCIL_QUOTE_VERIFY	covered-by	test-council-quote-grounding.sh
 OCTOPUS_COUNCIL_REQUIRE_GROUNDED_APPROVE	covered-by	test-council-grounding-citations.sh
-OCTOPUS_COUNCIL_BOUNDED_READING	covered-by	test-council-bounded-reading.sh
-OCTOPUS_COUNCIL_CLAUDE_USER_SETTINGS	covered-by	test-council-claude-seat-cache.sh
-OCTOPUS_COUNCIL_CHAIR_FALLBACK_MAX	covered-by	test-council-chair-fallback-cap.sh
-OCTOPUS_COUNCIL_REQUIRE_CONTEXT	covered-by	test-council-context-guard.sh
-OCTOPUS_COUNCIL_SEAT_USAGE	covered-by	test-council-seat-usage.sh
+OCTOPUS_COUNCIL_BOUNDED_READING	covered-by	test-council-evidence-and-claims.sh
+OCTOPUS_COUNCIL_CLAUDE_USER_SETTINGS	covered-by	test-council-roster-and-providers.sh
+OCTOPUS_COUNCIL_CHAIR_FALLBACK_MAX	covered-by	test-council-roster-and-providers.sh
+OCTOPUS_COUNCIL_REQUIRE_CONTEXT	covered-by	test-council-contribution-contract.sh
+OCTOPUS_COUNCIL_SEAT_USAGE	covered-by	test-council-seat-telemetry.sh
 OCTOPUS_COUNCIL_TIMEOUT_	placeholder	doc template fragment for OCTOPUS_COUNCIL_TIMEOUT_<PROVIDER>, not a real variable
 OCTOPUS_CREDENTIAL_ENV_NAMES	covered-by	test-mcp-server.sh
 OCTOPUS_EFFORT_OVERRIDE	covered-by	test-execution-mechanism.sh
@@ -134,7 +134,7 @@ OCTOPUS_TANGLE_READ_SCOPE_MODE	covered-by	test-tangle-contextual-read-scope.sh
 OCTOPUS_TANGLE_RUN_WORKTREE	covered-by	test-tangle-run-worktree.sh
 OCTOPUS_TRACE_MODELS	skip	emits trace lines to stderr; covered indirectly by model-resolver suites
 OCTOPUS_WORKFLOW_STATE_DIR	covered-by	test-probe-cancellation-cleanup.sh
-OCTOPUS_WORKSPACE	covered-by	test-subagent-stop-gate.sh
+OCTOPUS_WORKSPACE	covered-by	test-post-tool-dispatch.sh
 OCTOPUS_X_MODEL	placeholder	doc template fragment, not a real variable
 OCTOPUS_CURSOR_AGENT_MODE	covered-by	test-cursor-agent-provider.sh
 OCTOPUS_CURSOR_AGENT_STATUS_TIMEOUT	covered-by	test-cursor-agent-provider.sh
