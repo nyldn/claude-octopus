@@ -1,13 +1,145 @@
 #!/usr/bin/env bash
-# Tests for review_run() pipeline, REVIEW.md parsing, fleet fallback, severity output
 
 set -euo pipefail
+
+SUITE_FILE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/${BASH_SOURCE[0]##*/}"
+SUITE_DIR="${SUITE_FILE%/*}"
+
+# Keep the framework counters in the supervisor. Each section starts a fresh
+# Bash with its own fixtures and writes its results before its EXIT trap runs.
+if [[ "${1:-}" != --section ]]; then
+    temp_base="${TMPDIR:-/var/tmp}"
+    temp_base="$(cd "$temp_base" && pwd -P)"
+    case "$temp_base" in
+        /tmp|/tmp/*|/private/tmp|/private/tmp/*) temp_base=/var/tmp ;;
+    esac
+    TEST_TMP_DIR="$(mktemp -d "$temp_base/octopus-merged.XXXXXXXX")"
+    # shellcheck source=tests/helpers/test-framework.sh
+    source "$SUITE_DIR/../helpers/test-framework.sh"
+
+    section_pid=
+    stop_section() {
+        if [[ -n "$section_pid" ]] && kill -0 -- "-$section_pid" 2>/dev/null; then
+            # The worker and its commands share this process group. Give
+            # cooperative cleanup a chance before killing remaining commands.
+            kill -TERM -- "-$section_pid" 2>/dev/null || :
+            sleep 0.3
+            kill -KILL -- "-$section_pid" 2>/dev/null || :
+        fi
+        if [[ -n "$section_pid" ]]; then
+            wait "$section_pid" 2>/dev/null || :
+            section_pid=
+        fi
+    }
+
+    cleanup_suite() {
+        trap '' INT TERM HUP
+        stop_section
+        cleanup_test_environment
+    }
+
+    run_section() {
+        local name="$1" section="$TEST_TMP_DIR/$1" status=0
+        local total passed failed skipped kind detail
+        mkdir -p "$section"/{home,tmp,workspace,data,fixtures/mock-bin}
+
+        # Job control gives this worker a separate process group even in CI.
+        "$BASH" "$SUITE_FILE" --section "$name" "$section" &
+        section_pid=$!
+        wait "$section_pid" || status=$?
+        stop_section
+
+        if [[ "$status" -ne 0 || ! -f "$section/results" ]]; then
+            test_case "$name section completion"
+            test_fail "Section exited before reporting results (status $status)"
+            return
+        fi
+
+        {
+            read -r total passed failed skipped
+            TESTS_TOTAL=$((TESTS_TOTAL + total))
+            TESTS_PASSED=$((TESTS_PASSED + passed))
+            TESTS_FAILED=$((TESTS_FAILED + failed))
+            TESTS_SKIPPED=$((TESTS_SKIPPED + skipped))
+            while IFS= read -r -d '' kind && IFS= read -r -d '' detail; do
+                case "$kind" in
+                    failed) FAILED_TESTS+=("$detail") ;;
+                    skipped) SKIPPED_TESTS+=("$detail") ;;
+                esac
+            done
+        } < "$section/results"
+    }
+
+    trap cleanup_suite EXIT
+    interrupt_suite() {
+        local status="$1" groups group
+        trap '' INT TERM HUP
+        # Some fixtures deliberately create their own sessions. Capture their
+        # process groups while they are still descendants of this worker.
+        if [[ -n "${section_pid:-$!}" ]]; then
+            section_pid="${section_pid:-$!}"
+            groups="$(ps -ax -o pid= -o ppid= -o pgid= | awk -v root="$section_pid" '
+                { parent[$1] = $2; group[$1] = $3 }
+                END {
+                    for (pid in parent) {
+                        if (pid == root || pid != group[pid]) continue
+                        for (ancestor = parent[pid]; ancestor in parent && ancestor > 1; ancestor = parent[ancestor]) {
+                            if (ancestor == root) {
+                                print pid
+                                break
+                            }
+                        }
+                    }
+                }')"
+            while IFS= read -r group; do
+                [[ -n "$group" ]] || continue
+                kill -TERM -- "-$group" 2>/dev/null || :
+            done <<< "$groups"
+            stop_section
+            while IFS= read -r group; do
+                [[ -n "$group" ]] || continue
+                kill -KILL -- "-$group" 2>/dev/null || :
+            done <<< "$groups"
+        fi
+        exit "$status"
+    }
+
+    trap 'interrupt_suite 130' INT
+    trap 'interrupt_suite 143' TERM
+    trap 'interrupt_suite 129' HUP
+    set -m
+    test_suite "review_run() pipeline, REVIEW.md parsing, fleet fallback, severity output"
+    run_section review-run
+    run_section review-skip
+    run_section review-empty-round1
+    run_section review-dry-run
+    run_section review-autonomy-tdd
+    run_section review-history-integration
+
+    test_summary
+    exit
+fi
+
+SECTION_NAME="$2"
+SECTION_DIR="$3"
+shift 3
+export HOME="$SECTION_DIR/home"
+export TMPDIR="$SECTION_DIR/tmp"
+export WORKSPACE_DIR="$SECTION_DIR/workspace"
+export CLAUDE_PLUGIN_DATA="$SECTION_DIR/data"
+export PYTHONDONTWRITEBYTECODE=1
+TEST_TMP_DIR="$SECTION_DIR/fixtures"
+# shellcheck source=tests/helpers/test-framework.sh
+source "$SUITE_DIR/../helpers/test-framework.sh"
+
+case "$SECTION_NAME" in
+review-run)
+# Tests for review_run() pipeline, REVIEW.md parsing, fleet fallback, severity output
+
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
-source "$SCRIPT_DIR/../helpers/test-framework.sh"
-test_suite "review_run() pipeline, REVIEW.md parsing, fleet fallback, severity output"
 
 ORCHESTRATE="$PROJECT_ROOT/scripts/orchestrate.sh"
 # Combined search target (functions decomposed to lib/ in v9.7.7+)
@@ -386,5 +518,643 @@ fi
 MCP_INDEX="$PROJECT_ROOT/mcp-server/src/index.ts"
 assert_contains "$(cat "$MCP_INDEX" 2>/dev/null)" \
   "focus|provenance|autonomy|publish|debate" "mcp: review tool has typed profile fields"
+    ;;
 
-test_summary
+review-skip)
+# Whole-block filtering must preserve an applicable patch for retained files.
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+source "$ROOT/scripts/lib/review.sh"
+log() { :; }
+mkdir -p "$TEST_TMP_DIR/settings"
+printf '## Skip\n- src/gen/\n- `*.lock`\n' > "$TEST_TMP_DIR/settings/REVIEW.md"
+parse_review_md "$TEST_TMP_DIR/settings"
+test_case "REVIEW.md exposes the documented directory and glob entries"
+if [[ "$REVIEW_SKIP_PATTERNS" == $'src/gen/\n`*.lock`\n' ]]; then test_pass
+else test_fail "skip patterns were not read from REVIEW.md"; fi
+export SKIP_TEST_ROOT="$TEST_TMP_DIR" SKIP_FILTER="$ROOT/scripts/helpers/review-diff-filter.py"
+test_case "real Git patches retain hunks and filter paths across change types"
+if python3 - <<'PY'
+import os
+from pathlib import Path
+import subprocess
+
+root = Path(os.environ["SKIP_TEST_ROOT"]) / "skip-repo"
+root.mkdir()
+def git(*args, **kwargs):
+    return subprocess.run(["git", *args], cwd=root, check=True, stdout=subprocess.PIPE, **kwargs).stdout
+git("init", "-q")
+git("config", "user.email", "test@example.com")
+git("config", "user.name", "Octopus Test")
+files = ["app.ts", "src/gen/client.ts", "src/gen/deleted.ts", "src/gen/binary file.bin",
+         "src/gen/café\tfile.ts", "old.ts", "src/gen/leaving.ts", "nested/package.lock",
+         "src/gen/mode.sh", "retained binary.bin", 'src/gen/" b/file.bin',
+         'src/gen/" b/mode.sh']
+for name in files:
+    path = root / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"\0old\n" if name.endswith(".bin") else (name + "\n").encode())
+git("add", ".")
+git("commit", "-qm", "fixture")
+for name in files:
+    if name in ("old.ts", "src/gen/leaving.ts", "src/gen/mode.sh", 'src/gen/" b/mode.sh'):
+        continue
+    (root / name).write_bytes(b"\0new\n" if name.endswith(".bin") else b"new\n")
+(root / "app.ts").write_text('import "src/gen/client";\nconst lock = "package.lock";\n')
+(root / "src/gen/deleted.ts").unlink()
+(root / "old.ts").rename(root / "src/gen/arrived.ts")
+(root / "src/gen/leaving.ts").rename(root / "retained.ts")
+(root / "src/gen/mode.sh").chmod(0o755)
+(root / 'src/gen/" b/mode.sh').chmod(0o755)
+git("add", "-A")
+for quote_path in ("true", "false"):
+    git("config", "core.quotePath", quote_path)
+    patch = git("diff", "--cached", "--binary", "--find-renames")
+    filtered = subprocess.check_output(["python3", os.environ["SKIP_FILTER"], "src/gen/\n`*.lock`\n"], input=patch)
+    expected = b"".join(b"diff --git " + block for block in patch.split(b"diff --git ")[1:]
+                       if block.startswith((b"a/app.ts b/app.ts\n", b"a/src/gen/leaving.ts b/retained.ts\n",
+                                            b"a/retained binary.bin b/retained binary.bin\n")))
+    assert b"rename to retained.ts" in expected, "fixture did not produce a rename"
+    assert filtered == expected, (filtered, expected)
+    git("apply", "--reverse", "--check", input=filtered)
+    assert b'import "src/gen/client";' in filtered
+    assert b'const lock = "package.lock";' in filtered
+    assert subprocess.check_output(["python3", os.environ["SKIP_FILTER"], "*"], input=patch) == b""
+    assert subprocess.check_output(["python3", os.environ["SKIP_FILTER"], "absent/*"], input=patch) == patch
+plain = b"--- other\n+++ other\n@@ -1 +1 @@\n-old\n+new\n"
+assert subprocess.check_output(["python3", os.environ["SKIP_FILTER"], "*"], input=plain) == plain
+# No-prefix paths can themselves begin with a/ or b/. Additions, deletions,
+# binary/mode-only records and C-quoted names must keep their actual paths.
+added = ["added.ts", "a/actual.ts", "b/actual.ts"]
+for name in added:
+    (root / name).parent.mkdir(parents=True, exist_ok=True)
+    (root / name).write_text("new file\n")
+git("add", "-A")
+for quote_path in ("true", "false"):
+    git("config", "core.quotePath", quote_path)
+    for name in files + added + ["src/gen/arrived.ts", "retained.ts"]:
+        unprefixed = git("diff", "--cached", "--binary", "--no-prefix", "--", name)
+        assert unprefixed, ("missing no-prefix fixture", name)
+        assert subprocess.check_output(["python3", os.environ["SKIP_FILTER"], name], input=unprefixed) == b"", name
+        assert subprocess.check_output(["python3", os.environ["SKIP_FILTER"], "absent/*"], input=unprefixed) == unprefixed
+directory_cases = ["packages/client/gen/client.ts", "packages/server/gen/deep/client.ts",
+                   "packages/client/gen/quoted\tfile.bin", "packages/client/app.ts",
+                   "packages/client/genesis/keep.ts"]
+for name in directory_cases:
+    (root / name).parent.mkdir(parents=True, exist_ok=True)
+    (root / name).write_bytes(b"\0generated\n" if name.endswith(".bin") else b"new file\n")
+git("add", "-A")
+for quote_path in ("true", "false"):
+    git("config", "core.quotePath", quote_path)
+    for no_prefix in ([], ["--no-prefix"]):
+        for name in directory_cases:
+            patch = git("diff", "--cached", "--binary", *no_prefix, "--", name)
+            for pattern in ("packages/*/gen/", "packages/[cs]*/g?n/"):
+                actual = subprocess.check_output(["python3", os.environ["SKIP_FILTER"], pattern], input=patch)
+                assert actual == (b"" if "/gen/" in name else patch), (pattern, name)
+custom = git("diff", "--cached", "--src-prefix=before/", "--dst-prefix=after/", "--", "app.ts")
+assert subprocess.check_output(["python3", os.environ["SKIP_FILTER"], "*"], input=custom) == custom
+# Standard rename/copy headers can accidentally have identical byte halves.
+# Destination metadata must win over the no-prefix shortcut.
+for change in ("rename", "copy"):
+    root = Path(os.environ["SKIP_TEST_ROOT"]) / (change + "-repo")
+    root.mkdir()
+    git("init", "-q")
+    git("config", "user.email", "test@example.com")
+    git("config", "user.name", "Octopus Test")
+    (root / "foo").write_text("source content\n")
+    git("add", ".")
+    git("commit", "-qm", "fixture")
+    destination = root / "bar a/foo b/bar"
+    destination.parent.mkdir(parents=True)
+    if change == "rename":
+        (root / "foo").rename(destination)
+    else:
+        destination.write_bytes((root / "foo").read_bytes())
+    git("add", "-A")
+    for no_prefix in ([], ["--no-prefix"]):
+        patch = git("diff", "--cached", "--find-renames", "--find-copies-harder", *no_prefix)
+        assert (change + " to bar a/foo b/bar").encode() in patch, patch
+        for pattern in ("a/", "foo"):
+            assert subprocess.check_output(["python3", os.environ["SKIP_FILTER"], pattern], input=patch) == patch
+        assert subprocess.check_output(["python3", os.environ["SKIP_FILTER"], "bar a/"], input=patch) == b""
+usage = subprocess.run(["python3", os.environ["SKIP_FILTER"]], capture_output=True)
+assert usage.returncode != 0 and b"Usage:" in usage.stderr and b"Traceback" not in usage.stderr
+PY
+then test_pass; else test_fail "filtered patch lost retained bytes or kept skipped blocks"; fi
+    ;;
+
+review-empty-round1)
+# Exercise the full review pipeline with inert providers only.
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+TMP="$TEST_TMP_DIR/review-empty"
+mkdir -p "$TMP"
+source "$ROOT/scripts/lib/review.sh"
+log() { :; }
+check_codex_auth_freshness() { return 0; }
+# Settings are consumed by the sourced review pipeline.
+# shellcheck disable=SC2034
+parse_review_md() {
+    REVIEW_ALWAYS_CHECK=""; REVIEW_STYLE_RULES=""; REVIEW_SKIP_PATTERNS=""
+    case "$CASE" in
+        skip-scoped|skip-error) REVIEW_SKIP_PATTERNS='src/gen/' ;;
+        skip-all) REVIEW_SKIP_PATTERNS='*' ;;
+    esac
+}
+eval "$(declare -f review_filter_diff | sed '1s/review_filter_diff/real_review_filter_diff/')"
+review_filter_diff() {
+    [[ "$CASE" != skip-error ]] || return 42
+    real_review_filter_diff
+}
+cat > "$TMP/skip.diff" <<'DIFF'
+diff --git a/app.ts b/app.ts
+--- a/app.ts
++++ b/app.ts
+@@ -1 +1 @@
+-old
++import "src/gen/client";
+diff --git a/src/gen/client.ts b/src/gen/client.ts
+--- a/src/gen/client.ts
++++ b/src/gen/client.ts
+@@ -1 +1 @@
+-old
++GENERATED_PAYLOAD
+DIFF
+# The caller owns the snapshot through Bash dynamic scope.
+# shellcheck disable=SC2154
+review_collect_diff() {
+    if [[ "$CASE" == skip-* ]]; then cat "$TMP/skip.diff"; return; fi
+    if [[ -e "$TMP/dispatched" ]]; then
+        [[ "$CASE" != diff-error ]] || return 42
+        if [[ "$CASE" == changed ]]; then echo changed; return; fi
+        if [[ "$CASE" == snapshot-bad ]]; then
+            printf '%s\n' '{"findings":[],"warning":"corrupted snapshot"}' > "$round1_findings_file"
+        fi
+    fi
+    echo original
+}
+build_review_fleet() {
+    [[ "$CASE" != zero ]] || return 0
+    printf 'codex:logic:logic\nclaude-sonnet:security:security\n'
+}
+review_agent_for_seat() { echo "$1"; }
+fleet_dispatch_begin() { :; }
+fleet_dispatch_end() { :; }
+review_supervise_round1() { :; }
+review_wait_for_result_status() { :; }
+spawn_agent_capture_pid() {
+    printf '%s\n' "$2" >> "$TMP/prompts"
+    touch "$TMP/dispatched"
+    echo "$1/$4" >> "$TMP/round1-calls"
+    [[ "$CASE" != missing || "$4" != security ]] || return 1
+    local body='{"findings":[]}' status=SUCCESS
+    case "$CASE:$4" in
+        timeout:security) status=TIMEOUT ;;
+        allfailed:*) status=FAILED ;;
+        statusless:security) status=RUNNING ;;
+        multi:security) body='{"findings":[]} {"findings":[]}' ;;
+        warning:security) body='{"findings":[],"warning":"review incomplete"}' ;;
+        error:security) body='{"findings":[],"error":"provider could not inspect files"}' ;;
+        failed:security) status=FAILED ;;
+        malformed:security) body='{"findings":"bad"}' ;;
+        prose:security) body='No issues.' ;;
+        finding:security|finding-publication:security|budget:security|synthesis-*:security) body='{"findings":[{"file":"a","line":1,"title":"bug","detail":"bad","category":"logic","severity":"normal","confidence":0.9}]}' ;;
+    esac
+    if [[ "$CASE" == synthesis-distinct-* ]]; then
+        if [[ "$4" == logic ]]; then
+            body='{"findings":[{"file":"a","line":1,"title":"bug","detail":"minor","category":"logic","severity":"nit","confidence":0.9}]}'
+        else
+            body='{"findings":[{"file":"a","line":1,"title":"bug","detail":"blocker","category":"logic","severity":"normal","confidence":0.9}]}'
+        fi
+    fi
+    printf '## Output\n%s\n## Status: %s\n' "$body" "$status" > "$RESULTS_DIR/$(octo_agent_spec_slug "$1")-$3.md"
+    echo 999999
+}
+review_recover_malformed_findings() { return 1; }
+review_run_agent_sync_progress() {
+    echo "$3" >> "$TMP/calls"
+    case "$3" in
+        implementation-verifier)
+            if [[ "$CASE" == synthesis-distinct-* ]]; then
+                printf '%s' "$2" | python3 -c 'import json,sys; rows=json.JSONDecoder().raw_decode(sys.stdin.read().split("Findings to verify:\n",1)[1])[0]; print(json.dumps({"findings":[dict(row,verdict="confirmed") for row in rows]}))'
+            elif [[ "$CASE" == finding-publication || "$CASE" == synthesis-* ]]; then
+                echo '{"findings":[{"file":"a","line":1,"title":"bug","detail":"bad","category":"logic","severity":"normal","confidence":0.9,"verdict":"confirmed"}]}'
+            else echo '{"findings":[]}'; fi ;;
+        *)
+            case "$CASE" in
+                synthesis-distinct-drop) echo '{"findings":[{"file":"a","line":1,"title":"bug","detail":"minor","category":"logic","severity":"nit","confidence":0.9,"verdict":"confirmed"}]}' ;;
+                synthesis-distinct-valid) echo '{"findings":[{"file":"a","line":1,"title":"bug","detail":"minor","category":"logic","severity":"nit","confidence":0.9,"verdict":"confirmed"},{"file":"a","line":1,"title":"bug","detail":"blocker","category":"logic","severity":"normal","confidence":0.9,"verdict":"confirmed"}]}' ;;
+                synthesis-invent) echo '{"findings":[{"file":"other","line":1,"title":"invented","detail":"bad","category":"logic","severity":"normal","confidence":0.9,"verdict":"confirmed"}]}' ;;
+                synthesis-mutate) echo '{"findings":[{"file":"a","line":1,"title":"bug","detail":"bad","category":"logic","severity":"nit","confidence":0.9,"verdict":"confirmed"}]}' ;;
+                synthesis-valid) echo '{"findings":[{"verdict":"confirmed","confidence":0.9,"severity":"normal","category":"logic","detail":"bad","title":"bug","line":1,"file":"a"}]}' ;;
+                *) echo '{"findings":[]}' ;;
+            esac ;;
+    esac
+}
+review_phase_provider() { echo "$1"; }
+get_provider_context_limit() { [[ "$CASE" != budget ]] || return 2; echo 200000; }
+review_resolve_history_context() { :; }
+octo_proof_enabled() { return 0; }
+octo_proof_init() { echo "$TMP/proof"; }
+octo_proof_event() { :; }
+octo_proof_artifact() {
+    if [[ "$2" == review-findings && "$CASE" == proof-* ]]; then
+        [[ -f "$TMP/findings-before-proof" ]] || cp "$3" "$TMP/findings-before-proof"
+        [[ "$CASE" != proof-artifact && "$CASE" != proof-artifact-finalize ]] || return 42
+    fi
+}
+octo_proof_claim() { [[ "$CASE" != proof-claim ]]; }
+octo_proof_capture_provider_status() {
+    printf '%s\n' "$2" > "$TMP/provider-state-path"
+    [[ "$CASE" != proof-status ]] || return 42
+    cp "$2" "$TMP/provider-status"
+}
+octo_proof_finalize() {
+    echo "$2" >> "$TMP/finalize-attempts"
+    [[ "$CASE" != proof-finalize && "$CASE" != proof-artifact-finalize ]] || return 42
+    echo "$2" > "$TMP/verdict"
+}
+render_terminal_report() { :; }
+print_provider_report() {
+    printf '%s\n' "$1" > "$TMP/provider-report-path"
+    cp "$1" "$TMP/reported-status"
+}
+gh() { [[ "$CASE" == publication || "$CASE" == finding-publication ]] && echo 123; }
+post_inline_comments() { touch "$TMP/publication-attempt"; return 1; }
+git() { return 1; }
+export HOME="$TMP/home" TMPDIR="$TMP"
+mkdir -p "$HOME"
+for CASE in clean skip-scoped skip-all skip-error missing timeout failed malformed prose finding budget synthesis-drop synthesis-invent synthesis-mutate synthesis-valid synthesis-distinct-drop synthesis-distinct-valid changed diff-error snapshot-bad zero publication finding-publication allfailed statusless multi warning error proof-artifact proof-claim proof-status proof-finalize proof-artifact-finalize; do
+    test_case "$CASE dispatches downstream stages or fails closed"
+    RESULTS_DIR="$TMP/$CASE"; mkdir -p "$RESULTS_DIR"
+    rm -f "$TMP/dispatched" "$TMP/calls" "$TMP/round1-calls" "$TMP/verdict" "$TMP/provider-status" "$TMP/provider-state-path" "$TMP/publication-attempt"
+    rm -f "$TMP/findings-before-proof" "$TMP/finalize-attempts" "$TMP/provider-report-path" "$TMP/reported-status"
+    rm -f "$TMP/prompts"
+    rc=0
+    profile='{"publish":"never","history":"fresh","debate":"off"}'
+    [[ "$CASE" != publication && "$CASE" != finding-publication ]] || profile='{"publish":"ask","history":"fresh","debate":"off"}'
+    review_run "$profile" <<< y > "$TMP/output" 2>&1 || rc=$?
+    count=0; [[ ! -f "$TMP/calls" ]] || count=$(wc -l < "$TMP/calls" | tr -d ' ')
+    verdict=""; [[ ! -f "$TMP/verdict" ]] || verdict="$(cat "$TMP/verdict")"
+    calls=""; [[ ! -f "$TMP/calls" ]] || calls="$(cat "$TMP/calls")"
+    case "$CASE" in
+        skip-scoped)
+            if [[ "$rc" == 0 && "$count" == 0 && "$verdict" == pass ]] &&
+               grep -Fq 'import "src/gen/client";' "$TMP/prompts" &&
+               ! grep -Fq GENERATED_PAYLOAD "$TMP/prompts"; then test_pass
+            else test_fail "skip filtering corrupted retained lines or dispatched generated content"; fi ;;
+        skip-all)
+            if [[ "$rc" == 1 && "$verdict" == no_changes && ! -e "$TMP/round1-calls" && ! -e "$TMP/calls" ]]; then test_pass
+            else test_fail "fully skipped diff dispatched a provider or claimed a completed review"; fi ;;
+        skip-error)
+            if [[ "$rc" == 1 && "$verdict" == fail && ! -e "$TMP/round1-calls" ]] &&
+               jq -e '.warning == "Could not apply REVIEW.md skip patterns"' "$RESULTS_DIR"/review-findings-*.json >/dev/null; then test_pass
+            else test_fail "filter failure did not fail closed before dispatch"; fi ;;
+        proof-*)
+            if [[ "$rc" == 1 && "$count" == 0 && -s "$TMP/reported-status" && -f "$TMP/provider-report-path" ]] &&
+               grep -c '^fail$' "$TMP/finalize-attempts" >/dev/null &&
+               [[ ! -e "$(cat "$TMP/provider-report-path")" ]] &&
+               cmp -s "$TMP/findings-before-proof" "$RESULTS_DIR"/review-findings-*.json; then
+                test_pass
+            else test_fail "proof failure lost findings, finalization or cleanup: rc=$rc $(cat "$TMP/output")"; fi ;;
+        clean)
+            if [[ "$rc" == 0 && "$count" == 0 && "$verdict" == pass && "$(wc -l < "$TMP/round1-calls" | tr -d ' ')" == 2 ]] &&
+               jq -e '.findings == [] and (.warning // "") == ""' "$RESULTS_DIR"/review-findings-*.json >/dev/null &&
+               [[ -s "$TMP/provider-status" ]]; then test_pass; else test_fail "clean review lost reports or used downstream models"; fi ;;
+        changed|diff-error|snapshot-bad)
+            case "$CASE" in
+                changed) expected_warning='Diff changed during review' ;;
+                diff-error) expected_warning='Could not collect the current diff' ;;
+                snapshot-bad) expected_warning='Round 1 snapshot could not be verified' ;;
+            esac
+            if [[ "$rc" == 1 && "$count" == 0 && "$verdict" == fail && -s "$TMP/provider-status" && -f "$TMP/provider-state-path" ]] &&
+               [[ ! -e "$(cat "$TMP/provider-state-path")" ]] &&
+               jq -e --arg warning "$expected_warning" '.warning == $warning' "$RESULTS_DIR"/review-findings-*.json >/dev/null; then
+                test_pass
+            else test_fail "gate failure did not close its proof and report: rc=$rc calls=$calls verdict=$verdict"; fi ;;
+        zero|allfailed)
+            if [[ "$rc" == 1 && "$count" == 0 && "$verdict" == fail ]] &&
+               jq -e '.warning | length > 0' "$RESULTS_DIR"/review-findings-*.json >/dev/null; then test_pass; else test_fail "fleet failure missed its warning proof"; fi ;;
+        publication)
+            [[ "$rc" == 1 && "$count" == 0 && "$verdict" == fail ]] && test_pass || test_fail "empty publication failure returned success" ;;
+        finding-publication)
+            [[ "$rc" == 1 && "$calls" == $'implementation-verifier\nimplementation-synthesizer' && "$verdict" == fail && -f "$TMP/publication-attempt" ]] && test_pass || test_fail "nonempty publication failure: rc=$rc calls=$calls verdict=$verdict $(cat "$TMP/output")" ;;
+        finding|budget)
+            expected_calls=$'implementation-verifier\nimplementation-synthesizer'
+            [[ "$CASE" != budget ]] || expected_calls=implementation-synthesizer
+            if [[ "$rc" == 1 && "$calls" == "$expected_calls" && "$verdict" == fail ]] &&
+               jq -e '.verification_status == "incomplete" and (.findings | length == 1) and all(.findings[]; .verdict == "unverified")' "$RESULTS_DIR"/review-findings-*.json >/dev/null; then test_pass
+            else test_fail "budget admission lost findings or dispatched a verifier: rc=$rc calls=$calls $(cat "$TMP/output")"; fi ;;
+        synthesis-distinct-*)
+            if [[ "$rc" == 0 && "$verdict" == findings ]] &&
+               jq -e '(.findings | length == 2) and .findings[0].severity == "normal" and .findings[0].detail == "blocker" and .findings[1].detail == "minor" and all(.findings[]; .verdict == "confirmed")' "$RESULTS_DIR"/review-findings-*.json >/dev/null; then test_pass
+            else test_fail "distinct verified blocker was lost: rc=$rc $(cat "$TMP/output")"; fi ;;
+        synthesis-*)
+            if [[ "$rc" == 0 && "$calls" == $'implementation-verifier\nimplementation-synthesizer' && "$verdict" == findings ]] &&
+               jq -e '.findings == [{file:"a",line:1,title:"bug",detail:"bad",category:"logic",severity:"normal",confidence:0.9,verdict:"confirmed"}]' "$RESULTS_DIR"/review-findings-*.json >/dev/null; then test_pass
+            else test_fail "synthesis changed verified findings: rc=$rc $(cat "$TMP/output")"; fi ;;
+        *)
+            if [[ "$calls" == $'implementation-verifier\nimplementation-synthesizer' && "$rc" == 0 && -n "$verdict" ]]; then
+                test_pass
+            else test_fail "expected verified downstream stages: rc=$rc calls=$calls $(cat "$TMP/output")"; fi ;;
+    esac
+done
+    ;;
+
+review-dry-run)
+# Regression coverage for `orchestrate.sh --dry-run code-review`. spawn_agent's
+# dry-run branch prints a command preview and never a provider PID, so Round 1
+# logged a PID error for every reviewer, reported that every provider failed,
+# and wrote a failed proof packet and provider fallback records.
+
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+
+# shellcheck source=/dev/null
+
+
+# An isolated HOME keeps a developer's workspace and proof packets out of the
+# run. The workspace and proof overrides are cleared too, because they take
+# precedence over HOME.
+review_home="$TEST_TMP_DIR/review-dry-run-home"
+review_project="$TEST_TMP_DIR/review-dry-run-project"
+workspace="$review_home/.claude-octopus"
+mkdir -p "$review_home"
+git init -q "$review_project"
+printf 'changed\n' > "$review_project/change.txt"
+git -C "$review_project" add change.txt
+
+out="$(cd "$review_project" && env -u CLAUDE_PLUGIN_DATA -u CLAUDE_OCTOPUS_WORKSPACE \
+    -u OCTOPUS_WORKFLOW_STATE_DIR -u OCTOPUS_STATE_PROJECT_ROOT \
+    -u OCTOPUS_PROOF_PACKET -u OCTOPUS_PROOF_ROOT "HOME=$review_home" \
+    bash "$PROJECT_ROOT/scripts/orchestrate.sh" -n code-review '{"target":"staged"}' </dev/null 2>&1)" \
+    && rc=0 || rc=$?
+previews="$(grep -c '\[DRY-RUN\] Would execute:' <<< "$out" || true)"
+dispatch_counts="$(sed -n 's/.*\[DRY-RUN\] Would dispatch \([0-9][0-9]*\) of \([0-9][0-9]*\) Round 1 reviewers.*/\1 \2/p' <<< "$out")"
+read -r would_dispatch fleet_size <<< "${dispatch_counts:-0 0}"
+
+test_case "dry-run code-review exits cleanly"
+if [[ "$rc" -eq 0 ]]; then
+    test_pass
+else
+    test_fail "expected exit 0; got exit=$rc, output: $out"
+fi
+
+test_case "dry-run code-review previews every Round 1 reviewer"
+if [[ "$fleet_size" -ge 1 && "$would_dispatch" -eq "$fleet_size" && "$previews" -eq "$fleet_size" ]]; then
+    test_pass
+else
+    test_fail "expected one preview per reviewer; summary=${dispatch_counts:-none}, previews=$previews, output: $out"
+fi
+
+test_case "dry-run code-review reports no failed spawn or failed fleet"
+if [[ "$out" != *"produced no provider PID"* && "$out" != *"spawn_agent_capture_pid failed"* \
+    && "$out" != *"ALL Round 1 providers failed"* ]]; then
+    test_pass
+else
+    test_fail "dry-run reported provider failures: $out"
+fi
+
+test_case "dry-run code-review leaves no proof packet, findings, fallback record or run-id reservation"
+records="$(find "$workspace" \( -path '*/runs/*' -o -name 'review-*findings-*.json' -o -name 'provider-fallbacks.log' \
+    -o -path '*/.octo/task-ids/*' \) \
+    -type f 2>/dev/null | tr '\n' ' ' || true)"
+if [[ -z "$records" ]]; then
+    test_pass
+else
+    test_fail "dry-run wrote run records: $records"
+fi
+
+# A fresh bash process mirrors orchestrate.sh's `set -eo pipefail`; a call
+# inside this suite's `&& ... || ...` capture would silently ignore errexit.
+# The spawn_agent stub drains stdin, which is the fleet list in production.
+harness="$TEST_TMP_DIR/review-dry-run-harness.sh"
+cat > "$harness" <<'HARNESS'
+set -eo pipefail
+calls_log="$2"
+failing_agents=" $3 "
+DRY_RUN=true
+source "$1"
+log() { printf '%s: %s\n' "$1" "$2"; }
+check_codex_auth_freshness() { return 0; }
+parse_review_md() { REVIEW_ALWAYS_CHECK=""; REVIEW_STYLE_RULES=""; REVIEW_SKIP_PATTERNS=""; }
+review_collect_diff() { printf '%s\n' "diff --git a/a b/a" "+changed"; }
+build_review_fleet() { printf '%s\n' "codex:reviewer1:logic" "claude-sonnet:reviewer2:architecture"; }
+review_agent_for_seat() { printf '%s\n' "$1"; }
+fleet_dispatch_begin() { :; }
+fleet_dispatch_end() { :; }
+octo_proof_enabled() { return 0; }
+octo_proof_init() { printf 'proof\n' >> "$calls_log"; }
+spawn_agent() {
+    cat > /dev/null
+    printf 'preview:%s:%s\n' "$1" "$4" >> "$calls_log"
+    [[ "$failing_agents" != *" $1 "* ]]
+}
+spawn_agent_capture_pid() { printf 'capture:%s\n' "$1" >> "$calls_log"; return 1; }
+review_run '{"target":"staged"}'
+echo "review_run returned"
+HARNESS
+
+run_harness() {
+    local name="$1" failing_agents="${2:-}"
+    local home="$TEST_TMP_DIR/$name-home" tmp="$TEST_TMP_DIR/$name-tmp"
+    local calls_log="$TEST_TMP_DIR/$name-calls"
+    mkdir -p "$home" "$tmp"
+    : > "$calls_log"
+    harness_out="$(cd "$tmp" && env -u RESULTS_DIR -u OCTOPUS_REVIEW_SINGLE_PROVIDER \
+        "HOME=$home" "TMPDIR=$tmp" \
+        bash "$harness" "$PROJECT_ROOT/scripts/lib/review.sh" "$calls_log" "$failing_agents" </dev/null 2>&1)" \
+        && harness_rc=0 || harness_rc=$?
+    harness_calls="$(<"$calls_log")"
+    harness_files="$(find "$home" "$tmp" -type f | tr '\n' ' ')"
+}
+
+test_case "dry-run code-review previews every reviewer without draining the fleet list or capturing a PID"
+run_harness stream
+if [[ "$harness_rc" -eq 0 && "$harness_out" == *"review_run returned"* \
+    && "$harness_out" == *"[DRY-RUN] Would dispatch 2 of 2 Round 1 reviewers"* \
+    && "$harness_calls" == $'preview:codex:reviewer1\npreview:claude-sonnet:reviewer2' \
+    && -z "$harness_files" ]]; then
+    test_pass
+else
+    test_fail "expected two previews and no proof, capture or files; got exit=$harness_rc, calls: $harness_calls, files: $harness_files, output: $harness_out"
+fi
+
+test_case "dry-run code-review warns on a failed preview and still previews the remaining reviewers"
+run_harness partial codex
+if [[ "$harness_rc" -eq 0 \
+    && "$harness_out" == *"WARN: review_run: could not render a command preview for codex/reviewer1; continuing with remaining fleet"* \
+    && "$harness_out" == *"[DRY-RUN] Would dispatch 1 of 2 Round 1 reviewers"* \
+    && "$harness_calls" == $'preview:codex:reviewer1\npreview:claude-sonnet:reviewer2' ]]; then
+    test_pass
+else
+    test_fail "expected a warning and both previews; got exit=$harness_rc, calls: $harness_calls, output: $harness_out"
+fi
+
+test_case "dry-run code-review fails when no reviewer command renders"
+run_harness none "codex claude-sonnet"
+if [[ "$harness_rc" -eq 1 && "$harness_out" != *"review_run returned"* \
+    && "$harness_out" == *"[DRY-RUN] Would dispatch 0 of 2 Round 1 reviewers"* \
+    && "$harness_calls" == $'preview:codex:reviewer1\npreview:claude-sonnet:reviewer2' \
+    && -z "$harness_files" ]]; then
+    test_pass
+else
+    test_fail "expected exit 1 after two failed previews; got exit=$harness_rc, calls: $harness_calls, files: $harness_files, output: $harness_out"
+fi
+    ;;
+
+review-autonomy-tdd)
+# Test review workflow guidance for autonomous codegen and TDD verification
+
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+
+
+REVIEW_COMMAND="$PROJECT_ROOT/commands/review.md"
+REVIEW_SKILL="$(resolve_claude_skill_path "skill-code-review")"
+
+# shellcheck disable=SC2034
+TEST_COUNT=0
+# shellcheck disable=SC2034
+PASS_COUNT=0
+# shellcheck disable=SC2034
+FAIL_COUNT=0
+
+pass() { test_case "$1"; test_pass; }
+
+fail() { test_case "$1"; test_fail "${2:-$1}"; }
+
+assert_contains() {
+    local file="$1"
+    local pattern="$2"
+    local label="$3"
+
+    if grep -qiE "$pattern" "$file"; then
+        pass "$label"
+    else
+        fail "$label" "Missing pattern '$pattern' in $file"
+    fi
+}
+
+assert_contains "$REVIEW_COMMAND" 'header:\s*"Provenance"|Autonomous / Dark Factory|AI-assisted' \
+    "review command asks for implementation mode"
+assert_contains "$REVIEW_COMMAND" 'Autonomous / Dark Factory' \
+    "review command offers autonomous review mode"
+assert_contains "$REVIEW_COMMAND" 'TDD discipline|TDD compliance|test-first' \
+    "review command surfaces TDD-focused review concerns"
+
+assert_contains "$REVIEW_SKILL" '^## Autonomous Implementation Review' \
+    "review skill has autonomous implementation review section"
+assert_contains "$REVIEW_SKILL" 'TDD Evidence|failing test|test-first' \
+    "review skill checks for TDD evidence"
+assert_contains "$REVIEW_SKILL" 'unknown.*not assumed|do not assume TDD' \
+    "review skill treats missing TDD evidence as unknown"
+for tree in .claude/skills skills codex-skills; do
+    skill="$PROJECT_ROOT/$tree/skill-code-review/SKILL.md"
+    test_case "$tree review guidance works with the invoking host and runtime route"
+    if grep -Fq 'Use the provider and model selected by the runtime' "$skill" &&
+       grep -Fq 'Ask the user whether to post' "$skill" &&
+       ! grep -Eq 'AskUserQuestion|gpt-5\.2-codex|background Sonnet agents|/octo:embrace' "$skill"; then
+        test_pass
+    else
+        test_fail "review guidance hardcodes a host tool or reviewer route"
+    fi
+
+    test_case "$tree comment attributes only the reviews in the synthesis"
+    body_recipe=$(awk '
+        /^[[:space:]]*REVIEW_BODY="/ { start = NR }
+        start { print }
+        start && NR > start && /"$/ { exit }
+    ' "$skill")
+    body=$(REVIEW_SYNTHESIS='Reviewed by Antigravity. Codex unavailable.' \
+        bash -eu -c "$body_recipe"$'\nprintf "%s\n" "$REVIEW_BODY"')
+    if [[ "$body" == *'Reviewed by Antigravity. Codex unavailable.'* &&
+          "$body" != *'available external providers'* && "$body" != *'/octo:review'* ]]; then
+        test_pass
+    else
+        test_fail "the comment template adds an unverified provider or a host-specific command"
+    fi
+done
+    ;;
+
+review-history-integration)
+# Static integration checks for round-aware /octo:review wiring.
+
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+ORCH="$PROJECT_ROOT/scripts/orchestrate.sh"
+REVIEW_LIB="$PROJECT_ROOT/scripts/lib/review.sh"
+STATE_LIB="$PROJECT_ROOT/scripts/lib/pr-review-state.sh"
+CLAUDE_CMD="$PROJECT_ROOT/commands/review.md"
+CODEX_CMD="$PROJECT_ROOT/.cursor-plugin/commands/octo-review.md"
+
+# shellcheck source=/dev/null
+
+
+assert_file_has() {
+    local file="$1"
+    local pattern="$2"
+    local label="$3"
+    test_case "$label"
+    if grep -qE "$pattern" "$file"; then
+        test_pass
+    else
+        test_fail "pattern not found in $(basename "$file"): $pattern"
+    fi
+}
+
+test_case "pr-review-state.sh has valid bash syntax"
+if [[ -f "$STATE_LIB" ]] && bash -n "$STATE_LIB" 2>/dev/null; then
+    test_pass
+else
+    test_fail "missing or invalid $STATE_LIB"
+fi
+
+assert_file_has "$ORCH" 'lib/pr-review-state\.sh' \
+    "orchestrate.sh sources review state module"
+
+assert_file_has "$REVIEW_LIB" '\.history[[:space:]]*//[[:space:]]*"auto"' \
+    "review_run parses structured history profile"
+
+assert_file_has "$REVIEW_LIB" 'pr_review_state_context_for_prompt' \
+    "review_run augments prompt with prior round context"
+
+assert_file_has "$REVIEW_LIB" 'pr_review_state_render_timeline' \
+    "review_run renders inline round timeline"
+
+assert_file_has "$REVIEW_LIB" 'pr_review_state_append_round' \
+    "review_run persists final findings as a new round"
+
+assert_file_has "$REVIEW_LIB" 'OCTOPUS_PR_HISTORY' \
+    "review_run honors global history opt-out"
+
+assert_file_has "$CLAUDE_CMD" 'fresh' \
+    "Claude slash command documents fresh mode"
+
+assert_file_has "$CLAUDE_CMD" 'OCTOPUS_PR_HISTORY=0' \
+    "Claude slash command documents global opt-out"
+
+assert_file_has "$CLAUDE_CMD" '~''/.claude-octopus/pr-state' \
+    "Claude slash command documents local state path"
+
+assert_file_has "$CODEX_CMD" 'history' \
+    "Codex command mirrors structured history profile"
+    ;;
+
+    *) exit 2 ;;
+esac
+
+if [[ -n "$AFTER_ALL_HOOK" ]]; then
+    eval "$AFTER_ALL_HOOK"
+fi
+{
+    printf '%s %s %s %s\n' "$TESTS_TOTAL" "$TESTS_PASSED" "$TESTS_FAILED" "$TESTS_SKIPPED"
+    if [[ "$TESTS_FAILED" -gt 0 ]]; then
+        for detail in "${FAILED_TESTS[@]}"; do printf 'failed\0%s\0' "$detail"; done
+    fi
+    if [[ "$TESTS_SKIPPED" -gt 0 ]]; then
+        for detail in "${SKIPPED_TESTS[@]}"; do printf 'skipped\0%s\0' "$detail"; done
+    fi
+} > "$SECTION_DIR/results"

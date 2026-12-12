@@ -1,10 +1,140 @@
 #!/usr/bin/env bash
-# Execute the staged-review admission recipe with real Git objects.
+
 set -euo pipefail
+
+SUITE_FILE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/${BASH_SOURCE[0]##*/}"
+SUITE_DIR="${SUITE_FILE%/*}"
+
+# Keep the framework counters in the supervisor. Each section starts a fresh
+# Bash with its own fixtures and writes its results before its EXIT trap runs.
+if [[ "${1:-}" != --section ]]; then
+    temp_base="${TMPDIR:-/var/tmp}"
+    temp_base="$(cd "$temp_base" && pwd -P)"
+    case "$temp_base" in
+        /tmp|/tmp/*|/private/tmp|/private/tmp/*) temp_base=/var/tmp ;;
+    esac
+    TEST_TMP_DIR="$(mktemp -d "$temp_base/octopus-merged.XXXXXXXX")"
+    # shellcheck source=tests/helpers/test-framework.sh
+    source "$SUITE_DIR/../helpers/test-framework.sh"
+
+    section_pid=
+    stop_section() {
+        if [[ -n "$section_pid" ]] && kill -0 -- "-$section_pid" 2>/dev/null; then
+            # The worker and its commands share this process group. Give
+            # cooperative cleanup a chance before killing remaining commands.
+            kill -TERM -- "-$section_pid" 2>/dev/null || :
+            sleep 0.3
+            kill -KILL -- "-$section_pid" 2>/dev/null || :
+        fi
+        if [[ -n "$section_pid" ]]; then
+            wait "$section_pid" 2>/dev/null || :
+            section_pid=
+        fi
+    }
+
+    cleanup_suite() {
+        trap '' INT TERM HUP
+        stop_section
+        cleanup_test_environment
+    }
+
+    run_section() {
+        local name="$1" section="$TEST_TMP_DIR/$1" status=0
+        local total passed failed skipped kind detail
+        mkdir -p "$section"/{home,tmp,workspace,data,fixtures/mock-bin}
+
+        # Job control gives this worker a separate process group even in CI.
+        "$BASH" "$SUITE_FILE" --section "$name" "$section" &
+        section_pid=$!
+        wait "$section_pid" || status=$?
+        stop_section
+
+        if [[ "$status" -ne 0 || ! -f "$section/results" ]]; then
+            test_case "$name section completion"
+            test_fail "Section exited before reporting results (status $status)"
+            return
+        fi
+
+        {
+            read -r total passed failed skipped
+            TESTS_TOTAL=$((TESTS_TOTAL + total))
+            TESTS_PASSED=$((TESTS_PASSED + passed))
+            TESTS_FAILED=$((TESTS_FAILED + failed))
+            TESTS_SKIPPED=$((TESTS_SKIPPED + skipped))
+            while IFS= read -r -d '' kind && IFS= read -r -d '' detail; do
+                case "$kind" in
+                    failed) FAILED_TESTS+=("$detail") ;;
+                    skipped) SKIPPED_TESTS+=("$detail") ;;
+                esac
+            done
+        } < "$section/results"
+    }
+
+    trap cleanup_suite EXIT
+    interrupt_suite() {
+        local status="$1" groups group
+        trap '' INT TERM HUP
+        # Some fixtures deliberately create their own sessions. Capture their
+        # process groups while they are still descendants of this worker.
+        if [[ -n "${section_pid:-$!}" ]]; then
+            section_pid="${section_pid:-$!}"
+            groups="$(ps -ax -o pid= -o ppid= -o pgid= | awk -v root="$section_pid" '
+                { parent[$1] = $2; group[$1] = $3 }
+                END {
+                    for (pid in parent) {
+                        if (pid == root || pid != group[pid]) continue
+                        for (ancestor = parent[pid]; ancestor in parent && ancestor > 1; ancestor = parent[ancestor]) {
+                            if (ancestor == root) {
+                                print pid
+                                break
+                            }
+                        }
+                    }
+                }')"
+            while IFS= read -r group; do
+                [[ -n "$group" ]] || continue
+                kill -TERM -- "-$group" 2>/dev/null || :
+            done <<< "$groups"
+            stop_section
+            while IFS= read -r group; do
+                [[ -n "$group" ]] || continue
+                kill -KILL -- "-$group" 2>/dev/null || :
+            done <<< "$groups"
+        fi
+        exit "$status"
+    }
+
+    trap 'interrupt_suite 130' INT
+    trap 'interrupt_suite 143' TERM
+    trap 'interrupt_suite 129' HUP
+    set -m
+    test_suite "Staged review input coverage"
+    run_section staged-review-input-coverage
+    run_section command-staged-review
+    run_section pr-review-state
+    run_section pr-review-workflow
+
+    test_summary
+    exit
+fi
+
+SECTION_NAME="$2"
+SECTION_DIR="$3"
+shift 3
+export HOME="$SECTION_DIR/home"
+export TMPDIR="$SECTION_DIR/tmp"
+export WORKSPACE_DIR="$SECTION_DIR/workspace"
+export CLAUDE_PLUGIN_DATA="$SECTION_DIR/data"
+export PYTHONDONTWRITEBYTECODE=1
+TEST_TMP_DIR="$SECTION_DIR/fixtures"
+# shellcheck source=tests/helpers/test-framework.sh
+source "$SUITE_DIR/../helpers/test-framework.sh"
+
+case "$SECTION_NAME" in
+staged-review-input-coverage)
+# Execute the staged-review admission recipe with real Git objects.
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
-source "$SCRIPT_DIR/../helpers/test-framework.sh"
-test_suite "Staged review input coverage"
 
 for tree in .claude/skills skills codex-skills; do
     test_case "$tree requires a readable Stage 1 intent contract"
@@ -384,4 +514,589 @@ printf '%s' "$2" > "$capture.tmp"
 print('5/5 staged review production spawn controls passed')
 PY_SPAWN
 then test_pass; else test_fail "production spawn changed or omitted staged-review input"; fi
-test_summary
+    ;;
+
+command-staged-review)
+# Tests for /octo:staged-review command file integrity
+# Validates: file exists, frontmatter, no broken refs, compliance block, skill reference, registration
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+
+
+CMD_FILE="$PROJECT_ROOT/commands/staged-review.md"
+SKILL_FILE="$(resolve_claude_skill_path "skill-staged-review")"
+PLUGIN_JSON="$PROJECT_ROOT/.claude-plugin/plugin.json"
+COMMANDS_DIR="$PROJECT_ROOT/commands"
+
+pass() { test_case "$1"; test_pass; }
+fail() { test_case "$1"; test_fail "${2:-$1}"; }
+
+# ── 1. File exists ──────────────────────────────────────────────────
+if [[ -f "$CMD_FILE" ]]; then
+    pass "staged-review.md exists"
+else
+    fail "staged-review.md exists" "file not found at $CMD_FILE"
+fi
+
+# ── 2. YAML frontmatter uses 'command:' field ───────────────────────
+if head -1 "$CMD_FILE" | grep -q "^---$"; then
+    if grep -c "^command: staged-review" "$CMD_FILE" >/dev/null 2>&1; then
+        pass "frontmatter has command: staged-review"
+    else
+        fail "frontmatter has command: staged-review" "missing or incorrect command field"
+    fi
+else
+    fail "frontmatter has command: staged-review" "no YAML frontmatter found"
+fi
+
+# ── 3. No broken /octo:verify reference ─────────────────────────────
+if grep -c '/octo:verify' "$CMD_FILE" >/dev/null 2>&1; then
+    fail "no broken /octo:verify reference" "/octo:verify does not exist — should be /octo:deliver"
+else
+    pass "no broken /octo:verify reference"
+fi
+
+# ── 4. No broken /octo:ship reference ───────────────────────────────
+if grep -c '/octo:ship' "$CMD_FILE" >/dev/null 2>&1; then
+    fail "no broken /octo:ship reference" "/octo:ship does not exist — should be /octo:review"
+else
+    pass "no broken /octo:ship reference"
+fi
+
+# ── 5. Has mandatory compliance block ────────────────────────────────
+if grep -c "MANDATORY COMPLIANCE" "$CMD_FILE" >/dev/null 2>&1; then
+    pass "has mandatory compliance block"
+else
+    fail "has mandatory compliance block" "missing MANDATORY COMPLIANCE section"
+fi
+
+# ── 6. References the staged-review skill ────────────────────────────
+if grep -c "skill-staged-review" "$CMD_FILE" >/dev/null 2>&1; then
+    pass "references skill-staged-review"
+else
+    fail "references skill-staged-review" "no reference to skill-staged-review found"
+fi
+
+# ── 7. Skill file exists ────────────────────────────────────────────
+if [[ -f "$SKILL_FILE" ]]; then
+    pass "skill-staged-review.md exists"
+else
+    fail "skill-staged-review.md exists" "referenced skill file not found"
+fi
+
+# ── 8. Related commands reference only existing commands ─────────────
+# Extract all /octo: references and verify each exists
+broken_refs=0
+while IFS= read -r ref; do
+    cmd_name=$(echo "$ref" | sed 's|/octo:||')
+    if [[ ! -f "$COMMANDS_DIR/${cmd_name}.md" ]]; then
+        fail "related command exists: /octo:$cmd_name" "referenced command file not found"
+        broken_refs=$((broken_refs + 1))
+    fi
+done < <(grep -oE '/octo:[a-zA-Z0-9_-]+' "$CMD_FILE" 2>/dev/null | sort -u || true)
+if [[ $broken_refs -eq 0 ]]; then
+    pass "all /octo: references point to existing commands"
+fi
+
+# ── 9. Registered in plugin.json ─────────────────────────────────────
+if grep -c "staged-review.md" "$PLUGIN_JSON" >/dev/null 2>&1; then
+    pass "registered in plugin.json"
+else
+    fail "registered in plugin.json" "staged-review.md not found in plugin.json"
+fi
+    ;;
+
+pr-review-state)
+# Unit tests for round-aware PR review state helpers.
+
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+STATE_LIB="$PROJECT_ROOT/scripts/lib/pr-review-state.sh"
+
+# shellcheck source=/dev/null
+
+
+if [[ -f "$STATE_LIB" ]]; then
+    # shellcheck source=/dev/null
+    source "$STATE_LIB"
+fi
+
+assert_function_exists() {
+    local fn="$1"
+    test_case "function exists: $fn"
+    if declare -F "$fn" >/dev/null 2>&1; then
+        test_pass
+    else
+        test_fail "missing function: $fn"
+    fi
+}
+
+test_case "pr-review-state.sh has valid bash syntax"
+if [[ -f "$STATE_LIB" ]] && bash -n "$STATE_LIB" 2>/dev/null; then
+    test_pass
+else
+    test_fail "missing or invalid $STATE_LIB"
+fi
+
+for fn in \
+    pr_review_state_enabled \
+    pr_review_state_path \
+    pr_review_state_validate \
+    pr_review_state_append_round \
+    pr_review_state_next_round \
+    pr_review_state_previous_round \
+    pr_review_state_classify_findings \
+    pr_review_state_diff_since \
+    pr_review_state_context_for_prompt \
+    pr_review_state_render_timeline
+do
+    assert_function_exists "$fn"
+done
+
+test_case "state path includes host owner repo and PR number"
+if declare -F pr_review_state_path >/dev/null 2>&1; then
+    tmp_home=$(mktemp -d)
+    HOME="$tmp_home"
+    path=$(pr_review_state_path "github.com" "nyldn/claude-octopus" "322")
+    expected="$tmp_home/.claude-octopus/pr-state/github.com/nyldn/claude-octopus/322.json"
+    rm -rf "$tmp_home"
+    if [[ "$path" == "$expected" ]]; then
+        test_pass
+    else
+        test_fail "expected $expected, got $path"
+    fi
+else
+    test_fail "pr_review_state_path is not defined"
+fi
+
+test_case "OCTOPUS_PR_HISTORY=0 disables state"
+if declare -F pr_review_state_enabled >/dev/null 2>&1; then
+    if OCTOPUS_PR_HISTORY=0 pr_review_state_enabled; then
+        test_fail "expected disabled when OCTOPUS_PR_HISTORY=0"
+    else
+        test_pass
+    fi
+else
+    test_fail "pr_review_state_enabled is not defined"
+fi
+
+test_case "append round creates versioned schema and next round increments"
+if declare -F pr_review_state_append_round >/dev/null 2>&1; then
+    tmp_home=$(mktemp -d)
+    HOME="$tmp_home"
+    state_file=$(pr_review_state_path "github.com" "nyldn/claude-octopus" "322")
+    findings='[{"id":"f-001","providers":["codex"],"severity":"normal","file":"scripts/foo.sh","line":42,"category":"logic","title":"Missing null check","detail":"detail","confidence":0.92,"status":"open"}]'
+    classification='{"addressed":0,"persistent":0,"new":1,"regressed":0}'
+    pr_review_state_append_round "$state_file" "github.com" "nyldn/claude-octopus" "322" "abc123" '["codex","gemini"]' "$findings" "$classification"
+    if jq -e '.schema == 1 and .pr.host == "github.com" and .pr.repo == "nyldn/claude-octopus" and .pr.number == 322 and (.rounds | length) == 1 and .rounds[0].n == 1' "$state_file" >/dev/null \
+       && [[ "$(pr_review_state_next_round "$state_file")" == "2" ]]; then
+        test_pass
+    else
+        test_fail "state schema or next round value was incorrect"
+    fi
+    rm -rf "$tmp_home"
+else
+    test_fail "pr_review_state_append_round is not defined"
+fi
+
+test_case "previous round returns latest round object"
+if declare -F pr_review_state_previous_round >/dev/null 2>&1; then
+    tmp_home=$(mktemp -d)
+    HOME="$tmp_home"
+    state_file=$(pr_review_state_path "github.com" "nyldn/claude-octopus" "322")
+    pr_review_state_append_round "$state_file" "github.com" "nyldn/claude-octopus" "322" "sha1" '["codex"]' '[]' '{"addressed":0,"persistent":0,"new":0,"regressed":0}'
+    pr_review_state_append_round "$state_file" "github.com" "nyldn/claude-octopus" "322" "sha2" '["gemini"]' '[]' '{"addressed":0,"persistent":0,"new":0,"regressed":0}'
+    if [[ "$(pr_review_state_previous_round "$state_file" | jq -r '.n')" == "2" ]]; then
+        test_pass
+    else
+        test_fail "did not return the latest round"
+    fi
+    rm -rf "$tmp_home"
+else
+    test_fail "pr_review_state_previous_round is not defined"
+fi
+
+test_case "finding classifier reports addressed persistent new and regressed"
+# The fixture variables must NOT be named `previous`/`current`. The jq program
+# inside pr_review_state_classify_findings once referenced $previous/$current
+# unescaped, so bash expanded them before jq ever saw the filter. This test
+# passed anyway only because it happened to define shell variables by those
+# exact names, feeding the right JSON in by accident while the function was
+# broken for every real caller. Distinct names keep the collision impossible.
+if declare -F pr_review_state_classify_findings >/dev/null 2>&1; then
+    fixture_prev='[
+      {"id":"a","file":"a.sh","line":1,"title":"A","status":"open"},
+      {"id":"b","file":"b.sh","line":2,"title":"B","status":"open"},
+      {"id":"c","file":"c.sh","line":3,"title":"C","status":"addressed"}
+    ]'
+    fixture_curr='[
+      {"file":"a.sh","line":1,"title":"A"},
+      {"file":"c.sh","line":3,"title":"C"},
+      {"file":"d.sh","line":4,"title":"D"}
+    ]'
+    classify_rc=0
+    result=$(pr_review_state_classify_findings "$fixture_prev" "$fixture_curr") || classify_rc=$?
+    if [[ "$classify_rc" -ne 0 || -z "$result" ]]; then
+        test_fail "classifier exited $classify_rc with output: ${result:-<empty>}"
+    elif jq -e '.addressed == 1 and .persistent == 1 and .new == 1 and .regressed == 1' <<< "$result" >/dev/null; then
+        test_pass
+    else
+        test_fail "unexpected classification: $result"
+    fi
+else
+    test_fail "pr_review_state_classify_findings is not defined"
+fi
+
+test_case "diff since previous SHA degrades when SHA is unavailable"
+if declare -F pr_review_state_diff_since >/dev/null 2>&1; then
+    tmp_repo=$(mktemp -d)
+    (
+        cd "$tmp_repo"
+        git init -q
+        git -c user.name=Octo -c user.email=octo@example.com commit --allow-empty -m init >/dev/null
+        if pr_review_state_diff_since "missing-sha" "HEAD" >/dev/null 2>&1; then
+            exit 1
+        fi
+    )
+    status=$?
+    rm -rf "$tmp_repo"
+    if [[ "$status" -eq 0 ]]; then
+        test_pass
+    else
+        test_fail "expected missing SHA to return non-zero"
+    fi
+else
+    test_fail "pr_review_state_diff_since is not defined"
+fi
+
+test_case "context prompt includes prior findings and since-last-round diff"
+if declare -F pr_review_state_context_for_prompt >/dev/null 2>&1; then
+    tmp_home=$(mktemp -d)
+    tmp_repo=$(mktemp -d)
+    HOME="$tmp_home"
+    state_file=$(pr_review_state_path "github.com" "nyldn/claude-octopus" "322")
+    pr_review_state_append_round "$state_file" "github.com" "nyldn/claude-octopus" "322" "sha1" '["codex"]' '[{"file":"a.sh","line":1,"title":"A","severity":"normal","status":"open"}]' '{"addressed":0,"persistent":0,"new":1,"regressed":0}'
+    context=$(pr_review_state_context_for_prompt "$state_file" "diff --git a/a.sh b/a.sh" 2000)
+    rm -rf "$tmp_home" "$tmp_repo"
+    if grep -q "Prior round-aware review context" <<< "$context" \
+       && grep -q '"title":"A"' <<< "$context" \
+       && grep -q "diff --git" <<< "$context"; then
+        test_pass
+    else
+        test_fail "context did not include prior findings and diff"
+    fi
+else
+    test_fail "pr_review_state_context_for_prompt is not defined"
+fi
+
+test_case "timeline renders carry-over counts"
+if declare -F pr_review_state_render_timeline >/dev/null 2>&1; then
+    tmp_home=$(mktemp -d)
+    HOME="$tmp_home"
+    state_file=$(pr_review_state_path "github.com" "nyldn/claude-octopus" "322")
+    pr_review_state_append_round "$state_file" "github.com" "nyldn/claude-octopus" "322" "abc123" '["codex"]' '[]' '{"addressed":2,"persistent":1,"new":3,"regressed":0}'
+    timeline=$(pr_review_state_render_timeline "$state_file" "def456")
+    rm -rf "$tmp_home"
+    if grep -q "Round 2" <<< "$timeline" \
+       && grep -q "Addressed: 2" <<< "$timeline" \
+       && grep -q "Persistent: 1" <<< "$timeline" \
+       && grep -q "New: 3" <<< "$timeline"; then
+        test_pass
+    else
+        test_fail "timeline output was unexpected: $timeline"
+    fi
+else
+    test_fail "pr_review_state_render_timeline is not defined"
+fi
+    ;;
+
+pr-review-workflow)
+# Regression coverage for the first-party PR review workflow (#888).
+
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+
+
+WORKFLOW="$PROJECT_ROOT/.github/workflows/claude-octopus.yml"
+ACTIONLINT_CONFIG="$PROJECT_ROOT/.github/actionlint.yaml"
+
+test_case "automatic advisory model review requires explicit repository opt-in"
+if grep -Fq "vars.OCTOPUS_AUTOMATED_PR_REVIEW == 'true'" "$WORKFLOW" &&
+   grep -Fq "github.event_name == 'workflow_dispatch'" "$WORKFLOW" &&
+   grep -Fq '  comment-command:' "$WORKFLOW"; then
+    test_pass
+else
+    test_fail "advisory review runs on every push or explicit review paths disappeared"
+fi
+
+test_case "first-party jobs install the provider that has a configured credential"
+if grep -q 'npm install -g @anthropic-ai/claude-code' "$WORKFLOW" &&
+   ! grep -q 'npm install -g @openai/codex' "$WORKFLOW"; then
+    test_pass
+else
+    test_fail "workflow installs unauthenticated Codex instead of configured Claude Code"
+fi
+
+test_case "first-party jobs pass the Claude OAuth secret to orchestration"
+oauth_bindings="$(grep -c 'CLAUDE_CODE_OAUTH_TOKEN:.*secrets.CLAUDE_CODE_OAUTH_TOKEN' "$WORKFLOW" || true)"
+non_bare_bindings="$(grep -c 'OCTOPUS_DISABLE_BARE: 1' "$WORKFLOW" || true)"
+if [[ "$oauth_bindings" -ge 3 && "$non_bare_bindings" -ge 3 ]]; then
+    test_pass
+else
+    test_fail "expected Claude OAuth/non-bare binding in all three jobs; found oauth=$oauth_bindings non-bare=$non_bare_bindings"
+fi
+
+test_case "Claude Code jobs use the supported Node runtime"
+if grep -q "node-version: '22'" "$WORKFLOW" &&
+   ! grep -q "node-version: '20'" "$WORKFLOW"; then
+    test_pass
+else
+    test_fail "Claude Code npm installation requires the workflow's Node 22 runtime"
+fi
+
+test_case "first-party jobs pin the tested Claude Code package"
+install_count="$(grep -c 'npm install -g @anthropic-ai/claude-code@2.1.228' "$WORKFLOW" || true)"
+if [[ "$install_count" -eq 3 ]] &&
+   ! grep -Eq 'npm install -g @anthropic-ai/claude-code([[:space:]]|$)' "$WORKFLOW"; then
+    test_pass
+else
+    test_fail "expected all three jobs to pin Claude Code 2.1.228, found ${install_count}"
+fi
+
+test_case "artifact uploads use known immutable v7 commits"
+artifact_refs="$(grep 'actions/upload-artifact' "$WORKFLOW" || true)"
+# Verified upstream v7.0.1 and v7.0.2 commits; extend only after verifying a new release.
+artifact_v7_commits='043fb46d1a93c77aae656e7c1c64a875d1fc6a0a|cf430e030ddbb5b0abf93d22962f4752f3646cd9'
+artifact_pin_pattern="^[[:space:]]*(-[[:space:]]+)?uses[[:space:]]*:[[:space:]]*actions/upload-artifact@(${artifact_v7_commits})[[:space:]]+# v7[[:space:]]*$"
+artifact_count="$(grep -Ec "$artifact_pin_pattern" <<< "$artifact_refs" || true)"
+if [[ "$artifact_count" -eq 2 ]] && ! grep -Evq "$artifact_pin_pattern" <<< "$artifact_refs"; then
+    test_pass
+else
+    test_fail "expected exactly two known immutable v7 artifact upload references"
+fi
+
+test_case "PR review preserves provider diagnostics when orchestration fails"
+if grep -q 'name: Upload PR Review Diagnostics' "$WORKFLOW" &&
+   grep -A10 'name: Upload PR Review Diagnostics' "$WORKFLOW" | grep -q 'if: always()' &&
+   grep -A10 'name: Upload PR Review Diagnostics' "$WORKFLOW" | grep -q '~''/.claude-octopus/results/' &&
+   grep -A12 'name: Upload PR Review Diagnostics' "$WORKFLOW" | grep -q '~''/.claude-octopus/runs/' &&
+   grep -A12 'name: Upload PR Review Diagnostics' "$WORKFLOW" | grep -q 'include-hidden-files: true'; then
+    test_pass
+else
+    test_fail "failed PR reviews discard hidden provider result/error evidence needed for diagnosis"
+fi
+
+test_case "PR review grants the job-scoped token Copilot request access"
+pr_permissions="$(awk '
+    /pr-review:/ { job=1 }
+    job && /permissions:/ { capture=1 }
+    capture { print }
+    capture && /steps:/ { exit }
+' "$WORKFLOW")"
+if grep -q 'contents: read' <<< "$pr_permissions" &&
+   grep -q 'pull-requests: write' <<< "$pr_permissions" &&
+   grep -q 'copilot-requests: write' <<< "$pr_permissions" &&
+   ! grep -q 'models: read' <<< "$pr_permissions"; then
+    test_pass
+else
+    test_fail "PR review does not use the supported Copilot job-token permission set"
+fi
+
+test_case "actionlint suppresses only its stale Copilot permission diagnostic"
+if [[ -f "$ACTIONLINT_CONFIG" ]] &&
+   grep -Fq '.github/workflows/claude-octopus.yml:' "$ACTIONLINT_CONFIG" &&
+   grep -Fq 'unknown permission scope "copilot-requests"' "$ACTIONLINT_CONFIG"; then
+    test_pass
+else
+    test_fail "actionlint is not scoped to ignore its stale copilot-requests diagnostic"
+fi
+
+test_case "Claude quota failure triggers a GitHub Copilot fallback"
+fallback_block="$(awk '
+    /- name: Install GitHub Copilot CLI Fallback/ { capture=1 }
+    capture { print }
+    capture && /- name: Finalize Review Outcome/ { exit }
+' "$WORKFLOW")"
+if grep -q "steps.review.outcome == 'failure'" <<< "$fallback_block" &&
+   grep -q 'npm install -g @github/copilot@1.0.79' <<< "$fallback_block" &&
+   grep -q 'OCTOPUS_REVIEW_SINGLE_PROVIDER: copilot' <<< "$fallback_block" &&
+   grep -q 'OCTOPUS_COPILOT_TOOL_POLICY: none' <<< "$fallback_block" &&
+   grep -q 'GITHUB_TOKEN:.*github.token' <<< "$fallback_block" &&
+   ! grep -q 'models.github.ai' <<< "$fallback_block" &&
+   ! grep -q 'CLAUDE_CODE_OAUTH_TOKEN' <<< "$fallback_block"; then
+    test_pass
+else
+    test_fail "PR review does not isolate or correctly configure the GitHub Copilot fallback"
+fi
+
+test_case "PR review fails closed when primary and fallback both fail"
+finalize_block="$(awk '
+    /- name: Finalize Review Outcome/ { capture=1 }
+    capture { print }
+    capture && /- name: Upload PR Review Diagnostics/ { exit }
+' "$WORKFLOW")"
+if grep -q 'PRIMARY_OUTCOME:.*steps.review.outcome' <<< "$finalize_block" &&
+   grep -q 'FALLBACK_OUTCOME:.*steps.review_fallback.outcome' <<< "$finalize_block" &&
+   grep -Eq 'PRIMARY_OUTCOME.*success.*\|\|.*FALLBACK_OUTCOME.*success' <<< "$finalize_block" &&
+   grep -Eq 'exit[[:space:]]+1' <<< "$finalize_block"; then
+    test_pass
+else
+    test_fail "PR review can pass after both provider paths fail"
+fi
+
+test_case "PR review materializes the base-to-head diff for review"
+if grep -q 'git diff .*origin/.*\.\.\.HEAD.*> pr-review\.diff' "$WORKFLOW" &&
+   grep -q '"target":"pr-review\.diff"' "$WORKFLOW"; then
+    test_pass
+else
+    test_fail "pr-review does not feed the base-to-head diff artifact to code-review"
+fi
+
+test_case "PR review never asks code-review for the empty staged index"
+if grep -q 'code-review.*"target":"staged"' "$WORKFLOW"; then
+    test_fail "clean Actions checkouts have no staged diff"
+else
+    test_pass
+fi
+
+test_case "tee cannot mask a failed or empty review"
+run_block="$(awk '
+    /- name: Run Code Review/ { capture=1 }
+    capture { print }
+    capture && /- name: Post Review Comment/ { exit }
+' "$WORKFLOW")"
+if grep -q 'set -o pipefail' <<< "$run_block"; then
+    test_pass
+else
+    test_fail "review pipeline does not preserve orchestrate.sh failure through tee"
+fi
+
+test_case "review diagnostics are posted even when the review fails"
+post_header="$(awk '
+    /- name: Post Review Comment/ { capture=1 }
+    capture { print }
+    capture && /uses: actions\/github-script/ { exit }
+' "$WORKFLOW")"
+if grep -q 'if:.*always()' <<< "$post_header"; then
+    test_pass
+else
+    test_fail "failed review output is hidden because the comment step is success-only"
+fi
+
+test_case "issue-comment commands preserve orchestration failures through tee"
+comment_run_block="$(awk '
+    /- name: Run Claude Octopus/ { seen++; if (seen == 2) capture=1 }
+    capture { print }
+    capture && /- name: Reply to Comment/ { exit }
+' "$WORKFLOW")"
+if grep -q 'set -o pipefail' <<< "$comment_run_block"; then
+    test_pass
+else
+    test_fail "comment-command can report success when orchestrate.sh failed"
+fi
+
+test_case "issue-comment diagnostics are posted even when orchestration fails"
+reply_header="$(awk '
+    /- name: Reply to Comment/ { capture=1 }
+    capture { print }
+    capture && /uses: actions\/github-script/ { exit }
+' "$WORKFLOW")"
+if grep -q 'if:.*always()' <<< "$reply_header"; then
+    test_pass
+else
+    test_fail "failed issue-comment output is hidden because the reply step is success-only"
+fi
+
+test_case "manual review dispatch fetches a PR diff and invokes code-review"
+if python3 - "$WORKFLOW" "$TEST_TMP_DIR" <<'PY'
+from pathlib import Path
+import json
+import os
+import subprocess
+import sys
+
+workflow = Path(sys.argv[1]).read_text().split('  pr-review:', 1)[0]
+block = workflow.split('      - name: Run Claude Octopus\n', 1)[1].split('        run: |\n', 1)[1]
+lines = []
+for line in block.splitlines():
+    if line and not line.startswith('          '):
+        break
+    lines.append(line[10:])
+script = '\n'.join(lines)
+fixture = Path(sys.argv[2]) / 'manual dispatch with spaces'
+(fixture / 'scripts').mkdir(parents=True)
+(fixture / 'bin').mkdir()
+calls = fixture / 'calls.jsonl'
+orchestrate = fixture / 'scripts/orchestrate.sh'
+orchestrate.write_text('''#!'''+sys.executable+'''
+import json, os, sys
+from pathlib import Path
+with open(os.environ['FIXTURE_CALLS'], 'a') as f:
+    f.write(json.dumps(['orchestrate', *sys.argv[1:]])+'\\n')
+if 'code-review' in sys.argv:
+    profile = json.loads(sys.argv[-1])
+    assert profile['target'] == 'pr-review.diff' and profile['publish'] == 'never'
+    assert profile['contextText'] == os.environ['OCTOPUS_PROMPT']
+    assert Path(profile['target']).read_text() == 'fixture diff\\n'
+''')
+orchestrate.chmod(0o700)
+gh = fixture / 'bin/gh'
+gh.write_text('''#!'''+sys.executable+'''
+import json, os, sys
+with open(os.environ['FIXTURE_CALLS'], 'a') as f:
+    f.write(json.dumps(['gh', *sys.argv[1:]])+'\\n')
+if os.environ.get('FIXTURE_DIFF_FAIL'): sys.exit(42)
+if not os.environ.get('FIXTURE_DIFF_EMPTY'): print('fixture diff')
+''')
+gh.chmod(0o700)
+base = dict(os.environ, PATH=str(fixture/'bin')+os.pathsep+os.environ['PATH'],
+            FIXTURE_CALLS=str(calls), GITHUB_REPOSITORY='owner/repo',
+            OCTOPUS_PR_NUMBER='1275', OCTOPUS_PROMPT='focus with spaces', OCTOPUS_TIER='standard')
+
+def run(command, **updates):
+    """Execute the workflow's real dispatch block with inert command targets."""
+    calls.write_text('')
+    result = subprocess.run(['bash', '-eo', 'pipefail', '-c', script], cwd=fixture,
+                            env=dict(base, OCTOPUS_COMMAND=command, **updates),
+                            capture_output=True, text=True)
+    return result.returncode, [json.loads(line) for line in calls.read_text().splitlines()]
+
+rc, invoked = run('review', OCTOPUS_TIER='premium')
+assert rc == 0, (rc, invoked)
+assert invoked[0] == ['gh', 'pr', 'diff', '1275', '--repo', 'owner/repo'], invoked
+assert invoked[1][:-1] == ['orchestrate', '--ci', '-P', 'code-review'], invoked
+rc, invoked = run('review')
+assert rc == 0 and invoked[1][:-1] == ['orchestrate', '--ci', 'code-review'], invoked
+for command in ('auto', 'embrace', 'research', 'develop', 'deliver'):
+    rc, invoked = run(command, OCTOPUS_TIER='quick')
+    assert rc == 0 and invoked == [['orchestrate', '--ci', '-Q', command, base['OCTOPUS_PROMPT']]], invoked
+for number in ('', 'abc', '-1', '1275;touch marker'):
+    rc, invoked = run('review', OCTOPUS_PR_NUMBER=number)
+    assert rc != 0 and not invoked, (number, rc, invoked)
+for update in ({'FIXTURE_DIFF_FAIL':'1'}, {'FIXTURE_DIFF_EMPTY':'1'}):
+    rc, invoked = run('review', **update)
+    assert rc != 0 and len(invoked) == 1 and invoked[0][0] == 'gh', invoked
+rc, invoked = run('not-a-command')
+assert rc != 0 and not invoked
+PY
+then test_pass; else test_fail "manual review dispatch did not reach code-review safely"; fi
+    ;;
+
+    *) exit 2 ;;
+esac
+
+if [[ -n "$AFTER_ALL_HOOK" ]]; then
+    eval "$AFTER_ALL_HOOK"
+fi
+{
+    printf '%s %s %s %s\n' "$TESTS_TOTAL" "$TESTS_PASSED" "$TESTS_FAILED" "$TESTS_SKIPPED"
+    if [[ "$TESTS_FAILED" -gt 0 ]]; then
+        for detail in "${FAILED_TESTS[@]}"; do printf 'failed\0%s\0' "$detail"; done
+    fi
+    if [[ "$TESTS_SKIPPED" -gt 0 ]]; then
+        for detail in "${SKIPPED_TESTS[@]}"; do printf 'skipped\0%s\0' "$detail"; done
+    fi
+} > "$SECTION_DIR/results"

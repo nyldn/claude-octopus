@@ -1,9 +1,137 @@
 #!/usr/bin/env bash
-# Check dispatch boundaries without launching providers or using authentication.
+
 set -euo pipefail
+
+SUITE_FILE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/${BASH_SOURCE[0]##*/}"
+SUITE_DIR="${SUITE_FILE%/*}"
+
+# Keep the framework counters in the supervisor. Each section starts a fresh
+# Bash with its own fixtures and writes its results before its EXIT trap runs.
+if [[ "${1:-}" != --section ]]; then
+    temp_base="${TMPDIR:-/var/tmp}"
+    temp_base="$(cd "$temp_base" && pwd -P)"
+    case "$temp_base" in
+        /tmp|/tmp/*|/private/tmp|/private/tmp/*) temp_base=/var/tmp ;;
+    esac
+    TEST_TMP_DIR="$(mktemp -d "$temp_base/octopus-merged.XXXXXXXX")"
+    # shellcheck source=tests/helpers/test-framework.sh
+    source "$SUITE_DIR/../helpers/test-framework.sh"
+
+    section_pid=
+    stop_section() {
+        if [[ -n "$section_pid" ]] && kill -0 -- "-$section_pid" 2>/dev/null; then
+            # The worker and its commands share this process group. Give
+            # cooperative cleanup a chance before killing remaining commands.
+            kill -TERM -- "-$section_pid" 2>/dev/null || :
+            sleep 0.3
+            kill -KILL -- "-$section_pid" 2>/dev/null || :
+        fi
+        if [[ -n "$section_pid" ]]; then
+            wait "$section_pid" 2>/dev/null || :
+            section_pid=
+        fi
+    }
+
+    cleanup_suite() {
+        trap '' INT TERM HUP
+        stop_section
+        cleanup_test_environment
+    }
+
+    run_section() {
+        local name="$1" section="$TEST_TMP_DIR/$1" status=0
+        local total passed failed skipped kind detail
+        mkdir -p "$section"/{home,tmp,workspace,data,fixtures/mock-bin}
+
+        # Job control gives this worker a separate process group even in CI.
+        "$BASH" "$SUITE_FILE" --section "$name" "$section" &
+        section_pid=$!
+        wait "$section_pid" || status=$?
+        stop_section
+
+        if [[ "$status" -ne 0 || ! -f "$section/results" ]]; then
+            test_case "$name section completion"
+            test_fail "Section exited before reporting results (status $status)"
+            return
+        fi
+
+        {
+            read -r total passed failed skipped
+            TESTS_TOTAL=$((TESTS_TOTAL + total))
+            TESTS_PASSED=$((TESTS_PASSED + passed))
+            TESTS_FAILED=$((TESTS_FAILED + failed))
+            TESTS_SKIPPED=$((TESTS_SKIPPED + skipped))
+            while IFS= read -r -d '' kind && IFS= read -r -d '' detail; do
+                case "$kind" in
+                    failed) FAILED_TESTS+=("$detail") ;;
+                    skipped) SKIPPED_TESTS+=("$detail") ;;
+                esac
+            done
+        } < "$section/results"
+    }
+
+    trap cleanup_suite EXIT
+    interrupt_suite() {
+        local status="$1" groups group
+        trap '' INT TERM HUP
+        # Some fixtures deliberately create their own sessions. Capture their
+        # process groups while they are still descendants of this worker.
+        if [[ -n "${section_pid:-$!}" ]]; then
+            section_pid="${section_pid:-$!}"
+            groups="$(ps -ax -o pid= -o ppid= -o pgid= | awk -v root="$section_pid" '
+                { parent[$1] = $2; group[$1] = $3 }
+                END {
+                    for (pid in parent) {
+                        if (pid == root || pid != group[pid]) continue
+                        for (ancestor = parent[pid]; ancestor in parent && ancestor > 1; ancestor = parent[ancestor]) {
+                            if (ancestor == root) {
+                                print pid
+                                break
+                            }
+                        }
+                    }
+                }')"
+            while IFS= read -r group; do
+                [[ -n "$group" ]] || continue
+                kill -TERM -- "-$group" 2>/dev/null || :
+            done <<< "$groups"
+            stop_section
+            while IFS= read -r group; do
+                [[ -n "$group" ]] || continue
+                kill -KILL -- "-$group" 2>/dev/null || :
+            done <<< "$groups"
+        fi
+        exit "$status"
+    }
+
+    trap 'interrupt_suite 130' INT
+    trap 'interrupt_suite 143' TERM
+    trap 'interrupt_suite 129' HUP
+    set -m
+    test_suite "Refinement judge dispatch"
+    run_section refinement-judge
+    run_section refinement-score
+
+    test_summary
+    exit
+fi
+
+SECTION_NAME="$2"
+SECTION_DIR="$3"
+shift 3
+export HOME="$SECTION_DIR/home"
+export TMPDIR="$SECTION_DIR/tmp"
+export WORKSPACE_DIR="$SECTION_DIR/workspace"
+export CLAUDE_PLUGIN_DATA="$SECTION_DIR/data"
+export PYTHONDONTWRITEBYTECODE=1
+TEST_TMP_DIR="$SECTION_DIR/fixtures"
+# shellcheck source=tests/helpers/test-framework.sh
+source "$SUITE_DIR/../helpers/test-framework.sh"
+
+case "$SECTION_NAME" in
+refinement-judge)
+# Check dispatch boundaries without launching providers or using authentication.
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-source "$ROOT/tests/helpers/test-framework.sh"
-test_suite "Refinement judge dispatch"
 test_case "read-only dispatch, timeout reservations, and provider restrictions"
 if python3 - "$ROOT" <<'PY'
 import json
@@ -193,4 +321,209 @@ then
 else
     test_fail "refinement judge dispatch regression"
 fi
-test_summary
+    ;;
+
+refinement-score)
+# Exercise score validation against malformed, stale, and blocking assessments.
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+test_case "exact scoring and invalid assessment rejection"
+if python3 - "$ROOT" <<'PY'
+import copy
+import hashlib
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(sys.argv.pop())
+
+
+class RefinementScoreTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.rubric = {
+            "schema_version": 1, "target": 95,
+            "criteria": [{"id": key, "weight": weight, "minimum": 3,
+                          "description": key, "anchors": {str(i): f"level {i}" for i in range(5)}}
+                         for key, weight in [("correctness", 80), ("clarity", 20)]],
+            "guards": [{"id": "tests", "description": "Required tests"}],
+        }
+        self.artifact = b"candidate version one\n"
+        self.assessment = {
+            "judges": [{"provider": provider, "model": model, "effort": "high",
+                        "criteria": [{"id": key, "score": 3.8, "evidence": "Section 1: verified"}
+                                     for key in ["correctness", "clarity"]], "blockers": []}
+                       for provider, model in [("claude", "claude-model"), ("codex", "codex-model")]],
+            "guards": [{"id": "tests", "status": "pass", "evidence": "tests.log: exit 0"}],
+        }
+
+    def run_score(self, mutation=None, artifact=None):
+        rb = json.dumps(self.rubric).encode()
+        rh = hashlib.sha256(rb).hexdigest()
+        ah = hashlib.sha256(self.artifact).hexdigest()
+        data = copy.deepcopy(self.assessment)
+        data["artifact_sha256"] = ah
+        for judge in data["judges"]:
+            judge.update(rubric_sha256=rh, artifact_sha256=ah)
+        if mutation:
+            mutation(data)
+        (self.root / "rubric").write_bytes(rb)
+        (self.root / "artifact").write_bytes(self.artifact if artifact is None else artifact)
+        (self.root / "assessment").write_text(json.dumps(data))
+        proc = subprocess.run([sys.executable, str(ROOT / "scripts/refinement-score.py"),
+                               str(self.root / "rubric"), str(self.root / "artifact"),
+                               str(self.root / "assessment")], text=True, capture_output=True)
+        return proc.returncode, json.loads(proc.stdout)
+
+    def test_exact_threshold_passes(self):
+        rc, result = self.run_score()
+        self.assertEqual(rc, 0)
+        self.assertTrue(result["target_met"])
+        self.assertEqual(result["score"], 95)
+
+    def test_lower_judge_controls_score(self):
+        rc, result = self.run_score(lambda a: a["judges"][1]["criteria"][0].update(score=3.6))
+        self.assertEqual(rc, 0)
+        self.assertEqual(result["score"], 91)
+        self.assertFalse(result["target_met"])
+
+    def test_exact_decimal_threshold_with_uneven_weights(self):
+        for criterion in self.rubric["criteria"]:
+            criterion["weight"] = {"correctness": 1, "clarity": 2}[criterion["id"]]
+        extra = copy.deepcopy(self.rubric["criteria"][0])
+        extra.update(id="completeness", weight=97)
+        self.rubric["criteria"].append(extra)
+        for judge in self.assessment["judges"]:
+            judge["criteria"].append({"id": "completeness", "score": 3.8,
+                                      "evidence": "Section 2: verified"})
+        rc, result = self.run_score()
+        self.assertEqual(rc, 0)
+        self.assertEqual(result["score"], 95)
+        self.assertTrue(result["target_met"])
+
+    def test_rounding_never_creates_a_pass(self):
+        _, result = self.run_score(lambda a: a["judges"][1]["criteria"][0].update(score=3.799999999))
+        self.assertFalse(result["target_met"])
+
+    def test_criterion_floor_cannot_be_averaged_away(self):
+        self.rubric["target"] = 90
+        self.rubric["criteria"][0]["weight"] = 99
+        self.rubric["criteria"][1]["weight"] = 1
+        def change(a):
+            for judge in a["judges"]:
+                judge["criteria"][0]["score"] = 4
+                judge["criteria"][1]["score"] = 2
+        _, result = self.run_score(change)
+        self.assertEqual(result["score"], 99.5)
+        self.assertFalse(result["target_met"])
+        self.assertEqual(len(result["criterion_failures"]), 2)
+
+    def test_blockers_and_unverified_guards_prevent_success(self):
+        for mutate in [lambda a: a["judges"][0]["blockers"].append("Requirement R2 is absent"),
+                       lambda a: a["guards"][0].update(status="unverified"),
+                       lambda a: a["guards"][0].update(status="fail")]:
+            with self.subTest(mutate=mutate):
+                self.assertFalse(self.run_score(mutate)[1]["target_met"])
+
+    def test_disagreement_prevents_success(self):
+        self.rubric["target"] = 80
+        def change(a):
+            for criterion in a["judges"][0]["criteria"]:
+                criterion["score"] = 4
+            for criterion in a["judges"][1]["criteria"]:
+                criterion["score"] = 3.5
+        _, result = self.run_score(change)
+        self.assertEqual(result["disagreement"], 12.5)
+        self.assertFalse(result["target_met"])
+
+    def test_invalid_assessments_fail_closed(self):
+        changes = [
+            lambda a: a.update(artifact_sha256="stale"),
+            lambda a: a["judges"][0].update(rubric_sha256="stale"),
+            lambda a: a["judges"][0].update(artifact_sha256="stale"),
+            lambda a: a["judges"].pop(),
+            lambda a: a["judges"][1].update(provider="claude"),
+            lambda a: a["judges"][1].update(model="claude-model"),
+            lambda a: a["judges"][0]["criteria"].pop(),
+            lambda a: a["judges"][0]["criteria"].append(a["judges"][0]["criteria"][0]),
+            lambda a: a["judges"][0]["criteria"][0].update(score=True),
+            lambda a: a["judges"][0]["criteria"][0].update(score=float("nan")),
+            lambda a: a["judges"][0]["criteria"][0].update(score=float("inf")),
+            lambda a: a["judges"][0]["criteria"][0].update(score=5),
+            lambda a: a["judges"][0]["criteria"][0].update(evidence=" "),
+            lambda a: a.update(guards=[]),
+            lambda a: a["guards"][0].update(status="skipped"),
+            lambda a: a["judges"][0].update(blockers="none"),
+        ]
+        for change in changes:
+            with self.subTest(change=change):
+                rc, result = self.run_score(change)
+                self.assertEqual(rc, 2)
+                self.assertFalse(result["valid"])
+                self.assertFalse(result["target_met"])
+
+    def test_changed_artifact_invalidates_scores(self):
+        rc, result = self.run_score(artifact=b"new candidate\n")
+        self.assertEqual(rc, 2)
+        self.assertFalse(result["target_met"])
+
+    def test_requires_canonical_claude_and_codex_provider_ids(self):
+        for label in ["claude-opus", "claude-sonnet", "codex-standard", "Claude", " codex ", "other"]:
+            with self.subTest(label=label):
+                def alias(a):
+                    a["judges"][1].update(provider=label, model="different-model")
+                rc, result = self.run_score(alias)
+                self.assertEqual(rc, 2)
+                self.assertFalse(result["target_met"])
+                self.assertIn("canonical", result["error"])
+
+    def test_invalid_rubrics_are_rejected(self):
+        original = copy.deepcopy(self.rubric)
+        for mutate in [lambda r: r.update(target=True),
+                       lambda r: r.update(target=101),
+                       lambda r: r["criteria"][0].update(weight=70),
+                       lambda r: r["criteria"][0].update(minimum=-1),
+                       lambda r: r["criteria"][0]["anchors"].pop("4"),
+                       lambda r: r["criteria"][0].update(weight=0)]:
+            self.rubric = copy.deepcopy(original)
+            mutate(self.rubric)
+            self.assertEqual(self.run_score()[0], 2)
+
+    def test_duplicate_json_keys_rejected(self):
+        self.run_score()
+        (self.root / "assessment").write_text('{"judges": [], "judges": []}')
+        proc = subprocess.run([sys.executable, str(ROOT / "scripts/refinement-score.py"),
+                               str(self.root / "rubric"), str(self.root / "artifact"),
+                               str(self.root / "assessment")], capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn("duplicate JSON key", json.loads(proc.stdout)["error"])
+
+
+unittest.main()
+PY
+then
+    test_pass
+else
+    test_fail "refinement score validation regression"
+fi
+    ;;
+
+    *) exit 2 ;;
+esac
+
+if [[ -n "$AFTER_ALL_HOOK" ]]; then
+    eval "$AFTER_ALL_HOOK"
+fi
+{
+    printf '%s %s %s %s\n' "$TESTS_TOTAL" "$TESTS_PASSED" "$TESTS_FAILED" "$TESTS_SKIPPED"
+    if [[ "$TESTS_FAILED" -gt 0 ]]; then
+        for detail in "${FAILED_TESTS[@]}"; do printf 'failed\0%s\0' "$detail"; done
+    fi
+    if [[ "$TESTS_SKIPPED" -gt 0 ]]; then
+        for detail in "${SKIPPED_TESTS[@]}"; do printf 'skipped\0%s\0' "$detail"; done
+    fi
+} > "$SECTION_DIR/results"

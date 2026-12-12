@@ -1,9 +1,141 @@
 #!/usr/bin/env bash
+
 set -euo pipefail
+
+SUITE_FILE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/${BASH_SOURCE[0]##*/}"
+SUITE_DIR="${SUITE_FILE%/*}"
+
+# Keep the framework counters in the supervisor. Each section starts a fresh
+# Bash with its own fixtures and writes its results before its EXIT trap runs.
+if [[ "${1:-}" != --section ]]; then
+    temp_base="${TMPDIR:-/var/tmp}"
+    temp_base="$(cd "$temp_base" && pwd -P)"
+    case "$temp_base" in
+        /tmp|/tmp/*|/private/tmp|/private/tmp/*) temp_base=/var/tmp ;;
+    esac
+    TEST_TMP_DIR="$(mktemp -d "$temp_base/octopus-merged.XXXXXXXX")"
+    # shellcheck source=tests/helpers/test-framework.sh
+    source "$SUITE_DIR/../helpers/test-framework.sh"
+
+    section_pid=
+    stop_section() {
+        if [[ -n "$section_pid" ]] && kill -0 -- "-$section_pid" 2>/dev/null; then
+            # The worker and its commands share this process group. Give
+            # cooperative cleanup a chance before killing remaining commands.
+            kill -TERM -- "-$section_pid" 2>/dev/null || :
+            sleep 0.3
+            kill -KILL -- "-$section_pid" 2>/dev/null || :
+        fi
+        if [[ -n "$section_pid" ]]; then
+            wait "$section_pid" 2>/dev/null || :
+            section_pid=
+        fi
+    }
+
+    cleanup_suite() {
+        trap '' INT TERM HUP
+        stop_section
+        cleanup_test_environment
+    }
+
+    run_section() {
+        local name="$1" section="$TEST_TMP_DIR/$1" status=0
+        local total passed failed skipped kind detail
+        mkdir -p "$section"/{home,tmp,workspace,data,fixtures/mock-bin}
+
+        # Job control gives this worker a separate process group even in CI.
+        "$BASH" "$SUITE_FILE" --section "$name" "$section" &
+        section_pid=$!
+        wait "$section_pid" || status=$?
+        stop_section
+
+        if [[ "$status" -ne 0 || ! -f "$section/results" ]]; then
+            test_case "$name section completion"
+            test_fail "Section exited before reporting results (status $status)"
+            return
+        fi
+
+        {
+            read -r total passed failed skipped
+            TESTS_TOTAL=$((TESTS_TOTAL + total))
+            TESTS_PASSED=$((TESTS_PASSED + passed))
+            TESTS_FAILED=$((TESTS_FAILED + failed))
+            TESTS_SKIPPED=$((TESTS_SKIPPED + skipped))
+            while IFS= read -r -d '' kind && IFS= read -r -d '' detail; do
+                case "$kind" in
+                    failed) FAILED_TESTS+=("$detail") ;;
+                    skipped) SKIPPED_TESTS+=("$detail") ;;
+                esac
+            done
+        } < "$section/results"
+    }
+
+    trap cleanup_suite EXIT
+    interrupt_suite() {
+        local status="$1" groups group
+        trap '' INT TERM HUP
+        # Some fixtures deliberately create their own sessions. Capture their
+        # process groups while they are still descendants of this worker.
+        if [[ -n "${section_pid:-$!}" ]]; then
+            section_pid="${section_pid:-$!}"
+            groups="$(ps -ax -o pid= -o ppid= -o pgid= | awk -v root="$section_pid" '
+                { parent[$1] = $2; group[$1] = $3 }
+                END {
+                    for (pid in parent) {
+                        if (pid == root || pid != group[pid]) continue
+                        for (ancestor = parent[pid]; ancestor in parent && ancestor > 1; ancestor = parent[ancestor]) {
+                            if (ancestor == root) {
+                                print pid
+                                break
+                            }
+                        }
+                    }
+                }')"
+            while IFS= read -r group; do
+                [[ -n "$group" ]] || continue
+                kill -TERM -- "-$group" 2>/dev/null || :
+            done <<< "$groups"
+            stop_section
+            while IFS= read -r group; do
+                [[ -n "$group" ]] || continue
+                kill -KILL -- "-$group" 2>/dev/null || :
+            done <<< "$groups"
+        fi
+        exit "$status"
+    }
+
+    trap 'interrupt_suite 130' INT
+    trap 'interrupt_suite 143' TERM
+    trap 'interrupt_suite 129' HUP
+    set -m
+    test_suite "Contextual review seat overrides"
+    run_section contextual-review-seat-overrides
+    run_section contextual-review-fleet-cli
+    run_section reviewer-flip-legacy-values
+    run_section review-security-native-first
+    run_section review-context-profile
+    run_section review-profile-batch
+
+    test_summary
+    exit
+fi
+
+SECTION_NAME="$2"
+SECTION_DIR="$3"
+shift 3
+export HOME="$SECTION_DIR/home"
+export TMPDIR="$SECTION_DIR/tmp"
+export WORKSPACE_DIR="$SECTION_DIR/workspace"
+export CLAUDE_PLUGIN_DATA="$SECTION_DIR/data"
+export PYTHONDONTWRITEBYTECODE=1
+TEST_TMP_DIR="$SECTION_DIR/fixtures"
+# shellcheck source=tests/helpers/test-framework.sh
+source "$SUITE_DIR/../helpers/test-framework.sh"
+
+case "$SECTION_NAME" in
+contextual-review-seat-overrides)
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
-source "$SCRIPT_DIR/../helpers/test-framework.sh"
-test_suite "Contextual review seat overrides"
 
 export PLUGIN_DIR="$PROJECT_ROOT"
 export HOME="$TEST_TMP_DIR/contextual-review-seat-overrides"
@@ -72,12 +204,12 @@ for role in \
   env_name="$(review_seat_override_env_name "$role")"
   saved_value="${!env_name-}"
   printf -v "$env_name" '%s' ''
-  export "$env_name"
+  export "${env_name?}"
   rc=0
   review_agent_for_seat codex "$role" >/dev/null 2>&1 || rc=$?
   [[ "$rc" -ne 0 ]] || blank_overrides_ok=false
   printf -v "$env_name" '%s' "$saved_value"
-  export "$env_name"
+  export "${env_name?}"
 done
 if [[ "$blank_overrides_ok" == true ]]; then
   test_pass
@@ -143,8 +275,10 @@ test_case "Round 1 override seats are emitted exactly once with configured provi
 # which strips the producer's trailing newline before override seats are added.
 fleet=$'codex:implementation-logic-reviewer:correctness and logic bugs, edge cases, regressions\nclaude-sonnet:implementation-architecture-reviewer:architecture, integration, API contracts, breaking changes'
 expanded="$(review_fleet_with_override_seats "$fleet")"
+# shellcheck disable=SC2034
 logic_provider="${OCTOPUS_REVIEW_LOGIC_AGENT%%:*}"
 security_provider="${OCTOPUS_REVIEW_SECURITY_AGENT%%:*}"
+# shellcheck disable=SC2034
 cve_provider="${OCTOPUS_REVIEW_CVE_AGENT%%:*}"
 diversity_provider="${OCTOPUS_REVIEW_DIVERSITY_AGENT%%:*}"
 expanded_line_count="$(printf '%s\n' "$expanded" | sed '/^$/d' | wc -l | tr -d '[:space:]')"
@@ -184,5 +318,319 @@ if [[ "$(review_provider_key_from_agent_type 'vibe:provider/model-id')" == 'vibe
 else
   test_fail "model-qualified Vibe review seat leaked its model into provider telemetry"
 fi
+    ;;
 
-test_summary
+contextual-review-fleet-cli)
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+
+checker="$TEST_TMP_DIR/provider-checker.sh"
+cat > "$checker" <<'CHECKER'
+#!/usr/bin/env bash
+printf '%s\n' \
+  'codex:available' \
+  'commandcode:available' \
+  'claude:available' \
+  'agy:available' \
+  'openrouter:available' \
+  'orcarouter:available' \
+  'vibe:available' \
+  'atlascloud:available'
+CHECKER
+chmod +x "$checker"
+
+agy_bin="$TEST_TMP_DIR/agy-bin"
+mkdir -p "$agy_bin"
+cat > "$agy_bin/agy" <<'AGY'
+#!/usr/bin/env bash
+if [[ "${1:-}" == "models" ]]; then
+  printf '%s\n' 'gemini-exact' 'gemini-known'
+  exit 0
+fi
+exit 1
+AGY
+chmod +x "$agy_bin/agy"
+
+run_fleet() {
+  env -i \
+    "HOME=$HOME" "TMPDIR=$TMPDIR" \
+    "WORKSPACE_DIR=$WORKSPACE_DIR" "CLAUDE_PLUGIN_DATA=$CLAUDE_PLUGIN_DATA" \
+    "PATH=$agy_bin:$PATH" \
+    "OCTOPUS_PROVIDER_CHECKER=$checker" \
+    "OCTO_ALLOWED_PROVIDERS=codex commandcode claude agy openrouter orcarouter vibe atlascloud" \
+    "$@" \
+    "$PROJECT_ROOT/bin/octopus" fleet review standard target
+}
+
+test_case "fleet review shows all eight effective model-qualified seat overrides"
+export OCTOPUS_REVIEW_SINGLE_PROVIDER=claude
+fleet="$(run_fleet \
+  "OCTOPUS_REVIEW_LOGIC_AGENT=openai:gpt-5.6-luna" \
+  "OCTOPUS_REVIEW_SECURITY_AGENT=agy:gemini-exact" \
+  "OCTOPUS_REVIEW_ARCHITECTURE_AGENT=anthropic:claude-opus-5" \
+  "OCTOPUS_REVIEW_CVE_AGENT=command-code:tencent/hy3-paid" \
+  "OCTOPUS_REVIEW_DIVERSITY_AGENT=openrouter:deepseek/deepseek-v4" \
+  "OCTOPUS_REVIEW_VERIFIER_AGENT=orcarouter:anthropic/claude-sonnet-4.6" \
+  "OCTOPUS_REVIEW_DEBATER_AGENT=vibe:mistral-large-latest" \
+  "OCTOPUS_REVIEW_SYNTHESIZER_AGENT=atlas-cloud:qwen/qwen3.5")"
+unset OCTOPUS_REVIEW_SINGLE_PROVIDER
+expected_specs=$'codex:gpt-5.6-luna\nagy:gemini-exact\nclaude:claude-opus-5\ncommandcode:tencent/hy3-paid\nopenrouter:deepseek/deepseek-v4\norcarouter:anthropic/claude-sonnet-4.6\nvibe:mistral-large-latest\natlascloud-agent:qwen/qwen3.5'
+actual_specs="$(printf '%s\n' "$fleet" | cut -d'|' -f1)"
+if [[ "$(printf '%s\n' "$fleet" | grep -c .)" -eq 8 && "$actual_specs" == "$expected_specs" ]]; then
+  test_pass
+else
+  test_fail "fleet review did not render all effective overrides: $(tr '\n' ';' <<< "$fleet")"
+fi
+
+test_case "single-provider override takes precedence and canonicalizes registry aliases"
+fleet="$(run_fleet \
+  "OCTOPUS_REVIEW_SINGLE_PROVIDER=openai" \
+  "OCTOPUS_REVIEW_LOGIC_AGENT=commandcode:model-a" \
+  "OCTOPUS_REVIEW_SYNTHESIZER_AGENT=vibe:model-b")"
+if [[ "$(printf '%s\n' "$fleet" | grep -c .)" -eq 8 ]] && \
+   [[ "$(printf '%s\n' "$fleet" | cut -d'|' -f1 | grep -vc '^codex$' || true)" -eq 0 ]]; then
+  test_pass
+else
+  test_fail "single-provider precedence or canonical identity was not reflected in fleet review: $(tr '\n' ';' <<< "$fleet")"
+fi
+
+test_case "fleet review rejects an unavailable single-provider override"
+unavailable_rc=0
+unavailable_error="$TEST_TMP_DIR/unavailable.err"
+unavailable_fleet="$(run_fleet \
+  "OCTO_ALLOWED_PROVIDERS=codex commandcode claude agy openrouter orcarouter vibe atlascloud perplexity" \
+  "OCTOPUS_REVIEW_SINGLE_PROVIDER=perplexity" 2>"$unavailable_error")" || unavailable_rc=$?
+if [[ "$unavailable_rc" -ne 0 && -z "$unavailable_fleet" ]] && \
+   grep -Fc "OCTOPUS_REVIEW_SINGLE_PROVIDER 'perplexity' is unavailable" "$unavailable_error" >/dev/null; then
+  test_pass
+else
+  test_fail "unavailable single-provider override escaped admission: rc=$unavailable_rc fleet=[$unavailable_fleet]"
+fi
+
+test_case "fleet review rejects an unknown single-provider override"
+unknown_rc=0
+unknown_error="$TEST_TMP_DIR/unknown.err"
+unknown_fleet="$(run_fleet \
+  "OCTO_ALLOWED_PROVIDERS=mystery-provider" \
+  "OCTOPUS_REVIEW_SINGLE_PROVIDER=mystery-provider" 2>"$unknown_error")" || unknown_rc=$?
+if [[ "$unknown_rc" -ne 0 && -z "$unknown_fleet" ]] && \
+   grep -Fc "Unknown OCTOPUS_REVIEW_SINGLE_PROVIDER: mystery-provider" "$unknown_error" >/dev/null; then
+  test_pass
+else
+  test_fail "unknown single-provider override escaped registry validation: rc=$unknown_rc fleet=[$unknown_fleet]"
+fi
+
+test_case "fleet review rejects a policy-disallowed single-provider override"
+disallowed_rc=0
+disallowed_error="$TEST_TMP_DIR/disallowed.err"
+disallowed_fleet="$(run_fleet \
+  "OCTO_ALLOWED_PROVIDERS=agy" \
+  "OCTOPUS_REVIEW_SINGLE_PROVIDER=codex" 2>"$disallowed_error")" || disallowed_rc=$?
+if [[ "$disallowed_rc" -ne 0 && -z "$disallowed_fleet" ]] && \
+   grep -Fc "OCTOPUS_REVIEW_SINGLE_PROVIDER 'codex' is not admitted by the active allowlist" "$disallowed_error" >/dev/null; then
+  test_pass
+else
+  test_fail "policy-disallowed single-provider override escaped admission: rc=$disallowed_rc fleet=[$disallowed_fleet]"
+fi
+
+test_case "fleet review rejects an exact model outside the dispatch allowlist"
+restricted_rc=0
+restricted_error="$TEST_TMP_DIR/restricted.err"
+restricted_fleet="$(run_fleet \
+  "OCTOPUS_CODEX_ALLOWED_MODELS=gpt-allowed" \
+  "OCTOPUS_REVIEW_LOGIC_AGENT=codex:gpt-blocked" 2>"$restricted_error")" || restricted_rc=$?
+if [[ "$restricted_rc" -ne 0 && "$restricted_fleet" != *'codex:gpt-blocked'* ]] && \
+   grep -Fc "is blocked by the provider model allowlist" "$restricted_error" >/dev/null; then
+  test_pass
+else
+  test_fail "fleet review called a dispatch-rejected model effective: rc=$restricted_rc fleet=[$restricted_fleet]"
+fi
+
+test_case "fleet review rejects an exact Fable security seat"
+fable_rc=0
+fable_error="$TEST_TMP_DIR/fable.err"
+fable_fleet="$(run_fleet \
+  "OCTOPUS_REVIEW_SECURITY_AGENT=anthropic:claude-fable-5" 2>"$fable_error")" || fable_rc=$?
+if [[ "$fable_rc" -ne 0 && "$fable_fleet" != *'claude:claude-fable-5'* ]] && \
+   grep -Fc "is unsafe for role 'implementation-security-reviewer'" "$fable_error" >/dev/null; then
+  test_pass
+else
+  test_fail "fleet review called an unsafe Fable security seat effective: rc=$fable_rc fleet=[$fable_fleet]"
+fi
+
+test_case "fleet review rejects an AGY model absent from the live catalog"
+agy_rc=0
+agy_error="$TEST_TMP_DIR/agy-missing-model.err"
+agy_fleet="$(run_fleet \
+  "OCTOPUS_REVIEW_SECURITY_AGENT=agy:missing-model" 2>"$agy_error")" || agy_rc=$?
+if [[ "$agy_rc" -ne 0 && "$agy_fleet" != *'agy:missing-model'* ]] && \
+   grep -Fc "is not a valid model for provider 'agy'" "$agy_error" >/dev/null; then
+  test_pass
+else
+  test_fail "fleet review did not clearly reject a dispatch-rejected AGY model: rc=$agy_rc fleet=[$agy_fleet] error=[$(tr '\n' ';' < "$agy_error")]"
+fi
+    ;;
+
+reviewer-flip-legacy-values)
+# Regression test for #720: _octo_reviewer_flip_active() documented legacy
+# truthy/falsy OCTOPUS_REVIEWER_FLIP values (1/on/true/yes/0/off/false/no) as
+# honoured, but octo_features_choice() only passes an env value through when
+# it matches a declared choice ("claude"/"codex") for the codex-reviewer-flip
+# feature. On the normal path (features.sh sourced, as orchestrate.sh does),
+# the legacy values were silently dropped and resolution fell through to the
+# ledger/manifest default instead. This must be run with features.sh sourced
+# to exercise the real path — asserting on the case arms in isolation passes
+# while the underlying bug is present.
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+
+trap 'rm -rf "$TEST_TMP_DIR"' EXIT INT TERM
+tmp_bin="$TEST_TMP_DIR/bin"
+tmp_home="$TEST_TMP_DIR/home"
+mkdir -p "$tmp_bin" "$tmp_home"
+cat > "$tmp_bin/codex" <<'MOCK_CODEX'
+#!/usr/bin/env bash
+exit 0
+MOCK_CODEX
+chmod +x "$tmp_bin/codex"
+
+
+run_reviewer_flip() {
+    local value="$1"
+    env "HOME=$tmp_home" "PATH=$tmp_bin:$PATH" "OCTOPUS_REVIEWER_FLIP=$value" "OCTOPUS_LEGACY_ROLES=0" \
+        bash -c '
+            set -euo pipefail
+            export PLUGIN_DIR="$1"
+            source "$1/scripts/lib/features.sh"
+            source "$1/scripts/lib/agent-utils.sh"
+            mapping="$(get_role_mapping reviewer)"
+            case "$mapping" in
+                claude-opus:*) echo FLIPPED ;;
+                codex-review:*) echo not-flipped ;;
+                *) printf "unexpected reviewer mapping: %s\n" "$mapping" >&2; exit 1 ;;
+            esac
+        ' bash "$PROJECT_ROOT"
+}
+
+for value in claude 1 on true yes; do
+    test_case "OCTOPUS_REVIEWER_FLIP=$value flips review to claude"
+    got="$(run_reviewer_flip "$value")"
+    if [[ "$got" == "FLIPPED" ]]; then
+        test_pass
+    else
+        test_fail "expected FLIPPED, got $got"
+    fi
+done
+
+for value in codex 0 off false no; do
+    test_case "OCTOPUS_REVIEWER_FLIP=$value keeps review on codex"
+    got="$(run_reviewer_flip "$value")"
+    if [[ "$got" == "not-flipped" ]]; then
+        test_pass
+    else
+        test_fail "expected not-flipped, got $got"
+    fi
+done
+    ;;
+
+review-security-native-first)
+PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+
+
+REVIEW_CMD="$PROJECT_ROOT/commands/review.md"
+SECURITY_CMD="$PROJECT_ROOT/commands/security.md"
+CONTEXT_SKILL="$(resolve_claude_skill_path "skill-context-detection")"
+
+grep -q 'enhanced multi-LLM review' "$REVIEW_CMD"
+grep -q 'Claude-native `/review`' "$REVIEW_CMD"
+grep -q 'enhanced multi-LLM or adversarial security audit' "$SECURITY_CMD"
+grep -q 'Claude-native `/security-review`' "$SECURITY_CMD"
+grep -q 'Claude-native `/review` for ordinary review' "$CONTEXT_SKILL"
+grep -q 'Claude-native `/security-review` for ordinary security review' "$CONTEXT_SKILL"
+
+echo "PASS: review and security surfaces reflect native-first escalation semantics"
+    ;;
+
+review-context-profile)
+# Tests for code-review JSON profile contract context support.
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+
+
+REVIEW_SH="$PROJECT_ROOT/scripts/lib/review.sh"
+ORCH="$PROJECT_ROOT/scripts/orchestrate.sh"
+
+assert_contains() {
+    local file="$1"
+    local pattern="$2"
+    local label="$3"
+    test_case "$label"
+    if grep -qF "$pattern" "$file"; then
+        test_pass
+    else
+        test_fail "missing pattern: $pattern"
+    fi
+}
+
+assert_contains "$REVIEW_SH" "contextFile" "review profile accepts contextFile"
+assert_contains "$REVIEW_SH" "contextText" "review profile accepts contextText"
+assert_contains "$REVIEW_SH" "contextLabel" "review profile accepts contextLabel"
+assert_contains "$REVIEW_SH" "OCTOPUS_REVIEW_CONTEXT_CHARS" "review context has bounded size"
+assert_contains "$REVIEW_SH" "fails the supplied task contract" "review prompt checks task contract conformance"
+assert_contains "$REVIEW_SH" "contextFile is not readable" "missing contextFile fails clearly"
+assert_contains "$REVIEW_SH" "contextFile escapes workspace root" "contextFile is restricted to workspace root"
+assert_contains "$REVIEW_SH" "context_file_resolved" "contextFile is resolved before reading"
+assert_contains "$REVIEW_SH" "octo_proof_finalize" "unreadable contextFile finalizes proof packet"
+assert_contains "$REVIEW_SH" "provider_status_file" "unreadable contextFile cleans up provider status"
+assert_contains "$REVIEW_SH" "...[truncated]" "truncated review context is marked"
+assert_contains "$ORCH" "contextFile, contextText, contextLabel" "code-review help documents context fields"
+assert_contains "$ORCH" "plan-conformance" "code-review help shows plan-conformance example"
+    ;;
+
+review-profile-batch)
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+# Run the parser from review_run in isolation, without provider or credential access.
+parser="$(sed -n '/^    local profile_values=()/,/^    artifact_id="/p' "$ROOT/scripts/lib/review.sh")"
+[[ -n "$parser" && "$parser" == *'artifact_id="'* ]] || {
+    printf '%s\n' 'Review profile parser extraction failed' >&2
+    exit 1
+}
+# The extracted parser reads profile_json and assigns the output variables.
+# shellcheck disable=SC2034,SC2154
+parse() {
+    local profile_json="$1"
+    source "$TMP/parser.sh" || return 1
+    printf '%s\0' "$target" "$focus" "$provenance" "$autonomy" "$publish" "$debate" "$history" "$context_file" "$context_text" "$context_label" "$artifact_id"
+}
+TMP="$TEST_TMP_DIR/review-profile"
+mkdir -p "$TMP"
+printf '%s\n' "$parser" > "$TMP/parser.sh"
+test_case "missing and null values preserve all defaults and empty positions"
+parse '{"target":null,"contextFile":null,"context_text":null}' > "$TMP/actual"
+printf '%s\0' staged correctness,security,architecture,tdd unknown supervised ask auto auto '' '' 'Review context / task contract' '' > "$TMP/expected"
+if cmp -s "$TMP/actual" "$TMP/expected"; then test_pass; else test_fail "default field mismatch"; fi
+test_case "empty fields, embedded tabs/newlines, model-qualified values and trailing newline semantics"
+parse '{"target":"codex:vendor/model","focus":[],"provenance":"","autonomy":"supervised","publish":"never","debate":"off","history":"fresh","context_file":"","contextText":"a\tb\nc\n\n","contextLabel":"x\ny","artifact_id":"test"}' > "$TMP/actual"
+printf '%s\0' codex:vendor/model '' '' supervised never off fresh '' $'a\tb\nc' $'x\ny' test > "$TMP/expected"
+if cmp -s "$TMP/actual" "$TMP/expected"; then test_pass; else test_fail "string fields changed"; fi
+test_case "invalid JSON fails closed"
+if parse '{' >/dev/null 2>&1; then test_fail "invalid profile accepted"; else test_pass; fi
+    ;;
+
+    *) exit 2 ;;
+esac
+
+if [[ -n "$AFTER_ALL_HOOK" ]]; then
+    eval "$AFTER_ALL_HOOK"
+fi
+{
+    printf '%s %s %s %s\n' "$TESTS_TOTAL" "$TESTS_PASSED" "$TESTS_FAILED" "$TESTS_SKIPPED"
+    if [[ "$TESTS_FAILED" -gt 0 ]]; then
+        for detail in "${FAILED_TESTS[@]}"; do printf 'failed\0%s\0' "$detail"; done
+    fi
+    if [[ "$TESTS_SKIPPED" -gt 0 ]]; then
+        for detail in "${SKIPPED_TESTS[@]}"; do printf 'skipped\0%s\0' "$detail"; done
+    fi
+} > "$SECTION_DIR/results"
