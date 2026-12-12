@@ -38,6 +38,9 @@ These fixes address part of [#1304](https://github.com/nyldn/claude-octopus/issu
   ([#1629](https://github.com/nyldn/claude-octopus/pull/1629))
 - Run Doctor early-dispatch tests in parallel with isolated fixtures.
   ([#1630](https://github.com/nyldn/claude-octopus/pull/1630))
+- Parallelize provider availability parity tests and batch CheaperInference
+  configuration checks.
+  ([#1633](https://github.com/nyldn/claude-octopus/pull/1633))
 
 ## [11.33.5] - 2026-12-11
 
