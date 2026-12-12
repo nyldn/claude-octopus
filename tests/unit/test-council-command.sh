@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Cases and scenario helpers are invoked indirectly by the case runner below.
+# shellcheck disable=SC2329
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -6,7 +8,120 @@ PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
 source "$SCRIPT_DIR/../helpers/test-framework.sh"
 
+# ---------------------------------------------------------------------------
+# Run lifecycle. Installed before this file creates anything, so a signal at
+# any point stops the run and removes TEST_TMP_DIR. The case runner is below.
+# ---------------------------------------------------------------------------
+# Every process started from here inherits the tag, so one sweep also finds
+# descendants that left their case's process group or session (setsid, script).
+OCTO_COUNCIL_RUN_TAG="$$.$RANDOM.$RANDOM.$(date +%s)"
+export OCTO_COUNCIL_RUN_TAG
+_CT_RUN=""
+_CT_DIR=""
+_CT_ACTIVE=""
+_CT_PIDS=()
+_CT_IN_LAUNCH=0
+_CT_PENDING_SIG=""
+
+# Print live processes carrying this run's tag, except this shell.
+_ct_tagged_pids() {
+    local entry pid
+    if [[ -r /proc/self/environ ]]; then
+        # env -u keeps the scanner itself out of its own results.
+        for entry in $(env -u OCTO_COUNCIL_RUN_TAG grep -lsxzF \
+                "OCTO_COUNCIL_RUN_TAG=$OCTO_COUNCIL_RUN_TAG" /proc/[0-9]*/environ 2>/dev/null); do
+            pid="${entry#/proc/}"
+            pid="${pid%/environ}"
+            if [[ "$pid" != "$$" ]]; then printf '%s\n' "$pid"; fi
+        done
+    else
+        env -u OCTO_COUNCIL_RUN_TAG ps -A -wwE -o pid= -o command= 2>/dev/null |
+            while read -r pid entry; do
+                case " $entry " in
+                    *" OCTO_COUNCIL_RUN_TAG=$OCTO_COUNCIL_RUN_TAG "*)
+                        if [[ "$pid" != "$$" ]]; then printf '%s\n' "$pid"; fi ;;
+                esac
+            done
+    fi
+    return 0
+}
+
+# One pass over every running case: TERM all groups and tagged processes, a
+# single short grace, then KILL. Never a per-case wait or process-table walk.
+_ct_teardown() {
+    local i p tagged
+    for i in $_CT_ACTIVE; do kill -TERM -- "-${_CT_PIDS[i]}" 2>/dev/null || true; done
+    tagged="$(_ct_tagged_pids)"
+    for p in $tagged; do kill -TERM "$p" 2>/dev/null || true; done
+    sleep 0.08
+    for i in $_CT_ACTIVE; do kill -KILL -- "-${_CT_PIDS[i]}" 2>/dev/null || true; done
+    for p in $tagged; do kill -KILL "$p" 2>/dev/null || true; done
+    _CT_ACTIVE=""
+}
+
+_ct_abort() {
+    trap '' INT TERM HUP
+    if [[ -n "${_CT_ACTIVE// /}" ]]; then _ct_teardown; fi
+    echo -e "\n${RED}Council Command suite interrupted; stopped running cases.${NC}" >&2
+    exit "$1"
+}
+
+# A signal between a fork and its registration would miss the new case, so
+# _ct_launch defers it and aborts once the case is recorded.
+_ct_signal() {
+    if [[ "$_CT_IN_LAUNCH" == 1 ]]; then
+        _CT_PENDING_SIG="$1"
+        return 0
+    fi
+    _ct_abort "$1"
+}
+
+_ct_on_exit() {
+    local i p
+    for i in $_CT_ACTIVE; do kill -KILL -- "-${_CT_PIDS[i]}" 2>/dev/null || true; done
+    for p in $(_ct_tagged_pids); do kill -KILL "$p" 2>/dev/null || true; done
+    # The run ended under its own control; the guardian has nothing to do.
+    { printf 'done\n' >&9; } 2>/dev/null || true
+    cleanup_test_environment
+}
+
+# Runs in its own process group and waits for the run's FIFO to close. A CI
+# supervisor kills the suite's group with SIGKILL and no grace, so no trap
+# runs; the guardian then stops the case groups and tagged processes instead.
+_ct_guardian() {
+    local line="" i p
+    trap '' INT TERM HUP
+    IFS= read -r line <&8 || true
+    if [[ "$line" == "done" ]]; then exit 0; fi
+    if [[ -f "$_CT_RUN/pgids" ]]; then
+        while read -r i p; do
+            if [[ ! -f "$_CT_DIR/$i.res" ]]; then kill -KILL -- "-$p" 2>/dev/null || true; fi
+        done < "$_CT_RUN/pgids"
+    fi
+    for p in $(_ct_tagged_pids); do kill -KILL "$p" 2>/dev/null || true; done
+    rm -rf "$TEST_TMP_DIR"
+    exit 0
+}
+
+trap _ct_on_exit EXIT
+trap '_ct_signal 130' INT
+trap '_ct_signal 143' TERM
+trap '_ct_signal 129' HUP
+
 test_suite "Council Command"
+
+# All run state lives in a fresh directory, so a retry with the same explicit
+# TEST_TMP_DIR never reads an earlier run's results or scenarios.
+_CT_RUN="$(mktemp -d "$TEST_TMP_DIR/council-run.XXXXXX")"
+_CT_DIR="$_CT_RUN/cases"
+mkdir "$_CT_DIR"
+mkfifo "$_CT_RUN/alive"
+# shellcheck disable=SC2094 # one FIFO: the suite holds the write end, the guardian the read end
+exec 9<>"$_CT_RUN/alive" 8<"$_CT_RUN/alive"
+set -m
+_ct_guardian 9>&- </dev/null >/dev/null 2>&1 &
+set +m
+exec 8<&-
 
 CACHED_COUNCIL_QUICK_DRY_RUN_SUMMARY=""
 CACHED_COUNCIL_STANDARD_RUN_DIR=""
@@ -14,10 +129,11 @@ CACHED_COUNCIL_CHAIR_FALLBACK_RUN_DIR=""
 CACHED_COUNCIL_CHAIR_FALLBACK_OUTPUT=""
 CACHED_COUNCIL_ALL_APPROVE_RUN_DIR=""
 # Scenario runs shared by several read-only cases. The first caller claims each
-# directory with an atomic mkdir and runs the scenario; every later caller (a
-# forked case, or the runner resolving paths) only locates the result.
-COUNCIL_TEST_CACHE_DIR="$TEST_TMP_DIR/shared-scenarios"
-mkdir -p "$COUNCIL_TEST_CACHE_DIR"
+# directory with an atomic mkdir and runs the scenario; it publishes the result
+# with a .ready marker only after the run exits 0. Every later caller (a forked
+# case, or the runner resolving paths) trusts only a published scenario.
+COUNCIL_TEST_CACHE_DIR="$_CT_RUN/shared-scenarios"
+mkdir "$COUNCIL_TEST_CACHE_DIR"
 
 test_council_command_files_are_registered() {
     test_case "Council command and skill are registered"
@@ -99,8 +215,9 @@ prepare_cached_quick_dry_run() {
     local tmp_dir="$COUNCIL_TEST_CACHE_DIR/quick-dry-run"
     if mkdir "$tmp_dir" 2>/dev/null; then
         council_run --dry-run --goal advice --depth quick --benchmark auto \
-            --output-dir "$tmp_dir" "Should we use Redis?"
+            --output-dir "$tmp_dir" "Should we use Redis?" && : > "$tmp_dir.ready"
     fi
+    [[ -f "$tmp_dir.ready" ]] || return 1
     CACHED_COUNCIL_QUICK_DRY_RUN_SUMMARY="$(find "$tmp_dir" -name summary.json -type f | head -1)"
     [[ -f "$CACHED_COUNCIL_QUICK_DRY_RUN_SUMMARY" ]]
 }
@@ -111,8 +228,10 @@ prepare_cached_standard_fixture_run() {
     if mkdir "$tmp_dir" 2>/dev/null; then
         OCTOPUS_COUNCIL_FIXTURE=full-success \
         OCTOPUS_COUNCIL_PROVIDER_FIXTURE='claude:available,codex:available,agy:available' \
-            council_run --goal advice --depth standard --output-dir "$tmp_dir" "Should we use Redis?"
+            council_run --goal advice --depth standard --output-dir "$tmp_dir" "Should we use Redis?" &&
+            : > "$tmp_dir.ready"
     fi
+    [[ -f "$tmp_dir.ready" ]] || return 1
     CACHED_COUNCIL_STANDARD_RUN_DIR="$(find "$tmp_dir" -mindepth 1 -maxdepth 1 -type d | head -1)"
     [[ -f "$CACHED_COUNCIL_STANDARD_RUN_DIR/summary.json" ]]
 }
@@ -126,8 +245,9 @@ prepare_cached_chair_fallback_run() {
         OCTOPUS_COUNCIL_FAIL_PERSONAS='strategy-analyst' \
         OCTOPUS_COUNCIL_PROVIDER_FIXTURE='claude:available,codex:available,agy:available' \
             council_run --depth quick --output-dir "$tmp_dir" "Review auth" \
-            >"$CACHED_COUNCIL_CHAIR_FALLBACK_OUTPUT" 2>&1
+            >"$CACHED_COUNCIL_CHAIR_FALLBACK_OUTPUT" 2>&1 && : > "$tmp_dir.ready"
     fi
+    [[ -f "$tmp_dir.ready" ]] || return 1
     CACHED_COUNCIL_CHAIR_FALLBACK_RUN_DIR="$(find "$tmp_dir" -mindepth 1 -maxdepth 1 -type d | head -1)"
     [[ -f "$CACHED_COUNCIL_CHAIR_FALLBACK_RUN_DIR/summary.json" ]]
 }
@@ -138,8 +258,10 @@ prepare_cached_all_approve_run() {
     if mkdir "$tmp_dir" 2>/dev/null; then
         OCTOPUS_COUNCIL_FIXTURE=full-success \
         OCTOPUS_COUNCIL_PROVIDER_FIXTURE='codex:available,agy:available' \
-            council_run --depth standard --output-dir "$tmp_dir" "Review X" >/dev/null 2>&1 || true
+            council_run --depth standard --output-dir "$tmp_dir" "Review X" >/dev/null 2>&1 &&
+            : > "$tmp_dir.ready"
     fi
+    [[ -f "$tmp_dir.ready" ]] || return 1
     CACHED_COUNCIL_ALL_APPROVE_RUN_DIR="$(find "$tmp_dir" -mindepth 1 -maxdepth 1 -type d | head -1)"
     [[ -f "$CACHED_COUNCIL_ALL_APPROVE_RUN_DIR/summary.json" ]]
 }
@@ -3875,17 +3997,14 @@ test_council_seats_array_makes_quorum_inspectable() {
 # first, one at a time, while nothing else is running. Output is replayed in
 # declaration order and the pass/fail counts are summed into this shell. Each
 # case gets its own process group and TEST_TMP_DIR; the group is killed when the
-# case finishes, and every running group is killed on INT, TERM or HUP.
+# case finishes, and every running group is killed on INT, TERM or HUP. Escaped
+# descendants are found by OCTO_COUNCIL_RUN_TAG (see Run lifecycle at the top).
 
 _CT_NAMES=()
 _CT_KINDS=()
-_CT_PIDS=()
 _CT_DONE=()
 _CT_NEXT=0
-_CT_ACTIVE=""
 _CT_CACHE_READY=0
-_CT_DIR="$TEST_TMP_DIR/cases"
-mkdir -p "$_CT_DIR"
 
 _ct_add() { local n="${#_CT_NAMES[@]}"; _CT_NAMES[n]="$1"; _CT_KINDS[n]="$2"; }
 _ct_case() { _ct_add "$1" case; }
@@ -3913,15 +4032,16 @@ _ct_child() {
     TESTS_TOTAL=0; TESTS_PASSED=0; TESTS_FAILED=0; TESTS_SKIPPED=0
     FAILED_TESTS=(); SKIPPED_TESTS=()
     _COUNCIL_TEST_LIB_FRESH=1
+    local rc=0
     if [[ "$kind" == prep ]]; then
-        # Matches the original callers: `prepare_cached_* || test_fail ...`.
-        "$fn" || true
+        # The runner fails the suite unless this reports 0 and the scenario is published.
+        "$fn" || rc=$?
     else
         "$fn"
     fi
     # Bash 3.2 skips a backgrounded function's EXIT trap on a normal exit.
     trap - EXIT
-    _ct_child_report 0
+    _ct_child_report "$rc"
 }
 
 _ct_child_report() {
@@ -3937,29 +4057,14 @@ _ct_child_report() {
 _ct_launch() {
     local i="$1"
     _CT_BASE="$_CT_DIR/$i"
-    _ct_child "${_CT_NAMES[i]}" "${_CT_KINDS[i]}" </dev/null >"$_CT_BASE.out" 2>&1 &
+    _CT_IN_LAUNCH=1
+    # 9>&-: only the suite may hold the guardian's FIFO open.
+    _ct_child "${_CT_NAMES[i]}" "${_CT_KINDS[i]}" </dev/null >"$_CT_BASE.out" 2>&1 9>&- &
     _CT_PIDS[i]=$!
     _CT_ACTIVE="$_CT_ACTIVE $i"
-}
-
-# Kill a finished or abandoned case's whole tree: its process group (detached
-# seats ignore INT/TERM/HUP but stay in the group) plus any descendant that
-# changed group, such as the session script(1) creates.
-_ct_kill_tree() {
-    local root="$1" pids="$1" frontier="$1" next p pp
-    local table
-    table="$(ps -A -o pid= -o ppid= 2>/dev/null || true)"
-    while [[ -n "$frontier" ]]; do
-        next=""
-        while read -r p pp; do
-            [[ -n "$p" ]] || continue
-            case " $frontier " in *" $pp "*) next="$next $p" ;; esac
-        done <<< "$table"
-        pids="$pids $next"
-        frontier="${next# }"
-    done
-    kill -KILL -- "-$root" 2>/dev/null || true
-    for p in $pids; do kill -KILL "$p" 2>/dev/null || true; done
+    printf '%s %s\n' "$i" "$!" >> "$_CT_RUN/pgids"
+    _CT_IN_LAUNCH=0
+    if [[ -n "$_CT_PENDING_SIG" ]]; then _ct_abort "$_CT_PENDING_SIG"; fi
 }
 
 _ct_reap() {
@@ -3984,10 +4089,13 @@ _ct_collect() {
         read -r rc total passed failed skipped < "$base.res"
     fi
     if [[ "${_CT_KINDS[i]}" == prep ]]; then
-        # Dependent cases report a failed scenario; show its output for diagnosis.
-        if ! "$fn" >/dev/null 2>&1; then
-            echo -e "${RED}Shared scenario $fn produced no result:${NC}"
+        # Fail closed: the worker must report exit 0 and the scenario must be published.
+        if [[ "$rc" != 0 ]] || ! "$fn" >/dev/null 2>&1; then
+            echo -e "${RED}  ✗ FAIL${NC} shared scenario $fn was not published (status $rc)"
             cat "$base.out" 2>/dev/null || true
+            TESTS_TOTAL=$((TESTS_TOTAL + 1))
+            TESTS_FAILED=$((TESTS_FAILED + 1))
+            FAILED_TESTS+=("$fn: shared scenario was not published (status $rc)")
         fi
         return 0
     fi
@@ -4026,6 +4134,7 @@ _ct_run() {
     while [[ -n "$pending" || -n "${_CT_ACTIVE// /}" ]]; do
         _ct_reap
         _ct_flush
+        # shellcheck disable=SC2086 # split the slot list into positional parameters
         set -- $_CT_ACTIVE
         running=$#
         while [[ -n "$pending" && "$running" -lt "$max" ]]; do
@@ -4038,19 +4147,13 @@ _ct_run() {
             _ct_launch "$i"
             running=$((running + 1))
         done
-        if [[ -n "${_CT_ACTIVE// /}" ]]; then sleep 0.1; fi
+        if [[ -n "${_CT_ACTIVE// /}" ]]; then
+            # wait returns as soon as a trapped signal arrives; a foreground sleep would delay the abort.
+            sleep 0.1 9>&- &
+            wait "$!" || true
+        fi
     done
     _ct_flush
-}
-
-_ct_abort() {
-    local status="$1" i
-    trap - INT TERM HUP
-    for i in $_CT_ACTIVE; do _ct_kill_tree "${_CT_PIDS[i]}"; done
-    for i in $_CT_ACTIVE; do wait "${_CT_PIDS[i]}" 2>/dev/null || true; done
-    _CT_ACTIVE=""
-    echo -e "\n${RED}Council Command suite interrupted; stopped running cases.${NC}" >&2
-    exit "$status"
 }
 
 # Shared scenarios occupy the first slots so they start first and resolve
@@ -4175,9 +4278,6 @@ COUNCIL_TEST_JOBS="${COUNCIL_TEST_JOBS:-$(_ct_default_jobs)}"
 [[ "$COUNCIL_TEST_JOBS" =~ ^[1-9][0-9]*$ ]] || COUNCIL_TEST_JOBS="$(_ct_default_jobs)"
 
 load_council_lib || true
-trap '_ct_abort 130' INT
-trap '_ct_abort 143' TERM
-trap '_ct_abort 129' HUP
 set -m
 
 _ct_serial_slots="" _ct_first_slots="" _ct_pool_slots="" _ct_cached_slots=""
@@ -4195,5 +4295,4 @@ _ct_run 1 $_ct_serial_slots
 _ct_run "$COUNCIL_TEST_JOBS" $_ct_first_slots $_ct_pool_slots $_ct_cached_slots
 
 set +m
-trap - INT TERM HUP
 test_summary
