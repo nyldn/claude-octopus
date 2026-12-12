@@ -17,19 +17,47 @@ if [[ "${1:-}" != --section ]]; then
     # shellcheck source=tests/helpers/test-framework.sh
     source "$SUITE_DIR/../helpers/test-framework.sh"
 
+    section_bash="$BASH"
+    if ! "$section_bash" -c : >/dev/null 2>&1; then
+        section_bash="$(command -v bash)"
+    fi
+
     section_pid=
     stop_section() {
-        if [[ -n "$section_pid" ]] && kill -0 -- "-$section_pid" 2>/dev/null; then
-            # The worker and its commands share this process group. Give
-            # cooperative cleanup a chance before killing remaining commands.
-            kill -TERM -- "-$section_pid" 2>/dev/null || :
-            sleep 0.3
-            kill -KILL -- "-$section_pid" 2>/dev/null || :
+        local target="${section_pid:-}" pids pid tries=0 stat
+        if [[ -z "$target" ]]; then
+            return 0
         fi
-        if [[ -n "$section_pid" ]]; then
-            wait "$section_pid" 2>/dev/null || :
-            section_pid=
+        pids="$(ps -ax -o pid= -o ppid= 2>/dev/null | awk -v root="$target" '
+            { parent[$1] = $2 }
+            END {
+                for (p in parent) {
+                    cur = p
+                    while (cur != "" && cur > 1) {
+                        if (cur == root) { print p; break }
+                        if (!(cur in parent)) break
+                        cur = parent[cur]
+                    }
+                }
+            }')"
+        if [[ -n "$pids" ]]; then
+            for pid in $pids; do
+                kill -TERM "$pid" 2>/dev/null || :
+            done
+            while [[ "$tries" -lt 15 ]]; do
+                stat="$(ps -o stat= -p "$target" 2>/dev/null | tr -d '[:space:]')" || stat=""
+                if [[ -z "$stat" || "$stat" == Z* ]]; then
+                    break
+                fi
+                sleep 0.02
+                tries=$((tries + 1))
+            done
+            for pid in $pids; do
+                kill -KILL "$pid" 2>/dev/null || :
+            done
         fi
+        wait "$target" 2>/dev/null || :
+        section_pid=
     }
 
     cleanup_suite() {
@@ -43,8 +71,8 @@ if [[ "${1:-}" != --section ]]; then
         local total passed failed skipped kind detail
         mkdir -p "$section"/{home,tmp,workspace,data,fixtures/mock-bin}
 
-        # Job control gives this worker a separate process group even in CI.
-        "$BASH" "$SUITE_FILE" --section "$name" "$section" &
+        # Stay in the caller's process group so SIGKILL to the caller stops workers.
+        "$section_bash" "$SUITE_FILE" --section "$name" "$section" </dev/null &
         section_pid=$!
         wait "$section_pid" || status=$?
         stop_section
@@ -72,13 +100,15 @@ if [[ "${1:-}" != --section ]]; then
 
     trap cleanup_suite EXIT
     interrupt_suite() {
-        local status="$1" groups group
+        local sig="$1" groups group
         trap '' INT TERM HUP
         # Some fixtures deliberately create their own sessions. Capture their
         # process groups while they are still descendants of this worker.
-        if [[ -n "${section_pid:-$!}" ]]; then
-            section_pid="${section_pid:-$!}"
-            groups="$(ps -ax -o pid= -o ppid= -o pgid= | awk -v root="$section_pid" '
+        if [[ -z "${section_pid:-}" ]]; then
+            section_pid="$(jobs -p 2>/dev/null | head -n 1 || true)"
+        fi
+        if [[ -n "${section_pid:-}" ]]; then
+            groups="$(ps -ax -o pid= -o ppid= -o pgid= 2>/dev/null | awk -v root="$section_pid" '
                 { parent[$1] = $2; group[$1] = $3 }
                 END {
                     for (pid in parent) {
@@ -101,13 +131,14 @@ if [[ "${1:-}" != --section ]]; then
                 kill -KILL -- "-$group" 2>/dev/null || :
             done <<< "$groups"
         fi
-        exit "$status"
+        cleanup_test_environment
+        trap - EXIT "$sig"
+        kill -"$sig" $$
     }
 
-    trap 'interrupt_suite 130' INT
-    trap 'interrupt_suite 143' TERM
-    trap 'interrupt_suite 129' HUP
-    set -m
+    trap 'interrupt_suite INT' INT
+    trap 'interrupt_suite TERM' TERM
+    trap 'interrupt_suite HUP' HUP
     test_suite "Refinement workflow efficiency"
     run_section refinement-efficiency
     run_section refinement-run
