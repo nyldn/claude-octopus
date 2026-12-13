@@ -596,8 +596,8 @@ PYCONSUMER
 done
 
 
-for retry_limit in 1 08; do
-    test_case "Factory preserves the original spec through remediation with retry limit $retry_limit"
+for retry_limit in 1 08 00; do
+    test_case "Factory honors decimal retry limit $retry_limit and preserves the original spec"
     if (
         source "$PROJECT_ROOT/scripts/lib/factory-spec.sh"
         case_dir="$TEST_TMP_DIR/remediation-spec-$retry_limit"
@@ -629,6 +629,14 @@ for retry_limit in 1 08; do
             esac
         }
         factory_run spec.md 0.20 "$retry_limit" true > output 2>&1 || { cat output >&2; exit 1; }
+        if [[ "$retry_limit" == 00 ]]; then
+            grep -Fxq "$late_constraint" initial-prompt &&
+                [[ ! -e remediation-prompt ]] &&
+                grep -Fq 'FACTORY COMPLETE' output &&
+                jq -e '.max_retries == 0' .octo/factory/*/session.json >/dev/null &&
+                jq -e '.verdict == "FAIL"' .octo/factory/*/satisfaction-scores.json >/dev/null
+            exit $?
+        fi
         grep -Fq '[RETRY 1/' output || { cat output >&2; exit 1; }
         grep -Fxq "$late_constraint" initial-prompt &&
             grep -Fxq "$late_constraint" remediation-prompt &&
