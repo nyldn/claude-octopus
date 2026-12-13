@@ -19,7 +19,7 @@ trap _octo_hook_exit EXIT
 
 CONFIG_CHANGE_DATA=""
 if [[ ! -t 0 ]]; then
-    CONFIG_CHANGE_DATA="$(cat)"
+    IFS= read -r -t 3 -d '' CONFIG_CHANGE_DATA || true
 fi
 
 SESSION_ID="${CLAUDE_SESSION_ID:-}"
@@ -35,14 +35,16 @@ if [[ "${VERBOSE:-false}" == "true" ]]; then
 fi
 
 if [[ -n "$CONFIG_CHANGE_DATA" ]]; then
-    # Detect fast mode toggle
-    if echo "$CONFIG_CHANGE_DATA" | grep -q '"fast"' 2>/dev/null; then
-        if [[ "${VERBOSE:-false}" == "true" ]]; then
-            echo "[ConfigChange] Fast mode setting changed" >&2
-        fi
-    fi
+    # Detect fast mode toggle (pure Bash; zero external spawns)
+    case "$CONFIG_CHANGE_DATA" in
+        *'"fast"'*)
+            if [[ "${VERBOSE:-false}" == "true" ]]; then
+                echo "[ConfigChange] Fast mode setting changed" >&2
+            fi
+            ;;
+    esac
 
-    # Detect Octopus-specific setting changes
+    # Detect Octopus-specific setting changes (pure Bash; zero external spawns)
     NEEDS_RELOAD=false
     for setting in OCTOPUS_ROUTING_MODE OCTOPUS_AUTONOMY OCTOPUS_OPUS_MODE \
                    OCTOPUS_MAX_COST_USD OCTOPUS_MAX_PARALLEL_AGENTS \
@@ -50,12 +52,14 @@ if [[ -n "$CONFIG_CHANGE_DATA" ]]; then
                    OCTOPUS_WEBHOOK_URL OCTOPUS_AGY_SANDBOX OCTOPUS_CODEX_SANDBOX \
                    OCTOPUS_MEMORY_INJECTION OCTOPUS_PERSONA_PACKS OCTOPUS_COST_WARNINGS \
                    OCTOPUS_TOOL_POLICIES; do
-        if echo "$CONFIG_CHANGE_DATA" | grep -q "\"$setting\"" 2>/dev/null; then
-            NEEDS_RELOAD=true
-            if [[ "${VERBOSE:-false}" == "true" ]]; then
-                echo "[ConfigChange] Octopus setting changed: $setting" >&2
-            fi
-        fi
+        case "$CONFIG_CHANGE_DATA" in
+            *"\"$setting\""*)
+                NEEDS_RELOAD=true
+                if [[ "${VERBOSE:-false}" == "true" ]]; then
+                    echo "[ConfigChange] Octopus setting changed: $setting" >&2
+                fi
+                ;;
+        esac
     done
 
     # Write reload signal for orchestrate.sh to pick up on next invocation

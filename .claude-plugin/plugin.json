@@ -1,7 +1,7 @@
 {
   "name": "octo",
-  "version": "11.33.6",
-  "description": "v11.33.6 \u2014 Factory checks holdout evidence before reporting, and /octo:prd runs external research again. Run /octo:setup.",
+  "version": "11.34.0",
+  "description": "v11.34.0 - Consolidated Claude hooks with an isolated PreToolUse safety guard, tiered commands and skills, and faster dormant sessions. Run /octo:setup.",
   "author": {
     "name": "nyldn",
     "url": "https://github.com/nyldn"

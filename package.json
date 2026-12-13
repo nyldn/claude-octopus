@@ -1,6 +1,6 @@
 {
   "name": "@anthropic-plugins/claude-octopus",
-  "version": "11.33.6",
+  "version": "11.34.0",
   "description": "Claude Octopus - Multi-AI orchestration plugin for Claude Code. Three brains, one workflow.",
   "main": "scripts/orchestrate.sh",
   "scripts": {
@@ -20,7 +20,10 @@
     ".codex-plugin/",
     ".cursor-plugin/",
     ".factory-plugin/",
+    ".github/plugin/",
     ".opencode/",
+    "opencode.json",
+    "adapters/",
     ".mcp.json",
     "scripts/",
     "commands/",
@@ -30,6 +33,7 @@
     "hooks/",
     "skills/",
     "codex-skills/",
+    "portable-skills/",
     "portable/",
     "docs/",
     "config/workflows/",
@@ -54,6 +58,11 @@
     "SECURITY.md",
     "CHANGELOG.md"
   ],
+  "pi": {
+    "skills": [
+      "./portable-skills"
+    ]
+  },
   "repository": {
     "type": "git",
     "url": "https://github.com/nyldn/claude-octopus.git"

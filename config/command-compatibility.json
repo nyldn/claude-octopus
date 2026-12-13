@@ -1,44 +1,220 @@
 {
-  "schema_version": 1,
-  "minimum_removal_version": "11.0.0",
+  "schema_version": 2,
+  "minimum_removal_version": "11.36.0",
+  "tiers": {
+    "core": [
+      "auto",
+      "debug",
+      "define",
+      "deliver",
+      "develop",
+      "discover",
+      "embrace",
+      "plan",
+      "research",
+      "review",
+      "security",
+      "setup"
+    ],
+    "supported": [
+      "brainstorm",
+      "council",
+      "debate",
+      "deck",
+      "design-ui-ux",
+      "docs",
+      "extract",
+      "guide",
+      "model-config",
+      "prd",
+      "prd-score",
+      "preflight",
+      "quick",
+      "refine",
+      "retro",
+      "sentinel",
+      "spec",
+      "tdd",
+      "whats-new"
+    ],
+    "advanced": [
+      "careful",
+      "discipline",
+      "factory",
+      "freeze",
+      "guard",
+      "history",
+      "km",
+      "loop",
+      "meta-prompt",
+      "multi",
+      "parallel",
+      "pipeline",
+      "resume",
+      "schedule",
+      "scheduler",
+      "staged-review",
+      "unfreeze",
+      "usage"
+    ],
+    "deprecated": [
+      "budget-mode",
+      "costs",
+      "dev",
+      "ladder",
+      "octo",
+      "premium-mode",
+      "standard-mode"
+    ]
+  },
   "entries": [
     {
       "command": "budget-mode",
       "destination": "model-config",
+      "replacement": "/octo:model-config cost-mode budget",
       "arguments": {
         "cost_mode": "budget"
       },
-      "removal_version": "11.0.0"
+      "deprecated_in": "10.0.0",
+      "removal_version": "11.36.0"
     },
     {
       "command": "standard-mode",
       "destination": "model-config",
+      "replacement": "/octo:model-config cost-mode standard",
       "arguments": {
         "cost_mode": "standard"
       },
-      "removal_version": "11.0.0"
+      "deprecated_in": "10.0.0",
+      "removal_version": "11.36.0"
     },
     {
       "command": "premium-mode",
       "destination": "model-config",
+      "replacement": "/octo:model-config cost-mode premium",
       "arguments": {
         "cost_mode": "premium"
       },
-      "removal_version": "11.0.0"
+      "deprecated_in": "10.0.0",
+      "removal_version": "11.36.0"
     },
     {
       "command": "octo",
       "destination": "auto",
+      "replacement": "/octo:auto",
       "arguments": {},
-      "removal_version": "11.0.0"
+      "deprecated_in": "10.0.0",
+      "removal_version": "11.36.0"
     },
     {
       "command": "costs",
       "destination": "usage",
+      "replacement": "/octo:usage --view costs",
       "arguments": {
         "view": "costs"
       },
-      "removal_version": "11.0.0"
+      "deprecated_in": "10.0.0",
+      "removal_version": "11.36.0"
+    },
+    {
+      "command": "ladder",
+      "destination": "refine",
+      "replacement": "/octo:refine",
+      "arguments": {},
+      "deprecated_in": "11.34.0",
+      "removal_version": "11.36.0"
+    },
+    {
+      "command": "dev",
+      "destination": "km",
+      "replacement": "/octo:km off",
+      "arguments": {
+        "mode": "off"
+      },
+      "deprecated_in": "11.34.0",
+      "removal_version": "11.36.0"
     }
-  ]
+  ],
+  "aliases": {
+    "configure": {
+      "target": "setup",
+      "kind": "command"
+    },
+    "config": {
+      "target": "setup",
+      "kind": "command"
+    },
+    "init": {
+      "target": "setup",
+      "kind": "command"
+    },
+    "install": {
+      "target": "setup",
+      "kind": "command"
+    },
+    "settings": {
+      "target": "setup",
+      "kind": "command"
+    },
+    "wizard": {
+      "target": "setup",
+      "kind": "command"
+    },
+    "octopus-configure": {
+      "target": "setup",
+      "kind": "command"
+    },
+    "sys-setup": {
+      "target": "setup",
+      "kind": "command"
+    },
+    "ex": {
+      "target": "extract",
+      "kind": "command"
+    },
+    "extr": {
+      "target": "extract",
+      "kind": "command"
+    },
+    "cost": {
+      "target": "usage",
+      "kind": "command"
+    },
+    "optimize": {
+      "target": "auto",
+      "kind": "command"
+    },
+    "optimise": {
+      "target": "auto",
+      "kind": "command"
+    },
+    "router": {
+      "target": "auto",
+      "kind": "command"
+    },
+    "smart": {
+      "target": "auto",
+      "kind": "command"
+    },
+    "update": {
+      "target": "skill-doctor",
+      "kind": "skill"
+    },
+    "update-clis": {
+      "target": "skill-doctor",
+      "kind": "skill"
+    },
+    "sys-update": {
+      "target": "skill-doctor",
+      "kind": "skill"
+    },
+    "co-research": {
+      "target": "discover",
+      "kind": "command"
+    },
+    "co-discover": {
+      "target": "discover",
+      "kind": "command"
+    }
+  }
 }

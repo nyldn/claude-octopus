@@ -113,8 +113,10 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v7
 
-      - name: Verify Codex skills are up to date
-        run: ./scripts/build-codex-skills.sh --check
+      - name: Verify Codex and portable skills are up to date
+        run: |
+          ./scripts/build-codex-skills.sh --check
+          ./scripts/build-codex-skills.sh --target portable --check
 
       - name: Check for GNU-only sed patterns
         run: |
