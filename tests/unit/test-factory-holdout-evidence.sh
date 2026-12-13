@@ -596,7 +596,7 @@ PYCONSUMER
 done
 
 
-for retry_limit in 1 08 00; do
+for retry_limit in 1 08 00 0009007199254740991 18446744073709551616; do
     test_case "Factory honors decimal retry limit $retry_limit and preserves the original spec"
     if (
         source "$PROJECT_ROOT/scripts/lib/factory-spec.sh"
@@ -628,7 +628,16 @@ for retry_limit in 1 08 00; do
                 *) return 42 ;;
             esac
         }
-        factory_run spec.md 0.20 "$retry_limit" true > output 2>&1 || { cat output >&2; exit 1; }
+        rc=0
+        factory_run spec.md 0.20 "$retry_limit" true > output 2>&1 || rc=$?
+        if [[ "$retry_limit" == 18446744073709551616 ]]; then
+            [[ "$rc" == 1 && ! -e initial-prompt && ! -e remediation-prompt ]] &&
+                grep -Fq 'Factory max retries must be at most 9007199254740991' output &&
+                ! grep -q '^FACTORY_RUN_DIR=' output &&
+                ! compgen -G '.octo/factory/*/session.json' >/dev/null
+            exit $?
+        fi
+        [[ "$rc" == 0 ]] || { cat output >&2; exit 1; }
         if [[ "$retry_limit" == 00 ]]; then
             grep -Fxq "$late_constraint" initial-prompt &&
                 [[ ! -e remediation-prompt ]] &&

@@ -290,7 +290,8 @@ SPEC
 
     test_case "invalid ratios and retries are rejected before session metadata is written"
     invalid_values_rejected=true
-    for values in '1.5 1' 'word 1' '0.20 -1' '0.20 1.5'; do
+    for values in '1.5 1' 'word 1' '0.20 -1' '0.20 1.5' \
+        '0.20 9007199254740992' '0.20 0009007199254740993' '0.20 18446744073709551616'; do
         read -r ratio retries <<<"$values"
         RUN_DIR="$TEST_TMP_DIR/invalid-${ratio//[^A-Za-z0-9]/_}-${retries//[^A-Za-z0-9]/_}"
         mkdir -p "$RUN_DIR"
@@ -303,6 +304,17 @@ SPEC
         test_pass
     else
         test_fail "invalid holdout ratio or retry count reached session.json"
+    fi
+
+    test_case "session metadata preserves the largest exact retry limit with leading zeros"
+    RUN_DIR="$TEST_TMP_DIR/exact-retry-limit"
+    mkdir -p "$RUN_DIR"
+    if parse_factory_spec "$SPEC" "$RUN_DIR" '{}' 0.20 0009007199254740991 >/dev/null &&
+       python3 -I -c 'import json, sys; assert json.load(sys.stdin)["max_retries"] == 9007199254740991' \
+           < "$RUN_DIR/session.json"; then
+        test_pass
+    else
+        test_fail "the largest exact retry limit did not round-trip through session.json"
     fi
 
     test_case "omitted maturity data no longer reads a dynamically scoped caller variable"
