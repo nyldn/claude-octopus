@@ -104,41 +104,6 @@ function endsWithEscapedNewline(str) {
 }
 
 /**
- * Check whether a double-quoted YAML scalar string ends with an unescaped `"`.
- * @param {string} str
- * @returns {boolean}
- */
-function endsWithUnescapedDoubleQuote(str) {
-    if (str.length < 2 || !str.endsWith('"')) {
-        return false;
-    }
-    let backslashes = 0;
-    for (let k = str.length - 2; k >= 0 && str[k] === '\\'; k -= 1) {
-        backslashes += 1;
-    }
-    return backslashes % 2 === 0;
-}
-
-/**
- * Check whether a single-quoted YAML scalar string ends with a closing `'` (not `''`).
- * @param {string} str
- * @returns {boolean}
- */
-function endsWithUnescapedSingleQuote(str) {
-    if (str.length < 2 || !str.endsWith("'")) {
-        return false;
-    }
-    let quotes = 0;
-    for (let k = str.length - 1; k >= 0 && str[k] === "'"; k -= 1) {
-        quotes += 1;
-    }
-    if (quotes === str.length) {
-        return quotes % 2 === 0;
-    }
-    return quotes % 2 === 1;
-}
-
-/**
  * Decode standard YAML 1.2 double-quoted scalar escape sequences.
  * @param {string} raw
  * @returns {string}
@@ -173,6 +138,52 @@ function decodeYamlDoubleQuoted(raw) {
             }
         },
     );
+}
+
+/**
+ * Extract the inner text of a closed YAML double- or single-quoted scalar,
+ * allowing an optional trailing `# comment` separated by whitespace.
+ * Returns null if the scalar is unclosed or has invalid trailing non-comment text.
+ * @param {string} str
+ * @param {'"' | "'"} quoteChar
+ * @returns {string | null}
+ */
+function extractClosedQuotedScalar(str, quoteChar) {
+    if (str.length < 2 || !str.startsWith(quoteChar)) {
+        return null;
+    }
+    let idx = 1;
+    while (idx < str.length) {
+        const ch = str[idx];
+        if (quoteChar === '"') {
+            if (ch === '\\') {
+                if (idx + 1 >= str.length) {
+                    return null;
+                }
+                idx += 2;
+                continue;
+            }
+            if (ch === '"') {
+                const tail = str.slice(idx + 1);
+                if (tail === '' || /^[ \t]*$/.test(tail) || /^[ \t]+#.*$/.test(tail)) {
+                    return str.slice(1, idx);
+                }
+                return null;
+            }
+        } else if (ch === "'") {
+            if (str[idx + 1] === "'") {
+                idx += 2;
+                continue;
+            }
+            const tail = str.slice(idx + 1);
+            if (tail === '' || /^[ \t]*$/.test(tail) || /^[ \t]+#.*$/.test(tail)) {
+                return str.slice(1, idx);
+            }
+            return null;
+        }
+        idx += 1;
+    }
+    return null;
 }
 
 /**
@@ -216,20 +227,21 @@ export function parseSkillFrontmatter(raw) {
                 continue;
             }
             const rest = (match[1] || '').trim();
-            // Multiline YAML block scalar (`>`, `>-`, `>+`, `|`, `|-`, `|+`, with optional indent indicator)
-            if (/^[>|](?:[+-]?\d*|\d*[+-]?)$/.test(rest)) {
-                const folded = rest.startsWith('>');
-                const chompStrip = rest.includes('-');
-                const chompKeep = rest.includes('+');
-                const explicitIndentMatch = rest.match(/(\d+)/);
+            const headerNoComment = rest.replace(/[ \t]+#.*$/, '').trimEnd();
+            // Multiline YAML block scalar (`>`, `>-`, `>+`, `|`, `|-`, `|+`, with optional indent indicator / comment)
+            if (/^[>|](?:[+-]?\d*|\d*[+-]?)$/.test(headerNoComment)) {
+                const folded = headerNoComment.startsWith('>');
+                const chompStrip = headerNoComment.includes('-');
+                const chompKeep = headerNoComment.includes('+');
+                const explicitIndentMatch = headerNoComment.match(/(\d+)/);
                 const explicitIndent = explicitIndentMatch ? Number.parseInt(explicitIndentMatch[1], 10) : null;
-                /** @type {string[]} */
-                const blockLines = [];
-                let baseIndent = null;
+                /** @type {Array<{ raw: string, spaceOnly: boolean }>} */
+                const rawBlockLines = [];
+                let baseIndent = explicitIndent;
                 for (let j = i + 1; j < lines.length; j += 1) {
                     const line = lines[j];
-                    if (/^[ \t]*$/.test(line)) {
-                        blockLines.push('');
+                    if (/^[ ]*$/.test(line)) {
+                        rawBlockLines.push({ raw: line, spaceOnly: true });
                         continue;
                     }
                     const indentMatch = line.match(/^([ ]+)/);
@@ -237,13 +249,23 @@ export function parseSkillFrontmatter(raw) {
                         break;
                     }
                     if (baseIndent === null) {
-                        baseIndent = explicitIndent !== null ? explicitIndent : indentMatch[1].length;
+                        baseIndent = indentMatch[1].length;
                     }
                     if (indentMatch[1].length < baseIndent) {
                         break;
                     }
-                    blockLines.push(line.slice(baseIndent));
+                    rawBlockLines.push({ raw: line, spaceOnly: false });
                 }
+                const effectiveIndent = baseIndent ?? 0;
+                // Only lines containing <= effectiveIndent spaces (and no tabs/content) are blank lines.
+                // Space-only lines wider than effectiveIndent preserve their extra spaces as more-indented content.
+                /** @type {string[]} */
+                const blockLines = rawBlockLines.map((entry) => {
+                    if (entry.spaceOnly && entry.raw.length <= effectiveIndent) {
+                        return '';
+                    }
+                    return entry.raw.slice(effectiveIndent);
+                });
                 let trailingBlanks = 0;
                 while (blockLines.length > 0 && blockLines[blockLines.length - 1] === '') {
                     blockLines.pop();
@@ -293,12 +315,12 @@ export function parseSkillFrontmatter(raw) {
                 return `${joined}\n`;
             }
 
-            // Plain or quoted scalar (including multiline continuations and blank lines)
+            // Plain or quoted scalar (including multiline continuations, blank lines, and trailing comments)
             let val = rest;
             const quotedDouble = val.startsWith('"');
             const quotedSingle = val.startsWith("'");
-            const isClosed = () => (quotedDouble && endsWithUnescapedDoubleQuote(val))
-                || (quotedSingle && endsWithUnescapedSingleQuote(val));
+            const isClosed = () => (quotedDouble && extractClosedQuotedScalar(val, '"') !== null)
+                || (quotedSingle && extractClosedQuotedScalar(val, "'") !== null);
             if (!isClosed()) {
                 let blankRun = 0;
                 for (let j = i + 1; j < lines.length; j += 1) {
@@ -325,17 +347,20 @@ export function parseSkillFrontmatter(raw) {
                 }
             }
             if (quotedDouble) {
-                if (!endsWithUnescapedDoubleQuote(val)) {
+                const inner = extractClosedQuotedScalar(val, '"');
+                if (inner === null) {
                     return null;
                 }
-                val = decodeYamlDoubleQuoted(val.slice(1, -1));
-            } else if (quotedSingle) {
-                if (!endsWithUnescapedSingleQuote(val)) {
-                    return null;
-                }
-                val = val.slice(1, -1).replace(/''/g, "'");
+                return decodeYamlDoubleQuoted(inner);
             }
-            return val;
+            if (quotedSingle) {
+                const inner = extractClosedQuotedScalar(val, "'");
+                if (inner === null) {
+                    return null;
+                }
+                return inner.replace(/''/g, "'");
+            }
+            return val.replace(/[ \t]+#.*$/, '').trimEnd();
         }
         return '';
     };
@@ -699,6 +724,33 @@ test('portable-skills/ stays within size budgets, matches codex-skills/ coverage
             'utf8',
         );
         assert.throws(() => assertPortableSkillsBudget(emojiOverDir, null), /description length 1025 exceeds limit/);
+
+        // 11. Space-only line wider than block indentation counts as more-indented content (1025 chars).
+        const widerSpacesDir = path.join(scratch, 'folded-wider-spaces');
+        fs.mkdirSync(path.join(widerSpacesDir, 'demo-skill'), { recursive: true });
+        fs.writeFileSync(
+            path.join(widerSpacesDir, 'demo-skill', 'SKILL.md'),
+            `---\nname: demo-skill\ndescription: >\n  ${'a'.repeat(1019)}\n    \n  b\ndisable-model-invocation: true\n---\n\nBody.\n`,
+            'utf8',
+        );
+        assert.throws(() => assertPortableSkillsBudget(widerSpacesDir, null), /description length 1025 exceeds limit/);
+
+        // 12. Valid quoted descriptions with trailing YAML comments pass for both double and single quotes.
+        for (const [idx, descLine] of [
+            'description: "Short" # note',
+            "description: 'Short' # note",
+            'description: "Short \\"q\\"" # note',
+            "description: 'Short ''q''' # note",
+        ].entries()) {
+            const commentDir = path.join(scratch, `quoted-comment-${idx}`);
+            fs.mkdirSync(path.join(commentDir, 'demo-skill'), { recursive: true });
+            fs.writeFileSync(
+                path.join(commentDir, 'demo-skill', 'SKILL.md'),
+                `---\nname: demo-skill\n${descLine}\ndisable-model-invocation: true\n---\n\nBody.\n`,
+                'utf8',
+            );
+            assert.doesNotThrow(() => assertPortableSkillsBudget(commentDir, null), `${descLine} should pass`);
+        }
     } finally {
         fs.rmSync(scratch, { recursive: true, force: true });
     }
