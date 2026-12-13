@@ -68,7 +68,7 @@ _ssd_json_escape() {
 }
 
 _ssd_extract_json_string_after_key() {
-    local input="$1" key="$2" search="$1" rest="" tail="" bs='\' masked="" prefix=""
+    local key="$2" search="$1" rest="" tail="" bs='\' masked="" prefix=""
     while [[ "$search" == *"\"${key}\""* ]]; do
         rest="${search#*\"${key}\"}"
         search="$rest"
@@ -96,6 +96,9 @@ _ssd_install_state_fresh() {
     local manifest="${PLUGIN_ROOT_PHYS}/.claude-plugin/plugin.json"
     [[ -f "$state_file" && ! -L "$state_file" && -r "$state_file" ]] || return 1
     [[ -z "${OCTOPUS_HOST:-}${OCTOPUS_INSTALL_SCOPE:-}${OCTOPUS_CONTEXT_PROFILE:-}${OCTOPUS_HOOK_PROFILE:-}" ]] || return 1
+    [[ -z "${CODEX_THREAD_ID:-}${CODEX_SESSION_ID:-}${CODEX_PLUGIN_ROOT:-}${CODEX_SANDBOX:-}${DROID_PLUGIN_ROOT:-}" ]] || return 1
+    case "$PLUGIN_ROOT_PHYS" in */.codex/*|*/codex-skills*) return 1 ;; esac
+    [[ -n "${CODEX_HOME:-}" && "$PLUGIN_ROOT_PHYS" == "${CODEX_HOME%/}/plugins/cache/"* ]] && return 1
     [[ ! -r "${HOME}/.claude-octopus/user-config.json" ]] || return 1
     [[ -r "$manifest" ]] || return 1
 
@@ -141,6 +144,42 @@ _ssd_record_output() {
     fi
 }
 
+_ssd_run_child() {
+    local secs="$1"
+    shift
+    if command -v timeout >/dev/null 2>&1; then
+        CLAUDE_PLUGIN_ROOT="$PLUGIN_ROOT" timeout "$secs" "$@"
+        return $?
+    elif command -v gtimeout >/dev/null 2>&1; then
+        CLAUDE_PLUGIN_ROOT="$PLUGIN_ROOT" gtimeout "$secs" "$@"
+        return $?
+    elif command -v python3 >/dev/null 2>&1; then
+        CLAUDE_PLUGIN_ROOT="$PLUGIN_ROOT" python3 -c '
+import os, signal, subprocess, sys
+secs = float(sys.argv[1])
+p = subprocess.Popen(sys.argv[2:], start_new_session=True)
+try:
+    sys.exit(p.wait(timeout=secs))
+except subprocess.TimeoutExpired:
+    try:
+        os.killpg(p.pid, signal.SIGTERM)
+    except OSError:
+        pass
+    try:
+        p.wait(timeout=0.2)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except OSError:
+            pass
+        p.wait()
+    sys.exit(124)
+' "$secs" "$@"
+        return $?
+    fi
+    CLAUDE_PLUGIN_ROOT="$PLUGIN_ROOT" "$@"
+}
+
 # 1. scripts/helpers/ensure-plugin-root.sh (side-effect only)
 STABLE_ROOT="${HOME}/.claude-octopus/plugin"
 _ssd_stable_ok=false
@@ -149,7 +188,7 @@ if [[ -d "$STABLE_ROOT" && -x "$STABLE_ROOT/scripts/orchestrate.sh" ]]; then
     [[ -n "$_ssd_stable_phys" && "$_ssd_stable_phys" == "$PLUGIN_ROOT_PHYS" ]] && _ssd_stable_ok=true
 fi
 if [[ "$_ssd_stable_ok" != true && -x "${PLUGIN_ROOT}/scripts/helpers/ensure-plugin-root.sh" ]]; then
-    CLAUDE_PLUGIN_ROOT="$PLUGIN_ROOT" "${PLUGIN_ROOT}/scripts/helpers/ensure-plugin-root.sh" >/dev/null || true
+    _ssd_run_child 5 "${PLUGIN_ROOT}/scripts/helpers/ensure-plugin-root.sh" >/dev/null || true
 fi
 
 # 2. hooks/context-reinforcement.sh (only when profile + workflow can be active)
@@ -175,7 +214,7 @@ if [[ "$_ssd_workflow_possible" == true ]]; then
     fi
 fi
 if [[ "$_ssd_run_ctx_reinf" == true && -x "${HOOKS_DIR}/context-reinforcement.sh" ]]; then
-    _out="$(printf '%s' "$STDIN_DATA" | CLAUDE_PLUGIN_ROOT="$PLUGIN_ROOT" "${HOOKS_DIR}/context-reinforcement.sh" 2>/dev/null || true)"
+    _out="$(printf '%s' "$STDIN_DATA" | _ssd_run_child 10 "${HOOKS_DIR}/context-reinforcement.sh" 2>/dev/null || true)"
     _ssd_record_output "$_out"
 fi
 
@@ -202,7 +241,7 @@ if [[ "${OCTOPUS_PROVIDER_CHILD:-false}" != "true" && -x "${HOOKS_DIR}/auto-rout
         done
     fi
     if [[ "$_ssd_run_router" == true ]]; then
-        _out="$(printf '%s' "$STDIN_DATA" | CLAUDE_PLUGIN_ROOT="$PLUGIN_ROOT" "${HOOKS_DIR}/auto-router-inject.sh" 2>/dev/null || true)"
+        _out="$(printf '%s' "$STDIN_DATA" | _ssd_run_child 3 "${HOOKS_DIR}/auto-router-inject.sh" 2>/dev/null || true)"
         _ssd_record_output "$_out"
     fi
 fi
@@ -218,7 +257,7 @@ elif ! _ssd_install_state_fresh; then
     _ssd_run_memory=true
 fi
 if [[ "$_ssd_run_memory" == true && -x "${HOOKS_DIR}/session-start-memory.sh" ]]; then
-    _out="$(printf '%s' "$STDIN_DATA" | CLAUDE_PLUGIN_ROOT="$PLUGIN_ROOT" "${HOOKS_DIR}/session-start-memory.sh" 2>/dev/null || true)"
+    _out="$(printf '%s' "$STDIN_DATA" | _ssd_run_child 10 "${HOOKS_DIR}/session-start-memory.sh" 2>/dev/null || true)"
     _ssd_record_output "$_out"
 fi
 
@@ -238,7 +277,7 @@ if [[ -x "${HOOKS_DIR}/statusline-auto-repair.sh" ]]; then
         fi
     fi
     if [[ "$_ssd_run_sl" == true ]]; then
-        CLAUDE_PLUGIN_ROOT="$PLUGIN_ROOT" "${HOOKS_DIR}/statusline-auto-repair.sh" >/dev/null || true
+        _ssd_run_child 5 "${HOOKS_DIR}/statusline-auto-repair.sh" >/dev/null || true
     fi
 fi
 
@@ -255,14 +294,14 @@ if [[ "$HAD_VERSION_SETUP" == true && -f "${PLUGIN_ROOT}/.claude-plugin/plugin.j
         fi
     fi
     if [[ "$_ssd_run_ver" == true ]]; then
-        _out="$(CLAUDE_PLUGIN_ROOT="$PLUGIN_ROOT" "${HOOKS_DIR}/version-advisory.sh" 2>/dev/null || true)"
+        _out="$(_ssd_run_child 5 "${HOOKS_DIR}/version-advisory.sh" 2>/dev/null || true)"
         _ssd_record_output "$_out"
     fi
 fi
 
 # 7. hooks/plugin-update-advisory.sh (only after first run)
 if [[ "$HAD_UPDATE_SETUP" == true && -x "${HOOKS_DIR}/plugin-update-advisory.sh" ]]; then
-    _out="$(CLAUDE_PLUGIN_ROOT="$PLUGIN_ROOT" "${HOOKS_DIR}/plugin-update-advisory.sh" 2>/dev/null || true)"
+    _out="$(_ssd_run_child 5 "${HOOKS_DIR}/plugin-update-advisory.sh" 2>/dev/null || true)"
     _ssd_record_output "$_out"
 fi
 
@@ -281,7 +320,7 @@ case "${OCTOPUS_FABLE5_MODE:-auto}" in
         ;;
 esac
 if [[ "$_ssd_run_fable" == true && -x "${HOOKS_DIR}/fable5-inject.sh" ]]; then
-    _out="$(CLAUDE_PLUGIN_ROOT="$PLUGIN_ROOT" "${HOOKS_DIR}/fable5-inject.sh" 2>/dev/null || true)"
+    _out="$(_ssd_run_child 3 "${HOOKS_DIR}/fable5-inject.sh" 2>/dev/null || true)"
     _ssd_record_output "$_out"
 fi
 
@@ -289,7 +328,7 @@ fi
 _disc_conf="${HOME}/.claude-octopus/config/discipline.conf"
 _disc_text=""
 if _ssd_read_file "$_disc_conf" _disc_text && [[ "$_disc_text" == *OCTOPUS_DISCIPLINE=on* ]] && [[ -x "${HOOKS_DIR}/discipline-inject.sh" ]]; then
-    _out="$(CLAUDE_PLUGIN_ROOT="$PLUGIN_ROOT" "${HOOKS_DIR}/discipline-inject.sh" 2>/dev/null || true)"
+    _out="$(_ssd_run_child 3 "${HOOKS_DIR}/discipline-inject.sh" 2>/dev/null || true)"
     _ssd_record_output "$_out"
 fi
 
@@ -304,22 +343,23 @@ fi
 
 # Merge multiple SessionStart outputs into one valid Claude Code JSON object.
 if command -v python3 >/dev/null 2>&1; then
-    python3 - "${_SSD_OUTPUTS[@]}" <<'PY'
+    printf '%s\0' "${_SSD_OUTPUTS[@]}" | python3 -c '
 import json, sys
 
 sys_msgs = []
 ctx_parts = []
-for raw in sys.argv[1:]:
+for raw in sys.stdin.read().split("\0"):
     raw = raw.strip()
     if not raw:
         continue
     try:
         obj = json.loads(raw)
     except Exception:
-        sys_msgs.append(raw)
+        # Plain-text SessionStart stdout is injected into Claude model context.
+        ctx_parts.append(raw)
         continue
     if not isinstance(obj, dict):
-        sys_msgs.append(raw)
+        ctx_parts.append(raw)
         continue
     sm = obj.get("systemMessage")
     if isinstance(sm, str) and sm:
@@ -343,7 +383,7 @@ if ctx_parts:
     }
 if out:
     print(json.dumps(out))
-PY
+'
     exit 0
 elif command -v jq >/dev/null 2>&1; then
     _sys_joined=""
@@ -355,16 +395,49 @@ elif command -v jq >/dev/null 2>&1; then
             [[ -n "$_sm" ]] && _sys_joined="${_sys_joined:+${_sys_joined}$'\n\n'}${_sm}"
             [[ -n "$_ac" ]] && _ctx_joined="${_ctx_joined:+${_ctx_joined}$'\n\n'}${_ac}"
         else
-            _sys_joined="${_sys_joined:+${_sys_joined}$'\n\n'}${_raw}"
+            # Plain-text SessionStart stdout belongs in model-facing additionalContext.
+            _ctx_joined="${_ctx_joined:+${_ctx_joined}$'\n\n'}${_raw}"
         fi
     done
-    jq -cn --arg sm "$_sys_joined" --arg ac "$_ctx_joined" '
-        (if $sm != "" then {systemMessage: $sm} else {} end) +
-        (if $ac != "" then {hookSpecificOutput: {hookEventName: "SessionStart", additionalContext: $ac}} else {} end)
-    '
+    if [[ -n "$_sys_joined" || -n "$_ctx_joined" ]]; then
+        jq -cn --arg sm "$_sys_joined" --arg ac "$_ctx_joined" '
+            (if $sm != "" then {systemMessage: $sm} else {} end) +
+            (if $ac != "" then {hookSpecificOutput: {hookEventName: "SessionStart", additionalContext: $ac}} else {} end)
+        '
+    fi
     exit 0
 fi
 
-# Parser-less fallback: emit the first valid JSON output (or first message).
-printf '%s\n' "${_SSD_OUTPUTS[0]}"
+# Pure-Bash parser-less merger: combine every output into one valid JSON object.
+_sys_esc=""
+_ctx_esc=""
+for _raw in "${_SSD_OUTPUTS[@]}"; do
+    if [[ "$_raw" == '{'*'}' ]]; then
+        _matched=false
+        _sm_raw="$(_ssd_extract_json_string_after_key "$_raw" "systemMessage" 2>/dev/null || true)"
+        _ac_raw="$(_ssd_extract_json_string_after_key "$_raw" "additionalContext" 2>/dev/null || true)"
+        if [[ -n "$_sm_raw" ]]; then
+            _sys_esc="${_sys_esc:+${_sys_esc}\\n\\n}${_sm_raw}"
+            _matched=true
+        fi
+        if [[ -n "$_ac_raw" ]]; then
+            _ctx_esc="${_ctx_esc:+${_ctx_esc}\\n\\n}${_ac_raw}"
+            _matched=true
+        fi
+        if [[ "$_matched" != true && "$_raw" != "{}" ]]; then
+            _plain_esc="$(_ssd_json_escape "$_raw")"
+            _ctx_esc="${_ctx_esc:+${_ctx_esc}\\n\\n}${_plain_esc}"
+        fi
+    else
+        _plain_esc="$(_ssd_json_escape "$_raw")"
+        _ctx_esc="${_ctx_esc:+${_ctx_esc}\\n\\n}${_plain_esc}"
+    fi
+done
+if [[ -n "$_sys_esc" && -n "$_ctx_esc" ]]; then
+    printf '{"systemMessage":"%s","hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"%s"}}\n' "$_sys_esc" "$_ctx_esc"
+elif [[ -n "$_sys_esc" ]]; then
+    printf '{"systemMessage":"%s"}\n' "$_sys_esc"
+elif [[ -n "$_ctx_esc" ]]; then
+    printf '{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"%s"}}\n' "$_ctx_esc"
+fi
 exit 0

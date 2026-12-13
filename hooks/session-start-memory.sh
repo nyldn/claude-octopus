@@ -31,6 +31,9 @@ _ssm_install_state_fresh() {
     local manifest="${_ssm_plugin_root_phys}/.claude-plugin/plugin.json"
     [[ -f "$state_file" && ! -L "$state_file" && -r "$state_file" ]] || return 1
     [[ -z "${OCTOPUS_HOST:-}${OCTOPUS_INSTALL_SCOPE:-}${OCTOPUS_CONTEXT_PROFILE:-}${OCTOPUS_HOOK_PROFILE:-}" ]] || return 1
+    [[ -z "${CODEX_THREAD_ID:-}${CODEX_SESSION_ID:-}${CODEX_PLUGIN_ROOT:-}${CODEX_SANDBOX:-}${DROID_PLUGIN_ROOT:-}" ]] || return 1
+    case "$_ssm_plugin_root_phys" in */.codex/*|*/codex-skills*) return 1 ;; esac
+    [[ -n "${CODEX_HOME:-}" && "$_ssm_plugin_root_phys" == "${CODEX_HOME%/}/plugins/cache/"* ]] && return 1
     [[ ! -r "${HOME}/.claude-octopus/user-config.json" ]] || return 1
     [[ -r "$manifest" ]] || return 1
 

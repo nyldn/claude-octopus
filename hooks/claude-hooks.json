@@ -143,7 +143,7 @@
             "type": "command",
             "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/session-end-dispatch.sh\"",
             "commandWindows": "cmd /d /c exit 0",
-            "timeout": 3
+            "timeout": 5
           }
         ]
       }
@@ -155,7 +155,7 @@
             "type": "command",
             "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/user-prompt-dispatch.sh\"",
             "commandWindows": "cmd /d /c exit 0",
-            "timeout": 8
+            "timeout": 10
           }
         ]
       }

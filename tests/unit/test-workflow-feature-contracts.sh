@@ -169,7 +169,7 @@ check "notification-style worktree replacement hooks stay retired" \
 # v8.27 hardening.
 # ════════════════════════════════════════════════════════════════════════════
 check "context reinforcement is registered and silent outside an active workflow" \
-    bash -c '[[ -x "$1/context-reinforcement.sh" ]] && grep -q context-reinforcement.sh "$2" &&
+    bash -c '[[ -x "$1/context-reinforcement.sh" ]] && grep -q session-start-dispatch.sh "$2" && grep -q context-reinforcement.sh "$1/session-start-dispatch.sh" &&
              [[ -z "$(printf "{}" | bash "$1/context-reinforcement.sh" 2>/dev/null || true)" ]]' _ "$HOOKS_DIR" "$HOOKS_JSON"
 check "plan-mode interceptor is registered and emits valid JSON" \
     bash -c '[[ -x "$1/plan-mode-interceptor.sh" ]] && grep -q "\"EnterPlanMode\"" "$2" &&

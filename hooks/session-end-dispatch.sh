@@ -58,14 +58,51 @@ else
 fi
 HOOKS_DIR="${PLUGIN_ROOT}/hooks"
 
-# 1. Verify multi-LLM workflow execution BEFORE session-end.sh removes pre-compact-snapshot.json.
+_sed_run_child() {
+    local secs="$1"
+    shift
+    if command -v timeout >/dev/null 2>&1; then
+        CLAUDE_PLUGIN_ROOT="$PLUGIN_ROOT" timeout "$secs" "$@"
+        return $?
+    elif command -v gtimeout >/dev/null 2>&1; then
+        CLAUDE_PLUGIN_ROOT="$PLUGIN_ROOT" gtimeout "$secs" "$@"
+        return $?
+    elif command -v python3 >/dev/null 2>&1; then
+        CLAUDE_PLUGIN_ROOT="$PLUGIN_ROOT" python3 -c '
+import os, signal, subprocess, sys
+secs = float(sys.argv[1])
+p = subprocess.Popen(sys.argv[2:], start_new_session=True)
+try:
+    sys.exit(p.wait(timeout=secs))
+except subprocess.TimeoutExpired:
+    try:
+        os.killpg(p.pid, signal.SIGTERM)
+    except OSError:
+        pass
+    try:
+        p.wait(timeout=0.2)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except OSError:
+            pass
+        p.wait()
+    sys.exit(124)
+' "$secs" "$@"
+        return $?
+    fi
+    CLAUDE_PLUGIN_ROOT="$PLUGIN_ROOT" "$@"
+}
+
+# 1. Verify multi-LLM workflow execution BEFORE session-end.sh removes pre-compact-snapshot.json,
+#    bounded to 2s so verification can never starve session-end.sh finalization.
 if [[ "$_has_session_or_snap" == true && -x "${HOOKS_DIR}/workflow-verification.sh" ]]; then
-    CLAUDE_PLUGIN_ROOT="$PLUGIN_ROOT" "${HOOKS_DIR}/workflow-verification.sh" || true
+    _sed_run_child 2 "${HOOKS_DIR}/workflow-verification.sh" || true
 fi
 
 # 2. Finalize metrics, persist auto-memory/learnings, write handoff, and clean artifacts.
 if [[ "$_has_cleanup_work" == true && -x "${HOOKS_DIR}/session-end.sh" ]]; then
-    CLAUDE_PLUGIN_ROOT="$PLUGIN_ROOT" "${HOOKS_DIR}/session-end.sh" || true
+    _sed_run_child 3 "${HOOKS_DIR}/session-end.sh" || true
 fi
 
 exit 0

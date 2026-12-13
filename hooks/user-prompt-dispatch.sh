@@ -102,7 +102,7 @@ fi
 _UPD_OUTPUTS=()
 _UPD_COUNT=0
 _upd_record_output() {
-    local raw="$1" trimmed="$1"
+    local trimmed="$1"
     while [[ "$trimmed" == [[:space:]]* ]]; do trimmed="${trimmed#?}"; done
     while [[ "$trimmed" == *[[:space:]] ]]; do trimmed="${trimmed%?}"; done
     if [[ -n "$trimmed" ]]; then
@@ -111,18 +111,54 @@ _upd_record_output() {
     fi
 }
 
+_upd_run_child() {
+    local secs="$1"
+    shift
+    if command -v timeout >/dev/null 2>&1; then
+        CLAUDE_PLUGIN_ROOT="$PLUGIN_ROOT" timeout "$secs" "$@"
+        return $?
+    elif command -v gtimeout >/dev/null 2>&1; then
+        CLAUDE_PLUGIN_ROOT="$PLUGIN_ROOT" gtimeout "$secs" "$@"
+        return $?
+    elif command -v python3 >/dev/null 2>&1; then
+        CLAUDE_PLUGIN_ROOT="$PLUGIN_ROOT" python3 -c '
+import os, signal, subprocess, sys
+secs = float(sys.argv[1])
+p = subprocess.Popen(sys.argv[2:], start_new_session=True)
+try:
+    sys.exit(p.wait(timeout=secs))
+except subprocess.TimeoutExpired:
+    try:
+        os.killpg(p.pid, signal.SIGTERM)
+    except OSError:
+        pass
+    try:
+        p.wait(timeout=0.2)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except OSError:
+            pass
+        p.wait()
+    sys.exit(124)
+' "$secs" "$@"
+        return $?
+    fi
+    CLAUDE_PLUGIN_ROOT="$PLUGIN_ROOT" "$@"
+}
+
 if [[ "$_upd_run_router" == true && -x "${HOOKS_DIR}/user-prompt-submit.sh" ]]; then
-    _out="$(printf '%s' "$STDIN_DATA" | CLAUDE_PLUGIN_ROOT="$PLUGIN_ROOT" "${HOOKS_DIR}/user-prompt-submit.sh" 2>/dev/null || true)"
+    _out="$(printf '%s' "$STDIN_DATA" | _upd_run_child 3 "${HOOKS_DIR}/user-prompt-submit.sh" 2>/dev/null || true)"
     _upd_record_output "$_out"
 fi
 
 if [[ "$_upd_run_done" == true && -x "${HOOKS_DIR}/done-criteria.sh" ]]; then
-    _out="$(printf '%s' "$STDIN_DATA" | CLAUDE_PLUGIN_ROOT="$PLUGIN_ROOT" "${HOOKS_DIR}/done-criteria.sh" 2>/dev/null || true)"
+    _out="$(printf '%s' "$STDIN_DATA" | _upd_run_child 2 "${HOOKS_DIR}/done-criteria.sh" 2>/dev/null || true)"
     _upd_record_output "$_out"
 fi
 
 if [[ "$_upd_run_gh_queue" == true && -x "${HOOKS_DIR}/github-work-queue-watch.sh" ]]; then
-    _out="$(printf '%s' "$STDIN_DATA" | CLAUDE_PLUGIN_ROOT="$PLUGIN_ROOT" "${HOOKS_DIR}/github-work-queue-watch.sh" 2>/dev/null || true)"
+    _out="$(printf '%s' "$STDIN_DATA" | _upd_run_child 3 "${HOOKS_DIR}/github-work-queue-watch.sh" 2>/dev/null || true)"
     _upd_record_output "$_out"
 fi
 
@@ -134,13 +170,14 @@ if [[ $_UPD_COUNT -eq 1 ]]; then
 fi
 
 # Merge sessionTitle + additionalContext from multiple UserPromptSubmit outputs.
+# Stream payloads over NUL-delimited stdin to avoid OS MAX_ARG_STRLEN limits on large prompts.
 if command -v python3 >/dev/null 2>&1; then
-    python3 - "${_UPD_OUTPUTS[@]}" <<'PY'
+    printf '%s\0' "${_UPD_OUTPUTS[@]}" | python3 -c '
 import json, sys
 
 title = ""
 ctx_parts = []
-for raw in sys.argv[1:]:
+for raw in sys.stdin.read().split("\0"):
     raw = raw.strip()
     if not raw:
         continue
@@ -167,7 +204,7 @@ if ctx_parts:
     hso_out["additionalContext"] = "\n\n".join(ctx_parts)
 if len(hso_out) > 1:
     print(json.dumps({"hookSpecificOutput": hso_out}))
-PY
+'
     exit 0
 elif command -v jq >/dev/null 2>&1; then
     _title=""
@@ -182,15 +219,79 @@ elif command -v jq >/dev/null 2>&1; then
             _ctx="${_ctx:+${_ctx}$'\n\n'}${_raw}"
         fi
     done
-    jq -cn --arg title "$_title" --arg ac "$_ctx" '
-        {hookSpecificOutput: (
-            {hookEventName: "UserPromptSubmit"}
-            + (if $title != "" then {sessionTitle: $title} else {} end)
-            + (if $ac != "" then {additionalContext: $ac} else {} end)
-        )}
-    '
+    if [[ -n "$_title" || -n "$_ctx" ]]; then
+        jq -cn --arg title "$_title" --arg ac "$_ctx" '
+            {hookSpecificOutput: (
+                {hookEventName: "UserPromptSubmit"}
+                + (if $title != "" then {sessionTitle: $title} else {} end)
+                + (if $ac != "" then {additionalContext: $ac} else {} end)
+            )}
+        '
+    fi
     exit 0
 fi
 
-printf '%s\n' "${_UPD_OUTPUTS[0]}"
+# Pure-Bash parser-less merger: combine sessionTitle + additionalContext across all outputs.
+_upd_json_escape() {
+    local s="$1"
+    s="${s//\\/\\\\}"
+    s="${s//\"/\\\"}"
+    s="${s//$'\n'/\\n}"
+    s="${s//$'\r'/\\r}"
+    s="${s//$'\t'/\\t}"
+    printf '%s' "$s"
+}
+
+_upd_extract_json_string_after_key() {
+    local key="$2" search="$1" rest="" tail="" bs='\' masked="" prefix=""
+    while [[ "$search" == *"\"${key}\""* ]]; do
+        rest="${search#*\"${key}\"}"
+        search="$rest"
+        while [[ "$rest" == [[:space:]]* ]]; do rest="${rest#?}"; done
+        [[ "$rest" == :* ]] || continue
+        rest="${rest#:}"
+        while [[ "$rest" == [[:space:]]* ]]; do rest="${rest#?}"; done
+        [[ "$rest" == '"'* ]] || continue
+        tail="${rest#\"}"
+        masked="${tail//"$bs$bs"/__}"
+        masked="${masked//"$bs"\"/__}"
+        [[ "$masked" == *'"'* ]] || return 1
+        prefix="${masked%%\"*}"
+        printf '%s' "${tail:0:${#prefix}}"
+        return 0
+    done
+    return 1
+}
+
+_title_esc=""
+_ctx_esc=""
+for _raw in "${_UPD_OUTPUTS[@]}"; do
+    if [[ "$_raw" == '{'*'}' ]]; then
+        _matched=false
+        _t_raw="$(_upd_extract_json_string_after_key "$_raw" "sessionTitle" 2>/dev/null || true)"
+        _ac_raw="$(_upd_extract_json_string_after_key "$_raw" "additionalContext" 2>/dev/null || true)"
+        if [[ -n "$_t_raw" ]]; then
+            [[ -z "$_title_esc" ]] && _title_esc="$_t_raw"
+            _matched=true
+        fi
+        if [[ -n "$_ac_raw" ]]; then
+            _ctx_esc="${_ctx_esc:+${_ctx_esc}\\n\\n}${_ac_raw}"
+            _matched=true
+        fi
+        if [[ "$_matched" != true && "$_raw" != "{}" ]]; then
+            _plain_esc="$(_upd_json_escape "$_raw")"
+            _ctx_esc="${_ctx_esc:+${_ctx_esc}\\n\\n}${_plain_esc}"
+        fi
+    else
+        _plain_esc="$(_upd_json_escape "$_raw")"
+        _ctx_esc="${_ctx_esc:+${_ctx_esc}\\n\\n}${_plain_esc}"
+    fi
+done
+if [[ -n "$_title_esc" && -n "$_ctx_esc" ]]; then
+    printf '{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","sessionTitle":"%s","additionalContext":"%s"}}\n' "$_title_esc" "$_ctx_esc"
+elif [[ -n "$_title_esc" ]]; then
+    printf '{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","sessionTitle":"%s"}}\n' "$_title_esc"
+elif [[ -n "$_ctx_esc" ]]; then
+    printf '{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":"%s"}}\n' "$_ctx_esc"
+fi
 exit 0

@@ -39,7 +39,51 @@ HOOKS_DIR="${PLUGIN_ROOT}/hooks"
 WORKSPACE_DIR="${OCTOPUS_WORKSPACE:-${HOME}/.claude-octopus}"
 TEAMS_DIR="${WORKSPACE_DIR}/agent-teams"
 
-# 1. Capture subagent output only when agent-teams instruction JSONs actually exist.
+_sub_run_child() {
+    local secs="$1"
+    shift
+    if command -v timeout >/dev/null 2>&1; then
+        CLAUDE_PLUGIN_ROOT="$PLUGIN_ROOT" timeout "$secs" "$@"
+        return $?
+    elif command -v gtimeout >/dev/null 2>&1; then
+        CLAUDE_PLUGIN_ROOT="$PLUGIN_ROOT" gtimeout "$secs" "$@"
+        return $?
+    elif command -v python3 >/dev/null 2>&1; then
+        CLAUDE_PLUGIN_ROOT="$PLUGIN_ROOT" python3 -c '
+import os, signal, subprocess, sys
+secs = float(sys.argv[1])
+p = subprocess.Popen(sys.argv[2:], start_new_session=True)
+try:
+    sys.exit(p.wait(timeout=secs))
+except subprocess.TimeoutExpired:
+    try:
+        os.killpg(p.pid, signal.SIGTERM)
+    except OSError:
+        pass
+    try:
+        p.wait(timeout=0.2)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except OSError:
+            pass
+        p.wait()
+    sys.exit(124)
+' "$secs" "$@"
+        return $?
+    fi
+    CLAUDE_PLUGIN_ROOT="$PLUGIN_ROOT" "$@"
+}
+
+# 1. Run subagent-stop-gate.sh FIRST so lock contention in capture can never skip
+#    strict-mode blocking or usage logging, and flush its output immediately.
+_gate_rc=0
+if [[ -x "${HOOKS_DIR}/subagent-stop-gate.sh" ]]; then
+    printf '%s' "$STDIN_DATA" | _sub_run_child 4 "${HOOKS_DIR}/subagent-stop-gate.sh" || _gate_rc=$?
+fi
+
+# 2. Capture subagent output only when agent-teams instruction JSONs actually exist,
+#    bounded strictly within the remaining SubagentStop hook budget.
 _has_team_json=false
 if [[ -d "$TEAMS_DIR" ]]; then
     for _tf in "$TEAMS_DIR"/*.json; do
@@ -50,14 +94,12 @@ if [[ -d "$TEAMS_DIR" ]]; then
     done
 fi
 if [[ "$_has_team_json" == true && -x "${HOOKS_DIR}/subagent-result-capture.sh" ]]; then
-    printf '%s' "$STDIN_DATA" | CLAUDE_PLUGIN_ROOT="$PLUGIN_ROOT" "${HOOKS_DIR}/subagent-result-capture.sh" >/dev/null || true
+    _cap_lock_wait="${OCTO_LOCK_WAIT_SECS:-3}"
+    case "$_cap_lock_wait" in
+        ''|*[!0-9]*) _cap_lock_wait=3 ;;
+        *) [[ "$_cap_lock_wait" -gt 3 ]] && _cap_lock_wait=3 ;;
+    esac
+    printf '%s' "$STDIN_DATA" | OCTO_LOCK_WAIT_SECS="$_cap_lock_wait" _sub_run_child 4 "${HOOKS_DIR}/subagent-result-capture.sh" >/dev/null || true
 fi
 
-# 2. Run subagent-stop-gate.sh (usage logging + optional strict block decision).
-if [[ -x "${HOOKS_DIR}/subagent-stop-gate.sh" ]]; then
-    _gate_rc=0
-    printf '%s' "$STDIN_DATA" | CLAUDE_PLUGIN_ROOT="$PLUGIN_ROOT" "${HOOKS_DIR}/subagent-stop-gate.sh" || _gate_rc=$?
-    exit "$_gate_rc"
-fi
-
-exit 0
+exit "$_gate_rc"
