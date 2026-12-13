@@ -281,8 +281,13 @@ except Exception:
                 .aliases[$cmd] |
                 if type == "string" then
                     "command|" + .
-                elif (type == "object") and (.target | type == "string") and ((.kind // "command") == "command" or (.kind // "command") == "skill") then
-                    (.kind // "command") + "|" + .target
+                elif type == "object" then
+                    (if has("kind") then .kind else "command" end) as $k |
+                    if (.target | type == "string") and (.target | length > 0) and ($k == "command" or $k == "skill") then
+                        $k + "|" + .target
+                    else
+                        empty
+                    end
                 else
                     empty
                 end
@@ -305,9 +310,18 @@ except Exception:
 # Prints "<destination>|<removal_version>" and returns 0 when deprecated.
 octo_lookup_deprecation() {
     local cmd="$1"
-    local result="" dest="" removal=""
+    local result="" dest="" removal="" _compat_raw="" _compat_compact=""
     [[ -r "$OCTO_COMPAT_FILE" ]] || return 1
     _octo_is_safe_token "$cmd" || return 1
+    # Fast pure-Bash pre-filter avoids spawning python3/jq on non-deprecated commands.
+    IFS= read -r -d '' _compat_raw < "$OCTO_COMPAT_FILE" || true
+    if [[ ${#_compat_raw} -lt 32768 ]]; then
+        _compat_compact="${_compat_raw//[[:space:]]/}"
+        case "$_compat_compact" in
+            *'"command":"'"$cmd"'"'*) ;;
+            *) return 1 ;;
+        esac
+    fi
     if command -v python3 &>/dev/null; then
         result=$(python3 -c '
 import json, sys
@@ -319,10 +333,11 @@ try:
     entries = data.get("entries")
     if not isinstance(entries, list):
         raise SystemExit(1)
+    default_removal = data.get("minimum_removal_version")
     for item in entries:
         if isinstance(item, dict) and item.get("command") == sys.argv[2]:
-            dest = item.get("destination", "")
-            removal = item.get("removal_version", data.get("minimum_removal_version", ""))
+            dest = item.get("destination")
+            removal = item["removal_version"] if "removal_version" in item else default_removal
             if isinstance(dest, str) and dest and isinstance(removal, str) and removal:
                 print(f"{dest}|{removal}")
                 raise SystemExit(0)
@@ -333,13 +348,15 @@ except Exception:
     elif command -v jq &>/dev/null; then
         result=$(jq -r --arg cmd "$cmd" '
             if (type == "object") and (.entries | type == "array") then
-                (.minimum_removal_version // "") as $min |
-                first(.entries[] | select((type == "object") and .command == $cmd)) // empty |
-                if (.destination | type == "string") and (.destination | length > 0) then
-                    .destination + "|" + ((.removal_version // $min) | tostring)
-                else
-                    empty
-                end
+                (.minimum_removal_version) as $min |
+                first(
+                    .entries[]
+                    | select(type == "object" and .command == $cmd)
+                    | (if has("removal_version") then .removal_version else $min end) as $rem
+                    | select((.destination | type == "string") and (.destination | length > 0)
+                             and ($rem | type == "string") and ($rem | length > 0))
+                    | .destination + "|" + $rem
+                ) // empty
             else
                 empty
             end

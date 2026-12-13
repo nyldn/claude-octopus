@@ -1,11 +1,9 @@
 ---
-description: "[deprecated -> /octo:schedule] Manage the scheduled workflow runner daemon (start/stop/status)"
+description: "[advanced] Manage the scheduled workflow runner daemon (start/stop/status)"
 disable-model-invocation: true
 ---
 
 # Scheduler
-
-> Deprecated in favor of `/octo:schedule` (scheduled for removal in v11.36.0 or later). This compatibility command remains supported during the deprecation window.
 
 Manage the Claude Octopus scheduled workflow runner daemon.
 

@@ -1,11 +1,9 @@
 ---
-description: "[deprecated -> /octo:model-config] Switch to Knowledge Work mode (or toggle with off)"
+description: "[advanced] Switch to Knowledge Work mode (or toggle with off)"
 disable-model-invocation: true
 ---
 
 # Knowledge Mode Toggle
-
-> Deprecated in favor of `/octo:model-config` (scheduled for removal in v11.36.0 or later). This compatibility command remains supported during the deprecation window.
 
 Toggle between **Dev Work Mode** and **Knowledge Work Mode**.
 

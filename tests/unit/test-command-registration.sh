@@ -289,7 +289,7 @@ else
   test_fail "minimum_removal_version must be >= 11.36.0, got ${minimum_removal:-<empty>}"
 fi
 
-test_case "Command tiers partition all 56 registered commands (12 core, 18 supported, 14 advanced, 12 deprecated)"
+test_case "Command tiers partition all 56 registered commands (12 core, 19 supported, 18 advanced, 7 deprecated)"
 if python3 - "$TABLE" "$PROJECT_ROOT/.claude-plugin/plugin.json" "$PROJECT_ROOT/commands" <<'PY'
 import json
 from pathlib import Path
@@ -299,7 +299,7 @@ table = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
 plugin = json.loads(Path(sys.argv[2]).read_text(encoding="utf-8"))
 commands_dir = Path(sys.argv[3])
 
-expected_counts = {"core": 12, "supported": 18, "advanced": 14, "deprecated": 12}
+expected_counts = {"core": 12, "supported": 19, "advanced": 18, "deprecated": 7}
 tiers = table.get("tiers")
 assert isinstance(tiers, dict), "tiers must be an object"
 assert set(tiers.keys()) == set(expected_counts.keys()), f"unexpected tier keys: {sorted(tiers.keys())}"
@@ -322,7 +322,7 @@ assert sorted(seen) == manifest_cmds == disk_cmds, (
 
 entries = table.get("entries", [])
 entry_cmds = [e["command"] for e in entries]
-assert len(entry_cmds) == len(set(entry_cmds)) == 12, f"expected 12 unique deprecated entries, got {len(entry_cmds)}"
+assert len(entry_cmds) == len(set(entry_cmds)) == 7, f"expected 7 unique deprecated entries, got {len(entry_cmds)}"
 assert sorted(entry_cmds) == sorted(tiers["deprecated"]), (
     f"entries mismatch deprecated tier: {set(entry_cmds) ^ set(tiers['deprecated'])}"
 )
@@ -333,14 +333,21 @@ for entry in entries:
     assert dest in active_cmds, f"deprecated {entry['command']} targets non-active command {dest}"
     assert isinstance(entry.get("arguments"), dict), f"deprecated {entry['command']} arguments must be an object"
     assert isinstance(entry.get("deprecated_in"), str) and entry["deprecated_in"], f"missing deprecated_in on {entry['command']}"
+    dest_text = (commands_dir / f"{dest}.md").read_text(encoding="utf-8").lower()
+    for arg_key, arg_val in entry["arguments"].items():
+        val_str = str(arg_val).lower()
+        assert val_str and val_str in dest_text, (
+            f"deprecated {entry['command']} -> {dest} claims {arg_key}={arg_val!r}, "
+            f"but commands/{dest}.md does not document {val_str!r}"
+        )
 PY
 then
   test_pass
 else
-  test_fail "command tier partition or deprecated entry metadata failed validation"
+  test_fail "command tier partition, deprecated entry metadata, or destination capability check failed"
 fi
 
-test_case "All 12 deprecated command files carry [deprecated -> /octo:<destination>] descriptions"
+test_case "All 7 deprecated command files carry [deprecated -> /octo:<destination>] descriptions"
 if python3 - "$TABLE" "$PROJECT_ROOT/commands" <<'PY'
 import json
 from pathlib import Path
@@ -453,12 +460,7 @@ assert_compatibility_entry "premium-mode" "model-config" "premium"
 assert_compatibility_entry "octo" "auto"
 assert_compatibility_entry "costs" "usage"
 assert_compatibility_entry "ladder" "refine"
-assert_compatibility_entry "staged-review" "review"
-assert_compatibility_entry "unfreeze" "freeze"
-assert_compatibility_entry "scheduler" "schedule"
-assert_compatibility_entry "dev" "model-config"
-assert_compatibility_entry "km" "model-config"
-assert_compatibility_entry "deck" "docs"
+assert_compatibility_entry "dev" "km"
 
 test_case "/octo:costs preserves the costs view argument"
 if jq -e '.entries[] | select(.command == "costs") | .arguments.view == "costs"' "$TABLE" >/dev/null; then
@@ -487,7 +489,7 @@ else
   test_fail "octo must remain a deterministic redirect to auto"
 fi
 
-test_case "All 12 deprecated compatibility entries remain registered during the deprecation window"
+test_case "All 7 deprecated compatibility entries remain registered during the deprecation window"
 unregistered=0
 while IFS= read -r command_name; do
   if ! jq -e --arg path "./commands/${command_name}.md" '.commands | index($path)' \

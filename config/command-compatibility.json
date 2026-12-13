@@ -20,6 +20,7 @@
       "brainstorm",
       "council",
       "debate",
+      "deck",
       "design-ui-ux",
       "docs",
       "extract",
@@ -43,6 +44,7 @@
       "freeze",
       "guard",
       "history",
+      "km",
       "loop",
       "meta-prompt",
       "multi",
@@ -50,21 +52,19 @@
       "pipeline",
       "resume",
       "schedule",
+      "scheduler",
+      "staged-review",
+      "unfreeze",
       "usage"
     ],
     "deprecated": [
       "budget-mode",
       "costs",
-      "deck",
       "dev",
-      "km",
       "ladder",
       "octo",
       "premium-mode",
-      "scheduler",
-      "staged-review",
-      "standard-mode",
-      "unfreeze"
+      "standard-mode"
     ]
   },
   "entries": [
@@ -119,55 +119,10 @@
       "removal_version": "11.36.0"
     },
     {
-      "command": "staged-review",
-      "destination": "review",
-      "arguments": {
-        "mode": "staged"
-      },
-      "deprecated_in": "11.34.0",
-      "removal_version": "11.36.0"
-    },
-    {
-      "command": "unfreeze",
-      "destination": "freeze",
-      "arguments": {
-        "action": "off"
-      },
-      "deprecated_in": "11.34.0",
-      "removal_version": "11.36.0"
-    },
-    {
-      "command": "scheduler",
-      "destination": "schedule",
-      "arguments": {
-        "subcommand": "daemon"
-      },
-      "deprecated_in": "11.34.0",
-      "removal_version": "11.36.0"
-    },
-    {
       "command": "dev",
-      "destination": "model-config",
+      "destination": "km",
       "arguments": {
-        "work_mode": "dev"
-      },
-      "deprecated_in": "11.34.0",
-      "removal_version": "11.36.0"
-    },
-    {
-      "command": "km",
-      "destination": "model-config",
-      "arguments": {
-        "work_mode": "km"
-      },
-      "deprecated_in": "11.34.0",
-      "removal_version": "11.36.0"
-    },
-    {
-      "command": "deck",
-      "destination": "docs",
-      "arguments": {
-        "format": "deck"
+        "mode": "off"
       },
       "deprecated_in": "11.34.0",
       "removal_version": "11.36.0"

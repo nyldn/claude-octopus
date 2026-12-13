@@ -27,6 +27,8 @@ OCTO_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/pl
 "$OCTO_ROOT/scripts/helpers/usage-report.sh" --view usage --format json
 ```
 
+For the cost-focused compatibility view (formerly `/octo:costs`), pass `--view costs`.
+
 The helper reads:
 - `~/.claude-octopus/usage/*.jsonl` — JSONL records written by `hooks/subagent-stop-gate.sh` and provider adapters
 - `~/.claude-octopus/results/**/summary.json` — council and workflow roster artifacts (query counts)

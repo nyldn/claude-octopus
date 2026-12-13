@@ -1,12 +1,10 @@
 ---
 command: deck
 disable-model-invocation: true
-description: "[deprecated -> /octo:docs] Generate slide deck presentations from briefs or research"
+description: Generate slide deck presentations from briefs or research
 ---
 
 # Deck - Slide Deck Generator
-
-> Deprecated in favor of `/octo:docs` (scheduled for removal in v11.36.0 or later). This compatibility command remains supported during the deprecation window.
 
 **Your first output line MUST be:** `🐙 Octopus Deck Generator`
 

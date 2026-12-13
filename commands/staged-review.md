@@ -1,15 +1,13 @@
 ---
 command: staged-review
 disable-model-invocation: true
-description: "[deprecated -> /octo:review] Two-stage review: spec compliance then code quality"
+description: "[advanced] Two-stage review: spec compliance then code quality"
 aliases:
   - two-stage-review
   - full-review
 ---
 
 # Staged Review — Two-Stage Pipeline
-
-> Deprecated in favor of `/octo:review` (scheduled for removal in v11.36.0 or later). This compatibility command remains supported during the deprecation window.
 
 ## 🤖 INSTRUCTIONS FOR CLAUDE
 
