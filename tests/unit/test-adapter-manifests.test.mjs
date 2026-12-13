@@ -746,6 +746,53 @@ test('Phase 2 PR 2.3 static zero-hook Tier 2 manifests isolate Gemini/Qwen and D
             );
         }
 
+        // Adapter registry validator must also reject nested hooks in package.json (pi.hooks) and marketplace plugins[*].hooks.
+        const nestedHookScratch = path.join(scratch, 'nested-hooks');
+        fs.mkdirSync(path.join(nestedHookScratch, 'portable'), { recursive: true });
+        fs.mkdirSync(path.join(nestedHookScratch, 'portable-skills'), { recursive: true });
+        fs.mkdirSync(path.join(nestedHookScratch, '.github', 'plugin'), { recursive: true });
+        fs.writeFileSync(path.join(nestedHookScratch, 'portable', 'OCTOPUS.md'), '# Portable\n');
+        fs.writeFileSync(
+            path.join(nestedHookScratch, 'package.json'),
+            JSON.stringify({ name: 'demo', version: '1.0.0', pi: { skills: ['./portable-skills'], hooks: './hooks.json' } }),
+        );
+        fs.writeFileSync(
+            path.join(nestedHookScratch, '.github', 'plugin', 'plugin.json'),
+            JSON.stringify({ name: 'demo', version: '1.0.0', description: 'demo', skills: './portable-skills/' }),
+        );
+        fs.writeFileSync(
+            path.join(nestedHookScratch, '.github', 'plugin', 'marketplace.json'),
+            JSON.stringify({
+                name: 'demo-market',
+                metadata: { version: '1.0.0' },
+                plugins: [{ name: 'demo', source: './', version: '1.0.0', hooks: './hooks.json' }],
+            }),
+        );
+        const regNestedPi = {
+            schema_version: 1,
+            portable_instructions: 'portable/OCTOPUS.md',
+            portable_skills_dir: 'portable-skills',
+            tiers: registry.tiers,
+            adapters: [registry.adapters.find((a) => a.id === 'pi')],
+        };
+        assert.throws(
+            () => validateAdapterRegistry(nestedHookScratch, regNestedPi),
+            (err) => err instanceof Error && err.message.includes('pi.hooks'),
+            'validateAdapterRegistry must reject package.json pi.hooks',
+        );
+        const regNestedCopilot = {
+            schema_version: 1,
+            portable_instructions: 'portable/OCTOPUS.md',
+            portable_skills_dir: 'portable-skills',
+            tiers: registry.tiers,
+            adapters: [registry.adapters.find((a) => a.id === 'copilot-cli')],
+        };
+        assert.throws(
+            () => validateAdapterRegistry(nestedHookScratch, regNestedCopilot),
+            (err) => err instanceof Error && err.message.includes('plugins[0].hooks'),
+            'validateAdapterRegistry must reject Copilot marketplace plugins[0].hooks',
+        );
+
         // provider-registry.sh wildcard aliases (gemini-*) must not glob-expand when gemini-* files exist in CWD.
         const globCwd = path.join(scratch, 'glob-cwd');
         fs.mkdirSync(globCwd, { recursive: true });

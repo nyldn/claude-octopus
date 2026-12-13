@@ -317,12 +317,41 @@ export function validateAdapterRegistry(root, registry) {
                                 if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
                                     errors.push(`${label}: manifest ${relPath} must contain a JSON object`);
                                 } else if (adapter.id !== 'claude-code') {
-                                    for (const hookKey of ['hooks', 'hooksFile', 'hooksPath']) {
+                                    const hookKeys = ['hooks', 'hooksFile', 'hooksPath'];
+                                    for (const hookKey of hookKeys) {
                                         if (Object.hasOwn(parsed, hookKey)) {
                                             errors.push(
                                                 `${label}: non-Claude manifest ${relPath} must not declare ${hookKey}`,
                                             );
                                         }
+                                    }
+                                    if (
+                                        Object.hasOwn(parsed, 'pi')
+                                        && parsed.pi
+                                        && typeof parsed.pi === 'object'
+                                        && !Array.isArray(parsed.pi)
+                                    ) {
+                                        for (const hookKey of hookKeys) {
+                                            if (Object.hasOwn(parsed.pi, hookKey)) {
+                                                errors.push(
+                                                    `${label}: non-Claude manifest ${relPath} must not declare pi.${hookKey}`,
+                                                );
+                                            }
+                                        }
+                                    }
+                                    if (Array.isArray(parsed.plugins)) {
+                                        parsed.plugins.forEach((entry, idx) => {
+                                            if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+                                                return;
+                                            }
+                                            for (const hookKey of hookKeys) {
+                                                if (Object.hasOwn(entry, hookKey)) {
+                                                    errors.push(
+                                                        `${label}: non-Claude manifest ${relPath} must not declare plugins[${idx}].${hookKey}`,
+                                                    );
+                                                }
+                                            }
+                                        });
                                     }
                                 }
                             }
