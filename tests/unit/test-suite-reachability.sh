@@ -260,15 +260,20 @@ def strip_heredocs_and_comments(text: str) -> list[str]:
             if ch == "#" and not in_single and not in_double:
                 if i == 0 or raw_line[i - 1].isspace():
                     break
-            if ch == "<" and not in_single and not in_double and raw_line[i:i + 2] == "<<" and raw_line[i:i + 3] != "<<<":
-                m = HEREDOC_OP_RE.match(raw_line, i)
-                if m:
-                    strip_tabs = m.group(1) == "-"
-                    delim = m.group(2) or m.group(3) or m.group(4)
-                    pending.append((delim, strip_tabs))
-                    buf.append(m.group(0))
-                    i = m.end()
+            if ch == "<" and not in_single and not in_double:
+                if raw_line[i:i + 3] == "<<<":
+                    buf.append("<<<")
+                    i += 3
                     continue
+                if raw_line[i:i + 2] == "<<":
+                    m = HEREDOC_OP_RE.match(raw_line, i)
+                    if m:
+                        strip_tabs = m.group(1) == "-"
+                        delim = m.group(2) or m.group(3) or m.group(4)
+                        pending.append((delim, strip_tabs))
+                        buf.append(m.group(0))
+                        i = m.end()
+                        continue
             buf.append(ch)
             i += 1
         line_str = "".join(buf)
@@ -486,6 +491,14 @@ EOF
 """
 assert not sh_invokes_py(tests_dir / "unit/wrapper.sh", extract_python3_script_args(fake_sh), dead_unit), (
     "comment, quoted string, or heredoc body falsely marked dead_test.py reachable"
+)
+herestring_sh = """
+read -r x <<< "$v"
+grep foo <<< word
+python3 tests/unit/dead_test.py
+"""
+assert sh_invokes_py(tests_dir / "unit/wrapper.sh", extract_python3_script_args(herestring_sh), dead_unit), (
+    "here-string (<<<) prevented detection of subsequent python3 invocation"
 )
 unused_const_tree = ast.parse('EXPECTED_PATH = "unit/dead_test.py"\n')
 assert not py_ast_imports_or_loads(unused_const_tree, dead_unit), (
