@@ -1299,19 +1299,20 @@ function shellQuoteArg(value) {
  */
 export function inspectHostAdapter(root, rawHost, opts = {}) {
     const resolvedRoot = resolveNearestRealPath(root);
-    const cwd = opts.cwd || process.cwd();
-    const rawProjectDir = opts.projectDir ? joinRawPath(cwd, opts.projectDir) : cwd;
+    const rawCwd = opts.cwd || process.cwd();
+    const absCwd = path.isAbsolute(rawCwd) ? rawCwd : joinRawPath(process.cwd(), rawCwd);
+    const rawProjectDir = opts.projectDir ? joinRawPath(absCwd, opts.projectDir) : absCwd;
     let projectDir = rawProjectDir;
     let projectDirArg = '';
     try {
-        const physicalProjectDir = resolveNearestRealPath(rawProjectDir, 16, { cwd });
+        const physicalProjectDir = resolveNearestRealPath(rawProjectDir, 16, { cwd: absCwd });
         projectDir = physicalProjectDir;
-        const physicalCwd = resolveNearestRealPath(cwd);
+        const physicalCwd = resolveNearestRealPath(absCwd);
         if (physicalProjectDir !== physicalCwd) {
             projectDirArg = ` --project-dir ${shellQuoteArg(physicalProjectDir)}`;
         }
     } catch {
-        if (rawProjectDir !== cwd) {
+        if (rawProjectDir !== absCwd) {
             projectDirArg = ` --project-dir ${shellQuoteArg(rawProjectDir)}`;
         }
     }

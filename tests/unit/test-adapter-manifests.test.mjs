@@ -229,6 +229,17 @@ test('adapter registry validation fails closed on bundled non-Claude hooks, Tier
     badRuleProjectDot.adapters.find((a) => a.id === 'goose').rule_target.project = '.';
     assert.throws(() => validateAdapterRegistry(ROOT, badRuleProjectDot), /not the project root/);
 
+    // Symlinked registry root must also reject '.' in rule_target.project and rule_target.precedence.
+    const symlinkRootTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'octo-adapter-root-link-'));
+    try {
+        const linkedRoot = path.join(symlinkRootTmp, 'repo-link');
+        fs.symlinkSync(ROOT, linkedRoot);
+        assert.throws(() => validateAdapterRegistry(linkedRoot, badRulePrecedenceDot), /not the project root/);
+        assert.throws(() => validateAdapterRegistry(linkedRoot, badRuleProjectDot), /not the project root/);
+    } finally {
+        fs.rmSync(symlinkRootTmp, { recursive: true, force: true });
+    }
+
     const missingContext = structuredClone(base);
     missingContext.adapters.find((a) => a.id === 'opencode').context_file = 'missing-file.md';
     assert.throws(() => validateAdapterRegistry(ROOT, missingContext), /implemented context_file missing/);

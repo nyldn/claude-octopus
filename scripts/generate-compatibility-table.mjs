@@ -505,7 +505,7 @@ export function validateAdapterRegistry(root, registry) {
                 ) {
                     errors.push(`${label}: Tier 3 adapter must declare rule_target with format=marker-block`);
                 } else {
-                    const resolvedRootAbs = path.resolve(root);
+                    const resolvedRootAbs = fs.existsSync(root) ? fs.realpathSync(root) : path.resolve(root);
                     let resolvedProjectTarget = null;
                     try {
                         resolvedProjectTarget = resolveRepoRelativePath(root, adapter.rule_target.project);

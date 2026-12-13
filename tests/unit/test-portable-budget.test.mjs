@@ -176,8 +176,18 @@ function decodeYamlDoubleQuoted(raw) {
 }
 
 /**
+ * Count Unicode code points (matching UTF-8 character counts used by build-codex-skills.sh).
+ * @param {string} str
+ * @returns {number}
+ */
+function codePointLength(str) {
+    return Array.from(str).length;
+}
+
+/**
  * Parse top-level YAML frontmatter scalars from a SKILL.md document, including
  * folded (`>`, `>-`, `>+`) and literal (`|`, `|-`, `|+`) multiline block scalars.
+ * Returns null if frontmatter delimiters are missing or a quoted scalar is unclosed.
  * @param {string} raw
  * @returns {{ name: string, description: string, frontmatter: string } | null}
  */
@@ -246,17 +256,27 @@ export function parseSkillFrontmatter(raw) {
                 if (folded) {
                     const parts = [];
                     let blankRun = 0;
+                    let prevMoreIndented = false;
                     for (let k = 0; k < blockLines.length; k += 1) {
                         const cur = blockLines[k];
                         if (cur === '') {
                             blankRun += 1;
                         } else {
-                            if (blankRun > 0) {
+                            const curMoreIndented = /^[ \t]/.test(cur);
+                            if (parts.length === 0) {
+                                if (blankRun > 0) {
+                                    parts.push('\n'.repeat(blankRun));
+                                }
+                            } else if (prevMoreIndented || curMoreIndented) {
+                                // YAML 1.2 §8.1.3: line breaks surrounding more-indented lines are preserved verbatim.
+                                parts.push('\n'.repeat(blankRun + 1));
+                            } else if (blankRun > 0) {
                                 parts.push('\n'.repeat(blankRun));
-                            } else if (parts.length > 0) {
+                            } else {
                                 parts.push(' ');
                             }
                             blankRun = 0;
+                            prevMoreIndented = curMoreIndented;
                             parts.push(cur);
                         }
                     }
@@ -304,9 +324,15 @@ export function parseSkillFrontmatter(raw) {
                     }
                 }
             }
-            if (quotedDouble && endsWithUnescapedDoubleQuote(val)) {
+            if (quotedDouble) {
+                if (!endsWithUnescapedDoubleQuote(val)) {
+                    return null;
+                }
                 val = decodeYamlDoubleQuoted(val.slice(1, -1));
-            } else if (quotedSingle && endsWithUnescapedSingleQuote(val)) {
+            } else if (quotedSingle) {
+                if (!endsWithUnescapedSingleQuote(val)) {
+                    return null;
+                }
                 val = val.slice(1, -1).replace(/''/g, "'");
             }
             return val;
@@ -314,9 +340,15 @@ export function parseSkillFrontmatter(raw) {
         return '';
     };
 
+    const name = readScalar('name');
+    const description = readScalar('description');
+    if (name === null || description === null) {
+        return null;
+    }
+
     return {
-        name: readScalar('name'),
-        description: readScalar('description'),
+        name,
+        description,
         frontmatter,
     };
 }
@@ -423,14 +455,16 @@ export function assertPortableSkillsBudget(portableDir, codexDir) {
         if (rel.endsWith('/SKILL.md') || rel === 'SKILL.md') {
             const parsed = parseSkillFrontmatter(raw);
             assert.ok(parsed, `portable-skills/${rel} must start with valid YAML frontmatter`);
+            const nameLen = codePointLength(parsed.name);
+            const descLen = codePointLength(parsed.description);
             assert.ok(
-                parsed.name.length > 0 && parsed.name.length <= MAX_SKILL_NAME_CHARS,
-                `portable-skills/${rel} frontmatter name length invalid: ${parsed.name.length}`,
+                nameLen > 0 && nameLen <= MAX_SKILL_NAME_CHARS,
+                `portable-skills/${rel} frontmatter name length invalid: ${nameLen}`,
             );
             assert.match(parsed.name, /^[a-zA-Z0-9_-]+$/, `portable-skills/${rel} name must stay Agent-Skills portable`);
             assert.ok(
-                parsed.description.length > 0 && parsed.description.length <= MAX_SKILL_DESCRIPTION_CHARS,
-                `portable-skills/${rel} description length ${parsed.description.length} exceeds limit (1..${MAX_SKILL_DESCRIPTION_CHARS})`,
+                descLen > 0 && descLen <= MAX_SKILL_DESCRIPTION_CHARS,
+                `portable-skills/${rel} description length ${descLen} exceeds limit (1..${MAX_SKILL_DESCRIPTION_CHARS})`,
             );
             assert.match(
                 parsed.frontmatter,
@@ -626,6 +660,45 @@ test('portable-skills/ stays within size budgets, matches codex-skills/ coverage
                 `unrelated fallback ${expr} must be rejected`,
             );
         }
+
+        // 8. Folded block scalar with blank line before a more-indented line preserves both newlines (1025 chars).
+        const moreIndentedDir = path.join(scratch, 'folded-more-indented');
+        fs.mkdirSync(path.join(moreIndentedDir, 'demo-skill'), { recursive: true });
+        fs.writeFileSync(
+            path.join(moreIndentedDir, 'demo-skill', 'SKILL.md'),
+            `---\nname: demo-skill\ndescription: >\n  ${'a'.repeat(1019)}\n\n    b\ndisable-model-invocation: true\n---\n\nBody.\n`,
+            'utf8',
+        );
+        assert.throws(() => assertPortableSkillsBudget(moreIndentedDir, null), /description length 1025 exceeds limit/);
+
+        // 9. Unclosed quoted scalar fails closed instead of measuring only the opening fragment.
+        const unclosedQuotedDir = path.join(scratch, 'unclosed-quoted');
+        fs.mkdirSync(path.join(unclosedQuotedDir, 'demo-skill'), { recursive: true });
+        fs.writeFileSync(
+            path.join(unclosedQuotedDir, 'demo-skill', 'SKILL.md'),
+            `---\nname: demo-skill\ndescription: "Short\n\n  ${'x'.repeat(1025)}\ndisable-model-invocation: true\n---\n\nBody.\n`,
+            'utf8',
+        );
+        assert.throws(() => assertPortableSkillsBudget(unclosedQuotedDir, null), /valid YAML frontmatter/);
+
+        // 10. Unicode supplementary characters count by code point (1023 ASCII + emoji = 1024 passes; 1024 + emoji = 1025 fails).
+        const emojiOkDir = path.join(scratch, 'emoji-ok');
+        fs.mkdirSync(path.join(emojiOkDir, 'demo-skill'), { recursive: true });
+        fs.writeFileSync(
+            path.join(emojiOkDir, 'demo-skill', 'SKILL.md'),
+            `---\nname: demo-skill\ndescription: "${'a'.repeat(1023)}😀"\ndisable-model-invocation: true\n---\n\nBody.\n`,
+            'utf8',
+        );
+        assert.doesNotThrow(() => assertPortableSkillsBudget(emojiOkDir, null));
+
+        const emojiOverDir = path.join(scratch, 'emoji-over');
+        fs.mkdirSync(path.join(emojiOverDir, 'demo-skill'), { recursive: true });
+        fs.writeFileSync(
+            path.join(emojiOverDir, 'demo-skill', 'SKILL.md'),
+            `---\nname: demo-skill\ndescription: "${'a'.repeat(1024)}😀"\ndisable-model-invocation: true\n---\n\nBody.\n`,
+            'utf8',
+        );
+        assert.throws(() => assertPortableSkillsBudget(emojiOverDir, null), /description length 1025 exceeds limit/);
     } finally {
         fs.rmSync(scratch, { recursive: true, force: true });
     }
