@@ -131,11 +131,12 @@ github_work_queue_hook_cases() {
         test_fail "github-work-queue-watch.sh missing or not executable"
     fi
 
-    test_case "hook is registered on UserPromptSubmit"
-    if jq -e '(.hooks // .) | .UserPromptSubmit[]?.hooks[]? | select(.command | contains("github-work-queue-watch.sh"))' "$HOOKS_JSON" >/dev/null; then
+    test_case "hook is registered on UserPromptSubmit (via user-prompt-dispatch.sh)"
+    if jq -e '(.hooks // .) | .UserPromptSubmit[]?.hooks[]? | select(.command | contains("user-prompt-dispatch.sh"))' "$HOOKS_JSON" >/dev/null \
+        && grep -q 'github-work-queue-watch.sh' "$PROJECT_ROOT/hooks/user-prompt-dispatch.sh"; then
         test_pass
     else
-        test_fail "github-work-queue-watch.sh not registered in UserPromptSubmit hooks"
+        test_fail "github-work-queue-watch.sh not wired through UserPromptSubmit user-prompt-dispatch.sh"
     fi
 
     test_case "hook is silent unless explicitly enabled"

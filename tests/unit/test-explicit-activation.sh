@@ -475,12 +475,12 @@ auto_router_hooks_cases() {
         test_fail "expected empty output when off, got: $output"
     fi
 
-    test_case "Cursor output uses additional_context without Claude hookSpecificOutput"
+    test_case "Claude hook output uses hookSpecificOutput even when CURSOR_PLUGIN_ROOT is set"
     output="$(run_cursor_prompt_hook "review this PR for regressions")"
-    if [[ "$output" == *'"additional_context"'* ]] && [[ "$output" != *'hookSpecificOutput'* ]]; then
+    if [[ "$output" == *'"hookSpecificOutput"'* ]] && [[ "$output" == *'"additionalContext"'* ]] && [[ "$output" != *'"additional_context"'* ]]; then
         test_pass
     else
-        test_fail "expected Cursor-style additional_context only, got: ${output:-<empty>}"
+        test_fail "expected Claude hookSpecificOutput.additionalContext, got: ${output:-<empty>}"
     fi
 
     test_case "SessionStart auto-router is silent by default"

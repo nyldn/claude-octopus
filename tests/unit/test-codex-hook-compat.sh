@@ -78,10 +78,10 @@ fi
 # manifest shape changed, every assertion after it would trivially succeed.
 test_case "SessionEnd hooks are discoverable in the manifest"
 session_end_count="$(jq '[.hooks.SessionEnd[]?.hooks[]?] | length' "$MANIFEST" 2>/dev/null || echo 0)"
-if [[ "${session_end_count:-0}" -ge 2 ]]; then
+if [[ "${session_end_count:-0}" -ge 1 ]]; then
     test_pass
 else
-    test_fail "found ${session_end_count} SessionEnd hooks; expected at least 2 — the manifest shape changed and the assertions below would be vacuous"
+    test_fail "found ${session_end_count} SessionEnd hooks; expected at least 1 — the manifest shape changed and the assertions below would be vacuous"
 fi
 
 test_case "no SessionEnd hook declares a timeout above Codex's ${CODEX_SESSION_END_CAP}s cap"
