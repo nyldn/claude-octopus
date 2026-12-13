@@ -40,6 +40,21 @@ def _extract_quoted_value(text: str) -> tuple[str, bool]:
     return text[1:], False
 
 
+def _ends_with_unescaped_backslash(text: str) -> bool:
+    count = 0
+    for ch in reversed(text):
+        if ch == "\\":
+            count += 1
+        else:
+            break
+    return count % 2 == 1
+
+
+def _parse_block_indent(header: str) -> int | None:
+    m = re.search(r"[1-9]", header)
+    return int(m.group(0)) if m else None
+
+
 def extract_frontmatter(text: str) -> tuple[dict[str, str], str | None]:
     if not text.startswith("---\n") and not text.startswith("---\r\n"):
         return {}, "missing frontmatter"
@@ -62,10 +77,15 @@ def extract_frontmatter(text: str) -> tuple[dict[str, str], str | None]:
     current_kind: str = "plain"
     quote_char: str = ""
     block_pending = False
+    block_indent: int | None = None
     for raw in lines[1:end]:
         line = raw.rstrip()
         if not line.strip():
             continue
+        leading_spaces = len(line) - len(line.lstrip(" "))
+        if current_kind == "block" and block_indent is not None and leading_spaces < block_indent:
+            current_kind = "closed"
+            block_pending = False
         is_indented_scalar_cont = (
             current_key is not None
             and line.startswith((" ", "\t"))
@@ -79,6 +99,7 @@ def extract_frontmatter(text: str) -> tuple[dict[str, str], str | None]:
             key = key.strip()
             raw_stripped = raw_value.strip()
             block_pending = False
+            block_indent = None
             quote_char = ""
             if raw_stripped.startswith(('"', "'")):
                 quote_char = raw_stripped[0]
@@ -88,6 +109,7 @@ def extract_frontmatter(text: str) -> tuple[dict[str, str], str | None]:
                 current_kind = "block"
                 block_pending = True
                 value = re.sub(r"[ \t]+#.*$", "", raw_stripped).strip()
+                block_indent = _parse_block_indent(value)
             else:
                 current_kind = "plain"
                 value = re.sub(r"(?:^|[ \t]+)#.*$", "", raw_stripped).strip()
@@ -100,40 +122,48 @@ def extract_frontmatter(text: str) -> tuple[dict[str, str], str | None]:
             # excluding YAML comments from plain-scalar continuations while
             # preserving literal '#' characters in quoted and block scalars.
             cont = line.strip()
-            if block_pending:
+            if current_kind == "quoted":
+                closed = False
+                if quote_char == '"':
+                    m = re.match(r'^((?:[^"\\]|\\.)*)"(?:[ \t]+#.*)?$', cont)
+                    if m:
+                        cont = m.group(1)
+                        closed = True
+                elif quote_char == "'":
+                    m = re.match(r"^((?:[^']|'')*)'(?:[ \t]+#.*)?$", cont)
+                    if m:
+                        cont = m.group(1).replace("''", "'")
+                        closed = True
+                if closed:
+                    current_kind = "closed"
+                if quote_char == '"' and _ends_with_unescaped_backslash(meta[current_key]):
+                    meta[current_key] = f"{meta[current_key][:-1]}{cont}"
+                else:
+                    meta[current_key] = f"{meta[current_key]} {cont}"
+            elif block_pending:
+                if block_indent is None:
+                    block_indent = leading_spaces
                 meta[current_key] = cont
                 block_pending = False
-            elif not meta[current_key]:
-                if current_kind == "plain" and cont.startswith(('"', "'")):
+            elif current_kind == "block":
+                if cont:
+                    meta[current_key] = f"{meta[current_key]} {cont}"
+            elif current_kind == "plain":
+                if not meta[current_key] and cont.startswith(('"', "'")):
                     quote_char = cont[0]
                     val, closed = _extract_quoted_value(cont)
                     current_kind = "closed" if closed else "quoted"
                     meta[current_key] = val
-                elif current_kind == "plain" and re.match(r"^[>|](?:[+-]?[1-9]?|[1-9]?[+-]?)(?:[ \t]+#.*)?$", cont):
+                elif not meta[current_key] and re.match(r"^[>|](?:[+-]?[1-9]?|[1-9]?[+-]?)(?:[ \t]+#.*)?$", cont):
                     current_kind = "block"
                     block_pending = True
-                    meta[current_key] = re.sub(r"[ \t]+#.*$", "", cont).strip()
+                    hdr = re.sub(r"[ \t]+#.*$", "", cont).strip()
+                    block_indent = _parse_block_indent(hdr)
+                    meta[current_key] = hdr
                 else:
-                    if current_kind == "plain":
-                        cont = re.sub(r"(?:^|[ \t]+)#.*$", "", cont).strip()
-                    if cont:
-                        meta[current_key] = cont
-            else:
-                if current_kind == "plain":
                     cont = re.sub(r"(?:^|[ \t]+)#.*$", "", cont).strip()
-                elif current_kind == "quoted":
-                    if quote_char == '"':
-                        m = re.match(r'^((?:[^"\\]|\\.)*)"(?:[ \t]+#.*)?$', cont)
-                        if m:
-                            cont = m.group(1)
-                            current_kind = "closed"
-                    elif quote_char == "'":
-                        m = re.match(r"^((?:[^']|'')*)'(?:[ \t]+#.*)?$", cont)
-                        if m:
-                            cont = m.group(1).replace("''", "'")
-                            current_kind = "closed"
-                if cont:
-                    meta[current_key] = f"{meta[current_key]} {cont}"
+                    if cont:
+                        meta[current_key] = f"{meta[current_key]} {cont}" if meta[current_key] else cont
 
     return meta, None
 
