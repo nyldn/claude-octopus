@@ -16,7 +16,7 @@ Produce a per-provider, per-skill, and per-MCP-server cost and token breakdown f
 
 ### STEP 1: Run the report helper
 
-Choose the view (`usage` by default, or `costs` when `--view costs` / `--view=costs` is passed for the cost-focused compatibility view formerly at `/octo:costs`) and format (`table` by default, `json` for `--format json` / `--format=json`, or `csv` for `--format csv` / `--format=csv`), then invoke the helper once:
+Choose the view (`usage` by default, or `costs` when `--view costs` / `--view=costs` is passed for the cost-focused compatibility view formerly at `/octo:costs`) and format (`table` by default, `json` when the user asks for machine-readable output or passes `--format json` / `--format=json`, or `csv` for `--format csv` / `--format=csv`), then invoke the helper once:
 
 ```bash
 OCTO_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
@@ -27,13 +27,29 @@ if [[ ! -x "$helper" ]]; then
 fi
 view="usage"
 format="table"
-case " $ARGUMENTS " in
-  *" --view costs "*|*" --view=costs "*) view="costs" ;;
-esac
-case " $ARGUMENTS " in
-  *" --format json "*|*" --format=json "*) format="json" ;;
-  *" --format csv "*|*" --format=csv "*) format="csv" ;;
-esac
+args_raw="$ARGUMENTS"
+expect=""
+set -f
+for tok in $args_raw; do
+  case "$expect:$tok" in
+    view:costs) view="costs"; expect=""; continue ;;
+    view:usage) view="usage"; expect=""; continue ;;
+    format:json) format="json"; expect=""; continue ;;
+    format:csv) format="csv"; expect=""; continue ;;
+    format:table) format="table"; expect=""; continue ;;
+  esac
+  expect=""
+  case "$tok" in
+    --view) expect="view" ;;
+    --view=costs) view="costs" ;;
+    --view=usage) view="usage" ;;
+    --format) expect="format" ;;
+    --format=json) format="json" ;;
+    --format=csv) format="csv" ;;
+    --format=table) format="table" ;;
+  esac
+done
+set +f
 "$helper" --view "$view" --format "$format"
 ```
 

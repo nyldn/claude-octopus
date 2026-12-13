@@ -489,20 +489,26 @@ printf '%s\n' "$*"
 HELPER
 chmod +x "$usage_runtime/scripts/helpers/usage-report.sh"
 usage_script="$(awk '/^```bash$/{capture=1; next} capture && /^```$/{exit} capture{print}' "$usage_cmd")"
-usage_default_out="$(CLAUDE_PLUGIN_ROOT="$usage_runtime" bash -c "$(sed 's/\$ARGUMENTS//g' <<<"$usage_script")")"
-usage_costs_table_out="$(CLAUDE_PLUGIN_ROOT="$usage_runtime" bash -c "$(sed 's/\$ARGUMENTS/--view costs/g' <<<"$usage_script")")"
-usage_costs_json_out="$(CLAUDE_PLUGIN_ROOT="$usage_runtime" bash -c "$(sed 's/\$ARGUMENTS/--view costs --format json/g' <<<"$usage_script")")"
-usage_costs_eq_out="$(CLAUDE_PLUGIN_ROOT="$usage_runtime" bash -c "$(sed 's/\$ARGUMENTS/--view=costs --format=json/g' <<<"$usage_script")")"
+usage_default_out="$(CLAUDE_PLUGIN_ROOT="$usage_runtime" "$BASH" -c "$(sed 's/\$ARGUMENTS//g' <<<"$usage_script")")"
+usage_costs_table_out="$(CLAUDE_PLUGIN_ROOT="$usage_runtime" "$BASH" -c "$(sed 's/\$ARGUMENTS/--view costs/g' <<<"$usage_script")")"
+usage_costs_json_out="$(CLAUDE_PLUGIN_ROOT="$usage_runtime" "$BASH" -c "$(sed 's/\$ARGUMENTS/--view costs --format json/g' <<<"$usage_script")")"
+usage_costs_eq_out="$(CLAUDE_PLUGIN_ROOT="$usage_runtime" "$BASH" -c "$(sed 's/\$ARGUMENTS/--view=costs --format=json/g' <<<"$usage_script")")"
+usage_costs_multiws_out="$(CLAUDE_PLUGIN_ROOT="$usage_runtime" "$BASH" -c "$(sed 's/\$ARGUMENTS/--view  costs   --format  json/g' <<<"$usage_script")")"
+usage_costs_tabs_out="$(CLAUDE_PLUGIN_ROOT="$usage_runtime" "$BASH" -c "$(sed $'s/\\$ARGUMENTS/--view\tcosts\t--format\tcsv/g' <<<"$usage_script")")"
+usage_missing_val_out="$(CLAUDE_PLUGIN_ROOT="$usage_runtime" "$BASH" -c "$(sed 's/\$ARGUMENTS/--view --format json/g' <<<"$usage_script")")"
 if [[ "$usage_default_out" == "--view usage --format table" ]] &&
    [[ "$usage_costs_table_out" == "--view costs --format table" ]] &&
    [[ "$usage_costs_json_out" == "--view costs --format json" ]] &&
    [[ "$usage_costs_eq_out" == "--view costs --format json" ]] &&
+   [[ "$usage_costs_multiws_out" == "--view costs --format json" ]] &&
+   [[ "$usage_costs_tabs_out" == "--view costs --format csv" ]] &&
+   [[ "$usage_missing_val_out" == "--view usage --format json" ]] &&
    grep -Fq 'For table output, **Your first output line MUST be:**' "$usage_cmd" &&
    grep -Fq 'emit only the helper output with no banner' "$usage_cmd" &&
    grep -Fq 'emit only the helper'\''s raw output with no banner' "$usage_cmd"; then
   test_pass
 else
-  test_fail "usage.md must preserve standalone JSON output and forward --view costs --format json (default=$usage_default_out costs_table=$usage_costs_table_out costs_json=$usage_costs_json_out costs_eq=$usage_costs_eq_out)"
+  test_fail "usage.md must preserve standalone JSON output and forward --view costs --format json (default=$usage_default_out costs_table=$usage_costs_table_out costs_json=$usage_costs_json_out costs_eq=$usage_costs_eq_out multiws=$usage_costs_multiws_out tabs=$usage_costs_tabs_out missing_val=$usage_missing_val_out)"
 fi
 
 for mode in budget standard premium; do
