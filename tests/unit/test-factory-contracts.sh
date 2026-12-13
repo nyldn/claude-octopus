@@ -26,10 +26,27 @@ factory_command_generation_cases() {
     test_case "commands without descriptions reach the explicit skip path"
     fixture="$TEST_TMP_DIR/factory-fixture"
     mkdir -p "$fixture/scripts" "$fixture/commands" "$fixture/.claude/agents" \
-        "$fixture/.claude/skills/skill-doctor" "$fixture/.cursor-plugin/commands"
+        "$fixture/.claude/skills/skill-doctor" "$fixture/.cursor-plugin/commands" \
+        "$fixture/adapters/factory/.factory-plugin"
+    printf '%s\n' '{"name":"claude-octopus"}' > "$fixture/adapters/factory/.factory-plugin/plugin.json"
     cp "$GENERATOR" "$fixture/scripts/build-factory-skills.sh"
+    # Sourced by --clean for its output paths; run directly for skill targets.
     cat > "$fixture/scripts/build-codex-skills.sh" <<'STUB'
 #!/usr/bin/env bash
+STUB_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+OUTPUT_DIR="$STUB_ROOT/codex-skills"
+NATIVE_OUTPUT_DIR="$STUB_ROOT/skills"
+prepare_target_dir() { rm -rf "$1"; mkdir -p "$1"; }
+[[ "${BASH_SOURCE[0]}" == "$0" ]] || return 0
+if [[ "${1:-} ${2:-}" == "--target portable" ]]; then
+    doctor="$STUB_ROOT/portable-skills/skill-doctor/SKILL.md"
+    if [[ "${3:-}" == --check ]]; then
+        [[ -f "$doctor" ]]
+        exit
+    fi
+    mkdir -p "${doctor%/*}"
+    printf -- '---\nname: skill-doctor\ndescription: Fixture Doctor\n---\n' > "$doctor"
+fi
 exit 0
 STUB
     chmod +x "$fixture/scripts/build-codex-skills.sh"
@@ -40,6 +57,14 @@ argument-hint: "[--format json]"
 ---
 
 # Valid
+COMMAND
+    cat > "$fixture/commands/runner.md" <<'COMMAND'
+---
+description: Runner fixture
+---
+
+"$CLAUDE_PLUGIN_ROOT/scripts/orchestrate.sh" run
+Read `${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/.claude/skills/x.md`.
 COMMAND
     cat > "$fixture/commands/missing.md" <<'COMMAND'
 ---
@@ -132,6 +157,64 @@ COMMAND
         test_fail "Factory --check failed or modified generated output: ${check_output:-<empty>}"
     fi
 
+    factory_pkg="$fixture/adapters/factory"
+    runtime_ref='${OCTOPUS_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}'
+    test_case "adapters/factory gets portable skills, droids, and runtime-rooted commands"
+    if [[ -f "$factory_pkg/skills/skill-doctor/SKILL.md" ]] &&
+       [[ -f "$factory_pkg/droids/octo-reviewer.md" ]] &&
+       [[ -f "$factory_pkg/commands/octo-doctor.md" ]] &&
+       grep -Fq "\"$runtime_ref/scripts/orchestrate.sh\" run" "$factory_pkg/commands/octo-runner.md" &&
+       grep -Fq "$runtime_ref/.claude/skills/x.md" "$factory_pkg/commands/octo-runner.md" &&
+       ! grep -q 'CLAUDE_PLUGIN_ROOT' "$factory_pkg/commands/octo-runner.md" &&
+       grep -q 'CLAUDE_PLUGIN_ROOT/scripts' "$fixture/.cursor-plugin/commands/octo-runner.md"; then
+        test_pass
+    else
+        test_fail "adapters/factory was not generated with runtime-rooted commands"
+    fi
+
+    test_case "check mode compares adapters/factory against fresh output"
+    printf 'stale\n' >> "$factory_pkg/commands/octo-runner.md"
+    if bash "$fixture/scripts/build-factory-skills.sh" --check >/dev/null 2>&1; then
+        test_fail "Factory --check accepted a stale adapters/factory command"
+    else
+        test_pass
+    fi
+    bash "$fixture/scripts/build-factory-skills.sh" >/dev/null 2>&1
+
+    test_case "symlinked adapters parents are refused in write, check, and clean modes"
+    symlink_refused=true
+    for link_rel in adapters adapters/factory; do
+        outside="$TEST_TMP_DIR/outside-${link_rel//\//-}"
+        cp -R "$fixture/$link_rel" "$outside"
+        mv "$fixture/$link_rel" "$fixture/$link_rel.saved"
+        ln -s "$outside" "$fixture/$link_rel"
+        before="$(cd "$outside" && find . | LC_ALL=C sort && find . -type f -exec cksum {} \; | LC_ALL=C sort)"
+        for mode in "" --check --clean; do
+            if bash "$fixture/scripts/build-factory-skills.sh" $mode >/dev/null 2>&1; then
+                symlink_refused=false
+            fi
+        done
+        after="$(cd "$outside" && find . | LC_ALL=C sort && find . -type f -exec cksum {} \; | LC_ALL=C sort)"
+        [[ "$before" == "$after" && -L "$fixture/$link_rel" ]] || symlink_refused=false
+        rm "$fixture/$link_rel"
+        mv "$fixture/$link_rel.saved" "$fixture/$link_rel"
+    done
+    if [[ "$symlink_refused" == true ]]; then
+        test_pass
+    else
+        test_fail "build-factory-skills.sh used or modified a symlinked adapters parent"
+    fi
+
+    test_case "clean mode removes generated Factory mirrors and keeps the manifest"
+    if bash "$fixture/scripts/build-factory-skills.sh" --clean >/dev/null 2>&1 &&
+       [[ ! -e "$factory_pkg/skills" && ! -e "$factory_pkg/commands" && ! -e "$factory_pkg/droids" ]] &&
+       [[ ! -e "$fixture/.cursor-plugin/commands" && ! -e "$fixture/agents/droids" ]] &&
+       [[ -f "$factory_pkg/.factory-plugin/plugin.json" ]]; then
+        test_pass
+    else
+        test_fail "--clean left generated Factory output or removed the Factory manifest"
+    fi
+
     test_case "portable commands resolve the installed plugin root"
     portable_failures=""
     for command_file in usage whats-new; do
@@ -176,8 +259,15 @@ STUB
     export CLAUDE_PLUGIN_ROOT="$TEST_TMP_DIR/plugin"
     export FACTORY_TEST_DISPATCH="$TEST_TMP_DIR/dispatched"
     export PATH="$TEST_TMP_DIR/bin:$PATH"
+    mkdir -p "$TEST_TMP_DIR/droid-cache"
     for surface in .claude/skills/skill-factory/SKILL.md skills/skill-factory/SKILL.md \
-        codex-skills/skill-factory/SKILL.md commands/factory.md .cursor-plugin/commands/octo-factory.md; do
+        codex-skills/skill-factory/SKILL.md commands/factory.md .cursor-plugin/commands/octo-factory.md \
+        adapters/factory/commands/octo-factory.md; do
+        # Droid points CLAUDE_PLUGIN_ROOT at a cache without scripts/; the runtime is separate.
+        if [[ "$surface" == adapters/factory/* ]]; then
+            export OCTOPUS_PLUGIN_ROOT="$TEST_TMP_DIR/plugin"
+            export CLAUDE_PLUGIN_ROOT="$TEST_TMP_DIR/droid-cache"
+        fi
         operations=(factory)
         [[ "$surface" == *SKILL.md ]] && operations+=(spawn)
         for operation in "${operations[@]}"; do

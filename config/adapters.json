@@ -89,7 +89,7 @@
       "implemented": true,
       "status": "static",
       "verification_basis": null,
-      "notes": "Root marketplace points at the isolated zero-hook plugin root adapters/factory/, which Droid scans by convention: skills/ (copy of portable-skills), commands/ (octo-prefixed copy of .cursor-plugin/commands) and droids/ (copy of agents/droids). Checked by Node contract tests and validate-plugin-assembly.py."
+      "notes": "Root marketplace points at adapters/factory/, a lightweight zero-hook adapter package that Droid scans by convention: skills/ (copy of portable-skills), commands/ (/octo-* commands rewritten to resolve the runtime root) and droids/ (copy of agents/droids). Like adapters/gemini/ and adapters/devin/, it ships no scripts/ and requires a local Octopus runtime checkout (~/.claude-octopus/plugin, OCTOPUS_PLUGIN_ROOT, or octopus on PATH). Checked by Node contract tests and validate-plugin-assembly.py."
     },
     {
       "id": "opencode",

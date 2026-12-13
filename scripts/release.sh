@@ -236,7 +236,7 @@ for path in (
         desc = re.sub(r'\\d+ personas, \\d+ commands, \\d+ skills', count_phrase, desc)
         interface['longDescription'] = desc
     if path == 'adapters/factory/.factory-plugin/plugin.json':
-        data['description'] = f\"Multi-tentacled orchestrator using Double Diamond methodology. v{version}. {expert_count_phrase}. Commands '/octo-*'. Run /octo-setup for guided setup. Hook-free Factory AI Droid package.\"
+        data['description'] = f\"Multi-tentacled orchestrator using Double Diamond methodology. v{version}. {expert_count_phrase}. Commands '/octo-*'. Run /octo-setup for guided setup. Hook-free Factory AI Droid adapter; requires a local Octopus runtime (~/.claude-octopus/plugin, OCTOPUS_PLUGIN_ROOT, or octopus on PATH).\"
     with open(path, 'w') as f:
         json.dump(data, f, indent=2)
         f.write('\\n')
@@ -250,7 +250,7 @@ for market_path in ('.factory-plugin/marketplace.json', '.github/plugin/marketpl
         if item.get('name') == 'claude-octopus':
             item['version'] = version
             if market_path == '.factory-plugin/marketplace.json':
-                item['description'] = f'v{version} - Multi-AI orchestration with Double Diamond workflow. {count_phrase}. Run /octo-setup after install.'
+                item['description'] = f'v{version} - Multi-AI orchestration with Double Diamond workflow. {count_phrase}. Hook-free Droid adapter (portable skills, /octo-* commands, octo-* droids); requires a local Octopus runtime (~/.claude-octopus/plugin, OCTOPUS_PLUGIN_ROOT, or octopus on PATH). Run /octo-setup after install.'
     with open(market_path, 'w') as f:
         json.dump(data, f, indent=2)
         f.write('\\n')

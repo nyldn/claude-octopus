@@ -494,10 +494,16 @@ def tree(directory):
 
 if not (factory_root / ".factory-plugin/plugin.json").is_file():
     missing.append("adapters/factory/.factory-plugin/plugin.json")
-for mirror, source in (("skills", "portable-skills"), ("commands", ".cursor-plugin/commands"), ("droids", "agents/droids")):
+for mirror, source in (("skills", "portable-skills"), ("droids", "agents/droids")):
     copied = tree(factory_root / mirror)
     if copied is None or copied != tree(root / source):
         missing.append(f"adapters/factory/{mirror} must match {source}/")
+# Factory commands are rewritten to resolve the local runtime, so compare names only.
+factory_commands = tree(factory_root / "commands")
+if factory_commands is None or set(factory_commands) != set(tree(root / ".cursor-plugin/commands") or {}):
+    missing.append("adapters/factory/commands file names must match .cursor-plugin/commands/")
+elif any(b"$CLAUDE_PLUGIN_ROOT/" in data or b"${CLAUDE_PLUGIN_ROOT:-${" in data for data in factory_commands.values()):
+    missing.append("adapters/factory/commands must resolve the runtime, not CLAUDE_PLUGIN_ROOT")
 if not (factory_root / "commands/octo-setup.md").is_file():
     missing.append("adapters/factory/commands/octo-setup.md")
 if not any(factory_root.glob("droids/octo-*.md")):

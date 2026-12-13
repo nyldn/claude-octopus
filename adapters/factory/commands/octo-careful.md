@@ -14,7 +14,7 @@ When the user invokes `/octo:careful`, activate careful mode for the current ses
 Resolve the active installation and use its session-state helper.
 
 ```bash
-OCTO_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
+OCTO_ROOT="${OCTOPUS_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}"
 bash "$OCTO_ROOT/scripts/helpers/guard-state.sh" careful-on
 ```
 
@@ -45,7 +45,7 @@ Careful mode adds a PreToolUse safety net on Bash commands. Before any destructi
 Use the same host-aware helper in a new shell:
 
 ```bash
-OCTO_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
+OCTO_ROOT="${OCTOPUS_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}"
 bash "$OCTO_ROOT/scripts/helpers/guard-state.sh" careful-off
 ```
 

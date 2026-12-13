@@ -31,7 +31,7 @@ Yes with --ci.
 ### Step 1.5: Ensure plugin root is resolvable (run via Bash tool)
 
 ```bash
-OCTO_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
+OCTO_ROOT="${OCTOPUS_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}"
 if [[ ! -x "$OCTO_ROOT/scripts/orchestrate.sh" ]]; then
   helper="$OCTO_ROOT/scripts/helpers/ensure-plugin-root.sh"
   if [[ ! -x "$helper" ]]; then
@@ -153,7 +153,7 @@ case "${FACTORY_COST_APPROVAL:-}" in
     *) printf '%s\n' 'Factory requires explicit cost approval.' >&2; exit 1 ;;
 esac
 OCTOPUS_FACTORY_SHOW_EVIDENCE=true \
-    "${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/orchestrate.sh" "${factory_args[@]}"
+    "${OCTOPUS_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}/scripts/orchestrate.sh" "${factory_args[@]}"
 ```
 
 Append optional flags to `factory_args` before dispatch when requested:

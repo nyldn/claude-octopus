@@ -12,6 +12,13 @@ and leaves the rest of that file untouched. Only Claude Code bundles lifecycle
 hooks. Octopus is not a hosted ChatGPT plugin: provider execution requires local
 CLIs and a filesystem.
 
+The Factory AI Droid package under `adapters/factory/` is a lightweight
+hook-free adapter (portable skills, `/octo-*` commands and `octo-*` droids).
+Like `adapters/gemini/` and `adapters/devin/`, it ships no `scripts/`, so it
+needs a local Octopus runtime checkout at `~/.claude-octopus/plugin`, at
+`OCTOPUS_PLUGIN_ROOT`, or reachable through `octopus` on `PATH`. Its commands
+resolve that runtime instead of the Droid plugin cache.
+
 ## Host adapter matrix
 
 The table below is generated from `config/adapters.json` by

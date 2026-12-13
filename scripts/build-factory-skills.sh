@@ -16,6 +16,8 @@ SKILLS_SRC="$PLUGIN_ROOT/.claude/skills"
 SKILLS_OUT="$PLUGIN_ROOT/skills"
 COMMANDS_SRC="$PLUGIN_ROOT/commands"
 COMMANDS_OUT="$PLUGIN_ROOT/.cursor-plugin/commands"
+DROIDS_OUT="$PLUGIN_ROOT/agents/droids"
+FACTORY_PKG="$PLUGIN_ROOT/adapters/factory"
 CHECK_MODE=false
 CHECK_ROOT=""
 
@@ -30,6 +32,25 @@ if [[ "${1:-}" == "--check" ]]; then
   CHECK_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/octo-factory-check.XXXXXX")"
   trap 'rm -rf "$CHECK_ROOT"' EXIT INT TERM
 fi
+
+# Refuse to delete, create, copy or compare through a symlinked in-repository
+# parent, which would redirect generated output outside the checkout.
+assert_no_symlink_components() {
+  local rel_path
+  for rel_path in adapters adapters/factory adapters/factory/.factory-plugin \
+      adapters/factory/skills adapters/factory/commands adapters/factory/droids \
+      .cursor-plugin .cursor-plugin/commands agents agents/droids; do
+    if [[ -L "$PLUGIN_ROOT/$rel_path" ]]; then
+      log ERROR "Refusing to use symlinked path component: $rel_path"
+      exit 1
+    fi
+  done
+  if [[ -d "$FACTORY_PKG" && -n "$(find "$FACTORY_PKG" -type l -print -quit)" ]]; then
+    log ERROR "adapters/factory must contain no symlinks"
+    exit 1
+  fi
+}
+assert_no_symlink_components
 
 normalize_single_line() {
   printf '%s' "$1" | tr '\n' ' ' | sed -E 's/[[:space:]]+/ /g; s/^ //; s/ $//'
@@ -128,7 +149,9 @@ if [[ "${1:-}" == "--clean" ]]; then
   # generated native/Codex output. Reuse the generator's preservation list.
   source "$SCRIPT_DIR/build-codex-skills.sh"
   prepare_target_dir "$NATIVE_OUTPUT_DIR"
-  rm -rf "$OUTPUT_DIR" "$COMMANDS_OUT"
+  # Keep adapters/factory/.factory-plugin/plugin.json; only generated mirrors go.
+  rm -rf "$OUTPUT_DIR" "$COMMANDS_OUT" "$DROIDS_OUT" \
+    "$FACTORY_PKG/skills" "$FACTORY_PKG/commands" "$FACTORY_PKG/droids"
   log INFO "Done."
   exit 0
 fi
@@ -275,7 +298,6 @@ fi
 # both Claude Code and Factory can invoke them as native subagents.
 
 AGENTS_SRC="$PLUGIN_ROOT/.claude/agents"
-DROIDS_OUT="$PLUGIN_ROOT/agents/droids"
 DROIDS_DEST="$DROIDS_OUT"
 if $CHECK_MODE; then
   DROIDS_DEST="$CHECK_ROOT/droids"
@@ -339,16 +361,48 @@ fi
 # --- Isolated Factory AI Droid plugin root (adapters/factory/) ---
 # Droid discovers skills/, commands/ and droids/ by fixed convention inside the
 # marketplace source directory and ignores a manifest "skills" path, so the
-# package carries plain copies of the generated host-neutral outputs.
+# package carries plain copies of the generated host-neutral outputs. Droid sets
+# CLAUDE_PLUGIN_ROOT and DROID_PLUGIN_ROOT to its cached copy of this package,
+# which has no scripts/, so Factory commands resolve the separate local runtime.
+
+FACTORY_RUNTIME_ROOT='${OCTOPUS_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}'
+FACTORY_FORBIDDEN_ROOT_RE='\$\{CLAUDE_PLUGIN_ROOT(\}|:-\$\{)|\$\{?CLAUDE_PLUGIN_ROOT[^[:space:]]*/(scripts|\.claude)/'
+
+generate_factory_commands() {
+  local src_dir="$1" dest_dir="$2" src
+  rm -rf "$dest_dir"
+  mkdir -p "$dest_dir"
+  for src in "$src_dir"/*.md; do
+    [[ -f "$src" ]] || continue
+    sed -E \
+      -e 's@\$\{CLAUDE_PLUGIN_ROOT:-\$\{CODEX_PLUGIN_ROOT:-\$\{OCTO_ROOT:-\$\{HOME\}/\.claude-octopus/plugin\}\}\}@'"$FACTORY_RUNTIME_ROOT"'@g' \
+      -e 's@\$\{CLAUDE_PLUGIN_ROOT:-\$\{CODEX_PLUGIN_ROOT:-\$\{HOME\}/\.claude-octopus/plugin\}\}@'"$FACTORY_RUNTIME_ROOT"'@g' \
+      -e 's@\$\{CLAUDE_PLUGIN_ROOT:-\$\{CODEX_PLUGIN_ROOT:-\}\}@'"$FACTORY_RUNTIME_ROOT"'@g' \
+      -e 's@\$\{CLAUDE_PLUGIN_ROOT\}@'"$FACTORY_RUNTIME_ROOT"'@g' \
+      -e 's@\$CLAUDE_PLUGIN_ROOT/@'"$FACTORY_RUNTIME_ROOT"'/@g' \
+      -e 's@from `CLAUDE_PLUGIN_ROOT`, then `CODEX_PLUGIN_ROOT`,@from `OCTOPUS_PLUGIN_ROOT`,@' \
+      -e 's@If `CLAUDE_PLUGIN_ROOT` is unset, use `@Use `@' \
+      -e 's#echo "Octopus installation not found\. Reinstall octo@nyldn-plugins, then run /octo:setup again\."#echo "Octopus runtime not found. Install Claude Octopus at ~/.claude-octopus/plugin (or set OCTOPUS_PLUGIN_ROOT / put octopus on PATH), then run /octo-setup again."#' \
+      "$src" > "$dest_dir/$(basename "$src")"
+  done
+  if grep -REl "$FACTORY_FORBIDDEN_ROOT_RE" "$dest_dir" >&2; then
+    log ERROR "Factory commands above still resolve the runtime from CLAUDE_PLUGIN_ROOT"
+    exit 1
+  fi
+}
 
 if $CHECK_MODE; then
   bash "$SCRIPT_DIR/build-codex-skills.sh" --target portable --check
+  generate_factory_commands "$COMMANDS_DEST" "$CHECK_ROOT/factory-commands"
+  FACTORY_COMMANDS_SRC="$CHECK_ROOT/factory-commands"
 else
   bash "$SCRIPT_DIR/build-codex-skills.sh" --target portable
+  mkdir -p "$FACTORY_PKG"
+  generate_factory_commands "$COMMANDS_DEST" "$FACTORY_PKG/commands"
+  FACTORY_COMMANDS_SRC=""
 fi
 
-FACTORY_PKG="$PLUGIN_ROOT/adapters/factory"
-for pair in "skills:$PLUGIN_ROOT/portable-skills" "commands:$COMMANDS_OUT" "droids:$DROIDS_OUT"; do
+for pair in "skills:$PLUGIN_ROOT/portable-skills" "commands:$FACTORY_COMMANDS_SRC" "droids:$DROIDS_DEST"; do
   dest="$FACTORY_PKG/${pair%%:*}"
   src="${pair#*:}"
   if $CHECK_MODE; then
@@ -356,7 +410,7 @@ for pair in "skills:$PLUGIN_ROOT/portable-skills" "commands:$COMMANDS_OUT" "droi
       log ERROR "CHECK: adapters/factory/${pair%%:*} is out of date; run make sync"
       exit 1
     fi
-  else
+  elif [[ -n "$src" ]]; then
     rm -rf "$dest"
     cp -R "$src" "$dest"
   fi

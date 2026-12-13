@@ -10,7 +10,7 @@ disable-model-invocation: true
 ## Instructions
 
 Read and follow the full skill instructions from:
-`${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/.claude/skills/skill-deck/SKILL.md`
+`${OCTOPUS_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}/.claude/skills/skill-deck/SKILL.md`
 
 ## Quick Usage
 

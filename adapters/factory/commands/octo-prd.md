@@ -59,7 +59,7 @@ Bash invocation as this block.
 ```bash
 (
   : "${PRD_FEATURE:?Set PRD_FEATURE to the clarified feature}"
-  OCTO_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${OCTO_ROOT:-${HOME}/.claude-octopus/plugin}}}"
+  OCTO_ROOT="${OCTOPUS_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}"
   OCTO_ROOT=$(cd -- "$OCTO_ROOT" && pwd -P) || exit 1
   if ! command -v codex >/dev/null 2>&1 && ! command -v agy >/dev/null 2>&1; then
     exit 1
@@ -143,7 +143,7 @@ Include these sections:
 **If an external provider is available, dispatch through Octopus routing:**
 
 ```bash
-OCTO_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${OCTO_ROOT:-${HOME}/.claude-octopus/plugin}}}"
+OCTO_ROOT="${OCTOPUS_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}"
 review_provider=""
 command -v codex >/dev/null 2>&1 && review_provider="codex"
 [[ -z "$review_provider" ]] && command -v agy >/dev/null 2>&1 && review_provider="agy"

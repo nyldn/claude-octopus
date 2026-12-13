@@ -69,10 +69,11 @@ test('Codex registers the adapted skills and packaged interface assets', () => {
 });
 
 test('Factory resolves the marketplace entry to the shipped plugin', () => {
-    assert.equal(factory.name, claude.name);
     assert.equal(factory.repository, claude.repository);
     assert.ok(factory.description.trim());
     const listing = marketplacePlugin(factoryMarket, npm.name.split('/').at(-1));
+    // Droid installs <plugin>@<marketplace>, so the package name matches its listing.
+    assert.equal(factory.name, listing.name);
     assert.equal(listing.repository, factory.repository);
     const pkg = resolveHostPath(root, listing.source, 'directory');
     assert.equal(pkg, fs.realpathSync(path.join(root, 'adapters', 'factory')));

@@ -23,17 +23,24 @@ success message.
 
 ### 1. Resolve the installed plugin
 
-Use the active plugin root when available, then the stable Octopus symlink. The
+Use `OCTOPUS_PLUGIN_ROOT` or the active plugin root when it holds the runtime
+helpers, then other host roots, `octopus root`, and the stable Octopus symlink. The
 fallback search is read-only; setup must not repair paths before the user has
 made a choice.
 
 ```bash
-OCTO_ROOT="${CLAUDE_PLUGIN_ROOT:-}"
+OCTO_ROOT="${OCTOPUS_PLUGIN_ROOT:-}"
+[[ -r "$OCTO_ROOT/scripts/helpers/preflight.sh" ]] || OCTO_ROOT="${CLAUDE_PLUGIN_ROOT:-}"
 if [[ ! -r "$OCTO_ROOT/scripts/helpers/preflight.sh" ]]; then
-  OCTO_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
-fi
-if [[ ! -r "$OCTO_ROOT/scripts/helpers/preflight.sh" ]]; then
-  OCTO_ROOT="$(find "${HOME}/.claude/plugins/cache" "${HOME}/Library/Application Support/Claude" "${LOCALAPPDATA:-/dev/null}/Claude" "${XDG_DATA_HOME:-${HOME}/.local/share}/Claude" -maxdepth 8 -path '*/nyldn-plugins/octo/*/scripts/helpers/preflight.sh' -exec test -r '{}' \; -print -quit 2>/dev/null | sed 's#/scripts/helpers/preflight.sh$##')"
+  OCTO_ROOT=""
+  # A host root without scripts/ (such as a hook-free Droid package) falls through.
+  for _octo_cand in "${DROID_PLUGIN_ROOT:-}" "${CODEX_PLUGIN_ROOT:-}" "$(command -v octopus >/dev/null 2>&1 && octopus root 2>/dev/null || true)" "${HOME}/.claude-octopus/plugin"; do
+    if [[ -n "$_octo_cand" ]] && test -r "$_octo_cand/scripts/helpers/preflight.sh"; then
+      OCTO_ROOT="$_octo_cand"
+      break
+    fi
+  done
+  [[ -n "$OCTO_ROOT" ]] || OCTO_ROOT="$(find "${HOME}/.claude/plugins/cache" "${HOME}/Library/Application Support/Claude" "${LOCALAPPDATA:-/dev/null}/Claude" "${XDG_DATA_HOME:-${HOME}/.local/share}/Claude" -maxdepth 8 -path '*/nyldn-plugins/octo/*/scripts/helpers/preflight.sh' -exec test -r '{}' \; -print -quit 2>/dev/null | sed 's#/scripts/helpers/preflight.sh$##')"
 fi
 [[ -r "$OCTO_ROOT/scripts/helpers/preflight.sh" ]] || {
   echo "Octopus installation not found. Reinstall octo@nyldn-plugins, then run /octo:setup again."

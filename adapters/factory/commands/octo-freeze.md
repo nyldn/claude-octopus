@@ -16,7 +16,7 @@ Resolve the active installation and use its session-state helper. Replace
 omit that argument when only careful mode was requested.
 
 ```bash
-OCTO_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
+OCTO_ROOT="${OCTOPUS_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}"
 bash "$OCTO_ROOT/scripts/helpers/guard-state.sh" freeze-on "<directory>"
 ```
 

@@ -15,7 +15,7 @@ execution contract and output format. Read referenced skills as instructions;
 do not invoke the current command recursively or add provider calls from a seat.
 
 Load and follow
-`${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/.claude/skills/skill-debug/SKILL.md` and its
+`${OCTOPUS_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}/.claude/skills/skill-debug/SKILL.md` and its
 literal `skills/blocks/debug-feedback-loop.md` reference.
 
 Treat `--peer-review` as an instruction to request one bounded independent review

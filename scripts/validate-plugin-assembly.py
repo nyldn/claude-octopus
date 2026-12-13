@@ -746,8 +746,12 @@ def validate_tier2_manifests(root: Path, errors: list[str]) -> None:
 HOOK_KEYS = ("hooks", "hooksFile", "hooksPath")
 FACTORY_MIRRORS = (
     ("skills", "portable-skills"),
-    ("commands", ".cursor-plugin/commands"),
     ("droids", "agents/droids"),
+)
+# Droid points CLAUDE_PLUGIN_ROOT at the cached adapters/factory/ copy, which has
+# no scripts/, so Factory commands must resolve the separate Octopus runtime.
+FACTORY_FORBIDDEN_ROOT_RE = re.compile(
+    r"\$\{CLAUDE_PLUGIN_ROOT(?:\}|:-\$\{)|\$\{?CLAUDE_PLUGIN_ROOT\S*/(?:scripts|\.claude)/"
 )
 
 
@@ -845,6 +849,8 @@ def validate_cursor_factory_packages(root: Path, errors: list[str]) -> None:
     factory = load_regular_manifest(root, factory_rel, factory_required, errors)
     if factory is None:
         return
+    if market is not None and entries and factory.get("name") != entries[0].get("name"):
+        errors.append(f"{factory_rel}: name must match {market_rel} plugins[0].name")
     for key in ("skills",) + HOOK_KEYS:
         if key in factory:
             errors.append(f"{factory_rel}: Factory discovers components by convention; remove {key}")
@@ -859,6 +865,15 @@ def validate_cursor_factory_packages(root: Path, errors: list[str]) -> None:
         expected = snapshot_tree(root, root / source, source, errors)
         if copied is not None and expected is not None and copied != expected:
             errors.append(f"{label}: must match {source}/ exactly; run make sync")
+    commands = snapshot_tree(root, package / "commands", "adapters/factory/commands", errors)
+    cursor_commands = snapshot_tree(root, root / ".cursor-plugin" / "commands", ".cursor-plugin/commands", errors)
+    if commands is not None and cursor_commands is not None and set(commands) != set(cursor_commands):
+        errors.append("adapters/factory/commands: file names must match .cursor-plugin/commands/; run make sync")
+    for name, data in sorted((commands or {}).items()):
+        if FACTORY_FORBIDDEN_ROOT_RE.search(data.decode("utf-8", "replace")):
+            errors.append(
+                f"adapters/factory/commands/{name}: resolves the runtime from CLAUDE_PLUGIN_ROOT; run make sync"
+            )
 
 
 OPENCODE_SCHEMA_URL = "https://opencode.ai/config.json"

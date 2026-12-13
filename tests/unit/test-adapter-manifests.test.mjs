@@ -1153,6 +1153,8 @@ test('Phase 2 PR 2.6 retargets Cursor to portable-skills/, isolates Factory unde
     }
     const market = JSON.parse(fs.readFileSync(path.join(ROOT, '.factory-plugin/marketplace.json'), 'utf8'));
     assert.deepEqual(market.plugins.map((p) => p.source), ['./adapters/factory']);
+    assert.equal(factory.name, 'claude-octopus', 'Droid installs claude-octopus@claude-octopus');
+    assert.equal(factory.name, market.plugins[0].name);
     assert.equal(fs.existsSync(path.join(ROOT, '.factory-plugin/plugin.json')), false, 'root Factory plugin manifest must not exist');
     assert.ok(fs.statSync(path.join(ROOT, 'adapters/factory/skills/flow-spec/SKILL.md')).isFile());
     assert.ok(fs.statSync(path.join(ROOT, 'adapters/factory/commands/octo-setup.md')).isFile());
@@ -1222,21 +1224,85 @@ test('Phase 2 PR 2.6 retargets Cursor to portable-skills/, isolates Factory unde
     }
 });
 
+function copyRegularFiles(srcRoot, rels, destRoot) {
+    const walk = (rel) => {
+        const src = path.join(srcRoot, rel);
+        const st = fs.lstatSync(src, { throwIfNoEntry: false });
+        if (st?.isDirectory()) {
+            for (const name of fs.readdirSync(src)) {
+                if (name !== '.git' && name !== 'node_modules') walk(path.join(rel, name));
+            }
+        } else if (st?.isFile()) {
+            fs.mkdirSync(path.dirname(path.join(destRoot, rel)), { recursive: true });
+            fs.copyFileSync(src, path.join(destRoot, rel));
+        }
+    };
+    for (const rel of rels) walk(rel.replace(/\/+$/, ''));
+}
+
+// Droid caches adapters/factory/ (no scripts/) and points CLAUDE_PLUGIN_ROOT and
+// DROID_PLUGIN_ROOT at it, so commands must reach the separate local runtime.
+const FACTORY_FORBIDDEN_ROOT_RE = /\$\{CLAUDE_PLUGIN_ROOT(?:\}|:-\$\{)|\$\{?CLAUDE_PLUGIN_ROOT\S*\/(?:scripts|\.claude)\//;
+
+test('Factory commands resolve the local Octopus runtime, not the isolated Droid cache', () => {
+    const commandsDir = path.join(ROOT, 'adapters/factory/commands');
+    const offenders = fs.readdirSync(commandsDir)
+        .filter((name) => FACTORY_FORBIDDEN_ROOT_RE.test(fs.readFileSync(path.join(commandsDir, name), 'utf8')));
+    assert.deepEqual(offenders, [], 'Factory commands must not resolve scripts/ or .claude/ from CLAUDE_PLUGIN_ROOT');
+
+    const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'octo-factory-runtime-'));
+    try {
+        const cache = path.join(scratch, 'droid-cache');
+        fs.cpSync(path.join(ROOT, 'adapters/factory'), cache, { recursive: true });
+        assert.equal(fs.existsSync(path.join(cache, 'scripts')), false, 'the Droid package must not ship scripts/');
+        const makeRuntime = (dir) => {
+            fs.mkdirSync(path.join(dir, 'scripts/helpers'), { recursive: true });
+            fs.writeFileSync(path.join(dir, 'scripts/helpers/preflight.sh'), '');
+            return dir;
+        };
+        const home = path.join(scratch, 'home');
+        const runtime = makeRuntime(path.join(home, '.claude-octopus/plugin'));
+        const explicit = makeRuntime(path.join(scratch, 'explicit-runtime'));
+        const emptyHome = path.join(scratch, 'empty-home');
+        fs.mkdirSync(emptyHome);
+        const cliBin = path.join(scratch, 'bin');
+        fs.mkdirSync(cliBin);
+        fs.writeFileSync(path.join(cliBin, 'octopus'), `#!/bin/sh\n[ "$1" = root ] && printf '%s\\n' '${explicit}'\n`, { mode: 0o755 });
+
+        const setup = fs.readFileSync(path.join(cache, 'commands/octo-setup.md'), 'utf8');
+        const block = setup.split('### 1. Resolve the installed plugin\n')[1].split('```bash\n')[1].split('\n```')[0];
+        const resolve = (env) => spawnSync('bash', ['-c', `${block}\nprintf '%s\\n' "$OCTO_ROOT"`], {
+            encoding: 'utf8',
+            timeout: 10000,
+            env: { PATH: '/usr/bin:/bin', CLAUDE_PLUGIN_ROOT: cache, DROID_PLUGIN_ROOT: cache, ...env },
+        });
+        for (const [label, env, expected] of [
+            ['stable runtime checkout', { HOME: home }, runtime],
+            ['OCTOPUS_PLUGIN_ROOT', { HOME: home, OCTOPUS_PLUGIN_ROOT: explicit }, explicit],
+            ['octopus on PATH', { HOME: emptyHome, PATH: `${cliBin}:/usr/bin:/bin` }, explicit],
+        ]) {
+            const res = resolve(env);
+            assert.equal(res.status, 0, `${label}: ${res.stderr}${res.stdout}`);
+            assert.equal(res.stdout.trim(), expected, `${label} must resolve the runtime, not the Droid cache`);
+        }
+        const missing = resolve({ HOME: emptyHome });
+        assert.notEqual(missing.status, 0, 'a missing runtime must fail');
+        assert.ok(missing.stdout.includes('Octopus runtime not found. Install Claude Octopus at ~/.claude-octopus/plugin'), missing.stdout);
+        assert.ok(!missing.stdout.includes('octo@nyldn-plugins'), missing.stdout);
+    } finally {
+        fs.rmSync(scratch, { recursive: true, force: true });
+    }
+});
+
 test('validate-plugin-assembly.py requires regular in-package Cursor and Factory manifests and an exact Factory package', () => {
     const validator = path.join(ROOT, 'scripts', 'validate-plugin-assembly.py');
     const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'octo-p2-6-pkg-'));
     const pkg = path.join(scratch, 'pkg');
     const external = path.join(scratch, 'external');
     try {
-        const tracked = spawnSync('git', ['-C', ROOT, 'ls-files', '-z'], { encoding: 'utf8' });
-        assert.equal(tracked.status, 0, tracked.stderr);
-        for (const rel of tracked.stdout.split('\0').filter(Boolean)) {
-            const src = path.join(ROOT, rel);
-            const st = fs.lstatSync(src, { throwIfNoEntry: false });
-            if (!st || !st.isFile()) continue;
-            fs.mkdirSync(path.dirname(path.join(pkg, rel)), { recursive: true });
-            fs.copyFileSync(src, path.join(pkg, rel));
-        }
+        // Copy the published file set without git so this also runs from a `git archive` tarball.
+        const published = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).files;
+        copyRegularFiles(ROOT, [...published, 'package.json', 'scripts/validate-plugin-assembly.py'], pkg);
         fs.mkdirSync(external);
         const run = () => spawnSync('python3', [validator, '--root', pkg], { encoding: 'utf8', timeout: 30000 });
         const baseline = run();
@@ -1285,6 +1351,27 @@ test('validate-plugin-assembly.py requires regular in-package Cursor and Factory
         res = run();
         assert.ok(res.status !== 0 && res.stderr.includes('source must be ./adapters/factory'), res.stderr);
         fs.writeFileSync(marketFile, marketOriginal);
+
+        const factoryManifest = path.join(pkg, 'adapters/factory/.factory-plugin/plugin.json');
+        const factoryManifestOriginal = fs.readFileSync(factoryManifest, 'utf8');
+        fs.writeFileSync(factoryManifest, factoryManifestOriginal.replace('"name": "claude-octopus"', '"name": "octo"'));
+        res = run();
+        assert.ok(res.status !== 0 && res.stderr.includes('name must match .factory-plugin/marketplace.json plugins[0].name'), res.stderr);
+        fs.writeFileSync(factoryManifest, factoryManifestOriginal);
+
+        const factoryCommand = path.join(pkg, 'adapters/factory/commands/octo-council.md');
+        const factoryCommandOriginal = fs.readFileSync(factoryCommand);
+        for (const [label, mutate, expected] of [
+            ['cache-rooted script', () => fs.appendFileSync(factoryCommand, '"$CLAUDE_PLUGIN_ROOT/scripts/orchestrate.sh"\n'), 'resolves the runtime from CLAUDE_PLUGIN_ROOT'],
+            ['cache-rooted default', () => fs.appendFileSync(factoryCommand, '${CLAUDE_PLUGIN_ROOT:-${HOME}/x}/.claude/skills/a.md\n'), 'resolves the runtime from CLAUDE_PLUGIN_ROOT'],
+            ['extra command', () => fs.writeFileSync(path.join(pkg, 'adapters/factory/commands/octo-extra.md'), '---\n---\n'), 'file names must match .cursor-plugin/commands/'],
+        ]) {
+            mutate();
+            res = run();
+            assert.ok(res.status !== 0 && res.stderr.includes(expected), `${label}: ${res.stderr}`);
+            fs.writeFileSync(factoryCommand, factoryCommandOriginal);
+            fs.rmSync(path.join(pkg, 'adapters/factory/commands/octo-extra.md'), { force: true });
+        }
 
         const droid = path.join(pkg, 'adapters/factory/droids/octo-debugger.md');
         const droidOriginal = fs.readFileSync(droid);

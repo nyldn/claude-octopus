@@ -20,7 +20,7 @@ Otherwise, inspect portable feature artifacts before looking for saved state
 or a transcript:
 
 ```bash
-OCTO_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
+OCTO_ROOT="${OCTOPUS_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}"
 PROJECT_ROOT="$(bash "$OCTO_ROOT/scripts/octo-state.sh" project_root)" || exit 1
 python3 "$OCTO_ROOT/scripts/helpers/feature-contract.py" resume \
     --root "$PROJECT_ROOT" --explicit "<feature directory or spec path, empty when omitted>" || exit 1
@@ -53,7 +53,7 @@ uses the explicit Claude agent ID and requires no Git lookup.
 ```bash
 set -euo pipefail
 
-OCTO_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
+OCTO_ROOT="${OCTOPUS_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}"
 if [[ ! -x "$OCTO_ROOT/scripts/orchestrate.sh" ]]; then
   helper="$OCTO_ROOT/scripts/helpers/ensure-plugin-root.sh"
   if [[ ! -x "$helper" ]]; then
@@ -72,7 +72,7 @@ from the recovery response. Set `RESUME_FOLLOWUP` if the user gave a follow-up
 prompt.
 
 ```bash
-OCTO_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
+OCTO_ROOT="${OCTOPUS_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}"
 resume_args=(agent-resume "${RESUME_PROJECT_ROOT:?Resolve the project root first}/${RESUME_SPEC_PATH:?Resolve the spec path first}")
 if [[ -n "${RESUME_FOLLOWUP:-}" ]]; then
     resume_args+=("$RESUME_FOLLOWUP")
@@ -88,7 +88,7 @@ user has selected `--timeout 0` and the host offers `SendMessage`. If either
 requirement is missing, report why continuation stopped.
 
 ```bash
-OCTO_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
+OCTO_ROOT="${OCTOPUS_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}"
 resume_args=(--timeout 0 agent-resume "${RESUME_AGENT_ID:?Supply the Claude agent ID}")
 if [[ -n "${RESUME_FOLLOWUP:-}" ]]; then
     resume_args+=("$RESUME_FOLLOWUP")
