@@ -2162,10 +2162,17 @@ test('Phase 1 PR 1.4 lifecycle dispatchers consolidate SessionStart, UserPromptS
             const descPid = Number(fs.readFileSync(descPidFile, 'utf8').trim());
             assert.ok(Number.isInteger(descPid) && descPid > 0, `expected descendant pid, got: ${descPid}`);
             let descendantAlive = true;
-            try {
-                process.kill(descPid, 0);
-            } catch {
-                descendantAlive = false;
+            const reapDeadline = Date.now() + 500;
+            const reapWaitBuf = new Int32Array(new SharedArrayBuffer(4));
+            while (descendantAlive) {
+                try {
+                    process.kill(descPid, 0);
+                } catch {
+                    descendantAlive = false;
+                    break;
+                }
+                if (Date.now() >= reapDeadline) break;
+                Atomics.wait(reapWaitBuf, 0, 0, 25);
             }
             if (descendantAlive) {
                 try { process.kill(descPid, 'SIGKILL'); } catch {}
@@ -2393,11 +2400,18 @@ test('Phase 1 PR 1.5 prunes low-value hooks, folds PostCompact into SessionStart
                     },
                 }) + '\n',
             );
-            for (const tool of ['jq', 'python3', 'grep', 'sed', 'awk', 'find', 'xargs']) {
+            const realUname = spawnSync('bash', ['-c', 'command -v uname'], { env: cleanEnv, encoding: 'utf8' }).stdout.trim();
+            assert.ok(realUname, 'expected uname on PATH');
+            fs.writeFileSync(
+                path.join(stubDir, 'uname'),
+                `#!/bin/sh\necho "uname" >> "${spawnLog}"\nexec "${realUname}" "$@"\n`,
+                { mode: 0o755 },
+            );
+            for (const tool of ['jq', 'python3', 'grep', 'sed', 'awk', 'find', 'xargs', 'timeout', 'gtimeout', 'cat']) {
                 fs.writeFileSync(path.join(stubDir, tool), `#!/bin/sh\necho "${tool}" >> "${spawnLog}"\nexit 127\n`, { mode: 0o755 });
             }
 
-            // 1. Dormant source=compact with NO snapshot spawns zero external tools.
+            // 1. Dormant source=compact with NO snapshot spawns only the mandatory uname -s Windows-inert header.
             const noSnapRes = spawnSync('bash', [path.join(ROOT, 'hooks', 'session-start-dispatch.sh')], {
                 cwd: scratch,
                 env: {
@@ -2414,9 +2428,11 @@ test('Phase 1 PR 1.5 prunes low-value hooks, folds PostCompact into SessionStart
             });
             assert.equal(noSnapRes.status, 0, noSnapRes.stderr);
             assert.equal(noSnapRes.stdout, '');
-            assert.equal(fs.existsSync(spawnLog), false, `source=compact without snapshot spawned tools: ${fs.existsSync(spawnLog) ? fs.readFileSync(spawnLog, 'utf8') : ''}`);
+            const noSnapSpawns = fs.existsSync(spawnLog) ? fs.readFileSync(spawnLog, 'utf8').trim().split('\n').filter(Boolean) : [];
+            assert.deepEqual(noSnapSpawns, ['uname'], `source=compact without snapshot spawned unexpected tools: ${noSnapSpawns.join(', ')}`);
+            fs.rmSync(spawnLog, { force: true });
 
-            // 2. Write fresh pre-compact snapshot: source=startup must NOT trigger post-compact and stays spawn-free.
+            // 2. Write fresh pre-compact snapshot: source=startup must NOT trigger post-compact and spawns only uname.
             const snapFile = path.join(homeDir, '.claude-octopus', '.octo', 'pre-compact-snapshot.json');
             fs.writeFileSync(snapFile, JSON.stringify({
                 phase: 'develop',
@@ -2441,7 +2457,8 @@ test('Phase 1 PR 1.5 prunes low-value hooks, folds PostCompact into SessionStart
             });
             assert.equal(startupRes.status, 0, startupRes.stderr);
             assert.equal(startupRes.stdout, '');
-            assert.equal(fs.existsSync(spawnLog), false, 'source=startup with snapshot must not spawn tools');
+            const startupSpawns = fs.existsSync(spawnLog) ? fs.readFileSync(spawnLog, 'utf8').trim().split('\n').filter(Boolean) : [];
+            assert.deepEqual(startupSpawns, ['uname'], `source=startup with snapshot spawned unexpected tools: ${startupSpawns.join(', ')}`);
 
             // 3. Nested {"nested":{"source":"compact"},"source":"startup"} must NOT fire post-compact.
             const nestedRes = spawnSync('bash', [path.join(ROOT, 'hooks', 'session-start-dispatch.sh')], {
@@ -2580,7 +2597,14 @@ test('Phase 1 PR 1.5 prunes low-value hooks, folds PostCompact into SessionStart
             const spawnLog = path.join(scratch, 'spawns.log');
             fs.mkdirSync(homeDir, { recursive: true });
             fs.mkdirSync(stubDir, { recursive: true });
-            for (const tool of ['jq', 'python3', 'grep', 'sed', 'awk']) {
+            const realUname = spawnSync('bash', ['-c', 'command -v uname'], { env: cleanEnv, encoding: 'utf8' }).stdout.trim();
+            assert.ok(realUname, 'expected uname on PATH');
+            fs.writeFileSync(
+                path.join(stubDir, 'uname'),
+                `#!/bin/sh\necho "uname" >> "${spawnLog}"\nexec "${realUname}" "$@"\n`,
+                { mode: 0o755 },
+            );
+            for (const tool of ['jq', 'python3', 'grep', 'sed', 'awk', 'timeout', 'gtimeout', 'cat']) {
                 fs.writeFileSync(path.join(stubDir, tool), `#!/bin/sh\necho "${tool}" >> "${spawnLog}"\nexit 127\n`, { mode: 0o755 });
             }
 
@@ -2597,7 +2621,8 @@ test('Phase 1 PR 1.5 prunes low-value hooks, folds PostCompact into SessionStart
                 timeout: 5000,
             });
             assert.equal(dormantRes.status, 0, dormantRes.stderr);
-            assert.equal(fs.existsSync(spawnLog), false, `dormant config-change-handler.sh spawned external tools: ${fs.existsSync(spawnLog) ? fs.readFileSync(spawnLog, 'utf8') : ''}`);
+            const dormantSpawns = fs.existsSync(spawnLog) ? fs.readFileSync(spawnLog, 'utf8').trim().split('\n').filter(Boolean) : [];
+            assert.deepEqual(dormantSpawns, ['uname'], `dormant config-change-handler.sh spawned unexpected tools: ${dormantSpawns.join(', ')}`);
             assert.equal(fs.existsSync(path.join(homeDir, '.claude-octopus', '.config-reload-signal')), false);
 
             const activeRes = spawnSync('bash', [path.join(ROOT, 'hooks', 'config-change-handler.sh')], {

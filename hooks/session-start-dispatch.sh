@@ -30,14 +30,10 @@ set -euo pipefail
 _octo_hook_exit() { local c=$?; if [[ $c -ne 0 ]]; then echo "[hook:$(basename "$0")] exit $c" >&2 2>/dev/null || true; fi; return 0; }
 trap _octo_hook_exit EXIT
 
-# Read stdin once linearly (only when stdin is not a terminal).
+# Read stdin once using Bash built-in read (zero timeout/cat spawns, bounded at 3s).
 STDIN_DATA=""
 if [[ ! -t 0 ]]; then
-    if command -v timeout >/dev/null 2>&1; then
-        STDIN_DATA="$(timeout 3 cat 2>/dev/null || true)"
-    else
-        STDIN_DATA="$(cat 2>/dev/null || true)"
-    fi
+    IFS= read -r -t 3 -d '' STDIN_DATA || true
 fi
 
 # Resolve PLUGIN_ROOT in pure Bash when CLAUDE_PLUGIN_ROOT is set.
