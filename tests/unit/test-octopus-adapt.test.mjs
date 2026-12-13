@@ -13,6 +13,7 @@ import {
     normalizeHostId,
     renderRuleBlock,
     resolveContainedTargetPath,
+    resolveNearestRealPath,
     spliceRuleBlock,
 } from '../../scripts/adapt.mjs';
 import { loadAdapterRegistry } from '../../scripts/generate-compatibility-table.mjs';
@@ -340,11 +341,53 @@ test('octopus adapt Tier 3 supports --dry-run, idempotent marker writes, mode pr
         assert.equal(evalRes.status, 0, evalRes.stderr);
         assert.equal(evalRes.stdout, `${trickyRoot}/scripts/orchestrate.sh`, 'shell command path must evaluate literally without Bash expansion or double substitution');
 
-        // 6. Malformed duplicate, reversed, bare-CR, and inline/indented markers fail closed without losing user prose.
+        // 6. Malformed duplicate, reversed, bare-CR (standalone markers), and inline/indented markers fail closed.
         assert.throws(() => spliceRuleBlock(`${ADAPTER_BEGIN_MARKER}\na\n${ADAPTER_BEGIN_MARKER}\n${ADAPTER_END_MARKER}\n`, quotedBlock));
         assert.throws(() => spliceRuleBlock(`Keep ${ADAPTER_BEGIN_MARKER} and ${ADAPTER_END_MARKER} inline.\n`, quotedBlock));
         assert.throws(() => spliceRuleBlock(`  ${ADAPTER_BEGIN_MARKER}\na\n  ${ADAPTER_END_MARKER}\n`, quotedBlock));
-        assert.throws(() => spliceRuleBlock(`inline ${ADAPTER_BEGIN_MARKER} ${ADAPTER_END_MARKER}\rnext\n`, quotedBlock));
+        assert.throws(
+            () => spliceRuleBlock(`${ADAPTER_BEGIN_MARKER}\rbody\r${ADAPTER_END_MARKER}\r`, quotedBlock),
+            /carriage-return/i,
+        );
+        assert.throws(
+            () => renderRuleBlock('Run <OCTOPUS_ROOT>', '/opt/bad\rroot'),
+            /carriage-return/i,
+        );
+        assert.throws(
+            () => spliceRuleBlock(null, `${ADAPTER_BEGIN_MARKER}\rbad\r${ADAPTER_END_MARKER}\n`),
+            /carriage-return/i,
+        );
+        if (process.platform !== 'win32') {
+            const crRoot = path.join(scratch, 'root\rdir');
+            const crProj = path.join(scratch, 'cr-proj');
+            fs.mkdirSync(crProj, { recursive: true });
+            const registryData = JSON.parse(fs.readFileSync(path.join(ROOT, 'config', 'adapters.json'), 'utf8'));
+            const copyRel = (rel) => {
+                const src = path.join(ROOT, rel);
+                if (!fs.existsSync(src)) return;
+                const dst = path.join(crRoot, rel);
+                fs.mkdirSync(path.dirname(dst), { recursive: true });
+                fs.copyFileSync(src, dst);
+            };
+            copyRel('config/adapters.json');
+            copyRel(registryData.portable_instructions);
+            for (const entry of registryData.adapters) {
+                if (entry.hooks_manifest) copyRel(entry.hooks_manifest);
+                if (entry.context_file) copyRel(entry.context_file);
+                if (entry.skills_dir && entry.implemented) {
+                    fs.mkdirSync(path.join(crRoot, entry.skills_dir), { recursive: true });
+                }
+                for (const m of entry.manifest_paths || []) copyRel(m);
+            }
+            const crRes = spawnSync(OCTOPUS_BIN, ['adapt', 'zed', '--project', '--root', crRoot, '--target-dir', crProj], {
+                env: cleanEnv({ HOME: homeDir }),
+                encoding: 'utf8',
+                timeout: 5000,
+            });
+            assert.equal(crRes.status, 1, `bare CR in physical root must fail CLI adapt cleanly: ${crRes.stderr}`);
+            assert.match(crRes.stderr, /carriage-return/i);
+            assert.equal(fs.existsSync(path.join(crProj, '.rules')), false, 'failed create must not write rule file');
+        }
         assert.throws(() => resolveContainedTargetPath(projDir, '../outside/secret.md'));
 
         // 7. Mixed LF/CRLF user prose (including trailing blank lines) stays byte-for-byte intact,
@@ -381,8 +424,12 @@ test('octopus adapt Tier 3 supports --dry-run, idempotent marker writes, mode pr
             timeout: 5000,
         });
         assert.equal(bomWrite.status, 0, `BOM-prefixed managed file should update cleanly: ${bomWrite.stderr}`);
+        const bomWriteJson = JSON.parse(bomWrite.stdout);
+        assert.equal(bomWriteJson.action, 'update', 'BOM-prefixed stale block must report update');
+        assert.equal(bomWriteJson.written, true, 'BOM-prefixed stale block must be rewritten');
         const bomAfter = fs.readFileSync(mixedPath);
         assert.deepEqual([...bomAfter.subarray(0, 3)], [0xef, 0xbb, 0xbf], 'UTF-8 BOM must be preserved on update');
+        assert.equal(bomAfter.toString('utf8').includes('\nstale\n'), false, 'stale block body must be replaced');
         const bomDoc = spawnSync(OCTOPUS_BIN, ['doctor', '--host', 'amp', '--json'], {
             cwd: projDir,
             env: cleanEnv({ HOME: homeDir }),
@@ -412,13 +459,72 @@ test('octopus adapt Tier 3 supports --dry-run, idempotent marker writes, mode pr
             'symlink with .. after another symlink must resolve identically to the OS',
         );
 
-        // 8b. Contained parent rule-directory symlink succeeds in --dry-run, live adapt, and doctor --host,
+        // Direct --target-dir link1/../current (relative and absolute) also resolves symlink before `..`.
+        const relDotDot = spawnSync(OCTOPUS_BIN, ['adapt', 'zed', '--project', '--dry-run', '--target-dir', 'link1/../current', '--json'], {
+            cwd: symBase,
+            env: cleanEnv({ HOME: homeDir }),
+            encoding: 'utf8',
+            timeout: 5000,
+        });
+        assert.equal(relDotDot.status, 0, relDotDot.stderr);
+        assert.equal(JSON.parse(relDotDot.stdout).target_path, path.join(fs.realpathSync(realTeamCurrent), '.rules'));
+
+        const absDotDot = spawnSync(OCTOPUS_BIN, ['adapt', 'zed', '--project', '--dry-run', `--target-dir=${symBase}/link1/../current`, '--json'], {
+            env: cleanEnv({ HOME: homeDir }),
+            encoding: 'utf8',
+            timeout: 5000,
+        });
+        assert.equal(absDotDot.status, 0, absDotDot.stderr);
+        assert.equal(JSON.parse(absDotDot.stdout).target_path, path.join(fs.realpathSync(realTeamCurrent), '.rules'));
+
+        // Untraversable symlink target (`note/../current` where `note` is a regular file) fails closed.
+        fs.writeFileSync(path.join(symBase, 'note'), 'regular file\n');
+        fs.symlinkSync('note/../current', path.join(symBase, 'bad-file-link'));
+        const badFileLinkDry = spawnSync(OCTOPUS_BIN, ['adapt', 'zed', '--project', '--dry-run', '--target-dir', path.join(symBase, 'bad-file-link')], {
+            env: cleanEnv({ HOME: homeDir }),
+            encoding: 'utf8',
+            timeout: 5000,
+        });
+        assert.equal(badFileLinkDry.status, 1, 'untraversable regular-file/../dir symlink must fail closed');
+
+        // Parent symlink traversing `..` through a missing component (`missing/../shared`) fails closed.
+        const missingDotProj = path.join(scratch, 'missing-dotdot-parent');
+        fs.mkdirSync(path.join(missingDotProj, '.windsurf', 'shared'), { recursive: true });
+        fs.symlinkSync('missing/../shared', path.join(missingDotProj, '.windsurf', 'rules'));
+        const missingDotDry = spawnSync(OCTOPUS_BIN, ['adapt', 'windsurf', '--project', '--dry-run', '--target-dir', missingDotProj], {
+            env: cleanEnv({ HOME: homeDir }),
+            encoding: 'utf8',
+            timeout: 5000,
+        });
+        assert.equal(missingDotDry.status, 1, 'parent symlink traversing missing/../shared must fail closed');
+
+        // Cross-drive Windows absolute link preserves destination drive (C:\work\active -> D:\projects\team).
+        const winResolved = resolveNearestRealPath('C:\\work\\active', 16, {
+            pathApi: path.win32,
+            cwd: 'C:\\work',
+            fsApi: {
+                lstatSync: (p) => {
+                    if (p === 'C:\\work' || p === 'D:\\projects' || p === 'D:\\projects\\team') {
+                        return { isSymbolicLink: () => false, isDirectory: () => true };
+                    }
+                    if (p === 'C:\\work\\active') {
+                        return { isSymbolicLink: () => true, isDirectory: () => false };
+                    }
+                    return undefined;
+                },
+                readlinkSync: (p) => (p === 'C:\\work\\active' ? 'D:\\projects\\team' : ''),
+            },
+        });
+        assert.equal(winResolved, 'D:\\projects\\team');
+
+        // 8b. Contained parent rule-directory symlink (including a valid name starting with `..`,
+        //     like `..shared-rules`) succeeds in --dry-run, live adapt, and doctor --host,
         //     while execute-only (0111) non-listable project roots remain traversable on Linux/POSIX.
         const containedProj = path.join(scratch, 'contained-parent');
-        const sharedRulesDir = path.join(containedProj, 'shared-rules');
+        const sharedRulesDir = path.join(containedProj, '..shared-rules');
         fs.mkdirSync(path.join(containedProj, '.windsurf'), { recursive: true });
         fs.mkdirSync(sharedRulesDir, { recursive: true });
-        fs.symlinkSync('../shared-rules', path.join(containedProj, '.windsurf', 'rules'));
+        fs.symlinkSync('../..shared-rules', path.join(containedProj, '.windsurf', 'rules'));
         const containedDry = spawnSync(OCTOPUS_BIN, ['adapt', 'windsurf', '--project', '--dry-run', '--target-dir', containedProj, '--json'], {
             env: cleanEnv({ HOME: homeDir }),
             encoding: 'utf8',
@@ -557,9 +663,9 @@ test('octopus doctor --host <h> emits valid Doctor 2.0 JSON (schema_version 10.0
         assert.equal(docInline.status, 1, 'inline marker examples must fail doctor --host instead of passing');
         assert.equal(JSON.parse(docInline.stdout).results.find((r) => r.name === 'host-adapter-rule')?.status, 'fail');
 
-        // Bare CR with inline markers fails doctor --host instead of reporting absent.
+        // Bare CR with standalone markers fails doctor --host with bare-CR diagnostic instead of reporting absent.
         const zedRules = path.join(projDir, '.rules');
-        fs.writeFileSync(zedRules, `note ${ADAPTER_BEGIN_MARKER} ${ADAPTER_END_MARKER}\rrest\n`);
+        fs.writeFileSync(zedRules, `${ADAPTER_BEGIN_MARKER}\rbody\r${ADAPTER_END_MARKER}\r`);
         const docBareCr = spawnSync(OCTOPUS_BIN, ['doctor', '--host', 'zed', '--json'], {
             cwd: projDir,
             env: cleanEnv({ HOME: homeDir }),
@@ -567,7 +673,9 @@ test('octopus doctor --host <h> emits valid Doctor 2.0 JSON (schema_version 10.0
             timeout: 15000,
         });
         assert.equal(docBareCr.status, 1, 'bare CR rule file must fail doctor --host');
-        assert.equal(JSON.parse(docBareCr.stdout).results.find((r) => r.name === 'host-adapter-rule')?.status, 'fail');
+        const bareCrCheck = JSON.parse(docBareCr.stdout).results.find((r) => r.name === 'host-adapter-rule');
+        assert.equal(bareCrCheck?.status, 'fail');
+        assert.match(bareCrCheck?.detail || '', /carriage-return/i);
         fs.rmSync(zedRules, { force: true });
 
         // Unusable targets (directory, unreadable regular file, UTF-16 file, and FIFO on POSIX)
@@ -641,6 +749,13 @@ test('octopus doctor --host <h> emits valid Doctor 2.0 JSON (schema_version 10.0
         });
         assert.equal(nbspAdapt.status, 2, 'adapt must reject U+00A0 NBSP consistently with doctor');
         assert.equal(nbspDoc.status, 2, 'doctor --host must reject U+00A0 NBSP consistently with adapt');
+
+        // ASCII-only case folding parity: Kelvin sign U+212A + "iro" is rejected by both; ASCII KIRO accepted by both.
+        const kelvinHost = '\u212Airo';
+        assert.equal(spawnSync(OCTOPUS_BIN, ['adapt', kelvinHost, '--dry-run'], { cwd: projDir, env: wsEnv, encoding: 'utf8', timeout: 5000 }).status, 2);
+        assert.equal(spawnSync(OCTOPUS_BIN, ['doctor', '--host', kelvinHost], { cwd: projDir, env: wsEnv, encoding: 'utf8', timeout: 15000 }).status, 2);
+        assert.equal(spawnSync(OCTOPUS_BIN, ['adapt', 'KIRO', '--dry-run'], { cwd: projDir, env: wsEnv, encoding: 'utf8', timeout: 5000 }).status, 0);
+        assert.equal(spawnSync(OCTOPUS_BIN, ['doctor', '--host', 'KIRO', '--json'], { cwd: projDir, env: wsEnv, encoding: 'utf8', timeout: 15000 }).status, 0);
 
         // Unknown host and missing value exit 2.
         const badHost = spawnSync(OCTOPUS_BIN, ['doctor', '--host', 'not-a-host'], {

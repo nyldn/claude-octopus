@@ -103,8 +103,12 @@ export function normalizeHostId(raw) {
     if (typeof raw !== 'string') {
         return null;
     }
-    // Use locale-independent ASCII whitespace trimming to match scripts/lib/host-runtime.sh.
-    const key = raw.replace(/^[ \t\r\n\f\v]+|[ \t\r\n\f\v]+$/g, '').toLowerCase().replace(/_/g, '-');
+    // Use locale-independent ASCII whitespace trimming and ASCII A-Z case folding
+    // to match scripts/lib/host-runtime.sh under LC_ALL=C.
+    const key = raw
+        .replace(/^[ \t\r\n\f\v]+|[ \t\r\n\f\v]+$/g, '')
+        .replace(/[A-Z]/g, (c) => String.fromCharCode(c.charCodeAt(0) + 32))
+        .replace(/_/g, '-');
     if (!key) {
         return null;
     }
@@ -112,21 +116,51 @@ export function normalizeHostId(raw) {
 }
 
 /**
- * Resolve the physical path of dirPath using OS-equivalent left-to-right
- * component traversal: symlinks are expanded BEFORE collapsing subsequent `..`
- * segments, dangling symlink ancestors are detected via lstatSync, and symlink
- * traversal is bounded to maxHops.
- * @param {string} dirPath
- * @param {number} [maxHops]
+ * Return true if a `path.relative()` result escapes its base directory (a
+ * complete `..` component or an absolute/cross-drive path). Valid names that
+ * merely start with two dots (such as `..shared-rules`) return false.
+ * @param {string} rel
+ * @param {string} [sep]
+ * @returns {boolean}
+ */
+function isEscapingRelative(rel, sep = path.sep) {
+    return rel === '..' || rel.startsWith(`..${sep}`) || rel.startsWith('../') || rel.startsWith('..\\') || path.isAbsolute(rel);
+}
+
+/**
+ * Join a relative CLI argument onto a base directory without lexically
+ * collapsing `..` segments before filesystem symlink resolution.
+ * @param {string} base
+ * @param {string} val
  * @returns {string}
  */
-function resolveNearestRealPath(dirPath, maxHops = 16) {
-    const absInput = path.isAbsolute(dirPath) ? dirPath : `${process.cwd()}${path.sep}${dirPath}`;
-    const parsedRoot = path.parse(absInput).root;
-    const remainder = absInput.slice(parsedRoot.length);
-    const sepRe = process.platform === 'win32' ? /[\\/]+/ : /\/+/;
+function joinRawPath(base, val) {
+    return path.isAbsolute(val) ? val : `${base}${path.sep}${val}`;
+}
+
+/**
+ * Resolve the physical path of dirPath using OS-equivalent left-to-right
+ * component traversal: symlinks are expanded BEFORE collapsing subsequent `..`
+ * segments, existing non-directories cannot be traversed further (ENOTDIR),
+ * `..` cannot traverse through non-existent components, absolute cross-drive
+ * links update the active root, dangling symlink ancestors are detected via
+ * lstatSync, and symlink traversal is bounded to maxHops.
+ * @param {string} dirPath
+ * @param {number} [maxHops]
+ * @param {{ pathApi?: typeof path.posix, fsApi?: Pick<typeof fs, 'lstatSync' | 'readlinkSync'>, cwd?: string }} [env]
+ * @returns {string}
+ */
+export function resolveNearestRealPath(dirPath, maxHops = 16, env = {}) {
+    const pathApi = env.pathApi || path;
+    const fsApi = env.fsApi || fs;
+    const baseCwd = env.cwd || process.cwd();
+    const absInput = pathApi.isAbsolute(dirPath) ? dirPath : `${baseCwd}${pathApi.sep}${dirPath}`;
+    let currentRoot = pathApi.parse(absInput).root;
+    const remainder = absInput.slice(currentRoot.length);
+    const sepRe = pathApi.sep === '\\' ? /[\\/]+/ : /\/+/;
     /** @type {string[]} */
     const resolvedParts = [];
+    let existingDepth = 0;
     /** @type {string[]} */
     const queue = remainder.split(sepRe).filter((s) => s.length > 0);
     let hops = 0;
@@ -137,11 +171,19 @@ function resolveNearestRealPath(dirPath, maxHops = 16) {
             continue;
         }
         if (seg === '..') {
+            if (resolvedParts.length > existingDepth) {
+                throw new Error(`cannot traverse '..' through non-existent directory: ${dirPath}`);
+            }
             resolvedParts.pop();
+            existingDepth = resolvedParts.length;
             continue;
         }
-        const probe = path.join(parsedRoot, ...resolvedParts, seg);
-        const st = fs.lstatSync(probe, { throwIfNoEntry: false });
+        if (resolvedParts.length > existingDepth) {
+            resolvedParts.push(seg);
+            continue;
+        }
+        const probe = pathApi.join(currentRoot, ...resolvedParts, seg);
+        const st = fsApi.lstatSync(probe, { throwIfNoEntry: false });
         if (!st) {
             resolvedParts.push(seg);
             continue;
@@ -151,11 +193,15 @@ function resolveNearestRealPath(dirPath, maxHops = 16) {
             if (hops > maxHops) {
                 throw new Error(`symlink loop resolving path: ${dirPath}`);
             }
-            const rawLink = fs.readlinkSync(probe);
-            if (path.isAbsolute(rawLink)) {
-                const linkRoot = path.parse(rawLink).root;
+            const rawLink = fsApi.readlinkSync(probe);
+            if (pathApi.isAbsolute(rawLink)) {
+                const linkRoot = pathApi.parse(rawLink).root;
                 const linkParts = rawLink.slice(linkRoot.length).split(sepRe).filter((s) => s.length > 0);
+                if (linkRoot.length > 1 || currentRoot.length <= 1) {
+                    currentRoot = linkRoot;
+                }
                 resolvedParts.length = 0;
+                existingDepth = 0;
                 queue.unshift(...linkParts);
             } else {
                 const linkParts = rawLink.split(sepRe).filter((s) => s.length > 0);
@@ -163,10 +209,14 @@ function resolveNearestRealPath(dirPath, maxHops = 16) {
             }
             continue;
         }
+        if (!st.isDirectory() && queue.length > 0) {
+            throw new Error(`path component is not a directory: ${probe}`);
+        }
         resolvedParts.push(seg);
+        existingDepth = resolvedParts.length;
     }
 
-    return path.join(parsedRoot, ...resolvedParts);
+    return pathApi.join(currentRoot, ...resolvedParts);
 }
 
 /**
@@ -187,7 +237,7 @@ export function resolveContainedTargetPath(baseDir, relPath) {
     const baseReal = resolveNearestRealPath(baseDir);
     const candidate = path.resolve(baseReal, relPath);
     const rel = path.relative(baseReal, candidate);
-    if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
+    if (!rel || isEscapingRelative(rel)) {
         throw new Error(`target path escapes base directory: ${relPath}`);
     }
 
@@ -218,7 +268,7 @@ export function resolveContainedTargetPath(baseDir, relPath) {
             const nextPath = path.isAbsolute(rawLink) ? rawLink : `${path.dirname(current)}${path.sep}${rawLink}`;
             const nextReal = resolveNearestRealPath(nextPath);
             const escaped = path.relative(baseReal, nextReal);
-            if (escaped.startsWith('..') || path.isAbsolute(escaped)) {
+            if (isEscapingRelative(escaped)) {
                 throw new Error(`target path symlink escapes base directory: ${relPath}`);
             }
             current = nextReal;
@@ -245,7 +295,7 @@ function parseContainedRelativePath(baseDir, relPath) {
     const baseReal = resolveNearestRealPath(baseDir);
     const candidate = path.resolve(baseReal, relPath);
     const rel = path.relative(baseReal, candidate);
-    if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
+    if (!rel || isEscapingRelative(rel)) {
         throw new Error(`target path escapes base directory: ${relPath}`);
     }
     const segments = rel.split(path.sep);
@@ -316,7 +366,7 @@ function withAnchoredTarget(baseDir, relPath, opts, fn) {
                 if (seg === '..') {
                     const parentOfCur = path.dirname(curPath);
                     const relParent = path.relative(baseReal, parentOfCur);
-                    if (relParent.startsWith('..') || path.isAbsolute(relParent)) {
+                    if (isEscapingRelative(relParent)) {
                         throw new Error(`target path symlink escapes base directory: ${relPath}`);
                     }
                     const resetFd = openBaseFd();
@@ -379,7 +429,7 @@ function withAnchoredTarget(baseDir, relPath, opts, fn) {
                         const linkCandidate = path.isAbsolute(rawLink) ? rawLink : `${curPath}${path.sep}${rawLink}`;
                         const linkTargetReal = resolveNearestRealPath(linkCandidate, maxHops);
                         const relToBase = path.relative(baseReal, linkTargetReal);
-                        if (relToBase.startsWith('..') || path.isAbsolute(relToBase)) {
+                        if (isEscapingRelative(relToBase)) {
                             throw new Error(`target path symlink escapes base directory: ${relPath}`);
                         }
                         const resetFd = openBaseFd();
@@ -394,11 +444,20 @@ function withAnchoredTarget(baseDir, relPath, opts, fn) {
                         throw e;
                     }
                 }
-                const nextReal = fs.realpathSync(`/proc/self/fd/${nextFd}`);
-                const relNext = path.relative(baseReal, nextReal);
-                if (relNext.startsWith('..') || path.isAbsolute(relNext)) {
-                    fs.closeSync(nextFd);
-                    throw new Error(`target path symlink escapes base directory: ${relPath}`);
+                let nextReal;
+                try {
+                    nextReal = fs.realpathSync(`/proc/self/fd/${nextFd}`);
+                    const relNext = path.relative(baseReal, nextReal);
+                    if (isEscapingRelative(relNext)) {
+                        throw new Error(`target path symlink escapes base directory: ${relPath}`);
+                    }
+                } catch (valErr) {
+                    try {
+                        fs.closeSync(nextFd);
+                    } catch {
+                        // Best-effort close on validation failure.
+                    }
+                    throw valErr;
                 }
                 fs.closeSync(curFd);
                 curFd = nextFd;
@@ -414,7 +473,7 @@ function withAnchoredTarget(baseDir, relPath, opts, fn) {
                 verifyBeforeCommit: () => {
                     const anchoredParentReal = fs.realpathSync(dirPrefix);
                     const relAnchored = path.relative(baseReal, anchoredParentReal);
-                    if (relAnchored.startsWith('..') || path.isAbsolute(relAnchored)) {
+                    if (isEscapingRelative(relAnchored)) {
                         throw new Error(`parent directory escaped containment during write: ${relPath}`);
                     }
                     const leafStat = fs.lstatSync(`${dirPrefix}/${leaf}`, { throwIfNoEntry: false });
@@ -454,7 +513,7 @@ function withAnchoredTarget(baseDir, relPath, opts, fn) {
         if (seg === '..') {
             const parentOfCur = path.dirname(current);
             const relParent = path.relative(baseVerifiedReal, parentOfCur);
-            if (relParent.startsWith('..') || path.isAbsolute(relParent)) {
+            if (isEscapingRelative(relParent)) {
                 throw new Error(`target path symlink escapes base directory: ${relPath}`);
             }
             current = parentOfCur;
@@ -493,7 +552,7 @@ function withAnchoredTarget(baseDir, relPath, opts, fn) {
             const linkCandidate = path.isAbsolute(rawLink) ? rawLink : `${current}${path.sep}${rawLink}`;
             const linkTargetReal = resolveNearestRealPath(linkCandidate, maxFallbackHops);
             const relToBase = path.relative(baseVerifiedReal, linkTargetReal);
-            if (relToBase.startsWith('..') || path.isAbsolute(relToBase)) {
+            if (isEscapingRelative(relToBase)) {
                 throw new Error(`target path symlink escapes base directory: ${relPath}`);
             }
             current = baseVerifiedReal;
@@ -507,7 +566,7 @@ function withAnchoredTarget(baseDir, relPath, opts, fn) {
         }
         const curReal = fs.realpathSync(nextPath);
         const relCheck = path.relative(baseVerifiedReal, curReal);
-        if (relCheck.startsWith('..') || path.isAbsolute(relCheck)) {
+        if (isEscapingRelative(relCheck)) {
             throw new Error(`target path symlink escapes base directory: ${relPath}`);
         }
         current = curReal;
@@ -528,8 +587,7 @@ function withAnchoredTarget(baseDir, relPath, opts, fn) {
                 || !recheckStat.isDirectory()
                 || recheckReal !== parentReal
                 || (process.platform !== 'win32' && (recheckStat.dev !== parentStat.dev || recheckStat.ino !== parentStat.ino))
-                || relCheck.startsWith('..')
-                || path.isAbsolute(relCheck)
+                || isEscapingRelative(relCheck)
             ) {
                 throw new Error(`parent directory changed during write: ${relPath}`);
             }
@@ -664,6 +722,9 @@ export function resolveTier3TargetPath(adapter, scope, projectDir, homeDir) {
  * @returns {string}
  */
 export function renderRuleBlock(portableMarkdown, resolvedRoot) {
+    if (/\r(?!\n)/.test(resolvedRoot)) {
+        throw new Error('Unsupported bare carriage-return (CR) in installation root path');
+    }
     const normalized = portableMarkdown.replace(/\r\n/g, '\n').trimEnd();
     const substituted = normalized.replace(
         /"<OCTOPUS_ROOT>([^"\r\n]*)"|<OCTOPUS_ROOT>/g,
@@ -673,7 +734,12 @@ export function renderRuleBlock(portableMarkdown, resolvedRoot) {
                 : resolvedRoot
         ),
     );
-    return `${ADAPTER_BEGIN_MARKER}\n${substituted}\n${ADAPTER_END_MARKER}\n`;
+    const rendered = `${ADAPTER_BEGIN_MARKER}\n${substituted}\n${ADAPTER_END_MARKER}\n`;
+    const check = parseAdapterMarkers(rendered);
+    if (check.state !== 'valid') {
+        throw new Error(check.reason || 'Rendered rule block failed marker validation');
+    }
+    return rendered;
 }
 
 /**
@@ -768,6 +834,10 @@ export function parseAdapterMarkers(text) {
  */
 export function spliceRuleBlock(existingContent, renderedBlock) {
     const blockLf = renderedBlock.replace(/\r\n/g, '\n');
+    const renderedCheck = parseAdapterMarkers(blockLf);
+    if (renderedCheck.state !== 'valid') {
+        throw new Error(renderedCheck.reason || 'Rendered rule block failed marker validation');
+    }
     if (existingContent === null) {
         return { content: blockLf, action: 'create' };
     }
@@ -867,9 +937,9 @@ function commitAnchoredFilePreservingMode(anchored, content, existingMode) {
  * @param {string} content
  */
 export function writeFileAtomicallyPreservingMode(targetPath, content) {
-    const resolved = path.resolve(targetPath);
-    const parentDir = path.dirname(resolved);
-    const leaf = path.basename(resolved);
+    const rawTarget = joinRawPath(process.cwd(), targetPath);
+    const parentDir = path.dirname(rawTarget);
+    const leaf = path.basename(rawTarget);
     withAnchoredTarget(parentDir, leaf, { createDirs: true }, (anchored) => {
         if (!anchored.dirPrefix) {
             throw new Error(`unable to anchor parent directory for ${targetPath}`);
@@ -907,9 +977,9 @@ function tsvSafe(value) {
  * @returns {{ host: string, checks: Array<{ name: string, category: string, status: 'pass' | 'warn' | 'fail' | 'info', message: string, detail: string }> }}
  */
 export function inspectHostAdapter(root, rawHost, opts = {}) {
-    const resolvedRoot = path.resolve(root);
-    const projectDir = path.resolve(opts.projectDir || process.cwd());
-    const homeDir = path.resolve(opts.homeDir || process.env.HOME || os.homedir());
+    const resolvedRoot = resolveNearestRealPath(root);
+    const projectDir = opts.projectDir || process.cwd();
+    const homeDir = opts.homeDir || process.env.HOME || os.homedir();
     const canonical = normalizeHostId(rawHost);
     if (!canonical) {
         throw new Error(`Unknown host: ${rawHost}`);
@@ -1161,8 +1231,8 @@ export function adaptUsage() {
 export function main(argv, io = {}) {
     const out = io.stdout || ((s) => process.stdout.write(s));
     const err = io.stderr || ((s) => process.stderr.write(s));
-    const cwd = path.resolve(io.cwd || process.cwd());
-    const homeDir = path.resolve(io.homeDir || process.env.HOME || os.homedir());
+    const cwd = io.cwd || process.cwd();
+    const homeDir = io.homeDir || process.env.HOME || os.homedir();
 
     let root = DEFAULT_ROOT;
     let projectDir = cwd;
@@ -1207,7 +1277,7 @@ export function main(argv, io = {}) {
                 err('Error: --root requires a directory path\n');
                 return 2;
             }
-            root = path.resolve(val);
+            root = joinRawPath(cwd, val);
             i += 1;
         } else if (arg.startsWith('--root=')) {
             const val = arg.slice('--root='.length);
@@ -1215,14 +1285,14 @@ export function main(argv, io = {}) {
                 err('Error: --root requires a directory path\n');
                 return 2;
             }
-            root = path.resolve(val);
+            root = joinRawPath(cwd, val);
         } else if (arg === '--target-dir' || arg === '--project-dir') {
             const val = argv[i + 1];
             if (!val || val.startsWith('-')) {
                 err(`Error: ${arg} requires a directory path\n`);
                 return 2;
             }
-            projectDir = path.resolve(val);
+            projectDir = joinRawPath(cwd, val);
             i += 1;
         } else if (arg.startsWith('--target-dir=') || arg.startsWith('--project-dir=')) {
             const val = arg.slice(arg.indexOf('=') + 1);
@@ -1230,7 +1300,7 @@ export function main(argv, io = {}) {
                 err(`Error: ${arg.slice(0, arg.indexOf('='))} requires a directory path\n`);
                 return 2;
             }
-            projectDir = path.resolve(val);
+            projectDir = joinRawPath(cwd, val);
         } else if (arg === '--doctor-host') {
             const val = argv[i + 1];
             if (!val || val.startsWith('-')) {
@@ -1254,7 +1324,13 @@ export function main(argv, io = {}) {
         }
     }
 
-    const physicalRoot = fs.existsSync(root) ? fs.realpathSync(root) : root;
+    let physicalRoot;
+    try {
+        physicalRoot = resolveNearestRealPath(root);
+    } catch (e) {
+        err(`Error: ${e instanceof Error ? e.message : String(e)}\n`);
+        return 1;
+    }
 
     if (doctorHost !== null) {
         try {
@@ -1384,14 +1460,13 @@ export function main(argv, io = {}) {
         return 1;
     }
 
-    const portableAbs = resolveRepoRelativePath(physicalRoot, adapter.context_file || registry.portable_instructions);
-    const portableMd = fs.readFileSync(portableAbs, 'utf8');
-    const block = renderRuleBlock(portableMd, physicalRoot);
-
     let targetPath;
     let spliced;
     let written = false;
     try {
+        const portableAbs = resolveRepoRelativePath(physicalRoot, adapter.context_file || registry.portable_instructions);
+        const portableMd = fs.readFileSync(portableAbs, 'utf8');
+        const block = renderRuleBlock(portableMd, physicalRoot);
         const outcome = withAnchoredTarget(targetParts.baseDir, targetParts.relPath, { createDirs: !dryRun }, (anchored) => {
             const existing = readExistingRegularFileUtf8(anchored);
             const next = spliceRuleBlock(existing.content, block);
