@@ -611,6 +611,79 @@ def validate_opencode_config(root: Path, rel_path: str, data: dict, errors: list
             errors.append(f"{rel_path}: {key} must include {required}")
 
 
+SKILL_TIERS = ("public", "backing", "internal")
+
+
+def validate_skill_tiers(root: Path, errors: list[str]) -> None:
+    """Check that config/skill-tiers.json partitions every registered Claude skill."""
+    label = "config/skill-tiers.json"
+    file = root / "config" / "skill-tiers.json"
+    # The repository that ships command tiers must also ship skill tiers.
+    required = (root / "config" / "command-compatibility.json").is_file()
+    if not file.exists() and not file.is_symlink():
+        if required:
+            errors.append(f"{label}: missing required skill tier table")
+        return
+    if file.is_symlink() or not file.resolve().is_relative_to(root) or not file.is_file():
+        errors.append(f"{label}: missing or unsafe skill tier table")
+        return
+    before = len(errors)
+    data = validate_json(root, file, errors)
+    if len(errors) > before:
+        return
+    if not isinstance(data, dict) or data.get("schema_version") != 1:
+        errors.append(f"{label}: schema_version must be 1")
+        return
+    tiers = data.get("tiers")
+    if not isinstance(tiers, dict) or set(tiers) != set(SKILL_TIERS):
+        errors.append(f"{label}: tiers must contain exactly {', '.join(SKILL_TIERS)}")
+        return
+    seen: dict[str, str] = {}
+    for tier in SKILL_TIERS:
+        names = tiers[tier]
+        if not isinstance(names, list) or any(not isinstance(name, str) for name in names):
+            errors.append(f"{label}: tiers.{tier} must be a list of skill names")
+            return
+        for name in names:
+            if name in seen:
+                errors.append(f"{label}: duplicate skill {name} in tiers.{seen[name]} and tiers.{tier}")
+            seen[name] = tier
+
+    try:
+        manifest = json.loads((root / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))
+        skill_paths = manifest.get("skills", [])
+        skill_paths = [skill_paths] if isinstance(skill_paths, str) else skill_paths
+        command_paths = manifest.get("commands", [])
+        registered: set[str] = set()
+        for path in skill_paths:
+            skill = (root / path / "SKILL.md").resolve()
+            if skill.is_relative_to(root) and skill.is_file():
+                meta, _ = extract_frontmatter(skill.read_text(encoding="utf-8", errors="replace"))
+                if meta.get("name"):
+                    registered.add(meta["name"])
+        commands = {Path(path).stem for path in command_paths if isinstance(path, str)}
+    except (OSError, ValueError, TypeError, AttributeError) as exc:
+        errors.append(f"{label}: cannot read registered skills: {exc}")
+        return
+    for name in sorted(registered - set(seen)):
+        errors.append(f"{label}: registered skill {name} has no tier")
+    for name in sorted(set(seen) - registered):
+        errors.append(f"{label}: unknown skill {name} is not registered in .claude-plugin/plugin.json")
+
+    backing = data.get("backing_commands")
+    if not isinstance(backing, dict):
+        errors.append(f"{label}: backing_commands must map each backing skill to a command")
+        return
+    expected = set(tiers["backing"])
+    for name in sorted(expected - set(backing)):
+        errors.append(f"{label}: backing skill {name} has no backing_commands entry")
+    for name in sorted(set(backing) - expected):
+        errors.append(f"{label}: backing_commands entry {name} is not a backing skill")
+    for name, command in sorted(backing.items()):
+        if not isinstance(command, str) or command not in commands:
+            errors.append(f"{label}: backing_commands.{name} names an unregistered command: {command!r}")
+
+
 def validate_json_files(root: Path, errors: list[str]) -> None:
     candidates = [
         root / ".codex-plugin" / "plugin.json",
@@ -781,6 +854,7 @@ def main(argv: list[str]) -> int:
 
     validate_plugin_manifest(root, errors)
     validate_json_files(root, errors)
+    validate_skill_tiers(root, errors)
     validate_tier2_manifests(root, errors)
     counts["skills"] = validate_skills(root, errors)
     counts["commands"] = validate_commands(root, errors)

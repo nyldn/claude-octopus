@@ -46,6 +46,73 @@ assert "bad.md" in result.stderr, result.stderr
 PY
 then test_pass; else test_fail "one damaged entry disabled the guide"; fi
 
+test_case "guide --skills lists only public skills without initializing state"
+skills_home="$TEST_TMP_DIR/skills-home"
+mkdir -p "$skills_home"
+output="$(HOME="$skills_home" "$PROJECT_ROOT/bin/octopus" guide --skills --json 2>/dev/null || true)"
+if jq -e --slurpfile tiers "$PROJECT_ROOT/config/skill-tiers.json" '
+    .scope == "public" and (.skills | length) == 12 and all(.skills[]; .tier == "public") and
+    ([.skills[].skill] | sort) == ($tiers[0].tiers.public | sort) and
+    ([.skills[].skill] - $tiers[0].tiers.internal - $tiers[0].tiers.backing | length) == 12' <<<"$output" >/dev/null 2>&1 &&
+    [[ ! -d "$skills_home/.claude-octopus" ]]; then test_pass; else test_fail "public skill catalog leaked hidden skills or initialized state"; fi
+
+test_case "guide --all-skills lists every registered skill with its tier"
+output="$(HOME="$skills_home" "$PROJECT_ROOT/bin/octopus" guide --all-skills --json 2>/dev/null || true)"
+if jq -e --slurpfile tiers "$PROJECT_ROOT/config/skill-tiers.json" '
+    .scope == "all" and (.skills | length) == 64 and
+    ([.skills[] | select(.tier == "public")] | length) == 12 and
+    ([.skills[] | select(.tier == "internal")] | length) == 25 and
+    all(.skills[] | select(.tier == "backing"); .backing_command == "/octo:" + $tiers[0].backing_commands[.skill]) and
+    ([.skills[] | select(.tier == "backing")] | length) == 27 and
+    all(.skills[] | select(.tier != "backing"); has("backing_command") | not)' <<<"$output" >/dev/null 2>&1 &&
+    [[ ! -d "$skills_home/.claude-octopus" ]]; then test_pass; else test_fail "full skill catalog is incomplete or mislabeled"; fi
+
+test_case "guide --skills filters by topic and rejects --all-skills together"
+output="$(HOME="$skills_home" "$PROJECT_ROOT/bin/octopus" guide --skills rollback --json 2>/dev/null || true)"
+rc=0
+HOME="$skills_home" "$PROJECT_ROOT/bin/octopus" guide --skills --all-skills >/dev/null 2>&1 || rc=$?
+if jq -e '[.skills[].skill] == ["skill-rollback"]' <<<"$output" >/dev/null 2>&1 && [[ "$rc" == 2 ]]; then
+    test_pass
+else test_fail "topic filter or conflicting-option usage error is wrong (rc=$rc)"; fi
+
+test_case "guide skill modes fail closed without a valid tier table"
+if python3 - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_SKILL_GUIDE'
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+root = Path(sys.argv[2]) / "skill-guide-fixture"
+(root / "scripts").mkdir(parents=True)
+(root / ".claude-plugin").mkdir()
+(root / "config").mkdir()
+for name in ("one", "two", "bad"):
+    (root / "skills" / name).mkdir(parents=True)
+shutil.copyfile(Path(sys.argv[1]) / "scripts/guide.py", root / "scripts/guide.py")
+(root / ".claude-plugin/plugin.json").write_text(json.dumps({"version": "test", "commands": [],
+    "skills": ["./skills/one", "./skills/two", "./skills/bad"]}))
+(root / "skills/one/SKILL.md").write_text('---\nname: one\ndescription: "Public entry"\n---\n')
+(root / "skills/two/SKILL.md").write_text('---\nname: two\ndescription: Internal entry\n---\n')
+(root / "skills/bad/SKILL.md").write_text("Missing frontmatter\n")
+guide = [sys.executable, str(root / "scripts/guide.py")]
+result = subprocess.run(guide + ["--skills", "--json"], capture_output=True, text=True)
+assert result.returncode == 1 and "skill-tiers.json" in result.stderr, result
+tiers = {"schema_version": 1, "tiers": {"public": ["one", "bad"], "backing": [], "internal": ["two"]}, "backing_commands": {}}
+(root / "config/skill-tiers.json").write_text(json.dumps(tiers))
+result = subprocess.run(guide + ["--skills", "--json"], capture_output=True, text=True)
+assert result.returncode == 0, result.stderr
+assert json.loads(result.stdout)["skills"] == [{"skill": "one", "tier": "public", "description": "Public entry"}]
+assert "bad" in result.stderr, result.stderr
+tiers["tiers"]["internal"] = []
+(root / "config/skill-tiers.json").write_text(json.dumps(tiers))
+result = subprocess.run(guide + ["--all-skills", "--json"], capture_output=True, text=True)
+assert result.returncode == 1 and "no tier" in result.stderr, result
+(root / "config/skill-tiers.json").write_text("[]")
+result = subprocess.run(guide + ["--skills"], capture_output=True, text=True)
+assert result.returncode == 1 and "skill-tiers.json" in result.stderr, result
+PY_SKILL_GUIDE
+then test_pass; else test_fail "skill guide accepted a missing or invalid tier table"; fi
+
 test_case "guide, doctor and refine preserve explicit host root precedence"
 if python3 - "$PROJECT_ROOT" <<'PY'
 from pathlib import Path

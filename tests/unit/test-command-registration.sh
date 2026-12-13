@@ -535,6 +535,120 @@ else
   test_fail "$unregistered compatibility command(s) are unregistered"
 fi
 
+test_case "Skill tiers partition all 64 registered skills (12 public, 27 backing, 25 internal)"
+if python3 - "$PROJECT_ROOT" <<'PY_SKILL_TIERS'
+import json
+import sys
+from pathlib import Path
+root = Path(sys.argv[1])
+data = json.loads((root / "config/skill-tiers.json").read_text())
+manifest = json.loads((root / ".claude-plugin/plugin.json").read_text())
+registered = {Path(path.rstrip("/")).name for path in manifest["skills"]}
+commands = {Path(path).stem for path in manifest["commands"]}
+assert data["schema_version"] == 1, data["schema_version"]
+tiers = data["tiers"]
+assert sorted(tiers) == ["backing", "internal", "public"], sorted(tiers)
+assert [len(tiers[t]) for t in ("public", "backing", "internal")] == [12, 27, 25]
+names = tiers["public"] + tiers["backing"] + tiers["internal"]
+assert len(names) == len(set(names)) == 64 and set(names) == registered, set(names) ^ registered
+assert set(data["backing_commands"]) == set(tiers["backing"])
+missing = sorted(c for c in data["backing_commands"].values() if c not in commands)
+assert not missing, missing
+PY_SKILL_TIERS
+then
+  test_pass
+else
+  test_fail "config/skill-tiers.json does not partition the registered skills"
+fi
+
+test_case "Assembly validator fails closed on damaged skill tiers"
+if python3 - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_SKILL_TIER_VALIDATION'
+import json
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+root = Path(sys.argv[1])
+with tempfile.TemporaryDirectory(prefix="skill-tiers-", dir=sys.argv[2]) as temporary:
+    fixture = Path(temporary)
+    (fixture / "scripts").mkdir()
+    (fixture / "config").mkdir()
+    shutil.copyfile(root / "scripts/validate-plugin-assembly.py", fixture / "scripts/validate-plugin-assembly.py")
+    shutil.copytree(root / ".claude-plugin", fixture / ".claude-plugin")
+    shutil.copytree(root / "skills", fixture / "skills")
+    shutil.copytree(root / ".claude/skills", fixture / ".claude/skills")
+    shutil.copytree(root / "commands", fixture / "commands")
+    (fixture / "hooks").mkdir()
+    shutil.copyfile(root / "hooks/claude-hooks.json", fixture / "hooks/claude-hooks.json")
+    shutil.copyfile(root / "config/command-compatibility.json", fixture / "config/command-compatibility.json")
+    good = json.loads((root / "config/skill-tiers.json").read_text())
+    target = fixture / "config/skill-tiers.json"
+
+    def run():
+        return subprocess.run([sys.executable, str(fixture / "scripts/validate-plugin-assembly.py"), "--root", str(fixture)],
+                              capture_output=True, text=True)
+
+    target.write_text(json.dumps(good))
+    result = run()
+    assert result.returncode == 0, result.stderr
+
+    def mutated(change):
+        data = json.loads(json.dumps(good))
+        change(data)
+        return data
+
+    cases = {
+        "has no tier": mutated(lambda d: d["tiers"]["internal"].remove("sys-configure")),
+        "duplicate skill": mutated(lambda d: d["tiers"]["public"].append("sys-configure")),
+        "unknown skill": mutated(lambda d: d["tiers"]["public"].append("not-a-skill")),
+        "no backing_commands entry": mutated(lambda d: d["backing_commands"].pop("skill-debate")),
+        "is not a backing skill": mutated(lambda d: d["backing_commands"].update({"skill-ship": "review"})),
+        "unregistered command": mutated(lambda d: d["backing_commands"].update({"skill-debate": "not-a-command"})),
+        "schema_version": mutated(lambda d: d.update({"schema_version": 2})),
+        "list of skill names": mutated(lambda d: d["tiers"].update({"public": "skill-ship"})),
+    }
+    for message, data in cases.items():
+        target.write_text(json.dumps(data))
+        result = run()
+        assert result.returncode == 1 and message in result.stderr, (message, result.stderr)
+    target.unlink()
+    result = run()
+    assert result.returncode == 1 and "missing required skill tier table" in result.stderr, result.stderr
+    target.symlink_to(root / "config/skill-tiers.json")
+    result = run()
+    assert result.returncode == 1 and "unsafe skill tier table" in result.stderr, result.stderr
+PY_SKILL_TIER_VALIDATION
+then
+  test_pass
+else
+  test_fail "validate-plugin-assembly.py accepted damaged skill tiers"
+fi
+
+test_case "Phase 1 exit gate: at most 11 Claude hook entries across at most 10 events, and all 56 commands resolve"
+if jq -e '(.hooks | length) <= 10 and ([.hooks[] | length] | add) <= 11' \
+     "$PROJECT_ROOT/hooks/claude-hooks.json" >/dev/null &&
+   python3 - "$PROJECT_ROOT" <<'PY_PHASE1_GATE'
+import json
+import sys
+from pathlib import Path
+root = Path(sys.argv[1])
+manifest = json.loads((root / ".claude-plugin/plugin.json").read_text())
+table = json.loads((root / "config/command-compatibility.json").read_text())
+tiered = {name for names in table["tiers"].values() for name in names}
+stems = set()
+for relative in manifest["commands"]:
+    path = (root / relative).resolve()
+    assert path.is_relative_to(root) and path.is_file(), relative
+    stems.add(path.stem)
+assert len(stems) == 56 and stems == tiered, stems ^ tiered
+PY_PHASE1_GATE
+then
+  test_pass
+else
+  test_fail "Phase 1 hook budget exceeded or a registered command no longer resolves"
+fi
+
 test_summary
 ) </dev/null &
 group_pid=$!
