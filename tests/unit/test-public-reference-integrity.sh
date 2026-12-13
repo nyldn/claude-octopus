@@ -63,31 +63,20 @@ for command_file in "$PROJECT_ROOT"/commands/*.md; do
 done | grep -vx 'ink' >> "$VALID_NAMES"
 
 # Hook-level aliases are compatibility entries only when their destination is
-# still a registered command. Parse the authoritative case table rather than
-# maintaining another hand-written alias list.
+# still a registered command or skill. Read the authoritative compatibility
+# table rather than maintaining another hand-written alias list.
 ALIAS_TABLE="$TEST_TMP_DIR/compatibility-aliases"
-awk '
-  /octo_alias_for[(][)]/ { in_aliases = 1; next }
-  in_aliases && /^[[:space:]]*esac/ { exit }
-  in_aliases && /[)] echo "/ {
-    line = $0
-    sub(/^[[:space:]]*/, "", line)
-    split(line, parts, ") echo \"")
-    aliases = parts[1]
-    target = parts[2]
-    sub(/\".*/, "", target)
-    print aliases "|" target
-  }
-' "$PROJECT_ROOT/hooks/user-prompt-submit.sh" > "$ALIAS_TABLE"
-while IFS= read -r alias_entry; do
-  aliases="${alias_entry%|*}"
-  target="${alias_entry##*|}"
-  if grep -Fxq "$target" "$VALID_NAMES"; then
-    printf '%s\n' "$aliases" | tr '|' '\n'
+jq -r '
+  (.aliases // {}) | to_entries[] |
+  .key + "|" + (if (.value | type) == "object" then .value.target else .value end)
+' "$PROJECT_ROOT/config/command-compatibility.json" > "$ALIAS_TABLE"
+while IFS='|' read -r alias_name target; do
+  if [[ -n "$alias_name" && -n "$target" ]] && grep -Fxq "$target" "$VALID_NAMES"; then
+    printf '%s\n' "$alias_name"
   fi
 done < "$ALIAS_TABLE" >> "$VALID_NAMES"
 
-sort -u "$VALID_NAMES" -o "$VALID_NAMES"
+LC_ALL=C sort -u "$VALID_NAMES" -o "$VALID_NAMES"
 
 PUBLIC_SURFACES=(
   "$PROJECT_ROOT"/commands/*.md
@@ -96,10 +85,10 @@ PUBLIC_SURFACES=(
 
 for surface in "${PUBLIC_SURFACES[@]}"; do
   grep -Eo '/octo:[A-Za-z0-9_-]+' "$surface" || true
-done | sed 's#^/octo:##' | sort -u > "$REFERENCES"
+done | sed 's#^/octo:##' | LC_ALL=C sort -u > "$REFERENCES"
 
 test_case "Every live /octo reference resolves"
-unresolved="$(comm -23 "$REFERENCES" "$VALID_NAMES" | grep -vx 'doctor' || true)"
+unresolved="$(LC_ALL=C comm -23 "$REFERENCES" "$VALID_NAMES" | grep -vx 'doctor' || true)"
 if [[ -z "$unresolved" ]]; then
   test_pass
 else
