@@ -1,5 +1,5 @@
 ---
-description: "[deprecated -> /octo:km] Switch to Dev Work mode, optimized for software development"
+description: "[deprecated -> /octo:km off] Switch to Dev Work mode, optimized for software development"
 disable-model-invocation: true
 ---
 

@@ -1,5 +1,5 @@
 ---
-description: "[deprecated -> /octo:usage] Compatibility view of the deterministic Octopus usage report"
+description: "[deprecated -> /octo:usage --view costs] Compatibility view of the deterministic Octopus usage report"
 disable-model-invocation: true
 allowed-tools: Bash
 ---

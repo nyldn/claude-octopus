@@ -71,6 +71,7 @@
     {
       "command": "budget-mode",
       "destination": "model-config",
+      "replacement": "/octo:model-config cost-mode budget",
       "arguments": {
         "cost_mode": "budget"
       },
@@ -80,6 +81,7 @@
     {
       "command": "standard-mode",
       "destination": "model-config",
+      "replacement": "/octo:model-config cost-mode standard",
       "arguments": {
         "cost_mode": "standard"
       },
@@ -89,6 +91,7 @@
     {
       "command": "premium-mode",
       "destination": "model-config",
+      "replacement": "/octo:model-config cost-mode premium",
       "arguments": {
         "cost_mode": "premium"
       },
@@ -98,6 +101,7 @@
     {
       "command": "octo",
       "destination": "auto",
+      "replacement": "/octo:auto",
       "arguments": {},
       "deprecated_in": "10.0.0",
       "removal_version": "11.36.0"
@@ -105,6 +109,7 @@
     {
       "command": "costs",
       "destination": "usage",
+      "replacement": "/octo:usage --view costs",
       "arguments": {
         "view": "costs"
       },
@@ -114,6 +119,7 @@
     {
       "command": "ladder",
       "destination": "refine",
+      "replacement": "/octo:refine",
       "arguments": {},
       "deprecated_in": "11.34.0",
       "removal_version": "11.36.0"
@@ -121,6 +127,7 @@
     {
       "command": "dev",
       "destination": "km",
+      "replacement": "/octo:km off",
       "arguments": {
         "mode": "off"
       },

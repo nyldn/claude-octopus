@@ -293,6 +293,7 @@ test_case "Command tiers partition all 56 registered commands (12 core, 19 suppo
 if python3 - "$TABLE" "$PROJECT_ROOT/.claude-plugin/plugin.json" "$PROJECT_ROOT/commands" <<'PY'
 import json
 from pathlib import Path
+import re
 import sys
 
 table = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
@@ -333,12 +334,21 @@ for entry in entries:
     assert dest in active_cmds, f"deprecated {entry['command']} targets non-active command {dest}"
     assert isinstance(entry.get("arguments"), dict), f"deprecated {entry['command']} arguments must be an object"
     assert isinstance(entry.get("deprecated_in"), str) and entry["deprecated_in"], f"missing deprecated_in on {entry['command']}"
+    repl = entry.get("replacement")
+    assert isinstance(repl, str) and (repl == f"/octo:{dest}" or repl.startswith(f"/octo:{dest} ")), (
+        f"deprecated {entry['command']} replacement {repl!r} must start with /octo:{dest}"
+    )
     dest_text = (commands_dir / f"{dest}.md").read_text(encoding="utf-8").lower()
     for arg_key, arg_val in entry["arguments"].items():
         val_str = str(arg_val).lower()
-        assert val_str and val_str in dest_text, (
+        assert val_str and re.search(rf"(?<![a-z0-9_-]){re.escape(val_str)}(?![a-z0-9_-])", dest_text), (
             f"deprecated {entry['command']} -> {dest} claims {arg_key}={arg_val!r}, "
-            f"but commands/{dest}.md does not document {val_str!r}"
+            f"but commands/{dest}.md does not document whole token {val_str!r}"
+        )
+    for repl_tok in repl.split()[1:]:
+        tok_l = repl_tok.lower()
+        assert re.search(rf"(?<![a-z0-9_-]){re.escape(tok_l)}(?![a-z0-9_-])", dest_text), (
+            f"deprecated {entry['command']} replacement {repl!r} uses token {tok_l!r} not documented in commands/{dest}.md"
         )
 PY
 then
@@ -347,7 +357,7 @@ else
   test_fail "command tier partition, deprecated entry metadata, or destination capability check failed"
 fi
 
-test_case "All 7 deprecated command files carry [deprecated -> /octo:<destination>] descriptions"
+test_case "All 7 deprecated command files carry [deprecated -> <replacement>] descriptions"
 if python3 - "$TABLE" "$PROJECT_ROOT/commands" <<'PY'
 import json
 from pathlib import Path
@@ -359,7 +369,7 @@ commands_dir = Path(sys.argv[2])
 
 for entry in table["entries"]:
     cmd = entry["command"]
-    dest = entry["destination"]
+    repl = entry["replacement"]
     path = commands_dir / f"{cmd}.md"
     assert path.is_file(), f"missing deprecated command file {path}"
     parts = path.read_text(encoding="utf-8").split("---", 2)
@@ -367,7 +377,7 @@ for entry in table["entries"]:
     match = re.search(r"^description:\s*(.+)$", parts[1], re.MULTILINE)
     assert match, f"missing description in {path}"
     desc = match.group(1).strip().strip("\"'")
-    expected_prefix = f"[deprecated -> /octo:{dest}]"
+    expected_prefix = f"[deprecated -> {repl}]"
     assert desc.startswith(expected_prefix), f"{cmd}.md description {desc!r} must start with {expected_prefix!r}"
 PY
 then

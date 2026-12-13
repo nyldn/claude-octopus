@@ -1,7 +1,7 @@
 ---
 command: premium-mode
 disable-model-invocation: true
-description: "[deprecated -> /octo:model-config] Switch Octopus model routing to the configured premium tier"
+description: "[deprecated -> /octo:model-config cost-mode premium] Switch Octopus model routing to the configured premium tier"
 allowed-tools: Bash
 ---
 

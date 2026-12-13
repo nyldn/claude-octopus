@@ -1,5 +1,5 @@
 ---
-description: "[deprecated -> /octo:model-config] Switch Octopus model routing to the configured budget tier"
+description: "[deprecated -> /octo:model-config cost-mode budget] Switch Octopus model routing to the configured budget tier"
 disable-model-invocation: true
 allowed-tools: Bash
 ---

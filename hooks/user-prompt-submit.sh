@@ -307,19 +307,25 @@ except Exception:
 }
 
 # Look up deprecation metadata for a registered command from config/command-compatibility.json.
-# Prints "<destination>|<removal_version>" and returns 0 when deprecated.
+# Prints "<destination>|<removal_version>|<replacement>" and returns 0 when deprecated.
 octo_lookup_deprecation() {
     local cmd="$1"
-    local result="" dest="" removal="" _compat_raw="" _compat_compact=""
+    local result="" dest="" rest="" removal="" replacement="" _compat_raw="" _compat_compact=""
     [[ -r "$OCTO_COMPAT_FILE" ]] || return 1
     _octo_is_safe_token "$cmd" || return 1
     # Fast pure-Bash pre-filter avoids spawning python3/jq on non-deprecated commands.
+    # Falls back to full JSON parsing if the file exceeds 32 KB or uses \u escapes.
     IFS= read -r -d '' _compat_raw < "$OCTO_COMPAT_FILE" || true
     if [[ ${#_compat_raw} -lt 32768 ]]; then
-        _compat_compact="${_compat_raw//[[:space:]]/}"
-        case "$_compat_compact" in
-            *'"command":"'"$cmd"'"'*) ;;
-            *) return 1 ;;
+        case "$_compat_raw" in
+            *'\u'*) ;;
+            *)
+                _compat_compact="${_compat_raw//[[:space:]]/}"
+                case "$_compat_compact" in
+                    *'"command":"'"$cmd"'"'*) ;;
+                    *) return 1 ;;
+                esac
+                ;;
         esac
     fi
     if command -v python3 &>/dev/null; then
@@ -339,7 +345,12 @@ try:
             dest = item.get("destination")
             removal = item["removal_version"] if "removal_version" in item else default_removal
             if isinstance(dest, str) and dest and isinstance(removal, str) and removal:
-                print(f"{dest}|{removal}")
+                repl = item.get("replacement")
+                if not (isinstance(repl, str) and repl):
+                    args = item.get("arguments")
+                    vals = [v for v in args.values() if isinstance(v, str) and v] if isinstance(args, dict) else []
+                    repl = f"/octo:{dest}" + ((" " + " ".join(vals)) if vals else "")
+                print(f"{dest}|{removal}|{repl}")
                 raise SystemExit(0)
     raise SystemExit(1)
 except Exception:
@@ -355,7 +366,15 @@ except Exception:
                     | (if has("removal_version") then .removal_version else $min end) as $rem
                     | select((.destination | type == "string") and (.destination | length > 0)
                              and ($rem | type == "string") and ($rem | length > 0))
-                    | .destination + "|" + $rem
+                    | (
+                        if (.replacement | type == "string") and (.replacement | length > 0) then
+                            .replacement
+                        else
+                            ([(.arguments | if type == "object" then .[] else empty end) | select(type == "string" and length > 0)] | join(" ")) as $argvals |
+                            "/octo:" + .destination + (if ($argvals | length) > 0 then " " + $argvals else "" end)
+                        end
+                      ) as $repl
+                    | .destination + "|" + $rem + "|" + $repl
                 ) // empty
             else
                 empty
@@ -366,12 +385,21 @@ except Exception:
     fi
     [[ -n "$result" ]] || return 1
     dest="${result%%|*}"
-    removal="${result#*|}"
+    rest="${result#*|}"
+    removal="${rest%%|*}"
+    replacement="${rest#*|}"
     _octo_is_safe_token "$dest" || return 1
     case "$removal" in
         ""|*[!0123456789.]* ) return 1 ;;
     esac
-    printf '%s|%s\n' "$dest" "$removal"
+    case "$replacement" in
+        "/octo:${dest}"|"/octo:${dest} "*) ;;
+        *) replacement="/octo:${dest}" ;;
+    esac
+    case "$replacement" in
+        *[!abcdefghijklmnopqrstuvwxyz0123456789_:/\ -]* ) replacement="/octo:${dest}" ;;
+    esac
+    printf '%s|%s|%s\n' "$dest" "$removal" "$replacement"
 }
 
 octo_log_alias_event() {
@@ -465,9 +493,11 @@ if [[ "$PROMPT_LOWER" == /octo:* ]] || [[ "$PROMPT_LOWER" == "octo:"* ]]; then
     _DEP_NOTICE=""
     if [[ -n "$_CMD" ]] && _DEP_ENTRY=$(octo_lookup_deprecation "$_CMD"); then
         _DEP_DEST="${_DEP_ENTRY%%|*}"
-        _DEP_REMOVAL="${_DEP_ENTRY#*|}"
+        _DEP_REST="${_DEP_ENTRY#*|}"
+        _DEP_REMOVAL="${_DEP_REST%%|*}"
+        _DEP_REPLACEMENT="${_DEP_REST#*|}"
         if octo_command_exists "$_DEP_DEST"; then
-            _DEP_NOTICE="[🐙 Octopus] Deprecation notice: /octo:${_CMD} is deprecated in favor of /octo:${_DEP_DEST} (scheduled for removal in v${_DEP_REMOVAL}). Continuing with /octo:${_CMD} during the compatibility window."
+            _DEP_NOTICE="[🐙 Octopus] Deprecation notice: /octo:${_CMD} is deprecated in favor of ${_DEP_REPLACEMENT} (scheduled for removal in v${_DEP_REMOVAL}). Continuing with /octo:${_CMD} during the compatibility window."
         fi
     fi
 

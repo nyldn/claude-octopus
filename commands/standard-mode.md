@@ -1,7 +1,7 @@
 ---
 command: standard-mode
 disable-model-invocation: true
-description: "[deprecated -> /octo:model-config] Switch Octopus model routing to the configured standard tier"
+description: "[deprecated -> /octo:model-config cost-mode standard] Switch Octopus model routing to the configured standard tier"
 allowed-tools: Bash
 ---
 

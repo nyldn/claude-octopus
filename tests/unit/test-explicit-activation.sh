@@ -403,24 +403,24 @@ auto_router_hooks_cases() {
     budget_removal="$(jq -r '.entries[] | select(.command == "budget-mode") | .removal_version' "$PROJECT_ROOT/config/command-compatibility.json")"
     if [[ -n "$budget_removal" ]] && jq -e --arg rem "v${budget_removal}" '
         .hookSpecificOutput.sessionTitle == "Octopus: /octo:budget-mode"
-        and (.hookSpecificOutput.additionalContext | contains("/octo:budget-mode is deprecated in favor of /octo:model-config"))
+        and (.hookSpecificOutput.additionalContext | contains("/octo:budget-mode is deprecated in favor of /octo:model-config cost-mode budget"))
         and (.hookSpecificOutput.additionalContext | contains($rem))
     ' <<<"$first_dep" >/dev/null 2>&1 \
         && jq -e '
         (.hookSpecificOutput.sessionTitle == null)
-        and (.hookSpecificOutput.additionalContext | contains("/octo:ladder is deprecated in favor of /octo:refine"))
+        and (.hookSpecificOutput.additionalContext | contains("/octo:ladder is deprecated in favor of /octo:refine ("))
     ' <<<"$second_dep" >/dev/null 2>&1 \
         && jq -e '
         (.hookSpecificOutput.sessionTitle == null)
-        and (.hookSpecificOutput.additionalContext | contains("/octo:dev is deprecated in favor of /octo:km"))
+        and (.hookSpecificOutput.additionalContext | contains("/octo:dev is deprecated in favor of /octo:km off ("))
     ' <<<"$notitle_dep" >/dev/null 2>&1 \
         && jq -e '
         (.hookSpecificOutput.additionalContext | contains("Command canonicalized: /octo:BUDGET-MODE -> /octo:budget-mode"))
-        and (.hookSpecificOutput.additionalContext | contains("/octo:budget-mode is deprecated in favor of /octo:model-config"))
+        and (.hookSpecificOutput.additionalContext | contains("/octo:budget-mode is deprecated in favor of /octo:model-config cost-mode budget"))
     ' <<<"$mixed_dep" >/dev/null 2>&1 \
         && jq -e '
         .hookSpecificOutput.sessionTitle == "Octopus: /octo:costs"
-        and (.hookSpecificOutput.additionalContext | contains("/octo:costs is deprecated in favor of /octo:usage"))
+        and (.hookSpecificOutput.additionalContext | contains("/octo:costs is deprecated in favor of /octo:usage --view costs ("))
     ' <<<"$dispatch_dep" >/dev/null 2>&1; then
         test_pass
     else
@@ -439,7 +439,7 @@ auto_router_hooks_cases() {
   "minimum_removal_version": "11.36.0",
   "entries": [
     {"command": "custom-old", "destination": "custom-target", "arguments": {}, "removal_version": 123},
-    {"command": "custom-old", "destination": "custom-target", "arguments": {}, "removal_version": "11.36.0"}
+    {"command": "custom-old", "destination": "custom-target", "arguments": {"mode": "off"}, "removal_version": "11.36.0"}
   ],
   "aliases": {
     "my-cmd-alias": {"target": "custom-target", "kind": "command"},
@@ -480,11 +480,11 @@ JSON
         && [[ "$py_skill" == *'Alias resolved: /octo:my-skill-alias -> /octo:custom-skill'* ]] \
         && [[ "$py_skill" == *'/skills/custom-skill/SKILL.md'* ]] \
         && [[ "$py_null_kind" == *'Unknown command /octo:null-kind-alias'* ]] \
-        && [[ "$py_dep" == *'/octo:custom-old is deprecated in favor of /octo:custom-target (scheduled for removal in v11.36.0)'* ]] \
+        && [[ "$py_dep" == *'/octo:custom-old is deprecated in favor of /octo:custom-target off (scheduled for removal in v11.36.0)'* ]] \
         && [[ "$jq_cmd" == *'Alias resolved: /octo:my-cmd-alias -> /octo:custom-target'* ]] \
         && [[ "$jq_skill" == *'Alias resolved: /octo:my-skill-alias -> /octo:custom-skill'* ]] \
         && [[ "$jq_null_kind" == *'Unknown command /octo:null-kind-alias'* ]] \
-        && [[ "$jq_dep" == *'/octo:custom-old is deprecated in favor of /octo:custom-target (scheduled for removal in v11.36.0)'* ]] \
+        && [[ "$jq_dep" == *'/octo:custom-old is deprecated in favor of /octo:custom-target off (scheduled for removal in v11.36.0)'* ]] \
         && [[ "$bad_json" == *'Unknown command /octo:my-cmd-alias'* ]] \
         && [[ -z "$bad_dep" ]]; then
         test_pass
