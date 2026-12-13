@@ -127,11 +127,14 @@ tests/helpers/parallel-suite-runner.py	@full
 tests/helpers/fixture-isolation.sh	tests/unit/test-runner-parallel.sh
 Makefile	@full
 .github/workflows/*	@full
-.claude-plugin/*	tests/smoke/test-packaging-integrity.sh tests/unit/test-readme-release-sync.sh tests/unit/test-host-manifests.test.mjs tests/unit/test-host-install-boundaries.test.mjs
-.codex-plugin/*	tests/smoke/test-packaging-integrity.sh tests/unit/test-readme-release-sync.sh tests/unit/test-host-manifests.test.mjs tests/unit/test-host-install-boundaries.test.mjs
-.cursor-plugin/*	tests/smoke/test-packaging-integrity.sh tests/unit/test-readme-release-sync.sh tests/unit/test-argument-placeholder-safety.sh tests/unit/test-host-shell-bash-blocks.sh tests/unit/test-host-manifests.test.mjs tests/unit/test-host-install-boundaries.test.mjs
-.factory-plugin/*	tests/smoke/test-packaging-integrity.sh tests/unit/test-readme-release-sync.sh tests/unit/test-host-manifests.test.mjs tests/unit/test-host-install-boundaries.test.mjs
-package.json	tests/smoke/test-packaging-integrity.sh tests/unit/test-readme-release-sync.sh tests/unit/test-host-manifests.test.mjs
+.claude-plugin/*	tests/smoke/test-packaging-integrity.sh tests/unit/test-readme-release-sync.sh tests/unit/test-host-manifests.test.mjs tests/unit/test-host-install-boundaries.test.mjs tests/unit/test-adapter-manifests.test.mjs
+.codex-plugin/*	tests/smoke/test-packaging-integrity.sh tests/unit/test-readme-release-sync.sh tests/unit/test-host-manifests.test.mjs tests/unit/test-host-install-boundaries.test.mjs tests/unit/test-adapter-manifests.test.mjs
+.cursor-plugin/*	tests/smoke/test-packaging-integrity.sh tests/unit/test-readme-release-sync.sh tests/unit/test-argument-placeholder-safety.sh tests/unit/test-host-shell-bash-blocks.sh tests/unit/test-host-manifests.test.mjs tests/unit/test-host-install-boundaries.test.mjs tests/unit/test-adapter-manifests.test.mjs
+.factory-plugin/*	tests/smoke/test-packaging-integrity.sh tests/unit/test-readme-release-sync.sh tests/unit/test-host-manifests.test.mjs tests/unit/test-host-install-boundaries.test.mjs tests/unit/test-adapter-manifests.test.mjs
+package.json	tests/smoke/test-packaging-integrity.sh tests/unit/test-readme-release-sync.sh tests/unit/test-host-manifests.test.mjs tests/unit/test-adapter-manifests.test.mjs
+config/adapters.json	tests/unit/test-adapter-manifests.test.mjs tests/unit/test-host-manifests.test.mjs
+portable/OCTOPUS.md	tests/unit/test-adapter-manifests.test.mjs
+scripts/generate-compatibility-table.mjs	tests/unit/test-adapter-manifests.test.mjs
 RELEASING.md	tests/unit/test-readme-release-sync.sh
 THIRD_PARTY_NOTICES.md	tests/smoke/test-packaging-integrity.sh
 data/evals/*	tests/unit/test-workflow-result.sh

@@ -30,6 +30,7 @@
     "hooks/",
     "skills/",
     "codex-skills/",
+    "portable/",
     "docs/",
     "config/workflows/",
     "config/templates/",

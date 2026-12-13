@@ -503,7 +503,10 @@ for required in (
     "scripts/lib/claude-native.sh",
     "scripts/helpers/readiness-contract.py",
     "hooks/claude-hooks.json",
+    "config/adapters.json",
     "config/model-pricing.tsv",
+    "portable/OCTOPUS.md",
+    "scripts/generate-compatibility-table.mjs",
     "THIRD_PARTY_NOTICES.md",
     "licenses/mattpocock-skills-MIT.txt",
     "skills/blocks/architecture-simplification.md",
@@ -550,6 +553,11 @@ PYTEST
             status=0
         else
             status=$?
+        fi
+    fi
+    if [[ "$status" -eq 0 ]] && command -v node >/dev/null 2>&1; then
+        if ! result="$(node "$package_root/scripts/generate-compatibility-table.mjs" --root "$package_root" 2>&1 >/dev/null)"; then
+            status=1
         fi
     fi
     cleanup_packaging_fixture

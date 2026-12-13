@@ -1,0 +1,414 @@
+{
+  "schema_version": 1,
+  "portable_instructions": "portable/OCTOPUS.md",
+  "portable_skills_dir": "portable-skills",
+  "tiers": {
+    "1": "Native plugins with dedicated host skill trees and CLI-verified installation contracts.",
+    "2": "Static zero-hook manifests or package keys consuming portable skills and shared instructions.",
+    "3": "Marker-delimited project or user rule files written by octopus adapt without bundled hooks."
+  },
+  "adapters": [
+    {
+      "id": "claude-code",
+      "name": "Claude Code",
+      "tier": 1,
+      "integration_mode": "native-plugin",
+      "bundled_hooks": true,
+      "hooks_manifest": "hooks/claude-hooks.json",
+      "manifest_paths": [
+        ".claude-plugin/plugin.json",
+        ".claude-plugin/marketplace.json",
+        ".claude-plugin/plugin-manifest.json"
+      ],
+      "skills_dir": "skills",
+      "target_skills_dir": "skills",
+      "context_file": null,
+      "rule_target": null,
+      "invocation": "/octo:<command>",
+      "implemented": true,
+      "status": "verified",
+      "verification_basis": "Claude Code CLI (claude plugin validate --strict), golden hook parity suite, and native skill assembly tests",
+      "notes": "Primary host with explicit-only slash commands, skills, and isolated guard hooks."
+    },
+    {
+      "id": "codex",
+      "name": "Codex CLI",
+      "tier": 1,
+      "integration_mode": "native-plugin",
+      "bundled_hooks": false,
+      "hooks_manifest": null,
+      "manifest_paths": [
+        ".codex-plugin/plugin.json"
+      ],
+      "skills_dir": "codex-skills",
+      "target_skills_dir": "codex-skills",
+      "context_file": null,
+      "rule_target": null,
+      "invocation": "$<skill>",
+      "implemented": true,
+      "status": "verified",
+      "verification_basis": "Codex CLI local plugin discovery, test-codex-manifest.sh, test-codex-hook-compat.sh, and build-codex-skills.sh --check",
+      "notes": "Hook-free plugin package with dedicated codex-skills tree and allow_implicit_invocation: false."
+    },
+    {
+      "id": "cursor",
+      "name": "Cursor",
+      "tier": 2,
+      "integration_mode": "static-manifest",
+      "bundled_hooks": false,
+      "hooks_manifest": null,
+      "manifest_paths": [
+        ".cursor-plugin/plugin.json"
+      ],
+      "skills_dir": ".cursor-plugin/commands",
+      "target_skills_dir": "portable-skills",
+      "context_file": null,
+      "rule_target": null,
+      "invocation": "/octo-<command>",
+      "implemented": true,
+      "status": "static",
+      "verification_basis": null,
+      "notes": "Static manifest checked by Node contract tests; retargets to portable-skills in PR 2.6."
+    },
+    {
+      "id": "factory",
+      "name": "Factory AI Droid",
+      "tier": 2,
+      "integration_mode": "static-manifest",
+      "bundled_hooks": false,
+      "hooks_manifest": null,
+      "manifest_paths": [
+        ".factory-plugin/plugin.json",
+        ".factory-plugin/marketplace.json"
+      ],
+      "skills_dir": "agents/droids",
+      "target_skills_dir": "portable-skills",
+      "context_file": null,
+      "rule_target": null,
+      "invocation": "/octo-<command>",
+      "implemented": true,
+      "status": "static",
+      "verification_basis": null,
+      "notes": "Static plugin and marketplace manifests with octo-prefixed droids."
+    },
+    {
+      "id": "opencode",
+      "name": "OpenCode / Kilo",
+      "tier": 2,
+      "integration_mode": "static-manifest",
+      "bundled_hooks": false,
+      "hooks_manifest": null,
+      "manifest_paths": [
+        ".opencode/INSTALL.md"
+      ],
+      "skills_dir": null,
+      "target_skills_dir": "portable-skills",
+      "context_file": "portable/OCTOPUS.md",
+      "rule_target": null,
+      "invocation": "scripts/orchestrate.sh embrace \"<prompt>\"",
+      "implemented": true,
+      "status": "static",
+      "verification_basis": null,
+      "notes": "Manual OpenCode install docs today; opencode.json and octopus adapt opencode land in PR 2.4."
+    },
+    {
+      "id": "copilot-cli",
+      "name": "GitHub Copilot CLI",
+      "tier": 2,
+      "integration_mode": "static-manifest",
+      "bundled_hooks": false,
+      "hooks_manifest": null,
+      "manifest_paths": [
+        ".github/plugin/plugin.json",
+        ".github/plugin/marketplace.json"
+      ],
+      "skills_dir": null,
+      "target_skills_dir": "portable-skills",
+      "context_file": "portable/OCTOPUS.md",
+      "rule_target": null,
+      "invocation": "scripts/orchestrate.sh embrace \"<prompt>\"",
+      "implemented": false,
+      "status": "planned",
+      "verification_basis": null,
+      "notes": "Zero-hook plugin and marketplace manifests ship in PR 2.3."
+    },
+    {
+      "id": "gemini-cli",
+      "name": "Gemini CLI",
+      "tier": 2,
+      "integration_mode": "static-manifest",
+      "bundled_hooks": false,
+      "hooks_manifest": null,
+      "manifest_paths": [
+        "gemini-extension.json"
+      ],
+      "skills_dir": null,
+      "target_skills_dir": "portable-skills",
+      "context_file": "portable/OCTOPUS.md",
+      "rule_target": null,
+      "invocation": "scripts/orchestrate.sh embrace \"<prompt>\"",
+      "implemented": false,
+      "status": "planned",
+      "verification_basis": null,
+      "notes": "Zero-hook gemini-extension.json pointing contextFileName at portable/OCTOPUS.md ships in PR 2.3."
+    },
+    {
+      "id": "qwen-code",
+      "name": "Qwen Code",
+      "tier": 2,
+      "integration_mode": "static-manifest",
+      "bundled_hooks": false,
+      "hooks_manifest": null,
+      "manifest_paths": [
+        "gemini-extension.json"
+      ],
+      "skills_dir": null,
+      "target_skills_dir": "portable-skills",
+      "context_file": "portable/OCTOPUS.md",
+      "rule_target": null,
+      "invocation": "scripts/orchestrate.sh embrace \"<prompt>\"",
+      "implemented": false,
+      "status": "planned",
+      "verification_basis": null,
+      "notes": "Shares zero-hook gemini-extension.json with contextFileName set to portable/OCTOPUS.md in PR 2.3."
+    },
+    {
+      "id": "devin",
+      "name": "Devin",
+      "tier": 2,
+      "integration_mode": "static-manifest",
+      "bundled_hooks": false,
+      "hooks_manifest": null,
+      "manifest_paths": [
+        ".devin-plugin/plugin.json"
+      ],
+      "skills_dir": null,
+      "target_skills_dir": "portable-skills",
+      "context_file": "portable/OCTOPUS.md",
+      "rule_target": null,
+      "invocation": "scripts/orchestrate.sh embrace \"<prompt>\"",
+      "implemented": false,
+      "status": "planned",
+      "verification_basis": null,
+      "notes": "Zero-hook .devin-plugin/plugin.json manifest ships in PR 2.3."
+    },
+    {
+      "id": "pi",
+      "name": "Pi / omp",
+      "tier": 2,
+      "integration_mode": "package-key",
+      "bundled_hooks": false,
+      "hooks_manifest": null,
+      "manifest_paths": [
+        "package.json"
+      ],
+      "skills_dir": null,
+      "target_skills_dir": "portable-skills",
+      "context_file": "portable/OCTOPUS.md",
+      "rule_target": null,
+      "invocation": "scripts/orchestrate.sh embrace \"<prompt>\"",
+      "implemented": false,
+      "status": "planned",
+      "verification_basis": null,
+      "notes": "package.json pi skills declaration ships in PR 2.3."
+    },
+    {
+      "id": "windsurf",
+      "name": "Windsurf",
+      "tier": 3,
+      "integration_mode": "rule-file",
+      "bundled_hooks": false,
+      "hooks_manifest": null,
+      "manifest_paths": [],
+      "skills_dir": null,
+      "target_skills_dir": null,
+      "context_file": "portable/OCTOPUS.md",
+      "rule_target": {
+        "project": ".windsurf/rules/octopus.md",
+        "user": null,
+        "format": "marker-block"
+      },
+      "invocation": "scripts/orchestrate.sh embrace \"<prompt>\"",
+      "implemented": false,
+      "status": "planned",
+      "verification_basis": null,
+      "notes": "Generated by octopus adapt windsurf in PR 2.5."
+    },
+    {
+      "id": "cline",
+      "name": "Cline",
+      "tier": 3,
+      "integration_mode": "rule-file",
+      "bundled_hooks": false,
+      "hooks_manifest": null,
+      "manifest_paths": [],
+      "skills_dir": null,
+      "target_skills_dir": null,
+      "context_file": "portable/OCTOPUS.md",
+      "rule_target": {
+        "project": ".clinerules/octopus.md",
+        "user": null,
+        "format": "marker-block"
+      },
+      "invocation": "scripts/orchestrate.sh embrace \"<prompt>\"",
+      "implemented": false,
+      "status": "planned",
+      "verification_basis": null,
+      "notes": "Generated by octopus adapt cline in PR 2.5."
+    },
+    {
+      "id": "antigravity",
+      "name": "Antigravity",
+      "tier": 3,
+      "integration_mode": "rule-file",
+      "bundled_hooks": false,
+      "hooks_manifest": null,
+      "manifest_paths": [],
+      "skills_dir": null,
+      "target_skills_dir": null,
+      "context_file": "portable/OCTOPUS.md",
+      "rule_target": {
+        "project": ".agent/rules/octopus.md",
+        "user": "~/.gemini/antigravity/rules/octopus.md",
+        "format": "marker-block"
+      },
+      "invocation": "scripts/orchestrate.sh embrace \"<prompt>\"",
+      "implemented": false,
+      "status": "planned",
+      "verification_basis": null,
+      "notes": "Generated by octopus adapt antigravity in PR 2.5."
+    },
+    {
+      "id": "goose",
+      "name": "Goose",
+      "tier": 3,
+      "integration_mode": "rule-file",
+      "bundled_hooks": false,
+      "hooks_manifest": null,
+      "manifest_paths": [],
+      "skills_dir": null,
+      "target_skills_dir": null,
+      "context_file": "portable/OCTOPUS.md",
+      "rule_target": {
+        "project": ".goosehints",
+        "user": "~/.config/goose/.goosehints",
+        "format": "marker-block"
+      },
+      "invocation": "scripts/orchestrate.sh embrace \"<prompt>\"",
+      "implemented": false,
+      "status": "planned",
+      "verification_basis": null,
+      "notes": "Generated by octopus adapt goose in PR 2.5."
+    },
+    {
+      "id": "kiro",
+      "name": "Kiro",
+      "tier": 3,
+      "integration_mode": "rule-file",
+      "bundled_hooks": false,
+      "hooks_manifest": null,
+      "manifest_paths": [],
+      "skills_dir": null,
+      "target_skills_dir": null,
+      "context_file": "portable/OCTOPUS.md",
+      "rule_target": {
+        "project": ".kiro/steering/octopus.md",
+        "user": "~/.kiro/steering/octopus.md",
+        "format": "marker-block"
+      },
+      "invocation": "scripts/orchestrate.sh embrace \"<prompt>\"",
+      "implemented": false,
+      "status": "planned",
+      "verification_basis": null,
+      "notes": "Generated by octopus adapt kiro in PR 2.5."
+    },
+    {
+      "id": "zed",
+      "name": "Zed",
+      "tier": 3,
+      "integration_mode": "rule-file",
+      "bundled_hooks": false,
+      "hooks_manifest": null,
+      "manifest_paths": [],
+      "skills_dir": null,
+      "target_skills_dir": null,
+      "context_file": "portable/OCTOPUS.md",
+      "rule_target": {
+        "project": ".rules",
+        "user": null,
+        "format": "marker-block"
+      },
+      "invocation": "scripts/orchestrate.sh embrace \"<prompt>\"",
+      "implemented": false,
+      "status": "planned",
+      "verification_basis": null,
+      "notes": "Generated by octopus adapt zed in PR 2.5."
+    },
+    {
+      "id": "amp",
+      "name": "Amp",
+      "tier": 3,
+      "integration_mode": "rule-file",
+      "bundled_hooks": false,
+      "hooks_manifest": null,
+      "manifest_paths": [],
+      "skills_dir": null,
+      "target_skills_dir": null,
+      "context_file": "portable/OCTOPUS.md",
+      "rule_target": {
+        "project": "AGENTS.md",
+        "user": "~/.config/amp/AGENTS.md",
+        "format": "marker-block"
+      },
+      "invocation": "scripts/orchestrate.sh embrace \"<prompt>\"",
+      "implemented": false,
+      "status": "planned",
+      "verification_basis": null,
+      "notes": "Generated by octopus adapt amp in PR 2.5."
+    },
+    {
+      "id": "junie",
+      "name": "Junie",
+      "tier": 3,
+      "integration_mode": "rule-file",
+      "bundled_hooks": false,
+      "hooks_manifest": null,
+      "manifest_paths": [],
+      "skills_dir": null,
+      "target_skills_dir": null,
+      "context_file": "portable/OCTOPUS.md",
+      "rule_target": {
+        "project": ".junie/guidelines.md",
+        "user": null,
+        "format": "marker-block"
+      },
+      "invocation": "scripts/orchestrate.sh embrace \"<prompt>\"",
+      "implemented": false,
+      "status": "planned",
+      "verification_basis": null,
+      "notes": "Generated by octopus adapt junie in PR 2.5."
+    },
+    {
+      "id": "jules",
+      "name": "Jules",
+      "tier": 3,
+      "integration_mode": "rule-file",
+      "bundled_hooks": false,
+      "hooks_manifest": null,
+      "manifest_paths": [],
+      "skills_dir": null,
+      "target_skills_dir": null,
+      "context_file": "portable/OCTOPUS.md",
+      "rule_target": {
+        "project": "AGENTS.md",
+        "user": null,
+        "format": "marker-block"
+      },
+      "invocation": "scripts/orchestrate.sh embrace \"<prompt>\"",
+      "implemented": false,
+      "status": "planned",
+      "verification_basis": null,
+      "notes": "Generated by octopus adapt jules in PR 2.5."
+    }
+  ]
+}
