@@ -477,10 +477,10 @@ else:
         if path is not None and not path.is_file():
             missing.append(hook_path)
 
-for manifest_name in (".codex-plugin/plugin.json", ".cursor-plugin/plugin.json"):
+for manifest_name in (".codex-plugin/plugin.json", ".cursor-plugin/plugin.json", ".factory-plugin/plugin.json"):
     manifest = json.loads((root / manifest_name).read_text())
-    if manifest_name == ".codex-plugin/plugin.json" and "hooks" in manifest:
-        missing.append(".codex-plugin/plugin.json:unexpected bundled hooks")
+    if "hooks" in manifest:
+        missing.append(f"{manifest_name}:unexpected bundled hooks")
     for field in ("skills", "agents", "commands"):
         relative = manifest.get(field)
         if isinstance(relative, str):

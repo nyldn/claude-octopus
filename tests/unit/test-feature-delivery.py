@@ -246,7 +246,7 @@ Given saved data, when export starts, then an export and index exist.
     def candidate_package(self):
         package = self.base / 'package'
         package.mkdir()
-        owners = {'.claude-plugin', '.codex-plugin', '.cursor-plugin', '.claude', 'commands', 'skills', 'codex-skills', 'scripts', 'config', 'agents', 'hooks'}
+        owners = {'.claude-plugin', '.codex-plugin', '.cursor-plugin', '.factory-plugin', '.claude', 'commands', 'skills', 'codex-skills', 'portable-skills', 'scripts', 'config', 'agents', 'hooks'}
         tracked = subprocess.check_output(['git', '-C', str(REPO), 'ls-files', '-z'], env=self.env).decode().split('\0')
         for relative in tracked:
             if relative and relative.split('/')[0] in owners:
@@ -266,9 +266,13 @@ Given saved data, when export starts, then an export and index exist.
             self.assertTrue((package / '.cursor-plugin/commands' / ('octo-' + command + '.md')).is_file())
         codex = json.loads((package / '.codex-plugin/plugin.json').read_text())
         self.assertTrue((package / codex['skills'] / 'flow-spec/SKILL.md').is_file())
-        factory = json.loads((package / '.cursor-plugin/plugin.json').read_text())
-        self.assertTrue((package / factory['skills'] / 'flow-spec/SKILL.md').is_file())
-        self.assertTrue((package / factory['commands'] / 'octo-spec.md').is_file())
+        cursor = json.loads((package / '.cursor-plugin/plugin.json').read_text())
+        factory = json.loads((package / '.factory-plugin/plugin.json').read_text())
+        for portable in (cursor, factory):
+            self.assertEqual(portable['skills'], './portable-skills/')
+            self.assertTrue((package / portable['skills'] / 'flow-spec/SKILL.md').is_file())
+            self.assertTrue((package / 'portable-skills/flow-spec/SKILL.md').is_file())
+        self.assertTrue((package / cursor['commands'] / 'octo-spec.md').is_file())
         for owner in (package / '.claude/skills', package / 'skills', package / 'codex-skills'):
             for skill in ('flow-spec', 'flow-develop', 'skill-resume'):
                 self.assertTrue((owner / skill / 'SKILL.md').is_file())

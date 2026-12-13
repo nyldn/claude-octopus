@@ -1,7 +1,50 @@
 # Plugin compatibility
 
-Octopus supports local Claude Code and Codex plugin installations. It is not a
-hosted ChatGPT plugin: provider execution requires local CLIs and a filesystem.
+Octopus integrates with coding hosts in three tiers. Tier 1 hosts (Claude Code
+and Codex) load native plugin packages whose installation is checked against the
+host CLI. Tier 2 hosts load static, zero-hook manifests or package keys that point
+at the shared `portable-skills/` tree. Tier 3 hosts have no plugin format, so
+`octopus adapt` writes a marker-delimited Octopus block into the host's rule file
+and leaves the rest of that file untouched. Only Claude Code bundles lifecycle
+hooks. Octopus is not a hosted ChatGPT plugin: provider execution requires local
+CLIs and a filesystem.
+
+## Host adapter matrix
+
+The table below is generated from `config/adapters.json` by
+`scripts/generate-compatibility-table.mjs`; `make sync` rewrites it and
+`make sync-check` fails when it drifts. Do not edit the rows by hand.
+
+The status column is deliberately strict. `verified` means the package was
+discovered and checked by that host's own CLI in this repository's test suites;
+only the Tier 1 hosts qualify. `static` means the manifest, package key or rule
+block is validated by contract tests (paths exist, JSON parses, no hook keys),
+but nobody has confirmed native loading in that host's runtime. Treat a `static`
+row as a supported layout, not as proof that the host behaves as documented.
+
+<!-- BEGIN:ADAPTER_COMPAT_TABLE -->
+| Host | Tier | Integration | Manifest / rule target | Bundled hooks | Invocation | Status |
+| --- | :---: | --- | --- | :---: | --- | --- |
+| Claude Code | Tier 1 | native-plugin | `.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json`, `.claude-plugin/plugin-manifest.json` | yes (`hooks/claude-hooks.json`) | `/octo:<command>` | `verified` |
+| Codex CLI | Tier 1 | native-plugin | `.codex-plugin/plugin.json` | none | `$<skill>` | `verified` |
+| Cursor | Tier 2 | static-manifest | `.cursor-plugin/plugin.json` | none | `/octo-<command>` | `static` |
+| Factory AI Droid | Tier 2 | static-manifest | `.factory-plugin/plugin.json`, `.factory-plugin/marketplace.json` | none | `/octo-<command>` | `static` |
+| OpenCode / Kilo | Tier 2 | static-manifest | `opencode.json`, `.opencode/INSTALL.md` | none | `scripts/orchestrate.sh embrace "<prompt>"` | `static` |
+| GitHub Copilot CLI | Tier 2 | static-manifest | `.github/plugin/plugin.json`, `.github/plugin/marketplace.json` | none | `scripts/orchestrate.sh embrace "<prompt>"` | `static` |
+| Gemini CLI | Tier 2 | static-manifest | `adapters/gemini/gemini-extension.json` | none | `scripts/orchestrate.sh embrace "<prompt>"` | `static` |
+| Qwen Code | Tier 2 | static-manifest | `adapters/gemini/gemini-extension.json` | none | `scripts/orchestrate.sh embrace "<prompt>"` | `static` |
+| Devin | Tier 2 | static-manifest | `adapters/devin/.devin-plugin/plugin.json` | none | `scripts/orchestrate.sh embrace "<prompt>"` | `static` |
+| Pi / omp | Tier 2 | package-key | `package.json` | none | `scripts/orchestrate.sh embrace "<prompt>"` | `static` |
+| Windsurf | Tier 3 | rule-file | `.windsurf/rules/octopus.md` | none | `scripts/orchestrate.sh embrace "<prompt>"` | `static` |
+| Cline | Tier 3 | rule-file | `.clinerules/octopus.md` | none | `scripts/orchestrate.sh embrace "<prompt>"` | `static` |
+| Antigravity | Tier 3 | rule-file | `GEMINI.md` | none | `scripts/orchestrate.sh embrace "<prompt>"` | `static` |
+| Goose | Tier 3 | rule-file | `.goosehints` | none | `scripts/orchestrate.sh embrace "<prompt>"` | `static` |
+| Kiro | Tier 3 | rule-file | `.kiro/steering/octopus.md` | none | `scripts/orchestrate.sh embrace "<prompt>"` | `static` |
+| Zed | Tier 3 | rule-file | `.rules` | none | `scripts/orchestrate.sh embrace "<prompt>"` | `static` |
+| Amp | Tier 3 | rule-file | `AGENTS.md` | none | `scripts/orchestrate.sh embrace "<prompt>"` | `static` |
+| Junie | Tier 3 | rule-file | `.junie/guidelines.md` | none | `scripts/orchestrate.sh embrace "<prompt>"` | `static` |
+| Jules | Tier 3 | rule-file | `AGENTS.md` | none | `scripts/orchestrate.sh embrace "<prompt>"` | `static` |
+<!-- END:ADAPTER_COMPAT_TABLE -->
 
 ## Rule-file hosts
 

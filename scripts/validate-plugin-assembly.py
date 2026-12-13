@@ -999,6 +999,19 @@ def validate_skills(root: Path, errors: list[str]) -> int:
         if not any(codex.rglob("SKILL.md")):
             errors.append("codex-skills/: required generated skill directory is empty")
             return checked
+    for host_rel in (".cursor-plugin/plugin.json", ".factory-plugin/plugin.json"):
+        host_manifest = root / host_rel
+        if not host_manifest.is_file():
+            continue
+        host_data = validate_json(root, host_manifest, errors)
+        if not isinstance(host_data, dict):
+            errors.append(f"{host_rel}: manifest must be a JSON object")
+            continue
+        if host_data.get("skills") != "./portable-skills/":
+            errors.append(f"{host_rel}: skills must target ./portable-skills/")
+        for hook_key in ("hooks", "hooksFile", "hooksPath"):
+            if hook_key in host_data:
+                errors.append(f"{host_rel}: Tier 2 plugin must not bundle hooks ({hook_key})")
     portable_dir = root / "portable-skills"
     adapters_manifest = root / "config" / "adapters.json"
     if adapters_manifest.is_file():

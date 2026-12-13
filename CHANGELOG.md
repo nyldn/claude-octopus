@@ -2,6 +2,26 @@
 
 ## [Unreleased]
 
+### Changed
+
+- Cursor and Factory AI Droid now load skills from the shared host-neutral
+  `portable-skills/` tree instead of Claude's `skills/`. Both manifests stay
+  hook-free, and `scripts/validate-plugin-assembly.py` rejects either one if it
+  points back at `./skills/` or declares hooks.
+
+### Added
+
+- `docs/PLUGIN-COMPATIBILITY.md` opens with a host adapter matrix for all 19
+  hosts. The table is generated from `config/adapters.json`; `make sync`
+  rewrites it and `make sync-check` fails when it drifts. Only Claude Code and
+  Codex are marked `verified`; every Tier 2 and Tier 3 host is `static` until
+  its own runtime confirms native loading. This completes the adapter work
+  started with `portable-skills/`
+  ([#1661](https://github.com/nyldn/claude-octopus/pull/1661)), the Tier 2
+  manifests ([#1664](https://github.com/nyldn/claude-octopus/pull/1664)) and
+  OpenCode/Kilo support
+  ([#1669](https://github.com/nyldn/claude-octopus/pull/1669)).
+
 ## [11.35.0] - 2026-12-13
 
 ### Added

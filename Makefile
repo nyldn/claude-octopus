@@ -21,6 +21,7 @@ sync:
 	@./scripts/sync-marketplace.sh
 	@./scripts/build-factory-skills.sh
 	@./scripts/build-codex-skills.sh --target portable
+	@node scripts/generate-compatibility-table.mjs --out docs/PLUGIN-COMPATIBILITY.md
 	@test -f portable/OCTOPUS.md && rm -f adapters/gemini/OCTOPUS.md adapters/devin/AGENTS.md && cp portable/OCTOPUS.md adapters/gemini/OCTOPUS.md && cp portable/OCTOPUS.md adapters/devin/AGENTS.md
 
 # Verify derived artifacts are current (what CI enforces)
@@ -29,6 +30,7 @@ sync-check:
 	@./scripts/sync-marketplace.sh --check
 	@./scripts/build-factory-skills.sh --check
 	@./scripts/build-codex-skills.sh --target portable --check
+	@node scripts/generate-compatibility-table.mjs --check docs/PLUGIN-COMPATIBILITY.md
 	@test ! -L adapters/gemini/OCTOPUS.md && cmp -s portable/OCTOPUS.md adapters/gemini/OCTOPUS.md || { echo "CHECK: adapters/gemini/OCTOPUS.md is out of date; run make sync" >&2; exit 1; }
 	@test ! -L adapters/devin/AGENTS.md && cmp -s portable/OCTOPUS.md adapters/devin/AGENTS.md || { echo "CHECK: adapters/devin/AGENTS.md is out of date; run make sync" >&2; exit 1; }
 

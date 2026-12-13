@@ -60,7 +60,7 @@
       "manifest_paths": [
         ".cursor-plugin/plugin.json"
       ],
-      "skills_dir": ".cursor-plugin/commands",
+      "skills_dir": "portable-skills",
       "target_skills_dir": "portable-skills",
       "context_file": null,
       "rule_target": null,
@@ -68,7 +68,7 @@
       "implemented": true,
       "status": "static",
       "verification_basis": null,
-      "notes": "Static manifest checked by Node contract tests; retargets to portable-skills in PR 2.6."
+      "notes": "Hook-free static manifest; skills load from portable-skills and commands from .cursor-plugin/commands. Checked by Node contract tests."
     },
     {
       "id": "factory",
@@ -81,7 +81,7 @@
         ".factory-plugin/plugin.json",
         ".factory-plugin/marketplace.json"
       ],
-      "skills_dir": "agents/droids",
+      "skills_dir": "portable-skills",
       "target_skills_dir": "portable-skills",
       "context_file": null,
       "rule_target": null,
@@ -89,7 +89,7 @@
       "implemented": true,
       "status": "static",
       "verification_basis": null,
-      "notes": "Static plugin and marketplace manifests with octo-prefixed droids."
+      "notes": "Hook-free static plugin and marketplace manifests; skills load from portable-skills and octo-prefixed droids from agents/droids. Checked by Node contract tests."
     },
     {
       "id": "opencode",

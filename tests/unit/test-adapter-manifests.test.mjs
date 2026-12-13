@@ -1134,3 +1134,72 @@ test('validate-plugin-assembly.py rejects folded newline names, commented droid 
         fs.rmSync(scratch, { recursive: true, force: true });
     }
 });
+
+test('Phase 2 PR 2.6 retargets Cursor and Factory to portable-skills/, keeps them hook-free, and keeps docs/PLUGIN-COMPATIBILITY.md in sync', () => {
+    // 1. Generated compatibility matrix is current.
+    const docCheck = spawnSync(process.execPath, [GENERATOR, '--root', ROOT, '--check', path.join(ROOT, 'docs', 'PLUGIN-COMPATIBILITY.md')], { encoding: 'utf8' });
+    assert.equal(docCheck.status, 0, `docs/PLUGIN-COMPATIBILITY.md is stale; run make sync: ${docCheck.stderr}`);
+
+    // 2. Cursor and Factory manifests point at portable-skills/ and declare no hook keys.
+    for (const rel of ['.cursor-plugin/plugin.json', '.factory-plugin/plugin.json']) {
+        const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, rel), 'utf8'));
+        assert.equal(manifest.skills, './portable-skills/', `${rel} must target ./portable-skills/`);
+        for (const hookKey of ['hooks', 'hooksFile', 'hooksPath']) {
+            assert.equal(Object.hasOwn(manifest, hookKey), false, `${rel} must not declare ${hookKey}`);
+        }
+        assert.ok(fs.statSync(path.join(ROOT, 'portable-skills', 'flow-spec', 'SKILL.md')).isFile());
+    }
+
+    // 3. Registry honesty: all 19 adapters implemented, only Tier 1 verified, Cursor/Factory on portable-skills.
+    const registry = loadAdapterRegistry(ROOT);
+    assert.equal(registry.adapters.length, 19);
+    for (const adapter of registry.adapters) {
+        assert.equal(adapter.implemented, true, `${adapter.id} must be implemented`);
+        assert.equal(adapter.status, adapter.tier === 1 ? 'verified' : 'static', `${adapter.id} status`);
+    }
+    assert.deepEqual(registry.adapters.filter((a) => a.status === 'verified').map((a) => a.id), ['claude-code', 'codex']);
+    for (const id of ['cursor', 'factory']) {
+        const entry = registry.adapters.find((a) => a.id === id);
+        assert.equal(entry.skills_dir, 'portable-skills');
+        assert.equal(entry.target_skills_dir, 'portable-skills');
+        assert.equal(entry.bundled_hooks, false);
+        assert.equal(entry.hooks_manifest, null);
+        assert.ok(!entry.notes.includes('PR 2.6'), `${id} notes still carry the PR 2.6 placeholder`);
+    }
+
+    // 4. Negative: drift back to ./skills/ or a hook declaration fails assembly validation and registry validation.
+    const validator = path.join(ROOT, 'scripts', 'validate-plugin-assembly.py');
+    const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'octo-p2-6-'));
+    try {
+        for (const rel of ['.cursor-plugin/plugin.json', '.factory-plugin/plugin.json']) {
+            for (const [label, patch, expected] of [
+                ['skills drift', { skills: './skills/' }, `${rel}: skills must target ./portable-skills/`],
+                ['hooks', { hooks: {} }, `${rel}: Tier 2 plugin must not bundle hooks (hooks)`],
+            ]) {
+                const fixture = path.join(scratch, `${rel.split('/')[0]}-${label.replace(' ', '-')}`);
+                fs.mkdirSync(path.join(fixture, path.dirname(rel)), { recursive: true });
+                const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, rel), 'utf8'));
+                fs.writeFileSync(path.join(fixture, rel), JSON.stringify({ ...manifest, ...patch }));
+                const res = spawnSync('python3', [validator, '--root', fixture], { encoding: 'utf8', timeout: 10000 });
+                assert.notEqual(res.status, 0, `${rel} ${label} must fail validate-plugin-assembly.py`);
+                assert.ok(res.stderr.includes(expected), `${rel} ${label}: ${res.stderr}`);
+            }
+
+            const hookedRoot = path.join(scratch, `${rel.split('/')[0]}-registry`);
+            fs.cpSync(path.join(ROOT, 'config'), path.join(hookedRoot, 'config'), { recursive: true });
+            for (const other of registry.adapters.flatMap((a) => a.manifest_paths)) {
+                const src = path.join(ROOT, other);
+                if (!fs.existsSync(src)) continue;
+                fs.mkdirSync(path.dirname(path.join(hookedRoot, other)), { recursive: true });
+                fs.copyFileSync(src, path.join(hookedRoot, other));
+            }
+            const hooked = JSON.parse(fs.readFileSync(path.join(ROOT, rel), 'utf8'));
+            hooked.hooks = './hooks.json';
+            fs.writeFileSync(path.join(hookedRoot, rel), JSON.stringify(hooked));
+            const clone = structuredClone(registry);
+            assert.throws(() => validateAdapterRegistry(hookedRoot, clone), new RegExp(`manifest ${rel.replace(/\./g, '\\.')} must not declare hooks`));
+        }
+    } finally {
+        fs.rmSync(scratch, { recursive: true, force: true });
+    }
+});

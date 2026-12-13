@@ -281,6 +281,10 @@ with tempfile.TemporaryDirectory(prefix='release-readonly-', dir=sys.argv[2]) as
     codex_data = json.loads(codex_manifest.read_text())
     codex_data['skills'] = './codex-skills/'
     codex_manifest.write_text(json.dumps(codex_data, indent=2))
+    for portable_manifest in ('.cursor-plugin/plugin.json', '.factory-plugin/plugin.json'):
+        portable_data = json.loads((root / portable_manifest).read_text())
+        portable_data['skills'] = './portable-skills/'
+        (root / portable_manifest).write_text(json.dumps(portable_data, indent=2))
     binaries = Path(temporary) / 'bin'
     binaries.mkdir()
     cli = r'''
