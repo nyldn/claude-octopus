@@ -469,6 +469,22 @@ for extra_flags in (["--unit-only", "--skip-smoke"], ["--skip-smoke"]):
         capture_output=True, text=True,
     )
     assert full_res.returncode == 0 and "Mode: full" in full_res.stdout and "Command: make test-unit-deep" in full_res.stdout, (extra_flags, full_res.stdout)
+
+# Glob expansion happens once via compgen -G so filenames with glob characters (e.g. [ab]) are not re-expanded.
+bracket_dir = tmp / "bracket-repo"
+(bracket_dir / "scripts").mkdir(parents=True)
+(bracket_dir / "tests/unit").mkdir(parents=True)
+shutil.copyfile(selector, bracket_dir / "scripts/ci-changed.sh")
+(bracket_dir / "tests/unit/test-suite-reachability.sh").write_text("#!/usr/bin/env bash\nexit 0\n")
+(bracket_dir / "tests/unit/test-bracket[ab].sh").write_text("#!/usr/bin/env bash\nexit 0\n")
+(bracket_dir / "tests/changed-scope.tsv").write_text("docs/a.md\ttests/unit/test-bracket*.sh\n")
+bracket_res = subprocess.run(
+    ["bash", str(bracket_dir / "scripts/ci-changed.sh"), "--list", "--unit-only", "--changed", "docs/a.md"],
+    capture_output=True, text=True,
+)
+assert bracket_res.returncode == 0 and "Mode: focused" in bracket_res.stdout and "  - tests/unit/test-bracket[ab].sh" in bracket_res.stdout, (
+    bracket_res.returncode, bracket_res.stdout, bracket_res.stderr
+)
 PLAN_TEST
 then test_pass; else test_fail "SHA-bound changed-scope plan validation failed"; fi
 

@@ -375,7 +375,9 @@ if [[ -z "$EXECUTE_PLAN" && "$FULL_MATRIX" == "false" ]]; then
                         append_selected_suite "$changed" "$changed" "$pattern"
                         ;;
                     *)
+                        set -f
                         for suite_glob in $suite_spec; do
+                            set +f
                             found_suite=false
                             while IFS= read -r suite; do
                                 [[ -n "$suite" ]] || continue
@@ -387,6 +389,7 @@ if [[ -z "$EXECUTE_PLAN" && "$FULL_MATRIX" == "false" ]]; then
                                 FULL_REASONS+=("mapping '$pattern' for '$changed' matched no suite for '$suite_glob'")
                             fi
                         done
+                        set +f
                         ;;
                 esac
             fi
