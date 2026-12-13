@@ -219,7 +219,14 @@ with open(path, 'w') as f:
     f.write('\n')
 print('   .claude-plugin/marketplace.json counts')
 
-for path in ('.codex-plugin/plugin.json', '.cursor-plugin/plugin.json', '.factory-plugin/plugin.json'):
+for path in (
+    '.codex-plugin/plugin.json',
+    '.cursor-plugin/plugin.json',
+    '.factory-plugin/plugin.json',
+    '.github/plugin/plugin.json',
+    'adapters/gemini/gemini-extension.json',
+    'adapters/devin/.devin-plugin/plugin.json',
+):
     with open(path) as f:
         data = json.load(f)
     data['version'] = version
@@ -235,18 +242,19 @@ for path in ('.codex-plugin/plugin.json', '.cursor-plugin/plugin.json', '.factor
         f.write('\\n')
     print(f'   {path}')
 
-path = '.factory-plugin/marketplace.json'
-with open(path) as f:
-    data = json.load(f)
-data.setdefault('metadata', {})['version'] = version
-for item in data.get('plugins', []):
-    if item.get('name') == 'claude-octopus':
-        item['version'] = version
-        item['description'] = f'v{version} - Multi-AI orchestration with Double Diamond workflow. {count_phrase}. Run /octo:setup after install.'
-with open(path, 'w') as f:
-    json.dump(data, f, indent=2)
-    f.write('\\n')
-print(f'   {path}')
+for market_path in ('.factory-plugin/marketplace.json', '.github/plugin/marketplace.json'):
+    with open(market_path) as f:
+        data = json.load(f)
+    data.setdefault('metadata', {})['version'] = version
+    for item in data.get('plugins', []):
+        if item.get('name') == 'claude-octopus':
+            item['version'] = version
+            if market_path == '.factory-plugin/marketplace.json':
+                item['description'] = f'v{version} - Multi-AI orchestration with Double Diamond workflow. {count_phrase}. Run /octo:setup after install.'
+    with open(market_path, 'w') as f:
+        json.dump(data, f, indent=2)
+        f.write('\\n')
+    print(f'   {market_path}')
 "
 
 octo_release_update_changelog CHANGELOG.md "$VERSION" "$DATE" "$SUMMARY"
@@ -264,7 +272,7 @@ echo "2/8 Committing..."
 if [[ "$ON_RELEASE_BRANCH" == "false" ]]; then
     git checkout -b "$BRANCH" --quiet
 fi
-git add package.json .claude-plugin/plugin.json .claude-plugin/marketplace.json .claude-plugin/plugin-manifest.json .claude-plugin/routines.json .claude-plugin/README.md .codex-plugin/plugin.json .cursor-plugin/plugin.json .factory-plugin/plugin.json .factory-plugin/marketplace.json README.md PRODUCT.md docs/AGENTS.md docs/COMMAND-REFERENCE.md docs/README.md CHANGELOG.md
+git add package.json .claude-plugin/plugin.json .claude-plugin/marketplace.json .claude-plugin/plugin-manifest.json .claude-plugin/routines.json .claude-plugin/README.md .codex-plugin/plugin.json .cursor-plugin/plugin.json .factory-plugin/plugin.json .factory-plugin/marketplace.json .github/plugin/plugin.json .github/plugin/marketplace.json adapters/gemini/gemini-extension.json adapters/devin/.devin-plugin/plugin.json README.md PRODUCT.md docs/AGENTS.md docs/COMMAND-REFERENCE.md docs/README.md CHANGELOG.md
 git commit --quiet -m "chore: release v${VERSION} — ${SUMMARY}
 
 Co-Authored-By: Claude Opus 4.6 <noreply@anthropic.com>"

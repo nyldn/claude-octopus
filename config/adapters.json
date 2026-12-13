@@ -122,15 +122,15 @@
         ".github/plugin/plugin.json",
         ".github/plugin/marketplace.json"
       ],
-      "skills_dir": null,
+      "skills_dir": "portable-skills",
       "target_skills_dir": "portable-skills",
       "context_file": "portable/OCTOPUS.md",
       "rule_target": null,
       "invocation": "scripts/orchestrate.sh embrace \"<prompt>\"",
-      "implemented": false,
-      "status": "planned",
+      "implemented": true,
+      "status": "static",
       "verification_basis": null,
-      "notes": "Zero-hook plugin and marketplace manifests ship in PR 2.3."
+      "notes": "Zero-hook Copilot CLI plugin and marketplace manifests targeting portable-skills."
     },
     {
       "id": "gemini-cli",
@@ -140,17 +140,17 @@
       "bundled_hooks": false,
       "hooks_manifest": null,
       "manifest_paths": [
-        "gemini-extension.json"
+        "adapters/gemini/gemini-extension.json"
       ],
       "skills_dir": null,
       "target_skills_dir": "portable-skills",
-      "context_file": "portable/OCTOPUS.md",
+      "context_file": "adapters/gemini/OCTOPUS.md",
       "rule_target": null,
       "invocation": "scripts/orchestrate.sh embrace \"<prompt>\"",
-      "implemented": false,
-      "status": "planned",
+      "implemented": true,
+      "status": "static",
       "verification_basis": null,
-      "notes": "Zero-hook gemini-extension.json pointing contextFileName at portable/OCTOPUS.md ships in PR 2.3."
+      "notes": "Isolated zero-hook Gemini CLI extension root under adapters/gemini/ exposing only portable instructions."
     },
     {
       "id": "qwen-code",
@@ -160,17 +160,17 @@
       "bundled_hooks": false,
       "hooks_manifest": null,
       "manifest_paths": [
-        "gemini-extension.json"
+        "adapters/gemini/gemini-extension.json"
       ],
       "skills_dir": null,
       "target_skills_dir": "portable-skills",
-      "context_file": "portable/OCTOPUS.md",
+      "context_file": "adapters/gemini/OCTOPUS.md",
       "rule_target": null,
       "invocation": "scripts/orchestrate.sh embrace \"<prompt>\"",
-      "implemented": false,
-      "status": "planned",
+      "implemented": true,
+      "status": "static",
       "verification_basis": null,
-      "notes": "Shares zero-hook gemini-extension.json with contextFileName set to portable/OCTOPUS.md in PR 2.3."
+      "notes": "Shares isolated zero-hook adapters/gemini/ extension root exposing only portable instructions."
     },
     {
       "id": "devin",
@@ -180,17 +180,17 @@
       "bundled_hooks": false,
       "hooks_manifest": null,
       "manifest_paths": [
-        ".devin-plugin/plugin.json"
+        "adapters/devin/.devin-plugin/plugin.json"
       ],
       "skills_dir": null,
       "target_skills_dir": "portable-skills",
-      "context_file": "portable/OCTOPUS.md",
+      "context_file": "adapters/devin/AGENTS.md",
       "rule_target": null,
       "invocation": "scripts/orchestrate.sh embrace \"<prompt>\"",
-      "implemented": false,
-      "status": "planned",
+      "implemented": true,
+      "status": "static",
       "verification_basis": null,
-      "notes": "Zero-hook .devin-plugin/plugin.json manifest ships in PR 2.3."
+      "notes": "Isolated zero-hook Devin plugin root under adapters/devin/ (git-subdir) with session AGENTS.md synced from portable/OCTOPUS.md."
     },
     {
       "id": "pi",
@@ -202,15 +202,15 @@
       "manifest_paths": [
         "package.json"
       ],
-      "skills_dir": null,
+      "skills_dir": "portable-skills",
       "target_skills_dir": "portable-skills",
       "context_file": "portable/OCTOPUS.md",
       "rule_target": null,
       "invocation": "scripts/orchestrate.sh embrace \"<prompt>\"",
-      "implemented": false,
-      "status": "planned",
+      "implemented": true,
+      "status": "static",
       "verification_basis": null,
-      "notes": "package.json pi skills declaration ships in PR 2.3."
+      "notes": "package.json pi.skills declaration targeting ./portable-skills."
     },
     {
       "id": "windsurf",

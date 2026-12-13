@@ -10,6 +10,10 @@ export const manifestPaths = {
     cursor: '.cursor-plugin/plugin.json',
     factory: '.factory-plugin/plugin.json',
     factoryMarket: '.factory-plugin/marketplace.json',
+    copilot: '.github/plugin/plugin.json',
+    copilotMarket: '.github/plugin/marketplace.json',
+    geminiExtension: 'adapters/gemini/gemini-extension.json',
+    devin: 'adapters/devin/.devin-plugin/plugin.json',
     npm: 'package.json',
 };
 
@@ -71,14 +75,25 @@ export function marketplacePlugin(market, name) {
 }
 
 export function validateHostVersions(manifests) {
-    const { claude, claudeBrowse, claudeMarket, codex, cursor, factory, factoryMarket, npm } = manifests;
+    const {
+        claude, claudeBrowse, claudeMarket, codex, cursor, factory, factoryMarket,
+        copilot, copilotMarket, geminiExtension, devin, npm,
+    } = manifests;
     assert.match(npm.version, /^\d+\.\d+\.\d+(?:[-+][\w.+-]+)?$/);
+    const pkgShortName = npm.name.split('/').at(-1);
     const versioned = {
         claude, claudeBrowse, codex, cursor, factory,
         claudeMarket: claudeMarket.metadata,
         claudeListing: marketplacePlugin(claudeMarket, claude.name),
         factoryMarket: factoryMarket.metadata,
-        factoryListing: marketplacePlugin(factoryMarket, npm.name.split('/').at(-1)),
+        factoryListing: marketplacePlugin(factoryMarket, pkgShortName),
+        ...(copilot ? { copilot } : {}),
+        ...(copilotMarket ? {
+            copilotMarket: copilotMarket.metadata,
+            copilotListing: marketplacePlugin(copilotMarket, pkgShortName),
+        } : {}),
+        ...(geminiExtension ? { geminiExtension } : {}),
+        ...(devin ? { devin } : {}),
     };
     for (const [component, manifest] of Object.entries(versioned)) {
         assert.equal(manifest.version, npm.version, component + ' version must match package.json');
@@ -92,7 +107,8 @@ export function validatePackageFiles(npm) {
     assert.ok(Array.isArray(npm.files));
     for (const entry of [
         '.claude-plugin/', '.codex-plugin/', '.cursor-plugin/', '.factory-plugin/',
-        '.opencode/', 'scripts/', 'hooks/', 'skills/', 'codex-skills/',
+        '.github/plugin/', '.opencode/', 'adapters/',
+        'scripts/', 'hooks/', 'skills/', 'codex-skills/', 'portable/', 'portable-skills/',
     ]) {
         assert.ok(npm.files.includes(entry), 'package.json files must include ' + entry);
     }
