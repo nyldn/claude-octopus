@@ -201,6 +201,22 @@ export function validateAdapterRegistry(root, registry) {
         }
     }
 
+    // Validate tiers metadata map.
+    if (!registry.tiers || typeof registry.tiers !== 'object' || Array.isArray(registry.tiers)) {
+        errors.push('tiers must be a JSON object mapping "1", "2", and "3" to descriptions');
+    } else {
+        for (const tierKey of ['1', '2', '3']) {
+            if (typeof registry.tiers[tierKey] !== 'string' || !registry.tiers[tierKey].trim()) {
+                errors.push(`tiers[${JSON.stringify(tierKey)}] must be a non-empty string`);
+            }
+        }
+        for (const [k, v] of Object.entries(registry.tiers)) {
+            if (typeof v !== 'string') {
+                errors.push(`tiers[${JSON.stringify(k)}] must be a string`);
+            }
+        }
+    }
+
     if (!Array.isArray(registry.adapters) || registry.adapters.length === 0) {
         errors.push('adapters must be a non-empty array');
     } else {
@@ -239,6 +255,9 @@ export function validateAdapterRegistry(root, registry) {
             }
             if (typeof adapter.notes !== 'string') {
                 errors.push(`${label}: notes must be a string`);
+            }
+            if (adapter.verification_basis !== null && typeof adapter.verification_basis !== 'string') {
+                errors.push(`${label}: verification_basis must be a string or null`);
             }
 
             // Hard policy: zero bundled hooks outside Claude Code.
@@ -377,10 +396,10 @@ function escapeCell(value) {
  */
 function formatSurface(adapter) {
     if (adapter.tier === 3 && adapter.rule_target) {
-        return `\`${adapter.rule_target.project}\``;
+        return `\`${escapeCell(adapter.rule_target.project)}\``;
     }
     if (adapter.manifest_paths.length > 0) {
-        return adapter.manifest_paths.map((p) => `\`${p}\``).join(', ');
+        return adapter.manifest_paths.map((p) => `\`${escapeCell(p)}\``).join(', ');
     }
     return 'none';
 }
@@ -399,7 +418,9 @@ export function renderCompatibilityTable(registry) {
     for (const tier of [1, 2, 3]) {
         const entries = registry.adapters.filter((a) => a.tier === tier);
         for (const adapter of entries) {
-            const hooksCell = adapter.bundled_hooks ? `yes (\`${adapter.hooks_manifest}\`)` : 'none';
+            const hooksCell = adapter.bundled_hooks && adapter.hooks_manifest
+                ? `yes (\`${escapeCell(adapter.hooks_manifest)}\`)`
+                : 'none';
             const row = [
                 escapeCell(adapter.name),
                 `Tier ${adapter.tier}`,
@@ -511,12 +532,21 @@ export function main(argv) {
     }
 
     if (outFile) {
-        const existing = fs.existsSync(outFile) ? fs.readFileSync(outFile, 'utf8') : '';
+        const hasExisting = fs.existsSync(outFile);
+        const existingMode = hasExisting ? (fs.statSync(outFile).mode & 0o777) : undefined;
+        const existing = hasExisting ? fs.readFileSync(outFile, 'utf8') : '';
         const nextContent = existing ? spliceCompatibilityTable(existing, table) : table;
         const tmpFile = `${outFile}.tmp.${process.pid}`;
         let renamed = false;
         try {
-            fs.writeFileSync(tmpFile, nextContent, 'utf8');
+            if (existingMode !== undefined) {
+                fs.writeFileSync(tmpFile, nextContent, { encoding: 'utf8', mode: existingMode });
+                if (process.platform !== 'win32') {
+                    fs.chmodSync(tmpFile, existingMode);
+                }
+            } else {
+                fs.writeFileSync(tmpFile, nextContent, 'utf8');
+            }
             fs.renameSync(tmpFile, outFile);
             renamed = true;
         } finally {

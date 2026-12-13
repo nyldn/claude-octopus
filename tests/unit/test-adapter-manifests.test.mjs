@@ -100,6 +100,31 @@ test('compatibility table generator is deterministic, enforces single marker pai
         assert.ok(written.startsWith('# Compatibility\n\n' + TABLE_BEGIN_MARKER + '\n'));
         assert.ok(written.endsWith(TABLE_END_MARKER + '\n\nFooter.\n'));
 
+        // Restrictive destination file permissions (e.g. 0600) must be preserved across --out.
+        if (process.platform !== 'win32') {
+            const privateTarget = path.join(scratch, 'PRIVATE.md');
+            fs.writeFileSync(
+                privateTarget,
+                `Private\n${TABLE_BEGIN_MARKER}\nstale\n${TABLE_END_MARKER}\n`,
+                { encoding: 'utf8', mode: 0o600 },
+            );
+            fs.chmodSync(privateTarget, 0o600);
+            const privOut = spawnSync(process.execPath, [GENERATOR, '--root', ROOT, '--out', privateTarget], { encoding: 'utf8' });
+            assert.equal(privOut.status, 0, `private --out failed: ${privOut.stderr}`);
+            assert.equal(fs.statSync(privateTarget).mode & 0o777, 0o600, '--out must preserve restrictive destination file mode');
+        }
+
+        // Manifest paths and rule targets containing GFM pipes must be escaped in rendered rows.
+        const pipeRegistry = structuredClone(registry);
+        pipeRegistry.adapters.find((a) => a.id === 'devin').manifest_paths = ['config/host|preview.json'];
+        pipeRegistry.adapters.find((a) => a.id === 'goose').rule_target.project = '.goose|hints';
+        const pipeTable = renderCompatibilityTable(pipeRegistry);
+        const devinRow = pipeTable.split('\n').find((line) => line.startsWith('| Devin |'));
+        const gooseRow = pipeTable.split('\n').find((line) => line.startsWith('| Goose |'));
+        assert.ok(devinRow && devinRow.includes('`config/host\\|preview.json`'), `expected escaped pipe in Devin row: ${devinRow}`);
+        assert.ok(gooseRow && gooseRow.includes('`.goose\\|hints`'), `expected escaped pipe in Goose row: ${gooseRow}`);
+        assert.equal(devinRow.replace(/\\\|/g, '').split('|').length - 2, 7, 'escaped pipe must not shift GFM columns');
+
         // Duplicate marker pairs must fail closed instead of ignoring the second block.
         const dupFile = path.join(scratch, 'DUP.md');
         fs.writeFileSync(
@@ -191,6 +216,22 @@ test('adapter registry validation fails closed on bundled non-Claude hooks, Tier
     const badInvocation = structuredClone(base);
     badInvocation.adapters.find((a) => a.id === 'codex').invocation = 123;
     assert.throws(() => validateAdapterRegistry(ROOT, badInvocation), /codex: invocation/);
+
+    const badTiersFalse = structuredClone(base);
+    badTiersFalse.tiers = false;
+    assert.throws(() => validateAdapterRegistry(ROOT, badTiersFalse), /tiers must be a JSON object/);
+
+    const badTierDesc = structuredClone(base);
+    badTierDesc.tiers['1'] = 42;
+    assert.throws(() => validateAdapterRegistry(ROOT, badTierDesc), /tiers\["1"\]/);
+
+    const badCursorBasis = structuredClone(base);
+    badCursorBasis.adapters.find((a) => a.id === 'cursor').verification_basis = {};
+    assert.throws(() => validateAdapterRegistry(ROOT, badCursorBasis), /cursor: verification_basis/);
+
+    const badDevinBasis = structuredClone(base);
+    badDevinBasis.adapters.find((a) => a.id === 'devin').verification_basis = [];
+    assert.throws(() => validateAdapterRegistry(ROOT, badDevinBasis), /devin: verification_basis/);
 
     // 5. Reject malformed or hooked planned manifests, oversized portable doc, and symlink escapes.
     const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'octo-adapter-neg-'));
