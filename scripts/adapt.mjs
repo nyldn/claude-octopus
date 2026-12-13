@@ -120,7 +120,7 @@ export function normalizeHostId(raw) {
  * complete `..` component or an absolute/cross-drive path). Valid names that
  * merely start with two dots (such as `..shared-rules`) return false.
  * @param {string} rel
- * @param {string} [sep]
+ * @param {typeof path.posix | typeof path.win32} [pathApi]
  * @returns {boolean}
  */
 export function isEscapingRelative(rel, pathApi = path) {

@@ -85,14 +85,17 @@ test('octopus root resolves canonical physical root including through symlinks a
         const cdpathDecoy = path.join(scratch, 'cdpath-decoy');
         fs.mkdirSync(path.join(cdpathWork, 'shims'), { recursive: true });
         fs.mkdirSync(path.join(cdpathDecoy, 'shims'), { recursive: true });
-        fs.symlinkSync(path.relative(path.join(cdpathWork, 'shims'), OCTOPUS_BIN), path.join(cdpathWork, 'shims', 'octopus'));
-        const cdpathRes = spawnSync('shims/octopus', ['root'], {
-            cwd: cdpathWork,
-            env: cleanEnv({ CDPATH: cdpathDecoy }),
+        // Resolve physical paths before computing the relative symlink target so
+        // macOS /var -> /private/var tmpdir aliasing does not leave a short `..` chain.
+        const cdpathShimsReal = fs.realpathSync(path.join(cdpathWork, 'shims'));
+        fs.symlinkSync(path.relative(cdpathShimsReal, fs.realpathSync(OCTOPUS_BIN)), path.join(cdpathShimsReal, 'octopus'));
+        const cdpathRes = spawnSync('/bin/sh', ['-c', 'exec shims/octopus root'], {
+            cwd: fs.realpathSync(cdpathWork),
+            env: cleanEnv({ CDPATH: fs.realpathSync(cdpathDecoy) }),
             encoding: 'utf8',
             timeout: 5000,
         });
-        assert.equal(cdpathRes.status, 0, `CDPATH relative symlink root failed: ${cdpathRes.stderr}`);
+        assert.equal(cdpathRes.status, 0, `CDPATH relative symlink root failed: ${cdpathRes.stderr || cdpathRes.error}`);
         assert.equal(cdpathRes.stdout.trim(), fs.realpathSync(ROOT));
 
         // Directory-symlinked repo root invoking scripts/adapt.mjs directly also triggers main().
