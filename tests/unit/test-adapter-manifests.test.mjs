@@ -437,4 +437,19 @@ test('portable-skills/ matches codex-skills/ skill coverage, stays host-neutral,
     }
     const doctorPortable = fs.readFileSync(path.join(portableRoot, 'skill-doctor', 'SKILL.md'), 'utf8');
     assert.ok(!doctorPortable.includes('## First use in Codex'), 'portable skill-doctor must use host-neutral First use heading');
+
+    // Generated portable-skills/INDEX.md is linked from CLAUDE.md and indexes every portable SKILL.md.
+    const indexPath = path.join(portableRoot, 'INDEX.md');
+    assert.ok(fs.existsSync(indexPath), 'portable-skills/INDEX.md must exist');
+    const indexText = fs.readFileSync(indexPath, 'utf8');
+    for (const relSkill of portableSkills) {
+        assert.ok(indexText.includes(`(${relSkill})`), `portable-skills/INDEX.md must link ${relSkill}`);
+    }
+    assert.ok(
+        fs.readFileSync(path.join(ROOT, 'CLAUDE.md'), 'utf8').includes('[portable-skills/INDEX.md](portable-skills/INDEX.md)'),
+        'CLAUDE.md must link portable-skills/INDEX.md',
+    );
+    const flowSpecPortable = fs.readFileSync(path.join(portableRoot, 'flow-spec', 'SKILL.md'), 'utf8');
+    assert.ok(flowSpecPortable.includes('export OCTO_ROOT'), 'portable preamble must instruct exporting OCTO_ROOT for child shells');
+    assert.ok(flowSpecPortable.includes('helpers/check-providers.sh'), 'portable preamble must allow direct helper script calls under OCTO_ROOT/scripts/');
 });

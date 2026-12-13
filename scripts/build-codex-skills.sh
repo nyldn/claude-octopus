@@ -619,7 +619,7 @@ portable_host_preamble() {
     cat <<'PREAMBLE' || return 1
 
 > **Host: Portable Agent Skill:** This skill is adapted from Claude Octopus for host-neutral Agent Skills runtimes.
-> Before the first helper call, resolve the absolute Octopus root from this loaded skill's ancestor directory containing `config/adapters.json` (or fallback `~/.claude-octopus/plugin`), bind `OCTO_ROOT` to that verified path, and invoke helper scripts via `"${OCTO_ROOT}/scripts/orchestrate.sh"`. Do not infer the root from the user's project or assume shell exports persist across tool calls.
+> Before the first helper call, resolve the absolute Octopus root from this loaded skill's ancestor directory containing `config/adapters.json` (or fallback `~/.claude-octopus/plugin`), `export OCTO_ROOT` to that verified path (or pass `OCTO_ROOT` explicitly to child shells), and invoke workflows via `"${OCTO_ROOT}/scripts/orchestrate.sh"` or direct helpers under `"${OCTO_ROOT}/scripts/"` (such as `helpers/check-providers.sh` and `helpers/feature-workflow.sh`) as instructed below. Do not infer the root from the user's project, and re-bind/export `OCTO_ROOT` for every independent tool call.
 > Use the active host's shell, file, and subagent tools. Do not claim a provider, model, or host subagent is available until the current session exposes it.
 > Claude-native tool examples in skill prose are prompt templates to adapt, not literal call signatures. If a required check or tool is unavailable or unauthorized, report that it did not run and stop the affected completion step. Never claim a skipped check passed.
 > Attribute commits only to actual contributors; do not copy fixed model attribution trailers from examples.
@@ -629,6 +629,42 @@ PREAMBLE
     if [[ -n "${1:-}" ]]; then
         printf '> Portable skill identifier: `%s`. Code-fenced Claude command examples are reference text, not literal host shell commands.\n\n' "$1" || return 1
     fi
+}
+
+write_portable_index() {
+    local target_dir="$1"
+    local index_file="$target_dir/INDEX.md"
+    local rel_path skill_label
+    {
+        cat <<'EOF'
+# Portable Skills Index
+
+Generated index of host-neutral Claude Octopus Agent Skills under `portable-skills/`.
+See [portable/OCTOPUS.md](../portable/OCTOPUS.md) for CLI entrypoints and
+[blocks/portable-host-adapter.md](blocks/portable-host-adapter.md) for host tool mapping.
+
+## Skills
+
+EOF
+        while IFS= read -r rel_path; do
+            [[ -n "$rel_path" ]] || continue
+            skill_label="${rel_path%/SKILL.md}"
+            printf -- '- [%s](%s)\n' "$skill_label" "$rel_path"
+        done < <(CDPATH='' cd "$target_dir" && find . -type f -name 'SKILL.md' | sed 's|^\./||' | LC_ALL=C sort)
+
+        cat <<'EOF'
+
+## Shared Blocks and References
+
+EOF
+        while IFS= read -r rel_path; do
+            [[ -n "$rel_path" ]] || continue
+            case "$rel_path" in
+                INDEX.md|*/SKILL.md|SKILL.md) continue ;;
+            esac
+            printf -- '- [%s](%s)\n' "$rel_path" "$rel_path"
+        done < <(CDPATH='' cd "$target_dir" && find . -type f -name '*.md' | sed 's|^\./||' | LC_ALL=C sort)
+    } > "$index_file"
 }
 
 write_portable_adapter_block() {
@@ -1077,6 +1113,10 @@ main() {
             $VERBOSE && echo "  OK: $basename -> $alias_name/SKILL.md (compat alias)"
         fi
     done < <(list_skill_sources "$SKILLS_DIR" | LC_ALL=C sort)
+
+    if $build_portable; then
+        write_portable_index "$portable_target" || return 1
+    fi
 
     echo "build-codex-skills ($TARGET_MODE): $count skills generated, $skipped skipped, $errors errors"
 
