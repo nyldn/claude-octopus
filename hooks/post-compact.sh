@@ -7,7 +7,7 @@ esac
 # Fires AFTER context compaction completes. Reads state persisted by
 # pre-compact.sh and re-injects critical workflow context that compaction dropped.
 #
-# Hook event: PostCompact (CC v2.1.76+, SUPPORTS_POST_COMPACT_HOOK)
+# Hook event: SessionStart (source=compact, dispatched via session-start-dispatch.sh)
 # Companion: pre-compact.sh (PreCompact) saves the snapshot this hook reads
 # ═══════════════════════════════════════════════════════════════════════════════
 
@@ -36,8 +36,9 @@ fi
 age=$(( now - mod ))
 [[ $age -gt 600 ]] && exit 0
 
-# Guard: require jq for structured reads
+# Guard: require jq for structured reads and ignore malformed snapshots (#894)
 command -v jq &>/dev/null || exit 0
+jq -e 'type == "object"' "$SNAPSHOT" >/dev/null 2>&1 || exit 0
 
 # Output context for Claude to see after compaction
 phase=$(jq -r '.phase // empty' "$SNAPSHOT" 2>/dev/null)

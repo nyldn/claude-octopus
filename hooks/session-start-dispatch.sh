@@ -15,6 +15,8 @@ esac
 #   7. hooks/plugin-update-advisory.sh (only after first run)
 #   8. hooks/fable5-inject.sh (only when Fable 5 pin or OCTOPUS_FABLE5_MODE=on)
 #   9. hooks/discipline-inject.sh (only when discipline.conf sets OCTOPUS_DISCIPLINE=on)
+#  10. hooks/post-compact.sh (folded from PostCompact -> SessionStart(source=compact),
+#      only when pre-compact-snapshot.json exists and stdin top-level .source == "compact")
 #
 # Merges systemMessage and hookSpecificOutput.additionalContext into at most one
 # JSON object on stdout. Keeps dormant sessions fast with zero wasted library loads.
@@ -389,6 +391,31 @@ _disc_text=""
 if _ssd_read_file "$_disc_conf" _disc_text && [[ "$_disc_text" == *OCTOPUS_DISCIPLINE=on* ]] && [[ -x "${HOOKS_DIR}/discipline-inject.sh" ]]; then
     _out="$(_ssd_run_child 3 "${HOOKS_DIR}/discipline-inject.sh" 2>/dev/null || true)"
     _ssd_record_output "$_out"
+fi
+
+# 10. hooks/post-compact.sh (folded from PostCompact -> SessionStart(source=compact))
+if [[ -f "${HOME}/.claude-octopus/.octo/pre-compact-snapshot.json" && -x "${HOOKS_DIR}/post-compact.sh" ]]; then
+    _ssd_is_compact=false
+    case "$STDIN_DATA" in
+        *'"source"'*'"compact"'*)
+            if command -v python3 >/dev/null 2>&1; then
+                if printf '%s' "$STDIN_DATA" | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if isinstance(d,dict) and d.get("source")=="compact" else 1)' 2>/dev/null; then
+                    _ssd_is_compact=true
+                fi
+            elif command -v jq >/dev/null 2>&1; then
+                if printf '%s' "$STDIN_DATA" | jq -e 'type == "object" and .source == "compact"' >/dev/null 2>&1; then
+                    _ssd_is_compact=true
+                fi
+            else
+                _ssd_src_val="$(_ssd_extract_json_string_after_key "$STDIN_DATA" "source" 2>/dev/null || true)"
+                [[ "$_ssd_src_val" == "compact" ]] && _ssd_is_compact=true
+            fi
+            ;;
+    esac
+    if [[ "$_ssd_is_compact" == true ]]; then
+        _out="$(printf '%s' "$STDIN_DATA" | _ssd_run_child 5 "${HOOKS_DIR}/post-compact.sh" 2>/dev/null || true)"
+        _ssd_record_output "$_out"
+    fi
 fi
 
 # Emit nothing if no sub-hook produced output.
