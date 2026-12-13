@@ -92,21 +92,8 @@ export function stripPortableRootFallbacks(text) {
 }
 
 /**
- * Check whether a string ends with an unescaped trailing backslash (YAML double-quoted line fold).
- * @param {string} str
- * @returns {boolean}
- */
-function endsWithEscapedNewline(str) {
-    let backslashes = 0;
-    for (let k = str.length - 1; k >= 0 && str[k] === '\\'; k -= 1) {
-        backslashes += 1;
-    }
-    return backslashes % 2 === 1;
-}
-
-/**
- * Decode standard YAML 1.2 double-quoted scalar escape sequences, returning null
- * on unknown escapes or out-of-range/surrogate Unicode code points.
+ * Decode standard YAML double-quoted scalar escape sequences, returning null
+ * on unknown escapes or out-of-range Unicode code points.
  * @param {string} raw
  * @returns {string | null}
  */
@@ -165,8 +152,8 @@ function decodeYamlDoubleQuoted(raw) {
     return out;
 }
 
-// Exact implicit-tag regexes from PyYAML 6.0.3 yaml.resolver.Resolver so the JS
-// fallback classifies plain scalars identically to yaml.safe_load.
+// Exact implicit-tag regexes from PyYAML 6.0.3 yaml.resolver.Resolver so the
+// strict single-line JS fallback classifies plain scalars identically to yaml.safe_load.
 const PYYAML_NULL_RE = /^(?:~|null|Null|NULL|)$/;
 const PYYAML_BOOL_RE = /^(?:yes|Yes|YES|no|No|NO|true|True|TRUE|false|False|FALSE|on|On|ON|off|Off|OFF)$/;
 const PYYAML_INT_RE = /^(?:[-+]?0b[0-1_]+|[-+]?0[0-7_]+|[-+]?(?:0|[1-9][0-9_]*)|[-+]?0x[0-9a-fA-F_]+|[-+]?[1-9][0-9_]*(?::[0-5]?[0-9])+)$/;
@@ -175,9 +162,9 @@ const PYYAML_TIMESTAMP_RE = /^(?:[0-9]{4}-[0-9]{2}-[0-9]{2}|[0-9]{4}-[0-9]{1,2}-
 const PYYAML_SPECIAL_RE = /^(?:<<|=)$/;
 
 /**
- * Return true if an unquoted YAML plain scalar resolves to a non-string type
- * under PyYAML 6.0.3 (null, bool, int, float, timestamp, merge/value) or starts
- * with an invalid plain indicator.
+ * Return true if an unquoted single-line YAML plain scalar resolves to a non-string
+ * type under PyYAML 6.0.3 (null, bool, int, float, timestamp, merge/value) or uses
+ * syntax invalid in a single-line plain value.
  * @param {string} val
  * @returns {boolean}
  */
@@ -190,13 +177,14 @@ function isYamlPlainNonString(val) {
         || PYYAML_SPECIAL_RE.test(val)
         || /^[\[\]{},&*!|>'"%@`]/.test(val)
         || /^[-?:](?:[ \t\r\n]|$)/.test(val)
-        || /:(?:[ \t\r\n]|$)/.test(val);
+        || /:(?:[ \t\r\n]|$)/.test(val)
+        || /\t/.test(val);
 }
 
 /**
- * Extract the inner text of a closed YAML double- or single-quoted scalar,
- * allowing an optional trailing `# comment` separated by whitespace.
- * Returns null if the scalar is unclosed or has invalid trailing non-comment text.
+ * Extract the inner text of a single-line closed YAML double- or single-quoted scalar,
+ * allowing an optional trailing `# comment` separated by ASCII spaces.
+ * Returns null if unclosed or followed by invalid trailing text or tabs.
  * @param {string} str
  * @param {'"' | "'"} quoteChar
  * @returns {string | null}
@@ -218,7 +206,7 @@ function extractClosedQuotedScalar(str, quoteChar) {
             }
             if (ch === '"') {
                 const tail = str.slice(idx + 1);
-                if (tail === '' || /^[ \t]*$/.test(tail) || /^[ \t]+#.*$/.test(tail)) {
+                if (tail === '' || /^[ ]*$/.test(tail) || /^[ ]+#.*$/.test(tail)) {
                     return str.slice(1, idx);
                 }
                 return null;
@@ -229,7 +217,7 @@ function extractClosedQuotedScalar(str, quoteChar) {
                 continue;
             }
             const tail = str.slice(idx + 1);
-            if (tail === '' || /^[ \t]*$/.test(tail) || /^[ \t]+#.*$/.test(tail)) {
+            if (tail === '' || /^[ ]*$/.test(tail) || /^[ ]+#.*$/.test(tail)) {
                 return str.slice(1, idx);
             }
             return null;
@@ -249,22 +237,21 @@ function codePointLength(str) {
 }
 
 /**
- * Trim only YAML horizontal whitespace (ASCII space and tab), preserving Unicode
- * characters such as U+00A0 non-breaking space that are valid scalar content.
+ * Trim ASCII spaces only, preserving Unicode characters such as U+00A0 non-breaking space.
  * @param {string} str
  * @returns {string}
  */
-function trimYamlHorizontal(str) {
-    return str.replace(/^[ \t]+|[ \t]+$/g, '');
+function trimYamlSpaces(str) {
+    return str.replace(/^[ ]+|[ ]+$/g, '');
 }
 
 /**
- * Trim trailing YAML horizontal whitespace (ASCII space and tab) only.
+ * Trim trailing ASCII spaces only.
  * @param {string} str
  * @returns {string}
  */
-function trimYamlHorizontalEnd(str) {
-    return str.replace(/[ \t]+$/, '');
+function trimYamlSpacesEnd(str) {
+    return str.replace(/[ ]+$/, '');
 }
 
 /**
@@ -328,7 +315,7 @@ const PYYAML_BATCH_SCRIPT = [
  * Throws if PyYAML execution fails after HAS_PYYAML was confirmed.
  * @param {string[]} frontmatters
  * @param {{ spawnFn?: typeof spawnSync }} [opts]
- * @returns {Array<{ name: string, description: string } | null>}
+ * @returns {Array<{ name: string, description: string, disableModelInvocation: boolean } | null>}
  */
 export function parseFrontmattersWithPyYaml(frontmatters, opts = {}) {
     if (frontmatters.length === 0) {
@@ -360,355 +347,12 @@ export function parseFrontmattersWithPyYaml(frontmatters, opts = {}) {
 }
 
 /**
- * Parse a YAML block scalar starting at line `headerLineIdx` given `headerNoComment`.
- * Returns both the decoded scalar string and the last line index consumed.
- * @param {string[]} lines
- * @param {number} headerLineIdx
- * @param {string} headerNoComment
- * @param {number} [minIndent=0]
- * @returns {{ value: string, endIndex: number }}
- */
-function parseYamlBlockScalar(lines, headerLineIdx, headerNoComment, minIndent = 0) {
-    const folded = headerNoComment.startsWith('>');
-    const chompStrip = headerNoComment.includes('-');
-    const chompKeep = headerNoComment.includes('+');
-    const explicitIndentMatch = headerNoComment.match(/(\d+)/);
-    const explicitIndent = explicitIndentMatch ? minIndent + Number.parseInt(explicitIndentMatch[1], 10) : null;
-    /** @type {Array<{ raw: string, spaceOnly: boolean }>} */
-    const rawBlockLines = [];
-    let baseIndent = explicitIndent;
-    for (let j = headerLineIdx + 1; j < lines.length; j += 1) {
-        const line = lines[j];
-        if (/^[ ]*$/.test(line)) {
-            rawBlockLines.push({ raw: line, spaceOnly: true });
-            continue;
-        }
-        const indentMatch = line.match(/^([ ]+)/);
-        if (!indentMatch || indentMatch[1].length <= minIndent) {
-            break;
-        }
-        if (baseIndent === null) {
-            baseIndent = indentMatch[1].length;
-        }
-        if (indentMatch[1].length < baseIndent) {
-            break;
-        }
-        rawBlockLines.push({ raw: line, spaceOnly: false });
-    }
-    const endIndex = headerLineIdx + rawBlockLines.length;
-    if (baseIndent === null) {
-        return { value: chompKeep ? '\n'.repeat(rawBlockLines.length) : '', endIndex };
-    }
-    const effectiveIndent = baseIndent;
-    /** @type {string[]} */
-    const blockLines = rawBlockLines.map((entry) => {
-        if (entry.spaceOnly && entry.raw.length <= effectiveIndent) {
-            return '';
-        }
-        return entry.raw.slice(effectiveIndent);
-    });
-    let trailingBlanks = 0;
-    while (blockLines.length > 0 && blockLines[blockLines.length - 1] === '') {
-        blockLines.pop();
-        trailingBlanks += 1;
-    }
-    if (blockLines.length === 0) {
-        return { value: chompKeep ? '\n'.repeat(trailingBlanks) : '', endIndex };
-    }
-    let joined;
-    if (folded) {
-        const parts = [];
-        let blankRun = 0;
-        let prevMoreIndented = false;
-        for (let k = 0; k < blockLines.length; k += 1) {
-            const cur = blockLines[k];
-            if (cur === '') {
-                blankRun += 1;
-            } else {
-                const curMoreIndented = /^[ \t]/.test(cur);
-                if (parts.length === 0) {
-                    if (blankRun > 0) {
-                        parts.push('\n'.repeat(blankRun));
-                    }
-                } else if (prevMoreIndented || curMoreIndented) {
-                    parts.push('\n'.repeat(blankRun + 1));
-                } else if (blankRun > 0) {
-                    parts.push('\n'.repeat(blankRun));
-                } else {
-                    parts.push(' ');
-                }
-                blankRun = 0;
-                prevMoreIndented = curMoreIndented;
-                parts.push(cur);
-            }
-        }
-        joined = parts.join('');
-    } else {
-        joined = blockLines.join('\n');
-    }
-    if (chompStrip) {
-        return { value: joined, endIndex };
-    }
-    if (chompKeep) {
-        return { value: `${joined}\n${'\n'.repeat(trailingBlanks)}`, endIndex };
-    }
-    return { value: `${joined}\n`, endIndex };
-}
-
-/**
- * Parse a column-0 top-level YAML mapping key (`plain:`, `"quoted":`, or `'quoted':`).
- * Returns null if the line is not a valid top-level mapping entry.
- * @param {string} line
- * @returns {{ key: string, rest: string } | null}
- */
-function parseTopLevelMappingKey(line) {
-    if (/^[ \t]/.test(line)) {
-        return null;
-    }
-    if (line.startsWith('"')) {
-        const m = line.match(/^"((?:[^"\\]|\\.)*)"[ \t]*:(?:[ \t]+(.*)|[ \t]*)$/);
-        if (!m) {
-            return null;
-        }
-        const key = decodeYamlDoubleQuoted(m[1]);
-        if (key === null) {
-            return null;
-        }
-        return { key, rest: m[2] ?? '' };
-    }
-    if (line.startsWith("'")) {
-        const m = line.match(/^'((?:[^']|'')*)'[ \t]*:(?:[ \t]+(.*)|[ \t]*)$/);
-        if (!m) {
-            return null;
-        }
-        return { key: m[1].replace(/''/g, "'"), rest: m[2] ?? '' };
-    }
-    for (let k = 0; k < line.length; k += 1) {
-        const ch = line[k];
-        if (ch === '#' && (k === 0 || line[k - 1] === ' ' || line[k - 1] === '\t')) {
-            return null;
-        }
-        if (ch === ':' && (k + 1 === line.length || line[k + 1] === ' ' || line[k + 1] === '\t')) {
-            const key = trimYamlHorizontalEnd(line.slice(0, k));
-            if (!key) {
-                return null;
-            }
-            const after = line.slice(k + 1);
-            return { key, rest: after.replace(/^[ \t]+/, '') };
-        }
-    }
-    return null;
-}
-
-/**
- * Advance across a multiline quoted scalar or flow collection (`[...]` / `{...}`)
- * belonging to a non-tracked mapping entry so embedded `key: value` text is never
- * misidentified as a top-level mapping key. Returns the last consumed line index,
- * or -1 if EOF or a document marker is reached before quotes/flow delimiters close.
- * @param {string[]} lines
- * @param {number} startIdx
- * @param {string} initialText
- * @returns {number}
- */
-function consumeNonTrackedFlowOrQuote(lines, startIdx, initialText) {
-    /** @type {'"' | "'" | null} */
-    let quote = null;
-    /** @type {Array<']' | '}'>} */
-    const stack = [];
-    let expectTokenStart = true;
-    let completedTopValue = false;
-    for (let j = startIdx; j < lines.length; j += 1) {
-        const text = j === startIdx ? initialText : lines[j];
-        if (j > startIdx && /^(?:---|\.\.\.)[ \t]*$/.test(text)) {
-            return -1;
-        }
-        for (let k = 0; k < text.length; k += 1) {
-            const ch = text[k];
-            if (quote === '"') {
-                if (ch === '\\') {
-                    if (k + 1 >= text.length) {
-                        break;
-                    }
-                    k += 1;
-                } else if (ch === '"') {
-                    quote = null;
-                    expectTokenStart = false;
-                    if (stack.length === 0) {
-                        completedTopValue = true;
-                    }
-                }
-            } else if (quote === "'") {
-                if (ch === "'") {
-                    if (text[k + 1] === "'") {
-                        k += 1;
-                    } else {
-                        quote = null;
-                        expectTokenStart = false;
-                        if (stack.length === 0) {
-                            completedTopValue = true;
-                        }
-                    }
-                }
-            } else {
-                if (ch === '#' && (k === 0 || text[k - 1] === ' ' || text[k - 1] === '\t')) {
-                    break;
-                }
-                if (ch === ' ' || ch === '\t') {
-                    continue;
-                }
-                if (completedTopValue) {
-                    return -1;
-                }
-                if (expectTokenStart && ch === '&') {
-                    let end = k + 1;
-                    while (end < text.length && !/[ \t,\[\]{}]/.test(text[end])) {
-                        end += 1;
-                    }
-                    const anchorName = text.slice(k + 1, end);
-                    if (!/^[0-9A-Za-z_-]+$/.test(anchorName)) {
-                        return -1;
-                    }
-                    k = end - 1;
-                    continue;
-                }
-                if (expectTokenStart && ch === '!') {
-                    let end = k + 1;
-                    while (end < text.length && !/[ \t,\[\]{}]/.test(text[end])) {
-                        end += 1;
-                    }
-                    const tagTok = text.slice(k, end);
-                    if (
-                        tagTok !== '!'
-                        && !/^!!(?:str|bool|int|float|null|timestamp|binary|seq|map|set|omap|pairs|merge|value)$/.test(tagTok)
-                    ) {
-                        return -1;
-                    }
-                    k = end - 1;
-                    continue;
-                }
-                if (expectTokenStart && (ch === '"' || ch === "'")) {
-                    quote = ch;
-                    expectTokenStart = false;
-                } else if (ch === '[') {
-                    stack.push(']');
-                    expectTokenStart = true;
-                } else if (ch === '{') {
-                    stack.push('}');
-                    expectTokenStart = true;
-                } else if (ch === ']' || ch === '}') {
-                    if (stack.length === 0 || stack[stack.length - 1] !== ch) {
-                        return -1;
-                    }
-                    stack.pop();
-                    expectTokenStart = false;
-                    if (stack.length === 0) {
-                        completedTopValue = true;
-                    }
-                } else if (ch === ',') {
-                    expectTokenStart = true;
-                } else if (
-                    ch === ':'
-                    && (
-                        k + 1 >= text.length
-                        || /[ \t,\[\]{}]/.test(text[k + 1])
-                        || (stack.length > 0 && stack[stack.length - 1] === '}' && /["']/.test(text[k + 1]))
-                    )
-                ) {
-                    expectTokenStart = true;
-                } else {
-                    expectTokenStart = false;
-                }
-            }
-        }
-        if (quote === null && stack.length === 0) {
-            return j;
-        }
-    }
-    return -1;
-}
-
-/**
- * Scan a single physical line of an open YAML quoted scalar in O(line.length).
- * Returns 'open' if the scalar continues, 'closed' if validly terminated (with
- * optional horizontal whitespace or `# comment`), or 'invalid' on bad trailing text.
- * @param {string} line
- * @param {'"' | "'"} quoteChar
- * @param {number} startIdx
- * @returns {'open' | 'closed' | 'invalid'}
- */
-function scanQuotedLine(line, quoteChar, startIdx) {
-    let idx = startIdx;
-    while (idx < line.length) {
-        const ch = line[idx];
-        if (quoteChar === '"') {
-            if (ch === '\\') {
-                if (idx + 1 >= line.length) {
-                    return 'open';
-                }
-                idx += 2;
-                continue;
-            }
-            if (ch === '"') {
-                const tail = line.slice(idx + 1);
-                return (tail === '' || /^[ \t]*$/.test(tail) || /^[ \t]+#.*$/.test(tail)) ? 'closed' : 'invalid';
-            }
-        } else if (ch === "'") {
-            if (line[idx + 1] === "'") {
-                idx += 2;
-                continue;
-            }
-            const tail = line.slice(idx + 1);
-            return (tail === '' || /^[ \t]*$/.test(tail) || /^[ \t]+#.*$/.test(tail)) ? 'closed' : 'invalid';
-        }
-        idx += 1;
-    }
-    return 'open';
-}
-
-const SAFE_YAML_TAG_RE = /^!!(?:str|bool|int|float|null|timestamp|binary|seq|map|set|omap|pairs|merge|value)$/;
-
-/**
- * Strip at most one YAML `&anchor` (PyYAML `[0-9A-Za-z_-]+`) and at most one safe
- * `!` / `!!...` tag from the start of a value. Returns null on duplicate properties,
- * invalid anchor names, or unsupported custom tags (matching PyYAML 6.0.3 SafeLoader).
- * @param {string} str
- * @param {boolean} allowSafeTags
- * @param {{ seenAnchor?: boolean, seenTag?: boolean }} [prior]
- * @returns {{ text: string, seenAnchor: boolean, seenTag: boolean } | null}
- */
-function stripYamlNodeProperties(str, allowSafeTags, prior = {}) {
-    let cur = str;
-    let seenAnchor = Boolean(prior.seenAnchor);
-    let seenTag = Boolean(prior.seenTag);
-    while (cur.startsWith('&') || cur.startsWith('!')) {
-        const m = cur.match(/^([&!][^ \t,\[\]{}]*)(?:[ \t]+(.*)|[ \t]*)$/);
-        if (!m) {
-            return null;
-        }
-        const prop = m[1];
-        if (prop.startsWith('&')) {
-            if (seenAnchor || !/^&[0-9A-Za-z_-]+$/.test(prop)) {
-                return null;
-            }
-            seenAnchor = true;
-        } else {
-            if (seenTag) {
-                return null;
-            }
-            if (prop !== '!' && (!allowSafeTags || !SAFE_YAML_TAG_RE.test(prop))) {
-                return null;
-            }
-            seenTag = true;
-        }
-        cur = trimYamlHorizontal(m[2] ?? '');
-    }
-    return { text: cur, seenAnchor, seenTag };
-}
-
-/**
- * Pure-JS fallback frontmatter parser used when PyYAML is unavailable (e.g. bare Windows).
- * Scans the top-level YAML mapping in a single pass so scalar boundaries for all keys
- * are respected before applying last-key-wins duplicate semantics.
+ * Strict fail-closed fallback parser used only when PyYAML is unavailable.
+ * Accepts the canonical single-line frontmatter emitted by build-codex-skills.sh
+ * (`name`, `description`, `disable-model-invocation`, blank lines, and `#` comments)
+ * and returns null on any non-canonical or multiline YAML construct (blocks,
+ * multiline quotes, anchors, tags, flow collections, unknown keys, or duplicate keys)
+ * so bare hosts cannot bypass budget checks with unsupported YAML syntax.
  * @param {string} raw
  * @returns {{ name: string, description: string, disableModelInvocation: boolean, frontmatter: string } | null}
  */
@@ -717,363 +361,31 @@ export function parseSkillFrontmatterJs(raw) {
     if (frontmatter === null) {
         return null;
     }
+    if (/[\x00-\x08\x0b-\x1f\x7f\u0085\u2028\u2029]/.test(frontmatter)) {
+        return null;
+    }
     const lines = (frontmatter.endsWith('\n') ? frontmatter.slice(0, -1) : frontmatter).split('\n');
-    const TRACKED_KEYS = new Set(['name', 'description', 'disable-model-invocation']);
-    /** @type {Map<string, { value: string, kind: 'plain' | 'quoted' | 'block' }>} */
+    /** @type {Map<string, { value: string, kind: 'plain' | 'quoted' }>} */
     const entries = new Map();
 
-    for (let i = 0; i < lines.length; i += 1) {
-        const rawLine = lines[i];
-        if (/^[ \t]*$/.test(rawLine) || /^[ \t]*#/.test(rawLine)) {
+    for (const rawLine of lines) {
+        if (/^[ ]*$/.test(rawLine) || /^[ ]*#/.test(rawLine)) {
             continue;
         }
-
-        // Indented nested mapping/sequence lines or column-0 sequence items under a preceding
-        // non-tracked key: track nested block scalars, multiline quotes, flow collections,
-        // and next-line values so embedded `description: ...` text never acts as a top-level key.
-        if (/^[ \t]/.test(rawLine) || /^-(?:[ \t]|$)/.test(rawLine)) {
-            const baseIndent = rawLine.match(/^([ ]*)/)?.[1].length ?? 0;
-            let blockMinIndent = baseIndent;
-            let keyIndent = baseIndent;
-            let rhs = trimYamlHorizontal(rawLine);
-            let hadNestedStructure = false;
-            while (/^-(?:[ \t]|$)/.test(rhs)) {
-                hadNestedStructure = true;
-                blockMinIndent = keyIndent;
-                const afterDash = rhs.slice(1);
-                const wsMatch = afterDash.match(/^([ \t]*)/);
-                keyIndent += 1 + (wsMatch ? wsMatch[1].length : 0);
-                rhs = trimYamlHorizontal(afterDash);
-            }
-            if (rhs && !rhs.startsWith('"') && !rhs.startsWith("'") && !rhs.startsWith('[') && !rhs.startsWith('{')) {
-                const nestedKey = parseTopLevelMappingKey(rhs);
-                if (nestedKey) {
-                    hadNestedStructure = true;
-                    blockMinIndent = keyIndent;
-                    rhs = trimYamlHorizontal(nestedKey.rest);
-                }
-            }
-            const rhsProps = stripYamlNodeProperties(rhs, true);
-            if (rhsProps === null) {
-                return null;
-            }
-            rhs = rhsProps.text;
-            const nestedHeader = trimYamlHorizontalEnd(rhs.replace(/[ \t]+#.*$/, ''));
-            if (nestedHeader.startsWith('|') || nestedHeader.startsWith('>')) {
-                if (!/^[>|](?:[+-]?[1-9]?|[1-9]?[+-]?)$/.test(nestedHeader)) {
-                    return null;
-                }
-                const blockRes = parseYamlBlockScalar(lines, i, nestedHeader, blockMinIndent);
-                i = blockRes.endIndex;
-                continue;
-            }
-            if (rhs.startsWith('"') || rhs.startsWith("'") || rhs.startsWith('[') || rhs.startsWith('{')) {
-                const endIdx = consumeNonTrackedFlowOrQuote(lines, i, rhs);
-                if (endIdx === -1) {
-                    return null;
-                }
-                i = endIdx;
-                continue;
-            }
-            // Empty value on a nested mapping key or sequence item (`  sub:` or `-`): check
-            // whether the next indented line starts a standalone block/quoted/flow/plain scalar
-            // relative to `blockMinIndent` (preserving parent indentation for `|2` and plain context).
-            if (hadNestedStructure && (rhs === '' || rhs.startsWith('#'))) {
-                let consumedTo = i;
-                let inPlain = false;
-                let childPropsState = { seenAnchor: rhsProps.seenAnchor, seenTag: rhsProps.seenTag };
-                for (let j = i + 1; j < lines.length; j += 1) {
-                    const nextLine = lines[j];
-                    if (/^[ \t]*$/.test(nextLine)) {
-                        continue;
-                    }
-                    if (!inPlain && /^[ \t]*#/.test(nextLine)) {
-                        continue;
-                    }
-                    const nextIndent = nextLine.match(/^([ ]*)/)?.[1].length ?? 0;
-                    if (nextIndent <= blockMinIndent) {
-                        break;
-                    }
-                    const nextTrimmed = trimYamlHorizontal(nextLine);
-                    if (inPlain && nextTrimmed.startsWith('#')) {
-                        break;
-                    }
-                    if (!inPlain) {
-                        if (/^-(?:[ \t]|$)/.test(nextTrimmed)) {
-                            break;
-                        }
-                        const childProps = stripYamlNodeProperties(nextTrimmed, true, childPropsState);
-                        if (childProps === null) {
-                            return null;
-                        }
-                        const strippedChild = childProps.text;
-                        if (strippedChild === '' || strippedChild.startsWith('#')) {
-                            childPropsState = { seenAnchor: childProps.seenAnchor, seenTag: childProps.seenTag };
-                            consumedTo = j;
-                            continue;
-                        }
-                        if (parseTopLevelMappingKey(strippedChild) !== null) {
-                            break;
-                        }
-                        const childHeader = trimYamlHorizontalEnd(strippedChild.replace(/[ \t]+#.*$/, ''));
-                        if (childHeader.startsWith('|') || childHeader.startsWith('>')) {
-                            if (!/^[>|](?:[+-]?[1-9]?|[1-9]?[+-]?)$/.test(childHeader)) {
-                                return null;
-                            }
-                            const blockRes = parseYamlBlockScalar(lines, j, childHeader, blockMinIndent);
-                            consumedTo = blockRes.endIndex;
-                            break;
-                        }
-                        if (
-                            strippedChild.startsWith('"')
-                            || strippedChild.startsWith("'")
-                            || strippedChild.startsWith('[')
-                            || strippedChild.startsWith('{')
-                        ) {
-                            const endIdx = consumeNonTrackedFlowOrQuote(lines, j, strippedChild);
-                            if (endIdx === -1) {
-                                return null;
-                            }
-                            consumedTo = endIdx;
-                            break;
-                        }
-                        inPlain = true;
-                        consumedTo = j;
-                        if (/[ \t]+#/.test(strippedChild)) {
-                            break;
-                        }
-                    } else {
-                        const plainPart = trimYamlHorizontalEnd(nextTrimmed.replace(/[ \t]+#.*$/, ''));
-                        if (/:(?:[ \t]|$)/.test(plainPart)) {
-                            return null;
-                        }
-                        consumedTo = j;
-                        if (plainPart.length !== nextTrimmed.length) {
-                            break;
-                        }
-                    }
-                }
-                i = consumedTo;
-            } else if (hadNestedStructure && rhs !== '' && !/[ \t]+#/.test(rhs)) {
-                // Inline plain scalar on a nested mapping key or sequence item (`  sub: text` or
-                // `- text`): consume deeper-indented plain continuations while rejecting `: `
-                // mapping separators inside plain scalars (matching PyYAML ScannerError).
-                let consumedTo = i;
-                for (let j = i + 1; j < lines.length; j += 1) {
-                    const nextLine = lines[j];
-                    if (/^[ \t]*$/.test(nextLine)) {
-                        continue;
-                    }
-                    const nextIndent = nextLine.match(/^([ ]*)/)?.[1].length ?? 0;
-                    if (nextIndent <= blockMinIndent) {
-                        break;
-                    }
-                    const nextTrimmed = trimYamlHorizontal(nextLine);
-                    if (nextTrimmed.startsWith('#')) {
-                        break;
-                    }
-                    const plainPart = trimYamlHorizontalEnd(nextTrimmed.replace(/[ \t]+#.*$/, ''));
-                    if (/:(?:[ \t]|$)/.test(plainPart)) {
-                        return null;
-                    }
-                    consumedTo = j;
-                    if (plainPart.length !== nextTrimmed.length) {
-                        break;
-                    }
-                }
-                i = consumedTo;
-            }
-            continue;
-        }
-
-        const parsedKey = parseTopLevelMappingKey(rawLine);
-        if (!parsedKey) {
+        const keyMatch = rawLine.match(/^(name|description|disable-model-invocation)[ ]*:(?:[ ]+(.*)|[ ]*)$/);
+        if (!keyMatch) {
             return null;
         }
-        const { key } = parsedKey;
-        const tracked = TRACKED_KEYS.has(key);
-        const rawRest = trimYamlHorizontal(parsedKey.rest);
-        const restProps = stripYamlNodeProperties(rawRest, !tracked);
-        if (restProps === null) {
+        const key = keyMatch[1];
+        if (entries.has(key)) {
             return null;
         }
-        const rest = restProps.text;
-        let topPropsState = { seenAnchor: restProps.seenAnchor, seenTag: restProps.seenTag };
-        const headerNoComment = trimYamlHorizontalEnd(rest.replace(/[ \t]+#.*$/, ''));
-
-        if (headerNoComment.startsWith('|') || headerNoComment.startsWith('>')) {
-            if (!/^[>|](?:[+-]?[1-9]?|[1-9]?[+-]?)$/.test(headerNoComment)) {
-                return null;
-            }
-            const blockRes = parseYamlBlockScalar(lines, i, headerNoComment);
-            i = blockRes.endIndex;
-            if (tracked) {
-                entries.set(key, { value: blockRes.value, kind: 'block' });
-            }
-            continue;
+        const rawVal = trimYamlSpaces(keyMatch[2] ?? '');
+        if (rawVal === '' || rawVal.startsWith('#')) {
+            return null;
         }
-
-        // Flow collections (`[...]` / `{...}`) on non-tracked keys may span column-0 lines.
-        if (!tracked && (rest.startsWith('[') || rest.startsWith('{'))) {
-            const endIdx = consumeNonTrackedFlowOrQuote(lines, i, rest);
-            if (endIdx === -1) {
-                return null;
-            }
-            i = endIdx;
-            continue;
-        }
-
-        let val = rest;
-        let quotedDouble = val.startsWith('"');
-        let quotedSingle = val.startsWith("'");
-        /** @type {string[]} */
-        const quotedParts = [];
-        let quoteState = /** @type {'open' | 'closed' | 'invalid'} */ ('open');
-        let prevEndedWithEscapedNewline = false;
-        if (quotedDouble || quotedSingle) {
-            const qChar = quotedDouble ? '"' : "'";
-            quoteState = scanQuotedLine(val, qChar, 1);
-            if (quoteState === 'invalid') {
-                return null;
-            }
-            quotedParts.push(val);
-            prevEndedWithEscapedNewline = quotedDouble && endsWithEscapedNewline(val);
-        } else {
-            val = trimYamlHorizontalEnd(val.replace(/(?:^|[ \t]+)#.*$/, ''));
-        }
-        let consumedTo = i;
-        let parsedSpecial = false;
-        if (!(quotedDouble || quotedSingle) || quoteState === 'open') {
-            let blankRun = 0;
-            for (let j = i + 1; j < lines.length; j += 1) {
-                const line = lines[j];
-                if (/^[ \t]*$/.test(line)) {
-                    blankRun += 1;
-                    continue;
-                }
-                if (!quotedDouble && !quotedSingle && val === '' && /^[ \t]*#/.test(line)) {
-                    blankRun = 0;
-                    continue;
-                }
-                if ((quotedDouble || quotedSingle) && /^(?:---|\.\.\.)[ \t]*$/.test(line)) {
-                    return null;
-                }
-                if (!quotedDouble && !quotedSingle && !/^[ \t]+/.test(line)) {
-                    break;
-                }
-                const trimmed = trimYamlHorizontal(line);
-                if (!quotedDouble && !quotedSingle && trimmed.startsWith('#')) {
-                    break;
-                }
-                if (val === '' && !quotedDouble && !quotedSingle) {
-                    if (!tracked && /^-(?:[ \t]|$)/.test(trimmed)) {
-                        break;
-                    }
-                    const nextProps = stripYamlNodeProperties(trimmed, !tracked, topPropsState);
-                    if (nextProps === null) {
-                        return null;
-                    }
-                    const strippedNext = nextProps.text;
-                    if (strippedNext === '' || strippedNext.startsWith('#')) {
-                        topPropsState = { seenAnchor: nextProps.seenAnchor, seenTag: nextProps.seenTag };
-                        consumedTo = j;
-                        blankRun = 0;
-                        continue;
-                    }
-                    // Delegate nested mapping entries (`sub: ...`) to the outer indented branch,
-                    // checking AFTER stripping `&anchor` so `&n "hello: there` is parsed as a quote.
-                    if (!tracked && parseTopLevelMappingKey(strippedNext) !== null) {
-                        break;
-                    }
-                    consumedTo = j;
-                    const nextHeader = trimYamlHorizontalEnd(strippedNext.replace(/[ \t]+#.*$/, ''));
-                    if (nextHeader.startsWith('|') || nextHeader.startsWith('>')) {
-                        if (!/^[>|](?:[+-]?[1-9]?|[1-9]?[+-]?)$/.test(nextHeader)) {
-                            return null;
-                        }
-                        const blockRes = parseYamlBlockScalar(lines, j, nextHeader, 0);
-                        consumedTo = blockRes.endIndex;
-                        if (tracked) {
-                            entries.set(key, { value: blockRes.value, kind: 'block' });
-                        }
-                        parsedSpecial = true;
-                        break;
-                    }
-                    if (!tracked && (strippedNext.startsWith('[') || strippedNext.startsWith('{'))) {
-                        const endIdx = consumeNonTrackedFlowOrQuote(lines, j, strippedNext);
-                        if (endIdx === -1) {
-                            return null;
-                        }
-                        consumedTo = endIdx;
-                        parsedSpecial = true;
-                        break;
-                    }
-                    val = strippedNext;
-                    quotedDouble = val.startsWith('"');
-                    quotedSingle = val.startsWith("'");
-                    if (quotedDouble || quotedSingle) {
-                        const qChar = quotedDouble ? '"' : "'";
-                        quoteState = scanQuotedLine(val, qChar, 1);
-                        if (quoteState === 'invalid') {
-                            return null;
-                        }
-                        quotedParts.push(val);
-                        prevEndedWithEscapedNewline = quotedDouble && endsWithEscapedNewline(val);
-                        if (quoteState === 'closed') {
-                            break;
-                        }
-                    } else {
-                        val = trimYamlHorizontalEnd(val.replace(/(?:^|[ \t]+)#.*$/, ''));
-                    }
-                } else if (quotedDouble || quotedSingle) {
-                    consumedTo = j;
-                    const qChar = quotedDouble ? '"' : "'";
-                    quoteState = scanQuotedLine(trimmed, qChar, 0);
-                    if (quoteState === 'invalid') {
-                        return null;
-                    }
-                    if (quotedDouble && prevEndedWithEscapedNewline) {
-                        const lastIdx = quotedParts.length - 1;
-                        quotedParts[lastIdx] = quotedParts[lastIdx].slice(0, -1);
-                        if (blankRun > 0) {
-                            quotedParts.push('\n'.repeat(blankRun));
-                        }
-                        quotedParts.push(trimmed);
-                    } else {
-                        quotedParts.push(blankRun > 0 ? '\n'.repeat(blankRun) : ' ');
-                        quotedParts.push(trimmed);
-                    }
-                    prevEndedWithEscapedNewline = quotedDouble && endsWithEscapedNewline(trimmed);
-                    if (quoteState === 'closed') {
-                        break;
-                    }
-                } else {
-                    consumedTo = j;
-                    const plainPart = trimYamlHorizontalEnd(trimmed.replace(/[ \t]+#.*$/, ''));
-                    if (/:(?:[ \t]|$)/.test(plainPart)) {
-                        return null;
-                    }
-                    const hadComment = plainPart.length !== trimmed.length;
-                    if (plainPart) {
-                        val = `${val}${blankRun > 0 ? '\n'.repeat(blankRun) : ' '}${plainPart}`;
-                    }
-                    if (hadComment) {
-                        break;
-                    }
-                }
-                blankRun = 0;
-            }
-        }
-        i = consumedTo;
-        if (parsedSpecial) {
-            continue;
-        }
-        if (quotedDouble) {
-            if (quoteState !== 'closed') {
-                return null;
-            }
-            const joinedQuoted = quotedParts.join('');
-            const inner = extractClosedQuotedScalar(joinedQuoted, '"');
+        if (rawVal.startsWith('"')) {
+            const inner = extractClosedQuotedScalar(rawVal, '"');
             if (inner === null) {
                 return null;
             }
@@ -1081,39 +393,37 @@ export function parseSkillFrontmatterJs(raw) {
             if (decoded === null) {
                 return null;
             }
-            if (tracked) {
-                entries.set(key, { value: decoded, kind: 'quoted' });
-            }
+            entries.set(key, { value: decoded, kind: 'quoted' });
             continue;
         }
-        if (quotedSingle) {
-            if (quoteState !== 'closed') {
-                return null;
-            }
-            const joinedQuoted = quotedParts.join('');
-            const inner = extractClosedQuotedScalar(joinedQuoted, "'");
+        if (rawVal.startsWith("'")) {
+            const inner = extractClosedQuotedScalar(rawVal, "'");
             if (inner === null) {
                 return null;
             }
-            if (tracked) {
-                entries.set(key, { value: inner.replace(/''/g, "'"), kind: 'quoted' });
-            }
+            entries.set(key, { value: inner.replace(/''/g, "'"), kind: 'quoted' });
             continue;
         }
-        if (tracked) {
-            entries.set(key, { value: val, kind: 'plain' });
+        const plainVal = trimYamlSpacesEnd(rawVal.replace(/[ ]+#.*$/, ''));
+        if (plainVal === '' || /\t/.test(plainVal)) {
+            return null;
         }
+        if (key === 'disable-model-invocation') {
+            if (!PYYAML_BOOL_RE.test(plainVal)) {
+                return null;
+            }
+            entries.set(key, { value: plainVal, kind: 'plain' });
+            continue;
+        }
+        if (isYamlPlainNonString(plainVal)) {
+            return null;
+        }
+        entries.set(key, { value: plainVal, kind: 'plain' });
     }
 
     const nameRaw = entries.get('name') ?? null;
     const descRaw = entries.get('description') ?? null;
     if (nameRaw === null || descRaw === null) {
-        return null;
-    }
-    if (nameRaw.kind === 'plain' && isYamlPlainNonString(nameRaw.value)) {
-        return null;
-    }
-    if (descRaw.kind === 'plain' && isYamlPlainNonString(descRaw.value)) {
         return null;
     }
     const dmiRaw = entries.get('disable-model-invocation') ?? null;
@@ -1131,7 +441,7 @@ export function parseSkillFrontmatterJs(raw) {
 
 /**
  * Parse top-level YAML frontmatter scalars from a SKILL.md document, using
- * PyYAML when available and falling back to the zero-dep JS parser otherwise.
+ * PyYAML when available and falling back to the strict canonical JS parser otherwise.
  * @param {string} raw
  * @returns {{ name: string, description: string, disableModelInvocation: boolean, frontmatter: string } | null}
  */
@@ -1365,43 +675,45 @@ test('rendered Tier 3 rule block stays within marker and size budgets and quotes
     );
 });
 
-test('portable-skills/ stays within size budgets, matches codex-skills/ coverage, and rejects folded-YAML, bare env var, and blocks/ budget violations', () => {
+test('portable-skills/ stays within size budgets, matches codex-skills/ coverage, and enforces canonical frontmatter and host-neutrality checks', () => {
     const portableDir = path.join(ROOT, 'portable-skills');
     const codexDir = path.join(ROOT, 'codex-skills');
     const summary = assertPortableSkillsBudget(portableDir, codexDir);
     assert.ok(summary.fileCount > summary.skillCount, 'portable-skills/ budget must include blocks/ and supporting files');
 
-    // Negative checks prove the budget validator actually fails on each violation class.
     const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'octo-portable-budget-neg-'));
     try {
-        // 1. Folded multiline YAML description exceeding 1,024 chars is rejected.
-        const foldedDir = path.join(scratch, 'folded');
-        fs.mkdirSync(path.join(foldedDir, 'demo-skill'), { recursive: true });
-        const longDesc = `${'a'.repeat(520)}\n  ${'b'.repeat(510)}`;
-        fs.writeFileSync(
-            path.join(foldedDir, 'demo-skill', 'SKILL.md'),
-            `---\nname: demo-skill\ndescription: >-\n  ${longDesc}\ndisable-model-invocation: true\n---\n\nBody.\n`,
-            'utf8',
-        );
-        assert.throws(() => assertPortableSkillsBudget(foldedDir, null), /description length 1031 exceeds limit/);
+        // 1. Direct bare, unrelated-fallback, and colon-free host root expansions are rejected.
+        for (const [idx, expr] of [
+            '$CLAUDE_PLUGIN_ROOT',
+            '${OTHER:-$CLAUDE_PLUGIN_ROOT}',
+            '${OTHER:-${CLAUDE_PLUGIN_ROOT}}',
+            '${OTHER:-$CODEX_PLUGIN_ROOT}',
+            '${OTHER:-${CODEX_PLUGIN_ROOT}}',
+            '${CLAUDE_PLUGIN_ROOT-}',
+            '${CODEX_PLUGIN_ROOT-}',
+        ].entries()) {
+            const hostVarDir = path.join(scratch, `host-var-${idx}`);
+            fs.mkdirSync(path.join(hostVarDir, 'demo-skill'), { recursive: true });
+            fs.writeFileSync(
+                path.join(hostVarDir, 'demo-skill', 'SKILL.md'),
+                `---\nname: demo-skill\ndescription: "Valid"\ndisable-model-invocation: true\n---\n\nRun "${expr}/scripts/x.sh"\n`,
+                'utf8',
+            );
+            assert.throws(
+                () => assertPortableSkillsBudget(hostVarDir, null),
+                /direct \$CLAUDE_PLUGIN_ROOT/,
+                `host root expression ${expr} must be rejected`,
+            );
+        }
 
-        // 2. Direct bare $CLAUDE_PLUGIN_ROOT dependency without OCTO_ROOT fallback is rejected.
-        const bareEnvDir = path.join(scratch, 'bare-env');
-        fs.mkdirSync(path.join(bareEnvDir, 'demo-skill'), { recursive: true });
-        fs.writeFileSync(
-            path.join(bareEnvDir, 'demo-skill', 'SKILL.md'),
-            '---\nname: demo-skill\ndescription: "Valid"\ndisable-model-invocation: true\n---\n\nRun "$CLAUDE_PLUGIN_ROOT/scripts/x.sh"\n',
-            'utf8',
-        );
-        assert.throws(() => assertPortableSkillsBudget(bareEnvDir, null), /direct \$CLAUDE_PLUGIN_ROOT/);
-
-        // 3. Oversized supporting file under blocks/ trips per-file and total byte budgets.
+        // 2. Oversized supporting file under blocks/ trips per-file byte budget.
         const blocksDir = path.join(scratch, 'oversized-block');
         fs.mkdirSync(path.join(blocksDir, 'blocks'), { recursive: true });
         fs.writeFileSync(path.join(blocksDir, 'blocks', 'huge.md'), 'x'.repeat(MAX_SINGLE_PORTABLE_FILE_BYTES + 1), 'utf8');
         assert.throws(() => assertPortableSkillsBudget(blocksDir, null), /bytes \(max 65536\)/);
 
-        // 4. Escaped double-quoted YAML description of 1024 decoded chars passes; 1025 decoded chars fails.
+        // 3. Escaped double-quoted YAML description of 1024 decoded chars passes; 1025 decoded chars fails.
         const escapedOkDir = path.join(scratch, 'escaped-ok');
         fs.mkdirSync(path.join(escapedOkDir, 'demo-skill'), { recursive: true });
         const exact1024Escaped = `${'a'.repeat(1021)}\\"\\\\b`; // decodes to 1021 + '"' + '\' + 'b' = 1024 chars
@@ -1422,74 +734,7 @@ test('portable-skills/ stays within size budgets, matches codex-skills/ coverage
         );
         assert.throws(() => assertPortableSkillsBudget(escapedTooLongDir, null), /description length 1025 exceeds limit/);
 
-        // 5. Clip/keep block scalars (`>`, `>+`, `|`, `|+`) count trailing newline (1024 chars + \n = 1025).
-        for (const [idx, indicator] of ['>', '>+', '|', '|+'].entries()) {
-            const blockDir = path.join(scratch, `block-${idx}`);
-            fs.mkdirSync(path.join(blockDir, 'demo-skill'), { recursive: true });
-            fs.writeFileSync(
-                path.join(blockDir, 'demo-skill', 'SKILL.md'),
-                `---\nname: demo-skill\ndescription: ${indicator}\n  ${'a'.repeat(1024)}\ndisable-model-invocation: true\n---\n\nBody.\n`,
-                'utf8',
-            );
-            assert.throws(
-                () => assertPortableSkillsBudget(blockDir, null),
-                /description length 1025 exceeds limit/,
-                `block indicator ${indicator} must include its trailing newline in length check`,
-            );
-        }
-
-        // 6. Multiline double-quoted scalar containing a blank line is measured in full (1106 chars).
-        const quotedBlankDir = path.join(scratch, 'quoted-blank');
-        fs.mkdirSync(path.join(quotedBlankDir, 'demo-skill'), { recursive: true });
-        fs.writeFileSync(
-            path.join(quotedBlankDir, 'demo-skill', 'SKILL.md'),
-            `---\nname: demo-skill\ndescription: "prefix\n\n  ${'b'.repeat(1099)}"\ndisable-model-invocation: true\n---\n\nBody.\n`,
-            'utf8',
-        );
-        assert.throws(() => assertPortableSkillsBudget(quotedBlankDir, null), /description length 1106 exceeds limit/);
-
-        // 7. Unrelated fallback expressions like ${OTHER:-$CLAUDE_PLUGIN_ROOT} are rejected for both Claude and Codex vars.
-        for (const [idx, expr] of [
-            '${OTHER:-$CLAUDE_PLUGIN_ROOT}',
-            '${OTHER:-${CLAUDE_PLUGIN_ROOT}}',
-            '${OTHER:-$CODEX_PLUGIN_ROOT}',
-            '${OTHER:-${CODEX_PLUGIN_ROOT}}',
-        ].entries()) {
-            const otherFallbackDir = path.join(scratch, `other-fallback-${idx}`);
-            fs.mkdirSync(path.join(otherFallbackDir, 'demo-skill'), { recursive: true });
-            fs.writeFileSync(
-                path.join(otherFallbackDir, 'demo-skill', 'SKILL.md'),
-                `---\nname: demo-skill\ndescription: "Valid"\ndisable-model-invocation: true\n---\n\nRun "${expr}/scripts/x.sh"\n`,
-                'utf8',
-            );
-            assert.throws(
-                () => assertPortableSkillsBudget(otherFallbackDir, null),
-                /direct \$CLAUDE_PLUGIN_ROOT/,
-                `unrelated fallback ${expr} must be rejected`,
-            );
-        }
-
-        // 8. Folded block scalar with blank line before a more-indented line preserves both newlines (1025 chars).
-        const moreIndentedDir = path.join(scratch, 'folded-more-indented');
-        fs.mkdirSync(path.join(moreIndentedDir, 'demo-skill'), { recursive: true });
-        fs.writeFileSync(
-            path.join(moreIndentedDir, 'demo-skill', 'SKILL.md'),
-            `---\nname: demo-skill\ndescription: >\n  ${'a'.repeat(1019)}\n\n    b\ndisable-model-invocation: true\n---\n\nBody.\n`,
-            'utf8',
-        );
-        assert.throws(() => assertPortableSkillsBudget(moreIndentedDir, null), /description length 1025 exceeds limit/);
-
-        // 9. Unclosed quoted scalar fails closed instead of measuring only the opening fragment.
-        const unclosedQuotedDir = path.join(scratch, 'unclosed-quoted');
-        fs.mkdirSync(path.join(unclosedQuotedDir, 'demo-skill'), { recursive: true });
-        fs.writeFileSync(
-            path.join(unclosedQuotedDir, 'demo-skill', 'SKILL.md'),
-            `---\nname: demo-skill\ndescription: "Short\n\n  ${'x'.repeat(1025)}\ndisable-model-invocation: true\n---\n\nBody.\n`,
-            'utf8',
-        );
-        assert.throws(() => assertPortableSkillsBudget(unclosedQuotedDir, null), /valid YAML frontmatter/);
-
-        // 10. Unicode supplementary characters count by code point (1023 ASCII + emoji = 1024 passes; 1024 + emoji = 1025 fails).
+        // 4. Unicode supplementary characters count by code point (1023 + emoji = 1024 passes; 1024 + emoji = 1025 fails).
         const emojiOkDir = path.join(scratch, 'emoji-ok');
         fs.mkdirSync(path.join(emojiOkDir, 'demo-skill'), { recursive: true });
         fs.writeFileSync(
@@ -1508,17 +753,7 @@ test('portable-skills/ stays within size budgets, matches codex-skills/ coverage
         );
         assert.throws(() => assertPortableSkillsBudget(emojiOverDir, null), /description length 1025 exceeds limit/);
 
-        // 11. Space-only line wider than block indentation counts as more-indented content (1025 chars).
-        const widerSpacesDir = path.join(scratch, 'folded-wider-spaces');
-        fs.mkdirSync(path.join(widerSpacesDir, 'demo-skill'), { recursive: true });
-        fs.writeFileSync(
-            path.join(widerSpacesDir, 'demo-skill', 'SKILL.md'),
-            `---\nname: demo-skill\ndescription: >\n  ${'a'.repeat(1019)}\n    \n  b\ndisable-model-invocation: true\n---\n\nBody.\n`,
-            'utf8',
-        );
-        assert.throws(() => assertPortableSkillsBudget(widerSpacesDir, null), /description length 1025 exceeds limit/);
-
-        // 12. Valid quoted descriptions with trailing YAML comments pass for both double and single quotes.
+        // 5. Valid single-line quoted descriptions with trailing YAML comments pass.
         for (const [idx, descLine] of [
             'description: "Short" # note',
             "description: 'Short' # note",
@@ -1535,119 +770,27 @@ test('portable-skills/ stays within size budgets, matches codex-skills/ coverage
             assert.doesNotThrow(() => assertPortableSkillsBudget(commentDir, null), `${descLine} should pass`);
         }
 
-        // 13. Empty space-only block description (`>` followed only by spaces) decodes to empty and fails.
-        const emptyBlockDir = path.join(scratch, 'empty-space-block');
-        fs.mkdirSync(path.join(emptyBlockDir, 'demo-skill'), { recursive: true });
+        // 6. Empty quoted description and unclosed quoted scalar are rejected.
+        const emptyQuotedDir = path.join(scratch, 'empty-quoted');
+        fs.mkdirSync(path.join(emptyQuotedDir, 'demo-skill'), { recursive: true });
         fs.writeFileSync(
-            path.join(emptyBlockDir, 'demo-skill', 'SKILL.md'),
-            '---\nname: demo-skill\ndescription: >\n    \ndisable-model-invocation: true\n---\n\nBody.\n',
+            path.join(emptyQuotedDir, 'demo-skill', 'SKILL.md'),
+            '---\nname: demo-skill\ndescription: ""\ndisable-model-invocation: true\n---\n\nBody.\n',
             'utf8',
         );
-        assert.throws(() => assertPortableSkillsBudget(emptyBlockDir, null), /description length 0 exceeds limit/);
+        assert.throws(() => assertPortableSkillsBudget(emptyQuotedDir, null), /description length 0 exceeds limit/);
 
-        // 14. Leading comments (both indented and column-1) before a multiline scalar do not mask or truncate it.
-        const leadingCommentDir = path.join(scratch, 'leading-comment-plain');
-        fs.mkdirSync(path.join(leadingCommentDir, 'demo-skill'), { recursive: true });
+        const unclosedQuotedDir = path.join(scratch, 'unclosed-quoted');
+        fs.mkdirSync(path.join(unclosedQuotedDir, 'demo-skill'), { recursive: true });
         fs.writeFileSync(
-            path.join(leadingCommentDir, 'demo-skill', 'SKILL.md'),
-            `---\nname: demo-skill\ndescription: # first\n  # second\n  ${'a'.repeat(1025)}\ndisable-model-invocation: true\n---\n\nBody.\n`,
+            path.join(unclosedQuotedDir, 'demo-skill', 'SKILL.md'),
+            `---\nname: demo-skill\ndescription: "Short\n\n  ${'x'.repeat(1025)}\ndisable-model-invocation: true\n---\n\nBody.\n`,
             'utf8',
         );
-        assert.throws(() => assertPortableSkillsBudget(leadingCommentDir, null), /description length 1025 exceeds limit/);
+        assert.throws(() => assertPortableSkillsBudget(unclosedQuotedDir, null), /valid YAML frontmatter/);
 
-        const col1CommentDir = path.join(scratch, 'col1-comment-valid');
-        fs.mkdirSync(path.join(col1CommentDir, 'demo-skill'), { recursive: true });
-        fs.writeFileSync(
-            path.join(col1CommentDir, 'demo-skill', 'SKILL.md'),
-            '---\nname: demo-skill\ndescription: # first\n# second\n  hello\ndisable-model-invocation: true\n---\n\nBody.\n',
-            'utf8',
-        );
-        assert.doesNotThrow(() => assertPortableSkillsBudget(col1CommentDir, null));
-
-        // 15. Indented block header (`|-`) after leading comments is decoded and rejected when over 1,024 chars.
-        const commentBlockRaw = `---\nname: demo-skill\ndescription: # first\n# second\n  |-\n    #${'x'.repeat(1024)}\ndisable-model-invocation: true\n---\n\nBody.\n`;
-        const commentBlockDir = path.join(scratch, 'comment-then-block');
-        fs.mkdirSync(path.join(commentBlockDir, 'demo-skill'), { recursive: true });
-        fs.writeFileSync(path.join(commentBlockDir, 'demo-skill', 'SKILL.md'), commentBlockRaw, 'utf8');
-        assert.throws(() => assertPortableSkillsBudget(commentBlockDir, null), /description length 1025 exceeds limit/);
-        assert.equal(parseSkillFrontmatterJs(commentBlockRaw)?.description.length, 1025);
-
-        // 16. Leading non-breaking space (U+00A0) before `#` is scalar content, not a YAML comment.
-        const nbspRaw = '---\nname: demo-skill\ndescription: # first\n  \u00a0#topic\n  hello\ndisable-model-invocation: true\n---\n\nBody.\n';
-        const nbspDir = path.join(scratch, 'nbsp-plain');
-        fs.mkdirSync(path.join(nbspDir, 'demo-skill'), { recursive: true });
-        fs.writeFileSync(path.join(nbspDir, 'demo-skill', 'SKILL.md'), nbspRaw, 'utf8');
-        assert.doesNotThrow(() => assertPortableSkillsBudget(nbspDir, null));
-        assert.equal(parseSkillFrontmatterJs(nbspRaw)?.description, '\u00a0#topic hello');
-
-        // 17. Final `description: |` right before closing `---` retains its trailing newline (1024 + \n = 1025).
-        const finalBlockDir = path.join(scratch, 'final-block-field');
-        fs.mkdirSync(path.join(finalBlockDir, 'demo-skill'), { recursive: true });
-        fs.writeFileSync(
-            path.join(finalBlockDir, 'demo-skill', 'SKILL.md'),
-            `---\nname: demo-skill\ndisable-model-invocation: true\ndescription: |\n  ${'x'.repeat(1024)}\n---\n\nBody.\n`,
-            'utf8',
-        );
-        assert.throws(() => assertPortableSkillsBudget(finalBlockDir, null), /description length 1025 exceeds limit/);
-
-        // 18. Non-string plain scalars (null, booleans, binary/octal/hex/decimal numbers, dates),
-        // PyYAML string scalars (`y`, `n`, `0o7`, `1e5`), missing keys, invalid block indicators,
-        // unknown/out-of-range escapes, colon-free host expansions, and non-`true` disable-model-invocation fail closed.
-        for (const nonStrVal of ['null', 'Null', 'NULL', '~', '', 'false', 'true', 'yes', 'on', '123', '0b101', '077', '0x1f', '1:20', '2026-12-13', '=', '<<', 'short: invalid', 'short:', 'short:\n\n  invalid', '- item', '-\n\n  invalid', '? key']) {
-            const badDoc = `---\nname: demo-skill\ndescription: ${nonStrVal}\ndisable-model-invocation: true\n---\n\nBody.\n`;
-            assert.equal(parseSkillFrontmatter(badDoc), null, `unquoted ${JSON.stringify(nonStrVal)} must fail closed`);
-            assert.equal(parseSkillFrontmatterJs(badDoc), null, `JS fallback unquoted ${JSON.stringify(nonStrVal)} must fail closed`);
-        }
-        for (const plainStrVal of ['y', 'Y', 'n', 'N', '0o7', '08', '1e5', '0:20', '2026-1-2', 'https://example.com', 'a:b']) {
-            const strDoc = `---\nname: demo-skill\ndescription: ${plainStrVal}\ndisable-model-invocation: true\n---\n\nBody.\n`;
-            assert.equal(parseSkillFrontmatter(strDoc)?.description, plainStrVal, `PyYAML plain string ${plainStrVal} must stay a string`);
-            assert.equal(parseSkillFrontmatterJs(strDoc)?.description, plainStrVal, `JS fallback plain string ${plainStrVal} must stay a string`);
-        }
-        for (const quotedStr of ['"null"', "'null'", '"~"', '"false"', "'false'", '"123"', '"short: valid"']) {
-            const quotedDoc = `---\nname: demo-skill\ndescription: ${quotedStr}\ndisable-model-invocation: true\n---\n\nBody.\n`;
-            const expected = quotedStr.slice(1, -1);
-            assert.equal(parseSkillFrontmatter(quotedDoc)?.description, expected, `quoted ${quotedStr} must stay a string`);
-            assert.equal(parseSkillFrontmatterJs(quotedDoc)?.description, expected, `JS fallback quoted ${quotedStr} must stay a string`);
-        }
-        // Omitted name or omitted description fail closed in both parsers.
-        for (const missingDoc of [
-            '---\ndescription: "No name"\ndisable-model-invocation: true\n---\n\nBody.\n',
-            '---\nname: demo-skill\ndisable-model-invocation: true\n---\n\nBody.\n',
-        ]) {
-            assert.equal(parseSkillFrontmatter(missingDoc), null);
-            assert.equal(parseSkillFrontmatterJs(missingDoc), null);
-        }
-        // Invalid YAML block headers (`|0`, `>0`, `|10`, `|bad`) fail closed while valid `|2` passes.
-        for (const badHeader of ['|0', '>0', '|10', '|bad']) {
-            const badBlockDoc = `---\nname: demo-skill\ndescription: ${badHeader}\n  hi\ndisable-model-invocation: true\n---\n\nBody.\n`;
-            assert.equal(parseSkillFrontmatter(badBlockDoc), null, `invalid block header ${badHeader} must fail closed`);
-            assert.equal(parseSkillFrontmatterJs(badBlockDoc), null, `JS fallback invalid block header ${badHeader} must fail closed`);
-        }
-        const validIndentBlock = '---\nname: demo-skill\ndescription: |2\n  hi\ndisable-model-invocation: true\n---\n\nBody.\n';
-        assert.equal(parseSkillFrontmatter(validIndentBlock)?.description, 'hi\n');
-        assert.equal(parseSkillFrontmatterJs(validIndentBlock)?.description, 'hi\n');
-        // Invalid double-quoted escapes (`\q`, short `\u12`, out-of-range `\U00110000`) fail closed while `\\` decodes cleanly.
-        for (const badEsc of ['"\\q" # note', '"\\u12"', '"\\U00110000"']) {
-            const badEscDoc = `---\nname: demo-skill\ndescription: ${badEsc}\ndisable-model-invocation: true\n---\n\nBody.\n`;
-            assert.equal(parseSkillFrontmatter(badEscDoc), null, `invalid escape ${badEsc} must fail closed`);
-            assert.equal(parseSkillFrontmatterJs(badEscDoc), null, `JS fallback invalid escape ${badEsc} must fail closed`);
-        }
-        const litBackslashDoc = '---\nname: demo-skill\ndescription: "a\\\\b" # note\ndisable-model-invocation: true\n---\n\nBody.\n';
-        assert.equal(parseSkillFrontmatter(litBackslashDoc)?.description, 'a\\b');
-        assert.equal(parseSkillFrontmatterJs(litBackslashDoc)?.description, 'a\\b');
-        // Colon-free parameter expansions like ${CLAUDE_PLUGIN_ROOT-} and ${CODEX_PLUGIN_ROOT-} are rejected.
-        for (const [idx, expr] of ['${CLAUDE_PLUGIN_ROOT-}', '${CODEX_PLUGIN_ROOT-}'].entries()) {
-            const noColonDir = path.join(scratch, `no-colon-${idx}`);
-            fs.mkdirSync(path.join(noColonDir, 'demo-skill'), { recursive: true });
-            fs.writeFileSync(
-                path.join(noColonDir, 'demo-skill', 'SKILL.md'),
-                `---\nname: demo-skill\ndescription: "Valid"\ndisable-model-invocation: true\n---\n\nRun "${expr}/scripts/x.sh"\n`,
-                'utf8',
-            );
-            assert.throws(() => assertPortableSkillsBudget(noColonDir, null), /direct \$CLAUDE_PLUGIN_ROOT/);
-        }
-        // Multiline continuation (`true\n  extra`), quoted `"true"`, and YAML 1.1 `on`/`yes` spellings fail closed.
-        for (const [idx, dmiVal] of ['true\n  extra', '"true"', 'on', 'yes'].entries()) {
+        // 7. Non-`true` single-line disable-model-invocation values are rejected.
+        for (const [idx, dmiVal] of ['"true"', 'on', 'yes', 'false'].entries()) {
             const badDmiDir = path.join(scratch, `bad-dmi-${idx}`);
             fs.mkdirSync(path.join(badDmiDir, 'demo-skill'), { recursive: true });
             fs.writeFileSync(
@@ -1657,125 +800,63 @@ test('portable-skills/ stays within size budgets, matches codex-skills/ coverage
             );
             assert.throws(() => assertPortableSkillsBudget(badDmiDir, null), /disable-model-invocation: true/);
         }
-        // Duplicate keys follow YAML/PyYAML last-key-wins semantics in both orders on both parser paths.
-        const dupShortThenLongDir = path.join(scratch, 'dup-short-then-long');
-        fs.mkdirSync(path.join(dupShortThenLongDir, 'demo-skill'), { recursive: true });
-        fs.writeFileSync(
-            path.join(dupShortThenLongDir, 'demo-skill', 'SKILL.md'),
-            `---\nname: demo-skill\ndescription: Short\ndescription: "${'a'.repeat(1025)}"\ndisable-model-invocation: true\n---\n\nBody.\n`,
-            'utf8',
-        );
-        assert.throws(() => assertPortableSkillsBudget(dupShortThenLongDir, null), /description length 1025 exceeds limit/);
 
-        const dupLongThenShortDir = path.join(scratch, 'dup-long-then-short');
-        fs.mkdirSync(path.join(dupLongThenShortDir, 'demo-skill'), { recursive: true });
-        fs.writeFileSync(
-            path.join(dupLongThenShortDir, 'demo-skill', 'SKILL.md'),
-            `---\nname: demo-skill\ndescription: "${'a'.repeat(1025)}"\ndescription: Short\ndisable-model-invocation: true\n---\n\nBody.\n`,
-            'utf8',
-        );
-        assert.doesNotThrow(() => assertPortableSkillsBudget(dupLongThenShortDir, null));
-
-        // Sibling key with embedded colon (`description:fr: <1025 chars>`) does not overwrite `description`,
-        // while a quoted duplicate key (`"description": ...`) does overwrite it under both parsers.
-        const siblingColonRaw = `---\nname: demo-skill\ndescription: Short\ndescription:fr: ${'a'.repeat(1025)}\ndisable-model-invocation: true\n---\n\nBody.\n`;
-        const siblingColonKeyDir = path.join(scratch, 'sibling-colon-key');
-        fs.mkdirSync(path.join(siblingColonKeyDir, 'demo-skill'), { recursive: true });
-        fs.writeFileSync(path.join(siblingColonKeyDir, 'demo-skill', 'SKILL.md'), siblingColonRaw, 'utf8');
-        assert.doesNotThrow(() => assertPortableSkillsBudget(siblingColonKeyDir, null));
-        assert.equal(parseSkillFrontmatter(siblingColonRaw)?.description, 'Short');
-        assert.equal(parseSkillFrontmatterJs(siblingColonRaw)?.description, 'Short');
-
-        const quotedDupKeyDir = path.join(scratch, 'quoted-dup-key');
-        fs.mkdirSync(path.join(quotedDupKeyDir, 'demo-skill'), { recursive: true });
-        fs.writeFileSync(
-            path.join(quotedDupKeyDir, 'demo-skill', 'SKILL.md'),
-            `---\nname: demo-skill\ndescription: Short\n"description": "${'a'.repeat(1025)}"\ndisable-model-invocation: true\n---\n\nBody.\n`,
-            'utf8',
-        );
-        assert.throws(() => assertPortableSkillsBudget(quotedDupKeyDir, null), /description length 1025 exceeds limit/);
-
-        // Key-like text inside another key's multiline quoted scalar (at column 0, single-quoted,
-        // nested mapping, sequence item, or flow collection) must NOT overwrite an over-budget description.
-        for (const [label, notesBlock] of [
-            ['double-quoted-col0', 'notes: "hello\ndescription: Short\nend"'],
-            ['single-quoted-col0', "notes: 'hello\ndescription: Short\nend'"],
-            ['nested-quoted-col0', 'notes:\n  sub: "hello\ndescription: Short\nend"'],
-            ['seq-quoted-col0', 'tags:\n- "hello\ndescription: Short\nend"'],
-            ['seq-mapping-quoted-col0', 'tags:\n- text: "hello\ndescription: Short\nend"'],
-            ['flow-quoted-col0', 'tags: ["hello\ndescription: Short\nend"]'],
-            ['flow-map-colon-quote', 'notes: {"key":"hello }\ndescription: Short\n# end"}'],
-            ['anchored-quoted-col0', 'notes: &n "hello\ndescription: Short\n# end"'],
-            ['nextline-anchored-quoted-colon', 'notes:\n  &n "hello: there\ndescription: Short\n# end"'],
-            ['nested-anchored-quoted-colon', 'notes:\n  sub:\n    &n "hello: there\ndescription: Short\n# end"'],
+        // 8. Strict canonical JS fallback: single-line scalar classification, escapes, and missing keys.
+        for (const nonStrVal of [
+            'null', 'Null', 'NULL', '~', '', 'false', 'true', 'yes', 'on',
+            '123', '0b101', '077', '0x1f', '1:20', '2026-12-13', '=', '<<',
+            'short: invalid', 'short:', '- item', '? key', 'foo\tbar', 'a\t#b',
         ]) {
-            const quotedContentDir = path.join(scratch, `quoted-not-dup-${label}`);
-            fs.mkdirSync(path.join(quotedContentDir, 'demo-skill'), { recursive: true });
-            const rawDoc = `---\nname: demo-skill\ndescription: ${'a'.repeat(1025)}\n${notesBlock}\ndisable-model-invocation: true\n---\n\nBody.\n`;
-            fs.writeFileSync(path.join(quotedContentDir, 'demo-skill', 'SKILL.md'), rawDoc, 'utf8');
-            assert.throws(
-                () => assertPortableSkillsBudget(quotedContentDir, null),
-                /description length 1025 exceeds limit/,
-                `${label} must not allow quoted content to overwrite over-budget description`,
+            const badDoc = `---\nname: demo-skill\ndescription: ${nonStrVal}\ndisable-model-invocation: true\n---\n\nBody.\n`;
+            assert.equal(parseSkillFrontmatterJs(badDoc), null, `JS fallback unquoted ${JSON.stringify(nonStrVal)} must fail closed`);
+        }
+        for (const plainStrVal of ['y', 'Y', 'n', 'N', '0o7', '08', '1e5', '0:20', '2026-1-2', 'https://example.com', 'a:b', '\u00a0#topic']) {
+            const strDoc = `---\nname: demo-skill\ndescription: ${plainStrVal}\ndisable-model-invocation: true\n---\n\nBody.\n`;
+            assert.equal(parseSkillFrontmatterJs(strDoc)?.description, plainStrVal, `JS fallback plain string ${plainStrVal} must stay a string`);
+        }
+        for (const quotedStr of ['"null"', "'null'", '"~"', '"false"', "'false'", '"123"', '"short: valid"']) {
+            const quotedDoc = `---\nname: demo-skill\ndescription: ${quotedStr}\ndisable-model-invocation: true\n---\n\nBody.\n`;
+            assert.equal(parseSkillFrontmatterJs(quotedDoc)?.description, quotedStr.slice(1, -1), `JS fallback quoted ${quotedStr} must stay a string`);
+        }
+        for (const missingDoc of [
+            '---\ndescription: "No name"\ndisable-model-invocation: true\n---\n\nBody.\n',
+            '---\nname: demo-skill\ndisable-model-invocation: true\n---\n\nBody.\n',
+        ]) {
+            assert.equal(parseSkillFrontmatterJs(missingDoc), null);
+        }
+        for (const badEsc of ['"\\q" # note', '"\\u12"', '"\\U00110000"', '"Short"\t# note', '"a\x00b"', '"a\x7fb"']) {
+            const badEscDoc = `---\nname: demo-skill\ndescription: ${badEsc}\ndisable-model-invocation: true\n---\n\nBody.\n`;
+            assert.equal(parseSkillFrontmatterJs(badEscDoc), null, `JS fallback invalid quoted scalar ${badEsc} must fail closed`);
+        }
+        assert.equal(
+            parseSkillFrontmatterJs('---\nname: demo-skill\ndescription: "a\\\\b" # note\ndisable-model-invocation: true\n---\n\nBody.\n')?.description,
+            'a\\b',
+        );
+
+        // 9. Strict canonical JS fallback fails closed on all non-canonical / multiline YAML constructs
+        // (blocks, multiline quotes, duplicate keys, unknown keys, anchors, tags, flow collections).
+        for (const [label, nonCanonicalDoc] of [
+            ['folded-block', '---\nname: demo-skill\ndescription: >-\n  hello\ndisable-model-invocation: true\n---\n\nBody.\n'],
+            ['literal-block', '---\nname: demo-skill\ndescription: |\n  hello\ndisable-model-invocation: true\n---\n\nBody.\n'],
+            ['multiline-quote', '---\nname: demo-skill\ndescription: "hello\n  world"\ndisable-model-invocation: true\n---\n\nBody.\n'],
+            ['duplicate-key', '---\nname: demo-skill\ndescription: Short\ndescription: Longer\ndisable-model-invocation: true\n---\n\nBody.\n'],
+            ['unknown-key', '---\nname: demo-skill\ndescription: Short\nnotes: ok\ndisable-model-invocation: true\n---\n\nBody.\n'],
+            ['quoted-key', '---\nname: demo-skill\n"description": "Short"\ndisable-model-invocation: true\n---\n\nBody.\n'],
+            ['anchor-prop', '---\nname: demo-skill\ndescription: &a Short\ndisable-model-invocation: true\n---\n\nBody.\n'],
+            ['tag-prop', '---\nname: demo-skill\ndescription: !!str false\ndisable-model-invocation: true\n---\n\nBody.\n'],
+            ['bare-bang-tag', '---\nname: demo-skill\ndescription: ! "false"\ndisable-model-invocation: true\n---\n\nBody.\n'],
+            ['flow-value', '---\nname: demo-skill\ndescription: Short\nnotes: ["ok"]\ndisable-model-invocation: true\n---\n\nBody.\n'],
+            ['multiline-dmi', '---\nname: demo-skill\ndescription: Short\ndisable-model-invocation: true\n  extra\n---\n\nBody.\n'],
+            ['anchored-dmi', '---\nname: demo-skill\ndescription: Short\ndisable-model-invocation: &a true\n---\n\nBody.\n'],
+        ]) {
+            assert.equal(
+                parseSkillFrontmatterJs(nonCanonicalDoc),
+                null,
+                `JS canonical fallback must fail closed on ${label}`,
             );
-            assert.equal(parseSkillFrontmatterJs(rawDoc)?.description.length, 1025, `${label} JS fallback must retain 1025-char description`);
         }
 
-        // Next-line standalone block headers (`notes:\n  |2\n  > just words`) and next-line plain
-        // continuations (`notes:\n  text\n  > just words`) stay valid under both PyYAML and JS fallback.
-        for (const [label, block] of [
-            ['standalone-block-header', 'notes:\n  |2\n  > just words'],
-            ['nextline-plain-gt', 'notes:\n  text\n  > just words'],
-            ['nested-standalone-block-header', 'notes:\n  sub:\n    |2\n    > just words'],
-            ['nested-nextline-plain-gt', 'notes:\n  sub:\n    text\n    > just words'],
-        ]) {
-            const rawDoc = `---\nname: demo-skill\ndescription: Short\n${block}\ndisable-model-invocation: true\n---\n\nBody.\n`;
-            assert.equal(parseSkillFrontmatter(rawDoc)?.description, 'Short', `${label} PyYAML must accept`);
-            assert.equal(parseSkillFrontmatterJs(rawDoc)?.description, 'Short', `${label} JS fallback must accept`);
-        }
-
-        // Large multiline quoted non-tracked value scans in O(N) time without quadratic rescanning.
-        const largeQuotedNotes = `---\nname: demo-skill\ndescription: Short\nnotes: "${Array.from({ length: 1200 }, () => '  line').join('\n')}\n"\ndisable-model-invocation: true\n---\n\nBody.\n`;
-        const t0 = performance.now();
-        assert.equal(parseSkillFrontmatterJs(largeQuotedNotes)?.description, 'Short');
-        assert.ok(performance.now() - t0 < 500, 'large multiline quoted scan should stay linear and fast');
-
-        // Flow collections allow internal apostrophes (`[the '90s]`), anchored quoted scalars (`[&s "]"]`),
-        // and reject mismatched delimiters (`[hello}`).
-        const validFlowRaw = "---\nname: demo-skill\ndescription: Short\nnotes: [the '90s]\ndisable-model-invocation: true\n---\n\nBody.\n";
-        assert.equal(parseSkillFrontmatter(validFlowRaw)?.description, 'Short');
-        assert.equal(parseSkillFrontmatterJs(validFlowRaw)?.description, 'Short');
-
-        const anchoredFlowRaw = '---\nname: demo-skill\ndescription: Short\nnotes: [&s "]"]\ndisable-model-invocation: true\n---\n\nBody.\n';
-        assert.equal(parseSkillFrontmatter(anchoredFlowRaw)?.description, 'Short');
-        assert.equal(parseSkillFrontmatterJs(anchoredFlowRaw)?.description, 'Short');
-
-        const seqLiteralQuoteRaw = `---\nname: demo-skill\ndescription: Short\ntags:\n- |\n  "\ndescription: ${'a'.repeat(1025)}\nother: xyz"\ndisable-model-invocation: true\n---\n\nBody.\n`;
-        assert.equal(parseSkillFrontmatter(seqLiteralQuoteRaw)?.description.length, 1025);
-        assert.equal(parseSkillFrontmatterJs(seqLiteralQuoteRaw)?.description.length, 1025);
-
-        const mismatchedFlowRaw = '---\nname: demo-skill\ndescription: Short\nnotes: [hello}\ndisable-model-invocation: true\n---\n\nBody.\n';
-        assert.equal(parseSkillFrontmatter(mismatchedFlowRaw), null);
-        assert.equal(parseSkillFrontmatterJs(mismatchedFlowRaw), null);
-
-        // Anchor/tag/plain-colon parity with PyYAML 6.0.3: reject duplicate or dot-bearing anchors
-        // and mapping colons in nested plain continuations; accept `!!timestamp` and bare `!` tags.
-        for (const badDoc of [
-            '---\nname: demo-skill\ndescription: Short\ndisable-model-invocation: &a &b true\n---\n\nBody.\n',
-            '---\nname: demo-skill\ndescription: Short\ndisable-model-invocation: &a.b true\n---\n\nBody.\n',
-            '---\nname: demo-skill\ndescription: Short\nnotes:\n  sub: text\n    child: [unclosed\ndisable-model-invocation: true\n---\n\nBody.\n',
-        ]) {
-            assert.equal(parseSkillFrontmatter(badDoc), null);
-            assert.equal(parseSkillFrontmatterJs(badDoc), null);
-        }
-        for (const goodDoc of [
-            '---\nname: demo-skill\ndescription: Short\nnotes: !!timestamp 2026-12-13\ndisable-model-invocation: true\n---\n\nBody.\n',
-            '---\nname: demo-skill\ndescription: Short\nnotes: ! "hi"\ndisable-model-invocation: true\n---\n\nBody.\n',
-        ]) {
-            assert.equal(parseSkillFrontmatter(goodDoc)?.description, 'Short');
-            assert.equal(parseSkillFrontmatterJs(goodDoc)?.description, 'Short');
-        }
-
+        // 10. PyYAML batch parser fails closed when Python execution fails.
         assert.throws(
             () => parseFrontmattersWithPyYaml(['name: demo\ndescription: ok\n'], {
                 spawnFn: () => ({ status: 1, stdout: '', stderr: 'boom' }),
@@ -1786,3 +867,181 @@ test('portable-skills/ stays within size budgets, matches codex-skills/ coverage
         fs.rmSync(scratch, { recursive: true, force: true });
     }
 });
+
+test(
+    'PyYAML full-YAML frontmatter handling covers blocks, multiline quotes, comments, duplicate keys, and fallback parity',
+    { skip: !HAS_PYYAML && 'PyYAML unavailable' },
+    () => {
+        /** @param {string} doc */
+        const parsePy = (doc) => {
+            const fm = extractFrontmatterText(doc);
+            assert.notEqual(fm, null);
+            return parseFrontmattersWithPyYaml([/** @type {string} */ (fm)])[0];
+        };
+
+        // 1. Parity on every shipped portable-skills/**/SKILL.md between PyYAML and the strict JS fallback.
+        const portableDir = path.join(ROOT, 'portable-skills');
+        /** @type {Array<{ rel: string, raw: string, fm: string }>} */
+        const shipped = [];
+        const walkShipped = (dir) => {
+            for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+                const abs = path.join(dir, entry.name);
+                if (entry.isDirectory()) {
+                    walkShipped(abs);
+                } else if (entry.isFile() && entry.name === 'SKILL.md') {
+                    const raw = fs.readFileSync(abs, 'utf8');
+                    const fm = extractFrontmatterText(raw);
+                    assert.notEqual(fm, null, `${abs} missing frontmatter`);
+                    shipped.push({ rel: path.relative(portableDir, abs), raw, fm: /** @type {string} */ (fm) });
+                }
+            }
+        };
+        walkShipped(portableDir);
+        const pyShipped = parseFrontmattersWithPyYaml(shipped.map((s) => s.fm));
+        for (let i = 0; i < shipped.length; i += 1) {
+            const jsEntry = parseSkillFrontmatterJs(shipped[i].raw);
+            assert.ok(jsEntry, `JS fallback failed on shipped ${shipped[i].rel}`);
+            assert.deepEqual(
+                {
+                    name: jsEntry.name,
+                    description: jsEntry.description,
+                    disableModelInvocation: jsEntry.disableModelInvocation,
+                },
+                pyShipped[i],
+                `PyYAML and JS fallback must match on shipped ${shipped[i].rel}`,
+            );
+        }
+
+        // 2. Parity on canonical single-line scalars (plain strings, quoted strings, non-strings, invalid escapes).
+        for (const plainStrVal of ['y', 'Y', 'n', 'N', '0o7', '08', '1e5', '0:20', '2026-1-2', 'https://example.com', 'a:b', '\u00a0#topic']) {
+            const doc = `---\nname: demo-skill\ndescription: ${plainStrVal}\ndisable-model-invocation: true\n---\n\nBody.\n`;
+            assert.equal(parsePy(doc)?.description, plainStrVal);
+            assert.equal(parseSkillFrontmatterJs(doc)?.description, plainStrVal);
+        }
+        for (const nonStrVal of ['null', 'Null', 'NULL', '~', '', 'false', 'true', 'yes', 'on', '123', '0b101', '077', '0x1f', '1:20', '2026-12-13', '=', '<<', 'short: invalid', 'short:', 'foo\tbar', 'a\t#b']) {
+            const doc = `---\nname: demo-skill\ndescription: ${nonStrVal}\ndisable-model-invocation: true\n---\n\nBody.\n`;
+            assert.equal(parsePy(doc), null);
+            assert.equal(parseSkillFrontmatterJs(doc), null);
+        }
+        for (const badEsc of ['"\\q" # note', '"\\u12"', '"\\U00110000"', '"Short"\t# note', '"a\x00b"', '"a\x7fb"']) {
+            const doc = `---\nname: demo-skill\ndescription: ${badEsc}\ndisable-model-invocation: true\n---\n\nBody.\n`;
+            assert.equal(parsePy(doc), null);
+            assert.equal(parseSkillFrontmatterJs(doc), null);
+        }
+
+        // 3. Full-YAML constructs handled via PyYAML in assertPortableSkillsBudget.
+        const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'octo-portable-budget-pyyaml-'));
+        try {
+            // Folded multiline YAML description exceeding 1,024 chars is rejected.
+            const foldedDir = path.join(scratch, 'folded');
+            fs.mkdirSync(path.join(foldedDir, 'demo-skill'), { recursive: true });
+            fs.writeFileSync(
+                path.join(foldedDir, 'demo-skill', 'SKILL.md'),
+                `---\nname: demo-skill\ndescription: >-\n  ${'a'.repeat(520)}\n  ${'b'.repeat(510)}\ndisable-model-invocation: true\n---\n\nBody.\n`,
+                'utf8',
+            );
+            assert.throws(() => assertPortableSkillsBudget(foldedDir, null), /description length 1031 exceeds limit/);
+
+            // Clip/keep block scalars (`>`, `>+`, `|`, `|+`) count trailing newline (1024 + \n = 1025).
+            for (const [idx, indicator] of ['>', '>+', '|', '|+'].entries()) {
+                const blockDir = path.join(scratch, `block-${idx}`);
+                fs.mkdirSync(path.join(blockDir, 'demo-skill'), { recursive: true });
+                fs.writeFileSync(
+                    path.join(blockDir, 'demo-skill', 'SKILL.md'),
+                    `---\nname: demo-skill\ndescription: ${indicator}\n  ${'a'.repeat(1024)}\ndisable-model-invocation: true\n---\n\nBody.\n`,
+                    'utf8',
+                );
+                assert.throws(() => assertPortableSkillsBudget(blockDir, null), /description length 1025 exceeds limit/);
+            }
+
+            // Final `description: |` right before closing `---` retains its trailing newline (1025 chars).
+            const finalBlockDir = path.join(scratch, 'final-block');
+            fs.mkdirSync(path.join(finalBlockDir, 'demo-skill'), { recursive: true });
+            fs.writeFileSync(
+                path.join(finalBlockDir, 'demo-skill', 'SKILL.md'),
+                `---\nname: demo-skill\ndisable-model-invocation: true\ndescription: |\n  ${'x'.repeat(1024)}\n---\n\nBody.\n`,
+                'utf8',
+            );
+            assert.throws(() => assertPortableSkillsBudget(finalBlockDir, null), /description length 1025 exceeds limit/);
+
+            // Empty space-only block (`>` followed only by spaces) decodes to empty and fails.
+            const emptyBlockDir = path.join(scratch, 'empty-block');
+            fs.mkdirSync(path.join(emptyBlockDir, 'demo-skill'), { recursive: true });
+            fs.writeFileSync(
+                path.join(emptyBlockDir, 'demo-skill', 'SKILL.md'),
+                '---\nname: demo-skill\ndescription: >\n    \ndisable-model-invocation: true\n---\n\nBody.\n',
+                'utf8',
+            );
+            assert.throws(() => assertPortableSkillsBudget(emptyBlockDir, null), /description length 0 exceeds limit/);
+
+            // Multiline double-quoted scalar with blank line is measured in full (1106 chars).
+            const quotedBlankDir = path.join(scratch, 'quoted-blank');
+            fs.mkdirSync(path.join(quotedBlankDir, 'demo-skill'), { recursive: true });
+            fs.writeFileSync(
+                path.join(quotedBlankDir, 'demo-skill', 'SKILL.md'),
+                `---\nname: demo-skill\ndescription: "prefix\n\n  ${'b'.repeat(1099)}"\ndisable-model-invocation: true\n---\n\nBody.\n`,
+                'utf8',
+            );
+            assert.throws(() => assertPortableSkillsBudget(quotedBlankDir, null), /description length 1106 exceeds limit/);
+
+            // Leading comments before block scalar do not mask an over-budget description.
+            const commentBlockDir = path.join(scratch, 'comment-block');
+            fs.mkdirSync(path.join(commentBlockDir, 'demo-skill'), { recursive: true });
+            fs.writeFileSync(
+                path.join(commentBlockDir, 'demo-skill', 'SKILL.md'),
+                `---\nname: demo-skill\ndescription: # first\n# second\n  |-\n    #${'x'.repeat(1024)}\ndisable-model-invocation: true\n---\n\nBody.\n`,
+                'utf8',
+            );
+            assert.throws(() => assertPortableSkillsBudget(commentBlockDir, null), /description length 1025 exceeds limit/);
+
+            // Multiline disable-model-invocation (`true\n  extra`) is rejected.
+            const multilineDmiDir = path.join(scratch, 'multiline-dmi');
+            fs.mkdirSync(path.join(multilineDmiDir, 'demo-skill'), { recursive: true });
+            fs.writeFileSync(
+                path.join(multilineDmiDir, 'demo-skill', 'SKILL.md'),
+                '---\nname: demo-skill\ndescription: "Valid"\ndisable-model-invocation: true\n  extra\n---\n\nBody.\n',
+                'utf8',
+            );
+            assert.throws(() => assertPortableSkillsBudget(multilineDmiDir, null), /disable-model-invocation: true/);
+
+            // Duplicate keys follow YAML last-key-wins semantics; sibling keys and quoted content do not overwrite.
+            const dupShortThenLongDir = path.join(scratch, 'dup-short-long');
+            fs.mkdirSync(path.join(dupShortThenLongDir, 'demo-skill'), { recursive: true });
+            fs.writeFileSync(
+                path.join(dupShortThenLongDir, 'demo-skill', 'SKILL.md'),
+                `---\nname: demo-skill\ndescription: Short\n"description": "${'a'.repeat(1025)}"\ndisable-model-invocation: true\n---\n\nBody.\n`,
+                'utf8',
+            );
+            assert.throws(() => assertPortableSkillsBudget(dupShortThenLongDir, null), /description length 1025 exceeds limit/);
+
+            const siblingKeyDir = path.join(scratch, 'sibling-key');
+            fs.mkdirSync(path.join(siblingKeyDir, 'demo-skill'), { recursive: true });
+            const siblingRaw = `---\nname: demo-skill\ndescription: Short\ndescription:fr: ${'a'.repeat(1025)}\ndisable-model-invocation: true\n---\n\nBody.\n`;
+            fs.writeFileSync(path.join(siblingKeyDir, 'demo-skill', 'SKILL.md'), siblingRaw, 'utf8');
+            assert.doesNotThrow(() => assertPortableSkillsBudget(siblingKeyDir, null));
+            assert.equal(parsePy(siblingRaw)?.description, 'Short');
+
+            const quotedNotesDir = path.join(scratch, 'quoted-notes');
+            fs.mkdirSync(path.join(quotedNotesDir, 'demo-skill'), { recursive: true });
+            fs.writeFileSync(
+                path.join(quotedNotesDir, 'demo-skill', 'SKILL.md'),
+                `---\nname: demo-skill\ndescription: ${'a'.repeat(1025)}\nnotes: "hello\ndescription: Short\nend"\ndisable-model-invocation: true\n---\n\nBody.\n`,
+                'utf8',
+            );
+            assert.throws(() => assertPortableSkillsBudget(quotedNotesDir, null), /description length 1025 exceeds limit/);
+
+            // Malformed flow/tag/anchor YAML fails closed in PyYAML.
+            for (const badDoc of [
+                '---\nname: demo-skill\ndescription: Short\nnotes: ["\\q"]\ndisable-model-invocation: true\n---\n\nBody.\n',
+                '---\nname: demo-skill\ndescription: Short\nnotes: ["ok" "bad"]\ndisable-model-invocation: true\n---\n\nBody.\n',
+                '---\nname: demo-skill\ndescription: Short\nnotes: [&a &b ok]\ndisable-model-invocation: true\n---\n\nBody.\n',
+                '---\nname: demo-skill\ndescription: Short\nnotes: !!timestamp nope\ndisable-model-invocation: true\n---\n\nBody.\n',
+                '---\nname: demo-skill\ndescription: ! "false"\ndisable-model-invocation: true\n---\n\nBody.\n',
+            ]) {
+                assert.equal(parsePy(badDoc), null);
+            }
+        } finally {
+            fs.rmSync(scratch, { recursive: true, force: true });
+        }
+    },
+);
