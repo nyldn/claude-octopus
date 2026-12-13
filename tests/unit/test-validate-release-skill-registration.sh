@@ -235,7 +235,12 @@ with tempfile.TemporaryDirectory(prefix='release-readonly-', dir=sys.argv[2]) as
     audit = root / 'scripts/helpers/audit-provider-contracts.sh'
     audit.write_text('#!/usr/bin/env bash\nprintf "SUMMARY fixture audit passed\\n"\n')
     audit.chmod(0o755)
-    for directory in ['.claude-plugin', '.codex-plugin', '.cursor-plugin', '.factory-plugin', 'commands', 'skills/flow-fixture', '.claude/skills/flow-fixture', 'codex-skills/flow-fixture']:
+    for directory in [
+        '.claude-plugin', '.codex-plugin', '.cursor-plugin', '.factory-plugin',
+        '.github/plugin', 'adapters/gemini', 'adapters/devin/.devin-plugin',
+        'portable', 'portable-skills/flow-fixture',
+        'commands', 'skills/flow-fixture', '.claude/skills/flow-fixture', 'codex-skills/flow-fixture',
+    ]:
         (root / directory).mkdir(parents=True)
     version = '99.1.0'
     plugin = {'name': 'octo', 'description': 'Native fixture plugin', 'version': version, 'commands': ['./commands/fixture.md'],
@@ -247,9 +252,22 @@ with tempfile.TemporaryDirectory(prefix='release-readonly-', dir=sys.argv[2]) as
         (root / directory / 'plugin.json').write_text(json.dumps({'name': 'claude-octopus', 'version': version}, indent=2))
     (root / '.factory-plugin/marketplace.json').write_text(json.dumps({'plugins': [
         {'name': 'claude-octopus', 'version': version}]}, indent=2))
+    (root / '.github/plugin/plugin.json').write_text(json.dumps({
+        'name': 'claude-octopus', 'description': 'Native fixture plugin', 'version': version, 'skills': './portable-skills/'}, indent=2))
+    (root / '.github/plugin/marketplace.json').write_text(json.dumps({
+        'name': 'claude-octopus-marketplace', 'metadata': {'version': version},
+        'plugins': [{'name': 'claude-octopus', 'source': './', 'version': version}]}, indent=2))
+    (root / 'adapters/gemini/gemini-extension.json').write_text(json.dumps({
+        'name': 'claude-octopus', 'description': 'Native fixture plugin', 'version': version, 'contextFileName': 'OCTOPUS.md'}, indent=2))
+    (root / 'adapters/devin/.devin-plugin/plugin.json').write_text(json.dumps({
+        'name': 'claude-octopus', 'description': 'Native fixture plugin', 'version': version}, indent=2))
+    (root / 'portable/OCTOPUS.md').write_text('# Portable fixture\n')
+    (root / 'adapters/gemini/OCTOPUS.md').write_text('# Portable fixture\n')
+    (root / 'adapters/devin/AGENTS.md').write_text('# Portable fixture\n')
     (root / 'package.json').write_text(json.dumps({'version': version, 'files': [
         '.claude-plugin/', '.codex-plugin/', '.cursor-plugin/', '.factory-plugin/',
-        '.opencode/', '.mcp.json', 'bin/', 'managed-settings.d/', 'skills/', 'docs/']}, indent=2))
+        '.github/plugin/', '.opencode/', '.mcp.json', 'adapters/', 'bin/', 'managed-settings.d/',
+        'portable/', 'portable-skills/', 'skills/', 'docs/']}, indent=2))
     (root / 'README.md').write_text('Version-' + version + '\n')
     (root / 'CHANGELOG.md').write_text('## [' + version + '] - 2026-01-01\n\nFixture release.\n')
     (root / 'commands/fixture.md').write_text('---\ncommand: fixture\n---\n')
@@ -258,6 +276,7 @@ with tempfile.TemporaryDirectory(prefix='release-readonly-', dir=sys.argv[2]) as
     fixture_skill = (root / 'skills/flow-fixture/SKILL.md').read_text()
     (root / '.claude/skills/flow-fixture/SKILL.md').write_text(fixture_skill)
     (root / 'codex-skills/flow-fixture/SKILL.md').write_text(fixture_skill)
+    (root / 'portable-skills/flow-fixture/SKILL.md').write_text(fixture_skill)
     codex_manifest = root / '.codex-plugin/plugin.json'
     codex_data = json.loads(codex_manifest.read_text())
     codex_data['skills'] = './codex-skills/'
