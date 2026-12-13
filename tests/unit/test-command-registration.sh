@@ -481,34 +481,22 @@ fi
 
 test_case "/octo:usage preserves banner-free JSON output and supports --view costs"
 usage_cmd="$PROJECT_ROOT/commands/usage.md"
-usage_runtime="$TEST_TMP_DIR/usage-runtime"
-mkdir -p "$usage_runtime/scripts/helpers"
-cat > "$usage_runtime/scripts/helpers/usage-report.sh" <<'HELPER'
-#!/usr/bin/env bash
-printf '%s\n' "$*"
-HELPER
-chmod +x "$usage_runtime/scripts/helpers/usage-report.sh"
-usage_script="$(awk '/^```bash$/{capture=1; next} capture && /^```$/{exit} capture{print}' "$usage_cmd")"
-usage_default_out="$(CLAUDE_PLUGIN_ROOT="$usage_runtime" "$BASH" -c "$(sed 's/\$ARGUMENTS//g' <<<"$usage_script")")"
-usage_costs_table_out="$(CLAUDE_PLUGIN_ROOT="$usage_runtime" "$BASH" -c "$(sed 's/\$ARGUMENTS/--view costs/g' <<<"$usage_script")")"
-usage_costs_json_out="$(CLAUDE_PLUGIN_ROOT="$usage_runtime" "$BASH" -c "$(sed 's/\$ARGUMENTS/--view costs --format json/g' <<<"$usage_script")")"
-usage_costs_eq_out="$(CLAUDE_PLUGIN_ROOT="$usage_runtime" "$BASH" -c "$(sed 's/\$ARGUMENTS/--view=costs --format=json/g' <<<"$usage_script")")"
-usage_costs_multiws_out="$(CLAUDE_PLUGIN_ROOT="$usage_runtime" "$BASH" -c "$(sed 's/\$ARGUMENTS/--view  costs   --format  json/g' <<<"$usage_script")")"
-usage_costs_tabs_out="$(CLAUDE_PLUGIN_ROOT="$usage_runtime" "$BASH" -c "$(sed $'s/\\$ARGUMENTS/--view\tcosts\t--format\tcsv/g' <<<"$usage_script")")"
-usage_missing_val_out="$(CLAUDE_PLUGIN_ROOT="$usage_runtime" "$BASH" -c "$(sed 's/\$ARGUMENTS/--view --format json/g' <<<"$usage_script")")"
-if [[ "$usage_default_out" == "--view usage --format table" ]] &&
-   [[ "$usage_costs_table_out" == "--view costs --format table" ]] &&
-   [[ "$usage_costs_json_out" == "--view costs --format json" ]] &&
-   [[ "$usage_costs_eq_out" == "--view costs --format json" ]] &&
-   [[ "$usage_costs_multiws_out" == "--view costs --format json" ]] &&
-   [[ "$usage_costs_tabs_out" == "--view costs --format csv" ]] &&
-   [[ "$usage_missing_val_out" == "--view usage --format json" ]] &&
+usage_json_dir="$(mktemp -d "$TEST_TMP_DIR/usage-json.XXXXXX")"
+mkdir -p "$usage_json_dir/usage" "$usage_json_dir/results"
+usage_costs_json_out="$(bash "$PROJECT_ROOT/scripts/helpers/usage-report.sh" \
+  --view costs --format json \
+  --usage-dir "$usage_json_dir/usage" \
+  --results-dir "$usage_json_dir/results")"
+if jq -e '.schema == "claude-code/usage-v1" and .view == "costs"' <<<"$usage_costs_json_out" >/dev/null &&
    grep -Fq 'For table output, **Your first output line MUST be:**' "$usage_cmd" &&
    grep -Fq 'emit only the helper output with no banner' "$usage_cmd" &&
-   grep -Fq 'emit only the helper'\''s raw output with no banner' "$usage_cmd"; then
+   grep -Fq 'For JSON (`--format json` or machine-readable output) or CSV (`--format csv`), emit only the helper'\''s raw output with no banner' "$usage_cmd" &&
+   grep -Fq -- '--view costs' "$usage_cmd" &&
+   grep -Fq -- '--format json' "$usage_cmd" &&
+   ! grep -Fq '$ARGUMENTS' "$usage_cmd"; then
   test_pass
 else
-  test_fail "usage.md must preserve standalone JSON output and forward --view costs --format json (default=$usage_default_out costs_table=$usage_costs_table_out costs_json=$usage_costs_json_out costs_eq=$usage_costs_eq_out multiws=$usage_costs_multiws_out tabs=$usage_costs_tabs_out missing_val=$usage_missing_val_out)"
+  test_fail "usage.md must preserve standalone JSON output for --view costs and machine-readable requests without relying on \$ARGUMENTS shell substitution"
 fi
 
 for mode in budget standard premium; do

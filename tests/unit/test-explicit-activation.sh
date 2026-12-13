@@ -359,10 +359,10 @@ auto_router_hooks_cases() {
 
     test_case "resolves /octo:cost to canonical /octo:usage rather than deprecated costs"
     output="$(run_prompt_hook "/octo:cost --format json" "off")"
-    if [[ "$output" == *'Alias resolved: /octo:cost -> /octo:usage'* ]] && [[ "$output" == *'/commands/usage.md'* ]] && [[ "$output" != *'/commands/costs.md'* ]]; then
+    if [[ "$output" == *'Alias resolved: /octo:cost -> /octo:usage'* ]] && [[ "$output" == *'/commands/usage.md'* ]] && [[ "$output" != *'/commands/costs.md'* ]] && [[ "$output" == *'with arguments \"--format json\"'* ]]; then
         test_pass
     else
-        test_fail "expected cost alias to resolve to usage, got: ${output:-<empty>}"
+        test_fail "expected cost alias to resolve to usage with forwarded arguments, got: ${output:-<empty>}"
     fi
 
     test_case "treats /octo:usage directly as a registered command"

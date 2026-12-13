@@ -15,41 +15,25 @@ Produce a per-provider, per-skill, and per-MCP-server cost and token breakdown f
 
 ### STEP 1: Run the report helper
 
-Choose the view (`usage` by default, or `costs` when `--view costs` / `--view=costs` is passed for the cost-focused compatibility view formerly at `/octo:costs`) and format (`table` by default, `json` when the user asks for machine-readable output or passes `--format json` / `--format=json`, or `csv` for `--format csv` / `--format=csv`), then invoke the helper once:
+Choose the view (`usage` by default, or `costs` when the user passes `--view costs` or wants the cost-focused compatibility view formerly at `/octo:costs`) and format (`table` by default, `json` when the user asks for machine-readable output or passes `--format json`, or `csv` when the user passes `--format csv`), then run the matching command once:
 
 ```bash
 OCTO_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
-helper="$OCTO_ROOT/scripts/helpers/usage-report.sh"
-if [[ ! -x "$helper" ]]; then
-  echo "ERROR: Claude Octopus usage report helper is unavailable. Run /octo:setup." >&2
-  exit 1
-fi
-view="usage"
-format="table"
-args_raw="$ARGUMENTS"
-expect=""
-set -f
-for tok in $args_raw; do
-  case "$expect:$tok" in
-    view:costs) view="costs"; expect=""; continue ;;
-    view:usage) view="usage"; expect=""; continue ;;
-    format:json) format="json"; expect=""; continue ;;
-    format:csv) format="csv"; expect=""; continue ;;
-    format:table) format="table"; expect=""; continue ;;
-  esac
-  expect=""
-  case "$tok" in
-    --view) expect="view" ;;
-    --view=costs) view="costs" ;;
-    --view=usage) view="usage" ;;
-    --format) expect="format" ;;
-    --format=json) format="json" ;;
-    --format=csv) format="csv" ;;
-    --format=table) format="table" ;;
-  esac
-done
-set +f
-"$helper" --view "$view" --format "$format"
+"$OCTO_ROOT/scripts/helpers/usage-report.sh" --view usage --format table
+```
+
+If the user asked for machine-readable output (or passed `--format json`):
+
+```bash
+OCTO_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
+"$OCTO_ROOT/scripts/helpers/usage-report.sh" --view usage --format json
+```
+
+For the cost-focused compatibility view (formerly `/octo:costs`), pass `--view costs` (and combine with `--format json` or `--format csv` when requested):
+
+```bash
+OCTO_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}"
+"$OCTO_ROOT/scripts/helpers/usage-report.sh" --view costs --format table
 ```
 
 The helper reads:
@@ -58,7 +42,7 @@ The helper reads:
 
 ### STEP 2: Present the breakdown
 
-For JSON (`--format json`) or CSV (`--format csv`), emit only the helper's raw output with no banner, markdown fences, or interpretation commentary.
+For JSON (`--format json` or machine-readable output) or CSV (`--format csv`), emit only the helper's raw output with no banner, markdown fences, or interpretation commentary.
 
 For table output, show the helper's table output directly, then add a one-paragraph interpretation:
 - Which provider drove the most estimated cost
