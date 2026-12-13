@@ -716,6 +716,9 @@ test('auto-repair checks only the exact top-level statusLine with Node, jq, pyth
         ['nested beside a custom HUD', { env: { statusLine: STABLE_COMMAND }, statusLine: { type: 'command', command: 'myhud' } }, false],
         ['redirection into an Octopus-looking path', { statusLine: { type: 'command', command: 'myhud</tmp/r/hooks/octopus-statusline.sh' } }, false],
         ['multiline top-level Octopus statusLine', { a: { b: '}' }, statusLine: { type: 'command', command: STABLE_COMMAND, padding: 0 } }, true],
+        ['space inside a quoted filename', { statusLine: { type: 'command', command: 'bash "/tmp/review/hooks/octopus-statusline.sh custom"' } }, false],
+        ['single-quoted filename with a space', { statusLine: "bash '/tmp/review/hooks/octopus-statusline.sh custom'" }, false],
+        ['quoted directory with a space', { statusLine: { type: 'command', command: 'bash "/tmp/my dir/hooks/octopus-statusline.sh"' } }, true],
     ];
     for (const parser of ['node', 'jq', 'python3', 'none']) {
         await t.test(parser, (st) => {
@@ -776,4 +779,143 @@ test('install-deps installs the resolver by temp file and rename, and refuses a 
     assert.match(refused.stderr, /symlink or directory/);
     assert.deepEqual(fs.readdirSync(dst), []);
     assert.deepEqual(fs.readdirSync(octo), ['statusline.sh']);
+});
+
+// ── Round 3 review regressions ──────────────────────────────────────────────
+
+const INSTALL_DEPS = path.join(ROOT, 'scripts', 'install-deps.sh');
+
+/** The source of a top-level shell function in a script. */
+function shellFunction(file, name) {
+    const text = fs.readFileSync(file, 'utf8');
+    const start = text.indexOf(`\n${name}() {\n`);
+    assert.ok(start >= 0, `${name} in ${file}`);
+    return text.slice(start + 1, text.indexOf('\n}\n', start) + 2);
+}
+
+function statusTemps(dir) {
+    return fs.readdirSync(dir).filter((name) => name.startsWith('.statusline.sh.'));
+}
+
+test('the no-Node matcher splits words exactly like invokedOctopusScript', () => {
+    const fn = shellFunction(HOOK, 'command_is_octopus');
+    const corpus = [
+        STABLE_COMMAND, VERSIONED,
+        'bash "/tmp/review/hooks/octopus-statusline.sh custom"',
+        "bash '/tmp/review/hooks/octopus-statusline.sh custom'",
+        'bash "/tmp/my dir/hooks/octopus-statusline.sh"',
+        "bash '/tmp/my dir/hooks/octopus-statusline.sh' --x",
+        'bash /tmp/my\\ dir/hooks/octopus-statusline.sh',
+        'bash "/tmp/a\\"b/hooks/octopus-statusline.sh"',
+        'bash "$HOME/.claude-octopus/statusline.sh"',
+        'bash ${HOME}/.claude-octopus/statusline.sh',
+        '~/.claude-octopus/statusline.sh',
+        '"~/.claude-octopus/statusline.sh"',
+        '/.claude-octopus/statusline.sh',
+        'FOO=1 bash ~/.claude-octopus/statusline.sh',
+        '/usr/bin/env FOO=1 bash \'/opt/x/hooks/octopus-statusline.sh\'',
+        'env bash /x/hooks/octopus-statusline.sh',
+        'hooks/octopus-statusline.sh',
+        'bash /x/hooks/octopus-statusline.sh # c',
+        'bash /x/hooks/octopus-statusline.sh#c',
+        'myhud # ~/.claude-octopus/statusline.sh',
+        'bash ~/my.sh ~/.claude-octopus/statusline.sh',
+        'bash -c ~/.claude-octopus/statusline.sh',
+        'bash ~/.claude-octopus/statusline.sh; echo',
+        'bash "~/.claude-octopus/statusline.sh',
+        "bash '~/.claude-octopus/statusline.sh",
+        'bash "$(echo /x)/hooks/octopus-statusline.sh"',
+        'bash "`echo /x`/hooks/octopus-statusline.sh"',
+        'bash $(echo ~/.claude-octopus/statusline.sh)',
+        'bash /x/hooks/octopus-statusline.sh\\',
+        'myhud</tmp/r/hooks/octopus-statusline.sh',
+        '(bash /x/hooks/octopus-statusline.sh)',
+        '\tbash\t/x/hooks/octopus-statusline.sh\t',
+        '', '   ',
+    ];
+    const script = `${fn}\nfor c in "$@"; do if command_is_octopus "$c"; then echo 1; else echo 0; fi; done`;
+    const res = spawnSync('bash', ['-euo', 'pipefail', '-c', script, '_', ...corpus], { encoding: 'utf8', timeout: 10000 });
+    assert.equal(res.status, 0, res.stderr);
+    const got = res.stdout.trim().split('\n');
+    corpus.forEach((c, i) => assert.equal(got[i] === '1', invokedOctopusScript(c) !== null, JSON.stringify(c)));
+});
+
+test('octo_rename_exact never moves the temp file into a directory, in every interpreter regime', async (t) => {
+    const fn = shellFunction(INSTALL_DEPS, 'octo_rename_exact');
+    assert.equal(shellFunction(HOOK, 'octo_rename_exact'), fn, 'installer and hook share one helper');
+    for (const tool of ['node', 'python3', 'perl', 'mv']) {
+        await t.test(tool, (st) => {
+            const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'octo-slm-bin-'));
+            st.after(() => fs.rmSync(bin, { recursive: true, force: true }));
+            for (const name of ['bash', tool]) {
+                const found = name === 'node' ? process.execPath : spawnSync('bash', ['-c', `command -v ${name}`], { encoding: 'utf8' }).stdout.trim();
+                if (!found) { st.skip(`${name} not installed`); return; }
+                fs.symlinkSync(found, path.join(bin, name));
+            }
+            const dir = tmpHome(st);
+            const rename = (from, to) => spawnSync(path.join(bin, 'bash'), ['-c', `${fn}\nocto_rename_exact "$1" "$2"`, '_', from, to], {
+                env: { PATH: bin }, encoding: 'utf8', timeout: 10000,
+            });
+            const tmp = path.join(dir, '.statusline.sh.x');
+            const dst = path.join(dir, 'statusline.sh');
+
+            fs.writeFileSync(tmp, 'new\n');
+            fs.mkdirSync(dst);
+            assert.notEqual(rename(tmp, dst).status, 0, 'directory at the destination fails');
+            assert.deepEqual(fs.readdirSync(dst), [], 'nothing placed inside the directory');
+            assert.equal(fs.readFileSync(tmp, 'utf8'), 'new\n');
+
+            fs.rmdirSync(dst);
+            const target = path.join(dir, 'target');
+            fs.writeFileSync(target, 'keep\n');
+            fs.symlinkSync(target, dst);
+            assert.equal(rename(tmp, dst).status, 0);
+            assert.equal(fs.lstatSync(dst).isSymbolicLink(), false, 'symlink replaced, not followed');
+            assert.equal(fs.readFileSync(dst, 'utf8'), 'new\n');
+            assert.equal(fs.readFileSync(target, 'utf8'), 'keep\n');
+            assert.equal(fs.existsSync(tmp), false);
+        });
+    }
+});
+
+/** A PATH whose `node` runs `action` before a `node -e` rename, then (for plant) the real node. */
+function renameStubPath(t, action) {
+    const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'octo-slm-stub-'));
+    t.after(() => fs.rmSync(bin, { recursive: true, force: true }));
+    const body = action === 'fail'
+        ? 'if [ "$1" = -e ]; then exit 1; fi'
+        : 'if [ "$1" = -e ]; then for last; do :; done; rm -f "$last"; mkdir "$last"; fi';
+    fs.writeFileSync(path.join(bin, 'node'), `#!/bin/sh\n${body}\nexec ${JSON.stringify(process.execPath)} "$@"\n`, { mode: 0o755 });
+    return `${bin}:${process.env.PATH}`;
+}
+
+test('a failed or raced final rename leaves no temp file and nothing inside a planted directory', async (t) => {
+    for (const action of ['fail', 'plant']) {
+        await t.test(`install-deps ${action}`, (st) => {
+            const home = tmpHome(st);
+            const octo = path.join(home, '.claude-octopus');
+            const res = spawnSync('bash', [INSTALL_DEPS, 'install-statusline'], {
+                env: envFor(home, { PATH: renameStubPath(st, action) }), encoding: 'utf8', timeout: 20000,
+            });
+            assert.notEqual(res.status, 0);
+            assert.match(res.stderr, /could not rename/);
+            assert.deepEqual(statusTemps(octo), []);
+            const dst = path.join(octo, 'statusline.sh');
+            if (action === 'plant') assert.deepEqual(fs.readdirSync(dst), []);
+            else assert.equal(fs.existsSync(dst), false);
+        });
+        await t.test(`auto-repair ${action}`, (st) => {
+            const home = tmpHome(st);
+            installResolver(home);
+            const octo = path.join(home, '.claude-octopus');
+            const res = spawnSync('bash', [HOOK], {
+                env: envFor(home, { CLAUDE_PLUGIN_ROOT: ROOT, PATH: renameStubPath(st, action) }), encoding: 'utf8', timeout: 10000,
+            });
+            assert.notEqual(res.status, 0);
+            assert.deepEqual(statusTemps(octo), []);
+            const dst = path.join(octo, 'statusline.sh');
+            if (action === 'plant') assert.deepEqual(fs.readdirSync(dst), []);
+            else assert.equal(fs.readFileSync(dst, 'utf8'), '#!/bin/bash\n', 'stale resolver kept');
+        });
+    }
 });

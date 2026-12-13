@@ -19,6 +19,20 @@ source "${PLUGIN_ROOT}/scripts/lib/plugin-root.sh" 2>/dev/null || true
 
 has_cmd() { command -v "$1" &>/dev/null; }
 
+# rename(2) with $2 as an exact pathname: a directory at $2 fails (EISDIR) instead of receiving $1.
+octo_rename_exact() {
+    if command -v node >/dev/null 2>&1; then
+        node -e 'require("node:fs").renameSync(process.argv[1], process.argv[2])' "$1" "$2" 2>/dev/null
+    elif command -v python3 >/dev/null 2>&1; then
+        python3 -I -c 'import os, sys; os.rename(sys.argv[1], sys.argv[2])' "$1" "$2" 2>/dev/null
+    elif command -v perl >/dev/null 2>&1; then
+        perl -e 'rename($ARGV[0], $ARGV[1]) or exit 1' "$1" "$2"
+    else
+        # GNU mv -T; BSD mv rejects -T without moving anything.
+        mv -T -f "$1" "$2" 2>/dev/null
+    fi
+}
+
 # Stale versioned plugin cache statusLine path, for any marketplace slug.
 OCTO_STALE_STATUSLINE_RE='plugins/cache/[^/"]+/octo/[^/"]+/hooks/octopus-statusline\.sh'
 
@@ -237,13 +251,17 @@ install_statusline() {
         rm -f "$tmp"
         return 1
     fi
-    # Checked last so mv never moves the temp file into a directory or symlinked directory.
+    # Reported here; octo_rename_exact also fails on a directory planted after this check.
     if [[ -L "$dst" || -d "$dst" ]]; then
         rm -f "$tmp"
         echo "ERROR: $dst is a symlink or directory; refusing to replace it. Remove it and re-run." >&2
         return 1
     fi
-    mv -f "$tmp" "$dst"
+    if ! octo_rename_exact "$tmp" "$dst"; then
+        rm -f "$tmp"
+        echo "ERROR: could not rename the statusline resolver into $dst" >&2
+        return 1
+    fi
     echo "✓ Installed statusline resolver to $dst"
 
     # Let the JSON-safe migrator decide whether repair is needed; it is a no-op otherwise.

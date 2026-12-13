@@ -23,8 +23,80 @@ RESOLVER_SRC="${PLUGIN_DIR}/hooks/statusline-resolver.sh"
 RESOLVER_DST="$HOME/.claude-octopus/statusline.sh"
 SETTINGS="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json"
 
+# rename(2) with $2 as an exact pathname: a directory at $2 fails (EISDIR) instead of receiving $1.
+octo_rename_exact() {
+    if command -v node >/dev/null 2>&1; then
+        node -e 'require("node:fs").renameSync(process.argv[1], process.argv[2])' "$1" "$2" 2>/dev/null
+    elif command -v python3 >/dev/null 2>&1; then
+        python3 -I -c 'import os, sys; os.rename(sys.argv[1], sys.argv[2])' "$1" "$2" 2>/dev/null
+    elif command -v perl >/dev/null 2>&1; then
+        perl -e 'rename($ARGV[0], $ARGV[1]) or exit 1' "$1" "$2"
+    else
+        # GNU mv -T; BSD mv rejects -T without moving anything.
+        mv -T -f "$1" "$2" 2>/dev/null
+    fi
+}
+
 # Never write through a symlink or into a directory at the destination.
 [[ -L "$RESOLVER_DST" || -d "$RESOLVER_DST" ]] && exit 0
+
+# True when cmd is one simple command whose program (after VAR=x, env, bash, or sh) is an
+# Octopus script. Bash 3.2 port of shellWords and invokedOctopusScript in statusline-migrate.mjs.
+command_is_octopus() {
+    local s="$1" n=${#1} i=0 c d q cur="" in=0 re='^[A-Za-z_][A-Za-z0-9_]*='
+    local -a words=()
+    [[ "$s" != *$'\n'* && "$s" != *$'\r'* ]] || return 1
+    while (( i < n )); do
+        c="${s:i:1}"
+        case "$c" in
+            "'")
+                q="${s:i+1}"
+                [[ "$q" == *"'"* ]] || return 1
+                q="${q%%\'*}"
+                cur="$cur$q"; in=1; i=$(( i + 1 + ${#q} )) ;;
+            '"')
+                in=1
+                while :; do
+                    i=$(( i + 1 ))
+                    (( i < n )) || return 1
+                    d="${s:i:1}"
+                    case "$d" in
+                        '"') break ;;
+                        '`') return 1 ;;
+                        \$) [[ "${s:i+1:1}" != '(' ]] || return 1 ;;
+                        \\) case "${s:i+1:1}" in '"'|\\|\$|'`') i=$(( i + 1 )); d="${s:i:1}" ;; esac ;;
+                    esac
+                    cur="$cur$d"
+                done ;;
+            \\)
+                (( i + 1 < n )) || return 1
+                i=$(( i + 1 )); cur="$cur${s:i:1}"; in=1 ;;
+            ' '|$'\t')
+                (( in )) && words[${#words[@]}]="$cur"
+                cur=""; in=0 ;;
+            ';'|'&'|'|'|'<'|'>'|'('|')'|'`') return 1 ;;
+            *)
+                (( in )) || [[ "$c" != '#' ]] || break
+                [[ "$c" != \$ || "${s:i+1:1}" != '(' ]] || return 1
+                cur="$cur$c"; in=1 ;;
+        esac
+        i=$(( i + 1 ))
+    done
+    (( in )) && words[${#words[@]}]="$cur"
+    n=${#words[@]}; i=0
+    while (( i < n )) && [[ "${words[i]}" =~ $re ]]; do i=$(( i + 1 )); done
+    if [[ "${words[i]-}" == env || "${words[i]-}" == /usr/bin/env ]]; then
+        i=$(( i + 1 ))
+        while (( i < n )) && [[ "${words[i]}" =~ $re ]]; do i=$(( i + 1 )); done
+    fi
+    case "${words[i]-}" in bash|sh|/bin/bash|/bin/sh|/usr/bin/bash|/usr/bin/sh) i=$(( i + 1 )) ;; esac
+    case "${words[i]-}" in
+        hooks/octopus-statusline.sh|*/hooks/octopus-statusline.sh) return 0 ;;
+        \~/.claude-octopus/statusline.sh|\$HOME/.claude-octopus/statusline.sh|\$\{HOME\}/.claude-octopus/statusline.sh) return 0 ;;
+        /*/.claude-octopus/statusline.sh) return 0 ;;
+    esac
+    return 1
+}
 
 # True when the top-level statusLine entry itself invokes an Octopus statusline script.
 statusline_is_octopus() {
@@ -60,9 +132,7 @@ print(c)
         # shortcut: with no Node, jq, or python3, fail closed rather than guess from raw text.
         return 1
     fi
-    # One simple command whose program (optionally via bash or sh) is an Octopus script.
-    [[ "$cmd" != *[\;\&\|\<\>\(\)\`#]* && "$cmd" != *'$('* ]] || return 1
-    printf '%s' "$cmd" | grep -qE "^[[:space:]]*(((/usr)?/bin/)?(bash|sh)[[:space:]]+)?[\"']?((~|\\\$HOME|\\\$\{HOME\}|/[^[:space:]\"']*)/\.claude-octopus/statusline\.sh|([^[:space:]\"']*/)?hooks/octopus-statusline\.sh)[\"']?([[:space:]]|$)"
+    command_is_octopus "$cmd"
 }
 
 # Do not install or configure a statusline merely because Octopus is present.
@@ -74,11 +144,10 @@ if [[ -f "$RESOLVER_SRC" ]] && ! diff -q "$RESOLVER_SRC" "$RESOLVER_DST" &>/dev/
     mkdir -p "$(dirname "$RESOLVER_DST")"
     # Rename over the destination so a symlink planted after the check is replaced, not followed.
     tmp="$(mktemp "$(dirname "$RESOLVER_DST")/.statusline.sh.XXXXXX")"
-    cp "$RESOLVER_SRC" "$tmp"
-    chmod 755 "$tmp"
-    # Re-check right before the rename: mv into a directory would nest the temp file.
+    if ! cp "$RESOLVER_SRC" "$tmp" || ! chmod 755 "$tmp"; then rm -f "$tmp"; exit 1; fi
     if [[ -L "$RESOLVER_DST" || -d "$RESOLVER_DST" ]]; then rm -f "$tmp"; exit 0; fi
-    mv -f "$tmp" "$RESOLVER_DST"
+    # Exact-pathname rename: a directory planted after the check fails instead of receiving tmp.
+    if ! octo_rename_exact "$tmp" "$RESOLVER_DST"; then rm -f "$tmp"; exit 1; fi
 fi
 
 : # pass-through — current hook schema treats silence as continue
