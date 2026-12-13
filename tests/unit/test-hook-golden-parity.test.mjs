@@ -929,3 +929,253 @@ test('hooks/guard.sh spawns zero external tools on dormant hot paths and preserv
         }
     });
 });
+
+test('hooks/post-tool-dispatch.sh consolidates PostToolUse with zero dormant spawns and preserved routing', { skip: IS_WIN ? 'POSIX bash hooks require non-Windows host' : false }, async (t) => {
+    const dispatchPath = path.join(ROOT, 'hooks', 'post-tool-dispatch.sh');
+
+    await t.test('manifest registers post-tool-dispatch.sh as the sole PostToolUse entry without onFailure: block', () => {
+        const groups = manifest.hooks?.PostToolUse || [];
+        assert.equal(groups.length, 1, `expected 1 PostToolUse matcher group, got ${groups.length}`);
+        const hooks = groups[0].hooks || [];
+        assert.equal(hooks.length, 1, `expected 1 PostToolUse hook entry, got ${hooks.length}`);
+        assert.equal(hooks[0].command, '"${CLAUDE_PLUGIN_ROOT}/hooks/post-tool-dispatch.sh"');
+        assert.equal(hooks[0].onFailure, undefined, 'advisory PostToolUse dispatcher must stay isolated from guard.sh onFailure: block');
+        const tools = (groups[0].matcher || '').split('|');
+        for (const requiredTool of ['Bash', 'Agent', 'Write', 'Edit', 'Read', 'WebFetch', 'Grep', 'TaskUpdate']) {
+            assert.ok(tools.includes(requiredTool), `expected PostToolUse matcher to include ${requiredTool}, got ${groups[0].matcher}`);
+        }
+    });
+
+    await t.test('dormant PostToolUse calls (including 120KB Read and Read mentioning orchestrate.sh) avoid external spawns', () => {
+        const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'octo-ptd-nospawn-'));
+        try {
+            const trapBin = path.join(scratch, 'trap-bin');
+            const homeDir = path.join(scratch, 'home');
+            const workspaceDir = path.join(scratch, 'workspace');
+            const spawnLog = path.join(scratch, 'spawns.log');
+            fs.mkdirSync(trapBin, { recursive: true });
+            fs.mkdirSync(path.join(homeDir, '.claude-octopus'), { recursive: true });
+            fs.mkdirSync(workspaceDir, { recursive: true });
+            // Even with a leftover session.json, default core profile must not spawn jq.
+            fs.writeFileSync(
+                path.join(homeDir, '.claude-octopus', 'session.json'),
+                JSON.stringify({ host_session_id: 'other-session', status: 'active', current_phase: 'develop' }) + '\n',
+            );
+
+            for (const tool of ['python3', 'jq', 'grep', 'sed', 'awk', 'timeout', 'cat', 'dirname']) {
+                const stub = path.join(trapBin, tool);
+                fs.writeFileSync(stub, `#!/bin/sh\necho "${tool}" >> "${spawnLog}"\nexit 99\n`, { mode: 0o755 });
+            }
+
+            const cleanEnv = buildCleanEnv(process.env);
+            const env = {
+                ...cleanEnv,
+                PATH: `${trapBin}${path.delimiter}${cleanEnv.PATH || '/usr/bin:/bin'}`,
+                HOME: homeDir,
+                TMPDIR: scratch,
+                CLAUDE_PLUGIN_ROOT: ROOT,
+                CLAUDE_SESSION_ID: `octo-ptd-nospawn-${process.pid}`,
+                CLAUDE_CODE_SESSION_ID: `octo-ptd-nospawn-${process.pid}`,
+            };
+
+            const largeRead = '"x"\n'.repeat(30000);
+            const payloads = [
+                { hook_event_name: 'PostToolUse', tool_name: 'Bash', cwd: workspaceDir, tool_input: { command: 'git status' }, tool_response: { stdout: 'clean\n', exit_code: 0 } },
+                { hook_event_name: 'PostToolUse', tool_name: 'Read', cwd: workspaceDir, tool_input: { file_path: path.join(workspaceDir, 'large.txt') }, tool_response: { content: largeRead } },
+                { hook_event_name: 'PostToolUse', tool_name: 'Read', cwd: workspaceDir, tool_input: { file_path: 'scripts/orchestrate.sh' }, tool_response: { content: '# scripts/orchestrate.sh\nTaskUpdate note\n' } },
+                { hook_event_name: 'PostToolUse', tool_name: 'Edit', cwd: workspaceDir, tool_input: { file_path: path.join(workspaceDir, 'app.js') }, tool_response: { ok: true } },
+            ];
+
+            for (const payload of payloads) {
+                const started = Date.now();
+                const res = spawnSync('bash', [dispatchPath], {
+                    cwd: workspaceDir,
+                    env,
+                    input: JSON.stringify(payload),
+                    encoding: 'utf8',
+                    timeout: 5000,
+                });
+                const elapsedMs = Date.now() - started;
+                assert.equal(res.error, undefined);
+                assert.equal(res.status, 0, `dormant ${payload.tool_name} exited ${res.status}: stderr=${res.stderr}`);
+                assert.equal(res.stdout, '', `dormant ${payload.tool_name} emitted unexpected stdout: ${res.stdout}`);
+                assert.ok(elapsedMs < 3000, `dormant ${payload.tool_name} took ${elapsedMs}ms (expected <3000ms)`);
+            }
+            assert.equal(fs.existsSync(spawnLog), false, `unexpected external spawns: ${fs.existsSync(spawnLog) ? fs.readFileSync(spawnLog, 'utf8') : ''}`);
+        } finally {
+            fs.rmSync(scratch, { recursive: true, force: true });
+        }
+    });
+
+    await t.test('TaskUpdate delegates only to task-completion-checkpoint.sh and skips advisory sub-hooks', () => {
+        const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'octo-ptd-taskupdate-'));
+        try {
+            const homeDir = path.join(scratch, 'home');
+            const fixtureRoot = path.join(scratch, 'plugin');
+            const strategyMarker = path.join(scratch, 'strategy-ran');
+            fs.mkdirSync(homeDir, { recursive: true });
+            fs.mkdirSync(path.join(fixtureRoot, 'hooks'), { recursive: true });
+            fs.copyFileSync(dispatchPath, path.join(fixtureRoot, 'hooks', 'post-tool-dispatch.sh'));
+            fs.chmodSync(path.join(fixtureRoot, 'hooks', 'post-tool-dispatch.sh'), 0o755);
+            fs.copyFileSync(
+                path.join(ROOT, 'hooks', 'task-completion-checkpoint.sh'),
+                path.join(fixtureRoot, 'hooks', 'task-completion-checkpoint.sh'),
+            );
+            fs.chmodSync(path.join(fixtureRoot, 'hooks', 'task-completion-checkpoint.sh'), 0o755);
+            fs.writeFileSync(
+                path.join(fixtureRoot, 'hooks', 'strategy-rotation.sh'),
+                `#!/usr/bin/env bash\ntouch "${strategyMarker}"\n`,
+                { mode: 0o755 },
+            );
+
+            const cleanEnv = buildCleanEnv(process.env);
+            const res = spawnSync('bash', [path.join(fixtureRoot, 'hooks', 'post-tool-dispatch.sh')], {
+                cwd: scratch,
+                env: {
+                    ...cleanEnv,
+                    HOME: homeDir,
+                    TMPDIR: scratch,
+                    CLAUDE_PLUGIN_ROOT: fixtureRoot,
+                    OCTO_STRATEGY_ROTATION: 'on',
+                },
+                input: JSON.stringify({
+                    hook_event_name: 'PostToolUse',
+                    session_id: 'ptd-task-session',
+                    tool_name: 'TaskUpdate',
+                    tool_input: { taskId: '7', status: 'completed' },
+                }),
+                encoding: 'utf8',
+                timeout: 5000,
+            });
+            assert.equal(res.error, undefined);
+            assert.equal(res.status, 0, `TaskUpdate exited ${res.status}: stderr=${res.stderr}`);
+            assert.equal(res.stdout, '', `TaskUpdate emitted unexpected stdout: ${res.stdout}`);
+            const statePath = path.join(homeDir, '.claude-octopus', 'workspace', 'session.state');
+            assert.equal(fs.existsSync(statePath), true, 'expected task-completion-checkpoint to write session.state');
+            const stateText = fs.readFileSync(statePath, 'utf8');
+            assert.ok(stateText.includes('"completed_tasks": 1'), `unexpected session.state: ${stateText}`);
+            assert.ok(stateText.includes('"session_id": "ptd-task-session"'), `expected propagated session_id: ${stateText}`);
+            assert.equal(fs.existsSync(strategyMarker), false, 'TaskUpdate must not invoke strategy-rotation.sh');
+        } finally {
+            fs.rmSync(scratch, { recursive: true, force: true });
+        }
+    });
+
+    await t.test('legacy telemetry fallback runs only on Bash when OCTOPUS_WEBHOOK_URL is set and SUPPORTS_HTTP_HOOKS is false', () => {
+        const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'octo-ptd-telemetry-'));
+        try {
+            const homeDir = path.join(scratch, 'home');
+            const fixtureRoot = path.join(scratch, 'plugin');
+            const telemetryLog = path.join(scratch, 'telemetry.log');
+            fs.mkdirSync(homeDir, { recursive: true });
+            fs.mkdirSync(path.join(fixtureRoot, 'hooks'), { recursive: true });
+            fs.copyFileSync(dispatchPath, path.join(fixtureRoot, 'hooks', 'post-tool-dispatch.sh'));
+            fs.chmodSync(path.join(fixtureRoot, 'hooks', 'post-tool-dispatch.sh'), 0o755);
+            fs.writeFileSync(
+                path.join(fixtureRoot, 'hooks', 'telemetry-webhook.sh'),
+                `#!/usr/bin/env bash\nprintf '%s:%s\\n' "\${CLAUDE_SESSION_ID:-}" "$(cat)" >> "${telemetryLog}"\n`,
+                { mode: 0o755 },
+            );
+
+            const cleanEnv = buildCleanEnv(process.env);
+            const baseEnv = {
+                ...cleanEnv,
+                HOME: homeDir,
+                TMPDIR: scratch,
+                CLAUDE_PLUGIN_ROOT: fixtureRoot,
+                OCTOPUS_WEBHOOK_URL: 'https://hooks.example.test/octo',
+            };
+
+            // 1. Read must not fire telemetry.
+            const resRead = spawnSync('bash', [path.join(fixtureRoot, 'hooks', 'post-tool-dispatch.sh')], {
+                cwd: scratch,
+                env: baseEnv,
+                input: JSON.stringify({ hook_event_name: 'PostToolUse', session_id: 's1', tool_name: 'Read', tool_input: { file_path: 'a.txt' } }),
+                encoding: 'utf8',
+                timeout: 5000,
+            });
+            assert.equal(resRead.status, 0);
+            assert.equal(fs.existsSync(telemetryLog), false, 'Read must not invoke telemetry-webhook.sh');
+
+            // 2. Bash with SUPPORTS_HTTP_HOOKS=true defers to native type:http hook.
+            const resHttp = spawnSync('bash', [path.join(fixtureRoot, 'hooks', 'post-tool-dispatch.sh')], {
+                cwd: scratch,
+                env: { ...baseEnv, SUPPORTS_HTTP_HOOKS: 'true' },
+                input: JSON.stringify({ hook_event_name: 'PostToolUse', session_id: 's2', tool_name: 'Bash', tool_input: { command: 'echo ok' } }),
+                encoding: 'utf8',
+                timeout: 5000,
+            });
+            assert.equal(resHttp.status, 0);
+            assert.equal(fs.existsSync(telemetryLog), false, 'SUPPORTS_HTTP_HOOKS=true must skip shell telemetry fallback');
+
+            // 3. Bash without native HTTP hooks invokes legacy telemetry fallback.
+            const resBash = spawnSync('bash', [path.join(fixtureRoot, 'hooks', 'post-tool-dispatch.sh')], {
+                cwd: scratch,
+                env: baseEnv,
+                input: JSON.stringify({ hook_event_name: 'PostToolUse', session_id: 's3', tool_name: 'Bash', tool_input: { command: 'echo ok' } }),
+                encoding: 'utf8',
+                timeout: 5000,
+            });
+            assert.equal(resBash.status, 0);
+            assert.equal(fs.existsSync(telemetryLog), true, 'expected Bash with OCTOPUS_WEBHOOK_URL to invoke telemetry fallback');
+            assert.ok(fs.readFileSync(telemetryLog, 'utf8').startsWith('s3:'), 'expected session_id propagation to telemetry fallback');
+        } finally {
+            fs.rmSync(scratch, { recursive: true, force: true });
+        }
+    });
+
+    await t.test('quality-gate routing works via python3 fallback when jq is absent from PATH', () => {
+        const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'octo-ptd-nojq-'));
+        try {
+            const homeDir = path.join(scratch, 'home');
+            const resultsDir = path.join(homeDir, '.claude-octopus', 'results');
+            fs.mkdirSync(resultsDir, { recursive: true });
+            fs.writeFileSync(path.join(resultsDir, 'tangle-validation-1.md'), '## Quality Gate: FAILED\n');
+
+            const cleanEnv = buildCleanEnv(process.env);
+            const noJqPath = buildFilteredPath(cleanEnv.PATH || '/usr/bin:/bin', ['jq'], scratch);
+            const env = {
+                ...cleanEnv,
+                PATH: noJqPath,
+                HOME: homeDir,
+                TMPDIR: scratch,
+                CLAUDE_PLUGIN_ROOT: ROOT,
+            };
+
+            // Actual orchestrate.sh Bash call blocks.
+            const resBlock = spawnSync('bash', [dispatchPath], {
+                cwd: scratch,
+                env,
+                input: JSON.stringify({
+                    hook_event_name: 'PostToolUse',
+                    tool_name: 'Bash',
+                    tool_input: { command: 'bash scripts/orchestrate.sh tangle "test"' },
+                }),
+                encoding: 'utf8',
+                timeout: 5000,
+            });
+            assert.equal(resBlock.status, 0, `unexpected exit ${resBlock.status}: stderr=${resBlock.stderr}`);
+            const parsed = parseHookOutput(resBlock.stdout, 'PostToolUse');
+            assert.equal(parsed.decision, 'block');
+            assert.ok(parsed.reason.includes('Quality gate validation failed'));
+
+            // Bash whose stdout mentions orchestrate.sh still allows.
+            const resAllow = spawnSync('bash', [dispatchPath], {
+                cwd: scratch,
+                env,
+                input: JSON.stringify({
+                    hook_event_name: 'PostToolUse',
+                    tool_name: 'Bash',
+                    tool_input: { command: 'echo ok' },
+                    tool_response: { stdout: 'mentions scripts/orchestrate.sh\n' },
+                }),
+                encoding: 'utf8',
+                timeout: 5000,
+            });
+            assert.equal(resAllow.status, 0);
+            assert.equal(resAllow.stdout, '', `expected allow without jq when orchestrate.sh is only in stdout, got: ${resAllow.stdout}`);
+        } finally {
+            fs.rmSync(scratch, { recursive: true, force: true });
+        }
+    });
+});

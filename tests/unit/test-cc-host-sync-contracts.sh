@@ -321,7 +321,7 @@ for event in StopFailure CwdChanged PostCompact Elicitation ElicitationResult Pr
     check "hook event $event is registered" jq -e --arg e "$event" '.hooks | has($e)' "$HOOKS_JSON"
 done
 for matcher in TaskCreate TaskUpdate EnterPlanMode; do
-    check "hook matcher $matcher is registered" jq -e --arg m "$matcher" '[.. | .matcher? // empty] | index($m) != null' "$HOOKS_JSON"
+    check "hook matcher $matcher is registered" jq -e --arg m "$matcher" '[.. | .matcher? // empty | split("|")[]] | index($m) != null' "$HOOKS_JSON"
 done
 for script in stop-failure-log.sh cwd-changed.sh post-compact.sh elicitation-handler.sh pre-compact.sh session-end.sh \
               user-prompt-submit.sh session-start-memory.sh task-dependency-validator.sh provider-routing-validator.sh \

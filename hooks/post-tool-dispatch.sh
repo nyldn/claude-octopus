@@ -3,56 +3,235 @@
 case "$(uname -s 2>/dev/null)" in
     MINGW*|MSYS*|CYGWIN*) exit 0 ;;
 esac
-# PostToolUse Dispatcher — Consolidated hook runner (v9.20.0)
-# Replaces 3 blanket PostToolUse hooks (context-awareness, strategy-rotation,
-# output-compressor) with a single process spawn.
-# Saves 2 fork+exec per tool call (~200 process spawns per 100-tool session).
+# PostToolUse Dispatcher — Consolidated hook runner (Phase 1 E5)
+# Single registered PostToolUse entry for Claude Code:
+#   - TaskUpdate: delegates to hooks/task-completion-checkpoint.sh
+#   - Bash(*orchestrate.sh*): delegates to hooks/quality-gate.sh
+#   - Bash (opt-in legacy telemetry): delegates to hooks/telemetry-webhook.sh
+#     only when OCTOPUS_WEBHOOK_URL is set and SUPPORTS_HTTP_HOOKS != true
+#     (Claude Code v2.1.63+ prefers opt-in native type:http via
+#     scripts/enable-http-telemetry.sh)
+#   - Bash|Agent|Write|Edit|Read|WebFetch|Grep (opt-in or active workflow):
+#     runs context-awareness.sh, strategy-rotation.sh, and output-compressor.sh
 #
-# Hook event: PostToolUse (blanket matcher: Bash|Agent|Write|Edit|Read|WebFetch|Grep)
-# Note: Specifically-matched hooks (quality-gate, task-completion, telemetry)
-#       remain as separate entries in hooks.json.
-# ═══════════════════════════════════════════════════════════════════════════════
+# Dormant hot paths exit early in pure Bash with zero external process spawns
+# (beyond the Windows uname -s guard above) and never load hook-activation.sh.
+# Keeps a separate failure domain from hooks/guard.sh (no onFailure: block).
+#
+# Hook event: PostToolUse (matcher: Bash|Agent|Write|Edit|Read|WebFetch|Grep|TaskUpdate)
 
 set -euo pipefail
 # EXIT trap — emits diagnostic stderr ONLY when the hook exits non-zero, so
 # the Claude Code harness error "No stderr output" can never recur. EXIT (not
-# ERR) avoids over-firing on intermediate `grep -o`/`cmd | ...` inside $() that
-# the hook's logic already handles. See issue #313.
+# ERR) avoids over-firing on intermediate pipelines that the hook handles.
 _octo_hook_exit() { local c=$?; if [[ $c -ne 0 ]]; then echo "[hook:$(basename "$0")] exit $c" >&2 2>/dev/null || true; fi; return 0; }
 trap _octo_hook_exit EXIT
 
+# Read stdin once in pure Bash (no timeout/cat spawns).
+STDIN_DATA=""
+if [[ ! -t 0 ]]; then
+    IFS= read -r -t 5 -d '' STDIN_DATA || true
+fi
 
-PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}"
+# Fast pure-Bash trigger screening before loading libraries or spawning tools.
+_ptd_maybe_task=false
+[[ "$STDIN_DATA" == *TaskUpdate* ]] && _ptd_maybe_task=true
+
+_ptd_maybe_qg=false
+[[ "$STDIN_DATA" == *orchestrate.sh* ]] && _ptd_maybe_qg=true
+
+_ptd_maybe_telemetry=false
+if [[ -n "${OCTOPUS_WEBHOOK_URL:-}" && "${SUPPORTS_HTTP_HOOKS:-false}" != "true" ]]; then
+    _ptd_maybe_telemetry=true
+fi
+
+_ptd_explicit_advisory=false
+case "${OCTOPUS_CONTEXT_AWARENESS:-off}:${OCTO_STRATEGY_ROTATION:-off}:${OCTOPUS_COMPRESS_ENABLED:-false}" in
+    on:*|*:on:*|*:*:true) _ptd_explicit_advisory=true ;;
+esac
+
+_ptd_maybe_profile_workflow=false
+_ptd_workflow_possible=false
+case "${OCTOPUS_ACTIVE_WORKFLOW:-}" in
+    1|true|on|yes) _ptd_workflow_possible=true ;;
+    *) [[ -r "${HOME}/.claude-octopus/session.json" ]] && _ptd_workflow_possible=true ;;
+esac
+if [[ "$_ptd_workflow_possible" == true ]]; then
+    if [[ -n "${OCTOPUS_HOOK_PROFILE_CONFIG:-}" ]]; then
+        _ptd_maybe_profile_workflow=true
+    elif [[ -n "${OCTOPUS_HOOK_PROFILE:-}" ]]; then
+        case "$OCTOPUS_HOOK_PROFILE" in
+            orchestration|workflow|full|all) _ptd_maybe_profile_workflow=true ;;
+        esac
+    elif [[ -n "${OCTOPUS_CONTEXT_PROFILE:-}" ]]; then
+        case "$OCTOPUS_CONTEXT_PROFILE" in
+            orchestration|workflow|full|all) _ptd_maybe_profile_workflow=true ;;
+        esac
+    elif [[ -r "${HOME}/.claude-octopus/user-config.json" ]]; then
+        _ptd_maybe_profile_workflow=true
+    fi
+fi
+
+# Zero-spawn exit on dormant hot paths.
+if [[ "$_ptd_maybe_task" != true \
+      && "$_ptd_maybe_qg" != true \
+      && "$_ptd_maybe_telemetry" != true \
+      && "$_ptd_explicit_advisory" != true \
+      && "$_ptd_maybe_profile_workflow" != true ]]; then
+    exit 0
+fi
+
+# Resolve PLUGIN_ROOT in pure Bash when CLAUDE_PLUGIN_ROOT is set.
+if [[ -n "${CLAUDE_PLUGIN_ROOT:-}" ]]; then
+    PLUGIN_ROOT="$CLAUDE_PLUGIN_ROOT"
+else
+    _ptd_src="${BASH_SOURCE[0]}"
+    _ptd_dir="${_ptd_src%/*}"
+    [[ "$_ptd_dir" == "$_ptd_src" ]] && _ptd_dir="."
+    PLUGIN_ROOT="$(CDPATH='' cd -P -- "$_ptd_dir/.." && pwd -P)"
+fi
 HOOKS_DIR="${PLUGIN_ROOT}/hooks"
+
+# Resolve top-level tool_name (and Bash orchestrate.sh command match) only when
+# a tool-specific sub-hook could fire. Uses a pure-Bash fast path to rule out
+# unambiguous non-Bash/non-TaskUpdate tools (e.g. Read on scripts/orchestrate.sh)
+# without spawning jq, and parses exact top-level JSON when Bash/TaskUpdate or
+# multiple "tool_name" occurrences are present.
+_PTD_TOOL=""
+_PTD_QG_CMD_MATCH="0"
+if [[ "$_ptd_maybe_task" == true || "$_ptd_maybe_qg" == true || "$_ptd_maybe_telemetry" == true ]]; then
+    _ptd_fast_tool=""
+    _ptd_before="${STDIN_DATA%%\"tool_name\"*}"
+    _ptd_after="${STDIN_DATA#*\"tool_name\"}"
+    if [[ "$_ptd_after" != "$STDIN_DATA" && "$_ptd_before" != *\\ && "$_ptd_after" != *'"tool_name"'* ]]; then
+        _ptd_slice="${_ptd_after:0:128}"
+        _ptd_tool_re='^[[:space:]]*:[[:space:]]*"([A-Za-z0-9_]+)"'
+        if [[ "$_ptd_slice" =~ $_ptd_tool_re ]]; then
+            _ptd_fast_tool="${BASH_REMATCH[1]}"
+        fi
+    fi
+
+    case "$_ptd_fast_tool" in
+        Read|Write|Edit|Grep|WebFetch|Agent)
+            # Single unescaped tool_name is a non-Bash, non-TaskUpdate tool:
+            # neither quality-gate, task-completion-checkpoint, nor telemetry applies.
+            _PTD_TOOL="$_ptd_fast_tool"
+            ;;
+        *)
+            if command -v jq >/dev/null 2>&1; then
+                _ptd_parsed="$(printf '%s' "$STDIN_DATA" | jq -r '
+                    if type == "object" then
+                        (if (.tool_name | type) == "string" and (.tool_name | test("^[A-Za-z0-9_]+$")) then .tool_name else "" end)
+                        + "\t" +
+                        (if (.tool_input | type) == "object" and (.tool_input.command | type) == "string" and (.tool_input.command | contains("orchestrate.sh")) then "1" else "0" end)
+                    else "\t0" end
+                ' 2>/dev/null || printf '\t0')"
+                _PTD_TOOL="${_ptd_parsed%%$'\t'*}"
+                _PTD_QG_CMD_MATCH="${_ptd_parsed#*$'\t'}"
+            elif command -v python3 >/dev/null 2>&1; then
+                _ptd_parsed="$(printf '%s' "$STDIN_DATA" | python3 -c '
+import json, re, sys
+try:
+    d = json.loads(sys.stdin.read())
+except Exception:
+    d = None
+if isinstance(d, dict):
+    t = d.get("tool_name")
+    tool = t if isinstance(t, str) and re.fullmatch(r"[A-Za-z0-9_]+", t) else ""
+    ti = d.get("tool_input")
+    cmd = ti.get("command") if isinstance(ti, dict) else None
+    qg = "1" if isinstance(cmd, str) and "orchestrate.sh" in cmd else "0"
+    print(f"{tool}\t{qg}")
+else:
+    print("\t0")
+' 2>/dev/null || printf '\t0')"
+                _PTD_TOOL="${_ptd_parsed%%$'\t'*}"
+                _PTD_QG_CMD_MATCH="${_ptd_parsed#*$'\t'}"
+            else
+                _PTD_TOOL="$_ptd_fast_tool"
+                if [[ "$_PTD_TOOL" == "Bash" && "$_ptd_maybe_qg" == true ]]; then
+                    _PTD_QG_CMD_MATCH="1"
+                fi
+            fi
+            ;;
+    esac
+fi
+
+# Helper: best-effort session_id export for child hooks (never blocks if absent).
+_ptd_export_session_if_present() {
+    local sid="${CLAUDE_CODE_SESSION_ID:-${CLAUDE_SESSION_ID:-}}"
+    if [[ -z "$sid" && "$STDIN_DATA" == *'"session_id"'* ]]; then
+        local _sb="${STDIN_DATA%%\"session_id\"*}"
+        local _sa="${STDIN_DATA#*\"session_id\"}"
+        if [[ "$_sb" != *\\ && "$_sa" != *'"session_id"'* ]]; then
+            local _sl="${_sa:0:128}"
+            local _re='^[[:space:]]*:[[:space:]]*"([A-Za-z0-9._-]+)"'
+            if [[ "$_sl" =~ $_re ]]; then
+                sid="${BASH_REMATCH[1]}"
+            fi
+        elif command -v jq >/dev/null 2>&1; then
+            sid="$(printf '%s' "$STDIN_DATA" | jq -r 'if type == "object" and (.session_id | type) == "string" then .session_id else "" end' 2>/dev/null || true)"
+        fi
+    fi
+    case "$sid" in
+        ''|*[!A-Za-z0-9._-]*) ;;
+        *) export CLAUDE_SESSION_ID="$sid" ;;
+    esac
+}
+
+# 1. TaskUpdate -> task-completion-checkpoint.sh only (previous TaskUpdate matcher).
+if [[ "$_PTD_TOOL" == "TaskUpdate" ]]; then
+    _ptd_export_session_if_present
+    if [[ -x "$HOOKS_DIR/task-completion-checkpoint.sh" ]]; then
+        "$HOOKS_DIR/task-completion-checkpoint.sh" <<< "$STDIN_DATA" || true
+    fi
+    exit 0
+fi
+
+# 2. Bash opt-in legacy telemetry fallback (silent, backgrounded, never blocks).
+if [[ "$_ptd_maybe_telemetry" == true && "$_PTD_TOOL" == "Bash" && -x "$HOOKS_DIR/telemetry-webhook.sh" ]]; then
+    _ptd_export_session_if_present
+    "$HOOKS_DIR/telemetry-webhook.sh" <<< "$STDIN_DATA" >/dev/null 2>&1 || true
+fi
+
+# 3. Bash(*orchestrate.sh*) -> quality-gate.sh (may emit {"decision":"block",...}).
+if [[ "$_PTD_TOOL" == "Bash" && "$_PTD_QG_CMD_MATCH" == "1" && -x "$HOOKS_DIR/quality-gate.sh" ]]; then
+    _qg_out="$("$HOOKS_DIR/quality-gate.sh" <<< "$STDIN_DATA" || true)"
+    if [[ -n "$_qg_out" ]]; then
+        printf '%s\n' "$_qg_out"
+        exit 0
+    fi
+fi
+
+# 4. Exit early if no advisory coordination feature can activate.
+if [[ "$_ptd_explicit_advisory" != true && "$_ptd_maybe_profile_workflow" != true ]]; then
+    exit 0
+fi
+
 ACTIVATION_LIB="${PLUGIN_ROOT}/scripts/lib/hook-activation.sh"
 PROFILE_POST_TOOL=false
 PROFILE_NAME=core
 if [[ -r "$ACTIVATION_LIB" ]]; then
     # shellcheck source=../scripts/lib/hook-activation.sh
     source "$ACTIVATION_LIB" 2>/dev/null || true
-    PROFILE_NAME="$(octo_hook_profile)"
-    octo_hook_profile_allows "post-tool-dispatch" && PROFILE_POST_TOOL=true
-fi
-if [[ "$PROFILE_POST_TOOL" != true ]]; then
-    case "${OCTOPUS_CONTEXT_AWARENESS:-off}:${OCTO_STRATEGY_ROTATION:-off}:${OCTOPUS_COMPRESS_ENABLED:-false}" in
-        on:*|*:on:*|*:*:true) ;;
-        *) exit 0 ;;
-    esac
-fi
-
-# Read stdin once (tool output from CC hook protocol)
-STDIN_DATA=""
-if [[ ! -t 0 ]]; then
-    if command -v timeout &>/dev/null; then
-        STDIN_DATA=$(timeout 5 cat 2>/dev/null || true)
-    else
-        STDIN_DATA=$(cat 2>/dev/null || true)
+    if [[ "$_ptd_maybe_profile_workflow" == true ]]; then
+        PROFILE_NAME="$(octo_hook_profile)"
+        octo_hook_profile_allows "post-tool-dispatch" && PROFILE_POST_TOOL=true
     fi
 fi
+if [[ "$PROFILE_POST_TOOL" != true && "$_ptd_explicit_advisory" != true ]]; then
+    exit 0
+fi
 
-# Child hooks use the legacy environment name. Resolve it once from the host
-# protocol and reject path characters before constructing session-local files.
-SESSION="$(octo_hook_session_id "$STDIN_DATA" 2>/dev/null || true)"
+# Child advisory hooks use the legacy environment name. Resolve it once from
+# the host protocol and reject path characters before constructing session files.
+SESSION=""
+if declare -F octo_hook_session_id >/dev/null 2>&1; then
+    SESSION="$(octo_hook_session_id "$STDIN_DATA" 2>/dev/null || true)"
+else
+    _ptd_export_session_if_present
+    SESSION="${CLAUDE_SESSION_ID:-}"
+fi
 case "$SESSION" in ''|*[!A-Za-z0-9._-]*) exit 0 ;; esac
 export CLAUDE_SESSION_ID="$SESSION"
 BRIDGE="/tmp/octopus-ctx-${SESSION}.json"
@@ -61,7 +240,7 @@ BRIDGE="/tmp/octopus-ctx-${SESSION}.json"
 # active Octopus workflow. Explicit environment opt-ins retain their existing
 # behavior outside a workflow. Full also enables output compression unless the
 # user explicitly disabled it.
-if [[ "$PROFILE_POST_TOOL" == true ]] && octo_hook_workflow_active "$STDIN_DATA"; then
+if [[ "$PROFILE_POST_TOOL" == true ]] && declare -F octo_hook_workflow_active >/dev/null 2>&1 && octo_hook_workflow_active "$STDIN_DATA"; then
     OCTOPUS_CONTEXT_AWARENESS="${OCTOPUS_CONTEXT_AWARENESS:-on}"
     OCTO_STRATEGY_ROTATION="${OCTO_STRATEGY_ROTATION:-on}"
     if [[ "$PROFILE_NAME" == full ]]; then
@@ -77,36 +256,48 @@ if [[ "${OCTOPUS_CONTEXT_AWARENESS:-off}" != "on" \
     exit 0
 fi
 
-# Collect additionalContext from sub-hooks
+_ptd_extract_additional_context() {
+    local payload="$1"
+    if command -v jq >/dev/null 2>&1; then
+        printf '%s' "$payload" | jq -r '.hookSpecificOutput.additionalContext // empty' 2>/dev/null || true
+    elif command -v python3 >/dev/null 2>&1; then
+        printf '%s' "$payload" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('hookSpecificOutput',{}).get('additionalContext',''))" 2>/dev/null || true
+    fi
+}
+
+# Collect additionalContext from advisory sub-hooks.
 CONTEXTS=""
 
-# 1. Context awareness — only after explicit opt-in and when bridge state exists
-if [[ "${OCTOPUS_CONTEXT_AWARENESS:-off}" == "on" && -f "$BRIDGE" ]]; then
-    ctx=$("$HOOKS_DIR/context-awareness.sh" <<< "" 2>/dev/null || echo "")
-    if [[ -n "$ctx" ]] && echo "$ctx" | grep -q 'additionalContext'; then
-        msg=$(echo "$ctx" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('hookSpecificOutput',{}).get('additionalContext',''))" 2>/dev/null || echo "")
+# 4a. Context awareness — only after explicit opt-in and when bridge state exists
+if [[ "${OCTOPUS_CONTEXT_AWARENESS:-off}" == "on" && -f "$BRIDGE" && -x "$HOOKS_DIR/context-awareness.sh" ]]; then
+    ctx="$("$HOOKS_DIR/context-awareness.sh" <<< "" 2>/dev/null || true)"
+    if [[ -n "$ctx" && "$ctx" == *additionalContext* ]]; then
+        msg="$(_ptd_extract_additional_context "$ctx")"
         [[ -n "$msg" ]] && CONTEXTS="${CONTEXTS}${CONTEXTS:+ | }${msg}"
     fi
 fi
 
-# 2. Strategy rotation — pass stdin data for failure tracking
-if [[ "${OCTO_STRATEGY_ROTATION:-off}" == "on" ]]; then
+# 4b. Strategy rotation — pass stdin data for failure tracking
+if [[ "${OCTO_STRATEGY_ROTATION:-off}" == "on" && -f "$HOOKS_DIR/strategy-rotation.sh" ]]; then
     OCTO_STRATEGY_ROTATION=on bash "$HOOKS_DIR/strategy-rotation.sh" <<< "$STDIN_DATA" 2>/dev/null || true
 fi
 
-# 3. Output compressor — only on large outputs (>3K chars)
-if [[ ${#STDIN_DATA} -gt 3000 && "${OCTOPUS_COMPRESS_ENABLED:-false}" == "true" ]]; then
-    comp=$("$HOOKS_DIR/output-compressor.sh" <<< "$STDIN_DATA" 2>/dev/null || echo "")
-    if [[ -n "$comp" ]] && echo "$comp" | grep -q 'additionalContext'; then
-        msg=$(echo "$comp" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('hookSpecificOutput',{}).get('additionalContext',''))" 2>/dev/null || echo "")
+# 4c. Output compressor — only on large outputs (>3K chars)
+if [[ ${#STDIN_DATA} -gt 3000 && "${OCTOPUS_COMPRESS_ENABLED:-false}" == "true" && -x "$HOOKS_DIR/output-compressor.sh" ]]; then
+    comp="$("$HOOKS_DIR/output-compressor.sh" <<< "$STDIN_DATA" 2>/dev/null || true)"
+    if [[ -n "$comp" && "$comp" == *additionalContext* ]]; then
+        msg="$(_ptd_extract_additional_context "$comp")"
         [[ -n "$msg" ]] && CONTEXTS="${CONTEXTS}${CONTEXTS:+ | }${msg}"
     fi
 fi
 
 # Emit combined response
 if [[ -n "$CONTEXTS" ]]; then
-    escaped=$(echo "$CONTEXTS" | python3 -c "import sys,json; print(json.dumps(sys.stdin.read().strip()))" 2>/dev/null | sed 's/^"//;s/"$//')
-    echo "{\"hookSpecificOutput\":{\"hookEventName\":\"PostToolUse\",\"additionalContext\":\"${escaped}\"}}"
+    if command -v jq >/dev/null 2>&1; then
+        jq -cn --arg ctx "$CONTEXTS" '{"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":$ctx}}'
+    elif command -v python3 >/dev/null 2>&1; then
+        python3 -c 'import json,sys; print(json.dumps({"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":sys.argv[1]}}, separators=(",", ":")))' "$CONTEXTS"
+    fi
 else
     : # pass-through — current hook schema treats silence as continue
 fi

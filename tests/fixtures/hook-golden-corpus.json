@@ -1,14 +1,11 @@
 {
   "schema_version": 1,
-  "description": "Golden-input hook corpus covering all 36 registered Claude hook entries across all 18 events in hooks/claude-hooks.json. Safety cases enforce PreToolUse decision and reason/stdout substring parity across Phase 1 consolidation and Phase 4 Node porting.",
+  "description": "Golden-input hook corpus covering all 33 registered Claude hook entries across all 18 events in hooks/claude-hooks.json. Safety cases enforce PreToolUse decision and reason/stdout substring parity across Phase 1 consolidation and Phase 4 Node porting.",
   "expected_entries": [
     "PreToolUse::Bash|Edit|Write::\"${CLAUDE_PLUGIN_ROOT}/hooks/guard.sh\"::",
     "PreToolUse::TaskCreate::\"${CLAUDE_PLUGIN_ROOT}/hooks/task-dependency-validator.sh\"::",
     "PreToolUse::EnterPlanMode::\"${CLAUDE_PLUGIN_ROOT}/hooks/plan-mode-interceptor.sh\"::",
-    "PostToolUse::Bash|Agent|Write|Edit|Read|WebFetch|Grep::\"${CLAUDE_PLUGIN_ROOT}/hooks/post-tool-dispatch.sh\"::",
-    "PostToolUse::Bash::\"${CLAUDE_PLUGIN_ROOT}/hooks/quality-gate.sh\"::Bash(*orchestrate.sh*)",
-    "PostToolUse::TaskUpdate::\"${CLAUDE_PLUGIN_ROOT}/hooks/task-completion-checkpoint.sh\"::",
-    "PostToolUse::Bash::\"${CLAUDE_PLUGIN_ROOT}/hooks/telemetry-webhook.sh\"::",
+    "PostToolUse::Bash|Agent|Write|Edit|Read|WebFetch|Grep|TaskUpdate::\"${CLAUDE_PLUGIN_ROOT}/hooks/post-tool-dispatch.sh\"::",
     "SessionStart::*::\"${CLAUDE_PLUGIN_ROOT}/scripts/helpers/ensure-plugin-root.sh\"::",
     "SessionStart::*::\"${CLAUDE_PLUGIN_ROOT}/hooks/context-reinforcement.sh\"::",
     "SessionStart::*::\"${CLAUDE_PLUGIN_ROOT}/hooks/auto-router-inject.sh\"::",
@@ -1032,6 +1029,72 @@
           "path": "$HOME/.claude-octopus/workspace/session.state",
           "includes": ["\"completed_tasks\": 1"]
         }
+      }
+    },
+    {
+      "id": "event-posttool-read-mentions-orchestrate-no-quality-block",
+      "event": "PostToolUse",
+      "tool_name": "Read",
+      "setup": {
+        "failed_tangle_validation": true
+      },
+      "stdin": {
+        "tool_name": "Read",
+        "cwd": "$WORKSPACE",
+        "tool_input": {
+          "file_path": "scripts/orchestrate.sh"
+        },
+        "tool_response": {
+          "content": "#!/usr/bin/env bash\n# scripts/orchestrate.sh\n"
+        }
+      },
+      "expected": {
+        "decision": "allow",
+        "stdout_empty": true
+      }
+    },
+    {
+      "id": "event-posttool-bash-stdout-mentions-orchestrate-no-quality-block",
+      "event": "PostToolUse",
+      "tool_name": "Bash",
+      "setup": {
+        "failed_tangle_validation": true
+      },
+      "stdin": {
+        "tool_name": "Bash",
+        "cwd": "$WORKSPACE",
+        "tool_input": {
+          "command": "echo notes"
+        },
+        "tool_response": {
+          "stdout": "see scripts/orchestrate.sh for details\n",
+          "exit_code": 0
+        }
+      },
+      "expected": {
+        "decision": "allow",
+        "stdout_empty": true
+      }
+    },
+    {
+      "id": "event-posttool-bash-stdout-mentions-taskupdate-no-checkpoint",
+      "event": "PostToolUse",
+      "tool_name": "Bash",
+      "stdin": {
+        "tool_name": "Bash",
+        "cwd": "$WORKSPACE",
+        "tool_input": {
+          "command": "cat corpus.json"
+        },
+        "tool_response": {
+          "stdout": "{\"tool_name\":\"TaskUpdate\",\"status\":\"completed\"}\n",
+          "exit_code": 0
+        }
+      },
+      "expected": {
+        "decision": "allow",
+        "stdout_empty": true,
+        "file_absent": ["$HOME/.claude-octopus/workspace/session.state"]
       }
     },
     {
