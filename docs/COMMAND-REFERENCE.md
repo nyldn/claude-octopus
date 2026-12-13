@@ -1122,9 +1122,10 @@ It stops before implementation if no provider returns a complete scenario list.
 Before splitting, Factory checks that the saved scenario list matches the
 generated scenarios. It stops before implementation if that list is missing or
 has changed. The initial Embrace prompt includes the complete saved
-specification and the full visible scenario split. Factory stops before
-implementation if the saved visible split is missing, differs from what the
-splitter produced, or exceeds 8,000 characters. Factory retries after a `FAIL`
+specification and the full visible scenario split. Before implementation,
+Factory checks that both saved splits match what the splitter produced. It
+stops if either split is missing or changed, or if the visible split exceeds
+8,000 characters. Factory retries after a `FAIL`
 verdict on the weighted satisfaction score, within the configured retry limit.
 The retry passes the complete specification and an excerpt from the holdout
 results into Embrace. For both runs, the YAML runtime builds implementation

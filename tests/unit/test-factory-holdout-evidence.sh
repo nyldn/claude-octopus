@@ -952,7 +952,7 @@ if (
 ); then test_pass; else test_fail 'generator reported unsaved scenario evidence'; fi
 
 
-for scenario_archive in unchanged replaced missing visible-replaced visible-extra-newline; do
+for scenario_archive in unchanged replaced missing visible-replaced visible-extra-newline holdout-replaced; do
     test_case "Factory uses the scenario partitions produced by this run ($scenario_archive)"
     if (
         case_dir="$TEST_TMP_DIR/generated-scenarios-$scenario_archive"
@@ -978,6 +978,9 @@ for scenario_archive in unchanged replaced missing visible-replaced visible-extr
                         printf '### Scenario 1: replacement\nCheck a different case.\n' > "$run_dir/scenarios-visible.md"
                         ;;
                     visible-extra-newline) printf '\n' >> "$run_dir/scenarios-visible.md" ;;
+                    holdout-replaced)
+                        printf '### Scenario 9: replacement\nCheck a different blind case.\n' > "$run_dir/scenarios-holdout.md"
+                        ;;
                 esac
             fi
         }
@@ -999,6 +1002,10 @@ for scenario_archive in unchanged replaced missing visible-replaced visible-extr
         if [[ "$scenario_archive" == unchanged ]]; then
             [[ "$rc" == 0 && -s "$saved_run/factory-report.md" ]] &&
                 grep -Fq '### Scenario 1: original' implementation-input || { cat output >&2; exit 1; }
+        elif [[ "$scenario_archive" == holdout-replaced ]]; then
+            [[ "$rc" == 1 && ! -e implementation-input && ! -e "$saved_run/factory-report.md" ]] &&
+                grep -Fq '### Scenario 9: replacement' "$saved_run/scenarios-holdout.md" &&
+                grep -Fq 'Saved Factory holdout scenarios are missing or changed' output || { cat output >&2; exit 1; }
         elif [[ "$scenario_archive" == visible-* ]]; then
             [[ "$rc" == 1 && ! -e implementation-input && ! -e "$saved_run/factory-report.md" ]] &&
                 [[ -s "$saved_run/scenarios-visible.md" && -s "$saved_run/scenarios-holdout.md" ]] &&
