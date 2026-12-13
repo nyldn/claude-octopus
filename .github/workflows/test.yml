@@ -57,7 +57,6 @@ jobs:
             exit 0
           fi
           base="${{ github.event.pull_request.base.sha }}"
-          head="${{ github.event.pull_request.head.sha }}"
           # Derive the plan from the exact tree CI tests (checkout HEAD). On the
           # default PR merge commit (refs/pull/N/merge), HEAD^1 is the target
           # branch tip merged with the PR, so target-branch renames that moved a

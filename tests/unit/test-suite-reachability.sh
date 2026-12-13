@@ -156,8 +156,8 @@ else
 fi
 
 test_case "every standalone Python test suite and fixture test module is reachable from CI"
-py_reach_err=""
-if py_reach_err="$(python3 -I -S - "$PROJECT_ROOT" "$RUNNER" <<'PY' 2>&1
+py_reach_out="$TEST_TMP_DIR/py-reachability.out"
+if python3 -I -S - "$PROJECT_ROOT" "$RUNNER" > "$py_reach_out" 2>&1 <<'PY'
 import ast
 from pathlib import Path
 import re
@@ -339,15 +339,15 @@ assert not sh_invokes_py(tests_dir / "unit/wrapper.sh", comment_only, dead_unit)
     "commented-out python3 invocation falsely marked dead_test.py reachable"
 )
 PY
-)"; then
+then
     test_pass
 else
-    test_fail "$py_reach_err"
+    test_fail "$(cat "$py_reach_out")"
 fi
 
 test_case "tests/shard-weights.tsv has no missing, duplicate, malformed, or stale unit suites"
-weights_err=""
-if weights_err="$(python3 -I -S - "$PROJECT_ROOT" "$RUNNER" <<'PY' 2>&1
+weights_out="$TEST_TMP_DIR/shard-weights.out"
+if python3 -I -S - "$PROJECT_ROOT" "$RUNNER" > "$weights_out" 2>&1 <<'PY'
 from pathlib import Path
 import subprocess
 import sys
@@ -389,15 +389,15 @@ if stale:
     errors.append(f"stale({len(stale)})={stale[:5]}")
 assert not errors, "shard-weights.tsv: " + "; ".join(errors)
 PY
-)"; then
+then
     test_pass
 else
-    test_fail "$weights_err"
+    test_fail "$(cat "$weights_out")"
 fi
 
 test_case "tests/changed-scope.tsv has no duplicate patterns, malformed rows, or stale suite globs"
-scope_err=""
-if scope_err="$(python3 -I -S - "$PROJECT_ROOT" <<'PY' 2>&1
+scope_out="$TEST_TMP_DIR/changed-scope.out"
+if python3 -I -S - "$PROJECT_ROOT" > "$scope_out" 2>&1 <<'PY'
 import glob
 from pathlib import Path
 import sys
@@ -449,15 +449,15 @@ if stale:
     errors.append(f"stale({len(stale)})={stale[:5]}")
 assert not errors, "changed-scope.tsv: " + "; ".join(errors)
 PY
-)"; then
+then
     test_pass
 else
-    test_fail "$scope_err"
+    test_fail "$(cat "$scope_out")"
 fi
 
 test_case "tests/symlink-sensitive.txt has no duplicate or stale unit suites"
-symlink_err=""
-if symlink_err="$(python3 -I -S - "$PROJECT_ROOT" "$RUNNER" <<'PY' 2>&1
+symlink_out="$TEST_TMP_DIR/symlink-sensitive.out"
+if python3 -I -S - "$PROJECT_ROOT" "$RUNNER" > "$symlink_out" 2>&1 <<'PY'
 from pathlib import Path
 import subprocess
 import sys
@@ -489,10 +489,10 @@ if stale:
     errors.append(f"stale={stale[:5]}")
 assert not errors, "symlink-sensitive.txt: " + "; ".join(errors)
 PY
-)"; then
+then
     test_pass
 else
-    test_fail "$symlink_err"
+    test_fail "$(cat "$symlink_out")"
 fi
 
 test_summary
