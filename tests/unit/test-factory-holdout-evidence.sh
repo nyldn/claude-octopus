@@ -1150,10 +1150,10 @@ if (
     cp satisfaction-scores.json previous.json || exit 1
     printf() {
         if [[ "$#" == 2 && "$1" == '%s\n' && "$2" == $'{\n  "behavior_coverage": '* ]]; then
-            # This scorecard is smaller than one block. Limit only its write
-            # so Bash versions that store here-strings in files can score first.
+            # Fail at the redirected write after emitting an incomplete scorecard.
             touch write-attempted || return 2
-            ulimit -f 0 || return 2
+            builtin printf '%s' '{"behavior_coverage":' || return 2
+            return 42
         fi
         builtin printf "$@"
     }
