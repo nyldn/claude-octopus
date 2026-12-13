@@ -123,8 +123,31 @@ export function normalizeHostId(raw) {
  * @param {string} [sep]
  * @returns {boolean}
  */
-function isEscapingRelative(rel, sep = path.sep) {
-    return rel === '..' || rel.startsWith(`..${sep}`) || rel.startsWith('../') || rel.startsWith('..\\') || path.isAbsolute(rel);
+export function isEscapingRelative(rel, pathApi = path) {
+    if (pathApi.sep === '\\') {
+        return rel === '..' || rel.startsWith('..\\') || rel.startsWith('../') || pathApi.isAbsolute(rel) || /^[A-Za-z]:/.test(rel);
+    }
+    return rel === '..' || rel.startsWith('../') || pathApi.isAbsolute(rel);
+}
+
+/**
+ * Resolve a symlink target relative to the symlink's full path while preserving
+ * the containing Windows drive on drive-relative rooted targets (`\dir`).
+ * @param {string} linkPath
+ * @param {string} rawLink
+ * @param {typeof path.posix | typeof path.win32} [pathApi]
+ * @returns {string}
+ */
+export function resolveSymlinkTargetPath(linkPath, rawLink, pathApi = path) {
+    if (!pathApi.isAbsolute(rawLink)) {
+        return `${pathApi.dirname(linkPath)}${pathApi.sep}${rawLink}`;
+    }
+    const linkRoot = pathApi.parse(rawLink).root;
+    const parentRoot = pathApi.parse(linkPath).root;
+    if (linkRoot.length === 1 && parentRoot.length > 1) {
+        return `${parentRoot}${rawLink.slice(linkRoot.length)}`;
+    }
+    return rawLink;
 }
 
 /**
@@ -167,15 +190,31 @@ export function resolveNearestRealPath(dirPath, maxHops = 16, env = {}) {
 
     while (queue.length > 0) {
         const seg = /** @type {string} */ (queue.shift());
-        if (seg === '' || seg === '.') {
+        if (seg === '') {
+            continue;
+        }
+        if (seg === '.') {
+            if (resolvedParts.length > existingDepth) {
+                throw new Error(`cannot traverse '.' through non-existent directory: ${dirPath}`);
+            }
+            if (resolvedParts.length > 0) {
+                const curDir = pathApi.join(currentRoot, ...resolvedParts);
+                const dotProbe = curDir.endsWith(pathApi.sep) ? `${curDir}.` : `${curDir}${pathApi.sep}.`;
+                fsApi.lstatSync(dotProbe);
+            }
             continue;
         }
         if (seg === '..') {
             if (resolvedParts.length > existingDepth) {
                 throw new Error(`cannot traverse '..' through non-existent directory: ${dirPath}`);
             }
-            resolvedParts.pop();
-            existingDepth = resolvedParts.length;
+            if (resolvedParts.length > 0) {
+                const curDir = pathApi.join(currentRoot, ...resolvedParts);
+                const dotProbe = curDir.endsWith(pathApi.sep) ? `${curDir}.` : `${curDir}${pathApi.sep}.`;
+                fsApi.lstatSync(dotProbe);
+                resolvedParts.pop();
+                existingDepth = resolvedParts.length;
+            }
             continue;
         }
         if (resolvedParts.length > existingDepth) {
@@ -265,7 +304,7 @@ export function resolveContainedTargetPath(baseDir, relPath) {
                 throw new Error(`symlink loop in target path: ${relPath}`);
             }
             const rawLink = fs.readlinkSync(current);
-            const nextPath = path.isAbsolute(rawLink) ? rawLink : `${path.dirname(current)}${path.sep}${rawLink}`;
+            const nextPath = resolveSymlinkTargetPath(current, rawLink);
             const nextReal = resolveNearestRealPath(nextPath);
             const escaped = path.relative(baseReal, nextReal);
             if (isEscapingRelative(escaped)) {
@@ -426,7 +465,7 @@ function withAnchoredTarget(baseDir, relPath, opts, fn) {
                             throw new Error(`symlink loop in target path: ${relPath}`);
                         }
                         const rawLink = fs.readlinkSync(segPath);
-                        const linkCandidate = path.isAbsolute(rawLink) ? rawLink : `${curPath}${path.sep}${rawLink}`;
+                        const linkCandidate = resolveSymlinkTargetPath(path.join(curPath, seg), rawLink);
                         const linkTargetReal = resolveNearestRealPath(linkCandidate, maxHops);
                         const relToBase = path.relative(baseReal, linkTargetReal);
                         if (isEscapingRelative(relToBase)) {
@@ -549,7 +588,7 @@ function withAnchoredTarget(baseDir, relPath, opts, fn) {
                 throw new Error(`symlink loop in target path: ${relPath}`);
             }
             const rawLink = fs.readlinkSync(nextPath);
-            const linkCandidate = path.isAbsolute(rawLink) ? rawLink : `${current}${path.sep}${rawLink}`;
+            const linkCandidate = resolveSymlinkTargetPath(nextPath, rawLink);
             const linkTargetReal = resolveNearestRealPath(linkCandidate, maxFallbackHops);
             const relToBase = path.relative(baseVerifiedReal, linkTargetReal);
             if (isEscapingRelative(relToBase)) {
@@ -725,6 +764,9 @@ export function renderRuleBlock(portableMarkdown, resolvedRoot) {
     if (/\r(?!\n)/.test(resolvedRoot)) {
         throw new Error('Unsupported bare carriage-return (CR) in installation root path');
     }
+    if (/\r(?!\n)/.test(portableMarkdown)) {
+        throw new Error('Unsupported bare carriage-return (CR) line ending in portable instructions');
+    }
     const normalized = portableMarkdown.replace(/\r\n/g, '\n').trimEnd();
     const substituted = normalized.replace(
         /"<OCTOPUS_ROOT>([^"\r\n]*)"|<OCTOPUS_ROOT>/g,
@@ -833,11 +875,11 @@ export function parseAdapterMarkers(text) {
  * @returns {{ content: string, action: 'create' | 'update' | 'unchanged' }}
  */
 export function spliceRuleBlock(existingContent, renderedBlock) {
-    const blockLf = renderedBlock.replace(/\r\n/g, '\n');
-    const renderedCheck = parseAdapterMarkers(blockLf);
+    const renderedCheck = parseAdapterMarkers(renderedBlock);
     if (renderedCheck.state !== 'valid') {
         throw new Error(renderedCheck.reason || 'Rendered rule block failed marker validation');
     }
+    const blockLf = renderedBlock.replace(/\r\n/g, '\n');
     if (existingContent === null) {
         return { content: blockLf, action: 'create' };
     }

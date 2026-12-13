@@ -10,10 +10,12 @@ import {
     ADAPTER_END_MARKER,
     HOST_ALIASES,
     inspectHostAdapter,
+    isEscapingRelative,
     normalizeHostId,
     renderRuleBlock,
     resolveContainedTargetPath,
     resolveNearestRealPath,
+    resolveSymlinkTargetPath,
     spliceRuleBlock,
 } from '../../scripts/adapt.mjs';
 import { loadAdapterRegistry } from '../../scripts/generate-compatibility-table.mjs';
@@ -354,7 +356,15 @@ test('octopus adapt Tier 3 supports --dry-run, idempotent marker writes, mode pr
             /carriage-return/i,
         );
         assert.throws(
+            () => renderRuleBlock('line\r\r\nRun <OCTOPUS_ROOT>', '/opt/ok'),
+            /carriage-return/i,
+        );
+        assert.throws(
             () => spliceRuleBlock(null, `${ADAPTER_BEGIN_MARKER}\rbad\r${ADAPTER_END_MARKER}\n`),
+            /carriage-return/i,
+        );
+        assert.throws(
+            () => spliceRuleBlock(null, `${ADAPTER_BEGIN_MARKER}\nbody\r\r\n${ADAPTER_END_MARKER}\n`),
             /carriage-return/i,
         );
         if (process.platform !== 'win32') {
@@ -516,6 +526,63 @@ test('octopus adapt Tier 3 supports --dry-run, idempotent marker writes, mode pr
             },
         });
         assert.equal(winResolved, 'D:\\projects\\team');
+
+        // Drive-relative rooted Windows symlink (`\proj\shared` under `C:\proj\.windsurf\rules`)
+        // preserves its containing drive `C:\` even when process cwd is on another drive (`D:\other`).
+        const winDrivePreserved = resolveSymlinkTargetPath('C:\\proj\\.windsurf\\rules', '\\proj\\shared', path.win32);
+        assert.equal(winDrivePreserved, 'C:\\proj\\shared');
+        const winDriveTarget = resolveNearestRealPath(winDrivePreserved, 16, {
+            pathApi: path.win32,
+            cwd: 'D:\\other',
+            fsApi: {
+                lstatSync: (p) => {
+                    if (p === 'C:\\proj' || p === 'C:\\proj\\shared') {
+                        return { isSymbolicLink: () => false, isDirectory: () => true };
+                    }
+                    return undefined;
+                },
+                readlinkSync: () => '',
+            },
+        });
+        assert.equal(winDriveTarget, 'C:\\proj\\shared');
+        assert.equal(isEscapingRelative(path.win32.relative('C:\\proj', winDriveTarget), path.win32), false);
+        assert.equal(isEscapingRelative('..\\outside', path.win32), true);
+        assert.equal(isEscapingRelative('..\\shared-rules', path.posix), false);
+
+        // Traversing `..` through a directory without search permission (0600) fails closed on POSIX,
+        // while execute-only (0111) directories remain traversable.
+        if (process.platform !== 'win32' && typeof process.getuid === 'function' && process.getuid() !== 0) {
+            const noSearchDir = path.join(symBase, 'no-search');
+            const execOnlyDir = path.join(symBase, 'exec-only');
+            fs.mkdirSync(noSearchDir, { recursive: true });
+            fs.mkdirSync(execOnlyDir, { recursive: true });
+            fs.chmodSync(noSearchDir, 0o600);
+            fs.chmodSync(execOnlyDir, 0o111);
+            try {
+                assert.throws(() => resolveNearestRealPath(`${noSearchDir}/../current`));
+                assert.equal(
+                    resolveNearestRealPath(`${execOnlyDir}/../current`),
+                    fs.realpathSync(path.join(symBase, 'current')),
+                );
+            } finally {
+                fs.chmodSync(noSearchDir, 0o700);
+                fs.chmodSync(execOnlyDir, 0o700);
+            }
+
+            // Valid POSIX directory name containing a literal backslash (`..\shared-rules`) stays contained.
+            const bsProj = path.join(scratch, 'posix-backslash-name');
+            const bsShared = path.join(bsProj, '..\\shared-rules');
+            fs.mkdirSync(path.join(bsProj, '.windsurf'), { recursive: true });
+            fs.mkdirSync(bsShared, { recursive: true });
+            fs.symlinkSync('../..\\shared-rules', path.join(bsProj, '.windsurf', 'rules'));
+            const bsWrite = spawnSync(OCTOPUS_BIN, ['adapt', 'windsurf', '--project', '--target-dir', bsProj, '--json'], {
+                env: cleanEnv({ HOME: homeDir }),
+                encoding: 'utf8',
+                timeout: 5000,
+            });
+            assert.equal(bsWrite.status, 0, `POSIX literal backslash dir name should stay contained: ${bsWrite.stderr}`);
+            assert.equal(fs.existsSync(path.join(bsShared, 'octopus.md')), true);
+        }
 
         // 8b. Contained parent rule-directory symlink (including a valid name starting with `..`,
         //     like `..shared-rules`) succeeds in --dry-run, live adapt, and doctor --host,
