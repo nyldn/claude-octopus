@@ -115,10 +115,10 @@ _upd_run_child() {
     local secs="$1"
     shift
     if command -v timeout >/dev/null 2>&1; then
-        CLAUDE_PLUGIN_ROOT="$PLUGIN_ROOT" timeout "$secs" "$@"
+        CLAUDE_PLUGIN_ROOT="$PLUGIN_ROOT" timeout -k 1 "$secs" "$@"
         return $?
     elif command -v gtimeout >/dev/null 2>&1; then
-        CLAUDE_PLUGIN_ROOT="$PLUGIN_ROOT" gtimeout "$secs" "$@"
+        CLAUDE_PLUGIN_ROOT="$PLUGIN_ROOT" gtimeout -k 1 "$secs" "$@"
         return $?
     elif command -v python3 >/dev/null 2>&1; then
         CLAUDE_PLUGIN_ROOT="$PLUGIN_ROOT" python3 -c '
@@ -143,6 +143,33 @@ except subprocess.TimeoutExpired:
     sys.exit(124)
 ' "$secs" "$@"
         return $?
+    fi
+    local _tmp_out=""
+    _tmp_out="$(mktemp "${TMPDIR:-/tmp}/octo-upd-child.XXXXXX" 2>/dev/null || true)"
+    if [[ -n "$_tmp_out" ]]; then
+        local _rc=0
+        (
+            CLAUDE_PLUGIN_ROOT="$PLUGIN_ROOT" "$@" <&3 3<&- >"$_tmp_out" &
+            _pid=$!
+            (
+                exec 3<&- </dev/null >/dev/null 2>&1
+                sleep "$secs" &
+                _spid=$!
+                trap 'kill "$_spid" 2>/dev/null || true; exit 0' TERM INT
+                wait "$_spid" 2>/dev/null || exit 0
+                kill -TERM "$_pid" 2>/dev/null || true
+                sleep 1 2>/dev/null || true
+                kill -KILL "$_pid" 2>/dev/null || true
+            ) &
+            _wd=$!
+            wait "$_pid" 2>/dev/null || _rc=$?
+            kill -TERM "$_wd" 2>/dev/null || true
+            wait "$_wd" 2>/dev/null || true
+            exit "$_rc"
+        ) 3<&0 || _rc=$?
+        cat "$_tmp_out" 2>/dev/null || true
+        rm -f "$_tmp_out" 2>/dev/null || true
+        return "$_rc"
     fi
     CLAUDE_PLUGIN_ROOT="$PLUGIN_ROOT" "$@"
 }
@@ -207,27 +234,27 @@ if len(hso_out) > 1:
 '
     exit 0
 elif command -v jq >/dev/null 2>&1; then
-    _title=""
-    _ctx=""
-    for _raw in "${_UPD_OUTPUTS[@]}"; do
-        if printf '%s' "$_raw" | jq -e 'type == "object"' >/dev/null 2>&1; then
-            _t="$(printf '%s' "$_raw" | jq -r '.hookSpecificOutput.sessionTitle // .sessionTitle // empty' 2>/dev/null || true)"
-            _ac="$(printf '%s' "$_raw" | jq -r '.hookSpecificOutput.additionalContext // .additionalContext // empty' 2>/dev/null || true)"
-            [[ -z "$_title" && -n "$_t" ]] && _title="$_t"
-            [[ -n "$_ac" ]] && _ctx="${_ctx:+${_ctx}$'\n\n'}${_ac}"
-        else
-            _ctx="${_ctx:+${_ctx}$'\n\n'}${_raw}"
-        fi
-    done
-    if [[ -n "$_title" || -n "$_ctx" ]]; then
-        jq -cn --arg title "$_title" --arg ac "$_ctx" '
-            {hookSpecificOutput: (
-                {hookEventName: "UserPromptSubmit"}
-                + (if $title != "" then {sessionTitle: $title} else {} end)
-                + (if $ac != "" then {additionalContext: $ac} else {} end)
-            )}
-        '
-    fi
+    # Stream outputs over NUL-delimited stdin to avoid OS MAX_ARG_STRLEN limits.
+    printf '%s\0' "${_UPD_OUTPUTS[@]}" | jq -Rsc '
+        split("\u0000")
+        | map(gsub("^[[:space:]]+|[[:space:]]+$"; ""))
+        | map(select(length > 0))
+        | reduce .[] as $raw ({title: "", ctx: []};
+            ($raw | try fromjson catch null) as $obj
+            | if ($obj | type) == "object" then
+                ((if ($obj.hookSpecificOutput | type) == "object" then $obj.hookSpecificOutput else {} end) as $hso
+                 | (($hso.sessionTitle // $obj.sessionTitle) as $t
+                    | if .title == "" and ($t | type) == "string" and ($t | length) > 0 then .title = $t else . end)
+                 | (($hso.additionalContext // $obj.additionalContext) as $ac
+                    | if ($ac | type) == "string" and ($ac | length) > 0 then .ctx += [$ac] else . end))
+              else
+                .ctx += [$raw]
+              end)
+        | ({hookEventName: "UserPromptSubmit"}
+           + (if .title != "" then {sessionTitle: .title} else {} end)
+           + (if (.ctx | length) > 0 then {additionalContext: (.ctx | join("\n\n"))} else {} end))
+        | if length > 1 then {hookSpecificOutput: .} else empty end
+    '
     exit 0
 fi
 
@@ -278,9 +305,16 @@ for _raw in "${_UPD_OUTPUTS[@]}"; do
             _ctx_esc="${_ctx_esc:+${_ctx_esc}\\n\\n}${_ac_raw}"
             _matched=true
         fi
-        if [[ "$_matched" != true && "$_raw" != "{}" ]]; then
-            _plain_esc="$(_upd_json_escape "$_raw")"
-            _ctx_esc="${_ctx_esc:+${_ctx_esc}\\n\\n}${_plain_esc}"
+        if [[ "$_matched" != true ]]; then
+            _compact="${_raw//[[:space:]]/}"
+            case "$_compact" in
+                '{}'|'{"continue":true}'|'{"continue":false}'|'{"suppressOutput":true}'|'{"suppressOutput":false}')
+                    ;;
+                *)
+                    _plain_esc="$(_upd_json_escape "$_raw")"
+                    _ctx_esc="${_ctx_esc:+${_ctx_esc}\\n\\n}${_plain_esc}"
+                    ;;
+            esac
         fi
     else
         _plain_esc="$(_upd_json_escape "$_raw")"

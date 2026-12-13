@@ -62,10 +62,10 @@ _sed_run_child() {
     local secs="$1"
     shift
     if command -v timeout >/dev/null 2>&1; then
-        CLAUDE_PLUGIN_ROOT="$PLUGIN_ROOT" timeout "$secs" "$@"
+        CLAUDE_PLUGIN_ROOT="$PLUGIN_ROOT" timeout -k 1 "$secs" "$@"
         return $?
     elif command -v gtimeout >/dev/null 2>&1; then
-        CLAUDE_PLUGIN_ROOT="$PLUGIN_ROOT" gtimeout "$secs" "$@"
+        CLAUDE_PLUGIN_ROOT="$PLUGIN_ROOT" gtimeout -k 1 "$secs" "$@"
         return $?
     elif command -v python3 >/dev/null 2>&1; then
         CLAUDE_PLUGIN_ROOT="$PLUGIN_ROOT" python3 -c '
@@ -90,6 +90,33 @@ except subprocess.TimeoutExpired:
     sys.exit(124)
 ' "$secs" "$@"
         return $?
+    fi
+    local _tmp_out=""
+    _tmp_out="$(mktemp "${TMPDIR:-/tmp}/octo-sed-child.XXXXXX" 2>/dev/null || true)"
+    if [[ -n "$_tmp_out" ]]; then
+        local _rc=0
+        (
+            CLAUDE_PLUGIN_ROOT="$PLUGIN_ROOT" "$@" <&3 3<&- >"$_tmp_out" &
+            _pid=$!
+            (
+                exec 3<&- </dev/null >/dev/null 2>&1
+                sleep "$secs" &
+                _spid=$!
+                trap 'kill "$_spid" 2>/dev/null || true; exit 0' TERM INT
+                wait "$_spid" 2>/dev/null || exit 0
+                kill -TERM "$_pid" 2>/dev/null || true
+                sleep 1 2>/dev/null || true
+                kill -KILL "$_pid" 2>/dev/null || true
+            ) &
+            _wd=$!
+            wait "$_pid" 2>/dev/null || _rc=$?
+            kill -TERM "$_wd" 2>/dev/null || true
+            wait "$_wd" 2>/dev/null || true
+            exit "$_rc"
+        ) 3<&0 || _rc=$?
+        cat "$_tmp_out" 2>/dev/null || true
+        rm -f "$_tmp_out" 2>/dev/null || true
+        return "$_rc"
     fi
     CLAUDE_PLUGIN_ROOT="$PLUGIN_ROOT" "$@"
 }

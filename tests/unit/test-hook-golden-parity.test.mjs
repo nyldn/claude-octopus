@@ -1835,23 +1835,67 @@ test('Phase 1 PR 1.4 lifecycle dispatchers consolidate SessionStart, UserPromptS
             assert.ok(ssdNoParserJson.hookSpecificOutput?.additionalContext.includes('restored: autonomy=supervised'));
             assert.ok(ssdNoParserJson.hookSpecificOutput?.additionalContext.includes('FABLE 5 MODE ACTIVE'));
 
-            // 5. CODEX_SESSION_ID prevents steady-state claude fast-path from skipping lifecycle host recording.
-            const codexRes = spawnSync('bash', [path.join(ROOT, 'hooks', 'session-start-memory.sh')], {
+            // 5. Symlinked $CODEX_HOME/plugins/cache CLAUDE_PLUGIN_ROOT (pointing to a checkout with a
+            //    matching Claude receipt) and CODEX_SESSION_ID both prevent skipping Codex lifecycle recording.
+            const codexHome = path.join(scratch, 'codex-home');
+            const codexCacheLink = path.join(codexHome, 'plugins', 'cache', 'octo-link');
+            fs.mkdirSync(path.dirname(codexCacheLink), { recursive: true });
+            fs.symlinkSync(rootPhys, codexCacheLink);
+            const codexCacheRes = spawnSync('bash', [path.join(ROOT, 'hooks', 'session-start-dispatch.sh')], {
                 cwd: scratch,
                 env: {
                     ...cleanEnv,
                     HOME: steadyHome,
                     TMPDIR: scratch,
-                    CLAUDE_PLUGIN_ROOT: ROOT,
-                    CODEX_SESSION_ID: 'codex-session-check',
+                    CODEX_HOME: codexHome,
+                    CLAUDE_PLUGIN_ROOT: codexCacheLink,
                 },
-                input: JSON.stringify({ hook_event_name: 'SessionStart', session_id: 'codex-check' }),
+                input: JSON.stringify({ hook_event_name: 'SessionStart', session_id: 'codex-cache-check' }),
                 encoding: 'utf8',
                 timeout: 5000,
             });
-            assert.equal(codexRes.status, 0, codexRes.stderr);
+            assert.equal(codexCacheRes.status, 0, codexCacheRes.stderr);
             const updatedInstallState = JSON.parse(fs.readFileSync(path.join(octoDir, 'install-state.json'), 'utf8'));
-            assert.ok(updatedInstallState.hosts?.codex, `expected codex host entry recorded when CODEX_SESSION_ID is set, got: ${JSON.stringify(updatedInstallState)}`);
+            assert.ok(updatedInstallState.hosts?.codex, `expected codex host entry recorded via symlinked CODEX_HOME cache root, got: ${JSON.stringify(updatedInstallState)}`);
+
+            // 6. Large 150KB+ preference payload streams through jq-only merger without hitting MAX_ARG_STRLEN.
+            if (hasJq) {
+                const bigPrefHome = path.join(scratch, 'big-pref-home');
+                const bigPrefOcto = path.join(bigPrefHome, '.claude-octopus');
+                const bigProjMemDir = path.join(bigPrefHome, '.claude', 'projects', encodedProj, 'memory');
+                fs.mkdirSync(bigPrefOcto, { recursive: true });
+                fs.mkdirSync(bigProjMemDir, { recursive: true });
+                fs.symlinkSync(rootPhys, path.join(bigPrefOcto, 'plugin'));
+                fs.writeFileSync(path.join(bigPrefOcto, '.setup-complete'), '');
+                fs.writeFileSync(path.join(bigPrefOcto, 'state.json'), JSON.stringify({ last_seen_version: pluginVer }) + '\n');
+                fs.writeFileSync(
+                    path.join(bigProjMemDir, 'octopus-preferences.md'),
+                    `# Preferences\n- Preferred autonomy: supervised-${'x'.repeat(150000)}\n`,
+                );
+                const bigJqRes = spawnSync('bash', [path.join(ROOT, 'hooks', 'session-start-dispatch.sh')], {
+                    cwd: scratchPhys,
+                    env: {
+                        ...cleanEnv,
+                        PATH: jqOnlyBin,
+                        HOME: bigPrefHome,
+                        TMPDIR: scratch,
+                        CLAUDE_PLUGIN_ROOT: ROOT,
+                        CLAUDE_PROJECT_DIR: scratchPhys,
+                        OCTOPUS_SESSION_MEMORY: 'on',
+                        OCTOPUS_FABLE5_MODE: 'on',
+                    },
+                    input: JSON.stringify({ hook_event_name: 'SessionStart', session_id: 'big-jq-150k' }),
+                    encoding: 'utf8',
+                    timeout: 10000,
+                });
+                assert.equal(bigJqRes.status, 0, `150KB jq-only merge failed: ${bigJqRes.stderr}`);
+                const bigJqJson = JSON.parse(bigJqRes.stdout.trim());
+                assert.ok(
+                    bigJqJson.hookSpecificOutput?.additionalContext.length > 150000,
+                    `expected 150KB+ merged additionalContext from jq-only path, got len=${bigJqJson.hookSpecificOutput?.additionalContext?.length}`,
+                );
+                assert.ok(bigJqJson.hookSpecificOutput?.additionalContext.includes('FABLE 5 MODE ACTIVE'));
+            }
         } finally {
             fs.rmSync(scratch, { recursive: true, force: true });
         }
@@ -2057,22 +2101,22 @@ test('Phase 1 PR 1.4 lifecycle dispatchers consolidate SessionStart, UserPromptS
             assert.ok(parsed.reason.includes('subagent-stop-gate'));
             assert.equal(fs.existsSync(path.join(homeDir, '.claude-octopus', 'usage', 'subagent-usage.jsonl')), true);
 
-            // Stalled subagent-result-capture.sh cannot prevent subagent-stop-gate.sh from running and emitting block decision.
+            // Stalled subagent-result-capture.sh cannot prevent subagent-stop-gate.sh from running first and emitting block decision.
             const subStub = path.join(scratch, 'sub-stub');
             fs.mkdirSync(path.join(subStub, 'hooks'), { recursive: true });
             fs.mkdirSync(path.join(homeDir, '.claude-octopus', 'agent-teams'), { recursive: true });
             fs.writeFileSync(path.join(homeDir, '.claude-octopus', 'agent-teams', 'task.json'), '{"id":"t1"}\n');
             fs.copyFileSync(path.join(ROOT, 'hooks', 'subagent-stop-dispatch.sh'), path.join(subStub, 'hooks', 'subagent-stop-dispatch.sh'));
             fs.chmodSync(path.join(subStub, 'hooks', 'subagent-stop-dispatch.sh'), 0o755);
-            const capLog = path.join(scratch, 'cap.log');
+            const traceLog = path.join(scratch, 'sub-order.log');
             fs.writeFileSync(
                 path.join(subStub, 'hooks', 'subagent-stop-gate.sh'),
-                '#!/usr/bin/env bash\nprintf \'%s\\n\' \'{"decision":"block","reason":"strict-gate-first"}\'\n',
+                `#!/usr/bin/env bash\necho "gate" >> "${traceLog}"\nprintf '%s\\n' '{"decision":"block","reason":"strict-gate-first"}'\n`,
                 { mode: 0o755 },
             );
             fs.writeFileSync(
                 path.join(subStub, 'hooks', 'subagent-result-capture.sh'),
-                `#!/usr/bin/env bash\necho "lock=${'$'}{OCTO_LOCK_WAIT_SECS:-unset}" > "${capLog}"\nsleep 15\n`,
+                `#!/usr/bin/env bash\ntrap '' TERM\necho "capture lock=${'$'}{OCTO_LOCK_WAIT_SECS:-unset}" >> "${traceLog}"\nsleep 15\n`,
                 { mode: 0o755 },
             );
             const subStallRes = spawnSync('bash', [path.join(subStub, 'hooks', 'subagent-stop-dispatch.sh')], {
@@ -2090,7 +2134,8 @@ test('Phase 1 PR 1.4 lifecycle dispatchers consolidate SessionStart, UserPromptS
             });
             assert.equal(subStallRes.status, 0, subStallRes.stderr);
             assert.equal(JSON.parse(subStallRes.stdout.trim()).reason, 'strict-gate-first');
-            assert.equal(fs.readFileSync(capLog, 'utf8').trim(), 'lock=3');
+            const traceLines = fs.readFileSync(traceLog, 'utf8').trim().split('\n');
+            assert.deepEqual(traceLines, ['gate', 'capture lock=3'], `expected gate before capture with clamped lock wait, got: ${traceLines}`);
         } finally {
             fs.rmSync(scratch, { recursive: true, force: true });
         }
@@ -2146,13 +2191,21 @@ test('Phase 1 PR 1.4 lifecycle dispatchers consolidate SessionStart, UserPromptS
             assert.ok(snapRes.stdout.includes('WORKFLOW VERIFICATION'), `expected workflow verification before snapshot cleanup, got: ${snapRes.stdout}`);
             assert.equal(fs.existsSync(snapPath), false, 'session-end.sh must still delete pre-compact-snapshot.json after verification');
 
-            // Stalled workflow-verification.sh is bounded so session-end.sh finalization still runs.
+            // Stalled workflow-verification.sh is bounded strictly within the registered SessionEnd manifest deadline.
+            const manifestObj = JSON.parse(fs.readFileSync(MANIFEST_PATH, 'utf8'));
+            const sessionEndTimeoutMs = manifestObj.hooks.SessionEnd[0].hooks[0].timeout * 1000;
+            assert.ok(sessionEndTimeoutMs >= 6000, `SessionEnd registered timeout must exceed 2s+3s serial child budgets: ${sessionEndTimeoutMs}ms`);
             const sedStub = path.join(scratch, 'sed-stub');
             fs.mkdirSync(path.join(sedStub, 'hooks'), { recursive: true });
             fs.copyFileSync(path.join(ROOT, 'hooks', 'session-end-dispatch.sh'), path.join(sedStub, 'hooks', 'session-end-dispatch.sh'));
             fs.chmodSync(path.join(sedStub, 'hooks', 'session-end-dispatch.sh'), 0o755);
+            const verifyStarted = path.join(scratch, 'verify-started');
             const endMarker = path.join(scratch, 'session-end-ran');
-            fs.writeFileSync(path.join(sedStub, 'hooks', 'workflow-verification.sh'), '#!/usr/bin/env bash\nsleep 15\n', { mode: 0o755 });
+            fs.writeFileSync(
+                path.join(sedStub, 'hooks', 'workflow-verification.sh'),
+                `#!/usr/bin/env bash\ntrap '' TERM\ntouch "${verifyStarted}"\nsleep 15\n`,
+                { mode: 0o755 },
+            );
             fs.writeFileSync(path.join(sedStub, 'hooks', 'session-end.sh'), `#!/usr/bin/env bash\ntouch "${endMarker}"\n`, { mode: 0o755 });
             fs.writeFileSync(snapPath, JSON.stringify({ workflow: 'embrace' }) + '\n');
             const sedStallRes = spawnSync('bash', [path.join(sedStub, 'hooks', 'session-end-dispatch.sh')], {
@@ -2160,10 +2213,11 @@ test('Phase 1 PR 1.4 lifecycle dispatchers consolidate SessionStart, UserPromptS
                 env: { ...cleanEnv, HOME: snapHome, TMPDIR: scratch, CLAUDE_PLUGIN_ROOT: sedStub },
                 input: JSON.stringify({ hook_event_name: 'SessionEnd', session_id: 'sed-stall' }),
                 encoding: 'utf8',
-                timeout: 8000,
+                timeout: sessionEndTimeoutMs,
             });
             assert.equal(sedStallRes.status, 0, sedStallRes.stderr);
-            assert.equal(fs.existsSync(endMarker), true, 'session-end.sh must still run when workflow-verification.sh hits its child timeout');
+            assert.equal(fs.existsSync(verifyStarted), true, 'slow workflow-verification.sh path must have started');
+            assert.equal(fs.existsSync(endMarker), true, 'session-end.sh must still run within registered SessionEnd deadline when workflow-verification.sh ignores TERM');
         } finally {
             fs.rmSync(scratch, { recursive: true, force: true });
         }

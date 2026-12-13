@@ -32,8 +32,12 @@ _ssm_install_state_fresh() {
     [[ -f "$state_file" && ! -L "$state_file" && -r "$state_file" ]] || return 1
     [[ -z "${OCTOPUS_HOST:-}${OCTOPUS_INSTALL_SCOPE:-}${OCTOPUS_CONTEXT_PROFILE:-}${OCTOPUS_HOOK_PROFILE:-}" ]] || return 1
     [[ -z "${CODEX_THREAD_ID:-}${CODEX_SESSION_ID:-}${CODEX_PLUGIN_ROOT:-}${CODEX_SANDBOX:-}${DROID_PLUGIN_ROOT:-}" ]] || return 1
-    case "$_ssm_plugin_root_phys" in */.codex/*|*/codex-skills*) return 1 ;; esac
-    [[ -n "${CODEX_HOME:-}" && "$_ssm_plugin_root_phys" == "${CODEX_HOME%/}/plugins/cache/"* ]] && return 1
+    local _cand_root=""
+    for _cand_root in "${CLAUDE_PLUGIN_ROOT:-}" "$_ssm_plugin_root" "$_ssm_plugin_root_phys"; do
+        [[ -n "$_cand_root" ]] || continue
+        case "$_cand_root" in */.codex/*|*/codex-skills*) return 1 ;; esac
+        [[ -n "${CODEX_HOME:-}" && "$_cand_root" == "${CODEX_HOME%/}/plugins/cache/"* ]] && return 1
+    done
     [[ ! -r "${HOME}/.claude-octopus/user-config.json" ]] || return 1
     [[ -r "$manifest" ]] || return 1
 

@@ -97,8 +97,12 @@ _ssd_install_state_fresh() {
     [[ -f "$state_file" && ! -L "$state_file" && -r "$state_file" ]] || return 1
     [[ -z "${OCTOPUS_HOST:-}${OCTOPUS_INSTALL_SCOPE:-}${OCTOPUS_CONTEXT_PROFILE:-}${OCTOPUS_HOOK_PROFILE:-}" ]] || return 1
     [[ -z "${CODEX_THREAD_ID:-}${CODEX_SESSION_ID:-}${CODEX_PLUGIN_ROOT:-}${CODEX_SANDBOX:-}${DROID_PLUGIN_ROOT:-}" ]] || return 1
-    case "$PLUGIN_ROOT_PHYS" in */.codex/*|*/codex-skills*) return 1 ;; esac
-    [[ -n "${CODEX_HOME:-}" && "$PLUGIN_ROOT_PHYS" == "${CODEX_HOME%/}/plugins/cache/"* ]] && return 1
+    local _cand_root=""
+    for _cand_root in "${CLAUDE_PLUGIN_ROOT:-}" "$PLUGIN_ROOT" "$PLUGIN_ROOT_PHYS"; do
+        [[ -n "$_cand_root" ]] || continue
+        case "$_cand_root" in */.codex/*|*/codex-skills*) return 1 ;; esac
+        [[ -n "${CODEX_HOME:-}" && "$_cand_root" == "${CODEX_HOME%/}/plugins/cache/"* ]] && return 1
+    done
     [[ ! -r "${HOME}/.claude-octopus/user-config.json" ]] || return 1
     [[ -r "$manifest" ]] || return 1
 
@@ -144,14 +148,24 @@ _ssd_record_output() {
     fi
 }
 
+# Keep total serial child runtime inside the 30s SessionStart hook budget
+# (leaving >=3s for merging and emitting collected outputs).
+_SSD_SOFT_DEADLINE=27
 _ssd_run_child() {
     local secs="$1"
     shift
+    local _rem=$(( _SSD_SOFT_DEADLINE - SECONDS ))
+    if [[ "$_rem" -le 0 ]]; then
+        return 124
+    fi
+    if [[ "$secs" -gt "$_rem" ]]; then
+        secs="$_rem"
+    fi
     if command -v timeout >/dev/null 2>&1; then
-        CLAUDE_PLUGIN_ROOT="$PLUGIN_ROOT" timeout "$secs" "$@"
+        CLAUDE_PLUGIN_ROOT="$PLUGIN_ROOT" timeout -k 1 "$secs" "$@"
         return $?
     elif command -v gtimeout >/dev/null 2>&1; then
-        CLAUDE_PLUGIN_ROOT="$PLUGIN_ROOT" gtimeout "$secs" "$@"
+        CLAUDE_PLUGIN_ROOT="$PLUGIN_ROOT" gtimeout -k 1 "$secs" "$@"
         return $?
     elif command -v python3 >/dev/null 2>&1; then
         CLAUDE_PLUGIN_ROOT="$PLUGIN_ROOT" python3 -c '
@@ -176,6 +190,34 @@ except subprocess.TimeoutExpired:
     sys.exit(124)
 ' "$secs" "$@"
         return $?
+    fi
+    # Pure-POSIX fallback when neither timeout, gtimeout, nor python3 is available.
+    local _tmp_out=""
+    _tmp_out="$(mktemp "${TMPDIR:-/tmp}/octo-ssd-child.XXXXXX" 2>/dev/null || true)"
+    if [[ -n "$_tmp_out" ]]; then
+        local _rc=0
+        (
+            CLAUDE_PLUGIN_ROOT="$PLUGIN_ROOT" "$@" <&3 3<&- >"$_tmp_out" &
+            _pid=$!
+            (
+                exec 3<&- </dev/null >/dev/null 2>&1
+                sleep "$secs" &
+                _spid=$!
+                trap 'kill "$_spid" 2>/dev/null || true; exit 0' TERM INT
+                wait "$_spid" 2>/dev/null || exit 0
+                kill -TERM "$_pid" 2>/dev/null || true
+                sleep 1 2>/dev/null || true
+                kill -KILL "$_pid" 2>/dev/null || true
+            ) &
+            _wd=$!
+            wait "$_pid" 2>/dev/null || _rc=$?
+            kill -TERM "$_wd" 2>/dev/null || true
+            wait "$_wd" 2>/dev/null || true
+            exit "$_rc"
+        ) 3<&0 || _rc=$?
+        cat "$_tmp_out" 2>/dev/null || true
+        rm -f "$_tmp_out" 2>/dev/null || true
+        return "$_rc"
     fi
     CLAUDE_PLUGIN_ROOT="$PLUGIN_ROOT" "$@"
 }
@@ -257,7 +299,22 @@ elif ! _ssd_install_state_fresh; then
     _ssd_run_memory=true
 fi
 if [[ "$_ssd_run_memory" == true && -x "${HOOKS_DIR}/session-start-memory.sh" ]]; then
-    _out="$(printf '%s' "$STDIN_DATA" | _ssd_run_child 10 "${HOOKS_DIR}/session-start-memory.sh" 2>/dev/null || true)"
+    # Honor configured AgentMemory backend timeouts (e.g., AGENTMEMORY_TIMEOUT=20)
+    # within the SessionStart soft deadline rather than cutting off valid recalls at 10s.
+    _ssd_mem_timeout=10
+    if [[ "${OCTOPUS_SESSION_MEMORY:-off}" == "on" || -n "${AGENTMEMORY_TIMEOUT:-}" ]]; then
+        _ssd_mem_timeout=22
+        case "${AGENTMEMORY_TIMEOUT:-}" in
+            ''|*[!0-9]*) ;;
+            *)
+                if [[ "$AGENTMEMORY_TIMEOUT" -gt 10 ]]; then
+                    _ssd_mem_timeout=$(( AGENTMEMORY_TIMEOUT + 2 ))
+                    [[ "$_ssd_mem_timeout" -gt 24 ]] && _ssd_mem_timeout=24
+                fi
+                ;;
+        esac
+    fi
+    _out="$(printf '%s' "$STDIN_DATA" | _ssd_run_child "$_ssd_mem_timeout" "${HOOKS_DIR}/session-start-memory.sh" 2>/dev/null || true)"
     _ssd_record_output "$_out"
 fi
 
@@ -386,25 +443,32 @@ if out:
 '
     exit 0
 elif command -v jq >/dev/null 2>&1; then
-    _sys_joined=""
-    _ctx_joined=""
-    for _raw in "${_SSD_OUTPUTS[@]}"; do
-        if printf '%s' "$_raw" | jq -e 'type == "object"' >/dev/null 2>&1; then
-            _sm="$(printf '%s' "$_raw" | jq -r '.systemMessage // empty' 2>/dev/null || true)"
-            _ac="$(printf '%s' "$_raw" | jq -r '.hookSpecificOutput.additionalContext // .additionalContext // empty' 2>/dev/null || true)"
-            [[ -n "$_sm" ]] && _sys_joined="${_sys_joined:+${_sys_joined}$'\n\n'}${_sm}"
-            [[ -n "$_ac" ]] && _ctx_joined="${_ctx_joined:+${_ctx_joined}$'\n\n'}${_ac}"
-        else
-            # Plain-text SessionStart stdout belongs in model-facing additionalContext.
-            _ctx_joined="${_ctx_joined:+${_ctx_joined}$'\n\n'}${_raw}"
-        fi
-    done
-    if [[ -n "$_sys_joined" || -n "$_ctx_joined" ]]; then
-        jq -cn --arg sm "$_sys_joined" --arg ac "$_ctx_joined" '
-            (if $sm != "" then {systemMessage: $sm} else {} end) +
-            (if $ac != "" then {hookSpecificOutput: {hookEventName: "SessionStart", additionalContext: $ac}} else {} end)
-        '
-    fi
+    # Stream outputs over NUL-delimited stdin to avoid OS MAX_ARG_STRLEN limits.
+    printf '%s\0' "${_SSD_OUTPUTS[@]}" | jq -Rsc '
+        split("\u0000")
+        | map(gsub("^[[:space:]]+|[[:space:]]+$"; ""))
+        | map(select(length > 0))
+        | reduce .[] as $raw ({sys: [], ctx: []};
+            ($raw | try fromjson catch null) as $obj
+            | if ($obj | type) == "object" then
+                (if ($obj.systemMessage | type) == "string" and ($obj.systemMessage | length) > 0
+                 then .sys += [$obj.systemMessage] else . end)
+                | ((if ($obj.hookSpecificOutput | type) == "object"
+                       and ($obj.hookSpecificOutput.additionalContext | type) == "string"
+                       and ($obj.hookSpecificOutput.additionalContext | length) > 0
+                    then $obj.hookSpecificOutput.additionalContext
+                    elif ($obj.additionalContext | type) == "string"
+                         and ($obj.additionalContext | length) > 0
+                    then $obj.additionalContext
+                    else null end) as $ac
+                   | if $ac != null then .ctx += [$ac] else . end)
+              else
+                .ctx += [$raw]
+              end)
+        | (if (.sys | length) > 0 then {systemMessage: (.sys | join("\n\n"))} else {} end)
+          + (if (.ctx | length) > 0 then {hookSpecificOutput: {hookEventName: "SessionStart", additionalContext: (.ctx | join("\n\n"))}} else {} end)
+        | if length > 0 then . else empty end
+    '
     exit 0
 fi
 
@@ -424,9 +488,16 @@ for _raw in "${_SSD_OUTPUTS[@]}"; do
             _ctx_esc="${_ctx_esc:+${_ctx_esc}\\n\\n}${_ac_raw}"
             _matched=true
         fi
-        if [[ "$_matched" != true && "$_raw" != "{}" ]]; then
-            _plain_esc="$(_ssd_json_escape "$_raw")"
-            _ctx_esc="${_ctx_esc:+${_ctx_esc}\\n\\n}${_plain_esc}"
+        if [[ "$_matched" != true ]]; then
+            _compact="${_raw//[[:space:]]/}"
+            case "$_compact" in
+                '{}'|'{"continue":true}'|'{"continue":false}'|'{"suppressOutput":true}'|'{"suppressOutput":false}')
+                    ;;
+                *)
+                    _plain_esc="$(_ssd_json_escape "$_raw")"
+                    _ctx_esc="${_ctx_esc:+${_ctx_esc}\\n\\n}${_plain_esc}"
+                    ;;
+            esac
         fi
     else
         _plain_esc="$(_ssd_json_escape "$_raw")"
