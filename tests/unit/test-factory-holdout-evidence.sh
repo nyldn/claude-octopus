@@ -103,6 +103,51 @@ for primary_result in failure blank unchanged-failure; do
     fi
 done
 
+for previous_scenarios in absent existing; do
+    test_case "Factory scenario generation preserves $previous_scenarios evidence after a short write"
+    if (
+        case_dir="$TEST_TMP_DIR/scenario-generation-short-write-$previous_scenarios"
+        mkdir -p "$case_dir" || exit 1
+        builtin printf '## Purpose\nExercise scenario publication.\n' > "$case_dir/spec.md" || exit 1
+        generated=$'### Scenario 1: first\nCheck the first case.\n### Scenario 2: second\nCheck the second case.'
+        run_agent_sync() {
+            [[ "$1" == codex ]] || return 1
+            builtin printf '%s\n' "$generated"
+        }
+        if [[ "$previous_scenarios" == existing ]]; then
+            builtin printf 'Previous scenarios\n' > "$case_dir/scenarios-all.md" || exit 1
+        fi
+        echo() {
+            if [[ "$1" == "$generated" ]] &&
+                python3 -I -c 'import os, stat, sys; sys.exit(not stat.S_ISREG(os.fstat(1).st_mode))'; then
+                : > "$case_dir/write-attempted"
+                builtin printf 'Partial scenario'
+                return 1
+            fi
+            builtin echo "$@"
+        }
+
+        rc=0
+        result=$(generate_factory_scenarios "$case_dir/spec.md" "$case_dir" 2> "$case_dir/errors") || rc=$?
+        [[ "$rc" == 1 && -z "$result" && -f "$case_dir/write-attempted" ]] || exit 1
+        if [[ "$previous_scenarios" == existing ]]; then
+            cmp -s -- "$case_dir/scenarios-all.md" <(builtin printf 'Previous scenarios\n') || exit 1
+        else
+            [[ ! -e "$case_dir/scenarios-all.md" ]] || exit 1
+        fi
+        [[ -z $(find "$case_dir" -name '.scenarios-all.*' -print) ]] || exit 1
+
+        unset -f echo
+        result=$(generate_factory_scenarios "$case_dir/spec.md" "$case_dir" 2> "$case_dir/errors") || exit 1
+        [[ "$result" == "$generated" ]] &&
+            cmp -s -- "$case_dir/scenarios-all.md" <(builtin printf '%s\n' "$generated")
+    ); then
+        test_pass
+    else
+        test_fail 'short write changed published scenarios, leaked a partial file, or blocked retry'
+    fi
+done
+
 test_case "holdout verdict coverage works without reopening a process-substitution path"
 if (
     case_dir="$TEST_TMP_DIR/portable-verdict-coverage"
