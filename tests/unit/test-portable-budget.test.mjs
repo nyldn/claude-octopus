@@ -24,7 +24,7 @@ const MAX_SINGLE_PORTABLE_FILE_BYTES = 65536;
 const MAX_TOTAL_PORTABLE_SKILLS_BYTES = 1572864;
 
 // Direct or non-OCTO_ROOT host root variable references break host-neutral portable skills.
-const HOST_ROOT_VAR_RE = /(?:\$\{(?:CLAUDE|CODEX)_PLUGIN_ROOT(?::[-+=?][^}]*)?\}|\$(?:CLAUDE|CODEX)_PLUGIN_ROOT\b)/;
+const HOST_ROOT_VAR_RE = /(?:\$\{#?(?:CLAUDE|CODEX)_PLUGIN_ROOT(?![A-Za-z0-9_])|\$(?:CLAUDE|CODEX)_PLUGIN_ROOT\b)/;
 
 /**
  * Strip balanced portable root-resolution fallback chains (`${OCTO_ROOT:-...}`
@@ -105,40 +105,92 @@ function endsWithEscapedNewline(str) {
 }
 
 /**
- * Decode standard YAML 1.2 double-quoted scalar escape sequences.
+ * Decode standard YAML 1.2 double-quoted scalar escape sequences, returning null
+ * on unknown escapes or out-of-range/surrogate Unicode code points.
  * @param {string} raw
- * @returns {string}
+ * @returns {string | null}
  */
 function decodeYamlDoubleQuoted(raw) {
-    return raw.replace(
-        /\\(\\|"|\/|0|a|b|t|n|v|f|r|e| |N|_|L|P|x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8})/g,
-        (_m, esc) => {
-            switch (esc) {
-                case '\\': return '\\';
-                case '"': return '"';
-                case '/': return '/';
-                case '0': return '\0';
-                case 'a': return '\x07';
-                case 'b': return '\b';
-                case 't': return '\t';
-                case 'n': return '\n';
-                case 'v': return '\v';
-                case 'f': return '\f';
-                case 'r': return '\r';
-                case 'e': return '\x1b';
-                case ' ': return ' ';
-                case 'N': return '\u0085';
-                case '_': return '\u00a0';
-                case 'L': return '\u2028';
-                case 'P': return '\u2029';
-                default:
-                    if (esc.startsWith('x') || esc.startsWith('u') || esc.startsWith('U')) {
-                        return String.fromCodePoint(parseInt(esc.slice(1), 16));
-                    }
-                    return esc;
+    let out = '';
+    for (let i = 0; i < raw.length; i += 1) {
+        const ch = raw[i];
+        if (ch !== '\\') {
+            out += ch;
+            continue;
+        }
+        if (i + 1 >= raw.length) {
+            return null;
+        }
+        const esc = raw[i + 1];
+        i += 1;
+        switch (esc) {
+            case '\\': out += '\\'; break;
+            case '"': out += '"'; break;
+            case '/': out += '/'; break;
+            case '0': out += '\0'; break;
+            case 'a': out += '\x07'; break;
+            case 'b': out += '\b'; break;
+            case 't':
+            case '\t': out += '\t'; break;
+            case 'n': out += '\n'; break;
+            case 'v': out += '\v'; break;
+            case 'f': out += '\f'; break;
+            case 'r': out += '\r'; break;
+            case 'e': out += '\x1b'; break;
+            case ' ': out += ' '; break;
+            case 'N': out += '\u0085'; break;
+            case '_': out += '\u00a0'; break;
+            case 'L': out += '\u2028'; break;
+            case 'P': out += '\u2029'; break;
+            case 'x':
+            case 'u':
+            case 'U': {
+                const width = esc === 'x' ? 2 : esc === 'u' ? 4 : 8;
+                const hex = raw.slice(i + 1, i + 1 + width);
+                if (hex.length !== width || !/^[0-9a-fA-F]+$/.test(hex)) {
+                    return null;
+                }
+                const cp = Number.parseInt(hex, 16);
+                if (cp > 0x10ffff) {
+                    return null;
+                }
+                out += String.fromCodePoint(cp);
+                i += width;
+                break;
             }
-        },
-    );
+            default:
+                return null;
+        }
+    }
+    return out;
+}
+
+/**
+ * Return true if an unquoted YAML plain scalar resolves to a non-string type
+ * (null, YAML 1.1/1.2 boolean, number, timestamp) or begins with an invalid plain indicator.
+ * @param {string} val
+ * @returns {boolean}
+ */
+function isYamlPlainNonString(val) {
+    if (val === '' || /^(?:~|null|Null|NULL)$/.test(val)) {
+        return true;
+    }
+    if (/^(?:true|True|TRUE|false|False|FALSE|y|Y|yes|Yes|YES|n|N|no|No|NO|on|On|ON|off|Off|OFF)$/.test(val)) {
+        return true;
+    }
+    if (/^[+-]?(?:0x[0-9a-fA-F_]+|0o?[0-7_]+|\d[\d_]*(?:\.[\d_]*)?(?:[eE][+-]?\d+)?|\.\d[\d_]*(?:[eE][+-]?\d+)?|\.(?:inf|Inf|INF|nan|NaN|NAN))$/.test(val)) {
+        return true;
+    }
+    if (/^[+-]?\d[\d_]*(?::[0-5]?\d)+(?:\.[\d_]*)?$/.test(val)) {
+        return true;
+    }
+    if (/^\d{4}-\d{1,2}-\d{1,2}(?:(?:[Tt]|[ \t]+)\d{1,2}:\d{2}:\d{2}(?:\.\d+)?(?:[ \t]*(?:Z|[+-]\d{1,2}(?::\d{2})?))?)?$/.test(val)) {
+        return true;
+    }
+    if (/^[\[\]{},&*!|>'"%@`]/.test(val)) {
+        return true;
+    }
+    return false;
 }
 
 /**
@@ -256,10 +308,11 @@ const PYYAML_BATCH_SCRIPT = [
     '        continue',
     '    name = data.get("name")',
     '    desc = data.get("description")',
+    '    dmi = data.get("disable-model-invocation")',
     '    if not isinstance(name, str) or not isinstance(desc, str):',
     '        out.append(None)',
     '        continue',
-    '    out.append({"name": name, "description": desc})',
+    '    out.append({"name": name, "description": desc, "disableModelInvocation": dmi is True})',
     'json.dump(out, sys.stdout)',
 ].join('\n');
 
@@ -395,7 +448,7 @@ function parseYamlBlockScalar(lines, headerLineIdx, headerNoComment) {
 /**
  * Pure-JS fallback frontmatter parser used when PyYAML is unavailable (e.g. bare Windows).
  * @param {string} raw
- * @returns {{ name: string, description: string, frontmatter: string } | null}
+ * @returns {{ name: string, description: string, disableModelInvocation: boolean, frontmatter: string } | null}
  */
 export function parseSkillFrontmatterJs(raw) {
     const frontmatter = extractFrontmatterText(raw);
@@ -405,9 +458,10 @@ export function parseSkillFrontmatterJs(raw) {
     const lines = (frontmatter.endsWith('\n') ? frontmatter.slice(0, -1) : frontmatter).split('\n');
 
     /**
-     * Read a single-line or multiline YAML scalar for a top-level key.
+     * Read a single-line or multiline YAML scalar for a top-level key, preserving whether
+     * it was parsed as a plain, quoted, or block scalar.
      * @param {string} key
-     * @returns {string | null}
+     * @returns {{ value: string, kind: 'plain' | 'quoted' | 'block' } | null}
      */
     const readScalar = (key) => {
         const prefixRe = new RegExp(`^${key}:(?:[ \\t]*(.*))?$`);
@@ -418,8 +472,11 @@ export function parseSkillFrontmatterJs(raw) {
             }
             const rest = trimYamlHorizontal(match[1] || '');
             const headerNoComment = trimYamlHorizontalEnd(rest.replace(/[ \t]+#.*$/, ''));
-            if (/^[>|](?:[+-]?\d*|\d*[+-]?)$/.test(headerNoComment)) {
-                return parseYamlBlockScalar(lines, i, headerNoComment);
+            if (headerNoComment.startsWith('|') || headerNoComment.startsWith('>')) {
+                if (!/^[>|](?:[+-]?[1-9]?|[1-9]?[+-]?)$/.test(headerNoComment)) {
+                    return null;
+                }
+                return { value: parseYamlBlockScalar(lines, i, headerNoComment), kind: 'block' };
             }
 
             let val = rest;
@@ -451,8 +508,11 @@ export function parseSkillFrontmatterJs(raw) {
                     }
                     if (val === '') {
                         const nextHeader = trimYamlHorizontalEnd(trimmed.replace(/[ \t]+#.*$/, ''));
-                        if (/^[>|](?:[+-]?\d*|\d*[+-]?)$/.test(nextHeader)) {
-                            return parseYamlBlockScalar(lines, j, nextHeader);
+                        if (nextHeader.startsWith('|') || nextHeader.startsWith('>')) {
+                            if (!/^[>|](?:[+-]?[1-9]?|[1-9]?[+-]?)$/.test(nextHeader)) {
+                                return null;
+                            }
+                            return { value: parseYamlBlockScalar(lines, j, nextHeader), kind: 'block' };
                         }
                         val = trimmed;
                         quotedDouble = val.startsWith('"');
@@ -485,32 +545,44 @@ export function parseSkillFrontmatterJs(raw) {
                 if (inner === null) {
                     return null;
                 }
-                return decodeYamlDoubleQuoted(inner);
+                const decoded = decodeYamlDoubleQuoted(inner);
+                if (decoded === null) {
+                    return null;
+                }
+                return { value: decoded, kind: 'quoted' };
             }
             if (quotedSingle) {
                 const inner = extractClosedQuotedScalar(val, "'");
                 if (inner === null) {
                     return null;
                 }
-                return inner.replace(/''/g, "'");
+                return { value: inner.replace(/''/g, "'"), kind: 'quoted' };
             }
-            if (val === '' || /^(?:~|null|Null|NULL)$/.test(val)) {
-                return null;
-            }
-            return val;
+            return { value: val, kind: 'plain' };
         }
         return null;
     };
 
-    const name = readScalar('name');
-    const description = readScalar('description');
-    if (name === null || description === null) {
+    const nameRaw = readScalar('name');
+    const descRaw = readScalar('description');
+    if (nameRaw === null || descRaw === null) {
         return null;
     }
+    if (nameRaw.kind === 'plain' && isYamlPlainNonString(nameRaw.value)) {
+        return null;
+    }
+    if (descRaw.kind === 'plain' && isYamlPlainNonString(descRaw.value)) {
+        return null;
+    }
+    const dmiRaw = readScalar('disable-model-invocation');
+    const disableModelInvocation = dmiRaw !== null
+        && dmiRaw.kind === 'plain'
+        && /^(?:true|True|TRUE)$/.test(dmiRaw.value);
 
     return {
-        name,
-        description,
+        name: nameRaw.value,
+        description: descRaw.value,
+        disableModelInvocation,
         frontmatter,
     };
 }
@@ -519,7 +591,7 @@ export function parseSkillFrontmatterJs(raw) {
  * Parse top-level YAML frontmatter scalars from a SKILL.md document, using
  * PyYAML when available and falling back to the zero-dep JS parser otherwise.
  * @param {string} raw
- * @returns {{ name: string, description: string, frontmatter: string } | null}
+ * @returns {{ name: string, description: string, disableModelInvocation: boolean, frontmatter: string } | null}
  */
 export function parseSkillFrontmatter(raw) {
     const frontmatter = extractFrontmatterText(raw);
@@ -661,9 +733,9 @@ export function assertPortableSkillsBudget(portableDir, codexDir) {
             descLen > 0 && descLen <= MAX_SKILL_DESCRIPTION_CHARS,
             `portable-skills/${rel} description length ${descLen} exceeds limit (1..${MAX_SKILL_DESCRIPTION_CHARS})`,
         );
-        assert.match(
-            parsed.frontmatter,
-            /^disable-model-invocation:\s*true$/m,
+        assert.equal(
+            parsed.disableModelInvocation,
+            true,
             `portable-skills/${rel} frontmatter must keep disable-model-invocation: true for explicit-only activation`,
         );
         assert.equal(
@@ -976,18 +1048,66 @@ test('portable-skills/ stays within size budgets, matches codex-skills/ coverage
         );
         assert.throws(() => assertPortableSkillsBudget(finalBlockDir, null), /description length 1025 exceeds limit/);
 
-        // 18. Explicit YAML null fails closed in both PyYAML and JS fallback while quoted "null" stays a string;
-        // PyYAML batch failures throw instead of falling back.
-        for (const nullVal of ['null', 'Null', 'NULL', '~', '']) {
-            const nullDoc = `---\nname: demo-skill\ndescription: ${nullVal}\ndisable-model-invocation: true\n---\n\nBody.\n`;
-            assert.equal(parseSkillFrontmatter(nullDoc), null, `unquoted ${JSON.stringify(nullVal)} must fail closed`);
-            assert.equal(parseSkillFrontmatterJs(nullDoc), null, `JS fallback unquoted ${JSON.stringify(nullVal)} must fail closed`);
+        // 18. Non-string plain scalars (null, booleans, numbers, dates), missing keys, invalid block indicators,
+        // unknown/out-of-range escapes, colon-free host expansions, and multiline disable-model-invocation fail closed.
+        for (const nonStrVal of ['null', 'Null', 'NULL', '~', '', 'false', 'true', 'yes', '123', '2026-12-13']) {
+            const badDoc = `---\nname: demo-skill\ndescription: ${nonStrVal}\ndisable-model-invocation: true\n---\n\nBody.\n`;
+            assert.equal(parseSkillFrontmatter(badDoc), null, `unquoted ${JSON.stringify(nonStrVal)} must fail closed`);
+            assert.equal(parseSkillFrontmatterJs(badDoc), null, `JS fallback unquoted ${JSON.stringify(nonStrVal)} must fail closed`);
         }
-        for (const quotedNull of ['"null"', "'null'", '"~"']) {
-            const quotedDoc = `---\nname: demo-skill\ndescription: ${quotedNull}\ndisable-model-invocation: true\n---\n\nBody.\n`;
-            const expected = quotedNull.slice(1, -1);
-            assert.equal(parseSkillFrontmatter(quotedDoc)?.description, expected, `quoted ${quotedNull} must stay a string`);
-            assert.equal(parseSkillFrontmatterJs(quotedDoc)?.description, expected, `JS fallback quoted ${quotedNull} must stay a string`);
+        for (const quotedStr of ['"null"', "'null'", '"~"', '"false"', "'false'", '"123"']) {
+            const quotedDoc = `---\nname: demo-skill\ndescription: ${quotedStr}\ndisable-model-invocation: true\n---\n\nBody.\n`;
+            const expected = quotedStr.slice(1, -1);
+            assert.equal(parseSkillFrontmatter(quotedDoc)?.description, expected, `quoted ${quotedStr} must stay a string`);
+            assert.equal(parseSkillFrontmatterJs(quotedDoc)?.description, expected, `JS fallback quoted ${quotedStr} must stay a string`);
+        }
+        // Omitted name or omitted description fail closed in both parsers.
+        for (const missingDoc of [
+            '---\ndescription: "No name"\ndisable-model-invocation: true\n---\n\nBody.\n',
+            '---\nname: demo-skill\ndisable-model-invocation: true\n---\n\nBody.\n',
+        ]) {
+            assert.equal(parseSkillFrontmatter(missingDoc), null);
+            assert.equal(parseSkillFrontmatterJs(missingDoc), null);
+        }
+        // Invalid YAML block headers (`|0`, `>0`, `|10`, `|bad`) fail closed while valid `|2` passes.
+        for (const badHeader of ['|0', '>0', '|10', '|bad']) {
+            const badBlockDoc = `---\nname: demo-skill\ndescription: ${badHeader}\n  hi\ndisable-model-invocation: true\n---\n\nBody.\n`;
+            assert.equal(parseSkillFrontmatter(badBlockDoc), null, `invalid block header ${badHeader} must fail closed`);
+            assert.equal(parseSkillFrontmatterJs(badBlockDoc), null, `JS fallback invalid block header ${badHeader} must fail closed`);
+        }
+        const validIndentBlock = '---\nname: demo-skill\ndescription: |2\n  hi\ndisable-model-invocation: true\n---\n\nBody.\n';
+        assert.equal(parseSkillFrontmatter(validIndentBlock)?.description, 'hi\n');
+        assert.equal(parseSkillFrontmatterJs(validIndentBlock)?.description, 'hi\n');
+        // Invalid double-quoted escapes (`\q`, short `\u12`, out-of-range `\U00110000`) fail closed while `\\` decodes cleanly.
+        for (const badEsc of ['"\\q" # note', '"\\u12"', '"\\U00110000"']) {
+            const badEscDoc = `---\nname: demo-skill\ndescription: ${badEsc}\ndisable-model-invocation: true\n---\n\nBody.\n`;
+            assert.equal(parseSkillFrontmatter(badEscDoc), null, `invalid escape ${badEsc} must fail closed`);
+            assert.equal(parseSkillFrontmatterJs(badEscDoc), null, `JS fallback invalid escape ${badEsc} must fail closed`);
+        }
+        const litBackslashDoc = '---\nname: demo-skill\ndescription: "a\\\\b" # note\ndisable-model-invocation: true\n---\n\nBody.\n';
+        assert.equal(parseSkillFrontmatter(litBackslashDoc)?.description, 'a\\b');
+        assert.equal(parseSkillFrontmatterJs(litBackslashDoc)?.description, 'a\\b');
+        // Colon-free parameter expansions like ${CLAUDE_PLUGIN_ROOT-} and ${CODEX_PLUGIN_ROOT-} are rejected.
+        for (const [idx, expr] of ['${CLAUDE_PLUGIN_ROOT-}', '${CODEX_PLUGIN_ROOT-}'].entries()) {
+            const noColonDir = path.join(scratch, `no-colon-${idx}`);
+            fs.mkdirSync(path.join(noColonDir, 'demo-skill'), { recursive: true });
+            fs.writeFileSync(
+                path.join(noColonDir, 'demo-skill', 'SKILL.md'),
+                `---\nname: demo-skill\ndescription: "Valid"\ndisable-model-invocation: true\n---\n\nRun "${expr}/scripts/x.sh"\n`,
+                'utf8',
+            );
+            assert.throws(() => assertPortableSkillsBudget(noColonDir, null), /direct \$CLAUDE_PLUGIN_ROOT/);
+        }
+        // Multiline continuation on disable-model-invocation (`true\n  extra`) or quoted `"true"` fails closed.
+        for (const [idx, dmiVal] of ['true\n  extra', '"true"'].entries()) {
+            const badDmiDir = path.join(scratch, `bad-dmi-${idx}`);
+            fs.mkdirSync(path.join(badDmiDir, 'demo-skill'), { recursive: true });
+            fs.writeFileSync(
+                path.join(badDmiDir, 'demo-skill', 'SKILL.md'),
+                `---\nname: demo-skill\ndescription: "Valid"\ndisable-model-invocation: ${dmiVal}\n---\n\nBody.\n`,
+                'utf8',
+            );
+            assert.throws(() => assertPortableSkillsBudget(badDmiDir, null), /disable-model-invocation: true/);
         }
         assert.throws(
             () => parseFrontmattersWithPyYaml(['name: demo\ndescription: ok\n'], {

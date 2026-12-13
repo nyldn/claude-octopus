@@ -567,6 +567,26 @@ test('Zed and Junie follow host instruction precedence so adapt never shadows te
             relCwdRule?.detail.includes(`--project-dir ${fs.realpathSync(relChild)}`),
             `expected relative injected cwd to resolve physical child-proj without doubling, got: ${relCwdRule?.detail}`,
         );
+
+        // main(['--doctor-host', ...]) with relative io.cwd must not double-prefix cwd either.
+        const relChildFromProcess = path.relative(process.cwd(), relChild);
+        const mainRelRes = runAdaptInProcess(['--doctor-host', 'jules', '--json'], {
+            cwd: relChildFromProcess,
+            homeDir,
+            env,
+        });
+        assert.equal(mainRelRes.status, 0, mainRelRes.stderr);
+        const mainRelRule = JSON.parse(mainRelRes.stdout).checks.find((c) => c.name === 'host-adapter-rule');
+        assert.equal(mainRelRule?.status, 'warn');
+        assert.equal(
+            mainRelRule?.detail.includes('--project-dir'),
+            false,
+            `doctor with matching relative io.cwd should not emit --project-dir: ${mainRelRule?.detail}`,
+        );
+        assert.ok(
+            mainRelRule?.detail.includes(path.join(fs.realpathSync(relChild), 'AGENTS.md')),
+            `expected main doctor with relative io.cwd to inspect physical child-proj, got: ${mainRelRule?.detail}`,
+        );
     } finally {
         fs.rmSync(scratch, { recursive: true, force: true });
     }

@@ -65,6 +65,8 @@ def extract_frontmatter(text: str) -> tuple[dict[str, str], str | None]:
                 meta[current_key] = line.strip()
             elif line.strip() and not meta[current_key]:
                 meta[current_key] = line.strip().strip("\"'")
+            elif line.strip():
+                meta[current_key] = f"{meta[current_key]} {line.strip()}"
 
     return meta, None
 

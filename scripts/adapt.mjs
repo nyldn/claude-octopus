@@ -1681,7 +1681,7 @@ export function adaptUsage() {
 export function main(argv, io = {}) {
     const out = io.stdout || ((s) => process.stdout.write(s));
     const err = io.stderr || ((s) => process.stderr.write(s));
-    const cwd = io.cwd || process.cwd();
+    const cwd = io.cwd ? joinRawPath(process.cwd(), io.cwd) : process.cwd();
     const env = io.env || process.env;
     const homeDir = io.homeDir || env.HOME || os.homedir();
 
