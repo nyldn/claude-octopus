@@ -701,6 +701,8 @@ function hookPath(t, parser) {
     t.after(() => fs.rmSync(bin, { recursive: true, force: true }));
     const tools = ['bash', 'uname', 'dirname', 'basename', 'mkdir', 'mktemp', 'cp', 'chmod', 'mv', 'diff', 'grep', 'rm'];
     if (parser !== 'none') tools.push(parser);
+    // macOS mv lacks -T, so jq-only runs need a non-parser exact-rename backend (perl ships on macOS and Linux).
+    if (parser === 'jq') tools.push('perl');
     for (const tool of tools) {
         const found = tool === 'node' ? process.execPath : spawnSync('bash', ['-c', `command -v ${tool}`], { encoding: 'utf8' }).stdout.trim();
         if (!found) return null;
@@ -869,13 +871,65 @@ test('octo_rename_exact never moves the temp file into a directory, in every int
             const target = path.join(dir, 'target');
             fs.writeFileSync(target, 'keep\n');
             fs.symlinkSync(target, dst);
-            assert.equal(rename(tmp, dst).status, 0);
-            assert.equal(fs.lstatSync(dst).isSymbolicLink(), false, 'symlink replaced, not followed');
-            assert.equal(fs.readFileSync(dst, 'utf8'), 'new\n');
-            assert.equal(fs.readFileSync(target, 'utf8'), 'keep\n');
-            assert.equal(fs.existsSync(tmp), false);
+
+            let mvSupportsT = true;
+            if (tool === 'mv') {
+                const pSrc = path.join(dir, '.probe-src');
+                const pDst = path.join(dir, '.probe-dst');
+                fs.writeFileSync(pSrc, 'x');
+                const probe = spawnSync(path.join(bin, 'mv'), ['-T', '-f', pSrc, pDst], { encoding: 'utf8', timeout: 5000 });
+                mvSupportsT = probe.status === 0;
+                fs.rmSync(pSrc, { force: true });
+                fs.rmSync(pDst, { force: true });
+            }
+
+            if (mvSupportsT) {
+                assert.equal(rename(tmp, dst).status, 0);
+                assert.equal(fs.lstatSync(dst).isSymbolicLink(), false, 'symlink replaced, not followed');
+                assert.equal(fs.readFileSync(dst, 'utf8'), 'new\n');
+                assert.equal(fs.readFileSync(target, 'utf8'), 'keep\n');
+                assert.equal(fs.existsSync(tmp), false);
+            } else {
+                assert.notEqual(rename(tmp, dst).status, 0, 'mv without -T refuses safely');
+                assert.equal(fs.lstatSync(dst).isSymbolicLink(), true, 'symlink left untouched');
+                assert.equal(fs.readFileSync(target, 'utf8'), 'keep\n');
+                assert.equal(fs.readFileSync(tmp, 'utf8'), 'new\n');
+            }
         });
     }
+
+    await t.test('bsd-mv without -T refuses safely', (st) => {
+        const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'octo-slm-bsdmv-'));
+        st.after(() => fs.rmSync(bin, { recursive: true, force: true }));
+        const bashPath = spawnSync('bash', ['-c', 'command -v bash'], { encoding: 'utf8' }).stdout.trim();
+        fs.symlinkSync(bashPath, path.join(bin, 'bash'));
+        fs.writeFileSync(
+            path.join(bin, 'mv'),
+            '#!/bin/sh\nfor arg in "$@"; do\n  case "$arg" in\n    -T) echo "mv: illegal option -- T" >&2; exit 64 ;;\n  esac\ndone\nexit 0\n',
+            { mode: 0o755 },
+        );
+        const dir = tmpHome(st);
+        const rename = (from, to) => spawnSync(path.join(bin, 'bash'), ['-c', `${fn}\nocto_rename_exact "$1" "$2"`, '_', from, to], {
+            env: { PATH: bin }, encoding: 'utf8', timeout: 10000,
+        });
+        const tmp = path.join(dir, '.statusline.sh.x');
+        const dst = path.join(dir, 'statusline.sh');
+
+        fs.writeFileSync(tmp, 'new\n');
+        fs.mkdirSync(dst);
+        assert.notEqual(rename(tmp, dst).status, 0);
+        assert.deepEqual(fs.readdirSync(dst), []);
+        assert.equal(fs.readFileSync(tmp, 'utf8'), 'new\n');
+
+        fs.rmdirSync(dst);
+        const target = path.join(dir, 'target');
+        fs.writeFileSync(target, 'keep\n');
+        fs.symlinkSync(target, dst);
+        assert.notEqual(rename(tmp, dst).status, 0);
+        assert.equal(fs.lstatSync(dst).isSymbolicLink(), true);
+        assert.equal(fs.readFileSync(target, 'utf8'), 'keep\n');
+        assert.equal(fs.readFileSync(tmp, 'utf8'), 'new\n');
+    });
 });
 
 /** A PATH whose `node` runs `action` before a `node -e` rename, then (for plant) the real node. */
