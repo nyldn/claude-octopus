@@ -216,7 +216,8 @@ function trimYamlHorizontalEnd(str) {
 }
 
 /**
- * Extract the raw YAML frontmatter text between leading `---\n` and `\n---\n`.
+ * Extract the raw YAML frontmatter text between leading `---\n` and `\n---\n`,
+ * preserving the trailing newline so final block scalars keep YAML chomping semantics.
  * @param {string} raw
  * @returns {string | null}
  */
@@ -229,7 +230,7 @@ function extractFrontmatterText(raw) {
     if (endIdx === -1) {
         return null;
     }
-    return normalized.slice(4, endIdx);
+    return normalized.slice(4, endIdx + 1);
 }
 
 const HAS_PYYAML = (() => {
@@ -253,12 +254,8 @@ const PYYAML_BATCH_SCRIPT = [
     '    if not isinstance(data, dict):',
     '        out.append(None)',
     '        continue',
-    '    name = data.get("name", "")',
-    '    desc = data.get("description", "")',
-    '    if name is None:',
-    '        name = ""',
-    '    if desc is None:',
-    '        desc = ""',
+    '    name = data.get("name")',
+    '    desc = data.get("description")',
     '    if not isinstance(name, str) or not isinstance(desc, str):',
     '        out.append(None)',
     '        continue',
@@ -268,29 +265,38 @@ const PYYAML_BATCH_SCRIPT = [
 
 /**
  * Parse a batch of YAML frontmatter strings via PyYAML in one Python invocation.
- * Returns null if Python/PyYAML fails to run.
+ * Throws if PyYAML execution fails after HAS_PYYAML was confirmed.
  * @param {string[]} frontmatters
- * @returns {Array<{ name: string, description: string } | null> | null}
+ * @param {{ spawnFn?: typeof spawnSync }} [opts]
+ * @returns {Array<{ name: string, description: string } | null>}
  */
-function parseFrontmattersWithPyYaml(frontmatters) {
-    if (!HAS_PYYAML || frontmatters.length === 0) {
-        return null;
+export function parseFrontmattersWithPyYaml(frontmatters, opts = {}) {
+    if (frontmatters.length === 0) {
+        return [];
     }
-    const res = spawnSync('python3', ['-c', PYYAML_BATCH_SCRIPT], {
+    const spawnFn = opts.spawnFn || spawnSync;
+    const res = spawnFn('python3', ['-c', PYYAML_BATCH_SCRIPT], {
         input: JSON.stringify(frontmatters),
         encoding: 'utf8',
         maxBuffer: 16 * 1024 * 1024,
         env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1' },
     });
+    if (res.error) {
+        throw new Error(`PyYAML batch execution failed: ${res.error.message}`);
+    }
     if (res.status !== 0 || !res.stdout) {
-        return null;
+        throw new Error(`PyYAML batch parser exited ${res.status}: ${(res.stderr || '').trim() || 'no stdout'}`);
     }
+    let parsed;
     try {
-        const parsed = JSON.parse(res.stdout);
-        return Array.isArray(parsed) && parsed.length === frontmatters.length ? parsed : null;
-    } catch {
-        return null;
+        parsed = JSON.parse(res.stdout);
+    } catch (err) {
+        throw new Error(`PyYAML batch parser emitted invalid JSON: ${err instanceof Error ? err.message : String(err)}`);
     }
+    if (!Array.isArray(parsed) || parsed.length !== frontmatters.length) {
+        throw new Error(`PyYAML batch parser returned ${Array.isArray(parsed) ? parsed.length : typeof parsed} items for ${frontmatters.length} inputs`);
+    }
+    return parsed;
 }
 
 /**
@@ -396,7 +402,7 @@ export function parseSkillFrontmatterJs(raw) {
     if (frontmatter === null) {
         return null;
     }
-    const lines = frontmatter.split('\n');
+    const lines = (frontmatter.endsWith('\n') ? frontmatter.slice(0, -1) : frontmatter).split('\n');
 
     /**
      * Read a single-line or multiline YAML scalar for a top-level key.
@@ -517,9 +523,8 @@ export function parseSkillFrontmatter(raw) {
     if (frontmatter === null) {
         return null;
     }
-    const pyBatch = parseFrontmattersWithPyYaml([frontmatter]);
-    if (pyBatch !== null) {
-        const entry = pyBatch[0];
+    if (HAS_PYYAML) {
+        const entry = parseFrontmattersWithPyYaml([frontmatter])[0];
         return entry ? { ...entry, frontmatter } : null;
     }
     return parseSkillFrontmatterJs(raw);
@@ -633,7 +638,9 @@ export function assertPortableSkillsBudget(portableDir, codexDir) {
         }
     }
 
-    const pyBatch = parseFrontmattersWithPyYaml(skillDocs.map((d) => d.frontmatter));
+    const pyBatch = HAS_PYYAML
+        ? parseFrontmattersWithPyYaml(skillDocs.map((d) => d.frontmatter))
+        : null;
     for (let idx = 0; idx < skillDocs.length; idx += 1) {
         const { rel, raw, frontmatter } = skillDocs[idx];
         const parsed = pyBatch !== null
@@ -955,6 +962,28 @@ test('portable-skills/ stays within size budgets, matches codex-skills/ coverage
         fs.writeFileSync(path.join(nbspDir, 'demo-skill', 'SKILL.md'), nbspRaw, 'utf8');
         assert.doesNotThrow(() => assertPortableSkillsBudget(nbspDir, null));
         assert.equal(parseSkillFrontmatterJs(nbspRaw)?.description, '\u00a0#topic hello');
+
+        // 17. Final `description: |` right before closing `---` retains its trailing newline (1024 + \n = 1025).
+        const finalBlockDir = path.join(scratch, 'final-block-field');
+        fs.mkdirSync(path.join(finalBlockDir, 'demo-skill'), { recursive: true });
+        fs.writeFileSync(
+            path.join(finalBlockDir, 'demo-skill', 'SKILL.md'),
+            `---\nname: demo-skill\ndisable-model-invocation: true\ndescription: |\n  ${'x'.repeat(1024)}\n---\n\nBody.\n`,
+            'utf8',
+        );
+        assert.throws(() => assertPortableSkillsBudget(finalBlockDir, null), /description length 1025 exceeds limit/);
+
+        // 18. Explicit YAML null fails closed in parseSkillFrontmatter and PyYAML batch failures throw instead of falling back.
+        assert.equal(
+            parseSkillFrontmatter('---\nname: demo-skill\ndescription: null\ndisable-model-invocation: true\n---\n\nBody.\n'),
+            null,
+        );
+        assert.throws(
+            () => parseFrontmattersWithPyYaml(['name: demo\ndescription: ok\n'], {
+                spawnFn: () => ({ status: 1, stdout: '', stderr: 'boom' }),
+            }),
+            /PyYAML batch parser exited 1/,
+        );
     } finally {
         fs.rmSync(scratch, { recursive: true, force: true });
     }
