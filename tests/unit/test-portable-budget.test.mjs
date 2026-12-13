@@ -256,7 +256,12 @@ export function parseSkillFrontmatter(raw) {
                     }
                     rawBlockLines.push({ raw: line, spaceOnly: false });
                 }
-                const effectiveIndent = baseIndent ?? 0;
+                if (baseIndent === null) {
+                    // No non-space content line appeared and no explicit indent indicator was given:
+                    // YAML treats all space-only lines in an empty block as trailing empty lines.
+                    return chompKeep ? '\n'.repeat(rawBlockLines.length) : '';
+                }
+                const effectiveIndent = baseIndent;
                 // Only lines containing <= effectiveIndent spaces (and no tabs/content) are blank lines.
                 // Space-only lines wider than effectiveIndent preserve their extra spaces as more-indented content.
                 /** @type {string[]} */
@@ -315,10 +320,13 @@ export function parseSkillFrontmatter(raw) {
                 return `${joined}\n`;
             }
 
-            // Plain or quoted scalar (including multiline continuations, blank lines, and trailing comments)
+            // Plain or quoted scalar (including leading/trailing comments, multiline continuations, and blank lines)
             let val = rest;
-            const quotedDouble = val.startsWith('"');
-            const quotedSingle = val.startsWith("'");
+            let quotedDouble = val.startsWith('"');
+            let quotedSingle = val.startsWith("'");
+            if (!quotedDouble && !quotedSingle) {
+                val = val.replace(/(?:^|[ \t]+)#.*$/, '').trimEnd();
+            }
             const isClosed = () => (quotedDouble && extractClosedQuotedScalar(val, '"') !== null)
                 || (quotedSingle && extractClosedQuotedScalar(val, "'") !== null);
             if (!isClosed()) {
@@ -333,12 +341,33 @@ export function parseSkillFrontmatter(raw) {
                         break;
                     }
                     const trimmed = line.trim();
-                    if (quotedDouble && endsWithEscapedNewline(val)) {
+                    if (!quotedDouble && !quotedSingle && trimmed.startsWith('#')) {
+                        if (val === '') {
+                            blankRun = 0;
+                            continue;
+                        }
+                        break;
+                    }
+                    if (val === '') {
+                        val = trimmed;
+                        quotedDouble = val.startsWith('"');
+                        quotedSingle = val.startsWith("'");
+                        if (!quotedDouble && !quotedSingle) {
+                            val = val.replace(/(?:^|[ \t]+)#.*$/, '').trimEnd();
+                        }
+                    } else if (quotedDouble && endsWithEscapedNewline(val)) {
                         val = `${val.slice(0, -1)}${blankRun > 0 ? '\n'.repeat(blankRun) : ''}${trimmed}`;
-                    } else if (val) {
+                    } else if (quotedDouble || quotedSingle) {
                         val = `${val}${blankRun > 0 ? '\n'.repeat(blankRun) : ' '}${trimmed}`;
                     } else {
-                        val = trimmed;
+                        const plainPart = trimmed.replace(/[ \t]+#.*$/, '').trimEnd();
+                        const hadComment = plainPart.length !== trimmed.length;
+                        if (plainPart) {
+                            val = `${val}${blankRun > 0 ? '\n'.repeat(blankRun) : ' '}${plainPart}`;
+                        }
+                        if (hadComment) {
+                            break;
+                        }
                     }
                     blankRun = 0;
                     if (isClosed()) {
@@ -360,7 +389,7 @@ export function parseSkillFrontmatter(raw) {
                 }
                 return inner.replace(/''/g, "'");
             }
-            return val.replace(/[ \t]+#.*$/, '').trimEnd();
+            return val;
         }
         return '';
     };
@@ -751,6 +780,26 @@ test('portable-skills/ stays within size budgets, matches codex-skills/ coverage
             );
             assert.doesNotThrow(() => assertPortableSkillsBudget(commentDir, null), `${descLine} should pass`);
         }
+
+        // 13. Empty space-only block description (`>` followed only by spaces) decodes to empty and fails.
+        const emptyBlockDir = path.join(scratch, 'empty-space-block');
+        fs.mkdirSync(path.join(emptyBlockDir, 'demo-skill'), { recursive: true });
+        fs.writeFileSync(
+            path.join(emptyBlockDir, 'demo-skill', 'SKILL.md'),
+            '---\nname: demo-skill\ndescription: >\n    \ndisable-model-invocation: true\n---\n\nBody.\n',
+            'utf8',
+        );
+        assert.throws(() => assertPortableSkillsBudget(emptyBlockDir, null), /description length 0 exceeds limit/);
+
+        // 14. Leading comments before a multiline over-budget plain scalar cannot mask its length.
+        const leadingCommentDir = path.join(scratch, 'leading-comment-plain');
+        fs.mkdirSync(path.join(leadingCommentDir, 'demo-skill'), { recursive: true });
+        fs.writeFileSync(
+            path.join(leadingCommentDir, 'demo-skill', 'SKILL.md'),
+            `---\nname: demo-skill\ndescription: # first\n  # second\n  ${'a'.repeat(1025)}\ndisable-model-invocation: true\n---\n\nBody.\n`,
+            'utf8',
+        );
+        assert.throws(() => assertPortableSkillsBudget(leadingCommentDir, null), /description length 1025 exceeds limit/);
     } finally {
         fs.rmSync(scratch, { recursive: true, force: true });
     }
