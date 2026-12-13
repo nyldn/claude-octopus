@@ -77,17 +77,19 @@ except subprocess.TimeoutExpired:
     if [[ -n "$_tmp_out" ]]; then
         local _rc=0
         (
+            set -m
             CLAUDE_PLUGIN_ROOT="$PLUGIN_ROOT" "$@" <&3 3<&- >"$_tmp_out" &
             _pid=$!
+            set +m
             (
                 exec 3<&- </dev/null >/dev/null 2>&1
                 sleep "$secs" &
                 _spid=$!
                 trap 'kill "$_spid" 2>/dev/null || true; exit 0' TERM INT
                 wait "$_spid" 2>/dev/null || exit 0
-                kill -TERM "$_pid" 2>/dev/null || true
+                kill -TERM -- "-$_pid" 2>/dev/null || kill -TERM "$_pid" 2>/dev/null || true
                 sleep 1 2>/dev/null || true
-                kill -KILL "$_pid" 2>/dev/null || true
+                kill -KILL -- "-$_pid" 2>/dev/null || kill -KILL "$_pid" 2>/dev/null || true
             ) &
             _wd=$!
             wait "$_pid" 2>/dev/null || _rc=$?
@@ -121,12 +123,12 @@ if [[ -d "$TEAMS_DIR" ]]; then
     done
 fi
 if [[ "$_has_team_json" == true && -x "${HOOKS_DIR}/subagent-result-capture.sh" ]]; then
-    _cap_lock_wait="${OCTO_LOCK_WAIT_SECS:-3}"
+    _cap_lock_wait="${OCTO_LOCK_WAIT_SECS:-2}"
     case "$_cap_lock_wait" in
-        ''|*[!0-9]*) _cap_lock_wait=3 ;;
-        *) [[ "$_cap_lock_wait" -gt 3 ]] && _cap_lock_wait=3 ;;
+        ''|*[!0-9]*) _cap_lock_wait=2 ;;
+        *) [[ "$_cap_lock_wait" -gt 2 ]] && _cap_lock_wait=2 ;;
     esac
-    printf '%s' "$STDIN_DATA" | OCTO_LOCK_WAIT_SECS="$_cap_lock_wait" _sub_run_child 4 "${HOOKS_DIR}/subagent-result-capture.sh" >/dev/null || true
+    printf '%s' "$STDIN_DATA" | OCTO_LOCK_WAIT_SECS="$_cap_lock_wait" _sub_run_child 3 "${HOOKS_DIR}/subagent-result-capture.sh" >/dev/null || true
 fi
 
 exit "$_gate_rc"

@@ -2066,6 +2066,54 @@ test('Phase 1 PR 1.4 lifecycle dispatchers consolidate SessionStart, UserPromptS
             const stallJson = JSON.parse(stallRes.stdout.trim());
             assert.equal(stallJson.hookSpecificOutput?.sessionTitle, 'Octopus: /octo:review');
             assert.equal(stallJson.hookSpecificOutput?.additionalContext, 'Compound "task" detected');
+
+            // Pure-POSIX shell watchdog (no timeout, gtimeout, or python3) isolates child PGID and reaps descendants.
+            const purePosixDir = path.join(scratch, 'upd-pure-posix-bin');
+            fs.mkdirSync(purePosixDir, { recursive: true });
+            for (const tool of ['bash', 'sh', 'cat', 'uname', 'basename', 'dirname', 'sleep', 'mktemp', 'rm']) {
+                const which = spawnSync('bash', ['-c', `command -v ${tool}`], { env: cleanEnv, encoding: 'utf8' });
+                const target = which.stdout.trim();
+                if (which.status === 0 && target && fs.existsSync(target)) {
+                    fs.symlinkSync(target, path.join(purePosixDir, tool));
+                }
+            }
+            const descPidFile = path.join(scratch, 'descendant.pid');
+            fs.writeFileSync(
+                path.join(stubPlugin, 'hooks', 'github-work-queue-watch.sh'),
+                `#!/usr/bin/env bash\ntrap '' TERM\nsleep 30 &\necho $! > "${descPidFile}"\nwait\n`,
+                { mode: 0o755 },
+            );
+            const posixStallRes = spawnSync('bash', [path.join(stubPlugin, 'hooks', 'user-prompt-dispatch.sh')], {
+                cwd: scratch,
+                env: {
+                    ...cleanEnv,
+                    PATH: purePosixDir,
+                    HOME: homeDir,
+                    TMPDIR: scratch,
+                    CLAUDE_PLUGIN_ROOT: stubPlugin,
+                    OCTO_DONE_CRITERIA: 'on',
+                    OCTOPUS_GITHUB_WORK_QUEUE: 'on',
+                },
+                input: JSON.stringify({ hook_event_name: 'UserPromptSubmit', session_id: 'upd-posix-stall', prompt: '/octo:review check it' }),
+                encoding: 'utf8',
+                timeout: 10000,
+            });
+            assert.equal(posixStallRes.status, 0, posixStallRes.stderr);
+            const posixJson = JSON.parse(posixStallRes.stdout.trim());
+            assert.equal(posixJson.hookSpecificOutput?.sessionTitle, 'Octopus: /octo:review');
+            assert.equal(posixJson.hookSpecificOutput?.additionalContext, 'Compound "task" detected');
+            const descPid = Number(fs.readFileSync(descPidFile, 'utf8').trim());
+            assert.ok(Number.isInteger(descPid) && descPid > 0, `expected descendant pid, got: ${descPid}`);
+            let descendantAlive = true;
+            try {
+                process.kill(descPid, 0);
+            } catch {
+                descendantAlive = false;
+            }
+            if (descendantAlive) {
+                try { process.kill(descPid, 'SIGKILL'); } catch {}
+            }
+            assert.equal(descendantAlive, false, `pure-POSIX watchdog left descendant pid ${descPid} alive after timeout`);
         } finally {
             fs.rmSync(scratch, { recursive: true, force: true });
         }
@@ -2135,7 +2183,7 @@ test('Phase 1 PR 1.4 lifecycle dispatchers consolidate SessionStart, UserPromptS
             assert.equal(subStallRes.status, 0, subStallRes.stderr);
             assert.equal(JSON.parse(subStallRes.stdout.trim()).reason, 'strict-gate-first');
             const traceLines = fs.readFileSync(traceLog, 'utf8').trim().split('\n');
-            assert.deepEqual(traceLines, ['gate', 'capture lock=3'], `expected gate before capture with clamped lock wait, got: ${traceLines}`);
+            assert.deepEqual(traceLines, ['gate', 'capture lock=2'], `expected gate before capture with clamped lock wait, got: ${traceLines}`);
         } finally {
             fs.rmSync(scratch, { recursive: true, force: true });
         }
