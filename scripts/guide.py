@@ -12,56 +12,176 @@ import sys
 SKILL_TIERS = ("public", "backing", "internal")
 
 
-def read_description(root, relative, suffix=""):
+def read_frontmatter(path: Path) -> str:
+    """Return raw YAML frontmatter block for a markdown file or raise ValueError."""
+    content = path.read_text(encoding="utf-8").split("---", 2)
+    if len(content) != 3 or content[0].strip():
+        raise ValueError("missing frontmatter")
+    return content[1]
+
+
+def read_description(root: Path, relative: str, suffix: str = "") -> tuple[Path, str]:
     """Return (path, description) for one registered entry inside root."""
     path = (root / relative / suffix).resolve() if suffix else (root / relative).resolve()
     path.relative_to(root)
-    content = path.read_text().split("---", 2)
-    if len(content) != 3 or content[0].strip():
-        raise ValueError("missing frontmatter")
-    match = re.search(r"^description:\s*(.+)$", content[1], re.MULTILINE)
+    frontmatter = read_frontmatter(path)
+    match = re.search(r"^description:\s*(.+)$", frontmatter, re.MULTILINE)
     return path, (match.group(1).strip().strip("\"'") if match else "")
 
 
-def load_skill_tiers(root):
-    """Return ({skill: tier}, {skill: command}) or raise ValueError."""
+def discover_skill_entries(
+    root: Path,
+    manifest: dict,
+) -> tuple[list[tuple[str, str]], set[str]]:
+    """Discover registered Claude skills (direct or collection paths).
+
+    Returns (valid_entries, all_registered_names) where valid_entries is a list
+    of (skill_name, description) pairs in registration order, and
+    all_registered_names includes any damaged/skipped skills so tier validation
+    can still verify the full registered set without aborting on one bad skill.
+    """
+    raw_skills = manifest.get("skills", [])
+    if isinstance(raw_skills, str):
+        skill_paths = [raw_skills]
+    elif isinstance(raw_skills, list) and all(isinstance(p, str) for p in raw_skills):
+        skill_paths = list(raw_skills)
+    else:
+        raise ValueError("plugin.json skills must be a path or list of relative paths")
+
+    registrations: list[tuple[str, bool]] = [(p, True) for p in skill_paths]
+    if (root / "skills").exists():
+        registrations.append(("./skills", False))
+
+    entries: list[tuple[str, str]] = []
+    registered_names: set[str] = set()
+    seen_files: set[Path] = set()
+
+    for relative, required in registrations:
+        fallback_name = Path(relative.rstrip("/")).name
+        try:
+            if relative != "." and not relative.startswith("./"):
+                raise ValueError("skill path must be . or start with ./")
+            directory = (root / relative).resolve()
+            directory.relative_to(root)
+            if not directory.is_dir():
+                raise ValueError("missing skill directory")
+            direct = directory / "SKILL.md"
+            if required and (direct.is_file() or direct.is_symlink()):
+                candidates = [direct]
+            else:
+                candidates = sorted(directory.rglob("SKILL.md"))
+                if required and not candidates:
+                    raise ValueError("no skills found")
+        except (OSError, ValueError, TypeError, RuntimeError) as exc:
+            print(f"Skipping skill {relative!r}: {exc}", file=sys.stderr)
+            if required and fallback_name and fallback_name not in (".", "skills"):
+                registered_names.add(fallback_name)
+            continue
+
+        for skill_file in candidates:
+            entry_fallback = skill_file.parent.name
+            try:
+                resolved_file = skill_file.resolve()
+                resolved_file.relative_to(root)
+                if resolved_file in seen_files:
+                    continue
+                seen_files.add(resolved_file)
+                if not resolved_file.is_file():
+                    raise ValueError("skill path is not a file")
+                frontmatter = read_frontmatter(resolved_file)
+                name_match = re.search(r"^name:\s*(.+)$", frontmatter, re.MULTILINE)
+                skill_name = name_match.group(1).strip().strip("\"'") if name_match else ""
+                if not skill_name:
+                    raise ValueError("missing name")
+                registered_names.add(skill_name)
+                desc_match = re.search(r"^description:\s*(.+)$", frontmatter, re.MULTILINE)
+                description = desc_match.group(1).strip().strip("\"'") if desc_match else ""
+                if not description:
+                    raise ValueError("missing description")
+                entries.append((skill_name, description))
+            except (OSError, ValueError, TypeError, RuntimeError) as exc:
+                print(f"Skipping skill {str(skill_file)!r}: {exc}", file=sys.stderr)
+                if entry_fallback:
+                    registered_names.add(entry_fallback)
+
+    return entries, registered_names
+
+
+def load_skill_tiers(
+    root: Path,
+    registered_skills: set[str],
+    registered_commands: set[str],
+) -> tuple[dict[str, str], dict[str, str]]:
+    """Validate config/skill-tiers.json with the same fail-closed checks as validate-plugin-assembly.py."""
     path = root / "config" / "skill-tiers.json"
     if path.is_symlink() or not path.is_file():
         raise ValueError("config/skill-tiers.json is missing or unsafe")
     path.resolve().relative_to(root)
-    data = json.loads(path.read_text())
+    data = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(data, dict):
         raise ValueError("config/skill-tiers.json must be a JSON object")
+    schema_version = data.get("schema_version")
     tiers, commands = data.get("tiers"), data.get("backing_commands")
-    if data.get("schema_version") != 1 or not isinstance(tiers, dict) or set(tiers) != set(SKILL_TIERS) \
-            or not isinstance(commands, dict):
+    if (
+        type(schema_version) is not int
+        or schema_version != 1
+        or not isinstance(tiers, dict)
+        or set(tiers) != set(SKILL_TIERS)
+        or not isinstance(commands, dict)
+    ):
         raise ValueError("config/skill-tiers.json has an unsupported shape")
-    lookup = {}
+
+    lookup: dict[str, str] = {}
     for tier in SKILL_TIERS:
         names = tiers[tier]
-        if not isinstance(names, list) or any(not isinstance(name, str) or name in lookup for name in names):
+        if not isinstance(names, list) or any(not isinstance(name, str) or not name for name in names):
             raise ValueError(f"config/skill-tiers.json tiers.{tier} is invalid")
-        lookup.update((name, tier) for name in names)
+        for name in names:
+            if name in lookup:
+                raise ValueError(
+                    f"config/skill-tiers.json duplicate skill {name!r} in tiers.{lookup[name]} and tiers.{tier}"
+                )
+            lookup[name] = tier
+
+    missing_tiers = sorted(registered_skills - set(lookup))
+    if missing_tiers:
+        raise ValueError(f"registered skill {missing_tiers[0]!r} has no tier in config/skill-tiers.json")
+    unknown_tiers = sorted(set(lookup) - registered_skills)
+    if unknown_tiers:
+        raise ValueError(
+            f"unknown skill {unknown_tiers[0]!r} in config/skill-tiers.json is not registered in .claude-plugin/plugin.json"
+        )
+
+    expected_backing = set(tiers["backing"])
+    missing_backing = sorted(expected_backing - set(commands))
+    if missing_backing:
+        raise ValueError(f"backing skill {missing_backing[0]!r} has no backing_commands entry")
+    extra_backing = sorted(set(commands) - expected_backing)
+    if extra_backing:
+        raise ValueError(f"backing_commands entry {extra_backing[0]!r} is not a backing skill")
+    for name, command in sorted(commands.items()):
+        if not isinstance(command, str) or not command or command not in registered_commands:
+            raise ValueError(f"backing_commands.{name} names an unregistered command: {command!r}")
+
     return lookup, commands
 
 
-def skill_catalog(root, manifest, scope, topic):
-    lookup, backing = load_skill_tiers(root)
-    skills = []
-    for relative in manifest["skills"]:
-        name = Path(relative.rstrip("/")).name
-        if name not in lookup:
-            raise ValueError(f"registered skill {name!r} has no tier in config/skill-tiers.json")
-        if scope == "public" and lookup[name] != "public":
+def skill_catalog(root: Path, manifest: dict, scope: str, topic: str) -> list[dict[str, str]]:
+    command_paths = manifest.get("commands", [])
+    if not isinstance(command_paths, list):
+        raise ValueError("plugin.json commands must be a list")
+    registered_commands = {Path(p).stem for p in command_paths if isinstance(p, str)}
+    discovered, registered_names = discover_skill_entries(root, manifest)
+    lookup, backing = load_skill_tiers(root, registered_names, registered_commands)
+
+    skills: list[dict[str, str]] = []
+    for name, description in discovered:
+        tier = lookup[name]
+        if scope == "public" and tier != "public":
             continue
-        try:
-            _, description = read_description(root, relative, "SKILL.md")
-        except (OSError, ValueError, TypeError) as exc:
-            print(f"Skipping skill {relative!r}: {exc}", file=sys.stderr)
-            continue
-        entry = {"skill": name, "tier": lookup[name], "description": description}
-        if scope == "all" and lookup[name] == "backing":
-            entry["backing_command"] = f"/octo:{backing.get(name, '')}"
+        entry: dict[str, str] = {"skill": name, "tier": tier, "description": description}
+        if scope == "all" and tier == "backing":
+            entry["backing_command"] = f"/octo:{backing[name]}"
         skills.append(entry)
     if topic and topic != "list":
         skills = [entry for entry in skills if topic in (entry["skill"] + " " + entry["description"]).lower()]
@@ -98,7 +218,7 @@ def main():
         for relative in manifest["commands"]:
             try:
                 path, description = read_description(root, relative)
-            except (OSError, ValueError, TypeError) as exc:
+            except (OSError, ValueError, TypeError, RuntimeError) as exc:
                 print(f"Skipping command {relative!r}: {exc}", file=sys.stderr)
                 continue
             commands.append({"command": f"/octo:{path.stem}", "description": description})
@@ -119,7 +239,7 @@ def main():
             elif not topic:
                 print("\nUse /octo:guide <topic> or octopus guide list for more commands.")
         return 0
-    except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError) as exc:
+    except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError, RuntimeError) as exc:
         print(f"Cannot read installed {catalog} catalog: {exc}", file=sys.stderr)
         return 1
 

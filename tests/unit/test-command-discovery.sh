@@ -110,6 +110,49 @@ assert result.returncode == 1 and "no tier" in result.stderr, result
 (root / "config/skill-tiers.json").write_text("[]")
 result = subprocess.run(guide + ["--skills"], capture_output=True, text=True)
 assert result.returncode == 1 and "skill-tiers.json" in result.stderr, result
+
+# Same-tier duplicate, unknown skill, missing/invalid backing_commands, and bool schema_version all fail closed.
+(root / "commands").mkdir(exist_ok=True)
+(root / "commands/review.md").write_text('---\ndescription: "Review command"\n---\n')
+(root / ".claude-plugin/plugin.json").write_text(json.dumps({
+    "version": "test",
+    "commands": ["./commands/review.md"],
+    "skills": ["./skills/one", "./skills/two", "./skills/bad"],
+}))
+bad_cases = [
+    {"schema_version": True, "tiers": {"public": ["one", "bad"], "backing": [], "internal": ["two"]}, "backing_commands": {}},
+    {"schema_version": 1, "tiers": {"public": ["one", "one", "bad"], "backing": [], "internal": ["two"]}, "backing_commands": {}},
+    {"schema_version": 1, "tiers": {"public": ["one", "bad", "ghost"], "backing": [], "internal": ["two"]}, "backing_commands": {}},
+    {"schema_version": 1, "tiers": {"public": ["bad"], "backing": ["one"], "internal": ["two"]}, "backing_commands": {}},
+    {"schema_version": 1, "tiers": {"public": ["bad"], "backing": ["one"], "internal": ["two"]}, "backing_commands": {"one": "missing"}},
+    {"schema_version": 1, "tiers": {"public": ["one", "bad"], "backing": [], "internal": ["two"]}, "backing_commands": {"one": "review"}},
+]
+for idx, case in enumerate(bad_cases):
+    (root / "config/skill-tiers.json").write_text(json.dumps(case))
+    res = subprocess.run(guide + ["--all-skills", "--json"], capture_output=True, text=True)
+    assert res.returncode == 1, (idx, res.stdout, res.stderr)
+    assert "/octo:" not in res.stdout, (idx, res.stdout)
+
+# Collection registration ("./skills") discovers all skills, skips missing description and symlink loops cleanly.
+(root / "skills/nodesc").mkdir(parents=True)
+(root / "skills/nodesc/SKILL.md").write_text('---\nname: nodesc\n---\n')
+(root / "skills/loopy").mkdir(parents=True)
+(root / "skills/loopy/SKILL.md").symlink_to(root / "skills/loopy/SKILL.md")
+(root / ".claude-plugin/plugin.json").write_text(json.dumps({
+    "version": "test",
+    "commands": ["./commands/review.md"],
+    "skills": ["./skills"],
+}))
+(root / "config/skill-tiers.json").write_text(json.dumps({
+    "schema_version": 1,
+    "tiers": {"public": ["one", "bad", "nodesc", "loopy"], "backing": [], "internal": ["two"]},
+    "backing_commands": {},
+}))
+coll_res = subprocess.run(guide + ["--skills", "--json"], capture_output=True, text=True)
+assert coll_res.returncode == 0, coll_res.stderr
+coll_skills = json.loads(coll_res.stdout)["skills"]
+assert coll_skills == [{"skill": "one", "tier": "public", "description": "Public entry"}], coll_skills
+assert "nodesc" in coll_res.stderr and "loopy" in coll_res.stderr, coll_res.stderr
 PY_SKILL_GUIDE
 then test_pass; else test_fail "skill guide accepted a missing or invalid tier table"; fi
 

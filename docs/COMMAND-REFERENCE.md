@@ -191,7 +191,7 @@ loads it as a source; ordinary natural-language prompts do not activate them.
 
 ## Command and Skill Tiers
 
-Two configuration files decide what public catalogs show. Every registered command and skill keeps working; tiers only change where it is listed.
+Two configuration files organize commands and skills into tiers. Every registered command and skill keeps working; tiers govern guide visibility and deprecation schedules.
 
 **Command tiers** (`config/command-compatibility.json`, schema 2):
 
@@ -208,7 +208,7 @@ Two configuration files decide what public catalogs show. Every registered comma
 |------|-------|---------|
 | Public | 12 | Standalone skills shown by `octopus guide --skills` |
 | Backing | 27 | Skills that implement an `/octo:*` command; the file maps each one to its command |
-| Internal | 25 | Helper skills used inside workflows; they stay registered for explicit use but are hidden from public catalogs |
+| Internal | 25 | Helper skills used inside workflows; hidden from `octopus guide --skills` while remaining registered for workflows, explicit invocation, `octopus guide --all-skills`, and MCP `octopus_list_skills` |
 
 Run `octopus guide --skills` to list public skills, or `octopus guide --all-skills --json` to list every registered skill with its tier and backing command. `scripts/validate-plugin-assembly.py` checks that the skill tiers cover every registered skill exactly once.
 

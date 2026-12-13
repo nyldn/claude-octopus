@@ -606,6 +606,7 @@ with tempfile.TemporaryDirectory(prefix="skill-tiers-", dir=sys.argv[2]) as temp
         "is not a backing skill": mutated(lambda d: d["backing_commands"].update({"skill-ship": "review"})),
         "unregistered command": mutated(lambda d: d["backing_commands"].update({"skill-debate": "not-a-command"})),
         "schema_version": mutated(lambda d: d.update({"schema_version": 2})),
+        "schema_version must be 1": mutated(lambda d: d.update({"schema_version": True})),
         "list of skill names": mutated(lambda d: d["tiers"].update({"public": "skill-ship"})),
     }
     for message, data in cases.items():
@@ -615,6 +616,27 @@ with tempfile.TemporaryDirectory(prefix="skill-tiers-", dir=sys.argv[2]) as temp
     target.unlink()
     result = run()
     assert result.returncode == 1 and "missing required skill tier table" in result.stderr, result.stderr
+    # Deleting BOTH command-compatibility.json and skill-tiers.json from the Octopus package must still fail closed.
+    compat_copy = fixture / "config/command-compatibility.json"
+    compat_backup = compat_copy.read_text()
+    compat_copy.unlink()
+    result = run()
+    assert result.returncode == 1 and "missing required skill tier table" in result.stderr, result.stderr
+    compat_copy.write_text(compat_backup)
+    # Collection registration ("./skills") must still discover all 64 skills and reject an empty tier table.
+    manifest_copy = fixture / ".claude-plugin/plugin.json"
+    orig_manifest = manifest_copy.read_text()
+    coll_manifest = json.loads(orig_manifest)
+    coll_manifest["skills"] = ["./skills"]
+    manifest_copy.write_text(json.dumps(coll_manifest))
+    target.write_text(json.dumps({"schema_version": 1, "tiers": {"public": [], "backing": [], "internal": []}, "backing_commands": {}}))
+    result = run()
+    assert result.returncode == 1 and "has no tier" in result.stderr, result.stderr
+    target.write_text(json.dumps(good))
+    result = run()
+    assert result.returncode == 0, result.stderr
+    manifest_copy.write_text(orig_manifest)
+    target.unlink()
     target.symlink_to(root / "config/skill-tiers.json")
     result = run()
     assert result.returncode == 1 and "unsafe skill tier table" in result.stderr, result.stderr
@@ -626,7 +648,7 @@ else
 fi
 
 test_case "Phase 1 exit gate: at most 11 Claude hook entries across at most 10 events, and all 56 commands resolve"
-if jq -e '(.hooks | length) <= 10 and ([.hooks[] | length] | add) <= 11' \
+if jq -e '(.hooks | length) <= 10 and ([.hooks[][] | (.hooks // []) | length] | add) <= 11' \
      "$PROJECT_ROOT/hooks/claude-hooks.json" >/dev/null &&
    python3 - "$PROJECT_ROOT" <<'PY_PHASE1_GATE'
 import json

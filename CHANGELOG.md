@@ -9,8 +9,10 @@
 - Claude Code hooks drop from 42 entries to 11 entries across 10 events, so
   dormant sessions start fewer processes.
   ([#1655](https://github.com/nyldn/claude-octopus/pull/1655), [#1656](https://github.com/nyldn/claude-octopus/pull/1656), [#1662](https://github.com/nyldn/claude-octopus/pull/1662), [#1667](https://github.com/nyldn/claude-octopus/pull/1667))
-- PreToolUse safety gates run in one isolated `hooks/guard.sh` entry that
-  blocks on failure. Advisory hooks run separately.
+- PreToolUse Bash guards (direct CLI enforcement, careful and freeze safety
+  gates, scheduler safety, and `orchestrate.sh` routing checks) run in one
+  isolated `hooks/guard.sh` entry that blocks on failure. Session, prompt,
+  post-tool, and subagent dispatchers run separately.
   ([#1655](https://github.com/nyldn/claude-octopus/pull/1655))
 - `PostCompact` recovery now runs inside `SessionStart` with `source=compact`.
   ([#1667](https://github.com/nyldn/claude-octopus/pull/1667))
@@ -21,9 +23,9 @@
   ([#1668](https://github.com/nyldn/claude-octopus/pull/1668))
 - Skills have three tiers in `config/skill-tiers.json`: 12 public standalone
   skills, 27 skills that back `/octo:*` commands, and 25 internal helper skills.
-  Internal skills stay registered for workflows and explicit use but no longer
-  appear in public catalogs. `octopus guide --skills` lists public skills and
-  `octopus guide --all-skills` lists every skill with its tier.
+  `octopus guide --skills` lists only the 12 public skills, while
+  `octopus guide --all-skills` and the MCP `octopus_list_skills` tool list all
+  64 registered skills so workflows and explicit invocations stay intact.
   `scripts/validate-plugin-assembly.py` checks that every registered skill has
   exactly one tier.
 
