@@ -1107,11 +1107,12 @@ for lost_spec in missing empty missing-on-retry missing-before-retry blank-befor
         actual_calls=''
         if [[ -f scoring-calls ]]; then actual_calls=$(<scoring-calls); fi
         [[ "$rc" == 1 && "$actual_calls" == "$expected_calls" &&
+           ! -e "${test_run_dir[0]}/holdout-results.md" &&
            ! -e "${test_run_dir[0]}/satisfaction-scores.json" &&
            ! -e "${test_run_dir[0]}/factory-report.md" &&
            -z ${OCTOPUS_FACTORY_MODE+x} && -z ${OCTOPUS_SKIP_PHASE_COST_PROMPT+x} ]] &&
             jq -e '.status == "initialized"' "${test_run_dir[0]}/session.json" >/dev/null &&
-            grep -Fq 'Cannot evaluate satisfaction without the saved Factory specification' output || {
+            grep -Fq 'Cannot continue holdout evaluation without the saved Factory specification' output || {
                 printf 'Factory returned %s with evaluator calls %q\n' "$rc" "$actual_calls" >&2
                 cat output >&2
                 exit 1
@@ -1899,7 +1900,7 @@ for threshold_case in '0.899|FAIL' '0.90|WARN' '0.949|WARN' '0.95|PASS'; do
     ); then test_pass; else test_fail "Factory rounded the score across a verdict boundary"; fi
 done
 
-for spec_change in holdout:initial holdout:retry scoring:initial scoring:retry scoring-fallback:initial report:initial report:retry; do
+for spec_change in holdout:initial holdout:retry holdout-fallback:initial holdout-fallback:retry scoring:initial scoring:retry scoring-fallback:initial report:initial report:retry; do
     change_phase=${spec_change%:*}
     attempt=${spec_change#*:}
     test_case "Factory stops when $change_phase changes its saved spec on the $attempt attempt"
@@ -1939,8 +1940,9 @@ for spec_change in holdout:initial holdout:retry scoring:initial scoring:retry s
             case "$4" in
                 qa-reviewer)
                     printf 'holdout\n' >> events
-                    if [[ "$change_phase" == holdout ]] && mutation_due; then
+                    if [[ "$change_phase" == holdout* && "$1" == agy ]] && mutation_due; then
                         change_saved_spec || return 1
+                        [[ "$change_phase" != holdout-fallback ]] || return 65
                     fi
                     printf 'Score: 1\n'
                     ;;
@@ -1967,7 +1969,7 @@ for spec_change in holdout:initial holdout:retry scoring:initial scoring:retry s
             expected+=$'\nsatisfaction\nremediation\nholdout'
             [[ -s "${run_dirs[0]}/holdout-results-before-retry-1.md" ]] || exit 1
         fi
-        if [[ "$change_phase" != holdout ]]; then expected+=$'\nsatisfaction'; fi
+        if [[ "$change_phase" != holdout* ]]; then expected+=$'\nsatisfaction'; fi
         if [[ "$rc" != 1 || "$(<events)" != "$expected" ]] ||
             ! grep -Fq 'matching the original snapshot' output; then
             printf 'Factory returned %s after these calls:\n' "$rc" >&2
@@ -1980,9 +1982,13 @@ for spec_change in holdout:initial holdout:retry scoring:initial scoring:retry s
         else
             [[ ! -e "$score_file" ]] || exit 1
         fi
+        if [[ "$change_phase" == holdout* ]]; then
+            [[ ! -e "${run_dirs[0]}/holdout-results.md" ]] || exit 1
+        else
+            [[ -s "${run_dirs[0]}/holdout-results.md" ]] || exit 1
+        fi
         grep -Fxq 'Grade an unrelated request.' "${run_dirs[0]}/spec.md" &&
-        [[ -s "${run_dirs[0]}/holdout-results.md" &&
-           ! -e "${run_dirs[0]}/factory-report.md" &&
+        [[ ! -e "${run_dirs[0]}/factory-report.md" &&
            -z ${OCTOPUS_FACTORY_MODE+x} && -z ${OCTOPUS_SKIP_PHASE_COST_PROMPT+x} ]] &&
             jq -e '.status == "initialized"' "${run_dirs[0]}/session.json" >/dev/null
     ); then test_pass; else test_fail "Factory advanced a run after its saved specification changed"; fi
