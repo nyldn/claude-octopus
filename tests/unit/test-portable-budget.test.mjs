@@ -188,7 +188,9 @@ function isYamlPlainNonString(val) {
         || PYYAML_FLOAT_RE.test(val)
         || PYYAML_TIMESTAMP_RE.test(val)
         || PYYAML_SPECIAL_RE.test(val)
-        || /^[\[\]{},&*!|>'"%@`]/.test(val);
+        || /^[\[\]{},&*!|>'"%@`]/.test(val)
+        || /^[-?:](?:[ \t]|$)/.test(val)
+        || /:(?:[ \t]|$)/.test(val);
 }
 
 /**
@@ -1056,17 +1058,17 @@ test('portable-skills/ stays within size budgets, matches codex-skills/ coverage
         // 18. Non-string plain scalars (null, booleans, binary/octal/hex/decimal numbers, dates),
         // PyYAML string scalars (`y`, `n`, `0o7`, `1e5`), missing keys, invalid block indicators,
         // unknown/out-of-range escapes, colon-free host expansions, and non-`true` disable-model-invocation fail closed.
-        for (const nonStrVal of ['null', 'Null', 'NULL', '~', '', 'false', 'true', 'yes', 'on', '123', '0b101', '077', '0x1f', '1:20', '2026-12-13', '=', '<<']) {
+        for (const nonStrVal of ['null', 'Null', 'NULL', '~', '', 'false', 'true', 'yes', 'on', '123', '0b101', '077', '0x1f', '1:20', '2026-12-13', '=', '<<', 'short: invalid', 'short:', '- item', '? key']) {
             const badDoc = `---\nname: demo-skill\ndescription: ${nonStrVal}\ndisable-model-invocation: true\n---\n\nBody.\n`;
             assert.equal(parseSkillFrontmatter(badDoc), null, `unquoted ${JSON.stringify(nonStrVal)} must fail closed`);
             assert.equal(parseSkillFrontmatterJs(badDoc), null, `JS fallback unquoted ${JSON.stringify(nonStrVal)} must fail closed`);
         }
-        for (const plainStrVal of ['y', 'Y', 'n', 'N', '0o7', '08', '1e5', '0:20', '2026-1-2']) {
+        for (const plainStrVal of ['y', 'Y', 'n', 'N', '0o7', '08', '1e5', '0:20', '2026-1-2', 'https://example.com', 'a:b']) {
             const strDoc = `---\nname: demo-skill\ndescription: ${plainStrVal}\ndisable-model-invocation: true\n---\n\nBody.\n`;
             assert.equal(parseSkillFrontmatter(strDoc)?.description, plainStrVal, `PyYAML plain string ${plainStrVal} must stay a string`);
             assert.equal(parseSkillFrontmatterJs(strDoc)?.description, plainStrVal, `JS fallback plain string ${plainStrVal} must stay a string`);
         }
-        for (const quotedStr of ['"null"', "'null'", '"~"', '"false"', "'false'", '"123"']) {
+        for (const quotedStr of ['"null"', "'null'", '"~"', '"false"', "'false'", '"123"', '"short: valid"']) {
             const quotedDoc = `---\nname: demo-skill\ndescription: ${quotedStr}\ndisable-model-invocation: true\n---\n\nBody.\n`;
             const expected = quotedStr.slice(1, -1);
             assert.equal(parseSkillFrontmatter(quotedDoc)?.description, expected, `quoted ${quotedStr} must stay a string`);

@@ -46,27 +46,63 @@ def extract_frontmatter(text: str) -> tuple[dict[str, str], str | None]:
 
     meta: dict[str, str] = {}
     current_key: str | None = None
+    current_kind: str = "plain"
+    block_pending = False
     for raw in lines[1:end]:
         line = raw.rstrip()
         if not line.strip() or line.lstrip().startswith("#"):
             continue
 
         if re.match(r"^[A-Za-z0-9_-]+:", line):
-            key, value = line.split(":", 1)
+            key, raw_value = line.split(":", 1)
             key = key.strip()
-            value = value.strip().strip("\"'")
+            raw_stripped = raw_value.strip()
+            block_pending = False
+            if raw_stripped.startswith(('"', "'")):
+                current_kind = "quoted"
+                dq = re.match(r'^"((?:[^"\\]|\\.)*)"(?:[ \t]+#.*)?$', raw_stripped)
+                sq = re.match(r"^'((?:[^']|'')*)'(?:[ \t]+#.*)?$", raw_stripped)
+                if dq:
+                    value = dq.group(1)
+                elif sq:
+                    value = sq.group(1).replace("''", "'")
+                else:
+                    value = raw_stripped.strip("\"'")
+            elif re.match(r"^[>|](?:[+-]?[1-9]?|[1-9]?[+-]?)(?:[ \t]+#.*)?$", raw_stripped):
+                current_kind = "block"
+                block_pending = True
+                value = re.sub(r"[ \t]+#.*$", "", raw_stripped).strip()
+            else:
+                current_kind = "plain"
+                value = re.sub(r"(?:^|[ \t]+)#.*$", "", raw_stripped).strip()
             meta[key] = value
             current_key = key
             continue
 
         if current_key and line.startswith((" ", "\t")):
-            # Accept basic YAML continuation lines without parsing full YAML.
-            if meta[current_key] in ("|", ">"):
-                meta[current_key] = line.strip()
-            elif line.strip() and not meta[current_key]:
-                meta[current_key] = line.strip().strip("\"'")
-            elif line.strip():
-                meta[current_key] = f"{meta[current_key]} {line.strip()}"
+            # Accept basic YAML continuation lines without parsing full YAML,
+            # excluding YAML comments from plain-scalar continuations while
+            # preserving literal '#' characters in quoted and block scalars.
+            cont = line.strip()
+            if current_kind == "plain":
+                cont = re.sub(r"(?:^|[ \t]+)#.*$", "", cont).strip()
+            if not cont:
+                continue
+            if block_pending:
+                meta[current_key] = cont
+                block_pending = False
+            elif not meta[current_key]:
+                if current_kind == "plain" and cont.startswith(('"', "'")):
+                    current_kind = "quoted"
+                    meta[current_key] = cont.strip("\"'")
+                elif current_kind == "plain" and re.match(r"^[>|](?:[+-]?[1-9]?|[1-9]?[+-]?)(?:[ \t]+#.*)?$", cont):
+                    current_kind = "block"
+                    block_pending = True
+                    meta[current_key] = re.sub(r"[ \t]+#.*$", "", cont).strip()
+                else:
+                    meta[current_key] = cont
+            else:
+                meta[current_key] = f"{meta[current_key]} {cont}"
 
     return meta, None
 
