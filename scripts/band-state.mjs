@@ -35,9 +35,11 @@ Options:
   --session-id <id>  Host session to match (default CLAUDE_CODE_SESSION_ID)
   -h, --help         Show this help
 
+Option values that start with "-" need the --opt=value form.
 Without --json, prints a one-line human summary.
 State directory: CLAUDE_PLUGIN_DATA > CLAUDE_OCTOPUS_WORKSPACE > WORKSPACE_DIR > ~/.claude-octopus
-Budget: OCTOPUS_MAX_COST_USD > user-config.json max_cost_usd
+Budget: OCTOPUS_MAX_COST_USD > CLAUDE_PLUGIN_OPTION_MAX_COST_USD > user-config.json max_cost_usd
+(--state-dir, else CLAUDE_PLUGIN_DATA, then ~/.claude-octopus). 0 or a non-numeric value disables it.
 `;
 
 /**
@@ -57,16 +59,20 @@ export function parseArgs(argv) {
     const options = { json: false, help: false, stateDir: null, sessionId: null };
     for (let i = 0; i < argv.length; i += 1) {
         const arg = argv[i];
+        const eq = arg.startsWith('--') ? arg.indexOf('=') : -1;
+        const name = eq > 0 ? arg.slice(0, eq) : arg;
         if (arg === '--json') options.json = true;
         else if (arg === '--help' || arg === '-h') options.help = true;
-        else if (arg === '--state-dir' || arg === '--session-id') {
-            const value = argv[i + 1];
-            if (value === undefined || value === '' || value.startsWith('--')) {
-                return { ok: false, error: `${arg} requires a value` };
+        else if (name === '--state-dir' || name === '--session-id') {
+            const inline = eq > 0;
+            const value = inline ? arg.slice(eq + 1) : argv[i + 1];
+            // A following option (for example --state-dir -h) is a missing value, not a path.
+            if (value === undefined || value === '' || (!inline && value.startsWith('-'))) {
+                return { ok: false, error: `${name} requires a value` };
             }
-            if (arg === '--state-dir') options.stateDir = value;
+            if (name === '--state-dir') options.stateDir = value;
             else options.sessionId = value;
-            i += 1;
+            if (!inline) i += 1;
         } else {
             return { ok: false, error: `unknown option: ${arg}` };
         }
@@ -75,8 +81,9 @@ export function parseArgs(argv) {
 }
 
 /**
- * Read a regular file of at most MAX_READ_BYTES. FIFOs, sockets, devices,
- * directories, and oversized files return null instead of blocking or throwing.
+ * Read a regular file of at most MAX_READ_BYTES. Symlinks, FIFOs, sockets,
+ * devices, directories, and oversized files return null instead of blocking,
+ * throwing, or exposing a file outside the state directory.
  * @param {string} file
  * @returns {CachedFile | null}
  */
@@ -84,13 +91,14 @@ export function readCachedFile(file) {
     /** @type {number | undefined} */
     let fd;
     try {
-        const linkStat = fs.lstatSync(file);
-        const stat = linkStat.isSymbolicLink() ? fs.statSync(file) : linkStat;
+        const stat = fs.lstatSync(file);
         if (!stat.isFile() || stat.size > MAX_READ_BYTES) return null;
-        // O_NONBLOCK keeps a FIFO swapped in after the stat from blocking open().
-        fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0));
+        // O_NOFOLLOW refuses a symlink swapped in after the lstat; O_NONBLOCK does the same for a FIFO.
+        const flags = fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0) | (fs.constants.O_NOFOLLOW ?? 0);
+        fd = fs.openSync(file, flags);
         const fdStat = fs.fstatSync(fd);
-        if (!fdStat.isFile() || fdStat.size > MAX_READ_BYTES) return null;
+        if (!fdStat.isFile() || fdStat.size > MAX_READ_BYTES
+            || fdStat.dev !== stat.dev || fdStat.ino !== stat.ino) return null;
         const buffer = Buffer.alloc(MAX_READ_BYTES + 1);
         let length = 0;
         while (length < buffer.length) {
@@ -140,14 +148,40 @@ function str(value) {
     return typeof value === 'string' && value !== '' ? value : null;
 }
 
-/** @param {number} ms */
+/**
+ * @param {number} ms
+ * @returns {string | null} null for NaN or out-of-range times instead of a RangeError
+ */
 function iso(ms) {
-    return new Date(ms).toISOString();
+    const date = new Date(ms);
+    return Number.isNaN(date.getTime()) ? null : date.toISOString();
 }
 
 /** @param {number} value */
 function money(value) {
-    return Math.round(value * 1e6) / 1e6;
+    // Saturate instead of emitting Infinity, which JSON would serialize as null.
+    if (!Number.isFinite(value)) return Number.MAX_VALUE;
+    // Rounding to 1e-6 only matters for small values, and value * 1e6 overflows near 1.8e302.
+    return Math.abs(value) < 1e12 ? Math.round(value * 1e6) / 1e6 : value;
+}
+
+/**
+ * jq `.a // .b` printed with -r: the first value that is not null or false, as text.
+ * @param {...unknown} values
+ */
+function jqText(...values) {
+    const value = values.find(v => v !== undefined && v !== null && v !== false);
+    return value === undefined ? '' : typeof value === 'string' ? value : JSON.stringify(value);
+}
+
+/** @param {string} file */
+function exists(file) {
+    try { fs.lstatSync(file); return true; } catch { return false; }
+}
+
+/** @param {string} file */
+function isSymlink(file) {
+    try { return fs.lstatSync(file).isSymbolicLink(); } catch { return false; }
 }
 
 /**
@@ -181,24 +215,20 @@ function firstCached(dirs, relative) {
  * @param {string | null} sessionId
  */
 function readWorkflow(dirs, env, sessionId) {
+    // Same checks as octo_hook_workflow_active in scripts/lib/hook-activation.sh.
+    const forced = TRUTHY.has(env.OCTOPUS_ACTIVE_WORKFLOW ?? '');
     const file = firstCached(dirs, 'session.json');
     const session = parseObject(file);
-    const empty = { active: false, phase: null, status: null, session_id: null, updated_at: null };
-    if (!file || !session) return empty;
-    const phase = str(session.current_phase) ?? str(session.phase);
-    const status = str(session.status) ?? str(session.workflow_status) ?? str(session.phase_status);
-    const stateSession = str(session.host_session_id);
-    let active = phase !== null && !DONE_PHASES.has(phase) && (status === null || RUNNING_STATUSES.has(status));
-    // Mirror hook-activation.sh: another host session's workflow is not ours.
-    if (active && sessionId && stateSession && stateSession !== sessionId
-        && !TRUTHY.has(String(env.OCTOPUS_ACTIVE_WORKFLOW || '').toLowerCase())) {
-        active = false;
-    }
+    if (!file || !session) return { active: forced, phase: null, status: null, session_id: null, updated_at: null };
+    const stateSession = jqText(session.host_session_id);
+    const active = forced || (Boolean(sessionId) && stateSession !== '' && stateSession === sessionId
+        && RUNNING_STATUSES.has(jqText(session.status, session.workflow_status, session.phase_status))
+        && !DONE_PHASES.has(jqText(session.current_phase, session.phase)));
     return {
         active,
-        phase,
-        status,
-        session_id: stateSession ?? str(session.session_id),
+        phase: str(session.current_phase) ?? str(session.phase),
+        status: str(session.status) ?? str(session.workflow_status) ?? str(session.phase_status),
+        session_id: str(session.host_session_id) ?? str(session.session_id),
         updated_at: str(session.updated_at) ?? str(session.last_updated) ?? iso(file.mtimeMs),
     };
 }
@@ -206,6 +236,8 @@ function readWorkflow(dirs, env, sessionId) {
 /**
  * Rebuild one record per call from the append-only usage ledger, following
  * scripts/helpers/usage-ledger.py: the first terminal event per call_id wins.
+ * Each record's `seq` is the line that set its current state, so callers can
+ * order outcomes by when they finished rather than when they were reserved.
  * @param {string} text
  */
 export function reconcileUsageLog(text) {
@@ -216,8 +248,10 @@ export function reconcileUsageLog(text) {
         if (!line) return;
         if (!line.startsWith('{')) {
             const fields = line.split('|');
+            // Unlike usage-ledger.py, text without the pipe-delimited shape is corruption, not a call.
+            if (fields.length < 9) return;
             records.set(`legacy-row-${index + 1}`, {
-                agent: str(fields[1]), state: 'legacy', timestamp: str(fields[0]),
+                agent: str(fields[1]), state: 'legacy', timestamp: str(fields[0]), seq: index,
                 total_tokens: nonNegative(fields[7]), cost_usd: nonNegative(fields[8]),
             });
             return;
@@ -228,7 +262,7 @@ export function reconcileUsageLog(text) {
         if (!event || event.schema !== 'octopus/usage-event-v2' || !str(event.call_id)) return;
         const usage = event.usage && typeof event.usage === 'object' ? event.usage : {};
         const incoming = {
-            agent: str(event.agent), state: str(event.state), timestamp: str(event.timestamp),
+            agent: str(event.agent), state: str(event.state), timestamp: str(event.timestamp), seq: index,
             total_tokens: nonNegative(usage.total), cost_usd: nonNegative(event.cost_usd),
         };
         const current = records.get(event.call_id);
@@ -236,17 +270,24 @@ export function reconcileUsageLog(text) {
             records.set(event.call_id, incoming);
         } else if (TERMINAL_STATES.has(incoming.state ?? '') && !TERMINAL_STATES.has(current.state ?? '')) {
             current.state = incoming.state;
+            current.seq = index;
             current.timestamp = incoming.timestamp ?? current.timestamp;
             if (incoming.agent) current.agent = incoming.agent;
-            if (incoming.total_tokens !== null) current.total_tokens = incoming.total_tokens;
-            if (incoming.cost_usd !== null) current.cost_usd = incoming.cost_usd;
+            if (incoming.state === 'completed') {
+                // usage-ledger.py: a completed event replaces the reservation estimate, even with unknown values.
+                current.total_tokens = incoming.total_tokens;
+                current.cost_usd = incoming.cost_usd;
+            } else {
+                if (incoming.total_tokens !== null) current.total_tokens = incoming.total_tokens;
+                if (incoming.cost_usd !== null) current.cost_usd = incoming.cost_usd;
+            }
         }
     });
     return [...records.values()];
 }
 
 /**
- * @param {Record<string, ProviderSpend>} byProvider
+ * @param {Map<string, ProviderSpend>} byProvider keyed by provider id; a Map so ids such as __proto__ are plain keys
  * @param {unknown} agent
  * @param {unknown} cost
  * @param {unknown} tokens
@@ -255,23 +296,25 @@ export function reconcileUsageLog(text) {
 function addSpend(byProvider, agent, cost, tokens, calls = 1) {
     const id = str(agent);
     if (!id || !PROVIDER_ID.test(id)) return;
-    const row = byProvider[id] ?? (byProvider[id] = { cost_usd: 0, calls: 0, tokens: 0 });
+    let row = byProvider.get(id);
+    if (!row) byProvider.set(id, row = { cost_usd: 0, calls: 0, tokens: 0 });
     row.cost_usd = money(row.cost_usd + (nonNegative(cost) ?? 0));
     row.calls += calls;
     row.tokens += count(tokens);
 }
 
 /**
- * @param {string[]} dirs
- * @returns {{ totals: { cost: number, calls: number, tokens: number, byProvider: Record<string, ProviderSpend> }, source: string, records?: Record<string, any>[] }[]}
+ * Spend sources in one state directory, most detailed first.
+ * @param {string} dir
+ * @returns {{ totals: { cost: number, calls: number, tokens: number, byProvider: Map<string, ProviderSpend> }, source: string, records?: Record<string, any>[] }[]}
  */
-function spendCandidates(dirs) {
+function spendCandidates(dir) {
     const candidates = [];
-    const log = firstCached(dirs, 'usage-session.json.log');
-    if (log) {
-        const records = reconcileUsageLog(log.text);
-        /** @type {Record<string, ProviderSpend>} */
-        const byProvider = {};
+    const log = readCachedFile(path.join(dir, 'usage-session.json.log'));
+    const records = log ? reconcileUsageLog(log.text) : [];
+    if (records.length) {
+        /** @type {Map<string, ProviderSpend>} */
+        const byProvider = new Map();
         let cost = 0;
         let tokens = 0;
         for (const record of records) {
@@ -281,10 +324,10 @@ function spendCandidates(dirs) {
         }
         candidates.push({ totals: { cost, calls: records.length, tokens, byProvider }, source: 'usage-session.json.log', records });
     }
-    const usage = parseObject(firstCached(dirs, 'usage-session.json'));
+    const usage = parseObject(readCachedFile(path.join(dir, 'usage-session.json')));
     if (usage) {
-        /** @type {Record<string, ProviderSpend>} */
-        const byProvider = {};
+        /** @type {Map<string, ProviderSpend>} */
+        const byProvider = new Map();
         if (usage.by_agent && typeof usage.by_agent === 'object') {
             for (const [agent, row] of Object.entries(usage.by_agent)) {
                 if (row && typeof row === 'object') {
@@ -302,11 +345,11 @@ function spendCandidates(dirs) {
             source: 'usage-session.json',
         });
     }
-    const metrics = parseObject(firstCached(dirs, 'metrics-session.json'));
+    const metrics = parseObject(readCachedFile(path.join(dir, 'metrics-session.json')));
     if (metrics) {
         const totals = metrics.totals && typeof metrics.totals === 'object' ? metrics.totals : {};
-        /** @type {Record<string, ProviderSpend>} */
-        const byProvider = {};
+        /** @type {Map<string, ProviderSpend>} */
+        const byProvider = new Map();
         if (Array.isArray(metrics.phases)) {
             for (const phase of metrics.phases) {
                 if (phase && typeof phase === 'object') {
@@ -328,20 +371,39 @@ function spendCandidates(dirs) {
 }
 
 /**
+ * max_cost_usd from a user-config.json, as text, or '' when the file has no usable scalar.
+ * @param {string} file
+ */
+function configBudget(file) {
+    const config = parseObject(readCachedFile(file));
+    if (!config || !Object.hasOwn(config, 'max_cost_usd')) return '';
+    const value = config.max_cost_usd;
+    return ['boolean', 'number', 'string'].includes(typeof value) ? jqText(value) : '';
+}
+
+/**
+ * Same precedence and validation as octo_user_config_resolve max_cost_usd and
+ * hooks/budget-gate.sh from PR 3.1: the first nonempty value wins, and a zero,
+ * negative, or non-numeric value disables the budget instead of falling through.
  * @param {NodeJS.ProcessEnv} env
  * @param {string} home
+ * @param {string | null} [stateDirOverride] explicit --state-dir; its user-config.json is the only file read
+ * @returns {number | null}
  */
-export function resolveBudget(env, home) {
-    const fromEnv = nonNegative(env.OCTOPUS_MAX_COST_USD);
-    if (fromEnv !== null) return fromEnv;
-    const configs = [];
-    if (env.CLAUDE_PLUGIN_DATA) configs.push(path.join(env.CLAUDE_PLUGIN_DATA, 'user-config.json'));
-    configs.push(path.join(home, '.claude-octopus', 'user-config.json'));
-    for (const file of configs) {
-        const budget = nonNegative(parseObject(readCachedFile(file))?.max_cost_usd);
-        if (budget !== null) return budget;
+export function resolveBudget(env, home, stateDirOverride = null) {
+    let value = env.OCTOPUS_MAX_COST_USD || env.CLAUDE_PLUGIN_OPTION_MAX_COST_USD || '';
+    if (!value && stateDirOverride) {
+        value = configBudget(path.join(path.resolve(stateDirOverride), 'user-config.json'));
+    } else if (!value) {
+        const pluginData = env.CLAUDE_PLUGIN_DATA;
+        if (pluginData && !isSymlink(pluginData)) {
+            value = configBudget(path.join(pluginData, 'user-config.json'));
+        }
+        value ||= configBudget(path.join(home, '.claude-octopus', 'user-config.json'));
     }
-    return null;
+    if (!/^[0-9]+([.][0-9]+)?([eE][+-]?[0-9]+)?$/.test(value)) return null;
+    const budget = Number(value);
+    return Number.isFinite(budget) && budget > 0 ? budget : null;
 }
 
 /**
@@ -356,15 +418,47 @@ export function budgetStatus(cost, budget) {
     return 'ok';
 }
 
-/** @param {string} text */
+/**
+ * Last metadata row per provider, as `awk '$1 == provider { row = $0 }'` then `cut -f2,3` see it.
+ * @param {string} text
+ */
 function metaRows(text) {
-    /** @type {Map<string, { markedAt: number, ttl: string }>} */
+    /** @type {Map<string, { marked: string, ttl: string }>} */
     const rows = new Map();
     for (const line of text.split('\n')) {
-        const [provider, markedAt, ttl] = line.split('\t');
-        if (provider && /^\d+$/.test(markedAt ?? '')) rows.set(provider, { markedAt: Number(markedAt), ttl: ttl ?? 'default' });
+        const fields = line.split('\t');
+        // cut prints a line without a delimiter unchanged for every field.
+        const cut = (/** @type {number} */ n) => (fields.length === 1 ? line : fields[n] ?? '');
+        if (fields[0]) rows.set(fields[0], { marked: cut(1), ttl: cut(2) });
     }
     return rows;
+}
+
+const DIGITS = /^[0-9]+$/;
+
+/**
+ * octo_quota_is_dead from scripts/lib/quota-watcher.sh for one listed provider.
+ * @param {{ marked: string, ttl: string } | undefined} row
+ * @param {string} ttlDefault OCTOPUS_QUOTA_DEAD_TTL after its 3600 default
+ * @param {number} nowSec
+ * @param {number} mtimeSec
+ * @returns {{ dead: boolean, markedMs: number }}
+ */
+function quotaState(row, ttlDefault, nowSec, mtimeSec) {
+    if (row && DIGITS.test(row.marked)) {
+        const markedMs = Number(row.marked) * 1000;
+        let ttl = row.ttl;
+        if (ttl === 'default') {
+            ttl = ttlDefault;
+            if (!DIGITS.test(ttl)) return { dead: true, markedMs };
+        }
+        if (DIGITS.test(ttl)) {
+            return { dead: Number(ttl) === 0 || nowSec - Number(row.marked) <= Number(ttl), markedMs };
+        }
+    }
+    // No usable metadata, including a malformed TTL: the marker file mtime and the global TTL decide.
+    const ttl = DIGITS.test(ttlDefault) ? Number(ttlDefault) : 0;
+    return { dead: !(ttl > 0 && nowSec - mtimeSec > ttl), markedMs: mtimeSec * 1000 };
 }
 
 /**
@@ -387,12 +481,13 @@ function readProviders(dirs, env, now, usageRecords) {
         }
     };
 
-    // Recent dispatch outcomes, oldest first so the latest call wins per provider.
+    // Recent dispatch outcomes in the order they finished, so the last call to end wins per provider.
     /** @type {Map<string, ProviderEntry>} */
     const recent = new Map();
-    for (const record of usageRecords) {
+    const finished = usageRecords.filter(r => TERMINAL_STATES.has(r.state) && r.state !== 'cancelled');
+    for (const record of finished.sort((a, b) => a.seq - b.seq)) {
         const id = str(record.agent);
-        if (!id || !TERMINAL_STATES.has(record.state) || record.state === 'cancelled') continue;
+        if (!id) continue;
         recent.set(id, {
             id,
             status: record.state === 'completed' ? 'available' : 'degraded',
@@ -402,25 +497,24 @@ function readProviders(dirs, env, now, usageRecords) {
     }
     recent.forEach(offer);
 
-    const defaultTtl = Number(/^\d+$/.test(env.OCTOPUS_QUOTA_DEAD_TTL ?? '') ? env.OCTOPUS_QUOTA_DEAD_TTL : 3600);
-    const cooldownSecs = Number(/^\d+$/.test(env.OCTO_CB_COOLDOWN_SECS ?? '') ? env.OCTO_CB_COOLDOWN_SECS : 300);
+    const nowSec = Math.floor(now / 1000);
+    const ttlDefault = env.OCTOPUS_QUOTA_DEAD_TTL || '3600';
+    const cooldownSecs = Number(DIGITS.test(env.OCTO_CB_COOLDOWN_SECS ?? '') ? env.OCTO_CB_COOLDOWN_SECS : 300);
+    let quotaOwner = false;
     for (const dir of dirs) {
-        // Same expiry rules as octo_quota_is_dead in scripts/lib/quota-watcher.sh.
-        const marker = readCachedFile(path.join(dir, 'state', '.provider-quota-dead'));
+        // The first directory with a marker file owns quota state, even when the watcher emptied it.
+        const markerPath = path.join(dir, 'state', '.provider-quota-dead');
+        const owns = !quotaOwner && exists(markerPath);
+        quotaOwner ||= owns;
+        const marker = owns ? readCachedFile(markerPath) : null;
         if (marker) {
-            const meta = readCachedFile(path.join(dir, 'state', '.provider-quota-dead.meta'));
-            const fallback = readCachedFile(path.join(dir, 'state', '.provider-quota-dead.meta.fallback'));
-            const rows = new Map([...metaRows(meta?.text ?? ''), ...metaRows(fallback?.text ?? '')]);
-            for (const id of new Set(marker.text.split('\n').map(line => line.trim()).filter(Boolean))) {
-                const row = rows.get(id);
-                let markedMs = marker.mtimeMs;
-                let ttl = defaultTtl;
-                if (row) {
-                    markedMs = row.markedAt * 1000;
-                    ttl = /^\d+$/.test(row.ttl) ? Number(row.ttl) : defaultTtl;
-                }
-                if (ttl > 0 && now - markedMs > ttl * 1000) continue;
-                offer({ id, status: 'quota_exhausted', source: 'quota-dead-marker', updated_at: iso(markedMs) });
+            const meta = metaRows(readCachedFile(`${markerPath}.meta`)?.text ?? '');
+            const fallback = metaRows(readCachedFile(`${markerPath}.meta.fallback`)?.text ?? '');
+            // grep -qxF: whole-line matches only, so no trimming.
+            for (const id of new Set(marker.text.split('\n').filter(Boolean))) {
+                const { dead, markedMs } = quotaState(fallback.get(id) ?? meta.get(id), ttlDefault, nowSec,
+                    Math.floor(marker.mtimeMs / 1000));
+                if (dead) offer({ id, status: 'quota_exhausted', source: 'quota-dead-marker', updated_at: iso(markedMs) });
             }
         }
 
@@ -433,11 +527,13 @@ function readProviders(dirs, env, now, usageRecords) {
         for (const name of names) {
             if (!name.endsWith('.cooldown')) continue;
             const file = readCachedFile(path.join(dir, 'provider-state', name));
-            const started = file?.text.trim() ?? '';
-            if (!/^\d{1,18}$/.test(started)) continue;
-            const startedMs = Number(started) * 1000;
-            if (now - startedMs >= cooldownSecs * 1000 || startedMs > now) continue;
-            offer({ id: name.slice(0, -'.cooldown'.length), status: 'degraded', source: 'circuit-breaker', updated_at: iso(startedMs) });
+            // _provider_cooldown_elapsed in scripts/provider-router.sh: $(cat) drops only trailing newlines.
+            const started = file?.text.replace(/\n+$/, '') ?? '';
+            if (!/^[0-9]{1,18}$/.test(started)) continue;
+            const elapsed = nowSec - Number(started);
+            // A future timestamp counts as fully elapsed there too.
+            if (elapsed < 0 || elapsed >= cooldownSecs) continue;
+            offer({ id: name.slice(0, -'.cooldown'.length), status: 'degraded', source: 'circuit-breaker', updated_at: iso(Number(started) * 1000) });
         }
     }
     return [...providers.values()].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
@@ -454,20 +550,23 @@ export function collectBandState(options = {}) {
     const sessionId = options.sessionId || env.CLAUDE_CODE_SESSION_ID || env.CLAUDE_SESSION_ID || null;
     const { stateDir, dirs } = resolveStateDirs(env, home, options.stateDir);
 
-    const candidates = spendCandidates(dirs);
+    // Legacy state is a fallback only when the resolved directory has no spend source at all.
+    let candidates = /** @type {ReturnType<typeof spendCandidates>} */ ([]);
+    for (const dir of dirs) {
+        candidates = spendCandidates(dir);
+        if (candidates.length) break;
+    }
     const chosen = candidates.find(c => c.totals.calls > 0 || c.totals.cost > 0) ?? candidates[0] ?? null;
     const usageLog = candidates.find(c => c.records);
     const totalCost = money(chosen?.totals.cost ?? 0);
-    const budget = resolveBudget(env, home);
-    /** @type {Record<string, ProviderSpend>} */
-    const byProvider = {};
-    for (const id of Object.keys(chosen?.totals.byProvider ?? {}).sort()) {
-        byProvider[id] = /** @type {ProviderSpend} */ (chosen?.totals.byProvider[id]);
-    }
+    const budget = resolveBudget(env, home, options.stateDir);
+    // fromEntries defines own properties, so ids like __proto__ never touch a prototype.
+    const byProvider = Object.fromEntries([...(chosen?.totals.byProvider ?? [])]
+        .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
 
     return {
         schema_version: 1,
-        generated_at: iso(now),
+        generated_at: iso(now) ?? new Date().toISOString(),
         state_dir: stateDir,
         workflow: readWorkflow(dirs, env, sessionId),
         spend: {
@@ -523,11 +622,14 @@ export function validateBandState(value, schema, root = schema, at = '$') {
     }
     if (value && typeof value === 'object' && !Array.isArray(value)) {
         const record = /** @type {Record<string, unknown>} */ (value);
+        // Own properties only: inherited names such as constructor are neither present nor declared.
         for (const key of schema.required ?? []) {
-            if (!(key in record)) errors.push(`${at}.${key}: required`);
+            if (!Object.hasOwn(record, key)) errors.push(`${at}.${key}: required`);
         }
         for (const [key, child] of Object.entries(record)) {
-            if (schema.properties?.[key]) errors.push(...validateBandState(child, schema.properties[key], root, `${at}.${key}`));
+            if (schema.properties && Object.hasOwn(schema.properties, key)) {
+                errors.push(...validateBandState(child, schema.properties[key], root, `${at}.${key}`));
+            }
             else if (schema.additionalProperties === false) errors.push(`${at}.${key}: additional property`);
             else if (schema.additionalProperties && typeof schema.additionalProperties === 'object') {
                 errors.push(...validateBandState(child, schema.additionalProperties, root, `${at}.${key}`));
@@ -547,7 +649,9 @@ export function formatSummary(state) {
     const providers = state.providers.length
         ? state.providers.map(p => `${p.id}:${p.status}`).join(' ')
         : 'none cached';
-    return `octopus: ${workflow} | spend ${spend} | providers ${providers}`;
+    // Cache text such as a phase name must not break the one-line contract.
+    return `octopus: ${workflow} | spend ${spend} | providers ${providers}`
+        .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ');
 }
 
 /**

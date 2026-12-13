@@ -12,6 +12,8 @@ import {
     main,
     parseArgs,
     readCachedFile,
+    reconcileUsageLog,
+    resolveBudget,
     validateBandState,
 } from '../../scripts/band-state.mjs';
 
@@ -307,4 +309,255 @@ test('bin/octopus dispatches band-state', { skip: process.platform === 'win32' }
     assert.match(bad.stderr, /requires a value/);
     const top = spawnSync('bash', [OCTOPUS_BIN, 'help'], { encoding: 'utf8', env });
     assert.match(top.stdout, /band-state/);
+});
+
+// Regression tests for the Round 1 cross-family review of PR 3.3.
+
+const ledgerEvent = (call, state, agent, cost, total, ts) => JSON.stringify({
+    schema: 'octopus/usage-event-v2', call_id: call, state, agent, timestamp: ts, cost_usd: cost, usage: { total },
+});
+
+test('provider ids that name Object.prototype members never touch a prototype', t => {
+    const home = tmp(t);
+    const dir = tmp(t);
+    const before = Object.getOwnPropertyNames(Object.prototype).sort();
+    write(path.join(dir, 'usage-session.json.log'), ['__proto__', 'constructor', 'toString'].map((agent, i) =>
+        ledgerEvent(`c${i}`, 'completed', agent, 0.25, 10, '2026-12-13T11:00:00Z')).join('\n'));
+    const state = collect(dir, home);
+    assert.deepEqual(Object.getOwnPropertyNames(Object.prototype).sort(), before);
+    assert.equal(({}).cost_usd, undefined);
+    assert.equal(typeof ({}).toString, 'function');
+    assertValid(state);
+    const parsed = JSON.parse(JSON.stringify(state));
+    assert.deepEqual(Object.keys(parsed.spend.by_provider), ['__proto__', 'constructor', 'toString']);
+    for (const id of ['__proto__', 'constructor', 'toString']) {
+        assert.deepEqual(Object.getOwnPropertyDescriptor(parsed.spend.by_provider, id).value,
+            { cost_usd: 0.25, calls: 1, tokens: 10 }, id);
+    }
+    // Aggregated usage-session.json rows take the same path.
+    fs.rmSync(path.join(dir, 'usage-session.json.log'));
+    write(path.join(dir, 'usage-session.json'),
+        '{"total_calls":2,"total_cost_estimated":1,"by_agent":{"__proto__":{"cost":0.5,"calls":1},"toString":{"cost":0.5,"calls":1}}}');
+    const usage = collect(dir, home);
+    assert.deepEqual(Object.keys(JSON.parse(JSON.stringify(usage)).spend.by_provider), ['__proto__', 'toString']);
+    assert.deepEqual(Object.getOwnPropertyNames(Object.prototype).sort(), before);
+});
+
+test('workflow activation matches hook-activation.sh in both directions', t => {
+    const home = tmp(t);
+    const dir = tmp(t);
+    const missing = path.join(dir, 'none');
+    assert.equal(collect(missing, home, { env: { OCTOPUS_ACTIVE_WORKFLOW: 'true' } }).workflow.active, true);
+    for (const flag of ['1', 'on', 'yes']) {
+        assert.equal(collect(missing, home, { env: { OCTOPUS_ACTIVE_WORKFLOW: flag } }).workflow.active, true, flag);
+    }
+    for (const flag of ['TRUE', 'Yes', 'enabled', '']) {
+        assert.equal(collect(missing, home, { env: { OCTOPUS_ACTIVE_WORKFLOW: flag } }).workflow.active, false, flag);
+    }
+    const session = (value, extra) => { write(path.join(dir, 'session.json'), value); return collect(dir, home, extra).workflow.active; };
+    assert.equal(session({ phase: 'ink' }, { sessionId: 'abc' }), false);
+    assert.equal(session({ phase: 'ink', status: 'running' }, { sessionId: 'abc' }), false, 'no host_session_id');
+    assert.equal(session({ phase: 'ink', host_session_id: 'abc' }, { sessionId: 'abc' }), false, 'no status');
+    assert.equal(session({ phase: 'ink', status: 'running', host_session_id: 'abc' }, {}), false, 'no resolved session');
+    assert.equal(session({ status: 'running', host_session_id: 'abc' }, { sessionId: 'abc' }), true, 'phase omitted');
+    assert.equal(session({ phase: null, workflow_status: 'started', host_session_id: 'abc' }, { sessionId: 'abc' }), true);
+    assert.equal(session({ phase: 'done', status: 'active', host_session_id: 'abc' }, { sessionId: 'abc' }), false);
+    assert.equal(session({ phase: 'ink', status: 'paused', host_session_id: 'abc' }, { sessionId: 'abc' }), false);
+    assert.equal(session([{ status: 'running', host_session_id: 'abc' }], { sessionId: 'abc' }), false, 'array');
+    assert.equal(session({ phase: 'ink', status: 'running', host_session_id: 'abc' },
+        { env: { CLAUDE_SESSION_ID: 'abc' } }), true, 'CLAUDE_SESSION_ID fallback');
+    assert.equal(session({ phase: 'ink', status: 'running', host_session_id: 'abc' },
+        { sessionId: 'abc', env: { CLAUDE_CODE_SESSION_ID: 'zzz' } }), true, '--session-id wins');
+});
+
+test('budget precedence, explicit --state-dir isolation, and disabled values', t => {
+    const home = tmp(t);
+    const pluginData = tmp(t);
+    const explicit = tmp(t);
+    write(path.join(home, '.claude-octopus', 'user-config.json'), { max_cost_usd: 100 });
+    write(path.join(pluginData, 'user-config.json'), { max_cost_usd: 10 });
+    assert.equal(resolveBudget({ CLAUDE_PLUGIN_DATA: pluginData, CLAUDE_PLUGIN_OPTION_MAX_COST_USD: '7' }, home), 7);
+    assert.equal(resolveBudget({ CLAUDE_PLUGIN_DATA: pluginData, CLAUDE_PLUGIN_OPTION_MAX_COST_USD: '7',
+        OCTOPUS_MAX_COST_USD: '3' }, home), 3);
+    // An explicit --state-dir reads only its own user-config.json.
+    assert.equal(resolveBudget({ CLAUDE_PLUGIN_DATA: pluginData }, home, explicit), null);
+    write(path.join(explicit, 'user-config.json'), { max_cost_usd: 4 });
+    assert.equal(resolveBudget({ CLAUDE_PLUGIN_DATA: pluginData }, home, explicit), 4);
+    assert.equal(collectBandState({ env: {}, home, now: NOW, stateDir: explicit }).spend.budget_usd, 4);
+    // Zero, negative, and non-numeric values disable the budget, as in PR 3.1 budget-gate.sh, instead of falling through.
+    for (const value of ['0', '0.0', '-2', 'abc', ' 5', '5abc', '1e999']) {
+        assert.equal(resolveBudget({ OCTOPUS_MAX_COST_USD: value, CLAUDE_PLUGIN_DATA: pluginData }, home), null, value);
+    }
+    assert.equal(resolveBudget({ OCTOPUS_MAX_COST_USD: '1.5e1' }, home), 15);
+    write(path.join(pluginData, 'user-config.json'), { max_cost_usd: 0 });
+    assert.equal(resolveBudget({ CLAUDE_PLUGIN_DATA: pluginData }, home), null, 'config 0 does not fall through to legacy');
+    write(path.join(pluginData, 'user-config.json'), { max_cost_usd: '12.5' });
+    assert.equal(resolveBudget({ CLAUDE_PLUGIN_DATA: pluginData }, home), 12.5);
+    write(path.join(pluginData, 'user-config.json'), { max_cost_usd: true });
+    assert.equal(resolveBudget({ CLAUDE_PLUGIN_DATA: pluginData }, home), null);
+    write(path.join(pluginData, 'user-config.json'), { max_cost_usd: null });
+    assert.equal(resolveBudget({ CLAUDE_PLUGIN_DATA: pluginData }, home), 100, 'null falls through');
+    const link = path.join(tmp(t), 'plugin-link');
+    fs.symlinkSync(explicit, link);
+    assert.equal(resolveBudget({ CLAUDE_PLUGIN_DATA: link }, home), 100, 'symlinked CLAUDE_PLUGIN_DATA is skipped');
+    const state = collectBandState({ env: { OCTOPUS_MAX_COST_USD: '0' }, home, now: NOW, stateDir: explicit });
+    assert.equal(state.spend.budget_usd, null);
+    assert.equal(state.spend.budget_status, 'none');
+    assertValid(state);
+});
+
+test('a completed event with unknown usage replaces the reservation estimate', () => {
+    const records = reconcileUsageLog([
+        ledgerEvent('a', 'reserved', 'codex', 5, 500, 'T1'),
+        ledgerEvent('a', 'completed', 'codex', null, null, 'T2'),
+        ledgerEvent('a', 'failed', 'codex', 9, 900, 'T3'),
+        ledgerEvent('b', 'reserved', 'gemini', 2, 200, 'T1'),
+        ledgerEvent('b', 'failed', 'gemini', null, null, 'T2'),
+    ].join('\n'));
+    assert.deepEqual(records.map(r => [r.state, r.cost_usd, r.total_tokens]), [
+        ['completed', null, null],
+        // usage-ledger.py keeps known values when a non-completed terminal event omits them.
+        ['failed', 2, 200],
+    ]);
+});
+
+test('provider health follows the order calls finished, not reservation order', t => {
+    const home = tmp(t);
+    const dir = tmp(t);
+    write(path.join(dir, 'usage-session.json.log'), [
+        ledgerEvent('A', 'reserved', 'codex', null, null, '2026-12-13T10:00:00Z'),
+        ledgerEvent('B', 'reserved', 'codex', null, null, '2026-12-13T10:01:00Z'),
+        ledgerEvent('B', 'completed', 'codex', 0.1, 10, '2026-12-13T10:02:00Z'),
+        ledgerEvent('A', 'failed', 'codex', null, null, '2026-12-13T10:05:00Z'),
+    ].join('\n'));
+    assert.deepEqual(collect(dir, home).providers,
+        [{ id: 'codex', status: 'degraded', source: 'usage-session.json.log', updated_at: '2026-12-13T10:05:00Z' }]);
+});
+
+test('legacy state never overrides a populated workspace', t => {
+    const home = tmp(t);
+    const legacy = path.join(home, '.claude-octopus');
+    const workspace = tmp(t);
+    write(path.join(legacy, 'usage-session.json.log'), ledgerEvent('x', 'completed', 'claude', 9, 900, 'T'));
+    write(path.join(legacy, 'state', '.provider-quota-dead'), 'codex\n');
+    write(path.join(workspace, 'metrics-session.json'), { totals: { estimated_cost_usd: 1, agent_calls: 1 } });
+    const env = { CLAUDE_PLUGIN_DATA: workspace };
+    let state = collectBandState({ env, home, now: NOW });
+    assert.equal(state.spend.source, 'metrics-session.json');
+    assert.equal(state.spend.total_cost_usd, 1);
+    // Legacy quota marks still apply while the workspace has no marker file at all.
+    assert.deepEqual(state.providers.map(p => p.id), ['codex']);
+    write(path.join(workspace, 'state', '.provider-quota-dead'), '');
+    state = collectBandState({ env, home, now: NOW });
+    assert.deepEqual(state.providers, [], 'an emptied workspace marker is authoritative');
+    // With no workspace spend source at all, legacy spend is the fallback.
+    fs.rmSync(path.join(workspace, 'metrics-session.json'));
+    assert.equal(collectBandState({ env, home, now: NOW }).spend.source, 'usage-session.json.log');
+});
+
+test('symlinks inside a state directory are never followed', t => {
+    const home = tmp(t);
+    const dir = tmp(t);
+    const outside = tmp(t);
+    write(path.join(outside, 'secret.json'), { current_phase: 'leak', status: 'running', host_session_id: 'abc',
+        totals: { estimated_cost_usd: 42, agent_calls: 1 }, max_cost_usd: 1 });
+    write(path.join(outside, 'list'), 'codex\n');
+    for (const name of ['session.json', 'metrics-session.json', 'user-config.json']) {
+        fs.symlinkSync(path.join(outside, 'secret.json'), path.join(dir, name));
+    }
+    fs.mkdirSync(path.join(dir, 'state'));
+    fs.symlinkSync(path.join(outside, 'list'), path.join(dir, 'state', '.provider-quota-dead'));
+    assert.equal(readCachedFile(path.join(dir, 'session.json')), null);
+    const state = collect(dir, home, { sessionId: 'abc' });
+    assert.equal(state.workflow.phase, null);
+    assert.equal(state.spend.total_cost_usd, 0);
+    assert.equal(state.spend.budget_usd, null);
+    assert.deepEqual(state.providers, []);
+    assert.doesNotMatch(JSON.stringify(state), /leak|42/);
+});
+
+test('quota markers follow quota-watcher.sh expiry and never throw on bad timestamps', t => {
+    const home = tmp(t);
+    const dir = tmp(t);
+    const nowSec = Math.floor(NOW / 1000);
+    const marker = path.join(dir, 'state', '.provider-quota-dead');
+    const run = (list, meta, { fallback, mtime = nowSec - 10, env = {} } = {}) => {
+        fs.rmSync(path.join(dir, 'state'), { recursive: true, force: true });
+        write(marker, list);
+        if (meta !== undefined) write(`${marker}.meta`, meta);
+        if (fallback !== undefined) write(`${marker}.meta.fallback`, fallback);
+        fs.utimesSync(marker, mtime, mtime);
+        const state = collect(dir, home, { env });
+        assertValid(state);
+        return state.providers.map(p => [p.id, p.updated_at]);
+    };
+    assert.deepEqual(run('agy\n', 'agy\t99999999999999999\t0\n'), [['agy', null]], 'out-of-range timestamp');
+    // A malformed TTL falls back to the marker mtime and the global TTL.
+    assert.deepEqual(run('agy\n', `agy\t${nowSec - 7200}\tabc\n`), [['agy', new Date((nowSec - 10) * 1000).toISOString()]]);
+    assert.deepEqual(run('agy\n', `agy\t${nowSec - 60}\tabc\n`, { mtime: nowSec - 7200 }), []);
+    // "default" with a malformed OCTOPUS_QUOTA_DEAD_TTL stays in force.
+    assert.equal(run('agy\n', `agy\t${nowSec - 99999}\tdefault\n`, { env: { OCTOPUS_QUOTA_DEAD_TTL: 'abc' } }).length, 1);
+    // A malformed global TTL disables mtime expiry.
+    assert.equal(run('agy\n', undefined, { mtime: nowSec - 99999, env: { OCTOPUS_QUOTA_DEAD_TTL: 'x' } }).length, 1);
+    // The fallback sidecar row wins over the main metadata row, and the last row per provider wins.
+    assert.deepEqual(run('agy\n', `agy\t${nowSec}\t0\n`, { fallback: `agy\t${nowSec - 7200}\t3600\n` }), []);
+    assert.equal(run('agy\n', `agy\t${nowSec - 7200}\t3600\nagy\t${nowSec}\t0\n`).length, 1);
+    // grep -qxF matches whole lines only.
+    assert.deepEqual(run(' agy\nagy \n', undefined), []);
+});
+
+test('corrupt ledger text does not hide a valid spend source', t => {
+    const home = tmp(t);
+    const dir = tmp(t);
+    write(path.join(dir, 'metrics-session.json'), { totals: { estimated_cost_usd: 0.5, agent_calls: 2 } });
+    fs.writeFileSync(path.join(dir, 'usage-session.json.log'), Buffer.from('truncated\n\xff\xfe\x00garbage\n{"partial', 'latin1'));
+    const state = collect(dir, home);
+    assert.equal(state.spend.source, 'metrics-session.json');
+    assert.equal(state.spend.total_calls, 2);
+    assert.deepEqual(reconcileUsageLog('truncated\nnot|a|ledger|row'), []);
+});
+
+test('huge finite spend stays finite and the validator ignores inherited keys', t => {
+    const home = tmp(t);
+    const dir = tmp(t);
+    write(path.join(dir, 'metrics-session.json'), {
+        phases: [{ agent: 'codex', estimated_cost_usd: 1e308 }, { agent: 'codex', estimated_cost_usd: 1e308 }],
+        totals: { estimated_cost_usd: 1e305, agent_calls: 2 },
+    });
+    const state = JSON.parse(JSON.stringify(collect(dir, home)));
+    assert.equal(state.spend.total_cost_usd, 1e305);
+    assert.equal(state.spend.by_provider.codex.cost_usd, Number.MAX_VALUE);
+    assertValid(state);
+    assert.ok(validateBandState({ ...state, workflow: { ...state.workflow, constructor: 1 } }, SCHEMA)
+        .includes('$.workflow.constructor: additional property'));
+    assert.ok(validateBandState({ ...state, toString: 'x' }, SCHEMA).includes('$.toString: additional property'));
+    assert.ok(validateBandState(Object.create(state), SCHEMA).includes('$.spend: required'));
+});
+
+test('option-like values, multi-line summaries, and padded cooldowns are rejected', t => {
+    for (const argv of [['--state-dir', '-h'], ['--state-dir', '--json'], ['--session-id', '-x'], ['--state-dir='], ['--session-id', '']]) {
+        assert.equal(parseArgs(argv).ok, false, argv.join(' '));
+    }
+    assert.equal(parseArgs(['--state-dir=-weird']).options.stateDir, '-weird');
+    assert.equal(parseArgs(['--session-id=a=b']).options.sessionId, 'a=b');
+    let err = '';
+    assert.equal(main(['--state-dir', '-h'], { stdout: () => {}, stderr: s => { err += s; }, env: {}, home: tmp(t), now: NOW }), 2);
+    assert.match(err, /--state-dir requires a value/);
+
+    const home = tmp(t);
+    const dir = tmp(t);
+    write(path.join(dir, 'session.json'), { phase: 'ink\r\nINJECTED x' });
+    let out = '';
+    assert.equal(main(['--state-dir', dir], { stdout: s => { out += s; }, env: { OCTOPUS_ACTIVE_WORKFLOW: '1' }, home, now: NOW }), 0);
+    assert.equal(out.split('\n').length, 2, JSON.stringify(out));
+    assert.match(out, /^octopus: active ink INJECTED x \|/);
+
+    const nowSec = Math.floor(NOW / 1000);
+    const breaker = path.join(dir, 'provider-state');
+    write(path.join(breaker, 'a.cooldown'), `${nowSec - 30}\n`);
+    write(path.join(breaker, 'b.cooldown'), ` ${nowSec - 30}`);
+    write(path.join(breaker, 'c.cooldown'), `${nowSec - 30} `);
+    write(path.join(breaker, 'd.cooldown'), `${nowSec - 30}\r\n`);
+    write(path.join(breaker, 'e.cooldown'), `${nowSec + 30}`);
+    assert.deepEqual(collect(dir, home).providers.map(p => p.id), ['a']);
 });
