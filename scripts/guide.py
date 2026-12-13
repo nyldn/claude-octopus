@@ -63,6 +63,22 @@ def read_description(root: Path, relative: str, suffix: str = "") -> tuple[Path,
     return path, meta.get("description", "")
 
 
+def safe_is_dir(path: Path) -> bool:
+    """Return True if path is a directory, returning False on OSError (e.g. Python 3.9 PermissionError)."""
+    try:
+        return path.is_dir()
+    except OSError:
+        return False
+
+
+def safe_is_file(path: Path) -> bool:
+    """Return True if path is a regular file, returning False on OSError (e.g. Python 3.9 PermissionError)."""
+    try:
+        return path.is_file()
+    except OSError:
+        return False
+
+
 def iter_skill_files(directory: Path) -> list[Path]:
     """Walk directory without following directory symlinks, keeping broken/looping/directory SKILL.md entries."""
     found: list[Path] = []
@@ -114,7 +130,7 @@ def discover_skill_entries(
             if not directory.is_dir():
                 raise ValueError("missing skill directory")
             direct = directory / "SKILL.md"
-            if required and (direct.is_file() or (direct.is_symlink() and not direct.is_dir())):
+            if required and (safe_is_file(direct) or (direct.is_symlink() and not safe_is_dir(direct))):
                 candidates = [direct]
             else:
                 candidates = iter_skill_files(directory)
@@ -163,7 +179,7 @@ def discover_skill_entries(
                     and not (
                         (is_collection or not required)
                         and skill_file.parent == directory
-                        and skill_file.is_dir()
+                        and safe_is_dir(skill_file)
                     )
                 ):
                     registered_names.add(entry_fallback)

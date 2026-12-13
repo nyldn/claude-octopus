@@ -189,6 +189,21 @@ assert root_file_res.returncode == 0, root_file_res.stderr
 assert json.loads(root_file_res.stdout)["skills"] == coll_skills, root_file_res.stdout
 (root / "skills/SKILL.md").unlink()
 
+# A symlink skills/SKILL.md pointing into an unreadable directory must not crash Python 3.9 is_dir() or hide siblings.
+locked_dir = root / "locked-dir"
+locked_dir.mkdir()
+(locked_dir / "target.md").write_text("Missing frontmatter\n")
+(root / "skills/SKILL.md").symlink_to(locked_dir / "target.md")
+try:
+    locked_dir.chmod(0)
+    locked_res = subprocess.run(guide + ["--skills", "--json"], capture_output=True, text=True)
+    assert locked_res.returncode == 0, locked_res.stderr
+    assert json.loads(locked_res.stdout)["skills"] == coll_skills, locked_res.stdout
+finally:
+    locked_dir.chmod(0o700)
+    (root / "skills/SKILL.md").unlink()
+    shutil.rmtree(locked_dir)
+
 # Command symlink inside root preserves the manifest filename as the advertised command name (not the target basename).
 (root / "templates").mkdir(exist_ok=True)
 (root / "templates/implementation.md").write_text('---\ndescription: "Symlinked review command"\n---\n')
