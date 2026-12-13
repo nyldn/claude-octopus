@@ -1164,10 +1164,12 @@ generation, and the first implementation. If the saved copy is missing or
 its contents changed, Factory stops before starting the next phase. The same
 check before a retry keeps the previous attempt's evidence available for inspection.
 Factory also rechecks the saved specification after implementation or
-remediation before dispatching the holdout tests. Satisfaction scoring verifies
-the saved copy again after holdout evaluation and grades the bytes it verified.
-If the saved copy changes during an evaluator call, Factory stops before a
-fallback call or report publication and keeps the existing holdout evidence.
+remediation before dispatching the holdout tests. After each holdout evaluator
+returns, Factory checks the saved specification against the original snapshot.
+A missing or changed copy stops fallback and publication of that attempt's
+result. Any archived evidence from a prior attempt remains available.
+Satisfaction scoring checks the saved copy again and grades the bytes it
+verified. A change during satisfaction evaluation stops scoring before fallback.
 Before writing the report, Factory checks the saved specification again. If it
 changed after scoring, Factory keeps the score and holdout evidence and leaves
 the run incomplete.
