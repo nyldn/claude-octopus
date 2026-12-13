@@ -109,6 +109,9 @@ def validate_json(root: Path, file: Path, errors: list[str]) -> dict | None:
     except json.JSONDecodeError as exc:
         errors.append(f"{rel(root, file)}: invalid JSON: {exc.msg} at line {exc.lineno}")
         return None
+    except (UnicodeDecodeError, OSError) as exc:
+        errors.append(f"{rel(root, file)}: unreadable UTF-8 JSON: {exc}")
+        return None
 
 
 def registered_skill_files(
@@ -611,6 +614,135 @@ def validate_opencode_config(root: Path, rel_path: str, data: dict, errors: list
             errors.append(f"{rel_path}: {key} must include {required}")
 
 
+SKILL_TIERS = ("public", "backing", "internal")
+
+
+def validate_skill_tiers(root: Path, errors: list[str]) -> None:
+    """Check that config/skill-tiers.json partitions every registered Claude skill."""
+    label = "config/skill-tiers.json"
+    file = root / "config" / "skill-tiers.json"
+
+    manifest_data: dict | None = None
+    manifest_file = root / ".claude-plugin" / "plugin.json"
+    if manifest_file.is_file():
+        try:
+            loaded = json.loads(manifest_file.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                manifest_data = loaded
+        except (OSError, ValueError):
+            manifest_data = None
+
+    is_octopus_package = (
+        manifest_data is not None
+        and manifest_data.get("name") == "octo"
+        and (
+            manifest_data.get("repository") == "nyldn/claude-octopus"
+            or manifest_data.get("homepage") == "https://github.com/nyldn/claude-octopus"
+        )
+    )
+    # Require skill tiers for the Claude Octopus package and any fixture shipping command tiers.
+    required = is_octopus_package or (root / "config" / "command-compatibility.json").is_file()
+    if not file.exists() and not file.is_symlink():
+        if required:
+            errors.append(f"{label}: missing required skill tier table")
+        return
+    if file.is_symlink() or not file.resolve().is_relative_to(root) or not file.is_file():
+        errors.append(f"{label}: missing or unsafe skill tier table")
+        return
+    before = len(errors)
+    data = validate_json(root, file, errors)
+    if len(errors) > before:
+        return
+    schema_version = data.get("schema_version") if isinstance(data, dict) else None
+    if not isinstance(data, dict) or type(schema_version) is not int or schema_version != 1:
+        errors.append(f"{label}: schema_version must be 1")
+        return
+    tiers = data.get("tiers")
+    if not isinstance(tiers, dict) or set(tiers) != set(SKILL_TIERS):
+        errors.append(f"{label}: tiers must contain exactly {', '.join(SKILL_TIERS)}")
+        return
+    seen: dict[str, str] = {}
+    for tier in SKILL_TIERS:
+        names = tiers[tier]
+        if not isinstance(names, list) or any(not isinstance(name, str) or not name for name in names):
+            errors.append(f"{label}: tiers.{tier} must be a list of skill names")
+            return
+        for name in names:
+            if name in seen:
+                errors.append(f"{label}: duplicate skill {name} in tiers.{seen[name]} and tiers.{tier}")
+            seen[name] = tier
+
+    try:
+        if manifest_data is None:
+            raise ValueError("missing or invalid .claude-plugin/plugin.json")
+        raw_skills = manifest_data.get("skills", [])
+        skill_paths = [raw_skills] if isinstance(raw_skills, str) else raw_skills
+        if not isinstance(skill_paths, list) or any(not isinstance(p, str) for p in skill_paths):
+            raise ValueError("plugin.json skills must be a path or list of relative paths")
+        command_paths = manifest_data.get("commands", [])
+        if not isinstance(command_paths, list):
+            raise ValueError("plugin.json commands must be a list")
+
+        registrations: list[tuple[str, bool]] = [(path, True) for path in skill_paths]
+        if (root / "skills").exists():
+            registrations.insert(0, ("./skills", False))
+
+        registered_owners: dict[str, Path] = {}
+        seen_files: set[Path] = set()
+        probe_errors: list[str] = []
+        for reg_path, reg_required in registrations:
+            for skill in registered_skill_files(root, reg_path, probe_errors, required=reg_required):
+                resolved_skill = skill.resolve()
+                if resolved_skill in seen_files:
+                    continue
+                seen_files.add(resolved_skill)
+                meta, _ = extract_frontmatter(resolved_skill.read_text(encoding="utf-8", errors="replace"))
+                skill_name = meta.get("name")
+                if skill_name:
+                    previous = registered_owners.get(skill_name)
+                    if previous is not None and previous != resolved_skill:
+                        errors.append(
+                            f"{label}: duplicate registered skill name {skill_name} in {rel(root, previous)} and {rel(root, resolved_skill)}"
+                        )
+                    else:
+                        registered_owners[skill_name] = resolved_skill
+        registered = set(registered_owners)
+        commands: set[str] = set()
+        for rel_cmd in command_paths:
+            if not isinstance(rel_cmd, str) or not rel_cmd:
+                continue
+            try:
+                cmd_path = (root / rel_cmd).resolve()
+                if not cmd_path.is_relative_to(root) or not cmd_path.is_file():
+                    continue
+                _, fm_err = extract_frontmatter(cmd_path.read_text(encoding="utf-8"))
+                if fm_err is not None:
+                    continue
+            except (OSError, ValueError, RuntimeError):
+                continue
+            commands.add(Path(rel_cmd).stem)
+    except (OSError, ValueError, TypeError, AttributeError, RuntimeError) as exc:
+        errors.append(f"{label}: cannot read registered skills: {exc}")
+        return
+    for name in sorted(registered - set(seen)):
+        errors.append(f"{label}: registered skill {name} has no tier")
+    for name in sorted(set(seen) - registered):
+        errors.append(f"{label}: unknown skill {name} is not registered in .claude-plugin/plugin.json")
+
+    backing = data.get("backing_commands")
+    if not isinstance(backing, dict):
+        errors.append(f"{label}: backing_commands must map each backing skill to a command")
+        return
+    expected = set(tiers["backing"])
+    for name in sorted(expected - set(backing)):
+        errors.append(f"{label}: backing skill {name} has no backing_commands entry")
+    for name in sorted(set(backing) - expected):
+        errors.append(f"{label}: backing_commands entry {name} is not a backing skill")
+    for name, command in sorted(backing.items()):
+        if not isinstance(command, str) or not command or command not in commands:
+            errors.append(f"{label}: backing_commands.{name} names an unregistered command: {command!r}")
+
+
 def validate_json_files(root: Path, errors: list[str]) -> None:
     candidates = [
         root / ".codex-plugin" / "plugin.json",
@@ -781,6 +913,7 @@ def main(argv: list[str]) -> int:
 
     validate_plugin_manifest(root, errors)
     validate_json_files(root, errors)
+    validate_skill_tiers(root, errors)
     validate_tier2_manifests(root, errors)
     counts["skills"] = validate_skills(root, errors)
     counts["commands"] = validate_commands(root, errors)

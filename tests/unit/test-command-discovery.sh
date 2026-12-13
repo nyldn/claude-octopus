@@ -46,6 +46,221 @@ assert "bad.md" in result.stderr, result.stderr
 PY
 then test_pass; else test_fail "one damaged entry disabled the guide"; fi
 
+test_case "guide --skills lists only public skills without initializing state"
+skills_home="$TEST_TMP_DIR/skills-home"
+mkdir -p "$skills_home"
+output="$(HOME="$skills_home" "$PROJECT_ROOT/bin/octopus" guide --skills --json 2>/dev/null || true)"
+if jq -e --slurpfile tiers "$PROJECT_ROOT/config/skill-tiers.json" '
+    .scope == "public" and (.skills | length) == 12 and all(.skills[]; .tier == "public") and
+    ([.skills[].skill] | sort) == ($tiers[0].tiers.public | sort) and
+    ([.skills[].skill] - $tiers[0].tiers.internal - $tiers[0].tiers.backing | length) == 12' <<<"$output" >/dev/null 2>&1 &&
+    [[ ! -d "$skills_home/.claude-octopus" ]]; then test_pass; else test_fail "public skill catalog leaked hidden skills or initialized state"; fi
+
+test_case "guide --all-skills lists every registered skill with its tier"
+output="$(HOME="$skills_home" "$PROJECT_ROOT/bin/octopus" guide --all-skills --json 2>/dev/null || true)"
+if jq -e --slurpfile tiers "$PROJECT_ROOT/config/skill-tiers.json" '
+    .scope == "all" and (.skills | length) == 64 and
+    ([.skills[] | select(.tier == "public")] | length) == 12 and
+    ([.skills[] | select(.tier == "internal")] | length) == 25 and
+    all(.skills[] | select(.tier == "backing"); .backing_command == "/octo:" + $tiers[0].backing_commands[.skill]) and
+    ([.skills[] | select(.tier == "backing")] | length) == 27 and
+    all(.skills[] | select(.tier != "backing"); has("backing_command") | not)' <<<"$output" >/dev/null 2>&1 &&
+    [[ ! -d "$skills_home/.claude-octopus" ]]; then test_pass; else test_fail "full skill catalog is incomplete or mislabeled"; fi
+
+test_case "guide --skills filters by topic and rejects --all-skills together"
+output="$(HOME="$skills_home" "$PROJECT_ROOT/bin/octopus" guide --skills rollback --json 2>/dev/null || true)"
+rc=0
+HOME="$skills_home" "$PROJECT_ROOT/bin/octopus" guide --skills --all-skills >/dev/null 2>&1 || rc=$?
+if jq -e '[.skills[].skill] == ["skill-rollback"]' <<<"$output" >/dev/null 2>&1 && [[ "$rc" == 2 ]]; then
+    test_pass
+else test_fail "topic filter or conflicting-option usage error is wrong (rc=$rc)"; fi
+
+test_case "guide skill modes fail closed without a valid tier table"
+if python3 - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_SKILL_GUIDE'
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+root = Path(sys.argv[2]) / "skill-guide-fixture"
+(root / "scripts").mkdir(parents=True)
+(root / ".claude-plugin").mkdir()
+(root / "config").mkdir()
+for name in ("one", "two", "bad"):
+    (root / "skills" / name).mkdir(parents=True)
+shutil.copyfile(Path(sys.argv[1]) / "scripts/guide.py", root / "scripts/guide.py")
+(root / ".claude-plugin/plugin.json").write_text(json.dumps({"version": "test", "commands": [],
+    "skills": ["./skills/one", "./skills/two", "./skills/bad"]}))
+(root / "skills/one/SKILL.md").write_text('---\nname: one\ndescription: "Public entry"\n---\n')
+(root / "skills/two/SKILL.md").write_text('---\nname: two\ndescription: Internal entry\n---\n')
+(root / "skills/bad/SKILL.md").write_text("Missing frontmatter\n")
+guide = [sys.executable, str(root / "scripts/guide.py")]
+result = subprocess.run(guide + ["--skills", "--json"], capture_output=True, text=True)
+assert result.returncode == 1 and "skill-tiers.json" in result.stderr, result
+tiers = {"schema_version": 1, "tiers": {"public": ["one", "bad"], "backing": [], "internal": ["two"]}, "backing_commands": {}}
+(root / "config/skill-tiers.json").write_text(json.dumps(tiers))
+result = subprocess.run(guide + ["--skills", "--json"], capture_output=True, text=True)
+assert result.returncode == 0, result.stderr
+assert json.loads(result.stdout)["skills"] == [{"skill": "one", "tier": "public", "description": "Public entry"}]
+assert "bad" in result.stderr, result.stderr
+tiers["tiers"]["internal"] = []
+(root / "config/skill-tiers.json").write_text(json.dumps(tiers))
+result = subprocess.run(guide + ["--all-skills", "--json"], capture_output=True, text=True)
+assert result.returncode == 1 and "no tier" in result.stderr, result
+(root / "config/skill-tiers.json").write_text("[]")
+result = subprocess.run(guide + ["--skills"], capture_output=True, text=True)
+assert result.returncode == 1 and "skill-tiers.json" in result.stderr, result
+
+# Same-tier duplicate, unknown skill, missing/invalid backing_commands, and bool schema_version all fail closed.
+(root / "commands").mkdir(exist_ok=True)
+(root / "commands/review.md").write_text('---\ndescription: "Review command"\n---\n')
+(root / ".claude-plugin/plugin.json").write_text(json.dumps({
+    "version": "test",
+    "commands": ["./commands/review.md"],
+    "skills": ["./skills/one", "./skills/two", "./skills/bad"],
+}))
+bad_cases = [
+    {"schema_version": True, "tiers": {"public": ["one", "bad"], "backing": [], "internal": ["two"]}, "backing_commands": {}},
+    {"schema_version": 1, "tiers": {"public": ["one", "one", "bad"], "backing": [], "internal": ["two"]}, "backing_commands": {}},
+    {"schema_version": 1, "tiers": {"public": ["one", "bad", "ghost"], "backing": [], "internal": ["two"]}, "backing_commands": {}},
+    {"schema_version": 1, "tiers": {"public": ["bad"], "backing": ["one"], "internal": ["two"]}, "backing_commands": {}},
+    {"schema_version": 1, "tiers": {"public": ["bad"], "backing": ["one"], "internal": ["two"]}, "backing_commands": {"one": "missing"}},
+    {"schema_version": 1, "tiers": {"public": ["one", "bad"], "backing": [], "internal": ["two"]}, "backing_commands": {"one": "review"}},
+]
+for idx, case in enumerate(bad_cases):
+    (root / "config/skill-tiers.json").write_text(json.dumps(case))
+    res = subprocess.run(guide + ["--all-skills", "--json"], capture_output=True, text=True)
+    assert res.returncode == 1, (idx, res.stdout, res.stderr)
+    assert "/octo:" not in res.stdout, (idx, res.stdout)
+
+# Explicit collection outside ./skills plus ./skills covers:
+# - explicit non-default collection discovery (./extra-skills)
+# - indented multiline description and folded name scalar parity with validate-plugin-assembly.py
+# - inline "---" inside quoted descriptions
+# - skipping missing description, symlink loops, and directory SKILL.md without disabling the catalog
+# - not leaking directory basenames when frontmatter name is declared, and not consuming the next key on empty description
+(root / "skills/nodesc-dir").mkdir(parents=True)
+(root / "skills/nodesc-dir/SKILL.md").write_text('---\nname: nodesc\ndescription:\ndisable-model-invocation: true\n---\n')
+(root / "skills/dashed").mkdir(parents=True)
+(root / "skills/dashed/SKILL.md").write_text('---\ndescription: "Use --- for a separator"\nname: declared\ndisable-model-invocation: true\n---\n')
+(root / "skills/indented").mkdir(parents=True)
+(root / "skills/indented/SKILL.md").write_text('---\nname: >\n  folded\ndescription:\n  Indented description line\ndisable-model-invocation: true\n---\n')
+(root / "skills/loopy").mkdir(parents=True)
+(root / "skills/loopy/SKILL.md").symlink_to(root / "skills/loopy/SKILL.md")
+(root / "skills/dirskill/SKILL.md").mkdir(parents=True)
+(root / "extra-skills/ext").mkdir(parents=True)
+(root / "extra-skills/ext/SKILL.md").write_text('---\nname: ext\ndescription: "External collection entry"\ndisable-model-invocation: true\n---\n')
+(root / ".claude-plugin/plugin.json").write_text(json.dumps({
+    "version": "test",
+    "commands": ["./commands/review.md"],
+    "skills": ["./extra-skills"],
+}))
+(root / "config/skill-tiers.json").write_text(json.dumps({
+    "schema_version": 1,
+    "tiers": {"public": ["ext", "one", "bad", "nodesc", "declared", "folded", "loopy", "dirskill"], "backing": [], "internal": ["two"]},
+    "backing_commands": {},
+}))
+# Explicit collection with a directory named SKILL.md at the collection root still discovers healthy siblings
+# without leaking the collection directory name into registered_names.
+(root / "extra-skills/SKILL.md").mkdir(parents=True)
+coll_res = subprocess.run(guide + ["--skills", "--json"], capture_output=True, text=True)
+assert coll_res.returncode == 0, coll_res.stderr
+coll_skills = json.loads(coll_res.stdout)["skills"]
+assert coll_skills == [
+    {"skill": "ext", "tier": "public", "description": "External collection entry"},
+    {"skill": "declared", "tier": "public", "description": "Use --- for a separator"},
+    {"skill": "folded", "tier": "public", "description": "Indented description line"},
+    {"skill": "one", "tier": "public", "description": "Public entry"},
+], coll_skills
+assert "nodesc" in coll_res.stderr and "loopy" in coll_res.stderr and "dirskill" in coll_res.stderr, coll_res.stderr
+assert "disable-model-invocation" not in coll_res.stdout, coll_res.stdout
+(root / "extra-skills/SKILL.md").rmdir()
+
+# A damaged regular file skills/SKILL.md at the default collection root still keeps its fallback name ("skills")
+# so healthy siblings stay listed when "skills" is tiered.
+(root / "skills/SKILL.md").write_text("Missing frontmatter\n")
+(root / "config/skill-tiers.json").write_text(json.dumps({
+    "schema_version": 1,
+    "tiers": {"public": ["ext", "skills", "one", "bad", "nodesc", "declared", "folded", "loopy", "dirskill"], "backing": [], "internal": ["two"]},
+    "backing_commands": {},
+}))
+root_file_res = subprocess.run(guide + ["--skills", "--json"], capture_output=True, text=True)
+assert root_file_res.returncode == 0, root_file_res.stderr
+assert json.loads(root_file_res.stdout)["skills"] == coll_skills, root_file_res.stdout
+(root / "skills/SKILL.md").unlink()
+
+# A symlink skills/SKILL.md pointing into an unreadable directory must not crash Python 3.9 is_dir() or hide siblings.
+locked_dir = root / "locked-dir"
+locked_dir.mkdir()
+(locked_dir / "target.md").write_text("Missing frontmatter\n")
+(root / "skills/SKILL.md").symlink_to(locked_dir / "target.md")
+try:
+    locked_dir.chmod(0)
+    locked_res = subprocess.run(guide + ["--skills", "--json"], capture_output=True, text=True)
+    assert locked_res.returncode == 0, locked_res.stderr
+    assert json.loads(locked_res.stdout)["skills"] == coll_skills, locked_res.stdout
+finally:
+    locked_dir.chmod(0o700)
+    (root / "skills/SKILL.md").unlink()
+    shutil.rmtree(locked_dir)
+
+# Command symlink inside root preserves the manifest filename as the advertised command name (not the target basename).
+(root / "templates").mkdir(exist_ok=True)
+(root / "templates/implementation.md").write_text('---\ndescription: "Symlinked review command"\n---\n')
+(root / "commands/review.md").unlink()
+(root / "commands/review.md").symlink_to(root / "templates/implementation.md")
+(root / "config/skill-tiers.json").write_text(json.dumps({
+    "schema_version": 1,
+    "tiers": {"public": ["one", "bad", "nodesc", "declared", "folded", "loopy", "dirskill"], "backing": ["ext"], "internal": ["two"]},
+    "backing_commands": {"ext": "review"},
+}))
+sym_cmd_ok = subprocess.run(guide + ["--all-skills", "--json"], capture_output=True, text=True)
+assert sym_cmd_ok.returncode == 0, sym_cmd_ok.stderr
+assert any(item.get("backing_command") == "/octo:review" for item in json.loads(sym_cmd_ok.stdout)["skills"]), sym_cmd_ok.stdout
+sym_guide_ok = subprocess.run(guide + ["--json"], capture_output=True, text=True)
+assert sym_guide_ok.returncode == 0, sym_guide_ok.stderr
+assert json.loads(sym_guide_ok.stdout)["commands"] == [{"command": "/octo:review", "description": "Symlinked review command"}], sym_guide_ok.stdout
+(root / "config/skill-tiers.json").write_text(json.dumps({
+    "schema_version": 1,
+    "tiers": {"public": ["one", "bad", "nodesc", "declared", "folded", "loopy", "dirskill"], "backing": ["ext"], "internal": ["two"]},
+    "backing_commands": {"ext": "implementation"},
+}))
+sym_cmd_bad = subprocess.run(guide + ["--all-skills", "--json"], capture_output=True, text=True)
+assert sym_cmd_bad.returncode == 1 and "unregistered command" in sym_cmd_bad.stderr, sym_cmd_bad
+
+# Backing command pointing to a missing command file fails closed instead of advertising /octo:<missing>.
+(root / ".claude-plugin/plugin.json").write_text(json.dumps({
+    "version": "test",
+    "commands": ["./commands/review.md", "./commands/missing-file.md"],
+    "skills": ["./extra-skills"],
+}))
+(root / "config/skill-tiers.json").write_text(json.dumps({
+    "schema_version": 1,
+    "tiers": {"public": ["one", "bad", "nodesc", "declared", "folded", "loopy", "dirskill"], "backing": ["ext"], "internal": ["two"]},
+    "backing_commands": {"ext": "missing-file"},
+}))
+missing_cmd_res = subprocess.run(guide + ["--all-skills", "--json"], capture_output=True, text=True)
+assert missing_cmd_res.returncode == 1 and "unregistered command" in missing_cmd_res.stderr, missing_cmd_res
+assert "/octo:missing-file" not in missing_cmd_res.stdout, missing_cmd_res.stdout
+
+# Distinct registered skill files declaring the same skill name fail closed.
+(root / "extra-skills/dup").mkdir(parents=True)
+(root / "extra-skills/dup/SKILL.md").write_text('---\nname: one\ndescription: "Duplicate name"\ndisable-model-invocation: true\n---\n')
+(root / ".claude-plugin/plugin.json").write_text(json.dumps({
+    "version": "test",
+    "commands": ["./commands/review.md"],
+    "skills": ["./extra-skills"],
+}))
+(root / "config/skill-tiers.json").write_text(json.dumps({
+    "schema_version": 1,
+    "tiers": {"public": ["ext", "one", "bad", "nodesc", "declared", "folded", "loopy", "dirskill"], "backing": [], "internal": ["two"]},
+    "backing_commands": {},
+}))
+dup_res = subprocess.run(guide + ["--skills", "--json"], capture_output=True, text=True)
+assert dup_res.returncode == 1 and "duplicate registered skill name" in dup_res.stderr, dup_res
+PY_SKILL_GUIDE
+then test_pass; else test_fail "skill guide accepted a missing or invalid tier table"; fi
+
 test_case "guide, doctor and refine preserve explicit host root precedence"
 if python3 - "$PROJECT_ROOT" <<'PY'
 from pathlib import Path
