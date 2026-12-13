@@ -29,6 +29,8 @@ run_agent_sync() {
             printf '### Scenario 1: named greeting\nAccept a name.\n### Scenario 2: empty name\nUse a default name.\n' ;;
         qa-reviewer|evaluator)
             [[ "$PWD" == "$TEST_TMP_DIR/output" && "$2" == *greeting.txt* && "$2" == *test.txt* ]] || return 1
+            [[ "$OCTOPUS_PROJECT_DIR" == "$PWD" && "$OCTOPUS_CODEX_SANDBOX" == read-only &&
+                "$OCTOPUS_AGY_RESEARCH_ONLY" == 1 && "$OCTOPUS_CLAUDE_BIN" == *"--tools Read,Glob,Grep "* ]] || return 1
             [[ "$7" == require-complete ]] || return 1
             if [[ "$4" == evaluator ]]; then
                 printf 'behavior_coverage: 1\nconstraint_adherence: 1\nquality: 1\n'
@@ -42,6 +44,7 @@ run_agent_sync() {
                 printf 'Score: 1\n'
             else
                 if [[ "${fixture:-}" == mutate ]]; then echo changed >> test.txt; fi
+                if [[ "${fixture:-}" == eol ]]; then printf 'greeting\r\n' > greeting.txt; fi
                 printf '### Scenario 2: empty name\n**Verdict:** %s\n' "${verdict:-PASS}"
                 if [[ "${fixture:-}" != missing ]]; then echo '**Evidence:** The greeting in greeting.txt covers this case.'; fi
             fi ;;
@@ -91,10 +94,7 @@ else test_fail "evaluation replay re-prepared or hid a failing result"; fi
 
 checkout_identity() (
     cd "$PROJECT_ROOT"
-    python3 -I -c 'import runpy, sys
-ns = runpy.run_path(sys.argv[1])
-print(ns["checkout"](*sys.argv[2:])["fingerprint"])' \
-        "$ROOT/scripts/lib/factory-stage.py" "$base" "$head"
+    python3 -I "$ROOT/scripts/lib/factory-stage.py" inspect "$base" "$head" | jq -er .fingerprint
 )
 
 test_case "tracked changes remain visible with repository presentation settings"
@@ -107,6 +107,14 @@ if [[ "$before" != "$after" ]]; then
     test_pass
 else test_fail "tracked change was absent from the identity"; fi
 git -C "$PROJECT_ROOT" config --unset diff.summary.textconv
+git -C "$PROJECT_ROOT" restore -- greeting.txt
+
+test_case "evaluation rejects a tracked byte change hidden by Git normalization"
+printf 'greeting.txt text eol=lf\n' > "$PROJECT_ROOT/.gitattributes"
+if ! fixture=eol evaluate eol && git -C "$PROJECT_ROOT" diff --quiet -- greeting.txt &&
+    [[ ! -e "$TEST_TMP_DIR/eol/evaluation.json" ]]; then
+    test_pass
+else test_fail "accepted a changed file because the Git diff was clean"; fi
 git -C "$PROJECT_ROOT" restore -- greeting.txt
 rm -- "$PROJECT_ROOT/.gitattributes"
 

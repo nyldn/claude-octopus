@@ -31,6 +31,9 @@ if [[ "$_octo_early_command" == "council" && "${OCTOPUS_COUNCIL_ACTIVE:-}" == "1
     exit 2
 fi
 case "$_octo_early_command" in
+    factory-prepare|factory-evaluate)
+        # Use the supervisor's checkout unless it explicitly passes --dir.
+        export OCTOPUS_PROJECT_DIR="$PWD" ;;
     guide|doctor|capabilities|cache-check|check-cache|security-audit|repair|handoff|profile|install-state)
         OCTOPUS_EARLY_ARTIFACT_READ_ONLY=true
         ;;

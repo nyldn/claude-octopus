@@ -50,6 +50,7 @@ factory_stage() (
     fi
     umask 077
     cd -- "${PROJECT_ROOT:-$PWD}" || return 1
+    export OCTOPUS_PROJECT_DIR="$PWD"
     out=$(python3 -I "$helper" new "$out") || return 1
 
     local snapshot target maturity quality scenarios visible holdout
@@ -77,6 +78,9 @@ factory_stage() (
         python3 -I "$helper" seal "$out" "$target" "$quality" || return 1
     else
         local context score result
+        # Keep the holdout reviewer, fallbacks and scorer in read-only mode.
+        export OCTOPUS_CODEX_SANDBOX=read-only OCTOPUS_AGY_RESEARCH_ONLY=1
+        export OCTOPUS_CLAUDE_BIN="${OCTOPUS_CLAUDE_BIN:-claude} --tools Read,Glob,Grep --strict-mcp-config --restricted --safe-mode"
         context=$(python3 -I "$helper" open "$out" "$prepared" "$digest" "$base" "$head") || return 1
         target=$(jq -er '.satisfaction_target' "$out/session.json") || return 1
         snapshot=$(cat -- "$out/spec.md" && printf .) || return 1

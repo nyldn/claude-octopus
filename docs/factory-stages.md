@@ -38,24 +38,32 @@ the implementer's filesystem access.
 ## Evaluate the delivered checkout
 
 Change into the actual output worktree and run mechanical tests there first.
+Both stages use the current directory or an explicit `--dir`, even when
+`OCTOPUS_PROJECT_DIR` is set. Stop implementation and test processes before
+evaluation and keep the worktree exclusive until the command exits.
 Use the base captured at preparation and the exact head after implementation.
 A supervisor can repeat this command with a fresh output directory and the
 original digest after an interruption.
 
 ```sh
 cd "$output_worktree"
+head=$(git rev-parse HEAD)
+python3 -I "$octopus/scripts/lib/factory-stage.py" inspect "$base" "$head" > "$private/tested.json"
 "$octopus/scripts/orchestrate.sh" factory-evaluate --ci \
   --prepared "$private/prepared" --digest "$digest" \
-  --base "$base" --head "$(git rev-parse HEAD)" --out "$private/evaluation-1"
+  --base "$base" --head "$head" --out "$private/evaluation-1"
+jq -e --slurpfile tested "$private/tested.json" '.checkout == $tested[0]' "$private/evaluation-1/evaluation.json"
 jq '{checkout, holdouts, scores}' "$private/evaluation-1/evaluation.json"
 ```
 
-The evaluator verifies the split, copies its inputs into a new directory and
-checks the checkout before and after each evaluator. The context includes the
+`inspect` returns the same checkout identity without calling a provider.
+The evaluator verifies the split, copies its inputs into a new directory,
+requests read-only provider access and checks the checkout before and after
+each evaluation phase. The context includes the
 base, head, changed paths since the base and non-ignored untracked paths.
-The fingerprint covers HEAD, binary working and staged diffs plus the paths,
-modes and contents of non-ignored untracked files. Git presentation drivers
-are disabled. Submodules and index flags that hide tracked files are rejected
+The fingerprint covers HEAD, the Git index and the paths, modes and raw bytes
+of tracked and non-ignored untracked files, including symlink targets.
+Submodules and index flags that hide tracked files are rejected
 before provider use, as is a checkout context over 64 KiB. Every withheld scenario needs its original
 numeric ID, a verdict and an evidence line. The Markdown report identifies the
 external implementation.
