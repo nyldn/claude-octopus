@@ -34,7 +34,7 @@ Standalone `scripts/orchestrate.sh` checks use their dedicated CLI subcommands:
 
 - `code-review '{"target":"staged","publish":"ask"}'`: Multi-provider diff and PR review (accepts a JSON profile; `review` manages stored reviews, not diff review).
 - `council "<task>"`: Multi-provider consensus and architectural review (supports `--goal`, `--style`, `--depth`).
-- `security-audit`: Threat and vulnerability audit across providers.
+- `security-audit [--json]`: Offline static checks on installed plugin files (shell syntax, manifests, and risky shell patterns).
 
 ## Safety boundaries
 
