@@ -160,6 +160,9 @@ for idx, case in enumerate(bad_cases):
     "tiers": {"public": ["ext", "one", "bad", "nodesc", "declared", "folded", "loopy", "dirskill"], "backing": [], "internal": ["two"]},
     "backing_commands": {},
 }))
+# Explicit collection with a directory named SKILL.md at the collection root still discovers healthy siblings
+# without leaking the collection directory name into registered_names.
+(root / "extra-skills/SKILL.md").mkdir(parents=True)
 coll_res = subprocess.run(guide + ["--skills", "--json"], capture_output=True, text=True)
 assert coll_res.returncode == 0, coll_res.stderr
 coll_skills = json.loads(coll_res.stdout)["skills"]
@@ -171,6 +174,31 @@ assert coll_skills == [
 ], coll_skills
 assert "nodesc" in coll_res.stderr and "loopy" in coll_res.stderr and "dirskill" in coll_res.stderr, coll_res.stderr
 assert "disable-model-invocation" not in coll_res.stdout, coll_res.stdout
+(root / "extra-skills/SKILL.md").rmdir()
+
+# Command symlink inside root preserves the manifest filename as the advertised command name (not the target basename).
+(root / "templates").mkdir(exist_ok=True)
+(root / "templates/implementation.md").write_text('---\ndescription: "Symlinked review command"\n---\n')
+(root / "commands/review.md").unlink()
+(root / "commands/review.md").symlink_to(root / "templates/implementation.md")
+(root / "config/skill-tiers.json").write_text(json.dumps({
+    "schema_version": 1,
+    "tiers": {"public": ["one", "bad", "nodesc", "declared", "folded", "loopy", "dirskill"], "backing": ["ext"], "internal": ["two"]},
+    "backing_commands": {"ext": "review"},
+}))
+sym_cmd_ok = subprocess.run(guide + ["--all-skills", "--json"], capture_output=True, text=True)
+assert sym_cmd_ok.returncode == 0, sym_cmd_ok.stderr
+assert any(item.get("backing_command") == "/octo:review" for item in json.loads(sym_cmd_ok.stdout)["skills"]), sym_cmd_ok.stdout
+sym_guide_ok = subprocess.run(guide + ["--json"], capture_output=True, text=True)
+assert sym_guide_ok.returncode == 0, sym_guide_ok.stderr
+assert json.loads(sym_guide_ok.stdout)["commands"] == [{"command": "/octo:review", "description": "Symlinked review command"}], sym_guide_ok.stdout
+(root / "config/skill-tiers.json").write_text(json.dumps({
+    "schema_version": 1,
+    "tiers": {"public": ["one", "bad", "nodesc", "declared", "folded", "loopy", "dirskill"], "backing": ["ext"], "internal": ["two"]},
+    "backing_commands": {"ext": "implementation"},
+}))
+sym_cmd_bad = subprocess.run(guide + ["--all-skills", "--json"], capture_output=True, text=True)
+assert sym_cmd_bad.returncode == 1 and "unregistered command" in sym_cmd_bad.stderr, sym_cmd_bad
 
 # Backing command pointing to a missing command file fails closed instead of advertising /octo:<missing>.
 (root / ".claude-plugin/plugin.json").write_text(json.dumps({

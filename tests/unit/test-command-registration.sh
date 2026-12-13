@@ -658,6 +658,19 @@ with tempfile.TemporaryDirectory(prefix="skill-tiers-", dir=sys.argv[2]) as temp
     target.write_text(json.dumps(good))
     result = run()
     assert result.returncode == 1 and "backing_commands.skill-debate names an unregistered command" in result.stderr, result.stderr
+    # Command symlink inside root preserves the manifest filename stem ("debate"), not the symlink target basename.
+    (fixture / "templates").mkdir(exist_ok=True)
+    target_template = fixture / "templates/debate-target.md"
+    target_template.write_text(debate_backup)
+    debate_cmd.symlink_to(target_template)
+    target.write_text(json.dumps(good))
+    result = run()
+    assert result.returncode == 0, result.stderr
+    target.write_text(json.dumps(mutated(lambda d: d["backing_commands"].update({"skill-debate": "debate-target"}))))
+    result = run()
+    assert result.returncode == 1 and "unregistered command" in result.stderr, result.stderr
+    debate_cmd.unlink()
+    target_template.unlink()
     debate_cmd.write_text(debate_backup)
     # Invalid UTF-8 bytes in config/skill-tiers.json must report a clean assembly error instead of crashing.
     target.write_bytes(b"\xff\xfe{}")

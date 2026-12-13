@@ -720,7 +720,7 @@ def validate_skill_tiers(root: Path, errors: list[str]) -> None:
                     continue
             except (OSError, ValueError, RuntimeError):
                 continue
-            commands.add(cmd_path.stem)
+            commands.add(Path(rel_cmd).stem)
     except (OSError, ValueError, TypeError, AttributeError, RuntimeError) as exc:
         errors.append(f"{label}: cannot read registered skills: {exc}")
         return

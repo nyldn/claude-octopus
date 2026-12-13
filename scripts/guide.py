@@ -114,7 +114,7 @@ def discover_skill_entries(
             if not directory.is_dir():
                 raise ValueError("missing skill directory")
             direct = directory / "SKILL.md"
-            if required and (direct.exists() or direct.is_symlink()):
+            if required and (direct.is_file() or (direct.is_symlink() and not direct.is_dir())):
                 candidates = [direct]
             else:
                 candidates = iter_skill_files(directory)
@@ -126,6 +126,7 @@ def discover_skill_entries(
                 registered_names.add(fallback_name)
             continue
 
+        is_collection = len(candidates) > 1 or any(c.parent != directory for c in candidates)
         for skill_file in candidates:
             entry_fallback = skill_file.parent.name
             declared_name = ""
@@ -156,7 +157,11 @@ def discover_skill_entries(
                 raise
             except (OSError, ValueError, TypeError, RuntimeError) as exc:
                 print(f"Skipping skill {str(skill_file)!r}: {exc}", file=sys.stderr)
-                if not declared_name and entry_fallback:
+                if (
+                    not declared_name
+                    and entry_fallback
+                    and not ((is_collection or not required) and skill_file.parent == directory)
+                ):
                     registered_names.add(entry_fallback)
 
     return entries, registered_names
@@ -230,10 +235,10 @@ def discover_registered_commands(root: Path, manifest: dict) -> set[str]:
         if not isinstance(relative, str) or not relative:
             continue
         try:
-            path, _ = read_description(root, relative)
+            read_description(root, relative)
         except (OSError, ValueError, TypeError, RuntimeError):
             continue
-        readable.add(path.stem)
+        readable.add(Path(relative).stem)
     return readable
 
 
@@ -285,11 +290,11 @@ def main():
         commands = []
         for relative in manifest["commands"]:
             try:
-                path, description = read_description(root, relative)
+                _, description = read_description(root, relative)
             except (OSError, ValueError, TypeError, RuntimeError) as exc:
                 print(f"Skipping command {relative!r}: {exc}", file=sys.stderr)
                 continue
-            commands.append({"command": f"/octo:{path.stem}", "description": description})
+            commands.append({"command": f"/octo:{Path(relative).stem}", "description": description})
         if topic and topic != "list":
             commands = [entry for entry in commands if topic in (entry["command"] + " " + entry["description"]).lower()]
         if args.json:
