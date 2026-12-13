@@ -20,12 +20,14 @@ sync:
 	@./scripts/sync-readme.py
 	@./scripts/sync-marketplace.sh
 	@./scripts/build-factory-skills.sh
+	@./scripts/build-codex-skills.sh --target portable
 
 # Verify derived artifacts are current (what CI enforces)
 sync-check:
 	@./scripts/sync-readme.py --check
 	@./scripts/sync-marketplace.sh --check
 	@./scripts/build-factory-skills.sh --check
+	@./scripts/build-codex-skills.sh --target portable --check
 
 # Cheap offline feedback before push. Exact-head hosted gates own merge/release.
 ci-quick: sync-check test-smoke

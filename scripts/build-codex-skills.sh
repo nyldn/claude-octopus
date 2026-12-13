@@ -1,17 +1,18 @@
 #!/usr/bin/env bash
-# build-codex-skills.sh — Generate native skills/ and codex-skills/ from .claude/skills/
+# build-codex-skills.sh — Generate native skills/, codex-skills/, and portable-skills/ from .claude/skills/
 #
 # Transforms Claude Code skill files (.claude/skills/*.md or
-# .claude/skills/*/SKILL.md) into Codex CLI
-# compatible directory structure (codex-skills/<name>/SKILL.md) with adapted
-# frontmatter, host preamble, and Codex interface metadata.
+# .claude/skills/*/SKILL.md) into Codex CLI (codex-skills/<name>/SKILL.md) or
+# host-neutral Agent Skills (portable-skills/<name>/SKILL.md) directories.
 #
 # Requires Bash and Python 3 for Unicode character validation.
 #
 # Usage:
-#   ./scripts/build-codex-skills.sh [--check] [--verbose]
+#   ./scripts/build-codex-skills.sh [--target codex|portable|all] [--check] [--verbose]
 #
 # Options:
+#   --target    Output target: codex (default: skills/ + codex-skills/),
+#               portable (portable-skills/ only), or all (all three trees)
 #   --check     Dry-run mode — exits non-zero if generated files would change
 #   --verbose   Show per-skill processing details
 #
@@ -31,13 +32,10 @@ PLUGIN_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 SKILLS_DIR="$PLUGIN_ROOT/.claude/skills"
 OUTPUT_DIR="$PLUGIN_ROOT/codex-skills"
 NATIVE_OUTPUT_DIR="$PLUGIN_ROOT/skills"
+PORTABLE_OUTPUT_DIR="$PLUGIN_ROOT/portable-skills"
+TARGET_MODE="codex"
 CHECK_MODE=false
 VERBOSE=false
-
-for arg in "$@"; do
-    [[ "$arg" == "--check" ]] && CHECK_MODE=true
-    [[ "$arg" == "--verbose" ]] && VERBOSE=true
-done
 
 # Skills to skip (templates, not directly invocable)
 SKIP_PATTERNS="*.tmpl"
@@ -464,6 +462,260 @@ adapt_body_for_codex() {
         -e 's/Launch Sonnet/Launch optional host subagent/g'
 }
 
+# --- Portable host adaptation helpers ---
+adapt_shared_paths_for_portable() {
+    sed -E \
+        -e 's@\.claude/skills/(skill-doc-sync|skill-ship|skill-finish-branch)/SKILL\.md@portable-skills/\1/SKILL.md@g' \
+        -e 's@\.claude/skills/skill-tdd([,/])@portable-skills/skill-tdd\1@g' \
+        -e 's@(^|[^[:alnum:]_.:/-])skills/([^`]|$)@\1portable-skills/\2@g' \
+        -e 's@(\$\{?OCTO_ROOT\}?)/skills/([^`]|$)@\1/portable-skills/\2@g'
+}
+
+adapt_skill_references_for_portable() {
+    awk '
+        BEGIN {
+            skill["parallel"] = "flow-parallel"
+            skill["discover"] = "flow-discover"
+            skill["define"] = "flow-define"
+            skill["develop"] = "flow-develop"
+            skill["deliver"] = "flow-deliver"
+            skill["spec"] = "flow-spec"
+            skill["quick"] = "octopus-quick"
+            skill["research"] = "octopus-research"
+            skill["security"] = "octopus-security-audit"
+            skill["design-ui-ux"] = "octopus-ui-ux-design"
+            skill["setup"] = "sys-configure"
+            skill["review"] = "skill-code-review"
+            skill["debate"] = "skill-debate"
+            skill["docs"] = "skill-doc-delivery"
+            skill["deck"] = "skill-deck"
+            skill["prd"] = "skill-prd"
+            skill["brainstorm"] = "skill-thought-partner"
+            skill["km"] = "skill-knowledge-work"
+            skill["debug"] = "skill-debug"
+            skill["tdd"] = "skill-tdd"
+            skill["factory"] = "skill-factory"
+            skill["refine"] = "skill-refine"
+            skill["resume"] = "skill-resume"
+            skill["staged-review"] = "skill-staged-review"
+            skill["status"] = "skill-status"
+            skill["issues"] = "skill-issues"
+            skill["ship"] = "skill-ship"
+            skill["rollback"] = "skill-rollback"
+            skill["extract"] = "skill-extract"
+            skill["council"] = "skill-council"
+            skill["multi"] = "skill-parallel-agents"
+            skill["skill-doctor"] = "skill-doctor"
+        }
+        {
+            marker = $0
+            sub(/^[ \t]*/, "", marker)
+            if (marker ~ /^```/ || marker ~ /^~~~/) {
+                char = substr(marker, 1, 1)
+                run = 0
+                while (substr(marker, run + 1, 1) == char) run++
+                language = substr(marker, run + 1)
+                sub(/[ \t]*$/, "", language)
+                if (!fenced) {
+                    fenced = 1
+                    fence_char = char
+                    fence_length = run
+                    prose_fence = language == "" || language == "text" || language == "markdown"
+                } else if (char == fence_char && run >= fence_length && language == "") {
+                    fenced = 0
+                }
+                print
+                next
+            }
+            if (fenced && !prose_fence) {
+                print
+                next
+            }
+            rest = $0
+            out = ""
+            while (match(rest, /\/octo:[a-z][a-z0-9-]*/)) {
+                prefix = substr(rest, 1, RSTART - 1)
+                command = substr(rest, RSTART, RLENGTH)
+                tail = substr(rest, RSTART + RLENGTH)
+                name = substr(command, 7)
+                before = substr(prefix, length(prefix), 1)
+                after = substr(tail, 1, 1)
+                if (name in skill && before !~ /[[:alnum:]_.\/:~-]/ && after !~ /[[:alnum:]_.\/:~-]/) {
+                    command = skill[name]
+                }
+                out = out prefix command
+                rest = tail
+            }
+            print out rest
+        }
+    '
+}
+
+adapt_freeze_for_portable() {
+    awk '
+        /^## Scoped freeze guard$/ {
+            print "## Scoped editing in portable hosts"
+            print ""
+            print "This portable skill does not bind Claude Code'\''s freeze-check hook."
+            print "Do not run the freeze-state recipe or report automatic edit blocking."
+            print "Keep edits within the user-approved module and inspect the final diff."
+            print "If enforced boundaries are required, stop until the active host provides"
+            print "a verified permission boundary for that scope."
+            skip = 1
+            next
+        }
+        skip && /^## / { skip = 0 }
+        !skip { print }
+    '
+}
+
+adapt_host_context_for_portable() {
+    adapt_shared_paths_for_portable | adapt_skill_references_for_portable | adapt_freeze_for_portable | sed -E \
+        -e 's@\$\{CLAUDE_PLUGIN_ROOT:-\$\{CODEX_PLUGIN_ROOT:-\$\{HOME\}/\.claude-octopus/plugin\}\}@${OCTO_ROOT:-${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}}@g' \
+        -e 's@\$\{CLAUDE_PLUGIN_ROOT:-(\$HOME|\$\{HOME\})/\.claude-octopus/plugin\}@${OCTO_ROOT:-${CLAUDE_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}@g' \
+        -e 's@\$\{CLAUDE_PLUGIN_ROOT\}/scripts/@${OCTO_ROOT:-${HOME}/.claude-octopus/plugin}/scripts/@g' \
+        -e 's@`\$\{OCTO_ROOT:-\$\{HOME\}/\.claude-octopus/plugin\}/scripts/helpers/check-versions\.sh`@`bash "${OCTO_ROOT:-${HOME}/.claude-octopus/plugin}/scripts/helpers/check-versions.sh"`@g' \
+        -e 's@blocks/codex-host-adapter\.md@blocks/portable-host-adapter.md@g' \
+        -e 's@`\$skill-doctor`@`skill-doctor`@g' \
+        -e 's@^## First use in Codex$@## First use@' \
+        -e 's/Bash tool/host shell tool/g' \
+        -e 's/Agent tool/host subagent tool/g' \
+        -e 's/Task tool/host subagent tool/g' \
+        -e 's/host subagent tool subagents/host subagents/g' \
+        -e 's/TodoWrite/task plan tool/g' \
+        -e 's/You \(Claude\)/You (the host model)/g' \
+        -e 's/Claude Synthesizes/Host Synthesizes/g' \
+        -e 's/Claude \(Sonnet\)/current host model/g' \
+        -e 's/counting Claude as always available/using only providers returned by readiness checks/g' \
+        -e 's@^This skill is an alias for `sys-configure`\. When triggered, invoke the setup command directly\.@This skill delegates configuration to `commands/setup.md`. Read and follow that workflow; do not invoke this skill recursively.@' \
+        -e 's@^\*\*Action:\*\* Run `sys-configure`.*@**Action:** Read `${OCTO_ROOT:?}/commands/setup.md` and follow the interactive setup wizard for the requested configuration:@' \
+        -e 's/if \[\[ -n "\$\{PLAN_MODE_ACTIVE\}" \]\] \|\| claude-code plan status 2>\/dev\/null \| grep -q "active"; then/if [[ -n "${PLAN_MODE_ACTIVE:-}" ]]; then/g'
+}
+
+adapt_body_for_portable() {
+    local file="$1"
+    if source_has_enforced_execution "$file" && ! body_has_enforcement "$file"; then
+        generated_enforcement_block "portable" || return 1
+    fi
+
+    extract_body "$file" | adapt_host_context_for_portable | sed -E \
+        -e 's/codex exec --skip-git-repo-check --full-auto/codex exec --skip-git-repo-check/g' \
+        -e 's/codex exec --full-auto/codex exec --skip-git-repo-check/g' \
+        -e 's/, or deprecated `--full-auto`//g' \
+        -e 's/ or deprecated `--full-auto`//g' \
+        -e 's/`--full-auto`/`--skip-git-repo-check`/g' \
+        -e 's/Do NOT pipe stdin to codex — pass prompt as positional argument after flags/Prefer stdin-based prompt delivery for long prompts; use scripts\/lib\/dispatch.sh when possible/g' \
+        -e 's/Core four always participate:/Core participants must be selected from actual available providers:/g' \
+        -e 's/🟠 Sonnet 5: Available ✓ \(via host subagent tool — no extra cost\)/🟠 Sonnet 5: available only when the active host session exposes a compatible subagent tool/g' \
+        -e 's/🟠 Sonnet 5 - Pragmatic implementer perspective/🟠 Sonnet 5 - Pragmatic implementer perspective if host subagents are available/g' \
+        -e 's/Claude \(Opus\)/current host model/g' \
+        -e 's/Claude\/Opus/current host model/g' \
+        -e 's/You are Claude \(Opus\)/You are the current host model/g' \
+        -e 's/launch Sonnet as an independent analyst via host subagent tool/use a pragmatic implementer perspective only when a compatible host subagent tool is available/g' \
+        -e 's/Launch Sonnet/Launch optional host subagent/g'
+}
+
+portable_host_preamble() {
+    cat <<'PREAMBLE' || return 1
+
+> **Host: Portable Agent Skill:** This skill is adapted from Claude Octopus for host-neutral Agent Skills runtimes.
+> Before the first helper call or any read of an `${OCTO_ROOT}` path, resolve the absolute Octopus root from this loaded skill's ancestor directory containing `config/adapters.json` (or fallback `~/.claude-octopus/plugin`), `export OCTO_ROOT` to that verified path (or pass `OCTO_ROOT` explicitly to child shells), and invoke workflows via `"${OCTO_ROOT}/scripts/orchestrate.sh"` or direct helpers under `"${OCTO_ROOT}/scripts/"` (such as `helpers/check-providers.sh` and `helpers/feature-workflow.sh`) as instructed below. Do not infer the root from the user's project, and re-bind/export `OCTO_ROOT` for every independent tool call.
+> Use the active host's shell, file, and subagent tools. Do not claim a provider, model, or host subagent is available until the current session exposes it.
+> Claude-native tool examples in skill prose are prompt templates to adapt, not literal call signatures. If a required check or tool is unavailable or unauthorized, report that it did not run and stop the affected completion step. Never claim a skipped check passed.
+> Attribute commits only to actual contributors; do not copy fixed model attribution trailers from examples.
+> For host tool equivalents and portable CLI entrypoints, see `portable-skills/blocks/portable-host-adapter.md` and `portable/OCTOPUS.md`.
+
+PREAMBLE
+    if [[ -n "${1:-}" ]]; then
+        printf '> Portable skill identifier: `%s`. Code-fenced Claude command examples are reference text, not literal host shell commands.\n\n' "$1" || return 1
+    fi
+}
+
+write_portable_index() {
+    local target_dir="$1"
+    local index_file="$target_dir/INDEX.md"
+    local rel_path skill_label
+    {
+        cat <<'EOF'
+# Portable Skills Index
+
+Generated index of host-neutral Claude Octopus Agent Skills under `portable-skills/`.
+See [portable/OCTOPUS.md](../portable/OCTOPUS.md) for CLI entrypoints and
+[blocks/portable-host-adapter.md](blocks/portable-host-adapter.md) for host tool mapping.
+
+## Skills
+
+EOF
+        while IFS= read -r rel_path; do
+            [[ -n "$rel_path" ]] || continue
+            skill_label="${rel_path%/SKILL.md}"
+            printf -- '- [%s](%s)\n' "$skill_label" "$rel_path"
+        done < <(CDPATH='' cd "$target_dir" && find . -type f -name 'SKILL.md' | sed 's|^\./||' | LC_ALL=C sort)
+
+        cat <<'EOF'
+
+## Shared Blocks and References
+
+EOF
+        while IFS= read -r rel_path; do
+            [[ -n "$rel_path" ]] || continue
+            case "$rel_path" in
+                INDEX.md|*/SKILL.md|SKILL.md) continue ;;
+            esac
+            printf -- '- [%s](%s)\n' "$rel_path" "$rel_path"
+        done < <(CDPATH='' cd "$target_dir" && find . -type f -name '*.md' | sed 's|^\./||' | LC_ALL=C sort)
+    } > "$index_file"
+}
+
+write_portable_adapter_block() {
+    local target_dir="$1"
+    mkdir -p "$target_dir/blocks"
+    cat > "$target_dir/blocks/portable-host-adapter.md" <<'EOF'
+# Portable Host Adapter
+
+Claude Octopus portable skills are generated from the canonical source skills for Agent Skills compatible hosts without bundled hooks.
+
+When a generated skill references a host tool, use the active host equivalent:
+
+| Skill wording | Portable host equivalent |
+| --- | --- |
+| host shell tool | use the active host's shell command execution tool |
+| host subagent tool | use the active host's delegation/subagent tool only when available and authorized |
+| task plan tool | use the active host's task list or planning tool when present |
+| `AskUserQuestion` | use the active host's user-question tool, or ask in conversation and wait for the answer |
+| `TaskCreate`, `TaskUpdate`, `background_task`, `SendMessage` | use only session-exposed planning or delegation tools with their documented arguments |
+| `WebFetch`, `Read`, `read_file` | use an exposed fetch or local file reader; report inputs that could not be read |
+| `EnterPlanMode` and `/security-review` | Claude-only examples; use a verified host equivalent or report that the action is unavailable |
+| `/octo:*` command examples | invoke the installed portable skill or run `"${OCTO_ROOT}/scripts/orchestrate.sh"` directly |
+
+Provider and model availability must be checked at runtime. If `OCTO_ALLOWED_PROVIDERS` is set, treat providers outside that list as unavailable even when installed. If a skill names a provider that is missing or disallowed in the current session, mark it unavailable and continue only with available providers.
+
+Portable hosts do not run Claude Code `PostToolUse` hooks; invoke explicit CLI checks (for example `"${OCTO_ROOT}/scripts/orchestrate.sh"` or `bash "${OCTO_ROOT}/scripts/security-audit.sh"`) directly instead of assuming automatic hook gates. On hosts without a background subagent tool, execute required verification steps sequentially in the current session and report any check that could not run.
+EOF
+}
+
+write_portable_skill() {
+    local file="$1"
+    local skill_dir="$2"
+    local skill_name="$3"
+    local skill_desc="$4"
+    local disable_model quoted_desc
+    disable_model="$(extract_field "$file" "disable-model-invocation")" || return 1
+    quoted_desc="$(yaml_quote "$skill_desc")" || return 1
+    mkdir -p "$skill_dir" || return 1
+
+    {
+        printf '%s\n' '---' "name: $skill_name" || return 1
+        printf 'description: %s\n' "$quoted_desc" || return 1
+        if [[ -n "$disable_model" ]]; then
+            printf 'disable-model-invocation: %s\n' "$disable_model" || return 1
+        fi
+        printf '%s\n' '---' || return 1
+        portable_host_preamble "$skill_name" || return 1
+        adapt_body_for_portable "$file" || return 1
+    } > "$skill_dir/SKILL.md" || return 1
+}
+
 # --- Host adaptation preamble ---
 host_preamble() {
     cat <<'PREAMBLE' || return 1
@@ -613,6 +865,26 @@ prepare_target_dir() {
                     mv "$file.tmp" "$file"
                 fi
             done < <(find "$target_dir" -type f -name '*.md')
+        elif [[ "$host" == portable ]]; then
+            # Strip Codex-specific interface metadata and adapter blocks from copied preserved dirs.
+            rm -f "$target_dir/blocks/codex-host-adapter.md"
+            find "$target_dir" -path '*/agents/openai.yaml' -delete 2>/dev/null || true
+            find "$target_dir" -type d -name 'agents' -empty -delete 2>/dev/null || true
+            local file
+            while IFS= read -r file; do
+                if [[ "$(basename "$file")" == SKILL.md ]]; then
+                    local source="$NATIVE_OUTPUT_DIR/${file#"$target_dir/"}"
+                    local p_name p_desc
+                    p_name="$(extract_field "$source" name)"
+                    [[ -n "$p_name" ]] || p_name="$(basename "$(dirname "$file")")"
+                    p_desc="$(extract_field "$source" description)"
+                    [[ -n "$p_desc" ]] || p_desc="Claude Octopus skill: $p_name"
+                    write_portable_skill "$source" "$(dirname "$file")" "$p_name" "$(truncate "$p_desc" 1024)"
+                else
+                    adapt_host_context_for_portable < "$file" > "$file.tmp"
+                    mv "$file.tmp" "$file"
+                fi
+            done < <(find "$target_dir" -type f -name '*.md')
         fi
     fi
 }
@@ -643,11 +915,51 @@ write_native_skill() {
 
 # --- Main ---
 main() {
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --check) CHECK_MODE=true ;;
+            --verbose) VERBOSE=true ;;
+            --target)
+                shift
+                if [[ $# -eq 0 || -z "${1:-}" ]]; then
+                    printf 'error: --target requires a value (codex|portable|all)\n' >&2
+                    return 2
+                fi
+                TARGET_MODE="$1"
+                ;;
+            --target=*)
+                TARGET_MODE="${1#--target=}"
+                ;;
+            -h|--help)
+                printf 'Usage: build-codex-skills.sh [--target codex|portable|all] [--check] [--verbose]\n'
+                return 0
+                ;;
+            *)
+                printf 'error: unknown option: %s\n' "$1" >&2
+                return 2
+                ;;
+        esac
+        shift
+    done
+
+    case "$TARGET_MODE" in
+        codex|portable|all) ;;
+        *)
+            printf 'error: unsupported --target value: %s (expected codex, portable, or all)\n' "$TARGET_MODE" >&2
+            return 2
+            ;;
+    esac
+
+    local build_codex=false
+    local build_portable=false
+    [[ "$TARGET_MODE" == "codex" || "$TARGET_MODE" == "all" ]] && build_codex=true
+    [[ "$TARGET_MODE" == "portable" || "$TARGET_MODE" == "all" ]] && build_portable=true
+
     local count=0
     local skipped=0
     local errors=0
 
-    # Validate canonical inputs before cleaning either generated output tree.
+    # Validate canonical inputs before cleaning any generated output tree.
     local canonical
     for canonical in skill-refine flow-discover; do
         if [[ -e "$NATIVE_OUTPUT_DIR/$canonical" || -e "$SKILLS_DIR/$canonical" ]]; then
@@ -658,42 +970,50 @@ main() {
         fi
     done
 
+    local tmp_dir=""
     if $CHECK_MODE; then
-        local tmp_dir
         tmp_dir=$(mktemp -d)
         trap 'rm -rf "'"$tmp_dir"'"' EXIT
-        local check_output="$tmp_dir/codex-skills"
-        mkdir -p "$check_output"
     fi
 
-    local target_dir="$OUTPUT_DIR" native_target="$NATIVE_OUTPUT_DIR"
+    local target_dir="$OUTPUT_DIR" native_target="$NATIVE_OUTPUT_DIR" portable_target="$PORTABLE_OUTPUT_DIR"
     if $CHECK_MODE; then
-        target_dir="$check_output"
+        target_dir="$tmp_dir/codex-skills"
         native_target="$tmp_dir/native-skills"
+        portable_target="$tmp_dir/portable-skills"
     fi
 
-    prepare_target_dir "$target_dir"
-    prepare_target_dir "$native_target" native
-    write_codex_adapter_block "$target_dir"
+    if $build_codex; then
+        prepare_target_dir "$target_dir" codex
+        prepare_target_dir "$native_target" native
+        write_codex_adapter_block "$target_dir"
+    fi
+
+    if $build_portable; then
+        prepare_target_dir "$portable_target" portable
+        write_portable_adapter_block "$portable_target"
+    fi
 
     # Canonical root entries own their native bytes and phase resources.
-    # Refresh the source entry before generating the separate Codex adaptation.
-    for canonical in skill-refine flow-discover; do
-        # A partial source fixture may contain neither canonical skill. If either
-        # side exists, require the canonical root copy rather than losing it.
-        if [[ ! -e "$NATIVE_OUTPUT_DIR/$canonical" && ! -e "$SKILLS_DIR/$canonical" ]]; then
-            continue
-        fi
-        if $CHECK_MODE; then
-            cmp -s "$NATIVE_OUTPUT_DIR/$canonical/SKILL.md" "$SKILLS_DIR/$canonical/SKILL.md" || {
-                echo "CHECK: .claude/skills/$canonical is stale; run skill sync" >&2
-                return 1
-            }
-        else
-            mkdir -p "$SKILLS_DIR/$canonical"
-            cp "$NATIVE_OUTPUT_DIR/$canonical/SKILL.md" "$SKILLS_DIR/$canonical/SKILL.md"
-        fi
-    done
+    # Refresh the source entry before generating host adaptations.
+    if $build_codex; then
+        for canonical in skill-refine flow-discover; do
+            # A partial source fixture may contain neither canonical skill. If either
+            # side exists, require the canonical root copy rather than losing it.
+            if [[ ! -e "$NATIVE_OUTPUT_DIR/$canonical" && ! -e "$SKILLS_DIR/$canonical" ]]; then
+                continue
+            fi
+            if $CHECK_MODE; then
+                cmp -s "$NATIVE_OUTPUT_DIR/$canonical/SKILL.md" "$SKILLS_DIR/$canonical/SKILL.md" || {
+                    echo "CHECK: .claude/skills/$canonical is stale; run skill sync" >&2
+                    return 1
+                }
+            else
+                mkdir -p "$SKILLS_DIR/$canonical"
+                cp "$NATIVE_OUTPUT_DIR/$canonical/SKILL.md" "$SKILLS_DIR/$canonical/SKILL.md"
+            fi
+        done
+    fi
 
     while IFS= read -r file; do
         [[ -f "$file" ]] || continue
@@ -723,7 +1043,7 @@ main() {
             description="Claude Octopus skill: $name"
         fi
 
-        # Sanitize and truncate for Codex limits
+        # Sanitize and truncate for host limits
         local codex_name
         codex_name=$(sanitize_name "$name")
         codex_name=$(truncate "$codex_name" 64)
@@ -731,23 +1051,38 @@ main() {
         local codex_desc
         codex_desc=$(truncate "$description" 1024)
 
-        local codex_display_name
-        codex_display_name=$(extract_field "$file" "codex_display_name")
-        [[ -n "$codex_display_name" ]] || codex_display_name="$(display_name "$codex_name")"
+        if $build_codex; then
+            local codex_display_name
+            codex_display_name=$(extract_field "$file" "codex_display_name")
+            [[ -n "$codex_display_name" ]] || codex_display_name="$(display_name "$codex_name")"
 
-        local codex_short_desc
-        codex_short_desc=$(extract_field "$file" "codex_short_description")
-        [[ -n "$codex_short_desc" ]] || codex_short_desc="$(ui_short_description "$description" "$codex_display_name")"
+            local codex_short_desc
+            codex_short_desc=$(extract_field "$file" "codex_short_description")
+            [[ -n "$codex_short_desc" ]] || codex_short_desc="$(ui_short_description "$description" "$codex_display_name")"
 
-        write_native_skill "$file" "$native_target/$codex_name" "$codex_name"
-        write_skill "$file" "$target_dir/$codex_name" "$codex_name" "$codex_desc" "$codex_display_name" "$codex_short_desc" || return 1
-        if [[ "$codex_name" == flow-discover || "$codex_name" == skill-refine ]] &&
-           [[ -f "$NATIVE_OUTPUT_DIR/$codex_name/agents/openai.yaml" ]]; then
-            cp "$NATIVE_OUTPUT_DIR/$codex_name/agents/openai.yaml" "$target_dir/$codex_name/agents/openai.yaml"
+            write_native_skill "$file" "$native_target/$codex_name" "$codex_name"
+            write_skill "$file" "$target_dir/$codex_name" "$codex_name" "$codex_desc" "$codex_display_name" "$codex_short_desc" || return 1
+            if [[ "$codex_name" == flow-discover || "$codex_name" == skill-refine ]] &&
+               [[ -f "$NATIVE_OUTPUT_DIR/$codex_name/agents/openai.yaml" ]]; then
+                cp "$NATIVE_OUTPUT_DIR/$codex_name/agents/openai.yaml" "$target_dir/$codex_name/agents/openai.yaml"
+            fi
+        fi
+
+        if $build_portable; then
+            local portable_source="$file"
+            local portable_desc="$codex_desc"
+            if [[ "$codex_name" == flow-discover || "$codex_name" == skill-refine ]] &&
+               [[ -f "$NATIVE_OUTPUT_DIR/$codex_name/SKILL.md" ]]; then
+                portable_source="$NATIVE_OUTPUT_DIR/$codex_name/SKILL.md"
+                portable_desc=$(extract_field "$portable_source" "description")
+                [[ -n "$portable_desc" ]] || portable_desc="$codex_desc"
+                portable_desc=$(truncate "$portable_desc" 1024)
+            fi
+            write_portable_skill "$portable_source" "$portable_target/$codex_name" "$codex_name" "$portable_desc" || return 1
         fi
 
         ((count++)) || true
-        $VERBOSE && echo "  OK: $basename → skills/$codex_name/SKILL.md"
+        $VERBOSE && echo "  OK: $basename -> $codex_name/SKILL.md"
 
         local alias_name
         alias_name="$(compat_alias_for "$codex_name")"
@@ -757,42 +1092,73 @@ main() {
             [[ -n "$alias_desc" ]] || alias_desc="$codex_desc"
             alias_desc=$(truncate "$alias_desc" 1024)
 
-            local alias_display_name
-            alias_display_name=$(extract_field "$file" "codex_alias_display_name")
-            [[ -n "$alias_display_name" ]] || alias_display_name="$(display_name "$alias_name")"
+            if $build_codex; then
+                local alias_display_name
+                alias_display_name=$(extract_field "$file" "codex_alias_display_name")
+                [[ -n "$alias_display_name" ]] || alias_display_name="$(display_name "$alias_name")"
 
-            local alias_short_desc
-            alias_short_desc=$(extract_field "$file" "codex_alias_short_description")
-            [[ -n "$alias_short_desc" ]] || alias_short_desc="$(ui_short_description "$alias_desc" "$alias_display_name")"
+                local alias_short_desc
+                alias_short_desc=$(extract_field "$file" "codex_alias_short_description")
+                [[ -n "$alias_short_desc" ]] || alias_short_desc="$(ui_short_description "$alias_desc" "$alias_display_name")"
 
-            write_native_skill "$file" "$native_target/$alias_name" "$alias_name"
-            write_skill "$file" "$target_dir/$alias_name" "$alias_name" "$alias_desc" "$alias_display_name" "$alias_short_desc" || return 1
+                write_native_skill "$file" "$native_target/$alias_name" "$alias_name"
+                write_skill "$file" "$target_dir/$alias_name" "$alias_name" "$alias_desc" "$alias_display_name" "$alias_short_desc" || return 1
+            fi
+
+            if $build_portable; then
+                write_portable_skill "$file" "$portable_target/$alias_name" "$alias_name" "$alias_desc" || return 1
+            fi
+
             ((count++)) || true
-            $VERBOSE && echo "  OK: $basename → skills/$alias_name/SKILL.md (compat alias)"
+            $VERBOSE && echo "  OK: $basename -> $alias_name/SKILL.md (compat alias)"
         fi
     done < <(list_skill_sources "$SKILLS_DIR" | LC_ALL=C sort)
 
-    echo "build-codex-skills: $count skills generated, $skipped skipped, $errors errors"
+    if $build_portable; then
+        write_portable_index "$portable_target" || return 1
+    fi
+
+    echo "build-codex-skills ($TARGET_MODE): $count skills generated, $skipped skipped, $errors errors"
 
     if $CHECK_MODE; then
         local missing_tree=false
-        if [[ ! -d "$OUTPUT_DIR" ]]; then
-            printf 'CHECK: Codex skill tree does not exist: %s\n' "$OUTPUT_DIR" >&2
-            missing_tree=true
+        local check_failed=false
+        if $build_codex; then
+            if [[ ! -d "$OUTPUT_DIR" ]]; then
+                printf 'CHECK: Codex skill tree does not exist: %s\n' "$OUTPUT_DIR" >&2
+                missing_tree=true
+            fi
+            if [[ ! -d "$NATIVE_OUTPUT_DIR" ]]; then
+                printf 'CHECK: native skill tree does not exist: %s\n' "$NATIVE_OUTPUT_DIR" >&2
+                missing_tree=true
+            fi
         fi
-        if [[ ! -d "$NATIVE_OUTPUT_DIR" ]]; then
-            printf 'CHECK: native skill tree does not exist: %s\n' "$NATIVE_OUTPUT_DIR" >&2
-            missing_tree=true
+        if $build_portable; then
+            if [[ ! -d "$PORTABLE_OUTPUT_DIR" ]]; then
+                printf 'CHECK: portable skill tree does not exist: %s\n' "$PORTABLE_OUTPUT_DIR" >&2
+                missing_tree=true
+            fi
         fi
         $missing_tree && return 1
-        if diff -rq "$check_output" "$OUTPUT_DIR" >/dev/null 2>&1 &&
-           diff -rq "$native_target" "$NATIVE_OUTPUT_DIR" >/dev/null 2>&1; then
-            echo "CHECK: native and Codex skills/ is up to date"
-            return 0
-        else
-            echo "CHECK: native and Codex skills/ is out of date — run scripts/build-codex-skills.sh" >&2
+
+        if $build_codex; then
+            if ! diff -rq "$target_dir" "$OUTPUT_DIR" >/dev/null 2>&1 ||
+               ! diff -rq "$native_target" "$NATIVE_OUTPUT_DIR" >/dev/null 2>&1; then
+                echo "CHECK: native and Codex skills/ is out of date — run scripts/build-codex-skills.sh" >&2
+                check_failed=true
+            fi
+        fi
+        if $build_portable; then
+            if ! diff -rq "$portable_target" "$PORTABLE_OUTPUT_DIR" >/dev/null 2>&1; then
+                echo "CHECK: portable-skills/ is out of date — run scripts/build-codex-skills.sh --target portable" >&2
+                check_failed=true
+            fi
+        fi
+        if $check_failed; then
             return 1
         fi
+        echo "CHECK: skill trees ($TARGET_MODE) are up to date"
+        return 0
     fi
 }
 

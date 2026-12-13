@@ -75,6 +75,7 @@ def require_frontmatter(
     errors: list[str],
     *,
     validate_name: bool = False,
+    match_parent_dir: bool = False,
     expected: dict[str, str] | None = None,
 ) -> None:
     text = file.read_text(encoding="utf-8", errors="replace")
@@ -95,6 +96,10 @@ def require_frontmatter(
 
     if validate_name and meta.get("name") and not KEBAB_RE.match(meta["name"]):
         errors.append(f"{rel(root, file)}: name must be kebab-case: {meta['name']}")
+    if match_parent_dir and meta.get("name") and meta["name"] != file.parent.name:
+        errors.append(
+            f"{rel(root, file)}: frontmatter name ({meta['name']}) must match directory ({file.parent.name})"
+        )
 
 
 def validate_json(root: Path, file: Path, errors: list[str]) -> dict | None:
@@ -250,14 +255,43 @@ def validate_skills(root: Path, errors: list[str]) -> int:
         if not any(codex.rglob("SKILL.md")):
             errors.append("codex-skills/: required generated skill directory is empty")
             return checked
-    for directory in (root / "skills", root / ".claude" / "skills", root / "codex-skills"):
+    portable_dir = root / "portable-skills"
+    adapters_manifest = root / "config" / "adapters.json"
+    if adapters_manifest.is_file():
+        adapters_data = validate_json(root, adapters_manifest, errors)
+        if isinstance(adapters_data, dict) and adapters_data.get("portable_skills_dir") == "portable-skills":
+            if not portable_dir.is_dir() or not portable_dir.resolve().is_relative_to(root):
+                errors.append("portable-skills/: missing or unsafe required generated portable skill directory")
+            elif not any(portable_dir.rglob("SKILL.md")):
+                errors.append("portable-skills/: required generated portable skill directory is empty")
+
+    for directory in (root / "skills", root / ".claude" / "skills", root / "codex-skills", portable_dir):
+        if not directory.exists():
+            continue
         if not directory.resolve().is_relative_to(root):
             errors.append(f"{rel(root, directory)}: unsafe skill directory")
             continue
+        if directory == portable_dir:
+            for leaked in sorted(directory.rglob("openai.yaml")):
+                errors.append(f"{rel(root, leaked)}: Codex-specific openai.yaml must not ship in portable-skills/")
+            for codex_block in sorted(directory.rglob("codex-host-adapter.md")):
+                errors.append(f"{rel(root, codex_block)}: Codex-specific adapter block must not ship in portable-skills/")
+            for hook_file in sorted(directory.rglob("*hooks.json")):
+                errors.append(f"{rel(root, hook_file)}: bundled hooks must not ship in portable-skills/")
+            for md_file in sorted(directory.rglob("*.md")):
+                if not md_file.resolve().is_relative_to(root):
+                    errors.append(f"{rel(root, md_file)}: unsafe portable markdown path")
+                    continue
+                if "Host: Codex CLI" in md_file.read_text(encoding="utf-8", errors="replace"):
+                    errors.append(f"{rel(root, md_file)}: portable skill asset must not carry Codex host preamble")
         for file in sorted(directory.rglob("SKILL.md")):
+            if not file.resolve().is_relative_to(root):
+                errors.append(f"{rel(root, file)}: unsafe skill file path")
+                continue
             require_frontmatter(
                 root, file, ("name", "description"), errors,
                 validate_name=True,
+                match_parent_dir=(directory == portable_dir),
                 expected={"disable-model-invocation": "true"},
             )
             validate_codex_policy(root, file, errors)
