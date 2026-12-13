@@ -32,7 +32,8 @@ if [[ -L "$_octo_bin_src" ]]; then
     printf 'error: symlink loop resolving octopus binary\n' >&2
     exit 1
 fi
-SCRIPT_DIR="$(cd "$(dirname "$_octo_bin_src")/.." && pwd)"
+_octo_bin_real_dir="$(CDPATH='' cd -P -- "$(dirname "$_octo_bin_src")" && pwd -P)"
+SCRIPT_DIR="$(CDPATH='' cd -P -- "${_octo_bin_real_dir}/.." && pwd -P)"
 ORCHESTRATE="${SCRIPT_DIR}/scripts/orchestrate.sh"
 
 case "${1:-help}" in

@@ -55,6 +55,8 @@ octo_detect_host_runtime() {
 # Prints the canonical id and returns 0 on success, or returns 1 if unknown.
 octo_normalize_host_id() {
     local raw="${1:-}" lowered=""
+    raw="${raw#"${raw%%[![:space:]]*}"}"
+    raw="${raw%"${raw##*[![:space:]]}"}"
     [[ -n "$raw" ]] || return 1
     lowered="$(printf '%s' "$raw" | tr '[:upper:]' '[:lower:]' | tr '_' '-')"
     case "$lowered" in
@@ -82,7 +84,8 @@ octo_normalize_host_id() {
 }
 
 # Detect the active host as a canonical adapter id (or standalone).
-# Keeps octo_detect_host_runtime untouched for legacy callers.
+# Checks active runtime markers before weak config/path hints (such as CODEX_HOME)
+# while keeping octo_detect_host_runtime untouched for legacy callers.
 octo_detect_adapter_host() {
     local plugin_root="${1:-}" base="" norm=""
     if [[ -n "${OCTOPUS_ADAPTER_HOST:-}" ]]; then
@@ -92,35 +95,59 @@ octo_detect_adapter_host() {
         fi
     fi
 
-    base="$(octo_detect_host_runtime "$plugin_root")"
-    case "$base" in
-        claude) printf 'claude-code\n'; return 0 ;;
-        codex|factory) printf '%s\n' "$base"; return 0 ;;
-    esac
-
-    if [[ -n "${CURSOR_PLUGIN_ROOT:-}" || -n "${CURSOR_TRACE_ID:-}" ]]; then
+    # 1. Strong active runtime markers (same precedence as octo_detect_host_runtime,
+    #    ahead of weak path and CODEX_HOME configuration hints).
+    if [[ -n "${DROID_PLUGIN_ROOT:-}" ]]; then
+        printf 'factory\n'
+        return 0
+    elif [[ -n "${CODEX_THREAD_ID:-}" || -n "${CODEX_SESSION_ID:-}" || \
+            -n "${CODEX_SANDBOX:-}" || -n "${CODEX_PLUGIN_ROOT:-}" ]] || \
+         _octo_is_codex_plugin_cache "${CLAUDE_PLUGIN_ROOT:-}"; then
+        printf 'codex\n'
+        return 0
+    elif [[ -n "${CLAUDE_PLUGIN_ROOT:-}" || -n "${CLAUDECODE:-}" || \
+            -n "${CLAUDE_CODE_ENTRYPOINT:-}" || -n "${CLAUDE_CODE_SESSION_ID:-}" ]]; then
+        printf 'claude-code\n'
+        return 0
+    elif [[ -n "${CURSOR_PLUGIN_ROOT:-}" || -n "${CURSOR_TRACE_ID:-}" ]]; then
         printf 'cursor\n'
+        return 0
     elif [[ -n "${OPENCODE:-}" ]]; then
         printf 'opencode\n'
+        return 0
     elif [[ -n "${COPILOT_CLI:-}" ]]; then
         printf 'copilot-cli\n'
+        return 0
     elif [[ -n "${GEMINI_CLI:-}" ]]; then
         printf 'gemini-cli\n'
+        return 0
     elif [[ -n "${QWEN_CODE:-}" ]]; then
         printf 'qwen-code\n'
+        return 0
     elif [[ -n "${WINDSURF_SESSION:-}" ]]; then
         printf 'windsurf\n'
+        return 0
     elif [[ -n "${ANTIGRAVITY_AGENT:-}" ]]; then
         printf 'antigravity\n'
+        return 0
     elif [[ -n "${GOOSE_SESSION_ID:-}" ]]; then
         printf 'goose\n'
+        return 0
     elif [[ -n "${AMP_THREAD_ID:-}" ]]; then
         printf 'amp\n'
+        return 0
     elif [[ -n "${ZED_TERM:-}" ]]; then
         printf 'zed\n'
-    else
-        printf 'standalone\n'
+        return 0
     fi
+
+    # 2. Weak installation-path and CODEX_HOME hints via the legacy detector.
+    base="$(octo_detect_host_runtime "$plugin_root")"
+    case "$base" in
+        claude) printf 'claude-code\n' ;;
+        codex|factory) printf '%s\n' "$base" ;;
+        *) printf 'standalone\n' ;;
+    esac
 }
 
 _octo_valid_plugin_root_dir() {

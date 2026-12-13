@@ -25,6 +25,15 @@ import {
 } from './generate-compatibility-table.mjs';
 
 const DEFAULT_ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
+const UTF8_DECODER = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+const CAN_USE_PROC_SELF_FD = process.platform === 'linux' && fs.existsSync('/proc/self/fd');
+const O_RDONLY = fs.constants.O_RDONLY || 0;
+const O_WRONLY = fs.constants.O_WRONLY || 0;
+const O_CREAT = fs.constants.O_CREAT || 0;
+const O_EXCL = fs.constants.O_EXCL || 0;
+const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
+const O_DIRECTORY = fs.constants.O_DIRECTORY || 0;
+const O_NONBLOCK = fs.constants.O_NONBLOCK || 0;
 
 export const ADAPTER_BEGIN_MARKER = '<!-- BEGIN CLAUDE-OCTOPUS ADAPTER -->';
 export const ADAPTER_END_MARKER = '<!-- END CLAUDE-OCTOPUS ADAPTER -->';
@@ -83,24 +92,43 @@ export function normalizeHostId(raw) {
 }
 
 /**
- * Resolve the physical path of dirPath even when its leaf segments do not yet
- * exist (so symlinked ancestors such as /var -> /private/var on macOS match).
+ * Resolve the physical path of dirPath even when leaf or intermediate symlink
+ * targets do not yet exist (distinguishing dangling symlinks from missing
+ * directories via lstatSync and bounding symlink traversal to 16 hops).
  * @param {string} dirPath
+ * @param {number} [maxHops]
  * @returns {string}
  */
-function resolveNearestRealPath(dirPath) {
-    const resolved = path.resolve(dirPath);
-    const tail = [];
-    let probe = resolved;
-    while (!fs.existsSync(probe)) {
-        const parent = path.dirname(probe);
-        if (parent === probe) {
-            return resolved;
+function resolveNearestRealPath(dirPath, maxHops = 16) {
+    let candidate = path.resolve(dirPath);
+    for (let hops = 0; hops <= maxHops; hops += 1) {
+        const root = path.parse(candidate).root;
+        const rel = path.relative(root, candidate);
+        const parts = rel ? rel.split(path.sep) : [];
+        let cur = root;
+        let restarted = false;
+        for (let i = 0; i < parts.length; i += 1) {
+            cur = path.join(cur, parts[i]);
+            const st = fs.lstatSync(cur, { throwIfNoEntry: false });
+            if (!st) {
+                return path.join(cur, ...parts.slice(i + 1));
+            }
+            if (st.isSymbolicLink()) {
+                if (hops === maxHops) {
+                    throw new Error(`symlink loop resolving path: ${dirPath}`);
+                }
+                const linkTarget = fs.readlinkSync(cur);
+                const resolvedLink = path.resolve(path.dirname(cur), linkTarget);
+                candidate = path.join(resolvedLink, ...parts.slice(i + 1));
+                restarted = true;
+                break;
+            }
         }
-        tail.unshift(path.basename(probe));
-        probe = parent;
+        if (!restarted) {
+            return cur;
+        }
     }
-    return path.join(fs.realpathSync(probe), ...tail);
+    throw new Error(`symlink loop resolving path: ${dirPath}`);
 }
 
 /**
@@ -164,19 +192,283 @@ export function resolveContainedTargetPath(baseDir, relPath) {
 }
 
 /**
- * Resolve the destination rule file path for a Tier 3 adapter.
+ * Resolve a relative path under baseDir and return validated segments without
+ * creating directories.
+ * @param {string} baseDir
+ * @param {string} relPath
+ * @returns {{ baseReal: string, parentSegments: string[], leaf: string, displayPath: string }}
+ */
+function parseContainedRelativePath(baseDir, relPath) {
+    if (typeof relPath !== 'string' || relPath.length === 0) {
+        throw new Error('target path must be a non-empty string');
+    }
+    if (relPath.includes('\0') || path.isAbsolute(relPath) || /^[A-Za-z]:/.test(relPath)) {
+        throw new Error(`target path must be relative: ${relPath}`);
+    }
+    const baseResolved = path.resolve(baseDir);
+    const baseReal = resolveNearestRealPath(baseResolved);
+    const candidate = path.resolve(baseResolved, relPath);
+    const rel = path.relative(baseResolved, candidate);
+    if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
+        throw new Error(`target path escapes base directory: ${relPath}`);
+    }
+    const segments = rel.split(path.sep);
+    const leaf = segments[segments.length - 1];
+    const parentSegments = segments.slice(0, -1);
+    return {
+        baseReal,
+        parentSegments,
+        leaf,
+        displayPath: path.join(baseReal, ...segments),
+    };
+}
+
+/**
+ * Anchor operations on a contained target file inside its verified parent
+ * directory. On Linux, walks and commits through /proc/self/fd/<dirFd> with
+ * O_DIRECTORY | O_NOFOLLOW so parent swaps cannot invalidate containment.
+ * On other platforms, walks parent directories without following symlinks and
+ * re-verifies parent realpath/inode invariants before commit.
+ * @template T
+ * @param {string} baseDir
+ * @param {string} relPath
+ * @param {{ createDirs: boolean }} opts
+ * @param {(anchored: {
+ *   exists: boolean,
+ *   dirPrefix: string | null,
+ *   leaf: string,
+ *   displayPath: string,
+ *   verifyBeforeCommit: () => void,
+ * }) => T} fn
+ * @returns {T}
+ */
+function withAnchoredTarget(baseDir, relPath, opts, fn) {
+    const parsed = parseContainedRelativePath(baseDir, relPath);
+    const { baseReal, parentSegments, leaf, displayPath } = parsed;
+
+    if (CAN_USE_PROC_SELF_FD) {
+        if (!fs.existsSync(baseReal)) {
+            if (!opts.createDirs) {
+                return fn({ exists: false, dirPrefix: null, leaf, displayPath, verifyBeforeCommit: () => {} });
+            }
+            fs.mkdirSync(baseReal, { recursive: true });
+        }
+        let curFd = fs.openSync(baseReal, O_RDONLY | O_DIRECTORY);
+        try {
+            for (const seg of parentSegments) {
+                const segPath = `/proc/self/fd/${curFd}/${seg}`;
+                let nextFd;
+                try {
+                    nextFd = fs.openSync(segPath, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+                } catch (e) {
+                    const code = /** @type {NodeJS.ErrnoException} */ (e).code;
+                    if (code === 'ENOENT') {
+                        if (!opts.createDirs) {
+                            return fn({ exists: false, dirPrefix: null, leaf, displayPath, verifyBeforeCommit: () => {} });
+                        }
+                        try {
+                            fs.mkdirSync(segPath);
+                        } catch (mkdirErr) {
+                            if (/** @type {NodeJS.ErrnoException} */ (mkdirErr).code !== 'EEXIST') {
+                                throw mkdirErr;
+                            }
+                        }
+                        try {
+                            nextFd = fs.openSync(segPath, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+                        } catch (reopenErr) {
+                            const rcode = /** @type {NodeJS.ErrnoException} */ (reopenErr).code;
+                            if (rcode === 'ELOOP' || rcode === 'ENOTDIR') {
+                                throw new Error(`target path parent symlink or non-directory rejected: ${relPath}`);
+                            }
+                            throw reopenErr;
+                        }
+                    } else if (code === 'ELOOP' || code === 'ENOTDIR') {
+                        throw new Error(`target path parent symlink or non-directory rejected: ${relPath}`);
+                    } else {
+                        throw e;
+                    }
+                }
+                fs.closeSync(curFd);
+                curFd = nextFd;
+            }
+            const dirPrefix = `/proc/self/fd/${curFd}`;
+            return fn({
+                exists: true,
+                dirPrefix,
+                leaf,
+                displayPath,
+                verifyBeforeCommit: () => {
+                    const leafStat = fs.lstatSync(`${dirPrefix}/${leaf}`, { throwIfNoEntry: false });
+                    if (leafStat && leafStat.isSymbolicLink()) {
+                        throw new Error(`refusing to overwrite symlink target: ${displayPath}`);
+                    }
+                    if (leafStat && !leafStat.isFile()) {
+                        throw new Error(`target path is not a regular file: ${displayPath}`);
+                    }
+                },
+            });
+        } finally {
+            fs.closeSync(curFd);
+        }
+    }
+
+    // Non-Linux fallback (macOS / Windows): step through each parent component
+    // without following symlinks and re-verify realpath + parent inode on commit.
+    let current = baseReal;
+    if (!fs.existsSync(current)) {
+        if (!opts.createDirs) {
+            return fn({ exists: false, dirPrefix: null, leaf, displayPath, verifyBeforeCommit: () => {} });
+        }
+        fs.mkdirSync(current, { recursive: true });
+    }
+    const baseVerifiedReal = fs.realpathSync(current);
+    current = baseVerifiedReal;
+    for (const seg of parentSegments) {
+        current = path.join(current, seg);
+        let st = fs.lstatSync(current, { throwIfNoEntry: false });
+        if (!st) {
+            if (!opts.createDirs) {
+                return fn({ exists: false, dirPrefix: null, leaf, displayPath, verifyBeforeCommit: () => {} });
+            }
+            try {
+                fs.mkdirSync(current);
+            } catch (mkdirErr) {
+                if (/** @type {NodeJS.ErrnoException} */ (mkdirErr).code !== 'EEXIST') {
+                    throw mkdirErr;
+                }
+            }
+            st = fs.lstatSync(current, { throwIfNoEntry: false });
+        }
+        if (!st || st.isSymbolicLink() || !st.isDirectory()) {
+            throw new Error(`target path parent symlink or non-directory rejected: ${relPath}`);
+        }
+        const curReal = fs.realpathSync(current);
+        const relCheck = path.relative(baseVerifiedReal, curReal);
+        if (relCheck.startsWith('..') || path.isAbsolute(relCheck)) {
+            throw new Error(`target path symlink escapes base directory: ${relPath}`);
+        }
+        current = curReal;
+    }
+    const parentStat = fs.lstatSync(current);
+    const parentReal = fs.realpathSync(current);
+    return fn({
+        exists: true,
+        dirPrefix: parentReal,
+        leaf,
+        displayPath: path.join(parentReal, leaf),
+        verifyBeforeCommit: () => {
+            const recheckStat = fs.lstatSync(parentReal);
+            const recheckReal = fs.realpathSync(parentReal);
+            const relCheck = path.relative(baseVerifiedReal, recheckReal);
+            if (
+                recheckStat.isSymbolicLink()
+                || !recheckStat.isDirectory()
+                || recheckReal !== parentReal
+                || (process.platform !== 'win32' && (recheckStat.dev !== parentStat.dev || recheckStat.ino !== parentStat.ino))
+                || relCheck.startsWith('..')
+                || path.isAbsolute(relCheck)
+            ) {
+                throw new Error(`parent directory changed during write: ${relPath}`);
+            }
+            const leafStat = fs.lstatSync(path.join(parentReal, leaf), { throwIfNoEntry: false });
+            if (leafStat && leafStat.isSymbolicLink()) {
+                throw new Error(`refusing to overwrite symlink target: ${displayPath}`);
+            }
+            if (leafStat && !leafStat.isFile()) {
+                throw new Error(`target path is not a regular file: ${displayPath}`);
+            }
+        },
+    });
+}
+
+/**
+ * Decode a rule file buffer as strict UTF-8, rejecting UTF-16/UTF-32 BOMs,
+ * NUL bytes, and invalid UTF-8 sequences so non-UTF-8 files are never corrupted.
+ * @param {Buffer} buf
+ * @returns {string}
+ */
+export function decodeUtf8TextBuffer(buf) {
+    if (
+        (buf.length >= 2 && ((buf[0] === 0xff && buf[1] === 0xfe) || (buf[0] === 0xfe && buf[1] === 0xff)))
+        || (buf.length >= 4 && ((buf[0] === 0x00 && buf[1] === 0x00 && buf[2] === 0xfe && buf[3] === 0xff)
+            || (buf[0] === 0xff && buf[1] === 0xfe && buf[2] === 0x00 && buf[3] === 0x00)))
+    ) {
+        throw new Error('Unsupported rule file encoding (UTF-16/UTF-32 BOM detected; expected UTF-8)');
+    }
+    if (buf.includes(0x00)) {
+        throw new Error('Unsupported rule file encoding (NUL byte detected; expected UTF-8 text)');
+    }
+    try {
+        return UTF8_DECODER.decode(buf);
+    } catch {
+        throw new Error('Unsupported rule file encoding (invalid UTF-8 byte sequence)');
+    }
+}
+
+/**
+ * Safely open and read an existing regular UTF-8 rule file from an anchored
+ * directory without following symlinks or blocking on FIFOs.
+ * @param {{ exists: boolean, dirPrefix: string | null, leaf: string, displayPath: string }} anchored
+ * @returns {{ exists: boolean, content: string | null, mode: number | null }}
+ */
+function readExistingRegularFileUtf8(anchored) {
+    if (!anchored.exists || !anchored.dirPrefix) {
+        return { exists: false, content: null, mode: null };
+    }
+    const accessPath = path.join(anchored.dirPrefix, anchored.leaf);
+    let fd = null;
+    try {
+        fd = fs.openSync(accessPath, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+    } catch (e) {
+        const code = /** @type {NodeJS.ErrnoException} */ (e).code;
+        if (code === 'ENOENT') {
+            return { exists: false, content: null, mode: null };
+        }
+        if (code === 'ELOOP') {
+            throw new Error(`refusing to read symlink target: ${anchored.displayPath}`);
+        }
+        if (code === 'EISDIR') {
+            throw new Error(`target path is not a regular file: ${anchored.displayPath}`);
+        }
+        throw new Error(`cannot read target file ${anchored.displayPath}: ${e instanceof Error ? e.message : String(e)}`);
+    }
+    try {
+        const st = fs.fstatSync(fd);
+        if (!st.isFile()) {
+            throw new Error(`target path is not a regular file: ${anchored.displayPath}`);
+        }
+        const buf = fs.readFileSync(fd);
+        const content = decodeUtf8TextBuffer(buf);
+        return { exists: true, content, mode: st.mode & 0o7777 };
+    } finally {
+        fs.closeSync(fd);
+    }
+}
+
+/**
+ * Quote a string as a POSIX single-quoted shell literal so Bash will not expand
+ * $, backticks, escapes, or spaces inside an installation path.
+ * @param {string} value
+ * @returns {string}
+ */
+export function shellSingleQuote(value) {
+    return `'${value.replace(/'/g, "'\\''")}'`;
+}
+
+/**
+ * Resolve the Tier 3 base directory and relative target path without touching disk.
  * @param {import('./generate-compatibility-table.mjs').AdapterEntry} adapter
  * @param {'project' | 'user'} scope
  * @param {string} projectDir
  * @param {string} homeDir
- * @returns {string}
+ * @returns {{ baseDir: string, relPath: string }}
  */
-export function resolveTier3TargetPath(adapter, scope, projectDir, homeDir) {
+function resolveTier3TargetParts(adapter, scope, projectDir, homeDir) {
     if (!adapter.rule_target) {
         throw new Error(`Adapter ${adapter.id} does not declare a rule_target`);
     }
     if (scope === 'project') {
-        return resolveContainedTargetPath(projectDir, adapter.rule_target.project);
+        return { baseDir: projectDir, relPath: adapter.rule_target.project };
     }
     const userTarget = adapter.rule_target.user;
     if (!userTarget) {
@@ -185,45 +477,110 @@ export function resolveTier3TargetPath(adapter, scope, projectDir, homeDir) {
     if (!userTarget.startsWith('~/')) {
         throw new Error(`Unsupported user rule_target format for ${adapter.id}: ${userTarget}`);
     }
-    const relHome = userTarget.slice(2);
-    return resolveContainedTargetPath(homeDir, relHome);
+    return { baseDir: homeDir, relPath: userTarget.slice(2) };
 }
 
 /**
- * Render the marker-delimited portable rule block with <OCTOPUS_ROOT> resolved.
+ * Resolve the destination rule file path for a Tier 3 adapter.
+ * @param {import('./generate-compatibility-table.mjs').AdapterEntry} adapter
+ * @param {'project' | 'user'} scope
+ * @param {string} projectDir
+ * @param {string} homeDir
+ * @returns {string}
+ */
+export function resolveTier3TargetPath(adapter, scope, projectDir, homeDir) {
+    const parts = resolveTier3TargetParts(adapter, scope, projectDir, homeDir);
+    return resolveContainedTargetPath(parts.baseDir, parts.relPath);
+}
+
+/**
+ * Render the marker-delimited portable rule block with <OCTOPUS_ROOT> resolved
+ * and double-quoted shell command paths converted to single-quoted shell literals.
  * @param {string} portableMarkdown
  * @param {string} resolvedRoot
  * @returns {string}
  */
 export function renderRuleBlock(portableMarkdown, resolvedRoot) {
     const normalized = portableMarkdown.replace(/\r\n/g, '\n').trimEnd();
-    const substituted = normalized.replaceAll('<OCTOPUS_ROOT>', () => resolvedRoot);
+    const shellQuoted = normalized.replace(/"<OCTOPUS_ROOT>([^"\r\n]*)"/g, (_match, suffix) => (
+        shellSingleQuote(`${resolvedRoot}${suffix}`)
+    ));
+    const substituted = shellQuoted.replaceAll('<OCTOPUS_ROOT>', () => resolvedRoot);
     return `${ADAPTER_BEGIN_MARKER}\n${substituted}\n${ADAPTER_END_MARKER}\n`;
 }
 
 /**
- * Count non-overlapping occurrences of needle in haystack.
- * @param {string} haystack
- * @param {string} needle
- * @returns {number}
+ * Parse standalone adapter block delimiters while preserving exact character
+ * offsets and line endings. Rejects inline, indented, duplicate, unpaired, or
+ * reversed markers so user prose is never silently replaced.
+ * @param {string} text
+ * @returns {{
+ *   state: 'absent' | 'valid' | 'malformed',
+ *   reason?: string,
+ *   startOffset?: number,
+ *   endOffset?: number,
+ *   blockEol?: '\r\n' | '\n',
+ * }}
  */
-function countOccurrences(haystack, needle) {
-    let count = 0;
-    let pos = 0;
-    while (true) {
-        const idx = haystack.indexOf(needle, pos);
-        if (idx === -1) {
-            return count;
+export function parseAdapterMarkers(text) {
+    /** @type {Array<{ line: number, start: number, end: number, eol: string }>} */
+    const begins = [];
+    /** @type {Array<{ line: number, start: number, end: number, eol: string }>} */
+    const ends = [];
+    const lineRe = /([^\r\n]*)(\r\n|\n|$)/g;
+    let lineNum = 0;
+    let match;
+    while ((match = lineRe.exec(text)) !== null) {
+        if (match[0].length === 0 && match.index === text.length) {
+            break;
         }
-        count += 1;
-        pos = idx + needle.length;
+        lineNum += 1;
+        const body = match[1];
+        const eol = match[2];
+        const start = match.index;
+        const end = start + match[0].length;
+        if (body === ADAPTER_BEGIN_MARKER) {
+            begins.push({ line: lineNum, start, end, eol });
+        } else if (body === ADAPTER_END_MARKER) {
+            ends.push({ line: lineNum, start, end, eol });
+        } else if (body.includes(ADAPTER_BEGIN_MARKER) || body.includes(ADAPTER_END_MARKER)) {
+            return {
+                state: 'malformed',
+                reason: `Ambiguous inline or indented adapter marker on line ${lineNum}; delimiters must appear alone on their own line`,
+            };
+        }
+        if (match.index + match[0].length >= text.length) {
+            break;
+        }
     }
+
+    if (begins.length === 0 && ends.length === 0) {
+        return { state: 'absent' };
+    }
+    if (begins.length !== 1 || ends.length !== 1) {
+        return {
+            state: 'malformed',
+            reason: `Malformed adapter markers: expected one standalone begin/end pair, found ${begins.length} begin and ${ends.length} end`,
+        };
+    }
+    if (ends[0].start < begins[0].start) {
+        return {
+            state: 'malformed',
+            reason: 'Malformed adapter markers: end marker appears before begin marker',
+        };
+    }
+    return {
+        state: 'valid',
+        startOffset: begins[0].start,
+        endOffset: ends[0].end,
+        blockEol: begins[0].eol === '\r\n' || ends[0].eol === '\r\n' ? '\r\n' : '\n',
+    };
 }
 
 /**
  * Splice a marker-delimited adapter block into existing file content.
- * Preserves surrounding user prose and CRLF line endings; rejects duplicate or
- * malformed markers.
+ * Preserves exact bytes and line endings of surrounding user prose; rejects
+ * inline, duplicate, unpaired, or reversed markers.
  * @param {string | null} existingContent
  * @param {string} renderedBlock
  * @returns {{ content: string, action: 'create' | 'update' | 'unchanged' }}
@@ -234,38 +591,41 @@ export function spliceRuleBlock(existingContent, renderedBlock) {
         return { content: blockLf, action: 'create' };
     }
 
-    const usesCrlf = existingContent.includes('\r\n');
-    const normalized = existingContent.replace(/\r\n/g, '\n');
-    const beginCount = countOccurrences(normalized, ADAPTER_BEGIN_MARKER);
-    const endCount = countOccurrences(normalized, ADAPTER_END_MARKER);
-
-    if (beginCount === 0 && endCount === 0) {
-        const trimmed = normalized.replace(/\n+$/, '');
-        const combinedLf = trimmed.length > 0 ? `${trimmed}\n\n${blockLf}` : blockLf;
-        const output = usesCrlf ? combinedLf.replace(/\n/g, '\r\n') : combinedLf;
-        return { content: output, action: 'update' };
+    const parsed = parseAdapterMarkers(existingContent);
+    if (parsed.state === 'malformed') {
+        throw new Error(parsed.reason || 'Malformed adapter markers');
     }
 
-    if (beginCount !== 1 || endCount !== 1) {
-        throw new Error(
-            `Malformed adapter markers: expected one begin/end pair, found ${beginCount} begin and ${endCount} end`,
-        );
+    if (parsed.state === 'absent') {
+        const hasCrlf = existingContent.includes('\r\n');
+        const hasBareLf = /(?:^|[^\r])\n/.test(existingContent);
+        const eol = hasCrlf && !hasBareLf ? '\r\n' : '\n';
+        const blockOut = eol === '\r\n' ? blockLf.replace(/\n/g, '\r\n') : blockLf;
+
+        // Preserve every byte of user prose (including mixed line endings) up through
+        // the last non-empty line and its original line terminator.
+        const trimmedBody = existingContent.replace(/(?:\r\n|\n)+$/, '');
+        if (trimmedBody.length === 0) {
+            return { content: blockOut, action: 'update' };
+        }
+        const trailing = existingContent.slice(trimmedBody.length);
+        let firstTrailingEol = '';
+        if (trailing.startsWith('\r\n')) {
+            firstTrailingEol = '\r\n';
+        } else if (trailing.startsWith('\n')) {
+            firstTrailingEol = '\n';
+        }
+        const prefix = firstTrailingEol
+            ? `${trimmedBody}${firstTrailingEol}${eol}`
+            : `${trimmedBody}${eol}${eol}`;
+        return { content: `${prefix}${blockOut}`, action: 'update' };
     }
 
-    const startIdx = normalized.indexOf(ADAPTER_BEGIN_MARKER);
-    const endIdx = normalized.indexOf(ADAPTER_END_MARKER);
-    if (endIdx < startIdx) {
-        throw new Error('Malformed adapter markers: end marker appears before begin marker');
-    }
-
-    const afterEndIdx = endIdx + ADAPTER_END_MARKER.length;
-    const before = normalized.slice(0, startIdx);
-    let after = normalized.slice(afterEndIdx);
-    if (after.startsWith('\n')) {
-        after = after.slice(1);
-    }
-    const combinedLf = `${before}${blockLf}${after}`;
-    const output = usesCrlf ? combinedLf.replace(/\n/g, '\r\n') : combinedLf;
+    const before = existingContent.slice(0, parsed.startOffset);
+    const after = existingContent.slice(parsed.endOffset);
+    const eol = parsed.blockEol || '\n';
+    const blockOut = eol === '\r\n' ? blockLf.replace(/\n/g, '\r\n') : blockLf;
+    const output = `${before}${blockOut}${after}`;
     return {
         content: output,
         action: output === existingContent ? 'unchanged' : 'update',
@@ -273,24 +633,21 @@ export function spliceRuleBlock(existingContent, renderedBlock) {
 }
 
 /**
- * Atomically write content to targetPath while preserving restrictive modes on
- * existing files and avoiding pre-existing temp-file races.
- * @param {string} targetPath
+ * Atomically commit content inside an anchored directory handle while preserving
+ * restrictive modes on existing files and avoiding pre-existing temp-file races.
+ * @param {{ dirPrefix: string, leaf: string, verifyBeforeCommit: () => void }} anchored
  * @param {string} content
+ * @param {number | null} existingMode
  */
-export function writeFileAtomicallyPreservingMode(targetPath, content) {
-    fs.mkdirSync(path.dirname(targetPath), { recursive: true });
-    const existingStat = fs.statSync(targetPath, { throwIfNoEntry: false });
-    const existingMode = existingStat ? (existingStat.mode & 0o7777) : null;
+function commitAnchoredFilePreservingMode(anchored, content, existingMode) {
     const createMode = existingMode !== null ? existingMode : 0o644;
-    const tmpFile = path.join(
-        path.dirname(targetPath),
-        `.${path.basename(targetPath)}.tmp.${process.pid}.${crypto.randomBytes(6).toString('hex')}`,
-    );
+    const tmpName = `.${anchored.leaf}.tmp.${process.pid}.${crypto.randomBytes(6).toString('hex')}`;
+    const tmpPath = path.join(anchored.dirPrefix, tmpName);
+    const dstPath = path.join(anchored.dirPrefix, anchored.leaf);
     let fd = null;
     let created = false;
     try {
-        fd = fs.openSync(tmpFile, 'wx', createMode);
+        fd = fs.openSync(tmpPath, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, createMode);
         created = true;
         if (existingMode !== null && process.platform !== 'win32') {
             fs.fchmodSync(fd, existingMode);
@@ -302,7 +659,8 @@ export function writeFileAtomicallyPreservingMode(targetPath, content) {
         }
         fs.closeSync(fd);
         fd = null;
-        fs.renameSync(tmpFile, targetPath);
+        anchored.verifyBeforeCommit();
+        fs.renameSync(tmpPath, dstPath);
         created = false;
     } finally {
         if (fd !== null) {
@@ -314,12 +672,42 @@ export function writeFileAtomicallyPreservingMode(targetPath, content) {
         }
         if (created) {
             try {
-                fs.rmSync(tmpFile, { force: true });
+                fs.rmSync(tmpPath, { force: true });
             } catch {
                 // Best-effort temp cleanup.
             }
         }
     }
+}
+
+/**
+ * Atomically write content to targetPath while preserving restrictive modes on
+ * existing files and avoiding pre-existing temp-file races.
+ * @param {string} targetPath
+ * @param {string} content
+ */
+export function writeFileAtomicallyPreservingMode(targetPath, content) {
+    const resolved = path.resolve(targetPath);
+    const parentDir = path.dirname(resolved);
+    const leaf = path.basename(resolved);
+    withAnchoredTarget(parentDir, leaf, { createDirs: true }, (anchored) => {
+        if (!anchored.dirPrefix) {
+            throw new Error(`unable to anchor parent directory for ${targetPath}`);
+        }
+        const existing = fs.lstatSync(path.join(anchored.dirPrefix, anchored.leaf), { throwIfNoEntry: false });
+        if (existing && existing.isSymbolicLink()) {
+            throw new Error(`refusing to overwrite symlink target: ${targetPath}`);
+        }
+        if (existing && !existing.isFile()) {
+            throw new Error(`target path is not a regular file: ${targetPath}`);
+        }
+        const existingMode = existing ? (existing.mode & 0o7777) : null;
+        commitAnchoredFilePreservingMode(
+            { dirPrefix: anchored.dirPrefix, leaf: anchored.leaf, verifyBeforeCommit: anchored.verifyBeforeCommit },
+            content,
+            existingMode,
+        );
+    });
 }
 
 /**
@@ -462,88 +850,93 @@ export function inspectHostAdapter(root, rawHost, opts = {}) {
     }
 
     if (adapter.tier === 3 && adapter.rule_target) {
-        let projectTarget = null;
-        let userTarget = null;
-        let pathError = null;
-        try {
-            projectTarget = resolveTier3TargetPath(adapter, 'project', projectDir, homeDir);
-        } catch (e) {
-            pathError = e instanceof Error ? e.message : String(e);
-        }
-        if (adapter.rule_target.user) {
+        /**
+         * Inspect one Tier 3 scope target using the same anchored containment,
+         * non-blocking UTF-8 reader, and standalone-line marker parser as adapt.
+         * @param {'project' | 'user'} targetScope
+         * @returns {{ state: 'absent' | 'valid' | 'malformed' | 'unusable', targetPath: string, reason?: string }}
+         */
+        const inspectScopeTarget = (targetScope) => {
+            let parts;
             try {
-                userTarget = resolveTier3TargetPath(adapter, 'user', projectDir, homeDir);
+                parts = resolveTier3TargetParts(adapter, targetScope, projectDir, homeDir);
             } catch (e) {
-                if (!pathError) {
-                    pathError = e instanceof Error ? e.message : String(e);
-                }
-            }
-        }
-        /** @param {string | null} filePath @returns {'valid' | 'malformed' | 'absent'} */
-        const inspectMarkerState = (filePath) => {
-            if (!filePath) {
-                return 'absent';
-            }
-            const st = fs.lstatSync(filePath, { throwIfNoEntry: false });
-            if (!st || !st.isFile()) {
-                return 'absent';
+                return { state: 'unusable', targetPath: '', reason: e instanceof Error ? e.message : String(e) };
             }
             try {
-                const txt = fs.readFileSync(filePath, 'utf8').replace(/\r\n/g, '\n');
-                const beginCount = countOccurrences(txt, ADAPTER_BEGIN_MARKER);
-                const endCount = countOccurrences(txt, ADAPTER_END_MARKER);
-                if (beginCount === 0 && endCount === 0) {
-                    return 'absent';
-                }
-                if (beginCount === 1 && endCount === 1 && txt.indexOf(ADAPTER_BEGIN_MARKER) < txt.indexOf(ADAPTER_END_MARKER)) {
-                    return 'valid';
-                }
-                return 'malformed';
-            } catch {
-                return 'absent';
+                return withAnchoredTarget(parts.baseDir, parts.relPath, { createDirs: false }, (anchored) => {
+                    const file = readExistingRegularFileUtf8(anchored);
+                    if (!file.exists || file.content === null) {
+                        return { state: 'absent', targetPath: anchored.displayPath };
+                    }
+                    const parsed = parseAdapterMarkers(file.content);
+                    if (parsed.state === 'valid') {
+                        return { state: 'valid', targetPath: anchored.displayPath };
+                    }
+                    if (parsed.state === 'malformed') {
+                        return { state: 'malformed', targetPath: anchored.displayPath, reason: parsed.reason };
+                    }
+                    return { state: 'absent', targetPath: anchored.displayPath };
+                });
+            } catch (e) {
+                return {
+                    state: 'unusable',
+                    targetPath: path.join(parts.baseDir, parts.relPath),
+                    reason: e instanceof Error ? e.message : String(e),
+                };
             }
         };
-        const projectState = inspectMarkerState(projectTarget);
-        const userState = inspectMarkerState(userTarget);
-        if (pathError) {
+
+        const projectState = inspectScopeTarget('project');
+        const userState = adapter.rule_target.user ? inspectScopeTarget('user') : { state: 'absent', targetPath: '' };
+
+        if (projectState.state === 'unusable') {
             checks.push({
                 name: 'host-adapter-rule',
                 category: 'installation',
                 status: 'fail',
-                message: `${adapter.name} rule target path is unsafe`,
-                detail: pathError,
+                message: `${adapter.name} project rule target is unusable`,
+                detail: projectState.reason || projectState.targetPath || adapter.rule_target.project,
             });
-        } else if (projectState === 'malformed') {
+        } else if (userState.state === 'unusable') {
+            checks.push({
+                name: 'host-adapter-rule',
+                category: 'installation',
+                status: 'fail',
+                message: `${adapter.name} user rule target is unusable`,
+                detail: userState.reason || userState.targetPath || adapter.rule_target.user || '',
+            });
+        } else if (projectState.state === 'malformed') {
             checks.push({
                 name: 'host-adapter-rule',
                 category: 'installation',
                 status: 'fail',
                 message: `${adapter.name} project rule file has malformed adapter markers`,
-                detail: projectTarget || adapter.rule_target.project,
+                detail: projectState.reason || projectState.targetPath || adapter.rule_target.project,
             });
-        } else if (userState === 'malformed') {
+        } else if (userState.state === 'malformed') {
             checks.push({
                 name: 'host-adapter-rule',
                 category: 'installation',
                 status: 'fail',
                 message: `${adapter.name} user rule file has malformed adapter markers`,
-                detail: userTarget || adapter.rule_target.user || '',
+                detail: userState.reason || userState.targetPath || adapter.rule_target.user || '',
             });
-        } else if (projectState === 'valid') {
+        } else if (projectState.state === 'valid') {
             checks.push({
                 name: 'host-adapter-rule',
                 category: 'installation',
                 status: 'pass',
                 message: `${adapter.name} project rule file is adapted`,
-                detail: projectTarget || adapter.rule_target.project,
+                detail: projectState.targetPath || adapter.rule_target.project,
             });
-        } else if (userState === 'valid') {
+        } else if (userState.state === 'valid') {
             checks.push({
                 name: 'host-adapter-rule',
                 category: 'installation',
                 status: 'pass',
                 message: `${adapter.name} user rule file is adapted`,
-                detail: userTarget || adapter.rule_target.user || '',
+                detail: userState.targetPath || adapter.rule_target.user || '',
             });
         } else {
             checks.push({
@@ -803,9 +1196,9 @@ export function main(argv, io = {}) {
     }
 
     // Tier 3: marker-delimited rule file (project or user scope).
-    let targetPath;
+    let targetParts;
     try {
-        targetPath = resolveTier3TargetPath(adapter, effectiveScope, projectDir, homeDir);
+        targetParts = resolveTier3TargetParts(adapter, effectiveScope, projectDir, homeDir);
     } catch (e) {
         err(`Error: ${e instanceof Error ? e.message : String(e)}\n`);
         return 1;
@@ -815,35 +1208,33 @@ export function main(argv, io = {}) {
     const portableMd = fs.readFileSync(portableAbs, 'utf8');
     const block = renderRuleBlock(portableMd, physicalRoot);
 
-    const targetStat = fs.lstatSync(targetPath, { throwIfNoEntry: false });
-    if (targetStat) {
-        if (targetStat.isSymbolicLink()) {
-            err(`Error: refusing to overwrite symlink target: ${targetPath}\n`);
-            return 1;
-        }
-        if (!targetStat.isFile()) {
-            err(`Error: target path is not a regular file: ${targetPath}\n`);
-            return 1;
-        }
-    }
-    const existingContent = targetStat ? fs.readFileSync(targetPath, 'utf8') : null;
+    let targetPath;
     let spliced;
+    let written = false;
     try {
-        spliced = spliceRuleBlock(existingContent, block);
+        const outcome = withAnchoredTarget(targetParts.baseDir, targetParts.relPath, { createDirs: !dryRun }, (anchored) => {
+            const existing = readExistingRegularFileUtf8(anchored);
+            const next = spliceRuleBlock(existing.content, block);
+            let didWrite = false;
+            if (!dryRun && next.action !== 'unchanged') {
+                if (!anchored.dirPrefix) {
+                    throw new Error(`unable to anchor parent directory for ${anchored.displayPath}`);
+                }
+                commitAnchoredFilePreservingMode(
+                    { dirPrefix: anchored.dirPrefix, leaf: anchored.leaf, verifyBeforeCommit: anchored.verifyBeforeCommit },
+                    next.content,
+                    existing.mode,
+                );
+                didWrite = true;
+            }
+            return { targetPath: anchored.displayPath, spliced: next, written: didWrite };
+        });
+        targetPath = outcome.targetPath;
+        spliced = outcome.spliced;
+        written = outcome.written;
     } catch (e) {
         err(`Error: ${e instanceof Error ? e.message : String(e)}\n`);
         return 1;
-    }
-
-    let written = false;
-    if (!dryRun && spliced.action !== 'unchanged') {
-        try {
-            writeFileAtomicallyPreservingMode(targetPath, spliced.content);
-            written = true;
-        } catch (e) {
-            err(`Error writing ${targetPath}: ${e instanceof Error ? e.message : String(e)}\n`);
-            return 1;
-        }
     }
 
     const result = {
@@ -879,7 +1270,17 @@ export function main(argv, io = {}) {
     return 0;
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-    const code = main(process.argv.slice(2));
-    process.exit(code);
+function isDirectEntrypoint() {
+    if (!process.argv[1]) {
+        return false;
+    }
+    try {
+        return fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url));
+    } catch {
+        return path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+    }
+}
+
+if (isDirectEntrypoint()) {
+    process.exitCode = main(process.argv.slice(2));
 }

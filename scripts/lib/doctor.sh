@@ -2062,8 +2062,20 @@ EOF
 
 doctor_check_host_adapter() {
     local requested_host="$1"
-    local plugin_root="${PLUGIN_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}"
-    local adapt_script="${plugin_root}/scripts/adapt.mjs"
+    local self_root="${PLUGIN_DIR:-$(CDPATH='' cd -P -- "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)}"
+    local plugin_root="$self_root"
+    local _hr_lib="${_doctor_lib_dir:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}/host-runtime.sh"
+    if ! declare -f octo_resolve_plugin_root >/dev/null 2>&1 && [[ -r "$_hr_lib" ]]; then
+        # shellcheck source=host-runtime.sh
+        source "$_hr_lib" 2>/dev/null || true
+    fi
+    if declare -f octo_resolve_plugin_root >/dev/null 2>&1; then
+        plugin_root="$(octo_resolve_plugin_root "$self_root" || printf '%s' "$self_root")"
+    fi
+    local adapt_script="${self_root}/scripts/adapt.mjs"
+    if [[ -f "${plugin_root}/scripts/adapt.mjs" ]]; then
+        adapt_script="${plugin_root}/scripts/adapt.mjs"
+    fi
 
     if [[ ! -f "$adapt_script" ]]; then
         doctor_add "host-adapter-registry" "installation" "fail" \
