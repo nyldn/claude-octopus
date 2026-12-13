@@ -463,6 +463,49 @@ for evaluation in verdicts rounded-score partial-verdict integer-zero integer-on
     ); then test_pass; else test_fail "valid $evaluation was rejected or used the wrong score"; fi
 done
 
+for report_state in fresh existing; do
+    test_case "Factory preserves report evidence after a short write ($report_state)"
+    if (
+        source "$PROJECT_ROOT/scripts/lib/factory-spec.sh"
+        report_run="$TEST_TMP_DIR/report-short-write-$report_state"
+        mkdir -p "$report_run" || exit 1
+        report_file="$report_run/factory-report.md"
+        session_file="$report_run/session.json"
+        jq -n --arg run_id "${report_run##*/}" \
+            '{$run_id, status:"initialized", started_at:"2026-01-01T00:00:00Z"}' > "$session_file" || exit 1
+        printf '%s\n' '{"satisfaction_target":0.85,"composite":1,"verdict":"PASS",
+            "behavior_coverage":1,"constraint_adherence":1,"holdout_pass_rate":1,"quality":1}' \
+            > "$report_run/satisfaction-scores.json" || exit 1
+        if [[ "$report_state" == existing ]]; then
+            printf 'previous complete report\n' > "$report_run/expected-report"
+            cp "$report_run/expected-report" "$report_file" || exit 1
+        fi
+
+        cat() {
+            if [[ "$#" == 0 ]]; then
+                printf 'partial new report\n'
+                : > "$report_run/write-attempted"
+                return 42
+            fi
+            command cat "$@"
+        }
+        if generate_factory_report "$report_run" 0.85 1 PASS 1; then exit 1; fi
+        unset -f cat
+        [[ -f "$report_run/write-attempted" ]] || exit 1
+        jq -e '.status == "initialized"' "$session_file" >/dev/null || exit 1
+        [[ -z "$(find "$report_run" -maxdepth 1 -name '.factory-report.*' -print -quit)" ]] || exit 1
+        if [[ "$report_state" == existing ]]; then
+            cmp -s "$report_run/expected-report" "$report_file" || exit 1
+        else
+            [[ ! -e "$report_file" ]] || exit 1
+        fi
+
+        generate_factory_report "$report_run" 0.85 1 PASS 1 &&
+            grep -Fq '## Verdict:' "$report_file" &&
+            jq -e '.status == "completed"' "$session_file" >/dev/null
+    ); then test_pass; else test_fail "short write changed the published report or prevented retry"; fi
+done
+
 for consumer_case in integer-zero markdown-zero verdict-zero negated-verdict ambiguous-verdict mixed-negated mixed-ambiguous contradictory-score scored-incomplete-verdict incomplete-verdict duplicate-verdict wrong-verdict complete-verdict rounded-verdict precise-verdict out-of-range-verdict duplicate-score malformed-first-score signed-zero retry-score score-write-failure report-write-failure report-state-failure report-session-missing report-session-empty \
                      report-session-mismatched report-score-replaced report-verdict-replaced report-holdout-replaced report-precise-holdout report-success; do
     test_case "factory passes validated $consumer_case to the real satisfaction consumer"

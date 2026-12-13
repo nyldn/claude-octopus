@@ -29,6 +29,7 @@ const USER_HOME_PATH_RE = /^~\/(?:[^/\\\r\n\0]+\/)*[^/\\\r\n\0]+$/;
 /**
  * @typedef {Object} RuleTarget
  * @property {string} project
+ * @property {string[]} [precedence]
  * @property {string | null} user
  * @property {string} format
  */
@@ -143,6 +144,104 @@ export function loadAdapterRegistry(root = DEFAULT_ROOT) {
         throw new Error(`Missing adapter registry: ${filePath}`);
     }
     return JSON.parse(fs.readFileSync(filePath, 'utf8'));
+}
+
+const OPENCODE_ALLOWED_KEYS = new Set(['$schema', 'instructions', 'skills']);
+const OPENCODE_FORBIDDEN_KEYS = new Set(['hooks', 'hooksFile', 'hooksPath', 'plugin', 'plugins']);
+
+/**
+ * Recursively reject symlinks anywhere inside a packaged skills tree.
+ * @param {string} realRoot
+ * @param {string} dirPath
+ * @param {string} label
+ * @param {string[]} errors
+ */
+function checkNoNestedSymlinks(realRoot, dirPath, label, errors) {
+    const stack = [dirPath];
+    while (stack.length > 0) {
+        const current = /** @type {string} */ (stack.pop());
+        for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
+            const full = path.join(current, entry.name);
+            const lst = fs.lstatSync(full);
+            if (lst.isSymbolicLink()) {
+                errors.push(`${label} must not contain symlinks: ${path.relative(realRoot, full).split(path.sep).join('/')}`);
+                continue;
+            }
+            if (lst.isDirectory()) {
+                stack.push(full);
+            }
+        }
+    }
+}
+
+/**
+ * Validate the root OpenCode/Kilo opencode.json: hook/plugin-free, strict
+ * schema URL, allowed top-level keys, and contained non-symlink portable
+ * instructions/skills paths that never expose Claude-specific skills/.
+ * @param {string} root
+ * @param {string} label
+ * @param {Record<string, any>} parsed
+ * @param {string[]} errors
+ */
+function validateOpencodeManifest(root, label, parsed, errors) {
+    for (const key of ['plugin', 'plugins']) {
+        if (Object.hasOwn(parsed, key)) {
+            errors.push(`${label} must not declare ${key}`);
+        }
+    }
+    const extraKeys = Object.keys(parsed).filter((k) => !OPENCODE_ALLOWED_KEYS.has(k) && !OPENCODE_FORBIDDEN_KEYS.has(k));
+    if (extraKeys.length > 0) {
+        errors.push(`${label} declares unsupported top-level key(s): ${extraKeys.join(', ')}`);
+    }
+    if (parsed.$schema !== 'https://opencode.ai/config.json') {
+        errors.push(`${label} $schema must be https://opencode.ai/config.json`);
+    }
+    const realRoot = fs.realpathSync(root);
+    for (const [key, required, wantDir] of [['instructions', 'portable/OCTOPUS.md', false], ['skills', 'portable-skills', true]]) {
+        const entries = parsed[key];
+        if (!Array.isArray(entries) || entries.length === 0 || !entries.every((e) => typeof e === 'string' && e)) {
+            errors.push(`${label} ${key} must be a non-empty array of relative paths`);
+            continue;
+        }
+        /** @type {string[]} */
+        const resolvedRels = [];
+        for (const entry of entries) {
+            try {
+                const resolved = resolveRepoRelativePath(realRoot, entry);
+                const lexical = path.resolve(realRoot, entry);
+                if (resolved !== lexical) {
+                    errors.push(`${label} ${key} must not traverse symlinks: ${entry}`);
+                    continue;
+                }
+                const relPosix = path.relative(realRoot, resolved).split(path.sep).join('/');
+                resolvedRels.push(relPosix);
+                const disallowedSkillRoots = ['skills', '.claude/skills', 'codex-skills'];
+                const exposesDisallowedSkills =
+                    relPosix === '' ||
+                    relPosix === '.' ||
+                    disallowedSkillRoots.some(
+                        (bad) => relPosix === bad || relPosix.startsWith(`${bad}/`) || bad.startsWith(`${relPosix}/`)
+                    );
+                if (key === 'skills' && exposesDisallowedSkills) {
+                    errors.push(`${label} skills must not expose Claude-specific skills: ${entry}`);
+                    continue;
+                }
+                const st = fs.statSync(resolved, { throwIfNoEntry: false });
+                if (!st || (wantDir ? !st.isDirectory() : !st.isFile())) {
+                    errors.push(`${label} ${key} target missing or wrong type: ${entry}`);
+                    continue;
+                }
+                if (wantDir) {
+                    checkNoNestedSymlinks(realRoot, resolved, `${label} ${key}`, errors);
+                }
+            } catch (err) {
+                errors.push(`${label} ${key}: ${err instanceof Error ? err.message : String(err)}`);
+            }
+        }
+        if (!resolvedRels.includes(required)) {
+            errors.push(`${label} ${key} must include ${required}`);
+        }
+    }
 }
 
 /**
@@ -339,6 +438,9 @@ export function validateAdapterRegistry(root, registry) {
                                             }
                                         }
                                     }
+                                    if (relPath === 'opencode.json') {
+                                        validateOpencodeManifest(root, `${label}: ${relPath}`, parsed, errors);
+                                    }
                                     if (Array.isArray(parsed.plugins)) {
                                         parsed.plugins.forEach((entry, idx) => {
                                             if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
@@ -403,8 +505,15 @@ export function validateAdapterRegistry(root, registry) {
                 ) {
                     errors.push(`${label}: Tier 3 adapter must declare rule_target with format=marker-block`);
                 } else {
+                    const resolvedRootAbs = fs.existsSync(root) ? fs.realpathSync(root) : path.resolve(root);
+                    let resolvedProjectTarget = null;
                     try {
-                        resolveRepoRelativePath(root, adapter.rule_target.project);
+                        resolvedProjectTarget = resolveRepoRelativePath(root, adapter.rule_target.project);
+                        if (resolvedProjectTarget === resolvedRootAbs) {
+                            errors.push(
+                                `${label}: rule_target.project (${adapter.rule_target.project}) must point to a file inside the project, not the project root`,
+                            );
+                        }
                     } catch (err) {
                         errors.push(`${label}: rule_target.project: ${err instanceof Error ? err.message : String(err)}`);
                     }
@@ -412,6 +521,52 @@ export function validateAdapterRegistry(root, registry) {
                         errors.push(
                             `${label}: rule_target.user must be null or a safe ~/ path, got: ${JSON.stringify(adapter.rule_target.user)}`,
                         );
+                    }
+                    if (Object.hasOwn(adapter.rule_target, 'precedence')) {
+                        const prec = adapter.rule_target.precedence;
+                        if (!Array.isArray(prec) || prec.length === 0) {
+                            errors.push(`${label}: rule_target.precedence must be a non-empty array of relative paths`);
+                        } else {
+                            const seenPrec = new Set();
+                            const seenPrecResolved = new Set();
+                            for (const rel of prec) {
+                                if (typeof rel !== 'string' || !rel.trim()) {
+                                    errors.push(`${label}: rule_target.precedence entries must be non-empty strings`);
+                                    continue;
+                                }
+                                if (seenPrec.has(rel)) {
+                                    errors.push(`${label}: rule_target.precedence contains duplicate entry: ${rel}`);
+                                    continue;
+                                }
+                                seenPrec.add(rel);
+                                try {
+                                    const resolvedPrec = resolveRepoRelativePath(root, rel);
+                                    if (resolvedPrec === resolvedRootAbs) {
+                                        errors.push(
+                                            `${label}: rule_target.precedence (${rel}) must point to a file inside the project, not the project root`,
+                                        );
+                                        continue;
+                                    }
+                                    if (seenPrecResolved.has(resolvedPrec)) {
+                                        errors.push(`${label}: rule_target.precedence contains duplicate entry: ${rel}`);
+                                        continue;
+                                    }
+                                    seenPrecResolved.add(resolvedPrec);
+                                } catch (err) {
+                                    errors.push(
+                                        `${label}: rule_target.precedence (${rel}): ${err instanceof Error ? err.message : String(err)}`,
+                                    );
+                                }
+                            }
+                            if (
+                                !seenPrec.has(adapter.rule_target.project)
+                                && (!resolvedProjectTarget || !seenPrecResolved.has(resolvedProjectTarget))
+                            ) {
+                                errors.push(
+                                    `${label}: rule_target.precedence must include rule_target.project (${adapter.rule_target.project})`,
+                                );
+                            }
+                        }
                     }
                 }
             } else if (adapter.rule_target !== null) {

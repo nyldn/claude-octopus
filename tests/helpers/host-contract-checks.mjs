@@ -107,7 +107,7 @@ export function validatePackageFiles(npm) {
     assert.ok(Array.isArray(npm.files));
     for (const entry of [
         '.claude-plugin/', '.codex-plugin/', '.cursor-plugin/', '.factory-plugin/',
-        '.github/plugin/', '.opencode/', 'adapters/',
+        '.github/plugin/', '.opencode/', 'opencode.json', 'adapters/',
         'scripts/', 'hooks/', 'skills/', 'codex-skills/', 'portable/', 'portable-skills/',
     ]) {
         assert.ok(npm.files.includes(entry), 'package.json files must include ' + entry);

@@ -266,7 +266,7 @@ with tempfile.TemporaryDirectory(prefix='release-readonly-', dir=sys.argv[2]) as
     (root / 'adapters/devin/AGENTS.md').write_text('# Portable fixture\n')
     (root / 'package.json').write_text(json.dumps({'version': version, 'files': [
         '.claude-plugin/', '.codex-plugin/', '.cursor-plugin/', '.factory-plugin/',
-        '.github/plugin/', '.opencode/', '.mcp.json', 'adapters/', 'bin/', 'managed-settings.d/',
+        '.github/plugin/', '.opencode/', 'opencode.json', '.mcp.json', 'adapters/', 'bin/', 'managed-settings.d/',
         'portable/', 'portable-skills/', 'skills/', 'docs/']}, indent=2))
     (root / 'README.md').write_text('Version-' + version + '\n')
     (root / 'CHANGELOG.md').write_text('## [' + version + '] - 2026-01-01\n\nFixture release.\n')
