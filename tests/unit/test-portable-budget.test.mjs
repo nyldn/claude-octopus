@@ -494,9 +494,12 @@ export function parseSkillFrontmatterJs(raw) {
                 }
                 return inner.replace(/''/g, "'");
             }
+            if (val === '' || /^(?:~|null|Null|NULL)$/.test(val)) {
+                return null;
+            }
             return val;
         }
-        return '';
+        return null;
     };
 
     const name = readScalar('name');
@@ -973,11 +976,19 @@ test('portable-skills/ stays within size budgets, matches codex-skills/ coverage
         );
         assert.throws(() => assertPortableSkillsBudget(finalBlockDir, null), /description length 1025 exceeds limit/);
 
-        // 18. Explicit YAML null fails closed in parseSkillFrontmatter and PyYAML batch failures throw instead of falling back.
-        assert.equal(
-            parseSkillFrontmatter('---\nname: demo-skill\ndescription: null\ndisable-model-invocation: true\n---\n\nBody.\n'),
-            null,
-        );
+        // 18. Explicit YAML null fails closed in both PyYAML and JS fallback while quoted "null" stays a string;
+        // PyYAML batch failures throw instead of falling back.
+        for (const nullVal of ['null', 'Null', 'NULL', '~', '']) {
+            const nullDoc = `---\nname: demo-skill\ndescription: ${nullVal}\ndisable-model-invocation: true\n---\n\nBody.\n`;
+            assert.equal(parseSkillFrontmatter(nullDoc), null, `unquoted ${JSON.stringify(nullVal)} must fail closed`);
+            assert.equal(parseSkillFrontmatterJs(nullDoc), null, `JS fallback unquoted ${JSON.stringify(nullVal)} must fail closed`);
+        }
+        for (const quotedNull of ['"null"', "'null'", '"~"']) {
+            const quotedDoc = `---\nname: demo-skill\ndescription: ${quotedNull}\ndisable-model-invocation: true\n---\n\nBody.\n`;
+            const expected = quotedNull.slice(1, -1);
+            assert.equal(parseSkillFrontmatter(quotedDoc)?.description, expected, `quoted ${quotedNull} must stay a string`);
+            assert.equal(parseSkillFrontmatterJs(quotedDoc)?.description, expected, `JS fallback quoted ${quotedNull} must stay a string`);
+        }
         assert.throws(
             () => parseFrontmattersWithPyYaml(['name: demo\ndescription: ok\n'], {
                 spawnFn: () => ({ status: 1, stdout: '', stderr: 'boom' }),
