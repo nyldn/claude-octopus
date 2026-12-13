@@ -1601,3 +1601,718 @@ test('hooks/post-tool-dispatch.sh consolidates PostToolUse with zero dormant spa
         }
     });
 });
+
+test('Phase 1 PR 1.4 lifecycle dispatchers consolidate SessionStart, UserPromptSubmit, SubagentStop, and SessionEnd with zero dormant spawns and merged JSON', async (t) => {
+    const manifest = JSON.parse(fs.readFileSync(MANIFEST_PATH, 'utf8'));
+
+    await t.test('manifest registers one consolidated entry each for SessionStart, UserPromptSubmit, SubagentStop, and SessionEnd without onFailure: block', () => {
+        const expected = [
+            ['SessionStart', '"${CLAUDE_PLUGIN_ROOT}/hooks/session-start-dispatch.sh"'],
+            ['UserPromptSubmit', '"${CLAUDE_PLUGIN_ROOT}/hooks/user-prompt-dispatch.sh"'],
+            ['SubagentStop', '"${CLAUDE_PLUGIN_ROOT}/hooks/subagent-stop-dispatch.sh"'],
+            ['SessionEnd', '"${CLAUDE_PLUGIN_ROOT}/hooks/session-end-dispatch.sh"'],
+        ];
+        for (const [eventName, expectedCmd] of expected) {
+            const groups = manifest.hooks[eventName] || [];
+            assert.equal(groups.length, 1, `expected 1 ${eventName} group, got ${groups.length}`);
+            assert.equal(groups[0].hooks.length, 1, `expected 1 ${eventName} hook, got ${groups[0].hooks.length}`);
+            assert.equal(groups[0].hooks[0].command, expectedCmd);
+            assert.equal(groups[0].hooks[0].onFailure, undefined, `${eventName} dispatcher must not carry onFailure: block`);
+        }
+    });
+
+    await t.test('session-start-dispatch.sh skips lifecycle.sh/features.sh when steady-state, avoids double first-run prompt, and merges systemMessage + additionalContext', () => {
+        const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'octo-ssd-'));
+        try {
+            const pluginVer = JSON.parse(fs.readFileSync(path.join(ROOT, '.claude-plugin', 'plugin.json'), 'utf8')).version;
+            const rootPhys = fs.realpathSync(ROOT);
+            const cleanEnv = buildCleanEnv(process.env);
+
+            // 1. First run: fresh HOME emits only first-run systemMessage (no double prompt from version/update advisories).
+            const firstHome = path.join(scratch, 'first-home');
+            fs.mkdirSync(firstHome, { recursive: true });
+            const firstRes = spawnSync('bash', [path.join(ROOT, 'hooks', 'session-start-dispatch.sh')], {
+                cwd: scratch,
+                env: { ...cleanEnv, HOME: firstHome, TMPDIR: scratch, CLAUDE_PLUGIN_ROOT: ROOT },
+                input: JSON.stringify({ hook_event_name: 'SessionStart', session_id: 'first-1', source: 'startup' }),
+                encoding: 'utf8',
+                timeout: 5000,
+            });
+            assert.equal(firstRes.status, 0, firstRes.stderr);
+            const firstJson = JSON.parse(firstRes.stdout.trim());
+            assert.ok(firstJson.systemMessage.includes('/octo:setup'), `expected setup offer, got: ${firstRes.stdout}`);
+            assert.equal(firstJson.systemMessage.includes('update health'), false, 'first run must not double-prompt update advisory');
+            assert.equal(fs.existsSync(path.join(firstHome, '.claude-octopus', '.setup-complete')), true);
+
+            // 2. Steady-state dormant session-start-memory.sh skips lifecycle.sh (0 jq/python3/grep spawns).
+            const stubDir = path.join(scratch, 'stubs');
+            const spawnLog = path.join(scratch, 'spawns.log');
+            fs.mkdirSync(stubDir, { recursive: true });
+            for (const tool of ['jq', 'python3', 'grep', 'sed', 'awk']) {
+                const p = path.join(stubDir, tool);
+                fs.writeFileSync(p, `#!/bin/sh\necho "${tool}" >> "${spawnLog}"\nexit 127\n`, { mode: 0o755 });
+            }
+            const steadyHome = path.join(scratch, 'steady-home');
+            const octoDir = path.join(steadyHome, '.claude-octopus');
+            fs.mkdirSync(octoDir, { recursive: true });
+            fs.symlinkSync(rootPhys, path.join(octoDir, 'plugin'));
+            fs.writeFileSync(path.join(octoDir, '.setup-complete'), '');
+            fs.writeFileSync(
+                path.join(octoDir, 'install-state.json'),
+                JSON.stringify({
+                    schema: 2,
+                    hosts: {
+                        claude: {
+                            host: 'claude',
+                            plugin_version: pluginVer,
+                            plugin_root: rootPhys,
+                            stable_root: path.join(octoDir, 'plugin'),
+                            install_scope: 'user',
+                            context_profile: 'core',
+                            hook_profile: 'core',
+                            recorded_at: '2026-12-13T00:00:00Z',
+                        },
+                    },
+                }) + '\n',
+            );
+            fs.writeFileSync(path.join(octoDir, 'state.json'), JSON.stringify({ last_seen_version: pluginVer }) + '\n');
+
+            const memRes = spawnSync('bash', [path.join(ROOT, 'hooks', 'session-start-memory.sh')], {
+                cwd: scratch,
+                env: {
+                    ...cleanEnv,
+                    PATH: `${stubDir}:${cleanEnv.PATH || '/usr/bin:/bin'}`,
+                    HOME: steadyHome,
+                    TMPDIR: scratch,
+                    CLAUDE_PLUGIN_ROOT: ROOT,
+                },
+                input: JSON.stringify({ hook_event_name: 'SessionStart', session_id: 'steady-1' }),
+                encoding: 'utf8',
+                timeout: 5000,
+            });
+            assert.equal(memRes.status, 0, memRes.stderr);
+            assert.equal(memRes.stdout, '');
+            assert.equal(fs.existsSync(spawnLog), false, `steady-state session-start-memory.sh spawned external tools: ${fs.existsSync(spawnLog) ? fs.readFileSync(spawnLog, 'utf8') : ''}`);
+
+            // 3. Multi-output merge: version jump systemMessage + Fable5 + Auto-Router additionalContext merge into ONE JSON.
+            const mergeHome = path.join(scratch, 'merge-home');
+            const mergeOcto = path.join(mergeHome, '.claude-octopus');
+            fs.mkdirSync(mergeOcto, { recursive: true });
+            fs.symlinkSync(rootPhys, path.join(mergeOcto, 'plugin'));
+            fs.writeFileSync(path.join(mergeOcto, '.setup-complete'), '');
+            fs.writeFileSync(path.join(mergeOcto, 'state.json'), JSON.stringify({ last_seen_version: '11.0.0' }) + '\n');
+            const mergeRes = spawnSync('bash', [path.join(ROOT, 'hooks', 'session-start-dispatch.sh')], {
+                cwd: scratch,
+                env: {
+                    ...cleanEnv,
+                    HOME: mergeHome,
+                    TMPDIR: scratch,
+                    CLAUDE_PLUGIN_ROOT: ROOT,
+                    OCTOPUS_FABLE5_MODE: 'on',
+                    OCTOPUS_AUTO_ROUTER_MODE: 'invoke',
+                    CURSOR_PLUGIN_ROOT: ROOT,
+                },
+                input: JSON.stringify({ hook_event_name: 'SessionStart', session_id: 'merge-1' }),
+                encoding: 'utf8',
+                timeout: 5000,
+            });
+            assert.equal(mergeRes.status, 0, mergeRes.stderr);
+            const mergeJson = JSON.parse(mergeRes.stdout.trim());
+            assert.ok(mergeJson.systemMessage.includes('11.0.0'), `missing version jump in systemMessage: ${mergeRes.stdout}`);
+            assert.equal(mergeJson.hookSpecificOutput?.hookEventName, 'SessionStart');
+            assert.ok(mergeJson.hookSpecificOutput?.additionalContext.includes('OCTOPUS-AUTO-ROUTER'), `missing auto-router context: ${mergeRes.stdout}`);
+            assert.ok(mergeJson.hookSpecificOutput?.additionalContext.includes('FABLE 5 MODE ACTIVE'), `missing fable5 context: ${mergeRes.stdout}`);
+
+            // 4. Plain-text session-start-memory.sh output merges into model-facing additionalContext (NOT systemMessage)
+            //    across Python3, jq-only, and parser-less fallback paths.
+            const memMergeHome = path.join(scratch, 'mem-merge-home');
+            const memOcto = path.join(memMergeHome, '.claude-octopus');
+            const scratchPhys = fs.realpathSync(scratch);
+            const encodedProj = scratchPhys.replace(/[^a-zA-Z0-9]/g, '-');
+            const projMemDir = path.join(memMergeHome, '.claude', 'projects', encodedProj, 'memory');
+            fs.mkdirSync(memOcto, { recursive: true });
+            fs.mkdirSync(projMemDir, { recursive: true });
+            fs.symlinkSync(rootPhys, path.join(memOcto, 'plugin'));
+            fs.writeFileSync(path.join(memOcto, '.setup-complete'), '');
+            fs.writeFileSync(path.join(memOcto, 'state.json'), JSON.stringify({ last_seen_version: pluginVer }) + '\n');
+            fs.writeFileSync(
+                path.join(projMemDir, 'octopus-preferences.md'),
+                '# Preferences\n- Preferred autonomy: supervised\n',
+            );
+
+            const makeFilteredBin = (name, includeTools) => {
+                const dir = path.join(scratch, name);
+                fs.mkdirSync(dir, { recursive: true });
+                for (const tool of includeTools) {
+                    const which = spawnSync('bash', ['-c', `command -v ${tool}`], { env: cleanEnv, encoding: 'utf8' });
+                    const target = which.stdout.trim();
+                    if (which.status === 0 && target && fs.existsSync(target)) {
+                        fs.symlinkSync(target, path.join(dir, tool));
+                    }
+                }
+                return dir;
+            };
+
+            const basePosixTools = ['bash', 'sh', 'cat', 'uname', 'basename', 'dirname', 'mktemp', 'mv', 'rm', 'mkdir', 'date', 'sed', 'grep', 'awk', 'tr', 'head', 'tail', 'wc', 'cut', 'touch', 'chmod', 'ls', 'find', 'cp', 'env', 'sleep'];
+            const jqOnlyBin = makeFilteredBin('bin-jq-only', [...basePosixTools, 'jq']);
+            const noParserBin = makeFilteredBin('bin-no-parser', basePosixTools);
+
+            const hasJq = fs.existsSync(path.join(jqOnlyBin, 'jq'));
+            const mergeModes = [
+                { label: 'python3', pathEnv: cleanEnv.PATH || '/usr/bin:/bin' },
+                ...(hasJq ? [{ label: 'jq-only', pathEnv: jqOnlyBin }] : []),
+            ];
+            for (const mode of mergeModes) {
+                const res = spawnSync('bash', [path.join(ROOT, 'hooks', 'session-start-dispatch.sh')], {
+                    cwd: scratchPhys,
+                    env: {
+                        ...cleanEnv,
+                        PATH: mode.pathEnv,
+                        HOME: memMergeHome,
+                        TMPDIR: scratch,
+                        CLAUDE_PLUGIN_ROOT: ROOT,
+                        CLAUDE_PROJECT_DIR: scratchPhys,
+                        OCTOPUS_SESSION_MEMORY: 'on',
+                        OCTOPUS_FABLE5_MODE: 'on',
+                    },
+                    input: JSON.stringify({ hook_event_name: 'SessionStart', session_id: `mem-merge-${mode.label}` }),
+                    encoding: 'utf8',
+                    timeout: 5000,
+                });
+                assert.equal(res.status, 0, `${mode.label} failed: ${res.stderr}`);
+                const parsed = JSON.parse(res.stdout.trim());
+                assert.equal(
+                    String(parsed.systemMessage || '').includes('restored: autonomy=supervised'),
+                    false,
+                    `${mode.label} must not place plain-text memory output into systemMessage: ${res.stdout}`,
+                );
+                assert.equal(parsed.hookSpecificOutput?.hookEventName, 'SessionStart', `${mode.label} missing hookEventName`);
+                assert.ok(
+                    parsed.hookSpecificOutput?.additionalContext.includes('restored: autonomy=supervised'),
+                    `${mode.label} missing plain-text memory in additionalContext: ${res.stdout}`,
+                );
+                assert.ok(
+                    parsed.hookSpecificOutput?.additionalContext.includes('FABLE 5 MODE ACTIVE'),
+                    `${mode.label} missing fable5 in additionalContext: ${res.stdout}`,
+                );
+            }
+
+            // Parser-less SessionStart merger preserves BOTH plain-text memory and JSON additionalContext without python3 or jq.
+            const ssdStubPlugin = path.join(scratch, 'ssd-stub-plugin');
+            fs.mkdirSync(path.join(ssdStubPlugin, 'hooks'), { recursive: true });
+            fs.mkdirSync(path.join(ssdStubPlugin, '.claude-plugin'), { recursive: true });
+            fs.writeFileSync(path.join(ssdStubPlugin, '.claude-plugin', 'plugin.json'), JSON.stringify({ version: pluginVer }) + '\n');
+            fs.copyFileSync(path.join(ROOT, 'hooks', 'session-start-dispatch.sh'), path.join(ssdStubPlugin, 'hooks', 'session-start-dispatch.sh'));
+            fs.chmodSync(path.join(ssdStubPlugin, 'hooks', 'session-start-dispatch.sh'), 0o755);
+            fs.writeFileSync(
+                path.join(ssdStubPlugin, 'hooks', 'session-start-memory.sh'),
+                '#!/usr/bin/env bash\nprintf \'%s\\n\' \'[🐙] restored: autonomy=supervised\'\n',
+                { mode: 0o755 },
+            );
+            fs.writeFileSync(
+                path.join(ssdStubPlugin, 'hooks', 'fable5-inject.sh'),
+                '#!/usr/bin/env bash\nprintf \'%s\\n\' \'{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"FABLE 5 MODE ACTIVE"}}\'\n',
+                { mode: 0o755 },
+            );
+            const ssdNoParserRes = spawnSync('bash', [path.join(ssdStubPlugin, 'hooks', 'session-start-dispatch.sh')], {
+                cwd: scratchPhys,
+                env: {
+                    ...cleanEnv,
+                    PATH: noParserBin,
+                    HOME: memMergeHome,
+                    TMPDIR: scratch,
+                    CLAUDE_PLUGIN_ROOT: ssdStubPlugin,
+                    OCTOPUS_SESSION_MEMORY: 'on',
+                    OCTOPUS_FABLE5_MODE: 'on',
+                },
+                input: JSON.stringify({ hook_event_name: 'SessionStart', session_id: 'mem-merge-noparser' }),
+                encoding: 'utf8',
+                timeout: 5000,
+            });
+            assert.equal(ssdNoParserRes.status, 0, ssdNoParserRes.stderr);
+            const ssdNoParserJson = JSON.parse(ssdNoParserRes.stdout.trim());
+            assert.equal(ssdNoParserJson.systemMessage, undefined);
+            assert.ok(ssdNoParserJson.hookSpecificOutput?.additionalContext.includes('restored: autonomy=supervised'));
+            assert.ok(ssdNoParserJson.hookSpecificOutput?.additionalContext.includes('FABLE 5 MODE ACTIVE'));
+
+            // 5. Symlinked $CODEX_HOME/plugins/cache CLAUDE_PLUGIN_ROOT (pointing to a checkout with a
+            //    matching Claude receipt) and CODEX_SESSION_ID both prevent skipping Codex lifecycle recording.
+            const codexHome = path.join(scratch, 'codex-home');
+            const codexCacheLink = path.join(codexHome, 'plugins', 'cache', 'octo-link');
+            fs.mkdirSync(path.dirname(codexCacheLink), { recursive: true });
+            fs.symlinkSync(rootPhys, codexCacheLink);
+            const codexCacheRes = spawnSync('bash', [path.join(ROOT, 'hooks', 'session-start-dispatch.sh')], {
+                cwd: scratch,
+                env: {
+                    ...cleanEnv,
+                    HOME: steadyHome,
+                    TMPDIR: scratch,
+                    CODEX_HOME: codexHome,
+                    CLAUDE_PLUGIN_ROOT: codexCacheLink,
+                },
+                input: JSON.stringify({ hook_event_name: 'SessionStart', session_id: 'codex-cache-check' }),
+                encoding: 'utf8',
+                timeout: 5000,
+            });
+            assert.equal(codexCacheRes.status, 0, codexCacheRes.stderr);
+            const updatedInstallState = JSON.parse(fs.readFileSync(path.join(octoDir, 'install-state.json'), 'utf8'));
+            assert.ok(updatedInstallState.hosts?.codex, `expected codex host entry recorded via symlinked CODEX_HOME cache root, got: ${JSON.stringify(updatedInstallState)}`);
+
+            // 6. Large 150KB+ preference payload streams through jq-only merger without hitting MAX_ARG_STRLEN.
+            if (hasJq) {
+                const bigPrefHome = path.join(scratch, 'big-pref-home');
+                const bigPrefOcto = path.join(bigPrefHome, '.claude-octopus');
+                const bigProjMemDir = path.join(bigPrefHome, '.claude', 'projects', encodedProj, 'memory');
+                fs.mkdirSync(bigPrefOcto, { recursive: true });
+                fs.mkdirSync(bigProjMemDir, { recursive: true });
+                fs.symlinkSync(rootPhys, path.join(bigPrefOcto, 'plugin'));
+                fs.writeFileSync(path.join(bigPrefOcto, '.setup-complete'), '');
+                fs.writeFileSync(path.join(bigPrefOcto, 'state.json'), JSON.stringify({ last_seen_version: pluginVer }) + '\n');
+                fs.writeFileSync(
+                    path.join(bigProjMemDir, 'octopus-preferences.md'),
+                    `# Preferences\n- Preferred autonomy: supervised-${'x'.repeat(150000)}\n`,
+                );
+                const bigJqRes = spawnSync('bash', [path.join(ROOT, 'hooks', 'session-start-dispatch.sh')], {
+                    cwd: scratchPhys,
+                    env: {
+                        ...cleanEnv,
+                        PATH: jqOnlyBin,
+                        HOME: bigPrefHome,
+                        TMPDIR: scratch,
+                        CLAUDE_PLUGIN_ROOT: ROOT,
+                        CLAUDE_PROJECT_DIR: scratchPhys,
+                        OCTOPUS_SESSION_MEMORY: 'on',
+                        OCTOPUS_FABLE5_MODE: 'on',
+                    },
+                    input: JSON.stringify({ hook_event_name: 'SessionStart', session_id: 'big-jq-150k' }),
+                    encoding: 'utf8',
+                    timeout: 10000,
+                });
+                assert.equal(bigJqRes.status, 0, `150KB jq-only merge failed: ${bigJqRes.stderr}`);
+                const bigJqJson = JSON.parse(bigJqRes.stdout.trim());
+                assert.ok(
+                    bigJqJson.hookSpecificOutput?.additionalContext.length > 150000,
+                    `expected 150KB+ merged additionalContext from jq-only path, got len=${bigJqJson.hookSpecificOutput?.additionalContext?.length}`,
+                );
+                assert.ok(bigJqJson.hookSpecificOutput?.additionalContext.includes('FABLE 5 MODE ACTIVE'));
+            }
+        } finally {
+            fs.rmSync(scratch, { recursive: true, force: true });
+        }
+    });
+
+    await t.test('user-prompt-dispatch.sh spawns zero external tools on dormant prompts and merges sessionTitle + additionalContext', () => {
+        const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'octo-upd-'));
+        try {
+            const cleanEnv = buildCleanEnv(process.env);
+            const stubDir = path.join(scratch, 'stubs');
+            const spawnLog = path.join(scratch, 'spawns.log');
+            const homeDir = path.join(scratch, 'home');
+            fs.mkdirSync(stubDir, { recursive: true });
+            fs.mkdirSync(path.join(homeDir, '.claude-octopus'), { recursive: true });
+            for (const tool of ['jq', 'python3', 'grep', 'sed', 'awk', 'dirname']) {
+                const p = path.join(stubDir, tool);
+                fs.writeFileSync(p, `#!/bin/sh\necho "${tool}" >> "${spawnLog}"\nexit 127\n`, { mode: 0o755 });
+            }
+
+            // Dormant ordinary prompt: 0 heavy tool spawns, empty stdout.
+            const dormantRes = spawnSync('bash', [path.join(ROOT, 'hooks', 'user-prompt-dispatch.sh')], {
+                cwd: scratch,
+                env: {
+                    ...cleanEnv,
+                    PATH: `${stubDir}:${cleanEnv.PATH || '/usr/bin:/bin'}`,
+                    HOME: homeDir,
+                    TMPDIR: scratch,
+                    CLAUDE_PLUGIN_ROOT: ROOT,
+                },
+                input: JSON.stringify({ hook_event_name: 'UserPromptSubmit', session_id: 'upd-1', prompt: 'Explain how the cache works' }),
+                encoding: 'utf8',
+                timeout: 5000,
+            });
+            assert.equal(dormantRes.status, 0, dormantRes.stderr);
+            assert.equal(dormantRes.stdout, '');
+            assert.equal(fs.existsSync(spawnLog), false, `dormant user-prompt-dispatch.sh spawned external tools: ${fs.existsSync(spawnLog) ? fs.readFileSync(spawnLog, 'utf8') : ''}`);
+
+            // Multi-output merge: /octo:review emits sessionTitle AND OCTO_DONE_CRITERIA=on emits compound additionalContext.
+            const mergeRes = spawnSync('bash', [path.join(ROOT, 'hooks', 'user-prompt-dispatch.sh')], {
+                cwd: scratch,
+                env: {
+                    ...cleanEnv,
+                    HOME: homeDir,
+                    TMPDIR: scratch,
+                    CLAUDE_PLUGIN_ROOT: ROOT,
+                    OCTO_DONE_CRITERIA: 'on',
+                },
+                input: JSON.stringify({
+                    hook_event_name: 'UserPromptSubmit',
+                    session_id: 'upd-merge-1',
+                    prompt: '/octo:review first audit the parser and then update the tests and deploy',
+                }),
+                encoding: 'utf8',
+                timeout: 5000,
+            });
+            assert.equal(mergeRes.status, 0, mergeRes.stderr);
+            const mergeJson = JSON.parse(mergeRes.stdout.trim());
+            assert.equal(mergeJson.hookSpecificOutput?.hookEventName, 'UserPromptSubmit');
+            assert.equal(mergeJson.hookSpecificOutput?.sessionTitle, 'Octopus: /octo:review');
+            assert.ok(
+                mergeJson.hookSpecificOutput?.additionalContext.includes('Compound task detected'),
+                `expected merged done-criteria context, got: ${mergeRes.stdout}`,
+            );
+
+            // Parser-less multi-output merge: preserves BOTH sessionTitle and additionalContext without python3 or jq.
+            const noParserDir = path.join(scratch, 'upd-no-parser-bin');
+            fs.mkdirSync(noParserDir, { recursive: true });
+            for (const tool of ['bash', 'sh', 'cat', 'uname', 'basename', 'dirname', 'sed', 'grep', 'awk', 'tr']) {
+                const which = spawnSync('bash', ['-c', `command -v ${tool}`], { env: cleanEnv, encoding: 'utf8' });
+                const target = which.stdout.trim();
+                if (which.status === 0 && target && fs.existsSync(target)) {
+                    fs.symlinkSync(target, path.join(noParserDir, tool));
+                }
+            }
+            const stubPlugin = path.join(scratch, 'stub-plugin');
+            fs.mkdirSync(path.join(stubPlugin, 'hooks'), { recursive: true });
+            fs.copyFileSync(path.join(ROOT, 'hooks', 'user-prompt-dispatch.sh'), path.join(stubPlugin, 'hooks', 'user-prompt-dispatch.sh'));
+            fs.chmodSync(path.join(stubPlugin, 'hooks', 'user-prompt-dispatch.sh'), 0o755);
+            fs.writeFileSync(
+                path.join(stubPlugin, 'hooks', 'user-prompt-submit.sh'),
+                '#!/usr/bin/env bash\nprintf \'%s\\n\' \'{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","sessionTitle":"Octopus: /octo:review"}}\'\n',
+                { mode: 0o755 },
+            );
+            fs.writeFileSync(
+                path.join(stubPlugin, 'hooks', 'done-criteria.sh'),
+                '#!/usr/bin/env bash\nprintf \'%s\\n\' \'{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":"Compound \\"task\\" detected"}}\'\n',
+                { mode: 0o755 },
+            );
+            const noParserRes = spawnSync('bash', [path.join(stubPlugin, 'hooks', 'user-prompt-dispatch.sh')], {
+                cwd: scratch,
+                env: {
+                    ...cleanEnv,
+                    PATH: noParserDir,
+                    HOME: homeDir,
+                    TMPDIR: scratch,
+                    CLAUDE_PLUGIN_ROOT: stubPlugin,
+                    OCTO_DONE_CRITERIA: 'on',
+                },
+                input: JSON.stringify({ hook_event_name: 'UserPromptSubmit', session_id: 'upd-noparser', prompt: '/octo:review check it' }),
+                encoding: 'utf8',
+                timeout: 5000,
+            });
+            assert.equal(noParserRes.status, 0, noParserRes.stderr);
+            const noParserJson = JSON.parse(noParserRes.stdout.trim());
+            assert.equal(noParserJson.hookSpecificOutput?.hookEventName, 'UserPromptSubmit');
+            assert.equal(noParserJson.hookSpecificOutput?.sessionTitle, 'Octopus: /octo:review');
+            assert.equal(noParserJson.hookSpecificOutput?.additionalContext, 'Compound "task" detected');
+
+            // Large 140KB+ payload streams through python3 stdin without hitting OS MAX_ARG_STRLEN (E2BIG / exit 126).
+            const bigPrompt = `/octo:configure ${'a'.repeat(145000)} fix the parser and then add tests`;
+            const bigRes = spawnSync('bash', [path.join(ROOT, 'hooks', 'user-prompt-dispatch.sh')], {
+                cwd: scratch,
+                env: {
+                    ...cleanEnv,
+                    HOME: homeDir,
+                    TMPDIR: scratch,
+                    CLAUDE_PLUGIN_ROOT: ROOT,
+                    OCTO_DONE_CRITERIA: 'on',
+                },
+                input: JSON.stringify({
+                    hook_event_name: 'UserPromptSubmit',
+                    session_id: 'upd-big-145k',
+                    prompt: bigPrompt,
+                }),
+                encoding: 'utf8',
+                timeout: 10000,
+            });
+            assert.equal(bigRes.status, 0, `145KB prompt failed (rc=${bigRes.status}): ${bigRes.stderr}`);
+            const bigJson = JSON.parse(bigRes.stdout.trim());
+            assert.equal(bigJson.hookSpecificOutput?.hookEventName, 'UserPromptSubmit');
+            assert.ok(bigJson.hookSpecificOutput?.additionalContext.includes('Compound task detected'));
+            assert.ok(bigJson.hookSpecificOutput?.additionalContext.length > 140000);
+
+            // Padded system notification (200 leading spaces) stays silent even under OCTOPUS_AUTO_ROUTER_MODE=invoke,
+            // and 40,000 spaces after /octo:configure resolves alias cleanly without quadratic stripping.
+            const paddedNotifRes = spawnSync('bash', [path.join(ROOT, 'hooks', 'user-prompt-dispatch.sh')], {
+                cwd: scratch,
+                env: {
+                    ...cleanEnv,
+                    HOME: homeDir,
+                    TMPDIR: scratch,
+                    CLAUDE_PLUGIN_ROOT: ROOT,
+                    OCTOPUS_AUTO_ROUTER_MODE: 'invoke',
+                },
+                input: JSON.stringify({
+                    hook_event_name: 'UserPromptSubmit',
+                    session_id: 'upd-padded-notif',
+                    prompt: `${' '.repeat(200)}<task-notification>write tests</task-notification>`,
+                }),
+                encoding: 'utf8',
+                timeout: 5000,
+            });
+            assert.equal(paddedNotifRes.status, 0, paddedNotifRes.stderr);
+            assert.equal(paddedNotifRes.stdout.trim(), '', 'whitespace-padded task notification must stay silent');
+
+            const paddedAliasRes = spawnSync('bash', [path.join(ROOT, 'hooks', 'user-prompt-dispatch.sh')], {
+                cwd: scratch,
+                env: {
+                    ...cleanEnv,
+                    HOME: homeDir,
+                    TMPDIR: scratch,
+                    CLAUDE_PLUGIN_ROOT: ROOT,
+                },
+                input: JSON.stringify({
+                    hook_event_name: 'UserPromptSubmit',
+                    session_id: 'upd-padded-alias',
+                    prompt: `/octo:configure${' '.repeat(40000)}fix parser`,
+                }),
+                encoding: 'utf8',
+                timeout: 5000,
+            });
+            assert.equal(paddedAliasRes.status, 0, paddedAliasRes.stderr);
+            const paddedAliasJson = JSON.parse(paddedAliasRes.stdout.trim());
+            assert.ok(
+                paddedAliasJson.hookSpecificOutput?.additionalContext.includes('with arguments "fix parser"'),
+                `40k-space-padded alias must preserve arguments cleanly, got: ${paddedAliasRes.stdout}`,
+            );
+
+            // Stalled github-work-queue-watch.sh is bounded (even without timeout binary) so buffered outputs still print.
+            fs.writeFileSync(
+                path.join(stubPlugin, 'hooks', 'github-work-queue-watch.sh'),
+                '#!/usr/bin/env bash\nsleep 20\n',
+                { mode: 0o755 },
+            );
+            const noTimeoutDir = path.join(scratch, 'upd-no-timeout-bin');
+            fs.mkdirSync(noTimeoutDir, { recursive: true });
+            for (const tool of ['bash', 'sh', 'cat', 'uname', 'basename', 'dirname', 'sleep', 'python3']) {
+                const which = spawnSync('bash', ['-c', `command -v ${tool}`], { env: cleanEnv, encoding: 'utf8' });
+                const target = which.stdout.trim();
+                if (which.status === 0 && target && fs.existsSync(target)) {
+                    fs.symlinkSync(target, path.join(noTimeoutDir, tool));
+                }
+            }
+            const t0 = Date.now();
+            const stallRes = spawnSync('bash', [path.join(stubPlugin, 'hooks', 'user-prompt-dispatch.sh')], {
+                cwd: scratch,
+                env: {
+                    ...cleanEnv,
+                    PATH: noTimeoutDir,
+                    HOME: homeDir,
+                    TMPDIR: scratch,
+                    CLAUDE_PLUGIN_ROOT: stubPlugin,
+                    OCTO_DONE_CRITERIA: 'on',
+                    OCTOPUS_GITHUB_WORK_QUEUE: 'on',
+                },
+                input: JSON.stringify({ hook_event_name: 'UserPromptSubmit', session_id: 'upd-stall', prompt: '/octo:review check it' }),
+                encoding: 'utf8',
+                timeout: 10000,
+            });
+            const elapsedMs = Date.now() - t0;
+            assert.equal(stallRes.status, 0, stallRes.stderr);
+            assert.ok(elapsedMs < 7500, `stalled queue check was not bounded (took ${elapsedMs}ms)`);
+            const stallJson = JSON.parse(stallRes.stdout.trim());
+            assert.equal(stallJson.hookSpecificOutput?.sessionTitle, 'Octopus: /octo:review');
+            assert.equal(stallJson.hookSpecificOutput?.additionalContext, 'Compound "task" detected');
+
+            // Pure-POSIX shell watchdog (no timeout, gtimeout, or python3) isolates child PGID and reaps descendants.
+            const purePosixDir = path.join(scratch, 'upd-pure-posix-bin');
+            fs.mkdirSync(purePosixDir, { recursive: true });
+            for (const tool of ['bash', 'sh', 'cat', 'uname', 'basename', 'dirname', 'sleep', 'mktemp', 'rm']) {
+                const which = spawnSync('bash', ['-c', `command -v ${tool}`], { env: cleanEnv, encoding: 'utf8' });
+                const target = which.stdout.trim();
+                if (which.status === 0 && target && fs.existsSync(target)) {
+                    fs.symlinkSync(target, path.join(purePosixDir, tool));
+                }
+            }
+            const descPidFile = path.join(scratch, 'descendant.pid');
+            fs.writeFileSync(
+                path.join(stubPlugin, 'hooks', 'github-work-queue-watch.sh'),
+                `#!/usr/bin/env bash\ntrap '' TERM\nsleep 30 &\necho $! > "${descPidFile}"\nwait\n`,
+                { mode: 0o755 },
+            );
+            const posixStallRes = spawnSync('bash', [path.join(stubPlugin, 'hooks', 'user-prompt-dispatch.sh')], {
+                cwd: scratch,
+                env: {
+                    ...cleanEnv,
+                    PATH: purePosixDir,
+                    HOME: homeDir,
+                    TMPDIR: scratch,
+                    CLAUDE_PLUGIN_ROOT: stubPlugin,
+                    OCTO_DONE_CRITERIA: 'on',
+                    OCTOPUS_GITHUB_WORK_QUEUE: 'on',
+                },
+                input: JSON.stringify({ hook_event_name: 'UserPromptSubmit', session_id: 'upd-posix-stall', prompt: '/octo:review check it' }),
+                encoding: 'utf8',
+                timeout: 10000,
+            });
+            assert.equal(posixStallRes.status, 0, posixStallRes.stderr);
+            const posixJson = JSON.parse(posixStallRes.stdout.trim());
+            assert.equal(posixJson.hookSpecificOutput?.sessionTitle, 'Octopus: /octo:review');
+            assert.equal(posixJson.hookSpecificOutput?.additionalContext, 'Compound "task" detected');
+            const descPid = Number(fs.readFileSync(descPidFile, 'utf8').trim());
+            assert.ok(Number.isInteger(descPid) && descPid > 0, `expected descendant pid, got: ${descPid}`);
+            let descendantAlive = true;
+            try {
+                process.kill(descPid, 0);
+            } catch {
+                descendantAlive = false;
+            }
+            if (descendantAlive) {
+                try { process.kill(descPid, 'SIGKILL'); } catch {}
+            }
+            assert.equal(descendantAlive, false, `pure-POSIX watchdog left descendant pid ${descPid} alive after timeout`);
+        } finally {
+            fs.rmSync(scratch, { recursive: true, force: true });
+        }
+    });
+
+    await t.test('subagent-stop-dispatch.sh skips capture when agent-teams is absent and preserves gate blocking', () => {
+        const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'octo-sub-'));
+        try {
+            const cleanEnv = buildCleanEnv(process.env);
+            const homeDir = path.join(scratch, 'home');
+            fs.mkdirSync(homeDir, { recursive: true });
+            const res = spawnSync('bash', [path.join(ROOT, 'hooks', 'subagent-stop-dispatch.sh')], {
+                cwd: scratch,
+                env: {
+                    ...cleanEnv,
+                    HOME: homeDir,
+                    TMPDIR: scratch,
+                    CLAUDE_PLUGIN_ROOT: ROOT,
+                    OCTOPUS_SUBAGENT_GATE_STRICT: 'true',
+                },
+                input: JSON.stringify({
+                    hook_event_name: 'SubagentStop',
+                    agent_id: 'a-1',
+                    agent_type: 'codex-reviewer',
+                    last_assistant_message: '## Verdict\nLooks fine maybe',
+                }),
+                encoding: 'utf8',
+                timeout: 5000,
+            });
+            assert.equal(res.status, 0, res.stderr);
+            const parsed = JSON.parse(res.stdout.trim());
+            assert.equal(parsed.decision, 'block');
+            assert.ok(parsed.reason.includes('subagent-stop-gate'));
+            assert.equal(fs.existsSync(path.join(homeDir, '.claude-octopus', 'usage', 'subagent-usage.jsonl')), true);
+
+            // Stalled subagent-result-capture.sh cannot prevent subagent-stop-gate.sh from running first and emitting block decision.
+            const subStub = path.join(scratch, 'sub-stub');
+            fs.mkdirSync(path.join(subStub, 'hooks'), { recursive: true });
+            fs.mkdirSync(path.join(homeDir, '.claude-octopus', 'agent-teams'), { recursive: true });
+            fs.writeFileSync(path.join(homeDir, '.claude-octopus', 'agent-teams', 'task.json'), '{"id":"t1"}\n');
+            fs.copyFileSync(path.join(ROOT, 'hooks', 'subagent-stop-dispatch.sh'), path.join(subStub, 'hooks', 'subagent-stop-dispatch.sh'));
+            fs.chmodSync(path.join(subStub, 'hooks', 'subagent-stop-dispatch.sh'), 0o755);
+            const traceLog = path.join(scratch, 'sub-order.log');
+            fs.writeFileSync(
+                path.join(subStub, 'hooks', 'subagent-stop-gate.sh'),
+                `#!/usr/bin/env bash\necho "gate" >> "${traceLog}"\nprintf '%s\\n' '{"decision":"block","reason":"strict-gate-first"}'\n`,
+                { mode: 0o755 },
+            );
+            fs.writeFileSync(
+                path.join(subStub, 'hooks', 'subagent-result-capture.sh'),
+                `#!/usr/bin/env bash\ntrap '' TERM\necho "capture lock=${'$'}{OCTO_LOCK_WAIT_SECS:-unset}" >> "${traceLog}"\nsleep 15\n`,
+                { mode: 0o755 },
+            );
+            const subStallRes = spawnSync('bash', [path.join(subStub, 'hooks', 'subagent-stop-dispatch.sh')], {
+                cwd: scratch,
+                env: {
+                    ...cleanEnv,
+                    HOME: homeDir,
+                    TMPDIR: scratch,
+                    CLAUDE_PLUGIN_ROOT: subStub,
+                    OCTO_LOCK_WAIT_SECS: '30',
+                },
+                input: JSON.stringify({ hook_event_name: 'SubagentStop', agent_id: 'a-2' }),
+                encoding: 'utf8',
+                timeout: 10000,
+            });
+            assert.equal(subStallRes.status, 0, subStallRes.stderr);
+            assert.equal(JSON.parse(subStallRes.stdout.trim()).reason, 'strict-gate-first');
+            const traceLines = fs.readFileSync(traceLog, 'utf8').trim().split('\n');
+            assert.deepEqual(traceLines, ['gate', 'capture lock=2'], `expected gate before capture with clamped lock wait, got: ${traceLines}`);
+        } finally {
+            fs.rmSync(scratch, { recursive: true, force: true });
+        }
+    });
+
+    await t.test('session-end-dispatch.sh skips dormant sessions with zero spawns and verifies workflow BEFORE snapshot deletion', () => {
+        const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'octo-sed-'));
+        try {
+            const cleanEnv = buildCleanEnv(process.env);
+            const stubDir = path.join(scratch, 'stubs');
+            const spawnLog = path.join(scratch, 'spawns.log');
+            const dormantHome = path.join(scratch, 'dormant-home');
+            fs.mkdirSync(stubDir, { recursive: true });
+            fs.mkdirSync(path.join(dormantHome, '.claude-octopus'), { recursive: true });
+            fs.writeFileSync(path.join(dormantHome, '.claude-octopus', '.setup-complete'), '');
+            for (const tool of ['jq', 'python3', 'grep', 'sed', 'awk', 'find', 'xargs']) {
+                const p = path.join(stubDir, tool);
+                fs.writeFileSync(p, `#!/bin/sh\necho "${tool}" >> "${spawnLog}"\nexit 127\n`, { mode: 0o755 });
+            }
+
+            const dormantRes = spawnSync('bash', [path.join(ROOT, 'hooks', 'session-end-dispatch.sh')], {
+                cwd: scratch,
+                env: {
+                    ...cleanEnv,
+                    PATH: `${stubDir}:${cleanEnv.PATH || '/usr/bin:/bin'}`,
+                    HOME: dormantHome,
+                    TMPDIR: scratch,
+                    CLAUDE_PLUGIN_ROOT: ROOT,
+                },
+                input: JSON.stringify({ hook_event_name: 'SessionEnd', session_id: 'sed-1' }),
+                encoding: 'utf8',
+                timeout: 5000,
+            });
+            assert.equal(dormantRes.status, 0, dormantRes.stderr);
+            assert.equal(dormantRes.stdout, '');
+            assert.equal(fs.existsSync(spawnLog), false, `dormant session-end-dispatch.sh spawned external tools: ${fs.existsSync(spawnLog) ? fs.readFileSync(spawnLog, 'utf8') : ''}`);
+
+            // Snapshot-only active multi-LLM workflow: workflow-verification must warn BEFORE session-end deletes the snapshot.
+            const snapHome = path.join(scratch, 'snap-home');
+            const snapPath = path.join(snapHome, '.claude-octopus', '.octo', 'pre-compact-snapshot.json');
+            fs.mkdirSync(path.dirname(snapPath), { recursive: true });
+            fs.mkdirSync(path.join(snapHome, '.claude-octopus', 'results'), { recursive: true });
+            fs.writeFileSync(snapPath, JSON.stringify({ workflow: 'embrace' }) + '\n');
+
+            const snapRes = spawnSync('bash', [path.join(ROOT, 'hooks', 'session-end-dispatch.sh')], {
+                cwd: scratch,
+                env: { ...cleanEnv, HOME: snapHome, TMPDIR: scratch, CLAUDE_PLUGIN_ROOT: ROOT },
+                input: JSON.stringify({ hook_event_name: 'SessionEnd', session_id: 'sed-2' }),
+                encoding: 'utf8',
+                timeout: 5000,
+            });
+            assert.equal(snapRes.status, 0, snapRes.stderr);
+            assert.ok(snapRes.stdout.includes('WORKFLOW VERIFICATION'), `expected workflow verification before snapshot cleanup, got: ${snapRes.stdout}`);
+            assert.equal(fs.existsSync(snapPath), false, 'session-end.sh must still delete pre-compact-snapshot.json after verification');
+
+            // Stalled workflow-verification.sh is bounded strictly within the registered 3s SessionEnd cap.
+            const manifestObj = JSON.parse(fs.readFileSync(MANIFEST_PATH, 'utf8'));
+            const sessionEndTimeoutMs = manifestObj.hooks.SessionEnd[0].hooks[0].timeout * 1000;
+            assert.equal(sessionEndTimeoutMs, 3000, `SessionEnd registered timeout must honor 3s host cap: ${sessionEndTimeoutMs}ms`);
+            const sedStub = path.join(scratch, 'sed-stub');
+            fs.mkdirSync(path.join(sedStub, 'hooks'), { recursive: true });
+            fs.copyFileSync(path.join(ROOT, 'hooks', 'session-end-dispatch.sh'), path.join(sedStub, 'hooks', 'session-end-dispatch.sh'));
+            fs.chmodSync(path.join(sedStub, 'hooks', 'session-end-dispatch.sh'), 0o755);
+            const verifyStarted = path.join(scratch, 'verify-started');
+            const endMarker = path.join(scratch, 'session-end-ran');
+            fs.writeFileSync(
+                path.join(sedStub, 'hooks', 'workflow-verification.sh'),
+                `#!/usr/bin/env bash\ntrap '' TERM\ntouch "${verifyStarted}"\nsleep 15\n`,
+                { mode: 0o755 },
+            );
+            fs.writeFileSync(path.join(sedStub, 'hooks', 'session-end.sh'), `#!/usr/bin/env bash\ntouch "${endMarker}"\n`, { mode: 0o755 });
+            fs.writeFileSync(snapPath, JSON.stringify({ workflow: 'embrace' }) + '\n');
+            const sedStallRes = spawnSync('bash', [path.join(sedStub, 'hooks', 'session-end-dispatch.sh')], {
+                cwd: scratch,
+                env: { ...cleanEnv, HOME: snapHome, TMPDIR: scratch, CLAUDE_PLUGIN_ROOT: sedStub },
+                input: JSON.stringify({ hook_event_name: 'SessionEnd', session_id: 'sed-stall' }),
+                encoding: 'utf8',
+                timeout: sessionEndTimeoutMs,
+            });
+            assert.equal(sedStallRes.status, 0, sedStallRes.stderr);
+            assert.equal(fs.existsSync(verifyStarted), true, 'slow workflow-verification.sh path must have started');
+            assert.equal(fs.existsSync(endMarker), true, 'session-end.sh must still run within registered SessionEnd deadline when workflow-verification.sh ignores TERM');
+        } finally {
+            fs.rmSync(scratch, { recursive: true, force: true });
+        }
+    });
+});

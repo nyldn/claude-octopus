@@ -236,17 +236,14 @@ fi
 
 # ── Registered in hooks.json ──────────────────────────────────────────────────
 
-if grep -q 'done-criteria.sh' "$HOOKS_JSON" 2>/dev/null; then
+if grep -q 'user-prompt-dispatch.sh' "$HOOKS_JSON" 2>/dev/null \
+    && grep -q 'done-criteria.sh' "$PROJECT_ROOT/hooks/user-prompt-dispatch.sh" 2>/dev/null; then
     pass "Registered in hooks.json"
 else
-    fail "Registered in hooks.json" "done-criteria.sh not found in hooks.json"
+    fail "Registered in hooks.json" "done-criteria.sh not wired via user-prompt-dispatch.sh in hooks.json"
 fi
 
-if grep -B5 'done-criteria.sh' "$HOOKS_JSON" 2>/dev/null | grep -q 'UserPromptSubmit'; then
-    pass "Registered under UserPromptSubmit event"
-else
-    # Check broader context — the hook might be further from the section heading
-    if python3 -I -B - "$HOOKS_JSON" 2>/dev/null <<'PY_HOOKS'
+if python3 -I -B - "$HOOKS_JSON" 2>/dev/null <<'PY_HOOKS'
 import json, sys
 with open(sys.argv[1]) as f:
     h = json.load(f)
@@ -254,15 +251,14 @@ h = h.get('hooks', h)
 found = False
 for entry in h.get('UserPromptSubmit', []):
     for hook in entry.get('hooks', []):
-        if 'done-criteria' in hook.get('command', ''):
+        if 'user-prompt-dispatch.sh' in hook.get('command', ''):
             found = True
 sys.exit(0 if found else 1)
 PY_HOOKS
-    then
-        pass "Registered under UserPromptSubmit event"
-    else
-        fail "Registered under UserPromptSubmit event" "not under UserPromptSubmit"
-    fi
+then
+    pass "Registered under UserPromptSubmit event"
+else
+    fail "Registered under UserPromptSubmit event" "user-prompt-dispatch.sh not under UserPromptSubmit"
 fi
 
 # ── Numbered list detection ───────────────────────────────────────────────────

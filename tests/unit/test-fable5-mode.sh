@@ -458,11 +458,12 @@ PY_FABLE_JSON
         test_fail "hook output is not valid JSON"
     fi
 
-    test_case "hook is registered in SessionStart"
-    if grep -q 'fable5-inject.sh' "$PROJECT_ROOT/hooks/claude-hooks.json"; then
+    test_case "hook is wired through SessionStart dispatcher"
+    if grep -q 'session-start-dispatch.sh' "$PROJECT_ROOT/hooks/claude-hooks.json" \
+        && grep -q 'fable5-inject.sh' "$PROJECT_ROOT/hooks/session-start-dispatch.sh"; then
         test_pass
     else
-        test_fail "fable5-inject.sh not registered in hooks.json"
+        test_fail "fable5-inject.sh not wired through SessionStart session-start-dispatch.sh"
     fi
 
     test_summary

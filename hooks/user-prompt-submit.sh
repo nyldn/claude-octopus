@@ -33,6 +33,15 @@ trap _octo_hook_exit EXIT
 
 escape_for_json() {
     local s="$1"
+    if [[ ${#s} -gt 2048 ]]; then
+        if command -v python3 &>/dev/null; then
+            printf '%s' "$s" | python3 -c 'import json, sys; sys.stdout.write(json.dumps(sys.stdin.read(), ensure_ascii=False)[1:-1])'
+            return $?
+        elif command -v jq &>/dev/null; then
+            printf '%s' "$s" | jq -Rsj 'tojson[1:-1]' 2>/dev/null || printf '%s' "$s" | jq -Rsr 'tojson[1:-1]' | tr -d '\n'
+            return $?
+        fi
+    fi
     s="${s//\\/\\\\}"
     s="${s//\"/\\\"}"
     s="${s//$'\n'/\\n}"
@@ -45,14 +54,7 @@ emit_user_prompt_context() {
     local context="$1"
     local escaped
     escaped=$(escape_for_json "$context")
-
-    if [[ -n "${CURSOR_PLUGIN_ROOT:-}" ]]; then
-        printf '{"additional_context":"%s"}\n' "$escaped"
-    elif [[ -n "${CLAUDE_PLUGIN_ROOT:-}" && -z "${COPILOT_CLI:-}" ]]; then
-        printf '{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":"%s"}}\n' "$escaped"
-    else
-        printf '{"additionalContext":"%s"}\n' "$escaped"
-    fi
+    printf '{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":"%s"}}\n' "$escaped"
 }
 
 emit_user_prompt_title() {
@@ -100,7 +102,7 @@ else
 fi
 [[ -z "$INPUT" ]] && exit 0
 
-# Fast path for the default-off mode. Avoid starting Python/jq on ordinary
+# Fast path for the default-off mode. Avoid starting Python/jq/grep on ordinary
 # prompts; only explicit /octo:* input needs parsing when no opt-in is present.
 _router_override="${OCTOPUS_AUTO_ROUTER_MODE:-${OCTOPUS_AUTO_INVOKE:-}}"
 _router_setting_present=false
@@ -109,14 +111,20 @@ for _router_file in \
     "${CLAUDE_PLUGIN_ROOT:-.}/.claude-plugin/settings.json" \
     "${HOME}/.claude-octopus/preferences.json"
 do
-    if [[ -r "$_router_file" ]] && grep -qE '"(OCTOPUS_AUTO_ROUTER_MODE|OCTOPUS_AUTO_INVOKE|auto_router_mode|auto_invoke)"' "$_router_file" 2>/dev/null; then
-        _router_setting_present=true
-        break
+    if [[ -r "$_router_file" ]]; then
+        _router_text=""
+        IFS= read -r -d '' _router_text < "$_router_file" || true
+        case "$_router_text" in
+            *'"OCTOPUS_AUTO_ROUTER_MODE"'*|*'"OCTOPUS_AUTO_INVOKE"'*|*'"auto_router_mode"'*|*'"auto_invoke"'*)
+                _router_setting_present=true
+                break
+                ;;
+        esac
     fi
 done
 if [[ -z "$_router_override" && "$_router_setting_present" == "false" ]]; then
     case "$INPUT" in
-        *'"prompt":"/octo:'*|*'"prompt": "/octo:'*|*'"prompt":"octo:'*|*'"prompt": "octo:'*) ;;
+        *[Oo][Cc][Tt][Oo]:*) ;;
         *) exit 0 ;;
     esac
 fi
@@ -135,11 +143,35 @@ fi
 
 [[ -z "$PROMPT" ]] && exit 0
 
+_strip_leading_ws() {
+    local _src="$1" _out_var="$2" _chunk="" _ws="" _res=""
+    if [[ "$_src" == [[:space:]]* ]]; then
+        _chunk="${_src:0:4096}"
+        _ws="${_chunk%%[![:space:]]*}"
+        if [[ ${#_ws} -lt ${#_chunk} ]]; then
+            _src="${_src#"$_ws"}"
+        elif command -v python3 &>/dev/null; then
+            _res="$(printf '%s' "$_src" | python3 -c 'import sys; sys.stdout.write(sys.stdin.read().lstrip() + "x")')"
+            _src="${_res%x}"
+        else
+            while :; do
+                _chunk="${_src:0:4096}"
+                [[ -z "$_chunk" ]] && { _src=""; break; }
+                _ws="${_chunk%%[![:space:]]*}"
+                [[ -z "$_ws" ]] && break
+                _src="${_src#"$_ws"}"
+            done
+        fi
+    fi
+    printf -v "$_out_var" '%s' "$_src"
+}
+
 # ═══════════════════════════════════════════════════════════════════════════════
 # GUARD: Never route on system-generated events (issue #632). Task notifications,
 # system reminders, and other harness-injected turns are not user intent.
 # ═══════════════════════════════════════════════════════════════════════════════
-PROMPT_HEAD="${PROMPT#"${PROMPT%%[![:space:]]*}"}"
+PROMPT_HEAD=""
+_strip_leading_ws "$PROMPT" PROMPT_HEAD
 case "$PROMPT_HEAD" in
     "[SYSTEM NOTIFICATION"*|"<task-notification>"*|"<system-reminder>"*|"<local-command-stdout>"*)
         exit 0
@@ -235,9 +267,17 @@ PY
 _OCTO_EXPLICIT=false
 if [[ "$PROMPT_LOWER" == /octo:* ]] || [[ "$PROMPT_LOWER" == "octo:"* ]]; then
     _OCTO_EXPLICIT=true
-    _RAW_CMD=$(printf '%s' "$PROMPT" | sed -E -n '1s|^/?[Oo][Cc][Tt][Oo]:([A-Za-z0-9_-]+).*|\1|p')
+    _HEAD_128="${PROMPT:0:128}"
+    _FIRST_LINE="${_HEAD_128%%$'\n'*}"
+    _RAW_CMD=$(printf '%s\n' "$_FIRST_LINE" | sed -E -n '1s|^/?[Oo][Cc][Tt][Oo]:([A-Za-z0-9_-]+).*|\1|p')
     _CMD=$(printf '%s' "$_RAW_CMD" | tr '[:upper:]' '[:lower:]')
-    _ARGS=$(printf '%s' "$PROMPT" | sed -E 's|^/?[Oo][Cc][Tt][Oo]:[A-Za-z0-9_-]+[[:space:]]*||')
+    if [[ -n "$_RAW_CMD" ]]; then
+        _ARGS="${PROMPT#*:}"
+        _ARGS="${_ARGS#"$_RAW_CMD"}"
+        _strip_leading_ws "$_ARGS" _ARGS
+    else
+        _ARGS=""
+    fi
 
     _KNOWN_CMDS=$(octo_invocable_names)
     if [[ -n "$_CMD" && -n "$_KNOWN_CMDS" ]] && ! grep -qxF -- "$_CMD" <<< "$_KNOWN_CMDS"; then
