@@ -1958,7 +1958,7 @@ EOF
 
     if [[ -n "$kimi_pid" ]] && kill -0 "$kimi_pid" 2>/dev/null; then
         local process_stat
-        process_stat="$(/bin/ps -o stat= -p "$kimi_pid" 2>/dev/null | tr -d '[:space:]')"
+        process_stat="$(/bin/ps -o stat= -p "$kimi_pid" 2>/dev/null | tr -d '[:space:]' || true)"
         [[ -n "$process_stat" && "$process_stat" != Z* ]] && kimi_alive=true
     fi
     leaks="$(find "$case_dir" -maxdepth 1 \( -name 'octo-kimi-response.*' -o -name 'octo-kimi-error.*' -o -name 'octo-timeout.*' \) -print)"
@@ -2024,7 +2024,7 @@ EOF
     sleep 0.2
     if [[ -n "$kimi_pid" ]] && kill -0 "$kimi_pid" 2>/dev/null; then
         local process_stat
-        process_stat="$(/bin/ps -o stat= -p "$kimi_pid" 2>/dev/null | tr -d '[:space:]')"
+        process_stat="$(/bin/ps -o stat= -p "$kimi_pid" 2>/dev/null | tr -d '[:space:]' || true)"
         [[ -n "$process_stat" && "$process_stat" != Z* ]] && kimi_alive=true
     fi
     leaks="$(find "$case_dir" -maxdepth 1 \( -name 'octo-kimi-response.*' -o -name 'octo-kimi-error.*' -o -name 'octo-timeout.*' \) -print)"
@@ -2101,7 +2101,7 @@ EOF
             [[ -s "$started_file" ]] && kimi_pid="$(< "$started_file")"
             kimi_alive=false
             if [[ "$kimi_pid" =~ ^[1-9][0-9]*$ ]] && kill -0 "$kimi_pid" 2>/dev/null; then
-                process_stat="$(/bin/ps -o stat= -p "$kimi_pid" 2>/dev/null | tr -d '[:space:]')"
+                process_stat="$(/bin/ps -o stat= -p "$kimi_pid" 2>/dev/null | tr -d '[:space:]' || true)"
                 [[ -n "$process_stat" && "$process_stat" != Z* ]] && kimi_alive=true
             fi
             leaks="$(find "$case_dir" -maxdepth 1 \( -name 'octo-kimi-response.*' -o -name 'octo-kimi-error.*' \) -print)"

@@ -31,9 +31,9 @@ Neither command runs live provider tests.
 `make test-deps` verifies a supported contributor Node.js runtime (22.15 or
 newer in 22.x, 23.7 or newer in 23.x, or 24 and newer for JSONL case reporting
 in the full unit suite) and needs npm registry access; subsequent adapter tests
-build and execute locally. CI performs this setup before unit and symlink-path
-suites. The direct `npm run test:node` launcher works on Node.js 18.17 or
-newer.
+build and execute locally. CI performs this setup only in unit and symlink-path
+lanes that run `unit/test-mcp-server.sh`. The direct `npm run test:node`
+launcher works on Node.js 18.17 or newer.
 
 ## Categories
 
@@ -90,7 +90,7 @@ behavior test or claim that model output is deterministic.
 | Edit | Each behavior change | Affected regression suites with inert providers |
 | Quick | Before push | `make ci-quick`: generated files, packaging, syntax, discovery, safety smoke |
 | Focused PR | All changed paths have mappings | Affected unit suites on Linux and macOS, both smoke lanes, portability, path-sensitive suites, full integration |
-| Full | Shared/unmapped PRs; every main, queue, nightly, manual run | Every unit suite, including council lifecycle, split into four weighted Linux shards and six weighted macOS shards; the other required checks also run |
+| Full | Shared/unmapped PRs; every main, queue, nightly, manual run | Every unit suite, including council lifecycle, split into four weighted Linux shards and six weighted macOS shards with bounded `--jobs=2` per shard; the other required checks also run |
 | Native/artifact | Installation changes and publication | Isolated native installation/discovery, relevant first use, downloaded artifact and revision checks |
 | Live | Explicit provider changes needing live evidence | Bounded opt-in provider checks, with quota and cost accounted for |
 
@@ -107,12 +107,12 @@ hosted coverage is available. `make ci-local` remains the complete offline
 fallback. `make test-unit` keeps its historical core selection; the hosted full
 tier and `make test-unit-deep` include council as part of the ordinary inventory.
 
-The shard timing profile includes completed macOS suite measurements because
-process-heavy tests can cost more there than on Linux. Unobserved suites retain
-their previous weights. The profile changes shard membership; every unit suite
-still runs once per OS. macOS has six lanes to leave room for the longer
-suite durations measured on hosted runners; the 20-minute step limit stays
-unchanged.
+The shard timing profile combines observed Linux and macOS suite measurements
+across the complete unit inventory because process-heavy tests cost more on
+macOS than on Linux. Full-tier shards run with bounded `--jobs=2` concurrency
+(keeping `tests/serial-only-suites.txt` non-overlapping). The profile changes
+shard membership; every unit suite still runs once per OS. macOS uses six lanes
+and Linux uses four lanes within the 20-minute step limit.
 
 Integration runs alongside unit tests because it consumes no unit artifacts.
 The symlink lane runs the explicit path-behavior set on every event. Packaging

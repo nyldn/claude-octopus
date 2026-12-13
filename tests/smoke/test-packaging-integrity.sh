@@ -360,13 +360,20 @@ test_orchestrate_can_source_deps() {
 
 test_extracted_archive_contract() {
     test_case "npm archive contains every declared component and adapter entrypoint"
-    local required_tool pack_json tarball extract_dir package_root result npm_error pack_source
+    local required_tool missing_tools="" pack_json tarball extract_dir package_root result npm_error pack_source
     for required_tool in npm jq tar python3; do
         if ! command -v "$required_tool" >/dev/null 2>&1; then
-            test_skip "$required_tool is required for npm archive validation"
-            return 0
+            missing_tools="${missing_tools:+$missing_tools, }$required_tool"
         fi
     done
+    if [[ -n "$missing_tools" ]]; then
+        if [[ "${GITHUB_ACTIONS:-}" == "true" || "${CI:-}" == "true" || "${CI:-}" == "1" || "${OCTOPUS_REQUIRE_ARCHIVE_TOOLS:-}" == "1" ]]; then
+            test_fail "required archive tool(s) missing in CI: $missing_tools"
+            return 1
+        fi
+        test_skip "$missing_tools required for npm archive validation"
+        return 0
+    fi
     PACKAGING_FIXTURE_DIR="$TEST_TMP_DIR/npm-pack-${BASHPID:-$$}"
     if ! mkdir "$PACKAGING_FIXTURE_DIR"; then
         test_fail "unable to allocate package fixture"
@@ -496,7 +503,10 @@ for required in (
     "scripts/lib/claude-native.sh",
     "scripts/helpers/readiness-contract.py",
     "hooks/claude-hooks.json",
+    "config/adapters.json",
     "config/model-pricing.tsv",
+    "portable/OCTOPUS.md",
+    "scripts/generate-compatibility-table.mjs",
     "THIRD_PARTY_NOTICES.md",
     "licenses/mattpocock-skills-MIT.txt",
     "skills/blocks/architecture-simplification.md",
@@ -543,6 +553,11 @@ PYTEST
             status=0
         else
             status=$?
+        fi
+    fi
+    if [[ "$status" -eq 0 ]] && command -v node >/dev/null 2>&1; then
+        if ! result="$(node "$package_root/scripts/generate-compatibility-table.mjs" --root "$package_root" 2>&1 >/dev/null)"; then
+            status=1
         fi
     fi
     cleanup_packaging_fixture

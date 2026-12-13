@@ -651,7 +651,7 @@ _pid_is_live() {
     local pid="$1" stat=""
     [[ "$pid" =~ ^[1-9][0-9]*$ ]] || return 1
     kill -0 "$pid" 2>/dev/null || return 1
-    stat="$(ps -o stat= -p "$pid" 2>/dev/null | tr -d '[:space:]')"
+    stat="$(ps -o stat= -p "$pid" 2>/dev/null | tr -d '[:space:]' || true)"
     [[ -n "$stat" && "$stat" != Z* ]]
 }
 
