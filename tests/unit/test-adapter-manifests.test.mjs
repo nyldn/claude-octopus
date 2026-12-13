@@ -880,6 +880,8 @@ test('Phase 2 PR 2.4 root opencode.json is static, zero-hook, portable-only, and
             ['claude-skills-dotdot', { ...good, skills: ['portable-skills', '././skills'] }, /must not expose Claude-specific skills: \.\/\.\/skills/, /must not expose Claude-specific skills/],
             ['claude-skills-parent-alias', { ...good, skills: ['portable-skills', 'portable-skills/../skills'] }, /must not expose Claude-specific skills: portable-skills\/\.\.\/skills/, /must not expose Claude-specific skills/],
             ['dot-claude-skills', { ...good, skills: ['portable-skills', '.claude/skills'] }, /Claude-specific skills/, /Claude-specific skills/],
+            ['dot-claude-ancestor', { ...good, skills: ['portable-skills', '.claude'] }, /must not expose Claude-specific skills: \.claude/, /must not expose Claude-specific skills/],
+            ['repo-root-ancestor', { ...good, skills: ['portable-skills', '.'] }, /must not expose Claude-specific skills: \./, /must not expose Claude-specific skills/],
             ['no-portable', { ...good, instructions: ['README.md'] }, /instructions must include portable\/OCTOPUS\.md/, /instructions must include portable\/OCTOPUS\.md/],
             ['bad-schema', { ...good, $schema: 'https://example.com' }, /\$schema must be/, /\$schema must be/],
         ];
@@ -888,7 +890,7 @@ test('Phase 2 PR 2.4 root opencode.json is static, zero-hook, portable-only, and
             if (name === 'no-portable') {
                 fs.writeFileSync(path.join(r, 'README.md'), '# r\n');
             }
-            if (name === 'dot-claude-skills') {
+            if (name === 'dot-claude-skills' || name === 'dot-claude-ancestor') {
                 fs.mkdirSync(path.join(r, '.claude', 'skills'), { recursive: true });
             }
             const res = runPy(r);

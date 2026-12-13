@@ -1040,18 +1040,27 @@ test('octopus adapt opencode/kilo merges opencode.json idempotently, preserves u
         assert.equal(doctor('kilo').status, 'info', 'doctor --host kilo must not pass from ~/.config/opencode/opencode.json');
         fs.rmSync(userConfigDir, { recursive: true });
 
-        // adapt kilo --user writes ~/.config/kilo/opencode.json; doctor --host kilo passes and doctor --host opencode stays info.
-        const kiloUserRes = spawnSync(OCTOPUS_BIN, ['adapt', 'kilo', '--user', '--json'], { cwd: proj, env, encoding: 'utf8', timeout: 10000 });
-        assert.equal(kiloUserRes.status, 0, kiloUserRes.stderr);
-        const kiloUserJson = JSON.parse(kiloUserRes.stdout);
-        assert.equal(kiloUserJson.scope, 'user');
-        assert.equal(kiloUserJson.action, 'create');
-        const kiloUserTarget = path.join(homeDir, '.config', 'kilo', 'opencode.json');
-        assert.equal(kiloUserJson.target_path, path.join(fs.realpathSync(homeDir), '.config', 'kilo', 'opencode.json'));
-        assert.deepEqual(JSON.parse(fs.readFileSync(kiloUserTarget, 'utf8')).skills, [skills]);
-        assert.equal(doctor('kilo').status, 'pass');
-        assert.equal(doctor('opencode').status, 'info', 'doctor --host opencode must not pass from ~/.config/kilo/opencode.json');
-        fs.rmSync(path.join(homeDir, '.config', 'kilo'), { recursive: true });
+        // adapt kilo --user and opencode-kilo --user write ~/.config/kilo/opencode.json;
+        // doctor --host kilo / opencode-kilo passes and doctor --host opencode stays info.
+        // External project-scoped skills are also rejected for opencode-kilo.
+        const kiloAliasProjRes = adapt(['opencode-kilo', '--project', '--json']);
+        assert.equal(kiloAliasProjRes.status, 1);
+        assert.match(kiloAliasProjRes.stderr, /outside the project root/i);
+        assert.equal(fs.existsSync(target), false, 'adapt opencode-kilo --project must not write an unusable external-skills config');
+
+        for (const kiloAlias of ['kilo', 'opencode-kilo']) {
+            const kiloUserRes = spawnSync(OCTOPUS_BIN, ['adapt', kiloAlias, '--user', '--json'], { cwd: proj, env, encoding: 'utf8', timeout: 10000 });
+            assert.equal(kiloUserRes.status, 0, kiloUserRes.stderr);
+            const kiloUserJson = JSON.parse(kiloUserRes.stdout);
+            assert.equal(kiloUserJson.scope, 'user');
+            assert.equal(kiloUserJson.action, 'create');
+            const kiloUserTarget = path.join(homeDir, '.config', 'kilo', 'opencode.json');
+            assert.equal(kiloUserJson.target_path, path.join(fs.realpathSync(homeDir), '.config', 'kilo', 'opencode.json'));
+            assert.deepEqual(JSON.parse(fs.readFileSync(kiloUserTarget, 'utf8')).skills, [skills]);
+            assert.equal(doctor(kiloAlias).status, 'pass');
+            assert.equal(doctor('opencode').status, 'info', 'doctor --host opencode must not pass from ~/.config/kilo/opencode.json');
+            fs.rmSync(path.join(homeDir, '.config', 'kilo'), { recursive: true });
+        }
 
         // Fresh opencode --user create check.
         const userRes = spawnSync(OCTOPUS_BIN, ['adapt', 'opencode', '--user', '--json'], { cwd: proj, env, encoding: 'utf8', timeout: 10000 });

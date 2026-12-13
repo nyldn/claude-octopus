@@ -595,9 +595,14 @@ def validate_opencode_config(root: Path, rel_path: str, data: dict, errors: list
                 continue
             resolved_rels.append(resolved_rel)
             if key == "skills":
-                if any(
-                    resolved_rel == bad or resolved_rel.startswith(f"{bad}/")
-                    for bad in OPENCODE_DISALLOWED_SKILL_ROOTS
+                if (
+                    resolved_rel in ("", ".")
+                    or any(
+                        resolved_rel == bad
+                        or resolved_rel.startswith(f"{bad}/")
+                        or bad.startswith(f"{resolved_rel}/")
+                        for bad in OPENCODE_DISALLOWED_SKILL_ROOTS
+                    )
                 ):
                     errors.append(f"{rel_path}: skills must not expose Claude-specific skills: {entry}")
                     continue

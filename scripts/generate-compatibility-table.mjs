@@ -214,7 +214,14 @@ function validateOpencodeManifest(root, label, parsed, errors) {
                 }
                 const relPosix = path.relative(realRoot, resolved).split(path.sep).join('/');
                 resolvedRels.push(relPosix);
-                if (key === 'skills' && /^(?:skills|\.claude\/skills|codex-skills)(?:\/|$)/.test(relPosix)) {
+                const disallowedSkillRoots = ['skills', '.claude/skills', 'codex-skills'];
+                const exposesDisallowedSkills =
+                    relPosix === '' ||
+                    relPosix === '.' ||
+                    disallowedSkillRoots.some(
+                        (bad) => relPosix === bad || relPosix.startsWith(`${bad}/`) || bad.startsWith(`${relPosix}/`)
+                    );
+                if (key === 'skills' && exposesDisallowedSkills) {
                     errors.push(`${label} skills must not expose Claude-specific skills: ${entry}`);
                     continue;
                 }

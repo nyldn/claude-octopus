@@ -1029,7 +1029,7 @@ function isKiloHostVariant(rawHost) {
         .replace(/^[ \t\r\n\f\v]+|[ \t\r\n\f\v]+$/g, '')
         .replace(/[A-Z]/g, (c) => String.fromCharCode(c.charCodeAt(0) + 32))
         .replace(/_/g, '-');
-    return key === 'kilo';
+    return key === 'kilo' || key === 'opencode-kilo';
 }
 
 /**
