@@ -244,9 +244,10 @@ test('adapter registry validation fails closed on bundled non-Claude hooks, Tier
         fs.mkdirSync(path.join(scratch, 'portable'), { recursive: true });
         fs.mkdirSync(path.join(scratch, 'config'), { recursive: true });
         fs.mkdirSync(path.join(scratch, '.codex-plugin'), { recursive: true });
+        fs.mkdirSync(path.join(scratch, 'adapters', 'gemini'), { recursive: true });
         fs.writeFileSync(path.join(scratch, 'portable', 'OCTOPUS.md'), 'line\n'.repeat(61), 'utf8');
         fs.writeFileSync(path.join(scratch, '.codex-plugin', 'plugin.json'), JSON.stringify({ name: 'x', hooks: {} }), 'utf8');
-        fs.writeFileSync(path.join(scratch, 'gemini-extension.json'), '{malformed', 'utf8');
+        fs.writeFileSync(path.join(scratch, 'adapters', 'gemini', 'gemini-extension.json'), '{malformed', 'utf8');
 
         const fixtureRegistry = {
             schema_version: 1,
@@ -460,10 +461,17 @@ test('portable-skills/ matches codex-skills/ skill coverage, stays host-neutral,
     assert.ok(flowSpecPortable.includes('helpers/check-providers.sh'), 'portable preamble must allow direct helper script calls under OCTO_ROOT/scripts/');
 });
 
-test('Phase 2 PR 2.3 static zero-hook Tier 2 manifests validate cleanly, ship in npm pack, and fail closed on hook or path violations', () => {
+test('Phase 2 PR 2.3 static zero-hook Tier 2 manifests isolate Gemini/Qwen and Devin roots, ship in npm pack, and fail closed on hook, null, symlink, or path violations', () => {
     const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
     const registry = loadAdapterRegistry(ROOT);
     const version = pkg.version;
+    const portableDocBytes = fs.readFileSync(path.join(ROOT, 'portable', 'OCTOPUS.md'));
+
+    // 0. Auto-discovered root hook files and root Gemini/Devin manifests stay absent.
+    assert.equal(fs.lstatSync(path.join(ROOT, 'hooks.json'), { throwIfNoEntry: false }), undefined);
+    assert.equal(fs.lstatSync(path.join(ROOT, 'hooks', 'hooks.json'), { throwIfNoEntry: false }), undefined);
+    assert.equal(fs.lstatSync(path.join(ROOT, 'gemini-extension.json'), { throwIfNoEntry: false }), undefined);
+    assert.equal(fs.lstatSync(path.join(ROOT, '.devin-plugin', 'plugin.json'), { throwIfNoEntry: false }), undefined);
 
     // 1. All five PR 2.3 Tier 2 hosts are marked implemented=true, status=static, bundled_hooks=false.
     for (const id of ['copilot-cli', 'gemini-cli', 'qwen-code', 'devin', 'pi']) {
@@ -492,28 +500,42 @@ test('Phase 2 PR 2.3 static zero-hook Tier 2 manifests validate cleanly, ship in
     assert.equal(copilotListing.source, './');
     assert.equal(Object.hasOwn(copilotListing, 'hooks'), false);
 
-    // 3. Gemini CLI / Qwen Code extension manifest (gemini-extension.json).
-    const geminiExt = JSON.parse(fs.readFileSync(path.join(ROOT, 'gemini-extension.json'), 'utf8'));
+    // 3. Isolated Gemini CLI / Qwen Code extension root (adapters/gemini/).
+    const geminiRoot = path.join(ROOT, 'adapters', 'gemini');
+    const geminiExt = JSON.parse(fs.readFileSync(path.join(geminiRoot, 'gemini-extension.json'), 'utf8'));
     assert.equal(geminiExt.name, 'claude-octopus');
     assert.equal(geminiExt.version, version);
-    assert.equal(geminiExt.contextFileName, 'portable/OCTOPUS.md');
+    assert.equal(geminiExt.contextFileName, 'OCTOPUS.md');
     assert.equal(Object.hasOwn(geminiExt, 'hooks'), false);
     assert.equal(Object.hasOwn(geminiExt, 'hooksFile'), false);
     assert.equal(Object.hasOwn(geminiExt, 'hooksPath'), false);
+    assert.deepEqual(fs.readFileSync(path.join(geminiRoot, 'OCTOPUS.md')), portableDocBytes);
+    assert.equal(fs.lstatSync(path.join(geminiRoot, 'skills'), { throwIfNoEntry: false }), undefined, 'adapters/gemini must not expose Claude skills/');
+    assert.equal(fs.lstatSync(path.join(geminiRoot, 'agents'), { throwIfNoEntry: false }), undefined, 'adapters/gemini must not expose Claude agents/');
+    assert.equal(fs.lstatSync(path.join(geminiRoot, 'hooks.json'), { throwIfNoEntry: false }), undefined);
+    assert.equal(fs.lstatSync(path.join(geminiRoot, 'hooks'), { throwIfNoEntry: false }), undefined);
 
-    // 4. Devin manifest (.devin-plugin/plugin.json).
-    const devinPlugin = JSON.parse(fs.readFileSync(path.join(ROOT, '.devin-plugin', 'plugin.json'), 'utf8'));
+    // 4. Isolated Devin plugin root (adapters/devin/).
+    const devinRoot = path.join(ROOT, 'adapters', 'devin');
+    const devinPlugin = JSON.parse(fs.readFileSync(path.join(devinRoot, '.devin-plugin', 'plugin.json'), 'utf8'));
     assert.equal(devinPlugin.name, 'claude-octopus');
     assert.equal(devinPlugin.version, version);
-    assert.equal(devinPlugin.skills, './portable-skills/');
     assert.equal(Object.hasOwn(devinPlugin, 'hooks'), false);
+    const devinAgentsBuf = fs.readFileSync(path.join(devinRoot, 'AGENTS.md'));
+    assert.deepEqual(devinAgentsBuf, portableDocBytes, 'adapters/devin/AGENTS.md must match portable/OCTOPUS.md');
+    const devinAgentsText = devinAgentsBuf.toString('utf8');
+    assert.ok(!devinAgentsText.includes('make sync'), 'adapters/devin/AGENTS.md must not include repo contributor maintenance commands');
+    assert.ok(!devinAgentsText.includes('make ci-quick'), 'adapters/devin/AGENTS.md must not include repo contributor CI commands');
+    assert.equal(fs.lstatSync(path.join(devinRoot, 'skills'), { throwIfNoEntry: false }), undefined, 'adapters/devin must not expose Claude skills/');
+    assert.equal(fs.lstatSync(path.join(devinRoot, 'hooks.json'), { throwIfNoEntry: false }), undefined);
+    assert.equal(fs.lstatSync(path.join(devinRoot, 'hooks'), { throwIfNoEntry: false }), undefined);
 
     // 5. Pi / omp package.json skills declaration.
     assert.ok(pkg.pi && typeof pkg.pi === 'object' && !Array.isArray(pkg.pi), 'package.json must declare pi object');
     assert.deepEqual(pkg.pi.skills, ['./portable-skills']);
     assert.equal(Object.hasOwn(pkg.pi, 'hooks'), false);
 
-    // 6. octopus adapt and doctor --host inspect all five hosts cleanly without writing files.
+    // 6. octopus adapt inspects all five hosts cleanly without writing files.
     const octoBin = path.join(ROOT, 'bin', 'octopus');
     const cleanEnv = { ...process.env };
     for (const k of Object.keys(cleanEnv)) {
@@ -553,8 +575,10 @@ test('Phase 2 PR 2.3 static zero-hook Tier 2 manifests validate cleanly, ship in
     for (const mustShip of [
         '.github/plugin/plugin.json',
         '.github/plugin/marketplace.json',
-        '.devin-plugin/plugin.json',
-        'gemini-extension.json',
+        'adapters/gemini/gemini-extension.json',
+        'adapters/gemini/OCTOPUS.md',
+        'adapters/devin/.devin-plugin/plugin.json',
+        'adapters/devin/AGENTS.md',
         'portable/OCTOPUS.md',
         'portable-skills/INDEX.md',
     ]) {
@@ -564,13 +588,18 @@ test('Phase 2 PR 2.3 static zero-hook Tier 2 manifests validate cleanly, ship in
         assert.ok(!packedPath.startsWith('.github/workflows/'), `npm pack must not include workflow file: ${packedPath}`);
     }
 
-    // 8. validate-plugin-assembly.py rejects hooks and escaping paths in Tier 2 manifests.
+    // 8. validate-plugin-assembly.py rejects hooks, escaping paths, JSON null, directory SKILL.md,
+    //    symlinked skill subdirs, invalid marketplace source shapes, root hooks.json, and doc drift.
     const validator = path.join(ROOT, 'scripts', 'validate-plugin-assembly.py');
     const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'octo-tier2-val-'));
     try {
         fs.mkdirSync(path.join(scratch, '.claude-plugin'), { recursive: true });
         fs.mkdirSync(path.join(scratch, '.github', 'plugin'), { recursive: true });
-        fs.mkdirSync(path.join(scratch, '.devin-plugin'), { recursive: true });
+        fs.mkdirSync(path.join(scratch, 'adapters', 'gemini', 'skills'), { recursive: true });
+        fs.mkdirSync(path.join(scratch, 'adapters', 'devin', '.devin-plugin'), { recursive: true });
+        fs.mkdirSync(path.join(scratch, 'portable'), { recursive: true });
+        fs.writeFileSync(path.join(scratch, 'portable', 'OCTOPUS.md'), '# Portable\n');
+        fs.writeFileSync(path.join(scratch, 'hooks.json'), '{"hooks":{}}\n');
         fs.writeFileSync(
             path.join(scratch, '.claude-plugin', 'plugin.json'),
             JSON.stringify({ name: 'demo', version: '1.0.0', description: 'demo' }),
@@ -584,17 +613,22 @@ test('Phase 2 PR 2.3 static zero-hook Tier 2 manifests validate cleanly, ship in
             JSON.stringify({
                 name: 'm',
                 metadata: { version: '1.0.0' },
-                plugins: [{ name: 'demo', version: '1.0.0', source: '../escape', hooks: {} }],
+                plugins: [
+                    { name: 'demo', version: '1.0.0', source: '../escape', hooks: {} },
+                    { name: 'bad-num', version: '1.0.0', source: 123 },
+                    { name: 'bad-obj', version: '1.0.0', source: { unknown: 'x' } },
+                ],
             }),
         );
         fs.writeFileSync(
-            path.join(scratch, 'gemini-extension.json'),
+            path.join(scratch, 'adapters', 'gemini', 'gemini-extension.json'),
             JSON.stringify({ name: 'demo', version: '1.0.0', description: 'demo', contextFileName: '../outside.md', hooks: {} }),
         );
         fs.writeFileSync(
-            path.join(scratch, '.devin-plugin', 'plugin.json'),
-            JSON.stringify({ name: 'demo', version: '1.0.0', description: 'demo', skills: '../outside', hooks: {} }),
+            path.join(scratch, 'adapters', 'devin', '.devin-plugin', 'plugin.json'),
+            JSON.stringify({ name: 'demo', version: '1.0.0', description: 'demo', hooks: {} }),
         );
+        fs.writeFileSync(path.join(scratch, 'adapters', 'devin', 'AGENTS.md'), '# Drifted\n');
         fs.writeFileSync(
             path.join(scratch, 'package.json'),
             JSON.stringify({ name: 'demo', version: '1.0.0', pi: { skills: ['../escape'], hooks: {} } }),
@@ -602,12 +636,60 @@ test('Phase 2 PR 2.3 static zero-hook Tier 2 manifests validate cleanly, ship in
 
         const badVal = spawnSync('python3', [validator, '--root', scratch], { encoding: 'utf8', timeout: 10000 });
         assert.notEqual(badVal.status, 0, 'validate-plugin-assembly.py must reject invalid Tier 2 manifests');
-        assert.ok(badVal.stderr.includes('Copilot CLI plugin must not bundle hooks'), badVal.stderr);
-        assert.ok(badVal.stderr.includes('marketplace.json: plugins[0] must not bundle hooks'), badVal.stderr);
-        assert.ok(badVal.stderr.includes('Gemini/Qwen extension must not bundle hooks'), badVal.stderr);
-        assert.ok(badVal.stderr.includes('Devin plugin must not bundle hooks'), badVal.stderr);
-        assert.ok(badVal.stderr.includes('pi section must not bundle hooks'), badVal.stderr);
-        assert.ok(badVal.stderr.includes('escapes plugin root'), badVal.stderr);
+        assert.ok(badVal.stderr.includes('hooks.json: auto-discovered hook manifest must not exist'), badVal.stderr);
+        assert.ok(badVal.stderr.includes('.github/plugin/plugin.json: Copilot CLI plugin must not bundle hooks'), badVal.stderr);
+        assert.ok(badVal.stderr.includes('.github/plugin/plugin.json: target path does not exist or is a dangling symlink: ./missing/'), badVal.stderr);
+        assert.ok(badVal.stderr.includes('.github/plugin/marketplace.json: plugins[0] must not bundle hooks'), badVal.stderr);
+        assert.ok(badVal.stderr.includes('.github/plugin/marketplace.json: plugins[0]: path escapes plugin root: ../escape'), badVal.stderr);
+        assert.ok(badVal.stderr.includes('.github/plugin/marketplace.json: plugins[1]: source must be a relative directory path or supported source object'), badVal.stderr);
+        assert.ok(badVal.stderr.includes('.github/plugin/marketplace.json: plugins[2]: unsupported or malformed source object'), badVal.stderr);
+        assert.ok(badVal.stderr.includes('adapters/gemini/skills: isolated Gemini/Qwen extension root must not contain auto-discovered skills/'), badVal.stderr);
+        assert.ok(badVal.stderr.includes('adapters/gemini/gemini-extension.json: Gemini/Qwen extension must not bundle hooks'), badVal.stderr);
+        assert.ok(badVal.stderr.includes('adapters/gemini/gemini-extension.json: path escapes plugin root: ../outside.md'), badVal.stderr);
+        assert.ok(badVal.stderr.includes('adapters/devin/.devin-plugin/plugin.json: Devin plugin must not bundle hooks'), badVal.stderr);
+        assert.ok(badVal.stderr.includes('adapters/devin/AGENTS.md: must match portable/OCTOPUS.md byte-for-byte'), badVal.stderr);
+        assert.ok(badVal.stderr.includes('package.json: pi section must not bundle hooks'), badVal.stderr);
+        assert.ok(badVal.stderr.includes('package.json (pi.skills): path escapes plugin root: ../escape'), badVal.stderr);
+
+        // JSON null manifest, directory named SKILL.md, and symlinked child dir inside skills tree must fail closed.
+        const edgeScratch = path.join(scratch, 'edge');
+        fs.mkdirSync(path.join(edgeScratch, '.claude-plugin'), { recursive: true });
+        fs.mkdirSync(path.join(edgeScratch, '.github', 'plugin'), { recursive: true });
+        fs.mkdirSync(path.join(edgeScratch, 'adapters', 'gemini'), { recursive: true });
+        fs.mkdirSync(path.join(edgeScratch, 'fake-skills', 'dir-skill', 'SKILL.md'), { recursive: true });
+        fs.mkdirSync(path.join(edgeScratch, 'outside-target'), { recursive: true });
+        if (process.platform !== 'win32') {
+            fs.symlinkSync(path.join(edgeScratch, 'outside-target'), path.join(edgeScratch, 'fake-skills', 'linked-dir'));
+        }
+        fs.writeFileSync(
+            path.join(edgeScratch, '.claude-plugin', 'plugin.json'),
+            JSON.stringify({ name: 'demo', version: '1.0.0', description: 'demo' }),
+        );
+        fs.writeFileSync(path.join(edgeScratch, 'adapters', 'gemini', 'gemini-extension.json'), 'null\n');
+        fs.writeFileSync(
+            path.join(edgeScratch, '.github', 'plugin', 'plugin.json'),
+            JSON.stringify({ name: 'demo', version: '1.0.0', description: 'demo', skills: './fake-skills/' }),
+        );
+        const edgeVal = spawnSync('python3', [validator, '--root', edgeScratch], { encoding: 'utf8', timeout: 10000 });
+        assert.notEqual(edgeVal.status, 0, 'validator must reject JSON null manifest and directory SKILL.md');
+        assert.ok(edgeVal.stderr.includes('adapters/gemini/gemini-extension.json: manifest must be a JSON object'), edgeVal.stderr);
+        assert.ok(edgeVal.stderr.includes('SKILL.md must be a regular file, not a directory'), edgeVal.stderr);
+        assert.ok(edgeVal.stderr.includes('skills directory contains no valid SKILL.md files'), edgeVal.stderr);
+        if (process.platform !== 'win32') {
+            assert.ok(edgeVal.stderr.includes('unsafe symlink inside skills directory'), edgeVal.stderr);
+        }
+
+        // provider-registry.sh wildcard aliases (gemini-*) must not glob-expand when gemini-* files exist in CWD.
+        const globCwd = path.join(scratch, 'glob-cwd');
+        fs.mkdirSync(globCwd, { recursive: true });
+        fs.writeFileSync(path.join(globCwd, 'gemini-extension.json'), '{}\n');
+        const regRes = spawnSync(
+            'bash',
+            ['-c', `source "${path.join(ROOT, 'scripts', 'lib', 'provider-registry.sh')}" && octo_provider_canonical gemini-fast`],
+            { cwd: globCwd, env: cleanEnv, encoding: 'utf8', timeout: 5000 },
+        );
+        assert.equal(regRes.status, 0, regRes.stderr);
+        assert.equal(regRes.stdout.trim(), 'agy', 'gemini-fast alias must still resolve to agy when gemini-* file exists in cwd');
     } finally {
         fs.rmSync(scratch, { recursive: true, force: true });
     }

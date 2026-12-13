@@ -119,8 +119,8 @@ factory-marketplace|.factory-plugin/marketplace.json|.plugins[] | select(.name =
 copilot-plugin|.github/plugin/plugin.json|.version
 copilot-marketplace|.github/plugin/marketplace.json|.plugins[] | select(.name == "claude-octopus") | .version // empty
 copilot-marketplace-meta|.github/plugin/marketplace.json|.metadata.version // empty
-gemini-extension|gemini-extension.json|.version
-devin-plugin|.devin-plugin/plugin.json|.version
+gemini-extension|adapters/gemini/gemini-extension.json|.version
+devin-plugin|adapters/devin/.devin-plugin/plugin.json|.version
 EOF
 )
 
@@ -136,9 +136,8 @@ EOF
 .cursor-plugin/
 .factory-plugin/
 .github/plugin/
-.devin-plugin/
 .opencode/
-gemini-extension.json
+adapters/
 .mcp.json
 bin/
 managed-settings.d/

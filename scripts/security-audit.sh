@@ -49,8 +49,8 @@ for manifest in \
     "$ROOT_DIR/.cursor-plugin/plugin.json" \
     "$ROOT_DIR/.factory-plugin/plugin.json" \
     "$ROOT_DIR/.github/plugin/plugin.json" \
-    "$ROOT_DIR/gemini-extension.json" \
-    "$ROOT_DIR/.devin-plugin/plugin.json"; do
+    "$ROOT_DIR/adapters/gemini/gemini-extension.json" \
+    "$ROOT_DIR/adapters/devin/.devin-plugin/plugin.json"; do
     [[ -e "$manifest" ]] || continue
     manifest_count=$((manifest_count + 1))
     jq -e 'type == "object" and (.name | type == "string") and (.version | type == "string")' \

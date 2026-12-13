@@ -163,10 +163,15 @@ export function validateAdapterRegistry(root, registry) {
         errors.push(`Unsupported schema_version: ${registry.schema_version} (expected 1)`);
     }
 
-    // Root hooks/hooks.json must never exist (Codex auto-discovery hazard).
+    // Auto-discovered hook manifests must never exist at repo root
+    // (hooks/hooks.json is auto-discovered by Codex; root hooks.json by Copilot/Devin).
     const rootAutoHooks = path.join(root, 'hooks', 'hooks.json');
     if (fs.lstatSync(rootAutoHooks, { throwIfNoEntry: false })) {
         errors.push('Root hooks/hooks.json must not exist');
+    }
+    const rootDirectHooks = path.join(root, 'hooks.json');
+    if (fs.lstatSync(rootDirectHooks, { throwIfNoEntry: false })) {
+        errors.push('Root hooks.json must not exist');
     }
 
     // Validate portable instructions path and line budget.

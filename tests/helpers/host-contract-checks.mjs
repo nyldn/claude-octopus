@@ -12,8 +12,8 @@ export const manifestPaths = {
     factoryMarket: '.factory-plugin/marketplace.json',
     copilot: '.github/plugin/plugin.json',
     copilotMarket: '.github/plugin/marketplace.json',
-    geminiExtension: 'gemini-extension.json',
-    devin: '.devin-plugin/plugin.json',
+    geminiExtension: 'adapters/gemini/gemini-extension.json',
+    devin: 'adapters/devin/.devin-plugin/plugin.json',
     npm: 'package.json',
 };
 
@@ -107,7 +107,7 @@ export function validatePackageFiles(npm) {
     assert.ok(Array.isArray(npm.files));
     for (const entry of [
         '.claude-plugin/', '.codex-plugin/', '.cursor-plugin/', '.factory-plugin/',
-        '.github/plugin/', '.devin-plugin/', '.opencode/', 'gemini-extension.json',
+        '.github/plugin/', '.opencode/', 'adapters/',
         'scripts/', 'hooks/', 'skills/', 'codex-skills/', 'portable/', 'portable-skills/',
     ]) {
         assert.ok(npm.files.includes(entry), 'package.json files must include ' + entry);

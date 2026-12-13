@@ -132,8 +132,7 @@ Makefile	@full
 .cursor-plugin/*	tests/smoke/test-packaging-integrity.sh tests/unit/test-readme-release-sync.sh tests/unit/test-argument-placeholder-safety.sh tests/unit/test-host-shell-bash-blocks.sh tests/unit/test-host-manifests.test.mjs tests/unit/test-host-install-boundaries.test.mjs tests/unit/test-adapter-manifests.test.mjs
 .factory-plugin/*	tests/smoke/test-packaging-integrity.sh tests/unit/test-readme-release-sync.sh tests/unit/test-host-manifests.test.mjs tests/unit/test-host-install-boundaries.test.mjs tests/unit/test-adapter-manifests.test.mjs
 .github/plugin/*	tests/smoke/test-packaging-integrity.sh tests/unit/test-readme-release-sync.sh tests/unit/test-host-manifests.test.mjs tests/unit/test-host-install-boundaries.test.mjs tests/unit/test-adapter-manifests.test.mjs
-.devin-plugin/*	tests/smoke/test-packaging-integrity.sh tests/unit/test-readme-release-sync.sh tests/unit/test-host-manifests.test.mjs tests/unit/test-host-install-boundaries.test.mjs tests/unit/test-adapter-manifests.test.mjs
-gemini-extension.json	tests/smoke/test-packaging-integrity.sh tests/unit/test-readme-release-sync.sh tests/unit/test-host-manifests.test.mjs tests/unit/test-host-install-boundaries.test.mjs tests/unit/test-adapter-manifests.test.mjs
+adapters/*	tests/smoke/test-packaging-integrity.sh tests/unit/test-readme-release-sync.sh tests/unit/test-host-manifests.test.mjs tests/unit/test-host-install-boundaries.test.mjs tests/unit/test-adapter-manifests.test.mjs
 portable-skills/*	tests/unit/test-adapter-manifests.test.mjs tests/smoke/test-packaging-integrity.sh
 package.json	tests/smoke/test-packaging-integrity.sh tests/unit/test-readme-release-sync.sh tests/unit/test-host-manifests.test.mjs tests/unit/test-adapter-manifests.test.mjs
 config/adapters.json	tests/unit/test-adapter-manifests.test.mjs tests/unit/test-host-manifests.test.mjs tests/unit/test-octopus-adapt.test.mjs
