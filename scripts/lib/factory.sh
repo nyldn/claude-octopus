@@ -274,18 +274,29 @@ After all scenarios, output:
     local holdout_score
     if ! holdout_score=$(_factory_score_holdout_evaluation "$eval_result" "$holdout_content" "$holdout_count"); then
         # Keep the rejected reply for diagnosis without overwriting accepted evidence.
-        if ! printf '%s\n' "$eval_result" > "$run_dir/holdout-rejected.md"; then
+        if ! _factory_publish_holdout_reply "$run_dir/holdout-rejected.md" "$eval_result"; then
             log ERROR "Could not save the rejected Factory holdout evaluation in $run_dir"
         fi
         return 1
     fi
-    if ! printf '%s\n' "$eval_result" > "$run_dir/holdout-results.md"; then
+    if ! _factory_publish_holdout_reply "$run_dir/holdout-results.md" "$eval_result"; then
         log ERROR "Could not save Factory holdout results in $run_dir"
         return 1
     fi
     log INFO "Holdout test score: $holdout_score"
     printf '%s\n' "$holdout_score"
 }
+
+_factory_publish_holdout_reply() (
+    local destination="$1" reply="$2" temporary
+    trap '' XFSZ
+    temporary=$(mktemp "${destination%/*}/.${destination##*/}.tmp.XXXXXX") || exit 1
+    # Bash 3.2 can drop function locals before running the EXIT trap.
+    # shellcheck disable=SC2064
+    trap "rm -f -- $(builtin printf '%q' "$temporary")" EXIT
+    printf '%s\n' "$reply" > "$temporary" || exit 1
+    python3 -I -c 'import os, sys; os.replace(sys.argv[1], sys.argv[2])' "$temporary" "$destination"
+)
 
 _factory_score_holdout_evaluation() {
     local eval_result="$1" holdout_content="$2" holdout_count="$3"
