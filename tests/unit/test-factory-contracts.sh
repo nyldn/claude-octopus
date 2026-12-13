@@ -476,7 +476,8 @@ SPEC
         code-span-comment-marker lazy-list-paragraph lazy-nested-list-paragraph \
         lazy-list-blank-boundary lazy-list-heading-boundary \
         lazy-list-empty-ordered-marker lazy-list-ordered-continuation \
-        lazy-list-empty-bullet lazy-list-thematic-boundary ten-digit-list-marker \
+        lazy-list-empty-bullet lazy-list-thematic-boundary ordered-sibling-target \
+        nested-ordered-sibling-target different-ordered-delimiter ten-digit-list-marker \
         nine-digit-list-marker annotated-heading annotated-setext-heading \
         annotated-heading-with-text short-html-comments multiline-annotation \
         multiline-annotations multiline-annotation-with-text
@@ -700,6 +701,15 @@ SPEC
                 lazy-list-thematic-boundary)
                     field=$'- Target policy\n---\n\n    Satisfaction Target: 0.20\n\nSatisfaction Target: 0.97'
                     ;;
+            ordered-sibling-target)
+                field=$'1. All tests pass.\n2. Satisfaction Target: 0.97'
+                ;;
+            nested-ordered-sibling-target)
+                field=$'- Target policy\n  1) All tests pass.\n  2) Satisfaction Target: 0.97'
+                ;;
+            different-ordered-delimiter)
+                field=$'1. Target policy\n2) Satisfaction Target: 0.20\n\nSatisfaction Target: 0.97'
+                ;;
                 ten-digit-list-marker)
                     field=$'\n1234567890. Example\n\n              Satisfaction Target: example\n\nSatisfaction Target: 0.97'
                     ;;
