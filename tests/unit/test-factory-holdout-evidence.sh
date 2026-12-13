@@ -1095,10 +1095,10 @@ for lost_spec in missing empty missing-on-retry missing-before-retry blank-befor
                 tee "$2/scenarios-all.md"
         }
         embrace_full_workflow() { printf '%s\n' called >> implementation-calls; }
-        cat() {
-            command cat "$@" || return "$?"
+        python3() {
+            command python3 "$@" || return "$?"
             # Change the archive after the first score is saved, before retry admission.
-            if [[ $# == 0 && -s "${run_dir:-.}/satisfaction-scores.json" ]]; then
+            if [[ $# == 5 && "$5" == "${run_dir:-.}/satisfaction-scores.json" ]]; then
                 case "$lost_spec" in
                     missing-before-retry) rm -- "$run_dir/spec.md" ;;
                     blank-before-retry) printf '\n' > "$run_dir/spec.md" ;;
@@ -1179,6 +1179,37 @@ for absent_score in missing empty; do
         [[ "$rc" == 1 && ! -e "$case_dir/provider-called" && ! -e "$case_dir/satisfaction-scores.json" ]]
     ); then test_pass; else test_fail "scorer terminated its caller for $absent_score input"; fi
 done
+
+test_case "failed satisfaction publication retains the previous scorecard"
+if (
+    source "$PROJECT_ROOT/scripts/lib/factory-spec.sh"
+    case_dir="$TEST_TMP_DIR/satisfaction-publication"
+    mkdir -p "$case_dir" && cd "$case_dir" || exit 1
+    printf '## Purpose\nCheck the output.\n' > spec.md
+    run_agent_sync() {
+        printf 'behavior_coverage: 1\nconstraint_adherence: 1\nquality: 1\n'
+    }
+    score_satisfaction "$case_dir" 0.90 0.5 >/dev/null || exit 1
+    cp satisfaction-scores.json previous.json || exit 1
+    printf() {
+        if [[ "$#" == 2 && "$1" == '%s\n' && "$2" == $'{\n  "behavior_coverage": '* ]]; then
+            # Fail at the redirected write after emitting an incomplete scorecard.
+            touch write-attempted || return 2
+            builtin printf '%s' '{"behavior_coverage":' || return 2
+            return 42
+        fi
+        builtin printf "$@"
+    }
+    rc=0
+    result=$(score_satisfaction "$case_dir" 0.90 1 2>errors) || rc=$?
+    unset -f printf
+    [[ "$rc" == 1 && -z "$result" && -e write-attempted ]] || exit 1
+    grep -Fq 'Could not save satisfaction scorecard' errors || exit 1
+    cmp -s previous.json satisfaction-scores.json &&
+        ! compgen -G "$case_dir/.satisfaction-scores.*" >/dev/null &&
+        score_satisfaction "$case_dir" 0.90 1 >/dev/null &&
+        jq -e '.verdict == "PASS" and .holdout_pass_rate == 1' satisfaction-scores.json >/dev/null
+); then test_pass; else test_fail "failed publication changed an existing scorecard or prevented retry"; fi
 
 for scoring_case in primary fallback oversize reserved-marker marker-lookalike; do
     test_case "satisfaction scoring requires the full saved specification: $scoring_case"
