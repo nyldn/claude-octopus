@@ -1059,7 +1059,7 @@ function isContainedWithinDir(baseDir, candidateAbs) {
 function resolveOpencodeTargetParts(scope, projectDir, homeDir, rawHost = 'opencode', env = process.env) {
     if (scope === 'user') {
         const configDirName = isKiloHostVariant(rawHost) ? 'kilo' : 'opencode';
-        const rawXdg = typeof env?.XDG_CONFIG_HOME === 'string' ? env.XDG_CONFIG_HOME.trim() : '';
+        const rawXdg = typeof env?.XDG_CONFIG_HOME === 'string' ? env.XDG_CONFIG_HOME : '';
         if (rawXdg && path.isAbsolute(rawXdg)) {
             return { baseDir: rawXdg, relPath: path.join(configDirName, 'opencode.json') };
         }

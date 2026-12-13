@@ -69,9 +69,11 @@ lives inside the target project directory.
 
 ## Updating
 
-Update Claude Octopus as usual. If its install location changes, run
-`octopus adapt opencode` again to add the new paths, then remove the old
-entries from `opencode.json`.
+Update Claude Octopus as usual. If its install location changes, re-run your
+original adapt command with the same host and scope (for example
+`octopus adapt opencode --project`, `octopus adapt opencode --user`, or
+`octopus adapt kilo --user`) to add the new paths, then remove the old entries
+from `opencode.json`.
 
 ## Uninstalling
 

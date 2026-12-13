@@ -1080,11 +1080,21 @@ test('octopus adapt opencode/kilo merges opencode.json idempotently, preserves u
         const xdgDocKilo = spawnSync(OCTOPUS_BIN, ['doctor', '--host', 'kilo', '--json'], { cwd: proj, env: xdgEnv, encoding: 'utf8', timeout: 15000 });
         assert.equal(xdgDocKilo.status, 0, xdgDocKilo.stderr);
         assert.equal(JSON.parse(xdgDocKilo.stdout).results.find((r) => r.name === 'host-adapter-config')?.status, 'pass');
-        // Relative XDG_CONFIG_HOME is ignored per XDG spec and falls back to HOME/.config.
-        const relXdgEnv = cleanEnv({ HOME: homeDir, XDG_CONFIG_HOME: 'relative-xdg' });
-        const relXdgDry = spawnSync(OCTOPUS_BIN, ['adapt', 'opencode', '--user', '--dry-run', '--json'], { cwd: proj, env: relXdgEnv, encoding: 'utf8', timeout: 10000 });
-        assert.equal(relXdgDry.status, 0, relXdgDry.stderr);
-        assert.equal(JSON.parse(relXdgDry.stdout).target_path, path.join(fs.realpathSync(homeDir), '.config', 'opencode', 'opencode.json'));
+        // Relative XDG_CONFIG_HOME (including leading-space non-absolute paths) is ignored per XDG spec and falls back to HOME/.config.
+        for (const nonAbsXdg of ['relative-xdg', ` ${xdgDir}`]) {
+            const relXdgEnv = cleanEnv({ HOME: homeDir, XDG_CONFIG_HOME: nonAbsXdg });
+            const relXdgDry = spawnSync(OCTOPUS_BIN, ['adapt', 'opencode', '--user', '--dry-run', '--json'], { cwd: proj, env: relXdgEnv, encoding: 'utf8', timeout: 10000 });
+            assert.equal(relXdgDry.status, 0, relXdgDry.stderr);
+            assert.equal(JSON.parse(relXdgDry.stdout).target_path, path.join(fs.realpathSync(homeDir), '.config', 'opencode', 'opencode.json'));
+        }
+        // An absolute XDG_CONFIG_HOME with a trailing space must be preserved verbatim rather than trimmed.
+        const spacedXdg = path.join(scratch, 'xdg-space ');
+        fs.mkdirSync(spacedXdg, { recursive: true });
+        const spacedXdgEnv = cleanEnv({ HOME: homeDir, XDG_CONFIG_HOME: spacedXdg });
+        const spacedKilo = spawnSync(OCTOPUS_BIN, ['adapt', 'kilo', '--user', '--json'], { cwd: proj, env: spacedXdgEnv, encoding: 'utf8', timeout: 10000 });
+        assert.equal(spacedKilo.status, 0, spacedKilo.stderr);
+        assert.equal(JSON.parse(spacedKilo.stdout).target_path, path.join(fs.realpathSync(spacedXdg), 'kilo', 'opencode.json'));
+        assert.equal(fs.existsSync(path.join(spacedXdg, 'kilo', 'opencode.json')), true);
 
         if (process.platform !== 'win32') {
             // Symlink target and escaping parent symlink are rejected, outside file untouched.
