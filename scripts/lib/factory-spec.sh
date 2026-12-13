@@ -425,19 +425,7 @@ ${spec_content}
 
     local score_summary
     score_summary=$(jq -er '[.composite, .verdict] | join("|")' <<< "$scorecard") || return 1
-    local score_tmp
-    if ! (
-        # Turn the file-size signal into a write error only in this subshell.
-        trap '' XFSZ
-        score_tmp=$(mktemp "$output_dir/.nqs-scores.XXXXXX") || exit 1
-        # Bash 3.2 can drop function locals before running the EXIT trap.
-        # shellcheck disable=SC2064
-        trap "rm -f -- $(builtin printf '%q' "$score_tmp")" EXIT
-        printf '%s\n' "$scorecard" > "$score_tmp" || exit 1
-        # Refuse a directory at the destination instead of moving into it.
-        python3 -I -c 'import os, sys; os.replace(sys.argv[1], sys.argv[2])' \
-            "$score_tmp" "$output_dir/nqs-scores.json"
-    ); then
+    if ! _factory_publish_scorecard "$output_dir/nqs-scores.json" <<< "$scorecard"; then
         log ERROR "Could not save NQS scorecard in $output_dir"
         return 1
     fi
@@ -445,6 +433,19 @@ ${spec_content}
     log INFO "NQS score: $score_summary"
     printf '%s\n' "$score_summary"
 }
+
+_factory_publish_scorecard() (
+    local destination="$1" score_tmp
+    # Turn the file-size signal into a write error only in this subshell.
+    trap '' XFSZ
+    score_tmp=$(mktemp "${destination%/*}/.${destination##*/}.XXXXXX") || exit 1
+    # Bash 3.2 can drop function locals before running the EXIT trap.
+    # shellcheck disable=SC2064
+    trap "rm -f -- $(builtin printf '%q' "$score_tmp")" EXIT
+    command cat > "$score_tmp" || exit 1
+    # Refuse a directory at the destination instead of moving into it.
+    python3 -I -c 'import os, sys; os.replace(sys.argv[1], sys.argv[2])' "$score_tmp" "$destination"
+)
 
 _factory_satisfaction_dimensions() {
     awk '
@@ -590,7 +591,9 @@ justification: <2-3 sentences>"
     log INFO "Satisfaction score: $composite (target: $satisfaction_target) -> $verdict"
 
     # Write scores JSON
-    cat > "$run_dir/satisfaction-scores.json" << SCOREEOF || return 1
+    local scored_at
+    scored_at=$(date -u +%Y-%m-%dT%H:%M:%SZ) || return 1
+    if ! _factory_publish_scorecard "$run_dir/satisfaction-scores.json" << SCOREEOF
 {
   "behavior_coverage": $behavior_score,
   "constraint_adherence": $constraint_score,
@@ -605,9 +608,13 @@ justification: <2-3 sentences>"
     "holdout_pass_rate": 0.25,
     "quality": 0.15
   },
-  "scored_at": "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  "scored_at": "$scored_at"
 }
 SCOREEOF
+    then
+        log ERROR "Could not save satisfaction scorecard in $run_dir"
+        return 1
+    fi
 
     echo "$composite|$verdict"
 }

@@ -1137,6 +1137,30 @@ for absent_score in missing empty; do
     ); then test_pass; else test_fail "scorer terminated its caller for $absent_score input"; fi
 done
 
+test_case "failed satisfaction publication retains the previous scorecard"
+if (
+    source "$PROJECT_ROOT/scripts/lib/factory-spec.sh"
+    case_dir="$TEST_TMP_DIR/satisfaction-publication"
+    mkdir -p "$case_dir" && cd "$case_dir" || exit 1
+    printf '## Purpose\nCheck the output.\n' > spec.md
+    run_agent_sync() {
+        printf 'behavior_coverage: 1\nconstraint_adherence: 1\nquality: 1\n'
+    }
+    score_satisfaction "$case_dir" 0.90 0.5 >/dev/null || exit 1
+    cp satisfaction-scores.json previous.json || exit 1
+    if (
+        trap '' XFSZ
+        ulimit -f 0 || exit 2
+        score_satisfaction "$case_dir" 0.90 1 >/dev/null
+    ); then
+        exit 1
+    fi
+    cmp -s previous.json satisfaction-scores.json &&
+        ! compgen -G "$case_dir/.satisfaction-scores.json.*" >/dev/null &&
+        score_satisfaction "$case_dir" 0.90 1 >/dev/null &&
+        jq -e '.verdict == "PASS" and .holdout_pass_rate == 1' satisfaction-scores.json >/dev/null
+); then test_pass; else test_fail "failed publication changed an existing scorecard or prevented retry"; fi
+
 for scoring_case in primary fallback oversize reserved-marker marker-lookalike; do
     test_case "satisfaction scoring requires the full saved specification: $scoring_case"
     if (
@@ -1712,10 +1736,10 @@ for scorecard_state in absent existing; do
         else
             [[ ! -e "$scorecard_dir/nqs-scores.json" ]] || exit 1
         fi
-        ! compgen -G "$scorecard_dir/.nqs-scores.*" >/dev/null || exit 1
+        ! compgen -G "$scorecard_dir/.nqs-scores.json.*" >/dev/null || exit 1
         [[ "$(score_nlspec_quality spec.md "$scorecard_dir")" == '100|PASS' ]] &&
             jq -e '.composite == 100 and (.dimensions | length == 12)' "$scorecard_dir/nqs-scores.json" >/dev/null &&
-            ! compgen -G "$scorecard_dir/.nqs-scores.*" >/dev/null
+            ! compgen -G "$scorecard_dir/.nqs-scores.json.*" >/dev/null
     ); then test_pass; else test_fail "a failed scorecard write changed the published file or blocked retry"; fi
 done
 
