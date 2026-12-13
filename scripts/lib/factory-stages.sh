@@ -49,9 +49,19 @@ factory_stage() (
         return 0
     fi
     umask 077
+    unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
     cd -- "${PROJECT_ROOT:-$PWD}" || return 1
     export OCTOPUS_PROJECT_DIR="$PWD"
     out=$(python3 -I "$helper" new "$out") || return 1
+
+    # Neither preparation nor evaluation owns implementation.
+    export OCTOPUS_CODEX_SANDBOX=read-only OCTOPUS_AGY_RESEARCH_ONLY=1
+    local claude_bin="${OCTOPUS_CLAUDE_BIN:-claude}" claude_help
+    claude_help=$("${claude_bin%% *}" --help 2>/dev/null) || claude_help=""
+    export OCTOPUS_CLAUDE_BIN="$claude_bin --tools Read,Glob,Grep --strict-mcp-config"
+    if [[ "$claude_help" == *--restricted* && "$claude_help" == *--safe-mode* ]]; then
+        OCTOPUS_CLAUDE_BIN+=" --restricted --safe-mode"
+    fi
 
     local snapshot target maturity quality scenarios visible holdout
     if [[ "$stage" == factory-prepare ]]; then
@@ -65,7 +75,7 @@ factory_stage() (
         fi
         target=$(parse_factory_spec "$spec" "$out" "${maturity#*|*|}" "$ratio" 0 --use-saved-spec) || return 1
         _factory_saved_spec_matches "$out/spec.md" "$snapshot" || return 1
-        quality=$(score_nlspec_quality "$out/spec.md" "$out") || return 1
+        quality=$(score_nlspec_quality "$out/spec.md" "$out" --supervised) || return 1
         _factory_saved_spec_matches "$out/spec.md" "$snapshot" || return 1
         [[ -s "$out/nqs-scores.json" ]] || return 1
         if [[ "$quality" == *\|FAIL ]]; then
@@ -78,14 +88,6 @@ factory_stage() (
         python3 -I "$helper" seal "$out" "$target" "$quality" || return 1
     else
         local context score result
-        # Keep the holdout reviewer, fallbacks and scorer in read-only mode.
-        export OCTOPUS_CODEX_SANDBOX=read-only OCTOPUS_AGY_RESEARCH_ONLY=1
-        local claude_bin="${OCTOPUS_CLAUDE_BIN:-claude}" claude_help
-        claude_help=$("${claude_bin%% *}" --help 2>/dev/null) || claude_help=""
-        export OCTOPUS_CLAUDE_BIN="$claude_bin --tools Read,Glob,Grep --strict-mcp-config"
-        if [[ "$claude_help" == *--restricted* && "$claude_help" == *--safe-mode* ]]; then
-            OCTOPUS_CLAUDE_BIN+=" --restricted --safe-mode"
-        fi
         context=$(python3 -I "$helper" open "$out" "$prepared" "$digest" "$base" "$head") || return 1
         target=$(jq -er '.satisfaction_target' "$out/session.json") || return 1
         snapshot=$(cat -- "$out/spec.md" && printf .) || return 1

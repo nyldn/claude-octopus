@@ -400,7 +400,10 @@ ${spec_content}
     # Fall back only when the primary produces no output. Rejecting a
     # scorecard must not send the specification to an additional provider.
     local nqs_result provider dispatch_status
-    for provider in claude-sonnet agy; do
+    local -a quality_providers=(claude-sonnet agy)
+    # Supervised runs already use Codex to generate scenarios from this spec.
+    if [[ "${3:-}" == --supervised ]]; then quality_providers+=(codex); fi
+    for provider in "${quality_providers[@]}"; do
         dispatch_status=0
         nqs_result=$(OCTOPUS_OVERSIZE_STRATEGY=fail run_agent_sync "$provider" "$nqs_prompt" 120 "spec-quality-analyst" "factory" 2>/dev/null) || dispatch_status=$?
         [[ -z "$nqs_result" ]] || break
@@ -545,7 +548,9 @@ Inspect this checkout without editing files. Cite concrete evidence from the imp
     fi
 
     local scoring_result="" evaluator evaluator_status
-    for evaluator in claude-sonnet claude; do
+    local -a evaluators=(claude-sonnet claude)
+    if [[ $# -ge 5 ]]; then evaluators+=(codex); fi
+    for evaluator in "${evaluators[@]}"; do
         evaluator_status=0
         scoring_result=$(OCTOPUS_OVERSIZE_STRATEGY=fail run_agent_sync \
             "$evaluator" "$scoring_prompt" 120 "evaluator" "factory" "" require-complete 2>/dev/null) ||

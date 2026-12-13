@@ -10,7 +10,9 @@ command still owns a complete autonomous workflow.
 Run at a Git checkout root. Use absolute paths and a private parent directory
 outside all source and implementation worktrees. Both stages require explicit
 `--ci` approval for non-interactive provider use. The directories given to
-`--out` must be new.
+`--out` must be new. Both stages request read-only provider access.
+When the primary scorers are unavailable, supervised specification and
+satisfaction scoring can use Codex. Provider allowlists still apply.
 
 ```sh
 base=$(git rev-parse HEAD)

@@ -13,6 +13,7 @@ test_suite "Supervised Factory stages"
 PROJECT_ROOT="$TEST_TMP_DIR/source"
 OCTOPUS_FACTORY_SATISFACTION_TARGET=0.90
 mkdir -p "$PROJECT_ROOT"
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 git -C "$PROJECT_ROOT" init -q
 git -C "$PROJECT_ROOT" -c user.name=Tester -c user.email=test@example.invalid commit --allow-empty -qm initial
 base=$(git -C "$PROJECT_ROOT" rev-parse HEAD)
@@ -23,6 +24,8 @@ claude() { echo "${claude_flags:-}"; }
 OCTOPUS_CLAUDE_BIN=claude
 OCTOPUS_PROJECT_DIR="$PROJECT_ROOT"
 run_agent_sync() {
+    [[ "$OCTOPUS_CODEX_SANDBOX" == read-only ]] || return 1
+    if [[ "${fixture:-}" == codex-only && "$1" != codex ]]; then return 1; fi
     echo "$4" >> "$TEST_TMP_DIR/calls"
     case "$4" in
         spec-quality-analyst)
@@ -102,6 +105,17 @@ if claude_flags='--restricted --safe-mode' verdict=FAIL evaluate retry && jq -e 
     [[ $(grep -c '^spec-quality-analyst$' "$TEST_TMP_DIR/calls") == 1 ]]; then
     test_pass
 else test_fail "evaluation replay re-prepared or hid a failing result"; fi
+
+test_case "a Codex-only installation can prepare and evaluate the same checkout"
+if (
+    prepared="$TEST_TMP_DIR/codex-prepared"
+    fixture=codex-only
+    prepare --ci || exit 1
+    digest=$(python3 -I -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$prepared/preparation.json")
+    GIT_INDEX_FILE="$TEST_TMP_DIR/unused-index" evaluate codex-only &&
+        jq -e '.scores.verdict=="PASS"' "$TEST_TMP_DIR/codex-only/evaluation.json" >/dev/null
+); then test_pass
+else test_fail "Codex could not complete supervised scoring"; fi
 
 checkout_identity() (
     cd "$PROJECT_ROOT"
