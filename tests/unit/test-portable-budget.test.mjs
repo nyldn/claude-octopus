@@ -165,32 +165,30 @@ function decodeYamlDoubleQuoted(raw) {
     return out;
 }
 
+// Exact implicit-tag regexes from PyYAML 6.0.3 yaml.resolver.Resolver so the JS
+// fallback classifies plain scalars identically to yaml.safe_load.
+const PYYAML_NULL_RE = /^(?:~|null|Null|NULL|)$/;
+const PYYAML_BOOL_RE = /^(?:yes|Yes|YES|no|No|NO|true|True|TRUE|false|False|FALSE|on|On|ON|off|Off|OFF)$/;
+const PYYAML_INT_RE = /^(?:[-+]?0b[0-1_]+|[-+]?0[0-7_]+|[-+]?(?:0|[1-9][0-9_]*)|[-+]?0x[0-9a-fA-F_]+|[-+]?[1-9][0-9_]*(?::[0-5]?[0-9])+)$/;
+const PYYAML_FLOAT_RE = /^(?:[-+]?(?:[0-9][0-9_]*)\.[0-9_]*(?:[eE][-+][0-9]+)?|\.[0-9][0-9_]*(?:[eE][-+][0-9]+)?|[-+]?[0-9][0-9_]*(?::[0-5]?[0-9])+\.[0-9_]*|[-+]?\.(?:inf|Inf|INF)|\.(?:nan|NaN|NAN))$/;
+const PYYAML_TIMESTAMP_RE = /^(?:[0-9]{4}-[0-9]{2}-[0-9]{2}|[0-9]{4}-[0-9]{1,2}-[0-9]{1,2}(?:[Tt]|[ \t]+)[0-9]{1,2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]*)?(?:[ \t]*(?:Z|[-+][0-9]{1,2}(?::[0-9]{2})?))?)$/;
+const PYYAML_SPECIAL_RE = /^(?:<<|=)$/;
+
 /**
  * Return true if an unquoted YAML plain scalar resolves to a non-string type
- * (null, YAML 1.1/1.2 boolean, number, timestamp) or begins with an invalid plain indicator.
+ * under PyYAML 6.0.3 (null, bool, int, float, timestamp, merge/value) or starts
+ * with an invalid plain indicator.
  * @param {string} val
  * @returns {boolean}
  */
 function isYamlPlainNonString(val) {
-    if (val === '' || /^(?:~|null|Null|NULL)$/.test(val)) {
-        return true;
-    }
-    if (/^(?:true|True|TRUE|false|False|FALSE|y|Y|yes|Yes|YES|n|N|no|No|NO|on|On|ON|off|Off|OFF)$/.test(val)) {
-        return true;
-    }
-    if (/^[+-]?(?:0x[0-9a-fA-F_]+|0o?[0-7_]+|\d[\d_]*(?:\.[\d_]*)?(?:[eE][+-]?\d+)?|\.\d[\d_]*(?:[eE][+-]?\d+)?|\.(?:inf|Inf|INF|nan|NaN|NAN))$/.test(val)) {
-        return true;
-    }
-    if (/^[+-]?\d[\d_]*(?::[0-5]?\d)+(?:\.[\d_]*)?$/.test(val)) {
-        return true;
-    }
-    if (/^\d{4}-\d{1,2}-\d{1,2}(?:(?:[Tt]|[ \t]+)\d{1,2}:\d{2}:\d{2}(?:\.\d+)?(?:[ \t]*(?:Z|[+-]\d{1,2}(?::\d{2})?))?)?$/.test(val)) {
-        return true;
-    }
-    if (/^[\[\]{},&*!|>'"%@`]/.test(val)) {
-        return true;
-    }
-    return false;
+    return PYYAML_NULL_RE.test(val)
+        || PYYAML_BOOL_RE.test(val)
+        || PYYAML_INT_RE.test(val)
+        || PYYAML_FLOAT_RE.test(val)
+        || PYYAML_TIMESTAMP_RE.test(val)
+        || PYYAML_SPECIAL_RE.test(val)
+        || /^[\[\]{},&*!|>'"%@`]/.test(val);
 }
 
 /**
@@ -309,10 +307,17 @@ const PYYAML_BATCH_SCRIPT = [
     '    name = data.get("name")',
     '    desc = data.get("description")',
     '    dmi = data.get("disable-model-invocation")',
+    '    dmi_ok = False',
+    '    if dmi is True:',
+    '        node = yaml.compose(raw, Loader=yaml.SafeLoader)',
+    '        if isinstance(node, yaml.MappingNode):',
+    '            for k_node, v_node in node.value:',
+    '                if isinstance(k_node, yaml.ScalarNode) and k_node.value == "disable-model-invocation":',
+    '                    dmi_ok = isinstance(v_node, yaml.ScalarNode) and v_node.style is None and v_node.value in ("true", "True", "TRUE")',
     '    if not isinstance(name, str) or not isinstance(desc, str):',
     '        out.append(None)',
     '        continue',
-    '    out.append({"name": name, "description": desc, "disableModelInvocation": dmi is True})',
+    '    out.append({"name": name, "description": desc, "disableModelInvocation": dmi_ok})',
     'json.dump(out, sys.stdout)',
 ].join('\n');
 
@@ -1048,12 +1053,18 @@ test('portable-skills/ stays within size budgets, matches codex-skills/ coverage
         );
         assert.throws(() => assertPortableSkillsBudget(finalBlockDir, null), /description length 1025 exceeds limit/);
 
-        // 18. Non-string plain scalars (null, booleans, numbers, dates), missing keys, invalid block indicators,
-        // unknown/out-of-range escapes, colon-free host expansions, and multiline disable-model-invocation fail closed.
-        for (const nonStrVal of ['null', 'Null', 'NULL', '~', '', 'false', 'true', 'yes', '123', '2026-12-13']) {
+        // 18. Non-string plain scalars (null, booleans, binary/octal/hex/decimal numbers, dates),
+        // PyYAML string scalars (`y`, `n`, `0o7`, `1e5`), missing keys, invalid block indicators,
+        // unknown/out-of-range escapes, colon-free host expansions, and non-`true` disable-model-invocation fail closed.
+        for (const nonStrVal of ['null', 'Null', 'NULL', '~', '', 'false', 'true', 'yes', 'on', '123', '0b101', '077', '0x1f', '1:20', '2026-12-13', '=', '<<']) {
             const badDoc = `---\nname: demo-skill\ndescription: ${nonStrVal}\ndisable-model-invocation: true\n---\n\nBody.\n`;
             assert.equal(parseSkillFrontmatter(badDoc), null, `unquoted ${JSON.stringify(nonStrVal)} must fail closed`);
             assert.equal(parseSkillFrontmatterJs(badDoc), null, `JS fallback unquoted ${JSON.stringify(nonStrVal)} must fail closed`);
+        }
+        for (const plainStrVal of ['y', 'Y', 'n', 'N', '0o7', '08', '1e5', '0:20', '2026-1-2']) {
+            const strDoc = `---\nname: demo-skill\ndescription: ${plainStrVal}\ndisable-model-invocation: true\n---\n\nBody.\n`;
+            assert.equal(parseSkillFrontmatter(strDoc)?.description, plainStrVal, `PyYAML plain string ${plainStrVal} must stay a string`);
+            assert.equal(parseSkillFrontmatterJs(strDoc)?.description, plainStrVal, `JS fallback plain string ${plainStrVal} must stay a string`);
         }
         for (const quotedStr of ['"null"', "'null'", '"~"', '"false"', "'false'", '"123"']) {
             const quotedDoc = `---\nname: demo-skill\ndescription: ${quotedStr}\ndisable-model-invocation: true\n---\n\nBody.\n`;
@@ -1098,8 +1109,8 @@ test('portable-skills/ stays within size budgets, matches codex-skills/ coverage
             );
             assert.throws(() => assertPortableSkillsBudget(noColonDir, null), /direct \$CLAUDE_PLUGIN_ROOT/);
         }
-        // Multiline continuation on disable-model-invocation (`true\n  extra`) or quoted `"true"` fails closed.
-        for (const [idx, dmiVal] of ['true\n  extra', '"true"'].entries()) {
+        // Multiline continuation (`true\n  extra`), quoted `"true"`, and YAML 1.1 `on`/`yes` spellings fail closed.
+        for (const [idx, dmiVal] of ['true\n  extra', '"true"', 'on', 'yes'].entries()) {
             const badDmiDir = path.join(scratch, `bad-dmi-${idx}`);
             fs.mkdirSync(path.join(badDmiDir, 'demo-skill'), { recursive: true });
             fs.writeFileSync(
