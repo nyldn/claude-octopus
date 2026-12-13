@@ -143,12 +143,35 @@ fi
 
 [[ -z "$PROMPT" ]] && exit 0
 
+_strip_leading_ws() {
+    local _src="$1" _out_var="$2" _chunk="" _ws="" _res=""
+    if [[ "$_src" == [[:space:]]* ]]; then
+        _chunk="${_src:0:4096}"
+        _ws="${_chunk%%[![:space:]]*}"
+        if [[ ${#_ws} -lt ${#_chunk} ]]; then
+            _src="${_src#"$_ws"}"
+        elif command -v python3 &>/dev/null; then
+            _res="$(printf '%s' "$_src" | python3 -c 'import sys; sys.stdout.write(sys.stdin.read().lstrip() + "x")')"
+            _src="${_res%x}"
+        else
+            while :; do
+                _chunk="${_src:0:4096}"
+                [[ -z "$_chunk" ]] && { _src=""; break; }
+                _ws="${_chunk%%[![:space:]]*}"
+                [[ -z "$_ws" ]] && break
+                _src="${_src#"$_ws"}"
+            done
+        fi
+    fi
+    printf -v "$_out_var" '%s' "$_src"
+}
+
 # ═══════════════════════════════════════════════════════════════════════════════
 # GUARD: Never route on system-generated events (issue #632). Task notifications,
 # system reminders, and other harness-injected turns are not user intent.
 # ═══════════════════════════════════════════════════════════════════════════════
-_PROMPT_HEAD_SLICE="${PROMPT:0:128}"
-PROMPT_HEAD="${_PROMPT_HEAD_SLICE#"${_PROMPT_HEAD_SLICE%%[![:space:]]*}"}"
+PROMPT_HEAD=""
+_strip_leading_ws "$PROMPT" PROMPT_HEAD
 case "$PROMPT_HEAD" in
     "[SYSTEM NOTIFICATION"*|"<task-notification>"*|"<system-reminder>"*|"<local-command-stdout>"*)
         exit 0
@@ -251,7 +274,7 @@ if [[ "$PROMPT_LOWER" == /octo:* ]] || [[ "$PROMPT_LOWER" == "octo:"* ]]; then
     if [[ -n "$_RAW_CMD" ]]; then
         _ARGS="${PROMPT#*:}"
         _ARGS="${_ARGS#"$_RAW_CMD"}"
-        while [[ "$_ARGS" == [[:space:]]* ]]; do _ARGS="${_ARGS#?}"; done
+        _strip_leading_ws "$_ARGS" _ARGS
     else
         _ARGS=""
     fi

@@ -2029,6 +2029,51 @@ test('Phase 1 PR 1.4 lifecycle dispatchers consolidate SessionStart, UserPromptS
             assert.ok(bigJson.hookSpecificOutput?.additionalContext.includes('Compound task detected'));
             assert.ok(bigJson.hookSpecificOutput?.additionalContext.length > 140000);
 
+            // Padded system notification (200 leading spaces) stays silent even under OCTOPUS_AUTO_ROUTER_MODE=invoke,
+            // and 40,000 spaces after /octo:configure resolves alias cleanly without quadratic stripping.
+            const paddedNotifRes = spawnSync('bash', [path.join(ROOT, 'hooks', 'user-prompt-dispatch.sh')], {
+                cwd: scratch,
+                env: {
+                    ...cleanEnv,
+                    HOME: homeDir,
+                    TMPDIR: scratch,
+                    CLAUDE_PLUGIN_ROOT: ROOT,
+                    OCTOPUS_AUTO_ROUTER_MODE: 'invoke',
+                },
+                input: JSON.stringify({
+                    hook_event_name: 'UserPromptSubmit',
+                    session_id: 'upd-padded-notif',
+                    prompt: `${' '.repeat(200)}<task-notification>write tests</task-notification>`,
+                }),
+                encoding: 'utf8',
+                timeout: 5000,
+            });
+            assert.equal(paddedNotifRes.status, 0, paddedNotifRes.stderr);
+            assert.equal(paddedNotifRes.stdout.trim(), '', 'whitespace-padded task notification must stay silent');
+
+            const paddedAliasRes = spawnSync('bash', [path.join(ROOT, 'hooks', 'user-prompt-dispatch.sh')], {
+                cwd: scratch,
+                env: {
+                    ...cleanEnv,
+                    HOME: homeDir,
+                    TMPDIR: scratch,
+                    CLAUDE_PLUGIN_ROOT: ROOT,
+                },
+                input: JSON.stringify({
+                    hook_event_name: 'UserPromptSubmit',
+                    session_id: 'upd-padded-alias',
+                    prompt: `/octo:configure${' '.repeat(40000)}fix parser`,
+                }),
+                encoding: 'utf8',
+                timeout: 5000,
+            });
+            assert.equal(paddedAliasRes.status, 0, paddedAliasRes.stderr);
+            const paddedAliasJson = JSON.parse(paddedAliasRes.stdout.trim());
+            assert.ok(
+                paddedAliasJson.hookSpecificOutput?.additionalContext.includes('with arguments "fix parser"'),
+                `40k-space-padded alias must preserve arguments cleanly, got: ${paddedAliasRes.stdout}`,
+            );
+
             // Stalled github-work-queue-watch.sh is bounded (even without timeout binary) so buffered outputs still print.
             fs.writeFileSync(
                 path.join(stubPlugin, 'hooks', 'github-work-queue-watch.sh'),
