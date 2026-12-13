@@ -45,7 +45,7 @@ Budget: OCTOPUS_MAX_COST_USD > CLAUDE_PLUGIN_OPTION_MAX_COST_USD > user-config.j
 /**
  * @typedef {{ cost_usd: number, calls: number, tokens: number }} ProviderSpend
  * @typedef {{ id: string, status: string, source: string, updated_at: string | null }} ProviderEntry
- * @typedef {{ text: string, mtimeMs: number }} CachedFile
+ * @typedef {{ text: string, bytes: Buffer, mtimeMs: number }} CachedFile
  * @typedef {{ json: boolean, help: boolean, stateDir: string | null, sessionId: string | null }} CliOptions
  * @typedef {{ env?: NodeJS.ProcessEnv, home?: string, now?: number, stateDir?: string | null, sessionId?: string | null }} CollectOptions
  */
@@ -107,7 +107,7 @@ export function readCachedFile(file) {
             length += read;
         }
         if (length > MAX_READ_BYTES) return null;
-        return { text: buffer.toString('utf8', 0, length), mtimeMs: fdStat.mtimeMs };
+        return { text: buffer.toString('utf8', 0, length), bytes: buffer.subarray(0, length), mtimeMs: fdStat.mtimeMs };
     } catch {
         return null;
     } finally {
@@ -248,7 +248,9 @@ function readWorkflow(dirs, env, sessionId) {
     // $(jq -r ...) in the shell drops trailing newlines from each value.
     const shell = (/** @type {unknown[]} */ ...values) => jqText(...values).replace(/\n+$/, '');
     const stateSession = shell(session.host_session_id);
-    const active = forced || (Boolean(sessionId) && stateSession !== '' && stateSession === sessionId
+    // hook-activation.sh captures the caller session through $(...) too.
+    const callerSession = (sessionId ?? '').replace(/\n+$/, '');
+    const active = forced || (callerSession !== '' && stateSession !== '' && stateSession === callerSession
         && RUNNING_STATUSES.has(shell(session.status, session.workflow_status, session.phase_status))
         && !DONE_PHASES.has(shell(session.current_phase, session.phase)));
     return {
@@ -281,12 +283,26 @@ function isLegacyRow(fields, line) {
  * scripts/helpers/usage-ledger.py: the first terminal event per call_id wins.
  * Each record's `seq` is the line that set its current state, so callers can
  * order outcomes by when they finished rather than when they were reserved.
- * @param {string} text
+ * Raw bytes are split on 0x0a and each line decoded strictly; a line that is not
+ * valid UTF-8 is corruption and skipped before either parser sees it.
+ * @param {string | Uint8Array} input
  */
-export function reconcileUsageLog(text) {
+export function reconcileUsageLog(input) {
     /** @type {Map<string, Record<string, any>>} */
     const records = new Map();
-    text.split('\n').forEach((raw, index) => {
+    const decoder = new TextDecoder('utf-8', { fatal: true });
+    /** @type {(string | null)[]} */
+    const lines = typeof input === 'string' ? input.split('\n') : [];
+    if (typeof input !== 'string') {
+        for (let start = 0; start <= input.length;) {
+            let end = input.indexOf(0x0a, start);
+            if (end === -1) end = input.length;
+            try { lines.push(decoder.decode(input.subarray(start, end))); } catch { lines.push(null); }
+            start = end + 1;
+        }
+    }
+    lines.forEach((raw, index) => {
+        if (raw === null) return;
         const line = raw.trim();
         if (!line) return;
         if (!line.startsWith('{')) {
@@ -355,7 +371,7 @@ function addSpend(byProvider, agent, cost, tokens, calls = 1) {
 function spendCandidates(dir) {
     const candidates = [];
     const log = readStateFile(dir, 'usage-session.json.log');
-    const records = log ? reconcileUsageLog(log.text) : [];
+    const records = log ? reconcileUsageLog(log.bytes) : [];
     if (records.length) {
         /** @type {Map<string, ProviderSpend>} */
         const byProvider = new Map();

@@ -472,8 +472,9 @@ test('symlinks inside a state directory are never followed', t => {
     assert.equal(state.workflow.phase, null);
     assert.equal(state.spend.total_cost_usd, 0);
     assert.equal(state.spend.budget_usd, null);
-    assert.deepEqual(state.providers, []);
-    assert.doesNotMatch(JSON.stringify(state), /leak|42/);
+    assert.equal(state.workflow.active, false);
+    assert.equal(state.providers.length, 0);
+    assert.doesNotMatch(JSON.stringify(state), /leak/);
 });
 
 test('quota markers follow quota-watcher.sh expiry and never throw on bad timestamps', t => {
@@ -580,7 +581,9 @@ test('symlinked state directories and subdirectories supply no data', { skip: pr
         assert.equal(state.spend.source, null);
         assert.equal(state.spend.budget_usd, null);
         assert.deepEqual(state.providers, []);
-        assert.doesNotMatch(JSON.stringify(state), /leak|42/);
+        assert.equal(state.providers.length, 0);
+        assert.equal(state.spend.total_cost_usd, 0);
+        assert.doesNotMatch(JSON.stringify(state), /leak/);
     };
     for (const env of [{ CLAUDE_PLUGIN_DATA: link }, { CLAUDE_PLUGIN_DATA: `${link}/` },
         { CLAUDE_OCTOPUS_WORKSPACE: link }, { WORKSPACE_DIR: link }]) {
@@ -717,4 +720,34 @@ test('workflow activation drops trailing newlines like shell command substitutio
     assert.equal(active({ status: 'running', current_phase: 'complete\n\n', host_session_id: 'abc' }), false);
     assert.equal(active({ workflow_status: 'active\n', host_session_id: 'abc\n' }), true);
     assert.equal(active({ status: 'running\r\n', phase: 'ink', host_session_id: 'abc' }), false, 'only \\n is dropped');
+    write(path.join(dir, 'session.json'), { status: 'running\n', phase: 'ink', host_session_id: 'abc\n' });
+    assert.equal(collect(dir, home, { sessionId: 'abc\n' }).workflow.active, true, 'caller id from --session-id');
+    for (const env of [{ CLAUDE_CODE_SESSION_ID: 'abc\n' }, { CLAUDE_SESSION_ID: 'abc\n' }]) {
+        assert.equal(collectBandState({ env: { ...env, CLAUDE_PLUGIN_DATA: dir }, home, now: NOW }).workflow.active, true);
+    }
+    assert.equal(collect(dir, home, { sessionId: '\n' }).workflow.active, false, 'newline-only caller id');
+});
+
+test('a JSON ledger row with invalid UTF-8 is skipped, not counted', t => {
+    const home = tmp(t);
+    const dir = tmp(t);
+    write(path.join(dir, 'usage-session.json'), { total_calls: 1, total_cost_usd: 9 });
+    const row = (/** @type {string} */ agent) => Buffer.from(JSON.stringify({
+        schema: 'octopus/usage-event-v2', call_id: `c-${agent}`, agent, state: 'completed', cost_usd: 1, usage: { total: 5 },
+    }));
+    const log = path.join(dir, 'usage-session.json.log');
+    // 0xff inside the agent string: lossy decoding would turn it into a counted U+FFFD row.
+    const bad = row('codex-X');
+    bad[bad.indexOf('-X') + 1] = 0xff;
+    fs.writeFileSync(log, bad);
+    let state = collect(dir, home);
+    assert.equal(state.spend.source, 'usage-session.json');
+    assert.equal(state.spend.total_cost_usd, 9);
+    assert.deepEqual(reconcileUsageLog(bad), []);
+    // A valid line in the same log still counts.
+    fs.writeFileSync(log, Buffer.concat([bad, Buffer.from('\n'), row('gemini'), Buffer.from('\n')]));
+    state = collect(dir, home);
+    assert.equal(state.spend.source, 'usage-session.json.log');
+    assert.equal(state.spend.total_cost_usd, 1);
+    assert.deepEqual(Object.keys(state.spend.by_provider), ['gemini']);
 });
