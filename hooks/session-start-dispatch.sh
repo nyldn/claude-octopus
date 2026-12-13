@@ -5,6 +5,9 @@ case "$(uname -s 2>/dev/null)" in
 esac
 # SessionStart Dispatcher — Consolidated hook runner (Phase 1 E1)
 # Single registered SessionStart entry for Claude Code:
+#   0. hooks/post-compact.sh (folded from PostCompact -> SessionStart(source=compact),
+#      runs FIRST before optional children so slow startup work can never starve
+#      post-compaction workflow recovery and execution enforcement)
 #   1. scripts/helpers/ensure-plugin-root.sh (skipped when stable root already matches)
 #   2. hooks/context-reinforcement.sh (only when profile + active workflow can allow it)
 #   3. hooks/auto-router-inject.sh (only when opt-in router settings/env present)
@@ -27,14 +30,10 @@ set -euo pipefail
 _octo_hook_exit() { local c=$?; if [[ $c -ne 0 ]]; then echo "[hook:$(basename "$0")] exit $c" >&2 2>/dev/null || true; fi; return 0; }
 trap _octo_hook_exit EXIT
 
-# Read stdin once linearly (only when stdin is not a terminal).
+# Read stdin once using Bash built-in read (zero timeout/cat spawns, bounded at 3s).
 STDIN_DATA=""
 if [[ ! -t 0 ]]; then
-    if command -v timeout >/dev/null 2>&1; then
-        STDIN_DATA="$(timeout 3 cat 2>/dev/null || true)"
-    else
-        STDIN_DATA="$(cat 2>/dev/null || true)"
-    fi
+    IFS= read -r -t 3 -d '' STDIN_DATA || true
 fi
 
 # Resolve PLUGIN_ROOT in pure Bash when CLAUDE_PLUGIN_ROOT is set.
@@ -223,6 +222,30 @@ except subprocess.TimeoutExpired:
     fi
     CLAUDE_PLUGIN_ROOT="$PLUGIN_ROOT" "$@"
 }
+
+# 0. hooks/post-compact.sh (folded from PostCompact -> SessionStart(source=compact))
+# Run before optional startup children so slow memory/advisory hooks cannot exhaust
+# the shared SessionStart deadline and starve post-compaction workflow recovery.
+if [[ -f "${HOME}/.claude-octopus/.octo/pre-compact-snapshot.json" && -x "${HOOKS_DIR}/post-compact.sh" ]]; then
+    _ssd_is_compact=false
+    case "$STDIN_DATA" in
+        *'"source"'*'"compact"'*)
+            if command -v python3 >/dev/null 2>&1; then
+                if printf '%s' "$STDIN_DATA" | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if isinstance(d,dict) and d.get("source")=="compact" else 1)' 2>/dev/null; then
+                    _ssd_is_compact=true
+                fi
+            elif command -v jq >/dev/null 2>&1; then
+                if printf '%s' "$STDIN_DATA" | jq -e 'type == "object" and .source == "compact"' >/dev/null 2>&1; then
+                    _ssd_is_compact=true
+                fi
+            fi
+            ;;
+    esac
+    if [[ "$_ssd_is_compact" == true ]]; then
+        _out="$(printf '%s' "$STDIN_DATA" | _ssd_run_child 5 "${HOOKS_DIR}/post-compact.sh" 2>/dev/null || true)"
+        _ssd_record_output "$_out"
+    fi
+fi
 
 # 1. scripts/helpers/ensure-plugin-root.sh (side-effect only)
 STABLE_ROOT="${HOME}/.claude-octopus/plugin"

@@ -643,7 +643,7 @@ doctor_check_config() {
             if [[ "$SUPPORTS_STOP_FAILURE_HOOK" != "true" ]]; then
                 doctor_add "flag-stop-failure" "config" "warn" \
                     "SUPPORTS_STOP_FAILURE_HOOK is false on CC v${cc_ver}" \
-                    "Expected true for v2.1.78+; StopFailure hook enables API error telemetry"
+                    "Expected true for v2.1.78+; host capability detection may have failed"
             fi
             if [[ -z "${CLAUDE_PLUGIN_DATA:-}" ]]; then
                 doctor_add "plugin-data-dir" "config" "info" \
@@ -657,7 +657,7 @@ doctor_check_config() {
             if [[ "$SUPPORTS_CWD_CHANGED_HOOK" != "true" ]]; then
                 doctor_add "flag-cwd-changed" "config" "warn" \
                     "SUPPORTS_CWD_CHANGED_HOOK is false on CC v${cc_ver}" \
-                    "Expected true for v2.1.83+; CwdChanged enables automatic context re-detection"
+                    "Expected true for v2.1.83+; host capability detection may have failed"
             fi
         fi
     fi
@@ -1273,8 +1273,8 @@ doctor_check_skills() {
 
     if [[ "$SUPPORTS_POST_COMPACT_HOOK" == "true" ]]; then
         doctor_add "post-compact-hook" "skills" "pass" \
-            "CC v2.1.76 PostCompact hook active — workflow context recovers after compaction" \
-            "Pre-compact state is re-injected automatically via PostCompact hook"
+            "Post-compaction recovery active via SessionStart(source=compact)" \
+            "Pre-compact state is re-injected automatically after compaction via session-start-dispatch.sh"
     fi
 
     if [[ "$SUPPORTS_BARE_FLAG" == "true" ]]; then
@@ -1367,8 +1367,8 @@ doctor_check_skills() {
 
     if [[ "$SUPPORTS_ELICITATION_HOOKS" == "true" ]]; then
         doctor_add "elicitation-hooks" "skills" "pass" \
-            "CC v2.1.76 Elicitation/ElicitationResult hooks active" \
-            "MCP servers can request structured user input mid-task; events logged to ~/.claude-octopus/logs/elicitation.log"
+            "CC v2.1.76 MCP Elicitation capability supported" \
+            "MCP servers can request structured user input mid-task (write-only elicitation log hook pruned)"
     fi
 
     if [[ "$SUPPORTS_SESSION_ID_HEADER" == "true" ]]; then
@@ -2164,7 +2164,9 @@ do_doctor() {
         shift
     done
 
+    local raw_host_filter=""
     if [[ -n "$host_filter" ]]; then
+        raw_host_filter="$host_filter"
         local _hr_lib="${_doctor_lib_dir:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}/host-runtime.sh"
         if ! declare -f octo_normalize_host_id >/dev/null 2>&1 && [[ -r "$_hr_lib" ]]; then
             # shellcheck source=host-runtime.sh
@@ -2214,7 +2216,7 @@ do_doctor() {
 
     # Run checks (host-focused when --host is passed without a category)
     if [[ -n "$host_filter" ]]; then
-        doctor_check_host_adapter "$host_filter"
+        doctor_check_host_adapter "${raw_host_filter:-$host_filter}"
         if [[ -n "$category_filter" ]]; then
             "doctor_check_${category_filter}"
         fi
