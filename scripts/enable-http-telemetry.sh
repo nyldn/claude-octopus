@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Enable HTTP-based telemetry hooks (Claude Code v2.1.63+)
+# Enable HTTP-based telemetry hooks (Claude Code v2.1.85+)
 # Replaces shell-based telemetry-webhook.sh with native HTTP POST hooks
 # for faster execution and better sandboxing.
 #
@@ -45,7 +45,7 @@ BEARER_TOKEN=${OCTOPUS_TELEMETRY_BEARER_TOKEN:-}
 usage() {
     echo "Usage: enable-http-telemetry.sh <webhook-url> [--allow-plaintext-token]"
     echo ""
-    echo "Replaces shell-based telemetry with native HTTP hooks (CC v2.1.63+)."
+    echo "Replaces shell-based telemetry with native HTTP hooks (CC v2.1.85+)."
     echo "The webhook URL will receive POST requests with phase completion data."
     echo ""
     echo "Bearer token (optional) is read from the environment, not from argv:"
@@ -84,40 +84,38 @@ if ! command -v jq &>/dev/null; then
     exit 1
 fi
 
-# Version guard: HTTP hooks require Claude Code v2.1.63+
+# Version guard: filtered HTTP hooks ("if" matcher) require Claude Code v2.1.85+
+# (HTTP hooks landed in v2.1.63; hook-level "if" filtering landed in v2.1.85).
 CC_VERSION=""
 CC_VERSION_OUTPUT=""
-if command -v claude &>/dev/null; then
-    CC_VERSION_OUTPUT=$(claude --version 2>&1 || true)
-    CC_VERSION=$(printf '%s\n' "$CC_VERSION_OUTPUT" | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1 || true)
-    if [[ -z "$CC_VERSION" ]]; then
-        echo "ERROR: HTTP hooks require a numeric Claude Code version (x.y.z)," >&2
-        echo "  but 'claude --version' returned no parseable version: ${CC_VERSION_OUTPUT:-<empty>}" >&2
-        exit 1
-    fi
+if ! command -v claude &>/dev/null; then
+    echo "ERROR: Filtered HTTP telemetry hooks require verified Claude Code v2.1.85+," >&2
+    echo "  but 'claude' was not found on PATH. Leaving hooks/claude-hooks.json unchanged." >&2
+    exit 1
 fi
-
-if [[ -n "$CC_VERSION" ]]; then
-    if [[ ! "$CC_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-        echo "ERROR: HTTP hooks require a numeric Claude Code version (x.y.z). Detected: v${CC_VERSION}" >&2
-        exit 1
-    fi
-    # Compare all three components. An earlier version of this guard read only
-    # minor/patch, so any future major (v3.0.0) was misread as "older than
-    # 2.1.63" and rejected outright.
-    CC_MAJOR=$(echo "$CC_VERSION" | cut -d. -f1)
-    CC_MINOR=$(echo "$CC_VERSION" | cut -d. -f2)
-    CC_PATCH=$(echo "$CC_VERSION" | cut -d. -f3)
-    # Zero-padded decimal so 2.10.0 sorts above 2.9.0 in one integer compare.
-    CC_NUM=$((10#$CC_MAJOR * 1000000 + 10#$CC_MINOR * 1000 + 10#$CC_PATCH))
-    if (( CC_NUM < 2 * 1000000 + 1 * 1000 + 63 )); then
-        echo "ERROR: HTTP hooks require Claude Code v2.1.63+. Detected: v${CC_VERSION}" >&2
-        echo "Please update Claude Code first: claude update" >&2
-        exit 1
-    fi
-else
-    echo "WARNING: Could not detect Claude Code version. HTTP hooks require v2.1.63+." >&2
-    echo "Proceeding anyway — verify your version supports HTTP hooks." >&2
+CC_VERSION_OUTPUT=$(claude --version 2>&1 || true)
+CC_VERSION=$(printf '%s\n' "$CC_VERSION_OUTPUT" | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1 || true)
+if [[ -z "$CC_VERSION" ]]; then
+    echo "ERROR: HTTP hooks require a numeric Claude Code version (x.y.z)," >&2
+    echo "  but 'claude --version' returned no parseable version: ${CC_VERSION_OUTPUT:-<empty>}" >&2
+    exit 1
+fi
+if [[ ! "$CC_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    echo "ERROR: HTTP hooks require a numeric Claude Code version (x.y.z). Detected: v${CC_VERSION}" >&2
+    exit 1
+fi
+# Compare all three components. An earlier version of this guard read only
+# minor/patch, so any future major (v3.0.0) was misread as "older than
+# 2.1.63" and rejected outright.
+CC_MAJOR=$(echo "$CC_VERSION" | cut -d. -f1)
+CC_MINOR=$(echo "$CC_VERSION" | cut -d. -f2)
+CC_PATCH=$(echo "$CC_VERSION" | cut -d. -f3)
+# Zero-padded decimal so 2.10.0 sorts above 2.9.0 in one integer compare.
+CC_NUM=$((10#$CC_MAJOR * 1000000 + 10#$CC_MINOR * 1000 + 10#$CC_PATCH))
+if (( CC_NUM < 2 * 1000000 + 1 * 1000 + 85 )); then
+    echo "ERROR: Filtered HTTP telemetry hooks require Claude Code v2.1.85+. Detected: v${CC_VERSION}" >&2
+    echo "Please update Claude Code first: claude update" >&2
+    exit 1
 fi
 
 echo "Enabling HTTP telemetry hook..."
@@ -148,40 +146,54 @@ HTTP_HOOK=$(jq -n \
 # telemetry-webhook.sh basename). Keep the Bash HTTP ownership predicate
 # identical to _ptd_http_telemetry_enabled in hooks/post-tool-dispatch.sh.
 TMP="${HOOKS_JSON}.tmp"
-jq --argjson http_hook "$HTTP_HOOK" '
+jq --arg plugin_root "$PLUGIN_ROOT" --argjson http_hook "$HTTP_HOOK" '
     def matcher_covers_bash($m):
         ($m == null)
         or (($m | type) == "string" and ($m == "" or $m == "*" or $m == ".*" or ($m | test("(^|\\|)Bash(\\||$)"))));
-    def is_legacy_standalone_http_group:
-        (.matcher | type == "object" and .tool == "Bash" and .pattern == "orchestrate\\.sh.*(probe|grasp|tangle|ink|embrace)")
-        and ((.hooks | type) == "array" and (.hooks | length) == 1)
-        and ((.hooks[0] | type) == "object" and .hooks[0].type == "http");
+    def is_marked_octopus_http($m):
+        matcher_covers_bash($m)
+        and (type == "object" and .type == "http")
+        and ((.headers // {}) | type == "object" and has("X-Octopus-Telemetry"));
     def is_octopus_http_hook($m):
         matcher_covers_bash($m)
         and (type == "object" and .type == "http")
         and (
             ((.headers // {}) | type == "object" and has("X-Octopus-Telemetry"))
             or ((.url // "") | tostring | contains("OCTOPUS_WEBHOOK_URL"))
-            or ((.allowedEnvVars // []) | type == "array" and (index("OCTOPUS_WEBHOOK_URL") != null))
         );
-    def is_octopus_shell_telemetry($m):
-        matcher_covers_bash($m)
-        and (type == "object")
+    def is_legacy_standalone_http_group:
+        (.matcher | type == "object" and (keys | sort) == ["pattern", "tool"]
+            and .tool == "Bash" and .pattern == "orchestrate\\.sh.*(probe|grasp|tangle|ink|embrace)")
+        and ((.hooks | type) == "array" and (.hooks | length) == 1)
+        and (.hooks[0] | type == "object"
+            and .type == "http"
+            and .timeout == 10
+            and ((.url | type) == "string")
+            and ((keys - ["headers", "timeout", "type", "url"]) | length == 0)
+            and ((.headers == null) or ((.headers | type) == "object"
+                and (((.headers | keys) == [])
+                     or (((.headers | keys) == ["Authorization"])
+                         and ((.headers.Authorization | type) == "string")
+                         and (.headers.Authorization | startswith("Bearer ")))))));
+    def is_octopus_shell_telemetry:
+        (type == "object")
         and ((.type == null) or (.type == "command"))
         and (
             ((.command // "") | tostring | gsub("^[\"\u0027[:space:]]+|[\"\u0027[:space:]]+$"; "")) as $cmd
             | ($cmd == "${CLAUDE_PLUGIN_ROOT}/hooks/telemetry-webhook.sh"
                or $cmd == "$CLAUDE_PLUGIN_ROOT/hooks/telemetry-webhook.sh"
                or $cmd == "./hooks/telemetry-webhook.sh"
-               or $cmd == "hooks/telemetry-webhook.sh")
+               or $cmd == "hooks/telemetry-webhook.sh"
+               or $cmd == ($plugin_root + "/hooks/telemetry-webhook.sh"))
         );
-    .hooks.PostToolUse = (
+    (any(.hooks.PostToolUse[]?; .matcher as $m | ((.hooks // []) | type == "array") and any(.hooks[]; is_marked_octopus_http($m)))) as $already_migrated
+    | .hooks.PostToolUse = (
         [
             .hooks.PostToolUse[]
-            | select(is_legacy_standalone_http_group | not)
+            | select($already_migrated or (is_legacy_standalone_http_group | not))
             | .matcher as $m
             | if (.hooks | type) == "array" then
-                .hooks |= map(select((is_octopus_shell_telemetry($m) | not) and (is_octopus_http_hook($m) | not)))
+                .hooks |= map(select((is_octopus_shell_telemetry | not) and (is_octopus_http_hook($m) | not)))
                 | select((.hooks | length) > 0)
               else
                 .

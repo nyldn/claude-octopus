@@ -237,7 +237,6 @@ _ptd_http_telemetry_enabled() {
                 and (
                     ((.headers // {}) | type == "object" and has("X-Octopus-Telemetry"))
                     or ((.url // "") | tostring | contains("OCTOPUS_WEBHOOK_URL"))
-                    or ((.allowedEnvVars // []) | type == "array" and (index("OCTOPUS_WEBHOOK_URL") != null))
                 );
             any(.hooks.PostToolUse[]?; .matcher as $m | ((.hooks // []) | type == "array") and any(.hooks[]; is_octopus_http_hook($m)))
         ' "$manifest" >/dev/null 2>&1
@@ -262,11 +261,9 @@ for g in d.get("hooks", {}).get("PostToolUse", []):
         if not isinstance(h, dict) or h.get("type") != "http":
             continue
         headers = h.get("headers")
-        allowed = h.get("allowedEnvVars")
         if (
             (isinstance(headers, dict) and "X-Octopus-Telemetry" in headers)
             or ("OCTOPUS_WEBHOOK_URL" in str(h.get("url", "")))
-            or (isinstance(allowed, list) and "OCTOPUS_WEBHOOK_URL" in allowed)
         ):
             sys.exit(0)
 sys.exit(1)
@@ -284,8 +281,7 @@ for (const g of groups) {
         if (!h || typeof h !== "object" || h.type !== "http") continue;
         const hasHdr = h.headers && typeof h.headers === "object" && !Array.isArray(h.headers) && Object.prototype.hasOwnProperty.call(h.headers, "X-Octopus-Telemetry");
         const hasUrl = typeof h.url === "string" && h.url.includes("OCTOPUS_WEBHOOK_URL");
-        const hasEnv = Array.isArray(h.allowedEnvVars) && h.allowedEnvVars.includes("OCTOPUS_WEBHOOK_URL");
-        if (hasHdr || hasUrl || hasEnv) process.exit(0);
+        if (hasHdr || hasUrl) process.exit(0);
     }
 }
 process.exit(1);

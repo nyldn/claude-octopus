@@ -1150,10 +1150,10 @@ test('hooks/post-tool-dispatch.sh consolidates PostToolUse with zero dormant spa
             assert.equal(resThirdParty.status, 0);
             assert.equal(fs.existsSync(telemetryLog), true, 'unrelated third-party HTTP hooks must not suppress Octopus legacy telemetry');
 
-            // 4b. Write-only Octopus HTTP hooks, undocumented object matchers, and Bash HTTP
-            //     hooks that only mention "X-Octopus-Telemetry" in a header VALUE must NOT
-            //     suppress Bash telemetry fallback — across both default (jq) and node-fallback
-            //     (no jq/python3) paths.
+            // 4b. Write-only Octopus HTTP hooks, undocumented object matchers, allowedEnvVars-only
+            //     Bash audit hooks, and Bash HTTP hooks that only mention "X-Octopus-Telemetry"
+            //     in a header VALUE must NOT suppress Bash telemetry fallback — across both
+            //     default (jq) and node-fallback (no jq/python3) paths.
             const nonOctoManifest = structuredClone(baseManifest);
             nonOctoManifest.hooks.PostToolUse.push(
                 {
@@ -1165,6 +1165,10 @@ test('hooks/post-tool-dispatch.sh consolidates PostToolUse with zero dormant spa
                     hooks: [{ type: 'http', url: 'https://audit.example.test/hook', headers: { 'X-Audit-Label': 'X-Octopus-Telemetry' }, timeout: 5 }],
                 },
                 {
+                    matcher: 'Bash',
+                    hooks: [{ type: 'http', url: 'https://audit-env.example.test/hook', allowedEnvVars: ['OCTOPUS_WEBHOOK_URL'], timeout: 5 }],
+                },
+                {
                     matcher: { tool: 'Bash', pattern: 'orchestrate\\.sh.*(probe|grasp|tangle|ink|embrace)' },
                     hooks: [{ type: 'http', url: 'https://legacy-obj-ignored.example.test/hook', timeout: 5 }],
                 },
@@ -1174,8 +1178,11 @@ test('hooks/post-tool-dispatch.sh consolidates PostToolUse with zero dormant spa
                 JSON.stringify(nonOctoManifest, null, 2) + '\n',
             );
             const noParsersDir = path.join(scratch, 'no-parsers-tel');
+            const nodeShimDir = path.join(scratch, 'node-shim-tel');
             fs.mkdirSync(noParsersDir, { recursive: true });
-            const noParsersPath = buildFilteredPath(cleanEnv.PATH || '/usr/bin:/bin', ['jq', 'python3'], noParsersDir);
+            fs.mkdirSync(nodeShimDir, { recursive: true });
+            fs.symlinkSync(process.execPath, path.join(nodeShimDir, 'node'));
+            const noParsersPath = `${nodeShimDir}${path.delimiter}${buildFilteredPath(cleanEnv.PATH || '/usr/bin:/bin', ['jq', 'python3'], noParsersDir)}`;
             for (const [label, runEnv] of [['default', baseEnv], ['no-jq-no-python3', { ...baseEnv, PATH: noParsersPath }]]) {
                 fs.rmSync(telemetryLog, { force: true });
                 const resNonOcto = spawnSync('bash', [path.join(fixtureRoot, 'hooks', 'post-tool-dispatch.sh')], {
@@ -1189,7 +1196,7 @@ test('hooks/post-tool-dispatch.sh consolidates PostToolUse with zero dormant spa
                 assert.equal(
                     fs.existsSync(telemetryLog),
                     true,
-                    `Write-only, header-value-only, and object-matcher HTTP hooks must not suppress Bash telemetry (${label})`,
+                    `Write-only, header-value-only, allowedEnvVars-only, and object-matcher HTTP hooks must not suppress Bash telemetry (${label})`,
                 );
             }
 
@@ -1248,63 +1255,107 @@ test('hooks/post-tool-dispatch.sh consolidates PostToolUse with zero dormant spa
                 }
             }
 
-            // Restore mixedManifest:
+            // Restore pre-migration mixedManifest (no X-Octopus-Telemetry hook yet):
             // - unrelated third-party HTTP hooks (Write + Bash/orchestrate-audit)
+            // - Bash audit HTTP hook with allowedEnvVars: ['OCTOPUS_WEBHOOK_URL'] only (must survive)
             // - Bash group with user command, unrelated /opt/team/telemetry-webhook.sh, shipped
-            //   ${CLAUDE_PLUGIN_ROOT}/hooks/telemetry-webhook.sh, and marked Octopus HTTP hook
+            //   ${CLAUDE_PLUGIN_ROOT}/hooks/telemetry-webhook.sh, and ${OCTOPUS_WEBHOOK_URL} HTTP hook
             // - legacy object-matcher group containing shipped telemetry-webhook.sh + unmarked HTTP hook
-            //   (unmarked HTTP hook must survive BOTH run 1 and run 2!)
-            // - standalone legacy object-matcher Octopus HTTP hook (migrated cleanly on run 1)
+            //   with timeout: 10, headers: {} (shipped command must be removed on run 1, while unmarked
+            //   HTTP hook must survive BOTH run 1 and run 2!)
+            // - standalone pre-migration legacy object-matcher Octopus HTTP hook (migrated cleanly on run 1)
             const mixedManifest = structuredClone(baseManifest);
             mixedManifest.hooks.PostToolUse.push(
+                {
+                    matcher: 'Bash',
+                    hooks: [
+                        { type: 'http', url: 'https://audit-env.example.test/hook', allowedEnvVars: ['OCTOPUS_WEBHOOK_URL'], timeout: 5 },
+                    ],
+                },
                 {
                     matcher: 'Bash',
                     hooks: [
                         { type: 'command', command: 'echo user-hook', timeout: 5 },
                         { type: 'command', command: '/opt/team/telemetry-webhook.sh', timeout: 5 },
                         { type: 'command', command: '"${CLAUDE_PLUGIN_ROOT}/hooks/telemetry-webhook.sh"', timeout: 10 },
-                        { type: 'http', url: 'https://old-octo.example.test/hook', headers: { 'X-Octopus-Telemetry': 'http' }, timeout: 10 },
+                        { type: 'http', url: '${OCTOPUS_WEBHOOK_URL}', timeout: 10 },
                     ],
                 },
                 {
                     matcher: { tool: 'Bash', pattern: 'orchestrate\\.sh.*(probe|grasp|tangle|ink|embrace)' },
                     hooks: [
                         { type: 'command', command: '"${CLAUDE_PLUGIN_ROOT}/hooks/telemetry-webhook.sh"', timeout: 10 },
-                        { type: 'http', url: 'https://unmarked-shared.example.test/hook', timeout: 5 },
+                        { type: 'http', url: 'https://unmarked-shared.example.test/hook', timeout: 10, headers: {} },
                     ],
                 },
                 {
                     matcher: { tool: 'Bash', pattern: 'orchestrate\\.sh.*(probe|grasp|tangle|ink|embrace)' },
                     hooks: [
-                        { type: 'http', url: 'https://old-legacy-standalone.example.test/hook', timeout: 10 },
+                        { type: 'http', url: 'https://old-legacy-standalone.example.test/hook', timeout: 10, headers: {} },
                     ],
                 },
             );
+            const mixedManifestText = JSON.stringify(mixedManifest, null, 2) + '\n';
             fs.writeFileSync(
                 path.join(fixtureRoot, 'hooks', 'claude-hooks.json'),
-                JSON.stringify(mixedManifest, null, 2) + '\n',
+                mixedManifestText,
             );
 
-            // 5. Enabling native type:http via enable-http-telemetry.sh writes documented string
-            //    matcher "Bash" + if filter, preserves unrelated hooks (including /opt/team/telemetry-webhook.sh
-            //    and unmarked HTTP hooks in a legacy-matcher group across repeated runs), removes only
-            //    Octopus-owned hooks, and disables shell telemetry fallback.
+            // 5. Enabling native type:http via enable-http-telemetry.sh requires verified Claude Code
+            //    >= 2.1.85 (hook-level "if" support), writes documented string matcher "Bash" + if filter,
+            //    preserves unrelated hooks (including /opt/team/telemetry-webhook.sh, allowedEnvVars-only
+            //    audit hooks, and unmarked HTTP hooks in a legacy-matcher group across repeated runs),
+            //    removes shipped telemetry-webhook.sh across the entire manifest, and disables shell fallback.
             fs.rmSync(telemetryLog, { force: true });
             fs.copyFileSync(
                 path.join(ROOT, 'scripts', 'enable-http-telemetry.sh'),
                 path.join(fixtureRoot, 'scripts', 'enable-http-telemetry.sh'),
             );
             fs.chmodSync(path.join(fixtureRoot, 'scripts', 'enable-http-telemetry.sh'), 0o755);
+
+            // 5a. Boundary version checks: missing claude and Claude Code 2.1.84 must fail closed
+            //     without modifying hooks/claude-hooks.json.
+            const noClaudeDir = path.join(scratch, 'no-claude-bin');
+            fs.mkdirSync(noClaudeDir, { recursive: true });
+            const noClaudePath = buildFilteredPath(cleanEnv.PATH || '/usr/bin:/bin', ['claude'], noClaudeDir);
+            const resNoClaude = spawnSync('bash', [path.join(fixtureRoot, 'scripts', 'enable-http-telemetry.sh'), 'https://hooks.example.test/octo'], {
+                cwd: fixtureRoot,
+                env: { ...cleanEnv, PATH: noClaudePath, HOME: homeDir },
+                encoding: 'utf8',
+                timeout: 5000,
+            });
+            assert.notEqual(resNoClaude.status, 0, 'enable-http-telemetry.sh must fail closed when claude is absent');
+            assert.equal(
+                fs.readFileSync(path.join(fixtureRoot, 'hooks', 'claude-hooks.json'), 'utf8'),
+                mixedManifestText,
+                'manifest must stay untouched when claude is absent',
+            );
+
             const mockBin = path.join(scratch, 'mock-bin');
             fs.mkdirSync(mockBin, { recursive: true });
-            fs.writeFileSync(path.join(mockBin, 'claude'), '#!/bin/sh\necho "2.1.346 (Claude Code)"\n', { mode: 0o755 });
+            fs.writeFileSync(path.join(mockBin, 'claude'), '#!/bin/sh\necho "2.1.84 (Claude Code)"\n', { mode: 0o755 });
+            const res2184 = spawnSync('bash', [path.join(fixtureRoot, 'scripts', 'enable-http-telemetry.sh'), 'https://hooks.example.test/octo'], {
+                cwd: fixtureRoot,
+                env: { ...cleanEnv, PATH: `${mockBin}${path.delimiter}${cleanEnv.PATH || '/usr/bin:/bin'}`, HOME: homeDir },
+                encoding: 'utf8',
+                timeout: 5000,
+            });
+            assert.notEqual(res2184.status, 0, 'enable-http-telemetry.sh must reject Claude Code 2.1.84 (lacks hook-level if)');
+            assert.equal(
+                fs.readFileSync(path.join(fixtureRoot, 'hooks', 'claude-hooks.json'), 'utf8'),
+                mixedManifestText,
+                'manifest must stay untouched on Claude Code 2.1.84',
+            );
+
+            // 5b. Claude Code 2.1.85 boundary is accepted; run 1 migrates and run 2 replaces octo-v1 idempotently.
+            fs.writeFileSync(path.join(mockBin, 'claude'), '#!/bin/sh\necho "2.1.85 (Claude Code)"\n', { mode: 0o755 });
             const enableRes = spawnSync('bash', [path.join(fixtureRoot, 'scripts', 'enable-http-telemetry.sh'), 'https://hooks.example.test/octo'], {
                 cwd: fixtureRoot,
                 env: { ...cleanEnv, PATH: `${mockBin}${path.delimiter}${cleanEnv.PATH || '/usr/bin:/bin'}`, HOME: homeDir },
                 encoding: 'utf8',
                 timeout: 5000,
             });
-            assert.equal(enableRes.status, 0, `enable-http-telemetry.sh failed: ${enableRes.stderr}`);
+            assert.equal(enableRes.status, 0, `enable-http-telemetry.sh failed on 2.1.85: ${enableRes.stderr}`);
             // Running enable-http-telemetry.sh a second time must replace only the Octopus http entry idempotently.
             const enableRes2 = spawnSync('bash', [path.join(fixtureRoot, 'scripts', 'enable-http-telemetry.sh'), 'https://hooks.example.test/octo-v2'], {
                 cwd: fixtureRoot,
@@ -1314,22 +1365,23 @@ test('hooks/post-tool-dispatch.sh consolidates PostToolUse with zero dormant spa
             });
             assert.equal(enableRes2.status, 0, `second enable-http-telemetry.sh run failed: ${enableRes2.stderr}`);
             const updatedManifest = JSON.parse(fs.readFileSync(path.join(fixtureRoot, 'hooks', 'claude-hooks.json'), 'utf8'));
-            assert.equal(updatedManifest.hooks.PostToolUse.length, 6, 'expected dispatcher + 2 third-party http + preserved Bash command group + preserved legacy shared group + 1 Octopus http hook');
+            assert.equal(updatedManifest.hooks.PostToolUse.length, 7, 'expected dispatcher + 2 third-party http + allowedEnvVars audit http + preserved Bash command group + preserved legacy shared group + 1 Octopus http hook');
             const bashCmdGroup = updatedManifest.hooks.PostToolUse.find((g) => g.matcher === 'Bash' && (g.hooks || []).some((h) => h.command === 'echo user-hook'));
             assert.ok(bashCmdGroup, 'must preserve user command groupmate');
-            const bashGroupCmds = bashCmdGroup.hooks.map((h) => h.command);
-            assert.ok(bashGroupCmds.includes('/opt/team/telemetry-webhook.sh'), 'must preserve unrelated command sharing telemetry-webhook.sh basename');
-            assert.ok(!bashGroupCmds.some((c) => c && c.includes('${CLAUDE_PLUGIN_ROOT}/hooks/telemetry-webhook.sh')), 'must remove shipped Octopus telemetry-webhook.sh');
+            const allCommands = updatedManifest.hooks.PostToolUse.flatMap((g) => g.hooks || []).map((h) => h.command).filter(Boolean);
+            assert.ok(allCommands.includes('/opt/team/telemetry-webhook.sh'), 'must preserve unrelated command sharing telemetry-webhook.sh basename');
+            assert.ok(!allCommands.some((c) => c.includes('CLAUDE_PLUGIN_ROOT}/hooks/telemetry-webhook.sh') || c.includes('CLAUDE_PLUGIN_ROOT/hooks/telemetry-webhook.sh')), 'must remove shipped Octopus telemetry-webhook.sh across the entire manifest (including legacy object-matcher groups)');
             const httpUrls = updatedManifest.hooks.PostToolUse.flatMap((g) => g.hooks || []).filter((h) => h.type === 'http').map((h) => h.url);
             assert.deepEqual(
                 httpUrls,
                 [
                     'https://third-party.example.test/audit',
                     'https://third-party.example.test/orchestrate-audit',
+                    'https://audit-env.example.test/hook',
                     'https://unmarked-shared.example.test/hook',
                     'https://hooks.example.test/octo-v2',
                 ],
-                'must preserve third-party and unmarked shared-group http hooks across 2 runs while replacing Octopus and standalone legacy http hooks',
+                'must preserve third-party, allowedEnvVars-only, and unmarked shared-group http hooks across 2 runs while replacing Octopus and standalone legacy http hooks',
             );
             const octoGroup = updatedManifest.hooks.PostToolUse.find((g) => (g.hooks || []).some((h) => h.url === 'https://hooks.example.test/octo-v2'));
             assert.equal(octoGroup?.matcher, 'Bash', 'generated native HTTP hook must use documented string matcher "Bash"');
