@@ -114,6 +114,7 @@ scripts/gen-*	@full
 scripts/validate-*	@full
 scripts/ci-changed.sh	@full
 tests/changed-scope.tsv	@full
+tests/python-suites.tsv	tests/unit/test-suite-reachability.sh
 tests/helpers/run-node-tests.mjs	tests/unit/test-host-install-boundaries.test.mjs
 tests/helpers/host-contract-checks.mjs	tests/unit/test-host-*.test.mjs
 tests/helpers/node-case-reporter.mjs	tests/unit/test-runner-instrumentation.sh
