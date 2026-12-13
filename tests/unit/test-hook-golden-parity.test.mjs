@@ -2517,6 +2517,55 @@ test('Phase 1 PR 1.5 prunes low-value hooks, folds PostCompact into SessionStart
             assert.equal(malformedRes.status, 0, malformedRes.stderr);
             assert.equal(malformedRes.stderr, '');
             assert.equal(malformedRes.stdout, '');
+
+            // 7. Post-compaction recovery runs BEFORE optional startup children so a stalling child cannot starve it.
+            fs.writeFileSync(snapFile, JSON.stringify({
+                phase: 'develop',
+                workflow: 'embrace',
+                autonomy: 'supervised',
+                completed_phases: ['discover'],
+                blockers: [],
+            }) + '\n');
+            const orderStub = path.join(scratch, 'ssd-order-stub');
+            fs.mkdirSync(path.join(orderStub, 'hooks'), { recursive: true });
+            fs.copyFileSync(path.join(ROOT, 'hooks', 'session-start-dispatch.sh'), path.join(orderStub, 'hooks', 'session-start-dispatch.sh'));
+            fs.chmodSync(path.join(orderStub, 'hooks', 'session-start-dispatch.sh'), 0o755);
+            const orderLog = path.join(scratch, 'ssd-order.log');
+            fs.writeFileSync(
+                path.join(orderStub, 'hooks', 'post-compact.sh'),
+                `#!/usr/bin/env bash\necho "post-compact" >> "${orderLog}"\nexec "${path.join(ROOT, 'hooks', 'post-compact.sh')}"\n`,
+                { mode: 0o755 },
+            );
+            fs.writeFileSync(
+                path.join(orderStub, 'hooks', 'session-start-memory.sh'),
+                `#!/usr/bin/env bash\necho "memory" >> "${orderLog}"\n`,
+                { mode: 0o755 },
+            );
+            fs.writeFileSync(
+                path.join(orderStub, 'hooks', 'fable5-inject.sh'),
+                `#!/usr/bin/env bash\necho "fable5" >> "${orderLog}"\nsleep 15\n`,
+                { mode: 0o755 },
+            );
+            const orderRes = spawnSync('bash', [path.join(orderStub, 'hooks', 'session-start-dispatch.sh')], {
+                cwd: scratch,
+                env: {
+                    ...cleanEnv,
+                    HOME: homeDir,
+                    TMPDIR: scratch,
+                    CLAUDE_PLUGIN_ROOT: orderStub,
+                    OCTOPUS_UPDATE_STATE_DIR: path.join(scratch, 'no-update'),
+                    OCTOPUS_FABLE5_MODE: 'on',
+                    OCTOPUS_SESSION_MEMORY: 'on',
+                },
+                input: JSON.stringify({ hook_event_name: 'SessionStart', source: 'compact' }),
+                encoding: 'utf8',
+                timeout: 10000,
+            });
+            assert.equal(orderRes.status, 0, orderRes.stderr);
+            assert.ok(orderRes.stdout.includes('[Octopus PostCompact]'), `recovery must survive stalling startup child: ${orderRes.stdout}`);
+            assert.ok(orderRes.stdout.includes('EXECUTION ENFORCEMENT'), orderRes.stdout);
+            const orderLines = fs.readFileSync(orderLog, 'utf8').trim().split('\n');
+            assert.deepEqual(orderLines, ['post-compact', 'memory', 'fable5'], `post-compact must run first before optional children: ${orderLines}`);
         } finally {
             fs.rmSync(scratch, { recursive: true, force: true });
         }

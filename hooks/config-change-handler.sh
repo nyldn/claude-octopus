@@ -21,8 +21,10 @@ CONFIG_CHANGE_DATA=""
 if [[ ! -t 0 ]]; then
     if command -v timeout >/dev/null 2>&1; then
         CONFIG_CHANGE_DATA="$(timeout 3 cat 2>/dev/null || true)"
+    elif command -v gtimeout >/dev/null 2>&1; then
+        CONFIG_CHANGE_DATA="$(gtimeout 3 cat 2>/dev/null || true)"
     else
-        CONFIG_CHANGE_DATA="$(cat 2>/dev/null || true)"
+        IFS= read -r -t 3 -d '' CONFIG_CHANGE_DATA || true
     fi
 fi
 
