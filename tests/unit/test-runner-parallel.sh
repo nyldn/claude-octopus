@@ -1174,4 +1174,62 @@ else
     test_fail "rc=$rc1/$rc2 bad_rc=$bad_rc s=[$ns_rows] p=[$np_rows] sc=[$ns_cases] pc=[$np_cases]"
 fi
 
+test_case "--report-jsonl succeeds through a traverse-only (0111) ancestor directory under --jobs=2"
+if python3 -I -S - "$RB" "$T/run-all-tests.sh" "$TEST_TMP_DIR" <<'PY'
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+
+bash_bin, runner, tmp_root = sys.argv[1:4]
+supports_traverse_only = (
+    (sys.platform.startswith("linux") and hasattr(os, "O_PATH")) or
+    (sys.platform == "darwin" and hasattr(os, "O_SEARCH"))
+)
+if not supports_traverse_only:
+    sys.exit(0)
+
+base = Path(tmp_root) / "trav-root"
+ancestor = base / "no-read-ancestor"
+leaf = ancestor / "leaf"
+leaf.mkdir(parents=True, mode=0o700)
+os.chmod(ancestor, 0o111)
+report = leaf / "report.jsonl"
+try:
+    res = subprocess.run(
+        [bash_bin, runner, "--suite=unit/test-p1.sh", "--jobs=2", "--report-jsonl", str(report)],
+        capture_output=True, text=True, check=False,
+    )
+    assert res.returncode == 0, f"rc={res.returncode} out={res.stdout} err={res.stderr}"
+    rows = [json.loads(line) for line in report.read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert len(rows) == 1 and rows[0]["suite_id"] == "unit/test-p1.sh" and rows[0]["status"] == "pass", rows
+finally:
+    os.chmod(ancestor, 0o700)
+    shutil.rmtree(base, ignore_errors=True)
+PY
+then
+    test_pass
+else
+    test_fail "parallel runner failed to open --report-jsonl beneath a traverse-only (0111) ancestor"
+fi
+
+test_case "serial mode (--jobs=1) ignores a symlink at REPORT_JSONL.logs while --jobs=2 refuses it"
+SLOG_DIR="$TEST_TMP_DIR/serial-logs-symlink"
+mkdir -p "$SLOG_DIR/away"
+SLOG_REPORT="$SLOG_DIR/report.jsonl"
+ln -s "$SLOG_DIR/away" "$SLOG_REPORT.logs"
+serial_rc=0
+parallel_rc=0
+"$RB" "$T/run-all-tests.sh" --suite=unit/test-p1.sh --jobs=1 --report-jsonl "$SLOG_REPORT" \
+    > "$TEST_TMP_DIR/slog-serial.out" 2>&1 || serial_rc=$?
+"$RB" "$T/run-all-tests.sh" --suite=unit/test-p1.sh --jobs=2 --report-jsonl "$SLOG_REPORT" \
+    > "$TEST_TMP_DIR/slog-parallel.out" 2>&1 || parallel_rc=$?
+if [[ "$serial_rc" -eq 0 && "$parallel_rc" -eq 2 && -z "$(find "$SLOG_DIR/away" -mindepth 1)" ]]; then
+    test_pass
+else
+    test_fail "serial_rc=$serial_rc (want 0) parallel_rc=$parallel_rc (want 2)"
+fi
+
 test_summary

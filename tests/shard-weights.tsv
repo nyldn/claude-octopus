@@ -11,9 +11,9 @@
 # OpenCode refresh: passing 566s suite in macOS shard5, hosted run43311911903,
 # 2026-11-12, commit95ec4899a0c39014ddb615e40d234eeac142fbaa. That shard
 # exhausted its 1200s budget; this is suite timing, not passing release evidence.
-# Node .test.mjs suites also use the default until timing warrants an entry.
-# Entries equal to the default 1 are omitted. These weights guide shard selection;
-# they are not a wall-time benchmark.
+# Every discovered unit suite carries an explicit positive integer weight so
+# missing, duplicate, or stale rows fail tests/unit/test-suite-reachability.sh.
+# These weights guide shard selection; they are not a wall-time benchmark.
 # Refresh: completed PASS suites from hosted macOS shards 1 and 3 in run
 # 43175927591, 2026-11-12, head 0a95648a02a39863f20de1c8bde8352d74bf5926.
 # Shard 3 exhausted 1200s after 57 passing suites. Its incomplete suite has no
@@ -200,8 +200,30 @@ unit/test-shipped-state-model-resolution.sh	3
 unit/test-tangle-run-worktree.sh	3
 unit/test-agent-command-validation.sh	2
 unit/test-argument-placeholder-safety.sh	2
+unit/test-codex-enforcement-detection.sh	2
+unit/test-codex-skill-references.sh	2
 unit/test-command-discovery.sh	2
 unit/test-post-tool-dispatch.sh	2
 unit/test-public-reference-integrity.sh	2
+unit/test-cache-alignment.sh	1
+unit/test-cache-hygiene.sh	1
+unit/test-codex-hook-compat.sh	1
+unit/test-codex-manifest.sh	1
+unit/test-codex-plugin-icon.sh	1
+unit/test-command-frontmatter.sh	1
+unit/test-command-prd.sh	1
 unit/test-context-awareness-v2.sh	1
+unit/test-council-run-state.sh	1
+unit/test-cron-parser.sh	1
+unit/test-execution-mechanism.sh	1
+unit/test-host-install-boundaries.test.mjs	1
+unit/test-host-manifests.test.mjs	1
+unit/test-human-only-skill-list.sh	1
+unit/test-native-windows-hook-inert.sh	1
+unit/test-plugin-root-shim.sh	1
+unit/test-post-compact-snapshot-shapes.sh	1
 unit/test-provider-child-boundary.sh	1
+unit/test-research-fanout-static.sh	1
+unit/test-role-mapping-production-reachability.sh	1
+unit/test-suite-reachability.sh	1
+unit/test-write-intent.sh	1

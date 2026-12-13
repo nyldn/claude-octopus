@@ -67,14 +67,19 @@ RULE = "━" * 56
 TOKEN_VAR = "OCTO_RUNNER_SUITE_TOKENS"
 LINUX = sys.platform.startswith("linux")
 DARWIN = sys.platform == "darwin"
-# run-ci-step.py sends SIGKILL 0.5s after its TERM: one shared grace for all
-# workers plus the kill window and record flush must fit inside that.
+# run-ci-step.py sends SIGKILL 2.0s after its TERM: one shared grace for all
+# workers plus the kill window and record flush stay well inside that.
 INTERRUPT_GRACE = 0.15
 KILL_WINDOW = 0.15
 LEAK_GRACE = 0.5
 MY_UID = os.getuid()
 NOFOLLOW = os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
 DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | NOFOLLOW
+ANCESTOR_DIR_FLAGS = (
+    (os.O_PATH | os.O_DIRECTORY | NOFOLLOW)
+    if LINUX and hasattr(os, "O_PATH")
+    else ((os.O_SEARCH | os.O_DIRECTORY | NOFOLLOW) if DARWIN and hasattr(os, "O_SEARCH") else DIR_FLAGS)
+)
 
 
 class SetupError(Exception):
@@ -589,18 +594,22 @@ def open_trusted_dir(path: str, label: str) -> int:
     """Open an absolute directory path from / without following user symlinks.
 
     Only a root-owned symlink inside a root-owned directory that group and
-    others cannot write (macOS /var and /tmp) is followed.
+    others cannot write (macOS /var and /tmp) is followed. Intermediate
+    ancestors use O_PATH (Linux) or O_SEARCH (macOS, when exposed) so
+    traverse-only (0711/0710) ancestor directories remain usable.
     """
-    parts = path.split("/")
-    fd = os.open("/", DIR_FLAGS)
+    parts = [part for part in path.split("/") if part not in ("", ".")]
+    fd = os.open("/", ANCESTOR_DIR_FLAGS if parts else DIR_FLAGS)
     hops = 0
     try:
         while parts:
             name = parts.pop(0)
             if name in ("", "."):
                 continue
+            has_more = any(part not in ("", ".") for part in parts)
+            open_flags = ANCESTOR_DIR_FLAGS if has_more else DIR_FLAGS
             try:
-                child = os.open(name, DIR_FLAGS, dir_fd=fd)
+                child = os.open(name, open_flags, dir_fd=fd)
             except OSError as error:
                 try:
                     st = os.stat(name, dir_fd=fd, follow_symlinks=False)
@@ -613,11 +622,11 @@ def open_trusted_dir(path: str, label: str) -> int:
                     raise SetupError(f"{label} has a symlinked ancestor (symlinks are refused): {name}")
                 hops += 1
                 target = os.readlink(name, dir_fd=fd)
-                parts = target.split("/") + parts
+                parts = [part for part in target.split("/") if part not in ("", ".")] + parts
                 if target.startswith("/"):
                     os.close(fd)
                     fd = -1
-                    fd = os.open("/", DIR_FLAGS)
+                    fd = os.open("/", ANCESTOR_DIR_FLAGS if parts else DIR_FLAGS)
                 continue
             os.close(fd)
             fd = child

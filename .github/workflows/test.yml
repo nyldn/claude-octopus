@@ -39,6 +39,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       full_unit: ${{ steps.classify.outputs.full_unit }}
+      changed_plan: ${{ steps.classify.outputs.changed_plan }}
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -52,6 +53,7 @@ jobs:
           # runs always prove the complete unit inventory on the tested commit.
           if [[ "${{ github.event_name }}" != "pull_request" ]]; then
             echo "full_unit=true" >> "$GITHUB_OUTPUT"
+            echo "changed_plan=" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           base="${{ github.event.pull_request.base.sha }}"
@@ -59,18 +61,23 @@ jobs:
           changed="$(git diff --name-only "$base" "$head")"
           if [[ -z "$changed" ]]; then
             echo "full_unit=true" >> "$GITHUB_OUTPUT"
+            echo "changed_plan=" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           selector_args=()
           while IFS= read -r file; do
             selector_args+=(--changed "$file")
           done <<< "$changed"
-          selection="$(./scripts/ci-changed.sh --list --unit-only --skip-smoke "${selector_args[@]}")"
+          plan_file="$(mktemp "${RUNNER_TEMP:-/tmp}/changed-scope-plan.XXXXXX")"
+          trap 'rm -f "$plan_file"' EXIT
+          selection="$(./scripts/ci-changed.sh --list --unit-only --skip-smoke --write-plan "$plan_file" "${selector_args[@]}")"
           printf '%s\n' "$selection"
-          if grep -qx 'Mode: focused' <<< "$selection"; then
+          if grep -qx 'Mode: focused' <<< "$selection" && [[ -s "$plan_file" ]]; then
             echo "full_unit=false" >> "$GITHUB_OUTPUT"
+            printf 'changed_plan=%s\n' "$(cat "$plan_file")" >> "$GITHUB_OUTPUT"
           else
             echo "full_unit=true" >> "$GITHUB_OUTPUT"
+            echo "changed_plan=" >> "$GITHUB_OUTPUT"
           fi
 
   vendor-freshness:
@@ -244,16 +251,19 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
 
       - name: Install adapter test dependencies
         run: make test-deps
 
-      - name: Run changed-surface unit tests
+      - name: Stage changed-scope plan
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: python3 tests/helpers/run-ci-step.py --timeout=1200 --log "$RUNNER_TEMP/octopus-ci-output/unit.log" -- ./scripts/ci-changed.sh --base "$BASE_SHA" --unit-only --skip-smoke --committed-only
+          CHANGED_SCOPE_PLAN: ${{ needs.classify-changes.outputs.changed_plan }}
+        run: |
+          [[ -n "$CHANGED_SCOPE_PLAN" ]] || { echo "ERROR: missing changed-scope plan from classify-changes" >&2; exit 2; }
+          printf '%s\n' "$CHANGED_SCOPE_PLAN" > "$RUNNER_TEMP/changed-scope-plan.json"
+
+      - name: Run changed-surface unit tests
+        run: python3 tests/helpers/run-ci-step.py --timeout=1200 --log "$RUNNER_TEMP/octopus-ci-output/unit.log" -- ./scripts/ci-changed.sh --execute-plan "$RUNNER_TEMP/changed-scope-plan.json" --unit-only --skip-smoke
 
       - name: Upload logs on failure
         if: failure() || cancelled()

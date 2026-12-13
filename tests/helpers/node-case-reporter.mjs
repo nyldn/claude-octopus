@@ -2,6 +2,7 @@
 // Requires Node.js >= 22.15.0 (>= 23.7.0 / >= 24) for typed test:enqueue/test:dequeue
 // events (nodejs/node#54049) so suites are never recorded as started test cases.
 import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 
 const [nodeMajor, nodeMinor] = process.versions.node.split('.').map(part => Number.parseInt(part, 10));
 const supportsTypedQueueEvents =
@@ -41,8 +42,13 @@ export default async function* reportCases(events) {
         }) + '\n');
     };
     for await (const { type, data } of events) {
-        // Node uses the suite path as the name of the file-level container.
-        if (data.name === data.file) continue;
+        // Node uses the suite path (possibly relative) as the name of the file-level container.
+        if (
+            data.nesting === 0 &&
+            typeof data.name === 'string' &&
+            typeof data.file === 'string' &&
+            (data.name === data.file || resolve(data.name) === resolve(data.file))
+        ) continue;
         if (type === 'test:enqueue' || type === 'test:dequeue') {
             // Dequeue tracks execution. On Node 22 a queued test can report its
             // parent's type on dequeue, so use the type from enqueue.

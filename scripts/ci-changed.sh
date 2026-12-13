@@ -11,6 +11,9 @@ UNIT_ONLY=false
 SKIP_SMOKE=false
 COMMITTED_ONLY=false
 BASE_REF="${OCTOPUS_CHANGED_BASE:-}"
+PLAN_OUT=""
+EXECUTE_PLAN=""
+PLAN_COMMIT_SHA=""
 declare -a EXPLICIT_CHANGED=()
 declare -a CHANGED_FILES=()
 declare -a SELECTED_SUITES=()
@@ -24,12 +27,14 @@ usage() {
 Usage: scripts/ci-changed.sh [--list] [--base REF] [--changed PATH ...]
 
 Select and run a fail-closed local test gate from the changed files.
-  --list          Print the deterministic plan without running it
-  --base REF      Compare committed changes against REF
-  --changed PATH  Test an explicit changed path instead of reading Git (repeatable)
-  --unit-only     Fail closed to the unit suite instead of the complete local matrix
-  --skip-smoke    Do not repeat the smoke gate (for CI jobs that run it separately)
-  --committed-only Ignore worktree-only changes (for clean-checkout CI callers)
+  --list                Print the deterministic plan without running it
+  --base REF            Compare committed changes against REF
+  --changed PATH        Test an explicit changed path instead of reading Git (repeatable)
+  --unit-only           Fail closed to the complete unit suite (make test-unit-deep)
+  --skip-smoke          Do not repeat the smoke gate (for CI jobs that run it separately)
+  --committed-only      Ignore worktree-only changes (for clean-checkout CI callers)
+  --write-plan PATH     Write a commit-SHA-bound JSON plan for reuse across CI jobs
+  --execute-plan PATH   Execute a commit-SHA-bound JSON plan without recomputing git diff
 EOF
 }
 
@@ -61,6 +66,16 @@ while [[ $# -gt 0 ]]; do
             COMMITTED_ONLY=true
             shift
             ;;
+        --write-plan)
+            [[ $# -ge 2 ]] || { echo "ERROR: --write-plan requires a path" >&2; exit 2; }
+            PLAN_OUT="$2"
+            shift 2
+            ;;
+        --execute-plan)
+            [[ $# -ge 2 ]] || { echo "ERROR: --execute-plan requires a path" >&2; exit 2; }
+            EXECUTE_PLAN="$2"
+            shift 2
+            ;;
         -h|--help)
             usage
             exit 0
@@ -72,6 +87,20 @@ while [[ $# -gt 0 ]]; do
             ;;
     esac
 done
+
+if [[ -n "$EXECUTE_PLAN" ]]; then
+    if [[ -n "$PLAN_OUT" || ${#EXPLICIT_CHANGED[@]} -gt 0 || -n "$BASE_REF" || "$COMMITTED_ONLY" == "true" ]]; then
+        echo "ERROR: --execute-plan cannot be combined with --write-plan, --changed, --base, or --committed-only" >&2
+        exit 2
+    fi
+fi
+
+if [[ -n "$PLAN_OUT" && "$PLAN_OUT" != /* ]]; then
+    PLAN_OUT="$PWD/$PLAN_OUT"
+fi
+if [[ -n "$EXECUTE_PLAN" && "$EXECUTE_PLAN" != /* ]]; then
+    EXECUTE_PLAN="$PWD/$EXECUTE_PLAN"
+fi
 
 cd "$PROJECT_ROOT"
 
@@ -110,7 +139,127 @@ append_selected_suite() {
     fi
 }
 
-if [[ ${#EXPLICIT_CHANGED[@]} -gt 0 ]]; then
+if [[ -n "$EXECUTE_PLAN" ]]; then
+    if [[ -L "$EXECUTE_PLAN" || ! -f "$EXECUTE_PLAN" ]]; then
+        echo "ERROR: changed-scope plan must be an existing regular file: $EXECUTE_PLAN" >&2
+        exit 2
+    fi
+    PLAN_COMMIT_SHA="$(git rev-parse --verify HEAD 2>/dev/null || true)"
+    if [[ ! "$PLAN_COMMIT_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+        echo "ERROR: cannot resolve current HEAD commit SHA to verify changed-scope plan" >&2
+        exit 2
+    fi
+    plan_parsed=""
+    plan_parse_rc=0
+    plan_parsed="$(python3 -I -S - "$EXECUTE_PLAN" "$PLAN_COMMIT_SHA" "$UNIT_ONLY" "$PROJECT_ROOT" <<'PY'
+import json
+import os
+import re
+import sys
+
+plan_path, actual_sha, unit_only_flag, project_root = sys.argv[1:5]
+want_unit_only = unit_only_flag == "true"
+
+try:
+    with open(plan_path, encoding="utf-8") as fh:
+        plan = json.load(fh)
+except Exception as exc:
+    sys.stderr.write(f"ERROR: invalid changed-scope plan JSON: {exc}\n")
+    sys.exit(2)
+
+if not isinstance(plan, dict):
+    sys.stderr.write("ERROR: changed-scope plan must be a JSON object\n")
+    sys.exit(2)
+
+if plan.get("schema_version") != 1:
+    sys.stderr.write(f"ERROR: unsupported changed-scope plan schema_version: {plan.get('schema_version')!r}\n")
+    sys.exit(2)
+
+commit_sha = plan.get("commit_sha")
+if not isinstance(commit_sha, str) or not re.fullmatch(r"[0-9a-f]{40}", commit_sha):
+    sys.stderr.write("ERROR: changed-scope plan missing valid commit_sha\n")
+    sys.exit(2)
+
+if commit_sha != actual_sha:
+    sys.stderr.write(
+        f"ERROR: changed-scope plan commit_sha ({commit_sha}) does not match checkout HEAD ({actual_sha})\n"
+    )
+    sys.exit(2)
+
+mode = plan.get("mode")
+if mode not in ("focused", "full"):
+    sys.stderr.write(f"ERROR: changed-scope plan has invalid mode: {mode!r}\n")
+    sys.exit(2)
+
+plan_unit_only = plan.get("unit_only")
+if not isinstance(plan_unit_only, bool):
+    sys.stderr.write("ERROR: changed-scope plan unit_only must be a boolean\n")
+    sys.exit(2)
+
+if want_unit_only and not plan_unit_only:
+    sys.stderr.write("ERROR: changed-scope plan was not generated with --unit-only\n")
+    sys.exit(2)
+
+suites = plan.get("suites")
+if not isinstance(suites, list) or not all(isinstance(s, str) and s for s in suites):
+    sys.stderr.write("ERROR: changed-scope plan suites must be a list of non-empty strings\n")
+    sys.exit(2)
+
+if mode == "full":
+    print("MODE\tfull")
+    sys.exit(0)
+
+if not suites:
+    sys.stderr.write("ERROR: focused changed-scope plan contains no suites\n")
+    sys.exit(2)
+
+if len(suites) != len(set(suites)):
+    sys.stderr.write("ERROR: focused changed-scope plan contains duplicate suites\n")
+    sys.exit(2)
+
+required_prefix = "tests/unit/" if want_unit_only else "tests/"
+real_tests_root = os.path.realpath(os.path.join(project_root, "tests"))
+for suite in suites:
+    if suite.startswith("/") or ".." in suite.split("/") or "\n" in suite or "\t" in suite:
+        sys.stderr.write(f"ERROR: unsafe suite path in changed-scope plan: {suite!r}\n")
+        sys.exit(2)
+    if not suite.startswith(required_prefix):
+        sys.stderr.write(f"ERROR: suite '{suite}' is outside allowed scope '{required_prefix}'\n")
+        sys.exit(2)
+    full_path = os.path.join(project_root, suite)
+    if os.path.islink(full_path) or not os.path.isfile(full_path):
+        sys.stderr.write(f"ERROR: suite in changed-scope plan does not exist: {suite}\n")
+        sys.exit(2)
+    if not os.path.realpath(full_path).startswith(real_tests_root + os.sep):
+        sys.stderr.write(f"ERROR: suite resolves outside tests/: {suite}\n")
+        sys.exit(2)
+
+if "tests/unit/test-suite-reachability.sh" not in suites:
+    sys.stderr.write("ERROR: focused changed-scope plan missing required tests/unit/test-suite-reachability.sh\n")
+    sys.exit(2)
+
+print("MODE\tfocused")
+for suite in suites:
+    print(f"SUITE\t{suite}")
+PY
+)" || plan_parse_rc=$?
+    if [[ "$plan_parse_rc" -ne 0 ]]; then
+        exit "$plan_parse_rc"
+    fi
+    while IFS=$'\t' read -r kind value; do
+        case "$kind" in
+            MODE)
+                if [[ "$value" == "full" ]]; then
+                    FULL_MATRIX=true
+                    FULL_REASONS+=("changed-scope plan requires the full matrix")
+                fi
+                ;;
+            SUITE)
+                SELECTED_SUITES+=("$value")
+                ;;
+        esac
+    done <<< "$plan_parsed"
+elif [[ ${#EXPLICIT_CHANGED[@]} -gt 0 ]]; then
     for changed in "${EXPLICIT_CHANGED[@]}"; do
         append_unique_changed "$changed"
     done
@@ -159,7 +308,7 @@ else
     )
 fi
 
-if [[ ! -f "$MANIFEST" ]]; then
+if [[ -z "$EXECUTE_PLAN" && ! -f "$MANIFEST" ]]; then
     FULL_MATRIX=true
     FULL_REASONS+=("changed-scope manifest is missing")
 fi
@@ -172,7 +321,7 @@ if [[ ${#CHANGED_FILES[@]} -gt 1 ]]; then
     CHANGED_FILES=("${SORTED_CHANGED[@]}")
 fi
 
-if [[ "$FULL_MATRIX" == "false" ]]; then
+if [[ -z "$EXECUTE_PLAN" && "$FULL_MATRIX" == "false" ]]; then
     for changed in ${CHANGED_FILES[@]+"${CHANGED_FILES[@]}"}; do
         matched=false
         while IFS=$'\t' read -r pattern suite_spec; do
@@ -223,14 +372,14 @@ if [[ "$FULL_MATRIX" == "false" ]]; then
     done
 fi
 
-if [[ "$FULL_MATRIX" == "false" ]]; then
+if [[ -z "$EXECUTE_PLAN" && "$FULL_MATRIX" == "false" ]]; then
     append_selected_suite "tests/unit/test-suite-reachability.sh" "always" "always"
 fi
 
 # The PR unit lane is intentionally unit-only. Integration mappings remain
 # covered by the separate integration gate, while local `make ci-changed` keeps
 # its broader focused selection when this flag is not set.
-if [[ "$UNIT_ONLY" == "true" && ${#SELECTED_SUITES[@]} -gt 0 ]]; then
+if [[ -z "$EXECUTE_PLAN" && "$UNIT_ONLY" == "true" && ${#SELECTED_SUITES[@]} -gt 0 ]]; then
     declare -a UNIT_SUITES=()
     for suite in "${SELECTED_SUITES[@]}"; do
         if [[ "$suite" == tests/unit/* ]]; then
@@ -251,10 +400,45 @@ if [[ "$FULL_MATRIX" == "false" && ${#SELECTED_SUITES[@]} -gt 1 ]]; then
     SELECTED_SUITES=("${SORTED_SUITES[@]}")
 fi
 
+if [[ -n "$PLAN_OUT" ]]; then
+    if [[ -L "$PLAN_OUT" ]]; then
+        echo "ERROR: refusing to write changed-scope plan to symlink: $PLAN_OUT" >&2
+        exit 2
+    fi
+    PLAN_COMMIT_SHA="$(git rev-parse --verify HEAD 2>/dev/null || true)"
+    if [[ ! "$PLAN_COMMIT_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+        FULL_MATRIX=true
+        FULL_REASONS+=("cannot resolve tested commit SHA for changed-scope plan")
+    else
+        plan_mode="focused"
+        [[ "$FULL_MATRIX" == "true" ]] && plan_mode="full"
+        python3 -I -S - "$PLAN_OUT" "$PLAN_COMMIT_SHA" "$plan_mode" "$UNIT_ONLY" \
+            ${SELECTED_SUITES[@]+"${SELECTED_SUITES[@]}"} <<'PY'
+import json
+import sys
+
+plan_out, commit_sha, mode, unit_only_flag = sys.argv[1:5]
+suites = sys.argv[5:] if mode == "focused" else []
+payload = {
+    "schema_version": 1,
+    "commit_sha": commit_sha,
+    "mode": mode,
+    "unit_only": unit_only_flag == "true",
+    "suites": suites,
+}
+with open(plan_out, "w", encoding="utf-8") as fh:
+    fh.write(json.dumps(payload, separators=(",", ":")) + "\n")
+PY
+    fi
+fi
+
 if [[ "$FULL_MATRIX" == "true" ]]; then
     echo "Mode: full"
 else
     echo "Mode: focused"
+fi
+if [[ -n "$PLAN_COMMIT_SHA" ]]; then
+    echo "Commit: $PLAN_COMMIT_SHA"
 fi
 echo "Changed files:"
 if [[ ${#CHANGED_FILES[@]} -eq 0 ]]; then
@@ -272,7 +456,7 @@ if [[ "$FULL_MATRIX" == "true" ]]; then
     echo "Reasons:"
     for reason in ${FULL_REASONS[@]+"${FULL_REASONS[@]}"}; do echo "  - $reason"; done
     if [[ "$UNIT_ONLY" == "true" ]]; then
-        echo "Command: make test-unit"
+        echo "Command: make test-unit-deep"
     else
         echo "Command: make ci-local"
     fi
@@ -282,7 +466,7 @@ if [[ "$FULL_MATRIX" == "true" ]]; then
         if [[ "$SKIP_SMOKE" != "true" ]]; then
             make test-smoke
         fi
-        exec make test-unit
+        exec make test-unit-deep
     fi
     # ci-local owns sync and smoke; running them here repeats both gates.
     exec make ci-local
