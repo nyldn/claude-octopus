@@ -1,0 +1,6 @@
+{
+  "name": "claude-octopus",
+  "version": "11.33.6",
+  "description": "Multi-LLM orchestration with Double Diamond workflows, adversarial review, and consensus gates.",
+  "contextFileName": "portable/OCTOPUS.md"
+}

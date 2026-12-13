@@ -201,6 +201,153 @@ def validate_plugin_manifest(root: Path, errors: list[str]) -> None:
                     errors.append(f"{rel(root, target)}: missing top-level hooks object")
 
 
+def validate_safe_rel_path(
+    root: Path,
+    prefix: str,
+    raw_path: object,
+    errors: list[str],
+    *,
+    expect_dir: bool = False,
+    expect_file: bool = False,
+) -> Path | None:
+    if not isinstance(raw_path, str) or not raw_path:
+        errors.append(f"{prefix}: expected non-empty relative path, got {raw_path!r}")
+        return None
+    if raw_path.startswith("/") or "\\" in raw_path or ":" in raw_path or any(c in raw_path for c in "\r\n\0"):
+        errors.append(f"{prefix}: path must be repo-relative POSIX: {raw_path}")
+        return None
+    candidate = root / raw_path
+    lexical = candidate.resolve(strict=False)
+    if not lexical.is_relative_to(root):
+        errors.append(f"{prefix}: path escapes plugin root: {raw_path}")
+        return None
+    try:
+        resolved = candidate.resolve(strict=True)
+    except OSError:
+        errors.append(f"{prefix}: target path does not exist or is a dangling symlink: {raw_path}")
+        return None
+    if not resolved.is_relative_to(root):
+        errors.append(f"{prefix}: path escapes plugin root: {raw_path}")
+        return None
+    if expect_dir and not resolved.is_dir():
+        errors.append(f"{prefix}: expected directory at: {raw_path}")
+        return None
+    if expect_file and not resolved.is_file():
+        errors.append(f"{prefix}: expected file at: {raw_path}")
+        return None
+    return resolved
+
+
+def validate_tier2_manifests(root: Path, errors: list[str]) -> None:
+    def load_tier2_obj(rel_path: str) -> dict | None:
+        manifest = root / rel_path
+        if not manifest.exists() and not manifest.is_symlink():
+            return None
+        resolved = validate_safe_rel_path(root, rel_path, rel_path, errors, expect_file=True)
+        if resolved is None:
+            return None
+        data = validate_json(root, resolved, errors)
+        if data is None:
+            return None
+        if not isinstance(data, dict):
+            errors.append(f"{rel_path}: manifest must be a JSON object")
+            return None
+        return data
+
+    def validate_skills_pointer(rel_path: str, data: dict) -> None:
+        skills_val = data.get("skills")
+        entries = [skills_val] if isinstance(skills_val, str) else skills_val
+        if not isinstance(entries, list) or not entries:
+            errors.append(f"{rel_path}: skills must be a relative path or non-empty list")
+            return
+        for entry in entries:
+            resolved_dir = validate_safe_rel_path(root, rel_path, entry, errors, expect_dir=True)
+            if resolved_dir is not None and not any(resolved_dir.rglob("SKILL.md")):
+                errors.append(f"{rel_path}: skills directory contains no SKILL.md files: {entry}")
+
+    # 1. GitHub Copilot CLI plugin manifest
+    copilot_data = load_tier2_obj(".github/plugin/plugin.json")
+    if copilot_data is not None:
+        for field in REQUIRED_PLUGIN_FIELDS:
+            if not copilot_data.get(field):
+                errors.append(f".github/plugin/plugin.json: missing required field: {field}")
+        if "hooks" in copilot_data:
+            errors.append(".github/plugin/plugin.json: Copilot CLI plugin must not bundle hooks")
+        validate_skills_pointer(".github/plugin/plugin.json", copilot_data)
+
+    # 2. GitHub Copilot CLI marketplace manifest
+    copilot_market = load_tier2_obj(".github/plugin/marketplace.json")
+    if copilot_market is not None:
+        if not copilot_market.get("name"):
+            errors.append(".github/plugin/marketplace.json: missing required field: name")
+        if "hooks" in copilot_market:
+            errors.append(".github/plugin/marketplace.json: marketplace must not bundle hooks")
+        metadata = copilot_market.get("metadata")
+        if not isinstance(metadata, dict) or not metadata.get("version"):
+            errors.append(".github/plugin/marketplace.json: metadata.version is required")
+        plugins = copilot_market.get("plugins")
+        if not isinstance(plugins, list) or not plugins:
+            errors.append(".github/plugin/marketplace.json: plugins must be a non-empty array")
+        else:
+            for idx, item in enumerate(plugins):
+                label = f".github/plugin/marketplace.json: plugins[{idx}]"
+                if not isinstance(item, dict):
+                    errors.append(f"{label} must be a JSON object")
+                    continue
+                if "hooks" in item:
+                    errors.append(f"{label} must not bundle hooks")
+                for field in ("name", "version", "source"):
+                    if not item.get(field):
+                        errors.append(f"{label} missing required field: {field}")
+                if isinstance(item.get("source"), str):
+                    validate_safe_rel_path(root, label, item["source"], errors, expect_dir=True)
+
+    # 3. Gemini CLI / Qwen Code extension manifest
+    gemini_data = load_tier2_obj("gemini-extension.json")
+    if gemini_data is not None:
+        for field in REQUIRED_PLUGIN_FIELDS:
+            if not gemini_data.get(field):
+                errors.append(f"gemini-extension.json: missing required field: {field}")
+        for forbidden in ("hooks", "hooksFile", "hooksPath"):
+            if forbidden in gemini_data:
+                errors.append(f"gemini-extension.json: Gemini/Qwen extension must not bundle hooks ({forbidden})")
+        ctx_val = gemini_data.get("contextFileName")
+        ctx_entries = [ctx_val] if isinstance(ctx_val, str) else ctx_val
+        if not isinstance(ctx_entries, list) or not ctx_entries:
+            errors.append("gemini-extension.json: contextFileName must be a relative path or non-empty list")
+        else:
+            for entry in ctx_entries:
+                validate_safe_rel_path(root, "gemini-extension.json", entry, errors, expect_file=True)
+
+    # 4. Devin plugin manifest
+    devin_data = load_tier2_obj(".devin-plugin/plugin.json")
+    if devin_data is not None:
+        for field in REQUIRED_PLUGIN_FIELDS:
+            if not devin_data.get(field):
+                errors.append(f".devin-plugin/plugin.json: missing required field: {field}")
+        if "hooks" in devin_data:
+            errors.append(".devin-plugin/plugin.json: Devin plugin must not bundle hooks")
+        validate_skills_pointer(".devin-plugin/plugin.json", devin_data)
+
+    # 5. Pi / omp package.json skills declaration
+    pkg_data = load_tier2_obj("package.json")
+    if pkg_data is not None and "pi" in pkg_data:
+        pi_obj = pkg_data.get("pi")
+        if not isinstance(pi_obj, dict):
+            errors.append("package.json: pi must be a JSON object")
+        else:
+            if "hooks" in pi_obj:
+                errors.append("package.json: pi section must not bundle hooks")
+            pi_skills = pi_obj.get("skills")
+            if not isinstance(pi_skills, list) or not pi_skills:
+                errors.append("package.json: pi.skills must be a non-empty array of relative paths")
+            else:
+                for entry in pi_skills:
+                    resolved_dir = validate_safe_rel_path(root, "package.json (pi.skills)", entry, errors, expect_dir=True)
+                    if resolved_dir is not None and not any(resolved_dir.rglob("SKILL.md")):
+                        errors.append(f"package.json: pi.skills directory contains no SKILL.md files: {entry}")
+
+
 def validate_json_files(root: Path, errors: list[str]) -> None:
     candidates = [
         root / ".codex-plugin" / "plugin.json",
@@ -371,6 +518,7 @@ def main(argv: list[str]) -> int:
 
     validate_plugin_manifest(root, errors)
     validate_json_files(root, errors)
+    validate_tier2_manifests(root, errors)
     counts["skills"] = validate_skills(root, errors)
     counts["commands"] = validate_commands(root, errors)
     counts["agents"] = validate_agents(root, errors)

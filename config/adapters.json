@@ -122,15 +122,15 @@
         ".github/plugin/plugin.json",
         ".github/plugin/marketplace.json"
       ],
-      "skills_dir": null,
+      "skills_dir": "portable-skills",
       "target_skills_dir": "portable-skills",
       "context_file": "portable/OCTOPUS.md",
       "rule_target": null,
       "invocation": "scripts/orchestrate.sh embrace \"<prompt>\"",
-      "implemented": false,
-      "status": "planned",
+      "implemented": true,
+      "status": "static",
       "verification_basis": null,
-      "notes": "Zero-hook plugin and marketplace manifests ship in PR 2.3."
+      "notes": "Zero-hook Copilot CLI plugin and marketplace manifests targeting portable-skills."
     },
     {
       "id": "gemini-cli",
@@ -147,10 +147,10 @@
       "context_file": "portable/OCTOPUS.md",
       "rule_target": null,
       "invocation": "scripts/orchestrate.sh embrace \"<prompt>\"",
-      "implemented": false,
-      "status": "planned",
+      "implemented": true,
+      "status": "static",
       "verification_basis": null,
-      "notes": "Zero-hook gemini-extension.json pointing contextFileName at portable/OCTOPUS.md ships in PR 2.3."
+      "notes": "Zero-hook gemini-extension.json pointing contextFileName at portable/OCTOPUS.md."
     },
     {
       "id": "qwen-code",
@@ -167,10 +167,10 @@
       "context_file": "portable/OCTOPUS.md",
       "rule_target": null,
       "invocation": "scripts/orchestrate.sh embrace \"<prompt>\"",
-      "implemented": false,
-      "status": "planned",
+      "implemented": true,
+      "status": "static",
       "verification_basis": null,
-      "notes": "Shares zero-hook gemini-extension.json with contextFileName set to portable/OCTOPUS.md in PR 2.3."
+      "notes": "Shares zero-hook gemini-extension.json with contextFileName set to portable/OCTOPUS.md."
     },
     {
       "id": "devin",
@@ -182,15 +182,15 @@
       "manifest_paths": [
         ".devin-plugin/plugin.json"
       ],
-      "skills_dir": null,
+      "skills_dir": "portable-skills",
       "target_skills_dir": "portable-skills",
       "context_file": "portable/OCTOPUS.md",
       "rule_target": null,
       "invocation": "scripts/orchestrate.sh embrace \"<prompt>\"",
-      "implemented": false,
-      "status": "planned",
+      "implemented": true,
+      "status": "static",
       "verification_basis": null,
-      "notes": "Zero-hook .devin-plugin/plugin.json manifest ships in PR 2.3."
+      "notes": "Zero-hook .devin-plugin/plugin.json manifest targeting portable-skills."
     },
     {
       "id": "pi",
@@ -202,15 +202,15 @@
       "manifest_paths": [
         "package.json"
       ],
-      "skills_dir": null,
+      "skills_dir": "portable-skills",
       "target_skills_dir": "portable-skills",
       "context_file": "portable/OCTOPUS.md",
       "rule_target": null,
       "invocation": "scripts/orchestrate.sh embrace \"<prompt>\"",
-      "implemented": false,
-      "status": "planned",
+      "implemented": true,
+      "status": "static",
       "verification_basis": null,
-      "notes": "package.json pi skills declaration ships in PR 2.3."
+      "notes": "package.json pi.skills declaration targeting ./portable-skills."
     },
     {
       "id": "windsurf",

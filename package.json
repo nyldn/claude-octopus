@@ -20,7 +20,10 @@
     ".codex-plugin/",
     ".cursor-plugin/",
     ".factory-plugin/",
+    ".github/plugin/",
+    ".devin-plugin/",
     ".opencode/",
+    "gemini-extension.json",
     ".mcp.json",
     "scripts/",
     "commands/",
@@ -55,6 +58,11 @@
     "SECURITY.md",
     "CHANGELOG.md"
   ],
+  "pi": {
+    "skills": [
+      "./portable-skills"
+    ]
+  },
   "repository": {
     "type": "git",
     "url": "https://github.com/nyldn/claude-octopus.git"

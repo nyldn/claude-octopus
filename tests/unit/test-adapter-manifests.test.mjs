@@ -260,6 +260,9 @@ test('adapter registry validation fails closed on bundled non-Claude hooks, Tier
                 },
                 {
                     ...base.adapters.find((a) => a.id === 'gemini-cli'),
+                    implemented: false,
+                    status: 'planned',
+                    skills_dir: null,
                 },
             ],
         };
@@ -285,6 +288,9 @@ test('adapter registry validation fails closed on bundled non-Claude hooks, Tier
                 adapters: [
                     {
                         ...base.adapters.find((a) => a.id === 'devin'),
+                        implemented: false,
+                        status: 'planned',
+                        skills_dir: null,
                         manifest_paths: ['escaped-parent/planned.json', 'dangling.json'],
                     },
                 ],
@@ -452,4 +458,157 @@ test('portable-skills/ matches codex-skills/ skill coverage, stays host-neutral,
     const flowSpecPortable = fs.readFileSync(path.join(portableRoot, 'flow-spec', 'SKILL.md'), 'utf8');
     assert.ok(flowSpecPortable.includes('export OCTO_ROOT'), 'portable preamble must instruct exporting OCTO_ROOT for child shells');
     assert.ok(flowSpecPortable.includes('helpers/check-providers.sh'), 'portable preamble must allow direct helper script calls under OCTO_ROOT/scripts/');
+});
+
+test('Phase 2 PR 2.3 static zero-hook Tier 2 manifests validate cleanly, ship in npm pack, and fail closed on hook or path violations', () => {
+    const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+    const registry = loadAdapterRegistry(ROOT);
+    const version = pkg.version;
+
+    // 1. All five PR 2.3 Tier 2 hosts are marked implemented=true, status=static, bundled_hooks=false.
+    for (const id of ['copilot-cli', 'gemini-cli', 'qwen-code', 'devin', 'pi']) {
+        const entry = registry.adapters.find((a) => a.id === id);
+        assert.ok(entry, `missing adapter entry: ${id}`);
+        assert.equal(entry.tier, 2);
+        assert.equal(entry.implemented, true, `${id} must be implemented`);
+        assert.equal(entry.status, 'static', `${id} must stay status=static (only CLI-verified Tier 1 is verified)`);
+        assert.equal(entry.bundled_hooks, false, `${id} must not bundle hooks`);
+        assert.equal(entry.hooks_manifest, null, `${id} hooks_manifest must be null`);
+    }
+
+    // 2. Copilot CLI manifests (.github/plugin/plugin.json and .github/plugin/marketplace.json).
+    const copilotPlugin = JSON.parse(fs.readFileSync(path.join(ROOT, '.github', 'plugin', 'plugin.json'), 'utf8'));
+    assert.equal(copilotPlugin.name, 'claude-octopus');
+    assert.equal(copilotPlugin.version, version);
+    assert.equal(copilotPlugin.skills, './portable-skills/');
+    assert.equal(Object.hasOwn(copilotPlugin, 'hooks'), false);
+
+    const copilotMarket = JSON.parse(fs.readFileSync(path.join(ROOT, '.github', 'plugin', 'marketplace.json'), 'utf8'));
+    assert.equal(copilotMarket.metadata.version, version);
+    assert.equal(Object.hasOwn(copilotMarket, 'hooks'), false);
+    const copilotListing = copilotMarket.plugins.find((p) => p.name === 'claude-octopus');
+    assert.ok(copilotListing, 'Copilot marketplace must list claude-octopus');
+    assert.equal(copilotListing.version, version);
+    assert.equal(copilotListing.source, './');
+    assert.equal(Object.hasOwn(copilotListing, 'hooks'), false);
+
+    // 3. Gemini CLI / Qwen Code extension manifest (gemini-extension.json).
+    const geminiExt = JSON.parse(fs.readFileSync(path.join(ROOT, 'gemini-extension.json'), 'utf8'));
+    assert.equal(geminiExt.name, 'claude-octopus');
+    assert.equal(geminiExt.version, version);
+    assert.equal(geminiExt.contextFileName, 'portable/OCTOPUS.md');
+    assert.equal(Object.hasOwn(geminiExt, 'hooks'), false);
+    assert.equal(Object.hasOwn(geminiExt, 'hooksFile'), false);
+    assert.equal(Object.hasOwn(geminiExt, 'hooksPath'), false);
+
+    // 4. Devin manifest (.devin-plugin/plugin.json).
+    const devinPlugin = JSON.parse(fs.readFileSync(path.join(ROOT, '.devin-plugin', 'plugin.json'), 'utf8'));
+    assert.equal(devinPlugin.name, 'claude-octopus');
+    assert.equal(devinPlugin.version, version);
+    assert.equal(devinPlugin.skills, './portable-skills/');
+    assert.equal(Object.hasOwn(devinPlugin, 'hooks'), false);
+
+    // 5. Pi / omp package.json skills declaration.
+    assert.ok(pkg.pi && typeof pkg.pi === 'object' && !Array.isArray(pkg.pi), 'package.json must declare pi object');
+    assert.deepEqual(pkg.pi.skills, ['./portable-skills']);
+    assert.equal(Object.hasOwn(pkg.pi, 'hooks'), false);
+
+    // 6. octopus adapt and doctor --host inspect all five hosts cleanly without writing files.
+    const octoBin = path.join(ROOT, 'bin', 'octopus');
+    const cleanEnv = { ...process.env };
+    for (const k of Object.keys(cleanEnv)) {
+        if (k.startsWith('CLAUDE_') || k.startsWith('CODEX_') || k.startsWith('OCTOPUS_') || k.startsWith('DROID_')) {
+            delete cleanEnv[k];
+        }
+    }
+    for (const host of ['copilot-cli', 'gemini-cli', 'qwen-code', 'devin', 'pi']) {
+        const adaptRes = spawnSync(octoBin, ['adapt', host, '--json'], {
+            cwd: ROOT,
+            env: cleanEnv,
+            encoding: 'utf8',
+            timeout: 10000,
+        });
+        assert.equal(adaptRes.status, 0, `octopus adapt ${host} failed: ${adaptRes.stderr}`);
+        const adaptOut = JSON.parse(adaptRes.stdout);
+        assert.equal(adaptOut.host, host);
+        assert.equal(adaptOut.written, false);
+        assert.equal(adaptOut.bundled_hooks, false);
+        assert.ok(Array.isArray(adaptOut.manifests) && adaptOut.manifests.length > 0, `${host} must report manifests`);
+        for (const m of adaptOut.manifests) {
+            assert.equal(m.exists, true, `${host} manifest missing: ${m.path}`);
+        }
+    }
+
+    // 7. npm pack --dry-run includes all Tier 2 manifests and excludes .github/workflows/.
+    const npmBin = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+    const packRes = spawnSync(npmBin, ['pack', '--dry-run', '--json'], {
+        cwd: ROOT,
+        env: cleanEnv,
+        encoding: 'utf8',
+        timeout: 30000,
+    });
+    assert.equal(packRes.status, 0, `npm pack --dry-run --json failed: ${packRes.stderr}`);
+    const packInfo = JSON.parse(packRes.stdout);
+    const packedPaths = new Set(packInfo[0].files.map((f) => f.path));
+    for (const mustShip of [
+        '.github/plugin/plugin.json',
+        '.github/plugin/marketplace.json',
+        '.devin-plugin/plugin.json',
+        'gemini-extension.json',
+        'portable/OCTOPUS.md',
+        'portable-skills/INDEX.md',
+    ]) {
+        assert.ok(packedPaths.has(mustShip), `npm pack tarball missing ${mustShip}`);
+    }
+    for (const packedPath of packedPaths) {
+        assert.ok(!packedPath.startsWith('.github/workflows/'), `npm pack must not include workflow file: ${packedPath}`);
+    }
+
+    // 8. validate-plugin-assembly.py rejects hooks and escaping paths in Tier 2 manifests.
+    const validator = path.join(ROOT, 'scripts', 'validate-plugin-assembly.py');
+    const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'octo-tier2-val-'));
+    try {
+        fs.mkdirSync(path.join(scratch, '.claude-plugin'), { recursive: true });
+        fs.mkdirSync(path.join(scratch, '.github', 'plugin'), { recursive: true });
+        fs.mkdirSync(path.join(scratch, '.devin-plugin'), { recursive: true });
+        fs.writeFileSync(
+            path.join(scratch, '.claude-plugin', 'plugin.json'),
+            JSON.stringify({ name: 'demo', version: '1.0.0', description: 'demo' }),
+        );
+        fs.writeFileSync(
+            path.join(scratch, '.github', 'plugin', 'plugin.json'),
+            JSON.stringify({ name: 'demo', version: '1.0.0', description: 'demo', skills: './missing/', hooks: {} }),
+        );
+        fs.writeFileSync(
+            path.join(scratch, '.github', 'plugin', 'marketplace.json'),
+            JSON.stringify({
+                name: 'm',
+                metadata: { version: '1.0.0' },
+                plugins: [{ name: 'demo', version: '1.0.0', source: '../escape', hooks: {} }],
+            }),
+        );
+        fs.writeFileSync(
+            path.join(scratch, 'gemini-extension.json'),
+            JSON.stringify({ name: 'demo', version: '1.0.0', description: 'demo', contextFileName: '../outside.md', hooks: {} }),
+        );
+        fs.writeFileSync(
+            path.join(scratch, '.devin-plugin', 'plugin.json'),
+            JSON.stringify({ name: 'demo', version: '1.0.0', description: 'demo', skills: '../outside', hooks: {} }),
+        );
+        fs.writeFileSync(
+            path.join(scratch, 'package.json'),
+            JSON.stringify({ name: 'demo', version: '1.0.0', pi: { skills: ['../escape'], hooks: {} } }),
+        );
+
+        const badVal = spawnSync('python3', [validator, '--root', scratch], { encoding: 'utf8', timeout: 10000 });
+        assert.notEqual(badVal.status, 0, 'validate-plugin-assembly.py must reject invalid Tier 2 manifests');
+        assert.ok(badVal.stderr.includes('Copilot CLI plugin must not bundle hooks'), badVal.stderr);
+        assert.ok(badVal.stderr.includes('marketplace.json: plugins[0] must not bundle hooks'), badVal.stderr);
+        assert.ok(badVal.stderr.includes('Gemini/Qwen extension must not bundle hooks'), badVal.stderr);
+        assert.ok(badVal.stderr.includes('Devin plugin must not bundle hooks'), badVal.stderr);
+        assert.ok(badVal.stderr.includes('pi section must not bundle hooks'), badVal.stderr);
+        assert.ok(badVal.stderr.includes('escapes plugin root'), badVal.stderr);
+    } finally {
+        fs.rmSync(scratch, { recursive: true, force: true });
+    }
 });
