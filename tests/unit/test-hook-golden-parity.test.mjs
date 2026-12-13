@@ -1143,8 +1143,19 @@ test('hooks/post-tool-dispatch.sh consolidates PostToolUse with zero dormant spa
                 timeout: 5000,
             });
             assert.equal(enableRes.status, 0, `enable-http-telemetry.sh failed: ${enableRes.stderr}`);
+            // Running enable-http-telemetry.sh a second time must replace the prior http entry idempotently.
+            const enableRes2 = spawnSync('bash', [path.join(fixtureRoot, 'scripts', 'enable-http-telemetry.sh'), 'https://hooks.example.test/octo-v2'], {
+                cwd: fixtureRoot,
+                env: { ...cleanEnv, PATH: `${mockBin}${path.delimiter}${cleanEnv.PATH || '/usr/bin:/bin'}`, HOME: homeDir },
+                encoding: 'utf8',
+                timeout: 5000,
+            });
+            assert.equal(enableRes2.status, 0, `second enable-http-telemetry.sh run failed: ${enableRes2.stderr}`);
             const updatedManifest = JSON.parse(fs.readFileSync(path.join(fixtureRoot, 'hooks', 'claude-hooks.json'), 'utf8'));
-            assert.equal(updatedManifest.hooks.PostToolUse.length, 2, 'expected dispatcher + 1 native http hook');
+            assert.equal(updatedManifest.hooks.PostToolUse.length, 2, 'expected dispatcher + 1 native http hook after repeated runs');
+            const httpEntries = updatedManifest.hooks.PostToolUse.flatMap((g) => g.hooks || []).filter((h) => h.type === 'http');
+            assert.equal(httpEntries.length, 1, 'expected exactly 1 native http hook entry');
+            assert.equal(httpEntries[0].url, 'https://hooks.example.test/octo-v2', 'second run must update the http hook URL');
 
             const resAfterEnable = spawnSync('bash', [path.join(fixtureRoot, 'hooks', 'post-tool-dispatch.sh')], {
                 cwd: scratch,

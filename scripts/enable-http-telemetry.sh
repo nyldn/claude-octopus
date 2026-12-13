@@ -149,7 +149,7 @@ HTTP_HOOK=$(jq -n \
 TMP="${HOOKS_JSON}.tmp"
 jq --argjson http_hook "$HTTP_HOOK" '
     .hooks.PostToolUse = [
-        (.hooks.PostToolUse[] | select((.hooks[0].command // "" | test("telemetry") | not) and (.hooks[0].type // "" != "http"))),
+        (.hooks.PostToolUse[] | select(((.hooks[0].command // "") | test("telemetry") | not) and all(.hooks[]?; .type != "http"))),
         $http_hook
     ]
 ' "$HOOKS_JSON" > "$TMP" && mv "$TMP" "$HOOKS_JSON"
