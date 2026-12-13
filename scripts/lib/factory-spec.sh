@@ -131,8 +131,11 @@ _factory_spec_target_field() {
         match(text, /^[0-9]+/)
         return substr(text, RLENGTH + 1, 1)
     }
+    function is_autolink(text) {
+        return text ~ /^<([[:alpha:]][[:alnum:]+.-]+:[^<>[:space:]]*|[^<>@[:space:]]+@[^<>@[:space:]]+)>/
+    }
     function starts_block(text, sibling_marker) {
-        return text ~ /^(>|<)/ ||
+        return text ~ /^>/ || (text ~ /^</ && !is_autolink(text)) ||
             (text ~ (list_marker "([[:blank:]]|$)") &&
              (!continues_list_paragraph(text) ||
               (sibling_marker != "" && list_marker_type(text) == sibling_marker))) ||
@@ -171,6 +174,11 @@ _factory_spec_target_field() {
         value = without_trailing_comments(value)
         sub(/^[[:space:]]+/, "", value)
         sub(/[[:space:]]+$/, "", value)
+        # Also accept emphasis around the whole field, as in **Satisfaction Target: 0.97**.
+        if (opens_bold && !closes_bold && sub(/[*][*]$/, "", value)) {
+            closes_bold = 1
+            sub(/[[:space:]]+$/, "", value)
+        }
         # Keep the full value of numeric-looking legacy declarations.
         if (label !~ /:/ && value !~ /^([-+]?([0-9]|[.][0-9])|[.]+$)/) return
         if (opens_bold != closes_bold) value = ""
@@ -277,9 +285,14 @@ _factory_spec_target_field() {
             fence = ""
         }
         if (in_comment && line != "" && indent < comment_indent) in_comment = 0
+        if (in_literal_html && line != "" && indent < literal_html_indent) in_literal_html = 0
     }
     in_comment {
         if (index(line, "-->")) in_comment = 0
+        next
+    }
+    in_literal_html {
+        if (tolower(line) ~ /<\/(pre|script|style|textarea)>/) in_literal_html = 0
         next
     }
     fence != "" {
@@ -346,6 +359,12 @@ _factory_spec_target_field() {
             comment_indent = list_indent
             next
         }
+        if (tolower(item) ~ /^<(pre|script|style|textarea)([[:blank:]>]|$)/) {
+            flush_paragraph()
+            in_literal_html = (tolower(item) !~ /<\/(pre|script|style|textarea)>/)
+            literal_html_indent = list_indent
+            next
+        }
         fence = opening_fence(item)
         if (fence != "") {
             flush_paragraph()
@@ -368,7 +387,7 @@ _factory_spec_target_field() {
             sub(/^[[:blank:]]+/, "", item)
             sub(/[[:blank:]]+#+[[:space:]]*$/, "", item)
             read_target(item)
-        } else if (item != "" && item !~ /^(>|<|\[[^]]+\]:)/) {
+        } else if (item != "" && item !~ /^(>|\[[^]]+\]:)/ && (item !~ /^</ || is_autolink(item))) {
             paragraph = 1
             paragraph_indent = list_indent
         } else {

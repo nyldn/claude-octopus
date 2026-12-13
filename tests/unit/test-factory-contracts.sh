@@ -516,7 +516,9 @@ SPEC
         nine-digit-list-marker annotated-heading annotated-setext-heading \
         annotated-heading-with-text short-html-comments multiline-annotation \
         multiline-annotations multiline-annotation-with-text \
-        reference-inside-span standalone-link-reference empty-sibling-bullet
+        reference-inside-span standalone-link-reference empty-sibling-bullet \
+        pre-example pre-example-single-line pre-example-list-outdent \
+        autolink-inside-span email-autolink-inside-span whole-bold-field
     do
         test_case "Factory parses the specification's satisfaction target ($target_case)"
         if (
@@ -711,6 +713,24 @@ SPEC
                     ;;
                 empty-sibling-bullet)
                     field=$'+ Requirements\n+\n      Satisfaction Target: example\n\nSatisfaction Target: 0.97'
+                    ;;
+                pre-example)
+                    field=$'<PRE class="example">\nSatisfaction Target: example\n</PRE>\nSatisfaction Target: 0.97'
+                    ;;
+                pre-example-single-line)
+                    field=$'<pre>Satisfaction Target: example</pre>\nSatisfaction Target: 0.97'
+                    ;;
+                pre-example-list-outdent)
+                    field=$'- <pre>\n  Satisfaction Target: example\nSatisfaction Target: 0.97'
+                    ;;
+                autolink-inside-span)
+                    field=$'The example is `\n<https://example.test>\nSatisfaction Target: example\n` in this paragraph.\n\nSatisfaction Target: 0.97'
+                    ;;
+                email-autolink-inside-span)
+                    field=$'The example is `\n<example@example.test>\nSatisfaction Target: example\n` in this paragraph.\n\nSatisfaction Target: 0.97'
+                    ;;
+                whole-bold-field)
+                    field='**Satisfaction Target: 0.97**'
                     ;;
                 inline-comment-backtick)
                     field=$'A note <!-- ` -->\nSatisfaction Target: 0.97\n` is unmatched.'
