@@ -716,8 +716,62 @@ export function shellSingleQuote(value) {
 }
 
 /**
- * Resolve the Tier 3 base directory and relative target path without touching disk.
- * Honors an absolute XDG_CONFIG_HOME override for user targets under ~/.config/.
+ * Select the active project rule relative path for a Tier 3 host.
+ * Hosts with first-match-wins discovery (such as Zed and Junie) declare
+ * rule_target.precedence in exact host search order; pick the first existing
+ * entry so adapting never shadows existing team instructions and never writes
+ * to a lower-precedence file that the host ignores.
+ * @param {import('./generate-compatibility-table.mjs').AdapterEntry} adapter
+ * @param {string} projectDir
+ * @returns {string}
+ */
+function resolveTier3ProjectRelPath(adapter, projectDir) {
+    const ruleTarget = adapter.rule_target;
+    if (!ruleTarget) {
+        throw new Error(`Adapter ${adapter.id} does not declare a rule_target`);
+    }
+    const fallback = ruleTarget.project;
+    const precedence = Array.isArray(ruleTarget.precedence) ? ruleTarget.precedence : null;
+    if (!precedence || precedence.length === 0) {
+        return fallback;
+    }
+    for (const candidate of precedence) {
+        let matched = false;
+        try {
+            matched = withAnchoredTarget(projectDir, candidate, { createDirs: false }, (anchored) => {
+                if (!anchored.exists || !anchored.dirPrefix) {
+                    return false;
+                }
+                const st = fs.lstatSync(path.join(anchored.dirPrefix, anchored.leaf), { throwIfNoEntry: false });
+                if (!st) {
+                    return false;
+                }
+                // A directory at a non-default candidate (such as Cline's .clinerules/ folder)
+                // is not a rule file for Zed; keep scanning lower-precedence entries.
+                // A directory at the default fallback still selects fallback so callers fail closed.
+                if (st.isDirectory() && candidate !== fallback) {
+                    return false;
+                }
+                return true;
+            });
+        } catch (e) {
+            const msg = e instanceof Error ? e.message : String(e);
+            if (candidate !== fallback && msg.includes('parent is not a directory')) {
+                continue;
+            }
+            return candidate;
+        }
+        if (matched) {
+            return candidate;
+        }
+    }
+    return fallback;
+}
+
+/**
+ * Resolve the Tier 3 base directory and relative target path without modifying disk.
+ * Honors an absolute XDG_CONFIG_HOME override for user targets under ~/.config/
+ * and host-specific project discovery precedence when declared.
  * @param {import('./generate-compatibility-table.mjs').AdapterEntry} adapter
  * @param {'project' | 'user'} scope
  * @param {string} projectDir
@@ -730,7 +784,7 @@ function resolveTier3TargetParts(adapter, scope, projectDir, homeDir, env = proc
         throw new Error(`Adapter ${adapter.id} does not declare a rule_target`);
     }
     if (scope === 'project') {
-        return { baseDir: projectDir, relPath: adapter.rule_target.project };
+        return { baseDir: projectDir, relPath: resolveTier3ProjectRelPath(adapter, projectDir) };
     }
     const userTarget = adapter.rule_target.user;
     if (!userTarget) {
@@ -1225,17 +1279,43 @@ function resolveOpencodeSources(physicalRoot, adapter) {
 }
 
 /**
+ * Safely quote an argument for POSIX shells when needed.
+ * @param {string} value
+ * @returns {string}
+ */
+function shellQuoteArg(value) {
+    if (/^[A-Za-z0-9_./:@%+=,-]+$/.test(value)) {
+        return value;
+    }
+    return `'${value.replace(/'/g, "'\\''")}'`;
+}
+
+/**
  * Build structured Doctor checks for one host adapter.
  * @param {string} root
  * @param {string} rawHost
- * @param {{ projectDir?: string, homeDir?: string, env?: NodeJS.ProcessEnv }} [opts]
+ * @param {{ projectDir?: string, homeDir?: string, env?: NodeJS.ProcessEnv, cwd?: string }} [opts]
  * @returns {{ host: string, checks: Array<{ name: string, category: string, status: 'pass' | 'warn' | 'fail' | 'info', message: string, detail: string }> }}
  */
 export function inspectHostAdapter(root, rawHost, opts = {}) {
     const resolvedRoot = resolveNearestRealPath(root);
-    const projectDir = opts.projectDir || process.cwd();
-    const homeDir = opts.homeDir || process.env.HOME || os.homedir();
+    const cwd = opts.cwd || process.cwd();
+    const projectDir = opts.projectDir || cwd;
     const env = opts.env || process.env;
+    const homeDir = opts.homeDir || env.HOME || os.homedir();
+    const projectDirArg = (() => {
+        const resolvedProjectDir = path.resolve(cwd, projectDir);
+        try {
+            if (resolveNearestRealPath(resolvedProjectDir) === resolveNearestRealPath(cwd)) {
+                return '';
+            }
+        } catch {
+            if (resolvedProjectDir === path.resolve(cwd)) {
+                return '';
+            }
+        }
+        return ` --project-dir ${shellQuoteArg(resolvedProjectDir)}`;
+    })();
     const canonical = normalizeHostId(rawHost);
     if (!canonical) {
         throw new Error(`Unknown host: ${rawHost}`);
@@ -1453,7 +1533,7 @@ export function inspectHostAdapter(root, rawHost, opts = {}) {
                 category: 'installation',
                 status: 'warn',
                 message: `${adapter.name} project rule file is out of date`,
-                detail: `Run: octopus adapt ${adapter.id} --project (target: ${projectState.targetPath || adapter.rule_target.project})`,
+                detail: `Run: octopus adapt ${adapter.id} --project${projectDirArg} (target: ${projectState.targetPath || adapter.rule_target.project})`,
             });
         } else if (userState.state === 'stale') {
             checks.push({
@@ -1480,6 +1560,7 @@ export function inspectHostAdapter(root, rawHost, opts = {}) {
                 detail: userState.targetPath || adapter.rule_target.user || '',
             });
         } else {
+            const activeProjectTarget = projectState.targetPath || adapter.rule_target.project;
             const userHint = adapter.rule_target.user
                 ? ` or --user (${adapter.rule_target.user})`
                 : '';
@@ -1488,7 +1569,7 @@ export function inspectHostAdapter(root, rawHost, opts = {}) {
                 category: 'installation',
                 status: 'info',
                 message: `${adapter.name} rule file not yet installed`,
-                detail: `Run: octopus adapt ${adapter.id} --project (target: ${adapter.rule_target.project})${userHint}`,
+                detail: `Run: octopus adapt ${adapter.id} --project${projectDirArg} (target: ${activeProjectTarget})${userHint}`,
             });
         }
     }
@@ -1558,7 +1639,7 @@ export function inspectHostAdapter(root, rawHost, opts = {}) {
                 message: `${adapter.name} opencode.json does not load Octopus yet`,
                 detail: kiloRequested
                     ? 'Run: octopus adapt kilo --user (target: ~/.config/kilo/opencode.json)'
-                    : 'Run: octopus adapt opencode --project (target: opencode.json)',
+                    : `Run: octopus adapt opencode --project${projectDirArg} (target: opencode.json)`,
             });
         }
     }
@@ -1702,7 +1783,7 @@ export function main(argv, io = {}) {
 
     if (doctorHost !== null) {
         try {
-            const report = inspectHostAdapter(physicalRoot, doctorHost, { projectDir, homeDir, env });
+            const report = inspectHostAdapter(physicalRoot, doctorHost, { projectDir, homeDir, env, cwd });
             if (jsonMode) {
                 out(`${JSON.stringify(report, null, 2)}\n`);
             } else if (tsvMode) {

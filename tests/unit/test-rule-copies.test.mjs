@@ -20,15 +20,37 @@ const ROOT = path.resolve(fileURLToPath(new URL('../../', import.meta.url)));
 const OCTOPUS_BIN = path.join(ROOT, 'bin', 'octopus');
 
 const EXPECTED_TIER3_HOSTS = [
-    { id: 'windsurf', project: '.windsurf/rules/octopus.md', user: null, xdg: false },
-    { id: 'cline', project: '.clinerules/octopus.md', user: null, xdg: false },
-    { id: 'antigravity', project: '.agent/rules/octopus.md', user: '~/.gemini/antigravity/rules/octopus.md', xdg: false },
-    { id: 'goose', project: '.goosehints', user: '~/.config/goose/.goosehints', xdg: true },
-    { id: 'kiro', project: '.kiro/steering/octopus.md', user: '~/.kiro/steering/octopus.md', xdg: false },
-    { id: 'zed', project: '.rules', user: null, xdg: false },
-    { id: 'amp', project: 'AGENTS.md', user: '~/.config/amp/AGENTS.md', xdg: true },
-    { id: 'junie', project: '.junie/guidelines.md', user: null, xdg: false },
-    { id: 'jules', project: 'AGENTS.md', user: null, xdg: false },
+    { id: 'windsurf', project: '.windsurf/rules/octopus.md', user: null, xdg: false, precedence: undefined },
+    { id: 'cline', project: '.clinerules/octopus.md', user: null, xdg: false, precedence: undefined },
+    { id: 'antigravity', project: 'GEMINI.md', user: '~/.gemini/GEMINI.md', xdg: false, precedence: undefined },
+    { id: 'goose', project: '.goosehints', user: '~/.config/goose/.goosehints', xdg: true, precedence: undefined },
+    { id: 'kiro', project: '.kiro/steering/octopus.md', user: '~/.kiro/steering/octopus.md', xdg: false, precedence: undefined },
+    {
+        id: 'zed',
+        project: '.rules',
+        user: null,
+        xdg: false,
+        precedence: [
+            '.rules',
+            '.cursorrules',
+            '.windsurfrules',
+            '.clinerules',
+            '.github/copilot-instructions.md',
+            'AGENT.md',
+            'AGENTS.md',
+            'CLAUDE.md',
+            'GEMINI.md',
+        ],
+    },
+    { id: 'amp', project: 'AGENTS.md', user: '~/.config/amp/AGENTS.md', xdg: true, precedence: undefined },
+    {
+        id: 'junie',
+        project: '.junie/guidelines.md',
+        user: null,
+        xdg: false,
+        precedence: ['.junie/AGENTS.md', 'AGENTS.md', '.junie/guidelines.md'],
+    },
+    { id: 'jules', project: 'AGENTS.md', user: null, xdg: false, precedence: undefined },
 ];
 
 /**
@@ -38,7 +60,14 @@ const EXPECTED_TIER3_HOSTS = [
  */
 function cleanEnv(extra = {}) {
     const env = { ...process.env };
-    for (const key of ['CLAUDE_PLUGIN_ROOT', 'CODEX_PLUGIN_ROOT', 'OCTOPUS_PLUGIN_ROOT', 'XDG_CONFIG_HOME']) {
+    for (const key of [
+        'CLAUDE_PLUGIN_ROOT',
+        'CODEX_PLUGIN_ROOT',
+        'OCTOPUS_PLUGIN_ROOT',
+        'OCTOPUS_PROJECT_DIR',
+        'OCTOPUS_STATE_PROJECT_ROOT',
+        'XDG_CONFIG_HOME',
+    ]) {
         delete env[key];
     }
     return { ...env, ...extra };
@@ -83,11 +112,13 @@ test('all 9 Tier 3 hosts are implemented as static hook-free marker-block adapte
         assert.equal(entry.hooks_manifest, null, `${spec.id} must set hooks_manifest=null`);
         assert.deepEqual(entry.manifest_paths, [], `${spec.id} must not ship static manifest files`);
         assert.equal(entry.context_file, 'portable/OCTOPUS.md', `${spec.id} must source portable/OCTOPUS.md`);
-        assert.deepEqual(entry.rule_target, {
+        const expectedRuleTarget = {
             project: spec.project,
+            ...(spec.precedence ? { precedence: spec.precedence } : {}),
             user: spec.user,
             format: 'marker-block',
-        });
+        };
+        assert.deepEqual(entry.rule_target, expectedRuleTarget);
     }
 
     const listRun = runAdaptInProcess(['--list'], { cwd: ROOT, homeDir: os.tmpdir() });
@@ -215,6 +246,14 @@ test('Tier 3 --user scope works for Antigravity, Goose, Kiro, and Amp (with verb
 
             const doc = inspectHostAdapter(ROOT, spec.id, { projectDir: projDir, homeDir, env: baseEnv });
             assert.equal(doc.checks.find((c) => c.name === 'host-adapter-rule')?.status, 'pass');
+
+            // Direct inspectHostAdapter callers injecting HOME via opts.env (without opts.homeDir) must also resolve user targets.
+            const docFromEnvOnly = inspectHostAdapter(ROOT, spec.id, { projectDir: projDir, env: baseEnv });
+            assert.equal(
+                docFromEnvOnly.checks.find((c) => c.name === 'host-adapter-rule')?.status,
+                'pass',
+                `${spec.id}: inspectHostAdapter must honor opts.env.HOME when opts.homeDir is omitted`,
+            );
 
             // Stale user rule file warns even when project rule file is freshly adapted.
             const projRes = runAdaptInProcess([spec.id, '--project', '--json'], { cwd: projDir, homeDir, env: baseEnv });
@@ -350,6 +389,121 @@ test('shared AGENTS.md across Amp and Jules preserves user prose, CRLF, BOM, and
             const failDoc = inspectHostAdapter(ROOT, 'jules', { projectDir: projDir, homeDir, env });
             assert.equal(failDoc.checks.find((c) => c.name === 'host-adapter-rule')?.status, 'fail');
         }
+    } finally {
+        fs.rmSync(scratch, { recursive: true, force: true });
+    }
+});
+
+test('Zed and Junie follow host instruction precedence so adapt never shadows team instructions or installs into ignored files', () => {
+    const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'octo-tier3-precedence-'));
+    try {
+        const homeDir = path.join(scratch, 'home');
+        fs.mkdirSync(homeDir, { recursive: true });
+        const env = cleanEnv({ HOME: homeDir });
+
+        // 1. Zed with an existing project AGENTS.md (and Cline .clinerules/ dir) appends to AGENTS.md and never creates .rules.
+        const zedProj = path.join(scratch, 'zed-existing-agents');
+        fs.mkdirSync(path.join(zedProj, '.clinerules'), { recursive: true });
+        fs.writeFileSync(path.join(zedProj, '.clinerules', 'octopus.md'), '# Cline rules\n', 'utf8');
+        const zedAgents = path.join(zedProj, 'AGENTS.md');
+        fs.writeFileSync(zedAgents, '# Team Engineering Rules\n\nAlways write tests.\n', 'utf8');
+
+        const zedRes = runAdaptInProcess(['zed', '--project', '--json'], { cwd: zedProj, homeDir, env });
+        assert.equal(zedRes.status, 0, zedRes.stderr);
+        const zedJson = JSON.parse(zedRes.stdout);
+        assert.equal(zedJson.action, 'update');
+        assert.equal(zedJson.target_path, fs.realpathSync(zedAgents));
+        assert.equal(fs.existsSync(path.join(zedProj, '.rules')), false, 'adapt zed must not create shadowing .rules when AGENTS.md exists');
+        const zedAgentsAfter = fs.readFileSync(zedAgents, 'utf8');
+        assert.ok(zedAgentsAfter.startsWith('# Team Engineering Rules\n\nAlways write tests.\n\n'));
+        assert.ok(zedAgentsAfter.includes(ADAPTER_BEGIN_MARKER));
+
+        const zedDoc = inspectHostAdapter(ROOT, 'zed', { projectDir: zedProj, homeDir, env });
+        assert.equal(zedDoc.checks.find((c) => c.name === 'host-adapter-rule')?.status, 'pass');
+
+        // If a higher-precedence Zed file (.cursorrules) is later added without Octopus, doctor stops reporting pass.
+        fs.writeFileSync(path.join(zedProj, '.cursorrules'), '# Cursor team rules\n', 'utf8');
+        const zedShadowDoc = inspectHostAdapter(ROOT, 'zed', { projectDir: zedProj, homeDir, env });
+        const zedShadowRule = zedShadowDoc.checks.find((c) => c.name === 'host-adapter-rule');
+        assert.equal(zedShadowRule?.status, 'info', 'doctor --host zed must inspect the active highest-precedence file');
+        assert.match(zedShadowRule?.detail || '', /\.cursorrules/);
+
+        // 2. Junie prefers .junie/AGENTS.md > AGENTS.md > .junie/guidelines.md.
+        const junieProj = path.join(scratch, 'junie-agents');
+        fs.mkdirSync(junieProj, { recursive: true });
+        const junieRootAgents = path.join(junieProj, 'AGENTS.md');
+        fs.writeFileSync(junieRootAgents, '# Repo Agent Instructions\n', 'utf8');
+
+        const junieRes = runAdaptInProcess(['junie', '--project', '--json'], { cwd: junieProj, homeDir, env });
+        assert.equal(junieRes.status, 0, junieRes.stderr);
+        const junieJson = JSON.parse(junieRes.stdout);
+        assert.equal(junieJson.action, 'update');
+        assert.equal(junieJson.target_path, fs.realpathSync(junieRootAgents));
+        assert.equal(
+            fs.existsSync(path.join(junieProj, '.junie', 'guidelines.md')),
+            false,
+            'adapt junie must not write ignored .junie/guidelines.md when AGENTS.md exists',
+        );
+        const junieDoc = inspectHostAdapter(ROOT, 'junie', { projectDir: junieProj, homeDir, env });
+        assert.equal(junieDoc.checks.find((c) => c.name === 'host-adapter-rule')?.status, 'pass');
+
+        // Adding higher-priority .junie/AGENTS.md shifts both doctor and adapt to .junie/AGENTS.md.
+        fs.mkdirSync(path.join(junieProj, '.junie'), { recursive: true });
+        const junieTopAgents = path.join(junieProj, '.junie', 'AGENTS.md');
+        fs.writeFileSync(junieTopAgents, '# Junie Specific Rules\n', 'utf8');
+        const junieShadowDoc = inspectHostAdapter(ROOT, 'junie', { projectDir: junieProj, homeDir, env });
+        assert.equal(junieShadowDoc.checks.find((c) => c.name === 'host-adapter-rule')?.status, 'info');
+
+        const junieTopRes = runAdaptInProcess(['junie', '--project', '--json'], { cwd: junieProj, homeDir, env });
+        assert.equal(junieTopRes.status, 0, junieTopRes.stderr);
+        assert.equal(JSON.parse(junieTopRes.stdout).target_path, fs.realpathSync(junieTopAgents));
+        const junieTopDoc = inspectHostAdapter(ROOT, 'junie', { projectDir: junieProj, homeDir, env });
+        assert.equal(junieTopDoc.checks.find((c) => c.name === 'host-adapter-rule')?.status, 'pass');
+
+        // 3. Regular file at .github (non-directory) does not crash Zed's precedence scan over .github/copilot-instructions.md.
+        const zedGithubFileProj = path.join(scratch, 'zed-github-file');
+        fs.mkdirSync(zedGithubFileProj, { recursive: true });
+        fs.writeFileSync(path.join(zedGithubFileProj, '.github'), 'not-a-dir\n', 'utf8');
+        fs.writeFileSync(path.join(zedGithubFileProj, 'AGENTS.md'), '# Agents\n', 'utf8');
+        const zedGhRes = runAdaptInProcess(['zed', '--project', '--json'], { cwd: zedGithubFileProj, homeDir, env });
+        assert.equal(zedGhRes.status, 0, zedGhRes.stderr);
+        assert.equal(JSON.parse(zedGhRes.stdout).target_path, fs.realpathSync(path.join(zedGithubFileProj, 'AGENTS.md')));
+
+        // 4. Doctor stale-project remedy binds --project-dir when OCTOPUS_PROJECT_DIR selects another project.
+        const projA = path.join(scratch, 'project A');
+        const projB = path.join(scratch, 'project B');
+        fs.mkdirSync(path.join(projA, '.windsurf', 'rules'), { recursive: true });
+        fs.mkdirSync(projB, { recursive: true });
+        fs.writeFileSync(
+            path.join(projA, '.windsurf', 'rules', 'octopus.md'),
+            `${ADAPTER_BEGIN_MARKER}\nOutdated Octopus rules.\n${ADAPTER_END_MARKER}\n`,
+            'utf8',
+        );
+        const crossDoc = inspectHostAdapter(ROOT, 'windsurf', {
+            projectDir: projA,
+            cwd: projB,
+            homeDir,
+            env,
+        });
+        const crossRule = crossDoc.checks.find((c) => c.name === 'host-adapter-rule');
+        assert.equal(crossRule?.status, 'warn');
+        assert.ok(
+            crossRule?.detail.includes(`--project-dir '${projA}'`),
+            `expected quoted --project-dir for inspected project, got: ${crossRule?.detail}`,
+        );
+        const cliDoc = spawnSync(OCTOPUS_BIN, ['doctor', '--host', 'windsurf', '--json'], {
+            cwd: projB,
+            env: cleanEnv({ HOME: homeDir, OCTOPUS_PROJECT_DIR: projA }),
+            encoding: 'utf8',
+            timeout: 15000,
+        });
+        assert.equal(cliDoc.status, 0, cliDoc.stderr);
+        const cliRule = JSON.parse(cliDoc.stdout).results.find((r) => r.name === 'host-adapter-rule');
+        assert.equal(cliRule?.status, 'warn');
+        assert.ok(
+            cliRule?.detail.includes(`--project-dir '${fs.realpathSync(projA)}'`),
+            `expected CLI doctor stale remedy to bind project A, got: ${cliRule?.detail}`,
+        );
     } finally {
         fs.rmSync(scratch, { recursive: true, force: true });
     }

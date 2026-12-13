@@ -281,7 +281,7 @@ test('octopus adapt Tier 3 supports --dry-run, idempotent marker writes, mode pr
         const jUser = JSON.parse(userOk.stdout);
         assert.equal(jUser.host, 'antigravity');
         assert.equal(jUser.written, true);
-        assert.equal(jUser.target_path, path.join(fs.realpathSync(homeDir), '.gemini', 'antigravity', 'rules', 'octopus.md'));
+        assert.equal(jUser.target_path, path.join(fs.realpathSync(homeDir), '.gemini', 'GEMINI.md'));
         assert.ok(fs.existsSync(jUser.target_path));
 
         const userUnsupported = spawnSync(OCTOPUS_BIN, ['adapt', 'jules', '--user'], {

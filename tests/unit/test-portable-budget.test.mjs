@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -18,15 +19,92 @@ const MAX_RENDERED_RULE_LINES = MAX_PORTABLE_INSTRUCTIONS_LINES + 2;
 const MAX_RENDERED_RULE_BYTES = 4608;
 const MAX_SKILL_NAME_CHARS = 64;
 const MAX_SKILL_DESCRIPTION_CHARS = 1024;
-const MAX_SINGLE_PORTABLE_SKILL_BYTES = 65536;
+const MAX_SINGLE_PORTABLE_FILE_BYTES = 65536;
 const MAX_TOTAL_PORTABLE_SKILLS_BYTES = 1572864;
 
+// Direct host-specific root variable references without an OCTO_ROOT fallback
+// (e.g. $CLAUDE_PLUGIN_ROOT or ${CLAUDE_PLUGIN_ROOT}) break host-neutral portable skills.
+const BARE_HOST_ROOT_VAR_RE = /(?<!\$\{OCTO_ROOT:-)(?<!:-)(?:\$\{(?:CLAUDE|CODEX)_PLUGIN_ROOT\}|\$(?:CLAUDE|CODEX)_PLUGIN_ROOT\b)/;
+
 /**
- * Parse simple top-level YAML frontmatter fields from a SKILL.md document.
+ * Check whether a double-quoted YAML scalar string ends with an unescaped `"`.
+ * @param {string} str
+ * @returns {boolean}
+ */
+function endsWithUnescapedDoubleQuote(str) {
+    if (str.length < 2 || !str.endsWith('"')) {
+        return false;
+    }
+    let backslashes = 0;
+    for (let k = str.length - 2; k >= 0 && str[k] === '\\'; k -= 1) {
+        backslashes += 1;
+    }
+    return backslashes % 2 === 0;
+}
+
+/**
+ * Check whether a single-quoted YAML scalar string ends with a closing `'` (not `''`).
+ * @param {string} str
+ * @returns {boolean}
+ */
+function endsWithUnescapedSingleQuote(str) {
+    if (str.length < 2 || !str.endsWith("'")) {
+        return false;
+    }
+    let quotes = 0;
+    for (let k = str.length - 1; k >= 0 && str[k] === "'"; k -= 1) {
+        quotes += 1;
+    }
+    if (quotes === str.length) {
+        return quotes % 2 === 0;
+    }
+    return quotes % 2 === 1;
+}
+
+/**
+ * Decode standard YAML 1.2 double-quoted scalar escape sequences.
+ * @param {string} raw
+ * @returns {string}
+ */
+function decodeYamlDoubleQuoted(raw) {
+    return raw.replace(
+        /\\(\\|"|\/|0|a|b|t|n|v|f|r|e| |N|_|L|P|x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8})/g,
+        (_m, esc) => {
+            switch (esc) {
+                case '\\': return '\\';
+                case '"': return '"';
+                case '/': return '/';
+                case '0': return '\0';
+                case 'a': return '\x07';
+                case 'b': return '\b';
+                case 't': return '\t';
+                case 'n': return '\n';
+                case 'v': return '\v';
+                case 'f': return '\f';
+                case 'r': return '\r';
+                case 'e': return '\x1b';
+                case ' ': return ' ';
+                case 'N': return '\u0085';
+                case '_': return '\u00a0';
+                case 'L': return '\u2028';
+                case 'P': return '\u2029';
+                default:
+                    if (esc.startsWith('x') || esc.startsWith('u') || esc.startsWith('U')) {
+                        return String.fromCodePoint(parseInt(esc.slice(1), 16));
+                    }
+                    return esc;
+            }
+        },
+    );
+}
+
+/**
+ * Parse top-level YAML frontmatter scalars from a SKILL.md document, including
+ * folded (`>`, `>-`, `>+`) and literal (`|`, `|-`, `|+`) multiline block scalars.
  * @param {string} raw
  * @returns {{ name: string, description: string, frontmatter: string } | null}
  */
-function parseSkillFrontmatter(raw) {
+export function parseSkillFrontmatter(raw) {
     const normalized = raw.replace(/\r\n/g, '\n');
     if (!normalized.startsWith('---\n')) {
         return null;
@@ -36,22 +114,240 @@ function parseSkillFrontmatter(raw) {
         return null;
     }
     const frontmatter = normalized.slice(4, endIdx);
+    const lines = frontmatter.split('\n');
+
+    /**
+     * Read a single-line or multiline YAML scalar for a top-level key.
+     * @param {string} key
+     * @returns {string}
+     */
     const readScalar = (key) => {
-        const match = frontmatter.match(new RegExp(`^${key}:\\s*(.+)$`, 'm'));
-        if (!match) {
-            return '';
+        const prefixRe = new RegExp(`^${key}:(?:[ \\t]*(.*))?$`);
+        for (let i = 0; i < lines.length; i += 1) {
+            const match = lines[i].match(prefixRe);
+            if (!match) {
+                continue;
+            }
+            const rest = (match[1] || '').trim();
+            // Multiline YAML block scalar (`>`, `>-`, `>+`, `|`, `|-`, `|+`)
+            if (/^[>|][+-]?\d*$/.test(rest)) {
+                const folded = rest.startsWith('>');
+                const chompStrip = rest.includes('-');
+                const chompKeep = rest.includes('+');
+                /** @type {string[]} */
+                const blockLines = [];
+                let baseIndent = null;
+                for (let j = i + 1; j < lines.length; j += 1) {
+                    const line = lines[j];
+                    if (/^[ \t]*$/.test(line)) {
+                        blockLines.push('');
+                        continue;
+                    }
+                    const indentMatch = line.match(/^([ ]+)/);
+                    if (!indentMatch) {
+                        break;
+                    }
+                    if (baseIndent === null) {
+                        baseIndent = indentMatch[1].length;
+                    }
+                    if (indentMatch[1].length < baseIndent) {
+                        break;
+                    }
+                    blockLines.push(line.slice(baseIndent));
+                }
+                while (!chompKeep && blockLines.length > 0 && blockLines[blockLines.length - 1] === '') {
+                    blockLines.pop();
+                }
+                let joined;
+                if (folded) {
+                    const parts = [];
+                    for (let k = 0; k < blockLines.length; k += 1) {
+                        const cur = blockLines[k];
+                        if (cur === '') {
+                            parts.push('\n');
+                        } else if (parts.length > 0 && parts[parts.length - 1] !== '\n') {
+                            parts.push(` ${cur}`);
+                        } else {
+                            parts.push(cur);
+                        }
+                    }
+                    joined = parts.join('');
+                } else {
+                    joined = blockLines.join('\n');
+                }
+                if (!chompStrip && joined.length > 0) {
+                    joined += '\n';
+                }
+                return chompStrip ? joined : joined.trimEnd();
+            }
+
+            // Plain or quoted scalar (including indented continuation lines)
+            let val = rest;
+            const quotedDouble = val.startsWith('"');
+            const quotedSingle = val.startsWith("'");
+            for (let j = i + 1; j < lines.length; j += 1) {
+                const line = lines[j];
+                if (/^[ \t]*$/.test(line)) {
+                    break;
+                }
+                if (!/^[ \t]+/.test(line)) {
+                    break;
+                }
+                if (quotedDouble && endsWithUnescapedDoubleQuote(val)) {
+                    break;
+                }
+                if (quotedSingle && endsWithUnescapedSingleQuote(val)) {
+                    break;
+                }
+                val = val ? `${val} ${line.trim()}` : line.trim();
+            }
+            if (quotedDouble && endsWithUnescapedDoubleQuote(val)) {
+                val = decodeYamlDoubleQuoted(val.slice(1, -1));
+            } else if (quotedSingle && endsWithUnescapedSingleQuote(val)) {
+                val = val.slice(1, -1).replace(/''/g, "'");
+            }
+            return val;
         }
-        let val = match[1].trim();
-        if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
-            val = val.slice(1, -1);
-        }
-        return val;
+        return '';
     };
+
     return {
         name: readScalar('name'),
         description: readScalar('description'),
         frontmatter,
     };
+}
+
+/**
+ * Validate a portable-skills directory tree against size, frontmatter, symlink,
+ * and host-neutrality budgets. Throws AssertionError on any violation.
+ * @param {string} portableDir
+ * @param {string | null} codexDir
+ * @returns {{ skillCount: number, fileCount: number, totalBytes: number }}
+ */
+export function assertPortableSkillsBudget(portableDir, codexDir) {
+    /** @type {string[]} */
+    const allFiles = [];
+    /** @type {string[]} */
+    const skillFiles = [];
+
+    const walk = (dir) => {
+        for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+            const abs = path.join(dir, entry.name);
+            const st = fs.lstatSync(abs);
+            const rel = path.relative(portableDir, abs).split(path.sep).join('/');
+            assert.equal(st.isSymbolicLink(), false, `portable-skills must not contain symlinks: ${rel}`);
+            if (st.isDirectory()) {
+                walk(abs);
+            } else if (st.isFile()) {
+                allFiles.push(rel);
+                if (entry.name === 'SKILL.md') {
+                    skillFiles.push(rel);
+                }
+            }
+        }
+    };
+    walk(portableDir);
+    allFiles.sort();
+    skillFiles.sort();
+
+    if (codexDir !== null) {
+        /** @type {string[]} */
+        const codexSkills = [];
+        const walkCodex = (dir) => {
+            for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+                const abs = path.join(dir, entry.name);
+                const st = fs.lstatSync(abs);
+                if (st.isDirectory()) {
+                    walkCodex(abs);
+                } else if (st.isFile() && entry.name === 'SKILL.md') {
+                    codexSkills.push(path.relative(codexDir, abs).split(path.sep).join('/'));
+                }
+            }
+        };
+        walkCodex(codexDir);
+        codexSkills.sort();
+        assert.ok(skillFiles.length >= 50, `expected at least 50 portable skills, got ${skillFiles.length}`);
+        assert.deepEqual(skillFiles, codexSkills, 'portable-skills/ must match codex-skills/ SKILL.md coverage 1:1');
+
+        const portableBlocks = path.join(portableDir, 'blocks');
+        assert.equal(fs.lstatSync(portableBlocks).isDirectory(), true, 'portable-skills/blocks/ must exist');
+        assert.equal(
+            fs.existsSync(path.join(portableBlocks, 'portable-host-adapter.md')),
+            true,
+            'portable-skills/blocks/portable-host-adapter.md must exist',
+        );
+        assert.equal(
+            fs.existsSync(path.join(portableBlocks, 'codex-host-adapter.md')),
+            false,
+            'portable-skills/blocks/ must not leak codex-host-adapter.md',
+        );
+    }
+
+    let totalBytes = 0;
+    for (const rel of allFiles) {
+        const abs = path.join(portableDir, ...rel.split('/'));
+        assert.equal(
+            rel.endsWith('/agents/openai.yaml') || rel === 'agents/openai.yaml',
+            false,
+            `portable-skills/${rel} must not include Codex-only agents/openai.yaml`,
+        );
+
+        const rawBuf = fs.readFileSync(abs);
+        totalBytes += rawBuf.length;
+        assert.ok(
+            rawBuf.length <= MAX_SINGLE_PORTABLE_FILE_BYTES,
+            `portable-skills/${rel} is ${rawBuf.length} bytes (max ${MAX_SINGLE_PORTABLE_FILE_BYTES})`,
+        );
+
+        const raw = rawBuf.toString('utf8');
+        assert.equal(
+            raw.includes('codex-skills/'),
+            false,
+            `portable-skills/${rel} must not leak codex-skills/ paths`,
+        );
+        assert.equal(
+            BARE_HOST_ROOT_VAR_RE.test(raw),
+            false,
+            `portable-skills/${rel} must not contain a direct $CLAUDE_PLUGIN_ROOT or $CODEX_PLUGIN_ROOT dependency without OCTO_ROOT fallback`,
+        );
+        assert.equal(
+            raw.includes('hooks/claude-hooks.json'),
+            false,
+            `portable-skills/${rel} must not depend on hooks/claude-hooks.json`,
+        );
+
+        if (rel.endsWith('/SKILL.md') || rel === 'SKILL.md') {
+            const parsed = parseSkillFrontmatter(raw);
+            assert.ok(parsed, `portable-skills/${rel} must start with valid YAML frontmatter`);
+            assert.ok(
+                parsed.name.length > 0 && parsed.name.length <= MAX_SKILL_NAME_CHARS,
+                `portable-skills/${rel} frontmatter name length invalid: ${parsed.name.length}`,
+            );
+            assert.match(parsed.name, /^[a-zA-Z0-9_-]+$/, `portable-skills/${rel} name must stay Agent-Skills portable`);
+            assert.ok(
+                parsed.description.length > 0 && parsed.description.length <= MAX_SKILL_DESCRIPTION_CHARS,
+                `portable-skills/${rel} description length ${parsed.description.length} exceeds limit (1..${MAX_SKILL_DESCRIPTION_CHARS})`,
+            );
+            assert.match(
+                parsed.frontmatter,
+                /^disable-model-invocation:\s*true$/m,
+                `portable-skills/${rel} frontmatter must keep disable-model-invocation: true for explicit-only activation`,
+            );
+            assert.equal(
+                parsed.frontmatter.includes('allow_implicit_invocation'),
+                false,
+                `portable-skills/${rel} frontmatter must not leak Codex-only allow_implicit_invocation`,
+            );
+        }
+    }
+
+    assert.ok(
+        totalBytes <= MAX_TOTAL_PORTABLE_SKILLS_BYTES,
+        `portable-skills/ total size is ${totalBytes} bytes (max ${MAX_TOTAL_PORTABLE_SKILLS_BYTES})`,
+    );
+
+    return { skillCount: skillFiles.length, fileCount: allFiles.length, totalBytes };
 }
 
 test('portable/OCTOPUS.md stays within line and byte budgets, stays host-neutral, and matches synced adapter copies', () => {
@@ -73,7 +369,6 @@ test('portable/OCTOPUS.md stays within line and byte budgets, stays host-neutral
         `portable/OCTOPUS.md is ${lines.length} lines (max ${MAX_PORTABLE_INSTRUCTIONS_LINES})`,
     );
 
-    // Must remain host-neutral and explicit-only.
     assert.equal(normalized.startsWith('---\n'), false, 'portable/OCTOPUS.md must not depend on YAML frontmatter');
     assert.ok(normalized.includes('<OCTOPUS_ROOT>'), 'portable/OCTOPUS.md must contain <OCTOPUS_ROOT> placeholder');
     assert.match(normalized, /Stay dormant until the user explicitly asks/i, 'portable/OCTOPUS.md must state explicit-only activation');
@@ -92,7 +387,6 @@ test('portable/OCTOPUS.md stays within line and byte budgets, stays host-neutral
         );
     }
 
-    // Isolated Tier 2 host copies must stay byte-identical to portable/OCTOPUS.md.
     for (const copyRel of ['adapters/gemini/OCTOPUS.md', 'adapters/devin/AGENTS.md']) {
         const copyBuf = fs.readFileSync(path.join(ROOT, ...copyRel.split('/')));
         assert.deepEqual(copyBuf, rawBuf, `${copyRel} must match portable/OCTOPUS.md byte-for-byte`);
@@ -126,105 +420,63 @@ test('rendered Tier 3 rule block stays within marker and size budgets and quotes
     );
 });
 
-test('portable-skills/ stays within size budgets, matches codex-skills/ coverage, and stays free of host-only metadata', () => {
+test('portable-skills/ stays within size budgets, matches codex-skills/ coverage, and rejects folded-YAML, bare env var, and blocks/ budget violations', () => {
     const portableDir = path.join(ROOT, 'portable-skills');
     const codexDir = path.join(ROOT, 'codex-skills');
+    const summary = assertPortableSkillsBudget(portableDir, codexDir);
+    assert.ok(summary.fileCount > summary.skillCount, 'portable-skills/ budget must include blocks/ and supporting files');
 
-    /**
-     * Collect all relative SKILL.md paths beneath a skill tree and reject any symlinks.
-     * @param {string} baseDir
-     * @param {boolean} rejectSymlinks
-     * @returns {string[]}
-     */
-    const collectSkillFiles = (baseDir, rejectSymlinks) => {
-        /** @type {string[]} */
-        const found = [];
-        const walk = (dir) => {
-            for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-                const abs = path.join(dir, entry.name);
-                const st = fs.lstatSync(abs);
-                if (rejectSymlinks) {
-                    assert.equal(st.isSymbolicLink(), false, `portable-skills must not contain symlinks: ${path.relative(baseDir, abs)}`);
-                }
-                if (st.isDirectory()) {
-                    walk(abs);
-                } else if (st.isFile() && entry.name === 'SKILL.md') {
-                    found.push(path.relative(baseDir, abs).split(path.sep).join('/'));
-                }
-            }
-        };
-        walk(baseDir);
-        return found.sort();
-    };
+    // Negative checks prove the budget validator actually fails on each violation class.
+    const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'octo-portable-budget-neg-'));
+    try {
+        // 1. Folded multiline YAML description exceeding 1,024 chars is rejected.
+        const foldedDir = path.join(scratch, 'folded');
+        fs.mkdirSync(path.join(foldedDir, 'demo-skill'), { recursive: true });
+        const longDesc = `${'a'.repeat(520)}\n  ${'b'.repeat(510)}`;
+        fs.writeFileSync(
+            path.join(foldedDir, 'demo-skill', 'SKILL.md'),
+            `---\nname: demo-skill\ndescription: >-\n  ${longDesc}\ndisable-model-invocation: true\n---\n\nBody.\n`,
+            'utf8',
+        );
+        assert.throws(() => assertPortableSkillsBudget(foldedDir, null), /description length 1031 exceeds limit/);
 
-    const portableSkills = collectSkillFiles(portableDir, true);
-    const codexSkills = collectSkillFiles(codexDir, false);
-    assert.ok(portableSkills.length >= 50, `expected at least 50 portable skills, got ${portableSkills.length}`);
-    assert.deepEqual(portableSkills, codexSkills, 'portable-skills/ must match codex-skills/ SKILL.md coverage 1:1');
+        // 2. Direct bare $CLAUDE_PLUGIN_ROOT dependency without OCTO_ROOT fallback is rejected.
+        const bareEnvDir = path.join(scratch, 'bare-env');
+        fs.mkdirSync(path.join(bareEnvDir, 'demo-skill'), { recursive: true });
+        fs.writeFileSync(
+            path.join(bareEnvDir, 'demo-skill', 'SKILL.md'),
+            '---\nname: demo-skill\ndescription: "Valid"\ndisable-model-invocation: true\n---\n\nRun "$CLAUDE_PLUGIN_ROOT/scripts/x.sh"\n',
+            'utf8',
+        );
+        assert.throws(() => assertPortableSkillsBudget(bareEnvDir, null), /direct \$CLAUDE_PLUGIN_ROOT/);
 
-    // Shared blocks/ directory stays host-neutral (portable-host-adapter.md, not codex-host-adapter.md).
-    const portableBlocks = path.join(portableDir, 'blocks');
-    assert.equal(fs.lstatSync(portableBlocks).isDirectory(), true, 'portable-skills/blocks/ must exist');
-    assert.equal(
-        fs.existsSync(path.join(portableBlocks, 'portable-host-adapter.md')),
-        true,
-        'portable-skills/blocks/portable-host-adapter.md must exist',
-    );
-    assert.equal(
-        fs.existsSync(path.join(portableBlocks, 'codex-host-adapter.md')),
-        false,
-        'portable-skills/blocks/ must not leak codex-host-adapter.md',
-    );
+        // 3. Oversized supporting file under blocks/ trips per-file and total byte budgets.
+        const blocksDir = path.join(scratch, 'oversized-block');
+        fs.mkdirSync(path.join(blocksDir, 'blocks'), { recursive: true });
+        fs.writeFileSync(path.join(blocksDir, 'blocks', 'huge.md'), 'x'.repeat(MAX_SINGLE_PORTABLE_FILE_BYTES + 1), 'utf8');
+        assert.throws(() => assertPortableSkillsBudget(blocksDir, null), /bytes \(max 65536\)/);
 
-    let totalBytes = 0;
-    for (const relSkill of portableSkills) {
-        const skillPath = path.join(portableDir, ...relSkill.split('/'));
-        const skillDir = path.dirname(skillPath);
-        const label = path.dirname(relSkill);
-        assert.equal(
-            fs.existsSync(path.join(skillDir, 'agents', 'openai.yaml')),
-            false,
-            `portable-skills/${label} must not include Codex-only agents/openai.yaml`,
+        // 4. Escaped double-quoted YAML description of 1024 decoded chars passes; 1025 decoded chars fails.
+        const escapedOkDir = path.join(scratch, 'escaped-ok');
+        fs.mkdirSync(path.join(escapedOkDir, 'demo-skill'), { recursive: true });
+        const exact1024Escaped = `${'a'.repeat(1021)}\\"\\\\b`; // decodes to 1021 + '"' + '\' + 'b' = 1024 chars
+        fs.writeFileSync(
+            path.join(escapedOkDir, 'demo-skill', 'SKILL.md'),
+            `---\nname: demo-skill\ndescription: "${exact1024Escaped}"\ndisable-model-invocation: true\n---\n\nBody.\n`,
+            'utf8',
         );
+        assert.doesNotThrow(() => assertPortableSkillsBudget(escapedOkDir, null));
 
-        const rawBuf = fs.readFileSync(skillPath);
-        totalBytes += rawBuf.length;
-        assert.ok(
-            rawBuf.length <= MAX_SINGLE_PORTABLE_SKILL_BYTES,
-            `portable-skills/${relSkill} is ${rawBuf.length} bytes (max ${MAX_SINGLE_PORTABLE_SKILL_BYTES})`,
+        const escapedTooLongDir = path.join(scratch, 'escaped-too-long');
+        fs.mkdirSync(path.join(escapedTooLongDir, 'demo-skill'), { recursive: true });
+        const over1024Escaped = `${'a'.repeat(1022)}\\"\\\\b`; // decodes to 1025 chars
+        fs.writeFileSync(
+            path.join(escapedTooLongDir, 'demo-skill', 'SKILL.md'),
+            `---\nname: demo-skill\ndescription: "${over1024Escaped}"\ndisable-model-invocation: true\n---\n\nBody.\n`,
+            'utf8',
         );
-
-        const raw = rawBuf.toString('utf8');
-        const parsed = parseSkillFrontmatter(raw);
-        assert.ok(parsed, `portable-skills/${relSkill} must start with valid YAML frontmatter`);
-        assert.ok(
-            parsed.name.length > 0 && parsed.name.length <= MAX_SKILL_NAME_CHARS,
-            `portable-skills/${relSkill} frontmatter name length invalid: ${parsed.name.length}`,
-        );
-        assert.match(parsed.name, /^[a-zA-Z0-9_-]+$/, `portable-skills/${relSkill} name must stay Agent-Skills portable`);
-        assert.ok(
-            parsed.description.length > 0 && parsed.description.length <= MAX_SKILL_DESCRIPTION_CHARS,
-            `portable-skills/${relSkill} description length invalid: ${parsed.description.length}`,
-        );
-        assert.match(
-            parsed.frontmatter,
-            /^disable-model-invocation:\s*true$/m,
-            `portable-skills/${relSkill} frontmatter must keep disable-model-invocation: true for explicit-only activation`,
-        );
-        assert.equal(
-            parsed.frontmatter.includes('allow_implicit_invocation'),
-            false,
-            `portable-skills/${relSkill} frontmatter must not leak Codex-only allow_implicit_invocation`,
-        );
-        assert.equal(
-            raw.includes('codex-skills/'),
-            false,
-            `portable-skills/${relSkill} must not leak codex-skills/ paths`,
-        );
+        assert.throws(() => assertPortableSkillsBudget(escapedTooLongDir, null), /description length 1025 exceeds limit/);
+    } finally {
+        fs.rmSync(scratch, { recursive: true, force: true });
     }
-
-    assert.ok(
-        totalBytes <= MAX_TOTAL_PORTABLE_SKILLS_BYTES,
-        `portable-skills/ total size is ${totalBytes} bytes (max ${MAX_TOTAL_PORTABLE_SKILLS_BYTES})`,
-    );
 });

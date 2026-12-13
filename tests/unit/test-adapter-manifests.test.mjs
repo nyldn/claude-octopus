@@ -209,6 +209,18 @@ test('adapter registry validation fails closed on bundled non-Claude hooks, Tier
     badRuleUserTraversal.adapters.find((a) => a.id === 'goose').rule_target.user = '~/../escape';
     assert.throws(() => validateAdapterRegistry(ROOT, badRuleUserTraversal), /rule_target\.user/);
 
+    const badRulePrecedenceDup = structuredClone(base);
+    badRulePrecedenceDup.adapters.find((a) => a.id === 'junie').rule_target.precedence = ['.junie/guidelines.md', '.junie/guidelines.md'];
+    assert.throws(() => validateAdapterRegistry(ROOT, badRulePrecedenceDup), /duplicate entry/);
+
+    const badRulePrecedenceMissingFallback = structuredClone(base);
+    badRulePrecedenceMissingFallback.adapters.find((a) => a.id === 'junie').rule_target.precedence = ['AGENTS.md'];
+    assert.throws(() => validateAdapterRegistry(ROOT, badRulePrecedenceMissingFallback), /must include rule_target\.project/);
+
+    const badRulePrecedenceTraversal = structuredClone(base);
+    badRulePrecedenceTraversal.adapters.find((a) => a.id === 'junie').rule_target.precedence = ['../escape.md', '.junie/guidelines.md'];
+    assert.throws(() => validateAdapterRegistry(ROOT, badRulePrecedenceTraversal), /rule_target\.precedence/);
+
     const missingContext = structuredClone(base);
     missingContext.adapters.find((a) => a.id === 'opencode').context_file = 'missing-file.md';
     assert.throws(() => validateAdapterRegistry(ROOT, missingContext), /implemented context_file missing/);

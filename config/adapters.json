@@ -269,15 +269,15 @@
       "target_skills_dir": null,
       "context_file": "portable/OCTOPUS.md",
       "rule_target": {
-        "project": ".agent/rules/octopus.md",
-        "user": "~/.gemini/antigravity/rules/octopus.md",
+        "project": "GEMINI.md",
+        "user": "~/.gemini/GEMINI.md",
         "format": "marker-block"
       },
       "invocation": "scripts/orchestrate.sh embrace \"<prompt>\"",
       "implemented": true,
       "status": "static",
       "verification_basis": null,
-      "notes": "Marker-delimited project or user rule file written by octopus adapt antigravity."
+      "notes": "Marker-delimited project (GEMINI.md) or global (~/.gemini/GEMINI.md) rule file written by octopus adapt antigravity."
     },
     {
       "id": "goose",
@@ -336,6 +336,17 @@
       "context_file": "portable/OCTOPUS.md",
       "rule_target": {
         "project": ".rules",
+        "precedence": [
+          ".rules",
+          ".cursorrules",
+          ".windsurfrules",
+          ".clinerules",
+          ".github/copilot-instructions.md",
+          "AGENT.md",
+          "AGENTS.md",
+          "CLAUDE.md",
+          "GEMINI.md"
+        ],
         "user": null,
         "format": "marker-block"
       },
@@ -343,7 +354,7 @@
       "implemented": true,
       "status": "static",
       "verification_basis": null,
-      "notes": "Marker-delimited project rule file written by octopus adapt zed."
+      "notes": "Marker-delimited project rule file written by octopus adapt zed following Zed's active instruction precedence."
     },
     {
       "id": "amp",
@@ -380,6 +391,11 @@
       "context_file": "portable/OCTOPUS.md",
       "rule_target": {
         "project": ".junie/guidelines.md",
+        "precedence": [
+          ".junie/AGENTS.md",
+          "AGENTS.md",
+          ".junie/guidelines.md"
+        ],
         "user": null,
         "format": "marker-block"
       },
@@ -387,7 +403,7 @@
       "implemented": true,
       "status": "static",
       "verification_basis": null,
-      "notes": "Marker-delimited project guidelines file written by octopus adapt junie."
+      "notes": "Marker-delimited project rule file written by octopus adapt junie following Junie's AGENTS.md precedence."
     },
     {
       "id": "jules",
