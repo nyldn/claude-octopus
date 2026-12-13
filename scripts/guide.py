@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 from pathlib import Path
 import re
 import sys
@@ -14,10 +15,18 @@ SKILL_TIERS = ("public", "backing", "internal")
 
 def read_frontmatter(path: Path) -> str:
     """Return raw YAML frontmatter block for a markdown file or raise ValueError."""
-    content = path.read_text(encoding="utf-8").split("---", 2)
-    if len(content) != 3 or content[0].strip():
+    text = path.read_text(encoding="utf-8")
+    if not text.startswith("---\n") and not text.startswith("---\r\n"):
         raise ValueError("missing frontmatter")
-    return content[1]
+    lines = text.splitlines()
+    end = None
+    for idx, line in enumerate(lines[1:], start=1):
+        if line.strip() == "---":
+            end = idx
+            break
+    if end is None:
+        raise ValueError("missing frontmatter")
+    return "\n".join(lines[1:end])
 
 
 def read_description(root: Path, relative: str, suffix: str = "") -> tuple[Path, str]:
@@ -25,8 +34,18 @@ def read_description(root: Path, relative: str, suffix: str = "") -> tuple[Path,
     path = (root / relative / suffix).resolve() if suffix else (root / relative).resolve()
     path.relative_to(root)
     frontmatter = read_frontmatter(path)
-    match = re.search(r"^description:\s*(.+)$", frontmatter, re.MULTILINE)
+    match = re.search(r"^description:[ \t]*(.+)$", frontmatter, re.MULTILINE)
     return path, (match.group(1).strip().strip("\"'") if match else "")
+
+
+def iter_skill_files(directory: Path) -> list[Path]:
+    """Walk directory without following directory symlinks, keeping broken/looping SKILL.md symlinks."""
+    found: list[Path] = []
+    for dirpath, dirnames, filenames in os.walk(directory, followlinks=False):
+        dirnames.sort()
+        if "SKILL.md" in filenames:
+            found.append(Path(dirpath) / "SKILL.md")
+    return sorted(found)
 
 
 def discover_skill_entries(
@@ -69,7 +88,7 @@ def discover_skill_entries(
             if required and (direct.is_file() or direct.is_symlink()):
                 candidates = [direct]
             else:
-                candidates = sorted(directory.rglob("SKILL.md"))
+                candidates = iter_skill_files(directory)
                 if required and not candidates:
                     raise ValueError("no skills found")
         except (OSError, ValueError, TypeError, RuntimeError) as exc:
@@ -80,6 +99,7 @@ def discover_skill_entries(
 
         for skill_file in candidates:
             entry_fallback = skill_file.parent.name
+            declared_name = ""
             try:
                 resolved_file = skill_file.resolve()
                 resolved_file.relative_to(root)
@@ -89,19 +109,19 @@ def discover_skill_entries(
                 if not resolved_file.is_file():
                     raise ValueError("skill path is not a file")
                 frontmatter = read_frontmatter(resolved_file)
-                name_match = re.search(r"^name:\s*(.+)$", frontmatter, re.MULTILINE)
-                skill_name = name_match.group(1).strip().strip("\"'") if name_match else ""
-                if not skill_name:
+                name_match = re.search(r"^name:[ \t]*(.+)$", frontmatter, re.MULTILINE)
+                declared_name = name_match.group(1).strip().strip("\"'") if name_match else ""
+                if not declared_name:
                     raise ValueError("missing name")
-                registered_names.add(skill_name)
-                desc_match = re.search(r"^description:\s*(.+)$", frontmatter, re.MULTILINE)
+                registered_names.add(declared_name)
+                desc_match = re.search(r"^description:[ \t]*(.+)$", frontmatter, re.MULTILINE)
                 description = desc_match.group(1).strip().strip("\"'") if desc_match else ""
                 if not description:
                     raise ValueError("missing description")
-                entries.append((skill_name, description))
+                entries.append((declared_name, description))
             except (OSError, ValueError, TypeError, RuntimeError) as exc:
                 print(f"Skipping skill {str(skill_file)!r}: {exc}", file=sys.stderr)
-                if entry_fallback:
+                if not declared_name and entry_fallback:
                     registered_names.add(entry_fallback)
 
     return entries, registered_names
