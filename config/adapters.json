@@ -27,7 +27,7 @@
       "invocation": "/octo:<command>",
       "implemented": true,
       "status": "verified",
-      "verification_basis": "Claude Code CLI plugin validation, golden hook parity suite, and native skill assembly tests",
+      "verification_basis": "Claude Code CLI (claude plugin validate --strict), golden hook parity suite, and native skill assembly tests",
       "notes": "Primary host with explicit-only slash commands, skills, and isolated guard hooks."
     },
     {
@@ -47,7 +47,7 @@
       "invocation": "$<skill>",
       "implemented": true,
       "status": "verified",
-      "verification_basis": "Codex plugin manifest contract tests, openai.yaml explicit-invocation policy checks, and hook-free verification",
+      "verification_basis": "Codex CLI local plugin discovery, test-codex-manifest.sh, test-codex-hook-compat.sh, and build-codex-skills.sh --check",
       "notes": "Hook-free plugin package with dedicated codex-skills tree and allow_implicit_invocation: false."
     },
     {

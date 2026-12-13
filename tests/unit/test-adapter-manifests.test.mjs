@@ -10,14 +10,16 @@ import {
     TABLE_BEGIN_MARKER,
     TABLE_END_MARKER,
     loadAdapterRegistry,
+    main,
     renderCompatibilityTable,
+    spliceCompatibilityTable,
     validateAdapterRegistry,
 } from '../../scripts/generate-compatibility-table.mjs';
 
 const ROOT = path.resolve(fileURLToPath(new URL('../../', import.meta.url)));
 const GENERATOR = path.join(ROOT, 'scripts', 'generate-compatibility-table.mjs');
 
-test('config/adapters.json passes registry validation and covers all 3 adapter tiers', () => {
+test('config/adapters.json passes registry validation, covers all 3 adapter tiers, and ships portable/ in npm package', () => {
     const registry = loadAdapterRegistry(ROOT);
     assert.doesNotThrow(() => validateAdapterRegistry(ROOT, registry));
 
@@ -32,6 +34,11 @@ test('config/adapters.json passes registry validation and covers all 3 adapter t
 
     const tier1 = registry.adapters.filter((a) => a.tier === 1).map((a) => a.id);
     assert.deepEqual(tier1, ['claude-code', 'codex']);
+
+    const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+    for (const requiredEntry of ['config/', 'portable/', 'scripts/']) {
+        assert.ok(pkg.files.includes(requiredEntry), `package.json files must include ${requiredEntry}`);
+    }
 });
 
 test('zero bundled hooks exist outside Claude Code and root hooks/hooks.json stays absent', () => {
@@ -60,7 +67,7 @@ test('portable/OCTOPUS.md stays within 60 lines, remains host-neutral, and keeps
     assert.ok(!raw.includes('/octo:'), 'portable/OCTOPUS.md must not assume Claude /octo: slash syntax');
 });
 
-test('compatibility table generator is deterministic and marks only verified CLI-tested hosts as verified', () => {
+test('compatibility table generator is deterministic, enforces single marker pairs, preserves CRLF, and cleans up failed writes', () => {
     const registry = loadAdapterRegistry(ROOT);
     const first = renderCompatibilityTable(registry);
     const second = renderCompatibilityTable(registry);
@@ -92,12 +99,50 @@ test('compatibility table generator is deterministic and marks only verified CLI
         const written = fs.readFileSync(target, 'utf8');
         assert.ok(written.startsWith('# Compatibility\n\n' + TABLE_BEGIN_MARKER + '\n'));
         assert.ok(written.endsWith(TABLE_END_MARKER + '\n\nFooter.\n'));
+
+        // Duplicate marker pairs must fail closed instead of ignoring the second block.
+        const dupFile = path.join(scratch, 'DUP.md');
+        fs.writeFileSync(
+            dupFile,
+            `${TABLE_BEGIN_MARKER}\n${first}${TABLE_END_MARKER}\n${TABLE_BEGIN_MARKER}\nold\n${TABLE_END_MARKER}\n`,
+            'utf8',
+        );
+        const dupCheck = spawnSync(process.execPath, [GENERATOR, '--root', ROOT, '--check', dupFile], { encoding: 'utf8' });
+        assert.equal(dupCheck.status, 1, 'duplicate marker pairs must fail --check');
+        assert.throws(() => spliceCompatibilityTable(fs.readFileSync(dupFile, 'utf8'), first), /Malformed or duplicate/);
+
+        // CRLF files stay CRLF on --out and pass --check.
+        const crlfFile = path.join(scratch, 'CRLF.md');
+        fs.writeFileSync(
+            crlfFile,
+            `# Compatibility\r\n\r\n${TABLE_BEGIN_MARKER}\r\nstale\r\n${TABLE_END_MARKER}\r\n`,
+            'utf8',
+        );
+        const crlfOut = spawnSync(process.execPath, [GENERATOR, '--root', ROOT, '--out', crlfFile], { encoding: 'utf8' });
+        assert.equal(crlfOut.status, 0, `CRLF --out failed: ${crlfOut.stderr}`);
+        const crlfContent = fs.readFileSync(crlfFile, 'utf8');
+        assert.equal(crlfContent.replace(/\r\n/g, '').includes('\n'), false, 'CRLF file must not contain bare LF');
+        const crlfCheck = spawnSync(process.execPath, [GENERATOR, '--root', ROOT, '--check', crlfFile], { encoding: 'utf8' });
+        assert.equal(crlfCheck.status, 0, `CRLF --check failed: ${crlfCheck.stderr}`);
+
+        // A failed rename must clean up the temporary file.
+        const failTarget = path.join(scratch, 'rename-fail.md');
+        const origRename = fs.renameSync;
+        fs.renameSync = () => {
+            throw new Error('simulated rename failure');
+        };
+        try {
+            assert.throws(() => main(['--root', ROOT, '--out', failTarget]), /simulated rename failure/);
+        } finally {
+            fs.renameSync = origRename;
+        }
+        assert.equal(fs.existsSync(`${failTarget}.tmp.${process.pid}`), false, 'failed rename must clean up temp file');
     } finally {
         fs.rmSync(scratch, { recursive: true, force: true });
     }
 });
 
-test('adapter registry validation fails closed on bundled non-Claude hooks, fake verified claims, oversized portable doc, and path traversal', () => {
+test('adapter registry validation fails closed on bundled non-Claude hooks, Tier 2 verified claims, malformed planned manifests, bad paths/types, and symlink escapes', () => {
     const base = loadAdapterRegistry(ROOT);
 
     // 1. Reject bundled_hooks=true on non-Claude adapter.
@@ -105,26 +150,58 @@ test('adapter registry validation fails closed on bundled non-Claude hooks, fake
     withHookedCodex.adapters.find((a) => a.id === 'codex').bundled_hooks = true;
     assert.throws(() => validateAdapterRegistry(ROOT, withHookedCodex), /bundled_hooks=false/);
 
-    // 2. Reject verified status without verification_basis.
-    const fakeVerified = structuredClone(base);
-    const cursor = fakeVerified.adapters.find((a) => a.id === 'cursor');
-    cursor.status = 'verified';
-    cursor.verification_basis = null;
-    assert.throws(() => validateAdapterRegistry(ROOT, fakeVerified), /verification_basis/);
+    // 2. Reject verified status on a Tier 2 host even with non-empty verification_basis.
+    const tier2Verified = structuredClone(base);
+    Object.assign(tier2Verified.adapters.find((a) => a.id === 'cursor'), {
+        status: 'verified',
+        verification_basis: 'Static manifest inspection only',
+    });
+    assert.throws(() => validateAdapterRegistry(ROOT, tier2Verified), /Tier 1/);
 
-    // 3. Reject path traversal in manifest_paths.
+    // 3. Reject verified status without verification_basis on a Tier 1 host.
+    const missingBasis = structuredClone(base);
+    missingBasis.adapters.find((a) => a.id === 'codex').verification_basis = null;
+    assert.throws(() => validateAdapterRegistry(ROOT, missingBasis), /verification_basis/);
+
+    // 4. Reject path traversal and bad field types across rule_target, context_file, target_skills_dir, invocation.
     const traversal = structuredClone(base);
     traversal.adapters.find((a) => a.id === 'codex').manifest_paths = ['../escape.json'];
     assert.throws(() => validateAdapterRegistry(ROOT, traversal), /escapes repository root/);
 
-    // 4. Reject non-Claude JSON manifest on disk containing a hooks field, and oversized portable doc.
+    const badRuleProject = structuredClone(base);
+    badRuleProject.adapters.find((a) => a.id === 'goose').rule_target.project = '../../etc/passwd';
+    assert.throws(() => validateAdapterRegistry(ROOT, badRuleProject), /rule_target\.project/);
+
+    const badRuleUser = structuredClone(base);
+    badRuleUser.adapters.find((a) => a.id === 'goose').rule_target.user = 23;
+    assert.throws(() => validateAdapterRegistry(ROOT, badRuleUser), /rule_target\.user/);
+
+    const badRuleUserTraversal = structuredClone(base);
+    badRuleUserTraversal.adapters.find((a) => a.id === 'goose').rule_target.user = '~/../escape';
+    assert.throws(() => validateAdapterRegistry(ROOT, badRuleUserTraversal), /rule_target\.user/);
+
+    const missingContext = structuredClone(base);
+    missingContext.adapters.find((a) => a.id === 'opencode').context_file = 'missing-file.md';
+    assert.throws(() => validateAdapterRegistry(ROOT, missingContext), /implemented context_file missing/);
+
+    const badTargetSkills = structuredClone(base);
+    badTargetSkills.adapters.find((a) => a.id === 'codex').target_skills_dir = 12;
+    assert.throws(() => validateAdapterRegistry(ROOT, badTargetSkills), /target_skills_dir/);
+
+    const badInvocation = structuredClone(base);
+    badInvocation.adapters.find((a) => a.id === 'codex').invocation = 123;
+    assert.throws(() => validateAdapterRegistry(ROOT, badInvocation), /codex: invocation/);
+
+    // 5. Reject malformed or hooked planned manifests, oversized portable doc, and symlink escapes.
     const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'octo-adapter-neg-'));
+    const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), 'octo-adapter-outside-'));
     try {
         fs.mkdirSync(path.join(scratch, 'portable'), { recursive: true });
         fs.mkdirSync(path.join(scratch, 'config'), { recursive: true });
         fs.mkdirSync(path.join(scratch, '.codex-plugin'), { recursive: true });
         fs.writeFileSync(path.join(scratch, 'portable', 'OCTOPUS.md'), 'line\n'.repeat(61), 'utf8');
         fs.writeFileSync(path.join(scratch, '.codex-plugin', 'plugin.json'), JSON.stringify({ name: 'x', hooks: {} }), 'utf8');
+        fs.writeFileSync(path.join(scratch, 'gemini-extension.json'), '{malformed', 'utf8');
 
         const fixtureRegistry = {
             schema_version: 1,
@@ -136,13 +213,46 @@ test('adapter registry validation fails closed on bundled non-Claude hooks, fake
                     ...base.adapters.find((a) => a.id === 'codex'),
                     skills_dir: null,
                 },
+                {
+                    ...base.adapters.find((a) => a.id === 'gemini-cli'),
+                },
             ],
         };
         assert.throws(
             () => validateAdapterRegistry(scratch, fixtureRegistry),
-            (err) => err instanceof Error && err.message.includes('61 lines') && err.message.includes('must not declare hooks'),
+            (err) => err instanceof Error
+                && err.message.includes('61 lines')
+                && err.message.includes('must not declare hooks')
+                && err.message.includes('gemini-cli:'),
         );
+
+        // Symlinked parent escaping root for a planned leaf and dangling symlinks must be rejected.
+        if (process.platform !== 'win32') {
+            fs.writeFileSync(path.join(scratch, 'portable', 'OCTOPUS.md'), 'line\n'.repeat(20), 'utf8');
+            fs.symlinkSync(outsideDir, path.join(scratch, 'escaped-parent'));
+            fs.symlinkSync(path.join(outsideDir, 'missing.json'), path.join(scratch, 'dangling.json'));
+
+            const symlinkRegistry = {
+                schema_version: 1,
+                portable_instructions: 'portable/OCTOPUS.md',
+                portable_skills_dir: 'portable-skills',
+                tiers: base.tiers,
+                adapters: [
+                    {
+                        ...base.adapters.find((a) => a.id === 'devin'),
+                        manifest_paths: ['escaped-parent/planned.json', 'dangling.json'],
+                    },
+                ],
+            };
+            assert.throws(
+                () => validateAdapterRegistry(scratch, symlinkRegistry),
+                (err) => err instanceof Error
+                    && err.message.includes('Resolved symlink escapes repository root')
+                    && err.message.includes('Dangling symlink not allowed'),
+            );
+        }
     } finally {
         fs.rmSync(scratch, { recursive: true, force: true });
+        fs.rmSync(outsideDir, { recursive: true, force: true });
     }
 });

@@ -23,6 +23,7 @@ const VALID_TIERS = new Set([1, 2, 3]);
 const VALID_MODES = new Set(['native-plugin', 'static-manifest', 'package-key', 'rule-file']);
 const VALID_STATUSES = new Set(['verified', 'static', 'planned']);
 const KEBAB_ID_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+const USER_HOME_PATH_RE = /^~\/(?:[^/\\\r\n\0]+\/)*[^/\\\r\n\0]+$/;
 
 /**
  * @typedef {Object} RuleTarget
@@ -61,7 +62,19 @@ const KEBAB_ID_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
  */
 
 /**
- * Resolve a repo-relative path and fail closed if it escapes root.
+ * Check whether target lies strictly inside or equals realRoot.
+ * @param {string} realRoot
+ * @param {string} target
+ * @returns {boolean}
+ */
+function isWithinRoot(realRoot, target) {
+    const rel = path.relative(realRoot, target);
+    return rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
+}
+
+/**
+ * Resolve a repo-relative POSIX path and fail closed if it escapes root,
+ * traverses a symlink outside root, or points at a dangling symlink.
  * @param {string} root
  * @param {string} entry
  * @returns {string}
@@ -70,24 +83,52 @@ export function resolveRepoRelativePath(root, entry) {
     if (typeof entry !== 'string' || !entry) {
         throw new Error(`Expected non-empty repo-relative path, got: ${JSON.stringify(entry)}`);
     }
-    if (path.posix.isAbsolute(entry) || path.win32.isAbsolute(entry) || /[:\\]/.test(entry)) {
+    if (path.posix.isAbsolute(entry) || path.win32.isAbsolute(entry) || /[:\\\r\n\0]/.test(entry)) {
         throw new Error(`Path must be repo-relative POSIX: ${entry}`);
     }
     const realRoot = fs.realpathSync(root);
     const resolved = path.resolve(realRoot, entry);
-    const rel = path.relative(realRoot, resolved);
-    if (rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
+    if (!isWithinRoot(realRoot, resolved)) {
         throw new Error(`Path escapes repository root: ${entry}`);
     }
-    if (fs.existsSync(resolved)) {
-        const realTarget = fs.realpathSync(resolved);
-        const realRel = path.relative(realRoot, realTarget);
-        if (realRel === '..' || realRel.startsWith(`..${path.sep}`) || path.isAbsolute(realRel)) {
-            throw new Error(`Resolved symlink escapes repository root: ${entry}`);
+
+    // Check every existing prefix up to and including resolved so symlinked
+    // parents of planned leaves and dangling symlinks cannot escape realRoot.
+    let probe = resolved;
+    while (true) {
+        const lstat = fs.lstatSync(probe, { throwIfNoEntry: false });
+        if (lstat) {
+            let realProbe;
+            try {
+                realProbe = fs.realpathSync(probe);
+            } catch {
+                throw new Error(`Dangling symlink not allowed: ${entry}`);
+            }
+            if (!isWithinRoot(realRoot, realProbe)) {
+                throw new Error(`Resolved symlink escapes repository root: ${entry}`);
+            }
+            const suffix = path.relative(probe, resolved);
+            return suffix ? path.resolve(realProbe, suffix) : realProbe;
         }
-        return realTarget;
+        const parent = path.dirname(probe);
+        if (parent === probe) {
+            return resolved;
+        }
+        probe = parent;
     }
-    return resolved;
+}
+
+/**
+ * Validate a user-home-relative POSIX path (~/<segments>) without traversal.
+ * @param {string} userPath
+ * @returns {boolean}
+ */
+function isSafeUserHomePath(userPath) {
+    if (typeof userPath !== 'string' || !USER_HOME_PATH_RE.test(userPath)) {
+        return false;
+    }
+    const segments = userPath.slice(2).split('/');
+    return segments.every((seg) => seg !== '' && seg !== '.' && seg !== '..');
 }
 
 /**
@@ -149,6 +190,17 @@ export function validateAdapterRegistry(root, registry) {
         }
     }
 
+    // Validate portable_skills_dir path syntax.
+    if (typeof registry.portable_skills_dir !== 'string' || !registry.portable_skills_dir) {
+        errors.push('portable_skills_dir must be a non-empty repo-relative path');
+    } else {
+        try {
+            resolveRepoRelativePath(root, registry.portable_skills_dir);
+        } catch (err) {
+            errors.push(`portable_skills_dir: ${err instanceof Error ? err.message : String(err)}`);
+        }
+    }
+
     if (!Array.isArray(registry.adapters) || registry.adapters.length === 0) {
         errors.push('adapters must be a non-empty array');
     } else {
@@ -182,6 +234,12 @@ export function validateAdapterRegistry(root, registry) {
             if (!VALID_STATUSES.has(adapter.status)) {
                 errors.push(`${label}: invalid status ${JSON.stringify(adapter.status)}`);
             }
+            if (typeof adapter.invocation !== 'string' || !adapter.invocation.trim()) {
+                errors.push(`${label}: invocation must be a non-empty string`);
+            }
+            if (typeof adapter.notes !== 'string') {
+                errors.push(`${label}: notes must be a string`);
+            }
 
             // Hard policy: zero bundled hooks outside Claude Code.
             if (adapter.id === 'claude-code') {
@@ -197,8 +255,11 @@ export function validateAdapterRegistry(root, registry) {
                 }
             }
 
-            // Strict verification honesty.
+            // Strict verification honesty: only CLI-tested Tier 1 hosts may claim verified.
             if (adapter.status === 'verified') {
+                if (adapter.tier !== 1) {
+                    errors.push(`${label}: status=verified is restricted to CLI-verified Tier 1 hosts`);
+                }
                 if (!adapter.implemented) {
                     errors.push(`${label}: status=verified requires implemented=true`);
                 }
@@ -211,19 +272,25 @@ export function validateAdapterRegistry(root, registry) {
                 errors.push(`${label}: status=planned requires implemented=false`);
             }
 
-            // Validate manifest_paths.
+            // Validate manifest_paths. Planned manifests may be absent, but any
+            // existing manifest file is still parsed and checked for forbidden hooks.
             if (!Array.isArray(adapter.manifest_paths)) {
                 errors.push(`${label}: manifest_paths must be an array`);
             } else {
                 for (const relPath of adapter.manifest_paths) {
                     try {
                         const resolved = resolveRepoRelativePath(root, relPath);
-                        if (adapter.implemented) {
-                            if (!fs.existsSync(resolved) || !fs.statSync(resolved).isFile()) {
-                                errors.push(`${label}: implemented manifest missing: ${relPath}`);
-                            } else if (adapter.id !== 'claude-code' && relPath.endsWith('.json')) {
+                        const exists = Boolean(fs.lstatSync(resolved, { throwIfNoEntry: false }));
+                        if (adapter.implemented && (!exists || !fs.statSync(resolved).isFile())) {
+                            errors.push(`${label}: implemented manifest missing: ${relPath}`);
+                        } else if (exists) {
+                            if (!fs.statSync(resolved).isFile()) {
+                                errors.push(`${label}: manifest path is not a regular file: ${relPath}`);
+                            } else if (relPath.endsWith('.json')) {
                                 const parsed = JSON.parse(fs.readFileSync(resolved, 'utf8'));
-                                if (parsed && typeof parsed === 'object' && Object.hasOwn(parsed, 'hooks')) {
+                                if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+                                    errors.push(`${label}: manifest ${relPath} must contain a JSON object`);
+                                } else if (adapter.id !== 'claude-code' && Object.hasOwn(parsed, 'hooks')) {
                                     errors.push(`${label}: non-Claude manifest ${relPath} must not declare hooks`);
                                 }
                             }
@@ -234,27 +301,56 @@ export function validateAdapterRegistry(root, registry) {
                 }
             }
 
-            // Validate Tier 3 rule_target metadata.
+            // Validate Tier 3 rule_target metadata (and forbid it on Tier 1/2).
             if (adapter.tier === 3) {
                 if (
                     !adapter.rule_target
-                    || typeof adapter.rule_target.project !== 'string'
-                    || !adapter.rule_target.project.trim()
+                    || typeof adapter.rule_target !== 'object'
                     || adapter.rule_target.format !== 'marker-block'
                 ) {
-                    errors.push(`${label}: Tier 3 adapter must declare rule_target with project path and format=marker-block`);
+                    errors.push(`${label}: Tier 3 adapter must declare rule_target with format=marker-block`);
+                } else {
+                    try {
+                        resolveRepoRelativePath(root, adapter.rule_target.project);
+                    } catch (err) {
+                        errors.push(`${label}: rule_target.project: ${err instanceof Error ? err.message : String(err)}`);
+                    }
+                    if (adapter.rule_target.user !== null && !isSafeUserHomePath(adapter.rule_target.user)) {
+                        errors.push(
+                            `${label}: rule_target.user must be null or a safe ~/ path, got: ${JSON.stringify(adapter.rule_target.user)}`,
+                        );
+                    }
                 }
+            } else if (adapter.rule_target !== null) {
+                errors.push(`${label}: non-Tier-3 adapter must set rule_target=null`);
             }
 
-            // Validate optional skills_dir when implemented.
-            if (adapter.implemented && adapter.skills_dir !== null) {
+            // Validate skills_dir, target_skills_dir, and context_file.
+            if (adapter.skills_dir !== null) {
                 try {
                     const resolvedSkills = resolveRepoRelativePath(root, adapter.skills_dir);
-                    if (!fs.existsSync(resolvedSkills) || !fs.statSync(resolvedSkills).isDirectory()) {
+                    if (adapter.implemented && (!fs.existsSync(resolvedSkills) || !fs.statSync(resolvedSkills).isDirectory())) {
                         errors.push(`${label}: implemented skills_dir missing: ${adapter.skills_dir}`);
                     }
                 } catch (err) {
-                    errors.push(`${label}: ${err instanceof Error ? err.message : String(err)}`);
+                    errors.push(`${label}: skills_dir: ${err instanceof Error ? err.message : String(err)}`);
+                }
+            }
+            if (adapter.target_skills_dir !== null) {
+                try {
+                    resolveRepoRelativePath(root, adapter.target_skills_dir);
+                } catch (err) {
+                    errors.push(`${label}: target_skills_dir: ${err instanceof Error ? err.message : String(err)}`);
+                }
+            }
+            if (adapter.context_file !== null) {
+                try {
+                    const resolvedContext = resolveRepoRelativePath(root, adapter.context_file);
+                    if (adapter.implemented && (!fs.existsSync(resolvedContext) || !fs.statSync(resolvedContext).isFile())) {
+                        errors.push(`${label}: implemented context_file missing: ${adapter.context_file}`);
+                    }
+                } catch (err) {
+                    errors.push(`${label}: context_file: ${err instanceof Error ? err.message : String(err)}`);
                 }
             }
         }
@@ -321,23 +417,48 @@ export function renderCompatibilityTable(registry) {
 }
 
 /**
- * Replace marker-delimited table block if present, otherwise return raw table.
+ * Count non-overlapping occurrences of needle in haystack.
+ * @param {string} haystack
+ * @param {string} needle
+ * @returns {number}
+ */
+function countOccurrences(haystack, needle) {
+    let count = 0;
+    let pos = 0;
+    while (true) {
+        const idx = haystack.indexOf(needle, pos);
+        if (idx === -1) return count;
+        count += 1;
+        pos = idx + needle.length;
+    }
+}
+
+/**
+ * Replace a single marker-delimited table block if present, otherwise return raw table.
+ * Rejects malformed or duplicate marker pairs and preserves CRLF line endings.
  * @param {string} existingContent
  * @param {string} tableMarkdown
  * @returns {string}
  */
 export function spliceCompatibilityTable(existingContent, tableMarkdown) {
+    const eol = existingContent.includes('\r\n') ? '\r\n' : '\n';
+    const normalizedTable = eol === '\r\n'
+        ? tableMarkdown.replace(/\r?\n/g, '\r\n')
+        : tableMarkdown.replace(/\r\n/g, '\n');
+
+    const beginCount = countOccurrences(existingContent, TABLE_BEGIN_MARKER);
+    const endCount = countOccurrences(existingContent, TABLE_END_MARKER);
+    if (beginCount === 0 && endCount === 0) {
+        return normalizedTable;
+    }
     const beginIdx = existingContent.indexOf(TABLE_BEGIN_MARKER);
     const endIdx = existingContent.indexOf(TABLE_END_MARKER);
-    if (beginIdx === -1 && endIdx === -1) {
-        return tableMarkdown;
-    }
-    if (beginIdx === -1 || endIdx === -1 || endIdx < beginIdx) {
-        throw new Error('Malformed compatibility table markers in target file');
+    if (beginCount !== 1 || endCount !== 1 || endIdx < beginIdx) {
+        throw new Error('Malformed or duplicate compatibility table markers in target file');
     }
     const before = existingContent.slice(0, beginIdx + TABLE_BEGIN_MARKER.length);
     const after = existingContent.slice(endIdx);
-    return `${before}\n${tableMarkdown}${after}`;
+    return `${before}${eol}${normalizedTable}${after}`;
 }
 
 /**
@@ -393,8 +514,16 @@ export function main(argv) {
         const existing = fs.existsSync(outFile) ? fs.readFileSync(outFile, 'utf8') : '';
         const nextContent = existing ? spliceCompatibilityTable(existing, table) : table;
         const tmpFile = `${outFile}.tmp.${process.pid}`;
-        fs.writeFileSync(tmpFile, nextContent, 'utf8');
-        fs.renameSync(tmpFile, outFile);
+        let renamed = false;
+        try {
+            fs.writeFileSync(tmpFile, nextContent, 'utf8');
+            fs.renameSync(tmpFile, outFile);
+            renamed = true;
+        } finally {
+            if (!renamed) {
+                fs.rmSync(tmpFile, { force: true });
+            }
+        }
         return 0;
     }
 
