@@ -228,20 +228,24 @@ install_statusline() {
         return 1
     fi
 
+    if [[ -L "$dst" ]]; then
+        echo "ERROR: $dst is a symlink; refusing to overwrite its target. Remove it and re-run." >&2
+        return 1
+    fi
     mkdir -p "$(dirname "$dst")"
     cp "$src" "$dst"
     chmod +x "$dst"
     echo "✓ Installed statusline resolver to $dst"
 
-    # Repair a stale versioned statusLine with the JSON-safe migrator, never sed.
+    # Let the JSON-safe migrator decide whether repair is needed; it is a no-op otherwise.
     local settings="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json"
-    if [[ -f "$settings" ]] && grep -qE "$OCTO_STALE_STATUSLINE_RE" "$settings" 2>/dev/null; then
+    if [[ -f "$settings" ]]; then
         if has_cmd node; then
-            if ! node "$PLUGIN_ROOT/scripts/statusline-migrate.mjs" migrate --mode legacy --apply --settings "$settings"; then
+            if ! node "$PLUGIN_ROOT/scripts/statusline-migrate.mjs" migrate --mode legacy --apply --settings="$settings"; then
                 echo "⚠ Could not repair settings.json. Preview with: octopus statusline migrate --mode legacy --dry-run"
             fi
-        else
-            echo "⚠ settings.json has a versioned statusline path. With Node.js installed, run: octopus statusline migrate --mode legacy --apply"
+        elif grep -qE "$OCTO_STALE_STATUSLINE_RE" "$settings" 2>/dev/null; then
+            echo "⚠ settings.json may have a versioned statusline path. With Node.js installed, run: octopus statusline migrate --mode legacy --apply"
         fi
     fi
 }

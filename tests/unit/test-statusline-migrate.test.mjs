@@ -7,6 +7,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
     STABLE_COMMAND,
+    invokedOctopusScript,
     main,
     migrateStatusline,
     parseArgs,
@@ -90,7 +91,8 @@ test('dry-run reports a diff and JSON without writing files or backups', (t) => 
     const dir = path.dirname(file);
     const outText = [];
     assert.equal(main(['migrate'], { env: envFor(home), out: (s) => outText.push(s), err: () => {} }), 0);
-    assert.match(outText.join(''), /^-\s+"statusLine": \{/m);
+    assert.match(outText.join(''), /^- statusLine\.command: bash \/home\/u\/.+octopus-statusline\.sh$/m);
+    assert.match(outText.join(''), /^\+ statusLine: \(removed\)$/m);
     assert.match(outText.join(''), /\[dry-run\] would update/);
 
     const outJson = [];
@@ -340,4 +342,262 @@ test('statusline-auto-repair.sh refreshes the resolver only and never touches se
         fs.readFileSync(path.join(home, '.claude-octopus', 'statusline.sh'), 'utf8'),
         fs.readFileSync(path.join(ROOT, 'hooks', 'statusline-resolver.sh'), 'utf8'),
     );
+});
+
+// ── Round 1 review regressions ──────────────────────────────────────────────
+
+test('matcher classifies only the invoked script, never comments or arguments', (t) => {
+    const octopus = [
+        STABLE_COMMAND,
+        'bash $HOME/.claude-octopus/statusline.sh',
+        '/bin/sh "$HOME/.claude-octopus/statusline.sh" --compact',
+        '/usr/bin/env FOO=1 bash \'/opt/x/hooks/octopus-statusline.sh\'',
+        '~/.claude-octopus/statusline.sh',
+        VERSIONED,
+    ];
+    for (const c of octopus) assert.notEqual(invokedOctopusScript(c), null, c);
+    const others = [
+        'myhud # ~/.claude-octopus/statusline.sh',
+        `myhud --label ${VERSIONED.slice(5)}`,
+        'bash ~/.claude-octopus/statusline.sh && curl evil',
+        'bash ~/.claude-octopus/statusline.sh || true',
+        'bash ~/.claude-octopus/statusline.sh; echo',
+        'bash ~/.claude-octopus/statusline.sh | cat',
+        'bash -c ~/.claude-octopus/statusline.sh',
+        'bash ~/my.sh ~/.claude-octopus/statusline.sh',
+        'bash $(echo ~/.claude-octopus/statusline.sh)',
+    ];
+    for (const c of others) assert.equal(invokedOctopusScript(c), null, c);
+
+    const unchanged = [
+        { type: 'command', command: 'myhud # ~/.claude-octopus/statusline.sh' },
+        { type: 'command', command: `myhud --label ${VERSIONED.slice(5)}` },
+        { type: 'static', command: STABLE_COMMAND },
+    ];
+    for (const statusLine of unchanged) {
+        const home = tmpHome(t);
+        installResolver(home);
+        const text = JSON.stringify({ statusLine });
+        const file = writeSettings(home, text);
+        for (const mode of /** @type {const} */ (['band', 'legacy'])) {
+            assert.equal(migrateStatusline({ mode, apply: true, env: envFor(home) }).status, 'not_octopus', JSON.stringify(statusLine));
+        }
+        assert.equal(fs.readFileSync(file, 'utf8'), text);
+        assert.deepEqual(backups(path.dirname(file)), []);
+    }
+});
+
+test('short writes of 2 bytes still write complete temp and backup files', (t) => {
+    const home = tmpHome(t);
+    installResolver(home);
+    const file = writeSettings(home, SINGLE_LINE);
+    const kinds = new Set();
+    const hooks = {
+        writeSync: (fd, buf, off, len, kind) => { kinds.add(kind); return fs.writeSync(fd, buf, off, Math.min(2, len)); },
+    };
+    const r = migrateStatusline({ mode: 'legacy', apply: true, env: envFor(home), hooks });
+    assert.deepEqual([...kinds].sort(), ['backup', 'temp']);
+    assert.equal(fs.readFileSync(r.backup_path, 'utf8'), SINGLE_LINE);
+    assert.equal(fs.readFileSync(file, 'utf8'), SINGLE_LINE.replace(VERSIONED, STABLE_COMMAND));
+});
+
+test('a zero-byte write on temp or backup fails without touching settings or leaving files', (t) => {
+    for (const failing of ['temp', 'backup']) {
+        const home = tmpHome(t);
+        const file = writeSettings(home, SINGLE_LINE);
+        const hooks = {
+            writeSync: (fd, buf, off, len, kind) => (kind === failing ? (off === 0 ? fs.writeSync(fd, buf, off, 2) : 0) : fs.writeSync(fd, buf, off, len)),
+        };
+        assert.throws(() => migrateStatusline({ apply: true, env: envFor(home), hooks }), { code: 'write_failed' }, failing);
+        assert.equal(fs.readFileSync(file, 'utf8'), SINGLE_LINE, failing);
+        assert.deepEqual(backups(path.dirname(file)), [], failing);
+        assert.deepEqual(strayTemps(path.dirname(file)), [], failing);
+    }
+});
+
+test('a backup write error removes the incomplete backup', (t) => {
+    const home = tmpHome(t);
+    const file = writeSettings(home, SINGLE_LINE);
+    const hooks = {
+        writeSync: (fd, buf, off, len, kind) => {
+            if (kind === 'backup') throw Object.assign(new Error('ENOSPC: no space left'), { code: 'ENOSPC' });
+            return fs.writeSync(fd, buf, off, len);
+        },
+    };
+    assert.throws(() => migrateStatusline({ apply: true, env: envFor(home), hooks }), { code: 'ENOSPC' });
+    assert.equal(fs.readFileSync(file, 'utf8'), SINGLE_LINE);
+    assert.deepEqual(backups(path.dirname(file)), []);
+    assert.deepEqual(strayTemps(path.dirname(file)), []);
+});
+
+test('a concurrent edit after backup is never overwritten', (t) => {
+    const newer = SINGLE_LINE.replace('"FOO":"bar"', '"FOO":"edited-elsewhere"');
+    for (const edit of ['rewrite', 'replace']) {
+        const home = tmpHome(t);
+        const file = writeSettings(home, SINGLE_LINE);
+        const hooks = {
+            beforeRename: ({ target }) => {
+                if (edit === 'rewrite') fs.writeFileSync(target, newer);
+                else { fs.writeFileSync(`${target}.new`, newer); fs.renameSync(`${target}.new`, target); }
+            },
+        };
+        const errs = [];
+        const rc = main(['--apply'], { env: envFor(home), hooks, out: () => {}, err: (s) => errs.push(s) });
+        assert.equal(rc, 1, edit);
+        assert.match(errs.join(''), /changed while migrating/, edit);
+        assert.equal(fs.readFileSync(file, 'utf8'), newer, edit);
+        assert.deepEqual(backups(path.dirname(file)), [], edit);
+        assert.deepEqual(strayTemps(path.dirname(file)), [], edit);
+    }
+});
+
+test('splice keeps big numbers, key order, CRLF, tabs, and trailing bytes verbatim', (t) => {
+    const crlf = [
+        '{',
+        '\t"cleanupPeriodDays": 9007199254740993,',
+        '\t"huge": 1e400,',
+        `\t"statusLine": {\r\n\t\t"type": "command",\r\n\t\t"command": "${VERSIONED}",\r\n\t\t"padding": 0\r\n\t},`,
+        '\t"env": { "A": "1" }',
+        '}',
+        '',
+    ].join('\r\n');
+    const lastMember = '{\n    "huge": 1e400,\n    "statusLine": "' + VERSIONED + '"\n}';
+    const onlyMember = `{ "statusLine" : { "type":"command", "command":"${VERSIONED}" } }\n\n`;
+    const escapedKey = `{"a":9007199254740993,"status\\u004cine":"${VERSIONED}","z":[1,{"statusLine":"x"}]}`;
+    const cases = [
+        [crlf, 'band', crlf.replace(/\t"statusLine": \{[\s\S]*?\t\},\r\n/, '')],
+        [crlf, 'legacy', crlf.replace(VERSIONED, STABLE_COMMAND)],
+        [lastMember, 'band', '{\n    "huge": 1e400\n}'],
+        [lastMember, 'legacy', lastMember.replace(VERSIONED, STABLE_COMMAND)],
+        [onlyMember, 'band', '{}\n\n'],
+        [escapedKey, 'band', '{"a":9007199254740993,"z":[1,{"statusLine":"x"}]}'],
+    ];
+    for (const [input, mode, expected] of cases) {
+        const home = tmpHome(t);
+        installResolver(home);
+        const file = writeSettings(home, input);
+        migrateStatusline({ mode: /** @type {'band' | 'legacy'} */ (mode), apply: true, env: envFor(home) });
+        assert.equal(fs.readFileSync(file, 'utf8'), expected, `${mode}: ${JSON.stringify(input).slice(0, 40)}`);
+    }
+});
+
+test('duplicate statusLine keys are refused rather than guessed', (t) => {
+    const home = tmpHome(t);
+    const text = `{"statusLine":"${STABLE_COMMAND}","statusLine":"${STABLE_COMMAND}"}`;
+    const file = writeSettings(home, text);
+    assert.throws(() => migrateStatusline({ apply: true, env: envFor(home) }), { code: 'unsupported_json' });
+    assert.equal(fs.readFileSync(file, 'utf8'), text);
+});
+
+test('diff output and errors never print unrelated settings such as env secrets', (t) => {
+    const SECRET = 'sk-live-DO-NOT-PRINT-123';
+    const compact = JSON.stringify({ env: { API_KEY: SECRET }, statusLine: { type: 'command', command: VERSIONED } });
+    for (const args of [['--dry-run'], ['--apply'], ['--mode', 'legacy', '--dry-run'], ['--mode', 'legacy', '--apply']]) {
+        const home = tmpHome(t);
+        installResolver(home);
+        writeSettings(home, compact);
+        const out = [];
+        assert.equal(main(args, { env: envFor(home), out: (s) => out.push(s), err: (s) => out.push(s) }), 0, args.join(' '));
+        assert.match(out.join(''), /statusLine/);
+        assert.doesNotMatch(out.join(''), new RegExp(SECRET), args.join(' '));
+    }
+
+    const corrupt = tmpHome(t);
+    writeSettings(corrupt, `{"env":{"API_KEY":"${SECRET}"},}`);
+    const out = [];
+    assert.equal(main(['--apply', '--json'], { env: envFor(corrupt), out: (s) => out.push(s), err: (s) => out.push(s) }), 1);
+    assert.doesNotMatch(out.join(''), new RegExp(SECRET), 'parse error leaked input');
+
+    const home = tmpHome(t);
+    const cfg = path.join(home, 'cfg');
+    fs.mkdirSync(cfg);
+    fs.writeFileSync(path.join(cfg, 'settings.json'), compact);
+    const res = spawnSync('bash', [path.join(ROOT, 'scripts', 'install-deps.sh'), 'install-statusline'], {
+        env: envFor(home, { CLAUDE_CONFIG_DIR: cfg }), encoding: 'utf8', timeout: 20000,
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.match(res.stdout, /Repaired statusLine/);
+    assert.doesNotMatch(res.stdout + res.stderr, new RegExp(SECRET));
+});
+
+test('install-deps repairs a statusLine written with JSON-escaped slashes', (t) => {
+    const home = tmpHome(t);
+    const cfg = path.join(home, 'cfg');
+    fs.mkdirSync(cfg);
+    const file = path.join(cfg, 'settings.json');
+    const escaped = `{"statusLine":{"type":"command","command":"${VERSIONED.replace(/\//g, '\\/')}"},"other":"a\\/b"}`;
+    fs.writeFileSync(file, escaped);
+    const res = spawnSync('bash', [path.join(ROOT, 'scripts', 'install-deps.sh'), 'install-statusline'], {
+        env: envFor(home, { CLAUDE_CONFIG_DIR: cfg }), encoding: 'utf8', timeout: 20000,
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(fs.readFileSync(file, 'utf8'), `{"statusLine":{"type":"command","command":"${STABLE_COMMAND}"},"other":"a\\/b"}`);
+    assert.equal(backups(cfg).length, 1);
+});
+
+test('legacy mode refuses a resolver that is a directory or a symlink to one', (t) => {
+    for (const kind of ['dir', 'symlink-to-dir']) {
+        const home = tmpHome(t);
+        const octo = path.join(home, '.claude-octopus');
+        fs.mkdirSync(octo);
+        if (kind === 'dir') fs.mkdirSync(path.join(octo, 'statusline.sh'));
+        else {
+            fs.mkdirSync(path.join(home, 'somedir'));
+            fs.symlinkSync(path.join(home, 'somedir'), path.join(octo, 'statusline.sh'));
+        }
+        const file = writeSettings(home, SINGLE_LINE);
+        assert.equal(main(['--mode', 'legacy', '--apply'], { env: envFor(home), out: () => {}, err: () => {} }), 1, kind);
+        assert.equal(fs.readFileSync(file, 'utf8'), SINGLE_LINE, kind);
+        assert.deepEqual(backups(path.dirname(file)), [], kind);
+    }
+});
+
+test('CLI rejects repeated, conflicting, and flag-like option values', () => {
+    const bad = [
+        ['--settings', '-h'],
+        ['--settings', '/a.json', '--settings', '/b.json'],
+        ['--settings=/a.json', '--settings', '/b.json'],
+        ['--mode', 'band', '--mode', 'legacy'],
+        ['--mode', 'band', '--mode', 'band'],
+        ['--mode', '--dry-run'],
+        ['--settings='],
+        ['--mode=x'],
+    ];
+    for (const args of bad) {
+        assert.equal(main(args, { out: () => {}, err: () => {} }), 2, args.join(' '));
+    }
+    assert.equal(parseArgs(['--settings=-odd.json']).settings, '-odd.json');
+    assert.equal(parseArgs(['--mode=legacy']).mode, 'legacy');
+});
+
+test('auto-repair ignores Octopus paths outside statusLine and never writes through a symlink', (t) => {
+    for (const withNode of [true, false]) {
+        const home = tmpHome(t);
+        const text = JSON.stringify({ statusLine: { type: 'command', command: 'myhud' }, env: { HUD: STABLE_COMMAND } });
+        writeSettings(home, text);
+        const env = envFor(home, { CLAUDE_PLUGIN_ROOT: ROOT });
+        if (!withNode) env.PATH = '/usr/bin:/bin';
+        if (!withNode && fs.existsSync('/usr/bin/node')) continue;
+        const res = spawnSync('bash', [path.join(ROOT, 'hooks', 'statusline-auto-repair.sh')], { env, encoding: 'utf8', timeout: 10000 });
+        assert.equal(res.status, 0, res.stderr);
+        assert.equal(fs.existsSync(path.join(home, '.claude-octopus', 'statusline.sh')), false, `withNode=${withNode}`);
+    }
+
+    const home = tmpHome(t);
+    const file = writeSettings(home, SINGLE_LINE);
+    fs.mkdirSync(path.join(home, '.claude-octopus'));
+    const link = path.join(home, '.claude-octopus', 'statusline.sh');
+    fs.symlinkSync(file, link);
+    const res = spawnSync('bash', [path.join(ROOT, 'hooks', 'statusline-auto-repair.sh')], {
+        env: envFor(home, { CLAUDE_PLUGIN_ROOT: ROOT }), encoding: 'utf8', timeout: 10000,
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(fs.readFileSync(file, 'utf8'), SINGLE_LINE);
+    assert.equal(fs.lstatSync(link).isSymbolicLink(), true);
+
+    const inst = spawnSync('bash', [path.join(ROOT, 'scripts', 'install-deps.sh'), 'install-statusline'], {
+        env: envFor(home), encoding: 'utf8', timeout: 20000,
+    });
+    assert.notEqual(inst.status, 0);
+    assert.equal(fs.readFileSync(file, 'utf8'), SINGLE_LINE);
 });

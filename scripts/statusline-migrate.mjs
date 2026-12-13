@@ -3,10 +3,12 @@
 /**
  * Claude Octopus statusline migration for Claude Code settings.json.
  *
- * Zero external dependencies (Node 20+ built-ins only). Parses settings.json as
- * JSON, changes only the statusLine key, and writes through a backup plus a
- * same-directory temp file, fsync, and atomic rename. A symlinked settings.json
- * stays a symlink; its resolved target is updated instead.
+ * Zero external dependencies (Node 20+ built-ins only). Validates settings.json
+ * with JSON.parse, then splices only the top-level statusLine entry (band) or
+ * only its command string (legacy) by exact character span, so every other
+ * byte stays verbatim. Writes through a backup plus a same-directory temp file,
+ * fsync, a concurrent-change check, and atomic rename. A symlinked
+ * settings.json stays a symlink; its resolved target is updated instead.
  *
  * Usage:
  *   octopus statusline migrate [--dry-run | --apply] [--settings <path>]
@@ -27,8 +29,7 @@ import { fileURLToPath } from 'node:url';
 
 export const STABLE_COMMAND = 'bash ~/.claude-octopus/statusline.sh';
 export const MAX_SETTINGS_BYTES = 5 * 1024 * 1024;
-const OCTOPUS_RE = /claude-octopus\/statusline\.sh|(?:^|[\s/"'])hooks\/octopus-statusline\.sh/;
-const VERSIONED_CACHE_RE = /plugins\/cache\/[^/\s"']+\/octo\/[^/\s"']+\/hooks\/octopus-statusline\.sh/;
+const VERSIONED_CACHE_RE = /(?:^|\/)plugins\/cache\/[^/]+\/octo\/[^/]+\/hooks\/octopus-statusline\.sh$/;
 const UTF8 = new TextDecoder('utf-8', { fatal: true });
 
 export const USAGE = `Usage: octopus statusline migrate [--dry-run | --apply] [--settings <path>] [--mode <band|legacy>] [--json] [--help]
@@ -38,7 +39,7 @@ Migrate the Octopus statusLine entry in Claude Code settings.json.
   --dry-run          Show the change without writing anything (default)
   --apply            Back up settings.json, then write the change atomically
   --settings <path>  settings.json to edit (default: $CLAUDE_CONFIG_DIR/settings.json,
-                     then ~/.claude/settings.json)
+                     then ~/.claude/settings.json); use --settings=<path> for a path starting with -
   --mode band        Remove the Octopus statusLine entry so the native band takes over (default)
   --mode legacy      Repair a stale versioned cache path to ${STABLE_COMMAND}
   --json             Print a JSON result
@@ -50,6 +51,10 @@ Exit codes: 0 success or nothing to do, 1 refused or failed, 2 usage error.
 /**
  * @typedef {'band' | 'legacy'} Mode
  * @typedef {{ help: boolean, apply: boolean, json: boolean, mode: Mode, settings: string | null }} CliOptions
+ * @typedef {{
+ *   writeSync?: (fd: number, buf: Buffer, offset: number, length: number, kind: 'backup' | 'temp') => number,
+ *   beforeRename?: (info: { target: string, backup: string, tmp: string }) => void,
+ * }} TestHooks
  * @typedef {{
  *   status: 'migrated' | 'repaired' | 'already_migrated' | 'no_settings' | 'no_statusline' | 'not_octopus',
  *   mode: Mode,
@@ -80,22 +85,40 @@ export function parseArgs(argv) {
     /** @type {CliOptions} */
     const opts = { help: false, apply: false, json: false, mode: 'band', settings: null };
     let dryRun = false;
+    let sawMode = false;
     const args = [...argv];
     if (args[0] === 'migrate') args.shift();
     while (args.length) {
-        const arg = /** @type {string} */ (args.shift());
+        let arg = /** @type {string} */ (args.shift());
+        /** @type {string | undefined} */
+        let value;
+        const eq = arg.indexOf('=');
+        if (eq > 0 && (arg.startsWith('--settings=') || arg.startsWith('--mode='))) {
+            value = arg.slice(eq + 1);
+            arg = arg.slice(0, eq);
+            if (value === '') throw new MigrateError(`${arg} requires a value`, 'usage');
+        }
         if (arg === '--help' || arg === '-h') opts.help = true;
         else if (arg === '--dry-run') dryRun = true;
         else if (arg === '--apply') opts.apply = true;
         else if (arg === '--json') opts.json = true;
         else if (arg === '--settings' || arg === '--mode') {
-            const value = args.shift();
-            if (value === undefined || value === '' || value.startsWith('--')) {
-                throw new MigrateError(`${arg} requires a value`, 'usage');
+            if (value === undefined) {
+                value = args.shift();
+                // A separate value that looks like a flag is almost always a missing value.
+                if (value === undefined || value === '' || value.startsWith('-')) {
+                    throw new MigrateError(`${arg} requires a value`, 'usage');
+                }
             }
-            if (arg === '--settings') opts.settings = value;
-            else if (value === 'band' || value === 'legacy') opts.mode = value;
-            else throw new MigrateError(`unknown --mode: ${value} (expected band or legacy)`, 'usage');
+            if (arg === '--settings') {
+                if (opts.settings !== null) throw new MigrateError('--settings given more than once', 'usage');
+                opts.settings = value;
+            } else {
+                if (sawMode) throw new MigrateError('--mode given more than once', 'usage');
+                sawMode = true;
+                if (value === 'band' || value === 'legacy') opts.mode = value;
+                else throw new MigrateError(`unknown --mode: ${value} (expected band or legacy)`, 'usage');
+            }
         } else {
             throw new MigrateError(`unknown argument: ${arg}`, 'usage');
         }
@@ -114,42 +137,182 @@ export function resolveSettingsPath(explicit, env) {
     return path.join(env.HOME || os.homedir(), '.claude', 'settings.json');
 }
 
-/** @param {unknown} statusLine */
+/**
+ * Split a shell command into words. Returns null for anything beyond a single
+ * simple command: chaining, pipes, background, substitution, or newlines.
+ * @param {string} command
+ * @returns {string[] | null}
+ */
+export function shellWords(command) {
+    /** @type {string[]} */
+    const words = [];
+    let cur = '';
+    let inWord = false;
+    for (let i = 0; i < command.length; i++) {
+        const c = command[i];
+        if (c === "'") {
+            const end = command.indexOf("'", i + 1);
+            if (end < 0) return null;
+            cur += command.slice(i + 1, end);
+            inWord = true;
+            i = end;
+        } else if (c === '"') {
+            inWord = true;
+            for (i++; ; i++) {
+                if (i >= command.length) return null;
+                const d = command[i];
+                if (d === '"') break;
+                if (d === '`' || (d === '$' && command[i + 1] === '(')) return null;
+                if (d === '\\' && i + 1 < command.length && '"\\$`\n'.includes(command[i + 1])) cur += command[++i];
+                else cur += d;
+            }
+        } else if (c === '\\') {
+            if (i + 1 >= command.length || command[i + 1] === '\n') return null;
+            cur += command[++i];
+            inWord = true;
+        } else if (c === ' ' || c === '\t') {
+            if (inWord) words.push(cur);
+            cur = '';
+            inWord = false;
+        } else if (c === '#' && !inWord) {
+            break;
+        } else if (';&|\n\r`'.includes(c) || (c === '$' && command[i + 1] === '(')) {
+            return null;
+        } else {
+            cur += c;
+            inWord = true;
+        }
+    }
+    if (inWord) words.push(cur);
+    return words;
+}
+
+/** @param {string} script */
+function isOctopusScript(script) {
+    if (/(?:^|\/)hooks\/octopus-statusline\.sh$/.test(script)) return true;
+    return /^(?:~|\$HOME|\$\{HOME\}|\/.*)\/\.claude-octopus\/statusline\.sh$/.test(script);
+}
+
+/**
+ * The Octopus script a statusLine command invokes, or null when the invoked
+ * program is anything else. Only the executable position counts: an Octopus
+ * path in a comment or an argument to another tool does not.
+ * @param {string} command
+ * @returns {string | null}
+ */
+export function invokedOctopusScript(command) {
+    const words = shellWords(command);
+    if (!words || !words.length) return null;
+    let i = 0;
+    const assignment = /^[A-Za-z_][A-Za-z0-9_]*=/;
+    while (i < words.length && assignment.test(words[i])) i++;
+    if (words[i] === 'env' || words[i] === '/usr/bin/env') {
+        i++;
+        while (i < words.length && assignment.test(words[i])) i++;
+    }
+    if (/^(?:(?:\/usr)?\/bin\/)?(?:bash|sh)$/.test(words[i] || '')) i++;
+    const script = words[i];
+    return script !== undefined && isOctopusScript(script) ? script : null;
+}
+
+/**
+ * The command of a statusLine value, or null when it is not a command statusLine.
+ * @param {unknown} statusLine
+ */
 function statusCommand(statusLine) {
     if (typeof statusLine === 'string') return statusLine;
     if (statusLine && typeof statusLine === 'object' && !Array.isArray(statusLine)) {
         const s = /** @type {Record<string, unknown>} */ (statusLine);
-        if (s.type === 'command' && typeof s.command === 'string') return s.command;
+        if ('type' in s && s.type !== 'command') return null;
+        if (typeof s.command === 'string') return s.command;
     }
     return null;
 }
 
-/** @param {string} text */
-function detectFormat(text) {
-    const trailingNewline = /\n$/.test(text);
-    const body = text.replace(/\s+$/, '');
-    if (!body.includes('\n')) return { indent: /** @type {string | number} */ (0), trailingNewline };
-    const m = /^\{[ \t]*\r?\n([ \t]+)\S/.exec(body);
-    return { indent: m ? m[1] : 2, trailingNewline };
+// ── Exact JSON span locator (input already validated by JSON.parse) ──────────
+
+/** @param {string} text @param {number} i */
+function skipWs(text, i) {
+    while (i < text.length && (text[i] === ' ' || text[i] === '\t' || text[i] === '\n' || text[i] === '\r')) i++;
+    return i;
+}
+
+/** @param {string} text @param {number} i index of the opening quote */
+function stringEnd(text, i) {
+    for (i++; ; i++) {
+        if (text[i] === '\\') i++;
+        else if (text[i] === '"') return i + 1;
+    }
+}
+
+/** @param {string} text @param {number} i */
+function valueEnd(text, i) {
+    const c = text[i];
+    if (c === '"') return stringEnd(text, i);
+    if (c === '{' || c === '[') {
+        let depth = 0;
+        for (; ; i++) {
+            const d = text[i];
+            if (d === '"') i = stringEnd(text, i) - 1;
+            else if (d === '{' || d === '[') depth++;
+            else if (d === '}' || d === ']') {
+                if (--depth === 0) return i + 1;
+            }
+        }
+    }
+    while (i < text.length && !',}] \t\r\n'.includes(text[i])) i++;
+    return i;
 }
 
 /**
- * Single-hunk diff: only statusLine changes, so common prefix and suffix lines frame it.
- * @param {string} before @param {string} after @param {string} label
+ * Members of the JSON object whose opening brace is at `open`.
+ * @param {string} text @param {number} open
  */
-function lineDiff(before, after, label) {
-    const a = before.split('\n');
-    const b = after.split('\n');
-    let start = 0;
-    while (start < a.length && start < b.length && a[start] === b[start]) start++;
-    let endA = a.length;
-    let endB = b.length;
-    while (endA > start && endB > start && a[endA - 1] === b[endB - 1]) { endA--; endB--; }
-    const lines = [`--- ${label}`, `+++ ${label} (after)`, `@@ -${start + 1},${endA - start} +${start + 1},${endB - start} @@`];
-    for (const line of a.slice(start, endA)) lines.push(`-${line}`);
-    for (const line of b.slice(start, endB)) lines.push(`+${line}`);
-    return `${lines.join('\n')}\n`;
+function objectMembers(text, open) {
+    /** @type {{ key: string, keyStart: number, valueStart: number, valueEnd: number }[]} */
+    const members = [];
+    let i = skipWs(text, open + 1);
+    if (text[i] === '}') return { open, close: i, members };
+    for (;;) {
+        const keyStart = i;
+        const keyEnd = stringEnd(text, i);
+        const key = JSON.parse(text.slice(keyStart, keyEnd));
+        i = skipWs(text, keyEnd) + 1; // past ':'
+        const valueStart = skipWs(text, i);
+        const end = valueEnd(text, valueStart);
+        members.push({ key, keyStart, valueStart, valueEnd: end });
+        i = skipWs(text, end);
+        if (text[i] === '}') return { open, close: i, members };
+        i = skipWs(text, i + 1); // past ','
+    }
 }
+
+/**
+ * @param {ReturnType<typeof objectMembers>} obj @param {string} key
+ */
+function uniqueMember(obj, key) {
+    const found = obj.members.filter((m) => m.key === key);
+    if (found.length > 1) throw new MigrateError(`settings.json has duplicate "${key}" keys; edit it by hand`, 'unsupported_json');
+    return found[0] || null;
+}
+
+/**
+ * Remove member `idx` and exactly one adjoining comma, leaving other bytes as is.
+ * @param {string} text @param {ReturnType<typeof objectMembers>} obj @param {number} idx
+ */
+function spliceOutMember(text, obj, idx) {
+    const { members } = obj;
+    if (members.length === 1) return text.slice(0, obj.open + 1) + text.slice(obj.close);
+    if (idx < members.length - 1) return text.slice(0, members[idx].keyStart) + text.slice(members[idx + 1].keyStart);
+    return text.slice(0, members[idx - 1].valueEnd) + text.slice(members[idx].valueEnd);
+}
+
+/** @param {string} text @param {{ valueStart: number, valueEnd: number }} m @param {string} json */
+function spliceValue(text, m, json) {
+    return text.slice(0, m.valueStart) + json + text.slice(m.valueEnd);
+}
+
+// ── File I/O ────────────────────────────────────────────────────────────────
 
 /** @param {number} fd */
 function fsyncQuiet(fd) {
@@ -157,23 +320,60 @@ function fsyncQuiet(fd) {
 }
 
 /**
- * Write data to a new file created with O_EXCL, matching mode, then fsync.
- * @param {string} file @param {Buffer} data @param {number} mode
+ * Write the whole buffer, looping over short writes.
+ * @param {number} fd @param {Buffer} buf @param {'backup' | 'temp'} kind @param {TestHooks} hooks
  */
-function writeExclusive(file, data, mode) {
+function writeAllSync(fd, buf, kind, hooks) {
+    let offset = 0;
+    while (offset < buf.length) {
+        const n = hooks.writeSync
+            ? hooks.writeSync(fd, buf, offset, buf.length - offset, kind)
+            : fs.writeSync(fd, buf, offset, buf.length - offset);
+        if (!(n > 0)) throw new MigrateError(`short write (${n}) to ${kind} file`, 'write_failed');
+        offset += n;
+    }
+}
+
+/**
+ * Create a new file with O_EXCL, write all data with mode, and fsync. A file this
+ * call created is removed again if any later step fails.
+ * @param {string} file @param {Buffer} data @param {number} mode @param {'backup' | 'temp'} kind @param {TestHooks} hooks
+ */
+function writeExclusive(file, data, mode, kind, hooks) {
     const fd = fs.openSync(file, fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY, mode);
     try {
         fs.fchmodSync(fd, mode);
-        fs.writeSync(fd, data, 0, data.length, 0);
+        writeAllSync(fd, data, kind, hooks);
         fs.fsyncSync(fd);
-    } finally {
-        fs.closeSync(fd);
+    } catch (e) {
+        try { fs.closeSync(fd); } catch { /* already closed */ }
+        try { fs.unlinkSync(file); } catch { /* already gone */ }
+        throw e;
     }
+    fs.closeSync(fd);
 }
 
 /** @param {Date} now */
 function timestamp(now) {
     return now.toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z');
+}
+
+/**
+ * Open and read a regular file without following a final symlink.
+ * @param {string} target
+ */
+function readRegular(target) {
+    const fd = fs.openSync(target, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK || 0) | (fs.constants.O_NOFOLLOW || 0));
+    try {
+        const st = fs.fstatSync(fd, { bigint: true });
+        if (!st.isFile()) throw new MigrateError(`settings target is not a regular file: ${target}`, 'unsupported_target');
+        if (st.size > MAX_SETTINGS_BYTES) throw new MigrateError(`settings target exceeds ${MAX_SETTINGS_BYTES} bytes: ${target}`, 'unsupported_target');
+        const raw = fs.readFileSync(fd);
+        if (raw.length > MAX_SETTINGS_BYTES) throw new MigrateError(`settings target exceeds ${MAX_SETTINGS_BYTES} bytes: ${target}`, 'unsupported_target');
+        return { raw, st };
+    } finally {
+        fs.closeSync(fd);
+    }
 }
 
 /**
@@ -199,27 +399,31 @@ function readTarget(settingsPath) {
     if (!fs.statSync(target).isFile()) {
         throw new MigrateError(`settings target is not a regular file: ${target}`, 'unsupported_target');
     }
-    const fd = fs.openSync(target,fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK || 0) | (fs.constants.O_NOFOLLOW || 0));
-    try {
-        const st = fs.fstatSync(fd);
-        if (!st.isFile()) throw new MigrateError(`settings target is not a regular file: ${target}`, 'unsupported_target');
-        if (st.size > MAX_SETTINGS_BYTES) throw new MigrateError(`settings target exceeds ${MAX_SETTINGS_BYTES} bytes: ${target}`, 'unsupported_target');
-        const raw = fs.readFileSync(fd);
-        if (raw.length > MAX_SETTINGS_BYTES) throw new MigrateError(`settings target exceeds ${MAX_SETTINGS_BYTES} bytes: ${target}`, 'unsupported_target');
-        return { target, raw, mode: st.mode & 0o7777 };
-    } finally {
-        fs.closeSync(fd);
-    }
+    const { raw, st } = readRegular(target);
+    return { target, raw, st, mode: Number(st.mode & 0o7777n) };
 }
 
 /**
- * @param {{ settingsPath?: string | null, mode?: Mode, apply?: boolean, env?: NodeJS.ProcessEnv, now?: Date }} [options]
+ * Scoped diff of the statusLine field only; other settings never appear in output.
+ * @param {string} label @param {unknown} before @param {unknown} after
+ */
+function statusDiff(label, before, after) {
+    const show = (/** @type {unknown} */ v) => {
+        const cmd = statusCommand(v);
+        return cmd === null ? `statusLine: ${JSON.stringify(v)}` : `statusLine.command: ${cmd}`;
+    };
+    return `--- ${label} (statusLine)\n+++ ${label} (statusLine, after)\n- ${show(before)}\n+ ${after === null ? 'statusLine: (removed)' : show(after)}\n`;
+}
+
+/**
+ * @param {{ settingsPath?: string | null, mode?: Mode, apply?: boolean, env?: NodeJS.ProcessEnv, now?: Date, hooks?: TestHooks }} [options]
  * @returns {MigrateResult}
  */
 export function migrateStatusline(options = {}) {
     const env = options.env || process.env;
     const mode = options.mode || 'band';
     const apply = Boolean(options.apply);
+    const hooks = options.hooks || {};
     const settingsPath = resolveSettingsPath(options.settingsPath, env);
     /** @type {MigrateResult} */
     const result = {
@@ -237,50 +441,60 @@ export function migrateStatusline(options = {}) {
     try {
         text = UTF8.decode(read.raw);
         settings = JSON.parse(text);
-    } catch (e) {
-        throw new MigrateError(`settings.json is not valid UTF-8 JSON: ${/** @type {Error} */ (e).message}`, 'invalid_json');
+    } catch {
+        // Parser messages quote nearby input, which can include secrets.
+        throw new MigrateError('settings.json is not valid UTF-8 JSON', 'invalid_json');
     }
     if (!settings || typeof settings !== 'object' || Array.isArray(settings)) {
         throw new MigrateError('settings.json root is not a JSON object', 'invalid_json');
     }
 
-    const hasStatusLine = Object.prototype.hasOwnProperty.call(settings, 'statusLine');
-    result.before = hasStatusLine ? settings.statusLine : null;
+    const root = objectMembers(text, skipWs(text, 0));
+    const entry = uniqueMember(root, 'statusLine');
+    result.before = entry ? settings.statusLine : null;
     result.after = result.before;
-    if (!hasStatusLine) {
+    if (!entry) {
         result.status = mode === 'band' ? 'already_migrated' : 'no_statusline';
         return result;
     }
     const command = statusCommand(settings.statusLine);
-    if (command === null || !OCTOPUS_RE.test(command)) {
+    const script = command === null ? null : invokedOctopusScript(command);
+    if (script === null) {
         result.status = 'not_octopus';
         return result;
     }
 
+    let updated;
     if (mode === 'band') {
-        delete settings.statusLine;
+        updated = spliceOutMember(text, root, root.members.indexOf(entry));
         result.after = null;
         result.status = 'migrated';
     } else {
-        if (!VERSIONED_CACHE_RE.test(command)) {
+        if (!VERSIONED_CACHE_RE.test(script)) {
             result.status = 'already_migrated';
             return result;
         }
         const resolver = path.join(env.HOME || os.homedir(), '.claude-octopus', 'statusline.sh');
-        if (!fs.existsSync(resolver)) {
-            throw new MigrateError(`resolver not installed at ${resolver}; run install-deps.sh install-statusline first`, 'resolver_missing');
+        try {
+            if (!fs.statSync(resolver).isFile()) throw new Error('not a regular file');
+            fs.accessSync(resolver, fs.constants.R_OK);
+        } catch {
+            throw new MigrateError(`resolver at ${resolver} is missing or not a readable regular file; run install-deps.sh install-statusline first`, 'resolver_missing');
         }
-        settings.statusLine = typeof settings.statusLine === 'string'
-            ? STABLE_COMMAND
-            : { ...settings.statusLine, command: STABLE_COMMAND };
-        result.after = settings.statusLine;
+        const quoted = JSON.stringify(STABLE_COMMAND);
+        if (typeof settings.statusLine === 'string') {
+            updated = spliceValue(text, entry, quoted);
+            result.after = STABLE_COMMAND;
+        } else {
+            const cmd = /** @type {NonNullable<ReturnType<typeof uniqueMember>>} */ (uniqueMember(objectMembers(text, entry.valueStart), 'command'));
+            updated = spliceValue(text, cmd, quoted);
+            result.after = { ...settings.statusLine, command: STABLE_COMMAND };
+        }
         result.status = 'repaired';
     }
 
-    const fmt = detectFormat(text);
-    const updated = JSON.stringify(settings, null, fmt.indent) + (fmt.trailingNewline ? '\n' : '');
     result.changed = true;
-    result.diff = lineDiff(text, updated, read.target);
+    result.diff = statusDiff(read.target, result.before, result.after);
     if (!apply) return result;
 
     const dir = path.dirname(read.target);
@@ -290,22 +504,31 @@ export function migrateStatusline(options = {}) {
     for (let i = 0; ; i++) {
         backup = path.join(dir, `${base}.octo-bak.${stamp}${i ? `.${i}` : ''}`);
         try {
-            writeExclusive(backup, read.raw, read.mode);
+            writeExclusive(backup, read.raw, read.mode, 'backup', hooks);
             break;
         } catch (e) {
             if (/** @type {NodeJS.ErrnoException} */ (e).code !== 'EEXIST' || i >= 99) throw e;
         }
     }
-    result.backup_path = backup;
 
     const tmp = path.join(dir, `.${base}.octo-tmp-${process.pid}-${crypto.randomBytes(4).toString('hex')}`);
     try {
-        writeExclusive(tmp, Buffer.from(updated, 'utf8'), read.mode);
+        writeExclusive(tmp, Buffer.from(updated, 'utf8'), read.mode, 'temp', hooks);
+        if (hooks.beforeRename) hooks.beforeRename({ target: read.target, backup, tmp });
+        // shortcut: a writer landing between this check and rename can still be lost; a lock Claude Code honors would close it.
+        let now;
+        try { now = readRegular(read.target); } catch { now = null; }
+        if (!now || now.st.dev !== read.st.dev || now.st.ino !== read.st.ino || now.st.size !== read.st.size
+            || now.st.mtimeNs !== read.st.mtimeNs || !now.raw.equals(read.raw)) {
+            throw new MigrateError(`${read.target} changed while migrating; nothing written, re-run to retry`, 'concurrent_modification');
+        }
         fs.renameSync(tmp, read.target);
     } catch (e) {
         try { fs.unlinkSync(tmp); } catch { /* temp never created or already renamed */ }
+        try { fs.unlinkSync(backup); } catch { /* best effort */ }
         throw e;
     }
+    result.backup_path = backup;
     try {
         const dfd = fs.openSync(dir, fs.constants.O_RDONLY);
         fsyncQuiet(dfd);
@@ -333,7 +556,7 @@ function describe(r) {
 
 /**
  * @param {string[]} argv
- * @param {{ env?: NodeJS.ProcessEnv, out?: (s: string) => void, err?: (s: string) => void }} [io]
+ * @param {{ env?: NodeJS.ProcessEnv, out?: (s: string) => void, err?: (s: string) => void, hooks?: TestHooks }} [io]
  * @returns {number}
  */
 export function main(argv, io = {}) {
@@ -352,7 +575,7 @@ export function main(argv, io = {}) {
         return 0;
     }
     try {
-        const r = migrateStatusline({ settingsPath: opts.settings, mode: opts.mode, apply: opts.apply, env: io.env });
+        const r = migrateStatusline({ settingsPath: opts.settings, mode: opts.mode, apply: opts.apply, env: io.env, hooks: io.hooks });
         out(opts.json ? `${JSON.stringify(r, null, 2)}\n` : describe(r));
         return 0;
     } catch (e) {

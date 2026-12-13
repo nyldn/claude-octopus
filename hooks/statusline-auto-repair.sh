@@ -18,32 +18,39 @@ _octo_hook_exit() { local c=$?; if [[ $c -ne 0 ]]; then echo "[hook:$(basename "
 trap _octo_hook_exit EXIT
 
 
-RESOLVER_SRC="${CLAUDE_PLUGIN_ROOT}/hooks/statusline-resolver.sh"
+PLUGIN_DIR="${CLAUDE_PLUGIN_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}"
+RESOLVER_SRC="${PLUGIN_DIR}/hooks/statusline-resolver.sh"
 RESOLVER_DST="$HOME/.claude-octopus/statusline.sh"
 SETTINGS="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json"
 
+# Never write through a symlink: cp would overwrite whatever it points at.
+[[ -L "$RESOLVER_DST" ]] && exit 0
+
+# True when the statusLine entry itself invokes an Octopus statusline script.
+statusline_is_octopus() {
+    [[ -f "$SETTINGS" ]] || return 1
+    if command -v node >/dev/null 2>&1 && [[ -f "${PLUGIN_DIR}/scripts/statusline-migrate.mjs" ]]; then
+        node "${PLUGIN_DIR}/scripts/statusline-migrate.mjs" migrate --mode band --dry-run --json --settings="$SETTINGS" 2>/dev/null \
+            | grep -q '"status": "migrated"'
+        return
+    fi
+    # shortcut: without Node, match only the statusLine value text; upgrade if Node becomes mandatory.
+    grep -oE '"statusLine"[[:space:]]*:[[:space:]]*("([^"\\]|\\.)*"|\{[^}]*\})' "$SETTINGS" 2>/dev/null \
+        | grep -qE '"(bash |sh )?[^"[:space:]]*(claude-octopus/statusline\.sh|hooks/octopus-statusline\.sh)'
+}
+
 # Do not install or configure a statusline merely because Octopus is present.
-# Refresh only an existing Octopus statusline installation or settings entry.
-has_existing_octopus_statusline=false
-[[ -f "$RESOLVER_DST" ]] && has_existing_octopus_statusline=true
-if [[ -f "$SETTINGS" ]] && grep -qE 'claude-octopus/statusline\.sh|plugins/cache/[^/"]+/octo/[^/"]+/hooks/octopus-statusline\.sh' "$SETTINGS" 2>/dev/null; then
-    has_existing_octopus_statusline=true
-fi
-[[ "$has_existing_octopus_statusline" == "true" ]] || exit 0
+# Refresh only an existing Octopus statusline installation or statusLine entry.
+[[ -f "$RESOLVER_DST" ]] || statusline_is_octopus || exit 0
 
 # ── Install/update the resolver if missing or outdated ───────────────────────
-if [[ -f "$RESOLVER_SRC" ]]; then
-    needs_update=false
-    if [[ ! -f "$RESOLVER_DST" ]]; then
-        needs_update=true
-    elif ! diff -q "$RESOLVER_SRC" "$RESOLVER_DST" &>/dev/null; then
-        needs_update=true
-    fi
-    if [[ "$needs_update" == "true" ]]; then
-        mkdir -p "$(dirname "$RESOLVER_DST")"
-        cp "$RESOLVER_SRC" "$RESOLVER_DST"
-        chmod +x "$RESOLVER_DST"
-    fi
+if [[ -f "$RESOLVER_SRC" ]] && ! diff -q "$RESOLVER_SRC" "$RESOLVER_DST" &>/dev/null; then
+    mkdir -p "$(dirname "$RESOLVER_DST")"
+    # Rename over the destination so a symlink planted after the check is replaced, not followed.
+    tmp="$(mktemp "$(dirname "$RESOLVER_DST")/.statusline.sh.XXXXXX")"
+    cp "$RESOLVER_SRC" "$tmp"
+    chmod +x "$tmp"
+    mv -f "$tmp" "$RESOLVER_DST"
 fi
 
 : # pass-through — current hook schema treats silence as continue
