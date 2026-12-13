@@ -451,6 +451,9 @@ def extract_python_script_args(sh_path: Path) -> list[str]:
             idx += 1
             while idx < len(cmd) and cmd[idx].startswith("-") and cmd[idx] != "-":
                 flag = cmd[idx]
+                if flag == "--":
+                    idx += 1
+                    break
                 if flag in ("--help", "--help-env", "--help-xoptions", "--help-all", "--version"):
                     idx = len(cmd)
                     break
@@ -773,7 +776,7 @@ with tempfile.TemporaryDirectory(prefix="octo-reach-mut.", dir=str(test_tmp_dir)
         ': <<EOF\npython3 tests/unit/dead.py\nEO\\\nF\n'
         'command -v python3 tests/unit/dead.py\n'
         'python3 --version tests/unit/dead.py\n'
-        'command python3 -BXfaulthandler -BW ignore tests/unit/live.py\n',
+        'command python3 -BXfaulthandler -BW ignore -- tests/unit/live.py\n',
         encoding="utf-8",
     )
     probe_args = extract_python_script_args(probe_sh)
