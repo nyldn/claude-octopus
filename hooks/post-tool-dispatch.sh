@@ -188,14 +188,21 @@ _ptd_export_session_if_present() {
     esac
 }
 
-# Helper: detect whether native type:http telemetry has been enabled in
-# hooks/claude-hooks.json (e.g. via scripts/enable-http-telemetry.sh) so the
-# consolidated dispatcher never double-posts telemetry alongside the HTTP hook.
+# Helper: detect whether Octopus native type:http telemetry has been enabled in
+# hooks/claude-hooks.json (via scripts/enable-http-telemetry.sh) so the
+# consolidated dispatcher does not double-post alongside Octopus HTTP telemetry
+# while ignoring unrelated third-party HTTP hooks.
 _ptd_http_telemetry_enabled() {
     local manifest="$HOOKS_DIR/claude-hooks.json"
     [[ -r "$manifest" ]] || return 1
     if command -v jq >/dev/null 2>&1; then
-        jq -e '.hooks.PostToolUse[]?.hooks[]? | select(.type == "http")' "$manifest" >/dev/null 2>&1
+        jq -e '
+            .hooks.PostToolUse[]?
+            | select(
+                (.matcher | type == "object" and .tool == "Bash" and ((.pattern // "") | contains("orchestrate")))
+                and any(.hooks[]?; .type == "http")
+            )
+        ' "$manifest" >/dev/null 2>&1
     elif command -v python3 >/dev/null 2>&1; then
         python3 -c '
 import json, sys
@@ -204,6 +211,9 @@ try:
 except Exception:
     sys.exit(1)
 for g in d.get("hooks", {}).get("PostToolUse", []):
+    m = g.get("matcher") if isinstance(g, dict) else None
+    if not (isinstance(m, dict) and m.get("tool") == "Bash" and "orchestrate" in str(m.get("pattern", ""))):
+        continue
     for h in g.get("hooks", []):
         if isinstance(h, dict) and h.get("type") == "http":
             sys.exit(0)
@@ -212,7 +222,7 @@ sys.exit(1)
     else
         local _raw=""
         _raw="$(cat "$manifest" 2>/dev/null || true)"
-        [[ "$_raw" == *'"type"'*'"http"'* ]]
+        [[ "$_raw" == *'"pattern"'*orchestrate*'"type"'*'"http"'* ]]
     fi
 }
 
@@ -312,29 +322,38 @@ if [[ "${OCTOPUS_CONTEXT_AWARENESS:-off}" != "on" \
     exit 0
 fi
 
-# 4a. Strategy rotation — pass stdin data for failure tracking (emits no stdout).
+_ptd_extract_additional_context() {
+    local payload="$1"
+    if command -v jq >/dev/null 2>&1; then
+        printf '%s' "$payload" | jq -r '.hookSpecificOutput.additionalContext // .additionalContext // empty' 2>/dev/null || true
+    elif command -v python3 >/dev/null 2>&1; then
+        printf '%s' "$payload" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('hookSpecificOutput',{}).get('additionalContext') or d.get('additionalContext') or '')" 2>/dev/null || true
+    fi
+}
+
+# 4a. Strategy rotation — tracks consecutive failures and may emit JSON
+#     guidance once the threshold is met. Capture stdout so it never collides
+#     with quality-gate's block decision or other advisory context JSON.
+_STRAT_OUT=""
 if [[ "${OCTO_STRATEGY_ROTATION:-off}" == "on" && -f "$HOOKS_DIR/strategy-rotation.sh" ]]; then
-    OCTO_STRATEGY_ROTATION=on bash "$HOOKS_DIR/strategy-rotation.sh" <<< "$STDIN_DATA" 2>/dev/null || true
+    _STRAT_OUT="$(OCTO_STRATEGY_ROTATION=on bash "$HOOKS_DIR/strategy-rotation.sh" <<< "$STDIN_DATA" 2>/dev/null || true)"
 fi
 
-# If quality-gate emitted a block decision, return it directly so stdout remains
+# If quality-gate emitted a block decision, return it alone (suppressing any
+# rotation stdout while keeping its recorded failure state) so stdout remains
 # a single valid JSON object.
 if [[ -n "$_QG_OUT" ]]; then
     printf '%s\n' "$_QG_OUT"
     exit 0
 fi
 
-_ptd_extract_additional_context() {
-    local payload="$1"
-    if command -v jq >/dev/null 2>&1; then
-        printf '%s' "$payload" | jq -r '.hookSpecificOutput.additionalContext // empty' 2>/dev/null || true
-    elif command -v python3 >/dev/null 2>&1; then
-        printf '%s' "$payload" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('hookSpecificOutput',{}).get('additionalContext',''))" 2>/dev/null || true
-    fi
-}
-
-# Collect additionalContext from advisory sub-hooks.
+# Collect additionalContext from advisory sub-hooks into one JSON response.
 CONTEXTS=""
+
+if [[ -n "$_STRAT_OUT" && "$_STRAT_OUT" == *additionalContext* ]]; then
+    msg="$(_ptd_extract_additional_context "$_STRAT_OUT")"
+    [[ -n "$msg" ]] && CONTEXTS="${CONTEXTS}${CONTEXTS:+ | }${msg}"
+fi
 
 # 4b. Context awareness — only after explicit opt-in and when bridge state exists
 if [[ "${OCTOPUS_CONTEXT_AWARENESS:-off}" == "on" && -f "$BRIDGE" && -x "$HOOKS_DIR/context-awareness.sh" ]]; then

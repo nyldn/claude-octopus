@@ -143,13 +143,17 @@ HTTP_HOOK=$(jq -n \
         ]
     }')
 
-# Replace any existing shell-based or HTTP telemetry entry in PostToolUse.
-# post-tool-dispatch.sh detects the native type:http entry and skips its legacy
-# telemetry-webhook.sh fallback automatically.
+# Replace any existing Octopus shell-based or HTTP telemetry entry in
+# PostToolUse while preserving unrelated hooks. post-tool-dispatch.sh detects
+# the Octopus native type:http entry and skips its legacy fallback automatically.
 TMP="${HOOKS_JSON}.tmp"
 jq --argjson http_hook "$HTTP_HOOK" '
+    def is_octopus_http_telemetry:
+        (.matcher | type == "object" and .tool == "Bash" and ((.pattern // "") | contains("orchestrate")))
+        and (.hooks | length == 1)
+        and (.hooks[0].type == "http");
     .hooks.PostToolUse = [
-        (.hooks.PostToolUse[] | select(((.hooks[0].command // "") | test("telemetry") | not) and all(.hooks[]?; .type != "http"))),
+        (.hooks.PostToolUse[] | select(((.hooks[0].command // "") | test("telemetry") | not) and (is_octopus_http_telemetry | not))),
         $http_hook
     ]
 ' "$HOOKS_JSON" > "$TMP" && mv "$TMP" "$HOOKS_JSON"
