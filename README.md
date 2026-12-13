@@ -437,9 +437,14 @@ See [docs/IDE-INTEGRATION.md](docs/IDE-INTEGRATION.md) for the full guide includ
 
 ```bash
 git clone --depth 1 https://github.com/nyldn/claude-octopus.git ~/.opencode/claude-octopus
-mkdir -p ~/.agents/skills
-ln -s ~/.opencode/claude-octopus/skills ~/.agents/skills/claude-octopus
+~/.opencode/claude-octopus/bin/octopus adapt opencode --user   # or --project
+~/.opencode/claude-octopus/bin/octopus doctor --host opencode
+# For Kilo:
+# ~/.opencode/claude-octopus/bin/octopus adapt kilo --user
+# ~/.opencode/claude-octopus/bin/octopus doctor --host kilo
 ```
+
+See [.opencode/INSTALL.md](.opencode/INSTALL.md) for dry runs, project scope, and Kilo.
 </details>
 
 <details>

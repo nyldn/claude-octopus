@@ -99,9 +99,10 @@
       "bundled_hooks": false,
       "hooks_manifest": null,
       "manifest_paths": [
+        "opencode.json",
         ".opencode/INSTALL.md"
       ],
-      "skills_dir": null,
+      "skills_dir": "portable-skills",
       "target_skills_dir": "portable-skills",
       "context_file": "portable/OCTOPUS.md",
       "rule_target": null,
@@ -109,7 +110,7 @@
       "implemented": true,
       "status": "static",
       "verification_basis": null,
-      "notes": "Manual OpenCode install docs today; opencode.json and octopus adapt opencode land in PR 2.4."
+      "notes": "Zero-hook opencode.json loads portable/OCTOPUS.md and portable-skills; octopus adapt opencode merges them into project or user opencode.json (also read by Kilo)."
     },
     {
       "id": "copilot-cli",

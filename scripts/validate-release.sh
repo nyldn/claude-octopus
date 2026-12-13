@@ -137,6 +137,7 @@ EOF
 .factory-plugin/
 .github/plugin/
 .opencode/
+opencode.json
 adapters/
 .mcp.json
 bin/
