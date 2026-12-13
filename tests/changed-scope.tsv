@@ -61,7 +61,7 @@ scripts/lib/research-evidence.sh	tests/unit/test-research-evidence.sh tests/unit
 scripts/lib/usage-help.sh	tests/smoke/test-help-commands.sh
 hooks/codex-exec-guard.sh	tests/unit/test-codex-exec-guard.sh tests/unit/test-hook-golden-parity.test.mjs
 hooks/post-compact.sh	tests/unit/test-post-compact-snapshot-shapes.sh tests/unit/test-execution-mechanism.sh tests/unit/test-cc-host-sync-contracts.sh tests/unit/test-hook-golden-parity.test.mjs
-hooks/claude-hooks.json	tests/unit/test-codex-hook-compat.sh tests/unit/test-codex-manifest.sh tests/unit/test-explicit-activation.sh tests/unit/test-docs-sync.sh tests/unit/test-hook-err-traps.sh tests/unit/test-install-readiness.sh tests/unit/test-cc-host-sync-contracts.sh tests/unit/test-post-tool-dispatch.sh tests/smoke/test-safety-hooks.sh tests/smoke/test-packaging-integrity.sh tests/integration/test-plugin-expert-review.sh tests/unit/test-host-manifests.test.mjs tests/unit/test-hook-golden-parity.test.mjs
+hooks/claude-hooks.json	tests/unit/test-codex-hook-compat.sh tests/unit/test-codex-manifest.sh tests/unit/test-explicit-activation.sh tests/unit/test-docs-sync.sh tests/unit/test-hook-err-traps.sh tests/unit/test-install-readiness.sh tests/unit/test-cc-host-sync-contracts.sh tests/unit/test-post-tool-dispatch.sh tests/unit/test-claude-native-integrations.sh tests/unit/test-native-windows-hook-inert.sh tests/smoke/test-safety-hooks.sh tests/smoke/test-packaging-integrity.sh tests/integration/test-plugin-expert-review.sh tests/unit/test-host-manifests.test.mjs tests/unit/test-hook-golden-parity.test.mjs
 hooks/hooks.json	tests/unit/test-host-manifests.test.mjs
 hooks/*	@full
 

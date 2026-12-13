@@ -235,10 +235,8 @@ function parseHookOutput(stdout, expectedEvent) {
         }
     }
     // Deprecated PreToolUse top-level decision supports only "block" and "approve".
-    if (decision === 'allow' && typeof parsed.decision === 'string') {
-        if (parsed.decision === 'block') {
-            decision = 'block';
-        }
+    if (decision === 'allow' && parsed.decision === 'block') {
+        decision = 'block';
         if (typeof parsed.reason === 'string' && !reason) {
             reason = parsed.reason;
         }
@@ -641,4 +639,97 @@ test('golden lifecycle and event corpus executes every non-safety hook cleanly i
             }
         });
     }
+});
+
+test('hooks/guard.sh spawns zero external tools on dormant hot paths and fails closed on sub-hook error', { skip: IS_WIN ? 'POSIX bash hooks require non-Windows host' : false }, async (t) => {
+    const guardPath = path.join(ROOT, 'hooks', 'guard.sh');
+
+    await t.test('dormant Bash, Edit, and Write calls avoid python3, jq, grep, sed, awk, timeout, and cat', () => {
+        const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'octo-guard-nospawn-'));
+        try {
+            const trapBin = path.join(scratch, 'trap-bin');
+            const homeDir = path.join(scratch, 'home');
+            const workspaceDir = path.join(scratch, 'workspace');
+            const spawnLog = path.join(scratch, 'spawns.log');
+            fs.mkdirSync(trapBin, { recursive: true });
+            fs.mkdirSync(homeDir, { recursive: true });
+            fs.mkdirSync(workspaceDir, { recursive: true });
+
+            for (const tool of ['python3', 'jq', 'grep', 'sed', 'awk', 'timeout', 'cat']) {
+                const stub = path.join(trapBin, tool);
+                fs.writeFileSync(stub, `#!/bin/sh\necho "${tool}" >> "${spawnLog}"\nexit 99\n`, { mode: 0o755 });
+            }
+
+            const cleanEnv = buildCleanEnv(process.env);
+            const env = {
+                ...cleanEnv,
+                PATH: `${trapBin}${path.delimiter}${cleanEnv.PATH || '/usr/bin:/bin'}`,
+                HOME: homeDir,
+                TMPDIR: scratch,
+                CLAUDE_PLUGIN_ROOT: ROOT,
+                CLAUDE_SESSION_ID: `octo-nospawn-${process.pid}`,
+                CLAUDE_CODE_SESSION_ID: `octo-nospawn-${process.pid}`,
+            };
+
+            const payloads = [
+                { hook_event_name: 'PreToolUse', tool_name: 'Bash', cwd: workspaceDir, tool_input: { command: 'git status' } },
+                { hook_event_name: 'PreToolUse', tool_name: 'Edit', cwd: workspaceDir, tool_input: { file_path: path.join(workspaceDir, 'app.js') } },
+                { hook_event_name: 'PreToolUse', tool_name: 'Write', cwd: workspaceDir, tool_input: { file_path: path.join(workspaceDir, 'README.md'), content: 'codex orchestrate.sh notes without command key' } },
+            ];
+
+            for (const payload of payloads) {
+                const res = spawnSync('bash', [guardPath], {
+                    cwd: workspaceDir,
+                    env,
+                    input: JSON.stringify(payload),
+                    encoding: 'utf8',
+                    timeout: 5000,
+                });
+                assert.equal(res.error, undefined);
+                assert.equal(res.status, 0, `dormant ${payload.tool_name} exited ${res.status}: stderr=${res.stderr}`);
+                assert.equal(res.stdout, '', `dormant ${payload.tool_name} emitted unexpected stdout: ${res.stdout}`);
+            }
+            assert.equal(fs.existsSync(spawnLog), false, `unexpected external spawns: ${fs.existsSync(spawnLog) ? fs.readFileSync(spawnLog, 'utf8') : ''}`);
+        } finally {
+            fs.rmSync(scratch, { recursive: true, force: true });
+        }
+    });
+
+    await t.test('guard.sh propagates non-zero exit when a delegated safety hook fails', () => {
+        const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'octo-guard-failclosed-'));
+        try {
+            const hooksDir = path.join(scratch, 'hooks');
+            const homeDir = path.join(scratch, 'home');
+            fs.mkdirSync(hooksDir, { recursive: true });
+            fs.mkdirSync(homeDir, { recursive: true });
+            fs.copyFileSync(guardPath, path.join(hooksDir, 'guard.sh'));
+            fs.chmodSync(path.join(hooksDir, 'guard.sh'), 0o755);
+            fs.writeFileSync(path.join(hooksDir, 'codex-exec-guard.sh'), '#!/bin/sh\nexit 17\n', { mode: 0o755 });
+
+            const cleanEnv = buildCleanEnv(process.env);
+            const res = spawnSync('bash', [path.join(hooksDir, 'guard.sh')], {
+                cwd: scratch,
+                env: {
+                    ...cleanEnv,
+                    HOME: homeDir,
+                    TMPDIR: scratch,
+                    CLAUDE_PLUGIN_ROOT: scratch,
+                    CLAUDE_SESSION_ID: `octo-failclosed-${process.pid}`,
+                },
+                input: JSON.stringify({
+                    hook_event_name: 'PreToolUse',
+                    tool_name: 'Bash',
+                    cwd: scratch,
+                    tool_input: { command: 'codex "prompt"' },
+                }),
+                encoding: 'utf8',
+                timeout: 5000,
+            });
+            assert.equal(res.error, undefined);
+            assert.equal(res.status, 17, `expected propagated exit 17, got ${res.status}`);
+            assert.ok(res.stderr.includes('[hook:guard.sh] exit 17'), `expected diagnostic stderr, got: ${res.stderr}`);
+        } finally {
+            fs.rmSync(scratch, { recursive: true, force: true });
+        }
+    });
 });

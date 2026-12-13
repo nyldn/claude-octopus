@@ -168,27 +168,39 @@ PY
         test_fail "first-run setup was not a manual offer: ${output:-<empty>}"
     fi
 
-    test_case "provider validator is host-filtered to orchestrate.sh commands"
+    test_case "PreToolUse safety guard is consolidated into guard.sh and fast-exits on unrelated Bash commands"
     if python3 - "$PROJECT_ROOT/hooks/claude-hooks.json" <<'PY'
 import json, shlex, sys
 d = json.load(open(sys.argv[1]))["hooks"]["PreToolUse"]
-matches = [h for group in d for h in group.get("hooks", [])
-           if h.get("command") and shlex.split(h["command"])[0].endswith("provider-routing-validator.sh")]
-raise SystemExit(0 if len(matches) == 1 and "orchestrate.sh" in matches[0].get("if", "") else 1)
+matches = [
+    (group.get("matcher", ""), h)
+    for group in d
+    for h in group.get("hooks", [])
+    if h.get("command") and shlex.split(h["command"])[0].endswith("guard.sh")
+]
+raise SystemExit(
+    0
+    if len(matches) == 1
+    and matches[0][0] == "Bash|Edit|Write"
+    and matches[0][1].get("onFailure") == "block"
+    else 1
+)
 PY
     then
         test_pass
     else
-        test_fail "provider validator still spawns for every Bash call"
+        test_fail "PreToolUse safety guard is not registered once as guard.sh on Bash|Edit|Write with onFailure=block"
     fi
 
-    test_case "provider validator itself fast-exits on unrelated commands"
+    test_case "provider validator and guard.sh fast-exit silently on unrelated commands"
     output="$(printf '%s' '{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"pwd"}}' \
     | "$PROJECT_ROOT/hooks/provider-routing-validator.sh" 2>&1)"
-    if [[ -z "$output" ]]; then
+    guard_output="$(printf '%s' '{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"pwd"}}' \
+    | "$PROJECT_ROOT/hooks/guard.sh" 2>&1)"
+    if [[ -z "$output" && -z "$guard_output" ]]; then
         test_pass
     else
-        test_fail "unrelated Bash command triggered provider validation: $output"
+        test_fail "unrelated Bash command triggered safety/provider output: validator='$output' guard='$guard_output'"
     fi
 
     test_case "quality gate is host-filtered and stale-client safe"
@@ -204,19 +216,18 @@ PY
         test_fail "quality gate can still run for unrelated Bash calls"
     fi
 
-    test_case "direct-provider guard is host-filtered to provider commands"
+    test_case "direct-provider guard runs through consolidated guard.sh without separate per-provider entries"
     if python3 - "$PROJECT_ROOT/hooks/claude-hooks.json" <<'PY'
 import json, shlex, sys
 d = json.load(open(sys.argv[1]))["hooks"]["PreToolUse"]
-filters = sorted(h.get("if", "") for group in d for h in group.get("hooks", [])
-                 if h.get("command") and shlex.split(h["command"])[0].endswith("codex-exec-guard.sh"))
-expected = ["Bash(codex *)", "Bash(gemini *)", "Bash(qwen *)"]
-raise SystemExit(0 if filters == expected else 1)
+names = [shlex.split(h["command"])[0].rsplit("/", 1)[-1]
+         for group in d for h in group.get("hooks", []) if h.get("command")]
+raise SystemExit(0 if "guard.sh" in names and "codex-exec-guard.sh" not in names else 1)
 PY
     then
         test_pass
     else
-        test_fail "direct-provider guard still spawns for unrelated Bash commands"
+        test_fail "direct-provider guard is not consolidated under guard.sh"
     fi
 
     test_case "plugin subagents require an explicit Octopus workflow"
