@@ -356,12 +356,16 @@ export function parseFrontmattersWithPyYaml(frontmatters, opts = {}) {
  * @param {string} raw
  * @returns {{ name: string, description: string, disableModelInvocation: boolean, frontmatter: string } | null}
  */
+// Exact printable character set allowed by PyYAML 6.0.3 yaml.reader.Reader.NON_PRINTABLE,
+// further excluding raw CR, NEL (U+0085), LS (U+2028), and PS (U+2029) line breaks.
+const ALLOWED_RAW_YAML_RE = /^[\t\n\x20-\x7e\u00a0-\u2027\u202a-\ud7ff\ue000-\ufffd\u{10000}-\u{10ffff}]*$/u;
+
 export function parseSkillFrontmatterJs(raw) {
     const frontmatter = extractFrontmatterText(raw);
     if (frontmatter === null) {
         return null;
     }
-    if (/[\x00-\x08\x0b-\x1f\x7f\u0085\u2028\u2029]/.test(frontmatter)) {
+    if (!ALLOWED_RAW_YAML_RE.test(frontmatter)) {
         return null;
     }
     const lines = (frontmatter.endsWith('\n') ? frontmatter.slice(0, -1) : frontmatter).split('\n');
@@ -372,7 +376,7 @@ export function parseSkillFrontmatterJs(raw) {
         if (/^[ ]*$/.test(rawLine) || /^[ ]*#/.test(rawLine)) {
             continue;
         }
-        const keyMatch = rawLine.match(/^(name|description|disable-model-invocation)[ ]*:(?:[ ]+(.*)|[ ]*)$/);
+        const keyMatch = rawLine.match(/^(name|description|disable-model-invocation):(?:[ ]+(.*)|[ ]*)$/);
         if (!keyMatch) {
             return null;
         }
@@ -824,9 +828,32 @@ test('portable-skills/ stays within size budgets, matches codex-skills/ coverage
         ]) {
             assert.equal(parseSkillFrontmatterJs(missingDoc), null);
         }
-        for (const badEsc of ['"\\q" # note', '"\\u12"', '"\\U00110000"', '"Short"\t# note', '"a\x00b"', '"a\x7fb"']) {
+        for (const badEsc of [
+            '"\\q" # note',
+            '"\\u12"',
+            '"\\U00110000"',
+            '"Short"\t# note',
+            '"a\x00b"',
+            '"a\x7fb"',
+            '"a\u0080b"',
+            '"a\u009fb"',
+            '"a\ud800b"',
+            '"a\udfffb"',
+            '"a\ufffeb"',
+            '"a\uffffb"',
+        ]) {
             const badEscDoc = `---\nname: demo-skill\ndescription: ${badEsc}\ndisable-model-invocation: true\n---\n\nBody.\n`;
-            assert.equal(parseSkillFrontmatterJs(badEscDoc), null, `JS fallback invalid quoted scalar ${badEsc} must fail closed`);
+            assert.equal(parseSkillFrontmatterJs(badEscDoc), null, `JS fallback invalid quoted scalar ${JSON.stringify(badEsc)} must fail closed`);
+        }
+        // Non-printable raw chars fail closed even inside comments, and padded keys before `:` fail closed.
+        for (const [label, badRawDoc] of [
+            ['comment-c1-control', '---\n# \u0080\nname: demo-skill\ndescription: "Short"\ndisable-model-invocation: true\n---\n\nBody.\n'],
+            ['comment-lone-surrogate', '---\n# \ud800\nname: demo-skill\ndescription: "Short"\ndisable-model-invocation: true\n---\n\nBody.\n'],
+            ['comment-nonchar-fffe', '---\n# \ufffe\nname: demo-skill\ndescription: "Short"\ndisable-model-invocation: true\n---\n\nBody.\n'],
+            ['padded-key-colon', `---\nname${' '.repeat(1030)}: demo-skill\ndescription: "Short"\ndisable-model-invocation: true\n---\n\nBody.\n`],
+            ['spaced-key-colon', '---\nname : demo-skill\ndescription: "Short"\ndisable-model-invocation: true\n---\n\nBody.\n'],
+        ]) {
+            assert.equal(parseSkillFrontmatterJs(badRawDoc), null, `JS fallback must fail closed on ${label}`);
         }
         assert.equal(
             parseSkillFrontmatterJs('---\nname: demo-skill\ndescription: "a\\\\b" # note\ndisable-model-invocation: true\n---\n\nBody.\n')?.description,
@@ -923,10 +950,29 @@ test(
             assert.equal(parsePy(doc), null);
             assert.equal(parseSkillFrontmatterJs(doc), null);
         }
-        for (const badEsc of ['"\\q" # note', '"\\u12"', '"\\U00110000"', '"Short"\t# note', '"a\x00b"', '"a\x7fb"']) {
+        for (const badEsc of [
+            '"\\q" # note',
+            '"\\u12"',
+            '"\\U00110000"',
+            '"Short"\t# note',
+            '"a\x00b"',
+            '"a\x7fb"',
+            '"a\u0080b"',
+            '"a\u009fb"',
+            '"a\ufffeb"',
+            '"a\uffffb"',
+        ]) {
             const doc = `---\nname: demo-skill\ndescription: ${badEsc}\ndisable-model-invocation: true\n---\n\nBody.\n`;
             assert.equal(parsePy(doc), null);
             assert.equal(parseSkillFrontmatterJs(doc), null);
+        }
+        for (const badRawDoc of [
+            '---\n# \u0080\nname: demo-skill\ndescription: "Short"\ndisable-model-invocation: true\n---\n\nBody.\n',
+            '---\n# \ufffe\nname: demo-skill\ndescription: "Short"\ndisable-model-invocation: true\n---\n\nBody.\n',
+            `---\nname${' '.repeat(1030)}: demo-skill\ndescription: "Short"\ndisable-model-invocation: true\n---\n\nBody.\n`,
+        ]) {
+            assert.equal(parsePy(badRawDoc), null);
+            assert.equal(parseSkillFrontmatterJs(badRawDoc), null);
         }
 
         // 3. Full-YAML constructs handled via PyYAML in assertPortableSkillsBudget.
