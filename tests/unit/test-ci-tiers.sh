@@ -260,6 +260,14 @@ for idx, raw_dir in enumerate(os.environ.get("PATH", "").split(os.pathsep)):
             pass
     shadow_dirs.append(str(shadow))
 
+fallback_stubs = tmp / "archive-tool-stubs"
+fallback_stubs.mkdir()
+for stub_tool in ("jq", "tar"):
+    stub = fallback_stubs / stub_tool
+    stub.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+    stub.chmod(0o755)
+shadow_dirs.append(str(fallback_stubs))
+
 no_npm_path = os.pathsep.join(shadow_dirs)
 assert shutil.which("npm", path=no_npm_path) is None, "failed to shadow npm from PATH"
 for needed in ("jq", "tar", "python3", "bash"):
@@ -283,6 +291,7 @@ assert "npm required for npm archive validation" in local_res.stdout, local_res.
 for ci_var, ci_val in (
     ("GITHUB_ACTIONS", "true"),
     ("CI", "true"),
+    ("CI", "1"),
     ("OCTOPUS_REQUIRE_ARCHIVE_TOOLS", "1"),
 ):
     ci_env = dict(base_env, **{ci_var: ci_val})
@@ -389,8 +398,11 @@ for shard_count in (4, 6):
             hits.append(shard_index)
     assert len(hits) == 1, (shard_count, hits)
 
-# unit-full fails closed if --list errors or outputs no unit entries.
-for mode, body in (("error", "#!/usr/bin/env bash\nexit 1\n"), ("empty", "#!/usr/bin/env bash\nexit 0\n")):
+# unit-full fails closed if --list errors (even after printing a suite line) or outputs no unit entries.
+for mode, body in (
+    ("error", "#!/usr/bin/env bash\necho '  - unit/test-mcp-server.sh'\nexit 1\n"),
+    ("empty", "#!/usr/bin/env bash\nexit 0\n"),
+):
     fake_repo = tmp / f"full-{mode}"
     (fake_repo / "tests").mkdir(parents=True)
     stub_runner = fake_repo / "tests/run-all.sh"
@@ -413,7 +425,7 @@ assert (make_log.read_text(encoding="utf-8").splitlines() if make_log.exists() e
 
 for label, body, expected_rc, expected_calls in (
     ("without-mcp", "#!/usr/bin/env bash\necho '  - unit/test-ensure-plugin-root.sh'\n", 0, []),
-    ("error", "#!/usr/bin/env bash\nexit 1\n", 1, []),
+    ("error", "#!/usr/bin/env bash\necho '  - unit/test-mcp-server.sh'\nexit 1\n", 1, []),
     ("empty", "#!/usr/bin/env bash\nexit 0\n", 1, []),
 ):
     fake_repo = tmp / f"sym-{label}"
