@@ -263,13 +263,53 @@ def _parse_heredoc_delim(line: str, pos: int) -> tuple[str, bool, int] | None:
         return None
     return ("".join(out), strip_tabs, i)
 
+def _scan_heredoc_openers(logical_line: str) -> list[tuple[str, bool]]:
+    """Scan a complete logical line (continuations and comments removed) for << heredoc openers."""
+    openers: list[tuple[str, bool]] = []
+    in_single = False
+    in_double = False
+    escaped = False
+    i = 0
+    n = len(logical_line)
+    while i < n:
+        ch = logical_line[i]
+        if escaped:
+            escaped = False
+            i += 1
+            continue
+        if ch == "\\" and not in_single:
+            escaped = True
+            i += 1
+            continue
+        if ch == "'" and not in_double:
+            in_single = not in_single
+            i += 1
+            continue
+        if ch == '"' and not in_single:
+            in_double = not in_double
+            i += 1
+            continue
+        if ch == "<" and not in_single and not in_double:
+            if logical_line[i:i + 3] == "<<<":
+                i += 3
+                continue
+            if logical_line[i:i + 2] == "<<":
+                parsed = _parse_heredoc_delim(logical_line, i)
+                if parsed is not None:
+                    delim, strip_tabs, end_pos = parsed
+                    openers.append((delim, strip_tabs))
+                    i = end_pos
+                    continue
+        i += 1
+    return openers
+
 def strip_heredocs_and_comments(text: str) -> list[str]:
     """Remove heredoc bodies and unquoted '#' comments; return logical command lines."""
     logical_lines = []
-    pending = []
+    pending: list[tuple[str, bool]] = []
     in_single = False
     in_double = False
-    cur = []
+    cur: list[str] = []
     carry_word_end = True
     continued = False
     for raw_line in text.splitlines():
@@ -316,21 +356,6 @@ def strip_heredocs_and_comments(text: str) -> list[str]:
             if ch == "#" and not in_single and not in_double:
                 if prev_ended_word:
                     break
-            if ch == "<" and not in_single and not in_double:
-                if raw_line[i:i + 3] == "<<<":
-                    buf.append("<<<")
-                    prev_ended_word = True
-                    i += 3
-                    continue
-                if raw_line[i:i + 2] == "<<":
-                    parsed = _parse_heredoc_delim(raw_line, i)
-                    if parsed is not None:
-                        delim, strip_tabs, end_pos = parsed
-                        pending.append((delim, strip_tabs))
-                        buf.append(raw_line[i:end_pos])
-                        prev_ended_word = False
-                        i = end_pos
-                        continue
             buf.append(ch)
             if not in_single and not in_double and ch in " \t;|&()<>":
                 prev_ended_word = True
@@ -348,7 +373,9 @@ def strip_heredocs_and_comments(text: str) -> list[str]:
             carry_word_end = False
         else:
             cur.append(line_str)
-            logical_lines.append("".join(cur))
+            logical_line = "".join(cur)
+            pending.extend(_scan_heredoc_openers(logical_line))
+            logical_lines.append(logical_line)
             cur = []
             carry_word_end = True
     if cur:
@@ -449,18 +476,45 @@ def _split_shell_commands(line: str) -> list[list[str]]:
         commands.append(cmd)
     return commands
 
+def _set_modifies_positional(args: list[str]) -> bool:
+    """Return True if arguments to Bash builtin `set` assign positional parameters."""
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if arg in ("--", "-"):
+            return True
+        if arg in ("-o", "+o"):
+            i += 2
+            continue
+        if (arg.startswith("-") or arg.startswith("+")) and len(arg) > 1:
+            if arg.endswith("o"):
+                i += 2
+            else:
+                i += 1
+            continue
+        return True
+    return False
+
 def extract_python3_invocations(text: str) -> list[tuple[str, list[str]]]:
     """Parse shell command tokens (excluding quotes/heredocs/comments/redirs) and return (script, args)."""
     logical_lines = strip_heredocs_and_comments(text)
     invocations: list[tuple[str, list[str]]] = []
+    pos_params_modified = False
+    brace_depth = 0
 
     for line in logical_lines:
-        if "python" not in line:
-            continue
         for cmd in _split_shell_commands(line):
             idx = 0
             while idx < len(cmd):
                 tok = cmd[idx]
+                if tok == "{":
+                    brace_depth += 1
+                    idx += 1
+                    continue
+                if tok == "}":
+                    brace_depth = max(0, brace_depth - 1)
+                    idx += 1
+                    continue
                 if tok in SHELL_PREFIX_KEYWORDS or ENV_ASSIGN_RE.match(tok):
                     idx += 1
                     continue
@@ -473,58 +527,35 @@ def extract_python3_invocations(text: str) -> list[tuple[str, list[str]]]:
                             idx += 1
                     continue
                 break
-            if idx >= len(cmd):
-                continue
-            exe = Path(cmd[idx]).name
-            if exe not in ("python3", "python"):
-                continue
-            idx += 1
-            while idx < len(cmd) and cmd[idx].startswith("-") and cmd[idx] != "-":
-                flag = cmd[idx]
-                if flag in ("-c", "-m") or flag.startswith(("-c", "-m")):
-                    idx = len(cmd)
-                    break
-                if flag in ("-W", "-X"):
-                    idx += 2
-                else:
-                    idx += 1
-            if idx < len(cmd) and cmd[idx] != "-":
-                invocations.append((cmd[idx], cmd[idx + 1:]))
+            if idx < len(cmd):
+                if cmd[idx] == "set" and _set_modifies_positional(cmd[idx + 1:]):
+                    pos_params_modified = True
+                exe = Path(cmd[idx]).name
+                if exe in ("python3", "python"):
+                    pidx = idx + 1
+                    while pidx < len(cmd) and cmd[pidx].startswith("-") and cmd[pidx] != "-":
+                        flag = cmd[pidx]
+                        if flag in ("-c", "-m") or flag.startswith(("-c", "-m")):
+                            pidx = len(cmd)
+                            break
+                        if flag in ("-W", "-X"):
+                            pidx += 2
+                        else:
+                            pidx += 1
+                    if pidx < len(cmd) and cmd[pidx] != "-":
+                        script_arg = cmd[pidx]
+                        extra = cmd[pidx + 1:]
+                        # run-all-tests.sh invokes shell suites with zero arguments, so an unmodified
+                        # top-level "$@" expands to empty; keep "$@" if positional params were set or inside braces.
+                        if not pos_params_modified and brace_depth == 0:
+                            extra = [a for a in extra if a not in ("$@", "${@}")]
+                        invocations.append((script_arg, extra))
+            for tok in cmd[idx + 1:]:
+                if tok == "{":
+                    brace_depth += 1
+                elif tok == "}":
+                    brace_depth = max(0, brace_depth - 1)
     return invocations
-
-def _extract_unittest_selectors(extra_args: list[str]) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    """Extract positional unittest selectors and -k patterns from a wrapper's Python script args."""
-    selectors: list[str] = []
-    k_patterns: list[str] = []
-    i = 0
-    end_opts = False
-    while i < len(extra_args):
-        arg = extra_args[i]
-        if end_opts:
-            selectors.append(arg)
-            i += 1
-            continue
-        if arg == "--":
-            end_opts = True
-            i += 1
-            continue
-        if arg == "-k" and i + 1 < len(extra_args):
-            k_patterns.append(extra_args[i + 1])
-            i += 2
-            continue
-        if arg.startswith("-k") and len(arg) > 2:
-            k_patterns.append(arg[2:])
-            i += 1
-            continue
-        if arg == "--durations" and i + 1 < len(extra_args):
-            i += 2
-            continue
-        if arg.startswith("-"):
-            i += 1
-            continue
-        selectors.append(arg)
-        i += 1
-    return tuple(selectors), tuple(k_patterns)
 
 def sh_py_invocations(sh_path: Path, invocations: list[tuple[str, list[str]]], mod_path: Path) -> list[list[str]]:
     rel_from_tests = mod_path.relative_to(tests_dir).as_posix()
@@ -558,12 +589,11 @@ def _has_top_level_cli_side_effect(tree: ast.AST) -> bool:
     return False
 
 ENROLL_PROBE_SCRIPT = r"""
-import importlib.util, inspect, json, sys, unittest
+import contextlib, importlib.util, inspect, io, json, sys, unittest
 from pathlib import Path
 
 mod_path = Path(sys.argv[1]).resolve()
-selectors = json.loads(sys.argv[2])
-k_patterns = json.loads(sys.argv[3])
+extra_args = json.loads(sys.argv[2])
 script_dir = str(mod_path.parent)
 if script_dir not in sys.path:
     sys.path.insert(0, script_dir)
@@ -573,13 +603,48 @@ if spec is None or spec.loader is None:
 mod = importlib.util.module_from_spec(spec)
 sys.modules[spec.name] = mod
 spec.loader.exec_module(mod)
-loader = unittest.TestLoader()
-if k_patterns:
-    loader.testNamePatterns = [f"*{p}*" if "*" not in p else p for p in k_patterns]
-if selectors:
-    suite = loader.loadTestsFromNames(selectors, mod)
-else:
-    suite = loader.loadTestsFromModule(mod)
+
+# Preserve real module names on imported classes while matching CLI __main__ names
+# for classes defined in mod (without executing mod's __main__ block).
+rebound_classes = []
+mod.__name__ = "__main__"
+for obj in list(vars(mod).values()):
+    if isinstance(obj, type) and getattr(obj, "__module__", None) == "_octo_reach_probe":
+        obj.__module__ = "__main__"
+        rebound_classes.append(obj)
+
+state = {"in_create": False}
+
+class DryProgram(unittest.TestProgram):
+    def createTests(self, *args, **kwargs):
+        state["in_create"] = True
+        return super().createTests(*args, **kwargs)
+    def runTests(self):
+        pass
+
+captured = io.StringIO()
+help_exit = False
+prog = None
+with contextlib.redirect_stdout(captured), contextlib.redirect_stderr(captured):
+    try:
+        prog = DryProgram(module=mod, argv=[str(mod_path), *extra_args], exit=False)
+    except SystemExit as exc:
+        if not state["in_create"] and exc.code in (0, None):
+            help_exit = True
+        else:
+            if captured.getvalue():
+                sys.stderr.write(captured.getvalue())
+            sys.exit(exc.code if isinstance(exc.code, int) and exc.code != 0 else 5)
+    finally:
+        mod.__name__ = "_octo_reach_probe"
+        for obj in rebound_classes:
+            obj.__module__ = "_octo_reach_probe"
+
+if help_exit:
+    print("__OCTO_ENROLL__=" + json.dumps({"case_count": 0, "method_files": [], "mro_files": []}))
+    sys.exit(0)
+
+loader = prog.testLoader
 if loader.errors:
     sys.stderr.write("\n".join(loader.errors) + "\n")
     sys.exit(3)
@@ -594,7 +659,7 @@ def iter_cases(node):
 method_files = set()
 mro_files = set()
 case_count = 0
-for tc in iter_cases(suite):
+for tc in iter_cases(prog.test):
     if tc.__class__.__name__ == "_FailedTest":
         sys.stderr.write(f"loader produced _FailedTest for {mod_path}\n")
         sys.exit(4)
@@ -604,15 +669,17 @@ for tc in iter_cases(suite):
         if issubclass(base, unittest.TestCase) and base is not unittest.TestCase:
             try:
                 sf = inspect.getsourcefile(base)
-            except TypeError:
+            except (TypeError, OSError):
                 sf = None
+            if sf is None and getattr(base, "__module__", None) == "__main__":
+                sf = str(mod_path)
             if sf:
                 mro_files.add(str(Path(sf).resolve()))
     meth = getattr(cls, getattr(tc, "_testMethodName", ""), None)
     if meth is not None:
         try:
             sf = inspect.getsourcefile(inspect.unwrap(meth))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OSError):
             sf = None
         if sf:
             method_files.add(str(Path(sf).resolve()))
@@ -626,15 +693,17 @@ print("__OCTO_ENROLL__=" + json.dumps({
 
 def probe_unittest_enrollment(
     mod_path: Path,
-    selectors: tuple[str, ...] = (),
-    k_patterns: tuple[str, ...] = (),
+    extra_args: list[str] | tuple[str, ...] = (),
 ) -> tuple[bool, int, set[Path], set[Path], str]:
-    """Load mod_path via unittest.TestLoader in an isolated subprocess."""
+    """Load mod_path via real unittest.TestProgram in an isolated subprocess without running tests."""
+    args_list = list(extra_args)
+    if mod_path.name == "test-feature-workflow.py" and args_list[:1] == ["--fixture-child"]:
+        args_list = args_list[1:]
     try:
         proc = subprocess.run(
             [
                 sys.executable, "-I", "-S", "-B", "-c", ENROLL_PROBE_SCRIPT,
-                str(mod_path), json.dumps(list(selectors)), json.dumps(list(k_patterns)),
+                str(mod_path), json.dumps(args_list),
             ],
             capture_output=True, text=True, check=False, timeout=60,
         )
@@ -654,37 +723,44 @@ def probe_unittest_enrollment(
         "",
     )
 
-reachable_direct: dict[Path, set[tuple[tuple[str, ...], tuple[str, ...]]]] = {}
+reachable_direct: dict[Path, set[tuple[str, ...]]] = {}
 sh_sources = [
     (p, extract_python3_invocations(p.read_text(encoding="utf-8", errors="replace")))
     for p in sorted(reachable_suites)
     if p.suffix == ".sh"
 ]
 for mod_path in py_modules:
-    specs: set[tuple[tuple[str, ...], tuple[str, ...]]] = set()
+    arg_sets: set[tuple[str, ...]] = set()
     for sh_path, invocations in sh_sources:
         for extra_args in sh_py_invocations(sh_path, invocations, mod_path):
-            specs.add(_extract_unittest_selectors(extra_args))
-    if specs:
-        reachable_direct[mod_path] = specs
+            arg_sets.add(tuple(extra_args))
+    if arg_sets:
+        reachable_direct[mod_path] = arg_sets
 
 enrolled_method_files: set[Path] = set()
 enrolled_mro_files: set[Path] = set()
+enrolled_direct_modules: set[Path] = set()
 for mod_path in sorted(reachable_direct):
     if _has_top_level_cli_side_effect(py_modules[mod_path]["tree"]):
+        enrolled_direct_modules.add(mod_path)
         continue
-    for selectors, k_patterns in sorted(reachable_direct[mod_path]):
-        ok, _count, m_files, b_files, err_msg = probe_unittest_enrollment(mod_path, selectors, k_patterns)
+    mod_case_total = 0
+    for extra_args in sorted(reachable_direct[mod_path]):
+        ok, count, m_files, b_files, err_msg = probe_unittest_enrollment(mod_path, extra_args)
         assert ok, f"failed to load CI-launched Python suite tests/{py_modules[mod_path]['rel']}: {err_msg}"
-        enrolled_method_files |= m_files
-        enrolled_mro_files |= b_files
+        if count > 0:
+            mod_case_total += count
+            enrolled_method_files |= m_files
+            enrolled_mro_files |= b_files
+    if mod_case_total > 0:
+        enrolled_direct_modules.add(mod_path)
 
-reachable_resolved = {p.resolve() for p in reachable_direct} | enrolled_method_files | enrolled_mro_files
+reachable_resolved = {p.resolve() for p in enrolled_direct_modules} | enrolled_method_files | enrolled_mro_files
 
 unreachable = []
 for mod_path, info in sorted(py_modules.items()):
     resolved = mod_path.resolve()
-    if mod_path in reachable_direct:
+    if mod_path in enrolled_direct_modules:
         continue
     if info["has_test_fn"]:
         if resolved in enrolled_method_files:
@@ -721,12 +797,16 @@ line 3'
 cat <<'EOF'
 python3 tests/unit/dead_test.py
 EOF
+: <<\\
+EOF
+python3 tests/unit/dead_test.py
+EOF
 : <<''
 python3 tests/unit/dead_test.py
 
 """
 assert not sh_invokes_py(tests_dir / "unit/wrapper.sh", extract_python3_invocations(fake_sh), dead_unit), (
-    "comment, backslash-newline after space, quoted string, or heredoc body falsely marked dead_test.py reachable"
+    "comment, backslash-newline after space, quoted string, or heredoc body (including continued <<\\) falsely marked dead_test.py reachable"
 )
 for label, pos_sh in [
     ("here-string", 'read -r x <<< "$v"\ngrep foo <<< word\npython3 tests/unit/dead_test.py\n'),
@@ -742,12 +822,28 @@ for label, pos_sh in [
         f"{label} prevented detection of python3 invocation"
     )
 
+# Unmodified top-level "$@" expands to empty; after `set --`, "$@" is preserved.
+unmod_at = sh_py_invocations(
+    tests_dir / "unit/wrapper.sh",
+    extract_python3_invocations('set -euo pipefail\npython3 "$SCRIPT_DIR/dead_test.py" "$@"\n'),
+    dead_unit,
+)
+assert unmod_at == [[]], unmod_at
+mod_at = sh_py_invocations(
+    tests_dir / "unit/wrapper.sh",
+    extract_python3_invocations('set -euo pipefail\nset -- Parent.test_parent\npython3 "$SCRIPT_DIR/dead_test.py" "$@"\n'),
+    dead_unit,
+)
+assert mod_at == [["$@"]], mod_at
+
 with tempfile.TemporaryDirectory(prefix="octo-reach-probe.", dir=str(test_tmp_dir)) as probe_dir:
     pdir = Path(probe_dir)
     dead_mod = pdir / "dead_mod.py"
     dead_mod.write_text(
         "import unittest\n"
         "HELPER = 1\n"
+        "class InheritedMixin:\n"
+        "    def test_inherited(self): pass\n"
         "class DeadCase(unittest.TestCase):\n"
         "    def test_dead(self): pass\n",
         encoding="utf-8",
@@ -773,13 +869,12 @@ with tempfile.TemporaryDirectory(prefix="octo-reach-probe.", dir=str(test_tmp_di
     ok_exit, *_ = probe_unittest_enrollment(exit_shim)
     assert not ok_exit, "sys.exit(0) shim was falsely accepted"
 
-    # 3. A shim appending delegated cases onto incoming standard_tests must succeed,
-    #    and a launcher selector must NOT credit unselected load_tests cases.
+    # 3. Real unittest.TestProgram semantics: whole-module load_tests, --help, selectors, -k __main__, -k NoSuchTest.
     append_shim = pdir / "append_shim.py"
     append_shim.write_text(
         "import unittest\n"
         "import dead_mod\n"
-        "class ParentCase(unittest.TestCase):\n"
+        "class ParentCase(dead_mod.InheritedMixin, unittest.TestCase):\n"
         "    def test_parent(self): pass\n"
         "def load_tests(loader, standard_tests, pattern):\n"
         "    standard_tests.addTests(loader.loadTestsFromModule(dead_mod))\n"
@@ -787,18 +882,19 @@ with tempfile.TemporaryDirectory(prefix="octo-reach-probe.", dir=str(test_tmp_di
         encoding="utf-8",
     )
     ok_app, count_app, m_app, _, err_app = probe_unittest_enrollment(append_shim)
-    assert ok_app and count_app == 2 and dead_mod.resolve() in m_app, (ok_app, count_app, m_app, err_app)
-    sel_args = sh_py_invocations(
-        tests_dir / "unit/wrapper.sh",
-        extract_python3_invocations("python3 tests/unit/dead_test.py ParentCase.test_parent\n"),
-        dead_unit,
-    )
-    assert sel_args == [["ParentCase.test_parent"]], sel_args
-    selectors, k_pats = _extract_unittest_selectors(sel_args[0])
-    ok_sel, count_sel, m_sel, _, err_sel = probe_unittest_enrollment(append_shim, selectors, k_pats)
+    assert ok_app and count_app == 3 and dead_mod.resolve() in m_app, (ok_app, count_app, m_app, err_app)
+    ok_help, count_help, m_help, _, err_help = probe_unittest_enrollment(append_shim, ["--help"])
+    assert ok_help and count_help == 0 and not m_help, (ok_help, count_help, m_help, err_help)
+    ok_sel, count_sel, m_sel, _, err_sel = probe_unittest_enrollment(append_shim, ["ParentCase.test_parent"])
     assert ok_sel and count_sel == 1 and dead_mod.resolve() not in m_sel and append_shim.resolve() in m_sel, (
         ok_sel, count_sel, m_sel, err_sel
     )
+    ok_main, count_main, m_main, _, err_main = probe_unittest_enrollment(append_shim, ["-k", "__main__"])
+    assert ok_main and count_main == 2 and dead_mod.resolve() in m_main and append_shim.resolve() in m_main, (
+        ok_main, count_main, m_main, err_main
+    )
+    ok_zero, count_zero, m_zero, _, err_zero = probe_unittest_enrollment(append_shim, ["-k", "NoSuchTest"])
+    assert ok_zero and count_zero == 0 and not m_zero, (ok_zero, count_zero, m_zero, err_zero)
 
     # 4. A decorated test method (e.g. @unittest.mock.patch) must unwrap back to its fixture file.
     decorated_mod = pdir / "decorated_mod.py"
@@ -840,11 +936,14 @@ assert discovered, "runner discovered no unit suites"
 seen = set()
 duplicates = []
 malformed = []
-for lineno, line in enumerate(weights_path.read_bytes().decode("utf-8").split("\n"), 1):
+raw_bytes = weights_path.read_bytes()
+if raw_bytes and not raw_bytes.endswith(b"\n"):
+    malformed.append("manifest must end with a trailing newline")
+for lineno, line in enumerate(raw_bytes.decode("utf-8").split("\n"), 1):
     if "\r" in line:
         malformed.append(f"line {lineno}: CRLF line ending")
         continue
-    if not line.strip() or line.lstrip().startswith("#"):
+    if not line or line.startswith("#"):
         continue
     parts = line.split("\t")
     if len(parts) != 2 or not parts[0] or not re.fullmatch(r"[0-9]+", parts[1]) or int(parts[1]) <= 0:
@@ -895,10 +994,8 @@ stale = []
 pending_tokens = []
 all_matched_suites = set()
 
-def split_suite_policy(spec: str) -> list[str] | None:
-    """Split a changed-scope suite policy using Bash default-IFS ASCII spaces only."""
-    if any(ch != " " and ch.isspace() for ch in spec):
-        return None
+def split_suite_policy(spec: str) -> list[str]:
+    """Split a changed-scope suite policy on ASCII spaces only (matching Bash default IFS)."""
     return [tok for tok in spec.split(" ") if tok]
 
 def is_plan_safe_suite_path(rel: str) -> bool:
@@ -910,16 +1007,20 @@ def is_plan_safe_suite_path(rel: str) -> bool:
     return True
 
 assert split_suite_policy("tests/unit/a.sh tests/unit/b.sh") == ["tests/unit/a.sh", "tests/unit/b.sh"]
-assert split_suite_policy("tests/unit/a.sh\u00a0tests/unit/b.sh") is None
+assert split_suite_policy("tests/unit/a.sh\u00a0tests/unit/b.sh") == ["tests/unit/a.sh\u00a0tests/unit/b.sh"]
 assert is_plan_safe_suite_path("tests/unit/fixtures/validate-ok.sh")
 assert not is_plan_safe_suite_path("tests/unit/fixtures/validate-\tbad.sh")
 
-for lineno, raw in enumerate(manifest.read_bytes().decode("utf-8").split("\n"), 1):
+raw_bytes = manifest.read_bytes()
+if raw_bytes and not raw_bytes.endswith(b"\n"):
+    malformed.append("manifest must end with a trailing newline")
+
+for lineno, raw in enumerate(raw_bytes.decode("utf-8").split("\n"), 1):
     if "\r" in raw:
         malformed.append(f"line {lineno}: CRLF line ending")
         continue
     line = raw
-    if not line.strip() or line.lstrip().startswith("#"):
+    if not line or line.startswith("#"):
         continue
     parts = line.split("\t")
     if len(parts) != 2 or not parts[0].strip() or not parts[1].strip():
@@ -932,9 +1033,6 @@ for lineno, raw in enumerate(manifest.read_bytes().decode("utf-8").split("\n"), 
     if spec in ("@full", "@ignore", "@self"):
         continue
     tokens = split_suite_policy(spec)
-    if tokens is None:
-        malformed.append(f"line {lineno}: unsupported whitespace in suite policy for {pattern!r}")
-        continue
     if not tokens:
         malformed.append(f"line {lineno}: empty suite policy for {pattern!r}")
         continue
@@ -1039,7 +1137,10 @@ discovered = {
 seen = set()
 duplicates = []
 malformed = []
-for lineno, raw in enumerate(manifest.read_bytes().decode("utf-8").split("\n"), 1):
+raw_bytes = manifest.read_bytes()
+if raw_bytes and not raw_bytes.endswith(b"\n"):
+    malformed.append("manifest must end with a trailing newline")
+for lineno, raw in enumerate(raw_bytes.decode("utf-8").split("\n"), 1):
     if "\r" in raw:
         malformed.append(f"line {lineno}: CRLF line ending")
         continue
