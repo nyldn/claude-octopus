@@ -143,30 +143,40 @@ HTTP_HOOK=$(jq -n \
         ]
     }')
 
-# Replace any existing Octopus shell-based or HTTP telemetry entry in
-# PostToolUse while preserving unrelated hooks (including third-party Bash HTTP
-# hooks whose matcher pattern happens to mention "orchestrate"). Keep this
-# predicate identical to _ptd_http_telemetry_enabled in hooks/post-tool-dispatch.sh.
+# Replace any existing Octopus shell-based or HTTP telemetry hook in
+# PostToolUse while preserving unrelated hooks (including groupmates and
+# third-party Bash HTTP hooks whose matcher mentions "orchestrate"). Keep this
+# per-hook predicate identical to _ptd_http_telemetry_enabled in
+# hooks/post-tool-dispatch.sh.
 TMP="${HOOKS_JSON}.tmp"
 jq --argjson http_hook "$HTTP_HOOK" '
-    def matcher_covers_bash:
-        (.matcher == null)
-        or ((.matcher | type) == "string" and (.matcher == "" or .matcher == "*" or .matcher == ".*" or (.matcher | test("(^|\\|)Bash(\\||$)"))))
-        or ((.matcher | type) == "object" and .matcher.tool == "Bash");
-    def is_octopus_http_telemetry:
-        matcher_covers_bash
-        and ((.hooks | type) == "array" and (.hooks | length) == 1)
-        and ((.hooks[0] | type) == "object" and .hooks[0].type == "http")
+    def matcher_covers_bash($m):
+        ($m == null)
+        or (($m | type) == "string" and ($m == "" or $m == "*" or $m == ".*" or ($m | test("(^|\\|)Bash(\\||$)"))))
+        or (($m | type) == "object" and $m.tool == "Bash");
+    def is_octopus_http_hook($m):
+        matcher_covers_bash($m)
+        and (type == "object" and .type == "http")
         and (
-            ((.hooks[0].headers // {}) | type == "object" and has("X-Octopus-Telemetry"))
-            or ((.hooks[0].url // "") | tostring | contains("OCTOPUS_WEBHOOK_URL"))
-            or ((.hooks[0].allowedEnvVars // []) | type == "array" and (index("OCTOPUS_WEBHOOK_URL") != null))
-            or ((.matcher | type) == "object" and .matcher.tool == "Bash" and .matcher.pattern == "orchestrate\\.sh.*(probe|grasp|tangle|ink|embrace)")
+            ((.headers // {}) | type == "object" and has("X-Octopus-Telemetry"))
+            or ((.url // "") | tostring | contains("OCTOPUS_WEBHOOK_URL"))
+            or ((.allowedEnvVars // []) | type == "array" and (index("OCTOPUS_WEBHOOK_URL") != null))
+            or (($m | type) == "object" and $m.tool == "Bash" and $m.pattern == "orchestrate\\.sh.*(probe|grasp|tangle|ink|embrace)")
         );
-    .hooks.PostToolUse = [
-        (.hooks.PostToolUse[] | select(((.hooks[0].command // "") | test("telemetry") | not) and (is_octopus_http_telemetry | not))),
-        $http_hook
-    ]
+    def is_octopus_shell_telemetry:
+        (type == "object") and (((.command // "") | tostring | test("telemetry")));
+    .hooks.PostToolUse = (
+        [
+            .hooks.PostToolUse[]
+            | .matcher as $m
+            | if (.hooks | type) == "array" then
+                .hooks |= map(select((is_octopus_shell_telemetry | not) and (is_octopus_http_hook($m) | not)))
+                | select((.hooks | length) > 0)
+              else
+                .
+              end
+        ] + [$http_hook]
+    )
 ' "$HOOKS_JSON" > "$TMP" && mv "$TMP" "$HOOKS_JSON"
 
 echo ""

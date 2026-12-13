@@ -220,29 +220,29 @@ _ptd_export_session_if_present() {
 
 # Helper: detect whether Octopus native type:http telemetry has been enabled in
 # hooks/claude-hooks.json (via scripts/enable-http-telemetry.sh or a Bash HTTP
-# hook referencing OCTOPUS_WEBHOOK_URL). Uses the same ownership predicate as
-# scripts/enable-http-telemetry.sh so unrelated third-party HTTP hooks never
-# suppress Octopus legacy telemetry fallback.
+# hook referencing OCTOPUS_WEBHOOK_URL). Uses the same per-hook ownership
+# predicate as scripts/enable-http-telemetry.sh across jq, python3, and POSIX
+# awk so Write-only or unrelated third-party HTTP hooks never suppress Octopus
+# legacy Bash telemetry fallback.
 _ptd_http_telemetry_enabled() {
     local manifest="$HOOKS_DIR/claude-hooks.json"
     [[ -r "$manifest" ]] || return 1
     if command -v jq >/dev/null 2>&1; then
         jq -e '
-            def matcher_covers_bash:
-                (.matcher == null)
-                or ((.matcher | type) == "string" and (.matcher == "" or .matcher == "*" or .matcher == ".*" or (.matcher | test("(^|\\|)Bash(\\||$)"))))
-                or ((.matcher | type) == "object" and .matcher.tool == "Bash");
-            def is_octopus_http_telemetry:
-                matcher_covers_bash
-                and ((.hooks | type) == "array" and (.hooks | length) == 1)
-                and ((.hooks[0] | type) == "object" and .hooks[0].type == "http")
+            def matcher_covers_bash($m):
+                ($m == null)
+                or (($m | type) == "string" and ($m == "" or $m == "*" or $m == ".*" or ($m | test("(^|\\|)Bash(\\||$)"))))
+                or (($m | type) == "object" and $m.tool == "Bash");
+            def is_octopus_http_hook($m):
+                matcher_covers_bash($m)
+                and (type == "object" and .type == "http")
                 and (
-                    ((.hooks[0].headers // {}) | type == "object" and has("X-Octopus-Telemetry"))
-                    or ((.hooks[0].url // "") | tostring | contains("OCTOPUS_WEBHOOK_URL"))
-                    or ((.hooks[0].allowedEnvVars // []) | type == "array" and (index("OCTOPUS_WEBHOOK_URL") != null))
-                    or ((.matcher | type) == "object" and .matcher.tool == "Bash" and .matcher.pattern == "orchestrate\\.sh.*(probe|grasp|tangle|ink|embrace)")
+                    ((.headers // {}) | type == "object" and has("X-Octopus-Telemetry"))
+                    or ((.url // "") | tostring | contains("OCTOPUS_WEBHOOK_URL"))
+                    or ((.allowedEnvVars // []) | type == "array" and (index("OCTOPUS_WEBHOOK_URL") != null))
+                    or (($m | type) == "object" and $m.tool == "Bash" and $m.pattern == "orchestrate\\.sh.*(probe|grasp|tangle|ink|embrace)")
                 );
-            any(.hooks.PostToolUse[]?; is_octopus_http_telemetry)
+            any(.hooks.PostToolUse[]?; .matcher as $m | any(.hooks[]?; is_octopus_http_hook($m)))
         ' "$manifest" >/dev/null 2>&1
     elif command -v python3 >/dev/null 2>&1; then
         python3 -c '
@@ -265,32 +265,191 @@ for g in d.get("hooks", {}).get("PostToolUse", []):
     if not matcher_covers_bash(m):
         continue
     hooks = g.get("hooks")
-    if not (isinstance(hooks, list) and len(hooks) == 1 and isinstance(hooks[0], dict)):
+    if not isinstance(hooks, list):
         continue
-    h = hooks[0]
-    if h.get("type") != "http":
-        continue
-    headers = h.get("headers")
-    allowed = h.get("allowedEnvVars")
-    is_octo = (
-        (isinstance(headers, dict) and "X-Octopus-Telemetry" in headers)
-        or ("OCTOPUS_WEBHOOK_URL" in str(h.get("url", "")))
-        or (isinstance(allowed, list) and "OCTOPUS_WEBHOOK_URL" in allowed)
-        or (isinstance(m, dict) and m.get("tool") == "Bash" and m.get("pattern") == LEGACY_PATTERN)
-    )
-    if is_octo:
-        sys.exit(0)
+    for h in hooks:
+        if not isinstance(h, dict) or h.get("type") != "http":
+            continue
+        headers = h.get("headers")
+        allowed = h.get("allowedEnvVars")
+        is_octo = (
+            (isinstance(headers, dict) and "X-Octopus-Telemetry" in headers)
+            or ("OCTOPUS_WEBHOOK_URL" in str(h.get("url", "")))
+            or (isinstance(allowed, list) and "OCTOPUS_WEBHOOK_URL" in allowed)
+            or (isinstance(m, dict) and m.get("tool") == "Bash" and m.get("pattern") == LEGACY_PATTERN)
+        )
+        if is_octo:
+            sys.exit(0)
 sys.exit(1)
 ' "$manifest" 2>/dev/null
-    else
-        local _raw=""
-        _raw="$(cat "$manifest" 2>/dev/null || true)"
-        local _legacy_pat='orchestrate\\.sh.*(probe|grasp|tangle|ink|embrace)'
-        [[ "$_raw" == *'"type"'*'"http"'* ]] && {
-            [[ "$_raw" == *'"X-Octopus-Telemetry"'* ]] \
-                || [[ "$_raw" == *'OCTOPUS_WEBHOOK_URL'* ]] \
-                || [[ "$_raw" == *"$_legacy_pat"* ]]
+    elif command -v awk >/dev/null 2>&1; then
+        awk '
+function skip_ws(s, p, n,   c) {
+    while (p <= n) {
+        c = substr(s, p, 1)
+        if (c == " " || c == "\t" || c == "\r" || c == "\n") p++
+        else break
+    }
+    return p
+}
+function skip_str(s, p, n,   c) {
+    p++
+    while (p <= n) {
+        c = substr(s, p, 1)
+        if (c == "\\") { p += 2; continue }
+        if (c == "\"") return p + 1
+        p++
+    }
+    return n + 1
+}
+function extract_balanced(s, p, n, open_c, close_c,   depth, c, start) {
+    start = p
+    depth = 0
+    while (p <= n) {
+        c = substr(s, p, 1)
+        if (c == "\"") { p = skip_str(s, p, n); continue }
+        if (c == open_c) depth++
+        else if (c == close_c) {
+            depth--
+            if (depth == 0) return substr(s, start, p - start + 1)
         }
+        p++
+    }
+    return ""
+}
+function check_group(grp,   n, p, c, depth, kstart, key, has_matcher, bash_ok, legacy_matcher, hooks_arr, mval, hn, hp, hobj) {
+    n = length(grp)
+    has_matcher = 0
+    bash_ok = 1
+    legacy_matcher = 0
+    hooks_arr = ""
+    p = 2
+    depth = 1
+    while (p <= n && depth == 1) {
+        p = skip_ws(grp, p, n)
+        c = substr(grp, p, 1)
+        if (c == "}") break
+        if (c == ",") { p++; continue }
+        if (c != "\"") { p++; continue }
+        kstart = p + 1
+        p = skip_str(grp, p, n)
+        key = substr(grp, kstart, p - 1 - kstart)
+        p = skip_ws(grp, p, n)
+        if (substr(grp, p, 1) != ":") return 0
+        p = skip_ws(grp, p + 1, n)
+        c = substr(grp, p, 1)
+        if (c == "\"") {
+            mval = substr(grp, p + 1, skip_str(grp, p, n) - 1 - (p + 1))
+            p = skip_str(grp, p, n)
+            if (key == "matcher") {
+                has_matcher = 1
+                bash_ok = (mval == "" || mval == "*" || mval == ".*" || mval ~ /(^|\|)Bash(\||$)/) ? 1 : 0
+            }
+        } else if (c == "{") {
+            mval = extract_balanced(grp, p, n, "{", "}")
+            if (mval == "") return 0
+            p += length(mval)
+            if (key == "matcher") {
+                has_matcher = 1
+                bash_ok = (mval ~ /"tool"[ \t\r\n]*:[ \t\r\n]*"Bash"/) ? 1 : 0
+                if (bash_ok && index(mval, "\"orchestrate\\\\.sh.*(probe|grasp|tangle|ink|embrace)\"") > 0) {
+                    legacy_matcher = 1
+                }
+            }
+        } else if (c == "[") {
+            mval = extract_balanced(grp, p, n, "[", "]")
+            if (mval == "") return 0
+            p += length(mval)
+            if (key == "hooks") hooks_arr = mval
+        } else {
+            mval = ""
+            while (p <= n) {
+                c = substr(grp, p, 1)
+                if (c == "," || c == "}" || c == " " || c == "\t" || c == "\r" || c == "\n") break
+                mval = mval c
+                p++
+            }
+            if (mval == "") return 0
+            if (key == "matcher") {
+                has_matcher = 1
+                bash_ok = (mval == "null") ? 1 : 0
+            }
+        }
+    }
+    if (!bash_ok || hooks_arr == "") return 0
+    hn = length(hooks_arr)
+    hp = 2
+    while (hp <= hn) {
+        hp = skip_ws(hooks_arr, hp, hn)
+        c = substr(hooks_arr, hp, 1)
+        if (c == "]") break
+        if (c == ",") { hp++; continue }
+        if (c == "{") {
+            hobj = extract_balanced(hooks_arr, hp, hn, "{", "}")
+            if (hobj == "") return 0
+            hp += length(hobj)
+            if (hobj ~ /"type"[ \t\r\n]*:[ \t\r\n]*"http"/) {
+                if (legacy_matcher || index(hobj, "\"X-Octopus-Telemetry\"") > 0 || index(hobj, "OCTOPUS_WEBHOOK_URL") > 0) {
+                    return 1
+                }
+            }
+        } else if (c == "\"") {
+            hp = skip_str(hooks_arr, hp, hn)
+        } else {
+            hp++
+        }
+    }
+    return 0
+}
+{ buf = buf $0 "\n" }
+END {
+    n = length(buf)
+    p = 1
+    found_arr = ""
+    while (p <= n) {
+        c = substr(buf, p, 1)
+        if (c == "\"") {
+            kstart = p + 1
+            p = skip_str(buf, p, n)
+            key = substr(buf, kstart, p - 1 - kstart)
+            if (key == "PostToolUse") {
+                q = skip_ws(buf, p, n)
+                if (substr(buf, q, 1) == ":") {
+                    q = skip_ws(buf, q + 1, n)
+                    if (substr(buf, q, 1) == "[") {
+                        found_arr = extract_balanced(buf, q, n, "[", "]")
+                        break
+                    }
+                }
+            }
+            continue
+        }
+        p++
+    }
+    if (found_arr == "") exit 1
+    an = length(found_arr)
+    ap = 2
+    while (ap <= an) {
+        ap = skip_ws(found_arr, ap, an)
+        c = substr(found_arr, ap, 1)
+        if (c == "]") break
+        if (c == ",") { ap++; continue }
+        if (c == "{") {
+            grp = extract_balanced(found_arr, ap, an, "{", "}")
+            if (grp == "") break
+            ap += length(grp)
+            if (check_group(grp)) exit 0
+        } else if (c == "\"") {
+            ap = skip_str(found_arr, ap, an)
+        } else {
+            ap++
+        }
+    }
+    exit 1
+}
+' "$manifest" 2>/dev/null
+    else
+        return 1
     fi
 }
 
@@ -313,20 +472,26 @@ if [[ "$_ptd_maybe_telemetry" == true && "$_PTD_TOOL" == "Bash" && -x "$HOOKS_DI
 fi
 
 # 3. Bash(*orchestrate.sh*) -> quality-gate.sh (may emit {"decision":"block",...}).
-#    Capture any block payload now and emit it after advisory failure tracking
-#    (strategy-rotation.sh) runs so blocked orchestrate calls still record state
-#    while keeping stdout a single valid JSON object.
+#    Capture any block payload and unexpected non-zero exit status now so
+#    advisory failure tracking (strategy-rotation.sh) still runs while keeping
+#    stdout a single valid JSON object and never masking gate errors.
 _QG_OUT=""
+_QG_RC=0
 if [[ "$_PTD_TOOL" == "Bash" && "$_PTD_QG_CMD_MATCH" == "1" && -x "$HOOKS_DIR/quality-gate.sh" ]]; then
-    _QG_OUT="$("$HOOKS_DIR/quality-gate.sh" <<< "$STDIN_DATA" || true)"
+    _QG_OUT="$("$HOOKS_DIR/quality-gate.sh" <<< "$STDIN_DATA")" || _QG_RC=$?
 fi
+
+_ptd_finish_qg_only() {
+    if [[ -n "$_QG_OUT" ]]; then
+        printf '%s\n' "$_QG_OUT"
+        exit 0
+    fi
+    exit "$_QG_RC"
+}
 
 # 4. Exit early if no advisory coordination feature can activate.
 if [[ "$_ptd_explicit_advisory" != true && "$_ptd_maybe_profile_workflow" != true ]]; then
-    if [[ -n "$_QG_OUT" ]]; then
-        printf '%s\n' "$_QG_OUT"
-    fi
-    exit 0
+    _ptd_finish_qg_only
 fi
 
 ACTIVATION_LIB="${PLUGIN_ROOT}/scripts/lib/hook-activation.sh"
@@ -341,10 +506,7 @@ if [[ -r "$ACTIVATION_LIB" ]]; then
     fi
 fi
 if [[ "$PROFILE_POST_TOOL" != true && "$_ptd_explicit_advisory" != true ]]; then
-    if [[ -n "$_QG_OUT" ]]; then
-        printf '%s\n' "$_QG_OUT"
-    fi
-    exit 0
+    _ptd_finish_qg_only
 fi
 
 # Child advisory hooks use the legacy environment name. Resolve it once from
@@ -358,10 +520,7 @@ else
 fi
 case "$SESSION" in
     ''|*[!A-Za-z0-9._-]*)
-        if [[ -n "$_QG_OUT" ]]; then
-            printf '%s\n' "$_QG_OUT"
-        fi
-        exit 0
+        _ptd_finish_qg_only
         ;;
 esac
 export CLAUDE_SESSION_ID="$SESSION"
@@ -384,10 +543,7 @@ fi
 if [[ "${OCTOPUS_CONTEXT_AWARENESS:-off}" != "on" \
       && "${OCTO_STRATEGY_ROTATION:-off}" != "on" \
       && "${OCTOPUS_COMPRESS_ENABLED:-false}" != "true" ]]; then
-    if [[ -n "$_QG_OUT" ]]; then
-        printf '%s\n' "$_QG_OUT"
-    fi
-    exit 0
+    _ptd_finish_qg_only
 fi
 
 _ptd_extract_additional_context() {
@@ -415,12 +571,11 @@ if [[ "${OCTO_STRATEGY_ROTATION:-off}" == "on" && -f "$HOOKS_DIR/strategy-rotati
     fi
 fi
 
-# If quality-gate emitted a block decision, return it alone (suppressing any
-# rotation stdout while keeping its recorded failure state) so stdout remains
-# a single valid JSON object.
-if [[ -n "$_QG_OUT" ]]; then
-    printf '%s\n' "$_QG_OUT"
-    exit 0
+# If quality-gate emitted a block decision (or exited non-zero), return it
+# directly (suppressing any rotation stdout while keeping its recorded failure
+# state) so stdout remains a single valid JSON object and gate errors surface.
+if [[ -n "$_QG_OUT" || "$_QG_RC" -ne 0 ]]; then
+    _ptd_finish_qg_only
 fi
 
 # Collect additionalContext from advisory sub-hooks into one JSON response.

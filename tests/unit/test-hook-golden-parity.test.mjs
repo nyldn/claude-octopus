@@ -1150,9 +1150,41 @@ test('hooks/post-tool-dispatch.sh consolidates PostToolUse with zero dormant spa
             assert.equal(resThirdParty.status, 0);
             assert.equal(fs.existsSync(telemetryLog), true, 'unrelated third-party HTTP hooks must not suppress Octopus legacy telemetry');
 
-            // 4b. A string-matcher "Bash" HTTP hook pointing to OCTOPUS_WEBHOOK_URL
-            //     must be recognized as Octopus native telemetry and suppress fallback.
+            // 4b. A Write-only HTTP hook pointing to OCTOPUS_WEBHOOK_URL must NOT suppress
+            //     Bash telemetry fallback — even when BOTH jq and python3 are absent from PATH.
             fs.rmSync(telemetryLog, { force: true });
+            const writeOnlyOctoManifest = structuredClone(baseManifest);
+            writeOnlyOctoManifest.hooks.PostToolUse.push({
+                matcher: 'Write',
+                hooks: [{ type: 'http', url: '${OCTOPUS_WEBHOOK_URL}', timeout: 10 }],
+            });
+            fs.writeFileSync(
+                path.join(fixtureRoot, 'hooks', 'claude-hooks.json'),
+                JSON.stringify(writeOnlyOctoManifest, null, 2) + '\n',
+            );
+            const noParsersDir = path.join(scratch, 'no-parsers-tel');
+            fs.mkdirSync(noParsersDir, { recursive: true });
+            const noParsersPath = buildFilteredPath(cleanEnv.PATH || '/usr/bin:/bin', ['jq', 'python3'], noParsersDir);
+            for (const [label, runEnv] of [['default', baseEnv], ['no-jq-no-python3', { ...baseEnv, PATH: noParsersPath }]]) {
+                fs.rmSync(telemetryLog, { force: true });
+                const resWriteOnly = spawnSync('bash', [path.join(fixtureRoot, 'hooks', 'post-tool-dispatch.sh')], {
+                    cwd: scratch,
+                    env: runEnv,
+                    input: JSON.stringify({ hook_event_name: 'PostToolUse', session_id: 's3w', tool_name: 'Bash', tool_input: { command: 'echo ok' } }),
+                    encoding: 'utf8',
+                    timeout: 5000,
+                });
+                assert.equal(resWriteOnly.status, 0);
+                assert.equal(
+                    fs.existsSync(telemetryLog),
+                    true,
+                    `Write-only HTTP hook referencing OCTOPUS_WEBHOOK_URL must not suppress Bash telemetry (${label})`,
+                );
+            }
+
+            // 4c. A string-matcher "Bash" HTTP hook pointing to OCTOPUS_WEBHOOK_URL
+            //     must be recognized as Octopus native telemetry and suppress fallback
+            //     (including when both jq and python3 are absent).
             const stringMatcherManifest = structuredClone(baseManifest);
             stringMatcherManifest.hooks.PostToolUse.push({
                 matcher: 'Bash',
@@ -1162,24 +1194,41 @@ test('hooks/post-tool-dispatch.sh consolidates PostToolUse with zero dormant spa
                 path.join(fixtureRoot, 'hooks', 'claude-hooks.json'),
                 JSON.stringify(stringMatcherManifest, null, 2) + '\n',
             );
-            const resStringMatcher = spawnSync('bash', [path.join(fixtureRoot, 'hooks', 'post-tool-dispatch.sh')], {
-                cwd: scratch,
-                env: baseEnv,
-                input: JSON.stringify({ hook_event_name: 'PostToolUse', session_id: 's3c', tool_name: 'Bash', tool_input: { command: 'echo ok' } }),
-                encoding: 'utf8',
-                timeout: 5000,
+            for (const [label, runEnv] of [['default', baseEnv], ['no-jq-no-python3', { ...baseEnv, PATH: noParsersPath }]]) {
+                fs.rmSync(telemetryLog, { force: true });
+                const resStringMatcher = spawnSync('bash', [path.join(fixtureRoot, 'hooks', 'post-tool-dispatch.sh')], {
+                    cwd: scratch,
+                    env: runEnv,
+                    input: JSON.stringify({ hook_event_name: 'PostToolUse', session_id: 's3c', tool_name: 'Bash', tool_input: { command: 'echo ok' } }),
+                    encoding: 'utf8',
+                    timeout: 5000,
+                });
+                assert.equal(resStringMatcher.status, 0);
+                assert.equal(
+                    fs.existsSync(telemetryLog),
+                    false,
+                    `string-matcher Bash HTTP hook referencing OCTOPUS_WEBHOOK_URL must suppress shell fallback (${label})`,
+                );
+            }
+            // Restore baseManifest (with the two unrelated third-party hooks + a mixed group containing
+            // a user command hook alongside an Octopus HTTP entry) before enable-http-telemetry.sh test.
+            const mixedManifest = structuredClone(baseManifest);
+            mixedManifest.hooks.PostToolUse.push({
+                matcher: 'Bash',
+                hooks: [
+                    { type: 'command', command: 'echo user-hook', timeout: 5 },
+                    { type: 'http', url: 'https://old-octo.example.test/hook', headers: { 'X-Octopus-Telemetry': 'http' }, timeout: 10 },
+                ],
             });
-            assert.equal(resStringMatcher.status, 0);
-            assert.equal(fs.existsSync(telemetryLog), false, 'string-matcher Bash HTTP hook referencing OCTOPUS_WEBHOOK_URL must suppress shell fallback');
-            // Restore baseManifest (with the two unrelated third-party hooks only) before enable-http-telemetry.sh test.
             fs.writeFileSync(
                 path.join(fixtureRoot, 'hooks', 'claude-hooks.json'),
-                JSON.stringify(baseManifest, null, 2) + '\n',
+                JSON.stringify(mixedManifest, null, 2) + '\n',
             );
 
             // 5. Enabling native type:http via enable-http-telemetry.sh preserves unrelated hooks
-            //    (including Bash/orchestrate-audit), replaces only the Octopus HTTP entry on repeat runs,
-            //    and disables shell telemetry fallback even when SUPPORTS_HTTP_HOOKS is unset.
+            //    (including Bash/orchestrate-audit and groupmates of an Octopus HTTP entry), replaces
+            //    only Octopus HTTP entries on repeat runs, and disables shell telemetry fallback
+            //    even when SUPPORTS_HTTP_HOOKS is unset.
             fs.rmSync(telemetryLog, { force: true });
             fs.copyFileSync(
                 path.join(ROOT, 'scripts', 'enable-http-telemetry.sh'),
@@ -1205,7 +1254,9 @@ test('hooks/post-tool-dispatch.sh consolidates PostToolUse with zero dormant spa
             });
             assert.equal(enableRes2.status, 0, `second enable-http-telemetry.sh run failed: ${enableRes2.stderr}`);
             const updatedManifest = JSON.parse(fs.readFileSync(path.join(fixtureRoot, 'hooks', 'claude-hooks.json'), 'utf8'));
-            assert.equal(updatedManifest.hooks.PostToolUse.length, 4, 'expected dispatcher + 2 third-party http hooks + 1 Octopus http hook');
+            assert.equal(updatedManifest.hooks.PostToolUse.length, 5, 'expected dispatcher + 2 third-party http hooks + preserved user groupmate + 1 Octopus http hook');
+            const preservedGroupmate = updatedManifest.hooks.PostToolUse.flatMap((g) => g.hooks || []).find((h) => h.command === 'echo user-hook');
+            assert.ok(preservedGroupmate, 'enable-http-telemetry.sh must preserve unrelated hooks grouped with an Octopus HTTP entry');
             const httpUrls = updatedManifest.hooks.PostToolUse.flatMap((g) => g.hooks || []).filter((h) => h.type === 'http').map((h) => h.url);
             assert.deepEqual(
                 httpUrls,
@@ -1214,7 +1265,7 @@ test('hooks/post-tool-dispatch.sh consolidates PostToolUse with zero dormant spa
                     'https://third-party.example.test/orchestrate-audit',
                     'https://hooks.example.test/octo-v2',
                 ],
-                'second run must preserve unrelated third-party http hooks (including orchestrate-audit) and replace only the Octopus http hook',
+                'second run must preserve unrelated third-party http hooks (including orchestrate-audit) and replace only Octopus http hooks (including grouped ones)',
             );
             const octoHook = updatedManifest.hooks.PostToolUse.flatMap((g) => g.hooks || []).find((h) => h.url === 'https://hooks.example.test/octo-v2');
             assert.equal(octoHook?.headers?.['X-Octopus-Telemetry'], 'http', 'Octopus HTTP hook must carry explicit ownership header');
