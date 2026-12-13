@@ -186,6 +186,7 @@ unit/test-probe-result-classification.sh	2
 unit/test-public-reference-integrity.sh	2
 unit/test-release-sh-worktree-flow.sh	2
 unit/test-adapter-manifests.test.mjs	1
+unit/test-octopus-adapt.test.mjs	2
 unit/test-argument-placeholder-safety.sh	1
 unit/test-cache-hygiene.sh	1
 unit/test-codex-hook-compat.sh	1

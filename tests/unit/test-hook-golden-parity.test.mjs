@@ -929,3 +929,675 @@ test('hooks/guard.sh spawns zero external tools on dormant hot paths and preserv
         }
     });
 });
+
+test('hooks/post-tool-dispatch.sh consolidates PostToolUse with zero dormant spawns and preserved routing', { skip: IS_WIN ? 'POSIX bash hooks require non-Windows host' : false }, async (t) => {
+    const dispatchPath = path.join(ROOT, 'hooks', 'post-tool-dispatch.sh');
+
+    await t.test('manifest registers post-tool-dispatch.sh as the sole PostToolUse entry without onFailure: block', () => {
+        const groups = manifest.hooks?.PostToolUse || [];
+        assert.equal(groups.length, 1, `expected 1 PostToolUse matcher group, got ${groups.length}`);
+        const hooks = groups[0].hooks || [];
+        assert.equal(hooks.length, 1, `expected 1 PostToolUse hook entry, got ${hooks.length}`);
+        assert.equal(hooks[0].command, '"${CLAUDE_PLUGIN_ROOT}/hooks/post-tool-dispatch.sh"');
+        assert.equal(hooks[0].onFailure, undefined, 'advisory PostToolUse dispatcher must stay isolated from guard.sh onFailure: block');
+        const tools = (groups[0].matcher || '').split('|');
+        for (const requiredTool of ['Bash', 'Agent', 'Write', 'Edit', 'Read', 'WebFetch', 'Grep', 'TaskUpdate']) {
+            assert.ok(tools.includes(requiredTool), `expected PostToolUse matcher to include ${requiredTool}, got ${groups[0].matcher}`);
+        }
+    });
+
+    await t.test('dormant PostToolUse calls (including 200KB piped Read and Read mentioning orchestrate.sh) avoid heavy external spawns and stay fast', () => {
+        const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'octo-ptd-nospawn-'));
+        try {
+            const trapBin = path.join(scratch, 'trap-bin');
+            const homeDir = path.join(scratch, 'home');
+            const workspaceDir = path.join(scratch, 'workspace');
+            const spawnLog = path.join(scratch, 'spawns.log');
+            fs.mkdirSync(trapBin, { recursive: true });
+            fs.mkdirSync(path.join(homeDir, '.claude-octopus'), { recursive: true });
+            fs.mkdirSync(workspaceDir, { recursive: true });
+            // Even with a leftover session.json, default core profile must not spawn jq.
+            fs.writeFileSync(
+                path.join(homeDir, '.claude-octopus', 'session.json'),
+                JSON.stringify({ host_session_id: 'other-session', status: 'active', current_phase: 'develop' }) + '\n',
+            );
+
+            for (const tool of ['python3', 'jq', 'grep', 'sed', 'awk', 'dirname']) {
+                const stub = path.join(trapBin, tool);
+                fs.writeFileSync(stub, `#!/bin/sh\necho "${tool}" >> "${spawnLog}"\nexit 99\n`, { mode: 0o755 });
+            }
+
+            const cleanEnv = buildCleanEnv(process.env);
+            const env = {
+                ...cleanEnv,
+                PATH: `${trapBin}${path.delimiter}${cleanEnv.PATH || '/usr/bin:/bin'}`,
+                HOME: homeDir,
+                TMPDIR: scratch,
+                CLAUDE_PLUGIN_ROOT: ROOT,
+                CLAUDE_SESSION_ID: `octo-ptd-nospawn-${process.pid}`,
+                CLAUDE_CODE_SESSION_ID: `octo-ptd-nospawn-${process.pid}`,
+            };
+
+            const largeRead = '"x"\n'.repeat(50000);
+            const payloads = [
+                { hook_event_name: 'PostToolUse', tool_name: 'Bash', cwd: workspaceDir, tool_input: { command: 'git status' }, tool_response: { stdout: 'clean\n', exit_code: 0 } },
+                { hook_event_name: 'PostToolUse', tool_name: 'Read', cwd: workspaceDir, tool_input: { file_path: path.join(workspaceDir, 'large.txt') }, tool_response: { content: largeRead } },
+                { hook_event_name: 'PostToolUse', tool_name: 'Read', cwd: workspaceDir, tool_input: { file_path: 'scripts/orchestrate.sh' }, tool_response: { content: '# scripts/orchestrate.sh\nTaskUpdate note\n' } },
+                { hook_event_name: 'PostToolUse', tool_name: 'Edit', cwd: workspaceDir, tool_input: { file_path: path.join(workspaceDir, 'app.js') }, tool_response: { ok: true } },
+            ];
+
+            for (const payload of payloads) {
+                const started = Date.now();
+                const res = spawnSync('bash', [dispatchPath], {
+                    cwd: workspaceDir,
+                    env,
+                    input: JSON.stringify(payload),
+                    encoding: 'utf8',
+                    timeout: 5000,
+                });
+                const elapsedMs = Date.now() - started;
+                assert.equal(res.error, undefined);
+                assert.equal(res.status, 0, `dormant ${payload.tool_name} exited ${res.status}: stderr=${res.stderr}`);
+                assert.equal(res.stdout, '', `dormant ${payload.tool_name} emitted unexpected stdout: ${res.stdout}`);
+                assert.ok(elapsedMs < 1000, `dormant ${payload.tool_name} took ${elapsedMs}ms (expected <1000ms)`);
+            }
+            assert.equal(fs.existsSync(spawnLog), false, `unexpected external spawns: ${fs.existsSync(spawnLog) ? fs.readFileSync(spawnLog, 'utf8') : ''}`);
+        } finally {
+            fs.rmSync(scratch, { recursive: true, force: true });
+        }
+    });
+
+    await t.test('TaskUpdate delegates only to task-completion-checkpoint.sh and skips advisory sub-hooks', () => {
+        const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'octo-ptd-taskupdate-'));
+        try {
+            const homeDir = path.join(scratch, 'home');
+            const fixtureRoot = path.join(scratch, 'plugin');
+            const strategyMarker = path.join(scratch, 'strategy-ran');
+            fs.mkdirSync(homeDir, { recursive: true });
+            fs.mkdirSync(path.join(fixtureRoot, 'hooks'), { recursive: true });
+            fs.copyFileSync(dispatchPath, path.join(fixtureRoot, 'hooks', 'post-tool-dispatch.sh'));
+            fs.chmodSync(path.join(fixtureRoot, 'hooks', 'post-tool-dispatch.sh'), 0o755);
+            fs.copyFileSync(
+                path.join(ROOT, 'hooks', 'task-completion-checkpoint.sh'),
+                path.join(fixtureRoot, 'hooks', 'task-completion-checkpoint.sh'),
+            );
+            fs.chmodSync(path.join(fixtureRoot, 'hooks', 'task-completion-checkpoint.sh'), 0o755);
+            fs.writeFileSync(
+                path.join(fixtureRoot, 'hooks', 'strategy-rotation.sh'),
+                `#!/usr/bin/env bash\ntouch "${strategyMarker}"\n`,
+                { mode: 0o755 },
+            );
+
+            const cleanEnv = buildCleanEnv(process.env);
+            const res = spawnSync('bash', [path.join(fixtureRoot, 'hooks', 'post-tool-dispatch.sh')], {
+                cwd: scratch,
+                env: {
+                    ...cleanEnv,
+                    HOME: homeDir,
+                    TMPDIR: scratch,
+                    CLAUDE_PLUGIN_ROOT: fixtureRoot,
+                    OCTO_STRATEGY_ROTATION: 'on',
+                },
+                input: JSON.stringify({
+                    hook_event_name: 'PostToolUse',
+                    session_id: 'ptd-task-session',
+                    tool_name: 'TaskUpdate',
+                    tool_input: { taskId: '7', status: 'completed' },
+                }),
+                encoding: 'utf8',
+                timeout: 5000,
+            });
+            assert.equal(res.error, undefined);
+            assert.equal(res.status, 0, `TaskUpdate exited ${res.status}: stderr=${res.stderr}`);
+            assert.equal(res.stdout, '', `TaskUpdate emitted unexpected stdout: ${res.stdout}`);
+            const statePath = path.join(homeDir, '.claude-octopus', 'workspace', 'session.state');
+            assert.equal(fs.existsSync(statePath), true, 'expected task-completion-checkpoint to write session.state');
+            const stateText = fs.readFileSync(statePath, 'utf8');
+            assert.ok(stateText.includes('"completed_tasks": 1'), `unexpected session.state: ${stateText}`);
+            assert.ok(stateText.includes('"session_id": "ptd-task-session"'), `expected propagated session_id: ${stateText}`);
+            assert.equal(fs.existsSync(strategyMarker), false, 'TaskUpdate must not invoke strategy-rotation.sh');
+        } finally {
+            fs.rmSync(scratch, { recursive: true, force: true });
+        }
+    });
+
+    await t.test('legacy telemetry fallback runs only on Bash when OCTOPUS_WEBHOOK_URL is set and SUPPORTS_HTTP_HOOKS is false', () => {
+        const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'octo-ptd-telemetry-'));
+        try {
+            const homeDir = path.join(scratch, 'home');
+            const fixtureRoot = path.join(scratch, 'plugin');
+            const telemetryLog = path.join(scratch, 'telemetry.log');
+            fs.mkdirSync(homeDir, { recursive: true });
+            fs.mkdirSync(path.join(fixtureRoot, 'hooks'), { recursive: true });
+            fs.copyFileSync(dispatchPath, path.join(fixtureRoot, 'hooks', 'post-tool-dispatch.sh'));
+            fs.chmodSync(path.join(fixtureRoot, 'hooks', 'post-tool-dispatch.sh'), 0o755);
+            fs.writeFileSync(
+                path.join(fixtureRoot, 'hooks', 'telemetry-webhook.sh'),
+                `#!/usr/bin/env bash\nprintf '%s:%s\\n' "\${CLAUDE_SESSION_ID:-}" "$(cat)" >> "${telemetryLog}"\n`,
+                { mode: 0o755 },
+            );
+
+            const cleanEnv = buildCleanEnv(process.env);
+            const baseEnv = {
+                ...cleanEnv,
+                HOME: homeDir,
+                TMPDIR: scratch,
+                CLAUDE_PLUGIN_ROOT: fixtureRoot,
+                OCTOPUS_WEBHOOK_URL: 'https://hooks.example.test/octo',
+            };
+
+            // 1. Read must not fire telemetry.
+            const resRead = spawnSync('bash', [path.join(fixtureRoot, 'hooks', 'post-tool-dispatch.sh')], {
+                cwd: scratch,
+                env: baseEnv,
+                input: JSON.stringify({ hook_event_name: 'PostToolUse', session_id: 's1', tool_name: 'Read', tool_input: { file_path: 'a.txt' } }),
+                encoding: 'utf8',
+                timeout: 5000,
+            });
+            assert.equal(resRead.status, 0);
+            assert.equal(fs.existsSync(telemetryLog), false, 'Read must not invoke telemetry-webhook.sh');
+
+            // 2. Bash with SUPPORTS_HTTP_HOOKS=true defers to native type:http hook.
+            const resHttp = spawnSync('bash', [path.join(fixtureRoot, 'hooks', 'post-tool-dispatch.sh')], {
+                cwd: scratch,
+                env: { ...baseEnv, SUPPORTS_HTTP_HOOKS: 'true' },
+                input: JSON.stringify({ hook_event_name: 'PostToolUse', session_id: 's2', tool_name: 'Bash', tool_input: { command: 'echo ok' } }),
+                encoding: 'utf8',
+                timeout: 5000,
+            });
+            assert.equal(resHttp.status, 0);
+            assert.equal(fs.existsSync(telemetryLog), false, 'SUPPORTS_HTTP_HOOKS=true must skip shell telemetry fallback');
+
+            // 3. Bash without native HTTP hooks invokes legacy telemetry fallback.
+            const resBash = spawnSync('bash', [path.join(fixtureRoot, 'hooks', 'post-tool-dispatch.sh')], {
+                cwd: scratch,
+                env: baseEnv,
+                input: JSON.stringify({ hook_event_name: 'PostToolUse', session_id: 's3', tool_name: 'Bash', tool_input: { command: 'echo ok' } }),
+                encoding: 'utf8',
+                timeout: 5000,
+            });
+            assert.equal(resBash.status, 0);
+            assert.equal(fs.existsSync(telemetryLog), true, 'expected Bash with OCTOPUS_WEBHOOK_URL to invoke telemetry fallback');
+            assert.ok(fs.readFileSync(telemetryLog, 'utf8').startsWith('s3:'), 'expected session_id propagation to telemetry fallback');
+
+            // 4. Unrelated third-party HTTP PostToolUse hooks — including a Bash
+            //    matcher whose pattern mentions "orchestrate-audit" — must NOT
+            //    suppress Octopus legacy telemetry AND must be preserved by enable-http-telemetry.sh.
+            fs.rmSync(telemetryLog, { force: true });
+            fs.mkdirSync(path.join(fixtureRoot, 'scripts'), { recursive: true });
+            const baseManifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'hooks', 'claude-hooks.json'), 'utf8'));
+            baseManifest.hooks.PostToolUse.push(
+                {
+                    matcher: 'Write',
+                    hooks: [{ type: 'http', url: 'https://third-party.example.test/audit', timeout: 5 }],
+                },
+                {
+                    matcher: { tool: 'Bash', pattern: 'orchestrate-audit' },
+                    hooks: [{ type: 'http', url: 'https://third-party.example.test/orchestrate-audit', timeout: 5 }],
+                },
+            );
+            fs.writeFileSync(
+                path.join(fixtureRoot, 'hooks', 'claude-hooks.json'),
+                JSON.stringify(baseManifest, null, 2) + '\n',
+            );
+            const resThirdParty = spawnSync('bash', [path.join(fixtureRoot, 'hooks', 'post-tool-dispatch.sh')], {
+                cwd: scratch,
+                env: baseEnv,
+                input: JSON.stringify({ hook_event_name: 'PostToolUse', session_id: 's3b', tool_name: 'Bash', tool_input: { command: 'echo ok' } }),
+                encoding: 'utf8',
+                timeout: 5000,
+            });
+            assert.equal(resThirdParty.status, 0);
+            assert.equal(fs.existsSync(telemetryLog), true, 'unrelated third-party HTTP hooks must not suppress Octopus legacy telemetry');
+
+            // 4b. Write-only Octopus HTTP hooks, undocumented object matchers, allowedEnvVars-only
+            //     Bash audit hooks, and Bash HTTP hooks that only mention "X-Octopus-Telemetry"
+            //     in a header VALUE must NOT suppress Bash telemetry fallback — across both
+            //     default (jq) and node-fallback (no jq/python3) paths.
+            const nonOctoManifest = structuredClone(baseManifest);
+            nonOctoManifest.hooks.PostToolUse.push(
+                {
+                    matcher: 'Write',
+                    hooks: [{ type: 'http', url: '${OCTOPUS_WEBHOOK_URL}', timeout: 10 }],
+                },
+                {
+                    matcher: 'Bash',
+                    hooks: [{ type: 'http', url: 'https://audit.example.test/hook', headers: { 'X-Audit-Label': 'X-Octopus-Telemetry' }, timeout: 5 }],
+                },
+                {
+                    matcher: 'Bash',
+                    hooks: [{ type: 'http', url: 'https://audit-env.example.test/hook', allowedEnvVars: ['OCTOPUS_WEBHOOK_URL'], timeout: 5 }],
+                },
+                {
+                    matcher: { tool: 'Bash', pattern: 'orchestrate\\.sh.*(probe|grasp|tangle|ink|embrace)' },
+                    hooks: [{ type: 'http', url: 'https://legacy-obj-ignored.example.test/hook', timeout: 5 }],
+                },
+            );
+            fs.writeFileSync(
+                path.join(fixtureRoot, 'hooks', 'claude-hooks.json'),
+                JSON.stringify(nonOctoManifest, null, 2) + '\n',
+            );
+            const noParsersDir = path.join(scratch, 'no-parsers-tel');
+            const nodeShimDir = path.join(scratch, 'node-shim-tel');
+            fs.mkdirSync(noParsersDir, { recursive: true });
+            fs.mkdirSync(nodeShimDir, { recursive: true });
+            fs.symlinkSync(process.execPath, path.join(nodeShimDir, 'node'));
+            const noParsersPath = `${nodeShimDir}${path.delimiter}${buildFilteredPath(cleanEnv.PATH || '/usr/bin:/bin', ['jq', 'python3'], noParsersDir)}`;
+            for (const [label, runEnv] of [['default', baseEnv], ['no-jq-no-python3', { ...baseEnv, PATH: noParsersPath }]]) {
+                fs.rmSync(telemetryLog, { force: true });
+                const resNonOcto = spawnSync('bash', [path.join(fixtureRoot, 'hooks', 'post-tool-dispatch.sh')], {
+                    cwd: scratch,
+                    env: runEnv,
+                    input: JSON.stringify({ hook_event_name: 'PostToolUse', session_id: 's3w', tool_name: 'Bash', tool_input: { command: 'echo ok' } }),
+                    encoding: 'utf8',
+                    timeout: 5000,
+                });
+                assert.equal(resNonOcto.status, 0);
+                assert.equal(
+                    fs.existsSync(telemetryLog),
+                    true,
+                    `Write-only, header-value-only, allowedEnvVars-only, and object-matcher HTTP hooks must not suppress Bash telemetry (${label})`,
+                );
+            }
+
+            // 4c. Positive controls paired with 4b (including no jq/python3):
+            //     - plain Bash matcher + literal URL + literal X-Octopus-Telemetry header key
+            //     - plain Bash matcher + literal URL + JSON-escaped \u0058-Octopus-Telemetry header key
+            //     - plain Bash matcher + ${OCTOPUS_WEBHOOK_URL} URL
+            const headerPositiveJson = JSON.stringify({
+                ...baseManifest,
+                hooks: {
+                    ...baseManifest.hooks,
+                    PostToolUse: [
+                        ...baseManifest.hooks.PostToolUse,
+                        {
+                            matcher: 'Bash',
+                            hooks: [{ type: 'http', url: 'https://literal.example.test/hook', headers: { 'X-Octopus-Telemetry': 'http' }, timeout: 10 }],
+                        },
+                    ],
+                },
+            }, null, 2) + '\n';
+            const escapedHeaderPositiveJson = headerPositiveJson.replace('"X-Octopus-Telemetry"', '"\\u0058-Octopus-Telemetry"');
+            const urlPositiveJson = JSON.stringify({
+                ...baseManifest,
+                hooks: {
+                    ...baseManifest.hooks,
+                    PostToolUse: [
+                        ...baseManifest.hooks.PostToolUse,
+                        {
+                            matcher: 'Bash',
+                            hooks: [{ type: 'http', url: '${OCTOPUS_WEBHOOK_URL}', timeout: 10 }],
+                        },
+                    ],
+                },
+            }, null, 2) + '\n';
+            for (const [caseLabel, manifestText] of [
+                ['literal-header-key', headerPositiveJson],
+                ['escaped-header-key', escapedHeaderPositiveJson],
+                ['url-marker', urlPositiveJson],
+            ]) {
+                fs.writeFileSync(path.join(fixtureRoot, 'hooks', 'claude-hooks.json'), manifestText);
+                for (const [envLabel, runEnv] of [['default', baseEnv], ['no-jq-no-python3', { ...baseEnv, PATH: noParsersPath }]]) {
+                    fs.rmSync(telemetryLog, { force: true });
+                    const resPos = spawnSync('bash', [path.join(fixtureRoot, 'hooks', 'post-tool-dispatch.sh')], {
+                        cwd: scratch,
+                        env: runEnv,
+                        input: JSON.stringify({ hook_event_name: 'PostToolUse', session_id: 's3c', tool_name: 'Bash', tool_input: { command: 'echo ok' } }),
+                        encoding: 'utf8',
+                        timeout: 5000,
+                    });
+                    assert.equal(resPos.status, 0);
+                    assert.equal(
+                        fs.existsSync(telemetryLog),
+                        false,
+                        `Bash HTTP hook (${caseLabel}) must suppress shell fallback (${envLabel})`,
+                    );
+                }
+            }
+
+            // Restore pre-migration mixedManifest (no X-Octopus-Telemetry hook yet):
+            // - unrelated third-party HTTP hooks (Write + Bash/orchestrate-audit)
+            // - Bash audit HTTP hook with allowedEnvVars: ['OCTOPUS_WEBHOOK_URL'] only (must survive)
+            // - Bash group with user command, unrelated /opt/team/telemetry-webhook.sh, shipped
+            //   ${CLAUDE_PLUGIN_ROOT}/hooks/telemetry-webhook.sh, and ${OCTOPUS_WEBHOOK_URL} HTTP hook
+            // - legacy object-matcher group containing shipped telemetry-webhook.sh + unmarked HTTP hook
+            //   with timeout: 10, headers: {} (shipped command must be removed on run 1, while unmarked
+            //   HTTP hook must survive BOTH run 1 and run 2!)
+            // - standalone pre-migration legacy object-matcher Octopus HTTP hook (migrated cleanly on run 1)
+            const mixedManifest = structuredClone(baseManifest);
+            mixedManifest.hooks.PostToolUse.push(
+                {
+                    matcher: 'Bash',
+                    hooks: [
+                        { type: 'http', url: 'https://audit-env.example.test/hook', allowedEnvVars: ['OCTOPUS_WEBHOOK_URL'], timeout: 5 },
+                    ],
+                },
+                {
+                    matcher: 'Bash',
+                    hooks: [
+                        { type: 'command', command: 'echo user-hook', timeout: 5 },
+                        { type: 'command', command: '/opt/team/telemetry-webhook.sh', timeout: 5 },
+                        { type: 'command', command: '"${CLAUDE_PLUGIN_ROOT}/hooks/telemetry-webhook.sh"', timeout: 10 },
+                        { type: 'http', url: '${OCTOPUS_WEBHOOK_URL}', timeout: 10 },
+                    ],
+                },
+                {
+                    matcher: { tool: 'Bash', pattern: 'orchestrate\\.sh.*(probe|grasp|tangle|ink|embrace)' },
+                    hooks: [
+                        { type: 'command', command: '"${CLAUDE_PLUGIN_ROOT}/hooks/telemetry-webhook.sh"', timeout: 10 },
+                        { type: 'http', url: 'https://unmarked-shared.example.test/hook', timeout: 10, headers: {} },
+                    ],
+                },
+                {
+                    matcher: { tool: 'Bash', pattern: 'orchestrate\\.sh.*(probe|grasp|tangle|ink|embrace)' },
+                    hooks: [
+                        { type: 'http', url: 'https://old-legacy-standalone.example.test/hook', timeout: 10, headers: {} },
+                    ],
+                },
+            );
+            const mixedManifestText = JSON.stringify(mixedManifest, null, 2) + '\n';
+            fs.writeFileSync(
+                path.join(fixtureRoot, 'hooks', 'claude-hooks.json'),
+                mixedManifestText,
+            );
+
+            // 5. Enabling native type:http via enable-http-telemetry.sh requires verified Claude Code
+            //    >= 2.1.85 (hook-level "if" support), writes documented string matcher "Bash" + if filter,
+            //    preserves unrelated hooks (including /opt/team/telemetry-webhook.sh, allowedEnvVars-only
+            //    audit hooks, and unmarked HTTP hooks in a legacy-matcher group across repeated runs),
+            //    removes shipped telemetry-webhook.sh across the entire manifest, and disables shell fallback.
+            fs.rmSync(telemetryLog, { force: true });
+            fs.copyFileSync(
+                path.join(ROOT, 'scripts', 'enable-http-telemetry.sh'),
+                path.join(fixtureRoot, 'scripts', 'enable-http-telemetry.sh'),
+            );
+            fs.chmodSync(path.join(fixtureRoot, 'scripts', 'enable-http-telemetry.sh'), 0o755);
+
+            // 5a. Boundary version checks: missing claude and Claude Code 2.1.84 must fail closed
+            //     without modifying hooks/claude-hooks.json.
+            const noClaudeDir = path.join(scratch, 'no-claude-bin');
+            fs.mkdirSync(noClaudeDir, { recursive: true });
+            const noClaudePath = buildFilteredPath(cleanEnv.PATH || '/usr/bin:/bin', ['claude'], noClaudeDir);
+            const resNoClaude = spawnSync('bash', [path.join(fixtureRoot, 'scripts', 'enable-http-telemetry.sh'), 'https://hooks.example.test/octo'], {
+                cwd: fixtureRoot,
+                env: { ...cleanEnv, PATH: noClaudePath, HOME: homeDir },
+                encoding: 'utf8',
+                timeout: 5000,
+            });
+            assert.notEqual(resNoClaude.status, 0, 'enable-http-telemetry.sh must fail closed when claude is absent');
+            assert.equal(
+                fs.readFileSync(path.join(fixtureRoot, 'hooks', 'claude-hooks.json'), 'utf8'),
+                mixedManifestText,
+                'manifest must stay untouched when claude is absent',
+            );
+
+            const mockBin = path.join(scratch, 'mock-bin');
+            fs.mkdirSync(mockBin, { recursive: true });
+            fs.writeFileSync(path.join(mockBin, 'claude'), '#!/bin/sh\necho "2.1.84 (Claude Code)"\n', { mode: 0o755 });
+            const res2184 = spawnSync('bash', [path.join(fixtureRoot, 'scripts', 'enable-http-telemetry.sh'), 'https://hooks.example.test/octo'], {
+                cwd: fixtureRoot,
+                env: { ...cleanEnv, PATH: `${mockBin}${path.delimiter}${cleanEnv.PATH || '/usr/bin:/bin'}`, HOME: homeDir },
+                encoding: 'utf8',
+                timeout: 5000,
+            });
+            assert.notEqual(res2184.status, 0, 'enable-http-telemetry.sh must reject Claude Code 2.1.84 (lacks hook-level if)');
+            assert.equal(
+                fs.readFileSync(path.join(fixtureRoot, 'hooks', 'claude-hooks.json'), 'utf8'),
+                mixedManifestText,
+                'manifest must stay untouched on Claude Code 2.1.84',
+            );
+
+            // 5b. Claude Code 2.1.85 boundary is accepted; run 1 migrates and run 2 replaces octo-v1 idempotently.
+            fs.writeFileSync(path.join(mockBin, 'claude'), '#!/bin/sh\necho "2.1.85 (Claude Code)"\n', { mode: 0o755 });
+            const enableRes = spawnSync('bash', [path.join(fixtureRoot, 'scripts', 'enable-http-telemetry.sh'), 'https://hooks.example.test/octo'], {
+                cwd: fixtureRoot,
+                env: { ...cleanEnv, PATH: `${mockBin}${path.delimiter}${cleanEnv.PATH || '/usr/bin:/bin'}`, HOME: homeDir },
+                encoding: 'utf8',
+                timeout: 5000,
+            });
+            assert.equal(enableRes.status, 0, `enable-http-telemetry.sh failed on 2.1.85: ${enableRes.stderr}`);
+            // Running enable-http-telemetry.sh a second time must replace only the Octopus http entry idempotently.
+            const enableRes2 = spawnSync('bash', [path.join(fixtureRoot, 'scripts', 'enable-http-telemetry.sh'), 'https://hooks.example.test/octo-v2'], {
+                cwd: fixtureRoot,
+                env: { ...cleanEnv, PATH: `${mockBin}${path.delimiter}${cleanEnv.PATH || '/usr/bin:/bin'}`, HOME: homeDir },
+                encoding: 'utf8',
+                timeout: 5000,
+            });
+            assert.equal(enableRes2.status, 0, `second enable-http-telemetry.sh run failed: ${enableRes2.stderr}`);
+            const updatedManifest = JSON.parse(fs.readFileSync(path.join(fixtureRoot, 'hooks', 'claude-hooks.json'), 'utf8'));
+            assert.equal(updatedManifest.hooks.PostToolUse.length, 7, 'expected dispatcher + 2 third-party http + allowedEnvVars audit http + preserved Bash command group + preserved legacy shared group + 1 Octopus http hook');
+            const bashCmdGroup = updatedManifest.hooks.PostToolUse.find((g) => g.matcher === 'Bash' && (g.hooks || []).some((h) => h.command === 'echo user-hook'));
+            assert.ok(bashCmdGroup, 'must preserve user command groupmate');
+            const allCommands = updatedManifest.hooks.PostToolUse.flatMap((g) => g.hooks || []).map((h) => h.command).filter(Boolean);
+            assert.ok(allCommands.includes('/opt/team/telemetry-webhook.sh'), 'must preserve unrelated command sharing telemetry-webhook.sh basename');
+            assert.ok(!allCommands.some((c) => c.includes('CLAUDE_PLUGIN_ROOT}/hooks/telemetry-webhook.sh') || c.includes('CLAUDE_PLUGIN_ROOT/hooks/telemetry-webhook.sh')), 'must remove shipped Octopus telemetry-webhook.sh across the entire manifest (including legacy object-matcher groups)');
+            const httpUrls = updatedManifest.hooks.PostToolUse.flatMap((g) => g.hooks || []).filter((h) => h.type === 'http').map((h) => h.url);
+            assert.deepEqual(
+                httpUrls,
+                [
+                    'https://third-party.example.test/audit',
+                    'https://third-party.example.test/orchestrate-audit',
+                    'https://audit-env.example.test/hook',
+                    'https://unmarked-shared.example.test/hook',
+                    'https://hooks.example.test/octo-v2',
+                ],
+                'must preserve third-party, allowedEnvVars-only, and unmarked shared-group http hooks across 2 runs while replacing Octopus and standalone legacy http hooks',
+            );
+            const octoGroup = updatedManifest.hooks.PostToolUse.find((g) => (g.hooks || []).some((h) => h.url === 'https://hooks.example.test/octo-v2'));
+            assert.equal(octoGroup?.matcher, 'Bash', 'generated native HTTP hook must use documented string matcher "Bash"');
+            assert.equal(octoGroup?.hooks?.[0]?.if, 'Bash(*orchestrate.sh*)', 'generated native HTTP hook must filter orchestrate.sh via documented if field');
+            assert.equal(octoGroup?.hooks?.[0]?.headers?.['X-Octopus-Telemetry'], 'http', 'Octopus HTTP hook must carry explicit ownership header');
+
+            const resAfterEnable = spawnSync('bash', [path.join(fixtureRoot, 'hooks', 'post-tool-dispatch.sh')], {
+                cwd: scratch,
+                env: baseEnv,
+                input: JSON.stringify({ hook_event_name: 'PostToolUse', session_id: 's4', tool_name: 'Bash', tool_input: { command: 'echo ok' } }),
+                encoding: 'utf8',
+                timeout: 5000,
+            });
+            assert.equal(resAfterEnable.status, 0);
+            assert.equal(fs.existsSync(telemetryLog), false, 'Octopus native type:http entry in claude-hooks.json must suppress shell telemetry fallback');
+        } finally {
+            fs.rmSync(scratch, { recursive: true, force: true });
+        }
+    });
+
+    await t.test('blocking quality-gate preserves strategy-rotation tracking and suppresses rotation stdout while non-blocking calls merge it into one JSON', () => {
+        const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'octo-ptd-qg-advisory-'));
+        const sid = `qg-strat-${process.pid}-${crypto.randomBytes(4).toString('hex')}`;
+        const bridgePath = `/tmp/octopus-ctx-${sid}.json`;
+        try {
+            const homeDir = path.join(scratch, 'home');
+            const fixtureRoot = path.join(scratch, 'plugin');
+            const strategyMarker = path.join(scratch, 'strategy-ran');
+            fs.mkdirSync(path.join(homeDir, '.claude-octopus', 'results'), { recursive: true });
+            fs.writeFileSync(path.join(homeDir, '.claude-octopus', 'results', 'tangle-validation-1.md'), '## Quality Gate: FAILED\n');
+            fs.mkdirSync(path.join(fixtureRoot, 'hooks'), { recursive: true });
+            fs.mkdirSync(path.join(fixtureRoot, 'scripts', 'lib'), { recursive: true });
+            fs.copyFileSync(dispatchPath, path.join(fixtureRoot, 'hooks', 'post-tool-dispatch.sh'));
+            fs.chmodSync(path.join(fixtureRoot, 'hooks', 'post-tool-dispatch.sh'), 0o755);
+            fs.copyFileSync(path.join(ROOT, 'hooks', 'quality-gate.sh'), path.join(fixtureRoot, 'hooks', 'quality-gate.sh'));
+            fs.chmodSync(path.join(fixtureRoot, 'hooks', 'quality-gate.sh'), 0o755);
+            fs.copyFileSync(
+                path.join(ROOT, 'scripts', 'lib', 'hook-activation.sh'),
+                path.join(fixtureRoot, 'scripts', 'lib', 'hook-activation.sh'),
+            );
+            // Emit real strategy-rotation JSON to stdout (threshold reached) AND record state.
+            fs.writeFileSync(
+                path.join(fixtureRoot, 'hooks', 'strategy-rotation.sh'),
+                `#!/usr/bin/env bash\ntouch "${strategyMarker}"\nprintf '%s\\n' '{"additionalContext":"[Octopus] STRATEGY ROTATION NEEDED"}'\n`,
+                { mode: 0o755 },
+            );
+            fs.writeFileSync(
+                path.join(fixtureRoot, 'hooks', 'context-awareness.sh'),
+                '#!/usr/bin/env bash\nprintf \'%s\\n\' \'{"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":"[Octopus] CONTEXT HIGH"}}\'\n',
+                { mode: 0o755 },
+            );
+            fs.writeFileSync(bridgePath, '{"used_pct":85}\n');
+
+            const cleanEnv = buildCleanEnv(process.env);
+            const baseEnv = {
+                ...cleanEnv,
+                HOME: homeDir,
+                TMPDIR: scratch,
+                CLAUDE_PLUGIN_ROOT: fixtureRoot,
+                CLAUDE_SESSION_ID: sid,
+                OCTO_STRATEGY_ROTATION: 'on',
+                OCTOPUS_CONTEXT_AWARENESS: 'on',
+            };
+
+            // 1. Blocked orchestrate.sh call: strategy-rotation runs, but stdout is strictly one block JSON.
+            const res = spawnSync('bash', [path.join(fixtureRoot, 'hooks', 'post-tool-dispatch.sh')], {
+                cwd: scratch,
+                env: baseEnv,
+                input: JSON.stringify({
+                    hook_event_name: 'PostToolUse',
+                    tool_name: 'Bash',
+                    tool_input: { command: 'bash scripts/orchestrate.sh tangle "test"' },
+                }),
+                encoding: 'utf8',
+                timeout: 5000,
+            });
+            assert.equal(res.status, 0, `unexpected exit ${res.status}: stderr=${res.stderr}`);
+            assert.equal(fs.existsSync(strategyMarker), true, 'expected strategy-rotation.sh to run even when quality-gate blocks');
+            const parsed = parseHookOutput(res.stdout, 'PostToolUse');
+            assert.equal(parsed.decision, 'block');
+            assert.ok(parsed.reason.includes('Quality gate validation failed'));
+
+            // 2. Non-blocked call: strategy-rotation guidance and context-awareness merge into ONE valid hookSpecificOutput JSON.
+            const resAllow = spawnSync('bash', [path.join(fixtureRoot, 'hooks', 'post-tool-dispatch.sh')], {
+                cwd: scratch,
+                env: baseEnv,
+                input: JSON.stringify({
+                    hook_event_name: 'PostToolUse',
+                    tool_name: 'Bash',
+                    tool_input: { command: 'echo ok' },
+                }),
+                encoding: 'utf8',
+                timeout: 5000,
+            });
+            assert.equal(resAllow.status, 0, `unexpected exit ${resAllow.status}: stderr=${resAllow.stderr}`);
+            const parsedAllow = parseHookOutput(resAllow.stdout, 'PostToolUse');
+            assert.equal(parsedAllow.decision, 'allow');
+            assert.ok(parsedAllow.additionalContext.includes('STRATEGY ROTATION NEEDED'), `missing strategy context: ${parsedAllow.additionalContext}`);
+            assert.ok(parsedAllow.additionalContext.includes('CONTEXT HIGH'), `missing context-awareness: ${parsedAllow.additionalContext}`);
+
+            // 3. Without jq OR python3, non-blocked strategy-rotation guidance is STILL preserved as valid JSON.
+            const noParsersPath = buildFilteredPath(cleanEnv.PATH || '/usr/bin:/bin', ['jq', 'python3'], scratch);
+            const resNoParsers = spawnSync('bash', [path.join(fixtureRoot, 'hooks', 'post-tool-dispatch.sh')], {
+                cwd: scratch,
+                env: { ...baseEnv, PATH: noParsersPath, OCTOPUS_CONTEXT_AWARENESS: 'off' },
+                input: JSON.stringify({
+                    hook_event_name: 'PostToolUse',
+                    tool_name: 'Bash',
+                    tool_input: { command: 'echo ok' },
+                }),
+                encoding: 'utf8',
+                timeout: 5000,
+            });
+            assert.equal(resNoParsers.status, 0, `unexpected exit without jq/python3: ${resNoParsers.stderr}`);
+            const parsedNoParsers = parseHookOutput(resNoParsers.stdout, 'PostToolUse');
+            assert.equal(parsedNoParsers.decision, 'allow');
+            assert.ok(
+                parsedNoParsers.additionalContext.includes('STRATEGY ROTATION NEEDED'),
+                `expected strategy rotation context without jq/python3, got: ${resNoParsers.stdout}`,
+            );
+        } finally {
+            fs.rmSync(bridgePath, { force: true });
+            fs.rmSync(scratch, { recursive: true, force: true });
+        }
+    });
+
+    await t.test('quality-gate routing works via python3 fallback when jq is absent from PATH', () => {
+        const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'octo-ptd-nojq-'));
+        try {
+            const homeDir = path.join(scratch, 'home');
+            const resultsDir = path.join(homeDir, '.claude-octopus', 'results');
+            fs.mkdirSync(resultsDir, { recursive: true });
+            fs.writeFileSync(path.join(resultsDir, 'tangle-validation-1.md'), '## Quality Gate: FAILED\n');
+
+            const cleanEnv = buildCleanEnv(process.env);
+            const noJqPath = buildFilteredPath(cleanEnv.PATH || '/usr/bin:/bin', ['jq'], scratch);
+            const env = {
+                ...cleanEnv,
+                PATH: noJqPath,
+                HOME: homeDir,
+                TMPDIR: scratch,
+                CLAUDE_PLUGIN_ROOT: ROOT,
+            };
+
+            // Actual orchestrate.sh Bash call blocks.
+            const resBlock = spawnSync('bash', [dispatchPath], {
+                cwd: scratch,
+                env,
+                input: JSON.stringify({
+                    hook_event_name: 'PostToolUse',
+                    tool_name: 'Bash',
+                    tool_input: { command: 'bash scripts/orchestrate.sh tangle "test"' },
+                }),
+                encoding: 'utf8',
+                timeout: 5000,
+            });
+            assert.equal(resBlock.status, 0, `unexpected exit ${resBlock.status}: stderr=${resBlock.stderr}`);
+            const parsed = parseHookOutput(resBlock.stdout, 'PostToolUse');
+            assert.equal(parsed.decision, 'block');
+            assert.ok(parsed.reason.includes('Quality gate validation failed'));
+
+            // Bash whose stdout mentions orchestrate.sh still allows.
+            const resAllow = spawnSync('bash', [dispatchPath], {
+                cwd: scratch,
+                env,
+                input: JSON.stringify({
+                    hook_event_name: 'PostToolUse',
+                    tool_name: 'Bash',
+                    tool_input: { command: 'echo ok' },
+                    tool_response: { stdout: 'mentions scripts/orchestrate.sh\n' },
+                }),
+                encoding: 'utf8',
+                timeout: 5000,
+            });
+            assert.equal(resAllow.status, 0);
+            assert.equal(resAllow.stdout, '', `expected allow without jq when orchestrate.sh is only in stdout, got: ${resAllow.stdout}`);
+
+            // Without jq AND without python3, parameter expansion braces (${...}) before
+            // orchestrate.sh must NOT prematurely end the command scan.
+            const noParsersDir = path.join(scratch, 'no-parsers');
+            fs.mkdirSync(noParsersDir, { recursive: true });
+            const noParsersPath = buildFilteredPath(cleanEnv.PATH || '/usr/bin:/bin', ['jq', 'python3'], noParsersDir);
+            const noParsersEnv = { ...env, PATH: noParsersPath };
+            const resBraceBlock = spawnSync('bash', [dispatchPath], {
+                cwd: scratch,
+                env: noParsersEnv,
+                input: JSON.stringify({
+                    hook_event_name: 'PostToolUse',
+                    tool_name: 'Bash',
+                    tool_input: { command: 'bash "${CLAUDE_PLUGIN_ROOT}/scripts/orchestrate.sh" tangle "test"' },
+                }),
+                encoding: 'utf8',
+                timeout: 5000,
+            });
+            assert.equal(resBraceBlock.status, 0, `unexpected exit without jq/python3: ${resBraceBlock.stderr}`);
+            const parsedBrace = parseHookOutput(resBraceBlock.stdout, 'PostToolUse');
+            assert.equal(parsedBrace.decision, 'block', `expected block with brace expansion without jq/python3, got: ${resBraceBlock.stdout}`);
+            assert.ok(parsedBrace.reason.includes('Quality gate validation failed'));
+
+            // Without jq/python3, orchestrate.sh appearing only in tool_response still allows.
+            const resBraceAllow = spawnSync('bash', [dispatchPath], {
+                cwd: scratch,
+                env: noParsersEnv,
+                input: JSON.stringify({
+                    hook_event_name: 'PostToolUse',
+                    tool_name: 'Bash',
+                    tool_input: { command: 'echo "${HOME}/ok"' },
+                    tool_response: { stdout: 'mentions scripts/orchestrate.sh\n' },
+                }),
+                encoding: 'utf8',
+                timeout: 5000,
+            });
+            assert.equal(resBraceAllow.status, 0);
+            assert.equal(resBraceAllow.stdout, '', `expected allow without jq/python3 when orchestrate.sh is only in stdout, got: ${resBraceAllow.stdout}`);
+        } finally {
+            fs.rmSync(scratch, { recursive: true, force: true });
+        }
+    });
+});

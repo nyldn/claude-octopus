@@ -571,6 +571,16 @@ case "$FIXTURE_SCENARIO" in
     truncated)
         printf '%0500d\n' 0 | tr '0' 'A'
         ;;
+    factory-holdout-*)
+        if [[ "$FIXTURE_SCENARIO" == factory-holdout-all-capped ||
+              ( "$FIXTURE_SCENARIO" == factory-holdout-fallback && "$attempt" == 1 ) ]]; then
+            printf '%0900d\n' 0 | tr '0' 'A'
+            printf 'Score: 1.00\n'
+        else
+            printf '### Scenario 1: check the audit log\n**Verdict:** PARTIAL\n'
+            printf '**Evidence:** The log survives a clean shutdown.\nScore: 0.50\n'
+        fi
+        ;;
     factory-scenarios-*)
         printf '### Scenario 1: reply-%s first\nGiven input one\n' "$attempt"
         printf '### Scenario 2: reply-%s second\nGiven input two\n' "$attempt"
@@ -1000,6 +1010,38 @@ for scenario in factory-capped factory-tiny-cap factory-quoted-banner factory-pr
                 ;;
         esac
     ); then test_pass; else test_fail "Factory did not preserve the evaluator outcome"; fi
+done
+
+for scenario in factory-holdout-all-capped factory-holdout-fallback factory-holdout-complete; do
+    test_case "Factory holdout handles $scenario through real dispatch"
+    if (
+        source "$PROJECT_ROOT/scripts/lib/factory.sh"
+        export FIXTURE_SCENARIO="$scenario"
+        export FIXTURE_ROOT="$TEST_TMP_DIR/$scenario"
+        export FIXTURE_CALLS="$FIXTURE_ROOT/provider-calls"
+        export WORKSPACE_DIR="$FIXTURE_ROOT/workspace"
+        export RESULTS_DIR="$FIXTURE_ROOT/results"
+        export OCTOPUS_RUN_ID="sync-$scenario"
+        export OCTOPUS_PERSISTENCE_AVAILABLE=true OCTOPUS_AGENT_MAX_OUTPUT_BYTES=512
+        mkdir -p "$RESULTS_DIR"
+        printf '### Scenario 1: check the audit log\nVerify the log survives restarts.\n' \
+            > "$FIXTURE_ROOT/scenarios-holdout.md"
+        status=0
+        run_holdout_tests "$FIXTURE_ROOT" > "$FIXTURE_ROOT/score" || status=$?
+        calls=$(wc -l < "$FIXTURE_CALLS" | tr -d '[:space:]')
+        score=$(cat "$FIXTURE_ROOT/score")
+        printf 'Holdout status=%s calls=%s score=%s\n' "$status" "$calls" "$score"
+        if [[ "$scenario" == factory-holdout-all-capped ]]; then
+            [[ "$status" == 1 && "$calls" == 3 && -z "$score" &&
+               ! -e "$FIXTURE_ROOT/holdout-results.md" ]]
+        else
+            expected_calls=1
+            [[ "$scenario" != factory-holdout-fallback ]] || expected_calls=2
+            [[ "$status" == 0 && "$calls" == "$expected_calls" && "$score" == 0.5 ]] &&
+                grep -Fq 'The log survives a clean shutdown.' "$FIXTURE_ROOT/holdout-results.md" &&
+                ! grep -Fq 'OUTPUT TRUNCATED' "$FIXTURE_ROOT/holdout-results.md"
+        fi
+    ); then test_pass; else test_fail "Factory admitted incomplete holdout evaluator output"; fi
 done
 
 for scenario in factory-scenarios-primary-capped factory-scenarios-supplement-capped factory-scenarios-all-capped factory-scenarios-fallback factory-scenarios-complete; do

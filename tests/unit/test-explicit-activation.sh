@@ -203,17 +203,19 @@ PY
         test_fail "unrelated Bash command triggered safety/provider output: validator='$output' guard='$guard_output'"
     fi
 
-    test_case "quality gate is host-filtered and stale-client safe"
+    test_case "quality gate runs through consolidated post-tool-dispatch.sh and stays silent on unrelated Bash calls"
     if jq -e '
-    .hooks.PostToolUse[].hooks[]
-    | select(.command == "\"${CLAUDE_PLUGIN_ROOT}/hooks/quality-gate.sh\"")
-    | .if == "Bash(*orchestrate.sh*)"
+    (.hooks.PostToolUse | length == 1)
+    and (.hooks.PostToolUse[0].hooks | length == 1)
+    and (.hooks.PostToolUse[0].hooks[0].command == "\"${CLAUDE_PLUGIN_ROOT}/hooks/post-tool-dispatch.sh\"")
 ' "$PROJECT_ROOT/hooks/claude-hooks.json" >/dev/null 2>&1 \
+        && [[ -z "$(printf '%s\n' '{"tool_name":"Bash","tool_input":{"command":"pwd"}}' \
+        | HOME="$home_dir" CLAUDE_PLUGIN_ROOT="$PROJECT_ROOT" bash "$PROJECT_ROOT/hooks/post-tool-dispatch.sh" 2>/dev/null)" ]] \
         && [[ -z "$(printf '%s\n' '{"tool_name":"Bash","tool_input":{"command":"pwd"}}' \
         | HOME="$home_dir" CLAUDE_PLUGIN_ROOT="$PROJECT_ROOT" bash "$PROJECT_ROOT/hooks/quality-gate.sh" 2>/dev/null)" ]]; then
         test_pass
     else
-        test_fail "quality gate can still run for unrelated Bash calls"
+        test_fail "quality gate is not consolidated into post-tool-dispatch.sh or still runs for unrelated Bash calls"
     fi
 
     test_case "direct-provider guard runs through consolidated guard.sh without separate per-provider entries"
