@@ -228,13 +228,22 @@ install_statusline() {
         return 1
     fi
 
-    if [[ -L "$dst" ]]; then
-        echo "ERROR: $dst is a symlink; refusing to overwrite its target. Remove it and re-run." >&2
+    mkdir -p "$(dirname "$dst")"
+    # Copy to a same-directory temp file and rename it into place, so a symlink or
+    # hard link at $dst is replaced rather than written through.
+    local tmp
+    tmp="$(mktemp "$(dirname "$dst")/.statusline.sh.XXXXXX")" || return 1
+    if ! cp "$src" "$tmp" || ! chmod 755 "$tmp"; then
+        rm -f "$tmp"
         return 1
     fi
-    mkdir -p "$(dirname "$dst")"
-    cp "$src" "$dst"
-    chmod +x "$dst"
+    # Checked last so mv never moves the temp file into a directory or symlinked directory.
+    if [[ -L "$dst" || -d "$dst" ]]; then
+        rm -f "$tmp"
+        echo "ERROR: $dst is a symlink or directory; refusing to replace it. Remove it and re-run." >&2
+        return 1
+    fi
+    mv -f "$tmp" "$dst"
     echo "✓ Installed statusline resolver to $dst"
 
     # Let the JSON-safe migrator decide whether repair is needed; it is a no-op otherwise.

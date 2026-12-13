@@ -601,3 +601,179 @@ test('auto-repair ignores Octopus paths outside statusLine and never writes thro
     assert.notEqual(inst.status, 0);
     assert.equal(fs.readFileSync(file, 'utf8'), SINGLE_LINE);
 });
+
+// ── Round 2 review regressions ──────────────────────────────────────────────
+
+const HOOK = path.join(ROOT, 'hooks', 'statusline-auto-repair.sh');
+const RESOLVER_SRC = path.join(ROOT, 'hooks', 'statusline-resolver.sh');
+
+test('redirections, subshells, and newlines after a comment are never Octopus-owned', (t) => {
+    const commands = [
+        'myhud</tmp/review/hooks/octopus-statusline.sh',
+        'myhud>/tmp/review/hooks/octopus-statusline.sh',
+        'myhud <~/.claude-octopus/statusline.sh',
+        `bash ${STABLE_COMMAND.slice(5)} # note\nmyhud`,
+        `bash ${STABLE_COMMAND.slice(5)} # note\rmyhud`,
+        `${STABLE_COMMAND}\nmyhud`,
+        `(${STABLE_COMMAND})`,
+    ];
+    for (const c of commands) assert.equal(invokedOctopusScript(c), null, JSON.stringify(c));
+    for (const command of commands.slice(0, 4)) {
+        for (const statusLine of [{ type: 'command', command }, command]) {
+            const home = tmpHome(t);
+            installResolver(home);
+            const text = JSON.stringify({ hooks: HOOKS, statusLine });
+            const file = writeSettings(home, text);
+            for (const mode of /** @type {const} */ (['band', 'legacy'])) {
+                const r = migrateStatusline({ mode, apply: true, env: envFor(home) });
+                assert.equal(r.status, 'not_octopus', `${mode}: ${JSON.stringify(statusLine)}`);
+            }
+            assert.equal(fs.readFileSync(file, 'utf8'), text);
+            assert.deepEqual(backups(path.dirname(file)), []);
+        }
+    }
+});
+
+test('a concurrent chmod after backup aborts and keeps the new mode', (t) => {
+    const home = tmpHome(t);
+    const file = writeSettings(home, SINGLE_LINE, 0o644);
+    const hooks = { beforeRename: ({ target }) => fs.chmodSync(target, 0o600) };
+    const errs = [];
+    assert.equal(main(['--apply'], { env: envFor(home), hooks, out: () => {}, err: (s) => errs.push(s) }), 1);
+    assert.match(errs.join(''), /changed while migrating/);
+    assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+    assert.equal(fs.readFileSync(file, 'utf8'), SINGLE_LINE);
+    assert.deepEqual(backups(path.dirname(file)), []);
+    assert.deepEqual(strayTemps(path.dirname(file)), []);
+});
+
+test('an object statusLine without type "command" is left alone', (t) => {
+    for (const command of [STABLE_COMMAND, VERSIONED]) {
+        const home = tmpHome(t);
+        installResolver(home);
+        const text = JSON.stringify({ statusLine: { command } });
+        const file = writeSettings(home, text);
+        for (const mode of /** @type {const} */ (['band', 'legacy'])) {
+            assert.equal(migrateStatusline({ mode, apply: true, env: envFor(home) }).status, 'not_octopus', `${mode}: ${command}`);
+        }
+        assert.equal(fs.readFileSync(file, 'utf8'), text);
+        assert.deepEqual(backups(path.dirname(file)), []);
+    }
+});
+
+test('a leading UTF-8 BOM survives band and legacy apply', (t) => {
+    const BOM = Buffer.from([0xef, 0xbb, 0xbf]);
+    const expectedBand = JSON.parse(SINGLE_LINE);
+    delete expectedBand.statusLine;
+    const cases = [
+        ['band', JSON.stringify(expectedBand)],
+        ['legacy', SINGLE_LINE.replace(VERSIONED, STABLE_COMMAND)],
+    ];
+    for (const [mode, expected] of cases) {
+        const home = tmpHome(t);
+        installResolver(home);
+        const file = path.join(home, '.claude', 'settings.json');
+        fs.writeFileSync(file, Buffer.concat([BOM, Buffer.from(SINGLE_LINE)]));
+        const r = migrateStatusline({ mode: /** @type {'band' | 'legacy'} */ (mode), apply: true, env: envFor(home) });
+        assert.equal(r.applied, true, mode);
+        assert.deepEqual(fs.readFileSync(file), Buffer.concat([BOM, Buffer.from(expected)]), mode);
+        assert.deepEqual(fs.readFileSync(r.backup_path), Buffer.concat([BOM, Buffer.from(SINGLE_LINE)]), mode);
+    }
+});
+
+test('removing a non-final statusLine keeps the next key indentation verbatim', (t) => {
+    const cases = [
+        [`{\n  "statusLine": "${STABLE_COMMAND}",\n\t"env": {}\n}\n`, '{\n\t"env": {}\n}\n'],
+        [`{\n\t"a": 1,\n  "statusLine": { "type": "command", "command": "${VERSIONED}" } ,\n\t\t"b": 2\n}`, '{\n\t"a": 1,\n\t\t"b": 2\n}'],
+        [`{"statusLine":"${STABLE_COMMAND}", "b":2}`, '{ "b":2}'],
+    ];
+    for (const [input, expected] of cases) {
+        const home = tmpHome(t);
+        const file = writeSettings(home, input);
+        assert.equal(migrateStatusline({ apply: true, env: envFor(home) }).status, 'migrated');
+        assert.equal(fs.readFileSync(file, 'utf8'), expected, JSON.stringify(input));
+    }
+});
+
+/** A PATH holding only the hook's tools plus the named JSON parser, or null if that parser is absent. */
+function hookPath(t, parser) {
+    const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'octo-slm-bin-'));
+    t.after(() => fs.rmSync(bin, { recursive: true, force: true }));
+    const tools = ['bash', 'uname', 'dirname', 'basename', 'mkdir', 'mktemp', 'cp', 'chmod', 'mv', 'diff', 'grep', 'rm'];
+    if (parser !== 'none') tools.push(parser);
+    for (const tool of tools) {
+        const found = tool === 'node' ? process.execPath : spawnSync('bash', ['-c', `command -v ${tool}`], { encoding: 'utf8' }).stdout.trim();
+        if (!found) return null;
+        fs.symlinkSync(found, path.join(bin, tool));
+    }
+    return bin;
+}
+
+test('auto-repair checks only the exact top-level statusLine with Node, jq, python3, or none', async (t) => {
+    const cases = [
+        ['custom HUD with "status": "migrated"', { statusLine: { type: 'command', command: 'myhud', meta: { status: 'migrated' } } }, false],
+        ['nested statusLine under an unrelated key', { profiles: { x: { statusLine: { type: 'command', command: STABLE_COMMAND } } } }, false],
+        ['nested beside a custom HUD', { env: { statusLine: STABLE_COMMAND }, statusLine: { type: 'command', command: 'myhud' } }, false],
+        ['redirection into an Octopus-looking path', { statusLine: { type: 'command', command: 'myhud</tmp/r/hooks/octopus-statusline.sh' } }, false],
+        ['multiline top-level Octopus statusLine', { a: { b: '}' }, statusLine: { type: 'command', command: STABLE_COMMAND, padding: 0 } }, true],
+    ];
+    for (const parser of ['node', 'jq', 'python3', 'none']) {
+        await t.test(parser, (st) => {
+            const bin = hookPath(st, parser);
+            if (!bin) { st.skip(`${parser} not installed`); return; }
+            for (const [name, settings, installs] of cases) {
+                const home = tmpHome(st);
+                const text = `${JSON.stringify(settings, null, 2)}\n`;
+                const file = writeSettings(home, text);
+                const res = spawnSync(path.join(bin, 'bash'), [HOOK], {
+                    env: { HOME: home, PATH: bin, CLAUDE_PLUGIN_ROOT: ROOT }, encoding: 'utf8', timeout: 10000,
+                });
+                assert.equal(res.status, 0, `${name}: ${res.stderr}`);
+                const expected = installs && parser !== 'none';
+                assert.equal(fs.existsSync(path.join(home, '.claude-octopus', 'statusline.sh')), expected, `${parser}: ${name}`);
+                assert.equal(fs.readFileSync(file, 'utf8'), text);
+            }
+        });
+    }
+});
+
+test('auto-repair refuses a directory at the resolver destination', (t) => {
+    const home = tmpHome(t);
+    writeSettings(home, JSON.stringify({ statusLine: { type: 'command', command: STABLE_COMMAND } }));
+    const dst = path.join(home, '.claude-octopus', 'statusline.sh');
+    fs.mkdirSync(dst, { recursive: true });
+    const res = spawnSync('bash', [HOOK], { env: envFor(home, { CLAUDE_PLUGIN_ROOT: ROOT }), encoding: 'utf8', timeout: 10000 });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(fs.statSync(dst).isDirectory(), true);
+    assert.deepEqual(fs.readdirSync(dst), []);
+    assert.deepEqual(fs.readdirSync(path.dirname(dst)), ['statusline.sh']);
+});
+
+test('install-deps installs the resolver by temp file and rename, and refuses a directory', (t) => {
+    const home = tmpHome(t);
+    const octo = path.join(home, '.claude-octopus');
+    fs.mkdirSync(octo);
+    const dst = path.join(octo, 'statusline.sh');
+    const other = path.join(home, 'other.sh');
+    fs.writeFileSync(other, 'keep me\n');
+    fs.linkSync(other, dst);
+    const ino = fs.statSync(dst).ino;
+    const run = () => spawnSync('bash', [path.join(ROOT, 'scripts', 'install-deps.sh'), 'install-statusline'], {
+        env: envFor(home), encoding: 'utf8', timeout: 20000,
+    });
+    const res = run();
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(fs.readFileSync(dst, 'utf8'), fs.readFileSync(RESOLVER_SRC, 'utf8'));
+    assert.notEqual(fs.statSync(dst).ino, ino, 'renamed into place, not written in place');
+    assert.equal(fs.statSync(dst).mode & 0o777, 0o755);
+    assert.equal(fs.readFileSync(other, 'utf8'), 'keep me\n', 'hard link target untouched');
+    assert.deepEqual(fs.readdirSync(octo), ['statusline.sh']);
+
+    fs.rmSync(dst);
+    fs.mkdirSync(dst);
+    const refused = run();
+    assert.notEqual(refused.status, 0);
+    assert.match(refused.stderr, /symlink or directory/);
+    assert.deepEqual(fs.readdirSync(dst), []);
+    assert.deepEqual(fs.readdirSync(octo), ['statusline.sh']);
+});

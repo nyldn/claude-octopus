@@ -30,7 +30,8 @@ import { fileURLToPath } from 'node:url';
 export const STABLE_COMMAND = 'bash ~/.claude-octopus/statusline.sh';
 export const MAX_SETTINGS_BYTES = 5 * 1024 * 1024;
 const VERSIONED_CACHE_RE = /(?:^|\/)plugins\/cache\/[^/]+\/octo\/[^/]+\/hooks\/octopus-statusline\.sh$/;
-const UTF8 = new TextDecoder('utf-8', { fatal: true });
+// ignoreBOM keeps a leading BOM in the decoded text so splices write it back.
+const UTF8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
 export const USAGE = `Usage: octopus statusline migrate [--dry-run | --apply] [--settings <path>] [--mode <band|legacy>] [--json] [--help]
 
@@ -139,11 +140,13 @@ export function resolveSettingsPath(explicit, env) {
 
 /**
  * Split a shell command into words. Returns null for anything beyond a single
- * simple command: chaining, pipes, background, substitution, or newlines.
+ * simple command: chaining, pipes, background, substitution, redirection,
+ * subshells, or newlines (anywhere, since a newline ends a comment too).
  * @param {string} command
  * @returns {string[] | null}
  */
 export function shellWords(command) {
+    if (/[\n\r]/.test(command)) return null;
     /** @type {string[]} */
     const words = [];
     let cur = '';
@@ -176,7 +179,7 @@ export function shellWords(command) {
             inWord = false;
         } else if (c === '#' && !inWord) {
             break;
-        } else if (';&|\n\r`'.includes(c) || (c === '$' && command[i + 1] === '(')) {
+        } else if (';&|<>()`'.includes(c) || (c === '$' && command[i + 1] === '(')) {
             return null;
         } else {
             cur += c;
@@ -223,7 +226,7 @@ function statusCommand(statusLine) {
     if (typeof statusLine === 'string') return statusLine;
     if (statusLine && typeof statusLine === 'object' && !Array.isArray(statusLine)) {
         const s = /** @type {Record<string, unknown>} */ (statusLine);
-        if ('type' in s && s.type !== 'command') return null;
+        if (s.type !== 'command') return null;
         if (typeof s.command === 'string') return s.command;
     }
     return null;
@@ -298,12 +301,17 @@ function uniqueMember(obj, key) {
 
 /**
  * Remove member `idx` and exactly one adjoining comma, leaving other bytes as is.
+ * A non-final member goes with its own leading whitespace and its trailing comma,
+ * so the next key keeps its own indentation.
  * @param {string} text @param {ReturnType<typeof objectMembers>} obj @param {number} idx
  */
 function spliceOutMember(text, obj, idx) {
     const { members } = obj;
     if (members.length === 1) return text.slice(0, obj.open + 1) + text.slice(obj.close);
-    if (idx < members.length - 1) return text.slice(0, members[idx].keyStart) + text.slice(members[idx + 1].keyStart);
+    if (idx < members.length - 1) {
+        const from = idx === 0 ? obj.open + 1 : skipWs(text, members[idx - 1].valueEnd) + 1;
+        return text.slice(0, from) + text.slice(skipWs(text, members[idx].valueEnd) + 1);
+    }
     return text.slice(0, members[idx - 1].valueEnd) + text.slice(members[idx].valueEnd);
 }
 
@@ -438,9 +446,11 @@ export function migrateStatusline(options = {}) {
 
     let text;
     let settings;
+    let start;
     try {
         text = UTF8.decode(read.raw);
-        settings = JSON.parse(text);
+        start = text.charCodeAt(0) === 0xfeff ? 1 : 0;
+        settings = JSON.parse(text.slice(start));
     } catch {
         // Parser messages quote nearby input, which can include secrets.
         throw new MigrateError('settings.json is not valid UTF-8 JSON', 'invalid_json');
@@ -449,7 +459,7 @@ export function migrateStatusline(options = {}) {
         throw new MigrateError('settings.json root is not a JSON object', 'invalid_json');
     }
 
-    const root = objectMembers(text, skipWs(text, 0));
+    const root = objectMembers(text, skipWs(text, start));
     const entry = uniqueMember(root, 'statusLine');
     result.before = entry ? settings.statusLine : null;
     result.after = result.before;
@@ -519,7 +529,7 @@ export function migrateStatusline(options = {}) {
         let now;
         try { now = readRegular(read.target); } catch { now = null; }
         if (!now || now.st.dev !== read.st.dev || now.st.ino !== read.st.ino || now.st.size !== read.st.size
-            || now.st.mtimeNs !== read.st.mtimeNs || !now.raw.equals(read.raw)) {
+            || now.st.mode !== read.st.mode || now.st.mtimeNs !== read.st.mtimeNs || !now.raw.equals(read.raw)) {
             throw new MigrateError(`${read.target} changed while migrating; nothing written, re-run to retry`, 'concurrent_modification');
         }
         fs.renameSync(tmp, read.target);
