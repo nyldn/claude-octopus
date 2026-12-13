@@ -702,7 +702,7 @@ stems = set()
 for relative in manifest["commands"]:
     path = (root / relative).resolve()
     assert path.is_relative_to(root) and path.is_file(), relative
-    stems.add(path.stem)
+    stems.add(Path(relative).stem)
 assert len(stems) == 56 and stems == tiered, stems ^ tiered
 PY_PHASE1_GATE
 then
