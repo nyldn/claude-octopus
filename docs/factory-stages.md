@@ -41,6 +41,9 @@ Change into the actual output worktree and run mechanical tests there first.
 Both stages use the current directory or an explicit `--dir`, even when
 `OCTOPUS_PROJECT_DIR` is set. Stop implementation and test processes before
 evaluation and keep the worktree exclusive until the command exits.
+Keep acceptance inputs in tracked or non-ignored files. The fingerprint
+excludes ignored build outputs and local settings. If a check depends on
+those files, the supervisor must keep them fixed through evaluation.
 Use the base captured at preparation and the exact head after implementation.
 A supervisor can repeat this command with a fresh output directory and the
 original digest after an interruption.
@@ -65,7 +68,10 @@ The fingerprint covers HEAD, the Git index and the paths, modes and raw bytes
 of tracked and non-ignored untracked files, including symlink targets.
 Submodules and index flags that hide tracked files are rejected
 before provider use, as is a checkout context over 64 KiB. Every withheld scenario needs its original
-numeric ID, a verdict and an evidence line. The Markdown report identifies the
+numeric ID, a verdict and an evidence line. For specifications with numbered
+criteria such as `- [AC-1] MUST …`, evidence for a failed or partial case can
+start with `[AC-1]`. A supervisor can use that ID to point back to the
+approved requirement while keeping the evidence private. The Markdown report identifies the
 external implementation.
 
 Consume `evaluation.json` only after exit zero. The version 1 result binds

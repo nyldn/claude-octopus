@@ -258,6 +258,14 @@ After all scenarios, output:
         holdout_prompt+="
 Inspect the current checkout without editing files. Retain the original scenario numbers.
 Every verdict must include a separate **Evidence:** line citing specific implementation or test evidence."
+        local criteria
+        criteria=$(awk '/^[-*] \[[A-Z][A-Z0-9_-]*\] (MUST|SHOULD) /' <<< "$expected_spec")
+        if [[ -n "$criteria" ]]; then
+            holdout_prompt+="
+For a FAIL or PARTIAL that maps to an approved criterion below, begin the evidence with its bracketed ID.
+Use only an ID from this list. Omit the ID when no criterion applies.
+$criteria"
+        fi
     fi
     for evaluator in agy codex claude; do
         eval_result=$(OCTOPUS_OVERSIZE_STRATEGY=fail run_agent_sync \

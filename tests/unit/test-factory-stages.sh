@@ -17,8 +17,11 @@ git -C "$PROJECT_ROOT" init -q
 git -C "$PROJECT_ROOT" -c user.name=Tester -c user.email=test@example.invalid commit --allow-empty -qm initial
 base=$(git -C "$PROJECT_ROOT" rev-parse HEAD)
 spec="$TEST_TMP_DIR/spec.md"
-printf '## Purpose\nMake a greeting.\n## Behaviors\n### Greet\nAccept a name.\n## Acceptance\nHandle blanks.\n' > "$spec"
+printf '## Purpose\nMake a greeting.\n## Behaviors\n### Greet\nAccept a name.\n## Acceptance\n- [AC-1] MUST handle blanks.\n' > "$spec"
 log() { printf '%s\n' "$*" >&2; }
+claude() { echo "${claude_flags:-}"; }
+OCTOPUS_CLAUDE_BIN=claude
+OCTOPUS_PROJECT_DIR="$PROJECT_ROOT"
 run_agent_sync() {
     echo "$4" >> "$TEST_TMP_DIR/calls"
     case "$4" in
@@ -32,6 +35,14 @@ run_agent_sync() {
             [[ "$OCTOPUS_PROJECT_DIR" == "$PWD" && "$OCTOPUS_CODEX_SANDBOX" == read-only &&
                 "$OCTOPUS_AGY_RESEARCH_ONLY" == 1 && "$OCTOPUS_CLAUDE_BIN" == *"--tools Read,Glob,Grep "* ]] || return 1
             [[ "$7" == require-complete ]] || return 1
+            if [[ "$4" == qa-reviewer ]]; then
+                [[ "$2" == *"[AC-1] MUST handle blanks."* ]] || return 1
+            fi
+            if [[ -n "${claude_flags:-}" ]]; then
+                [[ "$OCTOPUS_CLAUDE_BIN" == *"--restricted --safe-mode"* ]] || return 1
+            else
+                [[ "$OCTOPUS_CLAUDE_BIN" != *"--restricted"* && "$OCTOPUS_CLAUDE_BIN" != *"--safe-mode"* ]] || return 1
+            fi
             if [[ "$4" == evaluator ]]; then
                 printf 'behavior_coverage: 1\nconstraint_adherence: 1\nquality: 1\n'
             elif [[ "${fixture:-}" == truncated ]]; then
@@ -87,7 +98,7 @@ if evaluate first &&
 else test_fail "evaluation contract incomplete"; fi
 
 test_case "a new evaluation reuses the split and reports failure independently of process exit"
-if verdict=FAIL evaluate retry && jq -e '.scores.verdict=="FAIL" and .scores.holdout_pass_rate==0' "$TEST_TMP_DIR/retry/evaluation.json" >/dev/null &&
+if claude_flags='--restricted --safe-mode' verdict=FAIL evaluate retry && jq -e '.scores.verdict=="FAIL" and .scores.holdout_pass_rate==0' "$TEST_TMP_DIR/retry/evaluation.json" >/dev/null &&
     [[ $(grep -c '^spec-quality-analyst$' "$TEST_TMP_DIR/calls") == 1 ]]; then
     test_pass
 else test_fail "evaluation replay re-prepared or hid a failing result"; fi

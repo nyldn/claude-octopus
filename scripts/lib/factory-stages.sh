@@ -80,7 +80,12 @@ factory_stage() (
         local context score result
         # Keep the holdout reviewer, fallbacks and scorer in read-only mode.
         export OCTOPUS_CODEX_SANDBOX=read-only OCTOPUS_AGY_RESEARCH_ONLY=1
-        export OCTOPUS_CLAUDE_BIN="${OCTOPUS_CLAUDE_BIN:-claude} --tools Read,Glob,Grep --strict-mcp-config --restricted --safe-mode"
+        local claude_bin="${OCTOPUS_CLAUDE_BIN:-claude}" claude_help
+        claude_help=$("${claude_bin%% *}" --help 2>/dev/null) || claude_help=""
+        export OCTOPUS_CLAUDE_BIN="$claude_bin --tools Read,Glob,Grep --strict-mcp-config"
+        if [[ "$claude_help" == *--restricted* && "$claude_help" == *--safe-mode* ]]; then
+            OCTOPUS_CLAUDE_BIN+=" --restricted --safe-mode"
+        fi
         context=$(python3 -I "$helper" open "$out" "$prepared" "$digest" "$base" "$head") || return 1
         target=$(jq -er '.satisfaction_target' "$out/session.json") || return 1
         snapshot=$(cat -- "$out/spec.md" && printf .) || return 1
