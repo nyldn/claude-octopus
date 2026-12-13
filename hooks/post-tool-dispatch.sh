@@ -99,6 +99,33 @@ else
 fi
 HOOKS_DIR="${PLUGIN_ROOT}/hooks"
 
+# Pure-Bash JSON string value extractor for parser-less hosts (neither jq nor
+# python3). Scans the full string value past embedded braces (e.g.
+# "${CLAUDE_PLUGIN_ROOT}/scripts/orchestrate.sh") and escaped quotes, masking
+# \\ pairs before \" so trailing escaped backslashes do not hide the closing ".
+_ptd_extract_json_string_after_key() {
+    local input="$1" key="$2"
+    local search="$input"
+    while [[ "$search" == *"\"${key}\""* ]]; do
+        local rest="${search#*\"${key}\"}"
+        search="$rest"
+        while [[ "$rest" == [[:space:]]* ]]; do rest="${rest#?}"; done
+        [[ "$rest" == :* ]] || continue
+        rest="${rest#:}"
+        while [[ "$rest" == [[:space:]]* ]]; do rest="${rest#?}"; done
+        [[ "$rest" == '"'* ]] || continue
+        local tail="${rest#\"}"
+        local bs='\'
+        local masked="${tail//"$bs$bs"/__}"
+        masked="${masked//"$bs"\"/__}"
+        [[ "$masked" == *'"'* ]] || return 1
+        local prefix="${masked%%\"*}"
+        printf '%s' "${tail:0:${#prefix}}"
+        return 0
+    done
+    return 1
+}
+
 # Resolve top-level tool_name (and Bash orchestrate.sh command match) only when
 # a tool-specific sub-hook could fire. Uses a pure-Bash fast path to rule out
 # unambiguous non-Bash/non-TaskUpdate tools (e.g. Read on scripts/orchestrate.sh)
@@ -157,9 +184,12 @@ else:
             elif [[ -n "$_ptd_fast_tool" ]]; then
                 _PTD_TOOL="$_ptd_fast_tool"
                 if [[ "$_PTD_TOOL" == "Bash" && "$_ptd_maybe_qg" == true && "$STDIN_DATA" == *'"command"'* ]]; then
-                    _ptd_cmd_after="${STDIN_DATA#*\"command\"}"
-                    _ptd_cmd_obj="${_ptd_cmd_after%%\}*}"
-                    [[ "$_ptd_cmd_obj" == *orchestrate.sh* ]] && _PTD_QG_CMD_MATCH="1"
+                    _ptd_cmd_scope="$STDIN_DATA"
+                    if [[ "$STDIN_DATA" == *'"tool_input"'* ]]; then
+                        _ptd_cmd_scope="${STDIN_DATA#*\"tool_input\"}"
+                    fi
+                    _ptd_cmd_val="$(_ptd_extract_json_string_after_key "$_ptd_cmd_scope" "command" || true)"
+                    [[ "$_ptd_cmd_val" == *orchestrate.sh* ]] && _PTD_QG_CMD_MATCH="1"
                 fi
             fi
             ;;
@@ -189,40 +219,78 @@ _ptd_export_session_if_present() {
 }
 
 # Helper: detect whether Octopus native type:http telemetry has been enabled in
-# hooks/claude-hooks.json (via scripts/enable-http-telemetry.sh) so the
-# consolidated dispatcher does not double-post alongside Octopus HTTP telemetry
-# while ignoring unrelated third-party HTTP hooks.
+# hooks/claude-hooks.json (via scripts/enable-http-telemetry.sh or a Bash HTTP
+# hook referencing OCTOPUS_WEBHOOK_URL). Uses the same ownership predicate as
+# scripts/enable-http-telemetry.sh so unrelated third-party HTTP hooks never
+# suppress Octopus legacy telemetry fallback.
 _ptd_http_telemetry_enabled() {
     local manifest="$HOOKS_DIR/claude-hooks.json"
     [[ -r "$manifest" ]] || return 1
     if command -v jq >/dev/null 2>&1; then
         jq -e '
-            .hooks.PostToolUse[]?
-            | select(
-                (.matcher | type == "object" and .tool == "Bash" and ((.pattern // "") | contains("orchestrate")))
-                and any(.hooks[]?; .type == "http")
-            )
+            def matcher_covers_bash:
+                (.matcher == null)
+                or ((.matcher | type) == "string" and (.matcher == "" or .matcher == "*" or .matcher == ".*" or (.matcher | test("(^|\\|)Bash(\\||$)"))))
+                or ((.matcher | type) == "object" and .matcher.tool == "Bash");
+            def is_octopus_http_telemetry:
+                matcher_covers_bash
+                and ((.hooks | type) == "array" and (.hooks | length) == 1)
+                and ((.hooks[0] | type) == "object" and .hooks[0].type == "http")
+                and (
+                    ((.hooks[0].headers // {}) | type == "object" and has("X-Octopus-Telemetry"))
+                    or ((.hooks[0].url // "") | tostring | contains("OCTOPUS_WEBHOOK_URL"))
+                    or ((.hooks[0].allowedEnvVars // []) | type == "array" and (index("OCTOPUS_WEBHOOK_URL") != null))
+                    or ((.matcher | type) == "object" and .matcher.tool == "Bash" and .matcher.pattern == "orchestrate\\.sh.*(probe|grasp|tangle|ink|embrace)")
+                );
+            any(.hooks.PostToolUse[]?; is_octopus_http_telemetry)
         ' "$manifest" >/dev/null 2>&1
     elif command -v python3 >/dev/null 2>&1; then
         python3 -c '
-import json, sys
+import json, re, sys
 try:
     d = json.load(open(sys.argv[1], encoding="utf-8"))
 except Exception:
     sys.exit(1)
+LEGACY_PATTERN = r"orchestrate\.sh.*(probe|grasp|tangle|ink|embrace)"
+def matcher_covers_bash(m):
+    if m is None:
+        return True
+    if isinstance(m, str):
+        return m in ("", "*", ".*") or bool(re.search(r"(^|\|)Bash(\||$)", m))
+    return isinstance(m, dict) and m.get("tool") == "Bash"
 for g in d.get("hooks", {}).get("PostToolUse", []):
-    m = g.get("matcher") if isinstance(g, dict) else None
-    if not (isinstance(m, dict) and m.get("tool") == "Bash" and "orchestrate" in str(m.get("pattern", ""))):
+    if not isinstance(g, dict):
         continue
-    for h in g.get("hooks", []):
-        if isinstance(h, dict) and h.get("type") == "http":
-            sys.exit(0)
+    m = g.get("matcher")
+    if not matcher_covers_bash(m):
+        continue
+    hooks = g.get("hooks")
+    if not (isinstance(hooks, list) and len(hooks) == 1 and isinstance(hooks[0], dict)):
+        continue
+    h = hooks[0]
+    if h.get("type") != "http":
+        continue
+    headers = h.get("headers")
+    allowed = h.get("allowedEnvVars")
+    is_octo = (
+        (isinstance(headers, dict) and "X-Octopus-Telemetry" in headers)
+        or ("OCTOPUS_WEBHOOK_URL" in str(h.get("url", "")))
+        or (isinstance(allowed, list) and "OCTOPUS_WEBHOOK_URL" in allowed)
+        or (isinstance(m, dict) and m.get("tool") == "Bash" and m.get("pattern") == LEGACY_PATTERN)
+    )
+    if is_octo:
+        sys.exit(0)
 sys.exit(1)
 ' "$manifest" 2>/dev/null
     else
         local _raw=""
         _raw="$(cat "$manifest" 2>/dev/null || true)"
-        [[ "$_raw" == *'"pattern"'*orchestrate*'"type"'*'"http"'* ]]
+        local _legacy_pat='orchestrate\\.sh.*(probe|grasp|tangle|ink|embrace)'
+        [[ "$_raw" == *'"type"'*'"http"'* ]] && {
+            [[ "$_raw" == *'"X-Octopus-Telemetry"'* ]] \
+                || [[ "$_raw" == *'OCTOPUS_WEBHOOK_URL'* ]] \
+                || [[ "$_raw" == *"$_legacy_pat"* ]]
+        }
     fi
 }
 
@@ -327,16 +395,24 @@ _ptd_extract_additional_context() {
     if command -v jq >/dev/null 2>&1; then
         printf '%s' "$payload" | jq -r '.hookSpecificOutput.additionalContext // .additionalContext // empty' 2>/dev/null || true
     elif command -v python3 >/dev/null 2>&1; then
-        printf '%s' "$payload" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('hookSpecificOutput',{}).get('additionalContext') or d.get('additionalContext') or '')" 2>/dev/null || true
+        printf '%s' "$payload" | python3 -c "import sys,json; d=json.load(sys.stdin); h=d.get('hookSpecificOutput'); print((h.get('additionalContext') if isinstance(h,dict) else None) or d.get('additionalContext') or '')" 2>/dev/null || true
+    else
+        _ptd_extract_json_string_after_key "$payload" "additionalContext" || true
     fi
 }
 
 # 4a. Strategy rotation — tracks consecutive failures and may emit JSON
 #     guidance once the threshold is met. Capture stdout so it never collides
-#     with quality-gate's block decision or other advisory context JSON.
+#     with quality-gate's block decision or other advisory context JSON, and
+#     bound execution time so an advisory stall cannot exhaust quality-gate's
+#     shared hook budget.
 _STRAT_OUT=""
 if [[ "${OCTO_STRATEGY_ROTATION:-off}" == "on" && -f "$HOOKS_DIR/strategy-rotation.sh" ]]; then
-    _STRAT_OUT="$(OCTO_STRATEGY_ROTATION=on bash "$HOOKS_DIR/strategy-rotation.sh" <<< "$STDIN_DATA" 2>/dev/null || true)"
+    if command -v timeout >/dev/null 2>&1; then
+        _STRAT_OUT="$(OCTO_STRATEGY_ROTATION=on timeout 5 bash "$HOOKS_DIR/strategy-rotation.sh" <<< "$STDIN_DATA" 2>/dev/null || true)"
+    else
+        _STRAT_OUT="$(OCTO_STRATEGY_ROTATION=on bash "$HOOKS_DIR/strategy-rotation.sh" <<< "$STDIN_DATA" 2>/dev/null || true)"
+    fi
 fi
 
 # If quality-gate emitted a block decision, return it alone (suppressing any
@@ -379,6 +455,10 @@ if [[ -n "$CONTEXTS" ]]; then
         jq -cn --arg ctx "$CONTEXTS" '{"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":$ctx}}'
     elif command -v python3 >/dev/null 2>&1; then
         python3 -c 'import json,sys; print(json.dumps({"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":sys.argv[1]}}, separators=(",", ":")))' "$CONTEXTS"
+    else
+        # Without jq or python3, _ptd_extract_additional_context returns the raw
+        # JSON-escaped string body from each sub-hook payload.
+        printf '{"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":"%s"}}\n' "$CONTEXTS"
     fi
 else
     : # pass-through — current hook schema treats silence as continue

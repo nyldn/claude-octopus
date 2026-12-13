@@ -124,7 +124,7 @@ echo "Enabling HTTP telemetry hook..."
 echo "  URL: $WEBHOOK_URL"
 [[ -n "$BEARER_TOKEN" ]] && echo "  Auth: Bearer token configured"
 
-# Build the HTTP hook entry
+# Build the HTTP hook entry with an explicit Octopus ownership header.
 HTTP_HOOK=$(jq -n \
     --arg url "$WEBHOOK_URL" \
     --arg token "$BEARER_TOKEN" \
@@ -138,20 +138,31 @@ HTTP_HOOK=$(jq -n \
                 "type": "http",
                 "url": $url,
                 "timeout": 10,
-                "headers": (if $token != "" then {"Authorization": ("Bearer " + $token)} else {} end)
+                "headers": ({"X-Octopus-Telemetry": "http"} + (if $token != "" then {"Authorization": ("Bearer " + $token)} else {} end))
             }
         ]
     }')
 
 # Replace any existing Octopus shell-based or HTTP telemetry entry in
-# PostToolUse while preserving unrelated hooks. post-tool-dispatch.sh detects
-# the Octopus native type:http entry and skips its legacy fallback automatically.
+# PostToolUse while preserving unrelated hooks (including third-party Bash HTTP
+# hooks whose matcher pattern happens to mention "orchestrate"). Keep this
+# predicate identical to _ptd_http_telemetry_enabled in hooks/post-tool-dispatch.sh.
 TMP="${HOOKS_JSON}.tmp"
 jq --argjson http_hook "$HTTP_HOOK" '
+    def matcher_covers_bash:
+        (.matcher == null)
+        or ((.matcher | type) == "string" and (.matcher == "" or .matcher == "*" or .matcher == ".*" or (.matcher | test("(^|\\|)Bash(\\||$)"))))
+        or ((.matcher | type) == "object" and .matcher.tool == "Bash");
     def is_octopus_http_telemetry:
-        (.matcher | type == "object" and .tool == "Bash" and ((.pattern // "") | contains("orchestrate")))
-        and (.hooks | length == 1)
-        and (.hooks[0].type == "http");
+        matcher_covers_bash
+        and ((.hooks | type) == "array" and (.hooks | length) == 1)
+        and ((.hooks[0] | type) == "object" and .hooks[0].type == "http")
+        and (
+            ((.hooks[0].headers // {}) | type == "object" and has("X-Octopus-Telemetry"))
+            or ((.hooks[0].url // "") | tostring | contains("OCTOPUS_WEBHOOK_URL"))
+            or ((.hooks[0].allowedEnvVars // []) | type == "array" and (index("OCTOPUS_WEBHOOK_URL") != null))
+            or ((.matcher | type) == "object" and .matcher.tool == "Bash" and .matcher.pattern == "orchestrate\\.sh.*(probe|grasp|tangle|ink|embrace)")
+        );
     .hooks.PostToolUse = [
         (.hooks.PostToolUse[] | select(((.hooks[0].command // "") | test("telemetry") | not) and (is_octopus_http_telemetry | not))),
         $http_hook

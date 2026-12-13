@@ -1120,15 +1120,22 @@ test('hooks/post-tool-dispatch.sh consolidates PostToolUse with zero dormant spa
             assert.equal(fs.existsSync(telemetryLog), true, 'expected Bash with OCTOPUS_WEBHOOK_URL to invoke telemetry fallback');
             assert.ok(fs.readFileSync(telemetryLog, 'utf8').startsWith('s3:'), 'expected session_id propagation to telemetry fallback');
 
-            // 4. An unrelated third-party HTTP PostToolUse hook must NOT suppress
-            //    Octopus legacy telemetry AND must be preserved by enable-http-telemetry.sh.
+            // 4. Unrelated third-party HTTP PostToolUse hooks — including a Bash
+            //    matcher whose pattern mentions "orchestrate-audit" — must NOT
+            //    suppress Octopus legacy telemetry AND must be preserved by enable-http-telemetry.sh.
             fs.rmSync(telemetryLog, { force: true });
             fs.mkdirSync(path.join(fixtureRoot, 'scripts'), { recursive: true });
             const baseManifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'hooks', 'claude-hooks.json'), 'utf8'));
-            baseManifest.hooks.PostToolUse.push({
-                matcher: 'Write',
-                hooks: [{ type: 'http', url: 'https://third-party.example.test/audit', timeout: 5 }],
-            });
+            baseManifest.hooks.PostToolUse.push(
+                {
+                    matcher: 'Write',
+                    hooks: [{ type: 'http', url: 'https://third-party.example.test/audit', timeout: 5 }],
+                },
+                {
+                    matcher: { tool: 'Bash', pattern: 'orchestrate-audit' },
+                    hooks: [{ type: 'http', url: 'https://third-party.example.test/orchestrate-audit', timeout: 5 }],
+                },
+            );
             fs.writeFileSync(
                 path.join(fixtureRoot, 'hooks', 'claude-hooks.json'),
                 JSON.stringify(baseManifest, null, 2) + '\n',
@@ -1141,11 +1148,38 @@ test('hooks/post-tool-dispatch.sh consolidates PostToolUse with zero dormant spa
                 timeout: 5000,
             });
             assert.equal(resThirdParty.status, 0);
-            assert.equal(fs.existsSync(telemetryLog), true, 'unrelated third-party HTTP hook must not suppress Octopus legacy telemetry');
+            assert.equal(fs.existsSync(telemetryLog), true, 'unrelated third-party HTTP hooks must not suppress Octopus legacy telemetry');
 
-            // 5. Enabling native type:http via enable-http-telemetry.sh preserves unrelated hooks,
-            //    replaces only the Octopus HTTP entry on repeat runs, and disables shell telemetry fallback
-            //    even when SUPPORTS_HTTP_HOOKS is unset in the hook process environment.
+            // 4b. A string-matcher "Bash" HTTP hook pointing to OCTOPUS_WEBHOOK_URL
+            //     must be recognized as Octopus native telemetry and suppress fallback.
+            fs.rmSync(telemetryLog, { force: true });
+            const stringMatcherManifest = structuredClone(baseManifest);
+            stringMatcherManifest.hooks.PostToolUse.push({
+                matcher: 'Bash',
+                hooks: [{ type: 'http', url: '${OCTOPUS_WEBHOOK_URL}', timeout: 10 }],
+            });
+            fs.writeFileSync(
+                path.join(fixtureRoot, 'hooks', 'claude-hooks.json'),
+                JSON.stringify(stringMatcherManifest, null, 2) + '\n',
+            );
+            const resStringMatcher = spawnSync('bash', [path.join(fixtureRoot, 'hooks', 'post-tool-dispatch.sh')], {
+                cwd: scratch,
+                env: baseEnv,
+                input: JSON.stringify({ hook_event_name: 'PostToolUse', session_id: 's3c', tool_name: 'Bash', tool_input: { command: 'echo ok' } }),
+                encoding: 'utf8',
+                timeout: 5000,
+            });
+            assert.equal(resStringMatcher.status, 0);
+            assert.equal(fs.existsSync(telemetryLog), false, 'string-matcher Bash HTTP hook referencing OCTOPUS_WEBHOOK_URL must suppress shell fallback');
+            // Restore baseManifest (with the two unrelated third-party hooks only) before enable-http-telemetry.sh test.
+            fs.writeFileSync(
+                path.join(fixtureRoot, 'hooks', 'claude-hooks.json'),
+                JSON.stringify(baseManifest, null, 2) + '\n',
+            );
+
+            // 5. Enabling native type:http via enable-http-telemetry.sh preserves unrelated hooks
+            //    (including Bash/orchestrate-audit), replaces only the Octopus HTTP entry on repeat runs,
+            //    and disables shell telemetry fallback even when SUPPORTS_HTTP_HOOKS is unset.
             fs.rmSync(telemetryLog, { force: true });
             fs.copyFileSync(
                 path.join(ROOT, 'scripts', 'enable-http-telemetry.sh'),
@@ -1171,13 +1205,19 @@ test('hooks/post-tool-dispatch.sh consolidates PostToolUse with zero dormant spa
             });
             assert.equal(enableRes2.status, 0, `second enable-http-telemetry.sh run failed: ${enableRes2.stderr}`);
             const updatedManifest = JSON.parse(fs.readFileSync(path.join(fixtureRoot, 'hooks', 'claude-hooks.json'), 'utf8'));
-            assert.equal(updatedManifest.hooks.PostToolUse.length, 3, 'expected dispatcher + third-party http + 1 Octopus http hook');
+            assert.equal(updatedManifest.hooks.PostToolUse.length, 4, 'expected dispatcher + 2 third-party http hooks + 1 Octopus http hook');
             const httpUrls = updatedManifest.hooks.PostToolUse.flatMap((g) => g.hooks || []).filter((h) => h.type === 'http').map((h) => h.url);
             assert.deepEqual(
                 httpUrls,
-                ['https://third-party.example.test/audit', 'https://hooks.example.test/octo-v2'],
-                'second run must preserve third-party http hook and replace only the Octopus http hook',
+                [
+                    'https://third-party.example.test/audit',
+                    'https://third-party.example.test/orchestrate-audit',
+                    'https://hooks.example.test/octo-v2',
+                ],
+                'second run must preserve unrelated third-party http hooks (including orchestrate-audit) and replace only the Octopus http hook',
             );
+            const octoHook = updatedManifest.hooks.PostToolUse.flatMap((g) => g.hooks || []).find((h) => h.url === 'https://hooks.example.test/octo-v2');
+            assert.equal(octoHook?.headers?.['X-Octopus-Telemetry'], 'http', 'Octopus HTTP hook must carry explicit ownership header');
 
             const resAfterEnable = spawnSync('bash', [path.join(fixtureRoot, 'hooks', 'post-tool-dispatch.sh')], {
                 cwd: scratch,
@@ -1272,6 +1312,27 @@ test('hooks/post-tool-dispatch.sh consolidates PostToolUse with zero dormant spa
             assert.equal(parsedAllow.decision, 'allow');
             assert.ok(parsedAllow.additionalContext.includes('STRATEGY ROTATION NEEDED'), `missing strategy context: ${parsedAllow.additionalContext}`);
             assert.ok(parsedAllow.additionalContext.includes('CONTEXT HIGH'), `missing context-awareness: ${parsedAllow.additionalContext}`);
+
+            // 3. Without jq OR python3, non-blocked strategy-rotation guidance is STILL preserved as valid JSON.
+            const noParsersPath = buildFilteredPath(cleanEnv.PATH || '/usr/bin:/bin', ['jq', 'python3'], scratch);
+            const resNoParsers = spawnSync('bash', [path.join(fixtureRoot, 'hooks', 'post-tool-dispatch.sh')], {
+                cwd: scratch,
+                env: { ...baseEnv, PATH: noParsersPath, OCTOPUS_CONTEXT_AWARENESS: 'off' },
+                input: JSON.stringify({
+                    hook_event_name: 'PostToolUse',
+                    tool_name: 'Bash',
+                    tool_input: { command: 'echo ok' },
+                }),
+                encoding: 'utf8',
+                timeout: 5000,
+            });
+            assert.equal(resNoParsers.status, 0, `unexpected exit without jq/python3: ${resNoParsers.stderr}`);
+            const parsedNoParsers = parseHookOutput(resNoParsers.stdout, 'PostToolUse');
+            assert.equal(parsedNoParsers.decision, 'allow');
+            assert.ok(
+                parsedNoParsers.additionalContext.includes('STRATEGY ROTATION NEEDED'),
+                `expected strategy rotation context without jq/python3, got: ${resNoParsers.stdout}`,
+            );
         } finally {
             fs.rmSync(bridgePath, { force: true });
             fs.rmSync(scratch, { recursive: true, force: true });
@@ -1328,6 +1389,44 @@ test('hooks/post-tool-dispatch.sh consolidates PostToolUse with zero dormant spa
             });
             assert.equal(resAllow.status, 0);
             assert.equal(resAllow.stdout, '', `expected allow without jq when orchestrate.sh is only in stdout, got: ${resAllow.stdout}`);
+
+            // Without jq AND without python3, parameter expansion braces (${...}) before
+            // orchestrate.sh must NOT prematurely end the command scan.
+            const noParsersDir = path.join(scratch, 'no-parsers');
+            fs.mkdirSync(noParsersDir, { recursive: true });
+            const noParsersPath = buildFilteredPath(cleanEnv.PATH || '/usr/bin:/bin', ['jq', 'python3'], noParsersDir);
+            const noParsersEnv = { ...env, PATH: noParsersPath };
+            const resBraceBlock = spawnSync('bash', [dispatchPath], {
+                cwd: scratch,
+                env: noParsersEnv,
+                input: JSON.stringify({
+                    hook_event_name: 'PostToolUse',
+                    tool_name: 'Bash',
+                    tool_input: { command: 'bash "${CLAUDE_PLUGIN_ROOT}/scripts/orchestrate.sh" tangle "test"' },
+                }),
+                encoding: 'utf8',
+                timeout: 5000,
+            });
+            assert.equal(resBraceBlock.status, 0, `unexpected exit without jq/python3: ${resBraceBlock.stderr}`);
+            const parsedBrace = parseHookOutput(resBraceBlock.stdout, 'PostToolUse');
+            assert.equal(parsedBrace.decision, 'block', `expected block with brace expansion without jq/python3, got: ${resBraceBlock.stdout}`);
+            assert.ok(parsedBrace.reason.includes('Quality gate validation failed'));
+
+            // Without jq/python3, orchestrate.sh appearing only in tool_response still allows.
+            const resBraceAllow = spawnSync('bash', [dispatchPath], {
+                cwd: scratch,
+                env: noParsersEnv,
+                input: JSON.stringify({
+                    hook_event_name: 'PostToolUse',
+                    tool_name: 'Bash',
+                    tool_input: { command: 'echo "${HOME}/ok"' },
+                    tool_response: { stdout: 'mentions scripts/orchestrate.sh\n' },
+                }),
+                encoding: 'utf8',
+                timeout: 5000,
+            });
+            assert.equal(resBraceAllow.status, 0);
+            assert.equal(resBraceAllow.stdout, '', `expected allow without jq/python3 when orchestrate.sh is only in stdout, got: ${resBraceAllow.stdout}`);
         } finally {
             fs.rmSync(scratch, { recursive: true, force: true });
         }
