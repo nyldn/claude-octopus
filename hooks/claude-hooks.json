@@ -14,17 +14,6 @@
         ]
       },
       {
-        "matcher": "TaskCreate",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/task-dependency-validator.sh\"",
-            "commandWindows": "cmd /d /c exit 0",
-            "timeout": 10
-          }
-        ]
-      },
-      {
         "matcher": "EnterPlanMode",
         "hooks": [
           {
@@ -112,18 +101,6 @@
         ]
       }
     ],
-    "InstructionsLoaded": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/instructions-loaded.sh\"",
-            "commandWindows": "cmd /d /c exit 0",
-            "timeout": 5
-          }
-        ]
-      }
-    ],
     "PreCompact": [
       {
         "hooks": [
@@ -156,96 +133,6 @@
             "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/user-prompt-dispatch.sh\"",
             "commandWindows": "cmd /d /c exit 0",
             "timeout": 10
-          }
-        ]
-      }
-    ],
-    "StopFailure": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/stop-failure-log.sh\"",
-            "commandWindows": "cmd /d /c exit 0",
-            "timeout": 5
-          }
-        ]
-      }
-    ],
-    "CwdChanged": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/cwd-changed.sh\"",
-            "commandWindows": "cmd /d /c exit 0",
-            "timeout": 3
-          }
-        ]
-      }
-    ],
-    "TaskCreated": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/discipline-task-gate.sh\"",
-            "commandWindows": "cmd /d /c exit 0",
-            "timeout": 3
-          },
-          {
-            "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/task-dependency-validator.sh\"",
-            "commandWindows": "cmd /d /c exit 0",
-            "timeout": 10
-          }
-        ]
-      }
-    ],
-    "PostCompact": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/post-compact.sh\"",
-            "commandWindows": "cmd /d /c exit 0",
-            "timeout": 10
-          }
-        ]
-      }
-    ],
-    "Elicitation": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/elicitation-handler.sh\"",
-            "commandWindows": "cmd /d /c exit 0",
-            "timeout": 5
-          }
-        ]
-      }
-    ],
-    "ElicitationResult": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/elicitation-handler.sh\" result",
-            "commandWindows": "cmd /d /c exit 0",
-            "timeout": 5
-          }
-        ]
-      }
-    ],
-    "PermissionDenied": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/permission-denied-log.sh\"",
-            "commandWindows": "cmd /d /c exit 0",
-            "timeout": 5
           }
         ]
       }

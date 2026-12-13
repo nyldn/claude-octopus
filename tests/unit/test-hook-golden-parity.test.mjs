@@ -579,6 +579,12 @@ test('golden PreToolUse safety corpus preserves exact decisions across all safet
                     `${c.id}: expected stdout to include ${JSON.stringify(needle)}, got ${JSON.stringify(res.stdoutText)}`,
                 );
             }
+            for (const forbidden of c.expected.stdout_excludes || []) {
+                assert.ok(
+                    !res.stdoutText.includes(forbidden),
+                    `${c.id}: expected stdout NOT to include ${JSON.stringify(forbidden)}, got ${JSON.stringify(res.stdoutText)}`,
+                );
+            }
             for (const forbidden of c.expected.stdout_not_includes || []) {
                 assert.ok(
                     !res.stdoutText.includes(forbidden),
@@ -618,6 +624,12 @@ test('golden lifecycle and event corpus executes every non-safety hook cleanly i
                 assert.ok(
                     res.stdoutText.includes(needle),
                     `${c.id}: expected stdout to include ${JSON.stringify(needle)}, got ${JSON.stringify(res.stdoutText)}`,
+                );
+            }
+            for (const forbidden of c.expected.stdout_excludes || []) {
+                assert.ok(
+                    !res.stdoutText.includes(forbidden),
+                    `${c.id}: expected stdout NOT to include ${JSON.stringify(forbidden)}, got ${JSON.stringify(res.stdoutText)}`,
                 );
             }
             if (c.expected.file_contains) {
@@ -2150,10 +2162,17 @@ test('Phase 1 PR 1.4 lifecycle dispatchers consolidate SessionStart, UserPromptS
             const descPid = Number(fs.readFileSync(descPidFile, 'utf8').trim());
             assert.ok(Number.isInteger(descPid) && descPid > 0, `expected descendant pid, got: ${descPid}`);
             let descendantAlive = true;
-            try {
-                process.kill(descPid, 0);
-            } catch {
-                descendantAlive = false;
+            const reapDeadline = Date.now() + 500;
+            const reapWaitBuf = new Int32Array(new SharedArrayBuffer(4));
+            while (descendantAlive) {
+                try {
+                    process.kill(descPid, 0);
+                } catch {
+                    descendantAlive = false;
+                    break;
+                }
+                if (Date.now() >= reapDeadline) break;
+                Atomics.wait(reapWaitBuf, 0, 0, 25);
             }
             if (descendantAlive) {
                 try { process.kill(descPid, 'SIGKILL'); } catch {}
@@ -2311,6 +2330,310 @@ test('Phase 1 PR 1.4 lifecycle dispatchers consolidate SessionStart, UserPromptS
             assert.equal(sedStallRes.status, 0, sedStallRes.stderr);
             assert.equal(fs.existsSync(verifyStarted), true, 'slow workflow-verification.sh path must have started');
             assert.equal(fs.existsSync(endMarker), true, 'session-end.sh must still run within registered SessionEnd deadline when workflow-verification.sh ignores TERM');
+        } finally {
+            fs.rmSync(scratch, { recursive: true, force: true });
+        }
+    });
+});
+
+test('Phase 1 PR 1.5 prunes low-value hooks, folds PostCompact into SessionStart(source=compact), and keeps ConfigChange spawn-free', { skip: IS_WIN }, async (t) => {
+    await t.test('claude-hooks.json stays within <=11 entries across 10 events and pruned hook scripts are removed', () => {
+        const manifestObj = JSON.parse(fs.readFileSync(MANIFEST_PATH, 'utf8'));
+        const events = Object.keys(manifestObj.hooks || {});
+        assert.equal(events.length, 10, `expected 10 consolidated hook events, got ${events.length}: ${events.join(', ')}`);
+        const allEntries = listAllManifestEntries();
+        assert.equal(allEntries.length, 11, `expected 11 consolidated hook entries (<=11 exit gate), got ${allEntries.length}`);
+
+        for (const prunedEvent of [
+            'StopFailure', 'CwdChanged', 'TaskCreated', 'PostCompact',
+            'Elicitation', 'ElicitationResult', 'PermissionDenied', 'InstructionsLoaded',
+        ]) {
+            assert.equal(Object.hasOwn(manifestObj.hooks, prunedEvent), false, `pruned event must stay absent: ${prunedEvent}`);
+        }
+        const preMatchers = (manifestObj.hooks.PreToolUse || []).map((b) => b.matcher);
+        assert.deepEqual(preMatchers, ['Bash|Edit|Write', 'EnterPlanMode']);
+
+        for (const prunedScript of [
+            'stop-failure-log.sh', 'cwd-changed.sh', 'elicitation-handler.sh',
+            'permission-denied-log.sh', 'task-dependency-validator.sh',
+            'discipline-task-gate.sh', 'instructions-loaded.sh',
+        ]) {
+            assert.equal(
+                fs.existsSync(path.join(ROOT, 'hooks', prunedScript)),
+                false,
+                `pruned dead hook script must be deleted: hooks/${prunedScript}`,
+            );
+        }
+        assert.equal(fs.existsSync(path.join(ROOT, 'hooks', 'post-compact.sh')), true, 'post-compact.sh must stay on disk for SessionStart(source=compact)');
+    });
+
+    await t.test('SessionStart(source=compact) recovers PostCompact context, merges with other SessionStart outputs, ignores non-compact/nested sources, and stays spawn-free when dormant', () => {
+        const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'octo-p15-compact-'));
+        try {
+            const cleanEnv = buildCleanEnv(process.env);
+            const homeDir = path.join(scratch, 'home');
+            const stubDir = path.join(scratch, 'stubs');
+            const spawnLog = path.join(scratch, 'spawns.log');
+            fs.mkdirSync(path.join(homeDir, '.claude-octopus', '.octo'), { recursive: true });
+            fs.mkdirSync(stubDir, { recursive: true });
+            fs.symlinkSync(ROOT, path.join(homeDir, '.claude-octopus', 'plugin'));
+            const pluginVer = JSON.parse(fs.readFileSync(path.join(ROOT, '.claude-plugin', 'plugin.json'), 'utf8')).version;
+            const rootPhys = fs.realpathSync(ROOT);
+            const stableRoot = path.join(homeDir, '.claude-octopus', 'plugin');
+            fs.writeFileSync(path.join(homeDir, '.claude-octopus', '.setup-complete'), '');
+            fs.writeFileSync(path.join(homeDir, '.claude-octopus', 'state.json'), JSON.stringify({ last_seen_version: pluginVer }) + '\n');
+            fs.writeFileSync(
+                path.join(homeDir, '.claude-octopus', 'install-state.json'),
+                JSON.stringify({
+                    schema: 2,
+                    hosts: {
+                        claude: {
+                            host: 'claude',
+                            plugin_version: pluginVer,
+                            plugin_root: rootPhys,
+                            stable_root: stableRoot,
+                            install_scope: 'user',
+                            context_profile: 'core',
+                            hook_profile: 'core',
+                            recorded_at: '2026-12-13T00:00:00Z',
+                        },
+                    },
+                }) + '\n',
+            );
+            const realUname = spawnSync('bash', ['-c', 'command -v uname'], { env: cleanEnv, encoding: 'utf8' }).stdout.trim();
+            assert.ok(realUname, 'expected uname on PATH');
+            fs.writeFileSync(
+                path.join(stubDir, 'uname'),
+                `#!/bin/sh\necho "uname" >> "${spawnLog}"\nexec "${realUname}" "$@"\n`,
+                { mode: 0o755 },
+            );
+            for (const tool of ['jq', 'python3', 'grep', 'sed', 'awk', 'find', 'xargs', 'timeout', 'gtimeout', 'cat']) {
+                fs.writeFileSync(path.join(stubDir, tool), `#!/bin/sh\necho "${tool}" >> "${spawnLog}"\nexit 127\n`, { mode: 0o755 });
+            }
+
+            // 1. Dormant source=compact with NO snapshot spawns only the mandatory uname -s Windows-inert header.
+            const noSnapRes = spawnSync('bash', [path.join(ROOT, 'hooks', 'session-start-dispatch.sh')], {
+                cwd: scratch,
+                env: {
+                    ...cleanEnv,
+                    PATH: `${stubDir}:${cleanEnv.PATH || '/usr/bin:/bin'}`,
+                    HOME: homeDir,
+                    TMPDIR: scratch,
+                    CLAUDE_PLUGIN_ROOT: ROOT,
+                    OCTOPUS_UPDATE_STATE_DIR: path.join(scratch, 'no-update'),
+                },
+                input: JSON.stringify({ hook_event_name: 'SessionStart', source: 'compact' }),
+                encoding: 'utf8',
+                timeout: 5000,
+            });
+            assert.equal(noSnapRes.status, 0, noSnapRes.stderr);
+            assert.equal(noSnapRes.stdout, '');
+            const noSnapSpawns = fs.existsSync(spawnLog) ? fs.readFileSync(spawnLog, 'utf8').trim().split('\n').filter(Boolean) : [];
+            assert.deepEqual(noSnapSpawns, ['uname'], `source=compact without snapshot spawned unexpected tools: ${noSnapSpawns.join(', ')}`);
+            fs.rmSync(spawnLog, { force: true });
+
+            // 2. Write fresh pre-compact snapshot: source=startup must NOT trigger post-compact and spawns only uname.
+            const snapFile = path.join(homeDir, '.claude-octopus', '.octo', 'pre-compact-snapshot.json');
+            fs.writeFileSync(snapFile, JSON.stringify({
+                phase: 'develop',
+                workflow: 'embrace',
+                autonomy: 'supervised',
+                completed_phases: ['discover', 'define'],
+                blockers: [],
+            }) + '\n');
+            const startupRes = spawnSync('bash', [path.join(ROOT, 'hooks', 'session-start-dispatch.sh')], {
+                cwd: scratch,
+                env: {
+                    ...cleanEnv,
+                    PATH: `${stubDir}:${cleanEnv.PATH || '/usr/bin:/bin'}`,
+                    HOME: homeDir,
+                    TMPDIR: scratch,
+                    CLAUDE_PLUGIN_ROOT: ROOT,
+                    OCTOPUS_UPDATE_STATE_DIR: path.join(scratch, 'no-update'),
+                },
+                input: JSON.stringify({ hook_event_name: 'SessionStart', source: 'startup' }),
+                encoding: 'utf8',
+                timeout: 5000,
+            });
+            assert.equal(startupRes.status, 0, startupRes.stderr);
+            assert.equal(startupRes.stdout, '');
+            const startupSpawns = fs.existsSync(spawnLog) ? fs.readFileSync(spawnLog, 'utf8').trim().split('\n').filter(Boolean) : [];
+            assert.deepEqual(startupSpawns, ['uname'], `source=startup with snapshot spawned unexpected tools: ${startupSpawns.join(', ')}`);
+
+            // 3. Nested {"nested":{"source":"compact"},"source":"startup"} must NOT fire post-compact.
+            const nestedRes = spawnSync('bash', [path.join(ROOT, 'hooks', 'session-start-dispatch.sh')], {
+                cwd: scratch,
+                env: {
+                    ...cleanEnv,
+                    HOME: homeDir,
+                    TMPDIR: scratch,
+                    CLAUDE_PLUGIN_ROOT: ROOT,
+                    OCTOPUS_UPDATE_STATE_DIR: path.join(scratch, 'no-update'),
+                },
+                input: JSON.stringify({ hook_event_name: 'SessionStart', nested: { source: 'compact' }, source: 'startup' }),
+                encoding: 'utf8',
+                timeout: 5000,
+            });
+            assert.equal(nestedRes.status, 0, nestedRes.stderr);
+            assert.equal(nestedRes.stdout.includes('[Octopus PostCompact]'), false, 'nested source=compact must not trigger PostCompact');
+
+            // 4. Real source=compact with fresh snapshot emits recovery + EXECUTION ENFORCEMENT.
+            const compactRes = spawnSync('bash', [path.join(ROOT, 'hooks', 'session-start-dispatch.sh')], {
+                cwd: scratch,
+                env: {
+                    ...cleanEnv,
+                    HOME: homeDir,
+                    TMPDIR: scratch,
+                    CLAUDE_PLUGIN_ROOT: ROOT,
+                    OCTOPUS_UPDATE_STATE_DIR: path.join(scratch, 'no-update'),
+                },
+                input: JSON.stringify({ hook_event_name: 'SessionStart', source: 'compact' }),
+                encoding: 'utf8',
+                timeout: 5000,
+            });
+            assert.equal(compactRes.status, 0, compactRes.stderr);
+            assert.ok(compactRes.stdout.includes('[Octopus PostCompact]'), compactRes.stdout);
+            assert.ok(compactRes.stdout.includes('EXECUTION ENFORCEMENT'), compactRes.stdout);
+
+            // 5. Real source=compact + OCTOPUS_FABLE5_MODE=on merges both into one valid SessionStart JSON object.
+            const mergedRes = spawnSync('bash', [path.join(ROOT, 'hooks', 'session-start-dispatch.sh')], {
+                cwd: scratch,
+                env: {
+                    ...cleanEnv,
+                    HOME: homeDir,
+                    TMPDIR: scratch,
+                    CLAUDE_PLUGIN_ROOT: ROOT,
+                    OCTOPUS_UPDATE_STATE_DIR: path.join(scratch, 'no-update'),
+                    OCTOPUS_FABLE5_MODE: 'on',
+                },
+                input: JSON.stringify({ hook_event_name: 'SessionStart', source: 'compact' }),
+                encoding: 'utf8',
+                timeout: 5000,
+            });
+            assert.equal(mergedRes.status, 0, mergedRes.stderr);
+            const mergedJson = JSON.parse(mergedRes.stdout.trim());
+            assert.equal(mergedJson.hookSpecificOutput?.hookEventName, 'SessionStart');
+            assert.ok(mergedJson.hookSpecificOutput?.additionalContext?.includes('[Octopus PostCompact]'), mergedRes.stdout);
+            assert.ok(mergedJson.hookSpecificOutput?.additionalContext?.includes('EXECUTION ENFORCEMENT'), mergedRes.stdout);
+
+            // 6. Malformed pre-compact-snapshot.json exits 0 silently without stderr.
+            fs.writeFileSync(snapFile, '{broken json\n');
+            const malformedRes = spawnSync('bash', [path.join(ROOT, 'hooks', 'session-start-dispatch.sh')], {
+                cwd: scratch,
+                env: {
+                    ...cleanEnv,
+                    HOME: homeDir,
+                    TMPDIR: scratch,
+                    CLAUDE_PLUGIN_ROOT: ROOT,
+                    OCTOPUS_UPDATE_STATE_DIR: path.join(scratch, 'no-update'),
+                },
+                input: JSON.stringify({ hook_event_name: 'SessionStart', source: 'compact' }),
+                encoding: 'utf8',
+                timeout: 5000,
+            });
+            assert.equal(malformedRes.status, 0, malformedRes.stderr);
+            assert.equal(malformedRes.stderr, '');
+            assert.equal(malformedRes.stdout, '');
+
+            // 7. Post-compaction recovery runs BEFORE optional startup children so a stalling child cannot starve it.
+            fs.writeFileSync(snapFile, JSON.stringify({
+                phase: 'develop',
+                workflow: 'embrace',
+                autonomy: 'supervised',
+                completed_phases: ['discover'],
+                blockers: [],
+            }) + '\n');
+            const orderStub = path.join(scratch, 'ssd-order-stub');
+            fs.mkdirSync(path.join(orderStub, 'hooks'), { recursive: true });
+            fs.copyFileSync(path.join(ROOT, 'hooks', 'session-start-dispatch.sh'), path.join(orderStub, 'hooks', 'session-start-dispatch.sh'));
+            fs.chmodSync(path.join(orderStub, 'hooks', 'session-start-dispatch.sh'), 0o755);
+            const orderLog = path.join(scratch, 'ssd-order.log');
+            fs.writeFileSync(
+                path.join(orderStub, 'hooks', 'post-compact.sh'),
+                `#!/usr/bin/env bash\necho "post-compact" >> "${orderLog}"\nexec "${path.join(ROOT, 'hooks', 'post-compact.sh')}"\n`,
+                { mode: 0o755 },
+            );
+            fs.writeFileSync(
+                path.join(orderStub, 'hooks', 'session-start-memory.sh'),
+                `#!/usr/bin/env bash\necho "memory" >> "${orderLog}"\n`,
+                { mode: 0o755 },
+            );
+            fs.writeFileSync(
+                path.join(orderStub, 'hooks', 'fable5-inject.sh'),
+                `#!/usr/bin/env bash\necho "fable5" >> "${orderLog}"\nsleep 15\n`,
+                { mode: 0o755 },
+            );
+            const orderRes = spawnSync('bash', [path.join(orderStub, 'hooks', 'session-start-dispatch.sh')], {
+                cwd: scratch,
+                env: {
+                    ...cleanEnv,
+                    HOME: homeDir,
+                    TMPDIR: scratch,
+                    CLAUDE_PLUGIN_ROOT: orderStub,
+                    OCTOPUS_UPDATE_STATE_DIR: path.join(scratch, 'no-update'),
+                    OCTOPUS_FABLE5_MODE: 'on',
+                    OCTOPUS_SESSION_MEMORY: 'on',
+                },
+                input: JSON.stringify({ hook_event_name: 'SessionStart', source: 'compact' }),
+                encoding: 'utf8',
+                timeout: 10000,
+            });
+            assert.equal(orderRes.status, 0, orderRes.stderr);
+            assert.ok(orderRes.stdout.includes('[Octopus PostCompact]'), `recovery must survive stalling startup child: ${orderRes.stdout}`);
+            assert.ok(orderRes.stdout.includes('EXECUTION ENFORCEMENT'), orderRes.stdout);
+            const orderLines = fs.readFileSync(orderLog, 'utf8').trim().split('\n');
+            assert.deepEqual(orderLines, ['post-compact', 'memory', 'fable5'], `post-compact must run first before optional children: ${orderLines}`);
+        } finally {
+            fs.rmSync(scratch, { recursive: true, force: true });
+        }
+    });
+
+    await t.test('config-change-handler.sh stays spawn-free on dormant payloads and writes reload signal on Octopus setting change', () => {
+        const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'octo-p15-cfg-'));
+        try {
+            const cleanEnv = buildCleanEnv(process.env);
+            const homeDir = path.join(scratch, 'home');
+            const stubDir = path.join(scratch, 'stubs');
+            const spawnLog = path.join(scratch, 'spawns.log');
+            fs.mkdirSync(homeDir, { recursive: true });
+            fs.mkdirSync(stubDir, { recursive: true });
+            const realUname = spawnSync('bash', ['-c', 'command -v uname'], { env: cleanEnv, encoding: 'utf8' }).stdout.trim();
+            assert.ok(realUname, 'expected uname on PATH');
+            fs.writeFileSync(
+                path.join(stubDir, 'uname'),
+                `#!/bin/sh\necho "uname" >> "${spawnLog}"\nexec "${realUname}" "$@"\n`,
+                { mode: 0o755 },
+            );
+            for (const tool of ['jq', 'python3', 'grep', 'sed', 'awk', 'timeout', 'gtimeout', 'cat']) {
+                fs.writeFileSync(path.join(stubDir, tool), `#!/bin/sh\necho "${tool}" >> "${spawnLog}"\nexit 127\n`, { mode: 0o755 });
+            }
+
+            const dormantRes = spawnSync('bash', [path.join(ROOT, 'hooks', 'config-change-handler.sh')], {
+                cwd: scratch,
+                env: {
+                    ...cleanEnv,
+                    PATH: `${stubDir}:${cleanEnv.PATH || '/usr/bin:/bin'}`,
+                    HOME: homeDir,
+                    TMPDIR: scratch,
+                },
+                input: JSON.stringify({ source: 'user_settings', changed: ['editor.tabSize'] }),
+                encoding: 'utf8',
+                timeout: 5000,
+            });
+            assert.equal(dormantRes.status, 0, dormantRes.stderr);
+            const dormantSpawns = fs.existsSync(spawnLog) ? fs.readFileSync(spawnLog, 'utf8').trim().split('\n').filter(Boolean) : [];
+            assert.deepEqual(dormantSpawns, ['uname'], `dormant config-change-handler.sh spawned unexpected tools: ${dormantSpawns.join(', ')}`);
+            assert.equal(fs.existsSync(path.join(homeDir, '.claude-octopus', '.config-reload-signal')), false);
+
+            const activeRes = spawnSync('bash', [path.join(ROOT, 'hooks', 'config-change-handler.sh')], {
+                cwd: scratch,
+                env: { ...cleanEnv, HOME: homeDir, TMPDIR: scratch },
+                input: JSON.stringify({ source: 'user_settings', changed: ['OCTOPUS_AUTONOMY'] }),
+                encoding: 'utf8',
+                timeout: 5000,
+            });
+            assert.equal(activeRes.status, 0, activeRes.stderr);
+            assert.equal(fs.existsSync(path.join(homeDir, '.claude-octopus', '.config-reload-signal')), true);
         } finally {
             fs.rmSync(scratch, { recursive: true, force: true });
         }
