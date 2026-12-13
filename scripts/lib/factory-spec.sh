@@ -732,7 +732,10 @@ generate_factory_report() {
 REPORTEOF
 
     printf '%s\n' "$completed_session" > "$session_file.tmp" || return 1
-    mv "$session_file.tmp" "$session_file" || return 1
+    # Replace the session at its exact path. A directory at that path must
+    # fail publication instead of accepting the temporary file as a child.
+    python3 -I -c 'import os, sys; os.replace(sys.argv[1], sys.argv[2])' \
+        "$session_file.tmp" "$session_file" || return 1
 
     log INFO "Factory report generated: $run_dir/factory-report.md"
 }
