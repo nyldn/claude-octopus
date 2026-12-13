@@ -246,11 +246,11 @@ After all scenarios, output:
 
     # A failed provider may emit a diagnostic on stdout. Only keep successful,
     # nonempty output, and try the next provider after failures or empty results.
-    # Mandatory holdout evidence must never be summarized or truncated to fit.
+    # Both the holdout prompt and the evaluator reply must be complete.
     local eval_result="" evaluator
     for evaluator in agy codex claude; do
         eval_result=$(OCTOPUS_OVERSIZE_STRATEGY=fail run_agent_sync \
-            "$evaluator" "$holdout_prompt" "${TIMEOUT:-300}" "qa-reviewer" "factory" 2>/dev/null) ||
+            "$evaluator" "$holdout_prompt" "${TIMEOUT:-300}" "qa-reviewer" "factory" "" require-complete 2>/dev/null) ||
             eval_result=""
         if [[ ! -f "$holdout_file" ]] || ! cmp -s -- "$holdout_file" <(printf '%s' "$holdout_content"); then
             log ERROR "Factory holdout scenarios changed during evaluation: $holdout_file"

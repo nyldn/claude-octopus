@@ -1145,6 +1145,9 @@ level-two headings such as `## Notes` or `## Scenario 99` leave the previous
 attribution in place. In a single-scenario holdout, a
 verdict with no preceding scenario heading is assigned to the only scenario.
 Duplicate verdicts or verdicts attributed to unexpected IDs stop scoring.
+If the dispatcher caps an evaluator reply, Factory discards it and tries the
+next evaluator. If all evaluators fail, Factory publishes no new holdout
+result or score.
 After the evaluator returns, Factory checks that the saved holdout still
 matches the evaluated copy. A mismatch stops the run before fallback or
 publication. Factory averages the validated verdicts
