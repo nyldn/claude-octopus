@@ -1052,10 +1052,10 @@ for lost_spec in missing empty missing-on-retry missing-before-retry blank-befor
                 tee "$2/scenarios-all.md"
         }
         embrace_full_workflow() { printf '%s\n' called >> implementation-calls; }
-        cat() {
-            command cat "$@" || return "$?"
+        python3() {
+            command python3 "$@" || return "$?"
             # Change the archive after the first score is saved, before retry admission.
-            if [[ $# == 0 && -s "${run_dir:-.}/satisfaction-scores.json" ]]; then
+            if [[ $# == 5 && "$5" == "${run_dir:-.}/satisfaction-scores.json" ]]; then
                 case "$lost_spec" in
                     missing-before-retry) rm -- "$run_dir/spec.md" ;;
                     blank-before-retry) printf '\n' > "$run_dir/spec.md" ;;
@@ -1156,7 +1156,7 @@ if (
         exit 1
     fi
     cmp -s previous.json satisfaction-scores.json &&
-        ! compgen -G "$case_dir/.satisfaction-scores.json.*" >/dev/null &&
+        ! compgen -G "$case_dir/.satisfaction-scores.*" >/dev/null &&
         score_satisfaction "$case_dir" 0.90 1 >/dev/null &&
         jq -e '.verdict == "PASS" and .holdout_pass_rate == 1' satisfaction-scores.json >/dev/null
 ); then test_pass; else test_fail "failed publication changed an existing scorecard or prevented retry"; fi
@@ -1736,10 +1736,10 @@ for scorecard_state in absent existing; do
         else
             [[ ! -e "$scorecard_dir/nqs-scores.json" ]] || exit 1
         fi
-        ! compgen -G "$scorecard_dir/.nqs-scores.json.*" >/dev/null || exit 1
+        ! compgen -G "$scorecard_dir/.nqs-scores.*" >/dev/null || exit 1
         [[ "$(score_nlspec_quality spec.md "$scorecard_dir")" == '100|PASS' ]] &&
             jq -e '.composite == 100 and (.dimensions | length == 12)' "$scorecard_dir/nqs-scores.json" >/dev/null &&
-            ! compgen -G "$scorecard_dir/.nqs-scores.json.*" >/dev/null
+            ! compgen -G "$scorecard_dir/.nqs-scores.*" >/dev/null
     ); then test_pass; else test_fail "a failed scorecard write changed the published file or blocked retry"; fi
 done
 
