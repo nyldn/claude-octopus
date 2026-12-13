@@ -848,6 +848,7 @@ test_agy_isolated_env_forwards_adapter_controls() {
         OCTOPUS_AGY_NO_PTY_FALLBACK='1' \
         OCTOPUS_AGY_NO_RETRY='1' \
         OCTOPUS_AGY_SANDBOX='off' \
+        OCTOPUS_AGY_RESEARCH_ONLY='1' \
         OCTOPUS_AGY_INCLUDE_DIRS='/tmp/one,/tmp/two' \
         OCTOPUS_AGY_FALLBACK_MODELS='Gemini 4 Carbon (High),gemini-4-argon-high' \
         _OCTOPUS_AGY_MODEL_USED_FILE='/tmp/models/00-seat.txt' \
@@ -866,6 +867,7 @@ test_agy_isolated_env_forwards_adapter_controls() {
         'OCTOPUS_AGY_NO_PTY_FALLBACK=1' \
         'OCTOPUS_AGY_NO_RETRY=1' \
         'OCTOPUS_AGY_SANDBOX=off' \
+        'OCTOPUS_AGY_RESEARCH_ONLY=1' \
         'OCTOPUS_AGY_INCLUDE_DIRS=/tmp/one,/tmp/two' \
         'OCTOPUS_AGY_FALLBACK_MODELS=Gemini 4 Carbon (High),gemini-4-argon-high' \
         '_OCTOPUS_AGY_MODEL_USED_FILE=/tmp/models/00-seat.txt'; do
@@ -1236,7 +1238,7 @@ test_agy_doctor_catalog_timeout_is_bounded() {
     # Two seconds leaves room for a loaded macOS runner to start the fixture
     # and publish both PIDs before the portable helper hard-kills the group.
     local probe_timeout_secs=2
-    local timeout_upper_ms=$((probe_timeout_secs * 1000 + 14000))
+    local timeout_upper_ms=$((probe_timeout_secs * 1000 + 18000))
     local output="" started_ms elapsed_ms doctor_rc=0
     local parent_pid="" child_pid="" parent_alive="no" child_alive="no"
     local timeout_runner="" timeout_runner_path="" expected_timeout_rc=124
@@ -1249,7 +1251,7 @@ if [[ "${1:-}" == "models" ]]; then
         : > "$AGY_DOCTOR_TIMEOUT_STARTED"
         printf '%s\n' "$$" > "${AGY_DOCTOR_TIMEOUT_PARENT_PID:?}"
         trap '' TERM
-        sleep 20 &
+        sleep 25 &
         printf '%s\n' "$!" > "${AGY_DOCTOR_TIMEOUT_CHILD_PID:?}"
         wait "$!"
         : > "${AGY_DOCTOR_TIMEOUT_COMPLETED:?}"
@@ -1645,7 +1647,7 @@ test_agy_slash_command_visibility() {
        grep -q 'Antigravity CLI' "$PROJECT_ROOT/docs/COMMAND-REFERENCE.md" && \
        grep -q 'Antigravity CLI' "$PROJECT_ROOT/SECURITY.md" && \
        grep -q 'providers can cost nothing extra.*Antigravity CLI' "$PROJECT_ROOT/PRODUCT.md" && \
-       grep -q 'codex agy' "$PROJECT_ROOT/tests/test-fleet-diversity.sh" && \
+       grep -q 'codex agy' "$PROJECT_ROOT/tests/unit/test-provider-routing-regressions.sh" && \
        grep -q 'codex, agy' "$PROJECT_ROOT/tests/unit/test-research-fanout-static.sh"; then
         test_pass
     else
@@ -1658,7 +1660,7 @@ test_agy_slash_command_no_stale_three_provider_copy() {
 
     local stale
     stale=$(grep -R -nE 'Claude \+ Codex \+ Gemini|Codex \+ Gemini \+ Claude|Codex \+ Gemini|Codex/Gemini|Codex and Gemini|all three AI|all three providers|three-model|four-way debate|four-way debates|configure Codex and Gemini|2/3 providers|Providers: 🔴 Codex \| 🟡 Gemini \| 🔵 Claude|Providers: Codex \| Gemini \| Claude|\(🔴 🟡 🔵\)' \
-        "$PROJECT_ROOT/commands" "$PROJECT_ROOT/.claude/skills" "$PROJECT_ROOT/docs" "$PROJECT_ROOT/README.md" "$PROJECT_ROOT/.claude-plugin/README.md" "$PROJECT_ROOT/SECURITY.md" "$PROJECT_ROOT/PRODUCT.md" "$PROJECT_ROOT/tests/test-fleet-diversity.sh" "$PROJECT_ROOT/tests/unit/test-research-fanout-static.sh" \
+        "$PROJECT_ROOT/commands" "$PROJECT_ROOT/.claude/skills" "$PROJECT_ROOT/docs" "$PROJECT_ROOT/README.md" "$PROJECT_ROOT/.claude-plugin/README.md" "$PROJECT_ROOT/SECURITY.md" "$PROJECT_ROOT/PRODUCT.md" "$PROJECT_ROOT/tests/unit/test-provider-routing-regressions.sh" "$PROJECT_ROOT/tests/unit/test-research-fanout-static.sh" \
         | grep -v 'commands/resume.md' \
         | grep -v 'commands/extract.md:.*Extract all 8 features' \
         | grep -v 'docs/COMMAND-REFERENCE.md:.*transcripts' || true)

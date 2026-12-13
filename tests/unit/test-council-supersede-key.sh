@@ -8,6 +8,10 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+if [[ "${1:-}" != --fixture-child ]]; then
+    exec python3 -S "$PROJECT_ROOT/tests/fixtures/council_timing/supervise.py" "$BASH" "$SCRIPT_DIR/${0##*/}"
+fi
+
 source "$SCRIPT_DIR/../helpers/test-framework.sh"
 
 # A stray default-providers policy in the caller env makes council_run bail during
@@ -17,13 +21,18 @@ unset OCTOPUS_COUNCIL_DEFAULT_PROVIDERS OCTOPUS_COUNCIL_SUPERSEDE_KEY 2>/dev/nul
 test_suite "Council supersede-key"
 
 _run_keyed() {
-    # _run_keyed <pool> <key-or-empty>
-    local pool="$1" key="$2" args=(--goal review --depth quick --output-dir "$pool")
-    [[ -n "$key" ]] && args+=(--supersede-key "$key")
-    OCTOPUS_COUNCIL_FIXTURE=full-success council_run "${args[@]}" "task" >/dev/null 2>&1 || true
+    OCTOPUS_COUNCIL_PROVIDER_FIXTURE=codex:available \
+        council_run --goal review --depth quick --dry-run --output-dir "$1" \
+        --supersede-key "$2" "task" >/dev/null 2>&1
 }
 
-_latest_run() { ls -1dt "$1"/2*/ 2>/dev/null | head -1; }
+_publish_round() {
+    # Exercise the producer's real run directory and status writer, including
+    # creation order. Provider phases are independent of those pool records.
+    COUNCIL_SUPERSEDE_KEY="$2"
+    COUNCIL_OUTPUT_DIR="$1" council_create_run_dir 2>/dev/null
+    council_write_run_status finished completed
+}
 
 test_supersede_key_slug_is_fs_safe() {
     test_case "council_supersede_key_slug sanitizes unsafe characters"
@@ -46,10 +55,10 @@ test_same_key_supersedes_prior() {
     test_case "a keyed run supersedes the prior same-key run and updates the latest pointer"
     local pool r1 r2 slug
     pool="$(mktemp -d "$TEST_TMP_DIR/pool-same.XXXXXX")"
-    _run_keyed "$pool" "2921:CP2"; sleep 1
-    r1="$(_latest_run "$pool")"; r1="${r1%/}"
-    _run_keyed "$pool" "2921:CP2"; sleep 1
-    r2="$(_latest_run "$pool")"; r2="${r2%/}"
+    _run_keyed "$pool" "2921:CP2"
+    r1="$COUNCIL_RUN_DIR"
+    _run_keyed "$pool" "2921:CP2"
+    r2="$COUNCIL_RUN_DIR"
     slug="$(council_supersede_key_slug "2921:CP2")"
     if [[ "$r1" != "$r2" ]] \
        && [[ "$(jq -r '.superseded' "$r1/run-status.json")" == "true" ]] \
@@ -74,8 +83,8 @@ test_different_keys_do_not_cross_supersede() {
     test_case "different keys (CP1 vs CP2) in one pool never supersede each other"
     local pool cp2 cp1
     pool="$(mktemp -d "$TEST_TMP_DIR/pool-mixed.XXXXXX")"
-    _run_keyed "$pool" "2921:CP2"; sleep 1
-    _run_keyed "$pool" "2921:CP1"; sleep 1
+    _run_keyed "$pool" "2921:CP2"
+    _run_keyed "$pool" "2921:CP1"
     # Find each round by its key.
     cp2=""; cp1=""
     local d k
@@ -99,9 +108,9 @@ test_unkeyed_run_is_a_noop() {
     test_case "an unkeyed run writes no latest pointer and no superseded flag (behavior unchanged)"
     local pool run
     pool="$(mktemp -d "$TEST_TMP_DIR/pool-none.XXXXXX")"
-    _run_keyed "$pool" ""; sleep 1
-    _run_keyed "$pool" ""
-    run="$(_latest_run "$pool")"; run="${run%/}"
+    _publish_round "$pool" ""
+    _publish_round "$pool" ""
+    run="$COUNCIL_RUN_DIR"
     if ! ls "$pool"/latest-* >/dev/null 2>&1 \
        && [[ "$(jq -r '.superseded' "$run/run-status.json")" == "false" ]] \
        && [[ "$(jq -r '.supersede_key' "$run/run-status.json")" == "null" ]]; then
@@ -116,7 +125,7 @@ test_summary_carries_supersede_key() {
     local pool run
     pool="$(mktemp -d "$TEST_TMP_DIR/pool-sum.XXXXXX")"
     _run_keyed "$pool" "2921:CP2"
-    run="$(_latest_run "$pool")"; run="${run%/}"
+    run="$COUNCIL_RUN_DIR"
     if [[ "$(jq -r '.supersede_key' "$run/summary.json")" == "2921:CP2" ]]; then
         test_pass
     else
@@ -267,6 +276,15 @@ test_missing_python_fails_before_creating_a_run() {
 }
 
 source "$PROJECT_ROOT/scripts/lib/council.sh"
+
+# The dry-run summary can use an empty roster. Provider selection does not
+# affect key resolution, run publication, or the summary's key field.
+council_build_roster() {
+    # shellcheck disable=SC2034 # Read by council_write_summary_json.
+    COUNCIL_ROSTER_JSON='[]'
+}
+
+council_reset_defaults
 
 test_supersede_key_slug_is_fs_safe
 test_flag_and_env_resolution

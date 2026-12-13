@@ -1495,6 +1495,7 @@ run_agent_sync() {
     local role="${4:-}"   # Optional role override
     local phase="${5:-}"  # Optional phase context
     local response_file="${6:-}" # Optional completed answer destination
+    local output_policy="${7:-}" # require-complete reserves status 65 for a capped response
 
     local _timeout_override
     if _timeout_override="$(octopus_sync_timeout_override "$timeout_secs" "$phase")"; then
@@ -1563,8 +1564,10 @@ ${enhanced_prompt}"
     fi
 
     # v8.18.0: Inject earned skills context (STABLE — changes rarely within a project)
-    local earned_skills_ctx
-    earned_skills_ctx=$(load_earned_skills 2>/dev/null)
+    local earned_skills_ctx=""
+    if [[ "$role" != advisor ]]; then
+        earned_skills_ctx=$(load_earned_skills 2>/dev/null)
+    fi
     if [[ -n "$earned_skills_ctx" ]]; then
         if [[ ${#earned_skills_ctx} -gt 1500 ]]; then
             earned_skills_ctx="${earned_skills_ctx:0:1500}..."
@@ -1581,8 +1584,10 @@ ${earned_skills_ctx}"
     # ── VARIABLE SUFFIX ───────────────────────────────────────────────────────
 
     # v8.18.0: Inject per-provider history context (VARIABLE — changes each run)
-    local provider_ctx
-    provider_ctx=$(build_provider_context "$agent_type")
+    local provider_ctx=""
+    if [[ "$role" != advisor ]]; then
+        provider_ctx=$(build_provider_context "$agent_type")
+    fi
     if [[ -n "$provider_ctx" ]]; then
         # v8.41.0: Wrap file-sourced provider history in anti-injection nonce
         provider_ctx=$(sanitize_external_content "$provider_ctx" "provider-history")
@@ -1614,6 +1619,7 @@ ${provider_ctx}"
         run_contract_transition "$_sync_seat_id" failed \
             "reason=$budget_reason" >/dev/null 2>&1 || true
         type write_agent_status >/dev/null 2>&1 && write_agent_status "$agent_type" "failed" "$tokens_in" 0 "$budget_reason" 0 "" "$role" "$_sync_seat_id" failed none || true
+        [[ "$output_policy" != require-complete || "$_budget_rc" -ne 65 ]] || return 1
         return "$_budget_rc"
     fi
 
@@ -1940,6 +1946,7 @@ ${provider_ctx}"
         type write_agent_status >/dev/null 2>&1 && write_agent_status "$agent_type" "$_sync_status" "$tokens_in" "$(octo_estimate_tokens_for_file "$temp_out" 2>/dev/null || echo 0)" "$_sync_reason" "$_elapsed_ms" "$_sync_signal_artifact" "$role" "$_sync_seat_id" "$_sync_status" none || true
         [[ -n "$metrics_id" ]] && record_agent_failure "$metrics_id" "$_elapsed_ms" "$_sync_reason" "$_sync_status" 2>/dev/null || true
         rm -f "$temp_err" "$temp_out"
+        [[ "$output_policy" != require-complete || "$exit_code" -ne 65 ]] || return 1
         return $exit_code
     fi
 
@@ -2002,8 +2009,24 @@ ${provider_ctx}"
         local _head_chunk="" _tail_chunk=""
         _orig_bytes="$(wc -c < "$_sync_artifact_source" 2>/dev/null | tr -d ' ')"
         [[ "$_orig_bytes" =~ ^[0-9]+$ ]] || _orig_bytes=0
-        output="$(cat "$_sync_artifact_source")"
         if [[ "$_max_bytes" =~ ^[0-9]+$ && "$_max_bytes" -gt 0 && "$_orig_bytes" -gt "$_max_bytes" ]]; then
+            log WARN "Agent $agent_type output truncated: ${_orig_bytes}B (cap=${_max_bytes}B)"
+            if [[ "$output_policy" == require-complete ]]; then
+                # A very small cap can leave only whitespace. Signal the cap
+                # before the run contract tries to validate the clipped text.
+                run_contract_transition "$_sync_seat_id" failed \
+                    "reason=Output truncated" "duration_ms=$_elapsed_ms" >/dev/null 2>&1 || true
+                type update_agent_status >/dev/null 2>&1 && update_agent_status \
+                    "$agent_type" "failed" "$_elapsed_ms" "$_estimated_cost" "$timeout_secs" \
+                    "$_progress_task_id" "${phase:-unknown}" "$_sync_signal_artifact" || true
+                type write_agent_status >/dev/null 2>&1 && write_agent_status \
+                    "$agent_type" "failed" "$tokens_in" 0 "Output truncated" "$_elapsed_ms" \
+                    "$_sync_signal_artifact" "$role" "$_sync_seat_id" failed none || true
+                [[ -n "$metrics_id" ]] && record_agent_failure \
+                    "$metrics_id" "$_elapsed_ms" "Output truncated" failed 2>/dev/null || true
+                rm -f "$temp_err" "$temp_out"
+                return 65
+            fi
             _banner=$'\n\n--- OUTPUT TRUNCATED: '"${_orig_bytes}"$' bytes captured ---\n(override with OCTOPUS_AGENT_MAX_OUTPUT_BYTES=<bytes>; 0 disables cap)\n\n'
             _banner_bytes="$(printf '%s' "$_banner" | wc -c | tr -d ' ')"
             _budget=$((_max_bytes - _banner_bytes))
@@ -2017,8 +2040,9 @@ ${provider_ctx}"
                 _tail_chunk="$(tail -c "$_tail_bytes" "$_sync_artifact_source" 2>/dev/null)"
                 output="${_head_chunk}${_banner}${_tail_chunk}"
             fi
-            log WARN "Agent $agent_type output truncated: ${_orig_bytes}B (cap=${_max_bytes}B)"
             _sync_output_truncated=true
+        else
+            output="$(cat "$_sync_artifact_source")"
         fi
         if [[ "$_sync_output_truncated" == "true" ]]; then
             _sync_status="degraded"
