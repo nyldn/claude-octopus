@@ -122,9 +122,14 @@ ${scenario_blocks[$i]}
         fi
     done
 
-    echo "$visible_content" > "$run_dir/scenarios-visible.md" || return 1
-    echo "$holdout_content" > "$run_dir/scenarios-holdout.md" || return 1
+    printf '%s\n' "$visible_content" > "$run_dir/scenarios-visible.md" || return 1
+    printf '%s\n' "$holdout_content" > "$run_dir/scenarios-holdout.md" || return 1
 
+    # The optional output variable names receive the exact bytes written above.
+    if [[ -n "${5:-}" && -n "${6:-}" ]]; then
+        printf -v "$5" '%s\n' "$visible_content"
+        printf -v "$6" '%s\n' "$holdout_content"
+    fi
     log INFO "Split complete: $run_dir/scenarios-visible.md ($visible_count), $run_dir/scenarios-holdout.md ($holdout_count)"
 }
 
@@ -477,19 +482,13 @@ factory_run() {
     # ── Phase 3: Split holdout ───────────────────────────────────────────
     echo ""
     echo -e "${YELLOW}[3/7]${NC} Splitting holdout scenarios (${holdout_ratio})..."
-    split_holdout_scenarios "$run_dir/scenarios-all.md" "$run_dir" "$holdout_ratio" "$scenarios" || return $?
+    local visible_snapshot holdout_snapshot
+    split_holdout_scenarios "$run_dir/scenarios-all.md" "$run_dir" "$holdout_ratio" "$scenarios" \
+        visible_snapshot holdout_snapshot || return $?
     local visible_count holdout_count
-    visible_count=$(grep -c '### Scenario' "$run_dir/scenarios-visible.md" 2>/dev/null) || visible_count=0
-    holdout_count=$(grep -c '### Scenario' "$run_dir/scenarios-holdout.md" 2>/dev/null) || holdout_count=0
+    visible_count=$(printf '%s' "$visible_snapshot" | grep -c '### Scenario') || visible_count=0
+    holdout_count=$(printf '%s' "$holdout_snapshot" | grep -c '### Scenario') || holdout_count=0
     echo -e "${GREEN}  ✓${NC} Visible: $visible_count, Holdout: $holdout_count"
-
-    # Retain the original split for evaluations after implementation and remediation.
-    local holdout_snapshot
-    if ! holdout_snapshot=$(cat -- "$run_dir/scenarios-holdout.md" && printf '.'); then
-        log ERROR "Could not read the original Factory holdout split in $run_dir"
-        return 1
-    fi
-    holdout_snapshot=${holdout_snapshot%.}
 
     if ! _factory_saved_spec_matches "$archived_spec" "$spec_content"; then
         log ERROR "Factory has a missing or changed saved specification in $run_dir before starting implementation"
@@ -500,13 +499,21 @@ factory_run() {
     echo ""
     echo -e "${YELLOW}[4/7]${NC} Running embrace workflow (4-phase implementation)..."
 
-    # Build augmented prompt with visible scenarios
-    local visible_scenarios
-    if [[ ! -f "$run_dir/scenarios-visible.md" ]] ||
-       ! visible_scenarios=$(<"$run_dir/scenarios-visible.md") || [[ -z "$visible_scenarios" ]]; then
-        log ERROR "Could not read visible Factory scenarios in $run_dir"
+    local visible_path="$run_dir/scenarios-visible.md"
+    local holdout_path="$run_dir/scenarios-holdout.md"
+    if [[ ! -f "$visible_path" ]] ||
+       ! cmp -s -- "$visible_path" <(printf '%s' "$visible_snapshot"); then
+        log ERROR "Saved visible Factory scenarios are missing or changed: $visible_path"
         return 1
     fi
+    if [[ ! -f "$holdout_path" ]] ||
+       ! cmp -s -- "$holdout_path" <(printf '%s' "$holdout_snapshot"); then
+        log ERROR "Saved Factory holdout scenarios are missing or changed: $holdout_path"
+        return 1
+    fi
+    # Keep the same prompt formatting and limit as the previous file read.
+    local visible_scenarios
+    visible_scenarios=$(printf '%s' "$visible_snapshot")
 
     local visible_scenario_limit=8000
     if [[ ${#visible_scenarios} -gt "$visible_scenario_limit" ]]; then
@@ -567,7 +574,8 @@ Implement the specification above. Ensure all visible test scenarios pass."
 
     # ── Retry logic ──────────────────────────────────────────────────────
     local retry_count=0
-    while [[ "$verdict" == "FAIL" && $retry_count -lt $max_retries ]]; do
+    # The session parser accepts decimal integers, including leading zeros.
+    while [[ "$verdict" == "FAIL" ]] && (( retry_count < 10#$max_retries )); do
         # Verify the archived input before retiring the previous attempt's evidence.
         if ! _factory_saved_spec_matches "$archived_spec" "$spec_content"; then
             log ERROR "Cannot retry Factory with a missing or changed saved specification in $run_dir"

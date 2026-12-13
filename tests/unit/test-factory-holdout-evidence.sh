@@ -596,43 +596,55 @@ PYCONSUMER
 done
 
 
-test_case "Factory implementation and remediation receive constraints at the end of the original spec"
-if (
-    source "$PROJECT_ROOT/scripts/lib/factory-spec.sh"
-    mkdir -p "$TEST_TMP_DIR/remediation-spec" && cd "$TEST_TMP_DIR/remediation-spec" || exit 1
-    late_constraint='Constraint after the introductory material.'
-    printf '## Purpose\nTest Factory remediation.\n## Actors\nOperator\n## Behaviors\nImplement the workflow.\n%04050d\n## Constraints\n%s\n' \
-        0 "$late_constraint" > spec.md
-    _BOX_TOP='' _BOX_MID='' _BOX_BOT='' MAGENTA='' CYAN=''
-    OCTOPUS_FACTORY_SATISFACTION_TARGET=0.90
-    OCTOPUS_OVERSIZE_STRATEGY=truncate
-    score_nlspec_quality() { echo '100|PASS'; }
-    generate_factory_scenarios() {
-        printf '### Scenario 1: first\nGiven first input\n### Scenario 2: second\nGiven second input\n' |
-            tee "$2/scenarios-all.md"
-    }
-    embrace_full_workflow() {
-        local phase=initial
-        [[ ! -f initial-prompt ]] || phase=remediation
-        printf '%s\n' "$1" > "$phase-prompt"
-        printf '%s\n' "$OCTOPUS_OVERSIZE_STRATEGY" > "$phase-strategy"
-    }
-    run_agent_sync() {
-        case "$4" in
-            qa-reviewer)
-                if [[ -f remediation-prompt ]]; then echo 'Score: 1'; else echo 'Score: 0'; fi
-                ;;
-            evaluator) printf 'behavior_coverage: 1\nconstraint_adherence: 1\nquality: 1\n' ;;
-            *) return 42 ;;
-        esac
-    }
-    factory_run spec.md 0.20 1 true > output 2>&1 || { cat output >&2; exit 1; }
-    grep -Fxq "$late_constraint" initial-prompt &&
-        grep -Fxq "$late_constraint" remediation-prompt &&
-        [[ "$(<initial-strategy)" == truncate && "$(<remediation-strategy)" == fail &&
-           "$OCTOPUS_OVERSIZE_STRATEGY" == truncate ]] &&
-        grep -Fq 'FACTORY COMPLETE' output
-); then test_pass; else test_fail 'implementation or remediation lost its spec constraint or allowed a shortened prompt'; fi
+for retry_limit in 1 08 00; do
+    test_case "Factory honors decimal retry limit $retry_limit and preserves the original spec"
+    if (
+        source "$PROJECT_ROOT/scripts/lib/factory-spec.sh"
+        case_dir="$TEST_TMP_DIR/remediation-spec-$retry_limit"
+        mkdir -p "$case_dir" && cd "$case_dir" || exit 1
+        late_constraint='Constraint after the introductory material.'
+        printf '## Purpose\nTest Factory remediation.\n## Actors\nOperator\n## Behaviors\nImplement the workflow.\n%04050d\n## Constraints\n%s\n' \
+            0 "$late_constraint" > spec.md
+        _BOX_TOP='' _BOX_MID='' _BOX_BOT='' MAGENTA='' CYAN=''
+        OCTOPUS_FACTORY_SATISFACTION_TARGET=0.90
+        OCTOPUS_OVERSIZE_STRATEGY=truncate
+        score_nlspec_quality() { echo '100|PASS'; }
+        generate_factory_scenarios() {
+            printf '### Scenario 1: first\nGiven first input\n### Scenario 2: second\nGiven second input\n' |
+                tee "$2/scenarios-all.md"
+        }
+        embrace_full_workflow() {
+            local phase=initial
+            [[ ! -f initial-prompt ]] || phase=remediation
+            printf '%s\n' "$1" > "$phase-prompt"
+            printf '%s\n' "$OCTOPUS_OVERSIZE_STRATEGY" > "$phase-strategy"
+        }
+        run_agent_sync() {
+            case "$4" in
+                qa-reviewer)
+                    if [[ -f remediation-prompt ]]; then echo 'Score: 1'; else echo 'Score: 0'; fi
+                    ;;
+                evaluator) printf 'behavior_coverage: 1\nconstraint_adherence: 1\nquality: 1\n' ;;
+                *) return 42 ;;
+            esac
+        }
+        factory_run spec.md 0.20 "$retry_limit" true > output 2>&1 || { cat output >&2; exit 1; }
+        if [[ "$retry_limit" == 00 ]]; then
+            grep -Fxq "$late_constraint" initial-prompt &&
+                [[ ! -e remediation-prompt ]] &&
+                grep -Fq 'FACTORY COMPLETE' output &&
+                jq -e '.max_retries == 0' .octo/factory/*/session.json >/dev/null &&
+                jq -e '.verdict == "FAIL"' .octo/factory/*/satisfaction-scores.json >/dev/null
+            exit $?
+        fi
+        grep -Fq '[RETRY 1/' output || { cat output >&2; exit 1; }
+        grep -Fxq "$late_constraint" initial-prompt &&
+            grep -Fxq "$late_constraint" remediation-prompt &&
+            [[ "$(<initial-strategy)" == truncate && "$(<remediation-strategy)" == fail &&
+               "$OCTOPUS_OVERSIZE_STRATEGY" == truncate ]] &&
+            grep -Fq 'FACTORY COMPLETE' output
+    ); then test_pass; else test_fail 'implementation or remediation lost its spec constraint or allowed a shortened prompt'; fi
+done
 
 
 for changed_attempt in initial retry binary; do
@@ -952,8 +964,8 @@ if (
 ); then test_pass; else test_fail 'generator reported unsaved scenario evidence'; fi
 
 
-for scenario_archive in unchanged replaced missing; do
-    test_case "Factory splits only the scenarios saved by generation ($scenario_archive)"
+for scenario_archive in unchanged replaced missing visible-replaced visible-extra-newline holdout-replaced; do
+    test_case "Factory uses the scenario partitions produced by this run ($scenario_archive)"
     if (
         case_dir="$TEST_TMP_DIR/generated-scenarios-$scenario_archive"
         mkdir -p "$case_dir" && cd "$case_dir" || exit 1
@@ -971,6 +983,16 @@ for scenario_archive in unchanged replaced missing; do
                             > "$run_dir/scenarios-all.md"
                         ;;
                     missing) rm -- "$run_dir/scenarios-all.md" ;;
+                esac
+            elif [[ "$*" == 'INFO Split complete: '* ]]; then
+                case "$scenario_archive" in
+                    visible-replaced)
+                        printf '### Scenario 1: replacement\nCheck a different case.\n' > "$run_dir/scenarios-visible.md"
+                        ;;
+                    visible-extra-newline) printf '\n' >> "$run_dir/scenarios-visible.md" ;;
+                    holdout-replaced)
+                        printf '### Scenario 9: replacement\nCheck a different blind case.\n' > "$run_dir/scenarios-holdout.md"
+                        ;;
                 esac
             fi
         }
@@ -992,6 +1014,14 @@ for scenario_archive in unchanged replaced missing; do
         if [[ "$scenario_archive" == unchanged ]]; then
             [[ "$rc" == 0 && -s "$saved_run/factory-report.md" ]] &&
                 grep -Fq '### Scenario 1: original' implementation-input || { cat output >&2; exit 1; }
+        elif [[ "$scenario_archive" == holdout-replaced ]]; then
+            [[ "$rc" == 1 && ! -e implementation-input && ! -e "$saved_run/factory-report.md" ]] &&
+                grep -Fq '### Scenario 9: replacement' "$saved_run/scenarios-holdout.md" &&
+                grep -Fq 'Saved Factory holdout scenarios are missing or changed' output || { cat output >&2; exit 1; }
+        elif [[ "$scenario_archive" == visible-* ]]; then
+            [[ "$rc" == 1 && ! -e implementation-input && ! -e "$saved_run/factory-report.md" ]] &&
+                [[ -s "$saved_run/scenarios-visible.md" && -s "$saved_run/scenarios-holdout.md" ]] &&
+                grep -Fq 'Saved visible Factory scenarios are missing or changed' output || { cat output >&2; exit 1; }
         else
             [[ "$rc" == 1 && ! -e implementation-input &&
                ! -e "$saved_run/scenarios-visible.md" && ! -e "$saved_run/scenarios-holdout.md" &&
