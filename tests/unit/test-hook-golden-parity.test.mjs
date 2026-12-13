@@ -49,9 +49,7 @@ function globToRegExp(glob) {
         const ch = glob[i];
         if (ch === '*') {
             re += '[\\s\\S]*';
-        } else if (ch === '?') {
-            re += '[\\s\\S]';
-        } else if (/[\\^$.+()[\]{}|]/.test(ch)) {
+        } else if (/[\\^$.+()[\]{}|?]/.test(ch)) {
             re += '\\' + ch;
         } else {
             re += ch;
@@ -174,29 +172,45 @@ function buildFilteredPath(basePath, hideList, scratchDir) {
     return dirs.join(path.delimiter);
 }
 
-function parseHookOutput(stdout) {
+const ALLOWED_ENV_KEYS = [
+    'PATH',
+    'LANG',
+    'LC_ALL',
+    'LC_CTYPE',
+    'TERM',
+    'USER',
+    'LOGNAME',
+    'TZ',
+    'SYSTEMROOT',
+    'COMSPEC',
+    'PATHEXT',
+    'WINDIR',
+];
+
+function buildCleanEnv(sourceEnv) {
+    const cleanEnv = {};
+    for (const key of ALLOWED_ENV_KEYS) {
+        if (Object.prototype.hasOwnProperty.call(sourceEnv, key) && sourceEnv[key] !== undefined) {
+            cleanEnv[key] = sourceEnv[key];
+        }
+    }
+    return cleanEnv;
+}
+
+function parseHookOutput(stdout, expectedEvent) {
     const trimmed = stdout.trim();
     if (!trimmed) {
         return { decision: 'allow', reason: '', additionalContext: '', rawJson: null };
     }
-    // Hooks emit a single JSON object or plain advisory lines; try whole stdout, then last JSON line.
+    // Claude Code requires hook stdout to contain only the JSON object; stray
+    // prefix or suffix text causes Claude Code to ignore the JSON decision.
     let parsed = null;
     try {
         parsed = JSON.parse(trimmed);
     } catch {
-        const lines = trimmed.split('\n').map((l) => l.trim()).filter(Boolean);
-        for (let i = lines.length - 1; i >= 0; i -= 1) {
-            if (lines[i].startsWith('{') && lines[i].endsWith('}')) {
-                try {
-                    parsed = JSON.parse(lines[i]);
-                    break;
-                } catch {
-                    // Continue scanning.
-                }
-            }
-        }
+        return { decision: 'allow', reason: '', additionalContext: '', rawJson: null };
     }
-    if (!parsed || typeof parsed !== 'object') {
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
         return { decision: 'allow', reason: '', additionalContext: '', rawJson: null };
     }
     const hso = parsed.hookSpecificOutput && typeof parsed.hookSpecificOutput === 'object'
@@ -205,8 +219,12 @@ function parseHookOutput(stdout) {
     let decision = 'allow';
     let reason = '';
     let additionalContext = '';
-    if (hso) {
-        if (typeof hso.permissionDecision === 'string') {
+    if (hso && (!expectedEvent || hso.hookEventName === expectedEvent)) {
+        if (
+            hso.permissionDecision === 'allow' ||
+            hso.permissionDecision === 'ask' ||
+            hso.permissionDecision === 'deny'
+        ) {
             decision = hso.permissionDecision;
         }
         if (typeof hso.permissionDecisionReason === 'string') {
@@ -216,9 +234,10 @@ function parseHookOutput(stdout) {
             additionalContext = hso.additionalContext;
         }
     }
+    // Deprecated PreToolUse top-level decision supports only "block" and "approve".
     if (decision === 'allow' && typeof parsed.decision === 'string') {
-        if (parsed.decision === 'block' || parsed.decision === 'deny' || parsed.decision === 'ask') {
-            decision = parsed.decision;
+        if (parsed.decision === 'block') {
+            decision = 'block';
         }
         if (typeof parsed.reason === 'string' && !reason) {
             reason = parsed.reason;
@@ -320,10 +339,23 @@ function runCorpusCase(testCase) {
             fs.mkdirSync(octoDir, { recursive: true });
             fs.writeFileSync(path.join(octoDir, '.careful-mode'), 'on\n');
         }
+        if (setup.failed_tangle_validation) {
+            const resultsDir = path.join(homeDir, '.claude-octopus', 'results');
+            fs.mkdirSync(resultsDir, { recursive: true });
+            fs.writeFileSync(
+                path.join(resultsDir, 'tangle-validation-golden.md'),
+                '## Quality Gate: FAILED\n',
+            );
+        }
 
+        const stdinPayload = {
+            hook_event_name: testCase.event,
+            session_id: sessionId,
+            ...expandTemplate(testCase.stdin || {}, vars),
+        };
         const stdinExpanded = testCase.raw_stdin !== undefined
             ? expandTemplate(testCase.raw_stdin, vars)
-            : JSON.stringify(expandTemplate(testCase.stdin || {}, vars));
+            : JSON.stringify(stdinPayload);
         const commandText = testCase.stdin && testCase.stdin.tool_input && typeof testCase.stdin.tool_input.command === 'string'
             ? expandTemplate(testCase.stdin.tool_input.command, vars)
             : undefined;
@@ -331,24 +363,18 @@ function runCorpusCase(testCase) {
         const matched = selectMatchingEntries(testCase.event, testCase.tool_name, commandText);
         assert.ok(matched.length > 0, `Case ${testCase.id} matched zero hook entries`);
 
-        const cleanEnv = {};
-        for (const [k, v] of Object.entries(process.env)) {
-            if (
-                k.startsWith('OCTO_') ||
-                k.startsWith('OCTOPUS_') ||
-                k.startsWith('CLAUDE_') ||
-                k.startsWith('CODEX_') ||
-                k === 'SUPPORTS_HTTP_HOOKS'
-            ) {
-                continue;
-            }
-            cleanEnv[k] = v;
-        }
+        const cleanEnv = buildCleanEnv(process.env);
         const effectivePath = buildFilteredPath(
             cleanEnv.PATH || '/usr/bin:/bin',
             setup.hide_providers || [],
             baseTmp,
         );
+        const sessionEnv = setup.omit_session_env
+            ? {}
+            : {
+                CLAUDE_SESSION_ID: sessionId,
+                CLAUDE_CODE_SESSION_ID: sessionId,
+            };
         const env = {
             ...cleanEnv,
             PATH: effectivePath,
@@ -359,8 +385,7 @@ function runCorpusCase(testCase) {
             XDG_STATE_HOME: xdgState,
             CLAUDE_CONFIG_DIR: claudeConfigDir,
             CLAUDE_PLUGIN_ROOT: ROOT,
-            CLAUDE_SESSION_ID: sessionId,
-            CLAUDE_CODE_SESSION_ID: sessionId,
+            ...sessionEnv,
             OCTOPUS_SKIP_PROVIDER_PROBES: 'true',
             OCTOPUS_GITHUB_WORK_QUEUE: 'off',
             OCTOPUS_WEBHOOK_URL: '',
@@ -397,7 +422,7 @@ function runCorpusCase(testCase) {
                 continue;
             }
             stdouts.push(res.stdout);
-            const parsed = parseHookOutput(res.stdout);
+            const parsed = parseHookOutput(res.stdout, testCase.event);
             const rank = DECISION_RANK[parsed.decision];
             assert.ok(rank !== undefined, `${testCase.id} (${entry.key}) returned unknown decision: ${parsed.decision}`);
             if (rank > DECISION_RANK[aggregateDecision]) {
@@ -416,6 +441,10 @@ function runCorpusCase(testCase) {
             const targetPath = expandTemplate(testCase.expected.file_contains.path, vars);
             assert.ok(fs.existsSync(targetPath), `${testCase.id}: expected file to exist: ${targetPath}`);
             checkedFileContent = fs.readFileSync(targetPath, 'utf8');
+        }
+        for (const rawAbsent of (testCase.expected && testCase.expected.file_absent) || []) {
+            const absentPath = expandTemplate(rawAbsent, vars);
+            assert.equal(fs.existsSync(absentPath), false, `${testCase.id}: expected file to be absent: ${absentPath}`);
         }
 
         return {
@@ -449,11 +478,19 @@ test('parity runner matcher, if-rule, and output parser helpers enforce expected
     assert.equal(matchesIfRule('Bash(codex *)', 'Bash', 'codex "prompt"'), true);
     assert.equal(matchesIfRule('Bash(codex *)', 'Bash', 'echo codex'), false);
     assert.equal(matchesIfRule('Bash(codex *)', 'Write', 'codex "prompt"'), false);
+    assert.equal(matchesIfRule('Bash(a?b)', 'Bash', 'axb'), false);
+    assert.equal(matchesIfRule('Bash(a?b)', 'Bash', 'a?b'), true);
 
-    assert.equal(parseHookOutput('').decision, 'allow');
-    assert.equal(parseHookOutput('plain advisory warning\n').decision, 'allow');
+    assert.equal(parseHookOutput('', 'PreToolUse').decision, 'allow');
+    assert.equal(parseHookOutput('plain advisory warning\n', 'PreToolUse').decision, 'allow');
+    assert.equal(
+        parseHookOutput('noise\n{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"nope"}}', 'PreToolUse').decision,
+        'allow',
+    );
+    assert.equal(parseHookOutput('{"decision":"deny","reason":"invalid top-level"}', 'PreToolUse').decision, 'allow');
+    assert.equal(parseHookOutput('{"decision":"ask","reason":"invalid top-level"}', 'PreToolUse').decision, 'allow');
     assert.deepEqual(
-        parseHookOutput('{"decision":"block","reason":"missing job"}'),
+        parseHookOutput('{"decision":"block","reason":"missing job"}', 'PreToolUse'),
         {
             decision: 'block',
             reason: 'missing job',
@@ -462,8 +499,26 @@ test('parity runner matcher, if-rule, and output parser helpers enforce expected
         },
     );
     assert.equal(
-        parseHookOutput('{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"ask","permissionDecisionReason":"careful"}}').decision,
+        parseHookOutput('{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"ask","permissionDecisionReason":"careful"}}', 'PreToolUse').decision,
         'ask',
+    );
+    const wrongEvent = parseHookOutput(
+        '{"hookSpecificOutput":{"hookEventName":"PostToolUse","permissionDecision":"deny","permissionDecisionReason":"wrong","additionalContext":"PLAN-MODE-RULES"}}',
+        'PreToolUse',
+    );
+    assert.equal(wrongEvent.decision, 'allow');
+    assert.equal(wrongEvent.reason, '');
+    assert.equal(wrongEvent.additionalContext, '');
+    assert.deepEqual(
+        buildCleanEnv({
+            PATH: '/usr/bin',
+            LANG: 'C.UTF-8',
+            BASH_ENV: '/tmp/startup.sh',
+            ENV: '/tmp/shinit',
+            OCTOPUS_DEBUG: '1',
+            CLAUDE_SESSION_ID: 'leak',
+        }),
+        { PATH: '/usr/bin', LANG: 'C.UTF-8' },
     );
     assert.ok(DECISION_RANK.deny > DECISION_RANK.block);
     assert.ok(DECISION_RANK.block > DECISION_RANK.ask);
@@ -472,6 +527,7 @@ test('parity runner matcher, if-rule, and output parser helpers enforce expected
 
 test('golden hook corpus schema is valid and covers every registered Claude hook entry', () => {
     assert.equal(corpus.schema_version, 1);
+    assert.ok(Array.isArray(corpus.expected_entries) && corpus.expected_entries.length > 0);
     assert.ok(Array.isArray(corpus.safety_cases) && corpus.safety_cases.length >= 30);
     assert.ok(Array.isArray(corpus.event_cases) && corpus.event_cases.length >= 18);
 
@@ -485,6 +541,11 @@ test('golden hook corpus schema is valid and covers every registered Claude hook
 
     const allEntries = listAllManifestEntries();
     assert.ok(allEntries.length > 0, 'claude-hooks.json has no entries');
+    assert.deepEqual(
+        allEntries.map((e) => e.key),
+        corpus.expected_entries,
+        'hooks/claude-hooks.json registered entries drifted from golden corpus expected_entries',
+    );
     const covered = new Set();
     for (const c of allCases) {
         const commandText = c.stdin && c.stdin.tool_input && typeof c.stdin.tool_input.command === 'string'
@@ -498,76 +559,86 @@ test('golden hook corpus schema is valid and covers every registered Claude hook
     assert.deepEqual(uncovered, [], `Uncovered hook entries in hooks/claude-hooks.json: ${uncovered.join(', ')}`);
 });
 
-test('golden PreToolUse safety corpus preserves exact decisions across all safety hooks', { skip: IS_WIN ? 'POSIX bash hooks require non-Windows host' : false }, () => {
+test('golden PreToolUse safety corpus preserves exact decisions across all safety hooks', { skip: IS_WIN ? 'POSIX bash hooks require non-Windows host' : false }, async (t) => {
     for (const c of corpus.safety_cases) {
-        const res = runCorpusCase(c);
-        assert.deepEqual(res.failures, [], `${c.id}: unexpected non-zero hook exit: ${JSON.stringify(res.failures)}`);
-        assert.equal(
-            res.decision,
-            c.expected.decision,
-            `${c.id}: expected decision=${c.expected.decision}, got ${res.decision} (reasons=${res.reasonsText}, stdout=${res.stdoutText})`,
-        );
-        for (const needle of c.expected.reason_includes || []) {
-            assert.ok(
-                res.reasonsText.includes(needle),
-                `${c.id}: expected reason to include ${JSON.stringify(needle)}, got ${JSON.stringify(res.reasonsText)}`,
+        await t.test(c.id, () => {
+            const res = runCorpusCase(c);
+            assert.deepEqual(res.failures, [], `${c.id}: unexpected non-zero hook exit: ${JSON.stringify(res.failures)}`);
+            assert.equal(
+                res.decision,
+                c.expected.decision,
+                `${c.id}: expected decision=${c.expected.decision}, got ${res.decision} (reasons=${res.reasonsText}, stdout=${res.stdoutText})`,
             );
-        }
-        for (const needle of c.expected.stdout_includes || []) {
-            assert.ok(
-                res.stdoutText.includes(needle),
-                `${c.id}: expected stdout to include ${JSON.stringify(needle)}, got ${JSON.stringify(res.stdoutText)}`,
-            );
-        }
-        for (const forbidden of c.expected.stdout_not_includes || []) {
-            assert.ok(
-                !res.stdoutText.includes(forbidden),
-                `${c.id}: expected stdout NOT to include ${JSON.stringify(forbidden)}, got ${JSON.stringify(res.stdoutText)}`,
-            );
-        }
-        if (c.expected.stdout_empty) {
-            assert.equal(res.stdoutText.trim(), '', `${c.id}: expected empty stdout, got ${JSON.stringify(res.stdoutText)}`);
-        }
+            for (const needle of c.expected.reason_includes || []) {
+                assert.ok(
+                    res.reasonsText.includes(needle),
+                    `${c.id}: expected reason to include ${JSON.stringify(needle)}, got ${JSON.stringify(res.reasonsText)}`,
+                );
+            }
+            for (const needle of c.expected.stdout_includes || []) {
+                assert.ok(
+                    res.stdoutText.includes(needle),
+                    `${c.id}: expected stdout to include ${JSON.stringify(needle)}, got ${JSON.stringify(res.stdoutText)}`,
+                );
+            }
+            for (const forbidden of c.expected.stdout_not_includes || []) {
+                assert.ok(
+                    !res.stdoutText.includes(forbidden),
+                    `${c.id}: expected stdout NOT to include ${JSON.stringify(forbidden)}, got ${JSON.stringify(res.stdoutText)}`,
+                );
+            }
+            if (c.expected.stdout_empty) {
+                assert.equal(res.stdoutText.trim(), '', `${c.id}: expected empty stdout, got ${JSON.stringify(res.stdoutText)}`);
+            }
+        });
     }
 });
 
-test('golden lifecycle and event corpus executes every non-safety hook cleanly in isolation', { skip: IS_WIN ? 'POSIX bash hooks require non-Windows host' : false }, () => {
+test('golden lifecycle and event corpus executes every non-safety hook cleanly in isolation', { skip: IS_WIN ? 'POSIX bash hooks require non-Windows host' : false }, async (t) => {
     for (const c of corpus.event_cases) {
-        const res = runCorpusCase(c);
-        assert.deepEqual(res.failures, [], `${c.id}: unexpected non-zero hook exit: ${JSON.stringify(res.failures)}`);
-        assert.equal(
-            res.decision,
-            c.expected.decision,
-            `${c.id}: expected decision=${c.expected.decision}, got ${res.decision} (stdout=${res.stdoutText})`,
-        );
-        for (const needle of c.expected.additional_context_includes || []) {
-            assert.ok(
-                res.contextsText.includes(needle),
-                `${c.id}: expected additionalContext to include ${JSON.stringify(needle)}, got ${JSON.stringify(res.contextsText)}`,
+        await t.test(c.id, () => {
+            const res = runCorpusCase(c);
+            assert.deepEqual(res.failures, [], `${c.id}: unexpected non-zero hook exit: ${JSON.stringify(res.failures)}`);
+            assert.equal(
+                res.decision,
+                c.expected.decision,
+                `${c.id}: expected decision=${c.expected.decision}, got ${res.decision} (reasons=${res.reasonsText}, stdout=${res.stdoutText})`,
             );
-        }
-        for (const needle of c.expected.stdout_includes || []) {
-            assert.ok(
-                res.stdoutText.includes(needle),
-                `${c.id}: expected stdout to include ${JSON.stringify(needle)}, got ${JSON.stringify(res.stdoutText)}`,
-            );
-        }
-        if (c.expected.file_contains) {
-            for (const needle of c.expected.file_contains.includes || []) {
+            for (const needle of c.expected.reason_includes || []) {
                 assert.ok(
-                    res.checkedFileContent.includes(needle),
-                    `${c.id}: expected file to include ${JSON.stringify(needle)}, got ${JSON.stringify(res.checkedFileContent)}`,
+                    res.reasonsText.includes(needle),
+                    `${c.id}: expected reason to include ${JSON.stringify(needle)}, got ${JSON.stringify(res.reasonsText)}`,
                 );
             }
-            for (const forbidden of c.expected.file_contains.excludes || []) {
+            for (const needle of c.expected.additional_context_includes || []) {
                 assert.ok(
-                    !res.checkedFileContent.includes(forbidden),
-                    `${c.id}: expected file NOT to include ${JSON.stringify(forbidden)}, got ${JSON.stringify(res.checkedFileContent)}`,
+                    res.contextsText.includes(needle),
+                    `${c.id}: expected additionalContext to include ${JSON.stringify(needle)}, got ${JSON.stringify(res.contextsText)}`,
                 );
             }
-        }
-        if (c.expected.stdout_empty) {
-            assert.equal(res.stdoutText.trim(), '', `${c.id}: expected empty stdout, got ${JSON.stringify(res.stdoutText)}`);
-        }
+            for (const needle of c.expected.stdout_includes || []) {
+                assert.ok(
+                    res.stdoutText.includes(needle),
+                    `${c.id}: expected stdout to include ${JSON.stringify(needle)}, got ${JSON.stringify(res.stdoutText)}`,
+                );
+            }
+            if (c.expected.file_contains) {
+                for (const needle of c.expected.file_contains.includes || []) {
+                    assert.ok(
+                        res.checkedFileContent.includes(needle),
+                        `${c.id}: expected file to include ${JSON.stringify(needle)}, got ${JSON.stringify(res.checkedFileContent)}`,
+                    );
+                }
+                for (const forbidden of c.expected.file_contains.excludes || []) {
+                    assert.ok(
+                        !res.checkedFileContent.includes(forbidden),
+                        `${c.id}: expected file NOT to include ${JSON.stringify(forbidden)}, got ${JSON.stringify(res.checkedFileContent)}`,
+                    );
+                }
+            }
+            if (c.expected.stdout_empty) {
+                assert.equal(res.stdoutText.trim(), '', `${c.id}: expected empty stdout, got ${JSON.stringify(res.stdoutText)}`);
+            }
+        });
     }
 });
