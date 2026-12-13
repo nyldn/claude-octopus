@@ -125,16 +125,17 @@ _factory_spec_target_field() {
             (text ~ ("^" ordered_marker "([[:blank:]]|$)") &&
              text !~ /^0*1[.)][[:blank:]]+[^[:blank:]]/)
     }
-    function ordered_list_delimiter(text) {
+    function list_marker_type(text) {
+        if (text ~ /^[-+*]([[:blank:]]|$)/) return substr(text, 1, 1)
         if (text !~ ("^" ordered_marker "([[:blank:]]|$)")) return ""
         match(text, /^[0-9]+/)
         return substr(text, RLENGTH + 1, 1)
     }
-    function starts_block(text, sibling_delimiter) {
+    function starts_block(text, sibling_marker) {
         return text ~ /^(>|<)/ ||
             (text ~ (list_marker "([[:blank:]]|$)") &&
              (!continues_list_paragraph(text) ||
-              (sibling_delimiter != "" && ordered_list_delimiter(text) == sibling_delimiter))) ||
+              (sibling_marker != "" && list_marker_type(text) == sibling_marker))) ||
             atx_level(text) || is_thematic_break(text) || opening_fence(text) != ""
     }
     function short_comment_width(text) {
@@ -262,10 +263,10 @@ _factory_spec_target_field() {
             }
             enclosing_indent = enclosing_depth ? list_indents[enclosing_depth] : 0
             # An outdented continuation can belong to the current list paragraph.
-            # A marker with the same ordered delimiter can start a sibling item.
+            # The same bullet or ordered delimiter can start a sibling item.
             if (paragraph && enclosing_depth < list_depth &&
                 (indent - enclosing_indent >= 4 ||
-                 !starts_block(line, list_ordered_delimiters[enclosing_depth + 1]))) {
+                 !starts_block(line, list_marker_types[enclosing_depth + 1]))) {
                 paragraph_text[++paragraph_lines] = line
                 next
             }
@@ -308,8 +309,9 @@ _factory_spec_target_field() {
             paragraph = 0
             next
         }
-        # Empty list markers and noninitial ordered items cannot interrupt prose.
-        if (paragraph && continues_list_paragraph(item)) {
+        # Reference definitions, empty list markers and noninitial ordered
+        # items cannot interrupt a paragraph outside their own list.
+        if (paragraph && (continues_list_paragraph(item) || item ~ /^\[[^]]+\]:/)) {
             paragraph_text[++paragraph_lines] = item
             next
         }
@@ -326,7 +328,7 @@ _factory_spec_target_field() {
             flush_paragraph()
             prefix = substr(item, 1, RLENGTH)
             item = substr(item, RLENGTH + 1)
-            list_ordered_delimiters[list_depth + 1] = ordered_list_delimiter(prefix)
+            list_marker_types[list_depth + 1] = list_marker_type(prefix)
             match(prefix, /^[^[:blank:]]+/)
             marker_end = item_indent + RLENGTH
             item_indent = indentation_columns(prefix, item_indent)
@@ -380,7 +382,7 @@ _factory_spec_target_field() {
         if (selected != "") print selected
         else if (!has_acceptance) print legacy
     }
-    ' "$1"
+    '
 }
 
 _factory_archive_spec() {
@@ -449,10 +451,10 @@ parse_factory_spec() {
         return 1
     fi
 
-    local target_field satisfaction_target
+    local target_field="" satisfaction_target
     satisfaction_target="${OCTOPUS_FACTORY_SATISFACTION_TARGET:-}"
     if [[ -z "$satisfaction_target" ]]; then
-        target_field=$(_factory_spec_target_field "$archived_spec") || return 1
+        target_field=$(_factory_spec_target_field <<< "$spec_content") || return 1
     fi
     # Extract complexity class for the default satisfaction target.
     local complexity="complex"

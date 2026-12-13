@@ -350,6 +350,41 @@ SPEC
         test_fail "parse_factory_spec still inherited maturity_json from its caller"
     fi
 
+    if (shopt -s localvar_inherit) 2>/dev/null; then
+        test_case "Factory preserves the explicit target with local variable inheritance"
+        RUN_DIR="$TEST_TMP_DIR/target-inheritance"
+        mkdir -p "$RUN_DIR"
+        if (
+            shopt -s localvar_inherit
+            target_field=:0.82
+            target=$(OCTOPUS_FACTORY_SATISFACTION_TARGET=0.94 parse_factory_spec "$SPEC" "$RUN_DIR") &&
+                [[ "$target" == 0.94 ]] &&
+                jq -e '.satisfaction_target == 0.94' "$RUN_DIR/session.json" >/dev/null
+        ); then
+            test_pass
+        else
+            test_fail "the caller's target_field replaced the explicit override"
+        fi
+    fi
+
+    test_case "Factory derives its target from the spec snapshot it validated"
+    if (
+        RUN_DIR="$TEST_TMP_DIR/target-snapshot"
+        mkdir -p "$RUN_DIR"
+        printf '## Acceptance Definition\nSatisfaction Target: 0.97\n' > "$RUN_DIR/spec.md"
+        _factory_spec_dispatch_is_lossless() {
+            printf '## Acceptance Definition\nSatisfaction Target: 0.92\n' > "$RUN_DIR/spec.md"
+        }
+        unset OCTOPUS_FACTORY_SATISFACTION_TARGET
+        target=$(parse_factory_spec "$SPEC" "$RUN_DIR" '{}' 0.20 1 --use-saved-spec) &&
+            [[ "$target" == 0.97 ]] &&
+            jq -e '.satisfaction_target == 0.97' "$RUN_DIR/session.json" >/dev/null
+    ); then
+        test_pass
+    else
+        test_fail "Factory took its target from a second read of the archive"
+    fi
+
     test_case "session metadata round-trips paths and a spec without listed behaviors"
     RUN_DIR="$TEST_TMP_DIR/run with spaces"
     quoted_spec="$TEST_TMP_DIR/"$'spec "quoted" \\ path\nnext line.md'
@@ -480,7 +515,8 @@ SPEC
         nested-ordered-sibling-target different-ordered-delimiter ten-digit-list-marker \
         nine-digit-list-marker annotated-heading annotated-setext-heading \
         annotated-heading-with-text short-html-comments multiline-annotation \
-        multiline-annotations multiline-annotation-with-text
+        multiline-annotations multiline-annotation-with-text \
+        reference-inside-span standalone-link-reference empty-sibling-bullet
     do
         test_case "Factory parses the specification's satisfaction target ($target_case)"
         if (
@@ -666,6 +702,15 @@ SPEC
                 multiline-annotation-with-text)
                     field=$'Satisfaction Target: 0.97 <!-- note\ncontinued --> unexpected text'
                     expected=invalid
+                    ;;
+                reference-inside-span)
+                    field=$'The example is `\n[note]: /sample\nSatisfaction Target: example\n` in this paragraph.\n\nSatisfaction Target: 0.97'
+                    ;;
+                standalone-link-reference)
+                    field=$'[note]: /sample\n\nSatisfaction Target: 0.97'
+                    ;;
+                empty-sibling-bullet)
+                    field=$'+ Requirements\n+\n      Satisfaction Target: example\n\nSatisfaction Target: 0.97'
                     ;;
                 inline-comment-backtick)
                     field=$'A note <!-- ` -->\nSatisfaction Target: 0.97\n` is unmatched.'
