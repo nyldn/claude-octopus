@@ -145,10 +145,38 @@ export function loadAdapterRegistry(root = DEFAULT_ROOT) {
     return JSON.parse(fs.readFileSync(filePath, 'utf8'));
 }
 
+const OPENCODE_ALLOWED_KEYS = new Set(['$schema', 'instructions', 'skills']);
+const OPENCODE_FORBIDDEN_KEYS = new Set(['hooks', 'hooksFile', 'hooksPath', 'plugin', 'plugins']);
+
+/**
+ * Recursively reject symlinks anywhere inside a packaged skills tree.
+ * @param {string} realRoot
+ * @param {string} dirPath
+ * @param {string} label
+ * @param {string[]} errors
+ */
+function checkNoNestedSymlinks(realRoot, dirPath, label, errors) {
+    const stack = [dirPath];
+    while (stack.length > 0) {
+        const current = /** @type {string} */ (stack.pop());
+        for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
+            const full = path.join(current, entry.name);
+            const lst = fs.lstatSync(full);
+            if (lst.isSymbolicLink()) {
+                errors.push(`${label} must not contain symlinks: ${path.relative(realRoot, full).split(path.sep).join('/')}`);
+                continue;
+            }
+            if (lst.isDirectory()) {
+                stack.push(full);
+            }
+        }
+    }
+}
+
 /**
  * Validate the root OpenCode/Kilo opencode.json: hook/plugin-free, strict
- * schema URL, and contained non-symlink portable instructions/skills paths
- * that never expose Claude-specific skills/.
+ * schema URL, allowed top-level keys, and contained non-symlink portable
+ * instructions/skills paths that never expose Claude-specific skills/.
  * @param {string} root
  * @param {string} label
  * @param {Record<string, any>} parsed
@@ -160,6 +188,10 @@ function validateOpencodeManifest(root, label, parsed, errors) {
             errors.push(`${label} must not declare ${key}`);
         }
     }
+    const extraKeys = Object.keys(parsed).filter((k) => !OPENCODE_ALLOWED_KEYS.has(k) && !OPENCODE_FORBIDDEN_KEYS.has(k));
+    if (extraKeys.length > 0) {
+        errors.push(`${label} declares unsupported top-level key(s): ${extraKeys.join(', ')}`);
+    }
     if (parsed.$schema !== 'https://opencode.ai/config.json') {
         errors.push(`${label} $schema must be https://opencode.ai/config.json`);
     }
@@ -170,28 +202,36 @@ function validateOpencodeManifest(root, label, parsed, errors) {
             errors.push(`${label} ${key} must be a non-empty array of relative paths`);
             continue;
         }
-        const normalized = entries.map((e) => e.replace(/^\.\//, '').replace(/\/+$/, ''));
-        if (!normalized.includes(required)) {
-            errors.push(`${label} ${key} must include ${required}`);
-        }
-        for (const entry of normalized) {
-            if (key === 'skills' && /^(?:\.claude\/)?skills(?:\/|$)/.test(entry)) {
-                errors.push(`${label} skills must not expose Claude-specific skills: ${entry}`);
-                continue;
-            }
+        /** @type {string[]} */
+        const resolvedRels = [];
+        for (const entry of entries) {
             try {
                 const resolved = resolveRepoRelativePath(realRoot, entry);
-                if (resolved !== path.resolve(realRoot, entry)) {
+                const lexical = path.resolve(realRoot, entry);
+                if (resolved !== lexical) {
                     errors.push(`${label} ${key} must not traverse symlinks: ${entry}`);
-                } else {
-                    const st = fs.statSync(resolved, { throwIfNoEntry: false });
-                    if (!st || (wantDir ? !st.isDirectory() : !st.isFile())) {
-                        errors.push(`${label} ${key} target missing or wrong type: ${entry}`);
-                    }
+                    continue;
+                }
+                const relPosix = path.relative(realRoot, resolved).split(path.sep).join('/');
+                resolvedRels.push(relPosix);
+                if (key === 'skills' && /^(?:skills|\.claude\/skills|codex-skills)(?:\/|$)/.test(relPosix)) {
+                    errors.push(`${label} skills must not expose Claude-specific skills: ${entry}`);
+                    continue;
+                }
+                const st = fs.statSync(resolved, { throwIfNoEntry: false });
+                if (!st || (wantDir ? !st.isDirectory() : !st.isFile())) {
+                    errors.push(`${label} ${key} target missing or wrong type: ${entry}`);
+                    continue;
+                }
+                if (wantDir) {
+                    checkNoNestedSymlinks(realRoot, resolved, `${label} ${key}`, errors);
                 }
             } catch (err) {
                 errors.push(`${label} ${key}: ${err instanceof Error ? err.message : String(err)}`);
             }
+        }
+        if (!resolvedRels.includes(required)) {
+            errors.push(`${label} ${key} must include ${required}`);
         }
     }
 }

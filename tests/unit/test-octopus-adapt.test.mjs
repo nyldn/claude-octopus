@@ -42,7 +42,8 @@ function cleanEnv(extra = {}) {
             key === 'ANTIGRAVITY_AGENT' ||
             key === 'GOOSE_SESSION_ID' ||
             key === 'AMP_THREAD_ID' ||
-            key === 'ZED_TERM'
+            key === 'ZED_TERM' ||
+            key === 'XDG_CONFIG_HOME'
         ) {
             delete env[key];
         }
@@ -905,15 +906,16 @@ test('octopus adapt opencode/kilo merges opencode.json idempotently, preserves u
         return JSON.parse(res.stdout).results.find((r) => r.name === 'host-adapter-config');
     };
     try {
-        // Unadapted doctor reports info for both opencode and kilo.
-        for (const host of ['opencode', 'kilo']) {
-            const c = doctor(host);
-            assert.equal(c.status, 'info', JSON.stringify(c));
-            assert.ok(c.detail.includes('octopus adapt opencode --project'));
-        }
+        // Unadapted doctor reports info for both opencode and kilo (with host-specific guidance).
+        const docOpenInit = doctor('opencode');
+        assert.equal(docOpenInit.status, 'info', JSON.stringify(docOpenInit));
+        assert.ok(docOpenInit.detail.includes('octopus adapt opencode --project'));
+        const docKiloInit = doctor('kilo');
+        assert.equal(docKiloInit.status, 'info', JSON.stringify(docKiloInit));
+        assert.ok(docKiloInit.detail.includes('octopus adapt kilo --user'));
 
-        // --dry-run creates nothing and reports create.
-        const dry = adapt(['kilo', '--project', '--dry-run']);
+        // --dry-run creates nothing and reports create (OpenCode project scope).
+        const dry = adapt(['opencode', '--project', '--dry-run']);
         assert.equal(dry.status, 0, dry.stderr);
         const dryJson = JSON.parse(dry.stdout);
         assert.equal(dryJson.host, 'opencode');
@@ -932,6 +934,13 @@ test('octopus adapt opencode/kilo merges opencode.json idempotently, preserves u
         assert.equal(JSON.parse(dryNested.stdout).action, 'create');
         assert.deepEqual(fs.readdirSync(proj), []);
 
+        // Kilo project scope must fail closed when Octopus skills live outside the target project.
+        const kiloExternalProj = adapt(['kilo', '--project']);
+        assert.equal(kiloExternalProj.status, 1, 'kilo --project must fail closed for external Octopus root');
+        assert.match(kiloExternalProj.stderr, /Kilo blocks project-scoped skill paths outside the project root/);
+        assert.match(kiloExternalProj.stderr, /octopus adapt kilo --user/);
+        assert.deepEqual(fs.readdirSync(proj), []);
+
         // Create, then idempotent unchanged run leaves bytes and mtime alone.
         const target = path.join(proj, 'opencode.json');
         const created = JSON.parse(adapt(['opencode', '--project']).stdout);
@@ -946,12 +955,22 @@ test('octopus adapt opencode/kilo merges opencode.json idempotently, preserves u
         const past = new Date(Date.now() - 60000);
         fs.utimesSync(target, past, past);
         const mtime = fs.statSync(target).mtimeMs;
-        const again = JSON.parse(adapt(['kilo']).stdout);
+        const again = JSON.parse(adapt(['opencode']).stdout);
         assert.equal(again.action, 'unchanged');
         assert.equal(again.written, false);
         assert.deepEqual(fs.readFileSync(target), before);
         assert.equal(fs.statSync(target).mtimeMs, mtime);
-        assert.equal(doctor('kilo').status, 'pass');
+        assert.equal(doctor('opencode').status, 'pass');
+        // doctor --host kilo must reject a project opencode.json referencing external Octopus skills.
+        const kiloProjDoc = doctor('kilo');
+        assert.equal(kiloProjDoc.status, 'fail', JSON.stringify(kiloProjDoc));
+        assert.match(kiloProjDoc.detail, /Kilo blocks project-scoped skill paths outside the project root/);
+
+        // When Octopus lives inside the project itself (repo root), kilo --project and doctor --host kilo succeed.
+        const kiloInRepoDry = spawnSync(OCTOPUS_BIN, ['adapt', 'kilo', '--project', '--dry-run', '--target-dir', ROOT, '--json'], { env, encoding: 'utf8', timeout: 10000 });
+        assert.equal(kiloInRepoDry.status, 0, kiloInRepoDry.stderr);
+        assert.equal(JSON.parse(kiloInRepoDry.stdout).action, 'unchanged');
+        assert.equal(doctor('kilo', ROOT).status, 'pass');
 
         // Merge preserves unrelated keys and existing entries without duplicating; mode is preserved.
         const existing = { model: 'anthropic/claude', permission: { edit: 'ask' }, instructions: ['AGENTS.md'], skills: ['./local-skills', skills] };
@@ -982,7 +1001,7 @@ test('octopus adapt opencode/kilo merges opencode.json idempotently, preserves u
         adapt(['opencode']);
         assert.deepEqual(JSON.parse(fs.readFileSync(target, 'utf8')).skills, { urls: ['https://example.test/skills'], paths: [skills] });
 
-        // Fail closed on malformed JSON, JSONC, trailing commas, bad types, and non-object roots.
+        // Fail closed on malformed JSON, JSONC, trailing commas, bad types, invalid skills.urls, unknown legacy keys, and non-object roots.
         for (const bad of [
             '{"model": ',
             '{\n  // comment\n  "model": "x"\n}\n',
@@ -993,6 +1012,9 @@ test('octopus adapt opencode/kilo merges opencode.json idempotently, preserves u
             JSON.stringify({ instructions: [1] }),
             JSON.stringify({ skills: 'portable-skills' }),
             JSON.stringify({ skills: { paths: 'x' } }),
+            JSON.stringify({ skills: { urls: 42 } }),
+            JSON.stringify({ skills: { urls: [123] } }),
+            JSON.stringify({ skills: { paths: ['./local'], extra: true } }),
         ]) {
             fs.writeFileSync(target, bad);
             const res = adapt(['opencode']);
@@ -1002,16 +1024,67 @@ test('octopus adapt opencode/kilo merges opencode.json idempotently, preserves u
         }
         fs.rmSync(target);
 
-        // --user writes ~/.config/opencode/opencode.json; doctor passes from an unrelated project.
+        // --user writes ~/.config/opencode/opencode.json for opencode; relative user-level skill paths must NOT satisfy --user or doctor.
+        const userConfigDir = path.join(homeDir, '.config', 'opencode');
+        const userTarget = path.join(userConfigDir, 'opencode.json');
+        fs.mkdirSync(userConfigDir, { recursive: true });
+        const relFromUserDir = path.relative(userConfigDir, skills);
+        fs.writeFileSync(userTarget, JSON.stringify({ $schema: 'https://opencode.ai/config.json', instructions: [instr], skills: [relFromUserDir] }));
+        assert.equal(doctor('opencode').status, 'info', 'relative user-level skill path must not satisfy doctor');
+        const userUpgrade = spawnSync(OCTOPUS_BIN, ['adapt', 'opencode', '--user', '--json'], { cwd: proj, env, encoding: 'utf8', timeout: 10000 });
+        assert.equal(userUpgrade.status, 0, userUpgrade.stderr);
+        assert.equal(JSON.parse(userUpgrade.stdout).action, 'update', 'relative user-level skill path must trigger update adding absolute path');
+        assert.deepEqual(JSON.parse(fs.readFileSync(userTarget, 'utf8')).skills, [relFromUserDir, skills]);
+        assert.equal(doctor('opencode').status, 'pass');
+        // Kilo does NOT read ~/.config/opencode/opencode.json; doctor --host kilo must still report info.
+        assert.equal(doctor('kilo').status, 'info', 'doctor --host kilo must not pass from ~/.config/opencode/opencode.json');
+        fs.rmSync(userConfigDir, { recursive: true });
+
+        // adapt kilo --user writes ~/.config/kilo/opencode.json; doctor --host kilo passes and doctor --host opencode stays info.
+        const kiloUserRes = spawnSync(OCTOPUS_BIN, ['adapt', 'kilo', '--user', '--json'], { cwd: proj, env, encoding: 'utf8', timeout: 10000 });
+        assert.equal(kiloUserRes.status, 0, kiloUserRes.stderr);
+        const kiloUserJson = JSON.parse(kiloUserRes.stdout);
+        assert.equal(kiloUserJson.scope, 'user');
+        assert.equal(kiloUserJson.action, 'create');
+        const kiloUserTarget = path.join(homeDir, '.config', 'kilo', 'opencode.json');
+        assert.equal(kiloUserJson.target_path, path.join(fs.realpathSync(homeDir), '.config', 'kilo', 'opencode.json'));
+        assert.deepEqual(JSON.parse(fs.readFileSync(kiloUserTarget, 'utf8')).skills, [skills]);
+        assert.equal(doctor('kilo').status, 'pass');
+        assert.equal(doctor('opencode').status, 'info', 'doctor --host opencode must not pass from ~/.config/kilo/opencode.json');
+        fs.rmSync(path.join(homeDir, '.config', 'kilo'), { recursive: true });
+
+        // Fresh opencode --user create check.
         const userRes = spawnSync(OCTOPUS_BIN, ['adapt', 'opencode', '--user', '--json'], { cwd: proj, env, encoding: 'utf8', timeout: 10000 });
         assert.equal(userRes.status, 0, userRes.stderr);
         const userJson = JSON.parse(userRes.stdout);
         assert.equal(userJson.scope, 'user');
         assert.equal(userJson.action, 'create');
-        const userTarget = path.join(homeDir, '.config', 'opencode', 'opencode.json');
         assert.deepEqual(JSON.parse(fs.readFileSync(userTarget, 'utf8')).instructions, [instr]);
         assert.equal(doctor('opencode').status, 'pass');
-        fs.rmSync(path.join(homeDir, '.config', 'opencode'), { recursive: true });
+        fs.rmSync(userConfigDir, { recursive: true });
+
+        // Absolute XDG_CONFIG_HOME overrides ~/.config for both opencode and kilo in adapt --user and doctor --host.
+        const xdgDir = path.join(scratch, 'xdg-config');
+        fs.mkdirSync(xdgDir, { recursive: true });
+        const xdgEnv = cleanEnv({ HOME: homeDir, XDG_CONFIG_HOME: xdgDir });
+        const xdgOpen = spawnSync(OCTOPUS_BIN, ['adapt', 'opencode', '--user', '--json'], { cwd: proj, env: xdgEnv, encoding: 'utf8', timeout: 10000 });
+        assert.equal(xdgOpen.status, 0, xdgOpen.stderr);
+        assert.equal(JSON.parse(xdgOpen.stdout).target_path, path.join(fs.realpathSync(xdgDir), 'opencode', 'opencode.json'));
+        assert.equal(fs.existsSync(userTarget), false, 'XDG_CONFIG_HOME must not write under HOME/.config/opencode');
+        const xdgDocOpen = spawnSync(OCTOPUS_BIN, ['doctor', '--host', 'opencode', '--json'], { cwd: proj, env: xdgEnv, encoding: 'utf8', timeout: 15000 });
+        assert.equal(xdgDocOpen.status, 0, xdgDocOpen.stderr);
+        assert.equal(JSON.parse(xdgDocOpen.stdout).results.find((r) => r.name === 'host-adapter-config')?.status, 'pass');
+        const xdgKilo = spawnSync(OCTOPUS_BIN, ['adapt', 'kilo', '--user', '--json'], { cwd: proj, env: xdgEnv, encoding: 'utf8', timeout: 10000 });
+        assert.equal(xdgKilo.status, 0, xdgKilo.stderr);
+        assert.equal(JSON.parse(xdgKilo.stdout).target_path, path.join(fs.realpathSync(xdgDir), 'kilo', 'opencode.json'));
+        const xdgDocKilo = spawnSync(OCTOPUS_BIN, ['doctor', '--host', 'kilo', '--json'], { cwd: proj, env: xdgEnv, encoding: 'utf8', timeout: 15000 });
+        assert.equal(xdgDocKilo.status, 0, xdgDocKilo.stderr);
+        assert.equal(JSON.parse(xdgDocKilo.stdout).results.find((r) => r.name === 'host-adapter-config')?.status, 'pass');
+        // Relative XDG_CONFIG_HOME is ignored per XDG spec and falls back to HOME/.config.
+        const relXdgEnv = cleanEnv({ HOME: homeDir, XDG_CONFIG_HOME: 'relative-xdg' });
+        const relXdgDry = spawnSync(OCTOPUS_BIN, ['adapt', 'opencode', '--user', '--dry-run', '--json'], { cwd: proj, env: relXdgEnv, encoding: 'utf8', timeout: 10000 });
+        assert.equal(relXdgDry.status, 0, relXdgDry.stderr);
+        assert.equal(JSON.parse(relXdgDry.stdout).target_path, path.join(fs.realpathSync(homeDir), '.config', 'opencode', 'opencode.json'));
 
         if (process.platform !== 'win32') {
             // Symlink target and escaping parent symlink are rejected, outside file untouched.

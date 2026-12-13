@@ -54,8 +54,18 @@ The `host-adapter-config` check passes once the project or user
 
 ## Kilo
 
-Kilo reads `opencode.json` alongside `kilo.json`, so the same command works for
-Kilo. `octopus adapt kilo` and `octopus doctor --host kilo` are aliases.
+Kilo reads legacy `opencode.json` from `~/.config/kilo/` at user scope (it does
+not fall back to `~/.config/opencode/`) and blocks project-scoped skill paths
+that point outside the project root. Use `--user` when Claude Octopus is
+installed outside your project:
+
+```bash
+octopus adapt kilo --user
+octopus doctor --host kilo
+```
+
+`octopus adapt kilo --project` is supported only when the Octopus installation
+lives inside the target project directory.
 
 ## Updating
 

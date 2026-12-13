@@ -1012,18 +1012,60 @@ function tsvSafe(value) {
 }
 
 export const OPENCODE_SCHEMA_URL = 'https://opencode.ai/config.json';
+const OPENCODE_LEGACY_SKILLS_KEYS = new Set(['paths', 'urls']);
+
+/**
+ * Return true when the user explicitly requested the Kilo host variant
+ * (which uses ~/.config/kilo/ rather than ~/.config/opencode/ at user scope
+ * and blocks project-scoped skill paths outside the project root).
+ * @param {string} rawHost
+ * @returns {boolean}
+ */
+function isKiloHostVariant(rawHost) {
+    if (typeof rawHost !== 'string') {
+        return false;
+    }
+    const key = rawHost
+        .replace(/^[ \t\r\n\f\v]+|[ \t\r\n\f\v]+$/g, '')
+        .replace(/[A-Z]/g, (c) => String.fromCharCode(c.charCodeAt(0) + 32))
+        .replace(/_/g, '-');
+    return key === 'kilo';
+}
+
+/**
+ * Return true if candidateAbs resolves inside (or equal to) baseDir.
+ * @param {string} baseDir
+ * @param {string} candidateAbs
+ * @returns {boolean}
+ */
+function isContainedWithinDir(baseDir, candidateAbs) {
+    const baseReal = resolveNearestRealPath(baseDir);
+    const candReal = resolveNearestRealPath(candidateAbs);
+    const rel = path.relative(baseReal, candReal);
+    return !isEscapingRelative(rel);
+}
 
 /**
  * Resolve the OpenCode/Kilo opencode.json base directory and relative path.
+ * Honors an absolute XDG_CONFIG_HOME override for --user scope, falling back
+ * to <homeDir>/.config per the XDG Base Directory Specification.
  * @param {'project' | 'user'} scope
  * @param {string} projectDir
  * @param {string} homeDir
+ * @param {string} [rawHost]
+ * @param {NodeJS.ProcessEnv} [env]
  * @returns {{ baseDir: string, relPath: string }}
  */
-function resolveOpencodeTargetParts(scope, projectDir, homeDir) {
-    return scope === 'user'
-        ? { baseDir: homeDir, relPath: path.join('.config', 'opencode', 'opencode.json') }
-        : { baseDir: projectDir, relPath: 'opencode.json' };
+function resolveOpencodeTargetParts(scope, projectDir, homeDir, rawHost = 'opencode', env = process.env) {
+    if (scope === 'user') {
+        const configDirName = isKiloHostVariant(rawHost) ? 'kilo' : 'opencode';
+        const rawXdg = typeof env?.XDG_CONFIG_HOME === 'string' ? env.XDG_CONFIG_HOME.trim() : '';
+        if (rawXdg && path.isAbsolute(rawXdg)) {
+            return { baseDir: rawXdg, relPath: path.join(configDirName, 'opencode.json') };
+        }
+        return { baseDir: homeDir, relPath: path.join('.config', configDirName, 'opencode.json') };
+    }
+    return { baseDir: projectDir, relPath: 'opencode.json' };
 }
 
 /**
@@ -1059,8 +1101,15 @@ export function parseOpencodeConfig(content, displayPath) {
     if (Object.hasOwn(data, 'skills')) {
         const skills = data.skills;
         if (skills && typeof skills === 'object' && !Array.isArray(skills)) {
+            const unknownKeys = Object.keys(skills).filter((k) => !OPENCODE_LEGACY_SKILLS_KEYS.has(k));
+            if (unknownKeys.length > 0) {
+                throw new Error(`${displayPath}: unsupported key(s) in skills object: ${unknownKeys.join(', ')} (only paths and urls are allowed)`);
+            }
             if (Object.hasOwn(skills, 'paths') && !isStringArray(skills.paths)) {
                 throw new Error(`${displayPath}: skills.paths must be an array of strings`);
+            }
+            if (Object.hasOwn(skills, 'urls') && !isStringArray(skills.urls)) {
+                throw new Error(`${displayPath}: skills.urls must be an array of strings`);
             }
         } else if (!isStringArray(skills)) {
             throw new Error(`${displayPath}: skills must be an array of strings or an object with paths/urls`);
@@ -1070,14 +1119,26 @@ export function parseOpencodeConfig(content, displayPath) {
 }
 
 /**
- * True if list contains absPath, either verbatim or as a path relative to configDir.
+ * True if list contains absPath. At project scope (allowRelative=true), a
+ * relative entry resolving from configDir to absPath also counts. At user scope
+ * (allowRelative=false), hosts resolve relative entries from the active working
+ * directory, so only absolute entries resolving to absPath count.
  * @param {string[] | undefined} list
  * @param {string} absPath
  * @param {string} configDir
+ * @param {boolean} [allowRelative]
  * @returns {boolean}
  */
-function opencodeListHasPath(list, absPath, configDir) {
-    return Array.isArray(list) && list.some((e) => e === absPath || (!path.isAbsolute(e) && !e.startsWith('~') && path.resolve(configDir, e) === absPath));
+function opencodeListHasPath(list, absPath, configDir, allowRelative = true) {
+    return Array.isArray(list) && list.some((e) => {
+        if (e === absPath) {
+            return true;
+        }
+        if (path.isAbsolute(e)) {
+            return path.resolve(e) === absPath;
+        }
+        return allowRelative && !e.startsWith('~') && path.resolve(configDir, e) === absPath;
+    });
 }
 
 /**
@@ -1093,11 +1154,11 @@ function opencodeSkillPaths(data) {
  * Non-destructively merge Octopus instructions and skills into opencode.json
  * content. Unrelated keys are preserved; hook/plugin keys are never emitted.
  * @param {string | null} existingContent
- * @param {{ instructionsPath: string, skillsPath: string, configDir: string, displayPath: string }} opts
+ * @param {{ instructionsPath: string, skillsPath: string, configDir: string, displayPath: string, allowRelative?: boolean }} opts
  * @returns {{ content: string, action: 'create' | 'update' | 'unchanged' }}
  */
 export function mergeOpencodeConfig(existingContent, opts) {
-    const { instructionsPath, skillsPath, configDir, displayPath } = opts;
+    const { instructionsPath, skillsPath, configDir, displayPath, allowRelative = true } = opts;
     if (existingContent === null) {
         const fresh = { $schema: OPENCODE_SCHEMA_URL, instructions: [instructionsPath], skills: [skillsPath] };
         return { content: `${JSON.stringify(fresh, null, 2)}\n`, action: 'create' };
@@ -1111,7 +1172,7 @@ export function mergeOpencodeConfig(existingContent, opts) {
     if (!Object.hasOwn(data, 'instructions')) {
         data.instructions = [instructionsPath];
         changed = true;
-    } else if (!opencodeListHasPath(data.instructions, instructionsPath, configDir)) {
+    } else if (!opencodeListHasPath(data.instructions, instructionsPath, configDir, allowRelative)) {
         data.instructions.push(instructionsPath);
         changed = true;
     }
@@ -1119,14 +1180,14 @@ export function mergeOpencodeConfig(existingContent, opts) {
         data.skills = [skillsPath];
         changed = true;
     } else if (Array.isArray(data.skills)) {
-        if (!opencodeListHasPath(data.skills, skillsPath, configDir)) {
+        if (!opencodeListHasPath(data.skills, skillsPath, configDir, allowRelative)) {
             data.skills.push(skillsPath);
             changed = true;
         }
     } else if (!Object.hasOwn(data.skills, 'paths')) {
         data.skills.paths = [skillsPath];
         changed = true;
-    } else if (!opencodeListHasPath(data.skills.paths, skillsPath, configDir)) {
+    } else if (!opencodeListHasPath(data.skills.paths, skillsPath, configDir, allowRelative)) {
         data.skills.paths.push(skillsPath);
         changed = true;
     }
@@ -1158,13 +1219,14 @@ function resolveOpencodeSources(physicalRoot, adapter) {
  * Build structured Doctor checks for one host adapter.
  * @param {string} root
  * @param {string} rawHost
- * @param {{ projectDir?: string, homeDir?: string }} [opts]
+ * @param {{ projectDir?: string, homeDir?: string, env?: NodeJS.ProcessEnv }} [opts]
  * @returns {{ host: string, checks: Array<{ name: string, category: string, status: 'pass' | 'warn' | 'fail' | 'info', message: string, detail: string }> }}
  */
 export function inspectHostAdapter(root, rawHost, opts = {}) {
     const resolvedRoot = resolveNearestRealPath(root);
     const projectDir = opts.projectDir || process.cwd();
     const homeDir = opts.homeDir || process.env.HOME || os.homedir();
+    const env = opts.env || process.env;
     const canonical = normalizeHostId(rawHost);
     if (!canonical) {
         throw new Error(`Unknown host: ${rawHost}`);
@@ -1385,12 +1447,13 @@ export function inspectHostAdapter(root, rawHost, opts = {}) {
     }
 
     if (adapter.id === 'opencode') {
+        const kiloRequested = isKiloHostVariant(rawHost);
         /**
          * @param {'project' | 'user'} targetScope
          * @returns {{ state: 'absent' | 'adapted' | 'unusable', targetPath: string, reason?: string }}
          */
         const inspectOpencodeScope = (targetScope) => {
-            const parts = resolveOpencodeTargetParts(targetScope, projectDir, homeDir);
+            const parts = resolveOpencodeTargetParts(targetScope, projectDir, homeDir, rawHost, env);
             try {
                 const { instructionsPath, skillsPath } = resolveOpencodeSources(resolvedRoot, adapter);
                 return withAnchoredTarget(parts.baseDir, parts.relPath, { createDirs: false }, (anchored) => {
@@ -1400,9 +1463,17 @@ export function inspectHostAdapter(root, rawHost, opts = {}) {
                     }
                     const data = parseOpencodeConfig(file.content, anchored.displayPath);
                     const configDir = path.dirname(anchored.displayPath);
-                    const adapted = opencodeListHasPath(data.instructions, instructionsPath, configDir)
-                        && opencodeListHasPath(opencodeSkillPaths(data), skillsPath, configDir);
-                    return { state: adapted ? 'adapted' : 'absent', targetPath: anchored.displayPath };
+                    const allowRelative = targetScope === 'project';
+                    const hasInstr = opencodeListHasPath(data.instructions, instructionsPath, configDir, allowRelative);
+                    const hasSkills = opencodeListHasPath(opencodeSkillPaths(data), skillsPath, configDir, allowRelative);
+                    if (kiloRequested && targetScope === 'project' && hasSkills && !isContainedWithinDir(projectDir, skillsPath)) {
+                        return {
+                            state: 'unusable',
+                            targetPath: anchored.displayPath,
+                            reason: 'Kilo blocks project-scoped skill paths outside the project root; remove the external project skill path and run "octopus adapt kilo --user" (~/.config/kilo/opencode.json) instead.',
+                        };
+                    }
+                    return { state: (hasInstr && hasSkills) ? 'adapted' : 'absent', targetPath: anchored.displayPath };
                 });
             } catch (e) {
                 return {
@@ -1438,7 +1509,9 @@ export function inspectHostAdapter(root, rawHost, opts = {}) {
                 category: 'installation',
                 status: 'info',
                 message: `${adapter.name} opencode.json does not load Octopus yet`,
-                detail: 'Run: octopus adapt opencode --project (target: opencode.json)',
+                detail: kiloRequested
+                    ? 'Run: octopus adapt kilo --user (target: ~/.config/kilo/opencode.json)'
+                    : 'Run: octopus adapt opencode --project (target: opencode.json)',
             });
         }
     }
@@ -1458,8 +1531,9 @@ export function adaptUsage() {
         'Options:',
         '  --project           Target the project-scoped file (default): Tier 3 rule file, or',
         '                      <project>/opencode.json for OpenCode/Kilo',
-        '  --user              Target the user-scoped file: Tier 3 rule file (when supported), or',
-        '                      ~/.config/opencode/opencode.json for OpenCode/Kilo',
+        '  --user              Target the user-scoped file: Tier 3 rule file (when supported),',
+        '                      ~/.config/opencode/opencode.json for OpenCode, or',
+        '                      ~/.config/kilo/opencode.json for Kilo',
         '  --dry-run           Preview planned adapter actions without writing files',
         '  --target-dir <dir>  Project directory for --project targets, including opencode.json (default: cwd)',
         '  --list              List all supported hosts by tier',
@@ -1662,17 +1736,24 @@ export function main(argv, io = {}) {
     };
 
     if (adapter.id === 'opencode') {
+        const kiloRequested = isKiloHostVariant(requestedHost);
         let outcome;
         let sources;
         try {
             sources = resolveOpencodeSources(physicalRoot, adapter);
-            const parts = resolveOpencodeTargetParts(effectiveScope, projectDir, homeDir);
+            if (kiloRequested && effectiveScope === 'project' && !isContainedWithinDir(projectDir, sources.skillsPath)) {
+                throw new Error(
+                    `Kilo blocks project-scoped skill paths outside the project root (${sources.skillsPath} is outside ${resolveNearestRealPath(projectDir)}); run "octopus adapt kilo --user" instead to configure ~/.config/kilo/opencode.json`,
+                );
+            }
+            const parts = resolveOpencodeTargetParts(effectiveScope, projectDir, homeDir, requestedHost, process.env);
             outcome = withAnchoredTarget(parts.baseDir, parts.relPath, { createDirs: !dryRun }, (anchored) => {
                 const existing = readExistingRegularFileUtf8(anchored);
                 const next = mergeOpencodeConfig(existing.content, {
                     ...sources,
                     configDir: path.dirname(anchored.displayPath),
                     displayPath: anchored.displayPath,
+                    allowRelative: effectiveScope === 'project',
                 });
                 let didWrite = false;
                 if (!dryRun && next.action !== 'unchanged') {

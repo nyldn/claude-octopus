@@ -536,14 +536,37 @@ def validate_tier2_manifests(root: Path, errors: list[str]) -> None:
 
 OPENCODE_SCHEMA_URL = "https://opencode.ai/config.json"
 OPENCODE_FORBIDDEN_KEYS = ("hooks", "hooksFile", "hooksPath", "plugin", "plugins")
+OPENCODE_ALLOWED_KEYS = frozenset(("$schema", "instructions", "skills"))
+OPENCODE_DISALLOWED_SKILL_ROOTS = ("skills", ".claude/skills", "codex-skills")
+
+
+def _validate_no_nested_symlinks(root: Path, directory: Path, label: str, errors: list[str]) -> None:
+    stack = [directory]
+    while stack:
+        current = stack.pop()
+        try:
+            entries = sorted(current.iterdir(), key=lambda p: p.name)
+        except OSError as exc:
+            errors.append(f"{label}: unable to read directory {rel(root, current)}: {exc}")
+            continue
+        for child in entries:
+            if child.is_symlink():
+                errors.append(f"{label}: unsafe symlink inside skills directory: {rel(root, child)}")
+                continue
+            if child.is_dir():
+                stack.append(child)
 
 
 def validate_opencode_config(root: Path, rel_path: str, data: dict, errors: list[str]) -> None:
     for forbidden in OPENCODE_FORBIDDEN_KEYS:
         if forbidden in data:
             errors.append(f"{rel_path}: OpenCode config must not bundle hooks or plugins ({forbidden})")
+    extra_keys = sorted(k for k in data if k not in OPENCODE_ALLOWED_KEYS and k not in OPENCODE_FORBIDDEN_KEYS)
+    if extra_keys:
+        errors.append(f"{rel_path}: unsupported top-level key(s) in OpenCode config: {', '.join(extra_keys)}")
     if data.get("$schema") != OPENCODE_SCHEMA_URL:
         errors.append(f"{rel_path}: $schema must be {OPENCODE_SCHEMA_URL}")
+    root_real = root.resolve()
     for key, required, expect_dir in (
         ("instructions", "portable/OCTOPUS.md", False),
         ("skills", "portable-skills", True),
@@ -556,20 +579,31 @@ def validate_opencode_config(root: Path, rel_path: str, data: dict, errors: list
         ):
             errors.append(f"{rel_path}: {key} must be a non-empty array of relative path strings")
             continue
-        normalized = [e[2:] if e.startswith("./") else e for e in entries]
-        if required not in normalized:
-            errors.append(f"{rel_path}: {key} must include {required}")
-        for entry, norm in zip(entries, normalized):
-            if key == "skills" and (
-                norm.rstrip("/") in {"skills", ".claude/skills"}
-                or norm.startswith(("skills/", ".claude/skills/"))
-            ):
-                errors.append(f"{rel_path}: skills must not expose Claude-specific skills: {entry}")
-                continue
-            validate_safe_rel_path(
+        resolved_rels: list[str] = []
+        for entry in entries:
+            before_count = len(errors)
+            target = validate_safe_rel_path(
                 root, f"{rel_path} ({key})", entry, errors,
                 expect_dir=expect_dir, expect_file=not expect_dir,
             )
+            if target is None or len(errors) != before_count:
+                continue
+            try:
+                resolved_rel = target.resolve().relative_to(root_real).as_posix()
+            except ValueError:
+                errors.append(f"{rel_path} ({key}): path escapes plugin root: {entry}")
+                continue
+            resolved_rels.append(resolved_rel)
+            if key == "skills":
+                if any(
+                    resolved_rel == bad or resolved_rel.startswith(f"{bad}/")
+                    for bad in OPENCODE_DISALLOWED_SKILL_ROOTS
+                ):
+                    errors.append(f"{rel_path}: skills must not expose Claude-specific skills: {entry}")
+                    continue
+                _validate_no_nested_symlinks(root, target, f"{rel_path} ({key})", errors)
+        if required not in resolved_rels:
+            errors.append(f"{rel_path}: {key} must include {required}")
 
 
 def validate_json_files(root: Path, errors: list[str]) -> None:

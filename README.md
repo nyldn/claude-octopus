@@ -437,7 +437,7 @@ See [docs/IDE-INTEGRATION.md](docs/IDE-INTEGRATION.md) for the full guide includ
 
 ```bash
 git clone --depth 1 https://github.com/nyldn/claude-octopus.git ~/.opencode/claude-octopus
-~/.opencode/claude-octopus/bin/octopus adapt opencode --user   # or --project; Kilo reads the same opencode.json
+~/.opencode/claude-octopus/bin/octopus adapt opencode --user   # or --project (for Kilo, use: adapt kilo --user)
 ~/.opencode/claude-octopus/bin/octopus doctor --host opencode
 ```
 

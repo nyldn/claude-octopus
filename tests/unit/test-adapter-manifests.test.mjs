@@ -874,8 +874,11 @@ test('Phase 2 PR 2.4 root opencode.json is static, zero-hook, portable-only, and
             ['hooksFile', { ...good, hooksFile: 'h.json' }, /\(hooksFile\)/, /must not declare hooksFile/],
             ['hooksPath', { ...good, hooksPath: 'h' }, /\(hooksPath\)/, /must not declare hooksPath/],
             ['plugin', { ...good, plugin: ['x'] }, /\(plugin\)/, /must not declare plugin/],
+            ['unknown-key', { ...good, skillz: ['portable-skills'] }, /unsupported top-level key\(s\) in OpenCode config: skillz/, /declares unsupported top-level key\(s\): skillz/],
             ['escape', { ...good, instructions: ['portable/OCTOPUS.md', '../outside.md'] }, /path escapes plugin root: \.\.\/outside\.md/, /escapes repository root/],
             ['claude-skills', { ...good, skills: ['portable-skills', 'skills'] }, /must not expose Claude-specific skills: skills/, /must not expose Claude-specific skills/],
+            ['claude-skills-dotdot', { ...good, skills: ['portable-skills', '././skills'] }, /must not expose Claude-specific skills: \.\/\.\/skills/, /must not expose Claude-specific skills/],
+            ['claude-skills-parent-alias', { ...good, skills: ['portable-skills', 'portable-skills/../skills'] }, /must not expose Claude-specific skills: portable-skills\/\.\.\/skills/, /must not expose Claude-specific skills/],
             ['dot-claude-skills', { ...good, skills: ['portable-skills', '.claude/skills'] }, /Claude-specific skills/, /Claude-specific skills/],
             ['no-portable', { ...good, instructions: ['README.md'] }, /instructions must include portable\/OCTOPUS\.md/, /instructions must include portable\/OCTOPUS\.md/],
             ['bad-schema', { ...good, $schema: 'https://example.com' }, /\$schema must be/, /\$schema must be/],
@@ -884,6 +887,9 @@ test('Phase 2 PR 2.4 root opencode.json is static, zero-hook, portable-only, and
             const r = mkRoot(name, config);
             if (name === 'no-portable') {
                 fs.writeFileSync(path.join(r, 'README.md'), '# r\n');
+            }
+            if (name === 'dot-claude-skills') {
+                fs.mkdirSync(path.join(r, '.claude', 'skills'), { recursive: true });
             }
             const res = runPy(r);
             assert.notEqual(res.status, 0, `${name}: validator must fail`);
@@ -896,6 +902,18 @@ test('Phase 2 PR 2.4 root opencode.json is static, zero-hook, portable-only, and
             fs.symlinkSync(path.join(symRoot, 'portable-skills'), path.join(symRoot, 'linked-skills'));
             assert.match(runPy(symRoot).stderr, /symlink not allowed in packaged path: linked-skills/);
             assert.throws(() => validateAdapterRegistry(symRoot, registry), /must not traverse symlinks: linked-skills/);
+
+            // Nested symlink beneath portable-skills/ pointing into .claude/skills/ must be caught by both validators.
+            const nestedSymRoot = mkRoot('nested-symlink', good);
+            fs.mkdirSync(path.join(nestedSymRoot, '.claude', 'skills', 'secret'), { recursive: true });
+            fs.symlinkSync(
+                path.join(nestedSymRoot, '.claude', 'skills', 'secret'),
+                path.join(nestedSymRoot, 'portable-skills', 'leaked'),
+            );
+            const nestedPy = runPy(nestedSymRoot);
+            assert.notEqual(nestedPy.status, 0);
+            assert.match(nestedPy.stderr, /unsafe symlink inside skills directory: portable-skills\/leaked/);
+            assert.throws(() => validateAdapterRegistry(nestedSymRoot, registry), /must not contain symlinks: portable-skills\/leaked/);
         }
     } finally {
         fs.rmSync(scratch, { recursive: true, force: true });

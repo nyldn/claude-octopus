@@ -2164,7 +2164,9 @@ do_doctor() {
         shift
     done
 
+    local raw_host_filter=""
     if [[ -n "$host_filter" ]]; then
+        raw_host_filter="$host_filter"
         local _hr_lib="${_doctor_lib_dir:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}/host-runtime.sh"
         if ! declare -f octo_normalize_host_id >/dev/null 2>&1 && [[ -r "$_hr_lib" ]]; then
             # shellcheck source=host-runtime.sh
@@ -2214,7 +2216,7 @@ do_doctor() {
 
     # Run checks (host-focused when --host is passed without a category)
     if [[ -n "$host_filter" ]]; then
-        doctor_check_host_adapter "$host_filter"
+        doctor_check_host_adapter "${raw_host_filter:-$host_filter}"
         if [[ -n "$category_filter" ]]; then
             "doctor_check_${category_filter}"
         fi
