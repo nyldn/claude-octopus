@@ -836,7 +836,8 @@ class Scheduler:
             self.prepare_and_spawn(suite)
         except (OSError, SetupError, subprocess.SubprocessError) as error:
             suite.rc = 127
-            suite.launch_error = f"could not launch {suite.path} with {self.args.bash}: {error}"
+            launcher = "node" if suite.path.endswith(".test.mjs") else self.args.bash
+            suite.launch_error = f"could not launch {suite.path} with {launcher}: {error}"
             if suite.log_fd >= 0:
                 try:
                     os.write(suite.log_fd, (suite.launch_error + "\n").encode("utf-8", "replace"))
@@ -874,6 +875,24 @@ class Scheduler:
             env.pop("OCTOPUS_SKIP_PROVIDER_PROBES", None)
         else:
             env["OCTOPUS_SKIP_PROVIDER_PROBES"] = "true"
+        if suite.path.endswith(".test.mjs"):
+            env.pop("NODE_TEST_CONTEXT", None)
+            env.pop("NODE_OPTIONS", None)
+            env["TMP"] = tmp
+            env["TEMP"] = tmp
+            cmd = ["node", "--test"]
+            if self.report:
+                reporter = os.path.join(self.args.script_dir, "helpers", "node-case-reporter.mjs")
+                cmd.extend([
+                    f"--import={reporter}",
+                    "--test-reporter=tap",
+                    f"--test-reporter={reporter}",
+                    "--test-reporter-destination=stdout",
+                    "--test-reporter-destination=stdout",
+                ])
+            cmd.append(suite.path)
+        else:
+            cmd = [self.args.bash, suite.path]
         # The marker descriptor survives env -i and setsid, so adopted orphans
         # stay attributable to this suite.
         suite.marker = os.path.join(suite.root, "owner")
@@ -881,7 +900,7 @@ class Scheduler:
         suite.marker = os.path.realpath(suite.marker)  # /proc/PID/fd links are resolved
         try:
             suite.proc = subprocess.Popen(
-                [self.args.bash, suite.path], stdin=subprocess.DEVNULL, stdout=suite.log_fd,
+                cmd, stdin=subprocess.DEVNULL, stdout=suite.log_fd,
                 stderr=subprocess.STDOUT, env=env, close_fds=True, pass_fds=(marker_fd,),
                 start_new_session=True,
             )
@@ -1172,13 +1191,15 @@ def load_serial_manifest(path: str, script_dir: str):
             entry = raw.strip()
             if not entry or entry.startswith("#"):
                 continue
-            name = os.path.basename(entry)
+            key = suite_key(entry)
+            name = os.path.basename(key)
+            is_shell = (name.startswith("test-") or name.startswith("validate-")) and name.endswith(".sh")
+            is_node = key.startswith("unit/") and "/" not in key[len("unit/"):] and name.endswith(".test.mjs")
             if (entry.startswith("/") or ".." in entry.split("/")
-                    or not (name.startswith("test-") or name.startswith("validate-"))
-                    or not entry.endswith(".sh")
-                    or not os.path.isfile(os.path.join(script_dir, entry))):
+                    or not (is_shell or is_node)
+                    or not os.path.isfile(os.path.join(script_dir, key))):
                 raise ValueError(f"Stale serial-only suite entry: {entry}")
-            entries.add(suite_key(entry))
+            entries.add(key)
     return entries
 
 

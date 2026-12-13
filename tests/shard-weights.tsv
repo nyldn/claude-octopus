@@ -11,6 +11,7 @@
 # OpenCode refresh: passing 566s suite in macOS shard5, hosted run43311911903,
 # 2026-11-12, commit95ec4899a0c39014ddb615e40d234eeac142fbaa. That shard
 # exhausted its 1200s budget; this is suite timing, not passing release evidence.
+# Node .test.mjs suites also use the default until timing warrants an entry.
 # Entries equal to the default 1 are omitted. These weights guide shard selection;
 # they are not a wall-time benchmark.
 # Refresh: completed PASS suites from hosted macOS shards 1 and 3 in run

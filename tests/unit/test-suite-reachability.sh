@@ -14,8 +14,6 @@ TESTS_DIR="$PROJECT_ROOT/tests"
 RUNNER="$PROJECT_ROOT/tests/run-all-tests.sh"
 MAKEFILE="$PROJECT_ROOT/Makefile"
 
-WORKFLOW="$PROJECT_ROOT/.github/workflows/test.yml"
-
 source "$SCRIPT_DIR/../helpers/ci-coverage.sh"
 
 # Reject workflow references to missing Make targets before category discovery.
@@ -23,12 +21,12 @@ makefile_has_target() {
     grep -qE "^${1}:" "$MAKEFILE"
 }
 
-# Mirror discover_tests(): find <dir> -maxdepth 1 -name 'test-*.sh'
+# Ask the runner which suites are reachable through each CI category.
 reachable_files() {
     local cat
     while IFS= read -r cat; do
         [[ -n "$cat" ]] || continue
-        find "$TESTS_DIR/$cat" -maxdepth 1 -name 'test-*.sh' -type f 2>/dev/null
+        bash "$RUNNER" "--$cat" --list | sed -n "s|^  - |$TESTS_DIR/|p"
     done < <(ci_test_categories "$PROJECT_ROOT")
 }
 
@@ -38,7 +36,7 @@ reachable_files() {
 #   live/    — deliberately not run in CI; those suites dispatch real providers
 #              and cost money. Their exclusion is a decision, not this gap.
 all_files() {
-    find "$TESTS_DIR" -name 'test-*.sh' -type f 2>/dev/null \
+    find "$TESTS_DIR" \( -name 'test-*.sh' -o -name '*.test.mjs' \) -type f 2>/dev/null \
         | grep -v "^$TESTS_DIR/helpers/" \
         | grep -v "^$TESTS_DIR/live/"
 }

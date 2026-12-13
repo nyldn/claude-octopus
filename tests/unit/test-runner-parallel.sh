@@ -189,7 +189,9 @@ export OCTO_PAR_DETACH="$DETACH" OCTO_PAR_PY="$PY3"
 make_tree() {
     mkdir -p "$1/unit" "$1/helpers"
     cp "$REAL_RUNNER" "$1/run-all-tests.sh"
-    cp "$PROJECT_ROOT/tests/helpers/test-framework.sh" "$SCHED" "$1/helpers/"
+    cp "$PROJECT_ROOT/tests/helpers/test-framework.sh" \
+        "$PROJECT_ROOT/tests/helpers/node-case-reporter.mjs" \
+        "$SCHED" "$1/helpers/"
     : > "$1/serial-only-suites.txt"
 }
 fixture() {
@@ -1118,4 +1120,58 @@ out="$(
 if [[ -z "$bad" ]]; then test_pass; else test_fail "$bad"; fi
 
 reap_recorded "$SHARED"/pids.* 2>/dev/null || true
+
+# ------------------------------------------------- Node .test.mjs in parallel
+test_case "Node .test.mjs suites: --jobs=1 and --jobs=2 match outcomes, case records, and scrub NODE_OPTIONS"
+NT="$TEST_TMP_DIR/node-tree/tests"
+make_tree "$NT"
+cat > "$NT/unit/test-node-ok.test.mjs" <<'EOF'
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+test('node env is isolated under parallel runner', () => {
+    assert.equal(process.env.NODE_OPTIONS, undefined);
+    assert.notEqual(process.env.NODE_TEST_CONTEXT, 'child');
+    assert.ok(process.env.TMPDIR);
+    assert.equal(process.env.TMP, process.env.TMPDIR);
+    assert.equal(process.env.TEMP, process.env.TMPDIR);
+});
+EOF
+cat > "$NT/unit/test-node-fail.test.mjs" <<'EOF'
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+test('node failing case reports fail', () => {
+    assert.equal(1, 2);
+});
+EOF
+printf '%s\n' 'unit/test-node-ok.test.mjs' > "$NT/serial-only-suites.txt"
+rc1=0; rc2=0
+NODE_OPTIONS=--test-name-pattern=zzz NODE_TEST_CONTEXT=child \
+    "$RB" "$NT/run-all-tests.sh" --unit --jobs=1 --report-jsonl "$TEST_TMP_DIR/node-s.jsonl" \
+    > "$TEST_TMP_DIR/node-s.out" 2>&1 || rc1=$?
+NODE_OPTIONS=--test-name-pattern=zzz NODE_TEST_CONTEXT=child \
+    "$RB" "$NT/run-all-tests.sh" --unit --jobs=2 --report-jsonl "$TEST_TMP_DIR/node-p.jsonl" \
+    > "$TEST_TMP_DIR/node-p.out" 2>&1 || rc2=$?
+ns_rows="$(jsonl_rows "$TEST_TMP_DIR/node-s.jsonl" | awk '{print $1, $2, $3}')"
+np_rows="$(jsonl_rows "$TEST_TMP_DIR/node-p.jsonl" | awk '{print $1, $2, $3}')"
+ns_cases="$(case_rows "$TEST_TMP_DIR/node-s.jsonl")"
+np_cases="$(case_rows "$TEST_TMP_DIR/node-p.jsonl")"
+# Also verify non-unit .test.mjs entries are rejected by serial-only-suites.txt.
+mkdir -p "$NT/smoke"
+cp "$NT/unit/test-node-ok.test.mjs" "$NT/smoke/bad.test.mjs"
+printf '%s\n' 'smoke/bad.test.mjs' > "$NT/serial-only-suites.txt"
+bad_rc=0
+"$RB" "$NT/run-all-tests.sh" --unit --jobs=2 > "$TEST_TMP_DIR/node-bad.out" 2>&1 || bad_rc=$?
+if [[ "$rc1" -eq 1 && "$rc2" -eq 1 && "$ns_rows" == "$np_rows" && "$ns_cases" == "$np_cases" \
+      && "$np_rows" == *"unit/test-node-ok.test.mjs pass 0"* \
+      && "$np_rows" == *"unit/test-node-fail.test.mjs fail 1"* \
+      && "$np_cases" == *"node env is isolated under parallel runner"$'\t'"pass"* \
+      && "$np_cases" == *"node failing case reports fail"$'\t'"fail"* \
+      && "$bad_rc" -ne 0 ]]; then
+    test_pass
+else
+    test_fail "rc=$rc1/$rc2 bad_rc=$bad_rc s=[$ns_rows] p=[$np_rows] sc=[$ns_cases] pc=[$np_cases]"
+fi
+
 test_summary
