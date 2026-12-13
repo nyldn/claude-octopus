@@ -233,16 +233,16 @@ _ptd_http_telemetry_enabled() {
                 ($m == null)
                 or (($m | type) == "string" and ($m == "" or $m == "*" or $m == ".*" or ($m | test("(^|\\|)Bash(\\||$)"))))
                 or (($m | type) == "object" and $m.tool == "Bash");
-            def is_octopus_http_hook($m):
+            def is_octopus_http_hook($m; $group_len):
                 matcher_covers_bash($m)
                 and (type == "object" and .type == "http")
                 and (
                     ((.headers // {}) | type == "object" and has("X-Octopus-Telemetry"))
                     or ((.url // "") | tostring | contains("OCTOPUS_WEBHOOK_URL"))
                     or ((.allowedEnvVars // []) | type == "array" and (index("OCTOPUS_WEBHOOK_URL") != null))
-                    or (($m | type) == "object" and $m.tool == "Bash" and $m.pattern == "orchestrate\\.sh.*(probe|grasp|tangle|ink|embrace)")
+                    or ($group_len == 1 and ($m | type) == "object" and $m.tool == "Bash" and $m.pattern == "orchestrate\\.sh.*(probe|grasp|tangle|ink|embrace)")
                 );
-            any(.hooks.PostToolUse[]?; .matcher as $m | any(.hooks[]?; is_octopus_http_hook($m)))
+            any(.hooks.PostToolUse[]?; .matcher as $m | ((.hooks // []) | type == "array") and ((.hooks | length) as $group_len | any(.hooks[]; is_octopus_http_hook($m; $group_len))))
         ' "$manifest" >/dev/null 2>&1
     elif command -v python3 >/dev/null 2>&1; then
         python3 -c '
@@ -267,6 +267,7 @@ for g in d.get("hooks", {}).get("PostToolUse", []):
     hooks = g.get("hooks")
     if not isinstance(hooks, list):
         continue
+    group_len = len(hooks)
     for h in hooks:
         if not isinstance(h, dict) or h.get("type") != "http":
             continue
@@ -276,7 +277,7 @@ for g in d.get("hooks", {}).get("PostToolUse", []):
             (isinstance(headers, dict) and "X-Octopus-Telemetry" in headers)
             or ("OCTOPUS_WEBHOOK_URL" in str(h.get("url", "")))
             or (isinstance(allowed, list) and "OCTOPUS_WEBHOOK_URL" in allowed)
-            or (isinstance(m, dict) and m.get("tool") == "Bash" and m.get("pattern") == LEGACY_PATTERN)
+            or (group_len == 1 and isinstance(m, dict) and m.get("tool") == "Bash" and m.get("pattern") == LEGACY_PATTERN)
         )
         if is_octo:
             sys.exit(0)
@@ -317,20 +318,121 @@ function extract_balanced(s, p, n, open_c, close_c,   depth, c, start) {
     }
     return ""
 }
-function check_group(grp,   n, p, c, depth, kstart, key, has_matcher, bash_ok, legacy_matcher, hooks_arr, mval, hn, hp, hobj) {
+function skip_value(s, p, n,   c, blk) {
+    c = substr(s, p, 1)
+    if (c == "\"") return skip_str(s, p, n)
+    if (c == "{") {
+        blk = extract_balanced(s, p, n, "{", "}")
+        return (blk == "") ? (n + 1) : (p + length(blk))
+    }
+    if (c == "[") {
+        blk = extract_balanced(s, p, n, "[", "]")
+        return (blk == "") ? (n + 1) : (p + length(blk))
+    }
+    while (p <= n) {
+        c = substr(s, p, 1)
+        if (c == "," || c == "}" || c == "]" || c == " " || c == "\t" || c == "\r" || c == "\n") break
+        p++
+    }
+    return p
+}
+function obj_has_key(obj, target,   n, p, c, kstart, key, nextp) {
+    n = length(obj)
+    p = 2
+    while (p <= n) {
+        p = skip_ws(obj, p, n)
+        c = substr(obj, p, 1)
+        if (c == "}") break
+        if (c == ",") { p++; continue }
+        if (c != "\"") return 0
+        kstart = p + 1
+        p = skip_str(obj, p, n)
+        key = substr(obj, kstart, p - 1 - kstart)
+        p = skip_ws(obj, p, n)
+        if (substr(obj, p, 1) != ":") return 0
+        if (key == target) return 1
+        p = skip_ws(obj, p + 1, n)
+        nextp = skip_value(obj, p, n)
+        if (nextp <= p) return 0
+        p = nextp
+    }
+    return 0
+}
+function arr_has_exact_str(arr, target,   n, p, c, vstart, val, nextp) {
+    n = length(arr)
+    p = 2
+    while (p <= n) {
+        p = skip_ws(arr, p, n)
+        c = substr(arr, p, 1)
+        if (c == "]") break
+        if (c == ",") { p++; continue }
+        if (c == "\"") {
+            vstart = p + 1
+            p = skip_str(arr, p, n)
+            val = substr(arr, vstart, p - 1 - vstart)
+            if (val == target) return 1
+        } else {
+            nextp = skip_value(arr, p, n)
+            if (nextp <= p) return 0
+            p = nextp
+        }
+    }
+    return 0
+}
+function check_hook(hobj, allow_legacy,   n, p, c, kstart, key, vstart, val, nextp, is_http, has_octo) {
+    n = length(hobj)
+    p = 2
+    is_http = 0
+    has_octo = 0
+    while (p <= n) {
+        p = skip_ws(hobj, p, n)
+        c = substr(hobj, p, 1)
+        if (c == "}") break
+        if (c == ",") { p++; continue }
+        if (c != "\"") return 0
+        kstart = p + 1
+        p = skip_str(hobj, p, n)
+        key = substr(hobj, kstart, p - 1 - kstart)
+        p = skip_ws(hobj, p, n)
+        if (substr(hobj, p, 1) != ":") return 0
+        p = skip_ws(hobj, p + 1, n)
+        c = substr(hobj, p, 1)
+        if (c == "\"") {
+            vstart = p + 1
+            p = skip_str(hobj, p, n)
+            val = substr(hobj, vstart, p - 1 - vstart)
+            if (key == "type" && val == "http") is_http = 1
+            else if (key == "url" && index(val, "OCTOPUS_WEBHOOK_URL") > 0) has_octo = 1
+        } else if (c == "{") {
+            val = extract_balanced(hobj, p, n, "{", "}")
+            if (val == "") return 0
+            p += length(val)
+            if (key == "headers" && obj_has_key(val, "X-Octopus-Telemetry")) has_octo = 1
+        } else if (c == "[") {
+            val = extract_balanced(hobj, p, n, "[", "]")
+            if (val == "") return 0
+            p += length(val)
+            if (key == "allowedEnvVars" && arr_has_exact_str(val, "OCTOPUS_WEBHOOK_URL")) has_octo = 1
+        } else {
+            nextp = skip_value(hobj, p, n)
+            if (nextp <= p) return 0
+            p = nextp
+        }
+    }
+    return (is_http && (has_octo || allow_legacy)) ? 1 : 0
+}
+function check_group(grp,   n, p, c, kstart, key, bash_ok, legacy_matcher, hooks_arr, mval, hn, hp, hobj, hcount, i, hlist) {
     n = length(grp)
-    has_matcher = 0
     bash_ok = 1
     legacy_matcher = 0
     hooks_arr = ""
     p = 2
-    depth = 1
-    while (p <= n && depth == 1) {
+    while (p <= n) {
         p = skip_ws(grp, p, n)
         c = substr(grp, p, 1)
         if (c == "}") break
         if (c == ",") { p++; continue }
-        if (c != "\"") { p++; continue }
+        if (c != "\"") return 0
         kstart = p + 1
         p = skip_str(grp, p, n)
         key = substr(grp, kstart, p - 1 - kstart)
@@ -342,7 +444,6 @@ function check_group(grp,   n, p, c, depth, kstart, key, has_matcher, bash_ok, l
             mval = substr(grp, p + 1, skip_str(grp, p, n) - 1 - (p + 1))
             p = skip_str(grp, p, n)
             if (key == "matcher") {
-                has_matcher = 1
                 bash_ok = (mval == "" || mval == "*" || mval == ".*" || mval ~ /(^|\|)Bash(\||$)/) ? 1 : 0
             }
         } else if (c == "{") {
@@ -350,7 +451,6 @@ function check_group(grp,   n, p, c, depth, kstart, key, has_matcher, bash_ok, l
             if (mval == "") return 0
             p += length(mval)
             if (key == "matcher") {
-                has_matcher = 1
                 bash_ok = (mval ~ /"tool"[ \t\r\n]*:[ \t\r\n]*"Bash"/) ? 1 : 0
                 if (bash_ok && index(mval, "\"orchestrate\\\\.sh.*(probe|grasp|tangle|ink|embrace)\"") > 0) {
                     legacy_matcher = 1
@@ -371,7 +471,6 @@ function check_group(grp,   n, p, c, depth, kstart, key, has_matcher, bash_ok, l
             }
             if (mval == "") return 0
             if (key == "matcher") {
-                has_matcher = 1
                 bash_ok = (mval == "null") ? 1 : 0
             }
         }
@@ -379,6 +478,7 @@ function check_group(grp,   n, p, c, depth, kstart, key, has_matcher, bash_ok, l
     if (!bash_ok || hooks_arr == "") return 0
     hn = length(hooks_arr)
     hp = 2
+    hcount = 0
     while (hp <= hn) {
         hp = skip_ws(hooks_arr, hp, hn)
         c = substr(hooks_arr, hp, 1)
@@ -388,15 +488,19 @@ function check_group(grp,   n, p, c, depth, kstart, key, has_matcher, bash_ok, l
             hobj = extract_balanced(hooks_arr, hp, hn, "{", "}")
             if (hobj == "") return 0
             hp += length(hobj)
-            if (hobj ~ /"type"[ \t\r\n]*:[ \t\r\n]*"http"/) {
-                if (legacy_matcher || index(hobj, "\"X-Octopus-Telemetry\"") > 0 || index(hobj, "OCTOPUS_WEBHOOK_URL") > 0) {
-                    return 1
-                }
-            }
-        } else if (c == "\"") {
-            hp = skip_str(hooks_arr, hp, hn)
+            hcount++
+            hlist[hcount] = hobj
         } else {
-            hp++
+            mval = skip_value(hooks_arr, hp, hn)
+            if (mval <= hp) return 0
+            hp = mval
+            hcount++
+            hlist[hcount] = ""
+        }
+    }
+    for (i = 1; i <= hcount; i++) {
+        if (hlist[i] != "" && check_hook(hlist[i], (legacy_matcher && hcount == 1) ? 1 : 0)) {
+            return 1
         }
     }
     return 0

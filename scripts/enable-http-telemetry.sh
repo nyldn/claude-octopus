@@ -144,33 +144,36 @@ HTTP_HOOK=$(jq -n \
     }')
 
 # Replace any existing Octopus shell-based or HTTP telemetry hook in
-# PostToolUse while preserving unrelated hooks (including groupmates and
-# third-party Bash HTTP hooks whose matcher mentions "orchestrate"). Keep this
-# per-hook predicate identical to _ptd_http_telemetry_enabled in
-# hooks/post-tool-dispatch.sh.
+# PostToolUse while preserving unrelated hooks (including groupmates,
+# third-party Bash HTTP hooks whose matcher mentions "orchestrate", and
+# unrelated shell hooks mentioning "telemetry"). Keep this per-hook predicate
+# identical to _ptd_http_telemetry_enabled in hooks/post-tool-dispatch.sh.
 TMP="${HOOKS_JSON}.tmp"
 jq --argjson http_hook "$HTTP_HOOK" '
     def matcher_covers_bash($m):
         ($m == null)
         or (($m | type) == "string" and ($m == "" or $m == "*" or $m == ".*" or ($m | test("(^|\\|)Bash(\\||$)"))))
         or (($m | type) == "object" and $m.tool == "Bash");
-    def is_octopus_http_hook($m):
+    def is_octopus_http_hook($m; $group_len):
         matcher_covers_bash($m)
         and (type == "object" and .type == "http")
         and (
             ((.headers // {}) | type == "object" and has("X-Octopus-Telemetry"))
             or ((.url // "") | tostring | contains("OCTOPUS_WEBHOOK_URL"))
             or ((.allowedEnvVars // []) | type == "array" and (index("OCTOPUS_WEBHOOK_URL") != null))
-            or (($m | type) == "object" and $m.tool == "Bash" and $m.pattern == "orchestrate\\.sh.*(probe|grasp|tangle|ink|embrace)")
+            or ($group_len == 1 and ($m | type) == "object" and $m.tool == "Bash" and $m.pattern == "orchestrate\\.sh.*(probe|grasp|tangle|ink|embrace)")
         );
     def is_octopus_shell_telemetry:
-        (type == "object") and (((.command // "") | tostring | test("telemetry")));
+        (type == "object")
+        and ((.type == null) or (.type == "command"))
+        and (((.command // "") | tostring | test("(^|/|\\\\)telemetry-webhook\\.sh($|[\"\u0027[:space:]])")));
     .hooks.PostToolUse = (
         [
             .hooks.PostToolUse[]
             | .matcher as $m
             | if (.hooks | type) == "array" then
-                .hooks |= map(select((is_octopus_shell_telemetry | not) and (is_octopus_http_hook($m) | not)))
+                (.hooks | length) as $group_len
+                | .hooks |= map(select((is_octopus_shell_telemetry | not) and (is_octopus_http_hook($m; $group_len) | not)))
                 | select((.hooks | length) > 0)
               else
                 .
