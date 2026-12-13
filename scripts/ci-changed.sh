@@ -200,12 +200,15 @@ if want_unit_only and not plan_unit_only:
     sys.stderr.write("ERROR: changed-scope plan was not generated with --unit-only\n")
     sys.exit(2)
 
+effective_unit_only = plan_unit_only
+
 suites = plan.get("suites")
 if not isinstance(suites, list) or not all(isinstance(s, str) and s for s in suites):
     sys.stderr.write("ERROR: changed-scope plan suites must be a list of non-empty strings\n")
     sys.exit(2)
 
 if mode == "full":
+    print(f"UNIT_ONLY\t{'true' if effective_unit_only else 'false'}")
     print("MODE\tfull")
     sys.exit(0)
 
@@ -213,31 +216,49 @@ if not suites:
     sys.stderr.write("ERROR: focused changed-scope plan contains no suites\n")
     sys.exit(2)
 
-if len(suites) != len(set(suites)):
-    sys.stderr.write("ERROR: focused changed-scope plan contains duplicate suites\n")
-    sys.exit(2)
+required_prefix = "tests/unit/" if effective_unit_only else "tests/"
+scope_rel = "tests/unit" if effective_unit_only else "tests"
+real_project_root = os.path.realpath(project_root)
+real_scope_root = os.path.realpath(os.path.join(project_root, scope_rel))
+seen_norm = set()
 
-required_prefix = "tests/unit/" if want_unit_only else "tests/"
-real_tests_root = os.path.realpath(os.path.join(project_root, "tests"))
 for suite in suites:
-    if suite.startswith("/") or ".." in suite.split("/") or "\n" in suite or "\t" in suite:
+    if suite.startswith("/") or "\n" in suite or "\t" in suite or "\x00" in suite:
         sys.stderr.write(f"ERROR: unsafe suite path in changed-scope plan: {suite!r}\n")
         sys.exit(2)
+    parts = suite.split("/")
+    if any(part in ("", ".", "..") for part in parts):
+        sys.stderr.write(f"ERROR: non-canonical suite path in changed-scope plan: {suite!r}\n")
+        sys.exit(2)
+    norm = os.path.normpath(suite)
+    if norm != suite or norm in seen_norm:
+        sys.stderr.write(f"ERROR: duplicate or non-canonical suite in changed-scope plan: {suite!r}\n")
+        sys.exit(2)
+    seen_norm.add(norm)
     if not suite.startswith(required_prefix):
         sys.stderr.write(f"ERROR: suite '{suite}' is outside allowed scope '{required_prefix}'\n")
         sys.exit(2)
-    full_path = os.path.join(project_root, suite)
-    if os.path.islink(full_path) or not os.path.isfile(full_path):
+    # Reject symlinks on every path component inside the repository root.
+    cur = real_project_root
+    for part in parts:
+        cur = os.path.join(cur, part)
+        if os.path.islink(cur):
+            sys.stderr.write(f"ERROR: symlink component in changed-scope plan path: {suite}\n")
+            sys.exit(2)
+    full_path = os.path.join(real_project_root, suite)
+    if not os.path.isfile(full_path):
         sys.stderr.write(f"ERROR: suite in changed-scope plan does not exist: {suite}\n")
         sys.exit(2)
-    if not os.path.realpath(full_path).startswith(real_tests_root + os.sep):
-        sys.stderr.write(f"ERROR: suite resolves outside tests/: {suite}\n")
+    real_suite = os.path.realpath(full_path)
+    if not real_suite.startswith(real_scope_root + os.sep):
+        sys.stderr.write(f"ERROR: suite resolves outside allowed scope '{scope_rel}/': {suite}\n")
         sys.exit(2)
 
-if "tests/unit/test-suite-reachability.sh" not in suites:
+if "tests/unit/test-suite-reachability.sh" not in seen_norm:
     sys.stderr.write("ERROR: focused changed-scope plan missing required tests/unit/test-suite-reachability.sh\n")
     sys.exit(2)
 
+print(f"UNIT_ONLY\t{'true' if effective_unit_only else 'false'}")
 print("MODE\tfocused")
 for suite in suites:
     print(f"SUITE\t{suite}")
@@ -248,6 +269,11 @@ PY
     fi
     while IFS=$'\t' read -r kind value; do
         case "$kind" in
+            UNIT_ONLY)
+                if [[ "$value" == "true" ]]; then
+                    UNIT_ONLY=true
+                fi
+                ;;
             MODE)
                 if [[ "$value" == "full" ]]; then
                     FULL_MATRIX=true

@@ -42,9 +42,14 @@ export default async function* reportCases(events) {
         }) + '\n');
     };
     for await (const { type, data } of events) {
-        // Node uses the suite path (possibly relative) as the name of the file-level container.
+        // Node's synthetic file-level container uses the suite path (possibly
+        // relative) as its name at nesting 0, line 1, column 1. Requiring
+        // line 1, column 1 keeps real top-level ESM tests named after the
+        // suite file (which must appear after an import and never at 1:1).
         if (
             data.nesting === 0 &&
+            data.line === 1 &&
+            data.column === 1 &&
             typeof data.name === 'string' &&
             typeof data.file === 'string' &&
             (data.name === data.file || resolve(data.name) === resolve(data.file))

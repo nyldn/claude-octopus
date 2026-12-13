@@ -211,50 +211,133 @@ for path in sorted(tests_dir.rglob("*.py")):
 
 assert len(py_modules) >= 10, f"expected >= 10 Python/fixture test modules, found {len(py_modules)}"
 
-def refs_module(text: str, mod_path: Path) -> bool:
+def strip_shell_comments(text: str) -> list[str]:
+    """Strip full-line and unquoted inline '#' comments from a shell script."""
+    cleaned = []
+    for line in text.splitlines():
+        out = []
+        in_single = False
+        in_double = False
+        escaped = False
+        for i, ch in enumerate(line):
+            if escaped:
+                out.append(ch)
+                escaped = False
+                continue
+            if ch == "\\" and not in_single:
+                out.append(ch)
+                escaped = True
+                continue
+            if ch == "'" and not in_double:
+                in_single = not in_single
+                out.append(ch)
+                continue
+            if ch == '"' and not in_single:
+                in_double = not in_double
+                out.append(ch)
+                continue
+            if ch == "#" and not in_single and not in_double:
+                if i == 0 or line[i - 1].isspace():
+                    break
+            out.append(ch)
+        stripped = "".join(out).strip()
+        if stripped:
+            cleaned.append(stripped)
+    return cleaned
+
+# Match a real python3 invocation in shell command position (never inside
+# quotes, comments, or grep/echo strings).
+PY_CMD_RE = re.compile(
+    r"""(?:^|[;&|(]\s*|(?:\b(?:if|elif|exec|then|do|env)\s+)+)"""
+    r"""(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|\S*)\s+)*"""
+    r"""python3\b(?:\s+-[A-Za-z]+)*\s+(?P<arg>"[^"]+"|'[^']+'|\S+)"""
+)
+
+def sh_invokes_py(sh_path: Path, sh_lines: list[str], mod_path: Path) -> bool:
     rel_from_tests = mod_path.relative_to(tests_dir).as_posix()
-    if rel_from_tests in text or mod_path.name in text:
-        return True
-    dotted_candidates = [rel_from_tests[:-3].replace("/", ".")]
+    same_dir = sh_path.parent == mod_path.parent
+    for line in sh_lines:
+        for match in PY_CMD_RE.finditer(line):
+            arg = match.group("arg").strip("\"'")
+            if arg == f"tests/{rel_from_tests}" or arg.endswith(f"/tests/{rel_from_tests}"):
+                return True
+            if same_dir and re.fullmatch(
+                rf"(?:\$\{{?(?:SCRIPT_DIR|SUITE_DIR)\}}?)/{re.escape(mod_path.name)}", arg
+            ):
+                return True
+    return False
+
+def py_ast_imports_or_loads(tree: ast.AST, mod_path: Path) -> bool:
+    rel_from_tests = mod_path.relative_to(tests_dir).as_posix()
+    dotted_candidates = {
+        rel_from_tests[:-3].replace("/", "."),
+        "tests." + rel_from_tests[:-3].replace("/", "."),
+    }
     fixtures_root = tests_dir / "fixtures"
     if mod_path.is_relative_to(fixtures_root):
-        dotted_candidates.append(mod_path.relative_to(fixtures_root).as_posix()[:-3].replace("/", "."))
-    for dotted in dotted_candidates:
-        if dotted in text:
-            return True
-        if "." in dotted:
-            pkg, stem = dotted.rsplit(".", 1)
-            if re.search(rf"\bfrom\s+(?:tests\.)?{re.escape(pkg)}\b.*\b{re.escape(stem)}\b", text):
+        dotted_candidates.add(mod_path.relative_to(fixtures_root).as_posix()[:-3].replace("/", "."))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name in dotted_candidates:
+                    return True
+        elif isinstance(node, ast.ImportFrom):
+            base = node.module or ""
+            if base in dotted_candidates:
                 return True
-            if re.search(rf"\bimport\s+(?:tests\.)?{re.escape(pkg)}\.{re.escape(stem)}\b", text):
+            for alias in node.names:
+                combined = f"{base}.{alias.name}" if base else alias.name
+                if combined in dotted_candidates:
+                    return True
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+            val = node.value
+            if val == rel_from_tests or val == f"tests/{rel_from_tests}":
                 return True
     return False
 
 reachable_py = set()
-frontier_texts = [p.read_text(encoding="utf-8", errors="replace") for p in reachable_suites]
+sh_sources = [
+    (p, strip_shell_comments(p.read_text(encoding="utf-8", errors="replace")))
+    for p in sorted(reachable_suites)
+    if p.suffix == ".sh"
+]
+for mod_path in py_modules:
+    if any(sh_invokes_py(sh_path, sh_lines, mod_path) for sh_path, sh_lines in sh_sources):
+        reachable_py.add(mod_path)
+
 changed = True
 while changed:
     changed = False
-    for mod_path, info in py_modules.items():
+    for mod_path in py_modules:
         if mod_path in reachable_py:
             continue
-        if any(refs_module(text, mod_path) for text in frontier_texts):
+        if any(py_ast_imports_or_loads(py_modules[src]["tree"], mod_path) for src in reachable_py):
             reachable_py.add(mod_path)
-            frontier_texts.append(info["src"])
             changed = True
 
 # A pure load_tests discovery shim (no TestCase or test_* of its own) is valid
-# only when it delegates to an already-reachable Python test module.
+# only when its AST delegates to an already-reachable Python test module.
 unreachable = []
 for mod_path, info in sorted(py_modules.items()):
     if mod_path in reachable_py:
         continue
     if info["has_load_tests"] and not info["has_tc"] and not info["has_test_fn"]:
-        if any(refs_module(info["src"], target) for target in reachable_py):
+        if any(py_ast_imports_or_loads(info["tree"], target) for target in reachable_py):
             continue
     unreachable.append("tests/" + info["rel"])
 
 assert not unreachable, f"unreachable Python/fixture test module(s): {', '.join(unreachable)}"
+
+# Negative self-checks: ensure basename substrings and commented-out commands do not pass.
+unwired_fixture = tests_dir / "fixtures/unwired/fixture.py"
+assert not any(sh_invokes_py(p, lines, unwired_fixture) for p, lines in sh_sources), (
+    "basename substring falsely marked tests/fixtures/unwired/fixture.py reachable"
+)
+dead_unit = tests_dir / "unit/dead_test.py"
+comment_only = strip_shell_comments('# python3 "$SCRIPT_DIR/dead_test.py"\n')
+assert not sh_invokes_py(tests_dir / "unit/wrapper.sh", comment_only, dead_unit), (
+    "commented-out python3 invocation falsely marked dead_test.py reachable"
+)
 PY
 )"; then
     test_pass
@@ -332,7 +415,7 @@ for lineno, raw in enumerate(manifest.read_text(encoding="utf-8").splitlines(), 
     if not line.strip() or line.lstrip().startswith("#"):
         continue
     parts = line.split("\t")
-    if len(parts) != 2 or not parts[0] or not parts[1]:
+    if len(parts) != 2 or not parts[0].strip() or not parts[1].strip():
         malformed.append(f"line {lineno}: {line!r}")
         continue
     pattern, spec = parts
@@ -342,6 +425,9 @@ for lineno, raw in enumerate(manifest.read_text(encoding="utf-8").splitlines(), 
     if spec in ("@full", "@ignore", "@self"):
         continue
     tokens = spec.split()
+    if not tokens:
+        malformed.append(f"line {lineno}: empty suite policy for {pattern!r}")
+        continue
     if len(tokens) != len(set(tokens)):
         row_duplicates.append(pattern)
     for token in tokens:

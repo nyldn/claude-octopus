@@ -58,7 +58,16 @@ jobs:
           fi
           base="${{ github.event.pull_request.base.sha }}"
           head="${{ github.event.pull_request.head.sha }}"
-          changed="$(git diff --name-only "$base" "$head")"
+          # Derive the plan from the exact tree CI tests (checkout HEAD). On the
+          # default PR merge commit (refs/pull/N/merge), HEAD^1 is the target
+          # branch tip merged with the PR, so target-branch renames that moved a
+          # PR-edited path appear in HEAD^1..HEAD. Fall back to full if diffing
+          # fails or yields no paths.
+          if git rev-parse --verify --quiet HEAD^2 >/dev/null 2>&1; then
+            changed="$(git diff --name-only HEAD^1 HEAD 2>/dev/null || true)"
+          else
+            changed="$(git diff --name-only "$base" HEAD 2>/dev/null || true)"
+          fi
           if [[ -z "$changed" ]]; then
             echo "full_unit=true" >> "$GITHUB_OUTPUT"
             echo "changed_plan=" >> "$GITHUB_OUTPUT"

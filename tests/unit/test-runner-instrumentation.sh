@@ -1776,6 +1776,10 @@ cat > "$REL_NODE_DIR/unit/sample.test.mjs" <<'EOF'
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
+test('unit/sample.test.mjs', () => {
+    assert.equal(1 + 1, 2);
+});
+
 test('single relative case', () => {
     assert.equal(2 + 2, 4);
 });
@@ -1792,15 +1796,16 @@ if (
 import json, sys
 
 cases = [json.loads(line) for line in open(sys.argv[1], encoding="utf-8") if line.strip()]
-assert len(cases) == 1, f"expected 1 case (no file-level container), got {cases}"
-assert cases[0]["case_name"] == "single relative case" and cases[0]["status"] == "pass", cases
+names = [c["case_name"] for c in cases]
+assert names == ["unit/sample.test.mjs", "single relative case"], f"expected real named case + control (no file container), got {cases}"
+assert all(c["status"] == "pass" for c in cases), cases
 last = json.loads(open(sys.argv[2], encoding="utf-8").read())
 assert last == "single relative case", last
 PY
 then
     test_pass
 else
-    test_fail "relative-path node --test emitted file-level container or missed case record"
+    test_fail "relative-path node --test emitted file-level container or dropped named case"
 fi
 
 test_case "cleanup_now_ms returns monotonic milliseconds with and without /proc/uptime"

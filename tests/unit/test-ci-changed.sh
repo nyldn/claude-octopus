@@ -394,6 +394,8 @@ bad_cases = [
     dict(payload, suites=["tests/unit/test-suite-reachability.sh", "tests/unit/../smoke/test-safety-hooks.sh"]),
     dict(payload, suites=["tests/unit/test-suite-reachability.sh", "tests/unit/test-does-not-exist.sh"]),
     dict(payload, suites=["tests/unit/test-suite-reachability.sh", "tests/integration/test-readme-compliance.sh"]),
+    dict(payload, suites=["tests/unit/test-suite-reachability.sh", "tests/unit//test-suite-reachability.sh"]),
+    dict(payload, suites=["tests/unit/test-suite-reachability.sh", "tests/unit/./test-review-aggregation-robustness.sh"]),
     dict(payload, suites=[]),
     dict(payload, schema_version=99),
 ]
@@ -405,6 +407,37 @@ for idx, bad in enumerate(bad_cases):
         capture_output=True, text=True,
     )
     assert res.returncode == 2, (idx, bad, res.returncode, res.stdout, res.stderr)
+
+# Symlinked directory component inside tests/unit pointing to ../integration must be rejected.
+alias_dir = tmp / "alias-repo"
+(alias_dir / "scripts").mkdir(parents=True)
+(alias_dir / "tests/unit").mkdir(parents=True)
+(alias_dir / "tests/integration").mkdir(parents=True)
+import shutil
+shutil.copyfile(selector, alias_dir / "scripts/ci-changed.sh")
+(alias_dir / "tests/unit/test-suite-reachability.sh").write_text("#!/usr/bin/env bash\nexit 0\n")
+(alias_dir / "tests/integration/test-escape.sh").write_text("#!/usr/bin/env bash\nexit 0\n")
+(alias_dir / "tests/unit/alias").symlink_to("../integration")
+subprocess.run(["git", "-C", str(alias_dir), "init", "-q"], check=True)
+subprocess.run(["git", "-C", str(alias_dir), "add", "scripts/ci-changed.sh"], check=True)
+subprocess.run(
+    ["git", "-C", str(alias_dir), "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+     "commit", "-qm", "init"], check=True,
+)
+alias_sha = subprocess.check_output(["git", "-C", str(alias_dir), "rev-parse", "--verify", "HEAD"], text=True).strip()
+alias_plan = tmp / "alias-plan.json"
+alias_plan.write_text(json.dumps({
+    "schema_version": 1,
+    "commit_sha": alias_sha,
+    "mode": "focused",
+    "unit_only": True,
+    "suites": ["tests/unit/test-suite-reachability.sh", "tests/unit/alias/test-escape.sh"],
+}) + "\n", encoding="utf-8")
+alias_res = subprocess.run(
+    ["bash", str(alias_dir / "scripts/ci-changed.sh"), "--list", "--execute-plan", str(alias_plan)],
+    capture_output=True, text=True,
+)
+assert alias_res.returncode == 2, (alias_res.returncode, alias_res.stdout, alias_res.stderr)
 
 sym_plan = tmp / "sym-plan.json"
 sym_plan.symlink_to(written)
@@ -421,16 +454,17 @@ conflict_res = subprocess.run(
 )
 assert conflict_res.returncode == 2, conflict_res.returncode
 
-# Full plan executes make test-unit-deep when --unit-only is passed.
+# Full unit-only plan restores unit_only scope even when --unit-only is omitted on CLI.
 full_plan = tmp / "full-plan.json"
 full_plan.write_text(json.dumps({
     "schema_version": 1, "commit_sha": head_sha, "mode": "full", "unit_only": True, "suites": []
 }) + "\n", encoding="utf-8")
-full_res = subprocess.run(
-    ["bash", str(selector), "--list", "--unit-only", "--skip-smoke", "--execute-plan", str(full_plan)],
-    capture_output=True, text=True,
-)
-assert full_res.returncode == 0 and "Mode: full" in full_res.stdout and "Command: make test-unit-deep" in full_res.stdout, full_res.stdout
+for extra_flags in (["--unit-only", "--skip-smoke"], ["--skip-smoke"]):
+    full_res = subprocess.run(
+        ["bash", str(selector), "--list", *extra_flags, "--execute-plan", str(full_plan)],
+        capture_output=True, text=True,
+    )
+    assert full_res.returncode == 0 and "Mode: full" in full_res.stdout and "Command: make test-unit-deep" in full_res.stdout, (extra_flags, full_res.stdout)
 PLAN_TEST
 then test_pass; else test_fail "SHA-bound changed-scope plan validation failed"; fi
 
@@ -465,7 +499,16 @@ PY
 head_sha="$(git -C "$PROJECT_ROOT" rev-parse --verify HEAD)"
 cat > "$classifier_bin/git" <<'SH'
 #!/usr/bin/env bash
+if [[ "$1" == rev-parse && "$2" == --verify && "$3" == --quiet && "$4" == HEAD^2 ]]; then
+    [[ "${TEST_IS_MERGE_HEAD:-false}" == "true" ]] && exit 0
+    exit 1
+fi
 if [[ "$1" == diff && "$2" == --name-only ]]; then
+    if [[ "${TEST_IS_MERGE_HEAD:-false}" == "true" ]]; then
+        [[ "$3" == "HEAD^1" && "$4" == "HEAD" ]] || exit 1
+    else
+        [[ "$3" == "base" && "$4" == "HEAD" ]] || exit 1
+    fi
     printf '%s\n' "$TEST_CHANGED_FILES"
     exit 0
 fi
@@ -477,37 +520,39 @@ exit 1
 SH
 chmod +x "$classifier_bin/git"
 classification_failed=false
-for changed in '' 'mcp-server/package.json' 'scripts/helpers/octo-model-config.sh' \
-    'scripts/lib/council.sh' 'scripts/lib/review.sh' 'README.md' $'README.md\nmcp-server/package.json'; do
-    output="$TEST_TMP_DIR/classification.out"
-    : > "$output"
-    case "$changed" in
-        ''|*mcp-server/*|scripts/helpers/*|scripts/lib/council.sh) expected=true ;;
-        *) expected=false ;;
-    esac
-    if ! (cd "$PROJECT_ROOT" && PATH="$classifier_bin:$PATH" TEST_CHANGED_FILES="$changed" \
-        TEST_HEAD_SHA="$head_sha" RUNNER_TEMP="$TEST_TMP_DIR" \
-        GITHUB_OUTPUT="$output" bash -eo pipefail "$classifier_script") ||
-       ! grep -qx "full_unit=$expected" "$output"; then
-        test_fail "hosted classifier selected the wrong unit lane for $changed"
-        classification_failed=true
-        break
-    fi
-    plan_line="$(sed -n 's/^changed_plan=//p' "$output")"
-    if [[ "$expected" == "false" ]]; then
-        plan_tmp="$TEST_TMP_DIR/classified-plan.json"
-        printf '%s\n' "$plan_line" > "$plan_tmp"
-        if [[ -z "$plan_line" ]] ||
-           ! bash "$CI_CHANGED" --list --unit-only --skip-smoke --execute-plan "$plan_tmp" >/dev/null 2>&1; then
-            test_fail "hosted classifier emitted an unusable changed_plan for $changed: $plan_line"
+for merge_mode in false true; do
+    for changed in '' 'mcp-server/package.json' 'scripts/helpers/octo-model-config.sh' \
+        'scripts/lib/council.sh' 'scripts/lib/review.sh' 'README.md' $'README.md\nmcp-server/package.json'; do
+        output="$TEST_TMP_DIR/classification.out"
+        : > "$output"
+        case "$changed" in
+            ''|*mcp-server/*|scripts/helpers/*|scripts/lib/council.sh) expected=true ;;
+            *) expected=false ;;
+        esac
+        if ! (cd "$PROJECT_ROOT" && PATH="$classifier_bin:$PATH" TEST_IS_MERGE_HEAD="$merge_mode" \
+            TEST_CHANGED_FILES="$changed" TEST_HEAD_SHA="$head_sha" RUNNER_TEMP="$TEST_TMP_DIR" \
+            GITHUB_OUTPUT="$output" bash -eo pipefail "$classifier_script") ||
+           ! grep -qx "full_unit=$expected" "$output"; then
+            test_fail "hosted classifier selected the wrong unit lane (merge=$merge_mode) for $changed"
             classification_failed=true
-            break
+            break 2
         fi
-    elif [[ -n "$plan_line" ]]; then
-        test_fail "hosted classifier emitted a non-empty changed_plan for full-lane input $changed"
-        classification_failed=true
-        break
-    fi
+        plan_line="$(sed -n 's/^changed_plan=//p' "$output")"
+        if [[ "$expected" == "false" ]]; then
+            plan_tmp="$TEST_TMP_DIR/classified-plan.json"
+            printf '%s\n' "$plan_line" > "$plan_tmp"
+            if [[ -z "$plan_line" ]] ||
+               ! bash "$CI_CHANGED" --list --unit-only --skip-smoke --execute-plan "$plan_tmp" >/dev/null 2>&1; then
+                test_fail "hosted classifier emitted an unusable changed_plan (merge=$merge_mode) for $changed: $plan_line"
+                classification_failed=true
+                break 2
+            fi
+        elif [[ -n "$plan_line" ]]; then
+            test_fail "hosted classifier emitted a non-empty changed_plan (merge=$merge_mode) for full-lane input $changed"
+            classification_failed=true
+            break 2
+        fi
+    done
 done
 [[ "$classification_failed" == true ]] || test_pass
 
