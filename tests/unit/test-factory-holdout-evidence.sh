@@ -1347,6 +1347,76 @@ for saved_maturity in skeleton draft; do
     fi
 done
 
+for startup_phase in maturity metadata approval ci-handoff; do
+    test_case "Factory stops when the saved specification changes during startup ($startup_phase)"
+    if (
+        source "$PROJECT_ROOT/scripts/lib/factory-spec.sh"
+        mkdir -p "$TEST_TMP_DIR/startup-$startup_phase" && cd "$TEST_TMP_DIR/startup-$startup_phase" || exit 1
+        printf '## Purpose\nOriginal input.\n## Behaviors\nOriginal behavior.\n' > spec.md
+        _BOX_TOP='' _BOX_MID='' _BOX_BOT='' MAGENTA='' CYAN=''
+        OCTOPUS_FACTORY_SATISFACTION_TARGET=0.90
+        eval "$(declare -f assess_spec_maturity | sed '1s/^assess_spec_maturity/original_assess_spec_maturity/')"
+        eval "$(declare -f parse_factory_spec | sed '1s/^parse_factory_spec/original_parse_factory_spec/')"
+        assess_spec_maturity() {
+            original_assess_spec_maturity "$@" || return 1
+            if [[ "$startup_phase" == maturity ]]; then
+                printf '\n## Actors\nChanged after assessment.\n' >> "$1"
+            fi
+        }
+        parse_factory_spec() {
+            original_parse_factory_spec "$@" || return 1
+            if [[ "$startup_phase" == metadata ]]; then
+                printf '\n## Actors\nChanged after metadata was saved.\n' >> "$2/spec.md"
+            fi
+        }
+        score_nlspec_quality() { touch provider-called; return 1; }
+        display_workflow_cost_estimate() {
+            touch approval-requested || return 1
+            if [[ "$startup_phase" == approval ]]; then
+                archives=(.octo/factory/*/spec.md)
+                printf '\n' >> "${archives[0]}"
+            fi
+        }
+        echo() {
+            if [[ "$startup_phase" == ci-handoff && "$*" == *'Satisfaction target: '* ]]; then
+                local archives=(.octo/factory/*/spec.md)
+                printf '\n' >> "${archives[0]}" || return 1
+            fi
+            builtin echo "$@"
+        }
+        ci_mode=false
+        [[ "$startup_phase" != ci-handoff ]] || ci_mode=true
+        rc=0
+        factory_run spec.md 0.20 0 "$ci_mode" > output 2>&1 || rc=$?
+        archives=(.octo/factory/*/spec.md)
+        [[ "$rc" == 1 && ! -e provider-called && ${#archives[@]} == 1 ]] &&
+            grep -Fq 'missing or changed saved specification' output &&
+            case "$startup_phase" in
+                maturity)
+                    grep -Fq 'Changed after assessment' "${archives[0]}" &&
+                        [[ ! -e approval-requested && ! -e "${archives[0]%/*}/session.json" ]]
+                    ;;
+                metadata)
+                    grep -Fq 'Changed after metadata was saved' "${archives[0]}" &&
+                        [[ ! -e approval-requested && -f "${archives[0]%/*}/session.json" ]]
+                    ;;
+                approval|ci-handoff)
+                    printf '\n' >> spec.md
+                    if [[ "$startup_phase" == approval ]]; then
+                        [[ -e approval-requested ]] || exit 1
+                    else
+                        [[ ! -e approval-requested ]] || exit 1
+                    fi
+                    [[ -f "${archives[0]%/*}/session.json" ]] && cmp -s spec.md "${archives[0]}"
+                    ;;
+            esac
+    ); then
+        test_pass
+    else
+        test_fail "Factory accepted a different specification for startup and scoring"
+    fi
+done
+
 test_case "Factory keeps using the archived spec if the original changes during scoring"
 if (
     source "$PROJECT_ROOT/scripts/lib/factory-spec.sh"

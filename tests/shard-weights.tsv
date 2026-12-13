@@ -113,6 +113,7 @@ unit/test-ensure-plugin-root.sh	11
 unit/test-ci-changed.sh	10
 unit/test-claude-native-integrations.sh	10
 unit/test-dispatch-plan.sh	10
+unit/test-hook-golden-parity.test.mjs	10
 unit/test-openai-compatible-agent.sh	10
 unit/test-readme-release-sync.sh	10
 unit/test-tangle-worktree-evidence.sh	10
