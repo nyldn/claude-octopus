@@ -210,13 +210,18 @@ run_holdout_tests() {
 
     log INFO "Running holdout tests against implementation..."
 
-    # Gather implementation context (recent files modified)
-    local impl_context=""
-    local recent_files
-    recent_files=$(git diff --name-only HEAD~5 HEAD 2>/dev/null | head -20) || true
-    if [[ -n "$recent_files" ]]; then
-        impl_context="Recently modified files:
+    # The supervised stage supplies its full checkout manifest after the
+    # expected spec. Keep the existing recent-file hint for autonomous runs.
+    local impl_context="" recent_files
+    if [[ $# -ge 4 ]]; then
+        impl_context="$4"
+    else
+        recent_files=$(git diff --name-only HEAD~5 HEAD 2>/dev/null | head -20) || true
+        if [[ -n "$recent_files" ]]; then
+            impl_context="Recently modified files:
 $recent_files"
+            impl_context="${impl_context:0:3000}"
+        fi
     fi
 
     local holdout_prompt="You are a QA reviewer evaluating whether an implementation satisfies test scenarios.
@@ -225,7 +230,7 @@ $recent_files"
 ${holdout_content}
 
 ## Implementation Context
-${impl_context:0:3000}
+${impl_context}
 
 For EACH scenario, evaluate:
 - **PASS**: Implementation clearly satisfies the scenario
@@ -249,6 +254,11 @@ After all scenarios, output:
     # nonempty output, and try the next provider after failures or empty results.
     # Both the holdout prompt and the evaluator reply must be complete.
     local eval_result="" evaluator
+    if [[ $# -ge 4 ]]; then
+        holdout_prompt+="
+Inspect the current checkout without editing files. Retain the original scenario numbers.
+Every verdict must include a separate **Evidence:** line citing specific implementation or test evidence."
+    fi
     for evaluator in agy codex claude; do
         eval_result=$(OCTOPUS_OVERSIZE_STRATEGY=fail run_agent_sync \
             "$evaluator" "$holdout_prompt" "${TIMEOUT:-300}" "qa-reviewer" "factory" "" require-complete 2>/dev/null) ||
@@ -335,6 +345,9 @@ After all scenarios, output:
             return 1
         fi
         holdout_score="$verdict_score"
+    elif [[ $# -ge 4 ]]; then
+        log ERROR "Supervised holdout evaluation requires an explicit verdict for every scenario"
+        return 1
     elif [[ "$holdout_count" -gt 1 ]]; then
         log ERROR "Multiple holdout scenarios require one verdict per scenario"
         return 1

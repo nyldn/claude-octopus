@@ -536,6 +536,14 @@ constraint_adherence: X.XX
 quality: X.XX
 justification: <2-3 sentences>"
 
+    if [[ $# -ge 5 ]]; then
+        scoring_prompt+="
+
+## Implementation Context
+$5
+Inspect this checkout without editing files. Cite concrete evidence from the implementation."
+    fi
+
     local scoring_result="" evaluator evaluator_status
     for evaluator in claude-sonnet claude; do
         evaluator_status=0
@@ -684,6 +692,10 @@ generate_factory_report() {
         holdout_note=$'\n'"**Requested holdout ratio:** $requested_ratio"
     fi
 
+    local implementation_step='**Embrace Workflow** — Full 4-phase implementation (discover → define → develop → deliver)'
+    if [[ "${7:-}" == --supervised ]]; then
+        implementation_step='**External implementation** — Evaluated the checkout supplied by the supervisor'
+    fi
     cat > "$run_dir/factory-report.md" << REPORTEOF || return 1
 # Dark Factory Report
 
@@ -722,7 +734,7 @@ generate_factory_report() {
 1. **Parse Spec** — Extracted behaviors, constraints, satisfaction target
 2. **Generate Scenarios** — Multi-provider scenario generation from spec
 3. **Split Holdout** — Rounded the requested ratio, keeping at least one scenario in each group
-4. **Embrace Workflow** — Full 4-phase implementation (discover → define → develop → deliver)
+4. $implementation_step
 5. **Holdout Tests** — Blind evaluation against withheld scenarios
 6. **Satisfaction Scoring** — Weighted multi-dimension assessment
 7. **Report** — This document

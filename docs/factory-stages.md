@@ -1,0 +1,69 @@
+# Supervised Factory stages
+
+An external supervisor can use Factory to prepare scenarios, implement in its own
+worktree, run its tests, then evaluate that exact checkout. Neither stage invokes
+Embrace, starts an implementation, commits or retries. The existing `factory`
+command still owns a complete autonomous workflow.
+
+## Prepare once
+
+Run at a Git checkout root. Use absolute paths and a private parent directory
+outside all source and implementation worktrees. Both stages require explicit
+`--ci` approval for non-interactive provider use. The directories given to
+`--out` must be new.
+
+```sh
+base=$(git rev-parse HEAD)
+private=$(mktemp -d)
+"$octopus/scripts/orchestrate.sh" factory-prepare --ci \
+  --spec "$PWD/feature.md" --out "$private/prepared" --holdout-ratio 0.20
+digest=$(python3 -I -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' \
+  "$private/prepared/preparation.json")
+```
+
+The normal maturity, quality and scenario gates apply. An unusable specification
+(Skeleton or a complete quality score below 75) returns 65. Provider or evidence
+failures return a nonzero status. A successful stage writes `preparation.json`
+with schema version 1, the target, quality verdict, requested ratio, visible and
+held-out IDs and SHA-256 digests of the five input files. Keep the digest of
+this manifest in the supervisor's trusted state. Preparation refuses a
+visible and withheld copy of the same scenario after normalizing scenario
+numbers, whitespace and case. Semantic variations still require review.
+
+Pass the approved specification and `scenarios-visible.md` to the implementer.
+Keep the rest private. Separate directories prevent accidental inclusion in
+prompts and commits. Supervisors that need enforced isolation must also restrict
+the implementer's filesystem access.
+
+## Evaluate the delivered checkout
+
+Change into the actual output worktree and run mechanical tests there first.
+Use the base captured at preparation and the exact head after implementation.
+A supervisor can repeat this command with a fresh output directory and the
+original digest after an interruption.
+
+```sh
+cd "$output_worktree"
+"$octopus/scripts/orchestrate.sh" factory-evaluate --ci \
+  --prepared "$private/prepared" --digest "$digest" \
+  --base "$base" --head "$(git rev-parse HEAD)" --out "$private/evaluation-1"
+jq '{checkout, holdouts, scores}' "$private/evaluation-1/evaluation.json"
+```
+
+The evaluator verifies the split, copies its inputs into a new directory and
+checks the checkout before and after each evaluator. The context includes the
+base, head, changed paths since the base and non-ignored untracked paths.
+The fingerprint covers HEAD, binary working and staged diffs plus the paths,
+modes and contents of non-ignored untracked files. A context over 64 KiB is
+rejected before provider use. Every withheld scenario needs its original
+numeric ID, a verdict and an evidence line. The Markdown report identifies the
+external implementation.
+
+Consume `evaluation.json` only after exit zero. The version 1 result binds
+`preparationSha256` to `checkout`, `holdouts` and `scores`. The weighted verdict
+may be `PASS`, `WARN` or `FAIL` on a successful evaluation. Supervisors should
+check the verdict, individual required cases, independent test results and
+checkout identity before deciding whether to deliver. Provider assessments
+are qualitative evidence. They cannot establish that a test command passed.
+Retain failed attempts for diagnostics and never select a run by modification
+time.

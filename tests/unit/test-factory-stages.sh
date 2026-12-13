@@ -1,0 +1,119 @@
+#!/usr/bin/env bash
+# Real Git checkouts and Factory parsers, with only provider output stubbed.
+set -euo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+ROOT="$(cd "$HERE/../.." && pwd -P)"
+source "$HERE/../helpers/test-framework.sh"
+source "$ROOT/scripts/lib/factory-spec.sh"
+source "$ROOT/scripts/lib/factory.sh"
+source "$ROOT/scripts/lib/factory-stages.sh"
+test_suite "Supervised Factory stages"
+
+PROJECT_ROOT="$TEST_TMP_DIR/source"
+OCTOPUS_FACTORY_SATISFACTION_TARGET=0.90
+mkdir -p "$PROJECT_ROOT"
+git -C "$PROJECT_ROOT" init -q
+git -C "$PROJECT_ROOT" -c user.name=Tester -c user.email=test@example.invalid commit --allow-empty -qm initial
+base=$(git -C "$PROJECT_ROOT" rev-parse HEAD)
+spec="$TEST_TMP_DIR/spec.md"
+printf '## Purpose\nMake a greeting.\n## Behaviors\n### Greet\nAccept a name.\n## Acceptance\nHandle blanks.\n' > "$spec"
+log() { printf '%s\n' "$*" >&2; }
+run_agent_sync() {
+    echo "$4" >> "$TEST_TMP_DIR/calls"
+    case "$4" in
+        spec-quality-analyst)
+            printf '%s\n' '{"completeness":1,"clarity":1,"testability":1,"feasibility":1,"specificity":1,"structure":1,"consistency":1,"behavioral_coverage":1,"constraint_clarity":1,"dependency_completeness":1,"acceptance_criteria":1,"complexity_match":1}' ;;
+        qa-engineer)
+            [[ "$1" == codex || "${fixture:-}" == overlap ]] || return 1
+            printf '### Scenario 1: named greeting\nAccept a name.\n### Scenario 2: empty name\nUse a default name.\n' ;;
+        qa-reviewer|evaluator)
+            [[ "$PWD" == "$TEST_TMP_DIR/output" && "$2" == *greeting.txt* && "$2" == *test.txt* ]] || return 1
+            [[ "$7" == require-complete ]] || return 1
+            if [[ "$4" == evaluator ]]; then
+                printf 'behavior_coverage: 1\nconstraint_adherence: 1\nquality: 1\n'
+            elif [[ "${fixture:-}" == truncated ]]; then
+                printf '### Scenario 2: empty name\n**Verdict:** PASS\n**Evidence:** Partial result.\n'
+                return 65
+            elif [[ "${fixture:-}" == changed-spec && "$1" == agy ]]; then
+                echo changed >> "$TEST_TMP_DIR/changed-spec/spec.md"
+                return 1
+            elif [[ "${fixture:-}" == summary ]]; then
+                printf 'Score: 1\n'
+            else
+                if [[ "${fixture:-}" == mutate ]]; then echo changed >> test.txt; fi
+                printf '### Scenario 2: empty name\n**Verdict:** %s\n' "${verdict:-PASS}"
+                if [[ "${fixture:-}" != missing ]]; then echo '**Evidence:** The greeting in greeting.txt covers this case.'; fi
+            fi ;;
+        *) return 1 ;;
+    esac
+}
+
+prepared="$TEST_TMP_DIR/prepared"
+prepare() { factory_stage factory-prepare --out "$prepared" --spec "$spec" "$@"; }
+test_case "stages require explicit approval and an exclusive output outside the checkout"
+if ! prepare && ! factory_stage factory-prepare --ci --spec "$spec" --out "$PROJECT_ROOT/private" &&
+    DRY_RUN=true prepare --ci && [[ ! -e "$prepared" && ! -e "$TEST_TMP_DIR/calls" ]]; then
+    test_pass
+else test_fail "stages ran before admission"; fi
+
+test_case "prepare freezes the split without invoking implementation"
+if prepare --ci && ! prepare --ci &&
+    jq -e '.stage=="prepared" and .visibleIds==["1"] and .holdoutIds==["2"] and .target==0.90' "$prepared/preparation.json" >/dev/null &&
+    ! grep -q 'empty name' "$prepared/scenarios-visible.md" && ! grep -Eq 'qa-reviewer|evaluator' "$TEST_TMP_DIR/calls"; then
+    test_pass
+else test_fail "missing Factory preparation"; fi
+
+digest=$(python3 -I -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$prepared/preparation.json")
+git -C "$PROJECT_ROOT" worktree add -q -b attempt "$TEST_TMP_DIR/output"
+PROJECT_ROOT="$TEST_TMP_DIR/output"
+echo greeting > "$PROJECT_ROOT/greeting.txt"
+git -C "$PROJECT_ROOT" add greeting.txt
+git -C "$PROJECT_ROOT" -c user.name=Tester -c user.email=test@example.invalid commit -qm greeting
+head=$(git -C "$PROJECT_ROOT" rev-parse HEAD)
+echo draft > "$PROJECT_ROOT/test.txt"
+evaluate() {
+    factory_stage factory-evaluate --ci --out "$TEST_TMP_DIR/$1" --prepared "$prepared" \
+        --digest "$digest" --base "$base" --head "${2:-$head}"
+}
+test_case "the evaluator sees the supplied worktree, full delta and the sealed holdout"
+if evaluate first &&
+    jq -e '.scores.verdict=="PASS" and .holdouts[0].id=="2" and .checkout.changedFiles==["greeting.txt","test.txt"]' "$TEST_TMP_DIR/first/evaluation.json" >/dev/null &&
+    grep -q 'External implementation' "$TEST_TMP_DIR/first/factory-report.md"; then
+    test_pass
+else test_fail "evaluation contract incomplete"; fi
+
+test_case "a new evaluation reuses the split and reports failure independently of process exit"
+if verdict=FAIL evaluate retry && jq -e '.scores.verdict=="FAIL" and .scores.holdout_pass_rate==0' "$TEST_TMP_DIR/retry/evaluation.json" >/dev/null &&
+    [[ $(grep -c '^spec-quality-analyst$' "$TEST_TMP_DIR/calls") == 1 ]]; then
+    test_pass
+else test_fail "evaluation replay re-prepared or hid a failing result"; fi
+
+for problem in summary missing truncated changed-spec mutate; do
+    test_case "incomplete or changing evidence cannot produce a result ($problem)"
+    if ! fixture="$problem" evaluate "$problem" && [[ ! -e "$TEST_TMP_DIR/$problem/evaluation.json" ]]; then
+        test_pass
+    else test_fail "published an unbound result"; fi
+done
+
+test_case "evaluation rejects a preparation inside the implementation checkout"
+cp -R "$prepared" "$PROJECT_ROOT/inside"
+if ! prepared="$PROJECT_ROOT/inside" evaluate inside; then
+    test_pass
+else test_fail "accepted private inputs inside the checkout"; fi
+
+test_case "stale commits, digests and changed files stop before provider use"
+count=$(wc -l < "$TEST_TMP_DIR/calls")
+if ! evaluate wrong-head "$base" && ! digest=invalid evaluate wrong-digest &&
+    echo tampered >> "$prepared/scenarios-holdout.md" && ! evaluate wrong-split &&
+    [[ $(wc -l < "$TEST_TMP_DIR/calls") == "$count" ]]; then
+    test_pass
+else test_fail "invalidated context reached evaluation"; fi
+
+test_case "copies across providers cannot put the same scenario into both partitions"
+if ! fixture=overlap prepared="$TEST_TMP_DIR/duplicate" prepare --ci &&
+    [[ -s "$TEST_TMP_DIR/duplicate/scenarios-holdout.md" && ! -e "$TEST_TMP_DIR/duplicate/preparation.json" ]]; then
+    test_pass
+else test_fail "sealed duplicate examples across visible and private sets"; fi
+
+test_summary

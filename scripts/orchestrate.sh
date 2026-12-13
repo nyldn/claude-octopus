@@ -2077,17 +2077,7 @@ do_release() {
 # DARK FACTORY MODE — Spec-in, software-out autonomous pipeline (v8.25.0)
 # Issue #37: E19 (Scenario Holdout) + E21 (Satisfaction Scoring) + E22 (Factory)
 # ═══════════════════════════════════════════════════════════════════════════
-
-
-
-
-# [EXTRACTED to lib/factory.sh]
-
-# [EXTRACTED to lib/factory-spec.sh]
-
-
-
-# [EXTRACTED to lib/factory.sh]
+# See lib/factory.sh, lib/factory-spec.sh and lib/factory-stages.sh.
 
 # [EXTRACTED to lib/debate.sh] — grapple_debate
 # [EXTRACTED to lib/testing.sh] — squeeze_test
@@ -2730,6 +2720,10 @@ case "$COMMAND" in
         rm -f "${RESULTS_DIR}/probe-needs-synthesis-${synth_task_group}.marker"
         log INFO "Synthesis complete, marker cleaned up"
         ;;
+    factory-prepare|factory-evaluate)
+        source "${SCRIPT_DIR}/lib/factory-stages.sh"
+        factory_stage "$COMMAND" "$@"
+        ;;
     factory|dark-factory)
         # Dark Factory: spec-in, software-out autonomous pipeline (v8.25.0)
         if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
@@ -2742,6 +2736,7 @@ case "$COMMAND" in
             echo "  --holdout-ratio N      Holdout ratio 0.0-1.0 (default: 0.20)"
             echo "  --max-retries N        Max retry attempts on failure (default: 1)"
             echo "  --ci                   Non-interactive CI mode (skip approval gate)"
+            echo "  For a supervised implementation, see factory-prepare --help and factory-evaluate --help."
             echo ""
             echo "Examples:"
             echo "  $(basename "$0") factory --spec spec.md"

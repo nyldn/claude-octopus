@@ -147,6 +147,8 @@ unit/test-review-external-cli-unwrap.sh	6
 unit/test-session-state-resilience.sh	6
 unit/test-workflow-feature-contracts.sh	6
 unit/test-fable5-mode.sh	5
+# Initial weight from a local Linux run, pending hosted timings.
+unit/test-factory-stages.sh	5
 unit/test-hook-err-traps.sh	5
 unit/test-probe-single.sh	5
 unit/test-refinement-judge.sh	5

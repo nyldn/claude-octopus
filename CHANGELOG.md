@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### Added
+
+- Supervisors can prepare Factory scenarios once and evaluate the resulting
+  Git checkout after their own implementation and tests. The new
+  [Factory stages](docs/factory-stages.md) preserve the original scenario
+  split across evaluation retries.
+
 ## [11.33.6] - 2026-12-11
 
 ### Fixed
