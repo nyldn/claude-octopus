@@ -522,6 +522,56 @@ def validate_tier2_manifests(root: Path, errors: list[str]) -> None:
                     validate_skills_dir_tree("package.json (pi.skills)", entry)
 
 
+    # 6. OpenCode / Kilo root opencode.json (required once the .opencode/ package ships)
+    opencode_rel = "opencode.json"
+    opencode_path = root / opencode_rel
+    if not opencode_path.exists() and not opencode_path.is_symlink():
+        if (root / ".opencode").exists():
+            errors.append(f"{opencode_rel}: missing; required for the OpenCode / Kilo integration")
+    else:
+        opencode_data = load_tier2_obj(opencode_rel)
+        if opencode_data is not None:
+            validate_opencode_config(root, opencode_rel, opencode_data, errors)
+
+
+OPENCODE_SCHEMA_URL = "https://opencode.ai/config.json"
+OPENCODE_FORBIDDEN_KEYS = ("hooks", "hooksFile", "hooksPath", "plugin", "plugins")
+
+
+def validate_opencode_config(root: Path, rel_path: str, data: dict, errors: list[str]) -> None:
+    for forbidden in OPENCODE_FORBIDDEN_KEYS:
+        if forbidden in data:
+            errors.append(f"{rel_path}: OpenCode config must not bundle hooks or plugins ({forbidden})")
+    if data.get("$schema") != OPENCODE_SCHEMA_URL:
+        errors.append(f"{rel_path}: $schema must be {OPENCODE_SCHEMA_URL}")
+    for key, required, expect_dir in (
+        ("instructions", "portable/OCTOPUS.md", False),
+        ("skills", "portable-skills", True),
+    ):
+        entries = data.get(key)
+        if (
+            not isinstance(entries, list)
+            or not entries
+            or not all(isinstance(e, str) and e for e in entries)
+        ):
+            errors.append(f"{rel_path}: {key} must be a non-empty array of relative path strings")
+            continue
+        normalized = [e[2:] if e.startswith("./") else e for e in entries]
+        if required not in normalized:
+            errors.append(f"{rel_path}: {key} must include {required}")
+        for entry, norm in zip(entries, normalized):
+            if key == "skills" and (
+                norm.rstrip("/") in {"skills", ".claude/skills"}
+                or norm.startswith(("skills/", ".claude/skills/"))
+            ):
+                errors.append(f"{rel_path}: skills must not expose Claude-specific skills: {entry}")
+                continue
+            validate_safe_rel_path(
+                root, f"{rel_path} ({key})", entry, errors,
+                expect_dir=expect_dir, expect_file=not expect_dir,
+            )
+
+
 def validate_json_files(root: Path, errors: list[str]) -> None:
     candidates = [
         root / ".codex-plugin" / "plugin.json",

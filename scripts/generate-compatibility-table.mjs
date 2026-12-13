@@ -146,6 +146,57 @@ export function loadAdapterRegistry(root = DEFAULT_ROOT) {
 }
 
 /**
+ * Validate the root OpenCode/Kilo opencode.json: hook/plugin-free, strict
+ * schema URL, and contained non-symlink portable instructions/skills paths
+ * that never expose Claude-specific skills/.
+ * @param {string} root
+ * @param {string} label
+ * @param {Record<string, any>} parsed
+ * @param {string[]} errors
+ */
+function validateOpencodeManifest(root, label, parsed, errors) {
+    for (const key of ['plugin', 'plugins']) {
+        if (Object.hasOwn(parsed, key)) {
+            errors.push(`${label} must not declare ${key}`);
+        }
+    }
+    if (parsed.$schema !== 'https://opencode.ai/config.json') {
+        errors.push(`${label} $schema must be https://opencode.ai/config.json`);
+    }
+    const realRoot = fs.realpathSync(root);
+    for (const [key, required, wantDir] of [['instructions', 'portable/OCTOPUS.md', false], ['skills', 'portable-skills', true]]) {
+        const entries = parsed[key];
+        if (!Array.isArray(entries) || entries.length === 0 || !entries.every((e) => typeof e === 'string' && e)) {
+            errors.push(`${label} ${key} must be a non-empty array of relative paths`);
+            continue;
+        }
+        const normalized = entries.map((e) => e.replace(/^\.\//, '').replace(/\/+$/, ''));
+        if (!normalized.includes(required)) {
+            errors.push(`${label} ${key} must include ${required}`);
+        }
+        for (const entry of normalized) {
+            if (key === 'skills' && /^(?:\.claude\/)?skills(?:\/|$)/.test(entry)) {
+                errors.push(`${label} skills must not expose Claude-specific skills: ${entry}`);
+                continue;
+            }
+            try {
+                const resolved = resolveRepoRelativePath(realRoot, entry);
+                if (resolved !== path.resolve(realRoot, entry)) {
+                    errors.push(`${label} ${key} must not traverse symlinks: ${entry}`);
+                } else {
+                    const st = fs.statSync(resolved, { throwIfNoEntry: false });
+                    if (!st || (wantDir ? !st.isDirectory() : !st.isFile())) {
+                        errors.push(`${label} ${key} target missing or wrong type: ${entry}`);
+                    }
+                }
+            } catch (err) {
+                errors.push(`${label} ${key}: ${err instanceof Error ? err.message : String(err)}`);
+            }
+        }
+    }
+}
+
+/**
  * Validate adapter registry invariants and shipped manifest contracts.
  * Throws an Error with all collected violations on failure.
  * @param {string} root
@@ -338,6 +389,9 @@ export function validateAdapterRegistry(root, registry) {
                                                 );
                                             }
                                         }
+                                    }
+                                    if (relPath === 'opencode.json') {
+                                        validateOpencodeManifest(root, `${label}: ${relPath}`, parsed, errors);
                                     }
                                     if (Array.isArray(parsed.plugins)) {
                                         parsed.plugins.forEach((entry, idx) => {

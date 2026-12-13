@@ -808,3 +808,96 @@ test('Phase 2 PR 2.3 static zero-hook Tier 2 manifests isolate Gemini/Qwen and D
         fs.rmSync(scratch, { recursive: true, force: true });
     }
 });
+
+test('Phase 2 PR 2.4 root opencode.json is static, zero-hook, portable-only, and validators fail closed on hook, null, escape, symlink, or Claude skills/ violations', () => {
+    // 1. Root opencode.json content, registry entry, and npm packaging.
+    const opencode = JSON.parse(fs.readFileSync(path.join(ROOT, 'opencode.json'), 'utf8'));
+    assert.deepEqual(opencode, {
+        $schema: 'https://opencode.ai/config.json',
+        instructions: ['portable/OCTOPUS.md'],
+        skills: ['portable-skills'],
+    });
+    for (const forbidden of ['hooks', 'hooksFile', 'hooksPath', 'plugin', 'plugins']) {
+        assert.equal(Object.hasOwn(opencode, forbidden), false, `opencode.json must not declare ${forbidden}`);
+    }
+    const entry = loadAdapterRegistry(ROOT).adapters.find((a) => a.id === 'opencode');
+    assert.deepEqual(entry.manifest_paths, ['opencode.json', '.opencode/INSTALL.md']);
+    assert.equal(entry.skills_dir, 'portable-skills');
+    assert.equal(entry.target_skills_dir, 'portable-skills');
+    assert.equal(entry.context_file, 'portable/OCTOPUS.md');
+    assert.equal(entry.bundled_hooks, false);
+    assert.equal(entry.hooks_manifest, null);
+    assert.equal(entry.implemented, true);
+    assert.equal(entry.status, 'static');
+    const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+    assert.ok(pkg.files.includes('opencode.json'), 'package.json files must include opencode.json');
+    const install = fs.readFileSync(path.join(ROOT, '.opencode', 'INSTALL.md'), 'utf8');
+    assert.ok(install.includes('octopus adapt opencode'), 'INSTALL.md must document octopus adapt opencode');
+    assert.ok(install.includes('octopus doctor --host opencode'));
+    assert.ok(!/ln -s|mklink/.test(install), 'INSTALL.md must not recommend symlinking Claude skills/');
+    assert.ok(!/[\u2013\u2014]/.test(install), 'INSTALL.md must avoid em and en dashes');
+
+    // 2. Scratch roots exercising both validators against bad opencode.json variants.
+    const validator = path.join(ROOT, 'scripts', 'validate-plugin-assembly.py');
+    const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'octo-opencode-val-'));
+    const registry = structuredClone(loadAdapterRegistry(ROOT));
+    registry.adapters = registry.adapters.filter((a) => a.id === 'opencode');
+    const mkRoot = (name, config) => {
+        const r = path.join(scratch, name);
+        fs.mkdirSync(path.join(r, '.claude-plugin'), { recursive: true });
+        fs.mkdirSync(path.join(r, '.opencode'), { recursive: true });
+        fs.mkdirSync(path.join(r, 'portable'), { recursive: true });
+        fs.mkdirSync(path.join(r, 'portable-skills', 'demo'), { recursive: true });
+        fs.mkdirSync(path.join(r, 'skills'), { recursive: true });
+        fs.writeFileSync(path.join(r, '.claude-plugin', 'plugin.json'), JSON.stringify({ name: 'demo', version: '1.0.0', description: 'demo' }));
+        fs.writeFileSync(path.join(r, '.opencode', 'INSTALL.md'), '# Install\n');
+        fs.writeFileSync(path.join(r, 'portable', 'OCTOPUS.md'), '# Portable\n');
+        fs.writeFileSync(path.join(r, 'portable-skills', 'demo', 'SKILL.md'), '---\nname: demo\ndescription: d\n---\n');
+        if (config !== undefined) {
+            fs.writeFileSync(path.join(r, 'opencode.json'), typeof config === 'string' ? config : JSON.stringify(config));
+        }
+        return r;
+    };
+    const runPy = (r) => spawnSync('python3', [validator, '--root', r], { encoding: 'utf8', timeout: 10000 });
+    const good = { $schema: 'https://opencode.ai/config.json', instructions: ['portable/OCTOPUS.md'], skills: ['portable-skills'] };
+    try {
+        const okRoot = mkRoot('ok', good);
+        assert.ok(!runPy(okRoot).stderr.includes('opencode.json'), runPy(okRoot).stderr);
+        assert.doesNotThrow(() => validateAdapterRegistry(okRoot, registry));
+
+        const missing = runPy(mkRoot('missing'));
+        assert.ok(missing.stderr.includes('opencode.json: missing; required'), missing.stderr);
+
+        const cases = [
+            ['null', 'null\n', /opencode\.json: manifest must be a JSON object/, /must contain a JSON object/],
+            ['hooks', { ...good, hooks: {} }, /must not bundle hooks or plugins \(hooks\)/, /must not declare hooks/],
+            ['hooksFile', { ...good, hooksFile: 'h.json' }, /\(hooksFile\)/, /must not declare hooksFile/],
+            ['hooksPath', { ...good, hooksPath: 'h' }, /\(hooksPath\)/, /must not declare hooksPath/],
+            ['plugin', { ...good, plugin: ['x'] }, /\(plugin\)/, /must not declare plugin/],
+            ['escape', { ...good, instructions: ['portable/OCTOPUS.md', '../outside.md'] }, /path escapes plugin root: \.\.\/outside\.md/, /escapes repository root/],
+            ['claude-skills', { ...good, skills: ['portable-skills', 'skills'] }, /must not expose Claude-specific skills: skills/, /must not expose Claude-specific skills/],
+            ['dot-claude-skills', { ...good, skills: ['portable-skills', '.claude/skills'] }, /Claude-specific skills/, /Claude-specific skills/],
+            ['no-portable', { ...good, instructions: ['README.md'] }, /instructions must include portable\/OCTOPUS\.md/, /instructions must include portable\/OCTOPUS\.md/],
+            ['bad-schema', { ...good, $schema: 'https://example.com' }, /\$schema must be/, /\$schema must be/],
+        ];
+        for (const [name, config, pyRe, jsRe] of cases) {
+            const r = mkRoot(name, config);
+            if (name === 'no-portable') {
+                fs.writeFileSync(path.join(r, 'README.md'), '# r\n');
+            }
+            const res = runPy(r);
+            assert.notEqual(res.status, 0, `${name}: validator must fail`);
+            assert.match(res.stderr, pyRe, `${name}: ${res.stderr}`);
+            assert.throws(() => validateAdapterRegistry(r, registry), jsRe, `${name}: registry must fail`);
+        }
+
+        if (process.platform !== 'win32') {
+            const symRoot = mkRoot('symlink', { ...good, skills: ['portable-skills', 'linked-skills'] });
+            fs.symlinkSync(path.join(symRoot, 'portable-skills'), path.join(symRoot, 'linked-skills'));
+            assert.match(runPy(symRoot).stderr, /symlink not allowed in packaged path: linked-skills/);
+            assert.throws(() => validateAdapterRegistry(symRoot, registry), /must not traverse symlinks: linked-skills/);
+        }
+    } finally {
+        fs.rmSync(scratch, { recursive: true, force: true });
+    }
+});

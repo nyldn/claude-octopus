@@ -887,3 +887,151 @@ test('octopus adapt and doctor --host reject a FIFO rule target without blocking
         fs.rmSync(scratch, { recursive: true, force: true });
     }
 });
+
+test('octopus adapt opencode/kilo merges opencode.json idempotently, preserves user keys and modes, and fails closed; doctor --host reports info/pass/fail', () => {
+    const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'octo-adapt-opencode-'));
+    const realRoot = fs.realpathSync(ROOT);
+    const instr = path.join(realRoot, 'portable', 'OCTOPUS.md');
+    const skills = path.join(realRoot, 'portable-skills');
+    const homeDir = path.join(scratch, 'home');
+    const proj = path.join(scratch, 'proj');
+    fs.mkdirSync(homeDir, { recursive: true });
+    fs.mkdirSync(proj, { recursive: true });
+    const env = cleanEnv({ HOME: homeDir });
+    const adapt = (args, dir = proj) => spawnSync(OCTOPUS_BIN, ['adapt', ...args, '--target-dir', dir, '--json'], { env, encoding: 'utf8', timeout: 10000 });
+    const doctor = (host, cwd = proj) => {
+        const res = spawnSync(OCTOPUS_BIN, ['doctor', '--host', host, '--json'], { cwd, env, encoding: 'utf8', timeout: 15000 });
+        assert.equal(res.status === 0 || res.status === 1, true, `doctor --host ${host}: ${res.stderr}`);
+        return JSON.parse(res.stdout).results.find((r) => r.name === 'host-adapter-config');
+    };
+    try {
+        // Unadapted doctor reports info for both opencode and kilo.
+        for (const host of ['opencode', 'kilo']) {
+            const c = doctor(host);
+            assert.equal(c.status, 'info', JSON.stringify(c));
+            assert.ok(c.detail.includes('octopus adapt opencode --project'));
+        }
+
+        // --dry-run creates nothing and reports create.
+        const dry = adapt(['kilo', '--project', '--dry-run']);
+        assert.equal(dry.status, 0, dry.stderr);
+        const dryJson = JSON.parse(dry.stdout);
+        assert.equal(dryJson.host, 'opencode');
+        assert.equal(dryJson.action, 'create');
+        assert.equal(dryJson.written, false);
+        assert.equal(dryJson.dry_run, true);
+        assert.equal(dryJson.bundled_hooks, false);
+        for (const key of ['name', 'tier', 'integration_mode', 'status', 'scope', 'root', 'target_path', 'invocation', 'instructions_path', 'skills_path', 'manifests', 'notes']) {
+            assert.ok(Object.hasOwn(dryJson, key), `missing JSON key ${key}`);
+        }
+        assert.equal(dryJson.instructions_path, instr);
+        assert.equal(dryJson.skills_path, skills);
+        assert.deepEqual(fs.readdirSync(proj), []);
+        const dryNested = adapt(['opencode', '--dry-run'], path.join(proj, 'not', 'yet'));
+        assert.equal(dryNested.status, 0, dryNested.stderr);
+        assert.equal(JSON.parse(dryNested.stdout).action, 'create');
+        assert.deepEqual(fs.readdirSync(proj), []);
+
+        // Create, then idempotent unchanged run leaves bytes and mtime alone.
+        const target = path.join(proj, 'opencode.json');
+        const created = JSON.parse(adapt(['opencode', '--project']).stdout);
+        assert.equal(created.action, 'create');
+        assert.equal(created.written, true);
+        assert.equal(created.target_path, path.join(fs.realpathSync(proj), 'opencode.json'));
+        assert.deepEqual(JSON.parse(fs.readFileSync(target, 'utf8')), {
+            $schema: 'https://opencode.ai/config.json', instructions: [instr], skills: [skills],
+        });
+        assert.ok(fs.readFileSync(target, 'utf8').endsWith('}\n'));
+        const before = fs.readFileSync(target);
+        const past = new Date(Date.now() - 60000);
+        fs.utimesSync(target, past, past);
+        const mtime = fs.statSync(target).mtimeMs;
+        const again = JSON.parse(adapt(['kilo']).stdout);
+        assert.equal(again.action, 'unchanged');
+        assert.equal(again.written, false);
+        assert.deepEqual(fs.readFileSync(target), before);
+        assert.equal(fs.statSync(target).mtimeMs, mtime);
+        assert.equal(doctor('kilo').status, 'pass');
+
+        // Merge preserves unrelated keys and existing entries without duplicating; mode is preserved.
+        const existing = { model: 'anthropic/claude', permission: { edit: 'ask' }, instructions: ['AGENTS.md'], skills: ['./local-skills', skills] };
+        fs.writeFileSync(target, JSON.stringify(existing), { mode: 0o600 });
+        fs.chmodSync(target, 0o600);
+        const merged = JSON.parse(adapt(['opencode']).stdout);
+        assert.equal(merged.action, 'update');
+        const mergedData = JSON.parse(fs.readFileSync(target, 'utf8'));
+        assert.equal(mergedData.$schema, 'https://opencode.ai/config.json');
+        assert.equal(mergedData.model, 'anthropic/claude');
+        assert.deepEqual(mergedData.permission, { edit: 'ask' });
+        assert.deepEqual(mergedData.instructions, ['AGENTS.md', instr]);
+        assert.deepEqual(mergedData.skills, ['./local-skills', skills]);
+        if (process.platform !== 'win32') {
+            assert.equal(fs.statSync(target).mode & 0o777, 0o600);
+        }
+        assert.equal(JSON.parse(adapt(['opencode']).stdout).action, 'unchanged');
+
+        // Existing $schema is kept; legacy skills object gains paths entry and keeps urls.
+        fs.writeFileSync(target, JSON.stringify({ $schema: 'https://example.test/s.json', skills: { paths: ['./local-skills'], urls: ['https://example.test/skills'] } }));
+        assert.equal(JSON.parse(adapt(['opencode']).stdout).action, 'update');
+        const legacy = JSON.parse(fs.readFileSync(target, 'utf8'));
+        assert.equal(legacy.$schema, 'https://example.test/s.json');
+        assert.deepEqual(legacy.skills, { paths: ['./local-skills', skills], urls: ['https://example.test/skills'] });
+        assert.deepEqual(legacy.instructions, [instr]);
+        assert.equal(doctor('opencode').status, 'pass');
+        fs.writeFileSync(target, JSON.stringify({ skills: { urls: ['https://example.test/skills'] } }));
+        adapt(['opencode']);
+        assert.deepEqual(JSON.parse(fs.readFileSync(target, 'utf8')).skills, { urls: ['https://example.test/skills'], paths: [skills] });
+
+        // Fail closed on malformed JSON, JSONC, trailing commas, bad types, and non-object roots.
+        for (const bad of [
+            '{"model": ',
+            '{\n  // comment\n  "model": "x"\n}\n',
+            '{"model": "x",}\n',
+            '[]\n',
+            'null\n',
+            JSON.stringify({ instructions: 'portable/OCTOPUS.md' }),
+            JSON.stringify({ instructions: [1] }),
+            JSON.stringify({ skills: 'portable-skills' }),
+            JSON.stringify({ skills: { paths: 'x' } }),
+        ]) {
+            fs.writeFileSync(target, bad);
+            const res = adapt(['opencode']);
+            assert.equal(res.status, 1, `must fail closed on ${bad}`);
+            assert.equal(fs.readFileSync(target, 'utf8'), bad, 'malformed file must be untouched');
+            assert.equal(doctor('opencode').status, 'fail', `doctor must fail on ${bad}`);
+        }
+        fs.rmSync(target);
+
+        // --user writes ~/.config/opencode/opencode.json; doctor passes from an unrelated project.
+        const userRes = spawnSync(OCTOPUS_BIN, ['adapt', 'opencode', '--user', '--json'], { cwd: proj, env, encoding: 'utf8', timeout: 10000 });
+        assert.equal(userRes.status, 0, userRes.stderr);
+        const userJson = JSON.parse(userRes.stdout);
+        assert.equal(userJson.scope, 'user');
+        assert.equal(userJson.action, 'create');
+        const userTarget = path.join(homeDir, '.config', 'opencode', 'opencode.json');
+        assert.deepEqual(JSON.parse(fs.readFileSync(userTarget, 'utf8')).instructions, [instr]);
+        assert.equal(doctor('opencode').status, 'pass');
+        fs.rmSync(path.join(homeDir, '.config', 'opencode'), { recursive: true });
+
+        if (process.platform !== 'win32') {
+            // Symlink target and escaping parent symlink are rejected, outside file untouched.
+            const outside = path.join(scratch, 'outside.json');
+            fs.writeFileSync(outside, '{}\n');
+            fs.symlinkSync(outside, target);
+            assert.equal(adapt(['opencode']).status, 1);
+            assert.equal(fs.readFileSync(outside, 'utf8'), '{}\n');
+            assert.equal(doctor('opencode').status, 'fail');
+            fs.rmSync(target);
+
+            const outsideDir = path.join(scratch, 'outside-dir');
+            fs.mkdirSync(outsideDir);
+            fs.symlinkSync(outsideDir, path.join(homeDir, '.config', 'opencode'));
+            const escRes = spawnSync(OCTOPUS_BIN, ['adapt', 'opencode', '--user'], { cwd: proj, env, encoding: 'utf8', timeout: 10000 });
+            assert.equal(escRes.status, 1);
+            assert.match(escRes.stderr, /escapes base directory/);
+            assert.deepEqual(fs.readdirSync(outsideDir), []);
+        }
+    } finally {
+        fs.rmSync(scratch, { recursive: true, force: true });
+    }
+});

@@ -1011,6 +1011,149 @@ function tsvSafe(value) {
     return String(value).replace(/[\t\r\n]+/g, ' ').trim();
 }
 
+export const OPENCODE_SCHEMA_URL = 'https://opencode.ai/config.json';
+
+/**
+ * Resolve the OpenCode/Kilo opencode.json base directory and relative path.
+ * @param {'project' | 'user'} scope
+ * @param {string} projectDir
+ * @param {string} homeDir
+ * @returns {{ baseDir: string, relPath: string }}
+ */
+function resolveOpencodeTargetParts(scope, projectDir, homeDir) {
+    return scope === 'user'
+        ? { baseDir: homeDir, relPath: path.join('.config', 'opencode', 'opencode.json') }
+        : { baseDir: projectDir, relPath: 'opencode.json' };
+}
+
+/**
+ * @param {unknown} value
+ * @returns {value is string[]}
+ */
+function isStringArray(value) {
+    return Array.isArray(value) && value.every((v) => typeof v === 'string');
+}
+
+/**
+ * Strictly parse an existing opencode.json, failing closed on JSONC, trailing
+ * commas, non-object roots, and unsupported instructions/skills shapes.
+ * @param {string} content
+ * @param {string} displayPath
+ * @returns {Record<string, any>}
+ */
+export function parseOpencodeConfig(content, displayPath) {
+    let data;
+    try {
+        data = JSON.parse(content);
+    } catch (e) {
+        throw new Error(
+            `malformed JSON in ${displayPath} (JSONC comments and trailing commas are not supported; fix or convert it first): ${e instanceof Error ? e.message : String(e)}`,
+        );
+    }
+    if (!data || typeof data !== 'object' || Array.isArray(data)) {
+        throw new Error(`${displayPath} must contain a JSON object`);
+    }
+    if (Object.hasOwn(data, 'instructions') && !isStringArray(data.instructions)) {
+        throw new Error(`${displayPath}: instructions must be an array of strings`);
+    }
+    if (Object.hasOwn(data, 'skills')) {
+        const skills = data.skills;
+        if (skills && typeof skills === 'object' && !Array.isArray(skills)) {
+            if (Object.hasOwn(skills, 'paths') && !isStringArray(skills.paths)) {
+                throw new Error(`${displayPath}: skills.paths must be an array of strings`);
+            }
+        } else if (!isStringArray(skills)) {
+            throw new Error(`${displayPath}: skills must be an array of strings or an object with paths/urls`);
+        }
+    }
+    return data;
+}
+
+/**
+ * True if list contains absPath, either verbatim or as a path relative to configDir.
+ * @param {string[] | undefined} list
+ * @param {string} absPath
+ * @param {string} configDir
+ * @returns {boolean}
+ */
+function opencodeListHasPath(list, absPath, configDir) {
+    return Array.isArray(list) && list.some((e) => e === absPath || (!path.isAbsolute(e) && !e.startsWith('~') && path.resolve(configDir, e) === absPath));
+}
+
+/**
+ * Return the skills path list from an already-validated opencode config.
+ * @param {Record<string, any>} data
+ * @returns {string[] | undefined}
+ */
+function opencodeSkillPaths(data) {
+    return Array.isArray(data.skills) ? data.skills : data.skills?.paths;
+}
+
+/**
+ * Non-destructively merge Octopus instructions and skills into opencode.json
+ * content. Unrelated keys are preserved; hook/plugin keys are never emitted.
+ * @param {string | null} existingContent
+ * @param {{ instructionsPath: string, skillsPath: string, configDir: string, displayPath: string }} opts
+ * @returns {{ content: string, action: 'create' | 'update' | 'unchanged' }}
+ */
+export function mergeOpencodeConfig(existingContent, opts) {
+    const { instructionsPath, skillsPath, configDir, displayPath } = opts;
+    if (existingContent === null) {
+        const fresh = { $schema: OPENCODE_SCHEMA_URL, instructions: [instructionsPath], skills: [skillsPath] };
+        return { content: `${JSON.stringify(fresh, null, 2)}\n`, action: 'create' };
+    }
+    let data = parseOpencodeConfig(existingContent, displayPath);
+    let changed = false;
+    if (!Object.hasOwn(data, '$schema')) {
+        data = { $schema: OPENCODE_SCHEMA_URL, ...data };
+        changed = true;
+    }
+    if (!Object.hasOwn(data, 'instructions')) {
+        data.instructions = [instructionsPath];
+        changed = true;
+    } else if (!opencodeListHasPath(data.instructions, instructionsPath, configDir)) {
+        data.instructions.push(instructionsPath);
+        changed = true;
+    }
+    if (!Object.hasOwn(data, 'skills')) {
+        data.skills = [skillsPath];
+        changed = true;
+    } else if (Array.isArray(data.skills)) {
+        if (!opencodeListHasPath(data.skills, skillsPath, configDir)) {
+            data.skills.push(skillsPath);
+            changed = true;
+        }
+    } else if (!Object.hasOwn(data.skills, 'paths')) {
+        data.skills.paths = [skillsPath];
+        changed = true;
+    } else if (!opencodeListHasPath(data.skills.paths, skillsPath, configDir)) {
+        data.skills.paths.push(skillsPath);
+        changed = true;
+    }
+    if (!changed) {
+        return { content: existingContent, action: 'unchanged' };
+    }
+    return { content: `${JSON.stringify(data, null, 2)}\n`, action: 'update' };
+}
+
+/**
+ * Resolve the absolute portable instructions and skills paths under the Octopus root.
+ * @param {string} physicalRoot
+ * @param {import('./generate-compatibility-table.mjs').AdapterEntry} adapter
+ * @returns {{ instructionsPath: string, skillsPath: string }}
+ */
+function resolveOpencodeSources(physicalRoot, adapter) {
+    const instructionsPath = resolveRepoRelativePath(physicalRoot, adapter.context_file || 'portable/OCTOPUS.md');
+    const skillsPath = resolveRepoRelativePath(physicalRoot, adapter.target_skills_dir || 'portable-skills');
+    if (!fs.statSync(instructionsPath, { throwIfNoEntry: false })?.isFile()) {
+        throw new Error(`portable instructions missing under Octopus root: ${instructionsPath}`);
+    }
+    if (!fs.statSync(skillsPath, { throwIfNoEntry: false })?.isDirectory()) {
+        throw new Error(`portable skills directory missing under Octopus root: ${skillsPath}`);
+    }
+    return { instructionsPath, skillsPath };
+}
+
 /**
  * Build structured Doctor checks for one host adapter.
  * @param {string} root
@@ -1241,6 +1384,65 @@ export function inspectHostAdapter(root, rawHost, opts = {}) {
         }
     }
 
+    if (adapter.id === 'opencode') {
+        /**
+         * @param {'project' | 'user'} targetScope
+         * @returns {{ state: 'absent' | 'adapted' | 'unusable', targetPath: string, reason?: string }}
+         */
+        const inspectOpencodeScope = (targetScope) => {
+            const parts = resolveOpencodeTargetParts(targetScope, projectDir, homeDir);
+            try {
+                const { instructionsPath, skillsPath } = resolveOpencodeSources(resolvedRoot, adapter);
+                return withAnchoredTarget(parts.baseDir, parts.relPath, { createDirs: false }, (anchored) => {
+                    const file = readExistingRegularFileUtf8(anchored);
+                    if (!file.exists || file.content === null) {
+                        return { state: 'absent', targetPath: anchored.displayPath };
+                    }
+                    const data = parseOpencodeConfig(file.content, anchored.displayPath);
+                    const configDir = path.dirname(anchored.displayPath);
+                    const adapted = opencodeListHasPath(data.instructions, instructionsPath, configDir)
+                        && opencodeListHasPath(opencodeSkillPaths(data), skillsPath, configDir);
+                    return { state: adapted ? 'adapted' : 'absent', targetPath: anchored.displayPath };
+                });
+            } catch (e) {
+                return {
+                    state: 'unusable',
+                    targetPath: path.join(parts.baseDir, parts.relPath),
+                    reason: e instanceof Error ? e.message : String(e),
+                };
+            }
+        };
+        const projectState = inspectOpencodeScope('project');
+        const userState = inspectOpencodeScope('user');
+        const bad = [['project', projectState], ['user', userState]].find(([, s]) => s.state === 'unusable');
+        const good = [['project', projectState], ['user', userState]].find(([, s]) => s.state === 'adapted');
+        if (bad) {
+            checks.push({
+                name: 'host-adapter-config',
+                category: 'installation',
+                status: 'fail',
+                message: `${adapter.name} ${bad[0]} opencode.json is unusable`,
+                detail: bad[1].reason || bad[1].targetPath,
+            });
+        } else if (good) {
+            checks.push({
+                name: 'host-adapter-config',
+                category: 'installation',
+                status: 'pass',
+                message: `${adapter.name} ${good[0]} opencode.json is adapted`,
+                detail: good[1].targetPath,
+            });
+        } else {
+            checks.push({
+                name: 'host-adapter-config',
+                category: 'installation',
+                status: 'info',
+                message: `${adapter.name} opencode.json does not load Octopus yet`,
+                detail: 'Run: octopus adapt opencode --project (target: opencode.json)',
+            });
+        }
+    }
+
     return { host: canonical, checks };
 }
 
@@ -1254,10 +1456,12 @@ export function adaptUsage() {
         '       octopus adapt --list [--json]',
         '',
         'Options:',
-        '  --project           Target project-scoped rule file for Tier 3 hosts (default)',
-        '  --user              Target user-scoped rule file for Tier 3 hosts (when supported)',
+        '  --project           Target the project-scoped file (default): Tier 3 rule file, or',
+        '                      <project>/opencode.json for OpenCode/Kilo',
+        '  --user              Target the user-scoped file: Tier 3 rule file (when supported), or',
+        '                      ~/.config/opencode/opencode.json for OpenCode/Kilo',
         '  --dry-run           Preview planned adapter actions without writing files',
-        '  --target-dir <dir>  Project directory for --project rule targets (default: cwd)',
+        '  --target-dir <dir>  Project directory for --project targets, including opencode.json (default: cwd)',
         '  --list              List all supported hosts by tier',
         '  --json              Emit machine-readable JSON output',
         '  -h, --help          Show this help',
@@ -1450,11 +1654,78 @@ export function main(argv, io = {}) {
 
     const effectiveScope = scope || 'project';
 
-    if (adapter.tier === 1 || adapter.tier === 2) {
-        const manifests = adapter.manifest_paths.map((rel) => {
+    const manifestStatus = () => {
+        return adapter.manifest_paths.map((rel) => {
             const abs = resolveRepoRelativePath(physicalRoot, rel);
             return { path: rel, absolute_path: abs, exists: fs.existsSync(abs) };
         });
+    };
+
+    if (adapter.id === 'opencode') {
+        let outcome;
+        let sources;
+        try {
+            sources = resolveOpencodeSources(physicalRoot, adapter);
+            const parts = resolveOpencodeTargetParts(effectiveScope, projectDir, homeDir);
+            outcome = withAnchoredTarget(parts.baseDir, parts.relPath, { createDirs: !dryRun }, (anchored) => {
+                const existing = readExistingRegularFileUtf8(anchored);
+                const next = mergeOpencodeConfig(existing.content, {
+                    ...sources,
+                    configDir: path.dirname(anchored.displayPath),
+                    displayPath: anchored.displayPath,
+                });
+                let didWrite = false;
+                if (!dryRun && next.action !== 'unchanged') {
+                    if (!anchored.dirPrefix) {
+                        throw new Error(`unable to anchor parent directory for ${anchored.displayPath}`);
+                    }
+                    commitAnchoredFilePreservingMode(
+                        { dirPrefix: anchored.dirPrefix, leaf: anchored.leaf, verifyBeforeCommit: anchored.verifyBeforeCommit },
+                        next.content,
+                        existing.mode,
+                    );
+                    didWrite = true;
+                }
+                return { targetPath: anchored.displayPath, action: next.action, written: didWrite };
+            });
+        } catch (e) {
+            err(`Error: ${e instanceof Error ? e.message : String(e)}\n`);
+            return 1;
+        }
+        const result = {
+            host: adapter.id,
+            name: adapter.name,
+            tier: adapter.tier,
+            integration_mode: adapter.integration_mode,
+            status: adapter.status,
+            bundled_hooks: false,
+            scope: effectiveScope,
+            dry_run: dryRun,
+            written: outcome.written,
+            action: outcome.action,
+            root: physicalRoot,
+            target_path: outcome.targetPath,
+            invocation: adapter.invocation,
+            instructions_path: sources.instructionsPath,
+            skills_path: sources.skillsPath,
+            manifests: manifestStatus(),
+            notes: adapter.notes,
+        };
+        if (jsonMode) {
+            out(`${JSON.stringify(result, null, 2)}\n`);
+        } else if (dryRun) {
+            out(`[dry-run] ${adapter.name} (${adapter.id}, ${effectiveScope}): would ${outcome.action} ${outcome.targetPath}\n`);
+            out('Bundled hooks: none\n');
+        } else if (outcome.action === 'unchanged') {
+            out(`${adapter.name} (${adapter.id}, ${effectiveScope}): already up to date at ${outcome.targetPath}\n`);
+        } else {
+            out(`${adapter.name} (${adapter.id}, ${effectiveScope}): ${outcome.action}d ${outcome.targetPath}\n`);
+        }
+        return 0;
+    }
+
+    if (adapter.tier === 1 || adapter.tier === 2) {
+        const manifests = manifestStatus();
         const result = {
             host: adapter.id,
             name: adapter.name,
