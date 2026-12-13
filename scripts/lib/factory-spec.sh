@@ -241,9 +241,10 @@ Generate scenarios that are specific enough to evaluate against an implementatio
 
     local scenarios=""
 
-    # Generate scenarios from the complete spec or skip providers that cannot fit it.
+    # Admit only complete scenario sets from providers that can fit the full spec.
     local provider_scenarios
-    provider_scenarios=$(OCTOPUS_OVERSIZE_STRATEGY=fail run_agent_sync "codex" "$scenario_prompt" 120 "qa-engineer" "factory" 2>/dev/null) || provider_scenarios=""
+    provider_scenarios=$(OCTOPUS_OVERSIZE_STRATEGY=fail run_agent_sync \
+        "codex" "$scenario_prompt" 120 "qa-engineer" "factory" "" require-complete 2>/dev/null) || provider_scenarios=""
 
     if [[ "$provider_scenarios" == *[![:space:]]* ]]; then
         scenarios="$provider_scenarios"
@@ -251,7 +252,8 @@ Generate scenarios that are specific enough to evaluate against an implementatio
 
     # Fallback/supplement with second provider
     local supplemental
-    supplemental=$(OCTOPUS_OVERSIZE_STRATEGY=fail run_agent_sync "agy" "$scenario_prompt" 120 "qa-engineer" "factory" 2>/dev/null) || supplemental=""
+    supplemental=$(OCTOPUS_OVERSIZE_STRATEGY=fail run_agent_sync \
+        "agy" "$scenario_prompt" 120 "qa-engineer" "factory" "" require-complete 2>/dev/null) || supplemental=""
 
     if [[ "$supplemental" == *[![:space:]]* && -n "$scenarios" ]]; then
         # Merge unique scenarios from supplemental
@@ -267,7 +269,8 @@ ${supplemental}"
     # Fallback to Claude if both external providers failed
     if [[ -z "$scenarios" ]]; then
         log WARN "External providers unavailable for scenario generation, using Claude"
-        scenarios=$(OCTOPUS_OVERSIZE_STRATEGY=fail run_agent_sync "claude" "$scenario_prompt" "${TIMEOUT:-300}" "qa-engineer" "factory" 2>/dev/null) || scenarios=""
+        scenarios=$(OCTOPUS_OVERSIZE_STRATEGY=fail run_agent_sync \
+            "claude" "$scenario_prompt" "${TIMEOUT:-300}" "qa-engineer" "factory" "" require-complete 2>/dev/null) || scenarios=""
     fi
 
     if [[ "$scenarios" != *[![:space:]]* ]]; then
@@ -482,8 +485,17 @@ score_satisfaction() {
 
     local archived_spec="$run_dir/spec.md"
     local spec_content
-    if [[ ! -f "$archived_spec" ]] || ! spec_content=$(<"$archived_spec") ||
-       [[ "$spec_content" != *[![:space:]]* ]]; then
+    if [[ $# -ge 4 ]]; then
+        # Grade the original snapshot after confirming the saved file still matches it.
+        if ! _factory_saved_spec_matches "$archived_spec" "$4"; then
+            log ERROR "Cannot evaluate satisfaction without the saved Factory specification matching the original snapshot: $archived_spec"
+            return 1
+        fi
+        spec_content="$4"
+    elif [[ ! -f "$archived_spec" ]] || ! spec_content=$(<"$archived_spec"); then
+        spec_content=''
+    fi
+    if [[ "$spec_content" != *[![:space:]]* ]]; then
         log ERROR "Cannot evaluate satisfaction without the saved Factory specification: $archived_spec"
         return 1
     fi
@@ -512,14 +524,22 @@ constraint_adherence: X.XX
 quality: X.XX
 justification: <2-3 sentences>"
 
-    local scoring_result="" evaluator
+    local scoring_result="" evaluator evaluator_status
     for evaluator in claude-sonnet claude; do
-        if scoring_result=$(OCTOPUS_OVERSIZE_STRATEGY=fail run_agent_sync \
-                "$evaluator" "$scoring_prompt" 120 "evaluator" "factory" "" require-complete 2>/dev/null); then
-            [[ "$scoring_result" != *[![:space:]]* ]] || break
-        elif [[ "$?" -eq 65 ]]; then
+        evaluator_status=0
+        scoring_result=$(OCTOPUS_OVERSIZE_STRATEGY=fail run_agent_sync \
+            "$evaluator" "$scoring_prompt" 120 "evaluator" "factory" "" require-complete 2>/dev/null) ||
+            evaluator_status=$?
+        if [[ $# -ge 4 ]] && ! _factory_saved_spec_matches "$archived_spec" "$spec_content"; then
+            log ERROR "Cannot finish satisfaction evaluation without the saved Factory specification matching the original snapshot: $archived_spec"
+            return 1
+        fi
+        if [[ "$evaluator_status" -eq 65 ]]; then
             log ERROR "Satisfaction evaluation output was truncated"
             return 1
+        fi
+        if [[ "$evaluator_status" -eq 0 && "$scoring_result" == *[![:space:]]* ]]; then
+            break
         fi
         scoring_result=""
     done
@@ -637,6 +657,11 @@ generate_factory_report() {
        ' "$session_file") ||
        ! started_at=$(jq -er '.started_at' <<< "$completed_session"); then
         log ERROR "Cannot publish a Factory report without valid session metadata for $run_id"
+        return 1
+    fi
+
+    if [[ $# -ge 6 ]] && ! _factory_saved_spec_matches "$run_dir/spec.md" "$6"; then
+        log ERROR "Cannot publish a Factory report without the saved specification matching the original snapshot: $run_dir/spec.md"
         return 1
     fi
 

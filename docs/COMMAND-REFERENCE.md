@@ -1118,6 +1118,8 @@ ratio. The scenario files record the resulting counts. Use headings such as
 or starting implementation if a heading lacks a valid numeric ID. A scenario
 heading starts at the beginning of a line with exactly three hashes and one
 space before `Scenario`. Factory also rejects level-two scenario headings.
+Factory skips scenario generator responses that exceed the output cap.
+It stops before implementation if no provider returns a complete scenario list.
 Before splitting, Factory checks that the saved scenario list matches the
 generated scenarios. It stops before implementation if that list is missing or
 has changed. Factory includes the full visible scenario split when building the initial
@@ -1157,6 +1159,14 @@ run. Factory checks that copy before quality scoring, scenario
 generation, and the first implementation. If the saved copy is missing or
 its contents changed, Factory stops before starting the next phase. The same
 check before a retry keeps the previous attempt's evidence available for inspection.
+Factory also rechecks the saved specification after implementation or
+remediation before dispatching the holdout tests. Satisfaction scoring verifies
+the saved copy again after holdout evaluation and grades the bytes it verified.
+If the saved copy changes during an evaluator call, Factory stops before a
+fallback call or report publication and keeps the existing holdout evidence.
+Before writing the report, Factory checks the saved specification again. If it
+changed after scoring, Factory keeps the score and holdout evidence and leaves
+the run incomplete.
 
 Satisfaction scoring requires one value from 0 to 1 for each dimension. Failed or
 empty evaluator calls try the existing fallback. Truncated responses and missing,
