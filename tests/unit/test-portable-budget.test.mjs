@@ -22,7 +22,7 @@ const MAX_SKILL_DESCRIPTION_CHARS = 1024;
 const MAX_SINGLE_PORTABLE_FILE_BYTES = 65536;
 const MAX_TOTAL_PORTABLE_SKILLS_BYTES = 1572864;
 
-const UTF8_DECODER = new TextDecoder('utf-8', { fatal: true });
+const UTF8_DECODER = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
 // Direct or non-OCTO_ROOT host root variable references break host-neutral portable skills.
 const HOST_ROOT_VAR_RE = /(?:\$\{#?(?:CLAUDE|CODEX)_PLUGIN_ROOT(?![A-Za-z0-9_])|\$(?:CLAUDE|CODEX)_PLUGIN_ROOT\b)/;
@@ -687,6 +687,18 @@ test('portable-skills/ stays within size budgets, matches codex-skills/ coverage
             ]),
         );
         assert.doesNotThrow(() => assertPortableSkillsBudget(validFffdDir, null));
+
+        // A leading UTF-8 BOM breaks assembly frontmatter detection and must not be silently stripped.
+        const bomSkillDir = path.join(scratch, 'bom-skill');
+        fs.mkdirSync(path.join(bomSkillDir, 'demo-skill'), { recursive: true });
+        fs.writeFileSync(
+            path.join(bomSkillDir, 'demo-skill', 'SKILL.md'),
+            Buffer.concat([
+                Buffer.from([0xef, 0xbb, 0xbf]),
+                Buffer.from('---\nname: demo-skill\ndescription: "Valid"\ndisable-model-invocation: true\n---\n\nBody.\n', 'utf8'),
+            ]),
+        );
+        assert.throws(() => assertPortableSkillsBudget(bomSkillDir, null), /valid canonical YAML frontmatter/);
 
         // 5. Escaped double-quoted YAML description of 1024 decoded chars passes; 1025 decoded chars fails.
         const escapedOkDir = path.join(scratch, 'escaped-ok');
