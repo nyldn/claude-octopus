@@ -425,18 +425,22 @@ factory_run() {
         log ERROR "Failed to parse factory spec"
         return 1
     fi
+    if ! _factory_saved_spec_matches "$archived_spec" "$spec_content"; then
+        log ERROR "Factory has a missing or changed saved specification in $run_dir after saving metadata"
+        return 1
+    fi
     echo -e "${GREEN}  ✓${NC} Satisfaction target: $satisfaction_target"
 
     # Specification quality scoring can make the first provider request.
-    if [[ "$ci_mode" != "true" ]] &&
-        ! OCTOPUS_MODEL_READ_ONLY=true display_workflow_cost_estimate "factory" 8 6 4000; then
-        log WARN "Factory cancelled at the cost approval prompt"
-        return 1
-    fi
-
-    if ! _factory_saved_spec_matches "$archived_spec" "$spec_content"; then
-        log ERROR "Factory has a missing or changed saved specification in $run_dir before scoring specification quality"
-        return 1
+    if [[ "$ci_mode" != "true" ]]; then
+        if ! OCTOPUS_MODEL_READ_ONLY=true display_workflow_cost_estimate "factory" 8 6 4000; then
+            log WARN "Factory cancelled at the cost approval prompt"
+            return 1
+        fi
+        if ! _factory_saved_spec_matches "$archived_spec" "$spec_content"; then
+            log ERROR "Factory has a missing or changed saved specification in $run_dir before scoring specification quality"
+            return 1
+        fi
     fi
 
     # ── Phase 1b: NQS Quality Score (E25) ────────────────────────────────
