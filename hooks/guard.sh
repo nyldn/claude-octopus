@@ -6,15 +6,18 @@ esac
 # Claude Octopus PreToolUse Safety Guard (E3, onFailure: block)
 #
 # Single isolated failure domain for all blocking PreToolUse safety gates:
-#   1. Direct provider CLI guard (codex, qwen, gemini) [Bash]
-#   2. Freeze mode boundary guard (Edit, Write, apply_patch)
-#   3. Scheduler security gate (when OCTOPUS_JOB_ID is set) [Bash]
+#   1. Scheduler security gate (when OCTOPUS_JOB_ID is set) [Bash]
+#   2. Direct provider CLI guard (codex, qwen, gemini) [Bash]
+#   3. Freeze mode boundary guard (Edit, Write, apply_patch)
 #   4. Careful mode destructive Bash guard [Bash]
 #   5. Provider routing validator (orchestrate.sh advisory) [Bash]
 #
-# On dormant hot paths (ordinary Bash/Edit/Write calls without active safety
-# state or matching triggers), this script uses pure Bash built-ins and exits 0
-# without spawning python3, jq, grep, sed, awk, timeout, or cat.
+# Beyond the shared uname -s Windows-inert header above, dormant hot paths
+# (ordinary Bash/Edit/Write calls without active safety state or matching
+# triggers) use pure Bash built-ins and avoid spawning python3, jq, grep, sed,
+# awk, timeout, or cat. On pipes, built-in read -d '' reads byte-by-byte with a
+# 7s fail-closed cap (suitable for typical <1.5 MB hook payloads; Phase 4 ports
+# this hook to Node ESM).
 set -euo pipefail
 # EXIT trap emits diagnostic stderr only on non-zero exit so Claude Code never
 # reports a silent hook failure (issue #313).
@@ -29,19 +32,24 @@ case "$_octo_guard_src" in
 esac
 
 # Read stdin once using Bash built-in read (zero external spawns).
-# With -d '', clean EOF always returns 1; status 0 means a raw NUL byte stopped
-# reading early, and >128 means the read timed out (stalled or oversized pipe).
-# Fail closed with exit 2 on any non-EOF read termination so truncated input can
-# never turn a blocking gate into an allow.
+# With -d '', clean EOF returns 1; status 0 means a raw NUL byte stopped
+# reading early. On Bash 4+, a timeout returns >128; on Bash 3.2 (macOS
+# /bin/bash), a timed-out read also returns 1 and discards partial input, so we
+# check elapsed SECONDS as well. Fail closed with exit 2 on any non-EOF read.
 INPUT=""
 if [[ ! -t 0 ]]; then
+    _octo_read_timeout=7
+    _octo_read_start="$SECONDS"
     _octo_read_rc=0
-    IFS= read -r -t 7 -d '' INPUT || _octo_read_rc=$?
+    IFS= read -r -t "$_octo_read_timeout" -d '' INPUT || _octo_read_rc=$?
     if [[ "$_octo_read_rc" -eq 0 ]]; then
         echo "[hook:guard.sh] stdin contained a NUL byte; blocking fail-closed" >&2
         exit 2
     elif [[ "$_octo_read_rc" -ne 1 ]]; then
         echo "[hook:guard.sh] stdin read did not reach clean EOF (rc=${_octo_read_rc}); blocking fail-closed" >&2
+        exit 2
+    elif (( SECONDS - _octo_read_start >= _octo_read_timeout - 1 )); then
+        echo "[hook:guard.sh] stdin read timed out after ${_octo_read_timeout}s; blocking fail-closed" >&2
         exit 2
     fi
 fi
@@ -173,12 +181,22 @@ case "$_GUARD_TOOL" in
     Edit|Write|apply_patch) _IS_EDIT_TOOL=1 ;;
 esac
 
-# Run checks in descending severity order (deny > block > ask > advisory allow)
-# so a higher-severity gate always wins over a lower-severity prompt or warning.
+# Run blocking checks before prompt/advisory checks. Scheduler runs before
+# provider checks so a stalling provider delegate cannot starve a scheduled job's
+# security policy within the shared hook timeout.
 
-# 1. Direct provider CLI guard (Bash only; always deny when triggered).
+# 1. Scheduler security gate (Bash or malformed JSON when OCTOPUS_JOB_ID is set,
+# preserving origin/main scope).
+if [[ -n "${OCTOPUS_JOB_ID:-}" && "$_IS_EDIT_TOOL" -eq 0 ]]; then
+    _octo_guard_check "$_HOOK_DIR/scheduler-security-gate.sh"
+fi
+
+# 2. Direct provider CLI guard (Bash only; always deny when triggered).
 # Avoid quadratic Bash parameter substitutions on non-Bash tools or large
 # payloads (>8 KB); delegate large Bash payloads directly to jq-backed guard.
+# Strip JSON double-backslash pairs (\\) BEFORE \n/\r so shell-escaped letters
+# like qwe\n (JSON qwe\\n) or gemi\ni (JSON gemi\\ni) keep their letters while
+# backslash-newline continuations (JSON \\\n) still join cleanly.
 _octo_stripped=""
 _octo_stripped_ready=0
 if [[ "$_IS_EDIT_TOOL" -eq 0 ]]; then
@@ -191,7 +209,8 @@ if [[ "$_IS_EDIT_TOOL" -eq 0 ]]; then
             _octo_bs='\'
             _octo_sq="'"
             _octo_dq='"'
-            _octo_stripped="${INPUT//"$_octo_nl"/}"
+            _octo_stripped="${INPUT//"$_octo_bs$_octo_bs"/}"
+            _octo_stripped="${_octo_stripped//"$_octo_nl"/}"
             _octo_stripped="${_octo_stripped//"$_octo_cr"/}"
             _octo_stripped="${_octo_stripped//"$_octo_bs"/}"
             _octo_stripped="${_octo_stripped//"$_octo_sq"/}"
@@ -206,16 +225,10 @@ if [[ "$_IS_EDIT_TOOL" -eq 0 ]]; then
     fi
 fi
 
-# 2. Freeze mode boundary guard (Edit/Write/apply_patch or malformed JSON; never
+# 3. Freeze mode boundary guard (Edit/Write/apply_patch or malformed JSON; never
 # blocks Bash so /octo:unfreeze recovery stays reachable if Python is unavailable).
 if [[ "$_FREEZE_ACTIVE" -eq 1 && "$_GUARD_TOOL" != "Bash" ]]; then
     _octo_guard_check "$_HOOK_DIR/freeze-check.sh"
-fi
-
-# 3. Scheduler security gate (Bash or malformed JSON when OCTOPUS_JOB_ID is set,
-# preserving origin/main scope).
-if [[ -n "${OCTOPUS_JOB_ID:-}" && "$_IS_EDIT_TOOL" -eq 0 ]]; then
-    _octo_guard_check "$_HOOK_DIR/scheduler-security-gate.sh"
 fi
 
 # 4. Careful mode destructive Bash guard (Bash or malformed JSON; never blocks

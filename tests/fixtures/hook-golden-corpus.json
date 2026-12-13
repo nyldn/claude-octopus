@@ -797,6 +797,54 @@
       }
     },
     {
+      "id": "safety-guard-escaped-n-qwen-deny",
+      "event": "PreToolUse",
+      "tool_name": "Bash",
+      "stdin": {
+        "tool_name": "Bash",
+        "cwd": "$WORKSPACE",
+        "tool_input": {
+          "command": "qwe\\n -p \"summarize this diff\""
+        }
+      },
+      "expected": {
+        "decision": "deny",
+        "reason_includes": ["Qwen"]
+      }
+    },
+    {
+      "id": "safety-guard-escaped-n-gemini-deny",
+      "event": "PreToolUse",
+      "tool_name": "Bash",
+      "stdin": {
+        "tool_name": "Bash",
+        "cwd": "$WORKSPACE",
+        "tool_input": {
+          "command": "gemi\\ni -p \"explain this function\""
+        }
+      },
+      "expected": {
+        "decision": "deny",
+        "reason_includes": ["Gemini"]
+      }
+    },
+    {
+      "id": "safety-guard-escaped-mn-gemini-deny",
+      "event": "PreToolUse",
+      "tool_name": "Bash",
+      "stdin": {
+        "tool_name": "Bash",
+        "cwd": "$WORKSPACE",
+        "tool_input": {
+          "command": "ge\\mi\\ni -p \"explain this function\""
+        }
+      },
+      "expected": {
+        "decision": "deny",
+        "reason_includes": ["Gemini"]
+      }
+    },
+    {
       "id": "safety-guard-scheduler-newdir-write-allow",
       "event": "PreToolUse",
       "tool_name": "Write",

@@ -726,6 +726,35 @@ test('hooks/guard.sh spawns zero external tools on dormant hot paths and preserv
         }
     });
 
+    await t.test('guard.sh fails closed with exit 2 when stdin pipe stalls past read timeout', () => {
+        const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'octo-guard-stall-'));
+        try {
+            const copyPath = path.join(scratch, 'guard-short-timeout.sh');
+            const content = fs.readFileSync(guardPath, 'utf8').replace('_octo_read_timeout=7', '_octo_read_timeout=2');
+            assert.notEqual(content, fs.readFileSync(guardPath, 'utf8'), 'expected _octo_read_timeout=7 in guard.sh');
+            fs.writeFileSync(copyPath, content, { mode: 0o755 });
+
+            const cleanEnv = buildCleanEnv(process.env);
+            const res = spawnSync('bash', ['-c', `exec < <(printf '{"tool_name":"Bash"'; sleep 4 2>/dev/null); bash "${copyPath}"`], {
+                cwd: scratch,
+                env: {
+                    ...cleanEnv,
+                    HOME: scratch,
+                    TMPDIR: scratch,
+                    CLAUDE_PLUGIN_ROOT: ROOT,
+                    CLAUDE_SESSION_ID: `octo-stall-${process.pid}`,
+                },
+                encoding: 'utf8',
+                timeout: 8000,
+            });
+            assert.equal(res.error, undefined);
+            assert.equal(res.status, 2, `expected fail-closed exit 2 on stalled pipe, got ${res.status}: stderr=${res.stderr}`);
+            assert.ok(res.stderr.includes('blocking fail-closed'), `expected fail-closed diagnostic, got: ${res.stderr}`);
+        } finally {
+            fs.rmSync(scratch, { recursive: true, force: true });
+        }
+    });
+
     await t.test('guard.sh exits 2 fail-closed on sub-hook error and still evaluates later independent gates', () => {
         const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'octo-guard-failclosed-'));
         try {
@@ -766,7 +795,11 @@ test('hooks/guard.sh spawns zero external tools on dormant hot paths and preserv
             assert.equal(res.status, 2, `expected fail-closed exit 2, got ${res.status}`);
             assert.ok(res.stderr.includes('codex-exec-guard.sh failed (exit 17)'), `expected diagnostic stderr, got: ${res.stderr}`);
 
-            // With OCTOPUS_JOB_ID set, scheduler-security-gate.sh still runs and returns its explicit block.
+            // With OCTOPUS_JOB_ID set, scheduler-security-gate.sh runs before
+            // codex-exec-guard.sh and still returns its explicit block even if
+            // codex-exec-guard.sh stalls.
+            fs.writeFileSync(path.join(hooksDir, 'codex-exec-guard.sh'), '#!/bin/sh\nsleep 10\n', { mode: 0o755 });
+            const started = Date.now();
             const resSched = spawnSync('bash', [path.join(hooksDir, 'guard.sh')], {
                 cwd: scratch,
                 env: { ...baseEnv, OCTOPUS_JOB_ID: 'missing-job-999' },
@@ -774,8 +807,10 @@ test('hooks/guard.sh spawns zero external tools on dormant hot paths and preserv
                 encoding: 'utf8',
                 timeout: 5000,
             });
+            const elapsedMs = Date.now() - started;
             assert.equal(resSched.error, undefined);
             assert.equal(resSched.status, 0, `expected explicit scheduler block exit 0, got ${resSched.status}: stderr=${resSched.stderr}`);
+            assert.ok(elapsedMs < 3000, `scheduler gate was delayed by stalling provider hook (${elapsedMs}ms)`);
             const parsed = parseHookOutput(resSched.stdout, 'PreToolUse');
             assert.equal(parsed.decision, 'block');
             assert.ok(parsed.reason.includes('job file not found'), `expected scheduler reason, got: ${parsed.reason}`);
