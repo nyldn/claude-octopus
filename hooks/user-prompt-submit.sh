@@ -45,14 +45,7 @@ emit_user_prompt_context() {
     local context="$1"
     local escaped
     escaped=$(escape_for_json "$context")
-
-    if [[ -n "${CURSOR_PLUGIN_ROOT:-}" ]]; then
-        printf '{"additional_context":"%s"}\n' "$escaped"
-    elif [[ -n "${CLAUDE_PLUGIN_ROOT:-}" && -z "${COPILOT_CLI:-}" ]]; then
-        printf '{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":"%s"}}\n' "$escaped"
-    else
-        printf '{"additionalContext":"%s"}\n' "$escaped"
-    fi
+    printf '{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":"%s"}}\n' "$escaped"
 }
 
 emit_user_prompt_title() {
@@ -100,7 +93,7 @@ else
 fi
 [[ -z "$INPUT" ]] && exit 0
 
-# Fast path for the default-off mode. Avoid starting Python/jq on ordinary
+# Fast path for the default-off mode. Avoid starting Python/jq/grep on ordinary
 # prompts; only explicit /octo:* input needs parsing when no opt-in is present.
 _router_override="${OCTOPUS_AUTO_ROUTER_MODE:-${OCTOPUS_AUTO_INVOKE:-}}"
 _router_setting_present=false
@@ -109,14 +102,20 @@ for _router_file in \
     "${CLAUDE_PLUGIN_ROOT:-.}/.claude-plugin/settings.json" \
     "${HOME}/.claude-octopus/preferences.json"
 do
-    if [[ -r "$_router_file" ]] && grep -qE '"(OCTOPUS_AUTO_ROUTER_MODE|OCTOPUS_AUTO_INVOKE|auto_router_mode|auto_invoke)"' "$_router_file" 2>/dev/null; then
-        _router_setting_present=true
-        break
+    if [[ -r "$_router_file" ]]; then
+        _router_text=""
+        IFS= read -r -d '' _router_text < "$_router_file" || true
+        case "$_router_text" in
+            *'"OCTOPUS_AUTO_ROUTER_MODE"'*|*'"OCTOPUS_AUTO_INVOKE"'*|*'"auto_router_mode"'*|*'"auto_invoke"'*)
+                _router_setting_present=true
+                break
+                ;;
+        esac
     fi
 done
 if [[ -z "$_router_override" && "$_router_setting_present" == "false" ]]; then
     case "$INPUT" in
-        *'"prompt":"/octo:'*|*'"prompt": "/octo:'*|*'"prompt":"octo:'*|*'"prompt": "octo:'*) ;;
+        *[Oo][Cc][Tt][Oo]:*) ;;
         *) exit 0 ;;
     esac
 fi

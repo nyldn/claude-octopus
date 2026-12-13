@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+# Native Windows has no supported Octopus runtime.
+case "$(uname -s 2>/dev/null)" in
+    MINGW*|MSYS*|CYGWIN*) exit 0 ;;
+esac
+# SessionEnd Dispatcher — Consolidated hook runner (Phase 1 E7)
+# Single registered SessionEnd entry for Claude Code:
+#   1. hooks/workflow-verification.sh (read-only check BEFORE snapshot cleanup)
+#   2. hooks/session-end.sh (metrics, auto-memory, learnings, handoff, cleanup)
+#
+# Dormant sessions with no session state, snapshot, reload signal, session dirs,
+# or session title sentinels exit immediately with zero external spawns.
+#
+# Hook event: SessionEnd
+
+set -euo pipefail
+# EXIT trap — emits diagnostic stderr ONLY when the hook exits non-zero, so
+# the Claude Code harness error "No stderr output" can never recur.
+_octo_hook_exit() { local c=$?; if [[ $c -ne 0 ]]; then echo "[hook:$(basename "$0")] exit $c" >&2 2>/dev/null || true; fi; return 0; }
+trap _octo_hook_exit EXIT
+
+STATE_ROOT="${HOME}/.claude-octopus"
+[[ -d "$STATE_ROOT" ]] || exit 0
+
+SESSION_FILE="${STATE_ROOT}/session.json"
+SNAPSHOT_FILE="${STATE_ROOT}/.octo/pre-compact-snapshot.json"
+RELOAD_FILE="${STATE_ROOT}/.reload-signal"
+SESSIONS_DIR="${STATE_ROOT}/sessions"
+
+_has_session_or_snap=false
+[[ -f "$SESSION_FILE" || -f "$SNAPSHOT_FILE" ]] && _has_session_or_snap=true
+
+_has_cleanup_work=false
+if [[ "$_has_session_or_snap" == true || -e "$RELOAD_FILE" || -d "$SESSIONS_DIR" ]]; then
+    _has_cleanup_work=true
+else
+    for _tf in "${STATE_ROOT}"/.session-titled-*; do
+        if [[ -f "$_tf" ]]; then
+            _has_cleanup_work=true
+            break
+        fi
+    done
+fi
+
+# Fast exit on dormant sessions with nothing to verify or clean up.
+if [[ "$_has_session_or_snap" != true && "$_has_cleanup_work" != true ]]; then
+    exit 0
+fi
+
+# Resolve PLUGIN_ROOT in pure Bash when CLAUDE_PLUGIN_ROOT is set.
+if [[ -n "${CLAUDE_PLUGIN_ROOT:-}" ]]; then
+    PLUGIN_ROOT="$CLAUDE_PLUGIN_ROOT"
+else
+    _sed_src="${BASH_SOURCE[0]}"
+    _sed_dir="${_sed_src%/*}"
+    [[ "$_sed_dir" == "$_sed_src" ]] && _sed_dir="."
+    PLUGIN_ROOT="$(CDPATH='' cd -P -- "$_sed_dir/.." && pwd -P)"
+fi
+HOOKS_DIR="${PLUGIN_ROOT}/hooks"
+
+# 1. Verify multi-LLM workflow execution BEFORE session-end.sh removes pre-compact-snapshot.json.
+if [[ "$_has_session_or_snap" == true && -x "${HOOKS_DIR}/workflow-verification.sh" ]]; then
+    CLAUDE_PLUGIN_ROOT="$PLUGIN_ROOT" "${HOOKS_DIR}/workflow-verification.sh" || true
+fi
+
+# 2. Finalize metrics, persist auto-memory/learnings, write handoff, and clean artifacts.
+if [[ "$_has_cleanup_work" == true && -x "${HOOKS_DIR}/session-end.sh" ]]; then
+    CLAUDE_PLUGIN_ROOT="$PLUGIN_ROOT" "${HOOKS_DIR}/session-end.sh" || true
+fi
+
+exit 0

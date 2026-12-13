@@ -324,11 +324,12 @@ for matcher in TaskCreate TaskUpdate EnterPlanMode; do
     check "hook matcher $matcher is registered" jq -e --arg m "$matcher" '[.. | .matcher? // empty | split("|")[]] | index($m) != null' "$HOOKS_JSON"
 done
 for script in stop-failure-log.sh cwd-changed.sh post-compact.sh elicitation-handler.sh pre-compact.sh session-end.sh \
-              user-prompt-submit.sh session-start-memory.sh task-dependency-validator.sh provider-routing-validator.sh \
-              task-completion-checkpoint.sh; do
+              session-end-dispatch.sh user-prompt-submit.sh user-prompt-dispatch.sh session-start-memory.sh \
+              session-start-dispatch.sh subagent-stop-dispatch.sh task-dependency-validator.sh \
+              provider-routing-validator.sh task-completion-checkpoint.sh; do
     check "hook script $script is executable" test -x "$HOOKS_DIR/$script"
 done
-for script in pre-compact.sh session-end.sh user-prompt-submit.sh session-start-memory.sh; do
+for script in pre-compact.sh session-end-dispatch.sh user-prompt-dispatch.sh session-start-dispatch.sh subagent-stop-dispatch.sh; do
     check "hooks.json references $script" src_has "$script" "$HOOKS_JSON"
 done
 test_case "every shell hook runs with set -euo pipefail and a shebang"
