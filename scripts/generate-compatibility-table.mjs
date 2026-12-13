@@ -8,6 +8,7 @@
  *   node scripts/generate-compatibility-table.mjs [--root <dir>] [--out <file>] [--check <file>]
  */
 
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -536,21 +537,33 @@ export function main(argv) {
         const existingMode = hasExisting ? (fs.statSync(outFile).mode & 0o777) : undefined;
         const existing = hasExisting ? fs.readFileSync(outFile, 'utf8') : '';
         const nextContent = existing ? spliceCompatibilityTable(existing, table) : table;
-        const tmpFile = `${outFile}.tmp.${process.pid}`;
+        const tmpFile = `${outFile}.tmp.${process.pid}.${crypto.randomBytes(6).toString('hex')}`;
+        let created = false;
         let renamed = false;
+        let fd = null;
         try {
-            if (existingMode !== undefined) {
-                fs.writeFileSync(tmpFile, nextContent, { encoding: 'utf8', mode: existingMode });
-                if (process.platform !== 'win32') {
-                    fs.chmodSync(tmpFile, existingMode);
-                }
-            } else {
-                fs.writeFileSync(tmpFile, nextContent, 'utf8');
+            // Create exclusively with restrictive mode before writing any bytes so
+            // pre-existing temp files or process umask cannot expose private content.
+            const createMode = existingMode !== undefined ? existingMode : 0o666;
+            fd = fs.openSync(tmpFile, 'wx', createMode);
+            created = true;
+            if (existingMode !== undefined && process.platform !== 'win32') {
+                fs.fchmodSync(fd, existingMode);
             }
+            fs.writeFileSync(fd, nextContent, 'utf8');
+            fs.closeSync(fd);
+            fd = null;
             fs.renameSync(tmpFile, outFile);
             renamed = true;
         } finally {
-            if (!renamed) {
+            if (fd !== null) {
+                try {
+                    fs.closeSync(fd);
+                } catch {
+                    // ignore close errors during unwind
+                }
+            }
+            if (created && !renamed) {
                 fs.rmSync(tmpFile, { force: true });
             }
         }

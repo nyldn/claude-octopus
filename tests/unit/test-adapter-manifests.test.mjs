@@ -150,8 +150,10 @@ test('compatibility table generator is deterministic, enforces single marker pai
         const crlfCheck = spawnSync(process.execPath, [GENERATOR, '--root', ROOT, '--check', crlfFile], { encoding: 'utf8' });
         assert.equal(crlfCheck.status, 0, `CRLF --check failed: ${crlfCheck.stderr}`);
 
-        // A failed rename must clean up the temporary file.
+        // A failed rename must clean up the unique temporary file without touching unrelated files.
         const failTarget = path.join(scratch, 'rename-fail.md');
+        const preExistingTmp = `${failTarget}.tmp.${process.pid}`;
+        fs.writeFileSync(preExistingTmp, 'keep-me\n', 'utf8');
         const origRename = fs.renameSync;
         fs.renameSync = () => {
             throw new Error('simulated rename failure');
@@ -161,7 +163,9 @@ test('compatibility table generator is deterministic, enforces single marker pai
         } finally {
             fs.renameSync = origRename;
         }
-        assert.equal(fs.existsSync(`${failTarget}.tmp.${process.pid}`), false, 'failed rename must clean up temp file');
+        const leftovers = fs.readdirSync(scratch).filter((f) => f.startsWith('rename-fail.md.tmp.'));
+        assert.deepEqual(leftovers, [`rename-fail.md.tmp.${process.pid}`], 'failed rename must remove only its own temp file');
+        assert.equal(fs.readFileSync(preExistingTmp, 'utf8'), 'keep-me\n');
     } finally {
         fs.rmSync(scratch, { recursive: true, force: true });
     }
