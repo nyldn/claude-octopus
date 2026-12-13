@@ -617,6 +617,8 @@ test('Phase 2 PR 2.3 static zero-hook Tier 2 manifests isolate Gemini/Qwen and D
                     { name: 'demo', version: '1.0.0', source: '../escape', hooks: {} },
                     { name: 'bad-num', version: '1.0.0', source: 123 },
                     { name: 'bad-obj', version: '1.0.0', source: { unknown: 'x' } },
+                    { name: 'bad-gh', version: '1.0.0', source: { source: 'github', repo: '/' } },
+                    { name: 'ok-gh-pin', version: '1.0.0', source: { source: 'github', repo: 'nyldn/claude-octopus', ref: 'v11.33.6' } },
                 ],
             }),
         );
@@ -643,6 +645,8 @@ test('Phase 2 PR 2.3 static zero-hook Tier 2 manifests isolate Gemini/Qwen and D
         assert.ok(badVal.stderr.includes('.github/plugin/marketplace.json: plugins[0]: path escapes plugin root: ../escape'), badVal.stderr);
         assert.ok(badVal.stderr.includes('.github/plugin/marketplace.json: plugins[1]: source must be a relative directory path or supported source object'), badVal.stderr);
         assert.ok(badVal.stderr.includes('.github/plugin/marketplace.json: plugins[2]: unsupported or malformed source object'), badVal.stderr);
+        assert.ok(badVal.stderr.includes('.github/plugin/marketplace.json: plugins[3]: unsupported or malformed source object'), badVal.stderr);
+        assert.ok(!badVal.stderr.includes('.github/plugin/marketplace.json: plugins[4]'), `valid pinned github source must pass: ${badVal.stderr}`);
         assert.ok(badVal.stderr.includes('adapters/gemini/skills: isolated Gemini/Qwen extension root must not contain auto-discovered skills/'), badVal.stderr);
         assert.ok(badVal.stderr.includes('adapters/gemini/gemini-extension.json: Gemini/Qwen extension must not bundle hooks'), badVal.stderr);
         assert.ok(badVal.stderr.includes('adapters/gemini/gemini-extension.json: path escapes plugin root: ../outside.md'), badVal.stderr);
@@ -677,6 +681,69 @@ test('Phase 2 PR 2.3 static zero-hook Tier 2 manifests isolate Gemini/Qwen and D
         assert.ok(edgeVal.stderr.includes('skills directory contains no valid SKILL.md files'), edgeVal.stderr);
         if (process.platform !== 'win32') {
             assert.ok(edgeVal.stderr.includes('unsafe symlink inside skills directory'), edgeVal.stderr);
+        }
+
+        // Symlinked packaged paths (which npm pack drops) and isolated adapter hook manifests must fail closed.
+        if (process.platform !== 'win32') {
+            const symScratch = path.join(scratch, 'sym-pkg');
+            fs.mkdirSync(path.join(symScratch, '.claude-plugin'), { recursive: true });
+            fs.mkdirSync(path.join(symScratch, '.github', 'plugin'), { recursive: true });
+            fs.mkdirSync(path.join(symScratch, 'adapters', 'gemini'), { recursive: true });
+            fs.mkdirSync(path.join(symScratch, 'adapters', 'devin', '.devin-plugin'), { recursive: true });
+            fs.mkdirSync(path.join(symScratch, 'real-skills', 'demo'), { recursive: true });
+            fs.mkdirSync(path.join(symScratch, 'portable'), { recursive: true });
+            fs.writeFileSync(path.join(symScratch, 'portable', 'OCTOPUS.md'), '# Portable\n');
+            fs.writeFileSync(
+                path.join(symScratch, '.claude-plugin', 'plugin.json'),
+                JSON.stringify({ name: 'demo', version: '1.0.0', description: 'demo' }),
+            );
+            fs.writeFileSync(
+                path.join(symScratch, 'real-skills', 'demo', 'SKILL.md'),
+                '---\nname: demo\ndescription: "Demo"\ndisable-model-invocation: true\n---\n\nBody\n',
+            );
+            fs.writeFileSync(path.join(symScratch, 'adapters', 'gemini', 'real-octopus.md'), '# Portable\n');
+            fs.symlinkSync(path.join(symScratch, 'real-skills'), path.join(symScratch, 'portable-skills'));
+            fs.symlinkSync(path.join(symScratch, 'adapters', 'gemini', 'real-octopus.md'), path.join(symScratch, 'adapters', 'gemini', 'OCTOPUS.md'));
+            fs.writeFileSync(
+                path.join(symScratch, '.github', 'plugin', 'plugin.json'),
+                JSON.stringify({ name: 'demo', version: '1.0.0', description: 'demo', skills: './portable-skills/' }),
+            );
+            fs.writeFileSync(
+                path.join(symScratch, 'adapters', 'gemini', 'gemini-extension.json'),
+                JSON.stringify({ name: 'demo', version: '1.0.0', description: 'demo', contextFileName: 'OCTOPUS.md' }),
+            );
+            fs.writeFileSync(
+                path.join(symScratch, 'adapters', 'devin', '.devin-plugin', 'plugin.json'),
+                JSON.stringify({ name: 'demo', version: '1.0.0', description: 'demo' }),
+            );
+            fs.symlinkSync(path.join(symScratch, 'portable', 'OCTOPUS.md'), path.join(symScratch, 'adapters', 'devin', 'AGENTS.md'));
+            fs.writeFileSync(path.join(symScratch, 'adapters', 'devin', 'hooks.json'), '{"hooks":{}}\n');
+            fs.mkdirSync(path.join(symScratch, 'adapters', 'gemini', 'hooks'), { recursive: true });
+            fs.writeFileSync(path.join(symScratch, 'adapters', 'gemini', 'hooks', 'hooks.json'), '{"hooks":{}}\n');
+
+            const symVal = spawnSync('python3', [validator, '--root', symScratch], { encoding: 'utf8', timeout: 10000 });
+            assert.notEqual(symVal.status, 0, 'assembly validator must reject in-repo symlinks that npm pack drops');
+            assert.ok(symVal.stderr.includes('.github/plugin/plugin.json: symlink not allowed in packaged path: ./portable-skills/'), symVal.stderr);
+            assert.ok(symVal.stderr.includes('adapters/gemini/gemini-extension.json: symlink not allowed in packaged path: OCTOPUS.md'), symVal.stderr);
+            assert.ok(symVal.stderr.includes('adapters/devin/.devin-plugin/plugin.json: symlink not allowed in packaged path: AGENTS.md'), symVal.stderr);
+
+            // Adapter registry validator (and therefore octopus adapt) must also reject hooks.json under isolated roots.
+            const regWithHook = {
+                schema_version: 1,
+                portable_instructions: 'portable/OCTOPUS.md',
+                portable_skills_dir: 'portable-skills',
+                tiers: registry.tiers,
+                adapters: [
+                    registry.adapters.find((a) => a.id === 'devin'),
+                    registry.adapters.find((a) => a.id === 'gemini-cli'),
+                ],
+            };
+            assert.throws(
+                () => validateAdapterRegistry(symScratch, regWithHook),
+                (err) => err instanceof Error
+                    && err.message.includes('adapters/devin/hooks.json')
+                    && err.message.includes('adapters/gemini/hooks/hooks.json'),
+            );
         }
 
         // provider-registry.sh wildcard aliases (gemini-*) must not glob-expand when gemini-* files exist in CWD.

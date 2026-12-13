@@ -302,6 +302,7 @@ export function validateAdapterRegistry(root, registry) {
             if (!Array.isArray(adapter.manifest_paths)) {
                 errors.push(`${label}: manifest_paths must be an array`);
             } else {
+                const checkedPkgDirs = new Set();
                 for (const relPath of adapter.manifest_paths) {
                     try {
                         const resolved = resolveRepoRelativePath(root, relPath);
@@ -315,8 +316,46 @@ export function validateAdapterRegistry(root, registry) {
                                 const parsed = JSON.parse(fs.readFileSync(resolved, 'utf8'));
                                 if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
                                     errors.push(`${label}: manifest ${relPath} must contain a JSON object`);
-                                } else if (adapter.id !== 'claude-code' && Object.hasOwn(parsed, 'hooks')) {
-                                    errors.push(`${label}: non-Claude manifest ${relPath} must not declare hooks`);
+                                } else if (adapter.id !== 'claude-code') {
+                                    for (const hookKey of ['hooks', 'hooksFile', 'hooksPath']) {
+                                        if (Object.hasOwn(parsed, hookKey)) {
+                                            errors.push(
+                                                `${label}: non-Claude manifest ${relPath} must not declare ${hookKey}`,
+                                            );
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if (adapter.id !== 'claude-code') {
+                            // Derive the isolated host package root (e.g. adapters/devin/.devin-plugin/plugin.json -> adapters/devin,
+                            // adapters/gemini/gemini-extension.json -> adapters/gemini) and forbid auto-discovered hook manifests there.
+                            const parts = relPath.split('/');
+                            let pkgDirRel = '';
+                            const dotIdx = parts.findIndex((seg) => seg.startsWith('.') && seg !== '.' && seg !== '..');
+                            if (dotIdx > 0) {
+                                pkgDirRel = parts.slice(0, dotIdx).join('/');
+                            } else if (dotIdx === -1 && parts.length > 1) {
+                                pkgDirRel = parts.slice(0, -1).join('/');
+                            }
+                            if (pkgDirRel && !checkedPkgDirs.has(pkgDirRel)) {
+                                checkedPkgDirs.add(pkgDirRel);
+                                const pkgDirAbs = resolveRepoRelativePath(root, pkgDirRel);
+                                for (const autoHook of ['hooks.json', 'hooks/hooks.json']) {
+                                    const hookAbs = path.join(pkgDirAbs, ...autoHook.split('/'));
+                                    let hookEntry = null;
+                                    try {
+                                        hookEntry = fs.lstatSync(hookAbs, { throwIfNoEntry: false });
+                                    } catch (statErr) {
+                                        if (statErr?.code !== 'ENOTDIR') {
+                                            throw statErr;
+                                        }
+                                    }
+                                    if (hookEntry) {
+                                        errors.push(
+                                            `${label}: auto-discovered hook manifest must not exist under package root: ${pkgDirRel}/${autoHook}`,
+                                        );
+                                    }
                                 }
                             }
                         }

@@ -214,6 +214,7 @@ def validate_safe_rel_path(
     *,
     expect_dir: bool = False,
     expect_file: bool = False,
+    reject_symlinks: bool = True,
 ) -> Path | None:
     if not isinstance(raw_path, str) or not raw_path:
         errors.append(f"{prefix}: expected non-empty relative path, got {raw_path!r}")
@@ -223,10 +224,26 @@ def validate_safe_rel_path(
         return None
     base_real = base_root.resolve()
     candidate = base_real / raw_path
-    lexical = candidate.resolve(strict=False)
-    if not lexical.is_relative_to(base_real):
-        errors.append(f"{prefix}: path escapes plugin root: {raw_path}")
-        return None
+    if reject_symlinks:
+        probe = base_real
+        for part in Path(raw_path).parts:
+            if part == ".":
+                continue
+            if part == "..":
+                if probe == base_real:
+                    errors.append(f"{prefix}: path escapes plugin root: {raw_path}")
+                    return None
+                probe = probe.parent
+                continue
+            probe = probe / part
+            if probe.is_symlink():
+                errors.append(f"{prefix}: symlink not allowed in packaged path: {raw_path}")
+                return None
+    else:
+        lexical = candidate.resolve(strict=False)
+        if not lexical.is_relative_to(base_real):
+            errors.append(f"{prefix}: path escapes plugin root: {raw_path}")
+            return None
     try:
         resolved = candidate.resolve(strict=True)
     except OSError:
@@ -328,19 +345,55 @@ def validate_tier2_manifests(root: Path, errors: list[str]) -> None:
             return
         if isinstance(src, dict):
             kind = src.get("source")
-            if kind == "url" and set(src.keys()) == {"source", "url"} and isinstance(src.get("url"), str) and src["url"].startswith(("https://", "http://")):
+            optional_keys = {"ref", "sha", "path"}
+            if kind == "url":
+                allowed = {"source", "url"} | optional_keys
+                url_val = src.get("url")
+                if not set(src.keys()).issubset(allowed) or not isinstance(url_val, str) or not url_val.startswith(("https://", "http://")):
+                    errors.append(f"{label}: unsupported or malformed source object: {src!r}")
+                    return
+            elif kind == "github":
+                allowed = {"source", "repo"} | optional_keys
+                repo_val = src.get("repo")
+                repo_ok = (
+                    isinstance(repo_val, str)
+                    and re.fullmatch(r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+", repo_val) is not None
+                    and all(seg not in {".", ".."} for seg in repo_val.split("/"))
+                )
+                if not set(src.keys()).issubset(allowed) or not repo_ok:
+                    errors.append(f"{label}: unsupported or malformed source object: {src!r}")
+                    return
+            elif kind == "git-subdir":
+                allowed = {"source", "url", "path", "ref", "sha"}
+                url_val = src.get("url")
+                path_val = src.get("path")
+                if (
+                    not set(src.keys()).issubset(allowed)
+                    or not isinstance(url_val, str)
+                    or not url_val.startswith(("https://", "http://"))
+                    or not isinstance(path_val, str)
+                    or not path_val
+                ):
+                    errors.append(f"{label}: unsupported or malformed source object: {src!r}")
+                    return
+            else:
+                errors.append(f"{label}: unsupported or malformed source object: {src!r}")
                 return
-            if kind == "github" and set(src.keys()) == {"source", "repo"} and isinstance(src.get("repo"), str) and "/" in src["repo"]:
-                return
-            if (
-                kind == "git-subdir"
-                and set(src.keys()) == {"source", "url", "path"}
-                and isinstance(src.get("url"), str)
-                and src["url"].startswith(("https://", "http://"))
-            ):
-                validate_safe_rel_path(root, label, src["path"], errors, expect_dir=True)
-                return
-            errors.append(f"{label}: unsupported or malformed source object: {src!r}")
+            for opt in ("ref", "sha"):
+                if opt in src and (not isinstance(src[opt], str) or not src[opt].strip()):
+                    errors.append(f"{label}: source.{opt} must be a non-empty string")
+            if "path" in src:
+                p_val = src["path"]
+                if (
+                    not isinstance(p_val, str)
+                    or not p_val
+                    or p_val.startswith("/")
+                    or "\\" in p_val
+                    or ":" in p_val
+                    or ".." in Path(p_val).parts
+                    or any(c in p_val for c in "\r\n\0")
+                ):
+                    errors.append(f"{label}: source.path must be a safe relative POSIX path: {p_val!r}")
             return
         errors.append(f"{label}: source must be a relative directory path or supported source object")
 
