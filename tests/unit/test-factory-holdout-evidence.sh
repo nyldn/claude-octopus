@@ -596,43 +596,55 @@ PYCONSUMER
 done
 
 
-test_case "Factory implementation and remediation receive constraints at the end of the original spec"
-if (
-    source "$PROJECT_ROOT/scripts/lib/factory-spec.sh"
-    mkdir -p "$TEST_TMP_DIR/remediation-spec" && cd "$TEST_TMP_DIR/remediation-spec" || exit 1
-    late_constraint='Constraint after the introductory material.'
-    printf '## Purpose\nTest Factory remediation.\n## Actors\nOperator\n## Behaviors\nImplement the workflow.\n%04050d\n## Constraints\n%s\n' \
-        0 "$late_constraint" > spec.md
-    _BOX_TOP='' _BOX_MID='' _BOX_BOT='' MAGENTA='' CYAN=''
-    OCTOPUS_FACTORY_SATISFACTION_TARGET=0.90
-    OCTOPUS_OVERSIZE_STRATEGY=truncate
-    score_nlspec_quality() { echo '100|PASS'; }
-    generate_factory_scenarios() {
-        printf '### Scenario 1: first\nGiven first input\n### Scenario 2: second\nGiven second input\n' |
-            tee "$2/scenarios-all.md"
-    }
-    embrace_full_workflow() {
-        local phase=initial
-        [[ ! -f initial-prompt ]] || phase=remediation
-        printf '%s\n' "$1" > "$phase-prompt"
-        printf '%s\n' "$OCTOPUS_OVERSIZE_STRATEGY" > "$phase-strategy"
-    }
-    run_agent_sync() {
-        case "$4" in
-            qa-reviewer)
-                if [[ -f remediation-prompt ]]; then echo 'Score: 1'; else echo 'Score: 0'; fi
-                ;;
-            evaluator) printf 'behavior_coverage: 1\nconstraint_adherence: 1\nquality: 1\n' ;;
-            *) return 42 ;;
-        esac
-    }
-    factory_run spec.md 0.20 1 true > output 2>&1 || { cat output >&2; exit 1; }
-    grep -Fxq "$late_constraint" initial-prompt &&
-        grep -Fxq "$late_constraint" remediation-prompt &&
-        [[ "$(<initial-strategy)" == truncate && "$(<remediation-strategy)" == fail &&
-           "$OCTOPUS_OVERSIZE_STRATEGY" == truncate ]] &&
-        grep -Fq 'FACTORY COMPLETE' output
-); then test_pass; else test_fail 'implementation or remediation lost its spec constraint or allowed a shortened prompt'; fi
+for retry_limit in 1 08 00; do
+    test_case "Factory honors decimal retry limit $retry_limit and preserves the original spec"
+    if (
+        source "$PROJECT_ROOT/scripts/lib/factory-spec.sh"
+        case_dir="$TEST_TMP_DIR/remediation-spec-$retry_limit"
+        mkdir -p "$case_dir" && cd "$case_dir" || exit 1
+        late_constraint='Constraint after the introductory material.'
+        printf '## Purpose\nTest Factory remediation.\n## Actors\nOperator\n## Behaviors\nImplement the workflow.\n%04050d\n## Constraints\n%s\n' \
+            0 "$late_constraint" > spec.md
+        _BOX_TOP='' _BOX_MID='' _BOX_BOT='' MAGENTA='' CYAN=''
+        OCTOPUS_FACTORY_SATISFACTION_TARGET=0.90
+        OCTOPUS_OVERSIZE_STRATEGY=truncate
+        score_nlspec_quality() { echo '100|PASS'; }
+        generate_factory_scenarios() {
+            printf '### Scenario 1: first\nGiven first input\n### Scenario 2: second\nGiven second input\n' |
+                tee "$2/scenarios-all.md"
+        }
+        embrace_full_workflow() {
+            local phase=initial
+            [[ ! -f initial-prompt ]] || phase=remediation
+            printf '%s\n' "$1" > "$phase-prompt"
+            printf '%s\n' "$OCTOPUS_OVERSIZE_STRATEGY" > "$phase-strategy"
+        }
+        run_agent_sync() {
+            case "$4" in
+                qa-reviewer)
+                    if [[ -f remediation-prompt ]]; then echo 'Score: 1'; else echo 'Score: 0'; fi
+                    ;;
+                evaluator) printf 'behavior_coverage: 1\nconstraint_adherence: 1\nquality: 1\n' ;;
+                *) return 42 ;;
+            esac
+        }
+        factory_run spec.md 0.20 "$retry_limit" true > output 2>&1 || { cat output >&2; exit 1; }
+        if [[ "$retry_limit" == 00 ]]; then
+            grep -Fxq "$late_constraint" initial-prompt &&
+                [[ ! -e remediation-prompt ]] &&
+                grep -Fq 'FACTORY COMPLETE' output &&
+                jq -e '.max_retries == 0' .octo/factory/*/session.json >/dev/null &&
+                jq -e '.verdict == "FAIL"' .octo/factory/*/satisfaction-scores.json >/dev/null
+            exit $?
+        fi
+        grep -Fq '[RETRY 1/' output || { cat output >&2; exit 1; }
+        grep -Fxq "$late_constraint" initial-prompt &&
+            grep -Fxq "$late_constraint" remediation-prompt &&
+            [[ "$(<initial-strategy)" == truncate && "$(<remediation-strategy)" == fail &&
+               "$OCTOPUS_OVERSIZE_STRATEGY" == truncate ]] &&
+            grep -Fq 'FACTORY COMPLETE' output
+    ); then test_pass; else test_fail 'implementation or remediation lost its spec constraint or allowed a shortened prompt'; fi
+done
 
 
 for changed_attempt in initial retry binary; do
