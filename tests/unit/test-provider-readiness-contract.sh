@@ -449,7 +449,12 @@ rc=0
         >/dev/null 2>&1
 ) || rc=$?
 grandchild_pid=$(cat "$grandchild_pid_file" 2>/dev/null || true)
-if [[ -n "$grandchild_pid" ]] && kill -0 "$grandchild_pid" 2>/dev/null; then
+grandchild_alive=false
+if [[ "$grandchild_pid" =~ ^[1-9][0-9]*$ ]] && kill -0 "$grandchild_pid" 2>/dev/null; then
+    grandchild_stat="$(ps -o stat= -p "$grandchild_pid" 2>/dev/null | tr -d '[:space:]' || true)"
+    [[ -n "$grandchild_stat" && "$grandchild_stat" != Z* ]] && grandchild_alive=true
+fi
+if [[ "$grandchild_alive" == true ]]; then
     kill -KILL "$grandchild_pid" 2>/dev/null || true
     wait "$grandchild_pid" 2>/dev/null || true
     test_fail "portable fallback left grandchild pid=$grandchild_pid running"
@@ -478,7 +483,7 @@ rc=0
 early_child_pid=$(cat "$early_child_pid_file" 2>/dev/null || true)
 early_child_alive=false
 if [[ "$early_child_pid" =~ ^[1-9][0-9]*$ ]] && kill -0 "$early_child_pid" 2>/dev/null; then
-    early_child_stat="$(ps -o stat= -p "$early_child_pid" 2>/dev/null | tr -d '[:space:]')"
+    early_child_stat="$(ps -o stat= -p "$early_child_pid" 2>/dev/null | tr -d '[:space:]' || true)"
     [[ -n "$early_child_stat" && "$early_child_stat" != Z* ]] && early_child_alive=true
 fi
 if [[ "$rc" -eq 0 && -n "$early_child_pid" && "$early_child_alive" == false ]]; then
@@ -540,13 +545,18 @@ kill -TERM "$interrupt_runner_pid" 2>/dev/null || true
 interrupt_rc=0
 wait "$interrupt_runner_pid" 2>/dev/null || interrupt_rc=$?
 sleep 0.1
+interrupt_child_alive=false
+if [[ "$interrupt_child_pid" =~ ^[1-9][0-9]*$ ]] && kill -0 "$interrupt_child_pid" 2>/dev/null; then
+    interrupt_child_stat="$(ps -o stat= -p "$interrupt_child_pid" 2>/dev/null | tr -d '[:space:]' || true)"
+    [[ -n "$interrupt_child_stat" && "$interrupt_child_stat" != Z* ]] && interrupt_child_alive=true
+fi
 if [[ "$interrupt_child_pid" =~ ^[1-9][0-9]*$ ]] && \
-   ! kill -0 "$interrupt_child_pid" 2>/dev/null && \
+   [[ "$interrupt_child_alive" == false ]] && \
    [[ "$interrupt_rc" -eq 143 ]]; then
     test_pass
 else
-    [[ "$interrupt_child_pid" =~ ^[1-9][0-9]*$ ]] && kill -KILL "$interrupt_child_pid" 2>/dev/null || true
-    test_fail "interrupted probe survived or returned the wrong status: rc=$interrupt_rc pid=${interrupt_child_pid:-missing}"
+    [[ "$interrupt_child_alive" == false ]] || kill -KILL "$interrupt_child_pid" 2>/dev/null || true
+    test_fail "interrupted probe survived or returned the wrong status: rc=$interrupt_rc pid=${interrupt_child_pid:-missing}/$interrupt_child_alive"
 fi
 
 test_case "non-live suite runner suppresses provider probes without changing live suites"
