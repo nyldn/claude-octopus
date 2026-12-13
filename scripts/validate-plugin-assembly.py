@@ -123,6 +123,17 @@ def extract_frontmatter(text: str) -> tuple[dict[str, str], str | None]:
             current_key = key
             continue
 
+        if not line.startswith((" ", "\t")):
+            if current_kind == "quoted":
+                return {}, "unterminated quoted frontmatter scalar"
+            current_key = None
+            current_kind = "plain"
+            block_pending = False
+            block_indent = None
+            quote_char = ""
+            blank_run = 0
+            continue
+
         if current_key and line.startswith((" ", "\t")):
             # Accept basic YAML continuation lines without parsing full YAML,
             # excluding YAML comments from plain-scalar continuations while

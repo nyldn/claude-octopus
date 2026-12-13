@@ -1156,16 +1156,15 @@ test('portable-skills/ stays within size budgets, matches codex-skills/ coverage
         );
         assert.doesNotThrow(() => assertPortableSkillsBudget(dupLongThenShortDir, null));
 
-        // Sibling key with embedded colon (`description:fr: Court`) does not overwrite `description`,
+        // Sibling key with embedded colon (`description:fr: <1025 chars>`) does not overwrite `description`,
         // while a quoted duplicate key (`"description": ...`) does overwrite it under both parsers.
+        const siblingColonRaw = `---\nname: demo-skill\ndescription: Short\ndescription:fr: ${'a'.repeat(1025)}\ndisable-model-invocation: true\n---\n\nBody.\n`;
         const siblingColonKeyDir = path.join(scratch, 'sibling-colon-key');
         fs.mkdirSync(path.join(siblingColonKeyDir, 'demo-skill'), { recursive: true });
-        fs.writeFileSync(
-            path.join(siblingColonKeyDir, 'demo-skill', 'SKILL.md'),
-            '---\nname: demo-skill\ndescription: Short\ndescription:fr: Court\ndisable-model-invocation: true\n---\n\nBody.\n',
-            'utf8',
-        );
+        fs.writeFileSync(path.join(siblingColonKeyDir, 'demo-skill', 'SKILL.md'), siblingColonRaw, 'utf8');
         assert.doesNotThrow(() => assertPortableSkillsBudget(siblingColonKeyDir, null));
+        assert.equal(parseSkillFrontmatter(siblingColonRaw)?.description, 'Short');
+        assert.equal(parseSkillFrontmatterJs(siblingColonRaw)?.description, 'Short');
 
         const quotedDupKeyDir = path.join(scratch, 'quoted-dup-key');
         fs.mkdirSync(path.join(quotedDupKeyDir, 'demo-skill'), { recursive: true });

@@ -1053,6 +1053,15 @@ test('validate-plugin-assembly.py rejects folded newline names, commented droid 
         );
         const res7 = runVpa(r7);
         assert.equal(res7.status, 0, `indented --- inside multiline quoted description must pass: ${res7.stderr}`);
+
+        // 8. Unrecognized colon-bearing top-level key (`description:fr: |`) ends the preceding scalar (`name`).
+        const r8 = mkBase('sibling-colon-block-key');
+        fs.writeFileSync(
+            path.join(r8, 'skills', 'demo', 'SKILL.md'),
+            '---\nname: demo\ndescription:fr: |\n  Court\ndescription: "Valid"\ndisable-model-invocation: true\n---\n\nBody.\n',
+        );
+        const res8 = runVpa(r8);
+        assert.equal(res8.status, 0, `colon-bearing sibling key must end preceding name scalar: ${res8.stderr}`);
     } finally {
         fs.rmSync(scratch, { recursive: true, force: true });
     }
