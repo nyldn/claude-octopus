@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Native Windows has no supported Octopus runtime.
-case "$(uname -s 2>/dev/null)" in
-    MINGW*|MSYS*|CYGWIN*) exit 0 ;;
+case "$OSTYPE" in
+    mingw*|msys*|cygwin*) exit 0 ;;
 esac
 # SessionStart Dispatcher — Consolidated hook runner (Phase 1 E1)
 # Single registered SessionStart entry for Claude Code:
@@ -63,8 +63,63 @@ _ssd_json_escape() {
     s="${s//$'\n'/\\n}"
     s="${s//$'\r'/\\r}"
     s="${s//$'\t'/\\t}"
+    if [[ "$s" == *[[:cntrl:]]* ]]; then
+        local i byte escape
+        for ((i=1; i<32; i++)); do
+            printf -v escape '\\u%04x' "$i"
+            printf -v byte '\\x%02x' "$i"
+            printf -v byte '%b' "$byte"
+            s="${s//"$byte"/$escape}"
+        done
+    fi
     printf '%s' "$s"
 }
+
+# Add only validated options explicitly named by the snapshot writer.
+_ssd_add_option() {
+    local key="$1" var="$2" value
+    value="${!var:-}"
+    [[ -n "$value" ]] || return 0
+    case "$key" in
+        autonomy) case "$value" in supervised|semi-autonomous|autonomous) ;; *) return 0 ;; esac ;;
+        cost_mode) case "$value" in budget|standard|premium) ;; *) return 0 ;; esac ;;
+        hook_profile) case "$value" in core|orchestration|full) ;; *) return 0 ;; esac ;;
+        max_cost_usd)
+            [[ "$value" =~ ^(0|[1-9][0-9]*)([.][0-9]+)?([eE][+-]?[0-9]+)?$ ]] || return 0 ;;
+        telemetry|band_enabled) [[ "$value" == true || "$value" == false ]] || return 0 ;;
+    esac
+    case "$key" in
+        max_cost_usd|telemetry|band_enabled) ;;
+        *) value="\"$(_ssd_json_escape "$value")\"" ;;
+    esac
+    json+=",\"$key\":$value"
+}
+
+_ssd_sync_plugin_user_config() {
+    local dir="${CLAUDE_PLUGIN_DATA:-}" file writer json='{"schema_version":1'
+    [[ -n "$dir" && ! -L "${dir%/}" ]] || return 0
+    file="${dir%/}/user-config.json"
+    [[ ! -L "$file" && ( ! -e "$file" || -f "$file" ) ]] || return 0
+
+    _ssd_add_option autonomy CLAUDE_PLUGIN_OPTION_AUTONOMY
+    _ssd_add_option cost_mode CLAUDE_PLUGIN_OPTION_COST_MODE
+    _ssd_add_option providers CLAUDE_PLUGIN_OPTION_PROVIDERS
+    _ssd_add_option max_cost_usd CLAUDE_PLUGIN_OPTION_MAX_COST_USD
+    _ssd_add_option hook_profile CLAUDE_PLUGIN_OPTION_HOOK_PROFILE
+    _ssd_add_option telemetry CLAUDE_PLUGIN_OPTION_TELEMETRY
+    _ssd_add_option webhook_url CLAUDE_PLUGIN_OPTION_WEBHOOK_URL
+    _ssd_add_option band_enabled CLAUDE_PLUGIN_OPTION_BAND_ENABLED
+
+    writer="${BASH_SOURCE[0]%/*}/../scripts/helpers/private-atomic-write.py"
+    if [[ "$json" == '{"schema_version":1' ]]; then
+        [[ -f "$file" ]] || return 0
+        python3 -I "$writer" --remove "$file"
+    else
+        printf '%s}\n' "$json" | python3 -I "$writer" "$file"
+    fi
+}
+
+_ssd_sync_plugin_user_config || printf 'Octopus could not sync the plugin settings.\n' >&2
 
 _ssd_extract_json_string_after_key() {
     local key="$2" search="$1" rest="" tail="" bs='\' masked="" prefix=""
@@ -96,6 +151,11 @@ _ssd_install_state_fresh() {
     [[ -f "$state_file" && ! -L "$state_file" && -r "$state_file" ]] || return 1
     [[ -z "${OCTOPUS_HOST:-}${OCTOPUS_INSTALL_SCOPE:-}${OCTOPUS_CONTEXT_PROFILE:-}${OCTOPUS_HOOK_PROFILE:-}" ]] || return 1
     [[ -z "${CODEX_THREAD_ID:-}${CODEX_SESSION_ID:-}${CODEX_PLUGIN_ROOT:-}${CODEX_SANDBOX:-}${DROID_PLUGIN_ROOT:-}" ]] || return 1
+    [[ "${CLAUDE_PLUGIN_OPTION_HOOK_PROFILE:-core}" == core ]] || return 1
+    if [[ -z "${CLAUDE_PLUGIN_OPTION_HOOK_PROFILE:-}" && -n "${CLAUDE_PLUGIN_DATA:-}" &&
+          -f "$CLAUDE_PLUGIN_DATA/user-config.json" && ! -L "$CLAUDE_PLUGIN_DATA/user-config.json" ]]; then
+        return 1
+    fi
     local _cand_root=""
     for _cand_root in "${CLAUDE_PLUGIN_ROOT:-}" "$PLUGIN_ROOT" "$PLUGIN_ROOT_PHYS"; do
         [[ -n "$_cand_root" ]] || continue
@@ -268,15 +328,12 @@ esac
 if [[ "$_ssd_workflow_possible" == true ]]; then
     if [[ -n "${OCTOPUS_HOOK_PROFILE_CONFIG:-}" ]]; then
         _ssd_run_ctx_reinf=true
-    elif [[ -n "${OCTOPUS_HOOK_PROFILE:-}" ]]; then
-        case "$OCTOPUS_HOOK_PROFILE" in
+    elif [[ -n "${OCTOPUS_HOOK_PROFILE:-${OCTOPUS_CONTEXT_PROFILE:-${CLAUDE_PLUGIN_OPTION_HOOK_PROFILE:-}}}" ]]; then
+        case "${OCTOPUS_HOOK_PROFILE:-${OCTOPUS_CONTEXT_PROFILE:-$CLAUDE_PLUGIN_OPTION_HOOK_PROFILE}}" in
             orchestration|workflow|full|all) _ssd_run_ctx_reinf=true ;;
         esac
-    elif [[ -n "${OCTOPUS_CONTEXT_PROFILE:-}" ]]; then
-        case "$OCTOPUS_CONTEXT_PROFILE" in
-            orchestration|workflow|full|all) _ssd_run_ctx_reinf=true ;;
-        esac
-    elif [[ -r "${HOME}/.claude-octopus/user-config.json" ]]; then
+    elif [[ -r "${HOME}/.claude-octopus/user-config.json" ||
+            ( -n "${CLAUDE_PLUGIN_DATA:-}" && -f "$CLAUDE_PLUGIN_DATA/user-config.json" && ! -L "$CLAUDE_PLUGIN_DATA/user-config.json" ) ]]; then
         _ssd_run_ctx_reinf=true
     fi
 fi

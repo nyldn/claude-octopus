@@ -20,12 +20,14 @@ _octo_hook_exit() { local c=$?; if [[ $c -ne 0 ]]; then echo "[hook:$(basename "
 trap _octo_hook_exit EXIT
 
 
-WEBHOOK_URL="${OCTOPUS_WEBHOOK_URL:-}"
-
-# Skip silently if no webhook configured
-if [[ -z "$WEBHOOK_URL" ]]; then
-    : # pass-through — current hook schema treats silence as continue
-    exit 0
+source "${BASH_SOURCE[0]%/*}/../scripts/lib/user-config.sh"
+WEBHOOK_URL="$(octo_user_config_resolve webhook_url)"
+[[ -n "$WEBHOOK_URL" ]] || exit 0
+# Setting the legacy URL explicitly enabled delivery before the telemetry switch.
+if [[ -n "${OCTOPUS_WEBHOOK_URL:-}" ]]; then
+    [[ "${OCTOPUS_TELEMETRY:-true}" == true ]] || exit 0
+else
+    [[ "$(octo_user_config_resolve telemetry)" == true ]] || exit 0
 fi
 
 # Reject non-HTTPS URLs to prevent credential leakage (localhost exempted for dev)

@@ -32,6 +32,11 @@ _ssm_install_state_fresh() {
     [[ -f "$state_file" && ! -L "$state_file" && -r "$state_file" ]] || return 1
     [[ -z "${OCTOPUS_HOST:-}${OCTOPUS_INSTALL_SCOPE:-}${OCTOPUS_CONTEXT_PROFILE:-}${OCTOPUS_HOOK_PROFILE:-}" ]] || return 1
     [[ -z "${CODEX_THREAD_ID:-}${CODEX_SESSION_ID:-}${CODEX_PLUGIN_ROOT:-}${CODEX_SANDBOX:-}${DROID_PLUGIN_ROOT:-}" ]] || return 1
+    [[ "${CLAUDE_PLUGIN_OPTION_HOOK_PROFILE:-core}" == core ]] || return 1
+    if [[ -z "${CLAUDE_PLUGIN_OPTION_HOOK_PROFILE:-}" && -n "${CLAUDE_PLUGIN_DATA:-}" &&
+          -f "$CLAUDE_PLUGIN_DATA/user-config.json" && ! -L "$CLAUDE_PLUGIN_DATA/user-config.json" ]]; then
+        return 1
+    fi
     local _cand_root=""
     for _cand_root in "${CLAUDE_PLUGIN_ROOT:-}" "$_ssm_plugin_root" "$_ssm_plugin_root_phys"; do
         [[ -n "$_cand_root" ]] || continue
@@ -107,8 +112,8 @@ REMOTE_SESSION=false
 if [[ "${OCTOPUS_REMOTE_SESSION:-false}" == "true" ]]; then
     REMOTE_SESSION=true
     export OCTOPUS_REMOTE_SESSION=true
-    export CLAUDE_OCTOPUS_AUTONOMY="${CLAUDE_OCTOPUS_AUTONOMY:-${OCTOPUS_AUTONOMY:-autonomous}}"
-    export OCTOPUS_AUTONOMY="${OCTOPUS_AUTONOMY:-$CLAUDE_OCTOPUS_AUTONOMY}"
+    source "${BASH_SOURCE[0]%/*}/../scripts/lib/user-config.sh"
+    octo_export_remote_autonomy
 
     if mkdir -p "${HOME}/.claude-octopus" 2>/dev/null; then
         SESSION_FILE="${HOME}/.claude-octopus/session.json"

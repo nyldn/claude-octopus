@@ -12,7 +12,9 @@
 
 OCTO_CONFIG_DIR="${HOME}/.claude-octopus"
 OCTO_CONFIG_FILE="${OCTO_CONFIG_DIR}/user-config.json"
-_OCTO_USER_CONFIG_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+_OCTO_USER_CONFIG_LIB_DIR="${BASH_SOURCE[0]%/*}"
+[[ "$_OCTO_USER_CONFIG_LIB_DIR" != "${BASH_SOURCE[0]}" ]] || _OCTO_USER_CONFIG_LIB_DIR=.
+_OCTO_USER_CONFIG_LIB_DIR="$(CDPATH= cd -- "$_OCTO_USER_CONFIG_LIB_DIR" && pwd -P)"
 OCTO_SETUP_STATE_HELPER="${_OCTO_USER_CONFIG_LIB_DIR}/../helpers/setup-state.py"
 
 octo_config_write() {
@@ -196,4 +198,91 @@ octo_config_summary() {
   else
     cat "$OCTO_CONFIG_FILE"
   fi
+}
+
+# Print the first nonempty scalar for the requested key or its legacy alias.
+# Reading a single JSON document also rejects a partially written file.
+_octo_user_config_scalar() {
+  local file="$1" key="$2" alias="$3"
+  [[ -f "$file" && -r "$file" && ! -L "$file" ]] || return 1
+  if command -v jq >/dev/null 2>&1; then
+    jq -ers --arg key "$key" --arg alias "$alias" '
+      select(length == 1) | .[0] | objects |
+      first((.[$key], .[$alias]) | scalars | select(. != null and . != "") | tostring)
+    ' "$file" 2>/dev/null
+  elif command -v python3 >/dev/null 2>&1; then
+    python3 -I - "$file" "$key" "$alias" 2>/dev/null <<'PY'
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as stream:
+    data = json.load(stream)
+if isinstance(data, dict):
+    for key in sys.argv[2:]:
+        value = data.get(key)
+        if isinstance(value, (bool, int, float, str)) and value != "":
+            print(value if isinstance(value, str) else json.dumps(value, allow_nan=False))
+            sys.exit(0)
+sys.exit(1)
+PY
+  else
+    return 1
+  fi
+}
+
+_octo_user_config_lookup() {
+  local output="$1" key="$2" alias="$2" suffix="" overrides="" builtin="" var
+  local value="" origin=default file IFS=' '
+  case "$key" in
+    autonomy) suffix=AUTONOMY; overrides="CLAUDE_OCTOPUS_AUTONOMY OCTOPUS_AUTONOMY"; builtin=semi-autonomous ;;
+    cost_mode) suffix=COST_MODE; overrides=OCTOPUS_COST_MODE; builtin=standard ;;
+    providers) suffix=PROVIDERS; overrides=OCTO_ALLOWED_PROVIDERS ;;
+    max_cost_usd) suffix=MAX_COST_USD; overrides=OCTOPUS_MAX_COST_USD; builtin=0 ;;
+    hook_profile) suffix=HOOK_PROFILE; overrides="OCTOPUS_HOOK_PROFILE OCTOPUS_CONTEXT_PROFILE"; alias=context_profile; builtin=core ;;
+    telemetry) suffix=TELEMETRY; overrides=OCTOPUS_TELEMETRY; builtin=false ;;
+    webhook_url) suffix=WEBHOOK_URL; overrides=OCTOPUS_WEBHOOK_URL ;;
+    band_enabled) suffix=BAND_ENABLED; overrides=OCTOPUS_BAND_ENABLED; builtin=true ;;
+    *) return 1 ;;
+  esac
+  for var in $overrides; do
+    value="${!var:-}"
+    if [[ -n "$value" ]]; then
+      origin="env:$var"
+      break
+    fi
+  done
+  if [[ -z "$value" ]]; then
+    var="CLAUDE_PLUGIN_OPTION_$suffix"
+    value="${!var:-}"
+    if [[ -n "$value" ]]; then
+      origin="plugin_option:$var"
+    elif [[ -n "${CLAUDE_PLUGIN_DATA:-}" && ! -L "${CLAUDE_PLUGIN_DATA%/}" ]]; then
+      file="${CLAUDE_PLUGIN_DATA%/}/user-config.json"
+      if value="$(_octo_user_config_scalar "$file" "$key" "$key")"; then
+        origin="plugin_data:$file"
+      fi
+    fi
+  fi
+  if [[ -z "$value" ]]; then
+    file="${HOME}/.claude-octopus/user-config.json"
+    if value="$(_octo_user_config_scalar "$file" "$key" "$alias")"; then
+      origin="legacy_file:$file"
+    else
+      value="${3-$builtin}"
+    fi
+  fi
+  if [[ "$output" == source ]]; then
+    printf '%s\n' "$origin"
+  else
+    printf '%s\n' "$value"
+  fi
+}
+
+octo_user_config_resolve() { _octo_user_config_lookup value "$@"; }
+octo_user_config_source() { _octo_user_config_lookup source "$@"; }
+
+octo_export_remote_autonomy() {
+  CLAUDE_OCTOPUS_AUTONOMY="$(octo_user_config_resolve autonomy autonomous)"
+  export CLAUDE_OCTOPUS_AUTONOMY
+  export OCTOPUS_AUTONOMY="${OCTOPUS_AUTONOMY:-$CLAUDE_OCTOPUS_AUTONOMY}"
 }
