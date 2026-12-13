@@ -488,7 +488,7 @@ test('Zed and Junie follow host instruction precedence so adapt never shadows te
         const crossRule = crossDoc.checks.find((c) => c.name === 'host-adapter-rule');
         assert.equal(crossRule?.status, 'warn');
         assert.ok(
-            crossRule?.detail.includes(`--project-dir '${projA}'`),
+            crossRule?.detail.includes(`--project-dir '${fs.realpathSync(projA)}'`),
             `expected quoted --project-dir for inspected project, got: ${crossRule?.detail}`,
         );
         const cliDoc = spawnSync(OCTOPUS_BIN, ['doctor', '--host', 'windsurf', '--json'], {
