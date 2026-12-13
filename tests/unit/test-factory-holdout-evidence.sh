@@ -1148,13 +1148,20 @@ if (
     }
     score_satisfaction "$case_dir" 0.90 0.5 >/dev/null || exit 1
     cp satisfaction-scores.json previous.json || exit 1
-    if (
-        trap '' XFSZ
-        ulimit -f 0 || exit 2
-        score_satisfaction "$case_dir" 0.90 1 >/dev/null
-    ); then
-        exit 1
-    fi
+    printf() {
+        if [[ "$#" == 2 && "$1" == '%s\n' && "$2" == $'{\n  "behavior_coverage": '* ]]; then
+            # This scorecard is smaller than one block. Limit only its write
+            # so Bash versions that store here-strings in files can score first.
+            touch write-attempted || return 2
+            ulimit -f 0 || return 2
+        fi
+        builtin printf "$@"
+    }
+    rc=0
+    result=$(score_satisfaction "$case_dir" 0.90 1 2>errors) || rc=$?
+    unset -f printf
+    [[ "$rc" == 1 && -z "$result" && -e write-attempted ]] || exit 1
+    grep -Fq 'Could not save satisfaction scorecard' errors || exit 1
     cmp -s previous.json satisfaction-scores.json &&
         ! compgen -G "$case_dir/.satisfaction-scores.*" >/dev/null &&
         score_satisfaction "$case_dir" 0.90 1 >/dev/null &&
