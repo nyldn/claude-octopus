@@ -139,7 +139,7 @@ function decodeYamlDoubleQuoted(raw) {
                     return null;
                 }
                 const cp = Number.parseInt(hex, 16);
-                if (cp > 0x10ffff) {
+                if (cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) {
                     return null;
                 }
                 out += String.fromCodePoint(cp);
@@ -521,11 +521,6 @@ export function assertPortableSkillsBudget(portableDir, codexDir) {
                 true,
                 `portable-skills/${rel} frontmatter must keep disable-model-invocation: true for explicit-only activation`,
             );
-            assert.equal(
-                parsed.frontmatter.includes('allow_implicit_invocation'),
-                false,
-                `portable-skills/${rel} frontmatter must not leak Codex-only allow_implicit_invocation`,
-            );
         }
     }
 
@@ -542,6 +537,7 @@ test('portable/OCTOPUS.md stays within line and byte budgets, stays host-neutral
     const rawBuf = fs.readFileSync(portablePath);
     const raw = UTF8_DECODER.decode(rawBuf);
 
+    assert.equal(raw.startsWith('\ufeff'), false, 'portable/OCTOPUS.md must not start with a UTF-8 BOM');
     assert.equal(/\r(?!\n)/.test(raw), false, 'portable/OCTOPUS.md must not contain bare CR line endings');
     assert.ok(rawBuf.length > 200, `portable/OCTOPUS.md looks unexpectedly small (${rawBuf.length} bytes)`);
     assert.ok(
@@ -814,6 +810,9 @@ test('portable-skills/ stays within size budgets, matches codex-skills/ coverage
         for (const badEsc of [
             '"\\q" # note',
             '"\\u12"',
+            '"\\uD800"',
+            '"\\uDFFF"',
+            '"\\U0000D800"',
             '"\\U00110000"',
             '"Short"\t# note',
             '"a\x00b"',
@@ -828,6 +827,10 @@ test('portable-skills/ stays within size budgets, matches codex-skills/ coverage
             const badEscDoc = `---\nname: demo-skill\ndescription: ${badEsc}\ndisable-model-invocation: true\n---\n\nBody.\n`;
             assert.equal(parseSkillFrontmatter(badEscDoc), null, `invalid quoted scalar ${JSON.stringify(badEsc)} must fail closed`);
         }
+        assert.equal(
+            parseSkillFrontmatter('---\nname: demo-skill\ndescription: "\\U0001F600"\ndisable-model-invocation: true\n---\n\nBody.\n')?.description,
+            '😀',
+        );
         for (const [label, badRawDoc] of [
             ['comment-c1-control', '---\n# \u0080\nname: demo-skill\ndescription: "Short"\ndisable-model-invocation: true\n---\n\nBody.\n'],
             ['comment-lone-surrogate', '---\n# \ud800\nname: demo-skill\ndescription: "Short"\ndisable-model-invocation: true\n---\n\nBody.\n'],
@@ -871,6 +874,25 @@ test('portable-skills/ stays within size budgets, matches codex-skills/ coverage
             'utf8',
         );
         assert.throws(() => assertPortableSkillsBudget(foldedDir, null), /valid canonical YAML frontmatter/);
+
+        // 12. Mentioning allow_implicit_invocation inside description text passes, while the key itself fails closed.
+        const mentionAllowImplicitDir = path.join(scratch, 'mention-allow-implicit');
+        fs.mkdirSync(path.join(mentionAllowImplicitDir, 'demo-skill'), { recursive: true });
+        fs.writeFileSync(
+            path.join(mentionAllowImplicitDir, 'demo-skill', 'SKILL.md'),
+            '---\nname: demo-skill\ndescription: "Explain allow_implicit_invocation settings"\ndisable-model-invocation: true\n---\n\nBody.\n',
+            'utf8',
+        );
+        assert.doesNotThrow(() => assertPortableSkillsBudget(mentionAllowImplicitDir, null));
+
+        const keyAllowImplicitDir = path.join(scratch, 'key-allow-implicit');
+        fs.mkdirSync(path.join(keyAllowImplicitDir, 'demo-skill'), { recursive: true });
+        fs.writeFileSync(
+            path.join(keyAllowImplicitDir, 'demo-skill', 'SKILL.md'),
+            '---\nname: demo-skill\ndescription: "Valid"\nallow_implicit_invocation: false\ndisable-model-invocation: true\n---\n\nBody.\n',
+            'utf8',
+        );
+        assert.throws(() => assertPortableSkillsBudget(keyAllowImplicitDir, null), /valid canonical YAML frontmatter/);
     } finally {
         fs.rmSync(scratch, { recursive: true, force: true });
     }
