@@ -124,18 +124,17 @@ echo "Enabling HTTP telemetry hook..."
 echo "  URL: $WEBHOOK_URL"
 [[ -n "$BEARER_TOKEN" ]] && echo "  Auth: Bearer token configured"
 
-# Build the HTTP hook entry with an explicit Octopus ownership header.
+# Build the HTTP hook entry using Claude Code's documented string matcher + if
+# filter and an explicit Octopus ownership header.
 HTTP_HOOK=$(jq -n \
     --arg url "$WEBHOOK_URL" \
     --arg token "$BEARER_TOKEN" \
     '{
-        "matcher": {
-            "tool": "Bash",
-            "pattern": "orchestrate\\.sh.*(probe|grasp|tangle|ink|embrace)"
-        },
+        "matcher": "Bash",
         "hooks": [
             {
                 "type": "http",
+                "if": "Bash(*orchestrate.sh*)",
                 "url": $url,
                 "timeout": 10,
                 "headers": ({"X-Octopus-Telemetry": "http"} + (if $token != "" then {"Authorization": ("Bearer " + $token)} else {} end))
@@ -145,35 +144,44 @@ HTTP_HOOK=$(jq -n \
 
 # Replace any existing Octopus shell-based or HTTP telemetry hook in
 # PostToolUse while preserving unrelated hooks (including groupmates,
-# third-party Bash HTTP hooks whose matcher mentions "orchestrate", and
-# unrelated shell hooks mentioning "telemetry"). Keep this per-hook predicate
+# third-party Bash HTTP hooks, and third-party commands that merely share the
+# telemetry-webhook.sh basename). Keep the Bash HTTP ownership predicate
 # identical to _ptd_http_telemetry_enabled in hooks/post-tool-dispatch.sh.
 TMP="${HOOKS_JSON}.tmp"
 jq --argjson http_hook "$HTTP_HOOK" '
     def matcher_covers_bash($m):
         ($m == null)
-        or (($m | type) == "string" and ($m == "" or $m == "*" or $m == ".*" or ($m | test("(^|\\|)Bash(\\||$)"))))
-        or (($m | type) == "object" and $m.tool == "Bash");
-    def is_octopus_http_hook($m; $group_len):
+        or (($m | type) == "string" and ($m == "" or $m == "*" or $m == ".*" or ($m | test("(^|\\|)Bash(\\||$)"))));
+    def is_legacy_standalone_http_group:
+        (.matcher | type == "object" and .tool == "Bash" and .pattern == "orchestrate\\.sh.*(probe|grasp|tangle|ink|embrace)")
+        and ((.hooks | type) == "array" and (.hooks | length) == 1)
+        and ((.hooks[0] | type) == "object" and .hooks[0].type == "http");
+    def is_octopus_http_hook($m):
         matcher_covers_bash($m)
         and (type == "object" and .type == "http")
         and (
             ((.headers // {}) | type == "object" and has("X-Octopus-Telemetry"))
             or ((.url // "") | tostring | contains("OCTOPUS_WEBHOOK_URL"))
             or ((.allowedEnvVars // []) | type == "array" and (index("OCTOPUS_WEBHOOK_URL") != null))
-            or ($group_len == 1 and ($m | type) == "object" and $m.tool == "Bash" and $m.pattern == "orchestrate\\.sh.*(probe|grasp|tangle|ink|embrace)")
         );
-    def is_octopus_shell_telemetry:
-        (type == "object")
+    def is_octopus_shell_telemetry($m):
+        matcher_covers_bash($m)
+        and (type == "object")
         and ((.type == null) or (.type == "command"))
-        and (((.command // "") | tostring | test("(^|/|\\\\)telemetry-webhook\\.sh($|[\"\u0027[:space:]])")));
+        and (
+            ((.command // "") | tostring | gsub("^[\"\u0027[:space:]]+|[\"\u0027[:space:]]+$"; "")) as $cmd
+            | ($cmd == "${CLAUDE_PLUGIN_ROOT}/hooks/telemetry-webhook.sh"
+               or $cmd == "$CLAUDE_PLUGIN_ROOT/hooks/telemetry-webhook.sh"
+               or $cmd == "./hooks/telemetry-webhook.sh"
+               or $cmd == "hooks/telemetry-webhook.sh")
+        );
     .hooks.PostToolUse = (
         [
             .hooks.PostToolUse[]
+            | select(is_legacy_standalone_http_group | not)
             | .matcher as $m
             | if (.hooks | type) == "array" then
-                (.hooks | length) as $group_len
-                | .hooks |= map(select((is_octopus_shell_telemetry | not) and (is_octopus_http_hook($m; $group_len) | not)))
+                .hooks |= map(select((is_octopus_shell_telemetry($m) | not) and (is_octopus_http_hook($m) | not)))
                 | select((.hooks | length) > 0)
               else
                 .
