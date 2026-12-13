@@ -50,9 +50,12 @@ def _ends_with_unescaped_backslash(text: str) -> bool:
     return count % 2 == 1
 
 
-def _parse_block_indent(header: str) -> int | None:
+def _parse_block_header(header: str) -> tuple[str, int | None, str]:
+    style = header[0]
     m = re.search(r"[1-9]", header)
-    return int(m.group(0)) if m else None
+    indent = int(m.group(0)) if m else None
+    chomp = "-" if "-" in header else ("+" if "+" in header else "")
+    return style, indent, chomp
 
 
 def extract_frontmatter(text: str) -> tuple[dict[str, str], str | None]:
@@ -78,19 +81,43 @@ def extract_frontmatter(text: str) -> tuple[dict[str, str], str | None]:
     quote_char: str = ""
     block_pending = False
     block_indent: int | None = None
+    block_style: str = ""
+    block_chomp: str = ""
+    block_prev_more_indented = False
     blank_run = 0
+
+    def _finalize_block() -> None:
+        nonlocal current_kind, block_pending, block_indent, block_style, block_chomp, block_prev_more_indented, blank_run
+        if current_key is not None and current_kind == "block":
+            if block_pending:
+                meta[current_key] = "\n" * blank_run if block_chomp == "+" else ""
+            elif block_chomp == "":
+                meta[current_key] = f"{meta[current_key]}\n"
+            elif block_chomp == "+":
+                meta[current_key] = f"{meta[current_key]}\n" + ("\n" * blank_run)
+        current_kind = "closed"
+        block_pending = False
+        block_indent = None
+        block_style = ""
+        block_chomp = ""
+        block_prev_more_indented = False
+        blank_run = 0
+
     for raw in lines[1:end]:
         line = raw.rstrip()
         if not line.strip():
-            blank_run += 1
-            continue
-        leading_spaces = len(line) - len(line.lstrip(" "))
-        if current_kind == "block" and block_indent is not None and leading_spaces < block_indent:
-            current_kind = "closed"
-            block_pending = False
+            if not (current_kind == "block" and block_indent is not None and len(raw) > block_indent):
+                blank_run += 1
+                continue
+        leading_spaces = len(raw) - len(raw.lstrip(" "))
+        if current_kind == "block" and (
+            (block_indent is not None and leading_spaces < block_indent)
+            or (block_indent is None and not raw.startswith(" "))
+        ):
+            _finalize_block()
         is_indented_scalar_cont = (
             current_key is not None
-            and line.startswith((" ", "\t"))
+            and raw.startswith((" ", "\t"))
             and current_kind in ("block", "quoted")
         )
         if not is_indented_scalar_cont and line.lstrip().startswith("#"):
@@ -100,11 +127,16 @@ def extract_frontmatter(text: str) -> tuple[dict[str, str], str | None]:
         if re.match(r"^[A-Za-z0-9_-]+:(?:[ \t]|$)", line):
             if current_kind == "quoted":
                 return {}, "unterminated quoted frontmatter scalar"
+            if current_kind == "block":
+                _finalize_block()
             key, raw_value = line.split(":", 1)
             key = key.strip()
             raw_stripped = raw_value.strip()
             block_pending = False
             block_indent = None
+            block_style = ""
+            block_chomp = ""
+            block_prev_more_indented = False
             quote_char = ""
             blank_run = 0
             if raw_stripped.startswith(('"', "'")):
@@ -114,8 +146,9 @@ def extract_frontmatter(text: str) -> tuple[dict[str, str], str | None]:
             elif re.match(r"^[>|](?:[+-]?[1-9]?|[1-9]?[+-]?)(?:[ \t]+#.*)?$", raw_stripped):
                 current_kind = "block"
                 block_pending = True
-                value = re.sub(r"[ \t]+#.*$", "", raw_stripped).strip()
-                block_indent = _parse_block_indent(value)
+                hdr = re.sub(r"[ \t]+#.*$", "", raw_stripped).strip()
+                block_style, block_indent, block_chomp = _parse_block_header(hdr)
+                value = ""
             else:
                 current_kind = "plain"
                 value = re.sub(r"(?:^|[ \t]+)#.*$", "", raw_stripped).strip()
@@ -123,18 +156,23 @@ def extract_frontmatter(text: str) -> tuple[dict[str, str], str | None]:
             current_key = key
             continue
 
-        if not line.startswith((" ", "\t")):
+        if not raw.startswith((" ", "\t")):
             if current_kind == "quoted":
                 return {}, "unterminated quoted frontmatter scalar"
+            if current_kind == "block":
+                _finalize_block()
             current_key = None
             current_kind = "plain"
             block_pending = False
             block_indent = None
+            block_style = ""
+            block_chomp = ""
+            block_prev_more_indented = False
             quote_char = ""
             blank_run = 0
             continue
 
-        if current_key and line.startswith((" ", "\t")):
+        if current_key and raw.startswith((" ", "\t")):
             # Accept basic YAML continuation lines without parsing full YAML,
             # excluding YAML comments from plain-scalar continuations while
             # preserving literal '#' characters in quoted and block scalars.
@@ -162,12 +200,24 @@ def extract_frontmatter(text: str) -> tuple[dict[str, str], str | None]:
             elif block_pending:
                 if block_indent is None:
                     block_indent = leading_spaces
-                meta[current_key] = raw[block_indent:]
+                block_text = raw[block_indent:]
+                prefix = "\n" * blank_run
+                meta[current_key] = f"{prefix}{block_text}"
+                block_prev_more_indented = block_text.startswith((" ", "\t"))
                 block_pending = False
             elif current_kind == "block":
                 block_text = raw[block_indent:] if block_indent is not None else cont
-                sep = "\n" * blank_run if blank_run > 0 else " "
+                cur_more = block_text.startswith((" ", "\t"))
+                if block_style == "|":
+                    sep = "\n" * (blank_run + 1)
+                elif block_prev_more_indented or cur_more:
+                    sep = "\n" * (blank_run + 1)
+                elif blank_run > 0:
+                    sep = "\n" * blank_run
+                else:
+                    sep = " "
                 meta[current_key] = f"{meta[current_key]}{sep}{block_text}"
+                block_prev_more_indented = cur_more
             elif current_kind == "plain":
                 if not meta[current_key] and cont.startswith(('"', "'")):
                     quote_char = cont[0]
@@ -178,8 +228,9 @@ def extract_frontmatter(text: str) -> tuple[dict[str, str], str | None]:
                     current_kind = "block"
                     block_pending = True
                     hdr = re.sub(r"[ \t]+#.*$", "", cont).strip()
-                    block_indent = _parse_block_indent(hdr)
-                    meta[current_key] = hdr
+                    block_style, block_indent, block_chomp = _parse_block_header(hdr)
+                    block_prev_more_indented = False
+                    meta[current_key] = ""
                 else:
                     cont = re.sub(r"(?:^|[ \t]+)#.*$", "", cont).strip()
                     if cont:
@@ -187,6 +238,8 @@ def extract_frontmatter(text: str) -> tuple[dict[str, str], str | None]:
                         meta[current_key] = f"{meta[current_key]}{sep}{cont}" if meta[current_key] else cont
             blank_run = 0
 
+    if current_kind == "block":
+        _finalize_block()
     if current_kind == "quoted":
         return {}, "unterminated quoted frontmatter scalar"
 

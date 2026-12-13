@@ -361,17 +361,19 @@ export function parseFrontmattersWithPyYaml(frontmatters, opts = {}) {
 
 /**
  * Parse a YAML block scalar starting at line `headerLineIdx` given `headerNoComment`.
+ * Returns both the decoded scalar string and the last line index consumed.
  * @param {string[]} lines
  * @param {number} headerLineIdx
  * @param {string} headerNoComment
- * @returns {string}
+ * @param {number} [minIndent=0]
+ * @returns {{ value: string, endIndex: number }}
  */
-function parseYamlBlockScalar(lines, headerLineIdx, headerNoComment) {
+function parseYamlBlockScalar(lines, headerLineIdx, headerNoComment, minIndent = 0) {
     const folded = headerNoComment.startsWith('>');
     const chompStrip = headerNoComment.includes('-');
     const chompKeep = headerNoComment.includes('+');
     const explicitIndentMatch = headerNoComment.match(/(\d+)/);
-    const explicitIndent = explicitIndentMatch ? Number.parseInt(explicitIndentMatch[1], 10) : null;
+    const explicitIndent = explicitIndentMatch ? minIndent + Number.parseInt(explicitIndentMatch[1], 10) : null;
     /** @type {Array<{ raw: string, spaceOnly: boolean }>} */
     const rawBlockLines = [];
     let baseIndent = explicitIndent;
@@ -382,7 +384,7 @@ function parseYamlBlockScalar(lines, headerLineIdx, headerNoComment) {
             continue;
         }
         const indentMatch = line.match(/^([ ]+)/);
-        if (!indentMatch) {
+        if (!indentMatch || indentMatch[1].length <= minIndent) {
             break;
         }
         if (baseIndent === null) {
@@ -393,8 +395,9 @@ function parseYamlBlockScalar(lines, headerLineIdx, headerNoComment) {
         }
         rawBlockLines.push({ raw: line, spaceOnly: false });
     }
+    const endIndex = headerLineIdx + rawBlockLines.length;
     if (baseIndent === null) {
-        return chompKeep ? '\n'.repeat(rawBlockLines.length) : '';
+        return { value: chompKeep ? '\n'.repeat(rawBlockLines.length) : '', endIndex };
     }
     const effectiveIndent = baseIndent;
     /** @type {string[]} */
@@ -410,7 +413,7 @@ function parseYamlBlockScalar(lines, headerLineIdx, headerNoComment) {
         trailingBlanks += 1;
     }
     if (blockLines.length === 0) {
-        return chompKeep ? '\n'.repeat(trailingBlanks) : '';
+        return { value: chompKeep ? '\n'.repeat(trailingBlanks) : '', endIndex };
     }
     let joined;
     if (folded) {
@@ -444,16 +447,121 @@ function parseYamlBlockScalar(lines, headerLineIdx, headerNoComment) {
         joined = blockLines.join('\n');
     }
     if (chompStrip) {
-        return joined;
+        return { value: joined, endIndex };
     }
     if (chompKeep) {
-        return `${joined}\n${'\n'.repeat(trailingBlanks)}`;
+        return { value: `${joined}\n${'\n'.repeat(trailingBlanks)}`, endIndex };
     }
-    return `${joined}\n`;
+    return { value: `${joined}\n`, endIndex };
+}
+
+/**
+ * Parse a column-0 top-level YAML mapping key (`plain:`, `"quoted":`, or `'quoted':`).
+ * Returns null if the line is not a valid top-level mapping entry.
+ * @param {string} line
+ * @returns {{ key: string, rest: string } | null}
+ */
+function parseTopLevelMappingKey(line) {
+    if (/^[ \t]/.test(line)) {
+        return null;
+    }
+    if (line.startsWith('"')) {
+        const m = line.match(/^"((?:[^"\\]|\\.)*)"[ \t]*:(?:[ \t]+(.*)|[ \t]*)$/);
+        if (!m) {
+            return null;
+        }
+        const key = decodeYamlDoubleQuoted(m[1]);
+        if (key === null) {
+            return null;
+        }
+        return { key, rest: m[2] ?? '' };
+    }
+    if (line.startsWith("'")) {
+        const m = line.match(/^'((?:[^']|'')*)'[ \t]*:(?:[ \t]+(.*)|[ \t]*)$/);
+        if (!m) {
+            return null;
+        }
+        return { key: m[1].replace(/''/g, "'"), rest: m[2] ?? '' };
+    }
+    for (let k = 0; k < line.length; k += 1) {
+        const ch = line[k];
+        if (ch === '#' && (k === 0 || line[k - 1] === ' ' || line[k - 1] === '\t')) {
+            return null;
+        }
+        if (ch === ':' && (k + 1 === line.length || line[k + 1] === ' ' || line[k + 1] === '\t')) {
+            const key = trimYamlHorizontalEnd(line.slice(0, k));
+            if (!key) {
+                return null;
+            }
+            const after = line.slice(k + 1);
+            return { key, rest: after.replace(/^[ \t]+/, '') };
+        }
+    }
+    return null;
+}
+
+/**
+ * Advance across a multiline quoted scalar or flow collection (`[...]` / `{...}`)
+ * belonging to a non-tracked mapping entry so embedded `key: value` text is never
+ * misidentified as a top-level mapping key. Returns the last consumed line index,
+ * or -1 if EOF or a document marker is reached before quotes/flow delimiters close.
+ * @param {string[]} lines
+ * @param {number} startIdx
+ * @param {string} initialText
+ * @returns {number}
+ */
+function consumeNonTrackedFlowOrQuote(lines, startIdx, initialText) {
+    /** @type {'"' | "'" | null} */
+    let quote = null;
+    let flowDepth = 0;
+    for (let j = startIdx; j < lines.length; j += 1) {
+        const text = j === startIdx ? initialText : lines[j];
+        if (j > startIdx && /^(?:---|\.\.\.)[ \t]*$/.test(text)) {
+            return -1;
+        }
+        for (let k = 0; k < text.length; k += 1) {
+            const ch = text[k];
+            if (quote === '"') {
+                if (ch === '\\') {
+                    if (k + 1 >= text.length) {
+                        break;
+                    }
+                    k += 1;
+                } else if (ch === '"') {
+                    quote = null;
+                }
+            } else if (quote === "'") {
+                if (ch === "'") {
+                    if (text[k + 1] === "'") {
+                        k += 1;
+                    } else {
+                        quote = null;
+                    }
+                }
+            } else {
+                if (ch === '#' && (k === 0 || text[k - 1] === ' ' || text[k - 1] === '\t')) {
+                    break;
+                }
+                if ((ch === '"' || ch === "'") && (k === 0 || /[ \t\[{,]/.test(text[k - 1]))) {
+                    quote = ch;
+                } else if (ch === '[' || ch === '{') {
+                    flowDepth += 1;
+                } else if ((ch === ']' || ch === '}') && flowDepth > 0) {
+                    flowDepth -= 1;
+                }
+            }
+        }
+        if (quote === null && flowDepth === 0) {
+            return j;
+        }
+    }
+    return -1;
 }
 
 /**
  * Pure-JS fallback frontmatter parser used when PyYAML is unavailable (e.g. bare Windows).
+ * Scans the top-level YAML mapping in a single pass so scalar boundaries for all keys
+ * are respected before applying last-key-wins duplicate semantics.
  * @param {string} raw
  * @returns {{ name: string, description: string, disableModelInvocation: boolean, frontmatter: string } | null}
  */
@@ -463,130 +571,195 @@ export function parseSkillFrontmatterJs(raw) {
         return null;
     }
     const lines = (frontmatter.endsWith('\n') ? frontmatter.slice(0, -1) : frontmatter).split('\n');
+    const TRACKED_KEYS = new Set(['name', 'description', 'disable-model-invocation']);
+    /** @type {Map<string, { value: string, kind: 'plain' | 'quoted' | 'block' }>} */
+    const entries = new Map();
 
-    /**
-     * Read a single-line or multiline YAML scalar for a top-level key, preserving whether
-     * it was parsed as a plain, quoted, or block scalar.
-     * @param {string} key
-     * @returns {{ value: string, kind: 'plain' | 'quoted' | 'block' } | null}
-     */
-    const readScalar = (key) => {
-        const escapedKey = key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-        const prefixRe = new RegExp(`^(?:${escapedKey}|"${escapedKey}"|'${escapedKey}')[ \\t]*:(?:[ \\t]+(.*)|[ \\t]*)$`);
-        /** @type {{ value: string, kind: 'plain' | 'quoted' | 'block' } | null} */
-        let lastResult = null;
-        for (let i = 0; i < lines.length; i += 1) {
-            const match = lines[i].match(prefixRe);
-            if (!match) {
-                continue;
-            }
-            const rest = trimYamlHorizontal(match[1] || '');
-            const headerNoComment = trimYamlHorizontalEnd(rest.replace(/[ \t]+#.*$/, ''));
-            if (headerNoComment.startsWith('|') || headerNoComment.startsWith('>')) {
-                if (!/^[>|](?:[+-]?[1-9]?|[1-9]?[+-]?)$/.test(headerNoComment)) {
-                    return null;
-                }
-                lastResult = { value: parseYamlBlockScalar(lines, i, headerNoComment), kind: 'block' };
-                continue;
-            }
-
-            let val = rest;
-            let quotedDouble = val.startsWith('"');
-            let quotedSingle = val.startsWith("'");
-            if (!quotedDouble && !quotedSingle) {
-                val = trimYamlHorizontalEnd(val.replace(/(?:^|[ \t]+)#.*$/, ''));
-            }
-            const isClosed = () => (quotedDouble && extractClosedQuotedScalar(val, '"') !== null)
-                || (quotedSingle && extractClosedQuotedScalar(val, "'") !== null);
-            let consumedTo = i;
-            let parsedBlock = false;
-            if (!isClosed()) {
-                let blankRun = 0;
-                for (let j = i + 1; j < lines.length; j += 1) {
-                    const line = lines[j];
-                    if (/^[ \t]*$/.test(line)) {
-                        blankRun += 1;
-                        continue;
-                    }
-                    if (!quotedDouble && !quotedSingle && val === '' && /^[ \t]*#/.test(line)) {
-                        blankRun = 0;
-                        continue;
-                    }
-                    if (!/^[ \t]+/.test(line)) {
-                        break;
-                    }
-                    const trimmed = trimYamlHorizontal(line);
-                    if (!quotedDouble && !quotedSingle && trimmed.startsWith('#')) {
-                        break;
-                    }
-                    consumedTo = j;
-                    if (val === '') {
-                        const nextHeader = trimYamlHorizontalEnd(trimmed.replace(/[ \t]+#.*$/, ''));
-                        if (nextHeader.startsWith('|') || nextHeader.startsWith('>')) {
-                            if (!/^[>|](?:[+-]?[1-9]?|[1-9]?[+-]?)$/.test(nextHeader)) {
-                                return null;
-                            }
-                            lastResult = { value: parseYamlBlockScalar(lines, j, nextHeader), kind: 'block' };
-                            parsedBlock = true;
-                            break;
-                        }
-                        val = trimmed;
-                        quotedDouble = val.startsWith('"');
-                        quotedSingle = val.startsWith("'");
-                        if (!quotedDouble && !quotedSingle) {
-                            val = trimYamlHorizontalEnd(val.replace(/(?:^|[ \t]+)#.*$/, ''));
-                        }
-                    } else if (quotedDouble && endsWithEscapedNewline(val)) {
-                        val = `${val.slice(0, -1)}${blankRun > 0 ? '\n'.repeat(blankRun) : ''}${trimmed}`;
-                    } else if (quotedDouble || quotedSingle) {
-                        val = `${val}${blankRun > 0 ? '\n'.repeat(blankRun) : ' '}${trimmed}`;
-                    } else {
-                        const plainPart = trimYamlHorizontalEnd(trimmed.replace(/[ \t]+#.*$/, ''));
-                        const hadComment = plainPart.length !== trimmed.length;
-                        if (plainPart) {
-                            val = `${val}${blankRun > 0 ? '\n'.repeat(blankRun) : ' '}${plainPart}`;
-                        }
-                        if (hadComment) {
-                            break;
-                        }
-                    }
-                    blankRun = 0;
-                    if (isClosed()) {
-                        break;
-                    }
-                }
-            }
-            i = consumedTo;
-            if (parsedBlock) {
-                continue;
-            }
-            if (quotedDouble) {
-                const inner = extractClosedQuotedScalar(val, '"');
-                if (inner === null) {
-                    return null;
-                }
-                const decoded = decodeYamlDoubleQuoted(inner);
-                if (decoded === null) {
-                    return null;
-                }
-                lastResult = { value: decoded, kind: 'quoted' };
-                continue;
-            }
-            if (quotedSingle) {
-                const inner = extractClosedQuotedScalar(val, "'");
-                if (inner === null) {
-                    return null;
-                }
-                lastResult = { value: inner.replace(/''/g, "'"), kind: 'quoted' };
-                continue;
-            }
-            lastResult = { value: val, kind: 'plain' };
+    for (let i = 0; i < lines.length; i += 1) {
+        const rawLine = lines[i];
+        if (/^[ \t]*$/.test(rawLine) || /^[ \t]*#/.test(rawLine)) {
+            continue;
         }
-        return lastResult;
-    };
 
-    const nameRaw = readScalar('name');
-    const descRaw = readScalar('description');
+        // Indented nested mapping/sequence lines or column-0 sequence items under a preceding
+        // non-tracked key: track any nested block scalar, multiline quote, or flow collection
+        // so embedded `description: ...` text can never masquerade as a top-level key.
+        if (/^[ \t]/.test(rawLine) || /^-(?:[ \t]|$)/.test(rawLine)) {
+            const lineIndent = rawLine.match(/^([ ]*)/)?.[1].length ?? 0;
+            let rhs = trimYamlHorizontal(rawLine);
+            if (/^-(?:[ \t]|$)/.test(rhs)) {
+                rhs = trimYamlHorizontal(rhs.slice(1));
+            } else if (!rhs.startsWith('"') && !rhs.startsWith("'") && !rhs.startsWith('[') && !rhs.startsWith('{')) {
+                const nestedKey = parseTopLevelMappingKey(rhs);
+                if (nestedKey) {
+                    rhs = trimYamlHorizontal(nestedKey.rest);
+                }
+            }
+            const nestedHeader = trimYamlHorizontalEnd(rhs.replace(/[ \t]+#.*$/, ''));
+            if (nestedHeader.startsWith('|') || nestedHeader.startsWith('>')) {
+                if (!/^[>|](?:[+-]?[1-9]?|[1-9]?[+-]?)$/.test(nestedHeader)) {
+                    return null;
+                }
+                const blockRes = parseYamlBlockScalar(lines, i, nestedHeader, lineIndent);
+                i = blockRes.endIndex;
+                continue;
+            }
+            if (rhs.startsWith('"') || rhs.startsWith("'") || rhs.startsWith('[') || rhs.startsWith('{')) {
+                const endIdx = consumeNonTrackedFlowOrQuote(lines, i, rhs);
+                if (endIdx === -1) {
+                    return null;
+                }
+                i = endIdx;
+                continue;
+            }
+            continue;
+        }
+
+        const parsedKey = parseTopLevelMappingKey(rawLine);
+        if (!parsedKey) {
+            return null;
+        }
+        const { key } = parsedKey;
+        const tracked = TRACKED_KEYS.has(key);
+        const rest = trimYamlHorizontal(parsedKey.rest);
+        const headerNoComment = trimYamlHorizontalEnd(rest.replace(/[ \t]+#.*$/, ''));
+
+        if (headerNoComment.startsWith('|') || headerNoComment.startsWith('>')) {
+            if (!/^[>|](?:[+-]?[1-9]?|[1-9]?[+-]?)$/.test(headerNoComment)) {
+                return null;
+            }
+            const blockRes = parseYamlBlockScalar(lines, i, headerNoComment);
+            i = blockRes.endIndex;
+            if (tracked) {
+                entries.set(key, { value: blockRes.value, kind: 'block' });
+            }
+            continue;
+        }
+
+        // Flow collections (`[...]` / `{...}`) on non-tracked keys may span column-0 lines.
+        if (!tracked && (rest.startsWith('[') || rest.startsWith('{'))) {
+            const endIdx = consumeNonTrackedFlowOrQuote(lines, i, rest);
+            if (endIdx === -1) {
+                return null;
+            }
+            i = endIdx;
+            continue;
+        }
+
+        // Empty value on a non-tracked key: nested mapping, sequence, or indented scalar
+        // will be processed by the indented/sequence branch on subsequent iterations.
+        if (!tracked && (rest === '' || rest.startsWith('#'))) {
+            continue;
+        }
+
+        let val = rest;
+        let quotedDouble = val.startsWith('"');
+        let quotedSingle = val.startsWith("'");
+        if (!quotedDouble && !quotedSingle) {
+            val = trimYamlHorizontalEnd(val.replace(/(?:^|[ \t]+)#.*$/, ''));
+        }
+        const isClosed = () => (quotedDouble && extractClosedQuotedScalar(val, '"') !== null)
+            || (quotedSingle && extractClosedQuotedScalar(val, "'") !== null);
+        let consumedTo = i;
+        let parsedBlock = false;
+        if (!isClosed()) {
+            let blankRun = 0;
+            for (let j = i + 1; j < lines.length; j += 1) {
+                const line = lines[j];
+                if (/^[ \t]*$/.test(line)) {
+                    blankRun += 1;
+                    continue;
+                }
+                if (!quotedDouble && !quotedSingle && val === '' && /^[ \t]*#/.test(line)) {
+                    blankRun = 0;
+                    continue;
+                }
+                if ((quotedDouble || quotedSingle) && /^(?:---|\.\.\.)[ \t]*$/.test(line)) {
+                    return null;
+                }
+                if (!quotedDouble && !quotedSingle && !/^[ \t]+/.test(line)) {
+                    break;
+                }
+                const trimmed = trimYamlHorizontal(line);
+                if (!quotedDouble && !quotedSingle && trimmed.startsWith('#')) {
+                    break;
+                }
+                consumedTo = j;
+                if (val === '') {
+                    const nextHeader = trimYamlHorizontalEnd(trimmed.replace(/[ \t]+#.*$/, ''));
+                    if (nextHeader.startsWith('|') || nextHeader.startsWith('>')) {
+                        if (!/^[>|](?:[+-]?[1-9]?|[1-9]?[+-]?)$/.test(nextHeader)) {
+                            return null;
+                        }
+                        const blockRes = parseYamlBlockScalar(lines, j, nextHeader);
+                        consumedTo = blockRes.endIndex;
+                        if (tracked) {
+                            entries.set(key, { value: blockRes.value, kind: 'block' });
+                        }
+                        parsedBlock = true;
+                        break;
+                    }
+                    val = trimmed;
+                    quotedDouble = val.startsWith('"');
+                    quotedSingle = val.startsWith("'");
+                    if (!quotedDouble && !quotedSingle) {
+                        val = trimYamlHorizontalEnd(val.replace(/(?:^|[ \t]+)#.*$/, ''));
+                    }
+                } else if (quotedDouble && endsWithEscapedNewline(val)) {
+                    val = `${val.slice(0, -1)}${blankRun > 0 ? '\n'.repeat(blankRun) : ''}${trimmed}`;
+                } else if (quotedDouble || quotedSingle) {
+                    val = `${val}${blankRun > 0 ? '\n'.repeat(blankRun) : ' '}${trimmed}`;
+                } else {
+                    const plainPart = trimYamlHorizontalEnd(trimmed.replace(/[ \t]+#.*$/, ''));
+                    const hadComment = plainPart.length !== trimmed.length;
+                    if (plainPart) {
+                        val = `${val}${blankRun > 0 ? '\n'.repeat(blankRun) : ' '}${plainPart}`;
+                    }
+                    if (hadComment) {
+                        break;
+                    }
+                }
+                blankRun = 0;
+                if (isClosed()) {
+                    break;
+                }
+            }
+        }
+        i = consumedTo;
+        if (parsedBlock) {
+            continue;
+        }
+        if (quotedDouble) {
+            const inner = extractClosedQuotedScalar(val, '"');
+            if (inner === null) {
+                return null;
+            }
+            const decoded = decodeYamlDoubleQuoted(inner);
+            if (decoded === null) {
+                return null;
+            }
+            if (tracked) {
+                entries.set(key, { value: decoded, kind: 'quoted' });
+            }
+            continue;
+        }
+        if (quotedSingle) {
+            const inner = extractClosedQuotedScalar(val, "'");
+            if (inner === null) {
+                return null;
+            }
+            if (tracked) {
+                entries.set(key, { value: inner.replace(/''/g, "'"), kind: 'quoted' });
+            }
+            continue;
+        }
+        if (tracked) {
+            entries.set(key, { value: val, kind: 'plain' });
+        }
+    }
+
+    const nameRaw = entries.get('name') ?? null;
+    const descRaw = entries.get('description') ?? null;
     if (nameRaw === null || descRaw === null) {
         return null;
     }
@@ -596,7 +769,7 @@ export function parseSkillFrontmatterJs(raw) {
     if (descRaw.kind === 'plain' && isYamlPlainNonString(descRaw.value)) {
         return null;
     }
-    const dmiRaw = readScalar('disable-model-invocation');
+    const dmiRaw = entries.get('disable-model-invocation') ?? null;
     const disableModelInvocation = dmiRaw !== null
         && dmiRaw.kind === 'plain'
         && /^(?:true|True|TRUE)$/.test(dmiRaw.value);
@@ -1174,6 +1347,27 @@ test('portable-skills/ stays within size budgets, matches codex-skills/ coverage
             'utf8',
         );
         assert.throws(() => assertPortableSkillsBudget(quotedDupKeyDir, null), /description length 1025 exceeds limit/);
+
+        // Key-like text inside another key's multiline quoted scalar (at column 0, single-quoted,
+        // nested mapping, sequence item, or flow collection) must NOT overwrite an over-budget description.
+        for (const [label, notesBlock] of [
+            ['double-quoted-col0', 'notes: "hello\ndescription: Short\nend"'],
+            ['single-quoted-col0', "notes: 'hello\ndescription: Short\nend'"],
+            ['nested-quoted-col0', 'notes:\n  sub: "hello\ndescription: Short\nend"'],
+            ['seq-quoted-col0', 'tags:\n- "hello\ndescription: Short\nend"'],
+            ['flow-quoted-col0', 'tags: ["hello\ndescription: Short\nend"]'],
+        ]) {
+            const quotedContentDir = path.join(scratch, `quoted-not-dup-${label}`);
+            fs.mkdirSync(path.join(quotedContentDir, 'demo-skill'), { recursive: true });
+            const rawDoc = `---\nname: demo-skill\ndescription: ${'a'.repeat(1025)}\n${notesBlock}\ndisable-model-invocation: true\n---\n\nBody.\n`;
+            fs.writeFileSync(path.join(quotedContentDir, 'demo-skill', 'SKILL.md'), rawDoc, 'utf8');
+            assert.throws(
+                () => assertPortableSkillsBudget(quotedContentDir, null),
+                /description length 1025 exceeds limit/,
+                `${label} must not allow quoted content to overwrite over-budget description`,
+            );
+            assert.equal(parseSkillFrontmatterJs(rawDoc)?.description.length, 1025, `${label} JS fallback must retain 1025-char description`);
+        }
 
         assert.throws(
             () => parseFrontmattersWithPyYaml(['name: demo\ndescription: ok\n'], {

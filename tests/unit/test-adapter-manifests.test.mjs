@@ -1062,6 +1062,42 @@ test('validate-plugin-assembly.py rejects folded newline names, commented droid 
         );
         const res8 = runVpa(r8);
         assert.equal(res8.status, 0, `colon-bearing sibling key must end preceding name scalar: ${res8.stderr}`);
+
+        // 9. Leading blank line in block scalar (`name: |-\n\n  demo` and `disable-model-invocation: |-\n\n  true`) is preserved and rejected.
+        const r9 = mkBase('block-leading-blank-name');
+        fs.writeFileSync(
+            path.join(r9, 'skills', 'demo', 'SKILL.md'),
+            '---\nname: |-\n\n  demo\ndescription: "Valid"\ndisable-model-invocation: true\n---\n\nBody.\n',
+        );
+        const res9 = runVpa(r9);
+        assert.notEqual(res9.status, 0, 'name: |- with leading blank line must fail kebab-case check');
+
+        const r10 = mkBase('block-leading-blank-dmi');
+        fs.writeFileSync(
+            path.join(r10, 'skills', 'demo', 'SKILL.md'),
+            '---\nname: demo\ndescription: "Valid"\ndisable-model-invocation: |-\n\n  true\n---\n\nBody.\n',
+        );
+        const res10 = runVpa(r10);
+        assert.notEqual(res10.status, 0, 'disable-model-invocation: |- with leading blank line must fail exact true check');
+
+        // 10. Block chomping (`|+`, `|`, `|2`) preserves trailing newline so `name` fails kebab-case, while `|2-` passes.
+        for (const hdr of ['|+', '|', '|2']) {
+            const rChomp = mkBase(`block-chomp-${hdr.replace(/[^a-z0-9]/gi, 'x')}`);
+            fs.writeFileSync(
+                path.join(rChomp, 'skills', 'demo', 'SKILL.md'),
+                `---\nname: ${hdr}\n  demo\ndescription: "Valid"\ndisable-model-invocation: true\n---\n\nBody.\n`,
+            );
+            const resChomp = runVpa(rChomp);
+            assert.notEqual(resChomp.status, 0, `name: ${hdr} must retain trailing newline and fail kebab-case check`);
+        }
+
+        const r11 = mkBase('block-strip-explicit-indent-valid');
+        fs.writeFileSync(
+            path.join(r11, 'skills', 'demo', 'SKILL.md'),
+            '---\nname: |2-\n  demo\ndescription: "Valid"\ndisable-model-invocation: true\n---\n\nBody.\n',
+        );
+        const res11 = runVpa(r11);
+        assert.equal(res11.status, 0, `name: |2- with exact 2-space indent must pass: ${res11.stderr}`);
     } finally {
         fs.rmSync(scratch, { recursive: true, force: true });
     }
