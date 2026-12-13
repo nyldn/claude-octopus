@@ -2045,13 +2045,14 @@ doctor_output_json() {
 
 doctor_usage() {
     cat <<'EOF'
-Usage: octopus doctor [CATEGORY] [--verbose] [--json] [--live]
+Usage: octopus doctor [CATEGORY] [--host <host>] [--verbose] [--json] [--live]
 
 Categories:
   providers companions auth config updates state smoke hooks scheduler
   skills conflicts agents recurrence cache installation
 
 Options:
+  --host <host>  Inspect adapter readiness for a specific host (e.g. claude-code, codex, cursor, windsurf)
   -v, --verbose  Include details for passing checks
   --json         Emit the Doctor 2.0 JSON contract
   --live         Run bounded live provider probes (also enables verbose output)
@@ -2059,9 +2060,41 @@ Options:
 EOF
 }
 
+doctor_check_host_adapter() {
+    local requested_host="$1"
+    local plugin_root="${PLUGIN_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}"
+    local adapt_script="${plugin_root}/scripts/adapt.mjs"
+
+    if [[ ! -f "$adapt_script" ]]; then
+        doctor_add "host-adapter-registry" "installation" "fail" \
+            "Adapter inspection script missing" "Expected ${adapt_script}"
+        return 0
+    fi
+    if ! command -v node >/dev/null 2>&1; then
+        doctor_add "host-adapter-registry" "installation" "fail" \
+            "Node.js is required for --host diagnostics" "Install Node.js >=20 and re-run octopus doctor --host ${requested_host}"
+        return 0
+    fi
+
+    local raw_checks="" rc=0
+    raw_checks="$(node "$adapt_script" --root "$plugin_root" --doctor-host "$requested_host" --project-dir "${OCTOPUS_STATE_PROJECT_ROOT:-$PWD}" --tsv 2>&1)" || rc=$?
+    if [[ "$rc" -ne 0 || -z "$raw_checks" ]]; then
+        doctor_add "host-adapter-registry" "installation" "fail" \
+            "Host adapter check failed for '${requested_host}'" "${raw_checks:-exit $rc}"
+        return 0
+    fi
+
+    local c_name c_cat c_status c_msg c_detail
+    while IFS=$'\t' read -r c_name c_cat c_status c_msg c_detail; do
+        [[ -n "$c_name" ]] || continue
+        doctor_add "$c_name" "$c_cat" "$c_status" "$c_msg" "$c_detail"
+    done <<< "$raw_checks"
+}
+
 # --- Main Doctor Runner ---
 do_doctor() {
     local category_filter=""
+    local host_filter=""
     local verbose=false
     local json_output=false
     local DOCTOR_LIVE_PROBE=false
@@ -2076,6 +2109,23 @@ do_doctor() {
             --verbose|-v) verbose=true ;;
             --json) json_output=true ;;
             --live) DOCTOR_LIVE_PROBE=true; verbose=true ;;
+            --host)
+                shift
+                if [[ $# -eq 0 || -z "${1:-}" || "${1:-}" == -* ]]; then
+                    printf 'Missing value for --host\n' >&2
+                    doctor_usage >&2
+                    return 2
+                fi
+                host_filter="$1"
+                ;;
+            --host=*)
+                host_filter="${1#--host=}"
+                if [[ -z "$host_filter" ]]; then
+                    printf 'Missing value for --host\n' >&2
+                    doctor_usage >&2
+                    return 2
+                fi
+                ;;
             --help|-h) doctor_usage; return 0 ;;
             -*)
                 printf 'Unknown doctor option: %s\n' "$1" >&2
@@ -2102,6 +2152,24 @@ do_doctor() {
         shift
     done
 
+    if [[ -n "$host_filter" ]]; then
+        local _hr_lib="${_doctor_lib_dir:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}/host-runtime.sh"
+        if ! declare -f octo_normalize_host_id >/dev/null 2>&1 && [[ -r "$_hr_lib" ]]; then
+            # shellcheck source=host-runtime.sh
+            source "$_hr_lib" 2>/dev/null || true
+        fi
+        local _norm_host=""
+        if declare -f octo_normalize_host_id >/dev/null 2>&1; then
+            _norm_host="$(octo_normalize_host_id "$host_filter" || true)"
+        fi
+        if [[ -z "$_norm_host" ]]; then
+            printf 'Unknown doctor host: %s\n' "$host_filter" >&2
+            printf 'Run "octopus adapt --list" to see supported hosts.\n' >&2
+            return 2
+        fi
+        host_filter="$_norm_host"
+    fi
+
     # Reset results
     DOCTOR_RESULTS_NAME=()
     DOCTOR_RESULTS_CAT=()
@@ -2113,7 +2181,7 @@ do_doctor() {
     DOCTOR_PROVIDER_READINESS_KIND=""
 
     # Only these categories consume host version or capability flags.
-    if [[ "${DOCTOR_DETECT_HOST_VERSION:-false}" == "true" &&
+    if [[ ( -z "$host_filter" || -n "$category_filter" ) && "${DOCTOR_DETECT_HOST_VERSION:-false}" == "true" &&
           ( -z "$category_filter" || "$category_filter" == config ||
             "$category_filter" == smoke || "$category_filter" == skills ||
             "$category_filter" == agents ) ]]; then
@@ -2132,13 +2200,20 @@ do_doctor() {
         fi
     fi
 
-    # Run checks (filtered if category specified)
-    local cat
-    for cat in $categories; do
-        if [[ -z "$category_filter" || "$category_filter" == "$cat" ]]; then
-            "doctor_check_${cat}"
+    # Run checks (host-focused when --host is passed without a category)
+    if [[ -n "$host_filter" ]]; then
+        doctor_check_host_adapter "$host_filter"
+        if [[ -n "$category_filter" ]]; then
+            "doctor_check_${category_filter}"
         fi
-    done
+    else
+        local cat
+        for cat in $categories; do
+            if [[ -z "$category_filter" || "$category_filter" == "$cat" ]]; then
+                "doctor_check_${cat}"
+            fi
+        done
+    fi
 
     # Output
     if [[ "$json_output" == "true" ]]; then

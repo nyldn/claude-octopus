@@ -50,3 +50,105 @@ octo_detect_host_runtime() {
         printf 'standalone\n'
     fi
 }
+
+# Normalize a host name or alias to a canonical config/adapters.json adapter id.
+# Prints the canonical id and returns 0 on success, or returns 1 if unknown.
+octo_normalize_host_id() {
+    local raw="${1:-}" lowered=""
+    [[ -n "$raw" ]] || return 1
+    lowered="$(printf '%s' "$raw" | tr '[:upper:]' '[:lower:]' | tr '_' '-')"
+    case "$lowered" in
+        claude|claude-code) printf 'claude-code\n' ;;
+        codex|codex-cli) printf 'codex\n' ;;
+        cursor) printf 'cursor\n' ;;
+        factory|factory-droid|droid) printf 'factory\n' ;;
+        opencode|kilo|opencode-kilo) printf 'opencode\n' ;;
+        copilot|copilot-cli|github-copilot|github-copilot-cli) printf 'copilot-cli\n' ;;
+        gemini|gemini-cli) printf 'gemini-cli\n' ;;
+        qwen|qwen-code) printf 'qwen-code\n' ;;
+        devin) printf 'devin\n' ;;
+        pi|omp|pi-omp) printf 'pi\n' ;;
+        windsurf) printf 'windsurf\n' ;;
+        cline) printf 'cline\n' ;;
+        antigravity|agy) printf 'antigravity\n' ;;
+        goose) printf 'goose\n' ;;
+        kiro) printf 'kiro\n' ;;
+        zed) printf 'zed\n' ;;
+        amp) printf 'amp\n' ;;
+        junie) printf 'junie\n' ;;
+        jules) printf 'jules\n' ;;
+        *) return 1 ;;
+    esac
+}
+
+# Detect the active host as a canonical adapter id (or standalone).
+# Keeps octo_detect_host_runtime untouched for legacy callers.
+octo_detect_adapter_host() {
+    local plugin_root="${1:-}" base="" norm=""
+    if [[ -n "${OCTOPUS_ADAPTER_HOST:-}" ]]; then
+        if norm="$(octo_normalize_host_id "$OCTOPUS_ADAPTER_HOST")"; then
+            printf '%s\n' "$norm"
+            return 0
+        fi
+    fi
+
+    base="$(octo_detect_host_runtime "$plugin_root")"
+    case "$base" in
+        claude) printf 'claude-code\n'; return 0 ;;
+        codex|factory) printf '%s\n' "$base"; return 0 ;;
+    esac
+
+    if [[ -n "${CURSOR_PLUGIN_ROOT:-}" || -n "${CURSOR_TRACE_ID:-}" ]]; then
+        printf 'cursor\n'
+    elif [[ -n "${OPENCODE:-}" ]]; then
+        printf 'opencode\n'
+    elif [[ -n "${COPILOT_CLI:-}" ]]; then
+        printf 'copilot-cli\n'
+    elif [[ -n "${GEMINI_CLI:-}" ]]; then
+        printf 'gemini-cli\n'
+    elif [[ -n "${QWEN_CODE:-}" ]]; then
+        printf 'qwen-code\n'
+    elif [[ -n "${WINDSURF_SESSION:-}" ]]; then
+        printf 'windsurf\n'
+    elif [[ -n "${ANTIGRAVITY_AGENT:-}" ]]; then
+        printf 'antigravity\n'
+    elif [[ -n "${GOOSE_SESSION_ID:-}" ]]; then
+        printf 'goose\n'
+    elif [[ -n "${AMP_THREAD_ID:-}" ]]; then
+        printf 'amp\n'
+    elif [[ -n "${ZED_TERM:-}" ]]; then
+        printf 'zed\n'
+    else
+        printf 'standalone\n'
+    fi
+}
+
+_octo_valid_plugin_root_dir() {
+    local dir="${1:-}"
+    [[ -n "$dir" && -d "$dir" ]] || return 1
+    [[ -f "$dir/config/adapters.json" || -f "$dir/scripts/orchestrate.sh" ]]
+}
+
+# Print the canonical physical path of the Octopus plugin root.
+# Precedence: OCTOPUS_PLUGIN_ROOT override > caller hint > CLAUDE_PLUGIN_ROOT >
+# this library's ancestor root > ~/.claude-octopus/plugin.
+octo_resolve_plugin_root() {
+    local hint="${1:-}" cand="" resolved="" self_root=""
+    self_root="$(CDPATH='' cd -P -- "$(dirname "${BASH_SOURCE[0]}")/../.." 2>/dev/null && pwd -P || true)"
+    for cand in \
+        "${OCTOPUS_PLUGIN_ROOT:-}" \
+        "$hint" \
+        "${CLAUDE_PLUGIN_ROOT:-}" \
+        "$self_root" \
+        "${HOME:-}/.claude-octopus/plugin"
+    do
+        if _octo_valid_plugin_root_dir "$cand"; then
+            resolved="$(CDPATH='' cd -P -- "$cand" 2>/dev/null && pwd -P || true)"
+            if [[ -n "$resolved" ]]; then
+                printf '%s\n' "${resolved%/}"
+                return 0
+            fi
+        fi
+    done
+    return 1
+}

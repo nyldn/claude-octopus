@@ -15,10 +15,65 @@
 
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# Follow symlinks on bin/octopus (bounded to 16 hops) so npm global links and
+# PATH shims resolve the real Octopus root while preserving logical checkouts.
+_octo_bin_src="${BASH_SOURCE[0]}"
+_octo_hops=0
+while [[ -L "$_octo_bin_src" && "$_octo_hops" -lt 16 ]]; do
+    _octo_bin_dir="$(cd -P -- "$(dirname "$_octo_bin_src")" && pwd -P)"
+    _octo_bin_target="$(readlink "$_octo_bin_src")"
+    case "$_octo_bin_target" in
+        /*) _octo_bin_src="$_octo_bin_target" ;;
+        *)  _octo_bin_src="${_octo_bin_dir}/${_octo_bin_target}" ;;
+    esac
+    _octo_hops=$((_octo_hops + 1))
+done
+if [[ -L "$_octo_bin_src" ]]; then
+    printf 'error: symlink loop resolving octopus binary\n' >&2
+    exit 1
+fi
+SCRIPT_DIR="$(cd "$(dirname "$_octo_bin_src")/.." && pwd)"
 ORCHESTRATE="${SCRIPT_DIR}/scripts/orchestrate.sh"
 
 case "${1:-help}" in
+    root)
+        shift
+        case "${1:-}" in
+            --help|-h)
+                echo "Usage: octopus root [--help]"
+                echo ""
+                echo "Print the canonical physical path of the installed Claude Octopus root."
+                exit 0
+                ;;
+            "") ;;
+            *)
+                printf 'Unknown octopus root option: %s\n' "$1" >&2
+                printf 'Usage: octopus root [--help]\n' >&2
+                exit 2
+                ;;
+        esac
+        if [[ -r "${SCRIPT_DIR}/scripts/lib/host-runtime.sh" ]]; then
+            # shellcheck source=../scripts/lib/host-runtime.sh
+            source "${SCRIPT_DIR}/scripts/lib/host-runtime.sh"
+            octo_resolve_plugin_root "$SCRIPT_DIR"
+        else
+            cd -P -- "$SCRIPT_DIR" && pwd -P
+        fi
+        ;;
+    adapt)
+        shift
+        if ! command -v node >/dev/null 2>&1; then
+            printf 'error: octopus adapt requires Node.js (>=20) on PATH\n' >&2
+            exit 1
+        fi
+        _octo_adapt_root="$SCRIPT_DIR"
+        if [[ -r "${SCRIPT_DIR}/scripts/lib/host-runtime.sh" ]]; then
+            # shellcheck source=../scripts/lib/host-runtime.sh
+            source "${SCRIPT_DIR}/scripts/lib/host-runtime.sh"
+            _octo_adapt_root="$(octo_resolve_plugin_root "$SCRIPT_DIR" || printf '%s' "$SCRIPT_DIR")"
+        fi
+        exec node "${SCRIPT_DIR}/scripts/adapt.mjs" --root "$_octo_adapt_root" "$@"
+        ;;
     doctor)
         shift
         "$ORCHESTRATE" doctor "$@"
@@ -61,7 +116,9 @@ case "${1:-help}" in
         echo "Usage: octopus <command>"
         echo ""
         echo "Commands:"
-        echo "  doctor    Run diagnostics and health checks"
+        echo "  root      Print the canonical installed Octopus root path"
+        echo "  adapt     Inspect or install a host adapter (<host> [--project|--user] [--dry-run])"
+        echo "  doctor    Run diagnostics and health checks (supports --host <host>)"
         echo "  guide     Find installed commands by task or topic"
         echo "  explain   Inspect a saved run without calling providers"
         echo "  version   Show plugin version"
