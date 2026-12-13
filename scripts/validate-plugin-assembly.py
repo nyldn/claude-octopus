@@ -78,9 +78,11 @@ def extract_frontmatter(text: str) -> tuple[dict[str, str], str | None]:
     quote_char: str = ""
     block_pending = False
     block_indent: int | None = None
+    blank_run = 0
     for raw in lines[1:end]:
         line = raw.rstrip()
         if not line.strip():
+            blank_run += 1
             continue
         leading_spaces = len(line) - len(line.lstrip(" "))
         if current_kind == "block" and block_indent is not None and leading_spaces < block_indent:
@@ -92,6 +94,7 @@ def extract_frontmatter(text: str) -> tuple[dict[str, str], str | None]:
             and current_kind in ("block", "quoted")
         )
         if not is_indented_scalar_cont and line.lstrip().startswith("#"):
+            blank_run = 0
             continue
 
         if re.match(r"^[A-Za-z0-9_-]+:", line):
@@ -101,6 +104,7 @@ def extract_frontmatter(text: str) -> tuple[dict[str, str], str | None]:
             block_pending = False
             block_indent = None
             quote_char = ""
+            blank_run = 0
             if raw_stripped.startswith(('"', "'")):
                 quote_char = raw_stripped[0]
                 value, closed = _extract_quoted_value(raw_stripped)
@@ -137,9 +141,11 @@ def extract_frontmatter(text: str) -> tuple[dict[str, str], str | None]:
                 if closed:
                     current_kind = "closed"
                 if quote_char == '"' and _ends_with_unescaped_backslash(meta[current_key]):
-                    meta[current_key] = f"{meta[current_key][:-1]}{cont}"
+                    sep = "\n" * blank_run
+                    meta[current_key] = f"{meta[current_key][:-1]}{sep}{cont}"
                 else:
-                    meta[current_key] = f"{meta[current_key]} {cont}"
+                    sep = "\n" * blank_run if blank_run > 0 else " "
+                    meta[current_key] = f"{meta[current_key]}{sep}{cont}"
             elif block_pending:
                 if block_indent is None:
                     block_indent = leading_spaces
@@ -147,7 +153,8 @@ def extract_frontmatter(text: str) -> tuple[dict[str, str], str | None]:
                 block_pending = False
             elif current_kind == "block":
                 if cont:
-                    meta[current_key] = f"{meta[current_key]} {cont}"
+                    sep = "\n" * blank_run if blank_run > 0 else " "
+                    meta[current_key] = f"{meta[current_key]}{sep}{cont}"
             elif current_kind == "plain":
                 if not meta[current_key] and cont.startswith(('"', "'")):
                     quote_char = cont[0]
@@ -163,7 +170,9 @@ def extract_frontmatter(text: str) -> tuple[dict[str, str], str | None]:
                 else:
                     cont = re.sub(r"(?:^|[ \t]+)#.*$", "", cont).strip()
                     if cont:
-                        meta[current_key] = f"{meta[current_key]} {cont}" if meta[current_key] else cont
+                        sep = "\n" * blank_run if blank_run > 0 else " "
+                        meta[current_key] = f"{meta[current_key]}{sep}{cont}" if meta[current_key] else cont
+            blank_run = 0
 
     return meta, None
 
