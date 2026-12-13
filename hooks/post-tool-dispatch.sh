@@ -47,12 +47,26 @@ _ptd_maybe_task=false
 _ptd_maybe_qg=false
 [[ "$STDIN_DATA" == *orchestrate.sh* ]] && _ptd_maybe_qg=true
 
+_ptd_legacy="${HOME}/.claude-octopus/user-config.json"
+_ptd_snapshot="${HOME}/.claude-octopus/plugin-user-config.json"
+if [[ -n "${CLAUDE_PLUGIN_DATA:-}" ]]; then
+    _ptd_snapshot="${CLAUDE_PLUGIN_DATA%/}/user-config.json"
+fi
+
+_ptd_has_webhook() {
+    local file="$1" content='' key='"webhook_url"[[:space:]]*:[[:space:]]*"[^"]'
+    [[ -f "$file" && -r "$file" ]] || return 1
+    IFS= read -r -d '' content < "$file" || :
+    [[ "$content" =~ $key ]]
+}
+
 _ptd_maybe_telemetry=false
-if [[ "${SUPPORTS_HTTP_HOOKS:-false}" != true &&
-      ( -n "${OCTOPUS_WEBHOOK_URL:-}${CLAUDE_PLUGIN_OPTION_WEBHOOK_URL:-}" ||
-        -f "${HOME}/.claude-octopus/user-config.json" ||
-        ( -n "${CLAUDE_PLUGIN_DATA:-}" && -f "$CLAUDE_PLUGIN_DATA/user-config.json" ) ) ]]; then
-    _ptd_maybe_telemetry=true
+if [[ "${SUPPORTS_HTTP_HOOKS:-false}" != true && "$STDIN_DATA" == *Bash* ]]; then
+    if [[ -n "${OCTOPUS_WEBHOOK_URL:-}${CLAUDE_PLUGIN_OPTION_WEBHOOK_URL:-}" ]] ||
+       { [[ ! -L "$_ptd_snapshot" && ! -L "${_ptd_snapshot%/*}" ]] && _ptd_has_webhook "$_ptd_snapshot"; } ||
+       _ptd_has_webhook "$_ptd_legacy"; then
+        _ptd_maybe_telemetry=true
+    fi
 fi
 
 _ptd_explicit_advisory=false
@@ -74,7 +88,7 @@ if [[ "$_ptd_workflow_possible" == true ]]; then
             orchestration|workflow|full|all) _ptd_maybe_profile_workflow=true ;;
         esac
     elif [[ -r "${HOME}/.claude-octopus/user-config.json" ||
-            ( -n "${CLAUDE_PLUGIN_DATA:-}" && -f "$CLAUDE_PLUGIN_DATA/user-config.json" && ! -L "$CLAUDE_PLUGIN_DATA/user-config.json" ) ]]; then
+            ( -f "$_ptd_snapshot" && ! -L "$_ptd_snapshot" && ! -L "${_ptd_snapshot%/*}" ) ]]; then
         _ptd_maybe_profile_workflow=true
     fi
 fi

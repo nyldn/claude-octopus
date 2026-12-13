@@ -200,11 +200,99 @@ octo_config_summary() {
   fi
 }
 
+# Bash tool processes receive HOME even when the hook-only plugin variables are absent.
+octo_plugin_user_config_file() {
+  if [[ -n "${CLAUDE_PLUGIN_DATA:-}" ]]; then
+    printf '%s/user-config.json\n' "${CLAUDE_PLUGIN_DATA%/}"
+  else
+    printf '%s/.claude-octopus/plugin-user-config.json\n' "$HOME"
+  fi
+}
+
+# Most install-state checks only need to know whether a profile was configured.
+# Use the full resolver for ambiguous legacy files, including escaped key names.
+_octo_config_profiles_core() {
+  local snapshot file content=''
+  snapshot="$(octo_plugin_user_config_file)"
+  for file in "$snapshot" "$OCTO_CONFIG_FILE"; do
+    [[ -f "$file" && -r "$file" ]] || continue
+    if [[ "$file" != "$OCTO_CONFIG_FILE" && ( -L "$file" || -L "${file%/*}" ) ]]; then continue; fi
+    IFS= read -r -d '' content < "$file" || :
+    case "$content" in
+      *'"hook_profile"'*|*'"context_profile"'*|*'\u'*)
+        [[ "$(OCTOPUS_HOOK_PROFILE= octo_user_config_resolve hook_profile)" == core ]]
+        return $? ;;
+    esac
+  done
+  return 0
+}
+
+# Read one complete flat object. Accept the string escapes emitted by the snapshot
+# writer. Reject unsupported escapes and compound values before returning any key.
+_octo_flat_config_scalar() {
+  local file="$1" key="$2" alias="$3" rest='' name value primary='' alternate=''
+  local ws=$'[ \t\r\n]*' open member delimiter string number token escape decoded
+  open="^${ws}"'\{'
+  member="^${ws}"'"([^"\\[:cntrl:]]*)"'${ws}:${ws}
+  delimiter="^${ws}"'([,}])'
+  string='^"(([^"\\[:cntrl:]]|\\(["\\/bfnrt]|u[[:xdigit:]]{4}))*)"'
+  number='^-?(0|[1-9][0-9]*)([.][0-9]+)?([eE][+-]?[0-9]+)?'
+  # A successful read found a NUL, which is invalid JSON.
+  if IFS= read -r -d '' rest < "$file"; then return 1; fi
+  [[ "$rest" =~ $open ]] || return 1
+  rest="${rest:${#BASH_REMATCH[0]}}"
+  while :; do
+    [[ "$rest" =~ $member ]] || return 1
+    name="${BASH_REMATCH[1]}"
+    rest="${rest:${#BASH_REMATCH[0]}}"
+    if [[ "$rest" =~ $string ]]; then
+      token="${BASH_REMATCH[1]}"
+      rest="${rest:${#BASH_REMATCH[0]}}"
+      value=''
+      while [[ "$token" == *\\* ]]; do
+        value+="${token%%\\*}"
+        token="${token#*\\}"
+        escape="${token:0:1}"
+        token="${token:1}"
+        case "$escape" in
+          '"'|'/'|'\') value+="$escape" ;;
+          u)
+            # Bash 3.2 lacks printf %b Unicode escapes. The writer emits
+            # literal UTF-8 and only escapes ASCII control bytes as \u00xx.
+            [[ "${token:0:4}" == 00[0-7][[:xdigit:]] && "${token:0:4}" != 0000 ]] || return 1
+            printf -v decoded '%b' "\\x${token:2:2}"
+            value+="$decoded"
+            token="${token:4}" ;;
+          *) printf -v decoded '%b' "\\$escape"; value+="$decoded" ;;
+        esac
+      done
+      value+="$token"
+    elif [[ "$rest" =~ $number ]]; then
+      value="${BASH_REMATCH[0]}"
+      rest="${rest:${#value}}"
+    else
+      case "$rest" in
+        true*) value=true; rest="${rest#true}" ;;
+        false*) value=false; rest="${rest#false}" ;;
+        null*) value=''; rest="${rest#null}" ;;
+        *) return 1 ;;
+      esac
+    fi
+    [[ "$name" != "$key" ]] || primary="$value"
+    [[ "$name" != "$alias" ]] || alternate="$value"
+    [[ "$rest" =~ $delimiter ]] || return 1
+    rest="${rest:${#BASH_REMATCH[0]}}"
+    [[ "${BASH_REMATCH[1]}" == ',' ]] || break
+  done
+  [[ "$rest" =~ ^${ws}$ && -n "$primary$alternate" ]] || return 1
+  printf '%s\n' "${primary:-$alternate}"
+}
+
 # Print the first nonempty scalar for the requested key or its legacy alias.
 # Reading a single JSON document also rejects a partially written file.
 _octo_user_config_scalar() {
   local file="$1" key="$2" alias="$3"
-  [[ -f "$file" && -r "$file" && ! -L "$file" ]] || return 1
+  [[ -f "$file" && -r "$file" ]] || return 1
   if command -v jq >/dev/null 2>&1; then
     jq -ers --arg key "$key" --arg alias "$alias" '
       select(length == 1) | .[0] | objects |
@@ -226,7 +314,7 @@ if isinstance(data, dict):
 sys.exit(1)
 PY
   else
-    return 1
+    _octo_flat_config_scalar "$file" "$key" "$alias"
   fi
 }
 
@@ -256,9 +344,10 @@ _octo_user_config_lookup() {
     value="${!var:-}"
     if [[ -n "$value" ]]; then
       origin="plugin_option:$var"
-    elif [[ -n "${CLAUDE_PLUGIN_DATA:-}" && ! -L "${CLAUDE_PLUGIN_DATA%/}" ]]; then
-      file="${CLAUDE_PLUGIN_DATA%/}/user-config.json"
-      if value="$(_octo_user_config_scalar "$file" "$key" "$key")"; then
+    else
+      file="$(octo_plugin_user_config_file)"
+      if [[ ! -L "$file" && ! -L "${file%/*}" && ! "$file" -ef "$OCTO_CONFIG_FILE" ]] &&
+         value="$(_octo_user_config_scalar "$file" "$key" "$key")"; then
         origin="plugin_data:$file"
       fi
     fi

@@ -51,7 +51,7 @@ HOOKS_DIR="${PLUGIN_ROOT}/hooks"
 _ssd_read_file() {
     local _f="$1" _out_var="$2" _buf=""
     [[ -r "$_f" ]] || return 1
-    IFS= read -r -d '' _buf < "$_f" || true
+    if IFS= read -r -d '' _buf < "$_f"; then return 1; fi
     printf -v "$_out_var" '%s' "$_buf"
     return 0
 }
@@ -95,12 +95,36 @@ _ssd_add_option() {
     json+=",\"$key\":$value"
 }
 
-_ssd_sync_plugin_user_config() {
-    local dir="${CLAUDE_PLUGIN_DATA:-}" file writer json='{"schema_version":1'
-    [[ -n "$dir" && ! -L "${dir%/}" ]] || return 0
-    file="${dir%/}/user-config.json"
-    [[ ! -L "$file" && ( ! -e "$file" || -f "$file" ) ]] || return 0
+_ssd_sync_snapshot() {
+    local file="$1" json="$2" current="" metadata=""
+    local writer="${BASH_SOURCE[0]%/*}/../scripts/helpers/private-atomic-write.py"
+    [[ ! -L "${file%/*}" && ! -L "$file" && ( ! -e "$file" || -f "$file" ) ]] || return 0
+    if [[ -z "$json" ]]; then
+        [[ -f "$file" ]] || return 0
+        python3 -I "$writer" --remove "$file"
+        return $?
+    fi
+    if [[ -f "$file" && -O "$file" ]]; then
+        # Bash file tests cannot check permission bits or link count.
+        case "$OSTYPE" in
+            darwin*|*bsd*) metadata="$(stat -f '%Lp:%l' "$file")" || metadata="" ;;
+            *) metadata="$(stat -c '%a:%h' -- "$file")" || metadata="" ;;
+        esac
+        if [[ "$metadata" == 600:1 ]] && _ssd_read_file "$file" current && [[ "$current" == "$json" ]]; then
+            return 0
+        fi
+    fi
+    printf '%s' "$json" | python3 -I "$writer" "$file"
+}
 
+_ssd_mirror="${HOME}/.claude-octopus/plugin-user-config.json"
+_ssd_snapshot="$_ssd_mirror"
+if [[ -n "${CLAUDE_PLUGIN_DATA:-}" ]]; then
+    _ssd_snapshot="${CLAUDE_PLUGIN_DATA%/}/user-config.json"
+fi
+
+_ssd_sync_plugin_user_config() {
+    local json='{"schema_version":1' rc=0
     _ssd_add_option autonomy CLAUDE_PLUGIN_OPTION_AUTONOMY
     _ssd_add_option cost_mode CLAUDE_PLUGIN_OPTION_COST_MODE
     _ssd_add_option providers CLAUDE_PLUGIN_OPTION_PROVIDERS
@@ -110,13 +134,17 @@ _ssd_sync_plugin_user_config() {
     _ssd_add_option webhook_url CLAUDE_PLUGIN_OPTION_WEBHOOK_URL
     _ssd_add_option band_enabled CLAUDE_PLUGIN_OPTION_BAND_ENABLED
 
-    writer="${BASH_SOURCE[0]%/*}/../scripts/helpers/private-atomic-write.py"
     if [[ "$json" == '{"schema_version":1' ]]; then
-        [[ -f "$file" ]] || return 0
-        python3 -I "$writer" --remove "$file"
+        json=''
     else
-        printf '%s}\n' "$json" | python3 -I "$writer" "$file"
+        json+='}'$'\n'
     fi
+    _ssd_sync_snapshot "$_ssd_mirror" "$json" || rc=1
+    # A plugin data directory pointing at the setup directory shares the legacy filename.
+    if [[ -n "${CLAUDE_PLUGIN_DATA:-}" && ! "${_ssd_snapshot%/*}" -ef "${_ssd_mirror%/*}" ]]; then
+        _ssd_sync_snapshot "$_ssd_snapshot" "$json" || rc=1
+    fi
+    return "$rc"
 }
 
 _ssd_sync_plugin_user_config || printf 'Octopus could not sync the plugin settings.\n' >&2
@@ -149,12 +177,15 @@ _ssd_install_state_fresh() {
     local stable_root="${OCTOPUS_STABLE_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}"
     local manifest="${PLUGIN_ROOT_PHYS}/.claude-plugin/plugin.json"
     [[ -f "$state_file" && ! -L "$state_file" && -r "$state_file" ]] || return 1
-    [[ -z "${OCTOPUS_HOST:-}${OCTOPUS_INSTALL_SCOPE:-}${OCTOPUS_CONTEXT_PROFILE:-}${OCTOPUS_HOOK_PROFILE:-}" ]] || return 1
+    [[ -z "${OCTOPUS_HOST:-}${OCTOPUS_INSTALL_SCOPE:-}" ]] || return 1
     [[ -z "${CODEX_THREAD_ID:-}${CODEX_SESSION_ID:-}${CODEX_PLUGIN_ROOT:-}${CODEX_SANDBOX:-}${DROID_PLUGIN_ROOT:-}" ]] || return 1
-    [[ "${CLAUDE_PLUGIN_OPTION_HOOK_PROFILE:-core}" == core ]] || return 1
-    if [[ -z "${CLAUDE_PLUGIN_OPTION_HOOK_PROFILE:-}" && -n "${CLAUDE_PLUGIN_DATA:-}" &&
-          -f "$CLAUDE_PLUGIN_DATA/user-config.json" && ! -L "$CLAUDE_PLUGIN_DATA/user-config.json" ]]; then
-        return 1
+    [[ "${OCTOPUS_HOOK_PROFILE:-core}" == core && "${OCTOPUS_CONTEXT_PROFILE:-core}" == core ]] || return 1
+    local profile="${OCTOPUS_CONTEXT_PROFILE:-${CLAUDE_PLUGIN_OPTION_HOOK_PROFILE:-}}"
+    if [[ -n "$profile" ]]; then
+        [[ "$profile" == core ]] || return 1
+    elif [[ -f "$_ssd_snapshot" || -f "${HOME}/.claude-octopus/user-config.json" ]]; then
+        source "${BASH_SOURCE[0]%/*}/../scripts/lib/user-config.sh" || return 1
+        _octo_config_profiles_core || return 1
     fi
     local _cand_root=""
     for _cand_root in "${CLAUDE_PLUGIN_ROOT:-}" "$PLUGIN_ROOT" "$PLUGIN_ROOT_PHYS"; do
@@ -162,7 +193,6 @@ _ssd_install_state_fresh() {
         case "$_cand_root" in */.codex/*|*/codex-skills*) return 1 ;; esac
         [[ -n "${CODEX_HOME:-}" && "$_cand_root" == "${CODEX_HOME%/}/plugins/cache/"* ]] && return 1
     done
-    [[ ! -r "${HOME}/.claude-octopus/user-config.json" ]] || return 1
     [[ -r "$manifest" ]] || return 1
 
     local manifest_text="" cur_ver="" state_text=""
@@ -333,7 +363,7 @@ if [[ "$_ssd_workflow_possible" == true ]]; then
             orchestration|workflow|full|all) _ssd_run_ctx_reinf=true ;;
         esac
     elif [[ -r "${HOME}/.claude-octopus/user-config.json" ||
-            ( -n "${CLAUDE_PLUGIN_DATA:-}" && -f "$CLAUDE_PLUGIN_DATA/user-config.json" && ! -L "$CLAUDE_PLUGIN_DATA/user-config.json" ) ]]; then
+            ( -f "$_ssd_snapshot" && ! -L "$_ssd_snapshot" && ! -L "${_ssd_snapshot%/*}" ) ]]; then
         _ssd_run_ctx_reinf=true
     fi
 fi

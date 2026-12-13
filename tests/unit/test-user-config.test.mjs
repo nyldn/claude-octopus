@@ -37,7 +37,7 @@ function fixture(t) {
     const data = path.join(home, 'plugin data');
     fs.mkdirSync(state);
     const env = { HOME: home, PATH: process.env.PATH, CLAUDE_PLUGIN_ROOT: root, CLAUDE_PLUGIN_DATA: data };
-    return { home, state, data, env, snapshot: path.join(data, 'user-config.json') };
+    return { home, state, data, env, mirror: path.join(state, 'plugin-user-config.json'), snapshot: path.join(data, 'user-config.json') };
 }
 
 function shell(script, env, input = '') {
@@ -139,6 +139,8 @@ test('SessionStart atomically replaces the private snapshot, filters secrets and
     const start = env => run('bash', ['hooks/session-start-dispatch.sh'], env, '{}');
     start(env);
     const first = fs.readFileSync(f.snapshot, 'utf8');
+    assert.equal(fs.readFileSync(f.mirror, 'utf8'), first);
+    assert.equal(fs.statSync(f.mirror).mode & 0o777, 0o600);
     assert.deepEqual(JSON.parse(first), { schema_version: 1, ...prefs });
     assert.equal(fs.statSync(f.snapshot).mode & 0o777, 0o600);
     const fd = fs.openSync(f.snapshot, 'r');
@@ -147,13 +149,16 @@ test('SessionStart atomically replaces the private snapshot, filters secrets and
         assert.equal(fs.readFileSync(fd, 'utf8'), first);
         assert.deepEqual(JSON.parse(fs.readFileSync(f.snapshot)), { schema_version: 1, max_cost_usd: 0 });
         assert.equal(fs.statSync(f.snapshot).mode & 0o777, 0o600);
+        assert.equal(fs.readFileSync(f.mirror, 'utf8'), fs.readFileSync(f.snapshot, 'utf8'));
         assert.deepEqual(fs.readdirSync(f.data), ['user-config.json']);
     } finally { fs.closeSync(fd); }
     start({ ...f.env, CLAUDE_PLUGIN_OPTION_WEBHOOK_TOKEN: 'never-store' });
     assert.equal(fs.existsSync(f.snapshot), false);
+    assert.equal(fs.existsSync(f.mirror), false);
     start(env);
     start({ ...f.env, CLAUDE_PLUGIN_OPTION_PROVIDERS: '' });
     assert.equal(fs.existsSync(f.snapshot), false);
+    assert.equal(fs.existsSync(f.mirror), false);
 });
 
 test('snapshot updates and cleanup reject symlinks', posix, t => {
@@ -224,10 +229,20 @@ test('strict-shell lookup reports the winning value and source across all five t
     check(f.env, key => lower[key === 'hook_profile' ? 'context_profile' : key], () => 'legacy_file:' + legacy);
 });
 
-test('workflow routing, allowlist, autonomy, hook profile and budget consume the snapshot', posix, t => {
+test('Bash tool processes inherit all eight SessionStart options through the HOME snapshot', posix, t => {
     const f = fixture(t);
-    fs.mkdirSync(f.data);
-    fs.writeFileSync(f.snapshot, JSON.stringify({ ...options, providers: 'codex' }));
+    const prefs = { ...options, providers: 'codex' };
+    const hookEnv = { ...f.env, CLAUDE_PLUGIN_ROOT: f.home };
+    for (const [key, value] of Object.entries(prefs)) hookEnv[pluginVar(key)] = String(value);
+    run('bash', ['hooks/session-start-dispatch.sh'], hookEnv, '{}');
+    const env = { HOME: f.home, PATH: f.env.PATH, CLAUDECODE: '1' };
+    const keys = Object.keys(prefs);
+    const resolved = shell(`source scripts/lib/user-config.sh
+        for key in ${keys.join(' ')}; do
+            octo_user_config_resolve "$key"
+            octo_user_config_source "$key"
+        done`, env);
+    assert.deepEqual(resolved.trimEnd().split('\n'), keys.flatMap(k => [String(prefs[k]), 'plugin_data:' + f.mirror]));
     shell(`WORKSPACE_DIR="$HOME/.claude-octopus"
         source scripts/lib/model-resolver.sh
         source scripts/lib/automatic-peer.sh
@@ -243,11 +258,11 @@ test('workflow routing, allowlist, autonomy, hook profile and budget consume the
         octo_frontier_cost_ceiling_valid test 20
         octo_provider_allowed codex
         ! octo_provider_allowed claude || exit 1
-        [[ $(octo_provider_allowlist_source) == "plugin_data:$CLAUDE_PLUGIN_DATA/user-config.json" ]]`, f.env);
+        [[ $(octo_provider_allowlist_source) == "plugin_data:$HOME/.claude-octopus/plugin-user-config.json" ]]`, env);
     fs.writeFileSync(path.join(f.state, 'metrics-session.json'), '{"totals":{"estimated_cost_usd":2}}');
-    assert.equal(JSON.parse(run('bash', ['hooks/budget-gate.sh'], f.env, '{}')).decision, 'block');
-    assert.equal(run('bash', ['hooks/budget-gate.sh'], { ...f.env, OCTOPUS_MAX_COST_USD: '0' }), '');
-    run('bash', ['hooks/session-start-memory.sh'], { ...f.env, OCTOPUS_REMOTE_SESSION: 'true' }, '{}');
+    assert.equal(JSON.parse(run('bash', ['hooks/budget-gate.sh'], env, '{}')).decision, 'block');
+    assert.equal(run('bash', ['hooks/budget-gate.sh'], { ...env, OCTOPUS_MAX_COST_USD: '0' }), '');
+    run('bash', ['hooks/session-start-memory.sh'], { ...env, OCTOPUS_REMOTE_SESSION: 'true' }, '{}');
     assert.equal(JSON.parse(fs.readFileSync(path.join(f.state, 'session.json'))).autonomy, 'supervised');
     assert.equal(JSON.parse(fs.readFileSync(path.join(f.state, 'install-state.json'))).hosts.claude.hook_profile, 'full');
 });
@@ -266,7 +281,128 @@ test('PostToolUse and the webhook honor telemetry consent and URL precedence', p
     fs.mkdirSync(f.data);
     fs.writeFileSync(f.snapshot, JSON.stringify({ webhook_url: url, telemetry: true }));
     assert.equal(post({}), url + '\n');
+    fs.copyFileSync(f.snapshot, f.mirror);
+    assert.equal(post({ CLAUDE_PLUGIN_DATA: '' }), url + '\n');
     assert.equal(post({ CLAUDE_PLUGIN_OPTION_TELEMETRY: 'false' }), '');
     assert.equal(post({ OCTOPUS_WEBHOOK_URL: url + '/legacy' }), url + '/legacy\n');
     assert.equal(post({ OCTOPUS_WEBHOOK_URL: url, OCTOPUS_TELEMETRY: 'false' }), '');
+});
+
+test('unchanged private snapshots keep the SessionStart fast path and repair unsafe modes', posix, t => {
+    const f = fixture(t);
+    prepareDormant(f);
+    fs.writeFileSync(path.join(f.state, 'user-config.json'), '{"work_mode":"dev"}');
+    const env = { ...f.env, CLAUDE_PLUGIN_OPTION_AUTONOMY: 'supervised', CLAUDE_PLUGIN_OPTION_BAND_ENABLED: 'false' };
+    const start = env => run('bash', ['hooks/session-start-dispatch.sh'], env, '{}');
+    start(env);
+    fs.chmodSync(f.mirror, 0o644);
+    start(env);
+    assert.equal(fs.statSync(f.mirror).mode & 0o777, 0o600);
+    const files = [f.snapshot, f.mirror];
+    const before = files.map(file => fs.statSync(file).ino);
+    const bin = path.join(f.home, 'bin');
+    const log = path.join(f.home, 'calls');
+    fs.mkdirSync(bin);
+    for (const name of ['python3', 'jq', 'timeout', 'gtimeout']) {
+        fs.writeFileSync(path.join(bin, name), '#!/bin/sh\necho "$0" >> "$CALL_LOG"\nexit 99\n', { mode: 0o755 });
+    }
+    start({ ...env, CALL_LOG: log, PATH: bin + path.delimiter + env.PATH });
+    assert.equal(fs.existsSync(log), false);
+    assert.deepEqual(files.map(file => fs.statSync(file).ino), before);
+    for (const profile of ['full', 'core']) {
+        start({ ...env, CLAUDE_PLUGIN_OPTION_HOOK_PROFILE: profile });
+        const state = JSON.parse(fs.readFileSync(path.join(f.state, 'install-state.json')));
+        assert.equal(state.hosts.claude.hook_profile, profile);
+    }
+});
+
+test('HOME snapshot updates and stale cleanup refuse unsafe targets and preserve legacy setup', posix, t => {
+    const f = fixture(t);
+    const legacy = path.join(f.state, 'user-config.json');
+    const saved = '{"work_mode":"dev"}';
+    fs.writeFileSync(legacy, saved);
+    const env = { ...f.env, CLAUDE_PLUGIN_ROOT: f.home, CLAUDE_PLUGIN_DATA: '' };
+    const start = extra => run('bash', ['hooks/session-start-dispatch.sh'], { ...env, ...extra }, '{}');
+    const option = { CLAUDE_PLUGIN_OPTION_TELEMETRY: 'true' };
+    start(option);
+    assert.equal(JSON.parse(fs.readFileSync(f.mirror)).telemetry, true);
+    start({});
+    assert.equal(fs.existsSync(f.mirror), false);
+    for (const type of ['symlink', 'hardlink', 'directory']) {
+        if (type === 'symlink') fs.symlinkSync(legacy, f.mirror);
+        if (type === 'hardlink') fs.linkSync(legacy, f.mirror);
+        if (type === 'directory') fs.mkdirSync(f.mirror);
+        const before = fs.lstatSync(f.mirror);
+        for (const extra of [option, {}]) {
+            start(extra);
+            assert.equal(fs.lstatSync(f.mirror).ino, before.ino);
+            assert.equal(fs.readFileSync(legacy, 'utf8'), saved);
+        }
+        fs.rmSync(f.mirror, { recursive: true });
+    }
+    start({ ...option, CLAUDE_PLUGIN_DATA: f.state });
+    start({ CLAUDE_PLUGIN_DATA: f.state });
+    assert.equal(fs.readFileSync(legacy, 'utf8'), saved);
+});
+
+test('symlinked legacy profiles resolve while symlinked plugin snapshots are ignored', posix, t => {
+    const f = fixture(t);
+    const legacy = path.join(f.state, 'user-config.json');
+    const dotfile = path.join(f.home, 'dotfile');
+    const untrusted = path.join(f.home, 'other');
+    fs.writeFileSync(untrusted, '{"hook_profile":"core"}');
+    fs.symlinkSync(dotfile, legacy);
+    fs.mkdirSync(f.data);
+    fs.symlinkSync(untrusted, f.snapshot);
+    fs.symlinkSync(untrusted, f.mirror);
+    for (const key of ['context_profile', 'hook_profile']) {
+        fs.writeFileSync(dotfile, JSON.stringify({ [key]: 'full' }));
+        for (const data of [f.data, '', f.state]) {
+            assert.equal(shell(`source scripts/lib/hook-activation.sh
+                octo_context_profile
+                octo_hook_profile
+                octo_user_config_source hook_profile`, { ...f.env, CLAUDE_PLUGIN_DATA: data }),
+            'full\nfull\nlegacy_file:' + legacy + '\n');
+        }
+    }
+});
+
+test('flat config fallback validates the whole document without jq or python3', posix, t => {
+    const f = fixture(t);
+    const bash = run('sh', ['-c', 'command -v bash'], f.env).trim();
+    const env = { HOME: f.home, PATH: f.home };
+    const lookup = keys => run(bash, ['-euo', 'pipefail', '-c', `source scripts/lib/user-config.sh
+        for key in ${keys.join(' ')}; do octo_user_config_resolve "$key"; octo_user_config_source "$key"; done`], env);
+    const legacy = path.join(f.state, 'user-config.json');
+    fs.writeFileSync(legacy, '{"context_profile":"full","telemetry":true,"cost_mode":"budget"}');
+    const provider = 'a\t"b"\\c\u0001/😀';
+    fs.writeFileSync(f.mirror, JSON.stringify({ schema_version: 1, providers: provider, max_cost_usd: 0,
+        telemetry: false, cost_mode: null }, null, 2));
+    assert.equal(lookup(['providers', 'max_cost_usd', 'telemetry', 'hook_profile', 'cost_mode']),
+        [provider, 'plugin_data:' + f.mirror, '0', 'plugin_data:' + f.mirror, 'false', 'plugin_data:' + f.mirror,
+            'full', 'legacy_file:' + legacy, 'budget', 'legacy_file:' + legacy, ''].join('\n'));
+    for (const invalid of ['{"telemetry":false,}', '{"telemetry":false,"x":{}}', '{"telemetry":false,"x":[1]}',
+        '{"telemetry":false} trailing', '{"telemetry":false,"x":01}', '{"telemetry":false}\0more', '{"telemetry":false']) {
+        fs.writeFileSync(f.mirror, invalid);
+        assert.equal(lookup(['telemetry']), 'true\nlegacy_file:' + legacy + '\n', invalid);
+    }
+});
+
+test('setup files without a webhook URL never spawn telemetry or jq on Bash PostToolUse', posix, t => {
+    const f = fixture(t);
+    const hooks = path.join(f.home, 'hooks');
+    const log = path.join(f.home, 'spawns');
+    fs.mkdirSync(hooks);
+    const stub = '#!/bin/sh\necho "$0" >> "$CALL_LOG"\n';
+    fs.writeFileSync(path.join(hooks, 'telemetry-webhook.sh'), stub, { mode: 0o755 });
+    fs.writeFileSync(path.join(f.home, 'jq'), stub, { mode: 0o755 });
+    fs.writeFileSync(path.join(f.state, 'user-config.json'), '{"work_mode":"dev"}');
+    fs.writeFileSync(f.mirror, '{"autonomy":"supervised","webhook_url":""}');
+    fs.mkdirSync(f.data);
+    fs.copyFileSync(f.mirror, f.snapshot);
+    for (const data of ['', f.data]) {
+        run('bash', ['hooks/post-tool-dispatch.sh'], { ...f.env, CLAUDE_PLUGIN_DATA: data, CLAUDE_PLUGIN_ROOT: f.home,
+            CALL_LOG: log, PATH: f.home + path.delimiter + f.env.PATH }, '{"tool_name":"Bash"}');
+        assert.equal(fs.existsSync(log), false);
+    }
 });
