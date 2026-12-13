@@ -1,5 +1,29 @@
-#!/bin/bash
-# tests/unit/test-shipped-state-model-resolution.sh
+#!/usr/bin/env bash
+set -euo pipefail
+
+suite_path=${BASH_SOURCE[0]}
+orig_pwd=$(pwd -P)
+case $suite_path in
+    /*) ;;
+    *) suite_path=$orig_pwd/$suite_path ;;
+esac
+SUITE_DIR=$(CDPATH='' cd -P -- "${suite_path%/*}" && pwd -P)
+
+# shellcheck source=tests/helpers/c3b-group-supervisor.sh
+source "$SUITE_DIR/../helpers/c3b-group-supervisor.sh"
+
+if [[ ${1:-} != --group ]]; then
+    c3b_run_groups "$suite_path" \
+        shipped-state-model-resolution
+    exit
+fi
+
+c3b_enter_group "$@"
+group_name=$2
+shift 3
+
+case $group_name in
+shipped-state-model-resolution)
 # Regression coverage for #797: in the shipped no-config state (fresh HOME,
 # no ~/.claude-octopus/config/providers.json), several providers fell through
 # the Tier-7 hardcoded-default case in model-resolver.sh to codex_default_model
@@ -7,12 +31,11 @@
 # model ID to non-OpenAI CLIs (grok-exec.sh --model gpt-5.6-sol against the xAI
 # CLI, an unnamespaced ID to OpenRouter) with no error — just wrong output.
 #
-# tests/unit/test-grok-provider.sh did not catch this because it always seeds
 # a providers.json before resolving, so it never exercises the no-config path
 # every fresh install actually starts from.
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT_DIR="$SUITE_DIR"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
 source "$SCRIPT_DIR/../helpers/test-framework.sh"
@@ -170,3 +193,6 @@ test_uberllm_no_config_fails_closed
 test_registry_providers_do_not_inherit_codex_default
 
 test_summary
+;;
+*) printf 'Unknown C3b group: %s\n' "$group_name" >&2; exit 2 ;;
+esac

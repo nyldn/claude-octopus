@@ -17,7 +17,9 @@ git switch -c fix/short-description
 ```
 
 This contributor workflow requires Git, Make, Bash 3.2 or newer, Python 3.9 or
-newer, `jq`, Node.js 18 or newer, and npm. See
+newer, `jq`, Node.js (22.15 or newer in 22.x, 23.7 or newer in 23.x, or 24 and
+newer for the full unit suite and JSONL case reporting; `npm run test:node`
+runs directly on Node.js 18.17 or newer), and npm. See
 [plugin compatibility](PLUGIN-COMPATIBILITY.md) for host requirements. Install
 the test dependencies once per clean checkout:
 

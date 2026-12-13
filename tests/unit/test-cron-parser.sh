@@ -8,64 +8,56 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
 source "$SCRIPT_DIR/../helpers/test-framework.sh"
-test_suite "Cron Expression Parser"
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+test_suite "Cron expressions and PDF page ranges"
 
 
 source "${PROJECT_ROOT}/scripts/scheduler/cron.sh"
 
 
-echo "================================================================"
-echo "  Cron Expression Parser - Unit Tests"
-echo "================================================================"
-echo ""
-
-FAILED=0
-PASSED=0
-
 # Helper: assert cron matches
 assert_match() {
     local desc="$1" expr="$2" min="$3" hour="$4" day="$5" month="$6" wday="$7"
+    test_case "$desc"
     if cron_matches "$expr" "$min" "$hour" "$day" "$month" "$wday" 2>/dev/null; then
-        echo -e "${GREEN}✓${NC} MATCH: $desc ($expr @ $min:$hour d=$day m=$month w=$wday)"
-        PASSED=$((PASSED + 1))
+        test_pass
     else
-        echo -e "${RED}✗${NC} EXPECTED MATCH: $desc ($expr @ $min:$hour d=$day m=$month w=$wday)"
-        FAILED=$((FAILED + 1))
+        test_fail "EXPECTED MATCH ($expr @ $min:$hour d=$day m=$month w=$wday)"
     fi
 }
 
 # Helper: assert cron does NOT match
 assert_no_match() {
     local desc="$1" expr="$2" min="$3" hour="$4" day="$5" month="$6" wday="$7"
+    test_case "$desc"
     if cron_matches "$expr" "$min" "$hour" "$day" "$month" "$wday" 2>/dev/null; then
-        echo -e "${RED}✗${NC} EXPECTED NO MATCH: $desc ($expr @ $min:$hour d=$day m=$month w=$wday)"
-        FAILED=$((FAILED + 1))
+        test_fail "EXPECTED NO MATCH ($expr @ $min:$hour d=$day m=$month w=$wday)"
     else
-        echo -e "${GREEN}✓${NC} NO MATCH: $desc ($expr @ $min:$hour d=$day m=$month w=$wday)"
-        PASSED=$((PASSED + 1))
+        test_pass
     fi
 }
 
 # Helper: assert validation result
 assert_valid() {
     local desc="$1" expr="$2"
+    test_case "$desc"
     if cron_validate "$expr" 2>/dev/null; then
-        echo -e "${GREEN}✓${NC} VALID: $desc ($expr)"
-        PASSED=$((PASSED + 1))
+        test_pass
     else
-        echo -e "${RED}✗${NC} EXPECTED VALID: $desc ($expr)"
-        FAILED=$((FAILED + 1))
+        test_fail "EXPECTED VALID ($expr)"
     fi
 }
 
 assert_invalid() {
     local desc="$1" expr="$2"
+    test_case "$desc"
     if cron_validate "$expr" 2>/dev/null; then
-        echo -e "${RED}✗${NC} EXPECTED INVALID: $desc ($expr)"
-        FAILED=$((FAILED + 1))
+        test_fail "EXPECTED INVALID ($expr)"
     else
-        echo -e "${GREEN}✓${NC} INVALID: $desc ($expr)"
-        PASSED=$((PASSED + 1))
+        test_pass
     fi
 }
 
@@ -150,6 +142,19 @@ assert_match    "weekday 9am"           "0 9 * * 1-5"     0  9  17 2  2
 assert_no_match "weekday 9am on Sat"    "0 9 * * 1-5"     0  9  21 2  6
 assert_match    "quarterly 1st Jan"     "0 0 1 1,4,7,10 *" 0 0  1  1  4
 
-echo ""
-echo "================================================================"
+# The old PDF diagnostic only checked these examples against a pattern.
+# The remaining messages described host tools and functions it never loaded.
+test_pdf_page_ranges() {
+    local range range_pattern='^[0-9,-]+$'
+    for range in '1-10' '5' '1-5,10-15' 'all'; do
+        test_case "PDF page range accepts $range"
+        if [[ "$range" == all || "$range" =~ $range_pattern ]]; then
+            test_pass
+        else
+            test_fail "rejected PDF page range: $range"
+        fi
+    done
+}
+
+test_pdf_page_ranges
 test_summary

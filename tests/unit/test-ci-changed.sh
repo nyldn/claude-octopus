@@ -79,14 +79,15 @@ else
     test_fail "missing comparison base did not fail closed: $missing_base_plan"
 fi
 
-test_case "unit-only fallback does not expand into integration work"
+test_case "unit-only fallback keeps the complete deep unit matrix without integration work"
 unit_only_plan="$(bash "$CI_CHANGED" --list --unit-only --skip-smoke --changed 'scripts/orchestrate.sh' 2>&1 || true)"
 if grep -q '^Mode: full$' <<< "$unit_only_plan" &&
-   grep -q '^Command: make test-unit$' <<< "$unit_only_plan" &&
+   grep -q '^Command: make test-unit-deep$' <<< "$unit_only_plan" &&
+   ! grep -q '^Command: make test-unit$' <<< "$unit_only_plan" &&
    ! grep -q '^Command: make ci-local$' <<< "$unit_only_plan"; then
     test_pass
 else
-    test_fail "unit-only fallback did not remain unit-scoped: $unit_only_plan"
+    test_fail "unit-only fallback did not preserve make test-unit-deep: $unit_only_plan"
 fi
 
 test_case "full fallback delegates once while unit-only keeps its own prerequisites"
@@ -115,8 +116,8 @@ base_env = dict(os.environ, PATH=str(make.parent) + os.pathsep + os.environ["PAT
 
 for flags, expected in [([], ["ci-local"]),
                         (["--skip-smoke"], ["ci-local"]),
-                        (["--unit-only"], ["sync-check", "test-smoke", "test-unit"]),
-                        (["--unit-only", "--skip-smoke"], ["sync-check", "test-unit"])]:
+                        (["--unit-only"], ["sync-check", "test-smoke", "test-unit-deep"]),
+                        (["--unit-only", "--skip-smoke"], ["sync-check", "test-unit-deep"])]:
     calls.unlink(missing_ok=True)
     result = subprocess.run(["bash", str(selector), "--changed", "shared.sh", *flags],
                             env=base_env, capture_output=True, text=True)
@@ -218,13 +219,14 @@ fi
 
 test_case "v10 owned surfaces select their focused contract suites"
 run_contract_plan="$(plan_for 'scripts/lib/run-contract.sh')"
+run_contract_selected="$(sed -n '/^Selected suites:/,$p' <<< "$run_contract_plan")"
 doctor_plan="$(plan_for 'scripts/lib/doctor.sh')"
 registry_plan="$(plan_for 'scripts/lib/provider-registry.sh')"
 observability_plan="$(plan_for 'scripts/lib/error-tracking.sh')"
 routing_plan="$(plan_for 'data/routing/v10-eval-cases.json')"
 if grep -q '^Mode: focused$' <<< "$run_contract_plan" &&
-   grep -q 'test-run-contract-v10.sh' <<< "$run_contract_plan" &&
-   grep -q 'test-v10-cancellation-recovery.sh' <<< "$run_contract_plan" &&
+   grep -Fq 'tests/unit/test-run-contract-v10.sh' <<< "$run_contract_selected" &&
+   grep -Fq 'tests/unit/test-runtime-lifecycle-regressions.sh' <<< "$run_contract_selected" &&
    grep -q '^Mode: focused$' <<< "$doctor_plan" &&
    grep -q 'test-doctor-v10.sh' <<< "$doctor_plan" &&
    grep -q '^Mode: focused$' <<< "$registry_plan" &&
@@ -332,16 +334,161 @@ else
 fi
 
 # Workflow scheduling/failure semantics live in the behavioral tier test.
-test_case "GitHub CI exposes the focused and full unit tiers"
+test_case "GitHub CI exposes the focused and full unit tiers with a single SHA-bound plan"
 if grep -Fq 'unit-focused:' "$PROJECT_ROOT/.github/workflows/test.yml" &&
    grep -Fq 'unit-full:' "$PROJECT_ROOT/.github/workflows/test.yml" &&
-   grep -Fq './scripts/ci-changed.sh --base "$BASE_SHA" --unit-only --skip-smoke --committed-only' "$PROJECT_ROOT/.github/workflows/test.yml"; then
+   grep -Fq 'changed_plan: ${{ steps.classify.outputs.changed_plan }}' "$PROJECT_ROOT/.github/workflows/test.yml" &&
+   grep -Fq './scripts/ci-changed.sh --execute-plan "$RUNNER_TEMP/changed-scope-plan.json" --unit-only --skip-smoke' "$PROJECT_ROOT/.github/workflows/test.yml"; then
     test_pass
 else
-    test_fail "GitHub CI no longer uses the shared selector"
+    test_fail "GitHub CI no longer passes one SHA-bound plan from classify-changes to unit-focused"
 fi
 
-test_case "hosted classifier sends unmapped paths to the full unit lane"
+test_case "SHA-bound changed-scope plans round-trip cleanly and reject mismatches or tampering"
+if python3 - "$CI_CHANGED" "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PLAN_TEST'
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+selector, root, tmp = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3])
+head_sha = subprocess.check_output(["git", "-C", str(root), "rev-parse", "--verify", "HEAD"], text=True).strip()
+plan_file = tmp / "focused-plan.json"
+
+# Write plan for review-only change (using relative path from a different cwd).
+rel_dir = tmp / "caller-cwd"
+rel_dir.mkdir(exist_ok=True)
+write_res = subprocess.run(
+    ["bash", str(selector), "--list", "--unit-only", "--skip-smoke",
+     "--write-plan", "focused-plan.json", "--changed", "scripts/lib/review.sh"],
+    cwd=rel_dir, capture_output=True, text=True,
+)
+assert write_res.returncode == 0, write_res.stderr
+written = rel_dir / "focused-plan.json"
+assert written.is_file(), "relative --write-plan did not write relative to caller cwd"
+payload = json.loads(written.read_text(encoding="utf-8"))
+assert payload["schema_version"] == 1
+assert payload["commit_sha"] == head_sha
+assert payload["mode"] == "focused"
+assert payload["unit_only"] is True
+assert "tests/unit/test-review-aggregation-robustness.sh" in payload["suites"]
+assert "tests/unit/test-suite-reachability.sh" in payload["suites"]
+
+# Execute plan (--list) with matching HEAD SHA succeeds without running git diff.
+exec_res = subprocess.run(
+    ["bash", str(selector), "--list", "--unit-only", "--skip-smoke",
+     "--execute-plan", "focused-plan.json"],
+    cwd=rel_dir, capture_output=True, text=True,
+)
+assert exec_res.returncode == 0, exec_res.stderr
+assert "Mode: focused" in exec_res.stdout
+assert f"Commit: {head_sha}" in exec_res.stdout
+assert "  - tests/unit/test-review-aggregation-robustness.sh" in exec_res.stdout
+
+# Mismatched SHA, wrong unit_only, missing reachability, traversal, non-existent, and symlink plans fail closed (rc=2).
+bad_cases = [
+    dict(payload, commit_sha="0" * 40),
+    dict(payload, unit_only=False),
+    dict(payload, suites=["tests/unit/test-review-aggregation-robustness.sh"]),
+    dict(payload, suites=["tests/unit/test-suite-reachability.sh", "tests/unit/../smoke/test-safety-hooks.sh"]),
+    dict(payload, suites=["tests/unit/test-suite-reachability.sh", "tests/unit/test-does-not-exist.sh"]),
+    dict(payload, suites=["tests/unit/test-suite-reachability.sh", "tests/integration/test-readme-compliance.sh"]),
+    dict(payload, suites=["tests/unit/test-suite-reachability.sh", "tests/unit//test-suite-reachability.sh"]),
+    dict(payload, suites=["tests/unit/test-suite-reachability.sh", "tests/unit/./test-review-aggregation-robustness.sh"]),
+    dict(payload, suites=[]),
+    dict(payload, schema_version=99),
+]
+for idx, bad in enumerate(bad_cases):
+    bad_path = tmp / f"bad-plan-{idx}.json"
+    bad_path.write_text(json.dumps(bad) + "\n", encoding="utf-8")
+    res = subprocess.run(
+        ["bash", str(selector), "--list", "--unit-only", "--skip-smoke", "--execute-plan", str(bad_path)],
+        capture_output=True, text=True,
+    )
+    assert res.returncode == 2, (idx, bad, res.returncode, res.stdout, res.stderr)
+
+# Symlinked directory component inside tests/unit pointing to ../integration must be rejected.
+alias_dir = tmp / "alias-repo"
+(alias_dir / "scripts").mkdir(parents=True)
+(alias_dir / "tests/unit").mkdir(parents=True)
+(alias_dir / "tests/integration").mkdir(parents=True)
+import shutil
+shutil.copyfile(selector, alias_dir / "scripts/ci-changed.sh")
+(alias_dir / "tests/unit/test-suite-reachability.sh").write_text("#!/usr/bin/env bash\nexit 0\n")
+(alias_dir / "tests/integration/test-escape.sh").write_text("#!/usr/bin/env bash\nexit 0\n")
+(alias_dir / "tests/unit/alias").symlink_to("../integration")
+git_env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+git_env["GIT_CONFIG_NOSYSTEM"] = "1"
+git_env["GIT_CONFIG_GLOBAL"] = os.devnull
+subprocess.run(["git", "-C", str(alias_dir), "init", "-q"], env=git_env, check=True)
+subprocess.run(["git", "-C", str(alias_dir), "add", "scripts/ci-changed.sh"], env=git_env, check=True)
+subprocess.run(
+    ["git", "-C", str(alias_dir), "-c", "commit.gpgsign=false",
+     "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+     "commit", "-qm", "init"], env=git_env, check=True,
+)
+alias_sha = subprocess.check_output(["git", "-C", str(alias_dir), "rev-parse", "--verify", "HEAD"], env=git_env, text=True).strip()
+alias_plan = tmp / "alias-plan.json"
+alias_plan.write_text(json.dumps({
+    "schema_version": 1,
+    "commit_sha": alias_sha,
+    "mode": "focused",
+    "unit_only": True,
+    "suites": ["tests/unit/test-suite-reachability.sh", "tests/unit/alias/test-escape.sh"],
+}) + "\n", encoding="utf-8")
+alias_res = subprocess.run(
+    ["bash", str(alias_dir / "scripts/ci-changed.sh"), "--list", "--execute-plan", str(alias_plan)],
+    capture_output=True, text=True,
+)
+assert alias_res.returncode == 2, (alias_res.returncode, alias_res.stdout, alias_res.stderr)
+
+sym_plan = tmp / "sym-plan.json"
+sym_plan.symlink_to(written)
+sym_res = subprocess.run(
+    ["bash", str(selector), "--list", "--unit-only", "--skip-smoke", "--execute-plan", str(sym_plan)],
+    capture_output=True, text=True,
+)
+assert sym_res.returncode == 2, (sym_res.returncode, sym_res.stderr)
+
+# Conflicting flags fail closed (rc=2).
+conflict_res = subprocess.run(
+    ["bash", str(selector), "--list", "--execute-plan", str(written), "--changed", "README.md"],
+    capture_output=True, text=True,
+)
+assert conflict_res.returncode == 2, conflict_res.returncode
+
+# Full unit-only plan restores unit_only scope even when --unit-only is omitted on CLI.
+full_plan = tmp / "full-plan.json"
+full_plan.write_text(json.dumps({
+    "schema_version": 1, "commit_sha": head_sha, "mode": "full", "unit_only": True, "suites": []
+}) + "\n", encoding="utf-8")
+for extra_flags in (["--unit-only", "--skip-smoke"], ["--skip-smoke"]):
+    full_res = subprocess.run(
+        ["bash", str(selector), "--list", *extra_flags, "--execute-plan", str(full_plan)],
+        capture_output=True, text=True,
+    )
+    assert full_res.returncode == 0 and "Mode: full" in full_res.stdout and "Command: make test-unit-deep" in full_res.stdout, (extra_flags, full_res.stdout)
+
+# Glob expansion happens once via compgen -G so filenames with glob characters (e.g. [ab]) are not re-expanded.
+bracket_dir = tmp / "bracket-repo"
+(bracket_dir / "scripts").mkdir(parents=True)
+(bracket_dir / "tests/unit").mkdir(parents=True)
+shutil.copyfile(selector, bracket_dir / "scripts/ci-changed.sh")
+(bracket_dir / "tests/unit/test-suite-reachability.sh").write_text("#!/usr/bin/env bash\nexit 0\n")
+(bracket_dir / "tests/unit/test-bracket[ab].sh").write_text("#!/usr/bin/env bash\nexit 0\n")
+(bracket_dir / "tests/changed-scope.tsv").write_text("docs/a.md\ttests/unit/test-bracket*.sh\n")
+bracket_res = subprocess.run(
+    ["bash", str(bracket_dir / "scripts/ci-changed.sh"), "--list", "--unit-only", "--changed", "docs/a.md"],
+    capture_output=True, text=True,
+)
+assert bracket_res.returncode == 0 and "Mode: focused" in bracket_res.stdout and "  - tests/unit/test-bracket[ab].sh" in bracket_res.stdout, (
+    bracket_res.returncode, bracket_res.stdout, bracket_res.stderr
+)
+PLAN_TEST
+then test_pass; else test_fail "SHA-bound changed-scope plan validation failed"; fi
+
+test_case "hosted classifier emits a SHA-bound plan for focused PRs and sends unmapped paths to full"
 classifier_script="$TEST_TMP_DIR/hosted-classifier.sh"
 classifier_bin="$TEST_TMP_DIR/classifier-bin"
 mkdir -p "$classifier_bin"
@@ -369,28 +516,63 @@ for key, value in {
 assert '${{' not in script
 Path(sys.argv[2]).write_text(script + '\n')
 PY
+head_sha="$(git -C "$PROJECT_ROOT" rev-parse --verify HEAD)"
 cat > "$classifier_bin/git" <<'SH'
 #!/usr/bin/env bash
-[[ "$1" == diff && "$2" == --name-only ]] || exit 1
-printf '%s\n' "$TEST_CHANGED_FILES"
+if [[ "$1" == rev-parse && "$2" == --verify && "$3" == --quiet && "$4" == HEAD^2 ]]; then
+    [[ "${TEST_IS_MERGE_HEAD:-false}" == "true" ]] && exit 0
+    exit 1
+fi
+if [[ "$1" == diff && "$2" == --name-only ]]; then
+    if [[ "${TEST_IS_MERGE_HEAD:-false}" == "true" ]]; then
+        [[ "$3" == "HEAD^1" && "$4" == "HEAD" ]] || exit 1
+    else
+        [[ "$3" == "base" && "$4" == "HEAD" ]] || exit 1
+    fi
+    printf '%s\n' "$TEST_CHANGED_FILES"
+    exit 0
+fi
+if [[ "$1" == rev-parse && "$2" == --verify && "$3" == HEAD ]]; then
+    printf '%s\n' "$TEST_HEAD_SHA"
+    exit 0
+fi
+exit 1
 SH
 chmod +x "$classifier_bin/git"
 classification_failed=false
-for changed in '' 'mcp-server/package.json' 'scripts/helpers/octo-model-config.sh' \
-    'scripts/lib/council.sh' 'scripts/lib/review.sh' 'README.md' $'README.md\nmcp-server/package.json'; do
-    output="$TEST_TMP_DIR/classification.out"
-    : > "$output"
-    case "$changed" in
-        ''|*mcp-server/*|scripts/helpers/*|scripts/lib/council.sh) expected=true ;;
-        *) expected=false ;;
-    esac
-    if ! (cd "$PROJECT_ROOT" && PATH="$classifier_bin:$PATH" TEST_CHANGED_FILES="$changed" \
-        GITHUB_OUTPUT="$output" bash -eo pipefail "$classifier_script") ||
-       ! grep -qx "full_unit=$expected" "$output"; then
-        test_fail "hosted classifier selected the wrong unit lane for $changed"
-        classification_failed=true
-        break
-    fi
+for merge_mode in false true; do
+    for changed in '' 'mcp-server/package.json' 'scripts/helpers/octo-model-config.sh' \
+        'scripts/lib/council.sh' 'scripts/lib/review.sh' 'README.md' $'README.md\nmcp-server/package.json'; do
+        output="$TEST_TMP_DIR/classification.out"
+        : > "$output"
+        case "$changed" in
+            ''|*mcp-server/*|scripts/helpers/*|scripts/lib/council.sh) expected=true ;;
+            *) expected=false ;;
+        esac
+        if ! (cd "$PROJECT_ROOT" && PATH="$classifier_bin:$PATH" TEST_IS_MERGE_HEAD="$merge_mode" \
+            TEST_CHANGED_FILES="$changed" TEST_HEAD_SHA="$head_sha" RUNNER_TEMP="$TEST_TMP_DIR" \
+            GITHUB_OUTPUT="$output" bash -eo pipefail "$classifier_script") ||
+           ! grep -qx "full_unit=$expected" "$output"; then
+            test_fail "hosted classifier selected the wrong unit lane (merge=$merge_mode) for $changed"
+            classification_failed=true
+            break 2
+        fi
+        plan_line="$(sed -n 's/^changed_plan=//p' "$output")"
+        if [[ "$expected" == "false" ]]; then
+            plan_tmp="$TEST_TMP_DIR/classified-plan.json"
+            printf '%s\n' "$plan_line" > "$plan_tmp"
+            if [[ -z "$plan_line" ]] ||
+               ! bash "$CI_CHANGED" --list --unit-only --skip-smoke --execute-plan "$plan_tmp" >/dev/null 2>&1; then
+                test_fail "hosted classifier emitted an unusable changed_plan (merge=$merge_mode) for $changed: $plan_line"
+                classification_failed=true
+                break 2
+            fi
+        elif [[ -n "$plan_line" ]]; then
+            test_fail "hosted classifier emitted a non-empty changed_plan (merge=$merge_mode) for full-lane input $changed"
+            classification_failed=true
+            break 2
+        fi
+    done
 done
 [[ "$classification_failed" == true ]] || test_pass
 

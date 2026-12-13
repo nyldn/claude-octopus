@@ -51,37 +51,50 @@ preflight_check false "$SELECTED_SEAT" "$CHECK_CONTEXT"
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertFalse(self.marker.exists(), "unselected OpenCode was probed")
 
+    def static_auth_matrix(self, settings, *, source_row):
+            # Start discovery and readiness with their original entry libraries.
+            discovery = self.shell_env_matrix('log() { :; }; source scripts/lib/providers.sh || exit',
+                                              'detect_providers', settings, source_row=source_row)
+            readiness = self.shell_env_matrix('source scripts/lib/preflight.sh || exit',
+                                              'octo_provider_readiness_result opencode static',
+                                              settings, source_row=source_row)
+            self.assertFalse(self.marker.exists(), "sourcing provider libraries launched OpenCode")
+            return zip(discovery, readiness)
+
     def test_static_discovery_recognizes_supported_environment_auth_without_probes(self):
             """Discovery and readiness share the established static key evidence."""
-            for name, value in product(
-                    ("GITHUB_TOKEN", "OPENROUTER_API_KEY", "Z_AI_API_KEY", "MINIMAX_API_KEY"),
-                    ("fixture", " \t")):
+            rows = list(product(
+                ("GITHUB_TOKEN", "OPENROUTER_API_KEY", "Z_AI_API_KEY", "MINIMAX_API_KEY"),
+                ("fixture", " \t")))
+            markers = [self.base / f"static-probe-{index}" for index in range(len(rows))]
+            results = self.static_auth_matrix(
+                [{name: value, "PROBE_MARKER": str(marker)} for (name, value), marker in zip(rows, markers)],
+                source_row=rows.index(("OPENROUTER_API_KEY", "fixture")))
+            for (name, value), marker, (result, readiness) in zip(rows, markers, results):
                 with self.subTest(name=name, configured=bool(value.strip())):
-                    self.env[name] = value
-                    self.marker.unlink(missing_ok=True)
-                    result = self.shell('log() { :; }; source scripts/lib/providers.sh; detect_providers')
                     self.assertEqual(result.returncode, 0, result.stderr)
                     expected = "configured" if value.strip() else "none"
                     self.assertIn("opencode:" + expected, result.stdout)
-                    readiness = self.readiness("static")
-                    self.assertEqual(readiness["status"] == "available", bool(value.strip()))
-                    self.assertFalse(self.marker.exists(), "static auth launched OpenCode")
-                    self.env.pop(name)
+                    self.assertEqual(readiness.returncode, 0, readiness.stderr)
+                    self.assertEqual(json.loads(readiness.stdout)["status"] == "available", bool(value.strip()))
+                    self.assertFalse(marker.exists(), "static auth launched OpenCode")
 
     def test_blank_tokens_do_not_mask_another_supported_environment_login(self):
             """One blank credential must not hide a later supported token."""
             names = ("GITHUB_TOKEN", "OPENROUTER_API_KEY", "Z_AI_API_KEY", "MINIMAX_API_KEY")
-            for selected in names:
+            markers = [self.base / f"static-probe-{index}" for index in range(len(names))]
+            blank = dict.fromkeys(names, " \t\n")
+            results = self.static_auth_matrix(
+                [{**blank, selected: "fixture", "PROBE_MARKER": str(marker)} for selected, marker in zip(names, markers)],
+                source_row=names.index("OPENROUTER_API_KEY"))
+            for selected, marker, (result, readiness) in zip(names, markers, results):
                 with self.subTest(selected=selected):
-                    self.env.update({name: " \t\n" for name in names})
-                    self.env[selected] = "fixture"
-                    self.marker.unlink(missing_ok=True)
-                    result = self.shell('log() { :; }; source scripts/lib/providers.sh; detect_providers')
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertIn("opencode:configured", result.stdout)
-                    self.assertEqual(self.readiness("static")["status"], "available")
-                    self.assertFalse(self.marker.exists(), "static checks launched OpenCode")
-            self.env.update({name: " \t\n" for name in names})
+                    self.assertEqual(readiness.returncode, 0, readiness.stderr)
+                    self.assertEqual(json.loads(readiness.stdout)["status"], "available")
+                    self.assertFalse(marker.exists(), "static checks launched OpenCode")
+            self.env.update(blank)
             self.assertEqual(self.readiness("static")["reason_code"], "auth-missing")
 
     def test_preflight_missing_project_root_still_permits_isolated_login(self):
@@ -178,32 +191,45 @@ probe_single_agent "$REQUESTED_PROVIDER" perspective probe-admission
             """Broad discovery and roster inspection must remain static."""
             self.env["CLI_VERSION"] = "2.0.23"
             script = r'''
-source scripts/lib/preflight.sh
-source scripts/lib/config-display.sh
+source scripts/lib/preflight.sh || exit
+source scripts/lib/config-display.sh || exit
 log() { :; }
 _preflight_provider_candidates() { echo opencode; }
 detect_enterprise_backend() { :; }
 provider_smoke_test() { :; }
-WORKSPACE_DIR="$HOME"; PREFLIGHT_CACHE_FILE="$HOME/preflight-cache"
-preflight_check true "$REQUESTED_PROVIDER" "$CHECK_CONTEXT"
+run_preflight() {
+    WORKSPACE_DIR="$HOME"; PREFLIGHT_CACHE_FILE="$HOME/preflight-cache"
+    preflight_check true "$REQUESTED_PROVIDER" "$CHECK_CONTEXT"
+}
 '''
+            rows = []
+            settings = []
+            markers = []
             for storage, roster, selected, context in product(
                     ("sqlite", "none", "environment"), ("", "opencode"), ("", "codex"), ("static", "dispatch")):
                 if context == "dispatch" and roster:
                     continue  # Covered by the workflow admission matrix.
+                base = self.base / f"preflight-{len(rows)}"
+                data = base / "data" / "opencode"
+                data.mkdir(parents=True)
+                (base / "home").mkdir()
+                if storage == "sqlite":
+                    (data / "opencode.db").touch()
+                marker = base / "called"
+                env = dict(HOME=str(base / "home"), XDG_DATA_HOME=str(data.parent), PROBE_MARKER=str(marker),
+                           OCTOPUS_COUNCIL_DEFAULT_PROVIDERS=roster, REQUESTED_PROVIDER=selected,
+                           CHECK_CONTEXT=context)
+                if storage == "environment":
+                    env["OPENROUTER_API_KEY"] = "fixture"
+                rows.append((storage, roster, selected, context))
+                settings.append(env)
+                markers.append(marker)
+            results = self.shell_env_matrix(script, 'run_preflight', settings,
+                                            source_row=rows.index(("environment", "opencode", "codex", "static")))
+            self.assertFalse(self.marker.exists(), "sourcing preflight launched OpenCode")
+            for (storage, roster, selected, context), marker, result in zip(rows, markers, results):
                 with self.subTest(storage=storage, roster=roster, selected=selected, context=context):
-                    database = self.data / "opencode.db"
-                    database.unlink(missing_ok=True)
-                    self.env.pop("OPENROUTER_API_KEY", None)
-                    if storage == "sqlite":
-                        database.touch()
-                    elif storage == "environment":
-                        self.env["OPENROUTER_API_KEY"] = "fixture"
-                    self.env.update(OCTOPUS_COUNCIL_DEFAULT_PROVIDERS=roster,
-                                    REQUESTED_PROVIDER=selected, CHECK_CONTEXT=context)
-                    self.marker.unlink(missing_ok=True)
-                    result = self.shell(script)
-                    self.assertFalse(self.marker.exists(), result.stdout + result.stderr)
+                    self.assertFalse(marker.exists(), result.stdout + result.stderr)
                     self.assertEqual(result.returncode == 0, storage == "environment",
                                      result.stdout + result.stderr)
 
@@ -264,7 +290,7 @@ spawn_agent opencode fixture fixture reviewer probe
                 with self.subTest(relative_path=relative_path, target_version=target_version):
                     caller_version = "1.18.34" if target_version.startswith("2.") else "2.0.23"
                     self.env.update(TARGET_VERSION=target_version, CALLER_VERSION=caller_version)
-                    self.env["PATH"] = str(self.bin)
+                    self.env["PATH"] = self.fixture_path
                     Path(self.env["COMMAND_FILE"]).unlink(missing_ok=True)
                     self.cli.write_text('#!/bin/sh\nif [ "$PWD" = "$PROJECT_ROOT" ]; then echo "$TARGET_VERSION"; else echo "$CALLER_VERSION"; fi\n')
                     if relative_path:
@@ -274,7 +300,7 @@ spawn_agent opencode fixture fixture reviewer probe
                             cli = bindir / "opencode"
                             cli.write_text(f"#!/bin/sh\necho {version}\n")
                             cli.chmod(0o755)
-                        self.env["PATH"] = f"../bin:{self.bin}"
+                        self.env["PATH"] = f"../bin:{self.fixture_path}"
                     result = self.shell(script, root=caller)
                     self.assertNotEqual(result.returncode, 0)
                     command_file = Path(self.env["COMMAND_FILE"])
@@ -444,7 +470,7 @@ probe_single_agent opencode perspective probe-123-0 'Check compatibility'
 
     def test_dispatch_validator_rejects_other_environment_and_injection(self):
             injection_marker = self.base / "injection-ran"
-            for command in (
+            rejected = (
                 "env OPENCODE_PURE=0 opencode run",
                 "env OPENCODE_PURE=1 OTHER=1 opencode run",
                 "env OPENCODE_PURE=1 sh run",
@@ -457,19 +483,19 @@ probe_single_agent opencode perspective probe-123-0 'Check compatibility'
                 "env OPENCODE_PURE=1 opencode run -m vendor/model --standalone",
                 "env OPENCODE_PURE=1 opencode run --standalone -m --help",
                 "env OPENCODE_PURE=1 opencode run --standalone -m /tmp/model",
-            ):
+            )
+            accepted = ("env OPENCODE_PURE=1 opencode run",
+                        "env OPENCODE_PURE=1 opencode run --standalone",
+                        "env OPENCODE_PURE=1 opencode run --standalone -m vendor/model")
+            results = self.shell_checks("source scripts/lib/utils.sh || exit", [
+                ("validate_agent_command", command) for command in rejected + accepted
+            ])
+            for command, result in zip(rejected, results):
                 with self.subTest(command=command):
-                    injection_marker.unlink(missing_ok=True)
-                    self.env["CANDIDATE_COMMAND"] = command
-                    result = self.shell('source scripts/lib/utils.sh; validate_agent_command "$CANDIDATE_COMMAND"')
                     self.assertNotEqual(result.returncode, 0)
-                    self.assertFalse(injection_marker.exists(), "validation executed the rejected command")
-            for command in ("env OPENCODE_PURE=1 opencode run",
-                            "env OPENCODE_PURE=1 opencode run --standalone",
-                            "env OPENCODE_PURE=1 opencode run --standalone -m vendor/model"):
+            self.assertFalse(injection_marker.exists(), "validation executed the rejected command")
+            for command, result in zip(accepted, results[len(rejected):]):
                 with self.subTest(command=command):
-                    self.env["CANDIDATE_COMMAND"] = command
-                    result = self.shell('source scripts/lib/utils.sh; validate_agent_command "$CANDIDATE_COMMAND"')
                     self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_v2_long_account_labels_remain_valid(self):
