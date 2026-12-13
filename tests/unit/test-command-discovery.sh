@@ -176,6 +176,19 @@ assert "nodesc" in coll_res.stderr and "loopy" in coll_res.stderr and "dirskill"
 assert "disable-model-invocation" not in coll_res.stdout, coll_res.stdout
 (root / "extra-skills/SKILL.md").rmdir()
 
+# A damaged regular file skills/SKILL.md at the default collection root still keeps its fallback name ("skills")
+# so healthy siblings stay listed when "skills" is tiered.
+(root / "skills/SKILL.md").write_text("Missing frontmatter\n")
+(root / "config/skill-tiers.json").write_text(json.dumps({
+    "schema_version": 1,
+    "tiers": {"public": ["ext", "skills", "one", "bad", "nodesc", "declared", "folded", "loopy", "dirskill"], "backing": [], "internal": ["two"]},
+    "backing_commands": {},
+}))
+root_file_res = subprocess.run(guide + ["--skills", "--json"], capture_output=True, text=True)
+assert root_file_res.returncode == 0, root_file_res.stderr
+assert json.loads(root_file_res.stdout)["skills"] == coll_skills, root_file_res.stdout
+(root / "skills/SKILL.md").unlink()
+
 # Command symlink inside root preserves the manifest filename as the advertised command name (not the target basename).
 (root / "templates").mkdir(exist_ok=True)
 (root / "templates/implementation.md").write_text('---\ndescription: "Symlinked review command"\n---\n')

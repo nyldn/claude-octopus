@@ -160,7 +160,11 @@ def discover_skill_entries(
                 if (
                     not declared_name
                     and entry_fallback
-                    and not ((is_collection or not required) and skill_file.parent == directory)
+                    and not (
+                        (is_collection or not required)
+                        and skill_file.parent == directory
+                        and skill_file.is_dir()
+                    )
                 ):
                     registered_names.add(entry_fallback)
 
