@@ -48,16 +48,14 @@ _ptd_maybe_qg=false
 [[ "$STDIN_DATA" == *orchestrate.sh* ]] && _ptd_maybe_qg=true
 
 _ptd_legacy="${HOME}/.claude-octopus/user-config.json"
-_ptd_snapshot="${HOME}/.claude-octopus/plugin-user-config.json"
-if [[ -n "${CLAUDE_PLUGIN_DATA:-}" ]]; then
-    _ptd_snapshot="${CLAUDE_PLUGIN_DATA%/}/user-config.json"
-fi
+source "${BASH_SOURCE[0]%"${BASH_SOURCE[0]##*/}"}../scripts/lib/plugin-config-path.sh"
+octo_plugin_config_snapshot_path _ptd_snapshot
 
 _ptd_has_webhook() {
     local file="$1" content='' key='"webhook_url"[[:space:]]*:[[:space:]]*"[^"]'
     [[ -f "$file" && -r "$file" ]] || return 1
     IFS= read -r -d '' content < "$file" || :
-    [[ "$content" =~ $key ]]
+    [[ "$content" == *'\u'* || "$content" =~ $key ]]
 }
 
 _ptd_maybe_telemetry=false

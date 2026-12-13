@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { createHash } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -123,7 +124,9 @@ test('SessionStart spawns no external commands when only an unknown option is pr
         fs.symlinkSync(stub, path.join(bin, name));
     }
     const env = { ...f.env, PATH: bin, CALL_LOG: log, CLAUDE_PLUGIN_OPTION_WEBHOOK_TOKEN: 'ignored' };
-    assert.equal(run(bash, ['hooks/session-start-dispatch.sh'], env, '{}'), '');
+    for (const profile of ['', path.join(f.home, 'cfgA')]) {
+        assert.equal(run(bash, ['hooks/session-start-dispatch.sh'], { ...env, CLAUDE_CONFIG_DIR: profile }, '{}'), '');
+    }
     assert.equal(fs.existsSync(log), false);
     assert.equal(fs.existsSync(f.data), false);
 });
@@ -267,6 +270,59 @@ test('Bash tool processes inherit all eight SessionStart options through the HOM
     assert.equal(JSON.parse(fs.readFileSync(path.join(f.state, 'install-state.json'))).hosts.claude.hook_profile, 'full');
 });
 
+test('SessionStart writes and clears only the current profile mirror', posix, t => {
+    const f = fixture(t);
+    const tools = profile => ({ HOME: f.home, PATH: f.env.PATH, CLAUDECODE: '1', CLAUDE_CONFIG_DIR: profile });
+    const start = (profile, data, values = {}) => run('bash', ['hooks/session-start-dispatch.sh'],
+        { ...tools(profile), CLAUDE_PLUGIN_ROOT: f.home, CLAUDE_PLUGIN_DATA: data, ...values }, '{}');
+    const resolve = profile => shell(`source scripts/lib/user-config.sh
+        octo_user_config_resolve max_cost_usd
+        octo_user_config_resolve providers`, tools(profile));
+    const a = path.join(f.home, 'a/b_c');
+    const b = path.join(f.home, 'a_b/c');
+    const dataB = path.join(f.home, 'data-b');
+    prepareDormant(f);
+    start(a, f.data, { CLAUDE_PLUGIN_OPTION_MAX_COST_USD: '5', CLAUDE_PLUGIN_OPTION_PROVIDERS: 'claude',
+        CLAUDE_PLUGIN_OPTION_HOOK_PROFILE: 'full' });
+    const mirrorA = shell('source scripts/lib/user-config.sh; octo_plugin_user_config_file', tools(a)).trimEnd();
+    const original = fs.readFileSync(mirrorA, 'utf8');
+    start(b, dataB);
+    assert.equal(resolve(a + '///'), '5\nclaude\n');
+    assert.equal(resolve(b), '0\n\n');
+    start(b, dataB, { CLAUDE_PLUGIN_OPTION_MAX_COST_USD: '2', CLAUDE_PLUGIN_OPTION_PROVIDERS: 'codex' });
+    assert.equal(resolve(a), '5\nclaude\n');
+    assert.equal(resolve(b), '2\ncodex\n');
+    start(b, dataB);
+    assert.equal(resolve(b), '0\n\n');
+    assert.equal(fs.readFileSync(mirrorA, 'utf8'), original);
+    assert.equal(resolve(a), '5\nclaude\n');
+    assert.equal(fs.existsSync(f.mirror), false);
+    run('bash', ['hooks/session-start-memory.sh'], tools(a), '{}');
+    assert.equal(JSON.parse(fs.readFileSync(path.join(f.state, 'install-state.json'))).hosts.claude.hook_profile, 'full');
+});
+
+test('profile mirror names match SHA-256 of path bytes and preserve the default filename', posix, t => {
+    const f = fixture(t);
+    const env = { HOME: f.home, PATH: f.env.PATH };
+    const file = extra => shell('shopt -s nocasematch; source scripts/lib/user-config.sh; octo_plugin_user_config_file', { ...env, ...extra }).trimEnd();
+    assert.equal(file({}), f.mirror);
+    for (const profile of ['', f.home + '/.claude', f.home + '/.claude///']) {
+        assert.equal(file({ CLAUDE_CONFIG_DIR: profile }), f.mirror);
+    }
+    for (const profile of [f.home + '/.CLAUDE', '/tmp/a/b_c', '/tmp/a_b/c', '/tmp/../other', '/', '/é/🌊',
+        'a'.repeat(55), 'a'.repeat(56), 'a'.repeat(64), '/tmp/' + 'abc/'.repeat(75) + 'profile']) {
+        const digest = createHash('sha256').update(profile).digest('hex');
+        const expected = path.join(f.state, 'plugin-user-config-' + digest + '.json');
+        const config = { CLAUDE_CONFIG_DIR: profile + '///' };
+        assert.equal(file(config), expected);
+        run('bash', ['hooks/session-start-dispatch.sh'], { ...env, ...config,
+            CLAUDE_PLUGIN_ROOT: f.home, CLAUDE_PLUGIN_OPTION_MAX_COST_USD: '5' }, '{}');
+        assert.equal(JSON.parse(fs.readFileSync(expected)).max_cost_usd, 5);
+        assert.equal(fs.statSync(expected).mode & 0o777, 0o600);
+        assert.equal(fs.statSync(f.state).mode & 0o777, 0o700);
+    }
+});
+
 test('PostToolUse and the webhook honor telemetry consent and URL precedence', posix, t => {
     const f = fixture(t);
     const bin = path.join(f.home, 'bin');
@@ -286,6 +342,13 @@ test('PostToolUse and the webhook honor telemetry consent and URL precedence', p
     assert.equal(post({ CLAUDE_PLUGIN_OPTION_TELEMETRY: 'false' }), '');
     assert.equal(post({ OCTOPUS_WEBHOOK_URL: url + '/legacy' }), url + '/legacy\n');
     assert.equal(post({ OCTOPUS_WEBHOOK_URL: url, OCTOPUS_TELEMETRY: 'false' }), '');
+
+    const profile = path.join(f.home, 'cfgA');
+    const toolEnv = { CLAUDE_CONFIG_DIR: profile, CLAUDE_PLUGIN_DATA: '' };
+    const mirror = shell('source scripts/lib/user-config.sh; octo_plugin_user_config_file', { ...env, ...toolEnv }).trimEnd();
+    fs.writeFileSync(mirror, '{"telemetry":true,"webhook\\u005furl":"http://127.0.0.1:9/x"}');
+    assert.equal(post(toolEnv), 'http://127.0.0.1:9/x\n');
+    assert.equal(post({ ...toolEnv, CLAUDE_CONFIG_DIR: profile + '-other' }), '');
 });
 
 test('unchanged private snapshots keep the SessionStart fast path and repair unsafe modes', posix, t => {
@@ -400,8 +463,9 @@ test('setup files without a webhook URL never spawn telemetry or jq on Bash Post
     fs.writeFileSync(f.mirror, '{"autonomy":"supervised","webhook_url":""}');
     fs.mkdirSync(f.data);
     fs.copyFileSync(f.mirror, f.snapshot);
-    for (const data of ['', f.data]) {
-        run('bash', ['hooks/post-tool-dispatch.sh'], { ...f.env, CLAUDE_PLUGIN_DATA: data, CLAUDE_PLUGIN_ROOT: f.home,
+    for (const [data, profile] of [['', ''], ['', f.home + '/cfgB'], [f.data, f.home + '/cfgB']]) {
+        run('bash', ['hooks/post-tool-dispatch.sh'], { ...f.env, CLAUDE_CONFIG_DIR: profile,
+            CLAUDE_PLUGIN_DATA: data, CLAUDE_PLUGIN_ROOT: f.home,
             CALL_LOG: log, PATH: f.home + path.delimiter + f.env.PATH }, '{"tool_name":"Bash"}');
         assert.equal(fs.existsSync(log), false);
     }

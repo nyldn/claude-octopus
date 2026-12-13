@@ -26,8 +26,9 @@ _ssm_plugin_root="${CLAUDE_PLUGIN_ROOT:-$(cd "$(dirname "$0")/.." && pwd -P)}"
 _ssm_plugin_root_phys="$(CDPATH='' cd -P -- "$_ssm_plugin_root" 2>/dev/null && pwd -P)" || _ssm_plugin_root_phys="$_ssm_plugin_root"
 
 _ssm_install_state_fresh() {
-    local _ssm_snapshot="${HOME}/.claude-octopus/plugin-user-config.json"
-    [[ -z "${CLAUDE_PLUGIN_DATA:-}" ]] || _ssm_snapshot="${CLAUDE_PLUGIN_DATA%/}/user-config.json"
+    local _ssm_snapshot
+    source "${BASH_SOURCE[0]%"${BASH_SOURCE[0]##*/}"}../scripts/lib/plugin-config-path.sh"
+    octo_plugin_config_snapshot_path _ssm_snapshot
     local state_file="${OCTOPUS_INSTALL_STATE_FILE:-${HOME}/.claude-octopus/install-state.json}"
     local stable_root="${OCTOPUS_STABLE_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}"
     local manifest="${_ssm_plugin_root_phys}/.claude-plugin/plugin.json"

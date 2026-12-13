@@ -155,6 +155,7 @@ scripts/helpers/custom_provider_config.py	tests/unit/test-openai-compatible-prov
 scripts/helpers/preview-routing.py	tests/unit/test-routing-evals-v10.sh
 scripts/helpers/readiness-contract.py	tests/unit/test-provider-readiness-contract.sh
 scripts/helpers/setup-state.py	tests/unit/test-setup-first-success.sh
+scripts/lib/plugin-config-path.sh	tests/unit/test-user-config.test.mjs tests/unit/test-hook-golden-parity.test.mjs
 scripts/lib/user-config.sh	tests/unit/test-setup-suggest-routing.sh tests/unit/test-setup-first-success.sh tests/unit/test-user-config.test.mjs
 shared/process_supervisor.py	tests/unit/test-openai-compatible-agent.sh tests/unit/test-run-contract-v10.sh
 skills/skill-doctor/SKILL.md	tests/unit/test-host-install-boundaries.test.mjs

@@ -117,7 +117,8 @@ _ssd_sync_snapshot() {
     printf '%s' "$json" | python3 -I "$writer" "$file"
 }
 
-_ssd_mirror="${HOME}/.claude-octopus/plugin-user-config.json"
+source "${BASH_SOURCE[0]%"${BASH_SOURCE[0]##*/}"}../scripts/lib/plugin-config-path.sh"
+octo_plugin_config_mirror_path _ssd_mirror
 _ssd_snapshot="$_ssd_mirror"
 if [[ -n "${CLAUDE_PLUGIN_DATA:-}" ]]; then
     _ssd_snapshot="${CLAUDE_PLUGIN_DATA%/}/user-config.json"

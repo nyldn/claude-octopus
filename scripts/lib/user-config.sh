@@ -15,6 +15,7 @@ OCTO_CONFIG_FILE="${OCTO_CONFIG_DIR}/user-config.json"
 _OCTO_USER_CONFIG_LIB_DIR="${BASH_SOURCE[0]%/*}"
 [[ "$_OCTO_USER_CONFIG_LIB_DIR" != "${BASH_SOURCE[0]}" ]] || _OCTO_USER_CONFIG_LIB_DIR=.
 _OCTO_USER_CONFIG_LIB_DIR="$(CDPATH= cd -- "$_OCTO_USER_CONFIG_LIB_DIR" && pwd -P)"
+source "$_OCTO_USER_CONFIG_LIB_DIR/plugin-config-path.sh"
 OCTO_SETUP_STATE_HELPER="${_OCTO_USER_CONFIG_LIB_DIR}/../helpers/setup-state.py"
 
 octo_config_write() {
@@ -202,11 +203,9 @@ octo_config_summary() {
 
 # Bash tool processes receive HOME even when the hook-only plugin variables are absent.
 octo_plugin_user_config_file() {
-  if [[ -n "${CLAUDE_PLUGIN_DATA:-}" ]]; then
-    printf '%s/user-config.json\n' "${CLAUDE_PLUGIN_DATA%/}"
-  else
-    printf '%s/.claude-octopus/plugin-user-config.json\n' "$HOME"
-  fi
+  local snapshot
+  octo_plugin_config_snapshot_path snapshot
+  printf '%s\n' "$snapshot"
 }
 
 # Most install-state checks only need to know whether a profile was configured.

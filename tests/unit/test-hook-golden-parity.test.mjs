@@ -22,6 +22,12 @@ const DECISION_RANK = {
     deny: 3,
 };
 
+function copyConfigPathHelper(pluginRoot) {
+    const helper = 'scripts/lib/plugin-config-path.sh';
+    fs.mkdirSync(path.join(pluginRoot, 'scripts/lib'), { recursive: true });
+    fs.copyFileSync(path.join(ROOT, helper), path.join(pluginRoot, helper));
+}
+
 function expandTemplate(value, vars) {
     if (typeof value === 'string') {
         let out = value;
@@ -1027,6 +1033,7 @@ test('hooks/post-tool-dispatch.sh consolidates PostToolUse with zero dormant spa
             const strategyMarker = path.join(scratch, 'strategy-ran');
             fs.mkdirSync(homeDir, { recursive: true });
             fs.mkdirSync(path.join(fixtureRoot, 'hooks'), { recursive: true });
+            copyConfigPathHelper(fixtureRoot);
             fs.copyFileSync(dispatchPath, path.join(fixtureRoot, 'hooks', 'post-tool-dispatch.sh'));
             fs.chmodSync(path.join(fixtureRoot, 'hooks', 'post-tool-dispatch.sh'), 0o755);
             fs.copyFileSync(
@@ -1081,6 +1088,7 @@ test('hooks/post-tool-dispatch.sh consolidates PostToolUse with zero dormant spa
             const telemetryLog = path.join(scratch, 'telemetry.log');
             fs.mkdirSync(homeDir, { recursive: true });
             fs.mkdirSync(path.join(fixtureRoot, 'hooks'), { recursive: true });
+            copyConfigPathHelper(fixtureRoot);
             fs.copyFileSync(dispatchPath, path.join(fixtureRoot, 'hooks', 'post-tool-dispatch.sh'));
             fs.chmodSync(path.join(fixtureRoot, 'hooks', 'post-tool-dispatch.sh'), 0o755);
             fs.writeFileSync(
@@ -1425,7 +1433,7 @@ test('hooks/post-tool-dispatch.sh consolidates PostToolUse with zero dormant spa
             fs.mkdirSync(path.join(homeDir, '.claude-octopus', 'results'), { recursive: true });
             fs.writeFileSync(path.join(homeDir, '.claude-octopus', 'results', 'tangle-validation-1.md'), '## Quality Gate: FAILED\n');
             fs.mkdirSync(path.join(fixtureRoot, 'hooks'), { recursive: true });
-            fs.mkdirSync(path.join(fixtureRoot, 'scripts', 'lib'), { recursive: true });
+            copyConfigPathHelper(fixtureRoot);
             fs.copyFileSync(dispatchPath, path.join(fixtureRoot, 'hooks', 'post-tool-dispatch.sh'));
             fs.chmodSync(path.join(fixtureRoot, 'hooks', 'post-tool-dispatch.sh'), 0o755);
             fs.copyFileSync(path.join(ROOT, 'scripts/lib/user-config.sh'), path.join(fixtureRoot, 'scripts/lib/user-config.sh'));
@@ -1815,6 +1823,7 @@ test('Phase 1 PR 1.4 lifecycle dispatchers consolidate SessionStart, UserPromptS
             fs.mkdirSync(path.join(ssdStubPlugin, 'hooks'), { recursive: true });
             fs.mkdirSync(path.join(ssdStubPlugin, '.claude-plugin'), { recursive: true });
             fs.writeFileSync(path.join(ssdStubPlugin, '.claude-plugin', 'plugin.json'), JSON.stringify({ version: pluginVer }) + '\n');
+            copyConfigPathHelper(ssdStubPlugin);
             fs.copyFileSync(path.join(ROOT, 'hooks', 'session-start-dispatch.sh'), path.join(ssdStubPlugin, 'hooks', 'session-start-dispatch.sh'));
             fs.chmodSync(path.join(ssdStubPlugin, 'hooks', 'session-start-dispatch.sh'), 0o755);
             fs.writeFileSync(
@@ -2546,6 +2555,7 @@ test('Phase 1 PR 1.5 prunes low-value hooks, folds PostCompact into SessionStart
             }) + '\n');
             const orderStub = path.join(scratch, 'ssd-order-stub');
             fs.mkdirSync(path.join(orderStub, 'hooks'), { recursive: true });
+            copyConfigPathHelper(orderStub);
             fs.copyFileSync(path.join(ROOT, 'hooks', 'session-start-dispatch.sh'), path.join(orderStub, 'hooks', 'session-start-dispatch.sh'));
             fs.chmodSync(path.join(orderStub, 'hooks', 'session-start-dispatch.sh'), 0o755);
             const orderLog = path.join(scratch, 'ssd-order.log');
