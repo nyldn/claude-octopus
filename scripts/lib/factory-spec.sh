@@ -102,6 +102,7 @@ _factory_spec_target_field() {
         return level
     }
     function update_section(heading, level) {
+        heading = without_trailing_comments(heading)
         sub(/[[:blank:]]+$/, "", heading)
         if (section && level <= section) section = 0
         if (tolower(heading) == "acceptance definition") {
@@ -119,11 +120,38 @@ _factory_spec_target_field() {
         gsub(/[[:blank:]]/, "", text)
         return text ~ /^(---+|[*][*][*]+|___+)$/
     }
+    function continues_list_paragraph(text) {
+        return text ~ /^[-+*][[:blank:]]*$/ ||
+            (text ~ ("^" ordered_marker "([[:blank:]]|$)") &&
+             text !~ /^0*1[.)][[:blank:]]+[^[:blank:]]/)
+    }
     function starts_block(text) {
-        return text ~ /^(>|<)/ || text ~ (list_marker "([[:blank:]]|$)") ||
+        return text ~ /^(>|<)/ ||
+            (text ~ (list_marker "([[:blank:]]|$)") && !continues_list_paragraph(text)) ||
             atx_level(text) || is_thematic_break(text) || opening_fence(text) != ""
     }
-    function read_target(text,    label, value, opens_bold, closes_bold, comment, suffix, end) {
+    function short_comment_width(text) {
+        if (substr(text, 1, 5) == "<!-->") return 5
+        if (substr(text, 1, 6) == "<!--->") return 6
+        return 0
+    }
+    function without_trailing_comments(text,    comment, suffix, width, end) {
+        comment = index(text, "<!--")
+        if (!comment) return text
+        suffix = substr(text, comment)
+        while (index(suffix, "<!--") == 1) {
+            width = short_comment_width(suffix)
+            if (!width) {
+                end = index(substr(suffix, 5), "-->")
+                if (!end) return text
+                width = end + 6
+            }
+            suffix = substr(suffix, width + 1)
+            sub(/^[[:blank:]]+/, "", suffix)
+        }
+        return suffix == "" ? substr(text, 1, comment - 1) : text
+    }
+    function read_target(text,    label, value, opens_bold, closes_bold) {
         if (!match(tolower(text), /^([*][*])?satisfaction[[:blank:]]+target([*][*])?([[:blank:]]*:|[[:blank:]]+)/)) return
         label = substr(text, 1, RLENGTH)
         value = substr(text, RLENGTH + 1)
@@ -132,16 +160,7 @@ _factory_spec_target_field() {
         # Both **Satisfaction Target**: and **Satisfaction Target:** are supported.
         if (opens_bold && !closes_bold && label ~ /:$/ && sub(/^[*][*]/, "", value))
             closes_bold = 1
-        # A target can end with inline HTML annotations. Keep other suffixes for validation.
-        comment = index(value, "<!--")
-        if (comment) {
-            suffix = substr(value, comment)
-            while (index(suffix, "<!--") == 1 && (end = index(suffix, "-->"))) {
-                suffix = substr(suffix, end + 3)
-                sub(/^[[:blank:]]+/, "", suffix)
-            }
-            if (suffix == "") value = substr(value, 1, comment - 1)
-        }
+        value = without_trailing_comments(value)
         sub(/^[[:space:]]+/, "", value)
         sub(/[[:space:]]+$/, "", value)
         # Keep the full value of numeric-looking legacy declarations.
@@ -150,7 +169,7 @@ _factory_spec_target_field() {
         if (section && selected == "") selected = ":" value
         if (!section && legacy == "") legacy = ":" value
     }
-    function flush_paragraph(    count, i, pos, text, start, escapes, char, token, width,
+    function flush_paragraph(    count, i, j, pos, text, start, escapes, char, token, width,
                                   after, lengths, lines, escaped, closing, nearest, comment_end, through) {
         # Index both inline forms before deciding which opener owns the text.
         # A backtick inside a comment is ignored, but a code span can contain
@@ -170,6 +189,12 @@ _factory_spec_target_field() {
                     lengths[++count] = pos - start
                     pos--
                 } else if (char == "<" && substr(text, pos, 4) == "<!--" && escapes % 2 == 0) {
+                    width = short_comment_width(substr(text, pos, 6))
+                    if (width) {
+                        pos += width - 1
+                        escapes = 0
+                        continue
+                    }
                     lengths[++count] = -1
                     pos += 3
                 } else if (char == "-" && substr(text, pos, 3) == "-->") {
@@ -196,16 +221,24 @@ _factory_spec_target_field() {
         }
         token = 1
         for (i = 1; i <= paragraph_lines; i++) {
-            if (i > through) read_target(paragraph_text[i])
-            while (token <= count && lines[token] == i) {
+            if (i <= through) continue
+            text = paragraph_text[i]
+            through = i
+            while (token <= count && lines[token] <= through) {
                 after = closing[token]
                 if (after) {
+                    # Include the closing lines when checking a target comment suffix.
+                    if (lengths[token] == -1) {
+                        for (j = through + 1; j <= lines[after]; j++)
+                            text = text " " paragraph_text[j]
+                    }
                     through = lines[after]
                     token = after + 1
                 } else token++
             }
-            delete paragraph_text[i]
+            read_target(text)
         }
+        for (i = 1; i <= paragraph_lines; i++) delete paragraph_text[i]
         paragraph_lines = 0
     }
     {
@@ -267,9 +300,7 @@ _factory_spec_target_field() {
             next
         }
         # Empty list markers and noninitial ordered items cannot interrupt prose.
-        if (paragraph && (item ~ /^[-+*][[:blank:]]*$/ ||
-            (item ~ ("^" ordered_marker "([[:blank:]]|$)") &&
-             item !~ /^0*1[.)][[:blank:]]+[^[:blank:]]/))) {
+        if (paragraph && continues_list_paragraph(item)) {
             paragraph_text[++paragraph_lines] = item
             next
         }

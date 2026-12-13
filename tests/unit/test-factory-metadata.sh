@@ -140,8 +140,8 @@ for target_case in generated-markdown bold-label-colon integer invalid-negative 
     comment-peer comment-target comment-example-fence list-comment-outdent single-line-comment fenced-comment \
     comment-annotation comment-annotations comment-trailing-text unterminated-annotation \
     inline-comment-backtick inline-comment-target code-span-comment-marker \
-    lazy-list-paragraph lazy-nested-list-paragraph lazy-list-blank-boundary lazy-list-heading-boundary lazy-list-marker-boundary lazy-list-thematic-boundary \
-    ten-digit-list-marker nine-digit-list-marker; do
+    lazy-list-paragraph lazy-nested-list-paragraph lazy-list-blank-boundary lazy-list-heading-boundary lazy-list-empty-ordered-marker lazy-list-ordered-continuation lazy-list-empty-bullet lazy-list-thematic-boundary \
+    ten-digit-list-marker nine-digit-list-marker annotated-heading annotated-setext-heading annotated-heading-with-text short-html-comments multiline-annotation multiline-annotations multiline-annotation-with-text; do
     test_case "Factory parses the specification's satisfaction target ($target_case)"
     if (
         spec="$TEST_TMP_DIR/target-$target_case.md"
@@ -303,6 +303,30 @@ for target_case in generated-markdown bold-label-colon integer invalid-negative 
             unterminated-annotation)
                 field='Satisfaction Target: 0.97 <!-- missing end'; expected=invalid
                 ;;
+            annotated-heading|annotated-setext-heading|annotated-heading-with-text)
+                before='Satisfaction Target: 0.20'
+                field='Satisfaction Target: 0.97'
+                acceptance='## Acceptance Definition <!-- policy --> <!-- context -->'
+                if [[ "$target_case" == annotated-setext-heading ]]; then
+                    acceptance=$'Acceptance Definition <!-- policy -->\n-----'
+                elif [[ "$target_case" == annotated-heading-with-text ]]; then
+                    acceptance='## Acceptance Definition <!-- policy --> examples'
+                    expected=0.20
+                fi
+                ;;
+            short-html-comments)
+                field=$'A note <!--> and <!--->\nSatisfaction Target: 0.97\nLoose -->'
+                ;;
+            multiline-annotation)
+                field=$'Satisfaction Target: 0.97 <!-- note\ncontinued -->'
+                ;;
+            multiline-annotations)
+                field=$'Satisfaction Target: 0.97 <!-- note\ncontinued --> <!-- another\ncontinued -->'
+                ;;
+            multiline-annotation-with-text)
+                field=$'Satisfaction Target: 0.97 <!-- note\ncontinued --> unexpected text'
+                expected=invalid
+                ;;
             inline-comment-backtick)
                 field=$'A note <!-- ` -->\nSatisfaction Target: 0.97\n` is unmatched.'
                 ;;
@@ -325,8 +349,14 @@ for target_case in generated-markdown bold-label-colon integer invalid-negative 
                 field=$'- Target policy\n## Separate section\nSatisfaction Target: 0.20'
                 expected=0.85
                 ;;
-            lazy-list-marker-boundary)
-                field=$'- Target policy\n2.\n\n    Satisfaction Target: 0.20\n\nSatisfaction Target: 0.97'
+            lazy-list-empty-ordered-marker|lazy-list-ordered-continuation|lazy-list-empty-bullet)
+                marker='2.'
+                case "$target_case" in
+                    lazy-list-ordered-continuation) marker='2. Policy example' ;;
+                    lazy-list-empty-bullet) marker='+' ;;
+                esac
+                printf -v field -- '- Target policy\n%s\n\n    Satisfaction Target: 0.20\n\nSatisfaction Target: 0.97' "$marker"
+                expected=0.20
                 ;;
             lazy-list-thematic-boundary)
                 field=$'- Target policy\n---\n\n    Satisfaction Target: 0.20\n\nSatisfaction Target: 0.97'
