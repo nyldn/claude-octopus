@@ -471,7 +471,8 @@ export function parseSkillFrontmatterJs(raw) {
      * @returns {{ value: string, kind: 'plain' | 'quoted' | 'block' } | null}
      */
     const readScalar = (key) => {
-        const prefixRe = new RegExp(`^${key}:(?:[ \\t]*(.*))?$`);
+        const escapedKey = key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const prefixRe = new RegExp(`^(?:${escapedKey}|"${escapedKey}"|'${escapedKey}')[ \\t]*:(?:[ \\t]+(.*)|[ \\t]*)$`);
         /** @type {{ value: string, kind: 'plain' | 'quoted' | 'block' } | null} */
         let lastResult = null;
         for (let i = 0; i < lines.length; i += 1) {
@@ -1154,6 +1155,26 @@ test('portable-skills/ stays within size budgets, matches codex-skills/ coverage
             'utf8',
         );
         assert.doesNotThrow(() => assertPortableSkillsBudget(dupLongThenShortDir, null));
+
+        // Sibling key with embedded colon (`description:fr: Court`) does not overwrite `description`,
+        // while a quoted duplicate key (`"description": ...`) does overwrite it under both parsers.
+        const siblingColonKeyDir = path.join(scratch, 'sibling-colon-key');
+        fs.mkdirSync(path.join(siblingColonKeyDir, 'demo-skill'), { recursive: true });
+        fs.writeFileSync(
+            path.join(siblingColonKeyDir, 'demo-skill', 'SKILL.md'),
+            '---\nname: demo-skill\ndescription: Short\ndescription:fr: Court\ndisable-model-invocation: true\n---\n\nBody.\n',
+            'utf8',
+        );
+        assert.doesNotThrow(() => assertPortableSkillsBudget(siblingColonKeyDir, null));
+
+        const quotedDupKeyDir = path.join(scratch, 'quoted-dup-key');
+        fs.mkdirSync(path.join(quotedDupKeyDir, 'demo-skill'), { recursive: true });
+        fs.writeFileSync(
+            path.join(quotedDupKeyDir, 'demo-skill', 'SKILL.md'),
+            `---\nname: demo-skill\ndescription: Short\n"description": "${'a'.repeat(1025)}"\ndisable-model-invocation: true\n---\n\nBody.\n`,
+            'utf8',
+        );
+        assert.throws(() => assertPortableSkillsBudget(quotedDupKeyDir, null), /description length 1025 exceeds limit/);
 
         assert.throws(
             () => parseFrontmattersWithPyYaml(['name: demo\ndescription: ok\n'], {

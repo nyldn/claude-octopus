@@ -1044,6 +1044,15 @@ test('validate-plugin-assembly.py rejects folded newline names, commented droid 
         );
         const res6b = runVpa(r6b);
         assert.equal(res6b.status, 0, `block scalar name at exact block_indent must pass: ${res6b.stderr}`);
+
+        // 7. Indented "---" inside a multiline quoted description does not terminate frontmatter early.
+        const r7 = mkBase('indented-dashes-in-quote');
+        fs.writeFileSync(
+            path.join(r7, 'skills', 'demo', 'SKILL.md'),
+            '---\nname: demo\ndescription: "First\n  ---\n  last"\ndisable-model-invocation: true\n---\n\nBody.\n',
+        );
+        const res7 = runVpa(r7);
+        assert.equal(res7.status, 0, `indented --- inside multiline quoted description must pass: ${res7.stderr}`);
     } finally {
         fs.rmSync(scratch, { recursive: true, force: true });
     }

@@ -65,7 +65,7 @@ def extract_frontmatter(text: str) -> tuple[dict[str, str], str | None]:
 
     end = None
     for i, line in enumerate(lines[1:], start=1):
-        if line.strip() == "---":
+        if line.rstrip(" \t") == "---":
             end = i
             break
 
@@ -97,7 +97,7 @@ def extract_frontmatter(text: str) -> tuple[dict[str, str], str | None]:
             blank_run = 0
             continue
 
-        if re.match(r"^[A-Za-z0-9_-]+:", line):
+        if re.match(r"^[A-Za-z0-9_-]+:(?:[ \t]|$)", line):
             if current_kind == "quoted":
                 return {}, "unterminated quoted frontmatter scalar"
             key, raw_value = line.split(":", 1)
