@@ -230,7 +230,7 @@ _pid_is_live() {
     local pid="$1" process_stat
     [[ "$pid" =~ ^[1-9][0-9]*$ ]] || return 1
     kill -0 "$pid" 2>/dev/null || return 1
-    process_stat="$(/bin/ps -o stat= -p "$pid" 2>/dev/null | tr -d '[:space:]')"
+    process_stat="$(/bin/ps -o stat= -p "$pid" 2>/dev/null | tr -d '[:space:]' || true)"
     [[ -n "$process_stat" && "$process_stat" != Z* ]]
 }
 

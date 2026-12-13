@@ -150,6 +150,7 @@ for os_name in oses:
         parts = shlex.split(command.replace('$SHARD_INDEX', str(index)).replace('$SHARD_COUNT', str(count)))
         runner_command = parts[parts.index('--') + 1:]
         assert runner_command[:2] == ['./tests/run-all.sh', 'unit'], runner_command
+        assert '--jobs=2' in runner_command, runner_command
         args = runner_command[1:]
         subset = suites(args)
         assert subset, (os_name, index)
