@@ -222,7 +222,7 @@ print('   .claude-plugin/marketplace.json counts')
 for path in (
     '.codex-plugin/plugin.json',
     '.cursor-plugin/plugin.json',
-    '.factory-plugin/plugin.json',
+    'adapters/factory/.factory-plugin/plugin.json',
     '.github/plugin/plugin.json',
     'adapters/gemini/gemini-extension.json',
     'adapters/devin/.devin-plugin/plugin.json',
@@ -235,8 +235,8 @@ for path in (
         desc = interface.get('longDescription', '')
         desc = re.sub(r'\\d+ personas, \\d+ commands, \\d+ skills', count_phrase, desc)
         interface['longDescription'] = desc
-    if path == '.factory-plugin/plugin.json':
-        data['description'] = f\"Multi-tentacled orchestrator using Double Diamond methodology. v{version}. {expert_count_phrase}. Commands '/octo:*'. Run /octo:setup for guided setup. Compatible with Claude Code and Factory AI Droid.\"
+    if path == 'adapters/factory/.factory-plugin/plugin.json':
+        data['description'] = f\"Multi-tentacled orchestrator using Double Diamond methodology. v{version}. {expert_count_phrase}. Commands '/octo-*'. Run /octo-setup for guided setup. Hook-free Factory AI Droid package.\"
     with open(path, 'w') as f:
         json.dump(data, f, indent=2)
         f.write('\\n')
@@ -250,7 +250,7 @@ for market_path in ('.factory-plugin/marketplace.json', '.github/plugin/marketpl
         if item.get('name') == 'claude-octopus':
             item['version'] = version
             if market_path == '.factory-plugin/marketplace.json':
-                item['description'] = f'v{version} - Multi-AI orchestration with Double Diamond workflow. {count_phrase}. Run /octo:setup after install.'
+                item['description'] = f'v{version} - Multi-AI orchestration with Double Diamond workflow. {count_phrase}. Run /octo-setup after install.'
     with open(market_path, 'w') as f:
         json.dump(data, f, indent=2)
         f.write('\\n')
@@ -272,7 +272,7 @@ echo "2/8 Committing..."
 if [[ "$ON_RELEASE_BRANCH" == "false" ]]; then
     git checkout -b "$BRANCH" --quiet
 fi
-git add package.json .claude-plugin/plugin.json .claude-plugin/marketplace.json .claude-plugin/plugin-manifest.json .claude-plugin/routines.json .claude-plugin/README.md .codex-plugin/plugin.json .cursor-plugin/plugin.json .factory-plugin/plugin.json .factory-plugin/marketplace.json .github/plugin/plugin.json .github/plugin/marketplace.json adapters/gemini/gemini-extension.json adapters/devin/.devin-plugin/plugin.json README.md PRODUCT.md docs/AGENTS.md docs/COMMAND-REFERENCE.md docs/README.md docs/PLUGIN-COMPATIBILITY.md CHANGELOG.md
+git add package.json .claude-plugin/plugin.json .claude-plugin/marketplace.json .claude-plugin/plugin-manifest.json .claude-plugin/routines.json .claude-plugin/README.md .codex-plugin/plugin.json .cursor-plugin/plugin.json .factory-plugin/marketplace.json adapters/factory/.factory-plugin/plugin.json .github/plugin/plugin.json .github/plugin/marketplace.json adapters/gemini/gemini-extension.json adapters/devin/.devin-plugin/plugin.json README.md PRODUCT.md docs/AGENTS.md docs/COMMAND-REFERENCE.md docs/README.md docs/PLUGIN-COMPATIBILITY.md CHANGELOG.md
 git commit --quiet -m "chore: release v${VERSION} — ${SUMMARY}
 
 Co-Authored-By: Claude Opus 4.6 <noreply@anthropic.com>"

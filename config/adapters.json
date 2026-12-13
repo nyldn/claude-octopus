@@ -78,10 +78,10 @@
       "bundled_hooks": false,
       "hooks_manifest": null,
       "manifest_paths": [
-        ".factory-plugin/plugin.json",
-        ".factory-plugin/marketplace.json"
+        ".factory-plugin/marketplace.json",
+        "adapters/factory/.factory-plugin/plugin.json"
       ],
-      "skills_dir": "portable-skills",
+      "skills_dir": "adapters/factory/skills",
       "target_skills_dir": "portable-skills",
       "context_file": null,
       "rule_target": null,
@@ -89,7 +89,7 @@
       "implemented": true,
       "status": "static",
       "verification_basis": null,
-      "notes": "Hook-free static plugin and marketplace manifests; skills load from portable-skills and octo-prefixed droids from agents/droids. Checked by Node contract tests."
+      "notes": "Root marketplace points at the isolated zero-hook plugin root adapters/factory/, which Droid scans by convention: skills/ (copy of portable-skills), commands/ (octo-prefixed copy of .cursor-plugin/commands) and droids/ (copy of agents/droids). Checked by Node contract tests and validate-plugin-assembly.py."
     },
     {
       "id": "opencode",

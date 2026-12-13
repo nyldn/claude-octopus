@@ -1135,22 +1135,30 @@ test('validate-plugin-assembly.py rejects folded newline names, commented droid 
     }
 });
 
-test('Phase 2 PR 2.6 retargets Cursor and Factory to portable-skills/, keeps them hook-free, and keeps docs/PLUGIN-COMPATIBILITY.md in sync', () => {
+test('Phase 2 PR 2.6 retargets Cursor to portable-skills/, isolates Factory under adapters/factory/, and keeps docs/PLUGIN-COMPATIBILITY.md in sync', () => {
     // 1. Generated compatibility matrix is current.
-    const docCheck = spawnSync(process.execPath, [GENERATOR, '--root', ROOT, '--check', path.join(ROOT, 'docs', 'PLUGIN-COMPATIBILITY.md')], { encoding: 'utf8' });
+    const docCheck = spawnSync(process.execPath, [GENERATOR, '--root', ROOT, '--require-markers', '--check', path.join(ROOT, 'docs', 'PLUGIN-COMPATIBILITY.md')], { encoding: 'utf8' });
     assert.equal(docCheck.status, 0, `docs/PLUGIN-COMPATIBILITY.md is stale; run make sync: ${docCheck.stderr}`);
 
-    // 2. Cursor and Factory manifests point at portable-skills/ and declare no hook keys.
-    for (const rel of ['.cursor-plugin/plugin.json', '.factory-plugin/plugin.json']) {
-        const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, rel), 'utf8'));
-        assert.equal(manifest.skills, './portable-skills/', `${rel} must target ./portable-skills/`);
-        for (const hookKey of ['hooks', 'hooksFile', 'hooksPath']) {
-            assert.equal(Object.hasOwn(manifest, hookKey), false, `${rel} must not declare ${hookKey}`);
-        }
-        assert.ok(fs.statSync(path.join(ROOT, 'portable-skills', 'flow-spec', 'SKILL.md')).isFile());
+    // 2. Cursor points at portable-skills/; Factory ships a convention-scanned, hook-free package root.
+    const hookKeys = ['hooks', 'hooksFile', 'hooksPath'];
+    const cursor = JSON.parse(fs.readFileSync(path.join(ROOT, '.cursor-plugin/plugin.json'), 'utf8'));
+    assert.equal(cursor.skills, './portable-skills/');
+    const factoryRel = 'adapters/factory/.factory-plugin/plugin.json';
+    const factory = JSON.parse(fs.readFileSync(path.join(ROOT, factoryRel), 'utf8'));
+    assert.equal(Object.hasOwn(factory, 'skills'), false, 'Droid ignores a manifest skills path');
+    for (const hookKey of hookKeys) {
+        assert.equal(Object.hasOwn(cursor, hookKey), false, `cursor must not declare ${hookKey}`);
+        assert.equal(Object.hasOwn(factory, hookKey), false, `factory must not declare ${hookKey}`);
     }
+    const market = JSON.parse(fs.readFileSync(path.join(ROOT, '.factory-plugin/marketplace.json'), 'utf8'));
+    assert.deepEqual(market.plugins.map((p) => p.source), ['./adapters/factory']);
+    assert.equal(fs.existsSync(path.join(ROOT, '.factory-plugin/plugin.json')), false, 'root Factory plugin manifest must not exist');
+    assert.ok(fs.statSync(path.join(ROOT, 'adapters/factory/skills/flow-spec/SKILL.md')).isFile());
+    assert.ok(fs.statSync(path.join(ROOT, 'adapters/factory/commands/octo-setup.md')).isFile());
+    assert.ok(fs.statSync(path.join(ROOT, 'adapters/factory/droids/octo-debugger.md')).isFile());
 
-    // 3. Registry honesty: all 19 adapters implemented, only Tier 1 verified, Cursor/Factory on portable-skills.
+    // 3. Registry honesty: all 19 adapters implemented, only Tier 1 verified.
     const registry = loadAdapterRegistry(ROOT);
     assert.equal(registry.adapters.length, 19);
     for (const adapter of registry.adapters) {
@@ -1158,24 +1166,34 @@ test('Phase 2 PR 2.6 retargets Cursor and Factory to portable-skills/, keeps the
         assert.equal(adapter.status, adapter.tier === 1 ? 'verified' : 'static', `${adapter.id} status`);
     }
     assert.deepEqual(registry.adapters.filter((a) => a.status === 'verified').map((a) => a.id), ['claude-code', 'codex']);
-    for (const id of ['cursor', 'factory']) {
-        const entry = registry.adapters.find((a) => a.id === id);
-        assert.equal(entry.skills_dir, 'portable-skills');
+    const cursorEntry = registry.adapters.find((a) => a.id === 'cursor');
+    const factoryEntry = registry.adapters.find((a) => a.id === 'factory');
+    assert.equal(cursorEntry.skills_dir, 'portable-skills');
+    assert.deepEqual(factoryEntry.manifest_paths, ['.factory-plugin/marketplace.json', factoryRel]);
+    assert.equal(factoryEntry.skills_dir, 'adapters/factory/skills');
+    assert.equal(factoryEntry.invocation, '/octo-<command>');
+    for (const entry of [cursorEntry, factoryEntry]) {
         assert.equal(entry.target_skills_dir, 'portable-skills');
         assert.equal(entry.bundled_hooks, false);
         assert.equal(entry.hooks_manifest, null);
-        assert.ok(!entry.notes.includes('PR 2.6'), `${id} notes still carry the PR 2.6 placeholder`);
+        assert.ok(!entry.notes.includes('PR 2.6'), `${entry.id} notes still carry the PR 2.6 placeholder`);
     }
 
-    // 4. Negative: drift back to ./skills/ or a hook declaration fails assembly validation and registry validation.
+    // 4. Negative: skills drift or hook declarations fail assembly validation and registry validation.
     const validator = path.join(ROOT, 'scripts', 'validate-plugin-assembly.py');
     const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'octo-p2-6-'));
     try {
-        for (const rel of ['.cursor-plugin/plugin.json', '.factory-plugin/plugin.json']) {
-            for (const [label, patch, expected] of [
-                ['skills drift', { skills: './skills/' }, `${rel}: skills must target ./portable-skills/`],
-                ['hooks', { hooks: {} }, `${rel}: Tier 2 plugin must not bundle hooks (hooks)`],
-            ]) {
+        for (const [rel, cases] of [
+            ['.cursor-plugin/plugin.json', [
+                ['skills drift', { skills: './skills/' }, '.cursor-plugin/plugin.json: skills must target ./portable-skills/'],
+                ['hooks', { hooks: {} }, '.cursor-plugin/plugin.json: Tier 2 plugin must not bundle hooks (hooks)'],
+            ]],
+            [factoryRel, [
+                ['skills drift', { skills: './skills/' }, `${factoryRel}: Factory discovers components by convention; remove skills`],
+                ['hooks', { hooks: {} }, `${factoryRel}: Factory discovers components by convention; remove hooks`],
+            ]],
+        ]) {
+            for (const [label, patch, expected] of cases) {
                 const fixture = path.join(scratch, `${rel.split('/')[0]}-${label.replace(' ', '-')}`);
                 fs.mkdirSync(path.join(fixture, path.dirname(rel)), { recursive: true });
                 const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, rel), 'utf8'));
@@ -1198,6 +1216,142 @@ test('Phase 2 PR 2.6 retargets Cursor and Factory to portable-skills/, keeps the
             fs.writeFileSync(path.join(hookedRoot, rel), JSON.stringify(hooked));
             const clone = structuredClone(registry);
             assert.throws(() => validateAdapterRegistry(hookedRoot, clone), new RegExp(`manifest ${rel.replace(/\./g, '\\.')} must not declare hooks`));
+        }
+    } finally {
+        fs.rmSync(scratch, { recursive: true, force: true });
+    }
+});
+
+test('validate-plugin-assembly.py requires regular in-package Cursor and Factory manifests and an exact Factory package', () => {
+    const validator = path.join(ROOT, 'scripts', 'validate-plugin-assembly.py');
+    const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'octo-p2-6-pkg-'));
+    const pkg = path.join(scratch, 'pkg');
+    const external = path.join(scratch, 'external');
+    try {
+        const tracked = spawnSync('git', ['-C', ROOT, 'ls-files', '-z'], { encoding: 'utf8' });
+        assert.equal(tracked.status, 0, tracked.stderr);
+        for (const rel of tracked.stdout.split('\0').filter(Boolean)) {
+            const src = path.join(ROOT, rel);
+            const st = fs.lstatSync(src, { throwIfNoEntry: false });
+            if (!st || !st.isFile()) continue;
+            fs.mkdirSync(path.dirname(path.join(pkg, rel)), { recursive: true });
+            fs.copyFileSync(src, path.join(pkg, rel));
+        }
+        fs.mkdirSync(external);
+        const run = () => spawnSync('python3', [validator, '--root', pkg], { encoding: 'utf8', timeout: 30000 });
+        const baseline = run();
+        assert.equal(baseline.status, 0, `copied package must validate: ${baseline.stderr}`);
+
+        const manifests = [
+            '.cursor-plugin/plugin.json',
+            '.factory-plugin/marketplace.json',
+            'adapters/factory/.factory-plugin/plugin.json',
+        ];
+        for (const rel of manifests) {
+            const target = path.join(pkg, rel);
+            const original = fs.readFileSync(target);
+            const outside = path.join(external, rel.replace(/\//g, '_'));
+            fs.writeFileSync(outside, original);
+            for (const [label, mutate] of [
+                ['deleted', () => fs.rmSync(target)],
+                ['dangling symlink', () => { fs.rmSync(target); fs.symlinkSync(path.join(external, 'missing.json'), target); }],
+                ['symlink to external manifest', () => { fs.rmSync(target); fs.symlinkSync(outside, target); }],
+                ['symlink inside package', () => {
+                    const inside = path.join(pkg, 'config', `copy-${path.basename(rel)}`);
+                    fs.writeFileSync(inside, original);
+                    fs.rmSync(target);
+                    fs.symlinkSync(inside, target);
+                }],
+            ]) {
+                mutate();
+                const res = run();
+                assert.notEqual(res.status, 0, `${rel} ${label} must fail validation`);
+                assert.ok(res.stderr.includes(rel), `${rel} ${label}: ${res.stderr}`);
+                fs.rmSync(target, { force: true });
+                fs.writeFileSync(target, original);
+            }
+        }
+
+        const rootFactory = path.join(pkg, '.factory-plugin', 'plugin.json');
+        fs.copyFileSync(path.join(pkg, 'adapters/factory/.factory-plugin/plugin.json'), rootFactory);
+        let res = run();
+        assert.notEqual(res.status, 0, 'root .factory-plugin/plugin.json must fail validation');
+        assert.ok(res.stderr.includes('.factory-plugin/plugin.json: root .factory-plugin/plugin.json'), res.stderr);
+        fs.rmSync(rootFactory);
+
+        const marketFile = path.join(pkg, '.factory-plugin/marketplace.json');
+        const marketOriginal = fs.readFileSync(marketFile, 'utf8');
+        fs.writeFileSync(marketFile, marketOriginal.replace('"./adapters/factory"', '"./"'));
+        res = run();
+        assert.ok(res.status !== 0 && res.stderr.includes('source must be ./adapters/factory'), res.stderr);
+        fs.writeFileSync(marketFile, marketOriginal);
+
+        const droid = path.join(pkg, 'adapters/factory/droids/octo-debugger.md');
+        const droidOriginal = fs.readFileSync(droid);
+        for (const [label, mutate, expected] of [
+            ['drift', () => fs.appendFileSync(droid, 'drift\n'), 'adapters/factory/droids: must match agents/droids/'],
+            ['symlink', () => { fs.rmSync(droid); fs.symlinkSync(path.join(pkg, 'agents/droids/octo-debugger.md'), droid); }, 'symlink not allowed'],
+            ['hooks.json', () => fs.writeFileSync(path.join(pkg, 'adapters/factory/hooks.json'), '{}'), 'adapters/factory/hooks.json'],
+            ['nested hooks dir', () => fs.mkdirSync(path.join(pkg, 'adapters/factory/skills/hooks')), 'hooks must not ship'],
+        ]) {
+            mutate();
+            res = run();
+            assert.ok(res.status !== 0 && res.stderr.includes(expected), `${label}: ${res.stderr}`);
+            fs.rmSync(droid, { force: true });
+            fs.writeFileSync(droid, droidOriginal);
+            fs.rmSync(path.join(pkg, 'adapters/factory/hooks.json'), { force: true });
+            fs.rmSync(path.join(pkg, 'adapters/factory/skills/hooks'), { recursive: true, force: true });
+        }
+        assert.equal(run().status, 0, 'restored package must validate again');
+    } finally {
+        fs.rmSync(scratch, { recursive: true, force: true });
+    }
+});
+
+test('generate-compatibility-table --require-markers fails closed without touching the target', () => {
+    const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'octo-compat-markers-'));
+    try {
+        const current = fs.readFileSync(path.join(ROOT, 'docs', 'PLUGIN-COMPATIBILITY.md'));
+        const externalCopy = path.join(scratch, 'external-current.md');
+        fs.writeFileSync(externalCopy, current);
+        const noMarkers = path.join(scratch, 'no-markers.md');
+        const fixtures = {
+            'missing markers': () => { fs.writeFileSync(noMarkers, '# Guide\n\nHand-written text.\n'); return noMarkers; },
+            'reversed markers': () => {
+                const file = path.join(scratch, 'reversed.md');
+                fs.writeFileSync(file, `${TABLE_END_MARKER}\n${TABLE_BEGIN_MARKER}\n`);
+                return file;
+            },
+            'missing file': () => path.join(scratch, 'absent.md'),
+            'dangling symlink': () => {
+                const link = path.join(scratch, 'dangling.md');
+                fs.symlinkSync(path.join(scratch, 'nowhere.md'), link);
+                return link;
+            },
+            'valid symlink to current external copy': () => {
+                const link = path.join(scratch, 'linked.md');
+                fs.symlinkSync(externalCopy, link);
+                return link;
+            },
+        };
+        for (const [label, make] of Object.entries(fixtures)) {
+            const target = make();
+            const before = fs.lstatSync(target, { throwIfNoEntry: false });
+            const beforeText = before && before.isFile() ? fs.readFileSync(target, 'utf8') : null;
+            for (const mode of ['--out', '--check']) {
+                const res = spawnSync(process.execPath, [GENERATOR, '--root', ROOT, '--require-markers', mode, target], { encoding: 'utf8' });
+                assert.equal(res.status, 1, `${label} ${mode} must fail closed: ${res.stderr}`);
+                const after = fs.lstatSync(target, { throwIfNoEntry: false });
+                assert.equal(Boolean(after), Boolean(before), `${label} ${mode} must not create or remove the target`);
+                if (after) assert.equal(after.isSymbolicLink(), before.isSymbolicLink(), `${label} ${mode} must not replace a symlink`);
+                if (beforeText !== null) assert.equal(fs.readFileSync(target, 'utf8'), beforeText, `${label} ${mode} must not rewrite the guide`);
+            }
+        }
+        assert.deepEqual(fs.readFileSync(externalCopy), current, 'external copy must be untouched');
+        // Without --require-markers, a symlinked target is still rejected for both modes.
+        for (const mode of ['--out', '--check']) {
+            const res = spawnSync(process.execPath, [GENERATOR, '--root', ROOT, mode, path.join(scratch, 'linked.md')], { encoding: 'utf8' });
+            assert.equal(res.status, 1, `plain ${mode} must reject a symlinked target`);
         }
     } finally {
         fs.rmSync(scratch, { recursive: true, force: true });

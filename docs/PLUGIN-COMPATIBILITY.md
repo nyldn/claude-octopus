@@ -2,8 +2,11 @@
 
 Octopus integrates with coding hosts in three tiers. Tier 1 hosts (Claude Code
 and Codex) load native plugin packages whose installation is checked against the
-host CLI. Tier 2 hosts load static, zero-hook manifests or package keys that point
-at the shared `portable-skills/` tree. Tier 3 hosts have no plugin format, so
+host CLI. Tier 2 hosts load static, zero-hook manifests or package keys. Some
+consume the shared `portable-skills/` tree (Cursor, Factory through its isolated
+`adapters/factory/` package, OpenCode/Kilo, Copilot CLI and Pi/omp); others read
+host-neutral instructions synced from `portable/OCTOPUS.md` (OpenCode/Kilo,
+Copilot CLI, Gemini CLI, Qwen Code, Devin and Pi/omp). Tier 3 hosts have no plugin format, so
 `octopus adapt` writes a marker-delimited Octopus block into the host's rule file
 and leaves the rest of that file untouched. Only Claude Code bundles lifecycle
 hooks. Octopus is not a hosted ChatGPT plugin: provider execution requires local
@@ -28,7 +31,7 @@ row as a supported layout, not as proof that the host behaves as documented.
 | Claude Code | Tier 1 | native-plugin | `.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json`, `.claude-plugin/plugin-manifest.json` | yes (`hooks/claude-hooks.json`) | `/octo:<command>` | `verified` |
 | Codex CLI | Tier 1 | native-plugin | `.codex-plugin/plugin.json` | none | `$<skill>` | `verified` |
 | Cursor | Tier 2 | static-manifest | `.cursor-plugin/plugin.json` | none | `/octo-<command>` | `static` |
-| Factory AI Droid | Tier 2 | static-manifest | `.factory-plugin/plugin.json`, `.factory-plugin/marketplace.json` | none | `/octo-<command>` | `static` |
+| Factory AI Droid | Tier 2 | static-manifest | `.factory-plugin/marketplace.json`, `adapters/factory/.factory-plugin/plugin.json` | none | `/octo-<command>` | `static` |
 | OpenCode / Kilo | Tier 2 | static-manifest | `opencode.json`, `.opencode/INSTALL.md` | none | `scripts/orchestrate.sh embrace "<prompt>"` | `static` |
 | GitHub Copilot CLI | Tier 2 | static-manifest | `.github/plugin/plugin.json`, `.github/plugin/marketplace.json` | none | `scripts/orchestrate.sh embrace "<prompt>"` | `static` |
 | Gemini CLI | Tier 2 | static-manifest | `adapters/gemini/gemini-extension.json` | none | `scripts/orchestrate.sh embrace "<prompt>"` | `static` |

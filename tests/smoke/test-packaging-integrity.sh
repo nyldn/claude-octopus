@@ -477,7 +477,36 @@ else:
         if path is not None and not path.is_file():
             missing.append(hook_path)
 
-for manifest_name in (".codex-plugin/plugin.json", ".cursor-plugin/plugin.json", ".factory-plugin/plugin.json"):
+cursor_skills = json.loads((root / ".cursor-plugin/plugin.json").read_text()).get("skills")
+if cursor_skills != "./portable-skills/":
+    missing.append(f".cursor-plugin/plugin.json:skills must be the string ./portable-skills/, got {cursor_skills!r}")
+if (root / ".factory-plugin/plugin.json").exists() or (root / ".factory-plugin/plugin.json").is_symlink():
+    missing.append("root .factory-plugin/plugin.json must not be packaged")
+factory_sources = [p.get("source") for p in json.loads((root / ".factory-plugin/marketplace.json").read_text()).get("plugins", [])]
+if factory_sources != ["./adapters/factory"]:
+    missing.append(f".factory-plugin/marketplace.json:source must be ./adapters/factory, got {factory_sources!r}")
+factory_root = root / "adapters/factory"
+
+def tree(directory):
+    if not directory.is_dir():
+        return None
+    return {p.relative_to(directory).as_posix(): p.read_bytes() for p in directory.rglob("*") if p.is_file()}
+
+if not (factory_root / ".factory-plugin/plugin.json").is_file():
+    missing.append("adapters/factory/.factory-plugin/plugin.json")
+for mirror, source in (("skills", "portable-skills"), ("commands", ".cursor-plugin/commands"), ("droids", "agents/droids")):
+    copied = tree(factory_root / mirror)
+    if copied is None or copied != tree(root / source):
+        missing.append(f"adapters/factory/{mirror} must match {source}/")
+if not (factory_root / "commands/octo-setup.md").is_file():
+    missing.append("adapters/factory/commands/octo-setup.md")
+if not any(factory_root.glob("droids/octo-*.md")):
+    missing.append("adapters/factory/droids/octo-*.md")
+for entry in factory_root.rglob("*"):
+    if entry.is_symlink() or entry.name in ("hooks", "hooks.json"):
+        missing.append(f"adapters/factory must stay symlink-free and hook-free: {entry.relative_to(root)}")
+
+for manifest_name in (".codex-plugin/plugin.json", ".cursor-plugin/plugin.json", "adapters/factory/.factory-plugin/plugin.json"):
     manifest = json.loads((root / manifest_name).read_text())
     if "hooks" in manifest:
         missing.append(f"{manifest_name}:unexpected bundled hooks")

@@ -612,6 +612,7 @@ def validate_tier2_manifests(root: Path, errors: list[str]) -> None:
     for forbidden_root_manifest, reason in (
         ("gemini-extension.json", "root gemini-extension.json exposes Claude skills/ and agents/ to Gemini/Qwen; use adapters/gemini/"),
         (".devin-plugin/plugin.json", "root .devin-plugin/plugin.json exposes contributor AGENTS.md to Devin sessions; use adapters/devin/"),
+        (".factory-plugin/plugin.json", "root .factory-plugin/plugin.json exposes Claude skills/ and commands/ to Factory Droid; use adapters/factory/"),
     ):
         cand = root / forbidden_root_manifest
         if cand.exists() or cand.is_symlink():
@@ -738,6 +739,127 @@ def validate_tier2_manifests(root: Path, errors: list[str]) -> None:
         if opencode_data is not None:
             validate_opencode_config(root, opencode_rel, opencode_data, errors)
 
+    # 7. Cursor and the isolated Factory AI Droid package (adapters/factory/)
+    validate_cursor_factory_packages(root, errors)
+
+
+HOOK_KEYS = ("hooks", "hooksFile", "hooksPath")
+FACTORY_MIRRORS = (
+    ("skills", "portable-skills"),
+    ("commands", ".cursor-plugin/commands"),
+    ("droids", "agents/droids"),
+)
+
+
+def is_octopus_package(root: Path) -> bool:
+    try:
+        data = json.loads((root / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return (
+        isinstance(data, dict)
+        and data.get("name") == "octo"
+        and (
+            data.get("repository") == "nyldn/claude-octopus"
+            or data.get("homepage") == "https://github.com/nyldn/claude-octopus"
+        )
+    )
+
+
+def implemented_adapter_ids(root: Path) -> set[str]:
+    try:
+        data = json.loads((root / "config" / "adapters.json").read_text(encoding="utf-8"))
+        return {a["id"] for a in data["adapters"] if isinstance(a, dict) and a.get("implemented") is True}
+    except (OSError, ValueError, KeyError, TypeError):
+        return set()
+
+
+def load_regular_manifest(root: Path, rel_path: str, required: bool, errors: list[str]) -> dict | None:
+    """Load a manifest that must be a regular, non-symlinked file inside the package."""
+    path = root / rel_path
+    if not path.exists() and not path.is_symlink():
+        if required:
+            errors.append(f"{rel_path}: required manifest is missing")
+        return None
+    if validate_safe_rel_path(root, rel_path, rel_path, errors, expect_file=True) is None:
+        return None
+    before = len(errors)
+    data = validate_json(root, path, errors)
+    if len(errors) > before:
+        return None
+    if not isinstance(data, dict):
+        errors.append(f"{rel_path}: manifest must be a JSON object")
+        return None
+    return data
+
+
+def snapshot_tree(root: Path, directory: Path, label: str, errors: list[str]) -> dict[str, bytes] | None:
+    if directory.is_symlink() or not directory.is_dir():
+        errors.append(f"{label}: {rel(root, directory)} must be a real directory")
+        return None
+    files: dict[str, bytes] = {}
+    for dirpath, dirnames, filenames in os.walk(directory, followlinks=False):
+        current = Path(dirpath)
+        for name in dirnames + filenames:
+            entry = current / name
+            if entry.is_symlink():
+                errors.append(f"{label}: symlink not allowed: {rel(root, entry)}")
+            elif name in ("hooks", "hooks.json"):
+                errors.append(f"{label}: hooks must not ship: {rel(root, entry)}")
+        for name in filenames:
+            entry = current / name
+            if not entry.is_symlink():
+                files[entry.relative_to(directory).as_posix()] = entry.read_bytes()
+    return files
+
+
+def validate_cursor_factory_packages(root: Path, errors: list[str]) -> None:
+    octopus = is_octopus_package(root)
+    implemented = implemented_adapter_ids(root)
+
+    cursor_rel = ".cursor-plugin/plugin.json"
+    cursor = load_regular_manifest(root, cursor_rel, octopus or "cursor" in implemented, errors)
+    if cursor is not None:
+        if cursor.get("skills") != "./portable-skills/":
+            errors.append(f"{cursor_rel}: skills must target ./portable-skills/")
+        for key in HOOK_KEYS:
+            if key in cursor:
+                errors.append(f"{cursor_rel}: Tier 2 plugin must not bundle hooks ({key})")
+
+    factory_required = octopus or "factory" in implemented
+    market_rel = ".factory-plugin/marketplace.json"
+    market = load_regular_manifest(root, market_rel, factory_required, errors)
+    if market is not None:
+        plugins = market.get("plugins")
+        entries = [p for p in plugins if isinstance(p, dict)] if isinstance(plugins, list) else []
+        if not entries:
+            errors.append(f"{market_rel}: plugins must be a non-empty array of objects")
+        for idx, item in enumerate(entries):
+            if item.get("source") != "./adapters/factory":
+                errors.append(f"{market_rel}: plugins[{idx}].source must be ./adapters/factory")
+            for key in HOOK_KEYS:
+                if key in item:
+                    errors.append(f"{market_rel}: plugins[{idx}] must not bundle hooks ({key})")
+
+    factory_rel = "adapters/factory/.factory-plugin/plugin.json"
+    factory = load_regular_manifest(root, factory_rel, factory_required, errors)
+    if factory is None:
+        return
+    for key in ("skills",) + HOOK_KEYS:
+        if key in factory:
+            errors.append(f"{factory_rel}: Factory discovers components by convention; remove {key}")
+    package = root / "adapters" / "factory"
+    snapshot_tree(root, package / ".factory-plugin", "adapters/factory", errors)
+    for name in ("hooks", "hooks.json"):
+        if (package / name).exists() or (package / name).is_symlink():
+            errors.append(f"adapters/factory/{name}: hooks must not ship in the Factory package")
+    for mirror, source in FACTORY_MIRRORS:
+        label = f"adapters/factory/{mirror}"
+        copied = snapshot_tree(root, package / mirror, label, errors)
+        expected = snapshot_tree(root, root / source, source, errors)
+        if copied is not None and expected is not None and copied != expected:
+            errors.append(f"{label}: must match {source}/ exactly; run make sync")
+
 
 OPENCODE_SCHEMA_URL = "https://opencode.ai/config.json"
 OPENCODE_FORBIDDEN_KEYS = ("hooks", "hooksFile", "hooksPath", "plugin", "plugins")
@@ -834,16 +956,8 @@ def validate_skill_tiers(root: Path, errors: list[str]) -> None:
         except (OSError, ValueError):
             manifest_data = None
 
-    is_octopus_package = (
-        manifest_data is not None
-        and manifest_data.get("name") == "octo"
-        and (
-            manifest_data.get("repository") == "nyldn/claude-octopus"
-            or manifest_data.get("homepage") == "https://github.com/nyldn/claude-octopus"
-        )
-    )
     # Require skill tiers for the Claude Octopus package and any fixture shipping command tiers.
-    required = is_octopus_package or (root / "config" / "command-compatibility.json").is_file()
+    required = is_octopus_package(root) or (root / "config" / "command-compatibility.json").is_file()
     if not file.exists() and not file.is_symlink():
         if required:
             errors.append(f"{label}: missing required skill tier table")
@@ -999,19 +1113,6 @@ def validate_skills(root: Path, errors: list[str]) -> int:
         if not any(codex.rglob("SKILL.md")):
             errors.append("codex-skills/: required generated skill directory is empty")
             return checked
-    for host_rel in (".cursor-plugin/plugin.json", ".factory-plugin/plugin.json"):
-        host_manifest = root / host_rel
-        if not host_manifest.is_file():
-            continue
-        host_data = validate_json(root, host_manifest, errors)
-        if not isinstance(host_data, dict):
-            errors.append(f"{host_rel}: manifest must be a JSON object")
-            continue
-        if host_data.get("skills") != "./portable-skills/":
-            errors.append(f"{host_rel}: skills must target ./portable-skills/")
-        for hook_key in ("hooks", "hooksFile", "hooksPath"):
-            if hook_key in host_data:
-                errors.append(f"{host_rel}: Tier 2 plugin must not bundle hooks ({hook_key})")
     portable_dir = root / "portable-skills"
     adapters_manifest = root / "config" / "adapters.json"
     if adapters_manifest.is_file():

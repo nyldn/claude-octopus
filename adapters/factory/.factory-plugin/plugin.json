@@ -1,14 +1,13 @@
 {
   "name": "octo",
   "version": "11.35.0",
-  "description": "Multi-tentacled orchestrator using Double Diamond methodology. v11.35.0. 31 expert personas, 56 commands, 64 skills. Commands '/octo:*'. Run /octo:setup for guided setup. Compatible with Claude Code and Factory AI Droid.",
+  "description": "Multi-tentacled orchestrator using Double Diamond methodology. v11.35.0. 31 expert personas, 56 commands, 64 skills. Commands '/octo-*'. Run /octo-setup for guided setup. Hook-free Factory AI Droid package.",
   "author": {
     "name": "nyldn"
   },
   "license": "MIT",
   "repository": "https://github.com/nyldn/claude-octopus",
   "homepage": "https://github.com/nyldn/claude-octopus#readme",
-  "skills": "./portable-skills/",
   "keywords": [
     "factory-ai",
     "droid",

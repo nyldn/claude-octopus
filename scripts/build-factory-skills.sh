@@ -335,3 +335,35 @@ if [[ -d "$AGENTS_SRC" ]]; then
     exit 1
   fi
 fi
+
+# --- Isolated Factory AI Droid plugin root (adapters/factory/) ---
+# Droid discovers skills/, commands/ and droids/ by fixed convention inside the
+# marketplace source directory and ignores a manifest "skills" path, so the
+# package carries plain copies of the generated host-neutral outputs.
+
+if $CHECK_MODE; then
+  bash "$SCRIPT_DIR/build-codex-skills.sh" --target portable --check
+else
+  bash "$SCRIPT_DIR/build-codex-skills.sh" --target portable
+fi
+
+FACTORY_PKG="$PLUGIN_ROOT/adapters/factory"
+for pair in "skills:$PLUGIN_ROOT/portable-skills" "commands:$COMMANDS_OUT" "droids:$DROIDS_OUT"; do
+  dest="$FACTORY_PKG/${pair%%:*}"
+  src="${pair#*:}"
+  if $CHECK_MODE; then
+    if [[ -L "$dest" ]] || ! diff -r "$src" "$dest" >/dev/null 2>&1; then
+      log ERROR "CHECK: adapters/factory/${pair%%:*} is out of date; run make sync"
+      exit 1
+    fi
+  else
+    rm -rf "$dest"
+    cp -R "$src" "$dest"
+  fi
+done
+if [[ -n "$(find "$FACTORY_PKG" -type l -print -quit)" ]] || \
+   [[ -n "$(find "$FACTORY_PKG" \( -name hooks -o -name hooks.json \) -print -quit)" ]]; then
+  log ERROR "adapters/factory must contain no symlinks and no hooks/ or hooks.json"
+  exit 1
+fi
+log INFO "Factory plugin package: adapters/factory/{skills,commands,droids}"

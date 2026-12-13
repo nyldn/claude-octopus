@@ -74,11 +74,14 @@ test('Factory resolves the marketplace entry to the shipped plugin', () => {
     assert.ok(factory.description.trim());
     const listing = marketplacePlugin(factoryMarket, npm.name.split('/').at(-1));
     assert.equal(listing.repository, factory.repository);
-    assert.equal(resolveHostPath(root, listing.source, 'directory'), fs.realpathSync(root));
-    for (const key of ['skills', 'agents', 'commands', 'hooks']) {
-        if (!Object.hasOwn(factory, key)) continue;
-        for (const entry of [factory[key]].flat()) resolveHostPath(root, entry);
-    }
+    const pkg = resolveHostPath(root, listing.source, 'directory');
+    assert.equal(pkg, fs.realpathSync(path.join(root, 'adapters', 'factory')));
+    // Droid ignores manifest component paths and scans fixed folders in the source directory.
+    for (const key of ['skills', 'agents', 'commands', 'hooks']) assert.ok(!Object.hasOwn(factory, key), key);
+    assert.ok(fs.statSync(path.join(pkg, 'skills', 'flow-spec', 'SKILL.md')).isFile());
+    assert.ok(fs.statSync(path.join(pkg, 'commands', 'octo-setup.md')).isFile());
+    assert.ok(fs.readdirSync(path.join(pkg, 'droids')).some((name) => /^octo-.+\.md$/.test(name)));
+    for (const hook of ['hooks', 'hooks.json']) assert.ok(!fs.existsSync(path.join(pkg, hook)), hook);
 });
 
 test('contract validators reject a Codex hook, mismatched version and escaped path', () => {

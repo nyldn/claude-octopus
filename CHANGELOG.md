@@ -4,10 +4,19 @@
 
 ### Changed
 
-- Cursor and Factory AI Droid now load skills from the shared host-neutral
-  `portable-skills/` tree instead of Claude's `skills/`. Both manifests stay
-  hook-free, and `scripts/validate-plugin-assembly.py` rejects either one if it
-  points back at `./skills/` or declares hooks.
+- Cursor loads skills from the shared host-neutral `portable-skills/` tree
+  instead of Claude's `skills/`, and keeps its octo-prefixed commands in
+  `.cursor-plugin/commands/`.
+- Factory AI Droid installs from an isolated zero-hook plugin root,
+  `adapters/factory/`. Droid finds plugin components by fixed folder names and
+  ignores a manifest `skills` path, so the root `.factory-plugin/marketplace.json`
+  now points at `./adapters/factory`, which carries `skills/` (a copy of
+  `portable-skills/`), `commands/` (`/octo-<command>`) and `droids/`
+  (`octo-*` droids). The root `.factory-plugin/plugin.json` is gone, so Droid
+  can no longer load Claude's `skills/` or the unprefixed `commands/`.
+  `make sync` regenerates the package, and `scripts/validate-plugin-assembly.py`
+  fails if a Cursor or Factory manifest is missing, symlinked, points back at
+  `./skills/`, declares hooks, or if the package copies drift.
 
 ### Added
 
