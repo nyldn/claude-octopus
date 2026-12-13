@@ -579,10 +579,13 @@ $previous_output"
 
     # Collect phase output
     local phase_output=""
-    local result_files
-    result_files=$(ls -t "$RESULTS_DIR"/*-${phase_name}-${task_group}-*.md 2>/dev/null || true)
-    if [[ -n "$result_files" ]]; then
-        for f in $result_files; do
+    local -a result_files=()
+    local f
+    while IFS= read -r f; do
+        [[ -n "$f" ]] && result_files+=("$f")
+    done < <(ls -t "$RESULTS_DIR"/*-${phase_name}-${task_group}-*.md 2>/dev/null || true)
+    if [[ ${#result_files[@]} -gt 0 ]]; then
+        for f in "${result_files[@]}"; do
             # v8.7.0: Verify result integrity before reading
             if ! verify_result_integrity "$f"; then
                 log "WARN" "Skipping tampered result file: $f"
@@ -595,10 +598,8 @@ $previous_output"
     fi
 
     # v8.7.0: Run deduplication check on results (log-only in v8.7.0)
-    if [[ -n "$result_files" ]]; then
-        local -a dedup_files
-        for f in $result_files; do dedup_files+=("$f"); done
-        deduplicate_results "${dedup_files[@]}"
+    if [[ ${#result_files[@]} -gt 0 ]]; then
+        deduplicate_results "${result_files[@]}"
     fi
 
     # Write synthesis file
@@ -614,8 +615,7 @@ $previous_output"
     # Evaluate quality gate: results produced vs agents spawned
     local qg_threshold
     qg_threshold=$(yaml_get_phase_config "$yaml_file" "$phase_name" "threshold") || qg_threshold="0.5"
-    local result_count=0
-    [[ -n "$result_files" ]] && result_count=$(echo "$result_files" | wc -l | tr -d ' ')
+    local result_count=${#result_files[@]}
     local spawned_count=${#spawned_tasks[@]}
 
     local gate_passed=false

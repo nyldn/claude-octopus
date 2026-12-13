@@ -14,8 +14,6 @@ TESTS_DIR="$PROJECT_ROOT/tests"
 RUNNER="$PROJECT_ROOT/tests/run-all-tests.sh"
 MAKEFILE="$PROJECT_ROOT/Makefile"
 
-WORKFLOW="$PROJECT_ROOT/.github/workflows/test.yml"
-
 source "$SCRIPT_DIR/../helpers/ci-coverage.sh"
 
 # Reject workflow references to missing Make targets before category discovery.
@@ -23,12 +21,12 @@ makefile_has_target() {
     grep -qE "^${1}:" "$MAKEFILE"
 }
 
-# Mirror discover_tests(): find <dir> -maxdepth 1 -name 'test-*.sh'
+# Ask the runner which suites are reachable through each CI category.
 reachable_files() {
     local cat
     while IFS= read -r cat; do
         [[ -n "$cat" ]] || continue
-        find "$TESTS_DIR/$cat" -maxdepth 1 -name 'test-*.sh' -type f 2>/dev/null
+        bash "$RUNNER" "--$cat" --list | sed -n "s|^  - |$TESTS_DIR/|p"
     done < <(ci_test_categories "$PROJECT_ROOT")
 }
 
@@ -38,7 +36,7 @@ reachable_files() {
 #   live/    — deliberately not run in CI; those suites dispatch real providers
 #              and cost money. Their exclusion is a decision, not this gap.
 all_files() {
-    find "$TESTS_DIR" -name 'test-*.sh' -type f 2>/dev/null \
+    find "$TESTS_DIR" \( -name 'test-*.sh' -o -name '*.test.mjs' \) -type f 2>/dev/null \
         | grep -v "^$TESTS_DIR/helpers/" \
         | grep -v "^$TESTS_DIR/live/"
 }
@@ -58,11 +56,10 @@ else
     test_fail "run-all-tests.sh changed its discovery depth; update reachable_files() to match"
 fi
 
-# Known debt, recorded rather than ignored. #741 tracks relocating these 34
-# files; triaging them is a separate job because some are likely stale (e.g.
-# test-model-config-v849.sh names a long-past version). Baselining means this
-# suite fails on any NEW unreachable file from today, without blocking on that
-# triage — and without landing red, which would make it worthless.
+# Known debt, recorded rather than ignored. #741 tracked relocating 34 legacy
+# root files; the last nine were consolidated into tests/unit suites, so the
+# baseline is now empty. Baselining means this suite fails on any NEW
+# unreachable file, without landing red while debt is being paid down.
 #
 # Shrinking the baseline as #741 progresses is the intended direction. The
 # no-growth assertion below is what stops the debt increasing meanwhile.

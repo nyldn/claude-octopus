@@ -28,8 +28,12 @@ make ci-local
 
 `make test` runs smoke and unit tests. `make test-all` adds integration tests.
 Neither command runs live provider tests.
-`make test-deps` needs npm registry access; subsequent adapter tests build and
-execute locally. CI performs this setup before unit and symlink-path suites.
+`make test-deps` verifies a supported contributor Node.js runtime (22.15 or
+newer in 22.x, 23.7 or newer in 23.x, or 24 and newer for JSONL case reporting
+in the full unit suite) and needs npm registry access; subsequent adapter tests
+build and execute locally. CI performs this setup before unit and symlink-path
+suites. The direct `npm run test:node` launcher works on Node.js 18.17 or
+newer.
 
 ## Categories
 
@@ -44,6 +48,17 @@ execute locally. CI performs this setup before unit and symlink-path suites.
 The main runner also supports `--fail-fast`, repeatable `--suite=PATH` and
 `--exclude=PATH`, and deterministic `--shard-index=N --shard-count=N` flags. Run
 `./tests/run-all-tests.sh --help` for the current interface.
+
+Opt-in `--jobs=N` (or `OCTO_TEST_JOBS`) runs up to N suites at once; the default
+stays serial. Each parallel suite gets a private `TMPDIR`, `TEST_TMP_DIR`,
+`HOME` and XDG roots, and its output is printed whole when it finishes. Suites
+listed in `tests/serial-only-suites.txt`, and every `live/` suite, never
+overlap another suite. `--suite-timeout=SECS` stops a suite and its process
+tree after SECS seconds and records it as `timeout`.
+
+Suites that need their own fixture environment can source
+`tests/helpers/fixture-isolation.sh` and call `fixture_isolate` for a private
+`HOME`, XDG roots, mock `PATH`, workspace, logs and reports.
 
 ## Adding a test
 
