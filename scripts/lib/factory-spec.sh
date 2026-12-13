@@ -406,6 +406,8 @@ ${spec_content}
     for provider in "${quality_providers[@]}"; do
         dispatch_status=0
         nqs_result=$(OCTOPUS_OVERSIZE_STRATEGY=fail run_agent_sync "$provider" "$nqs_prompt" 120 "spec-quality-analyst" "factory" 2>/dev/null) || dispatch_status=$?
+        # A blocked dispatch writes a diagnostic to stdout, not a scorecard.
+        if [[ "$dispatch_status" == 1 && "$nqs_result" == "[Provider "*" unavailable: "*"]" ]]; then continue; fi
         [[ -z "$nqs_result" ]] || break
     done
 

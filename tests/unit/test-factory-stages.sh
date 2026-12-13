@@ -25,7 +25,10 @@ OCTOPUS_CLAUDE_BIN=claude
 OCTOPUS_PROJECT_DIR="$PROJECT_ROOT"
 run_agent_sync() {
     [[ "$OCTOPUS_CODEX_SANDBOX" == read-only ]] || return 1
-    if [[ "${fixture:-}" == codex-only && "$1" != codex ]]; then return 1; fi
+    if [[ "${fixture:-}" == codex-only && "$1" != codex ]]; then
+        if [[ "$1" == agy ]]; then echo "[Provider agy unavailable: agy: disabled by provider allowlist]"; fi
+        return 1
+    fi
     echo "$4" >> "$TEST_TMP_DIR/calls"
     case "$4" in
         spec-quality-analyst)
