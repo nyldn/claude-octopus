@@ -559,6 +559,12 @@ function consumeNonTrackedFlowOrQuote(lines, startIdx, initialText) {
                 if (completedTopValue) {
                     return -1;
                 }
+                if (expectTokenStart && (ch === '&' || ch === '!')) {
+                    while (k + 1 < text.length && !/[ \t,\[\]{}]/.test(text[k + 1])) {
+                        k += 1;
+                    }
+                    continue;
+                }
                 if (expectTokenStart && (ch === '"' || ch === "'")) {
                     quote = ch;
                     expectTokenStart = false;
@@ -627,17 +633,21 @@ export function parseSkillFrontmatterJs(raw) {
         // non-tracked key: track any nested block scalar, multiline quote, or flow collection
         // so embedded `description: ...` text can never masquerade as a top-level key.
         if (/^[ \t]/.test(rawLine) || /^-(?:[ \t]|$)/.test(rawLine)) {
-            let lineIndent = rawLine.match(/^([ ]*)/)?.[1].length ?? 0;
+            const baseIndent = rawLine.match(/^([ ]*)/)?.[1].length ?? 0;
+            let blockMinIndent = baseIndent;
+            let keyIndent = baseIndent;
             let rhs = trimYamlHorizontal(rawLine);
             while (/^-(?:[ \t]|$)/.test(rhs)) {
+                blockMinIndent = keyIndent;
                 const afterDash = rhs.slice(1);
                 const wsMatch = afterDash.match(/^([ \t]*)/);
-                lineIndent += 1 + (wsMatch ? wsMatch[1].length : 0);
+                keyIndent += 1 + (wsMatch ? wsMatch[1].length : 0);
                 rhs = trimYamlHorizontal(afterDash);
             }
             if (rhs && !rhs.startsWith('"') && !rhs.startsWith("'") && !rhs.startsWith('[') && !rhs.startsWith('{')) {
                 const nestedKey = parseTopLevelMappingKey(rhs);
                 if (nestedKey) {
+                    blockMinIndent = keyIndent;
                     rhs = trimYamlHorizontal(nestedKey.rest);
                 }
             }
@@ -646,7 +656,7 @@ export function parseSkillFrontmatterJs(raw) {
                 if (!/^[>|](?:[+-]?[1-9]?|[1-9]?[+-]?)$/.test(nestedHeader)) {
                     return null;
                 }
-                const blockRes = parseYamlBlockScalar(lines, i, nestedHeader, lineIndent);
+                const blockRes = parseYamlBlockScalar(lines, i, nestedHeader, blockMinIndent);
                 i = blockRes.endIndex;
                 continue;
             }
@@ -1416,10 +1426,19 @@ test('portable-skills/ stays within size budgets, matches codex-skills/ coverage
             assert.equal(parseSkillFrontmatterJs(rawDoc)?.description.length, 1025, `${label} JS fallback must retain 1025-char description`);
         }
 
-        // Flow collections allow internal apostrophes (`[the '90s]`) and reject mismatched delimiters (`[hello}`).
+        // Flow collections allow internal apostrophes (`[the '90s]`), anchored quoted scalars (`[&s "]"]`),
+        // and reject mismatched delimiters (`[hello}`).
         const validFlowRaw = "---\nname: demo-skill\ndescription: Short\nnotes: [the '90s]\ndisable-model-invocation: true\n---\n\nBody.\n";
         assert.equal(parseSkillFrontmatter(validFlowRaw)?.description, 'Short');
         assert.equal(parseSkillFrontmatterJs(validFlowRaw)?.description, 'Short');
+
+        const anchoredFlowRaw = '---\nname: demo-skill\ndescription: Short\nnotes: [&s "]"]\ndisable-model-invocation: true\n---\n\nBody.\n';
+        assert.equal(parseSkillFrontmatter(anchoredFlowRaw)?.description, 'Short');
+        assert.equal(parseSkillFrontmatterJs(anchoredFlowRaw)?.description, 'Short');
+
+        const seqLiteralQuoteRaw = `---\nname: demo-skill\ndescription: Short\ntags:\n- |\n  "\ndescription: ${'a'.repeat(1025)}\nother: xyz"\ndisable-model-invocation: true\n---\n\nBody.\n`;
+        assert.equal(parseSkillFrontmatter(seqLiteralQuoteRaw)?.description.length, 1025);
+        assert.equal(parseSkillFrontmatterJs(seqLiteralQuoteRaw)?.description.length, 1025);
 
         const mismatchedFlowRaw = '---\nname: demo-skill\ndescription: Short\nnotes: [hello}\ndisable-model-invocation: true\n---\n\nBody.\n';
         assert.equal(parseSkillFrontmatter(mismatchedFlowRaw), null);
