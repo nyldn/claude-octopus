@@ -116,8 +116,11 @@ base_env = dict(os.environ, PATH=str(make.parent) + os.pathsep + os.environ["PAT
 
 for flags, expected in [([], ["ci-local"]),
                         (["--skip-smoke"], ["ci-local"]),
+                        (["--skip-sync-check"], ["ci-local"]),
                         (["--unit-only"], ["sync-check", "test-smoke", "test-unit-deep"]),
-                        (["--unit-only", "--skip-smoke"], ["sync-check", "test-unit-deep"])]:
+                        (["--unit-only", "--skip-smoke"], ["sync-check", "test-unit-deep"]),
+                        (["--unit-only", "--skip-sync-check"], ["test-smoke", "test-unit-deep"]),
+                        (["--unit-only", "--skip-smoke", "--skip-sync-check"], ["test-unit-deep"])]:
     calls.unlink(missing_ok=True)
     result = subprocess.run(["bash", str(selector), "--changed", "shared.sh", *flags],
                             env=base_env, capture_output=True, text=True)
@@ -126,13 +129,88 @@ for flags, expected in [([], ["ci-local"]),
 
 for flags, target, expected in [([], "ci-local", ["ci-local"]),
                                 (["--unit-only"], "sync-check", ["sync-check"]),
-                                (["--unit-only"], "test-smoke", ["sync-check", "test-smoke"])]:
+                                (["--unit-only"], "test-smoke", ["sync-check", "test-smoke"]),
+                                (["--unit-only", "--skip-sync-check"], "test-smoke", ["test-smoke"])]:
     calls.unlink(missing_ok=True)
     result = subprocess.run(["bash", str(selector), "--changed", "shared.sh", *flags],
                             env=dict(base_env, FAIL_TARGET=target), capture_output=True, text=True)
     assert result.returncode == 37 and calls.read_text().splitlines() == expected, (flags, target, result.returncode)
 FULL_FALLBACK
 then test_pass; else test_fail "full fallback repeated prerequisites or lost failure propagation"; fi
+
+test_case "--skip-sync-check omits sync-check in focused execution and --list output"
+if python3 - "$CI_CHANGED" "$TEST_TMP_DIR" <<'SKIP_SYNC'
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+
+fixture = Path(sys.argv[2]) / "skip-sync-focused"
+(fixture / "scripts").mkdir(parents=True)
+(fixture / "tests/unit").mkdir(parents=True)
+(fixture / "bin").mkdir()
+selector = fixture / "scripts/ci-changed.sh"
+shutil.copyfile(sys.argv[1], selector)
+(fixture / "tests/changed-scope.tsv").write_text("docs/a.md\ttests/unit/test-sample.sh\n", encoding="utf-8")
+(fixture / "tests/unit/test-suite-reachability.sh").write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+(fixture / "tests/unit/test-sample.sh").write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+runner = fixture / "tests/run-all-tests.sh"
+runner.write_text('#!/usr/bin/env bash\nprintf "RUN %s\\n" "$*" >> "$CALLS_LOG"\n', encoding="utf-8")
+runner.chmod(0o755)
+make = fixture / "bin/make"
+make.write_text('#!/usr/bin/env bash\nprintf "MAKE %s\\n" "$*" >> "$CALLS_LOG"\n', encoding="utf-8")
+make.chmod(0o755)
+
+git_env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+git_env["GIT_CONFIG_NOSYSTEM"] = "1"
+git_env["GIT_CONFIG_GLOBAL"] = os.devnull
+subprocess.run(["git", "-C", str(fixture), "init", "-q"], env=git_env, check=True)
+subprocess.run(["git", "-C", str(fixture), "add", "scripts/ci-changed.sh"], env=git_env, check=True)
+subprocess.run(
+    ["git", "-C", str(fixture), "-c", "commit.gpgsign=false",
+     "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+     "commit", "-qm", "init"],
+    env=git_env, check=True,
+)
+head_sha = subprocess.check_output(["git", "-C", str(fixture), "rev-parse", "--verify", "HEAD"], env=git_env, text=True).strip()
+plan_path = fixture / "plan.json"
+plan_path.write_text(json.dumps({
+    "schema_version": 1,
+    "commit_sha": head_sha,
+    "mode": "focused",
+    "unit_only": True,
+    "suites": ["tests/unit/test-sample.sh", "tests/unit/test-suite-reachability.sh"],
+}) + "\n", encoding="utf-8")
+
+calls = fixture / "calls.log"
+base_env = dict(os.environ, PATH=str(make.parent) + os.pathsep + os.environ["PATH"], CALLS_LOG=str(calls))
+expected_run = "RUN --suite=tests/unit/test-sample.sh --suite=tests/unit/test-suite-reachability.sh"
+
+cases = [
+    ([], "Always: make sync-check, make test-smoke", ["MAKE sync-check", "MAKE test-smoke", expected_run]),
+    (["--skip-smoke"], "Always: make sync-check", ["MAKE sync-check", expected_run]),
+    (["--skip-sync-check"], "Always: make test-smoke", ["MAKE test-smoke", expected_run]),
+    (["--skip-smoke", "--skip-sync-check"], "Always: (none)", [expected_run]),
+]
+for flags, always_line, expected_calls in cases:
+    list_res = subprocess.run(
+        ["bash", str(selector), "--list", "--changed", "docs/a.md", *flags],
+        env=base_env, capture_output=True, text=True,
+    )
+    assert list_res.returncode == 0 and always_line in list_res.stdout.splitlines(), (flags, list_res.stdout, list_res.stderr)
+
+    for mode_args in (["--changed", "docs/a.md"], ["--unit-only", "--execute-plan", str(plan_path)]):
+        calls.unlink(missing_ok=True)
+        run_res = subprocess.run(
+            ["bash", str(selector), *mode_args, *flags],
+            env=base_env, capture_output=True, text=True,
+        )
+        actual = calls.read_text(encoding="utf-8").splitlines()
+        assert run_res.returncode == 0 and actual == expected_calls, (flags, mode_args, run_res.returncode, actual, run_res.stderr)
+SKIP_SYNC
+then test_pass; else test_fail "--skip-sync-check did not skip sync-check cleanly in focused mode"; fi
 
 test_case "focused unit-only selection excludes integration suites"
 unit_only_focused_plan="$(bash "$CI_CHANGED" --list --unit-only --skip-smoke --changed 'skills/skill-debug/SKILL.md' 2>&1 || true)"
@@ -338,7 +416,7 @@ test_case "GitHub CI exposes the focused and full unit tiers with a single SHA-b
 if grep -Fq 'unit-focused:' "$PROJECT_ROOT/.github/workflows/test.yml" &&
    grep -Fq 'unit-full:' "$PROJECT_ROOT/.github/workflows/test.yml" &&
    grep -Fq 'changed_plan: ${{ steps.classify.outputs.changed_plan }}' "$PROJECT_ROOT/.github/workflows/test.yml" &&
-   grep -Fq './scripts/ci-changed.sh --execute-plan "$RUNNER_TEMP/changed-scope-plan.json" --unit-only --skip-smoke' "$PROJECT_ROOT/.github/workflows/test.yml"; then
+   grep -Fq './scripts/ci-changed.sh --execute-plan "$RUNNER_TEMP/changed-scope-plan.json" --unit-only --skip-smoke --skip-sync-check' "$PROJECT_ROOT/.github/workflows/test.yml"; then
     test_pass
 else
     test_fail "GitHub CI no longer passes one SHA-bound plan from classify-changes to unit-focused"
