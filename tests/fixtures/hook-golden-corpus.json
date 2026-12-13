@@ -765,6 +765,63 @@
       }
     },
     {
+      "id": "safety-guard-backslash-newline-codex-deny",
+      "event": "PreToolUse",
+      "tool_name": "Bash",
+      "stdin": {
+        "tool_name": "Bash",
+        "cwd": "$WORKSPACE",
+        "tool_input": {
+          "command": "cod\\\nex \"review this module\""
+        }
+      },
+      "expected": {
+        "decision": "deny",
+        "reason_includes": ["codex exec"]
+      }
+    },
+    {
+      "id": "safety-guard-backslash-newline-gemini-deny",
+      "event": "PreToolUse",
+      "tool_name": "Bash",
+      "stdin": {
+        "tool_name": "Bash",
+        "cwd": "$WORKSPACE",
+        "tool_input": {
+          "command": "gem\\\nini -p \"explain this function\""
+        }
+      },
+      "expected": {
+        "decision": "deny",
+        "reason_includes": ["Gemini"]
+      }
+    },
+    {
+      "id": "safety-guard-scheduler-newdir-write-allow",
+      "event": "PreToolUse",
+      "tool_name": "Write",
+      "env": {
+        "OCTOPUS_JOB_ID": "golden-job-1"
+      },
+      "setup": {
+        "scheduler_job": {
+          "id": "golden-job-1",
+          "workspace": "$WORKSPACE"
+        }
+      },
+      "stdin": {
+        "tool_name": "Write",
+        "cwd": "$WORKSPACE",
+        "tool_input": {
+          "file_path": "$WORKSPACE/newdir/a.txt",
+          "content": "hello\n"
+        }
+      },
+      "expected": {
+        "decision": "allow"
+      }
+    },
+    {
       "id": "safety-guard-codex-deny-beats-careful-ask",
       "event": "PreToolUse",
       "tool_name": "Bash",

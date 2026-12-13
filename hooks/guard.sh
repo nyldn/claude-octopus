@@ -6,11 +6,11 @@ esac
 # Claude Octopus PreToolUse Safety Guard (E3, onFailure: block)
 #
 # Single isolated failure domain for all blocking PreToolUse safety gates:
-#   1. Direct provider CLI guard (codex, qwen, gemini)
+#   1. Direct provider CLI guard (codex, qwen, gemini) [Bash]
 #   2. Freeze mode boundary guard (Edit, Write, apply_patch)
-#   3. Scheduler security gate (when OCTOPUS_JOB_ID is set)
-#   4. Careful mode destructive Bash guard
-#   5. Provider routing validator (orchestrate.sh advisory)
+#   3. Scheduler security gate (when OCTOPUS_JOB_ID is set) [Bash]
+#   4. Careful mode destructive Bash guard [Bash]
+#   5. Provider routing validator (orchestrate.sh advisory) [Bash]
 #
 # On dormant hot paths (ordinary Bash/Edit/Write calls without active safety
 # state or matching triggers), this script uses pure Bash built-ins and exits 0
@@ -29,9 +29,21 @@ case "$_octo_guard_src" in
 esac
 
 # Read stdin once using Bash built-in read (zero external spawns).
+# With -d '', clean EOF always returns 1; status 0 means a raw NUL byte stopped
+# reading early, and >128 means the read timed out (stalled or oversized pipe).
+# Fail closed with exit 2 on any non-EOF read termination so truncated input can
+# never turn a blocking gate into an allow.
 INPUT=""
 if [[ ! -t 0 ]]; then
-    IFS= read -r -t 3 -d '' INPUT || true
+    _octo_read_rc=0
+    IFS= read -r -t 7 -d '' INPUT || _octo_read_rc=$?
+    if [[ "$_octo_read_rc" -eq 0 ]]; then
+        echo "[hook:guard.sh] stdin contained a NUL byte; blocking fail-closed" >&2
+        exit 2
+    elif [[ "$_octo_read_rc" -ne 1 ]]; then
+        echo "[hook:guard.sh] stdin read did not reach clean EOF (rc=${_octo_read_rc}); blocking fail-closed" >&2
+        exit 2
+    fi
 fi
 [[ -z "$INPUT" ]] && INPUT='{}'
 
@@ -74,22 +86,64 @@ _octo_guard_resolve_sid() {
     _GUARD_SID="${sid:-$$}"
 }
 
+# Resolve tool_name without spawning external tools on the unambiguous path.
+# Leaves _GUARD_TOOL empty on malformed JSON or ambiguous payloads so callers
+# can disambiguate with jq only when a gate is actually active.
+_GUARD_TOOL=""
+_GUARD_TOOL_RESOLVED=0
+_octo_guard_resolve_tool_fast() {
+    if [[ "$INPUT" == *'"tool_name"'* ]]; then
+        local rest="${INPUT#*'"tool_name"'}"
+        local pat='"tool_name"[[:space:]]*:[[:space:]]*"([^"\\]+)"'
+        if [[ "$INPUT" != *'\u'* && "$rest" != *'"tool_name"'* && "$INPUT" =~ $pat ]]; then
+            _GUARD_TOOL="${BASH_REMATCH[1]}"
+            _GUARD_TOOL_RESOLVED=1
+        fi
+    fi
+}
+
+_octo_guard_resolve_tool_jq() {
+    [[ "$_GUARD_TOOL_RESOLVED" -eq 1 ]] && return 0
+    _GUARD_TOOL_RESOLVED=1
+    if command -v jq >/dev/null 2>&1; then
+        _GUARD_TOOL=$(printf '%s' "$INPUT" | jq -r 'if type == "object" and (.tool_name | type == "string") then .tool_name else "" end' 2>/dev/null || true)
+    fi
+}
+
+_GUARD_FAILED_RC=0
+_GUARD_FAILED_HOOK=""
+
 _octo_guard_check() {
     local hook_script="$1"
     local out=""
     local rc=0
     out=$(printf '%s' "$INPUT" | "$hook_script") || rc=$?
     if [[ "$rc" -ne 0 ]]; then
-        [[ -n "$out" ]] && printf '%s\n' "$out"
-        exit "$rc"
+        # Record the failure but continue running remaining independent gates
+        # so an explicit policy decision (e.g. scheduler deny/block) still runs.
+        if [[ "$_GUARD_FAILED_RC" -eq 0 ]]; then
+            _GUARD_FAILED_RC="$rc"
+            _GUARD_FAILED_HOOK="${hook_script##*/}"
+        fi
+        return 0
     fi
     if [[ -n "$out" ]]; then
-        printf '%s\n' "$out"
-        exit 0
+        if [[ "$_GUARD_FAILED_RC" -eq 0 ]]; then
+            printf '%s\n' "$out"
+            exit 0
+        fi
+        # Do not downgrade an earlier safety-hook failure to ask or advisory.
+        case "$out" in
+            *'"permissionDecision":"deny"'*|*'"permissionDecision": "deny"'*|*'"decision":"block"'*|*'"decision": "block"'*)
+                printf '%s\n' "$out"
+                exit 0
+                ;;
+        esac
     fi
 }
 
 _octo_guard_resolve_sid
+_octo_guard_resolve_tool_fast
 
 _FREEZE_ACTIVE=0
 if [[ "${OCTO_FREEZE_MODE:-on}" != "off" && -f "/tmp/octopus-freeze-${_GUARD_SID}.txt" ]]; then
@@ -101,48 +155,99 @@ if [[ "${OCTO_CAREFUL_MODE:-on}" != "off" && -f "/tmp/octopus-careful-${_GUARD_S
     _CAREFUL_ACTIVE=1
 fi
 
+# Pure-Bash dormant fast exit: if no safety mode is active and neither "command"
+# nor a JSON unicode escape appears in stdin, no gate can match.
+if [[ "$_FREEZE_ACTIVE" -eq 0 && "$_CAREFUL_ACTIVE" -eq 0 && -z "${OCTOPUS_JOB_ID:-}" ]]; then
+    if [[ "$INPUT" != *'"command"'* && "$INPUT" != *'\u'* ]]; then
+        exit 0
+    fi
+fi
+
+# Disambiguate tool_name with jq only when needed (repeated tool_name or \u).
+if [[ "$_GUARD_TOOL_RESOLVED" -eq 0 ]]; then
+    _octo_guard_resolve_tool_jq
+fi
+
+_IS_EDIT_TOOL=0
+case "$_GUARD_TOOL" in
+    Edit|Write|apply_patch) _IS_EDIT_TOOL=1 ;;
+esac
+
 # Run checks in descending severity order (deny > block > ask > advisory allow)
 # so a higher-severity gate always wins over a lower-severity prompt or warning.
 
-# 1. Direct provider CLI guard (always deny when triggered).
-_octo_bs='\'
-_octo_sq="'"
-_octo_dq='"'
-_octo_stripped="${INPUT//"$_octo_bs"/}"
-_octo_stripped="${_octo_stripped//"$_octo_sq"/}"
-_octo_stripped="${_octo_stripped//"$_octo_dq"/}"
-case "$_octo_stripped" in
-    *codex*|*qwen*|*gemini*)
-        if [[ "$INPUT" == *'"command"'* || "$INPUT" == *'\u'* ]]; then
+# 1. Direct provider CLI guard (Bash only; always deny when triggered).
+# Avoid quadratic Bash parameter substitutions on non-Bash tools or large
+# payloads (>8 KB); delegate large Bash payloads directly to jq-backed guard.
+_octo_stripped=""
+_octo_stripped_ready=0
+if [[ "$_IS_EDIT_TOOL" -eq 0 ]]; then
+    if [[ "$INPUT" == *'"command"'* || "$INPUT" == *'\u'* ]]; then
+        if [[ "${#INPUT}" -gt 8192 || "$INPUT" == *'\u'* ]]; then
             _octo_guard_check "$_HOOK_DIR/codex-exec-guard.sh"
+        else
+            _octo_nl='\n'
+            _octo_cr='\r'
+            _octo_bs='\'
+            _octo_sq="'"
+            _octo_dq='"'
+            _octo_stripped="${INPUT//"$_octo_nl"/}"
+            _octo_stripped="${_octo_stripped//"$_octo_cr"/}"
+            _octo_stripped="${_octo_stripped//"$_octo_bs"/}"
+            _octo_stripped="${_octo_stripped//"$_octo_sq"/}"
+            _octo_stripped="${_octo_stripped//"$_octo_dq"/}"
+            _octo_stripped_ready=1
+            case "$_octo_stripped" in
+                *codex*|*qwen*|*gemini*)
+                    _octo_guard_check "$_HOOK_DIR/codex-exec-guard.sh"
+                    ;;
+            esac
         fi
-        ;;
-    *)
-        if [[ "$INPUT" == *'\u'* ]]; then
-            _octo_guard_check "$_HOOK_DIR/codex-exec-guard.sh"
-        fi
-        ;;
-esac
+    fi
+fi
 
-# 2. Freeze mode boundary guard (always deny when triggered).
-if [[ "$_FREEZE_ACTIVE" -eq 1 ]]; then
+# 2. Freeze mode boundary guard (Edit/Write/apply_patch or malformed JSON; never
+# blocks Bash so /octo:unfreeze recovery stays reachable if Python is unavailable).
+if [[ "$_FREEZE_ACTIVE" -eq 1 && "$_GUARD_TOOL" != "Bash" ]]; then
     _octo_guard_check "$_HOOK_DIR/freeze-check.sh"
 fi
 
-# 3. Scheduler security gate (deny or block when OCTOPUS_JOB_ID is set).
-if [[ -n "${OCTOPUS_JOB_ID:-}" ]]; then
+# 3. Scheduler security gate (Bash or malformed JSON when OCTOPUS_JOB_ID is set,
+# preserving origin/main scope).
+if [[ -n "${OCTOPUS_JOB_ID:-}" && "$_IS_EDIT_TOOL" -eq 0 ]]; then
     _octo_guard_check "$_HOOK_DIR/scheduler-security-gate.sh"
 fi
 
-# 4. Careful mode destructive Bash guard (ask under Claude, deny under Codex or invalid JSON).
-if [[ "$_CAREFUL_ACTIVE" -eq 1 ]]; then
+# 4. Careful mode destructive Bash guard (Bash or malformed JSON; never blocks
+# Edit/Write if Python is unavailable).
+if [[ "$_CAREFUL_ACTIVE" -eq 1 && "$_IS_EDIT_TOOL" -eq 0 ]]; then
     _octo_guard_check "$_HOOK_DIR/careful-check.sh"
 fi
 
-# 5. Provider routing validator (advisory stdout for orchestrate.sh invocations).
-if [[ "$_octo_stripped" == *orchestrate.sh* || "$INPUT" == *'\u'* ]]; then
+# If any delegated blocking gate failed and no later gate emitted an explicit
+# deny/block decision, block fail-closed with exit 2 (enforced on all Claude
+# Code versions, both pre- and post-onFailure support).
+if [[ "$_GUARD_FAILED_RC" -ne 0 ]]; then
+    printf '[hook:guard.sh] delegated safety hook %s failed (exit %s); blocking fail-closed\n' \
+        "$_GUARD_FAILED_HOOK" "$_GUARD_FAILED_RC" >&2
+    exit 2
+fi
+
+# 5. Provider routing validator (Bash advisory stdout for orchestrate.sh).
+if [[ "$_IS_EDIT_TOOL" -eq 0 ]]; then
     if [[ "$INPUT" == *'"command"'* || "$INPUT" == *'\u'* ]]; then
-        printf '%s' "$INPUT" | "$_HOOK_DIR/provider-routing-validator.sh"
+        _octo_run_routing=0
+        if [[ "$_octo_stripped_ready" -eq 1 ]]; then
+            [[ "$_octo_stripped" == *orchestrate.sh* ]] && _octo_run_routing=1
+        elif [[ "$INPUT" == *orchestrate.sh* || "$INPUT" == *'\u'* ]]; then
+            _octo_run_routing=1
+        fi
+        if [[ "$_octo_run_routing" -eq 1 ]]; then
+            if ! printf '%s' "$INPUT" | "$_HOOK_DIR/provider-routing-validator.sh"; then
+                echo "[hook:guard.sh] provider-routing-validator.sh failed; blocking fail-closed" >&2
+                exit 2
+            fi
+        fi
     fi
 fi
 
