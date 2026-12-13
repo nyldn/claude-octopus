@@ -46,8 +46,9 @@ exclusive through evaluation. Run the approved project checks between two
 inspections. Stop on any test failure or identity change. Use the same base
 and preparation digest for an evaluation retry with a fresh output directory.
 
-Both stages use the current directory or an explicit `--dir`. Use the normal
-Git index throughout. Replace `npm test` with the project's trusted command.
+Both stages use the current directory or an explicit `--dir`, even when
+`OCTOPUS_PROJECT_DIR` is set. Use the normal Git index throughout.
+Replace `npm test` with the project's trusted command.
 
 ```sh
 set -e
