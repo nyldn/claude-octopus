@@ -1316,7 +1316,7 @@ for saved_maturity in skeleton draft; do
     fi
 done
 
-for startup_phase in maturity metadata approval; do
+for startup_phase in maturity metadata approval ci-handoff; do
     test_case "Factory stops when the saved specification changes during startup ($startup_phase)"
     if (
         source "$PROJECT_ROOT/scripts/lib/factory-spec.sh"
@@ -1346,8 +1346,17 @@ for startup_phase in maturity metadata approval; do
                 printf '\n' >> "${archives[0]}"
             fi
         }
+        echo() {
+            if [[ "$startup_phase" == ci-handoff && "$*" == *'Satisfaction target: '* ]]; then
+                local archives=(.octo/factory/*/spec.md)
+                printf '\n' >> "${archives[0]}" || return 1
+            fi
+            builtin echo "$@"
+        }
+        ci_mode=false
+        [[ "$startup_phase" != ci-handoff ]] || ci_mode=true
         rc=0
-        factory_run spec.md 0.20 0 false > output 2>&1 || rc=$?
+        factory_run spec.md 0.20 0 "$ci_mode" > output 2>&1 || rc=$?
         archives=(.octo/factory/*/spec.md)
         [[ "$rc" == 1 && ! -e provider-called && ${#archives[@]} == 1 ]] &&
             grep -Fq 'missing or changed saved specification' output &&
@@ -1360,10 +1369,14 @@ for startup_phase in maturity metadata approval; do
                     grep -Fq 'Changed after metadata was saved' "${archives[0]}" &&
                         [[ ! -e approval-requested && -f "${archives[0]%/*}/session.json" ]]
                     ;;
-                approval)
+                approval|ci-handoff)
                     printf '\n' >> spec.md
-                    [[ -e approval-requested && -f "${archives[0]%/*}/session.json" ]] &&
-                        cmp -s spec.md "${archives[0]}"
+                    if [[ "$startup_phase" == approval ]]; then
+                        [[ -e approval-requested ]] || exit 1
+                    else
+                        [[ ! -e approval-requested ]] || exit 1
+                    fi
+                    [[ -f "${archives[0]%/*}/session.json" ]] && cmp -s spec.md "${archives[0]}"
                     ;;
             esac
     ); then
