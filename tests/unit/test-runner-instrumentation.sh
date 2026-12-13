@@ -1769,4 +1769,71 @@ else
     test_fail "incomplete trailing cases_jsonl record was advertised as-is"
 fi
 
+test_case "node-case-reporter skips file-level container when invoked with a relative path"
+REL_NODE_DIR="$TEST_TMP_DIR/rel-node"
+mkdir -p "$REL_NODE_DIR/unit"
+cat > "$REL_NODE_DIR/unit/sample.test.mjs" <<'EOF'
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+test('unit/sample.test.mjs', () => {
+    assert.equal(1 + 1, 2);
+});
+
+test('single relative case', () => {
+    assert.equal(2 + 2, 4);
+});
+EOF
+REL_CASES="$TEST_TMP_DIR/rel-cases.jsonl"
+REL_LAST="$TEST_TMP_DIR/rel-last.json"
+if (
+    cd "$REL_NODE_DIR"
+    NODE_OPTIONS= OCTO_CASE_TIMING_FILE="$REL_CASES" OCTO_LAST_CASE_FILE="$REL_LAST" \
+        node --import "$PROJECT_ROOT/tests/helpers/node-case-reporter.mjs" \
+            --test-reporter "$PROJECT_ROOT/tests/helpers/node-case-reporter.mjs" \
+            --test unit/sample.test.mjs >/dev/null 2>&1
+) && python3 -I -S - "$REL_CASES" "$REL_LAST" <<'PY'
+import json, sys
+
+cases = [json.loads(line) for line in open(sys.argv[1], encoding="utf-8") if line.strip()]
+names = [c["case_name"] for c in cases]
+assert names == ["unit/sample.test.mjs", "single relative case"], f"expected real named case + control (no file container), got {cases}"
+assert all(c["status"] == "pass" for c in cases), cases
+last = json.loads(open(sys.argv[2], encoding="utf-8").read())
+assert last == "single relative case", last
+PY
+then
+    test_pass
+else
+    test_fail "relative-path node --test emitted file-level container or dropped named case"
+fi
+
+test_case "cleanup_now_ms returns monotonic milliseconds with and without /proc/uptime"
+if python3 -I -S - "$PROJECT_ROOT/tests/run-all-tests.sh" <<'PY'
+import re
+import subprocess
+import sys
+
+runner_src = open(sys.argv[1], encoding="utf-8").read()
+match = re.search(r'^cleanup_now_ms\(\) \{\n.*?\n\}', runner_src, re.M | re.S)
+assert match, "cleanup_now_ms not found"
+fn_body = match.group(0)
+
+# Direct call (uses /proc/uptime on Linux, perl/python fallback on macOS).
+out1 = subprocess.check_output(["bash", "-c", fn_body + "\ncleanup_now_ms\nsleep 0.02\ncleanup_now_ms"], text=True).splitlines()
+assert len(out1) == 2 and all(x.isdigit() for x in out1), out1
+assert int(out1[1]) >= int(out1[0]), out1
+
+# Exercise the non-/proc fallback branch explicitly (simulating macOS/BSD).
+no_proc_body = fn_body.replace("/proc/uptime", "/nonexistent/proc/uptime")
+out2 = subprocess.check_output(["bash", "-c", no_proc_body + "\ncleanup_now_ms\nsleep 0.02\ncleanup_now_ms"], text=True).splitlines()
+assert len(out2) == 2 and all(x.isdigit() for x in out2), out2
+assert int(out2[1]) >= int(out2[0]), out2
+PY
+then
+    test_pass
+else
+    test_fail "cleanup_now_ms failed monotonic check or non-/proc fallback"
+fi
+
 test_summary

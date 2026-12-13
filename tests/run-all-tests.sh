@@ -296,11 +296,12 @@ suite_alive_fast() {
 }
 
 # Monotonic millisecond clock for cancellation deadline accounting (never reads
-# wall-clock EPOCHREALTIME and never forks python3 per tick, which would burn
-# run-ci-step.py's 500ms SIGKILL grace on macOS). Returns empty string if no
-# zero-fork monotonic clock exists, letting callers fall back to finite tick caps.
+# wall-clock EPOCHREALTIME). Fast-paths Linux /proc/uptime with zero forks and
+# falls back to perl Time::HiRes or python3 time.monotonic on macOS/BSD within
+# run-ci-step.py's 2s SIGKILL grace. Returns empty string if no monotonic clock
+# exists, letting callers fall back to finite tick caps.
 cleanup_now_ms() {
-    local up="" secs="" cs=""
+    local up="" secs="" cs="" mono=""
     if [[ -r /proc/uptime ]]; then
         IFS=' ' read -r up _ < /proc/uptime 2>/dev/null || up=""
         if [[ "$up" == *.* ]]; then
@@ -312,6 +313,20 @@ cleanup_now_ms() {
                 echo $(( 10#$secs * 1000 + 10#$cs * 10 ))
                 return 0
             fi
+        fi
+    fi
+    if command -v perl >/dev/null 2>&1; then
+        mono="$(perl -MTime::HiRes=clock_gettime,CLOCK_MONOTONIC -e 'printf "%d\n", clock_gettime(CLOCK_MONOTONIC) * 1000' 2>/dev/null || true)"
+        if [[ "$mono" =~ ^[0-9]+$ ]]; then
+            printf '%s\n' "$mono"
+            return 0
+        fi
+    fi
+    if command -v python3 >/dev/null 2>&1; then
+        mono="$(python3 -I -S -c 'import time; print(int(time.monotonic() * 1000))' 2>/dev/null || true)"
+        if [[ "$mono" =~ ^[0-9]+$ ]]; then
+            printf '%s\n' "$mono"
+            return 0
         fi
     fi
 }
@@ -748,7 +763,7 @@ cleanup_split_pids() {
 # record the interruption, and exit. Atomic noclobber lock ($int_file.lock) is
 # acquired in-process so neither leader nor cleanup can deadlock on group TERM.
 # Enforces a cumulative 280ms deadline so final SIGKILL + record write always
-# finish well before run-ci-step.py's 500ms supervisor SIGKILL grace expires.
+# finish well before run-ci-step.py's 2s supervisor SIGKILL grace expires.
 cleanup_interrupted_suite() {
     local pid="$ACTIVE_CHILD_PID" use_pgid="$ACTIVE_USE_PGID" int_file="$ACTIVE_INT_FILE"
     local verified_pgid="$ACTIVE_VERIFIED_PGID"
@@ -1664,13 +1679,13 @@ discover_tests() {
                 find "$dir" -maxdepth 1 \( -name 'test-*.sh' -o -name '*.test.mjs' -type f \) -print0
             else
                 find "$dir" -maxdepth 1 -name 'test-*.sh' -print0
-            fi | sort -z
+            fi | LC_ALL=C sort -z
         )
         # Also pick up validate-*.sh at root level
         if [[ "$dir" == "$SCRIPT_DIR" ]]; then
             while IFS= read -r -d '' f; do
                 files+=("$f")
-            done < <(find "$dir" -maxdepth 1 -name 'validate-*.sh' -print0 | sort -z)
+            done < <(find "$dir" -maxdepth 1 -name 'validate-*.sh' -print0 | LC_ALL=C sort -z)
         fi
         # Guarded: bash 3.2 treats an empty array as unbound under set -u.
         [[ ${#files[@]} -eq 0 ]] || printf '%s\n' "${files[@]}"
@@ -2145,7 +2160,8 @@ if [[ -n "$REPORT_JSONL" ]]; then
             exit 2
         fi
     done
-    if [[ -L "$REPORT_JSONL" || -L "$REPORT_JSONL.cases" || -L "$REPORT_JSONL.logs" ]]; then
+    if [[ -L "$REPORT_JSONL" || -L "$REPORT_JSONL.cases" ]] ||
+       { [[ "$JOBS" -gt 1 || -n "$SUITE_TIMEOUT" ]] && [[ -L "$REPORT_JSONL.logs" ]]; }; then
         echo -e "${RED}Cannot write --report-jsonl file (symlinks are refused): $REPORT_JSONL${NC}" >&2
         exit 2
     fi
