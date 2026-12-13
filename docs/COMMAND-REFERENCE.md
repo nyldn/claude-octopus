@@ -1181,7 +1181,9 @@ Factory compares the recorded weighted score with the target before assigning a
 verdict. A remediation retry invalidates the previous attempt's score before
 changing or re-evaluating source.
 Factory keeps the previous holdout response in `holdout-results-before-retry-N.md`.
-The current `holdout-results.md` appears once the retry returns an evaluation.
+Factory writes the current `holdout-results.md` only after it validates the
+evaluation's score and any scenario verdicts. A rejected evaluation is saved in
+`holdout-rejected.md` for diagnosis.
 If the previous holdout response is missing, unreadable, blank, or cannot be
 archived, Factory stops before dispatching a retry and preserves the previous
 attempt's score.

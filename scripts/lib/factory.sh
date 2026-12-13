@@ -271,9 +271,24 @@ After all scenarios, output:
         return 1
     fi
 
-    echo "$eval_result" > "$run_dir/holdout-results.md" || return 1
+    local holdout_score
+    if ! holdout_score=$(_factory_score_holdout_evaluation "$eval_result" "$holdout_content" "$holdout_count"); then
+        # Keep the rejected reply for diagnosis without overwriting accepted evidence.
+        if ! printf '%s\n' "$eval_result" > "$run_dir/holdout-rejected.md"; then
+            log ERROR "Could not save the rejected Factory holdout evaluation in $run_dir"
+        fi
+        return 1
+    fi
+    if ! printf '%s\n' "$eval_result" > "$run_dir/holdout-results.md"; then
+        log ERROR "Could not save Factory holdout results in $run_dir"
+        return 1
+    fi
+    log INFO "Holdout test score: $holdout_score"
+    printf '%s\n' "$holdout_score"
+}
 
-    # Extract score from evaluation
+_factory_score_holdout_evaluation() {
+    local eval_result="$1" holdout_content="$2" holdout_count="$3"
     local holdout_score
     holdout_score=$(printf '%s\n' "$eval_result" | awk '
         {
@@ -344,8 +359,7 @@ After all scenarios, output:
         return 1
     fi
 
-    log INFO "Holdout test score: $holdout_score"
-    echo "$holdout_score"
+    printf '%s\n' "$holdout_score"
 }
 
 _factory_saved_spec_matches() {
