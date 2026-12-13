@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -196,13 +197,30 @@ function codePointLength(str) {
 }
 
 /**
- * Parse top-level YAML frontmatter scalars from a SKILL.md document, including
- * folded (`>`, `>-`, `>+`) and literal (`|`, `|-`, `|+`) multiline block scalars.
- * Returns null if frontmatter delimiters are missing or a quoted scalar is unclosed.
- * @param {string} raw
- * @returns {{ name: string, description: string, frontmatter: string } | null}
+ * Trim only YAML horizontal whitespace (ASCII space and tab), preserving Unicode
+ * characters such as U+00A0 non-breaking space that are valid scalar content.
+ * @param {string} str
+ * @returns {string}
  */
-export function parseSkillFrontmatter(raw) {
+function trimYamlHorizontal(str) {
+    return str.replace(/^[ \t]+|[ \t]+$/g, '');
+}
+
+/**
+ * Trim trailing YAML horizontal whitespace (ASCII space and tab) only.
+ * @param {string} str
+ * @returns {string}
+ */
+function trimYamlHorizontalEnd(str) {
+    return str.replace(/[ \t]+$/, '');
+}
+
+/**
+ * Extract the raw YAML frontmatter text between leading `---\n` and `\n---\n`.
+ * @param {string} raw
+ * @returns {string | null}
+ */
+function extractFrontmatterText(raw) {
     const normalized = raw.replace(/\r\n/g, '\n');
     if (!normalized.startsWith('---\n')) {
         return null;
@@ -211,13 +229,179 @@ export function parseSkillFrontmatter(raw) {
     if (endIdx === -1) {
         return null;
     }
-    const frontmatter = normalized.slice(4, endIdx);
+    return normalized.slice(4, endIdx);
+}
+
+const HAS_PYYAML = (() => {
+    const probe = spawnSync('python3', ['-c', 'import yaml'], {
+        encoding: 'utf8',
+        env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1' },
+    });
+    return probe.status === 0;
+})();
+
+const PYYAML_BATCH_SCRIPT = [
+    'import json, sys, yaml',
+    'items = json.load(sys.stdin)',
+    'out = []',
+    'for raw in items:',
+    '    try:',
+    '        data = yaml.safe_load(raw)',
+    '    except Exception:',
+    '        out.append(None)',
+    '        continue',
+    '    if not isinstance(data, dict):',
+    '        out.append(None)',
+    '        continue',
+    '    name = data.get("name", "")',
+    '    desc = data.get("description", "")',
+    '    if name is None:',
+    '        name = ""',
+    '    if desc is None:',
+    '        desc = ""',
+    '    if not isinstance(name, str) or not isinstance(desc, str):',
+    '        out.append(None)',
+    '        continue',
+    '    out.append({"name": name, "description": desc})',
+    'json.dump(out, sys.stdout)',
+].join('\n');
+
+/**
+ * Parse a batch of YAML frontmatter strings via PyYAML in one Python invocation.
+ * Returns null if Python/PyYAML fails to run.
+ * @param {string[]} frontmatters
+ * @returns {Array<{ name: string, description: string } | null> | null}
+ */
+function parseFrontmattersWithPyYaml(frontmatters) {
+    if (!HAS_PYYAML || frontmatters.length === 0) {
+        return null;
+    }
+    const res = spawnSync('python3', ['-c', PYYAML_BATCH_SCRIPT], {
+        input: JSON.stringify(frontmatters),
+        encoding: 'utf8',
+        maxBuffer: 16 * 1024 * 1024,
+        env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1' },
+    });
+    if (res.status !== 0 || !res.stdout) {
+        return null;
+    }
+    try {
+        const parsed = JSON.parse(res.stdout);
+        return Array.isArray(parsed) && parsed.length === frontmatters.length ? parsed : null;
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * Parse a YAML block scalar starting at line `headerLineIdx` given `headerNoComment`.
+ * @param {string[]} lines
+ * @param {number} headerLineIdx
+ * @param {string} headerNoComment
+ * @returns {string}
+ */
+function parseYamlBlockScalar(lines, headerLineIdx, headerNoComment) {
+    const folded = headerNoComment.startsWith('>');
+    const chompStrip = headerNoComment.includes('-');
+    const chompKeep = headerNoComment.includes('+');
+    const explicitIndentMatch = headerNoComment.match(/(\d+)/);
+    const explicitIndent = explicitIndentMatch ? Number.parseInt(explicitIndentMatch[1], 10) : null;
+    /** @type {Array<{ raw: string, spaceOnly: boolean }>} */
+    const rawBlockLines = [];
+    let baseIndent = explicitIndent;
+    for (let j = headerLineIdx + 1; j < lines.length; j += 1) {
+        const line = lines[j];
+        if (/^[ ]*$/.test(line)) {
+            rawBlockLines.push({ raw: line, spaceOnly: true });
+            continue;
+        }
+        const indentMatch = line.match(/^([ ]+)/);
+        if (!indentMatch) {
+            break;
+        }
+        if (baseIndent === null) {
+            baseIndent = indentMatch[1].length;
+        }
+        if (indentMatch[1].length < baseIndent) {
+            break;
+        }
+        rawBlockLines.push({ raw: line, spaceOnly: false });
+    }
+    if (baseIndent === null) {
+        return chompKeep ? '\n'.repeat(rawBlockLines.length) : '';
+    }
+    const effectiveIndent = baseIndent;
+    /** @type {string[]} */
+    const blockLines = rawBlockLines.map((entry) => {
+        if (entry.spaceOnly && entry.raw.length <= effectiveIndent) {
+            return '';
+        }
+        return entry.raw.slice(effectiveIndent);
+    });
+    let trailingBlanks = 0;
+    while (blockLines.length > 0 && blockLines[blockLines.length - 1] === '') {
+        blockLines.pop();
+        trailingBlanks += 1;
+    }
+    if (blockLines.length === 0) {
+        return chompKeep ? '\n'.repeat(trailingBlanks) : '';
+    }
+    let joined;
+    if (folded) {
+        const parts = [];
+        let blankRun = 0;
+        let prevMoreIndented = false;
+        for (let k = 0; k < blockLines.length; k += 1) {
+            const cur = blockLines[k];
+            if (cur === '') {
+                blankRun += 1;
+            } else {
+                const curMoreIndented = /^[ \t]/.test(cur);
+                if (parts.length === 0) {
+                    if (blankRun > 0) {
+                        parts.push('\n'.repeat(blankRun));
+                    }
+                } else if (prevMoreIndented || curMoreIndented) {
+                    parts.push('\n'.repeat(blankRun + 1));
+                } else if (blankRun > 0) {
+                    parts.push('\n'.repeat(blankRun));
+                } else {
+                    parts.push(' ');
+                }
+                blankRun = 0;
+                prevMoreIndented = curMoreIndented;
+                parts.push(cur);
+            }
+        }
+        joined = parts.join('');
+    } else {
+        joined = blockLines.join('\n');
+    }
+    if (chompStrip) {
+        return joined;
+    }
+    if (chompKeep) {
+        return `${joined}\n${'\n'.repeat(trailingBlanks)}`;
+    }
+    return `${joined}\n`;
+}
+
+/**
+ * Pure-JS fallback frontmatter parser used when PyYAML is unavailable (e.g. bare Windows).
+ * @param {string} raw
+ * @returns {{ name: string, description: string, frontmatter: string } | null}
+ */
+export function parseSkillFrontmatterJs(raw) {
+    const frontmatter = extractFrontmatterText(raw);
+    if (frontmatter === null) {
+        return null;
+    }
     const lines = frontmatter.split('\n');
 
     /**
      * Read a single-line or multiline YAML scalar for a top-level key.
      * @param {string} key
-     * @returns {string}
+     * @returns {string | null}
      */
     const readScalar = (key) => {
         const prefixRe = new RegExp(`^${key}:(?:[ \\t]*(.*))?$`);
@@ -226,106 +410,17 @@ export function parseSkillFrontmatter(raw) {
             if (!match) {
                 continue;
             }
-            const rest = (match[1] || '').trim();
-            const headerNoComment = rest.replace(/[ \t]+#.*$/, '').trimEnd();
-            // Multiline YAML block scalar (`>`, `>-`, `>+`, `|`, `|-`, `|+`, with optional indent indicator / comment)
+            const rest = trimYamlHorizontal(match[1] || '');
+            const headerNoComment = trimYamlHorizontalEnd(rest.replace(/[ \t]+#.*$/, ''));
             if (/^[>|](?:[+-]?\d*|\d*[+-]?)$/.test(headerNoComment)) {
-                const folded = headerNoComment.startsWith('>');
-                const chompStrip = headerNoComment.includes('-');
-                const chompKeep = headerNoComment.includes('+');
-                const explicitIndentMatch = headerNoComment.match(/(\d+)/);
-                const explicitIndent = explicitIndentMatch ? Number.parseInt(explicitIndentMatch[1], 10) : null;
-                /** @type {Array<{ raw: string, spaceOnly: boolean }>} */
-                const rawBlockLines = [];
-                let baseIndent = explicitIndent;
-                for (let j = i + 1; j < lines.length; j += 1) {
-                    const line = lines[j];
-                    if (/^[ ]*$/.test(line)) {
-                        rawBlockLines.push({ raw: line, spaceOnly: true });
-                        continue;
-                    }
-                    const indentMatch = line.match(/^([ ]+)/);
-                    if (!indentMatch) {
-                        break;
-                    }
-                    if (baseIndent === null) {
-                        baseIndent = indentMatch[1].length;
-                    }
-                    if (indentMatch[1].length < baseIndent) {
-                        break;
-                    }
-                    rawBlockLines.push({ raw: line, spaceOnly: false });
-                }
-                if (baseIndent === null) {
-                    // No non-space content line appeared and no explicit indent indicator was given:
-                    // YAML treats all space-only lines in an empty block as trailing empty lines.
-                    return chompKeep ? '\n'.repeat(rawBlockLines.length) : '';
-                }
-                const effectiveIndent = baseIndent;
-                // Only lines containing <= effectiveIndent spaces (and no tabs/content) are blank lines.
-                // Space-only lines wider than effectiveIndent preserve their extra spaces as more-indented content.
-                /** @type {string[]} */
-                const blockLines = rawBlockLines.map((entry) => {
-                    if (entry.spaceOnly && entry.raw.length <= effectiveIndent) {
-                        return '';
-                    }
-                    return entry.raw.slice(effectiveIndent);
-                });
-                let trailingBlanks = 0;
-                while (blockLines.length > 0 && blockLines[blockLines.length - 1] === '') {
-                    blockLines.pop();
-                    trailingBlanks += 1;
-                }
-                if (blockLines.length === 0) {
-                    return chompKeep ? '\n'.repeat(trailingBlanks) : '';
-                }
-                let joined;
-                if (folded) {
-                    const parts = [];
-                    let blankRun = 0;
-                    let prevMoreIndented = false;
-                    for (let k = 0; k < blockLines.length; k += 1) {
-                        const cur = blockLines[k];
-                        if (cur === '') {
-                            blankRun += 1;
-                        } else {
-                            const curMoreIndented = /^[ \t]/.test(cur);
-                            if (parts.length === 0) {
-                                if (blankRun > 0) {
-                                    parts.push('\n'.repeat(blankRun));
-                                }
-                            } else if (prevMoreIndented || curMoreIndented) {
-                                // YAML 1.2 §8.1.3: line breaks surrounding more-indented lines are preserved verbatim.
-                                parts.push('\n'.repeat(blankRun + 1));
-                            } else if (blankRun > 0) {
-                                parts.push('\n'.repeat(blankRun));
-                            } else {
-                                parts.push(' ');
-                            }
-                            blankRun = 0;
-                            prevMoreIndented = curMoreIndented;
-                            parts.push(cur);
-                        }
-                    }
-                    joined = parts.join('');
-                } else {
-                    joined = blockLines.join('\n');
-                }
-                if (chompStrip) {
-                    return joined;
-                }
-                if (chompKeep) {
-                    return `${joined}\n${'\n'.repeat(trailingBlanks)}`;
-                }
-                return `${joined}\n`;
+                return parseYamlBlockScalar(lines, i, headerNoComment);
             }
 
-            // Plain or quoted scalar (including leading/trailing comments, multiline continuations, and blank lines)
             let val = rest;
             let quotedDouble = val.startsWith('"');
             let quotedSingle = val.startsWith("'");
             if (!quotedDouble && !quotedSingle) {
-                val = val.replace(/(?:^|[ \t]+)#.*$/, '').trimEnd();
+                val = trimYamlHorizontalEnd(val.replace(/(?:^|[ \t]+)#.*$/, ''));
             }
             const isClosed = () => (quotedDouble && extractClosedQuotedScalar(val, '"') !== null)
                 || (quotedSingle && extractClosedQuotedScalar(val, "'") !== null);
@@ -344,23 +439,27 @@ export function parseSkillFrontmatter(raw) {
                     if (!/^[ \t]+/.test(line)) {
                         break;
                     }
-                    const trimmed = line.trim();
+                    const trimmed = trimYamlHorizontal(line);
                     if (!quotedDouble && !quotedSingle && trimmed.startsWith('#')) {
                         break;
                     }
                     if (val === '') {
+                        const nextHeader = trimYamlHorizontalEnd(trimmed.replace(/[ \t]+#.*$/, ''));
+                        if (/^[>|](?:[+-]?\d*|\d*[+-]?)$/.test(nextHeader)) {
+                            return parseYamlBlockScalar(lines, j, nextHeader);
+                        }
                         val = trimmed;
                         quotedDouble = val.startsWith('"');
                         quotedSingle = val.startsWith("'");
                         if (!quotedDouble && !quotedSingle) {
-                            val = val.replace(/(?:^|[ \t]+)#.*$/, '').trimEnd();
+                            val = trimYamlHorizontalEnd(val.replace(/(?:^|[ \t]+)#.*$/, ''));
                         }
                     } else if (quotedDouble && endsWithEscapedNewline(val)) {
                         val = `${val.slice(0, -1)}${blankRun > 0 ? '\n'.repeat(blankRun) : ''}${trimmed}`;
                     } else if (quotedDouble || quotedSingle) {
                         val = `${val}${blankRun > 0 ? '\n'.repeat(blankRun) : ' '}${trimmed}`;
                     } else {
-                        const plainPart = trimmed.replace(/[ \t]+#.*$/, '').trimEnd();
+                        const plainPart = trimYamlHorizontalEnd(trimmed.replace(/[ \t]+#.*$/, ''));
                         const hadComment = plainPart.length !== trimmed.length;
                         if (plainPart) {
                             val = `${val}${blankRun > 0 ? '\n'.repeat(blankRun) : ' '}${plainPart}`;
@@ -405,6 +504,25 @@ export function parseSkillFrontmatter(raw) {
         description,
         frontmatter,
     };
+}
+
+/**
+ * Parse top-level YAML frontmatter scalars from a SKILL.md document, using
+ * PyYAML when available and falling back to the zero-dep JS parser otherwise.
+ * @param {string} raw
+ * @returns {{ name: string, description: string, frontmatter: string } | null}
+ */
+export function parseSkillFrontmatter(raw) {
+    const frontmatter = extractFrontmatterText(raw);
+    if (frontmatter === null) {
+        return null;
+    }
+    const pyBatch = parseFrontmattersWithPyYaml([frontmatter]);
+    if (pyBatch !== null) {
+        const entry = pyBatch[0];
+        return entry ? { ...entry, frontmatter } : null;
+    }
+    return parseSkillFrontmatterJs(raw);
 }
 
 /**
@@ -474,6 +592,8 @@ export function assertPortableSkillsBudget(portableDir, codexDir) {
     }
 
     let totalBytes = 0;
+    /** @type {Array<{ rel: string, raw: string, frontmatter: string }>} */
+    const skillDocs = [];
     for (const rel of allFiles) {
         const abs = path.join(portableDir, ...rel.split('/'));
         assert.equal(
@@ -507,30 +627,40 @@ export function assertPortableSkillsBudget(portableDir, codexDir) {
         );
 
         if (rel.endsWith('/SKILL.md') || rel === 'SKILL.md') {
-            const parsed = parseSkillFrontmatter(raw);
-            assert.ok(parsed, `portable-skills/${rel} must start with valid YAML frontmatter`);
-            const nameLen = codePointLength(parsed.name);
-            const descLen = codePointLength(parsed.description);
-            assert.ok(
-                nameLen > 0 && nameLen <= MAX_SKILL_NAME_CHARS,
-                `portable-skills/${rel} frontmatter name length invalid: ${nameLen}`,
-            );
-            assert.match(parsed.name, /^[a-zA-Z0-9_-]+$/, `portable-skills/${rel} name must stay Agent-Skills portable`);
-            assert.ok(
-                descLen > 0 && descLen <= MAX_SKILL_DESCRIPTION_CHARS,
-                `portable-skills/${rel} description length ${descLen} exceeds limit (1..${MAX_SKILL_DESCRIPTION_CHARS})`,
-            );
-            assert.match(
-                parsed.frontmatter,
-                /^disable-model-invocation:\s*true$/m,
-                `portable-skills/${rel} frontmatter must keep disable-model-invocation: true for explicit-only activation`,
-            );
-            assert.equal(
-                parsed.frontmatter.includes('allow_implicit_invocation'),
-                false,
-                `portable-skills/${rel} frontmatter must not leak Codex-only allow_implicit_invocation`,
-            );
+            const frontmatter = extractFrontmatterText(raw);
+            assert.notEqual(frontmatter, null, `portable-skills/${rel} must start with valid YAML frontmatter`);
+            skillDocs.push({ rel, raw, frontmatter: /** @type {string} */ (frontmatter) });
         }
+    }
+
+    const pyBatch = parseFrontmattersWithPyYaml(skillDocs.map((d) => d.frontmatter));
+    for (let idx = 0; idx < skillDocs.length; idx += 1) {
+        const { rel, raw, frontmatter } = skillDocs[idx];
+        const parsed = pyBatch !== null
+            ? (pyBatch[idx] ? { ...pyBatch[idx], frontmatter } : null)
+            : parseSkillFrontmatterJs(raw);
+        assert.ok(parsed, `portable-skills/${rel} must start with valid YAML frontmatter`);
+        const nameLen = codePointLength(parsed.name);
+        const descLen = codePointLength(parsed.description);
+        assert.ok(
+            nameLen > 0 && nameLen <= MAX_SKILL_NAME_CHARS,
+            `portable-skills/${rel} frontmatter name length invalid: ${nameLen}`,
+        );
+        assert.match(parsed.name, /^[a-zA-Z0-9_-]+$/, `portable-skills/${rel} name must stay Agent-Skills portable`);
+        assert.ok(
+            descLen > 0 && descLen <= MAX_SKILL_DESCRIPTION_CHARS,
+            `portable-skills/${rel} description length ${descLen} exceeds limit (1..${MAX_SKILL_DESCRIPTION_CHARS})`,
+        );
+        assert.match(
+            parsed.frontmatter,
+            /^disable-model-invocation:\s*true$/m,
+            `portable-skills/${rel} frontmatter must keep disable-model-invocation: true for explicit-only activation`,
+        );
+        assert.equal(
+            parsed.frontmatter.includes('allow_implicit_invocation'),
+            false,
+            `portable-skills/${rel} frontmatter must not leak Codex-only allow_implicit_invocation`,
+        );
     }
 
     assert.ok(
@@ -809,6 +939,22 @@ test('portable-skills/ stays within size budgets, matches codex-skills/ coverage
             'utf8',
         );
         assert.doesNotThrow(() => assertPortableSkillsBudget(col1CommentDir, null));
+
+        // 15. Indented block header (`|-`) after leading comments is decoded and rejected when over 1,024 chars.
+        const commentBlockRaw = `---\nname: demo-skill\ndescription: # first\n# second\n  |-\n    #${'x'.repeat(1024)}\ndisable-model-invocation: true\n---\n\nBody.\n`;
+        const commentBlockDir = path.join(scratch, 'comment-then-block');
+        fs.mkdirSync(path.join(commentBlockDir, 'demo-skill'), { recursive: true });
+        fs.writeFileSync(path.join(commentBlockDir, 'demo-skill', 'SKILL.md'), commentBlockRaw, 'utf8');
+        assert.throws(() => assertPortableSkillsBudget(commentBlockDir, null), /description length 1025 exceeds limit/);
+        assert.equal(parseSkillFrontmatterJs(commentBlockRaw)?.description.length, 1025);
+
+        // 16. Leading non-breaking space (U+00A0) before `#` is scalar content, not a YAML comment.
+        const nbspRaw = '---\nname: demo-skill\ndescription: # first\n  \u00a0#topic\n  hello\ndisable-model-invocation: true\n---\n\nBody.\n';
+        const nbspDir = path.join(scratch, 'nbsp-plain');
+        fs.mkdirSync(path.join(nbspDir, 'demo-skill'), { recursive: true });
+        fs.writeFileSync(path.join(nbspDir, 'demo-skill', 'SKILL.md'), nbspRaw, 'utf8');
+        assert.doesNotThrow(() => assertPortableSkillsBudget(nbspDir, null));
+        assert.equal(parseSkillFrontmatterJs(nbspRaw)?.description, '\u00a0#topic hello');
     } finally {
         fs.rmSync(scratch, { recursive: true, force: true });
     }
