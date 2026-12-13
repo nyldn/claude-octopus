@@ -1,0 +1,44 @@
+---
+name: skill-prototype
+description: "Prototype one risky assumption within a fixed budget, then keep or discard the result"
+disable-model-invocation: true
+---
+
+> **Host: Portable Agent Skill:** This skill is adapted from Claude Octopus for host-neutral Agent Skills runtimes.
+> Before the first helper call, resolve the absolute Octopus root from this loaded skill's ancestor directory containing `config/adapters.json` (or run `octopus root`), bind `OCTO_ROOT` to that verified path, and invoke helper scripts via `"${OCTO_ROOT}/scripts/orchestrate.sh"`. Do not infer the root from the user's project or assume shell exports persist across tool calls.
+> Use the active host's shell, file, and subagent tools. Do not claim a provider, model, or host subagent is available until the current session exposes it.
+> Claude-native tool examples in skill prose are prompt templates to adapt, not literal call signatures. If a required check or tool is unavailable or unauthorized, report that it did not run and stop the affected completion step. Never claim a skipped check passed.
+> Attribute commits only to actual contributors; do not copy fixed model attribution trailers from examples.
+> For host tool equivalents and portable CLI entrypoints, see `portable-skills/blocks/portable-host-adapter.md` and `portable/OCTOPUS.md`.
+
+> Portable skill identifier: `skill-prototype`. Code-fenced Claude command examples are reference text, not literal host shell commands.
+
+
+# Bounded prototype
+
+Use a prototype to answer one named question, not to start implementation by a
+different name.
+
+## Contract
+
+Agree on the question, hypothesis, deadline, artifact path, and success signal
+before writing. Record the source revision. Store artifacts through
+`scripts/plan-storage.sh`, outside the installed plugin cache.
+
+Native read-only plan mode permits a proposal only. Wait for an explicit
+execution handoff before creating files. Choosing prototype mode does not
+authorize deployment, provider calls, browser login, repository rewrites, or
+new permissions.
+
+Stop at the deadline. Return observations, a `keep`, `discard`, or `inconclusive`
+verdict, and the disposition of each artifact. Automatic cleanup may remove
+only artifacts created by this run after ownership checks. Retain anything the
+user changed.
+
+The completion record contains `question`, `hypothesis`, `deadline`,
+`artifact_path`, `source_revision`, `observations`, `verdict`, and
+`disposition`.
+
+Adapted from `prototype` in `mattpocock/skills` at commit
+`3cca18b368ae95cdbdebbff572ccafa662551015` under the MIT License. See
+`THIRD_PARTY_NOTICES.md`.

@@ -36,7 +36,7 @@ test('config/adapters.json passes registry validation, covers all 3 adapter tier
     assert.deepEqual(tier1, ['claude-code', 'codex']);
 
     const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
-    for (const requiredEntry of ['config/', 'portable/', 'scripts/']) {
+    for (const requiredEntry of ['config/', 'portable/', 'portable-skills/', 'scripts/']) {
         assert.ok(pkg.files.includes(requiredEntry), `package.json files must include ${requiredEntry}`);
     }
 });
@@ -299,5 +299,109 @@ test('adapter registry validation fails closed on bundled non-Claude hooks, Tier
     } finally {
         fs.rmSync(scratch, { recursive: true, force: true });
         fs.rmSync(outsideDir, { recursive: true, force: true });
+    }
+});
+
+test('portable-skills/ matches codex-skills/ skill coverage, stays host-neutral, passes --target portable --check, and fails closed on Codex/hook leaks', () => {
+    const portableRoot = path.join(ROOT, 'portable-skills');
+    const codexRoot = path.join(ROOT, 'codex-skills');
+    assert.ok(fs.existsSync(portableRoot), 'portable-skills/ must exist');
+    assert.ok(
+        fs.existsSync(path.join(portableRoot, 'blocks', 'portable-host-adapter.md')),
+        'portable-skills/blocks/portable-host-adapter.md must exist',
+    );
+    assert.equal(
+        fs.existsSync(path.join(portableRoot, 'blocks', 'codex-host-adapter.md')),
+        false,
+        'portable-skills/ must not ship codex-host-adapter.md',
+    );
+
+    const collectSkills = (dir, base = dir) => {
+        const out = [];
+        for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+            assert.ok(!entry.isSymbolicLink(), `unexpected symlink in ${dir}: ${entry.name}`);
+            const abs = path.join(dir, entry.name);
+            if (entry.isDirectory()) {
+                out.push(...collectSkills(abs, base));
+            } else if (entry.name === 'SKILL.md') {
+                out.push(path.relative(base, abs).split(path.sep).join('/'));
+            }
+        }
+        return out.sort();
+    };
+
+    const portableSkills = collectSkills(portableRoot);
+    const codexSkills = collectSkills(codexRoot);
+    assert.deepEqual(portableSkills, codexSkills, 'portable-skills/ and codex-skills/ must cover the exact same SKILL.md entries');
+
+    for (const relSkill of portableSkills) {
+        const txt = fs.readFileSync(path.join(portableRoot, relSkill), 'utf8');
+        assert.ok(!txt.includes('Host: Codex CLI'), `${relSkill} must not contain Codex preamble`);
+        assert.ok(!txt.includes('codex-skills/'), `${relSkill} must not reference codex-skills/`);
+        assert.ok(!txt.includes('codex-host-adapter.md'), `${relSkill} must not reference codex-host-adapter.md`);
+        assert.ok(txt.includes('disable-model-invocation: true'), `${relSkill} must keep explicit-only invocation`);
+    }
+
+    // Confirm zero openai.yaml or *hooks.json files exist anywhere under portable-skills/.
+    const walkForbidden = (dir) => {
+        for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+            const abs = path.join(dir, entry.name);
+            if (entry.isDirectory()) {
+                walkForbidden(abs);
+            } else {
+                assert.notEqual(entry.name, 'openai.yaml', `unexpected Codex openai.yaml in portable-skills: ${abs}`);
+                assert.ok(!entry.name.endsWith('hooks.json'), `unexpected hook manifest in portable-skills: ${abs}`);
+            }
+        }
+    };
+    walkForbidden(portableRoot);
+
+    const builder = path.join(ROOT, 'scripts', 'build-codex-skills.sh');
+    const checkPortable = spawnSync('bash', [builder, '--target', 'portable', '--check'], {
+        cwd: ROOT,
+        encoding: 'utf8',
+        timeout: 60000,
+    });
+    assert.equal(checkPortable.status, 0, `build-codex-skills.sh --target portable --check failed: ${checkPortable.stderr}`);
+
+    const badTarget = spawnSync('bash', [builder, '--target', 'bogus'], {
+        cwd: ROOT,
+        encoding: 'utf8',
+        timeout: 5000,
+    });
+    assert.equal(badTarget.status, 2, 'unsupported --target must exit 2');
+
+    // validate-plugin-assembly.py passes on repo root and rejects leaked openai.yaml / hooks in portable-skills/.
+    const validator = path.join(ROOT, 'scripts', 'validate-plugin-assembly.py');
+    const okVal = spawnSync('python3', [validator, '--root', ROOT], { encoding: 'utf8', timeout: 30000 });
+    assert.equal(okVal.status, 0, `validate-plugin-assembly.py failed on repo root: ${okVal.stderr}`);
+
+    const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'octo-portable-val-'));
+    try {
+        fs.mkdirSync(path.join(scratch, '.claude-plugin'), { recursive: true });
+        fs.mkdirSync(path.join(scratch, 'config'), { recursive: true });
+        fs.mkdirSync(path.join(scratch, 'portable-skills', 'demo-skill', 'agents'), { recursive: true });
+        fs.writeFileSync(
+            path.join(scratch, '.claude-plugin', 'plugin.json'),
+            JSON.stringify({ name: 'demo', version: '1.0.0', description: 'demo' }),
+        );
+        fs.writeFileSync(
+            path.join(scratch, 'config', 'adapters.json'),
+            JSON.stringify({ schema_version: 1, portable_skills_dir: 'portable-skills' }),
+        );
+        fs.writeFileSync(
+            path.join(scratch, 'portable-skills', 'demo-skill', 'SKILL.md'),
+            '---\nname: demo-skill\ndescription: "Demo"\ndisable-model-invocation: true\n---\n\n> **Host: Codex CLI**\n',
+        );
+        fs.writeFileSync(path.join(scratch, 'portable-skills', 'demo-skill', 'agents', 'openai.yaml'), 'policy:\n  allow_implicit_invocation: false\n');
+        fs.writeFileSync(path.join(scratch, 'portable-skills', 'demo-skill', 'hooks.json'), '{"hooks":{}}\n');
+
+        const badVal = spawnSync('python3', [validator, '--root', scratch], { encoding: 'utf8', timeout: 10000 });
+        assert.notEqual(badVal.status, 0, 'validate-plugin-assembly.py must reject Codex/hook leaks in portable-skills/');
+        assert.ok(badVal.stderr.includes('openai.yaml'), badVal.stderr);
+        assert.ok(badVal.stderr.includes('bundled hooks'), badVal.stderr);
+        assert.ok(badVal.stderr.includes('Codex host preamble'), badVal.stderr);
+    } finally {
+        fs.rmSync(scratch, { recursive: true, force: true });
     }
 });
