@@ -26,6 +26,7 @@
     "adapters/",
     ".mcp.json",
     "scripts/",
+    "schemas/",
     "commands/",
     "agents/",
     "assets/",
