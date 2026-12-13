@@ -161,6 +161,7 @@ if python3 -I -S - "$PROJECT_ROOT" "$RUNNER" > "$py_reach_out" 2>&1 <<'PY'
 import ast
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import sys
 
@@ -211,61 +212,202 @@ for path in sorted(tests_dir.rglob("*.py")):
 
 assert len(py_modules) >= 10, f"expected >= 10 Python/fixture test modules, found {len(py_modules)}"
 
-def strip_shell_comments(text: str) -> list[str]:
-    """Strip full-line and unquoted inline '#' comments from a shell script."""
-    cleaned = []
-    for line in text.splitlines():
-        out = []
-        in_single = False
-        in_double = False
+HEREDOC_OP_RE = re.compile(r"""<<(-?)\s*(?:'([^']+)'|"([^"]+)"|\\?([A-Za-z_][A-Za-z0-9_.-]*))""")
+ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=.*")
+SHELL_SEPARATORS = {";", "&&", "||", "|", "&", "(", ")", "\n"}
+SHELL_PREFIX_KEYWORDS = {"if", "elif", "then", "do", "else", "exec", "!", "time"}
+
+def strip_heredocs_and_comments(text: str) -> list[str]:
+    """Remove heredoc bodies and unquoted '#' comments; return logical command lines."""
+    logical_lines = []
+    pending = []
+    in_single = False
+    in_double = False
+    cur = []
+    for raw_line in text.splitlines():
+        if pending and not in_single and not in_double:
+            delim, strip_tabs = pending[0]
+            candidate = raw_line.lstrip("\t") if strip_tabs else raw_line
+            if candidate == delim:
+                pending.pop(0)
+            continue
+        buf = []
         escaped = False
-        for i, ch in enumerate(line):
+        i = 0
+        n = len(raw_line)
+        while i < n:
+            ch = raw_line[i]
             if escaped:
-                out.append(ch)
+                buf.append(ch)
                 escaped = False
+                i += 1
                 continue
             if ch == "\\" and not in_single:
-                out.append(ch)
+                buf.append(ch)
                 escaped = True
+                i += 1
                 continue
             if ch == "'" and not in_double:
                 in_single = not in_single
-                out.append(ch)
+                buf.append(ch)
+                i += 1
                 continue
             if ch == '"' and not in_single:
                 in_double = not in_double
-                out.append(ch)
+                buf.append(ch)
+                i += 1
                 continue
             if ch == "#" and not in_single and not in_double:
-                if i == 0 or line[i - 1].isspace():
+                if i == 0 or raw_line[i - 1].isspace():
                     break
-            out.append(ch)
-        stripped = "".join(out).strip()
-        if stripped:
-            cleaned.append(stripped)
-    return cleaned
+            if ch == "<" and not in_single and not in_double and raw_line[i:i + 2] == "<<" and raw_line[i:i + 3] != "<<<":
+                m = HEREDOC_OP_RE.match(raw_line, i)
+                if m:
+                    strip_tabs = m.group(1) == "-"
+                    delim = m.group(2) or m.group(3) or m.group(4)
+                    pending.append((delim, strip_tabs))
+                    buf.append(m.group(0))
+                    i = m.end()
+                    continue
+            buf.append(ch)
+            i += 1
+        line_str = "".join(buf)
+        if in_single or in_double:
+            cur.append(line_str)
+        elif escaped:
+            cur.append(line_str[:-1])
+        else:
+            cur.append(line_str)
+            logical_lines.append(" ".join(cur))
+            cur = []
+    if cur:
+        logical_lines.append(" ".join(cur))
+    return logical_lines
 
-# Match a real python3 invocation in shell command position (never inside
-# quotes, comments, or grep/echo strings).
-PY_CMD_RE = re.compile(
-    r"""(?:^|[;&|(]\s*|(?:\b(?:if|elif|exec|then|do|env)\s+)+)"""
-    r"""(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|\S*)\s+)*"""
-    r"""python3\b(?:\s+-[A-Za-z]+)*\s+(?P<arg>"[^"]+"|'[^']+'|\S+)"""
-)
+def extract_python3_script_args(text: str) -> list[str]:
+    """Parse shell command tokens (excluding quotes/heredocs/comments) and return python3 script args."""
+    logical_lines = strip_heredocs_and_comments(text)
+    args = []
 
-def sh_invokes_py(sh_path: Path, sh_lines: list[str], mod_path: Path) -> bool:
+    for line in logical_lines:
+        if "python" not in line:
+            continue
+        lexer = shlex.shlex(line, posix=True, punctuation_chars=";&|()")
+        lexer.commenters = ""
+        lexer.whitespace_split = False
+        try:
+            tokens = list(lexer)
+        except ValueError:
+            continue
+        # Split into simple commands on unquoted shell operators.
+        commands = []
+        cmd = []
+        for tok in tokens:
+            if tok in SHELL_SEPARATORS:
+                if cmd:
+                    commands.append(cmd)
+                    cmd = []
+            else:
+                cmd.append(tok)
+        if cmd:
+            commands.append(cmd)
+
+        for cmd in commands:
+            idx = 0
+            while idx < len(cmd):
+                tok = cmd[idx]
+                if tok in SHELL_PREFIX_KEYWORDS or ENV_ASSIGN_RE.match(tok):
+                    idx += 1
+                    continue
+                if tok == "env":
+                    idx += 1
+                    while idx < len(cmd) and (cmd[idx].startswith("-") or ENV_ASSIGN_RE.match(cmd[idx])):
+                        if cmd[idx] in ("-u", "-C"):
+                            idx += 2
+                        else:
+                            idx += 1
+                    continue
+                break
+            if idx >= len(cmd):
+                continue
+            exe = Path(cmd[idx]).name
+            if exe not in ("python3", "python"):
+                continue
+            idx += 1
+            while idx < len(cmd) and cmd[idx].startswith("-") and cmd[idx] != "-":
+                flag = cmd[idx]
+                if flag in ("-c", "-m") or flag.startswith(("-c", "-m")):
+                    idx = len(cmd)
+                    break
+                if flag in ("-W", "-X"):
+                    idx += 2
+                else:
+                    idx += 1
+            if idx < len(cmd) and cmd[idx] != "-":
+                args.append(cmd[idx])
+    return args
+
+def sh_invokes_py(sh_path: Path, script_args: list[str], mod_path: Path) -> bool:
     rel_from_tests = mod_path.relative_to(tests_dir).as_posix()
     same_dir = sh_path.parent == mod_path.parent
-    for line in sh_lines:
-        for match in PY_CMD_RE.finditer(line):
-            arg = match.group("arg").strip("\"'")
-            if arg == f"tests/{rel_from_tests}" or arg.endswith(f"/tests/{rel_from_tests}"):
-                return True
-            if same_dir and re.fullmatch(
-                rf"(?:\$\{{?(?:SCRIPT_DIR|SUITE_DIR)\}}?)/{re.escape(mod_path.name)}", arg
-            ):
-                return True
+    for arg in script_args:
+        if arg == f"tests/{rel_from_tests}" or arg.endswith(f"/tests/{rel_from_tests}"):
+            return True
+        if same_dir and re.fullmatch(
+            rf"(?:\$\{{?(?:SCRIPT_DIR|SUITE_DIR)\}}?)/{re.escape(mod_path.name)}", arg
+        ):
+            return True
     return False
+
+LOADER_CALL_NAMES = {"spec_from_file_location", "run_path", "SourceFileLoader"}
+
+def _expr_path_strings(node: ast.AST, env: dict[str, set[str]]) -> set[str]:
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return {node.value}
+    if isinstance(node, ast.Name):
+        return set(env.get(node.id, ()))
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
+        return _expr_path_strings(node.left, env) | _expr_path_strings(node.right, env)
+    if isinstance(node, ast.Call):
+        fn = node.func
+        fn_name = fn.attr if isinstance(fn, ast.Attribute) else (fn.id if isinstance(fn, ast.Name) else "")
+        if fn_name in ("Path", "join", "joinpath", "resolve", "str"):
+            vals = set()
+            for a in node.args:
+                vals |= _expr_path_strings(a, env)
+            if isinstance(fn, ast.Attribute):
+                vals |= _expr_path_strings(fn.value, env)
+            return vals
+    return set()
+
+def _collect_loader_paths(body: list[ast.stmt], outer_env: dict[str, set[str]]) -> set[str]:
+    env = {k: set(v) for k, v in outer_env.items()}
+    loaded = set()
+    for stmt in body:
+        if isinstance(stmt, ast.Assign):
+            vals = _expr_path_strings(stmt.value, env)
+            for target in stmt.targets:
+                if isinstance(target, ast.Name):
+                    env[target.id] = vals
+        elif isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name) and stmt.value is not None:
+            env[stmt.target.id] = _expr_path_strings(stmt.value, env)
+        for sub in ast.walk(stmt):
+            if isinstance(sub, ast.Call):
+                fn = sub.func
+                fn_name = fn.attr if isinstance(fn, ast.Attribute) else (fn.id if isinstance(fn, ast.Name) else "")
+                if fn_name in LOADER_CALL_NAMES:
+                    for arg in sub.args:
+                        loaded |= _expr_path_strings(arg, env)
+                    for kw in sub.keywords:
+                        loaded |= _expr_path_strings(kw.value, env)
+        for child_body_attr in ("body", "orelse", "finalbody"):
+            child_body = getattr(stmt, child_body_attr, None)
+            if isinstance(child_body, list):
+                loaded |= _collect_loader_paths(child_body, env)
+        if isinstance(stmt, ast.Try):
+            for handler in stmt.handlers:
+                loaded |= _collect_loader_paths(handler.body, env)
+    return loaded
 
 def py_ast_imports_or_loads(tree: ast.AST, mod_path: Path) -> bool:
     rel_from_tests = mod_path.relative_to(tests_dir).as_posix()
@@ -289,20 +431,17 @@ def py_ast_imports_or_loads(tree: ast.AST, mod_path: Path) -> bool:
                 combined = f"{base}.{alias.name}" if base else alias.name
                 if combined in dotted_candidates:
                     return True
-        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
-            val = node.value
-            if val == rel_from_tests or val == f"tests/{rel_from_tests}":
-                return True
-    return False
+    loaded_paths = _collect_loader_paths(getattr(tree, "body", []), {})
+    return rel_from_tests in loaded_paths or f"tests/{rel_from_tests}" in loaded_paths
 
 reachable_py = set()
 sh_sources = [
-    (p, strip_shell_comments(p.read_text(encoding="utf-8", errors="replace")))
+    (p, extract_python3_script_args(p.read_text(encoding="utf-8", errors="replace")))
     for p in sorted(reachable_suites)
     if p.suffix == ".sh"
 ]
 for mod_path in py_modules:
-    if any(sh_invokes_py(sh_path, sh_lines, mod_path) for sh_path, sh_lines in sh_sources):
+    if any(sh_invokes_py(sh_path, script_args, mod_path) for sh_path, script_args in sh_sources):
         reachable_py.add(mod_path)
 
 changed = True
@@ -328,15 +467,38 @@ for mod_path, info in sorted(py_modules.items()):
 
 assert not unreachable, f"unreachable Python/fixture test module(s): {', '.join(unreachable)}"
 
-# Negative self-checks: ensure basename substrings and commented-out commands do not pass.
+# Negative self-checks: ensure basename substrings, comments, quoted strings,
+# heredoc bodies, and unexecuted Python string constants do not mark modules reachable.
 unwired_fixture = tests_dir / "fixtures/unwired/fixture.py"
-assert not any(sh_invokes_py(p, lines, unwired_fixture) for p, lines in sh_sources), (
+assert not any(sh_invokes_py(p, script_args, unwired_fixture) for p, script_args in sh_sources), (
     "basename substring falsely marked tests/fixtures/unwired/fixture.py reachable"
 )
 dead_unit = tests_dir / "unit/dead_test.py"
-comment_only = strip_shell_comments('# python3 "$SCRIPT_DIR/dead_test.py"\n')
-assert not sh_invokes_py(tests_dir / "unit/wrapper.sh", comment_only, dead_unit), (
-    "commented-out python3 invocation falsely marked dead_test.py reachable"
+fake_sh = """
+# python3 "$SCRIPT_DIR/dead_test.py"
+printf '%s\\n' 'example; python3 tests/unit/dead_test.py'
+msg='line 1
+python3 tests/unit/dead_test.py
+line 3'
+cat <<'EOF'
+python3 tests/unit/dead_test.py
+EOF
+"""
+assert not sh_invokes_py(tests_dir / "unit/wrapper.sh", extract_python3_script_args(fake_sh), dead_unit), (
+    "comment, quoted string, or heredoc body falsely marked dead_test.py reachable"
+)
+unused_const_tree = ast.parse('EXPECTED_PATH = "unit/dead_test.py"\n')
+assert not py_ast_imports_or_loads(unused_const_tree, dead_unit), (
+    "unloaded Python string constant falsely marked dead_test.py reachable"
+)
+real_loader_tree = ast.parse(
+    'import importlib.util\n'
+    'from pathlib import Path\n'
+    'source = Path(__file__).resolve().parents[2] / "unit/dead_test.py"\n'
+    'importlib.util.spec_from_file_location("dead", source)\n'
+)
+assert py_ast_imports_or_loads(real_loader_tree, dead_unit), (
+    "spec_from_file_location delegation was not recognized"
 )
 PY
 then

@@ -418,13 +418,17 @@ shutil.copyfile(selector, alias_dir / "scripts/ci-changed.sh")
 (alias_dir / "tests/unit/test-suite-reachability.sh").write_text("#!/usr/bin/env bash\nexit 0\n")
 (alias_dir / "tests/integration/test-escape.sh").write_text("#!/usr/bin/env bash\nexit 0\n")
 (alias_dir / "tests/unit/alias").symlink_to("../integration")
-subprocess.run(["git", "-C", str(alias_dir), "init", "-q"], check=True)
-subprocess.run(["git", "-C", str(alias_dir), "add", "scripts/ci-changed.sh"], check=True)
+git_env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+git_env["GIT_CONFIG_NOSYSTEM"] = "1"
+git_env["GIT_CONFIG_GLOBAL"] = os.devnull
+subprocess.run(["git", "-C", str(alias_dir), "init", "-q"], env=git_env, check=True)
+subprocess.run(["git", "-C", str(alias_dir), "add", "scripts/ci-changed.sh"], env=git_env, check=True)
 subprocess.run(
-    ["git", "-C", str(alias_dir), "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
-     "commit", "-qm", "init"], check=True,
+    ["git", "-C", str(alias_dir), "-c", "commit.gpgsign=false",
+     "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+     "commit", "-qm", "init"], env=git_env, check=True,
 )
-alias_sha = subprocess.check_output(["git", "-C", str(alias_dir), "rev-parse", "--verify", "HEAD"], text=True).strip()
+alias_sha = subprocess.check_output(["git", "-C", str(alias_dir), "rev-parse", "--verify", "HEAD"], env=git_env, text=True).strip()
 alias_plan = tmp / "alias-plan.json"
 alias_plan.write_text(json.dumps({
     "schema_version": 1,
