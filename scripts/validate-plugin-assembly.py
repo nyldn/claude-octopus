@@ -27,6 +27,19 @@ def rel(root: Path, path: Path) -> str:
         return str(path)
 
 
+def _extract_quoted_value(text: str) -> tuple[str, bool]:
+    """Return (inner_value, is_closed) for a single- or double-quoted scalar fragment."""
+    if text.startswith('"'):
+        m = re.match(r'^"((?:[^"\\]|\\.)*)"(?:[ \t]+#.*)?$', text)
+        if m:
+            return m.group(1), True
+        return text[1:], False
+    m = re.match(r"^'((?:[^']|'')*)'(?:[ \t]+#.*)?$", text)
+    if m:
+        return m.group(1).replace("''", "'"), True
+    return text[1:], False
+
+
 def extract_frontmatter(text: str) -> tuple[dict[str, str], str | None]:
     if not text.startswith("---\n") and not text.startswith("---\r\n"):
         return {}, "missing frontmatter"
@@ -47,10 +60,18 @@ def extract_frontmatter(text: str) -> tuple[dict[str, str], str | None]:
     meta: dict[str, str] = {}
     current_key: str | None = None
     current_kind: str = "plain"
+    quote_char: str = ""
     block_pending = False
     for raw in lines[1:end]:
         line = raw.rstrip()
-        if not line.strip() or line.lstrip().startswith("#"):
+        if not line.strip():
+            continue
+        is_indented_scalar_cont = (
+            current_key is not None
+            and line.startswith((" ", "\t"))
+            and current_kind in ("block", "quoted")
+        )
+        if not is_indented_scalar_cont and line.lstrip().startswith("#"):
             continue
 
         if re.match(r"^[A-Za-z0-9_-]+:", line):
@@ -58,16 +79,11 @@ def extract_frontmatter(text: str) -> tuple[dict[str, str], str | None]:
             key = key.strip()
             raw_stripped = raw_value.strip()
             block_pending = False
+            quote_char = ""
             if raw_stripped.startswith(('"', "'")):
-                current_kind = "quoted"
-                dq = re.match(r'^"((?:[^"\\]|\\.)*)"(?:[ \t]+#.*)?$', raw_stripped)
-                sq = re.match(r"^'((?:[^']|'')*)'(?:[ \t]+#.*)?$", raw_stripped)
-                if dq:
-                    value = dq.group(1)
-                elif sq:
-                    value = sq.group(1).replace("''", "'")
-                else:
-                    value = raw_stripped.strip("\"'")
+                quote_char = raw_stripped[0]
+                value, closed = _extract_quoted_value(raw_stripped)
+                current_kind = "closed" if closed else "quoted"
             elif re.match(r"^[>|](?:[+-]?[1-9]?|[1-9]?[+-]?)(?:[ \t]+#.*)?$", raw_stripped):
                 current_kind = "block"
                 block_pending = True
@@ -84,25 +100,40 @@ def extract_frontmatter(text: str) -> tuple[dict[str, str], str | None]:
             # excluding YAML comments from plain-scalar continuations while
             # preserving literal '#' characters in quoted and block scalars.
             cont = line.strip()
-            if current_kind == "plain":
-                cont = re.sub(r"(?:^|[ \t]+)#.*$", "", cont).strip()
-            if not cont:
-                continue
             if block_pending:
                 meta[current_key] = cont
                 block_pending = False
             elif not meta[current_key]:
                 if current_kind == "plain" and cont.startswith(('"', "'")):
-                    current_kind = "quoted"
-                    meta[current_key] = cont.strip("\"'")
+                    quote_char = cont[0]
+                    val, closed = _extract_quoted_value(cont)
+                    current_kind = "closed" if closed else "quoted"
+                    meta[current_key] = val
                 elif current_kind == "plain" and re.match(r"^[>|](?:[+-]?[1-9]?|[1-9]?[+-]?)(?:[ \t]+#.*)?$", cont):
                     current_kind = "block"
                     block_pending = True
                     meta[current_key] = re.sub(r"[ \t]+#.*$", "", cont).strip()
                 else:
-                    meta[current_key] = cont
+                    if current_kind == "plain":
+                        cont = re.sub(r"(?:^|[ \t]+)#.*$", "", cont).strip()
+                    if cont:
+                        meta[current_key] = cont
             else:
-                meta[current_key] = f"{meta[current_key]} {cont}"
+                if current_kind == "plain":
+                    cont = re.sub(r"(?:^|[ \t]+)#.*$", "", cont).strip()
+                elif current_kind == "quoted":
+                    if quote_char == '"':
+                        m = re.match(r'^((?:[^"\\]|\\.)*)"(?:[ \t]+#.*)?$', cont)
+                        if m:
+                            cont = m.group(1)
+                            current_kind = "closed"
+                    elif quote_char == "'":
+                        m = re.match(r"^((?:[^']|'')*)'(?:[ \t]+#.*)?$", cont)
+                        if m:
+                            cont = m.group(1).replace("''", "'")
+                            current_kind = "closed"
+                if cont:
+                    meta[current_key] = f"{meta[current_key]} {cont}"
 
     return meta, None
 

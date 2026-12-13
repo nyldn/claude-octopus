@@ -189,8 +189,8 @@ function isYamlPlainNonString(val) {
         || PYYAML_TIMESTAMP_RE.test(val)
         || PYYAML_SPECIAL_RE.test(val)
         || /^[\[\]{},&*!|>'"%@`]/.test(val)
-        || /^[-?:](?:[ \t]|$)/.test(val)
-        || /:(?:[ \t]|$)/.test(val);
+        || /^[-?:](?:[ \t\r\n]|$)/.test(val)
+        || /:(?:[ \t\r\n]|$)/.test(val);
 }
 
 /**
@@ -1058,7 +1058,7 @@ test('portable-skills/ stays within size budgets, matches codex-skills/ coverage
         // 18. Non-string plain scalars (null, booleans, binary/octal/hex/decimal numbers, dates),
         // PyYAML string scalars (`y`, `n`, `0o7`, `1e5`), missing keys, invalid block indicators,
         // unknown/out-of-range escapes, colon-free host expansions, and non-`true` disable-model-invocation fail closed.
-        for (const nonStrVal of ['null', 'Null', 'NULL', '~', '', 'false', 'true', 'yes', 'on', '123', '0b101', '077', '0x1f', '1:20', '2026-12-13', '=', '<<', 'short: invalid', 'short:', '- item', '? key']) {
+        for (const nonStrVal of ['null', 'Null', 'NULL', '~', '', 'false', 'true', 'yes', 'on', '123', '0b101', '077', '0x1f', '1:20', '2026-12-13', '=', '<<', 'short: invalid', 'short:', 'short:\n\n  invalid', '- item', '-\n\n  invalid', '? key']) {
             const badDoc = `---\nname: demo-skill\ndescription: ${nonStrVal}\ndisable-model-invocation: true\n---\n\nBody.\n`;
             assert.equal(parseSkillFrontmatter(badDoc), null, `unquoted ${JSON.stringify(nonStrVal)} must fail closed`);
             assert.equal(parseSkillFrontmatterJs(badDoc), null, `JS fallback unquoted ${JSON.stringify(nonStrVal)} must fail closed`);
