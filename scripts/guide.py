@@ -39,7 +39,7 @@ def main():
             print("Claude Octopus command guide")
             if not topic:
                 print('Start with /octo:setup, then /octo:auto "describe your task".\n')
-                primary = {"setup", "auto", "guide", "review", "debug", "security", "resume", "costs"}
+                primary = {"setup", "auto", "guide", "review", "debug", "security", "resume", "usage"}
                 commands = [entry for entry in commands if entry["command"].split(":")[1] in primary]
             for entry in commands:
                 print(f'{entry["command"]:24} {entry["description"]}')

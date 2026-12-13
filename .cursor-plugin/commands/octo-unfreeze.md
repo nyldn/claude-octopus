@@ -1,9 +1,11 @@
 ---
-description: "[advanced] Remove freeze mode edit restriction"
+description: "[deprecated -> /octo:freeze] Remove freeze mode edit restriction"
 disable-model-invocation: true
 ---
 
 # Unfreeze - Remove Edit Boundary
+
+> Deprecated in favor of `/octo:freeze` (scheduled for removal in v11.36.0 or later). This compatibility command remains supported during the deprecation window.
 
 ## Instructions
 

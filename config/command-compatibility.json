@@ -1,6 +1,72 @@
 {
-  "schema_version": 1,
-  "minimum_removal_version": "11.0.0",
+  "schema_version": 2,
+  "minimum_removal_version": "11.36.0",
+  "tiers": {
+    "core": [
+      "auto",
+      "debug",
+      "define",
+      "deliver",
+      "develop",
+      "discover",
+      "embrace",
+      "plan",
+      "research",
+      "review",
+      "security",
+      "setup"
+    ],
+    "supported": [
+      "brainstorm",
+      "council",
+      "debate",
+      "design-ui-ux",
+      "docs",
+      "extract",
+      "guide",
+      "model-config",
+      "prd",
+      "prd-score",
+      "preflight",
+      "quick",
+      "refine",
+      "retro",
+      "sentinel",
+      "spec",
+      "tdd",
+      "whats-new"
+    ],
+    "advanced": [
+      "careful",
+      "discipline",
+      "factory",
+      "freeze",
+      "guard",
+      "history",
+      "loop",
+      "meta-prompt",
+      "multi",
+      "parallel",
+      "pipeline",
+      "resume",
+      "schedule",
+      "usage"
+    ],
+    "deprecated": [
+      "budget-mode",
+      "costs",
+      "deck",
+      "dev",
+      "km",
+      "ladder",
+      "octo",
+      "premium-mode",
+      "scheduler",
+      "staged-review",
+      "standard-mode",
+      "unfreeze"
+    ]
+  },
   "entries": [
     {
       "command": "budget-mode",
@@ -8,7 +74,8 @@
       "arguments": {
         "cost_mode": "budget"
       },
-      "removal_version": "11.0.0"
+      "deprecated_in": "10.0.0",
+      "removal_version": "11.36.0"
     },
     {
       "command": "standard-mode",
@@ -16,7 +83,8 @@
       "arguments": {
         "cost_mode": "standard"
       },
-      "removal_version": "11.0.0"
+      "deprecated_in": "10.0.0",
+      "removal_version": "11.36.0"
     },
     {
       "command": "premium-mode",
@@ -24,13 +92,15 @@
       "arguments": {
         "cost_mode": "premium"
       },
-      "removal_version": "11.0.0"
+      "deprecated_in": "10.0.0",
+      "removal_version": "11.36.0"
     },
     {
       "command": "octo",
       "destination": "auto",
       "arguments": {},
-      "removal_version": "11.0.0"
+      "deprecated_in": "10.0.0",
+      "removal_version": "11.36.0"
     },
     {
       "command": "costs",
@@ -38,7 +108,151 @@
       "arguments": {
         "view": "costs"
       },
-      "removal_version": "11.0.0"
+      "deprecated_in": "10.0.0",
+      "removal_version": "11.36.0"
+    },
+    {
+      "command": "ladder",
+      "destination": "refine",
+      "arguments": {},
+      "deprecated_in": "11.34.0",
+      "removal_version": "11.36.0"
+    },
+    {
+      "command": "staged-review",
+      "destination": "review",
+      "arguments": {
+        "mode": "staged"
+      },
+      "deprecated_in": "11.34.0",
+      "removal_version": "11.36.0"
+    },
+    {
+      "command": "unfreeze",
+      "destination": "freeze",
+      "arguments": {
+        "action": "off"
+      },
+      "deprecated_in": "11.34.0",
+      "removal_version": "11.36.0"
+    },
+    {
+      "command": "scheduler",
+      "destination": "schedule",
+      "arguments": {
+        "subcommand": "daemon"
+      },
+      "deprecated_in": "11.34.0",
+      "removal_version": "11.36.0"
+    },
+    {
+      "command": "dev",
+      "destination": "model-config",
+      "arguments": {
+        "work_mode": "dev"
+      },
+      "deprecated_in": "11.34.0",
+      "removal_version": "11.36.0"
+    },
+    {
+      "command": "km",
+      "destination": "model-config",
+      "arguments": {
+        "work_mode": "km"
+      },
+      "deprecated_in": "11.34.0",
+      "removal_version": "11.36.0"
+    },
+    {
+      "command": "deck",
+      "destination": "docs",
+      "arguments": {
+        "format": "deck"
+      },
+      "deprecated_in": "11.34.0",
+      "removal_version": "11.36.0"
     }
-  ]
+  ],
+  "aliases": {
+    "configure": {
+      "target": "setup",
+      "kind": "command"
+    },
+    "config": {
+      "target": "setup",
+      "kind": "command"
+    },
+    "init": {
+      "target": "setup",
+      "kind": "command"
+    },
+    "install": {
+      "target": "setup",
+      "kind": "command"
+    },
+    "settings": {
+      "target": "setup",
+      "kind": "command"
+    },
+    "wizard": {
+      "target": "setup",
+      "kind": "command"
+    },
+    "octopus-configure": {
+      "target": "setup",
+      "kind": "command"
+    },
+    "sys-setup": {
+      "target": "setup",
+      "kind": "command"
+    },
+    "ex": {
+      "target": "extract",
+      "kind": "command"
+    },
+    "extr": {
+      "target": "extract",
+      "kind": "command"
+    },
+    "cost": {
+      "target": "usage",
+      "kind": "command"
+    },
+    "optimize": {
+      "target": "auto",
+      "kind": "command"
+    },
+    "optimise": {
+      "target": "auto",
+      "kind": "command"
+    },
+    "router": {
+      "target": "auto",
+      "kind": "command"
+    },
+    "smart": {
+      "target": "auto",
+      "kind": "command"
+    },
+    "update": {
+      "target": "skill-doctor",
+      "kind": "skill"
+    },
+    "update-clis": {
+      "target": "skill-doctor",
+      "kind": "skill"
+    },
+    "sys-update": {
+      "target": "skill-doctor",
+      "kind": "skill"
+    },
+    "co-research": {
+      "target": "discover",
+      "kind": "command"
+    },
+    "co-discover": {
+      "target": "discover",
+      "kind": "command"
+    }
+  }
 }

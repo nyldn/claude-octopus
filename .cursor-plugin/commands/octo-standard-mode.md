@@ -1,5 +1,5 @@
 ---
-description: "Switch Octopus model routing to the configured standard tier"
+description: "[deprecated -> /octo:model-config] Switch Octopus model routing to the configured standard tier"
 disable-model-invocation: true
 allowed-tools: Bash
 ---
@@ -9,7 +9,7 @@ allowed-tools: Bash
 **Your first output line MUST be:** `🐙 Octopus Cost Mode: Standard`
 
 This compatibility command selects the Standard option from
-`/octo:model-config`. It remains supported as a shortcut.
+`/octo:model-config`. It remains supported as a shortcut (scheduled for removal in v11.36.0 or later).
 
 Run this command with the Bash tool:
 

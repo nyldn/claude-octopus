@@ -1,5 +1,5 @@
 ---
-description: "[advanced] Compatibility view of the deterministic Octopus usage report"
+description: "[deprecated -> /octo:usage] Compatibility view of the deterministic Octopus usage report"
 disable-model-invocation: true
 allowed-tools: Bash
 ---
@@ -9,8 +9,8 @@ allowed-tools: Bash
 For table output, your first output line MUST be `🐙 Octopus Cost Dashboard`.
 For JSON, emit only the helper output—no banner or commentary.
 
-This v10 compatibility command shows the cost-focused view of `/octo:usage`.
-It is scheduled for removal in v11.
+This compatibility command shows the cost-focused view of `/octo:usage`.
+It is scheduled for removal in v11.36.0 or later.
 
 ## EXECUTION CONTRACT (Mandatory)
 

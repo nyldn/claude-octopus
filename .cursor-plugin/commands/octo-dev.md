@@ -1,9 +1,11 @@
 ---
-description: "[advanced] Switch to Dev Work mode - optimized for software development"
+description: "[deprecated -> /octo:model-config] Switch to Dev Work mode, optimized for software development"
 disable-model-invocation: true
 ---
 
 # Dev Work Mode
+
+> Deprecated in favor of `/octo:model-config` (scheduled for removal in v11.36.0 or later). This compatibility command remains supported during the deprecation window.
 
 Switch to **Dev Work Mode**, optimized for software development.
 

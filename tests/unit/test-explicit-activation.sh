@@ -306,7 +306,8 @@ auto_router_hooks_cases() {
     run_prompt_hook() {
         local prompt="$1"
         local mode="${2:-invoke}"
-        local home_dir="$TEST_TMP_DIR/home-${RANDOM}"
+        local home_dir
+        home_dir="$(mktemp -d "$TEST_TMP_DIR/home-XXXXXX")"
         mkdir -p "$home_dir/.claude-octopus"
         printf '{"hook_event_name":"UserPromptSubmit","session_id":"test-session","cwd":"/tmp","prompt":%s}\n' \
             "$(python3 -c 'import json,sys; print(json.dumps(sys.argv[1]))' "$prompt")" |
@@ -318,7 +319,8 @@ auto_router_hooks_cases() {
 
     run_cursor_prompt_hook() {
         local prompt="$1"
-        local home_dir="$TEST_TMP_DIR/home-cursor-${RANDOM}"
+        local home_dir
+        home_dir="$(mktemp -d "$TEST_TMP_DIR/home-cursor-XXXXXX")"
         mkdir -p "$home_dir/.claude-octopus"
         printf '{"hook_event_name":"UserPromptSubmit","session_id":"test-session","cwd":"/tmp","prompt":%s}\n' \
             "$(python3 -c 'import json,sys; print(json.dumps(sys.argv[1]))' "$prompt")" |
@@ -353,6 +355,111 @@ auto_router_hooks_cases() {
         test_pass
     else
         test_fail "expected configure alias to setup, got: ${output:-<empty>}"
+    fi
+
+    test_case "resolves /octo:cost to canonical /octo:usage rather than deprecated costs"
+    output="$(run_prompt_hook "/octo:cost --format json" "off")"
+    if [[ "$output" == *'Alias resolved: /octo:cost -> /octo:usage'* ]] && [[ "$output" == *'/commands/usage.md'* ]] && [[ "$output" != *'/commands/costs.md'* ]]; then
+        test_pass
+    else
+        test_fail "expected cost alias to resolve to usage, got: ${output:-<empty>}"
+    fi
+
+    test_case "treats /octo:usage directly as a registered command"
+    output="$(run_prompt_hook "/octo:usage" "off")"
+    if [[ "$output" == *'"sessionTitle":"Octopus: /octo:usage"'* ]] && [[ "$output" != *'Alias resolved'* ]] && [[ "$output" != *'Deprecation notice'* ]]; then
+        test_pass
+    else
+        test_fail "expected /octo:usage to resolve directly as a known command, got: ${output:-<empty>}"
+    fi
+
+    test_case "resolves update aliases to registered skill-doctor skill"
+    upd_ok=true
+    for upd_alias in update update-clis sys-update; do
+        output="$(run_prompt_hook "/octo:${upd_alias} providers" "off")"
+        if [[ "$output" != *"Alias resolved: /octo:${upd_alias} -> /octo:skill-doctor"* ]] || [[ "$output" != *'/skills/skill-doctor/SKILL.md'* ]]; then
+            upd_ok=false
+            test_fail "expected ${upd_alias} alias to resolve to skill-doctor, got: ${output:-<empty>}"
+            break
+        fi
+    done
+    if [[ "$upd_ok" == "true" ]]; then
+        test_pass
+    fi
+
+    test_case "deprecated commands emit title and deprecation notice while continuing execution"
+    dep_home="$TEST_TMP_DIR/home-dep-${RANDOM}"
+    mkdir -p "$dep_home/.claude-octopus"
+    first_dep="$(printf '%s\n' '{"hook_event_name":"UserPromptSubmit","session_id":"dep-sess","cwd":"/tmp","prompt":"/octo:budget-mode"}' \
+        | HOME="$dep_home" CLAUDE_PLUGIN_ROOT="$PROJECT_ROOT" OCTOPUS_AUTO_ROUTER_MODE=off "$HOOK")"
+    second_dep="$(printf '%s\n' '{"hook_event_name":"UserPromptSubmit","session_id":"dep-sess","cwd":"/tmp","prompt":"/octo:ladder plan.md"}' \
+        | HOME="$dep_home" CLAUDE_PLUGIN_ROOT="$PROJECT_ROOT" OCTOPUS_AUTO_ROUTER_MODE=off "$HOOK")"
+    dispatch_dep="$(printf '%s\n' '{"hook_event_name":"UserPromptSubmit","session_id":"dep-sess-2","cwd":"/tmp","prompt":"/octo:costs"}' \
+        | HOME="$dep_home" CLAUDE_PLUGIN_ROOT="$PROJECT_ROOT" OCTOPUS_AUTO_ROUTER_MODE=off "$PROJECT_ROOT/hooks/user-prompt-dispatch.sh")"
+    if jq -e '
+        .hookSpecificOutput.sessionTitle == "Octopus: /octo:budget-mode"
+        and (.hookSpecificOutput.additionalContext | contains("/octo:budget-mode is deprecated in favor of /octo:model-config"))
+        and (.hookSpecificOutput.additionalContext | contains("v11.36.0"))
+    ' <<<"$first_dep" >/dev/null 2>&1 \
+        && jq -e '
+        (.hookSpecificOutput.sessionTitle == null)
+        and (.hookSpecificOutput.additionalContext | contains("/octo:ladder is deprecated in favor of /octo:refine"))
+    ' <<<"$second_dep" >/dev/null 2>&1 \
+        && jq -e '
+        .hookSpecificOutput.sessionTitle == "Octopus: /octo:costs"
+        and (.hookSpecificOutput.additionalContext | contains("/octo:costs is deprecated in favor of /octo:usage"))
+    ' <<<"$dispatch_dep" >/dev/null 2>&1; then
+        test_pass
+    else
+        test_fail "unexpected deprecated output: first=${first_dep:-<empty>} second=${second_dep:-<empty>} dispatch=${dispatch_dep:-<empty>}"
+    fi
+
+    test_case "alias resolution is data-driven from config/command-compatibility.json under python3 and jq fallback"
+    custom_root="$TEST_TMP_DIR/custom-compat-root"
+    mkdir -p "$custom_root/commands" "$custom_root/skills/custom-skill" "$custom_root/config" "$custom_root/home/.claude-octopus"
+    printf -- '---\ndescription: "Custom target"\n---\n' > "$custom_root/commands/custom-target.md"
+    printf -- '---\nname: custom-skill\ndescription: "Custom skill"\n---\n' > "$custom_root/skills/custom-skill/SKILL.md"
+    cat > "$custom_root/config/command-compatibility.json" <<'JSON'
+{
+  "schema_version": 2,
+  "minimum_removal_version": "11.36.0",
+  "entries": [
+    {"command": "custom-target", "destination": "custom-target", "arguments": {}, "removal_version": "11.36.0"}
+  ],
+  "aliases": {
+    "my-cmd-alias": {"target": "custom-target", "kind": "command"},
+    "my-skill-alias": {"target": "custom-skill", "kind": "skill"}
+  }
+}
+JSON
+    py_cmd="$(printf '%s\n' '{"hook_event_name":"UserPromptSubmit","session_id":"dd-1","cwd":"/tmp","prompt":"/octo:my-cmd-alias arg1"}' \
+        | HOME="$custom_root/home" CLAUDE_PLUGIN_ROOT="$custom_root" OCTOPUS_AUTO_ROUTER_MODE=off "$HOOK")"
+    py_skill="$(printf '%s\n' '{"hook_event_name":"UserPromptSubmit","session_id":"dd-2","cwd":"/tmp","prompt":"/octo:my-skill-alias arg2"}' \
+        | HOME="$custom_root/home" CLAUDE_PLUGIN_ROOT="$custom_root" OCTOPUS_AUTO_ROUTER_MODE=off "$HOOK")"
+    # Build a PATH without python3 to force jq fallback.
+    no_py_bin="$TEST_TMP_DIR/no-py-bin"
+    mkdir -p "$no_py_bin"
+    for tool in bash jq tr sed grep awk cat uname date mkdir touch cut head dirname; do
+        tool_path="$(command -v "$tool" 2>/dev/null || true)"
+        [[ -n "$tool_path" ]] && ln -sf "$tool_path" "$no_py_bin/$tool"
+    done
+    jq_cmd="$(printf '%s\n' '{"hook_event_name":"UserPromptSubmit","session_id":"dd-3","cwd":"/tmp","prompt":"/octo:my-cmd-alias arg1"}' \
+        | PATH="$no_py_bin" HOME="$custom_root/home" CLAUDE_PLUGIN_ROOT="$custom_root" OCTOPUS_AUTO_ROUTER_MODE=off "$HOOK")"
+    jq_skill="$(printf '%s\n' '{"hook_event_name":"UserPromptSubmit","session_id":"dd-4","cwd":"/tmp","prompt":"/octo:my-skill-alias arg2"}' \
+        | PATH="$no_py_bin" HOME="$custom_root/home" CLAUDE_PLUGIN_ROOT="$custom_root" OCTOPUS_AUTO_ROUTER_MODE=off "$HOOK")"
+    # Malformed compatibility table must fail closed cleanly.
+    printf '{not valid json\n' > "$custom_root/config/command-compatibility.json"
+    bad_json="$(printf '%s\n' '{"hook_event_name":"UserPromptSubmit","session_id":"dd-5","cwd":"/tmp","prompt":"/octo:my-cmd-alias arg1"}' \
+        | HOME="$custom_root/home" CLAUDE_PLUGIN_ROOT="$custom_root" OCTOPUS_AUTO_ROUTER_MODE=off "$HOOK")"
+    if [[ "$py_cmd" == *'Alias resolved: /octo:my-cmd-alias -> /octo:custom-target'* ]] \
+        && [[ "$py_skill" == *'Alias resolved: /octo:my-skill-alias -> /octo:custom-skill'* ]] \
+        && [[ "$py_skill" == *'/skills/custom-skill/SKILL.md'* ]] \
+        && [[ "$jq_cmd" == *'Alias resolved: /octo:my-cmd-alias -> /octo:custom-target'* ]] \
+        && [[ "$jq_skill" == *'Alias resolved: /octo:my-skill-alias -> /octo:custom-skill'* ]] \
+        && [[ "$bad_json" == *'Unknown command /octo:my-cmd-alias'* ]]; then
+        test_pass
+    else
+        test_fail "data-driven alias check failed: py_cmd=${py_cmd:-<empty>} py_skill=${py_skill:-<empty>} jq_cmd=${jq_cmd:-<empty>} jq_skill=${jq_skill:-<empty>} bad_json=${bad_json:-<empty>}"
     fi
 
     test_case "suggests fuzzy matches for mistyped explicit commands"
