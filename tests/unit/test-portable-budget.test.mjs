@@ -337,15 +337,15 @@ export function parseSkillFrontmatter(raw) {
                         blankRun += 1;
                         continue;
                     }
+                    if (!quotedDouble && !quotedSingle && val === '' && /^[ \t]*#/.test(line)) {
+                        blankRun = 0;
+                        continue;
+                    }
                     if (!/^[ \t]+/.test(line)) {
                         break;
                     }
                     const trimmed = line.trim();
                     if (!quotedDouble && !quotedSingle && trimmed.startsWith('#')) {
-                        if (val === '') {
-                            blankRun = 0;
-                            continue;
-                        }
                         break;
                     }
                     if (val === '') {
@@ -791,7 +791,7 @@ test('portable-skills/ stays within size budgets, matches codex-skills/ coverage
         );
         assert.throws(() => assertPortableSkillsBudget(emptyBlockDir, null), /description length 0 exceeds limit/);
 
-        // 14. Leading comments before a multiline over-budget plain scalar cannot mask its length.
+        // 14. Leading comments (both indented and column-1) before a multiline scalar do not mask or truncate it.
         const leadingCommentDir = path.join(scratch, 'leading-comment-plain');
         fs.mkdirSync(path.join(leadingCommentDir, 'demo-skill'), { recursive: true });
         fs.writeFileSync(
@@ -800,6 +800,15 @@ test('portable-skills/ stays within size budgets, matches codex-skills/ coverage
             'utf8',
         );
         assert.throws(() => assertPortableSkillsBudget(leadingCommentDir, null), /description length 1025 exceeds limit/);
+
+        const col1CommentDir = path.join(scratch, 'col1-comment-valid');
+        fs.mkdirSync(path.join(col1CommentDir, 'demo-skill'), { recursive: true });
+        fs.writeFileSync(
+            path.join(col1CommentDir, 'demo-skill', 'SKILL.md'),
+            '---\nname: demo-skill\ndescription: # first\n# second\n  hello\ndisable-model-invocation: true\n---\n\nBody.\n',
+            'utf8',
+        );
+        assert.doesNotThrow(() => assertPortableSkillsBudget(col1CommentDir, null));
     } finally {
         fs.rmSync(scratch, { recursive: true, force: true });
     }
