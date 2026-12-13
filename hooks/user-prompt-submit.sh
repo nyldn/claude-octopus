@@ -310,24 +310,41 @@ except Exception:
 # Prints "<destination>|<removal_version>|<replacement>" and returns 0 when deprecated.
 octo_lookup_deprecation() {
     local cmd="$1"
-    local result="" dest="" rest="" removal="" replacement="" _compat_raw="" _compat_compact=""
+    local result="" dest="" rest="" removal="" replacement="" _compat_raw="" _rest="" _probe="" _maybe_dep=false
     [[ -r "$OCTO_COMPAT_FILE" ]] || return 1
     _octo_is_safe_token "$cmd" || return 1
     # Fast pure-Bash pre-filter avoids spawning python3/jq on non-deprecated commands.
-    # Falls back to full JSON parsing if the file exceeds 32 KB or uses \u escapes.
+    # Avoids ${var//[[:space:]]/} which is O(N^2) in Bash 3.2 UTF-8 locales on macOS.
+    # Falls back to full JSON parsing if the file exceeds 32 KB, uses \u escapes,
+    # or has >128 bytes of whitespace between "command", ":", and the value.
     IFS= read -r -d '' _compat_raw < "$OCTO_COMPAT_FILE" || true
     if [[ ${#_compat_raw} -lt 32768 ]]; then
         case "$_compat_raw" in
-            *'\u'*) ;;
+            *'\u'*) _maybe_dep=true ;;
             *)
-                _compat_compact="${_compat_raw//[[:space:]]/}"
-                case "$_compat_compact" in
-                    *'"command":"'"$cmd"'"'*) ;;
-                    *) return 1 ;;
-                esac
+                _rest="$_compat_raw"
+                while [[ "$_rest" == *'"command"'* ]]; do
+                    _rest="${_rest#*\"command\"}"
+                    _probe="${_rest:0:128}"
+                    while [[ "$_probe" == [[:space:]]* ]]; do _probe="${_probe#?}"; done
+                    if [[ -z "$_probe" ]]; then
+                        _maybe_dep=true
+                        break
+                    fi
+                    [[ "$_probe" == :* ]] || continue
+                    _probe="${_probe#:}"
+                    while [[ "$_probe" == [[:space:]]* ]]; do _probe="${_probe#?}"; done
+                    if [[ -z "$_probe" || "$_probe" == '"'"$cmd"'"'* || ${#_probe} -lt $(( ${#cmd} + 2 )) ]]; then
+                        _maybe_dep=true
+                        break
+                    fi
+                done
                 ;;
         esac
+    else
+        _maybe_dep=true
     fi
+    [[ "$_maybe_dep" == true ]] || return 1
     if command -v python3 &>/dev/null; then
         result=$(python3 -c '
 import json, sys

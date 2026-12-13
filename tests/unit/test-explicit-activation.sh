@@ -511,6 +511,22 @@ PYWRAP
         test_fail "expected exactly 1 python3 call (prompt JSON parse) for non-deprecated /octo:auto, got ${py_calls:-0}"
     fi
 
+    test_case "deprecation pre-filter fails open on wide whitespace gaps between command key and value"
+    ws_root="$(mktemp -d "$TEST_TMP_DIR/wide-ws-compat-XXXXXX")"
+    mkdir -p "$ws_root/commands" "$ws_root/config" "$ws_root/home/.claude-octopus"
+    printf -- '---\ndescription: "Target"\n---\n' > "$ws_root/commands/custom-target.md"
+    printf -- '---\ndescription: "Old"\n---\n' > "$ws_root/commands/custom-old.md"
+    ws_pad="$(printf '%140s' '')"
+    printf '{"schema_version":2,"minimum_removal_version":"11.36.0","entries":[{"command"%s:%s"custom-old","destination":"custom-target","arguments":{},"removal_version":"11.36.0"}],"aliases":{}}\n' "$ws_pad" "$ws_pad" \
+        > "$ws_root/config/command-compatibility.json"
+    ws_out="$(printf '%s\n' '{"hook_event_name":"UserPromptSubmit","session_id":"ws-1","cwd":"/tmp","prompt":"/octo:custom-old"}' \
+        | HOME="$ws_root/home" CLAUDE_PLUGIN_ROOT="$ws_root" OCTOPUS_AUTO_ROUTER_MODE=off "$HOOK")"
+    if jq -e '.hookSpecificOutput.additionalContext | contains("/octo:custom-old is deprecated in favor of /octo:custom-target (")' <<<"$ws_out" >/dev/null 2>&1; then
+        test_pass
+    else
+        test_fail "expected deprecation notice across wide whitespace gap, got: ${ws_out:-<empty>}"
+    fi
+
     test_case "suggests fuzzy matches for mistyped explicit commands"
     output="$(run_prompt_hook "/octo:reseach agent routing")"
     if [[ "$output" == *'Unknown command /octo:reseach'* ]] && [[ "$output" == *'/octo:research'* ]]; then
