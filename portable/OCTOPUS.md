@@ -22,12 +22,19 @@ bash "<OCTOPUS_ROOT>/scripts/orchestrate.sh" status
 
 ## Core workflows
 
+Run Double Diamond phases with `bash "<OCTOPUS_ROOT>/scripts/orchestrate.sh" <phase> "<prompt>"`:
+
 - **Discover (`probe`)**: Multi-provider research and option gathering before committing to a design.
 - **Define (`grasp`)**: Turn findings into a concrete spec, acceptance criteria, and non-goals.
 - **Develop (`tangle`)**: Implement changes with test verification and reference checks.
 - **Deliver (`ink`)**: Final cross-model review, security pass, and readiness check.
 - **Full loop (`embrace`)**: Run Discover, Define, Develop, and Deliver in sequence.
-- **Standalone checks**: `review` (diff and PR review), `council` (multi-provider consensus), `debate` (pros/cons comparison), `security` (threat and vulnerability audit), `debug` (root-cause analysis), and `tdd` (test-first implementation).
+
+Standalone `scripts/orchestrate.sh` checks use their dedicated CLI subcommands:
+
+- `code-review '{"target":"staged","publish":"ask"}'`: Multi-provider diff and PR review (accepts a JSON profile; `review` manages stored reviews, not diff review).
+- `council "<task>"`: Multi-provider consensus and architectural review (supports `--goal`, `--style`, `--depth`).
+- `security-audit`: Threat and vulnerability audit across providers.
 
 ## Safety boundaries
 
