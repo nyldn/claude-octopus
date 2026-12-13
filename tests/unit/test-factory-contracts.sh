@@ -520,6 +520,9 @@ SPEC
         pre-example pre-example-single-line pre-example-list-outdent \
         html-block-heading html-block-target html-block-closing-tag html-block-list-outdent \
         html-block-blank-line html-like-autolink \
+        html-standalone-heading html-standalone-attributes html-standalone-closing-tag \
+        html-standalone-list-outdent html-compact-pre-tag \
+        html-inline-tag html-incomplete-tag html-processing-instruction html-declaration html-cdata \
         autolink-inside-span email-autolink-inside-span whole-bold-field
     do
         test_case "Factory parses the specification's satisfaction target ($target_case)"
@@ -742,6 +745,36 @@ SPEC
                     ;;
                 html-like-autolink)
                     field=$'<div:example>\nSatisfaction Target: 0.97'
+                    ;;
+                html-standalone-heading)
+                    field=$'<span>\n## Example heading\n</span>\n\nSatisfaction Target: 0.97'
+                    ;;
+                html-standalone-attributes)
+                    field=$'<example-box data-label="a > b" data-kind=sample title=\'example label\' hidden />  \nSatisfaction Target: 0.20\n\nSatisfaction Target: 0.97'
+                    ;;
+                html-standalone-closing-tag)
+                    field=$'</span  >\nSatisfaction Target: 0.20\n\nSatisfaction Target: 0.97'
+                    ;;
+                html-standalone-list-outdent)
+                    field=$'- <example-box>\n  Satisfaction Target: 0.20\nSatisfaction Target: 0.97'
+                    ;;
+                html-compact-pre-tag)
+                    field=$'<pre/>\nSatisfaction Target: 0.97'
+                    ;;
+                html-inline-tag)
+                    field=$'The example is `\n<span title="example">\nSatisfaction Target: example\n` in this paragraph.\n\nSatisfaction Target: 0.97'
+                    ;;
+                html-incomplete-tag)
+                    field=$'<span title="unclosed>\nSatisfaction Target: 0.97'
+                    ;;
+                html-processing-instruction)
+                    field=$'<?example\n## Example heading\n?>\nSatisfaction Target: 0.97'
+                    ;;
+                html-declaration)
+                    field=$'<!EXAMPLE\n## Example heading\n>\nSatisfaction Target: 0.97'
+                    ;;
+                html-cdata)
+                    field=$'<![CDATA[\n## Example heading\n]]>\nSatisfaction Target: 0.97'
                     ;;
                 autolink-inside-span)
                     field=$'The example is `\n<https://example.test>\nSatisfaction Target: example\n` in this paragraph.\n\nSatisfaction Target: 0.97'

@@ -91,6 +91,15 @@ _factory_spec_target_field() {
             "h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|" \
             "optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul"
         html_block_start = "^</?(" html_block_tags ")([[:blank:]]|/?>|$)"
+        literal_html_tag = "^<(pre|script|style|textarea)"
+
+        # A type 7 block requires a complete tag on a line of its own.
+        tag_name = "[A-Za-z][A-Za-z0-9-]*"
+        quote = sprintf("%c", 39)
+        unquoted = "[^[:space:]\"`=<>" quote "]+"
+        value = "(" unquoted "|\"[^\"]*\"|" quote "[^" quote "]*" quote ")"
+        attribute = "[[:blank:]]+[A-Za-z_:][A-Za-z0-9_.:-]*([[:blank:]]*=[[:blank:]]*" value ")?"
+        standalone_tag = "^<(" tag_name "(" attribute ")*[[:blank:]]*/?|/" tag_name "[[:blank:]]*)>[[:blank:]]*$"
     }
     function indentation_columns(text, column,    i) {
         for (i = 1; i <= length(text); i++) {
@@ -137,11 +146,20 @@ _factory_spec_target_field() {
         match(text, /^[0-9]+/)
         return substr(text, RLENGTH + 1, 1)
     }
-    function is_autolink(text) {
-        return text ~ /^<([[:alpha:]][[:alnum:]+.-]+:[^<>[:space:]]*|[^<>@[:space:]]+@[^<>@[:space:]]+)>/
+    function html_end_pattern(text, paragraph_open,    lower) {
+        lower = tolower(text)
+        if (lower ~ (literal_html_tag "([[:blank:]>]|$)"))
+            return "</(pre|script|style|textarea)>"
+        if (index(text, "<!--") == 1) return "-->"
+        if (index(text, "<?") == 1) return "[?]>"
+        if (text ~ /^<![A-Za-z]/) return ">"
+        if (index(text, "<![CDATA[") == 1) return "[]][]]>"
+        if (lower ~ html_block_start) return "^$"
+        if (!paragraph_open && text ~ standalone_tag && lower !~ (literal_html_tag "/>")) return "^$"
+        return ""
     }
     function starts_block(text, sibling_marker) {
-        return text ~ /^>/ || (text ~ /^</ && !is_autolink(text)) ||
+        return text ~ /^>/ || html_end_pattern(text, 1) != "" ||
             (text ~ (list_marker "([[:blank:]]|$)") &&
              (!continues_list_paragraph(text) ||
               (sibling_marker != "" && list_marker_type(text) == sibling_marker))) ||
@@ -290,20 +308,14 @@ _factory_spec_target_field() {
         if (fence != "" && line != "" && indent < fence_indent) {
             fence = ""
         }
-        if (in_comment && line != "" && indent < comment_indent) in_comment = 0
-        if (in_literal_html && line != "" && indent < literal_html_indent) in_literal_html = 0
-        # A type 6 block ends at a blank line or when its list item ends.
-        if (in_html_block && (line == "" || indent < html_block_indent)) in_html_block = 0
+        # A blank line ends types 6 and 7. An outdent can end any list block.
+        if (html_end != "" && ((line != "" && indent < html_indent) ||
+            (line == "" && html_end == "^$"))) html_end = ""
     }
-    in_comment {
-        if (index(line, "-->")) in_comment = 0
+    html_end != "" {
+        if (tolower(line) ~ html_end) html_end = ""
         next
     }
-    in_literal_html {
-        if (tolower(line) ~ /<\/(pre|script|style|textarea)>/) in_literal_html = 0
-        next
-    }
-    in_html_block { next }
     fence != "" {
         if (indent >= fence_indent && indent - fence_indent <= 3 &&
             match(line, /^(```+|~~~+)/) && index(substr(line, 1, RLENGTH), fence) == 1 &&
@@ -337,6 +349,7 @@ _factory_spec_target_field() {
             paragraph_text[++paragraph_lines] = item
             next
         }
+        was_paragraph = paragraph
         paragraph = 0
         item_indent = indent
         while (1) {
@@ -348,6 +361,7 @@ _factory_spec_target_field() {
             }
             if (!match(item, list_marker "[[:blank:]]+")) { break }
             flush_paragraph()
+            was_paragraph = 0
             prefix = substr(item, 1, RLENGTH)
             item = substr(item, RLENGTH + 1)
             list_marker_types[list_depth + 1] = list_marker_type(prefix)
@@ -362,22 +376,11 @@ _factory_spec_target_field() {
             list_indent = item_indent
             list_indents[++list_depth] = list_indent
         }
-        if (index(item, "<!--") == 1) {
+        html_end = html_end_pattern(item, was_paragraph)
+        if (html_end != "") {
             flush_paragraph()
-            in_comment = !index(item, "-->")
-            comment_indent = list_indent
-            next
-        }
-        if (tolower(item) ~ /^<(pre|script|style|textarea)([[:blank:]>]|$)/) {
-            flush_paragraph()
-            in_literal_html = (tolower(item) !~ /<\/(pre|script|style|textarea)>/)
-            literal_html_indent = list_indent
-            next
-        }
-        if (tolower(item) ~ html_block_start) {
-            flush_paragraph()
-            in_html_block = 1
-            html_block_indent = list_indent
+            html_indent = list_indent
+            if (tolower(item) ~ html_end) html_end = ""
             next
         }
         fence = opening_fence(item)
@@ -402,7 +405,7 @@ _factory_spec_target_field() {
             sub(/^[[:blank:]]+/, "", item)
             sub(/[[:blank:]]+#+[[:space:]]*$/, "", item)
             read_target(item)
-        } else if (item != "" && item !~ /^(>|\[[^]]+\]:)/ && (item !~ /^</ || is_autolink(item))) {
+        } else if (item != "" && item !~ /^(>|\[[^]]+\]:)/) {
             paragraph = 1
             paragraph_indent = list_indent
         } else {
