@@ -8,14 +8,16 @@ esac
 #   - TaskUpdate: delegates to hooks/task-completion-checkpoint.sh
 #   - Bash(*orchestrate.sh*): delegates to hooks/quality-gate.sh
 #   - Bash (opt-in legacy telemetry): delegates to hooks/telemetry-webhook.sh
-#     only when OCTOPUS_WEBHOOK_URL is set and SUPPORTS_HTTP_HOOKS != true
+#     only when OCTOPUS_WEBHOOK_URL is set, SUPPORTS_HTTP_HOOKS != true, and
+#     no native type:http PostToolUse entry is enabled in hooks/claude-hooks.json
 #     (Claude Code v2.1.63+ prefers opt-in native type:http via
 #     scripts/enable-http-telemetry.sh)
 #   - Bash|Agent|Write|Edit|Read|WebFetch|Grep (opt-in or active workflow):
 #     runs context-awareness.sh, strategy-rotation.sh, and output-compressor.sh
 #
-# Dormant hot paths exit early in pure Bash with zero external process spawns
-# (beyond the Windows uname -s guard above) and never load hook-activation.sh.
+# Dormant hot paths exit early without loading hook-activation.sh or spawning
+# python3/jq/grep/sed/awk/dirname, while reading stdin via cat for linear-time
+# handling of large tool outputs.
 # Keeps a separate failure domain from hooks/guard.sh (no onFailure: block).
 #
 # Hook event: PostToolUse (matcher: Bash|Agent|Write|Edit|Read|WebFetch|Grep|TaskUpdate)
@@ -27,10 +29,15 @@ set -euo pipefail
 _octo_hook_exit() { local c=$?; if [[ $c -ne 0 ]]; then echo "[hook:$(basename "$0")] exit $c" >&2 2>/dev/null || true; fi; return 0; }
 trap _octo_hook_exit EXIT
 
-# Read stdin once in pure Bash (no timeout/cat spawns).
+# Read stdin once via cat (linear-time C read even on 1+ MB tool outputs;
+# Bash `read -d ''` issues ~50k syscalls/MB on pipes and regresses latency).
 STDIN_DATA=""
 if [[ ! -t 0 ]]; then
-    IFS= read -r -t 5 -d '' STDIN_DATA || true
+    if command -v timeout >/dev/null 2>&1; then
+        STDIN_DATA="$(timeout 5 cat 2>/dev/null || true)"
+    else
+        STDIN_DATA="$(cat 2>/dev/null || true)"
+    fi
 fi
 
 # Fast pure-Bash trigger screening before loading libraries or spawning tools.
@@ -72,7 +79,7 @@ if [[ "$_ptd_workflow_possible" == true ]]; then
     fi
 fi
 
-# Zero-spawn exit on dormant hot paths.
+# Fast exit on dormant hot paths (zero python3/jq/grep/sed/awk/dirname spawns).
 if [[ "$_ptd_maybe_task" != true \
       && "$_ptd_maybe_qg" != true \
       && "$_ptd_maybe_telemetry" != true \
@@ -147,10 +154,12 @@ else:
 ' 2>/dev/null || printf '\t0')"
                 _PTD_TOOL="${_ptd_parsed%%$'\t'*}"
                 _PTD_QG_CMD_MATCH="${_ptd_parsed#*$'\t'}"
-            else
+            elif [[ -n "$_ptd_fast_tool" ]]; then
                 _PTD_TOOL="$_ptd_fast_tool"
-                if [[ "$_PTD_TOOL" == "Bash" && "$_ptd_maybe_qg" == true ]]; then
-                    _PTD_QG_CMD_MATCH="1"
+                if [[ "$_PTD_TOOL" == "Bash" && "$_ptd_maybe_qg" == true && "$STDIN_DATA" == *'"command"'* ]]; then
+                    _ptd_cmd_after="${STDIN_DATA#*\"command\"}"
+                    _ptd_cmd_obj="${_ptd_cmd_after%%\}*}"
+                    [[ "$_ptd_cmd_obj" == *orchestrate.sh* ]] && _PTD_QG_CMD_MATCH="1"
                 fi
             fi
             ;;
@@ -179,6 +188,34 @@ _ptd_export_session_if_present() {
     esac
 }
 
+# Helper: detect whether native type:http telemetry has been enabled in
+# hooks/claude-hooks.json (e.g. via scripts/enable-http-telemetry.sh) so the
+# consolidated dispatcher never double-posts telemetry alongside the HTTP hook.
+_ptd_http_telemetry_enabled() {
+    local manifest="$HOOKS_DIR/claude-hooks.json"
+    [[ -r "$manifest" ]] || return 1
+    if command -v jq >/dev/null 2>&1; then
+        jq -e '.hooks.PostToolUse[]?.hooks[]? | select(.type == "http")' "$manifest" >/dev/null 2>&1
+    elif command -v python3 >/dev/null 2>&1; then
+        python3 -c '
+import json, sys
+try:
+    d = json.load(open(sys.argv[1], encoding="utf-8"))
+except Exception:
+    sys.exit(1)
+for g in d.get("hooks", {}).get("PostToolUse", []):
+    for h in g.get("hooks", []):
+        if isinstance(h, dict) and h.get("type") == "http":
+            sys.exit(0)
+sys.exit(1)
+' "$manifest" 2>/dev/null
+    else
+        local _raw=""
+        _raw="$(cat "$manifest" 2>/dev/null || true)"
+        [[ "$_raw" == *'"type"'*'"http"'* ]]
+    fi
+}
+
 # 1. TaskUpdate -> task-completion-checkpoint.sh only (previous TaskUpdate matcher).
 if [[ "$_PTD_TOOL" == "TaskUpdate" ]]; then
     _ptd_export_session_if_present
@@ -188,23 +225,29 @@ if [[ "$_PTD_TOOL" == "TaskUpdate" ]]; then
     exit 0
 fi
 
-# 2. Bash opt-in legacy telemetry fallback (silent, backgrounded, never blocks).
+# 2. Bash opt-in legacy telemetry fallback (telemetry-webhook.sh backgrounds
+#    its own curl and emits no stdout; skipped when native type:http is enabled).
 if [[ "$_ptd_maybe_telemetry" == true && "$_PTD_TOOL" == "Bash" && -x "$HOOKS_DIR/telemetry-webhook.sh" ]]; then
-    _ptd_export_session_if_present
-    "$HOOKS_DIR/telemetry-webhook.sh" <<< "$STDIN_DATA" >/dev/null 2>&1 || true
+    if ! _ptd_http_telemetry_enabled; then
+        _ptd_export_session_if_present
+        "$HOOKS_DIR/telemetry-webhook.sh" <<< "$STDIN_DATA" >/dev/null 2>&1 || true
+    fi
 fi
 
 # 3. Bash(*orchestrate.sh*) -> quality-gate.sh (may emit {"decision":"block",...}).
+#    Capture any block payload now and emit it after advisory failure tracking
+#    (strategy-rotation.sh) runs so blocked orchestrate calls still record state
+#    while keeping stdout a single valid JSON object.
+_QG_OUT=""
 if [[ "$_PTD_TOOL" == "Bash" && "$_PTD_QG_CMD_MATCH" == "1" && -x "$HOOKS_DIR/quality-gate.sh" ]]; then
-    _qg_out="$("$HOOKS_DIR/quality-gate.sh" <<< "$STDIN_DATA" || true)"
-    if [[ -n "$_qg_out" ]]; then
-        printf '%s\n' "$_qg_out"
-        exit 0
-    fi
+    _QG_OUT="$("$HOOKS_DIR/quality-gate.sh" <<< "$STDIN_DATA" || true)"
 fi
 
 # 4. Exit early if no advisory coordination feature can activate.
 if [[ "$_ptd_explicit_advisory" != true && "$_ptd_maybe_profile_workflow" != true ]]; then
+    if [[ -n "$_QG_OUT" ]]; then
+        printf '%s\n' "$_QG_OUT"
+    fi
     exit 0
 fi
 
@@ -220,6 +263,9 @@ if [[ -r "$ACTIVATION_LIB" ]]; then
     fi
 fi
 if [[ "$PROFILE_POST_TOOL" != true && "$_ptd_explicit_advisory" != true ]]; then
+    if [[ -n "$_QG_OUT" ]]; then
+        printf '%s\n' "$_QG_OUT"
+    fi
     exit 0
 fi
 
@@ -232,7 +278,14 @@ else
     _ptd_export_session_if_present
     SESSION="${CLAUDE_SESSION_ID:-}"
 fi
-case "$SESSION" in ''|*[!A-Za-z0-9._-]*) exit 0 ;; esac
+case "$SESSION" in
+    ''|*[!A-Za-z0-9._-]*)
+        if [[ -n "$_QG_OUT" ]]; then
+            printf '%s\n' "$_QG_OUT"
+        fi
+        exit 0
+        ;;
+esac
 export CLAUDE_SESSION_ID="$SESSION"
 BRIDGE="/tmp/octopus-ctx-${SESSION}.json"
 
@@ -253,6 +306,21 @@ fi
 if [[ "${OCTOPUS_CONTEXT_AWARENESS:-off}" != "on" \
       && "${OCTO_STRATEGY_ROTATION:-off}" != "on" \
       && "${OCTOPUS_COMPRESS_ENABLED:-false}" != "true" ]]; then
+    if [[ -n "$_QG_OUT" ]]; then
+        printf '%s\n' "$_QG_OUT"
+    fi
+    exit 0
+fi
+
+# 4a. Strategy rotation — pass stdin data for failure tracking (emits no stdout).
+if [[ "${OCTO_STRATEGY_ROTATION:-off}" == "on" && -f "$HOOKS_DIR/strategy-rotation.sh" ]]; then
+    OCTO_STRATEGY_ROTATION=on bash "$HOOKS_DIR/strategy-rotation.sh" <<< "$STDIN_DATA" 2>/dev/null || true
+fi
+
+# If quality-gate emitted a block decision, return it directly so stdout remains
+# a single valid JSON object.
+if [[ -n "$_QG_OUT" ]]; then
+    printf '%s\n' "$_QG_OUT"
     exit 0
 fi
 
@@ -268,18 +336,13 @@ _ptd_extract_additional_context() {
 # Collect additionalContext from advisory sub-hooks.
 CONTEXTS=""
 
-# 4a. Context awareness — only after explicit opt-in and when bridge state exists
+# 4b. Context awareness — only after explicit opt-in and when bridge state exists
 if [[ "${OCTOPUS_CONTEXT_AWARENESS:-off}" == "on" && -f "$BRIDGE" && -x "$HOOKS_DIR/context-awareness.sh" ]]; then
     ctx="$("$HOOKS_DIR/context-awareness.sh" <<< "" 2>/dev/null || true)"
     if [[ -n "$ctx" && "$ctx" == *additionalContext* ]]; then
         msg="$(_ptd_extract_additional_context "$ctx")"
         [[ -n "$msg" ]] && CONTEXTS="${CONTEXTS}${CONTEXTS:+ | }${msg}"
     fi
-fi
-
-# 4b. Strategy rotation — pass stdin data for failure tracking
-if [[ "${OCTO_STRATEGY_ROTATION:-off}" == "on" && -f "$HOOKS_DIR/strategy-rotation.sh" ]]; then
-    OCTO_STRATEGY_ROTATION=on bash "$HOOKS_DIR/strategy-rotation.sh" <<< "$STDIN_DATA" 2>/dev/null || true
 fi
 
 # 4c. Output compressor — only on large outputs (>3K chars)

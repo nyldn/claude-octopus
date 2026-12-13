@@ -87,8 +87,8 @@ post_tool_dispatch_cases() {
     test_case "statusline bridge alone does not activate context injection"
     rm -f -- "$CTX_BRIDGE" "$CTX_DEBOUNCE" "$CTX_SEVERITY"
     printf '{"used_pct":85}\n' > "$CTX_BRIDGE"
-    output_off="$(printf 'ok' | env -u OCTOPUS_CONTEXT_AWARENESS CLAUDE_SESSION_ID="$SESSION-default-off" bash "$HOOK")"
-    output_on="$(printf 'ok' | CLAUDE_SESSION_ID="$SESSION-default-off" OCTOPUS_CONTEXT_AWARENESS=on bash "$HOOK")"
+    output_off="$(printf 'ok' | env -u CLAUDE_CODE_SESSION_ID -u OCTOPUS_CONTEXT_AWARENESS CLAUDE_SESSION_ID="$SESSION-default-off" bash "$HOOK")"
+    output_on="$(printf 'ok' | env -u CLAUDE_CODE_SESSION_ID CLAUDE_SESSION_ID="$SESSION-default-off" OCTOPUS_CONTEXT_AWARENESS=on bash "$HOOK")"
     rm -f -- "$CTX_BRIDGE" "$CTX_DEBOUNCE" "$CTX_SEVERITY"
     if [[ -z "$output_off" && "$output_on" == *'"additionalContext"'* ]]; then
         test_pass
