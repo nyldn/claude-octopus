@@ -518,6 +518,8 @@ SPEC
         multiline-annotations multiline-annotation-with-text \
         reference-inside-span standalone-link-reference empty-sibling-bullet \
         pre-example pre-example-single-line pre-example-list-outdent \
+        html-block-heading html-block-target html-block-closing-tag html-block-list-outdent \
+        html-block-blank-line html-like-autolink \
         autolink-inside-span email-autolink-inside-span whole-bold-field
     do
         test_case "Factory parses the specification's satisfaction target ($target_case)"
@@ -722,6 +724,24 @@ SPEC
                     ;;
                 pre-example-list-outdent)
                     field=$'- <pre>\n  Satisfaction Target: example\nSatisfaction Target: 0.97'
+                    ;;
+                html-block-heading)
+                    field=$'<div>\n## Example heading\n</div>\n\nSatisfaction Target: 0.97'
+                    ;;
+                html-block-target)
+                    field=$'Threshold policy\n <TABLE class="example">\nSatisfaction Target: 0.20\n</TABLE>\nSatisfaction Target: 0.30\n\nSatisfaction Target: 0.97'
+                    ;;
+                html-block-closing-tag)
+                    field=$'</section>\nSatisfaction Target: 0.20\n\nSatisfaction Target: 0.97'
+                    ;;
+                html-block-list-outdent)
+                    field=$'- <details>\n  Satisfaction Target: 0.20\nSatisfaction Target: 0.97'
+                    ;;
+                html-block-blank-line)
+                    field=$'<div>\nSatisfaction Target: 0.20\n   \nSatisfaction Target: 0.97\n\n</div>'
+                    ;;
+                html-like-autolink)
+                    field=$'<div:example>\nSatisfaction Target: 0.97'
                     ;;
                 autolink-inside-span)
                     field=$'The example is `\n<https://example.test>\nSatisfaction Target: example\n` in this paragraph.\n\nSatisfaction Target: 0.97'

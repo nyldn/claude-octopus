@@ -85,6 +85,12 @@ _factory_spec_target_field() {
         for (digit = 2; digit <= 9; digit++) ordered_marker = ordered_marker "[0-9]?"
         ordered_marker = ordered_marker "[.)]"
         list_marker = "^([-+*]|" ordered_marker ")"
+        # CommonMark type 6 HTML blocks can interrupt a paragraph.
+        html_block_tags = "address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|" \
+            "dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|" \
+            "h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|" \
+            "optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul"
+        html_block_start = "^</?(" html_block_tags ")([[:blank:]]|/?>|$)"
     }
     function indentation_columns(text, column,    i) {
         for (i = 1; i <= length(text); i++) {
@@ -286,6 +292,8 @@ _factory_spec_target_field() {
         }
         if (in_comment && line != "" && indent < comment_indent) in_comment = 0
         if (in_literal_html && line != "" && indent < literal_html_indent) in_literal_html = 0
+        # A type 6 block ends at a blank line or when its list item ends.
+        if (in_html_block && (line == "" || indent < html_block_indent)) in_html_block = 0
     }
     in_comment {
         if (index(line, "-->")) in_comment = 0
@@ -295,6 +303,7 @@ _factory_spec_target_field() {
         if (tolower(line) ~ /<\/(pre|script|style|textarea)>/) in_literal_html = 0
         next
     }
+    in_html_block { next }
     fence != "" {
         if (indent >= fence_indent && indent - fence_indent <= 3 &&
             match(line, /^(```+|~~~+)/) && index(substr(line, 1, RLENGTH), fence) == 1 &&
@@ -363,6 +372,12 @@ _factory_spec_target_field() {
             flush_paragraph()
             in_literal_html = (tolower(item) !~ /<\/(pre|script|style|textarea)>/)
             literal_html_indent = list_indent
+            next
+        }
+        if (tolower(item) ~ html_block_start) {
+            flush_paragraph()
+            in_html_block = 1
+            html_block_indent = list_indent
             next
         }
         fence = opening_fence(item)
