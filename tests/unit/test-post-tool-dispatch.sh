@@ -87,8 +87,8 @@ post_tool_dispatch_cases() {
     test_case "statusline bridge alone does not activate context injection"
     rm -f -- "$CTX_BRIDGE" "$CTX_DEBOUNCE" "$CTX_SEVERITY"
     printf '{"used_pct":85}\n' > "$CTX_BRIDGE"
-    output_off="$(printf 'ok' | env -u OCTOPUS_CONTEXT_AWARENESS CLAUDE_SESSION_ID="$SESSION-default-off" bash "$HOOK")"
-    output_on="$(printf 'ok' | CLAUDE_SESSION_ID="$SESSION-default-off" OCTOPUS_CONTEXT_AWARENESS=on bash "$HOOK")"
+    output_off="$(printf 'ok' | env -u CLAUDE_CODE_SESSION_ID -u OCTOPUS_CONTEXT_AWARENESS CLAUDE_SESSION_ID="$SESSION-default-off" bash "$HOOK")"
+    output_on="$(printf 'ok' | env -u CLAUDE_CODE_SESSION_ID CLAUDE_SESSION_ID="$SESSION-default-off" OCTOPUS_CONTEXT_AWARENESS=on bash "$HOOK")"
     rm -f -- "$CTX_BRIDGE" "$CTX_DEBOUNCE" "$CTX_SEVERITY"
     if [[ -z "$output_off" && "$output_on" == *'"additionalContext"'* ]]; then
         test_pass
@@ -96,10 +96,10 @@ post_tool_dispatch_cases() {
         test_fail "expected silent opt-out and context on opt-in, got off=${output_off:-<empty>} on=${output_on:-<empty>}"
     fi
 
-    test_case "installed dispatcher subscribes to the tools it compresses"
-    if jq -e '.hooks.PostToolUse[] | select(any(.hooks[]; .command == "\"${CLAUDE_PLUGIN_ROOT}/hooks/post-tool-dispatch.sh\"")) |
-    .matcher | split("|") | index("Read") != null and index("WebFetch") != null and index("Grep") != null' \
-        "$PROJECT_ROOT/hooks/claude-hooks.json" >/dev/null; then test_pass; else test_fail "manifest omits supported tools"; fi
+    test_case "installed dispatcher subscribes to the tools it handles"
+    if jq -e '.hooks.PostToolUse | length == 1 and (.[0].hooks | length == 1) and (.[0].hooks[0].command == "\"${CLAUDE_PLUGIN_ROOT}/hooks/post-tool-dispatch.sh\"") and
+    (.[0].matcher | split("|") | index("Bash") != null and index("Read") != null and index("WebFetch") != null and index("Grep") != null and index("TaskUpdate") != null)' \
+        "$PROJECT_ROOT/hooks/claude-hooks.json" >/dev/null; then test_pass; else test_fail "manifest omits supported tools or retains split PostToolUse entries"; fi
 
     test_case "dispatcher passes protocol session identity to child hooks"
     fixture="$TEST_TMP_DIR/dispatch-root"

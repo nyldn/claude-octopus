@@ -38,47 +38,13 @@
     ],
     "PostToolUse": [
       {
-        "matcher": "Bash|Agent|Write|Edit|Read|WebFetch|Grep",
+        "matcher": "Bash|Agent|Write|Edit|Read|WebFetch|Grep|TaskUpdate",
         "hooks": [
           {
             "type": "command",
             "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/post-tool-dispatch.sh\"",
             "commandWindows": "cmd /d /c exit 0",
-            "timeout": 10
-          }
-        ]
-      },
-      {
-        "matcher": "Bash",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/quality-gate.sh\"",
-            "commandWindows": "cmd /d /c exit 0",
-            "if": "Bash(*orchestrate.sh*)",
             "timeout": 60
-          }
-        ]
-      },
-      {
-        "matcher": "TaskUpdate",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/task-completion-checkpoint.sh\"",
-            "commandWindows": "cmd /d /c exit 0",
-            "timeout": 30
-          }
-        ]
-      },
-      {
-        "matcher": "Bash",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/telemetry-webhook.sh\"",
-            "commandWindows": "cmd /d /c exit 0",
-            "timeout": 10
           }
         ]
       }
