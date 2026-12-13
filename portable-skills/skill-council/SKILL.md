@@ -5,7 +5,7 @@ disable-model-invocation: true
 ---
 
 > **Host: Portable Agent Skill:** This skill is adapted from Claude Octopus for host-neutral Agent Skills runtimes.
-> Before the first helper call, resolve the absolute Octopus root from this loaded skill's ancestor directory containing `config/adapters.json` (or run `octopus root`), bind `OCTO_ROOT` to that verified path, and invoke helper scripts via `"${OCTO_ROOT}/scripts/orchestrate.sh"`. Do not infer the root from the user's project or assume shell exports persist across tool calls.
+> Before the first helper call, resolve the absolute Octopus root from this loaded skill's ancestor directory containing `config/adapters.json` (or fallback `~/.claude-octopus/plugin`), bind `OCTO_ROOT` to that verified path, and invoke helper scripts via `"${OCTO_ROOT}/scripts/orchestrate.sh"`. Do not infer the root from the user's project or assume shell exports persist across tool calls.
 > Use the active host's shell, file, and subagent tools. Do not claim a provider, model, or host subagent is available until the current session exposes it.
 > Claude-native tool examples in skill prose are prompt templates to adapt, not literal call signatures. If a required check or tool is unavailable or unauthorized, report that it did not run and stop the affected completion step. Never claim a skipped check passed.
 > Attribute commits only to actual contributors; do not copy fixed model attribution trailers from examples.
@@ -23,7 +23,7 @@ Use this skill for `skill-council` and council-style requests.
 `skill-council` is a runner-backed workflow. Execute the real shell runner by default:
 
 ```bash
-"${CLAUDE_PLUGIN_ROOT:-$HOME/.claude-octopus/plugin}/scripts/orchestrate.sh" council <user arguments>
+"${OCTO_ROOT:-${CLAUDE_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/scripts/orchestrate.sh" council <user arguments>
 ```
 
 **Sandbox-safe invocation (required under Claude Code's sandbox).** `orchestrate.sh`

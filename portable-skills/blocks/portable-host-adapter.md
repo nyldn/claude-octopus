@@ -16,3 +16,5 @@ When a generated skill references a host tool, use the active host equivalent:
 | `/octo:*` command examples | invoke the installed portable skill or run `"${OCTO_ROOT}/scripts/orchestrate.sh"` directly |
 
 Provider and model availability must be checked at runtime. If `OCTO_ALLOWED_PROVIDERS` is set, treat providers outside that list as unavailable even when installed. If a skill names a provider that is missing or disallowed in the current session, mark it unavailable and continue only with available providers.
+
+Portable hosts do not run Claude Code `PostToolUse` hooks; invoke explicit CLI checks (for example `"${OCTO_ROOT}/scripts/orchestrate.sh"` or `bash "${OCTO_ROOT}/scripts/security-audit.sh"`) directly instead of assuming automatic hook gates. On hosts without a background subagent tool, execute required verification steps sequentially in the current session and report any check that could not run.

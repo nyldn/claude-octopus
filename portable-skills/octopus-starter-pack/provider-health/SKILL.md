@@ -5,7 +5,7 @@ disable-model-invocation: true
 ---
 
 > **Host: Portable Agent Skill:** This skill is adapted from Claude Octopus for host-neutral Agent Skills runtimes.
-> Before the first helper call, resolve the absolute Octopus root from this loaded skill's ancestor directory containing `config/adapters.json` (or run `octopus root`), bind `OCTO_ROOT` to that verified path, and invoke helper scripts via `"${OCTO_ROOT}/scripts/orchestrate.sh"`. Do not infer the root from the user's project or assume shell exports persist across tool calls.
+> Before the first helper call, resolve the absolute Octopus root from this loaded skill's ancestor directory containing `config/adapters.json` (or fallback `~/.claude-octopus/plugin`), bind `OCTO_ROOT` to that verified path, and invoke helper scripts via `"${OCTO_ROOT}/scripts/orchestrate.sh"`. Do not infer the root from the user's project or assume shell exports persist across tool calls.
 > Use the active host's shell, file, and subagent tools. Do not claim a provider, model, or host subagent is available until the current session exposes it.
 > Claude-native tool examples in skill prose are prompt templates to adapt, not literal call signatures. If a required check or tool is unavailable or unauthorized, report that it did not run and stop the affected completion step. Never claim a skipped check passed.
 > Attribute commits only to actual contributors; do not copy fixed model attribution trailers from examples.
@@ -24,7 +24,7 @@ The user asks "what providers do I have?", a workflow banner showed `(unavailabl
 
 ## Steps
 
-1. **Detect.** Run `${OCTO_ROOT:-${HOME}/.claude-octopus/plugin}/scripts/helpers/check-providers.sh` and `${OCTO_ROOT:-${HOME}/.claude-octopus/plugin}/scripts/helpers/check-versions.sh`.
+1. **Detect.** Run `${OCTO_ROOT:-${HOME}/.claude-octopus/plugin}/scripts/helpers/check-providers.sh` and `bash "${OCTO_ROOT:-${HOME}/.claude-octopus/plugin}/scripts/helpers/check-versions.sh"`.
 2. **Summarize per provider.** For each seat report: available or not, auth method (env key, oauth session, subscription), and the model it would resolve to today. Include the claude-sdk seat when `CLAUDE_SDK_API_KEY` is set (Agent SDK, Opus 5 by default, 1M context). Flag Claude Code older than v2.1.280 for Opus 5.5, older than v2.1.219 for Opus 5, and Codex CLI older than v0.144.0 for GPT-5.6.
 3. **Flag problems, ranked.** Expired auth first (breaks dispatch), then version drift (behavior skew), then missing optional providers (reduced diversity). One line each with the exact fix command (`grok login`, `opencode auth login`, key export).
 4. **State the cost posture.** Split the roster into included (Claude, agy, copilot, ollama, cursor-agent) versus billed (codex, perplexity, grok, openrouter, atlascloud, claude-sdk) so the user can predict what a multi-provider workflow costs before running it.

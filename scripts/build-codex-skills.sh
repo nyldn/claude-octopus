@@ -572,9 +572,12 @@ adapt_freeze_for_portable() {
 adapt_host_context_for_portable() {
     adapt_shared_paths_for_portable | adapt_skill_references_for_portable | adapt_freeze_for_portable | sed -E \
         -e 's@\$\{CLAUDE_PLUGIN_ROOT:-\$\{CODEX_PLUGIN_ROOT:-\$\{HOME\}/\.claude-octopus/plugin\}\}@${OCTO_ROOT:-${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}}@g' \
+        -e 's@\$\{CLAUDE_PLUGIN_ROOT:-(\$HOME|\$\{HOME\})/\.claude-octopus/plugin\}@${OCTO_ROOT:-${CLAUDE_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}@g' \
         -e 's@\$\{CLAUDE_PLUGIN_ROOT\}/scripts/@${OCTO_ROOT:-${HOME}/.claude-octopus/plugin}/scripts/@g' \
+        -e 's@`\$\{OCTO_ROOT:-\$\{HOME\}/\.claude-octopus/plugin\}/scripts/helpers/check-versions\.sh`@`bash "${OCTO_ROOT:-${HOME}/.claude-octopus/plugin}/scripts/helpers/check-versions.sh"`@g' \
         -e 's@blocks/codex-host-adapter\.md@blocks/portable-host-adapter.md@g' \
         -e 's@`\$skill-doctor`@`skill-doctor`@g' \
+        -e 's@^## First use in Codex$@## First use@' \
         -e 's/Bash tool/host shell tool/g' \
         -e 's/Agent tool/host subagent tool/g' \
         -e 's/Task tool/host subagent tool/g' \
@@ -616,7 +619,7 @@ portable_host_preamble() {
     cat <<'PREAMBLE' || return 1
 
 > **Host: Portable Agent Skill:** This skill is adapted from Claude Octopus for host-neutral Agent Skills runtimes.
-> Before the first helper call, resolve the absolute Octopus root from this loaded skill's ancestor directory containing `config/adapters.json` (or run `octopus root`), bind `OCTO_ROOT` to that verified path, and invoke helper scripts via `"${OCTO_ROOT}/scripts/orchestrate.sh"`. Do not infer the root from the user's project or assume shell exports persist across tool calls.
+> Before the first helper call, resolve the absolute Octopus root from this loaded skill's ancestor directory containing `config/adapters.json` (or fallback `~/.claude-octopus/plugin`), bind `OCTO_ROOT` to that verified path, and invoke helper scripts via `"${OCTO_ROOT}/scripts/orchestrate.sh"`. Do not infer the root from the user's project or assume shell exports persist across tool calls.
 > Use the active host's shell, file, and subagent tools. Do not claim a provider, model, or host subagent is available until the current session exposes it.
 > Claude-native tool examples in skill prose are prompt templates to adapt, not literal call signatures. If a required check or tool is unavailable or unauthorized, report that it did not run and stop the affected completion step. Never claim a skipped check passed.
 > Attribute commits only to actual contributors; do not copy fixed model attribution trailers from examples.
@@ -650,6 +653,8 @@ When a generated skill references a host tool, use the active host equivalent:
 | `/octo:*` command examples | invoke the installed portable skill or run `"${OCTO_ROOT}/scripts/orchestrate.sh"` directly |
 
 Provider and model availability must be checked at runtime. If `OCTO_ALLOWED_PROVIDERS` is set, treat providers outside that list as unavailable even when installed. If a skill names a provider that is missing or disallowed in the current session, mark it unavailable and continue only with available providers.
+
+Portable hosts do not run Claude Code `PostToolUse` hooks; invoke explicit CLI checks (for example `"${OCTO_ROOT}/scripts/orchestrate.sh"` or `bash "${OCTO_ROOT}/scripts/security-audit.sh"`) directly instead of assuming automatic hook gates. On hosts without a background subagent tool, execute required verification steps sequentially in the current session and report any check that could not run.
 EOF
 }
 
@@ -1028,7 +1033,16 @@ main() {
         fi
 
         if $build_portable; then
-            write_portable_skill "$file" "$portable_target/$codex_name" "$codex_name" "$codex_desc" || return 1
+            local portable_source="$file"
+            local portable_desc="$codex_desc"
+            if [[ "$codex_name" == flow-discover || "$codex_name" == skill-refine ]] &&
+               [[ -f "$NATIVE_OUTPUT_DIR/$codex_name/SKILL.md" ]]; then
+                portable_source="$NATIVE_OUTPUT_DIR/$codex_name/SKILL.md"
+                portable_desc=$(extract_field "$portable_source" "description")
+                [[ -n "$portable_desc" ]] || portable_desc="$codex_desc"
+                portable_desc=$(truncate "$portable_desc" 1024)
+            fi
+            write_portable_skill "$portable_source" "$portable_target/$codex_name" "$codex_name" "$portable_desc" || return 1
         fi
 
         ((count++)) || true

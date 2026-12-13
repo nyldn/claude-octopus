@@ -337,7 +337,9 @@ Skills use the **Validation Gate Pattern** to ensure multi-LLM dispatch actually
 Use `docs/REPOSITORY.md` for authored sources, generated adapters and the
 generation pipeline. `scripts/README.md` indexes script entry points. Flow
 `.tmpl` files are retired. Host-neutral adapter instructions live in
-[portable/OCTOPUS.md](portable/OCTOPUS.md) (indexed by `config/adapters.json`).
+[portable/OCTOPUS.md](portable/OCTOPUS.md) (indexed by `config/adapters.json`),
+and generated portable skills live under `portable-skills/` with shared host
+mapping in [portable-skills/blocks/portable-host-adapter.md](portable-skills/blocks/portable-host-adapter.md).
 
 The rules below encode failures that have already cost real CI rounds. Every one is enforced by a CI check; none of them is guesswork.
 

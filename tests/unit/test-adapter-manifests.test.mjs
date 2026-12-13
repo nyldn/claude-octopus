@@ -339,6 +339,7 @@ test('portable-skills/ matches codex-skills/ skill coverage, stays host-neutral,
         assert.ok(!txt.includes('Host: Codex CLI'), `${relSkill} must not contain Codex preamble`);
         assert.ok(!txt.includes('codex-skills/'), `${relSkill} must not reference codex-skills/`);
         assert.ok(!txt.includes('codex-host-adapter.md'), `${relSkill} must not reference codex-host-adapter.md`);
+        assert.ok(!txt.includes('${OCTO_ROOT:-${OCTO_ROOT:'), `${relSkill} must not double-wrap OCTO_ROOT`);
         assert.ok(txt.includes('disable-model-invocation: true'), `${relSkill} must keep explicit-only invocation`);
     }
 
@@ -391,7 +392,12 @@ test('portable-skills/ matches codex-skills/ skill coverage, stays host-neutral,
         );
         fs.writeFileSync(
             path.join(scratch, 'portable-skills', 'demo-skill', 'SKILL.md'),
-            '---\nname: demo-skill\ndescription: "Demo"\ndisable-model-invocation: true\n---\n\n> **Host: Codex CLI**\n',
+            '---\nname: wrong-name\ndescription: "Demo"\ndisable-model-invocation: true\n---\n\nClean body\n',
+        );
+        fs.mkdirSync(path.join(scratch, 'portable-skills', 'blocks'), { recursive: true });
+        fs.writeFileSync(
+            path.join(scratch, 'portable-skills', 'blocks', 'portable-host-adapter.md'),
+            '> **Host: Codex CLI**\n',
         );
         fs.writeFileSync(path.join(scratch, 'portable-skills', 'demo-skill', 'agents', 'openai.yaml'), 'policy:\n  allow_implicit_invocation: false\n');
         fs.writeFileSync(path.join(scratch, 'portable-skills', 'demo-skill', 'hooks.json'), '{"hooks":{}}\n');
@@ -401,7 +407,34 @@ test('portable-skills/ matches codex-skills/ skill coverage, stays host-neutral,
         assert.ok(badVal.stderr.includes('openai.yaml'), badVal.stderr);
         assert.ok(badVal.stderr.includes('bundled hooks'), badVal.stderr);
         assert.ok(badVal.stderr.includes('Codex host preamble'), badVal.stderr);
+        assert.ok(badVal.stderr.includes('must match directory'), badVal.stderr);
+
+        // Canonical skills/flow-discover/SKILL.md takes precedence over a stale .claude/skills mirror in --target portable.
+        const canonFixture = path.join(scratch, 'canon-fixture');
+        fs.mkdirSync(path.join(canonFixture, 'scripts'), { recursive: true });
+        fs.mkdirSync(path.join(canonFixture, 'skills', 'flow-discover'), { recursive: true });
+        fs.mkdirSync(path.join(canonFixture, '.claude', 'skills', 'flow-discover'), { recursive: true });
+        fs.copyFileSync(builder, path.join(canonFixture, 'scripts', 'build-codex-skills.sh'));
+        fs.writeFileSync(
+            path.join(canonFixture, 'skills', 'flow-discover', 'SKILL.md'),
+            '---\nname: flow-discover\ndescription: "Canonical flow-discover"\ndisable-model-invocation: true\n---\n\nCANONICAL_MARKER_V2\n',
+        );
+        fs.writeFileSync(
+            path.join(canonFixture, '.claude', 'skills', 'flow-discover', 'SKILL.md'),
+            '---\nname: flow-discover\ndescription: "Stale mirror"\ndisable-model-invocation: true\n---\n\nSTALE_MIRROR_V1\n',
+        );
+        const genCanon = spawnSync('bash', [path.join(canonFixture, 'scripts', 'build-codex-skills.sh'), '--target', 'portable'], {
+            cwd: canonFixture,
+            encoding: 'utf8',
+            timeout: 15000,
+        });
+        assert.equal(genCanon.status, 0, `portable generation on canonical fixture failed: ${genCanon.stderr}`);
+        const genPortableText = fs.readFileSync(path.join(canonFixture, 'portable-skills', 'flow-discover', 'SKILL.md'), 'utf8');
+        assert.ok(genPortableText.includes('CANONICAL_MARKER_V2'), `expected canonical skills/ content, got: ${genPortableText}`);
+        assert.ok(!genPortableText.includes('STALE_MIRROR_V1'), 'stale .claude/skills mirror must not overwrite canonical skills/');
     } finally {
         fs.rmSync(scratch, { recursive: true, force: true });
     }
+    const doctorPortable = fs.readFileSync(path.join(portableRoot, 'skill-doctor', 'SKILL.md'), 'utf8');
+    assert.ok(!doctorPortable.includes('## First use in Codex'), 'portable skill-doctor must use host-neutral First use heading');
 });
