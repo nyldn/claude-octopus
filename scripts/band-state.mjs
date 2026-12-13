@@ -137,10 +137,16 @@ function nonNegative(value) {
     return typeof n === 'number' && Number.isFinite(n) && n >= 0 ? n : null;
 }
 
+/** @param {number} n */
+function saturate(n) {
+    // Token and call totals stay schema integers instead of overflowing to Infinity (JSON null).
+    return Math.min(n, Number.MAX_SAFE_INTEGER);
+}
+
 /** @param {unknown} value */
 function count(value) {
     const n = nonNegative(value);
-    return n === null ? 0 : Math.floor(n);
+    return n === null ? 0 : saturate(Math.floor(n));
 }
 
 /** @param {unknown} value */
@@ -179,9 +185,28 @@ function exists(file) {
     try { fs.lstatSync(file); return true; } catch { return false; }
 }
 
-/** @param {string} file */
-function isSymlink(file) {
-    try { return fs.lstatSync(file).isSymbolicLink(); } catch { return false; }
+/**
+ * True when the state directory and every directory between it and `relative`
+ * are real directories. Ancestors above the state directory (macOS /var) are not checked.
+ * @param {string} dir
+ * @param {string} relative
+ */
+function stateDirsReal(dir, relative) {
+    let current = path.resolve(dir);
+    for (const part of ['', ...relative.split('/').slice(0, -1)]) {
+        current = part ? path.join(current, part) : current;
+        try { if (!fs.lstatSync(current).isDirectory()) return false; } catch { return false; }
+    }
+    return true;
+}
+
+/**
+ * readCachedFile for a path under a state directory; a symlinked directory supplies nothing.
+ * @param {string} dir
+ * @param {string} relative
+ */
+function readStateFile(dir, relative) {
+    return stateDirsReal(dir, relative) ? readCachedFile(path.join(path.resolve(dir), relative)) : null;
 }
 
 /**
@@ -203,7 +228,7 @@ export function resolveStateDirs(env, home, override) {
  */
 function firstCached(dirs, relative) {
     for (const dir of dirs) {
-        const file = readCachedFile(path.join(dir, relative));
+        const file = readStateFile(dir, relative);
         if (file) return file;
     }
     return null;
@@ -220,10 +245,12 @@ function readWorkflow(dirs, env, sessionId) {
     const file = firstCached(dirs, 'session.json');
     const session = parseObject(file);
     if (!file || !session) return { active: forced, phase: null, status: null, session_id: null, updated_at: null };
-    const stateSession = jqText(session.host_session_id);
+    // $(jq -r ...) in the shell drops trailing newlines from each value.
+    const shell = (/** @type {unknown[]} */ ...values) => jqText(...values).replace(/\n+$/, '');
+    const stateSession = shell(session.host_session_id);
     const active = forced || (Boolean(sessionId) && stateSession !== '' && stateSession === sessionId
-        && RUNNING_STATUSES.has(jqText(session.status, session.workflow_status, session.phase_status))
-        && !DONE_PHASES.has(jqText(session.current_phase, session.phase)));
+        && RUNNING_STATUSES.has(shell(session.status, session.workflow_status, session.phase_status))
+        && !DONE_PHASES.has(shell(session.current_phase, session.phase)));
     return {
         active,
         phase: str(session.current_phase) ?? str(session.phase),
@@ -231,6 +258,22 @@ function readWorkflow(dirs, env, sessionId) {
         session_id: str(session.host_session_id) ?? str(session.session_id),
         updated_at: str(session.updated_at) ?? str(session.last_updated) ?? iso(file.mtimeMs),
     };
+}
+
+const LEGACY_TIME = /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-][0-9]{2}:?[0-9]{2})$/;
+const LEGACY_INT = /^([0-9]+|null|unknown)?$/;
+const LEGACY_COST = /^([0-9]+([.][0-9]+)?([eE][+-]?[0-9]+)?|null|unknown)?$/;
+
+/**
+ * timestamp|agent|model|phase|role|input|output|total|cost|duration[|account], as cost.sh wrote it.
+ * U+FFFD marks bytes that were not valid UTF-8.
+ * @param {string[]} fields
+ * @param {string} line
+ */
+function isLegacyRow(fields, line) {
+    return (fields.length === 10 || fields.length === 11) && !line.includes('\uFFFD')
+        && LEGACY_TIME.test(fields[0]) && PROVIDER_ID.test(fields[1])
+        && [5, 6, 7, 9].every(i => LEGACY_INT.test(fields[i])) && LEGACY_COST.test(fields[8]);
 }
 
 /**
@@ -248,8 +291,8 @@ export function reconcileUsageLog(text) {
         if (!line) return;
         if (!line.startsWith('{')) {
             const fields = line.split('|');
-            // Unlike usage-ledger.py, text without the pipe-delimited shape is corruption, not a call.
-            if (fields.length < 9) return;
+            // Unlike usage-ledger.py, a row unlike the old cost.sh writer's is corruption, not a call.
+            if (!isLegacyRow(fields, line)) return;
             records.set(`legacy-row-${index + 1}`, {
                 agent: str(fields[1]), state: 'legacy', timestamp: str(fields[0]), seq: index,
                 total_tokens: nonNegative(fields[7]), cost_usd: nonNegative(fields[8]),
@@ -298,9 +341,10 @@ function addSpend(byProvider, agent, cost, tokens, calls = 1) {
     if (!id || !PROVIDER_ID.test(id)) return;
     let row = byProvider.get(id);
     if (!row) byProvider.set(id, row = { cost_usd: 0, calls: 0, tokens: 0 });
-    row.cost_usd = money(row.cost_usd + (nonNegative(cost) ?? 0));
-    row.calls += calls;
-    row.tokens += count(tokens);
+    // Raw sum; money() rounds once at output so many tiny calls are not each rounded away.
+    row.cost_usd += nonNegative(cost) ?? 0;
+    row.calls = saturate(row.calls + calls);
+    row.tokens = saturate(row.tokens + count(tokens));
 }
 
 /**
@@ -310,7 +354,7 @@ function addSpend(byProvider, agent, cost, tokens, calls = 1) {
  */
 function spendCandidates(dir) {
     const candidates = [];
-    const log = readCachedFile(path.join(dir, 'usage-session.json.log'));
+    const log = readStateFile(dir, 'usage-session.json.log');
     const records = log ? reconcileUsageLog(log.text) : [];
     if (records.length) {
         /** @type {Map<string, ProviderSpend>} */
@@ -319,12 +363,12 @@ function spendCandidates(dir) {
         let tokens = 0;
         for (const record of records) {
             cost += record.cost_usd ?? 0;
-            tokens += count(record.total_tokens);
+            tokens = saturate(tokens + count(record.total_tokens));
             addSpend(byProvider, record.agent, record.cost_usd, record.total_tokens);
         }
         candidates.push({ totals: { cost, calls: records.length, tokens, byProvider }, source: 'usage-session.json.log', records });
     }
-    const usage = parseObject(readCachedFile(path.join(dir, 'usage-session.json')));
+    const usage = parseObject(readStateFile(dir, 'usage-session.json'));
     if (usage) {
         /** @type {Map<string, ProviderSpend>} */
         const byProvider = new Map();
@@ -345,7 +389,7 @@ function spendCandidates(dir) {
             source: 'usage-session.json',
         });
     }
-    const metrics = parseObject(readCachedFile(path.join(dir, 'metrics-session.json')));
+    const metrics = parseObject(readStateFile(dir, 'metrics-session.json'));
     if (metrics) {
         const totals = metrics.totals && typeof metrics.totals === 'object' ? metrics.totals : {};
         /** @type {Map<string, ProviderSpend>} */
@@ -371,14 +415,16 @@ function spendCandidates(dir) {
 }
 
 /**
- * max_cost_usd from a user-config.json, as text, or '' when the file has no usable scalar.
- * @param {string} file
+ * max_cost_usd from <dir>/user-config.json as _octo_user_config_scalar prints it, or ''
+ * when absent, null, "", or not a scalar. false is present (jq keeps it) and disables the budget.
+ * @param {string} dir
  */
-function configBudget(file) {
-    const config = parseObject(readCachedFile(file));
+function configBudget(dir) {
+    const config = parseObject(readStateFile(dir, 'user-config.json'));
     if (!config || !Object.hasOwn(config, 'max_cost_usd')) return '';
     const value = config.max_cost_usd;
-    return ['boolean', 'number', 'string'].includes(typeof value) ? jqText(value) : '';
+    if (typeof value === 'string') return value;
+    return typeof value === 'boolean' || typeof value === 'number' ? JSON.stringify(value) : '';
 }
 
 /**
@@ -393,13 +439,10 @@ function configBudget(file) {
 export function resolveBudget(env, home, stateDirOverride = null) {
     let value = env.OCTOPUS_MAX_COST_USD || env.CLAUDE_PLUGIN_OPTION_MAX_COST_USD || '';
     if (!value && stateDirOverride) {
-        value = configBudget(path.join(path.resolve(stateDirOverride), 'user-config.json'));
+        value = configBudget(stateDirOverride);
     } else if (!value) {
-        const pluginData = env.CLAUDE_PLUGIN_DATA;
-        if (pluginData && !isSymlink(pluginData)) {
-            value = configBudget(path.join(pluginData, 'user-config.json'));
-        }
-        value ||= configBudget(path.join(home, '.claude-octopus', 'user-config.json'));
+        if (env.CLAUDE_PLUGIN_DATA) value = configBudget(env.CLAUDE_PLUGIN_DATA);
+        value ||= configBudget(path.join(home, '.claude-octopus'));
     }
     if (!/^[0-9]+([.][0-9]+)?([eE][+-]?[0-9]+)?$/.test(value)) return null;
     const budget = Number(value);
@@ -504,12 +547,12 @@ function readProviders(dirs, env, now, usageRecords) {
     for (const dir of dirs) {
         // The first directory with a marker file owns quota state, even when the watcher emptied it.
         const markerPath = path.join(dir, 'state', '.provider-quota-dead');
-        const owns = !quotaOwner && exists(markerPath);
+        const owns = !quotaOwner && stateDirsReal(dir, 'state/.provider-quota-dead') && exists(markerPath);
         quotaOwner ||= owns;
-        const marker = owns ? readCachedFile(markerPath) : null;
+        const marker = owns ? readStateFile(dir, 'state/.provider-quota-dead') : null;
         if (marker) {
-            const meta = metaRows(readCachedFile(`${markerPath}.meta`)?.text ?? '');
-            const fallback = metaRows(readCachedFile(`${markerPath}.meta.fallback`)?.text ?? '');
+            const meta = metaRows(readStateFile(dir, 'state/.provider-quota-dead.meta')?.text ?? '');
+            const fallback = metaRows(readStateFile(dir, 'state/.provider-quota-dead.meta.fallback')?.text ?? '');
             // grep -qxF: whole-line matches only, so no trimming.
             for (const id of new Set(marker.text.split('\n').filter(Boolean))) {
                 const { dead, markedMs } = quotaState(fallback.get(id) ?? meta.get(id), ttlDefault, nowSec,
@@ -522,11 +565,11 @@ function readProviders(dirs, env, now, usageRecords) {
         let names = [];
         try {
             const breakerDir = path.join(dir, 'provider-state');
-            if (fs.lstatSync(breakerDir).isDirectory()) names = fs.readdirSync(breakerDir);
+            if (stateDirsReal(dir, 'provider-state/')) names = fs.readdirSync(breakerDir);
         } catch { /* no breaker state */ }
         for (const name of names) {
             if (!name.endsWith('.cooldown')) continue;
-            const file = readCachedFile(path.join(dir, 'provider-state', name));
+            const file = readStateFile(dir, `provider-state/${name}`);
             // _provider_cooldown_elapsed in scripts/provider-router.sh: $(cat) drops only trailing newlines.
             const started = file?.text.replace(/\n+$/, '') ?? '';
             if (!/^[0-9]{1,18}$/.test(started)) continue;
@@ -558,11 +601,12 @@ export function collectBandState(options = {}) {
     }
     const chosen = candidates.find(c => c.totals.calls > 0 || c.totals.cost > 0) ?? candidates[0] ?? null;
     const usageLog = candidates.find(c => c.records);
-    const totalCost = money(chosen?.totals.cost ?? 0);
+    const rawCost = chosen?.totals.cost ?? 0;
     const budget = resolveBudget(env, home, options.stateDir);
     // fromEntries defines own properties, so ids like __proto__ never touch a prototype.
     const byProvider = Object.fromEntries([...(chosen?.totals.byProvider ?? [])]
-        .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
+        .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+        .map(([id, row]) => [id, { ...row, cost_usd: money(row.cost_usd) }]));
 
     return {
         schema_version: 1,
@@ -570,9 +614,10 @@ export function collectBandState(options = {}) {
         state_dir: stateDir,
         workflow: readWorkflow(dirs, env, sessionId),
         spend: {
-            total_cost_usd: totalCost,
+            total_cost_usd: money(rawCost),
             budget_usd: budget,
-            budget_status: budgetStatus(totalCost, budget),
+            // Unrounded, as budget-gate.sh compares, so 4e-7 of a 4e-7 limit is over.
+            budget_status: budgetStatus(rawCost, budget),
             total_calls: chosen?.totals.calls ?? 0,
             total_tokens: chosen?.totals.tokens ?? 0,
             by_provider: byProvider,

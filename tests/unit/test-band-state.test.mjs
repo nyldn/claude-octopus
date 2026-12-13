@@ -561,3 +561,160 @@ test('option-like values, multi-line summaries, and padded cooldowns are rejecte
     write(path.join(breaker, 'e.cooldown'), `${nowSec + 30}`);
     assert.deepEqual(collect(dir, home).providers.map(p => p.id), ['a']);
 });
+
+test('symlinked state directories and subdirectories supply no data', { skip: process.platform === 'win32' }, t => {
+    const home = tmp(t);
+    const target = tmp(t);
+    const nowSec = Math.floor(NOW / 1000);
+    write(path.join(target, 'session.json'), { current_phase: 'leak', status: 'running', host_session_id: 'abc' });
+    write(path.join(target, 'metrics-session.json'), { totals: { estimated_cost_usd: 42, agent_calls: 1 } });
+    write(path.join(target, 'user-config.json'), { max_cost_usd: 1 });
+    write(path.join(target, 'state', '.provider-quota-dead'), 'codex\n');
+    write(path.join(target, 'provider-state', 'gemini.cooldown'), `${nowSec - 10}`);
+    const link = path.join(tmp(t), 'plugin-data');
+    fs.symlinkSync(target, link);
+    const empty = state => {
+        assertValid(state);
+        assert.equal(state.workflow.phase, null);
+        assert.equal(state.workflow.active, false);
+        assert.equal(state.spend.source, null);
+        assert.equal(state.spend.budget_usd, null);
+        assert.deepEqual(state.providers, []);
+        assert.doesNotMatch(JSON.stringify(state), /leak|42/);
+    };
+    for (const env of [{ CLAUDE_PLUGIN_DATA: link }, { CLAUDE_PLUGIN_DATA: `${link}/` },
+        { CLAUDE_OCTOPUS_WORKSPACE: link }, { WORKSPACE_DIR: link }]) {
+        empty(collectBandState({ env, home, now: NOW, sessionId: 'abc' }));
+    }
+    empty(collect(link, home, { sessionId: 'abc' }));
+    // A symlinked legacy ~/.claude-octopus is refused the same way.
+    const linkedHome = tmp(t);
+    fs.symlinkSync(target, path.join(linkedHome, '.claude-octopus'));
+    empty(collectBandState({ env: {}, home: linkedHome, now: NOW, sessionId: 'abc' }));
+
+    // Real state directory, symlinked state/ and provider-state/ subdirectories.
+    const dir = tmp(t);
+    fs.symlinkSync(path.join(target, 'state'), path.join(dir, 'state'));
+    fs.symlinkSync(path.join(target, 'provider-state'), path.join(dir, 'provider-state'));
+    assert.deepEqual(collect(dir, home).providers, []);
+    fs.rmSync(path.join(dir, 'state'));
+    fs.rmSync(path.join(dir, 'provider-state'));
+    write(path.join(dir, 'state', '.provider-quota-dead'), 'codex\n');
+    write(path.join(dir, 'provider-state', 'gemini.cooldown'), `${nowSec - 10}`);
+    assert.deepEqual(collect(dir, home).providers.map(p => p.id), ['codex', 'gemini'], 'real directories still work');
+});
+
+test('token totals saturate at MAX_SAFE_INTEGER instead of serializing as null', t => {
+    const home = tmp(t);
+    const dir = tmp(t);
+    write(path.join(dir, 'metrics-session.json'), {
+        phases: [{ agent: 'codex', estimated_tokens: 1e308 }, { agent: 'codex', estimated_tokens: 1e308 }],
+        totals: { estimated_cost_usd: 1, agent_calls: 2, estimated_tokens: 1e308 },
+    });
+    let state = JSON.parse(JSON.stringify(collect(dir, home)));
+    assert.equal(state.spend.total_tokens, Number.MAX_SAFE_INTEGER);
+    assert.equal(state.spend.by_provider.codex.tokens, Number.MAX_SAFE_INTEGER);
+    assertValid(state);
+    write(path.join(dir, 'usage-session.json.log'), [
+        ledgerEvent('a', 'completed', 'codex', 0.1, 1e308, 'T1'),
+        ledgerEvent('b', 'completed', 'codex', 0.1, 1e308, 'T2'),
+    ].join('\n'));
+    state = JSON.parse(JSON.stringify(collect(dir, home)));
+    assert.equal(state.spend.source, 'usage-session.json.log');
+    assert.equal(state.spend.total_tokens, Number.MAX_SAFE_INTEGER);
+    assert.equal(state.spend.by_provider.codex.tokens, Number.MAX_SAFE_INTEGER);
+    assertValid(state);
+});
+
+test('an explicit max_cost_usd of false or another scalar never revives the legacy budget', t => {
+    const home = tmp(t);
+    const pluginData = tmp(t);
+    write(path.join(home, '.claude-octopus', 'user-config.json'), { max_cost_usd: 100 });
+    const budget = value => {
+        write(path.join(pluginData, 'user-config.json'), { max_cost_usd: value });
+        return resolveBudget({ CLAUDE_PLUGIN_DATA: pluginData }, home);
+    };
+    for (const value of [false, true, 0, -5, 'abc', '0']) assert.equal(budget(value), null, JSON.stringify(value));
+    // Matches jq `scalars | select(. != null and . != "")`: these are absent and fall through.
+    for (const value of [null, '', [], {}]) assert.equal(budget(value), 100, JSON.stringify(value));
+    const state = collectBandState({ env: { CLAUDE_PLUGIN_DATA: pluginData }, home, now: NOW });
+    assert.equal(state.spend.budget_usd, 100);
+    budget(false);
+    const disabled = collectBandState({ env: { CLAUDE_PLUGIN_DATA: pluginData }, home, now: NOW });
+    assert.equal(disabled.spend.budget_usd, null);
+    assert.equal(disabled.spend.budget_status, 'none');
+});
+
+test('budget status uses unrounded spend, as budget-gate.sh does', t => {
+    const home = tmp(t);
+    const dir = tmp(t);
+    const status = (cost, limit) => {
+        write(path.join(dir, 'metrics-session.json'), { totals: { estimated_cost_usd: cost, agent_calls: 1 } });
+        return collect(dir, home, { env: { OCTOPUS_MAX_COST_USD: limit } }).spend;
+    };
+    assert.deepEqual([status(0.0000004, '0.0000004').budget_status, status(0.0000004, '0.0000004').total_cost_usd], ['over', 0]);
+    assert.equal(status(0.00000035, '0.0000004').budget_status, 'warning');
+    assert.equal(status(0.0000001, '0.0000004').budget_status, 'ok');
+});
+
+test('invalid UTF-8 and malformed legacy rows do not hide valid spend', t => {
+    const home = tmp(t);
+    const dir = tmp(t);
+    write(path.join(dir, 'usage-session.json'), { total_calls: 3, total_cost_usd: 0.25 });
+    const log = path.join(dir, 'usage-session.json.log');
+    fs.writeFileSync(log, Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from('|a|b|c|d|e|f|g|h\n')]));
+    let state = collect(dir, home);
+    assert.equal(state.spend.source, 'usage-session.json');
+    assert.equal(state.spend.total_calls, 3);
+    const good = '2026-12-13T10:00:00Z|codex|gpt|probe|actual|1|2|3|0.5|10';
+    for (const bad of [
+        'x|a|b|c|d|e|f|g|h',
+        good.replace('2026-12-13T10:00:00Z', 'yesterday'),
+        good.replace('|codex|', '|co dex|'),
+        good.replace('|3|', '|3.5|'),
+        good.replace('|0.5|', '|-0.5|'),
+        good.replace('|10', '|10|acct|extra'),
+        good.replace('gpt', 'g�t'),
+    ]) {
+        assert.deepEqual(reconcileUsageLog(bad), [], bad);
+    }
+    assert.equal(reconcileUsageLog(good).length, 1);
+    assert.equal(reconcileUsageLog(`${good}|acct`).length, 1);
+    assert.equal(reconcileUsageLog(good.replace('|1|2|3|0.5|', '|null|unknown||unknown|')).length, 1);
+    fs.writeFileSync(log, `${good}\n`);
+    state = collect(dir, home);
+    assert.equal(state.spend.source, 'usage-session.json.log');
+    assert.equal(state.spend.total_cost_usd, 0.5);
+});
+
+test('many tiny calls keep their spend per provider and in total', t => {
+    const home = tmp(t);
+    const dir = tmp(t);
+    write(path.join(dir, 'usage-session.json.log'), Array.from({ length: 10 }, (_, i) =>
+        ledgerEvent(`c${i}`, 'completed', 'codex', 0.0000004, 1, `T${i}`)).join('\n'));
+    let state = collect(dir, home);
+    assert.equal(state.spend.total_cost_usd, 0.000004);
+    assert.equal(state.spend.by_provider.codex.cost_usd, 0.000004);
+    fs.rmSync(path.join(dir, 'usage-session.json.log'));
+    write(path.join(dir, 'metrics-session.json'), {
+        phases: Array.from({ length: 10 }, () => ({ agent: 'gemini', estimated_cost_usd: 0.0000004 })),
+        totals: { estimated_cost_usd: 0.000004, agent_calls: 10 },
+    });
+    state = collect(dir, home);
+    assert.equal(state.spend.by_provider.gemini.cost_usd, 0.000004);
+    assertValid(state);
+});
+
+test('workflow activation drops trailing newlines like shell command substitution', t => {
+    const home = tmp(t);
+    const dir = tmp(t);
+    const active = session => {
+        write(path.join(dir, 'session.json'), session);
+        return collect(dir, home, { sessionId: 'abc' }).workflow.active;
+    };
+    assert.equal(active({ status: 'running\n', phase: 'ink', host_session_id: 'abc' }), true);
+    assert.equal(active({ status: 'running', phase: 'done\n', host_session_id: 'abc' }), false);
+    assert.equal(active({ status: 'running', current_phase: 'complete\n\n', host_session_id: 'abc' }), false);
+    assert.equal(active({ workflow_status: 'active\n', host_session_id: 'abc\n' }), true);
+    assert.equal(active({ status: 'running\r\n', phase: 'ink', host_session_id: 'abc' }), false, 'only \\n is dropped');
+});
