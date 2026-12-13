@@ -26,7 +26,7 @@ reachable_files() {
     local cat
     while IFS= read -r cat; do
         [[ -n "$cat" ]] || continue
-        bash "$RUNNER" "--$cat" --list | sed -n "s|^  - |$TESTS_DIR/|p"
+        "${BASH:-bash}" "$RUNNER" "--$cat" --list | sed -n "s|^  - |$TESTS_DIR/|p"
     done < <(ci_test_categories "$PROJECT_ROOT")
 }
 
@@ -147,7 +147,7 @@ else
 fi
 
 test_case "Node .test.mjs discovery matches the standalone Node launcher"
-node_runner_list="$(bash "$RUNNER" --unit --list | sed -n 's/^  - //p' | grep '\.test\.mjs$' | LC_ALL=C sort || true)"
+node_runner_list="$("${BASH:-bash}" "$RUNNER" --unit --list | sed -n 's/^  - //p' | grep '\.test\.mjs$' | LC_ALL=C sort || true)"
 node_direct_list="$(NODE_OPTIONS= node "$TESTS_DIR/helpers/run-node-tests.mjs" --list | LC_ALL=C sort || true)"
 if [[ -n "$node_runner_list" && "$node_runner_list" == "$node_direct_list" ]]; then
     test_pass
@@ -451,10 +451,20 @@ def extract_python_script_args(sh_path: Path) -> list[str]:
             idx += 1
             while idx < len(cmd) and cmd[idx].startswith("-") and cmd[idx] != "-":
                 flag = cmd[idx]
-                if flag in ("-c", "-m") or flag.startswith(("-c", "-m")):
+                if flag in ("-W", "-X"):
+                    idx += 2
+                    continue
+                if flag.startswith(("-W", "-X")) and len(flag) > 2:
+                    idx += 1
+                    continue
+                if (
+                    flag in ("-c", "-m", "-h", "-?", "-V", "--help", "--help-env", "--help-xoptions", "--help-all", "--version")
+                    or flag.startswith(("-c", "-m"))
+                    or (not flag.startswith("--") and any(ch in flag[1:] for ch in ("h", "?", "V", "c", "m")))
+                ):
                     idx = len(cmd)
                     break
-                idx += 2 if flag in ("-W", "-X") else 1
+                idx += 1
             if idx < len(cmd) and cmd[idx] != "-":
                 script_args.append(cmd[idx])
     return script_args
@@ -697,34 +707,6 @@ for py_rel, (owner_rel, _mode) in sorted(seen.items()):
     if proc.returncode != 0 or ("Mode: full" not in out_lines and f"  - {owner_rel}" not in out_lines):
         uncovered_scope.append(f"{py_rel} -> {owner_rel}")
 
-# Regression self-check: removing the feature-tasks-cases.py launch from test-feature-tasks.sh
-# (while leaving the rest of the wrapper intact) must be caught by wrapper_launches_py.
-ft_orig = root / "tests/unit/test-feature-tasks.sh"
-assert wrapper_launches_py(ft_orig, extract_python_script_args(ft_orig), "tests/unit/feature-tasks-cases.py")
-with tempfile.TemporaryDirectory(prefix="octo-reach-mut.", dir=str(test_tmp_dir)) as mdir:
-    mut_ft = Path(mdir) / "test-feature-tasks.sh"
-    orig_ft_src = ft_orig.read_text(encoding="utf-8")
-    mut_ft_src = orig_ft_src.replace('python3 "$SCRIPT_DIR/feature-tasks-cases.py"', "true")
-    assert mut_ft_src != orig_ft_src, "expected feature-tasks-cases.py launcher in test-feature-tasks.sh"
-    mut_ft.write_text(mut_ft_src, encoding="utf-8")
-    assert not wrapper_launches_py(ft_orig, extract_python_script_args(mut_ft), "tests/unit/feature-tasks-cases.py"), (
-        "removing feature-tasks-cases.py launch was not caught"
-    )
-    # Confirm comments, heredocs (including <<"A\q" and unquoted EO\ continuation), and command prefix behave like Bash.
-    probe_sh = Path(mdir) / "probe.sh"
-    probe_sh.write_text(
-        '# python3 tests/unit/dead.py\n'
-        "msg='line 1\npython3 tests/unit/dead.py'\n"
-        ': <<"A\\q"\npython3 tests/unit/dead.py\nA\\q\n'
-        ': <<EOF\npython3 tests/unit/dead.py\nEO\\\nF\n'
-        'command -v python3 tests/unit/dead.py\n'
-        'command python3 tests/unit/live.py\n',
-        encoding="utf-8",
-    )
-    probe_args = extract_python_script_args(probe_sh)
-    assert not wrapper_launches_py(root / "tests/unit/wrapper.sh", probe_args, "tests/unit/dead.py"), probe_args
-    assert wrapper_launches_py(root / "tests/unit/wrapper.sh", probe_args, "tests/unit/live.py"), probe_args
-
 missing = sorted(set(discovered) - set(seen))
 stale = sorted(set(seen) - set(discovered))
 errors = []
@@ -743,6 +725,44 @@ if unlaunched:
 if uncovered_scope:
     errors.append(f"uncovered_by_ci_changed={uncovered_scope[:5]}")
 assert not errors, "python-suites.tsv: " + "; ".join(errors)
+
+# Self-checks: verify wrapper_launches_py catches missing launches and non-executing forms
+# independently of exact interpreter flags in the real wrapper.
+ft_orig = root / "tests/unit/test-feature-tasks.sh"
+assert wrapper_launches_py(ft_orig, extract_python_script_args(ft_orig), "tests/unit/feature-tasks-cases.py"), (
+    "real test-feature-tasks.sh did not match feature-tasks-cases.py"
+)
+with tempfile.TemporaryDirectory(prefix="octo-reach-mut.", dir=str(test_tmp_dir)) as mdir:
+    # Disposable negative fixture: runnable Bash wrapper without launching feature-tasks-cases.py.
+    no_launch = Path(mdir) / "test-feature-tasks.sh"
+    no_launch.write_text(
+        '#!/usr/bin/env bash\n'
+        'SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"\n'
+        'if true; then test_pass; else test_fail "no-op"; fi\n'
+        'python3 --help "$SCRIPT_DIR/feature-tasks-cases.py"\n'
+        'python3 -V "$SCRIPT_DIR/feature-tasks-cases.py"\n'
+        'python3 -Bh "$SCRIPT_DIR/feature-tasks-cases.py"\n',
+        encoding="utf-8",
+    )
+    assert not wrapper_launches_py(ft_orig, extract_python_script_args(no_launch), "tests/unit/feature-tasks-cases.py"), (
+        "missing or help/version-only feature-tasks-cases.py launch was not caught"
+    )
+    # Confirm comments, multiline quotes, heredocs (<<"A\q", unquoted EO\ continuation), command -v,
+    # command prefix, and interpreter flags (-B, -Xfaulthandler) behave like real Bash/Python.
+    probe_sh = Path(mdir) / "probe.sh"
+    probe_sh.write_text(
+        '# python3 tests/unit/dead.py\n'
+        "msg='line 1\npython3 tests/unit/dead.py'\n"
+        ': <<"A\\q"\npython3 tests/unit/dead.py\nA\\q\n'
+        ': <<EOF\npython3 tests/unit/dead.py\nEO\\\nF\n'
+        'command -v python3 tests/unit/dead.py\n'
+        'python3 --version tests/unit/dead.py\n'
+        'command python3 -B -Xfaulthandler tests/unit/live.py\n',
+        encoding="utf-8",
+    )
+    probe_args = extract_python_script_args(probe_sh)
+    assert not wrapper_launches_py(root / "tests/unit/wrapper.sh", probe_args, "tests/unit/dead.py"), probe_args
+    assert wrapper_launches_py(root / "tests/unit/wrapper.sh", probe_args, "tests/unit/live.py"), probe_args
 PY
 then
     test_pass
