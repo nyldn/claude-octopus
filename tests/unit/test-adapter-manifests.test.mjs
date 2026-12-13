@@ -952,3 +952,69 @@ test('Phase 2 PR 2.4 root opencode.json is static, zero-hook, portable-only, and
         fs.rmSync(scratch, { recursive: true, force: true });
     }
 });
+
+test('validate-plugin-assembly.py rejects folded newline names, commented droid clauses, and escaped-blank disable-model-invocation', () => {
+    const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'octo-vpa-fm-'));
+    const runVpa = (dir) => spawnSync('python3', [path.join(ROOT, 'scripts', 'validate-plugin-assembly.py'), '--root', dir], {
+        encoding: 'utf8',
+    });
+    const mkBase = (label) => {
+        const r = path.join(scratch, label);
+        fs.mkdirSync(path.join(r, '.claude-plugin'), { recursive: true });
+        fs.mkdirSync(path.join(r, 'skills', 'demo'), { recursive: true });
+        fs.writeFileSync(
+            path.join(r, '.claude-plugin', 'plugin.json'),
+            JSON.stringify({ name: 'test-plugin', version: '1.0.0', description: 'test', skills: ['./skills/demo'] }),
+        );
+        fs.writeFileSync(
+            path.join(r, 'skills', 'demo', 'SKILL.md'),
+            '---\nname: demo\ndescription: "Valid"\ndisable-model-invocation: true\n---\n\nBody.\n',
+        );
+        return r;
+    };
+
+    try {
+        // 1. Quoted agent name folding a blank line into trailing newline ("demo\n") must fail kebab-case check.
+        const r1 = mkBase('trailing-nl-name');
+        fs.mkdirSync(path.join(r1, 'agents', 'personas'), { recursive: true });
+        fs.writeFileSync(
+            path.join(r1, 'agents', 'personas', 'demo.md'),
+            '---\nname: "demo\n\n  "\ndescription: "Agent"\n---\n',
+        );
+        const res1 = runVpa(r1);
+        assert.notEqual(res1.status, 0, 'trailing newline agent name must fail assembly');
+        assert.match(res1.stderr, /name must be kebab-case/);
+
+        // 2. Plain continuation comment cannot satisfy explicit-workflow droid description check.
+        const r2 = mkBase('comment-droid');
+        fs.mkdirSync(path.join(r2, 'agents', 'droids'), { recursive: true });
+        fs.writeFileSync(
+            path.join(r2, 'agents', 'droids', 'worker.md'),
+            '---\nname: worker\ndescription: Worker\n  helper # explicitly starts an Octopus workflow\n---\n',
+        );
+        const res2 = runVpa(r2);
+        assert.notEqual(res2.status, 0, 'commented explicit-workflow phrase must fail assembly');
+        assert.match(res2.stderr, /subagent description must require an explicit Octopus workflow/);
+
+        // 3. Escaped newline followed by blank line in disable-model-invocation ("tr\\\n\n  ue") must fail.
+        const r3 = mkBase('escaped-blank-dmi');
+        fs.writeFileSync(
+            path.join(r3, 'skills', 'demo', 'SKILL.md'),
+            '---\nname: demo\ndescription: "Valid"\ndisable-model-invocation: "tr\\\n\n  ue"\n---\n',
+        );
+        const res3 = runVpa(r3);
+        assert.notEqual(res3.status, 0, 'escaped blank line in disable-model-invocation must fail');
+        assert.match(res3.stderr, /frontmatter disable-model-invocation must be true/);
+
+        // 4. Dedented comment after a block-scalar skill name passes cleanly.
+        const r4 = mkBase('dedented-block-comment');
+        fs.writeFileSync(
+            path.join(r4, 'skills', 'demo', 'SKILL.md'),
+            '---\nname: |-\n    demo\n  # label\ndescription: "Valid"\ndisable-model-invocation: true\n---\n',
+        );
+        const res4 = runVpa(r4);
+        assert.equal(res4.status, 0, `dedented comment after block scalar must pass: ${res4.stderr}`);
+    } finally {
+        fs.rmSync(scratch, { recursive: true, force: true });
+    }
+});

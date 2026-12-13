@@ -17,7 +17,7 @@ from pathlib import Path
 
 
 REQUIRED_PLUGIN_FIELDS = ("name", "version", "description")
-KEBAB_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
+KEBAB_RE = re.compile(r"\A[a-z0-9]+(?:-[a-z0-9]+)*\Z")
 
 
 def rel(root: Path, path: Path) -> str:
@@ -203,7 +203,7 @@ def require_frontmatter(
                 f"{rel(root, file)}: frontmatter {field} must be {value}"
             )
 
-    if validate_name and meta.get("name") and not KEBAB_RE.match(meta["name"]):
+    if validate_name and meta.get("name") and not KEBAB_RE.fullmatch(meta["name"]):
         errors.append(f"{rel(root, file)}: name must be kebab-case: {meta['name']}")
     if match_parent_dir and meta.get("name") and meta["name"] != file.parent.name:
         errors.append(
