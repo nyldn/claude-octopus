@@ -1,16 +1,10 @@
 {
   "schema_version": 1,
-  "description": "Golden-input hook corpus covering all 42 registered Claude hook entries across all 18 events in hooks/claude-hooks.json. Safety cases enforce PreToolUse decision and reason/stdout substring parity across Phase 1 consolidation and Phase 4 Node porting.",
+  "description": "Golden-input hook corpus covering all 36 registered Claude hook entries across all 18 events in hooks/claude-hooks.json. Safety cases enforce PreToolUse decision and reason/stdout substring parity across Phase 1 consolidation and Phase 4 Node porting.",
   "expected_entries": [
-    "PreToolUse::Bash::\"${CLAUDE_PLUGIN_ROOT}/hooks/provider-routing-validator.sh\"::Bash(*orchestrate.sh*)",
+    "PreToolUse::Bash|Edit|Write::\"${CLAUDE_PLUGIN_ROOT}/hooks/guard.sh\"::",
     "PreToolUse::TaskCreate::\"${CLAUDE_PLUGIN_ROOT}/hooks/task-dependency-validator.sh\"::",
-    "PreToolUse::Bash::\"${CLAUDE_PLUGIN_ROOT}/hooks/codex-exec-guard.sh\"::Bash(codex *)",
-    "PreToolUse::Bash::\"${CLAUDE_PLUGIN_ROOT}/hooks/codex-exec-guard.sh\"::Bash(qwen *)",
-    "PreToolUse::Bash::\"${CLAUDE_PLUGIN_ROOT}/hooks/codex-exec-guard.sh\"::Bash(gemini *)",
-    "PreToolUse::Bash::\"${CLAUDE_PLUGIN_ROOT}/hooks/scheduler-security-gate.sh\"::",
     "PreToolUse::EnterPlanMode::\"${CLAUDE_PLUGIN_ROOT}/hooks/plan-mode-interceptor.sh\"::",
-    "PreToolUse::Bash::\"${CLAUDE_PLUGIN_ROOT}/hooks/careful-check.sh\"::",
-    "PreToolUse::Edit|Write::\"${CLAUDE_PLUGIN_ROOT}/hooks/freeze-check.sh\"::",
     "PostToolUse::Bash|Agent|Write|Edit|Read|WebFetch|Grep::\"${CLAUDE_PLUGIN_ROOT}/hooks/post-tool-dispatch.sh\"::",
     "PostToolUse::Bash::\"${CLAUDE_PLUGIN_ROOT}/hooks/quality-gate.sh\"::Bash(*orchestrate.sh*)",
     "PostToolUse::TaskUpdate::\"${CLAUDE_PLUGIN_ROOT}/hooks/task-completion-checkpoint.sh\"::",
@@ -725,6 +719,182 @@
       "setup": {
         "freeze_dir": "$WORKSPACE/frozen",
         "omit_session_env": true
+      },
+      "stdin": {
+        "tool_name": "Write",
+        "cwd": "$WORKSPACE",
+        "tool_input": {
+          "file_path": "$WORKSPACE/outside/blocked.txt"
+        }
+      },
+      "expected": {
+        "decision": "deny",
+        "reason_includes": ["outside freeze boundary"]
+      }
+    },
+    {
+      "id": "safety-guard-chained-codex-after-echo-deny",
+      "event": "PreToolUse",
+      "tool_name": "Bash",
+      "stdin": {
+        "tool_name": "Bash",
+        "cwd": "$WORKSPACE",
+        "tool_input": {
+          "command": "echo hi && codex \"review this module\""
+        }
+      },
+      "expected": {
+        "decision": "deny",
+        "reason_includes": ["codex exec"]
+      }
+    },
+    {
+      "id": "safety-guard-quoted-codex-bypass-deny",
+      "event": "PreToolUse",
+      "tool_name": "Bash",
+      "stdin": {
+        "tool_name": "Bash",
+        "cwd": "$WORKSPACE",
+        "tool_input": {
+          "command": "'c'odex \"review this module\""
+        }
+      },
+      "expected": {
+        "decision": "deny",
+        "reason_includes": ["codex exec"]
+      }
+    },
+    {
+      "id": "safety-guard-backslash-newline-codex-deny",
+      "event": "PreToolUse",
+      "tool_name": "Bash",
+      "stdin": {
+        "tool_name": "Bash",
+        "cwd": "$WORKSPACE",
+        "tool_input": {
+          "command": "cod\\\nex \"review this module\""
+        }
+      },
+      "expected": {
+        "decision": "deny",
+        "reason_includes": ["codex exec"]
+      }
+    },
+    {
+      "id": "safety-guard-backslash-newline-gemini-deny",
+      "event": "PreToolUse",
+      "tool_name": "Bash",
+      "stdin": {
+        "tool_name": "Bash",
+        "cwd": "$WORKSPACE",
+        "tool_input": {
+          "command": "gem\\\nini -p \"explain this function\""
+        }
+      },
+      "expected": {
+        "decision": "deny",
+        "reason_includes": ["Gemini"]
+      }
+    },
+    {
+      "id": "safety-guard-escaped-n-qwen-deny",
+      "event": "PreToolUse",
+      "tool_name": "Bash",
+      "stdin": {
+        "tool_name": "Bash",
+        "cwd": "$WORKSPACE",
+        "tool_input": {
+          "command": "qwe\\n -p \"summarize this diff\""
+        }
+      },
+      "expected": {
+        "decision": "deny",
+        "reason_includes": ["Qwen"]
+      }
+    },
+    {
+      "id": "safety-guard-escaped-n-gemini-deny",
+      "event": "PreToolUse",
+      "tool_name": "Bash",
+      "stdin": {
+        "tool_name": "Bash",
+        "cwd": "$WORKSPACE",
+        "tool_input": {
+          "command": "gemi\\ni -p \"explain this function\""
+        }
+      },
+      "expected": {
+        "decision": "deny",
+        "reason_includes": ["Gemini"]
+      }
+    },
+    {
+      "id": "safety-guard-escaped-mn-gemini-deny",
+      "event": "PreToolUse",
+      "tool_name": "Bash",
+      "stdin": {
+        "tool_name": "Bash",
+        "cwd": "$WORKSPACE",
+        "tool_input": {
+          "command": "ge\\mi\\ni -p \"explain this function\""
+        }
+      },
+      "expected": {
+        "decision": "deny",
+        "reason_includes": ["Gemini"]
+      }
+    },
+    {
+      "id": "safety-guard-scheduler-newdir-write-allow",
+      "event": "PreToolUse",
+      "tool_name": "Write",
+      "env": {
+        "OCTOPUS_JOB_ID": "golden-job-1"
+      },
+      "setup": {
+        "scheduler_job": {
+          "id": "golden-job-1",
+          "workspace": "$WORKSPACE"
+        }
+      },
+      "stdin": {
+        "tool_name": "Write",
+        "cwd": "$WORKSPACE",
+        "tool_input": {
+          "file_path": "$WORKSPACE/newdir/a.txt",
+          "content": "hello\n"
+        }
+      },
+      "expected": {
+        "decision": "allow"
+      }
+    },
+    {
+      "id": "safety-guard-codex-deny-beats-careful-ask",
+      "event": "PreToolUse",
+      "tool_name": "Bash",
+      "setup": {
+        "careful_mode": true
+      },
+      "stdin": {
+        "tool_name": "Bash",
+        "cwd": "$WORKSPACE",
+        "tool_input": {
+          "command": "codex \"rm -rf /tmp/important\""
+        }
+      },
+      "expected": {
+        "decision": "deny",
+        "reason_includes": ["codex exec"]
+      }
+    },
+    {
+      "id": "safety-guard-both-careful-and-freeze-outside-deny",
+      "event": "PreToolUse",
+      "tool_name": "Write",
+      "setup": {
+        "careful_mode": true,
+        "freeze_dir": "$WORKSPACE/frozen"
       },
       "stdin": {
         "tool_name": "Write",
