@@ -54,11 +54,11 @@ octo_detect_host_runtime() {
 # Normalize a host name or alias to a canonical config/adapters.json adapter id.
 # Prints the canonical id and returns 0 on success, or returns 1 if unknown.
 octo_normalize_host_id() {
-    local raw="${1:-}" lowered=""
-    raw="${raw#"${raw%%[![:space:]]*}"}"
-    raw="${raw%"${raw##*[![:space:]]}"}"
+    local raw="${1:-}" lowered="" _ws=$' \t\r\n\f\v'
+    raw="${raw#"${raw%%[!$_ws]*}"}"
+    raw="${raw%"${raw##*[!$_ws]}"}"
     [[ -n "$raw" ]] || return 1
-    lowered="$(printf '%s' "$raw" | tr '[:upper:]' '[:lower:]' | tr '_' '-')"
+    lowered="$(LC_ALL=C printf '%s' "$raw" | LC_ALL=C tr '[:upper:]' '[:lower:]' | LC_ALL=C tr '_' '-')"
     case "$lowered" in
         claude|claude-code) printf 'claude-code\n' ;;
         codex|codex-cli) printf 'codex\n' ;;

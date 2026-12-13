@@ -20,7 +20,7 @@ set -euo pipefail
 _octo_bin_src="${BASH_SOURCE[0]}"
 _octo_hops=0
 while [[ -L "$_octo_bin_src" && "$_octo_hops" -lt 16 ]]; do
-    _octo_bin_dir="$(cd -P -- "$(dirname "$_octo_bin_src")" && pwd -P)"
+    _octo_bin_dir="$(CDPATH='' cd -P -- "$(dirname "$_octo_bin_src")" && pwd -P)"
     _octo_bin_target="$(readlink "$_octo_bin_src")"
     case "$_octo_bin_target" in
         /*) _octo_bin_src="$_octo_bin_target" ;;

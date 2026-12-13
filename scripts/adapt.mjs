@@ -34,6 +34,25 @@ const O_EXCL = fs.constants.O_EXCL || 0;
 const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
 const O_DIRECTORY = fs.constants.O_DIRECTORY || 0;
 const O_NONBLOCK = fs.constants.O_NONBLOCK || 0;
+const LINUX_O_PATH = (() => {
+    if (process.platform !== 'linux') {
+        return 0;
+    }
+    const candidate = typeof fs.constants.O_PATH === 'number'
+        ? fs.constants.O_PATH
+        : (['x64', 'arm64', 'ia32', 'arm', 'riscv64', 'ppc64', 's390x'].includes(process.arch) ? 0x200000 : 0);
+    if (!candidate) {
+        return 0;
+    }
+    try {
+        const fd = fs.openSync('/', candidate | O_DIRECTORY);
+        fs.closeSync(fd);
+        return candidate;
+    } catch {
+        return 0;
+    }
+})();
+const LINUX_DIR_OPEN_FLAGS = (LINUX_O_PATH || O_RDONLY) | O_DIRECTORY | O_NOFOLLOW;
 
 export const ADAPTER_BEGIN_MARKER = '<!-- BEGIN CLAUDE-OCTOPUS ADAPTER -->';
 export const ADAPTER_END_MARKER = '<!-- END CLAUDE-OCTOPUS ADAPTER -->';
@@ -84,7 +103,8 @@ export function normalizeHostId(raw) {
     if (typeof raw !== 'string') {
         return null;
     }
-    const key = raw.trim().toLowerCase().replace(/_/g, '-');
+    // Use locale-independent ASCII whitespace trimming to match scripts/lib/host-runtime.sh.
+    const key = raw.replace(/^[ \t\r\n\f\v]+|[ \t\r\n\f\v]+$/g, '').toLowerCase().replace(/_/g, '-');
     if (!key) {
         return null;
     }
@@ -92,43 +112,61 @@ export function normalizeHostId(raw) {
 }
 
 /**
- * Resolve the physical path of dirPath even when leaf or intermediate symlink
- * targets do not yet exist (distinguishing dangling symlinks from missing
- * directories via lstatSync and bounding symlink traversal to 16 hops).
+ * Resolve the physical path of dirPath using OS-equivalent left-to-right
+ * component traversal: symlinks are expanded BEFORE collapsing subsequent `..`
+ * segments, dangling symlink ancestors are detected via lstatSync, and symlink
+ * traversal is bounded to maxHops.
  * @param {string} dirPath
  * @param {number} [maxHops]
  * @returns {string}
  */
 function resolveNearestRealPath(dirPath, maxHops = 16) {
-    let candidate = path.resolve(dirPath);
-    for (let hops = 0; hops <= maxHops; hops += 1) {
-        const root = path.parse(candidate).root;
-        const rel = path.relative(root, candidate);
-        const parts = rel ? rel.split(path.sep) : [];
-        let cur = root;
-        let restarted = false;
-        for (let i = 0; i < parts.length; i += 1) {
-            cur = path.join(cur, parts[i]);
-            const st = fs.lstatSync(cur, { throwIfNoEntry: false });
-            if (!st) {
-                return path.join(cur, ...parts.slice(i + 1));
-            }
-            if (st.isSymbolicLink()) {
-                if (hops === maxHops) {
-                    throw new Error(`symlink loop resolving path: ${dirPath}`);
-                }
-                const linkTarget = fs.readlinkSync(cur);
-                const resolvedLink = path.resolve(path.dirname(cur), linkTarget);
-                candidate = path.join(resolvedLink, ...parts.slice(i + 1));
-                restarted = true;
-                break;
-            }
+    const absInput = path.isAbsolute(dirPath) ? dirPath : `${process.cwd()}${path.sep}${dirPath}`;
+    const parsedRoot = path.parse(absInput).root;
+    const remainder = absInput.slice(parsedRoot.length);
+    const sepRe = process.platform === 'win32' ? /[\\/]+/ : /\/+/;
+    /** @type {string[]} */
+    const resolvedParts = [];
+    /** @type {string[]} */
+    const queue = remainder.split(sepRe).filter((s) => s.length > 0);
+    let hops = 0;
+
+    while (queue.length > 0) {
+        const seg = /** @type {string} */ (queue.shift());
+        if (seg === '' || seg === '.') {
+            continue;
         }
-        if (!restarted) {
-            return cur;
+        if (seg === '..') {
+            resolvedParts.pop();
+            continue;
         }
+        const probe = path.join(parsedRoot, ...resolvedParts, seg);
+        const st = fs.lstatSync(probe, { throwIfNoEntry: false });
+        if (!st) {
+            resolvedParts.push(seg);
+            continue;
+        }
+        if (st.isSymbolicLink()) {
+            hops += 1;
+            if (hops > maxHops) {
+                throw new Error(`symlink loop resolving path: ${dirPath}`);
+            }
+            const rawLink = fs.readlinkSync(probe);
+            if (path.isAbsolute(rawLink)) {
+                const linkRoot = path.parse(rawLink).root;
+                const linkParts = rawLink.slice(linkRoot.length).split(sepRe).filter((s) => s.length > 0);
+                resolvedParts.length = 0;
+                queue.unshift(...linkParts);
+            } else {
+                const linkParts = rawLink.split(sepRe).filter((s) => s.length > 0);
+                queue.unshift(...linkParts);
+            }
+            continue;
+        }
+        resolvedParts.push(seg);
     }
-    throw new Error(`symlink loop resolving path: ${dirPath}`);
+
+    return path.join(parsedRoot, ...resolvedParts);
 }
 
 /**
@@ -146,10 +184,9 @@ export function resolveContainedTargetPath(baseDir, relPath) {
     if (relPath.includes('\0') || path.isAbsolute(relPath) || /^[A-Za-z]:/.test(relPath)) {
         throw new Error(`target path must be relative: ${relPath}`);
     }
-    const baseResolved = path.resolve(baseDir);
-    const baseReal = resolveNearestRealPath(baseResolved);
-    const candidate = path.resolve(baseResolved, relPath);
-    const rel = path.relative(baseResolved, candidate);
+    const baseReal = resolveNearestRealPath(baseDir);
+    const candidate = path.resolve(baseReal, relPath);
+    const rel = path.relative(baseReal, candidate);
     if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
         throw new Error(`target path escapes base directory: ${relPath}`);
     }
@@ -178,7 +215,7 @@ export function resolveContainedTargetPath(baseDir, relPath) {
                 throw new Error(`symlink loop in target path: ${relPath}`);
             }
             const rawLink = fs.readlinkSync(current);
-            const nextPath = path.resolve(path.dirname(current), rawLink);
+            const nextPath = path.isAbsolute(rawLink) ? rawLink : `${path.dirname(current)}${path.sep}${rawLink}`;
             const nextReal = resolveNearestRealPath(nextPath);
             const escaped = path.relative(baseReal, nextReal);
             if (escaped.startsWith('..') || path.isAbsolute(escaped)) {
@@ -205,10 +242,9 @@ function parseContainedRelativePath(baseDir, relPath) {
     if (relPath.includes('\0') || path.isAbsolute(relPath) || /^[A-Za-z]:/.test(relPath)) {
         throw new Error(`target path must be relative: ${relPath}`);
     }
-    const baseResolved = path.resolve(baseDir);
-    const baseReal = resolveNearestRealPath(baseResolved);
-    const candidate = path.resolve(baseResolved, relPath);
-    const rel = path.relative(baseResolved, candidate);
+    const baseReal = resolveNearestRealPath(baseDir);
+    const candidate = path.resolve(baseReal, relPath);
+    const rel = path.relative(baseReal, candidate);
     if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
         throw new Error(`target path escapes base directory: ${relPath}`);
     }
@@ -253,18 +289,61 @@ function withAnchoredTarget(baseDir, relPath, opts, fn) {
             }
             fs.mkdirSync(baseReal, { recursive: true });
         }
-        let curFd = fs.openSync(baseReal, O_RDONLY | O_DIRECTORY);
+        const openBaseFd = () => {
+            const fd = fs.openSync(baseReal, LINUX_DIR_OPEN_FLAGS);
+            try {
+                const anchoredBaseReal = fs.realpathSync(`/proc/self/fd/${fd}`);
+                if (anchoredBaseReal !== baseReal) {
+                    throw new Error(`base directory changed during containment anchoring: ${baseDir}`);
+                }
+                return fd;
+            } catch (err) {
+                fs.closeSync(fd);
+                throw err;
+            }
+        };
+        let curFd = openBaseFd();
+        let curPath = baseReal;
+        const pending = [...parentSegments];
+        let hops = 0;
+        const maxHops = 16;
         try {
-            for (const seg of parentSegments) {
+            while (pending.length > 0) {
+                const seg = /** @type {string} */ (pending.shift());
+                if (seg === '' || seg === '.') {
+                    continue;
+                }
+                if (seg === '..') {
+                    const parentOfCur = path.dirname(curPath);
+                    const relParent = path.relative(baseReal, parentOfCur);
+                    if (relParent.startsWith('..') || path.isAbsolute(relParent)) {
+                        throw new Error(`target path symlink escapes base directory: ${relPath}`);
+                    }
+                    const resetFd = openBaseFd();
+                    fs.closeSync(curFd);
+                    curFd = resetFd;
+                    curPath = baseReal;
+                    if (relParent) {
+                        pending.unshift(...relParent.split(path.sep));
+                    }
+                    continue;
+                }
+
                 const segPath = `/proc/self/fd/${curFd}/${seg}`;
                 let nextFd;
                 try {
-                    nextFd = fs.openSync(segPath, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+                    nextFd = fs.openSync(segPath, LINUX_DIR_OPEN_FLAGS);
                 } catch (e) {
                     const code = /** @type {NodeJS.ErrnoException} */ (e).code;
                     if (code === 'ENOENT') {
                         if (!opts.createDirs) {
-                            return fn({ exists: false, dirPrefix: null, leaf, displayPath, verifyBeforeCommit: () => {} });
+                            return fn({
+                                exists: false,
+                                dirPrefix: null,
+                                leaf,
+                                displayPath: path.join(curPath, seg, ...pending, leaf),
+                                verifyBeforeCommit: () => {},
+                            });
                         }
                         try {
                             fs.mkdirSync(segPath);
@@ -274,36 +353,76 @@ function withAnchoredTarget(baseDir, relPath, opts, fn) {
                             }
                         }
                         try {
-                            nextFd = fs.openSync(segPath, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+                            nextFd = fs.openSync(segPath, LINUX_DIR_OPEN_FLAGS);
                         } catch (reopenErr) {
                             const rcode = /** @type {NodeJS.ErrnoException} */ (reopenErr).code;
                             if (rcode === 'ELOOP' || rcode === 'ENOTDIR') {
-                                throw new Error(`target path parent symlink or non-directory rejected: ${relPath}`);
+                                const rst = fs.lstatSync(segPath, { throwIfNoEntry: false });
+                                if (rst && rst.isSymbolicLink()) {
+                                    pending.unshift(seg);
+                                    continue;
+                                }
+                                throw new Error(`target path parent is not a directory: ${relPath}`);
                             }
                             throw reopenErr;
                         }
                     } else if (code === 'ELOOP' || code === 'ENOTDIR') {
-                        throw new Error(`target path parent symlink or non-directory rejected: ${relPath}`);
+                        const lst = fs.lstatSync(segPath, { throwIfNoEntry: false });
+                        if (!lst || !lst.isSymbolicLink()) {
+                            throw new Error(`target path parent is not a directory: ${relPath}`);
+                        }
+                        hops += 1;
+                        if (hops > maxHops) {
+                            throw new Error(`symlink loop in target path: ${relPath}`);
+                        }
+                        const rawLink = fs.readlinkSync(segPath);
+                        const linkCandidate = path.isAbsolute(rawLink) ? rawLink : `${curPath}${path.sep}${rawLink}`;
+                        const linkTargetReal = resolveNearestRealPath(linkCandidate, maxHops);
+                        const relToBase = path.relative(baseReal, linkTargetReal);
+                        if (relToBase.startsWith('..') || path.isAbsolute(relToBase)) {
+                            throw new Error(`target path symlink escapes base directory: ${relPath}`);
+                        }
+                        const resetFd = openBaseFd();
+                        fs.closeSync(curFd);
+                        curFd = resetFd;
+                        curPath = baseReal;
+                        if (relToBase) {
+                            pending.unshift(...relToBase.split(path.sep));
+                        }
+                        continue;
                     } else {
                         throw e;
                     }
                 }
+                const nextReal = fs.realpathSync(`/proc/self/fd/${nextFd}`);
+                const relNext = path.relative(baseReal, nextReal);
+                if (relNext.startsWith('..') || path.isAbsolute(relNext)) {
+                    fs.closeSync(nextFd);
+                    throw new Error(`target path symlink escapes base directory: ${relPath}`);
+                }
                 fs.closeSync(curFd);
                 curFd = nextFd;
+                curPath = nextReal;
             }
             const dirPrefix = `/proc/self/fd/${curFd}`;
+            const finalDisplayPath = path.join(curPath, leaf);
             return fn({
                 exists: true,
                 dirPrefix,
                 leaf,
-                displayPath,
+                displayPath: finalDisplayPath,
                 verifyBeforeCommit: () => {
+                    const anchoredParentReal = fs.realpathSync(dirPrefix);
+                    const relAnchored = path.relative(baseReal, anchoredParentReal);
+                    if (relAnchored.startsWith('..') || path.isAbsolute(relAnchored)) {
+                        throw new Error(`parent directory escaped containment during write: ${relPath}`);
+                    }
                     const leafStat = fs.lstatSync(`${dirPrefix}/${leaf}`, { throwIfNoEntry: false });
                     if (leafStat && leafStat.isSymbolicLink()) {
-                        throw new Error(`refusing to overwrite symlink target: ${displayPath}`);
+                        throw new Error(`refusing to overwrite symlink target: ${finalDisplayPath}`);
                     }
                     if (leafStat && !leafStat.isFile()) {
-                        throw new Error(`target path is not a regular file: ${displayPath}`);
+                        throw new Error(`target path is not a regular file: ${finalDisplayPath}`);
                     }
                 },
             });
@@ -312,8 +431,9 @@ function withAnchoredTarget(baseDir, relPath, opts, fn) {
         }
     }
 
-    // Non-Linux fallback (macOS / Windows): step through each parent component
-    // without following symlinks and re-verify realpath + parent inode on commit.
+    // Non-Linux fallback (macOS / Windows): step through each parent component,
+    // follow contained parent symlinks hop-by-hop (rejecting escapes/loops), and
+    // re-verify realpath + parent inode on commit.
     let current = baseReal;
     if (!fs.existsSync(current)) {
         if (!opts.createDirs) {
@@ -323,26 +443,69 @@ function withAnchoredTarget(baseDir, relPath, opts, fn) {
     }
     const baseVerifiedReal = fs.realpathSync(current);
     current = baseVerifiedReal;
-    for (const seg of parentSegments) {
-        current = path.join(current, seg);
-        let st = fs.lstatSync(current, { throwIfNoEntry: false });
+    const pendingFallback = [...parentSegments];
+    let fallbackHops = 0;
+    const maxFallbackHops = 16;
+    while (pendingFallback.length > 0) {
+        const seg = /** @type {string} */ (pendingFallback.shift());
+        if (seg === '' || seg === '.') {
+            continue;
+        }
+        if (seg === '..') {
+            const parentOfCur = path.dirname(current);
+            const relParent = path.relative(baseVerifiedReal, parentOfCur);
+            if (relParent.startsWith('..') || path.isAbsolute(relParent)) {
+                throw new Error(`target path symlink escapes base directory: ${relPath}`);
+            }
+            current = parentOfCur;
+            continue;
+        }
+        const nextPath = path.join(current, seg);
+        let st = fs.lstatSync(nextPath, { throwIfNoEntry: false });
         if (!st) {
             if (!opts.createDirs) {
-                return fn({ exists: false, dirPrefix: null, leaf, displayPath, verifyBeforeCommit: () => {} });
+                return fn({
+                    exists: false,
+                    dirPrefix: null,
+                    leaf,
+                    displayPath: path.join(current, seg, ...pendingFallback, leaf),
+                    verifyBeforeCommit: () => {},
+                });
             }
             try {
-                fs.mkdirSync(current);
+                fs.mkdirSync(nextPath);
             } catch (mkdirErr) {
                 if (/** @type {NodeJS.ErrnoException} */ (mkdirErr).code !== 'EEXIST') {
                     throw mkdirErr;
                 }
             }
-            st = fs.lstatSync(current, { throwIfNoEntry: false });
+            st = fs.lstatSync(nextPath, { throwIfNoEntry: false });
         }
-        if (!st || st.isSymbolicLink() || !st.isDirectory()) {
-            throw new Error(`target path parent symlink or non-directory rejected: ${relPath}`);
+        if (!st) {
+            throw new Error(`unable to create parent directory for ${relPath}`);
         }
-        const curReal = fs.realpathSync(current);
+        if (st.isSymbolicLink()) {
+            fallbackHops += 1;
+            if (fallbackHops > maxFallbackHops) {
+                throw new Error(`symlink loop in target path: ${relPath}`);
+            }
+            const rawLink = fs.readlinkSync(nextPath);
+            const linkCandidate = path.isAbsolute(rawLink) ? rawLink : `${current}${path.sep}${rawLink}`;
+            const linkTargetReal = resolveNearestRealPath(linkCandidate, maxFallbackHops);
+            const relToBase = path.relative(baseVerifiedReal, linkTargetReal);
+            if (relToBase.startsWith('..') || path.isAbsolute(relToBase)) {
+                throw new Error(`target path symlink escapes base directory: ${relPath}`);
+            }
+            current = baseVerifiedReal;
+            if (relToBase) {
+                pendingFallback.unshift(...relToBase.split(path.sep));
+            }
+            continue;
+        }
+        if (!st.isDirectory()) {
+            throw new Error(`target path parent is not a directory: ${relPath}`);
+        }
+        const curReal = fs.realpathSync(nextPath);
         const relCheck = path.relative(baseVerifiedReal, curReal);
         if (relCheck.startsWith('..') || path.isAbsolute(relCheck)) {
             throw new Error(`target path symlink escapes base directory: ${relPath}`);
@@ -502,17 +665,23 @@ export function resolveTier3TargetPath(adapter, scope, projectDir, homeDir) {
  */
 export function renderRuleBlock(portableMarkdown, resolvedRoot) {
     const normalized = portableMarkdown.replace(/\r\n/g, '\n').trimEnd();
-    const shellQuoted = normalized.replace(/"<OCTOPUS_ROOT>([^"\r\n]*)"/g, (_match, suffix) => (
-        shellSingleQuote(`${resolvedRoot}${suffix}`)
-    ));
-    const substituted = shellQuoted.replaceAll('<OCTOPUS_ROOT>', () => resolvedRoot);
+    const substituted = normalized.replace(
+        /"<OCTOPUS_ROOT>([^"\r\n]*)"|<OCTOPUS_ROOT>/g,
+        (match, suffix) => (
+            match.startsWith('"')
+                ? shellSingleQuote(`${resolvedRoot}${suffix}`)
+                : resolvedRoot
+        ),
+    );
     return `${ADAPTER_BEGIN_MARKER}\n${substituted}\n${ADAPTER_END_MARKER}\n`;
 }
 
 /**
  * Parse standalone adapter block delimiters while preserving exact character
- * offsets and line endings. Rejects inline, indented, duplicate, unpaired, or
- * reversed markers so user prose is never silently replaced.
+ * offsets and line endings. Rejects bare CR line endings and inline, indented,
+ * duplicate, unpaired, or reversed markers so user prose is never silently
+ * replaced. Recognizes a leading UTF-8 BOM immediately before a first-line
+ * begin marker while preserving the BOM in the prefix.
  * @param {string} text
  * @returns {{
  *   state: 'absent' | 'valid' | 'malformed',
@@ -523,11 +692,18 @@ export function renderRuleBlock(portableMarkdown, resolvedRoot) {
  * }}
  */
 export function parseAdapterMarkers(text) {
+    if (/\r(?!\n)/.test(text)) {
+        return {
+            state: 'malformed',
+            reason: 'Unsupported bare carriage-return (CR) line ending in rule file; expected LF or CRLF',
+        };
+    }
+
     /** @type {Array<{ line: number, start: number, end: number, eol: string }>} */
     const begins = [];
     /** @type {Array<{ line: number, start: number, end: number, eol: string }>} */
     const ends = [];
-    const lineRe = /([^\r\n]*)(\r\n|\n|$)/g;
+    const lineRe = /([^\r\n]*)(\r\n|\n|\r|$)/g;
     let lineNum = 0;
     let match;
     while ((match = lineRe.exec(text)) !== null) {
@@ -535,10 +711,14 @@ export function parseAdapterMarkers(text) {
             break;
         }
         lineNum += 1;
-        const body = match[1];
+        let body = match[1];
         const eol = match[2];
-        const start = match.index;
-        const end = start + match[0].length;
+        let start = match.index;
+        const end = match.index + match[0].length;
+        if (lineNum === 1 && body.startsWith('\uFEFF')) {
+            body = body.slice(1);
+            start += 1;
+        }
         if (body === ADAPTER_BEGIN_MARKER) {
             begins.push({ line: lineNum, start, end, eol });
         } else if (body === ADAPTER_END_MARKER) {
@@ -579,8 +759,9 @@ export function parseAdapterMarkers(text) {
 
 /**
  * Splice a marker-delimited adapter block into existing file content.
- * Preserves exact bytes and line endings of surrounding user prose; rejects
- * inline, duplicate, unpaired, or reversed markers.
+ * Preserves exact bytes and line endings of surrounding user prose (including
+ * trailing line endings and UTF-8 BOMs); rejects bare CR, inline, duplicate,
+ * unpaired, or reversed markers.
  * @param {string | null} existingContent
  * @param {string} renderedBlock
  * @returns {{ content: string, action: 'create' | 'update' | 'unchanged' }}
@@ -602,23 +783,22 @@ export function spliceRuleBlock(existingContent, renderedBlock) {
         const eol = hasCrlf && !hasBareLf ? '\r\n' : '\n';
         const blockOut = eol === '\r\n' ? blockLf.replace(/\n/g, '\r\n') : blockLf;
 
-        // Preserve every byte of user prose (including mixed line endings) up through
-        // the last non-empty line and its original line terminator.
-        const trimmedBody = existingContent.replace(/(?:\r\n|\n)+$/, '');
-        if (trimmedBody.length === 0) {
+        if (existingContent.length === 0) {
             return { content: blockOut, action: 'update' };
         }
-        const trailing = existingContent.slice(trimmedBody.length);
-        let firstTrailingEol = '';
-        if (trailing.startsWith('\r\n')) {
-            firstTrailingEol = '\r\n';
-        } else if (trailing.startsWith('\n')) {
-            firstTrailingEol = '\n';
+        if (existingContent === '\uFEFF') {
+            return { content: `\uFEFF${blockOut}`, action: 'update' };
         }
-        const prefix = firstTrailingEol
-            ? `${trimmedBody}${firstTrailingEol}${eol}`
-            : `${trimmedBody}${eol}${eol}`;
-        return { content: `${prefix}${blockOut}`, action: 'update' };
+        // Preserve every existing byte verbatim (including trailing blank lines
+        // and mixed LF/CRLF endings), appending only the minimal blank-line
+        // separation needed before the managed block.
+        if (/(?:\r\n|\n){2}$/.test(existingContent)) {
+            return { content: `${existingContent}${blockOut}`, action: 'update' };
+        }
+        if (/(?:\r\n|\n)$/.test(existingContent)) {
+            return { content: `${existingContent}${eol}${blockOut}`, action: 'update' };
+        }
+        return { content: `${existingContent}${eol}${eol}${blockOut}`, action: 'update' };
     }
 
     const before = existingContent.slice(0, parsed.startOffset);

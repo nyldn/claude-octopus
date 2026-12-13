@@ -77,6 +77,21 @@ test('octopus root resolves canonical physical root including through symlinks a
         assert.equal(dirAdaptRes.status, 0, `symlinked bin dir adapt --list failed: ${dirAdaptRes.stderr}`);
         assert.equal(JSON.parse(dirAdaptRes.stdout).adapters.length, 19);
 
+        // Relative symlink invocation stays immune to CDPATH shadowing a sibling shims dir.
+        const cdpathWork = path.join(scratch, 'cdpath-work');
+        const cdpathDecoy = path.join(scratch, 'cdpath-decoy');
+        fs.mkdirSync(path.join(cdpathWork, 'shims'), { recursive: true });
+        fs.mkdirSync(path.join(cdpathDecoy, 'shims'), { recursive: true });
+        fs.symlinkSync(path.relative(path.join(cdpathWork, 'shims'), OCTOPUS_BIN), path.join(cdpathWork, 'shims', 'octopus'));
+        const cdpathRes = spawnSync('shims/octopus', ['root'], {
+            cwd: cdpathWork,
+            env: cleanEnv({ CDPATH: cdpathDecoy }),
+            encoding: 'utf8',
+            timeout: 5000,
+        });
+        assert.equal(cdpathRes.status, 0, `CDPATH relative symlink root failed: ${cdpathRes.stderr}`);
+        assert.equal(cdpathRes.stdout.trim(), fs.realpathSync(ROOT));
+
         // Directory-symlinked repo root invoking scripts/adapt.mjs directly also triggers main().
         const repoDirLink = path.join(scratch, 'repo-link');
         fs.symlinkSync(ROOT, repoDirLink);
@@ -312,8 +327,9 @@ test('octopus adapt Tier 3 supports --dry-run, idempotent marker writes, mode pr
         assert.equal(dirRes.status, 1);
         assert.ok(dirRes.stderr.includes('not a regular file'));
 
-        // 5. Special dollar/quote/backtick sequences in root path are rendered shell-safely for Bash.
-        const trickyRoot = "/opt/$1/$$/`id`/o'brien/a\"b\\c/octo";
+        // 5. Special dollar/quote/backtick sequences AND literal <OCTOPUS_ROOT> in root path
+        //    are rendered shell-safely in one pass without double substitution.
+        const trickyRoot = "/opt/$1/$$/`id`/o'brien/a\"b\\c/<OCTOPUS_ROOT>/octo";
         const quotedBlock = renderRuleBlock('bash "<OCTOPUS_ROOT>/scripts/orchestrate.sh" status\nRun <OCTOPUS_ROOT>/scripts/orchestrate.sh', trickyRoot);
         const cmdLine = quotedBlock.split('\n').find((l) => l.startsWith('bash '));
         assert.ok(cmdLine, 'expected bash command line in rendered block');
@@ -322,16 +338,18 @@ test('octopus adapt Tier 3 supports --dry-run, idempotent marker writes, mode pr
             timeout: 5000,
         });
         assert.equal(evalRes.status, 0, evalRes.stderr);
-        assert.equal(evalRes.stdout, `${trickyRoot}/scripts/orchestrate.sh`, 'shell command path must evaluate literally without Bash expansion');
+        assert.equal(evalRes.stdout, `${trickyRoot}/scripts/orchestrate.sh`, 'shell command path must evaluate literally without Bash expansion or double substitution');
 
-        // 6. Malformed duplicate, reversed, and inline/indented markers fail closed without losing user prose.
+        // 6. Malformed duplicate, reversed, bare-CR, and inline/indented markers fail closed without losing user prose.
         assert.throws(() => spliceRuleBlock(`${ADAPTER_BEGIN_MARKER}\na\n${ADAPTER_BEGIN_MARKER}\n${ADAPTER_END_MARKER}\n`, quotedBlock));
         assert.throws(() => spliceRuleBlock(`Keep ${ADAPTER_BEGIN_MARKER} and ${ADAPTER_END_MARKER} inline.\n`, quotedBlock));
         assert.throws(() => spliceRuleBlock(`  ${ADAPTER_BEGIN_MARKER}\na\n  ${ADAPTER_END_MARKER}\n`, quotedBlock));
+        assert.throws(() => spliceRuleBlock(`inline ${ADAPTER_BEGIN_MARKER} ${ADAPTER_END_MARKER}\rnext\n`, quotedBlock));
         assert.throws(() => resolveContainedTargetPath(projDir, '../outside/secret.md'));
 
-        // 7. Mixed LF/CRLF user prose outside the managed block stays byte-for-byte intact.
-        const mixedOriginal = 'Line 1 LF\nLine 2 CRLF\r\nLine 3 LF\n';
+        // 7. Mixed LF/CRLF user prose (including trailing blank lines) stays byte-for-byte intact,
+        //    and UTF-8 BOM before a first-line begin marker is recognized and preserved.
+        const mixedOriginal = 'Line 1 LF\nLine 2 CRLF\r\n\r\n\n';
         const mixedPath = path.join(projDir, 'AGENTS.md');
         fs.writeFileSync(mixedPath, mixedOriginal, 'utf8');
         const mixedWrite1 = spawnSync(OCTOPUS_BIN, ['adapt', 'amp', '--project', '--target-dir', projDir, '--json'], {
@@ -341,7 +359,7 @@ test('octopus adapt Tier 3 supports --dry-run, idempotent marker writes, mode pr
         });
         assert.equal(mixedWrite1.status, 0, mixedWrite1.stderr);
         const mixedAfter1 = fs.readFileSync(mixedPath, 'utf8');
-        assert.ok(mixedAfter1.startsWith(mixedOriginal), 'mixed LF/CRLF user prose must remain byte-for-byte untouched');
+        assert.ok(mixedAfter1.startsWith(mixedOriginal), 'mixed LF/CRLF user prose and trailing newlines must remain byte-for-byte untouched');
         const mixedWrite2 = spawnSync(OCTOPUS_BIN, ['adapt', 'amp', '--project', '--target-dir', projDir, '--json'], {
             env: cleanEnv({ HOME: homeDir }),
             encoding: 'utf8',
@@ -351,7 +369,103 @@ test('octopus adapt Tier 3 supports --dry-run, idempotent marker writes, mode pr
         assert.equal(JSON.parse(mixedWrite2.stdout).action, 'unchanged');
         assert.equal(fs.readFileSync(mixedPath, 'utf8'), mixedAfter1);
 
-        // 8. UTF-16LE rule file is rejected without modifying its bytes.
+        // UTF-8 BOM immediately before a first-line begin marker updates in place and keeps BOM.
+        const bomBefore = Buffer.concat([
+            Buffer.from([0xef, 0xbb, 0xbf]),
+            Buffer.from(`${ADAPTER_BEGIN_MARKER}\nstale\n${ADAPTER_END_MARKER}\n`, 'utf8'),
+        ]);
+        fs.writeFileSync(mixedPath, bomBefore);
+        const bomWrite = spawnSync(OCTOPUS_BIN, ['adapt', 'amp', '--project', '--target-dir', projDir, '--json'], {
+            env: cleanEnv({ HOME: homeDir }),
+            encoding: 'utf8',
+            timeout: 5000,
+        });
+        assert.equal(bomWrite.status, 0, `BOM-prefixed managed file should update cleanly: ${bomWrite.stderr}`);
+        const bomAfter = fs.readFileSync(mixedPath);
+        assert.deepEqual([...bomAfter.subarray(0, 3)], [0xef, 0xbb, 0xbf], 'UTF-8 BOM must be preserved on update');
+        const bomDoc = spawnSync(OCTOPUS_BIN, ['doctor', '--host', 'amp', '--json'], {
+            cwd: projDir,
+            env: cleanEnv({ HOME: homeDir }),
+            encoding: 'utf8',
+            timeout: 15000,
+        });
+        assert.equal(bomDoc.status, 0, `BOM-prefixed managed file should pass doctor: ${bomDoc.stdout}`);
+        assert.equal(JSON.parse(bomDoc.stdout).results.find((r) => r.name === 'host-adapter-rule')?.status, 'pass');
+
+        // 8. Directory symlink containing `..` after another symlink resolves to the OS target.
+        const symBase = path.join(scratch, 'sym-dotdot');
+        const realTeamCurrent = path.join(symBase, 'projects', 'team', 'current');
+        fs.mkdirSync(path.join(symBase, 'projects', 'team', 'sub'), { recursive: true });
+        fs.mkdirSync(realTeamCurrent, { recursive: true });
+        fs.mkdirSync(path.join(symBase, 'current'), { recursive: true });
+        fs.symlinkSync('projects/team/sub', path.join(symBase, 'link1'));
+        fs.symlinkSync('link1/../current', path.join(symBase, 'active'));
+        const dotDotDry = spawnSync(OCTOPUS_BIN, ['adapt', 'zed', '--project', '--dry-run', '--target-dir', path.join(symBase, 'active'), '--json'], {
+            env: cleanEnv({ HOME: homeDir }),
+            encoding: 'utf8',
+            timeout: 5000,
+        });
+        assert.equal(dotDotDry.status, 0, dotDotDry.stderr);
+        assert.equal(
+            JSON.parse(dotDotDry.stdout).target_path,
+            path.join(fs.realpathSync(realTeamCurrent), '.rules'),
+            'symlink with .. after another symlink must resolve identically to the OS',
+        );
+
+        // 8b. Contained parent rule-directory symlink succeeds in --dry-run, live adapt, and doctor --host,
+        //     while execute-only (0111) non-listable project roots remain traversable on Linux/POSIX.
+        const containedProj = path.join(scratch, 'contained-parent');
+        const sharedRulesDir = path.join(containedProj, 'shared-rules');
+        fs.mkdirSync(path.join(containedProj, '.windsurf'), { recursive: true });
+        fs.mkdirSync(sharedRulesDir, { recursive: true });
+        fs.symlinkSync('../shared-rules', path.join(containedProj, '.windsurf', 'rules'));
+        const containedDry = spawnSync(OCTOPUS_BIN, ['adapt', 'windsurf', '--project', '--dry-run', '--target-dir', containedProj, '--json'], {
+            env: cleanEnv({ HOME: homeDir }),
+            encoding: 'utf8',
+            timeout: 5000,
+        });
+        assert.equal(containedDry.status, 0, `contained parent symlink dry-run failed: ${containedDry.stderr}`);
+        const containedWrite = spawnSync(OCTOPUS_BIN, ['adapt', 'windsurf', '--project', '--target-dir', containedProj, '--json'], {
+            env: cleanEnv({ HOME: homeDir }),
+            encoding: 'utf8',
+            timeout: 5000,
+        });
+        assert.equal(containedWrite.status, 0, `contained parent symlink write failed: ${containedWrite.stderr}`);
+        assert.equal(fs.existsSync(path.join(sharedRulesDir, 'octopus.md')), true);
+        const containedDoc = spawnSync(OCTOPUS_BIN, ['doctor', '--host', 'windsurf', '--json'], {
+            cwd: containedProj,
+            env: cleanEnv({ HOME: homeDir }),
+            encoding: 'utf8',
+            timeout: 15000,
+        });
+        assert.equal(containedDoc.status, 0, `contained parent symlink doctor failed: ${containedDoc.stdout}`);
+        assert.equal(JSON.parse(containedDoc.stdout).results.find((r) => r.name === 'host-adapter-rule')?.status, 'pass');
+
+        if (process.platform === 'linux' && typeof process.getuid === 'function' && process.getuid() !== 0) {
+            const noListProj = path.join(scratch, 'no-list-proj');
+            fs.mkdirSync(path.join(noListProj, '.windsurf', 'rules'), { recursive: true });
+            fs.chmodSync(noListProj, 0o111);
+            try {
+                const noListWrite = spawnSync(OCTOPUS_BIN, ['adapt', 'windsurf', '--project', '--target-dir', noListProj, '--json'], {
+                    env: cleanEnv({ HOME: homeDir }),
+                    encoding: 'utf8',
+                    timeout: 5000,
+                });
+                assert.equal(noListWrite.status, 0, `adapt must traverse 0111 project root without list permission: ${noListWrite.stderr}`);
+                const noListDoc = spawnSync(OCTOPUS_BIN, ['doctor', '--host', 'windsurf', '--json'], {
+                    cwd: noListProj,
+                    env: cleanEnv({ HOME: homeDir }),
+                    encoding: 'utf8',
+                    timeout: 15000,
+                });
+                assert.equal(noListDoc.status, 0, `doctor must traverse 0111 project root without list permission: ${noListDoc.stdout}`);
+                assert.equal(JSON.parse(noListDoc.stdout).results.find((r) => r.name === 'host-adapter-rule')?.status, 'pass');
+            } finally {
+                fs.chmodSync(noListProj, 0o700);
+            }
+        }
+
+        // 9. UTF-16LE rule file is rejected without modifying its bytes.
         const utf16Bytes = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from('# UTF-16 rules\n', 'utf16le')]);
         fs.writeFileSync(mixedPath, utf16Bytes);
         const utf16Res = spawnSync(OCTOPUS_BIN, ['adapt', 'amp', '--project', '--target-dir', projDir], {
@@ -443,9 +557,21 @@ test('octopus doctor --host <h> emits valid Doctor 2.0 JSON (schema_version 10.0
         assert.equal(docInline.status, 1, 'inline marker examples must fail doctor --host instead of passing');
         assert.equal(JSON.parse(docInline.stdout).results.find((r) => r.name === 'host-adapter-rule')?.status, 'fail');
 
+        // Bare CR with inline markers fails doctor --host instead of reporting absent.
+        const zedRules = path.join(projDir, '.rules');
+        fs.writeFileSync(zedRules, `note ${ADAPTER_BEGIN_MARKER} ${ADAPTER_END_MARKER}\rrest\n`);
+        const docBareCr = spawnSync(OCTOPUS_BIN, ['doctor', '--host', 'zed', '--json'], {
+            cwd: projDir,
+            env: cleanEnv({ HOME: homeDir }),
+            encoding: 'utf8',
+            timeout: 15000,
+        });
+        assert.equal(docBareCr.status, 1, 'bare CR rule file must fail doctor --host');
+        assert.equal(JSON.parse(docBareCr.stdout).results.find((r) => r.name === 'host-adapter-rule')?.status, 'fail');
+        fs.rmSync(zedRules, { force: true });
+
         // Unusable targets (directory, unreadable regular file, UTF-16 file, and FIFO on POSIX)
         // must fail doctor --host instead of reporting "not yet installed".
-        const zedRules = path.join(projDir, '.rules');
         fs.mkdirSync(zedRules, { recursive: true });
         const docDir = spawnSync(OCTOPUS_BIN, ['doctor', '--host', 'zed', '--json'], {
             cwd: projDir,
@@ -473,22 +599,6 @@ test('octopus doctor --host <h> emits valid Doctor 2.0 JSON (schema_version 10.0
                 fs.chmodSync(zedRules, 0o600);
                 fs.rmSync(zedRules, { force: true });
             }
-
-            const mkfifo = spawnSync('mkfifo', [zedRules], { encoding: 'utf8' });
-            if (mkfifo.status === 0) {
-                try {
-                    const docFifo = spawnSync(OCTOPUS_BIN, ['doctor', '--host', 'zed', '--json'], {
-                        cwd: projDir,
-                        env: cleanEnv({ HOME: homeDir }),
-                        encoding: 'utf8',
-                        timeout: 15000,
-                    });
-                    assert.equal(docFifo.status, 1, 'FIFO at rule target must fail doctor --host without hanging');
-                    assert.equal(JSON.parse(docFifo.stdout).results.find((r) => r.name === 'host-adapter-rule')?.status, 'fail');
-                } finally {
-                    fs.rmSync(zedRules, { force: true });
-                }
-            }
         }
 
         // OCTOPUS_PLUGIN_ROOT override is honored by doctor --host (invalid adapters.json fails closed).
@@ -504,15 +614,33 @@ test('octopus doctor --host <h> emits valid Doctor 2.0 JSON (schema_version 10.0
         assert.equal(docOverrideFail.status, 1, 'doctor --host must inspect OCTOPUS_PLUGIN_ROOT override and fail on invalid registry');
         assert.equal(JSON.parse(docOverrideFail.stdout).results.find((r) => r.name === 'host-adapter-registry')?.status, 'fail');
 
-        // Trimmed whitespace parity between adapt and doctor --host.
+        // Locale-independent whitespace parity between adapt and doctor --host:
+        // ASCII spaces are trimmed by both; U+00A0 NBSP is rejected by both under LC_ALL=C.
+        const wsEnv = cleanEnv({ HOME: homeDir, LC_ALL: 'C' });
         const wsDoc = spawnSync(OCTOPUS_BIN, ['doctor', '--host', ' CODEX_CLI ', '--json'], {
             cwd: projDir,
-            env: cleanEnv({ HOME: homeDir }),
+            env: wsEnv,
             encoding: 'utf8',
             timeout: 15000,
         });
-        assert.equal(wsDoc.status, 0, `doctor --host should trim whitespace like adapt: ${wsDoc.stderr}`);
+        assert.equal(wsDoc.status, 0, `doctor --host should trim ASCII spaces like adapt: ${wsDoc.stderr}`);
         assert.ok(JSON.parse(wsDoc.stdout).results.some((r) => r.name === 'host-adapter-registry' && r.message.includes('(codex)')));
+
+        const nbspHost = '\u00A0codex\u00A0';
+        const nbspAdapt = spawnSync(OCTOPUS_BIN, ['adapt', nbspHost, '--dry-run'], {
+            cwd: projDir,
+            env: wsEnv,
+            encoding: 'utf8',
+            timeout: 5000,
+        });
+        const nbspDoc = spawnSync(OCTOPUS_BIN, ['doctor', '--host', nbspHost], {
+            cwd: projDir,
+            env: wsEnv,
+            encoding: 'utf8',
+            timeout: 15000,
+        });
+        assert.equal(nbspAdapt.status, 2, 'adapt must reject U+00A0 NBSP consistently with doctor');
+        assert.equal(nbspDoc.status, 2, 'doctor --host must reject U+00A0 NBSP consistently with adapt');
 
         // Unknown host and missing value exit 2.
         const badHost = spawnSync(OCTOPUS_BIN, ['doctor', '--host', 'not-a-host'], {
@@ -534,6 +662,42 @@ test('octopus doctor --host <h> emits valid Doctor 2.0 JSON (schema_version 10.0
         const direct = inspectHostAdapter(ROOT, 'codex', { projectDir: projDir, homeDir });
         assert.equal(direct.host, 'codex');
         assert.ok(direct.checks.every((c) => c.status !== 'fail'));
+    } finally {
+        fs.rmSync(scratch, { recursive: true, force: true });
+    }
+});
+
+test('octopus adapt and doctor --host reject a FIFO rule target without blocking (POSIX)', (t) => {
+    if (process.platform === 'win32') {
+        t.skip('POSIX FIFO test not applicable on Windows');
+        return;
+    }
+    const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'octo-fifo-'));
+    try {
+        const homeDir = path.join(scratch, 'home');
+        const projDir = path.join(scratch, 'project');
+        fs.mkdirSync(homeDir, { recursive: true });
+        fs.mkdirSync(projDir, { recursive: true });
+        const zedRules = path.join(projDir, '.rules');
+        const mkfifo = spawnSync('mkfifo', [zedRules], { encoding: 'utf8' });
+        if (mkfifo.status !== 0) {
+            t.skip('mkfifo unavailable');
+            return;
+        }
+        const adaptFifo = spawnSync(OCTOPUS_BIN, ['adapt', 'zed', '--project', '--dry-run', '--target-dir', projDir], {
+            env: cleanEnv({ HOME: homeDir }),
+            encoding: 'utf8',
+            timeout: 5000,
+        });
+        assert.equal(adaptFifo.status, 1, 'FIFO at rule target must fail adapt --dry-run without hanging');
+        const docFifo = spawnSync(OCTOPUS_BIN, ['doctor', '--host', 'zed', '--json'], {
+            cwd: projDir,
+            env: cleanEnv({ HOME: homeDir }),
+            encoding: 'utf8',
+            timeout: 15000,
+        });
+        assert.equal(docFifo.status, 1, 'FIFO at rule target must fail doctor --host without hanging');
+        assert.equal(JSON.parse(docFifo.stdout).results.find((r) => r.name === 'host-adapter-rule')?.status, 'fail');
     } finally {
         fs.rmSync(scratch, { recursive: true, force: true });
     }
