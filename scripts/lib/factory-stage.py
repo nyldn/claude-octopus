@@ -43,7 +43,7 @@ def write(path, data):
 
 
 def git(*args):
-    return subprocess.check_output(["git", *args], timeout=30)
+    return subprocess.check_output(["git", "-c", "core.fsmonitor=false", *args], timeout=30)
 
 
 def checkout(base, head):
@@ -51,23 +51,33 @@ def checkout(base, head):
         require(re.fullmatch(r"[a-f0-9]{40}(?:[a-f0-9]{24})?", revision), "Expected full commit IDs")
     require(git("rev-parse", "HEAD").decode().strip() == head, "Unexpected checkout HEAD")
     git("merge-base", "--is-ancestor", base, head)
-    changes = git("diff", "--name-only", "--no-renames", "-z", base, "--").decode().split("\0")
+    index = git("ls-files", "--stage", "-z").split(b"\0")
+    require(all(not entry.startswith(b"160000 ") for entry in index),
+            "Supervised Factory cannot fingerprint submodule checkouts")
+    flags = git("ls-files", "-v", "-z").split(b"\0")
+    require(all(not entry or entry.startswith(b"H ") for entry in flags),
+            "Supervised Factory requires a fully visible, resolved Git index")
+    diff_options = ("--no-ext-diff", "--no-textconv", "--no-relative", "--no-color")
+    changes = git("diff", *diff_options, "--name-only", "--no-renames", "-z", base, "--").decode().split("\0")
     untracked = git("ls-files", "--others", "--exclude-standard", "-z").decode().split("\0")
     fingerprint = hashlib.sha256(head.encode() + b"\0")
     for args in (("HEAD",), ("--cached",)):
-        fingerprint.update(git("diff", "--binary", *args, "--") + b"\0")
+        fingerprint.update(hashlib.sha256(git("diff", *diff_options, "--binary", *args, "--")).digest())
     for name in sorted(filter(None, untracked), key=lambda s: s.encode("utf-16-be")):
         path = Path(name)
         mode = path.lstat().st_mode
         fingerprint.update(name.encode() + b"\0" + str(mode).encode() + b"\0")
         if stat.S_ISLNK(mode):
-            fingerprint.update(os.readlink(path).encode())
-            continue
-        require(stat.S_ISREG(mode), "Unsupported untracked file")
-        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW), "rb") as handle:
-            for chunk in iter(lambda: handle.read(65536), b""):
-                fingerprint.update(chunk)
-        fingerprint.update(b"\0")
+            content = hashlib.sha256(os.fsencode(os.readlink(path)))
+        else:
+            require(stat.S_ISREG(mode), "Unsupported untracked file")
+            content = hashlib.sha256()
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            with os.fdopen(fd, "rb") as handle:
+                require(stat.S_ISREG(os.fstat(handle.fileno()).st_mode), "Unsupported untracked file")
+                for chunk in iter(lambda: handle.read(65536), b""):
+                    content.update(chunk)
+        fingerprint.update(content.digest())
     return {"root": str(Path.cwd()), "base": base, "head": head, "fingerprint": fingerprint.hexdigest(),
             "changedFiles": sorted(set(changes + untracked) - {""})}
 

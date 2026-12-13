@@ -89,6 +89,53 @@ if verdict=FAIL evaluate retry && jq -e '.scores.verdict=="FAIL" and .scores.hol
     test_pass
 else test_fail "evaluation replay re-prepared or hid a failing result"; fi
 
+checkout_identity() (
+    cd "$PROJECT_ROOT"
+    python3 -I -c 'import runpy, sys
+ns = runpy.run_path(sys.argv[1])
+print(ns["checkout"](*sys.argv[2:])["fingerprint"])' \
+        "$ROOT/scripts/lib/factory-stage.py" "$base" "$head"
+)
+
+test_case "tracked changes remain visible with repository presentation settings"
+printf 'greeting.txt diff=summary\n' > "$PROJECT_ROOT/.gitattributes"
+git -C "$PROJECT_ROOT" config diff.summary.textconv 'head -n 1'
+before=$(checkout_identity)
+printf 'new second line\n' >> "$PROJECT_ROOT/greeting.txt"
+after=$(checkout_identity)
+if [[ "$before" != "$after" ]]; then
+    test_pass
+else test_fail "tracked change was absent from the identity"; fi
+git -C "$PROJECT_ROOT" config --unset diff.summary.textconv
+git -C "$PROJECT_ROOT" restore -- greeting.txt
+rm -- "$PROJECT_ROOT/.gitattributes"
+
+for flag in assume-unchanged skip-worktree; do
+    test_case "checkout identity rejects an index flag that hides local changes ($flag)"
+    git -C "$PROJECT_ROOT" update-index "--$flag" greeting.txt
+    if checkout_identity >/dev/null 2>&1; then
+        test_fail "accepted a checkout with hidden local changes"
+    else test_pass; fi
+    git -C "$PROJECT_ROOT" update-index "--no-$flag" greeting.txt
+done
+
+test_case "checkout identity rejects submodule entries"
+git -C "$PROJECT_ROOT" update-index --add --cacheinfo "160000,$head,nested"
+if checkout_identity >/dev/null 2>&1; then
+    test_fail "accepted a checkout containing an unevaluated submodule"
+else test_pass; fi
+git -C "$PROJECT_ROOT" update-index --force-remove nested
+
+test_case "checkout identity includes nontext untracked content"
+printf '\0\377' > "$PROJECT_ROOT/binary.dat"
+before=$(checkout_identity)
+printf '\377\0' > "$PROJECT_ROOT/binary.dat"
+after=$(checkout_identity)
+if [[ "$before" != "$after" ]]; then
+    test_pass
+else test_fail "untracked binary change was absent from the identity"; fi
+rm -- "$PROJECT_ROOT/binary.dat"
+
 for problem in summary missing truncated changed-spec mutate; do
     test_case "incomplete or changing evidence cannot produce a result ($problem)"
     if ! fixture="$problem" evaluate "$problem" && [[ ! -e "$TEST_TMP_DIR/$problem/evaluation.json" ]]; then

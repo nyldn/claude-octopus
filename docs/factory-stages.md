@@ -54,8 +54,9 @@ The evaluator verifies the split, copies its inputs into a new directory and
 checks the checkout before and after each evaluator. The context includes the
 base, head, changed paths since the base and non-ignored untracked paths.
 The fingerprint covers HEAD, binary working and staged diffs plus the paths,
-modes and contents of non-ignored untracked files. A context over 64 KiB is
-rejected before provider use. Every withheld scenario needs its original
+modes and contents of non-ignored untracked files. Git presentation drivers
+are disabled. Submodules and index flags that hide tracked files are rejected
+before provider use, as is a checkout context over 64 KiB. Every withheld scenario needs its original
 numeric ID, a verdict and an evidence line. The Markdown report identifies the
 external implementation.
 
