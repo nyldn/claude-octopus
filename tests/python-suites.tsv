@@ -1,20 +1,23 @@
-# Python test suites and fixture test modules paired with the CI-discovered
-# wrapper suite that executes them. Verified in exact sync with disk, runner
-# discovery, and scripts/ci-changed.sh by tests/unit/test-suite-reachability.sh.
-tests/fixtures/feature_workflow/test_feature_workflow.py	tests/unit/test-feature-workflow.sh
-tests/fixtures/native-skills/codex-references.py	tests/unit/test-codex-skill-references.sh
-tests/fixtures/opencode_v2/cases_1.py	tests/unit/test-opencode-v2.sh
-tests/fixtures/opencode_v2/cases_2.py	tests/unit/test-opencode-v2.sh
-tests/fixtures/opencode_v2/cases_3.py	tests/unit/test-opencode-v2.sh
-tests/fixtures/opencode_v2/cases_4.py	tests/unit/test-opencode-v2.sh
-tests/fixtures/opencode_v2/cases_5.py	tests/unit/test-opencode-v2.sh
-tests/fixtures/opencode_v2/fixture.py	tests/unit/test-opencode-v2.sh
-tests/unit/codex_safety_contract_test.py	tests/unit/test-codex-safety-contract.sh
-tests/unit/feature-tasks-cases.py	tests/unit/test-feature-tasks.sh
-tests/unit/feature_analysis_fixture.py	tests/unit/test-feature-analysis-runtime.sh
-tests/unit/test-feature-artifacts.py	tests/unit/test-feature-artifacts.sh
-tests/unit/test-feature-delivery.py	tests/unit/test-feature-delivery.sh
-tests/unit/test-feature-workflow.py	tests/unit/test-feature-workflow.sh
-tests/unit/test-opencode-v2.py	tests/unit/test-opencode-v2.sh
-tests/unit/test-vibe-keyring.py	tests/unit/test-vibe-keyring.sh
-tests/unit/test-workflow-result.py	tests/unit/test-workflow-result.sh
+# Python test suites and fixture test modules paired with their CI-discovered
+# wrapper suite and execution mode:
+#   direct           - wrapper shell script launches this Python file directly
+#   via:<entry_py>   - enrolled via unittest by the directly launched <entry_py>
+#   shim:<entry_py>  - unittest discovery shim delegating only to <entry_py>
+# Verified by tests/unit/test-suite-reachability.sh.
+tests/fixtures/feature_workflow/test_feature_workflow.py	tests/unit/test-feature-workflow.sh	shim:tests/unit/test-feature-workflow.py
+tests/fixtures/native-skills/codex-references.py	tests/unit/test-codex-skill-references.sh	direct
+tests/fixtures/opencode_v2/cases_1.py	tests/unit/test-opencode-v2.sh	via:tests/unit/test-opencode-v2.py
+tests/fixtures/opencode_v2/cases_2.py	tests/unit/test-opencode-v2.sh	via:tests/unit/test-opencode-v2.py
+tests/fixtures/opencode_v2/cases_3.py	tests/unit/test-opencode-v2.sh	via:tests/unit/test-opencode-v2.py
+tests/fixtures/opencode_v2/cases_4.py	tests/unit/test-opencode-v2.sh	via:tests/unit/test-opencode-v2.py
+tests/fixtures/opencode_v2/cases_5.py	tests/unit/test-opencode-v2.sh	via:tests/unit/test-opencode-v2.py
+tests/fixtures/opencode_v2/fixture.py	tests/unit/test-opencode-v2.sh	via:tests/unit/test-opencode-v2.py
+tests/unit/codex_safety_contract_test.py	tests/unit/test-codex-safety-contract.sh	direct
+tests/unit/feature-tasks-cases.py	tests/unit/test-feature-tasks.sh	direct
+tests/unit/feature_analysis_fixture.py	tests/unit/test-feature-analysis-runtime.sh	direct
+tests/unit/test-feature-artifacts.py	tests/unit/test-feature-artifacts.sh	direct
+tests/unit/test-feature-delivery.py	tests/unit/test-feature-delivery.sh	direct
+tests/unit/test-feature-workflow.py	tests/unit/test-feature-workflow.sh	direct
+tests/unit/test-opencode-v2.py	tests/unit/test-opencode-v2.sh	direct
+tests/unit/test-vibe-keyring.py	tests/unit/test-vibe-keyring.sh	direct
+tests/unit/test-workflow-result.py	tests/unit/test-workflow-result.sh	direct
