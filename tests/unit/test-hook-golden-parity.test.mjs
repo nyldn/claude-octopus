@@ -2239,10 +2239,10 @@ test('Phase 1 PR 1.4 lifecycle dispatchers consolidate SessionStart, UserPromptS
             assert.ok(snapRes.stdout.includes('WORKFLOW VERIFICATION'), `expected workflow verification before snapshot cleanup, got: ${snapRes.stdout}`);
             assert.equal(fs.existsSync(snapPath), false, 'session-end.sh must still delete pre-compact-snapshot.json after verification');
 
-            // Stalled workflow-verification.sh is bounded strictly within the registered SessionEnd manifest deadline.
+            // Stalled workflow-verification.sh is bounded strictly within the registered 3s SessionEnd cap.
             const manifestObj = JSON.parse(fs.readFileSync(MANIFEST_PATH, 'utf8'));
             const sessionEndTimeoutMs = manifestObj.hooks.SessionEnd[0].hooks[0].timeout * 1000;
-            assert.ok(sessionEndTimeoutMs >= 6000, `SessionEnd registered timeout must exceed 2s+3s serial child budgets: ${sessionEndTimeoutMs}ms`);
+            assert.equal(sessionEndTimeoutMs, 3000, `SessionEnd registered timeout must honor 3s host cap: ${sessionEndTimeoutMs}ms`);
             const sedStub = path.join(scratch, 'sed-stub');
             fs.mkdirSync(path.join(sedStub, 'hooks'), { recursive: true });
             fs.copyFileSync(path.join(ROOT, 'hooks', 'session-end-dispatch.sh'), path.join(sedStub, 'hooks', 'session-end-dispatch.sh'));

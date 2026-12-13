@@ -62,10 +62,10 @@ _sed_run_child() {
     local secs="$1"
     shift
     if command -v timeout >/dev/null 2>&1; then
-        CLAUDE_PLUGIN_ROOT="$PLUGIN_ROOT" timeout -k 1 "$secs" "$@"
+        CLAUDE_PLUGIN_ROOT="$PLUGIN_ROOT" timeout -k 0.2 "$secs" "$@"
         return $?
     elif command -v gtimeout >/dev/null 2>&1; then
-        CLAUDE_PLUGIN_ROOT="$PLUGIN_ROOT" gtimeout -k 1 "$secs" "$@"
+        CLAUDE_PLUGIN_ROOT="$PLUGIN_ROOT" gtimeout -k 0.2 "$secs" "$@"
         return $?
     elif command -v python3 >/dev/null 2>&1; then
         CLAUDE_PLUGIN_ROOT="$PLUGIN_ROOT" python3 -c '
@@ -107,7 +107,7 @@ except subprocess.TimeoutExpired:
                 trap 'kill "$_spid" 2>/dev/null || true; exit 0' TERM INT
                 wait "$_spid" 2>/dev/null || exit 0
                 kill -TERM -- "-$_pid" 2>/dev/null || kill -TERM "$_pid" 2>/dev/null || true
-                sleep 1 2>/dev/null || true
+                sleep 0.2 2>/dev/null || sleep 1 2>/dev/null || true
                 kill -KILL -- "-$_pid" 2>/dev/null || kill -KILL "$_pid" 2>/dev/null || true
             ) &
             _wd=$!
@@ -124,14 +124,15 @@ except subprocess.TimeoutExpired:
 }
 
 # 1. Verify multi-LLM workflow execution BEFORE session-end.sh removes pre-compact-snapshot.json,
-#    bounded to 2s so verification can never starve session-end.sh finalization.
+#    bounded to 0.6s (+0.2s kill grace = 0.8s max) so verification + finalization (1.6s + 0.2s)
+#    fit strictly inside the 3s SessionEnd host cap (2.6s worst-case serial budget).
 if [[ "$_has_session_or_snap" == true && -x "${HOOKS_DIR}/workflow-verification.sh" ]]; then
-    _sed_run_child 2 "${HOOKS_DIR}/workflow-verification.sh" || true
+    _sed_run_child 0.6 "${HOOKS_DIR}/workflow-verification.sh" || true
 fi
 
 # 2. Finalize metrics, persist auto-memory/learnings, write handoff, and clean artifacts.
 if [[ "$_has_cleanup_work" == true && -x "${HOOKS_DIR}/session-end.sh" ]]; then
-    _sed_run_child 3 "${HOOKS_DIR}/session-end.sh" || true
+    _sed_run_child 1.6 "${HOOKS_DIR}/session-end.sh" || true
 fi
 
 exit 0
