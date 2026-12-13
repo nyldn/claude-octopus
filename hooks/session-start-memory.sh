@@ -191,10 +191,10 @@ PROVIDERS=""
 while IFS= read -r line; do
     case "$line" in
         *"Preferred autonomy:"*)
-            AUTONOMY="${line##*: }"
+            AUTONOMY="${line#*: }"
             ;;
         *"Provider config:"*)
-            PROVIDERS="${line##*: }"
+            PROVIDERS="${line#*: }"
             ;;
     esac
 done < "$PREFS_FILE"

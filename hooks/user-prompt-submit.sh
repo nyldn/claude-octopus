@@ -33,6 +33,15 @@ trap _octo_hook_exit EXIT
 
 escape_for_json() {
     local s="$1"
+    if [[ ${#s} -gt 2048 ]]; then
+        if command -v python3 &>/dev/null; then
+            printf '%s' "$s" | python3 -c 'import json, sys; sys.stdout.write(json.dumps(sys.stdin.read(), ensure_ascii=False)[1:-1])'
+            return $?
+        elif command -v jq &>/dev/null; then
+            printf '%s' "$s" | jq -Rsj 'tojson[1:-1]' 2>/dev/null || printf '%s' "$s" | jq -Rsr 'tojson[1:-1]' | tr -d '\n'
+            return $?
+        fi
+    fi
     s="${s//\\/\\\\}"
     s="${s//\"/\\\"}"
     s="${s//$'\n'/\\n}"
@@ -138,7 +147,8 @@ fi
 # GUARD: Never route on system-generated events (issue #632). Task notifications,
 # system reminders, and other harness-injected turns are not user intent.
 # ═══════════════════════════════════════════════════════════════════════════════
-PROMPT_HEAD="${PROMPT#"${PROMPT%%[![:space:]]*}"}"
+_PROMPT_HEAD_SLICE="${PROMPT:0:128}"
+PROMPT_HEAD="${_PROMPT_HEAD_SLICE#"${_PROMPT_HEAD_SLICE%%[![:space:]]*}"}"
 case "$PROMPT_HEAD" in
     "[SYSTEM NOTIFICATION"*|"<task-notification>"*|"<system-reminder>"*|"<local-command-stdout>"*)
         exit 0
@@ -234,9 +244,17 @@ PY
 _OCTO_EXPLICIT=false
 if [[ "$PROMPT_LOWER" == /octo:* ]] || [[ "$PROMPT_LOWER" == "octo:"* ]]; then
     _OCTO_EXPLICIT=true
-    _RAW_CMD=$(printf '%s' "$PROMPT" | sed -E -n '1s|^/?[Oo][Cc][Tt][Oo]:([A-Za-z0-9_-]+).*|\1|p')
+    _HEAD_128="${PROMPT:0:128}"
+    _FIRST_LINE="${_HEAD_128%%$'\n'*}"
+    _RAW_CMD=$(printf '%s\n' "$_FIRST_LINE" | sed -E -n '1s|^/?[Oo][Cc][Tt][Oo]:([A-Za-z0-9_-]+).*|\1|p')
     _CMD=$(printf '%s' "$_RAW_CMD" | tr '[:upper:]' '[:lower:]')
-    _ARGS=$(printf '%s' "$PROMPT" | sed -E 's|^/?[Oo][Cc][Tt][Oo]:[A-Za-z0-9_-]+[[:space:]]*||')
+    if [[ -n "$_RAW_CMD" ]]; then
+        _ARGS="${PROMPT#*:}"
+        _ARGS="${_ARGS#"$_RAW_CMD"}"
+        while [[ "$_ARGS" == [[:space:]]* ]]; do _ARGS="${_ARGS#?}"; done
+    else
+        _ARGS=""
+    fi
 
     _KNOWN_CMDS=$(octo_invocable_names)
     if [[ -n "$_CMD" && -n "$_KNOWN_CMDS" ]] && ! grep -qxF -- "$_CMD" <<< "$_KNOWN_CMDS"; then

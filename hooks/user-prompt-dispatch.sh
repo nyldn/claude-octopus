@@ -177,7 +177,7 @@ except subprocess.TimeoutExpired:
 }
 
 if [[ "$_upd_run_router" == true && -x "${HOOKS_DIR}/user-prompt-submit.sh" ]]; then
-    _out="$(printf '%s' "$STDIN_DATA" | _upd_run_child 3 "${HOOKS_DIR}/user-prompt-submit.sh" 2>/dev/null || true)"
+    _out="$(printf '%s' "$STDIN_DATA" | _upd_run_child 4 "${HOOKS_DIR}/user-prompt-submit.sh" 2>/dev/null || true)"
     _upd_record_output "$_out"
 fi
 
