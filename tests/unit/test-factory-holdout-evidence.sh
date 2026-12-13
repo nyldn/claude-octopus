@@ -1575,10 +1575,12 @@ for scorecard_state in absent existing; do
         source "$PROJECT_ROOT/scripts/lib/factory-spec.sh"
         case_dir="$TEST_TMP_DIR/nqs-short-write-$scorecard_state"
         mkdir -p "$case_dir" && cd "$case_dir" || exit 1
+        scorecard_dir="scorecard ' evidence"
+        mkdir "$scorecard_dir" || exit 1
         printf '# Fixture spec\n' > spec.md
         if [[ "$scorecard_state" == existing ]]; then
             printf '{"composite":85,"verdict":"PASS"}\n' > previous-scorecard.json
-            cp previous-scorecard.json nqs-scores.json || exit 1
+            cp previous-scorecard.json "$scorecard_dir/nqs-scores.json" || exit 1
         fi
         run_agent_sync() {
             # Keep the score valid while making its saved representation exceed
@@ -1600,19 +1602,19 @@ for scorecard_state in absent existing; do
             builtin printf "$@"
         }
         rc=0
-        result=$(score_nlspec_quality spec.md . 2>errors) || rc=$?
+        result=$(score_nlspec_quality spec.md "$scorecard_dir" 2>errors) || rc=$?
         unset -f printf
         [[ "$rc" == 1 && -z "$result" ]] || exit 1
         grep -q 'Could not save NQS scorecard' errors || exit 1
         if [[ "$scorecard_state" == existing ]]; then
-            cmp -s previous-scorecard.json nqs-scores.json || exit 1
+            cmp -s previous-scorecard.json "$scorecard_dir/nqs-scores.json" || exit 1
         else
-            [[ ! -e nqs-scores.json ]] || exit 1
+            [[ ! -e "$scorecard_dir/nqs-scores.json" ]] || exit 1
         fi
-        ! compgen -G '.nqs-scores.*' >/dev/null || exit 1
-        [[ "$(score_nlspec_quality spec.md .)" == '100|PASS' ]] &&
-            jq -e '.composite == 100 and (.dimensions | length == 12)' nqs-scores.json >/dev/null &&
-            ! compgen -G '.nqs-scores.*' >/dev/null
+        ! compgen -G "$scorecard_dir/.nqs-scores.*" >/dev/null || exit 1
+        [[ "$(score_nlspec_quality spec.md "$scorecard_dir")" == '100|PASS' ]] &&
+            jq -e '.composite == 100 and (.dimensions | length == 12)' "$scorecard_dir/nqs-scores.json" >/dev/null &&
+            ! compgen -G "$scorecard_dir/.nqs-scores.*" >/dev/null
     ); then test_pass; else test_fail "a failed scorecard write changed the published file or blocked retry"; fi
 done
 

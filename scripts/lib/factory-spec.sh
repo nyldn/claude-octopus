@@ -430,7 +430,9 @@ ${spec_content}
         # Turn the file-size signal into a write error only in this subshell.
         trap '' XFSZ
         score_tmp=$(mktemp "$output_dir/.nqs-scores.XXXXXX") || exit 1
-        trap 'rm -f -- "$score_tmp"' EXIT
+        # Bash 3.2 can drop function locals before running the EXIT trap.
+        # shellcheck disable=SC2064
+        trap "rm -f -- $(builtin printf '%q' "$score_tmp")" EXIT
         printf '%s\n' "$scorecard" > "$score_tmp" || exit 1
         # Refuse a directory at the destination instead of moving into it.
         python3 -I -c 'import os, sys; os.replace(sys.argv[1], sys.argv[2])' \
