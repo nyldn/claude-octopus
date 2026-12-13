@@ -73,7 +73,10 @@ ${line}"
 
     # Round the requested ratio while keeping at least one scenario in each partition.
     local holdout_count
-    holdout_count=$(echo "$total $holdout_ratio" | awk '{printf "%d", $1 * $2 + 0.5}')
+    if ! holdout_count=$(awk -v total="$total" -v ratio="$holdout_ratio" 'BEGIN { printf "%d", total * ratio + 0.5 }'); then
+        log ERROR "Could not calculate the Factory holdout count"
+        return 1
+    fi
     if [[ $holdout_count -lt 1 ]]; then
         holdout_count=1
     elif [[ $holdout_count -ge $total ]]; then

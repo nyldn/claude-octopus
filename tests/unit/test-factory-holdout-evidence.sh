@@ -148,6 +148,18 @@ for ratio_case in 0:1 0.20:1 0.80:4 0.95:4 1.0:4; do
     fi
 done
 
+test_case "Factory stops before writing partitions when holdout count calculation fails"
+if (
+    case_dir="$TEST_TMP_DIR/ratio-calculation-failed"
+    mkdir -p "$case_dir" || exit 1
+    awk() { return 42; }
+    rc=0
+    split_holdout_scenarios "$ratio_input" "$case_dir" 0.80 2> "$case_dir/errors" || rc=$?
+    [[ "$rc" == 1 && ! -e "$case_dir/scenarios-visible.md" &&
+       ! -e "$case_dir/scenarios-holdout.md" ]] &&
+        grep -Fq 'Could not calculate the Factory holdout count' "$case_dir/errors"
+); then test_pass; else test_fail 'Factory silently replaced the requested split with a one-scenario holdout'; fi
+
 test_case "multi-scenario holdout still receives independent evaluation"
 case_dir="$TEST_TMP_DIR/valid"
 mkdir -p "$case_dir"
