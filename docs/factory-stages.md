@@ -15,6 +15,8 @@ When the primary scorers are unavailable, supervised specification and
 satisfaction scoring can use Codex. Provider allowlists still apply.
 
 ```sh
+set -e
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
 base=$(git rev-parse HEAD)
 private=$(mktemp -d)
 "$octopus/scripts/orchestrate.sh" factory-prepare --ci \
@@ -39,21 +41,24 @@ the implementer's filesystem access.
 
 ## Evaluate the delivered checkout
 
-Change into the actual output worktree and run mechanical tests there first.
-Both stages use the current directory or an explicit `--dir`, even when
-`OCTOPUS_PROJECT_DIR` is set. Stop implementation and test processes before
-evaluation and keep the worktree exclusive until the command exits.
-Keep acceptance inputs in tracked or non-ignored files. The fingerprint
-excludes ignored build outputs and local settings. If a check depends on
-those files, the supervisor must keep them fixed through evaluation.
-Use the base captured at preparation and the exact head after implementation.
-A supervisor can repeat this command with a fresh output directory and the
-original digest after an interruption.
+Stop implementation writers before testing and keep the output worktree
+exclusive through evaluation. Run the approved project checks between two
+inspections. Stop on any test failure or identity change. Use the same base
+and preparation digest for an evaluation retry with a fresh output directory.
+
+Both stages use the current directory or an explicit `--dir`. Use the normal
+Git index throughout. Replace `npm test` with the project's trusted command.
 
 ```sh
+set -e
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
 cd "$output_worktree"
 head=$(git rev-parse HEAD)
-python3 -I "$octopus/scripts/lib/factory-stage.py" inspect "$base" "$head" > "$private/tested.json"
+inspect_factory_checkout() { python3 -I "$octopus/scripts/lib/factory-stage.py" inspect "$base" "$head"; }
+inspect_factory_checkout > "$private/before.json"
+npm test
+inspect_factory_checkout > "$private/tested.json"
+cmp "$private/before.json" "$private/tested.json"
 "$octopus/scripts/orchestrate.sh" factory-evaluate --ci \
   --prepared "$private/prepared" --digest "$digest" \
   --base "$base" --head "$head" --out "$private/evaluation-1"
@@ -67,7 +72,9 @@ requests read-only provider access and checks the checkout before and after
 each evaluation phase. The context includes the
 base, head, changed paths since the base and non-ignored untracked paths.
 The fingerprint covers HEAD, the Git index and the paths, modes and raw bytes
-of tracked and non-ignored untracked files, including symlink targets.
+of tracked and non-ignored untracked files. A symlink contributes its link
+text. Keep any external files reached through links and any ignored inputs
+fixed separately throughout testing and evaluation.
 Submodules and index flags that hide tracked files are rejected
 before provider use, as is a checkout context over 64 KiB. Every withheld scenario needs its original
 numeric ID, a verdict and an evidence line. For specifications with numbered
