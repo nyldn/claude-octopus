@@ -9,10 +9,11 @@
 - Claude Code hooks drop from 42 entries to 11 entries across 10 events, so
   dormant sessions start fewer processes.
   ([#1655](https://github.com/nyldn/claude-octopus/pull/1655), [#1656](https://github.com/nyldn/claude-octopus/pull/1656), [#1662](https://github.com/nyldn/claude-octopus/pull/1662), [#1667](https://github.com/nyldn/claude-octopus/pull/1667))
-- PreToolUse Bash guards (direct CLI enforcement, careful and freeze safety
-  gates, scheduler safety, and `orchestrate.sh` routing checks) run in one
-  isolated `hooks/guard.sh` entry that blocks on failure. Session, prompt,
-  post-tool, and subagent dispatchers run separately.
+- PreToolUse Bash guards (direct CLI enforcement, careful safety gates,
+  scheduler safety, and `orchestrate.sh` routing checks) run in one isolated
+  `hooks/guard.sh` entry that blocks on failure. Freeze mode runs in the same
+  entry to guard `Edit` and `Write` calls. Session, prompt, post-tool, and
+  subagent dispatchers run separately.
   ([#1655](https://github.com/nyldn/claude-octopus/pull/1655))
 - `PostCompact` recovery now runs inside `SessionStart` with `source=compact`.
   ([#1667](https://github.com/nyldn/claude-octopus/pull/1667))

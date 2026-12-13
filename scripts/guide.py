@@ -13,38 +13,66 @@ import sys
 SKILL_TIERS = ("public", "backing", "internal")
 
 
-def read_frontmatter(path: Path) -> str:
-    """Return raw YAML frontmatter block for a markdown file or raise ValueError."""
-    text = path.read_text(encoding="utf-8")
+class DuplicateSkillError(ValueError):
+    """Raised when two distinct registered skill files declare the same skill name."""
+
+
+def extract_frontmatter(text: str) -> dict[str, str]:
+    """Parse YAML frontmatter using the same delimiter and scalar rules as validate-plugin-assembly.py."""
     if not text.startswith("---\n") and not text.startswith("---\r\n"):
         raise ValueError("missing frontmatter")
     lines = text.splitlines()
+    if not lines or lines[0] != "---":
+        raise ValueError("missing frontmatter")
     end = None
     for idx, line in enumerate(lines[1:], start=1):
         if line.strip() == "---":
             end = idx
             break
     if end is None:
-        raise ValueError("missing frontmatter")
-    return "\n".join(lines[1:end])
+        raise ValueError("missing closing frontmatter delimiter")
+
+    meta: dict[str, str] = {}
+    current_key: str | None = None
+    for raw in lines[1:end]:
+        line = raw.rstrip()
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        if re.match(r"^[A-Za-z0-9_-]+:", line):
+            key, value = line.split(":", 1)
+            key = key.strip()
+            value = value.strip().strip("\"'")
+            meta[key] = value
+            current_key = key
+            continue
+        if current_key and line.startswith((" ", "\t")):
+            if meta[current_key] in ("|", ">"):
+                meta[current_key] = line.strip()
+            elif line.strip() and not meta[current_key]:
+                meta[current_key] = line.strip().strip("\"'")
+    return meta
 
 
 def read_description(root: Path, relative: str, suffix: str = "") -> tuple[Path, str]:
     """Return (path, description) for one registered entry inside root."""
     path = (root / relative / suffix).resolve() if suffix else (root / relative).resolve()
     path.relative_to(root)
-    frontmatter = read_frontmatter(path)
-    match = re.search(r"^description:[ \t]*(.+)$", frontmatter, re.MULTILINE)
-    return path, (match.group(1).strip().strip("\"'") if match else "")
+    if not path.is_file():
+        raise ValueError("entry path is not a file")
+    meta = extract_frontmatter(path.read_text(encoding="utf-8"))
+    return path, meta.get("description", "")
 
 
 def iter_skill_files(directory: Path) -> list[Path]:
-    """Walk directory without following directory symlinks, keeping broken/looping SKILL.md symlinks."""
+    """Walk directory without following directory symlinks, keeping broken/looping/directory SKILL.md entries."""
     found: list[Path] = []
     for dirpath, dirnames, filenames in os.walk(directory, followlinks=False):
         dirnames.sort()
         if "SKILL.md" in filenames:
             found.append(Path(dirpath) / "SKILL.md")
+        if "SKILL.md" in dirnames:
+            found.append(Path(dirpath) / "SKILL.md")
+            dirnames.remove("SKILL.md")
     return sorted(found)
 
 
@@ -74,6 +102,7 @@ def discover_skill_entries(
     entries: list[tuple[str, str]] = []
     registered_names: set[str] = set()
     seen_files: set[Path] = set()
+    seen_names: dict[str, Path] = {}
 
     for relative, required in registrations:
         fallback_name = Path(relative.rstrip("/")).name
@@ -85,7 +114,7 @@ def discover_skill_entries(
             if not directory.is_dir():
                 raise ValueError("missing skill directory")
             direct = directory / "SKILL.md"
-            if required and (direct.is_file() or direct.is_symlink()):
+            if required and (direct.exists() or direct.is_symlink()):
                 candidates = [direct]
             else:
                 candidates = iter_skill_files(directory)
@@ -108,17 +137,23 @@ def discover_skill_entries(
                 seen_files.add(resolved_file)
                 if not resolved_file.is_file():
                     raise ValueError("skill path is not a file")
-                frontmatter = read_frontmatter(resolved_file)
-                name_match = re.search(r"^name:[ \t]*(.+)$", frontmatter, re.MULTILINE)
-                declared_name = name_match.group(1).strip().strip("\"'") if name_match else ""
+                meta = extract_frontmatter(resolved_file.read_text(encoding="utf-8"))
+                declared_name = meta.get("name", "")
                 if not declared_name:
                     raise ValueError("missing name")
+                previous = seen_names.get(declared_name)
+                if previous is not None and previous != resolved_file:
+                    raise DuplicateSkillError(
+                        f"duplicate registered skill name {declared_name!r} in {previous} and {resolved_file}"
+                    )
+                seen_names[declared_name] = resolved_file
                 registered_names.add(declared_name)
-                desc_match = re.search(r"^description:[ \t]*(.+)$", frontmatter, re.MULTILINE)
-                description = desc_match.group(1).strip().strip("\"'") if desc_match else ""
+                description = meta.get("description", "")
                 if not description:
                     raise ValueError("missing description")
                 entries.append((declared_name, description))
+            except DuplicateSkillError:
+                raise
             except (OSError, ValueError, TypeError, RuntimeError) as exc:
                 print(f"Skipping skill {str(skill_file)!r}: {exc}", file=sys.stderr)
                 if not declared_name and entry_fallback:
@@ -186,11 +221,24 @@ def load_skill_tiers(
     return lookup, commands
 
 
-def skill_catalog(root: Path, manifest: dict, scope: str, topic: str) -> list[dict[str, str]]:
+def discover_registered_commands(root: Path, manifest: dict) -> set[str]:
     command_paths = manifest.get("commands", [])
     if not isinstance(command_paths, list):
         raise ValueError("plugin.json commands must be a list")
-    registered_commands = {Path(p).stem for p in command_paths if isinstance(p, str)}
+    readable: set[str] = set()
+    for relative in command_paths:
+        if not isinstance(relative, str) or not relative:
+            continue
+        try:
+            path, _ = read_description(root, relative)
+        except (OSError, ValueError, TypeError, RuntimeError):
+            continue
+        readable.add(path.stem)
+    return readable
+
+
+def skill_catalog(root: Path, manifest: dict, scope: str, topic: str) -> list[dict[str, str]]:
+    registered_commands = discover_registered_commands(root, manifest)
     discovered, registered_names = discover_skill_entries(root, manifest)
     lookup, backing = load_skill_tiers(root, registered_names, registered_commands)
 

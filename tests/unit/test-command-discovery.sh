@@ -133,34 +133,75 @@ for idx, case in enumerate(bad_cases):
     assert res.returncode == 1, (idx, res.stdout, res.stderr)
     assert "/octo:" not in res.stdout, (idx, res.stdout)
 
-# Collection registration ("./skills") discovers all skills, skips missing description and symlink loops cleanly,
-# preserves inline "---" in quoted descriptions, does not leak directory names when frontmatter name is declared,
-# and does not consume the next key when description: is empty.
+# Explicit collection outside ./skills plus ./skills covers:
+# - explicit non-default collection discovery (./extra-skills)
+# - indented multiline description and folded name scalar parity with validate-plugin-assembly.py
+# - inline "---" inside quoted descriptions
+# - skipping missing description, symlink loops, and directory SKILL.md without disabling the catalog
+# - not leaking directory basenames when frontmatter name is declared, and not consuming the next key on empty description
 (root / "skills/nodesc-dir").mkdir(parents=True)
 (root / "skills/nodesc-dir/SKILL.md").write_text('---\nname: nodesc\ndescription:\ndisable-model-invocation: true\n---\n')
 (root / "skills/dashed").mkdir(parents=True)
 (root / "skills/dashed/SKILL.md").write_text('---\ndescription: "Use --- for a separator"\nname: declared\ndisable-model-invocation: true\n---\n')
+(root / "skills/indented").mkdir(parents=True)
+(root / "skills/indented/SKILL.md").write_text('---\nname: >\n  folded\ndescription:\n  Indented description line\ndisable-model-invocation: true\n---\n')
 (root / "skills/loopy").mkdir(parents=True)
 (root / "skills/loopy/SKILL.md").symlink_to(root / "skills/loopy/SKILL.md")
+(root / "skills/dirskill/SKILL.md").mkdir(parents=True)
+(root / "extra-skills/ext").mkdir(parents=True)
+(root / "extra-skills/ext/SKILL.md").write_text('---\nname: ext\ndescription: "External collection entry"\ndisable-model-invocation: true\n---\n')
 (root / ".claude-plugin/plugin.json").write_text(json.dumps({
     "version": "test",
     "commands": ["./commands/review.md"],
-    "skills": ["./skills"],
+    "skills": ["./extra-skills"],
 }))
 (root / "config/skill-tiers.json").write_text(json.dumps({
     "schema_version": 1,
-    "tiers": {"public": ["one", "bad", "nodesc", "declared", "loopy"], "backing": [], "internal": ["two"]},
+    "tiers": {"public": ["ext", "one", "bad", "nodesc", "declared", "folded", "loopy", "dirskill"], "backing": [], "internal": ["two"]},
     "backing_commands": {},
 }))
 coll_res = subprocess.run(guide + ["--skills", "--json"], capture_output=True, text=True)
 assert coll_res.returncode == 0, coll_res.stderr
 coll_skills = json.loads(coll_res.stdout)["skills"]
 assert coll_skills == [
+    {"skill": "ext", "tier": "public", "description": "External collection entry"},
     {"skill": "declared", "tier": "public", "description": "Use --- for a separator"},
+    {"skill": "folded", "tier": "public", "description": "Indented description line"},
     {"skill": "one", "tier": "public", "description": "Public entry"},
 ], coll_skills
-assert "nodesc" in coll_res.stderr and "loopy" in coll_res.stderr, coll_res.stderr
+assert "nodesc" in coll_res.stderr and "loopy" in coll_res.stderr and "dirskill" in coll_res.stderr, coll_res.stderr
 assert "disable-model-invocation" not in coll_res.stdout, coll_res.stdout
+
+# Backing command pointing to a missing command file fails closed instead of advertising /octo:<missing>.
+(root / ".claude-plugin/plugin.json").write_text(json.dumps({
+    "version": "test",
+    "commands": ["./commands/review.md", "./commands/missing-file.md"],
+    "skills": ["./extra-skills"],
+}))
+(root / "config/skill-tiers.json").write_text(json.dumps({
+    "schema_version": 1,
+    "tiers": {"public": ["one", "bad", "nodesc", "declared", "folded", "loopy", "dirskill"], "backing": ["ext"], "internal": ["two"]},
+    "backing_commands": {"ext": "missing-file"},
+}))
+missing_cmd_res = subprocess.run(guide + ["--all-skills", "--json"], capture_output=True, text=True)
+assert missing_cmd_res.returncode == 1 and "unregistered command" in missing_cmd_res.stderr, missing_cmd_res
+assert "/octo:missing-file" not in missing_cmd_res.stdout, missing_cmd_res.stdout
+
+# Distinct registered skill files declaring the same skill name fail closed.
+(root / "extra-skills/dup").mkdir(parents=True)
+(root / "extra-skills/dup/SKILL.md").write_text('---\nname: one\ndescription: "Duplicate name"\ndisable-model-invocation: true\n---\n')
+(root / ".claude-plugin/plugin.json").write_text(json.dumps({
+    "version": "test",
+    "commands": ["./commands/review.md"],
+    "skills": ["./extra-skills"],
+}))
+(root / "config/skill-tiers.json").write_text(json.dumps({
+    "schema_version": 1,
+    "tiers": {"public": ["ext", "one", "bad", "nodesc", "declared", "folded", "loopy", "dirskill"], "backing": [], "internal": ["two"]},
+    "backing_commands": {},
+}))
+dup_res = subprocess.run(guide + ["--skills", "--json"], capture_output=True, text=True)
+assert dup_res.returncode == 1 and "duplicate registered skill name" in dup_res.stderr, dup_res
 PY_SKILL_GUIDE
 then test_pass; else test_fail "skill guide accepted a missing or invalid tier table"; fi
 

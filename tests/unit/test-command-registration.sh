@@ -623,19 +623,46 @@ with tempfile.TemporaryDirectory(prefix="skill-tiers-", dir=sys.argv[2]) as temp
     result = run()
     assert result.returncode == 1 and "missing required skill tier table" in result.stderr, result.stderr
     compat_copy.write_text(compat_backup)
-    # Collection registration ("./skills") must still discover all 64 skills and reject an empty tier table.
+    # Explicit collection outside ./skills must be discovered: omitted tier fails, adding tier passes.
     manifest_copy = fixture / ".claude-plugin/plugin.json"
     orig_manifest = manifest_copy.read_text()
+    extra_skill_dir = fixture / "extra-skills/ext-skill"
+    extra_skill_dir.mkdir(parents=True)
+    (extra_skill_dir / "SKILL.md").write_text(
+        '---\nname: ext-skill\ndescription: "External collection skill"\ndisable-model-invocation: true\n---\n'
+    )
     coll_manifest = json.loads(orig_manifest)
-    coll_manifest["skills"] = ["./skills"]
+    coll_manifest["skills"] = ["./skills", "./extra-skills"]
     manifest_copy.write_text(json.dumps(coll_manifest))
-    target.write_text(json.dumps({"schema_version": 1, "tiers": {"public": [], "backing": [], "internal": []}, "backing_commands": {}}))
-    result = run()
-    assert result.returncode == 1 and "has no tier" in result.stderr, result.stderr
     target.write_text(json.dumps(good))
     result = run()
+    assert result.returncode == 1 and "registered skill ext-skill has no tier" in result.stderr, result.stderr
+    with_extra = mutated(lambda d: d["tiers"]["public"].append("ext-skill"))
+    target.write_text(json.dumps(with_extra))
+    result = run()
     assert result.returncode == 0, result.stderr
+    # Distinct registered SKILL.md files declaring the same skill name must be rejected.
+    dup_dir = fixture / "extra-skills/dup-skill"
+    dup_dir.mkdir(parents=True)
+    (dup_dir / "SKILL.md").write_text(
+        '---\nname: skill-ship\ndescription: "Duplicate skill name"\ndisable-model-invocation: true\n---\n'
+    )
+    result = run()
+    assert result.returncode == 1 and "duplicate registered skill name skill-ship" in result.stderr, result.stderr
+    shutil.rmtree(fixture / "extra-skills")
     manifest_copy.write_text(orig_manifest)
+    # Missing backing command file must be rejected even if still listed in plugin.json commands[].
+    debate_cmd = fixture / "commands/debate.md"
+    debate_backup = debate_cmd.read_text()
+    debate_cmd.unlink()
+    target.write_text(json.dumps(good))
+    result = run()
+    assert result.returncode == 1 and "backing_commands.skill-debate names an unregistered command" in result.stderr, result.stderr
+    debate_cmd.write_text(debate_backup)
+    # Invalid UTF-8 bytes in config/skill-tiers.json must report a clean assembly error instead of crashing.
+    target.write_bytes(b"\xff\xfe{}")
+    result = run()
+    assert result.returncode == 1 and "unreadable UTF-8 JSON" in result.stderr and "Traceback" not in result.stderr, result.stderr
     target.unlink()
     target.symlink_to(root / "config/skill-tiers.json")
     result = run()

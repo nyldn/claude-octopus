@@ -109,6 +109,9 @@ def validate_json(root: Path, file: Path, errors: list[str]) -> dict | None:
     except json.JSONDecodeError as exc:
         errors.append(f"{rel(root, file)}: invalid JSON: {exc.msg} at line {exc.lineno}")
         return None
+    except (UnicodeDecodeError, OSError) as exc:
+        errors.append(f"{rel(root, file)}: unreadable UTF-8 JSON: {exc}")
+        return None
 
 
 def registered_skill_files(
@@ -684,7 +687,7 @@ def validate_skill_tiers(root: Path, errors: list[str]) -> None:
         if (root / "skills").exists():
             registrations.insert(0, ("./skills", False))
 
-        registered: set[str] = set()
+        registered_owners: dict[str, Path] = {}
         seen_files: set[Path] = set()
         probe_errors: list[str] = []
         for reg_path, reg_required in registrations:
@@ -694,9 +697,30 @@ def validate_skill_tiers(root: Path, errors: list[str]) -> None:
                     continue
                 seen_files.add(resolved_skill)
                 meta, _ = extract_frontmatter(resolved_skill.read_text(encoding="utf-8", errors="replace"))
-                if meta.get("name"):
-                    registered.add(meta["name"])
-        commands = {Path(path).stem for path in command_paths if isinstance(path, str)}
+                skill_name = meta.get("name")
+                if skill_name:
+                    previous = registered_owners.get(skill_name)
+                    if previous is not None and previous != resolved_skill:
+                        errors.append(
+                            f"{label}: duplicate registered skill name {skill_name} in {rel(root, previous)} and {rel(root, resolved_skill)}"
+                        )
+                    else:
+                        registered_owners[skill_name] = resolved_skill
+        registered = set(registered_owners)
+        commands: set[str] = set()
+        for rel_cmd in command_paths:
+            if not isinstance(rel_cmd, str) or not rel_cmd:
+                continue
+            try:
+                cmd_path = (root / rel_cmd).resolve()
+                if not cmd_path.is_relative_to(root) or not cmd_path.is_file():
+                    continue
+                _, fm_err = extract_frontmatter(cmd_path.read_text(encoding="utf-8"))
+                if fm_err is not None:
+                    continue
+            except (OSError, ValueError, RuntimeError):
+                continue
+            commands.add(cmd_path.stem)
     except (OSError, ValueError, TypeError, AttributeError, RuntimeError) as exc:
         errors.append(f"{label}: cannot read registered skills: {exc}")
         return
