@@ -101,11 +101,13 @@ $(octo_provider_registry_rows)
 EOF
 
     # Aliases are exact unless explicitly suffixed with '*'.
+    # Split with read -a (not unquoted word-splitting) so wildcard aliases
+    # like gemini-* never glob-expand against files in the working directory.
+    local -a _alias_items=()
     while IFS='|' read -r id aliases command org caps; do
-        old_ifs="$IFS"
-        IFS=','
-        for alias in $aliases; do
-            IFS="$old_ifs"
+        _alias_items=()
+        IFS=',' read -r -a _alias_items <<< "$aliases"
+        for alias in ${_alias_items[@]+"${_alias_items[@]}"}; do
             [[ -n "$alias" ]] || continue
             case "$alias" in
                 *'*')
@@ -122,9 +124,7 @@ EOF
                     fi
                     ;;
             esac
-            IFS=','
         done
-        IFS="$old_ifs"
     done <<EOF
 $(octo_provider_registry_rows)
 EOF

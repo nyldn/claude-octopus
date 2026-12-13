@@ -283,7 +283,7 @@ council_pgrep_fallback_cases() {
 
     process_is_executable() {
         local pid="$1" state
-        state=$(ps -o stat= -p "$pid" 2>/dev/null | tr -d '[:space:]')
+        state=$(ps -o stat= -p "$pid" 2>/dev/null | tr -d '[:space:]' || true)
         [[ -n "$state" && "$state" != Z* ]]
     }
 

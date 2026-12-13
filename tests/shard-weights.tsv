@@ -1,209 +1,210 @@
-# Relative suite path<TAB>historical duration weight in seconds, minimum 1.
-# Baseline: successful Forge make ci-local on 2026-11-07 at
-# 421359bed6ce916d96f18228f099c3af55ce3669.
-# Refresh: completed macOS suites in hosted Test Suite run 42997984892,
-# 2026-11-11, commit 93abc945787f678cde9cff31c3a9a3960d0b3166.
-# Three macOS shards finished; shard 3 exhausted its step budget. Only suites
-# reported as PASS contribute durations; this run is not passing release evidence.
-# Use completed framework duration reports, with runner slowest-suite overrides.
-# Keep the larger of the previous weight and observed macOS duration. Incomplete
-# or unobserved suites retain their previous weights; unlisted/new suites use 1.
-# OpenCode refresh: passing 566s suite in macOS shard5, hosted run43311911903,
-# 2026-11-12, commit95ec4899a0c39014ddb615e40d234eeac142fbaa. That shard
-# exhausted its 1200s budget; this is suite timing, not passing release evidence.
-# Entries equal to the default 1 are omitted. These weights guide shard selection;
-# they are not a wall-time benchmark.
-# Refresh: completed PASS suites from hosted macOS shards 1 and 3 in run
-# 43175927591, 2026-11-12, head 0a95648a02a39863f20de1c8bde8352d74bf5926.
-# Shard 3 exhausted 1200s after 57 passing suites. Its incomplete suite has no
-# new duration. This timing sample does not establish passing release evidence.
-# Refresh: completed PASS suites from all four macOS lanes of hosted run
-# 43187985203 on 2026-11-12, head 4ba6b6e980c96c1f122303f79df3260046e2cd9d.
-# Shard 1 reached its deadline; its unfinished suite contributes no duration.
-# Refresh: completed PASS suites from macOS lanes 0 and 3 in hosted run
-# 43197893369 on 2026-11-12, head 5562336a56177b89c640b9f8add6976ef2b8ce1b.
-# Both lanes reached 1200 seconds; unfinished suites contribute no duration.
-# This partial timing sample does not establish passing release evidence.
-# Initial OpenCode weight used 117.13s for 81 local macOS cases. Completed
-# hosted-suite wall-clock reports take precedence over that local sample.
-# Refresh: completed PASS suite durations and runner wall-clock overrides from
-# all macOS lanes of successful main run 44208088024 (v11.25.2), plus completed
-# lanes 0/1/5 and passing suites before the shard-3 deadline in run 44370768331
-# on 2026-11-18, head 068dd3a92b26f9d3cb32accbc7e5840e4a3cd291.
-# Only completed PASS suites contribute; the partial run is not merge evidence.
-unit/test-opencode-v2.sh	651
-unit/test-council-command.sh	625
-unit/test-feature-tasks.sh	395
-unit/test-council-quote-grounding.sh	361
-unit/test-spawn-run-contract.sh	274
-unit/test-tangle-decomposition-adequacy.sh	244
-unit/test-api-route-provider.sh	172
-unit/test-council-supersede-key.sh	155
-unit/test-routing-evals-v10.sh	155
-unit/test-run-contract-v10.sh	150
-unit/test-tangle-retry-supervision.sh	142
-unit/test-feature-workflow.sh	136
-unit/test-doctor-early-dispatch.sh	130
-unit/test-provider-rejection-classification.sh	130
-unit/test-setup-first-success.sh	124
-unit/test-compound-init.sh	118
-unit/test-workflow-result.sh	113
-unit/test-consultative-advisor-launch.sh	110
-unit/test-provider-availability-parity.sh	108
-unit/test-flow-state-api.sh	107
-unit/test-council-seat-telemetry.sh	106
-unit/test-octo-events.sh	102
-unit/test-openai-compatible-provider-config.sh	98
-unit/test-council-evidence-and-claims.sh	89
-unit/test-parallel-aggregation-scope.sh	89
-unit/test-feature-delivery.sh	83
-unit/test-vibe-keyring.sh	83
-unit/test-cli-flag-after-subcommand.sh	80
-unit/test-provider-readiness-contract.sh	78
-unit/test-agent-sync-signal-retry.sh	77
-unit/test-provider-registry.sh	76
-unit/test-council-aggregate-deadline.sh	74
-unit/test-refinement-efficiency.sh	74
-unit/test-tangle-write-scope-safety.sh	73
-unit/test-council-wait.sh	71
-unit/test-ship-checkpoint-provenance.sh	70
-unit/test-quota-fast-fail.sh	69
-unit/test-cheaperinference-config-parity.sh	64
-unit/test-plan-artifact-storage.sh	62
-unit/test-council-roster-and-providers.sh	60
-unit/test-agy-provider.sh	59
-unit/test-council-grounding-citations.sh	54
-unit/test-develop-checkpoint-failures.sh	54
-unit/test-preflight-roster.sh	53
-unit/test-feature-analysis-runtime.sh	52
-unit/test-consultative-host-identity.sh	51
-unit/test-staged-review-input-coverage.sh	49
-unit/test-kimi-provider.sh	48
-unit/test-grok-provider.sh	47
-unit/test-tangle-correction-loop-behavior.sh	47
-unit/test-tangle-execution-boundary.sh	47
-unit/test-consultative-workspace-gitignore.sh	45
-unit/test-finish-branch-review-coverage.sh	45
-unit/test-yaml-workflow-runtime.sh	45
+# Relative suite path<TAB>observed duration weight in seconds, minimum 1.
+# Every discovered unit suite carries an explicit positive integer weight so
+# missing, duplicate, or stale rows fail tests/unit/test-suite-reachability.sh.
+# These weights guide deterministic LPT shard selection; they are not a
+# wall-time benchmark.
+# Refresh: all 195/195 unit suites measured across both Linux (ubuntu-latest,
+# 4 shards) and macOS (macos-latest, 6 shards) in two complete passing hosted
+# Test Suite runs on the post-Wave-0C inventory:
+#   - main run 49069170500 (2026-12-13, commit 40df7952ff140328839b9795ffa1bfd0a73bbb45)
+#   - PR #1650 run 49070627875 (2026-12-13, commit 79c52c5231df767fa807181262e2996794e68847)
+# Weight = max(1, max observed Linux duration, max observed macOS duration)
+# using framework duration totals and runner slowest-suite wall-clock reports.
+unit/test-council-command.sh	152
+unit/test-opencode-v2.sh	152
+unit/test-routing-evals-v10.sh	148
+unit/test-council-quote-grounding.sh	140
+unit/test-provider-rejection-classification.sh	137
+unit/test-tangle-decomposition-adequacy.sh	114
+unit/test-spawn-run-contract.sh	109
+unit/test-runner-parallel.sh	99
+unit/test-ship-checkpoint-provenance.sh	96
+unit/test-workflow-result.sh	96
+unit/test-run-contract-v10.sh	92
+unit/test-api-route-provider.sh	91
+unit/test-refinement-efficiency.sh	90
+unit/test-feature-tasks.sh	84
+unit/test-factory-holdout-evidence.sh	75
+unit/test-provider-readiness-contract.sh	73
+unit/test-flow-state-api.sh	66
+unit/test-council-evidence-and-claims.sh	61
+unit/test-feature-workflow.sh	58
+unit/test-agy-provider.sh	57
+unit/test-parallel-aggregation-scope.sh	57
+unit/test-openai-compatible-provider-config.sh	55
+unit/test-quota-fast-fail.sh	55
+unit/test-compound-init.sh	53
+unit/test-council-grounding-citations.sh	51
+unit/test-kimi-provider.sh	51
+unit/test-safe-github-comments.sh	51
+unit/test-flow-parallel-worktree-isolation.sh	50
+unit/test-setup-first-success.sh	50
+unit/test-feature-delivery.sh	49
+unit/test-runner-instrumentation.sh	49
+unit/test-cli-flag-after-subcommand.sh	48
+unit/test-heartbeat-timeout.sh	46
+unit/test-staged-review-input-coverage.sh	46
+unit/test-council-seat-telemetry.sh	45
+unit/test-provider-availability-parity.sh	45
+unit/test-consultative-advisor-launch.sh	44
 unit/test-context-budget.sh	44
-unit/test-council-workers.sh	43
-unit/test-safe-github-comments.sh	43
-unit/test-contextual-review-seat-overrides.sh	42
-unit/test-resolve-model.sh	42
-unit/test-heartbeat-timeout.sh	41
-unit/test-documented-orchestrate-examples.sh	40
-unit/test-tangle-cancellation-cleanup.sh	40
-unit/test-provider-banner-auth.sh	39
-unit/test-pid-ledger-python.sh	38
-unit/test-command-safety-regressions.sh	36
-unit/test-review-aggregation-robustness.sh	36
-unit/test-runner-instrumentation.sh	35
-unit/test-provider-auth-validity.sh	34
-unit/test-event-lock-admission.sh	33
-unit/test-feature-artifacts.sh	33
-unit/test-fan-out-bounds.sh	32
-unit/test-flow-parallel-worktree-isolation.sh	32
-unit/test-tangle-context-review-loop.sh	31
-unit/test-design-lineage.sh	30
-unit/test-agent-lifecycle-events.sh	29
-unit/test-install-root-safety.sh	29
-unit/test-install-readiness.sh	28
-unit/test-define-state-failures.sh	27
+unit/test-finish-branch-review-coverage.sh	44
+unit/test-council-workers.sh	42
+unit/test-event-lock-admission.sh	41
+unit/test-rollback-clean-worktree.sh	41
+unit/test-consultative-workspace-gitignore.sh	40
+unit/test-develop-checkpoint-failures.sh	40
+unit/test-install-root-safety.sh	40
+unit/test-tangle-retry-supervision.sh	40
+unit/test-command-safety-regressions.sh	39
+unit/test-doctor-early-dispatch.sh	39
+unit/test-resolve-model.sh	39
+unit/test-install-readiness.sh	35
+unit/test-provider-auth-validity.sh	35
+unit/test-agent-sync-signal-retry.sh	32
+unit/test-define-state-failures.sh	31
+unit/test-documented-orchestrate-examples.sh	31
+unit/test-preflight-roster.sh	31
+unit/test-agent-lifecycle-events.sh	30
+unit/test-consultative-host-identity.sh	30
+unit/test-provider-registry.sh	30
+unit/test-grok-provider.sh	29
+unit/test-provider-banner-auth.sh	29
+unit/test-yaml-workflow-runtime.sh	29
+unit/test-plan-artifact-storage.sh	28
+unit/test-orchestrator-review-regressions.sh	27
 unit/test-research-evidence.sh	27
-unit/test-review-run.sh	27
-unit/test-probe-web-research-allowlist.sh	26
-unit/test-tangle-worktree-evidence.sh	26
-unit/test-ci-tiers.sh	25
-unit/test-council-policy-findings.sh	25
-unit/test-keenable-search.sh	24
-unit/test-feature-disclosure.sh	23
-unit/test-rollback-clean-worktree.sh	23
-unit/test-agy-workflow-routing.sh	21
-unit/test-probe-compact-synthesis.sh	21
-unit/test-runner-sharding.sh	21
-unit/test-configurable-fallback-chains.sh	20
-unit/test-codex-sandbox-mode.sh	19
-unit/test-anthropic-api-provider.sh	18
-unit/test-codex-safety-contract.sh	18
-unit/test-memory-contract.sh	18
-unit/test-security-functions.sh	18
-unit/test-workflow-meta-contracts.sh	18
-unit/test-cost-pricing.sh	16
-unit/test-cost-tracking.sh	16
-unit/test-readme-release-sync.sh	16
-unit/test-model-catalog-refresh.sh	15
+unit/test-review-aggregation-robustness.sh	26
+unit/test-tangle-write-scope-safety.sh	26
+unit/test-council-roster-and-providers.sh	25
+unit/test-host-runtime-detection.sh	25
+unit/test-vibe-keyring.sh	25
+unit/test-ci-tiers.sh	24
+unit/test-codex-sandbox-mode.sh	24
+unit/test-feature-analysis-runtime.sh	24
+unit/test-keenable-search.sh	23
+unit/test-octo-events.sh	22
+unit/test-probe-web-research-allowlist.sh	22
+unit/test-review-run.sh	22
+unit/test-tangle-cancellation-cleanup.sh	22
+unit/test-cc-host-sync-contracts.sh	21
+unit/test-council-policy-findings.sh	21
+unit/test-fan-out-bounds.sh	21
+unit/test-probe-compact-synthesis.sh	20
+unit/test-council-wait.sh	19
+unit/test-tangle-correction-loop-behavior.sh	18
+unit/test-feature-artifacts.sh	17
+unit/test-tangle-context-review-loop.sh	17
+unit/test-codex-safety-contract.sh	16
+unit/test-contextual-review-seat-overrides.sh	16
+unit/test-pid-ledger-python.sh	16
+unit/test-council-aggregate-deadline.sh	15
 unit/test-runtime-lifecycle-regressions.sh	15
+unit/test-cheaperinference-config-parity.sh	14
 unit/test-document-renderer.sh	14
-unit/test-handoff.sh	14
-unit/test-orchestrator-review-regressions.sh	14
+unit/test-provider-routing-regressions.sh	13
 unit/test-setup-suggest-routing.sh	13
-unit/test-sonnet-55-routing.sh	13
-unit/test-dispatch-plan.sh	12
-unit/test-openai-compatible-agent.sh	12
-unit/test-provider-routing-regressions.sh	12
-unit/test-claude-native-integrations.sh	11
-unit/test-consultative-agent-dispatch.sh	11
-unit/test-doctor-v10.sh	11
-unit/test-stable-root-self-heal.sh	11
-unit/test-command-workflow-efficiency.sh	10
-unit/test-factory-holdout-evidence.sh	10
-unit/test-process-control.sh	10
-unit/test-cursor-agent-provider.sh	9
-unit/test-dispatch-oversize.sh	9
+unit/test-anthropic-api-provider.sh	12
+unit/test-handoff.sh	12
+unit/test-native-skill-registration.sh	12
+unit/test-stable-root-self-heal.sh	12
+unit/test-design-lineage.sh	11
+unit/test-ensure-plugin-root.sh	11
+unit/test-ci-changed.sh	10
+unit/test-claude-native-integrations.sh	10
+unit/test-dispatch-plan.sh	10
+unit/test-hook-golden-parity.test.mjs	10
+unit/test-openai-compatible-agent.sh	10
+unit/test-readme-release-sync.sh	10
+unit/test-tangle-worktree-evidence.sh	10
+unit/test-workflow-meta-contracts.sh	10
+unit/test-agy-workflow-routing.sh	9
+unit/test-cc-version-detection.sh	9
+unit/test-docs-sync.sh	9
 unit/test-skill-doctor-stable-link.sh	9
-unit/test-skill-frontmatter.sh	9
+unit/test-command-registration.sh	8
 unit/test-commandcode-harness.sh	8
-unit/test-review-external-cli-unwrap.sh	8
-unit/test-review-verifier-batches.sh	8
-unit/test-session-state-resilience.sh	8
-unit/test-spawn-agent-capture-pid.sh	8
+unit/test-cost-pricing.sh	8
+unit/test-cost-tracking.sh	8
+unit/test-cursor-agent-provider.sh	8
+unit/test-memory-contract.sh	8
+unit/test-security-functions.sh	8
+unit/test-sonnet-55-routing.sh	8
+unit/test-tangle-execution-boundary.sh	8
 unit/test-agent-summary.sh	7
-unit/test-cc-host-sync-contracts.sh	7
-unit/test-codex-exec-guard.sh	7
-unit/test-error-learning.sh	7
-unit/test-mcp-server.sh	7
+unit/test-feature-disclosure.sh	7
+unit/test-hud-smart-mode.sh	7
+unit/test-model-catalog-refresh.sh	7
+unit/test-process-control.sh	7
+unit/test-review-verifier-batches.sh	7
 unit/test-run-observability-v10.sh	7
-unit/test-tangle-clean-baseline.sh	7
-unit/test-cc-version-detection.sh	6
-unit/test-council-contribution-contract.sh	6
-unit/test-explicit-activation.sh	6
-unit/test-fable5-mode.sh	6
-unit/test-hud-smart-mode.sh	6
-unit/test-probe-result-classification.sh	6
-unit/test-reported-issue-pattern-coverage.sh	6
-unit/test-adapted-workflow-skills.sh	5
-unit/test-env-var-effects.sh	5
-unit/test-factory-contracts.sh	5
+unit/test-spawn-agent-capture-pid.sh	7
+unit/test-suite-reachability.sh	7
+unit/test-doctor-v10.sh	6
+unit/test-mcp-server.sh	6
+unit/test-persona-packs.sh	6
+unit/test-review-external-cli-unwrap.sh	6
+unit/test-session-state-resilience.sh	6
+unit/test-workflow-feature-contracts.sh	6
+unit/test-fable5-mode.sh	5
 unit/test-hook-err-traps.sh	5
-unit/test-windows-doctor-compat.sh	5
-unit/test-workflow-feature-contracts.sh	5
-unit/test-mandatory-compliance.sh	4
-unit/test-migrate-provider-config-preserves-user-keys.sh	4
-unit/test-opencode-model-defaults.sh	4
-unit/test-persona-packs.sh	4
-unit/test-probe-single.sh	4
-unit/test-refinement-judge.sh	4
+unit/test-probe-single.sh	5
+unit/test-refinement-judge.sh	5
+unit/test-codex-exec-guard.sh	4
+unit/test-council-supersede-key.sh	4
+unit/test-env-var-effects.sh	4
+unit/test-explicit-activation.sh	4
+unit/test-host-shell-bash-blocks.sh	4
+unit/test-runner-sharding.sh	4
 unit/test-validate-release-skill-registration.sh	4
-unit/test-ci-changed.sh	3
-unit/test-command-registration.sh	3
-unit/test-docs-sync.sh	3
-unit/test-graphify-companion-integration.sh	3
-unit/test-host-shell-bash-blocks.sh	3
-unit/test-intelligence.sh	3
-unit/test-octo-state.sh	3
+unit/test-windows-doctor-compat.sh	4
+unit/test-adapted-workflow-skills.sh	3
+unit/test-consultative-agent-dispatch.sh	3
+unit/test-dispatch-oversize.sh	3
+unit/test-error-learning.sh	3
+unit/test-factory-contracts.sh	3
+unit/test-mandatory-compliance.sh	3
+unit/test-migrate-provider-config-preserves-user-keys.sh	3
 unit/test-ollama-pull-guard.sh	3
 unit/test-plugin-update-health.sh	3
 unit/test-proof-packet.sh	3
-unit/test-release-sh-worktree-flow.sh	3
-unit/test-shared-marketplace-sync.sh	3
+unit/test-reported-issue-pattern-coverage.sh	3
 unit/test-shipped-state-model-resolution.sh	3
-unit/test-tangle-run-worktree.sh	3
-unit/test-validate-release-tag-scope.sh	3
+unit/test-tangle-clean-baseline.sh	3
 unit/test-agent-command-validation.sh	2
-unit/test-argument-placeholder-safety.sh	2
+unit/test-cache-alignment.sh	2
+unit/test-codex-enforcement-detection.sh	2
+unit/test-codex-skill-references.sh	2
 unit/test-command-discovery.sh	2
-unit/test-plugin-assembly-standard.sh	2
+unit/test-council-contribution-contract.sh	2
+unit/test-intelligence.sh	2
+unit/test-native-windows-hook-inert.sh	2
+unit/test-octo-state.sh	2
+unit/test-opencode-model-defaults.sh	2
 unit/test-post-tool-dispatch.sh	2
-unit/test-skill-sources.sh	2
+unit/test-probe-result-classification.sh	2
+unit/test-public-reference-integrity.sh	2
+unit/test-release-sh-worktree-flow.sh	2
+unit/test-adapter-manifests.test.mjs	1
+unit/test-octopus-adapt.test.mjs	2
+unit/test-argument-placeholder-safety.sh	1
+unit/test-cache-hygiene.sh	1
+unit/test-codex-hook-compat.sh	1
+unit/test-codex-manifest.sh	1
+unit/test-codex-plugin-icon.sh	1
+unit/test-command-frontmatter.sh	1
+unit/test-command-prd.sh	1
 unit/test-context-awareness-v2.sh	1
+unit/test-council-run-state.sh	1
+unit/test-cron-parser.sh	1
+unit/test-execution-mechanism.sh	1
+unit/test-host-install-boundaries.test.mjs	1
+unit/test-host-manifests.test.mjs	1
+unit/test-human-only-skill-list.sh	1
+unit/test-plugin-root-shim.sh	1
+unit/test-post-compact-snapshot-shapes.sh	1
 unit/test-provider-child-boundary.sh	1
+unit/test-research-fanout-static.sh	1
+unit/test-role-mapping-production-reachability.sh	1
+unit/test-tangle-run-worktree.sh	1
+unit/test-write-intent.sh	1

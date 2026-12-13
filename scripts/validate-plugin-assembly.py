@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -75,6 +76,7 @@ def require_frontmatter(
     errors: list[str],
     *,
     validate_name: bool = False,
+    match_parent_dir: bool = False,
     expected: dict[str, str] | None = None,
 ) -> None:
     text = file.read_text(encoding="utf-8", errors="replace")
@@ -95,6 +97,10 @@ def require_frontmatter(
 
     if validate_name and meta.get("name") and not KEBAB_RE.match(meta["name"]):
         errors.append(f"{rel(root, file)}: name must be kebab-case: {meta['name']}")
+    if match_parent_dir and meta.get("name") and meta["name"] != file.parent.name:
+        errors.append(
+            f"{rel(root, file)}: frontmatter name ({meta['name']}) must match directory ({file.parent.name})"
+        )
 
 
 def validate_json(root: Path, file: Path, errors: list[str]) -> dict | None:
@@ -147,8 +153,12 @@ def validate_plugin_manifest(root: Path, errors: list[str]) -> None:
         errors.append(".claude-plugin/plugin.json: missing plugin manifest")
         return
 
+    before_errors = len(errors)
     data = validate_json(root, manifest, errors)
+    if len(errors) > before_errors:
+        return
     if not isinstance(data, dict):
+        errors.append(f"{rel(root, manifest)}: manifest must be a JSON object")
         return
 
     for field in REQUIRED_PLUGIN_FIELDS:
@@ -194,6 +204,411 @@ def validate_plugin_manifest(root: Path, errors: list[str]) -> None:
                     not isinstance(hook_data, dict) or not isinstance(hook_data.get("hooks"), dict)
                 ):
                     errors.append(f"{rel(root, target)}: missing top-level hooks object")
+
+
+def validate_safe_rel_path(
+    base_root: Path,
+    prefix: str,
+    raw_path: object,
+    errors: list[str],
+    *,
+    expect_dir: bool = False,
+    expect_file: bool = False,
+    reject_symlinks: bool = True,
+) -> Path | None:
+    if not isinstance(raw_path, str) or not raw_path:
+        errors.append(f"{prefix}: expected non-empty relative path, got {raw_path!r}")
+        return None
+    if raw_path.startswith("/") or "\\" in raw_path or ":" in raw_path or any(c in raw_path for c in "\r\n\0"):
+        errors.append(f"{prefix}: path must be repo-relative POSIX: {raw_path}")
+        return None
+    base_real = base_root.resolve()
+    candidate = base_real / raw_path
+    if reject_symlinks:
+        probe = base_real
+        for part in Path(raw_path).parts:
+            if part == ".":
+                continue
+            if part == "..":
+                if probe == base_real:
+                    errors.append(f"{prefix}: path escapes plugin root: {raw_path}")
+                    return None
+                probe = probe.parent
+                continue
+            probe = probe / part
+            if probe.is_symlink():
+                errors.append(f"{prefix}: symlink not allowed in packaged path: {raw_path}")
+                return None
+    else:
+        lexical = candidate.resolve(strict=False)
+        if not lexical.is_relative_to(base_real):
+            errors.append(f"{prefix}: path escapes plugin root: {raw_path}")
+            return None
+    try:
+        resolved = candidate.resolve(strict=True)
+    except OSError:
+        errors.append(f"{prefix}: target path does not exist or is a dangling symlink: {raw_path}")
+        return None
+    if not resolved.is_relative_to(base_real):
+        errors.append(f"{prefix}: path escapes plugin root: {raw_path}")
+        return None
+    if expect_dir and not resolved.is_dir():
+        errors.append(f"{prefix}: expected directory at: {raw_path}")
+        return None
+    if expect_file and not resolved.is_file():
+        errors.append(f"{prefix}: expected file at: {raw_path}")
+        return None
+    return resolved
+
+
+def validate_tier2_manifests(root: Path, errors: list[str]) -> None:
+    def load_tier2_obj(rel_path: str) -> dict | None:
+        manifest = root / rel_path
+        if not manifest.exists() and not manifest.is_symlink():
+            return None
+        resolved = validate_safe_rel_path(root, rel_path, rel_path, errors, expect_file=True)
+        if resolved is None:
+            return None
+        before_errors = len(errors)
+        data = validate_json(root, resolved, errors)
+        if len(errors) > before_errors:
+            return None
+        if not isinstance(data, dict):
+            errors.append(f"{rel_path}: manifest must be a JSON object")
+            return None
+        return data
+
+    def validate_skills_dir_tree(prefix: str, raw_entry: object, *, base_root: Path | None = None) -> None:
+        search_root = base_root or root
+        resolved_dir = validate_safe_rel_path(search_root, prefix, raw_entry, errors, expect_dir=True)
+        if resolved_dir is None:
+            return
+        skill_files: list[Path] = []
+        for dirpath, dirnames, filenames in os.walk(resolved_dir, followlinks=False):
+            current = Path(dirpath)
+            dirnames.sort()
+            filenames.sort()
+            safe_dirs: list[str] = []
+            for dname in dirnames:
+                dpath = current / dname
+                if dpath.is_symlink():
+                    errors.append(f"{prefix}: unsafe symlink inside skills directory: {rel(root, dpath)}")
+                    continue
+                if dname == "SKILL.md":
+                    errors.append(f"{prefix}: SKILL.md must be a regular file, not a directory: {rel(root, dpath)}")
+                    continue
+                safe_dirs.append(dname)
+            dirnames[:] = safe_dirs
+            for fname in filenames:
+                fpath = current / fname
+                if fpath.is_symlink():
+                    errors.append(f"{prefix}: unsafe symlink inside skills directory: {rel(root, fpath)}")
+                    continue
+                if fname == "SKILL.md":
+                    if not fpath.is_file() or not fpath.resolve().is_relative_to(root):
+                        errors.append(f"{prefix}: invalid or unsafe SKILL.md file: {rel(root, fpath)}")
+                        continue
+                    require_frontmatter(
+                        root,
+                        fpath,
+                        ("name", "description"),
+                        errors,
+                        validate_name=True,
+                        expected={"disable-model-invocation": "true"},
+                    )
+                    if "Host: Codex CLI" in fpath.read_text(encoding="utf-8", errors="replace"):
+                        errors.append(f"{prefix}: portable skills must not carry Codex host preamble: {rel(root, fpath)}")
+                    skill_files.append(fpath)
+        if not skill_files:
+            errors.append(f"{prefix}: skills directory contains no valid SKILL.md files: {raw_entry}")
+
+    def validate_skills_pointer(rel_path: str, data: dict, *, base_root: Path | None = None) -> None:
+        skills_val = data.get("skills")
+        entries = [skills_val] if isinstance(skills_val, str) else skills_val
+        if not isinstance(entries, list) or not entries:
+            errors.append(f"{rel_path}: skills must be a relative path or non-empty list")
+            return
+        for entry in entries:
+            validate_skills_dir_tree(rel_path, entry, base_root=base_root)
+
+    def check_forbidden_auto_hooks(base: Path, host_label: str) -> None:
+        for rel_hook in ("hooks.json", "hooks/hooks.json"):
+            candidate = base / rel_hook
+            if candidate.exists() or candidate.is_symlink():
+                errors.append(
+                    f"{rel(root, candidate)}: auto-discovered hook manifest must not exist ({host_label} must stay hook-free)"
+                )
+
+    def validate_marketplace_source(label: str, src: object) -> None:
+        if isinstance(src, str):
+            validate_safe_rel_path(root, label, src, errors, expect_dir=True)
+            return
+        if isinstance(src, dict):
+            kind = src.get("source")
+            optional_keys = {"ref", "sha", "path"}
+            if kind == "url":
+                allowed = {"source", "url"} | optional_keys
+                url_val = src.get("url")
+                if not set(src.keys()).issubset(allowed) or not isinstance(url_val, str) or not url_val.startswith(("https://", "http://")):
+                    errors.append(f"{label}: unsupported or malformed source object: {src!r}")
+                    return
+            elif kind == "github":
+                allowed = {"source", "repo"} | optional_keys
+                repo_val = src.get("repo")
+                repo_ok = (
+                    isinstance(repo_val, str)
+                    and re.fullmatch(r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+", repo_val) is not None
+                    and all(seg not in {".", ".."} for seg in repo_val.split("/"))
+                )
+                if not set(src.keys()).issubset(allowed) or not repo_ok:
+                    errors.append(f"{label}: unsupported or malformed source object: {src!r}")
+                    return
+            elif kind == "git-subdir":
+                allowed = {"source", "url", "path", "ref", "sha"}
+                url_val = src.get("url")
+                path_val = src.get("path")
+                if (
+                    not set(src.keys()).issubset(allowed)
+                    or not isinstance(url_val, str)
+                    or not url_val.startswith(("https://", "http://"))
+                    or not isinstance(path_val, str)
+                    or not path_val
+                ):
+                    errors.append(f"{label}: unsupported or malformed source object: {src!r}")
+                    return
+            else:
+                errors.append(f"{label}: unsupported or malformed source object: {src!r}")
+                return
+            for opt in ("ref", "sha"):
+                if opt in src and (not isinstance(src[opt], str) or not src[opt].strip()):
+                    errors.append(f"{label}: source.{opt} must be a non-empty string")
+            if "path" in src:
+                p_val = src["path"]
+                if (
+                    not isinstance(p_val, str)
+                    or not p_val
+                    or p_val.startswith("/")
+                    or "\\" in p_val
+                    or ":" in p_val
+                    or ".." in Path(p_val).parts
+                    or any(c in p_val for c in "\r\n\0")
+                ):
+                    errors.append(f"{label}: source.path must be a safe relative POSIX path: {p_val!r}")
+            return
+        errors.append(f"{label}: source must be a relative directory path or supported source object")
+
+    def check_synced_portable_doc(target_file: Path, label: str) -> None:
+        portable_doc = root / "portable" / "OCTOPUS.md"
+        if portable_doc.is_file() and target_file.is_file():
+            if target_file.read_bytes() != portable_doc.read_bytes():
+                errors.append(f"{label}: must match portable/OCTOPUS.md byte-for-byte")
+
+    # Root placement of Gemini or Devin manifests leaks Claude skills/ or contributor AGENTS.md.
+    for forbidden_root_manifest, reason in (
+        ("gemini-extension.json", "root gemini-extension.json exposes Claude skills/ and agents/ to Gemini/Qwen; use adapters/gemini/"),
+        (".devin-plugin/plugin.json", "root .devin-plugin/plugin.json exposes contributor AGENTS.md to Devin sessions; use adapters/devin/"),
+    ):
+        cand = root / forbidden_root_manifest
+        if cand.exists() or cand.is_symlink():
+            errors.append(f"{forbidden_root_manifest}: {reason}")
+
+    # 1. GitHub Copilot CLI plugin manifest
+    copilot_data = load_tier2_obj(".github/plugin/plugin.json")
+    if copilot_data is not None:
+        check_forbidden_auto_hooks(root, "Copilot CLI")
+        for field in REQUIRED_PLUGIN_FIELDS:
+            if not copilot_data.get(field):
+                errors.append(f".github/plugin/plugin.json: missing required field: {field}")
+        if "hooks" in copilot_data:
+            errors.append(".github/plugin/plugin.json: Copilot CLI plugin must not bundle hooks")
+        validate_skills_pointer(".github/plugin/plugin.json", copilot_data)
+
+    # 2. GitHub Copilot CLI marketplace manifest
+    copilot_market = load_tier2_obj(".github/plugin/marketplace.json")
+    if copilot_market is not None:
+        if not copilot_market.get("name"):
+            errors.append(".github/plugin/marketplace.json: missing required field: name")
+        if "hooks" in copilot_market:
+            errors.append(".github/plugin/marketplace.json: marketplace must not bundle hooks")
+        metadata = copilot_market.get("metadata")
+        if not isinstance(metadata, dict) or not metadata.get("version"):
+            errors.append(".github/plugin/marketplace.json: metadata.version is required")
+        plugins = copilot_market.get("plugins")
+        if not isinstance(plugins, list) or not plugins:
+            errors.append(".github/plugin/marketplace.json: plugins must be a non-empty array")
+        else:
+            for idx, item in enumerate(plugins):
+                label = f".github/plugin/marketplace.json: plugins[{idx}]"
+                if not isinstance(item, dict):
+                    errors.append(f"{label} must be a JSON object")
+                    continue
+                if "hooks" in item:
+                    errors.append(f"{label} must not bundle hooks")
+                for field in ("name", "version"):
+                    if not item.get(field):
+                        errors.append(f"{label} missing required field: {field}")
+                if "source" not in item:
+                    errors.append(f"{label} missing required field: source")
+                else:
+                    validate_marketplace_source(label, item["source"])
+
+    # 3. Isolated Gemini CLI / Qwen Code extension package (adapters/gemini/)
+    gemini_rel = "adapters/gemini/gemini-extension.json"
+    gemini_data = load_tier2_obj(gemini_rel)
+    if gemini_data is not None:
+        gemini_root = root / "adapters" / "gemini"
+        check_forbidden_auto_hooks(gemini_root, "Gemini CLI / Qwen Code")
+        for forbidden_dir in ("skills", "agents"):
+            leaked = gemini_root / forbidden_dir
+            if leaked.exists() or leaked.is_symlink():
+                errors.append(
+                    f"{rel(root, leaked)}: isolated Gemini/Qwen extension root must not contain auto-discovered {forbidden_dir}/"
+                )
+        for field in REQUIRED_PLUGIN_FIELDS:
+            if not gemini_data.get(field):
+                errors.append(f"{gemini_rel}: missing required field: {field}")
+        for forbidden in ("hooks", "hooksFile", "hooksPath"):
+            if forbidden in gemini_data:
+                errors.append(f"{gemini_rel}: Gemini/Qwen extension must not bundle hooks ({forbidden})")
+        ctx_val = gemini_data.get("contextFileName")
+        ctx_entries = [ctx_val] if isinstance(ctx_val, str) else ctx_val
+        if not isinstance(ctx_entries, list) or not ctx_entries:
+            errors.append(f"{gemini_rel}: contextFileName must be a relative path or non-empty list")
+        else:
+            for entry in ctx_entries:
+                resolved_ctx = validate_safe_rel_path(gemini_root, gemini_rel, entry, errors, expect_file=True)
+                if resolved_ctx is not None:
+                    check_synced_portable_doc(resolved_ctx, rel(root, resolved_ctx))
+
+    # 4. Isolated Devin plugin package (adapters/devin/)
+    devin_rel = "adapters/devin/.devin-plugin/plugin.json"
+    devin_data = load_tier2_obj(devin_rel)
+    if devin_data is not None:
+        devin_root = root / "adapters" / "devin"
+        if copilot_data is None:
+            check_forbidden_auto_hooks(root, "Devin")
+        check_forbidden_auto_hooks(devin_root, "Devin")
+        for field in REQUIRED_PLUGIN_FIELDS:
+            if not devin_data.get(field):
+                errors.append(f"{devin_rel}: missing required field: {field}")
+        if "hooks" in devin_data:
+            errors.append(f"{devin_rel}: Devin plugin must not bundle hooks")
+        if "skills" in devin_data:
+            validate_skills_pointer(devin_rel, devin_data, base_root=devin_root)
+        for forbidden_dir in ("skills", "agents"):
+            leaked = devin_root / forbidden_dir
+            if leaked.exists() or leaked.is_symlink():
+                errors.append(
+                    f"{rel(root, leaked)}: isolated Devin plugin root must not contain auto-discovered {forbidden_dir}/"
+                )
+        devin_agents = validate_safe_rel_path(devin_root, devin_rel, "AGENTS.md", errors, expect_file=True)
+        if devin_agents is not None:
+            check_synced_portable_doc(devin_agents, rel(root, devin_agents))
+
+    # 5. Pi / omp package.json skills declaration
+    pkg_data = load_tier2_obj("package.json")
+    if pkg_data is not None and "pi" in pkg_data:
+        pi_obj = pkg_data.get("pi")
+        if not isinstance(pi_obj, dict):
+            errors.append("package.json: pi must be a JSON object")
+        else:
+            if "hooks" in pi_obj:
+                errors.append("package.json: pi section must not bundle hooks")
+            pi_skills = pi_obj.get("skills")
+            if not isinstance(pi_skills, list) or not pi_skills:
+                errors.append("package.json: pi.skills must be a non-empty array of relative paths")
+            else:
+                for entry in pi_skills:
+                    validate_skills_dir_tree("package.json (pi.skills)", entry)
+
+
+    # 6. OpenCode / Kilo root opencode.json (required once the .opencode/ package ships)
+    opencode_rel = "opencode.json"
+    opencode_path = root / opencode_rel
+    if not opencode_path.exists() and not opencode_path.is_symlink():
+        if (root / ".opencode").exists():
+            errors.append(f"{opencode_rel}: missing; required for the OpenCode / Kilo integration")
+    else:
+        opencode_data = load_tier2_obj(opencode_rel)
+        if opencode_data is not None:
+            validate_opencode_config(root, opencode_rel, opencode_data, errors)
+
+
+OPENCODE_SCHEMA_URL = "https://opencode.ai/config.json"
+OPENCODE_FORBIDDEN_KEYS = ("hooks", "hooksFile", "hooksPath", "plugin", "plugins")
+OPENCODE_ALLOWED_KEYS = frozenset(("$schema", "instructions", "skills"))
+OPENCODE_DISALLOWED_SKILL_ROOTS = ("skills", ".claude/skills", "codex-skills")
+
+
+def _validate_no_nested_symlinks(root: Path, directory: Path, label: str, errors: list[str]) -> None:
+    stack = [directory]
+    while stack:
+        current = stack.pop()
+        try:
+            entries = sorted(current.iterdir(), key=lambda p: p.name)
+        except OSError as exc:
+            errors.append(f"{label}: unable to read directory {rel(root, current)}: {exc}")
+            continue
+        for child in entries:
+            if child.is_symlink():
+                errors.append(f"{label}: unsafe symlink inside skills directory: {rel(root, child)}")
+                continue
+            if child.is_dir():
+                stack.append(child)
+
+
+def validate_opencode_config(root: Path, rel_path: str, data: dict, errors: list[str]) -> None:
+    for forbidden in OPENCODE_FORBIDDEN_KEYS:
+        if forbidden in data:
+            errors.append(f"{rel_path}: OpenCode config must not bundle hooks or plugins ({forbidden})")
+    extra_keys = sorted(k for k in data if k not in OPENCODE_ALLOWED_KEYS and k not in OPENCODE_FORBIDDEN_KEYS)
+    if extra_keys:
+        errors.append(f"{rel_path}: unsupported top-level key(s) in OpenCode config: {', '.join(extra_keys)}")
+    if data.get("$schema") != OPENCODE_SCHEMA_URL:
+        errors.append(f"{rel_path}: $schema must be {OPENCODE_SCHEMA_URL}")
+    root_real = root.resolve()
+    for key, required, expect_dir in (
+        ("instructions", "portable/OCTOPUS.md", False),
+        ("skills", "portable-skills", True),
+    ):
+        entries = data.get(key)
+        if (
+            not isinstance(entries, list)
+            or not entries
+            or not all(isinstance(e, str) and e for e in entries)
+        ):
+            errors.append(f"{rel_path}: {key} must be a non-empty array of relative path strings")
+            continue
+        resolved_rels: list[str] = []
+        for entry in entries:
+            before_count = len(errors)
+            target = validate_safe_rel_path(
+                root, f"{rel_path} ({key})", entry, errors,
+                expect_dir=expect_dir, expect_file=not expect_dir,
+            )
+            if target is None or len(errors) != before_count:
+                continue
+            try:
+                resolved_rel = target.resolve().relative_to(root_real).as_posix()
+            except ValueError:
+                errors.append(f"{rel_path} ({key}): path escapes plugin root: {entry}")
+                continue
+            resolved_rels.append(resolved_rel)
+            if key == "skills":
+                if (
+                    resolved_rel in ("", ".")
+                    or any(
+                        resolved_rel == bad
+                        or resolved_rel.startswith(f"{bad}/")
+                        or bad.startswith(f"{resolved_rel}/")
+                        for bad in OPENCODE_DISALLOWED_SKILL_ROOTS
+                    )
+                ):
+                    errors.append(f"{rel_path}: skills must not expose Claude-specific skills: {entry}")
+                    continue
+                _validate_no_nested_symlinks(root, target, f"{rel_path} ({key})", errors)
+        if required not in resolved_rels:
+            errors.append(f"{rel_path}: {key} must include {required}")
 
 
 def validate_json_files(root: Path, errors: list[str]) -> None:
@@ -250,14 +665,43 @@ def validate_skills(root: Path, errors: list[str]) -> int:
         if not any(codex.rglob("SKILL.md")):
             errors.append("codex-skills/: required generated skill directory is empty")
             return checked
-    for directory in (root / "skills", root / ".claude" / "skills", root / "codex-skills"):
+    portable_dir = root / "portable-skills"
+    adapters_manifest = root / "config" / "adapters.json"
+    if adapters_manifest.is_file():
+        adapters_data = validate_json(root, adapters_manifest, errors)
+        if isinstance(adapters_data, dict) and adapters_data.get("portable_skills_dir") == "portable-skills":
+            if not portable_dir.is_dir() or not portable_dir.resolve().is_relative_to(root):
+                errors.append("portable-skills/: missing or unsafe required generated portable skill directory")
+            elif not any(portable_dir.rglob("SKILL.md")):
+                errors.append("portable-skills/: required generated portable skill directory is empty")
+
+    for directory in (root / "skills", root / ".claude" / "skills", root / "codex-skills", portable_dir):
+        if not directory.exists():
+            continue
         if not directory.resolve().is_relative_to(root):
             errors.append(f"{rel(root, directory)}: unsafe skill directory")
             continue
+        if directory == portable_dir:
+            for leaked in sorted(directory.rglob("openai.yaml")):
+                errors.append(f"{rel(root, leaked)}: Codex-specific openai.yaml must not ship in portable-skills/")
+            for codex_block in sorted(directory.rglob("codex-host-adapter.md")):
+                errors.append(f"{rel(root, codex_block)}: Codex-specific adapter block must not ship in portable-skills/")
+            for hook_file in sorted(directory.rglob("*hooks.json")):
+                errors.append(f"{rel(root, hook_file)}: bundled hooks must not ship in portable-skills/")
+            for md_file in sorted(directory.rglob("*.md")):
+                if not md_file.resolve().is_relative_to(root):
+                    errors.append(f"{rel(root, md_file)}: unsafe portable markdown path")
+                    continue
+                if "Host: Codex CLI" in md_file.read_text(encoding="utf-8", errors="replace"):
+                    errors.append(f"{rel(root, md_file)}: portable skill asset must not carry Codex host preamble")
         for file in sorted(directory.rglob("SKILL.md")):
+            if not file.resolve().is_relative_to(root):
+                errors.append(f"{rel(root, file)}: unsafe skill file path")
+                continue
             require_frontmatter(
                 root, file, ("name", "description"), errors,
                 validate_name=True,
+                match_parent_dir=(directory == portable_dir),
                 expected={"disable-model-invocation": "true"},
             )
             validate_codex_policy(root, file, errors)
@@ -337,6 +781,7 @@ def main(argv: list[str]) -> int:
 
     validate_plugin_manifest(root, errors)
     validate_json_files(root, errors)
+    validate_tier2_manifests(root, errors)
     counts["skills"] = validate_skills(root, errors)
     counts["commands"] = validate_commands(root, errors)
     counts["agents"] = validate_agents(root, errors)

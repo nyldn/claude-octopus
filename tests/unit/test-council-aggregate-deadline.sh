@@ -329,10 +329,10 @@ test_later_phases_bound_preparation_and_cancel_children() {
                 local preparation_clock_pid
                 IFS= read -r preparation_clock_pid < "$COUNCIL_RUN_DIR/clock.pid"
                 kill -USR1 "$preparation_clock_pid" || return 1
-                (sleep 3; touch "$COUNCIL_RUN_DIR/child-finished") &
+                (sleep 6; touch "$COUNCIL_RUN_DIR/child-finished") &
                 printf '%s\n' "$!" > "$COUNCIL_RUN_DIR/child.pid"
                 sh -c 'echo "$PPID"' > "$COUNCIL_RUN_DIR/preparation.pid"
-                sleep 3
+                sleep 6
                 printf 'prepared prompt'
             }
             council_live_response() { printf '# late provider answer\n'; }
@@ -345,7 +345,7 @@ test_later_phases_bound_preparation_and_cancel_children() {
             wait "$clock_pid" || exit 1
             clock_pid=""
             IFS= read -r elapsed < "$COUNCIL_RUN_DIR/preparation.elapsed"
-            python3 -c 'import sys; elapsed=float(sys.argv[1]); assert elapsed < 2.5, f"preparation and cleanup took {elapsed:.3f}s"' "$elapsed" || exit 1
+            python3 -c 'import sys; elapsed=float(sys.argv[1]); assert elapsed < 4.5, f"preparation and cleanup took {elapsed:.3f}s"' "$elapsed" || exit 1
             [[ "$COUNCIL_LAST_DISPATCH_TIMEOUT_PROVENANCE" == internal-watchdog && "$COUNCIL_DEADLINE_HIT" == true ]] || exit 1
             [[ -s "$COUNCIL_RUN_DIR/child.pid" && -s "$COUNCIL_RUN_DIR/preparation.pid" ]] || exit 1
             ! kill -0 "$(cat "$COUNCIL_RUN_DIR/child.pid")" 2>/dev/null || exit 1

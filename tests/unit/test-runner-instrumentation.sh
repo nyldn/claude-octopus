@@ -175,6 +175,9 @@ mkdir -p "$XTREE/live"
 clean() {
     env -u OCTO_TEST_REPORT_JSONL -u OCTO_CASE_TIMING_FILE -u OCTO_LAST_CASE_FILE -u TEST_TMP_DIR "$@"
 }
+# The copied minimal runner has no parallel scheduler; a caller's
+# OCTO_TEST_JOBS must not route its runs (clean or not) into that branch.
+unset OCTO_TEST_JOBS
 
 # Drop second-granularity durations (and the duration-sorted slowest list) so
 # two runs compare byte for byte.
@@ -686,6 +689,313 @@ then
     test_pass
 else
     test_fail "inventory disagrees with --list or has the wrong schema"
+fi
+
+test_case "Node suites report cases and stop on SIGINT and SIGTERM without leaks"
+NODE_TREE="$TEST_TMP_DIR/node/tests"
+make_tree "$NODE_TREE"
+cp "$PROJECT_ROOT/tests/helpers/node-case-reporter.mjs" "$NODE_TREE/helpers/"
+cat > "$NODE_TREE/unit/a-hang.test.mjs" <<'EOF'
+import assert from 'node:assert/strict';
+import { mkdtempSync, renameSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, test } from 'node:test';
+
+function hang() {
+    assert.equal(process.env.TMP, tmpdir());
+    assert.equal(process.env.TEMP, tmpdir());
+    const temp = mkdtempSync(join(tmpdir(), 'octopus-node-'));
+    const ready = process.env.FIXTURE_READY;
+    writeFileSync(ready + '.pending', JSON.stringify({ pids: [process.pid, process.ppid], temp }));
+    renameSync(ready + '.pending', ready);
+    return new Promise(() => setTimeout(() => {}, 30000));
+}
+
+if (process.env.FIXTURE_HANG_SECOND === 'yes') {
+    test('first Node case', () => {});
+    describe('outer', () => {
+        describe('inner', () => {
+            test('second Node case', hang);
+        });
+    });
+} else {
+    test('first Node case', hang);
+    test('queued Node case', () => assert.fail('queued case ran'));
+}
+EOF
+cat > "$NODE_TREE/unit/z-pass.test.mjs" <<'EOF'
+import test from 'node:test';
+import { writeFileSync } from 'node:fs';
+test('passing Node case', () => {
+    writeFileSync(process.env.FIXTURE_NEXT, 'ran');
+});
+EOF
+if clean python3 - "$NODE_TREE" <<'PYTEST'
+import json, os, pathlib, signal, subprocess, sys, time
+
+tree = pathlib.Path(sys.argv[1])
+root = tree.parent
+runner = ["bash", str(tree / "run-all-tests.sh")]
+ids = ["unit/a-hang.test.mjs", "unit/z-pass.test.mjs"]
+inventory = lambda *args: json.loads(subprocess.check_output(
+    runner + ["--unit", "--inventory-json", *args], text=True))
+assert [row["suite_id"] for row in inventory()] == ids
+assert [row["suite_id"] for lane in (1, 2)
+        for row in inventory(f"--shard={lane}/2")] == ids
+assert [row["suite_id"] for row in inventory("--exclude=" + ids[0])] == ids[1:]
+
+tmpdir = root / "tmp"
+tmpdir.mkdir()
+next_case = root / "next"
+env = dict(os.environ, TMPDIR=str(tmpdir), FIXTURE_NEXT=str(next_case))
+report = root / "pass.jsonl"
+subprocess.run(runner + ["--suite=" + ids[1], f"--report-jsonl={report}"],
+               env=env, check=True, stdout=subprocess.DEVNULL, timeout=15)
+row = json.loads(report.read_text())
+assert (row["suite_id"], row["status"], row["exit_code"]) == (ids[1], "pass", 0), row
+assert row["duration_ms"] >= 0, row
+case = json.loads(pathlib.Path(row["cases_jsonl"]).read_text())
+assert case["case_name"] == "passing Node case" and case["status"] == "pass", case
+assert case["duration_ms"] >= 0, case
+next_case.unlink()
+
+def cancel(sent, hang_second):
+    ready = root / f"ready-{sent}-{hang_second}"
+    report = root / f"interrupt-{sent}-{hang_second}.jsonl"
+    expected = "second Node case" if hang_second else "first Node case"
+    case_dir = pathlib.Path(str(report) + ".cases")
+    proc = subprocess.Popen(runner + ["--unit", f"--report-jsonl={report}"],
+                            env=dict(env, FIXTURE_READY=str(ready),
+                                     FIXTURE_HANG_SECOND="yes" if hang_second else "no"),
+                            stdout=subprocess.DEVNULL, start_new_session=True)
+    node_pids = []
+    try:
+        deadline = time.monotonic() + 10
+        while not ready.exists():
+            assert proc.poll() is None and time.monotonic() < deadline, sent
+            time.sleep(0.02)
+        state = json.loads(ready.read_text())
+        node_pids = state["pids"]
+        temp = pathlib.Path(state["temp"])
+        assert temp.is_dir(), state
+
+        # Readiness comes from the worker. Give its dequeue event time to
+        # reach the reporter process before cancelling.
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline:
+            if any(p.read_text().strip() == json.dumps(expected) for p in case_dir.glob("*.last")):
+                break
+            time.sleep(0.01)
+
+        proc.send_signal(sent)
+        started = time.monotonic()
+        rc = proc.wait(timeout=8)
+        elapsed = time.monotonic() - started
+        assert rc == -sent, (sent, rc)
+        assert not next_case.exists(), sent
+        row = json.loads(report.read_text())
+        assert row["suite_id"] == ids[0] and row["status"] == "interrupted", row
+        assert row["exit_code"] == 128 + sent and row["duration_ms"] > 0, row
+        assert row["last_started_case"] == expected, row
+        for pid in node_pids[:]:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                node_pids.remove(pid)
+            else:
+                raise AssertionError(f"orphaned Node process {pid}")
+        assert not temp.exists() and not list(tmpdir.iterdir()), list(tmpdir.iterdir())
+        assert temp.parents[2] == tmpdir and temp.parents[1].name.startswith("octo-runner."), temp
+        if hang_second:
+            cases = [json.loads(line)["case_name"] for line in pathlib.Path(row["cases_jsonl"]).read_text().splitlines()]
+            assert cases == ["first Node case"], cases
+        else:
+            assert not list(case_dir.iterdir())
+        print(f"Node suite {sent.name}: {elapsed:.3f}s, last case {expected!r}, zero leaked workers or temp files")
+    finally:
+        if proc.poll() is None:
+            os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait()
+        for pid in node_pids:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
+for sent in (signal.SIGINT, signal.SIGTERM):
+    for hang_second in (False, True):
+        cancel(sent, hang_second)
+PYTEST
+then
+    test_pass
+else
+    test_fail "Node runner discovery, timing, or cancellation differed"
+fi
+
+test_case "Both Node launchers run failing cases despite ambient Node settings"
+cp "$PROJECT_ROOT/tests/helpers/run-node-tests.mjs" "$NODE_TREE/helpers/"
+cat > "$NODE_TREE/unit/fail.test.mjs" <<'EOF'
+import test from 'node:test';
+test('fixture fails', () => { throw new Error('intentional Node failure'); });
+EOF
+if clean python3 - "$NODE_TREE" <<'PYTEST'
+import os, pathlib, subprocess, sys
+
+tree = pathlib.Path(sys.argv[1])
+runner = ["bash", str(tree / "run-all-tests.sh"), "--suite=unit/fail.test.mjs"]
+helper = str(tree / "helpers/run-node-tests.mjs")
+direct = ["node", helper, "fail.test.mjs"]
+settings = (
+    ("NODE_TEST_CONTEXT", "child-v8"),
+    ("NODE_OPTIONS", "--test-name-pattern=zzz"),
+    ("NODE_OPTIONS", "--test-only"),
+    ("NODE_OPTIONS", "--test-skip-pattern=fails"),
+    ("NODE_OPTIONS", "--import=data:text/javascript,process.exit(0)"),
+)
+clean_env = {key: value for key, value in os.environ.items()
+             if key not in {"NODE_TEST_CONTEXT", "NODE_OPTIONS"}}
+
+def run(command, env):
+    return subprocess.run(command, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                          text=True, timeout=15)
+
+for key, value in settings:
+    ambient = dict(clean_env, **{key: value})
+    result = run(runner, ambient)
+    assert result.returncode == 1 and "intentional Node failure" in result.stdout, (value, result.stdout)
+    if key == "NODE_OPTIONS":
+        # Node rejects some test flags in NODE_OPTIONS on Node 18 and runs
+        # preloads before launcher code. Inject NODE_OPTIONS after startup to
+        # exercise scrubbing at the helper's spawn boundary.
+        code = """import { pathToFileURL } from 'node:url';
+            process.env.NODE_OPTIONS = process.env.FIXTURE_NODE_OPTIONS;
+            await import(pathToFileURL(process.argv[1]));"""
+        command = ["node", "--input-type=module", "-e", code, *direct[1:]]
+        result = run(command, dict(clean_env, FIXTURE_NODE_OPTIONS=value))
+    else:
+        result = run(direct, ambient)
+    assert result.returncode == 1 and "intentional Node failure" in result.stdout, (value, result.stdout)
+
+for arg in ("./tests/unit/fail.test.mjs", r".\tests\unit\fail.test.mjs",
+            str((tree / "unit/fail.test.mjs").resolve())):
+    result = run(["node", helper, "--list", arg], clean_env)
+    assert (result.returncode, result.stdout.strip()) == (0, "unit/fail.test.mjs"), (arg, result.stdout)
+for arg in ("unit/../unit/fail.test.mjs", r"..\unit\fail.test.mjs",
+            str(tree / "fail.test.mjs"), "unit/nested/fail.test.mjs", "missing.test.mjs"):
+    result = run(["node", helper, "--list", arg], clean_env)
+    assert result.returncode == 2, (arg, result.stdout)
+PYTEST
+then
+    test_pass
+else
+    test_fail "Node runner environment isolation or path handling differed"
+fi
+
+test_case "Node reporter records sync busy-loop starts and execution-ordered concurrent completions"
+cp "$PROJECT_ROOT/tests/helpers/parallel-suite-runner.py" "$NODE_TREE/helpers/"
+: > "$NODE_TREE/serial-only-suites.txt"
+cat > "$NODE_TREE/unit/busy-sync.test.mjs" <<'EOF'
+import { writeFileSync } from 'node:fs';
+import test from 'node:test';
+
+test('setup case', () => {});
+test('sync busy loop', () => {
+    writeFileSync(process.env.OCTO_BUSY_ENTERED, 'yes');
+    const end = Date.now() + 10000;
+    while (Date.now() < end) {}
+});
+EOF
+cat > "$NODE_TREE/unit/concurrent-complete.test.mjs" <<'EOF'
+import { writeFileSync } from 'node:fs';
+import test from 'node:test';
+
+test('concurrent group', { concurrency: true }, async (t) => {
+    const slow = t.test('slow branch', async () => {
+        await new Promise((resolve) => setTimeout(resolve, 10000));
+    });
+    const fast = t.test('fast branch', () => {
+        writeFileSync(process.env.OCTO_FAST_DONE, 'yes');
+    });
+    await Promise.all([slow, fast]);
+});
+EOF
+if clean python3 - "$NODE_TREE" "${BASH:-bash}" <<'PYTEST'
+import json, os, pathlib, signal, subprocess, sys, time
+
+tree = pathlib.Path(sys.argv[1])
+bash_bin = sys.argv[2]
+runner = str(tree / "run-all-tests.sh")
+base_env = {k: v for k, v in os.environ.items() if k not in {"NODE_TEST_CONTEXT", "NODE_OPTIONS"}}
+
+def cancel_and_wait(proc):
+    try:
+        if proc.poll() is None:
+            os.kill(proc.pid, signal.SIGTERM)
+        proc.wait(timeout=15)
+    finally:
+        if proc.poll() is None:
+            os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait(timeout=5)
+
+for jobs in (1, 2):
+    entered = tree / f"busy-entered-{jobs}"
+    report = tree / f"busy-{jobs}.jsonl"
+    entered.unlink(missing_ok=True)
+    report.unlink(missing_ok=True)
+    env = dict(base_env, OCTO_BUSY_ENTERED=str(entered))
+    proc = subprocess.Popen(
+        [bash_bin, runner, f"--jobs={jobs}", "--suite=unit/busy-sync.test.mjs", "--report-jsonl", str(report)],
+        env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    try:
+        deadline = time.monotonic() + 15
+        while not entered.exists() and proc.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert entered.exists(), f"jobs={jobs}: busy loop never entered"
+    finally:
+        cancel_and_wait(proc)
+    rows = [json.loads(line) for line in report.read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert len(rows) == 1 and rows[0]["last_started_case"] == "sync busy loop", (jobs, rows)
+
+    fast_done = tree / f"fast-done-{jobs}"
+    conc_report = tree / f"conc-{jobs}.jsonl"
+    fast_done.unlink(missing_ok=True)
+    conc_report.unlink(missing_ok=True)
+    env = dict(base_env, OCTO_FAST_DONE=str(fast_done))
+    proc = subprocess.Popen(
+        [bash_bin, runner, f"--jobs={jobs}", "--suite=unit/concurrent-complete.test.mjs", "--report-jsonl", str(conc_report)],
+        env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    try:
+        deadline = time.monotonic() + 15
+        while not fast_done.exists() and proc.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert fast_done.exists(), f"jobs={jobs}: fast branch never completed"
+        # Wait briefly for test:complete IPC to flush before cancelling slow branch.
+        cases_dir = pathlib.Path(str(conc_report) + ".cases")
+        flush_deadline = time.monotonic() + 5
+        while time.monotonic() < flush_deadline and proc.poll() is None:
+            if cases_dir.is_dir() and any(
+                "fast branch" in f.read_text(encoding="utf-8", errors="ignore")
+                for f in cases_dir.iterdir()
+                if f.is_file() and not f.name.endswith(".last")
+            ):
+                break
+            time.sleep(0.02)
+    finally:
+        cancel_and_wait(proc)
+    rows = [json.loads(line) for line in conc_report.read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert len(rows) == 1 and rows[0]["cases_jsonl"], (jobs, rows)
+    cases = [json.loads(line) for line in pathlib.Path(rows[0]["cases_jsonl"]).read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert any(c["case_name"] == "fast branch" and c["status"] == "pass" for c in cases), (jobs, cases)
+PYTEST
+then
+    test_pass
+else
+    test_fail "Node reporter missed synchronous busy-loop start or concurrent test:complete case"
 fi
 
 test_case "--inventory-json on an empty category prints []"
@@ -1457,6 +1767,73 @@ then
     test_pass
 else
     test_fail "incomplete trailing cases_jsonl record was advertised as-is"
+fi
+
+test_case "node-case-reporter skips file-level container when invoked with a relative path"
+REL_NODE_DIR="$TEST_TMP_DIR/rel-node"
+mkdir -p "$REL_NODE_DIR/unit"
+cat > "$REL_NODE_DIR/unit/sample.test.mjs" <<'EOF'
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+test('unit/sample.test.mjs', () => {
+    assert.equal(1 + 1, 2);
+});
+
+test('single relative case', () => {
+    assert.equal(2 + 2, 4);
+});
+EOF
+REL_CASES="$TEST_TMP_DIR/rel-cases.jsonl"
+REL_LAST="$TEST_TMP_DIR/rel-last.json"
+if (
+    cd "$REL_NODE_DIR"
+    NODE_OPTIONS= OCTO_CASE_TIMING_FILE="$REL_CASES" OCTO_LAST_CASE_FILE="$REL_LAST" \
+        node --import "$PROJECT_ROOT/tests/helpers/node-case-reporter.mjs" \
+            --test-reporter "$PROJECT_ROOT/tests/helpers/node-case-reporter.mjs" \
+            --test unit/sample.test.mjs >/dev/null 2>&1
+) && python3 -I -S - "$REL_CASES" "$REL_LAST" <<'PY'
+import json, sys
+
+cases = [json.loads(line) for line in open(sys.argv[1], encoding="utf-8") if line.strip()]
+names = [c["case_name"] for c in cases]
+assert names == ["unit/sample.test.mjs", "single relative case"], f"expected real named case + control (no file container), got {cases}"
+assert all(c["status"] == "pass" for c in cases), cases
+last = json.loads(open(sys.argv[2], encoding="utf-8").read())
+assert last == "single relative case", last
+PY
+then
+    test_pass
+else
+    test_fail "relative-path node --test emitted file-level container or dropped named case"
+fi
+
+test_case "cleanup_now_ms returns monotonic milliseconds with and without /proc/uptime"
+if python3 -I -S - "$PROJECT_ROOT/tests/run-all-tests.sh" <<'PY'
+import re
+import subprocess
+import sys
+
+runner_src = open(sys.argv[1], encoding="utf-8").read()
+match = re.search(r'^cleanup_now_ms\(\) \{\n.*?\n\}', runner_src, re.M | re.S)
+assert match, "cleanup_now_ms not found"
+fn_body = match.group(0)
+
+# Direct call (uses /proc/uptime on Linux, perl/python fallback on macOS).
+out1 = subprocess.check_output(["bash", "-c", fn_body + "\ncleanup_now_ms\nsleep 0.02\ncleanup_now_ms"], text=True).splitlines()
+assert len(out1) == 2 and all(x.isdigit() for x in out1), out1
+assert int(out1[1]) >= int(out1[0]), out1
+
+# Exercise the non-/proc fallback branch explicitly (simulating macOS/BSD).
+no_proc_body = fn_body.replace("/proc/uptime", "/nonexistent/proc/uptime")
+out2 = subprocess.check_output(["bash", "-c", no_proc_body + "\ncleanup_now_ms\nsleep 0.02\ncleanup_now_ms"], text=True).splitlines()
+assert len(out2) == 2 and all(x.isdigit() for x in out2), out2
+assert int(out2[1]) >= int(out2[0]), out2
+PY
+then
+    test_pass
+else
+    test_fail "cleanup_now_ms failed monotonic check or non-/proc fallback"
 fi
 
 test_summary

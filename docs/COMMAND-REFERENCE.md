@@ -1112,7 +1112,8 @@ scorecards and stops if it cannot save a valid scorecard.
 Factory requires at least two structured scenarios with usable bodies before
 implementation, including an independent holdout. Factory rounds the configured
 holdout ratio and keeps at least one scenario in each group. A holdout ratio of
-95% on five scenarios holds out four. Use headings such as
+95% on five scenarios holds out four. The Factory report records the requested
+ratio. The scenario files record the resulting counts. Use headings such as
 `### Scenario 1: example`. Factory stops before writing either scenario split
 or starting implementation if a heading lacks a valid numeric ID. A scenario
 heading starts at the beginning of a line with exactly three hashes and one
@@ -1121,10 +1122,11 @@ Factory skips scenario generator responses that exceed the output cap.
 It stops before implementation if no provider returns a complete scenario list.
 Before splitting, Factory checks that the saved scenario list matches the
 generated scenarios. It stops before implementation if that list is missing or
-has changed. Factory includes the full visible scenario split when building the initial
-implementation prompt. It stops before implementation dispatch if the visible
-split exceeds 8,000 characters. The Embrace prompt contains the complete
-saved specification and the visible scenarios. Factory retries after a `FAIL`
+has changed. The initial Embrace prompt includes the complete saved
+specification and the full visible scenario split. Before implementation,
+Factory checks that both saved splits match what the splitter produced. It
+stops if either split is missing or changed, or if the visible split exceeds
+8,000 characters. Factory retries after a `FAIL`
 verdict on the weighted satisfaction score, within the configured retry limit.
 The retry passes the complete specification and an excerpt from the holdout
 results into Embrace. For both runs, the YAML runtime builds implementation
@@ -1143,6 +1145,9 @@ level-two headings such as `## Notes` or `## Scenario 99` leave the previous
 attribution in place. In a single-scenario holdout, a
 verdict with no preceding scenario heading is assigned to the only scenario.
 Duplicate verdicts or verdicts attributed to unexpected IDs stop scoring.
+If the dispatcher caps an evaluator reply, Factory discards it and tries the
+next evaluator. If all evaluators fail, Factory publishes no new holdout
+result or score.
 After the evaluator returns, Factory checks that the saved holdout still
 matches the evaluated copy. A mismatch stops the run before fallback or
 publication. Factory averages the validated verdicts
@@ -1158,6 +1163,16 @@ run. Factory checks that copy before quality scoring, scenario
 generation, and the first implementation. If the saved copy is missing or
 its contents changed, Factory stops before starting the next phase. The same
 check before a retry keeps the previous attempt's evidence available for inspection.
+Factory also rechecks the saved specification after implementation or
+remediation before dispatching the holdout tests. After each holdout evaluator
+returns, Factory checks the saved specification against the original snapshot.
+A missing or changed copy stops fallback and publication of that attempt's
+result. Any archived evidence from a prior attempt remains available.
+Satisfaction scoring checks the saved copy again and grades the bytes it
+verified. A change during satisfaction evaluation stops scoring before fallback.
+Before writing the report, Factory checks the saved specification again. If it
+changed after scoring, Factory keeps the score and holdout evidence and leaves
+the run incomplete.
 
 Satisfaction scoring requires one value from 0 to 1 for each dimension. Failed or
 empty evaluator calls try the existing fallback. Truncated responses and missing,

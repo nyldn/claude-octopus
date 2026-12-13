@@ -24,7 +24,7 @@ assess_spec_maturity() {
     fi
 
     local spec_content section_flags
-    spec_content=$(<"$spec_path") || return 1
+    spec_content=$(cat -- "$spec_path") || return 1
 
     # Remove a leading UTF-8 BOM and normalize line breaks for assessment only.
     local section_content="${spec_content#$'\xEF\xBB\xBF'}"
@@ -427,7 +427,19 @@ ${spec_content}
 
     local score_summary
     score_summary=$(jq -er '[.composite, .verdict] | join("|")' <<< "$scorecard") || return 1
-    if ! printf '%s\n' "$scorecard" > "$output_dir/nqs-scores.json"; then
+    local score_tmp
+    if ! (
+        # Turn the file-size signal into a write error only in this subshell.
+        trap '' XFSZ
+        score_tmp=$(mktemp "$output_dir/.nqs-scores.XXXXXX") || exit 1
+        # Bash 3.2 can drop function locals before running the EXIT trap.
+        # shellcheck disable=SC2064
+        trap "rm -f -- $(builtin printf '%q' "$score_tmp")" EXIT
+        printf '%s\n' "$scorecard" > "$score_tmp" || exit 1
+        # Refuse a directory at the destination instead of moving into it.
+        python3 -I -c 'import os, sys; os.replace(sys.argv[1], sys.argv[2])' \
+            "$score_tmp" "$output_dir/nqs-scores.json"
+    ); then
         log ERROR "Could not save NQS scorecard in $output_dir"
         return 1
     fi
@@ -487,8 +499,17 @@ score_satisfaction() {
 
     local archived_spec="$run_dir/spec.md"
     local spec_content
-    if [[ ! -f "$archived_spec" ]] || ! spec_content=$(<"$archived_spec") ||
-       [[ "$spec_content" != *[![:space:]]* ]]; then
+    if [[ $# -ge 4 ]]; then
+        # Grade the original snapshot after confirming the saved file still matches it.
+        if ! _factory_saved_spec_matches "$archived_spec" "$4"; then
+            log ERROR "Cannot evaluate satisfaction without the saved Factory specification matching the original snapshot: $archived_spec"
+            return 1
+        fi
+        spec_content="$4"
+    elif [[ ! -f "$archived_spec" ]] || ! spec_content=$(<"$archived_spec"); then
+        spec_content=''
+    fi
+    if [[ "$spec_content" != *[![:space:]]* ]]; then
         log ERROR "Cannot evaluate satisfaction without the saved Factory specification: $archived_spec"
         return 1
     fi
@@ -517,14 +538,22 @@ constraint_adherence: X.XX
 quality: X.XX
 justification: <2-3 sentences>"
 
-    local scoring_result="" evaluator
+    local scoring_result="" evaluator evaluator_status
     for evaluator in claude-sonnet claude; do
-        if scoring_result=$(OCTOPUS_OVERSIZE_STRATEGY=fail run_agent_sync \
-                "$evaluator" "$scoring_prompt" 120 "evaluator" "factory" "" require-complete 2>/dev/null); then
-            [[ "$scoring_result" != *[![:space:]]* ]] || break
-        elif [[ "$?" -eq 65 ]]; then
+        evaluator_status=0
+        scoring_result=$(OCTOPUS_OVERSIZE_STRATEGY=fail run_agent_sync \
+            "$evaluator" "$scoring_prompt" 120 "evaluator" "factory" "" require-complete 2>/dev/null) ||
+            evaluator_status=$?
+        if [[ $# -ge 4 ]] && ! _factory_saved_spec_matches "$archived_spec" "$spec_content"; then
+            log ERROR "Cannot finish satisfaction evaluation without the saved Factory specification matching the original snapshot: $archived_spec"
+            return 1
+        fi
+        if [[ "$evaluator_status" -eq 65 ]]; then
             log ERROR "Satisfaction evaluation output was truncated"
             return 1
+        fi
+        if [[ "$evaluator_status" -eq 0 && "$scoring_result" == *[![:space:]]* ]]; then
+            break
         fi
         scoring_result=""
     done
@@ -645,12 +674,24 @@ generate_factory_report() {
         return 1
     fi
 
+    if [[ $# -ge 6 ]] && ! _factory_saved_spec_matches "$run_dir/spec.md" "$6"; then
+        log ERROR "Cannot publish a Factory report without the saved specification matching the original snapshot: $run_dir/spec.md"
+        return 1
+    fi
+
+    local requested_ratio holdout_note=""
+    requested_ratio=$(jq -r '.holdout_ratio | select(type == "number" and . >= 0 and . <= 1)' \
+        <<< "$completed_session") || return 1
+    if [[ -n "$requested_ratio" ]]; then
+        holdout_note=$'\n'"**Requested holdout ratio:** $requested_ratio"
+    fi
+
     cat > "$run_dir/factory-report.md" << REPORTEOF || return 1
 # Dark Factory Report
 
 **Run ID:** $run_id
 **Started:** $started_at
-**Completed:** $(date -u +%Y-%m-%dT%H:%M:%SZ)
+**Completed:** $(date -u +%Y-%m-%dT%H:%M:%SZ)${holdout_note}
 
 ## Verdict: $verdict_emoji $verdict
 
@@ -673,7 +714,7 @@ generate_factory_report() {
 | spec.md | Original NLSpec |
 | scenarios-all.md | All generated test scenarios |
 | scenarios-visible.md | Scenarios visible during implementation |
-| scenarios-holdout.md | Blind holdout scenarios (20%) |
+| scenarios-holdout.md | Blind holdout scenarios |
 | holdout-results.md | Holdout evaluation results |
 | satisfaction-scores.json | Structured score data |
 | session.json | Run metadata |
@@ -682,7 +723,7 @@ generate_factory_report() {
 
 1. **Parse Spec** — Extracted behaviors, constraints, satisfaction target
 2. **Generate Scenarios** — Multi-provider scenario generation from spec
-3. **Split Holdout** — 80/20 split with behavior-diverse holdout selection
+3. **Split Holdout** — Rounded the requested ratio, keeping at least one scenario in each group
 4. **Embrace Workflow** — Full 4-phase implementation (discover → define → develop → deliver)
 5. **Holdout Tests** — Blind evaluation against withheld scenarios
 6. **Satisfaction Scoring** — Weighted multi-dimension assessment

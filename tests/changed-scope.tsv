@@ -14,38 +14,34 @@ scripts/lib/run-contract.sh	tests/unit/test-run-contract-v10.sh tests/unit/test-
 scripts/lib/consultative-advisors.sh	tests/unit/test-consultative-host-identity.sh tests/unit/test-consultative-advisor-launch.sh tests/unit/test-preflight-roster.sh tests/unit/test-agy-provider.sh tests/unit/test-host-shell-bash-blocks.sh
 scripts/lib/claude-native.sh	tests/unit/test-claude-native-integrations.sh tests/unit/test-sonnet-55-routing.sh tests/unit/test-refinement-judge.sh
 evals/*	tests/unit/test-claude-native-integrations.sh tests/smoke/test-packaging-integrity.sh
-scripts/lib/doctor.sh	tests/unit/test-doctor-v10.sh tests/unit/test-pid-ledger-python.sh tests/unit/test-agy-provider.sh tests/unit/test-windows-doctor-compat.sh tests/unit/test-doctor-early-dispatch.sh
-scripts/doctor.sh	tests/unit/test-doctor-early-dispatch.sh tests/unit/test-doctor-v10.sh tests/unit/test-skill-doctor-stable-link.sh tests/unit/test-windows-doctor-compat.sh
+scripts/lib/doctor.sh	tests/unit/test-doctor-v10.sh tests/unit/test-pid-ledger-python.sh tests/unit/test-agy-provider.sh tests/unit/test-windows-doctor-compat.sh tests/unit/test-doctor-early-dispatch.sh tests/unit/test-octopus-adapt.test.mjs
+scripts/doctor.sh	tests/unit/test-doctor-early-dispatch.sh tests/unit/test-doctor-v10.sh tests/unit/test-skill-doctor-stable-link.sh tests/unit/test-windows-doctor-compat.sh tests/unit/test-octopus-adapt.test.mjs
 scripts/lib/pid-ledger.sh	tests/unit/test-pid-ledger-python.sh tests/unit/test-process-control.sh tests/unit/test-orchestrator-review-regressions.sh tests/unit/test-tangle-cancellation-cleanup.sh
 scripts/helpers/pid-ledger.py	tests/unit/test-pid-ledger-python.sh tests/unit/test-process-control.sh tests/unit/test-orchestrator-review-regressions.sh tests/unit/test-tangle-cancellation-cleanup.sh
 scripts/helpers/process_control.py	tests/unit/test-pid-ledger-python.sh tests/unit/test-process-control.sh tests/unit/test-orchestrator-review-regressions.sh tests/unit/test-tangle-cancellation-cleanup.sh
 scripts/helpers/output-claim.py	tests/unit/test-parallel-aggregation-scope.sh
-scripts/lib/host-runtime.sh	tests/unit/test-host-runtime-detection.sh tests/unit/test-council-roster-and-providers.sh tests/unit/test-install-readiness.sh tests/unit/test-plugin-update-health.sh tests/unit/test-doctor-v10.sh
-scripts/lib/lifecycle.sh	tests/unit/test-install-readiness.sh tests/unit/test-doctor-v10.sh tests/unit/test-host-runtime-detection.sh
+scripts/lib/host-runtime.sh	tests/unit/test-host-runtime-detection.sh tests/unit/test-council-roster-and-providers.sh tests/unit/test-install-readiness.sh tests/unit/test-plugin-update-health.sh tests/unit/test-doctor-v10.sh tests/unit/test-octopus-adapt.test.mjs
+scripts/lib/lifecycle.sh	tests/unit/test-install-readiness.sh tests/unit/test-doctor-v10.sh tests/unit/test-host-runtime-detection.sh tests/unit/test-install-root-safety.sh
 scripts/lib/install-root.sh	tests/unit/test-install-root-safety.sh tests/unit/test-install-readiness.sh
-scripts/lib/lifecycle.sh	tests/unit/test-install-root-safety.sh
 scripts/lib/plugin-root.sh	tests/unit/test-install-root-safety.sh tests/unit/test-stable-root-self-heal.sh
-scripts/cache-check.sh	tests/unit/test-install-root-safety.sh
-scripts/repair.sh	tests/unit/test-install-root-safety.sh
 scripts/guide.py	tests/unit/test-command-discovery.sh tests/smoke/test-packaging-integrity.sh
-bin/octopus	tests/unit/test-command-discovery.sh
 scripts/lib/hook-activation.sh	tests/unit/test-install-readiness.sh tests/unit/test-explicit-activation.sh tests/unit/test-post-tool-dispatch.sh
 scripts/lib/cache-hygiene.sh	tests/unit/test-cache-hygiene.sh tests/unit/test-install-readiness.sh
 scripts/capabilities.sh	tests/unit/test-install-readiness.sh tests/unit/test-provider-readiness-contract.sh
-scripts/cache-check.sh	tests/unit/test-install-readiness.sh tests/unit/test-cache-hygiene.sh
-scripts/repair.sh	tests/unit/test-install-readiness.sh tests/unit/test-ensure-plugin-root.sh tests/unit/test-plugin-root-shim.sh
+scripts/cache-check.sh	tests/unit/test-install-readiness.sh tests/unit/test-cache-hygiene.sh tests/unit/test-install-root-safety.sh
+scripts/repair.sh	tests/unit/test-install-readiness.sh tests/unit/test-ensure-plugin-root.sh tests/unit/test-plugin-root-shim.sh tests/unit/test-install-root-safety.sh
 scripts/security-audit.sh	tests/unit/test-install-readiness.sh
 scripts/handoff.sh	tests/unit/test-install-readiness.sh tests/unit/test-handoff.sh
 scripts/profile.sh	tests/unit/test-install-readiness.sh
-hooks/context-reinforcement.sh	tests/unit/test-install-readiness.sh tests/unit/test-explicit-activation.sh
-hooks/post-tool-dispatch.sh	tests/unit/test-install-readiness.sh tests/unit/test-post-tool-dispatch.sh
-hooks/session-start-memory.sh	tests/unit/test-install-readiness.sh tests/unit/test-setup-first-success.sh
-bin/octopus	tests/unit/test-install-readiness.sh tests/smoke/test-packaging-integrity.sh
+hooks/context-reinforcement.sh	tests/unit/test-install-readiness.sh tests/unit/test-explicit-activation.sh tests/unit/test-hook-golden-parity.test.mjs
+hooks/post-tool-dispatch.sh	tests/unit/test-install-readiness.sh tests/unit/test-post-tool-dispatch.sh tests/unit/test-hook-golden-parity.test.mjs
+hooks/session-start-memory.sh	tests/unit/test-install-readiness.sh tests/unit/test-setup-first-success.sh tests/unit/test-hook-golden-parity.test.mjs
+bin/octopus	tests/unit/test-command-discovery.sh tests/unit/test-install-readiness.sh tests/smoke/test-packaging-integrity.sh tests/unit/test-octopus-adapt.test.mjs
 scripts/helpers/check-providers.sh	tests/unit/test-provider-readiness-contract.sh tests/unit/test-provider-auth-validity.sh tests/unit/test-provider-availability-parity.sh tests/unit/test-agy-provider.sh tests/unit/test-provider-registry.sh
 scripts/helpers/audit-provider-contracts.sh	tests/unit/test-provider-registry.sh
 scripts/helpers/preflight.sh	tests/unit/test-provider-readiness-contract.sh tests/smoke/test-preflight-json.sh tests/unit/test-agy-provider.sh
 scripts/lib/provider-registry.sh	tests/unit/test-provider-registry*.sh tests/unit/test-provider-availability-parity.sh tests/unit/test-model-catalog-refresh.sh
-scripts/lib/provider-routing.sh	tests/unit/test-provider-registry*.sh tests/unit/test-routing-evals-v10.sh tests/unit/test-agy-provider.sh tests/unit/test-provider-auth-validity.sh tests/unit/test-migrate-*.sh
+scripts/lib/provider-routing.sh	tests/unit/test-provider-registry*.sh tests/unit/test-routing-evals-v10.sh tests/unit/test-agy-provider.sh tests/unit/test-provider-auth-validity.sh tests/unit/test-migrate-*.sh tests/unit/test-provider-child-boundary.sh
 scripts/lib/probe-results.sh	tests/unit/test-probe-result-classification.sh tests/unit/test-cache-alignment.sh tests/unit/test-run-observability-v10.sh
 scripts/lib/semantic-cache.sh	tests/unit/test-cache-alignment.sh tests/unit/test-cache-hygiene.sh tests/unit/test-run-observability-v10.sh
 scripts/lib/error-tracking.sh	tests/unit/test-run-observability-v10.sh tests/unit/test-runtime-lifecycle-regressions.sh tests/unit/test-agent-lifecycle-events.sh
@@ -57,15 +53,16 @@ scripts/lib/frontier-escalation.sh	tests/unit/test-routing-evals-v10.sh tests/un
 scripts/lib/parallel.sh	tests/unit/test-fan-out-bounds.sh tests/unit/test-provider-readiness-contract.sh tests/unit/test-quota-fast-fail.sh tests/unit/test-provider-rejection-classification.sh tests/unit/test-parallel-aggregation-scope.sh
 scripts/lib/heuristics.sh	tests/unit/test-routing-evals-v10.sh tests/unit/test-fable5-mode.sh tests/unit/test-agy-workflow-routing.sh tests/unit/test-probe-compact-synthesis.sh
 data/routing/*	tests/unit/test-routing-evals-v10.sh tests/unit/test-fable5-mode.sh
-hooks/subagent-result-capture.sh	tests/unit/test-spawn-run-contract.sh tests/unit/test-agent-lifecycle-events.sh
+hooks/subagent-result-capture.sh	tests/unit/test-spawn-run-contract.sh tests/unit/test-agent-lifecycle-events.sh tests/unit/test-hook-golden-parity.test.mjs
 tests/fixtures/v10-*	tests/integration/test-v10-failure-injection.sh
+tests/fixtures/hook-golden-corpus.json	tests/unit/test-hook-golden-parity.test.mjs
 tests/helpers/v10-*	tests/integration/test-v10-failure-injection.sh
 scripts/lib/research-evidence.sh	tests/unit/test-research-evidence.sh tests/unit/test-probe-compact-synthesis.sh
-scripts/lib/provider-routing.sh	tests/unit/test-provider-child-boundary.sh
 scripts/lib/usage-help.sh	tests/smoke/test-help-commands.sh
-hooks/codex-exec-guard.sh	tests/unit/test-codex-exec-guard.sh
-hooks/post-compact.sh	tests/unit/test-post-compact-snapshot-shapes.sh tests/unit/test-execution-mechanism.sh tests/unit/test-cc-host-sync-contracts.sh
-hooks/claude-hooks.json	tests/unit/test-codex-hook-compat.sh tests/unit/test-codex-manifest.sh tests/unit/test-explicit-activation.sh tests/unit/test-docs-sync.sh tests/unit/test-hook-err-traps.sh tests/unit/test-install-readiness.sh tests/unit/test-cc-host-sync-contracts.sh tests/unit/test-post-tool-dispatch.sh tests/smoke/test-safety-hooks.sh tests/smoke/test-packaging-integrity.sh tests/integration/test-plugin-expert-review.sh
+hooks/codex-exec-guard.sh	tests/unit/test-codex-exec-guard.sh tests/unit/test-hook-golden-parity.test.mjs
+hooks/post-compact.sh	tests/unit/test-post-compact-snapshot-shapes.sh tests/unit/test-execution-mechanism.sh tests/unit/test-cc-host-sync-contracts.sh tests/unit/test-hook-golden-parity.test.mjs
+hooks/claude-hooks.json	tests/unit/test-codex-hook-compat.sh tests/unit/test-codex-manifest.sh tests/unit/test-explicit-activation.sh tests/unit/test-docs-sync.sh tests/unit/test-hook-err-traps.sh tests/unit/test-install-readiness.sh tests/unit/test-cc-host-sync-contracts.sh tests/unit/test-post-tool-dispatch.sh tests/unit/test-claude-native-integrations.sh tests/unit/test-native-windows-hook-inert.sh tests/smoke/test-safety-hooks.sh tests/smoke/test-packaging-integrity.sh tests/integration/test-plugin-expert-review.sh tests/unit/test-host-manifests.test.mjs tests/unit/test-hook-golden-parity.test.mjs
+hooks/hooks.json	tests/unit/test-host-manifests.test.mjs
 hooks/*	@full
 
 AGENTS.md	tests/unit/test-cc-host-sync-contracts.sh tests/integration/test-native-first-docs.sh
@@ -79,7 +76,7 @@ commands/discover.md	tests/unit/test-probe-single.sh
 .claude/skills/flow-parallel/SKILL.md	tests/unit/test-parallel-aggregation-scope.sh
 commands/brainstorm.md	tests/unit/test-consultative-advisor-launch.sh
 .claude/skills/skill-debate/SKILL.md	tests/unit/test-consultative-host-identity.sh tests/unit/test-consultative-advisor-launch.sh
-commands/*.md	tests/unit/test-command-frontmatter.sh tests/unit/test-command-registration.sh tests/unit/test-public-reference-integrity.sh tests/unit/test-argument-placeholder-safety.sh tests/unit/test-host-shell-bash-blocks.sh
+commands/*.md	tests/unit/test-host-install-boundaries.test.mjs tests/unit/test-command-frontmatter.sh tests/unit/test-command-registration.sh tests/unit/test-public-reference-integrity.sh tests/unit/test-argument-placeholder-safety.sh tests/unit/test-host-shell-bash-blocks.sh
 README.md	tests/unit/test-readme-release-sync.sh tests/integration/test-readme-compliance.sh
 PRODUCT.md	tests/unit/test-readme-release-sync.sh tests/integration/test-readme-compliance.sh
 docs/KNOWLEDGE-WORKERS.md	tests/unit/test-documented-orchestrate-examples.sh
@@ -93,6 +90,7 @@ CHANGELOG.md	tests/unit/test-readme-release-sync.sh
 .octo-continue.md	@ignore
 .github/PULL_REQUEST_TEMPLATE.md	@ignore
 
+tests/unit/*.test.mjs	@self
 tests/unit/test-provider-registry.sh	@full
 tests/unit/test-*.sh	@self
 tests/unit/test-flow-state-api.sh	tests/unit/test-feature-analysis-runtime.sh tests/unit/test-feature-delivery.sh tests/unit/test-feature-disclosure.sh tests/unit/test-plan-artifact-storage.sh tests/unit/test-develop-checkpoint-failures.sh tests/unit/test-setup-first-success.sh tests/unit/test-tangle-cancellation-cleanup.sh tests/unit/test-tangle-clean-baseline.sh tests/unit/test-tangle-context-review-loop.sh tests/unit/test-tangle-correction-loop-behavior.sh tests/unit/test-tangle-decomposition-adequacy.sh tests/unit/test-tangle-execution-boundary.sh tests/unit/test-tangle-retry-supervision.sh tests/unit/test-tangle-worktree-evidence.sh tests/unit/test-tangle-write-scope-safety.sh tests/unit/test-workflow-result.sh tests/unit/test-yaml-workflow-runtime.sh
@@ -117,16 +115,30 @@ scripts/gen-*	@full
 scripts/validate-*	@full
 scripts/ci-changed.sh	@full
 tests/changed-scope.tsv	@full
+tests/python-suites.tsv	tests/unit/test-suite-reachability.sh
+tests/helpers/run-node-tests.mjs	tests/unit/test-host-install-boundaries.test.mjs
+tests/helpers/host-contract-checks.mjs	tests/unit/test-host-*.test.mjs
+tests/helpers/node-case-reporter.mjs	tests/unit/test-runner-instrumentation.sh
 tests/run-all*.sh	@full
 tests/shard-weights.tsv	tests/unit/test-runner-sharding.sh
 tests/symlink-sensitive.txt	tests/unit/test-runner-sharding.sh
+tests/serial-only-suites.txt	@full
+tests/helpers/parallel-suite-runner.py	@full
+tests/helpers/fixture-isolation.sh	tests/unit/test-runner-parallel.sh
 Makefile	@full
 .github/workflows/*	@full
-.claude-plugin/*	tests/smoke/test-packaging-integrity.sh tests/unit/test-readme-release-sync.sh
-.codex-plugin/*	tests/smoke/test-packaging-integrity.sh tests/unit/test-readme-release-sync.sh
-.cursor-plugin/*	tests/smoke/test-packaging-integrity.sh tests/unit/test-readme-release-sync.sh tests/unit/test-argument-placeholder-safety.sh tests/unit/test-host-shell-bash-blocks.sh
-.factory-plugin/*	tests/smoke/test-packaging-integrity.sh tests/unit/test-readme-release-sync.sh
-package.json	tests/smoke/test-packaging-integrity.sh tests/unit/test-readme-release-sync.sh
+.claude-plugin/*	tests/smoke/test-packaging-integrity.sh tests/unit/test-readme-release-sync.sh tests/unit/test-host-manifests.test.mjs tests/unit/test-host-install-boundaries.test.mjs tests/unit/test-adapter-manifests.test.mjs
+.codex-plugin/*	tests/smoke/test-packaging-integrity.sh tests/unit/test-readme-release-sync.sh tests/unit/test-host-manifests.test.mjs tests/unit/test-host-install-boundaries.test.mjs tests/unit/test-adapter-manifests.test.mjs
+.cursor-plugin/*	tests/smoke/test-packaging-integrity.sh tests/unit/test-readme-release-sync.sh tests/unit/test-argument-placeholder-safety.sh tests/unit/test-host-shell-bash-blocks.sh tests/unit/test-host-manifests.test.mjs tests/unit/test-host-install-boundaries.test.mjs tests/unit/test-adapter-manifests.test.mjs
+.factory-plugin/*	tests/smoke/test-packaging-integrity.sh tests/unit/test-readme-release-sync.sh tests/unit/test-host-manifests.test.mjs tests/unit/test-host-install-boundaries.test.mjs tests/unit/test-adapter-manifests.test.mjs
+.github/plugin/*	tests/smoke/test-packaging-integrity.sh tests/unit/test-readme-release-sync.sh tests/unit/test-host-manifests.test.mjs tests/unit/test-host-install-boundaries.test.mjs tests/unit/test-adapter-manifests.test.mjs
+adapters/*	tests/smoke/test-packaging-integrity.sh tests/unit/test-readme-release-sync.sh tests/unit/test-host-manifests.test.mjs tests/unit/test-host-install-boundaries.test.mjs tests/unit/test-adapter-manifests.test.mjs
+portable-skills/*	tests/unit/test-adapter-manifests.test.mjs tests/smoke/test-packaging-integrity.sh
+package.json	tests/smoke/test-packaging-integrity.sh tests/unit/test-readme-release-sync.sh tests/unit/test-host-manifests.test.mjs tests/unit/test-adapter-manifests.test.mjs
+config/adapters.json	tests/unit/test-adapter-manifests.test.mjs tests/unit/test-host-manifests.test.mjs tests/unit/test-octopus-adapt.test.mjs
+portable/OCTOPUS.md	tests/unit/test-adapter-manifests.test.mjs tests/unit/test-octopus-adapt.test.mjs
+scripts/adapt.mjs	tests/unit/test-octopus-adapt.test.mjs tests/smoke/test-packaging-integrity.sh
+scripts/generate-compatibility-table.mjs	tests/unit/test-adapter-manifests.test.mjs
 RELEASING.md	tests/unit/test-readme-release-sync.sh
 THIRD_PARTY_NOTICES.md	tests/smoke/test-packaging-integrity.sh
 data/evals/*	tests/unit/test-workflow-result.sh
@@ -138,6 +150,7 @@ scripts/helpers/readiness-contract.py	tests/unit/test-provider-readiness-contrac
 scripts/helpers/setup-state.py	tests/unit/test-setup-first-success.sh
 scripts/lib/user-config.sh	tests/unit/test-setup-suggest-routing.sh tests/unit/test-setup-first-success.sh
 shared/process_supervisor.py	tests/unit/test-openai-compatible-agent.sh tests/unit/test-run-contract-v10.sh
+skills/skill-doctor/SKILL.md	tests/unit/test-host-install-boundaries.test.mjs
 skills/*	tests/unit/test-public-reference-integrity.sh tests/integration/test-native-first-docs.sh tests/unit/test-argument-placeholder-safety.sh tests/unit/test-host-shell-bash-blocks.sh
 config/*	@full
 
@@ -151,4 +164,4 @@ scripts/lib/engineering-methods.sh	@full
 scripts/safe-gh-comment.sh	tests/unit/test-safe-github-comments.sh tests/unit/test-feature-artifacts.sh
 tests/unit/test-feature-*.py	tests/unit/test-feature-*.sh
 
-codex-skills/*	tests/unit/test-native-skill-registration.sh tests/unit/test-codex-skill-references.sh tests/unit/test-human-only-skill-list.sh tests/unit/test-public-reference-integrity.sh tests/unit/test-argument-placeholder-safety.sh tests/unit/test-host-shell-bash-blocks.sh
+codex-skills/*	tests/unit/test-native-skill-registration.sh tests/unit/test-codex-skill-references.sh tests/unit/test-human-only-skill-list.sh tests/unit/test-public-reference-integrity.sh tests/unit/test-argument-placeholder-safety.sh tests/unit/test-host-shell-bash-blocks.sh tests/unit/test-host-install-boundaries.test.mjs

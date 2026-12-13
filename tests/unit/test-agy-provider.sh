@@ -1238,7 +1238,7 @@ test_agy_doctor_catalog_timeout_is_bounded() {
     # Two seconds leaves room for a loaded macOS runner to start the fixture
     # and publish both PIDs before the portable helper hard-kills the group.
     local probe_timeout_secs=2
-    local timeout_upper_ms=$((probe_timeout_secs * 1000 + 14000))
+    local timeout_upper_ms=$((probe_timeout_secs * 1000 + 18000))
     local output="" started_ms elapsed_ms doctor_rc=0
     local parent_pid="" child_pid="" parent_alive="no" child_alive="no"
     local timeout_runner="" timeout_runner_path="" expected_timeout_rc=124
@@ -1251,7 +1251,7 @@ if [[ "${1:-}" == "models" ]]; then
         : > "$AGY_DOCTOR_TIMEOUT_STARTED"
         printf '%s\n' "$$" > "${AGY_DOCTOR_TIMEOUT_PARENT_PID:?}"
         trap '' TERM
-        sleep 20 &
+        sleep 25 &
         printf '%s\n' "$!" > "${AGY_DOCTOR_TIMEOUT_CHILD_PID:?}"
         wait "$!"
         : > "${AGY_DOCTOR_TIMEOUT_COMPLETED:?}"

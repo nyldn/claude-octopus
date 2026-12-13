@@ -53,15 +53,6 @@ else
     test_fail "shared readiness evaluator functions are missing"
 fi
 
-test_case "registry metadata is consulted by the evaluator"
-if grep -q 'octo_provider_auth_mode' "$PROJECT_ROOT/scripts/lib/preflight.sh" &&
-   grep -q 'octo_provider_health_handler' "$PROJECT_ROOT/scripts/lib/preflight.sh" &&
-   grep -q 'octo_provider_detect_handler' "$PROJECT_ROOT/scripts/lib/preflight.sh"; then
-    test_pass
-else
-    test_fail "readiness evaluator bypasses Provider Registry 2.0 metadata"
-fi
-
 fake_bin="$TEST_TMP_DIR/bin"
 network_sentinel="$TEST_TMP_DIR/network-called"
 mkdir -p "$fake_bin" "$HOME/.codex"
@@ -69,6 +60,35 @@ printf '#!/usr/bin/env bash\nexit 0\n' > "$fake_bin/codex"
 printf '#!/usr/bin/env bash\nprintf called > %q\nexit 99\n' "$network_sentinel" > "$fake_bin/curl"
 chmod +x "$fake_bin/codex" "$fake_bin/curl"
 printf '{}\n' > "$HOME/.codex/auth.json"
+
+test_case "registry metadata is consulted by the evaluator"
+auth_sentinel="$TEST_TMP_DIR/auth-mode-called"
+meta_bin="$TEST_TMP_DIR/meta-bin"
+meta_network_sentinel="$TEST_TMP_DIR/meta-network-called"
+mkdir -p "$meta_bin"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$meta_bin/ollama"
+printf '#!/usr/bin/env bash\nprintf called > %q\nexit 0\n' "$meta_network_sentinel" > "$meta_bin/curl"
+chmod +x "$meta_bin/ollama" "$meta_bin/curl"
+meta_detect_result="$(
+    octo_provider_auth_mode() { printf '%s\n' "$1" > "$auth_sentinel"; printf 'cli\n'; }
+    octo_provider_detect_handler() { printf 'none\n'; }
+    PATH="$fake_bin:/usr/bin:/bin" octo_provider_readiness_result codex static
+)"
+meta_health_result="$(
+    octo_provider_health_handler() { printf 'none\n'; }
+    PATH="$meta_bin:/usr/bin:/bin" OCTOPUS_PROVIDER_LIVE_TIMEOUT=2 \
+        octo_provider_readiness_result ollama live 2>/dev/null
+)"
+if [[ "$(cat "$auth_sentinel" 2>/dev/null || true)" == "codex" ]] &&
+   jq -e 'select(.provider == "codex" and .status == "missing" and .reason_code == "not-detectable")' \
+       <<< "${meta_detect_result:-'{}'}" >/dev/null 2>&1 &&
+   [[ ! -e "$meta_network_sentinel" ]] &&
+   jq -e 'select(.provider == "ollama" and .check_kind == "live")' \
+       <<< "${meta_health_result:-'{}'}" >/dev/null 2>&1; then
+    test_pass
+else
+    test_fail "readiness evaluator ignored registry metadata hooks: detect=$meta_detect_result health=$meta_health_result"
+fi
 
 test_case "static readiness is structured and performs no network call"
 static_result=""
@@ -429,7 +449,12 @@ rc=0
         >/dev/null 2>&1
 ) || rc=$?
 grandchild_pid=$(cat "$grandchild_pid_file" 2>/dev/null || true)
-if [[ -n "$grandchild_pid" ]] && kill -0 "$grandchild_pid" 2>/dev/null; then
+grandchild_alive=false
+if [[ "$grandchild_pid" =~ ^[1-9][0-9]*$ ]] && kill -0 "$grandchild_pid" 2>/dev/null; then
+    grandchild_stat="$(ps -o stat= -p "$grandchild_pid" 2>/dev/null | tr -d '[:space:]' || true)"
+    [[ -n "$grandchild_stat" && "$grandchild_stat" != Z* ]] && grandchild_alive=true
+fi
+if [[ "$grandchild_alive" == true ]]; then
     kill -KILL "$grandchild_pid" 2>/dev/null || true
     wait "$grandchild_pid" 2>/dev/null || true
     test_fail "portable fallback left grandchild pid=$grandchild_pid running"
@@ -458,7 +483,7 @@ rc=0
 early_child_pid=$(cat "$early_child_pid_file" 2>/dev/null || true)
 early_child_alive=false
 if [[ "$early_child_pid" =~ ^[1-9][0-9]*$ ]] && kill -0 "$early_child_pid" 2>/dev/null; then
-    early_child_stat="$(ps -o stat= -p "$early_child_pid" 2>/dev/null | tr -d '[:space:]')"
+    early_child_stat="$(ps -o stat= -p "$early_child_pid" 2>/dev/null | tr -d '[:space:]' || true)"
     [[ -n "$early_child_stat" && "$early_child_stat" != Z* ]] && early_child_alive=true
 fi
 if [[ "$rc" -eq 0 && -n "$early_child_pid" && "$early_child_alive" == false ]]; then
@@ -520,13 +545,18 @@ kill -TERM "$interrupt_runner_pid" 2>/dev/null || true
 interrupt_rc=0
 wait "$interrupt_runner_pid" 2>/dev/null || interrupt_rc=$?
 sleep 0.1
+interrupt_child_alive=false
+if [[ "$interrupt_child_pid" =~ ^[1-9][0-9]*$ ]] && kill -0 "$interrupt_child_pid" 2>/dev/null; then
+    interrupt_child_stat="$(ps -o stat= -p "$interrupt_child_pid" 2>/dev/null | tr -d '[:space:]' || true)"
+    [[ -n "$interrupt_child_stat" && "$interrupt_child_stat" != Z* ]] && interrupt_child_alive=true
+fi
 if [[ "$interrupt_child_pid" =~ ^[1-9][0-9]*$ ]] && \
-   ! kill -0 "$interrupt_child_pid" 2>/dev/null && \
+   [[ "$interrupt_child_alive" == false ]] && \
    [[ "$interrupt_rc" -eq 143 ]]; then
     test_pass
 else
-    [[ "$interrupt_child_pid" =~ ^[1-9][0-9]*$ ]] && kill -KILL "$interrupt_child_pid" 2>/dev/null || true
-    test_fail "interrupted probe survived or returned the wrong status: rc=$interrupt_rc pid=${interrupt_child_pid:-missing}"
+    [[ "$interrupt_child_alive" == false ]] || kill -KILL "$interrupt_child_pid" 2>/dev/null || true
+    test_fail "interrupted probe survived or returned the wrong status: rc=$interrupt_rc pid=${interrupt_child_pid:-missing}/$interrupt_child_alive"
 fi
 
 test_case "non-live suite runner suppresses provider probes without changing live suites"

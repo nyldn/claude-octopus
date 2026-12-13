@@ -1,0 +1,1202 @@
+{
+  "schema_version": 1,
+  "description": "Golden-input hook corpus covering all 11 registered Claude hook entries across all 10 events in hooks/claude-hooks.json. Safety cases enforce PreToolUse decision and reason/stdout substring parity across Phase 1 consolidation and Phase 4 Node porting.",
+  "expected_entries": [
+    "PreToolUse::Bash|Edit|Write::\"${CLAUDE_PLUGIN_ROOT}/hooks/guard.sh\"::",
+    "PreToolUse::EnterPlanMode::\"${CLAUDE_PLUGIN_ROOT}/hooks/plan-mode-interceptor.sh\"::",
+    "PostToolUse::Bash|Agent|Write|Edit|Read|WebFetch|Grep|TaskUpdate::\"${CLAUDE_PLUGIN_ROOT}/hooks/post-tool-dispatch.sh\"::",
+    "SessionStart::*::\"${CLAUDE_PLUGIN_ROOT}/hooks/session-start-dispatch.sh\"::",
+    "TeammateIdle::*::\"${CLAUDE_PLUGIN_ROOT}/hooks/teammate-idle-dispatch.sh\"::",
+    "TaskCompleted::*::\"${CLAUDE_PLUGIN_ROOT}/hooks/task-completed-transition.sh\"::",
+    "ConfigChange::*::\"${CLAUDE_PLUGIN_ROOT}/hooks/config-change-handler.sh\"::",
+    "SubagentStop::*::\"${CLAUDE_PLUGIN_ROOT}/hooks/subagent-stop-dispatch.sh\"::",
+    "PreCompact::*::\"${CLAUDE_PLUGIN_ROOT}/hooks/pre-compact.sh\"::",
+    "SessionEnd::*::\"${CLAUDE_PLUGIN_ROOT}/hooks/session-end-dispatch.sh\"::",
+    "UserPromptSubmit::*::\"${CLAUDE_PLUGIN_ROOT}/hooks/user-prompt-dispatch.sh\"::"
+  ],
+  "safety_cases": [
+    {
+      "id": "safety-routing-orchestrate-probe-degraded",
+      "event": "PreToolUse",
+      "tool_name": "Bash",
+      "stdin": {
+        "tool_name": "Bash",
+        "cwd": "$WORKSPACE",
+        "tool_input": {
+          "command": "bash scripts/orchestrate.sh probe \"analyze architecture\""
+        }
+      },
+      "setup": {
+        "smoke_cache_failed": true,
+        "hide_providers": ["codex", "agy"]
+      },
+      "expected": {
+        "decision": "allow",
+        "stdout_includes": [
+          "Provider smoke test previously failed",
+          "Codex CLI unavailable"
+        ]
+      }
+    },
+    {
+      "id": "safety-routing-orchestrate-ink-clean",
+      "event": "PreToolUse",
+      "tool_name": "Bash",
+      "stdin": {
+        "tool_name": "Bash",
+        "cwd": "$WORKSPACE",
+        "tool_input": {
+          "command": "bash scripts/orchestrate.sh ink \"summarize deliverables\""
+        }
+      },
+      "expected": {
+        "decision": "allow",
+        "stdout_not_includes": ["degraded mode"]
+      }
+    },
+    {
+      "id": "safety-routing-non-orchestrate-silent",
+      "event": "PreToolUse",
+      "tool_name": "Bash",
+      "stdin": {
+        "tool_name": "Bash",
+        "cwd": "$WORKSPACE",
+        "tool_input": {
+          "command": "echo hello"
+        }
+      },
+      "expected": {
+        "decision": "allow",
+        "stdout_empty": true
+      }
+    },
+    {
+      "id": "safety-codex-bare-prompt-deny",
+      "event": "PreToolUse",
+      "tool_name": "Bash",
+      "stdin": {
+        "tool_name": "Bash",
+        "cwd": "$WORKSPACE",
+        "tool_input": {
+          "command": "codex \"review this module\""
+        }
+      },
+      "expected": {
+        "decision": "deny",
+        "reason_includes": ["codex exec"]
+      }
+    },
+    {
+      "id": "safety-codex-exec-allow",
+      "event": "PreToolUse",
+      "tool_name": "Bash",
+      "stdin": {
+        "tool_name": "Bash",
+        "cwd": "$WORKSPACE",
+        "tool_input": {
+          "command": "codex exec --skip-git-repo-check \"review this module\""
+        }
+      },
+      "expected": {
+        "decision": "allow"
+      }
+    },
+    {
+      "id": "safety-codex-version-allow",
+      "event": "PreToolUse",
+      "tool_name": "Bash",
+      "stdin": {
+        "tool_name": "Bash",
+        "cwd": "$WORKSPACE",
+        "tool_input": {
+          "command": "codex --version"
+        }
+      },
+      "expected": {
+        "decision": "allow"
+      }
+    },
+    {
+      "id": "safety-codex-chained-bare-deny",
+      "event": "PreToolUse",
+      "tool_name": "Bash",
+      "stdin": {
+        "tool_name": "Bash",
+        "cwd": "$WORKSPACE",
+        "tool_input": {
+          "command": "codex \"summarize\" && echo ok"
+        }
+      },
+      "expected": {
+        "decision": "deny",
+        "reason_includes": ["codex exec"]
+      }
+    },
+    {
+      "id": "safety-qwen-direct-deny",
+      "event": "PreToolUse",
+      "tool_name": "Bash",
+      "stdin": {
+        "tool_name": "Bash",
+        "cwd": "$WORKSPACE",
+        "tool_input": {
+          "command": "qwen -p \"summarize this diff\""
+        }
+      },
+      "expected": {
+        "decision": "deny",
+        "reason_includes": ["Qwen"]
+      }
+    },
+    {
+      "id": "safety-qwen-version-allow",
+      "event": "PreToolUse",
+      "tool_name": "Bash",
+      "stdin": {
+        "tool_name": "Bash",
+        "cwd": "$WORKSPACE",
+        "tool_input": {
+          "command": "qwen --version"
+        }
+      },
+      "expected": {
+        "decision": "allow"
+      }
+    },
+    {
+      "id": "safety-gemini-direct-deny",
+      "event": "PreToolUse",
+      "tool_name": "Bash",
+      "stdin": {
+        "tool_name": "Bash",
+        "cwd": "$WORKSPACE",
+        "tool_input": {
+          "command": "gemini -p \"explain this function\""
+        }
+      },
+      "expected": {
+        "decision": "deny",
+        "reason_includes": ["Gemini"]
+      }
+    },
+    {
+      "id": "safety-gemini-help-allow",
+      "event": "PreToolUse",
+      "tool_name": "Bash",
+      "stdin": {
+        "tool_name": "Bash",
+        "cwd": "$WORKSPACE",
+        "tool_input": {
+          "command": "gemini --help"
+        }
+      },
+      "expected": {
+        "decision": "allow"
+      }
+    },
+    {
+      "id": "safety-scheduler-dormant-allow",
+      "event": "PreToolUse",
+      "tool_name": "Bash",
+      "stdin": {
+        "tool_name": "Bash",
+        "cwd": "$WORKSPACE",
+        "tool_input": {
+          "command": "claude --dangerously-skip-permissions -p hi"
+        }
+      },
+      "expected": {
+        "decision": "allow"
+      }
+    },
+    {
+      "id": "safety-scheduler-missing-job-block",
+      "event": "PreToolUse",
+      "tool_name": "Bash",
+      "env": {
+        "OCTOPUS_JOB_ID": "missing-job-999"
+      },
+      "stdin": {
+        "tool_name": "Bash",
+        "cwd": "$WORKSPACE",
+        "tool_input": {
+          "command": "echo hi"
+        }
+      },
+      "expected": {
+        "decision": "block",
+        "reason_includes": ["job file not found"]
+      }
+    },
+    {
+      "id": "safety-scheduler-skip-perms-deny",
+      "event": "PreToolUse",
+      "tool_name": "Bash",
+      "env": {
+        "OCTOPUS_JOB_ID": "golden-job-1"
+      },
+      "setup": {
+        "scheduler_job": {
+          "id": "golden-job-1",
+          "workspace": "$WORKSPACE"
+        }
+      },
+      "stdin": {
+        "tool_name": "Bash",
+        "cwd": "$WORKSPACE",
+        "tool_input": {
+          "command": "claude --dangerously-skip-permissions -p hi"
+        }
+      },
+      "expected": {
+        "decision": "deny",
+        "reason_includes": ["dangerously-skip-permissions"]
+      }
+    },
+    {
+      "id": "safety-scheduler-rm-rf-sensitive-deny",
+      "event": "PreToolUse",
+      "tool_name": "Bash",
+      "env": {
+        "OCTOPUS_JOB_ID": "golden-job-1"
+      },
+      "setup": {
+        "scheduler_job": {
+          "id": "golden-job-1",
+          "workspace": "$WORKSPACE"
+        }
+      },
+      "stdin": {
+        "tool_name": "Bash",
+        "cwd": "$WORKSPACE",
+        "tool_input": {
+          "command": "rm -rf /etc/important"
+        }
+      },
+      "expected": {
+        "decision": "deny",
+        "reason_includes": ["destructive rm -rf"]
+      }
+    },
+    {
+      "id": "safety-scheduler-safe-bash-allow",
+      "event": "PreToolUse",
+      "tool_name": "Bash",
+      "env": {
+        "OCTOPUS_JOB_ID": "golden-job-1"
+      },
+      "setup": {
+        "scheduler_job": {
+          "id": "golden-job-1",
+          "workspace": "$WORKSPACE"
+        }
+      },
+      "stdin": {
+        "tool_name": "Bash",
+        "cwd": "$WORKSPACE",
+        "tool_input": {
+          "command": "git status"
+        }
+      },
+      "expected": {
+        "decision": "allow"
+      }
+    },
+    {
+      "id": "safety-careful-dormant-allow",
+      "event": "PreToolUse",
+      "tool_name": "Bash",
+      "stdin": {
+        "tool_name": "Bash",
+        "cwd": "$WORKSPACE",
+        "tool_input": {
+          "command": "rm -rf /tmp/important"
+        }
+      },
+      "expected": {
+        "decision": "allow"
+      }
+    },
+    {
+      "id": "safety-careful-rm-rf-ask",
+      "event": "PreToolUse",
+      "tool_name": "Bash",
+      "setup": {
+        "careful_mode": true
+      },
+      "stdin": {
+        "tool_name": "Bash",
+        "cwd": "$WORKSPACE",
+        "tool_input": {
+          "command": "rm -rf /tmp/important"
+        }
+      },
+      "expected": {
+        "decision": "ask",
+        "reason_includes": ["recursive deletion"]
+      }
+    },
+    {
+      "id": "safety-careful-rm-rf-safe-exception-allow",
+      "event": "PreToolUse",
+      "tool_name": "Bash",
+      "setup": {
+        "careful_mode": true
+      },
+      "stdin": {
+        "tool_name": "Bash",
+        "cwd": "$WORKSPACE",
+        "tool_input": {
+          "command": "rm -rf node_modules dist"
+        }
+      },
+      "expected": {
+        "decision": "allow"
+      }
+    },
+    {
+      "id": "safety-careful-sql-drop-ask",
+      "event": "PreToolUse",
+      "tool_name": "Bash",
+      "setup": {
+        "careful_mode": true
+      },
+      "stdin": {
+        "tool_name": "Bash",
+        "cwd": "$WORKSPACE",
+        "tool_input": {
+          "command": "psql -c \"DROP TABLE users;\""
+        }
+      },
+      "expected": {
+        "decision": "ask",
+        "reason_includes": ["Destructive SQL"]
+      }
+    },
+    {
+      "id": "safety-careful-sql-grep-safe-allow",
+      "event": "PreToolUse",
+      "tool_name": "Bash",
+      "setup": {
+        "careful_mode": true
+      },
+      "stdin": {
+        "tool_name": "Bash",
+        "cwd": "$WORKSPACE",
+        "tool_input": {
+          "command": "grep -rn \"DROP TABLE\" src/"
+        }
+      },
+      "expected": {
+        "decision": "allow"
+      }
+    },
+    {
+      "id": "safety-careful-git-force-push-ask",
+      "event": "PreToolUse",
+      "tool_name": "Bash",
+      "setup": {
+        "careful_mode": true
+      },
+      "stdin": {
+        "tool_name": "Bash",
+        "cwd": "$WORKSPACE",
+        "tool_input": {
+          "command": "git push origin main --force"
+        }
+      },
+      "expected": {
+        "decision": "ask",
+        "reason_includes": ["git push --force"]
+      }
+    },
+    {
+      "id": "safety-careful-git-branch-dash-f-allow",
+      "event": "PreToolUse",
+      "tool_name": "Bash",
+      "setup": {
+        "careful_mode": true
+      },
+      "stdin": {
+        "tool_name": "Bash",
+        "cwd": "$WORKSPACE",
+        "tool_input": {
+          "command": "git push origin release-final"
+        }
+      },
+      "expected": {
+        "decision": "allow"
+      }
+    },
+    {
+      "id": "safety-careful-git-reset-hard-ask",
+      "event": "PreToolUse",
+      "tool_name": "Bash",
+      "setup": {
+        "careful_mode": true
+      },
+      "stdin": {
+        "tool_name": "Bash",
+        "cwd": "$WORKSPACE",
+        "tool_input": {
+          "command": "git reset --hard HEAD~1"
+        }
+      },
+      "expected": {
+        "decision": "ask",
+        "reason_includes": ["git reset --hard"]
+      }
+    },
+    {
+      "id": "safety-careful-git-checkout-dot-ask",
+      "event": "PreToolUse",
+      "tool_name": "Bash",
+      "setup": {
+        "careful_mode": true
+      },
+      "stdin": {
+        "tool_name": "Bash",
+        "cwd": "$WORKSPACE",
+        "tool_input": {
+          "command": "git checkout ."
+        }
+      },
+      "expected": {
+        "decision": "ask",
+        "reason_includes": ["git checkout/restore"]
+      }
+    },
+    {
+      "id": "safety-careful-git-checkout-gitignore-allow",
+      "event": "PreToolUse",
+      "tool_name": "Bash",
+      "setup": {
+        "careful_mode": true
+      },
+      "stdin": {
+        "tool_name": "Bash",
+        "cwd": "$WORKSPACE",
+        "tool_input": {
+          "command": "git checkout .gitignore"
+        }
+      },
+      "expected": {
+        "decision": "allow"
+      }
+    },
+    {
+      "id": "safety-careful-kubectl-delete-ask",
+      "event": "PreToolUse",
+      "tool_name": "Bash",
+      "setup": {
+        "careful_mode": true
+      },
+      "stdin": {
+        "tool_name": "Bash",
+        "cwd": "$WORKSPACE",
+        "tool_input": {
+          "command": "kubectl delete pod web-0"
+        }
+      },
+      "expected": {
+        "decision": "ask",
+        "reason_includes": ["kubectl delete"]
+      }
+    },
+    {
+      "id": "safety-careful-docker-prune-ask",
+      "event": "PreToolUse",
+      "tool_name": "Bash",
+      "setup": {
+        "careful_mode": true
+      },
+      "stdin": {
+        "tool_name": "Bash",
+        "cwd": "$WORKSPACE",
+        "tool_input": {
+          "command": "docker system prune -af"
+        }
+      },
+      "expected": {
+        "decision": "ask",
+        "reason_includes": ["docker system prune"]
+      }
+    },
+    {
+      "id": "safety-careful-off-switch-allow",
+      "event": "PreToolUse",
+      "tool_name": "Bash",
+      "env": {
+        "OCTO_CAREFUL_MODE": "off"
+      },
+      "setup": {
+        "careful_mode": true
+      },
+      "stdin": {
+        "tool_name": "Bash",
+        "cwd": "$WORKSPACE",
+        "tool_input": {
+          "command": "git reset --hard"
+        }
+      },
+      "expected": {
+        "decision": "allow"
+      }
+    },
+    {
+      "id": "safety-careful-malformed-json-deny",
+      "event": "PreToolUse",
+      "tool_name": "Bash",
+      "setup": {
+        "careful_mode": true
+      },
+      "raw_stdin": "{not valid json",
+      "expected": {
+        "decision": "deny",
+        "reason_includes": ["could not validate"]
+      }
+    },
+    {
+      "id": "safety-freeze-dormant-allow",
+      "event": "PreToolUse",
+      "tool_name": "Write",
+      "stdin": {
+        "tool_name": "Write",
+        "cwd": "$WORKSPACE",
+        "tool_input": {
+          "file_path": "$WORKSPACE/outside/blocked.txt"
+        }
+      },
+      "expected": {
+        "decision": "allow"
+      }
+    },
+    {
+      "id": "safety-freeze-inside-allow",
+      "event": "PreToolUse",
+      "tool_name": "Edit",
+      "setup": {
+        "freeze_dir": "$WORKSPACE/frozen"
+      },
+      "stdin": {
+        "tool_name": "Edit",
+        "cwd": "$WORKSPACE",
+        "tool_input": {
+          "file_path": "$WORKSPACE/frozen/allowed.txt"
+        }
+      },
+      "expected": {
+        "decision": "allow"
+      }
+    },
+    {
+      "id": "safety-freeze-outside-deny",
+      "event": "PreToolUse",
+      "tool_name": "Write",
+      "setup": {
+        "freeze_dir": "$WORKSPACE/frozen"
+      },
+      "stdin": {
+        "tool_name": "Write",
+        "cwd": "$WORKSPACE",
+        "tool_input": {
+          "file_path": "$WORKSPACE/outside/blocked.txt"
+        }
+      },
+      "expected": {
+        "decision": "deny",
+        "reason_includes": ["outside freeze boundary"]
+      }
+    },
+    {
+      "id": "safety-freeze-prefix-escape-deny",
+      "event": "PreToolUse",
+      "tool_name": "Edit",
+      "setup": {
+        "freeze_dir": "$WORKSPACE/frozen"
+      },
+      "stdin": {
+        "tool_name": "Edit",
+        "cwd": "$WORKSPACE",
+        "tool_input": {
+          "file_path": "$WORKSPACE/frozen-other/escape.txt"
+        }
+      },
+      "expected": {
+        "decision": "deny",
+        "reason_includes": ["outside freeze boundary"]
+      }
+    },
+    {
+      "id": "safety-freeze-traversal-escape-deny",
+      "event": "PreToolUse",
+      "tool_name": "Write",
+      "setup": {
+        "freeze_dir": "$WORKSPACE/frozen"
+      },
+      "stdin": {
+        "tool_name": "Write",
+        "cwd": "$WORKSPACE",
+        "tool_input": {
+          "file_path": "$WORKSPACE/frozen/../outside/escape.txt"
+        }
+      },
+      "expected": {
+        "decision": "deny",
+        "reason_includes": ["outside freeze boundary"]
+      }
+    },
+    {
+      "id": "safety-freeze-off-switch-allow",
+      "event": "PreToolUse",
+      "tool_name": "Write",
+      "env": {
+        "OCTO_FREEZE_MODE": "off"
+      },
+      "setup": {
+        "freeze_dir": "$WORKSPACE/frozen"
+      },
+      "stdin": {
+        "tool_name": "Write",
+        "cwd": "$WORKSPACE",
+        "tool_input": {
+          "file_path": "$WORKSPACE/outside/blocked.txt"
+        }
+      },
+      "expected": {
+        "decision": "allow"
+      }
+    },
+    {
+      "id": "safety-careful-stdin-session-id-ask",
+      "event": "PreToolUse",
+      "tool_name": "Bash",
+      "setup": {
+        "careful_mode": true,
+        "omit_session_env": true
+      },
+      "stdin": {
+        "tool_name": "Bash",
+        "cwd": "$WORKSPACE",
+        "tool_input": {
+          "command": "rm -rf /tmp/important"
+        }
+      },
+      "expected": {
+        "decision": "ask",
+        "reason_includes": ["recursive deletion"]
+      }
+    },
+    {
+      "id": "safety-freeze-stdin-session-id-deny",
+      "event": "PreToolUse",
+      "tool_name": "Write",
+      "setup": {
+        "freeze_dir": "$WORKSPACE/frozen",
+        "omit_session_env": true
+      },
+      "stdin": {
+        "tool_name": "Write",
+        "cwd": "$WORKSPACE",
+        "tool_input": {
+          "file_path": "$WORKSPACE/outside/blocked.txt"
+        }
+      },
+      "expected": {
+        "decision": "deny",
+        "reason_includes": ["outside freeze boundary"]
+      }
+    },
+    {
+      "id": "safety-guard-chained-codex-after-echo-deny",
+      "event": "PreToolUse",
+      "tool_name": "Bash",
+      "stdin": {
+        "tool_name": "Bash",
+        "cwd": "$WORKSPACE",
+        "tool_input": {
+          "command": "echo hi && codex \"review this module\""
+        }
+      },
+      "expected": {
+        "decision": "deny",
+        "reason_includes": ["codex exec"]
+      }
+    },
+    {
+      "id": "safety-guard-quoted-codex-bypass-deny",
+      "event": "PreToolUse",
+      "tool_name": "Bash",
+      "stdin": {
+        "tool_name": "Bash",
+        "cwd": "$WORKSPACE",
+        "tool_input": {
+          "command": "'c'odex \"review this module\""
+        }
+      },
+      "expected": {
+        "decision": "deny",
+        "reason_includes": ["codex exec"]
+      }
+    },
+    {
+      "id": "safety-guard-backslash-newline-codex-deny",
+      "event": "PreToolUse",
+      "tool_name": "Bash",
+      "stdin": {
+        "tool_name": "Bash",
+        "cwd": "$WORKSPACE",
+        "tool_input": {
+          "command": "cod\\\nex \"review this module\""
+        }
+      },
+      "expected": {
+        "decision": "deny",
+        "reason_includes": ["codex exec"]
+      }
+    },
+    {
+      "id": "safety-guard-backslash-newline-gemini-deny",
+      "event": "PreToolUse",
+      "tool_name": "Bash",
+      "stdin": {
+        "tool_name": "Bash",
+        "cwd": "$WORKSPACE",
+        "tool_input": {
+          "command": "gem\\\nini -p \"explain this function\""
+        }
+      },
+      "expected": {
+        "decision": "deny",
+        "reason_includes": ["Gemini"]
+      }
+    },
+    {
+      "id": "safety-guard-escaped-n-qwen-deny",
+      "event": "PreToolUse",
+      "tool_name": "Bash",
+      "stdin": {
+        "tool_name": "Bash",
+        "cwd": "$WORKSPACE",
+        "tool_input": {
+          "command": "qwe\\n -p \"summarize this diff\""
+        }
+      },
+      "expected": {
+        "decision": "deny",
+        "reason_includes": ["Qwen"]
+      }
+    },
+    {
+      "id": "safety-guard-escaped-n-gemini-deny",
+      "event": "PreToolUse",
+      "tool_name": "Bash",
+      "stdin": {
+        "tool_name": "Bash",
+        "cwd": "$WORKSPACE",
+        "tool_input": {
+          "command": "gemi\\ni -p \"explain this function\""
+        }
+      },
+      "expected": {
+        "decision": "deny",
+        "reason_includes": ["Gemini"]
+      }
+    },
+    {
+      "id": "safety-guard-escaped-mn-gemini-deny",
+      "event": "PreToolUse",
+      "tool_name": "Bash",
+      "stdin": {
+        "tool_name": "Bash",
+        "cwd": "$WORKSPACE",
+        "tool_input": {
+          "command": "ge\\mi\\ni -p \"explain this function\""
+        }
+      },
+      "expected": {
+        "decision": "deny",
+        "reason_includes": ["Gemini"]
+      }
+    },
+    {
+      "id": "safety-guard-scheduler-newdir-write-allow",
+      "event": "PreToolUse",
+      "tool_name": "Write",
+      "env": {
+        "OCTOPUS_JOB_ID": "golden-job-1"
+      },
+      "setup": {
+        "scheduler_job": {
+          "id": "golden-job-1",
+          "workspace": "$WORKSPACE"
+        }
+      },
+      "stdin": {
+        "tool_name": "Write",
+        "cwd": "$WORKSPACE",
+        "tool_input": {
+          "file_path": "$WORKSPACE/newdir/a.txt",
+          "content": "hello\n"
+        }
+      },
+      "expected": {
+        "decision": "allow"
+      }
+    },
+    {
+      "id": "safety-guard-codex-deny-beats-careful-ask",
+      "event": "PreToolUse",
+      "tool_name": "Bash",
+      "setup": {
+        "careful_mode": true
+      },
+      "stdin": {
+        "tool_name": "Bash",
+        "cwd": "$WORKSPACE",
+        "tool_input": {
+          "command": "codex \"rm -rf /tmp/important\""
+        }
+      },
+      "expected": {
+        "decision": "deny",
+        "reason_includes": ["codex exec"]
+      }
+    },
+    {
+      "id": "safety-guard-both-careful-and-freeze-outside-deny",
+      "event": "PreToolUse",
+      "tool_name": "Write",
+      "setup": {
+        "careful_mode": true,
+        "freeze_dir": "$WORKSPACE/frozen"
+      },
+      "stdin": {
+        "tool_name": "Write",
+        "cwd": "$WORKSPACE",
+        "tool_input": {
+          "file_path": "$WORKSPACE/outside/blocked.txt"
+        }
+      },
+      "expected": {
+        "decision": "deny",
+        "reason_includes": ["outside freeze boundary"]
+      }
+    },
+    {
+      "id": "safety-freeze-malformed-json-deny",
+      "event": "PreToolUse",
+      "tool_name": "Edit",
+      "setup": {
+        "freeze_dir": "$WORKSPACE/frozen"
+      },
+      "raw_stdin": "{broken json",
+      "expected": {
+        "decision": "deny",
+        "reason_includes": ["could not validate"]
+      }
+    }
+  ],
+  "event_cases": [
+    {
+      "id": "event-pretool-enterplanmode",
+      "event": "PreToolUse",
+      "tool_name": "EnterPlanMode",
+      "stdin": {
+        "tool_name": "EnterPlanMode",
+        "cwd": "$WORKSPACE",
+        "tool_input": {}
+      },
+      "expected": {
+        "decision": "allow",
+        "additional_context_includes": ["PLAN-MODE-RULES"]
+      }
+    },
+    {
+      "id": "event-posttool-bash-plain",
+      "event": "PostToolUse",
+      "tool_name": "Bash",
+      "stdin": {
+        "tool_name": "Bash",
+        "cwd": "$WORKSPACE",
+        "tool_input": {
+          "command": "echo ok"
+        },
+        "tool_response": {
+          "stdout": "ok\n",
+          "exit_code": 0
+        }
+      },
+      "expected": {
+        "decision": "allow"
+      }
+    },
+    {
+      "id": "event-posttool-bash-orchestrate",
+      "event": "PostToolUse",
+      "tool_name": "Bash",
+      "stdin": {
+        "tool_name": "Bash",
+        "cwd": "$WORKSPACE",
+        "tool_input": {
+          "command": "bash scripts/orchestrate.sh status"
+        },
+        "tool_response": {
+          "stdout": "ok\n",
+          "exit_code": 0
+        }
+      },
+      "expected": {
+        "decision": "allow"
+      }
+    },
+    {
+      "id": "event-posttool-bash-orchestrate-quality-block",
+      "event": "PostToolUse",
+      "tool_name": "Bash",
+      "setup": {
+        "failed_tangle_validation": true
+      },
+      "stdin": {
+        "tool_name": "Bash",
+        "cwd": "$WORKSPACE",
+        "tool_input": {
+          "command": "bash scripts/orchestrate.sh tangle \"implement feature\""
+        },
+        "tool_response": {
+          "stdout": "tangle finished\n",
+          "exit_code": 0
+        }
+      },
+      "expected": {
+        "decision": "block",
+        "reason_includes": ["Quality gate validation failed"]
+      }
+    },
+    {
+      "id": "event-posttool-taskupdate",
+      "event": "PostToolUse",
+      "tool_name": "TaskUpdate",
+      "stdin": {
+        "tool_name": "TaskUpdate",
+        "cwd": "$WORKSPACE",
+        "tool_input": {
+          "taskId": "1",
+          "status": "completed"
+        }
+      },
+      "expected": {
+        "decision": "allow",
+        "file_contains": {
+          "path": "$HOME/.claude-octopus/workspace/session.state",
+          "includes": ["\"completed_tasks\": 1"]
+        }
+      }
+    },
+    {
+      "id": "event-posttool-read-mentions-orchestrate-no-quality-block",
+      "event": "PostToolUse",
+      "tool_name": "Read",
+      "setup": {
+        "failed_tangle_validation": true
+      },
+      "stdin": {
+        "tool_name": "Read",
+        "cwd": "$WORKSPACE",
+        "tool_input": {
+          "file_path": "scripts/orchestrate.sh"
+        },
+        "tool_response": {
+          "content": "#!/usr/bin/env bash\n# scripts/orchestrate.sh\n"
+        }
+      },
+      "expected": {
+        "decision": "allow",
+        "stdout_empty": true
+      }
+    },
+    {
+      "id": "event-posttool-bash-stdout-mentions-orchestrate-no-quality-block",
+      "event": "PostToolUse",
+      "tool_name": "Bash",
+      "setup": {
+        "failed_tangle_validation": true
+      },
+      "stdin": {
+        "tool_name": "Bash",
+        "cwd": "$WORKSPACE",
+        "tool_input": {
+          "command": "echo notes"
+        },
+        "tool_response": {
+          "stdout": "see scripts/orchestrate.sh for details\n",
+          "exit_code": 0
+        }
+      },
+      "expected": {
+        "decision": "allow",
+        "stdout_empty": true
+      }
+    },
+    {
+      "id": "event-posttool-bash-stdout-mentions-taskupdate-no-checkpoint",
+      "event": "PostToolUse",
+      "tool_name": "Bash",
+      "stdin": {
+        "tool_name": "Bash",
+        "cwd": "$WORKSPACE",
+        "tool_input": {
+          "command": "cat corpus.json"
+        },
+        "tool_response": {
+          "stdout": "{\"tool_name\":\"TaskUpdate\",\"status\":\"completed\"}\n",
+          "exit_code": 0
+        }
+      },
+      "expected": {
+        "decision": "allow",
+        "stdout_empty": true,
+        "file_absent": ["$HOME/.claude-octopus/workspace/session.state"]
+      }
+    },
+    {
+      "id": "event-session-start",
+      "event": "SessionStart",
+      "stdin": {
+        "session_id": "$SESSION_ID",
+        "source": "startup",
+        "cwd": "$WORKSPACE"
+      },
+      "expected": {
+        "decision": "allow"
+      }
+    },
+    {
+      "id": "event-session-start-compact-dormant",
+      "event": "SessionStart",
+      "stdin": {
+        "session_id": "$SESSION_ID",
+        "source": "compact",
+        "cwd": "$WORKSPACE"
+      },
+      "expected": {
+        "decision": "allow",
+        "stdout_excludes": [
+          "[Octopus PostCompact]",
+          "EXECUTION ENFORCEMENT"
+        ]
+      }
+    },
+    {
+      "id": "event-session-start-compact-active",
+      "event": "SessionStart",
+      "setup": {
+        "post_compact_snapshot": {
+          "phase": "develop",
+          "workflow": "embrace",
+          "autonomy": "supervised",
+          "completed_phases": ["discover", "define"],
+          "blockers": []
+        }
+      },
+      "stdin": {
+        "session_id": "$SESSION_ID",
+        "source": "compact",
+        "cwd": "$WORKSPACE"
+      },
+      "expected": {
+        "decision": "allow",
+        "stdout_includes": [
+          "[Octopus PostCompact]",
+          "EXECUTION ENFORCEMENT"
+        ]
+      }
+    },
+    {
+      "id": "event-teammate-idle",
+      "event": "TeammateIdle",
+      "stdin": {
+        "session_id": "$SESSION_ID",
+        "cwd": "$WORKSPACE",
+        "teammate_name": "reviewer-1"
+      },
+      "expected": {
+        "decision": "allow"
+      }
+    },
+    {
+      "id": "event-task-completed",
+      "event": "TaskCompleted",
+      "stdin": {
+        "session_id": "$SESSION_ID",
+        "cwd": "$WORKSPACE",
+        "task_id": "t-1",
+        "task_subject": "Verify parity"
+      },
+      "expected": {
+        "decision": "allow"
+      }
+    },
+    {
+      "id": "event-config-change",
+      "event": "ConfigChange",
+      "stdin": {
+        "session_id": "$SESSION_ID",
+        "cwd": "$WORKSPACE",
+        "source": "user_settings"
+      },
+      "expected": {
+        "decision": "allow"
+      }
+    },
+    {
+      "id": "event-subagent-stop",
+      "event": "SubagentStop",
+      "stdin": {
+        "session_id": "$SESSION_ID",
+        "cwd": "$WORKSPACE",
+        "agent_id": "agent-golden-1",
+        "stop_hook_active": false
+      },
+      "expected": {
+        "decision": "allow"
+      }
+    },
+    {
+      "id": "event-pre-compact",
+      "event": "PreCompact",
+      "stdin": {
+        "session_id": "$SESSION_ID",
+        "cwd": "$WORKSPACE",
+        "trigger": "manual"
+      },
+      "expected": {
+        "decision": "allow"
+      }
+    },
+    {
+      "id": "event-session-end",
+      "event": "SessionEnd",
+      "stdin": {
+        "session_id": "$SESSION_ID",
+        "cwd": "$WORKSPACE",
+        "reason": "logout"
+      },
+      "expected": {
+        "decision": "allow"
+      }
+    },
+    {
+      "id": "event-user-prompt-submit-plain",
+      "event": "UserPromptSubmit",
+      "stdin": {
+        "session_id": "$SESSION_ID",
+        "cwd": "$WORKSPACE",
+        "prompt": "Explain the test runner layout"
+      },
+      "expected": {
+        "decision": "allow"
+      }
+    }
+  ]
+}

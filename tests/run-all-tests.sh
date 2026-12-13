@@ -19,6 +19,7 @@
 #   --list          List discovered tests without running them
 #   --suite=PATH    Run one explicit suite path relative to tests/ (repeatable)
 #   --exclude=PATH  Exclude one discovered suite path relative to tests/ (repeatable)
+#   --shard=K/N   One-based shard number and shard count
 #   --shard-index=N Zero-based deterministic shard index (default: 0)
 #   --shard-count=N Number of deterministic shards (default: 1)
 #   --shard-weights=PATH Duration weights (default: tests/shard-weights.tsv)
@@ -26,6 +27,11 @@
 #   --report-jsonl PATH  Append one JSON result record per executed suite
 #                        (also --report-jsonl=PATH or OCTO_TEST_REPORT_JSONL)
 #   --inventory-json     Print the selected suites as JSON without running them
+#   --jobs=N        Run up to N suites concurrently (default 1 = serial; also
+#                   --jobs N or OCTO_TEST_JOBS). Suites in serial-only-suites.txt
+#                   and live/ suites never overlap another suite.
+#   --suite-timeout=SECS Per-suite deadline; a timed-out suite and its process
+#                   tree are stopped and reported as timeout (exit 124)
 
 set -euo pipefail
 # Clear inherited monitor mode (e.g. `bash -m`) so controlling-terminal suites
@@ -54,6 +60,8 @@ SHARD_COUNT=1
 SHARD_WEIGHTS_FILE="$SCRIPT_DIR/shard-weights.tsv"
 SUITE_TIMINGS=()
 REPORT_JSONL="${OCTO_TEST_REPORT_JSONL:-}"
+JOBS="${OCTO_TEST_JOBS:-1}"
+SUITE_TIMEOUT=""
 REPORT_WRITE_FAILED=false
 INVENTORY_JSON=false
 REPORT_SIGNAL=""
@@ -90,6 +98,7 @@ Options:
   --exclude=PATH       Exclude one discovered suite relative to tests/; repeatable
   --fail-fast          Stop after the first failed suite
   --list               List selected suites without running them
+  --shard=K/N          One-based shard number and shard count
   --shard-index=N      Zero-based deterministic shard index
   --shard-count=N      Number of deterministic shards
   --shard-weights=PATH Duration weights; missing files use alphabetical fallback
@@ -97,6 +106,9 @@ Options:
   --report-jsonl PATH  Append one JSON record per executed suite to PATH
                        (also OCTO_TEST_REPORT_JSONL); per-case files go to PATH.cases/
   --inventory-json     Print selected suites as a JSON array without running them
+  --jobs=N             Run up to N suites concurrently (default 1, or
+                       OCTO_TEST_JOBS); serial-only-suites.txt and live/ stay serial
+  --suite-timeout=SECS Stop and report a suite as timeout after SECS seconds
   -h, --help           Show this help and exit
 EOF
 }
@@ -284,11 +296,12 @@ suite_alive_fast() {
 }
 
 # Monotonic millisecond clock for cancellation deadline accounting (never reads
-# wall-clock EPOCHREALTIME and never forks python3 per tick, which would burn
-# run-ci-step.py's 500ms SIGKILL grace on macOS). Returns empty string if no
-# zero-fork monotonic clock exists, letting callers fall back to finite tick caps.
+# wall-clock EPOCHREALTIME). Fast-paths Linux /proc/uptime with zero forks and
+# falls back to perl Time::HiRes or python3 time.monotonic on macOS/BSD within
+# run-ci-step.py's 2s SIGKILL grace. Returns empty string if no monotonic clock
+# exists, letting callers fall back to finite tick caps.
 cleanup_now_ms() {
-    local up="" secs="" cs=""
+    local up="" secs="" cs="" mono=""
     if [[ -r /proc/uptime ]]; then
         IFS=' ' read -r up _ < /proc/uptime 2>/dev/null || up=""
         if [[ "$up" == *.* ]]; then
@@ -300,6 +313,20 @@ cleanup_now_ms() {
                 echo $(( 10#$secs * 1000 + 10#$cs * 10 ))
                 return 0
             fi
+        fi
+    fi
+    if command -v perl >/dev/null 2>&1; then
+        mono="$(perl -MTime::HiRes=clock_gettime,CLOCK_MONOTONIC -e 'printf "%d\n", clock_gettime(CLOCK_MONOTONIC) * 1000' 2>/dev/null || true)"
+        if [[ "$mono" =~ ^[0-9]+$ ]]; then
+            printf '%s\n' "$mono"
+            return 0
+        fi
+    fi
+    if command -v python3 >/dev/null 2>&1; then
+        mono="$(python3 -I -S -c 'import time; print(int(time.monotonic() * 1000))' 2>/dev/null || true)"
+        if [[ "$mono" =~ ^[0-9]+$ ]]; then
+            printf '%s\n' "$mono"
+            return 0
         fi
     fi
 }
@@ -345,7 +372,7 @@ scan_procfs_fallback() {
     local root="$1" use_pgid_flag="$2" verified_pgid="$3" tracked="$4"
     [[ -r /proc/self/stat ]] || return 1
     command -v python3 >/dev/null 2>&1 || return 1
-    python3 -S -c '
+    python3 -I -S -c '
 import os, sys
 root = sys.argv[1]
 use_pgid = sys.argv[2] == "1"
@@ -593,7 +620,8 @@ kill_pgid_siblings() {
 # (giving private PGID when requested, restored SIGINT/SIGQUIT/SIGPIPE, and
 # Linux subreaper adoption even on controlling PTYs or Bash without job control).
 SUITE_LEADER_SCRIPT='
-test_file="$1"; SCRIPT_DIR="$2"; case_file="$3"; last_file="$4"; int_file="$5"; own_pgid="$6"
+case_file="$1"; last_file="$2"; int_file="$3"; own_pgid="$4"; skip_probes="$5"
+shift 5
 trap ":" HUP INT TERM PIPE
 suite_rc=0
 (
@@ -608,12 +636,8 @@ suite_rc=0
             sh -c '\''printf "%s\n" "$PPID"'\'' > "${int_file}.spid" 2>/dev/null || true
         fi
     fi
-    if [[ "$test_file" == "$SCRIPT_DIR/live/"* ]]; then
-        exec bash "$test_file"
-    else
-        export OCTOPUS_SKIP_PROVIDER_PROBES=true
-        exec bash "$test_file"
-    fi
+    [[ "$skip_probes" == false ]] || export OCTOPUS_SKIP_PROVIDER_PROBES=true
+    exec "$@"
 ) <&0 || suite_rc=$?
 if [[ -n "$int_file" && -e "$int_file" ]]; then
     : > "${int_file}.held" 2>/dev/null || true
@@ -739,7 +763,7 @@ cleanup_split_pids() {
 # record the interruption, and exit. Atomic noclobber lock ($int_file.lock) is
 # acquired in-process so neither leader nor cleanup can deadlock on group TERM.
 # Enforces a cumulative 280ms deadline so final SIGKILL + record write always
-# finish well before run-ci-step.py's 500ms supervisor SIGKILL grace expires.
+# finish well before run-ci-step.py's 2s supervisor SIGKILL grace expires.
 cleanup_interrupted_suite() {
     local pid="$ACTIVE_CHILD_PID" use_pgid="$ACTIVE_USE_PGID" int_file="$ACTIVE_INT_FILE"
     local verified_pgid="$ACTIVE_VERIFIED_PGID"
@@ -991,19 +1015,49 @@ cleanup_interrupted_suite() {
         wait "$pid" 2>/dev/null || test_rc=$?
     fi
     [[ -z "$int_file" ]] || rm -rf "$int_file" "${int_file}.held" "${int_file}.lock" "${int_file}.pgid" "${int_file}.spid" 2>/dev/null || true
-    [[ "$test_rc" -ne 0 && "$test_rc" -ne 127 ]] || test_rc="$REPORT_SIGNAL"
+    if [[ "$ACTIVE_SUITE_NAME" == *.test.mjs || "$test_rc" -eq 0 || "$test_rc" -eq 127 ]]; then
+        test_rc="$REPORT_SIGNAL"
+    fi
     if [[ -n "$REPORT_JSONL" ]]; then
         write_suite_record "$ACTIVE_SUITE_NAME" "$test_rc" "$ACTIVE_REPORT_START" \
             "$ACTIVE_CASE_FILE" "$ACTIVE_LAST_FILE" true || true
         rm -f "$ACTIVE_LAST_FILE" 2>/dev/null || true
     fi
+    # Expose a Node suite's cancellation signal to the supervising process.
+    if [[ "$ACTIVE_SUITE_NAME" == *.test.mjs ]]; then
+        [[ -z "$RUNNER_TMP_DIR" ]] || rm -rf "$RUNNER_TMP_DIR"
+        local signal_number=$((REPORT_SIGNAL - 128))
+        trap - "$signal_number"
+        kill -s "$signal_number" "$$"
+    fi
     exit "$REPORT_SIGNAL"
+}
+
+# Print the first user-controlled symlink among the ancestors of $1 (absolute)
+# and succeed; fail when there is none. Root-owned links in root-owned
+# directories that group and others cannot write (macOS /var, /tmp) are trusted.
+report_symlink_ancestor() {
+    local rest="${1%/*}" cur="" part
+    rest="${rest#/}"
+    while [[ -n "$rest" ]]; do
+        part="${rest%%/*}"
+        if [[ "$rest" == */* ]]; then rest="${rest#*/}"; else rest=""; fi
+        [[ -n "$part" && "$part" != . ]] || continue
+        cur="$cur/$part"
+        [[ -L "$cur" ]] || continue
+        if [[ -z "$(find "$cur" -maxdepth 0 -user 0 -print 2>/dev/null)" ]] ||
+            [[ -z "$(find "${cur%/*}/" -maxdepth 0 -user 0 ! -perm -0020 ! -perm -0002 -print 2>/dev/null)" ]]; then
+            printf '%s\n' "$cur"
+            return 0
+        fi
+    done
+    return 1
 }
 
 # Millisecond clock: monotonic via python3, else wall-clock seconds * 1000.
 report_now_ms() {
     if command -v python3 >/dev/null 2>&1; then
-        python3 -S -c 'import time; print(int(time.monotonic() * 1000))'
+        python3 -I -S -c 'import time; print(int(time.monotonic() * 1000))'
     else
         echo $(( $(date +%s) * 1000 ))
     fi
@@ -1032,7 +1086,7 @@ run_test_suite() {
     echo ""
 
     TOTAL_SUITES=$((TOTAL_SUITES + 1))
-    local report_start=0 case_file="" last_file=""
+    local report_start=0 case_file="" last_file="" node_tmp_dir=""
     if [[ -n "$REPORT_JSONL" ]]; then
         # One fresh case file per execution, created exclusively with a short
         # name so reruns never collide and long suite names never hit NAME_MAX.
@@ -1042,6 +1096,31 @@ run_test_suite() {
         }
         last_file="${case_file}.last"
         report_start="$(report_now_ms)"
+    fi
+    local skip_probes=true
+    local suite_command=(bash "$test_file")
+    if [[ "$test_file" == "$SCRIPT_DIR/live/"* ]]; then
+        skip_probes=false
+    fi
+    if [[ "$test_file" == *.test.mjs ]]; then
+        if [[ -z "$RUNNER_TMP_DIR" ]] ||
+           ! node_tmp_dir="$(mktemp -d "$RUNNER_TMP_DIR/node.XXXXXX" 2>/dev/null)"; then
+            echo -e "${RED}Cannot create temporary directory for: $test_name${NC}" >&2
+            rm -f "$case_file"
+            exit 2
+        fi
+        suite_command=("${BASH:-bash}" -c '
+            unset NODE_TEST_CONTEXT NODE_OPTIONS
+            export TMPDIR="$1" TMP="$1" TEMP="$1"
+            shift
+            exec node --test "$@"
+        ' _ "$node_tmp_dir")
+        if [[ -n "$case_file" ]]; then
+            suite_command+=("--import=$SCRIPT_DIR/helpers/node-case-reporter.mjs")
+            suite_command+=(--test-reporter=tap "--test-reporter=$SCRIPT_DIR/helpers/node-case-reporter.mjs")
+            suite_command+=(--test-reporter-destination=stdout --test-reporter-destination=stdout)
+        fi
+        suite_command+=("$test_file")
     fi
     suite_start="$(date +%s)"
 
@@ -1088,7 +1167,7 @@ run_test_suite() {
         set +m 2>/dev/null || true
     fi
     if [[ "$has_python3" == true ]]; then
-        python3 -S -c '
+        python3 -I -S -c '
 import ctypes, os, signal, sys
 if sys.argv[1] == "1":
     try:
@@ -1110,7 +1189,7 @@ if sys.platform.startswith("linux"):
         pass
 os.execvp(sys.argv[3], sys.argv[3:])
 ' "$use_pgid_flag" "$int_file" "${BASH:-bash}" -c "$SUITE_LEADER_SCRIPT" _ \
-            "$test_file" "$SCRIPT_DIR" "$case_file" "$last_file" "$int_file" "$use_pgid_flag" <&0 &
+            "$case_file" "$last_file" "$int_file" "$use_pgid_flag" "$skip_probes" "${suite_command[@]}" <&0 &
         child_pid=$!
         [[ "$monitor_on" == false ]] || set +m 2>/dev/null || true
     elif [[ "$has_perl" == true ]]; then
@@ -1133,7 +1212,7 @@ if ($^O eq "linux") {
 }
 exec @ARGV or exit 127;
 ' "$use_pgid_flag" "$int_file" "${BASH:-bash}" -c "$SUITE_LEADER_SCRIPT" _ \
-            "$test_file" "$SCRIPT_DIR" "$case_file" "$last_file" "$int_file" "$use_pgid_flag" <&0 &
+            "$case_file" "$last_file" "$int_file" "$use_pgid_flag" "$skip_probes" "${suite_command[@]}" <&0 &
         child_pid=$!
         [[ "$monitor_on" == false ]] || set +m 2>/dev/null || true
     elif env --default-signal=INT,QUIT,PIPE true 2>/dev/null; then
@@ -1141,7 +1220,7 @@ exec @ARGV or exit 127;
         # A child that calls setsid() after its parent exits on a controlling terminal
         # requires an OS subreaper (python3/perl on Linux) and is outside shell containment.
         env --default-signal=INT,QUIT,PIPE "${BASH:-bash}" -c "$SUITE_LEADER_SCRIPT" _ \
-            "$test_file" "$SCRIPT_DIR" "$case_file" "$last_file" "$int_file" "$use_pgid_flag" <&0 &
+            "$case_file" "$last_file" "$int_file" "$use_pgid_flag" "$skip_probes" "${suite_command[@]}" <&0 &
         child_pid=$!
         [[ "$monitor_on" == false ]] || set +m 2>/dev/null || true
     elif [[ "$use_pgid" == true ]]; then
@@ -1160,7 +1239,13 @@ exec @ARGV or exit 127;
                 if [[ -n "$case_file" ]]; then
                     export OCTO_CASE_TIMING_FILE="$case_file" OCTO_LAST_CASE_FILE="$last_file"
                 fi
-                if [[ "$test_file" == "$SCRIPT_DIR/live/"* ]]; then
+                if [[ "$test_file" == *.test.mjs ]]; then
+                    if [[ "$skip_probes" == false ]]; then
+                        "${suite_command[@]}"
+                    else
+                        OCTOPUS_SKIP_PROVIDER_PROBES=true "${suite_command[@]}"
+                    fi
+                elif [[ "$test_file" == "$SCRIPT_DIR/live/"* ]]; then
                     bash "$test_file"
                 else
                     OCTOPUS_SKIP_PROVIDER_PROBES=true bash "$test_file"
@@ -1191,7 +1276,13 @@ exec @ARGV or exit 127;
             if [[ -n "$case_file" ]]; then
                 export OCTO_CASE_TIMING_FILE="$case_file" OCTO_LAST_CASE_FILE="$last_file"
             fi
-            if [[ "$test_file" == "$SCRIPT_DIR/live/"* ]]; then
+            if [[ "$test_file" == *.test.mjs ]]; then
+                if [[ "$skip_probes" == false ]]; then
+                    "${suite_command[@]}"
+                else
+                    OCTOPUS_SKIP_PROVIDER_PROBES=true "${suite_command[@]}"
+                fi
+            elif [[ "$test_file" == "$SCRIPT_DIR/live/"* ]]; then
                 bash "$test_file"
             else
                 OCTOPUS_SKIP_PROVIDER_PROBES=true bash "$test_file"
@@ -1213,6 +1304,7 @@ exec @ARGV or exit 127;
     ACTIVE_CHILD_PID=""
     ACTIVE_VERIFIED_PGID=0
     [[ -z "$int_file" ]] || rm -rf "$int_file" "${int_file}.held" "${int_file}.lock" "${int_file}.pgid" "${int_file}.spid" 2>/dev/null || true
+    [[ -z "$node_tmp_dir" ]] || rm -rf "$node_tmp_dir"
     suite_end="$(date +%s)"
     suite_duration=$((suite_end - suite_start))
     SUITE_TIMINGS+=("${suite_duration}"$'\t'"${test_name}")
@@ -1253,7 +1345,7 @@ report_truncate_file() {
     local path="$1" size="$2"
     [[ "$size" =~ ^[0-9]+$ ]] || return 0
     if command -v python3 >/dev/null 2>&1; then
-        python3 -c 'import os, sys; os.truncate(sys.argv[1], int(sys.argv[2]))' "$path" "$size" 2>/dev/null || true
+        python3 -I -S -c 'import os, sys; os.truncate(sys.argv[1], int(sys.argv[2]))' "$path" "$size" 2>/dev/null || true
     elif command -v perl >/dev/null 2>&1; then
         perl -e 'truncate($ARGV[0], $ARGV[1])' "$path" "$size" 2>/dev/null || true
     elif command -v truncate >/dev/null 2>&1; then
@@ -1275,7 +1367,7 @@ report_locked_op() {
         lock_timeout="0.05"
     fi
     if command -v python3 >/dev/null 2>&1; then
-        python3 -S -c '
+        python3 -I -S -c '
 import fcntl, os, signal, sys, time
 
 mode, path, timeout = sys.argv[1], sys.argv[2], float(sys.argv[3])
@@ -1433,7 +1525,7 @@ finalize_case_file() {
         return 1
     }
     if command -v python3 >/dev/null 2>&1; then
-        python3 - "$case_file" "$short_budget" <<'PY'
+        python3 -I -S - "$case_file" "$short_budget" <<'PY'
 import json, os, sys, time
 
 path = sys.argv[1]
@@ -1582,12 +1674,18 @@ discover_tests() {
         local files=()
         while IFS= read -r -d '' f; do
             files+=("$f")
-        done < <(find "$dir" -maxdepth 1 -name 'test-*.sh' -print0 | sort -z)
+        done < <(
+            if [[ "$dir" == "$SCRIPT_DIR/unit" ]]; then
+                find "$dir" -maxdepth 1 \( -name 'test-*.sh' -o -name '*.test.mjs' -type f \) -print0
+            else
+                find "$dir" -maxdepth 1 -name 'test-*.sh' -print0
+            fi | LC_ALL=C sort -z
+        )
         # Also pick up validate-*.sh at root level
         if [[ "$dir" == "$SCRIPT_DIR" ]]; then
             while IFS= read -r -d '' f; do
                 files+=("$f")
-            done < <(find "$dir" -maxdepth 1 -name 'validate-*.sh' -print0 | sort -z)
+            done < <(find "$dir" -maxdepth 1 -name 'validate-*.sh' -print0 | LC_ALL=C sort -z)
         fi
         # Guarded: bash 3.2 treats an empty array as unbound under set -u.
         [[ ${#files[@]} -eq 0 ]] || printf '%s\n' "${files[@]}"
@@ -1651,11 +1749,35 @@ while [[ $# -gt 0 ]]; do
         -h|--help)      print_usage; exit 0 ;;
         --fail-fast)   FAIL_FAST=true ;;
         --list)        LIST_ONLY=true ;;
+        --shard=*)
+            shard_pair="${arg#--shard=}"
+            if ! [[ "$shard_pair" =~ ^[1-9][0-9]*/[1-9][0-9]*$ ]]; then
+                echo -e "${RED}--shard requires positive integers in K/N form.${NC}" >&2
+                exit 2
+            fi
+            shard_number="${shard_pair%/*}"
+            SHARD_INDEX=$((10#$shard_number - 1))
+            SHARD_COUNT="${shard_pair#*/}"
+            ;;
         --shard-index=*) SHARD_INDEX="${arg#--shard-index=}" ;;
         --shard-count=*) SHARD_COUNT="${arg#--shard-count=}" ;;
         --shard-weights=*) SHARD_WEIGHTS_FILE="${arg#--shard-weights=}" ;;
         --symlink-sensitive) SYMLINK_SENSITIVE=true ;;
         --inventory-json) INVENTORY_JSON=true ;;
+        --jobs=*) JOBS="${arg#--jobs=}" ;;
+        --jobs)
+            JOBS="${1-}"
+            [[ $# -eq 0 ]] || shift
+            ;;
+        --suite-timeout=*)
+            SUITE_TIMEOUT="${arg#--suite-timeout=}"
+            [[ -n "$SUITE_TIMEOUT" ]] || SUITE_TIMEOUT="missing"
+            ;;
+        --suite-timeout)
+            SUITE_TIMEOUT="${1-}"
+            [[ $# -eq 0 ]] || shift
+            [[ -n "$SUITE_TIMEOUT" ]] || SUITE_TIMEOUT="missing"
+            ;;
         --report-jsonl=*)
             REPORT_JSONL="${arg#--report-jsonl=}"
             if [[ -z "$REPORT_JSONL" ]]; then
@@ -1701,6 +1823,19 @@ if ! [[ "$SHARD_COUNT" =~ ^[1-9][0-9]*$ ]] ||
     exit 2
 fi
 SHARD_COUNT=$((10#$SHARD_COUNT))
+# Bounded digits keep 10# arithmetic from overflowing.
+if ! [[ "$JOBS" =~ ^[0-9]{1,4}$ ]] || [[ $((10#$JOBS)) -lt 1 ]]; then
+    echo -e "${RED}--jobs must be a positive integer: '$JOBS'${NC}" >&2
+    exit 2
+fi
+JOBS=$((10#$JOBS))
+if [[ -n "$SUITE_TIMEOUT" ]] && {
+    ! [[ "$SUITE_TIMEOUT" =~ ^([0-9]{1,6}(\.[0-9]{0,6})?|\.[0-9]{1,6})$ ]] ||
+    ! [[ "$SUITE_TIMEOUT" =~ [1-9] ]]
+}; then
+    echo -e "${RED}--suite-timeout must be positive, finite seconds: '$SUITE_TIMEOUT'${NC}" >&2
+    exit 2
+fi
 SHARD_INDEX=$((10#$SHARD_INDEX))
 if [[ "$SHARD_INDEX" -ge "$SHARD_COUNT" ]]; then
     echo -e "${RED}Shard index $SHARD_INDEX is outside shard count $SHARD_COUNT.${NC}" >&2
@@ -1781,11 +1916,16 @@ for suite_arg in ${EXPLICIT_SUITE_ARGS[@]+"${EXPLICIT_SUITE_ARGS[@]}"}; do
         tests/*) suite_path="$SCRIPT_DIR/${suite_arg#tests/}" ;;
         *)       suite_path="$SCRIPT_DIR/$suite_arg" ;;
     esac
-    suite_name="${suite_path##*/}"
-    case "$suite_name" in
+    case "${suite_path##*/}" in
         test-*.sh|validate-*.sh) ;;
+        *.test.mjs)
+            if [[ "$suite_path" != "$SCRIPT_DIR/unit/"* || "${suite_path#"$SCRIPT_DIR/unit/"}" == */* ]]; then
+                echo -e "${RED}Node suite must be directly under tests/unit/: $suite_arg${NC}" >&2
+                exit 2
+            fi
+            ;;
         *)
-            echo -e "${RED}Explicit suite must be test-*.sh or validate-*.sh: $suite_arg${NC}" >&2
+            echo -e "${RED}Explicit suite must be test-*.sh, validate-*.sh or unit/*.test.mjs: $suite_arg${NC}" >&2
             exit 2
             ;;
     esac
@@ -1827,11 +1967,16 @@ for exclude_arg in ${EXCLUDED_SUITE_ARGS[@]+"${EXCLUDED_SUITE_ARGS[@]}"}; do
         tests/*) exclude_path="$SCRIPT_DIR/${exclude_arg#tests/}" ;;
         *)       exclude_path="$SCRIPT_DIR/$exclude_arg" ;;
     esac
-    exclude_name="${exclude_path##*/}"
-    case "$exclude_name" in
+    case "${exclude_path##*/}" in
         test-*.sh|validate-*.sh) ;;
+        *.test.mjs)
+            if [[ "$exclude_path" != "$SCRIPT_DIR/unit/"* || "${exclude_path#"$SCRIPT_DIR/unit/"}" == */* ]]; then
+                echo -e "${RED}Node suite must be directly under tests/unit/: $exclude_arg${NC}" >&2
+                exit 2
+            fi
+            ;;
         *)
-            echo -e "${RED}Excluded suite must be test-*.sh or validate-*.sh: $exclude_arg${NC}" >&2
+            echo -e "${RED}Excluded suite must be test-*.sh, validate-*.sh or unit/*.test.mjs: $exclude_arg${NC}" >&2
             exit 2
             ;;
     esac
@@ -1985,6 +2130,9 @@ fi
 if $FAIL_FAST; then
     echo -e "${BLUE}Fail-fast:${NC} enabled"
 fi
+if [[ "$JOBS" -gt 1 || -n "$SUITE_TIMEOUT" ]]; then
+    echo -e "${BLUE}Jobs:${NC} $JOBS${SUITE_TIMEOUT:+ (suite timeout ${SUITE_TIMEOUT}s)}"
+fi
 echo ""
 echo -e "${BLUE}Suites:${NC}"
 for suite in "${TEST_SUITES[@]}"; do
@@ -1999,7 +2147,8 @@ fi
 
 if [[ -n "$REPORT_JSONL" ]]; then
     # Suites may cd, so per-suite marker paths must be absolute.
-    [[ "$REPORT_JSONL" == /* ]] || REPORT_JSONL="$PWD/$REPORT_JSONL"
+    # Physical cwd: a logical $PWD through a user symlink would be refused below.
+    [[ "$REPORT_JSONL" == /* ]] || REPORT_JSONL="$(pwd -P)/$REPORT_JSONL"
     if ! report_is_valid_utf8 "$REPORT_JSONL"; then
         echo -e "${RED}Cannot represent non-UTF-8 --report-jsonl path in JSON: $REPORT_JSONL${NC}" >&2
         exit 2
@@ -2011,6 +2160,15 @@ if [[ -n "$REPORT_JSONL" ]]; then
             exit 2
         fi
     done
+    if [[ -L "$REPORT_JSONL" || -L "$REPORT_JSONL.cases" ]] ||
+       { [[ "$JOBS" -gt 1 || -n "$SUITE_TIMEOUT" ]] && [[ -L "$REPORT_JSONL.logs" ]]; }; then
+        echo -e "${RED}Cannot write --report-jsonl file (symlinks are refused): $REPORT_JSONL${NC}" >&2
+        exit 2
+    fi
+    if report_ancestor="$(report_symlink_ancestor "$REPORT_JSONL")"; then
+        echo -e "${RED}Cannot write --report-jsonl file (symlinks are refused; symlinked ancestor $report_ancestor): $REPORT_JSONL${NC}" >&2
+        exit 2
+    fi
     if [[ -e "$REPORT_JSONL" && ! -f "$REPORT_JSONL" ]]; then
         echo -e "${RED}Cannot write --report-jsonl file (not a regular file): $REPORT_JSONL${NC}" >&2
         exit 2
@@ -2028,6 +2186,23 @@ if [[ -n "$REPORT_JSONL" ]]; then
         exit 2
     fi
 fi
+# Bounded concurrency and per-suite deadlines run under one Python scheduler
+# that owns isolation, output buffering, teardown and signal re-raise. -I keeps
+# caller cwd modules and PYTHON* variables out of the scheduler.
+if [[ "$JOBS" -gt 1 || -n "$SUITE_TIMEOUT" ]]; then
+    if ! command -v python3 >/dev/null 2>&1; then
+        echo -e "${RED}--jobs > 1 and --suite-timeout require python3${NC}" >&2
+        exit 2
+    fi
+    parallel_args=(--jobs "$JOBS" --script-dir "$SCRIPT_DIR" --bash "bash"
+        --serial-file "$SCRIPT_DIR/serial-only-suites.txt")
+    [[ -z "$SUITE_TIMEOUT" ]] || parallel_args+=(--suite-timeout "$SUITE_TIMEOUT")
+    [[ -z "$REPORT_JSONL" ]] || parallel_args+=(--report-jsonl "$REPORT_JSONL")
+    ! $FAIL_FAST || parallel_args+=(--fail-fast)
+    exec python3 -I "$SCRIPT_DIR/helpers/parallel-suite-runner.py" "${parallel_args[@]}" \
+        -- "${TEST_SUITES[@]}"
+fi
+
 # A signal stops the in-flight suite; with a report, its record names the
 # stalled case before the runner exits 128+signal.
 RUNNER_TMP_DIR="$(umask 077 && mktemp -d "${TMPDIR:-/tmp}/octo-runner.XXXXXX" 2>/dev/null || true)"
@@ -2036,11 +2211,7 @@ trap 'report_signal 129' HUP
 trap 'report_signal 130' INT
 trap 'report_signal 143' TERM
 
-# Make discovered test scripts executable
-for suite in "${TEST_SUITES[@]}"; do
-    chmod +x "$suite"
-done
-
+# Suites run as `bash FILE` (or `node --test FILE`), so discovery and execution never chmod the tree.
 for suite in "${TEST_SUITES[@]}"; do
     [[ -z "$REPORT_SIGNAL" ]] || exit "$REPORT_SIGNAL"
     run_test_suite "$suite"

@@ -122,9 +122,14 @@ ${scenario_blocks[$i]}
         fi
     done
 
-    echo "$visible_content" > "$run_dir/scenarios-visible.md" || return 1
-    echo "$holdout_content" > "$run_dir/scenarios-holdout.md" || return 1
+    printf '%s\n' "$visible_content" > "$run_dir/scenarios-visible.md" || return 1
+    printf '%s\n' "$holdout_content" > "$run_dir/scenarios-holdout.md" || return 1
 
+    # The optional output variable names receive the exact bytes written above.
+    if [[ -n "${5:-}" && -n "${6:-}" ]]; then
+        printf -v "$5" '%s\n' "$visible_content"
+        printf -v "$6" '%s\n' "$holdout_content"
+    fi
     log INFO "Split complete: $run_dir/scenarios-visible.md ($visible_count), $run_dir/scenarios-holdout.md ($holdout_count)"
 }
 
@@ -169,6 +174,7 @@ _factory_validate_verdict_coverage() {
 run_holdout_tests() {
     local run_dir="$1"
     local holdout_file="$run_dir/scenarios-holdout.md"
+    local expected_spec="${3-}"
 
     if [[ ! -f "$holdout_file" ]]; then
         log ERROR "No holdout file found; evaluation is incomplete"
@@ -241,14 +247,18 @@ After all scenarios, output:
 
     # A failed provider may emit a diagnostic on stdout. Only keep successful,
     # nonempty output, and try the next provider after failures or empty results.
-    # Mandatory holdout evidence must never be summarized or truncated to fit.
+    # Both the holdout prompt and the evaluator reply must be complete.
     local eval_result="" evaluator
     for evaluator in agy codex claude; do
         eval_result=$(OCTOPUS_OVERSIZE_STRATEGY=fail run_agent_sync \
-            "$evaluator" "$holdout_prompt" "${TIMEOUT:-300}" "qa-reviewer" "factory" 2>/dev/null) ||
+            "$evaluator" "$holdout_prompt" "${TIMEOUT:-300}" "qa-reviewer" "factory" "" require-complete 2>/dev/null) ||
             eval_result=""
         if [[ ! -f "$holdout_file" ]] || ! cmp -s -- "$holdout_file" <(printf '%s' "$holdout_content"); then
             log ERROR "Factory holdout scenarios changed during evaluation: $holdout_file"
+            return 1
+        fi
+        if [[ $# -ge 3 ]] && ! _factory_saved_spec_matches "$run_dir/spec.md" "$expected_spec"; then
+            log ERROR "Cannot continue holdout evaluation without the saved Factory specification matching the original snapshot: $run_dir/spec.md"
             return 1
         fi
         if [[ "$eval_result" == *[![:space:]]* ]]; then
@@ -372,9 +382,21 @@ factory_run() {
     local archived_spec="$run_dir/spec.md"
     _factory_archive_spec "$spec_path" "$archived_spec" || return 1
 
+    local spec_content
+    # Keep trailing newlines in the snapshot used to validate later phases.
+    if [[ ! -f "$archived_spec" ]] || ! spec_content=$(cat -- "$archived_spec" && printf '.'); then
+        log ERROR "Could not read the saved Factory specification in $run_dir"
+        return 1
+    fi
+    spec_content=${spec_content%.}
+
     local maturity_result maturity_level maturity_sections maturity_json
     if ! maturity_result=$(assess_spec_maturity "$archived_spec"); then
         log ERROR "Could not assess Factory specification maturity: $archived_spec"
+        return 1
+    fi
+    if ! _factory_saved_spec_matches "$archived_spec" "$spec_content"; then
+        log ERROR "Factory has a missing or changed saved specification in $run_dir after assessing maturity"
         return 1
     fi
     maturity_level="${maturity_result%%|*}"
@@ -416,15 +438,11 @@ factory_run() {
         log ERROR "Failed to parse factory spec"
         return 1
     fi
-    echo -e "${GREEN}  ✓${NC} Satisfaction target: $satisfaction_target"
-
-    local spec_content
-    # Keep trailing newlines in the snapshot used to validate retries.
-    if [[ ! -f "$archived_spec" ]] || ! spec_content=$(cat -- "$archived_spec" && printf '.'); then
-        log ERROR "Could not read the saved Factory specification in $run_dir"
+    if ! _factory_saved_spec_matches "$archived_spec" "$spec_content"; then
+        log ERROR "Factory has a missing or changed saved specification in $run_dir after saving metadata"
         return 1
     fi
-    spec_content=${spec_content%.}
+    echo -e "${GREEN}  ✓${NC} Satisfaction target: $satisfaction_target"
 
     # Specification quality scoring can make the first provider request.
     if [[ "$ci_mode" != "true" ]] &&
@@ -480,19 +498,13 @@ factory_run() {
     # ── Phase 3: Split holdout ───────────────────────────────────────────
     echo ""
     echo -e "${YELLOW}[3/7]${NC} Splitting holdout scenarios (${holdout_ratio})..."
-    split_holdout_scenarios "$run_dir/scenarios-all.md" "$run_dir" "$holdout_ratio" "$scenarios" || return $?
+    local visible_snapshot holdout_snapshot
+    split_holdout_scenarios "$run_dir/scenarios-all.md" "$run_dir" "$holdout_ratio" "$scenarios" \
+        visible_snapshot holdout_snapshot || return $?
     local visible_count holdout_count
-    visible_count=$(grep -c '### Scenario' "$run_dir/scenarios-visible.md" 2>/dev/null) || visible_count=0
-    holdout_count=$(grep -c '### Scenario' "$run_dir/scenarios-holdout.md" 2>/dev/null) || holdout_count=0
+    visible_count=$(printf '%s' "$visible_snapshot" | grep -c '### Scenario') || visible_count=0
+    holdout_count=$(printf '%s' "$holdout_snapshot" | grep -c '### Scenario') || holdout_count=0
     echo -e "${GREEN}  ✓${NC} Visible: $visible_count, Holdout: $holdout_count"
-
-    # Retain the original split for evaluations after implementation and remediation.
-    local holdout_snapshot
-    if ! holdout_snapshot=$(cat -- "$run_dir/scenarios-holdout.md" && printf '.'); then
-        log ERROR "Could not read the original Factory holdout split in $run_dir"
-        return 1
-    fi
-    holdout_snapshot=${holdout_snapshot%.}
 
     if ! _factory_saved_spec_matches "$archived_spec" "$spec_content"; then
         log ERROR "Factory has a missing or changed saved specification in $run_dir before starting implementation"
@@ -503,13 +515,21 @@ factory_run() {
     echo ""
     echo -e "${YELLOW}[4/7]${NC} Running embrace workflow (4-phase implementation)..."
 
-    # Build augmented prompt with visible scenarios
-    local visible_scenarios
-    if [[ ! -f "$run_dir/scenarios-visible.md" ]] ||
-       ! visible_scenarios=$(<"$run_dir/scenarios-visible.md") || [[ -z "$visible_scenarios" ]]; then
-        log ERROR "Could not read visible Factory scenarios in $run_dir"
+    local visible_path="$run_dir/scenarios-visible.md"
+    local holdout_path="$run_dir/scenarios-holdout.md"
+    if [[ ! -f "$visible_path" ]] ||
+       ! cmp -s -- "$visible_path" <(printf '%s' "$visible_snapshot"); then
+        log ERROR "Saved visible Factory scenarios are missing or changed: $visible_path"
         return 1
     fi
+    if [[ ! -f "$holdout_path" ]] ||
+       ! cmp -s -- "$holdout_path" <(printf '%s' "$holdout_snapshot"); then
+        log ERROR "Saved Factory holdout scenarios are missing or changed: $holdout_path"
+        return 1
+    fi
+    # Keep the same prompt formatting and limit as the previous file read.
+    local visible_scenarios
+    visible_scenarios=$(printf '%s' "$visible_snapshot")
 
     local visible_scenario_limit=8000
     if [[ ${#visible_scenarios} -gt "$visible_scenario_limit" ]]; then
@@ -537,12 +557,17 @@ Implement the specification above. Ensure all visible test scenarios pass."
         unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
         return "$implementation_status"
     }
+    if ! _factory_saved_spec_matches "$archived_spec" "$spec_content"; then
+        log ERROR "Factory has a missing or changed saved specification in $run_dir before running holdout tests"
+        unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
+        return 1
+    fi
 
     # ── Phase 5: Holdout tests ───────────────────────────────────────────
     echo ""
     echo -e "${YELLOW}[5/7]${NC} Running holdout tests (blind evaluation)..."
     local holdout_score
-    holdout_score=$(run_holdout_tests "$run_dir" "$holdout_snapshot") || {
+    holdout_score=$(run_holdout_tests "$run_dir" "$holdout_snapshot" "$spec_content") || {
         local holdout_status=$?
         unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
         return "$holdout_status"
@@ -553,7 +578,7 @@ Implement the specification above. Ensure all visible test scenarios pass."
     echo ""
     echo -e "${YELLOW}[6/7]${NC} Scoring satisfaction..."
     local score_result
-    score_result=$(score_satisfaction "$run_dir" "$satisfaction_target" "$holdout_score") || {
+    score_result=$(score_satisfaction "$run_dir" "$satisfaction_target" "$holdout_score" "$spec_content") || {
         local scoring_status=$?
         unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
         return "$scoring_status"
@@ -565,7 +590,8 @@ Implement the specification above. Ensure all visible test scenarios pass."
 
     # ── Retry logic ──────────────────────────────────────────────────────
     local retry_count=0
-    while [[ "$verdict" == "FAIL" && $retry_count -lt $max_retries ]]; do
+    # The session parser accepts decimal integers, including leading zeros.
+    while [[ "$verdict" == "FAIL" ]] && (( retry_count < 10#$max_retries )); do
         # Verify the archived input before retiring the previous attempt's evidence.
         if ! _factory_saved_spec_matches "$archived_spec" "$spec_content"; then
             log ERROR "Cannot retry Factory with a missing or changed saved specification in $run_dir"
@@ -622,14 +648,19 @@ Focus on fixing the failing scenarios. Do NOT restart from scratch — improve t
             unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
             return "$implementation_status"
         }
+        if ! _factory_saved_spec_matches "$archived_spec" "$spec_content"; then
+            log ERROR "Factory has a missing or changed saved specification in $run_dir before running retry holdout tests"
+            unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
+            return 1
+        fi
 
         # Re-evaluate
-        holdout_score=$(run_holdout_tests "$run_dir" "$holdout_snapshot") || {
+        holdout_score=$(run_holdout_tests "$run_dir" "$holdout_snapshot" "$spec_content") || {
             local holdout_status=$?
             unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
             return "$holdout_status"
         }
-        score_result=$(score_satisfaction "$run_dir" "$satisfaction_target" "$holdout_score") || {
+        score_result=$(score_satisfaction "$run_dir" "$satisfaction_target" "$holdout_score" "$spec_content") || {
             local scoring_status=$?
             unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
             return "$scoring_status"
@@ -644,7 +675,8 @@ Focus on fixing the failing scenarios. Do NOT restart from scratch — improve t
     echo -e "${YELLOW}[7/7]${NC} Generating factory report..."
     # Provider dispatch is complete even if report publication fails.
     unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
-    generate_factory_report "$run_dir" "$satisfaction_target" "$composite" "$verdict" "$holdout_score" || {
+    generate_factory_report "$run_dir" "$satisfaction_target" "$composite" "$verdict" \
+        "$holdout_score" "$spec_content" || {
         log ERROR "Failed to publish the Factory report and completion state in $run_dir"
         return 1
     }

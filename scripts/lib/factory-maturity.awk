@@ -77,6 +77,16 @@ function clear_quote() {
     quote_containers = quote_paragraph = 0
     quote_fence = quote_html_end = ""
 }
+function enclosing_list_depth(indent, depth,    low, mid) {
+    # Indentation grows at each level. Keep the stack for lazy continuations.
+    low = 0
+    while (low < depth) {
+        mid = int((low + depth + 1) / 2)
+        if (indent >= list_indents[mid]) low = mid
+        else depth = mid - 1
+    }
+    return low
+}
 # Remove indentation by columns, leaving any unused portion of a tab.
 function skip_columns(text, width, column,    target, pos) {
     target = column + width
@@ -124,7 +134,10 @@ function quoted_paragraph(text, column,    matched, marker_pos, indent, width, p
         marker_end = list_marker_end(text, 1)
         sibling = marker_end && quote_indents[matched + 1] &&
             substr(text, marker_end - 1, 1) == quote_list_markers[matched + 1]
-        if (quote_paragraph && text != "" && !sibling && (indent >= 4 || lazy_quote_text(text))) return 1
+        # A marker in the matched parent starts a block there. The old
+        # paragraph belongs to the missing container, so it cannot prevent it.
+        if (quote_paragraph && text != "" && !sibling &&
+            (indent >= 4 || (!marker_end && lazy_quote_text(text)))) return 1
         quote_containers = matched
         quote_fence = quote_html_end = ""
     }
@@ -216,8 +229,7 @@ BEGIN {
         next
     }
     blank_item = 0
-    enclosing_depth = list_depth
-    while (enclosing_depth && indent < list_indents[enclosing_depth]) enclosing_depth--
+    enclosing_depth = enclosing_list_depth(indent, list_depth)
     list_indent = enclosing_depth ? list_indents[enclosing_depth] : 0
     # Outdenting from a list item also ends its open fence or comment.
     if (indent < block_indent) fence = html_end = ""
@@ -251,7 +263,7 @@ BEGIN {
     can_interrupt = first_marker_end && first_content <= line_length &&
         (first_marker ~ /[-+*]/ || substr(line, 1, first_marker_end - 2) + 0 == 1)
     # A type 7 HTML tag cannot interrupt a lazy quote continuation.
-    if (quote_paragraph && line !~ /^>/ && !sibling && !can_interrupt && thematic > 1 &&
+    if (quote_paragraph && line !~ /^>/ && !first_marker_end && thematic > 1 &&
         !atx_heading(line) && fence_marker(line) == "" && html_block_end(line, 1) == "") next
     if (line !~ /^>/) clear_quote()
     # An outdented paragraph continuation can still belong to its list item.
