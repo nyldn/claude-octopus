@@ -1014,6 +1014,36 @@ test('validate-plugin-assembly.py rejects folded newline names, commented droid 
         );
         const res4 = runVpa(r4);
         assert.equal(res4.status, 0, `dedented comment after block scalar must pass: ${res4.stderr}`);
+
+        // 5. Unterminated quoted scalar must fail assembly instead of assembling partial text.
+        const r5 = mkBase('unterminated-quote');
+        fs.writeFileSync(
+            path.join(r5, 'skills', 'demo', 'SKILL.md'),
+            '---\nname: demo\ndescription: "Valid"\ndisable-model-invocation: "tr\\\n  ue\n---\n',
+        );
+        const res5 = runVpa(r5);
+        assert.notEqual(res5.status, 0, 'unterminated quoted scalar must fail assembly');
+        assert.match(res5.stderr, /unterminated quoted frontmatter scalar/);
+
+        // 6. Block scalar preserves content indentation beyond block_indent (`|2-` with 4 spaces -> "  demo" fails, 2 spaces passes).
+        const r6a = mkBase('block-extra-indent');
+        fs.mkdirSync(path.join(r6a, 'agents', 'personas'), { recursive: true });
+        fs.writeFileSync(
+            path.join(r6a, 'agents', 'personas', 'demo.md'),
+            '---\nname: |2-\n    demo\ndescription: Agent\n---\n',
+        );
+        const res6a = runVpa(r6a);
+        assert.notEqual(res6a.status, 0, 'block scalar name with extra content indentation must fail kebab-case');
+        assert.match(res6a.stderr, /name must be kebab-case/);
+
+        const r6b = mkBase('block-exact-indent');
+        fs.mkdirSync(path.join(r6b, 'agents', 'personas'), { recursive: true });
+        fs.writeFileSync(
+            path.join(r6b, 'agents', 'personas', 'demo.md'),
+            '---\nname: |2-\n  demo\ndescription: Agent\n---\n',
+        );
+        const res6b = runVpa(r6b);
+        assert.equal(res6b.status, 0, `block scalar name at exact block_indent must pass: ${res6b.stderr}`);
     } finally {
         fs.rmSync(scratch, { recursive: true, force: true });
     }

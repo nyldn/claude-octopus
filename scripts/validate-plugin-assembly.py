@@ -98,6 +98,8 @@ def extract_frontmatter(text: str) -> tuple[dict[str, str], str | None]:
             continue
 
         if re.match(r"^[A-Za-z0-9_-]+:", line):
+            if current_kind == "quoted":
+                return {}, "unterminated quoted frontmatter scalar"
             key, raw_value = line.split(":", 1)
             key = key.strip()
             raw_stripped = raw_value.strip()
@@ -149,12 +151,12 @@ def extract_frontmatter(text: str) -> tuple[dict[str, str], str | None]:
             elif block_pending:
                 if block_indent is None:
                     block_indent = leading_spaces
-                meta[current_key] = cont
+                meta[current_key] = raw[block_indent:]
                 block_pending = False
             elif current_kind == "block":
-                if cont:
-                    sep = "\n" * blank_run if blank_run > 0 else " "
-                    meta[current_key] = f"{meta[current_key]}{sep}{cont}"
+                block_text = raw[block_indent:] if block_indent is not None else cont
+                sep = "\n" * blank_run if blank_run > 0 else " "
+                meta[current_key] = f"{meta[current_key]}{sep}{block_text}"
             elif current_kind == "plain":
                 if not meta[current_key] and cont.startswith(('"', "'")):
                     quote_char = cont[0]
@@ -173,6 +175,9 @@ def extract_frontmatter(text: str) -> tuple[dict[str, str], str | None]:
                         sep = "\n" * blank_run if blank_run > 0 else " "
                         meta[current_key] = f"{meta[current_key]}{sep}{cont}" if meta[current_key] else cont
             blank_run = 0
+
+    if current_kind == "quoted":
+        return {}, "unterminated quoted frontmatter scalar"
 
     return meta, None
 

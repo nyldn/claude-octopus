@@ -472,6 +472,8 @@ export function parseSkillFrontmatterJs(raw) {
      */
     const readScalar = (key) => {
         const prefixRe = new RegExp(`^${key}:(?:[ \\t]*(.*))?$`);
+        /** @type {{ value: string, kind: 'plain' | 'quoted' | 'block' } | null} */
+        let lastResult = null;
         for (let i = 0; i < lines.length; i += 1) {
             const match = lines[i].match(prefixRe);
             if (!match) {
@@ -483,7 +485,8 @@ export function parseSkillFrontmatterJs(raw) {
                 if (!/^[>|](?:[+-]?[1-9]?|[1-9]?[+-]?)$/.test(headerNoComment)) {
                     return null;
                 }
-                return { value: parseYamlBlockScalar(lines, i, headerNoComment), kind: 'block' };
+                lastResult = { value: parseYamlBlockScalar(lines, i, headerNoComment), kind: 'block' };
+                continue;
             }
 
             let val = rest;
@@ -494,6 +497,8 @@ export function parseSkillFrontmatterJs(raw) {
             }
             const isClosed = () => (quotedDouble && extractClosedQuotedScalar(val, '"') !== null)
                 || (quotedSingle && extractClosedQuotedScalar(val, "'") !== null);
+            let consumedTo = i;
+            let parsedBlock = false;
             if (!isClosed()) {
                 let blankRun = 0;
                 for (let j = i + 1; j < lines.length; j += 1) {
@@ -513,13 +518,16 @@ export function parseSkillFrontmatterJs(raw) {
                     if (!quotedDouble && !quotedSingle && trimmed.startsWith('#')) {
                         break;
                     }
+                    consumedTo = j;
                     if (val === '') {
                         const nextHeader = trimYamlHorizontalEnd(trimmed.replace(/[ \t]+#.*$/, ''));
                         if (nextHeader.startsWith('|') || nextHeader.startsWith('>')) {
                             if (!/^[>|](?:[+-]?[1-9]?|[1-9]?[+-]?)$/.test(nextHeader)) {
                                 return null;
                             }
-                            return { value: parseYamlBlockScalar(lines, j, nextHeader), kind: 'block' };
+                            lastResult = { value: parseYamlBlockScalar(lines, j, nextHeader), kind: 'block' };
+                            parsedBlock = true;
+                            break;
                         }
                         val = trimmed;
                         quotedDouble = val.startsWith('"');
@@ -547,6 +555,10 @@ export function parseSkillFrontmatterJs(raw) {
                     }
                 }
             }
+            i = consumedTo;
+            if (parsedBlock) {
+                continue;
+            }
             if (quotedDouble) {
                 const inner = extractClosedQuotedScalar(val, '"');
                 if (inner === null) {
@@ -556,18 +568,20 @@ export function parseSkillFrontmatterJs(raw) {
                 if (decoded === null) {
                     return null;
                 }
-                return { value: decoded, kind: 'quoted' };
+                lastResult = { value: decoded, kind: 'quoted' };
+                continue;
             }
             if (quotedSingle) {
                 const inner = extractClosedQuotedScalar(val, "'");
                 if (inner === null) {
                     return null;
                 }
-                return { value: inner.replace(/''/g, "'"), kind: 'quoted' };
+                lastResult = { value: inner.replace(/''/g, "'"), kind: 'quoted' };
+                continue;
             }
-            return { value: val, kind: 'plain' };
+            lastResult = { value: val, kind: 'plain' };
         }
-        return null;
+        return lastResult;
     };
 
     const nameRaw = readScalar('name');
@@ -1122,6 +1136,25 @@ test('portable-skills/ stays within size budgets, matches codex-skills/ coverage
             );
             assert.throws(() => assertPortableSkillsBudget(badDmiDir, null), /disable-model-invocation: true/);
         }
+        // Duplicate keys follow YAML/PyYAML last-key-wins semantics in both orders on both parser paths.
+        const dupShortThenLongDir = path.join(scratch, 'dup-short-then-long');
+        fs.mkdirSync(path.join(dupShortThenLongDir, 'demo-skill'), { recursive: true });
+        fs.writeFileSync(
+            path.join(dupShortThenLongDir, 'demo-skill', 'SKILL.md'),
+            `---\nname: demo-skill\ndescription: Short\ndescription: "${'a'.repeat(1025)}"\ndisable-model-invocation: true\n---\n\nBody.\n`,
+            'utf8',
+        );
+        assert.throws(() => assertPortableSkillsBudget(dupShortThenLongDir, null), /description length 1025 exceeds limit/);
+
+        const dupLongThenShortDir = path.join(scratch, 'dup-long-then-short');
+        fs.mkdirSync(path.join(dupLongThenShortDir, 'demo-skill'), { recursive: true });
+        fs.writeFileSync(
+            path.join(dupLongThenShortDir, 'demo-skill', 'SKILL.md'),
+            `---\nname: demo-skill\ndescription: "${'a'.repeat(1025)}"\ndescription: Short\ndisable-model-invocation: true\n---\n\nBody.\n`,
+            'utf8',
+        );
+        assert.doesNotThrow(() => assertPortableSkillsBudget(dupLongThenShortDir, null));
+
         assert.throws(
             () => parseFrontmattersWithPyYaml(['name: demo\ndescription: ok\n'], {
                 spawnFn: () => ({ status: 1, stdout: '', stderr: 'boom' }),
