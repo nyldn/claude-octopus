@@ -717,13 +717,15 @@ export function shellSingleQuote(value) {
 
 /**
  * Resolve the Tier 3 base directory and relative target path without touching disk.
+ * Honors an absolute XDG_CONFIG_HOME override for user targets under ~/.config/.
  * @param {import('./generate-compatibility-table.mjs').AdapterEntry} adapter
  * @param {'project' | 'user'} scope
  * @param {string} projectDir
  * @param {string} homeDir
+ * @param {NodeJS.ProcessEnv} [env]
  * @returns {{ baseDir: string, relPath: string }}
  */
-function resolveTier3TargetParts(adapter, scope, projectDir, homeDir) {
+function resolveTier3TargetParts(adapter, scope, projectDir, homeDir, env = process.env) {
     if (!adapter.rule_target) {
         throw new Error(`Adapter ${adapter.id} does not declare a rule_target`);
     }
@@ -737,6 +739,12 @@ function resolveTier3TargetParts(adapter, scope, projectDir, homeDir) {
     if (!userTarget.startsWith('~/')) {
         throw new Error(`Unsupported user rule_target format for ${adapter.id}: ${userTarget}`);
     }
+    if (userTarget.startsWith('~/.config/')) {
+        const rawXdg = typeof env.XDG_CONFIG_HOME === 'string' ? env.XDG_CONFIG_HOME : '';
+        if (rawXdg && path.isAbsolute(rawXdg)) {
+            return { baseDir: rawXdg, relPath: userTarget.slice('~/.config/'.length) };
+        }
+    }
     return { baseDir: homeDir, relPath: userTarget.slice(2) };
 }
 
@@ -746,10 +754,11 @@ function resolveTier3TargetParts(adapter, scope, projectDir, homeDir) {
  * @param {'project' | 'user'} scope
  * @param {string} projectDir
  * @param {string} homeDir
+ * @param {NodeJS.ProcessEnv} [env]
  * @returns {string}
  */
-export function resolveTier3TargetPath(adapter, scope, projectDir, homeDir) {
-    const parts = resolveTier3TargetParts(adapter, scope, projectDir, homeDir);
+export function resolveTier3TargetPath(adapter, scope, projectDir, homeDir, env = process.env) {
+    const parts = resolveTier3TargetParts(adapter, scope, projectDir, homeDir, env);
     return resolveContainedTargetPath(parts.baseDir, parts.relPath);
 }
 
@@ -1347,16 +1356,31 @@ export function inspectHostAdapter(root, rawHost, opts = {}) {
     }
 
     if (adapter.tier === 3 && adapter.rule_target) {
+        let expectedBlock = null;
+        try {
+            const portableAbs = resolveRepoRelativePath(resolvedRoot, adapter.context_file || registry.portable_instructions);
+            expectedBlock = renderRuleBlock(fs.readFileSync(portableAbs, 'utf8'), resolvedRoot);
+        } catch (e) {
+            checks.push({
+                name: 'host-adapter-rule',
+                category: 'installation',
+                status: 'fail',
+                message: `${adapter.name} portable instruction source is unreadable`,
+                detail: e instanceof Error ? e.message : String(e),
+            });
+            return { host: adapter.id, checks };
+        }
+
         /**
          * Inspect one Tier 3 scope target using the same anchored containment,
          * non-blocking UTF-8 reader, and standalone-line marker parser as adapt.
          * @param {'project' | 'user'} targetScope
-         * @returns {{ state: 'absent' | 'valid' | 'malformed' | 'unusable', targetPath: string, reason?: string }}
+         * @returns {{ state: 'absent' | 'valid' | 'stale' | 'malformed' | 'unusable', targetPath: string, reason?: string }}
          */
         const inspectScopeTarget = (targetScope) => {
             let parts;
             try {
-                parts = resolveTier3TargetParts(adapter, targetScope, projectDir, homeDir);
+                parts = resolveTier3TargetParts(adapter, targetScope, projectDir, homeDir, env);
             } catch (e) {
                 return { state: 'unusable', targetPath: '', reason: e instanceof Error ? e.message : String(e) };
             }
@@ -1368,7 +1392,11 @@ export function inspectHostAdapter(root, rawHost, opts = {}) {
                     }
                     const parsed = parseAdapterMarkers(file.content);
                     if (parsed.state === 'valid') {
-                        return { state: 'valid', targetPath: anchored.displayPath };
+                        const spliced = spliceRuleBlock(file.content, expectedBlock);
+                        return {
+                            state: spliced.action === 'unchanged' ? 'valid' : 'stale',
+                            targetPath: anchored.displayPath,
+                        };
                     }
                     if (parsed.state === 'malformed') {
                         return { state: 'malformed', targetPath: anchored.displayPath, reason: parsed.reason };
@@ -1419,6 +1447,22 @@ export function inspectHostAdapter(root, rawHost, opts = {}) {
                 message: `${adapter.name} user rule file has malformed adapter markers`,
                 detail: userState.reason || userState.targetPath || adapter.rule_target.user || '',
             });
+        } else if (projectState.state === 'stale') {
+            checks.push({
+                name: 'host-adapter-rule',
+                category: 'installation',
+                status: 'warn',
+                message: `${adapter.name} project rule file is out of date`,
+                detail: `Run: octopus adapt ${adapter.id} --project (target: ${projectState.targetPath || adapter.rule_target.project})`,
+            });
+        } else if (userState.state === 'stale') {
+            checks.push({
+                name: 'host-adapter-rule',
+                category: 'installation',
+                status: 'warn',
+                message: `${adapter.name} user rule file is out of date`,
+                detail: `Run: octopus adapt ${adapter.id} --user (target: ${userState.targetPath || adapter.rule_target.user || ''})`,
+            });
         } else if (projectState.state === 'valid') {
             checks.push({
                 name: 'host-adapter-rule',
@@ -1436,12 +1480,15 @@ export function inspectHostAdapter(root, rawHost, opts = {}) {
                 detail: userState.targetPath || adapter.rule_target.user || '',
             });
         } else {
+            const userHint = adapter.rule_target.user
+                ? ` or --user (${adapter.rule_target.user})`
+                : '';
             checks.push({
                 name: 'host-adapter-rule',
                 category: 'installation',
                 status: 'info',
                 message: `${adapter.name} rule file not yet installed`,
-                detail: `Run: octopus adapt ${adapter.id} --project (target: ${adapter.rule_target.project})`,
+                detail: `Run: octopus adapt ${adapter.id} --project (target: ${adapter.rule_target.project})${userHint}`,
             });
         }
     }
@@ -1552,7 +1599,8 @@ export function main(argv, io = {}) {
     const out = io.stdout || ((s) => process.stdout.write(s));
     const err = io.stderr || ((s) => process.stderr.write(s));
     const cwd = io.cwd || process.cwd();
-    const homeDir = io.homeDir || process.env.HOME || os.homedir();
+    const env = io.env || process.env;
+    const homeDir = io.homeDir || env.HOME || os.homedir();
 
     let root = DEFAULT_ROOT;
     let projectDir = cwd;
@@ -1654,7 +1702,7 @@ export function main(argv, io = {}) {
 
     if (doctorHost !== null) {
         try {
-            const report = inspectHostAdapter(physicalRoot, doctorHost, { projectDir, homeDir });
+            const report = inspectHostAdapter(physicalRoot, doctorHost, { projectDir, homeDir, env });
             if (jsonMode) {
                 out(`${JSON.stringify(report, null, 2)}\n`);
             } else if (tsvMode) {
@@ -1746,7 +1794,7 @@ export function main(argv, io = {}) {
                     `Kilo blocks project-scoped skill paths outside the project root (${sources.skillsPath} is outside ${resolveNearestRealPath(projectDir)}); run "octopus adapt kilo --user" instead to configure ~/.config/kilo/opencode.json`,
                 );
             }
-            const parts = resolveOpencodeTargetParts(effectiveScope, projectDir, homeDir, requestedHost, process.env);
+            const parts = resolveOpencodeTargetParts(effectiveScope, projectDir, homeDir, requestedHost, env);
             outcome = withAnchoredTarget(parts.baseDir, parts.relPath, { createDirs: !dryRun }, (anchored) => {
                 const existing = readExistingRegularFileUtf8(anchored);
                 const next = mergeOpencodeConfig(existing.content, {
@@ -1848,7 +1896,7 @@ export function main(argv, io = {}) {
     // Tier 3: marker-delimited rule file (project or user scope).
     let targetParts;
     try {
-        targetParts = resolveTier3TargetParts(adapter, effectiveScope, projectDir, homeDir);
+        targetParts = resolveTier3TargetParts(adapter, effectiveScope, projectDir, homeDir, env);
     } catch (e) {
         err(`Error: ${e instanceof Error ? e.message : String(e)}\n`);
         return 1;

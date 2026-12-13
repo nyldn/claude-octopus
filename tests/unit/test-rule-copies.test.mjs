@@ -1,0 +1,356 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import {
+    ADAPTER_BEGIN_MARKER,
+    ADAPTER_END_MARKER,
+    inspectHostAdapter,
+    main as adaptMain,
+    renderRuleBlock,
+    resolveTier3TargetPath,
+    spliceRuleBlock,
+} from '../../scripts/adapt.mjs';
+import { loadAdapterRegistry, validateAdapterRegistry } from '../../scripts/generate-compatibility-table.mjs';
+
+const ROOT = path.resolve(fileURLToPath(new URL('../../', import.meta.url)));
+const OCTOPUS_BIN = path.join(ROOT, 'bin', 'octopus');
+
+const EXPECTED_TIER3_HOSTS = [
+    { id: 'windsurf', project: '.windsurf/rules/octopus.md', user: null, xdg: false },
+    { id: 'cline', project: '.clinerules/octopus.md', user: null, xdg: false },
+    { id: 'antigravity', project: '.agent/rules/octopus.md', user: '~/.gemini/antigravity/rules/octopus.md', xdg: false },
+    { id: 'goose', project: '.goosehints', user: '~/.config/goose/.goosehints', xdg: true },
+    { id: 'kiro', project: '.kiro/steering/octopus.md', user: '~/.kiro/steering/octopus.md', xdg: false },
+    { id: 'zed', project: '.rules', user: null, xdg: false },
+    { id: 'amp', project: 'AGENTS.md', user: '~/.config/amp/AGENTS.md', xdg: true },
+    { id: 'junie', project: '.junie/guidelines.md', user: null, xdg: false },
+    { id: 'jules', project: 'AGENTS.md', user: null, xdg: false },
+];
+
+/**
+ * Build a clean environment isolated from ambient HOME/XDG/plugin overrides.
+ * @param {Record<string, string | undefined>} extra
+ * @returns {NodeJS.ProcessEnv}
+ */
+function cleanEnv(extra = {}) {
+    const env = { ...process.env };
+    for (const key of ['CLAUDE_PLUGIN_ROOT', 'CODEX_PLUGIN_ROOT', 'OCTOPUS_PLUGIN_ROOT', 'XDG_CONFIG_HOME']) {
+        delete env[key];
+    }
+    return { ...env, ...extra };
+}
+
+/**
+ * Run adapt.mjs in-process with captured stdout/stderr for fast coverage across all 9 hosts.
+ * @param {string[]} argv
+ * @param {{ cwd: string, homeDir: string, env?: NodeJS.ProcessEnv }} io
+ */
+function runAdaptInProcess(argv, io) {
+    let stdout = '';
+    let stderr = '';
+    const status = adaptMain(argv, {
+        cwd: io.cwd,
+        homeDir: io.homeDir,
+        env: io.env || cleanEnv({ HOME: io.homeDir }),
+        stdout: (chunk) => { stdout += chunk; },
+        stderr: (chunk) => { stderr += chunk; },
+    });
+    return { status, stdout, stderr };
+}
+
+test('all 9 Tier 3 hosts are implemented as static hook-free marker-block adapters in config/adapters.json', () => {
+    const registry = loadAdapterRegistry(ROOT);
+    assert.doesNotThrow(() => validateAdapterRegistry(ROOT, registry));
+
+    const tier3 = registry.adapters.filter((a) => a.tier === 3);
+    assert.deepEqual(
+        tier3.map((a) => a.id),
+        EXPECTED_TIER3_HOSTS.map((h) => h.id),
+        'Tier 3 adapter order and host roster must match the 9 rule-file hosts',
+    );
+
+    for (const spec of EXPECTED_TIER3_HOSTS) {
+        const entry = tier3.find((a) => a.id === spec.id);
+        assert.ok(entry, `missing Tier 3 adapter: ${spec.id}`);
+        assert.equal(entry.implemented, true, `${spec.id} must be marked implemented=true`);
+        assert.equal(entry.status, 'static', `${spec.id} must have status=static (never verified or planned)`);
+        assert.equal(entry.integration_mode, 'rule-file', `${spec.id} must use integration_mode=rule-file`);
+        assert.equal(entry.bundled_hooks, false, `${spec.id} must not bundle hooks`);
+        assert.equal(entry.hooks_manifest, null, `${spec.id} must set hooks_manifest=null`);
+        assert.deepEqual(entry.manifest_paths, [], `${spec.id} must not ship static manifest files`);
+        assert.equal(entry.context_file, 'portable/OCTOPUS.md', `${spec.id} must source portable/OCTOPUS.md`);
+        assert.deepEqual(entry.rule_target, {
+            project: spec.project,
+            user: spec.user,
+            format: 'marker-block',
+        });
+    }
+
+    const listRun = runAdaptInProcess(['--list'], { cwd: ROOT, homeDir: os.tmpdir() });
+    assert.equal(listRun.status, 0, listRun.stderr);
+    for (const spec of EXPECTED_TIER3_HOSTS) {
+        assert.match(listRun.stdout, new RegExp(`- ${spec.id}\\s+.*\\[static\\]`), `--list must show ${spec.id} as [static]`);
+    }
+});
+
+test('all 9 Tier 3 hosts support idempotent project create, stale warning, refresh update, and dry-run isolation', () => {
+    const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'octo-tier3-proj-'));
+    const realRoot = fs.realpathSync(ROOT);
+    try {
+        for (const spec of EXPECTED_TIER3_HOSTS) {
+            const projDir = path.join(scratch, `proj-${spec.id}`);
+            const homeDir = path.join(scratch, `home-${spec.id}`);
+            fs.mkdirSync(projDir, { recursive: true });
+            fs.mkdirSync(homeDir, { recursive: true });
+            const env = cleanEnv({ HOME: homeDir });
+            const expectedTarget = path.join(fs.realpathSync(projDir), ...spec.project.split('/'));
+
+            // Initial doctor reports info before installation.
+            const beforeDoc = inspectHostAdapter(ROOT, spec.id, { projectDir: projDir, homeDir, env });
+            const beforeRule = beforeDoc.checks.find((c) => c.name === 'host-adapter-rule');
+            assert.equal(beforeRule?.status, 'info', `${spec.id}: expected info before adapt`);
+
+            // Dry-run reports create without creating parent directories or files.
+            const dryRes = runAdaptInProcess([spec.id, '--project', '--dry-run', '--json'], { cwd: projDir, homeDir, env });
+            assert.equal(dryRes.status, 0, `${spec.id} dry-run failed: ${dryRes.stderr}`);
+            const dryJson = JSON.parse(dryRes.stdout);
+            assert.equal(dryJson.host, spec.id);
+            assert.equal(dryJson.tier, 3);
+            assert.equal(dryJson.status, 'static');
+            assert.equal(dryJson.bundled_hooks, false);
+            assert.equal(dryJson.action, 'create');
+            assert.equal(dryJson.written, false);
+            assert.equal(dryJson.target_path, expectedTarget);
+            assert.equal(fs.existsSync(expectedTarget), false, `${spec.id} dry-run must not create target file`);
+
+            // Create writes marker-delimited rule file with resolved Octopus root and zero symlinks.
+            const createRes = runAdaptInProcess([spec.id, '--project', '--json'], { cwd: projDir, homeDir, env });
+            assert.equal(createRes.status, 0, `${spec.id} create failed: ${createRes.stderr}`);
+            const createJson = JSON.parse(createRes.stdout);
+            assert.equal(createJson.action, 'create');
+            assert.equal(createJson.written, true);
+            assert.equal(createJson.target_path, expectedTarget);
+            assert.equal(fs.lstatSync(expectedTarget).isFile(), true, `${spec.id} target must be a regular file`);
+            assert.equal(fs.lstatSync(expectedTarget).isSymbolicLink(), false, `${spec.id} target must never be a symlink`);
+
+            const firstContent = fs.readFileSync(expectedTarget, 'utf8');
+            assert.ok(firstContent.startsWith(`${ADAPTER_BEGIN_MARKER}\n`), `${spec.id} must start with begin marker`);
+            assert.ok(firstContent.endsWith(`${ADAPTER_END_MARKER}\n`), `${spec.id} must end with end marker`);
+            assert.ok(firstContent.includes(realRoot), `${spec.id} must substitute resolved Octopus root`);
+            assert.equal(firstContent.includes('<OCTOPUS_ROOT>'), false, `${spec.id} must not leave raw <OCTOPUS_ROOT>`);
+
+            // Doctor passes after adapt.
+            const passDoc = inspectHostAdapter(ROOT, spec.id, { projectDir: projDir, homeDir, env });
+            const passRule = passDoc.checks.find((c) => c.name === 'host-adapter-rule');
+            assert.equal(passRule?.status, 'pass', `${spec.id}: doctor must pass after adapt`);
+
+            // Second run is strictly idempotent (unchanged, written=false, byte-identical).
+            const secondRes = runAdaptInProcess([spec.id, '--project', '--json'], { cwd: projDir, homeDir, env });
+            assert.equal(secondRes.status, 0, `${spec.id} second run failed: ${secondRes.stderr}`);
+            const secondJson = JSON.parse(secondRes.stdout);
+            assert.equal(secondJson.action, 'unchanged');
+            assert.equal(secondJson.written, false);
+            assert.equal(fs.readFileSync(expectedTarget, 'utf8'), firstContent);
+
+            // Stale managed block (e.g. old Octopus root) triggers doctor warn, and re-adapt refreshes it.
+            const staleContent = `# Team Header\n\n${ADAPTER_BEGIN_MARKER}\nOld path /moved/octopus\n${ADAPTER_END_MARKER}\n\n# Team Footer\n`;
+            fs.writeFileSync(expectedTarget, staleContent, 'utf8');
+            const staleDoc = inspectHostAdapter(ROOT, spec.id, { projectDir: projDir, homeDir, env });
+            const staleRule = staleDoc.checks.find((c) => c.name === 'host-adapter-rule');
+            assert.equal(staleRule?.status, 'warn', `${spec.id}: stale managed block must report warn in doctor`);
+            assert.match(staleRule?.message || '', /out of date/i);
+
+            const refreshRes = runAdaptInProcess([spec.id, '--project', '--json'], { cwd: projDir, homeDir, env });
+            assert.equal(refreshRes.status, 0, `${spec.id} refresh failed: ${refreshRes.stderr}`);
+            const refreshJson = JSON.parse(refreshRes.stdout);
+            assert.equal(refreshJson.action, 'update');
+            assert.equal(refreshJson.written, true);
+            const refreshed = fs.readFileSync(expectedTarget, 'utf8');
+            assert.ok(refreshed.startsWith('# Team Header\n\n'), `${spec.id}: header prose must survive refresh`);
+            assert.ok(refreshed.endsWith('\n# Team Footer\n'), `${spec.id}: footer prose must survive refresh`);
+            assert.equal(refreshed.includes('/moved/octopus'), false, `${spec.id}: stale body must be replaced`);
+
+            const refreshedDoc = inspectHostAdapter(ROOT, spec.id, { projectDir: projDir, homeDir, env });
+            assert.equal(refreshedDoc.checks.find((c) => c.name === 'host-adapter-rule')?.status, 'pass');
+        }
+    } finally {
+        fs.rmSync(scratch, { recursive: true, force: true });
+    }
+});
+
+test('Tier 3 --user scope works for Antigravity, Goose, Kiro, and Amp (with verbatim XDG_CONFIG_HOME) and fails closed for project-only hosts', () => {
+    const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'octo-tier3-user-'));
+    const registry = loadAdapterRegistry(ROOT);
+    try {
+        const projDir = path.join(scratch, 'proj');
+        const homeDir = path.join(scratch, 'home');
+        fs.mkdirSync(projDir, { recursive: true });
+        fs.mkdirSync(homeDir, { recursive: true });
+        const realHome = fs.realpathSync(homeDir);
+        const baseEnv = cleanEnv({ HOME: homeDir });
+
+        // Project-only hosts fail closed on --user without creating any file.
+        for (const spec of EXPECTED_TIER3_HOSTS.filter((h) => h.user === null)) {
+            const res = runAdaptInProcess([spec.id, '--user', '--json'], { cwd: projDir, homeDir, env: baseEnv });
+            assert.equal(res.status, 1, `${spec.id} --user must fail closed`);
+            assert.match(res.stderr, /does not support --user scope/i);
+        }
+
+        // User-supporting hosts write to HOME targets by default and pass doctor --host.
+        for (const spec of EXPECTED_TIER3_HOSTS.filter((h) => h.user !== null)) {
+            const rel = spec.user.slice(2);
+            const expectedPath = path.join(realHome, ...rel.split('/'));
+            const res = runAdaptInProcess([spec.id, '--user', '--json'], { cwd: projDir, homeDir, env: baseEnv });
+            assert.equal(res.status, 0, `${spec.id} --user failed: ${res.stderr}`);
+            const json = JSON.parse(res.stdout);
+            assert.equal(json.scope, 'user');
+            assert.equal(json.action, 'create');
+            assert.equal(json.written, true);
+            assert.equal(json.target_path, expectedPath);
+            assert.equal(fs.existsSync(expectedPath), true);
+
+            const doc = inspectHostAdapter(ROOT, spec.id, { projectDir: projDir, homeDir, env: baseEnv });
+            assert.equal(doc.checks.find((c) => c.name === 'host-adapter-rule')?.status, 'pass');
+
+            // Stale user rule file warns even when project rule file is freshly adapted.
+            const projRes = runAdaptInProcess([spec.id, '--project', '--json'], { cwd: projDir, homeDir, env: baseEnv });
+            assert.equal(projRes.status, 0, projRes.stderr);
+            fs.writeFileSync(expectedPath, `${ADAPTER_BEGIN_MARKER}\nold user block\n${ADAPTER_END_MARKER}\n`, 'utf8');
+            const staleUserDoc = inspectHostAdapter(ROOT, spec.id, { projectDir: projDir, homeDir, env: baseEnv });
+            const staleRule = staleUserDoc.checks.find((c) => c.name === 'host-adapter-rule');
+            assert.equal(staleRule?.status, 'warn', `${spec.id}: stale user rule must warn even when project rule is valid`);
+            assert.match(staleRule?.message || '', /user rule file is out of date/i);
+            fs.rmSync(path.join(projDir, ...spec.project.split('/')), { force: true });
+            fs.rmSync(expectedPath, { force: true });
+        }
+
+        // Absolute XDG_CONFIG_HOME (including trailing space) overrides ~/.config/ for goose and amp,
+        // while antigravity and kiro stay under HOME, and non-absolute values fall back to HOME/.config/.
+        const xdgDir = path.join(scratch, 'xdg-space ');
+        fs.mkdirSync(xdgDir, { recursive: true });
+        const realXdg = fs.realpathSync(xdgDir);
+        const xdgEnv = cleanEnv({ HOME: homeDir, XDG_CONFIG_HOME: xdgDir });
+
+        for (const spec of EXPECTED_TIER3_HOSTS.filter((h) => h.xdg)) {
+            const xdgRel = spec.user.slice('~/.config/'.length);
+            const expectedXdgPath = path.join(realXdg, ...xdgRel.split('/'));
+            const homeFallbackPath = path.join(realHome, ...spec.user.slice(2).split('/'));
+            const adapter = registry.adapters.find((a) => a.id === spec.id);
+            assert.equal(resolveTier3TargetPath(adapter, 'user', projDir, homeDir, xdgEnv), expectedXdgPath);
+
+            const writeRes = runAdaptInProcess([spec.id, '--user', '--json'], { cwd: projDir, homeDir, env: xdgEnv });
+            assert.equal(writeRes.status, 0, writeRes.stderr);
+            assert.equal(JSON.parse(writeRes.stdout).target_path, expectedXdgPath);
+            assert.equal(fs.existsSync(expectedXdgPath), true);
+            assert.equal(fs.existsSync(homeFallbackPath), false, `${spec.id} must not write under HOME/.config when XDG_CONFIG_HOME is set`);
+
+            const docXdg = inspectHostAdapter(ROOT, spec.id, { projectDir: projDir, homeDir, env: xdgEnv });
+            assert.equal(docXdg.checks.find((c) => c.name === 'host-adapter-rule')?.status, 'pass');
+
+            // Relative and leading-space XDG_CONFIG_HOME values must be ignored per XDG spec.
+            for (const badXdg of ['relative/xdg', ` ${xdgDir}`]) {
+                const badEnv = cleanEnv({ HOME: homeDir, XDG_CONFIG_HOME: badXdg });
+                const dryRes = runAdaptInProcess([spec.id, '--user', '--dry-run', '--json'], { cwd: projDir, homeDir, env: badEnv });
+                assert.equal(dryRes.status, 0, dryRes.stderr);
+                assert.equal(JSON.parse(dryRes.stdout).target_path, homeFallbackPath);
+            }
+        }
+
+        // Antigravity and Kiro are not ~/.config/ paths and must ignore XDG_CONFIG_HOME.
+        for (const nonXdgId of ['antigravity', 'kiro']) {
+            const spec = EXPECTED_TIER3_HOSTS.find((h) => h.id === nonXdgId);
+            const expectedHomePath = path.join(realHome, ...spec.user.slice(2).split('/'));
+            const dryRes = runAdaptInProcess([nonXdgId, '--user', '--dry-run', '--json'], { cwd: projDir, homeDir, env: xdgEnv });
+            assert.equal(dryRes.status, 0, dryRes.stderr);
+            assert.equal(JSON.parse(dryRes.stdout).target_path, expectedHomePath);
+        }
+    } finally {
+        fs.rmSync(scratch, { recursive: true, force: true });
+    }
+});
+
+test('shared AGENTS.md across Amp and Jules preserves user prose, CRLF, BOM, and mode, and rejects malformed markers', () => {
+    const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'octo-tier3-shared-'));
+    try {
+        const projDir = path.join(scratch, 'proj');
+        const homeDir = path.join(scratch, 'home');
+        fs.mkdirSync(projDir, { recursive: true });
+        fs.mkdirSync(homeDir, { recursive: true });
+        const env = cleanEnv({ HOME: homeDir });
+        const agentsPath = path.join(projDir, 'AGENTS.md');
+
+        // Pre-existing CRLF AGENTS.md with UTF-8 BOM and restrictive permissions.
+        const initialBytes = Buffer.concat([
+            Buffer.from([0xef, 0xbb, 0xbf]),
+            Buffer.from('# Repo Rules\r\n\r\nKeep commits small.\r\n', 'utf8'),
+        ]);
+        fs.writeFileSync(agentsPath, initialBytes);
+        if (process.platform !== 'win32') {
+            fs.chmodSync(agentsPath, 0o600);
+        }
+
+        // Amp adapts AGENTS.md via real CLI bin/octopus, preserving BOM, CRLF, and user prose.
+        const ampCli = spawnSync(OCTOPUS_BIN, ['adapt', 'amp', '--project', '--json'], {
+            cwd: projDir,
+            env,
+            encoding: 'utf8',
+            timeout: 10000,
+        });
+        assert.equal(ampCli.status, 0, ampCli.stderr);
+        assert.equal(JSON.parse(ampCli.stdout).action, 'update');
+
+        const afterAmpBuf = fs.readFileSync(agentsPath);
+        assert.deepEqual([...afterAmpBuf.subarray(0, 3)], [0xef, 0xbb, 0xbf], 'UTF-8 BOM must be preserved');
+        const afterAmpText = afterAmpBuf.subarray(3).toString('utf8');
+        assert.ok(afterAmpText.startsWith('# Repo Rules\r\n\r\nKeep commits small.\r\n\r\n'));
+        assert.equal(/(?:^|[^\r])\n/.test(afterAmpText), false, 'CRLF-only file must not acquire bare LF endings');
+        if (process.platform !== 'win32') {
+            assert.equal(fs.statSync(agentsPath).mode & 0o777, 0o600, 'restrictive mode 0600 must be preserved');
+        }
+
+        // Jules shares AGENTS.md and sees the existing managed block as unchanged.
+        const julesRes = runAdaptInProcess(['jules', '--project', '--json'], { cwd: projDir, homeDir, env });
+        assert.equal(julesRes.status, 0, julesRes.stderr);
+        assert.equal(JSON.parse(julesRes.stdout).action, 'unchanged');
+        assert.equal(JSON.parse(julesRes.stdout).written, false);
+        assert.deepEqual(fs.readFileSync(agentsPath), afterAmpBuf);
+
+        // Both doctor --host amp and doctor --host jules pass via bin/octopus CLI.
+        for (const host of ['amp', 'jules']) {
+            const docCli = spawnSync(OCTOPUS_BIN, ['doctor', '--host', host, '--json'], {
+                cwd: projDir,
+                env,
+                encoding: 'utf8',
+                timeout: 15000,
+            });
+            assert.equal(docCli.status, 0, `doctor --host ${host}: ${docCli.stderr}`);
+            const parsed = JSON.parse(docCli.stdout);
+            assert.equal(parsed.results.find((r) => r.name === 'host-adapter-rule')?.status, 'pass');
+        }
+
+        // Malformed marker variants fail closed without touching file contents.
+        const block = renderRuleBlock(fs.readFileSync(path.join(ROOT, 'portable', 'OCTOPUS.md'), 'utf8'), ROOT);
+        const malformedCases = [
+            `# Unpaired\n${ADAPTER_BEGIN_MARKER}\nbody\n`,
+            `# Reversed\n${ADAPTER_END_MARKER}\n${ADAPTER_BEGIN_MARKER}\n`,
+            `# Duplicate\n${ADAPTER_BEGIN_MARKER}\na\n${ADAPTER_END_MARKER}\n${ADAPTER_BEGIN_MARKER}\nb\n${ADAPTER_END_MARKER}\n`,
+            `# Inline\nNote: ${ADAPTER_BEGIN_MARKER} inline\n${ADAPTER_END_MARKER}\n`,
+            `# Bare CR\r${ADAPTER_BEGIN_MARKER}\rbody\r${ADAPTER_END_MARKER}\r`,
+        ];
+        for (const bad of malformedCases) {
+            assert.throws(() => spliceRuleBlock(bad, block));
+            fs.writeFileSync(agentsPath, bad, 'utf8');
+            const failRes = runAdaptInProcess(['jules', '--project'], { cwd: projDir, homeDir, env });
+            assert.equal(failRes.status, 1, 'malformed markers must fail closed');
+            assert.equal(fs.readFileSync(agentsPath, 'utf8'), bad, 'failed adapt must leave file bytes untouched');
+            const failDoc = inspectHostAdapter(ROOT, 'jules', { projectDir: projDir, homeDir, env });
+            assert.equal(failDoc.checks.find((c) => c.name === 'host-adapter-rule')?.status, 'fail');
+        }
+    } finally {
+        fs.rmSync(scratch, { recursive: true, force: true });
+    }
+});
