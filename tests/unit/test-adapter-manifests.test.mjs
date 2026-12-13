@@ -221,6 +221,14 @@ test('adapter registry validation fails closed on bundled non-Claude hooks, Tier
     badRulePrecedenceTraversal.adapters.find((a) => a.id === 'junie').rule_target.precedence = ['../escape.md', '.junie/guidelines.md'];
     assert.throws(() => validateAdapterRegistry(ROOT, badRulePrecedenceTraversal), /rule_target\.precedence/);
 
+    const badRulePrecedenceDot = structuredClone(base);
+    badRulePrecedenceDot.adapters.find((a) => a.id === 'zed').rule_target.precedence = ['.', '.rules'];
+    assert.throws(() => validateAdapterRegistry(ROOT, badRulePrecedenceDot), /not the project root/);
+
+    const badRuleProjectDot = structuredClone(base);
+    badRuleProjectDot.adapters.find((a) => a.id === 'goose').rule_target.project = '.';
+    assert.throws(() => validateAdapterRegistry(ROOT, badRuleProjectDot), /not the project root/);
+
     const missingContext = structuredClone(base);
     missingContext.adapters.find((a) => a.id === 'opencode').context_file = 'missing-file.md';
     assert.throws(() => validateAdapterRegistry(ROOT, missingContext), /implemented context_file missing/);

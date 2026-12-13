@@ -504,6 +504,54 @@ test('Zed and Junie follow host instruction precedence so adapt never shadows te
             cliRule?.detail.includes(`--project-dir '${fs.realpathSync(projA)}'`),
             `expected CLI doctor stale remedy to bind project A, got: ${cliRule?.detail}`,
         );
+
+        // 5. Symlinked parent traversal (`cwd/alias/..` -> `other`) and relative `projectDir` with injected `cwd`
+        // both resolve to the single physical target for inspection and remediation.
+        const otherRoot = path.join(scratch, 'other-root');
+        const otherSub = path.join(otherRoot, 'sub');
+        fs.mkdirSync(otherSub, { recursive: true });
+        fs.writeFileSync(
+            path.join(otherRoot, 'AGENTS.md'),
+            `${ADAPTER_BEGIN_MARKER}\nOutdated symlinked project rules.\n${ADAPTER_END_MARKER}\n`,
+            'utf8',
+        );
+        const linkCwd = path.join(scratch, 'link-cwd');
+        fs.mkdirSync(linkCwd, { recursive: true });
+        fs.symlinkSync(otherSub, path.join(linkCwd, 'alias'));
+        const symlinkDoc = inspectHostAdapter(ROOT, 'jules', {
+            projectDir: `${linkCwd}${path.sep}alias${path.sep}..`,
+            cwd: linkCwd,
+            homeDir,
+            env,
+        });
+        const symlinkRule = symlinkDoc.checks.find((c) => c.name === 'host-adapter-rule');
+        assert.equal(symlinkRule?.status, 'warn');
+        assert.ok(
+            symlinkRule?.detail.includes(`--project-dir ${fs.realpathSync(otherRoot)}`),
+            `expected symlink-traversed doctor remedy to bind physical otherRoot, got: ${symlinkRule?.detail}`,
+        );
+
+        const relParent = path.join(scratch, 'rel-parent');
+        const relChild = path.join(relParent, 'child-proj');
+        fs.mkdirSync(relChild, { recursive: true });
+        fs.writeFileSync(
+            path.join(relChild, 'AGENTS.md'),
+            `${ADAPTER_BEGIN_MARKER}\nOutdated relative child rules.\n${ADAPTER_END_MARKER}\n`,
+            'utf8',
+        );
+        const relDoc = inspectHostAdapter(ROOT, 'jules', {
+            projectDir: 'child-proj',
+            cwd: relParent,
+            homeDir,
+            env,
+        });
+        const relRule = relDoc.checks.find((c) => c.name === 'host-adapter-rule');
+        assert.equal(relRule?.status, 'warn');
+        assert.ok(
+            relRule?.detail.includes(`--project-dir ${fs.realpathSync(relChild)}`)
+                && relRule?.detail.includes(path.join(fs.realpathSync(relChild), 'AGENTS.md')),
+            `expected relative projectDir with injected cwd to inspect and bind child-proj, got: ${relRule?.detail}`,
+        );
     } finally {
         fs.rmSync(scratch, { recursive: true, force: true });
     }

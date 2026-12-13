@@ -1300,22 +1300,23 @@ function shellQuoteArg(value) {
 export function inspectHostAdapter(root, rawHost, opts = {}) {
     const resolvedRoot = resolveNearestRealPath(root);
     const cwd = opts.cwd || process.cwd();
-    const projectDir = opts.projectDir || cwd;
+    const rawProjectDir = opts.projectDir ? joinRawPath(cwd, opts.projectDir) : cwd;
+    let projectDir = rawProjectDir;
+    let projectDirArg = '';
+    try {
+        const physicalProjectDir = resolveNearestRealPath(rawProjectDir, 16, { cwd });
+        projectDir = physicalProjectDir;
+        const physicalCwd = resolveNearestRealPath(cwd);
+        if (physicalProjectDir !== physicalCwd) {
+            projectDirArg = ` --project-dir ${shellQuoteArg(physicalProjectDir)}`;
+        }
+    } catch {
+        if (rawProjectDir !== cwd) {
+            projectDirArg = ` --project-dir ${shellQuoteArg(rawProjectDir)}`;
+        }
+    }
     const env = opts.env || process.env;
     const homeDir = opts.homeDir || env.HOME || os.homedir();
-    const projectDirArg = (() => {
-        const resolvedProjectDir = path.resolve(cwd, projectDir);
-        try {
-            if (resolveNearestRealPath(resolvedProjectDir) === resolveNearestRealPath(cwd)) {
-                return '';
-            }
-        } catch {
-            if (resolvedProjectDir === path.resolve(cwd)) {
-                return '';
-            }
-        }
-        return ` --project-dir ${shellQuoteArg(resolvedProjectDir)}`;
-    })();
     const canonical = normalizeHostId(rawHost);
     if (!canonical) {
         throw new Error(`Unknown host: ${rawHost}`);

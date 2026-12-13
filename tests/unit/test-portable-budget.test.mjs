@@ -22,9 +22,86 @@ const MAX_SKILL_DESCRIPTION_CHARS = 1024;
 const MAX_SINGLE_PORTABLE_FILE_BYTES = 65536;
 const MAX_TOTAL_PORTABLE_SKILLS_BYTES = 1572864;
 
-// Direct host-specific root variable references without an OCTO_ROOT fallback
-// (e.g. $CLAUDE_PLUGIN_ROOT or ${CLAUDE_PLUGIN_ROOT}) break host-neutral portable skills.
-const BARE_HOST_ROOT_VAR_RE = /(?<!\$\{OCTO_ROOT:-)(?<!:-)(?:\$\{(?:CLAUDE|CODEX)_PLUGIN_ROOT\}|\$(?:CLAUDE|CODEX)_PLUGIN_ROOT\b)/;
+// Direct or non-OCTO_ROOT host root variable references break host-neutral portable skills.
+const HOST_ROOT_VAR_RE = /(?:\$\{(?:CLAUDE|CODEX)_PLUGIN_ROOT(?::[-+=?][^}]*)?\}|\$(?:CLAUDE|CODEX)_PLUGIN_ROOT\b)/;
+
+/**
+ * Strip balanced portable root-resolution fallback chains (`${OCTO_ROOT:-...}`
+ * or multi-host `${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-...}}` chains with
+ * an empty or OCTO_ROOT fallback) so only direct or non-portable references to
+ * CLAUDE_PLUGIN_ROOT / CODEX_PLUGIN_ROOT remain.
+ * @param {string} text
+ * @returns {string}
+ */
+export function stripPortableRootFallbacks(text) {
+    const markers = [
+        '${OCTO_ROOT:-',
+        '${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-}}',
+        '${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${OCTO_ROOT:-}}}',
+    ];
+    let out = '';
+    let pos = 0;
+    while (pos < text.length) {
+        let nextIdx = -1;
+        let matchedMarker = '';
+        for (const m of markers) {
+            const idx = text.indexOf(m, pos);
+            if (idx !== -1 && (nextIdx === -1 || idx < nextIdx)) {
+                nextIdx = idx;
+                matchedMarker = m;
+            }
+        }
+        if (nextIdx === -1) {
+            out += text.slice(pos);
+            break;
+        }
+        out += text.slice(pos, nextIdx);
+        if (matchedMarker.endsWith('}')) {
+            pos = nextIdx + matchedMarker.length;
+            continue;
+        }
+        let depth = 1;
+        let scan = nextIdx + 2;
+        while (scan < text.length && depth > 0) {
+            const ch = text[scan];
+            if (ch === '\\' && scan + 1 < text.length) {
+                scan += 2;
+                continue;
+            }
+            if (ch === '$' && text[scan + 1] === '{') {
+                depth += 1;
+                scan += 2;
+                continue;
+            }
+            if (ch === '}') {
+                depth -= 1;
+                scan += 1;
+                continue;
+            }
+            scan += 1;
+        }
+        if (depth === 0) {
+            pos = scan;
+        } else {
+            out += text.slice(nextIdx);
+            break;
+        }
+    }
+    return out;
+}
+
+/**
+ * Check whether a string ends with an unescaped trailing backslash (YAML double-quoted line fold).
+ * @param {string} str
+ * @returns {boolean}
+ */
+function endsWithEscapedNewline(str) {
+    let backslashes = 0;
+    for (let k = str.length - 1; k >= 0 && str[k] === '\\'; k -= 1) {
+        backslashes += 1;
+    }
+    return backslashes % 2 === 1;
+}
 
 /**
  * Check whether a double-quoted YAML scalar string ends with an unescaped `"`.
@@ -129,11 +206,13 @@ export function parseSkillFrontmatter(raw) {
                 continue;
             }
             const rest = (match[1] || '').trim();
-            // Multiline YAML block scalar (`>`, `>-`, `>+`, `|`, `|-`, `|+`)
-            if (/^[>|][+-]?\d*$/.test(rest)) {
+            // Multiline YAML block scalar (`>`, `>-`, `>+`, `|`, `|-`, `|+`, with optional indent indicator)
+            if (/^[>|](?:[+-]?\d*|\d*[+-]?)$/.test(rest)) {
                 const folded = rest.startsWith('>');
                 const chompStrip = rest.includes('-');
                 const chompKeep = rest.includes('+');
+                const explicitIndentMatch = rest.match(/(\d+)/);
+                const explicitIndent = explicitIndentMatch ? Number.parseInt(explicitIndentMatch[1], 10) : null;
                 /** @type {string[]} */
                 const blockLines = [];
                 let baseIndent = null;
@@ -148,26 +227,36 @@ export function parseSkillFrontmatter(raw) {
                         break;
                     }
                     if (baseIndent === null) {
-                        baseIndent = indentMatch[1].length;
+                        baseIndent = explicitIndent !== null ? explicitIndent : indentMatch[1].length;
                     }
                     if (indentMatch[1].length < baseIndent) {
                         break;
                     }
                     blockLines.push(line.slice(baseIndent));
                 }
-                while (!chompKeep && blockLines.length > 0 && blockLines[blockLines.length - 1] === '') {
+                let trailingBlanks = 0;
+                while (blockLines.length > 0 && blockLines[blockLines.length - 1] === '') {
                     blockLines.pop();
+                    trailingBlanks += 1;
+                }
+                if (blockLines.length === 0) {
+                    return chompKeep ? '\n'.repeat(trailingBlanks) : '';
                 }
                 let joined;
                 if (folded) {
                     const parts = [];
+                    let blankRun = 0;
                     for (let k = 0; k < blockLines.length; k += 1) {
                         const cur = blockLines[k];
                         if (cur === '') {
-                            parts.push('\n');
-                        } else if (parts.length > 0 && parts[parts.length - 1] !== '\n') {
-                            parts.push(` ${cur}`);
+                            blankRun += 1;
                         } else {
+                            if (blankRun > 0) {
+                                parts.push('\n'.repeat(blankRun));
+                            } else if (parts.length > 0) {
+                                parts.push(' ');
+                            }
+                            blankRun = 0;
                             parts.push(cur);
                         }
                     }
@@ -175,31 +264,45 @@ export function parseSkillFrontmatter(raw) {
                 } else {
                     joined = blockLines.join('\n');
                 }
-                if (!chompStrip && joined.length > 0) {
-                    joined += '\n';
+                if (chompStrip) {
+                    return joined;
                 }
-                return chompStrip ? joined : joined.trimEnd();
+                if (chompKeep) {
+                    return `${joined}\n${'\n'.repeat(trailingBlanks)}`;
+                }
+                return `${joined}\n`;
             }
 
-            // Plain or quoted scalar (including indented continuation lines)
+            // Plain or quoted scalar (including multiline continuations and blank lines)
             let val = rest;
             const quotedDouble = val.startsWith('"');
             const quotedSingle = val.startsWith("'");
-            for (let j = i + 1; j < lines.length; j += 1) {
-                const line = lines[j];
-                if (/^[ \t]*$/.test(line)) {
-                    break;
+            const isClosed = () => (quotedDouble && endsWithUnescapedDoubleQuote(val))
+                || (quotedSingle && endsWithUnescapedSingleQuote(val));
+            if (!isClosed()) {
+                let blankRun = 0;
+                for (let j = i + 1; j < lines.length; j += 1) {
+                    const line = lines[j];
+                    if (/^[ \t]*$/.test(line)) {
+                        blankRun += 1;
+                        continue;
+                    }
+                    if (!/^[ \t]+/.test(line)) {
+                        break;
+                    }
+                    const trimmed = line.trim();
+                    if (quotedDouble && endsWithEscapedNewline(val)) {
+                        val = `${val.slice(0, -1)}${blankRun > 0 ? '\n'.repeat(blankRun) : ''}${trimmed}`;
+                    } else if (val) {
+                        val = `${val}${blankRun > 0 ? '\n'.repeat(blankRun) : ' '}${trimmed}`;
+                    } else {
+                        val = trimmed;
+                    }
+                    blankRun = 0;
+                    if (isClosed()) {
+                        break;
+                    }
                 }
-                if (!/^[ \t]+/.test(line)) {
-                    break;
-                }
-                if (quotedDouble && endsWithUnescapedDoubleQuote(val)) {
-                    break;
-                }
-                if (quotedSingle && endsWithUnescapedSingleQuote(val)) {
-                    break;
-                }
-                val = val ? `${val} ${line.trim()}` : line.trim();
             }
             if (quotedDouble && endsWithUnescapedDoubleQuote(val)) {
                 val = decodeYamlDoubleQuoted(val.slice(1, -1));
@@ -307,7 +410,7 @@ export function assertPortableSkillsBudget(portableDir, codexDir) {
             `portable-skills/${rel} must not leak codex-skills/ paths`,
         );
         assert.equal(
-            BARE_HOST_ROOT_VAR_RE.test(raw),
+            HOST_ROOT_VAR_RE.test(stripPortableRootFallbacks(raw)),
             false,
             `portable-skills/${rel} must not contain a direct $CLAUDE_PLUGIN_ROOT or $CODEX_PLUGIN_ROOT dependency without OCTO_ROOT fallback`,
         );
@@ -476,6 +579,53 @@ test('portable-skills/ stays within size budgets, matches codex-skills/ coverage
             'utf8',
         );
         assert.throws(() => assertPortableSkillsBudget(escapedTooLongDir, null), /description length 1025 exceeds limit/);
+
+        // 5. Clip/keep block scalars (`>`, `>+`, `|`, `|+`) count trailing newline (1024 chars + \n = 1025).
+        for (const [idx, indicator] of ['>', '>+', '|', '|+'].entries()) {
+            const blockDir = path.join(scratch, `block-${idx}`);
+            fs.mkdirSync(path.join(blockDir, 'demo-skill'), { recursive: true });
+            fs.writeFileSync(
+                path.join(blockDir, 'demo-skill', 'SKILL.md'),
+                `---\nname: demo-skill\ndescription: ${indicator}\n  ${'a'.repeat(1024)}\ndisable-model-invocation: true\n---\n\nBody.\n`,
+                'utf8',
+            );
+            assert.throws(
+                () => assertPortableSkillsBudget(blockDir, null),
+                /description length 1025 exceeds limit/,
+                `block indicator ${indicator} must include its trailing newline in length check`,
+            );
+        }
+
+        // 6. Multiline double-quoted scalar containing a blank line is measured in full (1106 chars).
+        const quotedBlankDir = path.join(scratch, 'quoted-blank');
+        fs.mkdirSync(path.join(quotedBlankDir, 'demo-skill'), { recursive: true });
+        fs.writeFileSync(
+            path.join(quotedBlankDir, 'demo-skill', 'SKILL.md'),
+            `---\nname: demo-skill\ndescription: "prefix\n\n  ${'b'.repeat(1099)}"\ndisable-model-invocation: true\n---\n\nBody.\n`,
+            'utf8',
+        );
+        assert.throws(() => assertPortableSkillsBudget(quotedBlankDir, null), /description length 1106 exceeds limit/);
+
+        // 7. Unrelated fallback expressions like ${OTHER:-$CLAUDE_PLUGIN_ROOT} are rejected for both Claude and Codex vars.
+        for (const [idx, expr] of [
+            '${OTHER:-$CLAUDE_PLUGIN_ROOT}',
+            '${OTHER:-${CLAUDE_PLUGIN_ROOT}}',
+            '${OTHER:-$CODEX_PLUGIN_ROOT}',
+            '${OTHER:-${CODEX_PLUGIN_ROOT}}',
+        ].entries()) {
+            const otherFallbackDir = path.join(scratch, `other-fallback-${idx}`);
+            fs.mkdirSync(path.join(otherFallbackDir, 'demo-skill'), { recursive: true });
+            fs.writeFileSync(
+                path.join(otherFallbackDir, 'demo-skill', 'SKILL.md'),
+                `---\nname: demo-skill\ndescription: "Valid"\ndisable-model-invocation: true\n---\n\nRun "${expr}/scripts/x.sh"\n`,
+                'utf8',
+            );
+            assert.throws(
+                () => assertPortableSkillsBudget(otherFallbackDir, null),
+                /direct \$CLAUDE_PLUGIN_ROOT/,
+                `unrelated fallback ${expr} must be rejected`,
+            );
+        }
     } finally {
         fs.rmSync(scratch, { recursive: true, force: true });
     }
