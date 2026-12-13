@@ -9,6 +9,7 @@ MANIFEST="$PROJECT_ROOT/tests/changed-scope.tsv"
 LIST_ONLY=false
 UNIT_ONLY=false
 SKIP_SMOKE=false
+SKIP_SYNC_CHECK=false
 COMMITTED_ONLY=false
 BASE_REF="${OCTOPUS_CHANGED_BASE:-}"
 PLAN_OUT=""
@@ -32,6 +33,7 @@ Select and run a fail-closed local test gate from the changed files.
   --changed PATH        Test an explicit changed path instead of reading Git (repeatable)
   --unit-only           Fail closed to the complete unit suite (make test-unit-deep)
   --skip-smoke          Do not repeat the smoke gate (for CI jobs that run it separately)
+  --skip-sync-check     Do not repeat sync-check (for CI jobs that run it separately)
   --committed-only      Ignore worktree-only changes (for clean-checkout CI callers)
   --write-plan PATH     Write a commit-SHA-bound JSON plan for reuse across CI jobs
   --execute-plan PATH   Execute a commit-SHA-bound JSON plan without recomputing git diff
@@ -60,6 +62,10 @@ while [[ $# -gt 0 ]]; do
             ;;
         --skip-smoke)
             SKIP_SMOKE=true
+            shift
+            ;;
+        --skip-sync-check)
+            SKIP_SYNC_CHECK=true
             shift
             ;;
         --committed-only)
@@ -491,7 +497,9 @@ if [[ "$FULL_MATRIX" == "true" ]]; then
     fi
     [[ "$LIST_ONLY" == "true" ]] && exit 0
     if [[ "$UNIT_ONLY" == "true" ]]; then
-        make sync-check
+        if [[ "$SKIP_SYNC_CHECK" != "true" ]]; then
+            make sync-check
+        fi
         if [[ "$SKIP_SMOKE" != "true" ]]; then
             make test-smoke
         fi
@@ -501,16 +509,25 @@ if [[ "$FULL_MATRIX" == "true" ]]; then
     exec make ci-local
 fi
 
-if [[ "$SKIP_SMOKE" == "true" ]]; then
-    echo "Always: make sync-check"
-else
-    echo "Always: make sync-check, make test-smoke"
+always_gates=""
+if [[ "$SKIP_SYNC_CHECK" != "true" ]]; then
+    always_gates="make sync-check"
 fi
+if [[ "$SKIP_SMOKE" != "true" ]]; then
+    if [[ -n "$always_gates" ]]; then
+        always_gates="$always_gates, make test-smoke"
+    else
+        always_gates="make test-smoke"
+    fi
+fi
+echo "Always: ${always_gates:-(none)}"
 echo "Selected suites:"
 for suite in "${SELECTED_SUITES[@]}"; do echo "  - $suite"; done
 [[ "$LIST_ONLY" == "true" ]] && exit 0
 
-make sync-check
+if [[ "$SKIP_SYNC_CHECK" != "true" ]]; then
+    make sync-check
+fi
 if [[ "$SKIP_SMOKE" != "true" ]]; then
     make test-smoke
 fi

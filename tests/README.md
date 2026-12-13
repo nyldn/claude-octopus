@@ -31,9 +31,9 @@ Neither command runs live provider tests.
 `make test-deps` verifies a supported contributor Node.js runtime (22.15 or
 newer in 22.x, 23.7 or newer in 23.x, or 24 and newer for JSONL case reporting
 in the full unit suite) and needs npm registry access; subsequent adapter tests
-build and execute locally. CI performs this setup before unit and symlink-path
-suites. The direct `npm run test:node` launcher works on Node.js 18.17 or
-newer.
+build and execute locally. CI performs this setup only in unit and symlink-path
+lanes that run `unit/test-mcp-server.sh`. The direct `npm run test:node`
+launcher works on Node.js 18.17 or newer.
 
 ## Categories
 
