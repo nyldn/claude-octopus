@@ -513,7 +513,10 @@ function parseTopLevelMappingKey(line) {
 function consumeNonTrackedFlowOrQuote(lines, startIdx, initialText) {
     /** @type {'"' | "'" | null} */
     let quote = null;
-    let flowDepth = 0;
+    /** @type {Array<']' | '}'>} */
+    const stack = [];
+    let expectTokenStart = true;
+    let completedTopValue = false;
     for (let j = startIdx; j < lines.length; j += 1) {
         const text = j === startIdx ? initialText : lines[j];
         if (j > startIdx && /^(?:---|\.\.\.)[ \t]*$/.test(text)) {
@@ -529,6 +532,10 @@ function consumeNonTrackedFlowOrQuote(lines, startIdx, initialText) {
                     k += 1;
                 } else if (ch === '"') {
                     quote = null;
+                    expectTokenStart = false;
+                    if (stack.length === 0) {
+                        completedTopValue = true;
+                    }
                 }
             } else if (quote === "'") {
                 if (ch === "'") {
@@ -536,22 +543,57 @@ function consumeNonTrackedFlowOrQuote(lines, startIdx, initialText) {
                         k += 1;
                     } else {
                         quote = null;
+                        expectTokenStart = false;
+                        if (stack.length === 0) {
+                            completedTopValue = true;
+                        }
                     }
                 }
             } else {
                 if (ch === '#' && (k === 0 || text[k - 1] === ' ' || text[k - 1] === '\t')) {
                     break;
                 }
-                if ((ch === '"' || ch === "'") && (k === 0 || /[ \t\[{,]/.test(text[k - 1]))) {
+                if (ch === ' ' || ch === '\t') {
+                    continue;
+                }
+                if (completedTopValue) {
+                    return -1;
+                }
+                if (expectTokenStart && (ch === '"' || ch === "'")) {
                     quote = ch;
-                } else if (ch === '[' || ch === '{') {
-                    flowDepth += 1;
-                } else if ((ch === ']' || ch === '}') && flowDepth > 0) {
-                    flowDepth -= 1;
+                    expectTokenStart = false;
+                } else if (ch === '[') {
+                    stack.push(']');
+                    expectTokenStart = true;
+                } else if (ch === '{') {
+                    stack.push('}');
+                    expectTokenStart = true;
+                } else if (ch === ']' || ch === '}') {
+                    if (stack.length === 0 || stack[stack.length - 1] !== ch) {
+                        return -1;
+                    }
+                    stack.pop();
+                    expectTokenStart = false;
+                    if (stack.length === 0) {
+                        completedTopValue = true;
+                    }
+                } else if (ch === ',') {
+                    expectTokenStart = true;
+                } else if (
+                    ch === ':'
+                    && (
+                        k + 1 >= text.length
+                        || /[ \t,\[\]{}]/.test(text[k + 1])
+                        || (stack.length > 0 && stack[stack.length - 1] === '}' && /["']/.test(text[k + 1]))
+                    )
+                ) {
+                    expectTokenStart = true;
+                } else {
+                    expectTokenStart = false;
                 }
             }
         }
-        if (quote === null && flowDepth === 0) {
+        if (quote === null && stack.length === 0) {
             return j;
         }
     }
@@ -585,11 +627,15 @@ export function parseSkillFrontmatterJs(raw) {
         // non-tracked key: track any nested block scalar, multiline quote, or flow collection
         // so embedded `description: ...` text can never masquerade as a top-level key.
         if (/^[ \t]/.test(rawLine) || /^-(?:[ \t]|$)/.test(rawLine)) {
-            const lineIndent = rawLine.match(/^([ ]*)/)?.[1].length ?? 0;
+            let lineIndent = rawLine.match(/^([ ]*)/)?.[1].length ?? 0;
             let rhs = trimYamlHorizontal(rawLine);
-            if (/^-(?:[ \t]|$)/.test(rhs)) {
-                rhs = trimYamlHorizontal(rhs.slice(1));
-            } else if (!rhs.startsWith('"') && !rhs.startsWith("'") && !rhs.startsWith('[') && !rhs.startsWith('{')) {
+            while (/^-(?:[ \t]|$)/.test(rhs)) {
+                const afterDash = rhs.slice(1);
+                const wsMatch = afterDash.match(/^([ \t]*)/);
+                lineIndent += 1 + (wsMatch ? wsMatch[1].length : 0);
+                rhs = trimYamlHorizontal(afterDash);
+            }
+            if (rhs && !rhs.startsWith('"') && !rhs.startsWith("'") && !rhs.startsWith('[') && !rhs.startsWith('{')) {
                 const nestedKey = parseTopLevelMappingKey(rhs);
                 if (nestedKey) {
                     rhs = trimYamlHorizontal(nestedKey.rest);
@@ -1355,6 +1401,7 @@ test('portable-skills/ stays within size budgets, matches codex-skills/ coverage
             ['single-quoted-col0', "notes: 'hello\ndescription: Short\nend'"],
             ['nested-quoted-col0', 'notes:\n  sub: "hello\ndescription: Short\nend"'],
             ['seq-quoted-col0', 'tags:\n- "hello\ndescription: Short\nend"'],
+            ['seq-mapping-quoted-col0', 'tags:\n- text: "hello\ndescription: Short\nend"'],
             ['flow-quoted-col0', 'tags: ["hello\ndescription: Short\nend"]'],
         ]) {
             const quotedContentDir = path.join(scratch, `quoted-not-dup-${label}`);
@@ -1368,6 +1415,15 @@ test('portable-skills/ stays within size budgets, matches codex-skills/ coverage
             );
             assert.equal(parseSkillFrontmatterJs(rawDoc)?.description.length, 1025, `${label} JS fallback must retain 1025-char description`);
         }
+
+        // Flow collections allow internal apostrophes (`[the '90s]`) and reject mismatched delimiters (`[hello}`).
+        const validFlowRaw = "---\nname: demo-skill\ndescription: Short\nnotes: [the '90s]\ndisable-model-invocation: true\n---\n\nBody.\n";
+        assert.equal(parseSkillFrontmatter(validFlowRaw)?.description, 'Short');
+        assert.equal(parseSkillFrontmatterJs(validFlowRaw)?.description, 'Short');
+
+        const mismatchedFlowRaw = '---\nname: demo-skill\ndescription: Short\nnotes: [hello}\ndisable-model-invocation: true\n---\n\nBody.\n';
+        assert.equal(parseSkillFrontmatter(mismatchedFlowRaw), null);
+        assert.equal(parseSkillFrontmatterJs(mismatchedFlowRaw), null);
 
         assert.throws(
             () => parseFrontmattersWithPyYaml(['name: demo\ndescription: ok\n'], {

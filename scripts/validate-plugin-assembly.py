@@ -58,13 +58,13 @@ def _parse_block_header(header: str) -> tuple[str, int | None, str]:
     return style, indent, chomp
 
 
-def extract_frontmatter(text: str) -> tuple[dict[str, str], str | None]:
+def _extract_frontmatter_with_kinds(text: str) -> tuple[dict[str, str], dict[str, str], str | None]:
     if not text.startswith("---\n") and not text.startswith("---\r\n"):
-        return {}, "missing frontmatter"
+        return {}, {}, "missing frontmatter"
 
     lines = text.splitlines()
     if not lines or lines[0] != "---":
-        return {}, "missing frontmatter"
+        return {}, {}, "missing frontmatter"
 
     end = None
     for i, line in enumerate(lines[1:], start=1):
@@ -73,21 +73,24 @@ def extract_frontmatter(text: str) -> tuple[dict[str, str], str | None]:
             break
 
     if end is None:
-        return {}, "missing closing frontmatter delimiter"
+        return {}, {}, "missing closing frontmatter delimiter"
 
     meta: dict[str, str] = {}
+    meta_kinds: dict[str, str] = {}
     current_key: str | None = None
     current_kind: str = "plain"
     quote_char: str = ""
     block_pending = False
     block_indent: int | None = None
+    block_max_leading_spaces = 0
     block_style: str = ""
     block_chomp: str = ""
     block_prev_more_indented = False
     blank_run = 0
 
     def _finalize_block() -> None:
-        nonlocal current_kind, block_pending, block_indent, block_style, block_chomp, block_prev_more_indented, blank_run
+        nonlocal current_kind, block_pending, block_indent, block_max_leading_spaces
+        nonlocal block_style, block_chomp, block_prev_more_indented, blank_run
         if current_key is not None and current_kind == "block":
             if block_pending:
                 meta[current_key] = "\n" * blank_run if block_chomp == "+" else ""
@@ -98,6 +101,7 @@ def extract_frontmatter(text: str) -> tuple[dict[str, str], str | None]:
         current_kind = "closed"
         block_pending = False
         block_indent = None
+        block_max_leading_spaces = 0
         block_style = ""
         block_chomp = ""
         block_prev_more_indented = False
@@ -105,10 +109,16 @@ def extract_frontmatter(text: str) -> tuple[dict[str, str], str | None]:
 
     for raw in lines[1:end]:
         line = raw.rstrip()
-        if not line.strip():
-            if not (current_kind == "block" and block_indent is not None and len(raw) > block_indent):
-                blank_run += 1
-                continue
+        if current_kind == "block":
+            if raw.strip(" ") == "":
+                if block_indent is None or len(raw) <= block_indent:
+                    if block_pending and block_indent is None:
+                        block_max_leading_spaces = max(block_max_leading_spaces, len(raw))
+                    blank_run += 1
+                    continue
+        elif not line.strip():
+            blank_run += 1
+            continue
         leading_spaces = len(raw) - len(raw.lstrip(" "))
         if current_kind == "block" and (
             (block_indent is not None and leading_spaces < block_indent)
@@ -126,7 +136,7 @@ def extract_frontmatter(text: str) -> tuple[dict[str, str], str | None]:
 
         if re.match(r"^[A-Za-z0-9_-]+:(?:[ \t]|$)", line):
             if current_kind == "quoted":
-                return {}, "unterminated quoted frontmatter scalar"
+                return {}, {}, "unterminated quoted frontmatter scalar"
             if current_kind == "block":
                 _finalize_block()
             key, raw_value = line.split(":", 1)
@@ -134,6 +144,7 @@ def extract_frontmatter(text: str) -> tuple[dict[str, str], str | None]:
             raw_stripped = raw_value.strip()
             block_pending = False
             block_indent = None
+            block_max_leading_spaces = 0
             block_style = ""
             block_chomp = ""
             block_prev_more_indented = False
@@ -143,28 +154,32 @@ def extract_frontmatter(text: str) -> tuple[dict[str, str], str | None]:
                 quote_char = raw_stripped[0]
                 value, closed = _extract_quoted_value(raw_stripped)
                 current_kind = "closed" if closed else "quoted"
+                meta_kinds[key] = "quoted"
             elif re.match(r"^[>|](?:[+-]?[1-9]?|[1-9]?[+-]?)(?:[ \t]+#.*)?$", raw_stripped):
                 current_kind = "block"
                 block_pending = True
                 hdr = re.sub(r"[ \t]+#.*$", "", raw_stripped).strip()
                 block_style, block_indent, block_chomp = _parse_block_header(hdr)
                 value = ""
+                meta_kinds[key] = "block"
             else:
                 current_kind = "plain"
                 value = re.sub(r"(?:^|[ \t]+)#.*$", "", raw_stripped).strip()
+                meta_kinds[key] = "plain"
             meta[key] = value
             current_key = key
             continue
 
         if not raw.startswith((" ", "\t")):
             if current_kind == "quoted":
-                return {}, "unterminated quoted frontmatter scalar"
+                return {}, {}, "unterminated quoted frontmatter scalar"
             if current_kind == "block":
                 _finalize_block()
             current_key = None
             current_kind = "plain"
             block_pending = False
             block_indent = None
+            block_max_leading_spaces = 0
             block_style = ""
             block_chomp = ""
             block_prev_more_indented = False
@@ -199,6 +214,8 @@ def extract_frontmatter(text: str) -> tuple[dict[str, str], str | None]:
                     meta[current_key] = f"{meta[current_key]}{sep}{cont}"
             elif block_pending:
                 if block_indent is None:
+                    if leading_spaces < block_max_leading_spaces:
+                        return {}, {}, "invalid block scalar indentation"
                     block_indent = leading_spaces
                 block_text = raw[block_indent:]
                 prefix = "\n" * blank_run
@@ -224,13 +241,16 @@ def extract_frontmatter(text: str) -> tuple[dict[str, str], str | None]:
                     val, closed = _extract_quoted_value(cont)
                     current_kind = "closed" if closed else "quoted"
                     meta[current_key] = val
+                    meta_kinds[current_key] = "quoted"
                 elif not meta[current_key] and re.match(r"^[>|](?:[+-]?[1-9]?|[1-9]?[+-]?)(?:[ \t]+#.*)?$", cont):
                     current_kind = "block"
                     block_pending = True
                     hdr = re.sub(r"[ \t]+#.*$", "", cont).strip()
                     block_style, block_indent, block_chomp = _parse_block_header(hdr)
+                    block_max_leading_spaces = 0
                     block_prev_more_indented = False
                     meta[current_key] = ""
+                    meta_kinds[current_key] = "block"
                 else:
                     cont = re.sub(r"(?:^|[ \t]+)#.*$", "", cont).strip()
                     if cont:
@@ -241,9 +261,14 @@ def extract_frontmatter(text: str) -> tuple[dict[str, str], str | None]:
     if current_kind == "block":
         _finalize_block()
     if current_kind == "quoted":
-        return {}, "unterminated quoted frontmatter scalar"
+        return {}, {}, "unterminated quoted frontmatter scalar"
 
-    return meta, None
+    return meta, meta_kinds, None
+
+
+def extract_frontmatter(text: str) -> tuple[dict[str, str], str | None]:
+    meta, _, err = _extract_frontmatter_with_kinds(text)
+    return meta, err
 
 
 def require_frontmatter(
@@ -257,7 +282,7 @@ def require_frontmatter(
     expected: dict[str, str] | None = None,
 ) -> None:
     text = file.read_text(encoding="utf-8", errors="replace")
-    meta, err = extract_frontmatter(text)
+    meta, meta_kinds, err = _extract_frontmatter_with_kinds(text)
     if err:
         errors.append(f"{rel(root, file)}: {err}")
         return
@@ -267,7 +292,7 @@ def require_frontmatter(
             errors.append(f"{rel(root, file)}: missing required frontmatter field: {field}")
 
     for field, value in (expected or {}).items():
-        if meta.get(field) != value:
+        if meta.get(field) != value or (value in ("true", "false") and meta_kinds.get(field) != "plain"):
             errors.append(
                 f"{rel(root, file)}: frontmatter {field} must be {value}"
             )

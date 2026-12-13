@@ -1098,6 +1098,38 @@ test('validate-plugin-assembly.py rejects folded newline names, commented droid 
         );
         const res11 = runVpa(r11);
         assert.equal(res11.status, 0, `name: |2- with exact 2-space indent must pass: ${res11.stderr}`);
+
+        // 11. Boolean expected fields (`disable-model-invocation: true`) reject string-typed block and quoted scalars.
+        for (const [slug, dmiBlock] of [
+            ['dmi-block-strip', 'disable-model-invocation: |-\n  true'],
+            ['dmi-quoted', 'disable-model-invocation: "true"'],
+            ['dmi-nextline-quoted', 'disable-model-invocation:\n  "true"'],
+        ]) {
+            const rDmi = mkBase(slug);
+            fs.writeFileSync(
+                path.join(rDmi, 'skills', 'demo', 'SKILL.md'),
+                `---\nname: demo\ndescription: "Valid"\n${dmiBlock}\n---\n\nBody.\n`,
+            );
+            const resDmi = runVpa(rDmi);
+            assert.notEqual(resDmi.status, 0, `${slug} must fail boolean disable-model-invocation check`);
+        }
+
+        // 12. Leading space-only line wider than auto-detected block indent is rejected, while indented tab content is preserved.
+        const r12 = mkBase('block-wider-leading-spaces');
+        fs.writeFileSync(
+            path.join(r12, 'skills', 'demo', 'SKILL.md'),
+            '---\nname: demo\ndescription: |-\n    \n  demo\ndisable-model-invocation: true\n---\n\nBody.\n',
+        );
+        const res12 = runVpa(r12);
+        assert.notEqual(res12.status, 0, '4-space blank line before 2-space block content must be rejected');
+
+        const r13 = mkBase('block-tab-content');
+        fs.writeFileSync(
+            path.join(r13, 'skills', 'demo', 'SKILL.md'),
+            '---\nname: demo\ndescription: |-\n  \t\ndisable-model-invocation: true\n---\n\nBody.\n',
+        );
+        const res13 = runVpa(r13);
+        assert.equal(res13.status, 0, `indented tab inside block scalar is valid content: ${res13.stderr}`);
     } finally {
         fs.rmSync(scratch, { recursive: true, force: true });
     }
