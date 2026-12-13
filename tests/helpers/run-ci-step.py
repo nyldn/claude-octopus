@@ -106,9 +106,11 @@ def main() -> int:
             previous[name] = signal.signal(name, interrupt)
         try:
             run_bounded_process = load_supervisor()
+            # Allow 2.0s after SIGTERM before SIGKILL so macOS test runners can
+            # finish bounded suite teardown and flush JSONL interruption records.
             status, output = run_bounded_process(
                 command, Path.cwd(), args.timeout, shell=False,
-                output_limit=OUTPUT_LIMIT, kill_grace=0.5,
+                output_limit=OUTPUT_LIMIT, kill_grace=2.0,
             )
             if status < 0:
                 status = 128 - status

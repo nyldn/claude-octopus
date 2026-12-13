@@ -23,7 +23,7 @@ source "$PROJECT_ROOT/scripts/lib/dispatch.sh"
 
 eval_native_worktree() {
     jq -e '(.hooks | has("WorktreeCreate") | not) and (.hooks | has("WorktreeRemove") | not)' \
-        "$PROJECT_ROOT/hooks/hooks.json" >/dev/null
+        "$PROJECT_ROOT/hooks/claude-hooks.json" >/dev/null
 }
 
 eval_frontier_fallback() {

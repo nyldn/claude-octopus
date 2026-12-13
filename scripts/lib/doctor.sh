@@ -849,6 +849,12 @@ doctor_check_updates() {
             "Host-managed auto-update state is not exposed for ${host}" "Use the ${host} plugin manager and restart after updating"
     fi
 
+    if [[ "$host" == "codex" ]]; then
+        doctor_add "plugin-codex-hook-review" "updates" "info" \
+            "Codex plugin v11.33.4+ bundles no hooks. If commands are blocked by legacy or local hooks after an Octopus update, review changed hooks in /hooks (CLI) or Settings → Hooks (Codex app). Start a fresh Codex session if the block persists after review." \
+            "Approve only hooks you trust. See docs/PLUGIN-UPDATES.md."
+    fi
+
     local versions="installed ${OCTO_PLUGIN_INSTALLED_VERSION}; catalog ${OCTO_PLUGIN_CATALOG_VERSION}; cache ${OCTO_PLUGIN_CACHE_VERSION}"
     if [[ "$OCTO_PLUGIN_RELOAD_REQUIRED" == "true" ]]; then
         doctor_add "plugin-reload" "updates" "warn" \
@@ -936,23 +942,23 @@ doctor_check_state() {
 
 # --- Category 5: Hooks ---
 doctor_check_hooks() {
-    local hooks_json="$SCRIPT_DIR/../hooks/hooks.json"
+    local hooks_json="$SCRIPT_DIR/../hooks/claude-hooks.json"
     if [[ ! -f "$hooks_json" ]]; then
         doctor_add "hooks-file" "hooks" "fail" \
-            "hooks.json not found" "$hooks_json"
+            "claude-hooks.json not found" "$hooks_json"
         return
     fi
 
     if ! jq empty "$hooks_json" 2>/dev/null; then
         doctor_add "hooks-file" "hooks" "fail" \
-            "hooks.json is invalid JSON" "$hooks_json"
+            "claude-hooks.json is invalid JSON" "$hooks_json"
         return
     fi
 
     doctor_add "hooks-file" "hooks" "pass" \
-        "hooks.json valid" "$hooks_json"
+        "claude-hooks.json valid" "$hooks_json"
 
-    # Extract all command paths from hooks.json and verify each exists
+    # Extract all command paths from claude-hooks.json and verify each exists
     local commands
     commands=$(jq -r '.. | objects | select(.command?) | .command' "$hooks_json" 2>/dev/null | tr -d '\r' || true)
     if [[ -z "$commands" ]]; then

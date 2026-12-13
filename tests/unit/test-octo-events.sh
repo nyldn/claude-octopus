@@ -4,14 +4,19 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
+# The supervisor owns detached workers and their temp files even if CI kills
+# this command before the fixture finishes. Keep output streaming to CI.
+if [[ "${1:-}" != --fixture-child ]]; then
+    exec python3 -S "$PROJECT_ROOT/tests/fixtures/advisor_events/supervise.py" "$BASH" "${BASH_SOURCE[0]}"
+fi
+
 source "$SCRIPT_DIR/../helpers/test-framework.sh"
 test_suite "Octopus event stream helpers"
 
 # shellcheck disable=SC1091
 source "$PROJECT_ROOT/scripts/lib/events.sh"
 
-FIXTURE="$(mktemp -d)"
-trap 'rm -rf "$FIXTURE"' EXIT
+FIXTURE="$(mktemp -d "$TEST_TMP_DIR/events.XXXXXX")"
 
 test_no_log_when_disabled() {
     test_case "octo_event_emit is a no-op when OCTO_EVENT_LOG is unset"
@@ -128,12 +133,11 @@ test_invalid_event_rejected() {
 
 test_check_providers_event_hook() {
     test_case "check-providers emits provider.status events when enabled"
-    export OCTO_EVENT_LOG="$FIXTURE/providers.jsonl"
-    bash "$PROJECT_ROOT/scripts/helpers/check-providers.sh" >/dev/null
-    if grep -q '"event":"provider.status"' "$OCTO_EVENT_LOG" && \
-       grep -q '"provider"' "$OCTO_EVENT_LOG"; then
+    if wait "$provider_check_pid" && grep -q '"event":"provider.status"' "$provider_log" && \
+       grep -q '"provider"' "$provider_log"; then
         test_pass
     else
+        cat "$TEST_TMP_DIR/worker-provider.log" >&2
         test_fail "provider.status event not found"
     fi
 }
@@ -142,12 +146,56 @@ test_concurrent_emit_no_clobber() {
     test_case "concurrent emits never tear lines or get clobbered by trim (oco-7dk)"
     export OCTO_EVENT_LOG="$FIXTURE/concurrent.jsonl"
     export OCTO_EVENT_MAX_LINES=50
-    : > "$OCTO_EVENT_LOG"
-    local p
-    for p in $(seq 1 12); do
-        ( for i in $(seq 1 60); do octo_event_emit "stress.test" proc="$p" seq="$i"; done ) &
+    # Start at the cap so each writer trims. Pause the first writer after
+    # tail has taken its snapshot and before mv can replace the live log.
+    octo_event_emit "stress.seed"
+    local seed i holder contender
+    IFS= read -r seed < "$OCTO_EVENT_LOG"
+    for ((i = 1; i < 50; i++)); do
+        printf '%s\n' "$seed" >> "$OCTO_EVENT_LOG"
     done
-    wait
+    (
+        trap ': > "$FIXTURE/holder-done"' EXIT
+        # Called by _octo_event_trim after acquiring the real lock.
+        # shellcheck disable=SC2329
+        tail() {
+            command tail "$@" || return
+            : > "$FIXTURE/trim-snapshot"
+            local attempt
+            for ((attempt = 0; attempt < 100; attempt++)); do
+                [[ ! -e "$FIXTURE/lock-retry" && ! -e "$FIXTURE/contender-done" ]] || return 0
+                command sleep 0.02
+            done
+            return 1
+        }
+        octo_event_emit "stress.test" proc=holder seq=1
+    ) &
+    holder=$!
+    (
+        sleep() {
+            if [[ "${FUNCNAME[1]:-}" == _octo_event_lock ]]; then
+                : > "$FIXTURE/lock-retry"
+                local wait_i
+                for ((wait_i = 0; wait_i < 200; wait_i++)); do
+                    [[ ! -e "$FIXTURE/holder-done" ]] || return 0
+                    command sleep 0.02
+                done
+                return 0
+            fi
+            command sleep "$@"
+        }
+        for ((i = 0; i < 100; i++)); do
+            [[ ! -e "$FIXTURE/trim-snapshot" ]] || break
+            command sleep 0.02
+        done
+        [[ -e "$FIXTURE/trim-snapshot" ]] || exit 1
+        octo_event_emit "stress.test" proc=contender seq=1
+        : > "$FIXTURE/contender-done"
+    ) &
+    contender=$!
+    local worker_failed=0
+    wait "$holder" || worker_failed=1
+    wait "$contender" || worker_failed=1
     unset OCTO_EVENT_MAX_LINES
 
     local lines
@@ -171,6 +219,12 @@ PY
         local bad
         bad="$(grep -cvE '^\{.*\}$' "$OCTO_EVENT_LOG" || true)"
         [[ "$bad" == "0" ]] || { test_fail "$bad torn lines under concurrency"; return; }
+    fi
+    if [[ "$worker_failed" != 0 || ! -e "$FIXTURE/lock-retry" || "$lines" != 50 ]] ||
+       ! grep -Fq '"proc":"holder"' "$OCTO_EVENT_LOG" ||
+       ! grep -Fq '"proc":"contender"' "$OCTO_EVENT_LOG"; then
+        test_fail "expected real lock contention during trim and both records to survive at the 50-line cap"
+        return
     fi
     test_pass
 }
@@ -297,6 +351,23 @@ test_provider_selected_event_wired() {
     grep -q 'octo_event_emit "provider.selected"' "$PROJECT_ROOT/scripts/lib/spawn.sh" \
         && test_pass || test_fail "spawn.sh missing provider.selected emit"
 }
+
+# The real provider check can overlap the stale-lock retries. Isolate PATH,
+# HOME, credentials, and live probes so check-providers.sh stays hermetic.
+provider_log="$TEST_TMP_DIR/providers.jsonl"
+mkdir -p "$TEST_TMP_DIR/provider-home" "$TEST_TMP_DIR/provider-bin"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$TEST_TMP_DIR/provider-bin/claude-agent"
+chmod +x "$TEST_TMP_DIR/provider-bin/claude-agent"
+env -i \
+    "PATH=$TEST_TMP_DIR/provider-bin:/usr/bin:/bin" \
+    "HOME=$TEST_TMP_DIR/provider-home" \
+    "TMPDIR=$TEST_TMP_DIR" \
+    "OCTO_EVENT_LOG=$provider_log" \
+    "OCTO_ALLOWED_PROVIDERS=claude-sdk" \
+    "OCTOPUS_PREFLIGHT_PROBE=0" \
+    "OCTOPUS_SKIP_PROVIDER_PROBES=true" \
+    bash "$PROJECT_ROOT/scripts/helpers/check-providers.sh" > "$TEST_TMP_DIR/worker-provider.log" 2>&1 &
+provider_check_pid=$!
 
 test_no_log_when_disabled
 test_emit_jsonl_event

@@ -1,18 +1,70 @@
 #!/usr/bin/env bash
+# Cases and scenario helpers are invoked indirectly by the case runner below.
+# shellcheck disable=SC2329
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
+# ---------------------------------------------------------------------------
+# Run lifecycle. supervise.py owns the run directory (TEST_TMP_DIR) and runs
+# this file in a new session. Every fork inherits the session ID, so its
+# watchdog finds each worker, registered or not; it also kills escapees that
+# carry OCTO_COUNCIL_RUN_TAG in their environment, then removes the directory.
+# ---------------------------------------------------------------------------
+if [[ "${1:-}" != --council-child ]]; then
+    exec python3 -S "$SCRIPT_DIR/../fixtures/council_command/supervise.py" "$BASH" "$0" "$@"
+fi
+# Checked before test-framework.sh installs its EXIT trap, which deletes TEST_TMP_DIR.
+if [[ -z "${_CT_SUPERVISED_ROOT:-}" || "$_CT_SUPERVISED_ROOT" != "${TEST_TMP_DIR:-}" || ! -d "$_CT_SUPERVISED_ROOT" ]]; then
+    echo "test-council-command.sh: --council-child is internal; run the suite without it" >&2
+    exit 2
+fi
+_CT_OWNED_ROOT="$_CT_SUPERVISED_ROOT"
+unset _CT_SUPERVISED_ROOT
+shift
+
 source "$SCRIPT_DIR/../helpers/test-framework.sh"
 
+# supervise.py's watchdog owns $_CT_OWNED_ROOT and removes it only after
+# stopping all workers; prevent the framework EXIT trap from deleting it early.
+cleanup_test_environment() {
+    if [[ -n "${TEST_TMP_DIR:-}" && "$TEST_TMP_DIR" != "$_CT_OWNED_ROOT" && -d "$TEST_TMP_DIR" ]]; then
+        rm -rf "$TEST_TMP_DIR"
+    fi
+}
+
+_CT_RUN="$TEST_TMP_DIR"
+_CT_DIR="$_CT_RUN/cases"
+_CT_ACTIVE=""
+_CT_PIDS=()
+
+# The watchdog stops running cases once this shell exits.
+_ct_abort() {
+    trap '' INT TERM HUP
+    echo -e "\n${RED}Council Command suite interrupted; stopped running cases.${NC}" >&2
+    exit "$1"
+}
+
+trap '_ct_abort 130' INT
+trap '_ct_abort 143' TERM
+trap '_ct_abort 129' HUP
+
 test_suite "Council Command"
+
+mkdir "$_CT_DIR"
 
 CACHED_COUNCIL_QUICK_DRY_RUN_SUMMARY=""
 CACHED_COUNCIL_STANDARD_RUN_DIR=""
 CACHED_COUNCIL_CHAIR_FALLBACK_RUN_DIR=""
 CACHED_COUNCIL_CHAIR_FALLBACK_OUTPUT=""
 CACHED_COUNCIL_ALL_APPROVE_RUN_DIR=""
+# Scenario runs shared by several read-only cases. The first caller claims each
+# directory with an atomic mkdir and runs the scenario; it publishes the result
+# with a .ready marker only after the run exits 0. Every later caller (a forked
+# case, or the runner resolving paths) trusts only a published scenario.
+COUNCIL_TEST_CACHE_DIR="$_CT_RUN/shared-scenarios"
+mkdir "$COUNCIL_TEST_CACHE_DIR"
 
 test_council_command_files_are_registered() {
     test_case "Council command and skill are registered"
@@ -67,6 +119,12 @@ load_council_lib() {
         test_fail "Missing $lib"
         return 1
     fi
+    # Each case runs in a fork of a shell that has just sourced this lib (see the
+    # runner at the end), so the first load in a case only re-checks the file.
+    if [[ "${_COUNCIL_TEST_LIB_FRESH:-0}" == 1 ]]; then
+        _COUNCIL_TEST_LIB_FRESH=0
+        return 0
+    fi
     # shellcheck disable=SC1090
     source "$lib"
 }
@@ -85,46 +143,57 @@ council_run_with_snapshot_age() {
 
 prepare_cached_quick_dry_run() {
     [[ -f "$CACHED_COUNCIL_QUICK_DRY_RUN_SUMMARY" ]] && return 0
-    local tmp_dir
-    tmp_dir="$(mktemp -d "$TEST_TMP_DIR/council-quick-cache.XXXXXX")"
-    council_run --dry-run --goal advice --depth quick --benchmark auto \
-        --output-dir "$tmp_dir" "Should we use Redis?"
+    local tmp_dir="$COUNCIL_TEST_CACHE_DIR/quick-dry-run"
+    if mkdir "$tmp_dir" 2>/dev/null; then
+        OCTOPUS_COUNCIL_PROVIDER_FIXTURE='claude:available,codex:available,agy:available' \
+            council_run --dry-run --goal advice --depth quick --benchmark auto \
+            --output-dir "$tmp_dir" "Should we use Redis?" && : > "$tmp_dir.ready"
+    fi
+    [[ -f "$tmp_dir.ready" ]] || return 1
     CACHED_COUNCIL_QUICK_DRY_RUN_SUMMARY="$(find "$tmp_dir" -name summary.json -type f | head -1)"
     [[ -f "$CACHED_COUNCIL_QUICK_DRY_RUN_SUMMARY" ]]
 }
 
 prepare_cached_standard_fixture_run() {
     [[ -f "$CACHED_COUNCIL_STANDARD_RUN_DIR/summary.json" ]] && return 0
-    local tmp_dir
-    tmp_dir="$(mktemp -d "$TEST_TMP_DIR/council-standard-cache.XXXXXX")"
-    OCTOPUS_COUNCIL_FIXTURE=full-success \
-    OCTOPUS_COUNCIL_PROVIDER_FIXTURE='claude:available,codex:available,agy:available' \
-        council_run --goal advice --depth standard --output-dir "$tmp_dir" "Should we use Redis?"
+    local tmp_dir="$COUNCIL_TEST_CACHE_DIR/standard-fixture"
+    if mkdir "$tmp_dir" 2>/dev/null; then
+        OCTOPUS_COUNCIL_FIXTURE=full-success \
+        OCTOPUS_COUNCIL_PROVIDER_FIXTURE='claude:available,codex:available,agy:available' \
+            council_run --goal advice --depth standard --output-dir "$tmp_dir" "Should we use Redis?" &&
+            : > "$tmp_dir.ready"
+    fi
+    [[ -f "$tmp_dir.ready" ]] || return 1
     CACHED_COUNCIL_STANDARD_RUN_DIR="$(find "$tmp_dir" -mindepth 1 -maxdepth 1 -type d | head -1)"
     [[ -f "$CACHED_COUNCIL_STANDARD_RUN_DIR/summary.json" ]]
 }
 
 prepare_cached_chair_fallback_run() {
     [[ -f "$CACHED_COUNCIL_CHAIR_FALLBACK_RUN_DIR/summary.json" ]] && return 0
-    local tmp_dir
-    tmp_dir="$(mktemp -d "$TEST_TMP_DIR/council-chair-cache.XXXXXX")"
-    CACHED_COUNCIL_CHAIR_FALLBACK_OUTPUT="$TEST_TMP_DIR/council-chair-cache.out"
-    OCTOPUS_COUNCIL_FIXTURE=full-success \
-    OCTOPUS_COUNCIL_FAIL_PERSONAS='strategy-analyst' \
-    OCTOPUS_COUNCIL_PROVIDER_FIXTURE='claude:available,codex:available,agy:available' \
-        council_run --depth quick --output-dir "$tmp_dir" "Review auth" \
-        >"$CACHED_COUNCIL_CHAIR_FALLBACK_OUTPUT" 2>&1
+    local tmp_dir="$COUNCIL_TEST_CACHE_DIR/chair-fallback"
+    CACHED_COUNCIL_CHAIR_FALLBACK_OUTPUT="$COUNCIL_TEST_CACHE_DIR/chair-fallback.out"
+    if mkdir "$tmp_dir" 2>/dev/null; then
+        OCTOPUS_COUNCIL_FIXTURE=full-success \
+        OCTOPUS_COUNCIL_FAIL_PERSONAS='strategy-analyst' \
+        OCTOPUS_COUNCIL_PROVIDER_FIXTURE='claude:available,codex:available,agy:available' \
+            council_run --depth quick --output-dir "$tmp_dir" "Review auth" \
+            >"$CACHED_COUNCIL_CHAIR_FALLBACK_OUTPUT" 2>&1 && : > "$tmp_dir.ready"
+    fi
+    [[ -f "$tmp_dir.ready" ]] || return 1
     CACHED_COUNCIL_CHAIR_FALLBACK_RUN_DIR="$(find "$tmp_dir" -mindepth 1 -maxdepth 1 -type d | head -1)"
     [[ -f "$CACHED_COUNCIL_CHAIR_FALLBACK_RUN_DIR/summary.json" ]]
 }
 
 prepare_cached_all_approve_run() {
     [[ -f "$CACHED_COUNCIL_ALL_APPROVE_RUN_DIR/summary.json" ]] && return 0
-    local tmp_dir
-    tmp_dir="$(mktemp -d "$TEST_TMP_DIR/council-approve-cache.XXXXXX")"
-    OCTOPUS_COUNCIL_FIXTURE=full-success \
-    OCTOPUS_COUNCIL_PROVIDER_FIXTURE='codex:available,agy:available' \
-        council_run --depth standard --output-dir "$tmp_dir" "Review X" >/dev/null 2>&1 || true
+    local tmp_dir="$COUNCIL_TEST_CACHE_DIR/all-approve"
+    if mkdir "$tmp_dir" 2>/dev/null; then
+        OCTOPUS_COUNCIL_FIXTURE=full-success \
+        OCTOPUS_COUNCIL_PROVIDER_FIXTURE='codex:available,agy:available' \
+            council_run --depth standard --output-dir "$tmp_dir" "Review X" >/dev/null 2>&1 &&
+            : > "$tmp_dir.ready"
+    fi
+    [[ -f "$tmp_dir.ready" ]] || return 1
     CACHED_COUNCIL_ALL_APPROVE_RUN_DIR="$(find "$tmp_dir" -mindepth 1 -maxdepth 1 -type d | head -1)"
     [[ -f "$CACHED_COUNCIL_ALL_APPROVE_RUN_DIR/summary.json" ]]
 }
@@ -2321,85 +2390,6 @@ test_council_per_session_pool_isolation() {
     fi
 }
 
-test_council_command_files_are_registered
-test_council_orchestrate_route_exists
-test_council_run_status_beacon_lifecycle
-test_council_per_session_pool_isolation
-test_council_benchmark_routing_lib_is_extracted
-test_council_chair_is_host_native_detects_status
-test_council_reset_defaults_clears_chair_state
-test_council_dry_run_does_not_reuse_blind_seats
-test_council_host_native_placeholder_completes_in_context
-test_council_failed_dispatched_synthesis_is_partial
-test_council_synthesis_warning_uses_logger_and_stays_capturable
-test_council_quorum_met_with_host_native_chair
-test_council_degenerate_chair_keeps_vote_and_flags_synthesis
-test_council_records_agy_fallback_model
-test_council_one_vote_per_vendor_opt_in
-test_council_defaults_are_depth_aware
-test_council_rejects_non_usd_budget
-test_council_dry_run_writes_summary_json
-test_council_explicit_members_override_depth
-test_council_dry_run_maps_implementation_and_worktree
-test_council_dry_run_has_multi_seat_recommendation_and_cost
-test_council_critical_veto_fixture_marks_veto
-test_council_dry_run_loads_fresh_benchmark_snapshot
-test_council_provider_fixture_records_status
-test_council_rejects_unknown_provider
-test_council_roster_matches_resolved_members
-test_council_persona_pin_affects_roster
-test_council_enforces_provider_diversity_when_available
-test_council_scores_roster_with_benchmark_signal
-test_council_role_fit_uses_agent_capability_tags
-test_council_benchmark_freshness_decays
-test_council_refresh_benchmarks_fetches_upstream_sources
-test_council_skill_documents_gates
-test_council_command_requires_real_runner_by_default
-test_council_skill_requires_interactive_choices_for_clarification
-test_council_help_shows_simulation_research_and_corpus_flags
-test_council_summary_records_execution_and_corpus_modes
-test_council_corpus_require_rejects_missing_workspace
-test_council_research_first_writes_artifact_and_prompt_context
-test_council_research_first_rejects_symlinked_corpus_paths
-test_council_corpus_append_writes_durable_entry
-test_council_pass_parser_accepts_variants
-test_council_fixture_run_writes_phase_artifacts
-test_council_synthesis_is_chair_generated
-test_council_plan_only_writes_implementation_plan_without_handoff
-test_council_after_approval_does_not_handoff_without_gate
-test_council_approved_gates_start_worktree_handoff
-test_council_gate_approval_suppresses_prompt_when_non_interactive
-test_council_gate_approval_respects_remote_session_flag
-test_council_gate_approval_respects_remaining_non_interactive_signals
-test_council_gate_approval_denies_when_no_tty_present
-test_council_gate_approval_still_prompts_when_truly_interactive
-test_council_gate_approval_explicit_approval_needs_no_tty
-test_council_critical_veto_aborts_implementation_run
-test_council_chair_fallback_preserves_quorum
-test_council_diversity_warning_prints_to_cli
-test_council_chair_fallback_warning_prints_to_cli
-test_council_contribution_record_failure_is_nonfatal
-test_council_chair_fallback_reuses_advice_digest
-test_council_fixture_critique_honors_failed_persona
-test_council_cost_cap_aborts_before_fanout
-test_council_cost_cap_aborts_before_critique
-test_council_deep_fixture_writes_revision_artifacts
-test_council_cross_critique_prompt_includes_peer_responses
-test_council_revision_prompt_includes_prior_critiques
-test_council_prompt_task_block_is_authoritative
-test_council_prompt_requires_exact_code_quotes
-test_council_context_file_inlined_into_prompt
-test_council_context_file_parser_accepts_and_rejects
-test_council_context_file_delimiter_is_unforgeable
-test_council_scans_artifact_critical_veto
-test_council_structured_veto_requires_veto_role
-test_council_veto_scan_ignores_discussed_token
-test_council_dispatch_strips_blocked_env_but_sets_disposable_mode
-test_council_run_emits_summary_when_body_leaves_none
-test_council_run_does_not_clobber_healthy_summary
-test_council_run_replaces_malformed_body_summary
-test_council_run_writes_minimal_summary_when_rich_writer_fails
-
 test_council_host_native_detection() {
     test_case "council_detect_providers marks host provider as host-native (issue #444)"
     load_council_lib || return 1
@@ -3925,36 +3915,322 @@ test_council_seats_array_makes_quorum_inspectable() {
     fi
 }
 
-test_council_host_native_detection
-test_council_live_response_host_native_skips_subprocess
-test_council_live_response_host_native_fails_for_synthesis
-test_council_live_response_agy_print_timeout_follows_seat
+# ---------------------------------------------------------------------------
+# Case runner
+# ---------------------------------------------------------------------------
+# Every case runs in its own forked subshell of this shell, which sources
+# council.sh once just below. A fork holds the same state a fresh `source`
+# produces, so the first load_council_lib in a case skips the ~0.7s re-source.
+# Cases keep calling the same production functions under the same errexit
+# rules as a top-level call; only the process they run in changes.
+#
+# Independent cases share a bounded pool (COUNCIL_TEST_JOBS, default: CPU count
+# capped at 4; 1 runs everything serially). Cases with wall-clock deadlines run
+# first, one at a time, while nothing else is running. Output is replayed in
+# declaration order and the pass/fail counts are summed into this shell. Each
+# case gets its own process group and TEST_TMP_DIR; the case kills its group
+# when it finishes. Everything else, including cases still running on INT, TERM
+# or HUP, is stopped by the session watchdog (see Run lifecycle at the top).
+
+_CT_NAMES=()
+_CT_KINDS=()
+_CT_DONE=()
+_CT_NEXT=0
+_CT_CACHE_READY=0
+
+_ct_add() { local n="${#_CT_NAMES[@]}"; _CT_NAMES[n]="$1"; _CT_KINDS[n]="$2"; }
+_ct_case() { _ct_add "$1" case; }
+_ct_heavy() { _ct_add "$1" heavy; }   # full fixture runs; started first to shorten the tail
+_ct_cached() { _ct_add "$1" cached; }
+_ct_serial() { _ct_add "$1" serial; }
+
+_ct_default_jobs() {
+    local n
+    # nproc honors CPU affinity on Linux; macOS lacks it by default and uses sysctl.
+    n="$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 2)"
+    [[ "$n" =~ ^[0-9]+$ && "$n" -ge 1 ]] || n=2
+    [[ "$n" -le 4 ]] || n=4
+    printf '%s\n' "$n"
+}
+
+# Runs inside the forked subshell. The EXIT trap reports counts when errexit
+# ends the case early, which at top level would have ended the whole suite.
+_ct_child() {
+    local fn="$1" kind="$2"
+    trap - INT TERM HUP
+    trap '_ct_child_report "$?"' EXIT
+    TEST_TMP_DIR="$_CT_BASE.tmp"
+    mkdir -p "$TEST_TMP_DIR"
+    TESTS_TOTAL=0; TESTS_PASSED=0; TESTS_FAILED=0; TESTS_SKIPPED=0
+    FAILED_TESTS=(); SKIPPED_TESTS=()
+    _COUNCIL_TEST_LIB_FRESH=1
+    local rc=0
+    if [[ "$kind" == prep ]]; then
+        # The runner fails the suite unless this reports 0 and the scenario is published.
+        "$fn" || rc=$?
+    else
+        "$fn"
+    fi
+    # Bash 3.2 skips a backgrounded function's EXIT trap on a normal exit.
+    trap - EXIT
+    _ct_child_report "$rc"
+}
+
+_ct_child_report() {
+    local rc="$1"
+    : > "$_CT_BASE.failed"
+    : > "$_CT_BASE.skipped"
+    if [[ ${#FAILED_TESTS[@]} -gt 0 ]]; then printf '%s\0' "${FAILED_TESTS[@]}" > "$_CT_BASE.failed"; fi
+    if [[ ${#SKIPPED_TESTS[@]} -gt 0 ]]; then printf '%s\0' "${SKIPPED_TESTS[@]}" > "$_CT_BASE.skipped"; fi
+    printf '%s %s %s %s %s\n' "$rc" "$TESTS_TOTAL" "$TESTS_PASSED" "$TESTS_FAILED" "$TESTS_SKIPPED" > "$_CT_BASE.res.tmp"
+    mv -f "$_CT_BASE.res.tmp" "$_CT_BASE.res"
+    # Stop anything the case left in its own group. Signalling group 0 needs no
+    # recorded PGID, so the runner never kills a number the OS may have reused.
+    kill -KILL 0
+}
+
+_ct_launch() {
+    local i="$1"
+    _CT_BASE="$_CT_DIR/$i"
+    ( trap '' PIPE; printf '[council] ▶ %s\n' "${_CT_NAMES[i]}" >&2 ) || true
+    _ct_child "${_CT_NAMES[i]}" "${_CT_KINDS[i]}" </dev/null >"$_CT_BASE.out" 2>&1 &
+    _CT_PIDS[i]=$!
+    _CT_ACTIVE="$_CT_ACTIVE $i"
+}
+
+_ct_reap() {
+    local i still="" live=" " p
+    # Bash's job table, not kill -0: a reused PID must not look like a live case.
+    jobs -rp > "$_CT_RUN/live" 2>/dev/null || true
+    while read -r p; do live="$live$p "; done < "$_CT_RUN/live"
+    for i in $_CT_ACTIVE; do
+        if [[ -f "$_CT_DIR/$i.res" || "$live" != *" ${_CT_PIDS[i]} "* ]]; then
+            # A case kills its own group after reporting; one that crashed
+            # leaves strays to the session watchdog. Its PGID is retired here.
+            wait "${_CT_PIDS[i]}" 2>/dev/null || true
+            unset '_CT_PIDS[i]'
+            _CT_DONE[i]=1
+        else
+            still="$still $i"
+        fi
+    done
+    _CT_ACTIVE="$still"
+}
+
+_ct_collect() {
+    local i="$1" base="$_CT_DIR/$1" fn="${_CT_NAMES[$1]}"
+    local rc=255 total=0 passed=0 failed=0 skipped=0 entry
+    if [[ -f "$base.res" ]]; then
+        read -r rc total passed failed skipped < "$base.res"
+    fi
+    if [[ "${_CT_KINDS[i]}" == prep ]]; then
+        # Fail closed: the worker must report exit 0 and the scenario must be published.
+        if [[ "$rc" != 0 ]] || ! "$fn" >/dev/null 2>&1; then
+            echo -e "${RED}  ✗ FAIL${NC} shared scenario $fn was not published (status $rc)"
+            cat "$base.out" 2>/dev/null || true
+            TESTS_TOTAL=$((TESTS_TOTAL + 1))
+            TESTS_FAILED=$((TESTS_FAILED + 1))
+            FAILED_TESTS+=("$fn: shared scenario was not published (status $rc)")
+        fi
+        return 0
+    fi
+    cat "$base.out" 2>/dev/null || true
+    if [[ -f "$base.res" ]]; then
+        while IFS= read -r -d '' entry; do FAILED_TESTS+=("$entry"); done < "$base.failed"
+        while IFS= read -r -d '' entry; do SKIPPED_TESTS+=("$entry"); done < "$base.skipped"
+    fi
+    TESTS_TOTAL=$((TESTS_TOTAL + total))
+    TESTS_PASSED=$((TESTS_PASSED + passed))
+    TESTS_FAILED=$((TESTS_FAILED + failed))
+    TESTS_SKIPPED=$((TESTS_SKIPPED + skipped))
+    if [[ "$rc" != 0 && "$failed" -eq 0 ]]; then
+        [[ "$total" -gt 0 ]] || TESTS_TOTAL=$((TESTS_TOTAL + 1))
+        TESTS_FAILED=$((TESTS_FAILED + 1))
+        FAILED_TESTS+=("$fn: exited with status $rc without reporting a result")
+        echo -e "${RED}  ✗ FAIL${NC} $fn exited with status $rc without reporting a result"
+    fi
+}
+
+_ct_flush() {
+    while [[ "$_CT_NEXT" -lt "${#_CT_NAMES[@]}" && "${_CT_DONE[_CT_NEXT]:-0}" == 1 ]]; do
+        _ct_collect "$_CT_NEXT"
+        _CT_NEXT=$((_CT_NEXT + 1))
+        if [[ "$_CT_CACHE_READY" == 0 && "${_CT_KINDS[_CT_NEXT]:-}" != prep ]]; then
+            _CT_CACHE_READY=1
+        fi
+    done
+}
+
+# Launch the given slot indices with at most $1 running, then drain.
+_ct_run() {
+    local max="$1" pending i running
+    shift
+    pending="$*"
+    while [[ -n "$pending" || -n "${_CT_ACTIVE// /}" ]]; do
+        _ct_reap
+        _ct_flush
+        # shellcheck disable=SC2086 # split the slot list into positional parameters
+        set -- $_CT_ACTIVE
+        running=$#
+        while [[ -n "$pending" && "$running" -lt "$max" ]]; do
+            i="${pending%% *}"
+            if [[ "${_CT_KINDS[i]}" == cached && "$_CT_CACHE_READY" != 1 ]]; then
+                break
+            fi
+            pending="${pending#"$i"}"
+            pending="${pending# }"
+            _ct_launch "$i"
+            running=$((running + 1))
+        done
+        if [[ -n "${_CT_ACTIVE// /}" ]]; then
+            # wait returns as soon as a trapped signal arrives; a foreground sleep would delay the abort.
+            sleep 0.1 &
+            # Redirecting the group also hides Bash 3.2's notice for a case that killed its group.
+            { wait "$!" || true; } 2>/dev/null
+        fi
+    done
+    _ct_flush
+}
+
+# Shared scenarios occupy the first slots so they start first and resolve
+# before any case that reads them.
+_ct_add prepare_cached_quick_dry_run prep
+_ct_add prepare_cached_standard_fixture_run prep
+_ct_add prepare_cached_chair_fallback_run prep
+_ct_add prepare_cached_all_approve_run prep
+
+_ct_case test_council_command_files_are_registered
+_ct_case test_council_orchestrate_route_exists
+_ct_case test_council_run_status_beacon_lifecycle
+_ct_case test_council_per_session_pool_isolation
+_ct_case test_council_benchmark_routing_lib_is_extracted
+_ct_case test_council_chair_is_host_native_detects_status
+_ct_case test_council_reset_defaults_clears_chair_state
+_ct_case test_council_dry_run_does_not_reuse_blind_seats
+_ct_case test_council_host_native_placeholder_completes_in_context
+_ct_case test_council_failed_dispatched_synthesis_is_partial
+_ct_case test_council_synthesis_warning_uses_logger_and_stays_capturable
+_ct_case test_council_quorum_met_with_host_native_chair
+_ct_case test_council_degenerate_chair_keeps_vote_and_flags_synthesis
+_ct_case test_council_records_agy_fallback_model
+_ct_case test_council_one_vote_per_vendor_opt_in
+_ct_case test_council_defaults_are_depth_aware
+_ct_case test_council_rejects_non_usd_budget
+_ct_cached test_council_dry_run_writes_summary_json
+_ct_case test_council_explicit_members_override_depth
+_ct_case test_council_dry_run_maps_implementation_and_worktree
+_ct_cached test_council_dry_run_has_multi_seat_recommendation_and_cost
+_ct_case test_council_critical_veto_fixture_marks_veto
+_ct_case test_council_dry_run_loads_fresh_benchmark_snapshot
+_ct_case test_council_provider_fixture_records_status
+_ct_case test_council_rejects_unknown_provider
+_ct_case test_council_roster_matches_resolved_members
+_ct_case test_council_persona_pin_affects_roster
+_ct_case test_council_enforces_provider_diversity_when_available
+_ct_case test_council_scores_roster_with_benchmark_signal
+_ct_case test_council_role_fit_uses_agent_capability_tags
+_ct_case test_council_benchmark_freshness_decays
+_ct_case test_council_refresh_benchmarks_fetches_upstream_sources
+_ct_case test_council_skill_documents_gates
+_ct_case test_council_command_requires_real_runner_by_default
+_ct_case test_council_skill_requires_interactive_choices_for_clarification
+_ct_case test_council_help_shows_simulation_research_and_corpus_flags
+_ct_case test_council_summary_records_execution_and_corpus_modes
+_ct_case test_council_corpus_require_rejects_missing_workspace
+_ct_case test_council_research_first_writes_artifact_and_prompt_context
+_ct_case test_council_research_first_rejects_symlinked_corpus_paths
+_ct_heavy test_council_corpus_append_writes_durable_entry
+_ct_case test_council_pass_parser_accepts_variants
+_ct_cached test_council_fixture_run_writes_phase_artifacts
+_ct_cached test_council_synthesis_is_chair_generated
+_ct_heavy test_council_plan_only_writes_implementation_plan_without_handoff
+_ct_heavy test_council_after_approval_does_not_handoff_without_gate
+_ct_heavy test_council_approved_gates_start_worktree_handoff
+_ct_case test_council_gate_approval_suppresses_prompt_when_non_interactive
+_ct_case test_council_gate_approval_respects_remote_session_flag
+_ct_case test_council_gate_approval_respects_remaining_non_interactive_signals
+_ct_case test_council_gate_approval_denies_when_no_tty_present
+_ct_case test_council_gate_approval_still_prompts_when_truly_interactive
+_ct_case test_council_gate_approval_explicit_approval_needs_no_tty
+_ct_heavy test_council_critical_veto_aborts_implementation_run
+_ct_cached test_council_chair_fallback_preserves_quorum
+_ct_heavy test_council_diversity_warning_prints_to_cli
+_ct_cached test_council_chair_fallback_warning_prints_to_cli
+_ct_heavy test_council_contribution_record_failure_is_nonfatal
+_ct_heavy test_council_chair_fallback_reuses_advice_digest
+_ct_heavy test_council_fixture_critique_honors_failed_persona
+_ct_case test_council_cost_cap_aborts_before_fanout
+_ct_heavy test_council_cost_cap_aborts_before_critique
+_ct_heavy test_council_deep_fixture_writes_revision_artifacts
+_ct_case test_council_cross_critique_prompt_includes_peer_responses
+_ct_case test_council_revision_prompt_includes_prior_critiques
+_ct_case test_council_prompt_task_block_is_authoritative
+_ct_case test_council_prompt_requires_exact_code_quotes
+_ct_case test_council_context_file_inlined_into_prompt
+_ct_case test_council_context_file_parser_accepts_and_rejects
+_ct_case test_council_context_file_delimiter_is_unforgeable
+_ct_case test_council_scans_artifact_critical_veto
+_ct_case test_council_structured_veto_requires_veto_role
+_ct_case test_council_veto_scan_ignores_discussed_token
+_ct_heavy test_council_dispatch_strips_blocked_env_but_sets_disposable_mode
+_ct_case test_council_run_emits_summary_when_body_leaves_none
+_ct_case test_council_run_does_not_clobber_healthy_summary
+_ct_case test_council_run_replaces_malformed_body_summary
+_ct_case test_council_run_writes_minimal_summary_when_rich_writer_fails
+_ct_case test_council_host_native_detection
+_ct_case test_council_live_response_host_native_skips_subprocess
+_ct_case test_council_live_response_host_native_fails_for_synthesis
+_ct_case test_council_live_response_agy_print_timeout_follows_seat
 # Pure parser and approver-set contracts run in the fast contribution suite.
-test_council_split_double_seat_fails_quorum
-test_council_all_approve_meets_quorum
-test_council_detached_dispatch_atomic_and_propagates_rc
-test_council_detach_escape_hatch_uses_inline
-test_council_fixture_dispatch_uses_inline_transport
-test_council_detached_seat_survives_interrupt
-test_council_detached_seat_timeout_is_cancelled
-test_council_seat_timeout_precedence
-test_council_synthesis_timeout_overrides_seat_cap
-test_council_live_response_uses_synthesis_timeout_for_chair
-test_council_rc_is_timeout_requires_watchdog_provenance
-test_council_advice_marks_timed_out_seat
-test_council_advice_marks_quota_limited_seat
-test_council_chair_fallback_stops_on_quota_limited_provider
-test_council_advice_marks_blind_seat
-test_council_grounding_rejection_warning
-test_council_blind_fabricated_narrative
-test_council_blind_summary_deference
-test_council_permission_denied_finding_is_substantive
-test_council_advice_does_not_infer_timeout_from_provider_rc
-test_council_seat_timeout_rejects_zero_and_nonnumeric
-test_council_response_has_verdict_salvage
-test_council_chair_only_vendor_excluded_from_quorum
-test_council_verdict_survives_envelope_and_degenerate_chair
-test_council_chair_fallback_rejects_incomplete_responses
-test_council_reused_member_chair_fallback_preserves_quorum
-test_council_seats_array_makes_quorum_inspectable
+_ct_heavy test_council_split_double_seat_fails_quorum
+_ct_cached test_council_all_approve_meets_quorum
+_ct_serial test_council_detached_dispatch_atomic_and_propagates_rc
+_ct_case test_council_detach_escape_hatch_uses_inline
+_ct_case test_council_fixture_dispatch_uses_inline_transport
+_ct_serial test_council_detached_seat_survives_interrupt
+_ct_serial test_council_detached_seat_timeout_is_cancelled
+_ct_case test_council_seat_timeout_precedence
+_ct_case test_council_synthesis_timeout_overrides_seat_cap
+_ct_case test_council_live_response_uses_synthesis_timeout_for_chair
+_ct_case test_council_rc_is_timeout_requires_watchdog_provenance
+_ct_case test_council_advice_marks_timed_out_seat
+_ct_case test_council_advice_marks_quota_limited_seat
+_ct_case test_council_chair_fallback_stops_on_quota_limited_provider
+_ct_case test_council_advice_marks_blind_seat
+_ct_case test_council_grounding_rejection_warning
+_ct_case test_council_blind_fabricated_narrative
+_ct_case test_council_blind_summary_deference
+_ct_case test_council_permission_denied_finding_is_substantive
+_ct_case test_council_advice_does_not_infer_timeout_from_provider_rc
+_ct_case test_council_seat_timeout_rejects_zero_and_nonnumeric
+_ct_case test_council_response_has_verdict_salvage
+_ct_case test_council_chair_only_vendor_excluded_from_quorum
+_ct_case test_council_verdict_survives_envelope_and_degenerate_chair
+_ct_case test_council_chair_fallback_rejects_incomplete_responses
+_ct_case test_council_reused_member_chair_fallback_preserves_quorum
+_ct_cached test_council_seats_array_makes_quorum_inspectable
+
+COUNCIL_TEST_JOBS="${COUNCIL_TEST_JOBS:-$(_ct_default_jobs)}"
+if [[ ! "$COUNCIL_TEST_JOBS" =~ ^[1-9][0-9]{0,2}$ ]] || (( COUNCIL_TEST_JOBS > 64 )); then
+    COUNCIL_TEST_JOBS="$(_ct_default_jobs)"
+fi
+
+load_council_lib || true
+set -m
+
+_ct_serial_slots="" _ct_first_slots="" _ct_pool_slots="" _ct_cached_slots=""
+for _ct_i in "${!_CT_NAMES[@]}"; do
+    case "${_CT_KINDS[_ct_i]}" in
+        serial) _ct_serial_slots="$_ct_serial_slots $_ct_i" ;;
+        prep|heavy) _ct_first_slots="$_ct_first_slots $_ct_i" ;;
+        cached) _ct_cached_slots="$_ct_cached_slots $_ct_i" ;;
+        *) _ct_pool_slots="$_ct_pool_slots $_ct_i" ;;
+    esac
+done
+# shellcheck disable=SC2086
+_ct_run 1 $_ct_serial_slots
+# shellcheck disable=SC2086
+_ct_run "$COUNCIL_TEST_JOBS" $_ct_first_slots $_ct_pool_slots $_ct_cached_slots
+
+set +m
 test_summary
