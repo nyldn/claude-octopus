@@ -5,8 +5,9 @@ case "$(uname -s 2>/dev/null)" in
 esac
 # Claude Octopus Statusline Auto-Repair
 # ═══════════════════════════════════════════════════════════════════════════════
-# SessionStart hook: ensures ~/.claude-octopus/statusline.sh exists and
-# settings.json points to it instead of a versioned cache path that goes stale.
+# Standalone helper: refreshes ~/.claude-octopus/statusline.sh from the plugin
+# for an existing Octopus statusline install. It never edits settings.json;
+# run `octopus statusline migrate` for that. SessionStart no longer calls it.
 
 set -euo pipefail
 # EXIT trap — emits diagnostic stderr ONLY when the hook exits non-zero, so
@@ -19,20 +20,18 @@ trap _octo_hook_exit EXIT
 
 RESOLVER_SRC="${CLAUDE_PLUGIN_ROOT}/hooks/statusline-resolver.sh"
 RESOLVER_DST="$HOME/.claude-octopus/statusline.sh"
-SETTINGS="$HOME/.claude/settings.json"
-STABLE_CMD="bash ~/.claude-octopus/statusline.sh"
+SETTINGS="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json"
 
 # Do not install or configure a statusline merely because Octopus is present.
-# Repair only an existing Octopus statusline installation or a stale settings
-# entry left by an older version.
+# Refresh only an existing Octopus statusline installation or settings entry.
 has_existing_octopus_statusline=false
 [[ -f "$RESOLVER_DST" ]] && has_existing_octopus_statusline=true
-if [[ -f "$SETTINGS" ]] && grep -qE 'claude-octopus/statusline\.sh|plugins/cache/nyldn-plugins/octo/[0-9].*octopus-statusline\.sh' "$SETTINGS" 2>/dev/null; then
+if [[ -f "$SETTINGS" ]] && grep -qE 'claude-octopus/statusline\.sh|plugins/cache/[^/"]+/octo/[^/"]+/hooks/octopus-statusline\.sh' "$SETTINGS" 2>/dev/null; then
     has_existing_octopus_statusline=true
 fi
 [[ "$has_existing_octopus_statusline" == "true" ]] || exit 0
 
-# ── Step 1: Install/update the resolver if missing or outdated ────────────────
+# ── Install/update the resolver if missing or outdated ───────────────────────
 if [[ -f "$RESOLVER_SRC" ]]; then
     needs_update=false
     if [[ ! -f "$RESOLVER_DST" ]]; then
@@ -44,24 +43,6 @@ if [[ -f "$RESOLVER_SRC" ]]; then
         mkdir -p "$(dirname "$RESOLVER_DST")"
         cp "$RESOLVER_SRC" "$RESOLVER_DST"
         chmod +x "$RESOLVER_DST"
-    fi
-fi
-
-# ── Step 2: Fix settings.json if statusline points to a versioned cache path ──
-if [[ -f "$SETTINGS" ]] && command -v grep &>/dev/null; then
-    # Match: plugins/cache/nyldn-plugins/octo/<version>/hooks/octopus-statusline.sh
-    if grep -q 'plugins/cache/nyldn-plugins/octo/[0-9]' "$SETTINGS" 2>/dev/null; then
-        # Only fix if the resolver is installed
-        if [[ -f "$RESOLVER_DST" ]]; then
-            # Use a temp file for atomic replacement
-            tmp="${SETTINGS}.octotmp.$$"
-            if sed "s|bash.*plugins/cache/nyldn-plugins/octo/[0-9][^\"]*|${STABLE_CMD}|g" \
-                "$SETTINGS" > "$tmp" 2>/dev/null; then
-                mv "$tmp" "$SETTINGS"
-            else
-                rm -f "$tmp"
-            fi
-        fi
     fi
 fi
 

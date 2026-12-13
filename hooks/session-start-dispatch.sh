@@ -13,7 +13,7 @@ esac
 #   3. hooks/auto-router-inject.sh (only when opt-in router settings/env present)
 #   4. hooks/session-start-memory.sh (skipped on steady-state dormant sessions when
 #      install-state.json is already fresh and .setup-complete exists)
-#   5. hooks/statusline-auto-repair.sh (only when Octopus statusline is installed/referenced)
+#   5. (retired) statusline repair; settings.json changes only via `octopus statusline migrate`
 #   6. hooks/version-advisory.sh (only after first run when last_seen_version != current)
 #   7. hooks/plugin-update-advisory.sh (only after first run)
 #   8. hooks/fable5-inject.sh (only when Fable 5 pin or OCTOPUS_FABLE5_MODE=on)
@@ -428,26 +428,6 @@ if [[ "$_ssd_run_memory" == true && -x "${HOOKS_DIR}/session-start-memory.sh" ]]
     fi
     _out="$(printf '%s' "$STDIN_DATA" | _ssd_run_child "$_ssd_mem_timeout" "${HOOKS_DIR}/session-start-memory.sh" 2>/dev/null || true)"
     _ssd_record_output "$_out"
-fi
-
-# 5. hooks/statusline-auto-repair.sh (side-effect only)
-if [[ -x "${HOOKS_DIR}/statusline-auto-repair.sh" ]]; then
-    _ssd_run_sl=false
-    if [[ -f "${HOME}/.claude-octopus/statusline.sh" ]]; then
-        _ssd_run_sl=true
-    else
-        _sl_text=""
-        if _ssd_read_file "${HOME}/.claude/settings.json" _sl_text; then
-            case "$_sl_text" in
-                *claude-octopus/statusline.sh*|*plugins/cache/nyldn-plugins/octo/*)
-                    _ssd_run_sl=true
-                    ;;
-            esac
-        fi
-    fi
-    if [[ "$_ssd_run_sl" == true ]]; then
-        _ssd_run_child 5 "${HOOKS_DIR}/statusline-auto-repair.sh" >/dev/null || true
-    fi
 fi
 
 # 6. hooks/version-advisory.sh (only after first run when version may have changed)

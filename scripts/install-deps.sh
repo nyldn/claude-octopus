@@ -19,6 +19,9 @@ source "${PLUGIN_ROOT}/scripts/lib/plugin-root.sh" 2>/dev/null || true
 
 has_cmd() { command -v "$1" &>/dev/null; }
 
+# Stale versioned plugin cache statusLine path, for any marketplace slug.
+OCTO_STALE_STATUSLINE_RE='plugins/cache/[^/"]+/octo/[^/"]+/hooks/octopus-statusline\.sh'
+
 node_major() {
     if has_cmd node; then
         node -e 'console.log(process.versions.node.split(".")[0])' 2>/dev/null || echo "0"
@@ -146,9 +149,9 @@ check_deps() {
     fi
 
     # Statusline settings.json check
-    local settings="$HOME/.claude/settings.json"
+    local settings="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json"
     if [[ -f "$settings" ]]; then
-        if grep -q 'plugins/cache/nyldn-plugins/octo/[0-9]' "$settings" 2>/dev/null; then
+        if grep -qE "$OCTO_STALE_STATUSLINE_RE" "$settings" 2>/dev/null; then
             warnings+=("statusline_stale:settings.json has versioned statusline path — will go stale on updates")
         elif grep -q 'claude-octopus/statusline.sh' "$settings" 2>/dev/null; then
             ok+=("statusline_cfg:settings.json uses stable resolver path")
@@ -230,17 +233,15 @@ install_statusline() {
     chmod +x "$dst"
     echo "✓ Installed statusline resolver to $dst"
 
-    # Fix settings.json if stale
-    local settings="$HOME/.claude/settings.json"
-    if [[ -f "$settings" ]] && grep -q 'plugins/cache/nyldn-plugins/octo/[0-9]' "$settings" 2>/dev/null; then
-        local tmp="${settings}.octotmp.$$"
-        if sed "s|bash.*plugins/cache/nyldn-plugins/octo/[0-9][^\"]*|bash ~/.claude-octopus/statusline.sh|g" \
-            "$settings" > "$tmp" 2>/dev/null; then
-            mv "$tmp" "$settings"
-            echo "✓ Updated settings.json to use stable resolver path"
+    # Repair a stale versioned statusLine with the JSON-safe migrator, never sed.
+    local settings="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json"
+    if [[ -f "$settings" ]] && grep -qE "$OCTO_STALE_STATUSLINE_RE" "$settings" 2>/dev/null; then
+        if has_cmd node; then
+            if ! node "$PLUGIN_ROOT/scripts/statusline-migrate.mjs" migrate --mode legacy --apply --settings "$settings"; then
+                echo "⚠ Could not repair settings.json. Preview with: octopus statusline migrate --mode legacy --dry-run"
+            fi
         else
-            rm -f "$tmp"
-            echo "⚠ Could not auto-fix settings.json — update statusLine command manually"
+            echo "⚠ settings.json has a versioned statusline path. With Node.js installed, run: octopus statusline migrate --mode legacy --apply"
         fi
     fi
 }
