@@ -96,10 +96,12 @@ function inspectShims(stable, root, apply = false) {
   let identical = false;
   for (const rel of shimScripts) {
     const dst = path.join(stable,rel), src = path.join(root,rel);
-    const original = fs.statSync(src,{throwIfNoEntry:false});
+    let original;
     let actual;
-    try { actual = fs.statSync(dst,{throwIfNoEntry:false}); }
-    catch (error) {
+    try {
+      original = fs.statSync(src, {throwIfNoEntry: false});
+      actual = fs.statSync(dst, {throwIfNoEntry: false});
+    } catch (error) {
       // A broken shim should appear in the report as an invalid stable path.
       if (['ELOOP','ENOTDIR'].includes(errorCode(error) || '')) return 'invalid';
       throw error;

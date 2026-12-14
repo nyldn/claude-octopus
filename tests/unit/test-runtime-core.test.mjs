@@ -609,35 +609,40 @@ test('non-directory stable parent still produces repair and cache JSON', t => {
   }
 });
 
-test('broken optional shims remain visible in repair and cache JSON', {skip: process.platform === 'win32'}, t => {
-  const dir = fs.realpathSync(fixture(t));
-  const stable = path.join(dir, 'stable');
-  const stableScripts = path.join(stable, 'scripts');
-  fs.mkdirSync(stableScripts, {recursive: true});
-  for (const name of ['orchestrate.sh', 'install-deps.sh']) {
-    fs.symlinkSync(path.join(installedRoot, 'scripts', name), path.join(stableScripts, name));
-  }
-  const optionalShim = path.join(stableScripts, 'install-deps.sh');
-  assert.notEqual(stableStatus(installedRoot, stable, 'claude'), 'invalid');
-  fs.unlinkSync(optionalShim);
-  fs.symlinkSync('install-deps.sh', optionalShim);
+for (const side of ['source', 'destination']) {
+  test(`broken optional shim ${side} remains visible in repair and cache JSON`, {skip: process.platform === 'win32'}, t => {
+    const dir = fs.realpathSync(fixture(t));
+    const root = pluginFixture(dir);
+    const stable = path.join(dir, 'stable');
+    const stableScripts = path.join(stable, 'scripts');
+    fs.mkdirSync(stableScripts, {recursive: true});
+    for (const name of ['orchestrate.sh', 'install-deps.sh']) {
+      fs.symlinkSync(path.join(root, 'scripts', name), path.join(stableScripts, name));
+    }
+    assert.equal(stableStatus(root, stable, 'claude'), 'ok');
+    const optionalShim = path.join(side === 'source' ? path.join(root, 'scripts') : stableScripts, 'install-deps.sh');
+    fs.unlinkSync(optionalShim);
+    fs.symlinkSync('install-deps.sh', optionalShim);
 
-  const env = {HOME: dir, OCTOPUS_HOST: 'claude', OCTOPUS_STABLE_PLUGIN_ROOT: stable};
-  const cli = path.join(installedRoot, 'runtime/cli.mjs');
-  const repaired = spawnSync(process.execPath, [cli, 'repair', '--apply', '--json'], {env, encoding: 'utf8'});
-  assert.equal(repaired.status, 1, repaired.stderr);
-  const repairReport = JSON.parse(repaired.stdout);
-  assert.equal(repairReport.status, 'invalid');
-  assert.equal(repairReport.result, 'blocked');
+    const env = {
+      HOME: dir, OCTOPUS_HOST: 'claude', CLAUDE_PLUGIN_ROOT: root, OCTOPUS_STABLE_PLUGIN_ROOT: stable
+    };
+    const cli = path.join(installedRoot, 'runtime/cli.mjs');
+    const repaired = spawnSync(process.execPath, [cli, 'repair', '--apply', '--json'], {env, encoding: 'utf8'});
+    assert.equal(repaired.status, 1, repaired.stderr);
+    const repairReport = JSON.parse(repaired.stdout);
+    assert.equal(repairReport.status, 'invalid');
+    assert.equal(repairReport.result, 'blocked');
 
-  const checked = spawnSync(process.execPath, [cli, 'cache-check', '--json'], {env, encoding: 'utf8'});
-  assert.equal(checked.status, 1, checked.stderr);
-  const stableCheck = JSON.parse(checked.stdout).checks.find(check => check.role === 'stable');
-  assert.equal(stableCheck.status, 'fail');
-  assert.equal(stableCheck.detail, 'stable root is invalid');
-  assert.equal(fs.readlinkSync(optionalShim), 'install-deps.sh');
-  assert.equal(fs.existsSync(path.join(dir, '.claude-octopus/install-state.json')), false);
-});
+    const checked = spawnSync(process.execPath, [cli, 'cache-check', '--json'], {env, encoding: 'utf8'});
+    assert.equal(checked.status, 1, checked.stderr);
+    const stableCheck = JSON.parse(checked.stdout).checks.find(check => check.role === 'stable');
+    assert.equal(stableCheck.status, 'fail');
+    assert.equal(stableCheck.detail, 'stable root is invalid');
+    assert.equal(fs.readlinkSync(optionalShim), 'install-deps.sh');
+    assert.equal(fs.existsSync(path.join(dir, '.claude-octopus/install-state.json')), false);
+  });
+}
 
 test('failed post-repair verification leaves no install receipt', {skip: !test.mock?.method}, t => {
   const dir = fs.realpathSync(fixture(t));
