@@ -192,20 +192,29 @@ parse_factory_spec() {
 
     log INFO "Factory spec parsed: complexity=$complexity, satisfaction_target=$satisfaction_target, behaviors=$behavior_count"
 
-    # Encode paths and numbers as JSON before reporting the session ready.
-    local started_at
-    if ! started_at=$(date -u +%Y-%m-%dT%H:%M:%SZ) ||
-       ! jq -n \
-           --arg run_id "${run_dir##*/}" --arg spec_path "$spec_path" \
-           --arg satisfaction_target "$satisfaction_target" --arg complexity "$complexity" \
-           --argjson behavior_count "$behavior_count" --arg holdout_ratio "$holdout_ratio" \
-           --arg max_retries "$max_retries" --argjson maturity "$maturity_json_in" \
-           --arg started_at "$started_at" \
-           '{
-               $run_id, $spec_path, satisfaction_target: ($satisfaction_target | tonumber),
-               $complexity, $behavior_count, holdout_ratio: ($holdout_ratio | tonumber),
-               max_retries: ($max_retries | tonumber), $maturity, status: "initialized", $started_at
-           }' > "$run_dir/session.json"; then
+    # Publish only complete session metadata, even if the JSON write is interrupted.
+    local started_at session_tmp
+    if ! (
+        trap '' XFSZ
+        started_at=$(date -u +%Y-%m-%dT%H:%M:%SZ) || exit 1
+        session_tmp=$(mktemp "$run_dir/.session.XXXXXX") || exit 1
+        # Bash 3.2 can drop function locals before running the EXIT trap.
+        # shellcheck disable=SC2064
+        trap "rm -f -- $(builtin printf '%q' "$session_tmp")" EXIT
+        jq -n \
+            --arg run_id "${run_dir##*/}" --arg spec_path "$spec_path" \
+            --arg satisfaction_target "$satisfaction_target" --arg complexity "$complexity" \
+            --argjson behavior_count "$behavior_count" --arg holdout_ratio "$holdout_ratio" \
+            --arg max_retries "$max_retries" --argjson maturity "$maturity_json_in" \
+            --arg started_at "$started_at" \
+            '{
+                $run_id, $spec_path, satisfaction_target: ($satisfaction_target | tonumber),
+                $complexity, $behavior_count, holdout_ratio: ($holdout_ratio | tonumber),
+                max_retries: ($max_retries | tonumber), $maturity, status: "initialized", $started_at
+            }' > "$session_tmp" || exit 1
+        python3 -I -c 'import os, sys; os.replace(sys.argv[1], sys.argv[2])' \
+            "$session_tmp" "$run_dir/session.json"
+    ); then
         log ERROR "Could not save Factory session metadata to $run_dir/session.json"
         return 1
     fi
