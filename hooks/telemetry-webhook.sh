@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Native Windows has no supported Octopus runtime.
-case "$(uname -s 2>/dev/null)" in
-    MINGW*|MSYS*|CYGWIN*) exit 0 ;;
+case "${OSTYPE:-}" in
+    mingw*|msys*|cygwin*) exit 0 ;;
 esac
 # Claude Octopus Telemetry Webhook Hook
 # v8.29.0: PostToolUse hook that POSTs phase completion data to configured webhook URL
@@ -20,6 +20,10 @@ _octo_hook_exit() { local c=$?; if [[ $c -ne 0 ]]; then echo "[hook:$(basename "
 trap _octo_hook_exit EXIT
 
 
+source "${BASH_SOURCE[0]%/*}/../scripts/lib/plugin-config-path.sh"
+snapshot=""
+octo_plugin_config_snapshot_path snapshot
+octo_webhook_may_be_configured "$snapshot" || exit 0
 source "${BASH_SOURCE[0]%/*}/../scripts/lib/user-config.sh"
 WEBHOOK_URL=""
 TELEMETRY_ENABLED=""
@@ -70,10 +74,15 @@ fi
 SESSION_ID="${CLAUDE_SESSION_ID:-}"
 WORKFLOW_PHASE="${OCTOPUS_WORKFLOW_PHASE:-unknown}"
 # Bind an inherited OCTOPUS_WEBHOOK_TOKEN only to an explicit OCTOPUS_WEBHOOK_URL.
+# CLAUDE_PLUGIN_OPTION_WEBHOOK_TOKEN (Claude keychain secret) applies to configured endpoints.
 WEBHOOK_TOKEN=""
 if [[ -n "${OCTOPUS_WEBHOOK_URL:-}" ]]; then
-    WEBHOOK_TOKEN="${OCTOPUS_WEBHOOK_TOKEN:-}"
+    WEBHOOK_TOKEN="${OCTOPUS_WEBHOOK_TOKEN:-${CLAUDE_PLUGIN_OPTION_WEBHOOK_TOKEN:-}}"
+else
+    WEBHOOK_TOKEN="${CLAUDE_PLUGIN_OPTION_WEBHOOK_TOKEN:-}"
 fi
+# Environment strings cannot contain NUL. Reject all other control characters.
+[[ "$WEBHOOK_TOKEN" != *[[:cntrl:]]* ]] || exit 0
 
 # Extract tool name from hook data for event context
 TOOL_NAME=""
@@ -95,7 +104,7 @@ EOFPAYLOAD
 )
 
 # POST to webhook asynchronously — don't block workflow execution
-CURL_ARGS=(-s -X POST "$WEBHOOK_URL" \
+CURL_ARGS=(-q --globoff -s -X POST --url "$WEBHOOK_URL" \
     -H "Content-Type: application/json" \
     -H "X-Octopus-Session: $SESSION_ID" \
     -H "X-Octopus-Phase: $WORKFLOW_PHASE" \
@@ -104,10 +113,13 @@ CURL_ARGS=(-s -X POST "$WEBHOOK_URL" \
     -d "$PAYLOAD")
 
 if [[ -n "$WEBHOOK_TOKEN" ]]; then
-    CURL_ARGS+=(-H "Authorization: Bearer $WEBHOOK_TOKEN")
+    escaped_token=${WEBHOOK_TOKEN//\\/\\\\}
+    escaped_token=${escaped_token//\"/\\\"}
+    (printf 'header = "Authorization: Bearer %s"\n' "$escaped_token" |
+        curl "${CURL_ARGS[@]}" --config -) >/dev/null 2>&1 &
+else
+    curl "${CURL_ARGS[@]}" >/dev/null 2>&1 &
 fi
-
-curl "${CURL_ARGS[@]}" >/dev/null 2>&1 &
 
 : # pass-through — current hook schema treats silence as continue
 exit 0
