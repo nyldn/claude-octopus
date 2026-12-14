@@ -76,11 +76,20 @@ _factory_spec_dispatch_is_lossless() {
 }
 
 _factory_archive_spec() {
-    local spec_path="$1" archived_spec="$2"
+    local spec_path="$1" archived_spec="$2" spec_tmp
 
-    # Refuse an occupied destination so cp cannot copy into another directory.
+    # Publish the full copy only if the destination is still vacant.
     if [[ -e "$archived_spec" || -L "$archived_spec" ]] ||
-       ! cp -- "$spec_path" "$archived_spec"; then
+       ! (
+           trap '' XFSZ
+           spec_tmp=$(mktemp "${archived_spec%/*}/.spec.XXXXXX") || exit 1
+           # Expand before EXIT so Bash 3.2 can clean up after function locals unwind.
+           # shellcheck disable=SC2064
+           trap "rm -f -- $(builtin printf '%q' "$spec_tmp")" EXIT
+           cp -- "$spec_path" "$spec_tmp" || exit 1
+           python3 -I -c 'import os, sys; os.link(sys.argv[1], sys.argv[2], follow_symlinks=False)' \
+               "$spec_tmp" "$archived_spec"
+       ); then
         log ERROR "Could not save Factory spec to $archived_spec"
         return 1
     fi
@@ -216,10 +225,18 @@ parse_factory_spec() {
 generate_factory_scenarios() {
     local spec_path="$1"
     local run_dir="$2"
-
-    [[ -f "$spec_path" ]] || { log ERROR "Spec not found: $spec_path"; return 1; }
     local spec_content
-    spec_content=$(<"$spec_path")
+
+    if [[ $# -ge 3 ]]; then
+        if ! _factory_saved_spec_matches "$spec_path" "$3"; then
+            log ERROR "Cannot generate scenarios without the saved Factory specification matching the original snapshot: $spec_path"
+            return 1
+        fi
+        spec_content="$3"
+    elif [[ ! -f "$spec_path" ]] || ! spec_content=$(<"$spec_path"); then
+        log ERROR "Could not read the specification for scenario generation: $spec_path"
+        return 1
+    fi
 
     log INFO "Generating test scenarios from spec..."
 
