@@ -572,6 +572,30 @@ test('cache validation checks the checkout reached by a symlink before dot-dot',
   assert.equal(resolvePluginRoot(installedRoot, {OCTOPUS_PLUGIN_ROOT: candidate}), installedRoot);
 });
 
+test('manifest reference symlinks resolve physically and stay within the plugin root', t => {
+  const dir = fixture(t);
+  const root = pluginFixture(dir);
+  const outside = path.join(dir, 'outside');
+  const inside = path.join(root, 'inside');
+  const bridge = path.join(root, 'bridge');
+  fs.mkdirSync(path.join(outside, 'child'), {recursive: true});
+  fs.mkdirSync(path.join(inside, 'child'), {recursive: true});
+  fs.mkdirSync(path.join(root, 'real-skills'));
+  fs.symlinkSync('bridge/../real-skills', path.join(root, 'skills'));
+  fs.writeFileSync(path.join(root, '.claude-plugin/plugin.json'), '{"version":"1","skills":"./skills"}');
+
+  fs.symlinkSync(path.join(outside, 'child'), bridge);
+  assert.match(validateRoot(root, 'claude'), /must be a contained directory/);
+  fs.mkdirSync(path.join(outside, 'real-skills'));
+  assert.match(validateRoot(root, 'claude'), /must be a contained directory/);
+
+  fs.unlinkSync(bridge);
+  fs.symlinkSync(path.join(inside, 'child'), bridge);
+  fs.mkdirSync(path.join(inside, 'real-skills'));
+  fs.rmdirSync(path.join(root, 'real-skills'));
+  assert.match(validateRoot(root, 'claude'), /are valid/);
+});
+
 test('non-directory stable parent still produces repair and cache JSON', t => {
   const dir = fixture(t);
   fs.writeFileSync(path.join(dir,'file'),'');

@@ -15,18 +15,23 @@ function text(x) { return typeof x === 'string' && x.length > 0 && !/[\x00-\x1f\
 /** @param {string} root @param {string} ref @param {string} kind */
 function contained(root, ref, kind) {
   if (!text(ref) || /[:\\]/.test(ref) || path.isAbsolute(ref) || ref.split('/').includes('..')) return false;
-  let target = path.join(root, ref);
+  const requested = path.join(root, ref);
+  let target = requested;
   try {
     for (let hops = 0; ; hops++) {
-      target = path.join(fs.realpathSync(path.dirname(target)), path.basename(target));
+      target = path.join(fs.realpathSync.native(path.dirname(target)), path.basename(target));
       if (!(kind === 'directory' && target === root) && !target.startsWith(root + path.sep)) return false;
       if (!fs.lstatSync(target).isSymbolicLink()) break;
       if (hops >= 40) return false;
-      target = path.resolve(path.dirname(target),fs.readlinkSync(target));
+      const link = fs.readlinkSync(target);
+      // Preserve ".." until the filesystem has followed any parent symlinks.
+      target = path.isAbsolute(link) ? link : path.dirname(target) + path.sep + link;
     }
-    const s = fs.statSync(target);
+    const resolved = fs.realpathSync.native(requested);
+    if (!(kind === 'directory' && resolved === root) && !resolved.startsWith(root + path.sep)) return false;
+    const s = fs.statSync(resolved);
     if (kind === 'directory') return s.isDirectory();
-    fs.accessSync(target, fs.constants.R_OK | (kind === 'executable' ? fs.constants.X_OK : 0));
+    fs.accessSync(resolved, fs.constants.R_OK | (kind === 'executable' ? fs.constants.X_OK : 0));
     return s.isFile();
   } catch { return false; }
 }
