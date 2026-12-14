@@ -1782,6 +1782,41 @@ if (
 ); then test_pass; else test_fail "Factory used different spec versions within one run"; fi
 
 
+test_case "Factory rejects a spec replaced after its pre-generation check"
+if (
+    project="$TEST_TMP_DIR/spec-replaced-before-generation"
+    mkdir -p "$project" && cd "$project" || exit 1
+    printf '## Purpose\nKeep an audit log.\n## Behaviors\nRecord the original event.\n' > spec.md
+    _BOX_TOP='' _BOX_BOT='' MAGENTA='' CYAN=''
+    OCTOPUS_FACTORY_SATISFACTION_TARGET=''
+    score_nlspec_quality() {
+        touch quality-scored || return 1
+        printf '100|PASS\n'
+    }
+    cmp() {
+        command cmp "$@" || return
+        if [[ "${3:-}" == .octo/factory/*/spec.md && -e quality-scored && ! -e spec-replaced ]]; then
+            printf 'Replacement specification\n' > "$3" && touch spec-replaced || return 1
+        fi
+    }
+    run_agent_sync() {
+        printf '%s\n' "$2" >> provider-prompts || return 1
+        printf '### Scenario 1: check input\nGiven a specification\n'
+    }
+    rc=0
+    factory_run spec.md 0.20 0 true > output 2>&1 || rc=$?
+    runs=(.octo/factory/factory-*)
+    [[ "$rc" == 1 && -f spec-replaced && ! -e provider-prompts &&
+       ! -e "${runs[0]}/scenarios-all.md" ]] &&
+        grep -Fq 'Cannot generate scenarios without the saved Factory specification matching the original snapshot' output || {
+        cat output >&2
+        if [[ -f provider-prompts ]] && grep -Fq 'Replacement specification' provider-prompts; then
+            printf 'Scenario dispatch received the replacement specification\n' >&2
+        fi
+        exit 1
+    }
+); then test_pass; else test_fail 'Factory dispatched a replacement specification for scenario generation'; fi
+
 for generation_case in full-spec oversize-spec; do
     test_case "Factory scenario generation preserves the saved specification: $generation_case"
     if (
