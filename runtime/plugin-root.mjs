@@ -132,33 +132,41 @@ export function stableStatus(root, stable, host) {
   return stat.isDirectory() ? inspectShims(stable,root) : 'invalid';
 }
 
+/** @param {unknown} error @returns {string | undefined} */
+function errorCode(error) {
+  return error && typeof error === 'object' && 'code' in error
+    ? /** @type {{ code?: string }} */ (error).code
+    : undefined;
+}
+
 /** @param {string} root @param {string} stable @param {string} [platform] */
 export function ensureStablePluginRoot(root, stable, platform = process.platform) {
-  const target = canonicalRealpath(root || discoverPluginRoot());
+  const target = canonicalRealpath(root);
   if (!isValidPluginRoot(target, platform)) throw Error('Invalid plugin target');
   if (target === canonicalRealpath(stable)) {
     if (platform === 'win32') ensureWindowsShim(stable);
     return;
   }
-  const parent = path.dirname(stable);
-  checkDirectory(parent,true);
-  const current = fs.lstatSync(stable, {throwIfNoEntry:false});
-  if (current?.isDirectory() && platform !== 'win32' && ['ok','shim'].includes(inspectShims(stable,target,true))) return;
+  const realParent = checkDirectory(path.dirname(stable), true);
+  const stablePath = path.join(realParent, path.basename(stable));
+  const current = fs.lstatSync(stablePath, {throwIfNoEntry:false});
+  if (current?.isDirectory() && platform !== 'win32' && ['ok','shim'].includes(inspectShims(stablePath,target,true))) return;
   if (current && !current.isSymbolicLink()) throw Error('Unowned stable path');
-  const staging = fs.mkdtempSync(path.join(parent, '.octo-link.'));
+  const staging = fs.mkdtempSync(path.join(realParent, '.octo-link.'));
   try {
     const link = path.join(staging, 'link');
     linkDirectory(target, link, platform);
-    try { fs.renameSync(link, stable); }
+    try { fs.renameSync(link, stablePath); }
     catch (error) {
+      const code = errorCode(error);
       if (platform !== 'win32' || !current?.isSymbolicLink() ||
-          !['EEXIST','EPERM','ENOTEMPTY','EACCES'].includes(error.code)) throw error;
+          !code || !['EEXIST','EPERM','ENOTEMPTY','EACCES'].includes(code)) throw error;
       const old = path.join(staging,'previous');
-      fs.renameSync(stable,old);
-      try { fs.renameSync(link,stable); }
-      catch (replacement) { fs.renameSync(old,stable); throw replacement; }
+      fs.renameSync(stablePath,old);
+      try { fs.renameSync(link,stablePath); }
+      catch (replacement) { fs.renameSync(old,stablePath); throw replacement; }
     }
-    if (platform === 'win32') ensureWindowsShim(stable);
+    if (platform === 'win32') ensureWindowsShim(stablePath);
   } finally { fs.rmSync(staging, {recursive:true, force:true}); }
 }
 
@@ -201,13 +209,18 @@ export function cacheCheck(args, env = process.env) {
     if (['-h','--help'].includes(arg)) { console.log('Usage: cache-check.sh [--json]'); return 0; }
     if (!['json','--json'].includes(arg)) { console.error('Unknown cache-check option: ' + arg); return 2; }
   }
+  /** @type {Array<{host: string, version: string, role: string, status: string, root: string, detail: string}>} */
   const checks = [];
+  /** @param {string} host @param {string} version @param {string} role @param {string} status @param {string} root @param {string} detail */
   function add(host, version, role, status, root, detail) { checks.push({host,version,role,status,root,detail}); }
-  for (const [host,cache,active] of [
+  /** @type {Array<[string, string, string | undefined]>} */
+  const cacheSpecs = [
     ['claude',env.OCTOPUS_CLAUDE_CACHE_DIR || path.join(homeDir(env), '.claude/plugins/cache/nyldn-plugins/octo'), env.CLAUDE_PLUGIN_ROOT],
     ['codex',env.OCTOPUS_CODEX_CACHE_DIR || path.join(codexHome(env), 'plugins/cache/nyldn-plugins/claude-octopus'), env.CODEX_PLUGIN_ROOT]
-  ]) {
+  ];
+  for (const [host,cache,active] of cacheSpecs) {
     let seen = false;
+    /** @type {string[]} */
     let versions = [];
     try {
       versions = fs.readdirSync(cache, {withFileTypes:true}).filter(e => e.isDirectory() && /^\d+\.\d+\.\d+$/.test(e.name)).map(e => e.name).sort((a,b) => a.localeCompare(b,'en',{numeric:true}));
@@ -240,89 +253,6 @@ export function cacheCheck(args, env = process.env) {
   return failures ? 1 : 0;
 }
 
-/** @param {NodeJS.ProcessEnv} env */
-function desktopCaches(env) {
-  const home = homeDir(env);
-  return [path.join(home, 'Library/Application Support/Claude'),
-    ...(env.LOCALAPPDATA ? [path.join(env.LOCALAPPDATA, 'Claude')] : []),
-    path.join(env.XDG_DATA_HOME || path.join(home,'.local/share'), 'Claude')];
-}
-
-/** @param {string} dir */
-function directories(dir) {
-  try { return fs.readdirSync(dir,{withFileTypes:true}).filter(e => e.isDirectory()).map(e => path.join(dir,e.name)); }
-  catch { return []; }
-}
-
-/** @param {NodeJS.ProcessEnv} [env] */
-export function discoverPluginRoot(env = process.env) {
-  const cache = path.join(homeDir(env),'.claude/plugins/cache/nyldn-plugins/octo');
-  const [latest] = directories(cache).sort((a,b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs);
-  if (latest && isValidPluginRoot(latest)) return latest;
-  let level = desktopCaches(env);
-  for (let i = 0; i <= 6; i++) {
-    for (const dir of level) {
-      if (dir.split(path.sep).slice(-3,-1).join('/') === 'nyldn-plugins/octo' && isValidPluginRoot(dir)) return dir;
-    }
-    level = level.flatMap(directories);
-  }
-  return '';
-}
-
-/** @param {string} root @param {NodeJS.ProcessEnv} env */
-function installedCache(root, env) {
-  const home = homeDir(env);
-  return [env.CLAUDE_CONFIG_DIR, path.join(home,'.claude'), codexHome(env), path.join(home,'.codex')]
-    .filter(Boolean).some(dir => {
-      const cache = path.join(dir,'plugins/cache/nyldn-plugins');
-      return root.startsWith((canonicalRealpath(cache) || cache) + path.sep);
-    }) || desktopCaches(env).some(dir => root.startsWith((canonicalRealpath(dir) || dir) + path.sep) &&
-      root.split(path.sep).join('/').includes('/nyldn-plugins/octo/'));
-}
-
-/** @param {string} root */
-function packageVersion(root) {
-  try {
-    return /^(\d+(?:\.\d+)*)(?:-([\da-z.-]+))?$/i.exec(JSON.parse(fs.readFileSync(path.join(root,'package.json'),'utf8')).version);
-  } catch { return null; }
-}
-
-/** @param {string} candidate @param {string} current */
-function canUpgrade(candidate, current) {
-  const a = packageVersion(candidate), b = packageVersion(current);
-  if (!a || !b) return false;
-  const left = a[1].split('.').map(BigInt), right = b[1].split('.').map(BigInt);
-  for (let i = 0; i < Math.max(left.length,right.length); i++) {
-    const diff = (left[i] || 0n) - (right[i] || 0n);
-    if (diff !== 0n) return diff > 0n;
-  }
-  return !a[2] || a[2] === b[2];
-}
-
-/** @param {string} root @param {string} stable @param {NodeJS.ProcessEnv} [env] */
-export function selfHealStablePluginRoot(root, stable, env = process.env) {
-  const candidate = canonicalRealpath(root) || discoverPluginRoot(env);
-  checkDirectory(path.dirname(stable),true);
-  const lock = stable + '.lock';
-  for (let attempt = 0; ; attempt++) {
-    try { fs.mkdirSync(lock); break; }
-    catch (error) {
-      if (error.code !== 'EEXIST') throw error;
-      if (attempt >= 50) return;
-      const stat = fs.lstatSync(lock,{throwIfNoEntry:false});
-      if (stat?.isDirectory() && Date.now() - stat.mtimeMs > 120000) {
-        try { fs.rmdirSync(lock); } catch {}
-      } else Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,100);
-    }
-  }
-  try {
-    const current = canonicalRealpath(stable);
-    if (current && isValidPluginRoot(current) && current !== candidate &&
-      (!installedCache(candidate,env) || (installedCache(current,env) && !canUpgrade(candidate,current)))) return;
-    ensureStablePluginRoot(candidate,stable);
-  } finally { fs.rmdirSync(lock); }
-}
-
 /** @param {string} stableName */
 export function windowsShim(stableName) {
   if (!stableName || /[\\/:"<>|?*\x00-\x1f]/.test(stableName)) throw Error('Invalid stable directory name');
@@ -336,6 +266,6 @@ function ensureWindowsShim(stable) {
   const content = windowsShim(path.basename(stable));
   try { fs.writeFileSync(file,content,{flag:'wx'}); }
   catch (error) {
-    if (error.code !== 'EEXIST' || !fs.lstatSync(file).isFile() || fs.readFileSync(file,'utf8') !== content) throw error;
+    if (errorCode(error) !== 'EEXIST' || !fs.lstatSync(file).isFile() || fs.readFileSync(file,'utf8') !== content) throw error;
   }
 }

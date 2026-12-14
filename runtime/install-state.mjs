@@ -9,7 +9,7 @@ import {readJson, updateJson} from './json-store.mjs';
 /** @param {NodeJS.ProcessEnv} [env] */
 export function snapshot(env = process.env) {
   const host = env.OCTOPUS_HOST || detectHostRuntime(installedRoot, env);
-  const candidate = (host === 'codex' ? env.CODEX_PLUGIN_ROOT : host === 'claude' ? env.CLAUDE_PLUGIN_ROOT : env.CLAUDE_PLUGIN_ROOT || env.CODEX_PLUGIN_ROOT) || env.PLUGIN_DIR || installedRoot;
+  const candidate = (host === 'codex' ? env.CODEX_PLUGIN_ROOT : host === 'claude' ? env.CLAUDE_PLUGIN_ROOT : env.CLAUDE_PLUGIN_ROOT || env.CODEX_PLUGIN_ROOT) || installedRoot;
   const root = canonicalRealpath(candidate) || candidate;
   const context = profile(env);
   return {host, plugin_version: version(root), plugin_root: root,
@@ -59,5 +59,9 @@ export function record(entry, file) {
       return state;
     });
     return 0;
-  } catch (error) { return error.exitCode || 5; }
+  } catch (error) {
+    return error && typeof error === 'object' && 'exitCode' in error
+      ? Number(/** @type {{ exitCode?: number }} */ (error).exitCode) || 5
+      : 5;
+  }
 }

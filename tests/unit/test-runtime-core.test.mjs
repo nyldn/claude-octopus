@@ -63,7 +63,7 @@ test('JSON writes flush all bytes and reject symlinks and malformed UTF-8', t =>
   fs.symlinkSync(file,path.join(dir,'alias'));
   assert.throws(() => updateJson(path.join(dir,'alias'),() => 1));
   fs.symlinkSync(dir,path.join(dir,'link'));
-  assert.throws(() => updateJson(path.join(dir,'link','other'),() => 1));
+  assert.throws(() => updateJson(path.join(dir,'link','other'),() => 1,undefined,{boundary:dir}));
   fs.writeFileSync(file,Buffer.from([34,255,34]));
   assert.throws(() => readJson(file));
 });
@@ -153,4 +153,70 @@ test('repair refreshes validated Bash wrappers and refuses modified wrappers', t
   assert.equal(JSON.parse(run().stdout).status,'shim');
   fs.appendFileSync(script,'# modified\n');
   assert.equal(JSON.parse(run().stdout).result,'blocked');
+});
+
+test('symlinked HOME and dotfile state dir match Bash across profile, install-state, and repair', t => {
+  const dir = fixture(t);
+  for (const kind of ['home', 'dotdir']) {
+    function runCmd(runtime, args) {
+      const base = path.join(dir, kind + '-' + runtime + '-' + args[0]);
+      const realHome = path.join(base, 'real-home');
+      let home = realHome;
+      fs.mkdirSync(realHome, {recursive: true});
+      if (kind === 'home') {
+        home = path.join(base, 'link-home');
+        fs.symlinkSync(realHome, home);
+      } else {
+        const dotTarget = path.join(base, 'dotfiles-octo');
+        fs.mkdirSync(dotTarget, {recursive: true});
+        fs.symlinkSync(dotTarget, path.join(realHome, '.claude-octopus'));
+      }
+      fs.mkdirSync(path.join(home, '.claude-octopus'), {recursive: true});
+      fs.writeFileSync(path.join(home, '.claude-octopus', 'user-config.json'), JSON.stringify({context_profile: 'full'}));
+      const res = spawnSync(bin, args, {
+        cwd: dir, encoding: 'utf8',
+        env: {HOME: home, PATH: process.env.PATH, OCTOPUS_RUNTIME: runtime, OCTOPUS_HOST: 'standalone'},
+      });
+      return [res.status, res.stdout.replaceAll(home, '<HOME>'), res.stderr.replaceAll(home, '<HOME>')];
+    }
+    for (const args of [['profile', 'show'], ['install-state', 'record'], ['repair', '--apply', '--json']]) {
+      const nodeRes = runCmd('node', args);
+      const bashRes = runCmd('bash', args);
+      assert.deepEqual(nodeRes, bashRes, kind + ' ' + args.join(' '));
+      assert.equal(nodeRes[0], 0, kind + ' ' + args.join(' '));
+    }
+  }
+});
+
+test('ambient PLUGIN_DIR, empty OCTOPUS_RUNTIME, and symlinked PWD match Bash', t => {
+  const dir = fixture(t);
+  const scriptsDir = path.join(path.dirname(path.dirname(bin)), 'scripts');
+  for (const args of [['install-state', 'show'], ['repair', '--json'], ['cache-check', '--json']]) {
+    const run = runtime => {
+      const home = path.join(dir, runtime + '-' + args[0]);
+      fs.mkdirSync(home, {recursive: true});
+      const res = spawnSync(bin, args, {
+        cwd: dir, encoding: 'utf8',
+        env: {HOME: home, PATH: process.env.PATH, OCTOPUS_RUNTIME: runtime, OCTOPUS_HOST: 'standalone', PLUGIN_DIR: scriptsDir},
+      });
+      return [res.status, res.stdout.replaceAll(home, '<HOME>'), res.stderr.replaceAll(home, '<HOME>')];
+    };
+    assert.deepEqual(run('node'), run('bash'), args.join(' '));
+  }
+
+  // Empty OCTOPUS_RUNTIME defaults to auto; unrouted commands ignore OCTOPUS_RUNTIME.
+  assert.equal(spawnSync(bin, ['version'], {encoding: 'utf8', env: {HOME: dir, PATH: process.env.PATH, OCTOPUS_RUNTIME: ''}}).status, 0);
+  assert.equal(spawnSync(bin, ['help'], {encoding: 'utf8', env: {HOME: dir, PATH: process.env.PATH, OCTOPUS_RUNTIME: ''}}).status, 0);
+  assert.equal(spawnSync(bin, ['help'], {encoding: 'utf8', env: {HOME: dir, PATH: process.env.PATH, OCTOPUS_RUNTIME: 'bogus'}}).status, 0);
+
+  // Unset HOME inside a symlinked PWD uses logical PWD matching Bash.
+  const realDir = path.join(dir, 'real-pwd');
+  const linkDir = path.join(dir, 'link-pwd');
+  fs.mkdirSync(realDir);
+  fs.symlinkSync(realDir, linkDir);
+  const runPwd = runtime => spawnSync(bin, ['state-path'], {
+    cwd: linkDir, encoding: 'utf8',
+    env: {PATH: process.env.PATH, PWD: linkDir, OCTOPUS_RUNTIME: runtime},
+  });
+  assert.equal(runPwd('node').stdout, runPwd('bash').stdout);
 });

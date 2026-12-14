@@ -38,11 +38,11 @@ _octo_bin_real_dir="$(CDPATH='' cd -P -- "$(dirname "$_octo_bin_src")" && pwd -P
 SCRIPT_DIR="$(CDPATH='' cd -P -- "${_octo_bin_real_dir}/.." && pwd -P)"
 ORCHESTRATE="${SCRIPT_DIR}/scripts/orchestrate.sh"
 
-case "${OCTOPUS_RUNTIME-auto}" in
-    bash) ;;
-    auto|node)
-        case "${1:-}" in
-            install-state|profile|repair|cache-check|version|state-path)
+case "${1:-}" in
+    install-state|profile|repair|cache-check|version|state-path)
+        case "${OCTOPUS_RUNTIME:-auto}" in
+            bash) ;;
+            auto|node)
                 if [[ -f "${SCRIPT_DIR}/runtime/cli.mjs" ]] && command -v node >/dev/null 2>&1 &&
                     _octo_version="$(node --version 2>/dev/null)" &&
                     [[ "$_octo_version" =~ ^v([0-9]+)\. ]] && (( 10#${BASH_REMATCH[1]} >= 20 )); then
@@ -54,9 +54,9 @@ case "${OCTOPUS_RUNTIME-auto}" in
                     exit 1
                 fi
                 ;;
+            *) printf 'Invalid OCTOPUS_RUNTIME: %s (expected auto, node, or bash)\n' "$OCTOPUS_RUNTIME" >&2; exit 2 ;;
         esac
         ;;
-    *) printf 'Invalid OCTOPUS_RUNTIME: %s (expected auto, node, or bash)\n' "$OCTOPUS_RUNTIME" >&2; exit 2 ;;
 esac
 
 case "${1:-help}" in

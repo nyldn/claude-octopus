@@ -7,11 +7,18 @@ import {canonicalRealpath, installedRoot} from './host-runtime.mjs';
 import {homeDir} from './platform.mjs';
 import {readJson, updateJson} from './json-store.mjs';
 
+/** @param {unknown} error @returns {string | undefined} */
+function errorCode(error) {
+  return error && typeof error === 'object' && 'code' in error
+    ? /** @type {{ code?: string }} */ (error).code
+    : undefined;
+}
+
 /** @param {string} [root] */
 export function version(root = installedRoot) {
   for (const manifest of ['.claude-plugin/plugin.json', '.codex-plugin/plugin.json']) {
     try { return JSON.parse(fs.readFileSync(path.join(root, manifest), 'utf8')).version ?? 'unknown'; }
-    catch (error) { if (error.code !== 'ENOENT') break; }
+    catch (error) { if (errorCode(error) !== 'ENOENT') break; }
   }
   return 'unknown';
 }
@@ -19,7 +26,7 @@ export function version(root = installedRoot) {
 /** @param {NodeJS.ProcessEnv} [env] @param {string} [project] */
 export function statePath(env = process.env, project = env.OCTOPUS_STATE_PROJECT_ROOT || process.cwd()) {
   if (env.OCTOPUS_WORKFLOW_STATE_DIR) return env.OCTOPUS_WORKFLOW_STATE_DIR + '/state.json';
-  const home = env.HOME || (process.platform === 'win32' ? homeDir(env) : process.cwd());
+  const home = env.HOME || (process.platform === 'win32' ? homeDir(env) : env.PWD || process.cwd());
   const workspace = (env.CLAUDE_PLUGIN_DATA || env.CLAUDE_OCTOPUS_WORKSPACE || home + '/.claude-octopus').replace(/^~/, () => home);
   const git = spawnSync('git', ['-C', project, 'config', '--get', 'remote.origin.url'], {encoding: 'utf8', env});
   const remote = git.stdout?.replace(/\n+$/, '') || '';
@@ -60,9 +67,9 @@ export function profileCommand(args, env = process.env) {
     // Existing POSIX writers share a persistent flock on user-config.json.lock.
     // Use their transaction when available so mixed runtimes serialize updates.
     const request = JSON.stringify({schema_version:1, action:'legacy-update', key:'context_profile', value:action});
-    const helper = process.platform !== 'win32' && spawnSync('python3',
-      [path.join(installedRoot,'scripts/helpers/setup-state.py'),'--input','-'], {input:request, env});
-    if (!helper || helper.error?.code === 'ENOENT') {
+    const helper = process.platform !== 'win32' ? spawnSync('python3',
+      [path.join(installedRoot,'scripts/helpers/setup-state.py'),'--input','-'], {input:request, env}) : null;
+    if (!helper || errorCode(helper.error) === 'ENOENT') {
       updateJson(profileFile(env), value => {
         if (value !== undefined && (!value || typeof value !== 'object' || Array.isArray(value))) throw Error('Invalid user configuration');
         return {...value, context_profile: action};
