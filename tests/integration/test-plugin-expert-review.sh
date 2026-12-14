@@ -167,7 +167,16 @@ test_plugin_metadata() {
 
     assert_file_exists "hooks/claude-hooks.json" "claude-hooks.json exists"
     assert_valid_json "hooks/claude-hooks.json" "claude-hooks.json is valid JSON"
-    assert_file_contains ".claude-plugin/plugin.json" '"hooks".*claude-hooks\.json' "plugin.json declares claude-hooks.json"
+    TOTAL_TESTS=$((TOTAL_TESTS + 1))
+    if jq -e '[.hooks] | flatten(1) | index("./hooks/claude-hooks.json") != null' \
+        "$PROJECT_ROOT/.claude-plugin/plugin.json" >/dev/null; then
+        echo "  ✓ plugin.json declares claude-hooks.json"
+        PASSED_TESTS=$((PASSED_TESTS + 1))
+    else
+        echo "  ✗ plugin.json does not declare ./hooks/claude-hooks.json"
+        FAILED_TESTS=$((FAILED_TESTS + 1))
+        return 1
+    fi
 }
 
 test_essential_documentation() {
