@@ -423,8 +423,9 @@ detect_tier_openai() {
             echo "$fallback_tier"
             return 0
         fi
-        # Use 5-second timeout for minimal "ok" prompt (3 tokens)
-        test_response=$(run_with_timeout 5 ${PROVIDER_ENV_ARRAY[@]+"${PROVIDER_ENV_ARRAY[@]}"} codex exec --skip-git-repo-check "ok" 2>&1 || echo "")
+        # Use 5-second timeout for minimal "ok" prompt (3 tokens).
+        # Pin Sol explicitly so Codex CLI >=0.177.3 does not route the probe to Astra.
+        test_response=$(run_with_timeout 5 ${PROVIDER_ENV_ARRAY[@]+"${PROVIDER_ENV_ARRAY[@]}"} codex exec --skip-git-repo-check --model gpt-6.2-sol "ok" 2>&1 || echo "")
 
         # Check for tier indicators in response
         # o3-mini/gpt-4 access suggests plus tier

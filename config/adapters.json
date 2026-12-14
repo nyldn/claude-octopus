@@ -60,7 +60,7 @@
       "manifest_paths": [
         ".cursor-plugin/plugin.json"
       ],
-      "skills_dir": ".cursor-plugin/commands",
+      "skills_dir": "portable-skills",
       "target_skills_dir": "portable-skills",
       "context_file": null,
       "rule_target": null,
@@ -68,7 +68,7 @@
       "implemented": true,
       "status": "static",
       "verification_basis": null,
-      "notes": "Static manifest checked by Node contract tests; retargets to portable-skills in PR 2.6."
+      "notes": "Hook-free static manifest; skills load from portable-skills and commands from .cursor-plugin/commands. Checked by Node contract tests."
     },
     {
       "id": "factory",
@@ -78,10 +78,10 @@
       "bundled_hooks": false,
       "hooks_manifest": null,
       "manifest_paths": [
-        ".factory-plugin/plugin.json",
-        ".factory-plugin/marketplace.json"
+        ".factory-plugin/marketplace.json",
+        "adapters/factory/.factory-plugin/plugin.json"
       ],
-      "skills_dir": "agents/droids",
+      "skills_dir": "adapters/factory/skills",
       "target_skills_dir": "portable-skills",
       "context_file": null,
       "rule_target": null,
@@ -89,7 +89,7 @@
       "implemented": true,
       "status": "static",
       "verification_basis": null,
-      "notes": "Static plugin and marketplace manifests with octo-prefixed droids."
+      "notes": "Root marketplace points at adapters/factory/, a lightweight zero-hook adapter package that Droid scans by convention: skills/ (copy of portable-skills), commands/ (/octo-* commands rewritten to resolve the runtime root) and droids/ (copy of agents/droids). Like adapters/gemini/ and adapters/devin/, it ships no scripts/ and requires a local Octopus runtime checkout (~/.claude-octopus/plugin, OCTOPUS_PLUGIN_ROOT, or octopus on PATH). Checked by Node contract tests and validate-plugin-assembly.py."
     },
     {
       "id": "opencode",

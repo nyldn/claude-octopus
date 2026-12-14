@@ -85,3 +85,16 @@ octo_plugin_config_snapshot_path() {
         octo_plugin_config_mirror_path "$1"
     fi
 }
+
+_octo_config_has_webhook() {
+    local file="$1" content='' key='"webhook_url"[[:space:]]*:[[:space:]]*"[^"]'
+    [[ -f "$file" && -r "$file" ]] || return 1
+    IFS= read -r -d '' content < "$file" || :
+    [[ "$content" == *'\u'* || "$content" =~ $key ]]
+}
+
+octo_webhook_may_be_configured() {
+    [[ -n "${OCTOPUS_WEBHOOK_URL:-}${CLAUDE_PLUGIN_OPTION_WEBHOOK_URL:-}" ]] ||
+       { [[ ! -L "$1" && ! -L "${1%/*}" ]] && _octo_config_has_webhook "$1"; } ||
+       _octo_config_has_webhook "${HOME}/.claude-octopus/user-config.json"
+}

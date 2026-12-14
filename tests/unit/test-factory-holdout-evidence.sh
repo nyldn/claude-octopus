@@ -232,6 +232,62 @@ for previous_scenarios in absent existing; do
     fi
 done
 
+for partition in visible holdout; do
+    for prior_partition in absent existing; do
+        test_case "Factory preserves $prior_partition $partition partition after a short write"
+        if (
+            case_dir="$TEST_TMP_DIR/split-short-write-$partition-$prior_partition"
+            mkdir -p "$case_dir" || exit 1
+            generated=$'### Scenario 1: first\nCheck the first case.\n### Scenario 2: second\nCheck the second case.'
+            builtin printf '%s\n' "$generated" > "$case_dir/scenarios-all.md" || exit 1
+            if [[ "$prior_partition" == existing ]]; then
+                builtin printf 'Previous visible partition\n' > "$case_dir/scenarios-visible.md" || exit 1
+                builtin printf 'Previous holdout partition\n' > "$case_dir/scenarios-holdout.md" || exit 1
+            fi
+            case "$partition" in
+                visible) heading='# Factory Visible Scenarios' ;;
+                holdout) heading='# Factory Holdout Scenarios' ;;
+            esac
+            printf() {
+                if [[ "$1" == '%s\n' && "${2:-}" == "$heading"* ]]; then
+                    : > "$case_dir/write-attempted"
+                    builtin printf 'Partial partition'
+                    return 1
+                fi
+                builtin printf "$@"
+            }
+
+            rc=0 visible_snapshot=unset holdout_snapshot=unset
+            split_holdout_scenarios "$case_dir/scenarios-all.md" "$case_dir" 0.20 "$generated" \
+                visible_snapshot holdout_snapshot 2> "$case_dir/errors" || rc=$?
+            [[ "$rc" == 1 && -f "$case_dir/write-attempted" &&
+               "$visible_snapshot" == unset && "$holdout_snapshot" == unset ]] || exit 1
+            for saved in visible holdout; do
+                destination="$case_dir/scenarios-$saved.md"
+                if [[ "$prior_partition" == existing ]]; then
+                    cmp -s -- "$destination" <(builtin printf 'Previous %s partition\n' "$saved") || exit 1
+                else
+                    [[ ! -e "$destination" ]] || exit 1
+                fi
+            done
+            grep -Fq 'Could not save Factory scenario partitions' "$case_dir/errors" || exit 1
+            [[ -z $(find "$case_dir" -name '.scenarios-split.*' -print) ]] || exit 1
+
+            unset -f printf
+            split_holdout_scenarios "$case_dir/scenarios-all.md" "$case_dir" 0.20 "$generated" \
+                visible_snapshot holdout_snapshot || exit 1
+            cmp -s "$case_dir/scenarios-visible.md" <(builtin printf '%s' "$visible_snapshot") &&
+                cmp -s "$case_dir/scenarios-holdout.md" <(builtin printf '%s' "$holdout_snapshot") &&
+                grep -Fxq 'Check the first case.' "$case_dir/scenarios-visible.md" &&
+                grep -Fxq 'Check the second case.' "$case_dir/scenarios-holdout.md"
+        ); then
+            test_pass
+        else
+            test_fail 'failed split changed published evidence or blocked retry'
+        fi
+    done
+done
+
 test_case "holdout verdict coverage works without reopening a process-substitution path"
 if (
     case_dir="$TEST_TMP_DIR/portable-verdict-coverage"
@@ -391,7 +447,12 @@ for pipeline_case in single unstructured malformed-heading shallow-heading-no-id
                 result-write-failure) mkdir "$2/holdout-results.md" ;;
             esac
         }
+        cleanup_dispatch() { unset OCTOPUS_SKIP_PHASE_COST_PROMPT; }
         embrace_full_workflow() {
+            [[ "$AUTONOMY_MODE" == autonomous && "$OCTOPUS_FACTORY_MODE" == true &&
+               "$OCTOPUS_SKIP_PHASE_COST_PROMPT" == true ]] || return 97
+            # Match Embrace's nested export cleanup on completion and abort.
+            cleanup_dispatch
             if [[ "$pipeline_case" == long-visible || "$pipeline_case" == oversize-visible ]]; then
                 printf '%s\n' "$1" > implementation-prompt
                 printf '%s\n' "${OCTOPUS_OVERSIZE_STRATEGY:-}" > implementation-strategy
@@ -445,8 +506,24 @@ for pipeline_case in single unstructured malformed-heading shallow-heading-no-id
               "$pipeline_case" == oversize-initial || "$pipeline_case" == ink-review-* ]]; then
             OCTOPUS_OVERSIZE_STRATEGY=truncate
         fi
+        export AUTONOMY_MODE=supervised
+        unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
+        case "$pipeline_case" in
+            success|implementation-failure|retry-implementation-failure)
+                export OCTOPUS_FACTORY_MODE=false OCTOPUS_SKIP_PHASE_COST_PROMPT=false
+                ;;
+        esac
         rc=0
         factory_run spec.md 0.20 1 true > output 2>&1 || rc=$?
+        [[ "$AUTONOMY_MODE" == supervised ]] || exit 1
+        case "$pipeline_case" in
+            success|implementation-failure|retry-implementation-failure)
+                [[ "${OCTOPUS_FACTORY_MODE:-}" == false && "${OCTOPUS_SKIP_PHASE_COST_PROMPT:-}" == false ]] || exit 1
+                ;;
+            *)
+                [[ -z ${OCTOPUS_FACTORY_MODE+x} && -z ${OCTOPUS_SKIP_PHASE_COST_PROMPT+x} ]] || exit 1
+                ;;
+        esac
         if [[ "$pipeline_case" == malformed-heading ]]; then
             [[ "$rc" != 0 && ! -e embraced && ! -e provider-called && ! -e scored && ! -e reported ]] &&
                 grep -Fq 'Factory scenario heading has no valid numeric ID' output &&
@@ -488,9 +565,9 @@ for pipeline_case in single unstructured malformed-heading shallow-heading-no-id
                         [[ "$(cat providers-tried)" == $'agy\ncodex\nclaude' ]]
                     fi
             elif [[ "$pipeline_case" == implementation-failure ]]; then
-                [[ "$rc" == 42 && -e embraced && ! -e provider-called && ! -e scored && -z ${OCTOPUS_FACTORY_MODE+x} && -z ${OCTOPUS_SKIP_PHASE_COST_PROMPT+x} ]]
+                [[ "$rc" == 42 && -e embraced && ! -e provider-called && ! -e scored ]]
             elif [[ "$pipeline_case" == retry-implementation-failure ]]; then
-                [[ "$rc" == 43 && -e scored && -e provider-called && $(wc -l < implementation-calls) -eq 2 && -z ${OCTOPUS_FACTORY_MODE+x} && -z ${OCTOPUS_SKIP_PHASE_COST_PROMPT+x} ]]
+                [[ "$rc" == 43 && -e scored && -e provider-called && $(wc -l < implementation-calls) -eq 2 ]]
             elif [[ "$pipeline_case" == result-write-failure ]]; then
                 [[ "$rc" == 1 && -e embraced && ! -e scored ]]
             else
@@ -1457,6 +1534,47 @@ if (
         grep -Fq 'reserved dispatch markers' output
 ); then test_pass; else test_fail 'Factory used a specification that dispatch would alter'; fi
 
+test_case "Factory publishes no specification when the archive copy is interrupted"
+if (
+    mkdir -p "$TEST_TMP_DIR/short-spec-copy" && cd "$TEST_TMP_DIR/short-spec-copy" || exit 1
+    printf '## Purpose\nRecord an audit log.\n## Behaviors\nStore the event.\n' > spec.md
+    cp() {
+        if [[ "$#" == 3 && "$1" == -- && "$2" == spec.md ]]; then
+            printf 'partial spec\n' > "$3" || return 1
+            touch copy-attempted || return 1
+            return 42
+        fi
+        command cp "$@"
+    }
+    assess_spec_maturity() { touch assessed; return 1; }
+    rc=0
+    factory_run spec.md 0.20 0 true > output 2>&1 || rc=$?
+    runs=(.octo/factory/factory-*)
+    [[ "$rc" == 1 && -f copy-attempted && ! -e assessed && -d "${runs[0]}" ]] || exit 1
+    grep -Fq 'Could not save Factory spec' output || exit 1
+    [[ -z "$(find "${runs[0]}" -mindepth 1 -print -quit)" ]] || exit 1
+    unset -f cp
+    _factory_archive_spec spec.md "${runs[0]}/spec.md" &&
+        cmp -s spec.md "${runs[0]}/spec.md"
+); then test_pass; else test_fail 'a failed copy left saved evidence or blocked retry'; fi
+
+test_case "Factory preserves an archive published while the specification is copied"
+if (
+    mkdir -p "$TEST_TMP_DIR/spec-copy-race/run" && cd "$TEST_TMP_DIR/spec-copy-race" || exit 1
+    printf 'new specification\n' > spec.md
+    cp() {
+        command cp "$@" || return 1
+        printf 'previously published specification\n' > run/spec.md || return 1
+        touch concurrent-publish
+    }
+    rc=0
+    _factory_archive_spec spec.md run/spec.md 2> errors || rc=$?
+    [[ "$rc" == 1 && -f concurrent-publish ]] &&
+        grep -Fxq 'previously published specification' run/spec.md &&
+        grep -Fq 'Could not save Factory spec' errors &&
+        [[ -z "$(find run -mindepth 1 ! -name spec.md -print -quit)" ]]
+); then test_pass; else test_fail 'Factory accepted or disturbed a concurrently published archive'; fi
+
 test_case "Factory rejects NUL bytes in the saved spec before contacting a provider"
 if (
     source "$PROJECT_ROOT/scripts/lib/factory-spec.sh"
@@ -1559,7 +1677,7 @@ for saved_maturity in skeleton draft; do
         _BOX_TOP='' _BOX_MID='' _BOX_BOT='' MAGENTA='' CYAN=''
         OCTOPUS_FACTORY_SATISFACTION_TARGET=0.90
         cp() {
-            if [[ "$#" == 3 && "$1" == -- && "$2" == spec.md && "$3" == .octo/factory/*/spec.md ]]; then
+            if [[ "$#" == 3 && "$1" == -- && "$2" == spec.md ]]; then
                 command mv -- replacement.md spec.md || return 1
             fi
             command cp "$@"

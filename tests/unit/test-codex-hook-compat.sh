@@ -61,10 +61,10 @@ else
 fi
 
 test_case "Claude plugin manifest explicitly wires hooks/claude-hooks.json"
-if jq -e '.hooks == "./hooks/claude-hooks.json"' "$CLAUDE_MANIFEST" >/dev/null 2>&1; then
+if jq -e '(.hooks == "./hooks/claude-hooks.json") or ((.hooks | type == "array") and (.hooks | index("./hooks/claude-hooks.json") != null))' "$CLAUDE_MANIFEST" >/dev/null 2>&1; then
     test_pass
 else
-    test_fail ".claude-plugin/plugin.json must declare \"hooks\": \"./hooks/claude-hooks.json\""
+    test_fail ".claude-plugin/plugin.json must declare \"./hooks/claude-hooks.json\" in hooks"
 fi
 
 test_case "the Claude hook manifest exists and is valid JSON"

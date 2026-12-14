@@ -219,9 +219,9 @@ This check reads local commands, credentials, and the one-hour cache. It does no
 ```text
 Detecting Claude Code version...
 
-CLAUDE_CODE_VERSION=2.1.219
+CLAUDE_CODE_VERSION=2.1.346
 CLAUDE_CODE_STATUS=ok
-CLAUDE_CODE_MINIMUM=2.1.14
+CLAUDE_CODE_MINIMUM=2.1.346
 
 CODEX_STATUS=ok
 AGY_STATUS=unauthenticated
@@ -236,7 +236,7 @@ If Claude Code is outdated, show the version and update instructions as a warnin
 ```text
 CLAUDE_CODE_VERSION=2.1.13
 CLAUDE_CODE_STATUS=outdated
-CLAUDE_CODE_MINIMUM=2.1.14
+CLAUDE_CODE_MINIMUM=2.1.346
 ```
 
 If one non-Claude provider reports `ok`, use it. Parallel execution needs at least one ready non-Claude provider, but ordinary Claude-only commands still work without one. If none reports `ok`, stop the parallel workflow, direct the user to `$sys-configure`, and do not simulate provider agreement by running one provider repeatedly. One ready provider can supply an additional perspective, but it is not multi-provider consensus.
