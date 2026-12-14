@@ -165,10 +165,12 @@ def main(operation, location, *args):
         # untracked changes or send their contents without a Git add.
         base = json.loads(location)["base"] if location.startswith("{") else location
         require(re.fullmatch(r"[a-f0-9]{40}(?:[a-f0-9]{24})?", base), "Missing implementation base")
-        require(not git("ls-files", "--others", "--exclude-standard", "-z"),
+        # Autonomous Factory writes private inputs and results inside the checkout.
+        exclude_runs = ":(exclude).octo/factory/"
+        require(not git("ls-files", "--others", "--exclude-standard", "-z", "--", exclude_runs),
                 "Stage new files before using a text-only evaluator")
         options = ("--no-ext-diff", "--no-textconv", "--no-relative", "--no-color", "--no-renames")
-        patch = git("diff", *options, "--binary", base, "--")
+        patch = git("diff", *options, "--binary", base, "--", exclude_runs)
         require(patch and len(patch) < 65536 and b"\0" not in patch and b"\nGIT binary patch\n" not in patch,
                 "Text-only evaluation requires a nonempty text diff below 64 KiB")
         print(patch.decode())
