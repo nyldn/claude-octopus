@@ -555,27 +555,33 @@ Non-sensitive options resolve in five tiers: `env > CLAUDE_PLUGIN_OPTION_* > Ses
 
 A read-only Mod status band (`hooks/claude-band.json`, `hooks/band/register.tsx`) renders active phase, provider health, live spend and budget status, and quick actions from cached state via `octopus band-state --json` without running live probes per render.
 
+Terminal CLI prerequisites: `octopus statusline` and `octopus band-state` require Node.js (`>=20`) on `PATH`. After a Claude Code marketplace install, start one Claude Code session so the stable `~/.claude-octopus/plugin` link exists, then invoke `~/.claude-octopus/plugin/bin/octopus` directly, add `~/.claude-octopus/plugin/bin` to your shell `PATH`, or use `./bin/octopus` from a local checkout:
+
+```bash
+export PATH="$HOME/.claude-octopus/plugin/bin:$PATH"
+```
+
 To update an existing `settings.json` `statusLine` entry (run while Claude Code is not editing `settings.json`), choose one path:
 
-Migrate to the native Mod status band (backs up `settings.json` and removes the legacy Octopus `statusLine` entry):
+Migrate to the native Mod status band (requires Claude Code `v2.1.346+` with `band_enabled` enabled, the default `true`, and not set to `false` in plugin options or `OCTOPUS_BAND_ENABLED=false`, so `--apply` does not remove the legacy `statusLine` entry without registering the native band; backs up `settings.json` first):
 
 ```bash
 octopus statusline migrate --dry-run
 octopus statusline migrate --apply
 ```
 
-Or keep the legacy shell statusline and repair a stale versioned plugin cache path (installs/refreshes the v2 `~/.claude-octopus/statusline.sh` resolver first). Install the plugin in Claude Code first so a cached plugin version exists for the resolver, and start one Claude Code session or run `octopus repair --apply` if `~/.claude-octopus/plugin` does not exist yet:
+Or keep the legacy shell statusline and repair a stale versioned plugin cache path (installs or refreshes the v2 `~/.claude-octopus/statusline.sh` resolver first). Install the plugin in Claude Code and start one Claude Code session first so both a cached plugin version and `~/.claude-octopus/plugin` exist (or run `./bin/octopus repair --apply` from a local checkout), and ensure Node.js (`>=20`) is on `PATH` so `install-statusline` repairs stale `settings.json` paths instead of only warning:
 
 ```bash
 ~/.claude-octopus/plugin/scripts/install-deps.sh install-statusline
-# Or, once the plugin is installed in Claude Code and `octopus` is on PATH:
+# Or, when `octopus` is on PATH:
 "$(octopus root)/scripts/install-deps.sh" install-statusline
-# Or, after the v2 resolver is installed, preview/apply standalone:
+# Or, after the v2 resolver is installed, preview or apply standalone:
 octopus statusline migrate --mode legacy --dry-run
 octopus statusline migrate --mode legacy --apply
 ```
 
-Inspect cached band state at any time:
+Inspect cached band state at any time (with `octopus` on `PATH`, or via `~/.claude-octopus/plugin/bin/octopus`):
 
 ```bash
 octopus band-state --json
