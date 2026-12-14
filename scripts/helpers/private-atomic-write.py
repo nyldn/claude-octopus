@@ -50,12 +50,14 @@ def validate_private_directory(fd: int) -> None:
         raise UnsafePath("destination directory permissions cannot be secured") from exc
 
 
-def open_child_directory(parent_fd: int, name: str, search: bool = False) -> int:
+def open_child_directory(parent_fd: int, name: str, search: bool, create: bool) -> int:
     flags = directory_flags(search)
     for _attempt in range(3):
         try:
             return os.open(name, flags, dir_fd=parent_fd)
         except FileNotFoundError:
+            if not create:
+                raise
             try:
                 os.mkdir(name, 0o700, dir_fd=parent_fd)
             except FileExistsError:
@@ -86,7 +88,7 @@ def resolve_trusted_root(target: str) -> str:
     return absolute
 
 
-def open_destination_directory(target: str) -> Tuple[int, str]:
+def open_destination_directory(target: str, create: bool = True) -> Tuple[int, str]:
     absolute = resolve_trusted_root(target)
     directory, filename = os.path.split(absolute)
     if not filename or filename in {".", ".."}:
@@ -97,7 +99,7 @@ def open_destination_directory(target: str) -> Tuple[int, str]:
     try:
         validate_ancestor(current_fd)
         for index, component in enumerate(components):
-            next_fd = open_child_directory(current_fd, component, search=index < len(components) - 1)
+            next_fd = open_child_directory(current_fd, component, search=index < len(components) - 1, create=create)
             os.close(current_fd)
             current_fd = next_fd
             if index == len(components) - 1:
@@ -173,8 +175,22 @@ def atomic_write(target: str, payload: bytes) -> None:
 
 
 def main() -> int:
+    if len(sys.argv) == 3 and sys.argv[1] == "--remove":
+        try:
+            directory_fd, name = open_destination_directory(sys.argv[2], create=False)
+            try:
+                validate_existing_file(directory_fd, name)
+                os.unlink(name, dir_fd=directory_fd)
+            finally:
+                os.close(directory_fd)
+        except FileNotFoundError:
+            pass
+        except (OSError, UnsafePath) as exc:
+            print(f"private removal refused: {exc}", file=sys.stderr)
+            return 1
+        return 0
     if len(sys.argv) != 2:
-        print("usage: private-atomic-write.py TARGET", file=sys.stderr)
+        print("usage: private-atomic-write.py [--remove] TARGET", file=sys.stderr)
         return 2
     try:
         atomic_write(sys.argv[1], read_payload())

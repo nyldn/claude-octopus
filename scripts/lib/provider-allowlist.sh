@@ -6,6 +6,7 @@ fi
 _provider_allowlist_registry_dir="${BASH_SOURCE[0]%/*}"
 [[ "$_provider_allowlist_registry_dir" == "${BASH_SOURCE[0]}" ]] && _provider_allowlist_registry_dir="."
 _provider_allowlist_registry_dir="$(cd "$_provider_allowlist_registry_dir" && pwd)"
+source "${_provider_allowlist_registry_dir}/user-config.sh"
 source "${_provider_allowlist_registry_dir}/provider-registry.sh" || { echo "provider-allowlist: failed to load provider-registry.sh" >&2; return 1 2>/dev/null || exit 1; }
 # Sourced by orchestrator scripts. Deliberately sets NO shell options: `set -e`
 # and `set -o pipefail` in a sourced file leak into the caller's shell and stay
@@ -20,7 +21,8 @@ source "${_provider_allowlist_registry_dir}/provider-registry.sh" || { echo "pro
 #
 # Session commands can also write an allowlist under
 # ~/.claude-octopus/config/provider-allowlist.<session>. The env var wins when
-# present, then the session file, then the global config file.
+# present, then the session file, then the global config file. Plugin settings
+# and legacy user-config.json apply when neither allowlist file exists.
 
 octo_normalize_provider_name() {
     printf '%s' "${1:-}" | tr '[:upper:]' '[:lower:]' | tr '_' '-' | tr -d ','
@@ -65,7 +67,10 @@ octo_provider_allowlist_source() {
         return 0
     fi
 
-    printf 'unset\n'
+    local origin
+    origin="$(octo_user_config_source providers)"
+    [[ "$origin" != default ]] || origin='unset'
+    printf '%s\n' "$origin"
 }
 
 octo_provider_allowlist_value() {
@@ -90,7 +95,7 @@ octo_provider_allowlist_value() {
         return 0
     fi
 
-    printf '\n'
+    octo_user_config_resolve providers
 }
 
 octo_provider_allowed() {

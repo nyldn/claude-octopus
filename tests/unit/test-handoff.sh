@@ -701,7 +701,7 @@ if (
         CLAUDE_OCTOPUS_AUTONOMY OCTOPUS_AUTONOMY
     export CLAUDE_CODE_REMOTE=true
     # shellcheck source=/dev/null
-    source "$remote_defaults" || exit 1
+    SCRIPT_DIR="$PROJECT_ROOT/scripts" source "$remote_defaults" || exit 1
     source "$PROJECT_ROOT/scripts/lib/auth.sh" || exit 1
     [[ "$CLAUDE_OCTOPUS_AUTONOMY" == autonomous && "$OCTOPUS_AUTONOMY" == autonomous ]] || exit 1
     [[ -z "${OCTOPUS_SKIP_PROVIDER_PROBES+x}" ]] || exit 1
@@ -716,7 +716,7 @@ for probe_setting in true false; do
     if (
         export CLAUDE_CODE_REMOTE=true OCTOPUS_SKIP_PROVIDER_PROBES="$probe_setting"
         # shellcheck source=/dev/null
-        source "$remote_defaults" || exit 1
+        SCRIPT_DIR="$PROJECT_ROOT/scripts" source "$remote_defaults" || exit 1
         source "$PROJECT_ROOT/scripts/lib/auth.sh" || exit 1
         [[ "$OCTOPUS_SKIP_PROVIDER_PROBES" == "$probe_setting" ]] || exit 1
         if [[ "$probe_setting" == true ]]; then _octo_skip_discovery_probes; else ! _octo_skip_discovery_probes; fi

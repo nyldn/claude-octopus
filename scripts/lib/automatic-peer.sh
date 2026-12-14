@@ -6,6 +6,7 @@
 # reviewers, synthesizers, and provider seats.
 
 _octo_auto_peer_lib_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "${_octo_auto_peer_lib_dir}/user-config.sh"
 if ! declare -F octo_agent_spec_provider >/dev/null 2>&1; then
     source "${_octo_auto_peer_lib_dir}/agent-spec.sh" 2>/dev/null || true
 fi
@@ -15,22 +16,25 @@ octo_auto_peer_config_file() {
 }
 
 octo_auto_peer_cost_mode() {
-    local config_file mode configured_mode=""
+    local config_file mode configured_mode
+    configured_mode="$(octo_user_config_resolve cost_mode "")"
     config_file="$(octo_auto_peer_config_file)"
-    if declare -F _octo_effective_cost_mode >/dev/null 2>&1; then
+    if [[ -n "$configured_mode" ]]; then
+        mode="$configured_mode"
+    elif declare -F _octo_effective_cost_mode >/dev/null 2>&1; then
         mode="$(_octo_effective_cost_mode "$config_file")"
     else
-        mode="${OCTOPUS_COST_MODE:-standard}"
+        mode=standard
     fi
 
     # --premium is an explicit invocation override only when no persisted cost
     # mode exists. A configured Budget/Standard mode must not be promoted by a
     # legacy tier flag, otherwise the peer policy and model resolver disagree.
-    if [[ -z "${OCTOPUS_COST_MODE:-}" && -f "$config_file" ]] && command -v jq >/dev/null 2>&1; then
+    if [[ -z "$configured_mode" && -f "$config_file" ]] && command -v jq >/dev/null 2>&1; then
         configured_mode="$(jq -r '.cost_mode // empty' "$config_file" 2>/dev/null || true)"
     fi
     if [[ "$mode" != premium && "${FORCE_TIER:-}" == premium &&
-          -z "${OCTOPUS_COST_MODE:-}" && -z "$configured_mode" ]]; then
+          -z "$configured_mode" ]]; then
         mode=premium
     fi
     printf '%s\n' "$mode"

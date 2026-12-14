@@ -20,17 +20,32 @@ _octo_hook_exit() { local c=$?; if [[ $c -ne 0 ]]; then echo "[hook:$(basename "
 trap _octo_hook_exit EXIT
 
 
-WEBHOOK_URL="${OCTOPUS_WEBHOOK_URL:-}"
+source "${BASH_SOURCE[0]%/*}/../scripts/lib/user-config.sh"
+WEBHOOK_URL=""
+TELEMETRY_ENABLED=""
+octo_user_config_resolve_telemetry WEBHOOK_URL TELEMETRY_ENABLED
+[[ -n "$WEBHOOK_URL" && "$TELEMETRY_ENABLED" == true ]] || exit 0
 
-# Skip silently if no webhook configured
-if [[ -z "$WEBHOOK_URL" ]]; then
-    : # pass-through — current hook schema treats silence as continue
-    exit 0
-fi
-
-# Reject non-HTTPS URLs to prevent credential leakage (localhost exempted for dev)
-if [[ "$WEBHOOK_URL" != https://* && "$WEBHOOK_URL" != http://localhost* && "$WEBHOOK_URL" != http://127.0.0.1* ]]; then
-    : # pass-through — current hook schema treats silence as continue # silent — don't block on misconfiguration
+# Reject non-HTTPS URLs to prevent credential leakage (exact localhost / 127.0.0.1 exempted for dev)
+_octo_webhook_url_allowed() {
+    local url="$1" rest="" authority=""
+    case "$url" in
+        https://*)
+            rest="${url#https://}"
+            authority="${rest%%[/?#]*}"
+            [[ -n "$authority" && "$authority" != *@* ]]
+            return $? ;;
+        http://*)
+            rest="${url#http://}"
+            authority="${rest%%[/?#]*}"
+            [[ "$authority" != *@* ]] || return 1
+            [[ "$authority" == "localhost" || "$authority" == "127.0.0.1" || "$authority" =~ ^(localhost|127\.0\.0\.1):[0-9]+$ ]]
+            return $? ;;
+        *) return 1 ;;
+    esac
+}
+if ! _octo_webhook_url_allowed "$WEBHOOK_URL"; then
+    : # pass-through - current hook schema treats silence as continue # silent - don't block on misconfiguration
     exit 0
 fi
 
@@ -54,7 +69,11 @@ fi
 
 SESSION_ID="${CLAUDE_SESSION_ID:-}"
 WORKFLOW_PHASE="${OCTOPUS_WORKFLOW_PHASE:-unknown}"
-WEBHOOK_TOKEN="${OCTOPUS_WEBHOOK_TOKEN:-}"
+# Bind an inherited OCTOPUS_WEBHOOK_TOKEN only to an explicit OCTOPUS_WEBHOOK_URL.
+WEBHOOK_TOKEN=""
+if [[ -n "${OCTOPUS_WEBHOOK_URL:-}" ]]; then
+    WEBHOOK_TOKEN="${OCTOPUS_WEBHOOK_TOKEN:-}"
+fi
 
 # Extract tool name from hook data for event context
 TOOL_NAME=""
