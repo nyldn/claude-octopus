@@ -209,6 +209,37 @@ test('adapter registry validation fails closed on bundled non-Claude hooks, Tier
     badRuleUserTraversal.adapters.find((a) => a.id === 'goose').rule_target.user = '~/../escape';
     assert.throws(() => validateAdapterRegistry(ROOT, badRuleUserTraversal), /rule_target\.user/);
 
+    const badRulePrecedenceDup = structuredClone(base);
+    badRulePrecedenceDup.adapters.find((a) => a.id === 'junie').rule_target.precedence = ['.junie/guidelines.md', '.junie/guidelines.md'];
+    assert.throws(() => validateAdapterRegistry(ROOT, badRulePrecedenceDup), /duplicate entry/);
+
+    const badRulePrecedenceMissingFallback = structuredClone(base);
+    badRulePrecedenceMissingFallback.adapters.find((a) => a.id === 'junie').rule_target.precedence = ['AGENTS.md'];
+    assert.throws(() => validateAdapterRegistry(ROOT, badRulePrecedenceMissingFallback), /must include rule_target\.project/);
+
+    const badRulePrecedenceTraversal = structuredClone(base);
+    badRulePrecedenceTraversal.adapters.find((a) => a.id === 'junie').rule_target.precedence = ['../escape.md', '.junie/guidelines.md'];
+    assert.throws(() => validateAdapterRegistry(ROOT, badRulePrecedenceTraversal), /rule_target\.precedence/);
+
+    const badRulePrecedenceDot = structuredClone(base);
+    badRulePrecedenceDot.adapters.find((a) => a.id === 'zed').rule_target.precedence = ['.', '.rules'];
+    assert.throws(() => validateAdapterRegistry(ROOT, badRulePrecedenceDot), /not the project root/);
+
+    const badRuleProjectDot = structuredClone(base);
+    badRuleProjectDot.adapters.find((a) => a.id === 'goose').rule_target.project = '.';
+    assert.throws(() => validateAdapterRegistry(ROOT, badRuleProjectDot), /not the project root/);
+
+    // Symlinked registry root must also reject '.' in rule_target.project and rule_target.precedence.
+    const symlinkRootTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'octo-adapter-root-link-'));
+    try {
+        const linkedRoot = path.join(symlinkRootTmp, 'repo-link');
+        fs.symlinkSync(ROOT, linkedRoot);
+        assert.throws(() => validateAdapterRegistry(linkedRoot, badRulePrecedenceDot), /not the project root/);
+        assert.throws(() => validateAdapterRegistry(linkedRoot, badRuleProjectDot), /not the project root/);
+    } finally {
+        fs.rmSync(symlinkRootTmp, { recursive: true, force: true });
+    }
+
     const missingContext = structuredClone(base);
     missingContext.adapters.find((a) => a.id === 'opencode').context_file = 'missing-file.md';
     assert.throws(() => validateAdapterRegistry(ROOT, missingContext), /implemented context_file missing/);
@@ -917,6 +948,188 @@ test('Phase 2 PR 2.4 root opencode.json is static, zero-hook, portable-only, and
             assert.match(nestedPy.stderr, /unsafe symlink inside skills directory: portable-skills\/leaked/);
             assert.throws(() => validateAdapterRegistry(nestedSymRoot, registry), /must not contain symlinks: portable-skills\/leaked/);
         }
+    } finally {
+        fs.rmSync(scratch, { recursive: true, force: true });
+    }
+});
+
+test('validate-plugin-assembly.py rejects folded newline names, commented droid clauses, and escaped-blank disable-model-invocation', () => {
+    const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'octo-vpa-fm-'));
+    const runVpa = (dir) => spawnSync('python3', [path.join(ROOT, 'scripts', 'validate-plugin-assembly.py'), '--root', dir], {
+        encoding: 'utf8',
+    });
+    const mkBase = (label) => {
+        const r = path.join(scratch, label);
+        fs.mkdirSync(path.join(r, '.claude-plugin'), { recursive: true });
+        fs.mkdirSync(path.join(r, 'skills', 'demo'), { recursive: true });
+        fs.writeFileSync(
+            path.join(r, '.claude-plugin', 'plugin.json'),
+            JSON.stringify({ name: 'test-plugin', version: '1.0.0', description: 'test', skills: ['./skills/demo'] }),
+        );
+        fs.writeFileSync(
+            path.join(r, 'skills', 'demo', 'SKILL.md'),
+            '---\nname: demo\ndescription: "Valid"\ndisable-model-invocation: true\n---\n\nBody.\n',
+        );
+        return r;
+    };
+
+    try {
+        // 1. Quoted agent name folding a blank line into trailing newline ("demo\n") must fail kebab-case check.
+        const r1 = mkBase('trailing-nl-name');
+        fs.mkdirSync(path.join(r1, 'agents', 'personas'), { recursive: true });
+        fs.writeFileSync(
+            path.join(r1, 'agents', 'personas', 'demo.md'),
+            '---\nname: "demo\n\n  "\ndescription: "Agent"\n---\n',
+        );
+        const res1 = runVpa(r1);
+        assert.notEqual(res1.status, 0, 'trailing newline agent name must fail assembly');
+        assert.match(res1.stderr, /name must be kebab-case/);
+
+        // 2. Plain continuation comment cannot satisfy explicit-workflow droid description check.
+        const r2 = mkBase('comment-droid');
+        fs.mkdirSync(path.join(r2, 'agents', 'droids'), { recursive: true });
+        fs.writeFileSync(
+            path.join(r2, 'agents', 'droids', 'worker.md'),
+            '---\nname: worker\ndescription: Worker\n  helper # explicitly starts an Octopus workflow\n---\n',
+        );
+        const res2 = runVpa(r2);
+        assert.notEqual(res2.status, 0, 'commented explicit-workflow phrase must fail assembly');
+        assert.match(res2.stderr, /subagent description must require an explicit Octopus workflow/);
+
+        // 3. Escaped newline followed by blank line in disable-model-invocation ("tr\\\n\n  ue") must fail.
+        const r3 = mkBase('escaped-blank-dmi');
+        fs.writeFileSync(
+            path.join(r3, 'skills', 'demo', 'SKILL.md'),
+            '---\nname: demo\ndescription: "Valid"\ndisable-model-invocation: "tr\\\n\n  ue"\n---\n',
+        );
+        const res3 = runVpa(r3);
+        assert.notEqual(res3.status, 0, 'escaped blank line in disable-model-invocation must fail');
+        assert.match(res3.stderr, /frontmatter disable-model-invocation must be true/);
+
+        // 4. Dedented comment after a block-scalar skill name passes cleanly.
+        const r4 = mkBase('dedented-block-comment');
+        fs.writeFileSync(
+            path.join(r4, 'skills', 'demo', 'SKILL.md'),
+            '---\nname: |-\n    demo\n  # label\ndescription: "Valid"\ndisable-model-invocation: true\n---\n',
+        );
+        const res4 = runVpa(r4);
+        assert.equal(res4.status, 0, `dedented comment after block scalar must pass: ${res4.stderr}`);
+
+        // 5. Unterminated quoted scalar must fail assembly instead of assembling partial text.
+        const r5 = mkBase('unterminated-quote');
+        fs.writeFileSync(
+            path.join(r5, 'skills', 'demo', 'SKILL.md'),
+            '---\nname: demo\ndescription: "Valid"\ndisable-model-invocation: "tr\\\n  ue\n---\n',
+        );
+        const res5 = runVpa(r5);
+        assert.notEqual(res5.status, 0, 'unterminated quoted scalar must fail assembly');
+        assert.match(res5.stderr, /unterminated quoted frontmatter scalar/);
+
+        // 6. Block scalar preserves content indentation beyond block_indent (`|2-` with 4 spaces -> "  demo" fails, 2 spaces passes).
+        const r6a = mkBase('block-extra-indent');
+        fs.mkdirSync(path.join(r6a, 'agents', 'personas'), { recursive: true });
+        fs.writeFileSync(
+            path.join(r6a, 'agents', 'personas', 'demo.md'),
+            '---\nname: |2-\n    demo\ndescription: Agent\n---\n',
+        );
+        const res6a = runVpa(r6a);
+        assert.notEqual(res6a.status, 0, 'block scalar name with extra content indentation must fail kebab-case');
+        assert.match(res6a.stderr, /name must be kebab-case/);
+
+        const r6b = mkBase('block-exact-indent');
+        fs.mkdirSync(path.join(r6b, 'agents', 'personas'), { recursive: true });
+        fs.writeFileSync(
+            path.join(r6b, 'agents', 'personas', 'demo.md'),
+            '---\nname: |2-\n  demo\ndescription: Agent\n---\n',
+        );
+        const res6b = runVpa(r6b);
+        assert.equal(res6b.status, 0, `block scalar name at exact block_indent must pass: ${res6b.stderr}`);
+
+        // 7. Indented "---" inside a multiline quoted description does not terminate frontmatter early.
+        const r7 = mkBase('indented-dashes-in-quote');
+        fs.writeFileSync(
+            path.join(r7, 'skills', 'demo', 'SKILL.md'),
+            '---\nname: demo\ndescription: "First\n  ---\n  last"\ndisable-model-invocation: true\n---\n\nBody.\n',
+        );
+        const res7 = runVpa(r7);
+        assert.equal(res7.status, 0, `indented --- inside multiline quoted description must pass: ${res7.stderr}`);
+
+        // 8. Unrecognized colon-bearing top-level key (`description:fr: |`) ends the preceding scalar (`name`).
+        const r8 = mkBase('sibling-colon-block-key');
+        fs.writeFileSync(
+            path.join(r8, 'skills', 'demo', 'SKILL.md'),
+            '---\nname: demo\ndescription:fr: |\n  Court\ndescription: "Valid"\ndisable-model-invocation: true\n---\n\nBody.\n',
+        );
+        const res8 = runVpa(r8);
+        assert.equal(res8.status, 0, `colon-bearing sibling key must end preceding name scalar: ${res8.stderr}`);
+
+        // 9. Leading blank line in block scalar (`name: |-\n\n  demo` and `disable-model-invocation: |-\n\n  true`) is preserved and rejected.
+        const r9 = mkBase('block-leading-blank-name');
+        fs.writeFileSync(
+            path.join(r9, 'skills', 'demo', 'SKILL.md'),
+            '---\nname: |-\n\n  demo\ndescription: "Valid"\ndisable-model-invocation: true\n---\n\nBody.\n',
+        );
+        const res9 = runVpa(r9);
+        assert.notEqual(res9.status, 0, 'name: |- with leading blank line must fail kebab-case check');
+
+        const r10 = mkBase('block-leading-blank-dmi');
+        fs.writeFileSync(
+            path.join(r10, 'skills', 'demo', 'SKILL.md'),
+            '---\nname: demo\ndescription: "Valid"\ndisable-model-invocation: |-\n\n  true\n---\n\nBody.\n',
+        );
+        const res10 = runVpa(r10);
+        assert.notEqual(res10.status, 0, 'disable-model-invocation: |- with leading blank line must fail exact true check');
+
+        // 10. Block chomping (`|+`, `|`, `|2`) preserves trailing newline so `name` fails kebab-case, while `|2-` passes.
+        for (const hdr of ['|+', '|', '|2']) {
+            const rChomp = mkBase(`block-chomp-${hdr.replace(/[^a-z0-9]/gi, 'x')}`);
+            fs.writeFileSync(
+                path.join(rChomp, 'skills', 'demo', 'SKILL.md'),
+                `---\nname: ${hdr}\n  demo\ndescription: "Valid"\ndisable-model-invocation: true\n---\n\nBody.\n`,
+            );
+            const resChomp = runVpa(rChomp);
+            assert.notEqual(resChomp.status, 0, `name: ${hdr} must retain trailing newline and fail kebab-case check`);
+        }
+
+        const r11 = mkBase('block-strip-explicit-indent-valid');
+        fs.writeFileSync(
+            path.join(r11, 'skills', 'demo', 'SKILL.md'),
+            '---\nname: |2-\n  demo\ndescription: "Valid"\ndisable-model-invocation: true\n---\n\nBody.\n',
+        );
+        const res11 = runVpa(r11);
+        assert.equal(res11.status, 0, `name: |2- with exact 2-space indent must pass: ${res11.stderr}`);
+
+        // 11. Boolean expected fields (`disable-model-invocation: true`) reject string-typed block and quoted scalars.
+        for (const [slug, dmiBlock] of [
+            ['dmi-block-strip', 'disable-model-invocation: |-\n  true'],
+            ['dmi-quoted', 'disable-model-invocation: "true"'],
+            ['dmi-nextline-quoted', 'disable-model-invocation:\n  "true"'],
+        ]) {
+            const rDmi = mkBase(slug);
+            fs.writeFileSync(
+                path.join(rDmi, 'skills', 'demo', 'SKILL.md'),
+                `---\nname: demo\ndescription: "Valid"\n${dmiBlock}\n---\n\nBody.\n`,
+            );
+            const resDmi = runVpa(rDmi);
+            assert.notEqual(resDmi.status, 0, `${slug} must fail boolean disable-model-invocation check`);
+        }
+
+        // 12. Leading space-only line wider than auto-detected block indent is rejected, while indented tab content is preserved.
+        const r12 = mkBase('block-wider-leading-spaces');
+        fs.writeFileSync(
+            path.join(r12, 'skills', 'demo', 'SKILL.md'),
+            '---\nname: demo\ndescription: |-\n    \n  demo\ndisable-model-invocation: true\n---\n\nBody.\n',
+        );
+        const res12 = runVpa(r12);
+        assert.notEqual(res12.status, 0, '4-space blank line before 2-space block content must be rejected');
+
+        const r13 = mkBase('block-tab-content');
+        fs.writeFileSync(
+            path.join(r13, 'skills', 'demo', 'SKILL.md'),
+            '---\nname: demo\ndescription: |-\n  \t\ndisable-model-invocation: true\n---\n\nBody.\n',
+        );
+        const res13 = runVpa(r13);
+        assert.equal(res13.status, 0, `indented tab inside block scalar is valid content: ${res13.stderr}`);
     } finally {
         fs.rmSync(scratch, { recursive: true, force: true });
     }

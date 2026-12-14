@@ -29,6 +29,7 @@ const USER_HOME_PATH_RE = /^~\/(?:[^/\\\r\n\0]+\/)*[^/\\\r\n\0]+$/;
 /**
  * @typedef {Object} RuleTarget
  * @property {string} project
+ * @property {string[]} [precedence]
  * @property {string | null} user
  * @property {string} format
  */
@@ -504,8 +505,15 @@ export function validateAdapterRegistry(root, registry) {
                 ) {
                     errors.push(`${label}: Tier 3 adapter must declare rule_target with format=marker-block`);
                 } else {
+                    const resolvedRootAbs = fs.existsSync(root) ? fs.realpathSync(root) : path.resolve(root);
+                    let resolvedProjectTarget = null;
                     try {
-                        resolveRepoRelativePath(root, adapter.rule_target.project);
+                        resolvedProjectTarget = resolveRepoRelativePath(root, adapter.rule_target.project);
+                        if (resolvedProjectTarget === resolvedRootAbs) {
+                            errors.push(
+                                `${label}: rule_target.project (${adapter.rule_target.project}) must point to a file inside the project, not the project root`,
+                            );
+                        }
                     } catch (err) {
                         errors.push(`${label}: rule_target.project: ${err instanceof Error ? err.message : String(err)}`);
                     }
@@ -513,6 +521,52 @@ export function validateAdapterRegistry(root, registry) {
                         errors.push(
                             `${label}: rule_target.user must be null or a safe ~/ path, got: ${JSON.stringify(adapter.rule_target.user)}`,
                         );
+                    }
+                    if (Object.hasOwn(adapter.rule_target, 'precedence')) {
+                        const prec = adapter.rule_target.precedence;
+                        if (!Array.isArray(prec) || prec.length === 0) {
+                            errors.push(`${label}: rule_target.precedence must be a non-empty array of relative paths`);
+                        } else {
+                            const seenPrec = new Set();
+                            const seenPrecResolved = new Set();
+                            for (const rel of prec) {
+                                if (typeof rel !== 'string' || !rel.trim()) {
+                                    errors.push(`${label}: rule_target.precedence entries must be non-empty strings`);
+                                    continue;
+                                }
+                                if (seenPrec.has(rel)) {
+                                    errors.push(`${label}: rule_target.precedence contains duplicate entry: ${rel}`);
+                                    continue;
+                                }
+                                seenPrec.add(rel);
+                                try {
+                                    const resolvedPrec = resolveRepoRelativePath(root, rel);
+                                    if (resolvedPrec === resolvedRootAbs) {
+                                        errors.push(
+                                            `${label}: rule_target.precedence (${rel}) must point to a file inside the project, not the project root`,
+                                        );
+                                        continue;
+                                    }
+                                    if (seenPrecResolved.has(resolvedPrec)) {
+                                        errors.push(`${label}: rule_target.precedence contains duplicate entry: ${rel}`);
+                                        continue;
+                                    }
+                                    seenPrecResolved.add(resolvedPrec);
+                                } catch (err) {
+                                    errors.push(
+                                        `${label}: rule_target.precedence (${rel}): ${err instanceof Error ? err.message : String(err)}`,
+                                    );
+                                }
+                            }
+                            if (
+                                !seenPrec.has(adapter.rule_target.project)
+                                && (!resolvedProjectTarget || !seenPrecResolved.has(resolvedProjectTarget))
+                            ) {
+                                errors.push(
+                                    `${label}: rule_target.precedence must include rule_target.project (${adapter.rule_target.project})`,
+                                );
+                            }
+                        }
                     }
                 }
             } else if (adapter.rule_target !== null) {
