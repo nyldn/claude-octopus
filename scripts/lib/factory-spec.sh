@@ -34,9 +34,13 @@ _factory_routes() {
     if [[ -z "$explicit" ]]; then
         model=$(octopus_profile_model factory "$role")
         if [[ -n "$model" ]]; then
-            local provider
+            local provider query=route-model
             provider=$(octo_provider_canonical "$primary") || return 1
-            model=$(resolve_octopus_model "$provider" "$primary" factory "$role" route-model "$model") || return 1
+            # A string route can name a configured capability. Object models are literal.
+            if [[ "$route" != \{* && -n "$(octopus_provider_definition_field "$provider" "$model")" ]]; then
+                query=model
+            fi
+            model=$(resolve_octopus_model "$provider" "$primary" factory "$role" "$query" "$model") || return 1
             primary+=":$model"
         fi
     fi

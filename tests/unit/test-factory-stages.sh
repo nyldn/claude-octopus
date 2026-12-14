@@ -147,7 +147,8 @@ if (
     prepared="$TEST_TMP_DIR/routed"
     OCTOPUS_COMMANDCODE_PERMISSION_MODE=yolo
     cat > "$OCTOPUS_PROVIDERS_CONFIG" <<'JSON'
-{"routing":{"phases":{"factory":"commandcode:deepseek/deepseek-v4-pro"},
+{"providers":{"commandcode":{"research":"deepseek/deepseek-v4-pro"}},
+ "routing":{"phases":{"factory":"commandcode:research"},
             "roles":{"spec-quality-analyst":{"provider":"openrouter","model":"openai/gpt-5.3"}},
             "fallbackChains":{"factory":[{"provider":"openai-compatible","model":"fixture-model"},
                                          {"provider":"claude"},{"provider":"codex"}]}}}
