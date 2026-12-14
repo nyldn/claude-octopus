@@ -209,8 +209,8 @@ get_model_policy() {
         claude-fable-5-1) echo "explicit|no|0|1|general" ;;
         claude-fable-5)   echo "explicit|no|0|0|general" ;;
         gpt-6.3-astra|gpt-6.2-astra) echo "explicit|no|0|0|general" ;;
-        # Shut down by OpenAI; existing pins stay explicit, never automatic.
-        o3|o3-pro|o3-mini|gpt-5.2-codex|gpt-5.1-codex-max) echo "explicit|no|0|0|general" ;;
+        # Retired/shut-down models; existing pins stay explicit, never automatic.
+        claude-opus-4.8-fast|claude-opus-4.6-fast|o3|o3-pro|o3-mini|gpt-5.2-codex|gpt-5.1-codex-max) echo "explicit|no|0|0|general" ;;
         gpt-6-astra)      echo "explicit|no|0|1|limited" ;;
         *)
             if [[ "$(get_model_catalog "$model")" == *"|unknown" ]]; then
@@ -235,6 +235,7 @@ octo_model_auto_eligible() {
 octo_model_automatic_target_allowed() {
     local target="${1:-}" provider="${2:-}" target_provider=""
     local model="$target"
+    local symbolic_route=false
     [[ -n "$target" ]] || return 1
 
     if [[ "$target" == *:* ]] && declare -f octo_provider_canonical >/dev/null 2>&1; then
@@ -242,10 +243,10 @@ octo_model_automatic_target_allowed() {
         if [[ -n "$target_provider" ]]; then
             [[ -n "$provider" ]] || provider="$target_provider"
             model="${target#*:}"
-            # Simple provider-qualified labels are symbolic capability routes,
-            # not transport model IDs. Their eventual configured model is
-            # admitted again after recursive resolution.
-            [[ "$model" =~ ^[a-z][a-z0-9_]*$ ]] && return 0
+            # Simple provider-qualified labels that are not known catalog models
+            # are symbolic capability routes, not transport model IDs. Their
+            # eventual configured model is admitted again after recursive resolution.
+            [[ "$model" =~ ^[a-z][a-z0-9_]*$ ]] && symbolic_route=true
         fi
     fi
     model="$(octo_model_canonical_id "$model")" || return 1
@@ -253,6 +254,10 @@ octo_model_automatic_target_allowed() {
     if is_known_model "$model"; then
         octo_model_auto_eligible "$model"
         return $?
+    fi
+
+    if [[ "$symbolic_route" == true ]]; then
+        return 0
     fi
 
     # Unknown IDs fail closed unless the provider explicitly advertises a

@@ -102,16 +102,32 @@ else
     test_fail "a saved o3-pro pin lost its metadata, became automatic, or was listed"
 fi
 
-test_case "shut-down OpenAI models stay priced but leave the picker and automatic routes"
+test_case "shut-down OpenAI and retired Claude fast models stay priced but leave the picker and automatic routes"
 if (
+    source "$PROJECT_ROOT/scripts/lib/provider-registry.sh"
     for model in o3 o3-pro o3-mini gpt-5.2-codex gpt-5.1-codex-max; do
         [[ "$(get_model_capability "$model" status)" == legacy ]] || exit 1
         [[ "$(get_model_policy "$model")" == "explicit|no|0|0|general" ]] || exit 1
+        ! octo_model_auto_eligible "$model" || exit 1
+        ! octo_model_automatic_target_allowed "$model" codex || exit 1
+        ! octo_model_automatic_target_allowed "codex:$model" codex || exit 1
         get_model_pricing "$model" codex-api >/dev/null || exit 1
         ! grep -Fxq "$model" < <(octo_model_ids) || exit 1
     done
-    ! grep -Fxq claude-opus-4.6-fast < <(octo_model_ids) || exit 1
-    [[ "$(get_model_pricing claude-opus-4.6-fast claude)" == "30.00:150.00" ]]
+    for model in claude-opus-4.6-fast claude-opus-4.8-fast; do
+        [[ "$(get_model_capability "$model" status)" == legacy ]] || exit 1
+        [[ "$(get_model_policy "$model")" == "explicit|no|0|0|general" ]] || exit 1
+        ! octo_model_auto_eligible "$model" || exit 1
+        ! octo_model_automatic_target_allowed "$model" claude || exit 1
+        ! octo_model_automatic_target_allowed "claude:$model" claude || exit 1
+        ! grep -Fxq "$model" < <(octo_model_ids) || exit 1
+    done
+    [[ "$(get_model_pricing claude-opus-4.6-fast claude)" == "30.00:150.00" ]] || exit 1
+    [[ "$(get_model_pricing claude-opus-4.8-fast claude)" == "10.00:50.00" ]] || exit 1
+    # Symbolic capability routes remain allowed after known-model policy check.
+    octo_model_automatic_target_allowed codex:fast codex || exit 1
+    octo_model_automatic_target_allowed codex:reasoning codex || exit 1
+    octo_model_automatic_target_allowed claude:opus claude || exit 1
 ); then
     test_pass
 else

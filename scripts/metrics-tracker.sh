@@ -219,7 +219,7 @@ get_model_cost() {
         claude-fable-5-2)       echo "8.00" ;;
         claude-fable-5|claude-fable-5-1) echo "10.00" ;;
         claude-opus-4.8|claude-opus-4.7|claude-opus-4.6|claude-opus-4-8|claude-opus-4-7|claude-opus-4-6) echo "5.00" ;;
-        claude-opus-4-5)        echo "5.00" ;;    # legacy
+        claude-opus-4-5|claude-opus-4.5|claude-opus-4-5-*) echo "5.00" ;;    # legacy
         claude-sonnet-5|claude-sonnet-5-5) echo "2.00" ;;
         claude-sonnet-4.6|claude-sonnet-4.5|claude-sonnet-4-6|claude-sonnet-4-5) echo "3.00" ;;
         claude-sonnet-4)        echo "3.00" ;;
