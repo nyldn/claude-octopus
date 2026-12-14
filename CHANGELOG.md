@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [11.35.0] - 2026-12-13
+
 ### Added
 
 - `octopus adapt` can install and refresh Octopus rules for Windsurf, Cline,
