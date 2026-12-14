@@ -1268,6 +1268,10 @@ test('Factory commands resolve the local Octopus runtime, not the isolated Droid
         const cliBin = path.join(scratch, 'bin');
         fs.mkdirSync(cliBin);
         fs.writeFileSync(path.join(cliBin, 'octopus'), `#!/bin/sh\n[ "$1" = root ] && printf '%s\\n' '${explicit}'\n`, { mode: 0o755 });
+        const staleRuntime = makeRuntime(path.join(scratch, 'stale-runtime'));
+        const failingBin = path.join(scratch, 'failing-bin');
+        fs.mkdirSync(failingBin);
+        fs.writeFileSync(path.join(failingBin, 'octopus'), `#!/bin/sh\nprintf '%s\\n' '${staleRuntime}'\nexit 7\n`, { mode: 0o755 });
 
         const setup = fs.readFileSync(path.join(cache, 'commands/octo-setup.md'), 'utf8');
         const block = setup.split('### 1. Resolve the installed plugin\n')[1].split('```bash\n')[1].split('\n```')[0];
@@ -1280,6 +1284,7 @@ test('Factory commands resolve the local Octopus runtime, not the isolated Droid
             ['stable runtime checkout', { HOME: home }, runtime],
             ['OCTOPUS_PLUGIN_ROOT', { HOME: home, OCTOPUS_PLUGIN_ROOT: explicit }, explicit],
             ['octopus on PATH', { HOME: emptyHome, PATH: `${cliBin}:/usr/bin:/bin` }, explicit],
+            ['failing octopus shim with stale stdout', { HOME: home, PATH: `${failingBin}:/usr/bin:/bin` }, runtime],
         ]) {
             const res = resolve(env);
             assert.equal(res.status, 0, `${label}: ${res.stderr}${res.stdout}`);
@@ -1313,10 +1318,12 @@ test('Factory commands resolve the local Octopus runtime, not the isolated Droid
         const securityCmd = fs.readFileSync(path.join(cache, 'commands/octo-security.md'), 'utf8');
         const sentinelCmd = fs.readFileSync(path.join(cache, 'commands/octo-sentinel.md'), 'utf8');
         const doctorCmd = fs.readFileSync(path.join(cache, 'commands/octo-doctor.md'), 'utf8');
+        const reviewCmd = fs.readFileSync(path.join(cache, 'commands/octo-review.md'), 'utf8');
         assert.ok(securityCmd.includes('schedule `/octo:security run a read-only security audit'), 'Claude Code web task in octo-security.md must keep /octo:security');
         assert.ok(sentinelCmd.includes('Use `/octo:sentinel` for the normal scan'), 'Claude Code web task in octo-sentinel.md must keep /octo:sentinel');
         assert.ok(doctorCmd.includes('`/octo:doctor` was removed in v9.41.0'), 'Historical Claude Code note in octo-doctor.md must keep /octo:doctor');
         assert.ok(doctorCmd.includes('| `/octo-doctor` | Run all 15 categories inside Factory Droid |'), 'Quick Reference in octo-doctor.md must map to /octo-doctor inside Factory Droid');
+        assert.ok(reviewCmd.includes('| `/octo:review` (`/octo-review` in Droid) |'), 'Claude Code review comparison table must preserve /octo:review alongside the Droid spelling');
 
         // Confirm setup-state.py separates factory and claude receipts on a shared runtime checkout.
         const receiptHome = path.join(scratch, 'receipt-home');

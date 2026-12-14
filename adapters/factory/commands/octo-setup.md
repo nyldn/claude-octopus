@@ -34,7 +34,7 @@ OCTO_ROOT="${OCTOPUS_PLUGIN_ROOT:-}"
 if [[ ! -r "$OCTO_ROOT/scripts/helpers/preflight.sh" ]]; then
   OCTO_ROOT=""
   # A host root without scripts/ (such as a hook-free Droid package) falls through.
-  for _octo_cand in "${DROID_PLUGIN_ROOT:-}" "${CODEX_PLUGIN_ROOT:-}" "$(command -v octopus >/dev/null 2>&1 && octopus root 2>/dev/null || true)" "${HOME}/.claude-octopus/plugin"; do
+  for _octo_cand in "${DROID_PLUGIN_ROOT:-}" "${CODEX_PLUGIN_ROOT:-}" "$(_r=; command -v octopus >/dev/null 2>&1 && _r=$(octopus root 2>/dev/null) || _r=; printf %s "$_r")" "${HOME}/.claude-octopus/plugin"; do
     if [[ -n "$_octo_cand" ]] && test -r "$_octo_cand/scripts/helpers/preflight.sh"; then
       OCTO_ROOT="$_octo_cand"
       break

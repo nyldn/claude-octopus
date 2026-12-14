@@ -446,6 +446,13 @@ def rewrite_factory_command_names(text: str, filename: str) -> str:
             )
             out_lines.append(line)
             continue
+        if filename == "octo-review.md" and "| `/octo:review` (this) |" in line:
+            line = line.replace(
+                "| `/octo:review` (this) |",
+                "| `/octo:review` (`/octo-review` in Droid) |",
+            )
+            out_lines.append(line)
+            continue
         if "claude code" in line.lower():
             out_lines.append(line)
             continue
