@@ -181,6 +181,7 @@ mkdir -p "$RESULTS_DIR" "$WORKSPACE_DIR/.octo/agents"
 child_pid_file="$TEST_TMP_DIR/worker-child.pid"
 late_write="$TEST_TMP_DIR/late-write"
 allow_late_write="$TEST_TMP_DIR/allow-late-write"
+gate_timeout="$TEST_TMP_DIR/late-write-gate-timeout"
 bash -c '
     trap "" TERM
     (
@@ -192,10 +193,12 @@ bash -c '
             fi
             sleep 0.05
         done
+        : > "$4"
+        exit 1
     ) &
     printf "%s\n" "$!" > "$1"
     wait
-' _ "$child_pid_file" "$allow_late_write" "$late_write" &
+' _ "$child_pid_file" "$allow_late_write" "$late_write" "$gate_timeout" &
 worker_pid=$!
 
 attempt=0
@@ -225,10 +228,10 @@ wait "$worker_pid" 2>/dev/null || true
 
 if ! process_is_running "$worker_pid" \
    && ! process_is_running "$worker_child_pid" \
-   && [[ ! -e "$late_write" ]]; then
+   && [[ ! -e "$late_write" && ! -e "$gate_timeout" ]]; then
     test_pass
 else
-    test_fail "worker tree survived cancellation or wrote after cancellation"
+    test_fail "worker tree survived cancellation, wrote late, or timed out before the test released it"
 fi
 
 test_case "cancellation records terminal state and prunes runtime metadata"
