@@ -6,13 +6,16 @@
 
 ### Added
 
-- Native Claude Code `userConfig` support for non-sensitive plugin options
-  (`autonomy`, `costMode`, `providers`, `maxCostUsd`, `hookProfile`,
-  `telemetry`, `webhookUrl`, `band`) with
-  `env > CLAUDE_PLUGIN_OPTION_* > ~/.claude-octopus/user-config.json > default`
-  precedence and SessionStart snapshots
+- Native Claude Code `userConfig` support for eight non-sensitive plugin
+  options (`autonomy`, `cost_mode`, `providers`, `max_cost_usd`,
+  `hook_profile`, `telemetry`, `webhook_url`, `band_enabled`) with five-tier
+  precedence (`env > CLAUDE_PLUGIN_OPTION_* > SessionStart snapshot >
+  ~/.claude-octopus/user-config.json > default`)
   ([#1679](https://github.com/nyldn/claude-octopus/pull/1679)).
-- Sensitive `webhookToken` keychain `userConfig` using stdin-based `curl`
+- Sensitive `webhook_token` keychain `userConfig` scoped to its matching
+  webhook URL source (`OCTOPUS_WEBHOOK_TOKEN` with `OCTOPUS_WEBHOOK_URL`,
+  `CLAUDE_PLUGIN_OPTION_WEBHOOK_TOKEN` with `CLAUDE_PLUGIN_OPTION_WEBHOOK_URL`),
+  never written to snapshots or `CLAUDE_ENV_FILE`, using stdin-based `curl`
   header transport and environment secret redaction
   ([#1680](https://github.com/nyldn/claude-octopus/pull/1680)).
 - `octopus band-state --json` CLI and `schemas/band-state.schema.json` to read

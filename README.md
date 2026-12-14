@@ -549,17 +549,34 @@ Claude Code v2.1.129+ also supports `skillOverrides` in Claude settings. Use it 
 <details>
 <summary>Claude Code native userConfig, status band, and statusline migration</summary>
 
-On Claude Code `v2.1.346+`, Octopus declares native `userConfig` fields in `.claude-plugin/plugin.json` (`autonomy`, `costMode`, `providers`, `maxCostUsd`, `hookProfile`, `telemetry`, `webhookUrl`, `band`, and keychain-backed `webhookToken`). Runtime resolution follows `env > CLAUDE_PLUGIN_OPTION_* > ~/.claude-octopus/user-config.json > default`, and `webhookToken` is passed to `curl` over stdin so tokens never appear in argv or `CLAUDE_ENV_FILE`.
+On Claude Code `v2.1.346+`, Octopus declares native `userConfig` fields in `.claude-plugin/plugin.json`: eight non-sensitive options (`autonomy`, `cost_mode`, `providers`, `max_cost_usd`, `hook_profile`, `telemetry`, `webhook_url`, `band_enabled`) plus keychain-backed `webhook_token` (`sensitive: true`).
+
+Non-sensitive options resolve in five tiers: `env > CLAUDE_PLUGIN_OPTION_* > SessionStart snapshot (plugin data / HOME mirror in Claude Code) > ~/.claude-octopus/user-config.json > default`. The sensitive `webhook_token` is never written to SessionStart snapshots or `CLAUDE_ENV_FILE`; `OCTOPUS_WEBHOOK_TOKEN` pairs only with `OCTOPUS_WEBHOOK_URL`, `CLAUDE_PLUGIN_OPTION_WEBHOOK_TOKEN` pairs only with `CLAUDE_PLUGIN_OPTION_WEBHOOK_URL`, and `curl` receives the Authorization header over stdin so tokens stay out of argv.
 
 A read-only Mod status band (`hooks/claude-band.json`, `hooks/band/register.tsx`) renders active phase, provider health, live spend and budget status, and quick actions from cached state via `octopus band-state --json` without running live probes per render.
 
-To migrate away from the legacy `settings.json` `statusLine` entry (or repair a versioned plugin cache path without overwriting other settings), preview first and then apply while Claude Code is not editing `settings.json`:
+To update an existing `settings.json` `statusLine` entry (run while Claude Code is not editing `settings.json`), choose one path:
+
+Migrate to the native Mod status band (backs up `settings.json` and removes the legacy Octopus `statusLine` entry):
 
 ```bash
-octopus statusline migrate --dry-run                # preview removing legacy Octopus statusLine
-octopus statusline migrate --apply                  # back up settings.json and migrate to native band
-scripts/install-deps.sh install-statusline          # install/refresh v2 ~/.claude-octopus/statusline.sh and repair legacy path
-octopus band-state --json                           # inspect cached band snapshot
+octopus statusline migrate --dry-run
+octopus statusline migrate --apply
+```
+
+Or keep the legacy shell statusline and repair a stale versioned plugin cache path (installs/refreshes the v2 `~/.claude-octopus/statusline.sh` resolver first):
+
+```bash
+scripts/install-deps.sh install-statusline
+# Or, after the v2 resolver is installed, preview/apply standalone:
+octopus statusline migrate --mode legacy --dry-run
+octopus statusline migrate --mode legacy --apply
+```
+
+Inspect cached band state at any time:
+
+```bash
+octopus band-state --json
 ```
 </details>
 
