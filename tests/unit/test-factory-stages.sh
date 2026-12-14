@@ -12,10 +12,12 @@ test_suite "Supervised Factory stages"
 
 PROJECT_ROOT="$TEST_TMP_DIR/source"
 OCTOPUS_FACTORY_SATISFACTION_TARGET=0.90
-mkdir -p "$PROJECT_ROOT"
+mkdir -p "$PROJECT_ROOT/config"
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 git -C "$PROJECT_ROOT" init -q
-git -C "$PROJECT_ROOT" -c user.name=Tester -c user.email=test@example.invalid commit --allow-empty -qm initial
+printf 'tracked settings\n' > "$PROJECT_ROOT/config/settings.json"
+git -C "$PROJECT_ROOT" add config/settings.json
+git -C "$PROJECT_ROOT" -c user.name=Tester -c user.email=test@example.invalid commit -qm initial
 base=$(git -C "$PROJECT_ROOT" rev-parse HEAD)
 spec="$TEST_TMP_DIR/spec.md"
 printf '## Purpose\nMake a greeting.\n## Behaviors\n### Greet\nAccept a name.\n## Acceptance\n- [AC-1] MUST handle blanks.\n' > "$spec"
@@ -205,10 +207,6 @@ else test_fail "accepted private inputs inside the checkout"; fi
 test_case "evaluation binds an unstaged file replacing a tracked directory"
 if (
     cd "$PROJECT_ROOT" || exit 1
-    mkdir config && printf 'tracked settings\n' > config/settings.json &&
-        git add config/settings.json &&
-        git -c user.name=Tester -c user.email=test@example.invalid commit -qm settings || exit 1
-    head=$(git rev-parse HEAD) || exit 1
     rm -- config/settings.json && rmdir -- config &&
         printf 'replacement settings\n' > config || exit 1
     before=$(checkout_identity) || exit 1
@@ -221,8 +219,8 @@ if (
         after=$(checkout_identity) && [[ "$before" != "$after" ]]
 ); then test_pass
 else test_fail "an unstaged replacement was refused or missing from the checkout identity"; fi
-git -C "$PROJECT_ROOT" reset --hard "$head" >/dev/null
-rm -f -- "$PROJECT_ROOT/config"
+rm -- "$PROJECT_ROOT/config"
+git -C "$PROJECT_ROOT" restore -- config/settings.json
 
 test_case "stale commits, digests and changed files stop before provider use"
 count=$(wc -l < "$TEST_TMP_DIR/calls")
