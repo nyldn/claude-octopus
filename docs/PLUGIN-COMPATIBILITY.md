@@ -180,10 +180,13 @@ Use `--state-dir` for a single-directory inspection. It limits state-file
 lookup to that directory, including files for recorded spend and saved budget.
 
 If you use the legacy Octopus status line, run `octopus statusline migrate`
-to preview the change. Run `octopus statusline migrate --apply` while Claude
-Code is idle to back up its settings and remove the legacy Octopus entry.
-Use `--mode legacy` to repair an old Octopus plugin cache path and keep the
-legacy status line.
+to preview the change. The command uses `~/.claude/settings.json` by default.
+For a custom Claude Code profile, set the same `CLAUDE_CONFIG_DIR` in the
+terminal or pass `--settings '/path/to/settings.json'`. Check the settings
+path in the preview. While Claude Code is idle, repeat the command with the
+same profile selection and add `--apply` to back up the file and remove the
+legacy Octopus entry. Use `--mode legacy` to repair an old Octopus plugin
+cache path and keep the legacy status line.
 
 Claude Code plugin settings also support autonomy, cost mode, providers, hook
 profile, and telemetry options.
