@@ -170,6 +170,14 @@ clear_model_cache
 cat > "$CONFIG_FILE" << EOF
 {
   "version": "3.0",
+  "providers": { "codex": { "default": "gpt-6.3-astra" } }
+}
+EOF
+assert_eq "$(resolve_octopus_model "codex" "codex")" "gpt-6.2-sol" "Explicit-only GPT-6.3 Astra is rejected as config default"
+clear_model_cache
+cat > "$CONFIG_FILE" << EOF
+{
+  "version": "3.0",
   "overrides": { "codex": "gpt-6-astra" },
   "providers": { "codex": { "default": "gpt-6.2-sol" } }
 }
@@ -961,6 +969,18 @@ else
     test_fail "legacy metrics pricing did not canonicalize namespaced Astra IDs"
 fi
 
+test_case "legacy metrics tracking prices GPT-6.x Astra, Fable 5.2 and Opus 4.5 without the fallback"
+if [[ "$(get_model_cost gpt-6.3-astra)" == "8.00" &&
+      "$(get_model_cost codex:gpt-6.2-astra)" == "8.00" &&
+      "$(get_model_cost claude-fable-5-2)" == "8.00" &&
+      "$(get_model_cost claude-opus-4-5)" == "5.00" &&
+      "$(get_model_cost claude-opus-4.5)" == "5.00" &&
+      "$(get_model_cost claude-opus-4-5-20251101)" == "5.00" ]]; then
+    test_pass
+else
+    test_fail "legacy metrics pricing fell back to the default or used a stale rate"
+fi
+
 test_case "legacy metrics tracking uses native Astra input and output counts"
 METRICS_BASE="$TEST_TMP_DIR/metrics"
 mkdir -p "$METRICS_BASE"
@@ -1051,6 +1071,24 @@ for model in gpt-6.2-sol gpt-6.2-astra; do
         test_fail "$model violated its routing policy or minimum-version contract"
     fi
 done
+
+test_case "gpt-6.3-astra is explicit-only and needs Codex 0.177.3 or later"
+if [[ "$(get_model_policy gpt-6.3-astra)" == "explicit|no|0|0|general" ]] &&
+   [[ "$(octo_codex_model_min_version gpt-6.3-astra)" == 0.177.3 ]] &&
+   ! octo_model_auto_eligible gpt-6.3-astra &&
+   ! octo_model_automatic_target_allowed codex:gpt-6.3-astra codex &&
+   ! octo_codex_model_version_ok unknown gpt-6.3-astra &&
+   ! octo_codex_model_version_ok 0.177.2 gpt-6.3-astra &&
+   octo_codex_model_version_ok 0.177.3 codex:gpt-6.3-astra &&
+   ! PATH="$fake_codex_bin:$PATH" OCTOPUS_TEST_CODEX_VERSION=0.177.2 \
+        _build_codex_exec_command gpt-6.3-astra '--sandbox read-only' '' >/dev/null 2>&1 &&
+   command_line="$(PATH="$fake_codex_bin:$PATH" OCTOPUS_TEST_CODEX_VERSION=0.177.3 \
+        _build_codex_exec_command gpt-6.3-astra '--sandbox read-only' '')" &&
+   [[ "$command_line" == "codex exec --skip-git-repo-check --model gpt-6.3-astra --sandbox read-only -" ]]; then
+    test_pass
+else
+    test_fail "gpt-6.3-astra violated its explicit-only policy or 0.177.3 floor"
+fi
 
 test_summary
 ;;
@@ -1171,6 +1209,30 @@ if run_helper set opencode 'custom model (High)' >"$TMP_ERR" 2>&1 ||
     test_fail "a non-Antigravity model bypassed syntax validation"
 else
     test_pass
+fi
+
+test_case "retired models including provider-qualified codex:o3 and claude-opus-4.6-fast are rejected across config commands"
+cp "$TMP_HOME/.claude-octopus/config/providers.json" "$TMP_HOME/config-before.json"
+retired_ok=true
+for pair in "codex|o3" "codex|codex:o3" "claude|claude-opus-4.6-fast" "claude|claude:claude-opus-4.6-fast"; do
+    r_prov="${pair%%|*}"
+    r_target="${pair#*|}"
+    r_route="$r_target"
+    [[ "$r_route" == *:* ]] || r_route="${r_prov}:${r_target}"
+    if run_helper set "$r_prov" "$r_target" >"$TMP_ERR" 2>&1 ||
+       run_helper tier standard "$r_prov" "$r_target" >"$TMP_ERR" 2>&1 ||
+       run_helper route research "$r_route" >"$TMP_ERR" 2>&1 ||
+       ! cmp -s "$TMP_HOME/config-before.json" "$TMP_HOME/.claude-octopus/config/providers.json"; then
+        retired_ok=false
+        break
+    fi
+done
+if [[ "$retired_ok" == true ]] &&
+   run_helper route research codex:default >"$TMP_OUT" 2>"$TMP_ERR" &&
+   run_helper route develop codex:reasoning >"$TMP_OUT" 2>>"$TMP_ERR"; then
+    test_pass
+else
+    test_fail "a retired model bypassed config policy or a symbolic route was rejected"
 fi
 
 test_summary
@@ -1350,6 +1412,20 @@ expect "API seat without configured effort retains the high default" "$([[ "$com
 edit_config '.tiers.budget["anthropic-api"] = {capability:"claude-opus-5-5",reasoning:"low"}'
 command_line="$(get_agent_model() { echo claude-sonnet-5-5; }; get_agent_command anthropic-api probe researcher)" || command_line=dispatch-failed
 expect "API replacement model cannot inherit the discarded tier effort" "$([[ "$command_line" == *'--model claude-sonnet-5-5'* && "$command_line" == *'--effort high'* ]] && echo yes || echo no)" yes
+configure
+source "$PLUGIN_DIR/scripts/lib/fallback-chain.sh"
+edit_config '.cost_mode = "standard" | .providers.codex.default = "codex:o3" | .providers.claude.default = "claude-opus-4.6-fast" | .tiers.standard.codex = "default" | .tiers.standard.claude = "default"'
+codex_saved_res="$(resolve_octopus_model codex codex)"
+claude_saved_res="$(resolve_octopus_model claude claude)"
+test_case "saved retired defaults and automatic fallback specs never resolve to o3 or claude-opus-4.6-fast"
+if [[ "$codex_saved_res" == "gpt-6.2-sol" ]] &&
+   [[ "$claude_saved_res" != "claude-opus-4.6-fast" && "$claude_saved_res" == claude-* ]] &&
+   ! octo_fallback_admit_automatic_spec codex:o3 &&
+   ! octo_fallback_admit_automatic_spec claude:claude-opus-4.6-fast; then
+    test_pass
+else
+    test_fail "saved retired defaults leaked: codex=[$codex_saved_res] claude=[$claude_saved_res]"
+fi
 test_summary
 ;;
 *) printf 'Unknown C3b group: %s\n' "$group_name" >&2; exit 2 ;;

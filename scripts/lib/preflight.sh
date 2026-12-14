@@ -751,14 +751,14 @@ cmd_detect_providers() {
     if declare -f check_claude_version >/dev/null 2>&1; then
         version_output="$(check_claude_version)"
     else
-        version_output=$'CLAUDE_CODE_VERSION=unknown\nCLAUDE_CODE_STATUS=unknown\nCLAUDE_CODE_MINIMUM=2.1.14'
+        version_output=$'CLAUDE_CODE_VERSION=unknown\nCLAUDE_CODE_STATUS=unknown\nCLAUDE_CODE_MINIMUM=2.1.346'
     fi
     printf '%s\n' "$version_output"
     echo ""
 
     claude_status="$(_preflight_env_value "$version_output" CLAUDE_CODE_STATUS 2>/dev/null || printf unknown)"
     claude_version="$(_preflight_env_value "$version_output" CLAUDE_CODE_VERSION 2>/dev/null || printf unknown)"
-    min_version="$(_preflight_env_value "$version_output" CLAUDE_CODE_MINIMUM 2>/dev/null || printf 2.1.14)"
+    min_version="$(_preflight_env_value "$version_output" CLAUDE_CODE_MINIMUM 2>/dev/null || printf 2.1.346)"
 
     if [[ "$claude_status" == "outdated" ]]; then
         echo "⚠️  WARNING: Claude Code is outdated!"
