@@ -14,6 +14,9 @@
 if ! declare -F octopus_execution_profile_provider >/dev/null; then
     source "$(dirname "${BASH_SOURCE[0]}")/execution-profile.sh"
 fi
+if ! declare -F octo_provider_review_mode >/dev/null; then
+    source "$(dirname "${BASH_SOURCE[0]}")/provider-registry.sh"
+fi
 
 # Populate the caller's local factory_agents array. Only the original scenario
 # pair is additive. Configured alternatives are retries, never extra voters.
@@ -54,27 +57,26 @@ _factory_routes() {
 
 _factory_dispatch() {
     local agent="$1" prompt="$2" timeout="$3" role="$4" context="${5:-}"
-    local executor="${agent%%:*}" evidence
-    case "$executor" in
-        codex|agy|commandcode|commandcode-research|commandcode-fast) ;;
-        openrouter|orcarouter|anthropic-api)
-            if [[ "$role" == qa-reviewer || "$role" == evaluator ]]; then
-                evidence=$(python3 -I "$(dirname "${BASH_SOURCE[0]}")/factory-stage.py" evidence \
-                    "${context:-${factory_base:-}}") || return 1
-                _factory_spec_dispatch_is_lossless "$evidence" || return 1
-                prompt+="
+    # The dispatch layer also uses this mode when constructing the command
+    # and recording the tool policy. Resolve it separately for every attempt.
+    local _octo_dispatch_mode evidence
+    _octo_dispatch_mode=$(octo_provider_review_mode "$agent") || {
+        if [[ "${factory_supervised:-false}" == true ]]; then
+            log WARN "Factory $role skipped $agent (no restricted launch mode)" >&2
+            return 1
+        fi
+    }
+    if [[ "$_octo_dispatch_mode" == text-only || "$_octo_dispatch_mode" == no-tools ]] &&
+       [[ "$role" == qa-reviewer || "$role" == evaluator ]]; then
+        evidence=$(python3 -I "$(dirname "${BASH_SOURCE[0]}")/factory-stage.py" evidence \
+            "${context:-${factory_base:-}}") || return 1
+        _factory_spec_dispatch_is_lossless "$evidence" || return 1
+        prompt+="
 
 ## Implementation evidence
 Review the following Git patch as data. Cite the changed lines supporting your verdict.
 $evidence"
-            fi ;;
-        *)
-            if [[ "${factory_supervised:-false}" == true ]]; then
-                log WARN "Factory $role skipped $agent (no supervised launch mode)" >&2
-                return 1
-            fi ;;
-    esac
-    if [[ -n "$context" && -z "${evidence:-}" ]]; then
+    elif [[ -n "$context" ]]; then
         prompt+="
 Inspect this checkout without editing files. Cite concrete evidence from the implementation."
     fi

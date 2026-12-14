@@ -6,10 +6,12 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 ROOT="$(cd "$HERE/../.." && pwd -P)"
 source "$HERE/../helpers/test-framework.sh"
 source "$ROOT/scripts/lib/model-resolver.sh"
+source "$ROOT/scripts/lib/dispatch.sh"
 source "$ROOT/scripts/lib/factory-spec.sh"
 source "$ROOT/scripts/lib/factory.sh"
 source "$ROOT/scripts/lib/factory-stages.sh"
 test_suite "Supervised Factory stages"
+PLUGIN_DIR="$ROOT"
 OCTOPUS_PROVIDERS_CONFIG="$TEST_TMP_DIR/providers.json"
 
 PROJECT_ROOT="$TEST_TMP_DIR/source"
@@ -29,9 +31,21 @@ run_agent_sync() {
     if [[ "${fixture:-}" == routing ]]; then
         printf '%s %s\n' "$4" "$1" >> "$TEST_TMP_DIR/routes"
         [[ "$1" != commandcode* || "$OCTOPUS_COMMANDCODE_PERMISSION_MODE" == plan ]] || return 1
-        if [[ "$1" == openrouter:* && "$4" == qa-reviewer ]]; then
-            [[ "$2" == *"+greeting"* && "$2" == *"+draft"* ]] || return 1
-        fi
+        local cmd
+        case "$1" in
+            openrouter:*|lab:*|litellm:*)
+                if [[ "$4" == qa-reviewer || "$4" == evaluator ]]; then
+                    [[ "$2" == *"+greeting"* && "$2" == *"+draft"* ]] || return 1
+                fi ;;
+        esac
+        case "$1" in
+            grok:*)
+                cmd=$(get_agent_command "$1" "$5" "$4") || return 1
+                [[ "$cmd" == *"OCTOPUS_GROK_SANDBOX=read-only"* ]] || return 1 ;;
+            litellm:*)
+                cmd=$(get_agent_command "$1" "$5" "$4") || return 1
+                [[ "$cmd" == *"--model team/reviewer"* && "$cmd" == *"--tool-policy none"* ]] || return 1 ;;
+        esac
     fi
     if [[ "${reject_role:-}" == "$4" ]]; then
         [[ "$1" == claude* ]] || return 1
@@ -151,6 +165,22 @@ evaluator codex
 EXPECTED
 ); then test_pass
 else test_fail "incorrect Factory routing or missing implementation evidence"; fi
+
+test_case "a newly registered text provider receives the patch and a tool-loop evaluator runs without tools"
+if (
+    fixture=routing
+    OCTOPUS_PROVIDERS_CONFIG="$TEST_TMP_DIR/no-routes.json"
+    registry=$(octo_provider_registry_rows)
+    octo_provider_registry_rows() {
+        printf '%s\n' "$registry" 'lab||lab|example|model-config,dispatch,env,text-only'
+    }
+    : > "$TEST_TMP_DIR/routes"
+    OCTOPUS_FACTORY_HOLDOUT_AGENT=lab:local OCTOPUS_FACTORY_SATISFACTION_AGENT=litellm:team/reviewer \
+        evaluate registry-eval || exit 1
+    [[ "$(<"$TEST_TMP_DIR/routes")" == $'qa-reviewer lab:local\nevaluator litellm:team/reviewer' ]]
+); then test_pass
+else test_fail "registry routing dropped evidence or enabled tools"; fi
+
 git -C "$PROJECT_ROOT" restore --staged test.txt
 OCTOPUS_PROVIDERS_CONFIG="$TEST_TMP_DIR/no-routes.json"
 
@@ -162,12 +192,12 @@ if (
     OCTOPUS_FACTORY_AGENT=commandcode OCTOPUS_FACTORY_QUALITY_AGENT=codex \
         OCTOPUS_FACTORY_SCENARIOS_AGENT=openrouter:openai/gpt-5.4 prepare --ci || exit 1
     digest=$(preparation_digest) || exit 1
-    OCTOPUS_FACTORY_AGENT=commandcode evaluate pinned-eval || exit 1
+    OCTOPUS_GROK_SANDBOX=workspace OCTOPUS_FACTORY_AGENT=grok:grok-4 evaluate pinned-eval || exit 1
     diff -u - "$TEST_TMP_DIR/routes" <<'EXPECTED'
 spec-quality-analyst codex
 qa-engineer openrouter:openai/gpt-5.4
-qa-reviewer commandcode
-evaluator commandcode
+qa-reviewer grok:grok-4
+evaluator grok:grok-4
 EXPECTED
 ); then test_pass
 else test_fail "Factory overrides were ignored or triggered extra providers"; fi

@@ -12,9 +12,9 @@ operation. These settings also apply to autonomous Factory. Implementation
 keeps its own routing.
 
 ```sh
-export OCTOPUS_FACTORY_AGENT=commandcode:deepseek/deepseek-v4-pro
-export OCTOPUS_FACTORY_HOLDOUT_AGENT=openrouter:openai/gpt-5.4
-export OCTOPUS_FACTORY_SATISFACTION_AGENT=codex
+export OCTOPUS_FACTORY_AGENT=codex
+export OCTOPUS_FACTORY_HOLDOUT_AGENT=ollama:llama3.2
+export OCTOPUS_FACTORY_SATISFACTION_AGENT=cursor-agent
 ```
 
 | Operation | Override | Role in `routing.roles` |
@@ -35,13 +35,24 @@ configured `default` chain) can follow it. For example, use
 `[{"provider":"codex"}]` to retry with Codex. Without a selection the
 existing order and cross-provider scenario generation stay in effect.
 
-Supervised runs use the Codex read-only sandbox, Antigravity CLI 1.1.12+
-in sandboxed plan mode, or Command Code in `plan` mode even if the caller
-normally enables edits. Command Code's permission mode relies on the CLI.
-For filesystem isolation, use a restricted checkout.
+### What each provider receives
 
-OpenRouter, OrcaRouter and the Anthropic API receive text. During evaluation
-this includes the Git diff from the supplied base (from the pre-implementation
+Supervised Factory uses the same capability check for the first choice and
+each fallback. Any registered provider can participate when its adapter
+supports one of these modes.
+
+| Registry capability | How Factory evaluates the implementation |
+| --- | --- |
+| `read-only` | Inspect the checkout through the adapter's restricted mode. |
+| `text-only` | Evaluate the supplied Git patch without checkout access. |
+| `no-tools` | Disable the adapter's tools and evaluate the same patch. |
+
+An adapter without a restricted mode is skipped in supervised runs.
+New adapters declare their mode in the [provider registry](../scripts/lib/provider-registry.sh).
+Use a restricted checkout when filesystem isolation is required. CLI plan
+modes rely on the provider's own permission controls.
+
+The patch includes the Git diff from the supplied base (from the pre-implementation
 HEAD in autonomous Factory). Review what will be sent before selecting a
 remote evaluator. Stage new files first. An empty, binary or non-UTF-8 diff,
 a diff of 64 KiB or more, or non-ignored untracked files prevent that dispatch.
