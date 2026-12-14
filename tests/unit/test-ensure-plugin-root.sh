@@ -84,6 +84,33 @@ else
     test_fail "missing link resolved to ${resolved:-missing}; expected $PROJECT_ROOT"
 fi
 
+test_case "an adapter-only CLAUDE_PLUGIN_ROOT preserves a working stable link"
+ADAPTER_ONLY_ROOT="$TEST_HOME/droid-adapter-cache"
+mkdir -p "$ADAPTER_ONLY_ROOT/.factory-plugin" "$ADAPTER_ONLY_ROOT/commands"
+rm -f "$TEST_HOME/.claude-octopus/plugin"
+ln -s "$NEW_ROOT" "$TEST_HOME/.claude-octopus/plugin"
+rc=0
+HOME="$TEST_HOME" CLAUDE_PLUGIN_ROOT="$ADAPTER_ONLY_ROOT" DROID_PLUGIN_ROOT="$ADAPTER_ONLY_ROOT" \
+    bash "$PROJECT_ROOT/scripts/helpers/ensure-plugin-root.sh" >/dev/null 2>&1 || rc=$?
+resolved="$(cd "$TEST_HOME/.claude-octopus/plugin" 2>/dev/null && pwd -P || true)"
+if [[ "$rc" -eq 0 && "$resolved" == "$NEW_ROOT_PHYSICAL" && -x "$TEST_HOME/.claude-octopus/plugin/scripts/orchestrate.sh" ]]; then
+    test_pass
+else
+    test_fail "adapter-only CLAUDE_PLUGIN_ROOT broke stable link: rc=$rc resolved=${resolved:-missing} expected=$NEW_ROOT_PHYSICAL"
+fi
+
+test_case "an adapter-only CLAUDE_PLUGIN_ROOT repairs a missing link from the runtime checkout"
+rm -f "$TEST_HOME/.claude-octopus/plugin"
+rc=0
+HOME="$TEST_HOME" CLAUDE_PLUGIN_ROOT="$ADAPTER_ONLY_ROOT" DROID_PLUGIN_ROOT="$ADAPTER_ONLY_ROOT" \
+    bash "$PROJECT_ROOT/scripts/helpers/ensure-plugin-root.sh" >/dev/null 2>&1 || rc=$?
+resolved="$(cd "$TEST_HOME/.claude-octopus/plugin" 2>/dev/null && pwd -P || true)"
+if [[ "$rc" -eq 0 && "$resolved" == "$PROJECT_ROOT" && -x "$TEST_HOME/.claude-octopus/plugin/scripts/orchestrate.sh" ]]; then
+    test_pass
+else
+    test_fail "adapter-only CLAUDE_PLUGIN_ROOT failed to repair missing link from runtime: rc=$rc resolved=${resolved:-missing}"
+fi
+
 test_summary
 ) </dev/null &
 group_pid=$!
