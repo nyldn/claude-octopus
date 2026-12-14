@@ -35,13 +35,27 @@ adapter package root or infer the root from the project directory).
 ```bash
 _octo_fb_canon() {
   local d="${1:-}"
-  [[ -n "$d" && -d "$d" ]] && (cd -- "$d" 2>/dev/null && pwd -P)
+  [[ -n "$d" && -d "$d" ]] && (unset CDPATH; cd -P -- "$d" 2>/dev/null && pwd -P)
+}
+_octo_fb_manifest_ok() {
+  local m="$1/.claude-plugin/plugin.json"
+  [[ -f "$m" && -r "$m" ]] || return 1
+  if command -v jq >/dev/null 2>&1; then
+    jq -e 'type == "object" and .name == "octo"' "$m" >/dev/null 2>&1
+  elif command -v python3 >/dev/null 2>&1; then
+    python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1],encoding="utf-8")); sys.exit(0 if isinstance(d,dict) and d.get("name")=="octo" else 1)' "$m" >/dev/null 2>&1
+  else
+    grep -Eq '"name"[[:space:]]*:[[:space:]]*"octo"' "$m" 2>/dev/null
+  fi
 }
 _octo_fb_root_ok() {
   local d="${1:-}" c
   [[ -n "$d" && -f "$d/scripts/orchestrate.sh" && -x "$d/scripts/orchestrate.sh" && \
      -f "$d/scripts/octo-state.sh" && -x "$d/scripts/octo-state.sh" ]] || return 1
+  _octo_fb_manifest_ok "$d" || return 1
   for c in scripts/helpers/feature-workflow.sh scripts/helpers/feature-workflow.py \
+    scripts/helpers/feature-contract.py scripts/helpers/feature-policy.py \
+    scripts/helpers/feature-clarifications.py scripts/helpers/feature-tasks.py \
     scripts/lib/feature-workflow.sh scripts/lib/feature-contract.sh \
     scripts/lib/feature-policy.sh; do
     [[ -f "$d/$c" && -r "$d/$c" ]] || return 1
@@ -49,20 +63,21 @@ _octo_fb_root_ok() {
 }
 _octo_fb_root=""
 for _octo_cand in "${OCTO_ROOT:-}" "${OCTOPUS_PLUGIN_ROOT:-}" "${CLAUDE_PLUGIN_ROOT:-}"; do
-  if _octo_fb_root_ok "$_octo_cand" && _octo_abs="$(_octo_fb_canon "$_octo_cand")" && [[ -n "$_octo_abs" ]]; then _octo_fb_root="$_octo_abs"; break; fi
+  if _octo_abs="$(_octo_fb_canon "$_octo_cand")" && _octo_fb_root_ok "$_octo_abs"; then _octo_fb_root="$_octo_abs"; break; fi
 done
 if [[ -z "$_octo_fb_root" && "${OCTO_SKILL_FILE:-}" == /* && -f "${OCTO_SKILL_FILE:-}" ]]; then
-  _octo_cand="$(cd -- "$(dirname -- "$OCTO_SKILL_FILE")" && pwd -P)"
-  while [[ "$_octo_cand" != / ]] && ! _octo_fb_root_ok "$_octo_cand"; do _octo_cand="$(dirname -- "$_octo_cand")"; done
-  if _octo_fb_root_ok "$_octo_cand" && _octo_abs="$(_octo_fb_canon "$_octo_cand")" && [[ -n "$_octo_abs" ]]; then _octo_fb_root="$_octo_abs"; fi
+  if _octo_cand="$(_octo_fb_canon "$(dirname -- "$OCTO_SKILL_FILE")")"; then
+    while [[ "$_octo_cand" != / ]] && ! _octo_fb_root_ok "$_octo_cand"; do _octo_cand="$(dirname -- "$_octo_cand")"; done
+    if _octo_fb_root_ok "$_octo_cand"; then _octo_fb_root="$_octo_cand"; fi
+  fi
 fi
-if [[ -z "$_octo_fb_root" ]] && _octo_fb_root_ok "${CODEX_PLUGIN_ROOT:-}" && _octo_abs="$(_octo_fb_canon "${CODEX_PLUGIN_ROOT:-}")" && [[ -n "$_octo_abs" ]]; then
+if [[ -z "$_octo_fb_root" ]] && _octo_abs="$(_octo_fb_canon "${CODEX_PLUGIN_ROOT:-}")" && _octo_fb_root_ok "$_octo_abs"; then
   _octo_fb_root="$_octo_abs"
 fi
 if [[ -z "$_octo_fb_root" ]] && command -v octopus >/dev/null 2>&1; then
-  if _octo_cand="$(octopus root 2>/dev/null)" && _octo_fb_root_ok "$_octo_cand" && _octo_abs="$(_octo_fb_canon "$_octo_cand")" && [[ -n "$_octo_abs" ]]; then _octo_fb_root="$_octo_abs"; fi
+  if _octo_cand="$(octopus root 2>/dev/null)" && _octo_abs="$(_octo_fb_canon "$_octo_cand")" && _octo_fb_root_ok "$_octo_abs"; then _octo_fb_root="$_octo_abs"; fi
 fi
-if [[ -z "$_octo_fb_root" ]] && _octo_fb_root_ok "${HOME:-/dev/null}/.claude-octopus/plugin" && _octo_abs="$(_octo_fb_canon "${HOME:-/dev/null}/.claude-octopus/plugin")" && [[ -n "$_octo_abs" ]]; then
+if [[ -z "$_octo_fb_root" ]] && _octo_abs="$(_octo_fb_canon "${HOME:-/dev/null}/.claude-octopus/plugin")" && _octo_fb_root_ok "$_octo_abs"; then
   _octo_fb_root="$_octo_abs"
 fi
 if [[ -z "$_octo_fb_root" ]]; then
@@ -70,7 +85,7 @@ if [[ -z "$_octo_fb_root" ]]; then
     [[ -d "$_cache" ]] || continue
     while IFS= read -r _f; do
       _d="${_f%/scripts/orchestrate.sh}"
-      if _octo_fb_root_ok "$_d" && _octo_abs="$(_octo_fb_canon "$_d")" && [[ -n "$_octo_abs" ]]; then _octo_fb_root="$_octo_abs"; break 2; fi
+      if _octo_abs="$(_octo_fb_canon "$_d")" && _octo_fb_root_ok "$_octo_abs"; then _octo_fb_root="$_octo_abs"; break 2; fi
     done < <(find "$_cache" -maxdepth 8 -path '*/nyldn-plugins/octo/*/scripts/orchestrate.sh' -type f 2>/dev/null || true)
   done
 fi

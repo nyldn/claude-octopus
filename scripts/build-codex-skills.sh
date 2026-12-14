@@ -859,15 +859,28 @@ text = path.read_text(encoding="utf-8")
 block = r"""```bash
 _octo_refine_canon() {
   local d="${1:-}"
-  [[ -n "$d" && -d "$d" ]] && (cd -- "$d" 2>/dev/null && pwd -P)
+  [[ -n "$d" && -d "$d" ]] && (unset CDPATH; cd -P -- "$d" 2>/dev/null && pwd -P)
+}
+_octo_refine_manifest_ok() {
+  local m="$1/.claude-plugin/plugin.json"
+  [[ -f "$m" && -r "$m" ]] || return 1
+  if command -v jq >/dev/null 2>&1; then
+    jq -e 'type == "object" and .name == "octo"' "$m" >/dev/null 2>&1
+  elif command -v python3 >/dev/null 2>&1; then
+    python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1],encoding="utf-8")); sys.exit(0 if isinstance(d,dict) and d.get("name")=="octo" else 1)' "$m" >/dev/null 2>&1
+  else
+    grep -Eq '"name"[[:space:]]*:[[:space:]]*"octo"' "$m" 2>/dev/null
+  fi
 }
 _octo_refine_root_ok() {
   local d="${1:-}" c
   [[ -n "$d" && -f "$d/scripts/orchestrate.sh" && -x "$d/scripts/orchestrate.sh" && \
      -f "$d/scripts/refinement-judge.sh" && -x "$d/scripts/refinement-judge.sh" ]] || return 1
+  _octo_refine_manifest_ok "$d" || return 1
   for c in scripts/refinement-pair.py scripts/refinement-score.py scripts/refinement-run.py \
     scripts/helpers/preflight.sh scripts/helpers/refinement-admission.sh \
     scripts/helpers/refinement-input-boundary.py scripts/helpers/refinement-codex-policy.py \
+    scripts/lib/json-contract.sh scripts/lib/dispatch.sh \
     config/refinement-rubrics.md portable-skills/skill-refine/SKILL.md \
     portable-skills/skill-refine/references/phase-2.md \
     portable-skills/skill-refine/references/phase-3.md \
@@ -878,21 +891,22 @@ _octo_refine_root_ok() {
 }
 OCTO_ROOT_PICK=""
 for cand in "${OCTO_ROOT:-}" "${OCTOPUS_PLUGIN_ROOT:-}" "${CLAUDE_PLUGIN_ROOT:-}"; do
-  if _octo_refine_root_ok "$cand" && _abs="$(_octo_refine_canon "$cand")" && [[ -n "$_abs" ]]; then OCTO_ROOT_PICK="$_abs"; break; fi
+  if _abs="$(_octo_refine_canon "$cand")" && _octo_refine_root_ok "$_abs"; then OCTO_ROOT_PICK="$_abs"; break; fi
 done
 if [[ -z "$OCTO_ROOT_PICK" && "${OCTO_SKILL_FILE:-}" == /* && -f "${OCTO_SKILL_FILE:-}" ]]; then
-  cand="$(cd -- "$(dirname -- "$OCTO_SKILL_FILE")" && pwd -P)"
-  while [[ "$cand" != / ]] && ! _octo_refine_root_ok "$cand"; do cand="$(dirname -- "$cand")"; done
-  if _octo_refine_root_ok "$cand" && _abs="$(_octo_refine_canon "$cand")" && [[ -n "$_abs" ]]; then OCTO_ROOT_PICK="$_abs"; fi
+  if cand="$(_octo_refine_canon "$(dirname -- "$OCTO_SKILL_FILE")")"; then
+    while [[ "$cand" != / ]] && ! _octo_refine_root_ok "$cand"; do cand="$(dirname -- "$cand")"; done
+    if _octo_refine_root_ok "$cand"; then OCTO_ROOT_PICK="$cand"; fi
+  fi
 fi
 cand="${CODEX_PLUGIN_ROOT:-}"
-if [[ -z "$OCTO_ROOT_PICK" ]] && _octo_refine_root_ok "$cand" && _abs="$(_octo_refine_canon "$cand")" && [[ -n "$_abs" ]]; then
+if [[ -z "$OCTO_ROOT_PICK" ]] && _abs="$(_octo_refine_canon "$cand")" && _octo_refine_root_ok "$_abs"; then
   OCTO_ROOT_PICK="$_abs"
 fi
 if [[ -z "$OCTO_ROOT_PICK" ]] && command -v octopus >/dev/null 2>&1; then
-  if cand="$(octopus root 2>/dev/null)" && _octo_refine_root_ok "$cand" && _abs="$(_octo_refine_canon "$cand")" && [[ -n "$_abs" ]]; then OCTO_ROOT_PICK="$_abs"; fi
+  if cand="$(octopus root 2>/dev/null)" && _abs="$(_octo_refine_canon "$cand")" && _octo_refine_root_ok "$_abs"; then OCTO_ROOT_PICK="$_abs"; fi
 fi
-if [[ -z "$OCTO_ROOT_PICK" ]] && _octo_refine_root_ok "${HOME:-/dev/null}/.claude-octopus/plugin" && _abs="$(_octo_refine_canon "${HOME:-/dev/null}/.claude-octopus/plugin")" && [[ -n "$_abs" ]]; then
+if [[ -z "$OCTO_ROOT_PICK" ]] && _abs="$(_octo_refine_canon "${HOME:-/dev/null}/.claude-octopus/plugin")" && _octo_refine_root_ok "$_abs"; then
   OCTO_ROOT_PICK="$_abs"
 fi
 if [[ -z "$OCTO_ROOT_PICK" ]]; then
@@ -900,7 +914,7 @@ if [[ -z "$OCTO_ROOT_PICK" ]]; then
     [[ -d "$_cache" ]] || continue
     while IFS= read -r _f; do
       _d="${_f%/scripts/refinement-judge.sh}"
-      if _octo_refine_root_ok "$_d" && _abs="$(_octo_refine_canon "$_d")" && [[ -n "$_abs" ]]; then OCTO_ROOT_PICK="$_abs"; break 2; fi
+      if _abs="$(_octo_refine_canon "$_d")" && _octo_refine_root_ok "$_abs"; then OCTO_ROOT_PICK="$_abs"; break 2; fi
     done < <(find "$_cache" -maxdepth 8 -path "*/nyldn-plugins/octo/*/scripts/refinement-judge.sh" -type f 2>/dev/null || true)
   done
 fi
@@ -989,13 +1003,27 @@ if flow_dev.is_file():
         "```bash\n"
         '_octo_fb_canon() {\n'
         '  local d="${1:-}"\n'
-        '  [[ -n "$d" && -d "$d" ]] && (cd -- "$d" 2>/dev/null && pwd -P)\n'
+        '  [[ -n "$d" && -d "$d" ]] && (unset CDPATH; cd -P -- "$d" 2>/dev/null && pwd -P)\n'
+        '}\n'
+        '_octo_fb_manifest_ok() {\n'
+        '  local m="$1/.claude-plugin/plugin.json"\n'
+        '  [[ -f "$m" && -r "$m" ]] || return 1\n'
+        '  if command -v jq >/dev/null 2>&1; then\n'
+        '    jq -e \'type == "object" and .name == "octo"\' "$m" >/dev/null 2>&1\n'
+        '  elif command -v python3 >/dev/null 2>&1; then\n'
+        '    python3 -I -c \'import json,sys; d=json.load(open(sys.argv[1],encoding="utf-8")); sys.exit(0 if isinstance(d,dict) and d.get("name")=="octo" else 1)\' "$m" >/dev/null 2>&1\n'
+        '  else\n'
+        '    grep -Eq \'"name"[[:space:]]*:[[:space:]]*"octo"\' "$m" 2>/dev/null\n'
+        '  fi\n'
         '}\n'
         '_octo_fb_root_ok() {\n'
         '  local d="${1:-}" c\n'
         '  [[ -n "$d" && -f "$d/scripts/orchestrate.sh" && -x "$d/scripts/orchestrate.sh" && \\\n'
         '     -f "$d/scripts/octo-state.sh" && -x "$d/scripts/octo-state.sh" ]] || return 1\n'
+        '  _octo_fb_manifest_ok "$d" || return 1\n'
         '  for c in scripts/helpers/feature-workflow.sh scripts/helpers/feature-workflow.py \\\n'
+        '    scripts/helpers/feature-contract.py scripts/helpers/feature-policy.py \\\n'
+        '    scripts/helpers/feature-clarifications.py scripts/helpers/feature-tasks.py \\\n'
         '    scripts/lib/feature-workflow.sh scripts/lib/feature-contract.sh \\\n'
         '    scripts/lib/feature-policy.sh; do\n'
         '    [[ -f "$d/$c" && -r "$d/$c" ]] || return 1\n'
@@ -1003,20 +1031,21 @@ if flow_dev.is_file():
         '}\n'
         '_octo_fb_root=""\n'
         'for _octo_cand in "${OCTO_ROOT:-}" "${OCTOPUS_PLUGIN_ROOT:-}" "${CLAUDE_PLUGIN_ROOT:-}"; do\n'
-        '  if _octo_fb_root_ok "$_octo_cand" && _octo_abs="$(_octo_fb_canon "$_octo_cand")" && [[ -n "$_octo_abs" ]]; then _octo_fb_root="$_octo_abs"; break; fi\n'
+        '  if _octo_abs="$(_octo_fb_canon "$_octo_cand")" && _octo_fb_root_ok "$_octo_abs"; then _octo_fb_root="$_octo_abs"; break; fi\n'
         'done\n'
         'if [[ -z "$_octo_fb_root" && "${OCTO_SKILL_FILE:-}" == /* && -f "${OCTO_SKILL_FILE:-}" ]]; then\n'
-        '  _octo_cand="$(cd -- "$(dirname -- "$OCTO_SKILL_FILE")" && pwd -P)"\n'
-        '  while [[ "$_octo_cand" != / ]] && ! _octo_fb_root_ok "$_octo_cand"; do _octo_cand="$(dirname -- "$_octo_cand")"; done\n'
-        '  if _octo_fb_root_ok "$_octo_cand" && _octo_abs="$(_octo_fb_canon "$_octo_cand")" && [[ -n "$_octo_abs" ]]; then _octo_fb_root="$_octo_abs"; fi\n'
+        '  if _octo_cand="$(_octo_fb_canon "$(dirname -- "$OCTO_SKILL_FILE")")"; then\n'
+        '    while [[ "$_octo_cand" != / ]] && ! _octo_fb_root_ok "$_octo_cand"; do _octo_cand="$(dirname -- "$_octo_cand")"; done\n'
+        '    if _octo_fb_root_ok "$_octo_cand"; then _octo_fb_root="$_octo_cand"; fi\n'
+        '  fi\n'
         'fi\n'
-        'if [[ -z "$_octo_fb_root" ]] && _octo_fb_root_ok "${CODEX_PLUGIN_ROOT:-}" && _octo_abs="$(_octo_fb_canon "${CODEX_PLUGIN_ROOT:-}")" && [[ -n "$_octo_abs" ]]; then\n'
+        'if [[ -z "$_octo_fb_root" ]] && _octo_abs="$(_octo_fb_canon "${CODEX_PLUGIN_ROOT:-}")" && _octo_fb_root_ok "$_octo_abs"; then\n'
         '  _octo_fb_root="$_octo_abs"\n'
         'fi\n'
         'if [[ -z "$_octo_fb_root" ]] && command -v octopus >/dev/null 2>&1; then\n'
-        '  if _octo_cand="$(octopus root 2>/dev/null)" && _octo_fb_root_ok "$_octo_cand" && _octo_abs="$(_octo_fb_canon "$_octo_cand")" && [[ -n "$_octo_abs" ]]; then _octo_fb_root="$_octo_abs"; fi\n'
+        '  if _octo_cand="$(octopus root 2>/dev/null)" && _octo_abs="$(_octo_fb_canon "$_octo_cand")" && _octo_fb_root_ok "$_octo_abs"; then _octo_fb_root="$_octo_abs"; fi\n'
         'fi\n'
-        'if [[ -z "$_octo_fb_root" ]] && _octo_fb_root_ok "${HOME:-/dev/null}/.claude-octopus/plugin" && _octo_abs="$(_octo_fb_canon "${HOME:-/dev/null}/.claude-octopus/plugin")" && [[ -n "$_octo_abs" ]]; then\n'
+        'if [[ -z "$_octo_fb_root" ]] && _octo_abs="$(_octo_fb_canon "${HOME:-/dev/null}/.claude-octopus/plugin")" && _octo_fb_root_ok "$_octo_abs"; then\n'
         '  _octo_fb_root="$_octo_abs"\n'
         'fi\n'
         'if [[ -z "$_octo_fb_root" ]]; then\n'
@@ -1024,7 +1053,7 @@ if flow_dev.is_file():
         '    [[ -d "$_cache" ]] || continue\n'
         '    while IFS= read -r _f; do\n'
         '      _d="${_f%/scripts/orchestrate.sh}"\n'
-        '      if _octo_fb_root_ok "$_d" && _octo_abs="$(_octo_fb_canon "$_d")" && [[ -n "$_octo_abs" ]]; then _octo_fb_root="$_octo_abs"; break 2; fi\n'
+        '      if _octo_abs="$(_octo_fb_canon "$_d")" && _octo_fb_root_ok "$_octo_abs"; then _octo_fb_root="$_octo_abs"; break 2; fi\n'
         '    done < <(find "$_cache" -maxdepth 8 -path \'*/nyldn-plugins/octo/*/scripts/orchestrate.sh\' -type f 2>/dev/null || true)\n'
         '  done\n'
         'fi\n'

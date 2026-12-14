@@ -30,15 +30,28 @@ supplies no skill path, use its explicit plugin root; stop if neither resolves.
 ```bash
 _octo_refine_canon() {
   local d="${1:-}"
-  [[ -n "$d" && -d "$d" ]] && (cd -- "$d" 2>/dev/null && pwd -P)
+  [[ -n "$d" && -d "$d" ]] && (unset CDPATH; cd -P -- "$d" 2>/dev/null && pwd -P)
+}
+_octo_refine_manifest_ok() {
+  local m="$1/.claude-plugin/plugin.json"
+  [[ -f "$m" && -r "$m" ]] || return 1
+  if command -v jq >/dev/null 2>&1; then
+    jq -e 'type == "object" and .name == "octo"' "$m" >/dev/null 2>&1
+  elif command -v python3 >/dev/null 2>&1; then
+    python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1],encoding="utf-8")); sys.exit(0 if isinstance(d,dict) and d.get("name")=="octo" else 1)' "$m" >/dev/null 2>&1
+  else
+    grep -Eq '"name"[[:space:]]*:[[:space:]]*"octo"' "$m" 2>/dev/null
+  fi
 }
 _octo_refine_root_ok() {
   local d="${1:-}" c
   [[ -n "$d" && -f "$d/scripts/orchestrate.sh" && -x "$d/scripts/orchestrate.sh" && \
      -f "$d/scripts/refinement-judge.sh" && -x "$d/scripts/refinement-judge.sh" ]] || return 1
+  _octo_refine_manifest_ok "$d" || return 1
   for c in scripts/refinement-pair.py scripts/refinement-score.py scripts/refinement-run.py \
     scripts/helpers/preflight.sh scripts/helpers/refinement-admission.sh \
     scripts/helpers/refinement-input-boundary.py scripts/helpers/refinement-codex-policy.py \
+    scripts/lib/json-contract.sh scripts/lib/dispatch.sh \
     config/refinement-rubrics.md portable-skills/skill-refine/SKILL.md \
     portable-skills/skill-refine/references/phase-2.md \
     portable-skills/skill-refine/references/phase-3.md \
@@ -49,21 +62,22 @@ _octo_refine_root_ok() {
 }
 OCTO_ROOT_PICK=""
 for cand in "${OCTO_ROOT:-}" "${OCTOPUS_PLUGIN_ROOT:-}" "${CLAUDE_PLUGIN_ROOT:-}"; do
-  if _octo_refine_root_ok "$cand" && _abs="$(_octo_refine_canon "$cand")" && [[ -n "$_abs" ]]; then OCTO_ROOT_PICK="$_abs"; break; fi
+  if _abs="$(_octo_refine_canon "$cand")" && _octo_refine_root_ok "$_abs"; then OCTO_ROOT_PICK="$_abs"; break; fi
 done
 if [[ -z "$OCTO_ROOT_PICK" && "${OCTO_SKILL_FILE:-}" == /* && -f "${OCTO_SKILL_FILE:-}" ]]; then
-  cand="$(cd -- "$(dirname -- "$OCTO_SKILL_FILE")" && pwd -P)"
-  while [[ "$cand" != / ]] && ! _octo_refine_root_ok "$cand"; do cand="$(dirname -- "$cand")"; done
-  if _octo_refine_root_ok "$cand" && _abs="$(_octo_refine_canon "$cand")" && [[ -n "$_abs" ]]; then OCTO_ROOT_PICK="$_abs"; fi
+  if cand="$(_octo_refine_canon "$(dirname -- "$OCTO_SKILL_FILE")")"; then
+    while [[ "$cand" != / ]] && ! _octo_refine_root_ok "$cand"; do cand="$(dirname -- "$cand")"; done
+    if _octo_refine_root_ok "$cand"; then OCTO_ROOT_PICK="$cand"; fi
+  fi
 fi
 cand="${CODEX_PLUGIN_ROOT:-}"
-if [[ -z "$OCTO_ROOT_PICK" ]] && _octo_refine_root_ok "$cand" && _abs="$(_octo_refine_canon "$cand")" && [[ -n "$_abs" ]]; then
+if [[ -z "$OCTO_ROOT_PICK" ]] && _abs="$(_octo_refine_canon "$cand")" && _octo_refine_root_ok "$_abs"; then
   OCTO_ROOT_PICK="$_abs"
 fi
 if [[ -z "$OCTO_ROOT_PICK" ]] && command -v octopus >/dev/null 2>&1; then
-  if cand="$(octopus root 2>/dev/null)" && _octo_refine_root_ok "$cand" && _abs="$(_octo_refine_canon "$cand")" && [[ -n "$_abs" ]]; then OCTO_ROOT_PICK="$_abs"; fi
+  if cand="$(octopus root 2>/dev/null)" && _abs="$(_octo_refine_canon "$cand")" && _octo_refine_root_ok "$_abs"; then OCTO_ROOT_PICK="$_abs"; fi
 fi
-if [[ -z "$OCTO_ROOT_PICK" ]] && _octo_refine_root_ok "${HOME:-/dev/null}/.claude-octopus/plugin" && _abs="$(_octo_refine_canon "${HOME:-/dev/null}/.claude-octopus/plugin")" && [[ -n "$_abs" ]]; then
+if [[ -z "$OCTO_ROOT_PICK" ]] && _abs="$(_octo_refine_canon "${HOME:-/dev/null}/.claude-octopus/plugin")" && _octo_refine_root_ok "$_abs"; then
   OCTO_ROOT_PICK="$_abs"
 fi
 if [[ -z "$OCTO_ROOT_PICK" ]]; then
@@ -71,7 +85,7 @@ if [[ -z "$OCTO_ROOT_PICK" ]]; then
     [[ -d "$_cache" ]] || continue
     while IFS= read -r _f; do
       _d="${_f%/scripts/refinement-judge.sh}"
-      if _octo_refine_root_ok "$_d" && _abs="$(_octo_refine_canon "$_d")" && [[ -n "$_abs" ]]; then OCTO_ROOT_PICK="$_abs"; break 2; fi
+      if _abs="$(_octo_refine_canon "$_d")" && _octo_refine_root_ok "$_abs"; then OCTO_ROOT_PICK="$_abs"; break 2; fi
     done < <(find "$_cache" -maxdepth 8 -path "*/nyldn-plugins/octo/*/scripts/refinement-judge.sh" -type f 2>/dev/null || true)
   done
 fi
