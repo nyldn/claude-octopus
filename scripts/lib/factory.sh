@@ -572,7 +572,9 @@ Implement the specification above. Ensure all visible test scenarios pass."
     # Export dispatch settings for this run without changing the caller.
     local -x OCTOPUS_FACTORY_MODE=true AUTONOMY_MODE=autonomous OCTOPUS_SKIP_PHASE_COST_PROMPT=true
 
-    embrace_full_workflow "$embrace_prompt" || {
+    # Embrace unsets its phase-cost flag from a nested cleanup function.
+    # Give that call its own binding so cleanup cannot remove this run's local.
+    OCTOPUS_SKIP_PHASE_COST_PROMPT=true embrace_full_workflow "$embrace_prompt" || {
         local implementation_status=$?
         unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
         return "$implementation_status"
@@ -663,7 +665,8 @@ Focus on fixing the failing scenarios. Do NOT restart from scratch — improve t
         export OCTOPUS_SKIP_PHASE_COST_PROMPT=true
 
         # Keep the specification and holdout evidence out of lossy preflight.
-        OCTOPUS_OVERSIZE_STRATEGY=fail embrace_full_workflow "$remediation_prompt" || {
+        OCTOPUS_SKIP_PHASE_COST_PROMPT=true OCTOPUS_OVERSIZE_STRATEGY=fail \
+            embrace_full_workflow "$remediation_prompt" || {
             local implementation_status=$?
             unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
             return "$implementation_status"
