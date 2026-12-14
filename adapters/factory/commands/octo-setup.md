@@ -31,7 +31,7 @@ made a choice.
 ```bash
 _octo_incoming_root="${OCTO_ROOT:-}"
 OCTO_ROOT=""
-# A host root without a complete runtime (such as a hook-free Droid package) falls through.
+# A host root without a complete runtime (such as a hook-free package) falls through.
 for _octo_cand in "${OCTOPUS_PLUGIN_ROOT:-}" "$_octo_incoming_root" "${CODEX_PLUGIN_ROOT:-}" "$(_r=; command -v octopus >/dev/null 2>&1 && _r=$(octopus root 2>/dev/null) || _r=; printf %s "$_r")" "${HOME}/.claude-octopus/plugin"; do
   if [[ -n "$_octo_cand" ]] && test -f "$_octo_cand/scripts/orchestrate.sh" && test -x "$_octo_cand/scripts/orchestrate.sh" && test -f "$_octo_cand/scripts/helpers/preflight.sh" && test -r "$_octo_cand/scripts/helpers/preflight.sh"; then
     OCTO_ROOT="$_octo_cand"

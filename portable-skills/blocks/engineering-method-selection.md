@@ -22,8 +22,8 @@ authorized. Reuse existing artifacts and reviews. Do not start nested Octopus
 workflows or spawn additional reviewers from a provider seat.
 
 When file access exists, load only the applicable reference from the installed
-plugin: ../blocks/debug-feedback-loop.md,
-../blocks/architecture-simplification.md, ../blocks/domain-modeling.md,
+plugin: blocks/debug-feedback-loop.md,
+blocks/architecture-simplification.md, blocks/domain-modeling.md,
 or the corresponding portable-skills/skill-tdd, skill-coverage-audit,
 skill-writing-plans, skill-work-slicing, skill-pressure-test, skill-prototype
 or skill-authoring SKILL.md. Use the actual plugin root supplied by the host,

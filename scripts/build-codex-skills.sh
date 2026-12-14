@@ -464,10 +464,11 @@ adapt_body_for_codex() {
 
 # --- Portable host adaptation helpers ---
 adapt_shared_paths_for_portable() {
+    local blocks_rel="${1:-../blocks/}"
     sed -E \
         -e 's@\.claude/skills/(skill-doc-sync|skill-ship|skill-finish-branch)/SKILL\.md@portable-skills/\1/SKILL.md@g' \
         -e 's@\.claude/skills/skill-tdd([,/])@portable-skills/skill-tdd\1@g' \
-        -e 's@(^|[^[:alnum:]_.:/-])skills/blocks/@\1../blocks/@g' \
+        -e "s@(^|[^[:alnum:]_.:/-])skills/blocks/@\\1${blocks_rel}@g" \
         -e 's@(^|[^[:alnum:]_.:/-])skills/([^`]|$)@\1portable-skills/\2@g' \
         -e 's@(\$\{?OCTO_ROOT\}?)/skills/([^`]|$)@\1/portable-skills/\2@g'
 }
@@ -571,7 +572,8 @@ adapt_freeze_for_portable() {
 }
 
 adapt_host_context_for_portable() {
-    adapt_shared_paths_for_portable | adapt_skill_references_for_portable | adapt_freeze_for_portable | sed -E \
+    local blocks_rel="${1:-../blocks/}"
+    adapt_shared_paths_for_portable "$blocks_rel" | adapt_skill_references_for_portable | adapt_freeze_for_portable | sed -E \
         -e 's@\$\{CLAUDE_PLUGIN_ROOT:-\$\{CODEX_PLUGIN_ROOT:-\$\{HOME\}/\.claude-octopus/plugin\}\}@${OCTO_ROOT:-${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}}@g' \
         -e 's@\$\{CLAUDE_PLUGIN_ROOT:-(\$HOME|\$\{HOME\})/\.claude-octopus/plugin\}@${OCTO_ROOT:-${CLAUDE_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}@g' \
         -e 's@\$\{CLAUDE_PLUGIN_ROOT\}/scripts/@${OCTO_ROOT:-${HOME}/.claude-octopus/plugin}/scripts/@g' \
@@ -598,11 +600,12 @@ adapt_host_context_for_portable() {
 
 adapt_body_for_portable() {
     local file="$1"
+    local blocks_rel="${2:-../blocks/}"
     if source_has_enforced_execution "$file" && ! body_has_enforcement "$file"; then
         generated_enforcement_block "portable" || return 1
     fi
 
-    extract_body "$file" | adapt_host_context_for_portable | sed -E \
+    extract_body "$file" | adapt_host_context_for_portable "$blocks_rel" | sed -E \
         -e 's/codex exec --skip-git-repo-check --full-auto/codex exec --skip-git-repo-check/g' \
         -e 's/codex exec --full-auto/codex exec --skip-git-repo-check/g' \
         -e 's/, or deprecated `--full-auto`//g' \
@@ -620,19 +623,22 @@ adapt_body_for_portable() {
 }
 
 portable_host_preamble() {
-    cat <<'PREAMBLE' || return 1
+    local skill_id="${1:-}"
+    local blocks_rel="${2:-../blocks/}"
+    local pkg_rel="${3:-../../}"
+    cat <<PREAMBLE || return 1
 
 > **Host: Portable Agent Skill:** This skill is adapted from Claude Octopus for host-neutral Agent Skills runtimes.
-> Before the first helper call or any read of an `${OCTO_ROOT}` path, resolve the absolute Octopus root by checking these candidates in order and selecting the first directory whose `scripts/orchestrate.sh` is a regular executable file and that also contains any helper script required by this skill (for example `scripts/helpers/check-providers.sh`, `scripts/helpers/safe-gh-comment.sh`, or `scripts/lib/refinement-pair.py`): `OCTOPUS_PLUGIN_ROOT`; an existing `OCTO_ROOT`; this loaded skill's ancestor directory containing `config/adapters.json`; the output of `octopus root` when `octopus` is on `PATH` and the command exits 0 (discard its output when it fails); `~/.claude-octopus/plugin`; then Claude Code's plugin cache (`~/.claude/plugins/cache/nyldn-plugins/octo/<version>` and `~/Library/Application Support/Claude/.../nyldn-plugins/octo/<version>` on macOS). Skip any candidate that is unset or missing a required file and continue to the next. Then `export OCTO_ROOT` to that verified path (or pass `OCTO_ROOT` explicitly to child shells), and invoke workflows via `"${OCTO_ROOT}/scripts/orchestrate.sh"` or direct helpers under `"${OCTO_ROOT}/scripts/"` as instructed below. Do not infer the root from the user's project, and re-bind/export `OCTO_ROOT` for every independent tool call.
-> Hook-free hosts do not run Claude Code `PostToolUse` quality gates automatically; run required verification checks explicitly and report which checks ran.
+> Before the first helper call or any read of an \`\${OCTO_ROOT}\` path, resolve the absolute Octopus root by checking these candidates in order and selecting the first directory whose \`scripts/orchestrate.sh\` is a regular executable file and that also contains every helper script, template, or vendored asset required by this skill (for example \`scripts/helpers/check-providers.sh\`, \`scripts/safe-gh-comment.sh\`, \`scripts/refinement-pair.py\`, \`config/templates/ISSUES.md.template\`, or \`vendors/ui-ux-pro-max-skill/src/ui-ux-pro-max/scripts/search.py\`), with executable permission on any helper script this skill invokes directly: \`OCTOPUS_PLUGIN_ROOT\`; an existing \`OCTO_ROOT\`; this loaded skill's ancestor directory containing \`config/adapters.json\`; the output of \`octopus root\` when \`octopus\` is on \`PATH\` and the command exits 0 (discard its output when it fails); \`~/.claude-octopus/plugin\`; then Claude Code's plugin cache (\`~/.claude/plugins/cache/nyldn-plugins/octo/<version>\`, \`~/Library/Application Support/Claude/.../nyldn-plugins/octo/<version>\` on macOS, \`\${XDG_DATA_HOME:-\$HOME/.local/share}/Claude/.../nyldn-plugins/octo/<version>\` on Linux, and \`\${LOCALAPPDATA}/Claude/.../nyldn-plugins/octo/<version>\` on Windows). Skip any candidate that is unset or missing a required file or executable permission and continue to the next. Then \`export OCTO_ROOT\` to that verified path (or pass \`OCTO_ROOT\` explicitly to child shells), and invoke workflows via \`"\${OCTO_ROOT}/scripts/orchestrate.sh"\` or direct helpers under \`"\${OCTO_ROOT}/scripts/"\` as instructed below. Do not infer the root from the user's project, and re-bind/export \`OCTO_ROOT\` for every independent tool call.
+> Hook-free hosts do not run Claude Code \`PostToolUse\` quality gates automatically; run required verification checks explicitly and report which checks ran.
 > Use the active host's shell, file, and subagent tools. Do not claim a provider, model, or host subagent is available until the current session exposes it.
 > Claude-native tool examples in skill prose are prompt templates to adapt, not literal call signatures. If a required check or tool is unavailable or unauthorized, report that it did not run and stop the affected completion step. Never claim a skipped check passed.
 > Attribute commits only to actual contributors; do not copy fixed model attribution trailers from examples.
-> For host tool equivalents and portable CLI entrypoints, see `../blocks/portable-host-adapter.md` (inside the skills directory) and `portable/OCTOPUS.md`.
+> For host tool equivalents and portable CLI entrypoints, see \`${blocks_rel}portable-host-adapter.md\` and \`${pkg_rel}portable/OCTOPUS.md\` (both relative to this skill directory; \`portable/OCTOPUS.md\` at the package root).
 
 PREAMBLE
-    if [[ -n "${1:-}" ]]; then
-        printf '> Portable skill identifier: `%s`. Code-fenced Claude command examples are reference text, not literal host shell commands.\n\n' "$1" || return 1
+    if [[ -n "$skill_id" ]]; then
+        printf '> Portable skill identifier: `%s`. Code-fenced Claude command examples are reference text, not literal host shell commands.\n\n' "$skill_id" || return 1
     fi
 }
 
@@ -704,6 +710,8 @@ write_portable_skill() {
     local skill_dir="$2"
     local skill_name="$3"
     local skill_desc="$4"
+    local blocks_rel="${5:-../blocks/}"
+    local pkg_rel="${6:-../../}"
     local disable_model quoted_desc
     disable_model="$(extract_field "$file" "disable-model-invocation")" || return 1
     quoted_desc="$(yaml_quote "$skill_desc")" || return 1
@@ -716,8 +724,8 @@ write_portable_skill() {
             printf 'disable-model-invocation: %s\n' "$disable_model" || return 1
         fi
         printf '%s\n' '---' || return 1
-        portable_host_preamble "$skill_name" || return 1
-        adapt_body_for_portable "$file" || return 1
+        portable_host_preamble "$skill_name" "$blocks_rel" "$pkg_rel" || return 1
+        adapt_body_for_portable "$file" "$blocks_rel" || return 1
     } > "$skill_dir/SKILL.md" || return 1
 }
 
@@ -911,6 +919,28 @@ path.write_text(text.replace(old, new), encoding="utf-8")
 PY
 }
 
+# Clarify skill-relative base for `../blocks/...` references that originally
+# named the installed or resolved plugin root.
+portable_normalize_block_base_wording() {
+    local target_dir="$1"
+    [[ -d "$target_dir" ]] || return 0
+    python3 - "$target_dir" <<'PY' || return 1
+import pathlib
+import re
+import sys
+
+root = pathlib.Path(sys.argv[1])
+pattern = re.compile(
+    r"(`(?:\.\./)+blocks/[^`]+`)\s+from the (?:installed|resolved)\s+plugin(?:\s+root)?",
+)
+for path in sorted(root.rglob("SKILL.md")):
+    text = path.read_text(encoding="utf-8")
+    updated = pattern.sub(r"\1 (relative to this skill directory)", text)
+    if updated != text:
+        path.write_text(updated, encoding="utf-8")
+PY
+}
+
 prepare_target_dir() {
     local target_dir="$1" d host="${2:-codex}"
     if [[ "$target_dir" == "$NATIVE_OUTPUT_DIR" ]]; then
@@ -950,7 +980,7 @@ prepare_target_dir() {
             rm -f "$target_dir/blocks/codex-host-adapter.md"
             find "$target_dir" -path '*/agents/openai.yaml' -delete 2>/dev/null || true
             find "$target_dir" -type d -name 'agents' -empty -delete 2>/dev/null || true
-            local file
+            local file rel_skill rel_dir p_blocks p_pkg
             while IFS= read -r file; do
                 if [[ "$(basename "$file")" == SKILL.md ]]; then
                     local source="$NATIVE_OUTPUT_DIR/${file#"$target_dir/"}"
@@ -959,9 +989,17 @@ prepare_target_dir() {
                     [[ -n "$p_name" ]] || p_name="$(basename "$(dirname "$file")")"
                     p_desc="$(extract_field "$source" description)"
                     [[ -n "$p_desc" ]] || p_desc="Claude Octopus skill: $p_name"
-                    write_portable_skill "$source" "$(dirname "$file")" "$p_name" "$(truncate "$p_desc" 1024)"
+                    rel_skill="${file#"$target_dir/"}"
+                    rel_dir="${rel_skill%/SKILL.md}"
+                    p_blocks="../blocks/"
+                    p_pkg="../../"
+                    if [[ "$rel_dir" == */* ]]; then
+                        p_blocks="../../blocks/"
+                        p_pkg="../../../"
+                    fi
+                    write_portable_skill "$source" "$(dirname "$file")" "$p_name" "$(truncate "$p_desc" 1024)" "$p_blocks" "$p_pkg"
                 else
-                    adapt_host_context_for_portable < "$file" > "$file.tmp"
+                    adapt_host_context_for_portable "blocks/" < "$file" > "$file.tmp"
                     mv "$file.tmp" "$file"
                 fi
             done < <(find "$target_dir" -type f -name '*.md')
@@ -1207,6 +1245,7 @@ main() {
         write_portable_index "$portable_target" || return 1
         portable_rewrite_refine_root "$portable_target/skill-refine/SKILL.md" || return 1
         portable_note_reference_root "$portable_target/blocks/engineering-method-selection.md" || return 1
+        portable_normalize_block_base_wording "$portable_target" || return 1
     fi
 
     echo "build-codex-skills ($TARGET_MODE): $count skills generated, $skipped skipped, $errors errors"
