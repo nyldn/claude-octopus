@@ -225,10 +225,18 @@ parse_factory_spec() {
 generate_factory_scenarios() {
     local spec_path="$1"
     local run_dir="$2"
-
-    [[ -f "$spec_path" ]] || { log ERROR "Spec not found: $spec_path"; return 1; }
     local spec_content
-    spec_content=$(<"$spec_path")
+
+    if [[ $# -ge 3 ]]; then
+        if ! _factory_saved_spec_matches "$spec_path" "$3"; then
+            log ERROR "Cannot generate scenarios without the saved Factory specification matching the original snapshot: $spec_path"
+            return 1
+        fi
+        spec_content="$3"
+    elif [[ ! -f "$spec_path" ]] || ! spec_content=$(<"$spec_path"); then
+        log ERROR "Could not read the specification for scenario generation: $spec_path"
+        return 1
+    fi
 
     log INFO "Generating test scenarios from spec..."
 
