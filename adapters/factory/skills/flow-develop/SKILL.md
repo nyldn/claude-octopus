@@ -86,8 +86,8 @@ for _octo_cand in "${OCTOPUS_PLUGIN_ROOT:-}" "${OCTO_ROOT:-}" "${CLAUDE_PLUGIN_R
 done
 if [[ -z "$_octo_fb_root" && "${OCTO_SKILL_FILE:-}" == /* && -f "${OCTO_SKILL_FILE:-}" ]]; then
   if _octo_cand="$(_octo_fb_canon "$(dirname -- "$OCTO_SKILL_FILE")")"; then
-    while [[ "$_octo_cand" != / ]] && ! _octo_fb_root_ok "$_octo_cand"; do _octo_cand="$(dirname -- "$_octo_cand")"; done
-    if _octo_fb_root_ok "$_octo_cand"; then _octo_fb_root="$_octo_cand"; fi
+    while [[ "$_octo_cand" != / ]] && ! { [[ -f "$_octo_cand/config/adapters.json" && -r "$_octo_cand/config/adapters.json" ]] && _octo_fb_root_ok "$_octo_cand"; }; do _octo_cand="$(dirname -- "$_octo_cand")"; done
+    if [[ -f "$_octo_cand/config/adapters.json" && -r "$_octo_cand/config/adapters.json" ]] && _octo_fb_root_ok "$_octo_cand"; then _octo_fb_root="$_octo_cand"; fi
   fi
 fi
 if [[ -z "$_octo_fb_root" ]] && _octo_abs="$(_octo_fb_canon "${CODEX_PLUGIN_ROOT:-}")" && _octo_fb_root_ok "$_octo_abs"; then

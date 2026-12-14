@@ -91,8 +91,8 @@ for cand in "${OCTOPUS_PLUGIN_ROOT:-}" "${OCTO_ROOT:-}" "${CLAUDE_PLUGIN_ROOT:-}
 done
 if [[ -z "$OCTO_ROOT_PICK" && "${OCTO_SKILL_FILE:-}" == /* && -f "${OCTO_SKILL_FILE:-}" ]]; then
   if cand="$(_octo_discover_canon "$(dirname -- "$OCTO_SKILL_FILE")")"; then
-    while [[ "$cand" != / ]] && ! _octo_discover_root_ok "$cand"; do cand="$(dirname -- "$cand")"; done
-    if _octo_discover_root_ok "$cand"; then OCTO_ROOT_PICK="$cand"; fi
+    while [[ "$cand" != / ]] && ! { [[ -f "$cand/config/adapters.json" && -r "$cand/config/adapters.json" ]] && _octo_discover_root_ok "$cand"; }; do cand="$(dirname -- "$cand")"; done
+    if [[ -f "$cand/config/adapters.json" && -r "$cand/config/adapters.json" ]] && _octo_discover_root_ok "$cand"; then OCTO_ROOT_PICK="$cand"; fi
   fi
 fi
 cand="${CODEX_PLUGIN_ROOT:-}"

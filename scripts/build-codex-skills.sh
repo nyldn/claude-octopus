@@ -914,8 +914,8 @@ for cand in "${OCTOPUS_PLUGIN_ROOT:-}" "${OCTO_ROOT:-}" "${CLAUDE_PLUGIN_ROOT:-}
 done
 if [[ -z "$OCTO_ROOT_PICK" && "${OCTO_SKILL_FILE:-}" == /* && -f "${OCTO_SKILL_FILE:-}" ]]; then
   if cand="$(_octo_refine_canon "$(dirname -- "$OCTO_SKILL_FILE")")"; then
-    while [[ "$cand" != / ]] && ! _octo_refine_root_ok "$cand"; do cand="$(dirname -- "$cand")"; done
-    if _octo_refine_root_ok "$cand"; then OCTO_ROOT_PICK="$cand"; fi
+    while [[ "$cand" != / ]] && ! { [[ -f "$cand/config/adapters.json" && -r "$cand/config/adapters.json" ]] && _octo_refine_root_ok "$cand"; }; do cand="$(dirname -- "$cand")"; done
+    if [[ -f "$cand/config/adapters.json" && -r "$cand/config/adapters.json" ]] && _octo_refine_root_ok "$cand"; then OCTO_ROOT_PICK="$cand"; fi
   fi
 fi
 cand="${CODEX_PLUGIN_ROOT:-}"
@@ -1024,8 +1024,8 @@ for cand in "${OCTOPUS_PLUGIN_ROOT:-}" "${OCTO_ROOT:-}" "${CLAUDE_PLUGIN_ROOT:-}
 done
 if [[ -z "$OCTO_ROOT_PICK" && "${OCTO_SKILL_FILE:-}" == /* && -f "${OCTO_SKILL_FILE:-}" ]]; then
   if cand="$(_octo_discover_canon "$(dirname -- "$OCTO_SKILL_FILE")")"; then
-    while [[ "$cand" != / ]] && ! _octo_discover_root_ok "$cand"; do cand="$(dirname -- "$cand")"; done
-    if _octo_discover_root_ok "$cand"; then OCTO_ROOT_PICK="$cand"; fi
+    while [[ "$cand" != / ]] && ! { [[ -f "$cand/config/adapters.json" && -r "$cand/config/adapters.json" ]] && _octo_discover_root_ok "$cand"; }; do cand="$(dirname -- "$cand")"; done
+    if [[ -f "$cand/config/adapters.json" && -r "$cand/config/adapters.json" ]] && _octo_discover_root_ok "$cand"; then OCTO_ROOT_PICK="$cand"; fi
   fi
 fi
 cand="${CODEX_PLUGIN_ROOT:-}"
@@ -1183,8 +1183,8 @@ if flow_dev.is_file():
         'done\n'
         'if [[ -z "$_octo_fb_root" && "${OCTO_SKILL_FILE:-}" == /* && -f "${OCTO_SKILL_FILE:-}" ]]; then\n'
         '  if _octo_cand="$(_octo_fb_canon "$(dirname -- "$OCTO_SKILL_FILE")")"; then\n'
-        '    while [[ "$_octo_cand" != / ]] && ! _octo_fb_root_ok "$_octo_cand"; do _octo_cand="$(dirname -- "$_octo_cand")"; done\n'
-        '    if _octo_fb_root_ok "$_octo_cand"; then _octo_fb_root="$_octo_cand"; fi\n'
+        '    while [[ "$_octo_cand" != / ]] && ! { [[ -f "$_octo_cand/config/adapters.json" && -r "$_octo_cand/config/adapters.json" ]] && _octo_fb_root_ok "$_octo_cand"; }; do _octo_cand="$(dirname -- "$_octo_cand")"; done\n'
+        '    if [[ -f "$_octo_cand/config/adapters.json" && -r "$_octo_cand/config/adapters.json" ]] && _octo_fb_root_ok "$_octo_cand"; then _octo_fb_root="$_octo_cand"; fi\n'
         '  fi\n'
         'fi\n'
         'if [[ -z "$_octo_fb_root" ]] && _octo_abs="$(_octo_fb_canon "${CODEX_PLUGIN_ROOT:-}")" && _octo_fb_root_ok "$_octo_abs"; then\n'
@@ -1351,8 +1351,8 @@ if doc_path.is_file():
         'done\n'
         'if [[ -z "$OCTO_PLUGIN_ROOT" && "${OCTO_SKILL_FILE:-}" == /* && -f "${OCTO_SKILL_FILE:-}" ]]; then\n'
         '  if _octo_cand="$(_octo_doc_canon "$(dirname -- "$OCTO_SKILL_FILE")")"; then\n'
-        '    while [[ "$_octo_cand" != / ]] && ! _octo_doc_root_ok "$_octo_cand"; do _octo_cand="$(dirname -- "$_octo_cand")"; done\n'
-        '    if _octo_doc_root_ok "$_octo_cand"; then OCTO_PLUGIN_ROOT="$_octo_cand"; fi\n'
+        '    while [[ "$_octo_cand" != / ]] && ! { [[ -f "$_octo_cand/config/adapters.json" && -r "$_octo_cand/config/adapters.json" ]] && _octo_doc_root_ok "$_octo_cand"; }; do _octo_cand="$(dirname -- "$_octo_cand")"; done\n'
+        '    if [[ -f "$_octo_cand/config/adapters.json" && -r "$_octo_cand/config/adapters.json" ]] && _octo_doc_root_ok "$_octo_cand"; then OCTO_PLUGIN_ROOT="$_octo_cand"; fi\n'
         '  fi\n'
         'fi\n'
         'if [[ -z "$OCTO_PLUGIN_ROOT" ]] && _octo_abs="$(_octo_doc_canon "${CODEX_PLUGIN_ROOT:-}")" && _octo_doc_root_ok "$_octo_abs"; then\n'
