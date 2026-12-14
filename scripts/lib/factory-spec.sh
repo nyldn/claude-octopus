@@ -76,11 +76,20 @@ _factory_spec_dispatch_is_lossless() {
 }
 
 _factory_archive_spec() {
-    local spec_path="$1" archived_spec="$2"
+    local spec_path="$1" archived_spec="$2" spec_tmp
 
-    # Refuse an occupied destination so cp cannot copy into another directory.
+    # Publish the full copy only if the destination is still vacant.
     if [[ -e "$archived_spec" || -L "$archived_spec" ]] ||
-       ! cp -- "$spec_path" "$archived_spec"; then
+       ! (
+           trap '' XFSZ
+           spec_tmp=$(mktemp "${archived_spec%/*}/.spec.XXXXXX") || exit 1
+           # Expand before EXIT so Bash 3.2 can clean up after function locals unwind.
+           # shellcheck disable=SC2064
+           trap "rm -f -- $(builtin printf '%q' "$spec_tmp")" EXIT
+           cp -- "$spec_path" "$spec_tmp" || exit 1
+           python3 -I -c 'import os, sys; os.link(sys.argv[1], sys.argv[2], follow_symlinks=False)' \
+               "$spec_tmp" "$archived_spec"
+       ); then
         log ERROR "Could not save Factory spec to $archived_spec"
         return 1
     fi

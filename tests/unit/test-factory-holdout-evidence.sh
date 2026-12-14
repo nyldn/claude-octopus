@@ -1496,6 +1496,47 @@ if (
         grep -Fq 'reserved dispatch markers' output
 ); then test_pass; else test_fail 'Factory used a specification that dispatch would alter'; fi
 
+test_case "Factory publishes no specification when the archive copy is interrupted"
+if (
+    mkdir -p "$TEST_TMP_DIR/short-spec-copy" && cd "$TEST_TMP_DIR/short-spec-copy" || exit 1
+    printf '## Purpose\nRecord an audit log.\n## Behaviors\nStore the event.\n' > spec.md
+    cp() {
+        if [[ "$#" == 3 && "$1" == -- && "$2" == spec.md ]]; then
+            printf 'partial spec\n' > "$3" || return 1
+            touch copy-attempted || return 1
+            return 42
+        fi
+        command cp "$@"
+    }
+    assess_spec_maturity() { touch assessed; return 1; }
+    rc=0
+    factory_run spec.md 0.20 0 true > output 2>&1 || rc=$?
+    runs=(.octo/factory/factory-*)
+    [[ "$rc" == 1 && -f copy-attempted && ! -e assessed && -d "${runs[0]}" ]] || exit 1
+    grep -Fq 'Could not save Factory spec' output || exit 1
+    [[ -z "$(find "${runs[0]}" -mindepth 1 -print -quit)" ]] || exit 1
+    unset -f cp
+    _factory_archive_spec spec.md "${runs[0]}/spec.md" &&
+        cmp -s spec.md "${runs[0]}/spec.md"
+); then test_pass; else test_fail 'a failed copy left saved evidence or blocked retry'; fi
+
+test_case "Factory preserves an archive published while the specification is copied"
+if (
+    mkdir -p "$TEST_TMP_DIR/spec-copy-race/run" && cd "$TEST_TMP_DIR/spec-copy-race" || exit 1
+    printf 'new specification\n' > spec.md
+    cp() {
+        command cp "$@" || return 1
+        printf 'previously published specification\n' > run/spec.md || return 1
+        touch concurrent-publish
+    }
+    rc=0
+    _factory_archive_spec spec.md run/spec.md 2> errors || rc=$?
+    [[ "$rc" == 1 && -f concurrent-publish ]] &&
+        grep -Fxq 'previously published specification' run/spec.md &&
+        grep -Fq 'Could not save Factory spec' errors &&
+        [[ -z "$(find run -mindepth 1 ! -name spec.md -print -quit)" ]]
+); then test_pass; else test_fail 'Factory accepted or disturbed a concurrently published archive'; fi
+
 test_case "Factory rejects NUL bytes in the saved spec before contacting a provider"
 if (
     source "$PROJECT_ROOT/scripts/lib/factory-spec.sh"
@@ -1598,7 +1639,7 @@ for saved_maturity in skeleton draft; do
         _BOX_TOP='' _BOX_MID='' _BOX_BOT='' MAGENTA='' CYAN=''
         OCTOPUS_FACTORY_SATISFACTION_TARGET=0.90
         cp() {
-            if [[ "$#" == 3 && "$1" == -- && "$2" == spec.md && "$3" == .octo/factory/*/spec.md ]]; then
+            if [[ "$#" == 3 && "$1" == -- && "$2" == spec.md ]]; then
                 command mv -- replacement.md spec.md || return 1
             fi
             command cp "$@"
