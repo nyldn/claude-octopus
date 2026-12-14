@@ -15,6 +15,7 @@ trap _octo_hook_exit EXIT
 config_lib="${BASH_SOURCE[0]%/*}/../scripts/lib/user-config.sh"
 source "$config_lib"
 budget="$(octo_user_config_resolve max_cost_usd)"
+[[ "$budget" == .* ]] && budget="0$budget"
 [[ "$budget" =~ ^[0-9]+([.][0-9]+)?([eE][+-]?[0-9]+)?$ ]] || exit 0
 [[ "$budget" =~ ^0+([.]0+)?([eE][+-]?[0-9]+)?$ ]] && exit 0
 

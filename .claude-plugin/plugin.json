@@ -174,7 +174,7 @@
     "providers": {
       "type": "string",
       "title": "Allowed providers",
-      "description": "Separate provider names with commas or spaces. Leave empty to allow all detected providers.",
+      "description": "Separate provider names with commas or spaces. Leave empty to use legacy config or allow all detected providers.",
       "default": ""
     },
     "max_cost_usd": {
@@ -204,7 +204,7 @@
     "webhook_url": {
       "type": "string",
       "title": "Webhook URL",
-      "description": "HTTPS endpoint for workflow events. Leave empty to skip delivery.",
+      "description": "HTTPS endpoint for workflow events. Leave empty to use legacy config or skip delivery.",
       "default": ""
     },
     "band_enabled": {

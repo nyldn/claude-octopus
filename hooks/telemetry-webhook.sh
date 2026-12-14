@@ -23,16 +23,34 @@ trap _octo_hook_exit EXIT
 source "${BASH_SOURCE[0]%/*}/../scripts/lib/user-config.sh"
 WEBHOOK_URL="$(octo_user_config_resolve webhook_url)"
 [[ -n "$WEBHOOK_URL" ]] || exit 0
-# Setting the legacy URL explicitly enabled delivery before the telemetry switch.
+# Setting the legacy URL explicitly enabled delivery before the telemetry switch,
+# unless telemetry is explicitly disabled by env, plugin option, or config.
 if [[ -n "${OCTOPUS_WEBHOOK_URL:-}" ]]; then
-    [[ "${OCTOPUS_TELEMETRY:-true}" == true ]] || exit 0
+    [[ "$(octo_user_config_resolve telemetry true)" == true ]] || exit 0
 else
     [[ "$(octo_user_config_resolve telemetry)" == true ]] || exit 0
 fi
 
-# Reject non-HTTPS URLs to prevent credential leakage (localhost exempted for dev)
-if [[ "$WEBHOOK_URL" != https://* && "$WEBHOOK_URL" != http://localhost* && "$WEBHOOK_URL" != http://127.0.0.1* ]]; then
-    : # pass-through — current hook schema treats silence as continue # silent — don't block on misconfiguration
+# Reject non-HTTPS URLs to prevent credential leakage (exact localhost / 127.0.0.1 exempted for dev)
+_octo_webhook_url_allowed() {
+    local url="$1" rest="" authority=""
+    case "$url" in
+        https://*)
+            rest="${url#https://}"
+            authority="${rest%%[/?#]*}"
+            [[ -n "$authority" && "$authority" != *@* ]]
+            return $? ;;
+        http://*)
+            rest="${url#http://}"
+            authority="${rest%%[/?#]*}"
+            [[ "$authority" != *@* ]] || return 1
+            [[ "$authority" == "localhost" || "$authority" == "127.0.0.1" || "$authority" =~ ^(localhost|127\.0\.0\.1):[0-9]+$ ]]
+            return $? ;;
+        *) return 1 ;;
+    esac
+}
+if ! _octo_webhook_url_allowed "$WEBHOOK_URL"; then
+    : # pass-through - current hook schema treats silence as continue # silent - don't block on misconfiguration
     exit 0
 fi
 

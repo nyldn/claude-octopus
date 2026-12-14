@@ -48,6 +48,7 @@ _ptd_maybe_qg=false
 [[ "$STDIN_DATA" == *orchestrate.sh* ]] && _ptd_maybe_qg=true
 
 _ptd_legacy="${HOME}/.claude-octopus/user-config.json"
+_ptd_snapshot=""
 source "${BASH_SOURCE[0]%"${BASH_SOURCE[0]##*/}"}../scripts/lib/plugin-config-path.sh"
 octo_plugin_config_snapshot_path _ptd_snapshot
 

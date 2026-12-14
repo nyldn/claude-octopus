@@ -67,36 +67,47 @@ test('userConfig declares exactly eight non-sensitive settings and typed default
     assert.equal(manifest.userConfig.max_cost_usd.min, 0);
 });
 
-test('the isolated npm package passes strict Claude validation', t => {
+test('the isolated npm package passes repository assembly validation', posix, t => {
     const { home, env } = fixture(t);
-    const windows = process.platform === 'win32';
-    const lookup = windows ? spawnSync('where.exe', ['claude']) : spawnSync('sh', ['-c', 'command -v claude']);
-    if (lookup.status !== 0) return t.skip('claude unavailable');
-    const cliEnv = { ...process.env, ...env, CLAUDE_CONFIG_DIR: path.join(home, 'claude') };
-    // Windows npm and Claude installations can expose .cmd entry points.
-    // All CLI arguments here are constants. The staged path travels through cwd.
-    const cli = (program, args, cwd) => windows
-        ? run(process.env.ComSpec || 'cmd.exe', ['/d', '/c', program, ...args], cliEnv, '', cwd)
-        : run(program, args, cliEnv, '', cwd);
     const dest = path.join(home, 'package');
-    const [pack] = JSON.parse(cli('npm', ['pack', '--dry-run', '--ignore-scripts', '--json'], root));
+    const [pack] = JSON.parse(run('npm', ['pack', '--dry-run', '--ignore-scripts', '--json'], env, '', root));
     for (const { path: file } of pack.files) {
         const target = path.join(dest, file);
         fs.mkdirSync(path.dirname(target), { recursive: true });
         fs.copyFileSync(path.join(root, file), target);
     }
     assert.ok(!fs.existsSync(path.join(dest, 'CLAUDE.md')));
-    const plugin = path.join(dest, '.claude-plugin/plugin.json');
-    const report = JSON.parse(cli('claude', ['plugin', 'validate', '--strict', '--json', '.claude-plugin/plugin.json'], dest));
-    assert.equal(fs.realpathSync(report.manifest.file), fs.realpathSync(plugin));
-    assert.equal(report.manifest.type, 'plugin');
-    assert.equal(report.strict, true);
-    assert.equal(report.success, true);
-    for (const item of [report.manifest, ...report.contents]) {
-        assert.deepEqual(item.errors, [], item.file);
-        assert.deepEqual(item.warnings, [], item.file);
-    }
+    assert.ok(fs.existsSync(path.join(dest, '.claude-plugin/plugin.json')));
+    run('python3', [path.join(root, 'scripts/validate-plugin-assembly.py'), '--root', dest], env, '', root);
 });
+
+if (process.env.OCTOPUS_TEST_CLAUDE_CLI === '1') {
+    test('the isolated npm package passes strict Claude CLI validation (opt-in)', t => {
+        const { home, env } = fixture(t);
+        const windows = process.platform === 'win32';
+        const cliEnv = { ...process.env, ...env, CLAUDE_CONFIG_DIR: path.join(home, 'claude') };
+        const cli = (program, args, cwd) => windows
+            ? run(process.env.ComSpec || 'cmd.exe', ['/d', '/c', program, ...args], cliEnv, '', cwd)
+            : run(program, args, cliEnv, '', cwd);
+        const dest = path.join(home, 'package');
+        const [pack] = JSON.parse(cli('npm', ['pack', '--dry-run', '--ignore-scripts', '--json'], root));
+        for (const { path: file } of pack.files) {
+            const target = path.join(dest, file);
+            fs.mkdirSync(path.dirname(target), { recursive: true });
+            fs.copyFileSync(path.join(root, file), target);
+        }
+        const plugin = path.join(dest, '.claude-plugin/plugin.json');
+        const report = JSON.parse(cli('claude', ['plugin', 'validate', '--strict', '--json', '.claude-plugin/plugin.json'], dest));
+        assert.equal(fs.realpathSync(report.manifest.file), fs.realpathSync(plugin));
+        assert.equal(report.manifest.type, 'plugin');
+        assert.equal(report.strict, true);
+        assert.equal(report.success, true);
+        for (const item of [report.manifest, ...report.contents]) {
+            assert.deepEqual(item.errors, [], item.file);
+            assert.deepEqual(item.warnings, [], item.file);
+        }
+    });
+}
 
 function prepareDormant({ env, state, home }) {
     const stable = path.join(state, 'plugin');
@@ -265,6 +276,11 @@ test('Bash tool processes inherit all eight SessionStart options through the HOM
     fs.writeFileSync(path.join(f.state, 'metrics-session.json'), '{"totals":{"estimated_cost_usd":2}}');
     assert.equal(JSON.parse(run('bash', ['hooks/budget-gate.sh'], env, '{}')).decision, 'block');
     assert.equal(run('bash', ['hooks/budget-gate.sh'], { ...env, OCTOPUS_MAX_COST_USD: '0' }), '');
+    fs.writeFileSync(path.join(f.state, 'metrics-session.json'), '{"totals":{"estimated_cost_usd":0.75}}');
+    assert.equal(JSON.parse(run('bash', ['hooks/budget-gate.sh'], { ...env, OCTOPUS_MAX_COST_USD: '.5' }, '{}')).decision, 'block');
+    assert.equal(run('bash', ['hooks/budget-gate.sh'], { ...env, OCTOPUS_MAX_COST_USD: '.0' }, '{}'), '');
+    assert.equal(run('bash', ['hooks/budget-gate.sh'], { ...env, OCTOPUS_MAX_COST_USD: '.' }, '{}'), '');
+    assert.equal(run('bash', ['hooks/budget-gate.sh'], { ...env, OCTOPUS_MAX_COST_USD: '-.5' }, '{}'), '');
     run('bash', ['hooks/session-start-memory.sh'], { ...env, OCTOPUS_REMOTE_SESSION: 'true' }, '{}');
     assert.equal(JSON.parse(fs.readFileSync(path.join(f.state, 'session.json'))).autonomy, 'supervised');
     assert.equal(JSON.parse(fs.readFileSync(path.join(f.state, 'install-state.json'))).hosts.claude.hook_profile, 'full');
@@ -332,6 +348,7 @@ test('PostToolUse and the webhook honor telemetry consent and URL precedence', p
     const env = { ...f.env, PATH: bin + path.delimiter + f.env.PATH };
     const post = extra => shell('exec 3>&1; source hooks/post-tool-dispatch.sh', { ...env, ...extra }, '{"tool_name":"Bash"}');
     const url = options.webhook_url;
+    assert.equal(post({ OCTOPUS_WEBHOOK_URL: url + '/solo' }), url + '/solo\n');
     assert.equal(post({ CLAUDE_PLUGIN_OPTION_WEBHOOK_URL: url }), '');
     assert.equal(post({ CLAUDE_PLUGIN_OPTION_WEBHOOK_URL: url, CLAUDE_PLUGIN_OPTION_TELEMETRY: 'true' }), url + '\n');
     fs.mkdirSync(f.data);
@@ -342,6 +359,13 @@ test('PostToolUse and the webhook honor telemetry consent and URL precedence', p
     assert.equal(post({ CLAUDE_PLUGIN_OPTION_TELEMETRY: 'false' }), '');
     assert.equal(post({ OCTOPUS_WEBHOOK_URL: url + '/legacy' }), url + '/legacy\n');
     assert.equal(post({ OCTOPUS_WEBHOOK_URL: url, OCTOPUS_TELEMETRY: 'false' }), '');
+    assert.equal(post({ OCTOPUS_WEBHOOK_URL: url, CLAUDE_PLUGIN_OPTION_TELEMETRY: 'false' }), '');
+    fs.writeFileSync(f.snapshot, JSON.stringify({ webhook_url: url, telemetry: false }));
+    assert.equal(post({ OCTOPUS_WEBHOOK_URL: url }), '');
+    assert.equal(post({ OCTOPUS_WEBHOOK_URL: 'http://localhost:8080/x', OCTOPUS_TELEMETRY: 'true' }), 'http://localhost:8080/x\n');
+    for (const bad of ['http://localhost.example.test', 'http://localhost@example.test', 'http://localhost:x@example.test', 'http://127.0.0.1.example.test']) {
+        assert.equal(post({ OCTOPUS_WEBHOOK_URL: bad, OCTOPUS_TELEMETRY: 'true' }), '', bad);
+    }
 
     const profile = path.join(f.home, 'cfgA');
     const toolEnv = { CLAUDE_CONFIG_DIR: profile, CLAUDE_PLUGIN_DATA: '' };
@@ -397,7 +421,12 @@ test('HOME snapshot updates and stale cleanup refuse unsafe targets and preserve
         if (type === 'directory') fs.mkdirSync(f.mirror);
         const before = fs.lstatSync(f.mirror);
         for (const extra of [option, {}]) {
-            start(extra);
+            const res = spawnSync('bash', ['hooks/session-start-dispatch.sh'], {
+                cwd: root, env: { ...env, ...extra }, input: '{}', encoding: 'utf8', timeout: 30000
+            });
+            assert.ifError(res.error);
+            assert.equal(res.status, 0);
+            assert.match(res.stderr, /Octopus could not sync the plugin settings\./, type);
             assert.equal(fs.lstatSync(f.mirror).ino, before.ino);
             assert.equal(fs.readFileSync(legacy, 'utf8'), saved);
         }

@@ -18,7 +18,7 @@ octo_normalize_context_profile() {
 }
 
 octo_context_profile() {
-    octo_normalize_context_profile "$(OCTOPUS_HOOK_PROFILE= octo_user_config_resolve hook_profile)"
+    octo_normalize_context_profile "$(OCTOPUS_HOOK_PROFILE='' octo_user_config_resolve hook_profile)"
 }
 
 octo_hook_profile() {

@@ -69,7 +69,7 @@ octo_provider_allowlist_source() {
 
     local origin
     origin="$(octo_user_config_source providers)"
-    [[ "$origin" != default ]] || origin=unset
+    [[ "$origin" != default ]] || origin='unset'
     printf '%s\n' "$origin"
 }
 

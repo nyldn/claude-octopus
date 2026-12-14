@@ -98,7 +98,7 @@ _ssd_add_option() {
 _ssd_sync_snapshot() {
     local file="$1" json="$2" current="" metadata=""
     local writer="${BASH_SOURCE[0]%/*}/../scripts/helpers/private-atomic-write.py"
-    [[ ! -L "${file%/*}" && ! -L "$file" && ( ! -e "$file" || -f "$file" ) ]] || return 0
+    [[ ! -L "${file%/*}" && ! -L "$file" && ( ! -e "$file" || -f "$file" ) ]] || return 1
     if [[ -z "$json" ]]; then
         [[ -f "$file" ]] || return 0
         python3 -I "$writer" --remove "$file"
@@ -117,6 +117,7 @@ _ssd_sync_snapshot() {
     printf '%s' "$json" | python3 -I "$writer" "$file"
 }
 
+_ssd_mirror=""
 source "${BASH_SOURCE[0]%"${BASH_SOURCE[0]##*/}"}../scripts/lib/plugin-config-path.sh"
 octo_plugin_config_mirror_path _ssd_mirror
 _ssd_snapshot="$_ssd_mirror"

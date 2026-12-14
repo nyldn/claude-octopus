@@ -14,7 +14,7 @@ OCTO_CONFIG_DIR="${HOME}/.claude-octopus"
 OCTO_CONFIG_FILE="${OCTO_CONFIG_DIR}/user-config.json"
 _OCTO_USER_CONFIG_LIB_DIR="${BASH_SOURCE[0]%/*}"
 [[ "$_OCTO_USER_CONFIG_LIB_DIR" != "${BASH_SOURCE[0]}" ]] || _OCTO_USER_CONFIG_LIB_DIR=.
-_OCTO_USER_CONFIG_LIB_DIR="$(CDPATH= cd -- "$_OCTO_USER_CONFIG_LIB_DIR" && pwd -P)"
+_OCTO_USER_CONFIG_LIB_DIR="$(CDPATH='' cd -- "$_OCTO_USER_CONFIG_LIB_DIR" && pwd -P)"
 source "$_OCTO_USER_CONFIG_LIB_DIR/plugin-config-path.sh"
 OCTO_SETUP_STATE_HELPER="${_OCTO_USER_CONFIG_LIB_DIR}/../helpers/setup-state.py"
 
@@ -219,7 +219,7 @@ _octo_config_profiles_core() {
     IFS= read -r -d '' content < "$file" || :
     case "$content" in
       *'"hook_profile"'*|*'"context_profile"'*|*'\u'*)
-        [[ "$(OCTOPUS_HOOK_PROFILE= octo_user_config_resolve hook_profile)" == core ]]
+        [[ "$(OCTOPUS_HOOK_PROFILE='' octo_user_config_resolve hook_profile)" == core ]]
         return $? ;;
     esac
   done
