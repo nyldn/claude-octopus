@@ -46,9 +46,10 @@ _octo_refine_manifest_ok() {
 _octo_refine_root_ok() {
   local d="${1:-}" c
   [[ -n "$d" && -f "$d/scripts/orchestrate.sh" && -x "$d/scripts/orchestrate.sh" && \
+     -f "$d/scripts/state-manager.sh" && -x "$d/scripts/state-manager.sh" && \
      -f "$d/scripts/refinement-judge.sh" && -x "$d/scripts/refinement-judge.sh" ]] || return 1
   _octo_refine_manifest_ok "$d" || return 1
-  for c in scripts/refinement-pair.py scripts/refinement-score.py scripts/refinement-run.py \
+  for c in scripts/state-manager.sh scripts/refinement-pair.py scripts/refinement-score.py scripts/refinement-run.py \
     scripts/helpers/preflight.sh scripts/helpers/refinement-admission.sh \
     scripts/helpers/refinement-input-boundary.py scripts/helpers/refinement-codex-policy.py \
     scripts/lib/json-contract.sh scripts/lib/dispatch.sh \
