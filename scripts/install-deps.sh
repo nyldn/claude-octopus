@@ -36,6 +36,17 @@ octo_rename_exact() {
 # Stale versioned plugin cache statusLine path, for any marketplace slug.
 OCTO_STALE_STATUSLINE_RE='plugins/cache/[^/"]+/octo/[^/"]+/hooks/octopus-statusline\.sh'
 
+_octo_claude_config_dir() {
+    local dir="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
+    if [[ -n "${CLAUDE_CONFIG_DIR:-}" && -n "${HOME:-}" ]]; then
+        case "$dir" in
+            [~]) dir="$HOME" ;;
+            [~]/*) dir="${HOME%/}/${dir#\~/}" ;;
+        esac
+    fi
+    printf '%s\n' "${dir%/}"
+}
+
 node_major() {
     if has_cmd node; then
         node -e 'console.log(process.versions.node.split(".")[0])' 2>/dev/null || echo "0"
@@ -157,13 +168,17 @@ check_deps() {
     # Statusline resolver
     local resolver="$HOME/.claude-octopus/statusline.sh"
     if [[ -f "$resolver" ]]; then
-        ok+=("statusline:Statusline resolver installed")
+        if grep -Eq '^#[[:space:]]*octopus-statusline-resolver-version:[[:space:]]*([2-9]|[1-9][0-9]+)[[:space:]]*$' "$resolver" 2>/dev/null; then
+            ok+=("statusline:Statusline resolver installed")
+        else
+            warnings+=("statusline:Statusline resolver is outdated - run install-deps.sh install-statusline to refresh")
+        fi
     else
         missing+=("statusline:Statusline resolver — auto-updates version on plugin upgrades")
     fi
 
     # Statusline settings.json check
-    local settings="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json"
+    local settings="$(_octo_claude_config_dir)/settings.json"
     if [[ -f "$settings" ]]; then
         if grep -qE "$OCTO_STALE_STATUSLINE_RE" "$settings" 2>/dev/null; then
             warnings+=("statusline_stale:settings.json has versioned statusline path — will go stale on updates")
@@ -265,7 +280,7 @@ install_statusline() {
     echo "✓ Installed statusline resolver to $dst"
 
     # Let the JSON-safe migrator decide whether repair is needed; it is a no-op otherwise.
-    local settings="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json"
+    local settings="$(_octo_claude_config_dir)/settings.json"
     if [[ -f "$settings" ]]; then
         if has_cmd node; then
             if ! node "$PLUGIN_ROOT/scripts/statusline-migrate.mjs" migrate --mode legacy --apply --settings="$settings"; then

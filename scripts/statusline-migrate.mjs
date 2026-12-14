@@ -29,6 +29,9 @@ import { fileURLToPath } from 'node:url';
 
 export const STABLE_COMMAND = 'bash ~/.claude-octopus/statusline.sh';
 export const MAX_SETTINGS_BYTES = 5 * 1024 * 1024;
+export const MAX_RESOLVER_BYTES = 256 * 1024;
+export const RESOLVER_MIN_VERSION = 2;
+const RESOLVER_VERSION_RE = /^#[ \t]*octopus-statusline-resolver-version:[ \t]*(\d+)[ \t]*$/m;
 const VERSIONED_CACHE_RE = /(?:^|\/)plugins\/cache\/[^/]+\/octo\/[^/]+\/hooks\/octopus-statusline\.sh$/;
 // ignoreBOM keeps a leading BOM in the decoded text so splices write it back.
 const UTF8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
@@ -38,7 +41,8 @@ export const USAGE = `Usage: octopus statusline migrate [--dry-run | --apply] [-
 Migrate the Octopus statusLine entry in Claude Code settings.json.
 
   --dry-run          Show the change without writing anything (default)
-  --apply            Back up settings.json, then write the change atomically
+  --apply            Back up settings.json, then write via temp file and rename
+                     (run while Claude Code is not editing settings.json)
   --settings <path>  settings.json to edit (default: $CLAUDE_CONFIG_DIR/settings.json,
                      then ~/.claude/settings.json); use --settings=<path> for a path starting with -
   --mode band        Remove the Octopus statusLine entry so the native band takes over (default)
@@ -129,12 +133,24 @@ export function parseArgs(argv) {
 }
 
 /**
+ * @param {string} value
+ * @param {NodeJS.ProcessEnv} env
+ */
+function expandHome(value, env) {
+    const home = env.HOME || os.homedir();
+    if (!home) return value;
+    if (value === '~') return home;
+    if (value.startsWith('~/')) return path.join(home, value.slice(2));
+    return value;
+}
+
+/**
  * @param {string | null | undefined} explicit
  * @param {NodeJS.ProcessEnv} env
  */
 export function resolveSettingsPath(explicit, env) {
     if (explicit) return path.resolve(explicit);
-    if (env.CLAUDE_CONFIG_DIR) return path.resolve(env.CLAUDE_CONFIG_DIR, 'settings.json');
+    if (env.CLAUDE_CONFIG_DIR) return path.resolve(expandHome(env.CLAUDE_CONFIG_DIR, env), 'settings.json');
     return path.join(env.HOME || os.homedir(), '.claude', 'settings.json');
 }
 
@@ -521,11 +537,48 @@ export function migrateStatusline(options = {}) {
             return result;
         }
         const resolver = path.join(env.HOME || os.homedir(), '.claude-octopus', 'statusline.sh');
+        let resolverText = '';
         try {
-            if (!fs.statSync(resolver).isFile()) throw new Error('not a regular file');
-            fs.accessSync(resolver, fs.constants.R_OK);
-        } catch {
+            const fd = fs.openSync(resolver, fs.constants.O_RDONLY);
+            try {
+                const st = fs.fstatSync(fd);
+                if (!st.isFile()) throw new Error('not a regular file');
+                if (st.size > MAX_RESOLVER_BYTES) {
+                    throw new MigrateError(
+                        `resolver at ${resolver} is outdated or unrecognized; run install-deps.sh install-statusline first`,
+                        'resolver_outdated',
+                    );
+                }
+                const chunks = [];
+                let total = 0;
+                const buf = Buffer.allocUnsafe(8192);
+                while (true) {
+                    const n = fs.readSync(fd, buf, 0, buf.length, null);
+                    if (n === 0) break;
+                    total += n;
+                    if (total > MAX_RESOLVER_BYTES) {
+                        throw new MigrateError(
+                            `resolver at ${resolver} is outdated or unrecognized; run install-deps.sh install-statusline first`,
+                            'resolver_outdated',
+                        );
+                    }
+                    chunks.push(Buffer.from(buf.subarray(0, n)));
+                }
+                resolverText = Buffer.concat(chunks, total).toString('utf8');
+            } finally {
+                fs.closeSync(fd);
+            }
+        } catch (e) {
+            if (e instanceof MigrateError) throw e;
             throw new MigrateError(`resolver at ${resolver} is missing or not a readable regular file; run install-deps.sh install-statusline first`, 'resolver_missing');
+        }
+        const versionMatch = RESOLVER_VERSION_RE.exec(resolverText);
+        const resolverVersion = versionMatch ? Number.parseInt(versionMatch[1], 10) : 0;
+        if (!Number.isSafeInteger(resolverVersion) || resolverVersion < RESOLVER_MIN_VERSION) {
+            throw new MigrateError(
+                `resolver at ${resolver} is outdated (need v${RESOLVER_MIN_VERSION}+ for multi-marketplace and CLAUDE_CONFIG_DIR support); run install-deps.sh install-statusline first`,
+                'resolver_outdated',
+            );
         }
         const repairedCommand = `${parsedCmd.prefix}${STABLE_COMMAND}${parsedCmd.suffix}`;
         const quoted = JSON.stringify(repairedCommand);

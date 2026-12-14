@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Claude Octopus Statusline Resolver - version-agnostic launcher
+# octopus-statusline-resolver-version: 2
 # ═══════════════════════════════════════════════════════════════════════════════
 # Installed to ~/.claude-octopus/statusline.sh by the plugin.
 # settings.json points here so the statusline survives plugin updates.
@@ -7,11 +8,15 @@
 
 _octo_expand_home() {
     local dir="$1"
-    case "$dir" in
-        [~]) printf '%s\n' "${HOME:-}" ;;
-        [~]/*) printf '%s\n' "${HOME:-}/${dir#\~/}" ;;
-        *) printf '%s\n' "$dir" ;;
-    esac
+    if [[ -n "${HOME:-}" ]]; then
+        case "$dir" in
+            [~]) printf '%s\n' "$HOME" ;;
+            [~]/*) printf '%s\n' "${HOME%/}/${dir#\~/}" ;;
+            *) printf '%s\n' "$dir" ;;
+        esac
+    else
+        printf '%s\n' "$dir"
+    fi
 }
 
 _octo_find_statusline_in_base() {

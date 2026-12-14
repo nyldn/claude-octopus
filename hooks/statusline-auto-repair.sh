@@ -18,10 +18,27 @@ _octo_hook_exit() { local c=$?; if [[ $c -ne 0 ]]; then echo "[hook:$(basename "
 trap _octo_hook_exit EXIT
 
 
+_octo_expand_home() {
+    local dir="$1"
+    if [[ -n "${HOME:-}" ]]; then
+        case "$dir" in
+            [~]) printf '%s\n' "$HOME" ;;
+            [~]/*) printf '%s\n' "${HOME%/}/${dir#\~/}" ;;
+            *) printf '%s\n' "$dir" ;;
+        esac
+    else
+        printf '%s\n' "$dir"
+    fi
+}
+
 PLUGIN_DIR="${CLAUDE_PLUGIN_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}"
 RESOLVER_SRC="${PLUGIN_DIR}/hooks/statusline-resolver.sh"
 RESOLVER_DST="$HOME/.claude-octopus/statusline.sh"
-SETTINGS="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json"
+_octo_claude_cfg="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
+if [[ -n "${CLAUDE_CONFIG_DIR:-}" ]]; then
+    _octo_claude_cfg="$(_octo_expand_home "$CLAUDE_CONFIG_DIR")"
+fi
+SETTINGS="${_octo_claude_cfg%/}/settings.json"
 
 # rename(2) with $2 as an exact pathname: a directory at $2 fails (EISDIR) instead of receiving $1.
 octo_rename_exact() {

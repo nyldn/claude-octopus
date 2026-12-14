@@ -36,9 +36,11 @@ function tmpHome(t) {
     return home;
 }
 
-function installResolver(home) {
+const STUB_RESOLVER = '#!/bin/bash\n# octopus-statusline-resolver-version: 2\n';
+
+function installResolver(home, content = STUB_RESOLVER) {
     fs.mkdirSync(path.join(home, '.claude-octopus'), { recursive: true });
-    fs.writeFileSync(path.join(home, '.claude-octopus', 'statusline.sh'), '#!/bin/bash\n');
+    fs.writeFileSync(path.join(home, '.claude-octopus', 'statusline.sh'), content);
 }
 
 function writeSettings(home, text, mode = 0o600) {
@@ -969,7 +971,7 @@ test('a failed or raced final rename leaves no temp file and nothing inside a pl
             assert.deepEqual(statusTemps(octo), []);
             const dst = path.join(octo, 'statusline.sh');
             if (action === 'plant') assert.deepEqual(fs.readdirSync(dst), []);
-            else assert.equal(fs.readFileSync(dst, 'utf8'), '#!/bin/bash\n', 'stale resolver kept');
+            else assert.equal(fs.readFileSync(dst, 'utf8'), STUB_RESOLVER, 'stale resolver kept');
         });
     }
 });
@@ -1065,4 +1067,94 @@ test('statusline-resolver locates custom marketplace slugs and CLAUDE_CONFIG_DIR
         assert.equal(run.status, 0, run.stderr);
         assert.equal(run.stdout.trim(), 'tilde-custom-1.0.0');
     });
+});
+
+test('legacy repair refuses an outdated v1 resolver until install-deps refreshes it', (t) => {
+    const home = tmpHome(t);
+    const oldResolver = '#!/usr/bin/env bash\nBASE="$HOME/.claude/plugins/cache/nyldn-plugins/octo"\n';
+    installResolver(home, oldResolver);
+    const customCmd = `bash ${path.join(home, '.claude', 'plugins', 'cache', 'corp-market', 'octo', '1.0.0', 'hooks', 'octopus-statusline.sh')}`;
+    const original = JSON.stringify({ statusLine: { type: 'command', command: customCmd } });
+    const file = writeSettings(home, original);
+
+    assert.throws(
+        () => migrateStatusline({ mode: 'legacy', apply: true, env: envFor(home) }),
+        { code: 'resolver_outdated' },
+    );
+    assert.equal(fs.readFileSync(file, 'utf8'), original, 'settings left unchanged');
+    assert.deepEqual(backups(path.dirname(file)), []);
+
+    const checkBefore = spawnSync('bash', [INSTALL_DEPS, 'check'], {
+        env: envFor(home), encoding: 'utf8', timeout: 20000,
+    });
+    assert.match(checkBefore.stdout, /Statusline resolver is outdated/);
+
+    const install = spawnSync('bash', [INSTALL_DEPS, 'install-statusline'], {
+        env: envFor(home), encoding: 'utf8', timeout: 20000,
+    });
+    assert.equal(install.status, 0, install.stderr);
+    assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).statusLine.command, STABLE_COMMAND);
+    assert.match(
+        fs.readFileSync(path.join(home, '.claude-octopus', 'statusline.sh'), 'utf8'),
+        /octopus-statusline-resolver-version:\s*2/,
+    );
+});
+
+test('tilde-prefixed CLAUDE_CONFIG_DIR works consistently across CLI, installer, check, and auto-repair', (t) => {
+    const home = tmpHome(t);
+    const otherCwd = fs.mkdtempSync(path.join(os.tmpdir(), 'octo-slm-cwd-'));
+    t.after(() => fs.rmSync(otherCwd, { recursive: true, force: true }));
+
+    const cfgDir = path.join(home, 'custom-tilde');
+    fs.mkdirSync(cfgDir, { recursive: true });
+    const settings = path.join(cfgDir, 'settings.json');
+    const customScript = path.join(cfgDir, 'plugins', 'cache', 'corp-market', 'octo', '1.2.3', 'hooks', 'octopus-statusline.sh');
+    fs.mkdirSync(path.dirname(customScript), { recursive: true });
+    fs.writeFileSync(customScript, '#!/usr/bin/env bash\necho "tilde-e2e-1.2.3"\n', { mode: 0o755 });
+    const env = envFor(home, { CLAUDE_CONFIG_DIR: '~/custom-tilde' });
+
+    assert.equal(resolveSettingsPath(null, env), path.join(cfgDir, 'settings.json'));
+    assert.equal(resolveSettingsPath(null, envFor(home, { CLAUDE_CONFIG_DIR: '~' })), path.join(home, 'settings.json'));
+
+    fs.writeFileSync(settings, JSON.stringify({ statusLine: `bash ${customScript}` }));
+
+    const checkRes = spawnSync('bash', [INSTALL_DEPS, 'check'], {
+        env, cwd: otherCwd, encoding: 'utf8', timeout: 20000,
+    });
+    assert.match(checkRes.stdout, /settings\.json has versioned statusline path/);
+
+    const repairRes = spawnSync('bash', [HOOK], {
+        env: envFor(home, { CLAUDE_CONFIG_DIR: '~/custom-tilde', CLAUDE_PLUGIN_ROOT: ROOT }),
+        cwd: otherCwd, encoding: 'utf8', timeout: 10000,
+    });
+    assert.equal(repairRes.status, 0, repairRes.stderr);
+    assert.equal(
+        fs.readFileSync(path.join(home, '.claude-octopus', 'statusline.sh'), 'utf8'),
+        fs.readFileSync(RESOLVER_SRC, 'utf8'),
+    );
+
+    const noNodeBin = fs.mkdtempSync(path.join(os.tmpdir(), 'octo-slm-nonode-'));
+    t.after(() => fs.rmSync(noNodeBin, { recursive: true, force: true }));
+    for (const tool of ['bash', 'sh', 'cp', 'chmod', 'mkdir', 'dirname', 'mktemp', 'rm', 'mv', 'grep', 'uname', 'cat']) {
+        const found = spawnSync('which', [tool], { encoding: 'utf8' }).stdout.trim();
+        if (found) fs.symlinkSync(found, path.join(noNodeBin, tool));
+    }
+    const noNodeInstall = spawnSync('bash', [INSTALL_DEPS, 'install-statusline'], {
+        env: envFor(home, { CLAUDE_CONFIG_DIR: '~/custom-tilde', PATH: noNodeBin }),
+        cwd: otherCwd, encoding: 'utf8', timeout: 20000,
+    });
+    assert.equal(noNodeInstall.status, 0, noNodeInstall.stderr);
+    assert.match(noNodeInstall.stdout, /settings\.json may have a versioned statusline path/);
+
+    const installRes = spawnSync('bash', [INSTALL_DEPS, 'install-statusline'], {
+        env, cwd: otherCwd, encoding: 'utf8', timeout: 20000,
+    });
+    assert.equal(installRes.status, 0, installRes.stderr);
+    assert.equal(JSON.parse(fs.readFileSync(settings, 'utf8')).statusLine, STABLE_COMMAND);
+
+    const runRes = spawnSync('bash', ['-c', STABLE_COMMAND], {
+        env, cwd: otherCwd, encoding: 'utf8', timeout: 10000,
+    });
+    assert.equal(runRes.status, 0, runRes.stderr);
+    assert.equal(runRes.stdout.trim(), 'tilde-e2e-1.2.3');
 });
