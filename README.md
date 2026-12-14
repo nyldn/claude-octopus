@@ -564,11 +564,11 @@ octopus statusline migrate --dry-run
 octopus statusline migrate --apply
 ```
 
-Or keep the legacy shell statusline and repair a stale versioned plugin cache path (installs/refreshes the v2 `~/.claude-octopus/statusline.sh` resolver first; start one Claude Code session or run `octopus repair` first if `~/.claude-octopus/plugin` does not exist yet):
+Or keep the legacy shell statusline and repair a stale versioned plugin cache path (installs/refreshes the v2 `~/.claude-octopus/statusline.sh` resolver first). Install the plugin in Claude Code first so a cached plugin version exists for the resolver, and start one Claude Code session or run `octopus repair --apply` if `~/.claude-octopus/plugin` does not exist yet:
 
 ```bash
 ~/.claude-octopus/plugin/scripts/install-deps.sh install-statusline
-# Or, if `octopus` is on PATH without a stable root link yet:
+# Or, once the plugin is installed in Claude Code and `octopus` is on PATH:
 "$(octopus root)/scripts/install-deps.sh" install-statusline
 # Or, after the v2 resolver is installed, preview/apply standalone:
 octopus statusline migrate --mode legacy --dry-run
