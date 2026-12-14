@@ -161,11 +161,13 @@ the status band as separate entries.
 
 The read-only status band displays workflow phase, recorded spend and budget,
 and cached provider health. Use `band_enabled=false` in the Claude Code plugin
-settings to hide it. For local tooling, `octopus band-state --json` uses the
-host session ID and Octopus state directory from the environment. It checks
-`CLAUDE_CODE_SESSION_ID` first for the session ID. In a separate shell, set
-`--session-id` to the host session ID and `--state-dir` to the directory
-containing that session's `session.json`.
+settings to hide it. Run `octopus band-state --json` in the Claude Code
+session's environment to use its state directory and keep the fallback to
+legacy state under `~/.claude-octopus`. The command checks
+`CLAUDE_CODE_SESSION_ID` first for the session ID. To inspect a single state
+directory from a separate shell, pass the host session ID and the directory
+containing its `session.json`. The `--state-dir` override limits state-file
+lookup to that directory, including files for recorded spend and saved budget.
 
 ```bash
 octopus band-state --json --session-id 'SESSION_ID' --state-dir '/path/to/octopus-state'
