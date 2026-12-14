@@ -61,6 +61,9 @@
   ([#1674](https://github.com/nyldn/claude-octopus/pull/1674),
   [#1685](https://github.com/nyldn/claude-octopus/pull/1685),
   [#1304](https://github.com/nyldn/claude-octopus/issues/1304))
+- Factory finishes writing both scenario partitions before publishing either.
+  A short write preserves the saved evidence and allows a retry.
+  ([#1687](https://github.com/nyldn/claude-octopus/pull/1687))
 - Factory Droid commands find the Octopus runtime from `OCTOPUS_PLUGIN_ROOT`,
   `OCTO_ROOT`, `octopus root`, `~/.claude-octopus/plugin` or Claude Code's
   plugin cache, and skip any root without an executable `scripts/orchestrate.sh`.

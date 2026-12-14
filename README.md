@@ -48,6 +48,7 @@ Droid still needs a local Octopus runtime for commands that run workflows.
 
 Factory publishes a complete initial session record and restores the caller's
 settings after an autonomous run, including when implementation or retry fails.
+A short write while splitting scenarios now preserves the saved partitions.
 
 The Codex plugin now ships with zero bundled hooks, so plugin updates no longer
 trigger Codex hook review and reapproval prompts. Claude Code loads lifecycle
