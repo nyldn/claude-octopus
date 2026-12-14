@@ -23,7 +23,8 @@
     "code-review",
     "automation"
   ],
-  "hooks": "./hooks/claude-hooks.json",
+  "hooks": ["./hooks/claude-hooks.json", "./hooks/claude-band.json"],
+  "types": "./hooks/band/types.d.ts",
   "skills": [
     "./skills/flow-define",
     "./skills/flow-deliver",

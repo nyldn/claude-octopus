@@ -476,6 +476,11 @@ else:
         path = resolve(hook_path, "Claude hook manifest")
         if path is not None and not path.is_file():
             missing.append(hook_path)
+claude_types = claude.get("types")
+if claude_types is not None:
+    path = resolve(claude_types, "Claude types contract")
+    if path is not None and not path.is_file():
+        missing.append(str(claude_types))
 
 cursor_skills = json.loads((root / ".cursor-plugin/plugin.json").read_text()).get("skills")
 if cursor_skills != "./portable-skills/":
@@ -557,6 +562,9 @@ for required in (
     "scripts/lib/claude-native.sh",
     "scripts/helpers/readiness-contract.py",
     "hooks/claude-hooks.json",
+    "hooks/claude-band.json",
+    "hooks/band/register.tsx",
+    "hooks/band/types.d.ts",
     "config/adapters.json",
     "config/model-pricing.tsv",
     "portable/OCTOPUS.md",

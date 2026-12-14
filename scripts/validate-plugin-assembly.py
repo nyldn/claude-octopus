@@ -417,26 +417,88 @@ def validate_plugin_manifest(root: Path, errors: list[str]) -> None:
     for path, required in registrations:
         registered_skill_files(root, path, errors, required=required)
 
+    prefix = rel(root, manifest)
     hooks = data.get("hooks")
+    has_modules = False
     if hooks is not None:
         hook_entries = [hooks] if isinstance(hooks, str) else hooks
         if not isinstance(hook_entries, list) or not hook_entries:
-            errors.append(f"{rel(root, manifest)}: hooks must be a relative path or non-empty list")
+            errors.append(f"{prefix}: hooks must be a relative path or non-empty list")
         else:
             for entry in hook_entries:
-                if not isinstance(entry, str) or not entry.startswith("./"):
-                    errors.append(f"{rel(root, manifest)}: hook path must start with ./: {entry!r}")
+                if not isinstance(entry, str) or not entry.startswith("./") or not entry.endswith(".json"):
+                    errors.append(f"{prefix}: hook path must be a ./ relative .json file: {entry!r}")
                     continue
-                target = (root / entry).resolve()
-                if not target.is_relative_to(root) or not target.is_file():
-                    errors.append(f"{rel(root, manifest)}: hook manifest does not exist: {entry}")
+                if not (root / entry).exists():
+                    errors.append(f"{prefix}: hook manifest does not exist: {entry}")
+                    continue
+                target = validate_safe_rel_path(root, f"{prefix} hooks", entry, errors, expect_file=True)
+                if target is None:
                     continue
                 before_errors = len(errors)
                 hook_data = validate_json(root, target, errors)
-                if len(errors) == before_errors and (
-                    not isinstance(hook_data, dict) or not isinstance(hook_data.get("hooks"), dict)
-                ):
+                if len(errors) > before_errors:
+                    continue
+                if isinstance(hook_data, dict) and "modules" in hook_data:
+                    has_modules = True
+                    validate_mod_modules(root, target, hook_data, errors)
+                elif not isinstance(hook_data, dict) or not isinstance(hook_data.get("hooks"), dict):
                     errors.append(f"{rel(root, target)}: missing top-level hooks object")
+
+    types = data.get("types")
+    if types is not None:
+        if not isinstance(types, str) or not types.startswith("./") or not types.endswith(".d.ts"):
+            errors.append(f"{prefix}: types must be a ./ relative .d.ts file: {types!r}")
+        else:
+            validate_safe_rel_path(root, f"{prefix} types", types, errors, expect_file=True)
+    elif has_modules:
+        errors.append(f"{prefix}: hook modules require a types contract")
+
+
+MOD_MODULE_SUFFIXES = (".ts", ".tsx", ".js", ".mjs")
+
+
+def validate_mod_modules(root: Path, hook_manifest: Path, data: dict, errors: list[str]) -> None:
+    prefix = rel(root, hook_manifest)
+    if "hooks" in data:
+        errors.append(f"{prefix}: a mod manifest must not mix modules with classic hooks")
+    modules = data.get("modules")
+    if not isinstance(modules, list) or not modules:
+        errors.append(f"{prefix}: modules must be a non-empty list")
+        return
+    for module in modules:
+        if not isinstance(module, str) or not module.startswith("./") or not module.endswith(MOD_MODULE_SUFFIXES):
+            errors.append(f"{prefix}: module must be a ./ relative {'/'.join(MOD_MODULE_SUFFIXES)} file: {module!r}")
+            continue
+        # Resolved against the hook manifest's directory, which must stay inside it.
+        validate_safe_rel_path(hook_manifest.parent, f"{prefix} modules", module, errors, expect_file=True)
+
+
+NON_CLAUDE_MANIFESTS = (
+    ".codex-plugin/plugin.json",
+    ".cursor-plugin/plugin.json",
+    ".factory-plugin/plugin.json",
+    ".github/plugin/plugin.json",
+    "adapters/devin/.devin-plugin/plugin.json",
+    "adapters/gemini/gemini-extension.json",
+)
+
+
+def validate_no_foreign_mods(root: Path, errors: list[str]) -> None:
+    """The Claude Code Mod band is Claude-only; other hosts must not carry it."""
+    for rel_path in NON_CLAUDE_MANIFESTS:
+        manifest = root / rel_path
+        if not manifest.is_file():
+            continue
+        try:
+            data = json.loads(manifest.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue  # validate_json_files and the host checks report unreadable manifests
+        if not isinstance(data, dict):
+            continue
+        for forbidden in ("modules", "types", "band"):
+            if forbidden in data:
+                errors.append(f"{rel_path}: non-Claude manifest must not declare Claude Code mod field: {forbidden}")
 
 
 def validate_safe_rel_path(
@@ -1321,6 +1383,7 @@ def main(argv: list[str]) -> int:
     validate_json_files(root, errors)
     validate_skill_tiers(root, errors)
     validate_tier2_manifests(root, errors)
+    validate_no_foreign_mods(root, errors)
     counts["skills"] = validate_skills(root, errors)
     counts["commands"] = validate_commands(root, errors)
     counts["agents"] = validate_agents(root, errors)
