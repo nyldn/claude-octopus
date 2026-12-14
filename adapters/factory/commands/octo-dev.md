@@ -1,11 +1,11 @@
 ---
-description: "[deprecated -> /octo:km off] Switch to Dev Work mode, optimized for software development"
+description: "[deprecated -> /octo-km off] Switch to Dev Work mode, optimized for software development"
 disable-model-invocation: true
 ---
 
 # Dev Work Mode
 
-> Deprecated in favor of `/octo:km off` (scheduled for removal in v11.36.0 or later). This compatibility command remains supported during the deprecation window.
+> Deprecated in favor of `/octo-km off` (scheduled for removal in v11.36.0 or later). This compatibility command remains supported during the deprecation window.
 
 Switch to **Dev Work Mode**, optimized for software development.
 
@@ -26,14 +26,14 @@ When this command is executed:
 3. **Show confirmation:**
    - Display Dev Work Mode emoji (🔧)
    - List active personas
-   - Suggest available commands (`/octo:develop`, `/octo:review`, `/octo:tdd`, etc.)
+   - Suggest available commands (`/octo-develop`, `/octo-review`, `/octo-tdd`, etc.)
 
 **Rule (v9.30+):** Never create or rewrite `.claude/claude-octopus.local.md` when the user is already in the target mode. The v9.29 behavior over-executed — it wrote config for a state the user was already in, without explanation. Skip the Write tool entirely when there's nothing to change. See `agents/principles/write-intent.md` for the general principle.
 
 ## Usage
 
 ```bash
-/octo:dev        # Switch to Dev Work mode
+/octo-dev        # Switch to Dev Work mode
 ```
 
 ## What is Dev Work Mode?
@@ -55,10 +55,10 @@ Claude Octopus has two work modes:
 
 2. **Knowledge Work Mode** 🎓
    - For: User research, strategy analysis, literature reviews
-   - Switch: `/octo:km on`
+   - Switch: `/octo-km on`
 
 Both modes use the same configured AI providers, just optimized with different personas.
 
 ## Learn More
 
-Run `/octo:setup` to configure your preferences and choose your default mode.
+Run `/octo-setup` to configure your preferences and choose your default mode.

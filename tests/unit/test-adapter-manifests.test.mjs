@@ -1289,6 +1289,56 @@ test('Factory commands resolve the local Octopus runtime, not the isolated Droid
         assert.notEqual(missing.status, 0, 'a missing runtime must fail');
         assert.ok(missing.stdout.includes('Octopus runtime not found. Install Claude Octopus at ~/.claude-octopus/plugin'), missing.stdout);
         assert.ok(!missing.stdout.includes('octo@nyldn-plugins'), missing.stdout);
+
+        // Droid setup must use installed /octo-* command names and its own setup receipt host.
+        assert.ok(setup.includes('/octo-auto "describe your task"'), 'Droid quick-start must list /octo-auto');
+        assert.ok(setup.includes('/octo-doctor'), 'Droid quick-start must list /octo-doctor');
+        assert.ok(setup.includes('/octo-setup'), 'Droid quick-start must list /octo-setup');
+        assert.equal(/\/octo:(?:auto|skill-doctor|setup|guide|model-config)\b/.test(setup), false, 'Droid setup must not advertise Claude /octo:* names');
+
+        const stateBlock = setup.split('### 1.5 Read resumable setup state\n')[1].split('```bash\n')[1].split('\n```')[0];
+        const hostCheck = spawnSync('bash', ['-c', `${stateBlock.split('SETUP_ROOT=')[0]}\nprintf '%s\\n' "$SETUP_HOST"`], {
+            encoding: 'utf8',
+            timeout: 10000,
+            env: {
+                PATH: '/usr/bin:/bin',
+                OCTO_ROOT: ROOT,
+            },
+        });
+        assert.equal(hostCheck.status, 0, hostCheck.stderr);
+        assert.equal(hostCheck.stdout.trim(), 'factory', 'Droid setup must record SETUP_HOST=factory even when DROID_PLUGIN_ROOT is unset');
+
+        // Confirm setup-state.py separates factory and claude receipts on a shared runtime checkout.
+        const receiptHome = path.join(scratch, 'receipt-home');
+        fs.mkdirSync(receiptHome);
+        const setupStateHelper = path.join(ROOT, 'scripts/helpers/setup-state.py');
+        const callSetupState = (payload) => spawnSync('python3', [setupStateHelper, '--input', '-'], {
+            encoding: 'utf8',
+            input: JSON.stringify(payload),
+            timeout: 10000,
+            env: { PATH: '/usr/bin:/bin', HOME: receiptHome },
+        });
+        const sharedRoot = fs.realpathSync(runtime);
+        const factoryRec = callSetupState({
+            schema_version: 1,
+            action: 'record',
+            host: 'factory',
+            plugin_root: sharedRoot,
+            expected_revision: 0,
+            flow: 'host-only',
+            provider: '',
+            stage: 'selected',
+            verification: null,
+        });
+        assert.equal(factoryRec.status, 0, `factory receipt must persist: ${factoryRec.stderr}`);
+        const claudeRead = callSetupState({
+            schema_version: 1,
+            action: 'read',
+            host: 'claude',
+            plugin_root: sharedRoot,
+        });
+        assert.equal(claudeRead.status, 0, claudeRead.stderr);
+        assert.equal(JSON.parse(claudeRead.stdout).revision, 0, 'Claude receipt must stay separate from Factory receipt on a shared runtime');
     } finally {
         fs.rmSync(scratch, { recursive: true, force: true });
     }

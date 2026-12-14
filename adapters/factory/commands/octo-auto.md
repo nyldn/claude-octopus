@@ -3,16 +3,16 @@ description: "Smart router - Single entry point with natural language intent det
 disable-model-invocation: true
 ---
 
-# Smart Router (/octo:auto)
+# Smart Router (/octo-auto)
 
 Single entry point for all Claude Octopus workflows. Analyzes your natural language request and routes to the optimal workflow automatically.
 
 ```
-/octo:auto research OAuth authentication patterns
-/octo:auto debug the failing test in auth.ts
-/octo:auto should we use Redis or Memcached?
-/octo:auto write tests for the payment module
-/octo:auto create a complete e-commerce platform
+/octo-auto research OAuth authentication patterns
+/octo-auto debug the failing test in auth.ts
+/octo-auto should we use Redis or Memcached?
+/octo-auto write tests for the payment module
+/octo-auto create a complete e-commerce platform
 ```
 
 All `/octo:*` commands also work directly, bypassing the router.
@@ -37,7 +37,7 @@ response is advisory and does not prove correctness.
 
 ## EXECUTION CONTRACT (Mandatory)
 
-When the user invokes `/octo:auto <query>` or says `octo <query>`, you MUST use the native path below. The detailed routing table later in this file is reference material for the shared runtime, not a second classifier.
+When the user invokes `/octo-auto <query>` or says `octo <query>`, you MUST use the native path below. The detailed routing table later in this file is reference material for the shared runtime, not a second classifier.
 
 ### NATIVE PATH: SINGLE AUTHORITATIVE ROUTER
 
@@ -45,7 +45,7 @@ For every non-meta request, pass the complete original query to the shared
 automatic runtime before doing any local intent matching:
 
 ```bash
-OCTO_ROOT="${OCTOPUS_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}"
+OCTO_ROOT="${OCTOPUS_PLUGIN_ROOT:-$(_r=$(command -v octopus >/dev/null 2>&1 && octopus root 2>/dev/null || true); printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}"
 bash "${OCTO_ROOT}/scripts/orchestrate.sh" auto "<full original query>"
 ```
 
@@ -65,7 +65,7 @@ remembered command list or initialize a workflow.
 ## ROUTING REFERENCE (not a second execution path)
 
 The following steps document the intent categories used by the runtime. They
-must not be executed separately by a native `/octo:auto` invocation.
+must not be executed separately by a native `/octo-auto` invocation.
 
 ### STEP 1: Input Validation
 
@@ -170,12 +170,12 @@ Routing to [Workflow Name] (/octo:[command])
 ```
 
 Then display the visual indicator banner (STEP 6), and execute the shared
-automatic router through Bash. This keeps the native `/octo:auto` entrypoint
+automatic router through Bash. This keeps the native `/octo-auto` entrypoint
 on the same workflow-root path as direct `orchestrate.sh auto` calls, including
 the Premium automatic peer gate:
 
 ```bash
-OCTO_ROOT="${OCTOPUS_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}"
+OCTO_ROOT="${OCTOPUS_PLUGIN_ROOT:-$(_r=$(command -v octopus >/dev/null 2>&1 && octopus root 2>/dev/null || true); printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}"
 bash "${OCTO_ROOT}/scripts/orchestrate.sh" auto "<full original query>"
 ```
 
@@ -198,7 +198,7 @@ Wait for user confirmation. After confirmation, pass the confirmed allowlisted
 workflow token to the shared automatic router with the full original query:
 
 ```bash
-OCTO_ROOT="${OCTOPUS_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}"
+OCTO_ROOT="${OCTOPUS_PLUGIN_ROOT:-$(_r=$(command -v octopus >/dev/null 2>&1 && octopus root 2>/dev/null || true); printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}"
 bash "${OCTO_ROOT}/scripts/orchestrate.sh" auto --workflow "<confirmed token>" "<full original query>"
 ```
 
@@ -214,30 +214,30 @@ Display:
 Which workflow would you like?
 
 Core Workflows:
- 1. Research    (/octo:discover)       — Multi-AI research and exploration
- 2. Build       (/octo:develop)        — Implementation with quality gates
- 3. Plan        (/octo:plan)           — Clarify requirements before building
- 4. Review      (/octo:review)         — Code quality assurance and validation
- 5. Debate      (/octo:debate)         — Multi-AI structured deliberation
- 6. Embrace     (/octo:embrace)        — Full 4-phase lifecycle workflow
+ 1. Research    (/octo-discover)       — Multi-AI research and exploration
+ 2. Build       (/octo-develop)        — Implementation with quality gates
+ 3. Plan        (/octo-plan)           — Clarify requirements before building
+ 4. Review      (/octo-review)         — Code quality assurance and validation
+ 5. Debate      (/octo-debate)         — Multi-AI structured deliberation
+ 6. Embrace     (/octo-embrace)        — Full 4-phase lifecycle workflow
 
 Engineering:
- 7. Debug       (/octo:debug)          — Systematic multi-provider debugging
- 8. Security    (/octo:security)       — Security audit with OWASP coverage
- 9. TDD         (/octo:tdd)            — Test-driven development workflow
-10. Spec        (/octo:spec)           — NLSpec structured authoring
-11. Multi-LLM   (/octo:multi)          — Force all providers on any task
-12. Parallel    (/octo:parallel)       — Team of Teams decomposition
+ 7. Debug       (/octo-debug)          — Systematic multi-provider debugging
+ 8. Security    (/octo-security)       — Security audit with OWASP coverage
+ 9. TDD         (/octo-tdd)            — Test-driven development workflow
+10. Spec        (/octo-spec)           — NLSpec structured authoring
+11. Multi-LLM   (/octo-multi)          — Force all providers on any task
+12. Parallel    (/octo-parallel)       — Team of Teams decomposition
 
 Creative & Documentation:
-13. Design      (/octo:design-ui-ux)   — UI/UX design workflow
-14. PRD         (/octo:prd)            — Product requirements document
-15. Docs        (/octo:docs)           — Documentation delivery
-16. Brainstorm  (/octo:brainstorm)     — Creative ideation
-17. Deck        (/octo:deck)           — Slide deck generation
+13. Design      (/octo-design-ui-ux)   — UI/UX design workflow
+14. PRD         (/octo-prd)            — Product requirements document
+15. Docs        (/octo-docs)           — Documentation delivery
+16. Brainstorm  (/octo-brainstorm)     — Creative ideation
+17. Deck        (/octo-deck)           — Slide deck generation
 
 Quick:
-18. Quick       (/octo:quick)          — Fast ad-hoc execution
+18. Quick       (/octo-quick)          — Fast ad-hoc execution
 ```
 
 ### STEP 6: Display Visual Indicators

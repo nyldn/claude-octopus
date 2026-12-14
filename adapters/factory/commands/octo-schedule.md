@@ -13,7 +13,7 @@ Manage scheduled workflow jobs for the Claude Octopus scheduler.
 **Preflight — Ensure plugin root is resolvable (run via Bash tool FIRST):**
 
 ```bash
-OCTO_ROOT="${OCTOPUS_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}"
+OCTO_ROOT="${OCTOPUS_PLUGIN_ROOT:-$(_r=$(command -v octopus >/dev/null 2>&1 && octopus root 2>/dev/null || true); printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}"
 if [[ ! -x "$OCTO_ROOT/scripts/orchestrate.sh" ]]; then
   helper="$OCTO_ROOT/scripts/helpers/ensure-plugin-root.sh"
   if [[ ! -x "$helper" ]]; then
@@ -24,11 +24,11 @@ fi
 test -x "$OCTO_ROOT/scripts/orchestrate.sh" && echo "plugin-root:ok" || echo "plugin-root:missing"
 ```
 
-If the output is `plugin-root:missing`, stop and ask the user to run `/octo:setup`.
+If the output is `plugin-root:missing`, stop and ask the user to run `/octo-setup`.
 
 
 ```bash
-"${OCTOPUS_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}/scripts/scheduler/octopus-scheduler.sh" [subcommand]
+"${OCTOPUS_PLUGIN_ROOT:-$(_r=$(command -v octopus >/dev/null 2>&1 && octopus root 2>/dev/null || true); printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}/scripts/scheduler/octopus-scheduler.sh" [subcommand]
 ```
 
 ## Instructions for Claude
@@ -39,7 +39,7 @@ This command supports **natural language** and provides two primary experiences:
 
 ### MANDATORY COMPLIANCE — DO NOT SKIP
 
-**When the user explicitly invokes `/octo:schedule`, you MUST use the scheduler command paths below.** You are PROHIBITED from inventing job state, editing scheduler files by hand, or bypassing the dashboard/wizard flow.
+**When the user explicitly invokes `/octo-schedule`, you MUST use the scheduler command paths below.** You are PROHIBITED from inventing job state, editing scheduler files by hand, or bypassing the dashboard/wizard flow.
 
 ---
 
@@ -64,7 +64,7 @@ If intent is ambiguous, show the dashboard first, then ask what they'd like to d
 Display the banner, then run:
 
 ```bash
-"${OCTOPUS_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}/scripts/scheduler/octopus-scheduler.sh" dashboard
+"${OCTOPUS_PLUGIN_ROOT:-$(_r=$(command -v octopus >/dev/null 2>&1 && octopus root 2>/dev/null || true); printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}/scripts/scheduler/octopus-scheduler.sh" dashboard
 ```
 
 Present the output as-is. After showing it, offer quick actions:
@@ -251,12 +251,12 @@ Then store the job JSON (with `backend: coworkd`) to `~/.claude-octopus/schedule
 
 **If `backend: daemon`:**
 ```bash
-"${OCTOPUS_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}/scripts/scheduler/octopus-scheduler.sh" add "$TMPFILE"
+"${OCTOPUS_PLUGIN_ROOT:-$(_r=$(command -v octopus >/dev/null 2>&1 && octopus root 2>/dev/null || true); printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}/scripts/scheduler/octopus-scheduler.sh" add "$TMPFILE"
 ```
 Ensure the daemon is running:
 ```bash
-"${OCTOPUS_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}/scripts/scheduler/octopus-scheduler.sh" status | grep -q "RUNNING" || \
-  "${OCTOPUS_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}/scripts/scheduler/octopus-scheduler.sh" start
+"${OCTOPUS_PLUGIN_ROOT:-$(_r=$(command -v octopus >/dev/null 2>&1 && octopus root 2>/dev/null || true); printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}/scripts/scheduler/octopus-scheduler.sh" status | grep -q "RUNNING" || \
+  "${OCTOPUS_PLUGIN_ROOT:-$(_r=$(command -v octopus >/dev/null 2>&1 && octopus root 2>/dev/null || true); printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}/scripts/scheduler/octopus-scheduler.sh" start
 ```
 
 **Cleanup:**

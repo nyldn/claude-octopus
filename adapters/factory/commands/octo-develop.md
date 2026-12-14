@@ -14,7 +14,7 @@ do not invoke the current command recursively or add provider calls from a seat.
 
 ### MANDATORY COMPLIANCE — DO NOT SKIP
 
-**When the user explicitly invokes `/octo:develop`, you MUST execute the structured workflow below.** You are PROHIBITED from doing the task directly, skipping the development phase with quality gates, or deciding the task is "too simple" for this workflow. The user chose this command deliberately — respect that choice.
+**When the user explicitly invokes `/octo-develop`, you MUST execute the structured workflow below.** You are PROHIBITED from doing the task directly, skipping the development phase with quality gates, or deciding the task is "too simple" for this workflow. The user chose this command deliberately — respect that choice.
 
 ### EXECUTION MECHANISM — NON-NEGOTIABLE
 
@@ -29,12 +29,12 @@ do not invoke the current command recursively or add provider calls from a seat.
 
 ---
 
-When the user invokes this command (e.g., `/octo:develop <arguments>`):
+When the user invokes this command (e.g., `/octo-develop <arguments>`):
 
 **Preflight — Ensure plugin root is resolvable (run via Bash tool FIRST):**
 
 ```bash
-OCTO_ROOT="${OCTOPUS_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}"
+OCTO_ROOT="${OCTOPUS_PLUGIN_ROOT:-$(_r=$(command -v octopus >/dev/null 2>&1 && octopus root 2>/dev/null || true); printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}"
 if [[ ! -x "$OCTO_ROOT/scripts/orchestrate.sh" ]]; then
   helper="$OCTO_ROOT/scripts/helpers/ensure-plugin-root.sh"
   if [[ ! -x "$helper" ]]; then
@@ -45,12 +45,12 @@ fi
 test -x "$OCTO_ROOT/scripts/orchestrate.sh" && echo "plugin-root:ok" || echo "plugin-root:missing"
 ```
 
-If the output is `plugin-root:missing`, stop and ask the user to run `/octo:setup`.
+If the output is `plugin-root:missing`, stop and ask the user to run `/octo-setup`.
 
 **Step 1 — Run provider preflight via Bash tool:**
 
 ```bash
-bash "${OCTOPUS_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}/scripts/helpers/check-providers.sh"
+bash "${OCTOPUS_PLUGIN_ROOT:-$(_r=$(command -v octopus >/dev/null 2>&1 && octopus root 2>/dev/null || true); printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}/scripts/helpers/check-providers.sh"
 ```
 
 Use the actual preflight output to display the workflow indicator before dispatch:
@@ -65,12 +65,12 @@ List available providers and mark missing providers as `(unavailable - skipping)
 🐙 develop — Multi-provider implementation mode | codex ✓ | agy (unavailable - skipping)
 ```
 
-If no external provider is available, stop and tell the user to run `/octo:setup`; do not fall back to Claude-native implementation.
+If no external provider is available, stop and tell the user to run `/octo-setup`; do not fall back to Claude-native implementation.
 
 **Step 2 — Run orchestrate.sh via Bash tool:**
 
 ```bash
-bash "${OCTOPUS_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}/scripts/orchestrate.sh" develop "<user's arguments here>"
+bash "${OCTOPUS_PLUGIN_ROOT:-$(_r=$(command -v octopus >/dev/null 2>&1 && octopus root 2>/dev/null || true); printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}/scripts/orchestrate.sh" develop "<user's arguments here>"
 ```
 
 **✗ INCORRECT:**
@@ -93,7 +93,7 @@ AskUserQuestion({
       header: "Next Steps",
       multiSelect: false,
       options: [
-        {label: "Move to Deliver phase", description: "Validate and review the implementation (/octo:deliver)"},
+        {label: "Move to Deliver phase", description: "Validate and review the implementation (/octo-deliver)"},
         {label: "Iterate on the implementation", description: "Make adjustments or handle edge cases"},
         {label: "Run quality gates again", description: "Re-validate with updated code"},
         {label: "Export the implementation", description: "Save a summary of what was built"},
@@ -155,4 +155,4 @@ Develop is phase 3 of 4 in the embrace (full) workflow:
 3. **Develop** <- You are here
 4. Deliver
 
-To run all 4 phases: `/octo:embrace`
+To run all 4 phases: `/octo-embrace`

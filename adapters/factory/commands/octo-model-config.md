@@ -18,7 +18,7 @@ echo "provider | model | config | routing | cost"
 **Preflight — Ensure plugin root is resolvable (run via Bash tool):**
 
 ```bash
-OCTO_ROOT="${OCTOPUS_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}"
+OCTO_ROOT="${OCTOPUS_PLUGIN_ROOT:-$(_r=$(command -v octopus >/dev/null 2>&1 && octopus root 2>/dev/null || true); printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}"
 if [[ ! -x "$OCTO_ROOT/scripts/orchestrate.sh" ]]; then
   helper="$OCTO_ROOT/scripts/helpers/ensure-plugin-root.sh"
   if [[ ! -x "$helper" ]]; then
@@ -29,7 +29,7 @@ fi
 test -x "$OCTO_ROOT/scripts/orchestrate.sh" && echo "plugin-root:ok" || echo "plugin-root:missing"
 ```
 
-If the output is `plugin-root:missing`, stop and ask the user to run `/octo:setup`.
+If the output is `plugin-root:missing`, stop and ask the user to run `/octo-setup`.
 
 Run this unconditionally — even when arguments are provided or when going to interactive wizard. The explicit bash block ensures the banner emits even when the command routes straight to `AskUserQuestion` (which historically skipped the inline-prose instruction and broke E2E pattern matching — see #301).
 
@@ -87,7 +87,7 @@ Only show providers that are installed or configured. Don't show rows for provid
 
 ## STEP 2: Route by Arguments
 
-**If arguments were provided** (e.g., `/octo:model-config codex gpt-6.2-sol`), skip the interactive flow and execute the CLI-style command directly per the EXECUTION CONTRACT at the bottom.
+**If arguments were provided** (e.g., `/octo-model-config codex gpt-6.2-sol`), skip the interactive flow and execute the CLI-style command directly per the EXECUTION CONTRACT at the bottom.
 
 **If no arguments**, proceed to the interactive wizard:
 
@@ -236,7 +236,7 @@ session is not usable here; run `kimi` with the same `KIMI_CODE_HOME` and enter
 After selection, apply the change:
 
 ```bash
-"${OCTOPUS_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}/scripts/helpers/octo-model-config.sh" set <provider> <model>
+"${OCTOPUS_PLUGIN_ROOT:-$(_r=$(command -v octopus >/dev/null 2>&1 && octopus root 2>/dev/null || true); printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}/scripts/helpers/octo-model-config.sh" set <provider> <model>
 ```
 
 Then confirm: `✓ Set <provider> default → <model>`
@@ -310,9 +310,9 @@ AskUserQuestion({
     header: "Multi-LLM Config",
     multiSelect: false,
     options: [
-      {label: "Debate participants", description: "Choose which 3-4 providers argue in /octo:debate"},
-      {label: "Parallel execution providers", description: "Choose which providers run in /octo:parallel and /octo:multi"},
-      {label: "Review providers", description: "Choose which providers contribute to /octo:review and /octo:staged-review"},
+      {label: "Debate participants", description: "Choose which 3-4 providers argue in /octo-debate"},
+      {label: "Parallel execution providers", description: "Choose which providers run in /octo-parallel and /octo-multi"},
+      {label: "Review providers", description: "Choose which providers contribute to /octo-review and /octo-staged-review"},
       {label: "Consensus threshold", description: "Set agreement % needed to ship (default: 75%)"}
     ]
   }]
@@ -345,9 +345,9 @@ jq --argjson providers '["claude","codex","agy"]' \
   '.routing.features.debate = $providers' "$CONFIG_FILE" > "${CONFIG_FILE}.tmp.$$" && mv "${CONFIG_FILE}.tmp.$$" "$CONFIG_FILE"
 ```
 
-**Parallel execution:** Same pattern — select which providers to include in `/octo:parallel` and `/octo:multi` dispatches.
+**Parallel execution:** Same pattern — select which providers to include in `/octo-parallel` and `/octo-multi` dispatches.
 
-**Review providers:** Select which providers contribute analysis to `/octo:review`.
+**Review providers:** Select which providers contribute analysis to `/octo-review`.
 
 **Consensus threshold:**
 ```
@@ -386,17 +386,17 @@ AskUserQuestion({
 Apply the selection with the shared helper:
 
 ```bash
-"${OCTOPUS_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}/scripts/helpers/octo-model-config.sh" cost-mode <mode>
+"${OCTOPUS_PLUGIN_ROOT:-$(_r=$(command -v octopus >/dev/null 2>&1 && octopus root 2>/dev/null || true); printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}/scripts/helpers/octo-model-config.sh" cost-mode <mode>
 ```
 
 The helper persists the selection in `providers.json`. Do not edit the user's
-shell profile. Mention the matching quick command: `/octo:budget-mode`,
-`/octo:standard-mode`, or `/octo:premium-mode`.
+shell profile. Mention the matching quick command: `/octo-budget-mode`,
+`/octo-standard-mode`, or `/octo-premium-mode`.
 
 To configure which model or capability a provider uses in a tier:
 
 ```bash
-"${OCTOPUS_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}/scripts/helpers/octo-model-config.sh" tier <budget|standard|premium> <provider> <model-or-capability>
+"${OCTOPUS_PLUGIN_ROOT:-$(_r=$(command -v octopus >/dev/null 2>&1 && octopus root 2>/dev/null || true); printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}/scripts/helpers/octo-model-config.sh" tier <budget|standard|premium> <provider> <model-or-capability>
 ```
 
 When Premium is selected, offer these optional bounded judgment escalations
@@ -417,14 +417,14 @@ Use role routing when a specific persona or workflow role should use a different
 Show current role overrides:
 
 ```bash
-"${OCTOPUS_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}/scripts/helpers/octo-model-config.sh" show roles
+"${OCTOPUS_PLUGIN_ROOT:-$(_r=$(command -v octopus >/dev/null 2>&1 && octopus root 2>/dev/null || true); printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}/scripts/helpers/octo-model-config.sh" show roles
 ```
 
 Set or remove an override:
 
 ```bash
-"${OCTOPUS_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}/scripts/helpers/octo-model-config.sh" route-role <role> <provider:capability-or-model>
-"${OCTOPUS_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}/scripts/helpers/octo-model-config.sh" unroute-role <role>
+"${OCTOPUS_PLUGIN_ROOT:-$(_r=$(command -v octopus >/dev/null 2>&1 && octopus root 2>/dev/null || true); printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}/scripts/helpers/octo-model-config.sh" route-role <role> <provider:capability-or-model>
+"${OCTOPUS_PLUGIN_ROOT:-$(_r=$(command -v octopus >/dev/null 2>&1 && octopus root 2>/dev/null || true); printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}/scripts/helpers/octo-model-config.sh" unroute-role <role>
 ```
 
 Role overrides are intentionally sparse. Do not restate defaults; add a role only when it needs deterministic routing different from the provider/persona default.
@@ -436,7 +436,7 @@ Use this when the user wants to turn a provider off for the current session, for
 First show the current allowlist:
 
 ```bash
-"${OCTOPUS_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}/scripts/helpers/octo-model-config.sh" providers
+"${OCTOPUS_PLUGIN_ROOT:-$(_r=$(command -v octopus >/dev/null 2>&1 && octopus root 2>/dev/null || true); printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}/scripts/helpers/octo-model-config.sh" providers
 ```
 
 Then ask which providers should be available:
@@ -464,15 +464,15 @@ AskUserQuestion({
 Apply the selection as a session allowlist:
 
 ```bash
-"${OCTOPUS_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}/scripts/helpers/octo-model-config.sh" allow <providers...> --session
+"${OCTOPUS_PLUGIN_ROOT:-$(_r=$(command -v octopus >/dev/null 2>&1 && octopus root 2>/dev/null || true); printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}/scripts/helpers/octo-model-config.sh" allow <providers...> --session
 ```
 
 Useful direct commands:
 
 ```bash
-"${OCTOPUS_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}/scripts/helpers/octo-model-config.sh" disable codex --session
-"${OCTOPUS_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}/scripts/helpers/octo-model-config.sh" allow claude agy --session
-"${OCTOPUS_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}/scripts/helpers/octo-model-config.sh" clear-allowlist --session
+"${OCTOPUS_PLUGIN_ROOT:-$(_r=$(command -v octopus >/dev/null 2>&1 && octopus root 2>/dev/null || true); printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}/scripts/helpers/octo-model-config.sh" disable codex --session
+"${OCTOPUS_PLUGIN_ROOT:-$(_r=$(command -v octopus >/dev/null 2>&1 && octopus root 2>/dev/null || true); printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}/scripts/helpers/octo-model-config.sh" allow claude agy --session
+"${OCTOPUS_PLUGIN_ROOT:-$(_r=$(command -v octopus >/dev/null 2>&1 && octopus root 2>/dev/null || true); printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}/scripts/helpers/octo-model-config.sh" clear-allowlist --session
 ```
 
 Explain that `OCTO_ALLOWED_PROVIDERS` still wins when it is set in the shell environment.
@@ -519,7 +519,7 @@ AskUserQuestion({
 
 ## CLI-STYLE EXECUTION CONTRACT (for direct arguments)
 
-When invoked WITH arguments (e.g., `/octo:model-config codex gpt-6.2-sol`), skip the interactive flow and execute directly:
+When invoked WITH arguments (e.g., `/octo-model-config codex gpt-6.2-sol`), skip the interactive flow and execute directly:
 
 1. **Parse arguments** to determine action:
    - `show phases` → Display formatted phase routing table

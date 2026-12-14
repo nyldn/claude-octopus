@@ -22,7 +22,7 @@ from pathlib import Path
 MAX_INPUT = 1024 * 1024
 FLOW_VERSION = 1
 KEY_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
-HOSTS = {"claude", "codex"}
+HOSTS = {"claude", "codex", "factory"}
 FLOWS = {"host-only", "one-provider", "advanced"}
 STAGES = {"selected", "awaiting-human", "rechecked", "verified"}
 MAX_NESTING = 64

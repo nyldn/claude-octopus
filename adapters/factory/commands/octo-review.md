@@ -3,7 +3,7 @@ description: "Enhanced multi-LLM review with inline PR comments — escalation p
 disable-model-invocation: true
 ---
 
-# /octo:review
+# /octo-review
 
 Load `skills/blocks/engineering-method-selection.md` from the installed plugin
 and apply only the methods relevant to this task. Preserve this entry point's
@@ -12,7 +12,7 @@ do not invoke the current command recursively or add provider calls from a seat.
 
 ## MANDATORY COMPLIANCE — DO NOT SKIP
 
-**When the user explicitly invokes `/octo:review`, you MUST execute the enhanced multi-provider review workflow below.** You are PROHIBITED from substituting Claude-native `/review`, direct reading, or a single-model review unless the user changes commands.
+**When the user explicitly invokes `/octo-review`, you MUST execute the enhanced multi-provider review workflow below.** You are PROHIBITED from substituting Claude-native `/review`, direct reading, or a single-model review unless the user changes commands.
 
 ## Positioning
 
@@ -22,11 +22,11 @@ Three review entry points coexist in Claude Code v2.1.111+ — pick the right on
 |---|---|---|---|
 | Claude-native `/review` | Single-turn, current diff | Claude only | Ordinary review, one perspective suffices |
 | `/ultrareview` (CC v2.1.111+) | Cloud, parallel multi-agent | Claude parallelism | Pre-merge PR review without leaving CC |
-| `/octo:review` (this) | Multi-LLM, inline PR comments | Claude + available providers | Provider diversity, adversarial cross-check, stricter escalation |
+| `/octo-review` (this) | Multi-LLM, inline PR comments | Claude + available providers | Provider diversity, adversarial cross-check, stricter escalation |
 
-Use `/octo:review` when the user explicitly wants enhanced multi-LLM review, multiple model opinions, provider diversity, or stricter escalation workflows. If CC v2.1.111+ and the user just says "review this", prefer `/ultrareview` unless provider diversity is specifically requested.
+Use `/octo-review` when the user explicitly wants enhanced multi-LLM review, multiple model opinions, provider diversity, or stricter escalation workflows. If CC v2.1.111+ and the user just says "review this", prefer `/ultrareview` unless provider diversity is specifically requested.
 
-When the user invokes this command (e.g., `/octo:review <arguments>`):
+When the user invokes this command (e.g., `/octo-review <arguments>`):
 
 **MANDATORY: Before displaying the banner or starting the review, use the Bash tool to check provider availability:**
 
@@ -114,7 +114,7 @@ Providers:
 
 **Determine mode based on session autonomy:**
 
-If `AUTONOMY_MODE` env var is `autonomous`, or session is running headlessly, or `OCTOPUS_WORKFLOW_PHASE` is set (indicating a pipeline context like `/octo:develop` or `/octo:embrace`), skip Q&A and auto-infer with ALL focus areas:
+If `AUTONOMY_MODE` env var is `autonomous`, or session is running headlessly, or `OCTOPUS_WORKFLOW_PHASE` is set (indicating a pipeline context like `/octo-develop` or `/octo-embrace`), skip Q&A and auto-infer with ALL focus areas:
 1. Run `git diff --cached` — if non-empty, `target=staged`
 2. Run `gh pr view --json number` — if open PR exists, set `target=<pr_number>`
 3. Otherwise `target=working-tree`
@@ -196,7 +196,7 @@ If the user includes `fresh` in the command text, do not treat it as a file path
 ## Step 2.5: Ensure plugin root is resolvable (run via Bash tool)
 
 ```bash
-OCTO_ROOT="${OCTOPUS_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}"
+OCTO_ROOT="${OCTOPUS_PLUGIN_ROOT:-$(_r=$(command -v octopus >/dev/null 2>&1 && octopus root 2>/dev/null || true); printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}"
 if [[ ! -x "$OCTO_ROOT/scripts/orchestrate.sh" ]]; then
   helper="$OCTO_ROOT/scripts/helpers/ensure-plugin-root.sh"
   if [[ ! -x "$helper" ]]; then
@@ -207,27 +207,27 @@ fi
 test -x "$OCTO_ROOT/scripts/orchestrate.sh" && echo "plugin-root:ok" || echo "plugin-root:missing"
 ```
 
-If the output is `plugin-root:missing`, stop and ask the user to run `/octo:setup`.
+If the output is `plugin-root:missing`, stop and ask the user to run `/octo-setup`.
 
 ## Step 3: Execute Review Pipeline
 
 Run via Bash tool:
 
 ```bash
-"${OCTOPUS_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}/scripts/orchestrate.sh" code-review '<profile-json>'
+"${OCTOPUS_PLUGIN_ROOT:-$(_r=$(command -v octopus >/dev/null 2>&1 && octopus root 2>/dev/null || true); printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}/scripts/orchestrate.sh" code-review '<profile-json>'
 ```
 
 Where `<profile-json>` is the JSON profile built in Step 2.
 
 The pipeline runs 3 rounds (parallel fleet → verification → synthesis) and outputs findings. If a PR is open and publish is not "never", it offers to post inline comments.
 
-Round-aware PR history is enabled automatically for open PR reviews. Local state is stored at `~/.claude-octopus/pr-state/<host>/<owner>/<repo>/<pr>.json` and is used to show addressed, persistent, new, and regressed finding counts across repeated `/octo:review` runs. Set `OCTOPUS_PR_HISTORY=0` before invoking the command to disable all history reads and writes.
+Round-aware PR history is enabled automatically for open PR reviews. Local state is stored at `~/.claude-octopus/pr-state/<host>/<owner>/<repo>/<pr>.json` and is used to show addressed, persistent, new, and regressed finding counts across repeated `/octo-review` runs. Set `OCTOPUS_PR_HISTORY=0` before invoking the command to disable all history reads and writes.
 
 Each review also writes a local proof packet under `~/.claude-octopus/runs/<run-id>/`. Inside Claude Code the run id starts with the session id, followed by the workflow, a timestamp and the process id, so parallel or back-to-back reviews in one session keep separate packets. Set `OCTOPUS_PROOF_RUN_ID` to choose the run id yourself. The packet includes `state.json`, `proof.jsonl`, `summary.md`, findings artifacts, and provider substitution records so review claims can be checked after the chat scroll is gone. Set `OCTOPUS_PROOF_PACKET=0` to disable proof packet writes.
 
-If a project already has `graphify-out/GRAPH_REPORT.md`, `/octo:review` also passes a compact Graphify companion context into the reviewer prompt as an orientation map. This is passive: Octopus does not build or refresh the graph during review, and `OCTOPUS_GRAPHIFY=0` disables the injection.
+If a project already has `graphify-out/GRAPH_REPORT.md`, `/octo-review` also passes a compact Graphify companion context into the reviewer prompt as an orientation map. This is passive: Octopus does not build or refresh the graph during review, and `OCTOPUS_GRAPHIFY=0` disables the injection.
 
-## What `/octo:review` checks
+## What `/octo-review` checks
 
 - Correctness: logic bugs, edge cases, regressions, unreachable code
 - Security: OWASP Top 10, injection, auth flaws, data exposure (Antigravity specialist)
@@ -238,7 +238,7 @@ If a project already has `graphify-out/GRAPH_REPORT.md`, `/octo:review` also pas
 
 ## REVIEW.md support
 
-Add a `REVIEW.md` file to your repository root to guide what `/octo:review` flags.
+Add a `REVIEW.md` file to your repository root to guide what `/octo-review` flags.
 Drop-in compatible with Claude Code's managed Code Review service.
 
 ```markdown

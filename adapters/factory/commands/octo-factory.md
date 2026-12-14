@@ -9,9 +9,9 @@ disable-model-invocation: true
 
 ### MANDATORY COMPLIANCE — DO NOT SKIP
 
-**When the user explicitly invokes `/octo:factory` and confirms the cost, you MUST execute the orchestrated factory pipeline below.** You are PROHIBITED from replacing the pipeline with a direct Claude-only implementation.
+**When the user explicitly invokes `/octo-factory` and confirms the cost, you MUST execute the orchestrated factory pipeline below.** You are PROHIBITED from replacing the pipeline with a direct Claude-only implementation.
 
-When the user invokes this command (e.g., `/octo:factory --spec <path>`):
+When the user invokes this command (e.g., `/octo-factory --spec <path>`):
 
 ### Step 1: Ask Clarifying Questions
 
@@ -31,7 +31,7 @@ Yes with --ci.
 ### Step 1.5: Ensure plugin root is resolvable (run via Bash tool)
 
 ```bash
-OCTO_ROOT="${OCTOPUS_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}"
+OCTO_ROOT="${OCTOPUS_PLUGIN_ROOT:-$(_r=$(command -v octopus >/dev/null 2>&1 && octopus root 2>/dev/null || true); printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}"
 if [[ ! -x "$OCTO_ROOT/scripts/orchestrate.sh" ]]; then
   helper="$OCTO_ROOT/scripts/helpers/ensure-plugin-root.sh"
   if [[ ! -x "$helper" ]]; then
@@ -42,7 +42,7 @@ fi
 test -x "$OCTO_ROOT/scripts/orchestrate.sh" && echo "plugin-root:ok" || echo "plugin-root:missing"
 ```
 
-If the output is `plugin-root:missing`, stop and ask the user to run `/octo:setup`.
+If the output is `plugin-root:missing`, stop and ask the user to run `/octo-setup`.
 
 ### Step 2: Check Provider Availability & Display Banner
 
@@ -153,7 +153,7 @@ case "${FACTORY_COST_APPROVAL:-}" in
     *) printf '%s\n' 'Factory requires explicit cost approval.' >&2; exit 1 ;;
 esac
 OCTOPUS_FACTORY_SHOW_EVIDENCE=true \
-    "${OCTOPUS_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}/scripts/orchestrate.sh" "${factory_args[@]}"
+    "${OCTOPUS_PLUGIN_ROOT:-$(_r=$(command -v octopus >/dev/null 2>&1 && octopus root 2>/dev/null || true); printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}/scripts/orchestrate.sh" "${factory_args[@]}"
 ```
 
 Append optional flags to `factory_args` before dispatch when requested:
@@ -194,4 +194,4 @@ Present to the user:
 - **Verdict levels:** PASS (>= target), WARN (>= target - 0.05), FAIL (< target - 0.05)
 - **Artifacts:** `.octo/factory/<run-id>/` contains all intermediate files
 - **Not for:** Simple bug fixes, code review only, tasks without a clear specification
-- **Related commands:** `/octo:spec` (create NLSpec), `/octo:embrace` (manual 4-phase workflow)
+- **Related commands:** `/octo-spec` (create NLSpec), `/octo-embrace` (manual 4-phase workflow)

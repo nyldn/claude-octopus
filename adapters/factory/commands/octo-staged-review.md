@@ -9,7 +9,7 @@ disable-model-invocation: true
 
 ### MANDATORY COMPLIANCE — DO NOT SKIP
 
-**When the user explicitly invokes `/octo:staged-review`, you MUST execute the structured workflow below.** You are PROHIBITED from doing the task directly, skipping the review phases, or deciding the task is "too simple" for this workflow. The user chose this command deliberately — respect that choice.
+**When the user explicitly invokes `/octo-staged-review`, you MUST execute the structured workflow below.** You are PROHIBITED from doing the task directly, skipping the review phases, or deciding the task is "too simple" for this workflow. The user chose this command deliberately — respect that choice.
 
 ### EXECUTION MECHANISM — NON-NEGOTIABLE
 
@@ -26,7 +26,7 @@ disable-model-invocation: true
 
 ---
 
-When the user invokes this command (e.g., `/octo:staged-review` or `/octo:staged-review src/auth/`):
+When the user invokes this command (e.g., `/octo-staged-review` or `/octo-staged-review src/auth/`):
 
 ## Step 0: Detect governed-workflow mode (skip interactive prompts)
 
@@ -63,12 +63,12 @@ AskUserQuestion({
 })
 ```
 
-If invoked with arguments (e.g., `/octo:staged-review src/auth/`), use that path directly and skip the question.
+If invoked with arguments (e.g., `/octo-staged-review src/auth/`), use that path directly and skip the question.
 
 ## Step 2: Execute Staged Review
 
 Read and follow the full skill instructions from:
-`${OCTOPUS_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}/.claude/skills/skill-staged-review/SKILL.md`
+`${OCTOPUS_PLUGIN_ROOT:-$(_r=$(command -v octopus >/dev/null 2>&1 && octopus root 2>/dev/null || true); printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}/.claude/skills/skill-staged-review/SKILL.md`
 
 The skill runs two stages:
 1. **Stage 1** (Spec Compliance) — Validate against intent contract
@@ -91,7 +91,7 @@ AskUserQuestion({
       multiSelect: false,
       options: [
         {label: "Fix blocking issues", description: "Address the issues flagged in the review"},
-        {label: "Run /octo:review", description: "Follow up with full multi-LLM review"},
+        {label: "Run /octo-review", description: "Follow up with full multi-LLM review"},
         {label: "Post to PR", description: "Post the review findings to the open PR"},
         {label: "Done", description: "No further action needed"}
       ]
@@ -102,9 +102,9 @@ AskUserQuestion({
 
 ## Related Commands
 
-- `/octo:review` — Expert multi-LLM code review with inline PR comments
-- `/octo:deliver` — Full delivery phase with validation and testing
-- `/octo:develop` — Development phase with quality gates
+- `/octo-review` — Expert multi-LLM code review with inline PR comments
+- `/octo-deliver` — Full delivery phase with validation and testing
+- `/octo-develop` — Development phase with quality gates
 
 ## Validation Gates
 

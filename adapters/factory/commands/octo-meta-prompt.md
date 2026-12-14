@@ -3,7 +3,7 @@ description: "[advanced] Generate an optimized prompt for any task using meta-pr
 disable-model-invocation: true
 ---
 
-# /octo:meta-prompt
+# /octo-meta-prompt
 
 **Your first output line MUST be:** `🐙 Octopus Meta-Prompt`
 
@@ -11,8 +11,8 @@ Generate well-structured, verifiable prompts using proven meta-prompting techniq
 
 **Usage:**
 ```
-/octo:meta-prompt
-/octo:meta-prompt [task description]
+/octo-meta-prompt
+/octo-meta-prompt [task description]
 ```
 
 **What it does:**
@@ -35,7 +35,7 @@ Generate well-structured, verifiable prompts using proven meta-prompting techniq
 
 **Example:**
 ```
-/octo:meta-prompt create a code review checklist
+/octo-meta-prompt create a code review checklist
 
 → What is the main goal?
 → What's the expected output?

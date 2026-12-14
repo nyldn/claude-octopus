@@ -1,5 +1,5 @@
 ---
-description: "[deprecated -> /octo:model-config cost-mode standard] Switch Octopus model routing to the configured standard tier"
+description: "[deprecated -> /octo-model-config cost-mode standard] Switch Octopus model routing to the configured standard tier"
 disable-model-invocation: true
 allowed-tools: Bash
 ---
@@ -9,15 +9,15 @@ allowed-tools: Bash
 **Your first output line MUST be:** `🐙 Octopus Cost Mode: Standard`
 
 This compatibility command selects the Standard option from
-`/octo:model-config`. It remains supported as a shortcut (scheduled for removal in v11.36.0 or later).
+`/octo-model-config`. It remains supported as a shortcut (scheduled for removal in v11.36.0 or later).
 
 Run this command with the Bash tool:
 
 ```bash
-OCTO_ROOT="${OCTOPUS_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}"
+OCTO_ROOT="${OCTOPUS_PLUGIN_ROOT:-$(_r=$(command -v octopus >/dev/null 2>&1 && octopus root 2>/dev/null || true); printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}"
 helper="$OCTO_ROOT/scripts/helpers/octo-model-config.sh"
 if [[ ! -x "$helper" ]]; then
-  echo "ERROR: Claude Octopus model-config helper is unavailable. Run /octo:setup." >&2
+  echo "ERROR: Claude Octopus model-config helper is unavailable. Run /octo-setup." >&2
   exit 1
 fi
 "$helper" cost-mode standard &&

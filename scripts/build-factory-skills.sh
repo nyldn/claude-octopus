@@ -37,7 +37,8 @@ fi
 # parent, which would redirect generated output outside the checkout.
 assert_no_symlink_components() {
   local rel_path
-  for rel_path in adapters adapters/factory adapters/factory/.factory-plugin \
+  for rel_path in skills codex-skills portable-skills \
+      adapters adapters/factory adapters/factory/.factory-plugin \
       adapters/factory/skills adapters/factory/commands adapters/factory/droids \
       .cursor-plugin .cursor-plugin/commands agents agents/droids; do
     if [[ -L "$PLUGIN_ROOT/$rel_path" ]]; then
@@ -365,26 +366,77 @@ fi
 # CLAUDE_PLUGIN_ROOT and DROID_PLUGIN_ROOT to its cached copy of this package,
 # which has no scripts/, so Factory commands resolve the separate local runtime.
 
-FACTORY_RUNTIME_ROOT='${OCTOPUS_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}'
+FACTORY_RUNTIME_ROOT='${OCTOPUS_PLUGIN_ROOT:-$(_r=$(command -v octopus >/dev/null 2>&1 && octopus root 2>/dev/null || true); printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}'
 FACTORY_FORBIDDEN_ROOT_RE='\$\{CLAUDE_PLUGIN_ROOT(\}|:-\$\{)|\$\{?CLAUDE_PLUGIN_ROOT[^[:space:]]*/(scripts|\.claude)/'
 
 generate_factory_commands() {
-  local src_dir="$1" dest_dir="$2" src
+  local src_dir="$1" dest_dir="$2"
   rm -rf "$dest_dir"
   mkdir -p "$dest_dir"
-  for src in "$src_dir"/*.md; do
-    [[ -f "$src" ]] || continue
-    sed -E \
-      -e 's@\$\{CLAUDE_PLUGIN_ROOT:-\$\{CODEX_PLUGIN_ROOT:-\$\{OCTO_ROOT:-\$\{HOME\}/\.claude-octopus/plugin\}\}\}@'"$FACTORY_RUNTIME_ROOT"'@g' \
-      -e 's@\$\{CLAUDE_PLUGIN_ROOT:-\$\{CODEX_PLUGIN_ROOT:-\$\{HOME\}/\.claude-octopus/plugin\}\}@'"$FACTORY_RUNTIME_ROOT"'@g' \
-      -e 's@\$\{CLAUDE_PLUGIN_ROOT:-\$\{CODEX_PLUGIN_ROOT:-\}\}@'"$FACTORY_RUNTIME_ROOT"'@g' \
-      -e 's@\$\{CLAUDE_PLUGIN_ROOT\}@'"$FACTORY_RUNTIME_ROOT"'@g' \
-      -e 's@\$CLAUDE_PLUGIN_ROOT/@'"$FACTORY_RUNTIME_ROOT"'/@g' \
-      -e 's@from `CLAUDE_PLUGIN_ROOT`, then `CODEX_PLUGIN_ROOT`,@from `OCTOPUS_PLUGIN_ROOT`,@' \
-      -e 's@If `CLAUDE_PLUGIN_ROOT` is unset, use `@Use `@' \
-      -e 's#echo "Octopus installation not found\. Reinstall octo@nyldn-plugins, then run /octo:setup again\."#echo "Octopus runtime not found. Install Claude Octopus at ~/.claude-octopus/plugin (or set OCTOPUS_PLUGIN_ROOT / put octopus on PATH), then run /octo-setup again."#' \
-      "$src" > "$dest_dir/$(basename "$src")"
-  done
+  if ! command -v python3 >/dev/null 2>&1; then
+    log ERROR "python3 is required to generate Factory commands"
+    exit 1
+  fi
+  FACTORY_RUNTIME_ROOT="$FACTORY_RUNTIME_ROOT" python3 - "$src_dir" "$dest_dir" <<'PY'
+import os
+import pathlib
+import re
+import sys
+
+src_dir = pathlib.Path(sys.argv[1])
+dest_dir = pathlib.Path(sys.argv[2])
+runtime_root = os.environ["FACTORY_RUNTIME_ROOT"]
+
+src_files = sorted(p for p in src_dir.glob("*.md") if p.is_file())
+installed_cmds = {
+    p.stem[len("octo-"):]
+    for p in src_files
+    if p.stem.startswith("octo-")
+}
+
+root_replacements = (
+    ("${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${OCTO_ROOT:-${HOME}/.claude-octopus/plugin}}}", runtime_root),
+    ("${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}", runtime_root),
+    ("${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-}}", runtime_root),
+    ("${CLAUDE_PLUGIN_ROOT}", runtime_root),
+    ("$CLAUDE_PLUGIN_ROOT/", f"{runtime_root}/"),
+)
+
+cmd_re = re.compile(r"/octo:([a-z][a-z0-9-]*)(?![a-z0-9-])")
+
+def rewrite_cmd(match: re.Match) -> str:
+    name = match.group(1)
+    if name == "skill-doctor" and "doctor" in installed_cmds:
+        return "/octo-doctor"
+    if name in installed_cmds:
+        return f"/octo-{name}"
+    return match.group(0)
+
+for src in src_files:
+    text = src.read_text(encoding="utf-8")
+    for old, new in root_replacements:
+        text = text.replace(old, new)
+    text = text.replace(
+        "from `CLAUDE_PLUGIN_ROOT`, then `CODEX_PLUGIN_ROOT`,",
+        "from `OCTOPUS_PLUGIN_ROOT`, `octopus root`,",
+    )
+    text = text.replace("If `CLAUDE_PLUGIN_ROOT` is unset, use `", "Use `")
+    text = cmd_re.sub(rewrite_cmd, text)
+    if src.name == "octo-setup.md":
+        text = text.replace(
+            'echo "Octopus installation not found. Reinstall octo@nyldn-plugins, then run /octo-setup again."',
+            'echo "Octopus runtime not found. Install Claude Octopus at ~/.claude-octopus/plugin (or set OCTOPUS_PLUGIN_ROOT / put octopus on PATH), then run /octo-setup again."',
+        )
+        text = text.replace(
+            'echo "Octopus installation not found. Reinstall octo@nyldn-plugins, then run /octo:setup again."',
+            'echo "Octopus runtime not found. Install Claude Octopus at ~/.claude-octopus/plugin (or set OCTOPUS_PLUGIN_ROOT / put octopus on PATH), then run /octo-setup again."',
+        )
+        text = text.replace("\n  SETUP_HOST=claude\n", "\n  SETUP_HOST=factory\n")
+        text = text.replace("in Claude Code", "in Factory Droid")
+        text = text.replace("inside Claude Code", "inside Factory Droid")
+        text = text.replace("inside\nClaude Code", "inside\nFactory Droid")
+    (dest_dir / src.name).write_text(text, encoding="utf-8")
+PY
   if grep -REl "$FACTORY_FORBIDDEN_ROOT_RE" "$dest_dir" >&2; then
     log ERROR "Factory commands above still resolve the runtime from CLAUDE_PLUGIN_ROOT"
     exit 1

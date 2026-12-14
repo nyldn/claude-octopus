@@ -7,7 +7,7 @@ disable-model-invocation: true
 
 ## Instructions
 
-When the user invokes `/octo:guard <directory>`, activate both careful mode and freeze mode in a single command.
+When the user invokes `/octo-guard <directory>`, activate both careful mode and freeze mode in a single command.
 
 ### Activation
 
@@ -16,7 +16,7 @@ Resolve the active installation and use its session-state helper. Replace
 omit that argument when only careful mode was requested.
 
 ```bash
-OCTO_ROOT="${OCTOPUS_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}"
+OCTO_ROOT="${OCTOPUS_PLUGIN_ROOT:-$(_r=$(command -v octopus >/dev/null 2>&1 && octopus root 2>/dev/null || true); printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}"
 bash "$OCTO_ROOT/scripts/helpers/guard-state.sh" guard-on "<directory>"
 ```
 
@@ -36,9 +36,9 @@ This is the recommended safety configuration for focused work in sensitive codeb
 ### Usage
 
 ```
-/octo:guard src/auth
-/octo:guard ./packages/core
-/octo:guard /absolute/path/to/module
+/octo-guard src/auth
+/octo-guard ./packages/core
+/octo-guard /absolute/path/to/module
 ```
 
 After activation, confirm to the user:
@@ -47,7 +47,7 @@ After activation, confirm to the user:
 🛡️ Guard mode activated:
    ⚠️ Careful: Destructive commands require confirmation
    🔒 Freeze: Edits restricted to <resolved-path>
-   Use /octo:unfreeze to remove edit restriction.
+   Use /octo-unfreeze to remove edit restriction.
 ```
 
 ### Argument Required
@@ -56,7 +56,7 @@ If invoked without a directory argument, activate only careful mode and ask abou
 
 ```
 ⚠️ Careful mode activated (destructive command warnings).
-Which directory should I restrict edits to? Example: /octo:guard src/auth
+Which directory should I restrict edits to? Example: /octo-guard src/auth
 ```
 
 ## When to Use
@@ -67,6 +67,6 @@ Which directory should I restrict edits to? Example: /octo:guard src/auth
 
 ## See Also
 
-- `/octo:careful` — Activate only destructive command warnings
-- `/octo:freeze` — Activate only edit boundary enforcement
-- `/octo:unfreeze` — Remove freeze restriction
+- `/octo-careful` — Activate only destructive command warnings
+- `/octo-freeze` — Activate only edit boundary enforcement
+- `/octo-unfreeze` — Remove freeze restriction

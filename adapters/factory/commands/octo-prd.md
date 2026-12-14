@@ -5,7 +5,7 @@ disable-model-invocation: true
 
 ### MANDATORY COMPLIANCE — DO NOT SKIP
 
-**When the user explicitly invokes `/octo:prd`, you MUST follow the orchestrated PRD workflow below.** You are PROHIBITED from writing the PRD directly without the required clarification, research, scoring, and `orchestrate.sh` steps.
+**When the user explicitly invokes `/octo-prd`, you MUST follow the orchestrated PRD workflow below.** You are PROHIBITED from writing the PRD directly without the required clarification, research, scoring, and `orchestrate.sh` steps.
 
 ### EXECUTION MECHANISM — NON-NEGOTIABLE
 
@@ -59,7 +59,7 @@ Bash invocation as this block.
 ```bash
 (
   : "${PRD_FEATURE:?Set PRD_FEATURE to the clarified feature}"
-  OCTO_ROOT="${OCTOPUS_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}"
+  OCTO_ROOT="${OCTOPUS_PLUGIN_ROOT:-$(_r=$(command -v octopus >/dev/null 2>&1 && octopus root 2>/dev/null || true); printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}"
   OCTO_ROOT=$(cd -- "$OCTO_ROOT" && pwd -P) || exit 1
   if ! command -v codex >/dev/null 2>&1 && ! command -v agy >/dev/null 2>&1; then
     exit 1
@@ -143,7 +143,7 @@ Include these sections:
 **If an external provider is available, dispatch through Octopus routing:**
 
 ```bash
-OCTO_ROOT="${OCTOPUS_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}"
+OCTO_ROOT="${OCTOPUS_PLUGIN_ROOT:-$(_r=$(command -v octopus >/dev/null 2>&1 && octopus root 2>/dev/null || true); printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}"
 review_provider=""
 command -v codex >/dev/null 2>&1 && review_provider="codex"
 [[ -z "$review_provider" ]] && command -v agy >/dev/null 2>&1 && review_provider="agy"

@@ -3,13 +3,13 @@ description: "Start a creative thought partner brainstorming session"
 disable-model-invocation: true
 ---
 
-# /octo:brainstorm
+# /octo-brainstorm
 
 ## INSTRUCTIONS FOR CLAUDE
 
 ### MANDATORY COMPLIANCE — DO NOT SKIP
 
-When the user invokes `/octo:brainstorm`, reuse an explicitly supplied Solo or Multi-AI mode. Ask the mode question only when that choice is missing or contradictory. Do not infer provider spending approval from an unrelated answer.
+When the user invokes `/octo-brainstorm`, reuse an explicitly supplied Solo or Multi-AI mode. Ask the mode question only when that choice is missing or contradictory. Do not infer provider spending approval from an unrelated answer.
 
 ---
 
@@ -150,15 +150,15 @@ the fixed heredoc so their lines cannot terminate it.
 # Runs under bash even when the host shell is zsh.
 export TOPIC='[TOPIC]'
 if [ -n "${BASH_VERSION:-}" ]; then eval "$(cat)"; else env "OCTO_ALLOWED_PROVIDERS=${OCTO_ALLOWED_PROVIDERS:-}" bash -c "$(cat)"; fi <<'OCTO_BASH'
-ORCH="${OCTOPUS_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}/scripts/orchestrate.sh"
+ORCH="${OCTOPUS_PLUGIN_ROOT:-$(_r=$(command -v octopus >/dev/null 2>&1 && octopus root 2>/dev/null || true); printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}/scripts/orchestrate.sh"
 [[ -x "$ORCH" ]] || { echo "Octopus orchestrator not found: $ORCH"; exit 1; }
 ORCH_HELP="$("$ORCH" help --full 2>&1 || true)"
 printf '%s\n' "$ORCH_HELP" | grep -c 'spawn <agent>' >/dev/null || { echo "Octopus orchestrator does not expose spawn"; exit 1; }
 
 RUN_DIR="$(mktemp -d "${TMPDIR:-/tmp}/octopus-brainstorm.XXXXXX")"
 trap 'rm -rf "$RUN_DIR"' EXIT
-CONSULTATIVE_LIB="${OCTOPUS_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}/scripts/lib/consultative-advisors.sh"
-ADVISOR_SELECTOR="${OCTOPUS_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}/scripts/helpers/select-fleet-advisors.sh"
+CONSULTATIVE_LIB="${OCTOPUS_PLUGIN_ROOT:-$(_r=$(command -v octopus >/dev/null 2>&1 && octopus root 2>/dev/null || true); printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}/scripts/lib/consultative-advisors.sh"
+ADVISOR_SELECTOR="${OCTOPUS_PLUGIN_ROOT:-$(_r=$(command -v octopus >/dev/null 2>&1 && octopus root 2>/dev/null || true); printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}/scripts/helpers/select-fleet-advisors.sh"
 source "$CONSULTATIVE_LIB" || exit 1
 HOST_CLAUDE_ALLOWED=false
 HOST_ADVISOR_SUCCESS=0
@@ -221,7 +221,7 @@ starts with no variables from earlier blocks, so fill in its two export lines:
 export SUCCESSFUL_EXTERNAL_ADVISORS='[SUCCESSFUL_EXTERNAL_ADVISORS printed by the launch block]'
 export HOST_ADVISOR_SUCCESS='[1 if the host advisor completed with usable output, else 0]'
 if [ -n "${BASH_VERSION:-}" ]; then eval "$(cat)"; else env "OCTO_ALLOWED_PROVIDERS=${OCTO_ALLOWED_PROVIDERS:-}" bash -c "$(cat)"; fi <<'OCTO_BASH'
-source "${OCTOPUS_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}/scripts/lib/consultative-advisors.sh" || exit 1
+source "${OCTOPUS_PLUGIN_ROOT:-$(_r=$(command -v octopus >/dev/null 2>&1 && octopus root 2>/dev/null || true); printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}/scripts/lib/consultative-advisors.sh" || exit 1
 if ! octo_consultative_provider_count_is_sufficient \
     "$SUCCESSFUL_EXTERNAL_ADVISORS" "$HOST_ADVISOR_SUCCESS"; then
   echo "Team brainstorm requires two successful, allowlisted providers." >&2

@@ -110,10 +110,12 @@ READINESS_CONTRACT_HELPER="${OCTO_ROOT}/scripts/helpers/readiness-contract.py"
   echo "Octopus setup helpers are unavailable. Reinstall the plugin, then retry."
   exit 1
 }
-if [[ -n "${CODEX_THREAD_ID:-}${CODEX_SANDBOX:-}" ]]; then
+if [[ -n "${DROID_PLUGIN_ROOT:-}" ]]; then
+  SETUP_HOST=factory
+elif [[ -n "${CODEX_THREAD_ID:-}${CODEX_SANDBOX:-}" ]]; then
   SETUP_HOST=codex
 else
-  SETUP_HOST=claude
+  SETUP_HOST=factory
 fi
 SETUP_ROOT="$(cd "$OCTO_ROOT" && pwd -P)"
 SETUP_RECEIPT="$(jq -cn --arg host "$SETUP_HOST" --arg root "$SETUP_ROOT" \
@@ -178,7 +180,7 @@ SETUP_FLOW="$(jq -r '.record.flow // ""' <<<"$SETUP_RECEIPT")"
 SETUP_PROVIDER="$(jq -r '.record.provider // ""' <<<"$SETUP_RECEIPT")"
 if ! READINESS_JSON="$(setup_readiness_capture 2>/dev/null)"; then
   setup_invalidate_existing initial-readiness-check-failed || exit $?
-  echo "Provider readiness check failed or returned invalid data. Run /octo:skill-doctor in Claude Code or 'octopus doctor providers --json' in a shell."
+  echo "Provider readiness check failed or returned invalid data. Run /octo-doctor in Factory Droid or 'octopus doctor providers --json' in a shell."
   exit 1
 fi
 
@@ -292,7 +294,7 @@ When the provider is not yet available, show its `remediation` and the exact
 proposed command or file change, then ask for confirmation before running it.
 Authentication commands that open a browser must be run by the user in their
 shell; remote sessions must never launch them automatically. EOF or cancellation
-leaves the failed recheck incomplete and prints a `/octo:setup` resume
+leaves the failed recheck incomplete and prints a `/octo-setup` resume
 instruction.
 
 After the selected provider is configured, rerun the shared static check and
@@ -302,7 +304,7 @@ record its fresh result before deciding whether setup can continue:
 if [[ "$SETUP_FLOW" == one-provider ]]; then
   if ! READINESS_JSON="$(setup_readiness_capture 2>/dev/null)"; then
     setup_fail_recheck readiness-check-failed || exit $?
-    echo "Provider readiness check failed or returned invalid data. Run /octo:skill-doctor in Claude Code or 'octopus doctor providers --json' in a shell."
+    echo "Provider readiness check failed or returned invalid data. Run /octo-doctor in Factory Droid or 'octopus doctor providers --json' in a shell."
     exit 1
   fi
 
@@ -393,7 +395,7 @@ setup_record verified "$SETUP_VERIFICATION" >/dev/null || exit $?
 LEGACY_REQUEST='{"schema_version":1,"action":"legacy-update","key":"setup_complete","value":true}'
 printf '%s\n' "$LEGACY_REQUEST" |
   python3 "$SETUP_STATE_HELPER" --input - >/dev/null || {
-    echo "Local verification passed, but setup completion was not persisted. Resume with /octo:setup."
+    echo "Local verification passed, but setup completion was not persisted. Resume with /octo-setup."
     exit 1
   }
 jq -e '.setup_complete == true' "${HOME}/.claude-octopus/user-config.json" >/dev/null || {
@@ -435,14 +437,14 @@ Finish with exactly this quick-start block:
 Next commands:
 
 ```text
-/octo:auto "describe your task"
-/octo:skill-doctor
-/octo:setup
+/octo-auto "describe your task"
+/octo-doctor
+/octo-setup
 ```
 
-`/octo:auto` routes a task, `/octo:guide` helps choose an installed command,
-and `/octo:skill-doctor` diagnoses plugin skills inside
-Claude Code, and `/octo:setup` returns here. From a shell, use `octopus doctor`
+`/octo-auto` routes a task, `/octo-guide` helps choose an installed command,
+and `/octo-doctor` diagnoses plugin skills inside
+Factory Droid, and `/octo-setup` returns here. From a shell, use `octopus doctor`
 for environment diagnostics.
 
 ## Advanced setup
@@ -458,7 +460,7 @@ AskUserQuestion({
     header: "Advanced",
     multiSelect: false,
     options: [
-      {label: "Models and routing", description: "Open /octo:model-config or adjust routing, cost mode, and project tier."},
+      {label: "Models and routing", description: "Open /octo-model-config or adjust routing, cost mode, and project tier."},
       {label: "Developer tools", description: "Configure RTK, Graphify, or the optional memory companion."},
       {label: "Automation", description: "Configure scheduler behavior, remote-session defaults, or prompt caching."}
     ]
@@ -468,7 +470,7 @@ AskUserQuestion({
 
 ### Models and routing
 
-- Use `/octo:model-config` for model overrides.
+- Use `/octo-model-config` for model overrides.
 - Use `octopus profile core|orchestration|full` to control optional context
   hooks. Explain that profiles never disable safety or lifecycle hooks.
 - Explain cost impact before changing cost mode.
@@ -499,5 +501,5 @@ AskUserQuestion({
   their own caching.
 
 After any advanced change, return to the default readiness summary. Use
-`/octo:skill-doctor` inside Claude Code or `octopus doctor` in a shell for
+`/octo-doctor` inside Factory Droid or `octopus doctor` in a shell for
 troubleshooting.

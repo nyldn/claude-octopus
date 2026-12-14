@@ -3,7 +3,7 @@ description: "[advanced] Resume a previous agent by ID — continue an interrupt
 disable-model-invocation: true
 ---
 
-# /octo:resume — Agent Resume
+# /octo-resume — Agent Resume
 
 **Your first output line MUST be:** `🐙 Octopus Agent Resume`
 
@@ -11,7 +11,7 @@ Resume a previously-running Claude agent by ID. Picks up the agent's transcript 
 
 ## MANDATORY COMPLIANCE — DO NOT SKIP
 
-**When the user explicitly invokes `/octo:resume`, you MUST call the `agent-resume` orchestrator path below.** You are PROHIBITED from pretending to resume an agent from memory or starting unrelated fresh work without telling the user.
+**When the user explicitly invokes `/octo-resume`, you MUST call the `agent-resume` orchestrator path below.** You are PROHIBITED from pretending to resume an agent from memory or starting unrelated fresh work without telling the user.
 
 ## Repository feature recovery
 
@@ -20,7 +20,7 @@ Otherwise, inspect portable feature artifacts before looking for saved state
 or a transcript:
 
 ```bash
-OCTO_ROOT="${OCTOPUS_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}"
+OCTO_ROOT="${OCTOPUS_PLUGIN_ROOT:-$(_r=$(command -v octopus >/dev/null 2>&1 && octopus root 2>/dev/null || true); printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}"
 PROJECT_ROOT="$(bash "$OCTO_ROOT/scripts/octo-state.sh" project_root)" || exit 1
 python3 "$OCTO_ROOT/scripts/helpers/feature-contract.py" resume \
     --root "$PROJECT_ROOT" --explicit "<feature directory or spec path, empty when omitted>" || exit 1
@@ -38,7 +38,7 @@ A feature with a spec only resumes planning. A feature with plan/tasks resumes p
 ## Step 1: Get the Agent ID
 
 For transcript continuation, if you don't have the agent ID:
-- Check `/octo:sentinel` output for running agent IDs
+- Check `/octo-sentinel` output for running agent IDs
 - Look in `~/.claude-octopus/results/` for recent result files (filename prefix contains agent type + task ID)
 - The agent ID was shown when the agent was originally spawned
 
@@ -53,7 +53,7 @@ uses the explicit Claude agent ID and requires no Git lookup.
 ```bash
 set -euo pipefail
 
-OCTO_ROOT="${OCTOPUS_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}"
+OCTO_ROOT="${OCTOPUS_PLUGIN_ROOT:-$(_r=$(command -v octopus >/dev/null 2>&1 && octopus root 2>/dev/null || true); printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}"
 if [[ ! -x "$OCTO_ROOT/scripts/orchestrate.sh" ]]; then
   helper="$OCTO_ROOT/scripts/helpers/ensure-plugin-root.sh"
   if [[ ! -x "$helper" ]]; then
@@ -64,7 +64,7 @@ fi
 test -x "$OCTO_ROOT/scripts/orchestrate.sh" && echo "plugin-root:ok" || echo "plugin-root:missing"
 ```
 
-If the output is `plugin-root:missing`, stop and ask the user to run `/octo:setup`.
+If the output is `plugin-root:missing`, stop and ask the user to run `/octo-setup`.
 
 
 For a feature, set `RESUME_PROJECT_ROOT` and `RESUME_SPEC_PATH` in this shell
@@ -72,7 +72,7 @@ from the recovery response. Set `RESUME_FOLLOWUP` if the user gave a follow-up
 prompt.
 
 ```bash
-OCTO_ROOT="${OCTOPUS_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}"
+OCTO_ROOT="${OCTOPUS_PLUGIN_ROOT:-$(_r=$(command -v octopus >/dev/null 2>&1 && octopus root 2>/dev/null || true); printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}"
 resume_args=(agent-resume "${RESUME_PROJECT_ROOT:?Resolve the project root first}/${RESUME_SPEC_PATH:?Resolve the spec path first}")
 if [[ -n "${RESUME_FOLLOWUP:-}" ]]; then
     resume_args+=("$RESUME_FOLLOWUP")
@@ -88,7 +88,7 @@ user has selected `--timeout 0` and the host offers `SendMessage`. If either
 requirement is missing, report why continuation stopped.
 
 ```bash
-OCTO_ROOT="${OCTOPUS_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}"
+OCTO_ROOT="${OCTOPUS_PLUGIN_ROOT:-$(_r=$(command -v octopus >/dev/null 2>&1 && octopus root 2>/dev/null || true); printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}"
 resume_args=(--timeout 0 agent-resume "${RESUME_AGENT_ID:?Supply the Claude agent ID}")
 if [[ -n "${RESUME_FOLLOWUP:-}" ]]; then
     resume_args+=("$RESUME_FOLLOWUP")
@@ -108,8 +108,8 @@ the host accepted the message or returned an error.
 - Agent must have been a Claude agent (not an external CLI agent — those don't support transcripts)
 - CC v2.1.77+: Resume uses `SendMessage` (auto-resumes stopped agents). The `Agent(resume:)` parameter was removed in v2.1.77.
 
-Run `/octo:skill-doctor` to verify that the required flags are active.
+Run `/octo-doctor` to verify that the required flags are active.
 
 ## Fallback
 
-If continuation is not supported, spawn a fresh agent with `/octo:develop` and describe what was in progress.
+If continuation is not supported, spawn a fresh agent with `/octo-develop` and describe what was in progress.

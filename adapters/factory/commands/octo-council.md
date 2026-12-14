@@ -5,17 +5,17 @@ disable-model-invocation: true
 
 # Council
 
-Use `/octo:council <task>` when the user wants a structured council of multiple LLM personas to advise, critique, synthesize, and optionally hand off an approved implementation plan.
+Use `/octo-council <task>` when the user wants a structured council of multiple LLM personas to advise, critique, synthesize, and optionally hand off an approved implementation plan.
 
 ## MANDATORY COMPLIANCE
 
 Run the real Octopus runner by default. Your council execution action must resolve the plugin root and call:
 
 ```bash
-"${OCTOPUS_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}/scripts/orchestrate.sh" council $ARGUMENTS
+"${OCTOPUS_PLUGIN_ROOT:-$(_r=$(command -v octopus >/dev/null 2>&1 && octopus root 2>/dev/null || true); printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}/scripts/orchestrate.sh" council $ARGUMENTS
 ```
 
-Use `"${OCTOPUS_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}/scripts/orchestrate.sh"`.
+Use `"${OCTOPUS_PLUGIN_ROOT:-$(_r=$(command -v octopus >/dev/null 2>&1 && octopus root 2>/dev/null || true); printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}/scripts/orchestrate.sh"`.
 
 PROHIBITED: Do not simulate a council, role-play multiple personas inside one model, or answer directly unless the user explicitly passes `--simulate` or `--single-model`. If simulation is requested, label it as `single-model simulation` in the response and preserve the runner's `summary.json` path.
 
@@ -71,10 +71,10 @@ If the user already provided clear flags and a clear task, skip clarification an
 ## Examples
 
 ```text
-/octo:council --depth quick --goal advice "Should we use Redis here?"
-/octo:council --goal decision --domain architecture "Should this service stay monolithic?"
-/octo:council --goal implement --implement plan-only "Refactor the auth flow"
-/octo:council --dry-run --members 7 --persona finance-analyst "Review this pricing strategy"
+/octo-council --depth quick --goal advice "Should we use Redis here?"
+/octo-council --goal decision --domain architecture "Should this service stay monolithic?"
+/octo-council --goal implement --implement plan-only "Refactor the auth flow"
+/octo-council --dry-run --members 7 --persona finance-analyst "Review this pricing strategy"
 ```
 
 ## Flags

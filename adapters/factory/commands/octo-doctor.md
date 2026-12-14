@@ -37,9 +37,9 @@ correctly.
 - Verifying scheduler, hooks, or skills are correctly configured
 
 **Do NOT use for:**
-- First-time setup (use `/octo:setup` — it guides configuration)
+- First-time setup (use `/octo-setup` — it guides configuration)
 - Project workflow status (use `/octo:status`)
-- Debugging application code (use `/octo:debug`)
+- Debugging application code (use `/octo-debug`)
 
 ---
 
@@ -52,9 +52,9 @@ then the stable root or the installed CLI. Do not create or replace a stable
 link while collecting diagnostics. Run this as a single Bash call.
 
 ```bash
-OCTO_PLUGIN_ROOT="${OCTOPUS_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}"
+OCTO_PLUGIN_ROOT="${OCTOPUS_PLUGIN_ROOT:-$(_r=$(command -v octopus >/dev/null 2>&1 && octopus root 2>/dev/null || true); printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}"
 if [[ -z "$OCTO_PLUGIN_ROOT" || ! -x "$OCTO_PLUGIN_ROOT/scripts/orchestrate.sh" ]]; then
-  OCTO_PLUGIN_ROOT="${OCTOPUS_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}"
+  OCTO_PLUGIN_ROOT="${OCTOPUS_PLUGIN_ROOT:-$(_r=$(command -v octopus >/dev/null 2>&1 && octopus root 2>/dev/null || true); printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}"
 fi
 if [[ ! -x "$OCTO_PLUGIN_ROOT/scripts/orchestrate.sh" ]] && command -v octopus >/dev/null 2>&1; then
   OCTO_BIN="$(command -v octopus)"
@@ -326,10 +326,10 @@ All checks pass — no action needed.
 
 | Scenario | Route |
 |----------|-------|
-| Doctor finds missing provider | Suggest `/octo:setup` to configure |
+| Doctor finds missing provider | Suggest `/octo-setup` to configure |
 | Doctor finds stale project state | Suggest `/octo:status` to review |
 | Doctor finds hook errors | Guide user to fix hooks.json |
-| All checks pass, user still has issues | Suggest `/octo:debug` for deeper investigation |
+| All checks pass, user still has issues | Suggest `/octo-debug` for deeper investigation |
 
 ---
 
@@ -409,7 +409,7 @@ If `CLAUDE_CODE_REMOTE=true` or `OCTOPUS_REMOTE_SESSION=true`, report:
 - full HUD disabled unless `OCTOPUS_REMOTE_STATUSLINE=full`
 - provider CLIs may need to be installed in the cloud setup script
 
-Suggest `/octo:setup` only for configuration guidance; do not recommend interactive provider logins inside the remote session.
+Suggest `/octo-setup` only for configuration guidance; do not recommend interactive provider logins inside the remote session.
 
 ---
 
@@ -420,7 +420,7 @@ The doctor checks for project-level `RUNTIME.md` — a file that provides projec
 ### What the Doctor Checks
 
 - **RUNTIME.md exists** in the project root (also checks `.octopus/RUNTIME.md` and `.claude-octopus/RUNTIME.md`)
-- If missing, suggest creating one from the template: `cp "${OCTOPUS_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}/config/templates/RUNTIME.md" ./RUNTIME.md`
+- If missing, suggest creating one from the template: `cp "${OCTOPUS_PLUGIN_ROOT:-$(_r=$(command -v octopus >/dev/null 2>&1 && octopus root 2>/dev/null || true); printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}/config/templates/RUNTIME.md" ./RUNTIME.md`
 - If present, confirm it contains at least one populated section (not just the template defaults)
 
 ### Why It Matters
@@ -431,12 +431,12 @@ Without a `RUNTIME.md`, orchestration prompts lack project-specific details — 
 
 ## Quick Reference
 
-`/octo:doctor` was removed in v9.41.0 to preserve Claude Code's native `/doctor` command.
+`/octo-doctor` was removed in v9.41.0 to preserve Claude Code's native `/doctor` command.
 Invoke this manual skill explicitly, or run the CLI directly:
 
 | What to say / run | Action |
 |-------------------|--------|
-| `/octo:skill-doctor` | Run all 15 categories inside Claude Code |
+| `/octo-doctor` | Run all 15 categories inside Claude Code |
 | `octopus doctor providers` | Check provider installation only |
 | `octopus doctor auth --verbose` | Detailed auth status |
 | `octopus doctor --json` | Machine-readable output |

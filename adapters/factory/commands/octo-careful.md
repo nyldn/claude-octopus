@@ -7,14 +7,14 @@ disable-model-invocation: true
 
 ## Instructions
 
-When the user invokes `/octo:careful`, activate careful mode for the current session.
+When the user invokes `/octo-careful`, activate careful mode for the current session.
 
 ### Activation
 
 Resolve the active installation and use its session-state helper.
 
 ```bash
-OCTO_ROOT="${OCTOPUS_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}"
+OCTO_ROOT="${OCTOPUS_PLUGIN_ROOT:-$(_r=$(command -v octopus >/dev/null 2>&1 && octopus root 2>/dev/null || true); printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}"
 bash "$OCTO_ROOT/scripts/helpers/guard-state.sh" careful-on
 ```
 
@@ -45,7 +45,7 @@ Careful mode adds a PreToolUse safety net on Bash commands. Before any destructi
 Use the same host-aware helper in a new shell:
 
 ```bash
-OCTO_ROOT="${OCTOPUS_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}"
+OCTO_ROOT="${OCTOPUS_PLUGIN_ROOT:-$(_r=$(command -v octopus >/dev/null 2>&1 && octopus root 2>/dev/null || true); printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}"
 bash "$OCTO_ROOT/scripts/helpers/guard-state.sh" careful-off
 ```
 
@@ -55,7 +55,7 @@ deactivated; do not remove another process's state file.
 ### Usage
 
 ```text
-/octo:careful
+/octo-careful
 ```
 
 After activation, confirm to the user:
@@ -73,6 +73,6 @@ After activation, confirm to the user:
 
 ## See Also
 
-- `/octo:freeze` — Restrict edits to a specific directory
-- `/octo:guard` — Activate both careful + freeze together
-- `/octo:unfreeze` — Remove freeze restriction
+- `/octo-freeze` — Restrict edits to a specific directory
+- `/octo-guard` — Activate both careful + freeze together
+- `/octo-unfreeze` — Remove freeze restriction

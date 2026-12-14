@@ -12,7 +12,7 @@ Execute ad-hoc tasks without multi-AI orchestration overhead.
 ## Usage
 
 ```
-/octo:quick "<task description>"
+/octo-quick "<task description>"
 ```
 
 ## When to Use
@@ -34,10 +34,10 @@ Execute ad-hoc tasks without multi-AI orchestration overhead.
 ## Examples
 
 ```
-/octo:quick "fix typo in README"
-/octo:quick "update Next.js to v15"
-/octo:quick "remove console.log statements"
-/octo:quick "add error handling to login function"
+/octo-quick "fix typo in README"
+/octo-quick "update Next.js to v15"
+/octo-quick "remove console.log statements"
+/octo-quick "add error handling to login function"
 ```
 
 ## What It Does
@@ -57,7 +57,7 @@ No external provider costs.
 ## When to Escalate
 
 If the task becomes complex:
-- Use `/octo:discover` for research
-- Use `/octo:define` for planning
-- Use `/octo:develop` for building
-- Use `/octo:deliver` for validation
+- Use `/octo-discover` for research
+- Use `/octo-define` for planning
+- Use `/octo-develop` for building
+- Use `/octo-deliver` for validation

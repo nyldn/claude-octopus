@@ -1,5 +1,5 @@
 ---
-description: "Intelligent plan builder - creates strategic execution plans (doesn't execute). Use /octo:embrace to execute plans."
+description: "Intelligent plan builder - creates strategic execution plans (doesn't execute). Use /octo-embrace to execute plans."
 disable-model-invocation: true
 ---
 
@@ -10,18 +10,18 @@ and apply only the methods relevant to this task. Preserve this entry point's
 execution contract and output format. Read referenced skills as instructions;
 do not invoke the current command recursively or add provider calls from a seat.
 
-**Creates strategic execution plans based on user intent. Saves plans for review and optional execution with /octo:embrace.**
+**Creates strategic execution plans based on user intent. Saves plans for review and optional execution with /octo-embrace.**
 
 ## Key Behavior
 
-After a draft, use `/octo:refine` only when independent rubric scoring or
+After a draft, use `/octo-refine` only when independent rubric scoring or
 bounded iteration is requested. Ordinary plan edits do not add judges. See
 `docs/CLAUDE-NATIVE-INTEGRATION.md` for advisor and native workflow choices.
 
 - **Creates plans** - Captures intent, analyzes requirements, generates weighted execution strategy
 - **Saves to files** - Stores each plan and intent contract in a unique run directory under the project-owned `.octo/plans/` namespace, or under octo-owned session storage when there is no project
 - **Doesn't execute** - Plans are saved for review; execution requires user confirmation
-- **Optional execution** - Can load `/octo:embrace` after explicit user approval or execute later
+- **Optional execution** - Can load `/octo-embrace` after explicit user approval or execute later
 - **Prototype handoff** - Can propose one bounded experiment without writing or launching providers in native plan mode
 
 ## Prototype proposal
@@ -50,7 +50,7 @@ or the harness placed you in it), attempting to write `${OCTO_PLAN_DIR}/session-
 or `${OCTO_PLAN_DIR}/session-plan.md` will silently fail, producing a degraded native
 plan instead of a full octo multi-provider plan.
 
-**If you are in plan mode when /octo:plan is invoked, you MUST:**
+**If you are in plan mode when /octo-plan is invoked, you MUST:**
 
 1. Emit this exact warning as the very first output:
 
@@ -64,7 +64,7 @@ plan instead of a full octo multi-provider plan.
 
    To get the full octo plan:
      1. Exit or cancel native plan mode
-     2. Re-run /octo:plan
+     2. Re-run /octo-plan
 
    Continuing with plan visualization only (no artifacts saved)…
    ```
@@ -75,7 +75,7 @@ plan instead of a full octo multi-provider plan.
 4. Repeat the re-run reminder at the end of Step 6.
 
 **Do NOT silently fall through to generic native planning. The user invoked
-/octo:plan deliberately. A visible degradation warning is mandatory.**
+/octo-plan deliberately. A visible degradation warning is mandatory.**
 
 ---
 
@@ -88,7 +88,7 @@ reads or writes `${OCTO_PLAN_DIR}/session-intent.md` and
 `.claude/session-intent.md` or `.claude/session-plan.md` literal:**
 
 ```bash
-OCTO_ROOT="${OCTOPUS_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}"
+OCTO_ROOT="${OCTOPUS_PLUGIN_ROOT:-$(_r=$(command -v octopus >/dev/null 2>&1 && octopus root 2>/dev/null || true); printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}"
 PLAN_STORAGE="$OCTO_ROOT/scripts/plan-storage.sh"
 FEATURE_CONTEXT=$(bash "$OCTO_ROOT/scripts/helpers/feature-workflow.sh" prepare plan "<feature name>" "${OCTOPUS_FEATURE:-}")
 if jq -e '.ambiguous == true' <<< "$FEATURE_CONTEXT" >/dev/null; then
@@ -111,7 +111,7 @@ echo "Plan draft directory: ${OCTO_PLAN_DIR}"
 
 If several features exist, ask the user to select one with the host question tool, then rerun storage resolution. Do not choose the newest directory.
 
-The resolver hard-blocks the global `~/.claude/` directory, detects git and marker-file project roots, creates a unique directory for every invocation, and records that directory for the current host session and workspace. Running `/octo:plan` from `$HOME` or another non-project directory uses `~/.claude-octopus/sessions/<session-id>/plans/<run-id>/`. Project runs use `<project-root>/.octo/plans/<run-id>/`.
+The resolver hard-blocks the global `~/.claude/` directory, detects git and marker-file project roots, creates a unique directory for every invocation, and records that directory for the current host session and workspace. Running `/octo-plan` from `$HOME` or another non-project directory uses `~/.claude-octopus/sessions/<session-id>/plans/<run-id>/`. Project runs use `<project-root>/.octo/plans/<run-id>/`.
 
 Keep the absolute path printed by the resolver and use that exact path in every later Read, Write, Edit, and Bash action. If the path must be recovered in a later shell, run `"$PLAN_STORAGE" current "$PWD"`. Report the resolved absolute path, not a relative placeholder, in every confirmation message shown to the user.
 
@@ -125,7 +125,7 @@ Before launching any Codex or other provider-backed planning seat, capture one
 authoritative status snapshot and retain it for the later visualization:
 
 ```bash
-OCTO_ROOT="${OCTOPUS_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}"
+OCTO_ROOT="${OCTOPUS_PLUGIN_ROOT:-$(_r=$(command -v octopus >/dev/null 2>&1 && octopus root 2>/dev/null || true); printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}"
 provider_helper="$OCTO_ROOT/scripts/helpers/check-providers.sh"
 if [[ ! -x "$provider_helper" ]]; then
   echo "Claude Octopus provider readiness helper is unavailable; planning in Claude-only mode." >&2
@@ -137,17 +137,17 @@ printf '%s\n' "$PROVIDER_STATUS"
 ```
 
 If the selected provider is unavailable or unauthenticated, keep the plan in
-Claude-only mode, name the failed preflight, and offer `/octo:setup` or
-`/octo:skill-doctor` as the recovery path. Do not describe an unstarted
+Claude-only mode, name the failed preflight, and offer `/octo-setup` or
+`/octo-doctor` as the recovery path. Do not describe an unstarted
 provider seat as completed.
 
 ### MANDATORY COMPLIANCE — DO NOT SKIP
 
-**When the user explicitly invokes `/octo:plan`, you MUST execute the structured planning workflow below.** You are PROHIBITED from doing the task directly, skipping the intent capture questions, or deciding the task is "too simple" for structured planning. The user chose this command deliberately — respect that choice.
+**When the user explicitly invokes `/octo-plan`, you MUST execute the structured planning workflow below.** You are PROHIBITED from doing the task directly, skipping the intent capture questions, or deciding the task is "too simple" for structured planning. The user chose this command deliberately — respect that choice.
 
 ---
 
-When the user invokes this command (e.g., `/octo:plan <arguments>`):
+When the user invokes this command (e.g., `/octo-plan <arguments>`):
 
 ### Step 1: Capture Comprehensive Intent
 
@@ -281,7 +281,7 @@ if (nativePlanModePreferred) {
 - ✅ Quick architectural decisions
 - ✅ When context clearing after planning is OK
 
-**When to use /octo:plan (octopus workflows):**
+**When to use /octo-plan (octopus workflows):**
 - ✅ Multi-AI orchestration (Claude plus available external providers)
 - ✅ Double Diamond 4-phase execution
 - ✅ State needs to persist across sessions
@@ -356,7 +356,7 @@ When the plan includes debate-worthy decision points, surface them explicitly:
 
 Plans with `"High stakes"` constraints or `"Make a decision"` goals should always
 recommend debate gates. Include the debate checkpoint markers in the saved plan
-(`${OCTO_PLAN_DIR}/session-plan.md`) so `/octo:embrace` knows to activate them.
+(`${OCTO_PLAN_DIR}/session-plan.md`) so `/octo-embrace` knows to activate them.
 
 ### Step 4: Present the Plan
 
@@ -379,19 +379,19 @@ HOW WE'LL GET THERE:
 
 DISCOVER ████████████████ 40%
 Research the landscape — Gather evidence and options
-→ /octo:discover (extended depth)
+→ /octo-discover (extended depth)
 
 DEFINE ████ 15%
 Lock the scope — Confirm boundaries and approach
-→ /octo:define (light touch)
+→ /octo-define (light touch)
 
 DEVELOP ████████████ 30%
 Build the solution — Create the implementation
-→ /octo:develop
+→ /octo-develop
 
 DELIVER ██████ 15%
 Validate quality — Review and refine
-→ /octo:deliver
+→ /octo-deliver
 
 Provider Availability:
 [one row for each captured provider:status entry]
@@ -444,14 +444,14 @@ The adapter reconciles and publishes the labelled task contract as `tasks.md`, w
 ### Execution Commands
 To execute this plan, run:
 \`\`\`bash
-/octo:embrace "[user's goal]"
+/octo-embrace "[user's goal]"
 \`\`\`
 
 Or execute phases individually:
-- `/octo:discover` (if Discover > 20%)
-- `/octo:define` (if Define > 20%)
-- `/octo:develop` (if Develop > 20%)
-- `/octo:deliver` (if Deliver > 20%)
+- `/octo-discover` (if Discover > 20%)
+- `/octo-define` (if Define > 20%)
+- `/octo-develop` (if Develop > 20%)
+- `/octo-deliver` (if Deliver > 20%)
 
 ## Provider Requirements
 [Render every provider from the retained PROVIDER_STATUS snapshot.]
@@ -461,8 +461,8 @@ Or execute phases individually:
 
 ## Next Steps
 1. Review this plan
-2. Adjust if needed (re-run /octo:plan)
-3. Execute with /octo:embrace when ready
+2. Adjust if needed (re-run /octo-plan)
+3. Execute with /octo-embrace when ready
 ```
 
 - **Display the plan to the user** (same visualization as before)
@@ -473,10 +473,10 @@ Or execute phases individually:
 ✅ Plan saved to [resolved OCTO_PLAN_DIR]/session-plan.md
 
 To execute this plan, run:
-  /octo:embrace "[user's goal]"
+  /octo-embrace "[user's goal]"
 
 Or adjust the plan:
-  /octo:plan  (re-run to modify)
+  /octo-plan  (re-run to modify)
 ```
 
 ### Step 6: Offer Next Actions (Optional Execution)
@@ -491,9 +491,9 @@ AskUserQuestion({
       header: "Next Action",
       multiSelect: false,
       options: [
-        {label: "Review and execute later", description: "Plan saved, I'll run /octo:embrace when ready (Recommended)"},
+        {label: "Review and execute later", description: "Plan saved, I'll run /octo-embrace when ready (Recommended)"},
         {label: "Adjust plan weights", description: "Change phase emphasis before saving"},
-        {label: "Execute now", description: "Run /octo:embrace immediately with this plan"},
+        {label: "Execute now", description: "Run /octo-embrace immediately with this plan"},
         {label: "Multi-LLM debate the plan first", description: "Claude plus available external providers debate the plan's assumptions and risks before executing"},
         {label: "Different approach", description: "Suggest an alternative strategy"}
       ]
@@ -505,7 +505,7 @@ AskUserQuestion({
 **If "Review and execute later":**
 - Save plan and exit
 - User can review `${OCTO_PLAN_DIR}/session-plan.md` at their leisure
-- User runs `/octo:embrace` when ready
+- User runs `/octo-embrace` when ready
 
 **If "Adjust plan weights":**
 - Ask which phases to emphasize/de-emphasize
@@ -514,12 +514,12 @@ AskUserQuestion({
 - Return to Step 6 (ask again what to do)
 
 **If "Execute now":**
-- Read `${OCTOPUS_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}/commands/embrace.md` and execute it with the user's goal
+- Read `${OCTOPUS_PLUGIN_ROOT:-$(_r=$(command -v octopus >/dev/null 2>&1 && octopus root 2>/dev/null || true); printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}/commands/embrace.md` and execute it with the user's goal
 - Pass the intent contract and phase weights
 - Let embrace workflow handle execution
 
 **If "Multi-LLM debate the plan first":**
-- Read `${OCTOPUS_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}/commands/debate.md` and execute it with the plan as context (Claude plus available providers deliberate):
+- Read `${OCTOPUS_PLUGIN_ROOT:-$(_r=$(command -v octopus >/dev/null 2>&1 && octopus root 2>/dev/null || true); printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}/commands/debate.md` and execute it with the plan as context (Claude plus available providers deliberate):
   - Topic: "Should we proceed with this plan? What are the risks and blind spots?"
   - `--rounds 2 --debate-style adversarial --context-file "${OCTO_PLAN_DIR}/session-plan.md"`
 - After the Multi-LLM debate completes, present the synthesis and return to Step 6
@@ -531,34 +531,34 @@ AskUserQuestion({
 - Regenerate from Step 3
 - Return to Step 6 (ask again what to do)
 
-### Step 7: Integration with /octo:embrace (Optional Execution)
+### Step 7: Integration with /octo-embrace (Optional Execution)
 
 **If user chose "Execute now" in Step 6:**
 
-The plan command should load the explicit `/octo:embrace` command source, which handles:
+The plan command should load the explicit `/octo-embrace` command source, which handles:
 - Execution of all 4 phases (Discover → Define → Develop → Deliver)
 - Using the phase weights from the plan
 - Referencing the intent contract
 - Validation against success criteria
 - Final reporting
 
-**Important:** The plan command itself does NOT execute workflows. It delegates to `/octo:embrace` for execution.
+**Important:** The plan command itself does NOT execute workflows. It delegates to `/octo-embrace` for execution.
 
 ### Step 8: Plan Command Completes
 
 **The plan command exits after:**
 - Creating and saving the plan (`${OCTO_PLAN_DIR}/session-plan.md`)
 - Creating the intent contract (`${OCTO_PLAN_DIR}/session-intent.md`)
-- Optionally loading `/octo:embrace` if user requested immediate execution
+- Optionally loading `/octo-embrace` if user requested immediate execution
 
 **The plan command does NOT:**
-- Execute workflows directly (delegates to `/octo:embrace`)
-- Validate results (that's `/octo:embrace`'s responsibility)
+- Execute workflows directly (delegates to `/octo-embrace`)
+- Validate results (that's `/octo-embrace`'s responsibility)
 - Implement anything (that's what workflows do)
 
 **Clear separation of concerns:**
-- `/octo:plan` → Creates strategic plans
-- `/octo:embrace` → Executes plans through 4-phase workflow
+- `/octo-plan` → Creates strategic plans
+- `/octo-embrace` → Executes plans through 4-phase workflow
 - Individual phase commands → Execute specific phases
 
 ---
@@ -568,7 +568,7 @@ The plan command should load the explicit `/octo:embrace` command source, which 
 ### Example 1: Research Mode
 
 ```
-User: /octo:plan
+User: /octo-plan
 
 [After 5 questions show research need]
 
@@ -583,18 +583,18 @@ DELIVER ██████████ 25%
 ✅ Plan saved to /path/to/project/.octo/plans/plan-20260902T120000Z.a1b2c3/session-plan.md
 
 To execute this plan, run:
-  /octo:embrace "research topic X"
+  /octo-embrace "research topic X"
 
 [Asks: "What would you like to do with this plan?"]
 User selects: "Review and execute later"
 
-→ Plan saved, user reviews it, runs /octo:embrace when ready
+→ Plan saved, user reviews it, runs /octo-embrace when ready
 ```
 
 ### Example 2: Build Mode with Immediate Execution
 
 ```
-User: /octo:plan
+User: /octo-plan
 
 [After 5 questions show build need with clear requirements]
 
@@ -609,26 +609,26 @@ DELIVER ██████████████ 35%
 [Asks: "What would you like to do with this plan?"]
 User selects: "Execute now"
 
-→ Invokes /octo:embrace immediately
+→ Invokes /octo-embrace immediately
 → Execution begins with saved plan and intent contract
 ```
 
 ### Example 3: Decision Mode
 
 ```
-User: /octo:plan "Should we use Redis or PostgreSQL?"
+User: /octo-plan "Should we use Redis or PostgreSQL?"
 
 [After 5 questions show decision need]
 
 Claude presents plan:
-→ Recommends /octo:debate for this type of decision
+→ Recommends /octo-debate for this type of decision
 
 Plan saved with recommendation to use debate workflow
 
 [Asks: "What would you like to do with this plan?"]
 User selects: "Execute now"
 
-→ Invokes /octo:debate instead of /octo:embrace
+→ Invokes /octo-debate instead of /octo-embrace
 ```
 
 ---
@@ -665,7 +665,7 @@ This closes the loop between user intention and delivered results.
 **For Users:**
 - **Creates strategic plans** without automatic execution
 - **Review before committing** - see the plan, adjust if needed
-- **Execute when ready** - run `/octo:embrace` at your own pace
+- **Execute when ready** - run `/octo-embrace` at your own pace
 - **Intent contract** - captures goals and validates against them
 - **Customized approach** - phase weights adapt to your situation
 - **Clear separation** - planning vs. execution are distinct steps
@@ -677,10 +677,10 @@ This closes the loop between user intention and delivered results.
 - **Flexible execution** - save plan, review, adjust, then execute
 
 **Workflow Separation:**
-- `/octo:plan` → Strategic planning (creates plans, doesn't execute)
-- `/octo:embrace` → Execution (runs the full 4-phase workflow)
+- `/octo-plan` → Strategic planning (creates plans, doesn't execute)
+- `/octo-embrace` → Execution (runs the full 4-phase workflow)
 - Individual phases → Execute specific phases independently
 
 ---
 
-**Ready to use!** Users can invoke with `/octo:plan` to create customized execution plans, then execute with `/octo:embrace` when ready.
+**Ready to use!** Users can invoke with `/octo-plan` to create customized execution plans, then execute with `/octo-embrace` when ready.

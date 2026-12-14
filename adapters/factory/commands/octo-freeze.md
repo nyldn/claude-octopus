@@ -7,7 +7,7 @@ disable-model-invocation: true
 
 ## Instructions
 
-When the user invokes `/octo:freeze <directory>`, activate freeze mode to restrict Edit and Write operations to the specified directory.
+When the user invokes `/octo-freeze <directory>`, activate freeze mode to restrict Edit and Write operations to the specified directory.
 
 ### Activation
 
@@ -16,7 +16,7 @@ Resolve the active installation and use its session-state helper. Replace
 omit that argument when only careful mode was requested.
 
 ```bash
-OCTO_ROOT="${OCTOPUS_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}"
+OCTO_ROOT="${OCTOPUS_PLUGIN_ROOT:-$(_r=$(command -v octopus >/dev/null 2>&1 && octopus root 2>/dev/null || true); printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}"
 bash "$OCTO_ROOT/scripts/helpers/guard-state.sh" freeze-on "<directory>"
 ```
 
@@ -34,9 +34,9 @@ Freeze mode adds a PreToolUse safety net on Edit and Write tools. Any file opera
 ### Usage
 
 ```
-/octo:freeze src/auth
-/octo:freeze ./packages/core
-/octo:freeze /absolute/path/to/module
+/octo-freeze src/auth
+/octo-freeze ./packages/core
+/octo-freeze /absolute/path/to/module
 ```
 
 After activation, confirm to the user:
@@ -44,7 +44,7 @@ After activation, confirm to the user:
 ```
 🔒 Freeze mode activated. Edits restricted to: <resolved-path>
    Read/search operations remain unrestricted.
-   Use /octo:unfreeze to remove this restriction.
+   Use /octo-unfreeze to remove this restriction.
 ```
 
 ### Argument Required
@@ -52,7 +52,7 @@ After activation, confirm to the user:
 If invoked without a directory argument, ask the user which directory to freeze:
 
 ```
-Which directory should I restrict edits to? Example: /octo:freeze src/auth
+Which directory should I restrict edits to? Example: /octo-freeze src/auth
 ```
 
 ## When to Use
@@ -64,6 +64,6 @@ Which directory should I restrict edits to? Example: /octo:freeze src/auth
 
 ## See Also
 
-- `/octo:careful` — Warn before destructive commands
-- `/octo:guard` — Activate both careful + freeze together
-- `/octo:unfreeze` — Remove freeze restriction
+- `/octo-careful` — Warn before destructive commands
+- `/octo-guard` — Activate both careful + freeze together
+- `/octo-unfreeze` — Remove freeze restriction

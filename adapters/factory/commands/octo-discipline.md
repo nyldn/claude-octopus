@@ -10,9 +10,9 @@ Toggle automatic skill invocation for development discipline.
 ## Usage
 
 ```
-/octo:discipline on     — enable auto-invoke discipline checks
-/octo:discipline off    — disable (back to manual invoke only)
-/octo:discipline status — show current state
+/octo-discipline on     — enable auto-invoke discipline checks
+/octo-discipline off    — disable (back to manual invoke only)
+/octo-discipline status — show current state
 ```
 
 ## What Discipline Mode Does
@@ -24,7 +24,7 @@ When **on**, you MUST follow these rules automatically — no user prompt needed
 **1. Brainstorm gate** — Before writing ANY code or making changes, check:
 - Has the approach been discussed/planned? If not, read and follow the
   `skill-thought-partner` or `skill-writing-plans` source under
-  `${OCTOPUS_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}/.claude/skills/`.
+  `${OCTOPUS_PLUGIN_ROOT:-$(_r=$(command -v octopus >/dev/null 2>&1 && octopus root 2>/dev/null || true); printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}/.claude/skills/`.
 - This applies even for "simple" changes
 
 **2. Verification gate** — Before saying "done", "fixed", "passing", or committing, read and follow `skill-verification-gate`:
@@ -49,7 +49,7 @@ When **on**, you MUST follow these rules automatically — no user prompt needed
 
 ## How It Works
 
-When the user runs `/octo:discipline on`, persist the setting:
+When the user runs `/octo-discipline on`, persist the setting:
 
 ```bash
 mkdir -p ~/.claude-octopus/config
@@ -66,13 +66,13 @@ echo "OCTOPUS_DISCIPLINE=off" > ~/.claude-octopus/config/discipline.conf
 ## What Discipline Mode Does NOT Do
 
 - Does not add new commands or skills — uses existing ones
-- Does not slow down quick tasks — `/octo:quick` bypasses discipline checks
+- Does not slow down quick tasks — `/octo-quick` bypasses discipline checks
 - Does not force multi-provider workflows — discipline is about rigor, not providers
 - Does not fire on every single turn — only at the 5 gates above
 
 ## Execution Contract
 
-When the user invokes `/octo:discipline`:
+When the user invokes `/octo-discipline`:
 
 1. Parse the argument: `on`, `off`, or `status`
 2. For `on`: write config file, confirm with banner

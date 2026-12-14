@@ -1,26 +1,26 @@
 ---
-description: "[deprecated -> /octo:usage --view costs] Compatibility view of the deterministic Octopus usage report"
+description: "[deprecated -> /octo-usage --view costs] Compatibility view of the deterministic Octopus usage report"
 disable-model-invocation: true
 allowed-tools: Bash
 ---
 
-# Cost Dashboard (/octo:costs)
+# Cost Dashboard (/octo-costs)
 
 For table output, your first output line MUST be `🐙 Octopus Cost Dashboard`.
 For JSON, emit only the helper output—no banner or commentary.
 
-This compatibility command shows the cost-focused view of `/octo:usage`.
+This compatibility command shows the cost-focused view of `/octo-usage`.
 It is scheduled for removal in v11.36.0 or later.
 
 ## EXECUTION CONTRACT (Mandatory)
 
-When the user invokes `/octo:costs`, run the helper once with the Bash tool:
+When the user invokes `/octo-costs`, run the helper once with the Bash tool:
 
 ```bash
-OCTO_ROOT="${OCTOPUS_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}"
+OCTO_ROOT="${OCTOPUS_PLUGIN_ROOT:-$(_r=$(command -v octopus >/dev/null 2>&1 && octopus root 2>/dev/null || true); printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}"
 helper="$OCTO_ROOT/scripts/helpers/usage-report.sh"
 if [[ ! -x "$helper" ]]; then
-  echo "ERROR: Claude Octopus usage report helper is unavailable. Run /octo:setup." >&2
+  echo "ERROR: Claude Octopus usage report helper is unavailable. Run /octo-setup." >&2
   exit 1
 fi
 format="table"

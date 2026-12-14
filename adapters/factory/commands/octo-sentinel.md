@@ -3,7 +3,7 @@ description: "GitHub-aware work monitor - triages issues, PRs, and CI failures"
 disable-model-invocation: true
 ---
 
-# Sentinel (/octo:sentinel)
+# Sentinel (/octo-sentinel)
 
 **Your first output line MUST be:** `🐙 Octopus Sentinel`
 
@@ -11,22 +11,22 @@ GitHub-aware work monitor that triages issues, PRs, and CI failures. Sentinel ob
 
 ## MANDATORY COMPLIANCE — DO NOT SKIP
 
-**When the user explicitly invokes `/octo:sentinel`, you MUST run the Sentinel orchestrator path below.** You are PROHIBITED from manually guessing repository status, skipping GitHub checks, or starting remediation without explicit user approval.
+**When the user explicitly invokes `/octo-sentinel`, you MUST run the Sentinel orchestrator path below.** You are PROHIBITED from manually guessing repository status, skipping GitHub checks, or starting remediation without explicit user approval.
 
 ## Usage
 
 ```bash
-/octo:sentinel              # One-time triage scan
-/octo:sentinel --watch       # Continuous monitoring
-/octo:sentinel --canary      # Post-deploy canary monitoring
+/octo-sentinel              # One-time triage scan
+/octo-sentinel --watch       # Continuous monitoring
+/octo-sentinel --canary      # Post-deploy canary monitoring
 ```
 
 ## Scheduled Claude Code Web Usage
 
-For recurring triage, schedule Sentinel as a read-only Claude Code web or hosted task. Use `/octo:sentinel` for the normal scan and `/octo:sentinel --canary https://example.com` for post-deploy monitoring.
+For recurring triage, schedule Sentinel as a read-only Claude Code web or hosted task. Use `/octo-sentinel` for the normal scan and `/octo-sentinel --canary https://example.com` for post-deploy monitoring.
 
-Scheduled Sentinel should stay triage-only. It may recommend `/octo:debug`,
-`/octo:review`, or `/octo:embrace`, but it must not start remediation unless
+Scheduled Sentinel should stay triage-only. It may recommend `/octo-debug`,
+`/octo-review`, or `/octo-embrace`, but it must not start remediation unless
 the user explicitly asks for it.
 
 ## What Sentinel Monitors
@@ -34,8 +34,8 @@ the user explicitly asks for it.
 | Source | Filter | Recommended Action |
 |--------|--------|--------------------|
 | Issues | `octopus` label | Classified via task type → workflow recommendation |
-| PRs | Review requested | `/octo:review` for code review |
-| CI Runs | Failed status | `/octo:debug` for investigation |
+| PRs | Review requested | `/octo-review` for code review |
+| CI Runs | Failed status | `/octo-debug` for investigation |
 
 ## Environment Variables
 
@@ -59,7 +59,7 @@ Sentinel is **triage-only**. It:
 
 ## EXECUTION CONTRACT (Mandatory)
 
-When the user invokes `/octo:sentinel`, you MUST:
+When the user invokes `/octo-sentinel`, you MUST:
 
 ### 1. Check Prerequisites
 - Verify `OCTOPUS_SENTINEL_ENABLED=true` is set
@@ -68,7 +68,7 @@ When the user invokes `/octo:sentinel`, you MUST:
 ### 2. Execute Sentinel
 
 ```bash
-OCTO_ROOT="${OCTOPUS_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}"
+OCTO_ROOT="${OCTOPUS_PLUGIN_ROOT:-$(_r=$(command -v octopus >/dev/null 2>&1 && octopus root 2>/dev/null || true); printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}"
 OCTOPUS_SENTINEL_ENABLED=true bash "${OCTO_ROOT}/scripts/orchestrate.sh" sentinel $ARGUMENTS
 ```
 
@@ -78,7 +78,7 @@ After triage, run the reaction engine to auto-respond to detected events:
 
 ```bash
 # Check all active agents and fire reactions
-OCTO_ROOT="${OCTOPUS_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}"
+OCTO_ROOT="${OCTOPUS_PLUGIN_ROOT:-$(_r=$(command -v octopus >/dev/null 2>&1 && octopus root 2>/dev/null || true); printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}"
 REACTIONS="${OCTO_ROOT}/scripts/reactions.sh"
 if [[ -x "$REACTIONS" ]]; then
   "$REACTIONS" check-all

@@ -158,7 +158,7 @@ COMMAND
     fi
 
     factory_pkg="$fixture/adapters/factory"
-    runtime_ref='${OCTOPUS_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}'
+    runtime_ref='${OCTOPUS_PLUGIN_ROOT:-$(_r=$(command -v octopus >/dev/null 2>&1 && octopus root 2>/dev/null || true); printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}'
     test_case "adapters/factory gets portable skills, droids, and runtime-rooted commands"
     if [[ -f "$factory_pkg/skills/skill-doctor/SKILL.md" ]] &&
        [[ -f "$factory_pkg/droids/octo-reviewer.md" ]] &&
@@ -181,10 +181,14 @@ COMMAND
     fi
     bash "$fixture/scripts/build-factory-skills.sh" >/dev/null 2>&1
 
-    test_case "symlinked adapters parents are refused in write, check, and clean modes"
+    test_case "symlinked output and adapter parents are refused in write, check, and clean modes"
+    mkdir -p "$fixture/skills" "$fixture/codex-skills"
+    printf 'sentinel\n' > "$fixture/skills/.keep"
+    printf 'sentinel\n' > "$fixture/codex-skills/.keep"
     symlink_refused=true
-    for link_rel in adapters adapters/factory; do
+    for link_rel in skills codex-skills portable-skills adapters adapters/factory; do
         outside="$TEST_TMP_DIR/outside-${link_rel//\//-}"
+        rm -rf "$outside"
         cp -R "$fixture/$link_rel" "$outside"
         mv "$fixture/$link_rel" "$fixture/$link_rel.saved"
         ln -s "$outside" "$fixture/$link_rel"
@@ -202,7 +206,7 @@ COMMAND
     if [[ "$symlink_refused" == true ]]; then
         test_pass
     else
-        test_fail "build-factory-skills.sh used or modified a symlinked adapters parent"
+        test_fail "build-factory-skills.sh used or modified a symlinked output or adapters parent"
     fi
 
     test_case "clean mode removes generated Factory mirrors and keeps the manifest"
@@ -319,6 +323,40 @@ STUB
             done
         done
     done
+
+    test_case "adapters/factory octo-factory resolves runtime via octopus on PATH only"
+    empty_home="$TEST_TMP_DIR/empty-factory-home"
+    mkdir -p "$empty_home"
+    cat > "$TEST_TMP_DIR/bin/octopus" <<STUB
+#!/usr/bin/env bash
+[[ "\${1:-}" == root ]] && printf '%s\n' "$TEST_TMP_DIR/plugin"
+STUB
+    chmod +x "$TEST_TMP_DIR/bin/octopus"
+    step15="$TEST_TMP_DIR/factory-step15.sh"
+    awk '
+        /^### Step 1\.5:/ { in_step = 1; next }
+        in_step && /^\140\140\140bash$/ { in_block = 1; next }
+        in_step && in_block && /^\140\140\140$/ { exit }
+        in_block { print }
+    ' "$PROJECT_ROOT/adapters/factory/commands/octo-factory.md" > "$step15"
+    rm -f "$FACTORY_TEST_DISPATCH" "$FACTORY_TEST_DISPATCH.count" "$FACTORY_TEST_DISPATCH.evidence"
+    step15_out="$(env -u OCTOPUS_PLUGIN_ROOT -u CODEX_PLUGIN_ROOT \
+        HOME="$empty_home" CLAUDE_PLUGIN_ROOT="$TEST_TMP_DIR/droid-cache" \
+        DROID_PLUGIN_ROOT="$TEST_TMP_DIR/droid-cache" PATH="$TEST_TMP_DIR/bin:/usr/bin:/bin" \
+        bash -e "$step15" 2>&1 || true)"
+    path_dispatch_rc=0
+    env -u OCTOPUS_PLUGIN_ROOT -u CODEX_PLUGIN_ROOT \
+        HOME="$empty_home" CLAUDE_PLUGIN_ROOT="$TEST_TMP_DIR/droid-cache" \
+        DROID_PLUGIN_ROOT="$TEST_TMP_DIR/droid-cache" PATH="$TEST_TMP_DIR/bin:/usr/bin:/bin" \
+        FACTORY_COST_APPROVAL=approve FACTORY_TEST_DISPATCH="$FACTORY_TEST_DISPATCH" \
+        bash -e "$TEST_TMP_DIR/factory.sh" > output 2>&1 || path_dispatch_rc=$?
+    if [[ "$step15_out" == *"plugin-root:ok"* && "$path_dispatch_rc" == 0 &&
+          "$(cat "$FACTORY_TEST_DISPATCH.count" 2>/dev/null || true)" == invoked ]]; then
+        test_pass
+    else
+        test_fail "octo-factory with only octopus on PATH failed: step15='$step15_out' rc=$path_dispatch_rc"
+    fi
+
     test_summary
 }
 

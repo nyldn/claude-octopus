@@ -110,7 +110,9 @@ READINESS_CONTRACT_HELPER="${OCTO_ROOT}/scripts/helpers/readiness-contract.py"
   echo "Octopus setup helpers are unavailable. Reinstall the plugin, then retry."
   exit 1
 }
-if [[ -n "${CODEX_THREAD_ID:-}${CODEX_SANDBOX:-}" ]]; then
+if [[ -n "${DROID_PLUGIN_ROOT:-}" ]]; then
+  SETUP_HOST=factory
+elif [[ -n "${CODEX_THREAD_ID:-}${CODEX_SANDBOX:-}" ]]; then
   SETUP_HOST=codex
 else
   SETUP_HOST=claude

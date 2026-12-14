@@ -4,7 +4,7 @@ disable-model-invocation: true
 allowed-tools: Bash, Read, Grep
 ---
 
-# Workflow History (/octo:history)
+# Workflow History (/octo-history)
 
 **Your first output line MUST be:** `🐙 Octopus History`
 
@@ -12,7 +12,7 @@ Query structured records of past Claude Octopus workflow runs.
 
 ## EXECUTION CONTRACT (Mandatory)
 
-When the user invokes `/octo:history`, follow these steps in order.
+When the user invokes `/octo-history`, follow these steps in order.
 
 ### STEP 1: Locate Run Store
 
@@ -27,11 +27,11 @@ else
     echo "No run store found at $RUN_STORE"
     echo ""
     echo "The run store records results from multi-AI workflows:"
-    echo "  /octo:discover  - Multi-AI research"
-    echo "  /octo:develop   - Multi-AI implementation"
-    echo "  /octo:review    - Multi-AI code review"
-    echo "  /octo:debate    - Multi-AI deliberation"
-    echo "  /octo:embrace   - Full 4-phase lifecycle"
+    echo "  /octo-discover  - Multi-AI research"
+    echo "  /octo-develop   - Multi-AI implementation"
+    echo "  /octo-review    - Multi-AI code review"
+    echo "  /octo-debate    - Multi-AI deliberation"
+    echo "  /octo-embrace   - Full 4-phase lifecycle"
     echo ""
     echo "Run any multi-AI workflow to start recording history."
 fi
@@ -45,14 +45,14 @@ Accept optional arguments for filtering:
 
 | Argument | Effect | Example |
 |----------|--------|---------|
-| (none) | Show last 10 runs | `/octo:history` |
-| `N` (number) | Show last N runs | `/octo:history 20` |
-| workflow name | Filter by workflow | `/octo:history discover` |
-| date (YYYY-MM-DD) | Filter by date | `/octo:history 2026-03-21` |
-| `stats` | Show summary statistics | `/octo:history stats` |
-| `experiments` | Show experiment logs | `/octo:history experiments` |
+| (none) | Show last 10 runs | `/octo-history` |
+| `N` (number) | Show last N runs | `/octo-history 20` |
+| workflow name | Filter by workflow | `/octo-history discover` |
+| date (YYYY-MM-DD) | Filter by date | `/octo-history 2026-03-21` |
+| `stats` | Show summary statistics | `/octo-history stats` |
+| `experiments` | Show experiment logs | `/octo-history experiments` |
 
-Multiple arguments can be combined: `/octo:history discover 2026-03-21`
+Multiple arguments can be combined: `/octo-history discover 2026-03-21`
 
 ### STEP 3: Display Results
 

@@ -3,7 +3,7 @@ description: "Run content analysis pipeline on URL(s) to extract patterns and cr
 disable-model-invocation: true
 ---
 
-# /octo:pipeline
+# /octo-pipeline
 
 **Your first output line MUST be:** `🐙 Octopus Content Pipeline`
 
@@ -11,8 +11,8 @@ Analyze content from URLs to extract patterns, psychological techniques, and str
 
 **Usage:**
 ```
-/octo:pipeline <url>
-/octo:pipeline <url1> <url2> <url3>
+/octo-pipeline <url>
+/octo-pipeline <url1> <url2> <url3>
 ```
 
 **What it does:**
@@ -27,7 +27,7 @@ Analyze content from URLs to extract patterns, psychological techniques, and str
 
 **Example:**
 ```
-/octo:pipeline https://example.com/great-article
+/octo-pipeline https://example.com/great-article
 
 → Fetching content...
 → Analyzing structure, psychology, mechanics...

@@ -13,15 +13,15 @@ Generate data-driven engineering retrospectives by mining git history. Surfaces 
 ## Usage
 
 ```
-/octo:retro              # Last 7 days (default)
-/octo:retro 24h          # Last 24 hours
-/octo:retro 14d          # Last 14 days
-/octo:retro 30d          # Last 30 days
+/octo-retro              # Last 7 days (default)
+/octo-retro 24h          # Last 24 hours
+/octo-retro 14d          # Last 14 days
+/octo-retro 30d          # Last 30 days
 ```
 
 ## Instructions
 
-When the user invokes `/octo:retro`, you MUST follow these steps exactly.
+When the user invokes `/octo-retro`, you MUST follow these steps exactly.
 
 ### 1. Parse Time Window
 

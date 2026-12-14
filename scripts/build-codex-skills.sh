@@ -959,6 +959,15 @@ main() {
     local skipped=0
     local errors=0
 
+    # Refuse symlinked output directories before cleaning, writing, or checking.
+    local out_root
+    for out_root in "$NATIVE_OUTPUT_DIR" "$OUTPUT_DIR" "$PORTABLE_OUTPUT_DIR"; do
+        if [[ -L "$out_root" ]]; then
+            printf 'error: refusing symlinked output directory: %s\n' "$out_root" >&2
+            return 1
+        fi
+    done
+
     # Validate canonical inputs before cleaning any generated output tree.
     local canonical
     for canonical in skill-refine flow-discover; do

@@ -3,11 +3,11 @@ description: "Design UI/UX systems with style guides, palettes, typography, and 
 disable-model-invocation: true
 ---
 
-# /octo:design-ui-ux - UI/UX Design Workflow
+# /octo-design-ui-ux - UI/UX Design Workflow
 
 ## INSTRUCTIONS FOR CLAUDE
 
-When the user invokes this command (e.g., `/octo:design-ui-ux <arguments>`):
+When the user invokes this command (e.g., `/octo-design-ui-ux <arguments>`):
 
 ### Step 1: Detect Mode
 
@@ -25,13 +25,13 @@ Parse the user's intent to determine which mode to run:
 **For quick searches**, run the search directly:
 
 ```bash
-python3 "${OCTOPUS_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}/vendors/ui-ux-pro-max-skill/src/ui-ux-pro-max/scripts/search.py" "<query>" --domain <domain>
+python3 "${OCTOPUS_PLUGIN_ROOT:-$(_r=$(command -v octopus >/dev/null 2>&1 && octopus root 2>/dev/null || true); printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}/vendors/ui-ux-pro-max-skill/src/ui-ux-pro-max/scripts/search.py" "<query>" --domain <domain>
 ```
 
 ### Step 2: Check Design Intelligence Availability
 
 ```bash
-if [ -f "${OCTOPUS_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}/vendors/ui-ux-pro-max-skill/src/ui-ux-pro-max/scripts/search.py" ]; then
+if [ -f "${OCTOPUS_PLUGIN_ROOT:-$(_r=$(command -v octopus >/dev/null 2>&1 && octopus root 2>/dev/null || true); printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}/vendors/ui-ux-pro-max-skill/src/ui-ux-pro-max/scripts/search.py" ]; then
     python3 -c "import csv, re, math" 2>/dev/null && echo "Design intelligence: ready" || echo "Design intelligence: python3 required"
 else
     echo "Design intelligence: not installed (run: git submodule update --init)"
@@ -76,7 +76,7 @@ Format output as a structured design spec:
 ## Usage Examples
 
 ```
-/octo:design-ui-ux SaaS analytics dashboard
+/octo-design-ui-ux SaaS analytics dashboard
 /octo:design health tech mobile app
 /octo:ui-design e-commerce checkout flow
 /octo:ux-design landing page for developer API
@@ -96,6 +96,6 @@ Format output as a structured design spec:
 
 ## Related Commands
 
-- `/octo:extract` - Reverse-engineer design systems from existing codebases
-- `/octo:review` - Code review including frontend quality
-- `/octo:embrace` - Full lifecycle when design leads to implementation
+- `/octo-extract` - Reverse-engineer design systems from existing codebases
+- `/octo-review` - Code review including frontend quality
+- `/octo-embrace` - Full lifecycle when design leads to implementation

@@ -18,7 +18,7 @@ disable-model-invocation: true
 
 **Multi-LLM orchestration is the purpose of this command.** Single-model execution defeats its purpose.
 
-When the user invokes this command (e.g., `/octo:multi <task>`):
+When the user invokes this command (e.g., `/octo-multi <task>`):
 
 ### Step 1: Cost Awareness & Intent Confirmation
 
@@ -68,10 +68,10 @@ Use the Bash tool to run the shared live readiness check. This command asks for
 multiple providers, so its provider probe is explicit and bounded:
 
 ```bash
-OCTO_ROOT="${OCTOPUS_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}"
+OCTO_ROOT="${OCTOPUS_PLUGIN_ROOT:-$(_r=$(command -v octopus >/dev/null 2>&1 && octopus root 2>/dev/null || true); printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}"
 provider_helper="$OCTO_ROOT/scripts/helpers/check-providers.sh"
 if [[ ! -x "$provider_helper" ]]; then
-  echo "ERROR: Claude Octopus provider readiness helper is unavailable. Run /octo:setup." >&2
+  echo "ERROR: Claude Octopus provider readiness helper is unavailable. Run /octo-setup." >&2
   exit 1
 fi
 
@@ -82,7 +82,7 @@ READY_EXTERNAL="$(printf '%s\n' "$PROVIDER_STATUS" |
   awk -F: '$(1) !~ /^claude($|-)/ && $(2) == "available" { print $(1) }')"
 if [[ -z "$READY_EXTERNAL" ]]; then
   echo "No external provider is ready. Multi-provider mode needs at least one supported external provider."
-  echo "Run /octo:setup to configure one, or use Claude directly."
+  echo "Run /octo-setup to configure one, or use Claude directly."
   exit 1
 fi
 ```
@@ -138,9 +138,9 @@ Just use natural language:
 
 Or use explicit commands:
 ```
-/octo:multi "Explain how OAuth works"
-/octo:multi "Review this simple function"
-/octo:multi "What is JWT?"
+/octo-multi "Explain how OAuth works"
+/octo-multi "Review this simple function"
+/octo-multi "What is JWT?"
 ```
 
 ## How It Works
@@ -158,7 +158,7 @@ Normal Claude Octopus workflows automatically decide when to use multiple provid
 - "What is OAuth?" → uses Claude only (simple question)
 
 **The multi command forces multi-provider mode even for simple tasks:**
-- `/octo:multi "What is OAuth?"` → forces Claude plus available external providers
+- `/octo-multi "What is OAuth?"` → forces Claude plus available external providers
 - "Run this with all providers: Explain Redis" → forces multi-provider execution
 
 ## When to Use
@@ -201,7 +201,7 @@ You can also force parallel mode with natural language:
 
 **Force parallel for simple question:**
 ```
-/octo:multi "What is the difference between OAuth and JWT?"
+/octo-multi "What is the difference between OAuth and JWT?"
 ```
 → Gets perspectives from Claude plus available external providers even though Claude could answer alone
 
@@ -213,7 +213,7 @@ You can also force parallel mode with natural language:
 
 **Force parallel for code review:**
 ```
-/octo:multi "Review this simple helper function for edge cases"
+/octo-multi "Review this simple helper function for edge cases"
 ```
 → Gets thorough review from multiple models even for small code
 
@@ -235,7 +235,7 @@ Then you'll see results from each provider marked with its indicator (for exampl
 
 ## See Also
 
-- `/octo:debate` - Structured provider debates (better for adversarial analysis)
-- `/octo:research` - Research workflow (auto-triggers multi-provider for research)
-- `/octo:review` - Review workflow (auto-triggers multi-provider for validation)
+- `/octo-debate` - Structured provider debates (better for adversarial analysis)
+- `/octo-research` - Research workflow (auto-triggers multi-provider for research)
+- `/octo-review` - Review workflow (auto-triggers multi-provider for validation)
 - [TRIGGERS.md](../../docs/TRIGGERS.md) - Full guide to what triggers multi-provider mode

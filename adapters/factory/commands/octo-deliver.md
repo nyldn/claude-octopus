@@ -9,7 +9,7 @@ disable-model-invocation: true
 
 ### MANDATORY COMPLIANCE — DO NOT SKIP
 
-**When the user explicitly invokes `/octo:deliver`, you MUST execute the structured workflow below.** You are PROHIBITED from doing the task directly, skipping the validation/review phase, or deciding the task is "too simple" for this workflow. The user chose this command deliberately — respect that choice.
+**When the user explicitly invokes `/octo-deliver`, you MUST execute the structured workflow below.** You are PROHIBITED from doing the task directly, skipping the validation/review phase, or deciding the task is "too simple" for this workflow. The user chose this command deliberately — respect that choice.
 
 ### EXECUTION MECHANISM — NON-NEGOTIABLE
 
@@ -23,11 +23,11 @@ disable-model-invocation: true
 
 ---
 
-When the user invokes this command (e.g., `/octo:deliver <arguments>`):
+When the user invokes this command (e.g., `/octo-deliver <arguments>`):
 
 **✓ CORRECT - Read the explicit workflow source:**
 ```
-Read ${OCTOPUS_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}/.claude/skills/flow-deliver/SKILL.md, then execute it with <user's arguments>
+Read ${OCTOPUS_PLUGIN_ROOT:-$(_r=$(command -v octopus >/dev/null 2>&1 && octopus root 2>/dev/null || true); printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}/.claude/skills/flow-deliver/SKILL.md, then execute it with <user's arguments>
 ```
 
 **✗ INCORRECT:**
@@ -119,4 +119,4 @@ Deliver is phase 4 of 4 in the embrace (full) workflow:
 3. Develop
 4. **Deliver** <- You are here
 
-To run all 4 phases: `/octo:embrace`
+To run all 4 phases: `/octo-embrace`

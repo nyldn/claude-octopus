@@ -9,7 +9,7 @@ disable-model-invocation: true
 
 ### MANDATORY COMPLIANCE — DO NOT SKIP
 
-**When the user explicitly invokes `/octo:discover`, you MUST execute the structured workflow below.** You are PROHIBITED from doing the task directly, skipping the multi-provider research phase, or deciding the task is "too simple" for this workflow. The user chose this command deliberately — respect that choice.
+**When the user explicitly invokes `/octo-discover`, you MUST execute the structured workflow below.** You are PROHIBITED from doing the task directly, skipping the multi-provider research phase, or deciding the task is "too simple" for this workflow. The user chose this command deliberately — respect that choice.
 
 ### EXECUTION MECHANISM — NON-NEGOTIABLE
 
@@ -23,11 +23,11 @@ disable-model-invocation: true
 
 ---
 
-When the user invokes this command (e.g., `/octo:discover <arguments>`):
+When the user invokes this command (e.g., `/octo-discover <arguments>`):
 
 **✓ CORRECT - Run the orchestrated probe workflow:**
 ```bash
-bash "${OCTOPUS_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}/scripts/orchestrate.sh" probe <user's arguments>
+bash "${OCTOPUS_PLUGIN_ROOT:-$(_r=$(command -v octopus >/dev/null 2>&1 && octopus root 2>/dev/null || true); printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}/scripts/orchestrate.sh" probe <user's arguments>
 ```
 
 Run this from the user's project directory — never `cd` into the plugin first. Dispatched providers sandbox file access to the invoking directory, so a plugin cwd makes the user's project files unreadable to every provider.
@@ -94,10 +94,10 @@ After receiving answers, incorporate them into the `orchestrate.sh probe` invoca
 ### Step 2: Run Discovery via orchestrate.sh
 
 ```bash
-bash "${OCTOPUS_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}/scripts/orchestrate.sh" --intensity=<quick|standard|deep> probe <user's arguments>
+bash "${OCTOPUS_PLUGIN_ROOT:-$(_r=$(command -v octopus >/dev/null 2>&1 && octopus root 2>/dev/null || true); printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}/scripts/orchestrate.sh" --intensity=<quick|standard|deep> probe <user's arguments>
 ```
 
-Example: `bash "${OCTOPUS_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}/scripts/orchestrate.sh" --intensity=standard probe OAuth authentication patterns`
+Example: `bash "${OCTOPUS_PLUGIN_ROOT:-$(_r=$(command -v octopus >/dev/null 2>&1 && octopus root 2>/dev/null || true); printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}/scripts/orchestrate.sh" --intensity=standard probe OAuth authentication patterns`
 
 Pass the intensity only as the `--intensity=` flag. A bracket token such as `[intensity=deep]` is not an orchestrate.sh option: bash reads it as prompt text and runs at standard intensity, and zsh rejects it as an unmatched glob.
 
@@ -113,9 +113,9 @@ AskUserQuestion({
       header: "Next Steps",
       multiSelect: false,
       options: [
-        {label: "Move to Define phase", description: "Scope and clarify requirements based on findings (/octo:define)"},
+        {label: "Move to Define phase", description: "Scope and clarify requirements based on findings (/octo-define)"},
         {label: "Go deeper on a specific finding", description: "Research a particular area in more detail"},
-        {label: "Run the full workflow", description: "Continue through all remaining phases (/octo:embrace)"},
+        {label: "Run the full workflow", description: "Continue through all remaining phases (/octo-embrace)"},
         {label: "Export the research", description: "Save findings as a document"},
         {label: "Done for now", description: "I have what I need"}
       ]
@@ -177,4 +177,4 @@ Discover is phase 1 of 4 in the embrace (full) workflow:
 3. Develop
 4. Deliver
 
-To run all 4 phases: `/octo:embrace`
+To run all 4 phases: `/octo-embrace`

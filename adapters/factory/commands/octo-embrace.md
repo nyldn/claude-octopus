@@ -9,13 +9,13 @@ disable-model-invocation: true
 
 ## MANDATORY COMPLIANCE — DO NOT SKIP
 
-**When the user invokes `/octo:embrace`, you MUST execute the full multi-LLM workflow below. You are PROHIBITED from:**
+**When the user invokes `/octo-embrace`, you MUST execute the full multi-LLM workflow below. You are PROHIBITED from:**
 - Deciding the task is "too simple" for the workflow
 - Doing the task directly instead of running the phases
 - Skipping phases because you judge them unnecessary
 - Substituting your own approach for the structured workflow
 
-**The user chose `/octo:embrace` deliberately.** Respect that choice.
+**The user chose `/octo-embrace` deliberately.** Respect that choice.
 
 ## EXECUTION MECHANISM — NON-NEGOTIABLE
 
@@ -26,7 +26,7 @@ disable-model-invocation: true
 - Using a single code-reviewer agent instead of running the deliver phase
 - Skipping `orchestrate.sh` calls because "I can do this faster directly"
 
-**The ENTIRE POINT of `/octo:embrace` is multi-LLM orchestration.** If you execute phases using only Claude-native tools (Agent, WebFetch, Write, Edit), you have violated the command's purpose even if you followed the phase structure.
+**The ENTIRE POINT of `/octo-embrace` is multi-LLM orchestration.** If you execute phases using only Claude-native tools (Agent, WebFetch, Write, Edit), you have violated the command's purpose even if you followed the phase structure.
 
 **Self-check after completion:** You should be able to list the `orchestrate.sh` commands you ran. If you used only Claude-native tools, you executed incorrectly.
 
@@ -104,7 +104,7 @@ If `CLAUDE_CODE_REMOTE=true` or `OCTOPUS_REMOTE_SESSION=true`, do not block on c
 - autonomy: autonomous
 - debate gates: only if provider disagreement is detected
 
-Plan locally first, then run the approved `/octo:embrace` prompt in the hosted or remote-control session with `OCTOPUS_REMOTE_SESSION=true` set in that environment.
+Plan locally first, then run the approved `/octo-embrace` prompt in the hosted or remote-control session with `OCTOPUS_REMOTE_SESSION=true` set in that environment.
 
 ## Step 2: Check Provider Availability & Display Banner
 
@@ -178,7 +178,7 @@ Scope: [answer]  Focus: [answer]  Autonomy: [answer]
 
 ## Step 3: Execute Phases via orchestrate.sh
 
-**CRITICAL: Each phase MUST run through `orchestrate.sh`. Do not invoke `/octo:discover`, `/octo:define`, `/octo:develop`, or `/octo:deliver` via Skill calls inside this command; direct phase dispatch prevents recursive command loading.**
+**CRITICAL: Each phase MUST run through `orchestrate.sh`. Do not invoke `/octo-discover`, `/octo-define`, `/octo-develop`, or `/octo-deliver` via Skill calls inside this command; direct phase dispatch prevents recursive command loading.**
 
 **CRITICAL: Run every orchestrate.sh command from the user's project directory. Do NOT `cd` into the plugin first — dispatched providers sandbox themselves to the invoking directory, and a plugin cwd makes every provider unable to read the user's project files. If the prompt references files outside the project (e.g. /tmp), pass `-d <dir>`.**
 
@@ -189,7 +189,7 @@ Scope: [answer]  Focus: [answer]  Autonomy: [answer]
 Run the Discover phase via orchestrate.sh:
 
 ```bash
-bash "${OCTOPUS_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}/scripts/orchestrate.sh" probe <user's prompt>
+bash "${OCTOPUS_PLUGIN_ROOT:-$(_r=$(command -v octopus >/dev/null 2>&1 && octopus root 2>/dev/null || true); printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}/scripts/orchestrate.sh" probe <user's prompt>
 ```
 
 This will dispatch to Codex, Antigravity, and other available providers. Results saved to `probe-synthesis-*.md` in the session results directory.
@@ -202,7 +202,7 @@ This will dispatch to Codex, Antigravity, and other available providers. Results
 Run the define phase via orchestrate.sh:
 
 ```bash
-bash "${OCTOPUS_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}/scripts/orchestrate.sh" grasp <user's prompt>
+bash "${OCTOPUS_PLUGIN_ROOT:-$(_r=$(command -v octopus >/dev/null 2>&1 && octopus root 2>/dev/null || true); printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}/scripts/orchestrate.sh" grasp <user's prompt>
 ```
 
 This builds consensus across providers. Results saved to `grasp-consensus-*.md` in the session results directory.
@@ -216,7 +216,7 @@ If user selected debate gates at Define→Develop transition:
 2. Run the explicit Embrace gate via orchestrate.sh. Pass no context file: the gate reads the newest `grasp-consensus-*.md` from the session results directory the Define phase wrote to.
 
 ```bash
-bash "${OCTOPUS_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}/scripts/orchestrate.sh" embrace-gate define-develop "<user's prompt>"
+bash "${OCTOPUS_PLUGIN_ROOT:-$(_r=$(command -v octopus >/dev/null 2>&1 && octopus root 2>/dev/null || true); printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}/scripts/orchestrate.sh" embrace-gate define-develop "<user's prompt>"
 ```
 
 3. Verify the gate logged `Debate gate completed:` with an `embrace-gate-define-develop-*.md` file that exists, before Phase 3. If the command fails or no artifact exists, STOP.
@@ -243,7 +243,7 @@ AskUserQuestion({
 Run the develop phase via orchestrate.sh:
 
 ```bash
-bash "${OCTOPUS_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}/scripts/orchestrate.sh" tangle <user's prompt>
+bash "${OCTOPUS_PLUGIN_ROOT:-$(_r=$(command -v octopus >/dev/null 2>&1 && octopus root 2>/dev/null || true); printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}/scripts/orchestrate.sh" tangle <user's prompt>
 ```
 
 This dispatches implementation with quality gates. Results saved to `tangle-validation-*.md` in the session results directory.
@@ -253,7 +253,7 @@ This dispatches implementation with quality gates. Results saved to `tangle-vali
 If `DEBATE_GATES=both`, run this before Phase 4. Pass no context file: the gate reads the newest `tangle-validation-*.md` from the session results directory the Develop phase wrote to.
 
 ```bash
-bash "${OCTOPUS_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}/scripts/orchestrate.sh" embrace-gate develop-deliver "<user's prompt>"
+bash "${OCTOPUS_PLUGIN_ROOT:-$(_r=$(command -v octopus >/dev/null 2>&1 && octopus root 2>/dev/null || true); printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}/scripts/orchestrate.sh" embrace-gate develop-deliver "<user's prompt>"
 ```
 
 Verify the gate logged `Debate gate completed:` with an `embrace-gate-develop-deliver-*.md` file that exists, before Phase 4. If the command fails or no artifact exists, STOP. In autonomous mode, continue only after the gate artifact exists; do not silently skip this gate.
@@ -263,7 +263,7 @@ Verify the gate logged `Debate gate completed:` with an `embrace-gate-develop-de
 Run the deliver phase via orchestrate.sh:
 
 ```bash
-bash "${OCTOPUS_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}/scripts/orchestrate.sh" ink <user's prompt>
+bash "${OCTOPUS_PLUGIN_ROOT:-$(_r=$(command -v octopus >/dev/null 2>&1 && octopus root 2>/dev/null || true); printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}/scripts/orchestrate.sh" ink <user's prompt>
 ```
 
 This runs multi-provider validation. Results saved to `delivery-*.md` in the session results directory.
@@ -315,7 +315,7 @@ AskUserQuestion({
 
 | Phase | Command | orchestrate.sh | Output |
 |-------|---------|----------------|--------|
-| Discover | `/octo:discover` | `probe-single` per provider | `probe-synthesis-*.md` |
-| Define | `/octo:define` | `grasp` | `grasp-consensus-*.md` |
-| Develop | `/octo:develop` | `tangle` | `tangle-validation-*.md` |
-| Deliver | `/octo:deliver` | `ink` | `delivery-*.md` |
+| Discover | `/octo-discover` | `probe-single` per provider | `probe-synthesis-*.md` |
+| Define | `/octo-define` | `grasp` | `grasp-consensus-*.md` |
+| Develop | `/octo-develop` | `tangle` | `tangle-validation-*.md` |
+| Deliver | `/octo-deliver` | `ink` | `delivery-*.md` |

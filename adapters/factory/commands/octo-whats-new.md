@@ -4,7 +4,7 @@ disable-model-invocation: true
 allowed-tools: Bash, Read
 ---
 
-# What's New (/octo:whats-new)
+# What's New (/octo-whats-new)
 
 **Your first output line MUST be:** `🐙 Octopus What's New`
 
@@ -29,7 +29,7 @@ a question and must not be raised as one.
 ### Step 1 — Load the outstanding questions
 
 ```bash
-OCTO_ROOT="${OCTOPUS_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}"
+OCTO_ROOT="${OCTOPUS_PLUGIN_ROOT:-$(_r=$(command -v octopus >/dev/null 2>&1 && octopus root 2>/dev/null || true); printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}"
 source "$OCTO_ROOT/scripts/lib/features.sh"
 
 octo_features_available || {

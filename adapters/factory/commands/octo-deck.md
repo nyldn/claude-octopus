@@ -10,7 +10,7 @@ disable-model-invocation: true
 ## Instructions
 
 Read and follow the full skill instructions from:
-`${OCTOPUS_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}/.claude/skills/skill-deck/SKILL.md`
+`${OCTOPUS_PLUGIN_ROOT:-$(_r=$(command -v octopus >/dev/null 2>&1 && octopus root 2>/dev/null || true); printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}/.claude/skills/skill-deck/SKILL.md`
 
 ## Quick Usage
 
@@ -32,7 +32,7 @@ Just describe what you need:
 ## Tips
 
 - Provide as much context upfront to skip clarification questions
-- Run `/octo:discover [topic]` first for research-heavy presentations
+- Run `/octo-discover [topic]` first for research-heavy presentations
 - The outline step lets you reshape the deck before rendering
 - Add `--red-team` for a stakeholder objection pass before outline approval.
   It makes additional provider calls and produces draft answers plus a backup-slide checklist.
@@ -44,8 +44,8 @@ Just describe what you need:
 ## Examples
 
 ```
-/octo:deck investor pitch for AI-powered logistics startup
-/octo:deck quarterly business review for engineering leadership
-/octo:deck technical deep-dive on our microservices migration
-/octo:deck --red-team board decision on next year's expansion
+/octo-deck investor pitch for AI-powered logistics startup
+/octo-deck quarterly business review for engineering leadership
+/octo-deck technical deep-dive on our microservices migration
+/octo-deck --red-team board decision on next year's expansion
 ```

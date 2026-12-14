@@ -14,7 +14,7 @@ do not invoke the current command recursively or add provider calls from a seat.
 
 ### MANDATORY COMPLIANCE — DO NOT SKIP
 
-**When the user explicitly invokes `/octo:define`, you MUST execute the structured workflow below.** You are PROHIBITED from doing the task directly, skipping the definition/scoping phase, or deciding the task is "too simple" for this workflow. The user chose this command deliberately — respect that choice.
+**When the user explicitly invokes `/octo-define`, you MUST execute the structured workflow below.** You are PROHIBITED from doing the task directly, skipping the definition/scoping phase, or deciding the task is "too simple" for this workflow. The user chose this command deliberately — respect that choice.
 
 ### EXECUTION MECHANISM — NON-NEGOTIABLE
 
@@ -28,11 +28,11 @@ do not invoke the current command recursively or add provider calls from a seat.
 
 ---
 
-When the user invokes this command (e.g., `/octo:define <arguments>`):
+When the user invokes this command (e.g., `/octo-define <arguments>`):
 
 **✓ CORRECT - Read the explicit workflow source:**
 ```
-Read ${OCTOPUS_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}/.claude/skills/flow-define/SKILL.md, then execute it with <user's arguments>
+Read ${OCTOPUS_PLUGIN_ROOT:-$(_r=$(command -v octopus >/dev/null 2>&1 && octopus root 2>/dev/null || true); printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}/.claude/skills/flow-define/SKILL.md, then execute it with <user's arguments>
 ```
 
 **✗ INCORRECT:**
@@ -53,9 +53,9 @@ AskUserQuestion({
       header: "Next Steps",
       multiSelect: false,
       options: [
-        {label: "Move to Develop phase", description: "Start building based on defined requirements (/octo:develop)"},
+        {label: "Move to Develop phase", description: "Start building based on defined requirements (/octo-develop)"},
         {label: "Refine the definition", description: "Adjust scope or requirements"},
-        {label: "Run the full workflow", description: "Continue through all remaining phases (/octo:embrace)"},
+        {label: "Run the full workflow", description: "Continue through all remaining phases (/octo-embrace)"},
         {label: "Export the definition", description: "Save requirements as a document"},
         {label: "Done for now", description: "I have what I need"}
       ]
@@ -108,4 +108,4 @@ Define is phase 2 of 4 in the embrace (full) workflow:
 3. Develop
 4. Deliver
 
-To run all 4 phases: `/octo:embrace`
+To run all 4 phases: `/octo-embrace`

@@ -9,13 +9,13 @@ disable-model-invocation: true
 
 Use Claude-native `/security-review` for ordinary security review requests.
 
-Use `/octo:security` when the user explicitly wants enhanced multi-LLM or adversarial security audit behavior.
+Use `/octo-security` when the user explicitly wants enhanced multi-LLM or adversarial security audit behavior.
 
 **Your first output line MUST be:** `🐙 Octopus Security Audit`
 
 ## Scheduled Claude Code Web Usage
 
-For recurring audits, schedule `/octo:security run a read-only security audit of this repository` as a Claude Code web or hosted task.
+For recurring audits, schedule `/octo-security run a read-only security audit of this repository` as a Claude Code web or hosted task.
 
 Scheduled security runs must be read-only unless the user explicitly asks for remediation. Findings should be grouped as confirmed, disputed, or needs-human-review before any fix workflow starts.
 
@@ -23,7 +23,7 @@ Scheduled security runs must be read-only unless the user explicitly asks for re
 
 ### MANDATORY COMPLIANCE — DO NOT SKIP
 
-**When the user explicitly invokes `/octo:security`, you MUST execute the structured security audit workflow below.** You are PROHIBITED from doing a quick check directly, ignoring material unresolved scope, or deciding the task is "too simple" for this workflow. The user chose this command deliberately — respect that choice.
+**When the user explicitly invokes `/octo-security`, you MUST execute the structured security audit workflow below.** You are PROHIBITED from doing a quick check directly, ignoring material unresolved scope, or deciding the task is "too simple" for this workflow. The user chose this command deliberately — respect that choice.
 
 ### EXECUTION MECHANISM — NON-NEGOTIABLE
 
@@ -36,7 +36,7 @@ Scheduled security runs must be read-only unless the user explicitly asks for re
 
 ---
 
-When the user invokes this command (e.g., `/octo:security <arguments>`):
+When the user invokes this command (e.g., `/octo-security <arguments>`):
 
 ### Step 1: Ask Clarifying Questions
 
@@ -100,7 +100,7 @@ AskUserQuestion({
 ### Step 2: Execute Security Audit
 
 Read and follow the full skill instructions from:
-`${OCTOPUS_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}/.claude/skills/skill-security-framing/SKILL.md`
+`${OCTOPUS_PLUGIN_ROOT:-$(_r=$(command -v octopus >/dev/null 2>&1 && octopus root 2>/dev/null || true); printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}/.claude/skills/skill-security-framing/SKILL.md`
 
 Apply the user's answers from Step 1 as the audit scope and severity thresholds.
 
@@ -112,7 +112,7 @@ Apply the user's answers from Step 1 as the audit scope and severity thresholds.
 
 1. **"Red team debate"**: After the initial audit produces findings, invoke:
    ```
-   /octo:debate --rounds 2 --debate-style adversarial "Red team challenge: Can you exploit these defenses? Blue team: defend the implementation. Findings: [audit results]"
+   /octo-debate --rounds 2 --debate-style adversarial "Red team challenge: Can you exploit these defenses? Blue team: defend the implementation. Findings: [audit results]"
    ```
    One provider plays attacker, the other plays defender. Claude synthesizes.
 
@@ -126,7 +126,7 @@ Apply the user's answers from Step 1 as the audit scope and severity thresholds.
 3. **"Debate critical findings only"**: After standard audit, filter findings by severity.
    For any Critical or High finding, invoke:
    ```
-   /octo:debate --rounds 1 --debate-style adversarial "Is this finding exploitable in practice? [finding details + code context]"
+   /octo-debate --rounds 1 --debate-style adversarial "Is this finding exploitable in practice? [finding details + code context]"
    ```
    This eliminates false positives and confirms real risks through multi-model deliberation.
 
@@ -161,7 +161,7 @@ Just use natural language:
 ## Audit Types
 
 - **Standard Audit**: OWASP compliance check
-- **Adversarial**: Red team security testing (use `/octo:debate` with adversarial mode)
+- **Adversarial**: Red team security testing (use `/octo-debate` with adversarial mode)
 - **Quick Check**: Pre-commit security scan
 
 ## Natural Language Examples

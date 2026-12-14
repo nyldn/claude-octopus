@@ -11,7 +11,7 @@ a local-only static check: installation, safe configuration metadata, and
 known quota state. It does not contact provider services.
 
 ```bash
-OCTO_ROOT="${OCTOPUS_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}"
+OCTO_ROOT="${OCTOPUS_PLUGIN_ROOT:-$(_r=$(command -v octopus >/dev/null 2>&1 && octopus root 2>/dev/null || true); printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}"
 bash "${OCTO_ROOT}/scripts/helpers/preflight.sh"
 ```
 
@@ -38,11 +38,11 @@ Codex or Claude Code sandbox, a provider that needs a keychain login, the
 network or files outside the workspace can fail there and work outside it; the
 output says so, and the remedy is to re-run preflight outside the sandbox.
 
-Use this before `/octo:embrace`, `/octo:research`, or `/octo:council` to confirm provider readiness and avoid mid-workflow surprises.
+Use this before `/octo-embrace`, `/octo-research`, or `/octo-council` to confirm provider readiness and avoid mid-workflow surprises.
 
 **Common issues:**
 - `Ollama` requests a live check → rerun with `--live`; start it with `ollama serve` if the server is stopped
 - `Codex CLI` unavailable → run `codex login` or `npm install -g @openai/codex`
 - `Antigravity CLI` unavailable → verify `agy` is on PATH, then launch plain `agy` and complete its browser sign-in or reinstall Antigravity CLI
 
-Run `/octo:setup` to install or configure any missing provider.
+Run `/octo-setup` to install or configure any missing provider.

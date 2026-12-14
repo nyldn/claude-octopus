@@ -7,7 +7,7 @@ disable-model-invocation: true
 
 ## Instructions
 
-When the user invokes `/octo:unfreeze`, remove the freeze mode restriction.
+When the user invokes `/octo-unfreeze`, remove the freeze mode restriction.
 
 ### Deactivation
 
@@ -15,7 +15,7 @@ Resolve the active installation and use its session-state helper.
 `freeze-off` takes no directory argument.
 
 ```bash
-OCTO_ROOT="${OCTOPUS_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}"
+OCTO_ROOT="${OCTOPUS_PLUGIN_ROOT:-$(_r=$(command -v octopus >/dev/null 2>&1 && octopus root 2>/dev/null || true); printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}"
 bash "$OCTO_ROOT/scripts/helpers/guard-state.sh" freeze-off
 ```
 
@@ -25,14 +25,14 @@ identity.
 
 ### What It Does
 
-Removes the edit boundary set by `/octo:freeze` or `/octo:guard`. After unfreezing, Edit and Write operations are unrestricted again.
+Removes the edit boundary set by `/octo-freeze` or `/octo-guard`. After unfreezing, Edit and Write operations are unrestricted again.
 
-**Note:** This does NOT deactivate careful mode. If careful mode was activated (via `/octo:careful` or `/octo:guard`), destructive command warnings remain active.
+**Note:** This does NOT deactivate careful mode. If careful mode was activated (via `/octo-careful` or `/octo-guard`), destructive command warnings remain active.
 
 ### Usage
 
 ```
-/octo:unfreeze
+/octo-unfreeze
 ```
 
 After deactivation, confirm to the user:
@@ -49,6 +49,6 @@ After deactivation, confirm to the user:
 
 ## See Also
 
-- `/octo:freeze` — Activate edit boundary enforcement
-- `/octo:guard` — Activate both careful + freeze together
-- `/octo:careful` — Destructive command warnings (independent of freeze)
+- `/octo-freeze` — Activate edit boundary enforcement
+- `/octo-guard` — Activate both careful + freeze together
+- `/octo-careful` — Destructive command warnings (independent of freeze)

@@ -3,13 +3,13 @@ description: "Design System & Product Reverse-Engineering - Extract tokens, comp
 disable-model-invocation: true
 ---
 
-# /octo:extract - Design System & Product Reverse-Engineering
+# /octo-extract - Design System & Product Reverse-Engineering
 
 **Your first output line MUST be:** `🐙 Octopus Extract`
 
 ## 🤖 INSTRUCTIONS FOR CLAUDE
 
-When the user invokes this command (e.g., `/octo:extract <target>` or `/octo:extract <target>`):
+When the user invokes this command (e.g., `/octo-extract <target>` or `/octo-extract <target>`):
 
 ### Step 0: PDF Page Selection (if target is PDF)
 
@@ -80,7 +80,7 @@ Reading all pages may use 33,750 tokens (~34 API calls).
 **Parse the command arguments:**
 ```bash
 # Expected format:
-# /octo:extract <target> [options]
+# /octo-extract <target> [options]
 # target: URL or local directory path
 # options: --mode, --scope, --depth, --output, --storybook, --ignore
 ```
@@ -89,10 +89,10 @@ Reading all pages may use 33,750 tokens (~34 API calls).
 check because extraction may use an external provider:
 
 ```bash
-OCTO_ROOT="${OCTOPUS_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}"
+OCTO_ROOT="${OCTOPUS_PLUGIN_ROOT:-$(_r=$(command -v octopus >/dev/null 2>&1 && octopus root 2>/dev/null || true); printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}"
 provider_helper="$OCTO_ROOT/scripts/helpers/check-providers.sh"
 if [[ ! -x "$provider_helper" ]]; then
-  echo "ERROR: Claude Octopus provider readiness helper is unavailable. Run /octo:setup." >&2
+  echo "ERROR: Claude Octopus provider readiness helper is unavailable. Run /octo-setup." >&2
   exit 1
 fi
 
@@ -103,7 +103,7 @@ READY_EXTERNAL="$(printf '%s\n' "$PROVIDER_STATUS" |
   awk -F: '$(1) !~ /^claude($|-)/ && $(2) == "available" { print $(1) }')"
 if [[ -z "$READY_EXTERNAL" ]]; then
   echo "No external provider is ready. Continuing extraction with Claude only."
-  echo "Run /octo:setup to configure an external provider."
+  echo "Run /octo-setup to configure an external provider."
 fi
 ```
 
@@ -1212,34 +1212,34 @@ View full results: ${config.outputDir}/README.md
 
 ```bash
 # Basic usage - extract from local directory
-/octo:extract ./my-app
+/octo-extract ./my-app
 
 # Extract from URL
-/octo:extract https://example.com
+/octo-extract https://example.com
 
 # With options
-/octo:extract ./my-app --mode design --depth deep --storybook true
+/octo-extract ./my-app --mode design --depth deep --storybook true
 
 # Extract with specific output location
-/octo:extract ./my-app --output ./extraction-results
+/octo-extract ./my-app --output ./extraction-results
 
 # Quick mode for fast analysis
-/octo:extract ./my-app --depth quick
+/octo-extract ./my-app --depth quick
 
 # With multi-AI debate for token validation
-/octo:extract ./my-app --with-debate --debate-rounds 2
+/octo-extract ./my-app --with-debate --debate-rounds 2
 
 # Deep extraction with debate
-/octo:extract ./my-app --depth deep --with-debate
+/octo-extract ./my-app --depth deep --with-debate
 
 # Feature detection for large codebases
-/octo:extract ./my-app --detect-features
+/octo-extract ./my-app --detect-features
 
 # Extract specific feature
-/octo:extract ./my-app --feature authentication
+/octo-extract ./my-app --feature authentication
 
 # Feature extraction with debate
-/octo:extract ./my-app --feature payment --with-debate
+/octo-extract ./my-app --feature payment --with-debate
 ```
 
 ---
@@ -1291,13 +1291,13 @@ Debate generates:
 
 ```bash
 # Standard debate (2 rounds)
-/octo:extract ./my-app --with-debate
+/octo-extract ./my-app --with-debate
 
 # Extended debate for complex systems (3 rounds)
-/octo:extract ./my-app --with-debate --debate-rounds 3
+/octo-extract ./my-app --with-debate --debate-rounds 3
 
 # Combine with deep extraction
-/octo:extract ./my-app --depth deep --with-debate
+/octo-extract ./my-app --depth deep --with-debate
 ```
 
 ### Performance
@@ -1342,7 +1342,7 @@ For large codebases, simply run:
 
 ```bash
 # Claude automatically detects features and guides you through selection
-/octo:extract ./my-app
+/octo-extract ./my-app
 ```
 
 **What happens:**
@@ -1364,13 +1364,13 @@ If you already know which feature you want:
 
 ```bash
 # Force feature detection (even for small codebases)
-/octo:extract ./my-app --detect-features
+/octo-extract ./my-app --detect-features
 
 # Skip detection, extract specific feature by name
-/octo:extract ./my-app --feature authentication
+/octo-extract ./my-app --feature authentication
 
 # Combine with debate for validated extraction
-/octo:extract ./my-app --feature payment --with-debate
+/octo-extract ./my-app --feature payment --with-debate
 ```
 
 ### Custom Scopes (Expert Mode)
@@ -1379,7 +1379,7 @@ For programmatic/CI use or very specific scopes:
 
 ```bash
 # Manually define scope with JSON
-/octo:extract ./my-app --feature-scope '{
+/octo-extract ./my-app --feature-scope '{
   "name":"auth",
   "includePaths":["src/auth/**","lib/auth/**"],
   "excludePaths":["**/*.test.ts"],
@@ -1524,9 +1524,9 @@ Common error codes:
 
 ## Related Commands
 
-- `/octo:setup` - Configure multi-AI providers
-- `/octo:review` - Review extracted outputs for quality
-- `/octo:deliver` - Validate extraction results
+- `/octo-setup` - Configure multi-AI providers
+- `/octo-review` - Review extracted outputs for quality
+- `/octo-deliver` - Validate extraction results
 
 ---
 

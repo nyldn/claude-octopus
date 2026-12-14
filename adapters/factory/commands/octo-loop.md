@@ -10,7 +10,7 @@ disable-model-invocation: true
 ## Instructions
 
 Read and follow the full skill instructions from:
-`${OCTOPUS_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}/.claude/skills/skill-iterative-loop/SKILL.md`
+`${OCTOPUS_PLUGIN_ROOT:-$(_r=$(command -v octopus >/dev/null 2>&1 && octopus root 2>/dev/null || true); printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}/.claude/skills/skill-iterative-loop/SKILL.md`
 
 ## Quick Usage
 
@@ -23,8 +23,8 @@ Just use natural language:
 
 Or use the explicit command:
 ```
-/octo:loop "run tests and fix issues" --max 5
-/octo:loop "optimize performance until < 100ms"
+/octo-loop "run tests and fix issues" --max 5
+/octo-loop "optimize performance until < 100ms"
 ```
 
 ## Loop Execution Approach
@@ -110,7 +110,7 @@ Check for concurrent changes before publishing only the authorized files and
 verify the delivered result. Missing isolation or deadline support stops the run.
 
 ```text
-/octo:loop Metric: npm test -- --coverage Direction: higher Guard: npm test Iterations: 5 Minutes: 30 Calls: 14
+/octo-loop Metric: npm test -- --coverage Direction: higher Guard: npm test Iterations: 5 Minutes: 30 Calls: 14
 ```
 
 The metric command must output one number. See the delegated skill for the
@@ -118,7 +118,7 @@ complete preservation, scoring, timeout, and resume contract.
 
 ## Integration with Other Skills
 
-- Combines well with `/octo:debug` for iterative bug fixing
-- Works with `/octo:tdd` for red-green-refactor loops
-- Useful with `/octo:review` for iterative quality improvements
-- Pairs with `/octo:security` for iterative vulnerability remediation
+- Combines well with `/octo-debug` for iterative bug fixing
+- Works with `/octo-tdd` for red-green-refactor loops
+- Useful with `/octo-review` for iterative quality improvements
+- Pairs with `/octo-security` for iterative vulnerability remediation

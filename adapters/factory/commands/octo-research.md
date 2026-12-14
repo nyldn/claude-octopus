@@ -11,7 +11,7 @@ disable-model-invocation: true
 
 ### MANDATORY COMPLIANCE — DO NOT SKIP
 
-**When the user explicitly invokes `/octo:research`, you MUST execute the structured research workflow below.** You are PROHIBITED from answering directly, skipping the multi-provider research, or deciding the topic is "too simple" for deep research. The user chose this command deliberately — respect that choice.
+**When the user explicitly invokes `/octo-research`, you MUST execute the structured research workflow below.** You are PROHIBITED from answering directly, skipping the multi-provider research, or deciding the topic is "too simple" for deep research. The user chose this command deliberately — respect that choice.
 
 ### EXECUTION MECHANISM — NON-NEGOTIABLE
 
@@ -25,7 +25,7 @@ disable-model-invocation: true
 
 ---
 
-When the user invokes this command (e.g., `/octo:research <arguments>`):
+When the user invokes this command (e.g., `/octo-research <arguments>`):
 
 ### Step 1: Resolve Research Breadth/Intensity
 
@@ -66,12 +66,12 @@ Map the answer to an intensity value:
 
 **✓ CORRECT - Read the explicit workflow source:**
 ```
-Read `${OCTOPUS_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}/.claude/skills/skill-deep-research/SKILL.md`, then execute it with `[breadth=light|standard|exhaustive] [intensity=quick|standard|deep] <user's arguments without routing flags>`.
+Read `${OCTOPUS_PLUGIN_ROOT:-$(_r=$(command -v octopus >/dev/null 2>&1 && octopus root 2>/dev/null || true); printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}/.claude/skills/skill-deep-research/SKILL.md`, then execute it with `[breadth=light|standard|exhaustive] [intensity=quick|standard|deep] <user's arguments without routing flags>`.
 ```
 
 Examples:
 - Read the source above and execute with `[breadth=standard] [intensity=standard] OAuth 2.0 authentication patterns`.
-- `/octo:research --breadth=exhaustive current agent orchestration patterns` -> execute the source with `[breadth=exhaustive] [intensity=deep] current agent orchestration patterns`.
+- `/octo-research --breadth=exhaustive current agent orchestration patterns` -> execute the source with `[breadth=exhaustive] [intensity=deep] current agent orchestration patterns`.
 
 **✗ INCORRECT - Do NOT use these:**
 ```
