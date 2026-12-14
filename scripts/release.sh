@@ -219,6 +219,13 @@ with open(path, 'w') as f:
     f.write('\n')
 print('   .claude-plugin/marketplace.json counts')
 
+def assert_no_symlink_path(rel_path):
+    cur = pathlib.Path('.')
+    for part in pathlib.Path(rel_path).parts:
+        cur = cur / part
+        if cur.is_symlink():
+            raise SystemExit(f'ERROR: refusing symlinked release manifest path: {cur}')
+
 for path in (
     '.codex-plugin/plugin.json',
     '.cursor-plugin/plugin.json',
@@ -227,6 +234,7 @@ for path in (
     'adapters/gemini/gemini-extension.json',
     'adapters/devin/.devin-plugin/plugin.json',
 ):
+    assert_no_symlink_path(path)
     with open(path) as f:
         data = json.load(f)
     data['version'] = version
@@ -243,6 +251,7 @@ for path in (
     print(f'   {path}')
 
 for market_path in ('.factory-plugin/marketplace.json', '.github/plugin/marketplace.json'):
+    assert_no_symlink_path(market_path)
     with open(market_path) as f:
         data = json.load(f)
     data.setdefault('metadata', {})['version'] = version

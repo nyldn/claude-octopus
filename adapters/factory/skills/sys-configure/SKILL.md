@@ -25,7 +25,7 @@ the receipt complete only after strict configuration persistence and readback.
 The user runs browser-opening authentication in their own terminal. Remote
 sessions never open it automatically.
 
-**Action:** Read `${OCTO_ROOT:?}/commands/setup.md` and follow the interactive setup wizard for the requested configuration:
+**Action:** Export `OCTOPUS_PLUGIN_ROOT="${OCTO_ROOT:?}"`, then read `${OCTO_ROOT}/commands/setup.md` and follow the interactive setup wizard for the requested configuration:
 - Provider installation and auth
 - RTK token optimization
 - Work mode selection

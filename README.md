@@ -488,7 +488,7 @@ Devin adapters. It ships no `scripts/`, so it needs a local Octopus runtime.
    droid plugin install claude-octopus@claude-octopus
    ```
 
-Then run `/octo-setup` in Droid.
+Then run `/octo-setup` in Droid. See the [Factory Droid package index](adapters/factory/README.md) for the packaged commands, skills, droids, and CLI reference.
 </details>
 
 <details>

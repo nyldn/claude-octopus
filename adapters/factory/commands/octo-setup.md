@@ -110,6 +110,10 @@ READINESS_CONTRACT_HELPER="${OCTO_ROOT}/scripts/helpers/readiness-contract.py"
   echo "Octopus setup helpers are unavailable. Reinstall the plugin, then retry."
   exit 1
 }
+if ! grep -Fq '"factory"' "$SETUP_STATE_HELPER"; then
+  echo "The Octopus runtime at $OCTO_ROOT does not support Factory Droid setup receipts yet. Update that checkout, then run /octo-setup again." >&2
+  exit 1
+fi
 SETUP_HOST=factory
 SETUP_ROOT="$(cd "$OCTO_ROOT" && pwd -P)"
 SETUP_RECEIPT="$(jq -cn --arg host "$SETUP_HOST" --arg root "$SETUP_ROOT" \

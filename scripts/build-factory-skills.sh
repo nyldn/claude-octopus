@@ -587,7 +587,14 @@ for src in src_files:
             'echo "Octopus installation not found. Reinstall octo@nyldn-plugins, then run /octo:setup again."',
             'echo "Octopus runtime not found. Install Claude Octopus at ~/.claude-octopus/plugin (or set OCTOPUS_PLUGIN_ROOT / put octopus on PATH), then run /octo-setup again."',
         )
-        text = setup_host_block_re.sub("SETUP_HOST=factory", text)
+        text = setup_host_block_re.sub(
+            'if ! grep -Fq \'"factory"\' "$SETUP_STATE_HELPER"; then\n'
+            '  echo "The Octopus runtime at $OCTO_ROOT does not support Factory Droid setup receipts yet. Update that checkout, then run /octo-setup again." >&2\n'
+            '  exit 1\n'
+            'fi\n'
+            'SETUP_HOST=factory',
+            text,
+        )
         text = text.replace("in Claude Code", "in Factory Droid")
         text = text.replace("inside Claude Code", "inside Factory Droid")
         text = text.replace("inside\nClaude Code", "inside\nFactory Droid")

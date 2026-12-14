@@ -588,7 +588,8 @@ adapt_host_context_for_portable() {
         -e 's/Claude \(Sonnet\)/current host model/g' \
         -e 's/counting Claude as always available/using only providers returned by readiness checks/g' \
         -e 's@^This skill is an alias for `sys-configure`\. When triggered, invoke the setup command directly\.@This skill delegates configuration to `commands/setup.md`. Read and follow that workflow; do not invoke this skill recursively.@' \
-        -e 's@^\*\*Action:\*\* Run `sys-configure`.*@**Action:** Read `${OCTO_ROOT:?}/commands/setup.md` and follow the interactive setup wizard for the requested configuration:@' \
+        -e 's@^\*\*Action:\*\* Run `sys-configure`.*@**Action:** Export `OCTOPUS_PLUGIN_ROOT="${OCTO_ROOT:?}"`, then read `${OCTO_ROOT}/commands/setup.md` and follow the interactive setup wizard for the requested configuration:@' \
+        -e 's@WORKFLOW_STATE_FILE="\$(octopus state-path)"@WORKFLOW_STATE_FILE="$("${OCTO_ROOT}/bin/octopus" state-path)"@g' \
         -e 's/if \[\[ -n "\$\{PLAN_MODE_ACTIVE\}" \]\] \|\| claude-code plan status 2>\/dev\/null \| grep -q "active"; then/if [[ -n "${PLAN_MODE_ACTIVE:-}" ]]; then/g'
 }
 
