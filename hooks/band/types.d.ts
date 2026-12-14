@@ -23,6 +23,7 @@ export type BandState = {
     total_cost_usd: number
     budget_usd: number | null
     budget_status: 'none' | 'ok' | 'warning' | 'over'
+    ledger_coverage: 'complete' | 'absent' | 'unavailable'
     total_calls: number
     total_tokens: number
     by_provider: Record<string, { cost_usd: number; calls: number; tokens: number }>

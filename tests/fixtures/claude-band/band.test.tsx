@@ -11,6 +11,7 @@ const STATE = {
     total_cost_usd: 3.5,
     budget_usd: 10,
     budget_status: 'ok',
+    ledger_coverage: 'complete',
     total_calls: 4,
     total_tokens: 1000,
     by_provider: { codex: { cost_usd: 3.5, calls: 4, tokens: 1000 } },
@@ -104,6 +105,11 @@ for (const [name, answer] of [
   ['negative spend', () => ran(JSON.stringify({ ...STATE, spend: { ...STATE.spend, total_cost_usd: -1, budget_usd: 1 } }))],
   ['negative budget', () => ran(JSON.stringify({ ...STATE, spend: { ...STATE.spend, total_cost_usd: 1, budget_usd: -5 } }))],
   ['infinite spend', () => ran(JSON.stringify(STATE).replace('"total_cost_usd":3.5', '"total_cost_usd":1e999'))],
+  ['missing ledger_coverage', () => {
+    const { ledger_coverage: _drop, ...spend } = STATE.spend
+    return ran(JSON.stringify({ ...STATE, spend }))
+  }],
+  ['invalid ledger_coverage', () => ran(JSON.stringify({ ...STATE, spend: { ...STATE.spend, ledger_coverage: 'partial' } }))],
 ] as const) {
   test(`empty band on ${name}`, async ($, on) => {
     on('session.start', (_, e) => ({ cwd: e.cwd }))
@@ -131,6 +137,53 @@ test('relative CLAUDE_PLUGIN_ROOT skips execution and renders empty band', async
   const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
   expect(runs).toBe(0)
   expect(await ui.find({ type: 'Button' })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('unavailable ledger without fallback marks spend unavailable instead of $0.00', async ($, on) => {
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('process.hookEnv', () => ({ value: ENV }))
+  on('process.run', () => ran(JSON.stringify({
+    ...STATE,
+    spend: { ...STATE.spend, total_cost_usd: 0, budget_usd: 10, budget_status: 'ok', ledger_coverage: 'unavailable', source: null },
+  })))
+
+  await $.session.start({ cwd: '/project', surface: 'terminal', isInteractive: true })
+  const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  expect((await ui.find({ type: 'Text', text: /\[ledger unavailable\]/ }))?.text)
+    .toBe('spend unavailable / $10.00 [ledger unavailable]')
+  expect(await ui.find({ type: 'Text', text: /\$0\.00/ })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('unavailable ledger without budget or fallback marks spend unavailable', async ($, on) => {
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('process.hookEnv', () => ({ value: ENV }))
+  on('process.run', () => ran(JSON.stringify({
+    ...STATE,
+    spend: { ...STATE.spend, total_cost_usd: 0, budget_usd: null, budget_status: 'none', ledger_coverage: 'unavailable', source: null },
+  })))
+
+  await $.session.start({ cwd: '/project', surface: 'terminal', isInteractive: true })
+  const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  expect((await ui.find({ type: 'Text', text: /\[ledger unavailable\]/ }))?.text)
+    .toBe('spend unavailable [ledger unavailable]')
+  expect(await ui.find({ type: 'Text', text: /\$0\.00/ })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('unavailable ledger with fallback spend still flags incomplete coverage', async ($, on) => {
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('process.hookEnv', () => ({ value: ENV }))
+  on('process.run', () => ran(JSON.stringify({
+    ...STATE,
+    spend: { ...STATE.spend, total_cost_usd: 4.2, budget_usd: 10, budget_status: 'ok', ledger_coverage: 'unavailable', source: 'metrics-session.json' },
+  })))
+
+  await $.session.start({ cwd: '/project', surface: 'terminal', isInteractive: true })
+  const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  expect((await ui.find({ type: 'Text', text: /\[ledger unavailable\]/ }))?.text)
+    .toBe('$4.20 / $10.00 [ledger unavailable]')
   await ui.unmount()
 })
 

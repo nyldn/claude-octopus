@@ -452,10 +452,10 @@ claude_version_status() {
         check_claude_version | tr '\n' ' '
     )
 }
-check "Claude Code 2.1.132 satisfies the 2.1.14 minimum" \
-    test "$(claude_version_status 2.1.132)" = "CLAUDE_CODE_VERSION=2.1.132 CLAUDE_CODE_STATUS=ok CLAUDE_CODE_MINIMUM=2.1.14 "
-check "Claude Code 2.1.13 is reported outdated" \
-    bash -c '[[ "$1" == *"CLAUDE_CODE_STATUS=outdated"* ]]' _ "$(claude_version_status 2.1.13)"
+check "Claude Code 2.1.346 satisfies the 2.1.346 minimum" \
+    test "$(claude_version_status 2.1.346)" = "CLAUDE_CODE_VERSION=2.1.346 CLAUDE_CODE_STATUS=ok CLAUDE_CODE_MINIMUM=2.1.346 "
+check "Claude Code 2.1.345 is reported outdated" \
+    bash -c '[[ "$1" == *"CLAUDE_CODE_STATUS=outdated"* ]]' _ "$(claude_version_status 2.1.345)"
 check "a missing Claude Code CLI is reported not-found" \
     bash -c '[[ "$1" == *"CLAUDE_CODE_STATUS=not-found"* ]]' _ "$(claude_version_status none)"
 

@@ -11,6 +11,7 @@ const band = atom({ plugin: 'octo', key: 'band' } as const, null)
 
 const RUN_TIMEOUT_MS = 5000
 const BAR_CELLS = 10
+const LEDGER_COVERAGES = new Set(['complete', 'absent', 'unavailable'])
 const STATUS_COLOR: Record<string, string> = {
   available: 'success',
   degraded: 'warning',
@@ -61,6 +62,8 @@ function parseBandState(stdout: string): BandState | null {
   if (!isObject(workflow) || typeof workflow.active !== 'boolean') return null
   if (!isObject(spend) || !isNonNegativeFinite(spend.total_cost_usd)) return null
   if (spend.budget_usd !== null && !isNonNegativeFinite(spend.budget_usd)) return null
+  if (typeof spend.ledger_coverage !== 'string' || !LEDGER_COVERAGES.has(spend.ledger_coverage)) return null
+  if (spend.source !== null && typeof spend.source !== 'string') return null
   if (!Array.isArray(providers) || !providers.every(p => isObject(p) && typeof p.id === 'string' && typeof p.status === 'string')) return null
   if (!Array.isArray(actions) || !actions.every(a => isObject(a) && typeof a.label === 'string' && typeof a.command === 'string' && a.command.startsWith('/'))) return null
   return data as BandState
@@ -99,6 +102,20 @@ function spendBar(spent: number, budget: number): string {
   return '█'.repeat(filled) + '░'.repeat(BAR_CELLS - filled)
 }
 
+function spendText(spend: BandState['spend']): string {
+  if (spend.ledger_coverage === 'unavailable') {
+    const amount = spend.source ? money(spend.total_cost_usd) : 'spend unavailable'
+    if (spend.budget_usd !== null) {
+      return `${amount} / ${money(spend.budget_usd)} [ledger unavailable]`
+    }
+    return spend.source ? `${amount} spent [ledger unavailable]` : `${amount} [ledger unavailable]`
+  }
+  if (spend.budget_usd !== null) {
+    return `${money(spend.total_cost_usd)} / ${money(spend.budget_usd)} ${spendBar(spend.total_cost_usd, spend.budget_usd)}`
+  }
+  return `${money(spend.total_cost_usd)} spent`
+}
+
 function drawBand($: EngineInterface, e: Parameters<EngineInterface['ui']['resolve']>[0], state: BandState, shown: string[]) {
   const { Box, Button, Text } = $.ui.resolve(e)
   const { workflow, spend } = state
@@ -106,19 +123,23 @@ function drawBand($: EngineInterface, e: Parameters<EngineInterface['ui']['resol
     ? `${workflow.phase ?? 'workflow'}${workflow.status ? ` (${workflow.status})` : ''}`
     : 'idle'
   const providers = shown.length ? state.providers.filter(p => shown.includes(p.id)) : state.providers
-  const budgetColor = spend.budget_status === 'over' ? 'error' : spend.budget_status === 'warning' ? 'warning' : undefined
+  const ledgerUnavailable = spend.ledger_coverage === 'unavailable'
+  const budgetColor = spend.budget_status === 'over'
+    ? 'error'
+    : spend.budget_status === 'warning' || ledgerUnavailable
+      ? 'warning'
+      : undefined
+  const spendLine = spendText(spend)
 
   return (
     <Box flexDirection="column">
       <Box flexDirection="row" gap={1}>
         <Text bold>octo</Text>
         <Text dimColor={!workflow.active}>{phase}</Text>
-        {spend.budget_usd !== null ? (
-          <Text color={budgetColor}>
-            {money(spend.total_cost_usd)} / {money(spend.budget_usd)} {spendBar(spend.total_cost_usd, spend.budget_usd)}
-          </Text>
+        {spend.budget_usd !== null || ledgerUnavailable ? (
+          <Text color={budgetColor}>{spendLine}</Text>
         ) : (
-          <Text dimColor>{money(spend.total_cost_usd)} spent</Text>
+          <Text dimColor>{spendLine}</Text>
         )}
         {providers.map(p => (
           <Text color={STATUS_COLOR[p.status] ?? 'subtle'}>● {p.id}</Text>

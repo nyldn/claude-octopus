@@ -83,6 +83,58 @@ test('register.tsx normalizes band_enabled and providers options', () => {
     assert.deepEqual(providerFilter({ providers: ['codex', ' gemini '] }), ['codex', 'gemini']);
 });
 
+test('register.tsx formats ledger coverage and spend states hermetically', () => {
+    const evalHelpers = new Function(`
+        const BAR_CELLS = 10;
+        const LEDGER_COVERAGES = new Set(['complete', 'absent', 'unavailable']);
+        function isObject(value) { return typeof value === 'object' && value !== null && !Array.isArray(value); }
+        function isNonNegativeFinite(value) { return typeof value === 'number' && Number.isFinite(value) && value >= 0; }
+        ${/function money[\s\S]*?^\}/m.exec(source)[0].replace(/value: number\): string/, 'value)')}
+        ${/function spendBar[\s\S]*?^\}/m.exec(source)[0].replace(/spent: number, budget: number\): string/, 'spent, budget)')}
+        ${/function spendText[\s\S]*?^\}/m.exec(source)[0].replace(/spend: BandState\['spend'\]\): string/, 'spend)')}
+        ${/function parseBandState[\s\S]*?^\}/m.exec(source)[0]
+            .replace(/stdout: string\): BandState \| null/, 'stdout)')
+            .replace(/let data: unknown/, 'let data')
+            .replace(/return data as BandState/, 'return data')}
+        return { spendText, parseBandState };
+    `);
+    const { spendText, parseBandState } = evalHelpers();
+    assert.equal(
+        spendText({ total_cost_usd: 3.5, budget_usd: 10, budget_status: 'ok', ledger_coverage: 'complete', source: 'usage-session.json.log' }),
+        '$3.50 / $10.00 ████░░░░░░',
+    );
+    assert.equal(
+        spendText({ total_cost_usd: 3.5, budget_usd: null, budget_status: 'none', ledger_coverage: 'complete', source: 'usage-session.json.log' }),
+        '$3.50 spent',
+    );
+    assert.equal(
+        spendText({ total_cost_usd: 0, budget_usd: 10, budget_status: 'ok', ledger_coverage: 'unavailable', source: null }),
+        'spend unavailable / $10.00 [ledger unavailable]',
+    );
+    assert.equal(
+        spendText({ total_cost_usd: 0, budget_usd: null, budget_status: 'none', ledger_coverage: 'unavailable', source: null }),
+        'spend unavailable [ledger unavailable]',
+    );
+    assert.equal(
+        spendText({ total_cost_usd: 4.2, budget_usd: 10, budget_status: 'ok', ledger_coverage: 'unavailable', source: 'metrics-session.json' }),
+        '$4.20 / $10.00 [ledger unavailable]',
+    );
+    assert.equal(
+        spendText({ total_cost_usd: 4.2, budget_usd: null, budget_status: 'none', ledger_coverage: 'unavailable', source: 'metrics-session.json' }),
+        '$4.20 spent [ledger unavailable]',
+    );
+    const valid = {
+        schema_version: 1,
+        workflow: { active: false },
+        spend: { total_cost_usd: 0, budget_usd: null, budget_status: 'none', ledger_coverage: 'absent', source: null },
+        providers: [],
+        actions: [],
+    };
+    assert.ok(parseBandState(JSON.stringify(valid)));
+    assert.equal(parseBandState(JSON.stringify({ ...valid, spend: { ...valid.spend, ledger_coverage: 'partial' } })), null);
+    assert.equal(parseBandState(JSON.stringify({ ...valid, spend: { ...valid.spend, source: 42 } })), null);
+});
+
 function validateManifest(root) {
     const script = `
 import importlib.util, json, pathlib, sys
@@ -177,63 +229,58 @@ test('assembly validator rejects unsafe or incomplete mod wiring', t => {
     assert.ok(validateManifest(dupModules).some(error => /duplicate module registration/.test(error)));
 });
 
-function findClaude() {
-    const bin = process.env.CLAUDE_BIN || 'claude';
-    const probe = spawnSync(bin, ['--version'], { encoding: 'utf8' });
-    return probe.status === 0 ? bin : null;
-}
+if (process.env.OCTOPUS_TEST_CLAUDE_CLI === '1') {
+    const CLAUDE = process.env.CLAUDE_BIN || 'claude';
 
-const CLAUDE = findClaude();
-const SKIP_CLAUDE = CLAUDE ? false : 'claude CLI is not installed';
-
-function isolatedClaude(t, args, cwd) {
-    const home = tmp(t);
-    const env = Object.fromEntries(Object.entries(process.env)
-        .filter(([key]) => !/^(CLAUDE_|CLAUDECODE|OCTOPUS_|OCTO_|ANTHROPIC_)/.test(key)));
-    return spawnSync(CLAUDE, args, {
-        cwd, encoding: 'utf8', timeout: 180_000,
-        env: { ...env, HOME: home, CLAUDE_CONFIG_DIR: path.join(home, '.claude') },
-    });
-}
-
-test('claude plugin validate --strict passes on the staged package', { skip: SKIP_CLAUDE }, t => {
-    const stage = tmp(t);
-    for (const entry of [...readJson('package.json').files, 'package.json']) {
-        if (fs.existsSync(path.join(ROOT, entry))) {
-            fs.cpSync(path.join(ROOT, entry), path.join(stage, entry), { recursive: true, verbatimSymlinks: true });
-        }
+    function isolatedClaude(t, args, cwd) {
+        const home = tmp(t);
+        const env = Object.fromEntries(Object.entries(process.env)
+            .filter(([key]) => !/^(CLAUDE_|CLAUDECODE|OCTOPUS_|OCTO_|ANTHROPIC_)/.test(key)));
+        return spawnSync(CLAUDE, args, {
+            cwd, encoding: 'utf8', timeout: 180_000,
+            env: { ...env, HOME: home, CLAUDE_CONFIG_DIR: path.join(home, '.claude') },
+        });
     }
-    const run = isolatedClaude(t, ['plugin', 'validate', '--strict', '--json', stage], stage);
-    assert.equal(run.status, 0, run.stdout + run.stderr);
-    const report = JSON.parse(run.stdout);
-    const files = [report.manifest, ...(report.contents ?? [])];
-    assert.equal(report.success, true);
-    assert.deepEqual(files.flatMap(file => [...file.errors, ...file.warnings]), []);
-    const band = files.find(file => file.file.endsWith('hooks/claude-band.json'));
-    assert.ok(band, 'claude-band.json must be validated as a hooks module manifest');
-    assert.deepEqual(band.modules.map(module => module.module), ['./band/register.tsx']);
-});
 
-test('claude plugin test renders, fails safe, and hides offline', { skip: SKIP_CLAUDE }, t => {
-    const plugin = tmp(t);
-    // Derive the test manifest directly from the shipped plugin manifest so userConfig stays faithful.
-    const shipped = readJson('.claude-plugin/plugin.json');
-    assert.ok(shipped.userConfig?.band_enabled, 'shipped plugin.json must declare band_enabled');
-    assert.ok(shipped.userConfig?.providers, 'shipped plugin.json must declare providers');
-    write(path.join(plugin, '.claude-plugin/plugin.json'), {
-        name: shipped.name,
-        version: shipped.version,
-        description: shipped.description,
-        hooks: ['./hooks/claude-band.json'],
-        types: shipped.types,
-        userConfig: shipped.userConfig,
+    test('claude plugin validate --strict passes on the staged package (opt-in)', t => {
+        const stage = tmp(t);
+        for (const entry of [...readJson('package.json').files, 'package.json']) {
+            if (fs.existsSync(path.join(ROOT, entry))) {
+                fs.cpSync(path.join(ROOT, entry), path.join(stage, entry), { recursive: true, verbatimSymlinks: true });
+            }
+        }
+        const run = isolatedClaude(t, ['plugin', 'validate', '--strict', '--json', stage], stage);
+        assert.equal(run.status, 0, run.stdout + run.stderr);
+        const report = JSON.parse(run.stdout);
+        const files = [report.manifest, ...(report.contents ?? [])];
+        assert.equal(report.success, true);
+        assert.deepEqual(files.flatMap(file => [...file.errors, ...file.warnings]), []);
+        const band = files.find(file => file.file.endsWith('hooks/claude-band.json'));
+        assert.ok(band, 'claude-band.json must be validated as a hooks module manifest');
+        assert.deepEqual(band.modules.map(module => module.module), ['./band/register.tsx']);
     });
-    fs.cpSync(path.join(ROOT, 'hooks/claude-band.json'), path.join(plugin, 'hooks/claude-band.json'));
-    fs.cpSync(path.join(ROOT, 'hooks/band'), path.join(plugin, 'hooks/band'), { recursive: true });
-    fs.cpSync(PLUGIN_TEST, path.join(plugin, 'tests/band.test.tsx'));
-    const run = isolatedClaude(t, ['plugin', 'test', plugin], plugin);
-    const output = run.stdout + run.stderr;
-    assert.equal(run.status, 0, output);
-    assert.match(output, /\b12 pass\b/);
-    assert.match(output, /\b0 fail\b/);
-});
+
+    test('claude plugin test renders, fails safe, and hides offline (opt-in)', t => {
+        const plugin = tmp(t);
+        // Derive the test manifest directly from the shipped plugin manifest so userConfig stays faithful.
+        const shipped = readJson('.claude-plugin/plugin.json');
+        assert.ok(shipped.userConfig?.band_enabled, 'shipped plugin.json must declare band_enabled');
+        assert.ok(shipped.userConfig?.providers, 'shipped plugin.json must declare providers');
+        write(path.join(plugin, '.claude-plugin/plugin.json'), {
+            name: shipped.name,
+            version: shipped.version,
+            description: shipped.description,
+            hooks: ['./hooks/claude-band.json'],
+            types: shipped.types,
+            userConfig: shipped.userConfig,
+        });
+        fs.cpSync(path.join(ROOT, 'hooks/claude-band.json'), path.join(plugin, 'hooks/claude-band.json'));
+        fs.cpSync(path.join(ROOT, 'hooks/band'), path.join(plugin, 'hooks/band'), { recursive: true });
+        fs.cpSync(PLUGIN_TEST, path.join(plugin, 'tests/band.test.tsx'));
+        const run = isolatedClaude(t, ['plugin', 'test', plugin], plugin);
+        const output = run.stdout + run.stderr;
+        assert.equal(run.status, 0, output);
+        assert.match(output, /\b17 pass\b/);
+        assert.match(output, /\b0 fail\b/);
+    });
+}

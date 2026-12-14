@@ -586,6 +586,8 @@ with tempfile.TemporaryDirectory(prefix="skill-tiers-", dir=sys.argv[2]) as temp
     shutil.copytree(root / "commands", fixture / "commands")
     (fixture / "hooks").mkdir()
     shutil.copyfile(root / "hooks/claude-hooks.json", fixture / "hooks/claude-hooks.json")
+    shutil.copyfile(root / "hooks/claude-band.json", fixture / "hooks/claude-band.json")
+    shutil.copytree(root / "hooks/band", fixture / "hooks/band")
     shutil.copyfile(root / "config/command-compatibility.json", fixture / "config/command-compatibility.json")
     good = json.loads((root / "config/skill-tiers.json").read_text())
     target = fixture / "config/skill-tiers.json"
