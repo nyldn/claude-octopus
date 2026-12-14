@@ -116,6 +116,36 @@ for failed_write in visible holdout; do
     done
 done
 
+test_case "Factory preserves visible diagnostics when the holdout destination is a directory"
+if (
+    case_dir="$TEST_TMP_DIR/blocked-holdout-publication"
+    mkdir -p "$case_dir/scenarios-holdout.md" || exit 1
+    scenarios_file="$case_dir/scenarios-all.md"
+    printf '### Scenario 1: only case\nCheck the output.\n' > "$scenarios_file" || exit 1
+    printf 'Earlier visible diagnostics\n' > "$case_dir/scenarios-visible.md" || exit 1
+    printf 'Keep this file\n' > "$case_dir/scenarios-holdout.md/sentinel" || exit 1
+
+    rc=0
+    split_holdout_scenarios "$scenarios_file" "$case_dir" 0.20 2> "$case_dir/errors" || rc=$?
+    [[ "$rc" == 1 ]] &&
+        grep -Fq 'Could not save Factory scenario partitions' "$case_dir/errors" &&
+        cmp -s -- "$case_dir/scenarios-visible.md" <(printf 'Earlier visible diagnostics\n') &&
+        cmp -s -- "$case_dir/scenarios-holdout.md/sentinel" <(printf 'Keep this file\n') &&
+        [[ -z $(find "$case_dir" -name '.scenarios-split.*' -print) ]] || exit 1
+
+    rm -- "$case_dir/scenarios-holdout.md/sentinel" &&
+        rmdir -- "$case_dir/scenarios-holdout.md" || exit 1
+    rc=0
+    split_holdout_scenarios "$scenarios_file" "$case_dir" 0.20 2> "$case_dir/retry-errors" || rc=$?
+    [[ "$rc" == 1 ]] &&
+        cmp -s -- "$case_dir/scenarios-visible.md" "$scenarios_file" &&
+        cmp -s -- "$case_dir/scenarios-holdout.md" <(printf '# No structured scenarios to holdout\n')
+); then
+    test_pass
+else
+    test_fail 'blocked holdout publication changed the visible diagnostics or prevented retry'
+fi
+
 test_case "holdout rejects verdicts for scenario IDs substituted during evaluation"
 if (
     case_dir="$TEST_TMP_DIR/replaced-during-evaluation"

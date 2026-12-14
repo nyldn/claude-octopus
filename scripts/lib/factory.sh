@@ -24,7 +24,14 @@ import os
 import sys
 
 stage, destination = sys.argv[1:]
-for name in ("scenarios-visible.md", "scenarios-holdout.md"):
+partitions = ("scenarios-visible.md", "scenarios-holdout.md")
+for name in partitions:
+    target = os.path.join(destination, name)
+    # A directory cannot be replaced by a file. Check both paths before
+    # replacing either partition, while still allowing replacement of symlinks.
+    if not os.path.islink(target) and os.path.isdir(target):
+        sys.exit(f"Scenario partition destination is a directory: {target}")
+for name in partitions:
     os.replace(os.path.join(stage, name), os.path.join(destination, name))
 ' "$stage_dir" "$run_dir"
     ); then
