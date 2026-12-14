@@ -161,17 +161,23 @@ the status band as separate entries.
 
 The read-only status band displays workflow phase, recorded spend and budget,
 and cached provider health. Use `band_enabled=false` in the Claude Code plugin
-settings to hide it. Run `octopus band-state --json` in the Claude Code
-session's environment to use its state directory and keep the fallback to
-legacy state under `~/.claude-octopus`. The command checks
-`CLAUDE_CODE_SESSION_ID` first for the session ID. To inspect a single state
-directory from a separate shell, pass the host session ID and the directory
-containing its `session.json`. The `--state-dir` override limits state-file
-lookup to that directory, including files for recorded spend and saved budget.
+settings to hide it.
+
+To inspect a particular Claude Code session from a terminal, set
+`CLAUDE_PLUGIN_DATA` to that installation's Octopus data directory and pass
+the host session ID with `--session-id`. This works when the shell lacks the
+plugin environment variables and keeps the fallback to `~/.claude-octopus`.
+If `octopus` is on your PATH, use it directly. With a plugin-only install,
+use `bin/octopus` from the Octopus installation directory recorded in Claude
+Code's `plugins/installed_plugins.json`.
 
 ```bash
-octopus band-state --json --session-id 'SESSION_ID' --state-dir '/path/to/octopus-state'
+CLAUDE_PLUGIN_DATA='/path/to/octopus-data' \
+  /path/to/installed/octopus/bin/octopus band-state --json --session-id 'SESSION_ID'
 ```
+
+Use `--state-dir` for a single-directory inspection. It limits state-file
+lookup to that directory, including files for recorded spend and saved budget.
 
 If you use the legacy Octopus status line, run `octopus statusline migrate`
 to preview the change. Run `octopus statusline migrate --apply` while Claude

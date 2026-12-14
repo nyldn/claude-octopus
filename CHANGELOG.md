@@ -32,12 +32,14 @@
 
 - The Claude Code status band shows workflow phase, recorded session spend and
   budget, and cached provider health. `octopus band-state --json` exposes the
-  same state for local tooling.
+  cached state for local tooling. See the
+  [session lookup instructions](docs/PLUGIN-COMPATIBILITY.md#claude-code)
+  when running it from a separate terminal.
   ([#1681](https://github.com/nyldn/claude-octopus/pull/1681),
   [#1682](https://github.com/nyldn/claude-octopus/pull/1682))
 - `octopus statusline migrate` previews removing the legacy Octopus status
-  line. Add `--apply` to back up Claude Code settings and remove the legacy
-  entry so the native band can take over.
+  line. While Claude Code is idle, add `--apply` to back up its settings and
+  remove the legacy entry so the native band can take over.
   ([#1684](https://github.com/nyldn/claude-octopus/pull/1684))
 - Claude Code plugin settings expose autonomy, cost mode, provider selection,
   hook profile, and telemetry preferences. The optional sensitive webhook
