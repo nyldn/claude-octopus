@@ -20,7 +20,7 @@ Parse the user's intent to determine which mode to run:
 | "review this Figma" | Design review | Pull Figma context, create specs |
 | "create component specs" | Component spec | Focused spec generation |
 
-**For full design system requests**, invoke the skill `octopus-ui-ux-design` which runs the 4-phase Double Diamond workflow.
+**For full design system requests**, read and follow `${DROID_PLUGIN_ROOT:-$(for _c in "${OCTOPUS_PLUGIN_ROOT:-}" "${OCTO_ROOT:-}" "$(_o=$(octopus root 2>/dev/null) && printf %s "$_o")" "${HOME}/.claude-octopus/plugin"; do if [ -f "$_c/scripts/orchestrate.sh" ] && [ -x "$_c/scripts/orchestrate.sh" ]; then printf %s "$_c"; exit 0; fi; done; _c=$(find "${HOME}/.claude/plugins/cache" "${HOME}/Library/Application Support/Claude" "${LOCALAPPDATA:-/dev/null}/Claude" "${XDG_DATA_HOME:-${HOME}/.local/share}/Claude" -maxdepth 8 -path "*/nyldn-plugins/octo/*/scripts/orchestrate.sh" -type f 2>/dev/null | while IFS= read -r _f; do if [ -x "$_f" ]; then printf %s "${_f%/scripts/orchestrate.sh}"; break; fi; done); printf %s "${_c:-${HOME}/.claude-octopus/plugin}")/adapters/factory}/skills/octopus-ui-ux-design/SKILL.md` directly (do not use the Skill tool; Factory hides packaged skills from model invocation) which runs the 4-phase Double Diamond workflow.
 
 **For quick searches**, run the search directly:
 

@@ -405,12 +405,12 @@ STUB
         in_block { print }
     ' "$PROJECT_ROOT/adapters/factory/commands/octo-factory.md" > "$step15"
     rm -f "$FACTORY_TEST_DISPATCH" "$FACTORY_TEST_DISPATCH.count" "$FACTORY_TEST_DISPATCH.evidence"
-    step15_out="$(env -u OCTOPUS_PLUGIN_ROOT -u CODEX_PLUGIN_ROOT \
+    step15_out="$(env -u OCTOPUS_PLUGIN_ROOT -u CODEX_PLUGIN_ROOT -u OCTO_ROOT \
         HOME="$empty_home" CLAUDE_PLUGIN_ROOT="$TEST_TMP_DIR/droid-cache" \
         DROID_PLUGIN_ROOT="$TEST_TMP_DIR/droid-cache" PATH="$TEST_TMP_DIR/bin:/usr/bin:/bin" \
         bash -e "$step15" 2>&1 || true)"
     path_dispatch_rc=0
-    env -u OCTOPUS_PLUGIN_ROOT -u CODEX_PLUGIN_ROOT \
+    env -u OCTOPUS_PLUGIN_ROOT -u CODEX_PLUGIN_ROOT -u OCTO_ROOT \
         HOME="$empty_home" CLAUDE_PLUGIN_ROOT="$TEST_TMP_DIR/droid-cache" \
         DROID_PLUGIN_ROOT="$TEST_TMP_DIR/droid-cache" PATH="$TEST_TMP_DIR/bin:/usr/bin:/bin" \
         FACTORY_COST_APPROVAL=approve FACTORY_TEST_DISPATCH="$FACTORY_TEST_DISPATCH" \
@@ -434,12 +434,12 @@ exit 1
 STUB
     chmod +x "$noisy_bin/octopus"
     rm -f "$FACTORY_TEST_DISPATCH" "$FACTORY_TEST_DISPATCH.count" "$FACTORY_TEST_DISPATCH.evidence"
-    noisy_step15="$(env -u OCTOPUS_PLUGIN_ROOT -u CODEX_PLUGIN_ROOT \
+    noisy_step15="$(env -u OCTOPUS_PLUGIN_ROOT -u CODEX_PLUGIN_ROOT -u OCTO_ROOT \
         HOME="$fallback_home" CLAUDE_PLUGIN_ROOT="$TEST_TMP_DIR/droid-cache" \
         DROID_PLUGIN_ROOT="$TEST_TMP_DIR/droid-cache" PATH="$noisy_bin:/usr/bin:/bin" \
         bash -e "$step15" 2>&1 || true)"
     noisy_rc=0
-    env -u OCTOPUS_PLUGIN_ROOT -u CODEX_PLUGIN_ROOT \
+    env -u OCTOPUS_PLUGIN_ROOT -u CODEX_PLUGIN_ROOT -u OCTO_ROOT \
         HOME="$fallback_home" CLAUDE_PLUGIN_ROOT="$TEST_TMP_DIR/droid-cache" \
         DROID_PLUGIN_ROOT="$TEST_TMP_DIR/droid-cache" PATH="$noisy_bin:/usr/bin:/bin" \
         FACTORY_COST_APPROVAL=approve FACTORY_TEST_DISPATCH="$FACTORY_TEST_DISPATCH" \

@@ -182,9 +182,10 @@ Access, the Antigravity CLI item, and its Access Control settings.
 
 ### Step 5: Interactive Remediation (MANDATORY for fixable issues)
 
-After running diagnostics, if ANY fixable issues are found, you MUST use
-AskUserQuestion to offer fixes. Do not just print instructions. Offer to
-execute them.
+After running diagnostics, if ANY fixable issues are found, use Factory's
+`AskUser` questionnaire tool (or ask the user directly for explicit
+confirmation) to offer fixes. Do not just print instructions or run repairs
+without confirmation.
 
 Stable-root repair is bounded and requires explicit authorization. First show
 the proposed change with:
@@ -381,7 +382,7 @@ from the optional context-hook profiles above.
 | Dimension | core | orchestration | full |
 |-----------|------|----------------|------|
 | Optional context hooks | Off | Workflow context only | All profile-managed context hooks |
-| Safety and lifecycle hooks | Active | Active | Active |
+| Safety and lifecycle hooks | Not bundled in Factory Droid (run explicit checks) | Not bundled in Factory Droid | Not bundled in Factory Droid |
 
 ---
 

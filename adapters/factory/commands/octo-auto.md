@@ -15,7 +15,7 @@ Single entry point for all Claude Octopus workflows. Analyzes your natural langu
 /octo-auto create a complete e-commerce platform
 ```
 
-All `/octo:*` commands also work directly, bypassing the router.
+All `/octo-*` commands also work directly, bypassing the router.
 
 ### Premium automatic peer check
 
@@ -53,8 +53,8 @@ Treat the runtime's task classification and selected workflow as authoritative.
 If it reports Direct mode, continue handling the original request natively in
 the current Claude Code conversation. If it dispatches an external or
 parallel workflow, let that workflow complete and do not start a second route.
-If it reports a Native workflow request, load the named installed command and
-follow that command's contract in the current conversation. Do not continue to
+If it reports a Native workflow request (`/octo:<name>`), map it to `${DROID_PLUGIN_ROOT:-$(for _c in "${OCTOPUS_PLUGIN_ROOT:-}" "${OCTO_ROOT:-}" "$(_o=$(octopus root 2>/dev/null) && printf %s "$_o")" "${HOME}/.claude-octopus/plugin"; do if [ -f "$_c/scripts/orchestrate.sh" ] && [ -x "$_c/scripts/orchestrate.sh" ]; then printf %s "$_c"; exit 0; fi; done; _c=$(find "${HOME}/.claude/plugins/cache" "${HOME}/Library/Application Support/Claude" "${LOCALAPPDATA:-/dev/null}/Claude" "${XDG_DATA_HOME:-${HOME}/.local/share}/Claude" -maxdepth 8 -path "*/nyldn-plugins/octo/*/scripts/orchestrate.sh" -type f 2>/dev/null | while IFS= read -r _f; do if [ -x "$_f" ]; then printf %s "${_f%/scripts/orchestrate.sh}"; break; fi; done); printf %s "${_c:-${HOME}/.claude-octopus/plugin}")/adapters/factory}/commands/octo-<name>.md` (for example `/octo:parallel` -> `commands/octo-parallel.md`), read that packaged command, and
+follow its contract in the current conversation. Do not continue to
 STEP 1 or choose a different route. This avoids two classifiers choosing
 different workflows and keeps Premium peer policy at the workflow root.
 

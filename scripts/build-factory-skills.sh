@@ -505,9 +505,18 @@ def require_replace(text: str, old: str, new: str, filename: str) -> str:
     return text.replace(old, new)
 
 skill_ref_re = re.compile(re.escape(runtime_root) + r"/\.claude/skills/([A-Za-z0-9_-]+)(?:/SKILL)?\.md")
+source_skill_aliases = {
+    "extract-skill": "skill-extract",
+    "skill-architecture": "octopus-architecture",
+    "skill-deep-research": "octopus-research",
+    "skill-quick": "octopus-quick",
+    "skill-security-audit": "octopus-security-audit",
+    "skill-task-management-v2": "skill-task-management",
+    "skill-ui-ux-design": "octopus-ui-ux-design",
+}
 
 def rewrite_skill_ref(match: re.Match) -> str:
-    name = match.group(1)
+    name = source_skill_aliases.get(match.group(1), match.group(1))
     if name in portable_skills:
         return f"{package_root}/skills/{name}/SKILL.md"
     return match.group(0)
@@ -521,12 +530,22 @@ for src in src_files:
         "from `OCTOPUS_PLUGIN_ROOT`, `octopus root`,",
     )
     text = text.replace("If `CLAUDE_PLUGIN_ROOT` is unset, use `", "Use `")
+    text = text.replace('[[ ! -x "$OCTO_ROOT/scripts/orchestrate.sh" ]]', '[[ ! -f "$OCTO_ROOT/scripts/orchestrate.sh" || ! -x "$OCTO_ROOT/scripts/orchestrate.sh" ]]')
+    text = text.replace('test -x "$OCTO_ROOT/scripts/orchestrate.sh"', 'test -f "$OCTO_ROOT/scripts/orchestrate.sh" && test -x "$OCTO_ROOT/scripts/orchestrate.sh"')
     text = rewrite_factory_command_names(text, src.name)
+    text = text.replace("`/octo:*`", "`/octo-*`")
     text = re.sub(r"\$ARGUMENTS\.[A-Za-z_][A-Za-z0-9_]*", "$ARGUMENTS", text)
     text = skill_ref_re.sub(rewrite_skill_ref, text)
     text = text.replace('subagent_type: "feature-dev:code-reviewer"', 'subagent_type: "octo-code-reviewer"')
     refine_ref = f"`{package_root}/skills/skill-refine/SKILL.md`"
-    if src.name == "octo-refine.md":
+    if src.name == "octo-auto.md":
+        text = require_replace(
+            text,
+            "If it reports a Native workflow request, load the named installed command and\nfollow that command's contract in the current conversation.",
+            f"If it reports a Native workflow request (`/octo:<name>`), map it to `{package_root}/commands/octo-<name>.md` (for example `/octo:parallel` -> `commands/octo-parallel.md`), read that packaged command, and\nfollow its contract in the current conversation.",
+            src.name,
+        )
+    elif src.name == "octo-refine.md":
         text, n = re.subn(
             r"Read and follow `skills/skill-refine/SKILL\.md` from the installed Octopus\nroot\..*?Do not invoke this command recursively\.",
             lambda _m: f"Read and follow\n{refine_ref}.\nDo not invoke this command recursively.",
@@ -545,7 +564,51 @@ for src in src_files:
         if n != 1:
             raise SystemExit("ERROR: octo-ladder.md skill reference not found")
     elif src.name == "octo-design-ui-ux.md":
-        text = require_replace(text, "`skill-ui-ux-design.md`", "`octopus-ui-ux-design`", src.name)
+        text = require_replace(
+            text,
+            "invoke the skill `skill-ui-ux-design.md`",
+            f"read and follow `{package_root}/skills/octopus-ui-ux-design/SKILL.md` directly (do not use the Skill tool; Factory hides packaged skills from model invocation)",
+            src.name,
+        )
+    elif src.name == "octo-doctor.md":
+        if "Step 5: Interactive Remediation" in text:
+            text = require_replace(
+                text,
+                "After running diagnostics, if ANY fixable issues are found, you MUST use\nAskUserQuestion to offer fixes. Do not just print instructions. Offer to\nexecute them.",
+                "After running diagnostics, if ANY fixable issues are found, use Factory's\n`AskUser` questionnaire tool (or ask the user directly for explicit\nconfirmation) to offer fixes. Do not just print instructions or run repairs\nwithout confirmation.",
+                src.name,
+            )
+        if "### Optional context profile summary" in text:
+            text = require_replace(
+                text,
+                "| Safety and lifecycle hooks | Active | Active | Active |",
+                "| Safety and lifecycle hooks | Not bundled in Factory Droid (run explicit checks) | Not bundled in Factory Droid | Not bundled in Factory Droid |",
+                src.name,
+            )
+    elif src.name == "octo-guide.md":
+        text = require_replace(
+            text,
+            "Recommend only commands present in the returned catalog.",
+            "Recommend only commands present in the returned catalog, translating runtime `/octo:<name>` labels to Factory's `/octo-<name>` command syntax before showing them.",
+            src.name,
+        )
+    elif src.name == "octo-plan.md":
+        text = require_replace(text, f"{runtime_root}/commands/embrace.md", f"{package_root}/commands/octo-embrace.md", src.name)
+        text = require_replace(text, f"{runtime_root}/commands/debate.md", f"{package_root}/commands/octo-debate.md", src.name)
+    elif src.name == "octo-usage.md":
+        text = require_replace(
+            text,
+            "For table output, if the helper prints `No usage records found`, say so and point the user at `OCTOPUS_SUBAGENT_GATE_STRICT` and the SubagentStop gate hook (`hooks/subagent-stop-gate.sh`), which populates the usage log as subagents complete.",
+            "For table output, if the helper prints `No usage records found`, say so and explain that Factory Droid does not bundle Claude Code's `SubagentStop` usage-logging hook, so records appear only when populated by an Octopus runtime workflow or Claude Code session.",
+            src.name,
+        )
+    elif src.name == "octo-whats-new.md":
+        text = require_replace(
+            text,
+            "Read the current plugin version from `.claude-plugin/plugin.json` (`.version`).",
+            f"Read the current plugin version from `{package_root}/.factory-plugin/plugin.json` (or `${{OCTO_ROOT}}/.claude-plugin/plugin.json`, `.version`).",
+            src.name,
+        )
     elif src.name == "octo-model-config.md":
         text = re.sub(
             r'(?<![/"\w.-])scripts/helpers/octo-model-config\.sh',
@@ -560,6 +623,13 @@ for src in src_files:
         text = insert_after_frontmatter(text, HOOK_FREE_NOTICE)
     elif src.name == "octo-discipline.md":
         text = insert_after_frontmatter(text, DISCIPLINE_NOTICE)
+        text = require_replace(text, f"{runtime_root}/.claude/skills/", f"{package_root}/skills/", src.name)
+        text = require_replace(
+            text,
+            'case "${1:-status}" in\n',
+            '_disc_arg="${1:-$ARGUMENTS}"\ncase "${_disc_arg:-status}" in\n',
+            src.name,
+        )
         for state in ("on", "off"):
             text = require_replace(
                 text,
@@ -582,6 +652,38 @@ for src in src_files:
             raise SystemExit("ERROR: octo-schedule.md backend selection heading not found")
         text = text[:heading.end()] + "\n" + SCHEDULE_NOTE + text[heading.end():].lstrip("\n")
     if src.name == "octo-setup.md":
+        text = require_replace(
+            text,
+            '_octo_incoming_root="${OCTO_ROOT:-}"\n'
+            'OCTO_ROOT="${OCTOPUS_PLUGIN_ROOT:-}"\n'
+            '[[ -r "$OCTO_ROOT/scripts/helpers/preflight.sh" ]] || OCTO_ROOT="${CLAUDE_PLUGIN_ROOT:-}"\n'
+            'if [[ ! -r "$OCTO_ROOT/scripts/helpers/preflight.sh" ]]; then\n'
+            '  OCTO_ROOT=""\n'
+            '  # A host root without scripts/ (such as a hook-free Droid package) falls through.\n'
+            '  for _octo_cand in "$_octo_incoming_root" "${DROID_PLUGIN_ROOT:-}" "${CODEX_PLUGIN_ROOT:-}" "$(_r=; command -v octopus >/dev/null 2>&1 && _r=$(octopus root 2>/dev/null) || _r=; printf %s "$_r")" "${HOME}/.claude-octopus/plugin"; do\n'
+            '    if [[ -n "$_octo_cand" ]] && test -r "$_octo_cand/scripts/helpers/preflight.sh"; then\n'
+            '      OCTO_ROOT="$_octo_cand"\n'
+            '      break\n'
+            '    fi\n'
+            '  done\n'
+            '  [[ -n "$OCTO_ROOT" ]] || OCTO_ROOT="$(find "${HOME}/.claude/plugins/cache" "${HOME}/Library/Application Support/Claude" "${LOCALAPPDATA:-/dev/null}/Claude" "${XDG_DATA_HOME:-${HOME}/.local/share}/Claude" -maxdepth 8 -path \'*/nyldn-plugins/octo/*/scripts/helpers/preflight.sh\' -exec test -r \'{}\' \\; -print -quit 2>/dev/null | sed \'s#/scripts/helpers/preflight.sh$##\')"\n'
+            'fi\n'
+            '[[ -r "$OCTO_ROOT/scripts/helpers/preflight.sh" ]] || {',
+            '_octo_incoming_root="${OCTO_ROOT:-}"\n'
+            'OCTO_ROOT=""\n'
+            '# A host root without a complete runtime (such as a hook-free Droid package) falls through.\n'
+            'for _octo_cand in "${OCTOPUS_PLUGIN_ROOT:-}" "$_octo_incoming_root" "${CODEX_PLUGIN_ROOT:-}" "$(_r=; command -v octopus >/dev/null 2>&1 && _r=$(octopus root 2>/dev/null) || _r=; printf %s "$_r")" "${HOME}/.claude-octopus/plugin"; do\n'
+            '  if [[ -n "$_octo_cand" ]] && test -f "$_octo_cand/scripts/orchestrate.sh" && test -x "$_octo_cand/scripts/orchestrate.sh" && test -r "$_octo_cand/scripts/helpers/preflight.sh"; then\n'
+            '    OCTO_ROOT="$_octo_cand"\n'
+            '    break\n'
+            '  fi\n'
+            'done\n'
+            'if [[ -z "$OCTO_ROOT" ]]; then\n'
+            '  OCTO_ROOT="$(find "${HOME}/.claude/plugins/cache" "${HOME}/Library/Application Support/Claude" "${LOCALAPPDATA:-/dev/null}/Claude" "${XDG_DATA_HOME:-${HOME}/.local/share}/Claude" -maxdepth 8 -path \'*/nyldn-plugins/octo/*/scripts/orchestrate.sh\' -type f 2>/dev/null | while IFS= read -r _f; do _d="${_f%/scripts/orchestrate.sh}"; if test -x "$_f" && test -r "$_d/scripts/helpers/preflight.sh"; then printf %s "$_d"; break; fi; done)"\n'
+            'fi\n'
+            '[[ -f "$OCTO_ROOT/scripts/orchestrate.sh" && -x "$OCTO_ROOT/scripts/orchestrate.sh" && -r "$OCTO_ROOT/scripts/helpers/preflight.sh" ]] || {',
+            src.name,
+        )
         text = text.replace(
             'echo "Octopus installation not found. Reinstall octo@nyldn-plugins, then run /octo-setup again."',
             'echo "Octopus runtime not found. Install Claude Octopus at ~/.claude-octopus/plugin (or set OCTOPUS_PLUGIN_ROOT / put octopus on PATH), then run /octo-setup again."',
@@ -589,6 +691,12 @@ for src in src_files:
         text = text.replace(
             'echo "Octopus installation not found. Reinstall octo@nyldn-plugins, then run /octo:setup again."',
             'echo "Octopus runtime not found. Install Claude Octopus at ~/.claude-octopus/plugin (or set OCTOPUS_PLUGIN_ROOT / put octopus on PATH), then run /octo-setup again."',
+        )
+        text = require_replace(
+            text,
+            "> Octopus can now suggest a matching command when a prompt clearly fits. It\n> never runs a provider on its own. Set `OCTOPUS_AUTO_ROUTER_MODE=off` to turn\n> suggestions off.",
+            "> Factory Droid uses a hook-free package and does not run automatic prompt-time\n> command suggestions. Invoke `/octo-auto \"<task>\"` or any `/octo-<command>`\n> explicitly when you want Octopus orchestration.",
+            src.name,
         )
         text = setup_host_block_re.sub(
             'if ! grep -Fq \'"factory"\' "$SETUP_STATE_HELPER"; then\n'

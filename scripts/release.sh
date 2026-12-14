@@ -109,6 +109,7 @@ targets = (
     '.github/plugin/marketplace.json',
     'adapters/gemini/gemini-extension.json',
     'adapters/devin/.devin-plugin/plugin.json',
+    '.claude-plugin/README.md',
     'README.md',
     'PRODUCT.md',
     'CHANGELOG.md',

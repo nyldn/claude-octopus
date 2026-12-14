@@ -467,6 +467,7 @@ adapt_shared_paths_for_portable() {
     sed -E \
         -e 's@\.claude/skills/(skill-doc-sync|skill-ship|skill-finish-branch)/SKILL\.md@portable-skills/\1/SKILL.md@g' \
         -e 's@\.claude/skills/skill-tdd([,/])@portable-skills/skill-tdd\1@g' \
+        -e 's@(^|[^[:alnum:]_.:/-])skills/blocks/@\1../blocks/@g' \
         -e 's@(^|[^[:alnum:]_.:/-])skills/([^`]|$)@\1portable-skills/\2@g' \
         -e 's@(\$\{?OCTO_ROOT\}?)/skills/([^`]|$)@\1/portable-skills/\2@g'
 }
@@ -576,6 +577,7 @@ adapt_host_context_for_portable() {
         -e 's@\$\{CLAUDE_PLUGIN_ROOT\}/scripts/@${OCTO_ROOT:-${HOME}/.claude-octopus/plugin}/scripts/@g' \
         -e 's@`\$\{OCTO_ROOT:-\$\{HOME\}/\.claude-octopus/plugin\}/scripts/helpers/check-versions\.sh`@`bash "${OCTO_ROOT:-${HOME}/.claude-octopus/plugin}/scripts/helpers/check-versions.sh"`@g' \
         -e 's@blocks/codex-host-adapter\.md@blocks/portable-host-adapter.md@g' \
+        -e 's@feature-dev:code-reviewer@octo-code-reviewer@g' \
         -e 's@`\$skill-doctor`@`skill-doctor`@g' \
         -e 's@^## First use in Codex$@## First use@' \
         -e 's/Bash tool/host shell tool/g' \
@@ -587,8 +589,8 @@ adapt_host_context_for_portable() {
         -e 's/Claude Synthesizes/Host Synthesizes/g' \
         -e 's/Claude \(Sonnet\)/current host model/g' \
         -e 's/counting Claude as always available/using only providers returned by readiness checks/g' \
-        -e 's@^This skill is an alias for `sys-configure`\. When triggered, invoke the setup command directly\.@This skill delegates configuration to `commands/setup.md`. Read and follow that workflow; do not invoke this skill recursively.@' \
-        -e 's@^\*\*Action:\*\* Run `sys-configure`.*@**Action:** Export `OCTOPUS_PLUGIN_ROOT="${OCTO_ROOT:?}"`, then read `${OCTO_ROOT}/commands/setup.md` and follow the interactive setup wizard for the requested configuration:@' \
+        -e 's@^This skill is an alias for `sys-configure`\. When triggered, invoke the setup command directly\.@This skill delegates configuration to `${DROID_PLUGIN_ROOT}/commands/octo-setup.md` when running in Factory Droid, or `commands/setup.md` otherwise. Read and follow that workflow; do not invoke this skill recursively.@' \
+        -e 's@^\*\*Action:\*\* Run `sys-configure`.*@**Action:** If `DROID_PLUGIN_ROOT` is set, read `${DROID_PLUGIN_ROOT}/commands/octo-setup.md`; otherwise export `OCTOPUS_PLUGIN_ROOT="${OCTO_ROOT:?}"` and read `${OCTO_ROOT}/commands/setup.md`, then follow the interactive setup wizard for the requested configuration:@' \
         -e 's@WORKFLOW_STATE_FILE="\$(octopus state-path)"@WORKFLOW_STATE_FILE="$("${OCTO_ROOT}/bin/octopus" state-path)"@g' \
         -e 's/if \[\[ -n "\$\{PLAN_MODE_ACTIVE\}" \]\] \|\| claude-code plan status 2>\/dev\/null \| grep -q "active"; then/if [[ -n "${PLAN_MODE_ACTIVE:-}" ]]; then/g'
 }
@@ -620,12 +622,12 @@ portable_host_preamble() {
     cat <<'PREAMBLE' || return 1
 
 > **Host: Portable Agent Skill:** This skill is adapted from Claude Octopus for host-neutral Agent Skills runtimes.
-> Before the first helper call or any read of an `${OCTO_ROOT}` path, resolve the absolute Octopus root by checking these candidates in order and selecting the first directory whose `scripts/orchestrate.sh` is a regular executable file: `OCTOPUS_PLUGIN_ROOT`; this loaded skill's ancestor directory containing `config/adapters.json`; the output of `octopus root` when `octopus` is on `PATH` and the command exits 0 (discard its output when it fails); `~/.claude-octopus/plugin`; then Claude Code's plugin cache (`~/.claude/plugins/cache/nyldn-plugins/octo/<version>`). Skip any candidate that is unset or fails this check and continue to the next. Then `export OCTO_ROOT` to that verified path (or pass `OCTO_ROOT` explicitly to child shells), and invoke workflows via `"${OCTO_ROOT}/scripts/orchestrate.sh"` or direct helpers under `"${OCTO_ROOT}/scripts/"` (such as `helpers/check-providers.sh` and `helpers/feature-workflow.sh`) as instructed below. Do not infer the root from the user's project, and re-bind/export `OCTO_ROOT` for every independent tool call.
+> Before the first helper call or any read of an `${OCTO_ROOT}` path, resolve the absolute Octopus root by checking these candidates in order and selecting the first directory whose `scripts/orchestrate.sh` is a regular executable file and that also contains any helper script required by this skill (for example `scripts/helpers/check-providers.sh`, `scripts/helpers/safe-gh-comment.sh`, or `scripts/lib/refinement-pair.py`): `OCTOPUS_PLUGIN_ROOT`; an existing `OCTO_ROOT`; this loaded skill's ancestor directory containing `config/adapters.json`; the output of `octopus root` when `octopus` is on `PATH` and the command exits 0 (discard its output when it fails); `~/.claude-octopus/plugin`; then Claude Code's plugin cache (`~/.claude/plugins/cache/nyldn-plugins/octo/<version>` and `~/Library/Application Support/Claude/.../nyldn-plugins/octo/<version>` on macOS). Skip any candidate that is unset or missing a required file and continue to the next. Then `export OCTO_ROOT` to that verified path (or pass `OCTO_ROOT` explicitly to child shells), and invoke workflows via `"${OCTO_ROOT}/scripts/orchestrate.sh"` or direct helpers under `"${OCTO_ROOT}/scripts/"` as instructed below. Do not infer the root from the user's project, and re-bind/export `OCTO_ROOT` for every independent tool call.
 > Hook-free hosts do not run Claude Code `PostToolUse` quality gates automatically; run required verification checks explicitly and report which checks ran.
 > Use the active host's shell, file, and subagent tools. Do not claim a provider, model, or host subagent is available until the current session exposes it.
 > Claude-native tool examples in skill prose are prompt templates to adapt, not literal call signatures. If a required check or tool is unavailable or unauthorized, report that it did not run and stop the affected completion step. Never claim a skipped check passed.
 > Attribute commits only to actual contributors; do not copy fixed model attribution trailers from examples.
-> For host tool equivalents and portable CLI entrypoints, see `portable-skills/blocks/portable-host-adapter.md` and `portable/OCTOPUS.md`.
+> For host tool equivalents and portable CLI entrypoints, see `../blocks/portable-host-adapter.md` (inside the skills directory) and `portable/OCTOPUS.md`.
 
 PREAMBLE
     if [[ -n "${1:-}" ]]; then

@@ -51,7 +51,7 @@ For table output, show the helper's table output directly, then add a one-paragr
 
 ### STEP 3: Flag empty data honestly
 
-For table output, if the helper prints `No usage records found`, say so and point the user at `OCTOPUS_SUBAGENT_GATE_STRICT` and the SubagentStop gate hook (`hooks/subagent-stop-gate.sh`), which populates the usage log as subagents complete. Do not fabricate numbers. For JSON or CSV, return the helper output verbatim.
+For table output, if the helper prints `No usage records found`, say so and explain that Factory Droid does not bundle Claude Code's `SubagentStop` usage-logging hook, so records appear only when populated by an Octopus runtime workflow or Claude Code session. Do not fabricate numbers. For JSON or CSV, return the helper output verbatim.
 
 ## Cost reference
 

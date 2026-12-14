@@ -29,20 +29,19 @@ fallback search is read-only; setup must not repair paths before the user has
 made a choice.
 
 ```bash
-OCTO_ROOT="${OCTOPUS_PLUGIN_ROOT:-}"
-[[ -r "$OCTO_ROOT/scripts/helpers/preflight.sh" ]] || OCTO_ROOT="${CLAUDE_PLUGIN_ROOT:-}"
-if [[ ! -r "$OCTO_ROOT/scripts/helpers/preflight.sh" ]]; then
-  OCTO_ROOT=""
-  # A host root without scripts/ (such as a hook-free Droid package) falls through.
-  for _octo_cand in "${DROID_PLUGIN_ROOT:-}" "${CODEX_PLUGIN_ROOT:-}" "$(_r=; command -v octopus >/dev/null 2>&1 && _r=$(octopus root 2>/dev/null) || _r=; printf %s "$_r")" "${HOME}/.claude-octopus/plugin"; do
-    if [[ -n "$_octo_cand" ]] && test -r "$_octo_cand/scripts/helpers/preflight.sh"; then
-      OCTO_ROOT="$_octo_cand"
-      break
-    fi
-  done
-  [[ -n "$OCTO_ROOT" ]] || OCTO_ROOT="$(find "${HOME}/.claude/plugins/cache" "${HOME}/Library/Application Support/Claude" "${LOCALAPPDATA:-/dev/null}/Claude" "${XDG_DATA_HOME:-${HOME}/.local/share}/Claude" -maxdepth 8 -path '*/nyldn-plugins/octo/*/scripts/helpers/preflight.sh' -exec test -r '{}' \; -print -quit 2>/dev/null | sed 's#/scripts/helpers/preflight.sh$##')"
+_octo_incoming_root="${OCTO_ROOT:-}"
+OCTO_ROOT=""
+# A host root without a complete runtime (such as a hook-free Droid package) falls through.
+for _octo_cand in "${OCTOPUS_PLUGIN_ROOT:-}" "$_octo_incoming_root" "${CODEX_PLUGIN_ROOT:-}" "$(_r=; command -v octopus >/dev/null 2>&1 && _r=$(octopus root 2>/dev/null) || _r=; printf %s "$_r")" "${HOME}/.claude-octopus/plugin"; do
+  if [[ -n "$_octo_cand" ]] && test -f "$_octo_cand/scripts/orchestrate.sh" && test -x "$_octo_cand/scripts/orchestrate.sh" && test -r "$_octo_cand/scripts/helpers/preflight.sh"; then
+    OCTO_ROOT="$_octo_cand"
+    break
+  fi
+done
+if [[ -z "$OCTO_ROOT" ]]; then
+  OCTO_ROOT="$(find "${HOME}/.claude/plugins/cache" "${HOME}/Library/Application Support/Claude" "${LOCALAPPDATA:-/dev/null}/Claude" "${XDG_DATA_HOME:-${HOME}/.local/share}/Claude" -maxdepth 8 -path '*/nyldn-plugins/octo/*/scripts/orchestrate.sh' -type f 2>/dev/null | while IFS= read -r _f; do _d="${_f%/scripts/orchestrate.sh}"; if test -x "$_f" && test -r "$_d/scripts/helpers/preflight.sh"; then printf %s "$_d"; break; fi; done)"
 fi
-[[ -r "$OCTO_ROOT/scripts/helpers/preflight.sh" ]] || {
+[[ -f "$OCTO_ROOT/scripts/orchestrate.sh" && -x "$OCTO_ROOT/scripts/orchestrate.sh" && -r "$OCTO_ROOT/scripts/helpers/preflight.sh" ]] || {
   echo "Octopus runtime not found. Install Claude Octopus at ~/.claude-octopus/plugin (or set OCTOPUS_PLUGIN_ROOT / put octopus on PATH), then run /octo-setup again."
   exit 1
 }
@@ -426,9 +425,9 @@ jq -e '.status == "complete" and .persisted == true' \
 
 Tell the user:
 
-> Octopus can now suggest a matching command when a prompt clearly fits. It
-> never runs a provider on its own. Set `OCTOPUS_AUTO_ROUTER_MODE=off` to turn
-> suggestions off.
+> Factory Droid uses a hook-free package and does not run automatic prompt-time
+> command suggestions. Invoke `/octo-auto "<task>"` or any `/octo-<command>`
+> explicitly when you want Octopus orchestration.
 
 Finish with exactly this quick-start block:
 

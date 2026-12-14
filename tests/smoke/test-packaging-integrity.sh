@@ -502,7 +502,7 @@ for mirror, source in (("skills", "portable-skills"), ("droids", "agents/droids"
 factory_commands = tree(factory_root / "commands")
 if factory_commands is None or set(factory_commands) != set(tree(root / ".cursor-plugin/commands") or {}):
     missing.append("adapters/factory/commands file names must match .cursor-plugin/commands/")
-elif any(b"$CLAUDE_PLUGIN_ROOT/" in data or b"${CLAUDE_PLUGIN_ROOT:-${" in data for data in factory_commands.values()):
+elif any(b"$CLAUDE_PLUGIN_ROOT/" in data or (b"$" + b"{CLAUDE_PLUGIN_ROOT:-$" + b"{") in data for data in factory_commands.values()):
     missing.append("adapters/factory/commands must resolve the runtime, not CLAUDE_PLUGIN_ROOT")
 if not (factory_root / "commands/octo-setup.md").is_file():
     missing.append("adapters/factory/commands/octo-setup.md")
