@@ -119,6 +119,7 @@ unit/test-readme-release-sync.sh	10
 unit/test-tangle-worktree-evidence.sh	10
 unit/test-workflow-meta-contracts.sh	10
 unit/test-agy-workflow-routing.sh	9
+unit/test-runtime-core.test.mjs	9
 unit/test-cc-version-detection.sh	9
 unit/test-docs-sync.sh	9
 unit/test-skill-doctor-stable-link.sh	9

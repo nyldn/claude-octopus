@@ -1,0 +1,33 @@
+// @ts-check
+import {fileURLToPath} from 'node:url';
+import {canonicalRealpath, installedRoot, resolvePluginRoot} from './host-runtime.mjs';
+import {statePath, profileCommand, version} from './config.mjs';
+import {cacheCheck, repair} from './plugin-root.mjs';
+import {installState} from './install-state.mjs';
+
+/** @param {string[]} args */
+export function main([command = 'help', ...args]) {
+  switch (command) {
+    case 'version': console.log(version()); return 0;
+    case 'state-path': console.log(statePath()); return 0;
+    case 'root':
+      if (['--help','-h'].includes(args[0])) console.log('Usage: octopus root [--help]\n\nPrint the canonical physical path of the installed Claude Octopus root.');
+      else if (args[0]) { console.error('Unknown octopus root option: ' + args[0] + '\nUsage: octopus root [--help]'); return 2; }
+      else console.log(resolvePluginRoot(installedRoot));
+      return 0;
+    case 'profile': return profileCommand(args);
+    case 'install-state': return installState(args);
+    case 'repair': return repair(args);
+    case 'check-cache':
+    case 'cache-check': return cacheCheck(args);
+    case '-h':
+    case '--help':
+    case 'help': console.log('Usage: octopus <root|version|state-path|profile|install-state|repair|cache-check>'); return 0;
+    default: console.error('Unknown octopus command: ' + command + '\nRun octopus help for available commands.'); return 2;
+  }
+}
+
+if (process.argv[1] && canonicalRealpath(process.argv[1]) === canonicalRealpath(fileURLToPath(import.meta.url))) {
+  try { process.exitCode = main(process.argv.slice(2)); }
+  catch (error) { console.error(error.message); process.exitCode = 1; }
+}

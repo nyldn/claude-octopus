@@ -43,6 +43,8 @@ scripts/profile.sh	tests/unit/test-install-readiness.sh
 hooks/context-reinforcement.sh	tests/unit/test-install-readiness.sh tests/unit/test-explicit-activation.sh tests/unit/test-hook-golden-parity.test.mjs
 hooks/post-tool-dispatch.sh	tests/unit/test-install-readiness.sh tests/unit/test-post-tool-dispatch.sh tests/unit/test-hook-golden-parity.test.mjs tests/unit/test-user-config.test.mjs
 hooks/session-start-memory.sh	tests/unit/test-install-readiness.sh tests/unit/test-setup-first-success.sh tests/unit/test-hook-golden-parity.test.mjs tests/unit/test-user-config.test.mjs
+runtime/*	tests/unit/test-runtime-core.test.mjs
+bin/octopus*	tests/unit/test-runtime-core.test.mjs
 bin/octopus	tests/unit/test-command-discovery.sh tests/unit/test-install-readiness.sh tests/smoke/test-packaging-integrity.sh tests/unit/test-octopus-adapt.test.mjs tests/unit/test-band-state.test.mjs tests/unit/test-statusline-migrate.test.mjs
 scripts/helpers/check-providers.sh	tests/unit/test-provider-readiness-contract.sh tests/unit/test-provider-auth-validity.sh tests/unit/test-provider-availability-parity.sh tests/unit/test-agy-provider.sh tests/unit/test-provider-registry.sh
 scripts/helpers/audit-provider-contracts.sh	tests/unit/test-provider-registry.sh

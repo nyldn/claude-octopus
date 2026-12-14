@@ -1,0 +1,63 @@
+// @ts-check
+import path from 'node:path';
+import fs from 'node:fs';
+import {canonicalRealpath, detectHostRuntime, installedRoot} from './host-runtime.mjs';
+import {profile, normalizeProfile, version} from './config.mjs';
+import {homeDir} from './platform.mjs';
+import {readJson, updateJson} from './json-store.mjs';
+
+/** @param {NodeJS.ProcessEnv} [env] */
+export function snapshot(env = process.env) {
+  const host = env.OCTOPUS_HOST || detectHostRuntime(installedRoot, env);
+  const candidate = (host === 'codex' ? env.CODEX_PLUGIN_ROOT : host === 'claude' ? env.CLAUDE_PLUGIN_ROOT : env.CLAUDE_PLUGIN_ROOT || env.CODEX_PLUGIN_ROOT) || env.PLUGIN_DIR || installedRoot;
+  const root = canonicalRealpath(candidate) || candidate;
+  const context = profile(env);
+  return {host, plugin_version: version(root), plugin_root: root,
+    stable_root: env.OCTOPUS_STABLE_PLUGIN_ROOT || path.join(homeDir(env), '.claude-octopus/plugin'),
+    install_scope: env.OCTOPUS_INSTALL_SCOPE || 'user', context_profile: context,
+    hook_profile: normalizeProfile(env.OCTOPUS_HOOK_PROFILE || context)};
+}
+
+/** @param {unknown} value */
+function object(value) { return value !== null && typeof value === 'object' && !Array.isArray(value); }
+
+/** @param {string[]} args @param {NodeJS.ProcessEnv} [env] */
+export function installState(args, env = process.env) {
+  const action = args[0] || 'show';
+  if (!['show','status','--json','record'].includes(action)) {
+    console.error('Unknown install-state action: ' + action); return 2;
+  }
+  if (args.length > 1) { console.error('Usage: orchestrate.sh install-state [show|record]'); return 2; }
+  const expected = snapshot(env);
+  const file = env.OCTOPUS_INSTALL_STATE_FILE || path.join(homeDir(env), '.claude-octopus/install-state.json');
+  if (action === 'record') {
+    const rc = record(expected, file);
+    if (rc === 0) console.log('Install state recorded at ' + file);
+    return rc;
+  }
+  let state;
+  try { state = readJson(file); } catch {}
+  const recorded = object(state?.hosts) ? state.hosts[expected.host] ?? null : null;
+  const current = state?.schema === 2 && object(state.hosts) && Object.entries(expected).every(([key,val]) => recorded?.[key] === val);
+  console.log(JSON.stringify({schema: 2, current, state_file: file, expected, recorded}));
+  return 0;
+}
+
+/** @param {ReturnType<typeof snapshot>} entry @param {string} file */
+export function record(entry, file) {
+  if (!/^[A-Za-z0-9._-]+$/.test(entry.host)) return 2;
+  if (!fs.statSync(entry.plugin_root, {throwIfNoEntry: false})?.isDirectory()) return 4;
+  try {
+    updateJson(file, state => {
+      if (state === undefined) state = {schema: 2, hosts: Object.create(null)};
+      if (state?.schema === 1 && typeof state.host === 'string') {
+        const {schema, host, recorded, ...legacy} = state;
+        state = {schema: 2, hosts: Object.assign(Object.create(null), {[host]: legacy})};
+      }
+      if (state?.schema !== 2 || !object(state.hosts)) throw Error('Invalid install state');
+      state.hosts[entry.host] = {...entry, recorded_at: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z')};
+      return state;
+    });
+    return 0;
+  } catch (error) { return error.exitCode || 5; }
+}
