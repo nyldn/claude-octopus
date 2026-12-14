@@ -4,6 +4,14 @@
 
 ### Changed
 
+- **Claude Code 2.1.346 or later is required.** Update Claude Code before
+  installing this version. The manifest now loads the status band alongside
+  the existing lifecycle hooks. ([#1682](https://github.com/nyldn/claude-octopus/pull/1682))
+- The model picker removes retired entries and retains their historical cost
+  records. The catalog adds an explicit GPT-6.3 Astra route and updates
+  context and cost data for existing models.
+  ([#1683](https://github.com/nyldn/claude-octopus/pull/1683))
+
 - Cursor loads skills from the shared host-neutral `portable-skills/` tree
   instead of Claude's `skills/`, and keeps its octo-prefixed commands in
   `.cursor-plugin/commands/`.
@@ -20,6 +28,16 @@
 
 ### Added
 
+- The Claude Code status band shows workflow phase, recorded session spend and
+  budget, and cached provider health. `octopus band-state --json` exposes the
+  same state for local tooling.
+  ([#1681](https://github.com/nyldn/claude-octopus/pull/1681),
+  [#1682](https://github.com/nyldn/claude-octopus/pull/1682))
+- Claude Code plugin settings expose autonomy, cost mode, provider selection,
+  hook profile, and telemetry preferences. The optional sensitive webhook
+  token stays out of command-line arguments and configuration output.
+  ([#1679](https://github.com/nyldn/claude-octopus/pull/1679),
+  [#1680](https://github.com/nyldn/claude-octopus/pull/1680))
 - `docs/PLUGIN-COMPATIBILITY.md` opens with a host adapter matrix for all 19
   hosts. The table is generated from `config/adapters.json`; `make sync`
   rewrites it and `make sync-check` fails when it drifts. Only Claude Code and
@@ -36,6 +54,11 @@
 
 ### Fixed
 
+- Factory saves complete initial session records and restores the caller's
+  dispatch settings after success, implementation failure, or a failed retry.
+  ([#1674](https://github.com/nyldn/claude-octopus/pull/1674),
+  [#1685](https://github.com/nyldn/claude-octopus/pull/1685),
+  [#1304](https://github.com/nyldn/claude-octopus/issues/1304))
 - Factory Droid commands find the Octopus runtime from `OCTOPUS_PLUGIN_ROOT`,
   `OCTO_ROOT`, `octopus root`, `~/.claude-octopus/plugin` or Claude Code's
   plugin cache, and skip any root without an executable `scripts/orchestrate.sh`.

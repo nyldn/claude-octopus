@@ -36,6 +36,19 @@ Every AI model has blind spots. Claude Octopus supports twelve external provider
 
 ## What's New
 
+Octopus now requires Claude Code 2.1.346 or later. Its status band shows the
+current workflow phase, recorded session spend, and cached provider health.
+Claude Code plugin settings let you choose an autonomy mode, providers, and a
+cost limit. Set `band_enabled` to false in the plugin settings to hide the band.
+
+Cursor and Factory AI Droid now load the shared portable skills. The
+[host compatibility matrix](docs/PLUGIN-COMPATIBILITY.md#host-adapter-matrix)
+shows which hosts use a plugin and which use an Octopus rules file. Factory AI
+Droid still needs a local Octopus runtime for commands that run workflows.
+
+Factory publishes a complete initial session record and restores the caller's
+settings after an autonomous run, including when implementation or retry fails.
+
 The Codex plugin now ships with zero bundled hooks, so plugin updates no longer
 trigger Codex hook review and reapproval prompts. Claude Code loads lifecycle
 hooks explicitly from `hooks/claude-hooks.json`, and `doctor updates` documents

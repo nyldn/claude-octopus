@@ -155,6 +155,16 @@ if the lock stays busy and publish complete state through an atomic rename.
 
 ## Claude Code
 
+Octopus 12 requires Claude Code 2.1.346 or later. Update Claude Code before
+updating Octopus on an older host. The manifest loads the lifecycle hooks and
+the status band as separate entries.
+
+The read-only status band displays workflow phase, recorded spend and budget,
+and cached provider health. Use `band_enabled=false` in the Claude Code plugin
+settings to hide it. The CLI command `octopus band-state --json` returns the same
+cached state for local tooling. Claude Code plugin settings also support
+autonomy, cost mode, providers, hook profile, and telemetry options.
+
 Architecture, TDD, debugging, and prototype skills remain explicit-only. Routine
 architecture, TDD, and debugging run on the current Claude host unless the user
 requests `--peer-review` or a multi-model workflow. `/octo:setup` uses a separate
