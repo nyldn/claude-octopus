@@ -36,14 +36,72 @@ created the stable plugin link. An explicit host root can be used when the host
 supplies no skill path; stop if neither source resolves this installation.
 
 ```bash
-OCTO_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${OCTO_ROOT:-}}}"
-if [[ -n "${OCTO_SKILL_FILE:-}" ]]; then
-  [[ "$OCTO_SKILL_FILE" == /* && -f "$OCTO_SKILL_FILE" ]] || exit 1
-  OCTO_ROOT="$(cd "$(dirname "$OCTO_SKILL_FILE")" && pwd -P)"
-  while [[ "$OCTO_ROOT" != / && ! -f "$OCTO_ROOT/.claude-plugin/plugin.json" && ! -f "$OCTO_ROOT/.codex-plugin/plugin.json" ]]; do
-    OCTO_ROOT="$(dirname "$OCTO_ROOT")"
+_octo_discover_canon() {
+  local d="${1:-}"
+  [[ -n "$d" && -d "$d" ]] && (unset CDPATH; cd -P -- "$d" 2>/dev/null && pwd -P)
+}
+_octo_discover_manifest_ok() {
+  local m="$1/.claude-plugin/plugin.json"
+  [[ -f "$m" && -r "$m" ]] || return 1
+  if command -v jq >/dev/null 2>&1; then
+    jq -e 'type == "object" and .name == "octo"' "$m" >/dev/null 2>&1
+  elif command -v python3 >/dev/null 2>&1; then
+    python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1],encoding="utf-8")); sys.exit(0 if isinstance(d,dict) and d.get("name")=="octo" else 1)' "$m" >/dev/null 2>&1
+  else
+    return 1
+  fi
+}
+_octo_discover_root_ok() {
+  local d="${1:-}" c
+  [[ -n "$d" && -f "$d/scripts/orchestrate.sh" && -x "$d/scripts/orchestrate.sh" && \
+     -f "$d/scripts/state-manager.sh" && -x "$d/scripts/state-manager.sh" ]] || return 1
+  _octo_discover_manifest_ok "$d" || return 1
+  for c in scripts/helpers/discovery-handoff.py scripts/helpers/build-fleet.sh \
+    scripts/helpers/check-providers.sh scripts/lib/preflight.sh \
+    scripts/lib/provider-allowlist.sh scripts/lib/provider-registry.sh \
+    scripts/lib/provider-policy.sh scripts/lib/agent-spec.sh \
+    scripts/lib/model-resolver.sh scripts/lib/review.sh \
+    scripts/lib/session-id.sh scripts/lib/validation.sh \
+    portable-skills/flow-discover/SKILL.md \
+    portable-skills/flow-discover/references/prepare.md \
+    portable-skills/flow-discover/references/dispatch.md \
+    portable-skills/flow-discover/references/synthesize.md \
+    portable-skills/flow-discover/references/complete.md \
+    portable-skills/flow-discover/references/guidance.md \
+    portable-skills/flow-discover/references/security.md; do
+    [[ -f "$d/$c" && -r "$d/$c" ]] || return 1
+  done
+}
+OCTO_ROOT_PICK=""
+for cand in "${OCTOPUS_PLUGIN_ROOT:-}" "${OCTO_ROOT:-}" "${CLAUDE_PLUGIN_ROOT:-}"; do
+  if _abs="$(_octo_discover_canon "$cand")" && _octo_discover_root_ok "$_abs"; then OCTO_ROOT_PICK="$_abs"; break; fi
+done
+if [[ -z "$OCTO_ROOT_PICK" && "${OCTO_SKILL_FILE:-}" == /* && -f "${OCTO_SKILL_FILE:-}" ]]; then
+  if cand="$(_octo_discover_canon "$(dirname -- "$OCTO_SKILL_FILE")")"; then
+    while [[ "$cand" != / ]] && ! _octo_discover_root_ok "$cand"; do cand="$(dirname -- "$cand")"; done
+    if _octo_discover_root_ok "$cand"; then OCTO_ROOT_PICK="$cand"; fi
+  fi
+fi
+cand="${CODEX_PLUGIN_ROOT:-}"
+if [[ -z "$OCTO_ROOT_PICK" ]] && _abs="$(_octo_discover_canon "$cand")" && _octo_discover_root_ok "$_abs"; then
+  OCTO_ROOT_PICK="$_abs"
+fi
+if [[ -z "$OCTO_ROOT_PICK" ]] && command -v octopus >/dev/null 2>&1; then
+  if cand="$(octopus root 2>/dev/null)" && _abs="$(_octo_discover_canon "$cand")" && _octo_discover_root_ok "$_abs"; then OCTO_ROOT_PICK="$_abs"; fi
+fi
+if [[ -z "$OCTO_ROOT_PICK" ]] && _abs="$(_octo_discover_canon "${HOME:-/dev/null}/.claude-octopus/plugin")" && _octo_discover_root_ok "$_abs"; then
+  OCTO_ROOT_PICK="$_abs"
+fi
+if [[ -z "$OCTO_ROOT_PICK" ]]; then
+  for _cache in "${HOME:-/dev/null}/.claude/plugins/cache" "${HOME:-/dev/null}/Library/Application Support/Claude" "${LOCALAPPDATA:-/dev/null}/Claude" "${XDG_DATA_HOME:-${HOME:-/dev/null}/.local/share}/Claude"; do
+    [[ -d "$_cache" ]] || continue
+    while IFS= read -r _f; do
+      _d="${_f%/scripts/orchestrate.sh}"
+      if _abs="$(_octo_discover_canon "$_d")" && _octo_discover_root_ok "$_abs"; then OCTO_ROOT_PICK="$_abs"; break 2; fi
+    done < <(find "$_cache" -maxdepth 8 -path "*/nyldn-plugins/octo/*/scripts/orchestrate.sh" -type f 2>/dev/null || true)
   done
 fi
+OCTO_ROOT="$OCTO_ROOT_PICK"
 [[ -n "$OCTO_ROOT" && -f "$OCTO_ROOT/scripts/orchestrate.sh" && -f "$OCTO_ROOT/portable-skills/flow-discover/SKILL.md" ]] || {
   printf '%s\n' 'Cannot resolve this installed Octopus skill' >&2
   exit 1

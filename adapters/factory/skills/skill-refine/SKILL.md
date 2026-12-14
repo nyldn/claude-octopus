@@ -52,6 +52,13 @@ _octo_refine_root_ok() {
     scripts/helpers/preflight.sh scripts/helpers/refinement-admission.sh \
     scripts/helpers/refinement-input-boundary.py scripts/helpers/refinement-codex-policy.py \
     scripts/lib/json-contract.sh scripts/lib/dispatch.sh \
+    scripts/lib/preflight.sh scripts/lib/provider-policy.sh \
+    scripts/lib/provider-registry.sh scripts/lib/atlascloud.sh \
+    scripts/lib/cheaperinference.sh scripts/lib/uberllm.sh \
+    scripts/lib/api-route.sh scripts/lib/litellm.sh \
+    scripts/lib/claude-native.sh scripts/lib/models.sh \
+    scripts/lib/provider-versions.sh scripts/lib/command-argv.sh \
+    scripts/lib/bounded-probe.sh \
     config/refinement-rubrics.md portable-skills/skill-refine/SKILL.md \
     portable-skills/skill-refine/references/phase-2.md \
     portable-skills/skill-refine/references/phase-3.md \
@@ -61,7 +68,7 @@ _octo_refine_root_ok() {
   done
 }
 OCTO_ROOT_PICK=""
-for cand in "${OCTO_ROOT:-}" "${OCTOPUS_PLUGIN_ROOT:-}" "${CLAUDE_PLUGIN_ROOT:-}"; do
+for cand in "${OCTOPUS_PLUGIN_ROOT:-}" "${OCTO_ROOT:-}" "${CLAUDE_PLUGIN_ROOT:-}"; do
   if _abs="$(_octo_refine_canon "$cand")" && _octo_refine_root_ok "$_abs"; then OCTO_ROOT_PICK="$_abs"; break; fi
 done
 if [[ -z "$OCTO_ROOT_PICK" && "${OCTO_SKILL_FILE:-}" == /* && -f "${OCTO_SKILL_FILE:-}" ]]; then

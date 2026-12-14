@@ -28,9 +28,9 @@ Before implementation, select the existing feature and run its boundary adapter:
 
 Use a verified Octopus runtime installation containing `scripts/orchestrate.sh`
 and `scripts/helpers/feature-workflow.sh` for both execution and validation.
-Preserve an already-bound valid `OCTO_ROOT`; when unbound, select the first
-validated candidate from the preamble order above (never use a scriptless
-adapter package root or infer the root from the project directory).
+Select the first validated candidate from the preamble order above
+(`OCTOPUS_PLUGIN_ROOT` first, then an already-bound valid `OCTO_ROOT`, and never
+a scriptless adapter package root or the project directory).
 
 ```bash
 _octo_fb_canon() {
@@ -51,18 +51,23 @@ _octo_fb_manifest_ok() {
 _octo_fb_root_ok() {
   local d="${1:-}" c
   [[ -n "$d" && -f "$d/scripts/orchestrate.sh" && -x "$d/scripts/orchestrate.sh" && \
-     -f "$d/scripts/octo-state.sh" && -x "$d/scripts/octo-state.sh" ]] || return 1
+     -f "$d/scripts/octo-state.sh" && -x "$d/scripts/octo-state.sh" && \
+     -f "$d/scripts/state-manager.sh" && -x "$d/scripts/state-manager.sh" ]] || return 1
   _octo_fb_manifest_ok "$d" || return 1
   for c in scripts/helpers/feature-workflow.sh scripts/helpers/feature-workflow.py \
     scripts/helpers/feature-contract.py scripts/helpers/feature-policy.py \
     scripts/helpers/feature-clarifications.py scripts/helpers/feature-tasks.py \
+    scripts/helpers/check-providers.sh scripts/helpers/ensure-plugin-root.sh \
+    scripts/helpers/workflow-result.sh \
     scripts/lib/feature-workflow.sh scripts/lib/feature-contract.sh \
-    scripts/lib/feature-policy.sh; do
+    scripts/lib/feature-policy.sh scripts/lib/preflight.sh \
+    scripts/lib/provider-policy.sh scripts/lib/plugin-root.sh \
+    scripts/lib/host-runtime.sh; do
     [[ -f "$d/$c" && -r "$d/$c" ]] || return 1
   done
 }
 _octo_fb_root=""
-for _octo_cand in "${OCTO_ROOT:-}" "${OCTOPUS_PLUGIN_ROOT:-}" "${CLAUDE_PLUGIN_ROOT:-}"; do
+for _octo_cand in "${OCTOPUS_PLUGIN_ROOT:-}" "${OCTO_ROOT:-}" "${CLAUDE_PLUGIN_ROOT:-}"; do
   if _octo_abs="$(_octo_fb_canon "$_octo_cand")" && _octo_fb_root_ok "$_octo_abs"; then _octo_fb_root="$_octo_abs"; break; fi
 done
 if [[ -z "$_octo_fb_root" && "${OCTO_SKILL_FILE:-}" == /* && -f "${OCTO_SKILL_FILE:-}" ]]; then
