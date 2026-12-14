@@ -592,9 +592,9 @@ adapt_host_context_for_portable() {
         -e 's/Claude \(Sonnet\)/current host model/g' \
         -e 's/counting Claude as always available/using only providers returned by readiness checks/g' \
         -e 's@^This skill is an alias for `sys-configure`\. When triggered, invoke the setup command directly\.@This skill delegates configuration to `${DROID_PLUGIN_ROOT}/commands/octo-setup.md` when running in Factory Droid, or `commands/setup.md` otherwise. Read and follow that workflow; do not invoke this skill recursively.@' \
-        -e 's@^\*\*Action:\*\* Run `sys-configure`.*@**Action:** If `DROID_PLUGIN_ROOT` is set, read `${DROID_PLUGIN_ROOT}/commands/octo-setup.md`; otherwise export `OCTOPUS_PLUGIN_ROOT="${OCTO_ROOT:?}"` and read `${OCTO_ROOT}/commands/setup.md`, then follow the interactive setup wizard for the requested configuration:@' \
+        -e 's@^\*\*Action:\*\* Run `sys-configure`.*@**Action:** Ensure the verified `OCTO_ROOT` contains `scripts/helpers/setup-state.py` and `scripts/helpers/readiness-contract.py`, export `OCTOPUS_PLUGIN_ROOT="${OCTO_ROOT:?}"`, then if `DROID_PLUGIN_ROOT` is set, read `${DROID_PLUGIN_ROOT}/commands/octo-setup.md`; otherwise read `${OCTO_ROOT}/commands/setup.md`, and follow the interactive setup wizard for the requested configuration:@' \
         -e 's@`\$\{OCTO_ROOT:-\$\{CLAUDE_PLUGIN_ROOT:-\$\{CODEX_PLUGIN_ROOT:-\$\{HOME\}/\.claude-octopus/plugin\}\}\}/commands/setup\.md`@the selected setup command (`${DROID_PLUGIN_ROOT}/commands/octo-setup.md` when `DROID_PLUGIN_ROOT` is set, otherwise `${OCTO_ROOT}/commands/setup.md`)@g' \
-        -e 's@WORKFLOW_STATE_FILE="\$(octopus state-path)"@WORKFLOW_STATE_FILE="$("${OCTO_ROOT}/bin/octopus" state-path)"@g' \
+        -e 's@WORKFLOW_STATE_FILE="\$\(octopus state-path\)"@WORKFLOW_STATE_FILE="$("${OCTO_ROOT}/bin/octopus" state-path)"@g' \
         -e 's/if \[\[ -n "\$\{PLAN_MODE_ACTIVE\}" \]\] \|\| claude-code plan status 2>\/dev\/null \| grep -q "active"; then/if [[ -n "${PLAN_MODE_ACTIVE:-}" ]]; then/g'
 }
 
@@ -629,7 +629,7 @@ portable_host_preamble() {
     cat <<PREAMBLE || return 1
 
 > **Host: Portable Agent Skill:** This skill is adapted from Claude Octopus for host-neutral Agent Skills runtimes.
-> Before the first helper call or any read of an \`\${OCTO_ROOT}\` path, resolve the absolute Octopus root by checking these candidates in order and selecting the first directory whose \`scripts/orchestrate.sh\` is a regular executable file, whose \`.claude-plugin/plugin.json\` declares \`"name": "octo"\`, and that also contains every helper script, required library, template, phase or rubric reference document, or vendored asset required by this skill (for example \`scripts/helpers/check-providers.sh\`, \`scripts/safe-gh-comment.sh\`, \`scripts/refinement-pair.py\`, \`config/templates/ISSUES.md.template\`, \`portable-skills/skill-refine/references/phase-2.md\`, or \`vendors/ui-ux-pro-max-skill/src/ui-ux-pro-max/scripts/search.py\`), with executable permission on any helper script this skill invokes directly: \`OCTOPUS_PLUGIN_ROOT\`; an existing \`OCTO_ROOT\`; \`CLAUDE_PLUGIN_ROOT\`; this loaded skill's ancestor directory containing \`config/adapters.json\`; \`CODEX_PLUGIN_ROOT\`; the output of \`octopus root\` when \`octopus\` is on \`PATH\` and the command exits 0 (discard its output when it fails); \`~/.claude-octopus/plugin\`; then Claude Code's plugin cache (\`~/.claude/plugins/cache/nyldn-plugins/octo/<version>\`, \`~/Library/Application Support/Claude/.../nyldn-plugins/octo/<version>\` on macOS, \`\${XDG_DATA_HOME:-\$HOME/.local/share}/Claude/.../nyldn-plugins/octo/<version>\` on Linux, and \`\${LOCALAPPDATA}/Claude/.../nyldn-plugins/octo/<version>\` on Windows). Skip any candidate that is unset or missing a required file, manifest, or executable permission and continue to the next; if no candidate satisfies all requirements, stop, report the missing required file or asset and its remediation (reinstall Claude Octopus or set \`OCTOPUS_PLUGIN_ROOT\`), and do not use an incomplete runtime. Canonicalize the verified path to an absolute path, \`export OCTO_ROOT\` (or pass \`OCTO_ROOT\` explicitly to child shells), and invoke workflows via \`"\${OCTO_ROOT}/scripts/orchestrate.sh"\` or direct helpers under \`"\${OCTO_ROOT}/scripts/"\` as instructed below. Do not infer the root from the user's project, and re-bind/export \`OCTO_ROOT\` for every independent tool call.
+> Before the first helper call or any read of an \`\${OCTO_ROOT}\` path, resolve the absolute Octopus root by checking these candidates in order and selecting the first directory whose \`scripts/orchestrate.sh\` is a regular executable file, whose \`.claude-plugin/plugin.json\` declares \`"name": "octo"\`, and that also contains every helper script, required library, template, phase or rubric reference document, or vendored asset required by this skill (for example \`scripts/helpers/check-providers.sh\`, \`scripts/helpers/setup-state.py\`, \`scripts/helpers/readiness-contract.py\`, \`scripts/safe-gh-comment.sh\`, \`scripts/refinement-pair.py\`, \`config/templates/ISSUES.md.template\`, \`portable-skills/skill-refine/references/phase-2.md\`, or \`vendors/ui-ux-pro-max-skill/src/ui-ux-pro-max/scripts/search.py\`), with executable permission on any helper script this skill invokes directly: \`OCTOPUS_PLUGIN_ROOT\`; an existing \`OCTO_ROOT\`; \`CLAUDE_PLUGIN_ROOT\`; this loaded skill's ancestor directory containing \`config/adapters.json\`; \`CODEX_PLUGIN_ROOT\`; the output of \`octopus root\` when \`octopus\` is on \`PATH\` and the command exits 0 (discard its output when it fails); \`~/.claude-octopus/plugin\`; then Claude Code's plugin cache (\`~/.claude/plugins/cache/nyldn-plugins/octo/<version>\`, \`~/Library/Application Support/Claude/.../nyldn-plugins/octo/<version>\` on macOS, \`\${XDG_DATA_HOME:-\$HOME/.local/share}/Claude/.../nyldn-plugins/octo/<version>\` on Linux, and \`\${LOCALAPPDATA}/Claude/.../nyldn-plugins/octo/<version>\` on Windows). Skip any candidate that is unset or missing a required file, manifest, or executable permission and continue to the next; if no candidate satisfies all requirements, stop, report the missing required file or asset and its remediation (reinstall Claude Octopus or set \`OCTOPUS_PLUGIN_ROOT\`), and do not use an incomplete runtime. Canonicalize the verified path to an absolute path, \`export OCTO_ROOT\` (or pass \`OCTO_ROOT\` explicitly to child shells), and invoke workflows via \`"\${OCTO_ROOT}/scripts/orchestrate.sh"\` or direct helpers under \`"\${OCTO_ROOT}/scripts/"\` as instructed below. Do not infer the root from the user's project, and re-bind/export \`OCTO_ROOT\` for every independent tool call.
 > Hook-free hosts do not run Claude Code \`PostToolUse\` quality gates automatically; run required verification checks explicitly and report which checks ran.
 > Use the active host's shell, file, and subagent tools. Do not claim a provider, model, or host subagent is available until the current session exposes it.
 > Claude-native tool examples in skill prose are prompt templates to adapt, not literal call signatures. If a required check or tool is unavailable or unauthorized, report that it did not run and stop the affected completion step. Never claim a skipped check passed.
@@ -887,8 +887,11 @@ _octo_refine_root_ok() {
     scripts/lib/api-route.sh scripts/lib/litellm.sh \
     scripts/lib/claude-native.sh scripts/lib/models.sh \
     scripts/lib/provider-versions.sh scripts/lib/command-argv.sh \
-    scripts/lib/bounded-probe.sh \
-    config/refinement-rubrics.md portable-skills/skill-refine/SKILL.md \
+    scripts/lib/bounded-probe.sh scripts/lib/host-runtime.sh \
+    scripts/metrics-tracker.sh scripts/provider-router.sh \
+    scripts/agent-teams-bridge.sh scripts/lib/state-root.sh \
+    scripts/lib/lifecycle.sh scripts/lib/providers.sh \
+    docs/REFINEMENT.md config/refinement-rubrics.md portable-skills/skill-refine/SKILL.md \
     portable-skills/skill-refine/references/phase-2.md \
     portable-skills/skill-refine/references/phase-3.md \
     portable-skills/skill-refine/references/phase-4.md \
@@ -986,6 +989,9 @@ _octo_discover_root_ok() {
     scripts/lib/atlascloud.sh scripts/lib/cheaperinference.sh scripts/lib/uberllm.sh \
     scripts/lib/api-route.sh scripts/lib/litellm.sh scripts/lib/kimi-model-name.sh \
     scripts/lib/models.sh scripts/lib/pid-ledger.sh scripts/lib/spawn.sh \
+    scripts/lib/host-runtime.sh scripts/metrics-tracker.sh \
+    scripts/provider-router.sh scripts/agent-teams-bridge.sh \
+    scripts/lib/state-root.sh scripts/lib/lifecycle.sh scripts/lib/providers.sh \
     scripts/lib/session-id.sh scripts/lib/validation.sh \
     portable-skills/flow-discover/SKILL.md \
     portable-skills/flow-discover/references/prepare.md \
@@ -1128,13 +1134,17 @@ if flow_dev.is_file():
         '  local d="${1:-}" c\n'
         '  [[ -n "$d" && -f "$d/scripts/orchestrate.sh" && -x "$d/scripts/orchestrate.sh" && \\\n'
         '     -f "$d/scripts/octo-state.sh" && -x "$d/scripts/octo-state.sh" && \\\n'
-        '     -f "$d/scripts/state-manager.sh" && -x "$d/scripts/state-manager.sh" ]] || return 1\n'
+        '     -f "$d/scripts/state-manager.sh" && -x "$d/scripts/state-manager.sh" && \\\n'
+        '     -f "$d/scripts/helpers/workflow-result.sh" && -x "$d/scripts/helpers/workflow-result.sh" ]] || return 1\n'
         '  _octo_fb_manifest_ok "$d" || return 1\n'
         '  for c in scripts/helpers/feature-workflow.sh scripts/helpers/feature-workflow.py \\\n'
         '    scripts/helpers/feature-contract.py scripts/helpers/feature-policy.py \\\n'
         '    scripts/helpers/feature-clarifications.py scripts/helpers/feature-tasks.py \\\n'
         '    scripts/helpers/check-providers.sh scripts/helpers/ensure-plugin-root.sh \\\n'
         '    scripts/helpers/workflow-result.sh \\\n'
+        '    scripts/metrics-tracker.sh scripts/provider-router.sh \\\n'
+        '    scripts/agent-teams-bridge.sh scripts/lib/state-root.sh \\\n'
+        '    scripts/lib/lifecycle.sh scripts/lib/providers.sh \\\n'
         '    scripts/lib/feature-workflow.sh scripts/lib/feature-contract.sh \\\n'
         '    scripts/lib/feature-policy.sh scripts/lib/preflight.sh \\\n'
         '    scripts/lib/provider-policy.sh scripts/lib/plugin-root.sh \\\n'
@@ -1195,6 +1205,29 @@ for renderer_skill in ("skill-deck", "skill-doc-delivery"):
         )
         if old_rs in rs_text:
             rs_path.write_text(rs_text.replace(old_rs, new_rs, 1), encoding="utf-8")
+
+old_loaded_only = (
+    "Use the installation that loaded this skill for both execution and validation.\n"
+    "If `CLAUDE_PLUGIN_ROOT` is absent, replace the `OCTO_ROOT` fallback below with\n"
+    "the absolute plugin root derived from this loaded skill's path. Do not infer it\n"
+    "from the project directory or an existing stable link. The root helper refreshes\n"
+    "installed copies while preserving another session's working root when called\n"
+    "from an inferred development checkout."
+)
+new_loaded_aligned = (
+    "Use the verified Octopus runtime resolved by the preamble order above for both\n"
+    "execution and validation (`OCTOPUS_PLUGIN_ROOT` and an existing valid `OCTO_ROOT`\n"
+    "override the loaded installation when explicitly set; never use a scriptless\n"
+    "adapter package root or the project directory). The root helper refreshes\n"
+    "installed copies while preserving another session's working root when called\n"
+    "from an inferred development checkout."
+)
+for aligned_skill in ("skill-ship", "flow-deliver", "flow-define"):
+    ap = root / aligned_skill / "SKILL.md"
+    if ap.is_file():
+        atext = ap.read_text(encoding="utf-8")
+        if old_loaded_only in atext:
+            ap.write_text(atext.replace(old_loaded_only, new_loaded_aligned), encoding="utf-8")
 PY
 }
 
