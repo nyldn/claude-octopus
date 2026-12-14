@@ -10,6 +10,9 @@
 
 set -euo pipefail
 
+# Keep generated metadata and index ordering byte-stable across locales.
+export LC_ALL=C
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PLUGIN_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 SKILLS_SRC="$PLUGIN_ROOT/.claude/skills"
@@ -633,7 +636,7 @@ done
 # The package index and the portable instructions it links must resolve inside
 # an installed Factory package, which has no repository root above it.
 write_factory_readme() {
-  local out="$1" commands_dir="$2" droids_dir="$3" f
+  local out="$1" commands_dir="$2" droids_dir="$3" name
   {
     printf '%s\n' \
       '# Claude Octopus for Factory AI Droid' '' \
@@ -641,13 +644,13 @@ write_factory_readme() {
       'This hook-free package needs a local Octopus runtime checkout. See' \
       '[portable/OCTOPUS.md](portable/OCTOPUS.md) for host-neutral instructions and' \
       '[skills/INDEX.md](skills/INDEX.md) for the packaged skills.' '' '## Commands' ''
-    for f in "$commands_dir"/*.md; do
-      [[ -f "$f" ]] && printf -- '- [%s](commands/%s)\n' "$(basename "$f" .md)" "$(basename "$f")"
-    done
+    while IFS= read -r name; do
+      [[ -n "$name" ]] && printf -- '- [%s](commands/%s)\n' "${name%.md}" "$name"
+    done < <(find "$commands_dir" -maxdepth 1 -type f -name '*.md' -exec basename {} \; | LC_ALL=C sort)
     printf '\n%s\n\n' '## Droids'
-    for f in "$droids_dir"/*.md; do
-      [[ -f "$f" ]] && printf -- '- [%s](droids/%s)\n' "$(basename "$f" .md)" "$(basename "$f")"
-    done
+    while IFS= read -r name; do
+      [[ -n "$name" ]] && printf -- '- [%s](droids/%s)\n' "${name%.md}" "$name"
+    done < <(find "$droids_dir" -maxdepth 1 -type f -name '*.md' -exec basename {} \; | LC_ALL=C sort)
   } > "$out"
 }
 

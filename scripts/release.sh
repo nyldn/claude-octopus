@@ -92,6 +92,36 @@ echo ""
 
 echo "1/8 Updating version files..."
 
+# Validate all release targets and their parent path components before writing any file.
+python3 - <<'PY'
+import pathlib, sys
+targets = (
+    'package.json',
+    '.claude-plugin/plugin.json',
+    '.claude-plugin/marketplace.json',
+    '.claude-plugin/plugin-manifest.json',
+    '.claude-plugin/routines.json',
+    '.codex-plugin/plugin.json',
+    '.cursor-plugin/plugin.json',
+    'adapters/factory/.factory-plugin/plugin.json',
+    '.factory-plugin/marketplace.json',
+    '.github/plugin/plugin.json',
+    '.github/plugin/marketplace.json',
+    'adapters/gemini/gemini-extension.json',
+    'adapters/devin/.devin-plugin/plugin.json',
+    'README.md',
+    'PRODUCT.md',
+    'CHANGELOG.md',
+)
+for rel_path in targets:
+    cur = pathlib.Path('.')
+    for part in pathlib.Path(rel_path).parts:
+        cur = cur / part
+        if cur.is_symlink():
+            print(f'ERROR: refusing symlinked release target path: {cur}', file=sys.stderr)
+            raise SystemExit(1)
+PY
+
 # package.json
 python3 -c "
 import json
