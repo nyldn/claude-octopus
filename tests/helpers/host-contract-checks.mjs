@@ -8,7 +8,7 @@ export const manifestPaths = {
     claudeBrowse: '.claude-plugin/plugin-manifest.json',
     codex: '.codex-plugin/plugin.json',
     cursor: '.cursor-plugin/plugin.json',
-    factory: '.factory-plugin/plugin.json',
+    factory: 'adapters/factory/.factory-plugin/plugin.json',
     factoryMarket: '.factory-plugin/marketplace.json',
     copilot: '.github/plugin/plugin.json',
     copilotMarket: '.github/plugin/marketplace.json',

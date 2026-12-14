@@ -17,7 +17,7 @@ from pathlib import Path
 
 
 REQUIRED_PLUGIN_FIELDS = ("name", "version", "description")
-KEBAB_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
+KEBAB_RE = re.compile(r"\A[a-z0-9]+(?:-[a-z0-9]+)*\Z")
 
 
 def rel(root: Path, path: Path) -> str:
@@ -27,46 +27,248 @@ def rel(root: Path, path: Path) -> str:
         return str(path)
 
 
-def extract_frontmatter(text: str) -> tuple[dict[str, str], str | None]:
+def _extract_quoted_value(text: str) -> tuple[str, bool]:
+    """Return (inner_value, is_closed) for a single- or double-quoted scalar fragment."""
+    if text.startswith('"'):
+        m = re.match(r'^"((?:[^"\\]|\\.)*)"(?:[ \t]+#.*)?$', text)
+        if m:
+            return m.group(1), True
+        return text[1:], False
+    m = re.match(r"^'((?:[^']|'')*)'(?:[ \t]+#.*)?$", text)
+    if m:
+        return m.group(1).replace("''", "'"), True
+    return text[1:], False
+
+
+def _ends_with_unescaped_backslash(text: str) -> bool:
+    count = 0
+    for ch in reversed(text):
+        if ch == "\\":
+            count += 1
+        else:
+            break
+    return count % 2 == 1
+
+
+def _parse_block_header(header: str) -> tuple[str, int | None, str]:
+    style = header[0]
+    m = re.search(r"[1-9]", header)
+    indent = int(m.group(0)) if m else None
+    chomp = "-" if "-" in header else ("+" if "+" in header else "")
+    return style, indent, chomp
+
+
+def _extract_frontmatter_with_kinds(text: str) -> tuple[dict[str, str], dict[str, str], str | None]:
     if not text.startswith("---\n") and not text.startswith("---\r\n"):
-        return {}, "missing frontmatter"
+        return {}, {}, "missing frontmatter"
 
     lines = text.splitlines()
     if not lines or lines[0] != "---":
-        return {}, "missing frontmatter"
+        return {}, {}, "missing frontmatter"
 
     end = None
     for i, line in enumerate(lines[1:], start=1):
-        if line.strip() == "---":
+        if line.rstrip(" \t") == "---":
             end = i
             break
 
     if end is None:
-        return {}, "missing closing frontmatter delimiter"
+        return {}, {}, "missing closing frontmatter delimiter"
 
     meta: dict[str, str] = {}
+    meta_kinds: dict[str, str] = {}
     current_key: str | None = None
+    current_kind: str = "plain"
+    quote_char: str = ""
+    block_pending = False
+    block_indent: int | None = None
+    block_max_leading_spaces = 0
+    block_style: str = ""
+    block_chomp: str = ""
+    block_prev_more_indented = False
+    blank_run = 0
+
+    def _finalize_block() -> None:
+        nonlocal current_kind, block_pending, block_indent, block_max_leading_spaces
+        nonlocal block_style, block_chomp, block_prev_more_indented, blank_run
+        if current_key is not None and current_kind == "block":
+            if block_pending:
+                meta[current_key] = "\n" * blank_run if block_chomp == "+" else ""
+            elif block_chomp == "":
+                meta[current_key] = f"{meta[current_key]}\n"
+            elif block_chomp == "+":
+                meta[current_key] = f"{meta[current_key]}\n" + ("\n" * blank_run)
+        current_kind = "closed"
+        block_pending = False
+        block_indent = None
+        block_max_leading_spaces = 0
+        block_style = ""
+        block_chomp = ""
+        block_prev_more_indented = False
+        blank_run = 0
+
     for raw in lines[1:end]:
         line = raw.rstrip()
-        if not line.strip() or line.lstrip().startswith("#"):
+        if current_kind == "block":
+            if raw.strip(" ") == "":
+                if block_indent is None or len(raw) <= block_indent:
+                    if block_pending and block_indent is None:
+                        block_max_leading_spaces = max(block_max_leading_spaces, len(raw))
+                    blank_run += 1
+                    continue
+        elif not line.strip():
+            blank_run += 1
+            continue
+        leading_spaces = len(raw) - len(raw.lstrip(" "))
+        if current_kind == "block" and (
+            (block_indent is not None and leading_spaces < block_indent)
+            or (block_indent is None and not raw.startswith(" "))
+        ):
+            _finalize_block()
+        is_indented_scalar_cont = (
+            current_key is not None
+            and raw.startswith((" ", "\t"))
+            and current_kind in ("block", "quoted")
+        )
+        if not is_indented_scalar_cont and line.lstrip().startswith("#"):
+            blank_run = 0
             continue
 
-        if re.match(r"^[A-Za-z0-9_-]+:", line):
-            key, value = line.split(":", 1)
+        if re.match(r"^[A-Za-z0-9_-]+:(?:[ \t]|$)", line):
+            if current_kind == "quoted":
+                return {}, {}, "unterminated quoted frontmatter scalar"
+            if current_kind == "block":
+                _finalize_block()
+            key, raw_value = line.split(":", 1)
             key = key.strip()
-            value = value.strip().strip("\"'")
+            raw_stripped = raw_value.strip()
+            block_pending = False
+            block_indent = None
+            block_max_leading_spaces = 0
+            block_style = ""
+            block_chomp = ""
+            block_prev_more_indented = False
+            quote_char = ""
+            blank_run = 0
+            if raw_stripped.startswith(('"', "'")):
+                quote_char = raw_stripped[0]
+                value, closed = _extract_quoted_value(raw_stripped)
+                current_kind = "closed" if closed else "quoted"
+                meta_kinds[key] = "quoted"
+            elif re.match(r"^[>|](?:[+-]?[1-9]?|[1-9]?[+-]?)(?:[ \t]+#.*)?$", raw_stripped):
+                current_kind = "block"
+                block_pending = True
+                hdr = re.sub(r"[ \t]+#.*$", "", raw_stripped).strip()
+                block_style, block_indent, block_chomp = _parse_block_header(hdr)
+                value = ""
+                meta_kinds[key] = "block"
+            else:
+                current_kind = "plain"
+                value = re.sub(r"(?:^|[ \t]+)#.*$", "", raw_stripped).strip()
+                meta_kinds[key] = "plain"
             meta[key] = value
             current_key = key
             continue
 
-        if current_key and line.startswith((" ", "\t")):
-            # Accept basic YAML continuation lines without parsing full YAML.
-            if meta[current_key] in ("|", ">"):
-                meta[current_key] = line.strip()
-            elif line.strip() and not meta[current_key]:
-                meta[current_key] = line.strip().strip("\"'")
+        if not raw.startswith((" ", "\t")):
+            if current_kind == "quoted":
+                return {}, {}, "unterminated quoted frontmatter scalar"
+            if current_kind == "block":
+                _finalize_block()
+            current_key = None
+            current_kind = "plain"
+            block_pending = False
+            block_indent = None
+            block_max_leading_spaces = 0
+            block_style = ""
+            block_chomp = ""
+            block_prev_more_indented = False
+            quote_char = ""
+            blank_run = 0
+            continue
 
-    return meta, None
+        if current_key and raw.startswith((" ", "\t")):
+            # Accept basic YAML continuation lines without parsing full YAML,
+            # excluding YAML comments from plain-scalar continuations while
+            # preserving literal '#' characters in quoted and block scalars.
+            cont = line.strip()
+            if current_kind == "quoted":
+                closed = False
+                if quote_char == '"':
+                    m = re.match(r'^((?:[^"\\]|\\.)*)"(?:[ \t]+#.*)?$', cont)
+                    if m:
+                        cont = m.group(1)
+                        closed = True
+                elif quote_char == "'":
+                    m = re.match(r"^((?:[^']|'')*)'(?:[ \t]+#.*)?$", cont)
+                    if m:
+                        cont = m.group(1).replace("''", "'")
+                        closed = True
+                if closed:
+                    current_kind = "closed"
+                if quote_char == '"' and _ends_with_unescaped_backslash(meta[current_key]):
+                    sep = "\n" * blank_run
+                    meta[current_key] = f"{meta[current_key][:-1]}{sep}{cont}"
+                else:
+                    sep = "\n" * blank_run if blank_run > 0 else " "
+                    meta[current_key] = f"{meta[current_key]}{sep}{cont}"
+            elif block_pending:
+                if block_indent is None:
+                    if leading_spaces < block_max_leading_spaces:
+                        return {}, {}, "invalid block scalar indentation"
+                    block_indent = leading_spaces
+                block_text = raw[block_indent:]
+                prefix = "\n" * blank_run
+                meta[current_key] = f"{prefix}{block_text}"
+                block_prev_more_indented = block_text.startswith((" ", "\t"))
+                block_pending = False
+            elif current_kind == "block":
+                block_text = raw[block_indent:] if block_indent is not None else cont
+                cur_more = block_text.startswith((" ", "\t"))
+                if block_style == "|":
+                    sep = "\n" * (blank_run + 1)
+                elif block_prev_more_indented or cur_more:
+                    sep = "\n" * (blank_run + 1)
+                elif blank_run > 0:
+                    sep = "\n" * blank_run
+                else:
+                    sep = " "
+                meta[current_key] = f"{meta[current_key]}{sep}{block_text}"
+                block_prev_more_indented = cur_more
+            elif current_kind == "plain":
+                if not meta[current_key] and cont.startswith(('"', "'")):
+                    quote_char = cont[0]
+                    val, closed = _extract_quoted_value(cont)
+                    current_kind = "closed" if closed else "quoted"
+                    meta[current_key] = val
+                    meta_kinds[current_key] = "quoted"
+                elif not meta[current_key] and re.match(r"^[>|](?:[+-]?[1-9]?|[1-9]?[+-]?)(?:[ \t]+#.*)?$", cont):
+                    current_kind = "block"
+                    block_pending = True
+                    hdr = re.sub(r"[ \t]+#.*$", "", cont).strip()
+                    block_style, block_indent, block_chomp = _parse_block_header(hdr)
+                    block_max_leading_spaces = 0
+                    block_prev_more_indented = False
+                    meta[current_key] = ""
+                    meta_kinds[current_key] = "block"
+                else:
+                    cont = re.sub(r"(?:^|[ \t]+)#.*$", "", cont).strip()
+                    if cont:
+                        sep = "\n" * blank_run if blank_run > 0 else " "
+                        meta[current_key] = f"{meta[current_key]}{sep}{cont}" if meta[current_key] else cont
+            blank_run = 0
+
+    if current_kind == "block":
+        _finalize_block()
+    if current_kind == "quoted":
+        return {}, {}, "unterminated quoted frontmatter scalar"
+
+    return meta, meta_kinds, None
+
+
+def extract_frontmatter(text: str) -> tuple[dict[str, str], str | None]:
+    meta, _, err = _extract_frontmatter_with_kinds(text)
+    return meta, err
 
 
 def require_frontmatter(
@@ -80,7 +282,7 @@ def require_frontmatter(
     expected: dict[str, str] | None = None,
 ) -> None:
     text = file.read_text(encoding="utf-8", errors="replace")
-    meta, err = extract_frontmatter(text)
+    meta, meta_kinds, err = _extract_frontmatter_with_kinds(text)
     if err:
         errors.append(f"{rel(root, file)}: {err}")
         return
@@ -90,12 +292,12 @@ def require_frontmatter(
             errors.append(f"{rel(root, file)}: missing required frontmatter field: {field}")
 
     for field, value in (expected or {}).items():
-        if meta.get(field) != value:
+        if meta.get(field) != value or (value in ("true", "false") and meta_kinds.get(field) != "plain"):
             errors.append(
                 f"{rel(root, file)}: frontmatter {field} must be {value}"
             )
 
-    if validate_name and meta.get("name") and not KEBAB_RE.match(meta["name"]):
+    if validate_name and meta.get("name") and not KEBAB_RE.fullmatch(meta["name"]):
         errors.append(f"{rel(root, file)}: name must be kebab-case: {meta['name']}")
     if match_parent_dir and meta.get("name") and meta["name"] != file.parent.name:
         errors.append(
@@ -108,6 +310,9 @@ def validate_json(root: Path, file: Path, errors: list[str]) -> dict | None:
         return json.loads(file.read_text(encoding="utf-8"))
     except json.JSONDecodeError as exc:
         errors.append(f"{rel(root, file)}: invalid JSON: {exc.msg} at line {exc.lineno}")
+        return None
+    except (UnicodeDecodeError, OSError) as exc:
+        errors.append(f"{rel(root, file)}: unreadable UTF-8 JSON: {exc}")
         return None
 
 
@@ -147,6 +352,31 @@ def registered_skill_files(
     return safe
 
 
+def validate_user_config(config, errors: list[str]) -> None:
+    label = ".claude-plugin/plugin.json: userConfig"
+    if not isinstance(config, dict):
+        errors.append(f"{label} must be an object")
+        return
+    for key, entry in config.items():
+        field = f"{label}.{key}"
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key):
+            errors.append(f"{field}: invalid key name")
+        if not isinstance(entry, dict):
+            errors.append(f"{field} must be an object")
+            continue
+        if entry.get("type") not in ("string", "number", "boolean", "directory", "file"):
+            errors.append(f"{field}: invalid type")
+        for prop in ("title", "description"):
+            if not isinstance(entry.get(prop), str) or not entry[prop].strip():
+                errors.append(f"{field}: {prop} must be a non-empty string")
+        if "sensitive" in entry and not isinstance(entry["sensitive"], bool):
+            errors.append(f"{field}: sensitive must be boolean")
+        if entry.get("sensitive") is True:
+            for prop in ("default", "options"):
+                if prop in entry:
+                    errors.append(f"{field}: sensitive fields cannot define {prop}")
+
+
 def validate_plugin_manifest(root: Path, errors: list[str]) -> None:
     manifest = root / ".claude-plugin" / "plugin.json"
     if not manifest.is_file():
@@ -160,6 +390,9 @@ def validate_plugin_manifest(root: Path, errors: list[str]) -> None:
     if not isinstance(data, dict):
         errors.append(f"{rel(root, manifest)}: manifest must be a JSON object")
         return
+
+    if "userConfig" in data:
+        validate_user_config(data["userConfig"], errors)
 
     for field in REQUIRED_PLUGIN_FIELDS:
         if not data.get(field):
@@ -407,6 +640,7 @@ def validate_tier2_manifests(root: Path, errors: list[str]) -> None:
     for forbidden_root_manifest, reason in (
         ("gemini-extension.json", "root gemini-extension.json exposes Claude skills/ and agents/ to Gemini/Qwen; use adapters/gemini/"),
         (".devin-plugin/plugin.json", "root .devin-plugin/plugin.json exposes contributor AGENTS.md to Devin sessions; use adapters/devin/"),
+        (".factory-plugin/plugin.json", "root .factory-plugin/plugin.json exposes Claude skills/ and commands/ to Factory Droid; use adapters/factory/"),
     ):
         cand = root / forbidden_root_manifest
         if cand.exists() or cand.is_symlink():
@@ -533,6 +767,189 @@ def validate_tier2_manifests(root: Path, errors: list[str]) -> None:
         if opencode_data is not None:
             validate_opencode_config(root, opencode_rel, opencode_data, errors)
 
+    # 7. Cursor and the isolated Factory AI Droid package (adapters/factory/)
+    validate_cursor_factory_packages(root, errors)
+
+
+HOOK_KEYS = ("hooks", "hooksFile", "hooksPath")
+FACTORY_MIRRORS = (
+    ("skills", "portable-skills"),
+    ("droids", "agents/droids"),
+)
+FACTORY_BARE_MODEL_RE = re.compile(r"^model:[ \t]*(opus|sonnet|haiku)?[ \t]*$", re.M)
+FACTORY_COMMAND_FORBIDDEN = (
+    (re.compile(r"\$ARGUMENTS\.[A-Za-z_]"), "uses $ARGUMENTS.<property>, which Droid does not expand"),
+    (re.compile(r"feature-dev:code-reviewer"), "names a Claude-only subagent; use octo-code-reviewer"),
+)
+FACTORY_CLAUDE_SKILL_RE = re.compile(r"/\.claude/skills/([A-Za-z0-9_-]+)(?:/SKILL)?\.md")
+# Droid points CLAUDE_PLUGIN_ROOT at the cached adapters/factory/ copy, which has
+# no scripts/, so Factory commands must resolve the separate Octopus runtime.
+FACTORY_FORBIDDEN_ROOT_RE = re.compile(
+    r"\$\{CLAUDE_PLUGIN_ROOT(?:\}|:-\$\{)|\$\{?CLAUDE_PLUGIN_ROOT\S*/(?:scripts|\.claude)/"
+)
+
+
+def is_octopus_package(root: Path) -> bool:
+    try:
+        data = json.loads((root / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return (
+        isinstance(data, dict)
+        and data.get("name") == "octo"
+        and (
+            data.get("repository") == "nyldn/claude-octopus"
+            or data.get("homepage") == "https://github.com/nyldn/claude-octopus"
+        )
+    )
+
+
+def implemented_adapter_ids(root: Path) -> set[str]:
+    try:
+        data = json.loads((root / "config" / "adapters.json").read_text(encoding="utf-8"))
+        return {a["id"] for a in data["adapters"] if isinstance(a, dict) and a.get("implemented") is True}
+    except (OSError, ValueError, KeyError, TypeError):
+        return set()
+
+
+def load_regular_manifest(root: Path, rel_path: str, required: bool, errors: list[str]) -> dict | None:
+    """Load a manifest that must be a regular, non-symlinked file inside the package."""
+    path = root / rel_path
+    if not path.exists() and not path.is_symlink():
+        if required:
+            errors.append(f"{rel_path}: required manifest is missing")
+        return None
+    if validate_safe_rel_path(root, rel_path, rel_path, errors, expect_file=True) is None:
+        return None
+    before = len(errors)
+    data = validate_json(root, path, errors)
+    if len(errors) > before:
+        return None
+    if not isinstance(data, dict):
+        errors.append(f"{rel_path}: manifest must be a JSON object")
+        return None
+    return data
+
+
+def snapshot_tree(root: Path, directory: Path, label: str, errors: list[str]) -> dict[str, bytes] | None:
+    if directory.is_symlink() or not directory.is_dir():
+        errors.append(f"{label}: {rel(root, directory)} must be a real directory")
+        return None
+    files: dict[str, bytes] = {}
+    for dirpath, dirnames, filenames in os.walk(directory, followlinks=False):
+        current = Path(dirpath)
+        for name in dirnames + filenames:
+            entry = current / name
+            if entry.is_symlink():
+                errors.append(f"{label}: symlink not allowed: {rel(root, entry)}")
+            elif name in ("hooks", "hooks.json"):
+                errors.append(f"{label}: hooks must not ship: {rel(root, entry)}")
+        for name in filenames:
+            entry = current / name
+            if not entry.is_symlink():
+                files[entry.relative_to(directory).as_posix()] = entry.read_bytes()
+    return files
+
+
+def validate_cursor_factory_packages(root: Path, errors: list[str]) -> None:
+    octopus = is_octopus_package(root)
+    implemented = implemented_adapter_ids(root)
+
+    cursor_rel = ".cursor-plugin/plugin.json"
+    cursor = load_regular_manifest(root, cursor_rel, octopus or "cursor" in implemented, errors)
+    if cursor is not None:
+        if cursor.get("skills") != "./portable-skills/":
+            errors.append(f"{cursor_rel}: skills must target ./portable-skills/")
+        for key in HOOK_KEYS:
+            if key in cursor:
+                errors.append(f"{cursor_rel}: Tier 2 plugin must not bundle hooks ({key})")
+
+    factory_required = octopus or "factory" in implemented
+    market_rel = ".factory-plugin/marketplace.json"
+    market = load_regular_manifest(root, market_rel, factory_required, errors)
+    if market is not None:
+        plugins = market.get("plugins")
+        if not (isinstance(plugins, list) and len(plugins) > 0):
+            errors.append(f"{market_rel}: plugins must be a non-empty array of objects")
+            plugins = []
+        for idx, item in enumerate(plugins):
+            if not isinstance(item, dict):
+                errors.append(f"{market_rel}: plugins[{idx}] must be an object")
+                continue
+            if item.get("source") != "./adapters/factory":
+                errors.append(f"{market_rel}: plugins[{idx}].source must be ./adapters/factory")
+            for key in HOOK_KEYS:
+                if key in item:
+                    errors.append(f"{market_rel}: plugins[{idx}] must not bundle hooks ({key})")
+
+    factory_rel = "adapters/factory/.factory-plugin/plugin.json"
+    factory = load_regular_manifest(root, factory_rel, factory_required, errors)
+    if factory is None:
+        return
+    if (
+        market is not None
+        and plugins
+        and isinstance(plugins[0], dict)
+        and factory.get("name") != plugins[0].get("name")
+    ):
+        errors.append(f"{factory_rel}: name must match {market_rel} plugins[0].name")
+    for key in ("skills",) + HOOK_KEYS:
+        if key in factory:
+            errors.append(f"{factory_rel}: Factory discovers components by convention; remove {key}")
+    package = root / "adapters" / "factory"
+    snapshot_tree(root, package / ".factory-plugin", "adapters/factory", errors)
+    for name in ("hooks", "hooks.json"):
+        if (package / name).exists() or (package / name).is_symlink():
+            errors.append(f"adapters/factory/{name}: hooks must not ship in the Factory package")
+    for mirror, source in FACTORY_MIRRORS:
+        label = f"adapters/factory/{mirror}"
+        copied = snapshot_tree(root, package / mirror, label, errors)
+        expected = snapshot_tree(root, root / source, source, errors)
+        if copied is not None and expected is not None and copied != expected:
+            errors.append(f"{label}: must match {source}/ exactly; run make sync")
+    commands = snapshot_tree(root, package / "commands", "adapters/factory/commands", errors)
+    cursor_commands = snapshot_tree(root, root / ".cursor-plugin" / "commands", ".cursor-plugin/commands", errors)
+    if commands is not None and cursor_commands is not None and set(commands) != set(cursor_commands):
+        errors.append("adapters/factory/commands: file names must match .cursor-plugin/commands/; run make sync")
+    for name, data in sorted((commands or {}).items()):
+        text = data.decode("utf-8", "replace")
+        if FACTORY_FORBIDDEN_ROOT_RE.search(text):
+            errors.append(
+                f"adapters/factory/commands/{name}: resolves the runtime from CLAUDE_PLUGIN_ROOT; run make sync"
+            )
+        for pattern, reason in FACTORY_COMMAND_FORBIDDEN:
+            if pattern.search(text):
+                errors.append(f"adapters/factory/commands/{name}: {reason}; run make sync")
+        for match in FACTORY_CLAUDE_SKILL_RE.finditer(text):
+            if (package / "skills" / match.group(1) / "SKILL.md").is_file():
+                errors.append(
+                    f"adapters/factory/commands/{name}: reads Claude skill {match.group(1)}; "
+                    "use the packaged skills/ copy; run make sync"
+                )
+    droids = snapshot_tree(root, package / "droids", "adapters/factory/droids", errors)
+    for name, data in sorted((droids or {}).items()):
+        if FACTORY_BARE_MODEL_RE.search(data.decode("utf-8", "replace")):
+            errors.append(f"adapters/factory/droids/{name}: model must not be empty or a bare Claude alias; use inherit")
+    # skills/INDEX.md links ../portable/OCTOPUS.md, so the package carries a copy.
+    portable_src = root / "portable" / "OCTOPUS.md"
+    portable_copy = package / "portable" / "OCTOPUS.md"
+    if portable_src.is_file():
+        if (package / "portable").is_symlink() or portable_copy.is_symlink() or not portable_copy.is_file():
+            errors.append("adapters/factory/portable/OCTOPUS.md: missing or not a regular file; run make sync")
+        elif portable_copy.read_bytes() != portable_src.read_bytes():
+            errors.append("adapters/factory/portable/OCTOPUS.md: must match portable/OCTOPUS.md exactly; run make sync")
+    readme = package / "README.md"
+    if readme.is_symlink() or not readme.is_file():
+        errors.append("adapters/factory/README.md: missing or not a regular file; run make sync")
+    else:
+        readme_text = readme.read_text(encoding="utf-8", errors="replace")
+        links = ["portable/OCTOPUS.md", "skills/INDEX.md"]
+        links += [f"commands/{n}" for n in sorted(commands or {})]
+        links += [f"droids/{n}" for n in sorted(droids or {})]
+        for link in links:
+            if f"]({link})" not in readme_text:
+                errors.append(f"adapters/factory/README.md: must link {link}; run make sync")
+
 
 OPENCODE_SCHEMA_URL = "https://opencode.ai/config.json"
 OPENCODE_FORBIDDEN_KEYS = ("hooks", "hooksFile", "hooksPath", "plugin", "plugins")
@@ -609,6 +1026,127 @@ def validate_opencode_config(root: Path, rel_path: str, data: dict, errors: list
                 _validate_no_nested_symlinks(root, target, f"{rel_path} ({key})", errors)
         if required not in resolved_rels:
             errors.append(f"{rel_path}: {key} must include {required}")
+
+
+SKILL_TIERS = ("public", "backing", "internal")
+
+
+def validate_skill_tiers(root: Path, errors: list[str]) -> None:
+    """Check that config/skill-tiers.json partitions every registered Claude skill."""
+    label = "config/skill-tiers.json"
+    file = root / "config" / "skill-tiers.json"
+
+    manifest_data: dict | None = None
+    manifest_file = root / ".claude-plugin" / "plugin.json"
+    if manifest_file.is_file():
+        try:
+            loaded = json.loads(manifest_file.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                manifest_data = loaded
+        except (OSError, ValueError):
+            manifest_data = None
+
+    # Require skill tiers for the Claude Octopus package and any fixture shipping command tiers.
+    required = is_octopus_package(root) or (root / "config" / "command-compatibility.json").is_file()
+    if not file.exists() and not file.is_symlink():
+        if required:
+            errors.append(f"{label}: missing required skill tier table")
+        return
+    if file.is_symlink() or not file.resolve().is_relative_to(root) or not file.is_file():
+        errors.append(f"{label}: missing or unsafe skill tier table")
+        return
+    before = len(errors)
+    data = validate_json(root, file, errors)
+    if len(errors) > before:
+        return
+    schema_version = data.get("schema_version") if isinstance(data, dict) else None
+    if not isinstance(data, dict) or type(schema_version) is not int or schema_version != 1:
+        errors.append(f"{label}: schema_version must be 1")
+        return
+    tiers = data.get("tiers")
+    if not isinstance(tiers, dict) or set(tiers) != set(SKILL_TIERS):
+        errors.append(f"{label}: tiers must contain exactly {', '.join(SKILL_TIERS)}")
+        return
+    seen: dict[str, str] = {}
+    for tier in SKILL_TIERS:
+        names = tiers[tier]
+        if not isinstance(names, list) or any(not isinstance(name, str) or not name for name in names):
+            errors.append(f"{label}: tiers.{tier} must be a list of skill names")
+            return
+        for name in names:
+            if name in seen:
+                errors.append(f"{label}: duplicate skill {name} in tiers.{seen[name]} and tiers.{tier}")
+            seen[name] = tier
+
+    try:
+        if manifest_data is None:
+            raise ValueError("missing or invalid .claude-plugin/plugin.json")
+        raw_skills = manifest_data.get("skills", [])
+        skill_paths = [raw_skills] if isinstance(raw_skills, str) else raw_skills
+        if not isinstance(skill_paths, list) or any(not isinstance(p, str) for p in skill_paths):
+            raise ValueError("plugin.json skills must be a path or list of relative paths")
+        command_paths = manifest_data.get("commands", [])
+        if not isinstance(command_paths, list):
+            raise ValueError("plugin.json commands must be a list")
+
+        registrations: list[tuple[str, bool]] = [(path, True) for path in skill_paths]
+        if (root / "skills").exists():
+            registrations.insert(0, ("./skills", False))
+
+        registered_owners: dict[str, Path] = {}
+        seen_files: set[Path] = set()
+        probe_errors: list[str] = []
+        for reg_path, reg_required in registrations:
+            for skill in registered_skill_files(root, reg_path, probe_errors, required=reg_required):
+                resolved_skill = skill.resolve()
+                if resolved_skill in seen_files:
+                    continue
+                seen_files.add(resolved_skill)
+                meta, _ = extract_frontmatter(resolved_skill.read_text(encoding="utf-8", errors="replace"))
+                skill_name = meta.get("name")
+                if skill_name:
+                    previous = registered_owners.get(skill_name)
+                    if previous is not None and previous != resolved_skill:
+                        errors.append(
+                            f"{label}: duplicate registered skill name {skill_name} in {rel(root, previous)} and {rel(root, resolved_skill)}"
+                        )
+                    else:
+                        registered_owners[skill_name] = resolved_skill
+        registered = set(registered_owners)
+        commands: set[str] = set()
+        for rel_cmd in command_paths:
+            if not isinstance(rel_cmd, str) or not rel_cmd:
+                continue
+            try:
+                cmd_path = (root / rel_cmd).resolve()
+                if not cmd_path.is_relative_to(root) or not cmd_path.is_file():
+                    continue
+                _, fm_err = extract_frontmatter(cmd_path.read_text(encoding="utf-8"))
+                if fm_err is not None:
+                    continue
+            except (OSError, ValueError, RuntimeError):
+                continue
+            commands.add(Path(rel_cmd).stem)
+    except (OSError, ValueError, TypeError, AttributeError, RuntimeError) as exc:
+        errors.append(f"{label}: cannot read registered skills: {exc}")
+        return
+    for name in sorted(registered - set(seen)):
+        errors.append(f"{label}: registered skill {name} has no tier")
+    for name in sorted(set(seen) - registered):
+        errors.append(f"{label}: unknown skill {name} is not registered in .claude-plugin/plugin.json")
+
+    backing = data.get("backing_commands")
+    if not isinstance(backing, dict):
+        errors.append(f"{label}: backing_commands must map each backing skill to a command")
+        return
+    expected = set(tiers["backing"])
+    for name in sorted(expected - set(backing)):
+        errors.append(f"{label}: backing skill {name} has no backing_commands entry")
+    for name in sorted(set(backing) - expected):
+        errors.append(f"{label}: backing_commands entry {name} is not a backing skill")
+    for name, command in sorted(backing.items()):
+        if not isinstance(command, str) or not command or command not in commands:
+            errors.append(f"{label}: backing_commands.{name} names an unregistered command: {command!r}")
 
 
 def validate_json_files(root: Path, errors: list[str]) -> None:
@@ -781,6 +1319,7 @@ def main(argv: list[str]) -> int:
 
     validate_plugin_manifest(root, errors)
     validate_json_files(root, errors)
+    validate_skill_tiers(root, errors)
     validate_tier2_manifests(root, errors)
     counts["skills"] = validate_skills(root, errors)
     counts["commands"] = validate_commands(root, errors)

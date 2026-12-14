@@ -17,6 +17,17 @@ import {
 } from '../../scripts/generate-compatibility-table.mjs';
 
 const ROOT = path.resolve(fileURLToPath(new URL('../../', import.meta.url)));
+// Resolve python3 before tests sanitize PATH to /usr/bin:/bin, so Homebrew or pyenv installs still work.
+const PYTHON3 = (process.env.PATH || '').split(path.delimiter).filter(Boolean)
+    .map((dir) => path.join(dir, 'python3'))
+    .find((candidate) => {
+        try {
+            fs.accessSync(candidate, fs.constants.X_OK);
+            return fs.statSync(candidate).isFile();
+        } catch {
+            return false;
+        }
+    }) || 'python3';
 const GENERATOR = path.join(ROOT, 'scripts', 'generate-compatibility-table.mjs');
 
 test('config/adapters.json passes registry validation, covers all 3 adapter tiers, and ships portable/ in npm package', () => {
@@ -209,6 +220,37 @@ test('adapter registry validation fails closed on bundled non-Claude hooks, Tier
     badRuleUserTraversal.adapters.find((a) => a.id === 'goose').rule_target.user = '~/../escape';
     assert.throws(() => validateAdapterRegistry(ROOT, badRuleUserTraversal), /rule_target\.user/);
 
+    const badRulePrecedenceDup = structuredClone(base);
+    badRulePrecedenceDup.adapters.find((a) => a.id === 'junie').rule_target.precedence = ['.junie/guidelines.md', '.junie/guidelines.md'];
+    assert.throws(() => validateAdapterRegistry(ROOT, badRulePrecedenceDup), /duplicate entry/);
+
+    const badRulePrecedenceMissingFallback = structuredClone(base);
+    badRulePrecedenceMissingFallback.adapters.find((a) => a.id === 'junie').rule_target.precedence = ['AGENTS.md'];
+    assert.throws(() => validateAdapterRegistry(ROOT, badRulePrecedenceMissingFallback), /must include rule_target\.project/);
+
+    const badRulePrecedenceTraversal = structuredClone(base);
+    badRulePrecedenceTraversal.adapters.find((a) => a.id === 'junie').rule_target.precedence = ['../escape.md', '.junie/guidelines.md'];
+    assert.throws(() => validateAdapterRegistry(ROOT, badRulePrecedenceTraversal), /rule_target\.precedence/);
+
+    const badRulePrecedenceDot = structuredClone(base);
+    badRulePrecedenceDot.adapters.find((a) => a.id === 'zed').rule_target.precedence = ['.', '.rules'];
+    assert.throws(() => validateAdapterRegistry(ROOT, badRulePrecedenceDot), /not the project root/);
+
+    const badRuleProjectDot = structuredClone(base);
+    badRuleProjectDot.adapters.find((a) => a.id === 'goose').rule_target.project = '.';
+    assert.throws(() => validateAdapterRegistry(ROOT, badRuleProjectDot), /not the project root/);
+
+    // Symlinked registry root must also reject '.' in rule_target.project and rule_target.precedence.
+    const symlinkRootTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'octo-adapter-root-link-'));
+    try {
+        const linkedRoot = path.join(symlinkRootTmp, 'repo-link');
+        fs.symlinkSync(ROOT, linkedRoot);
+        assert.throws(() => validateAdapterRegistry(linkedRoot, badRulePrecedenceDot), /not the project root/);
+        assert.throws(() => validateAdapterRegistry(linkedRoot, badRuleProjectDot), /not the project root/);
+    } finally {
+        fs.rmSync(symlinkRootTmp, { recursive: true, force: true });
+    }
+
     const missingContext = structuredClone(base);
     missingContext.adapters.find((a) => a.id === 'opencode').context_file = 'missing-file.md';
     assert.throws(() => validateAdapterRegistry(ROOT, missingContext), /implemented context_file missing/);
@@ -381,7 +423,7 @@ test('portable-skills/ matches codex-skills/ skill coverage, stays host-neutral,
 
     // validate-plugin-assembly.py passes on repo root and rejects leaked openai.yaml / hooks in portable-skills/.
     const validator = path.join(ROOT, 'scripts', 'validate-plugin-assembly.py');
-    const okVal = spawnSync('python3', [validator, '--root', ROOT], { encoding: 'utf8', timeout: 30000 });
+    const okVal = spawnSync(PYTHON3, [validator, '--root', ROOT], { encoding: 'utf8', timeout: 30000 });
     assert.equal(okVal.status, 0, `validate-plugin-assembly.py failed on repo root: ${okVal.stderr}`);
 
     const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'octo-portable-val-'));
@@ -409,7 +451,7 @@ test('portable-skills/ matches codex-skills/ skill coverage, stays host-neutral,
         fs.writeFileSync(path.join(scratch, 'portable-skills', 'demo-skill', 'agents', 'openai.yaml'), 'policy:\n  allow_implicit_invocation: false\n');
         fs.writeFileSync(path.join(scratch, 'portable-skills', 'demo-skill', 'hooks.json'), '{"hooks":{}}\n');
 
-        const badVal = spawnSync('python3', [validator, '--root', scratch], { encoding: 'utf8', timeout: 10000 });
+        const badVal = spawnSync(PYTHON3, [validator, '--root', scratch], { encoding: 'utf8', timeout: 10000 });
         assert.notEqual(badVal.status, 0, 'validate-plugin-assembly.py must reject Codex/hook leaks in portable-skills/');
         assert.ok(badVal.stderr.includes('openai.yaml'), badVal.stderr);
         assert.ok(badVal.stderr.includes('bundled hooks'), badVal.stderr);
@@ -636,7 +678,7 @@ test('Phase 2 PR 2.3 static zero-hook Tier 2 manifests isolate Gemini/Qwen and D
             JSON.stringify({ name: 'demo', version: '1.0.0', pi: { skills: ['../escape'], hooks: {} } }),
         );
 
-        const badVal = spawnSync('python3', [validator, '--root', scratch], { encoding: 'utf8', timeout: 10000 });
+        const badVal = spawnSync(PYTHON3, [validator, '--root', scratch], { encoding: 'utf8', timeout: 10000 });
         assert.notEqual(badVal.status, 0, 'validate-plugin-assembly.py must reject invalid Tier 2 manifests');
         assert.ok(badVal.stderr.includes('hooks.json: auto-discovered hook manifest must not exist'), badVal.stderr);
         assert.ok(badVal.stderr.includes('.github/plugin/plugin.json: Copilot CLI plugin must not bundle hooks'), badVal.stderr);
@@ -674,7 +716,7 @@ test('Phase 2 PR 2.3 static zero-hook Tier 2 manifests isolate Gemini/Qwen and D
             path.join(edgeScratch, '.github', 'plugin', 'plugin.json'),
             JSON.stringify({ name: 'demo', version: '1.0.0', description: 'demo', skills: './fake-skills/' }),
         );
-        const edgeVal = spawnSync('python3', [validator, '--root', edgeScratch], { encoding: 'utf8', timeout: 10000 });
+        const edgeVal = spawnSync(PYTHON3, [validator, '--root', edgeScratch], { encoding: 'utf8', timeout: 10000 });
         assert.notEqual(edgeVal.status, 0, 'validator must reject JSON null manifest and directory SKILL.md');
         assert.ok(edgeVal.stderr.includes('adapters/gemini/gemini-extension.json: manifest must be a JSON object'), edgeVal.stderr);
         assert.ok(edgeVal.stderr.includes('SKILL.md must be a regular file, not a directory'), edgeVal.stderr);
@@ -721,7 +763,7 @@ test('Phase 2 PR 2.3 static zero-hook Tier 2 manifests isolate Gemini/Qwen and D
             fs.mkdirSync(path.join(symScratch, 'adapters', 'gemini', 'hooks'), { recursive: true });
             fs.writeFileSync(path.join(symScratch, 'adapters', 'gemini', 'hooks', 'hooks.json'), '{"hooks":{}}\n');
 
-            const symVal = spawnSync('python3', [validator, '--root', symScratch], { encoding: 'utf8', timeout: 10000 });
+            const symVal = spawnSync(PYTHON3, [validator, '--root', symScratch], { encoding: 'utf8', timeout: 10000 });
             assert.notEqual(symVal.status, 0, 'assembly validator must reject in-repo symlinks that npm pack drops');
             assert.ok(symVal.stderr.includes('.github/plugin/plugin.json: symlink not allowed in packaged path: ./portable-skills/'), symVal.stderr);
             assert.ok(symVal.stderr.includes('adapters/gemini/gemini-extension.json: symlink not allowed in packaged path: OCTOPUS.md'), symVal.stderr);
@@ -858,7 +900,7 @@ test('Phase 2 PR 2.4 root opencode.json is static, zero-hook, portable-only, and
         }
         return r;
     };
-    const runPy = (r) => spawnSync('python3', [validator, '--root', r], { encoding: 'utf8', timeout: 10000 });
+    const runPy = (r) => spawnSync(PYTHON3, [validator, '--root', r], { encoding: 'utf8', timeout: 10000 });
     const good = { $schema: 'https://opencode.ai/config.json', instructions: ['portable/OCTOPUS.md'], skills: ['portable-skills'] };
     try {
         const okRoot = mkRoot('ok', good);
@@ -916,6 +958,606 @@ test('Phase 2 PR 2.4 root opencode.json is static, zero-hook, portable-only, and
             assert.notEqual(nestedPy.status, 0);
             assert.match(nestedPy.stderr, /unsafe symlink inside skills directory: portable-skills\/leaked/);
             assert.throws(() => validateAdapterRegistry(nestedSymRoot, registry), /must not contain symlinks: portable-skills\/leaked/);
+        }
+    } finally {
+        fs.rmSync(scratch, { recursive: true, force: true });
+    }
+});
+
+test('validate-plugin-assembly.py rejects folded newline names, commented droid clauses, and escaped-blank disable-model-invocation', () => {
+    const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'octo-vpa-fm-'));
+    const runVpa = (dir) => spawnSync(PYTHON3, [path.join(ROOT, 'scripts', 'validate-plugin-assembly.py'), '--root', dir], {
+        encoding: 'utf8',
+    });
+    const mkBase = (label) => {
+        const r = path.join(scratch, label);
+        fs.mkdirSync(path.join(r, '.claude-plugin'), { recursive: true });
+        fs.mkdirSync(path.join(r, 'skills', 'demo'), { recursive: true });
+        fs.writeFileSync(
+            path.join(r, '.claude-plugin', 'plugin.json'),
+            JSON.stringify({ name: 'test-plugin', version: '1.0.0', description: 'test', skills: ['./skills/demo'] }),
+        );
+        fs.writeFileSync(
+            path.join(r, 'skills', 'demo', 'SKILL.md'),
+            '---\nname: demo\ndescription: "Valid"\ndisable-model-invocation: true\n---\n\nBody.\n',
+        );
+        return r;
+    };
+
+    try {
+        // 1. Quoted agent name folding a blank line into trailing newline ("demo\n") must fail kebab-case check.
+        const r1 = mkBase('trailing-nl-name');
+        fs.mkdirSync(path.join(r1, 'agents', 'personas'), { recursive: true });
+        fs.writeFileSync(
+            path.join(r1, 'agents', 'personas', 'demo.md'),
+            '---\nname: "demo\n\n  "\ndescription: "Agent"\n---\n',
+        );
+        const res1 = runVpa(r1);
+        assert.notEqual(res1.status, 0, 'trailing newline agent name must fail assembly');
+        assert.match(res1.stderr, /name must be kebab-case/);
+
+        // 2. Plain continuation comment cannot satisfy explicit-workflow droid description check.
+        const r2 = mkBase('comment-droid');
+        fs.mkdirSync(path.join(r2, 'agents', 'droids'), { recursive: true });
+        fs.writeFileSync(
+            path.join(r2, 'agents', 'droids', 'worker.md'),
+            '---\nname: worker\ndescription: Worker\n  helper # explicitly starts an Octopus workflow\n---\n',
+        );
+        const res2 = runVpa(r2);
+        assert.notEqual(res2.status, 0, 'commented explicit-workflow phrase must fail assembly');
+        assert.match(res2.stderr, /subagent description must require an explicit Octopus workflow/);
+
+        // 3. Escaped newline followed by blank line in disable-model-invocation ("tr\\\n\n  ue") must fail.
+        const r3 = mkBase('escaped-blank-dmi');
+        fs.writeFileSync(
+            path.join(r3, 'skills', 'demo', 'SKILL.md'),
+            '---\nname: demo\ndescription: "Valid"\ndisable-model-invocation: "tr\\\n\n  ue"\n---\n',
+        );
+        const res3 = runVpa(r3);
+        assert.notEqual(res3.status, 0, 'escaped blank line in disable-model-invocation must fail');
+        assert.match(res3.stderr, /frontmatter disable-model-invocation must be true/);
+
+        // 4. Dedented comment after a block-scalar skill name passes cleanly.
+        const r4 = mkBase('dedented-block-comment');
+        fs.writeFileSync(
+            path.join(r4, 'skills', 'demo', 'SKILL.md'),
+            '---\nname: |-\n    demo\n  # label\ndescription: "Valid"\ndisable-model-invocation: true\n---\n',
+        );
+        const res4 = runVpa(r4);
+        assert.equal(res4.status, 0, `dedented comment after block scalar must pass: ${res4.stderr}`);
+
+        // 5. Unterminated quoted scalar must fail assembly instead of assembling partial text.
+        const r5 = mkBase('unterminated-quote');
+        fs.writeFileSync(
+            path.join(r5, 'skills', 'demo', 'SKILL.md'),
+            '---\nname: demo\ndescription: "Valid"\ndisable-model-invocation: "tr\\\n  ue\n---\n',
+        );
+        const res5 = runVpa(r5);
+        assert.notEqual(res5.status, 0, 'unterminated quoted scalar must fail assembly');
+        assert.match(res5.stderr, /unterminated quoted frontmatter scalar/);
+
+        // 6. Block scalar preserves content indentation beyond block_indent (`|2-` with 4 spaces -> "  demo" fails, 2 spaces passes).
+        const r6a = mkBase('block-extra-indent');
+        fs.mkdirSync(path.join(r6a, 'agents', 'personas'), { recursive: true });
+        fs.writeFileSync(
+            path.join(r6a, 'agents', 'personas', 'demo.md'),
+            '---\nname: |2-\n    demo\ndescription: Agent\n---\n',
+        );
+        const res6a = runVpa(r6a);
+        assert.notEqual(res6a.status, 0, 'block scalar name with extra content indentation must fail kebab-case');
+        assert.match(res6a.stderr, /name must be kebab-case/);
+
+        const r6b = mkBase('block-exact-indent');
+        fs.mkdirSync(path.join(r6b, 'agents', 'personas'), { recursive: true });
+        fs.writeFileSync(
+            path.join(r6b, 'agents', 'personas', 'demo.md'),
+            '---\nname: |2-\n  demo\ndescription: Agent\n---\n',
+        );
+        const res6b = runVpa(r6b);
+        assert.equal(res6b.status, 0, `block scalar name at exact block_indent must pass: ${res6b.stderr}`);
+
+        // 7. Indented "---" inside a multiline quoted description does not terminate frontmatter early.
+        const r7 = mkBase('indented-dashes-in-quote');
+        fs.writeFileSync(
+            path.join(r7, 'skills', 'demo', 'SKILL.md'),
+            '---\nname: demo\ndescription: "First\n  ---\n  last"\ndisable-model-invocation: true\n---\n\nBody.\n',
+        );
+        const res7 = runVpa(r7);
+        assert.equal(res7.status, 0, `indented --- inside multiline quoted description must pass: ${res7.stderr}`);
+
+        // 8. Unrecognized colon-bearing top-level key (`description:fr: |`) ends the preceding scalar (`name`).
+        const r8 = mkBase('sibling-colon-block-key');
+        fs.writeFileSync(
+            path.join(r8, 'skills', 'demo', 'SKILL.md'),
+            '---\nname: demo\ndescription:fr: |\n  Court\ndescription: "Valid"\ndisable-model-invocation: true\n---\n\nBody.\n',
+        );
+        const res8 = runVpa(r8);
+        assert.equal(res8.status, 0, `colon-bearing sibling key must end preceding name scalar: ${res8.stderr}`);
+
+        // 9. Leading blank line in block scalar (`name: |-\n\n  demo` and `disable-model-invocation: |-\n\n  true`) is preserved and rejected.
+        const r9 = mkBase('block-leading-blank-name');
+        fs.writeFileSync(
+            path.join(r9, 'skills', 'demo', 'SKILL.md'),
+            '---\nname: |-\n\n  demo\ndescription: "Valid"\ndisable-model-invocation: true\n---\n\nBody.\n',
+        );
+        const res9 = runVpa(r9);
+        assert.notEqual(res9.status, 0, 'name: |- with leading blank line must fail kebab-case check');
+
+        const r10 = mkBase('block-leading-blank-dmi');
+        fs.writeFileSync(
+            path.join(r10, 'skills', 'demo', 'SKILL.md'),
+            '---\nname: demo\ndescription: "Valid"\ndisable-model-invocation: |-\n\n  true\n---\n\nBody.\n',
+        );
+        const res10 = runVpa(r10);
+        assert.notEqual(res10.status, 0, 'disable-model-invocation: |- with leading blank line must fail exact true check');
+
+        // 10. Block chomping (`|+`, `|`, `|2`) preserves trailing newline so `name` fails kebab-case, while `|2-` passes.
+        for (const hdr of ['|+', '|', '|2']) {
+            const rChomp = mkBase(`block-chomp-${hdr.replace(/[^a-z0-9]/gi, 'x')}`);
+            fs.writeFileSync(
+                path.join(rChomp, 'skills', 'demo', 'SKILL.md'),
+                `---\nname: ${hdr}\n  demo\ndescription: "Valid"\ndisable-model-invocation: true\n---\n\nBody.\n`,
+            );
+            const resChomp = runVpa(rChomp);
+            assert.notEqual(resChomp.status, 0, `name: ${hdr} must retain trailing newline and fail kebab-case check`);
+        }
+
+        const r11 = mkBase('block-strip-explicit-indent-valid');
+        fs.writeFileSync(
+            path.join(r11, 'skills', 'demo', 'SKILL.md'),
+            '---\nname: |2-\n  demo\ndescription: "Valid"\ndisable-model-invocation: true\n---\n\nBody.\n',
+        );
+        const res11 = runVpa(r11);
+        assert.equal(res11.status, 0, `name: |2- with exact 2-space indent must pass: ${res11.stderr}`);
+
+        // 11. Boolean expected fields (`disable-model-invocation: true`) reject string-typed block and quoted scalars.
+        for (const [slug, dmiBlock] of [
+            ['dmi-block-strip', 'disable-model-invocation: |-\n  true'],
+            ['dmi-quoted', 'disable-model-invocation: "true"'],
+            ['dmi-nextline-quoted', 'disable-model-invocation:\n  "true"'],
+        ]) {
+            const rDmi = mkBase(slug);
+            fs.writeFileSync(
+                path.join(rDmi, 'skills', 'demo', 'SKILL.md'),
+                `---\nname: demo\ndescription: "Valid"\n${dmiBlock}\n---\n\nBody.\n`,
+            );
+            const resDmi = runVpa(rDmi);
+            assert.notEqual(resDmi.status, 0, `${slug} must fail boolean disable-model-invocation check`);
+        }
+
+        // 12. Leading space-only line wider than auto-detected block indent is rejected, while indented tab content is preserved.
+        const r12 = mkBase('block-wider-leading-spaces');
+        fs.writeFileSync(
+            path.join(r12, 'skills', 'demo', 'SKILL.md'),
+            '---\nname: demo\ndescription: |-\n    \n  demo\ndisable-model-invocation: true\n---\n\nBody.\n',
+        );
+        const res12 = runVpa(r12);
+        assert.notEqual(res12.status, 0, '4-space blank line before 2-space block content must be rejected');
+
+        const r13 = mkBase('block-tab-content');
+        fs.writeFileSync(
+            path.join(r13, 'skills', 'demo', 'SKILL.md'),
+            '---\nname: demo\ndescription: |-\n  \t\ndisable-model-invocation: true\n---\n\nBody.\n',
+        );
+        const res13 = runVpa(r13);
+        assert.equal(res13.status, 0, `indented tab inside block scalar is valid content: ${res13.stderr}`);
+    } finally {
+        fs.rmSync(scratch, { recursive: true, force: true });
+    }
+});
+
+test('Phase 2 PR 2.6 retargets Cursor to portable-skills/, isolates Factory under adapters/factory/, and keeps docs/PLUGIN-COMPATIBILITY.md in sync', () => {
+    // 1. Generated compatibility matrix is current.
+    const docCheck = spawnSync(process.execPath, [GENERATOR, '--root', ROOT, '--require-markers', '--check', path.join(ROOT, 'docs', 'PLUGIN-COMPATIBILITY.md')], { encoding: 'utf8' });
+    assert.equal(docCheck.status, 0, `docs/PLUGIN-COMPATIBILITY.md is stale; run make sync: ${docCheck.stderr}`);
+
+    // 2. Cursor points at portable-skills/; Factory ships a convention-scanned, hook-free package root.
+    const hookKeys = ['hooks', 'hooksFile', 'hooksPath'];
+    const cursor = JSON.parse(fs.readFileSync(path.join(ROOT, '.cursor-plugin/plugin.json'), 'utf8'));
+    assert.equal(cursor.skills, './portable-skills/');
+    const factoryRel = 'adapters/factory/.factory-plugin/plugin.json';
+    const factory = JSON.parse(fs.readFileSync(path.join(ROOT, factoryRel), 'utf8'));
+    assert.equal(Object.hasOwn(factory, 'skills'), false, 'Droid ignores a manifest skills path');
+    for (const hookKey of hookKeys) {
+        assert.equal(Object.hasOwn(cursor, hookKey), false, `cursor must not declare ${hookKey}`);
+        assert.equal(Object.hasOwn(factory, hookKey), false, `factory must not declare ${hookKey}`);
+    }
+    const market = JSON.parse(fs.readFileSync(path.join(ROOT, '.factory-plugin/marketplace.json'), 'utf8'));
+    assert.deepEqual(market.plugins.map((p) => p.source), ['./adapters/factory']);
+    assert.equal(factory.name, 'claude-octopus', 'Droid installs claude-octopus@claude-octopus');
+    assert.equal(factory.name, market.plugins[0].name);
+    assert.equal(fs.existsSync(path.join(ROOT, '.factory-plugin/plugin.json')), false, 'root Factory plugin manifest must not exist');
+    assert.ok(fs.statSync(path.join(ROOT, 'adapters/factory/skills/flow-spec/SKILL.md')).isFile());
+    assert.ok(fs.statSync(path.join(ROOT, 'adapters/factory/commands/octo-setup.md')).isFile());
+    assert.ok(fs.statSync(path.join(ROOT, 'adapters/factory/droids/octo-debugger.md')).isFile());
+
+    // 3. Registry honesty: all 19 adapters implemented, only Tier 1 verified.
+    const registry = loadAdapterRegistry(ROOT);
+    assert.equal(registry.adapters.length, 19);
+    for (const adapter of registry.adapters) {
+        assert.equal(adapter.implemented, true, `${adapter.id} must be implemented`);
+        assert.equal(adapter.status, adapter.tier === 1 ? 'verified' : 'static', `${adapter.id} status`);
+    }
+    assert.deepEqual(registry.adapters.filter((a) => a.status === 'verified').map((a) => a.id), ['claude-code', 'codex']);
+    const cursorEntry = registry.adapters.find((a) => a.id === 'cursor');
+    const factoryEntry = registry.adapters.find((a) => a.id === 'factory');
+    assert.equal(cursorEntry.skills_dir, 'portable-skills');
+    assert.deepEqual(factoryEntry.manifest_paths, ['.factory-plugin/marketplace.json', factoryRel]);
+    assert.equal(factoryEntry.skills_dir, 'adapters/factory/skills');
+    assert.equal(factoryEntry.invocation, '/octo-<command>');
+    for (const entry of [cursorEntry, factoryEntry]) {
+        assert.equal(entry.target_skills_dir, 'portable-skills');
+        assert.equal(entry.bundled_hooks, false);
+        assert.equal(entry.hooks_manifest, null);
+        assert.ok(!entry.notes.includes('PR 2.6'), `${entry.id} notes still carry the PR 2.6 placeholder`);
+    }
+
+    // 4. Negative: skills drift or hook declarations fail assembly validation and registry validation.
+    const validator = path.join(ROOT, 'scripts', 'validate-plugin-assembly.py');
+    const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'octo-p2-6-'));
+    try {
+        for (const [rel, cases] of [
+            ['.cursor-plugin/plugin.json', [
+                ['skills drift', { skills: './skills/' }, '.cursor-plugin/plugin.json: skills must target ./portable-skills/'],
+                ['hooks', { hooks: {} }, '.cursor-plugin/plugin.json: Tier 2 plugin must not bundle hooks (hooks)'],
+            ]],
+            [factoryRel, [
+                ['skills drift', { skills: './skills/' }, `${factoryRel}: Factory discovers components by convention; remove skills`],
+                ['hooks', { hooks: {} }, `${factoryRel}: Factory discovers components by convention; remove hooks`],
+            ]],
+        ]) {
+            for (const [label, patch, expected] of cases) {
+                const fixture = path.join(scratch, `${rel.split('/')[0]}-${label.replace(' ', '-')}`);
+                fs.mkdirSync(path.join(fixture, path.dirname(rel)), { recursive: true });
+                const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, rel), 'utf8'));
+                fs.writeFileSync(path.join(fixture, rel), JSON.stringify({ ...manifest, ...patch }));
+                const res = spawnSync(PYTHON3, [validator, '--root', fixture], { encoding: 'utf8', timeout: 10000 });
+                assert.notEqual(res.status, 0, `${rel} ${label} must fail validate-plugin-assembly.py`);
+                assert.ok(res.stderr.includes(expected), `${rel} ${label}: ${res.stderr}`);
+            }
+
+            const hookedRoot = path.join(scratch, `${rel.split('/')[0]}-registry`);
+            fs.cpSync(path.join(ROOT, 'config'), path.join(hookedRoot, 'config'), { recursive: true });
+            for (const other of registry.adapters.flatMap((a) => a.manifest_paths)) {
+                const src = path.join(ROOT, other);
+                if (!fs.existsSync(src)) continue;
+                fs.mkdirSync(path.dirname(path.join(hookedRoot, other)), { recursive: true });
+                fs.copyFileSync(src, path.join(hookedRoot, other));
+            }
+            const hooked = JSON.parse(fs.readFileSync(path.join(ROOT, rel), 'utf8'));
+            hooked.hooks = './hooks.json';
+            fs.writeFileSync(path.join(hookedRoot, rel), JSON.stringify(hooked));
+            const clone = structuredClone(registry);
+            assert.throws(() => validateAdapterRegistry(hookedRoot, clone), new RegExp(`manifest ${rel.replace(/\./g, '\\.')} must not declare hooks`));
+        }
+    } finally {
+        fs.rmSync(scratch, { recursive: true, force: true });
+    }
+});
+
+function copyRegularFiles(srcRoot, rels, destRoot) {
+    const walk = (rel) => {
+        const src = path.join(srcRoot, rel);
+        const st = fs.lstatSync(src, { throwIfNoEntry: false });
+        if (st?.isDirectory()) {
+            for (const name of fs.readdirSync(src)) {
+                if (name !== '.git' && name !== 'node_modules') walk(path.join(rel, name));
+            }
+        } else if (st?.isFile()) {
+            fs.mkdirSync(path.dirname(path.join(destRoot, rel)), { recursive: true });
+            fs.copyFileSync(src, path.join(destRoot, rel));
+        }
+    };
+    for (const rel of rels) walk(rel.replace(/\/+$/, ''));
+}
+
+// Droid caches adapters/factory/ (no scripts/) and points CLAUDE_PLUGIN_ROOT and
+// DROID_PLUGIN_ROOT at it, so commands must reach the separate local runtime.
+const FACTORY_FORBIDDEN_ROOT_RE = /\$\{CLAUDE_PLUGIN_ROOT(?:\}|:-\$\{)|\$\{?CLAUDE_PLUGIN_ROOT\S*\/(?:scripts|\.claude)\//;
+
+test('Factory commands resolve the local Octopus runtime, not the isolated Droid cache', () => {
+    const commandsDir = path.join(ROOT, 'adapters/factory/commands');
+    const offenders = fs.readdirSync(commandsDir)
+        .filter((name) => FACTORY_FORBIDDEN_ROOT_RE.test(fs.readFileSync(path.join(commandsDir, name), 'utf8')));
+    assert.deepEqual(offenders, [], 'Factory commands must not resolve scripts/ or .claude/ from CLAUDE_PLUGIN_ROOT');
+
+    const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'octo-factory-runtime-'));
+    try {
+        const cache = path.join(scratch, 'droid-cache');
+        fs.cpSync(path.join(ROOT, 'adapters/factory'), cache, { recursive: true });
+        assert.equal(fs.existsSync(path.join(cache, 'scripts')), false, 'the Droid package must not ship scripts/');
+        const makeRuntime = (dir, { withOrchestrate = true, withFactoryReceipt = true } = {}) => {
+            fs.mkdirSync(path.join(dir, 'scripts/helpers'), { recursive: true });
+            fs.writeFileSync(path.join(dir, 'scripts/helpers/preflight.sh'), '');
+            fs.writeFileSync(path.join(dir, 'scripts/helpers/readiness-contract.py'), '');
+            fs.writeFileSync(
+                path.join(dir, 'scripts/helpers/setup-state.py'),
+                withFactoryReceipt ? 'HOSTS = ("claude", "codex", "factory")\n' : 'HOSTS = ("claude", "codex")\n',
+            );
+            if (withOrchestrate) {
+                fs.writeFileSync(path.join(dir, 'scripts/orchestrate.sh'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+            }
+            return dir;
+        };
+        const home = path.join(scratch, 'home');
+        const runtime = makeRuntime(path.join(home, '.claude-octopus/plugin'));
+        const explicit = makeRuntime(path.join(scratch, 'explicit-runtime'));
+        const incomplete = makeRuntime(path.join(scratch, 'incomplete-runtime'), { withOrchestrate: false });
+        const preFactory = makeRuntime(path.join(scratch, 'pre-factory-runtime'), { withFactoryReceipt: false });
+        const emptyHome = path.join(scratch, 'empty-home');
+        fs.mkdirSync(emptyHome);
+        const cliBin = path.join(scratch, 'bin');
+        fs.mkdirSync(cliBin);
+        fs.writeFileSync(path.join(cliBin, 'octopus'), `#!/bin/sh\n[ "$1" = root ] && printf '%s\\n' '${explicit}'\n`, { mode: 0o755 });
+        const staleRuntime = makeRuntime(path.join(scratch, 'stale-runtime'));
+        const failingBin = path.join(scratch, 'failing-bin');
+        fs.mkdirSync(failingBin);
+        fs.writeFileSync(path.join(failingBin, 'octopus'), `#!/bin/sh\nprintf '%s\\n' '${staleRuntime}'\nexit 7\n`, { mode: 0o755 });
+
+        const setup = fs.readFileSync(path.join(cache, 'commands/octo-setup.md'), 'utf8');
+        const block = setup.split('### 1. Resolve the installed plugin\n')[1].split('```bash\n')[1].split('\n```')[0];
+        const resolve = (env) => spawnSync('bash', ['-c', `${block}\nprintf '%s\\n' "$OCTO_ROOT"`], {
+            encoding: 'utf8',
+            timeout: 10000,
+            env: { PATH: '/usr/bin:/bin', CLAUDE_PLUGIN_ROOT: cache, DROID_PLUGIN_ROOT: cache, ...env },
+        });
+        for (const [label, env, expected] of [
+            ['stable runtime checkout', { HOME: home }, runtime],
+            ['OCTOPUS_PLUGIN_ROOT', { HOME: home, OCTOPUS_PLUGIN_ROOT: explicit }, explicit],
+            ['incoming OCTO_ROOT preserved', { HOME: emptyHome, OCTO_ROOT: explicit }, explicit],
+            ['incomplete OCTOPUS_PLUGIN_ROOT skipped', { HOME: home, OCTOPUS_PLUGIN_ROOT: incomplete }, runtime],
+            ['pre-Factory OCTOPUS_PLUGIN_ROOT skipped', { HOME: home, OCTOPUS_PLUGIN_ROOT: preFactory }, runtime],
+            ['octopus on PATH', { HOME: emptyHome, PATH: `${cliBin}:/usr/bin:/bin` }, explicit],
+            ['failing octopus shim with stale stdout', { HOME: home, PATH: `${failingBin}:/usr/bin:/bin` }, runtime],
+        ]) {
+            const res = resolve(env);
+            assert.equal(res.status, 0, `${label}: ${res.stderr}${res.stdout}`);
+            assert.equal(res.stdout.trim(), expected, `${label} must resolve the runtime, not the Droid cache`);
+        }
+        const missing = resolve({ HOME: emptyHome });
+        assert.notEqual(missing.status, 0, 'a missing runtime must fail');
+        assert.ok(missing.stdout.includes('Octopus runtime not found. Install Claude Octopus at ~/.claude-octopus/plugin'), missing.stdout);
+        assert.ok(!missing.stdout.includes('octo@nyldn-plugins'), missing.stdout);
+
+        // Droid setup must use installed /octo-* command names and its own setup receipt host.
+        assert.ok(setup.includes('/octo-auto "describe your task"'), 'Droid quick-start must list /octo-auto');
+        assert.ok(setup.includes('/octo-doctor'), 'Droid quick-start must list /octo-doctor');
+        assert.ok(setup.includes('/octo-setup'), 'Droid quick-start must list /octo-setup');
+        assert.equal(/\/octo:(?:auto|skill-doctor|setup|guide|model-config)\b/.test(setup), false, 'Droid setup must not advertise Claude /octo:* names');
+
+        const stateBlock = setup.split('### 1.5 Read resumable setup state\n')[1].split('```bash\n')[1].split('\n```')[0];
+        const hostCheck = spawnSync('bash', ['-c', `${stateBlock.split('SETUP_ROOT=')[0]}\nprintf '%s\\n' "$SETUP_HOST"`], {
+            encoding: 'utf8',
+            timeout: 10000,
+            env: {
+                PATH: '/usr/bin:/bin',
+                OCTO_ROOT: ROOT,
+                CODEX_THREAD_ID: 'inherited-codex-thread',
+            },
+        });
+        assert.equal(hostCheck.status, 0, hostCheck.stderr);
+        assert.equal(hostCheck.stdout.trim(), 'factory', 'Droid setup must record SETUP_HOST=factory even with CODEX_THREAD_ID inherited');
+
+        // Claude Code-specific command references must keep their Claude Code host spelling.
+        const securityCmd = fs.readFileSync(path.join(cache, 'commands/octo-security.md'), 'utf8');
+        const sentinelCmd = fs.readFileSync(path.join(cache, 'commands/octo-sentinel.md'), 'utf8');
+        const doctorCmd = fs.readFileSync(path.join(cache, 'commands/octo-doctor.md'), 'utf8');
+        const reviewCmd = fs.readFileSync(path.join(cache, 'commands/octo-review.md'), 'utf8');
+        assert.ok(securityCmd.includes('schedule `/octo:security run a read-only security audit'), 'Claude Code web task in octo-security.md must keep /octo:security');
+        assert.ok(sentinelCmd.includes('Use `/octo:sentinel` for the normal scan'), 'Claude Code web task in octo-sentinel.md must keep /octo:sentinel');
+        assert.ok(doctorCmd.includes('`/octo:doctor` was removed in v9.41.0'), 'Historical Claude Code note in octo-doctor.md must keep /octo:doctor');
+        assert.ok(doctorCmd.includes('| `/octo-doctor` | Run all 15 categories inside Factory Droid |'), 'Quick Reference in octo-doctor.md must map to /octo-doctor inside Factory Droid');
+        assert.ok(reviewCmd.includes('| `/octo:review` (`/octo-review` in Droid) |'), 'Claude Code review comparison table must preserve /octo:review alongside the Droid spelling');
+
+        // Confirm setup-state.py separates factory and claude receipts on a shared runtime checkout.
+        const receiptHome = path.join(scratch, 'receipt-home');
+        fs.mkdirSync(receiptHome);
+        const setupStateHelper = path.join(ROOT, 'scripts/helpers/setup-state.py');
+        const callSetupState = (payload) => spawnSync(PYTHON3, [setupStateHelper, '--input', '-'], {
+            encoding: 'utf8',
+            input: JSON.stringify(payload),
+            timeout: 10000,
+            env: { PATH: '/usr/bin:/bin', HOME: receiptHome },
+        });
+        const sharedRoot = fs.realpathSync(runtime);
+        const factoryRec = callSetupState({
+            schema_version: 1,
+            action: 'record',
+            host: 'factory',
+            plugin_root: sharedRoot,
+            expected_revision: 0,
+            flow: 'host-only',
+            provider: '',
+            stage: 'selected',
+            verification: null,
+        });
+        assert.equal(factoryRec.status, 0, `factory receipt must persist: ${factoryRec.stderr}`);
+        const claudeRead = callSetupState({
+            schema_version: 1,
+            action: 'read',
+            host: 'claude',
+            plugin_root: sharedRoot,
+        });
+        assert.equal(claudeRead.status, 0, claudeRead.stderr);
+        assert.equal(JSON.parse(claudeRead.stdout).revision, 0, 'Claude receipt must stay separate from Factory receipt on a shared runtime');
+    } finally {
+        fs.rmSync(scratch, { recursive: true, force: true });
+    }
+});
+
+test('validate-plugin-assembly.py requires regular in-package Cursor and Factory manifests and an exact Factory package', () => {
+    const validator = path.join(ROOT, 'scripts', 'validate-plugin-assembly.py');
+    const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'octo-p2-6-pkg-'));
+    const pkg = path.join(scratch, 'pkg');
+    const external = path.join(scratch, 'external');
+    try {
+        // Copy the published file set without git so this also runs from a `git archive` tarball.
+        const published = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).files;
+        copyRegularFiles(ROOT, [...published, 'package.json', 'scripts/validate-plugin-assembly.py'], pkg);
+        fs.mkdirSync(external);
+        const run = () => spawnSync(PYTHON3, [validator, '--root', pkg], { encoding: 'utf8', timeout: 30000 });
+        const baseline = run();
+        assert.equal(baseline.status, 0, `copied package must validate: ${baseline.stderr}`);
+
+        const manifests = [
+            '.cursor-plugin/plugin.json',
+            '.factory-plugin/marketplace.json',
+            'adapters/factory/.factory-plugin/plugin.json',
+        ];
+        for (const rel of manifests) {
+            const target = path.join(pkg, rel);
+            const original = fs.readFileSync(target);
+            const outside = path.join(external, rel.replace(/\//g, '_'));
+            fs.writeFileSync(outside, original);
+            for (const [label, mutate] of [
+                ['deleted', () => fs.rmSync(target)],
+                ['dangling symlink', () => { fs.rmSync(target); fs.symlinkSync(path.join(external, 'missing.json'), target); }],
+                ['symlink to external manifest', () => { fs.rmSync(target); fs.symlinkSync(outside, target); }],
+                ['symlink inside package', () => {
+                    const inside = path.join(pkg, 'config', `copy-${path.basename(rel)}`);
+                    fs.writeFileSync(inside, original);
+                    fs.rmSync(target);
+                    fs.symlinkSync(inside, target);
+                }],
+            ]) {
+                mutate();
+                const res = run();
+                assert.notEqual(res.status, 0, `${rel} ${label} must fail validation`);
+                assert.ok(res.stderr.includes(rel), `${rel} ${label}: ${res.stderr}`);
+                fs.rmSync(target, { force: true });
+                fs.writeFileSync(target, original);
+            }
+        }
+
+        const rootFactory = path.join(pkg, '.factory-plugin', 'plugin.json');
+        fs.copyFileSync(path.join(pkg, 'adapters/factory/.factory-plugin/plugin.json'), rootFactory);
+        let res = run();
+        assert.notEqual(res.status, 0, 'root .factory-plugin/plugin.json must fail validation');
+        assert.ok(res.stderr.includes('.factory-plugin/plugin.json: root .factory-plugin/plugin.json'), res.stderr);
+        fs.rmSync(rootFactory);
+
+        const marketFile = path.join(pkg, '.factory-plugin/marketplace.json');
+        const marketOriginal = fs.readFileSync(marketFile, 'utf8');
+        fs.writeFileSync(marketFile, marketOriginal.replace('"./adapters/factory"', '"./"'));
+        res = run();
+        assert.ok(res.status !== 0 && res.stderr.includes('source must be ./adapters/factory'), res.stderr);
+        fs.writeFileSync(marketFile, marketOriginal);
+
+        const factoryManifest = path.join(pkg, 'adapters/factory/.factory-plugin/plugin.json');
+        const factoryManifestOriginal = fs.readFileSync(factoryManifest, 'utf8');
+        fs.writeFileSync(factoryManifest, factoryManifestOriginal.replace('"name": "claude-octopus"', '"name": "octo"'));
+        res = run();
+        assert.ok(res.status !== 0 && res.stderr.includes('name must match .factory-plugin/marketplace.json plugins[0].name'), res.stderr);
+        fs.writeFileSync(factoryManifest, factoryManifestOriginal);
+
+        const marketJson = JSON.parse(marketOriginal);
+        marketJson.plugins.push(17);
+        fs.writeFileSync(marketFile, JSON.stringify(marketJson, null, 2));
+        res = run();
+        assert.notEqual(res.status, 0, 'a non-object marketplace plugins entry must fail validation');
+        assert.ok(res.stderr.includes(`.factory-plugin/marketplace.json: plugins[${marketJson.plugins.length - 1}] must be an object`), res.stderr);
+        fs.writeFileSync(marketFile, marketOriginal);
+
+        const factoryCommand = path.join(pkg, 'adapters/factory/commands/octo-council.md');
+        const factoryCommandOriginal = fs.readFileSync(factoryCommand);
+        for (const [label, mutate, expected] of [
+            ['cache-rooted script', () => fs.appendFileSync(factoryCommand, '"$CLAUDE_PLUGIN_ROOT/scripts/orchestrate.sh"\n'), 'resolves the runtime from CLAUDE_PLUGIN_ROOT'],
+            ['cache-rooted default', () => fs.appendFileSync(factoryCommand, '${CLAUDE_PLUGIN_ROOT:-${HOME}/x}/.claude/skills/a.md\n'), 'resolves the runtime from CLAUDE_PLUGIN_ROOT'],
+            ['extra command', () => fs.writeFileSync(path.join(pkg, 'adapters/factory/commands/octo-extra.md'), '---\n---\n'), 'file names must match .cursor-plugin/commands/'],
+            ['$ARGUMENTS property', () => fs.appendFileSync(factoryCommand, 'Feature: $ARGUMENTS.feature\n'), 'uses $ARGUMENTS.<property>'],
+            ['Claude-only reviewer', () => fs.appendFileSync(factoryCommand, 'subagent_type: "feature-dev:code-reviewer"\n'), 'use octo-code-reviewer'],
+            ['Claude skill path', () => fs.appendFileSync(factoryCommand, 'Read ~/.claude-octopus/plugin/.claude/skills/skill-tdd/SKILL.md\n'), 'reads Claude skill skill-tdd'],
+        ]) {
+            mutate();
+            res = run();
+            assert.ok(res.status !== 0 && res.stderr.includes(expected), `${label}: ${res.stderr}`);
+            fs.writeFileSync(factoryCommand, factoryCommandOriginal);
+            fs.rmSync(path.join(pkg, 'adapters/factory/commands/octo-extra.md'), { force: true });
+        }
+
+        const droid = path.join(pkg, 'adapters/factory/droids/octo-debugger.md');
+        const droidOriginal = fs.readFileSync(droid);
+        for (const [label, mutate, expected] of [
+            ['drift', () => fs.appendFileSync(droid, 'drift\n'), 'adapters/factory/droids: must match agents/droids/'],
+            ['symlink', () => { fs.rmSync(droid); fs.symlinkSync(path.join(pkg, 'agents/droids/octo-debugger.md'), droid); }, 'symlink not allowed'],
+            ['hooks.json', () => fs.writeFileSync(path.join(pkg, 'adapters/factory/hooks.json'), '{}'), 'adapters/factory/hooks.json'],
+            ['nested hooks dir', () => fs.mkdirSync(path.join(pkg, 'adapters/factory/skills/hooks')), 'hooks must not ship'],
+            ['bare model alias', () => fs.writeFileSync(droid, droidOriginal.toString('utf8').replace('model: inherit', 'model: opus')), 'model must not be empty or a bare Claude alias'],
+        ]) {
+            mutate();
+            res = run();
+            assert.ok(res.status !== 0 && res.stderr.includes(expected), `${label}: ${res.stderr}`);
+            fs.rmSync(droid, { force: true });
+            fs.writeFileSync(droid, droidOriginal);
+            fs.rmSync(path.join(pkg, 'adapters/factory/hooks.json'), { force: true });
+            fs.rmSync(path.join(pkg, 'adapters/factory/skills/hooks'), { recursive: true, force: true });
+        }
+        const packagedPortable = path.join(pkg, 'adapters/factory/portable/OCTOPUS.md');
+        const packagedReadme = path.join(pkg, 'adapters/factory/README.md');
+        const portableOriginal = fs.readFileSync(packagedPortable);
+        const readmeOriginal = fs.readFileSync(packagedReadme, 'utf8');
+        for (const [label, mutate, expected] of [
+            ['portable drift', () => fs.appendFileSync(packagedPortable, 'drift\n'), 'adapters/factory/portable/OCTOPUS.md: must match portable/OCTOPUS.md'],
+            ['portable missing', () => fs.rmSync(packagedPortable), 'adapters/factory/portable/OCTOPUS.md: missing'],
+            ['readme missing', () => fs.rmSync(packagedReadme), 'adapters/factory/README.md: missing'],
+            ['readme link', () => fs.writeFileSync(packagedReadme, readmeOriginal.replace('](commands/octo-council.md)', '](commands/missing.md)')), 'adapters/factory/README.md: must link commands/octo-council.md'],
+        ]) {
+            mutate();
+            res = run();
+            assert.ok(res.status !== 0 && res.stderr.includes(expected), `${label}: ${res.stderr}`);
+            fs.writeFileSync(packagedPortable, portableOriginal);
+            fs.writeFileSync(packagedReadme, readmeOriginal);
+        }
+        assert.equal(run().status, 0, 'restored package must validate again');
+    } finally {
+        fs.rmSync(scratch, { recursive: true, force: true });
+    }
+});
+
+test('generate-compatibility-table --require-markers fails closed without touching the target', () => {
+    const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'octo-compat-markers-'));
+    try {
+        const current = fs.readFileSync(path.join(ROOT, 'docs', 'PLUGIN-COMPATIBILITY.md'));
+        const externalCopy = path.join(scratch, 'external-current.md');
+        fs.writeFileSync(externalCopy, current);
+        const noMarkers = path.join(scratch, 'no-markers.md');
+        const fixtures = {
+            'missing markers': () => { fs.writeFileSync(noMarkers, '# Guide\n\nHand-written text.\n'); return noMarkers; },
+            'reversed markers': () => {
+                const file = path.join(scratch, 'reversed.md');
+                fs.writeFileSync(file, `${TABLE_END_MARKER}\n${TABLE_BEGIN_MARKER}\n`);
+                return file;
+            },
+            'missing file': () => path.join(scratch, 'absent.md'),
+            'dangling symlink': () => {
+                const link = path.join(scratch, 'dangling.md');
+                fs.symlinkSync(path.join(scratch, 'nowhere.md'), link);
+                return link;
+            },
+            'valid symlink to current external copy': () => {
+                const link = path.join(scratch, 'linked.md');
+                fs.symlinkSync(externalCopy, link);
+                return link;
+            },
+        };
+        for (const [label, make] of Object.entries(fixtures)) {
+            const target = make();
+            const before = fs.lstatSync(target, { throwIfNoEntry: false });
+            const beforeText = before && before.isFile() ? fs.readFileSync(target, 'utf8') : null;
+            for (const mode of ['--out', '--check']) {
+                const res = spawnSync(process.execPath, [GENERATOR, '--root', ROOT, '--require-markers', mode, target], { encoding: 'utf8' });
+                assert.equal(res.status, 1, `${label} ${mode} must fail closed: ${res.stderr}`);
+                const after = fs.lstatSync(target, { throwIfNoEntry: false });
+                assert.equal(Boolean(after), Boolean(before), `${label} ${mode} must not create or remove the target`);
+                if (after) assert.equal(after.isSymbolicLink(), before.isSymbolicLink(), `${label} ${mode} must not replace a symlink`);
+                if (beforeText !== null) assert.equal(fs.readFileSync(target, 'utf8'), beforeText, `${label} ${mode} must not rewrite the guide`);
+            }
+        }
+        assert.deepEqual(fs.readFileSync(externalCopy), current, 'external copy must be untouched');
+        // Without --require-markers, a symlinked target is still rejected for both modes.
+        for (const mode of ['--out', '--check']) {
+            const res = spawnSync(process.execPath, [GENERATOR, '--root', ROOT, mode, path.join(scratch, 'linked.md')], { encoding: 'utf8' });
+            assert.equal(res.status, 1, `plain ${mode} must reject a symlinked target`);
         }
     } finally {
         fs.rmSync(scratch, { recursive: true, force: true });

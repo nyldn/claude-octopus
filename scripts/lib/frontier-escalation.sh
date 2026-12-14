@@ -7,6 +7,7 @@ fi
 _OCTO_FRONTIER_ESCALATION_LOADED=1
 
 _octo_frontier_lib_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "${_octo_frontier_lib_dir}/user-config.sh"
 if ! declare -f get_model_policy >/dev/null 2>&1; then
     source "${_octo_frontier_lib_dir}/models.sh" 2>/dev/null || true
 fi
@@ -38,7 +39,8 @@ octo_frontier_configured_model() {
 }
 
 octo_frontier_cost_mode() {
-    local config_file mode="${OCTOPUS_COST_MODE:-}"
+    local config_file mode
+    mode="$(octo_user_config_resolve cost_mode "")"
     config_file="$(_octo_frontier_config_file)"
     if [[ -z "$mode" && -f "$config_file" ]] && command -v jq >/dev/null 2>&1; then
         mode="$(jq -r '.cost_mode // "standard"' "$config_file" 2>/dev/null || true)"
@@ -146,8 +148,9 @@ EOF
 }
 
 octo_frontier_cost_ceiling_valid() {
-    local model="${1:-}" prompt_bytes="${2:-}" ceiling="${OCTOPUS_MAX_COST_USD:-}" projected
-    [[ "$ceiling" =~ ^[0-9]+([.][0-9]+)?$ ]] || return 1
+    local model="${1:-}" prompt_bytes="${2:-}" ceiling projected
+    ceiling="$(octo_user_config_resolve max_cost_usd)"
+    [[ "$ceiling" =~ ^[0-9]+([.][0-9]+)?([eE][+-]?[0-9]+)?$ ]] || return 1
     awk -v ceiling="$ceiling" 'BEGIN { exit !(ceiling > 0) }' || return 1
     projected="$(octo_frontier_projected_cost "$model" "$prompt_bytes")" || return 1
     awk -v projected="$projected" -v ceiling="$ceiling" \

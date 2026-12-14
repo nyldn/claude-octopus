@@ -594,7 +594,7 @@ def main() -> int:
             root / "docs/COMMAND-REFERENCE.md": sync_command_reference,
             root / "docs/README.md": sync_docs_index,
             root / ".claude-plugin/plugin-manifest.json": sync_plugin_manifest,
-            root / ".factory-plugin/plugin.json": sync_component_counts,
+            root / "adapters/factory/.factory-plugin/plugin.json": sync_component_counts,
             root / ".factory-plugin/marketplace.json": sync_component_counts,
         }
         drifted: list[Path] = []

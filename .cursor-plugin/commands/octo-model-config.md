@@ -42,12 +42,13 @@ Run a SINGLE comprehensive detection command:
 ```bash
 echo "=== Provider Detection ==="
 printf "codex:%s\n" "$(command -v codex >/dev/null 2>&1 && echo installed || echo missing)"
+printf "agy:%s\n" "$(command -v agy >/dev/null 2>&1 && echo installed || echo missing)"
 printf "perplexity:%s\n" "$([ -n "${PERPLEXITY_API_KEY:-}" ] && echo configured || echo missing)"
 printf "openrouter:%s\n" "$([ -n "${OPENROUTER_API_KEY:-}" ] && echo configured || echo missing)"
 printf "copilot:%s\n" "$(command -v copilot >/dev/null 2>&1 && echo installed || echo missing)"
 printf "qwen:%s\n" "$(command -v qwen >/dev/null 2>&1 && echo installed || echo missing)"
 printf "kimi:%s\n" "$(command -v kimi >/dev/null 2>&1 && echo installed || echo missing)"
-printf "ollama:%s\n" "$(command -v ollama >/dev/null 2>&1 && curl -sf --connect-timeout 1 --max-time 3 http://localhost:11434/api/tags >/dev/null 2>&1 && echo running || command -v ollama >/dev/null 2>&1 && echo installed || echo missing)"
+printf "ollama:%s\n" "$(if command -v ollama >/dev/null 2>&1; then if curl -sf --connect-timeout 1 --max-time 3 http://localhost:11434/api/tags >/dev/null 2>&1; then echo running; else echo installed; fi; else echo missing; fi)"
 printf "opencode:%s\n" "$(command -v opencode >/dev/null 2>&1 && echo installed || echo missing)"
 echo "=== Config ==="
 if [[ -f ~/.claude-octopus/config/providers.json ]]; then
@@ -56,7 +57,22 @@ else
   echo "NO_CONFIG"
 fi
 echo "=== Env ==="
-env | grep -E '^OCTOPUS_|^CLAUDE_MODEL=' 2>/dev/null || echo "none"
+# Never print credential values: inspect os.environ by key and redact sensitive names.
+python3 - <<'PY' || echo "env: python3 unavailable"
+import os, re
+secret = re.compile(r"(TOKEN|KEY|SECRET|PASS|AUTH|CREDENTIAL|WEBHOOK|COOKIE|BEARER|URL)", re.I)
+found = False
+for k in sorted(os.environ):
+    if k == "CLAUDE_MODEL" or k.startswith("OCTOPUS_"):
+        found = True
+        if secret.search(k):
+            print(f"{k}=<redacted>")
+        else:
+            val = os.environ[k].replace("\\", "\\\\").replace("\r", "\\r").replace("\n", "\\n")
+            print(f"{k}={val}")
+if not found:
+    print("none")
+PY
 ```
 
 Then display a compact dashboard:

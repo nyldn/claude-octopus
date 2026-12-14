@@ -29,6 +29,7 @@ const USER_HOME_PATH_RE = /^~\/(?:[^/\\\r\n\0]+\/)*[^/\\\r\n\0]+$/;
 /**
  * @typedef {Object} RuleTarget
  * @property {string} project
+ * @property {string[]} [precedence]
  * @property {string | null} user
  * @property {string} format
  */
@@ -504,8 +505,15 @@ export function validateAdapterRegistry(root, registry) {
                 ) {
                     errors.push(`${label}: Tier 3 adapter must declare rule_target with format=marker-block`);
                 } else {
+                    const resolvedRootAbs = fs.existsSync(root) ? fs.realpathSync(root) : path.resolve(root);
+                    let resolvedProjectTarget = null;
                     try {
-                        resolveRepoRelativePath(root, adapter.rule_target.project);
+                        resolvedProjectTarget = resolveRepoRelativePath(root, adapter.rule_target.project);
+                        if (resolvedProjectTarget === resolvedRootAbs) {
+                            errors.push(
+                                `${label}: rule_target.project (${adapter.rule_target.project}) must point to a file inside the project, not the project root`,
+                            );
+                        }
                     } catch (err) {
                         errors.push(`${label}: rule_target.project: ${err instanceof Error ? err.message : String(err)}`);
                     }
@@ -513,6 +521,52 @@ export function validateAdapterRegistry(root, registry) {
                         errors.push(
                             `${label}: rule_target.user must be null or a safe ~/ path, got: ${JSON.stringify(adapter.rule_target.user)}`,
                         );
+                    }
+                    if (Object.hasOwn(adapter.rule_target, 'precedence')) {
+                        const prec = adapter.rule_target.precedence;
+                        if (!Array.isArray(prec) || prec.length === 0) {
+                            errors.push(`${label}: rule_target.precedence must be a non-empty array of relative paths`);
+                        } else {
+                            const seenPrec = new Set();
+                            const seenPrecResolved = new Set();
+                            for (const rel of prec) {
+                                if (typeof rel !== 'string' || !rel.trim()) {
+                                    errors.push(`${label}: rule_target.precedence entries must be non-empty strings`);
+                                    continue;
+                                }
+                                if (seenPrec.has(rel)) {
+                                    errors.push(`${label}: rule_target.precedence contains duplicate entry: ${rel}`);
+                                    continue;
+                                }
+                                seenPrec.add(rel);
+                                try {
+                                    const resolvedPrec = resolveRepoRelativePath(root, rel);
+                                    if (resolvedPrec === resolvedRootAbs) {
+                                        errors.push(
+                                            `${label}: rule_target.precedence (${rel}) must point to a file inside the project, not the project root`,
+                                        );
+                                        continue;
+                                    }
+                                    if (seenPrecResolved.has(resolvedPrec)) {
+                                        errors.push(`${label}: rule_target.precedence contains duplicate entry: ${rel}`);
+                                        continue;
+                                    }
+                                    seenPrecResolved.add(resolvedPrec);
+                                } catch (err) {
+                                    errors.push(
+                                        `${label}: rule_target.precedence (${rel}): ${err instanceof Error ? err.message : String(err)}`,
+                                    );
+                                }
+                            }
+                            if (
+                                !seenPrec.has(adapter.rule_target.project)
+                                && (!resolvedProjectTarget || !seenPrecResolved.has(resolvedProjectTarget))
+                            ) {
+                                errors.push(
+                                    `${label}: rule_target.precedence must include rule_target.project (${adapter.rule_target.project})`,
+                                );
+                            }
+                        }
                     }
                 }
             } else if (adapter.rule_target !== null) {
@@ -658,6 +712,42 @@ export function spliceCompatibilityTable(existingContent, tableMarkdown) {
 }
 
 /**
+ * Reject symlinked or non-regular targets so a generated doc is never written
+ * through, or checked against, a link. With requireMarkers, the file must exist
+ * with one ordered marker pair so a guide is never replaced by the bare table.
+ * @param {string} file
+ * @param {boolean} mustExist
+ * @param {boolean} requireMarkers
+ * @returns {string | null}
+ */
+function targetFileProblem(file, mustExist, requireMarkers) {
+    const st = fs.lstatSync(file, { throwIfNoEntry: false });
+    if (!st) {
+        return mustExist || requireMarkers ? 'Compatibility table file missing' : null;
+    }
+    if (st.isSymbolicLink()) {
+        return 'Compatibility table file must not be a symlink';
+    }
+    if (!st.isFile()) {
+        return 'Compatibility table file is not a regular file';
+    }
+    if (!requireMarkers) {
+        return null;
+    }
+    const content = fs.readFileSync(file, 'utf8');
+    const beginIdx = content.indexOf(TABLE_BEGIN_MARKER);
+    const endIdx = content.indexOf(TABLE_END_MARKER);
+    if (
+        countOccurrences(content, TABLE_BEGIN_MARKER) !== 1
+        || countOccurrences(content, TABLE_END_MARKER) !== 1
+        || beginIdx > endIdx
+    ) {
+        return 'Compatibility table file must contain exactly one ordered BEGIN/END marker pair';
+    }
+    return null;
+}
+
+/**
  * CLI entrypoint.
  * @param {string[]} argv
  * @returns {number}
@@ -668,6 +758,7 @@ export function main(argv) {
     let outFile = null;
     /** @type {string | null} */
     let checkFile = null;
+    let requireMarkers = false;
 
     for (let i = 0; i < argv.length; i += 1) {
         const arg = argv[i];
@@ -677,9 +768,11 @@ export function main(argv) {
             outFile = path.resolve(argv[++i]);
         } else if (arg === '--check' && i + 1 < argv.length) {
             checkFile = path.resolve(argv[++i]);
+        } else if (arg === '--require-markers') {
+            requireMarkers = true;
         } else if (arg === '--help' || arg === '-h') {
             process.stdout.write(
-                'Usage: generate-compatibility-table.mjs [--root <dir>] [--out <file>] [--check <file>]\n',
+                'Usage: generate-compatibility-table.mjs [--root <dir>] [--out <file>] [--check <file>] [--require-markers]\n',
             );
             return 0;
         } else {
@@ -692,11 +785,15 @@ export function main(argv) {
     validateAdapterRegistry(root, registry);
     const table = renderCompatibilityTable(registry);
 
-    if (checkFile) {
-        if (!fs.existsSync(checkFile)) {
-            process.stderr.write(`Compatibility table file missing: ${checkFile}\n`);
+    for (const target of [checkFile, outFile]) {
+        const problem = target ? targetFileProblem(target, target === checkFile, requireMarkers) : null;
+        if (problem) {
+            process.stderr.write(`${problem}: ${target}\n`);
             return 1;
         }
+    }
+
+    if (checkFile) {
         const current = fs.readFileSync(checkFile, 'utf8');
         const expected = spliceCompatibilityTable(current, table);
         if (current !== expected) {
