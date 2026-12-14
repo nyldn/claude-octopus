@@ -122,8 +122,27 @@ ${scenario_blocks[$i]}
         fi
     done
 
-    printf '%s\n' "$visible_content" > "$run_dir/scenarios-visible.md" || return 1
-    printf '%s\n' "$holdout_content" > "$run_dir/scenarios-holdout.md" || return 1
+    # Finish both writes before replacing either saved partition.
+    if ! (
+        trap '' XFSZ
+        stage_dir=$(mktemp -d "$run_dir/.scenarios-split.XXXXXX") || exit 1
+        # Bash 3.2 may unwind locals before running the EXIT trap.
+        # shellcheck disable=SC2064
+        trap "rm -rf -- $(builtin printf '%q' "$stage_dir")" EXIT
+        printf '%s\n' "$visible_content" > "$stage_dir/scenarios-visible.md" || exit 1
+        printf '%s\n' "$holdout_content" > "$stage_dir/scenarios-holdout.md" || exit 1
+        python3 -I -c '
+import os
+import sys
+
+stage, destination = sys.argv[1:]
+for name in ("scenarios-visible.md", "scenarios-holdout.md"):
+    os.replace(os.path.join(stage, name), os.path.join(destination, name))
+' "$stage_dir" "$run_dir"
+    ); then
+        log ERROR "Could not save Factory scenario partitions in $run_dir"
+        return 1
+    fi
 
     # The optional output variable names receive the exact bytes written above.
     if [[ -n "${5:-}" && -n "${6:-}" ]]; then
