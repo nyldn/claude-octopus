@@ -4,6 +4,42 @@
 # Functions: factory_run, split_holdout_scenarios, run_holdout_tests
 # ═══════════════════════════════════════════════════════════════════════════════
 
+_factory_publish_scenario_partitions() {
+    local run_dir="$1" visible_content="$2" holdout_content="$3" visible_source="${4:-}"
+    # Finish both writes before replacing either saved partition.
+    if ! (
+        trap '' XFSZ
+        stage_dir=$(mktemp -d "$run_dir/.scenarios-split.XXXXXX") || exit 1
+        # Bash 3.2 may unwind locals before running the EXIT trap.
+        # shellcheck disable=SC2064
+        trap "rm -rf -- $(builtin printf '%q' "$stage_dir")" EXIT
+        if [[ -n "$visible_source" ]]; then
+            cp -- "$visible_source" "$stage_dir/scenarios-visible.md" || exit 1
+        else
+            printf '%s\n' "$visible_content" > "$stage_dir/scenarios-visible.md" || exit 1
+        fi
+        printf '%s\n' "$holdout_content" > "$stage_dir/scenarios-holdout.md" || exit 1
+        python3 -I -c '
+import os
+import sys
+
+stage, destination = sys.argv[1:]
+partitions = ("scenarios-visible.md", "scenarios-holdout.md")
+for name in partitions:
+    target = os.path.join(destination, name)
+    # A directory cannot be replaced by a file. Check both paths before
+    # replacing either partition, while still allowing replacement of symlinks.
+    if not os.path.islink(target) and os.path.isdir(target):
+        sys.exit(f"Scenario partition destination is a directory: {target}")
+for name in partitions:
+    os.replace(os.path.join(stage, name), os.path.join(destination, name))
+' "$stage_dir" "$run_dir"
+    ); then
+        log ERROR "Could not save Factory scenario partitions in $run_dir"
+        return 1
+    fi
+}
+
 split_holdout_scenarios() {
     local scenarios_file="$1"
     local run_dir="$2"
@@ -57,8 +93,8 @@ ${line}"
     local total=${#scenario_blocks[@]}
     if [[ $total -lt 2 ]]; then
         log ERROR "Factory requires at least two structured scenarios for visible and holdout evidence"
-        cp "$scenarios_file" "$run_dir/scenarios-visible.md"
-        echo "# No structured scenarios to holdout" > "$run_dir/scenarios-holdout.md"
+        # Preserve the original scenario file byte for byte in the diagnostic copy.
+        _factory_publish_scenario_partitions "$run_dir" '' '# No structured scenarios to holdout' "$scenarios_file"
         return 1
     fi
 
@@ -122,27 +158,7 @@ ${scenario_blocks[$i]}
         fi
     done
 
-    # Finish both writes before replacing either saved partition.
-    if ! (
-        trap '' XFSZ
-        stage_dir=$(mktemp -d "$run_dir/.scenarios-split.XXXXXX") || exit 1
-        # Bash 3.2 may unwind locals before running the EXIT trap.
-        # shellcheck disable=SC2064
-        trap "rm -rf -- $(builtin printf '%q' "$stage_dir")" EXIT
-        printf '%s\n' "$visible_content" > "$stage_dir/scenarios-visible.md" || exit 1
-        printf '%s\n' "$holdout_content" > "$stage_dir/scenarios-holdout.md" || exit 1
-        python3 -I -c '
-import os
-import sys
-
-stage, destination = sys.argv[1:]
-for name in ("scenarios-visible.md", "scenarios-holdout.md"):
-    os.replace(os.path.join(stage, name), os.path.join(destination, name))
-' "$stage_dir" "$run_dir"
-    ); then
-        log ERROR "Could not save Factory scenario partitions in $run_dir"
-        return 1
-    fi
+    _factory_publish_scenario_partitions "$run_dir" "$visible_content" "$holdout_content" || return 1
 
     # The optional output variable names receive the exact bytes written above.
     if [[ -n "${5:-}" && -n "${6:-}" ]]; then
