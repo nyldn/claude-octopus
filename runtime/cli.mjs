@@ -1,14 +1,14 @@
 // @ts-check
 import {fileURLToPath} from 'node:url';
 import {canonicalRealpath, installedRoot, resolvePluginRoot} from './host-runtime.mjs';
-import {statePath, profileCommand, version} from './config.mjs';
+import {statePath, profileCommand, manifestVersion} from './config.mjs';
 import {cacheCheck, repair} from './plugin-root.mjs';
 import {installState} from './install-state.mjs';
 
 /** @param {string[]} args */
 export function main([command = 'help', ...args]) {
   switch (command) {
-    case 'version': console.log(version()); return 0;
+    case 'version': console.log(manifestVersion()); return 0;
     case 'state-path': console.log(statePath()); return 0;
     case 'root':
       if (['--help','-h'].includes(args[0])) console.log('Usage: octopus root [--help]\n\nPrint the canonical physical path of the installed Claude Octopus root.');

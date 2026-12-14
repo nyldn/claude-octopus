@@ -1,4 +1,8 @@
 import test from 'node:test';
+import {createHash} from 'node:crypto';
+import {ensureStablePluginRoot, stableStatus, validateRoot, windowsShim, repair} from '../../runtime/plugin-root.mjs';
+import {installedRoot} from '../../runtime/host-runtime.mjs';
+import {version} from '../../runtime/config.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -10,14 +14,21 @@ import {readJson,updateJson} from '../../runtime/json-store.mjs';
 import {homeDir,stateRoot,linkDirectory} from '../../runtime/platform.mjs';
 
 const bin = fileURLToPath(new URL('../../bin/octopus', import.meta.url));
+const routed = {skip: Number(process.versions.node.split('.')[0]) < 20};
+// Early Node 19 lacks per-test cleanup hooks.
+const deferredCleanup = [];
+process.once('exit', () => { for (const cleanup of deferredCleanup) cleanup(); });
+
 function fixture(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(),'octopus-runtime-'));
-  t.after(() => fs.rmSync(dir,{recursive:true,force:true}));
+  const cleanup = () => fs.rmSync(dir,{recursive:true,force:true});
+  if (t.after) t.after(cleanup);
+  else deferredCleanup.push(cleanup);
   return dir;
 }
 
 for (const command of ['version','state-path','profile show','profile full','profile invalid','install-state show','install-state record','install-state invalid','cache-check --json','cache-check','repair --json','repair --apply --json','repair --apply --dry-run']) {
-  test('runtime parity: ' + command, t => {
+  test('runtime parity: ' + command, routed, t => {
     const dir = fixture(t);
     function run(runtime) {
       const home = path.join(dir,runtime);
@@ -92,11 +103,11 @@ test('Windows locations, junction type, and launcher contract', () => {
   assert.deepEqual(args,['target','link','junction']);
   const cmd = fs.readFileSync(bin + '.cmd','utf8');
   assert.ok(cmd.includes('node "%~dp0..\\runtime\\cli.mjs" %*'));
+  assert.match(cmd,/set "ERRORLEVEL="[\s\S]*call node -e/i);
   assert.match(cmd,/exit \/b %ERRORLEVEL%/i);
 });
 
-test('Windows repair generates an escaped shim next to the stable junction', async t => {
-  const {ensureStablePluginRoot} = await import('../../runtime/plugin-root.mjs');
+test('Windows repair generates an escaped shim next to the stable junction', t => {
   const dir = fixture(t);
   const root = path.join(dir,'target');
   fs.mkdirSync(path.join(root,'runtime'),{recursive:true});
@@ -106,7 +117,18 @@ test('Windows repair generates an escaped shim next to the stable junction', asy
   const content = fs.readFileSync(path.join(dir,'octopus.cmd'),'utf8');
   assert.ok(content.includes('DisableDelayedExpansion'));
   assert.ok(content.includes('node "%~dp0plugin %%PATH%%! &\\runtime\\cli.mjs" %*'));
-  assert.equal(fs.realpathSync(stable),root);
+  assert.match(content,/set "ERRORLEVEL="\r\nnode .*%[\s\S]*exit \/b %ERRORLEVEL%/);
+  assert.equal(fs.realpathSync(stable),fs.realpathSync(root));
+  const file = path.join(dir,'octopus.cmd');
+  const next = path.join(dir,'plugin-next');
+  fs.writeFileSync(file,content.replace('set "ERRORLEVEL="\r\n',''));
+  ensureStablePluginRoot(root,next,'win32');
+  assert.equal(fs.readFileSync(file,'utf8'),windowsShim('plugin-next'));
+  fs.writeFileSync(file,windowsShim('plugin-next') + 'echo user\r\n');
+  const conflict = path.join(dir,'conflict');
+  assert.throws(() => ensureStablePluginRoot(root,conflict,'win32'),/Unowned/);
+  assert.equal(fs.lstatSync(conflict,{throwIfNoEntry:false}),undefined);
+  assert.match(fs.readFileSync(file,'utf8'),/echo user/);
 });
 
 test('runtime markers and executable root validation', async t => {
@@ -121,7 +143,7 @@ test('runtime markers and executable root validation', async t => {
   assert.equal(detectHostRuntime('',{DROID_PLUGIN_ROOT:dir, CODEX_THREAD_ID:'1'}),'factory');
 });
 
-test('install receipt preserves host entries, including prototype property names', t => {
+test('install receipt preserves host entries, including prototype property names', routed, t => {
   const dir = fixture(t);
   const file = path.join(dir,'.claude-octopus/install-state.json');
   fs.mkdirSync(path.dirname(file));
@@ -142,7 +164,7 @@ test('install receipt preserves host entries, including prototype property names
   assert.equal(fs.readFileSync(file,'utf8'),'{"schema":2}{"schema":1}');
 });
 
-test('repair refreshes validated Bash wrappers and refuses modified wrappers', t => {
+test('repair refreshes validated Bash wrappers and refuses modified wrappers', routed, t => {
   const dir = fixture(t);
   const stable = path.join(dir,'stable');
   const script = path.join(stable,'scripts/orchestrate.sh');
@@ -155,7 +177,7 @@ test('repair refreshes validated Bash wrappers and refuses modified wrappers', t
   assert.equal(JSON.parse(run().stdout).result,'blocked');
 });
 
-test('symlinked HOME and dotfile state dir match Bash across profile, install-state, and repair', t => {
+test('symlinked HOME and dotfile state dir match Bash across profile, install-state, and repair', routed, t => {
   const dir = fixture(t);
   for (const kind of ['home', 'dotdir']) {
     function runCmd(runtime, args) {
@@ -188,7 +210,7 @@ test('symlinked HOME and dotfile state dir match Bash across profile, install-st
   }
 });
 
-test('ambient PLUGIN_DIR, empty OCTOPUS_RUNTIME, and symlinked PWD match Bash', t => {
+test('ambient PLUGIN_DIR, empty OCTOPUS_RUNTIME, and symlinked PWD match Bash', routed, t => {
   const dir = fixture(t);
   const scriptsDir = path.join(path.dirname(path.dirname(bin)), 'scripts');
   for (const args of [['install-state', 'show'], ['repair', '--json'], ['cache-check', '--json']]) {
@@ -219,4 +241,214 @@ test('ambient PLUGIN_DIR, empty OCTOPUS_RUNTIME, and symlinked PWD match Bash', 
     env: {PATH: process.env.PATH, PWD: linkDir, OCTOPUS_RUNTIME: runtime},
   });
   assert.equal(runPwd('node').stdout, runPwd('bash').stdout);
+});
+
+test('hook and context profiles match Bash across config sources', routed, t => {
+  const home = fixture(t);
+  const dir = path.join(home,'.claude-octopus');
+  fs.mkdirSync(dir);
+  const legacy = path.join(dir,'user-config.json');
+  fs.writeFileSync(legacy,'{"context_profile":"core","hook_profile":"full"}');
+  function check(extra, expected, context = 'core') {
+    for (const runtime of ['bash','node']) {
+      const env = {HOME:home,PATH:process.env.PATH,OCTOPUS_RUNTIME:runtime,OCTOPUS_HOST:'claude',...extra};
+      const run = spawnSync(bin,['install-state','show'],{env,encoding:'utf8'});
+      assert.equal(run.status,0,run.stderr);
+      const state = JSON.parse(run.stdout).expected;
+      assert.deepEqual([state.hook_profile,state.context_profile],[expected,context],runtime + JSON.stringify(extra));
+    }
+  }
+  check({},'full');
+  const mirror = path.join(dir,'plugin-user-config.json');
+  fs.writeFileSync(mirror,'{"hook_profile":"workflow"}');
+  check({},'orchestration');
+  check({OCTOPUS_HOST:'codex'},'full');
+  const custom = path.join(home,'custom');
+  const digest = createHash('sha256').update(custom).digest('hex');
+  fs.writeFileSync(path.join(dir,'plugin-user-config-' + digest + '.json'),'{"hook_profile":"minimal"}');
+  check({CLAUDE_CONFIG_DIR:custom+'///'},'core');
+  const data = path.join(home,'data');
+  fs.mkdirSync(data);
+  const snapshot = path.join(data,'user-config.json');
+  fs.writeFileSync(snapshot,'{"hook_profile":"core"}');
+  const env = {CLAUDE_PLUGIN_DATA:data};
+  check(env,'core');
+  check({...env,OCTOPUS_HOST:'',CODEX_HOME:home},'core');
+  check({...env,OCTOPUS_HOST:'',CODEX_THREAD_ID:'test'},'full');
+  const option = {...env,CLAUDE_PLUGIN_OPTION_HOOK_PROFILE:'workflow'};
+  check(option,'orchestration');
+  check({...option,OCTOPUS_CONTEXT_PROFILE:'all'},'full','full');
+  check({...option,OCTOPUS_CONTEXT_PROFILE:'all',OCTOPUS_HOOK_PROFILE:'minimal'},'core','full');
+  fs.symlinkSync(data,path.join(home,'alias'));
+  check({CLAUDE_PLUGIN_DATA:path.join(home,'alias')},'full');
+  fs.unlinkSync(snapshot);
+  fs.symlinkSync(mirror,snapshot);
+  check(env,'full');
+  fs.unlinkSync(legacy);
+  fs.writeFileSync(path.join(home,'settings'),'{"context_profile":"workflow"}');
+  fs.symlinkSync(path.join(home,'settings'),legacy);
+  check(env,'orchestration','orchestration');
+  fs.unlinkSync(snapshot);
+  fs.linkSync(path.join(home,'settings'),snapshot);
+  check(env,'orchestration','orchestration');
+  for (const runtime of ['bash','node']) {
+    const run = spawnSync(bin,['profile','show'],{encoding:'utf8',env:{HOME:home,PATH:process.env.PATH,OCTOPUS_RUNTIME:runtime}});
+    assert.equal(run.stdout,'orchestration\n');
+  }
+});
+
+test('state-path uses the workflow MD5 fallback without SHA utilities', routed, t => {
+  const dir = fixture(t);
+  for (const name of ['bash','dirname','node']) {
+    fs.symlinkSync(spawnSync('which',[name],{encoding:'utf8'}).stdout.trim(),path.join(dir,name));
+  }
+  fs.writeFileSync(path.join(dir,'md5sum'),'#!/bin/sh\necho 0123456789abcdef0123456789abcdef\n',{mode:0o755});
+  for (const runtime of ['bash','node','auto']) {
+    const run = spawnSync(bin,['state-path'],{cwd:dir,encoding:'utf8',env:{HOME:dir,PATH:dir,OCTOPUS_RUNTIME:runtime}});
+    assert.equal(run.status,0,run.stderr);
+    assert.match(run.stdout,/\/projects\/0123456789abcdef0123456789abcdef\/state.json/);
+  }
+});
+
+test('version fails visibly for broken manifests while diagnostics keep working', t => {
+  const root = fixture(t);
+  fs.cpSync(path.join(installedRoot,'runtime'),path.join(root,'runtime'),{recursive:true});
+  const cli = path.join(root,'runtime/cli.mjs');
+  for (const host of ['claude','codex']) {
+    const manifest = path.join(root,'.' + host + '-plugin/plugin.json');
+    fs.mkdirSync(path.dirname(manifest));
+    fs.writeFileSync(manifest,'{"version":');
+    const run = spawnSync(process.execPath,[cli,'version'],{encoding:'utf8'});
+    assert.equal(run.status,1);
+    assert.ok(run.stderr);
+    assert.equal(run.stdout,'');
+    assert.equal(version(root),'unknown');
+    fs.unlinkSync(manifest);
+  }
+});
+
+test('lock publication replaces empty locks and preserves occupied directories', t => {
+  const dir = fixture(t);
+  const file = path.join(dir,'value');
+  const lock = file + '.lock';
+  fs.mkdirSync(lock);
+  updateJson(file,() => {
+    const [owner] = fs.readdirSync(lock);
+    assert.match(owner,/^owner-/);
+    const contender = path.join(dir,'contender');
+    fs.mkdirSync(path.join(contender,'entry'),{recursive:true});
+    assert.throws(() => fs.renameSync(contender,lock),{code:/^(EEXIST|ENOTEMPTY|EPERM|EACCES)$/});
+    assert.deepEqual(fs.readdirSync(lock),[owner]);
+    return 1;
+  });
+  assert.equal(readJson(file),1);
+});
+
+test('a delayed stale-owner takeover cannot retire a successor', {skip: !test.mock?.method}, t => {
+  const dir = fs.realpathSync(fixture(t));
+  const file = path.join(dir,'value');
+  const lock = file + '.lock';
+  const prefix = 'owner-' + os.hostname().replace(/[^A-Za-z0-9._-]/g,'_') + '-';
+  const stale = path.join(lock,prefix + '2147483647');
+  fs.mkdirSync(stale,{recursive:true});
+  const successor = path.join(lock,prefix + process.pid);
+  const rename = fs.renameSync;
+  let raced = false;
+  t.mock.method(fs,'renameSync',(src,dst) => {
+    if (src === stale) {
+      raced = true;
+      rename(stale,successor);
+    }
+    return rename(src,dst);
+  });
+  t.mock.method(Atomics,'wait',() => 'ok');
+  assert.throws(() => updateJson(file,() => 1),{exitCode:6});
+  assert.ok(raced);
+  assert.ok(fs.existsSync(successor));
+  assert.equal(fs.existsSync(file),false);
+});
+
+function pluginFixture(dir) {
+  const root = path.join(fs.realpathSync(dir),'a~b');
+  fs.mkdirSync(path.join(root,'scripts'),{recursive:true});
+  fs.mkdirSync(path.join(root,'.claude-plugin'));
+  fs.writeFileSync(path.join(root,'.claude-plugin/plugin.json'),'{"version":"1","skills":"."}');
+  for (const name of ['orchestrate.sh','install-deps.sh']) {
+    fs.writeFileSync(path.join(root,'scripts',name),'#!/bin/sh\n',{mode:0o755});
+  }
+  return root;
+}
+
+test("Bash and Node can repair each other's wrappers with embedded tilde", t => {
+  const dir = fixture(t);
+  const root = pluginFixture(dir);
+  assert.match(validateRoot(root,'claude'),/are valid/);
+  const stable = path.join(dir,'stable');
+  const script = path.join(stable,'scripts/install-deps.sh');
+  const bash = command => {
+    const run = spawnSync('bash',['-c','source scripts/lib/plugin-root.sh; ' + command,'_',root,stable],
+      {cwd:installedRoot,encoding:'utf8'});
+    assert.equal(run.status,0,run.stderr);
+  };
+  bash('octo_write_stable_script_shim "$1" "$2" scripts/orchestrate.sh');
+  ensureStablePluginRoot(root,stable);
+  assert.match(fs.readFileSync(script,'utf8'),/a~b/);
+  bash('octo_ensure_stable_plugin_root "$1" "$2"');
+  fs.chmodSync(script,0o644);
+  ensureStablePluginRoot(root,stable);
+  fs.accessSync(script,fs.constants.X_OK);
+  const content = fs.readFileSync(script,'utf8');
+  fs.writeFileSync(script,content.replace('a~b','a\\~b'));
+  ensureStablePluginRoot(root,stable);
+  assert.equal(fs.readFileSync(script,'utf8'),content);
+  fs.writeFileSync(script,content.replace('a~b','a;echo bad'));
+  assert.equal(stableStatus(root,stable,'claude'),'invalid');
+});
+
+test('stable paths follow parent symlinks before dot-dot for links and shims', t => {
+  const dir = fixture(t);
+  const root = pluginFixture(dir);
+  const child = path.join(dir,'other/child');
+  fs.mkdirSync(child,{recursive:true});
+  fs.symlinkSync(child,path.join(dir,'alias'));
+  const stable = dir + '/alias/../plugin';
+  const actual = path.join(dir,'other/plugin');
+  ensureStablePluginRoot(root,stable);
+  assert.equal(fs.realpathSync(actual),root);
+  assert.equal(stableStatus(root,stable,'claude'),'ok');
+  fs.unlinkSync(actual);
+  fs.mkdirSync(path.join(actual,'scripts'),{recursive:true});
+  fs.writeFileSync(path.join(actual,'scripts/orchestrate.sh'),'#!/usr/bin/env bash\nexec /old/scripts/orchestrate.sh "$@"\n',{mode:0o755});
+  ensureStablePluginRoot(root,stable);
+  assert.equal(stableStatus(root,stable,'claude'),'shim');
+  assert.equal(fs.existsSync(path.join(dir,'plugin')),false);
+});
+
+test('non-directory stable parent still produces repair and cache JSON', t => {
+  const dir = fixture(t);
+  fs.writeFileSync(path.join(dir,'file'),'');
+  const env = {HOME:dir,OCTOPUS_HOST:'claude',OCTOPUS_STABLE_PLUGIN_ROOT:path.join(dir,'file/plugin')};
+  for (const command of ['repair','cache-check']) {
+    const run = spawnSync(process.execPath,[path.join(installedRoot,'runtime/cli.mjs'),command,'--json'],{env,encoding:'utf8'});
+    assert.equal(run.status,0,run.stderr);
+    const report = JSON.parse(run.stdout);
+    if (command === 'repair') assert.equal(report.status,'missing');
+    else assert.equal(report.checks.find(c => c.role === 'stable').status,'info');
+  }
+});
+
+test('failed post-repair verification leaves no install receipt', {skip: !test.mock?.method}, t => {
+  const dir = fs.realpathSync(fixture(t));
+  const stable = path.join(dir,'plugin');
+  const rename = fs.renameSync;
+  t.mock.method(fs,'renameSync',(src,dst) => {
+    rename(src,dst);
+    if (dst === stable) fs.unlinkSync(dst);
+  });
+  const log = t.mock.method(console,'log',() => {});
+  assert.equal(repair(['--apply','--json'],{HOME:dir,OCTOPUS_HOST:'claude',OCTOPUS_STABLE_PLUGIN_ROOT:stable}),1);
+  const report = JSON.parse(log.mock.calls[0].arguments[0]);
+  assert.equal(report.result,'failed');
+  assert.equal(report.status,'missing');
+  assert.equal(fs.existsSync(path.join(dir,'.claude-octopus/install-state.json')),false);
 });

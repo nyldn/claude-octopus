@@ -3,7 +3,7 @@ import path from 'node:path';
 import fs from 'node:fs';
 import {createHash} from 'node:crypto';
 import {spawnSync} from 'node:child_process';
-import {canonicalRealpath, installedRoot} from './host-runtime.mjs';
+import {canonicalRealpath, detectHostRuntime, installedRoot} from './host-runtime.mjs';
 import {homeDir} from './platform.mjs';
 import {readJson, updateJson} from './json-store.mjs';
 
@@ -15,12 +15,19 @@ function errorCode(error) {
 }
 
 /** @param {string} [root] */
-export function version(root = installedRoot) {
-  for (const manifest of ['.claude-plugin/plugin.json', '.codex-plugin/plugin.json']) {
-    try { return JSON.parse(fs.readFileSync(path.join(root, manifest), 'utf8')).version ?? 'unknown'; }
-    catch (error) { if (errorCode(error) !== 'ENOENT') break; }
+export function manifestVersion(root = installedRoot) {
+  let raw;
+  try { raw = fs.readFileSync(path.join(root,'.claude-plugin/plugin.json'),'utf8'); }
+  catch (error) {
+    if (errorCode(error) !== 'ENOENT') throw error;
+    raw = fs.readFileSync(path.join(root,'.codex-plugin/plugin.json'),'utf8');
   }
-  return 'unknown';
+  return JSON.parse(raw).version ?? 'unknown';
+}
+
+/** @param {string} [root] */
+export function version(root = installedRoot) {
+  try { return manifestVersion(root); } catch { return 'unknown'; }
 }
 
 /** @param {NodeJS.ProcessEnv} [env] @param {string} [project] */
@@ -44,13 +51,57 @@ export function normalizeProfile(value) {
 /** @param {NodeJS.ProcessEnv} env */
 function profileFile(env) { return path.join(homeDir(env), '.claude-octopus/user-config.json'); }
 
+/** @param {unknown} value */
+function scalar(value) {
+  return value != null && typeof value !== 'object' ? String(value).replace(/\n+$/, '') : '';
+}
+
+/** @param {NodeJS.ProcessEnv} env */
+function legacyProfiles(env) {
+  // Only legacy reads follow a dotfile symlink. Writes still use checkPath.
+  try { return readJson(fs.realpathSync.native(profileFile(env))); } catch { return null; }
+}
+
 /** @param {NodeJS.ProcessEnv} [env] */
 export function profile(env = process.env) {
-  let value = env.OCTOPUS_CONTEXT_PROFILE;
-  if (!value) {
-    try { value = readJson(profileFile(env)).context_profile; } catch {}
-  }
-  return normalizeProfile(value || '');
+  return normalizeProfile(env.OCTOPUS_CONTEXT_PROFILE || scalar(legacyProfiles(env)?.context_profile));
+}
+
+/** @param {NodeJS.ProcessEnv} env */
+function claudeContext(env) {
+  if (env.OCTOPUS_HOST) return ['claude','claude-code'].includes(env.OCTOPUS_HOST);
+  if (/\/\.codex\/|\/codex-skills/.test(env.CLAUDE_PLUGIN_ROOT || '')) return false;
+  // Plugin data and session markers outrank the weak CODEX_HOME hint only.
+  const marker = env.CLAUDECODE || env.CLAUDE_PLUGIN_DATA || env.CLAUDE_SESSION_ID;
+  return detectHostRuntime('', {...env, CLAUDECODE:marker}) === 'claude';
+}
+
+/** @param {NodeJS.ProcessEnv} env */
+function snapshotProfile(env) {
+  if (!claudeContext(env)) return '';
+  const dir = env.CLAUDE_CONFIG_DIR;
+  const profile = dir ? dir.replace(/\/+$/, '') || '/' : '';
+  const suffix = profile && profile !== homeDir(env).replace(/\/$/, '') + '/.claude'
+    ? '-' + createHash('sha256').update(profile).digest('hex') : '';
+  const file = env.CLAUDE_PLUGIN_DATA
+    ? path.join(env.CLAUDE_PLUGIN_DATA, 'user-config.json')
+    : path.join(path.dirname(profileFile(env)), 'plugin-user-config' + suffix + '.json');
+  try {
+    if (!fs.lstatSync(path.dirname(file)).isDirectory()) return '';
+    const stat = fs.lstatSync(file);
+    const legacy = fs.statSync(profileFile(env), {throwIfNoEntry:false});
+    if (!stat.isFile() || (legacy && stat.dev === legacy.dev && stat.ino === legacy.ino)) return '';
+    return scalar(readJson(file)?.hook_profile);
+  } catch { return ''; }
+}
+
+/** @param {NodeJS.ProcessEnv} env */
+export function hookProfile(env) {
+  const override = env.OCTOPUS_HOOK_PROFILE || env.OCTOPUS_CONTEXT_PROFILE ||
+    env.CLAUDE_PLUGIN_OPTION_HOOK_PROFILE || snapshotProfile(env);
+  if (override) return normalizeProfile(override);
+  const legacy = legacyProfiles(env);
+  return normalizeProfile(scalar(legacy?.hook_profile) || scalar(legacy?.context_profile));
 }
 
 /** @param {string[]} args @param {NodeJS.ProcessEnv} [env] */

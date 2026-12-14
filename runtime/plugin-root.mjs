@@ -5,7 +5,6 @@ import {canonicalRealpath, isValidPluginRoot} from './host-runtime.mjs';
 import {linkDirectory, homeDir, codexHome} from './platform.mjs';
 import {snapshot, record} from './install-state.mjs';
 import {version} from './config.mjs';
-import {checkDirectory} from './json-store.mjs';
 
 const pass = 'manifest, runtime, and typed references are valid';
 /** @param {unknown} x */
@@ -20,7 +19,7 @@ function contained(root, ref, kind) {
   try {
     for (let hops = 0; ; hops++) {
       target = path.join(fs.realpathSync(path.dirname(target)), path.basename(target));
-      if (!target.startsWith(root + path.sep)) return false;
+      if (!(kind === 'directory' && target === root) && !target.startsWith(root + path.sep)) return false;
       if (!fs.lstatSync(target).isSymbolicLink()) break;
       if (hops >= 40) return false;
       target = path.resolve(path.dirname(target),fs.readlinkSync(target));
@@ -70,16 +69,18 @@ const shimScripts = ['scripts/orchestrate.sh','scripts/install-deps.sh','scripts
   'scripts/octo-state.sh','scripts/agent-registry.sh','scripts/reactions.sh','scripts/migrate-todos.sh',
   'scripts/claude-mem-bridge.sh'];
 
-/** @param {string} source */
-function bashWrapper(source) {
+/** @param {string} source @param {boolean} [legacy] */
+function bashWrapper(source, legacy = false) {
   if (/[\x00-\x1f\x7f]/.test(source)) throw Error('Unsupported wrapper path');
-  const quoted = source.replace(/[^a-zA-Z0-9_./+=:@%-]/g, character => '\\' + character);
+  // Bash printf %q leaves embedded # and ~ alone, except ~ after : or =.
+  const escape = legacy ? /[^a-zA-Z0-9_./+=:@%-]/g : /[^a-zA-Z0-9_./+=:@%#~\u0080-\uffff-]|(?<=[:=])~/g;
+  const quoted = source.replace(escape, character => '\\' + character);
   return '#!/usr/bin/env bash\nexec ' + quoted + ' "$@"\n';
 }
 
 /** @param {string} stable @param {string} root @param {boolean} [apply] */
 function inspectShims(stable, root, apply = false) {
-  stable = path.resolve(stable);
+  stable = fs.realpathSync.native(stable);
   if (!isValidPluginRoot(stable)) return 'invalid';
   const updates = [];
   let identical = false;
@@ -103,8 +104,13 @@ function inspectShims(stable, root, apply = false) {
       const content = fs.readFileSync(dst,'utf8');
       const match = /^#!\/usr\/bin\/env bash\nexec (.+) "\$@"\n$/.exec(content);
       const source = match?.[1].replace(/\\(.)/g,'$1');
-      if (!source?.startsWith('/') || !source.endsWith('/' + rel) || bashWrapper(source) !== content) return 'invalid';
-      if (source === src) continue;
+      if (!source?.startsWith('/') || !source.endsWith('/' + rel)) return 'invalid';
+      const canonical = bashWrapper(source) === content;
+      if (!canonical && bashWrapper(source, true) !== content) return 'invalid';
+      if (canonical && source === src && original?.isFile()) {
+        try { fs.accessSync(dst, fs.constants.X_OK); continue; }
+        catch (error) { if (errorCode(error) !== 'EACCES') throw error; }
+      }
     }
     if (original?.isFile()) updates.push({src,dst});
     else if (entry) return 'mismatch';
@@ -115,6 +121,7 @@ function inspectShims(stable, root, apply = false) {
     const tmp = fs.mkdtempSync(path.join(path.dirname(dst),'.octo-shim.'));
     try {
       fs.writeFileSync(path.join(tmp,'script'),bashWrapper(src),{mode:0o755,flag:'wx'});
+      fs.chmodSync(path.join(tmp,'script'),0o755);
       fs.renameSync(path.join(tmp,'script'),dst);
     } finally { fs.rmSync(tmp,{recursive:true,force:true}); }
   }
@@ -124,9 +131,18 @@ function inspectShims(stable, root, apply = false) {
 /** @param {string} root @param {string} stable @param {string} host */
 export function stableStatus(root, stable, host) {
   if (validateRoot(root, host) !== pass) return 'invalid-target';
-  const stat = fs.lstatSync(stable, {throwIfNoEntry:false});
+  let stat;
+  try { stat = fs.lstatSync(stable, {throwIfNoEntry:false}); }
+  catch (error) {
+    if (errorCode(error) === 'ENOTDIR') return 'missing';
+    throw error;
+  }
   if (!stat) return 'missing';
-  const real = canonicalRealpath(stable);
+  let real = '';
+  try { real = fs.realpathSync.native(stable); }
+  catch (error) {
+    if (!['ENOENT','ENOTDIR','ELOOP'].includes(errorCode(error) || '')) throw error;
+  }
   if (real === canonicalRealpath(root)) return 'ok';
   if (stat.isSymbolicLink()) return real ? 'mismatch' : 'broken';
   return stat.isDirectory() ? inspectShims(stable,root) : 'invalid';
@@ -143,12 +159,16 @@ function errorCode(error) {
 export function ensureStablePluginRoot(root, stable, platform = process.platform) {
   const target = canonicalRealpath(root);
   if (!isValidPluginRoot(target, platform)) throw Error('Invalid plugin target');
-  if (target === canonicalRealpath(stable)) {
-    if (platform === 'win32') ensureWindowsShim(stable);
+  // Let the OS follow symlinks before interpreting a subsequent '..'.
+  const parent = path.dirname(stable);
+  fs.mkdirSync(parent, {recursive:true, mode:0o700});
+  const realParent = fs.realpathSync.native(parent);
+  const stablePath = path.join(realParent, path.basename(stable));
+  const publishShim = platform === 'win32' ? prepareWindowsShim(stablePath) : undefined;
+  if (target === canonicalRealpath(stablePath)) {
+    publishShim?.();
     return;
   }
-  const realParent = checkDirectory(path.dirname(stable), true);
-  const stablePath = path.join(realParent, path.basename(stable));
   const current = fs.lstatSync(stablePath, {throwIfNoEntry:false});
   if (current?.isDirectory() && platform !== 'win32' && ['ok','shim'].includes(inspectShims(stablePath,target,true))) return;
   if (current && !current.isSymbolicLink()) throw Error('Unowned stable path');
@@ -166,7 +186,7 @@ export function ensureStablePluginRoot(root, stable, platform = process.platform
       try { fs.renameSync(link,stablePath); }
       catch (replacement) { fs.renameSync(old,stablePath); throw replacement; }
     }
-    if (platform === 'win32') ensureWindowsShim(stablePath);
+    publishShim?.();
   } finally { fs.rmSync(staging, {recursive:true, force:true}); }
 }
 
@@ -195,7 +215,8 @@ export function repair(args, env = process.env) {
     try {
       ensureStablePluginRoot(plugin_root, stable_root);
       status = stableStatus(plugin_root,stable_root,host);
-      if (record(entry, env.OCTOPUS_INSTALL_STATE_FILE || path.join(homeDir(env), '.claude-octopus/install-state.json'))) result = 'state-write-failed';
+      if (!['ok','shim'].includes(status)) result = 'failed';
+      else if (record(entry, env.OCTOPUS_INSTALL_STATE_FILE || path.join(homeDir(env), '.claude-octopus/install-state.json'))) result = 'state-write-failed';
     } catch { result = 'failed'; }
   }
   if (args.includes('--json')) console.log(JSON.stringify({schema:1,mode,plugin_root,stable_root,status,action,result}));
@@ -257,15 +278,33 @@ export function cacheCheck(args, env = process.env) {
 export function windowsShim(stableName) {
   if (!stableName || /[\\/:"<>|?*\x00-\x1f]/.test(stableName)) throw Error('Invalid stable directory name');
   const name = stableName.replaceAll('%','%%');
-  return '@echo off\r\nsetlocal DisableDelayedExpansion\r\nnode "%~dp0' + name + '\\runtime\\cli.mjs" %*\r\nexit /b %ERRORLEVEL%\r\n';
+  return '@echo off\r\nsetlocal DisableDelayedExpansion\r\nset "ERRORLEVEL="\r\nnode "%~dp0' + name + '\\runtime\\cli.mjs" %*\r\nexit /b %ERRORLEVEL%\r\n';
 }
 
 /** @param {string} stable */
-function ensureWindowsShim(stable) {
-  const file = path.join(path.dirname(stable),'octopus.cmd');
+function prepareWindowsShim(stable) {
+  const parent = path.dirname(stable);
+  const file = path.join(parent,'octopus.cmd');
   const content = windowsShim(path.basename(stable));
-  try { fs.writeFileSync(file,content,{flag:'wx'}); }
-  catch (error) {
-    if (errorCode(error) !== 'EEXIST' || !fs.lstatSync(file).isFile() || fs.readFileSync(file,'utf8') !== content) throw error;
+  const existing = fs.lstatSync(file, {throwIfNoEntry:false});
+  if (existing) {
+    if (!existing.isFile()) throw Error('Unowned Windows launcher');
+    const previous = fs.readFileSync(file,'utf8');
+    if (previous === content) return;
+    const name = /node "%~dp0([^\\\r\n]+)\\runtime\\cli\.mjs"/.exec(previous)?.[1];
+    if (!name) throw Error('Unowned Windows launcher');
+    const expected = windowsShim(name.replaceAll('%%','%'));
+    if (previous !== expected && previous !== expected.replace('set "ERRORLEVEL="\r\n','')) {
+      throw Error('Unowned Windows launcher');
+    }
   }
+  return () => {
+    const tmp = fs.mkdtempSync(path.join(parent,'.octo-cmd.'));
+    try {
+      const staged = path.join(tmp,'octopus.cmd');
+      fs.writeFileSync(staged, content, {flag:'wx'});
+      if (existing) fs.renameSync(staged,file);
+      else fs.linkSync(staged,file);
+    } finally { fs.rmSync(tmp,{recursive:true,force:true}); }
+  };
 }

@@ -2,7 +2,7 @@
 import path from 'node:path';
 import fs from 'node:fs';
 import {canonicalRealpath, detectHostRuntime, installedRoot} from './host-runtime.mjs';
-import {profile, normalizeProfile, version} from './config.mjs';
+import {profile, hookProfile, version} from './config.mjs';
 import {homeDir} from './platform.mjs';
 import {readJson, updateJson} from './json-store.mjs';
 
@@ -15,7 +15,7 @@ export function snapshot(env = process.env) {
   return {host, plugin_version: version(root), plugin_root: root,
     stable_root: env.OCTOPUS_STABLE_PLUGIN_ROOT || path.join(homeDir(env), '.claude-octopus/plugin'),
     install_scope: env.OCTOPUS_INSTALL_SCOPE || 'user', context_profile: context,
-    hook_profile: normalizeProfile(env.OCTOPUS_HOOK_PROFILE || context)};
+    hook_profile: hookProfile(env)};
 }
 
 /** @param {unknown} value */

@@ -79,30 +79,58 @@ export function readJson(file, options = {}) {
   } finally { fs.closeSync(fd); }
 }
 
-/** @param {string} lock */
-function reclaim(lock) {
-  const stat = fs.lstatSync(lock, {throwIfNoEntry: false});
-  if (!stat) return;
-  if (!stat.isDirectory()) throw Error('Unsafe lock: ' + lock);
-  const prefix = 'owner-' + hostname + '-';
+const ownerPrefix = 'owner-' + hostname + '-';
+
+/** @param {string} lock @param {string} owner */
+function takeOver(lock, owner) {
   try {
-    for (const owner of fs.readdirSync(lock)) {
-      if (!owner.startsWith(prefix)) continue;
-      const pid = owner.slice(prefix.length);
-      if (!/^[1-9][0-9]*$/.test(pid)) continue;
-      try { process.kill(Number(pid), 0); }
-      catch (error) {
-        if (errorCode(error) !== 'ESRCH') continue;
-        fs.rmdirSync(path.join(lock, owner));
-        fs.rmdirSync(lock);
+    if (!fs.lstatSync(lock).isDirectory()) throw Error('Unsafe lock: ' + lock);
+    const entries = fs.readdirSync(lock);
+    if (entries.length !== 1 || !entries[0].startsWith(ownerPrefix)) return false;
+    const stale = entries[0];
+    const match = /^([1-9][0-9]*)(?:-[a-f0-9-]{36})?$/.exec(stale.slice(ownerPrefix.length));
+    if (!match) return false;
+    try { process.kill(Number(match[1]), 0); return false; }
+    catch (error) { if (errorCode(error) !== 'ESRCH') return false; }
+    // Claim the exact dead owner's entry. Renaming the whole lock here could
+    // steal a successor's lock if another reclaimer won while we were paused.
+    fs.renameSync(path.join(lock, stale), path.join(lock, owner));
+    return true;
+  } catch (error) {
+    if (errorCode(error) === 'ENOENT') return false;
+    throw error;
+  }
+}
+
+/** @param {string} lock */
+function acquire(lock) {
+  const owner = ownerPrefix + process.pid + '-' + randomUUID();
+  const staging = fs.mkdtempSync(lock + '.stage.');
+  try {
+    fs.mkdirSync(path.join(staging, owner));
+    for (let attempt = 0; ; attempt++) {
+      try {
+        // POSIX rename replaces a legacy empty directory atomically, but
+        // cannot replace a published lock containing its owner.
+        fs.renameSync(staging, lock);
         return;
+      } catch (error) {
+        const code = errorCode(error);
+        if (!code || !['EEXIST','ENOTEMPTY','EPERM','EACCES'].includes(code)) throw error;
+        if (process.platform === 'win32') {
+          // Windows cannot replace even an empty directory. This operation
+          // itself checks emptiness atomically, without a preceding stat.
+          try { fs.rmdirSync(lock); continue; }
+          catch (failure) {
+            if (!['ENOTEMPTY','EEXIST','ENOENT'].includes(errorCode(failure) || '')) throw failure;
+          }
+        }
+        if (takeOver(lock, owner)) return;
+        if (attempt >= 100) throw Object.assign(Error('JSON store is locked'), {exitCode: 6});
+        Atomics.wait(pause, 0, 0, 20);
       }
     }
-    if (Date.now() - stat.mtimeMs > 300000) fs.rmdirSync(lock);
-  } catch (error) {
-    const code = errorCode(error);
-    if (!code || !['ENOENT', 'ENOTEMPTY', 'EEXIST'].includes(code)) throw error;
-  }
+  } finally { fs.rmSync(staging, {recursive:true, force:true}); }
 }
 
 /**
@@ -115,21 +143,9 @@ export function updateJson(file, change, io = fs, options = {}) {
   const boundary = options.boundary || '';
   const target = checkPath(file, true, boundary);
   const lock = target + '.lock';
-  const owner = path.join(lock, 'owner-' + hostname + '-' + process.pid);
-  for (let attempt = 0; ; attempt++) {
-    try { fs.mkdirSync(lock, {mode: 0o700}); break; }
-    catch (error) {
-      if (errorCode(error) !== 'EEXIST') throw error;
-      if (attempt >= 100) throw Object.assign(Error('JSON store is locked'), {exitCode: 6});
-      reclaim(lock);
-      Atomics.wait(pause, 0, 0, 20);
-    }
-  }
-  let owned = false;
   let temp = '';
+  acquire(lock);
   try {
-    fs.mkdirSync(owner);
-    owned = true;
     let previous;
     try { previous = readJson(target, options); }
     catch (error) { if (errorCode(error) !== 'ENOENT') throw error; }
@@ -153,8 +169,9 @@ export function updateJson(file, change, io = fs, options = {}) {
   } finally {
     try { if (temp) fs.unlinkSync(temp); }
     finally {
-      if (owned) fs.rmdirSync(owner);
-      fs.rmdirSync(lock);
+      const retired = lock + '.reclaim.' + process.pid + '.' + randomUUID();
+      fs.renameSync(lock, retired);
+      fs.rmSync(retired, {recursive:true, force:true});
     }
   }
 }
