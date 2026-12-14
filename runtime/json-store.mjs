@@ -80,6 +80,7 @@ export function readJson(file, options = {}) {
 }
 
 const ownerPrefix = 'owner-' + hostname + '-';
+const staleEmptyLockMs = 300_000;
 
 /** @param {string} lock @param {string} owner */
 function takeOver(lock, owner) {
@@ -103,34 +104,57 @@ function takeOver(lock, owner) {
 }
 
 /** @param {string} lock */
-function acquire(lock) {
-  const owner = ownerPrefix + process.pid + '-' + randomUUID();
-  const staging = fs.mkdtempSync(lock + '.stage.');
-  try {
-    fs.mkdirSync(path.join(staging, owner));
-    for (let attempt = 0; ; attempt++) {
-      try {
-        // POSIX rename replaces a legacy empty directory atomically, but
-        // cannot replace a published lock containing its owner.
-        fs.renameSync(staging, lock);
-        return;
-      } catch (error) {
-        const code = errorCode(error);
-        if (!code || !['EEXIST','ENOTEMPTY','EPERM','EACCES'].includes(code)) throw error;
-        if (process.platform === 'win32') {
-          // Windows cannot replace even an empty directory. This operation
-          // itself checks emptiness atomically, without a preceding stat.
-          try { fs.rmdirSync(lock); continue; }
-          catch (failure) {
-            if (!['ENOTEMPTY','EEXIST','ENOENT'].includes(errorCode(failure) || '')) throw failure;
-          }
-        }
-        if (takeOver(lock, owner)) return;
-        if (attempt >= 100) throw Object.assign(Error('JSON store is locked'), {exitCode: 6});
-        Atomics.wait(pause, 0, 0, 20);
+function reclaimStaleEmpty(lock) {
+  const guard = lock + '.reclaim';
+  try { fs.mkdirSync(guard, {mode: 0o700}); }
+  catch (error) {
+    if (errorCode(error) !== 'EEXIST') throw error;
+    try {
+      const stat = fs.lstatSync(guard);
+      if (stat.isDirectory() && Date.now() - stat.mtimeMs > staleEmptyLockMs) {
+        fs.rmdirSync(guard);
       }
+    } catch {}
+    return false;
+  }
+  try {
+    const stat = fs.lstatSync(lock, {throwIfNoEntry: false});
+    if (!stat) return true;
+    if (!stat.isDirectory()) throw Error('Unsafe lock: ' + lock);
+    if (Date.now() - stat.mtimeMs <= staleEmptyLockMs) return false;
+    if (fs.readdirSync(lock).length !== 0) return false;
+    fs.rmdirSync(lock);
+    return true;
+  } catch (error) {
+    if (['ENOENT', 'ENOTEMPTY', 'EEXIST'].includes(errorCode(error) || '')) return false;
+    throw error;
+  } finally {
+    try { fs.rmdirSync(guard); } catch {}
+  }
+}
+
+/** @param {string} lock */
+function acquire(lock) {
+  // Match Bash _octo_lifecycle_lock's owner-<host>-<pid> name so both runtimes
+  // can reclaim each other's crashed locks without stealing an in-progress lock.
+  const owner = ownerPrefix + process.pid;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      fs.mkdirSync(lock, {mode: 0o700});
+      try { fs.mkdirSync(path.join(lock, owner), {mode: 0o700}); }
+      catch (error) {
+        try { fs.rmdirSync(lock); } catch {}
+        throw error;
+      }
+      return;
+    } catch (error) {
+      if (errorCode(error) !== 'EEXIST') throw error;
+      if (takeOver(lock, owner)) return;
+      if (reclaimStaleEmpty(lock)) continue;
+      if (attempt >= 100) throw Object.assign(Error('JSON store is locked'), {exitCode: 6});
+      Atomics.wait(pause, 0, 0, 20);
     }
-  } finally { fs.rmSync(staging, {recursive:true, force:true}); }
+  }
 }
 
 /**

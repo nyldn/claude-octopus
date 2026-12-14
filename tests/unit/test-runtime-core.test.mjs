@@ -327,21 +327,35 @@ test('version fails visibly for broken manifests while diagnostics keep working'
   }
 });
 
-test('lock publication replaces empty locks and preserves occupied directories', t => {
+test('live empty locks are not stolen, stale empty locks reclaim, and Bash reclaims dead Node owners', {skip: !test.mock?.method}, t => {
   const dir = fixture(t);
   const file = path.join(dir,'value');
   const lock = file + '.lock';
   fs.mkdirSync(lock);
+  t.mock.method(Atomics,'wait',() => 'ok');
+  // Fresh empty lock mimics Bash _octo_lifecycle_lock between mkdir(lock) and mkdir(owner).
+  assert.throws(() => updateJson(file,() => 1),{exitCode:6});
+  assert.equal(fs.readdirSync(lock).length,0);
+  // Once older than 300s, serialized empty-lock reclaim recovers safely.
+  const staleTime = new Date(Date.now() - 310_000);
+  fs.utimesSync(lock,staleTime,staleTime);
+  let observedOwner = '';
   updateJson(file,() => {
-    const [owner] = fs.readdirSync(lock);
-    assert.match(owner,/^owner-/);
-    const contender = path.join(dir,'contender');
-    fs.mkdirSync(path.join(contender,'entry'),{recursive:true});
-    assert.throws(() => fs.renameSync(contender,lock),{code:/^(EEXIST|ENOTEMPTY|EPERM|EACCES)$/});
-    assert.deepEqual(fs.readdirSync(lock),[owner]);
+    const entries = fs.readdirSync(lock);
+    assert.equal(entries.length,1);
+    observedOwner = entries[0];
+    assert.match(observedOwner,/^owner-[A-Za-z0-9._-]+-[1-9][0-9]*$/);
     return 1;
   });
   assert.equal(readJson(file),1);
+  // Dead Node owner name (no UUID suffix) is reclaimable by Bash _octo_lifecycle_reclaim.
+  const host = os.hostname().replace(/[^A-Za-z0-9._-]/g,'_');
+  fs.mkdirSync(path.join(lock,'owner-' + host + '-2147483647'),{recursive:true});
+  const bashReclaim = spawnSync('bash',['-c',
+    'source scripts/lib/lifecycle.sh; _octo_lifecycle_reclaim "$1" "$2"','_',lock,host],
+    {cwd:installedRoot,encoding:'utf8'});
+  assert.equal(bashReclaim.status,0,bashReclaim.stderr);
+  assert.equal(fs.existsSync(lock),false);
 });
 
 test('a delayed stale-owner takeover cannot retire a successor', {skip: !test.mock?.method}, t => {
@@ -403,6 +417,28 @@ test("Bash and Node can repair each other's wrappers with embedded tilde", t => 
   assert.equal(fs.readFileSync(script,'utf8'),content);
   fs.writeFileSync(script,content.replace('a~b','a;echo bad'));
   assert.equal(stableStatus(root,stable,'claude'),'invalid');
+});
+
+test('Node recognizes Bash 3.2 wrappers with unescaped tilde after colon or equals', t => {
+  const dir = fixture(t);
+  for (const name of ['a:~b','a=~b']) {
+    const root = path.join(fs.realpathSync(dir),name);
+    fs.mkdirSync(path.join(root,'scripts'),{recursive:true});
+    fs.mkdirSync(path.join(root,'.claude-plugin'));
+    fs.writeFileSync(path.join(root,'.claude-plugin/plugin.json'),'{"version":"1","skills":"."}');
+    for (const file of ['orchestrate.sh','install-deps.sh']) {
+      fs.writeFileSync(path.join(root,'scripts',file),'#!/bin/sh\n',{mode:0o755});
+    }
+    const stable = path.join(dir,'stable-' + name.replace(/[^a-z]/g,''));
+    fs.mkdirSync(path.join(stable,'scripts'),{recursive:true});
+    for (const file of ['orchestrate.sh','install-deps.sh']) {
+      fs.writeFileSync(path.join(stable,'scripts',file),
+        '#!/usr/bin/env bash\nexec ' + path.join(root,'scripts',file) + ' "$@"\n',{mode:0o755});
+    }
+    assert.equal(stableStatus(root,stable,'claude'),'shim');
+    ensureStablePluginRoot(root,stable);
+    assert.equal(stableStatus(root,stable,'claude'),'shim');
+  }
 });
 
 test('stable paths follow parent symlinks before dot-dot for links and shims', t => {

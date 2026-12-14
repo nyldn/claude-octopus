@@ -69,11 +69,16 @@ const shimScripts = ['scripts/orchestrate.sh','scripts/install-deps.sh','scripts
   'scripts/octo-state.sh','scripts/agent-registry.sh','scripts/reactions.sh','scripts/migrate-todos.sh',
   'scripts/claude-mem-bridge.sh'];
 
-/** @param {string} source @param {boolean} [legacy] */
-function bashWrapper(source, legacy = false) {
+/** @param {string} source @param {'canonical' | 'bash32' | 'legacy'} [mode] */
+function bashWrapper(source, mode = 'canonical') {
   if (/[\x00-\x1f\x7f]/.test(source)) throw Error('Unsupported wrapper path');
-  // Bash printf %q leaves embedded # and ~ alone, except ~ after : or =.
-  const escape = legacy ? /[^a-zA-Z0-9_./+=:@%-]/g : /[^a-zA-Z0-9_./+=:@%#~\u0080-\uffff-]|(?<=[:=])~/g;
+  // Bash 5 printf %q leaves embedded # and ~ alone, except ~ after : or =.
+  // Bash 3.2 printf %q also leaves ~ unescaped after : or =.
+  const escape = mode === 'legacy'
+    ? /[^a-zA-Z0-9_./+=:@%-]/g
+    : mode === 'bash32'
+      ? /[^a-zA-Z0-9_./+=:@%#~\u0080-\uffff-]/g
+      : /[^a-zA-Z0-9_./+=:@%#~\u0080-\uffff-]|(?<=[:=])~/g;
   const quoted = source.replace(escape, character => '\\' + character);
   return '#!/usr/bin/env bash\nexec ' + quoted + ' "$@"\n';
 }
@@ -106,8 +111,9 @@ function inspectShims(stable, root, apply = false) {
       const source = match?.[1].replace(/\\(.)/g,'$1');
       if (!source?.startsWith('/') || !source.endsWith('/' + rel)) return 'invalid';
       const canonical = bashWrapper(source) === content;
-      if (!canonical && bashWrapper(source, true) !== content) return 'invalid';
-      if (canonical && source === src && original?.isFile()) {
+      const bash32 = !canonical && bashWrapper(source, 'bash32') === content;
+      if (!canonical && !bash32 && bashWrapper(source, 'legacy') !== content) return 'invalid';
+      if ((canonical || bash32) && source === src && original?.isFile()) {
         try { fs.accessSync(dst, fs.constants.X_OK); continue; }
         catch (error) { if (errorCode(error) !== 'EACCES') throw error; }
       }
