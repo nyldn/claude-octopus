@@ -592,7 +592,7 @@ adapt_host_context_for_portable() {
         -e 's/Claude \(Sonnet\)/current host model/g' \
         -e 's/counting Claude as always available/using only providers returned by readiness checks/g' \
         -e 's@^This skill is an alias for `sys-configure`\. When triggered, invoke the setup command directly\.@This skill delegates configuration to `${DROID_PLUGIN_ROOT}/commands/octo-setup.md` when running in Factory Droid, or `commands/setup.md` otherwise. Read and follow that workflow; do not invoke this skill recursively.@' \
-        -e 's@^\*\*Action:\*\* Run `sys-configure`.*@**Action:** Ensure the verified `OCTO_ROOT` contains `scripts/helpers/setup-state.py` and `scripts/helpers/readiness-contract.py` (and when `DROID_PLUGIN_ROOT` is set, supports Factory receipts in both helpers, skipping older runtimes that lack Factory receipt support), export `OCTOPUS_PLUGIN_ROOT="${OCTO_ROOT:?}"`, then if `DROID_PLUGIN_ROOT` is set, read `${DROID_PLUGIN_ROOT}/commands/octo-setup.md`; otherwise read `${OCTO_ROOT}/commands/setup.md`, and follow the interactive setup wizard for the requested configuration:@' \
+        -e 's@^\*\*Action:\*\* Run `sys-configure`.*@**Action:** Ensure the verified `OCTO_ROOT` contains `scripts/helpers/setup-state.py` and `scripts/helpers/readiness-contract.py`. When `DROID_PLUGIN_ROOT` is set, check Factory receipt support only in `scripts/helpers/setup-state.py` while selecting each candidate, and skip a candidate that lacks it. Then export `OCTOPUS_PLUGIN_ROOT="${OCTO_ROOT:?}"`, then if `DROID_PLUGIN_ROOT` is set, read `${DROID_PLUGIN_ROOT}/commands/octo-setup.md`; otherwise read `${OCTO_ROOT}/commands/setup.md`, and follow the interactive setup wizard for the requested configuration:@' \
         -e 's@`\$\{OCTO_ROOT:-\$\{CLAUDE_PLUGIN_ROOT:-\$\{CODEX_PLUGIN_ROOT:-\$\{HOME\}/\.claude-octopus/plugin\}\}\}/commands/setup\.md`@the selected setup command (`${DROID_PLUGIN_ROOT}/commands/octo-setup.md` when `DROID_PLUGIN_ROOT` is set, otherwise `${OCTO_ROOT}/commands/setup.md`)@g' \
         -e 's@WORKFLOW_STATE_FILE="\$\(octopus state-path\)"@WORKFLOW_STATE_FILE="$("${OCTO_ROOT}/bin/octopus" state-path)"@g' \
         -e 's/if \[\[ -n "\$\{PLAN_MODE_ACTIVE\}" \]\] \|\| claude-code plan status 2>\/dev\/null \| grep -q "active"; then/if [[ -n "${PLAN_MODE_ACTIVE:-}" ]]; then/g'
@@ -880,7 +880,7 @@ _octo_refine_root_ok() {
      -f "$d/scripts/refinement-judge.sh" && -x "$d/scripts/refinement-judge.sh" ]] || return 1
   _octo_refine_manifest_ok "$d" || return 1
   for c in scripts/state-manager.sh scripts/refinement-pair.py scripts/refinement-score.py scripts/refinement-run.py \
-    scripts/helpers/preflight.sh scripts/helpers/refinement-admission.sh \
+    scripts/helpers/preflight.sh scripts/helpers/ollama-pull-guard.lib.sh scripts/helpers/refinement-admission.sh \
     scripts/helpers/refinement-input-boundary.py scripts/helpers/refinement-codex-policy.py \
     scripts/lib/json-contract.sh scripts/lib/dispatch.sh \
     scripts/lib/preflight.sh scripts/lib/provider-policy.sh \
@@ -923,7 +923,7 @@ if [[ -z "$OCTO_ROOT_PICK" ]] && _abs="$(_octo_refine_canon "$cand")" && _octo_r
   OCTO_ROOT_PICK="$_abs"
 fi
 if [[ -z "$OCTO_ROOT_PICK" ]] && command -v octopus >/dev/null 2>&1; then
-  if cand="$(octopus root 2>/dev/null)" && _abs="$(_octo_refine_canon "$cand")" && _octo_refine_root_ok "$_abs"; then OCTO_ROOT_PICK="$_abs"; fi
+  if cand="$(OCTOPUS_PLUGIN_ROOT= octopus root 2>/dev/null)" && _abs="$(_octo_refine_canon "$cand")" && _octo_refine_root_ok "$_abs"; then OCTO_ROOT_PICK="$_abs"; fi
 fi
 if [[ -z "$OCTO_ROOT_PICK" ]] && _abs="$(_octo_refine_canon "${HOME:-/dev/null}/.claude-octopus/plugin")" && _octo_refine_root_ok "$_abs"; then
   OCTO_ROOT_PICK="$_abs"
@@ -1033,7 +1033,7 @@ if [[ -z "$OCTO_ROOT_PICK" ]] && _abs="$(_octo_discover_canon "$cand")" && _octo
   OCTO_ROOT_PICK="$_abs"
 fi
 if [[ -z "$OCTO_ROOT_PICK" ]] && command -v octopus >/dev/null 2>&1; then
-  if cand="$(octopus root 2>/dev/null)" && _abs="$(_octo_discover_canon "$cand")" && _octo_discover_root_ok "$_abs"; then OCTO_ROOT_PICK="$_abs"; fi
+  if cand="$(OCTOPUS_PLUGIN_ROOT= octopus root 2>/dev/null)" && _abs="$(_octo_discover_canon "$cand")" && _octo_discover_root_ok "$_abs"; then OCTO_ROOT_PICK="$_abs"; fi
 fi
 if [[ -z "$OCTO_ROOT_PICK" ]] && _abs="$(_octo_discover_canon "${HOME:-/dev/null}/.claude-octopus/plugin")" && _octo_discover_root_ok "$_abs"; then
   OCTO_ROOT_PICK="$_abs"
@@ -1191,7 +1191,7 @@ if flow_dev.is_file():
         '  _octo_fb_root="$_octo_abs"\n'
         'fi\n'
         'if [[ -z "$_octo_fb_root" ]] && command -v octopus >/dev/null 2>&1; then\n'
-        '  if _octo_cand="$(octopus root 2>/dev/null)" && _octo_abs="$(_octo_fb_canon "$_octo_cand")" && _octo_fb_root_ok "$_octo_abs"; then _octo_fb_root="$_octo_abs"; fi\n'
+        '  if _octo_cand="$(OCTOPUS_PLUGIN_ROOT= octopus root 2>/dev/null)" && _octo_abs="$(_octo_fb_canon "$_octo_cand")" && _octo_fb_root_ok "$_octo_abs"; then _octo_fb_root="$_octo_abs"; fi\n'
         'fi\n'
         'if [[ -z "$_octo_fb_root" ]] && _octo_abs="$(_octo_fb_canon "${HOME:-/dev/null}/.claude-octopus/plugin")" && _octo_fb_root_ok "$_octo_abs"; then\n'
         '  _octo_fb_root="$_octo_abs"\n'
@@ -1316,6 +1316,7 @@ if doc_path.is_file():
         '  elif command -v python3 >/dev/null 2>&1; then\n'
         '    python3 -I -c \'import json,sys; d=json.load(open(sys.argv[1],encoding="utf-8")); sys.exit(0 if isinstance(d,dict) and d.get("name")=="octo" else 1)\' "$m" >/dev/null 2>&1\n'
         '  else\n'
+        '    _octo_doc_no_parser=1\n'
         '    return 1\n'
         '  fi\n'
         '}\n'
@@ -1331,7 +1332,7 @@ if doc_path.is_file():
         '    scripts/lib/plugin-root.sh scripts/lib/hook-activation.sh \\\n'
         '    scripts/lib/providers.sh scripts/lib/workflows.sh \\\n'
         '    scripts/lib/model-resolver.sh scripts/lib/cursor-agent.sh \\\n'
-        '    scripts/lib/doctor.sh scripts/lib/agent-spec.sh scripts/lib/api-route.sh \\\n'
+        '    scripts/doctor.sh scripts/lib/doctor.sh scripts/lib/agent-spec.sh scripts/lib/api-route.sh \\\n'
         '    scripts/lib/atlascloud.sh scripts/lib/cheaperinference.sh \\\n'
         '    scripts/lib/command-argv.sh scripts/lib/cost.sh scripts/lib/heartbeat.sh \\\n'
         '    scripts/lib/json-contract.sh scripts/lib/keenable.sh \\\n'
@@ -1340,12 +1341,12 @@ if doc_path.is_file():
         '    scripts/lib/provider-failure.sh scripts/lib/provider-policy.sh \\\n'
         '    scripts/lib/provider-registry.sh scripts/lib/result-file.sh \\\n'
         '    scripts/lib/run-contract.sh scripts/lib/secure.sh scripts/lib/uberllm.sh \\\n'
-        '    scripts/lib/usage-help.sh scripts/lib/utils.sh \\\n'
-        '    scripts/lib/feature-scheduler.sh scripts/lib/feature-tasks.sh; do\n'
+        '    scripts/lib/usage-help.sh scripts/lib/utils.sh; do\n'
         '    [[ -f "$d/$c" && -r "$d/$c" ]] || return 1\n'
         '  done\n'
         '}\n'
         'OCTO_PLUGIN_ROOT=""\n'
+        '_octo_doc_no_parser=0\n'
         'for _octo_cand in "${OCTOPUS_PLUGIN_ROOT:-}" "${OCTO_ROOT:-}" "${CLAUDE_PLUGIN_ROOT:-}"; do\n'
         '  if _octo_abs="$(_octo_doc_canon "$_octo_cand")" && _octo_doc_root_ok "$_octo_abs"; then OCTO_PLUGIN_ROOT="$_octo_abs"; break; fi\n'
         'done\n'
@@ -1359,7 +1360,7 @@ if doc_path.is_file():
         '  OCTO_PLUGIN_ROOT="$_octo_abs"\n'
         'fi\n'
         'if [[ -z "$OCTO_PLUGIN_ROOT" ]] && command -v octopus >/dev/null 2>&1; then\n'
-        '  if _octo_cand="$(octopus root 2>/dev/null)" && _octo_abs="$(_octo_doc_canon "$_octo_cand")" && _octo_doc_root_ok "$_octo_abs"; then OCTO_PLUGIN_ROOT="$_octo_abs"; fi\n'
+        '  if _octo_cand="$(OCTOPUS_PLUGIN_ROOT= octopus root 2>/dev/null)" && _octo_abs="$(_octo_doc_canon "$_octo_cand")" && _octo_doc_root_ok "$_octo_abs"; then OCTO_PLUGIN_ROOT="$_octo_abs"; fi\n'
         'fi\n'
         'if [[ -z "$OCTO_PLUGIN_ROOT" ]] && _octo_abs="$(_octo_doc_canon "${HOME:-/dev/null}/.claude-octopus/plugin")" && _octo_doc_root_ok "$_octo_abs"; then\n'
         '  OCTO_PLUGIN_ROOT="$_octo_abs"\n'
@@ -1374,7 +1375,11 @@ if doc_path.is_file():
         '  done\n'
         'fi\n'
         'if [[ -z "$OCTO_PLUGIN_ROOT" || ! -x "$OCTO_PLUGIN_ROOT/scripts/orchestrate.sh" ]]; then\n'
-        '  echo "Claude Octopus plugin root not found. Reinstall the octo plugin, then retry doctor diagnostics." >&2\n'
+        '  if [[ "$_octo_doc_no_parser" == 1 ]]; then\n'
+        '    echo "Claude Octopus requires jq or python3 to verify the plugin manifest. Install jq or python3, then retry doctor diagnostics." >&2\n'
+        '  else\n'
+        '    echo "Claude Octopus plugin root not found. Reinstall the octo plugin, then retry doctor diagnostics." >&2\n'
+        '  fi\n'
         '  exit 1\n'
         'fi\n'
         'OCTO_ROOT="$OCTO_PLUGIN_ROOT"\n'
@@ -1534,7 +1539,10 @@ main() {
 
     # Refuse symlinked output directories before cleaning, writing, or checking.
     local out_root
-    for out_root in "$NATIVE_OUTPUT_DIR" "$OUTPUT_DIR" "$PORTABLE_OUTPUT_DIR"; do
+    local -a out_roots=("$NATIVE_OUTPUT_DIR")
+    $build_codex && out_roots+=("$OUTPUT_DIR")
+    $build_portable && out_roots+=("$PORTABLE_OUTPUT_DIR")
+    for out_root in "${out_roots[@]}"; do
         if [[ -L "$out_root" ]]; then
             printf 'error: refusing symlinked output directory: %s\n' "$out_root" >&2
             return 1

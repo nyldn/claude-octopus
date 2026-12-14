@@ -31,17 +31,17 @@ made a choice.
 ```bash
 _octo_incoming_root="${OCTO_ROOT:-}"
 OCTO_ROOT=""
-# A host root without a complete runtime (such as a hook-free Droid package) falls through.
-for _octo_cand in "${OCTOPUS_PLUGIN_ROOT:-}" "$_octo_incoming_root" "${CODEX_PLUGIN_ROOT:-}" "$(_r=; command -v octopus >/dev/null 2>&1 && _r=$(octopus root 2>/dev/null) || _r=; printf %s "$_r")" "${HOME}/.claude-octopus/plugin"; do
-  if [[ -n "$_octo_cand" ]] && test -f "$_octo_cand/scripts/orchestrate.sh" && test -x "$_octo_cand/scripts/orchestrate.sh" && test -f "$_octo_cand/scripts/helpers/preflight.sh" && test -r "$_octo_cand/scripts/helpers/preflight.sh"; then
+# A host root without a complete Factory-capable runtime (such as a hook-free Droid package or an older checkout) falls through.
+for _octo_cand in "${OCTOPUS_PLUGIN_ROOT:-}" "$_octo_incoming_root" "${CODEX_PLUGIN_ROOT:-}" "$(_r=; command -v octopus >/dev/null 2>&1 && _r=$(OCTOPUS_PLUGIN_ROOT= octopus root 2>/dev/null) || _r=; printf %s "$_r")" "${HOME}/.claude-octopus/plugin"; do
+  if [[ -n "$_octo_cand" ]] && test -f "$_octo_cand/scripts/orchestrate.sh" && test -x "$_octo_cand/scripts/orchestrate.sh" && test -f "$_octo_cand/scripts/helpers/preflight.sh" && test -r "$_octo_cand/scripts/helpers/preflight.sh" && test -f "$_octo_cand/scripts/helpers/setup-state.py" && test -r "$_octo_cand/scripts/helpers/setup-state.py" && test -f "$_octo_cand/scripts/helpers/readiness-contract.py" && test -r "$_octo_cand/scripts/helpers/readiness-contract.py" && grep -Fq '"factory"' "$_octo_cand/scripts/helpers/setup-state.py"; then
     OCTO_ROOT="$_octo_cand"
     break
   fi
 done
 if [[ -z "$OCTO_ROOT" ]]; then
-  OCTO_ROOT="$(find "${HOME}/.claude/plugins/cache" "${HOME}/Library/Application Support/Claude" "${LOCALAPPDATA:-/dev/null}/Claude" "${XDG_DATA_HOME:-${HOME}/.local/share}/Claude" -maxdepth 8 -path '*/nyldn-plugins/octo/*/scripts/orchestrate.sh' -type f 2>/dev/null | while IFS= read -r _f; do _d="${_f%/scripts/orchestrate.sh}"; if test -x "$_f" && test -f "$_d/scripts/helpers/preflight.sh" && test -r "$_d/scripts/helpers/preflight.sh"; then printf %s "$_d"; break; fi; done)"
+  OCTO_ROOT="$(find "${HOME}/.claude/plugins/cache" "${HOME}/Library/Application Support/Claude" "${LOCALAPPDATA:-/dev/null}/Claude" "${XDG_DATA_HOME:-${HOME}/.local/share}/Claude" -maxdepth 8 -path '*/nyldn-plugins/octo/*/scripts/orchestrate.sh' -type f 2>/dev/null | while IFS= read -r _f; do _d="${_f%/scripts/orchestrate.sh}"; if test -x "$_f" && test -f "$_d/scripts/helpers/preflight.sh" && test -r "$_d/scripts/helpers/preflight.sh" && test -f "$_d/scripts/helpers/setup-state.py" && test -r "$_d/scripts/helpers/setup-state.py" && test -f "$_d/scripts/helpers/readiness-contract.py" && test -r "$_d/scripts/helpers/readiness-contract.py" && grep -Fq '"factory"' "$_d/scripts/helpers/setup-state.py"; then printf %s "$_d"; break; fi; done)"
 fi
-[[ -f "$OCTO_ROOT/scripts/orchestrate.sh" && -x "$OCTO_ROOT/scripts/orchestrate.sh" && -f "$OCTO_ROOT/scripts/helpers/preflight.sh" && -r "$OCTO_ROOT/scripts/helpers/preflight.sh" ]] || {
+[[ -f "$OCTO_ROOT/scripts/orchestrate.sh" && -x "$OCTO_ROOT/scripts/orchestrate.sh" && -f "$OCTO_ROOT/scripts/helpers/preflight.sh" && -r "$OCTO_ROOT/scripts/helpers/preflight.sh" && -f "$OCTO_ROOT/scripts/helpers/setup-state.py" && -r "$OCTO_ROOT/scripts/helpers/setup-state.py" && -f "$OCTO_ROOT/scripts/helpers/readiness-contract.py" && -r "$OCTO_ROOT/scripts/helpers/readiness-contract.py" ]] && grep -Fq '"factory"' "$OCTO_ROOT/scripts/helpers/setup-state.py" || {
   echo "Octopus runtime not found. Install Claude Octopus at ~/.claude-octopus/plugin (or set OCTOPUS_PLUGIN_ROOT / put octopus on PATH), then run /octo-setup again."
   exit 1
 }

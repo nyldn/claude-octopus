@@ -51,7 +51,7 @@ _octo_refine_root_ok() {
      -f "$d/scripts/refinement-judge.sh" && -x "$d/scripts/refinement-judge.sh" ]] || return 1
   _octo_refine_manifest_ok "$d" || return 1
   for c in scripts/state-manager.sh scripts/refinement-pair.py scripts/refinement-score.py scripts/refinement-run.py \
-    scripts/helpers/preflight.sh scripts/helpers/refinement-admission.sh \
+    scripts/helpers/preflight.sh scripts/helpers/ollama-pull-guard.lib.sh scripts/helpers/refinement-admission.sh \
     scripts/helpers/refinement-input-boundary.py scripts/helpers/refinement-codex-policy.py \
     scripts/lib/json-contract.sh scripts/lib/dispatch.sh \
     scripts/lib/preflight.sh scripts/lib/provider-policy.sh \
@@ -94,7 +94,7 @@ if [[ -z "$OCTO_ROOT_PICK" ]] && _abs="$(_octo_refine_canon "$cand")" && _octo_r
   OCTO_ROOT_PICK="$_abs"
 fi
 if [[ -z "$OCTO_ROOT_PICK" ]] && command -v octopus >/dev/null 2>&1; then
-  if cand="$(octopus root 2>/dev/null)" && _abs="$(_octo_refine_canon "$cand")" && _octo_refine_root_ok "$_abs"; then OCTO_ROOT_PICK="$_abs"; fi
+  if cand="$(OCTOPUS_PLUGIN_ROOT= octopus root 2>/dev/null)" && _abs="$(_octo_refine_canon "$cand")" && _octo_refine_root_ok "$_abs"; then OCTO_ROOT_PICK="$_abs"; fi
 fi
 if [[ -z "$OCTO_ROOT_PICK" ]] && _abs="$(_octo_refine_canon "${HOME:-/dev/null}/.claude-octopus/plugin")" && _octo_refine_root_ok "$_abs"; then
   OCTO_ROOT_PICK="$_abs"

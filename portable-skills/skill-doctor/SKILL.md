@@ -73,6 +73,7 @@ _octo_doc_manifest_ok() {
   elif command -v python3 >/dev/null 2>&1; then
     python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1],encoding="utf-8")); sys.exit(0 if isinstance(d,dict) and d.get("name")=="octo" else 1)' "$m" >/dev/null 2>&1
   else
+    _octo_doc_no_parser=1
     return 1
   fi
 }
@@ -88,7 +89,7 @@ _octo_doc_root_ok() {
     scripts/lib/plugin-root.sh scripts/lib/hook-activation.sh \
     scripts/lib/providers.sh scripts/lib/workflows.sh \
     scripts/lib/model-resolver.sh scripts/lib/cursor-agent.sh \
-    scripts/lib/doctor.sh scripts/lib/agent-spec.sh scripts/lib/api-route.sh \
+    scripts/doctor.sh scripts/lib/doctor.sh scripts/lib/agent-spec.sh scripts/lib/api-route.sh \
     scripts/lib/atlascloud.sh scripts/lib/cheaperinference.sh \
     scripts/lib/command-argv.sh scripts/lib/cost.sh scripts/lib/heartbeat.sh \
     scripts/lib/json-contract.sh scripts/lib/keenable.sh \
@@ -97,12 +98,12 @@ _octo_doc_root_ok() {
     scripts/lib/provider-failure.sh scripts/lib/provider-policy.sh \
     scripts/lib/provider-registry.sh scripts/lib/result-file.sh \
     scripts/lib/run-contract.sh scripts/lib/secure.sh scripts/lib/uberllm.sh \
-    scripts/lib/usage-help.sh scripts/lib/utils.sh \
-    scripts/lib/feature-scheduler.sh scripts/lib/feature-tasks.sh; do
+    scripts/lib/usage-help.sh scripts/lib/utils.sh; do
     [[ -f "$d/$c" && -r "$d/$c" ]] || return 1
   done
 }
 OCTO_PLUGIN_ROOT=""
+_octo_doc_no_parser=0
 for _octo_cand in "${OCTOPUS_PLUGIN_ROOT:-}" "${OCTO_ROOT:-}" "${CLAUDE_PLUGIN_ROOT:-}"; do
   if _octo_abs="$(_octo_doc_canon "$_octo_cand")" && _octo_doc_root_ok "$_octo_abs"; then OCTO_PLUGIN_ROOT="$_octo_abs"; break; fi
 done
@@ -116,7 +117,7 @@ if [[ -z "$OCTO_PLUGIN_ROOT" ]] && _octo_abs="$(_octo_doc_canon "${CODEX_PLUGIN_
   OCTO_PLUGIN_ROOT="$_octo_abs"
 fi
 if [[ -z "$OCTO_PLUGIN_ROOT" ]] && command -v octopus >/dev/null 2>&1; then
-  if _octo_cand="$(octopus root 2>/dev/null)" && _octo_abs="$(_octo_doc_canon "$_octo_cand")" && _octo_doc_root_ok "$_octo_abs"; then OCTO_PLUGIN_ROOT="$_octo_abs"; fi
+  if _octo_cand="$(OCTOPUS_PLUGIN_ROOT= octopus root 2>/dev/null)" && _octo_abs="$(_octo_doc_canon "$_octo_cand")" && _octo_doc_root_ok "$_octo_abs"; then OCTO_PLUGIN_ROOT="$_octo_abs"; fi
 fi
 if [[ -z "$OCTO_PLUGIN_ROOT" ]] && _octo_abs="$(_octo_doc_canon "${HOME:-/dev/null}/.claude-octopus/plugin")" && _octo_doc_root_ok "$_octo_abs"; then
   OCTO_PLUGIN_ROOT="$_octo_abs"
@@ -131,7 +132,11 @@ if [[ -z "$OCTO_PLUGIN_ROOT" ]]; then
   done
 fi
 if [[ -z "$OCTO_PLUGIN_ROOT" || ! -x "$OCTO_PLUGIN_ROOT/scripts/orchestrate.sh" ]]; then
-  echo "Claude Octopus plugin root not found. Reinstall the octo plugin, then retry doctor diagnostics." >&2
+  if [[ "$_octo_doc_no_parser" == 1 ]]; then
+    echo "Claude Octopus requires jq or python3 to verify the plugin manifest. Install jq or python3, then retry doctor diagnostics." >&2
+  else
+    echo "Claude Octopus plugin root not found. Reinstall the octo plugin, then retry doctor diagnostics." >&2
+  fi
   exit 1
 fi
 OCTO_ROOT="$OCTO_PLUGIN_ROOT"

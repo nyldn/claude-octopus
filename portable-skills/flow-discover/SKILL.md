@@ -100,7 +100,7 @@ if [[ -z "$OCTO_ROOT_PICK" ]] && _abs="$(_octo_discover_canon "$cand")" && _octo
   OCTO_ROOT_PICK="$_abs"
 fi
 if [[ -z "$OCTO_ROOT_PICK" ]] && command -v octopus >/dev/null 2>&1; then
-  if cand="$(octopus root 2>/dev/null)" && _abs="$(_octo_discover_canon "$cand")" && _octo_discover_root_ok "$_abs"; then OCTO_ROOT_PICK="$_abs"; fi
+  if cand="$(OCTOPUS_PLUGIN_ROOT= octopus root 2>/dev/null)" && _abs="$(_octo_discover_canon "$cand")" && _octo_discover_root_ok "$_abs"; then OCTO_ROOT_PICK="$_abs"; fi
 fi
 if [[ -z "$OCTO_ROOT_PICK" ]] && _abs="$(_octo_discover_canon "${HOME:-/dev/null}/.claude-octopus/plugin")" && _octo_discover_root_ok "$_abs"; then
   OCTO_ROOT_PICK="$_abs"

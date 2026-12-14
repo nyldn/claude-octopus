@@ -1266,9 +1266,14 @@ test('Factory commands resolve the local Octopus runtime, not the isolated Droid
         const cache = path.join(scratch, 'droid-cache');
         fs.cpSync(path.join(ROOT, 'adapters/factory'), cache, { recursive: true });
         assert.equal(fs.existsSync(path.join(cache, 'scripts')), false, 'the Droid package must not ship scripts/');
-        const makeRuntime = (dir, withOrchestrate = true) => {
+        const makeRuntime = (dir, { withOrchestrate = true, withFactoryReceipt = true } = {}) => {
             fs.mkdirSync(path.join(dir, 'scripts/helpers'), { recursive: true });
             fs.writeFileSync(path.join(dir, 'scripts/helpers/preflight.sh'), '');
+            fs.writeFileSync(path.join(dir, 'scripts/helpers/readiness-contract.py'), '');
+            fs.writeFileSync(
+                path.join(dir, 'scripts/helpers/setup-state.py'),
+                withFactoryReceipt ? 'HOSTS = ("claude", "codex", "factory")\n' : 'HOSTS = ("claude", "codex")\n',
+            );
             if (withOrchestrate) {
                 fs.writeFileSync(path.join(dir, 'scripts/orchestrate.sh'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
             }
@@ -1277,7 +1282,8 @@ test('Factory commands resolve the local Octopus runtime, not the isolated Droid
         const home = path.join(scratch, 'home');
         const runtime = makeRuntime(path.join(home, '.claude-octopus/plugin'));
         const explicit = makeRuntime(path.join(scratch, 'explicit-runtime'));
-        const incomplete = makeRuntime(path.join(scratch, 'incomplete-runtime'), false);
+        const incomplete = makeRuntime(path.join(scratch, 'incomplete-runtime'), { withOrchestrate: false });
+        const preFactory = makeRuntime(path.join(scratch, 'pre-factory-runtime'), { withFactoryReceipt: false });
         const emptyHome = path.join(scratch, 'empty-home');
         fs.mkdirSync(emptyHome);
         const cliBin = path.join(scratch, 'bin');
@@ -1300,6 +1306,7 @@ test('Factory commands resolve the local Octopus runtime, not the isolated Droid
             ['OCTOPUS_PLUGIN_ROOT', { HOME: home, OCTOPUS_PLUGIN_ROOT: explicit }, explicit],
             ['incoming OCTO_ROOT preserved', { HOME: emptyHome, OCTO_ROOT: explicit }, explicit],
             ['incomplete OCTOPUS_PLUGIN_ROOT skipped', { HOME: home, OCTOPUS_PLUGIN_ROOT: incomplete }, runtime],
+            ['pre-Factory OCTOPUS_PLUGIN_ROOT skipped', { HOME: home, OCTOPUS_PLUGIN_ROOT: preFactory }, runtime],
             ['octopus on PATH', { HOME: emptyHome, PATH: `${cliBin}:/usr/bin:/bin` }, explicit],
             ['failing octopus shim with stale stdout', { HOME: home, PATH: `${failingBin}:/usr/bin:/bin` }, runtime],
         ]) {
