@@ -687,7 +687,8 @@ class TaskCases(unittest.TestCase):
         for index in range(1, 8):
             (cls.template / "src" / ("file%d.py" % index)).write_text("pass\n")
         git(cls.template, "add", ".")
-        git(cls.template, "commit", "-qm", "fixture")
+        # Parallel copies must not race with Git creating and removing maintenance.lock.
+        git(cls.template, "-c", "maintenance.auto=false", "commit", "-qm", "fixture")
 
     def setUp(self):
         check_stop()
