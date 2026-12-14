@@ -869,7 +869,7 @@ _octo_refine_manifest_ok() {
   elif command -v python3 >/dev/null 2>&1; then
     python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1],encoding="utf-8")); sys.exit(0 if isinstance(d,dict) and d.get("name")=="octo" else 1)' "$m" >/dev/null 2>&1
   else
-    grep -Eq '"name"[[:space:]]*:[[:space:]]*"octo"' "$m" 2>/dev/null
+    return 1
   fi
 }
 _octo_refine_root_ok() {
@@ -1013,7 +1013,7 @@ if flow_dev.is_file():
         '  elif command -v python3 >/dev/null 2>&1; then\n'
         '    python3 -I -c \'import json,sys; d=json.load(open(sys.argv[1],encoding="utf-8")); sys.exit(0 if isinstance(d,dict) and d.get("name")=="octo" else 1)\' "$m" >/dev/null 2>&1\n'
         '  else\n'
-        '    grep -Eq \'"name"[[:space:]]*:[[:space:]]*"octo"\' "$m" 2>/dev/null\n'
+        '    return 1\n'
         '  fi\n'
         '}\n'
         '_octo_fb_root_ok() {\n'
