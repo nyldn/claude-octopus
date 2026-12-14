@@ -69,6 +69,90 @@ else
     test_fail 'holdout accepted verdicts for scenarios outside the evaluation prompt'
 fi
 
+for previous_result in absent existing; do
+    test_case "rejected holdout evaluation does not replace the evidence ($previous_result)"
+    if (
+        case_dir="$TEST_TMP_DIR/holdout-publication-$previous_result"
+        mkdir -p "$case_dir" || exit 1
+        printf '### Scenario 1: exercise the documented behavior\nCheck the output.\n' \
+            > "$case_dir/scenarios-holdout.md" || exit 1
+        evaluation='Score: invalid'
+        run_agent_sync() { printf '%s\n' "$evaluation"; }
+
+        if [[ "$previous_result" == existing ]]; then
+            printf '### Scenario 1: exercise the documented behavior\n**Verdict:** FAIL\nScore: 0\n' \
+                > "$case_dir/previous-result.md" || exit 1
+            cp "$case_dir/previous-result.md" "$case_dir/holdout-results.md" || exit 1
+        fi
+
+        rc=0
+        result=$(run_holdout_tests "$case_dir" 2> "$case_dir/errors") || rc=$?
+        [[ "$rc" == 1 && -z "$result" ]] || exit 1
+        grep -Fq 'Holdout evaluation contains an invalid explicit score' "$case_dir/errors" || exit 1
+        cmp -s "$case_dir/holdout-rejected.md" <(printf '%s\n' "$evaluation") || exit 1
+        if [[ "$previous_result" == existing ]]; then
+            cmp -s "$case_dir/previous-result.md" "$case_dir/holdout-results.md" || exit 1
+        else
+            [[ ! -e "$case_dir/holdout-results.md" ]] || exit 1
+        fi
+
+        evaluation=$'### Scenario 1: exercise the documented behavior\n**Verdict:** PASS\nScore: 1'
+        result=$(run_holdout_tests "$case_dir" 2> "$case_dir/errors") || exit 1
+        [[ "$result" == 1 ]] && cmp -s "$case_dir/holdout-results.md" <(printf '%s\n' "$evaluation")
+    ); then
+        test_pass
+    else
+        test_fail 'rejected results reached holdout-results.md or blocked a valid retry'
+    fi
+done
+
+for publication_case in accepted rejected; do
+    test_case "holdout preserves $publication_case evidence after a short write"
+    if (
+        case_dir="$TEST_TMP_DIR/holdout-short-write-$publication_case"
+        mkdir -p "$case_dir" || exit 1
+        builtin printf '### Scenario 1: verify the input\nCheck the output.\n' > "$case_dir/scenarios-holdout.md" || exit 1
+        if [[ "$publication_case" == accepted ]]; then
+            evidence="$case_dir/holdout-results.md"
+            evaluation=$'### Scenario 1: verify the input\n**Verdict:** PASS\nScore: 1'
+        else
+            evidence="$case_dir/holdout-rejected.md"
+            evaluation='Score: invalid'
+        fi
+        builtin printf 'Previous evaluation\n' > "$evidence" || exit 1
+        run_agent_sync() { builtin printf '%s\n' "$evaluation"; }
+        printf() {
+            if [[ "$1" == '%s\n' && "${2:-}" == "$evaluation" ]] &&
+                python3 -I -c 'import os, stat, sys; sys.exit(not stat.S_ISREG(os.fstat(1).st_mode))'; then
+                : > "$case_dir/write-attempted"
+                builtin printf 'Partial evaluation'
+                return 1
+            fi
+            builtin printf "$@"
+        }
+
+        rc=0
+        result=$(run_holdout_tests "$case_dir" 2> "$case_dir/errors") || rc=$?
+        [[ "$rc" == 1 && -z "$result" && -f "$case_dir/write-attempted" ]] || exit 1
+        cmp -s -- "$evidence" <(builtin printf 'Previous evaluation\n') || exit 1
+        [[ -z $(find "$case_dir" -name '.holdout-*.tmp.*' -print) ]] || exit 1
+
+        unset -f printf
+        rc=0
+        result=$(run_holdout_tests "$case_dir" 2> "$case_dir/errors") || rc=$?
+        if [[ "$publication_case" == accepted ]]; then
+            [[ "$rc" == 0 && "$result" == 1 ]] || exit 1
+        else
+            [[ "$rc" == 1 && -z "$result" ]] || exit 1
+        fi
+        cmp -s -- "$evidence" <(builtin printf '%s\n' "$evaluation")
+    ); then
+        test_pass
+    else
+        test_fail 'failed write changed earlier evidence or left a partial file'
+    fi
+done
+
 for primary_result in failure blank unchanged-failure; do
     test_case "holdout checks its saved scenarios before fallback after $primary_result"
     if (
@@ -979,8 +1063,9 @@ PYGENERATE
             fi
             [[ -e implemented ]] || exit 1
             grep -Fq 'Multiple holdout scenarios require one verdict per scenario' output || exit 1
-            holdout_results=$(find .octo/factory -name holdout-results.md -type f)
-            cmp -s <(printf '%s\n' 'Score: 1.00') "$holdout_results" || exit 1
+            rejected_result=$(find .octo/factory -name holdout-rejected.md -type f)
+            cmp -s <(printf '%s\n' 'Score: 1.00') "$rejected_result" || exit 1
+            [[ ! -e "${rejected_result%/*}/holdout-results.md" ]] || exit 1
             [[ -z $(find .octo/factory -name satisfaction-scores.json -type f) ]] || exit 1
             exit 0
         fi
