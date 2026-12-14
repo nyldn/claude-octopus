@@ -300,6 +300,20 @@ Sources checked 2026-11-26 include the
 [Sol API reference](https://developers.openai.com/api/docs/models/gpt-6.2-sol)
 and [Astra API reference](https://developers.openai.com/api/docs/models/gpt-6.2-astra).
 
+`codex:gpt-6.3-astra` is a second explicit Astra seat. It needs Codex CLI
+0.177.3 or later and costs $8/$0.40/$40 per million input, cached-input and
+output tokens, with the same 272K whole-request rule. Codex 0.177.3 made it
+the bundled Codex default, but Octopus keeps GPT-6.2 Sol as its default and
+leaves GPT-6.3 Astra out of automatic routes, fallback chains, and bounded
+escalation targets. OpenAI shut down `o3` and `o3-pro` on 2026-12-11; they,
+`o3-mini`, `gpt-5.2-codex` and `gpt-5.1-codex-max` remain only as explicit
+legacy pins with historical cost estimates. Claude Opus 4.6 and Sonnet 4.6
+have a 1M-token context at standard pricing on the native transport.
+Sources checked 2026-12-14 include the
+[Codex CLI release](https://github.com/openai/codex/releases/tag/rust-v0.177.3),
+[GPT-6.3 Astra API reference](https://developers.openai.com/api/docs/models/gpt-6.3-astra)
+and [OpenAI deprecations](https://developers.openai.com/api/docs/deprecations).
+
 ## Routing rules
 
 1. Start generic, mergeable work with one capable owner.

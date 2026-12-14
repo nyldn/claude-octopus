@@ -218,9 +218,17 @@ change saved role, phase or tier routes, environment pins such as
 `OCTOPUS_CODEX_MODEL`, per-seat pins, or a file selected with
 `OCTOPUS_PROVIDERS_CONFIG`; update any of those that name `gpt-5.6`,
 `gpt-5.6-sol` or `gpt-5.6-terra` yourself.
-OpenAI shuts down `o3` and `o3-pro` on December 11, 2026. Octopus does not
-migrate those pins; they keep their cost estimates until then, so replace them
-yourself.
+OpenAI shut down `o3` and `o3-pro` on December 11, 2026, and earlier shut
+down `o3-mini`, `gpt-5.2-codex` and `gpt-5.1-codex-max`. Octopus does not
+migrate pins to `o3`, `o3-pro` or `o3-mini`. These IDs are no longer offered in
+the picker or selected automatically; existing explicit pins keep their
+historical cost estimates but will fail at the provider, so replace them with
+`gpt-6.2-sol` yourself.
+
+`gpt-6.3-astra` is an explicit-only seat, like `gpt-6.2-astra`, and needs
+Codex CLI 0.177.3 or newer. Codex ships it as its bundled default, but
+Octopus keeps `gpt-6.2-sol` as the default and never selects Astra
+automatically.
 
 `gpt-6-astra` is intentionally absent from persistent provider defaults. For a
 bounded Premium evaluation after Sol fails a hard acceptance test, configure

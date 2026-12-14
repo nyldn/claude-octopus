@@ -32,6 +32,7 @@ _octo_get_model_catalog_raw() {
     case "$model" in
         # OpenAI GPT-6 and GPT-5.x. Context values describe API model limits;
         # dispatch applies the configured transport ceiling separately.
+        gpt-6.3-astra)          echo "1050|yes|yes|yes|codex|premium|active" ;;
         gpt-6.2-astra)          echo "1050|yes|yes|yes|codex|premium|active" ;;
         gpt-6.2-sol)            echo "1050|yes|yes|yes|codex|standard|active" ;;
         gpt-6-astra)            echo "1050|yes|yes|yes|codex|premium|limited" ;;
@@ -48,13 +49,13 @@ _octo_get_model_catalog_raw() {
         gpt-5.4-pro)            echo "1050|yes|yes|yes|codex|premium|active" ;;
         gpt-5.3-codex)          echo "400|yes|yes|no|codex|standard|active" ;;
         gpt-5.3-codex-spark)    echo "128|yes|no|no|codex|standard|active" ;;
-        gpt-5.2-codex)          echo "400|yes|yes|no|codex|standard|active" ;;
+        gpt-5.2-codex)          echo "400|yes|yes|no|codex|standard|legacy" ;; # API shutdown 2026-07-23
         gpt-5.4-mini)           echo "400|yes|yes|yes|codex|budget|active" ;;
-        gpt-5.1-codex-max)      echo "400|yes|yes|no|codex|standard|active" ;;
+        gpt-5.1-codex-max)      echo "400|yes|yes|no|codex|standard|legacy" ;; # API shutdown 2026-07-23
         # Reasoning models
         o3)                     echo "200|yes|no|yes|codex|premium|legacy" ;; # API shutdown 2026-12-11
-        o3-pro)                 echo "200|yes|no|yes|codex|premium|legacy" ;; # Existing pins only
-        o3-mini)                echo "200|yes|no|yes|codex|budget|active" ;;
+        o3-pro)                 echo "200|yes|no|yes|codex|premium|legacy" ;; # API shutdown 2026-12-11
+        o3-mini)                echo "200|yes|no|yes|codex|budget|legacy" ;; # API shutdown 2026-10-23
         # Antigravity CLI (agy routes to the user's configured Antigravity default)
         agy/default|default)       echo "1000|yes|yes|no|agy|standard|active" ;;
         # GitHub Copilot CLI service-owned automatic model selection. Cursor CLI
@@ -66,7 +67,7 @@ _octo_get_model_catalog_raw() {
         claude-haiku-4.5)      echo "200|yes|yes|yes|claude|budget|active" ;;
         claude-sonnet-5-5)     echo "1000|yes|yes|yes|claude|standard|active" ;;
         claude-sonnet-5)       echo "1000|yes|yes|yes|claude|standard|active" ;;
-        claude-sonnet-4.6)      echo "200|yes|yes|no|claude|standard|active" ;;
+        claude-sonnet-4.6)      echo "1000|yes|yes|yes|claude|standard|active" ;;
         claude-fable-5-2)       echo "1000|yes|yes|yes|claude|premium|active" ;;
         claude-fable-5-1)       echo "1000|yes|yes|yes|claude|premium|active" ;;
         claude-fable-5)         echo "1000|yes|yes|yes|claude|premium|active" ;;  # v9.44: Mythos-class, opt-in via OCTOPUS_OPUS_MODEL
@@ -75,7 +76,7 @@ _octo_get_model_catalog_raw() {
         claude-opus-5-fast)     echo "1000|yes|yes|yes|claude|premium|active" ;;
         claude-opus-4.8)        echo "1000|yes|yes|yes|claude|premium|active" ;;
         claude-opus-4.7)        echo "1000|yes|yes|yes|claude|premium|legacy" ;;
-        claude-opus-4.6)        echo "200|yes|yes|yes|claude|premium|legacy" ;;
+        claude-opus-4.6)        echo "1000|yes|yes|yes|claude|premium|legacy" ;;
         claude-opus-4.8-fast)   echo "1000|yes|yes|yes|claude|premium|legacy" ;; # Removed 2026-11-30; cost label kept
         claude-opus-4.6-fast)   echo "200|yes|yes|yes|claude|premium|legacy" ;;
         # Cursor CLI (`agent`) — Cursor subscription catalog. Curated subset of
@@ -90,7 +91,7 @@ _octo_get_model_catalog_raw() {
         claude-opus-5-thinking-high)     echo "1000|yes|yes|yes|cursor-agent|premium|active" ;;
         gemini-3.7-flash-high)           echo "1000|yes|yes|yes|cursor-agent|budget|active" ;;
         # OpenRouter
-        z-ai/glm-5)             echo "203|yes|no|no|openrouter|standard|active" ;;
+        z-ai/glm-5)             echo "204|yes|no|no|openrouter|standard|active" ;;
         moonshotai/kimi-k2.5)   echo "262|yes|yes|no|openrouter|standard|active" ;;
         deepseek/deepseek-v4-pro)  echo "1000|yes|no|yes|openrouter|standard|active" ;;
         deepseek/deepseek-r1-0528) echo "164|yes|no|yes|openrouter|standard|legacy" ;;
@@ -164,9 +165,8 @@ get_model_catalog() {
     [[ -n "$model" ]] || return 1
 
     # Transport-qualified catalog entries may intentionally override canonical
-    # metadata. OrcaRouter, for example, exposes a larger effective context for
-    # anthropic/claude-sonnet-4.6 than the native Claude transport. Preserve
-    # that transport contract for capability lookup while canonical policy,
+    # metadata, such as a gateway's own context or capability limits for an
+    # anthropic/* ID. Preserve that transport contract for capability lookup while canonical policy,
     # pricing, and family checks continue to use octo_model_canonical_id().
     raw="$(_octo_get_model_catalog_raw "$model")"
     if [[ "$raw" != *"|unknown" ]]; then
@@ -208,7 +208,9 @@ get_model_policy() {
         claude-fable-5-2) echo "explicit|no|0|0|general" ;;
         claude-fable-5-1) echo "explicit|no|0|1|general" ;;
         claude-fable-5)   echo "explicit|no|0|0|general" ;;
-        gpt-6.2-astra)    echo "explicit|no|0|0|general" ;;
+        gpt-6.3-astra|gpt-6.2-astra) echo "explicit|no|0|0|general" ;;
+        # Shut down by OpenAI; existing pins stay explicit, never automatic.
+        o3|o3-pro|o3-mini|gpt-5.2-codex|gpt-5.1-codex-max) echo "explicit|no|0|0|general" ;;
         gpt-6-astra)      echo "explicit|no|0|1|limited" ;;
         *)
             if [[ "$(get_model_catalog "$model")" == *"|unknown" ]]; then
@@ -323,6 +325,7 @@ octo_model_family() {
 # metadata without appearing in the model picker.
 octo_model_ids() {
     cat <<'EOF'
+gpt-6.3-astra
 gpt-6.2-astra
 gpt-6.2-sol
 gpt-6-astra
@@ -337,10 +340,7 @@ gpt-5.4
 gpt-5.4-pro
 gpt-5.3-codex
 gpt-5.3-codex-spark
-gpt-5.2-codex
 gpt-5.4-mini
-gpt-5.1-codex-max
-o3-mini
 agy/default
 auto
 claude-haiku-5-5
@@ -357,7 +357,6 @@ claude-opus-5-fast
 claude-opus-4.8
 claude-opus-4.7
 claude-opus-4.6
-claude-opus-4.6-fast
 composer-2.5
 composer-2.5-fast
 cursor-grok-4.6-high

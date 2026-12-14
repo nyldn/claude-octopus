@@ -88,18 +88,34 @@ else
   test_fail "unknown cached-token tariff was fabricated"
 fi
 
-test_case "legacy o3-pro pins keep their published tariff and context limit"
+test_case "shut-down o3-pro pins keep their tariff and context but are never automatic"
 if (
     for model in o3-pro openai/o3-pro codex:o3-pro; do
         [[ "$(get_model_pricing "$model" codex-api)" == "20.00:80.00" &&
            "$(get_model_capability "$model" context_k)" == 200 ]] || exit 1
-        octo_model_automatic_target_allowed "$model" codex || exit 1
+        ! octo_model_automatic_target_allowed "$model" codex || exit 1
     done
     ! grep -Fxq o3-pro < <(octo_model_ids)
 ); then
     test_pass
 else
-    test_fail "a saved o3-pro pin lost its metadata, admission, or listing status"
+    test_fail "a saved o3-pro pin lost its metadata, became automatic, or was listed"
+fi
+
+test_case "shut-down OpenAI models stay priced but leave the picker and automatic routes"
+if (
+    for model in o3 o3-pro o3-mini gpt-5.2-codex gpt-5.1-codex-max; do
+        [[ "$(get_model_capability "$model" status)" == legacy ]] || exit 1
+        [[ "$(get_model_policy "$model")" == "explicit|no|0|0|general" ]] || exit 1
+        get_model_pricing "$model" codex-api >/dev/null || exit 1
+        ! grep -Fxq "$model" < <(octo_model_ids) || exit 1
+    done
+    ! grep -Fxq claude-opus-4.6-fast < <(octo_model_ids) || exit 1
+    [[ "$(get_model_pricing claude-opus-4.6-fast claude)" == "30.00:150.00" ]]
+); then
+    test_pass
+else
+    test_fail "a retired model is still listed, automatic, active, or lost its cost row"
 fi
 
 test_case "explicit GPT-6.2 estimates apply the standard and whole-request long-context rates"
@@ -110,6 +126,31 @@ if [[ "$(get_model_pricing gpt-6.2-sol codex-api 272000)" == "2.00:10.00" &&
   test_pass
 else
   test_fail "GPT-6.2 request estimates did not use the published threshold and tariffs"
+fi
+
+test_case "explicit GPT-6.3 Astra estimates apply the standard and whole-request long-context rates"
+if [[ "$(get_model_pricing gpt-6.3-astra codex-api 272000)" == "8.00:40.00" &&
+      "$(get_model_pricing gpt-6.3-astra codex-api 272001)" == "16.000000:60.000000" ]]; then
+  test_pass
+else
+  test_fail "GPT-6.3 Astra request estimates did not use the published threshold and tariffs"
+fi
+
+test_case "OpenRouter GLM-5 and Kimi K2.5 list prices match the 2026-12-14 listing"
+if [[ "$(get_model_pricing z-ai/glm-5 openrouter)" == "1.00:3.20" &&
+      "$(get_model_capability z-ai/glm-5 context_k)" == 204 &&
+      "$(get_model_pricing moonshotai/kimi-k2.5 openrouter)" == "0.50:2.50" ]]; then
+  test_pass
+else
+  test_fail "OpenRouter GLM-5 or Kimi K2.5 pricing drifted"
+fi
+
+test_case "Claude 4.6 native metadata has a 1M context and Sonnet 4.6 reasoning"
+if [[ "$(get_model_catalog claude-opus-4.6)" == "1000|yes|yes|yes|claude|premium|legacy" &&
+      "$(get_model_catalog claude-sonnet-4.6)" == "1000|yes|yes|yes|claude|standard|active" ]]; then
+  test_pass
+else
+  test_fail "Claude 4.6 native metadata is stale"
 fi
 
 test_case "GPT-5.4 and GPT-5.5 flagship metadata matches OpenAI API context and reasoning"

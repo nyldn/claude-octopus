@@ -170,6 +170,14 @@ clear_model_cache
 cat > "$CONFIG_FILE" << EOF
 {
   "version": "3.0",
+  "providers": { "codex": { "default": "gpt-6.3-astra" } }
+}
+EOF
+assert_eq "$(resolve_octopus_model "codex" "codex")" "gpt-6.2-sol" "Explicit-only GPT-6.3 Astra is rejected as config default"
+clear_model_cache
+cat > "$CONFIG_FILE" << EOF
+{
+  "version": "3.0",
   "overrides": { "codex": "gpt-6-astra" },
   "providers": { "codex": { "default": "gpt-6.2-sol" } }
 }
@@ -961,6 +969,16 @@ else
     test_fail "legacy metrics pricing did not canonicalize namespaced Astra IDs"
 fi
 
+test_case "legacy metrics tracking prices GPT-6.x Astra, Fable 5.2 and Opus 4.5 without the fallback"
+if [[ "$(get_model_cost gpt-6.3-astra)" == "8.00" &&
+      "$(get_model_cost codex:gpt-6.2-astra)" == "8.00" &&
+      "$(get_model_cost claude-fable-5-2)" == "8.00" &&
+      "$(get_model_cost claude-opus-4-5)" == "5.00" ]]; then
+    test_pass
+else
+    test_fail "legacy metrics pricing fell back to the default or used a stale rate"
+fi
+
 test_case "legacy metrics tracking uses native Astra input and output counts"
 METRICS_BASE="$TEST_TMP_DIR/metrics"
 mkdir -p "$METRICS_BASE"
@@ -1051,6 +1069,24 @@ for model in gpt-6.2-sol gpt-6.2-astra; do
         test_fail "$model violated its routing policy or minimum-version contract"
     fi
 done
+
+test_case "gpt-6.3-astra is explicit-only and needs Codex 0.177.3 or later"
+if [[ "$(get_model_policy gpt-6.3-astra)" == "explicit|no|0|0|general" ]] &&
+   [[ "$(octo_codex_model_min_version gpt-6.3-astra)" == 0.177.3 ]] &&
+   ! octo_model_auto_eligible gpt-6.3-astra &&
+   ! octo_model_automatic_target_allowed codex:gpt-6.3-astra codex &&
+   ! octo_codex_model_version_ok unknown gpt-6.3-astra &&
+   ! octo_codex_model_version_ok 0.177.2 gpt-6.3-astra &&
+   octo_codex_model_version_ok 0.177.3 codex:gpt-6.3-astra &&
+   ! PATH="$fake_codex_bin:$PATH" OCTOPUS_TEST_CODEX_VERSION=0.177.2 \
+        _build_codex_exec_command gpt-6.3-astra '--sandbox read-only' '' >/dev/null 2>&1 &&
+   command_line="$(PATH="$fake_codex_bin:$PATH" OCTOPUS_TEST_CODEX_VERSION=0.177.3 \
+        _build_codex_exec_command gpt-6.3-astra '--sandbox read-only' '')" &&
+   [[ "$command_line" == "codex exec --skip-git-repo-check --model gpt-6.3-astra --sandbox read-only -" ]]; then
+    test_pass
+else
+    test_fail "gpt-6.3-astra violated its explicit-only policy or 0.177.3 floor"
+fi
 
 test_summary
 ;;

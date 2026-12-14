@@ -4,6 +4,8 @@
 # Model rows take precedence; provider rows cover legacy records and dynamic IDs.
 # Provider-override rows distinguish subscription routes from direct API routes
 # when the same model name can be used by both.
+model	gpt-6.3-astra	8.00	40.00	OpenAI explicit-only frontier; verified 2026-12-14 https://developers.openai.com/api/docs/models/gpt-6.3-astra
+request-rule	gpt-6.3-astra	272000	2.00	1.50	Whole-request multiplier when input exceeds threshold
 model	gpt-6.2-astra	8.00	40.00	OpenAI explicit-only frontier
 request-rule	gpt-6.2-astra	272000	2.00	1.50	Whole-request multiplier when input exceeds threshold
 model	gpt-6.2-sol	2.00	10.00	OpenAI explicit-only standard
@@ -75,8 +77,8 @@ model	gpt-5.6-luna-high	0.00	0.00	Cursor subscription route
 model	claude-sonnet-5-thinking-high	0.00	0.00	Cursor subscription route
 model	claude-opus-5-thinking-high	0.00	0.00	Cursor subscription route
 model	gemini-3.7-flash-high	0.00	0.00	Cursor subscription route
-model	z-ai/glm-5	0.80	2.56	OpenRouter
-model	moonshotai/kimi-k2.5	0.45	2.25	OpenRouter
+model	z-ai/glm-5	1.00	3.20	OpenRouter; verified 2026-12-14 https://openrouter.ai/api/v1/models
+model	moonshotai/kimi-k2.5	0.50	2.50	OpenRouter; verified 2026-12-14 https://openrouter.ai/api/v1/models
 model	deepseek/deepseek-v4-pro	0.435	0.87	OpenRouter current DeepSeek route
 model	deepseek/deepseek-v4-flash	0.30	1.20	DeepSeek Flash peak uncached fallback; legacy alias now serves V4.1 Flash; verified 2026-11-12 https://api-docs.deepseek.com/quick_start/pricing/; gateway billing varies
 model	deepseek/deepseek-r1-0528	0.70	2.50	OpenRouter legacy DeepSeek route
