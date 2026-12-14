@@ -450,10 +450,9 @@ See [.opencode/INSTALL.md](.opencode/INSTALL.md) for dry runs, project scope, an
 <details>
 <summary>Install rules for Windsurf, Cline, Antigravity, Goose, Kiro, Zed, Amp, Junie, or Jules</summary>
 
-Use `octopus adapt` to add Octopus instructions to the host's rule file. Preview
-the target with `--dry-run` and check the installed rules with
-`octopus doctor --host`. See [rule-file setup](docs/PLUGIN-COMPATIBILITY.md#rule-file-hosts)
-for supported scopes and commands.
+Use `bin/octopus` from a Claude Octopus checkout to add instructions to the host's
+rule file. The [rule-file setup guide](docs/PLUGIN-COMPATIBILITY.md#rule-file-hosts)
+shows how to clone Octopus, preview a rule file, and check the result.
 </details>
 
 <details>

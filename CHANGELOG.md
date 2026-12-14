@@ -13,8 +13,9 @@
 
 ### Fixed
 
-- Factory keeps the last complete report and satisfaction scorecard if writing
-  a replacement fails. ([#1673](https://github.com/nyldn/claude-octopus/pull/1673),
+- Factory preserves an existing report if a replacement cannot be written. It
+  publishes satisfaction scorecards atomically and retires the previous attempt's
+  score before remediation. ([#1673](https://github.com/nyldn/claude-octopus/pull/1673),
   [#1666](https://github.com/nyldn/claude-octopus/pull/1666),
   [#1304](https://github.com/nyldn/claude-octopus/issues/1304))
 - Factory publishes generated test scenarios only after the full scenario file
