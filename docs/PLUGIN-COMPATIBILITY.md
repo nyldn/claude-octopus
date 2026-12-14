@@ -155,8 +155,8 @@ if the lock stays busy and publish complete state through an atomic rename.
 
 ## Claude Code
 
-Octopus 12 requires Claude Code 2.1.346 or later. Update Claude Code before
-updating Octopus on an older host. The manifest loads the lifecycle hooks and
+The Octopus 12 plugin for Claude Code requires version 2.1.346 or later.
+Update Claude Code before updating the plugin on an older version. The manifest loads the lifecycle hooks and
 the status band as separate entries.
 
 The read-only status band displays workflow phase, recorded spend and budget,

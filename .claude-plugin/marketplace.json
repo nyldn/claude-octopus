@@ -15,7 +15,7 @@
         "source": "url",
         "url": "https://github.com/nyldn/claude-octopus.git"
       },
-      "description": "v12.0.0 - Require Claude Code 2.1.346 and add a status band, plugin settings, and portable Cursor and Factory Droid adapters. 31 personas, 56 commands, 64 skills. Run /octo:setup.",
+      "description": "v12.0.0 - Raise the Claude Code plugin minimum to 2.1.346 and add a status band, plugin settings, and portable Cursor and Factory Droid adapters. 31 personas, 56 commands, 64 skills. Run /octo:setup.",
       "version": "12.0.0",
       "author": {
         "name": "nyldn",

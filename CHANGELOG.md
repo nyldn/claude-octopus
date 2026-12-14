@@ -6,9 +6,9 @@
 
 ### Changed
 
-- **Claude Code 2.1.346 or later is required.** Update Claude Code before
-  installing this version. The manifest now loads the status band alongside
-  the existing lifecycle hooks. ([#1682](https://github.com/nyldn/claude-octopus/pull/1682))
+- **The Claude Code plugin requires Claude Code 2.1.346 or later.** Update
+  Claude Code before installing this version of the plugin. Its manifest loads
+  the status band alongside the existing lifecycle hooks. ([#1682](https://github.com/nyldn/claude-octopus/pull/1682))
 - The model picker removes retired entries and retains their historical cost
   records. The catalog adds an explicit GPT-6.3 Astra route and updates
   context and cost data for existing models.
