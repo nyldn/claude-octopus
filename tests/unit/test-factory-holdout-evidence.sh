@@ -392,6 +392,8 @@ for pipeline_case in single unstructured malformed-heading shallow-heading-no-id
             esac
         }
         embrace_full_workflow() {
+            [[ "$AUTONOMY_MODE" == autonomous && "$OCTOPUS_FACTORY_MODE" == true &&
+               "$OCTOPUS_SKIP_PHASE_COST_PROMPT" == true ]] || return 97
             if [[ "$pipeline_case" == long-visible || "$pipeline_case" == oversize-visible ]]; then
                 printf '%s\n' "$1" > implementation-prompt
                 printf '%s\n' "${OCTOPUS_OVERSIZE_STRATEGY:-}" > implementation-strategy
@@ -445,8 +447,17 @@ for pipeline_case in single unstructured malformed-heading shallow-heading-no-id
               "$pipeline_case" == oversize-initial || "$pipeline_case" == ink-review-* ]]; then
             OCTOPUS_OVERSIZE_STRATEGY=truncate
         fi
+        export AUTONOMY_MODE=supervised
+        unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
+        if [[ "$pipeline_case" == success ]]; then
+            export OCTOPUS_FACTORY_MODE=false OCTOPUS_SKIP_PHASE_COST_PROMPT=false
+        fi
         rc=0
         factory_run spec.md 0.20 1 true > output 2>&1 || rc=$?
+        [[ "$AUTONOMY_MODE" == supervised ]] || exit 1
+        if [[ "$pipeline_case" == success ]]; then
+            [[ "${OCTOPUS_FACTORY_MODE:-}" == false && "${OCTOPUS_SKIP_PHASE_COST_PROMPT:-}" == false ]] || exit 1
+        fi
         if [[ "$pipeline_case" == malformed-heading ]]; then
             [[ "$rc" != 0 && ! -e embraced && ! -e provider-called && ! -e scored && ! -e reported ]] &&
                 grep -Fq 'Factory scenario heading has no valid numeric ID' output &&

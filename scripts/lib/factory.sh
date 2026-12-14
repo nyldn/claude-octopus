@@ -569,10 +569,8 @@ ${visible_scenarios}
 
 Implement the specification above. Ensure all visible test scenarios pass."
 
-    # Set factory environment flags
-    export OCTOPUS_FACTORY_MODE=true
-    export AUTONOMY_MODE=autonomous
-    export OCTOPUS_SKIP_PHASE_COST_PROMPT=true
+    # Export dispatch settings for this run without changing the caller.
+    local -x OCTOPUS_FACTORY_MODE=true AUTONOMY_MODE=autonomous OCTOPUS_SKIP_PHASE_COST_PROMPT=true
 
     embrace_full_workflow "$embrace_prompt" || {
         local implementation_status=$?
