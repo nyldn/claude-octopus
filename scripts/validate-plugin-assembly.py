@@ -352,6 +352,31 @@ def registered_skill_files(
     return safe
 
 
+def validate_user_config(config, errors: list[str]) -> None:
+    label = ".claude-plugin/plugin.json: userConfig"
+    if not isinstance(config, dict):
+        errors.append(f"{label} must be an object")
+        return
+    for key, entry in config.items():
+        field = f"{label}.{key}"
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key):
+            errors.append(f"{field}: invalid key name")
+        if not isinstance(entry, dict):
+            errors.append(f"{field} must be an object")
+            continue
+        if entry.get("type") not in ("string", "number", "boolean", "directory", "file"):
+            errors.append(f"{field}: invalid type")
+        for prop in ("title", "description"):
+            if not isinstance(entry.get(prop), str) or not entry[prop].strip():
+                errors.append(f"{field}: {prop} must be a non-empty string")
+        if "sensitive" in entry and not isinstance(entry["sensitive"], bool):
+            errors.append(f"{field}: sensitive must be boolean")
+        if entry.get("sensitive") is True:
+            for prop in ("default", "options"):
+                if prop in entry:
+                    errors.append(f"{field}: sensitive fields cannot define {prop}")
+
+
 def validate_plugin_manifest(root: Path, errors: list[str]) -> None:
     manifest = root / ".claude-plugin" / "plugin.json"
     if not manifest.is_file():
@@ -365,6 +390,9 @@ def validate_plugin_manifest(root: Path, errors: list[str]) -> None:
     if not isinstance(data, dict):
         errors.append(f"{rel(root, manifest)}: manifest must be a JSON object")
         return
+
+    if "userConfig" in data:
+        validate_user_config(data["userConfig"], errors)
 
     for field in REQUIRED_PLUGIN_FIELDS:
         if not data.get(field):

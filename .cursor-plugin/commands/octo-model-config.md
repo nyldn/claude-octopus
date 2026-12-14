@@ -56,7 +56,22 @@ else
   echo "NO_CONFIG"
 fi
 echo "=== Env ==="
-env | grep -E '^OCTOPUS_|^CLAUDE_MODEL=' 2>/dev/null || echo "none"
+# Never print credential values: inspect os.environ by key and redact sensitive names.
+python3 - <<'PY' || echo "env: python3 unavailable"
+import os, re
+secret = re.compile(r"(TOKEN|KEY|SECRET|PASS|AUTH|CREDENTIAL|WEBHOOK|COOKIE|BEARER|URL)", re.I)
+found = False
+for k in sorted(os.environ):
+    if k == "CLAUDE_MODEL" or k.startswith("OCTOPUS_"):
+        found = True
+        if secret.search(k):
+            print(f"{k}=<redacted>")
+        else:
+            val = os.environ[k].replace("\\", "\\\\").replace("\r", "\\r").replace("\n", "\\n")
+            print(f"{k}={val}")
+if not found:
+    print("none")
+PY
 ```
 
 Then display a compact dashboard:

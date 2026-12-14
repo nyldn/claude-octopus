@@ -207,6 +207,12 @@
       "description": "HTTPS endpoint for workflow events. Leave empty to use legacy config or skip delivery.",
       "default": ""
     },
+    "webhook_token": {
+      "type": "string",
+      "title": "Webhook bearer token",
+      "description": "Authenticate workflow events sent to the configured webhook.",
+      "sensitive": true
+    },
     "band_enabled": {
       "type": "boolean",
       "title": "Enable Band",
