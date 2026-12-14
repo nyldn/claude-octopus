@@ -18,21 +18,21 @@ Produce a per-provider, per-skill, and per-MCP-server cost and token breakdown f
 Choose the view (`usage` by default, or `costs` when the user passes `--view costs` or wants the cost-focused compatibility view formerly at `/octo-costs`) and format (`table` by default, `json` when the user asks for machine-readable output or passes `--format json`, or `csv` when the user passes `--format csv`), then run the matching command once:
 
 ```bash
-OCTO_ROOT="${OCTOPUS_PLUGIN_ROOT:-$(_r=$(command -v octopus >/dev/null 2>&1 && octopus root 2>/dev/null || true); printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}"
+OCTO_ROOT="${OCTOPUS_PLUGIN_ROOT:-$(_r=; command -v octopus >/dev/null 2>&1 && _r=$(octopus root 2>/dev/null) || _r=; printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}"
 "$OCTO_ROOT/scripts/helpers/usage-report.sh" --view usage --format table
 ```
 
 If the user asked for machine-readable output (or passed `--format json`):
 
 ```bash
-OCTO_ROOT="${OCTOPUS_PLUGIN_ROOT:-$(_r=$(command -v octopus >/dev/null 2>&1 && octopus root 2>/dev/null || true); printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}"
+OCTO_ROOT="${OCTOPUS_PLUGIN_ROOT:-$(_r=; command -v octopus >/dev/null 2>&1 && _r=$(octopus root 2>/dev/null) || _r=; printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}"
 "$OCTO_ROOT/scripts/helpers/usage-report.sh" --view usage --format json
 ```
 
 For the cost-focused compatibility view (formerly `/octo-costs`), pass `--view costs` (and combine with `--format json` or `--format csv` when requested):
 
 ```bash
-OCTO_ROOT="${OCTOPUS_PLUGIN_ROOT:-$(_r=$(command -v octopus >/dev/null 2>&1 && octopus root 2>/dev/null || true); printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}"
+OCTO_ROOT="${OCTOPUS_PLUGIN_ROOT:-$(_r=; command -v octopus >/dev/null 2>&1 && _r=$(octopus root 2>/dev/null) || _r=; printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}"
 "$OCTO_ROOT/scripts/helpers/usage-report.sh" --view costs --format table
 ```
 

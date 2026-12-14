@@ -15,7 +15,7 @@ execution contract and output format. Read referenced skills as instructions;
 do not invoke the current command recursively or add provider calls from a seat.
 
 Load and follow
-`${OCTOPUS_PLUGIN_ROOT:-$(_r=$(command -v octopus >/dev/null 2>&1 && octopus root 2>/dev/null || true); printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}/.claude/skills/skill-debug/SKILL.md` and its
+`${OCTOPUS_PLUGIN_ROOT:-$(_r=; command -v octopus >/dev/null 2>&1 && _r=$(octopus root 2>/dev/null) || _r=; printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}/.claude/skills/skill-debug/SKILL.md` and its
 literal `skills/blocks/debug-feedback-loop.md` reference.
 
 Treat `--peer-review` as an instruction to request one bounded independent review

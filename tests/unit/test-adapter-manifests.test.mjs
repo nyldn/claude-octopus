@@ -1303,10 +1303,20 @@ test('Factory commands resolve the local Octopus runtime, not the isolated Droid
             env: {
                 PATH: '/usr/bin:/bin',
                 OCTO_ROOT: ROOT,
+                CODEX_THREAD_ID: 'inherited-codex-thread',
             },
         });
         assert.equal(hostCheck.status, 0, hostCheck.stderr);
-        assert.equal(hostCheck.stdout.trim(), 'factory', 'Droid setup must record SETUP_HOST=factory even when DROID_PLUGIN_ROOT is unset');
+        assert.equal(hostCheck.stdout.trim(), 'factory', 'Droid setup must record SETUP_HOST=factory even with CODEX_THREAD_ID inherited');
+
+        // Claude Code-specific command references must keep their Claude Code host spelling.
+        const securityCmd = fs.readFileSync(path.join(cache, 'commands/octo-security.md'), 'utf8');
+        const sentinelCmd = fs.readFileSync(path.join(cache, 'commands/octo-sentinel.md'), 'utf8');
+        const doctorCmd = fs.readFileSync(path.join(cache, 'commands/octo-doctor.md'), 'utf8');
+        assert.ok(securityCmd.includes('schedule `/octo:security run a read-only security audit'), 'Claude Code web task in octo-security.md must keep /octo:security');
+        assert.ok(sentinelCmd.includes('Use `/octo:sentinel` for the normal scan'), 'Claude Code web task in octo-sentinel.md must keep /octo:sentinel');
+        assert.ok(doctorCmd.includes('`/octo:doctor` was removed in v9.41.0'), 'Historical Claude Code note in octo-doctor.md must keep /octo:doctor');
+        assert.ok(doctorCmd.includes('| `/octo-doctor` | Run all 15 categories inside Factory Droid |'), 'Quick Reference in octo-doctor.md must map to /octo-doctor inside Factory Droid');
 
         // Confirm setup-state.py separates factory and claude receipts on a shared runtime checkout.
         const receiptHome = path.join(scratch, 'receipt-home');

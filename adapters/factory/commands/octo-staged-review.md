@@ -68,7 +68,7 @@ If invoked with arguments (e.g., `/octo-staged-review src/auth/`), use that path
 ## Step 2: Execute Staged Review
 
 Read and follow the full skill instructions from:
-`${OCTOPUS_PLUGIN_ROOT:-$(_r=$(command -v octopus >/dev/null 2>&1 && octopus root 2>/dev/null || true); printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}/.claude/skills/skill-staged-review/SKILL.md`
+`${OCTOPUS_PLUGIN_ROOT:-$(_r=; command -v octopus >/dev/null 2>&1 && _r=$(octopus root 2>/dev/null) || _r=; printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}/.claude/skills/skill-staged-review/SKILL.md`
 
 The skill runs two stages:
 1. **Stage 1** (Spec Compliance) — Validate against intent contract

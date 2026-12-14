@@ -29,7 +29,7 @@ a question and must not be raised as one.
 ### Step 1 — Load the outstanding questions
 
 ```bash
-OCTO_ROOT="${OCTOPUS_PLUGIN_ROOT:-$(_r=$(command -v octopus >/dev/null 2>&1 && octopus root 2>/dev/null || true); printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}"
+OCTO_ROOT="${OCTOPUS_PLUGIN_ROOT:-$(_r=; command -v octopus >/dev/null 2>&1 && _r=$(octopus root 2>/dev/null) || _r=; printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}"
 source "$OCTO_ROOT/scripts/lib/features.sh"
 
 octo_features_available || {

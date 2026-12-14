@@ -15,7 +15,7 @@ Use `/octo-security` when the user explicitly wants enhanced multi-LLM or advers
 
 ## Scheduled Claude Code Web Usage
 
-For recurring audits, schedule `/octo-security run a read-only security audit of this repository` as a Claude Code web or hosted task.
+For recurring audits, schedule `/octo:security run a read-only security audit of this repository` as a Claude Code web or hosted task.
 
 Scheduled security runs must be read-only unless the user explicitly asks for remediation. Findings should be grouped as confirmed, disputed, or needs-human-review before any fix workflow starts.
 
@@ -100,7 +100,7 @@ AskUserQuestion({
 ### Step 2: Execute Security Audit
 
 Read and follow the full skill instructions from:
-`${OCTOPUS_PLUGIN_ROOT:-$(_r=$(command -v octopus >/dev/null 2>&1 && octopus root 2>/dev/null || true); printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}/.claude/skills/skill-security-framing/SKILL.md`
+`${OCTOPUS_PLUGIN_ROOT:-$(_r=; command -v octopus >/dev/null 2>&1 && _r=$(octopus root 2>/dev/null) || _r=; printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}/.claude/skills/skill-security-framing/SKILL.md`
 
 Apply the user's answers from Step 1 as the audit scope and severity thresholds.
 

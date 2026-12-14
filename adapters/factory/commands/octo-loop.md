@@ -10,7 +10,7 @@ disable-model-invocation: true
 ## Instructions
 
 Read and follow the full skill instructions from:
-`${OCTOPUS_PLUGIN_ROOT:-$(_r=$(command -v octopus >/dev/null 2>&1 && octopus root 2>/dev/null || true); printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}/.claude/skills/skill-iterative-loop/SKILL.md`
+`${OCTOPUS_PLUGIN_ROOT:-$(_r=; command -v octopus >/dev/null 2>&1 && _r=$(octopus root 2>/dev/null) || _r=; printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}/.claude/skills/skill-iterative-loop/SKILL.md`
 
 ## Quick Usage
 

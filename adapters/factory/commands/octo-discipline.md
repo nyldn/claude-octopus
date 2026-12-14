@@ -24,7 +24,7 @@ When **on**, you MUST follow these rules automatically — no user prompt needed
 **1. Brainstorm gate** — Before writing ANY code or making changes, check:
 - Has the approach been discussed/planned? If not, read and follow the
   `skill-thought-partner` or `skill-writing-plans` source under
-  `${OCTOPUS_PLUGIN_ROOT:-$(_r=$(command -v octopus >/dev/null 2>&1 && octopus root 2>/dev/null || true); printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}/.claude/skills/`.
+  `${OCTOPUS_PLUGIN_ROOT:-$(_r=; command -v octopus >/dev/null 2>&1 && _r=$(octopus root 2>/dev/null) || _r=; printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}/.claude/skills/`.
 - This applies even for "simple" changes
 
 **2. Verification gate** — Before saying "done", "fixed", "passing", or committing, read and follow `skill-verification-gate`:

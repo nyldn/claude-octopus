@@ -110,13 +110,7 @@ READINESS_CONTRACT_HELPER="${OCTO_ROOT}/scripts/helpers/readiness-contract.py"
   echo "Octopus setup helpers are unavailable. Reinstall the plugin, then retry."
   exit 1
 }
-if [[ -n "${DROID_PLUGIN_ROOT:-}" ]]; then
-  SETUP_HOST=factory
-elif [[ -n "${CODEX_THREAD_ID:-}${CODEX_SANDBOX:-}" ]]; then
-  SETUP_HOST=codex
-else
-  SETUP_HOST=factory
-fi
+SETUP_HOST=factory
 SETUP_ROOT="$(cd "$OCTO_ROOT" && pwd -P)"
 SETUP_RECEIPT="$(jq -cn --arg host "$SETUP_HOST" --arg root "$SETUP_ROOT" \
   '{schema_version:1,action:"read",host:$host,plugin_root:$root}' |

@@ -158,7 +158,7 @@ COMMAND
     fi
 
     factory_pkg="$fixture/adapters/factory"
-    runtime_ref='${OCTOPUS_PLUGIN_ROOT:-$(_r=$(command -v octopus >/dev/null 2>&1 && octopus root 2>/dev/null || true); printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}'
+    runtime_ref='${OCTOPUS_PLUGIN_ROOT:-$(_r=; command -v octopus >/dev/null 2>&1 && _r=$(octopus root 2>/dev/null) || _r=; printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}'
     test_case "adapters/factory gets portable skills, droids, and runtime-rooted commands"
     if [[ -f "$factory_pkg/skills/skill-doctor/SKILL.md" ]] &&
        [[ -f "$factory_pkg/droids/octo-reviewer.md" ]] &&
@@ -355,6 +355,35 @@ STUB
         test_pass
     else
         test_fail "octo-factory with only octopus on PATH failed: step15='$step15_out' rc=$path_dispatch_rc"
+    fi
+
+    test_case "adapters/factory octo-factory ignores noisy stdout from failing octopus root"
+    noisy_bin="$TEST_TMP_DIR/noisy-bin"
+    fallback_home="$TEST_TMP_DIR/fallback-factory-home"
+    mkdir -p "$noisy_bin" "$fallback_home/.claude-octopus"
+    ln -s "$TEST_TMP_DIR/plugin" "$fallback_home/.claude-octopus/plugin"
+    cat > "$noisy_bin/octopus" <<'STUB'
+#!/usr/bin/env bash
+echo "diagnostic error on stdout"
+exit 1
+STUB
+    chmod +x "$noisy_bin/octopus"
+    rm -f "$FACTORY_TEST_DISPATCH" "$FACTORY_TEST_DISPATCH.count" "$FACTORY_TEST_DISPATCH.evidence"
+    noisy_step15="$(env -u OCTOPUS_PLUGIN_ROOT -u CODEX_PLUGIN_ROOT \
+        HOME="$fallback_home" CLAUDE_PLUGIN_ROOT="$TEST_TMP_DIR/droid-cache" \
+        DROID_PLUGIN_ROOT="$TEST_TMP_DIR/droid-cache" PATH="$noisy_bin:/usr/bin:/bin" \
+        bash -e "$step15" 2>&1 || true)"
+    noisy_rc=0
+    env -u OCTOPUS_PLUGIN_ROOT -u CODEX_PLUGIN_ROOT \
+        HOME="$fallback_home" CLAUDE_PLUGIN_ROOT="$TEST_TMP_DIR/droid-cache" \
+        DROID_PLUGIN_ROOT="$TEST_TMP_DIR/droid-cache" PATH="$noisy_bin:/usr/bin:/bin" \
+        FACTORY_COST_APPROVAL=approve FACTORY_TEST_DISPATCH="$FACTORY_TEST_DISPATCH" \
+        bash -e "$TEST_TMP_DIR/factory.sh" > output 2>&1 || noisy_rc=$?
+    if [[ "$noisy_step15" == *"plugin-root:ok"* && "$noisy_rc" == 0 &&
+          "$(cat "$FACTORY_TEST_DISPATCH.count" 2>/dev/null || true)" == invoked ]]; then
+        test_pass
+    else
+        test_fail "noisy failing octopus shim broke home fallback: step15='$noisy_step15' rc=$noisy_rc"
     fi
 
     test_summary

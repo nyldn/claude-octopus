@@ -17,7 +17,7 @@ It is scheduled for removal in v11.36.0 or later.
 When the user invokes `/octo-costs`, run the helper once with the Bash tool:
 
 ```bash
-OCTO_ROOT="${OCTOPUS_PLUGIN_ROOT:-$(_r=$(command -v octopus >/dev/null 2>&1 && octopus root 2>/dev/null || true); printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}"
+OCTO_ROOT="${OCTOPUS_PLUGIN_ROOT:-$(_r=; command -v octopus >/dev/null 2>&1 && _r=$(octopus root 2>/dev/null) || _r=; printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}"
 helper="$OCTO_ROOT/scripts/helpers/usage-report.sh"
 if [[ ! -x "$helper" ]]; then
   echo "ERROR: Claude Octopus usage report helper is unavailable. Run /octo-setup." >&2

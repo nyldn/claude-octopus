@@ -23,10 +23,10 @@ GitHub-aware work monitor that triages issues, PRs, and CI failures. Sentinel ob
 
 ## Scheduled Claude Code Web Usage
 
-For recurring triage, schedule Sentinel as a read-only Claude Code web or hosted task. Use `/octo-sentinel` for the normal scan and `/octo-sentinel --canary https://example.com` for post-deploy monitoring.
+For recurring triage, schedule Sentinel as a read-only Claude Code web or hosted task. Use `/octo:sentinel` for the normal scan and `/octo:sentinel --canary https://example.com` for post-deploy monitoring.
 
-Scheduled Sentinel should stay triage-only. It may recommend `/octo-debug`,
-`/octo-review`, or `/octo-embrace`, but it must not start remediation unless
+Scheduled Sentinel should stay triage-only. It may recommend `/octo:debug`,
+`/octo:review`, or `/octo:embrace`, but it must not start remediation unless
 the user explicitly asks for it.
 
 ## What Sentinel Monitors
@@ -68,7 +68,7 @@ When the user invokes `/octo-sentinel`, you MUST:
 ### 2. Execute Sentinel
 
 ```bash
-OCTO_ROOT="${OCTOPUS_PLUGIN_ROOT:-$(_r=$(command -v octopus >/dev/null 2>&1 && octopus root 2>/dev/null || true); printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}"
+OCTO_ROOT="${OCTOPUS_PLUGIN_ROOT:-$(_r=; command -v octopus >/dev/null 2>&1 && _r=$(octopus root 2>/dev/null) || _r=; printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}"
 OCTOPUS_SENTINEL_ENABLED=true bash "${OCTO_ROOT}/scripts/orchestrate.sh" sentinel $ARGUMENTS
 ```
 
@@ -78,7 +78,7 @@ After triage, run the reaction engine to auto-respond to detected events:
 
 ```bash
 # Check all active agents and fire reactions
-OCTO_ROOT="${OCTOPUS_PLUGIN_ROOT:-$(_r=$(command -v octopus >/dev/null 2>&1 && octopus root 2>/dev/null || true); printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}"
+OCTO_ROOT="${OCTOPUS_PLUGIN_ROOT:-$(_r=; command -v octopus >/dev/null 2>&1 && _r=$(octopus root 2>/dev/null) || _r=; printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}"
 REACTIONS="${OCTO_ROOT}/scripts/reactions.sh"
 if [[ -x "$REACTIONS" ]]; then
   "$REACTIONS" check-all

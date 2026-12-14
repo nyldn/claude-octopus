@@ -13,8 +13,8 @@ models, inventing scores, bypassing the read-only adapter, or declaring success
 without the score validator's passing result for the delivered artifact.
 
 Read and follow `skills/skill-refine/SKILL.md` from the installed Octopus
-root. Use `${OCTOPUS_PLUGIN_ROOT:-$(_r=$(command -v octopus >/dev/null 2>&1 && octopus root 2>/dev/null || true); printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}` when available, otherwise
-`${OCTOPUS_PLUGIN_ROOT:-$(_r=$(command -v octopus >/dev/null 2>&1 && octopus root 2>/dev/null || true); printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}`. Do not invoke this command recursively.
+root. Use `${OCTOPUS_PLUGIN_ROOT:-$(_r=; command -v octopus >/dev/null 2>&1 && _r=$(octopus root 2>/dev/null) || _r=; printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}` when available, otherwise
+`${OCTOPUS_PLUGIN_ROOT:-$(_r=; command -v octopus >/dev/null 2>&1 && _r=$(octopus root 2>/dev/null) || _r=; printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}`. Do not invoke this command recursively.
 
 Input: $ARGUMENTS
 

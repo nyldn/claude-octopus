@@ -366,7 +366,7 @@ fi
 # CLAUDE_PLUGIN_ROOT and DROID_PLUGIN_ROOT to its cached copy of this package,
 # which has no scripts/, so Factory commands resolve the separate local runtime.
 
-FACTORY_RUNTIME_ROOT='${OCTOPUS_PLUGIN_ROOT:-$(_r=$(command -v octopus >/dev/null 2>&1 && octopus root 2>/dev/null || true); printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}'
+FACTORY_RUNTIME_ROOT='${OCTOPUS_PLUGIN_ROOT:-$(_r=; command -v octopus >/dev/null 2>&1 && _r=$(octopus root 2>/dev/null) || _r=; printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}'
 FACTORY_FORBIDDEN_ROOT_RE='\$\{CLAUDE_PLUGIN_ROOT(\}|:-\$\{)|\$\{?CLAUDE_PLUGIN_ROOT[^[:space:]]*/(scripts|\.claude)/'
 
 generate_factory_commands() {
@@ -403,6 +403,16 @@ root_replacements = (
 )
 
 cmd_re = re.compile(r"/octo:([a-z][a-z0-9-]*)(?![a-z0-9-])")
+heading_re = re.compile(r"^(#{1,6})\s+(.*)$")
+setup_host_block_re = re.compile(
+    r'if \[\[ -n "\$\{DROID_PLUGIN_ROOT:-\}" \]\]; then\n'
+    r"  SETUP_HOST=factory\n"
+    r'elif \[\[ -n "\$\{CODEX_THREAD_ID:-\}\$\{CODEX_SANDBOX:-\}" \]\]; then\n'
+    r"  SETUP_HOST=codex\n"
+    r"else\n"
+    r"  SETUP_HOST=claude\n"
+    r"fi"
+)
 
 def rewrite_cmd(match: re.Match) -> str:
     name = match.group(1)
@@ -411,6 +421,36 @@ def rewrite_cmd(match: re.Match) -> str:
     if name in installed_cmds:
         return f"/octo-{name}"
     return match.group(0)
+
+def rewrite_factory_command_names(text: str, filename: str) -> str:
+    if filename == "octo-setup.md":
+        return cmd_re.sub(rewrite_cmd, text)
+    out_lines = []
+    claude_section_level = None
+    for line in text.splitlines(keepends=True):
+        heading = heading_re.match(line.rstrip("\r\n"))
+        if heading:
+            level = len(heading.group(1))
+            title = heading.group(2)
+            if "claude code" in title.lower():
+                claude_section_level = level
+            elif claude_section_level is not None and level <= claude_section_level:
+                claude_section_level = None
+        if claude_section_level is not None:
+            out_lines.append(line)
+            continue
+        if filename == "octo-doctor.md" and "| `/octo:skill-doctor` | Run all 15 categories inside Claude Code |" in line:
+            line = line.replace(
+                "| `/octo:skill-doctor` | Run all 15 categories inside Claude Code |",
+                "| `/octo-doctor` | Run all 15 categories inside Factory Droid |",
+            )
+            out_lines.append(line)
+            continue
+        if "claude code" in line.lower():
+            out_lines.append(line)
+            continue
+        out_lines.append(cmd_re.sub(rewrite_cmd, line))
+    return "".join(out_lines)
 
 for src in src_files:
     text = src.read_text(encoding="utf-8")
@@ -421,7 +461,7 @@ for src in src_files:
         "from `OCTOPUS_PLUGIN_ROOT`, `octopus root`,",
     )
     text = text.replace("If `CLAUDE_PLUGIN_ROOT` is unset, use `", "Use `")
-    text = cmd_re.sub(rewrite_cmd, text)
+    text = rewrite_factory_command_names(text, src.name)
     if src.name == "octo-setup.md":
         text = text.replace(
             'echo "Octopus installation not found. Reinstall octo@nyldn-plugins, then run /octo-setup again."',
@@ -431,7 +471,7 @@ for src in src_files:
             'echo "Octopus installation not found. Reinstall octo@nyldn-plugins, then run /octo:setup again."',
             'echo "Octopus runtime not found. Install Claude Octopus at ~/.claude-octopus/plugin (or set OCTOPUS_PLUGIN_ROOT / put octopus on PATH), then run /octo-setup again."',
         )
-        text = text.replace("\n  SETUP_HOST=claude\n", "\n  SETUP_HOST=factory\n")
+        text = setup_host_block_re.sub("SETUP_HOST=factory", text)
         text = text.replace("in Claude Code", "in Factory Droid")
         text = text.replace("inside Claude Code", "inside Factory Droid")
         text = text.replace("inside\nClaude Code", "inside\nFactory Droid")

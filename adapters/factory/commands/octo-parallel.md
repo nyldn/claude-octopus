@@ -16,7 +16,7 @@ When the user invokes this command (e.g., `/octo-parallel <arguments>`):
 
 **CORRECT - Read the explicit workflow source:**
 ```
-Read ${OCTOPUS_PLUGIN_ROOT:-$(_r=$(command -v octopus >/dev/null 2>&1 && octopus root 2>/dev/null || true); printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}/.claude/skills/flow-parallel/SKILL.md, then execute it with <user's arguments>
+Read ${OCTOPUS_PLUGIN_ROOT:-$(_r=; command -v octopus >/dev/null 2>&1 && _r=$(octopus root 2>/dev/null) || _r=; printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}/.claude/skills/flow-parallel/SKILL.md, then execute it with <user's arguments>
 ```
 
 **INCORRECT:**
