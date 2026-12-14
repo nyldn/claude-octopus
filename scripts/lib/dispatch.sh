@@ -293,6 +293,7 @@ octo_tool_loop_requires_no_tools() {
     local role="${2:-}"
     local role_policy
 
+    case "${_octo_dispatch_mode:-}" in text-only|no-tools) return 0 ;; esac
     [[ "$phase" == "review" ]] && return 0
     if [[ -n "$role" ]] && declare -f get_agent_readonly >/dev/null 2>&1 && \
        [[ "$(get_agent_readonly "$role")" == "true" ]]; then
@@ -321,6 +322,14 @@ octo_kimi_role_is_write_capable() {
     esac
 }
 
+# Scope these controls to the caller's review subshell. A user preference
+# for automatic edits must never raise the permissions of a review worker.
+octo_restrict_review_dispatch() {
+    export OCTOPUS_CODEX_SANDBOX=read-only OCTOPUS_AGY_RESEARCH_ONLY=1
+    export OCTOPUS_COMMANDCODE_PERMISSION_MODE=plan OCTOPUS_CURSOR_AGENT_MODE=ask
+    export OCTOPUS_GROK_SANDBOX=read-only OCTOPUS_GROK_APPROVE=1
+}
+
 # Build the provider launch command for a seat without starting its worker.
 # Arguments: agent type, optional phase, optional role, optional prompt bytes.
 # Print the command for the caller's argv parser. Return nonzero when model,
@@ -332,7 +341,7 @@ get_agent_command() {
     local prompt_bytes="${4:-0}"
     local model=""
     local agent_executor
-    agent_executor="$(octo_agent_spec_executor "$agent_type")"
+    agent_executor="$(octo_dispatch_executor "${agent_type%%:*}")"
     # Allow swapping the claude binary (e.g. clarp = subscription-billed drop-in
     # for `claude -p`, instead of metered API). Default unchanged. May include
     # args (word-split downstream by read -ra), e.g. "clarp --strict-mcp-config".
@@ -735,7 +744,9 @@ get_agent_command() {
             if ! model=$(get_agent_model "$agent_type" "$phase" "$role"); then
                 return 1
             fi
-            echo "env OCTOPUS_COPILOT_MODEL=${model} ${PLUGIN_DIR}/scripts/helpers/copilot-exec.sh"
+            local copilot_policy=""
+            if [[ "${_octo_dispatch_mode:-}" == no-tools ]]; then copilot_policy=" OCTOPUS_COPILOT_TOOL_POLICY=none"; fi
+            echo "env OCTOPUS_COPILOT_MODEL=${model}${copilot_policy} ${PLUGIN_DIR}/scripts/helpers/copilot-exec.sh"
             ;;
         ollama|ollama-*)  # v9.9.0: Ollama local LLM — ollama run
             if ! model=$(get_agent_model "$agent_type" "$phase" "$role"); then
@@ -833,6 +844,7 @@ get_agent_command() {
             # browse, run tests, or implement code through tools.
             case "$role" in
                 planner|strategist|architect|researcher|synthesizer|reviewer|code-reviewer|security-reviewer) ;;
+                spec-quality-analyst|qa-engineer|qa-reviewer|evaluator) [[ "$phase" == factory ]] || return 1 ;;
                 *)
                     log ERROR "anthropic-api is text-only; role '${role:-unknown}' needs a tool-capable seat"
                     return 1

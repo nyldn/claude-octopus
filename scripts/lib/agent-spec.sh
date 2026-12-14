@@ -110,6 +110,14 @@ octo_agent_spec_contract_model() {
     fi
 }
 
+# Some canonical providers run through a named tool-loop executor.
+octo_dispatch_executor() {
+    case "$1" in
+        atlascloud|cheaperinference|uberllm|api-route|litellm) printf '%s-agent\n' "$1" ;;
+        *) printf '%s\n' "$1" ;;
+    esac
+}
+
 # Normalize a model-qualified seat to the executable name consumed by
 # dispatch.sh. Provider aliases belong at the configuration boundary; runtime
 # agent specs must use dispatchable executors.
@@ -123,14 +131,7 @@ octo_agent_spec_canonicalize_exact() {
     [[ -n "$executor" && -n "$model" ]] || return 1
     provider="$(octo_provider_canonical "$executor" 2>/dev/null)" || return 1
 
-    case "$provider" in
-        atlascloud) canonical_executor="atlascloud-agent" ;;
-        cheaperinference) canonical_executor="cheaperinference-agent" ;;
-        uberllm) canonical_executor="uberllm-agent" ;;
-        api-route) canonical_executor="api-route-agent" ;;
-        litellm) canonical_executor="litellm-agent" ;;
-        *) canonical_executor="$provider" ;;
-    esac
+    canonical_executor="$(octo_dispatch_executor "$provider")"
 
     octo_provider_has_capability "$provider" dispatch || return 1
 

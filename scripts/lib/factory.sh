@@ -4,6 +4,10 @@
 # Functions: factory_run, split_holdout_scenarios, run_holdout_tests
 # ═══════════════════════════════════════════════════════════════════════════════
 
+if ! declare -F _factory_routes >/dev/null; then
+    source "$(dirname "${BASH_SOURCE[0]}")/factory-spec.sh" || return 1
+fi
+
 split_holdout_scenarios() {
     local scenarios_file="$1"
     local run_dir="$2"
@@ -210,13 +214,18 @@ run_holdout_tests() {
 
     log INFO "Running holdout tests against implementation..."
 
-    # Gather implementation context (recent files modified)
-    local impl_context=""
-    local recent_files
-    recent_files=$(git diff --name-only HEAD~5 HEAD 2>/dev/null | head -20) || true
-    if [[ -n "$recent_files" ]]; then
-        impl_context="Recently modified files:
+    # The supervised stage supplies its full checkout manifest after the
+    # expected spec. Keep the existing recent-file hint for autonomous runs.
+    local impl_context="" recent_files
+    if [[ $# -ge 4 ]]; then
+        impl_context="$4"
+    else
+        recent_files=$(git diff --name-only HEAD~5 HEAD 2>/dev/null | head -20) || true
+        if [[ -n "$recent_files" ]]; then
+            impl_context="Recently modified files:
 $recent_files"
+            impl_context="${impl_context:0:3000}"
+        fi
     fi
 
     local holdout_prompt="You are a QA reviewer evaluating whether an implementation satisfies test scenarios.
@@ -225,7 +234,7 @@ $recent_files"
 ${holdout_content}
 
 ## Implementation Context
-${impl_context:0:3000}
+${impl_context}
 
 For EACH scenario, evaluate:
 - **PASS**: Implementation clearly satisfies the scenario
@@ -249,10 +258,27 @@ After all scenarios, output:
     # nonempty output, and try the next provider after failures or empty results.
     # Both the holdout prompt and the evaluator reply must be complete.
     local eval_result="" evaluator
-    for evaluator in agy codex claude; do
-        eval_result=$(OCTOPUS_OVERSIZE_STRATEGY=fail run_agent_sync \
-            "$evaluator" "$holdout_prompt" "${TIMEOUT:-300}" "qa-reviewer" "factory" "" require-complete 2>/dev/null) ||
-            eval_result=""
+    local -a factory_agents defaults=(agy codex claude)
+    if [[ $# -ge 4 ]]; then
+        defaults=(agy codex)
+        holdout_prompt+="
+Retain the original scenario numbers.
+Every verdict must include a separate **Evidence:** line citing specific implementation or test evidence."
+        local criteria
+        criteria=$(awk '/^[-*] \[[A-Z][A-Z0-9_-]*\] (MUST|SHOULD) /' <<< "$expected_spec")
+        if [[ -n "$criteria" ]]; then
+            holdout_prompt+="
+For a FAIL or PARTIAL that maps to an approved criterion below, begin the evidence with its bracketed ID.
+Use only an ID from this list. Omit the ID when no criterion applies.
+$criteria"
+        fi
+    fi
+    _factory_routes holdout qa-reviewer "${defaults[@]}" || return 1
+    local status
+    for evaluator in "${factory_agents[@]}"; do
+        status=0
+        eval_result=$(_factory_dispatch "$evaluator" "$holdout_prompt" "${TIMEOUT:-300}" qa-reviewer "${4:-}") || status=$?
+        if [[ "$status" != 0 ]]; then eval_result=""; fi
         if [[ ! -f "$holdout_file" ]] || ! cmp -s -- "$holdout_file" <(printf '%s' "$holdout_content"); then
             log ERROR "Factory holdout scenarios changed during evaluation: $holdout_file"
             return 1
@@ -261,6 +287,7 @@ After all scenarios, output:
             log ERROR "Cannot continue holdout evaluation without the saved Factory specification matching the original snapshot: $run_dir/spec.md"
             return 1
         fi
+        if [[ "$status" == 74 ]]; then return 1; fi
         if [[ "$eval_result" == *[![:space:]]* ]]; then
             break
         fi
@@ -361,6 +388,9 @@ _factory_score_holdout_evaluation() {
             return 1
         fi
         holdout_score="$verdict_score"
+    elif [[ $# -ge 4 ]]; then
+        log ERROR "Supervised holdout evaluation requires an explicit verdict for every scenario"
+        return 1
     elif [[ "$holdout_count" -gt 1 ]]; then
         log ERROR "Multiple holdout scenarios require one verdict per scenario"
         return 1
@@ -568,6 +598,10 @@ ${spec_content}
 ${visible_scenarios}
 
 Implement the specification above. Ensure all visible test scenarios pass."
+
+    # Text-only evaluators need the diff across implementation and retries.
+    local factory_base
+    factory_base=$(git rev-parse --verify HEAD 2>/dev/null) || factory_base=""
 
     # Export dispatch settings for this run without changing the caller.
     local -x OCTOPUS_FACTORY_MODE=true AUTONOMY_MODE=autonomous OCTOPUS_SKIP_PHASE_COST_PROMPT=true

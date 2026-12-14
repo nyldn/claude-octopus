@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+### Added
+
+- Users can [choose providers and models](docs/factory-stages.md#choose-providers-and-models)
+  for each Factory stage. Supervised runs use the provider's restricted
+  checkout mode or supply a Git patch for evaluation without tools.
+- Supervisors can prepare Factory scenarios once and evaluate the resulting
+  Git checkout after their own implementation and tests. The new
+  [Factory stages](docs/factory-stages.md) preserve the original scenario
+  split across evaluation retries.
+
 ### Changed
 
 - Cursor loads skills from the shared host-neutral `portable-skills/` tree

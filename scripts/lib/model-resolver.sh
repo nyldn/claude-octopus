@@ -391,7 +391,8 @@ _octo_eval_model_for_class() {
     esac
 }
 
-# resolve_octopus_model <provider> <agent_type> <phase> <role> [model|tier-reasoning] [dispatch-model]
+# resolve_octopus_model <provider> <agent_type> <phase> <role> [model|tier-reasoning|route-model] [dispatch-model]
+# route-model applies environment and session pins to an already selected literal model.
 # The optional query returns effort only when this resolution selected the tier.
 # It bypasses model caches so explicit routes cannot inherit stale tier effort.
 # A dispatch-model argument also excludes later replacements such as frontier escalation.
@@ -402,7 +403,7 @@ resolve_octopus_model() {
     local role="${4:-}"
     local resolution_field="${5:-model}" tier_reasoning="" tier_model=""
     local dispatch_model="${6:-}"
-    case "$resolution_field" in model|tier-reasoning) ;; *) return 1 ;; esac
+    case "$resolution_field" in model|tier-reasoning|route-model) ;; *) return 1 ;; esac
     local config_file="${OCTOPUS_PROVIDERS_CONFIG:-${HOME}/.claude-octopus/config/providers.json}"
     local resolved_model=""
     local cost_mode routing_policy
@@ -421,21 +422,13 @@ resolve_octopus_model() {
         antigravity|agy-research|gemini|gemini-*) canonical_provider="agy" ;;
     esac
     provider="$canonical_provider"
-    if [[ "$canonical_provider" == cheaperinference ]]; then
-        octo_cheaperinference_model
-        return $?
-    fi
-    if [[ "$canonical_provider" == uberllm ]]; then
-        octo_uberllm_effective_model
-        return $?
-    fi
-    if [[ "$canonical_provider" == api-route ]]; then
-        octo_api_route_model
-        return $?
-    fi
-    if [[ "$canonical_provider" == litellm ]]; then
-        octo_litellm_model
-        return $?
+    if [[ "$resolution_field" != route-model ]]; then
+        case "$canonical_provider" in
+            cheaperinference) octo_cheaperinference_model; return $? ;;
+            uberllm) octo_uberllm_effective_model; return $? ;;
+            api-route) octo_api_route_model; return $? ;;
+            litellm) octo_litellm_model; return $? ;;
+        esac
     fi
     local env_var
     if declare -f octo_provider_model_env >/dev/null 2>&1; then
@@ -463,7 +456,7 @@ resolve_octopus_model() {
                 return 1
             fi
         fi
-        [[ "$resolution_field" != model ]] || echo "$env_model"
+        [[ "$resolution_field" == tier-reasoning ]] || echo "$env_model"
         return 0
     fi
 
@@ -563,6 +556,10 @@ resolve_octopus_model() {
             [[ -n "$_trace" ]] && echo "[model-trace] Tier 2 (session override): —" >&2
         fi
 
+        if [[ "$resolution_field" == route-model ]]; then
+            printf '%s\n' "${resolved_model:-$dispatch_model}"
+            return 0
+        fi
         # 2. Role/Phase Routing
         # Object routes are literal, explicit provider/model selections. Unlike
         # legacy string routes (for example "codex:spark"), their model field

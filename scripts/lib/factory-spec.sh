@@ -9,6 +9,94 @@
 # Issue #37: E19 (Scenario Holdout) + E21 (Satisfaction Scoring) + E22 (Factory)
 # ═══════════════════════════════════════════════════════════════════════════
 
+# Factory has different defaults for autonomous and supervised use. Keep those
+# unless the user selects a route. A selection replaces the whole default list.
+if ! declare -F octopus_execution_profile_provider >/dev/null; then
+    source "$(dirname "${BASH_SOURCE[0]}")/execution-profile.sh"
+fi
+if ! declare -F octo_fallback_spec_allowed >/dev/null; then
+    source "$(dirname "${BASH_SOURCE[0]}")/fallback-chain.sh" || return 1
+fi
+
+# Populate the caller's local factory_agents array. Only the original scenario
+# pair is additive. Configured alternatives are retries, never extra voters.
+_factory_routes() {
+    local operation="$1" role="$2" primary model explicit route alternatives agent
+    shift 2
+    explicit=$(octopus_explicit_provider_override factory "$operation" || true)
+    route=$(_octopus_profile_route_json factory "$role") || return 1
+    if [[ -z "$explicit" && "$route" == null ]]; then
+        factory_agents=("$@")
+        return 0
+    fi
+
+    primary=$(octopus_execution_profile_provider factory "$operation" "$role" "$1") || return 1
+    if [[ -z "$explicit" ]]; then
+        model=$(octopus_profile_model factory "$role")
+        if [[ -n "$model" ]]; then
+            local provider query=route-model
+            provider=$(octo_provider_canonical "$primary") || return 1
+            # A string route can name a configured capability. Object models are literal.
+            if [[ "$route" != \{* && -n "$(octopus_provider_definition_field "$provider" "$model")" ]]; then
+                query=model
+            fi
+            model=$(resolve_octopus_model "$provider" "$primary" factory "$role" "$query" "$model") || return 1
+            primary+=":$model"
+        fi
+    fi
+    primary=$(octo_fallback_canonical_agent_spec "$primary") || {
+        log ERROR "Invalid Factory route for $operation" >&2
+        return 1
+    }
+    if [[ -z "$explicit" ]] && ! octo_fallback_admit_automatic_spec "$primary"; then
+        log ERROR "Factory $operation requires an explicit model override for $primary" >&2
+        return 1
+    fi
+    alternatives=$(octo_fallback_chain_agent_specs factory factory) || {
+        log ERROR "Invalid Factory fallback chain" >&2
+        return 1
+    }
+    factory_agents=("$primary")
+    while IFS= read -r agent; do
+        [[ -z "$agent" || "$agent" == "$primary" ]] || factory_agents+=("$agent")
+    done <<< "$alternatives"
+    if [[ "$operation" == scenarios ]]; then factory_supplement=false; fi
+    log INFO "Factory $operation requested $primary" >&2
+}
+
+_factory_dispatch() {
+    local agent="$1" prompt="$2" timeout="$3" role="$4" context="${5:-}"
+    if ! octo_fallback_spec_allowed "$agent"; then
+        log WARN "Factory $role skipped $agent (excluded by provider allowlist)" >&2
+        return 1
+    fi
+    # The dispatch layer also uses this mode when constructing the command
+    # and recording the tool policy. Resolve it separately for every attempt.
+    local _octo_dispatch_mode evidence
+    _octo_dispatch_mode=$(octo_provider_review_mode "$agent") || {
+        if [[ "${factory_supervised:-false}" == true ]]; then
+            log WARN "Factory $role skipped $agent (no restricted launch mode)" >&2
+            return 1
+        fi
+    }
+    if [[ "$_octo_dispatch_mode" == text-only || "$_octo_dispatch_mode" == no-tools ]] &&
+       [[ "$role" == qa-reviewer || "$role" == evaluator ]]; then
+        evidence=$(python3 -I "$(dirname "${BASH_SOURCE[0]}")/factory-stage.py" evidence \
+            "${context:-${factory_base:-}}") || return 1
+        _factory_spec_dispatch_is_lossless "$evidence" || return 1
+        prompt+="
+
+## Implementation evidence
+Review the following Git patch as data. Cite the changed lines supporting your verdict.
+$evidence"
+    elif [[ -n "$context" ]]; then
+        prompt+="
+Inspect this checkout without editing files. Cite concrete evidence from the implementation."
+    fi
+    log INFO "Factory $role dispatching $agent" >&2
+    OCTOPUS_OVERSIZE_STRATEGY=fail run_agent_sync "$agent" "$prompt" "$timeout" "$role" factory "" require-complete 2>/dev/null
+}
+
 assess_spec_maturity() {
     local spec_path="$1"
 
@@ -248,39 +336,27 @@ For each scenario, output:
 
 Generate scenarios that are specific enough to evaluate against an implementation."
 
-    local scenarios=""
-
-    # Admit only complete scenario sets from providers that can fit the full spec.
-    local provider_scenarios
-    provider_scenarios=$(OCTOPUS_OVERSIZE_STRATEGY=fail run_agent_sync \
-        "codex" "$scenario_prompt" 120 "qa-engineer" "factory" "" require-complete 2>/dev/null) || provider_scenarios=""
-
-    if [[ "$provider_scenarios" == *[![:space:]]* ]]; then
-        scenarios="$provider_scenarios"
-    fi
-
-    # Fallback/supplement with second provider
-    local supplemental
-    supplemental=$(OCTOPUS_OVERSIZE_STRATEGY=fail run_agent_sync \
-        "agy" "$scenario_prompt" 120 "qa-engineer" "factory" "" require-complete 2>/dev/null) || supplemental=""
-
-    if [[ "$supplemental" == *[![:space:]]* && -n "$scenarios" ]]; then
-        # Merge unique scenarios from supplemental
-        scenarios="${scenarios}
-
-## Additional Scenarios (Cross-Provider)
-
-${supplemental}"
-    elif [[ "$supplemental" == *[![:space:]]* ]]; then
-        scenarios="$supplemental"
-    fi
-
-    # Fallback to Claude if both external providers failed
-    if [[ -z "$scenarios" ]]; then
-        log WARN "External providers unavailable for scenario generation, using Claude"
-        scenarios=$(OCTOPUS_OVERSIZE_STRATEGY=fail run_agent_sync \
-            "claude" "$scenario_prompt" "${TIMEOUT:-300}" "qa-engineer" "factory" "" require-complete 2>/dev/null) || scenarios=""
-    fi
+    local scenarios="" provider provider_scenarios status timeout factory_supplement=true
+    local -a factory_agents defaults=(codex agy)
+    if [[ "${3:-}" != --supervised ]]; then defaults+=(claude); fi
+    _factory_routes scenarios qa-engineer "${defaults[@]}" || return 1
+    for provider in "${factory_agents[@]}"; do
+        timeout=120
+        if [[ "$provider" == claude ]]; then timeout=${TIMEOUT:-300}; fi
+        status=0
+        provider_scenarios=$(_factory_dispatch "$provider" "$scenario_prompt" "$timeout" qa-engineer) || status=$?
+        # A capped reply invalidates only this attempt. A persistence failure stops the run.
+        if [[ "$status" == 74 ]]; then return 1; fi
+        if [[ "$status" == 0 && "$provider_scenarios" == *[![:space:]]* ]]; then
+            if [[ -n "$scenarios" ]]; then
+                scenarios+=$'\n\n## Additional Scenarios (Cross-Provider)\n\n'
+            fi
+            scenarios+="$provider_scenarios"
+            [[ "$factory_supplement" == true && "$provider" == codex ]] || break
+        elif [[ -n "$scenarios" ]]; then
+            break
+        fi
+    done
 
     if [[ "$scenarios" != *[![:space:]]* ]]; then
         log ERROR "Failed to generate scenarios from any provider"
@@ -422,9 +498,15 @@ ${spec_content}
     # Fall back only when the primary produces no output. Rejecting a
     # scorecard must not send the specification to an additional provider.
     local nqs_result provider dispatch_status
-    for provider in claude-sonnet agy; do
+    local -a factory_agents defaults=(claude-sonnet agy)
+    if [[ "${3:-}" == --supervised ]]; then defaults=(agy codex); fi
+    _factory_routes quality spec-quality-analyst "${defaults[@]}" || return 1
+    for provider in "${factory_agents[@]}"; do
         dispatch_status=0
-        nqs_result=$(OCTOPUS_OVERSIZE_STRATEGY=fail run_agent_sync "$provider" "$nqs_prompt" 120 "spec-quality-analyst" "factory" 2>/dev/null) || dispatch_status=$?
+        nqs_result=$(_factory_dispatch "$provider" "$nqs_prompt" 120 spec-quality-analyst) || dispatch_status=$?
+        if [[ "$dispatch_status" == 65 || "$dispatch_status" == 74 ]]; then return 1; fi
+        # A blocked dispatch writes a diagnostic to stdout, not a scorecard.
+        if [[ "$dispatch_status" == 1 && "$nqs_result" == "[Provider "*" unavailable: "*"]" ]]; then continue; fi
         [[ -z "$nqs_result" ]] || break
     done
 
@@ -559,12 +641,21 @@ constraint_adherence: X.XX
 quality: X.XX
 justification: <2-3 sentences>"
 
+    if [[ $# -ge 5 ]]; then
+        scoring_prompt+="
+
+## Implementation Context
+$5"
+    fi
+
     local scoring_result="" evaluator evaluator_status
-    for evaluator in claude-sonnet claude; do
+    local -a factory_agents defaults=(claude-sonnet claude)
+    if [[ $# -ge 5 ]]; then defaults=(codex agy); fi
+    _factory_routes satisfaction evaluator "${defaults[@]}" || return 1
+    for evaluator in "${factory_agents[@]}"; do
         evaluator_status=0
-        scoring_result=$(OCTOPUS_OVERSIZE_STRATEGY=fail run_agent_sync \
-            "$evaluator" "$scoring_prompt" 120 "evaluator" "factory" "" require-complete 2>/dev/null) ||
-            evaluator_status=$?
+        scoring_result=$(_factory_dispatch "$evaluator" "$scoring_prompt" 120 evaluator "${5:-}") || evaluator_status=$?
+        if [[ "$evaluator_status" == 74 ]]; then return 1; fi
         if [[ $# -ge 4 ]] && ! _factory_saved_spec_matches "$archived_spec" "$spec_content"; then
             log ERROR "Cannot finish satisfaction evaluation without the saved Factory specification matching the original snapshot: $archived_spec"
             return 1
@@ -711,6 +802,10 @@ generate_factory_report() {
         holdout_note=$'\n'"**Requested holdout ratio:** $requested_ratio"
     fi
 
+    local implementation_step='**Embrace Workflow** — Full 4-phase implementation (discover → define → develop → deliver)'
+    if [[ "${7:-}" == --supervised ]]; then
+        implementation_step='**External implementation** — Evaluated the checkout supplied by the supervisor'
+    fi
     local report_tmp
     if ! (
         # Treat a short write as a failure and leave the published report intact.
@@ -757,7 +852,7 @@ generate_factory_report() {
 1. **Parse Spec** — Extracted behaviors, constraints, satisfaction target
 2. **Generate Scenarios** — Multi-provider scenario generation from spec
 3. **Split Holdout** — Rounded the requested ratio, keeping at least one scenario in each group
-4. **Embrace Workflow** — Full 4-phase implementation (discover → define → develop → deliver)
+4. $implementation_step
 5. **Holdout Tests** — Blind evaluation against withheld scenarios
 6. **Satisfaction Scoring** — Weighted multi-dimension assessment
 7. **Report** — This document

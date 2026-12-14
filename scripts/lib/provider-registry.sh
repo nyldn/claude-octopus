@@ -13,29 +13,29 @@ OCTO_PROVIDER_OPTIONAL_CAPABILITIES="council health detect"
 
 octo_provider_registry_rows() {
     cat <<'EOF'
-codex|openai,gpt*|codex|openai|model-config,council,health,detect,dispatch,env
-commandcode|command-code*|command-code|commandcode|model-config,council,health,detect,dispatch,env,model-gateway,custom-model-auto
+codex|openai,gpt*|codex|openai|model-config,council,health,detect,dispatch,env,read-only
+commandcode|command-code*|command-code|commandcode|model-config,council,health,detect,dispatch,env,model-gateway,custom-model-auto,read-only
 claude|anthropic,sonnet*,opus*|claude|anthropic|model-config,council,health,detect,dispatch,env
 claude-sdk|claude-agent*|claude-agent|anthropic|model-config,health,detect,dispatch,env
 anthropic-api||python3|anthropic|model-config,health,detect,dispatch,env,text-only
-agy|antigravity*,gemini,gemini-*|agy|google|model-config,council,health,detect,dispatch,env,custom-model-auto
-perplexity||perplexity|perplexity|model-config,health,detect,dispatch,env
+agy|antigravity*,gemini,gemini-*|agy|google|model-config,council,health,detect,dispatch,env,custom-model-auto,read-only
+perplexity||perplexity|perplexity|model-config,health,detect,dispatch,env,text-only
 opencode||opencode|opencode|model-config,council,detect,dispatch,health,env,model-gateway,custom-model-auto
-openrouter||openrouter|openrouter|model-config,council,health,detect,dispatch,env,model-gateway,custom-model-auto
-orcarouter||orcarouter|orcarouter|model-config,council,health,detect,dispatch,env,model-gateway,custom-model-auto
-atlascloud|atlas,atlas-cloud|atlascloud|atlascloud|model-config,health,detect,dispatch,env,model-gateway,custom-model-auto
-cheaperinference|cheaper-inference|cheaperinference|cheaperinference|model-config,health,detect,dispatch,env,model-gateway,custom-model-auto
-api-route|apiroute|api-route|api-route|model-config,health,detect,dispatch,env,model-gateway,custom-model-auto
-litellm||litellm|litellm|model-config,health,detect,dispatch,env,model-gateway,custom-model-auto
-uberllm||uberllm|uberllm|model-config,health,detect,dispatch,env,model-gateway,custom-model-auto
-openai-compatible||openai-compatible|openai-compatible|model-config,council,detect,dispatch,env,model-gateway,custom-model-auto
-openai-tools||openai-compatible|openai-compatible|model-config,council,dispatch,env,model-gateway,custom-model-auto
-openai-compatible-agent||openai-compatible|openai-compatible|model-config,dispatch,env,model-gateway,custom-model-auto
-cursor-agent|cursor|cursor-agent|cursor|model-config,council,health,detect,dispatch,env,model-gateway,custom-model-auto
-grok|xai|grok|xai|model-config,health,detect,dispatch,env,custom-model-auto
+openrouter||openrouter|openrouter|model-config,council,health,detect,dispatch,env,model-gateway,custom-model-auto,text-only
+orcarouter||orcarouter|orcarouter|model-config,council,health,detect,dispatch,env,model-gateway,custom-model-auto,text-only
+atlascloud|atlas,atlas-cloud|atlascloud|atlascloud|model-config,health,detect,dispatch,env,model-gateway,custom-model-auto,no-tools
+cheaperinference|cheaper-inference|cheaperinference|cheaperinference|model-config,health,detect,dispatch,env,model-gateway,custom-model-auto,no-tools
+api-route|apiroute|api-route|api-route|model-config,health,detect,dispatch,env,model-gateway,custom-model-auto,no-tools
+litellm||litellm|litellm|model-config,health,detect,dispatch,env,model-gateway,custom-model-auto,no-tools
+uberllm||uberllm|uberllm|model-config,health,detect,dispatch,env,model-gateway,custom-model-auto,no-tools
+openai-compatible||openai-compatible|openai-compatible|model-config,council,detect,dispatch,env,model-gateway,custom-model-auto,no-tools
+openai-tools||openai-compatible|openai-compatible|model-config,council,dispatch,env,model-gateway,custom-model-auto,no-tools
+openai-compatible-agent||openai-compatible|openai-compatible|model-config,dispatch,env,model-gateway,custom-model-auto,no-tools
+cursor-agent|cursor|cursor-agent|cursor|model-config,council,health,detect,dispatch,env,model-gateway,custom-model-auto,read-only
+grok|xai|grok|xai|model-config,health,detect,dispatch,env,custom-model-auto,read-only
 qwen||qwen|alibaba|model-config,council,health,detect,dispatch,env,custom-model-auto
-ollama|local|ollama|local|model-config,health,detect,dispatch,env,model-gateway,custom-model-auto
-copilot|github-copilot|copilot|github|model-config,health,detect,dispatch,env,model-gateway
+ollama|local|ollama|local|model-config,health,detect,dispatch,env,model-gateway,custom-model-auto,text-only
+copilot|github-copilot|copilot|github|model-config,health,detect,dispatch,env,model-gateway,no-tools
 vibe||vibe|mistral|model-config,health,detect,dispatch,env,custom-model-auto
 kimi||kimi|moonshot|model-config,health,detect,dispatch,env,custom-model-auto
 EOF
@@ -248,6 +248,20 @@ octo_provider_has_capability() {
         *",$capability,"*) return 0 ;;
     esac
     return 1
+}
+
+# Review adapters either inspect a checkout without edits, accept only text,
+# or can disable their tools to accept the same evidence as a text adapter.
+# No declaration means the adapter has no verified restricted launch mode.
+octo_provider_review_mode() {
+    local caps
+    caps="$(octo_provider_field "${1%%:*}" capabilities)" || return 1
+    case ",$caps," in
+        *,read-only,*) echo read-only ;;
+        *,text-only,*) echo text-only ;;
+        *,no-tools,*) echo no-tools ;;
+        *) return 1 ;;
+    esac
 }
 
 # shellcheck disable=SC2120 # Optional capability is used by cross-file consumers.
