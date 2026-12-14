@@ -38,8 +38,10 @@
   ([#1681](https://github.com/nyldn/claude-octopus/pull/1681),
   [#1682](https://github.com/nyldn/claude-octopus/pull/1682))
 - `octopus statusline migrate` previews removing the legacy Octopus status
-  line. While Claude Code is idle, add `--apply` to back up its settings and
-  remove the legacy entry so the native band can take over.
+  line. For a plugin-only installation, see how to
+  [run the installed binary from a separate terminal](docs/PLUGIN-COMPATIBILITY.md#claude-code).
+  While Claude Code is idle, add `--apply` to back up its settings and remove
+  the legacy entry so the native band can take over.
   ([#1684](https://github.com/nyldn/claude-octopus/pull/1684))
 - Claude Code plugin settings expose autonomy, cost mode, provider selection,
   hook profile, and telemetry preferences. The optional sensitive webhook
@@ -68,8 +70,9 @@
   [#1685](https://github.com/nyldn/claude-octopus/pull/1685),
   [#1304](https://github.com/nyldn/claude-octopus/issues/1304))
 - When Factory splits two or more scenarios, it finishes writing both
-  partitions before publishing either. A short write preserves the saved
-  evidence and allows a retry.
+  partitions before publishing either. If a partition write fails, the
+  original `scenarios-all.md` stays available for inspection. Start a new
+  Factory run after correcting the write error.
   ([#1687](https://github.com/nyldn/claude-octopus/pull/1687))
 - Factory Droid commands find the Octopus runtime from `OCTOPUS_PLUGIN_ROOT`,
   `OCTO_ROOT`, `octopus root`, `~/.claude-octopus/plugin` or Claude Code's

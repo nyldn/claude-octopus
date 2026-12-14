@@ -41,8 +41,9 @@ current workflow phase, recorded session spend, and cached provider health.
 Claude Code plugin settings let you choose an autonomy mode, providers, and a
 routing cost ceiling. The ceiling is off by default and applies to frontier
 routing and the opt-in budget gate. Set `band_enabled` to false to hide the band.
-If you used the legacy Octopus status line, preview its removal with
-`octopus statusline migrate` before switching to the native band.
+If you used the legacy Octopus status line, preview its removal before
+switching to the native band. Run `octopus statusline migrate` in Claude Code's
+Bash tool or use the [installed binary in a separate terminal](docs/PLUGIN-COMPATIBILITY.md#claude-code).
 
 Cursor and Factory AI Droid now load the shared portable skills. The
 [host compatibility matrix](docs/PLUGIN-COMPATIBILITY.md#host-adapter-matrix)
@@ -51,7 +52,8 @@ Droid still needs a local Octopus runtime for commands that run workflows.
 
 Factory publishes a complete initial session record and restores the caller's
 settings after an autonomous run, including when implementation or retry fails.
-When Factory splits two or more scenarios, a short write preserves the saved partitions.
+When Factory splits two or more scenarios, the original scenario input stays
+available if a partition write fails. Start a new run after fixing the write error.
 
 The Codex plugin now ships with zero bundled hooks, so plugin updates no longer
 trigger Codex hook review and reapproval prompts. Claude Code loads lifecycle
