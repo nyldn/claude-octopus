@@ -202,6 +202,28 @@ if ! prepared="$PROJECT_ROOT/inside" evaluate inside; then
     test_pass
 else test_fail "accepted private inputs inside the checkout"; fi
 
+test_case "evaluation binds an unstaged file replacing a tracked directory"
+if (
+    cd "$PROJECT_ROOT" || exit 1
+    mkdir config && printf 'tracked settings\n' > config/settings.json &&
+        git add config/settings.json &&
+        git -c user.name=Tester -c user.email=test@example.invalid commit -qm settings || exit 1
+    head=$(git rev-parse HEAD) || exit 1
+    rm -- config/settings.json && rmdir -- config &&
+        printf 'replacement settings\n' > config || exit 1
+    before=$(checkout_identity) || exit 1
+    evaluate directory-replacement &&
+        jq -e --arg fingerprint "$before" '
+            .checkout.fingerprint == $fingerprint and
+            (.checkout.changedFiles | index("config") != null and index("config/settings.json") != null)
+        ' "$TEST_TMP_DIR/directory-replacement/evaluation.json" >/dev/null &&
+        printf 'updated replacement\n' > config &&
+        after=$(checkout_identity) && [[ "$before" != "$after" ]]
+); then test_pass
+else test_fail "an unstaged replacement was refused or missing from the checkout identity"; fi
+git -C "$PROJECT_ROOT" reset --hard "$head" >/dev/null
+rm -f -- "$PROJECT_ROOT/config"
+
 test_case "stale commits, digests and changed files stop before provider use"
 count=$(wc -l < "$TEST_TMP_DIR/calls")
 if ! evaluate wrong-head "$base" && ! digest=invalid evaluate wrong-digest &&

@@ -69,9 +69,10 @@ def checkout(base, head):
         path = Path(name)
         try:
             mode = path.lstat().st_mode
-        except FileNotFoundError:
+        except (FileNotFoundError, NotADirectoryError):
             if name in tracked:
-                continue  # Unstaged deletion. The index still records the path.
+                # A file replacing a parent directory also deletes this path.
+                continue
             raise
         fingerprint.update(name.encode() + b"\0" + str(mode).encode() + b"\0")
         if stat.S_ISLNK(mode):
