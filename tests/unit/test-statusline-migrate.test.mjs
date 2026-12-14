@@ -988,6 +988,10 @@ test('legacy repair preserves command-local env assignments, env prefixes, and t
             'OCTOPUS_REMOTE_STATUSLINE=off /home/u/.claude/plugins/cache/nyldn-plugins/octo/1.0/hooks/octopus-statusline.sh --compact',
             'OCTOPUS_REMOTE_STATUSLINE=off bash ~/.claude-octopus/statusline.sh --compact',
         ],
+        [
+            'FOO=a\\  bash /home/u/.claude/plugins/cache/nyldn-plugins/octo/1.0/hooks/octopus-statusline.sh',
+            'FOO=a\\  bash ~/.claude-octopus/statusline.sh',
+        ],
     ];
     for (const [beforeCmd, expectedCmd] of cases) {
         const home = tmpHome(t);
@@ -1042,5 +1046,23 @@ test('statusline-resolver locates custom marketplace slugs and CLAUDE_CONFIG_DIR
         const run = spawnSync('bash', ['-c', repaired], { env, encoding: 'utf8', timeout: 10000 });
         assert.equal(run.status, 0, run.stderr);
         assert.equal(run.stdout.trim(), 'corp-2.1.0');
+    });
+
+    await t.test('tilde-prefixed CLAUDE_CONFIG_DIR resolves custom cache instead of default ~/.claude', (st) => {
+        const home = tmpHome(st);
+        const defaultScript = path.join(home, '.claude', 'plugins', 'cache', 'nyldn-plugins', 'octo', '9.0.0', 'hooks', 'octopus-statusline.sh');
+        fs.mkdirSync(path.dirname(defaultScript), { recursive: true });
+        fs.writeFileSync(defaultScript, '#!/usr/bin/env bash\necho "default-9.0.0"\n', { mode: 0o755 });
+        const customScript = path.join(home, 'custom-tilde', 'plugins', 'cache', 'other-market', 'octo', '1.0.0', 'hooks', 'octopus-statusline.sh');
+        fs.mkdirSync(path.dirname(customScript), { recursive: true });
+        fs.writeFileSync(customScript, '#!/usr/bin/env bash\necho "tilde-custom-1.0.0"\n', { mode: 0o755 });
+        const resolver = path.join(home, '.claude-octopus', 'statusline.sh');
+        fs.mkdirSync(path.dirname(resolver), { recursive: true });
+        fs.copyFileSync(RESOLVER_SRC, resolver);
+        const run = spawnSync('bash', [resolver], {
+            env: envFor(home, { CLAUDE_CONFIG_DIR: '~/custom-tilde' }), encoding: 'utf8', timeout: 10000,
+        });
+        assert.equal(run.status, 0, run.stderr);
+        assert.equal(run.stdout.trim(), 'tilde-custom-1.0.0');
     });
 });

@@ -9,7 +9,7 @@ _octo_expand_home() {
     local dir="$1"
     case "$dir" in
         [~]) printf '%s\n' "${HOME:-}" ;;
-        [~]/*) printf '%s\n' "${HOME:-}/${dir#~/}" ;;
+        [~]/*) printf '%s\n' "${HOME:-}/${dir#\~/}" ;;
         *) printf '%s\n' "$dir" ;;
     esac
 }

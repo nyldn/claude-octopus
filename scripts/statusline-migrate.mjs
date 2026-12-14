@@ -230,13 +230,14 @@ function parseOctopusCommand(command) {
         i++;
         while (i < tokens.length && assignment.test(tokens[i].value)) i++;
     }
+    const prefixCount = i;
     const execStart = tokens[i]?.start ?? command.length;
     if (/^(?:(?:\/usr)?\/bin\/)?(?:bash|sh)$/.test(tokens[i]?.value || '')) i++;
     const scriptTok = tokens[i];
     if (!scriptTok || !isOctopusScript(scriptTok.value)) return null;
     return {
         script: scriptTok.value,
-        prefix: command.slice(0, execStart).trim(),
+        prefix: prefixCount > 0 ? command.slice(tokens[0].start, execStart) : '',
         suffix: command.slice(scriptTok.end),
     };
 }
@@ -526,7 +527,7 @@ export function migrateStatusline(options = {}) {
         } catch {
             throw new MigrateError(`resolver at ${resolver} is missing or not a readable regular file; run install-deps.sh install-statusline first`, 'resolver_missing');
         }
-        const repairedCommand = `${parsedCmd.prefix ? `${parsedCmd.prefix} ` : ''}${STABLE_COMMAND}${parsedCmd.suffix}`;
+        const repairedCommand = `${parsedCmd.prefix}${STABLE_COMMAND}${parsedCmd.suffix}`;
         const quoted = JSON.stringify(repairedCommand);
         if (typeof settings.statusLine === 'string') {
             updated = spliceValue(text, entry, quoted);
