@@ -180,15 +180,22 @@ mkdir -p "$RESULTS_DIR" "$WORKSPACE_DIR/.octo/agents"
 
 child_pid_file="$TEST_TMP_DIR/worker-child.pid"
 late_write="$TEST_TMP_DIR/late-write"
+allow_late_write="$TEST_TMP_DIR/allow-late-write"
 bash -c '
     trap "" TERM
     (
-        sleep 1
-        : > "$2"
+        # Keep the child alive until cancellation has run, even on a slow host.
+        for ((attempt = 0; attempt < 200; attempt++)); do
+            if [[ -e "$2" ]]; then
+                : > "$3"
+                exit
+            fi
+            sleep 0.05
+        done
     ) &
     printf "%s\n" "$!" > "$1"
     wait
-' _ "$child_pid_file" "$late_write" &
+' _ "$child_pid_file" "$allow_late_write" "$late_write" &
 worker_pid=$!
 
 attempt=0
@@ -213,8 +220,8 @@ OCTOPUS_ACTIVE_TANGLE_AGENTS=()
 OCTOPUS_ACTIVE_TANGLE_TASK_IDS=()
 
 octopus_tangle_cancel_active TERM
+: > "$allow_late_write"
 wait "$worker_pid" 2>/dev/null || true
-sleep 1.1
 
 if ! process_is_running "$worker_pid" \
    && ! process_is_running "$worker_child_pid" \
