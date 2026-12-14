@@ -19,6 +19,34 @@ source "${PLUGIN_ROOT}/scripts/lib/plugin-root.sh" 2>/dev/null || true
 
 has_cmd() { command -v "$1" &>/dev/null; }
 
+# rename(2) with $2 as an exact pathname: a directory at $2 fails (EISDIR) instead of receiving $1.
+octo_rename_exact() {
+    if command -v node >/dev/null 2>&1; then
+        node -e 'require("node:fs").renameSync(process.argv[1], process.argv[2])' "$1" "$2" 2>/dev/null
+    elif command -v python3 >/dev/null 2>&1; then
+        python3 -I -c 'import os, sys; os.rename(sys.argv[1], sys.argv[2])' "$1" "$2" 2>/dev/null
+    elif command -v perl >/dev/null 2>&1; then
+        perl -e 'rename($ARGV[0], $ARGV[1]) or exit 1' "$1" "$2"
+    else
+        # GNU mv -T; BSD mv rejects -T without moving anything.
+        mv -T -f "$1" "$2" 2>/dev/null
+    fi
+}
+
+# Stale versioned plugin cache statusLine path, for any marketplace slug.
+OCTO_STALE_STATUSLINE_RE='plugins/cache/[^/"]+/octo/[^/"]+/hooks/octopus-statusline\.sh'
+
+_octo_claude_config_dir() {
+    local dir="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
+    if [[ -n "${CLAUDE_CONFIG_DIR:-}" && -n "${HOME:-}" ]]; then
+        case "$dir" in
+            [~]) dir="$HOME" ;;
+            [~]/*) dir="${HOME%/}/${dir#\~/}" ;;
+        esac
+    fi
+    printf '%s\n' "${dir%/}"
+}
+
 node_major() {
     if has_cmd node; then
         node -e 'console.log(process.versions.node.split(".")[0])' 2>/dev/null || echo "0"
@@ -139,16 +167,24 @@ check_deps() {
 
     # Statusline resolver
     local resolver="$HOME/.claude-octopus/statusline.sh"
-    if [[ -f "$resolver" ]]; then
-        ok+=("statusline:Statusline resolver installed")
+    if [[ -f "$resolver" && -r "$resolver" ]]; then
+        local resolver_bytes
+        resolver_bytes="$(wc -c < "$resolver" 2>/dev/null | tr -d '[:space:]')"
+        if [[ "$resolver_bytes" =~ ^[0-9]+$ ]] && (( resolver_bytes <= 262144 )) \
+            && grep -Eq '^#[[:blank:]]*octopus-statusline-resolver-version:[[:blank:]]*([2-9]|[1-9][0-9]{1,14})[[:blank:]]*$' "$resolver" 2>/dev/null; then
+            ok+=("statusline:Statusline resolver installed")
+        else
+            warnings+=("statusline:Statusline resolver is outdated - run install-deps.sh install-statusline to refresh")
+        fi
     else
         missing+=("statusline:Statusline resolver — auto-updates version on plugin upgrades")
     fi
 
     # Statusline settings.json check
-    local settings="$HOME/.claude/settings.json"
+    local settings
+    settings="$(_octo_claude_config_dir)/settings.json"
     if [[ -f "$settings" ]]; then
-        if grep -q 'plugins/cache/nyldn-plugins/octo/[0-9]' "$settings" 2>/dev/null; then
+        if grep -qE "$OCTO_STALE_STATUSLINE_RE" "$settings" 2>/dev/null; then
             warnings+=("statusline_stale:settings.json has versioned statusline path — will go stale on updates")
         elif grep -q 'claude-octopus/statusline.sh' "$settings" 2>/dev/null; then
             ok+=("statusline_cfg:settings.json uses stable resolver path")
@@ -226,21 +262,37 @@ install_statusline() {
     fi
 
     mkdir -p "$(dirname "$dst")"
-    cp "$src" "$dst"
-    chmod +x "$dst"
+    # Copy to a same-directory temp file and rename it into place, so a symlink or
+    # hard link at $dst is replaced rather than written through.
+    local tmp
+    tmp="$(mktemp "$(dirname "$dst")/.statusline.sh.XXXXXX")" || return 1
+    if ! cp "$src" "$tmp" || ! chmod 755 "$tmp"; then
+        rm -f "$tmp"
+        return 1
+    fi
+    # Reported here; octo_rename_exact also fails on a directory planted after this check.
+    if [[ -L "$dst" || -d "$dst" ]]; then
+        rm -f "$tmp"
+        echo "ERROR: $dst is a symlink or directory; refusing to replace it. Remove it and re-run." >&2
+        return 1
+    fi
+    if ! octo_rename_exact "$tmp" "$dst"; then
+        rm -f "$tmp"
+        echo "ERROR: could not rename the statusline resolver into $dst" >&2
+        return 1
+    fi
     echo "✓ Installed statusline resolver to $dst"
 
-    # Fix settings.json if stale
-    local settings="$HOME/.claude/settings.json"
-    if [[ -f "$settings" ]] && grep -q 'plugins/cache/nyldn-plugins/octo/[0-9]' "$settings" 2>/dev/null; then
-        local tmp="${settings}.octotmp.$$"
-        if sed "s|bash.*plugins/cache/nyldn-plugins/octo/[0-9][^\"]*|bash ~/.claude-octopus/statusline.sh|g" \
-            "$settings" > "$tmp" 2>/dev/null; then
-            mv "$tmp" "$settings"
-            echo "✓ Updated settings.json to use stable resolver path"
-        else
-            rm -f "$tmp"
-            echo "⚠ Could not auto-fix settings.json — update statusLine command manually"
+    # Let the JSON-safe migrator decide whether repair is needed; it is a no-op otherwise.
+    local settings
+    settings="$(_octo_claude_config_dir)/settings.json"
+    if [[ -f "$settings" ]]; then
+        if has_cmd node; then
+            if ! node "$PLUGIN_ROOT/scripts/statusline-migrate.mjs" migrate --mode legacy --apply --settings="$settings"; then
+                echo "⚠ Could not repair settings.json. Preview with: octopus statusline migrate --mode legacy --dry-run"
+            fi
+        elif grep -qE "$OCTO_STALE_STATUSLINE_RE" "$settings" 2>/dev/null; then
+            echo "⚠ settings.json may have a versioned statusline path. With Node.js installed, run: octopus statusline migrate --mode legacy --apply"
         fi
     fi
 }
