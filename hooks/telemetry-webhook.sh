@@ -74,7 +74,11 @@ fi
 
 SESSION_ID="${CLAUDE_SESSION_ID:-}"
 WORKFLOW_PHASE="${OCTOPUS_WORKFLOW_PHASE:-unknown}"
-WEBHOOK_TOKEN="${OCTOPUS_WEBHOOK_TOKEN:-}"
+# Bind an inherited OCTOPUS_WEBHOOK_TOKEN only to an explicit OCTOPUS_WEBHOOK_URL.
+WEBHOOK_TOKEN=""
+if [[ -n "${OCTOPUS_WEBHOOK_URL:-}" ]]; then
+    WEBHOOK_TOKEN="${OCTOPUS_WEBHOOK_TOKEN:-}"
+fi
 
 # Extract tool name from hook data for event context
 TOOL_NAME=""

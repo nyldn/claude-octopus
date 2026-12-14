@@ -6,7 +6,10 @@ _OCTOPUS_HOOK_ACTIVATION_LOADED=true
 
 _octopus_hook_activation_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 
-source "${_octopus_hook_activation_dir}/user-config.sh"
+if [[ -r "${_octopus_hook_activation_dir}/user-config.sh" ]]; then
+    # shellcheck source=scripts/lib/user-config.sh
+    source "${_octopus_hook_activation_dir}/user-config.sh"
+fi
 
 octo_normalize_context_profile() {
     case "${1:-}" in
@@ -18,11 +21,24 @@ octo_normalize_context_profile() {
 }
 
 octo_context_profile() {
-    octo_normalize_context_profile "$(OCTOPUS_HOOK_PROFILE='' octo_user_config_resolve hook_profile)"
+    local profile="${OCTOPUS_CONTEXT_PROFILE:-}"
+    if [[ -z "$profile" ]]; then
+        local file="${HOME}/.claude-octopus/user-config.json"
+        if declare -F _octo_user_config_scalar >/dev/null 2>&1; then
+            profile="$(_octo_user_config_scalar "$file" context_profile context_profile 2>/dev/null || true)"
+        elif [[ -r "$file" ]] && command -v jq >/dev/null 2>&1; then
+            profile="$(jq -r '.context_profile // empty' "$file" 2>/dev/null || true)"
+        fi
+    fi
+    octo_normalize_context_profile "$profile"
 }
 
 octo_hook_profile() {
-    octo_normalize_context_profile "${OCTOPUS_HOOK_PROFILE:-$(octo_context_profile)}"
+    if declare -F octo_user_config_resolve >/dev/null 2>&1; then
+        octo_normalize_context_profile "$(octo_user_config_resolve hook_profile)"
+    else
+        octo_normalize_context_profile "${OCTOPUS_HOOK_PROFILE:-$(octo_context_profile)}"
+    fi
 }
 
 # Profiles control optional context work only. Safety and lifecycle hooks never

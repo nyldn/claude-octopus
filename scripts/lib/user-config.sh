@@ -208,19 +208,32 @@ octo_plugin_user_config_file() {
   printf '%s\n' "$snapshot"
 }
 
+_octo_in_claude_context() {
+  [[ -n "${CLAUDECODE:-}${CLAUDE_PLUGIN_DATA:-}${CLAUDE_CONFIG_DIR:-}${CLAUDE_SESSION_ID:-}${CLAUDE_PLUGIN_ROOT:-}" ]]
+}
+
 # Most install-state checks only need to know whether a profile was configured.
 # Use the full resolver for ambiguous legacy files, including escaped key names.
 _octo_config_profiles_core() {
-  local snapshot file content=''
-  snapshot="$(octo_plugin_user_config_file)"
-  for file in "$snapshot" "$OCTO_CONFIG_FILE"; do
+  local snapshot="" file content=''
+  local -a files=("$OCTO_CONFIG_FILE")
+  if _octo_in_claude_context; then
+    snapshot="$(octo_plugin_user_config_file)"
+    files=("$snapshot" "$OCTO_CONFIG_FILE")
+  fi
+  for file in "${files[@]}"; do
     [[ -f "$file" && -r "$file" ]] || continue
     if [[ "$file" != "$OCTO_CONFIG_FILE" && ( -L "$file" || -L "${file%/*}" ) ]]; then continue; fi
     IFS= read -r -d '' content < "$file" || :
     case "$content" in
       *'"hook_profile"'*|*'"context_profile"'*|*'\u'*)
-        [[ "$(OCTOPUS_HOOK_PROFILE='' octo_user_config_resolve hook_profile)" == core ]]
-        return $? ;;
+        [[ "$(OCTOPUS_HOOK_PROFILE='' octo_user_config_resolve hook_profile)" == core ]] || return 1
+        local ctx=""
+        ctx="$(_octo_user_config_scalar "$OCTO_CONFIG_FILE" context_profile context_profile 2>/dev/null || true)"
+        case "${ctx:-core}" in
+          core|minimal) return 0 ;;
+          *) return 1 ;;
+        esac ;;
     esac
   done
   return 0
@@ -343,7 +356,7 @@ _octo_user_config_lookup() {
     value="${!var:-}"
     if [[ -n "$value" ]]; then
       origin="plugin_option:$var"
-    else
+    elif _octo_in_claude_context; then
       file="$(octo_plugin_user_config_file)"
       if [[ ! -L "$file" && ! -L "${file%/*}" && ! "$file" -ef "$OCTO_CONFIG_FILE" ]] &&
          value="$(_octo_user_config_scalar "$file" "$key" "$key")"; then

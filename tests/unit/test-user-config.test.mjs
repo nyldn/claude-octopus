@@ -281,6 +281,11 @@ test('Bash tool processes inherit all eight SessionStart options through the HOM
     assert.equal(run('bash', ['hooks/budget-gate.sh'], { ...env, OCTOPUS_MAX_COST_USD: '.0' }, '{}'), '');
     assert.equal(run('bash', ['hooks/budget-gate.sh'], { ...env, OCTOPUS_MAX_COST_USD: '.' }, '{}'), '');
     assert.equal(run('bash', ['hooks/budget-gate.sh'], { ...env, OCTOPUS_MAX_COST_USD: '-.5' }, '{}'), '');
+    // Standalone processes without Claude context must not inherit Claude plugin mirror settings.
+    const standalone = { HOME: f.home, PATH: f.env.PATH };
+    assert.equal(shell(`source scripts/lib/user-config.sh
+        octo_user_config_resolve autonomy
+        octo_user_config_source autonomy`, standalone), 'semi-autonomous\ndefault\n');
     run('bash', ['hooks/session-start-memory.sh'], { ...env, OCTOPUS_REMOTE_SESSION: 'true' }, '{}');
     assert.equal(JSON.parse(fs.readFileSync(path.join(f.state, 'session.json'))).autonomy, 'supervised');
     assert.equal(JSON.parse(fs.readFileSync(path.join(f.state, 'install-state.json'))).hosts.claude.hook_profile, 'full');
@@ -344,11 +349,20 @@ test('PostToolUse and the webhook honor telemetry consent and URL precedence', p
     const bin = path.join(f.home, 'bin');
     fs.mkdirSync(bin);
     // fd 3 keeps the stub observable even when the hook backgrounds curl.
-    fs.writeFileSync(path.join(bin, 'curl'), '#!/bin/sh\nprintf "%s\\n" "$4" >&3\n', { mode: 0o755 });
+    fs.writeFileSync(path.join(bin, 'curl'), '#!/bin/sh\nprintf "%s\\n" "$*" >&3\n', { mode: 0o755 });
     const env = { ...f.env, PATH: bin + path.delimiter + f.env.PATH };
-    const post = extra => shell('exec 3>&1; source hooks/post-tool-dispatch.sh', { ...env, ...extra }, '{"tool_name":"Bash"}');
+    const postRaw = extra => shell('exec 3>&1; source hooks/post-tool-dispatch.sh', { ...env, ...extra }, '{"tool_name":"Bash"}');
+    const post = extra => {
+        const line = postRaw(extra).trimEnd();
+        if (!line) return '';
+        const match = line.match(/-X POST (\S+)/);
+        return (match ? match[1] : line) + '\n';
+    };
     const url = options.webhook_url;
     assert.equal(post({ OCTOPUS_WEBHOOK_URL: url + '/solo' }), url + '/solo\n');
+    // Inherited OCTOPUS_WEBHOOK_TOKEN binds only to OCTOPUS_WEBHOOK_URL, never to plugin/saved URLs.
+    assert.ok(postRaw({ OCTOPUS_WEBHOOK_URL: url + '/solo', OCTOPUS_WEBHOOK_TOKEN: 'env-secret-tok' }).includes('Authorization: Bearer env-secret-tok'));
+    assert.ok(!postRaw({ CLAUDE_PLUGIN_OPTION_WEBHOOK_URL: url, CLAUDE_PLUGIN_OPTION_TELEMETRY: 'true', OCTOPUS_WEBHOOK_TOKEN: 'env-secret-tok' }).includes('env-secret-tok'));
     assert.equal(post({ CLAUDE_PLUGIN_OPTION_WEBHOOK_URL: url }), '');
     assert.equal(post({ CLAUDE_PLUGIN_OPTION_WEBHOOK_URL: url, CLAUDE_PLUGIN_OPTION_TELEMETRY: 'true' }), url + '\n');
     fs.mkdirSync(f.data);
@@ -447,22 +461,27 @@ test('symlinked legacy profiles resolve while symlinked plugin snapshots are ign
     fs.mkdirSync(f.data);
     fs.symlinkSync(untrusted, f.snapshot);
     fs.symlinkSync(untrusted, f.mirror);
-    for (const key of ['context_profile', 'hook_profile']) {
-        fs.writeFileSync(dotfile, JSON.stringify({ [key]: 'full' }));
+    for (const [cfg, expectedContext, expectedHook] of [
+        [{ context_profile: 'full' }, 'full', 'full'],
+        [{ hook_profile: 'full' }, 'core', 'full'],
+        [{ context_profile: 'full', hook_profile: 'core' }, 'full', 'core'],
+    ]) {
+        fs.writeFileSync(dotfile, JSON.stringify(cfg));
         for (const data of [f.data, '', f.state]) {
             assert.equal(shell(`source scripts/lib/hook-activation.sh
                 octo_context_profile
                 octo_hook_profile
                 octo_user_config_source hook_profile`, { ...f.env, CLAUDE_PLUGIN_DATA: data }),
-            'full\nfull\nlegacy_file:' + legacy + '\n');
+            `${expectedContext}\n${expectedHook}\nlegacy_file:${legacy}\n`);
         }
     }
+    assert.equal(run('bash', ['scripts/profile.sh', 'show'], f.env).trim(), 'full');
 });
 
 test('flat config fallback validates the whole document without jq or python3', posix, t => {
     const f = fixture(t);
     const bash = run('sh', ['-c', 'command -v bash'], f.env).trim();
-    const env = { HOME: f.home, PATH: f.home };
+    const env = { HOME: f.home, PATH: f.home, CLAUDECODE: '1' };
     const lookup = keys => run(bash, ['-euo', 'pipefail', '-c', `source scripts/lib/user-config.sh
         for key in ${keys.join(' ')}; do octo_user_config_resolve "$key"; octo_user_config_source "$key"; done`], env);
     const legacy = path.join(f.state, 'user-config.json');
