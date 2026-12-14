@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [12.0.0] - 2026-12-14
+
 ### Changed
 
 - **Claude Code 2.1.346 or later is required.** Update Claude Code before

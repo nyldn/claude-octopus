@@ -1,7 +1,7 @@
 {
   "name": "octo",
-  "version": "11.35.0",
-  "description": "v11.35.0 \u2014 Add rule-file setup for nine agent hosts and preserve Factory evidence when writes fail. Run /octo:setup.",
+  "version": "12.0.0",
+  "description": "v12.0.0 \u2014 Require Claude Code 2.1.346 and add a status band, plugin settings, and portable Cursor and Factory Droid adapters. Run /octo:setup.",
   "author": {
     "name": "nyldn",
     "url": "https://github.com/nyldn"
@@ -23,7 +23,10 @@
     "code-review",
     "automation"
   ],
-  "hooks": ["./hooks/claude-hooks.json", "./hooks/claude-band.json"],
+  "hooks": [
+    "./hooks/claude-hooks.json",
+    "./hooks/claude-band.json"
+  ],
   "types": "./hooks/band/types.d.ts",
   "skills": [
     "./skills/flow-define",
