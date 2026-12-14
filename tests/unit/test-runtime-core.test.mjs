@@ -421,6 +421,7 @@ test("Bash and Node can repair each other's wrappers with embedded tilde", t => 
 
 test('Node recognizes Bash 3.2 wrappers with unescaped tilde after colon or equals', t => {
   const dir = fixture(t);
+  const escapeBash32 = value => value.replace(/[^a-zA-Z0-9_./+=:@%#~\u0080-\uffff-]/g, ch => '\\' + ch);
   for (const name of ['a:~b','a=~b']) {
     const root = path.join(fs.realpathSync(dir),name);
     fs.mkdirSync(path.join(root,'scripts'),{recursive:true});
@@ -433,12 +434,72 @@ test('Node recognizes Bash 3.2 wrappers with unescaped tilde after colon or equa
     fs.mkdirSync(path.join(stable,'scripts'),{recursive:true});
     for (const file of ['orchestrate.sh','install-deps.sh']) {
       fs.writeFileSync(path.join(stable,'scripts',file),
-        '#!/usr/bin/env bash\nexec ' + path.join(root,'scripts',file) + ' "$@"\n',{mode:0o755});
+        '#!/usr/bin/env bash\nexec ' + escapeBash32(path.join(root,'scripts',file)) + ' "$@"\n',{mode:0o755});
     }
     assert.equal(stableStatus(root,stable,'claude'),'shim');
     ensureStablePluginRoot(root,stable);
     assert.equal(stableStatus(root,stable,'claude'),'shim');
   }
+});
+
+test('edge cases: broken sha256sum, symlink-loop legacy/root, long lock basename, native stable link, Windows launcher collision', t => {
+  const dir = fs.realpathSync(fixture(t));
+  // 1. Broken sha256sum on PATH matches Bash workflow failure.
+  const binDir = path.join(dir,'broken-sha-bin');
+  fs.mkdirSync(binDir);
+  for (const tool of ['bash','env','node','dirname','basename','readlink','pwd','cat','git','tr','cut','awk']) {
+    const found = spawnSync('which',[tool],{encoding:'utf8'}).stdout.trim();
+    if (found) fs.symlinkSync(found,path.join(binDir,tool));
+  }
+  fs.writeFileSync(path.join(binDir,'sha256sum'),'#!/bin/sh\nexit 1\n',{mode:0o755});
+  const brokenSha = spawnSync('bash',[path.join(installedRoot,'bin/octopus'),'state-path'],
+    {cwd:dir,env:{HOME:dir,PATH:binDir,OCTOPUS_RUNTIME:'auto'},encoding:'utf8'});
+  assert.notEqual(brokenSha.status,0);
+  // 2. Symlink-loop legacy user-config.json still reads valid Claude plugin snapshot.
+  const snapHome = path.join(dir,'snap-home');
+  const snapDir = path.join(snapHome,'.claude-octopus');
+  fs.mkdirSync(snapDir,{recursive:true});
+  fs.symlinkSync(path.join(snapDir,'user-config.json'),path.join(snapDir,'user-config.json'));
+  fs.writeFileSync(path.join(snapDir,'plugin-user-config.json'),'{"hook_profile":"full"}\n');
+  const snapRun = spawnSync(process.execPath,[path.join(installedRoot,'runtime/cli.mjs'),'install-state','show'],
+    {env:{HOME:snapHome,OCTOPUS_HOST:'claude',CLAUDECODE:'1'},encoding:'utf8'});
+  assert.equal(snapRun.status,0,snapRun.stderr);
+  assert.equal(JSON.parse(snapRun.stdout).expected.hook_profile,'full');
+  // 3. Symlink-loop CLAUDE_PLUGIN_ROOT returns status 4 on install-state record.
+  const loopRoot = path.join(dir,'loop-root');
+  fs.symlinkSync(loopRoot,loopRoot);
+  const loopRec = spawnSync(process.execPath,[path.join(installedRoot,'runtime/cli.mjs'),'install-state','record'],
+    {env:{HOME:dir,OCTOPUS_HOST:'claude',CLAUDE_PLUGIN_ROOT:loopRoot},encoding:'utf8'});
+  assert.equal(loopRec.status,4);
+  // 4. Long 220-byte install-state basename commits and cleans up lock without ENAMETOOLONG.
+  const longFile = path.join(dir,'s'.repeat(215) + '.json');
+  updateJson(longFile,() => ({ok:true}));
+  assert.equal(readJson(longFile).ok,true);
+  assert.equal(fs.existsSync(longFile + '.lock'),false);
+  // 5. Native resolution in version() and ensureStablePluginRoot() with symlink + '..'.
+  fs.mkdirSync(path.join(dir,'rootA'));
+  fs.mkdirSync(path.join(dir,'rootB'));
+  const rootA = pluginFixture(path.join(dir,'rootA'));
+  const rootB = pluginFixture(path.join(dir,'rootB'));
+  fs.writeFileSync(path.join(rootA,'.claude-plugin/plugin.json'),'{"version":"1.0.0","skills":"."}');
+  fs.writeFileSync(path.join(rootB,'.claude-plugin/plugin.json'),'{"version":"2.0.0","skills":"."}');
+  const aliasBase = path.join(dir,'native-alias');
+  const otherChild = path.join(aliasBase,'other/child');
+  fs.mkdirSync(otherChild,{recursive:true});
+  fs.symlinkSync(otherChild,path.join(aliasBase,'alias'));
+  fs.symlinkSync(rootB,path.join(aliasBase,'other/plugin'));
+  fs.symlinkSync(rootA,path.join(aliasBase,'plugin'));
+  assert.equal(version(aliasBase + '/alias/../plugin'),'2.0.0');
+  const linkPath = path.join(aliasBase,'stable-link');
+  fs.symlinkSync(aliasBase + '/alias/../plugin',linkPath);
+  ensureStablePluginRoot(rootA,linkPath);
+  assert.equal(fs.realpathSync.native(linkPath),rootA);
+  // 6. Windows stable path colliding with octopus.cmd is rejected before junction publish.
+  const winDir = path.join(dir,'win-collide');
+  fs.mkdirSync(winDir);
+  assert.throws(() => ensureStablePluginRoot(installedRoot,path.join(winDir,'OCTOPUS.CMD'),'win32'),/collides/);
+  assert.equal(fs.existsSync(path.join(winDir,'OCTOPUS.CMD')),false);
+  assert.equal(fs.existsSync(path.join(winDir,'octopus.cmd')),false);
 });
 
 test('stable paths follow parent symlinks before dot-dot for links and shims', t => {

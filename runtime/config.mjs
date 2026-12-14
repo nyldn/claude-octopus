@@ -16,11 +16,12 @@ function errorCode(error) {
 
 /** @param {string} [root] */
 export function manifestVersion(root = installedRoot) {
+  const resolved = fs.realpathSync.native(root);
   let raw;
-  try { raw = fs.readFileSync(path.join(root,'.claude-plugin/plugin.json'),'utf8'); }
+  try { raw = fs.readFileSync(path.join(resolved,'.claude-plugin/plugin.json'),'utf8'); }
   catch (error) {
     if (errorCode(error) !== 'ENOENT') throw error;
-    raw = fs.readFileSync(path.join(root,'.codex-plugin/plugin.json'),'utf8');
+    raw = fs.readFileSync(path.join(resolved,'.codex-plugin/plugin.json'),'utf8');
   }
   return JSON.parse(raw).version ?? 'unknown';
 }
@@ -89,7 +90,8 @@ function snapshotProfile(env) {
   try {
     if (!fs.lstatSync(path.dirname(file)).isDirectory()) return '';
     const stat = fs.lstatSync(file);
-    const legacy = fs.statSync(profileFile(env), {throwIfNoEntry:false});
+    let legacy;
+    try { legacy = fs.statSync(profileFile(env), {throwIfNoEntry:false}); } catch {}
     if (!stat.isFile() || (legacy && stat.dev === legacy.dev && stat.ino === legacy.ino)) return '';
     return scalar(readJson(file)?.hook_profile);
   } catch { return ''; }

@@ -171,7 +171,9 @@ export function ensureStablePluginRoot(root, stable, platform = process.platform
   const realParent = fs.realpathSync.native(parent);
   const stablePath = path.join(realParent, path.basename(stable));
   const publishShim = platform === 'win32' ? prepareWindowsShim(stablePath) : undefined;
-  if (target === canonicalRealpath(stablePath)) {
+  let currentTarget = '';
+  try { currentTarget = fs.realpathSync.native(stablePath); } catch {}
+  if (target === currentTarget) {
     publishShim?.();
     return;
   }
@@ -289,9 +291,11 @@ export function windowsShim(stableName) {
 
 /** @param {string} stable */
 function prepareWindowsShim(stable) {
+  const stableName = path.basename(stable);
+  if (stableName.toLowerCase() === 'octopus.cmd') throw Error('Stable path collides with Windows launcher');
   const parent = path.dirname(stable);
   const file = path.join(parent,'octopus.cmd');
-  const content = windowsShim(path.basename(stable));
+  const content = windowsShim(stableName);
   const existing = fs.lstatSync(file, {throwIfNoEntry:false});
   if (existing) {
     if (!existing.isFile()) throw Error('Unowned Windows launcher');

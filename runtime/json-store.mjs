@@ -193,7 +193,7 @@ export function updateJson(file, change, io = fs, options = {}) {
   } finally {
     try { if (temp) fs.unlinkSync(temp); }
     finally {
-      const retired = lock + '.reclaim.' + process.pid + '.' + randomUUID();
+      const retired = path.join(path.dirname(lock), '.octo-lock-' + process.pid + '-' + randomUUID());
       fs.renameSync(lock, retired);
       fs.rmSync(retired, {recursive:true, force:true});
     }

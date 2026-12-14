@@ -46,7 +46,9 @@ export function installState(args, env = process.env) {
 /** @param {ReturnType<typeof snapshot>} entry @param {string} file */
 export function record(entry, file) {
   if (!/^[A-Za-z0-9._-]+$/.test(entry.host)) return 2;
-  if (!fs.statSync(entry.plugin_root, {throwIfNoEntry: false})?.isDirectory()) return 4;
+  let rootIsDir = false;
+  try { rootIsDir = Boolean(fs.statSync(entry.plugin_root, {throwIfNoEntry: false})?.isDirectory()); } catch {}
+  if (!rootIsDir) return 4;
   try {
     updateJson(file, state => {
       if (state === undefined) state = {schema: 2, hosts: Object.create(null)};
