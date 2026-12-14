@@ -17,7 +17,7 @@ from pathlib import Path
 
 
 REQUIRED_PLUGIN_FIELDS = ("name", "version", "description")
-KEBAB_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
+KEBAB_RE = re.compile(r"\A[a-z0-9]+(?:-[a-z0-9]+)*\Z")
 
 
 def rel(root: Path, path: Path) -> str:
@@ -27,46 +27,248 @@ def rel(root: Path, path: Path) -> str:
         return str(path)
 
 
-def extract_frontmatter(text: str) -> tuple[dict[str, str], str | None]:
+def _extract_quoted_value(text: str) -> tuple[str, bool]:
+    """Return (inner_value, is_closed) for a single- or double-quoted scalar fragment."""
+    if text.startswith('"'):
+        m = re.match(r'^"((?:[^"\\]|\\.)*)"(?:[ \t]+#.*)?$', text)
+        if m:
+            return m.group(1), True
+        return text[1:], False
+    m = re.match(r"^'((?:[^']|'')*)'(?:[ \t]+#.*)?$", text)
+    if m:
+        return m.group(1).replace("''", "'"), True
+    return text[1:], False
+
+
+def _ends_with_unescaped_backslash(text: str) -> bool:
+    count = 0
+    for ch in reversed(text):
+        if ch == "\\":
+            count += 1
+        else:
+            break
+    return count % 2 == 1
+
+
+def _parse_block_header(header: str) -> tuple[str, int | None, str]:
+    style = header[0]
+    m = re.search(r"[1-9]", header)
+    indent = int(m.group(0)) if m else None
+    chomp = "-" if "-" in header else ("+" if "+" in header else "")
+    return style, indent, chomp
+
+
+def _extract_frontmatter_with_kinds(text: str) -> tuple[dict[str, str], dict[str, str], str | None]:
     if not text.startswith("---\n") and not text.startswith("---\r\n"):
-        return {}, "missing frontmatter"
+        return {}, {}, "missing frontmatter"
 
     lines = text.splitlines()
     if not lines or lines[0] != "---":
-        return {}, "missing frontmatter"
+        return {}, {}, "missing frontmatter"
 
     end = None
     for i, line in enumerate(lines[1:], start=1):
-        if line.strip() == "---":
+        if line.rstrip(" \t") == "---":
             end = i
             break
 
     if end is None:
-        return {}, "missing closing frontmatter delimiter"
+        return {}, {}, "missing closing frontmatter delimiter"
 
     meta: dict[str, str] = {}
+    meta_kinds: dict[str, str] = {}
     current_key: str | None = None
+    current_kind: str = "plain"
+    quote_char: str = ""
+    block_pending = False
+    block_indent: int | None = None
+    block_max_leading_spaces = 0
+    block_style: str = ""
+    block_chomp: str = ""
+    block_prev_more_indented = False
+    blank_run = 0
+
+    def _finalize_block() -> None:
+        nonlocal current_kind, block_pending, block_indent, block_max_leading_spaces
+        nonlocal block_style, block_chomp, block_prev_more_indented, blank_run
+        if current_key is not None and current_kind == "block":
+            if block_pending:
+                meta[current_key] = "\n" * blank_run if block_chomp == "+" else ""
+            elif block_chomp == "":
+                meta[current_key] = f"{meta[current_key]}\n"
+            elif block_chomp == "+":
+                meta[current_key] = f"{meta[current_key]}\n" + ("\n" * blank_run)
+        current_kind = "closed"
+        block_pending = False
+        block_indent = None
+        block_max_leading_spaces = 0
+        block_style = ""
+        block_chomp = ""
+        block_prev_more_indented = False
+        blank_run = 0
+
     for raw in lines[1:end]:
         line = raw.rstrip()
-        if not line.strip() or line.lstrip().startswith("#"):
+        if current_kind == "block":
+            if raw.strip(" ") == "":
+                if block_indent is None or len(raw) <= block_indent:
+                    if block_pending and block_indent is None:
+                        block_max_leading_spaces = max(block_max_leading_spaces, len(raw))
+                    blank_run += 1
+                    continue
+        elif not line.strip():
+            blank_run += 1
+            continue
+        leading_spaces = len(raw) - len(raw.lstrip(" "))
+        if current_kind == "block" and (
+            (block_indent is not None and leading_spaces < block_indent)
+            or (block_indent is None and not raw.startswith(" "))
+        ):
+            _finalize_block()
+        is_indented_scalar_cont = (
+            current_key is not None
+            and raw.startswith((" ", "\t"))
+            and current_kind in ("block", "quoted")
+        )
+        if not is_indented_scalar_cont and line.lstrip().startswith("#"):
+            blank_run = 0
             continue
 
-        if re.match(r"^[A-Za-z0-9_-]+:", line):
-            key, value = line.split(":", 1)
+        if re.match(r"^[A-Za-z0-9_-]+:(?:[ \t]|$)", line):
+            if current_kind == "quoted":
+                return {}, {}, "unterminated quoted frontmatter scalar"
+            if current_kind == "block":
+                _finalize_block()
+            key, raw_value = line.split(":", 1)
             key = key.strip()
-            value = value.strip().strip("\"'")
+            raw_stripped = raw_value.strip()
+            block_pending = False
+            block_indent = None
+            block_max_leading_spaces = 0
+            block_style = ""
+            block_chomp = ""
+            block_prev_more_indented = False
+            quote_char = ""
+            blank_run = 0
+            if raw_stripped.startswith(('"', "'")):
+                quote_char = raw_stripped[0]
+                value, closed = _extract_quoted_value(raw_stripped)
+                current_kind = "closed" if closed else "quoted"
+                meta_kinds[key] = "quoted"
+            elif re.match(r"^[>|](?:[+-]?[1-9]?|[1-9]?[+-]?)(?:[ \t]+#.*)?$", raw_stripped):
+                current_kind = "block"
+                block_pending = True
+                hdr = re.sub(r"[ \t]+#.*$", "", raw_stripped).strip()
+                block_style, block_indent, block_chomp = _parse_block_header(hdr)
+                value = ""
+                meta_kinds[key] = "block"
+            else:
+                current_kind = "plain"
+                value = re.sub(r"(?:^|[ \t]+)#.*$", "", raw_stripped).strip()
+                meta_kinds[key] = "plain"
             meta[key] = value
             current_key = key
             continue
 
-        if current_key and line.startswith((" ", "\t")):
-            # Accept basic YAML continuation lines without parsing full YAML.
-            if meta[current_key] in ("|", ">"):
-                meta[current_key] = line.strip()
-            elif line.strip() and not meta[current_key]:
-                meta[current_key] = line.strip().strip("\"'")
+        if not raw.startswith((" ", "\t")):
+            if current_kind == "quoted":
+                return {}, {}, "unterminated quoted frontmatter scalar"
+            if current_kind == "block":
+                _finalize_block()
+            current_key = None
+            current_kind = "plain"
+            block_pending = False
+            block_indent = None
+            block_max_leading_spaces = 0
+            block_style = ""
+            block_chomp = ""
+            block_prev_more_indented = False
+            quote_char = ""
+            blank_run = 0
+            continue
 
-    return meta, None
+        if current_key and raw.startswith((" ", "\t")):
+            # Accept basic YAML continuation lines without parsing full YAML,
+            # excluding YAML comments from plain-scalar continuations while
+            # preserving literal '#' characters in quoted and block scalars.
+            cont = line.strip()
+            if current_kind == "quoted":
+                closed = False
+                if quote_char == '"':
+                    m = re.match(r'^((?:[^"\\]|\\.)*)"(?:[ \t]+#.*)?$', cont)
+                    if m:
+                        cont = m.group(1)
+                        closed = True
+                elif quote_char == "'":
+                    m = re.match(r"^((?:[^']|'')*)'(?:[ \t]+#.*)?$", cont)
+                    if m:
+                        cont = m.group(1).replace("''", "'")
+                        closed = True
+                if closed:
+                    current_kind = "closed"
+                if quote_char == '"' and _ends_with_unescaped_backslash(meta[current_key]):
+                    sep = "\n" * blank_run
+                    meta[current_key] = f"{meta[current_key][:-1]}{sep}{cont}"
+                else:
+                    sep = "\n" * blank_run if blank_run > 0 else " "
+                    meta[current_key] = f"{meta[current_key]}{sep}{cont}"
+            elif block_pending:
+                if block_indent is None:
+                    if leading_spaces < block_max_leading_spaces:
+                        return {}, {}, "invalid block scalar indentation"
+                    block_indent = leading_spaces
+                block_text = raw[block_indent:]
+                prefix = "\n" * blank_run
+                meta[current_key] = f"{prefix}{block_text}"
+                block_prev_more_indented = block_text.startswith((" ", "\t"))
+                block_pending = False
+            elif current_kind == "block":
+                block_text = raw[block_indent:] if block_indent is not None else cont
+                cur_more = block_text.startswith((" ", "\t"))
+                if block_style == "|":
+                    sep = "\n" * (blank_run + 1)
+                elif block_prev_more_indented or cur_more:
+                    sep = "\n" * (blank_run + 1)
+                elif blank_run > 0:
+                    sep = "\n" * blank_run
+                else:
+                    sep = " "
+                meta[current_key] = f"{meta[current_key]}{sep}{block_text}"
+                block_prev_more_indented = cur_more
+            elif current_kind == "plain":
+                if not meta[current_key] and cont.startswith(('"', "'")):
+                    quote_char = cont[0]
+                    val, closed = _extract_quoted_value(cont)
+                    current_kind = "closed" if closed else "quoted"
+                    meta[current_key] = val
+                    meta_kinds[current_key] = "quoted"
+                elif not meta[current_key] and re.match(r"^[>|](?:[+-]?[1-9]?|[1-9]?[+-]?)(?:[ \t]+#.*)?$", cont):
+                    current_kind = "block"
+                    block_pending = True
+                    hdr = re.sub(r"[ \t]+#.*$", "", cont).strip()
+                    block_style, block_indent, block_chomp = _parse_block_header(hdr)
+                    block_max_leading_spaces = 0
+                    block_prev_more_indented = False
+                    meta[current_key] = ""
+                    meta_kinds[current_key] = "block"
+                else:
+                    cont = re.sub(r"(?:^|[ \t]+)#.*$", "", cont).strip()
+                    if cont:
+                        sep = "\n" * blank_run if blank_run > 0 else " "
+                        meta[current_key] = f"{meta[current_key]}{sep}{cont}" if meta[current_key] else cont
+            blank_run = 0
+
+    if current_kind == "block":
+        _finalize_block()
+    if current_kind == "quoted":
+        return {}, {}, "unterminated quoted frontmatter scalar"
+
+    return meta, meta_kinds, None
+
+
+def extract_frontmatter(text: str) -> tuple[dict[str, str], str | None]:
+    meta, _, err = _extract_frontmatter_with_kinds(text)
+    return meta, err
 
 
 def require_frontmatter(
@@ -80,7 +282,7 @@ def require_frontmatter(
     expected: dict[str, str] | None = None,
 ) -> None:
     text = file.read_text(encoding="utf-8", errors="replace")
-    meta, err = extract_frontmatter(text)
+    meta, meta_kinds, err = _extract_frontmatter_with_kinds(text)
     if err:
         errors.append(f"{rel(root, file)}: {err}")
         return
@@ -90,12 +292,12 @@ def require_frontmatter(
             errors.append(f"{rel(root, file)}: missing required frontmatter field: {field}")
 
     for field, value in (expected or {}).items():
-        if meta.get(field) != value:
+        if meta.get(field) != value or (value in ("true", "false") and meta_kinds.get(field) != "plain"):
             errors.append(
                 f"{rel(root, file)}: frontmatter {field} must be {value}"
             )
 
-    if validate_name and meta.get("name") and not KEBAB_RE.match(meta["name"]):
+    if validate_name and meta.get("name") and not KEBAB_RE.fullmatch(meta["name"]):
         errors.append(f"{rel(root, file)}: name must be kebab-case: {meta['name']}")
     if match_parent_dir and meta.get("name") and meta["name"] != file.parent.name:
         errors.append(

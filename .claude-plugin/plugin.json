@@ -1,7 +1,7 @@
 {
   "name": "octo",
-  "version": "11.34.0",
-  "description": "v11.34.0 - Consolidated Claude hooks with an isolated PreToolUse safety guard, tiered commands and skills, and faster dormant sessions. Run /octo:setup.",
+  "version": "11.35.0",
+  "description": "v11.35.0 \u2014 Add rule-file setup for nine agent hosts and preserve Factory evidence when writes fail. Run /octo:setup.",
   "author": {
     "name": "nyldn",
     "url": "https://github.com/nyldn"

@@ -3,6 +3,33 @@
 Octopus supports local Claude Code and Codex plugin installations. It is not a
 hosted ChatGPT plugin: provider execution requires local CLIs and a filesystem.
 
+## Rule-file hosts
+
+Windsurf, Cline, Antigravity, Goose, Kiro, Zed, Amp, Junie, and Jules can load
+Octopus instructions from a project rule file. Antigravity, Goose, Kiro, and Amp
+also support user scope. The adapter updates its own marked block and preserves
+the surrounding instructions. These adapters ship without hooks.
+
+Rule-file setup requires Node.js 20 or newer. If you already have an Octopus
+checkout, use its path in the commands below. Otherwise, clone the repository.
+
+```bash
+git clone --depth 1 https://github.com/nyldn/claude-octopus.git "$HOME/.local/share/claude-octopus"
+```
+
+From the project you want to configure, preview the Windsurf target, write the
+rules, and verify them with the checkout's executable.
+
+```bash
+"$HOME/.local/share/claude-octopus/bin/octopus" adapt windsurf --project --dry-run
+"$HOME/.local/share/claude-octopus/bin/octopus" adapt windsurf --project
+"$HOME/.local/share/claude-octopus/bin/octopus" doctor --host windsurf
+```
+
+Use `--user` for a supported user scope. Goose and Amp use an absolute
+`XDG_CONFIG_HOME` when set and fall back to `~/.config` otherwise. If the doctor
+reports an outdated rule block, rerun `adapt` with the scope you installed.
+
 ## Process cancellation
 
 Worker cancellation uses Python and native process identities. Linux requires
