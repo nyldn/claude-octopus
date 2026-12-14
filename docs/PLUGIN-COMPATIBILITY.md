@@ -161,9 +161,17 @@ the status band as separate entries.
 
 The read-only status band displays workflow phase, recorded spend and budget,
 and cached provider health. Use `band_enabled=false` in the Claude Code plugin
-settings to hide it. The CLI command `octopus band-state --json` returns the same
-cached state for local tooling. Claude Code plugin settings also support
-autonomy, cost mode, providers, hook profile, and telemetry options.
+settings to hide it. For local tooling, `octopus band-state --json` uses the
+host session ID and Octopus state directory from the environment. It checks
+`CLAUDE_CODE_SESSION_ID` first for the session ID. In a separate shell, pass the
+same session ID and the directory containing that session's `session.json`:
+
+```bash
+octopus band-state --json --session-id 'SESSION_ID' --state-dir '/path/to/octopus-state'
+```
+
+Claude Code plugin settings also support autonomy, cost mode, providers, hook
+profile, and telemetry options.
 
 Architecture, TDD, debugging, and prototype skills remain explicit-only. Routine
 architecture, TDD, and debugging run on the current Claude host unless the user

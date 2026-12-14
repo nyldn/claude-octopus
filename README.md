@@ -39,7 +39,8 @@ Every AI model has blind spots. Claude Octopus supports twelve external provider
 Octopus now requires Claude Code 2.1.346 or later. Its status band shows the
 current workflow phase, recorded session spend, and cached provider health.
 Claude Code plugin settings let you choose an autonomy mode, providers, and a
-cost limit. Set `band_enabled` to false in the plugin settings to hide the band.
+routing cost ceiling. The ceiling is off by default and applies to frontier
+routing and the opt-in budget gate. Set `band_enabled` to false to hide the band.
 
 Cursor and Factory AI Droid now load the shared portable skills. The
 [host compatibility matrix](docs/PLUGIN-COMPATIBILITY.md#host-adapter-matrix)
