@@ -145,13 +145,14 @@ test('apply on a symlinked settings.json updates the target and keeps the symlin
     fs.symlinkSync(real, link);
 
     const r = migrateStatusline({ apply: true, env: envFor(home) });
+    const canonicalReal = fs.realpathSync(real);
     assert.equal(r.status, 'migrated');
-    assert.equal(r.target_path, real);
+    assert.equal(r.target_path, canonicalReal);
     assert.equal(fs.lstatSync(link).isSymbolicLink(), true);
     assert.equal(fs.readlinkSync(link), real);
     assert.equal('statusLine' in JSON.parse(fs.readFileSync(real, 'utf8')), false);
     assert.equal(fs.statSync(real).mode & 0o777, 0o640);
-    assert.equal(path.dirname(r.backup_path), realDir);
+    assert.equal(path.dirname(r.backup_path), path.dirname(canonicalReal));
     assert.deepEqual(backups(path.join(home, '.claude')), []);
 });
 
@@ -857,9 +858,16 @@ test('octo_rename_exact never moves the temp file into a directory, in every int
                 fs.symlinkSync(found, path.join(bin, name));
             }
             const dir = tmpHome(st);
-            const rename = (from, to) => spawnSync(path.join(bin, 'bash'), ['-c', `${fn}\nocto_rename_exact "$1" "$2"`, '_', from, to], {
-                env: { PATH: bin }, encoding: 'utf8', timeout: 10000,
-            });
+            const rename = (from, to) => spawnSync(
+                path.join(bin, 'bash'),
+                ['--noprofile', '--norc', '-c', `export PATH="$1"; hash -r\n${fn}\nocto_rename_exact "$2" "$3"`, '_', bin, from, to],
+                { env: { PATH: bin, HOME: dir }, encoding: 'utf8', timeout: 10000 },
+            );
+            const envDiag = () => spawnSync(
+                path.join(bin, 'bash'),
+                ['--noprofile', '--norc', '-c', 'export PATH="$1"; hash -r; printf "PATH=%s BASH=%s node=%s py=%s perl=%s mv=%s" "$PATH" "$BASH_VERSION" "$(command -v node || echo none)" "$(command -v python3 || echo none)" "$(command -v perl || echo none)" "$(command -v mv || echo none)"', '_', bin],
+                { env: { PATH: bin, HOME: dir }, encoding: 'utf8', timeout: 5000 },
+            ).stdout;
             const tmp = path.join(dir, '.statusline.sh.x');
             const dst = path.join(dir, 'statusline.sh');
 
@@ -892,7 +900,8 @@ test('octo_rename_exact never moves the temp file into a directory, in every int
                 assert.equal(fs.readFileSync(target, 'utf8'), 'keep\n');
                 assert.equal(fs.existsSync(tmp), false);
             } else {
-                assert.notEqual(rename(tmp, dst).status, 0, 'mv without -T refuses safely');
+                const res = rename(tmp, dst);
+                assert.notEqual(res.status, 0, `mv without -T refuses safely (${envDiag()} stderr=${res.stderr})`);
                 assert.equal(fs.lstatSync(dst).isSymbolicLink(), true, 'symlink left untouched');
                 assert.equal(fs.readFileSync(target, 'utf8'), 'keep\n');
                 assert.equal(fs.readFileSync(tmp, 'utf8'), 'new\n');
@@ -911,9 +920,16 @@ test('octo_rename_exact never moves the temp file into a directory, in every int
             { mode: 0o755 },
         );
         const dir = tmpHome(st);
-        const rename = (from, to) => spawnSync(path.join(bin, 'bash'), ['-c', `${fn}\nocto_rename_exact "$1" "$2"`, '_', from, to], {
-            env: { PATH: bin }, encoding: 'utf8', timeout: 10000,
-        });
+        const rename = (from, to) => spawnSync(
+            path.join(bin, 'bash'),
+            ['--noprofile', '--norc', '-c', `export PATH="$1"; hash -r\n${fn}\nocto_rename_exact "$2" "$3"`, '_', bin, from, to],
+            { env: { PATH: bin, HOME: dir }, encoding: 'utf8', timeout: 10000 },
+        );
+        const envDiag = () => spawnSync(
+            path.join(bin, 'bash'),
+            ['--noprofile', '--norc', '-c', 'export PATH="$1"; hash -r; printf "PATH=%s BASH=%s node=%s py=%s perl=%s mv=%s" "$PATH" "$BASH_VERSION" "$(command -v node || echo none)" "$(command -v python3 || echo none)" "$(command -v perl || echo none)" "$(command -v mv || echo none)"', '_', bin],
+            { env: { PATH: bin, HOME: dir }, encoding: 'utf8', timeout: 5000 },
+        ).stdout;
         const tmp = path.join(dir, '.statusline.sh.x');
         const dst = path.join(dir, 'statusline.sh');
 
@@ -927,7 +943,8 @@ test('octo_rename_exact never moves the temp file into a directory, in every int
         const target = path.join(dir, 'target');
         fs.writeFileSync(target, 'keep\n');
         fs.symlinkSync(target, dst);
-        assert.notEqual(rename(tmp, dst).status, 0);
+        const res = rename(tmp, dst);
+        assert.notEqual(res.status, 0, `bsd-mv without -T refuses safely (${envDiag()} stderr=${res.stderr})`);
         assert.equal(fs.lstatSync(dst).isSymbolicLink(), true);
         assert.equal(fs.readFileSync(target, 'utf8'), 'keep\n');
         assert.equal(fs.readFileSync(tmp, 'utf8'), 'new\n');
