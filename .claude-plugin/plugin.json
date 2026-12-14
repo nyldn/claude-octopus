@@ -179,8 +179,8 @@
     },
     "max_cost_usd": {
       "type": "number",
-      "title": "Session budget (USD)",
-      "description": "Set a session spending limit in US dollars. Zero disables the limit.",
+      "title": "Routing cost ceiling (USD)",
+      "description": "Set a USD cost ceiling for frontier routing and the opt-in budget gate hook. Zero disables the limit.",
       "default": 0,
       "min": 0
     },
@@ -198,7 +198,7 @@
     "telemetry": {
       "type": "boolean",
       "title": "Telemetry",
-      "description": "Send workflow events to the configured webhook.",
+      "description": "Send workflow events through the shell telemetry webhook hook (does not control separately installed native HTTP hooks).",
       "default": false
     },
     "webhook_url": {

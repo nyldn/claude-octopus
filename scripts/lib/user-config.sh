@@ -209,7 +209,28 @@ octo_plugin_user_config_file() {
 }
 
 _octo_in_claude_context() {
-  [[ -n "${CLAUDECODE:-}${CLAUDE_PLUGIN_DATA:-}${CLAUDE_CONFIG_DIR:-}${CLAUDE_SESSION_ID:-}${CLAUDE_PLUGIN_ROOT:-}" ]]
+  local host=""
+  if [[ -n "${OCTOPUS_HOST:-}" ]]; then
+    [[ "${OCTOPUS_HOST}" == claude || "${OCTOPUS_HOST}" == claude-code ]]
+    return
+  fi
+  if [[ -n "${DROID_PLUGIN_ROOT:-}${CODEX_THREAD_ID:-}${CODEX_SESSION_ID:-}${CODEX_SANDBOX:-}${CODEX_PLUGIN_ROOT:-}" ]]; then
+    return 1
+  fi
+  case "${CLAUDE_PLUGIN_ROOT:-}" in */.codex/*|*/codex-skills*) return 1 ;; esac
+  if [[ -r "${_OCTO_USER_CONFIG_LIB_DIR}/host-runtime.sh" ]]; then
+    if ! declare -f octo_detect_host_runtime >/dev/null 2>&1; then
+      # shellcheck source=./host-runtime.sh
+      source "${_OCTO_USER_CONFIG_LIB_DIR}/host-runtime.sh"
+    fi
+    _octo_is_codex_plugin_cache "${CLAUDE_PLUGIN_ROOT:-}" && return 1
+    [[ -n "${CLAUDE_PLUGIN_DATA:-}${CLAUDE_SESSION_ID:-}" ]] && return 0
+    host="$(octo_detect_host_runtime)"
+    [[ "$host" == claude ]]
+    return
+  fi
+  [[ -n "${CODEX_HOME:-}" && "${CLAUDE_PLUGIN_ROOT:-}" == "${CODEX_HOME%/}/plugins/cache/"* ]] && return 1
+  [[ -n "${CLAUDECODE:-}${CLAUDE_CODE_ENTRYPOINT:-}${CLAUDE_CODE_SESSION_ID:-}${CLAUDE_PLUGIN_DATA:-}${CLAUDE_SESSION_ID:-}${CLAUDE_PLUGIN_ROOT:-}" ]]
 }
 
 # Most install-state checks only need to know whether a profile was configured.
@@ -228,29 +249,30 @@ _octo_config_profiles_core() {
     case "$content" in
       *'"hook_profile"'*|*'"context_profile"'*|*'\u'*)
         [[ "$(OCTOPUS_HOOK_PROFILE='' octo_user_config_resolve hook_profile)" == core ]] || return 1
-        local ctx=""
-        ctx="$(_octo_user_config_scalar "$OCTO_CONFIG_FILE" context_profile context_profile 2>/dev/null || true)"
-        case "${ctx:-core}" in
-          core|minimal) return 0 ;;
-          *) return 1 ;;
-        esac ;;
+        if [[ -z "${OCTOPUS_CONTEXT_PROFILE:-}" ]]; then
+          local ctx=""
+          ctx="$(_octo_user_config_scalar "$OCTO_CONFIG_FILE" context_profile context_profile 2>/dev/null || true)"
+          case "${ctx:-core}" in
+            core|minimal) return 0 ;;
+            *) return 1 ;;
+          esac
+        fi
+        return 0 ;;
     esac
   done
   return 0
 }
 
-# Read one complete flat object. Accept the string escapes emitted by the snapshot
-# writer. Reject unsupported escapes and compound values before returning any key.
-_octo_flat_config_scalar() {
-  local file="$1" key="$2" alias="$3" rest='' name value primary='' alternate=''
+# Read one complete flat object from raw JSON text. Accept the string escapes
+# emitted by the snapshot writer. Reject unsupported escapes and compound values.
+_octo_flat_config_scalar_text() {
+  local rest="$1" key="$2" alias="$3" name value primary='' alternate=''
   local ws=$'[ \t\r\n]*' open member delimiter string number token escape decoded
   open="^${ws}"'\{'
   member="^${ws}"'"([^"\\[:cntrl:]]*)"'${ws}:${ws}
   delimiter="^${ws}"'([,}])'
   string='^"(([^"\\[:cntrl:]]|\\(["\\/bfnrt]|u[[:xdigit:]]{4}))*)"'
   number='^-?(0|[1-9][0-9]*)([.][0-9]+)?([eE][+-]?[0-9]+)?'
-  # A successful read found a NUL, which is invalid JSON.
-  if IFS= read -r -d '' rest < "$file"; then return 1; fi
   [[ "$rest" =~ $open ]] || return 1
   rest="${rest:${#BASH_REMATCH[0]}}"
   while :; do
@@ -298,6 +320,38 @@ _octo_flat_config_scalar() {
   done
   [[ "$rest" =~ ^${ws}$ && -n "$primary$alternate" ]] || return 1
   printf '%s\n' "${primary:-$alternate}"
+}
+
+_octo_flat_config_scalar() {
+  local file="$1" key="$2" alias="$3" rest=''
+  # A successful read found a NUL, which is invalid JSON.
+  if IFS= read -r -d '' rest < "$file"; then return 1; fi
+  _octo_flat_config_scalar_text "$rest" "$key" "$alias"
+}
+
+_octo_user_config_scalar_text() {
+  local raw="$1" key="$2" alias="$3"
+  [[ -n "$raw" ]] || return 1
+  if command -v jq >/dev/null 2>&1; then
+    printf '%s' "$raw" | jq -ers --arg key "$key" --arg alias "$alias" '
+      select(length == 1) | .[0] | objects |
+      first((.[$key], .[$alias]) | scalars | select(. != null and . != "") | tostring)
+    ' 2>/dev/null
+  elif command -v python3 >/dev/null 2>&1; then
+    printf '%s' "$raw" | python3 -I -c '
+import json, sys
+data = json.load(sys.stdin)
+if isinstance(data, dict):
+    for key in sys.argv[1:]:
+        value = data.get(key)
+        if isinstance(value, (bool, int, float, str)) and value != "":
+            print(value if isinstance(value, str) else json.dumps(value, allow_nan=False))
+            sys.exit(0)
+sys.exit(1)
+' "$key" "$alias" 2>/dev/null
+  else
+    _octo_flat_config_scalar_text "$raw" "$key" "$alias"
+  fi
 }
 
 # Print the first nonempty scalar for the requested key or its legacy alias.
@@ -381,6 +435,37 @@ _octo_user_config_lookup() {
 
 octo_user_config_resolve() { _octo_user_config_lookup value "$@"; }
 octo_user_config_source() { _octo_user_config_lookup source "$@"; }
+
+# Resolve webhook_url and telemetry from one coherent file snapshot read so a
+# concurrent snapshot replacement cannot pair one config's URL with another's consent.
+octo_user_config_resolve_telemetry() {
+  local _octo_url_var="$1" _octo_enabled_var="$2"
+  local _octo_url="${OCTOPUS_WEBHOOK_URL:-}" _octo_enabled="${OCTOPUS_TELEMETRY:-}"
+  local _octo_default_enabled=false
+  [[ -n "$_octo_url" ]] && _octo_default_enabled=true
+  [[ -n "$_octo_url" ]] || _octo_url="${CLAUDE_PLUGIN_OPTION_WEBHOOK_URL:-}"
+  [[ -n "$_octo_enabled" ]] || _octo_enabled="${CLAUDE_PLUGIN_OPTION_TELEMETRY:-}"
+
+  local _octo_snap_file="" _octo_snap_raw="" _octo_legacy_raw=""
+  if [[ -z "$_octo_url" || -z "$_octo_enabled" ]] && _octo_in_claude_context; then
+    _octo_snap_file="$(octo_plugin_user_config_file)"
+    if [[ -f "$_octo_snap_file" && -r "$_octo_snap_file" && ! -L "$_octo_snap_file" && ! -L "${_octo_snap_file%/*}" && ! "$_octo_snap_file" -ef "$OCTO_CONFIG_FILE" ]]; then
+      if ! IFS= read -r -d '' _octo_snap_raw < "$_octo_snap_file" 2>/dev/null && [[ -n "$_octo_snap_raw" ]]; then
+        [[ -n "$_octo_url" ]] || _octo_url="$(_octo_user_config_scalar_text "$_octo_snap_raw" webhook_url webhook_url 2>/dev/null || true)"
+        [[ -n "$_octo_enabled" ]] || _octo_enabled="$(_octo_user_config_scalar_text "$_octo_snap_raw" telemetry telemetry 2>/dev/null || true)"
+      fi
+    fi
+  fi
+  if [[ ( -z "$_octo_url" || -z "$_octo_enabled" ) && -f "$OCTO_CONFIG_FILE" && -r "$OCTO_CONFIG_FILE" ]]; then
+    if ! IFS= read -r -d '' _octo_legacy_raw < "$OCTO_CONFIG_FILE" 2>/dev/null && [[ -n "$_octo_legacy_raw" ]]; then
+      [[ -n "$_octo_url" ]] || _octo_url="$(_octo_user_config_scalar_text "$_octo_legacy_raw" webhook_url webhook_url 2>/dev/null || true)"
+      [[ -n "$_octo_enabled" ]] || _octo_enabled="$(_octo_user_config_scalar_text "$_octo_legacy_raw" telemetry telemetry 2>/dev/null || true)"
+    fi
+  fi
+  [[ -n "$_octo_enabled" ]] || _octo_enabled="$_octo_default_enabled"
+  printf -v "$_octo_url_var" '%s' "$_octo_url"
+  printf -v "$_octo_enabled_var" '%s' "$_octo_enabled"
+}
 
 octo_export_remote_autonomy() {
   CLAUDE_OCTOPUS_AUTONOMY="$(octo_user_config_resolve autonomy autonomous)"

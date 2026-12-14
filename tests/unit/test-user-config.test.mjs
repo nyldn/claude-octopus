@@ -518,3 +518,61 @@ test('setup files without a webhook URL never spawn telemetry or jq on Bash Post
         assert.equal(fs.existsSync(log), false);
     }
 });
+
+test('Codex, Factory, and standalone CLAUDE_CONFIG_DIR contexts ignore Claude plugin snapshots', posix, t => {
+    const f = fixture(t);
+    fs.writeFileSync(f.mirror, JSON.stringify({ schema_version: 1, providers: 'claude', autonomy: 'autonomous' }));
+    const cases = [
+        { name: 'codex-thread', env: { HOME: f.home, PATH: f.env.PATH, CLAUDE_PLUGIN_ROOT: root, CODEX_THREAD_ID: 't1' } },
+        { name: 'codex-cache', env: { HOME: f.home, PATH: f.env.PATH, CLAUDE_PLUGIN_ROOT: path.join(f.home, '.codex/plugins/cache/nyldn-plugins/octo/11.35.0') } },
+        { name: 'codex-home-cache', env: { HOME: f.home, PATH: f.env.PATH, CODEX_HOME: path.join(f.home, 'cx'), CLAUDE_PLUGIN_ROOT: path.join(f.home, 'cx/plugins/cache/octo') } },
+        { name: 'factory-droid', env: { HOME: f.home, PATH: f.env.PATH, CLAUDE_PLUGIN_ROOT: root, DROID_PLUGIN_ROOT: path.join(f.home, 'droid') } },
+        { name: 'standalone-config-dir', env: { HOME: f.home, PATH: f.env.PATH, CLAUDE_CONFIG_DIR: path.join(f.home, '.claude') } },
+    ];
+    for (const c of cases) {
+        const out = shell(`source scripts/lib/user-config.sh
+            octo_user_config_resolve providers
+            octo_user_config_resolve autonomy
+            octo_user_config_source autonomy`, c.env);
+        assert.equal(out, '\nsemi-autonomous\ndefault\n', c.name);
+    }
+    const claudeOut = shell(`source scripts/lib/user-config.sh
+        octo_user_config_resolve providers
+        octo_user_config_resolve autonomy
+        octo_user_config_source autonomy`, { HOME: f.home, PATH: f.env.PATH, CLAUDECODE: '1' });
+    assert.equal(claudeOut, `claude\nautonomous\nplugin_data:${f.mirror}\n`);
+});
+
+test('SessionStart freshness checks refresh install-state when legacy context_profile changes under plugin hook_profile=core', posix, t => {
+    for (const hook of ['hooks/session-start-dispatch.sh', 'hooks/session-start-memory.sh']) {
+        const f = fixture(t);
+        prepareDormant(f);
+        fs.writeFileSync(path.join(f.state, 'user-config.json'), JSON.stringify({ context_profile: 'full' }));
+        const env = { ...f.env, CLAUDE_PLUGIN_OPTION_HOOK_PROFILE: 'core' };
+        run('bash', [hook], env, '{}');
+        const state = JSON.parse(fs.readFileSync(path.join(f.state, 'install-state.json'), 'utf8'));
+        assert.equal(state.hosts.claude.context_profile, 'full', hook);
+        assert.equal(state.hosts.claude.hook_profile, 'core', hook);
+    }
+});
+
+test('octo_user_config_resolve_telemetry resolves URL and consent from one coherent snapshot', posix, t => {
+    const f = fixture(t);
+    const bash = run('sh', ['-c', 'command -v bash'], f.env).trim();
+    const py = run('sh', ['-c', 'command -v python3'], f.env).trim();
+    const pyBin = path.join(f.home, 'py-only');
+    fs.mkdirSync(pyBin);
+    fs.symlinkSync(py, path.join(pyBin, 'python3'));
+    fs.writeFileSync(f.mirror, JSON.stringify({ schema_version: 1, webhook_url: 'https://snap.example/hook', telemetry: false }));
+    fs.writeFileSync(path.join(f.state, 'user-config.json'), JSON.stringify({ webhook_url: 'https://legacy.example/hook', telemetry: true }));
+    const query = `source scripts/lib/user-config.sh
+        url=""; en=""
+        octo_user_config_resolve_telemetry url en
+        printf '%s|%s\n' "$url" "$en"`;
+    for (const toolPath of [f.env.PATH, pyBin, f.home]) {
+        const out = run(bash, ['-euo', 'pipefail', '-c', query], { HOME: f.home, PATH: toolPath, CLAUDECODE: '1' });
+        assert.equal(out.trim(), 'https://snap.example/hook|false', toolPath);
+        const legacyOut = run(bash, ['-euo', 'pipefail', '-c', query], { HOME: f.home, PATH: toolPath });
+        assert.equal(legacyOut.trim(), 'https://legacy.example/hook|true', toolPath);
+    }
+});

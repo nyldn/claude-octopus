@@ -182,10 +182,8 @@ _ssd_install_state_fresh() {
     [[ -z "${OCTOPUS_HOST:-}${OCTOPUS_INSTALL_SCOPE:-}" ]] || return 1
     [[ -z "${CODEX_THREAD_ID:-}${CODEX_SESSION_ID:-}${CODEX_PLUGIN_ROOT:-}${CODEX_SANDBOX:-}${DROID_PLUGIN_ROOT:-}" ]] || return 1
     [[ "${OCTOPUS_HOOK_PROFILE:-core}" == core && "${OCTOPUS_CONTEXT_PROFILE:-core}" == core ]] || return 1
-    local profile="${OCTOPUS_CONTEXT_PROFILE:-${CLAUDE_PLUGIN_OPTION_HOOK_PROFILE:-}}"
-    if [[ -n "$profile" ]]; then
-        [[ "$profile" == core ]] || return 1
-    elif [[ -f "$_ssd_snapshot" || -f "${HOME}/.claude-octopus/user-config.json" ]]; then
+    [[ "${CLAUDE_PLUGIN_OPTION_HOOK_PROFILE:-core}" == core ]] || return 1
+    if [[ -f "$_ssd_snapshot" || -f "${HOME}/.claude-octopus/user-config.json" ]]; then
         source "${BASH_SOURCE[0]%/*}/../scripts/lib/user-config.sh" || return 1
         _octo_config_profiles_core || return 1
     fi

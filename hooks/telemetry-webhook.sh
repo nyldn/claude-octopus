@@ -21,15 +21,10 @@ trap _octo_hook_exit EXIT
 
 
 source "${BASH_SOURCE[0]%/*}/../scripts/lib/user-config.sh"
-WEBHOOK_URL="$(octo_user_config_resolve webhook_url)"
-[[ -n "$WEBHOOK_URL" ]] || exit 0
-# Setting the legacy URL explicitly enabled delivery before the telemetry switch,
-# unless telemetry is explicitly disabled by env, plugin option, or config.
-if [[ -n "${OCTOPUS_WEBHOOK_URL:-}" ]]; then
-    [[ "$(octo_user_config_resolve telemetry true)" == true ]] || exit 0
-else
-    [[ "$(octo_user_config_resolve telemetry)" == true ]] || exit 0
-fi
+WEBHOOK_URL=""
+TELEMETRY_ENABLED=""
+octo_user_config_resolve_telemetry WEBHOOK_URL TELEMETRY_ENABLED
+[[ -n "$WEBHOOK_URL" && "$TELEMETRY_ENABLED" == true ]] || exit 0
 
 # Reject non-HTTPS URLs to prevent credential leakage (exact localhost / 127.0.0.1 exempted for dev)
 _octo_webhook_url_allowed() {
