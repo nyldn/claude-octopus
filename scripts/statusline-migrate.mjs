@@ -31,7 +31,7 @@ export const STABLE_COMMAND = 'bash ~/.claude-octopus/statusline.sh';
 export const MAX_SETTINGS_BYTES = 5 * 1024 * 1024;
 export const MAX_RESOLVER_BYTES = 256 * 1024;
 export const RESOLVER_MIN_VERSION = 2;
-const RESOLVER_VERSION_RE = /^#[ \t]*octopus-statusline-resolver-version:[ \t]*(\d+)[ \t]*$/m;
+const RESOLVER_VERSION_RE = /^#[ \t]*octopus-statusline-resolver-version:[ \t]*([2-9]|[1-9]\d{1,14})[ \t]*$/m;
 const VERSIONED_CACHE_RE = /(?:^|\/)plugins\/cache\/[^/]+\/octo\/[^/]+\/hooks\/octopus-statusline\.sh$/;
 // ignoreBOM keeps a leading BOM in the decoded text so splices write it back.
 const UTF8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
@@ -137,7 +137,7 @@ export function parseArgs(argv) {
  * @param {NodeJS.ProcessEnv} env
  */
 function expandHome(value, env) {
-    const home = env.HOME || os.homedir();
+    const home = env.HOME;
     if (!home) return value;
     if (value === '~') return home;
     if (value.startsWith('~/')) return path.join(home, value.slice(2));
@@ -539,7 +539,7 @@ export function migrateStatusline(options = {}) {
         const resolver = path.join(env.HOME || os.homedir(), '.claude-octopus', 'statusline.sh');
         let resolverText = '';
         try {
-            const fd = fs.openSync(resolver, fs.constants.O_RDONLY);
+            const fd = fs.openSync(resolver, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK || 0));
             try {
                 const st = fs.fstatSync(fd);
                 if (!st.isFile()) throw new Error('not a regular file');
@@ -572,9 +572,7 @@ export function migrateStatusline(options = {}) {
             if (e instanceof MigrateError) throw e;
             throw new MigrateError(`resolver at ${resolver} is missing or not a readable regular file; run install-deps.sh install-statusline first`, 'resolver_missing');
         }
-        const versionMatch = RESOLVER_VERSION_RE.exec(resolverText);
-        const resolverVersion = versionMatch ? Number.parseInt(versionMatch[1], 10) : 0;
-        if (!Number.isSafeInteger(resolverVersion) || resolverVersion < RESOLVER_MIN_VERSION) {
+        if (!RESOLVER_VERSION_RE.test(resolverText)) {
             throw new MigrateError(
                 `resolver at ${resolver} is outdated (need v${RESOLVER_MIN_VERSION}+ for multi-marketplace and CLAUDE_CONFIG_DIR support); run install-deps.sh install-statusline first`,
                 'resolver_outdated',

@@ -1157,4 +1157,50 @@ test('tilde-prefixed CLAUDE_CONFIG_DIR works consistently across CLI, installer,
     });
     assert.equal(runRes.status, 0, runRes.stderr);
     assert.equal(runRes.stdout.trim(), 'tilde-e2e-1.2.3');
+
+    // When HOME is unset, tilde-prefixed CLAUDE_CONFIG_DIR stays literal like Bash.
+    assert.equal(
+        resolveSettingsPath(null, { CLAUDE_CONFIG_DIR: '~/custom-tilde' }),
+        path.resolve('~/custom-tilde', 'settings.json'),
+    );
+});
+
+test('legacy repair refuses FIFO and symlink-to-FIFO resolvers without blocking, and matches check parity', (t) => {
+    for (const kind of ['fifo', 'symlink-fifo']) {
+        const home = tmpHome(t);
+        const octo = path.join(home, '.claude-octopus');
+        fs.mkdirSync(octo, { recursive: true });
+        const dst = path.join(octo, 'statusline.sh');
+        const fifoPath = kind === 'fifo' ? dst : path.join(home, 'named.pipe');
+        const mk = spawnSync('mkfifo', [fifoPath], { encoding: 'utf8' });
+        assert.equal(mk.status, 0, mk.stderr);
+        if (kind === 'symlink-fifo') fs.symlinkSync(fifoPath, dst);
+        const original = JSON.stringify({ statusLine: VERSIONED });
+        const file = writeSettings(home, original);
+        assert.throws(
+            () => migrateStatusline({ mode: 'legacy', apply: true, env: envFor(home) }),
+            { code: 'resolver_missing' },
+        );
+        assert.equal(fs.readFileSync(file, 'utf8'), original);
+    }
+
+    const cases = [
+        ['leading-zero version 02', '#!/bin/bash\n# octopus-statusline-resolver-version: 02\n'],
+        ['unsafe integer version', '#!/bin/bash\n# octopus-statusline-resolver-version: 999999999999999999999\n'],
+        ['oversize 256 KiB + 1 byte', `#!/bin/bash\n# octopus-statusline-resolver-version: 2\n${'#'.repeat(256 * 1024)}\n`],
+    ];
+    for (const [label, body] of cases) {
+        const home = tmpHome(t);
+        installResolver(home, body);
+        writeSettings(home, JSON.stringify({ statusLine: VERSIONED }));
+        assert.throws(
+            () => migrateStatusline({ mode: 'legacy', apply: true, env: envFor(home) }),
+            { code: 'resolver_outdated' },
+            label,
+        );
+        const check = spawnSync('bash', [INSTALL_DEPS, 'check'], {
+            env: envFor(home), encoding: 'utf8', timeout: 20000,
+        });
+        assert.match(check.stdout, /Statusline resolver is outdated/, label);
+    }
 });

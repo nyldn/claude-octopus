@@ -167,8 +167,11 @@ check_deps() {
 
     # Statusline resolver
     local resolver="$HOME/.claude-octopus/statusline.sh"
-    if [[ -f "$resolver" ]]; then
-        if grep -Eq '^#[[:space:]]*octopus-statusline-resolver-version:[[:space:]]*([2-9]|[1-9][0-9]+)[[:space:]]*$' "$resolver" 2>/dev/null; then
+    if [[ -f "$resolver" && -r "$resolver" ]]; then
+        local resolver_bytes
+        resolver_bytes="$(wc -c < "$resolver" 2>/dev/null | tr -d '[:space:]')"
+        if [[ "$resolver_bytes" =~ ^[0-9]+$ ]] && (( resolver_bytes <= 262144 )) \
+            && grep -Eq '^#[[:blank:]]*octopus-statusline-resolver-version:[[:blank:]]*([2-9]|[1-9][0-9]{1,14})[[:blank:]]*$' "$resolver" 2>/dev/null; then
             ok+=("statusline:Statusline resolver installed")
         else
             warnings+=("statusline:Statusline resolver is outdated - run install-deps.sh install-statusline to refresh")
@@ -178,7 +181,8 @@ check_deps() {
     fi
 
     # Statusline settings.json check
-    local settings="$(_octo_claude_config_dir)/settings.json"
+    local settings
+    settings="$(_octo_claude_config_dir)/settings.json"
     if [[ -f "$settings" ]]; then
         if grep -qE "$OCTO_STALE_STATUSLINE_RE" "$settings" 2>/dev/null; then
             warnings+=("statusline_stale:settings.json has versioned statusline path — will go stale on updates")
@@ -280,7 +284,8 @@ install_statusline() {
     echo "✓ Installed statusline resolver to $dst"
 
     # Let the JSON-safe migrator decide whether repair is needed; it is a no-op otherwise.
-    local settings="$(_octo_claude_config_dir)/settings.json"
+    local settings
+    settings="$(_octo_claude_config_dir)/settings.json"
     if [[ -f "$settings" ]]; then
         if has_cmd node; then
             if ! node "$PLUGIN_ROOT/scripts/statusline-migrate.mjs" migrate --mode legacy --apply --settings="$settings"; then
