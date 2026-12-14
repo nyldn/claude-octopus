@@ -219,7 +219,7 @@ This check reads local commands, credentials, and the one-hour cache. It does no
 ```text
 Detecting Claude Code version...
 
-CLAUDE_CODE_VERSION=2.1.219
+CLAUDE_CODE_VERSION=2.1.346
 CLAUDE_CODE_STATUS=ok
 CLAUDE_CODE_MINIMUM=2.1.346
 
