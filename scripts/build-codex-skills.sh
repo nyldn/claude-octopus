@@ -592,7 +592,7 @@ adapt_host_context_for_portable() {
         -e 's/Claude \(Sonnet\)/current host model/g' \
         -e 's/counting Claude as always available/using only providers returned by readiness checks/g' \
         -e 's@^This skill is an alias for `sys-configure`\. When triggered, invoke the setup command directly\.@This skill delegates configuration to `${DROID_PLUGIN_ROOT}/commands/octo-setup.md` when running in Factory Droid, or `commands/setup.md` otherwise. Read and follow that workflow; do not invoke this skill recursively.@' \
-        -e 's@^\*\*Action:\*\* Run `sys-configure`.*@**Action:** Ensure the verified `OCTO_ROOT` contains `scripts/helpers/setup-state.py` and `scripts/helpers/readiness-contract.py`, export `OCTOPUS_PLUGIN_ROOT="${OCTO_ROOT:?}"`, then if `DROID_PLUGIN_ROOT` is set, read `${DROID_PLUGIN_ROOT}/commands/octo-setup.md`; otherwise read `${OCTO_ROOT}/commands/setup.md`, and follow the interactive setup wizard for the requested configuration:@' \
+        -e 's@^\*\*Action:\*\* Run `sys-configure`.*@**Action:** Ensure the verified `OCTO_ROOT` contains `scripts/helpers/setup-state.py` and `scripts/helpers/readiness-contract.py` (and when `DROID_PLUGIN_ROOT` is set, supports Factory receipts in both helpers, skipping older runtimes that lack Factory receipt support), export `OCTOPUS_PLUGIN_ROOT="${OCTO_ROOT:?}"`, then if `DROID_PLUGIN_ROOT` is set, read `${DROID_PLUGIN_ROOT}/commands/octo-setup.md`; otherwise read `${OCTO_ROOT}/commands/setup.md`, and follow the interactive setup wizard for the requested configuration:@' \
         -e 's@`\$\{OCTO_ROOT:-\$\{CLAUDE_PLUGIN_ROOT:-\$\{CODEX_PLUGIN_ROOT:-\$\{HOME\}/\.claude-octopus/plugin\}\}\}/commands/setup\.md`@the selected setup command (`${DROID_PLUGIN_ROOT}/commands/octo-setup.md` when `DROID_PLUGIN_ROOT` is set, otherwise `${OCTO_ROOT}/commands/setup.md`)@g' \
         -e 's@WORKFLOW_STATE_FILE="\$\(octopus state-path\)"@WORKFLOW_STATE_FILE="$("${OCTO_ROOT}/bin/octopus" state-path)"@g' \
         -e 's/if \[\[ -n "\$\{PLAN_MODE_ACTIVE\}" \]\] \|\| claude-code plan status 2>\/dev\/null \| grep -q "active"; then/if [[ -n "${PLAN_MODE_ACTIVE:-}" ]]; then/g'
@@ -876,6 +876,7 @@ _octo_refine_root_ok() {
   local d="${1:-}" c
   [[ -n "$d" && -f "$d/scripts/orchestrate.sh" && -x "$d/scripts/orchestrate.sh" && \
      -f "$d/scripts/state-manager.sh" && -x "$d/scripts/state-manager.sh" && \
+     -f "$d/scripts/helpers/codex-run.sh" && -x "$d/scripts/helpers/codex-run.sh" && \
      -f "$d/scripts/refinement-judge.sh" && -x "$d/scripts/refinement-judge.sh" ]] || return 1
   _octo_refine_manifest_ok "$d" || return 1
   for c in scripts/state-manager.sh scripts/refinement-pair.py scripts/refinement-score.py scripts/refinement-run.py \
@@ -890,8 +891,15 @@ _octo_refine_root_ok() {
     scripts/lib/provider-versions.sh scripts/lib/command-argv.sh \
     scripts/lib/bounded-probe.sh scripts/lib/host-runtime.sh \
     scripts/metrics-tracker.sh scripts/provider-router.sh \
-    scripts/agent-teams-bridge.sh scripts/lib/state-root.sh \
-    scripts/lib/lifecycle.sh scripts/lib/providers.sh \
+    scripts/agent-teams-bridge.sh scripts/async-tmux-features.sh \
+    scripts/lib/state-root.sh scripts/lib/lifecycle.sh scripts/lib/providers.sh \
+    scripts/lib/install-root.sh scripts/lib/plugin-root.sh scripts/lib/hook-activation.sh \
+    scripts/lib/workflows.sh scripts/lib/model-resolver.sh scripts/lib/cursor-agent.sh \
+    scripts/lib/agent-spec.sh scripts/lib/cost.sh scripts/lib/heartbeat.sh \
+    scripts/lib/keenable.sh scripts/lib/kimi-model-name.sh scripts/lib/pid-ledger.sh \
+    scripts/lib/provider-allowlist.sh scripts/lib/provider-failure.sh scripts/lib/result-file.sh \
+    scripts/lib/run-contract.sh scripts/lib/secure.sh scripts/lib/usage-help.sh \
+    scripts/lib/utils.sh scripts/lib/feature-scheduler.sh scripts/lib/feature-tasks.sh \
     docs/REFINEMENT.md config/refinement-rubrics.md portable-skills/skill-refine/SKILL.md \
     portable-skills/skill-refine/references/phase-2.md \
     portable-skills/skill-refine/references/phase-3.md \
@@ -991,8 +999,14 @@ _octo_discover_root_ok() {
     scripts/lib/api-route.sh scripts/lib/litellm.sh scripts/lib/kimi-model-name.sh \
     scripts/lib/models.sh scripts/lib/pid-ledger.sh scripts/lib/spawn.sh \
     scripts/lib/host-runtime.sh scripts/metrics-tracker.sh \
-    scripts/provider-router.sh scripts/agent-teams-bridge.sh \
+    scripts/provider-router.sh scripts/agent-teams-bridge.sh scripts/async-tmux-features.sh \
     scripts/lib/state-root.sh scripts/lib/lifecycle.sh scripts/lib/providers.sh \
+    scripts/lib/install-root.sh scripts/lib/plugin-root.sh scripts/lib/hook-activation.sh \
+    scripts/lib/workflows.sh scripts/lib/cursor-agent.sh scripts/lib/command-argv.sh \
+    scripts/lib/cost.sh scripts/lib/heartbeat.sh scripts/lib/json-contract.sh \
+    scripts/lib/keenable.sh scripts/lib/provider-failure.sh scripts/lib/run-contract.sh \
+    scripts/lib/secure.sh scripts/lib/usage-help.sh scripts/lib/utils.sh \
+    scripts/lib/feature-scheduler.sh scripts/lib/feature-tasks.sh \
     scripts/lib/session-id.sh scripts/lib/validation.sh \
     portable-skills/flow-discover/SKILL.md \
     portable-skills/flow-discover/references/prepare.md \
@@ -1144,8 +1158,18 @@ if flow_dev.is_file():
         '    scripts/helpers/check-providers.sh scripts/helpers/ensure-plugin-root.sh \\\n'
         '    scripts/helpers/workflow-result.sh \\\n'
         '    scripts/metrics-tracker.sh scripts/provider-router.sh \\\n'
-        '    scripts/agent-teams-bridge.sh scripts/lib/state-root.sh \\\n'
-        '    scripts/lib/lifecycle.sh scripts/lib/providers.sh \\\n'
+        '    scripts/agent-teams-bridge.sh scripts/async-tmux-features.sh \\\n'
+        '    scripts/lib/state-root.sh scripts/lib/lifecycle.sh scripts/lib/providers.sh \\\n'
+        '    scripts/lib/install-root.sh scripts/lib/hook-activation.sh \\\n'
+        '    scripts/lib/workflows.sh scripts/lib/model-resolver.sh scripts/lib/cursor-agent.sh \\\n'
+        '    scripts/lib/agent-spec.sh scripts/lib/api-route.sh scripts/lib/atlascloud.sh \\\n'
+        '    scripts/lib/cheaperinference.sh scripts/lib/command-argv.sh scripts/lib/cost.sh \\\n'
+        '    scripts/lib/heartbeat.sh scripts/lib/json-contract.sh scripts/lib/keenable.sh \\\n'
+        '    scripts/lib/kimi-model-name.sh scripts/lib/litellm.sh scripts/lib/models.sh \\\n'
+        '    scripts/lib/pid-ledger.sh scripts/lib/provider-allowlist.sh scripts/lib/provider-failure.sh \\\n'
+        '    scripts/lib/provider-registry.sh scripts/lib/result-file.sh scripts/lib/run-contract.sh \\\n'
+        '    scripts/lib/secure.sh scripts/lib/uberllm.sh scripts/lib/usage-help.sh \\\n'
+        '    scripts/lib/utils.sh scripts/lib/feature-scheduler.sh scripts/lib/feature-tasks.sh \\\n'
         '    scripts/lib/feature-workflow.sh scripts/lib/feature-contract.sh \\\n'
         '    scripts/lib/feature-policy.sh scripts/lib/preflight.sh \\\n'
         '    scripts/lib/provider-policy.sh scripts/lib/plugin-root.sh \\\n'
@@ -1229,6 +1253,137 @@ for aligned_skill in ("skill-ship", "flow-deliver", "flow-define"):
         atext = ap.read_text(encoding="utf-8")
         if old_loaded_only in atext:
             ap.write_text(atext.replace(old_loaded_only, new_loaded_aligned), encoding="utf-8")
+
+doc_path = root / "skill-doctor" / "SKILL.md"
+if doc_path.is_file():
+    dtext = doc_path.read_text(encoding="utf-8")
+    old_doc_block = (
+        "```bash\n"
+        'OCTO_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-}}"\n'
+        'if [[ -z "$OCTO_PLUGIN_ROOT" || ! -x "$OCTO_PLUGIN_ROOT/scripts/orchestrate.sh" ]]; then\n'
+        '  OCTO_PLUGIN_ROOT="${OCTO_ROOT:-${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}}"\n'
+        "fi\n"
+        'if [[ ! -x "$OCTO_PLUGIN_ROOT/scripts/orchestrate.sh" ]] && command -v octopus >/dev/null 2>&1; then\n'
+        '  OCTO_BIN="$(command -v octopus)"\n'
+        "  OCTO_LINK_HOPS=0\n"
+        '  while [[ -L "$OCTO_BIN" ]]; do\n'
+        "    OCTO_LINK_HOPS=$((OCTO_LINK_HOPS + 1))\n"
+        '    if [[ "$OCTO_LINK_HOPS" -le 40 ]]; then\n'
+        '      OCTO_BIN_DIR="$(cd -P "$(dirname "$OCTO_BIN")" 2>/dev/null && pwd -P)" || { OCTO_BIN=""; break; }\n'
+        '      OCTO_LINK_TARGET="$(readlink "$OCTO_BIN")" || { OCTO_BIN=""; break; }\n'
+        '      case "$OCTO_LINK_TARGET" in\n'
+        '        /*) OCTO_BIN="$OCTO_LINK_TARGET" ;;\n'
+        '        *) OCTO_BIN="$OCTO_BIN_DIR/$OCTO_LINK_TARGET" ;;\n'
+        "      esac\n"
+        "    else\n"
+        '      OCTO_BIN=""\n'
+        "      break\n"
+        "    fi\n"
+        "  done\n"
+        '  if [[ -n "$OCTO_BIN" ]]; then\n'
+        '    OCTO_BIN_DIR="$(cd -P "$(dirname "$OCTO_BIN")" 2>/dev/null && pwd -P)" || OCTO_BIN_DIR=""\n'
+        '    [[ -z "$OCTO_BIN_DIR" ]] || OCTO_PLUGIN_ROOT="$(cd "$OCTO_BIN_DIR/.." 2>/dev/null && pwd -P)"\n'
+        "  fi\n"
+        "fi\n"
+        'if [[ ! -x "$OCTO_PLUGIN_ROOT/scripts/orchestrate.sh" ]]; then\n'
+        '  OCTO_PLUGIN_ROOT="$(\n'
+        '    find "${HOME}/.claude/plugins" -type f -path "*/scripts/orchestrate.sh" -print 2>/dev/null \\\n'
+        "      | sed 's#/scripts/orchestrate.sh$##' \\\n"
+        "      | { grep -E '(nyldn-plugins|claude-octopus|/octo(/[0-9]|$))' || true; } \\\n"
+        "      | sort \\\n"
+        "      | tail -1\n"
+        '  )"\n'
+        "fi\n"
+        'if [[ -z "$OCTO_PLUGIN_ROOT" || ! -x "$OCTO_PLUGIN_ROOT/scripts/orchestrate.sh" ]]; then\n'
+        '  echo "Claude Octopus plugin root not found. Reinstall the octo plugin, then retry doctor diagnostics."\n'
+        "  exit 1\n"
+        "fi\n"
+        "export OCTO_PLUGIN_ROOT\n"
+        'bash "$OCTO_PLUGIN_ROOT/scripts/orchestrate.sh" doctor --verbose\n'
+        "```"
+    )
+    new_doc_block = (
+        "```bash\n"
+        '_octo_doc_canon() {\n'
+        '  local d="${1:-}"\n'
+        '  [[ -n "$d" && -d "$d" ]] && (unset CDPATH; cd -P -- "$d" 2>/dev/null && pwd -P)\n'
+        '}\n'
+        '_octo_doc_manifest_ok() {\n'
+        '  local m="$1/.claude-plugin/plugin.json"\n'
+        '  [[ -f "$m" && -r "$m" ]] || return 1\n'
+        '  if command -v jq >/dev/null 2>&1; then\n'
+        '    jq -se \'length == 1 and (.[0] | type == "object" and .name == "octo")\' "$m" >/dev/null 2>&1\n'
+        '  elif command -v python3 >/dev/null 2>&1; then\n'
+        '    python3 -I -c \'import json,sys; d=json.load(open(sys.argv[1],encoding="utf-8")); sys.exit(0 if isinstance(d,dict) and d.get("name")=="octo" else 1)\' "$m" >/dev/null 2>&1\n'
+        '  else\n'
+        '    return 1\n'
+        '  fi\n'
+        '}\n'
+        '_octo_doc_root_ok() {\n'
+        '  local d="${1:-}" c\n'
+        '  [[ -n "$d" && -f "$d/scripts/orchestrate.sh" && -x "$d/scripts/orchestrate.sh" && \\\n'
+        '     -f "$d/scripts/state-manager.sh" && -x "$d/scripts/state-manager.sh" ]] || return 1\n'
+        '  _octo_doc_manifest_ok "$d" || return 1\n'
+        '  for c in scripts/metrics-tracker.sh scripts/provider-router.sh \\\n'
+        '    scripts/agent-teams-bridge.sh scripts/async-tmux-features.sh \\\n'
+        '    scripts/lib/host-runtime.sh scripts/lib/state-root.sh \\\n'
+        '    scripts/lib/lifecycle.sh scripts/lib/install-root.sh \\\n'
+        '    scripts/lib/plugin-root.sh scripts/lib/hook-activation.sh \\\n'
+        '    scripts/lib/providers.sh scripts/lib/workflows.sh \\\n'
+        '    scripts/lib/model-resolver.sh scripts/lib/cursor-agent.sh \\\n'
+        '    scripts/lib/doctor.sh scripts/lib/agent-spec.sh scripts/lib/api-route.sh \\\n'
+        '    scripts/lib/atlascloud.sh scripts/lib/cheaperinference.sh \\\n'
+        '    scripts/lib/command-argv.sh scripts/lib/cost.sh scripts/lib/heartbeat.sh \\\n'
+        '    scripts/lib/json-contract.sh scripts/lib/keenable.sh \\\n'
+        '    scripts/lib/kimi-model-name.sh scripts/lib/litellm.sh scripts/lib/models.sh \\\n'
+        '    scripts/lib/pid-ledger.sh scripts/lib/provider-allowlist.sh \\\n'
+        '    scripts/lib/provider-failure.sh scripts/lib/provider-policy.sh \\\n'
+        '    scripts/lib/provider-registry.sh scripts/lib/result-file.sh \\\n'
+        '    scripts/lib/run-contract.sh scripts/lib/secure.sh scripts/lib/uberllm.sh \\\n'
+        '    scripts/lib/usage-help.sh scripts/lib/utils.sh \\\n'
+        '    scripts/lib/feature-scheduler.sh scripts/lib/feature-tasks.sh; do\n'
+        '    [[ -f "$d/$c" && -r "$d/$c" ]] || return 1\n'
+        '  done\n'
+        '}\n'
+        'OCTO_PLUGIN_ROOT=""\n'
+        'for _octo_cand in "${OCTOPUS_PLUGIN_ROOT:-}" "${OCTO_ROOT:-}" "${CLAUDE_PLUGIN_ROOT:-}"; do\n'
+        '  if _octo_abs="$(_octo_doc_canon "$_octo_cand")" && _octo_doc_root_ok "$_octo_abs"; then OCTO_PLUGIN_ROOT="$_octo_abs"; break; fi\n'
+        'done\n'
+        'if [[ -z "$OCTO_PLUGIN_ROOT" && "${OCTO_SKILL_FILE:-}" == /* && -f "${OCTO_SKILL_FILE:-}" ]]; then\n'
+        '  if _octo_cand="$(_octo_doc_canon "$(dirname -- "$OCTO_SKILL_FILE")")"; then\n'
+        '    while [[ "$_octo_cand" != / ]] && ! _octo_doc_root_ok "$_octo_cand"; do _octo_cand="$(dirname -- "$_octo_cand")"; done\n'
+        '    if _octo_doc_root_ok "$_octo_cand"; then OCTO_PLUGIN_ROOT="$_octo_cand"; fi\n'
+        '  fi\n'
+        'fi\n'
+        'if [[ -z "$OCTO_PLUGIN_ROOT" ]] && _octo_abs="$(_octo_doc_canon "${CODEX_PLUGIN_ROOT:-}")" && _octo_doc_root_ok "$_octo_abs"; then\n'
+        '  OCTO_PLUGIN_ROOT="$_octo_abs"\n'
+        'fi\n'
+        'if [[ -z "$OCTO_PLUGIN_ROOT" ]] && command -v octopus >/dev/null 2>&1; then\n'
+        '  if _octo_cand="$(octopus root 2>/dev/null)" && _octo_abs="$(_octo_doc_canon "$_octo_cand")" && _octo_doc_root_ok "$_octo_abs"; then OCTO_PLUGIN_ROOT="$_octo_abs"; fi\n'
+        'fi\n'
+        'if [[ -z "$OCTO_PLUGIN_ROOT" ]] && _octo_abs="$(_octo_doc_canon "${HOME:-/dev/null}/.claude-octopus/plugin")" && _octo_doc_root_ok "$_octo_abs"; then\n'
+        '  OCTO_PLUGIN_ROOT="$_octo_abs"\n'
+        'fi\n'
+        'if [[ -z "$OCTO_PLUGIN_ROOT" ]]; then\n'
+        '  for _cache in "${HOME:-/dev/null}/.claude/plugins/cache" "${HOME:-/dev/null}/Library/Application Support/Claude" "${XDG_DATA_HOME:-${HOME:-/dev/null}/.local/share}/Claude" "${LOCALAPPDATA:-/dev/null}/Claude"; do\n'
+        '    [[ -d "$_cache" ]] || continue\n'
+        '    while IFS= read -r _f; do\n'
+        '      _d="${_f%/scripts/orchestrate.sh}"\n'
+        '      if _octo_abs="$(_octo_doc_canon "$_d")" && _octo_doc_root_ok "$_octo_abs"; then OCTO_PLUGIN_ROOT="$_octo_abs"; break 2; fi\n'
+        '    done < <(find "$_cache" -maxdepth 8 -path \'*/nyldn-plugins/octo/*/scripts/orchestrate.sh\' -type f 2>/dev/null || true)\n'
+        '  done\n'
+        'fi\n'
+        'if [[ -z "$OCTO_PLUGIN_ROOT" || ! -x "$OCTO_PLUGIN_ROOT/scripts/orchestrate.sh" ]]; then\n'
+        '  echo "Claude Octopus plugin root not found. Reinstall the octo plugin, then retry doctor diagnostics." >&2\n'
+        '  exit 1\n'
+        'fi\n'
+        'OCTO_ROOT="$OCTO_PLUGIN_ROOT"\n'
+        'export OCTO_ROOT OCTO_PLUGIN_ROOT\n'
+        'bash "$OCTO_PLUGIN_ROOT/scripts/orchestrate.sh" doctor --verbose\n'
+        "```"
+    )
+    if old_doc_block in dtext:
+        doc_path.write_text(dtext.replace(old_doc_block, new_doc_block, 1), encoding="utf-8")
 PY
 }
 

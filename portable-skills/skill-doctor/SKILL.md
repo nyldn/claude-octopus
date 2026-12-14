@@ -61,46 +61,81 @@ then the stable root or the installed CLI. Do not create or replace a stable
 link while collecting diagnostics. Run this as a single Bash call.
 
 ```bash
-OCTO_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-}}"
-if [[ -z "$OCTO_PLUGIN_ROOT" || ! -x "$OCTO_PLUGIN_ROOT/scripts/orchestrate.sh" ]]; then
-  OCTO_PLUGIN_ROOT="${OCTO_ROOT:-${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}}"
-fi
-if [[ ! -x "$OCTO_PLUGIN_ROOT/scripts/orchestrate.sh" ]] && command -v octopus >/dev/null 2>&1; then
-  OCTO_BIN="$(command -v octopus)"
-  OCTO_LINK_HOPS=0
-  while [[ -L "$OCTO_BIN" ]]; do
-    OCTO_LINK_HOPS=$((OCTO_LINK_HOPS + 1))
-    if [[ "$OCTO_LINK_HOPS" -le 40 ]]; then
-      OCTO_BIN_DIR="$(cd -P "$(dirname "$OCTO_BIN")" 2>/dev/null && pwd -P)" || { OCTO_BIN=""; break; }
-      OCTO_LINK_TARGET="$(readlink "$OCTO_BIN")" || { OCTO_BIN=""; break; }
-      case "$OCTO_LINK_TARGET" in
-        /*) OCTO_BIN="$OCTO_LINK_TARGET" ;;
-        *) OCTO_BIN="$OCTO_BIN_DIR/$OCTO_LINK_TARGET" ;;
-      esac
-    else
-      OCTO_BIN=""
-      break
-    fi
+_octo_doc_canon() {
+  local d="${1:-}"
+  [[ -n "$d" && -d "$d" ]] && (unset CDPATH; cd -P -- "$d" 2>/dev/null && pwd -P)
+}
+_octo_doc_manifest_ok() {
+  local m="$1/.claude-plugin/plugin.json"
+  [[ -f "$m" && -r "$m" ]] || return 1
+  if command -v jq >/dev/null 2>&1; then
+    jq -se 'length == 1 and (.[0] | type == "object" and .name == "octo")' "$m" >/dev/null 2>&1
+  elif command -v python3 >/dev/null 2>&1; then
+    python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1],encoding="utf-8")); sys.exit(0 if isinstance(d,dict) and d.get("name")=="octo" else 1)' "$m" >/dev/null 2>&1
+  else
+    return 1
+  fi
+}
+_octo_doc_root_ok() {
+  local d="${1:-}" c
+  [[ -n "$d" && -f "$d/scripts/orchestrate.sh" && -x "$d/scripts/orchestrate.sh" && \
+     -f "$d/scripts/state-manager.sh" && -x "$d/scripts/state-manager.sh" ]] || return 1
+  _octo_doc_manifest_ok "$d" || return 1
+  for c in scripts/metrics-tracker.sh scripts/provider-router.sh \
+    scripts/agent-teams-bridge.sh scripts/async-tmux-features.sh \
+    scripts/lib/host-runtime.sh scripts/lib/state-root.sh \
+    scripts/lib/lifecycle.sh scripts/lib/install-root.sh \
+    scripts/lib/plugin-root.sh scripts/lib/hook-activation.sh \
+    scripts/lib/providers.sh scripts/lib/workflows.sh \
+    scripts/lib/model-resolver.sh scripts/lib/cursor-agent.sh \
+    scripts/lib/doctor.sh scripts/lib/agent-spec.sh scripts/lib/api-route.sh \
+    scripts/lib/atlascloud.sh scripts/lib/cheaperinference.sh \
+    scripts/lib/command-argv.sh scripts/lib/cost.sh scripts/lib/heartbeat.sh \
+    scripts/lib/json-contract.sh scripts/lib/keenable.sh \
+    scripts/lib/kimi-model-name.sh scripts/lib/litellm.sh scripts/lib/models.sh \
+    scripts/lib/pid-ledger.sh scripts/lib/provider-allowlist.sh \
+    scripts/lib/provider-failure.sh scripts/lib/provider-policy.sh \
+    scripts/lib/provider-registry.sh scripts/lib/result-file.sh \
+    scripts/lib/run-contract.sh scripts/lib/secure.sh scripts/lib/uberllm.sh \
+    scripts/lib/usage-help.sh scripts/lib/utils.sh \
+    scripts/lib/feature-scheduler.sh scripts/lib/feature-tasks.sh; do
+    [[ -f "$d/$c" && -r "$d/$c" ]] || return 1
   done
-  if [[ -n "$OCTO_BIN" ]]; then
-    OCTO_BIN_DIR="$(cd -P "$(dirname "$OCTO_BIN")" 2>/dev/null && pwd -P)" || OCTO_BIN_DIR=""
-    [[ -z "$OCTO_BIN_DIR" ]] || OCTO_PLUGIN_ROOT="$(cd "$OCTO_BIN_DIR/.." 2>/dev/null && pwd -P)"
+}
+OCTO_PLUGIN_ROOT=""
+for _octo_cand in "${OCTOPUS_PLUGIN_ROOT:-}" "${OCTO_ROOT:-}" "${CLAUDE_PLUGIN_ROOT:-}"; do
+  if _octo_abs="$(_octo_doc_canon "$_octo_cand")" && _octo_doc_root_ok "$_octo_abs"; then OCTO_PLUGIN_ROOT="$_octo_abs"; break; fi
+done
+if [[ -z "$OCTO_PLUGIN_ROOT" && "${OCTO_SKILL_FILE:-}" == /* && -f "${OCTO_SKILL_FILE:-}" ]]; then
+  if _octo_cand="$(_octo_doc_canon "$(dirname -- "$OCTO_SKILL_FILE")")"; then
+    while [[ "$_octo_cand" != / ]] && ! _octo_doc_root_ok "$_octo_cand"; do _octo_cand="$(dirname -- "$_octo_cand")"; done
+    if _octo_doc_root_ok "$_octo_cand"; then OCTO_PLUGIN_ROOT="$_octo_cand"; fi
   fi
 fi
-if [[ ! -x "$OCTO_PLUGIN_ROOT/scripts/orchestrate.sh" ]]; then
-  OCTO_PLUGIN_ROOT="$(
-    find "${HOME}/.claude/plugins" -type f -path "*/scripts/orchestrate.sh" -print 2>/dev/null \
-      | sed 's#/scripts/orchestrate.sh$##' \
-      | { grep -E '(nyldn-plugins|claude-octopus|/octo(/[0-9]|$))' || true; } \
-      | sort \
-      | tail -1
-  )"
+if [[ -z "$OCTO_PLUGIN_ROOT" ]] && _octo_abs="$(_octo_doc_canon "${CODEX_PLUGIN_ROOT:-}")" && _octo_doc_root_ok "$_octo_abs"; then
+  OCTO_PLUGIN_ROOT="$_octo_abs"
+fi
+if [[ -z "$OCTO_PLUGIN_ROOT" ]] && command -v octopus >/dev/null 2>&1; then
+  if _octo_cand="$(octopus root 2>/dev/null)" && _octo_abs="$(_octo_doc_canon "$_octo_cand")" && _octo_doc_root_ok "$_octo_abs"; then OCTO_PLUGIN_ROOT="$_octo_abs"; fi
+fi
+if [[ -z "$OCTO_PLUGIN_ROOT" ]] && _octo_abs="$(_octo_doc_canon "${HOME:-/dev/null}/.claude-octopus/plugin")" && _octo_doc_root_ok "$_octo_abs"; then
+  OCTO_PLUGIN_ROOT="$_octo_abs"
+fi
+if [[ -z "$OCTO_PLUGIN_ROOT" ]]; then
+  for _cache in "${HOME:-/dev/null}/.claude/plugins/cache" "${HOME:-/dev/null}/Library/Application Support/Claude" "${XDG_DATA_HOME:-${HOME:-/dev/null}/.local/share}/Claude" "${LOCALAPPDATA:-/dev/null}/Claude"; do
+    [[ -d "$_cache" ]] || continue
+    while IFS= read -r _f; do
+      _d="${_f%/scripts/orchestrate.sh}"
+      if _octo_abs="$(_octo_doc_canon "$_d")" && _octo_doc_root_ok "$_octo_abs"; then OCTO_PLUGIN_ROOT="$_octo_abs"; break 2; fi
+    done < <(find "$_cache" -maxdepth 8 -path '*/nyldn-plugins/octo/*/scripts/orchestrate.sh' -type f 2>/dev/null || true)
+  done
 fi
 if [[ -z "$OCTO_PLUGIN_ROOT" || ! -x "$OCTO_PLUGIN_ROOT/scripts/orchestrate.sh" ]]; then
-  echo "Claude Octopus plugin root not found. Reinstall the octo plugin, then retry doctor diagnostics."
+  echo "Claude Octopus plugin root not found. Reinstall the octo plugin, then retry doctor diagnostics." >&2
   exit 1
 fi
-export OCTO_PLUGIN_ROOT
+OCTO_ROOT="$OCTO_PLUGIN_ROOT"
+export OCTO_ROOT OCTO_PLUGIN_ROOT
 bash "$OCTO_PLUGIN_ROOT/scripts/orchestrate.sh" doctor --verbose
 ```
 

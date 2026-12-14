@@ -66,8 +66,14 @@ _octo_discover_root_ok() {
     scripts/lib/api-route.sh scripts/lib/litellm.sh scripts/lib/kimi-model-name.sh \
     scripts/lib/models.sh scripts/lib/pid-ledger.sh scripts/lib/spawn.sh \
     scripts/lib/host-runtime.sh scripts/metrics-tracker.sh \
-    scripts/provider-router.sh scripts/agent-teams-bridge.sh \
+    scripts/provider-router.sh scripts/agent-teams-bridge.sh scripts/async-tmux-features.sh \
     scripts/lib/state-root.sh scripts/lib/lifecycle.sh scripts/lib/providers.sh \
+    scripts/lib/install-root.sh scripts/lib/plugin-root.sh scripts/lib/hook-activation.sh \
+    scripts/lib/workflows.sh scripts/lib/cursor-agent.sh scripts/lib/command-argv.sh \
+    scripts/lib/cost.sh scripts/lib/heartbeat.sh scripts/lib/json-contract.sh \
+    scripts/lib/keenable.sh scripts/lib/provider-failure.sh scripts/lib/run-contract.sh \
+    scripts/lib/secure.sh scripts/lib/usage-help.sh scripts/lib/utils.sh \
+    scripts/lib/feature-scheduler.sh scripts/lib/feature-tasks.sh \
     scripts/lib/session-id.sh scripts/lib/validation.sh \
     portable-skills/flow-discover/SKILL.md \
     portable-skills/flow-discover/references/prepare.md \

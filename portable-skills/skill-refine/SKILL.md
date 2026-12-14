@@ -47,6 +47,7 @@ _octo_refine_root_ok() {
   local d="${1:-}" c
   [[ -n "$d" && -f "$d/scripts/orchestrate.sh" && -x "$d/scripts/orchestrate.sh" && \
      -f "$d/scripts/state-manager.sh" && -x "$d/scripts/state-manager.sh" && \
+     -f "$d/scripts/helpers/codex-run.sh" && -x "$d/scripts/helpers/codex-run.sh" && \
      -f "$d/scripts/refinement-judge.sh" && -x "$d/scripts/refinement-judge.sh" ]] || return 1
   _octo_refine_manifest_ok "$d" || return 1
   for c in scripts/state-manager.sh scripts/refinement-pair.py scripts/refinement-score.py scripts/refinement-run.py \
@@ -61,8 +62,15 @@ _octo_refine_root_ok() {
     scripts/lib/provider-versions.sh scripts/lib/command-argv.sh \
     scripts/lib/bounded-probe.sh scripts/lib/host-runtime.sh \
     scripts/metrics-tracker.sh scripts/provider-router.sh \
-    scripts/agent-teams-bridge.sh scripts/lib/state-root.sh \
-    scripts/lib/lifecycle.sh scripts/lib/providers.sh \
+    scripts/agent-teams-bridge.sh scripts/async-tmux-features.sh \
+    scripts/lib/state-root.sh scripts/lib/lifecycle.sh scripts/lib/providers.sh \
+    scripts/lib/install-root.sh scripts/lib/plugin-root.sh scripts/lib/hook-activation.sh \
+    scripts/lib/workflows.sh scripts/lib/model-resolver.sh scripts/lib/cursor-agent.sh \
+    scripts/lib/agent-spec.sh scripts/lib/cost.sh scripts/lib/heartbeat.sh \
+    scripts/lib/keenable.sh scripts/lib/kimi-model-name.sh scripts/lib/pid-ledger.sh \
+    scripts/lib/provider-allowlist.sh scripts/lib/provider-failure.sh scripts/lib/result-file.sh \
+    scripts/lib/run-contract.sh scripts/lib/secure.sh scripts/lib/usage-help.sh \
+    scripts/lib/utils.sh scripts/lib/feature-scheduler.sh scripts/lib/feature-tasks.sh \
     docs/REFINEMENT.md config/refinement-rubrics.md portable-skills/skill-refine/SKILL.md \
     portable-skills/skill-refine/references/phase-2.md \
     portable-skills/skill-refine/references/phase-3.md \
