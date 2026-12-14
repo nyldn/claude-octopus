@@ -275,8 +275,8 @@ ${supplemental}"
         scenarios="$supplemental"
     fi
 
-    # Fallback to Claude if both external providers failed
-    if [[ -z "$scenarios" ]]; then
+    # The supervised stage only runs providers with a read-only launch path.
+    if [[ -z "$scenarios" && "${3:-}" != --supervised ]]; then
         log WARN "External providers unavailable for scenario generation, using Claude"
         scenarios=$(OCTOPUS_OVERSIZE_STRATEGY=fail run_agent_sync \
             "claude" "$scenario_prompt" "${TIMEOUT:-300}" "qa-engineer" "factory" "" require-complete 2>/dev/null) || scenarios=""
@@ -423,8 +423,7 @@ ${spec_content}
     # scorecard must not send the specification to an additional provider.
     local nqs_result provider dispatch_status
     local -a quality_providers=(claude-sonnet agy)
-    # Supervised runs already use Codex to generate scenarios from this spec.
-    if [[ "${3:-}" == --supervised ]]; then quality_providers+=(codex); fi
+    if [[ "${3:-}" == --supervised ]]; then quality_providers=(agy codex); fi
     for provider in "${quality_providers[@]}"; do
         dispatch_status=0
         nqs_result=$(OCTOPUS_OVERSIZE_STRATEGY=fail run_agent_sync "$provider" "$nqs_prompt" 120 "spec-quality-analyst" "factory" 2>/dev/null) || dispatch_status=$?
@@ -574,7 +573,7 @@ Inspect this checkout without editing files. Cite concrete evidence from the imp
 
     local scoring_result="" evaluator evaluator_status
     local -a evaluators=(claude-sonnet claude)
-    if [[ $# -ge 5 ]]; then evaluators+=(codex); fi
+    if [[ $# -ge 5 ]]; then evaluators=(codex agy); fi
     for evaluator in "${evaluators[@]}"; do
         evaluator_status=0
         scoring_result=$(OCTOPUS_OVERSIZE_STRATEGY=fail run_agent_sync \

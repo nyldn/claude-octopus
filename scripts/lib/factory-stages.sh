@@ -54,16 +54,11 @@ factory_stage() (
     export OCTOPUS_PROJECT_DIR="$PWD"
     out=$(python3 -I "$helper" new "$out") || return 1
 
-    # Neither preparation nor evaluation owns implementation.
+    # Constrain the two supervised launch paths before any provider call.
     export OCTOPUS_CODEX_SANDBOX=read-only OCTOPUS_AGY_RESEARCH_ONLY=1
-    local claude_bin="${OCTOPUS_CLAUDE_BIN:-claude}" claude_help
-    claude_help=$("${claude_bin%% *}" --help 2>/dev/null) || claude_help=""
-    export OCTOPUS_CLAUDE_BIN="$claude_bin --tools Read,Glob,Grep --strict-mcp-config"
-    if [[ "$claude_help" == *--restricted* && "$claude_help" == *--safe-mode* ]]; then
-        OCTOPUS_CLAUDE_BIN+=" --restricted --safe-mode"
-    fi
+    export OCTOPUS_REFINEMENT_JUDGE=false
 
-    local snapshot target maturity quality scenarios visible holdout
+    local snapshot target maturity quality scenarios holdout
     if [[ "$stage" == factory-prepare ]]; then
         _factory_archive_spec "$spec" "$out/spec.md" || return 1
         snapshot=$(cat -- "$out/spec.md" && printf .) || return 1
@@ -82,8 +77,8 @@ factory_stage() (
             log ERROR "Factory specification quality is below the admission threshold"
             return 65
         fi
-        scenarios=$(generate_factory_scenarios "$out/spec.md" "$out") || return 1
-        split_holdout_scenarios "$out/scenarios-all.md" "$out" "$ratio" "$scenarios" visible holdout || return 1
+        scenarios=$(generate_factory_scenarios "$out/spec.md" "$out" --supervised) || return 1
+        split_holdout_scenarios "$out/scenarios-all.md" "$out" "$ratio" "$scenarios" || return 1
         _factory_saved_spec_matches "$out/spec.md" "$snapshot" || return 1
         python3 -I "$helper" seal "$out" "$target" "$quality" || return 1
     else

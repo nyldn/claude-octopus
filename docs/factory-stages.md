@@ -10,9 +10,10 @@ command still owns a complete autonomous workflow.
 Run at a Git checkout root. Use absolute paths and a private parent directory
 outside all source and implementation worktrees. Both stages require explicit
 `--ci` approval for non-interactive provider use. The directories given to
-`--out` must be new. Both stages request read-only provider access.
-When the primary scorers are unavailable, supervised specification and
-satisfaction scoring can use Codex. Provider allowlists still apply.
+`--out` must be new. Both stages use Codex in its read-only sandbox or
+Antigravity CLI 1.1.12 or later in sandboxed plan mode. Provider allowlists
+still apply. A stage stops if its eligible providers cannot complete the
+requested analysis.
 
 ```sh
 set -e

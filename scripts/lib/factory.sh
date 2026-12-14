@@ -254,7 +254,9 @@ After all scenarios, output:
     # nonempty output, and try the next provider after failures or empty results.
     # Both the holdout prompt and the evaluator reply must be complete.
     local eval_result="" evaluator
+    local -a evaluators=(agy codex claude)
     if [[ $# -ge 4 ]]; then
+        evaluators=(agy codex)
         holdout_prompt+="
 Inspect the current checkout without editing files. Retain the original scenario numbers.
 Every verdict must include a separate **Evidence:** line citing specific implementation or test evidence."
@@ -267,7 +269,7 @@ Use only an ID from this list. Omit the ID when no criterion applies.
 $criteria"
         fi
     fi
-    for evaluator in agy codex claude; do
+    for evaluator in "${evaluators[@]}"; do
         eval_result=$(OCTOPUS_OVERSIZE_STRATEGY=fail run_agent_sync \
             "$evaluator" "$holdout_prompt" "${TIMEOUT:-300}" "qa-reviewer" "factory" "" require-complete 2>/dev/null) ||
             eval_result=""

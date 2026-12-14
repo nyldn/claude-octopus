@@ -20,11 +20,14 @@ base=$(git -C "$PROJECT_ROOT" rev-parse HEAD)
 spec="$TEST_TMP_DIR/spec.md"
 printf '## Purpose\nMake a greeting.\n## Behaviors\n### Greet\nAccept a name.\n## Acceptance\n- [AC-1] MUST handle blanks.\n' > "$spec"
 log() { printf '%s\n' "$*" >&2; }
-claude() { echo "${claude_flags:-}"; }
-OCTOPUS_CLAUDE_BIN=claude
 OCTOPUS_PROJECT_DIR="$PROJECT_ROOT"
 run_agent_sync() {
-    [[ "$OCTOPUS_CODEX_SANDBOX" == read-only ]] || return 1
+    [[ "$OCTOPUS_CODEX_SANDBOX" == read-only && "$OCTOPUS_AGY_RESEARCH_ONLY" == 1 &&
+       "$OCTOPUS_REFINEMENT_JUDGE" == false ]] || return 1
+    if [[ "${reject_role:-}" == "$4" ]]; then
+        [[ "$1" == claude* ]] || return 1
+        printf '%s\n' "$1" > "$TEST_TMP_DIR/claude-$4"
+    fi
     if [[ "${fixture:-}" == codex-only && "$1" != codex ]]; then
         if [[ "$1" == agy ]]; then echo "[Provider agy unavailable: agy: disabled by provider allowlist]"; fi
         return 1
@@ -38,16 +41,10 @@ run_agent_sync() {
             printf '### Scenario 1: named greeting\nAccept a name.\n### Scenario 2: empty name\nUse a default name.\n' ;;
         qa-reviewer|evaluator)
             [[ "$PWD" == "$TEST_TMP_DIR/output" && "$2" == *greeting.txt* && "$2" == *test.txt* ]] || return 1
-            [[ "$OCTOPUS_PROJECT_DIR" == "$PWD" && "$OCTOPUS_CODEX_SANDBOX" == read-only &&
-                "$OCTOPUS_AGY_RESEARCH_ONLY" == 1 && "$OCTOPUS_CLAUDE_BIN" == *"--tools Read,Glob,Grep "* ]] || return 1
+            [[ "$OCTOPUS_PROJECT_DIR" == "$PWD" ]] || return 1
             [[ "$7" == require-complete ]] || return 1
             if [[ "$4" == qa-reviewer ]]; then
                 [[ "$2" == *"[AC-1] MUST handle blanks."* ]] || return 1
-            fi
-            if [[ -n "${claude_flags:-}" ]]; then
-                [[ "$OCTOPUS_CLAUDE_BIN" == *"--restricted --safe-mode"* ]] || return 1
-            else
-                [[ "$OCTOPUS_CLAUDE_BIN" != *"--restricted"* && "$OCTOPUS_CLAUDE_BIN" != *"--safe-mode"* ]] || return 1
             fi
             if [[ "$4" == evaluator ]]; then
                 printf 'behavior_coverage: 1\nconstraint_adherence: 1\nquality: 1\n'
@@ -104,7 +101,7 @@ if evaluate first &&
 else test_fail "evaluation contract incomplete"; fi
 
 test_case "a new evaluation reuses the split and reports failure independently of process exit"
-if claude_flags='--restricted --safe-mode' verdict=FAIL evaluate retry && jq -e '.scores.verdict=="FAIL" and .scores.holdout_pass_rate==0' "$TEST_TMP_DIR/retry/evaluation.json" >/dev/null &&
+if OCTOPUS_REFINEMENT_JUDGE=true verdict=FAIL evaluate retry && jq -e '.scores.verdict=="FAIL" and .scores.holdout_pass_rate==0' "$TEST_TMP_DIR/retry/evaluation.json" >/dev/null &&
     [[ $(grep -c '^spec-quality-analyst$' "$TEST_TMP_DIR/calls") == 1 ]]; then
     test_pass
 else test_fail "evaluation replay re-prepared or hid a failing result"; fi
@@ -119,6 +116,26 @@ if (
         jq -e '.scores.verdict=="PASS"' "$TEST_TMP_DIR/codex-only/evaluation.json" >/dev/null
 ); then test_pass
 else test_fail "Codex could not complete supervised scoring"; fi
+
+for role in spec-quality-analyst qa-engineer qa-reviewer evaluator; do
+    test_case "supervised Factory stops when read-only providers cannot serve $role"
+    failed_output="$TEST_TMP_DIR/no-read-only-$role"
+    status=0
+    case "$role" in
+        spec-quality-analyst|qa-engineer)
+            receipt="$failed_output/preparation.json"
+            reject_role="$role" prepared="$failed_output" prepare --ci > "$failed_output.log" 2>&1 || status=$? ;;
+        *)
+            receipt="$failed_output/evaluation.json"
+            reject_role="$role" evaluate "no-read-only-$role" > "$failed_output.log" 2>&1 || status=$? ;;
+    esac
+    if [[ "$status" == 1 && ! -e "$TEST_TMP_DIR/claude-$role" && ! -e "$receipt" ]]; then
+        test_pass
+    else
+        cat "$failed_output.log" >&2
+        test_fail "supervised Factory tried an unapproved provider or published a result"
+    fi
+done
 
 checkout_identity() (
     cd "$PROJECT_ROOT"
