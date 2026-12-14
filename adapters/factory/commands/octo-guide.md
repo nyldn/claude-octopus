@@ -20,7 +20,7 @@ bash "$OCTO_ROOT/scripts/orchestrate.sh" guide
 For a topic, pass the user's topic as one quoted argument to `guide`. For the
 full catalog, pass `list`. For standalone skills, pass `--skills`. Do not
 interpolate untrusted text into shell code.
-Recommend only commands present in the returned catalog, translating runtime `/octo:<name>` labels to Factory's `/octo-<name>` command syntax before showing them. Show examples with a
+Recommend only commands present in the returned catalog, translating `/octo:octo` to `/octo` and other runtime `/octo:<name>` labels to Factory's `/octo-<name>` command syntax before showing them. Show examples with a
 task, such as `/octo-auto "review the changes in this branch"`.
 
 If the installed catalog cannot be read, report that error and suggest

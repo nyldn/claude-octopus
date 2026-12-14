@@ -32,5 +32,5 @@ sessions never open it automatically.
 - First-run onboarding
 
 Do NOT duplicate setup logic here. Read
-`${OCTO_ROOT:-${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}}/commands/setup.md` and follow it only because
+the selected setup command (`${DROID_PLUGIN_ROOT}/commands/octo-setup.md` when `DROID_PLUGIN_ROOT` is set, otherwise `${OCTO_ROOT}/commands/setup.md`) and follow it only because
 the user explicitly invoked this configuration skill.

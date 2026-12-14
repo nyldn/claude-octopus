@@ -1,7 +1,7 @@
 ---
 description: "Environment diagnostics — check providers, auth, config, hooks, scheduler, and more"
 disable-model-invocation: true
-allowed-tools: Bash, Read, Glob, Grep, AskUserQuestion
+allowed-tools: Bash, Read, Glob, Grep, AskUser
 ---
 
 # Environment Doctor
@@ -214,7 +214,7 @@ then offer a full scan.
 **RTK not installed:**
 
 ```javascript
-AskUserQuestion({
+AskUser({ /* adapt options to Factory AskUser questionnaire format */
   questions: [{
     question: "RTK saves 60-90% on bash output tokens. Install it now?",
     header: "Install RTK",
@@ -236,7 +236,7 @@ On Windows Git Bash, do not offer `rtk init -g`. RTK uses CLAUDE.md injection
 mode there, so report the hook check as skipped.
 
 ```javascript
-AskUserQuestion({
+AskUser({ /* adapt options to Factory AskUser questionnaire format */
   questions: [{
     question: "RTK is installed but the Claude Code hook isn't active. Configure it?",
     header: "RTK Hook",
@@ -252,7 +252,7 @@ AskUserQuestion({
 **Missing optional providers:**
 
 ```javascript
-AskUserQuestion({
+AskUser({ /* adapt options to Factory AskUser questionnaire format */
   questions: [{
     question: "Some providers are missing. Install them?",
     header: "Providers",
@@ -269,7 +269,7 @@ AskUserQuestion({
 **Auth expired:**
 Offer to run the login command for the expired provider.
 
-**Multiple fixable issues:** Batch them into a single AskUserQuestion with multiSelect where appropriate, rather than asking one at a time.
+**Multiple fixable issues:** Batch them into a single `AskUser` questionnaire where appropriate, rather than asking one at a time.
 
 ---
 
@@ -316,7 +316,7 @@ All checks pass — no action needed.
 | Circuit breaker OPEN | Provider had 3+ consecutive transient failures — wait for cooldown or check provider status |
 | Stale state | Delete `.octo/state.json` and re-initialize |
 | Invalid hooks.json | Check `hooks.json` syntax — must be valid JSON |
-| RTK not installed | Offer to install: `brew install rtk && rtk init -g` (saves 60-90% tokens). Use AskUserQuestion to offer brew vs cargo install. |
+| RTK not installed | Offer to install: `brew install rtk && rtk init -g` (saves 60-90% tokens). Use `AskUser` to offer brew vs cargo install. |
 | RTK installed but hook not configured | On macOS/Linux, offer `rtk init -g`; on Windows Git Bash, report skipped because RTK uses CLAUDE.md injection mode |
 | RTK gain stats unavailable | Run some bash commands first, then check `rtk gain` to see token savings |
 | Conflicting plugins | Uninstall conflicting plugins or adjust scope |

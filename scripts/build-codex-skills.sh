@@ -591,6 +591,7 @@ adapt_host_context_for_portable() {
         -e 's/counting Claude as always available/using only providers returned by readiness checks/g' \
         -e 's@^This skill is an alias for `sys-configure`\. When triggered, invoke the setup command directly\.@This skill delegates configuration to `${DROID_PLUGIN_ROOT}/commands/octo-setup.md` when running in Factory Droid, or `commands/setup.md` otherwise. Read and follow that workflow; do not invoke this skill recursively.@' \
         -e 's@^\*\*Action:\*\* Run `sys-configure`.*@**Action:** If `DROID_PLUGIN_ROOT` is set, read `${DROID_PLUGIN_ROOT}/commands/octo-setup.md`; otherwise export `OCTOPUS_PLUGIN_ROOT="${OCTO_ROOT:?}"` and read `${OCTO_ROOT}/commands/setup.md`, then follow the interactive setup wizard for the requested configuration:@' \
+        -e 's@`\$\{OCTO_ROOT:-\$\{CLAUDE_PLUGIN_ROOT:-\$\{CODEX_PLUGIN_ROOT:-\$\{HOME\}/\.claude-octopus/plugin\}\}\}/commands/setup\.md`@the selected setup command (`${DROID_PLUGIN_ROOT}/commands/octo-setup.md` when `DROID_PLUGIN_ROOT` is set, otherwise `${OCTO_ROOT}/commands/setup.md`)@g' \
         -e 's@WORKFLOW_STATE_FILE="\$(octopus state-path)"@WORKFLOW_STATE_FILE="$("${OCTO_ROOT}/bin/octopus" state-path)"@g' \
         -e 's/if \[\[ -n "\$\{PLAN_MODE_ACTIVE\}" \]\] \|\| claude-code plan status 2>\/dev\/null \| grep -q "active"; then/if [[ -n "${PLAN_MODE_ACTIVE:-}" ]]; then/g'
 }

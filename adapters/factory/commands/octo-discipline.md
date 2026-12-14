@@ -79,7 +79,7 @@ echo "OCTOPUS_DISCIPLINE=off" > ~/.claude-octopus/config/discipline.conf || { ec
 
 When the user invokes `/octo-discipline`:
 
-1. Parse the argument: `on`, `off`, or `status`
+1. Inspect the user's requested action in prose (`on`, `off`, or `status`/empty) and pass only that fixed literal token as `$1` to the block below (never interpolate raw user text into shell syntax).
 2. For `on`: write config file, confirm with banner
 3. For `off`: write config file, confirm
 4. For `status`: read config file, display current state
@@ -89,8 +89,7 @@ When the user invokes `/octo-discipline`:
 DISCIPLINE_CONF="${HOME}/.claude-octopus/config/discipline.conf"
 mkdir -p "$(dirname "$DISCIPLINE_CONF")"
 
-_disc_arg="${1:-$ARGUMENTS}"
-case "${_disc_arg:-status}" in
+case "${1:-status}" in
     on)
         if ! echo "OCTOPUS_DISCIPLINE=on" > "$DISCIPLINE_CONF"; then
             echo "Could not save discipline mode to $DISCIPLINE_CONF; it was not changed." >&2
