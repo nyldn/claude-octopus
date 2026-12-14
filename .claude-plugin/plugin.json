@@ -1,7 +1,7 @@
 {
   "name": "octo",
-  "version": "11.35.0",
-  "description": "v11.35.0 \u2014 Add rule-file setup for nine agent hosts and preserve Factory evidence when writes fail. Run /octo:setup.",
+  "version": "11.36.0",
+  "description": "v11.36.0 - Native Claude Code userConfig with keychain secrets, read-only Mod status band, JSON-safe statusline migration, Cursor and Factory Droid portable packaging, and 2026-12-14 model catalog refresh. Run /octo:setup.",
   "author": {
     "name": "nyldn",
     "url": "https://github.com/nyldn"
@@ -23,7 +23,10 @@
     "code-review",
     "automation"
   ],
-  "hooks": ["./hooks/claude-hooks.json", "./hooks/claude-band.json"],
+  "hooks": [
+    "./hooks/claude-hooks.json",
+    "./hooks/claude-band.json"
+  ],
   "types": "./hooks/band/types.d.ts",
   "skills": [
     "./skills/flow-define",
