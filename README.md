@@ -567,7 +567,7 @@ octopus statusline migrate --apply
 Or keep the legacy shell statusline and repair a stale versioned plugin cache path (installs/refreshes the v2 `~/.claude-octopus/statusline.sh` resolver first):
 
 ```bash
-scripts/install-deps.sh install-statusline
+~/.claude-octopus/plugin/scripts/install-deps.sh install-statusline
 # Or, after the v2 resolver is installed, preview/apply standalone:
 octopus statusline migrate --mode legacy --dry-run
 octopus statusline migrate --mode legacy --apply
