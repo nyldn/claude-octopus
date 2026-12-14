@@ -631,7 +631,6 @@ for consumer_case in integer-zero markdown-zero verdict-zero negated-verdict amb
             case "$consumer_case" in
                 score-write-failure) mkdir "$2/satisfaction-scores.json" ;;
                 report-write-failure) mkdir "$2/factory-report.md" ;;
-                report-state-failure) mkdir "$2/session.json.tmp" ;;
             esac
         }
         embrace_full_workflow() {
@@ -648,13 +647,22 @@ for consumer_case in integer-zero markdown-zero verdict-zero negated-verdict amb
             generate_factory_report() { touch reported; }
         fi
         if [[ "$consumer_case" == report-session-directory-before-publish ]]; then
-            cat() {
-                command cat "$@" || return "$?"
-                # Replace the destination after validation, as the report is written.
-                if [[ $# == 0 && -s "$run_dir/factory-report.md" && -f "$run_dir/session.json" ]]; then
+            python3() {
+                command python3 "$@" || return
+                if [[ "${5:-}" == "$run_dir/factory-report.md" && -s "$5" ]]; then
                     mv -- "$run_dir/session.json" "$run_dir/session-before-publication.json" &&
                         mkdir -- "$run_dir/session.json" || return 42
                 fi
+            }
+        fi
+        if [[ "$consumer_case" == report-state-failure ]]; then
+            printf() {
+                if [[ "$#" == 2 && "$1" == '%s\n' && "$2" == *'"completed_at"'* ]]; then
+                    builtin printf '{\n' || return 1
+                    touch session-write-attempted || return 1
+                    return 42
+                fi
+                builtin printf "$@"
             }
         fi
         if [[ "$consumer_case" == report-*-replaced ]]; then
@@ -743,6 +751,8 @@ for consumer_case in integer-zero markdown-zero verdict-zero negated-verdict amb
                 [[ "$rc" == 1 && -s "$run_dir/factory-report.md" && -d "$run_dir/session.json" ]] &&
                     jq -e '.status == "initialized"' "$run_dir/session-before-publication.json" >/dev/null &&
                     [[ -z "$(find "$run_dir/session.json" -mindepth 1 -print -quit)" ]] &&
+                    ! compgen -G "$run_dir/.session.*" >/dev/null &&
+                    [[ ! -e "$run_dir/session.json.tmp" ]] &&
                     grep -Fq 'Failed to publish the Factory report and completion state' output &&
                     ! grep -Fq 'FACTORY COMPLETE' output &&
                     ! grep -q '^FACTORY_RUN_DIR=' output
@@ -757,6 +767,17 @@ for consumer_case in integer-zero markdown-zero verdict-zero negated-verdict amb
                         jq -e '.run_id == "another-run" and .status == "initialized"' "$run_dir/session.json" >/dev/null
                         ;;
                 esac
+            elif [[ "$consumer_case" == report-state-failure ]]; then
+                [[ "$rc" == 1 && -f session-write-attempted && -s "$run_dir/factory-report.md" ]] &&
+                    jq -e '.status == "initialized"' "$run_dir/session.json" >/dev/null &&
+                    ! compgen -G "$run_dir/.session.*" >/dev/null &&
+                    [[ ! -e "$run_dir/session.json.tmp" ]] &&
+                    grep -Fq 'Failed to publish the Factory report and completion state' output &&
+                    ! grep -Fq 'FACTORY COMPLETE' output &&
+                    ! grep -q '^FACTORY_RUN_DIR=' output || exit 1
+                unset -f printf
+                generate_factory_report "$run_dir" 0.85 &&
+                    jq -e '.status == "completed"' "$run_dir/session.json" >/dev/null
             else
                 [[ "$rc" != 0 ]] &&
                     jq -e '.status == "initialized"' "$run_dir/session.json" >/dev/null &&
