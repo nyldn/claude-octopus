@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Native Windows has no supported Octopus runtime.
-case "$(uname -s 2>/dev/null)" in
-    MINGW*|MSYS*|CYGWIN*) exit 0 ;;
+case "$OSTYPE" in
+    mingw*|msys*|cygwin*) exit 0 ;;
 esac
 # SessionStart Dispatcher — Consolidated hook runner (Phase 1 E1)
 # Single registered SessionStart entry for Claude Code:
@@ -13,7 +13,7 @@ esac
 #   3. hooks/auto-router-inject.sh (only when opt-in router settings/env present)
 #   4. hooks/session-start-memory.sh (skipped on steady-state dormant sessions when
 #      install-state.json is already fresh and .setup-complete exists)
-#   5. hooks/statusline-auto-repair.sh (only when Octopus statusline is installed/referenced)
+#   5. (retired) statusline repair; settings.json changes only via `octopus statusline migrate`
 #   6. hooks/version-advisory.sh (only after first run when last_seen_version != current)
 #   7. hooks/plugin-update-advisory.sh (only after first run)
 #   8. hooks/fable5-inject.sh (only when Fable 5 pin or OCTOPUS_FABLE5_MODE=on)
@@ -51,7 +51,7 @@ HOOKS_DIR="${PLUGIN_ROOT}/hooks"
 _ssd_read_file() {
     local _f="$1" _out_var="$2" _buf=""
     [[ -r "$_f" ]] || return 1
-    IFS= read -r -d '' _buf < "$_f" || true
+    if IFS= read -r -d '' _buf < "$_f"; then return 1; fi
     printf -v "$_out_var" '%s' "$_buf"
     return 0
 }
@@ -63,8 +63,93 @@ _ssd_json_escape() {
     s="${s//$'\n'/\\n}"
     s="${s//$'\r'/\\r}"
     s="${s//$'\t'/\\t}"
+    if [[ "$s" == *[[:cntrl:]]* ]]; then
+        local i byte escape
+        for ((i=1; i<32; i++)); do
+            printf -v escape '\\u%04x' "$i"
+            printf -v byte '\\x%02x' "$i"
+            printf -v byte '%b' "$byte"
+            s="${s//"$byte"/$escape}"
+        done
+    fi
     printf '%s' "$s"
 }
+
+# Add only validated options explicitly named by the snapshot writer.
+_ssd_add_option() {
+    local key="$1" var="$2" value
+    value="${!var:-}"
+    [[ -n "$value" ]] || return 0
+    case "$key" in
+        autonomy) case "$value" in supervised|semi-autonomous|autonomous) ;; *) return 0 ;; esac ;;
+        cost_mode) case "$value" in budget|standard|premium) ;; *) return 0 ;; esac ;;
+        hook_profile) case "$value" in core|orchestration|full) ;; *) return 0 ;; esac ;;
+        max_cost_usd)
+            [[ "$value" =~ ^(0|[1-9][0-9]*)([.][0-9]+)?([eE][+-]?[0-9]+)?$ ]] || return 0 ;;
+        telemetry|band_enabled) [[ "$value" == true || "$value" == false ]] || return 0 ;;
+    esac
+    case "$key" in
+        max_cost_usd|telemetry|band_enabled) ;;
+        *) value="\"$(_ssd_json_escape "$value")\"" ;;
+    esac
+    json+=",\"$key\":$value"
+}
+
+_ssd_sync_snapshot() {
+    local file="$1" json="$2" current="" metadata=""
+    local writer="${BASH_SOURCE[0]%/*}/../scripts/helpers/private-atomic-write.py"
+    [[ ! -L "${file%/*}" && ! -L "$file" && ( ! -e "$file" || -f "$file" ) ]] || return 1
+    if [[ -z "$json" ]]; then
+        [[ -f "$file" ]] || return 0
+        python3 -I "$writer" --remove "$file"
+        return $?
+    fi
+    if [[ -f "$file" && -O "$file" ]]; then
+        # Bash file tests cannot check permission bits or link count.
+        case "$OSTYPE" in
+            darwin*|*bsd*) metadata="$(stat -f '%Lp:%l' "$file")" || metadata="" ;;
+            *) metadata="$(stat -c '%a:%h' -- "$file")" || metadata="" ;;
+        esac
+        if [[ "$metadata" == 600:1 ]] && _ssd_read_file "$file" current && [[ "$current" == "$json" ]]; then
+            return 0
+        fi
+    fi
+    printf '%s' "$json" | python3 -I "$writer" "$file"
+}
+
+_ssd_mirror=""
+source "${BASH_SOURCE[0]%"${BASH_SOURCE[0]##*/}"}../scripts/lib/plugin-config-path.sh"
+octo_plugin_config_mirror_path _ssd_mirror
+_ssd_snapshot="$_ssd_mirror"
+if [[ -n "${CLAUDE_PLUGIN_DATA:-}" ]]; then
+    _ssd_snapshot="${CLAUDE_PLUGIN_DATA%/}/user-config.json"
+fi
+
+_ssd_sync_plugin_user_config() {
+    local json='{"schema_version":1' rc=0
+    _ssd_add_option autonomy CLAUDE_PLUGIN_OPTION_AUTONOMY
+    _ssd_add_option cost_mode CLAUDE_PLUGIN_OPTION_COST_MODE
+    _ssd_add_option providers CLAUDE_PLUGIN_OPTION_PROVIDERS
+    _ssd_add_option max_cost_usd CLAUDE_PLUGIN_OPTION_MAX_COST_USD
+    _ssd_add_option hook_profile CLAUDE_PLUGIN_OPTION_HOOK_PROFILE
+    _ssd_add_option telemetry CLAUDE_PLUGIN_OPTION_TELEMETRY
+    _ssd_add_option webhook_url CLAUDE_PLUGIN_OPTION_WEBHOOK_URL
+    _ssd_add_option band_enabled CLAUDE_PLUGIN_OPTION_BAND_ENABLED
+
+    if [[ "$json" == '{"schema_version":1' ]]; then
+        json=''
+    else
+        json+='}'$'\n'
+    fi
+    _ssd_sync_snapshot "$_ssd_mirror" "$json" || rc=1
+    # A plugin data directory pointing at the setup directory shares the legacy filename.
+    if [[ -n "${CLAUDE_PLUGIN_DATA:-}" && ! "${_ssd_snapshot%/*}" -ef "${_ssd_mirror%/*}" ]]; then
+        _ssd_sync_snapshot "$_ssd_snapshot" "$json" || rc=1
+    fi
+    return "$rc"
+}
+
+_ssd_sync_plugin_user_config || printf 'Octopus could not sync the plugin settings.\n' >&2
 
 _ssd_extract_json_string_after_key() {
     local key="$2" search="$1" rest="" tail="" bs='\' masked="" prefix=""
@@ -94,15 +179,20 @@ _ssd_install_state_fresh() {
     local stable_root="${OCTOPUS_STABLE_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}"
     local manifest="${PLUGIN_ROOT_PHYS}/.claude-plugin/plugin.json"
     [[ -f "$state_file" && ! -L "$state_file" && -r "$state_file" ]] || return 1
-    [[ -z "${OCTOPUS_HOST:-}${OCTOPUS_INSTALL_SCOPE:-}${OCTOPUS_CONTEXT_PROFILE:-}${OCTOPUS_HOOK_PROFILE:-}" ]] || return 1
+    [[ -z "${OCTOPUS_HOST:-}${OCTOPUS_INSTALL_SCOPE:-}" ]] || return 1
     [[ -z "${CODEX_THREAD_ID:-}${CODEX_SESSION_ID:-}${CODEX_PLUGIN_ROOT:-}${CODEX_SANDBOX:-}${DROID_PLUGIN_ROOT:-}" ]] || return 1
+    [[ "${OCTOPUS_HOOK_PROFILE:-core}" == core && "${OCTOPUS_CONTEXT_PROFILE:-core}" == core ]] || return 1
+    [[ "${CLAUDE_PLUGIN_OPTION_HOOK_PROFILE:-core}" == core ]] || return 1
+    if [[ -f "$_ssd_snapshot" || -f "${HOME}/.claude-octopus/user-config.json" ]]; then
+        source "${BASH_SOURCE[0]%/*}/../scripts/lib/user-config.sh" || return 1
+        _octo_config_profiles_core || return 1
+    fi
     local _cand_root=""
     for _cand_root in "${CLAUDE_PLUGIN_ROOT:-}" "$PLUGIN_ROOT" "$PLUGIN_ROOT_PHYS"; do
         [[ -n "$_cand_root" ]] || continue
         case "$_cand_root" in */.codex/*|*/codex-skills*) return 1 ;; esac
         [[ -n "${CODEX_HOME:-}" && "$_cand_root" == "${CODEX_HOME%/}/plugins/cache/"* ]] && return 1
     done
-    [[ ! -r "${HOME}/.claude-octopus/user-config.json" ]] || return 1
     [[ -r "$manifest" ]] || return 1
 
     local manifest_text="" cur_ver="" state_text=""
@@ -268,15 +358,12 @@ esac
 if [[ "$_ssd_workflow_possible" == true ]]; then
     if [[ -n "${OCTOPUS_HOOK_PROFILE_CONFIG:-}" ]]; then
         _ssd_run_ctx_reinf=true
-    elif [[ -n "${OCTOPUS_HOOK_PROFILE:-}" ]]; then
-        case "$OCTOPUS_HOOK_PROFILE" in
+    elif [[ -n "${OCTOPUS_HOOK_PROFILE:-${OCTOPUS_CONTEXT_PROFILE:-${CLAUDE_PLUGIN_OPTION_HOOK_PROFILE:-}}}" ]]; then
+        case "${OCTOPUS_HOOK_PROFILE:-${OCTOPUS_CONTEXT_PROFILE:-$CLAUDE_PLUGIN_OPTION_HOOK_PROFILE}}" in
             orchestration|workflow|full|all) _ssd_run_ctx_reinf=true ;;
         esac
-    elif [[ -n "${OCTOPUS_CONTEXT_PROFILE:-}" ]]; then
-        case "$OCTOPUS_CONTEXT_PROFILE" in
-            orchestration|workflow|full|all) _ssd_run_ctx_reinf=true ;;
-        esac
-    elif [[ -r "${HOME}/.claude-octopus/user-config.json" ]]; then
+    elif [[ -r "${HOME}/.claude-octopus/user-config.json" ||
+            ( -f "$_ssd_snapshot" && ! -L "$_ssd_snapshot" && ! -L "${_ssd_snapshot%/*}" ) ]]; then
         _ssd_run_ctx_reinf=true
     fi
 fi
@@ -341,26 +428,6 @@ if [[ "$_ssd_run_memory" == true && -x "${HOOKS_DIR}/session-start-memory.sh" ]]
     fi
     _out="$(printf '%s' "$STDIN_DATA" | _ssd_run_child "$_ssd_mem_timeout" "${HOOKS_DIR}/session-start-memory.sh" 2>/dev/null || true)"
     _ssd_record_output "$_out"
-fi
-
-# 5. hooks/statusline-auto-repair.sh (side-effect only)
-if [[ -x "${HOOKS_DIR}/statusline-auto-repair.sh" ]]; then
-    _ssd_run_sl=false
-    if [[ -f "${HOME}/.claude-octopus/statusline.sh" ]]; then
-        _ssd_run_sl=true
-    else
-        _sl_text=""
-        if _ssd_read_file "${HOME}/.claude/settings.json" _sl_text; then
-            case "$_sl_text" in
-                *claude-octopus/statusline.sh*|*plugins/cache/nyldn-plugins/octo/*)
-                    _ssd_run_sl=true
-                    ;;
-            esac
-        fi
-    fi
-    if [[ "$_ssd_run_sl" == true ]]; then
-        _ssd_run_child 5 "${HOOKS_DIR}/statusline-auto-repair.sh" >/dev/null || true
-    fi
 fi
 
 # 6. hooks/version-advisory.sh (only after first run when version may have changed)

@@ -232,6 +232,62 @@ for previous_scenarios in absent existing; do
     fi
 done
 
+for partition in visible holdout; do
+    for prior_partition in absent existing; do
+        test_case "Factory preserves $prior_partition $partition partition after a short write"
+        if (
+            case_dir="$TEST_TMP_DIR/split-short-write-$partition-$prior_partition"
+            mkdir -p "$case_dir" || exit 1
+            generated=$'### Scenario 1: first\nCheck the first case.\n### Scenario 2: second\nCheck the second case.'
+            builtin printf '%s\n' "$generated" > "$case_dir/scenarios-all.md" || exit 1
+            if [[ "$prior_partition" == existing ]]; then
+                builtin printf 'Previous visible partition\n' > "$case_dir/scenarios-visible.md" || exit 1
+                builtin printf 'Previous holdout partition\n' > "$case_dir/scenarios-holdout.md" || exit 1
+            fi
+            case "$partition" in
+                visible) heading='# Factory Visible Scenarios' ;;
+                holdout) heading='# Factory Holdout Scenarios' ;;
+            esac
+            printf() {
+                if [[ "$1" == '%s\n' && "${2:-}" == "$heading"* ]]; then
+                    : > "$case_dir/write-attempted"
+                    builtin printf 'Partial partition'
+                    return 1
+                fi
+                builtin printf "$@"
+            }
+
+            rc=0 visible_snapshot=unset holdout_snapshot=unset
+            split_holdout_scenarios "$case_dir/scenarios-all.md" "$case_dir" 0.20 "$generated" \
+                visible_snapshot holdout_snapshot 2> "$case_dir/errors" || rc=$?
+            [[ "$rc" == 1 && -f "$case_dir/write-attempted" &&
+               "$visible_snapshot" == unset && "$holdout_snapshot" == unset ]] || exit 1
+            for saved in visible holdout; do
+                destination="$case_dir/scenarios-$saved.md"
+                if [[ "$prior_partition" == existing ]]; then
+                    cmp -s -- "$destination" <(builtin printf 'Previous %s partition\n' "$saved") || exit 1
+                else
+                    [[ ! -e "$destination" ]] || exit 1
+                fi
+            done
+            grep -Fq 'Could not save Factory scenario partitions' "$case_dir/errors" || exit 1
+            [[ -z $(find "$case_dir" -name '.scenarios-split.*' -print) ]] || exit 1
+
+            unset -f printf
+            split_holdout_scenarios "$case_dir/scenarios-all.md" "$case_dir" 0.20 "$generated" \
+                visible_snapshot holdout_snapshot || exit 1
+            cmp -s "$case_dir/scenarios-visible.md" <(builtin printf '%s' "$visible_snapshot") &&
+                cmp -s "$case_dir/scenarios-holdout.md" <(builtin printf '%s' "$holdout_snapshot") &&
+                grep -Fxq 'Check the first case.' "$case_dir/scenarios-visible.md" &&
+                grep -Fxq 'Check the second case.' "$case_dir/scenarios-holdout.md"
+        ); then
+            test_pass
+        else
+            test_fail 'failed split changed published evidence or blocked retry'
+        fi
+    done
+done
+
 test_case "holdout verdict coverage works without reopening a process-substitution path"
 if (
     case_dir="$TEST_TMP_DIR/portable-verdict-coverage"
@@ -391,7 +447,12 @@ for pipeline_case in single unstructured malformed-heading shallow-heading-no-id
                 result-write-failure) mkdir "$2/holdout-results.md" ;;
             esac
         }
+        cleanup_dispatch() { unset OCTOPUS_SKIP_PHASE_COST_PROMPT; }
         embrace_full_workflow() {
+            [[ "$AUTONOMY_MODE" == autonomous && "$OCTOPUS_FACTORY_MODE" == true &&
+               "$OCTOPUS_SKIP_PHASE_COST_PROMPT" == true ]] || return 97
+            # Match Embrace's nested export cleanup on completion and abort.
+            cleanup_dispatch
             if [[ "$pipeline_case" == long-visible || "$pipeline_case" == oversize-visible ]]; then
                 printf '%s\n' "$1" > implementation-prompt
                 printf '%s\n' "${OCTOPUS_OVERSIZE_STRATEGY:-}" > implementation-strategy
@@ -445,8 +506,24 @@ for pipeline_case in single unstructured malformed-heading shallow-heading-no-id
               "$pipeline_case" == oversize-initial || "$pipeline_case" == ink-review-* ]]; then
             OCTOPUS_OVERSIZE_STRATEGY=truncate
         fi
+        export AUTONOMY_MODE=supervised
+        unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
+        case "$pipeline_case" in
+            success|implementation-failure|retry-implementation-failure)
+                export OCTOPUS_FACTORY_MODE=false OCTOPUS_SKIP_PHASE_COST_PROMPT=false
+                ;;
+        esac
         rc=0
         factory_run spec.md 0.20 1 true > output 2>&1 || rc=$?
+        [[ "$AUTONOMY_MODE" == supervised ]] || exit 1
+        case "$pipeline_case" in
+            success|implementation-failure|retry-implementation-failure)
+                [[ "${OCTOPUS_FACTORY_MODE:-}" == false && "${OCTOPUS_SKIP_PHASE_COST_PROMPT:-}" == false ]] || exit 1
+                ;;
+            *)
+                [[ -z ${OCTOPUS_FACTORY_MODE+x} && -z ${OCTOPUS_SKIP_PHASE_COST_PROMPT+x} ]] || exit 1
+                ;;
+        esac
         if [[ "$pipeline_case" == malformed-heading ]]; then
             [[ "$rc" != 0 && ! -e embraced && ! -e provider-called && ! -e scored && ! -e reported ]] &&
                 grep -Fq 'Factory scenario heading has no valid numeric ID' output &&
@@ -488,9 +565,9 @@ for pipeline_case in single unstructured malformed-heading shallow-heading-no-id
                         [[ "$(cat providers-tried)" == $'agy\ncodex\nclaude' ]]
                     fi
             elif [[ "$pipeline_case" == implementation-failure ]]; then
-                [[ "$rc" == 42 && -e embraced && ! -e provider-called && ! -e scored && -z ${OCTOPUS_FACTORY_MODE+x} && -z ${OCTOPUS_SKIP_PHASE_COST_PROMPT+x} ]]
+                [[ "$rc" == 42 && -e embraced && ! -e provider-called && ! -e scored ]]
             elif [[ "$pipeline_case" == retry-implementation-failure ]]; then
-                [[ "$rc" == 43 && -e scored && -e provider-called && $(wc -l < implementation-calls) -eq 2 && -z ${OCTOPUS_FACTORY_MODE+x} && -z ${OCTOPUS_SKIP_PHASE_COST_PROMPT+x} ]]
+                [[ "$rc" == 43 && -e scored && -e provider-called && $(wc -l < implementation-calls) -eq 2 ]]
             elif [[ "$pipeline_case" == result-write-failure ]]; then
                 [[ "$rc" == 1 && -e embraced && ! -e scored ]]
             else

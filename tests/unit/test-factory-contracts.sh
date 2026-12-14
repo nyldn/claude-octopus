@@ -26,10 +26,29 @@ factory_command_generation_cases() {
     test_case "commands without descriptions reach the explicit skip path"
     fixture="$TEST_TMP_DIR/factory-fixture"
     mkdir -p "$fixture/scripts" "$fixture/commands" "$fixture/.claude/agents" \
-        "$fixture/.claude/skills/skill-doctor" "$fixture/.cursor-plugin/commands"
+        "$fixture/.claude/skills/skill-doctor" "$fixture/.cursor-plugin/commands" \
+        "$fixture/adapters/factory/.factory-plugin"
+    printf '%s\n' '{"name":"claude-octopus"}' > "$fixture/adapters/factory/.factory-plugin/plugin.json"
+    mkdir -p "$fixture/portable"
+    printf '%s\n' '# Portable fixture' > "$fixture/portable/OCTOPUS.md"
     cp "$GENERATOR" "$fixture/scripts/build-factory-skills.sh"
+    # Sourced by --clean for its output paths; run directly for skill targets.
     cat > "$fixture/scripts/build-codex-skills.sh" <<'STUB'
 #!/usr/bin/env bash
+STUB_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+OUTPUT_DIR="$STUB_ROOT/codex-skills"
+NATIVE_OUTPUT_DIR="$STUB_ROOT/skills"
+prepare_target_dir() { rm -rf "$1"; mkdir -p "$1"; }
+[[ "${BASH_SOURCE[0]}" == "$0" ]] || return 0
+if [[ "${1:-} ${2:-}" == "--target portable" ]]; then
+    doctor="$STUB_ROOT/portable-skills/skill-doctor/SKILL.md"
+    if [[ "${3:-}" == --check ]]; then
+        [[ -f "$doctor" ]]
+        exit
+    fi
+    mkdir -p "${doctor%/*}"
+    printf -- '---\nname: skill-doctor\ndescription: Fixture Doctor\n---\n' > "$doctor"
+fi
 exit 0
 STUB
     chmod +x "$fixture/scripts/build-codex-skills.sh"
@@ -40,6 +59,17 @@ argument-hint: "[--format json]"
 ---
 
 # Valid
+COMMAND
+    cat > "$fixture/commands/runner.md" <<'COMMAND'
+---
+description: Runner fixture
+---
+
+"$CLAUDE_PLUGIN_ROOT/scripts/orchestrate.sh" run
+Read `${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}/.claude/skills/x.md`.
+Read `${CLAUDE_PLUGIN_ROOT}/.claude/skills/skill-doctor/SKILL.md`.
+Feature: $ARGUMENTS.feature
+Agent(subagent_type: "feature-dev:code-reviewer")
 COMMAND
     cat > "$fixture/commands/missing.md" <<'COMMAND'
 ---
@@ -67,7 +97,7 @@ SKILL
     cat > "$fixture/.claude/agents/reviewer.md" <<'AGENT'
 ---
 description: "Review fixture changes"
-model: inherit
+model: opus
 ---
 
 # Reviewer
@@ -132,6 +162,128 @@ COMMAND
         test_fail "Factory --check failed or modified generated output: ${check_output:-<empty>}"
     fi
 
+    factory_pkg="$fixture/adapters/factory"
+    runtime_ref="$(sed -n "s/^FACTORY_RUNTIME_ROOT='\(.*\)'\$/\1/p" "$GENERATOR")"
+    package_ref="\${DROID_PLUGIN_ROOT:-$runtime_ref/adapters/factory}"
+    test_case "adapters/factory gets portable skills, droids, and runtime-rooted commands"
+    if [[ -f "$factory_pkg/skills/skill-doctor/SKILL.md" ]] &&
+       [[ -f "$factory_pkg/droids/octo-reviewer.md" ]] &&
+       [[ -f "$factory_pkg/commands/octo-doctor.md" ]] &&
+       grep -Fq "\"$runtime_ref/scripts/orchestrate.sh\" run" "$factory_pkg/commands/octo-runner.md" &&
+       grep -Fq "$runtime_ref/.claude/skills/x.md" "$factory_pkg/commands/octo-runner.md" &&
+       ! grep -q 'CLAUDE_PLUGIN_ROOT' "$factory_pkg/commands/octo-runner.md" &&
+       grep -q 'CLAUDE_PLUGIN_ROOT/scripts' "$fixture/.cursor-plugin/commands/octo-runner.md"; then
+        test_pass
+    else
+        test_fail "adapters/factory was not generated with runtime-rooted commands"
+    fi
+
+    test_case "Factory commands use packaged skills, \$ARGUMENTS, and Droid subagents"
+    if [[ -n "$runtime_ref" ]] &&
+       grep -Fq "$package_ref/skills/skill-doctor/SKILL.md" "$factory_pkg/commands/octo-runner.md" &&
+       grep -Fxq 'Feature: $ARGUMENTS' "$factory_pkg/commands/octo-runner.md" &&
+       grep -Fq 'subagent_type: "octo-code-reviewer"' "$factory_pkg/commands/octo-runner.md" &&
+       ! grep -Fq '.claude/skills/skill-doctor' "$factory_pkg/commands/octo-runner.md"; then
+        test_pass
+    else
+        test_fail "Factory command rewrites missing in octo-runner.md"
+    fi
+
+    test_case "Factory droids replace bare Claude model aliases with inherit"
+    if grep -Fxq 'model: inherit' "$factory_pkg/droids/octo-reviewer.md" &&
+       grep -Fxq 'model: inherit' "$fixture/agents/droids/octo-reviewer.md"; then
+        test_pass
+    else
+        test_fail "bare model alias survived in Factory droids"
+    fi
+
+    test_case "Factory package carries portable/OCTOPUS.md and an index README"
+    if cmp -s "$fixture/portable/OCTOPUS.md" "$factory_pkg/portable/OCTOPUS.md" &&
+       grep -Fq '](portable/OCTOPUS.md)' "$factory_pkg/README.md" &&
+       grep -Fq '](skills/INDEX.md)' "$factory_pkg/README.md" &&
+       grep -Fq '](commands/octo-runner.md)' "$factory_pkg/README.md" &&
+       grep -Fq '](droids/octo-reviewer.md)' "$factory_pkg/README.md"; then
+        test_pass
+    else
+        test_fail "adapters/factory/portable/OCTOPUS.md or README.md index missing"
+    fi
+
+    test_case "check mode rejects a stale package README or portable copy"
+    readme_ok=true
+    printf 'stale\n' >> "$factory_pkg/README.md"
+    bash "$fixture/scripts/build-factory-skills.sh" --check >/dev/null 2>&1 && readme_ok=false
+    bash "$fixture/scripts/build-factory-skills.sh" >/dev/null 2>&1
+    printf 'stale\n' >> "$factory_pkg/portable/OCTOPUS.md"
+    bash "$fixture/scripts/build-factory-skills.sh" --check >/dev/null 2>&1 && readme_ok=false
+    bash "$fixture/scripts/build-factory-skills.sh" >/dev/null 2>&1
+    if $readme_ok; then test_pass; else test_fail "--check accepted a stale README.md or portable/OCTOPUS.md"; fi
+
+    test_case "runtime root resolves a cache-only Claude Code install and skips stale roots"
+    cache_home="$TEST_TMP_DIR/cache home"
+    cache_runtime="$cache_home/.claude/plugins/cache/nyldn-plugins/octo/9.9.9"
+    stale_root="$TEST_TMP_DIR/stale root"
+    noisy_bin="$TEST_TMP_DIR/noisy bin"
+    mkdir -p "$cache_runtime/scripts" "$stale_root/scripts/orchestrate.sh" "$noisy_bin"
+    printf '#!/bin/sh\n' > "$cache_runtime/scripts/orchestrate.sh"
+    chmod +x "$cache_runtime/scripts/orchestrate.sh"
+    printf '#!/bin/sh\necho "%s"\nexit 4\n' "$stale_root" > "$noisy_bin/octopus"
+    chmod +x "$noisy_bin/octopus"
+    resolved="$(env -i PATH="$noisy_bin:/usr/bin:/bin" HOME="$cache_home" OCTOPUS_PLUGIN_ROOT="$stale_root" \
+        "$BASH" -c "printf '%s' \"$runtime_ref\"" 2>/dev/null)"
+    fallback="$(env -i PATH=/usr/bin:/bin HOME="$TEST_TMP_DIR/no home" "$BASH" -c "printf '%s' \"$runtime_ref\"" 2>/dev/null)"
+    if [[ "$resolved" == "$cache_runtime" && "$fallback" == "$TEST_TMP_DIR/no home/.claude-octopus/plugin" ]]; then
+        test_pass
+    else
+        test_fail "runtime root resolved to '${resolved}' (fallback '${fallback}')"
+    fi
+
+    test_case "check mode compares adapters/factory against fresh output"
+    printf 'stale\n' >> "$factory_pkg/commands/octo-runner.md"
+    if bash "$fixture/scripts/build-factory-skills.sh" --check >/dev/null 2>&1; then
+        test_fail "Factory --check accepted a stale adapters/factory command"
+    else
+        test_pass
+    fi
+    bash "$fixture/scripts/build-factory-skills.sh" >/dev/null 2>&1
+
+    test_case "symlinked output and adapter parents are refused in write, check, and clean modes"
+    mkdir -p "$fixture/skills" "$fixture/codex-skills"
+    printf 'sentinel\n' > "$fixture/skills/.keep"
+    printf 'sentinel\n' > "$fixture/codex-skills/.keep"
+    symlink_refused=true
+    for link_rel in skills codex-skills portable-skills adapters adapters/factory; do
+        outside="$TEST_TMP_DIR/outside-${link_rel//\//-}"
+        rm -rf "$outside"
+        cp -R "$fixture/$link_rel" "$outside"
+        mv "$fixture/$link_rel" "$fixture/$link_rel.saved"
+        ln -s "$outside" "$fixture/$link_rel"
+        before="$(cd "$outside" && find . | LC_ALL=C sort && find . -type f -exec cksum {} \; | LC_ALL=C sort)"
+        for mode in "" --check --clean; do
+            if bash "$fixture/scripts/build-factory-skills.sh" $mode >/dev/null 2>&1; then
+                symlink_refused=false
+            fi
+        done
+        after="$(cd "$outside" && find . | LC_ALL=C sort && find . -type f -exec cksum {} \; | LC_ALL=C sort)"
+        [[ "$before" == "$after" && -L "$fixture/$link_rel" ]] || symlink_refused=false
+        rm "$fixture/$link_rel"
+        mv "$fixture/$link_rel.saved" "$fixture/$link_rel"
+    done
+    if [[ "$symlink_refused" == true ]]; then
+        test_pass
+    else
+        test_fail "build-factory-skills.sh used or modified a symlinked output or adapters parent"
+    fi
+
+    test_case "clean mode removes generated Factory mirrors and keeps the manifest"
+    if bash "$fixture/scripts/build-factory-skills.sh" --clean >/dev/null 2>&1 &&
+       [[ ! -e "$factory_pkg/skills" && ! -e "$factory_pkg/commands" && ! -e "$factory_pkg/droids" ]] &&
+       [[ ! -e "$fixture/.cursor-plugin/commands" && ! -e "$fixture/agents/droids" ]] &&
+       [[ -f "$factory_pkg/.factory-plugin/plugin.json" ]]; then
+        test_pass
+    else
+        test_fail "--clean left generated Factory output or removed the Factory manifest"
+    fi
+
     test_case "portable commands resolve the installed plugin root"
     portable_failures=""
     for command_file in usage whats-new; do
@@ -176,8 +328,15 @@ STUB
     export CLAUDE_PLUGIN_ROOT="$TEST_TMP_DIR/plugin"
     export FACTORY_TEST_DISPATCH="$TEST_TMP_DIR/dispatched"
     export PATH="$TEST_TMP_DIR/bin:$PATH"
+    mkdir -p "$TEST_TMP_DIR/droid-cache"
     for surface in .claude/skills/skill-factory/SKILL.md skills/skill-factory/SKILL.md \
-        codex-skills/skill-factory/SKILL.md commands/factory.md .cursor-plugin/commands/octo-factory.md; do
+        codex-skills/skill-factory/SKILL.md commands/factory.md .cursor-plugin/commands/octo-factory.md \
+        adapters/factory/commands/octo-factory.md; do
+        # Droid points CLAUDE_PLUGIN_ROOT at a cache without scripts/; the runtime is separate.
+        if [[ "$surface" == adapters/factory/* ]]; then
+            export OCTOPUS_PLUGIN_ROOT="$TEST_TMP_DIR/plugin"
+            export CLAUDE_PLUGIN_ROOT="$TEST_TMP_DIR/droid-cache"
+        fi
         operations=(factory)
         [[ "$surface" == *SKILL.md ]] && operations+=(spawn)
         for operation in "${operations[@]}"; do
@@ -229,6 +388,69 @@ STUB
             done
         done
     done
+
+    test_case "adapters/factory octo-factory resolves runtime via octopus on PATH only"
+    empty_home="$TEST_TMP_DIR/empty-factory-home"
+    mkdir -p "$empty_home"
+    cat > "$TEST_TMP_DIR/bin/octopus" <<STUB
+#!/usr/bin/env bash
+[[ "\${1:-}" == root ]] && printf '%s\n' "$TEST_TMP_DIR/plugin"
+STUB
+    chmod +x "$TEST_TMP_DIR/bin/octopus"
+    step15="$TEST_TMP_DIR/factory-step15.sh"
+    awk '
+        /^### Step 1\.5:/ { in_step = 1; next }
+        in_step && /^\140\140\140bash$/ { in_block = 1; next }
+        in_step && in_block && /^\140\140\140$/ { exit }
+        in_block { print }
+    ' "$PROJECT_ROOT/adapters/factory/commands/octo-factory.md" > "$step15"
+    rm -f "$FACTORY_TEST_DISPATCH" "$FACTORY_TEST_DISPATCH.count" "$FACTORY_TEST_DISPATCH.evidence"
+    step15_out="$(env -u OCTOPUS_PLUGIN_ROOT -u CODEX_PLUGIN_ROOT -u OCTO_ROOT \
+        HOME="$empty_home" CLAUDE_PLUGIN_ROOT="$TEST_TMP_DIR/droid-cache" \
+        DROID_PLUGIN_ROOT="$TEST_TMP_DIR/droid-cache" PATH="$TEST_TMP_DIR/bin:/usr/bin:/bin" \
+        bash -e "$step15" 2>&1 || true)"
+    path_dispatch_rc=0
+    env -u OCTOPUS_PLUGIN_ROOT -u CODEX_PLUGIN_ROOT -u OCTO_ROOT \
+        HOME="$empty_home" CLAUDE_PLUGIN_ROOT="$TEST_TMP_DIR/droid-cache" \
+        DROID_PLUGIN_ROOT="$TEST_TMP_DIR/droid-cache" PATH="$TEST_TMP_DIR/bin:/usr/bin:/bin" \
+        FACTORY_COST_APPROVAL=approve FACTORY_TEST_DISPATCH="$FACTORY_TEST_DISPATCH" \
+        bash -e "$TEST_TMP_DIR/factory.sh" > output 2>&1 || path_dispatch_rc=$?
+    if [[ "$step15_out" == *"plugin-root:ok"* && "$path_dispatch_rc" == 0 &&
+          "$(cat "$FACTORY_TEST_DISPATCH.count" 2>/dev/null || true)" == invoked ]]; then
+        test_pass
+    else
+        test_fail "octo-factory with only octopus on PATH failed: step15='$step15_out' rc=$path_dispatch_rc"
+    fi
+
+    test_case "adapters/factory octo-factory ignores noisy stdout from failing octopus root"
+    noisy_bin="$TEST_TMP_DIR/noisy-bin"
+    fallback_home="$TEST_TMP_DIR/fallback-factory-home"
+    mkdir -p "$noisy_bin" "$fallback_home/.claude-octopus"
+    ln -s "$TEST_TMP_DIR/plugin" "$fallback_home/.claude-octopus/plugin"
+    cat > "$noisy_bin/octopus" <<'STUB'
+#!/usr/bin/env bash
+echo "diagnostic error on stdout"
+exit 1
+STUB
+    chmod +x "$noisy_bin/octopus"
+    rm -f "$FACTORY_TEST_DISPATCH" "$FACTORY_TEST_DISPATCH.count" "$FACTORY_TEST_DISPATCH.evidence"
+    noisy_step15="$(env -u OCTOPUS_PLUGIN_ROOT -u CODEX_PLUGIN_ROOT -u OCTO_ROOT \
+        HOME="$fallback_home" CLAUDE_PLUGIN_ROOT="$TEST_TMP_DIR/droid-cache" \
+        DROID_PLUGIN_ROOT="$TEST_TMP_DIR/droid-cache" PATH="$noisy_bin:/usr/bin:/bin" \
+        bash -e "$step15" 2>&1 || true)"
+    noisy_rc=0
+    env -u OCTOPUS_PLUGIN_ROOT -u CODEX_PLUGIN_ROOT -u OCTO_ROOT \
+        HOME="$fallback_home" CLAUDE_PLUGIN_ROOT="$TEST_TMP_DIR/droid-cache" \
+        DROID_PLUGIN_ROOT="$TEST_TMP_DIR/droid-cache" PATH="$noisy_bin:/usr/bin:/bin" \
+        FACTORY_COST_APPROVAL=approve FACTORY_TEST_DISPATCH="$FACTORY_TEST_DISPATCH" \
+        bash -e "$TEST_TMP_DIR/factory.sh" > output 2>&1 || noisy_rc=$?
+    if [[ "$noisy_step15" == *"plugin-root:ok"* && "$noisy_rc" == 0 &&
+          "$(cat "$FACTORY_TEST_DISPATCH.count" 2>/dev/null || true)" == invoked ]]; then
+        test_pass
+    else
+        test_fail "noisy failing octopus shim broke home fallback: step15='$noisy_step15' rc=$noisy_rc"
+    fi
+
     test_summary
 }
 

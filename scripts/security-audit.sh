@@ -47,7 +47,7 @@ for manifest in \
     "$ROOT_DIR/.claude-plugin/plugin.json" \
     "$ROOT_DIR/.codex-plugin/plugin.json" \
     "$ROOT_DIR/.cursor-plugin/plugin.json" \
-    "$ROOT_DIR/.factory-plugin/plugin.json" \
+    "$ROOT_DIR/adapters/factory/.factory-plugin/plugin.json" \
     "$ROOT_DIR/.github/plugin/plugin.json" \
     "$ROOT_DIR/adapters/gemini/gemini-extension.json" \
     "$ROOT_DIR/adapters/devin/.devin-plugin/plugin.json"; do

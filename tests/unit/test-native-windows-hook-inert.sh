@@ -38,7 +38,7 @@ class NativeWindowsHooks(unittest.TestCase):
                 uname = binary / "uname"
                 uname.write_text("#!/bin/sh\necho " + platform + "\n")
                 uname.chmod(0o755)
-                env = dict(os.environ, HOME=str(home), CLAUDE_PLUGIN_ROOT=str(ROOT),
+                env = dict(os.environ, HOME=str(home), OSTYPE=platform.split("_")[0].lower(), CLAUDE_PLUGIN_ROOT=str(ROOT),
                            PATH=str(binary) + os.pathsep + os.environ["PATH"])
                 for command in sorted(commands):
                     with self.subTest(platform=platform, command=command):

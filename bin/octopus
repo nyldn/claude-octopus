@@ -11,6 +11,8 @@
 #   octopus agent-summary — Show current run provider status
 #   octopus capabilities — Show local provider readiness and capabilities
 #   octopus cache-check  — Validate active and cached plugin roots
+#   octopus band-state   - Print cached workflow, spend, and provider state
+#   octopus statusline migrate [--dry-run|--apply]  Migrate the settings.json statusLine
 # ═══════════════════════════════════════════════════════════════════════════════
 
 set -euo pipefail
@@ -75,6 +77,22 @@ case "${1:-help}" in
         fi
         exec node "${SCRIPT_DIR}/scripts/adapt.mjs" --root "$_octo_adapt_root" "$@"
         ;;
+    band-state)
+        shift
+        if ! command -v node >/dev/null 2>&1; then
+            printf 'error: octopus band-state requires Node.js (>=20) on PATH\n' >&2
+            exit 1
+        fi
+        exec node "${SCRIPT_DIR}/scripts/band-state.mjs" "$@"
+        ;;
+    statusline)
+        shift
+        if ! command -v node >/dev/null 2>&1; then
+            printf 'error: octopus statusline requires Node.js (>=20) on PATH\n' >&2
+            exit 1
+        fi
+        exec node "${SCRIPT_DIR}/scripts/statusline-migrate.mjs" "$@"
+        ;;
     doctor)
         shift
         "$ORCHESTRATE" doctor "$@"
@@ -119,6 +137,7 @@ case "${1:-help}" in
         echo "Commands:"
         echo "  root      Print the canonical installed Octopus root path"
         echo "  adapt     Inspect or install a host adapter (<host> [--project|--user] [--dry-run])"
+        echo "  band-state  Print cached workflow, spend, and provider state (--json)"
         echo "  doctor    Run diagnostics and health checks (supports --host <host>)"
         echo "  guide     Find installed commands by task or topic"
         echo "  explain   Inspect a saved run without calling providers"
@@ -134,6 +153,7 @@ case "${1:-help}" in
         echo "  handoff    Export or inspect a redacted cross-host checkpoint"
         echo "  profile    Show or set the optional-hook context profile"
         echo "  install-state  Show or record host-scoped install metadata"
+        echo "  statusline  Migrate the Octopus statusLine in settings.json (migrate --dry-run|--apply)"
         echo "  help      Show this help"
         ;;
     *)

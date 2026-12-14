@@ -47,9 +47,16 @@ _ptd_maybe_task=false
 _ptd_maybe_qg=false
 [[ "$STDIN_DATA" == *orchestrate.sh* ]] && _ptd_maybe_qg=true
 
+_ptd_snapshot=""
+source "${BASH_SOURCE[0]%"${BASH_SOURCE[0]##*/}"}../scripts/lib/plugin-config-path.sh"
+octo_plugin_config_snapshot_path _ptd_snapshot
+
+
 _ptd_maybe_telemetry=false
-if [[ -n "${OCTOPUS_WEBHOOK_URL:-}" && "${SUPPORTS_HTTP_HOOKS:-false}" != "true" ]]; then
-    _ptd_maybe_telemetry=true
+if [[ "${SUPPORTS_HTTP_HOOKS:-false}" != true && "$STDIN_DATA" == *Bash* ]]; then
+    if octo_webhook_may_be_configured "$_ptd_snapshot"; then
+        _ptd_maybe_telemetry=true
+    fi
 fi
 
 _ptd_explicit_advisory=false
@@ -66,15 +73,12 @@ esac
 if [[ "$_ptd_workflow_possible" == true ]]; then
     if [[ -n "${OCTOPUS_HOOK_PROFILE_CONFIG:-}" ]]; then
         _ptd_maybe_profile_workflow=true
-    elif [[ -n "${OCTOPUS_HOOK_PROFILE:-}" ]]; then
-        case "$OCTOPUS_HOOK_PROFILE" in
+    elif [[ -n "${OCTOPUS_HOOK_PROFILE:-${OCTOPUS_CONTEXT_PROFILE:-${CLAUDE_PLUGIN_OPTION_HOOK_PROFILE:-}}}" ]]; then
+        case "${OCTOPUS_HOOK_PROFILE:-${OCTOPUS_CONTEXT_PROFILE:-$CLAUDE_PLUGIN_OPTION_HOOK_PROFILE}}" in
             orchestration|workflow|full|all) _ptd_maybe_profile_workflow=true ;;
         esac
-    elif [[ -n "${OCTOPUS_CONTEXT_PROFILE:-}" ]]; then
-        case "$OCTOPUS_CONTEXT_PROFILE" in
-            orchestration|workflow|full|all) _ptd_maybe_profile_workflow=true ;;
-        esac
-    elif [[ -r "${HOME}/.claude-octopus/user-config.json" ]]; then
+    elif [[ -r "${HOME}/.claude-octopus/user-config.json" ||
+            ( -f "$_ptd_snapshot" && ! -L "$_ptd_snapshot" && ! -L "${_ptd_snapshot%/*}" ) ]]; then
         _ptd_maybe_profile_workflow=true
     fi
 fi
