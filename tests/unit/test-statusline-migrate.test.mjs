@@ -1069,6 +1069,22 @@ test('statusline-resolver locates custom marketplace slugs and CLAUDE_CONFIG_DIR
     });
 });
 
+/** Minimal PATH for install-deps.sh without node or live provider/network CLIs (keeps perl for macOS exact-rename). */
+function checkPath(t) {
+    const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'octo-slm-check-'));
+    t.after(() => fs.rmSync(bin, { recursive: true, force: true }));
+    const tools = [
+        'bash', 'sh', 'uname', 'dirname', 'basename', 'mkdir', 'mktemp', 'cp',
+        'chmod', 'mv', 'rm', 'grep', 'wc', 'tr', 'cat', 'head', 'sed', 'awk',
+        'cut', 'sort', 'perl', 'env',
+    ];
+    for (const tool of tools) {
+        const found = spawnSync('bash', ['-c', `command -v ${tool}`], { encoding: 'utf8' }).stdout.trim();
+        if (found) fs.symlinkSync(found, path.join(bin, tool));
+    }
+    return bin;
+}
+
 test('legacy repair refuses an outdated v1 resolver until install-deps refreshes it', (t) => {
     const home = tmpHome(t);
     const oldResolver = '#!/usr/bin/env bash\nBASE="$HOME/.claude/plugins/cache/nyldn-plugins/octo"\n';
@@ -1085,7 +1101,7 @@ test('legacy repair refuses an outdated v1 resolver until install-deps refreshes
     assert.deepEqual(backups(path.dirname(file)), []);
 
     const checkBefore = spawnSync('bash', [INSTALL_DEPS, 'check'], {
-        env: envFor(home), encoding: 'utf8', timeout: 20000,
+        env: envFor(home, { PATH: checkPath(t) }), encoding: 'utf8', timeout: 20000,
     });
     assert.match(checkBefore.stdout, /Statusline resolver is outdated/);
 
@@ -1104,6 +1120,7 @@ test('tilde-prefixed CLAUDE_CONFIG_DIR works consistently across CLI, installer,
     const home = tmpHome(t);
     const otherCwd = fs.mkdtempSync(path.join(os.tmpdir(), 'octo-slm-cwd-'));
     t.after(() => fs.rmSync(otherCwd, { recursive: true, force: true }));
+    const minimalPath = checkPath(t);
 
     const cfgDir = path.join(home, 'custom-tilde');
     fs.mkdirSync(cfgDir, { recursive: true });
@@ -1119,7 +1136,8 @@ test('tilde-prefixed CLAUDE_CONFIG_DIR works consistently across CLI, installer,
     fs.writeFileSync(settings, JSON.stringify({ statusLine: `bash ${customScript}` }));
 
     const checkRes = spawnSync('bash', [INSTALL_DEPS, 'check'], {
-        env, cwd: otherCwd, encoding: 'utf8', timeout: 20000,
+        env: envFor(home, { CLAUDE_CONFIG_DIR: '~/custom-tilde', PATH: minimalPath }),
+        cwd: otherCwd, encoding: 'utf8', timeout: 20000,
     });
     assert.match(checkRes.stdout, /settings\.json has versioned statusline path/);
 
@@ -1133,14 +1151,8 @@ test('tilde-prefixed CLAUDE_CONFIG_DIR works consistently across CLI, installer,
         fs.readFileSync(RESOLVER_SRC, 'utf8'),
     );
 
-    const noNodeBin = fs.mkdtempSync(path.join(os.tmpdir(), 'octo-slm-nonode-'));
-    t.after(() => fs.rmSync(noNodeBin, { recursive: true, force: true }));
-    for (const tool of ['bash', 'sh', 'cp', 'chmod', 'mkdir', 'dirname', 'mktemp', 'rm', 'mv', 'grep', 'uname', 'cat']) {
-        const found = spawnSync('which', [tool], { encoding: 'utf8' }).stdout.trim();
-        if (found) fs.symlinkSync(found, path.join(noNodeBin, tool));
-    }
     const noNodeInstall = spawnSync('bash', [INSTALL_DEPS, 'install-statusline'], {
-        env: envFor(home, { CLAUDE_CONFIG_DIR: '~/custom-tilde', PATH: noNodeBin }),
+        env: envFor(home, { CLAUDE_CONFIG_DIR: '~/custom-tilde', PATH: minimalPath }),
         cwd: otherCwd, encoding: 'utf8', timeout: 20000,
     });
     assert.equal(noNodeInstall.status, 0, noNodeInstall.stderr);
@@ -1166,6 +1178,7 @@ test('tilde-prefixed CLAUDE_CONFIG_DIR works consistently across CLI, installer,
 });
 
 test('legacy repair refuses FIFO and symlink-to-FIFO resolvers without blocking, and matches check parity', (t) => {
+    const minimalPath = checkPath(t);
     for (const kind of ['fifo', 'symlink-fifo']) {
         const home = tmpHome(t);
         const octo = path.join(home, '.claude-octopus');
@@ -1188,6 +1201,7 @@ test('legacy repair refuses FIFO and symlink-to-FIFO resolvers without blocking,
         ['leading-zero version 02', '#!/bin/bash\n# octopus-statusline-resolver-version: 02\n'],
         ['unsafe integer version', '#!/bin/bash\n# octopus-statusline-resolver-version: 999999999999999999999\n'],
         ['oversize 256 KiB + 1 byte', `#!/bin/bash\n# octopus-statusline-resolver-version: 2\n${'#'.repeat(256 * 1024)}\n`],
+        ['CRLF-terminated version header', '#!/bin/bash\r\n# octopus-statusline-resolver-version: 2\r\n'],
     ];
     for (const [label, body] of cases) {
         const home = tmpHome(t);
@@ -1199,7 +1213,7 @@ test('legacy repair refuses FIFO and symlink-to-FIFO resolvers without blocking,
             label,
         );
         const check = spawnSync('bash', [INSTALL_DEPS, 'check'], {
-            env: envFor(home), encoding: 'utf8', timeout: 20000,
+            env: envFor(home, { PATH: minimalPath }), encoding: 'utf8', timeout: 20000,
         });
         assert.match(check.stdout, /Statusline resolver is outdated/, label);
     }

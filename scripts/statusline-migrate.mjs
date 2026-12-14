@@ -31,7 +31,7 @@ export const STABLE_COMMAND = 'bash ~/.claude-octopus/statusline.sh';
 export const MAX_SETTINGS_BYTES = 5 * 1024 * 1024;
 export const MAX_RESOLVER_BYTES = 256 * 1024;
 export const RESOLVER_MIN_VERSION = 2;
-const RESOLVER_VERSION_RE = /^#[ \t]*octopus-statusline-resolver-version:[ \t]*([2-9]|[1-9]\d{1,14})[ \t]*$/m;
+const RESOLVER_VERSION_RE = /^#[ \t]*octopus-statusline-resolver-version:[ \t]*([2-9]|[1-9]\d{1,14})[ \t]*$/;
 const VERSIONED_CACHE_RE = /(?:^|\/)plugins\/cache\/[^/]+\/octo\/[^/]+\/hooks\/octopus-statusline\.sh$/;
 // ignoreBOM keeps a leading BOM in the decoded text so splices write it back.
 const UTF8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
@@ -572,7 +572,7 @@ export function migrateStatusline(options = {}) {
             if (e instanceof MigrateError) throw e;
             throw new MigrateError(`resolver at ${resolver} is missing or not a readable regular file; run install-deps.sh install-statusline first`, 'resolver_missing');
         }
-        if (!RESOLVER_VERSION_RE.test(resolverText)) {
+        if (!resolverText.split('\n').some((line) => RESOLVER_VERSION_RE.test(line))) {
             throw new MigrateError(
                 `resolver at ${resolver} is outdated (need v${RESOLVER_MIN_VERSION}+ for multi-marketplace and CLAUDE_CONFIG_DIR support); run install-deps.sh install-statusline first`,
                 'resolver_outdated',
