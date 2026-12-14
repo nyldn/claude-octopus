@@ -393,7 +393,11 @@ test('budget precedence, explicit --state-dir isolation, and disabled values', t
     }
     assert.equal(resolveBudget({ OCTOPUS_MAX_COST_USD: '1.5e1' }, home), 15);
     assert.equal(resolveBudget({ OCTOPUS_MAX_COST_USD: '.5', CLAUDE_PLUGIN_DATA: pluginData }, home), 0.5);
-    for (const value of ['.0', '.', '..5']) {
+    assert.equal(resolveBudget({ OCTOPUS_MAX_COST_USD: '.5\n', CLAUDE_PLUGIN_DATA: pluginData }, home), 0.5);
+    assert.equal(resolveBudget({ OCTOPUS_MAX_COST_USD: '2.5\n\n', CLAUDE_PLUGIN_DATA: pluginData }, home), 2.5);
+    assert.equal(resolveBudget({ OCTOPUS_MAX_COST_USD: '.5e-400', CLAUDE_PLUGIN_DATA: pluginData }, home), Number.MIN_VALUE);
+    assert.equal(budgetStatus(10, resolveBudget({ OCTOPUS_MAX_COST_USD: '.5e-400' }, home)), 'over');
+    for (const value of ['.0', '.', '..5', '\n', '0.0e-400']) {
         assert.equal(resolveBudget({ OCTOPUS_MAX_COST_USD: value, CLAUDE_PLUGIN_DATA: pluginData }, home), null, value);
     }
     write(path.join(pluginData, 'user-config.json'), { max_cost_usd: 0 });
@@ -452,6 +456,26 @@ test('budget resolves per-CLAUDE_CONFIG_DIR HOME mirror only in Claude context',
     ]) {
         assert.equal(inClaudeContext(env), false, label);
         assert.equal(resolveBudget(env, home), 100, label);
+    }
+
+    // CODEX_HOME=/ strips its trailing slash to empty like host-runtime.sh, so /plugins/cache/octo stays Claude.
+    assert.equal(inClaudeContext({ CODEX_HOME: '/', CLAUDE_PLUGIN_ROOT: '/plugins/cache/octo' }), true);
+    assert.equal(resolveBudget({ CODEX_HOME: '/', CLAUDE_PLUGIN_ROOT: '/plugins/cache/octo' }, home), 25);
+
+    // Non-UTF-8 POSIX bytes in CLAUDE_CONFIG_DIR hash the raw OS bytes on Linux to match plugin-config-path.sh.
+    if (process.platform === 'linux') {
+        const rawProfile = Buffer.concat([Buffer.from('/tmp/caf', 'utf8'), Buffer.from([0xe9])]);
+        const rawDigest = crypto.createHash('sha256').update(rawProfile).digest('hex');
+        write(path.join(legacyDir, `plugin-user-config-${rawDigest}.json`), { max_cost_usd: 7 });
+        const py = spawnSync('python3', ['-c',
+            'import os, subprocess, sys; env = {"HOME": sys.argv[1], "PATH": os.environ["PATH"], "CLAUDECODE": "1"}; '
+            + 'env_b = {k.encode(): v.encode() for k, v in env.items()}; '
+            + 'env_b[b"CLAUDE_CONFIG_DIR"] = b"/tmp/caf\\xe9"; '
+            + 'r = subprocess.run([sys.argv[2], sys.argv[3], "--json"], env=env_b, capture_output=True); '
+            + 'sys.stdout.buffer.write(r.stdout); sys.exit(r.returncode)',
+            home, process.execPath, SCRIPT], { encoding: 'utf8' });
+        assert.equal(py.status, 0);
+        assert.equal(JSON.parse(py.stdout).spend.budget_usd, 7);
     }
 
     // Symlinked mirror file is refused and falls through to legacy user-config.json.

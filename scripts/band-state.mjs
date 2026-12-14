@@ -446,11 +446,36 @@ export function inClaudeContext(env) {
     }
     const root = env.CLAUDE_PLUGIN_ROOT || '';
     if (root.includes('/.codex/') || root.includes('/codex-skills')) return false;
-    if (env.CODEX_HOME && root.startsWith(`${env.CODEX_HOME.replace(/\/$/, '')}/plugins/cache/`)) {
+    const codexHome = (env.CODEX_HOME || '').replace(/\/$/, '');
+    if (codexHome && root.startsWith(`${codexHome}/plugins/cache/`)) {
         return false;
     }
     return Boolean(env.CLAUDECODE || env.CLAUDE_CODE_ENTRYPOINT || env.CLAUDE_CODE_SESSION_ID
         || env.CLAUDE_PLUGIN_DATA || env.CLAUDE_SESSION_ID || env.CLAUDE_PLUGIN_ROOT);
+}
+
+/**
+ * Read raw OS bytes of an environment variable from /proc/self/environ on Linux
+ * when Node's UTF-8 decoding introduced U+FFFD replacement characters.
+ * @param {string} name
+ * @returns {Buffer | null}
+ */
+function readRawEnvBytes(name) {
+    if (process.platform !== 'linux') return null;
+    try {
+        const raw = fs.readFileSync('/proc/self/environ');
+        const prefix = Buffer.from(`${name}=`, 'utf8');
+        let start = 0;
+        while (start < raw.length) {
+            let end = raw.indexOf(0, start);
+            if (end === -1) end = raw.length;
+            if (end - start >= prefix.length && raw.subarray(start, start + prefix.length).equals(prefix)) {
+                return raw.subarray(start + prefix.length, end);
+            }
+            start = end + 1;
+        }
+    } catch { /* procfs unavailable */ }
+    return null;
 }
 
 /**
@@ -460,11 +485,34 @@ export function inClaudeContext(env) {
  * @param {string} home
  */
 export function pluginConfigMirrorName(env, home) {
-    let profile = env.CLAUDE_CONFIG_DIR || '';
-    while (profile.length > 1 && profile.endsWith('/')) profile = profile.slice(0, -1);
-    const defaultProfile = `${home.replace(/\/$/, '')}/.claude`;
-    if (profile && profile !== defaultProfile) {
-        const digest = crypto.createHash('sha256').update(profile, 'utf8').digest('hex');
+    /** @type {Buffer} */
+    let homeBytes;
+    if (env === process.env && home === (env.HOME || '') && home.includes('\uFFFD')) {
+        const rawHome = readRawEnvBytes('HOME');
+        homeBytes = rawHome && rawHome.toString('utf8') === home ? rawHome : Buffer.from(home, 'utf8');
+    } else {
+        homeBytes = Buffer.from(home, 'utf8');
+    }
+    const homeTrimmed = homeBytes.length > 0 && homeBytes[homeBytes.length - 1] === 0x2f
+        ? homeBytes.subarray(0, homeBytes.length - 1)
+        : homeBytes;
+    const defaultProfile = Buffer.concat([homeTrimmed, Buffer.from('/.claude', 'utf8')]);
+    /** @type {Buffer} */
+    let profileBytes;
+    const rawProfileStr = env.CLAUDE_CONFIG_DIR || '';
+    if (env === process.env && rawProfileStr.includes('\uFFFD')) {
+        const rawProfile = readRawEnvBytes('CLAUDE_CONFIG_DIR');
+        profileBytes = rawProfile && rawProfile.toString('utf8') === rawProfileStr
+            ? rawProfile
+            : Buffer.from(rawProfileStr, 'utf8');
+    } else {
+        profileBytes = Buffer.from(rawProfileStr, 'utf8');
+    }
+    let end = profileBytes.length;
+    while (end > 1 && profileBytes[end - 1] === 0x2f) end -= 1;
+    profileBytes = profileBytes.subarray(0, end);
+    if (profileBytes.length > 0 && !profileBytes.equals(defaultProfile)) {
+        const digest = crypto.createHash('sha256').update(profileBytes).digest('hex');
         return `plugin-user-config-${digest}.json`;
     }
     return 'plugin-user-config.json';
@@ -508,10 +556,13 @@ export function resolveBudget(env, home, stateDirOverride = null) {
         }
         value ||= configBudget(legacyDir);
     }
+    value = value.replace(/\n+$/, '');
     if (value.startsWith('.')) value = `0${value}`;
     if (!/^[0-9]+([.][0-9]+)?([eE][+-]?[0-9]+)?$/.test(value)) return null;
+    if (/^0+([.]0+)?([eE][+-]?[0-9]+)?$/.test(value)) return null;
     const budget = Number(value);
-    return Number.isFinite(budget) && budget > 0 ? budget : null;
+    if (!Number.isFinite(budget)) return null;
+    return budget > 0 ? budget : Number.MIN_VALUE;
 }
 
 /**
