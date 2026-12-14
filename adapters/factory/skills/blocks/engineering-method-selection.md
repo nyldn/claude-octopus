@@ -24,7 +24,7 @@ workflows or spawn additional reviewers from a provider seat.
 When file access exists, load only the applicable reference from the installed
 plugin: blocks/debug-feedback-loop.md,
 blocks/architecture-simplification.md, blocks/domain-modeling.md,
-or the corresponding portable-skills/skill-tdd, skill-coverage-audit,
+or the corresponding skill-tdd/SKILL.md, skill-coverage-audit,
 skill-writing-plans, skill-work-slicing, skill-pressure-test, skill-prototype
 or skill-authoring SKILL.md. Use the actual plugin root supplied by the host,
 not a path in the target repository. Relative reference paths such as

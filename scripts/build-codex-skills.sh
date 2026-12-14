@@ -915,7 +915,9 @@ new = (
 if text.count(old) != 1:
     print(f"ERROR: reference-root anchor not found in {path}", file=sys.stderr)
     raise SystemExit(1)
-path.write_text(text.replace(old, new), encoding="utf-8")
+text = text.replace(old, new)
+text = text.replace("portable-skills/skill-tdd,", "skill-tdd/SKILL.md,")
+path.write_text(text, encoding="utf-8")
 PY
 }
 
@@ -999,7 +1001,16 @@ prepare_target_dir() {
                     fi
                     write_portable_skill "$source" "$(dirname "$file")" "$p_name" "$(truncate "$p_desc" 1024)" "$p_blocks" "$p_pkg"
                 else
-                    adapt_host_context_for_portable "blocks/" < "$file" > "$file.tmp"
+                    rel_skill="${file#"$target_dir/"}"
+                    p_blocks="../blocks/"
+                    if [[ "$rel_skill" == "blocks/engineering-method-selection.md" ]]; then
+                        p_blocks="blocks/"
+                    elif [[ "$rel_skill" == blocks/* ]]; then
+                        p_blocks="./"
+                    elif [[ "$rel_skill" == */*/* ]]; then
+                        p_blocks="../../blocks/"
+                    fi
+                    adapt_host_context_for_portable "$p_blocks" < "$file" > "$file.tmp"
                     mv "$file.tmp" "$file"
                 fi
             done < <(find "$target_dir" -type f -name '*.md')
