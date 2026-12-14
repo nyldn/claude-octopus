@@ -973,3 +973,74 @@ test('a failed or raced final rename leaves no temp file and nothing inside a pl
         });
     }
 });
+
+test('legacy repair preserves command-local env assignments, env prefixes, and trailing args', (t) => {
+    const cases = [
+        [
+            'OCTOPUS_REMOTE_STATUSLINE=off bash /home/u/.claude/plugins/cache/nyldn-plugins/octo/1.0/hooks/octopus-statusline.sh',
+            'OCTOPUS_REMOTE_STATUSLINE=off bash ~/.claude-octopus/statusline.sh',
+        ],
+        [
+            'env OCTOPUS_REMOTE_STATUSLINE="off" FOO=bar bash /home/u/.claude/plugins/cache/nyldn-plugins/octo/1.0/hooks/octopus-statusline.sh',
+            'env OCTOPUS_REMOTE_STATUSLINE="off" FOO=bar bash ~/.claude-octopus/statusline.sh',
+        ],
+        [
+            'OCTOPUS_REMOTE_STATUSLINE=off /home/u/.claude/plugins/cache/nyldn-plugins/octo/1.0/hooks/octopus-statusline.sh --compact',
+            'OCTOPUS_REMOTE_STATUSLINE=off bash ~/.claude-octopus/statusline.sh --compact',
+        ],
+    ];
+    for (const [beforeCmd, expectedCmd] of cases) {
+        const home = tmpHome(t);
+        installResolver(home);
+        const file = writeSettings(home, JSON.stringify({ statusLine: { type: 'command', command: beforeCmd, padding: 0 } }));
+        const first = migrateStatusline({ mode: 'legacy', apply: true, env: envFor(home) });
+        assert.equal(first.status, 'repaired');
+        assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).statusLine.command, expectedCmd);
+        const second = migrateStatusline({ mode: 'legacy', apply: true, env: envFor(home) });
+        assert.equal(second.status, 'already_migrated');
+        assert.equal(second.changed, false);
+    }
+});
+
+test('statusline-resolver locates custom marketplace slugs and CLAUDE_CONFIG_DIR caches end to end', async (t) => {
+    await t.test('non-default marketplace slug in default ~/.claude cache', (st) => {
+        const home = tmpHome(st);
+        const script = path.join(home, '.claude', 'plugins', 'cache', 'other-market', 'octo', '1.0', 'hooks', 'octopus-statusline.sh');
+        fs.mkdirSync(path.dirname(script), { recursive: true });
+        fs.writeFileSync(script, '#!/usr/bin/env bash\necho "other-market-1.0:$*"\n', { mode: 0o755 });
+        const settings = writeSettings(home, JSON.stringify({
+            statusLine: { type: 'command', command: `OCTOPUS_TAG=ok bash ${script} --brief` },
+        }));
+        const install = spawnSync('bash', [INSTALL_DEPS, 'install-statusline'], {
+            env: envFor(home), encoding: 'utf8', timeout: 20000,
+        });
+        assert.equal(install.status, 0, install.stderr);
+        const repaired = JSON.parse(fs.readFileSync(settings, 'utf8')).statusLine.command;
+        assert.equal(repaired, 'OCTOPUS_TAG=ok bash ~/.claude-octopus/statusline.sh --brief');
+        const run = spawnSync('bash', ['-c', repaired], { env: envFor(home), encoding: 'utf8', timeout: 10000 });
+        assert.equal(run.status, 0, run.stderr);
+        assert.equal(run.stdout.trim(), 'other-market-1.0:--brief');
+    });
+
+    await t.test('custom CLAUDE_CONFIG_DIR with non-default marketplace slug', (st) => {
+        const home = tmpHome(st);
+        const cfgDir = path.join(home, 'custom-claude');
+        const script = path.join(cfgDir, 'plugins', 'cache', 'corp-market', 'octo', '2.1.0', 'hooks', 'octopus-statusline.sh');
+        fs.mkdirSync(path.dirname(script), { recursive: true });
+        fs.writeFileSync(script, '#!/usr/bin/env bash\necho "corp-2.1.0"\n', { mode: 0o755 });
+        // Also plant a newer empty directory to confirm resolver skips incomplete versions.
+        fs.mkdirSync(path.join(cfgDir, 'plugins', 'cache', 'corp-market', 'octo', '2.2.0'), { recursive: true });
+        const settings = path.join(cfgDir, 'settings.json');
+        fs.writeFileSync(settings, JSON.stringify({ statusLine: `bash ${script}` }));
+        const env = envFor(home, { CLAUDE_CONFIG_DIR: cfgDir });
+        const install = spawnSync('bash', [INSTALL_DEPS, 'install-statusline'], {
+            env, encoding: 'utf8', timeout: 20000,
+        });
+        assert.equal(install.status, 0, install.stderr);
+        const repaired = JSON.parse(fs.readFileSync(settings, 'utf8')).statusLine;
+        assert.equal(repaired, STABLE_COMMAND);
+        const run = spawnSync('bash', ['-c', repaired], { env, encoding: 'utf8', timeout: 10000 });
+        assert.equal(run.status, 0, run.stderr);
+        assert.equal(run.stdout.trim(), 'corp-2.1.0');
+    });
+});

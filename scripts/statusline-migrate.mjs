@@ -139,27 +139,30 @@ export function resolveSettingsPath(explicit, env) {
 }
 
 /**
- * Split a shell command into words. Returns null for anything beyond a single
- * simple command: chaining, pipes, background, substitution, redirection,
- * subshells, or newlines (anywhere, since a newline ends a comment too).
+ * Split a shell command into word tokens with source offsets. Returns null for
+ * anything beyond a single simple command: chaining, pipes, background,
+ * substitution, redirection, subshells, or newlines.
  * @param {string} command
- * @returns {string[] | null}
+ * @returns {Array<{ value: string, start: number, end: number }> | null}
  */
-export function shellWords(command) {
+function shellWordTokens(command) {
     if (/[\n\r]/.test(command)) return null;
-    /** @type {string[]} */
-    const words = [];
+    /** @type {Array<{ value: string, start: number, end: number }>} */
+    const tokens = [];
     let cur = '';
     let inWord = false;
+    let wordStart = -1;
     for (let i = 0; i < command.length; i++) {
         const c = command[i];
         if (c === "'") {
             const end = command.indexOf("'", i + 1);
             if (end < 0) return null;
+            if (!inWord) wordStart = i;
             cur += command.slice(i + 1, end);
             inWord = true;
             i = end;
         } else if (c === '"') {
+            if (!inWord) wordStart = i;
             inWord = true;
             for (i++; ; i++) {
                 if (i >= command.length) return null;
@@ -171,29 +174,71 @@ export function shellWords(command) {
             }
         } else if (c === '\\') {
             if (i + 1 >= command.length || command[i + 1] === '\n') return null;
+            if (!inWord) wordStart = i;
             cur += command[++i];
             inWord = true;
         } else if (c === ' ' || c === '\t') {
-            if (inWord) words.push(cur);
+            if (inWord) tokens.push({ value: cur, start: wordStart, end: i });
             cur = '';
             inWord = false;
+            wordStart = -1;
         } else if (c === '#' && !inWord) {
             break;
         } else if (';&|<>()`'.includes(c) || (c === '$' && command[i + 1] === '(')) {
             return null;
         } else {
+            if (!inWord) wordStart = i;
             cur += c;
             inWord = true;
         }
     }
-    if (inWord) words.push(cur);
-    return words;
+    if (inWord) tokens.push({ value: cur, start: wordStart, end: command.length });
+    return tokens;
+}
+
+/**
+ * Split a shell command into words. Returns null for anything beyond a single
+ * simple command: chaining, pipes, background, substitution, redirection,
+ * subshells, or newlines (anywhere, since a newline ends a comment too).
+ * @param {string} command
+ * @returns {string[] | null}
+ */
+export function shellWords(command) {
+    const tokens = shellWordTokens(command);
+    return tokens ? tokens.map((t) => t.value) : null;
 }
 
 /** @param {string} script */
 function isOctopusScript(script) {
     if (/(?:^|\/)hooks\/octopus-statusline\.sh$/.test(script)) return true;
     return /^(?:~|\$HOME|\$\{HOME\}|\/.*)\/\.claude-octopus\/statusline\.sh$/.test(script);
+}
+
+/**
+ * Parse an Octopus statusLine command and capture any leading assignment/env
+ * prefix and trailing arguments/comment so legacy repair preserves them.
+ * @param {string} command
+ * @returns {{ script: string, prefix: string, suffix: string } | null}
+ */
+function parseOctopusCommand(command) {
+    const tokens = shellWordTokens(command);
+    if (!tokens || !tokens.length) return null;
+    let i = 0;
+    const assignment = /^[A-Za-z_][A-Za-z0-9_]*=/;
+    while (i < tokens.length && assignment.test(tokens[i].value)) i++;
+    if (tokens[i]?.value === 'env' || tokens[i]?.value === '/usr/bin/env') {
+        i++;
+        while (i < tokens.length && assignment.test(tokens[i].value)) i++;
+    }
+    const execStart = tokens[i]?.start ?? command.length;
+    if (/^(?:(?:\/usr)?\/bin\/)?(?:bash|sh)$/.test(tokens[i]?.value || '')) i++;
+    const scriptTok = tokens[i];
+    if (!scriptTok || !isOctopusScript(scriptTok.value)) return null;
+    return {
+        script: scriptTok.value,
+        prefix: command.slice(0, execStart).trim(),
+        suffix: command.slice(scriptTok.end),
+    };
 }
 
 /**
@@ -204,18 +249,7 @@ function isOctopusScript(script) {
  * @returns {string | null}
  */
 export function invokedOctopusScript(command) {
-    const words = shellWords(command);
-    if (!words || !words.length) return null;
-    let i = 0;
-    const assignment = /^[A-Za-z_][A-Za-z0-9_]*=/;
-    while (i < words.length && assignment.test(words[i])) i++;
-    if (words[i] === 'env' || words[i] === '/usr/bin/env') {
-        i++;
-        while (i < words.length && assignment.test(words[i])) i++;
-    }
-    if (/^(?:(?:\/usr)?\/bin\/)?(?:bash|sh)$/.test(words[i] || '')) i++;
-    const script = words[i];
-    return script !== undefined && isOctopusScript(script) ? script : null;
+    return parseOctopusCommand(command)?.script ?? null;
 }
 
 /**
@@ -468,11 +502,12 @@ export function migrateStatusline(options = {}) {
         return result;
     }
     const command = statusCommand(settings.statusLine);
-    const script = command === null ? null : invokedOctopusScript(command);
-    if (script === null) {
+    const parsedCmd = command === null ? null : parseOctopusCommand(command);
+    if (!parsedCmd) {
         result.status = 'not_octopus';
         return result;
     }
+    const { script } = parsedCmd;
 
     let updated;
     if (mode === 'band') {
@@ -491,14 +526,15 @@ export function migrateStatusline(options = {}) {
         } catch {
             throw new MigrateError(`resolver at ${resolver} is missing or not a readable regular file; run install-deps.sh install-statusline first`, 'resolver_missing');
         }
-        const quoted = JSON.stringify(STABLE_COMMAND);
+        const repairedCommand = `${parsedCmd.prefix ? `${parsedCmd.prefix} ` : ''}${STABLE_COMMAND}${parsedCmd.suffix}`;
+        const quoted = JSON.stringify(repairedCommand);
         if (typeof settings.statusLine === 'string') {
             updated = spliceValue(text, entry, quoted);
-            result.after = STABLE_COMMAND;
+            result.after = repairedCommand;
         } else {
             const cmd = /** @type {NonNullable<ReturnType<typeof uniqueMember>>} */ (uniqueMember(objectMembers(text, entry.valueStart), 'command'));
             updated = spliceValue(text, cmd, quoted);
-            result.after = { ...settings.statusLine, command: STABLE_COMMAND };
+            result.after = { ...settings.statusLine, command: repairedCommand };
         }
         result.status = 'repaired';
     }

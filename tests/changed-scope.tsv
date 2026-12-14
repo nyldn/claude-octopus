@@ -153,6 +153,7 @@ scripts/adapt.mjs	tests/unit/test-octopus-adapt.test.mjs tests/unit/test-rule-co
 scripts/band-state.mjs	tests/unit/test-band-state.test.mjs tests/smoke/test-packaging-integrity.sh
 schemas/band-state.schema.json	tests/unit/test-band-state.test.mjs tests/smoke/test-packaging-integrity.sh
 scripts/statusline-migrate.mjs	tests/unit/test-statusline-migrate.test.mjs tests/smoke/test-packaging-integrity.sh
+hooks/statusline-resolver.sh	tests/unit/test-statusline-migrate.test.mjs tests/smoke/test-packaging-integrity.sh
 scripts/install-deps.sh	tests/unit/test-statusline-migrate.test.mjs tests/unit/test-host-runtime-detection.sh tests/unit/test-cursor-agent-provider.sh
 scripts/generate-compatibility-table.mjs	tests/unit/test-adapter-manifests.test.mjs
 RELEASING.md	tests/unit/test-readme-release-sync.sh
