@@ -2,6 +2,28 @@
 
 ## [Unreleased]
 
+## [11.35.0] - 2026-12-13
+
+### Added
+
+- `octopus adapt` can install and refresh Octopus rules for Windsurf, Cline,
+  Antigravity, Goose, Kiro, Zed, Amp, Junie, and Jules. `octopus doctor --host`
+  reports when those rules need refreshing. Goose and Amp user rules follow
+  an absolute `XDG_CONFIG_HOME` when set. ([#1671](https://github.com/nyldn/claude-octopus/pull/1671))
+
+### Fixed
+
+- Factory preserves an existing report if a replacement cannot be written. It
+  publishes satisfaction scorecards atomically and retires the previous attempt's
+  score before remediation. ([#1673](https://github.com/nyldn/claude-octopus/pull/1673),
+  [#1666](https://github.com/nyldn/claude-octopus/pull/1666),
+  [#1304](https://github.com/nyldn/claude-octopus/issues/1304))
+- Factory publishes generated test scenarios only after the full scenario file
+  has been saved successfully. ([#1675](https://github.com/nyldn/claude-octopus/pull/1675))
+- Factory validates a holdout evaluation before publishing its results. Rejected
+  replies remain available for diagnosis, and failed writes preserve the prior
+  evidence. ([#1670](https://github.com/nyldn/claude-octopus/pull/1670))
+
 ## [11.34.0] - 2026-12-13
 
 ### Changed
