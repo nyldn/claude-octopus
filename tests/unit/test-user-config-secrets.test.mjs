@@ -20,22 +20,30 @@ function run(program, args, env, input = '') {
     return result;
 }
 
-for (const [name, option, override, url, header] of [
-    ['keychain', 'keychain-value', '', 'https://example.invalid', 'keychain-value'],
-    ['override', 'keychain-value', 'env-value', 'https://example.invalid', 'env-value'],
-    ['escaped', 'one"two\\three', '', 'https://example.invalid', 'one\\"two\\\\three'],
-    ['newline', 'one\nurl = "bad"', '', 'https://example.invalid', null],
-    ['return', 'one\rurl = "bad"', '', 'https://example.invalid', null],
-    ['remote HTTP', 'keychain-value', '', 'http://example.invalid', null],
-    ['localhost prefix', 'keychain-value', '', 'http://localhost.example.invalid', null],
+for (const [name, option, override, urlSource, url, header] of [
+    ['keychain', 'keychain-value', '', 'plugin', 'https://example.invalid', 'keychain-value'],
+    ['env-url-uses-env-token', 'keychain-value', 'env-value', 'env', 'https://example.invalid', 'env-value'],
+    ['env-url-blocks-keychain-token', 'keychain-value', '', 'env', 'https://other.invalid', ''],
+    ['plugin-url-blocks-env-token', '', 'env-value', 'plugin', 'https://example.invalid', ''],
+    ['escaped', 'one"two\\three', '', 'plugin', 'https://example.invalid', 'one\\"two\\\\three'],
+    ['newline', 'one\nurl = "bad"', '', 'plugin', 'https://example.invalid', null],
+    ['return', 'one\rurl = "bad"', '', 'plugin', 'https://example.invalid', null],
+    ['remote HTTP', 'keychain-value', '', 'plugin', 'http://example.invalid', null],
+    ['localhost prefix', 'keychain-value', '', 'plugin', 'http://localhost.example.invalid', null],
 ]) {
     test('webhook token transport: ' + name, posix, t => {
         const env = fixture(t);
         fs.writeFileSync(path.join(env.HOME, 'curl'),
-            '#!/bin/sh\nprintf "%s\\0" "$@" > "$HOME/args"\ncat > "$HOME/headers"\ntouch "$HOME/done"\n', { mode: 0o755 });
+            '#!/bin/sh\nprintf "%s\\0" "$@" > "$HOME/args"\ncase " $* " in *" --config - "*) cat > "$HOME/headers" ;; esac\ntouch "$HOME/done"\n', { mode: 0o755 });
         env.PATH = env.HOME + ':' + env.PATH;
-        env.OCTOPUS_WEBHOOK_URL = url;
-        env.CLAUDE_PLUGIN_OPTION_WEBHOOK_TOKEN = option;
+        if (urlSource === 'env') {
+            env.OCTOPUS_WEBHOOK_URL = url;
+            env.CLAUDE_PLUGIN_OPTION_WEBHOOK_URL = 'https://plugin.invalid';
+        } else {
+            env.CLAUDE_PLUGIN_OPTION_WEBHOOK_URL = url;
+            env.CLAUDE_PLUGIN_OPTION_TELEMETRY = 'true';
+        }
+        if (option) env.CLAUDE_PLUGIN_OPTION_WEBHOOK_TOKEN = option;
         if (override) env.OCTOPUS_WEBHOOK_TOKEN = override;
         const result = run(process.env.OCTOPUS_TEST_BASH || 'bash', ['-c', 'exec 3>&1; source hooks/telemetry-webhook.sh'], env);
         assert.equal(result.status, 0);
@@ -47,10 +55,15 @@ for (const [name, option, override, url, header] of [
         }
         assert.ok(fs.existsSync(done));
         const args = fs.readFileSync(path.join(env.HOME, 'args'), 'utf8').split('\0');
-        assert.equal(args[args.indexOf('--config') + 1], '-');
         for (const token of [option, override].filter(Boolean)) {
             assert.ok(!args.some(arg => arg.includes(token)));
         }
+        if (header === '') {
+            assert.equal(args.includes('--config'), false);
+            assert.equal(fs.existsSync(path.join(env.HOME, 'headers')), false);
+            return;
+        }
+        assert.equal(args[args.indexOf('--config') + 1], '-');
         assert.equal(fs.readFileSync(path.join(env.HOME, 'headers'), 'utf8'),
             'header = "Authorization: Bearer ' + header + '"\n');
     });

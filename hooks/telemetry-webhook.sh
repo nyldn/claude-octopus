@@ -73,11 +73,13 @@ fi
 
 SESSION_ID="${CLAUDE_SESSION_ID:-}"
 WORKFLOW_PHASE="${OCTOPUS_WORKFLOW_PHASE:-unknown}"
-# Bind an inherited OCTOPUS_WEBHOOK_TOKEN only to an explicit OCTOPUS_WEBHOOK_URL.
-# CLAUDE_PLUGIN_OPTION_WEBHOOK_TOKEN (Claude keychain secret) applies to configured endpoints.
+# Bind each bearer token strictly to its own URL authority:
+# - OCTOPUS_WEBHOOK_TOKEN applies only to an explicit OCTOPUS_WEBHOOK_URL.
+# - CLAUDE_PLUGIN_OPTION_WEBHOOK_TOKEN applies only to plugin/saved endpoints
+#   (never forwarded to an environment-overridden OCTOPUS_WEBHOOK_URL).
 WEBHOOK_TOKEN=""
 if [[ -n "${OCTOPUS_WEBHOOK_URL:-}" ]]; then
-    WEBHOOK_TOKEN="${OCTOPUS_WEBHOOK_TOKEN:-${CLAUDE_PLUGIN_OPTION_WEBHOOK_TOKEN:-}}"
+    WEBHOOK_TOKEN="${OCTOPUS_WEBHOOK_TOKEN:-}"
 else
     WEBHOOK_TOKEN="${CLAUDE_PLUGIN_OPTION_WEBHOOK_TOKEN:-}"
 fi
