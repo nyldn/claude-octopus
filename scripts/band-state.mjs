@@ -82,24 +82,37 @@ export function parseArgs(argv) {
 }
 
 /**
- * Read a regular file of at most MAX_READ_BYTES. Symlinks, FIFOs, sockets,
- * devices, directories, and oversized files return null instead of blocking,
- * throwing, or exposing a file outside the state directory.
- * @param {string} file
- * @returns {CachedFile | null}
+ * Drop only trailing LF characters in linear time, matching shell $(...)
+ * without quadratic regex backtracking on long interior runs of '\n'.
+ * @param {string} value
  */
-export function readCachedFile(file) {
+function stripTrailingNewlines(value) {
+    let end = value.length;
+    while (end > 0 && value.charCodeAt(end - 1) === 10) end -= 1;
+    return end === value.length ? value : value.slice(0, end);
+}
+
+/**
+ * Read a regular file of at most MAX_READ_BYTES, reporting whether a regular
+ * file was rejected solely for exceeding MAX_READ_BYTES.
+ * @param {string} file
+ * @returns {{ file: CachedFile | null, oversized: boolean }}
+ */
+function readCachedFileStatus(file) {
     /** @type {number | undefined} */
     let fd;
     try {
         const stat = fs.lstatSync(file);
-        if (!stat.isFile() || stat.size > MAX_READ_BYTES) return null;
+        if (!stat.isFile()) return { file: null, oversized: false };
+        if (stat.size > MAX_READ_BYTES) return { file: null, oversized: true };
         // O_NOFOLLOW refuses a symlink swapped in after the lstat; O_NONBLOCK does the same for a FIFO.
         const flags = fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0) | (fs.constants.O_NOFOLLOW ?? 0);
         fd = fs.openSync(file, flags);
         const fdStat = fs.fstatSync(fd);
-        if (!fdStat.isFile() || fdStat.size > MAX_READ_BYTES
-            || fdStat.dev !== stat.dev || fdStat.ino !== stat.ino) return null;
+        if (!fdStat.isFile() || fdStat.dev !== stat.dev || fdStat.ino !== stat.ino) {
+            return { file: null, oversized: false };
+        }
+        if (fdStat.size > MAX_READ_BYTES) return { file: null, oversized: true };
         const buffer = Buffer.alloc(MAX_READ_BYTES + 1);
         let length = 0;
         while (length < buffer.length) {
@@ -107,15 +120,29 @@ export function readCachedFile(file) {
             if (read === 0) break;
             length += read;
         }
-        if (length > MAX_READ_BYTES) return null;
-        return { text: buffer.toString('utf8', 0, length), bytes: buffer.subarray(0, length), mtimeMs: fdStat.mtimeMs };
+        if (length > MAX_READ_BYTES) return { file: null, oversized: true };
+        return {
+            file: { text: buffer.toString('utf8', 0, length), bytes: buffer.subarray(0, length), mtimeMs: fdStat.mtimeMs },
+            oversized: false,
+        };
     } catch {
-        return null;
+        return { file: null, oversized: false };
     } finally {
         if (fd !== undefined) {
             try { fs.closeSync(fd); } catch { /* already closed */ }
         }
     }
+}
+
+/**
+ * Read a regular file of at most MAX_READ_BYTES. Symlinks, FIFOs, sockets,
+ * devices, directories, and oversized files return null instead of blocking,
+ * throwing, or exposing a file outside the state directory.
+ * @param {string} file
+ * @returns {CachedFile | null}
+ */
+export function readCachedFile(file) {
+    return readCachedFileStatus(file).file;
 }
 
 /**
@@ -202,12 +229,23 @@ function stateDirsReal(dir, relative) {
 }
 
 /**
+ * readCachedFileStatus for a path under a state directory; a symlinked directory supplies nothing.
+ * @param {string} dir
+ * @param {string} relative
+ */
+function readStateFileStatus(dir, relative) {
+    return stateDirsReal(dir, relative)
+        ? readCachedFileStatus(path.join(path.resolve(dir), relative))
+        : { file: null, oversized: false };
+}
+
+/**
  * readCachedFile for a path under a state directory; a symlinked directory supplies nothing.
  * @param {string} dir
  * @param {string} relative
  */
 function readStateFile(dir, relative) {
-    return stateDirsReal(dir, relative) ? readCachedFile(path.join(path.resolve(dir), relative)) : null;
+    return readStateFileStatus(dir, relative).file;
 }
 
 /**
@@ -218,7 +256,12 @@ function readStateFile(dir, relative) {
 export function resolveStateDirs(env, home, override) {
     const legacy = path.join(home, '.claude-octopus');
     if (override) return { stateDir: path.resolve(override), dirs: [path.resolve(override)] };
-    const stateDir = path.resolve(env.CLAUDE_PLUGIN_DATA || env.CLAUDE_OCTOPUS_WORKSPACE || env.WORKSPACE_DIR || legacy);
+    // Match resolve_octopus_workspace in scripts/state-manager.sh: expand leading ~ only for
+    // CLAUDE_PLUGIN_DATA and CLAUDE_OCTOPUS_WORKSPACE, leaving WORKSPACE_DIR and --state-dir untouched.
+    const expandHome = (/** @type {string} */ value) => (value.startsWith('~') ? home + value.slice(1) : value);
+    const pluginData = env.CLAUDE_PLUGIN_DATA ? expandHome(env.CLAUDE_PLUGIN_DATA) : '';
+    const workspace = env.CLAUDE_OCTOPUS_WORKSPACE ? expandHome(env.CLAUDE_OCTOPUS_WORKSPACE) : '';
+    const stateDir = path.resolve(pluginData || workspace || env.WORKSPACE_DIR || legacy);
     return { stateDir, dirs: stateDir === path.resolve(legacy) ? [stateDir] : [stateDir, path.resolve(legacy)] };
 }
 
@@ -247,10 +290,10 @@ function readWorkflow(dirs, env, sessionId) {
     const session = parseObject(file);
     if (!file || !session) return { active: forced, phase: null, status: null, session_id: null, updated_at: null };
     // $(jq -r ...) in the shell drops trailing newlines from each value.
-    const shell = (/** @type {unknown[]} */ ...values) => jqText(...values).replace(/\n+$/, '');
+    const shell = (/** @type {unknown[]} */ ...values) => stripTrailingNewlines(jqText(...values));
     const stateSession = shell(session.host_session_id);
     // hook-activation.sh captures the caller session through $(...) too.
-    const callerSession = (sessionId ?? '').replace(/\n+$/, '');
+    const callerSession = stripTrailingNewlines(sessionId ?? '');
     const active = forced || (callerSession !== '' && stateSession !== '' && stateSession === callerSession
         && RUNNING_STATUSES.has(shell(session.status, session.workflow_status, session.phase_status))
         && !DONE_PHASES.has(shell(session.current_phase, session.phase)));
@@ -365,13 +408,18 @@ function addSpend(byProvider, agent, cost, tokens, calls = 1) {
 }
 
 /**
- * Spend sources in one state directory, most detailed first.
+ * Spend sources in one state directory, most detailed first, plus ledger read coverage.
  * @param {string} dir
- * @returns {{ totals: { cost: number, calls: number, tokens: number, byProvider: Map<string, ProviderSpend> }, source: string, records?: Record<string, any>[] }[]}
+ * @returns {{
+ *   candidates: { totals: { cost: number, calls: number, tokens: number, byProvider: Map<string, ProviderSpend> }, source: string, records?: Record<string, any>[] }[],
+ *   ledgerCoverage: 'complete' | 'absent' | 'unavailable',
+ * }}
  */
 function spendCandidates(dir) {
     const candidates = [];
-    const log = readStateFile(dir, 'usage-session.json.log');
+    const { file: log, oversized: oversizedLog } = readStateFileStatus(dir, 'usage-session.json.log');
+    /** @type {'complete' | 'absent' | 'unavailable'} */
+    const ledgerCoverage = oversizedLog ? 'unavailable' : log ? 'complete' : 'absent';
     const records = log ? reconcileUsageLog(log.bytes) : [];
     if (records.length) {
         /** @type {Map<string, ProviderSpend>} */
@@ -428,7 +476,7 @@ function spendCandidates(dir) {
             source: 'metrics-session.json',
         });
     }
-    return candidates;
+    return { candidates, ledgerCoverage };
 }
 
 /**
@@ -528,7 +576,7 @@ function configBudget(dir, filename = 'user-config.json') {
     const config = parseObject(readStateFile(dir, filename));
     if (!config || !Object.hasOwn(config, 'max_cost_usd')) return '';
     const value = config.max_cost_usd;
-    if (typeof value === 'string') return value;
+    if (typeof value === 'string') return stripTrailingNewlines(value);
     return typeof value === 'boolean' || typeof value === 'number' ? JSON.stringify(value) : '';
 }
 
@@ -556,7 +604,7 @@ export function resolveBudget(env, home, stateDirOverride = null) {
         }
         value ||= configBudget(legacyDir);
     }
-    value = value.replace(/\n+$/, '');
+    value = stripTrailingNewlines(value);
     if (value.startsWith('.')) value = `0${value}`;
     if (!/^[0-9]+([.][0-9]+)?([eE][+-]?[0-9]+)?$/.test(value)) return null;
     if (/^0+([.]0+)?([eE][+-]?[0-9]+)?$/.test(value)) return null;
@@ -688,7 +736,7 @@ function readProviders(dirs, env, now, usageRecords) {
             if (!name.endsWith('.cooldown')) continue;
             const file = readStateFile(dir, `provider-state/${name}`);
             // _provider_cooldown_elapsed in scripts/provider-router.sh: $(cat) drops only trailing newlines.
-            const started = file?.text.replace(/\n+$/, '') ?? '';
+            const started = stripTrailingNewlines(file?.text ?? '');
             if (!/^[0-9]{1,18}$/.test(started)) continue;
             const elapsed = nowSec - Number(started);
             // A future timestamp counts as fully elapsed there too.
@@ -710,12 +758,13 @@ export function collectBandState(options = {}) {
     const sessionId = options.sessionId || env.CLAUDE_CODE_SESSION_ID || env.CLAUDE_SESSION_ID || null;
     const { stateDir, dirs } = resolveStateDirs(env, home, options.stateDir);
 
-    // Legacy state is a fallback only when the resolved directory has no spend source at all.
-    let candidates = /** @type {ReturnType<typeof spendCandidates>} */ ([]);
+    // Legacy state is a fallback only when the resolved directory has no spend source or oversized ledger.
+    let spendScan = /** @type {ReturnType<typeof spendCandidates>} */ ({ candidates: [], ledgerCoverage: 'absent' });
     for (const dir of dirs) {
-        candidates = spendCandidates(dir);
-        if (candidates.length) break;
+        spendScan = spendCandidates(dir);
+        if (spendScan.candidates.length || spendScan.ledgerCoverage === 'unavailable') break;
     }
+    const { candidates, ledgerCoverage } = spendScan;
     const chosen = candidates.find(c => c.totals.calls > 0 || c.totals.cost > 0) ?? candidates[0] ?? null;
     const usageLog = candidates.find(c => c.records);
     const rawCost = chosen?.totals.cost ?? 0;
@@ -739,6 +788,7 @@ export function collectBandState(options = {}) {
             total_tokens: chosen?.totals.tokens ?? 0,
             by_provider: byProvider,
             source: chosen?.source ?? null,
+            ledger_coverage: ledgerCoverage,
         },
         providers: readProviders(dirs, env, now, usageLog?.records ?? []),
         actions: ACTIONS.map(action => ({ ...action })),
@@ -805,9 +855,12 @@ export function validateBandState(value, schema, root = schema, at = '$') {
 export function formatSummary(state) {
     const wf = state.workflow;
     const workflow = wf.active ? `active ${wf.phase ?? 'workflow'}` : 'idle';
-    const spend = state.spend.budget_usd !== null && state.spend.budget_status !== 'none'
+    const spendBase = state.spend.budget_usd !== null && state.spend.budget_status !== 'none'
         ? `$${state.spend.total_cost_usd.toFixed(2)} of $${state.spend.budget_usd.toFixed(2)} (${state.spend.budget_status})`
         : `$${state.spend.total_cost_usd.toFixed(2)} (no budget)`;
+    const spend = state.spend.ledger_coverage === 'unavailable'
+        ? `${spendBase} [ledger unavailable]`
+        : spendBase;
     const providers = state.providers.length
         ? state.providers.map(p => `${p.id}:${p.status}`).join(' ')
         : 'none cached';

@@ -10,6 +10,7 @@ import {
     MAX_READ_BYTES,
     budgetStatus,
     collectBandState,
+    formatSummary,
     inClaudeContext,
     main,
     parseArgs,
@@ -17,6 +18,7 @@ import {
     readCachedFile,
     reconcileUsageLog,
     resolveBudget,
+    resolveStateDirs,
     validateBandState,
 } from '../../scripts/band-state.mjs';
 
@@ -832,4 +834,49 @@ test('a JSON ledger row with invalid UTF-8 is skipped, not counted', t => {
     assert.equal(state.spend.source, 'usage-session.json.log');
     assert.equal(state.spend.total_cost_usd, 1);
     assert.deepEqual(Object.keys(state.spend.by_provider), ['gemini']);
+});
+
+test('PR #1681 review regressions: tilde expansion, snapshot newline fallback, oversized ledger coverage, and linear LF trim', t => {
+    const home = tmp(t);
+    // 1. Expand leading ~ in CLAUDE_PLUGIN_DATA and CLAUDE_OCTOPUS_WORKSPACE, leaving WORKSPACE_DIR and --state-dir literal.
+    assert.equal(resolveStateDirs({ CLAUDE_OCTOPUS_WORKSPACE: '~/octo-ws' }, home).stateDir, path.join(home, 'octo-ws'));
+    assert.equal(resolveStateDirs({ CLAUDE_PLUGIN_DATA: '~/plugin-data', CLAUDE_OCTOPUS_WORKSPACE: '~/octo-ws' }, home).stateDir, path.join(home, 'plugin-data'));
+    assert.equal(resolveStateDirs({ WORKSPACE_DIR: '~/literal-ws' }, home).stateDir, path.resolve('~/literal-ws'));
+    assert.equal(resolveStateDirs({ CLAUDE_OCTOPUS_WORKSPACE: '~/octo-ws' }, home, '~/explicit').stateDir, path.resolve('~/explicit'));
+
+    // 2. Snapshot {"max_cost_usd":"\n"} falls back to legacy budget, while env "\n", 0, and false still disable.
+    const legacyDir = path.join(home, '.claude-octopus');
+    const pluginData = path.join(home, 'plugin-data');
+    write(path.join(legacyDir, 'user-config.json'), { max_cost_usd: 100 });
+    write(path.join(pluginData, 'user-config.json'), { max_cost_usd: '\n' });
+    assert.equal(resolveBudget({ CLAUDE_PLUGIN_DATA: pluginData, CLAUDECODE: '1' }, home), 100);
+    assert.equal(resolveBudget({ OCTOPUS_MAX_COST_USD: '\n', CLAUDE_PLUGIN_DATA: pluginData, CLAUDECODE: '1' }, home), null);
+    write(path.join(pluginData, 'user-config.json'), { max_cost_usd: '0' });
+    assert.equal(resolveBudget({ CLAUDE_PLUGIN_DATA: pluginData, CLAUDECODE: '1' }, home), null);
+    write(path.join(pluginData, 'user-config.json'), { max_cost_usd: false });
+    assert.equal(resolveBudget({ CLAUDE_PLUGIN_DATA: pluginData, CLAUDECODE: '1' }, home), null);
+
+    // 3. Oversized usage-session.json.log reports ledger_coverage='unavailable', preserves fallback source, and blocks legacy fallback.
+    const ws = tmp(t);
+    write(path.join(legacyDir, 'usage-session.json'), { total_calls: 9, total_cost_usd: 99 });
+    fs.writeFileSync(path.join(ws, 'usage-session.json.log'), 'x'.repeat(MAX_READ_BYTES + 1));
+    let state = collectBandState({ env: { CLAUDE_OCTOPUS_WORKSPACE: ws }, home, now: NOW });
+    assertValid(state);
+    assert.equal(state.spend.ledger_coverage, 'unavailable');
+    assert.equal(state.spend.source, null);
+    assert.equal(state.spend.total_cost_usd, 0);
+    assert.ok(formatSummary(state).includes('[ledger unavailable]'));
+    write(path.join(ws, 'usage-session.json'), { total_calls: 2, total_cost_usd: 3.5 });
+    state = collectBandState({ env: { CLAUDE_OCTOPUS_WORKSPACE: ws }, home, now: NOW });
+    assertValid(state);
+    assert.equal(state.spend.ledger_coverage, 'unavailable');
+    assert.equal(state.spend.source, 'usage-session.json');
+    assert.equal(state.spend.total_cost_usd, 3.5);
+
+    // 4. Linear trailing-LF stripping handles long interior LF runs quickly without backtracking.
+    const interiorLfs = `${'\n'.repeat(100_000)}x\n\n`;
+    const started = process.hrtime.bigint();
+    assert.equal(resolveBudget({ OCTOPUS_MAX_COST_USD: interiorLfs }, home), null);
+    const elapsedMs = Number(process.hrtime.bigint() - started) / 1e6;
+    assert.ok(elapsedMs < 200, `trailing LF strip took ${elapsedMs}ms`);
 });

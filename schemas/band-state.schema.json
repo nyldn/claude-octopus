@@ -56,7 +56,8 @@
         "total_calls",
         "total_tokens",
         "by_provider",
-        "source"
+        "source",
+        "ledger_coverage"
       ],
       "properties": {
         "total_cost_usd": {
@@ -102,6 +103,9 @@
         },
         "source": {
           "type": ["string", "null"]
+        },
+        "ledger_coverage": {
+          "enum": ["complete", "absent", "unavailable"]
         }
       }
     },
