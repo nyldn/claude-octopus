@@ -268,6 +268,45 @@ SPEC
         test_fail "session.json did not preserve the effective run parameters"
     fi
 
+    for previous_session in absent present; do
+        test_case "a short write preserves initial Factory session evidence ($previous_session)"
+        if (
+            cd "$TEST_TMP_DIR" || exit 1
+            run_dir="short-write-$previous_session"
+            mkdir -- "$run_dir" || exit 1
+            cp -- "$SPEC" "$run_dir/spec.md" || exit 1
+            if [[ "$previous_session" == present ]]; then
+                parse_factory_spec "$SPEC" "$run_dir" '{}' 0.20 1 --use-saved-spec >/dev/null || exit 1
+                cp -- "$run_dir/session.json" "$run_dir/previous.json" || exit 1
+            fi
+            jq() {
+                if [[ "$1" == -n ]]; then
+                    touch "$run_dir/write-attempted" || return 2
+                    printf '%s' '{"status":' || return 2
+                    return 42
+                fi
+                command jq "$@"
+            }
+            status=0
+            target=$(parse_factory_spec "$SPEC" "$run_dir" '{}' 0.35 3 --use-saved-spec) || status=$?
+            unset -f jq
+            [[ "$status" == 1 && -z "$target" && -f "$run_dir/write-attempted" ]] || exit 1
+            [[ -z "$(find "$run_dir" -maxdepth 1 -name '.session.*' -print -quit)" ]] || exit 1
+            if [[ "$previous_session" == present ]]; then
+                cmp -s "$run_dir/previous.json" "$run_dir/session.json" || exit 1
+            else
+                [[ ! -e "$run_dir/session.json" ]] || exit 1
+            fi
+            target=$(parse_factory_spec "$SPEC" "$run_dir" '{}' 0.35 3 --use-saved-spec) &&
+                [[ "$target" == 0.90 ]] &&
+                jq -e '.status == "initialized" and .max_retries == 3' "$run_dir/session.json" >/dev/null
+        ); then
+            test_pass
+        else
+            test_fail "partial metadata was published or a retry could not complete"
+        fi
+    done
+
     test_case "invalid maturity JSON is rejected before session metadata is written"
     RUN_DIR="$TEST_TMP_DIR/invalid-maturity"
     mkdir -p "$RUN_DIR"
@@ -345,22 +384,39 @@ SPEC
             mktemp() {
                 local run
                 run=$(command mktemp "$@") || return
-                mkdir -- "$run/$obstruction" || return
+                if [[ -d "$run" ]]; then
+                    mkdir -- "$run/$obstruction" || return
+                fi
                 printf '%s\n' "$run"
+            }
+            jq() {
+                command jq "$@" || return
+                if [[ "$1" == -n ]]; then
+                    touch session-encoded
+                fi
             }
             score_nlspec_quality() {
                 touch scoring-started
                 printf '0|FAIL\n'
             }
+            log() { printf '%s\n' "$*" >&2; }
             MAGENTA='' GREEN='' NC='' CYAN='' YELLOW='' RED='' _BOX_TOP='' _BOX_BOT=''
             rc=0
             factory_run "$quoted_spec" 0.20 1 true > output 2>&1 || rc=$?
-            [[ "$rc" != 0 && ! -e scoring-started ]] &&
-                ! compgen -G '.octo/factory/*/spec.md/spec*' >/dev/null
+            blocked=(.octo/factory/*/"$obstruction")
+            [[ "$rc" == 1 && ! -e scoring-started && -d "${blocked[0]}" ]] || exit 1
+            [[ -z "$(find "${blocked[0]}" -mindepth 1 -print -quit)" ]] || exit 1
+            if [[ "$obstruction" == session.json ]]; then
+                [[ -f session-encoded ]] &&
+                    grep -Fq 'Could not save Factory session metadata' output &&
+                    ! compgen -G '.octo/factory/*/.session.*' >/dev/null
+            else
+                [[ ! -e session-encoded ]] && grep -Fq 'Could not save Factory spec' output
+            fi
         ); then
             test_pass
         else
-            test_fail "Factory entered scoring or wrote a nested copy after $obstruction failed"
+            test_fail "Factory did not reach and reject the $obstruction obstruction before scoring"
         fi
     done
 
