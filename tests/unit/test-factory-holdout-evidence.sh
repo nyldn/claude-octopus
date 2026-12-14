@@ -676,7 +676,7 @@ for report_state in fresh existing; do
 done
 
 for consumer_case in integer-zero markdown-zero verdict-zero negated-verdict ambiguous-verdict mixed-negated mixed-ambiguous contradictory-score scored-incomplete-verdict incomplete-verdict duplicate-verdict wrong-verdict complete-verdict rounded-verdict precise-verdict out-of-range-verdict duplicate-score malformed-first-score signed-zero retry-score score-write-failure report-write-failure report-state-failure report-session-missing report-session-empty \
-                     report-session-mismatched report-score-replaced report-verdict-replaced report-holdout-replaced report-precise-holdout report-success; do
+                     report-session-mismatched report-session-directory-before-publish report-score-replaced report-verdict-replaced report-holdout-replaced report-precise-holdout report-success; do
     test_case "factory passes validated $consumer_case to the real satisfaction consumer"
     if (
         source "$PROJECT_ROOT/scripts/lib/factory-spec.sh"
@@ -708,7 +708,6 @@ for consumer_case in integer-zero markdown-zero verdict-zero negated-verdict amb
             case "$consumer_case" in
                 score-write-failure) mkdir "$2/satisfaction-scores.json" ;;
                 report-write-failure) mkdir "$2/factory-report.md" ;;
-                report-state-failure) mkdir "$2/session.json.tmp" ;;
             esac
         }
         embrace_full_workflow() {
@@ -723,6 +722,25 @@ for consumer_case in integer-zero markdown-zero verdict-zero negated-verdict amb
         }
         if [[ "$consumer_case" != report-* ]]; then
             generate_factory_report() { touch reported; }
+        fi
+        if [[ "$consumer_case" == report-session-directory-before-publish ]]; then
+            python3() {
+                command python3 "$@" || return
+                if [[ "${5:-}" == "$run_dir/factory-report.md" && -s "$5" ]]; then
+                    mv -- "$run_dir/session.json" "$run_dir/session-before-publication.json" &&
+                        mkdir -- "$run_dir/session.json" || return 42
+                fi
+            }
+        fi
+        if [[ "$consumer_case" == report-state-failure ]]; then
+            printf() {
+                if [[ "$#" == 2 && "$1" == '%s\n' && "$2" == *'"completed_at"'* ]]; then
+                    builtin printf '{\n' || return 1
+                    touch session-write-attempted || return 1
+                    return 42
+                fi
+                builtin printf "$@"
+            }
         fi
         if [[ "$consumer_case" == report-*-replaced ]]; then
             log() {
@@ -806,6 +824,15 @@ for consumer_case in integer-zero markdown-zero verdict-zero negated-verdict amb
                     grep -Fq 'Cannot publish a Factory report without valid satisfaction scores' output &&
                     ! grep -q '^FACTORY_RUN_DIR=' output &&
                     jq -e '.status == "initialized"' "$run_dir/session.json" >/dev/null
+            elif [[ "$consumer_case" == report-session-directory-before-publish ]]; then
+                [[ "$rc" == 1 && -s "$run_dir/factory-report.md" && -d "$run_dir/session.json" ]] &&
+                    jq -e '.status == "initialized"' "$run_dir/session-before-publication.json" >/dev/null &&
+                    [[ -z "$(find "$run_dir/session.json" -mindepth 1 -print -quit)" ]] &&
+                    ! compgen -G "$run_dir/.session.*" >/dev/null &&
+                    [[ ! -e "$run_dir/session.json.tmp" ]] &&
+                    grep -Fq 'Failed to publish the Factory report and completion state' output &&
+                    ! grep -Fq 'FACTORY COMPLETE' output &&
+                    ! grep -q '^FACTORY_RUN_DIR=' output
             elif [[ "$consumer_case" == report-session-* ]]; then
                 [[ "$rc" != 0 && ! -e "$run_dir/factory-report.md" ]] &&
                     ! grep -Fq 'FACTORY COMPLETE' output &&
@@ -817,6 +844,17 @@ for consumer_case in integer-zero markdown-zero verdict-zero negated-verdict amb
                         jq -e '.run_id == "another-run" and .status == "initialized"' "$run_dir/session.json" >/dev/null
                         ;;
                 esac
+            elif [[ "$consumer_case" == report-state-failure ]]; then
+                [[ "$rc" == 1 && -f session-write-attempted && -s "$run_dir/factory-report.md" ]] &&
+                    jq -e '.status == "initialized"' "$run_dir/session.json" >/dev/null &&
+                    ! compgen -G "$run_dir/.session.*" >/dev/null &&
+                    [[ ! -e "$run_dir/session.json.tmp" ]] &&
+                    grep -Fq 'Failed to publish the Factory report and completion state' output &&
+                    ! grep -Fq 'FACTORY COMPLETE' output &&
+                    ! grep -q '^FACTORY_RUN_DIR=' output || exit 1
+                unset -f printf
+                generate_factory_report "$run_dir" 0.85 &&
+                    jq -e '.status == "completed"' "$run_dir/session.json" >/dev/null
             else
                 [[ "$rc" != 0 ]] &&
                     jq -e '.status == "initialized"' "$run_dir/session.json" >/dev/null &&

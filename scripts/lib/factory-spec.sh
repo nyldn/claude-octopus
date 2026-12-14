@@ -464,7 +464,7 @@ ${spec_content}
 
     local score_summary
     score_summary=$(jq -er '[.composite, .verdict] | join("|")' <<< "$scorecard") || return 1
-    if ! _factory_publish_scorecard "$output_dir/nqs-scores.json" "$scorecard"; then
+    if ! _factory_publish_json "$output_dir/nqs-scores.json" "$scorecard"; then
         log ERROR "Could not save NQS scorecard in $output_dir"
         return 1
     fi
@@ -473,17 +473,17 @@ ${spec_content}
     printf '%s\n' "$score_summary"
 }
 
-_factory_publish_scorecard() (
-    local destination="$1" filename="${1##*/}" scorecard="$2" score_tmp
+_factory_publish_json() (
+    local destination="$1" filename="${1##*/}" payload="$2" temporary
     # Turn the file-size signal into a write error only in this subshell.
     trap '' XFSZ
-    score_tmp=$(mktemp "${destination%/*}/.${filename%.json}.XXXXXX") || exit 1
+    temporary=$(mktemp "${destination%/*}/.${filename%.json}.XXXXXX") || exit 1
     # Bash 3.2 can drop function locals before running the EXIT trap.
     # shellcheck disable=SC2064
-    trap "rm -f -- $(builtin printf '%q' "$score_tmp")" EXIT
-    printf '%s\n' "$scorecard" > "$score_tmp" || exit 1
+    trap "rm -f -- $(builtin printf '%q' "$temporary")" EXIT
+    printf '%s\n' "$payload" > "$temporary" || exit 1
     # Refuse a directory at the destination instead of moving into it.
-    python3 -I -c 'import os, sys; os.replace(sys.argv[1], sys.argv[2])' "$score_tmp" "$destination"
+    python3 -I -c 'import os, sys; os.replace(sys.argv[1], sys.argv[2])' "$temporary" "$destination"
 )
 
 _factory_satisfaction_dimensions() {
@@ -648,7 +648,7 @@ justification: <2-3 sentences>"
   },
   \"scored_at\": \"$scored_at\"
 }"
-    if ! _factory_publish_scorecard "$run_dir/satisfaction-scores.json" "$scorecard"; then
+    if ! _factory_publish_json "$run_dir/satisfaction-scores.json" "$scorecard"; then
         log ERROR "Could not save satisfaction scorecard in $run_dir"
         return 1
     fi
@@ -790,8 +790,10 @@ REPORTEOF
         return 1
     fi
 
-    printf '%s\n' "$completed_session" > "$session_file.tmp" || return 1
-    mv "$session_file.tmp" "$session_file" || return 1
+    if ! _factory_publish_json "$session_file" "$completed_session"; then
+        log ERROR "Could not publish the Factory completion session in $run_dir"
+        return 1
+    fi
 
     log INFO "Factory report generated: $run_dir/factory-report.md"
 }
