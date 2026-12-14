@@ -1,7 +1,7 @@
 import test from 'node:test';
 import {createHash} from 'node:crypto';
 import {ensureStablePluginRoot, stableStatus, validateRoot, windowsShim, repair} from '../../runtime/plugin-root.mjs';
-import {installedRoot} from '../../runtime/host-runtime.mjs';
+import {installedRoot, resolvePluginRoot} from '../../runtime/host-runtime.mjs';
 import {version} from '../../runtime/config.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -544,6 +544,32 @@ test('stable paths follow parent symlinks before dot-dot for links and shims', t
   ensureStablePluginRoot(root,stable);
   assert.equal(stableStatus(root,stable,'claude'),'shim');
   assert.equal(fs.existsSync(path.join(dir,'plugin')),false);
+});
+
+test('cache validation checks the checkout reached by a symlink before dot-dot', routed, t => {
+  const dir = fixture(t);
+  const nested = path.join(dir, 'actual', 'child');
+  fs.mkdirSync(nested, {recursive: true});
+  fs.symlinkSync(nested, path.join(dir, 'alias'));
+  const decoy = pluginFixture(dir);
+  const actual = pluginFixture(path.dirname(nested));
+  const candidate = dir + '/alias/../' + path.basename(decoy);
+  fs.writeFileSync(path.join(actual, '.claude-plugin/plugin.json'), '{"version":"1","skills":"./missing"}');
+
+  assert.equal(fs.realpathSync.native(candidate), actual);
+  assert.match(validateRoot(decoy, 'claude'), /are valid/);
+  const run = spawnSync(bin, ['cache-check', '--json'], {
+    encoding: 'utf8',
+    env: {HOME: dir, PATH: process.env.PATH, OCTOPUS_HOST: 'claude', CLAUDE_PLUGIN_ROOT: candidate,
+      OCTOPUS_RUNTIME: 'node'},
+  });
+  assert.equal(run.status, 1, run.stdout);
+  const loaded = JSON.parse(run.stdout).checks.find(check => check.role === 'loaded');
+  assert.equal(loaded.root, actual);
+  assert.equal(loaded.status, 'fail');
+
+  fs.unlinkSync(path.join(actual, 'scripts/orchestrate.sh'));
+  assert.equal(resolvePluginRoot(installedRoot, {OCTOPUS_PLUGIN_ROOT: candidate}), installedRoot);
 });
 
 test('non-directory stable parent still produces repair and cache JSON', t => {

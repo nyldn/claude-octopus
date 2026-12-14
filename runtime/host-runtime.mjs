@@ -9,7 +9,8 @@ export const installedRoot = fileURLToPath(new URL('../', import.meta.url)).repl
 /** @param {string} candidate */
 export function canonicalRealpath(candidate) {
   if (!candidate) return '';
-  try { return fs.realpathSync(candidate); } catch { return ''; }
+  // Let the filesystem follow symlinks before resolving later ".." components.
+  try { return fs.realpathSync.native(candidate); } catch { return ''; }
 }
 
 /** @param {string} root @param {string} [platform] */
@@ -26,7 +27,8 @@ export function isValidPluginRoot(root, platform = process.platform) {
 /** @param {string} [hint] @param {NodeJS.ProcessEnv} [env] */
 export function resolvePluginRoot(hint = '', env = process.env) {
   for (const root of [env.OCTOPUS_PLUGIN_ROOT, hint, env.CLAUDE_PLUGIN_ROOT, installedRoot, path.join(homeDir(env), '.claude-octopus/plugin')]) {
-    if (root && isValidPluginRoot(root)) return canonicalRealpath(root);
+    const resolved = canonicalRealpath(root || '');
+    if (isValidPluginRoot(resolved)) return resolved;
   }
   return '';
 }
