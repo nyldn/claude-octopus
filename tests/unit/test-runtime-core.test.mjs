@@ -310,6 +310,31 @@ test('state-path uses the workflow MD5 fallback without SHA utilities', routed, 
   }
 });
 
+test('state-path uses the existing POSIX workflow namespace for paths ending in a newline', routed, t => {
+  const dir = fixture(t);
+  for (const [project, workspace] of [['project\n', 'workspace'], ['project', 'workspace\n']]) {
+    const cwd = path.join(dir, project);
+    fs.mkdirSync(cwd);
+    const env = {HOME: dir, PATH: process.env.PATH, CLAUDE_OCTOPUS_WORKSPACE: path.join(dir, workspace)};
+    const run = runtime => spawnSync(bin, ['state-path'], {
+      cwd, encoding: 'utf8', env: {...env, OCTOPUS_RUNTIME: runtime},
+    });
+    const baseline = run('bash');
+    assert.equal(baseline.status, 0, baseline.stderr);
+    assert.match(baseline.stdout, /\/workspace\/projects\/[a-f0-9]{64}\/state\.json\n$/);
+    for (const runtime of ['node', 'auto']) {
+      const actual = run(runtime);
+      assert.equal(actual.status, 0, actual.stderr);
+      assert.equal(actual.stdout, baseline.stdout, runtime + ' ' + JSON.stringify([project, workspace]));
+    }
+    const direct = spawnSync(process.execPath, [path.join(installedRoot, 'runtime/cli.mjs'), 'state-path'], {
+      cwd, encoding: 'utf8', env,
+    });
+    assert.equal(direct.status, 0, direct.stderr);
+    assert.equal(direct.stdout, baseline.stdout);
+  }
+});
+
 test('version fails visibly for broken manifests while diagnostics keep working', t => {
   const root = fixture(t);
   fs.cpSync(path.join(installedRoot,'runtime'),path.join(root,'runtime'),{recursive:true});

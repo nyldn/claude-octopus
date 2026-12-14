@@ -48,16 +48,6 @@ case "${1:-}" in
                     [[ "$_octo_version" =~ ^v([0-9]+)\. ]] && (( 10#${BASH_REMATCH[1]} >= 20 )); then
                     if [[ "$1" == state-path ]]; then
                         export OCTOPUS_STATE_PROJECT_ROOT="$PWD"
-                        # Keep the workflow namespace and error contract on POSIX hosts.
-                        if [[ -z "${OCTOPUS_WORKFLOW_STATE_DIR:-}" ]]; then
-                            if command -v sha256sum >/dev/null 2>&1; then
-                                sha256sum </dev/null >/dev/null 2>&1 || exec "${SCRIPT_DIR}/scripts/state-manager.sh" state_path
-                            elif command -v shasum >/dev/null 2>&1; then
-                                shasum -a 256 </dev/null >/dev/null 2>&1 || exec "${SCRIPT_DIR}/scripts/state-manager.sh" state_path
-                            else
-                                exec "${SCRIPT_DIR}/scripts/state-manager.sh" state_path
-                            fi
-                        fi
                     fi
                     exec node "${SCRIPT_DIR}/runtime/cli.mjs" "$@"
                 fi

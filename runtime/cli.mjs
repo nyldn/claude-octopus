@@ -1,7 +1,9 @@
 // @ts-check
 import {fileURLToPath} from 'node:url';
+import {spawnSync} from 'node:child_process';
+import path from 'node:path';
 import {canonicalRealpath, installedRoot, resolvePluginRoot} from './host-runtime.mjs';
-import {statePath, profileCommand, manifestVersion} from './config.mjs';
+import {windowsStatePath, profileCommand, manifestVersion} from './config.mjs';
 import {cacheCheck, repair} from './plugin-root.mjs';
 import {installState} from './install-state.mjs';
 
@@ -9,7 +11,16 @@ import {installState} from './install-state.mjs';
 export function main([command = 'help', ...args]) {
   switch (command) {
     case 'version': console.log(manifestVersion()); return 0;
-    case 'state-path': console.log(statePath()); return 0;
+    case 'state-path': {
+      if (process.platform === 'win32') {
+        console.log(windowsStatePath());
+        return 0;
+      }
+      // Use the workflow writer's namespace, including its hash fallback and failure handling.
+      const result = spawnSync(path.join(installedRoot, 'scripts/state-manager.sh'), ['state_path'], {stdio: 'inherit'});
+      if (result.error) throw result.error;
+      return result.status ?? 1;
+    }
     case 'root':
       if (['--help','-h'].includes(args[0])) console.log('Usage: octopus root [--help]\n\nPrint the canonical physical path of the installed Claude Octopus root.');
       else if (args[0]) { console.error('Unknown octopus root option: ' + args[0] + '\nUsage: octopus root [--help]'); return 2; }
