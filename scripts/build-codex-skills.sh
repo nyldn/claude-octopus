@@ -629,7 +629,7 @@ portable_host_preamble() {
     cat <<PREAMBLE || return 1
 
 > **Host: Portable Agent Skill:** This skill is adapted from Claude Octopus for host-neutral Agent Skills runtimes.
-> Before the first helper call or any read of an \`\${OCTO_ROOT}\` path, resolve the absolute Octopus root by checking these candidates in order and selecting the first directory whose \`scripts/orchestrate.sh\` is a regular executable file, whose \`.claude-plugin/plugin.json\` declares \`"name": "octo"\`, and that also contains every helper script, required library, template, phase or rubric reference document, or vendored asset required by this skill (for example \`scripts/helpers/check-providers.sh\`, \`scripts/safe-gh-comment.sh\`, \`scripts/refinement-pair.py\`, \`config/templates/ISSUES.md.template\`, \`portable-skills/skill-refine/references/phase-2.md\`, or \`vendors/ui-ux-pro-max-skill/src/ui-ux-pro-max/scripts/search.py\`), with executable permission on any helper script this skill invokes directly: \`OCTOPUS_PLUGIN_ROOT\`; an existing \`OCTO_ROOT\`; this loaded skill's ancestor directory containing \`config/adapters.json\`; the output of \`octopus root\` when \`octopus\` is on \`PATH\` and the command exits 0 (discard its output when it fails); \`~/.claude-octopus/plugin\`; then Claude Code's plugin cache (\`~/.claude/plugins/cache/nyldn-plugins/octo/<version>\`, \`~/Library/Application Support/Claude/.../nyldn-plugins/octo/<version>\` on macOS, \`\${XDG_DATA_HOME:-\$HOME/.local/share}/Claude/.../nyldn-plugins/octo/<version>\` on Linux, and \`\${LOCALAPPDATA}/Claude/.../nyldn-plugins/octo/<version>\` on Windows). Skip any candidate that is unset or missing a required file, manifest, or executable permission and continue to the next; if no candidate satisfies all requirements, stop, report the missing required file or asset and its remediation (reinstall Claude Octopus or set \`OCTOPUS_PLUGIN_ROOT\`), and do not use an incomplete runtime. Canonicalize the verified path to an absolute path, \`export OCTO_ROOT\` (or pass \`OCTO_ROOT\` explicitly to child shells), and invoke workflows via \`"\${OCTO_ROOT}/scripts/orchestrate.sh"\` or direct helpers under \`"\${OCTO_ROOT}/scripts/"\` as instructed below. Do not infer the root from the user's project, and re-bind/export \`OCTO_ROOT\` for every independent tool call.
+> Before the first helper call or any read of an \`\${OCTO_ROOT}\` path, resolve the absolute Octopus root by checking these candidates in order and selecting the first directory whose \`scripts/orchestrate.sh\` is a regular executable file, whose \`.claude-plugin/plugin.json\` declares \`"name": "octo"\`, and that also contains every helper script, required library, template, phase or rubric reference document, or vendored asset required by this skill (for example \`scripts/helpers/check-providers.sh\`, \`scripts/safe-gh-comment.sh\`, \`scripts/refinement-pair.py\`, \`config/templates/ISSUES.md.template\`, \`portable-skills/skill-refine/references/phase-2.md\`, or \`vendors/ui-ux-pro-max-skill/src/ui-ux-pro-max/scripts/search.py\`), with executable permission on any helper script this skill invokes directly: \`OCTOPUS_PLUGIN_ROOT\`; an existing \`OCTO_ROOT\`; \`CLAUDE_PLUGIN_ROOT\`; this loaded skill's ancestor directory containing \`config/adapters.json\`; \`CODEX_PLUGIN_ROOT\`; the output of \`octopus root\` when \`octopus\` is on \`PATH\` and the command exits 0 (discard its output when it fails); \`~/.claude-octopus/plugin\`; then Claude Code's plugin cache (\`~/.claude/plugins/cache/nyldn-plugins/octo/<version>\`, \`~/Library/Application Support/Claude/.../nyldn-plugins/octo/<version>\` on macOS, \`\${XDG_DATA_HOME:-\$HOME/.local/share}/Claude/.../nyldn-plugins/octo/<version>\` on Linux, and \`\${LOCALAPPDATA}/Claude/.../nyldn-plugins/octo/<version>\` on Windows). Skip any candidate that is unset or missing a required file, manifest, or executable permission and continue to the next; if no candidate satisfies all requirements, stop, report the missing required file or asset and its remediation (reinstall Claude Octopus or set \`OCTOPUS_PLUGIN_ROOT\`), and do not use an incomplete runtime. Canonicalize the verified path to an absolute path, \`export OCTO_ROOT\` (or pass \`OCTO_ROOT\` explicitly to child shells), and invoke workflows via \`"\${OCTO_ROOT}/scripts/orchestrate.sh"\` or direct helpers under \`"\${OCTO_ROOT}/scripts/"\` as instructed below. Do not infer the root from the user's project, and re-bind/export \`OCTO_ROOT\` for every independent tool call.
 > Hook-free hosts do not run Claude Code \`PostToolUse\` quality gates automatically; run required verification checks explicitly and report which checks ran.
 > Use the active host's shell, file, and subagent tools. Do not claim a provider, model, or host subagent is available until the current session exposes it.
 > Claude-native tool examples in skill prose are prompt templates to adapt, not literal call signatures. If a required check or tool is unavailable or unauthorized, report that it did not run and stop the affected completion step. Never claim a skipped check passed.
@@ -856,8 +856,6 @@ import sys
 
 path = pathlib.Path(sys.argv[1])
 text = path.read_text(encoding="utf-8")
-if "OCTO_ROOT=" not in text and "CLAUDE_PLUGIN_ROOT" not in text:
-    raise SystemExit(0)
 block = r"""```bash
 _octo_refine_canon() {
   local d="${1:-}"
@@ -867,7 +865,7 @@ _octo_refine_manifest_ok() {
   local m="$1/.claude-plugin/plugin.json"
   [[ -f "$m" && -r "$m" ]] || return 1
   if command -v jq >/dev/null 2>&1; then
-    jq -e 'type == "object" and .name == "octo"' "$m" >/dev/null 2>&1
+    jq -se 'length == 1 and (.[0] | type == "object" and .name == "octo")' "$m" >/dev/null 2>&1
   elif command -v python3 >/dev/null 2>&1; then
     python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1],encoding="utf-8")); sys.exit(0 if isinstance(d,dict) and d.get("name")=="octo" else 1)' "$m" >/dev/null 2>&1
   else
@@ -919,7 +917,7 @@ if [[ -z "$OCTO_ROOT_PICK" ]] && _abs="$(_octo_refine_canon "${HOME:-/dev/null}/
   OCTO_ROOT_PICK="$_abs"
 fi
 if [[ -z "$OCTO_ROOT_PICK" ]]; then
-  for _cache in "${HOME:-/dev/null}/.claude/plugins/cache" "${HOME:-/dev/null}/Library/Application Support/Claude" "${LOCALAPPDATA:-/dev/null}/Claude" "${XDG_DATA_HOME:-${HOME:-/dev/null}/.local/share}/Claude"; do
+  for _cache in "${HOME:-/dev/null}/.claude/plugins/cache" "${HOME:-/dev/null}/Library/Application Support/Claude" "${XDG_DATA_HOME:-${HOME:-/dev/null}/.local/share}/Claude" "${LOCALAPPDATA:-/dev/null}/Claude"; do
     [[ -d "$_cache" ]] || continue
     while IFS= read -r _f; do
       _d="${_f%/scripts/refinement-judge.sh}"
@@ -948,14 +946,15 @@ PY
 portable_rewrite_discover_root() {
     local file="$1"
     [[ -f "$file" ]] || return 0
-    python3 - "$file" <<'PY' || return 1
+    python3 - "$file" "$PLUGIN_ROOT" <<'PY' || return 1
 import pathlib
 import re
 import sys
 
 path = pathlib.Path(sys.argv[1])
+repo_root = pathlib.Path(sys.argv[2])
 text = path.read_text(encoding="utf-8")
-if "OCTO_ROOT=" not in text and "CLAUDE_PLUGIN_ROOT" not in text:
+if not (repo_root / "scripts" / "orchestrate.sh").is_file() and 'OCTO_ROOT="${CLAUDE_PLUGIN_ROOT:-' not in text:
     raise SystemExit(0)
 block = r"""```bash
 _octo_discover_canon() {
@@ -966,7 +965,7 @@ _octo_discover_manifest_ok() {
   local m="$1/.claude-plugin/plugin.json"
   [[ -f "$m" && -r "$m" ]] || return 1
   if command -v jq >/dev/null 2>&1; then
-    jq -e 'type == "object" and .name == "octo"' "$m" >/dev/null 2>&1
+    jq -se 'length == 1 and (.[0] | type == "object" and .name == "octo")' "$m" >/dev/null 2>&1
   elif command -v python3 >/dev/null 2>&1; then
     python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1],encoding="utf-8")); sys.exit(0 if isinstance(d,dict) and d.get("name")=="octo" else 1)' "$m" >/dev/null 2>&1
   else
@@ -976,13 +975,17 @@ _octo_discover_manifest_ok() {
 _octo_discover_root_ok() {
   local d="${1:-}" c
   [[ -n "$d" && -f "$d/scripts/orchestrate.sh" && -x "$d/scripts/orchestrate.sh" && \
-     -f "$d/scripts/state-manager.sh" && -x "$d/scripts/state-manager.sh" ]] || return 1
+     -f "$d/scripts/state-manager.sh" && -x "$d/scripts/state-manager.sh" && \
+     -f "$d/scripts/helpers/build-fleet.sh" && -x "$d/scripts/helpers/build-fleet.sh" ]] || return 1
   _octo_discover_manifest_ok "$d" || return 1
   for c in scripts/helpers/discovery-handoff.py scripts/helpers/build-fleet.sh \
     scripts/helpers/check-providers.sh scripts/lib/preflight.sh \
     scripts/lib/provider-allowlist.sh scripts/lib/provider-registry.sh \
     scripts/lib/provider-policy.sh scripts/lib/agent-spec.sh \
-    scripts/lib/model-resolver.sh scripts/lib/review.sh \
+    scripts/lib/model-resolver.sh scripts/lib/review.sh scripts/lib/result-file.sh \
+    scripts/lib/atlascloud.sh scripts/lib/cheaperinference.sh scripts/lib/uberllm.sh \
+    scripts/lib/api-route.sh scripts/lib/litellm.sh scripts/lib/kimi-model-name.sh \
+    scripts/lib/models.sh scripts/lib/pid-ledger.sh scripts/lib/spawn.sh \
     scripts/lib/session-id.sh scripts/lib/validation.sh \
     portable-skills/flow-discover/SKILL.md \
     portable-skills/flow-discover/references/prepare.md \
@@ -1015,7 +1018,7 @@ if [[ -z "$OCTO_ROOT_PICK" ]] && _abs="$(_octo_discover_canon "${HOME:-/dev/null
   OCTO_ROOT_PICK="$_abs"
 fi
 if [[ -z "$OCTO_ROOT_PICK" ]]; then
-  for _cache in "${HOME:-/dev/null}/.claude/plugins/cache" "${HOME:-/dev/null}/Library/Application Support/Claude" "${LOCALAPPDATA:-/dev/null}/Claude" "${XDG_DATA_HOME:-${HOME:-/dev/null}/.local/share}/Claude"; do
+  for _cache in "${HOME:-/dev/null}/.claude/plugins/cache" "${HOME:-/dev/null}/Library/Application Support/Claude" "${XDG_DATA_HOME:-${HOME:-/dev/null}/.local/share}/Claude" "${LOCALAPPDATA:-/dev/null}/Claude"; do
     [[ -d "$_cache" ]] || continue
     while IFS= read -r _f; do
       _d="${_f%/scripts/orchestrate.sh}"
@@ -1114,7 +1117,7 @@ if flow_dev.is_file():
         '  local m="$1/.claude-plugin/plugin.json"\n'
         '  [[ -f "$m" && -r "$m" ]] || return 1\n'
         '  if command -v jq >/dev/null 2>&1; then\n'
-        '    jq -e \'type == "object" and .name == "octo"\' "$m" >/dev/null 2>&1\n'
+        '    jq -se \'length == 1 and (.[0] | type == "object" and .name == "octo")\' "$m" >/dev/null 2>&1\n'
         '  elif command -v python3 >/dev/null 2>&1; then\n'
         '    python3 -I -c \'import json,sys; d=json.load(open(sys.argv[1],encoding="utf-8")); sys.exit(0 if isinstance(d,dict) and d.get("name")=="octo" else 1)\' "$m" >/dev/null 2>&1\n'
         '  else\n'
@@ -1159,7 +1162,7 @@ if flow_dev.is_file():
         '  _octo_fb_root="$_octo_abs"\n'
         'fi\n'
         'if [[ -z "$_octo_fb_root" ]]; then\n'
-        '  for _cache in "${HOME:-/dev/null}/.claude/plugins/cache" "${HOME:-/dev/null}/Library/Application Support/Claude" "${LOCALAPPDATA:-/dev/null}/Claude" "${XDG_DATA_HOME:-${HOME:-/dev/null}/.local/share}/Claude"; do\n'
+        '  for _cache in "${HOME:-/dev/null}/.claude/plugins/cache" "${HOME:-/dev/null}/Library/Application Support/Claude" "${XDG_DATA_HOME:-${HOME:-/dev/null}/.local/share}/Claude" "${LOCALAPPDATA:-/dev/null}/Claude"; do\n'
         '    [[ -d "$_cache" ]] || continue\n'
         '    while IFS= read -r _f; do\n'
         '      _d="${_f%/scripts/orchestrate.sh}"\n'
