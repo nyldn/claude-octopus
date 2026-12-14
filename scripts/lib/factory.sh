@@ -254,11 +254,11 @@ After all scenarios, output:
     # nonempty output, and try the next provider after failures or empty results.
     # Both the holdout prompt and the evaluator reply must be complete.
     local eval_result="" evaluator
-    local -a evaluators=(agy codex claude)
+    local -a factory_agents defaults=(agy codex claude)
     if [[ $# -ge 4 ]]; then
-        evaluators=(agy codex)
+        defaults=(agy codex)
         holdout_prompt+="
-Inspect the current checkout without editing files. Retain the original scenario numbers.
+Retain the original scenario numbers.
 Every verdict must include a separate **Evidence:** line citing specific implementation or test evidence."
         local criteria
         criteria=$(awk '/^[-*] \[[A-Z][A-Z0-9_-]*\] (MUST|SHOULD) /' <<< "$expected_spec")
@@ -269,10 +269,12 @@ Use only an ID from this list. Omit the ID when no criterion applies.
 $criteria"
         fi
     fi
-    for evaluator in "${evaluators[@]}"; do
-        eval_result=$(OCTOPUS_OVERSIZE_STRATEGY=fail run_agent_sync \
-            "$evaluator" "$holdout_prompt" "${TIMEOUT:-300}" "qa-reviewer" "factory" "" require-complete 2>/dev/null) ||
-            eval_result=""
+    _factory_routes holdout qa-reviewer "${defaults[@]}" || return 1
+    local status
+    for evaluator in "${factory_agents[@]}"; do
+        status=0
+        eval_result=$(_factory_dispatch "$evaluator" "$holdout_prompt" "${TIMEOUT:-300}" qa-reviewer "${4:-}") || status=$?
+        if [[ "$status" != 0 ]]; then eval_result=""; fi
         if [[ ! -f "$holdout_file" ]] || ! cmp -s -- "$holdout_file" <(printf '%s' "$holdout_content"); then
             log ERROR "Factory holdout scenarios changed during evaluation: $holdout_file"
             return 1
@@ -281,6 +283,7 @@ $criteria"
             log ERROR "Cannot continue holdout evaluation without the saved Factory specification matching the original snapshot: $run_dir/spec.md"
             return 1
         fi
+        if [[ "$status" == 65 || "$status" == 74 ]]; then return 1; fi
         if [[ "$eval_result" == *[![:space:]]* ]]; then
             break
         fi
@@ -591,6 +594,10 @@ ${spec_content}
 ${visible_scenarios}
 
 Implement the specification above. Ensure all visible test scenarios pass."
+
+    # Text-only evaluators need the diff across implementation and retries.
+    local factory_base
+    factory_base=$(git rev-parse --verify HEAD 2>/dev/null) || factory_base=""
 
     # Set factory environment flags
     export OCTOPUS_FACTORY_MODE=true

@@ -5,10 +5,12 @@ set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 ROOT="$(cd "$HERE/../.." && pwd -P)"
 source "$HERE/../helpers/test-framework.sh"
+source "$ROOT/scripts/lib/model-resolver.sh"
 source "$ROOT/scripts/lib/factory-spec.sh"
 source "$ROOT/scripts/lib/factory.sh"
 source "$ROOT/scripts/lib/factory-stages.sh"
 test_suite "Supervised Factory stages"
+OCTOPUS_PROVIDERS_CONFIG="$TEST_TMP_DIR/providers.json"
 
 PROJECT_ROOT="$TEST_TMP_DIR/source"
 OCTOPUS_FACTORY_SATISFACTION_TARGET=0.90
@@ -24,6 +26,13 @@ OCTOPUS_PROJECT_DIR="$PROJECT_ROOT"
 run_agent_sync() {
     [[ "$OCTOPUS_CODEX_SANDBOX" == read-only && "$OCTOPUS_AGY_RESEARCH_ONLY" == 1 &&
        "$OCTOPUS_REFINEMENT_JUDGE" == false ]] || return 1
+    if [[ "${fixture:-}" == routing ]]; then
+        printf '%s %s\n' "$4" "$1" >> "$TEST_TMP_DIR/routes"
+        [[ "$1" != commandcode* || "$OCTOPUS_COMMANDCODE_PERMISSION_MODE" == plan ]] || return 1
+        if [[ "$1" == openrouter:* && "$4" == qa-reviewer ]]; then
+            [[ "$2" == *"+greeting"* && "$2" == *"+draft"* ]] || return 1
+        fi
+    fi
     if [[ "${reject_role:-}" == "$4" ]]; then
         [[ "$1" == claude* ]] || return 1
         printf '%s\n' "$1" > "$TEST_TMP_DIR/claude-$4"
@@ -37,7 +46,7 @@ run_agent_sync() {
         spec-quality-analyst)
             printf '%s\n' '{"completeness":1,"clarity":1,"testability":1,"feasibility":1,"specificity":1,"structure":1,"consistency":1,"behavioral_coverage":1,"constraint_clarity":1,"dependency_completeness":1,"acceptance_criteria":1,"complexity_match":1}' ;;
         qa-engineer)
-            [[ "$1" == codex || "${fixture:-}" == overlap ]] || return 1
+            [[ "$1" == codex || "${fixture:-}" == overlap || "${fixture:-}" == routing ]] || return 1
             printf '### Scenario 1: named greeting\nAccept a name.\n### Scenario 2: empty name\nUse a default name.\n' ;;
         qa-reviewer|evaluator)
             [[ "$PWD" == "$TEST_TMP_DIR/output" && "$2" == *greeting.txt* && "$2" == *test.txt* ]] || return 1
@@ -81,7 +90,8 @@ if prepare --ci && ! prepare --ci &&
     test_pass
 else test_fail "missing Factory preparation"; fi
 
-digest=$(python3 -I -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$prepared/preparation.json")
+preparation_digest() { python3 -I -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$prepared/preparation.json"; }
+digest=$(preparation_digest)
 git -C "$PROJECT_ROOT" worktree add -q -b attempt "$TEST_TMP_DIR/output"
 PROJECT_ROOT="$TEST_TMP_DIR/output"
 echo greeting > "$PROJECT_ROOT/greeting.txt"
@@ -111,11 +121,63 @@ if (
     prepared="$TEST_TMP_DIR/codex-prepared"
     fixture=codex-only
     prepare --ci || exit 1
-    digest=$(python3 -I -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$prepared/preparation.json")
+    digest=$(preparation_digest) || exit 1
     GIT_INDEX_FILE="$TEST_TMP_DIR/unused-index" evaluate codex-only &&
         jq -e '.scores.verdict=="PASS"' "$TEST_TMP_DIR/codex-only/evaluation.json" >/dev/null
 ); then test_pass
 else test_fail "Codex could not complete supervised scoring"; fi
+
+test_case "Factory routes roles and phases, honors explicit pins and supplies the patch to text judges"
+if (
+    fixture=routing
+    prepared="$TEST_TMP_DIR/routed"
+    OCTOPUS_COMMANDCODE_PERMISSION_MODE=yolo
+    cat > "$OCTOPUS_PROVIDERS_CONFIG" <<'JSON'
+{"routing":{"phases":{"factory":"commandcode:deepseek/deepseek-v4-pro"},
+            "roles":{"spec-quality-analyst":{"provider":"openrouter","model":"openai/gpt-5.4"}},
+            "fallbackChains":{"factory":[{"provider":"claude"},{"provider":"codex"}]}}}
+JSON
+    prepare --ci || exit 1
+    digest=$(preparation_digest) || exit 1
+    git -C "$PROJECT_ROOT" add test.txt
+    OCTOPUS_FACTORY_AGENT=commandcode OCTOPUS_FACTORY_HOLDOUT_AGENT=openrouter:openai/gpt-5.4 \
+        OCTOPUS_FACTORY_SATISFACTION_AGENT=claude evaluate routed-eval || exit 1
+    [[ "$OCTOPUS_COMMANDCODE_PERMISSION_MODE" == yolo ]] || exit 1
+    diff -u - "$TEST_TMP_DIR/routes" <<'EXPECTED'
+spec-quality-analyst openrouter:openai/gpt-5.4
+qa-engineer commandcode:deepseek/deepseek-v4-pro
+qa-reviewer openrouter:openai/gpt-5.4
+evaluator codex
+EXPECTED
+); then test_pass
+else test_fail "incorrect Factory routing or missing implementation evidence"; fi
+git -C "$PROJECT_ROOT" restore --staged test.txt
+OCTOPUS_PROVIDERS_CONFIG="$TEST_TMP_DIR/no-routes.json"
+
+test_case "operation and Factory overrides replace the stock preparation providers"
+if (
+    fixture=routing
+    prepared="$TEST_TMP_DIR/pinned"
+    : > "$TEST_TMP_DIR/routes"
+    OCTOPUS_FACTORY_AGENT=commandcode OCTOPUS_FACTORY_QUALITY_AGENT=codex \
+        OCTOPUS_FACTORY_SCENARIOS_AGENT=openrouter:openai/gpt-5.4 prepare --ci || exit 1
+    digest=$(preparation_digest) || exit 1
+    OCTOPUS_FACTORY_AGENT=commandcode evaluate pinned-eval || exit 1
+    diff -u - "$TEST_TMP_DIR/routes" <<'EXPECTED'
+spec-quality-analyst codex
+qa-engineer openrouter:openai/gpt-5.4
+qa-reviewer commandcode
+evaluator commandcode
+EXPECTED
+); then test_pass
+else test_fail "Factory overrides were ignored or triggered extra providers"; fi
+
+: > "$TEST_TMP_DIR/routes"
+test_case "text-only evaluation stops before sending an incomplete patch"
+if ! fixture=routing OCTOPUS_FACTORY_HOLDOUT_AGENT=openrouter:openai/gpt-5.4 evaluate untracked &&
+    [[ ! -e "$TEST_TMP_DIR/untracked/evaluation.json" && ! -s "$TEST_TMP_DIR/routes" ]]; then
+    test_pass
+else test_fail "sent an incomplete checkout to the evaluator"; fi
 
 for role in spec-quality-analyst qa-engineer qa-reviewer evaluator; do
     test_case "supervised Factory stops when read-only providers cannot serve $role"

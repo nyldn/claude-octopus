@@ -160,6 +160,19 @@ def main(operation, location, *args):
     if operation == "inspect":
         print(json.dumps(checkout(location, *args)))
         return
+    if operation == "evidence":
+        # A text adapter cannot inspect the checkout. Never silently omit
+        # untracked changes or send their contents without a Git add.
+        base = json.loads(location)["base"] if location.startswith("{") else location
+        require(re.fullmatch(r"[a-f0-9]{40}(?:[a-f0-9]{24})?", base), "Missing implementation base")
+        require(not git("ls-files", "--others", "--exclude-standard", "-z"),
+                "Stage new files before using a text-only evaluator")
+        options = ("--no-ext-diff", "--no-textconv", "--no-relative", "--no-color", "--no-renames")
+        patch = git("diff", *options, "--binary", base, "--")
+        require(patch and len(patch) < 65536 and b"\nGIT binary patch\n" not in patch,
+                "Text-only evaluation requires a nonempty text diff below 64 KiB")
+        print(patch.decode())
+        return
     out = Path(location).absolute()
     if operation == "new":
         root = Path.cwd()

@@ -54,7 +54,9 @@ factory_stage() (
     export OCTOPUS_PROJECT_DIR="$PWD"
     out=$(python3 -I "$helper" new "$out") || return 1
 
-    # Constrain the two supervised launch paths before any provider call.
+    # Constrain every supervised launch even when the caller normally edits.
+    local factory_supervised=true
+    export OCTOPUS_COMMANDCODE_PERMISSION_MODE=plan
     export OCTOPUS_CODEX_SANDBOX=read-only OCTOPUS_AGY_RESEARCH_ONLY=1
     export OCTOPUS_REFINEMENT_JUDGE=false
 

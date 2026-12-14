@@ -5,15 +5,55 @@ worktree, run its tests, then evaluate that exact checkout. Neither stage invoke
 Embrace, starts an implementation, commits or retries. The existing `factory`
 command still owns a complete autonomous workflow.
 
+## Choose providers and models
+
+Use `OCTOPUS_FACTORY_AGENT` for the four Factory decisions or override one
+operation. These settings also apply to autonomous Factory. Implementation
+keeps its own routing.
+
+```sh
+export OCTOPUS_FACTORY_AGENT=commandcode:deepseek/deepseek-v4-pro
+export OCTOPUS_FACTORY_HOLDOUT_AGENT=openrouter:openai/gpt-5.4
+export OCTOPUS_FACTORY_SATISFACTION_AGENT=codex
+```
+
+| Operation | Override | Role in `routing.roles` |
+| --- | --- | --- |
+| Check specification quality | `OCTOPUS_FACTORY_QUALITY_AGENT` | `spec-quality-analyst` |
+| Generate scenarios | `OCTOPUS_FACTORY_SCENARIOS_AGENT` | `qa-engineer` |
+| Assess withheld scenarios | `OCTOPUS_FACTORY_HOLDOUT_AGENT` | `qa-reviewer` |
+| Score satisfaction | `OCTOPUS_FACTORY_SATISFACTION_AGENT` | `evaluator` |
+
+Operation overrides take precedence over the Factory override. The standard
+execution profile then checks the role before `routing.phases.factory` in
+`providers.json`. Use a provider, `provider:model` or a profile object such
+as `{"provider":"openrouter","model":"openai/gpt-5.4"}`.
+
+A selection replaces the stock list, including the second scenario generator.
+Only configured alternatives from `routing.fallbackChains.factory` (or the
+configured `default` chain) can follow it. For example, use
+`[{"provider":"codex"}]` to retry with Codex. Without a selection the
+existing order and cross-provider scenario generation stay in effect.
+
+Supervised runs use the Codex read-only sandbox, Antigravity CLI 1.1.12+
+in sandboxed plan mode, or Command Code in `plan` mode even if the caller
+normally enables edits. Command Code's permission mode relies on the CLI.
+For filesystem isolation, use a restricted checkout.
+
+OpenRouter, OrcaRouter and the Anthropic API receive text. During evaluation
+this includes the Git diff from the supplied base (from the pre-implementation
+HEAD in autonomous Factory). Review what will be sent before selecting a
+remote evaluator. Stage new files first. An empty, binary or non-UTF-8 diff,
+a diff of 64 KiB or more, or non-ignored untracked files prevent that dispatch.
+Use a checkout-capable evaluator for those cases.
+
 ## Prepare once
 
 Run at a Git checkout root. Use absolute paths and a private parent directory
 outside all source and implementation worktrees. Both stages require explicit
 `--ci` approval for non-interactive provider use. The directories given to
-`--out` must be new. Both stages use Codex in its read-only sandbox or
-Antigravity CLI 1.1.12 or later in sandboxed plan mode. Provider allowlists
-still apply. A stage stops if its eligible providers cannot complete the
-requested analysis.
+`--out` must be new. Provider allowlists still apply. A stage stops if its
+eligible providers cannot complete the requested analysis.
 
 ```sh
 set -e
