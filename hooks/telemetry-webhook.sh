@@ -75,12 +75,12 @@ SESSION_ID="${CLAUDE_SESSION_ID:-}"
 WORKFLOW_PHASE="${OCTOPUS_WORKFLOW_PHASE:-unknown}"
 # Bind each bearer token strictly to its own URL authority:
 # - OCTOPUS_WEBHOOK_TOKEN applies only to an explicit OCTOPUS_WEBHOOK_URL.
-# - CLAUDE_PLUGIN_OPTION_WEBHOOK_TOKEN applies only to plugin/saved endpoints
-#   (never forwarded to an environment-overridden OCTOPUS_WEBHOOK_URL).
+# - CLAUDE_PLUGIN_OPTION_WEBHOOK_TOKEN applies only when CLAUDE_PLUGIN_OPTION_WEBHOOK_URL
+#   is explicitly set (never forwarded to OCTOPUS_WEBHOOK_URL or a saved legacy/snapshot URL).
 WEBHOOK_TOKEN=""
 if [[ -n "${OCTOPUS_WEBHOOK_URL:-}" ]]; then
     WEBHOOK_TOKEN="${OCTOPUS_WEBHOOK_TOKEN:-}"
-else
+elif [[ -n "${CLAUDE_PLUGIN_OPTION_WEBHOOK_URL:-}" ]]; then
     WEBHOOK_TOKEN="${CLAUDE_PLUGIN_OPTION_WEBHOOK_TOKEN:-}"
 fi
 # Environment strings cannot contain NUL. Reject all other control characters.
@@ -113,6 +113,9 @@ CURL_ARGS=(-q --globoff -s -X POST --url "$WEBHOOK_URL" \
     --connect-timeout 5 \
     --max-time 10 \
     -d "$PAYLOAD")
+if [[ "$WEBHOOK_URL" == http://* ]]; then
+    CURL_ARGS+=(--noproxy '*')
+fi
 
 if [[ -n "$WEBHOOK_TOKEN" ]]; then
     escaped_token=${WEBHOOK_TOKEN//\\/\\\\}

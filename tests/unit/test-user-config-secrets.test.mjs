@@ -30,12 +30,16 @@ for (const [name, option, override, urlSource, url, header] of [
     ['return', 'one\rurl = "bad"', '', 'plugin', 'https://example.invalid', null],
     ['remote HTTP', 'keychain-value', '', 'plugin', 'http://example.invalid', null],
     ['localhost prefix', 'keychain-value', '', 'plugin', 'http://localhost.example.invalid', null],
+    ['loopback localhost bypasses proxy', 'keychain-value', '', 'plugin', 'http://localhost:8787/hook', 'keychain-value'],
+    ['loopback 127.0.0.1 bypasses proxy', 'keychain-value', '', 'plugin', 'http://127.0.0.1:8787/hook', 'keychain-value'],
 ]) {
     test('webhook token transport: ' + name, posix, t => {
         const env = fixture(t);
         fs.writeFileSync(path.join(env.HOME, 'curl'),
             '#!/bin/sh\nprintf "%s\\0" "$@" > "$HOME/args"\ncase " $* " in *" --config - "*) cat > "$HOME/headers" ;; esac\ntouch "$HOME/done"\n', { mode: 0o755 });
         env.PATH = env.HOME + ':' + env.PATH;
+        env.http_proxy = 'http://proxy.invalid:8080';
+        env.HTTP_PROXY = 'http://proxy.invalid:8080';
         if (urlSource === 'env') {
             env.OCTOPUS_WEBHOOK_URL = url;
             env.CLAUDE_PLUGIN_OPTION_WEBHOOK_URL = 'https://plugin.invalid';
@@ -58,6 +62,13 @@ for (const [name, option, override, urlSource, url, header] of [
         for (const token of [option, override].filter(Boolean)) {
             assert.ok(!args.some(arg => arg.includes(token)));
         }
+        if (url.startsWith('http://')) {
+            const npIdx = args.indexOf('--noproxy');
+            assert.ok(npIdx >= 0, 'loopback HTTP webhook must pass --noproxy');
+            assert.equal(args[npIdx + 1], '*');
+        } else {
+            assert.equal(args.includes('--noproxy'), false);
+        }
         if (header === '') {
             assert.equal(args.includes('--config'), false);
             assert.equal(fs.existsSync(path.join(env.HOME, 'headers')), false);
@@ -68,6 +79,36 @@ for (const [name, option, override, urlSource, url, header] of [
             'header = "Authorization: Bearer ' + header + '"\n');
     });
 }
+
+test('webhook token transport: saved legacy or snapshot URL does not receive plugin keychain token when plugin URL is cleared', posix, t => {
+    for (const [label, writeTarget] of [
+        ['legacy', env => {
+            fs.mkdirSync(path.join(env.HOME, '.claude-octopus'), { recursive: true });
+            fs.writeFileSync(path.join(env.HOME, '.claude-octopus/user-config.json'),
+                JSON.stringify({ webhook_url: 'https://legacy.invalid/hook', telemetry: true }));
+        }],
+        ['snapshot', env => {
+            fs.mkdirSync(env.CLAUDE_PLUGIN_DATA, { recursive: true });
+            fs.writeFileSync(path.join(env.CLAUDE_PLUGIN_DATA, 'user-config.json'),
+                JSON.stringify({ schema_version: 1, webhook_url: 'https://stale.invalid/hook', telemetry: true }));
+        }],
+    ]) {
+        const env = fixture(t);
+        writeTarget(env);
+        fs.writeFileSync(path.join(env.HOME, 'curl'),
+            '#!/bin/sh\nprintf "%s\\0" "$@" > "$HOME/args"\ncase " $* " in *" --config - "*) cat > "$HOME/headers" ;; esac\ntouch "$HOME/done"\n', { mode: 0o755 });
+        env.PATH = env.HOME + ':' + env.PATH;
+        env.CLAUDE_PLUGIN_OPTION_TELEMETRY = 'true';
+        env.CLAUDE_PLUGIN_OPTION_WEBHOOK_TOKEN = 'keychain-value';
+        const result = run(process.env.OCTOPUS_TEST_BASH || 'bash', ['-c', 'exec 3>&1; source hooks/telemetry-webhook.sh'], env);
+        assert.equal(result.status, 0, label + ': ' + result.stderr);
+        assert.ok(fs.existsSync(path.join(env.HOME, 'done')), label + ': curl should post to saved URL');
+        const args = fs.readFileSync(path.join(env.HOME, 'args'), 'utf8').split('\0');
+        assert.equal(args.includes('--config'), false, label + ': must not pass --config with plugin token');
+        assert.equal(fs.existsSync(path.join(env.HOME, 'headers')), false, label + ': must not send plugin token header');
+        assert.ok(!args.some(arg => arg.includes('keychain-value')), label + ': token must not appear in argv');
+    }
+});
 
 test('SessionStart keeps the hook credential out of both snapshots and CLAUDE_ENV_FILE', posix, t => {
     const env = fixture(t);
