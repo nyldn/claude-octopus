@@ -35,6 +35,10 @@
   same state for local tooling.
   ([#1681](https://github.com/nyldn/claude-octopus/pull/1681),
   [#1682](https://github.com/nyldn/claude-octopus/pull/1682))
+- `octopus statusline migrate` previews removing the legacy Octopus status
+  line. Add `--apply` to back up Claude Code settings and remove the legacy
+  entry so the native band can take over.
+  ([#1684](https://github.com/nyldn/claude-octopus/pull/1684))
 - Claude Code plugin settings expose autonomy, cost mode, provider selection,
   hook profile, and telemetry preferences. The optional sensitive webhook
   token stays out of command-line arguments and configuration output.

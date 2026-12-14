@@ -173,6 +173,12 @@ lookup to that directory, including files for recorded spend and saved budget.
 octopus band-state --json --session-id 'SESSION_ID' --state-dir '/path/to/octopus-state'
 ```
 
+If you use the legacy Octopus status line, run `octopus statusline migrate`
+to preview the change. Run `octopus statusline migrate --apply` while Claude
+Code is idle to back up its settings and remove the legacy Octopus entry.
+Use `--mode legacy` to repair an old Octopus plugin cache path and keep the
+legacy status line.
+
 Claude Code plugin settings also support autonomy, cost mode, providers, hook
 profile, and telemetry options.
 

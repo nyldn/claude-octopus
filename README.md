@@ -41,6 +41,8 @@ current workflow phase, recorded session spend, and cached provider health.
 Claude Code plugin settings let you choose an autonomy mode, providers, and a
 routing cost ceiling. The ceiling is off by default and applies to frontier
 routing and the opt-in budget gate. Set `band_enabled` to false to hide the band.
+If you used the legacy Octopus status line, preview its removal with
+`octopus statusline migrate` before switching to the native band.
 
 Cursor and Factory AI Droid now load the shared portable skills. The
 [host compatibility matrix](docs/PLUGIN-COMPATIBILITY.md#host-adapter-matrix)
