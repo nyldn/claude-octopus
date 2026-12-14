@@ -384,22 +384,39 @@ SPEC
             mktemp() {
                 local run
                 run=$(command mktemp "$@") || return
-                mkdir -- "$run/$obstruction" || return
+                if [[ -d "$run" ]]; then
+                    mkdir -- "$run/$obstruction" || return
+                fi
                 printf '%s\n' "$run"
+            }
+            jq() {
+                command jq "$@" || return
+                if [[ "$1" == -n ]]; then
+                    touch session-encoded
+                fi
             }
             score_nlspec_quality() {
                 touch scoring-started
                 printf '0|FAIL\n'
             }
+            log() { printf '%s\n' "$*" >&2; }
             MAGENTA='' GREEN='' NC='' CYAN='' YELLOW='' RED='' _BOX_TOP='' _BOX_BOT=''
             rc=0
             factory_run "$quoted_spec" 0.20 1 true > output 2>&1 || rc=$?
-            [[ "$rc" != 0 && ! -e scoring-started ]] &&
-                ! compgen -G '.octo/factory/*/spec.md/spec*' >/dev/null
+            blocked=(.octo/factory/*/"$obstruction")
+            [[ "$rc" == 1 && ! -e scoring-started && -d "${blocked[0]}" ]] || exit 1
+            [[ -z "$(find "${blocked[0]}" -mindepth 1 -print -quit)" ]] || exit 1
+            if [[ "$obstruction" == session.json ]]; then
+                [[ -f session-encoded ]] &&
+                    grep -Fq 'Could not save Factory session metadata' output &&
+                    ! compgen -G '.octo/factory/*/.session.*' >/dev/null
+            else
+                [[ ! -e session-encoded ]] && grep -Fq 'Could not save Factory spec' output
+            fi
         ); then
             test_pass
         else
-            test_fail "Factory entered scoring or wrote a nested copy after $obstruction failed"
+            test_fail "Factory did not reach and reject the $obstruction obstruction before scoring"
         fi
     done
 
