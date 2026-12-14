@@ -4,6 +4,7 @@
 // Claude Code band. It reads local cache files only. It never spawns a process,
 // opens a socket, or touches a keychain, so it is safe to call on every render.
 
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -39,7 +40,7 @@ Option values that start with "-" need the --opt=value form.
 Without --json, prints a one-line human summary.
 State directory: CLAUDE_PLUGIN_DATA > CLAUDE_OCTOPUS_WORKSPACE > WORKSPACE_DIR > ~/.claude-octopus
 Budget: OCTOPUS_MAX_COST_USD > CLAUDE_PLUGIN_OPTION_MAX_COST_USD > user-config.json max_cost_usd
-(--state-dir, else CLAUDE_PLUGIN_DATA, then ~/.claude-octopus). 0 or a non-numeric value disables it.
+(--state-dir, else Claude snapshot via CLAUDE_PLUGIN_DATA or per-profile HOME mirror, then ~/.claude-octopus). 0 or a non-numeric value disables it.
 `;
 
 /**
@@ -431,12 +432,52 @@ function spendCandidates(dir) {
 }
 
 /**
- * max_cost_usd from <dir>/user-config.json as _octo_user_config_scalar prints it, or ''
+ * True when the environment represents a Claude Code session (matching
+ * _octo_in_claude_context in scripts/lib/user-config.sh).
+ * @param {NodeJS.ProcessEnv} env
+ */
+export function inClaudeContext(env) {
+    if (env.OCTOPUS_HOST) {
+        return env.OCTOPUS_HOST === 'claude' || env.OCTOPUS_HOST === 'claude-code';
+    }
+    if (env.DROID_PLUGIN_ROOT || env.CODEX_THREAD_ID || env.CODEX_SESSION_ID
+        || env.CODEX_SANDBOX || env.CODEX_PLUGIN_ROOT) {
+        return false;
+    }
+    const root = env.CLAUDE_PLUGIN_ROOT || '';
+    if (root.includes('/.codex/') || root.includes('/codex-skills')) return false;
+    if (env.CODEX_HOME && root.startsWith(`${env.CODEX_HOME.replace(/\/$/, '')}/plugins/cache/`)) {
+        return false;
+    }
+    return Boolean(env.CLAUDECODE || env.CLAUDE_CODE_ENTRYPOINT || env.CLAUDE_CODE_SESSION_ID
+        || env.CLAUDE_PLUGIN_DATA || env.CLAUDE_SESSION_ID || env.CLAUDE_PLUGIN_ROOT);
+}
+
+/**
+ * Filename of the per-CLAUDE_CONFIG_DIR HOME snapshot mirror under ~/.claude-octopus,
+ * matching octo_plugin_config_mirror_path in scripts/lib/plugin-config-path.sh.
+ * @param {NodeJS.ProcessEnv} env
+ * @param {string} home
+ */
+export function pluginConfigMirrorName(env, home) {
+    let profile = env.CLAUDE_CONFIG_DIR || '';
+    while (profile.length > 1 && profile.endsWith('/')) profile = profile.slice(0, -1);
+    const defaultProfile = `${home.replace(/\/$/, '')}/.claude`;
+    if (profile && profile !== defaultProfile) {
+        const digest = crypto.createHash('sha256').update(profile, 'utf8').digest('hex');
+        return `plugin-user-config-${digest}.json`;
+    }
+    return 'plugin-user-config.json';
+}
+
+/**
+ * max_cost_usd from <dir>/<filename> as _octo_user_config_scalar prints it, or ''
  * when absent, null, "", or not a scalar. false is present (jq keeps it) and disables the budget.
  * @param {string} dir
+ * @param {string} [filename]
  */
-function configBudget(dir) {
-    const config = parseObject(readStateFile(dir, 'user-config.json'));
+function configBudget(dir, filename = 'user-config.json') {
+    const config = parseObject(readStateFile(dir, filename));
     if (!config || !Object.hasOwn(config, 'max_cost_usd')) return '';
     const value = config.max_cost_usd;
     if (typeof value === 'string') return value;
@@ -457,9 +498,17 @@ export function resolveBudget(env, home, stateDirOverride = null) {
     if (!value && stateDirOverride) {
         value = configBudget(stateDirOverride);
     } else if (!value) {
-        if (env.CLAUDE_PLUGIN_DATA) value = configBudget(env.CLAUDE_PLUGIN_DATA);
-        value ||= configBudget(path.join(home, '.claude-octopus'));
+        const legacyDir = path.join(home, '.claude-octopus');
+        if (inClaudeContext(env)) {
+            if (env.CLAUDE_PLUGIN_DATA) {
+                value = configBudget(env.CLAUDE_PLUGIN_DATA);
+            } else {
+                value = configBudget(legacyDir, pluginConfigMirrorName(env, home));
+            }
+        }
+        value ||= configBudget(legacyDir);
     }
+    if (value.startsWith('.')) value = `0${value}`;
     if (!/^[0-9]+([.][0-9]+)?([eE][+-]?[0-9]+)?$/.test(value)) return null;
     const budget = Number(value);
     return Number.isFinite(budget) && budget > 0 ? budget : null;
@@ -564,7 +613,7 @@ function readProviders(dirs, env, now, usageRecords) {
         // The first directory with a marker file owns quota state, even when the watcher emptied it.
         const markerPath = path.join(dir, 'state', '.provider-quota-dead');
         const owns = !quotaOwner && stateDirsReal(dir, 'state/.provider-quota-dead') && exists(markerPath);
-        quotaOwner ||= owns;
+        if (owns) quotaOwner = true;
         const marker = owns ? readStateFile(dir, 'state/.provider-quota-dead') : null;
         if (marker) {
             const meta = metaRows(readStateFile(dir, 'state/.provider-quota-dead.meta')?.text ?? '');
@@ -578,6 +627,7 @@ function readProviders(dirs, env, now, usageRecords) {
         }
 
         // Circuit-breaker cooldowns written by scripts/provider-router.sh.
+        /** @type {string[]} */
         let names = [];
         try {
             const breakerDir = path.join(dir, 'provider-state');

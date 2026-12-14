@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -9,8 +10,10 @@ import {
     MAX_READ_BYTES,
     budgetStatus,
     collectBandState,
+    inClaudeContext,
     main,
     parseArgs,
+    pluginConfigMirrorName,
     readCachedFile,
     reconcileUsageLog,
     resolveBudget,
@@ -389,6 +392,10 @@ test('budget precedence, explicit --state-dir isolation, and disabled values', t
         assert.equal(resolveBudget({ OCTOPUS_MAX_COST_USD: value, CLAUDE_PLUGIN_DATA: pluginData }, home), null, value);
     }
     assert.equal(resolveBudget({ OCTOPUS_MAX_COST_USD: '1.5e1' }, home), 15);
+    assert.equal(resolveBudget({ OCTOPUS_MAX_COST_USD: '.5', CLAUDE_PLUGIN_DATA: pluginData }, home), 0.5);
+    for (const value of ['.0', '.', '..5']) {
+        assert.equal(resolveBudget({ OCTOPUS_MAX_COST_USD: value, CLAUDE_PLUGIN_DATA: pluginData }, home), null, value);
+    }
     write(path.join(pluginData, 'user-config.json'), { max_cost_usd: 0 });
     assert.equal(resolveBudget({ CLAUDE_PLUGIN_DATA: pluginData }, home), null, 'config 0 does not fall through to legacy');
     write(path.join(pluginData, 'user-config.json'), { max_cost_usd: '12.5' });
@@ -404,6 +411,57 @@ test('budget precedence, explicit --state-dir isolation, and disabled values', t
     assert.equal(state.spend.budget_usd, null);
     assert.equal(state.spend.budget_status, 'none');
     assertValid(state);
+});
+
+test('budget resolves per-CLAUDE_CONFIG_DIR HOME mirror only in Claude context', t => {
+    const home = tmp(t);
+    const legacyDir = path.join(home, '.claude-octopus');
+    const pluginData = tmp(t);
+    const profileDir = path.join(home, 'work-profile');
+    const digest = crypto.createHash('sha256').update(profileDir, 'utf8').digest('hex');
+    const profileMirror = `plugin-user-config-${digest}.json`;
+
+    write(path.join(legacyDir, 'user-config.json'), { max_cost_usd: 100 });
+    write(path.join(legacyDir, 'plugin-user-config.json'), { max_cost_usd: 25 });
+    write(path.join(legacyDir, profileMirror), { max_cost_usd: '.75' });
+    write(path.join(pluginData, 'user-config.json'), { max_cost_usd: 15 });
+
+    // Default profile mirror in Claude context when CLAUDE_PLUGIN_DATA is absent.
+    assert.equal(pluginConfigMirrorName({}, home), 'plugin-user-config.json');
+    assert.equal(pluginConfigMirrorName({ CLAUDE_CONFIG_DIR: `${home}/.claude///` }, home), 'plugin-user-config.json');
+    assert.equal(resolveBudget({ CLAUDECODE: '1' }, home), 25);
+    assert.equal(resolveBudget({ CLAUDECODE: '1', CLAUDE_CONFIG_DIR: `${home}/.claude/` }, home), 25);
+
+    // Custom CLAUDE_CONFIG_DIR with trailing slashes matches plugin-config-path.sh SHA-256 mirror.
+    assert.equal(pluginConfigMirrorName({ CLAUDE_CONFIG_DIR: `${profileDir}///` }, home), profileMirror);
+    assert.equal(resolveBudget({ CLAUDECODE: '1', CLAUDE_CONFIG_DIR: `${profileDir}///` }, home), 0.75);
+
+    // CLAUDE_PLUGIN_DATA wins over the HOME mirror without falling through to the mirror.
+    write(path.join(pluginData, 'user-config.json'), { max_cost_usd: null });
+    assert.equal(resolveBudget({ CLAUDECODE: '1', CLAUDE_PLUGIN_DATA: pluginData }, home), 100);
+
+    // Non-Claude contexts (Codex, Factory, standalone) ignore both HOME mirrors and CLAUDE_PLUGIN_DATA.
+    write(path.join(pluginData, 'user-config.json'), { max_cost_usd: 15 });
+    for (const [label, env] of [
+        ['standalone with CLAUDE_CONFIG_DIR only', { CLAUDE_CONFIG_DIR: profileDir }],
+        ['codex thread', { CLAUDECODE: '1', CODEX_THREAD_ID: 't1', CLAUDE_PLUGIN_DATA: pluginData }],
+        ['factory droid', { CLAUDECODE: '1', DROID_PLUGIN_ROOT: '/opt/factory', CLAUDE_PLUGIN_DATA: pluginData }],
+        ['codex cache CLAUDE_PLUGIN_ROOT', { CLAUDE_PLUGIN_ROOT: '/home/u/.codex/plugins/cache/octo' }],
+        ['CODEX_HOME cache CLAUDE_PLUGIN_ROOT', { CODEX_HOME: '/tmp/ch', CLAUDE_PLUGIN_ROOT: '/tmp/ch/plugins/cache/octo' }],
+        ['explicit OCTOPUS_HOST=codex', { CLAUDECODE: '1', OCTOPUS_HOST: 'codex', CLAUDE_PLUGIN_DATA: pluginData }],
+    ]) {
+        assert.equal(inClaudeContext(env), false, label);
+        assert.equal(resolveBudget(env, home), 100, label);
+    }
+
+    // Symlinked mirror file is refused and falls through to legacy user-config.json.
+    const symlinkHome = tmp(t);
+    const symlinkLegacy = path.join(symlinkHome, '.claude-octopus');
+    const outside = path.join(tmp(t), 'secret.json');
+    write(outside, { max_cost_usd: 1 });
+    write(path.join(symlinkLegacy, 'user-config.json'), { max_cost_usd: 88 });
+    fs.symlinkSync(outside, path.join(symlinkLegacy, 'plugin-user-config.json'));
+    assert.equal(resolveBudget({ CLAUDECODE: '1' }, symlinkHome), 88);
 });
 
 test('a completed event with unknown usage replaces the reservation estimate', () => {
