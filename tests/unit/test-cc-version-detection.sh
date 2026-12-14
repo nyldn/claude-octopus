@@ -27,10 +27,10 @@ fail() { test_case "$1"; test_fail "${2:-$1}"; }
 # ╚══════════════════════════════════════════════════════════════════════╝
 echo "=== 1. Minimum Version ==="
 
-if grep -q 'min_version="2.1.14"' "$ORCH_MAIN"; then
-    pass "orchestrate.sh has min_version=2.1.14"
+if grep -q 'min_version="2.1.346"' "$ORCH_MAIN"; then
+    pass "orchestrate.sh has min_version=2.1.346"
 else
-    fail "min_version" "expected 2.1.14 in orchestrate.sh"
+    fail "min_version" "expected 2.1.346 in orchestrate.sh"
 fi
 
 # ╔══════════════════════════════════════════════════════════════════════╗

@@ -2,12 +2,58 @@
 
 ## [Unreleased]
 
+### Changed
+
+- Cursor loads skills from the shared host-neutral `portable-skills/` tree
+  instead of Claude's `skills/`, and keeps its octo-prefixed commands in
+  `.cursor-plugin/commands/`.
+- Factory AI Droid installs from an isolated zero-hook plugin root,
+  `adapters/factory/`. Droid finds plugin components by fixed folder names and
+  ignores a manifest `skills` path, so the root `.factory-plugin/marketplace.json`
+  now points at `./adapters/factory`, which carries `skills/` (a copy of
+  `portable-skills/`), `commands/` (`/octo-<command>`) and `droids/`
+  (`octo-*` droids). The root `.factory-plugin/plugin.json` is gone, so Droid
+  can no longer load Claude's `skills/` or the unprefixed `commands/`.
+  `make sync` regenerates the package, and `scripts/validate-plugin-assembly.py`
+  fails if a Cursor or Factory manifest is missing, symlinked, points back at
+  `./skills/`, declares hooks, or if the package copies drift.
+
 ### Added
 
 - Supervisors can prepare Factory scenarios once and evaluate the resulting
   Git checkout after their own implementation and tests. The new
   [Factory stages](docs/factory-stages.md) preserve the original scenario
   split across evaluation retries.
+- `docs/PLUGIN-COMPATIBILITY.md` opens with a host adapter matrix for all 19
+  hosts. The table is generated from `config/adapters.json`; `make sync`
+  rewrites it and `make sync-check` fails when it drifts. Only Claude Code and
+  Codex are marked `verified`; every Tier 2 and Tier 3 host is `static` until
+  its own runtime confirms native loading. This completes the adapter work
+  started with `portable-skills/`
+  ([#1661](https://github.com/nyldn/claude-octopus/pull/1661)), the Tier 2
+  manifests ([#1664](https://github.com/nyldn/claude-octopus/pull/1664)) and
+  OpenCode/Kilo support
+  ([#1669](https://github.com/nyldn/claude-octopus/pull/1669)).
+- `make sync` refuses to rewrite `docs/PLUGIN-COMPATIBILITY.md` unless it is a
+  regular file with exactly one table marker pair, so a missing or symlinked
+  guide is never replaced by the bare table.
+
+### Fixed
+
+- Factory Droid commands find the Octopus runtime from `OCTOPUS_PLUGIN_ROOT`,
+  `OCTO_ROOT`, `octopus root`, `~/.claude-octopus/plugin` or Claude Code's
+  plugin cache, and skip any root without an executable `scripts/orchestrate.sh`.
+  They read packaged skills, use `octo-code-reviewer`, and expand `$ARGUMENTS`.
+  Droids use `model: inherit` instead of bare Claude aliases. Guard, careful,
+  freeze, discipline and schedule commands state what the hook-free package
+  cannot do. The package now carries `portable/OCTOPUS.md` and a `README.md`
+  index.
+- `ensure-plugin-root.sh` requires `scripts/orchestrate.sh` to be a regular
+  executable file, so a partial checkout cannot replace a working
+  `~/.claude-octopus/plugin` link.
+- `/octo:model-config` redacts credential-like environment values and detects
+  `agy`. `/octo:extract` states that callers must exclude secrets and that
+  local-only analysis needs `--multi-ai off`.
 
 ## [11.35.0] - 2026-12-13
 

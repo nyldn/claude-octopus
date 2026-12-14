@@ -5,18 +5,19 @@ disable-model-invocation: true
 ---
 
 > **Host: Portable Agent Skill:** This skill is adapted from Claude Octopus for host-neutral Agent Skills runtimes.
-> Before the first helper call or any read of an `${OCTO_ROOT}` path, resolve the absolute Octopus root from this loaded skill's ancestor directory containing `config/adapters.json` (or fallback `~/.claude-octopus/plugin`), `export OCTO_ROOT` to that verified path (or pass `OCTO_ROOT` explicitly to child shells), and invoke workflows via `"${OCTO_ROOT}/scripts/orchestrate.sh"` or direct helpers under `"${OCTO_ROOT}/scripts/"` (such as `helpers/check-providers.sh` and `helpers/feature-workflow.sh`) as instructed below. Do not infer the root from the user's project, and re-bind/export `OCTO_ROOT` for every independent tool call.
+> Before the first helper call or any read of an `${OCTO_ROOT}` path, resolve the absolute Octopus root by checking these candidates in order and selecting the first directory whose `scripts/orchestrate.sh` is a regular executable file, whose `.claude-plugin/plugin.json` declares `"name": "octo"`, and that also contains every helper script, required library, template, phase or rubric reference document, or vendored asset required by this skill (for example `scripts/helpers/check-providers.sh`, `scripts/helpers/setup-state.py`, `scripts/helpers/readiness-contract.py`, `scripts/safe-gh-comment.sh`, `scripts/refinement-pair.py`, `config/templates/ISSUES.md.template`, `portable-skills/skill-refine/references/phase-2.md`, or `vendors/ui-ux-pro-max-skill/src/ui-ux-pro-max/scripts/search.py`), with executable permission on any helper script this skill invokes directly: `OCTOPUS_PLUGIN_ROOT`; an existing `OCTO_ROOT`; `CLAUDE_PLUGIN_ROOT`; this loaded skill's ancestor directory containing `config/adapters.json`; `CODEX_PLUGIN_ROOT`; the output of `octopus root` when `octopus` is on `PATH` and the command exits 0 (discard its output when it fails); `~/.claude-octopus/plugin`; then Claude Code's plugin cache (`~/.claude/plugins/cache/nyldn-plugins/octo/<version>`, `~/Library/Application Support/Claude/.../nyldn-plugins/octo/<version>` on macOS, `${XDG_DATA_HOME:-$HOME/.local/share}/Claude/.../nyldn-plugins/octo/<version>` on Linux, and `${LOCALAPPDATA}/Claude/.../nyldn-plugins/octo/<version>` on Windows). Skip any candidate that is unset or missing a required file, manifest, or executable permission and continue to the next; if no candidate satisfies all requirements, stop, report the missing required file or asset and its remediation (reinstall Claude Octopus or set `OCTOPUS_PLUGIN_ROOT`), and do not use an incomplete runtime. Canonicalize the verified path to an absolute path, `export OCTO_ROOT` (or pass `OCTO_ROOT` explicitly to child shells), and invoke workflows via `"${OCTO_ROOT}/scripts/orchestrate.sh"` or direct helpers under `"${OCTO_ROOT}/scripts/"` as instructed below. Do not infer the root from the user's project, and re-bind/export `OCTO_ROOT` for every independent tool call.
+> Hook-free hosts do not run Claude Code `PostToolUse` quality gates automatically; run required verification checks explicitly and report which checks ran.
 > Use the active host's shell, file, and subagent tools. Do not claim a provider, model, or host subagent is available until the current session exposes it.
 > Claude-native tool examples in skill prose are prompt templates to adapt, not literal call signatures. If a required check or tool is unavailable or unauthorized, report that it did not run and stop the affected completion step. Never claim a skipped check passed.
 > Attribute commits only to actual contributors; do not copy fixed model attribution trailers from examples.
-> For host tool equivalents and portable CLI entrypoints, see `portable-skills/blocks/portable-host-adapter.md` and `portable/OCTOPUS.md`.
+> For host tool equivalents and portable CLI entrypoints, see `../blocks/portable-host-adapter.md` and `../../portable/OCTOPUS.md` (both relative to this skill directory; `portable/OCTOPUS.md` at the package root).
 
 > Portable skill identifier: `flow-develop`. Code-fenced Claude command examples are reference text, not literal host shell commands.
 
 
 {{PREAMBLE}}
 
-Load `portable-skills/blocks/engineering-method-selection.md` from the installed plugin
+Load `../blocks/engineering-method-selection.md` (relative to this skill directory)
 and apply only the methods relevant to this task. Preserve this entry point's
 execution contract and output format. Read referenced skills as instructions;
 do not invoke the current command recursively or add provider calls from a seat.
@@ -25,16 +26,92 @@ do not invoke the current command recursively or add provider calls from a seat.
 
 Before implementation, select the existing feature and run its boundary adapter:
 
-Use the installation that loaded this skill for both execution and validation.
-If `CLAUDE_PLUGIN_ROOT` is absent, replace every `OCTO_ROOT` fallback in this skill with
-the absolute plugin root derived from this loaded skill's path. Do not infer it
-from the project directory or an existing stable link. The root helper refreshes
-installed copies while preserving another session's working root when called
-from an inferred development checkout.
+Use a verified Octopus runtime installation containing `scripts/orchestrate.sh`
+and `scripts/helpers/feature-workflow.sh` for both execution and validation.
+Select the first validated candidate from the preamble order above
+(`OCTOPUS_PLUGIN_ROOT` first, then an already-bound valid `OCTO_ROOT`, and never
+a scriptless adapter package root or the project directory).
 
 ```bash
-OCTO_ROOT="${OCTO_ROOT:-${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}}"
-bash "$OCTO_ROOT/scripts/helpers/feature-workflow.sh" boundary develop "${OCTOPUS_FEATURE:-}"
+_octo_fb_canon() {
+  local d="${1:-}"
+  [[ -n "$d" && -d "$d" ]] && (unset CDPATH; cd -P -- "$d" 2>/dev/null && pwd -P)
+}
+_octo_fb_manifest_ok() {
+  local m="$1/.claude-plugin/plugin.json"
+  [[ -f "$m" && -r "$m" ]] || return 1
+  if command -v jq >/dev/null 2>&1; then
+    jq -se 'length == 1 and (.[0] | type == "object" and .name == "octo")' "$m" >/dev/null 2>&1
+  elif command -v python3 >/dev/null 2>&1; then
+    python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1],encoding="utf-8")); sys.exit(0 if isinstance(d,dict) and d.get("name")=="octo" else 1)' "$m" >/dev/null 2>&1
+  else
+    return 1
+  fi
+}
+_octo_fb_root_ok() {
+  local d="${1:-}" c
+  [[ -n "$d" && -f "$d/scripts/orchestrate.sh" && -x "$d/scripts/orchestrate.sh" && \
+     -f "$d/scripts/octo-state.sh" && -x "$d/scripts/octo-state.sh" && \
+     -f "$d/scripts/state-manager.sh" && -x "$d/scripts/state-manager.sh" && \
+     -f "$d/scripts/helpers/workflow-result.sh" && -x "$d/scripts/helpers/workflow-result.sh" ]] || return 1
+  _octo_fb_manifest_ok "$d" || return 1
+  for c in scripts/helpers/feature-workflow.sh scripts/helpers/feature-workflow.py \
+    scripts/helpers/feature-contract.py scripts/helpers/feature-policy.py \
+    scripts/helpers/feature-clarifications.py scripts/helpers/feature-tasks.py \
+    scripts/helpers/check-providers.sh scripts/helpers/ensure-plugin-root.sh \
+    scripts/helpers/workflow-result.sh \
+    scripts/metrics-tracker.sh scripts/provider-router.sh \
+    scripts/agent-teams-bridge.sh scripts/async-tmux-features.sh \
+    scripts/lib/state-root.sh scripts/lib/lifecycle.sh scripts/lib/providers.sh \
+    scripts/lib/install-root.sh scripts/lib/hook-activation.sh \
+    scripts/lib/workflows.sh scripts/lib/model-resolver.sh scripts/lib/cursor-agent.sh \
+    scripts/lib/agent-spec.sh scripts/lib/api-route.sh scripts/lib/atlascloud.sh \
+    scripts/lib/cheaperinference.sh scripts/lib/command-argv.sh scripts/lib/cost.sh \
+    scripts/lib/heartbeat.sh scripts/lib/json-contract.sh scripts/lib/keenable.sh \
+    scripts/lib/kimi-model-name.sh scripts/lib/litellm.sh scripts/lib/models.sh \
+    scripts/lib/pid-ledger.sh scripts/lib/provider-allowlist.sh scripts/lib/provider-failure.sh \
+    scripts/lib/provider-registry.sh scripts/lib/result-file.sh scripts/lib/run-contract.sh \
+    scripts/lib/secure.sh scripts/lib/uberllm.sh scripts/lib/usage-help.sh \
+    scripts/lib/utils.sh scripts/lib/feature-scheduler.sh scripts/lib/feature-tasks.sh \
+    scripts/lib/feature-workflow.sh scripts/lib/feature-contract.sh \
+    scripts/lib/feature-policy.sh scripts/lib/preflight.sh \
+    scripts/lib/provider-policy.sh scripts/lib/plugin-root.sh \
+    scripts/lib/host-runtime.sh; do
+    [[ -f "$d/$c" && -r "$d/$c" ]] || return 1
+  done
+}
+_octo_fb_root=""
+for _octo_cand in "${OCTOPUS_PLUGIN_ROOT:-}" "${OCTO_ROOT:-}" "${CLAUDE_PLUGIN_ROOT:-}"; do
+  if _octo_abs="$(_octo_fb_canon "$_octo_cand")" && _octo_fb_root_ok "$_octo_abs"; then _octo_fb_root="$_octo_abs"; break; fi
+done
+if [[ -z "$_octo_fb_root" && "${OCTO_SKILL_FILE:-}" == /* && -f "${OCTO_SKILL_FILE:-}" ]]; then
+  if _octo_cand="$(_octo_fb_canon "$(dirname -- "$OCTO_SKILL_FILE")")"; then
+    while [[ "$_octo_cand" != / ]] && ! { [[ -f "$_octo_cand/config/adapters.json" && -r "$_octo_cand/config/adapters.json" ]] && _octo_fb_root_ok "$_octo_cand"; }; do _octo_cand="$(dirname -- "$_octo_cand")"; done
+    if [[ -f "$_octo_cand/config/adapters.json" && -r "$_octo_cand/config/adapters.json" ]] && _octo_fb_root_ok "$_octo_cand"; then _octo_fb_root="$_octo_cand"; fi
+  fi
+fi
+if [[ -z "$_octo_fb_root" ]] && _octo_abs="$(_octo_fb_canon "${CODEX_PLUGIN_ROOT:-}")" && _octo_fb_root_ok "$_octo_abs"; then
+  _octo_fb_root="$_octo_abs"
+fi
+if [[ -z "$_octo_fb_root" ]] && command -v octopus >/dev/null 2>&1; then
+  if _octo_cand="$(OCTOPUS_PLUGIN_ROOT= octopus root 2>/dev/null)" && _octo_abs="$(_octo_fb_canon "$_octo_cand")" && _octo_fb_root_ok "$_octo_abs"; then _octo_fb_root="$_octo_abs"; fi
+fi
+if [[ -z "$_octo_fb_root" ]] && _octo_abs="$(_octo_fb_canon "${HOME:-/dev/null}/.claude-octopus/plugin")" && _octo_fb_root_ok "$_octo_abs"; then
+  _octo_fb_root="$_octo_abs"
+fi
+if [[ -z "$_octo_fb_root" ]]; then
+  for _cache in "${HOME:-/dev/null}/.claude/plugins/cache" "${HOME:-/dev/null}/Library/Application Support/Claude" "${XDG_DATA_HOME:-${HOME:-/dev/null}/.local/share}/Claude" "${LOCALAPPDATA:-/dev/null}/Claude"; do
+    [[ -d "$_cache" ]] || continue
+    while IFS= read -r _f; do
+      _d="${_f%/scripts/orchestrate.sh}"
+      if _octo_abs="$(_octo_fb_canon "$_d")" && _octo_fb_root_ok "$_octo_abs"; then _octo_fb_root="$_octo_abs"; break 2; fi
+    done < <(find "$_cache" -maxdepth 8 -path '*/nyldn-plugins/octo/*/scripts/orchestrate.sh' -type f 2>/dev/null || true)
+  done
+fi
+OCTO_ROOT="$_octo_fb_root"
+[[ -n "$OCTO_ROOT" && -f "$OCTO_ROOT/scripts/helpers/feature-workflow.sh" ]] || { echo "Octopus runtime with feature-workflow.sh not found." >&2; exit 1; }
+export OCTO_ROOT
+bash "$OCTO_ROOT/scripts/helpers/feature-workflow.sh" boundary develop "${OCTOPUS_FEATURE:-}" || exit 1
 ```
 
 Read the bound project policy, relative source and digest. Ask the returned marker batch once through the available native host question tool. Keep skipped or noninteractive decisions open. Report the open count and defer only tasks whose current contract depends on a named unanswered decision. The runtime repeats these checks before actual task dispatch.
@@ -727,7 +804,7 @@ Before writing code, ensure:
 ```
 Agent(
   model: "sonnet",
-  subagent_type: "feature-dev:code-reviewer",
+  subagent_type: "octo-code-reviewer",
   run_in_background: true,
   description: "Code review: post-develop",
   prompt: "Review the code changes from this development session. Focus on:

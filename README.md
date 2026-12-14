@@ -14,7 +14,7 @@ Every AI model has blind spots. Claude Octopus supports twelve external provider
   <a href="https://claude.ai"><img src="https://img.shields.io/badge/Claude-Built_with_AI-c96442?logo=data:image/svg%2bxml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI+PHBhdGggZmlsbD0iI2ZmZiIgZD0iTTEyIDJhMTAgMTAgMCAxIDAgMCAyMCAxMCAxMCAwIDAgMCAwLTIwbTAgMS44YTEuMiAxLjIgMCAwIDEgLjg1LjM1bDEuNSA0LjVhLjYuNiAwIDAgMCAuMzUuMzVsNC41IDEuNWExLjIgMS4yIDAgMCAxIDAgMi4yN2wtNC41IDEuNWEuNi42IDAgMCAwLS4zNS4zNWwtMS41IDQuNWExLjIgMS4yIDAgMCAxLTIuMjcgMGwtMS41LTQuNWEuNi42IDAgMCAwLS4zNS0uMzVsLTQuNS0xLjVhMS4yIDEuMiAwIDAgMSAwLTIuMjdsNC41LTEuNWEuNi42IDAgMCAwIC4zNS0uMzVsMS41LTQuNUExLjIgMS4yIDAgMCAxIDEyIDMuOCIvPjwvc3ZnPg==&labelColor=333" alt="Built with Claude"></a>
   <a href="https://github.com/nyldn/claude-octopus/actions/workflows/test.yml"><img src="https://github.com/nyldn/claude-octopus/actions/workflows/test.yml/badge.svg" alt="Tests"></a>
   <img src="https://img.shields.io/badge/Version-11.35.0-blue" alt="Version 11.35.0">
-  <img src="https://img.shields.io/badge/Claude_Code-v2.1.14+_required-blueviolet" alt="Requires Claude Code v2.1.14+">
+  <img src="https://img.shields.io/badge/Claude_Code-v2.1.346+_required-blueviolet" alt="Requires Claude Code v2.1.346+">
   <img src="https://img.shields.io/badge/License-MIT-green" alt="MIT License">
 </p>
 
@@ -331,7 +331,7 @@ lifecycle hooks.
 See [installation health](docs/INSTALLATION-HEALTH.md) for exit codes and stored
 state.
 
-Claude Code **v2.1.14+** is the minimum supported runtime. Newer Claude Code releases unlock additional Octopus diagnostics and release checks automatically; the current plugin tracks 185 Claude Code capability flags through **Claude Code v2.1.284**.
+Claude Code **v2.1.346+** is the minimum supported runtime. Newer Claude Code releases unlock additional Octopus diagnostics and release checks automatically; the current plugin tracks 185 Claude Code capability flags through **Claude Code v2.1.284**.
 
 <details>
 <summary>Install for Codex CLI</summary>
@@ -459,12 +459,36 @@ shows how to clone Octopus, preview a rule file, and check the result.
 <summary>Other install methods (Claude Code)</summary>
 
 **From the Claude Code UI:** Type `/plugin` in a session → **Marketplace** tab → install **octo**.
+</details>
 
-**Factory AI (Droid):**
-```bash
-droid plugin marketplace add https://github.com/nyldn/claude-octopus.git
-droid plugin install octo@nyldn-plugins
-```
+<details>
+<summary>Install for Factory AI (Droid)</summary>
+
+The Droid plugin is a lightweight hook-free adapter (`adapters/factory/`:
+portable skills, `/octo-*` commands, and `octo-*` droids), like the Gemini and
+Devin adapters. It ships no `scripts/`, so it needs a local Octopus runtime.
+
+1. Install the local Octopus runtime. Skip this step only when Droid can already
+   discover a runtime: `OCTOPUS_PLUGIN_ROOT` is set, `octopus` is on `PATH`,
+   `~/.claude-octopus/plugin` exists, or Claude Code installed Octopus in its
+   plugin cache. For a checkout in a custom location, such as OpenCode's
+   `~/.opencode/claude-octopus`, export `OCTOPUS_PLUGIN_ROOT` to that checkout
+   (for example `export OCTOPUS_PLUGIN_ROOT="$HOME/.opencode/claude-octopus"`).
+
+   ```bash
+   git clone https://github.com/nyldn/claude-octopus.git ~/.claude-octopus/plugin
+   ```
+
+2. Add the marketplace and install the hook-free Droid plugin:
+
+   ```bash
+   droid plugin marketplace add https://github.com/nyldn/claude-octopus.git
+   # The marketplace registers under the repository name; if you pinned or
+   # aliased it, `droid plugin marketplace list` prints the registered name.
+   droid plugin install claude-octopus@claude-octopus
+   ```
+
+Then run `/octo-setup` in Droid. See the [Factory Droid package index](adapters/factory/README.md) for the packaged commands, skills, droids, and CLI reference.
 </details>
 
 <details>

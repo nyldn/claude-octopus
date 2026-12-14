@@ -212,4 +212,7 @@ unit/test-research-fanout-static.sh	1
 unit/test-role-mapping-production-reachability.sh	1
 unit/test-tangle-run-worktree.sh	1
 unit/test-write-intent.sh	1
+unit/test-user-config-secrets.test.mjs	2
 unit/test-user-config.test.mjs	4
+unit/test-band-state.test.mjs	1
+unit/test-claude-band.test.mjs	3

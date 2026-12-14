@@ -8,7 +8,7 @@ export const manifestPaths = {
     claudeBrowse: '.claude-plugin/plugin-manifest.json',
     codex: '.codex-plugin/plugin.json',
     cursor: '.cursor-plugin/plugin.json',
-    factory: '.factory-plugin/plugin.json',
+    factory: 'adapters/factory/.factory-plugin/plugin.json',
     factoryMarket: '.factory-plugin/marketplace.json',
     copilot: '.github/plugin/plugin.json',
     copilotMarket: '.github/plugin/marketplace.json',
@@ -49,8 +49,15 @@ export function validateClaudeHooks(root, claude, codex) {
     assert.ok(!Object.hasOwn(codex, 'hooks'), 'Codex manifest must omit hooks');
     assert.equal(fs.lstatSync(path.join(root, 'hooks/hooks.json'), { throwIfNoEntry: false }),
         undefined, 'hooks/hooks.json would register duplicate Claude Code hooks');
-    assert.equal(claude.hooks, './hooks/claude-hooks.json');
-    const { hooks } = readJson(root, claude.hooks);
+    assert.deepEqual(claude.hooks, ['./hooks/claude-hooks.json', './hooks/claude-band.json']);
+    assert.deepEqual(readJson(root, claude.hooks[1]), { modules: ['./band/register.tsx'] });
+    assert.equal(claude.types, './hooks/band/types.d.ts');
+    for (const entry of [claude.types, 'hooks/band/register.tsx']) {
+        resolveHostPath(root, entry, 'file');
+        assert.ok(!fs.lstatSync(path.join(root, entry)).isSymbolicLink(), entry + ' must not be a symlink');
+    }
+    assert.match(fs.readFileSync(path.join(root, claude.types), 'utf8'), /interface PluginState\s*\{\s*octo:/);
+    const { hooks } = readJson(root, claude.hooks[0]);
     assert.ok(hooks && Object.keys(hooks).length > 0, 'Claude hook events are required');
 
     for (const [event, groups] of Object.entries(hooks)) {

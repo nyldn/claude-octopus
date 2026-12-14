@@ -90,6 +90,7 @@ OCTOPUS_OPUS_MODE	covered-by	test-execution-mechanism.sh
 OCTOPUS_OPUS_MODEL	covered-by	test-fable5-mode.sh
 OCTOPUS_REASONING_LEVEL	covered-by	test-sonnet-55-routing.sh
 OCTOPUS_OVERSIZE_STRATEGY	covered-by	test-dispatch-oversize.sh
+OCTOPUS_PLUGIN_ROOT	covered-by	test-setup-first-success.sh
 OCTOPUS_PREFLIGHT_CONTEXT_BUDGET_ADDITIVE	covered-by	test-context-budget.sh
 OCTOPUS_PREFLIGHT_CONTEXT_BUDGET_RATIO	covered-by	test-context-budget.sh
 OCTOPUS_PREFLIGHT_PROBE	covered-by	test-provider-readiness-contract.sh

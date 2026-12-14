@@ -19,7 +19,7 @@
     "research",
     "debugging"
   ],
-  "skills": "./skills/",
+  "skills": "./portable-skills/",
   "agents": "./agents/",
   "commands": "./.cursor-plugin/commands/"
 }
