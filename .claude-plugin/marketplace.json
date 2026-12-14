@@ -6,7 +6,7 @@
   },
   "metadata": {
     "description": "nyldn plugins for Claude Code workflows.",
-    "version": "11.35.0"
+    "version": "11.36.0"
   },
   "plugins": [
     {
@@ -15,8 +15,8 @@
         "source": "url",
         "url": "https://github.com/nyldn/claude-octopus.git"
       },
-      "description": "v11.35.0 - Add rule-file setup for nine agent hosts and preserve Factory evidence when writes fail. 31 personas, 56 commands, 64 skills. Run /octo:setup.",
-      "version": "11.35.0",
+      "description": "v11.36.0 - Native Claude Code userConfig with keychain secrets, read-only Mod status band, JSON-safe statusline migration, Cursor and Factory Droid portable packaging, and 2026-12-14 model catalog refresh. 31 personas, 56 commands, 64 skills. Run /octo:setup.",
+      "version": "11.36.0",
       "author": {
         "name": "nyldn",
         "url": "https://github.com/nyldn"

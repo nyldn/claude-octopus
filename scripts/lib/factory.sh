@@ -536,7 +536,7 @@ factory_run() {
     echo ""
     echo -e "${YELLOW}[2/7]${NC} Generating test scenarios from spec..."
     local scenarios
-    scenarios=$(generate_factory_scenarios "$archived_spec" "$run_dir")
+    scenarios=$(generate_factory_scenarios "$archived_spec" "$run_dir" "$spec_content")
     if [[ $? -ne 0 || -z "$scenarios" ]]; then
         log ERROR "Scenario generation failed"
         return 1

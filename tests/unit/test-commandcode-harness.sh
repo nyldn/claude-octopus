@@ -177,8 +177,8 @@ fi
 test_case "the CLI does not outlive a killed helper"
 # A CLI reparented to a PID 1 that never reaps stays as a zombie; that is gone too.
 cli_gone() {
-    kill -0 "$1" 2>/dev/null || return 0
-    [[ "$(ps -o stat= -p "$1" 2>/dev/null)" == Z* ]]
+    # The parent can reap the process while ps is starting.
+    [[ "$(ps -o stat= -p "$1" 2>/dev/null)" == Z* ]] || ! kill -0 "$1" 2>/dev/null
 }
 rm -f "$MOCK_PID_FILE"
 export MOCK_EVENT_GAP=20
