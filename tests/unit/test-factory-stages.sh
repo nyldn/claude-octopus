@@ -13,10 +13,15 @@ test_suite "Supervised Factory stages"
 PROJECT_ROOT="$TEST_TMP_DIR/source"
 OCTOPUS_FACTORY_SATISFACTION_TARGET=0.90
 mkdir -p "$PROJECT_ROOT/config"
+# Fixture Git commands must use the new repository, even when the caller
+# selected a different repository or index through the environment.
+unset GIT_DIR GIT_COMMON_DIR GIT_WORK_TREE GIT_INDEX_FILE \
+    GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_PREFIX
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 git -C "$PROJECT_ROOT" init -q
 printf 'tracked settings\n' > "$PROJECT_ROOT/config/settings.json"
-git -C "$PROJECT_ROOT" add config/settings.json
+printf 'tracked leaf\n' > "$PROJECT_ROOT/leaf"
+git -C "$PROJECT_ROOT" add config/settings.json leaf
 git -C "$PROJECT_ROOT" -c user.name=Tester -c user.email=test@example.invalid commit -qm initial
 base=$(git -C "$PROJECT_ROOT" rev-parse HEAD)
 spec="$TEST_TMP_DIR/spec.md"
@@ -221,6 +226,25 @@ if (
 else test_fail "an unstaged replacement was refused or missing from the checkout identity"; fi
 rm -- "$PROJECT_ROOT/config"
 git -C "$PROJECT_ROOT" restore -- config/settings.json
+
+test_case "evaluation binds an unstaged directory replacing a tracked file"
+if (
+    cd "$PROJECT_ROOT" || exit 1
+    rm -- leaf && mkdir -- leaf &&
+        printf 'replacement child\n' > leaf/settings.json || exit 1
+    before=$(checkout_identity) || exit 1
+    evaluate file-replacement &&
+        jq -e --arg fingerprint "$before" '
+            .checkout.fingerprint == $fingerprint and
+            (.checkout.changedFiles | index("leaf") != null and index("leaf/settings.json") != null)
+        ' "$TEST_TMP_DIR/file-replacement/evaluation.json" >/dev/null &&
+        printf 'updated child\n' > leaf/settings.json &&
+        after=$(checkout_identity) && [[ "$before" != "$after" ]]
+); then test_pass
+else test_fail "an unstaged replacement was refused or missing from the checkout identity"; fi
+rm -- "$PROJECT_ROOT/leaf/settings.json"
+rmdir -- "$PROJECT_ROOT/leaf"
+git -C "$PROJECT_ROOT" restore -- leaf
 
 test_case "stale commits, digests and changed files stop before provider use"
 count=$(wc -l < "$TEST_TMP_DIR/calls")
