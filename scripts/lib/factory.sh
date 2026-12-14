@@ -4,6 +4,10 @@
 # Functions: factory_run, split_holdout_scenarios, run_holdout_tests
 # ═══════════════════════════════════════════════════════════════════════════════
 
+if ! declare -F _factory_routes >/dev/null; then
+    source "$(dirname "${BASH_SOURCE[0]}")/factory-spec.sh" || return 1
+fi
+
 split_holdout_scenarios() {
     local scenarios_file="$1"
     local run_dir="$2"
@@ -283,7 +287,7 @@ $criteria"
             log ERROR "Cannot continue holdout evaluation without the saved Factory specification matching the original snapshot: $run_dir/spec.md"
             return 1
         fi
-        if [[ "$status" == 65 || "$status" == 74 ]]; then return 1; fi
+        if [[ "$status" == 74 ]]; then return 1; fi
         if [[ "$eval_result" == *[![:space:]]* ]]; then
             break
         fi

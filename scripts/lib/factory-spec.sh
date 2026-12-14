@@ -14,8 +14,8 @@
 if ! declare -F octopus_execution_profile_provider >/dev/null; then
     source "$(dirname "${BASH_SOURCE[0]}")/execution-profile.sh"
 fi
-if ! declare -F octo_provider_review_mode >/dev/null; then
-    source "$(dirname "${BASH_SOURCE[0]}")/provider-registry.sh"
+if ! declare -F octo_fallback_spec_allowed >/dev/null; then
+    source "$(dirname "${BASH_SOURCE[0]}")/fallback-chain.sh" || return 1
 fi
 
 # Populate the caller's local factory_agents array. Only the original scenario
@@ -33,7 +33,12 @@ _factory_routes() {
     primary=$(octopus_execution_profile_provider factory "$operation" "$role" "$1") || return 1
     if [[ -z "$explicit" ]]; then
         model=$(octopus_profile_model factory "$role")
-        primary+="${model:+:$model}"
+        if [[ -n "$model" ]]; then
+            local provider
+            provider=$(octo_provider_canonical "$primary") || return 1
+            model=$(resolve_octopus_model "$provider" "$primary" factory "$role" route-model "$model") || return 1
+            primary+=":$model"
+        fi
     fi
     primary=$(octo_fallback_canonical_agent_spec "$primary") || {
         log ERROR "Invalid Factory route for $operation" >&2
@@ -57,6 +62,10 @@ _factory_routes() {
 
 _factory_dispatch() {
     local agent="$1" prompt="$2" timeout="$3" role="$4" context="${5:-}"
+    if ! octo_fallback_spec_allowed "$agent"; then
+        log WARN "Factory $role skipped $agent (excluded by provider allowlist)" >&2
+        return 1
+    fi
     # The dispatch layer also uses this mode when constructing the command
     # and recording the tool policy. Resolve it separately for every attempt.
     local _octo_dispatch_mode evidence
@@ -332,7 +341,8 @@ Generate scenarios that are specific enough to evaluate against an implementatio
         if [[ "$provider" == claude ]]; then timeout=${TIMEOUT:-300}; fi
         status=0
         provider_scenarios=$(_factory_dispatch "$provider" "$scenario_prompt" "$timeout" qa-engineer) || status=$?
-        if [[ "$status" == 65 || "$status" == 74 ]]; then return 1; fi
+        # A capped reply invalidates only this attempt. A persistence failure stops the run.
+        if [[ "$status" == 74 ]]; then return 1; fi
         if [[ "$status" == 0 && "$provider_scenarios" == *[![:space:]]* ]]; then
             if [[ -n "$scenarios" ]]; then
                 scenarios+=$'\n\n## Additional Scenarios (Cross-Provider)\n\n'

@@ -335,7 +335,7 @@ for pipeline_case in single unstructured malformed-heading shallow-heading-no-id
             format_review_scorecard() { :; }
             write_structured_decision() { :; }
             octopus_complete() { :; }
-            octo_provider_allowed() { return 1; }
+            OCTO_ALLOWED_PROVIDERS=codex
             run_agent_sync() {
                 if [[ "$5" == ink ]]; then
                     if [[ "$pipeline_case" == ink-review-unavailable ]]; then return 42; fi

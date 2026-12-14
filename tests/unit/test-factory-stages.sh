@@ -141,21 +141,23 @@ if (
 ); then test_pass
 else test_fail "Codex could not complete supervised scoring"; fi
 
-test_case "Factory routes roles and phases, honors explicit pins and supplies the patch to text judges"
+test_case "Factory honors model pins, skips excluded fallbacks and supplies the patch to text judges"
 if (
     fixture=routing
     prepared="$TEST_TMP_DIR/routed"
     OCTOPUS_COMMANDCODE_PERMISSION_MODE=yolo
     cat > "$OCTOPUS_PROVIDERS_CONFIG" <<'JSON'
 {"routing":{"phases":{"factory":"commandcode:deepseek/deepseek-v4-pro"},
-            "roles":{"spec-quality-analyst":{"provider":"openrouter","model":"openai/gpt-5.4"}},
-            "fallbackChains":{"factory":[{"provider":"claude"},{"provider":"codex"}]}}}
+            "roles":{"spec-quality-analyst":{"provider":"openrouter","model":"openai/gpt-5.3"}},
+            "fallbackChains":{"factory":[{"provider":"openai-compatible","model":"fixture-model"},
+                                         {"provider":"claude"},{"provider":"codex"}]}}}
 JSON
-    prepare --ci || exit 1
+    OCTOPUS_OPENROUTER_MODEL=openai/gpt-5.4 prepare --ci || exit 1
     digest=$(preparation_digest) || exit 1
     git -C "$PROJECT_ROOT" add test.txt
     OCTOPUS_FACTORY_AGENT=commandcode OCTOPUS_FACTORY_HOLDOUT_AGENT=openrouter:openai/gpt-5.4 \
-        OCTOPUS_FACTORY_SATISFACTION_AGENT=claude evaluate routed-eval || exit 1
+        OCTOPUS_FACTORY_SATISFACTION_AGENT=claude OCTO_ALLOWED_PROVIDERS=openrouter,claude,codex \
+        evaluate routed-eval || exit 1
     [[ "$OCTOPUS_COMMANDCODE_PERMISSION_MODE" == yolo ]] || exit 1
     diff -u - "$TEST_TMP_DIR/routes" <<'EXPECTED'
 spec-quality-analyst openrouter:openai/gpt-5.4

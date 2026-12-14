@@ -169,7 +169,7 @@ def main(operation, location, *args):
                 "Stage new files before using a text-only evaluator")
         options = ("--no-ext-diff", "--no-textconv", "--no-relative", "--no-color", "--no-renames")
         patch = git("diff", *options, "--binary", base, "--")
-        require(patch and len(patch) < 65536 and b"\nGIT binary patch\n" not in patch,
+        require(patch and len(patch) < 65536 and b"\0" not in patch and b"\nGIT binary patch\n" not in patch,
                 "Text-only evaluation requires a nonempty text diff below 64 KiB")
         print(patch.decode())
         return
