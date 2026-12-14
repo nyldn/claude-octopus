@@ -257,8 +257,6 @@ BEGIN {
     first_marker = first_marker_end ? substr(line, first_marker_end - 1, 1) : ""
     first_content = first_marker_end
     while (first_content && substr(line, first_content, 1) ~ /[[:blank:]]/) first_content++
-    sibling = enclosing_depth < list_depth && first_marker != "" &&
-        first_marker == list_markers[enclosing_depth + 1]
     # A new list cannot interrupt a paragraph with an empty item or an ordered start other than one.
     can_interrupt = first_marker_end && first_content <= line_length &&
         (first_marker ~ /[-+*]/ || substr(line, 1, first_marker_end - 2) + 0 == 1)
@@ -266,8 +264,9 @@ BEGIN {
     if (quote_paragraph && line !~ /^>/ && !first_marker_end && thematic > 1 &&
         !atx_heading(line) && fence_marker(line) == "" && html_block_end(line, 1) == "") next
     if (line !~ /^>/) clear_quote()
-    # An outdented paragraph continuation can still belong to its list item.
-    if (paragraph && enclosing_depth < list_depth && !sibling && !can_interrupt &&
+    # A list marker after an outdent belongs to the matched container, even
+    # when its start number or empty content could not interrupt a paragraph.
+    if (paragraph && enclosing_depth < list_depth && !first_marker_end &&
         thematic > 1 && !atx_heading(line) && fence_marker(line) == "" &&
         line !~ /^>/ && html_block_end(line, paragraph) == "") next
 
@@ -290,7 +289,7 @@ BEGIN {
         while (substr(line, content_start, 1) ~ /[[:blank:]]/) content_start++
         marker_column = content_indent + marker_end - position
         content_indent = indentation_columns(line, marker_end, content_start, marker_column)
-        list_markers[++list_depth] = substr(line, marker_end - 1, 1)
+        list_depth++
         paragraph = 0
         if (content_start > line_length || content_indent - marker_column > 4) {
             list_indents[list_depth] = marker_column + 1
