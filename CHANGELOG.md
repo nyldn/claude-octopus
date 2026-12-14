@@ -2,6 +2,76 @@
 
 ## [Unreleased]
 
+## [11.35.0] - 2026-12-13
+
+### Added
+
+- `octopus adapt` can install and refresh Octopus rules for Windsurf, Cline,
+  Antigravity, Goose, Kiro, Zed, Amp, Junie, and Jules. `octopus doctor --host`
+  reports when those rules need refreshing. Goose and Amp user rules follow
+  an absolute `XDG_CONFIG_HOME` when set. ([#1671](https://github.com/nyldn/claude-octopus/pull/1671))
+
+### Fixed
+
+- Factory preserves an existing report if a replacement cannot be written. It
+  publishes satisfaction scorecards atomically and retires the previous attempt's
+  score before remediation. ([#1673](https://github.com/nyldn/claude-octopus/pull/1673),
+  [#1666](https://github.com/nyldn/claude-octopus/pull/1666),
+  [#1304](https://github.com/nyldn/claude-octopus/issues/1304))
+- Factory publishes generated test scenarios only after the full scenario file
+  has been saved successfully. ([#1675](https://github.com/nyldn/claude-octopus/pull/1675))
+- Factory validates a holdout evaluation before publishing its results. Rejected
+  replies remain available for diagnosis, and failed writes preserve the prior
+  evidence. ([#1670](https://github.com/nyldn/claude-octopus/pull/1670))
+
+## [11.34.0] - 2026-12-13
+
+### Changed
+
+- Claude Code hooks drop from 42 entries to 11 entries across 10 events, so
+  dormant sessions start fewer processes.
+  ([#1655](https://github.com/nyldn/claude-octopus/pull/1655), [#1656](https://github.com/nyldn/claude-octopus/pull/1656), [#1662](https://github.com/nyldn/claude-octopus/pull/1662), [#1667](https://github.com/nyldn/claude-octopus/pull/1667))
+- PreToolUse Bash guards (direct CLI enforcement, careful safety gates,
+  scheduler safety, and `orchestrate.sh` routing checks) run in one isolated
+  `hooks/guard.sh` entry that blocks on failure. Freeze mode runs in the same
+  entry to guard `Edit` and `Write` calls. Session, prompt, post-tool, and
+  subagent dispatchers run separately.
+  ([#1655](https://github.com/nyldn/claude-octopus/pull/1655))
+- `PostCompact` recovery now runs inside `SessionStart` with `source=compact`.
+  ([#1667](https://github.com/nyldn/claude-octopus/pull/1667))
+- Commands have four tiers in `config/command-compatibility.json` schema 2:
+  12 Core, 19 Supported, 18 Advanced and 7 Deprecated. Prompt aliases come from
+  the same file. Deprecated commands still run, show their replacement, and are
+  scheduled for removal in `v11.36.0`.
+  ([#1668](https://github.com/nyldn/claude-octopus/pull/1668))
+- Skills have three tiers in `config/skill-tiers.json`: 12 public standalone
+  skills, 27 skills that back `/octo:*` commands, and 25 internal helper skills.
+  `octopus guide --skills` lists only the 12 public skills, while
+  `octopus guide --all-skills` and the MCP `octopus_list_skills` tool list all
+  64 registered skills so workflows and explicit invocations stay intact.
+  `scripts/validate-plugin-assembly.py` checks that every registered skill has
+  exactly one tier.
+
+### Removed
+
+- Six unregistered gate scripts. ([#1652](https://github.com/nyldn/claude-octopus/pull/1652))
+- Write-only and duplicate hooks, including the `PermissionDenied` log that
+  wrote `~/.claude-octopus/denied-commands.log`.
+  ([#1667](https://github.com/nyldn/claude-octopus/pull/1667))
+
+### Added
+
+- Golden-input hook parity corpus and runner. ([#1653](https://github.com/nyldn/claude-octopus/pull/1653))
+- Adapter registry `config/adapters.json` and host-neutral instructions in
+  `portable/OCTOPUS.md`. ([#1657](https://github.com/nyldn/claude-octopus/pull/1657))
+- `octopus root`, `octopus adapt` and `octopus doctor --host`. ([#1659](https://github.com/nyldn/claude-octopus/pull/1659))
+- Generated host-neutral skills in `portable-skills/`, checked by the assembly
+  validator. ([#1661](https://github.com/nyldn/claude-octopus/pull/1661))
+- Static Tier 2 manifests with no hooks for Copilot CLI, Gemini and Qwen,
+  Devin, and Pi. ([#1664](https://github.com/nyldn/claude-octopus/pull/1664))
+- OpenCode and Kilo support through `opencode.json` and
+  `octopus adapt opencode`. ([#1669](https://github.com/nyldn/claude-octopus/pull/1669))
+
 ## [11.33.6] - 2026-12-11
 
 ### Fixed

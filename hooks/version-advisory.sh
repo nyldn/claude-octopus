@@ -34,21 +34,6 @@ STATE_FILE="${STATE_DIR}/state.json"
 SETUP_MARKER="${STATE_DIR}/.setup-complete"
 PLUGIN_MANIFEST="${CLAUDE_PLUGIN_ROOT:-}/.claude-plugin/plugin.json"
 
-# Progressive feature disclosure (scripts/lib/features.sh). Sourced defensively:
-# this hook must never block or noisily fail a session, so a missing library just
-# means the advisory keeps its pre-existing one-line form.
-_HOOK_DIR="$(cd -P "$(dirname -- "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)" || _HOOK_DIR=""
-for _feat_lib in \
-    "${CLAUDE_PLUGIN_ROOT:-}/scripts/lib/features.sh" \
-    "${_HOOK_DIR}/../scripts/lib/features.sh"
-do
-    if [[ -n "$_feat_lib" && -f "$_feat_lib" ]]; then
-        # shellcheck source=../scripts/lib/features.sh
-        source "$_feat_lib" 2>/dev/null || true
-        break
-    fi
-done
-
 # Silent exit on missing prereqs — never block session start
 [[ ! -f "$PLUGIN_MANIFEST" ]] && exit 0
 command -v jq >/dev/null 2>&1 || exit 0
@@ -79,6 +64,20 @@ if [[ -z "$LAST_SEEN" ]]; then
         && mv "$TMP" "$STATE_FILE"
     exit 0
 fi
+
+# Progressive feature disclosure (scripts/lib/features.sh) — load lazily only
+# after confirming an actual version jump so steady-state sessions pay zero cost.
+_HOOK_DIR="$(cd -P "$(dirname -- "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)" || _HOOK_DIR=""
+for _feat_lib in \
+    "${CLAUDE_PLUGIN_ROOT:-}/scripts/lib/features.sh" \
+    "${_HOOK_DIR}/../scripts/lib/features.sh"
+do
+    if [[ -n "$_feat_lib" && -f "$_feat_lib" ]]; then
+        # shellcheck source=../scripts/lib/features.sh
+        source "$_feat_lib" 2>/dev/null || true
+        break
+    fi
+done
 
 # Seed the disclosure watermark from the version the user is coming FROM, not the
 # one they are moving to. Seeding from CURRENT_VERSION would place every feature

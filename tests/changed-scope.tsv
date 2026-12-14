@@ -14,13 +14,13 @@ scripts/lib/run-contract.sh	tests/unit/test-run-contract-v10.sh tests/unit/test-
 scripts/lib/consultative-advisors.sh	tests/unit/test-consultative-host-identity.sh tests/unit/test-consultative-advisor-launch.sh tests/unit/test-preflight-roster.sh tests/unit/test-agy-provider.sh tests/unit/test-host-shell-bash-blocks.sh
 scripts/lib/claude-native.sh	tests/unit/test-claude-native-integrations.sh tests/unit/test-sonnet-55-routing.sh tests/unit/test-refinement-judge.sh
 evals/*	tests/unit/test-claude-native-integrations.sh tests/smoke/test-packaging-integrity.sh
-scripts/lib/doctor.sh	tests/unit/test-doctor-v10.sh tests/unit/test-pid-ledger-python.sh tests/unit/test-agy-provider.sh tests/unit/test-windows-doctor-compat.sh tests/unit/test-doctor-early-dispatch.sh
-scripts/doctor.sh	tests/unit/test-doctor-early-dispatch.sh tests/unit/test-doctor-v10.sh tests/unit/test-skill-doctor-stable-link.sh tests/unit/test-windows-doctor-compat.sh
+scripts/lib/doctor.sh	tests/unit/test-doctor-v10.sh tests/unit/test-pid-ledger-python.sh tests/unit/test-agy-provider.sh tests/unit/test-windows-doctor-compat.sh tests/unit/test-doctor-early-dispatch.sh tests/unit/test-octopus-adapt.test.mjs tests/unit/test-rule-copies.test.mjs
+scripts/doctor.sh	tests/unit/test-doctor-early-dispatch.sh tests/unit/test-doctor-v10.sh tests/unit/test-skill-doctor-stable-link.sh tests/unit/test-windows-doctor-compat.sh tests/unit/test-octopus-adapt.test.mjs
 scripts/lib/pid-ledger.sh	tests/unit/test-pid-ledger-python.sh tests/unit/test-process-control.sh tests/unit/test-orchestrator-review-regressions.sh tests/unit/test-tangle-cancellation-cleanup.sh
 scripts/helpers/pid-ledger.py	tests/unit/test-pid-ledger-python.sh tests/unit/test-process-control.sh tests/unit/test-orchestrator-review-regressions.sh tests/unit/test-tangle-cancellation-cleanup.sh
 scripts/helpers/process_control.py	tests/unit/test-pid-ledger-python.sh tests/unit/test-process-control.sh tests/unit/test-orchestrator-review-regressions.sh tests/unit/test-tangle-cancellation-cleanup.sh
 scripts/helpers/output-claim.py	tests/unit/test-parallel-aggregation-scope.sh
-scripts/lib/host-runtime.sh	tests/unit/test-host-runtime-detection.sh tests/unit/test-council-roster-and-providers.sh tests/unit/test-install-readiness.sh tests/unit/test-plugin-update-health.sh tests/unit/test-doctor-v10.sh
+scripts/lib/host-runtime.sh	tests/unit/test-host-runtime-detection.sh tests/unit/test-council-roster-and-providers.sh tests/unit/test-install-readiness.sh tests/unit/test-plugin-update-health.sh tests/unit/test-doctor-v10.sh tests/unit/test-octopus-adapt.test.mjs
 scripts/lib/lifecycle.sh	tests/unit/test-install-readiness.sh tests/unit/test-doctor-v10.sh tests/unit/test-host-runtime-detection.sh tests/unit/test-install-root-safety.sh
 scripts/lib/install-root.sh	tests/unit/test-install-root-safety.sh tests/unit/test-install-readiness.sh
 scripts/lib/plugin-root.sh	tests/unit/test-install-root-safety.sh tests/unit/test-stable-root-self-heal.sh
@@ -36,7 +36,7 @@ scripts/profile.sh	tests/unit/test-install-readiness.sh
 hooks/context-reinforcement.sh	tests/unit/test-install-readiness.sh tests/unit/test-explicit-activation.sh tests/unit/test-hook-golden-parity.test.mjs
 hooks/post-tool-dispatch.sh	tests/unit/test-install-readiness.sh tests/unit/test-post-tool-dispatch.sh tests/unit/test-hook-golden-parity.test.mjs
 hooks/session-start-memory.sh	tests/unit/test-install-readiness.sh tests/unit/test-setup-first-success.sh tests/unit/test-hook-golden-parity.test.mjs
-bin/octopus	tests/unit/test-command-discovery.sh tests/unit/test-install-readiness.sh tests/smoke/test-packaging-integrity.sh
+bin/octopus	tests/unit/test-command-discovery.sh tests/unit/test-install-readiness.sh tests/smoke/test-packaging-integrity.sh tests/unit/test-octopus-adapt.test.mjs
 scripts/helpers/check-providers.sh	tests/unit/test-provider-readiness-contract.sh tests/unit/test-provider-auth-validity.sh tests/unit/test-provider-availability-parity.sh tests/unit/test-agy-provider.sh tests/unit/test-provider-registry.sh
 scripts/helpers/audit-provider-contracts.sh	tests/unit/test-provider-registry.sh
 scripts/helpers/preflight.sh	tests/unit/test-provider-readiness-contract.sh tests/smoke/test-preflight-json.sh tests/unit/test-agy-provider.sh
@@ -131,9 +131,13 @@ Makefile	@full
 .codex-plugin/*	tests/smoke/test-packaging-integrity.sh tests/unit/test-readme-release-sync.sh tests/unit/test-host-manifests.test.mjs tests/unit/test-host-install-boundaries.test.mjs tests/unit/test-adapter-manifests.test.mjs
 .cursor-plugin/*	tests/smoke/test-packaging-integrity.sh tests/unit/test-readme-release-sync.sh tests/unit/test-argument-placeholder-safety.sh tests/unit/test-host-shell-bash-blocks.sh tests/unit/test-host-manifests.test.mjs tests/unit/test-host-install-boundaries.test.mjs tests/unit/test-adapter-manifests.test.mjs
 .factory-plugin/*	tests/smoke/test-packaging-integrity.sh tests/unit/test-readme-release-sync.sh tests/unit/test-host-manifests.test.mjs tests/unit/test-host-install-boundaries.test.mjs tests/unit/test-adapter-manifests.test.mjs
+.github/plugin/*	tests/smoke/test-packaging-integrity.sh tests/unit/test-readme-release-sync.sh tests/unit/test-host-manifests.test.mjs tests/unit/test-host-install-boundaries.test.mjs tests/unit/test-adapter-manifests.test.mjs
+adapters/*	tests/smoke/test-packaging-integrity.sh tests/unit/test-readme-release-sync.sh tests/unit/test-host-manifests.test.mjs tests/unit/test-host-install-boundaries.test.mjs tests/unit/test-adapter-manifests.test.mjs
+portable-skills/*	tests/unit/test-adapter-manifests.test.mjs tests/unit/test-portable-budget.test.mjs tests/smoke/test-packaging-integrity.sh
 package.json	tests/smoke/test-packaging-integrity.sh tests/unit/test-readme-release-sync.sh tests/unit/test-host-manifests.test.mjs tests/unit/test-adapter-manifests.test.mjs
-config/adapters.json	tests/unit/test-adapter-manifests.test.mjs tests/unit/test-host-manifests.test.mjs
-portable/OCTOPUS.md	tests/unit/test-adapter-manifests.test.mjs
+config/adapters.json	tests/unit/test-adapter-manifests.test.mjs tests/unit/test-host-manifests.test.mjs tests/unit/test-octopus-adapt.test.mjs tests/unit/test-rule-copies.test.mjs
+portable/OCTOPUS.md	tests/unit/test-adapter-manifests.test.mjs tests/unit/test-octopus-adapt.test.mjs tests/unit/test-rule-copies.test.mjs tests/unit/test-portable-budget.test.mjs
+scripts/adapt.mjs	tests/unit/test-octopus-adapt.test.mjs tests/unit/test-rule-copies.test.mjs tests/unit/test-portable-budget.test.mjs tests/smoke/test-packaging-integrity.sh
 scripts/generate-compatibility-table.mjs	tests/unit/test-adapter-manifests.test.mjs
 RELEASING.md	tests/unit/test-readme-release-sync.sh
 THIRD_PARTY_NOTICES.md	tests/smoke/test-packaging-integrity.sh

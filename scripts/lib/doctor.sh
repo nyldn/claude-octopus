@@ -643,7 +643,7 @@ doctor_check_config() {
             if [[ "$SUPPORTS_STOP_FAILURE_HOOK" != "true" ]]; then
                 doctor_add "flag-stop-failure" "config" "warn" \
                     "SUPPORTS_STOP_FAILURE_HOOK is false on CC v${cc_ver}" \
-                    "Expected true for v2.1.78+; StopFailure hook enables API error telemetry"
+                    "Expected true for v2.1.78+; host capability detection may have failed"
             fi
             if [[ -z "${CLAUDE_PLUGIN_DATA:-}" ]]; then
                 doctor_add "plugin-data-dir" "config" "info" \
@@ -657,7 +657,7 @@ doctor_check_config() {
             if [[ "$SUPPORTS_CWD_CHANGED_HOOK" != "true" ]]; then
                 doctor_add "flag-cwd-changed" "config" "warn" \
                     "SUPPORTS_CWD_CHANGED_HOOK is false on CC v${cc_ver}" \
-                    "Expected true for v2.1.83+; CwdChanged enables automatic context re-detection"
+                    "Expected true for v2.1.83+; host capability detection may have failed"
             fi
         fi
     fi
@@ -1273,8 +1273,8 @@ doctor_check_skills() {
 
     if [[ "$SUPPORTS_POST_COMPACT_HOOK" == "true" ]]; then
         doctor_add "post-compact-hook" "skills" "pass" \
-            "CC v2.1.76 PostCompact hook active — workflow context recovers after compaction" \
-            "Pre-compact state is re-injected automatically via PostCompact hook"
+            "Post-compaction recovery active via SessionStart(source=compact)" \
+            "Pre-compact state is re-injected automatically after compaction via session-start-dispatch.sh"
     fi
 
     if [[ "$SUPPORTS_BARE_FLAG" == "true" ]]; then
@@ -1367,8 +1367,8 @@ doctor_check_skills() {
 
     if [[ "$SUPPORTS_ELICITATION_HOOKS" == "true" ]]; then
         doctor_add "elicitation-hooks" "skills" "pass" \
-            "CC v2.1.76 Elicitation/ElicitationResult hooks active" \
-            "MCP servers can request structured user input mid-task; events logged to ~/.claude-octopus/logs/elicitation.log"
+            "CC v2.1.76 MCP Elicitation capability supported" \
+            "MCP servers can request structured user input mid-task (write-only elicitation log hook pruned)"
     fi
 
     if [[ "$SUPPORTS_SESSION_ID_HEADER" == "true" ]]; then
@@ -2045,13 +2045,14 @@ doctor_output_json() {
 
 doctor_usage() {
     cat <<'EOF'
-Usage: octopus doctor [CATEGORY] [--verbose] [--json] [--live]
+Usage: octopus doctor [CATEGORY] [--host <host>] [--verbose] [--json] [--live]
 
 Categories:
   providers companions auth config updates state smoke hooks scheduler
   skills conflicts agents recurrence cache installation
 
 Options:
+  --host <host>  Inspect adapter readiness for a specific host (e.g. claude-code, codex, cursor, windsurf)
   -v, --verbose  Include details for passing checks
   --json         Emit the Doctor 2.0 JSON contract
   --live         Run bounded live provider probes (also enables verbose output)
@@ -2059,9 +2060,53 @@ Options:
 EOF
 }
 
+doctor_check_host_adapter() {
+    local requested_host="$1"
+    local self_root="${PLUGIN_DIR:-$(CDPATH='' cd -P -- "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)}"
+    local plugin_root="$self_root"
+    local _hr_lib="${_doctor_lib_dir:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}/host-runtime.sh"
+    if ! declare -f octo_resolve_plugin_root >/dev/null 2>&1 && [[ -r "$_hr_lib" ]]; then
+        # shellcheck source=host-runtime.sh
+        source "$_hr_lib" 2>/dev/null || true
+    fi
+    if declare -f octo_resolve_plugin_root >/dev/null 2>&1; then
+        plugin_root="$(octo_resolve_plugin_root "$self_root" || printf '%s' "$self_root")"
+    fi
+    local adapt_script="${self_root}/scripts/adapt.mjs"
+    if [[ -f "${plugin_root}/scripts/adapt.mjs" ]]; then
+        adapt_script="${plugin_root}/scripts/adapt.mjs"
+    fi
+
+    if [[ ! -f "$adapt_script" ]]; then
+        doctor_add "host-adapter-registry" "installation" "fail" \
+            "Adapter inspection script missing" "Expected ${adapt_script}"
+        return 0
+    fi
+    if ! command -v node >/dev/null 2>&1; then
+        doctor_add "host-adapter-registry" "installation" "fail" \
+            "Node.js is required for --host diagnostics" "Install Node.js >=20 and re-run octopus doctor --host ${requested_host}"
+        return 0
+    fi
+
+    local raw_checks="" rc=0
+    raw_checks="$(node "$adapt_script" --root "$plugin_root" --doctor-host "$requested_host" --project-dir "${OCTOPUS_STATE_PROJECT_ROOT:-$PWD}" --tsv 2>&1)" || rc=$?
+    if [[ "$rc" -ne 0 || -z "$raw_checks" ]]; then
+        doctor_add "host-adapter-registry" "installation" "fail" \
+            "Host adapter check failed for '${requested_host}'" "${raw_checks:-exit $rc}"
+        return 0
+    fi
+
+    local c_name c_cat c_status c_msg c_detail
+    while IFS=$'\t' read -r c_name c_cat c_status c_msg c_detail; do
+        [[ -n "$c_name" ]] || continue
+        doctor_add "$c_name" "$c_cat" "$c_status" "$c_msg" "$c_detail"
+    done <<< "$raw_checks"
+}
+
 # --- Main Doctor Runner ---
 do_doctor() {
     local category_filter=""
+    local host_filter=""
     local verbose=false
     local json_output=false
     local DOCTOR_LIVE_PROBE=false
@@ -2076,6 +2121,23 @@ do_doctor() {
             --verbose|-v) verbose=true ;;
             --json) json_output=true ;;
             --live) DOCTOR_LIVE_PROBE=true; verbose=true ;;
+            --host)
+                shift
+                if [[ $# -eq 0 || -z "${1:-}" || "${1:-}" == -* ]]; then
+                    printf 'Missing value for --host\n' >&2
+                    doctor_usage >&2
+                    return 2
+                fi
+                host_filter="$1"
+                ;;
+            --host=*)
+                host_filter="${1#--host=}"
+                if [[ -z "$host_filter" ]]; then
+                    printf 'Missing value for --host\n' >&2
+                    doctor_usage >&2
+                    return 2
+                fi
+                ;;
             --help|-h) doctor_usage; return 0 ;;
             -*)
                 printf 'Unknown doctor option: %s\n' "$1" >&2
@@ -2102,6 +2164,26 @@ do_doctor() {
         shift
     done
 
+    local raw_host_filter=""
+    if [[ -n "$host_filter" ]]; then
+        raw_host_filter="$host_filter"
+        local _hr_lib="${_doctor_lib_dir:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}/host-runtime.sh"
+        if ! declare -f octo_normalize_host_id >/dev/null 2>&1 && [[ -r "$_hr_lib" ]]; then
+            # shellcheck source=host-runtime.sh
+            source "$_hr_lib" 2>/dev/null || true
+        fi
+        local _norm_host=""
+        if declare -f octo_normalize_host_id >/dev/null 2>&1; then
+            _norm_host="$(octo_normalize_host_id "$host_filter" || true)"
+        fi
+        if [[ -z "$_norm_host" ]]; then
+            printf 'Unknown doctor host: %s\n' "$host_filter" >&2
+            printf 'Run "octopus adapt --list" to see supported hosts.\n' >&2
+            return 2
+        fi
+        host_filter="$_norm_host"
+    fi
+
     # Reset results
     DOCTOR_RESULTS_NAME=()
     DOCTOR_RESULTS_CAT=()
@@ -2113,7 +2195,7 @@ do_doctor() {
     DOCTOR_PROVIDER_READINESS_KIND=""
 
     # Only these categories consume host version or capability flags.
-    if [[ "${DOCTOR_DETECT_HOST_VERSION:-false}" == "true" &&
+    if [[ ( -z "$host_filter" || -n "$category_filter" ) && "${DOCTOR_DETECT_HOST_VERSION:-false}" == "true" &&
           ( -z "$category_filter" || "$category_filter" == config ||
             "$category_filter" == smoke || "$category_filter" == skills ||
             "$category_filter" == agents ) ]]; then
@@ -2132,13 +2214,20 @@ do_doctor() {
         fi
     fi
 
-    # Run checks (filtered if category specified)
-    local cat
-    for cat in $categories; do
-        if [[ -z "$category_filter" || "$category_filter" == "$cat" ]]; then
-            "doctor_check_${cat}"
+    # Run checks (host-focused when --host is passed without a category)
+    if [[ -n "$host_filter" ]]; then
+        doctor_check_host_adapter "${raw_host_filter:-$host_filter}"
+        if [[ -n "$category_filter" ]]; then
+            "doctor_check_${category_filter}"
         fi
-    done
+    else
+        local cat
+        for cat in $categories; do
+            if [[ -z "$category_filter" || "$category_filter" == "$cat" ]]; then
+                "doctor_check_${cat}"
+            fi
+        done
+    fi
 
     # Output
     if [[ "$json_output" == "true" ]]; then

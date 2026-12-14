@@ -52,19 +52,12 @@ esac
 # Check if orchestrate.sh was called by looking for result files
 RESULTS_DIR="${HOME}/.claude-octopus/results"
 if [[ -d "$RESULTS_DIR" ]]; then
-    # Look for result files created in the last 30 minutes
-    now=$(date +%s)
+    # Look for top-level result files modified in the last 30 minutes in one O(1) find call
     recent_results=0
-    for f in "$RESULTS_DIR"/*.md; do
-        [[ -f "$f" ]] || continue
-        if [[ "$(uname)" == "Darwin" ]]; then
-            mod=$(stat -f %m "$f" 2>/dev/null || echo 0)
-        else
-            mod=$(stat -c %Y "$f" 2>/dev/null || echo 0)
-        fi
-        age=$(( now - mod ))
-        [[ $age -lt 1800 ]] && recent_results=$((recent_results + 1))
-    done
+    _wv_found="$(find -L "$RESULTS_DIR" -maxdepth 1 -type f -name '*.md' -mmin -30 2>/dev/null || true)"
+    if [[ -n "$_wv_found" ]]; then
+        recent_results=1
+    fi
 
     if [[ $recent_results -eq 0 ]]; then
         echo "⚠️  WORKFLOW VERIFICATION: The '${workflow}' workflow ran but produced no result files."

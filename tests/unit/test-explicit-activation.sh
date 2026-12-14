@@ -203,17 +203,19 @@ PY
         test_fail "unrelated Bash command triggered safety/provider output: validator='$output' guard='$guard_output'"
     fi
 
-    test_case "quality gate is host-filtered and stale-client safe"
+    test_case "quality gate runs through consolidated post-tool-dispatch.sh and stays silent on unrelated Bash calls"
     if jq -e '
-    .hooks.PostToolUse[].hooks[]
-    | select(.command == "\"${CLAUDE_PLUGIN_ROOT}/hooks/quality-gate.sh\"")
-    | .if == "Bash(*orchestrate.sh*)"
+    (.hooks.PostToolUse | length == 1)
+    and (.hooks.PostToolUse[0].hooks | length == 1)
+    and (.hooks.PostToolUse[0].hooks[0].command == "\"${CLAUDE_PLUGIN_ROOT}/hooks/post-tool-dispatch.sh\"")
 ' "$PROJECT_ROOT/hooks/claude-hooks.json" >/dev/null 2>&1 \
+        && [[ -z "$(printf '%s\n' '{"tool_name":"Bash","tool_input":{"command":"pwd"}}' \
+        | HOME="$home_dir" CLAUDE_PLUGIN_ROOT="$PROJECT_ROOT" bash "$PROJECT_ROOT/hooks/post-tool-dispatch.sh" 2>/dev/null)" ]] \
         && [[ -z "$(printf '%s\n' '{"tool_name":"Bash","tool_input":{"command":"pwd"}}' \
         | HOME="$home_dir" CLAUDE_PLUGIN_ROOT="$PROJECT_ROOT" bash "$PROJECT_ROOT/hooks/quality-gate.sh" 2>/dev/null)" ]]; then
         test_pass
     else
-        test_fail "quality gate can still run for unrelated Bash calls"
+        test_fail "quality gate is not consolidated into post-tool-dispatch.sh or still runs for unrelated Bash calls"
     fi
 
     test_case "direct-provider guard runs through consolidated guard.sh without separate per-provider entries"
@@ -304,7 +306,8 @@ auto_router_hooks_cases() {
     run_prompt_hook() {
         local prompt="$1"
         local mode="${2:-invoke}"
-        local home_dir="$TEST_TMP_DIR/home-${RANDOM}"
+        local home_dir
+        home_dir="$(mktemp -d "$TEST_TMP_DIR/home-XXXXXX")"
         mkdir -p "$home_dir/.claude-octopus"
         printf '{"hook_event_name":"UserPromptSubmit","session_id":"test-session","cwd":"/tmp","prompt":%s}\n' \
             "$(python3 -c 'import json,sys; print(json.dumps(sys.argv[1]))' "$prompt")" |
@@ -316,7 +319,8 @@ auto_router_hooks_cases() {
 
     run_cursor_prompt_hook() {
         local prompt="$1"
-        local home_dir="$TEST_TMP_DIR/home-cursor-${RANDOM}"
+        local home_dir
+        home_dir="$(mktemp -d "$TEST_TMP_DIR/home-cursor-XXXXXX")"
         mkdir -p "$home_dir/.claude-octopus"
         printf '{"hook_event_name":"UserPromptSubmit","session_id":"test-session","cwd":"/tmp","prompt":%s}\n' \
             "$(python3 -c 'import json,sys; print(json.dumps(sys.argv[1]))' "$prompt")" |
@@ -351,6 +355,176 @@ auto_router_hooks_cases() {
         test_pass
     else
         test_fail "expected configure alias to setup, got: ${output:-<empty>}"
+    fi
+
+    test_case "resolves /octo:cost to canonical /octo:usage rather than deprecated costs"
+    output="$(run_prompt_hook "/octo:cost --format json" "off")"
+    if [[ "$output" == *'Alias resolved: /octo:cost -> /octo:usage'* ]] && [[ "$output" == *'/commands/usage.md'* ]] && [[ "$output" != *'/commands/costs.md'* ]] && [[ "$output" == *'with arguments \"--format json\"'* ]]; then
+        test_pass
+    else
+        test_fail "expected cost alias to resolve to usage with forwarded arguments, got: ${output:-<empty>}"
+    fi
+
+    test_case "treats /octo:usage directly as a registered command"
+    output="$(run_prompt_hook "/octo:usage" "off")"
+    if [[ "$output" == *'"sessionTitle":"Octopus: /octo:usage"'* ]] && [[ "$output" != *'Alias resolved'* ]] && [[ "$output" != *'Deprecation notice'* ]]; then
+        test_pass
+    else
+        test_fail "expected /octo:usage to resolve directly as a known command, got: ${output:-<empty>}"
+    fi
+
+    test_case "resolves update aliases to registered skill-doctor skill"
+    upd_ok=true
+    for upd_alias in update update-clis sys-update; do
+        output="$(run_prompt_hook "/octo:${upd_alias} providers" "off")"
+        if [[ "$output" != *"Alias resolved: /octo:${upd_alias} -> /octo:skill-doctor"* ]] || [[ "$output" != *'/skills/skill-doctor/SKILL.md'* ]]; then
+            upd_ok=false
+            test_fail "expected ${upd_alias} alias to resolve to skill-doctor, got: ${output:-<empty>}"
+            break
+        fi
+    done
+    if [[ "$upd_ok" == "true" ]]; then
+        test_pass
+    fi
+
+    test_case "deprecated commands emit title and deprecation notice while continuing execution"
+    dep_home="$(mktemp -d "$TEST_TMP_DIR/home-dep-XXXXXX")"
+    mkdir -p "$dep_home/.claude-octopus"
+    first_dep="$(printf '%s\n' '{"hook_event_name":"UserPromptSubmit","session_id":"dep-sess","cwd":"/tmp","prompt":"/octo:budget-mode"}' \
+        | HOME="$dep_home" CLAUDE_PLUGIN_ROOT="$PROJECT_ROOT" OCTOPUS_AUTO_ROUTER_MODE=off "$HOOK")"
+    second_dep="$(printf '%s\n' '{"hook_event_name":"UserPromptSubmit","session_id":"dep-sess","cwd":"/tmp","prompt":"/octo:ladder plan.md"}' \
+        | HOME="$dep_home" CLAUDE_PLUGIN_ROOT="$PROJECT_ROOT" OCTOPUS_AUTO_ROUTER_MODE=off "$HOOK")"
+    notitle_dep="$(printf '%s\n' '{"hook_event_name":"UserPromptSubmit","session_id":"dep-sess-notitle","cwd":"/tmp","prompt":"/octo:dev"}' \
+        | HOME="$dep_home" CLAUDE_PLUGIN_ROOT="$PROJECT_ROOT" OCTOPUS_AUTO_ROUTER_MODE=off OCTOPUS_AUTO_TITLE=false "$HOOK")"
+    mixed_dep="$(printf '%s\n' '{"hook_event_name":"UserPromptSubmit","session_id":"dep-sess-mixed","cwd":"/tmp","prompt":"/octo:BUDGET-MODE"}' \
+        | HOME="$dep_home" CLAUDE_PLUGIN_ROOT="$PROJECT_ROOT" OCTOPUS_AUTO_ROUTER_MODE=off "$HOOK")"
+    dispatch_dep="$(printf '%s\n' '{"hook_event_name":"UserPromptSubmit","session_id":"dep-sess-2","cwd":"/tmp","prompt":"/octo:costs"}' \
+        | HOME="$dep_home" CLAUDE_PLUGIN_ROOT="$PROJECT_ROOT" OCTOPUS_AUTO_ROUTER_MODE=off "$PROJECT_ROOT/hooks/user-prompt-dispatch.sh")"
+    budget_removal="$(jq -r '.entries[] | select(.command == "budget-mode") | .removal_version' "$PROJECT_ROOT/config/command-compatibility.json")"
+    if [[ -n "$budget_removal" ]] && jq -e --arg rem "v${budget_removal}" '
+        .hookSpecificOutput.sessionTitle == "Octopus: /octo:budget-mode"
+        and (.hookSpecificOutput.additionalContext | contains("/octo:budget-mode is deprecated in favor of /octo:model-config cost-mode budget"))
+        and (.hookSpecificOutput.additionalContext | contains($rem))
+    ' <<<"$first_dep" >/dev/null 2>&1 \
+        && jq -e '
+        (.hookSpecificOutput.sessionTitle == null)
+        and (.hookSpecificOutput.additionalContext | contains("/octo:ladder is deprecated in favor of /octo:refine ("))
+    ' <<<"$second_dep" >/dev/null 2>&1 \
+        && jq -e '
+        (.hookSpecificOutput.sessionTitle == null)
+        and (.hookSpecificOutput.additionalContext | contains("/octo:dev is deprecated in favor of /octo:km off ("))
+    ' <<<"$notitle_dep" >/dev/null 2>&1 \
+        && jq -e '
+        (.hookSpecificOutput.additionalContext | contains("Command canonicalized: /octo:BUDGET-MODE -> /octo:budget-mode"))
+        and (.hookSpecificOutput.additionalContext | contains("/octo:budget-mode is deprecated in favor of /octo:model-config cost-mode budget"))
+    ' <<<"$mixed_dep" >/dev/null 2>&1 \
+        && jq -e '
+        .hookSpecificOutput.sessionTitle == "Octopus: /octo:costs"
+        and (.hookSpecificOutput.additionalContext | contains("/octo:costs is deprecated in favor of /octo:usage --view costs ("))
+    ' <<<"$dispatch_dep" >/dev/null 2>&1; then
+        test_pass
+    else
+        test_fail "unexpected deprecated output: first=${first_dep:-<empty>} second=${second_dep:-<empty>} notitle=${notitle_dep:-<empty>} mixed=${mixed_dep:-<empty>} dispatch=${dispatch_dep:-<empty>}"
+    fi
+
+    test_case "alias and deprecation lookups are data-driven under python3 and jq fallback and fail closed"
+    custom_root="$(mktemp -d "$TEST_TMP_DIR/custom-compat-XXXXXX")"
+    mkdir -p "$custom_root/commands" "$custom_root/skills/custom-skill" "$custom_root/config" "$custom_root/home/.claude-octopus"
+    printf -- '---\ndescription: "Custom target"\n---\n' > "$custom_root/commands/custom-target.md"
+    printf -- '---\ndescription: "Custom old"\n---\n' > "$custom_root/commands/custom-old.md"
+    printf -- '---\nname: custom-skill\ndescription: "Custom skill"\n---\n' > "$custom_root/skills/custom-skill/SKILL.md"
+    cat > "$custom_root/config/command-compatibility.json" <<'JSON'
+{
+  "schema_version": 2,
+  "minimum_removal_version": "11.36.0",
+  "entries": [
+    {"command": "custom-old", "destination": "custom-target", "arguments": {}, "removal_version": 123},
+    {"command": "custom-old", "destination": "custom-target", "arguments": {"mode": "off"}, "removal_version": "11.36.0"}
+  ],
+  "aliases": {
+    "my-cmd-alias": {"target": "custom-target", "kind": "command"},
+    "my-skill-alias": {"target": "custom-skill", "kind": "skill"},
+    "null-kind-alias": {"target": "custom-target", "kind": null}
+  }
+}
+JSON
+    py_cmd="$(printf '%s\n' '{"hook_event_name":"UserPromptSubmit","session_id":"dd-1","cwd":"/tmp","prompt":"/octo:my-cmd-alias arg1"}' \
+        | HOME="$custom_root/home" CLAUDE_PLUGIN_ROOT="$custom_root" OCTOPUS_AUTO_ROUTER_MODE=off "$HOOK")"
+    py_skill="$(printf '%s\n' '{"hook_event_name":"UserPromptSubmit","session_id":"dd-2","cwd":"/tmp","prompt":"/octo:my-skill-alias arg2"}' \
+        | HOME="$custom_root/home" CLAUDE_PLUGIN_ROOT="$custom_root" OCTOPUS_AUTO_ROUTER_MODE=off "$HOOK")"
+    py_null_kind="$(printf '%s\n' '{"hook_event_name":"UserPromptSubmit","session_id":"dd-nk1","cwd":"/tmp","prompt":"/octo:null-kind-alias"}' \
+        | HOME="$custom_root/home" CLAUDE_PLUGIN_ROOT="$custom_root" OCTOPUS_AUTO_ROUTER_MODE=off "$HOOK")"
+    py_dep="$(printf '%s\n' '{"hook_event_name":"UserPromptSubmit","session_id":"dd-dep1","cwd":"/tmp","prompt":"/octo:custom-old"}' \
+        | HOME="$custom_root/home" CLAUDE_PLUGIN_ROOT="$custom_root" OCTOPUS_AUTO_ROUTER_MODE=off OCTOPUS_AUTO_TITLE=false "$HOOK")"
+    # Build a PATH without python3 to force jq fallback.
+    no_py_bin="$(mktemp -d "$TEST_TMP_DIR/no-py-bin-XXXXXX")"
+    for tool in bash jq tr sed grep awk cat uname date mkdir touch cut head dirname; do
+        tool_path="$(command -v "$tool" 2>/dev/null || true)"
+        [[ -n "$tool_path" ]] && ln -sf "$tool_path" "$no_py_bin/$tool"
+    done
+    jq_cmd="$(printf '%s\n' '{"hook_event_name":"UserPromptSubmit","session_id":"dd-3","cwd":"/tmp","prompt":"/octo:my-cmd-alias arg1"}' \
+        | PATH="$no_py_bin" HOME="$custom_root/home" CLAUDE_PLUGIN_ROOT="$custom_root" OCTOPUS_AUTO_ROUTER_MODE=off "$HOOK")"
+    jq_skill="$(printf '%s\n' '{"hook_event_name":"UserPromptSubmit","session_id":"dd-4","cwd":"/tmp","prompt":"/octo:my-skill-alias arg2"}' \
+        | PATH="$no_py_bin" HOME="$custom_root/home" CLAUDE_PLUGIN_ROOT="$custom_root" OCTOPUS_AUTO_ROUTER_MODE=off "$HOOK")"
+    jq_null_kind="$(printf '%s\n' '{"hook_event_name":"UserPromptSubmit","session_id":"dd-nk2","cwd":"/tmp","prompt":"/octo:null-kind-alias"}' \
+        | PATH="$no_py_bin" HOME="$custom_root/home" CLAUDE_PLUGIN_ROOT="$custom_root" OCTOPUS_AUTO_ROUTER_MODE=off "$HOOK")"
+    jq_dep="$(printf '%s\n' '{"hook_event_name":"UserPromptSubmit","session_id":"dd-dep2","cwd":"/tmp","prompt":"/octo:custom-old"}' \
+        | PATH="$no_py_bin" HOME="$custom_root/home" CLAUDE_PLUGIN_ROOT="$custom_root" OCTOPUS_AUTO_ROUTER_MODE=off OCTOPUS_AUTO_TITLE=false "$HOOK")"
+    # Malformed compatibility table must fail closed cleanly on both alias and deprecation paths.
+    printf '{not valid json\n' > "$custom_root/config/command-compatibility.json"
+    bad_json="$(printf '%s\n' '{"hook_event_name":"UserPromptSubmit","session_id":"dd-5","cwd":"/tmp","prompt":"/octo:my-cmd-alias arg1"}' \
+        | HOME="$custom_root/home" CLAUDE_PLUGIN_ROOT="$custom_root" OCTOPUS_AUTO_ROUTER_MODE=off "$HOOK")"
+    bad_dep="$(printf '%s\n' '{"hook_event_name":"UserPromptSubmit","session_id":"dd-6","cwd":"/tmp","prompt":"/octo:custom-old"}' \
+        | HOME="$custom_root/home" CLAUDE_PLUGIN_ROOT="$custom_root" OCTOPUS_AUTO_ROUTER_MODE=off OCTOPUS_AUTO_TITLE=false "$HOOK")"
+    if [[ "$py_cmd" == *'Alias resolved: /octo:my-cmd-alias -> /octo:custom-target'* ]] \
+        && [[ "$py_skill" == *'Alias resolved: /octo:my-skill-alias -> /octo:custom-skill'* ]] \
+        && [[ "$py_skill" == *'/skills/custom-skill/SKILL.md'* ]] \
+        && [[ "$py_null_kind" == *'Unknown command /octo:null-kind-alias'* ]] \
+        && [[ "$py_dep" == *'/octo:custom-old is deprecated in favor of /octo:custom-target off (scheduled for removal in v11.36.0)'* ]] \
+        && [[ "$jq_cmd" == *'Alias resolved: /octo:my-cmd-alias -> /octo:custom-target'* ]] \
+        && [[ "$jq_skill" == *'Alias resolved: /octo:my-skill-alias -> /octo:custom-skill'* ]] \
+        && [[ "$jq_null_kind" == *'Unknown command /octo:null-kind-alias'* ]] \
+        && [[ "$jq_dep" == *'/octo:custom-old is deprecated in favor of /octo:custom-target off (scheduled for removal in v11.36.0)'* ]] \
+        && [[ "$bad_json" == *'Unknown command /octo:my-cmd-alias'* ]] \
+        && [[ -z "$bad_dep" ]]; then
+        test_pass
+    else
+        test_fail "data-driven lookup failed: py_cmd=${py_cmd:-<empty>} py_nk=${py_null_kind:-<empty>} py_dep=${py_dep:-<empty>} jq_nk=${jq_null_kind:-<empty>} jq_dep=${jq_dep:-<empty>} bad_json=${bad_json:-<empty>} bad_dep=${bad_dep:-<empty>}"
+    fi
+
+    test_case "non-deprecated explicit commands skip extra python3 spawn for deprecation lookup"
+    spawn_dir="$(mktemp -d "$TEST_TMP_DIR/spawn-check-XXXXXX")"
+    mkdir -p "$spawn_dir/bin" "$spawn_dir/home/.claude-octopus"
+    real_py="$(command -v python3)"
+    cat > "$spawn_dir/bin/python3" <<PYWRAP
+#!/usr/bin/env bash
+printf 'py\n' >> "$spawn_dir/py.count"
+exec "$real_py" "\$@"
+PYWRAP
+    chmod +x "$spawn_dir/bin/python3"
+    printf '%s\n' '{"hook_event_name":"UserPromptSubmit","session_id":"sp-1","cwd":"/tmp","prompt":"/octo:auto test"}' \
+        | PATH="$spawn_dir/bin:$PATH" HOME="$spawn_dir/home" CLAUDE_PLUGIN_ROOT="$PROJECT_ROOT" OCTOPUS_AUTO_ROUTER_MODE=off "$HOOK" >/dev/null
+    py_calls="$(wc -l < "$spawn_dir/py.count" 2>/dev/null | tr -d ' ')"
+    if [[ "$py_calls" -eq 1 ]]; then
+        test_pass
+    else
+        test_fail "expected exactly 1 python3 call (prompt JSON parse) for non-deprecated /octo:auto, got ${py_calls:-0}"
+    fi
+
+    test_case "deprecation pre-filter fails open on wide whitespace gaps between command key and value"
+    ws_root="$(mktemp -d "$TEST_TMP_DIR/wide-ws-compat-XXXXXX")"
+    mkdir -p "$ws_root/commands" "$ws_root/config" "$ws_root/home/.claude-octopus"
+    printf -- '---\ndescription: "Target"\n---\n' > "$ws_root/commands/custom-target.md"
+    printf -- '---\ndescription: "Old"\n---\n' > "$ws_root/commands/custom-old.md"
+    ws_pad="$(printf '%140s' '')"
+    printf '{"schema_version":2,"minimum_removal_version":"11.36.0","entries":[{"command"%s:%s"custom-old","destination":"custom-target","arguments":{},"removal_version":"11.36.0"}],"aliases":{}}\n' "$ws_pad" "$ws_pad" \
+        > "$ws_root/config/command-compatibility.json"
+    ws_out="$(printf '%s\n' '{"hook_event_name":"UserPromptSubmit","session_id":"ws-1","cwd":"/tmp","prompt":"/octo:custom-old"}' \
+        | HOME="$ws_root/home" CLAUDE_PLUGIN_ROOT="$ws_root" OCTOPUS_AUTO_ROUTER_MODE=off "$HOOK")"
+    if jq -e '.hookSpecificOutput.additionalContext | contains("/octo:custom-old is deprecated in favor of /octo:custom-target (")' <<<"$ws_out" >/dev/null 2>&1; then
+        test_pass
+    else
+        test_fail "expected deprecation notice across wide whitespace gap, got: ${ws_out:-<empty>}"
     fi
 
     test_case "suggests fuzzy matches for mistyped explicit commands"
@@ -473,12 +647,12 @@ auto_router_hooks_cases() {
         test_fail "expected empty output when off, got: $output"
     fi
 
-    test_case "Cursor output uses additional_context without Claude hookSpecificOutput"
+    test_case "Claude hook output uses hookSpecificOutput even when CURSOR_PLUGIN_ROOT is set"
     output="$(run_cursor_prompt_hook "review this PR for regressions")"
-    if [[ "$output" == *'"additional_context"'* ]] && [[ "$output" != *'hookSpecificOutput'* ]]; then
+    if [[ "$output" == *'"hookSpecificOutput"'* ]] && [[ "$output" == *'"additionalContext"'* ]] && [[ "$output" != *'"additional_context"'* ]]; then
         test_pass
     else
-        test_fail "expected Cursor-style additional_context only, got: ${output:-<empty>}"
+        test_fail "expected Claude hookSpecificOutput.additionalContext, got: ${output:-<empty>}"
     fi
 
     test_case "SessionStart auto-router is silent by default"

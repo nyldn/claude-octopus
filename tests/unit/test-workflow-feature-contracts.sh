@@ -168,9 +168,24 @@ check "notification-style worktree replacement hooks stay retired" \
 # ════════════════════════════════════════════════════════════════════════════
 # v8.27 hardening.
 # ════════════════════════════════════════════════════════════════════════════
-check "context reinforcement is registered and silent outside an active workflow" \
-    bash -c '[[ -x "$1/context-reinforcement.sh" ]] && grep -q context-reinforcement.sh "$2" &&
-             [[ -z "$(printf "{}" | bash "$1/context-reinforcement.sh" 2>/dev/null || true)" ]]' _ "$HOOKS_DIR" "$HOOKS_JSON"
+check "context reinforcement is registered and fires via session-start-dispatch only for active workflows" \
+    bash -c '
+        [[ -x "$1/context-reinforcement.sh" ]] &&
+        grep -q session-start-dispatch.sh "$2" &&
+        grep -q context-reinforcement.sh "$1/session-start-dispatch.sh" || exit 1
+        tmp_home="$(mktemp -d)"
+        trap "rm -rf \"$tmp_home\"" EXIT
+        mkdir -p "$tmp_home/.claude-octopus"
+        plugin_root="$(cd "$1/.." && pwd -P)"
+        ln -s "$plugin_root" "$tmp_home/.claude-octopus/plugin"
+        plugin_ver="$(jq -r .version "$plugin_root/.claude-plugin/plugin.json")"
+        : > "$tmp_home/.claude-octopus/.setup-complete"
+        printf "{\"last_seen_version\":\"%s\"}\n" "$plugin_ver" > "$tmp_home/.claude-octopus/state.json"
+        dormant_out="$(printf "{}" | env HOME="$tmp_home" CLAUDE_PLUGIN_ROOT="$plugin_root" OCTOPUS_UPDATE_STATE_DIR="$tmp_home/no-update" OCTOPUS_ACTIVE_WORKFLOW="" OCTOPUS_HOOK_PROFILE="" OCTOPUS_CONTEXT_PROFILE="" bash "$1/session-start-dispatch.sh" 2>/dev/null)" || exit 1
+        [[ -z "$dormant_out" ]] || exit 1
+        active_out="$(printf "{}" | env HOME="$tmp_home" CLAUDE_PLUGIN_ROOT="$plugin_root" OCTOPUS_UPDATE_STATE_DIR="$tmp_home/no-update" OCTOPUS_ACTIVE_WORKFLOW="true" OCTOPUS_HOOK_PROFILE="full" bash "$1/session-start-dispatch.sh" 2>/dev/null)" || exit 1
+        [[ -n "$active_out" && "$active_out" == *"<CONTEXT-REINFORCEMENT"* ]]
+    ' _ "$HOOKS_DIR" "$HOOKS_JSON"
 check "plan-mode interceptor is registered and emits valid JSON" \
     bash -c '[[ -x "$1/plan-mode-interceptor.sh" ]] && grep -q "\"EnterPlanMode\"" "$2" &&
              printf "{}" | bash "$1/plan-mode-interceptor.sh" 2>/dev/null | python3 -c "import sys,json; json.load(sys.stdin)"' _ "$HOOKS_DIR" "$HOOKS_JSON"

@@ -1,0 +1,33 @@
+{
+  "name": "nyldn-plugins",
+  "owner": {
+    "name": "nyldn",
+    "url": "https://github.com/nyldn"
+  },
+  "metadata": {
+    "description": "Multi-LLM orchestration plugins for GitHub Copilot CLI",
+    "version": "11.35.0"
+  },
+  "plugins": [
+    {
+      "name": "claude-octopus",
+      "source": "./",
+      "description": "Multi-LLM orchestration with Double Diamond workflows, adversarial review, and consensus gates.",
+      "version": "11.35.0",
+      "author": {
+        "name": "nyldn"
+      },
+      "repository": "https://github.com/nyldn/claude-octopus",
+      "license": "MIT",
+      "keywords": [
+        "copilot-cli",
+        "multi-llm",
+        "multi-agent",
+        "orchestration",
+        "double-diamond",
+        "code-review"
+      ],
+      "category": "orchestration"
+    }
+  ]
+}

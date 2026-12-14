@@ -1,0 +1,22 @@
+{
+  "name": "claude-octopus",
+  "version": "11.35.0",
+  "description": "Multi-LLM orchestration with Double Diamond workflows, adversarial review, and consensus gates.",
+  "author": {
+    "name": "nyldn",
+    "url": "https://github.com/nyldn"
+  },
+  "homepage": "https://github.com/nyldn/claude-octopus",
+  "repository": "https://github.com/nyldn/claude-octopus",
+  "license": "MIT",
+  "keywords": [
+    "copilot-cli",
+    "multi-llm",
+    "multi-agent",
+    "orchestration",
+    "double-diamond",
+    "code-review",
+    "research"
+  ],
+  "skills": "./portable-skills/"
+}

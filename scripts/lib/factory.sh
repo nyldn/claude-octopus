@@ -174,6 +174,7 @@ _factory_validate_verdict_coverage() {
 run_holdout_tests() {
     local run_dir="$1"
     local holdout_file="$run_dir/scenarios-holdout.md"
+    local expected_spec="${3-}"
 
     if [[ ! -f "$holdout_file" ]]; then
         log ERROR "No holdout file found; evaluation is incomplete"
@@ -246,14 +247,18 @@ After all scenarios, output:
 
     # A failed provider may emit a diagnostic on stdout. Only keep successful,
     # nonempty output, and try the next provider after failures or empty results.
-    # Mandatory holdout evidence must never be summarized or truncated to fit.
+    # Both the holdout prompt and the evaluator reply must be complete.
     local eval_result="" evaluator
     for evaluator in agy codex claude; do
         eval_result=$(OCTOPUS_OVERSIZE_STRATEGY=fail run_agent_sync \
-            "$evaluator" "$holdout_prompt" "${TIMEOUT:-300}" "qa-reviewer" "factory" 2>/dev/null) ||
+            "$evaluator" "$holdout_prompt" "${TIMEOUT:-300}" "qa-reviewer" "factory" "" require-complete 2>/dev/null) ||
             eval_result=""
         if [[ ! -f "$holdout_file" ]] || ! cmp -s -- "$holdout_file" <(printf '%s' "$holdout_content"); then
             log ERROR "Factory holdout scenarios changed during evaluation: $holdout_file"
+            return 1
+        fi
+        if [[ $# -ge 3 ]] && ! _factory_saved_spec_matches "$run_dir/spec.md" "$expected_spec"; then
+            log ERROR "Cannot continue holdout evaluation without the saved Factory specification matching the original snapshot: $run_dir/spec.md"
             return 1
         fi
         if [[ "$eval_result" == *[![:space:]]* ]]; then
@@ -266,9 +271,35 @@ After all scenarios, output:
         return 1
     fi
 
-    echo "$eval_result" > "$run_dir/holdout-results.md" || return 1
+    local holdout_score
+    if ! holdout_score=$(_factory_score_holdout_evaluation "$eval_result" "$holdout_content" "$holdout_count"); then
+        # Keep the rejected reply for diagnosis without overwriting accepted evidence.
+        if ! _factory_publish_holdout_reply "$run_dir/holdout-rejected.md" "$eval_result"; then
+            log ERROR "Could not save the rejected Factory holdout evaluation in $run_dir"
+        fi
+        return 1
+    fi
+    if ! _factory_publish_holdout_reply "$run_dir/holdout-results.md" "$eval_result"; then
+        log ERROR "Could not save Factory holdout results in $run_dir"
+        return 1
+    fi
+    log INFO "Holdout test score: $holdout_score"
+    printf '%s\n' "$holdout_score"
+}
 
-    # Extract score from evaluation
+_factory_publish_holdout_reply() (
+    local destination="$1" reply="$2" temporary
+    trap '' XFSZ
+    temporary=$(mktemp "${destination%/*}/.${destination##*/}.tmp.XXXXXX") || exit 1
+    # Bash 3.2 can drop function locals before running the EXIT trap.
+    # shellcheck disable=SC2064
+    trap "rm -f -- $(builtin printf '%q' "$temporary")" EXIT
+    printf '%s\n' "$reply" > "$temporary" || exit 1
+    python3 -I -c 'import os, sys; os.replace(sys.argv[1], sys.argv[2])' "$temporary" "$destination"
+)
+
+_factory_score_holdout_evaluation() {
+    local eval_result="$1" holdout_content="$2" holdout_count="$3"
     local holdout_score
     holdout_score=$(printf '%s\n' "$eval_result" | awk '
         {
@@ -339,8 +370,7 @@ After all scenarios, output:
         return 1
     fi
 
-    log INFO "Holdout test score: $holdout_score"
-    echo "$holdout_score"
+    printf '%s\n' "$holdout_score"
 }
 
 _factory_saved_spec_matches() {
@@ -559,7 +589,7 @@ Implement the specification above. Ensure all visible test scenarios pass."
     echo ""
     echo -e "${YELLOW}[5/7]${NC} Running holdout tests (blind evaluation)..."
     local holdout_score
-    holdout_score=$(run_holdout_tests "$run_dir" "$holdout_snapshot") || {
+    holdout_score=$(run_holdout_tests "$run_dir" "$holdout_snapshot" "$spec_content") || {
         local holdout_status=$?
         unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
         return "$holdout_status"
@@ -647,7 +677,7 @@ Focus on fixing the failing scenarios. Do NOT restart from scratch — improve t
         fi
 
         # Re-evaluate
-        holdout_score=$(run_holdout_tests "$run_dir" "$holdout_snapshot") || {
+        holdout_score=$(run_holdout_tests "$run_dir" "$holdout_snapshot" "$spec_content") || {
             local holdout_status=$?
             unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
             return "$holdout_status"

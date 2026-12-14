@@ -176,24 +176,23 @@ test_version_advisory_hook_exists() {
 }
 
 test_version_advisory_wired_in_hooks_json() {
-    test_case "version-advisory.sh registered in SessionStart hooks"
+    test_case "version-advisory.sh wired through SessionStart hooks"
     local hooks_json="$PROJECT_ROOT/hooks/claude-hooks.json"
+    local dispatcher="$PROJECT_ROOT/hooks/session-start-dispatch.sh"
     if command -v jq >/dev/null 2>&1; then
-        # Check that some SessionStart hook references version-advisory.sh
         local found
-        found=$(jq -r '(.hooks // .) | .SessionStart[]?.hooks[]?.command // empty' "$hooks_json" 2>/dev/null | grep -c 'version-advisory\.sh' || true)
+        found=$(jq -r '(.hooks // .) | .SessionStart[]?.hooks[]?.command // empty' "$hooks_json" 2>/dev/null | grep -c 'session-start-dispatch\.sh' || true)
         found=${found:-0}
-        if [[ "$found" -ge 1 ]]; then
+        if [[ "$found" -ge 1 ]] && grep -q 'version-advisory\.sh' "$dispatcher"; then
             test_pass
         else
-            test_fail "hooks.json has no SessionStart entry pointing to version-advisory.sh"
+            test_fail "hooks.json has no SessionStart session-start-dispatch.sh wiring version-advisory.sh"
         fi
     else
-        # jq missing — fall back to grep
-        if grep -q 'version-advisory\.sh' "$hooks_json"; then
+        if grep -q 'session-start-dispatch\.sh' "$hooks_json" && grep -q 'version-advisory\.sh' "$dispatcher"; then
             test_pass
         else
-            test_fail "hooks.json does not reference version-advisory.sh"
+            test_fail "hooks.json does not wire version-advisory.sh via session-start-dispatch.sh"
         fi
     fi
 }
