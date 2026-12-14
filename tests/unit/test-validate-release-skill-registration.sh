@@ -236,7 +236,9 @@ with tempfile.TemporaryDirectory(prefix='release-readonly-', dir=sys.argv[2]) as
     audit.write_text('#!/usr/bin/env bash\nprintf "SUMMARY fixture audit passed\\n"\n')
     audit.chmod(0o755)
     for directory in [
-        '.claude-plugin', '.codex-plugin', '.cursor-plugin', '.factory-plugin',
+        '.claude-plugin', '.codex-plugin', '.cursor-plugin/commands', '.factory-plugin', 'agents/droids',
+        'adapters/factory/.factory-plugin', 'adapters/factory/commands', 'adapters/factory/droids',
+        'adapters/factory/skills/flow-fixture',
         '.github/plugin', 'adapters/gemini', 'adapters/devin/.devin-plugin',
         'portable', 'portable-skills/flow-fixture',
         'commands', 'skills/flow-fixture', '.claude/skills/flow-fixture', 'codex-skills/flow-fixture',
@@ -248,10 +250,10 @@ with tempfile.TemporaryDirectory(prefix='release-readonly-', dir=sys.argv[2]) as
     (root / '.claude-plugin/plugin.json').write_text(json.dumps(plugin, indent=2))
     (root / '.claude-plugin/marketplace.json').write_text(json.dumps({'plugins': [
         {'name': 'octo', 'version': version, 'description': 'v' + version}]}, indent=2))
-    for directory in ['.codex-plugin', '.cursor-plugin', '.factory-plugin']:
+    for directory in ['.codex-plugin', '.cursor-plugin', 'adapters/factory/.factory-plugin']:
         (root / directory / 'plugin.json').write_text(json.dumps({'name': 'claude-octopus', 'version': version}, indent=2))
     (root / '.factory-plugin/marketplace.json').write_text(json.dumps({'plugins': [
-        {'name': 'claude-octopus', 'version': version}]}, indent=2))
+        {'name': 'claude-octopus', 'source': './adapters/factory', 'version': version}]}, indent=2))
     (root / '.github/plugin/plugin.json').write_text(json.dumps({
         'name': 'claude-octopus', 'description': 'Native fixture plugin', 'version': version, 'skills': './portable-skills/'}, indent=2))
     (root / '.github/plugin/marketplace.json').write_text(json.dumps({
@@ -277,10 +279,15 @@ with tempfile.TemporaryDirectory(prefix='release-readonly-', dir=sys.argv[2]) as
     (root / '.claude/skills/flow-fixture/SKILL.md').write_text(fixture_skill)
     (root / 'codex-skills/flow-fixture/SKILL.md').write_text(fixture_skill)
     (root / 'portable-skills/flow-fixture/SKILL.md').write_text(fixture_skill)
+    (root / 'adapters/factory/skills/flow-fixture/SKILL.md').write_text(fixture_skill)
     codex_manifest = root / '.codex-plugin/plugin.json'
     codex_data = json.loads(codex_manifest.read_text())
     codex_data['skills'] = './codex-skills/'
     codex_manifest.write_text(json.dumps(codex_data, indent=2))
+    for portable_manifest in ('.cursor-plugin/plugin.json',):
+        portable_data = json.loads((root / portable_manifest).read_text())
+        portable_data['skills'] = './portable-skills/'
+        (root / portable_manifest).write_text(json.dumps(portable_data, indent=2))
     binaries = Path(temporary) / 'bin'
     binaries.mkdir()
     cli = r'''

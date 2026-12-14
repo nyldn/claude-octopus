@@ -5,11 +5,12 @@ disable-model-invocation: true
 ---
 
 > **Host: Portable Agent Skill:** This skill is adapted from Claude Octopus for host-neutral Agent Skills runtimes.
-> Before the first helper call or any read of an `${OCTO_ROOT}` path, resolve the absolute Octopus root from this loaded skill's ancestor directory containing `config/adapters.json` (or fallback `~/.claude-octopus/plugin`), `export OCTO_ROOT` to that verified path (or pass `OCTO_ROOT` explicitly to child shells), and invoke workflows via `"${OCTO_ROOT}/scripts/orchestrate.sh"` or direct helpers under `"${OCTO_ROOT}/scripts/"` (such as `helpers/check-providers.sh` and `helpers/feature-workflow.sh`) as instructed below. Do not infer the root from the user's project, and re-bind/export `OCTO_ROOT` for every independent tool call.
+> Before the first helper call or any read of an `${OCTO_ROOT}` path, resolve the absolute Octopus root by checking these candidates in order and selecting the first directory whose `scripts/orchestrate.sh` is a regular executable file, whose `.claude-plugin/plugin.json` declares `"name": "octo"`, and that also contains every helper script, required library, template, phase or rubric reference document, or vendored asset required by this skill (for example `scripts/helpers/check-providers.sh`, `scripts/helpers/setup-state.py`, `scripts/helpers/readiness-contract.py`, `scripts/safe-gh-comment.sh`, `scripts/refinement-pair.py`, `config/templates/ISSUES.md.template`, `portable-skills/skill-refine/references/phase-2.md`, or `vendors/ui-ux-pro-max-skill/src/ui-ux-pro-max/scripts/search.py`), with executable permission on any helper script this skill invokes directly: `OCTOPUS_PLUGIN_ROOT`; an existing `OCTO_ROOT`; `CLAUDE_PLUGIN_ROOT`; this loaded skill's ancestor directory containing `config/adapters.json`; `CODEX_PLUGIN_ROOT`; the output of `octopus root` when `octopus` is on `PATH` and the command exits 0 (discard its output when it fails); `~/.claude-octopus/plugin`; then Claude Code's plugin cache (`~/.claude/plugins/cache/nyldn-plugins/octo/<version>`, `~/Library/Application Support/Claude/.../nyldn-plugins/octo/<version>` on macOS, `${XDG_DATA_HOME:-$HOME/.local/share}/Claude/.../nyldn-plugins/octo/<version>` on Linux, and `${LOCALAPPDATA}/Claude/.../nyldn-plugins/octo/<version>` on Windows). Skip any candidate that is unset or missing a required file, manifest, or executable permission and continue to the next; if no candidate satisfies all requirements, stop, report the missing required file or asset and its remediation (reinstall Claude Octopus or set `OCTOPUS_PLUGIN_ROOT`), and do not use an incomplete runtime. Canonicalize the verified path to an absolute path, `export OCTO_ROOT` (or pass `OCTO_ROOT` explicitly to child shells), and invoke workflows via `"${OCTO_ROOT}/scripts/orchestrate.sh"` or direct helpers under `"${OCTO_ROOT}/scripts/"` as instructed below. Do not infer the root from the user's project, and re-bind/export `OCTO_ROOT` for every independent tool call.
+> Hook-free hosts do not run Claude Code `PostToolUse` quality gates automatically; run required verification checks explicitly and report which checks ran.
 > Use the active host's shell, file, and subagent tools. Do not claim a provider, model, or host subagent is available until the current session exposes it.
 > Claude-native tool examples in skill prose are prompt templates to adapt, not literal call signatures. If a required check or tool is unavailable or unauthorized, report that it did not run and stop the affected completion step. Never claim a skipped check passed.
 > Attribute commits only to actual contributors; do not copy fixed model attribution trailers from examples.
-> For host tool equivalents and portable CLI entrypoints, see `portable-skills/blocks/portable-host-adapter.md` and `portable/OCTOPUS.md`.
+> For host tool equivalents and portable CLI entrypoints, see `../blocks/portable-host-adapter.md` and `../../portable/OCTOPUS.md` (both relative to this skill directory; `portable/OCTOPUS.md` at the package root).
 
 > Portable skill identifier: `skill-doctor`. Code-fenced Claude command examples are reference text, not literal host shell commands.
 
@@ -60,46 +61,86 @@ then the stable root or the installed CLI. Do not create or replace a stable
 link while collecting diagnostics. Run this as a single Bash call.
 
 ```bash
-OCTO_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-}}"
-if [[ -z "$OCTO_PLUGIN_ROOT" || ! -x "$OCTO_PLUGIN_ROOT/scripts/orchestrate.sh" ]]; then
-  OCTO_PLUGIN_ROOT="${OCTO_ROOT:-${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}}}"
-fi
-if [[ ! -x "$OCTO_PLUGIN_ROOT/scripts/orchestrate.sh" ]] && command -v octopus >/dev/null 2>&1; then
-  OCTO_BIN="$(command -v octopus)"
-  OCTO_LINK_HOPS=0
-  while [[ -L "$OCTO_BIN" ]]; do
-    OCTO_LINK_HOPS=$((OCTO_LINK_HOPS + 1))
-    if [[ "$OCTO_LINK_HOPS" -le 40 ]]; then
-      OCTO_BIN_DIR="$(cd -P "$(dirname "$OCTO_BIN")" 2>/dev/null && pwd -P)" || { OCTO_BIN=""; break; }
-      OCTO_LINK_TARGET="$(readlink "$OCTO_BIN")" || { OCTO_BIN=""; break; }
-      case "$OCTO_LINK_TARGET" in
-        /*) OCTO_BIN="$OCTO_LINK_TARGET" ;;
-        *) OCTO_BIN="$OCTO_BIN_DIR/$OCTO_LINK_TARGET" ;;
-      esac
-    else
-      OCTO_BIN=""
-      break
-    fi
+_octo_doc_canon() {
+  local d="${1:-}"
+  [[ -n "$d" && -d "$d" ]] && (unset CDPATH; cd -P -- "$d" 2>/dev/null && pwd -P)
+}
+_octo_doc_manifest_ok() {
+  local m="$1/.claude-plugin/plugin.json"
+  [[ -f "$m" && -r "$m" ]] || return 1
+  if command -v jq >/dev/null 2>&1; then
+    jq -se 'length == 1 and (.[0] | type == "object" and .name == "octo")' "$m" >/dev/null 2>&1
+  elif command -v python3 >/dev/null 2>&1; then
+    python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1],encoding="utf-8")); sys.exit(0 if isinstance(d,dict) and d.get("name")=="octo" else 1)' "$m" >/dev/null 2>&1
+  else
+    _octo_doc_no_parser=1
+    return 1
+  fi
+}
+_octo_doc_root_ok() {
+  local d="${1:-}" c
+  [[ -n "$d" && -f "$d/scripts/orchestrate.sh" && -x "$d/scripts/orchestrate.sh" && \
+     -f "$d/scripts/state-manager.sh" && -x "$d/scripts/state-manager.sh" ]] || return 1
+  _octo_doc_manifest_ok "$d" || return 1
+  for c in scripts/metrics-tracker.sh scripts/provider-router.sh \
+    scripts/agent-teams-bridge.sh scripts/async-tmux-features.sh \
+    scripts/lib/host-runtime.sh scripts/lib/state-root.sh \
+    scripts/lib/lifecycle.sh scripts/lib/install-root.sh \
+    scripts/lib/plugin-root.sh scripts/lib/hook-activation.sh \
+    scripts/lib/providers.sh scripts/lib/workflows.sh \
+    scripts/lib/model-resolver.sh scripts/lib/cursor-agent.sh \
+    scripts/doctor.sh scripts/lib/doctor.sh scripts/lib/agent-spec.sh scripts/lib/api-route.sh \
+    scripts/lib/atlascloud.sh scripts/lib/cheaperinference.sh \
+    scripts/lib/command-argv.sh scripts/lib/cost.sh scripts/lib/heartbeat.sh \
+    scripts/lib/json-contract.sh scripts/lib/keenable.sh \
+    scripts/lib/kimi-model-name.sh scripts/lib/litellm.sh scripts/lib/models.sh \
+    scripts/lib/pid-ledger.sh scripts/lib/provider-allowlist.sh \
+    scripts/lib/provider-failure.sh scripts/lib/provider-policy.sh \
+    scripts/lib/provider-registry.sh scripts/lib/result-file.sh \
+    scripts/lib/run-contract.sh scripts/lib/secure.sh scripts/lib/uberllm.sh \
+    scripts/lib/usage-help.sh scripts/lib/utils.sh; do
+    [[ -f "$d/$c" && -r "$d/$c" ]] || return 1
   done
-  if [[ -n "$OCTO_BIN" ]]; then
-    OCTO_BIN_DIR="$(cd -P "$(dirname "$OCTO_BIN")" 2>/dev/null && pwd -P)" || OCTO_BIN_DIR=""
-    [[ -z "$OCTO_BIN_DIR" ]] || OCTO_PLUGIN_ROOT="$(cd "$OCTO_BIN_DIR/.." 2>/dev/null && pwd -P)"
+}
+OCTO_PLUGIN_ROOT=""
+_octo_doc_no_parser=0
+for _octo_cand in "${OCTOPUS_PLUGIN_ROOT:-}" "${OCTO_ROOT:-}" "${CLAUDE_PLUGIN_ROOT:-}"; do
+  if _octo_abs="$(_octo_doc_canon "$_octo_cand")" && _octo_doc_root_ok "$_octo_abs"; then OCTO_PLUGIN_ROOT="$_octo_abs"; break; fi
+done
+if [[ -z "$OCTO_PLUGIN_ROOT" && "${OCTO_SKILL_FILE:-}" == /* && -f "${OCTO_SKILL_FILE:-}" ]]; then
+  if _octo_cand="$(_octo_doc_canon "$(dirname -- "$OCTO_SKILL_FILE")")"; then
+    while [[ "$_octo_cand" != / ]] && ! { [[ -f "$_octo_cand/config/adapters.json" && -r "$_octo_cand/config/adapters.json" ]] && _octo_doc_root_ok "$_octo_cand"; }; do _octo_cand="$(dirname -- "$_octo_cand")"; done
+    if [[ -f "$_octo_cand/config/adapters.json" && -r "$_octo_cand/config/adapters.json" ]] && _octo_doc_root_ok "$_octo_cand"; then OCTO_PLUGIN_ROOT="$_octo_cand"; fi
   fi
 fi
-if [[ ! -x "$OCTO_PLUGIN_ROOT/scripts/orchestrate.sh" ]]; then
-  OCTO_PLUGIN_ROOT="$(
-    find "${HOME}/.claude/plugins" -type f -path "*/scripts/orchestrate.sh" -print 2>/dev/null \
-      | sed 's#/scripts/orchestrate.sh$##' \
-      | { grep -E '(nyldn-plugins|claude-octopus|/octo(/[0-9]|$))' || true; } \
-      | sort \
-      | tail -1
-  )"
+if [[ -z "$OCTO_PLUGIN_ROOT" ]] && _octo_abs="$(_octo_doc_canon "${CODEX_PLUGIN_ROOT:-}")" && _octo_doc_root_ok "$_octo_abs"; then
+  OCTO_PLUGIN_ROOT="$_octo_abs"
+fi
+if [[ -z "$OCTO_PLUGIN_ROOT" ]] && command -v octopus >/dev/null 2>&1; then
+  if _octo_cand="$(OCTOPUS_PLUGIN_ROOT= octopus root 2>/dev/null)" && _octo_abs="$(_octo_doc_canon "$_octo_cand")" && _octo_doc_root_ok "$_octo_abs"; then OCTO_PLUGIN_ROOT="$_octo_abs"; fi
+fi
+if [[ -z "$OCTO_PLUGIN_ROOT" ]] && _octo_abs="$(_octo_doc_canon "${HOME:-/dev/null}/.claude-octopus/plugin")" && _octo_doc_root_ok "$_octo_abs"; then
+  OCTO_PLUGIN_ROOT="$_octo_abs"
+fi
+if [[ -z "$OCTO_PLUGIN_ROOT" ]]; then
+  for _cache in "${HOME:-/dev/null}/.claude/plugins/cache" "${HOME:-/dev/null}/Library/Application Support/Claude" "${XDG_DATA_HOME:-${HOME:-/dev/null}/.local/share}/Claude" "${LOCALAPPDATA:-/dev/null}/Claude"; do
+    [[ -d "$_cache" ]] || continue
+    while IFS= read -r _f; do
+      _d="${_f%/scripts/orchestrate.sh}"
+      if _octo_abs="$(_octo_doc_canon "$_d")" && _octo_doc_root_ok "$_octo_abs"; then OCTO_PLUGIN_ROOT="$_octo_abs"; break 2; fi
+    done < <(find "$_cache" -maxdepth 8 -path '*/nyldn-plugins/octo/*/scripts/orchestrate.sh' -type f 2>/dev/null || true)
+  done
 fi
 if [[ -z "$OCTO_PLUGIN_ROOT" || ! -x "$OCTO_PLUGIN_ROOT/scripts/orchestrate.sh" ]]; then
-  echo "Claude Octopus plugin root not found. Reinstall the octo plugin, then retry doctor diagnostics."
+  if [[ "$_octo_doc_no_parser" == 1 ]]; then
+    echo "Claude Octopus requires jq or python3 to verify the plugin manifest. Install jq or python3, then retry doctor diagnostics." >&2
+  else
+    echo "Claude Octopus plugin root not found. Reinstall the octo plugin, then retry doctor diagnostics." >&2
+  fi
   exit 1
 fi
-export OCTO_PLUGIN_ROOT
+OCTO_ROOT="$OCTO_PLUGIN_ROOT"
+export OCTO_ROOT OCTO_PLUGIN_ROOT
 bash "$OCTO_PLUGIN_ROOT/scripts/orchestrate.sh" doctor --verbose
 ```
 

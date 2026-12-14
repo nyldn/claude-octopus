@@ -314,7 +314,7 @@ fi
 
 test_case "security audit rejects malformed present Cursor and Factory manifests"
 adapter_audit_failures=0
-for adapter_manifest in .cursor-plugin/plugin.json .factory-plugin/plugin.json; do
+for adapter_manifest in .cursor-plugin/plugin.json adapters/factory/.factory-plugin/plugin.json; do
     adapter_root="$TEST_TMP_DIR/audit-${adapter_manifest%%/*}"
     mkdir -p "$adapter_root/hooks" "$adapter_root/scripts" \
         "$adapter_root/$(dirname "$adapter_manifest")"

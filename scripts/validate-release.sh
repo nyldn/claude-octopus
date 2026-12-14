@@ -114,7 +114,7 @@ if command -v jq >/dev/null 2>&1; then
     done < <(cat <<'EOF'
 codex-plugin|.codex-plugin/plugin.json|.version
 cursor-plugin|.cursor-plugin/plugin.json|.version
-factory-plugin|.factory-plugin/plugin.json|.version
+factory-plugin|adapters/factory/.factory-plugin/plugin.json|.version
 factory-marketplace|.factory-plugin/marketplace.json|.plugins[] | select(.name == "claude-octopus") | .version // empty
 copilot-plugin|.github/plugin/plugin.json|.version
 copilot-marketplace|.github/plugin/marketplace.json|.plugins[] | select(.name == "claude-octopus") | .version // empty

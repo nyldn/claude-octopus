@@ -712,6 +712,42 @@ export function spliceCompatibilityTable(existingContent, tableMarkdown) {
 }
 
 /**
+ * Reject symlinked or non-regular targets so a generated doc is never written
+ * through, or checked against, a link. With requireMarkers, the file must exist
+ * with one ordered marker pair so a guide is never replaced by the bare table.
+ * @param {string} file
+ * @param {boolean} mustExist
+ * @param {boolean} requireMarkers
+ * @returns {string | null}
+ */
+function targetFileProblem(file, mustExist, requireMarkers) {
+    const st = fs.lstatSync(file, { throwIfNoEntry: false });
+    if (!st) {
+        return mustExist || requireMarkers ? 'Compatibility table file missing' : null;
+    }
+    if (st.isSymbolicLink()) {
+        return 'Compatibility table file must not be a symlink';
+    }
+    if (!st.isFile()) {
+        return 'Compatibility table file is not a regular file';
+    }
+    if (!requireMarkers) {
+        return null;
+    }
+    const content = fs.readFileSync(file, 'utf8');
+    const beginIdx = content.indexOf(TABLE_BEGIN_MARKER);
+    const endIdx = content.indexOf(TABLE_END_MARKER);
+    if (
+        countOccurrences(content, TABLE_BEGIN_MARKER) !== 1
+        || countOccurrences(content, TABLE_END_MARKER) !== 1
+        || beginIdx > endIdx
+    ) {
+        return 'Compatibility table file must contain exactly one ordered BEGIN/END marker pair';
+    }
+    return null;
+}
+
+/**
  * CLI entrypoint.
  * @param {string[]} argv
  * @returns {number}
@@ -722,6 +758,7 @@ export function main(argv) {
     let outFile = null;
     /** @type {string | null} */
     let checkFile = null;
+    let requireMarkers = false;
 
     for (let i = 0; i < argv.length; i += 1) {
         const arg = argv[i];
@@ -731,9 +768,11 @@ export function main(argv) {
             outFile = path.resolve(argv[++i]);
         } else if (arg === '--check' && i + 1 < argv.length) {
             checkFile = path.resolve(argv[++i]);
+        } else if (arg === '--require-markers') {
+            requireMarkers = true;
         } else if (arg === '--help' || arg === '-h') {
             process.stdout.write(
-                'Usage: generate-compatibility-table.mjs [--root <dir>] [--out <file>] [--check <file>]\n',
+                'Usage: generate-compatibility-table.mjs [--root <dir>] [--out <file>] [--check <file>] [--require-markers]\n',
             );
             return 0;
         } else {
@@ -746,11 +785,15 @@ export function main(argv) {
     validateAdapterRegistry(root, registry);
     const table = renderCompatibilityTable(registry);
 
-    if (checkFile) {
-        if (!fs.existsSync(checkFile)) {
-            process.stderr.write(`Compatibility table file missing: ${checkFile}\n`);
+    for (const target of [checkFile, outFile]) {
+        const problem = target ? targetFileProblem(target, target === checkFile, requireMarkers) : null;
+        if (problem) {
+            process.stderr.write(`${problem}: ${target}\n`);
             return 1;
         }
+    }
+
+    if (checkFile) {
         const current = fs.readFileSync(checkFile, 'utf8');
         const expected = spliceCompatibilityTable(current, table);
         if (current !== expected) {

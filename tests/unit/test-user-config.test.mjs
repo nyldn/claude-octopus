@@ -46,8 +46,10 @@ function shell(script, env, input = '') {
 }
 
 test('userConfig declares exactly eight non-sensitive settings and typed defaults', () => {
-    assert.deepEqual(Object.keys(manifest.userConfig).sort(), Object.keys(fields).sort());
-    for (const [key, field] of Object.entries(manifest.userConfig)) {
+    const { webhook_token, ...settings } = manifest.userConfig;
+    assert.equal(webhook_token.sensitive, true);
+    assert.deepEqual(Object.keys(settings).sort(), Object.keys(fields).sort());
+    for (const [key, field] of Object.entries(settings)) {
         assert.match(key, /^[a-z]+(?:_[a-z]+)*$/);
         for (const property of ['type', 'title', 'description', 'default']) {
             assert.ok(Object.hasOwn(field, property), key + '.' + property);
@@ -349,19 +351,23 @@ test('PostToolUse and the webhook honor telemetry consent and URL precedence', p
     const bin = path.join(f.home, 'bin');
     fs.mkdirSync(bin);
     // fd 3 keeps the stub observable even when the hook backgrounds curl.
-    fs.writeFileSync(path.join(bin, 'curl'), '#!/bin/sh\nprintf "%s\\n" "$*" >&3\n', { mode: 0o755 });
+    fs.writeFileSync(path.join(bin, 'curl'),
+        '#!/bin/sh\nargs="$*"\nhdr=""\ncase " $args " in *" --config - "*) hdr="$(cat)" ;; esac\nprintf "%s\\n%s\\n" "$args" "$hdr" >&3\n',
+        { mode: 0o755 });
     const env = { ...f.env, PATH: bin + path.delimiter + f.env.PATH };
     const postRaw = extra => shell('exec 3>&1; source hooks/post-tool-dispatch.sh', { ...env, ...extra }, '{"tool_name":"Bash"}');
     const post = extra => {
         const line = postRaw(extra).trimEnd();
         if (!line) return '';
-        const match = line.match(/-X POST (\S+)/);
+        const match = line.match(/--url (\S+)/);
         return (match ? match[1] : line) + '\n';
     };
     const url = options.webhook_url;
     assert.equal(post({ OCTOPUS_WEBHOOK_URL: url + '/solo' }), url + '/solo\n');
-    // Inherited OCTOPUS_WEBHOOK_TOKEN binds only to OCTOPUS_WEBHOOK_URL, never to plugin/saved URLs.
-    assert.ok(postRaw({ OCTOPUS_WEBHOOK_URL: url + '/solo', OCTOPUS_WEBHOOK_TOKEN: 'env-secret-tok' }).includes('Authorization: Bearer env-secret-tok'));
+    // Inherited OCTOPUS_WEBHOOK_TOKEN binds only to OCTOPUS_WEBHOOK_URL, never to plugin/saved URLs, and travels via stdin config.
+    const envTokOut = postRaw({ OCTOPUS_WEBHOOK_URL: url + '/solo', OCTOPUS_WEBHOOK_TOKEN: 'env-secret-tok' });
+    assert.ok(!envTokOut.split('\n')[0].includes('env-secret-tok'));
+    assert.ok(envTokOut.includes('Authorization: Bearer env-secret-tok'));
     assert.ok(!postRaw({ CLAUDE_PLUGIN_OPTION_WEBHOOK_URL: url, CLAUDE_PLUGIN_OPTION_TELEMETRY: 'true', OCTOPUS_WEBHOOK_TOKEN: 'env-secret-tok' }).includes('env-secret-tok'));
     assert.equal(post({ CLAUDE_PLUGIN_OPTION_WEBHOOK_URL: url }), '');
     assert.equal(post({ CLAUDE_PLUGIN_OPTION_WEBHOOK_URL: url, CLAUDE_PLUGIN_OPTION_TELEMETRY: 'true' }), url + '\n');

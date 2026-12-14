@@ -459,12 +459,36 @@ shows how to clone Octopus, preview a rule file, and check the result.
 <summary>Other install methods (Claude Code)</summary>
 
 **From the Claude Code UI:** Type `/plugin` in a session → **Marketplace** tab → install **octo**.
+</details>
 
-**Factory AI (Droid):**
-```bash
-droid plugin marketplace add https://github.com/nyldn/claude-octopus.git
-droid plugin install octo@nyldn-plugins
-```
+<details>
+<summary>Install for Factory AI (Droid)</summary>
+
+The Droid plugin is a lightweight hook-free adapter (`adapters/factory/`:
+portable skills, `/octo-*` commands, and `octo-*` droids), like the Gemini and
+Devin adapters. It ships no `scripts/`, so it needs a local Octopus runtime.
+
+1. Install the local Octopus runtime. Skip this step only when Droid can already
+   discover a runtime: `OCTOPUS_PLUGIN_ROOT` is set, `octopus` is on `PATH`,
+   `~/.claude-octopus/plugin` exists, or Claude Code installed Octopus in its
+   plugin cache. For a checkout in a custom location, such as OpenCode's
+   `~/.opencode/claude-octopus`, export `OCTOPUS_PLUGIN_ROOT` to that checkout
+   (for example `export OCTOPUS_PLUGIN_ROOT="$HOME/.opencode/claude-octopus"`).
+
+   ```bash
+   git clone https://github.com/nyldn/claude-octopus.git ~/.claude-octopus/plugin
+   ```
+
+2. Add the marketplace and install the hook-free Droid plugin:
+
+   ```bash
+   droid plugin marketplace add https://github.com/nyldn/claude-octopus.git
+   # The marketplace registers under the repository name; if you pinned or
+   # aliased it, `droid plugin marketplace list` prints the registered name.
+   droid plugin install claude-octopus@claude-octopus
+   ```
+
+Then run `/octo-setup` in Droid. See the [Factory Droid package index](adapters/factory/README.md) for the packaged commands, skills, droids, and CLI reference.
 </details>
 
 <details>
