@@ -508,6 +508,25 @@ if not (factory_root / "commands/octo-setup.md").is_file():
     missing.append("adapters/factory/commands/octo-setup.md")
 if not any(factory_root.glob("droids/octo-*.md")):
     missing.append("adapters/factory/droids/octo-*.md")
+import re as _re
+for droid in factory_root.glob("droids/*.md"):
+    if _re.search(r"^model:[ \t]*(opus|sonnet|haiku)?[ \t]*$", droid.read_text(), _re.M):
+        missing.append(f"adapters/factory/droids/{droid.name} must use model: inherit, not a bare Claude alias")
+for data in (factory_commands or {}).values():
+    if _re.search(rb"\$ARGUMENTS\.[A-Za-z_]", data) or b"feature-dev:code-reviewer" in data:
+        missing.append("adapters/factory/commands must use $ARGUMENTS and octo-code-reviewer")
+        break
+portable_copy = factory_root / "portable/OCTOPUS.md"
+if portable_copy.is_symlink() or not portable_copy.is_file() or portable_copy.read_bytes() != (root / "portable/OCTOPUS.md").read_bytes():
+    missing.append("adapters/factory/portable/OCTOPUS.md must match portable/OCTOPUS.md")
+factory_readme = factory_root / "README.md"
+if factory_readme.is_symlink() or not factory_readme.is_file():
+    missing.append("adapters/factory/README.md")
+else:
+    readme_text = factory_readme.read_text()
+    for link in ["portable/OCTOPUS.md", "skills/INDEX.md"] + [f"commands/{n}" for n in (factory_commands or {})] + [f"droids/{d.name}" for d in factory_root.glob("droids/*.md")]:
+        if f"]({link})" not in readme_text:
+            missing.append(f"adapters/factory/README.md must link {link}")
 for entry in factory_root.rglob("*"):
     if entry.is_symlink() or entry.name in ("hooks", "hooks.json"):
         missing.append(f"adapters/factory must stay symlink-free and hook-free: {entry.relative_to(root)}")

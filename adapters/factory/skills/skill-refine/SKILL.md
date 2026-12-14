@@ -5,7 +5,8 @@ disable-model-invocation: true
 ---
 
 > **Host: Portable Agent Skill:** This skill is adapted from Claude Octopus for host-neutral Agent Skills runtimes.
-> Before the first helper call or any read of an `${OCTO_ROOT}` path, resolve the absolute Octopus root from `OCTOPUS_PLUGIN_ROOT` when set, else this loaded skill's ancestor directory containing `config/adapters.json`, else `octopus root` when `octopus` is on `PATH`, else `~/.claude-octopus/plugin`; verify it contains `scripts/orchestrate.sh`, then `export OCTO_ROOT` to that verified path (or pass `OCTO_ROOT` explicitly to child shells), and invoke workflows via `"${OCTO_ROOT}/scripts/orchestrate.sh"` or direct helpers under `"${OCTO_ROOT}/scripts/"` (such as `helpers/check-providers.sh` and `helpers/feature-workflow.sh`) as instructed below. Do not infer the root from the user's project, and re-bind/export `OCTO_ROOT` for every independent tool call.
+> Before the first helper call or any read of an `${OCTO_ROOT}` path, resolve the absolute Octopus root by checking these candidates in order and selecting the first directory whose `scripts/orchestrate.sh` is a regular executable file: `OCTOPUS_PLUGIN_ROOT`; this loaded skill's ancestor directory containing `config/adapters.json`; the output of `octopus root` when `octopus` is on `PATH` and the command exits 0 (discard its output when it fails); `~/.claude-octopus/plugin`; then Claude Code's plugin cache (`~/.claude/plugins/cache/nyldn-plugins/octo/<version>`). Skip any candidate that is unset or fails this check and continue to the next. Then `export OCTO_ROOT` to that verified path (or pass `OCTO_ROOT` explicitly to child shells), and invoke workflows via `"${OCTO_ROOT}/scripts/orchestrate.sh"` or direct helpers under `"${OCTO_ROOT}/scripts/"` (such as `helpers/check-providers.sh` and `helpers/feature-workflow.sh`) as instructed below. Do not infer the root from the user's project, and re-bind/export `OCTO_ROOT` for every independent tool call.
+> Hook-free hosts do not run Claude Code `PostToolUse` quality gates automatically; run required verification checks explicitly and report which checks ran.
 > Use the active host's shell, file, and subagent tools. Do not claim a provider, model, or host subagent is available until the current session exposes it.
 > Claude-native tool examples in skill prose are prompt templates to adapt, not literal call signatures. If a required check or tool is unavailable or unauthorized, report that it did not run and stop the affected completion step. Never claim a skipped check passed.
 > Attribute commits only to actual contributors; do not copy fixed model attribution trailers from examples.
@@ -27,14 +28,30 @@ This works without a stable plugin link or trusted startup hooks. If the host
 supplies no skill path, use its explicit plugin root; stop if neither resolves.
 
 ```bash
-OCTO_ROOT="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${OCTO_ROOT:-}}}"
-if [[ -n "${OCTO_SKILL_FILE:-}" ]]; then
-  [[ "$OCTO_SKILL_FILE" == /* && -f "$OCTO_SKILL_FILE" ]] || exit 1
-  OCTO_ROOT="$(cd "$(dirname "$OCTO_SKILL_FILE")" && pwd -P)"
-  while [[ "$OCTO_ROOT" != / && ! -f "$OCTO_ROOT/.claude-plugin/plugin.json" && ! -f "$OCTO_ROOT/.codex-plugin/plugin.json" ]]; do
-    OCTO_ROOT="$(dirname "$OCTO_ROOT")"
-  done
+OCTO_ROOT_PICK=""
+for cand in "${OCTO_ROOT:-}" "${OCTOPUS_PLUGIN_ROOT:-}" "${CLAUDE_PLUGIN_ROOT:-}"; do
+  if [[ -n "$cand" && -f "$cand/scripts/refinement-judge.sh" ]]; then OCTO_ROOT_PICK="$cand"; break; fi
+done
+if [[ -z "$OCTO_ROOT_PICK" && "${OCTO_SKILL_FILE:-}" == /* && -f "${OCTO_SKILL_FILE:-}" ]]; then
+  cand="$(cd "$(dirname "$OCTO_SKILL_FILE")" && pwd -P)"
+  while [[ "$cand" != / && ! -f "$cand/scripts/refinement-judge.sh" ]]; do cand="$(dirname "$cand")"; done
+  [[ -f "$cand/scripts/refinement-judge.sh" ]] && OCTO_ROOT_PICK="$cand"
 fi
+cand="${CODEX_PLUGIN_ROOT:-}"
+if [[ -z "$OCTO_ROOT_PICK" && -n "$cand" && -f "$cand/scripts/refinement-judge.sh" ]]; then
+  OCTO_ROOT_PICK="$cand"
+fi
+if [[ -z "$OCTO_ROOT_PICK" ]] && command -v octopus >/dev/null 2>&1; then
+  if cand="$(octopus root 2>/dev/null)" && [[ -n "$cand" && -f "$cand/scripts/refinement-judge.sh" ]]; then OCTO_ROOT_PICK="$cand"; fi
+fi
+if [[ -z "$OCTO_ROOT_PICK" && -f "${HOME}/.claude-octopus/plugin/scripts/refinement-judge.sh" ]]; then
+  OCTO_ROOT_PICK="${HOME}/.claude-octopus/plugin"
+fi
+if [[ -z "$OCTO_ROOT_PICK" ]]; then
+  cand="$(find "${HOME}/.claude/plugins/cache" "${HOME}/Library/Application Support/Claude" "${LOCALAPPDATA:-/dev/null}/Claude" "${XDG_DATA_HOME:-${HOME}/.local/share}/Claude" -maxdepth 8 -path "*/nyldn-plugins/octo/*/scripts/refinement-judge.sh" -type f -print -quit 2>/dev/null)"
+  [[ -n "$cand" ]] && OCTO_ROOT_PICK="${cand%/scripts/refinement-judge.sh}"
+fi
+OCTO_ROOT="$OCTO_ROOT_PICK"
 [[ -n "$OCTO_ROOT" && -d "$OCTO_ROOT" ]] || {
   printf '%s\n' 'Cannot resolve this installed Octopus skill' >&2
   exit 1

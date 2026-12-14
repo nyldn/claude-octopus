@@ -468,9 +468,12 @@ The Droid plugin is a lightweight hook-free adapter (`adapters/factory/`:
 portable skills, `/octo-*` commands, and `octo-*` droids), like the Gemini and
 Devin adapters. It ships no `scripts/`, so it needs a local Octopus runtime.
 
-1. Install the local Octopus runtime. Skip this step if Claude Code, Codex, or
-   OpenCode already installed it, or point `OCTOPUS_PLUGIN_ROOT` at an existing
-   checkout, or put `octopus` on `PATH`.
+1. Install the local Octopus runtime. Skip this step only when Droid can already
+   discover a runtime: `OCTOPUS_PLUGIN_ROOT` is set, `octopus` is on `PATH`,
+   `~/.claude-octopus/plugin` exists, or Claude Code installed Octopus in its
+   plugin cache. For a checkout in a custom location, such as OpenCode's
+   `~/.opencode/claude-octopus`, export `OCTOPUS_PLUGIN_ROOT` to that checkout
+   (for example `export OCTOPUS_PLUGIN_ROOT="$HOME/.opencode/claude-octopus"`).
 
    ```bash
    git clone https://github.com/nyldn/claude-octopus.git ~/.claude-octopus/plugin

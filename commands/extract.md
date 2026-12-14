@@ -1257,7 +1257,7 @@ View full results: ${config.outputDir}/README.md
 | `--storybook` | `true`, `false` | `true` | Generate Storybook scaffold |
 | `--output` | path | `./octopus-extract` | Output directory |
 | `--ignore` | glob patterns | Common build dirs | Files to exclude |
-| `--multi-ai` | `true`, `false`, `force` | `auto` | Multi-provider mode |
+| `--multi-ai` | `true`, `false` (`off`), `force` | `auto` | Multi-provider mode; `off` keeps analysis local |
 | `--with-debate` | flag | `false` | Enable multi-AI debate for token validation |
 | `--debate-rounds` | number | `2` | Number of debate rounds (requires `--with-debate`) |
 | `--feature` | string | - | Extract tokens for specific feature only |
@@ -1503,8 +1503,12 @@ If providers are not available, the command gracefully degrades to single-provid
 
 ## Safety & Privacy
 
-- **Never exfiltrates secrets**: Automatically redacts `.env`, API keys, tokens
-- **Local-only by default**: Directory analysis stays on your machine
+- **Exclude secrets before sending context**: Callers must exclude `.env` files,
+  key files, and credentials from the input before any context is sent to an
+  external provider. Do not rely on automatic redaction.
+- **Local-only analysis requires `--multi-ai off`**: The default `--multi-ai auto`
+  dispatches context to configured external providers. Use `--multi-ai off` to
+  keep directory analysis on this machine.
 - **URL extraction**: Only fetches public content unless explicitly configured
 - **Safe summary mode**: Available for compliance-sensitive codebases
 

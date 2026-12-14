@@ -17,6 +17,17 @@ import {
 } from '../../scripts/generate-compatibility-table.mjs';
 
 const ROOT = path.resolve(fileURLToPath(new URL('../../', import.meta.url)));
+// Resolve python3 before tests sanitize PATH to /usr/bin:/bin, so Homebrew or pyenv installs still work.
+const PYTHON3 = (process.env.PATH || '').split(path.delimiter).filter(Boolean)
+    .map((dir) => path.join(dir, 'python3'))
+    .find((candidate) => {
+        try {
+            fs.accessSync(candidate, fs.constants.X_OK);
+            return fs.statSync(candidate).isFile();
+        } catch {
+            return false;
+        }
+    }) || 'python3';
 const GENERATOR = path.join(ROOT, 'scripts', 'generate-compatibility-table.mjs');
 
 test('config/adapters.json passes registry validation, covers all 3 adapter tiers, and ships portable/ in npm package', () => {
@@ -412,7 +423,7 @@ test('portable-skills/ matches codex-skills/ skill coverage, stays host-neutral,
 
     // validate-plugin-assembly.py passes on repo root and rejects leaked openai.yaml / hooks in portable-skills/.
     const validator = path.join(ROOT, 'scripts', 'validate-plugin-assembly.py');
-    const okVal = spawnSync('python3', [validator, '--root', ROOT], { encoding: 'utf8', timeout: 30000 });
+    const okVal = spawnSync(PYTHON3, [validator, '--root', ROOT], { encoding: 'utf8', timeout: 30000 });
     assert.equal(okVal.status, 0, `validate-plugin-assembly.py failed on repo root: ${okVal.stderr}`);
 
     const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'octo-portable-val-'));
@@ -440,7 +451,7 @@ test('portable-skills/ matches codex-skills/ skill coverage, stays host-neutral,
         fs.writeFileSync(path.join(scratch, 'portable-skills', 'demo-skill', 'agents', 'openai.yaml'), 'policy:\n  allow_implicit_invocation: false\n');
         fs.writeFileSync(path.join(scratch, 'portable-skills', 'demo-skill', 'hooks.json'), '{"hooks":{}}\n');
 
-        const badVal = spawnSync('python3', [validator, '--root', scratch], { encoding: 'utf8', timeout: 10000 });
+        const badVal = spawnSync(PYTHON3, [validator, '--root', scratch], { encoding: 'utf8', timeout: 10000 });
         assert.notEqual(badVal.status, 0, 'validate-plugin-assembly.py must reject Codex/hook leaks in portable-skills/');
         assert.ok(badVal.stderr.includes('openai.yaml'), badVal.stderr);
         assert.ok(badVal.stderr.includes('bundled hooks'), badVal.stderr);
@@ -667,7 +678,7 @@ test('Phase 2 PR 2.3 static zero-hook Tier 2 manifests isolate Gemini/Qwen and D
             JSON.stringify({ name: 'demo', version: '1.0.0', pi: { skills: ['../escape'], hooks: {} } }),
         );
 
-        const badVal = spawnSync('python3', [validator, '--root', scratch], { encoding: 'utf8', timeout: 10000 });
+        const badVal = spawnSync(PYTHON3, [validator, '--root', scratch], { encoding: 'utf8', timeout: 10000 });
         assert.notEqual(badVal.status, 0, 'validate-plugin-assembly.py must reject invalid Tier 2 manifests');
         assert.ok(badVal.stderr.includes('hooks.json: auto-discovered hook manifest must not exist'), badVal.stderr);
         assert.ok(badVal.stderr.includes('.github/plugin/plugin.json: Copilot CLI plugin must not bundle hooks'), badVal.stderr);
@@ -705,7 +716,7 @@ test('Phase 2 PR 2.3 static zero-hook Tier 2 manifests isolate Gemini/Qwen and D
             path.join(edgeScratch, '.github', 'plugin', 'plugin.json'),
             JSON.stringify({ name: 'demo', version: '1.0.0', description: 'demo', skills: './fake-skills/' }),
         );
-        const edgeVal = spawnSync('python3', [validator, '--root', edgeScratch], { encoding: 'utf8', timeout: 10000 });
+        const edgeVal = spawnSync(PYTHON3, [validator, '--root', edgeScratch], { encoding: 'utf8', timeout: 10000 });
         assert.notEqual(edgeVal.status, 0, 'validator must reject JSON null manifest and directory SKILL.md');
         assert.ok(edgeVal.stderr.includes('adapters/gemini/gemini-extension.json: manifest must be a JSON object'), edgeVal.stderr);
         assert.ok(edgeVal.stderr.includes('SKILL.md must be a regular file, not a directory'), edgeVal.stderr);
@@ -752,7 +763,7 @@ test('Phase 2 PR 2.3 static zero-hook Tier 2 manifests isolate Gemini/Qwen and D
             fs.mkdirSync(path.join(symScratch, 'adapters', 'gemini', 'hooks'), { recursive: true });
             fs.writeFileSync(path.join(symScratch, 'adapters', 'gemini', 'hooks', 'hooks.json'), '{"hooks":{}}\n');
 
-            const symVal = spawnSync('python3', [validator, '--root', symScratch], { encoding: 'utf8', timeout: 10000 });
+            const symVal = spawnSync(PYTHON3, [validator, '--root', symScratch], { encoding: 'utf8', timeout: 10000 });
             assert.notEqual(symVal.status, 0, 'assembly validator must reject in-repo symlinks that npm pack drops');
             assert.ok(symVal.stderr.includes('.github/plugin/plugin.json: symlink not allowed in packaged path: ./portable-skills/'), symVal.stderr);
             assert.ok(symVal.stderr.includes('adapters/gemini/gemini-extension.json: symlink not allowed in packaged path: OCTOPUS.md'), symVal.stderr);
@@ -889,7 +900,7 @@ test('Phase 2 PR 2.4 root opencode.json is static, zero-hook, portable-only, and
         }
         return r;
     };
-    const runPy = (r) => spawnSync('python3', [validator, '--root', r], { encoding: 'utf8', timeout: 10000 });
+    const runPy = (r) => spawnSync(PYTHON3, [validator, '--root', r], { encoding: 'utf8', timeout: 10000 });
     const good = { $schema: 'https://opencode.ai/config.json', instructions: ['portable/OCTOPUS.md'], skills: ['portable-skills'] };
     try {
         const okRoot = mkRoot('ok', good);
@@ -955,7 +966,7 @@ test('Phase 2 PR 2.4 root opencode.json is static, zero-hook, portable-only, and
 
 test('validate-plugin-assembly.py rejects folded newline names, commented droid clauses, and escaped-blank disable-model-invocation', () => {
     const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'octo-vpa-fm-'));
-    const runVpa = (dir) => spawnSync('python3', [path.join(ROOT, 'scripts', 'validate-plugin-assembly.py'), '--root', dir], {
+    const runVpa = (dir) => spawnSync(PYTHON3, [path.join(ROOT, 'scripts', 'validate-plugin-assembly.py'), '--root', dir], {
         encoding: 'utf8',
     });
     const mkBase = (label) => {
@@ -1200,7 +1211,7 @@ test('Phase 2 PR 2.6 retargets Cursor to portable-skills/, isolates Factory unde
                 fs.mkdirSync(path.join(fixture, path.dirname(rel)), { recursive: true });
                 const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, rel), 'utf8'));
                 fs.writeFileSync(path.join(fixture, rel), JSON.stringify({ ...manifest, ...patch }));
-                const res = spawnSync('python3', [validator, '--root', fixture], { encoding: 'utf8', timeout: 10000 });
+                const res = spawnSync(PYTHON3, [validator, '--root', fixture], { encoding: 'utf8', timeout: 10000 });
                 assert.notEqual(res.status, 0, `${rel} ${label} must fail validate-plugin-assembly.py`);
                 assert.ok(res.stderr.includes(expected), `${rel} ${label}: ${res.stderr}`);
             }
@@ -1329,7 +1340,7 @@ test('Factory commands resolve the local Octopus runtime, not the isolated Droid
         const receiptHome = path.join(scratch, 'receipt-home');
         fs.mkdirSync(receiptHome);
         const setupStateHelper = path.join(ROOT, 'scripts/helpers/setup-state.py');
-        const callSetupState = (payload) => spawnSync('python3', [setupStateHelper, '--input', '-'], {
+        const callSetupState = (payload) => spawnSync(PYTHON3, [setupStateHelper, '--input', '-'], {
             encoding: 'utf8',
             input: JSON.stringify(payload),
             timeout: 10000,
@@ -1371,7 +1382,7 @@ test('validate-plugin-assembly.py requires regular in-package Cursor and Factory
         const published = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).files;
         copyRegularFiles(ROOT, [...published, 'package.json', 'scripts/validate-plugin-assembly.py'], pkg);
         fs.mkdirSync(external);
-        const run = () => spawnSync('python3', [validator, '--root', pkg], { encoding: 'utf8', timeout: 30000 });
+        const run = () => spawnSync(PYTHON3, [validator, '--root', pkg], { encoding: 'utf8', timeout: 30000 });
         const baseline = run();
         assert.equal(baseline.status, 0, `copied package must validate: ${baseline.stderr}`);
 
@@ -1426,12 +1437,23 @@ test('validate-plugin-assembly.py requires regular in-package Cursor and Factory
         assert.ok(res.status !== 0 && res.stderr.includes('name must match .factory-plugin/marketplace.json plugins[0].name'), res.stderr);
         fs.writeFileSync(factoryManifest, factoryManifestOriginal);
 
+        const marketJson = JSON.parse(marketOriginal);
+        marketJson.plugins.push(17);
+        fs.writeFileSync(marketFile, JSON.stringify(marketJson, null, 2));
+        res = run();
+        assert.notEqual(res.status, 0, 'a non-object marketplace plugins entry must fail validation');
+        assert.ok(res.stderr.includes(`.factory-plugin/marketplace.json: plugins[${marketJson.plugins.length - 1}] must be an object`), res.stderr);
+        fs.writeFileSync(marketFile, marketOriginal);
+
         const factoryCommand = path.join(pkg, 'adapters/factory/commands/octo-council.md');
         const factoryCommandOriginal = fs.readFileSync(factoryCommand);
         for (const [label, mutate, expected] of [
             ['cache-rooted script', () => fs.appendFileSync(factoryCommand, '"$CLAUDE_PLUGIN_ROOT/scripts/orchestrate.sh"\n'), 'resolves the runtime from CLAUDE_PLUGIN_ROOT'],
             ['cache-rooted default', () => fs.appendFileSync(factoryCommand, '${CLAUDE_PLUGIN_ROOT:-${HOME}/x}/.claude/skills/a.md\n'), 'resolves the runtime from CLAUDE_PLUGIN_ROOT'],
             ['extra command', () => fs.writeFileSync(path.join(pkg, 'adapters/factory/commands/octo-extra.md'), '---\n---\n'), 'file names must match .cursor-plugin/commands/'],
+            ['$ARGUMENTS property', () => fs.appendFileSync(factoryCommand, 'Feature: $ARGUMENTS.feature\n'), 'uses $ARGUMENTS.<property>'],
+            ['Claude-only reviewer', () => fs.appendFileSync(factoryCommand, 'subagent_type: "feature-dev:code-reviewer"\n'), 'use octo-code-reviewer'],
+            ['Claude skill path', () => fs.appendFileSync(factoryCommand, 'Read ~/.claude-octopus/plugin/.claude/skills/skill-tdd/SKILL.md\n'), 'reads Claude skill skill-tdd'],
         ]) {
             mutate();
             res = run();
@@ -1447,6 +1469,7 @@ test('validate-plugin-assembly.py requires regular in-package Cursor and Factory
             ['symlink', () => { fs.rmSync(droid); fs.symlinkSync(path.join(pkg, 'agents/droids/octo-debugger.md'), droid); }, 'symlink not allowed'],
             ['hooks.json', () => fs.writeFileSync(path.join(pkg, 'adapters/factory/hooks.json'), '{}'), 'adapters/factory/hooks.json'],
             ['nested hooks dir', () => fs.mkdirSync(path.join(pkg, 'adapters/factory/skills/hooks')), 'hooks must not ship'],
+            ['bare model alias', () => fs.writeFileSync(droid, droidOriginal.toString('utf8').replace('model: inherit', 'model: opus')), 'model must not be empty or a bare Claude alias'],
         ]) {
             mutate();
             res = run();
@@ -1455,6 +1478,22 @@ test('validate-plugin-assembly.py requires regular in-package Cursor and Factory
             fs.writeFileSync(droid, droidOriginal);
             fs.rmSync(path.join(pkg, 'adapters/factory/hooks.json'), { force: true });
             fs.rmSync(path.join(pkg, 'adapters/factory/skills/hooks'), { recursive: true, force: true });
+        }
+        const packagedPortable = path.join(pkg, 'adapters/factory/portable/OCTOPUS.md');
+        const packagedReadme = path.join(pkg, 'adapters/factory/README.md');
+        const portableOriginal = fs.readFileSync(packagedPortable);
+        const readmeOriginal = fs.readFileSync(packagedReadme, 'utf8');
+        for (const [label, mutate, expected] of [
+            ['portable drift', () => fs.appendFileSync(packagedPortable, 'drift\n'), 'adapters/factory/portable/OCTOPUS.md: must match portable/OCTOPUS.md'],
+            ['portable missing', () => fs.rmSync(packagedPortable), 'adapters/factory/portable/OCTOPUS.md: missing'],
+            ['readme missing', () => fs.rmSync(packagedReadme), 'adapters/factory/README.md: missing'],
+            ['readme link', () => fs.writeFileSync(packagedReadme, readmeOriginal.replace('](commands/octo-council.md)', '](commands/missing.md)')), 'adapters/factory/README.md: must link commands/octo-council.md'],
+        ]) {
+            mutate();
+            res = run();
+            assert.ok(res.status !== 0 && res.stderr.includes(expected), `${label}: ${res.stderr}`);
+            fs.writeFileSync(packagedPortable, portableOriginal);
+            fs.writeFileSync(packagedReadme, readmeOriginal);
         }
         assert.equal(run().status, 0, 'restored package must validate again');
     } finally {

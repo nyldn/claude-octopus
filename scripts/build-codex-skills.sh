@@ -619,7 +619,8 @@ portable_host_preamble() {
     cat <<'PREAMBLE' || return 1
 
 > **Host: Portable Agent Skill:** This skill is adapted from Claude Octopus for host-neutral Agent Skills runtimes.
-> Before the first helper call or any read of an `${OCTO_ROOT}` path, resolve the absolute Octopus root from `OCTOPUS_PLUGIN_ROOT` when set, else this loaded skill's ancestor directory containing `config/adapters.json`, else `octopus root` when `octopus` is on `PATH`, else `~/.claude-octopus/plugin`; verify it contains `scripts/orchestrate.sh`, then `export OCTO_ROOT` to that verified path (or pass `OCTO_ROOT` explicitly to child shells), and invoke workflows via `"${OCTO_ROOT}/scripts/orchestrate.sh"` or direct helpers under `"${OCTO_ROOT}/scripts/"` (such as `helpers/check-providers.sh` and `helpers/feature-workflow.sh`) as instructed below. Do not infer the root from the user's project, and re-bind/export `OCTO_ROOT` for every independent tool call.
+> Before the first helper call or any read of an `${OCTO_ROOT}` path, resolve the absolute Octopus root by checking these candidates in order and selecting the first directory whose `scripts/orchestrate.sh` is a regular executable file: `OCTOPUS_PLUGIN_ROOT`; this loaded skill's ancestor directory containing `config/adapters.json`; the output of `octopus root` when `octopus` is on `PATH` and the command exits 0 (discard its output when it fails); `~/.claude-octopus/plugin`; then Claude Code's plugin cache (`~/.claude/plugins/cache/nyldn-plugins/octo/<version>`). Skip any candidate that is unset or fails this check and continue to the next. Then `export OCTO_ROOT` to that verified path (or pass `OCTO_ROOT` explicitly to child shells), and invoke workflows via `"${OCTO_ROOT}/scripts/orchestrate.sh"` or direct helpers under `"${OCTO_ROOT}/scripts/"` (such as `helpers/check-providers.sh` and `helpers/feature-workflow.sh`) as instructed below. Do not infer the root from the user's project, and re-bind/export `OCTO_ROOT` for every independent tool call.
+> Hook-free hosts do not run Claude Code `PostToolUse` quality gates automatically; run required verification checks explicitly and report which checks ran.
 > Use the active host's shell, file, and subagent tools. Do not claim a provider, model, or host subagent is available until the current session exposes it.
 > Claude-native tool examples in skill prose are prompt templates to adapt, not literal call signatures. If a required check or tool is unavailable or unauthorized, report that it did not run and stop the affected completion step. Never claim a skipped check passed.
 > Attribute commits only to actual contributors; do not copy fixed model attribution trailers from examples.
@@ -829,6 +830,81 @@ _preserve_find_args() {
     for d in "${PRESERVED_SKILL_DIRS[@]}"; do
         printf '%s\n' "!" "-name" "$d"
     done
+}
+
+# Portable skill-refine: validate each candidate by its judge adapter so a
+# scriptless host root or skill ancestor cannot replace a working runtime.
+portable_rewrite_refine_root() {
+    local file="$1"
+    [[ -f "$file" ]] || return 0
+    python3 - "$file" <<'PY' || return 1
+import pathlib
+import re
+import sys
+
+path = pathlib.Path(sys.argv[1])
+text = path.read_text(encoding="utf-8")
+block = r"""```bash
+OCTO_ROOT_PICK=""
+for cand in "${OCTO_ROOT:-}" "${OCTOPUS_PLUGIN_ROOT:-}" "${CLAUDE_PLUGIN_ROOT:-}"; do
+  if [[ -n "$cand" && -f "$cand/scripts/refinement-judge.sh" ]]; then OCTO_ROOT_PICK="$cand"; break; fi
+done
+if [[ -z "$OCTO_ROOT_PICK" && "${OCTO_SKILL_FILE:-}" == /* && -f "${OCTO_SKILL_FILE:-}" ]]; then
+  cand="$(cd "$(dirname "$OCTO_SKILL_FILE")" && pwd -P)"
+  while [[ "$cand" != / && ! -f "$cand/scripts/refinement-judge.sh" ]]; do cand="$(dirname "$cand")"; done
+  [[ -f "$cand/scripts/refinement-judge.sh" ]] && OCTO_ROOT_PICK="$cand"
+fi
+cand="${CODEX_PLUGIN_ROOT:-}"
+if [[ -z "$OCTO_ROOT_PICK" && -n "$cand" && -f "$cand/scripts/refinement-judge.sh" ]]; then
+  OCTO_ROOT_PICK="$cand"
+fi
+if [[ -z "$OCTO_ROOT_PICK" ]] && command -v octopus >/dev/null 2>&1; then
+  if cand="$(octopus root 2>/dev/null)" && [[ -n "$cand" && -f "$cand/scripts/refinement-judge.sh" ]]; then OCTO_ROOT_PICK="$cand"; fi
+fi
+if [[ -z "$OCTO_ROOT_PICK" && -f "${HOME}/.claude-octopus/plugin/scripts/refinement-judge.sh" ]]; then
+  OCTO_ROOT_PICK="${HOME}/.claude-octopus/plugin"
+fi
+if [[ -z "$OCTO_ROOT_PICK" ]]; then
+  cand="$(find "${HOME}/.claude/plugins/cache" "${HOME}/Library/Application Support/Claude" "${LOCALAPPDATA:-/dev/null}/Claude" "${XDG_DATA_HOME:-${HOME}/.local/share}/Claude" -maxdepth 8 -path "*/nyldn-plugins/octo/*/scripts/refinement-judge.sh" -type f -print -quit 2>/dev/null)"
+  [[ -n "$cand" ]] && OCTO_ROOT_PICK="${cand%/scripts/refinement-judge.sh}"
+fi
+OCTO_ROOT="$OCTO_ROOT_PICK"
+[[ -n "$OCTO_ROOT" && -d "$OCTO_ROOT" ]] || {
+  printf '%s\n' 'Cannot resolve this installed Octopus skill' >&2
+  exit 1
+}
+"""
+pattern = re.compile(r"```bash\nOCTO_ROOT=\"\$\{CLAUDE_PLUGIN_ROOT:-.*?\n\[\[ -n \"\$OCTO_ROOT\" && -d \"\$OCTO_ROOT\" \]\] \|\| \{\n  printf '%s\\n' 'Cannot resolve this installed Octopus skill' >&2\n  exit 1\n\}\n", re.S)
+text, count = pattern.subn(lambda _m: block, text)
+if count != 1:
+    print(f"ERROR: skill-refine root block not found in {path}", file=sys.stderr)
+    raise SystemExit(1)
+path.write_text(text, encoding="utf-8")
+PY
+}
+
+# Portable reference paths are relative to the installed skills root.
+portable_note_reference_root() {
+    local file="$1"
+    [[ -f "$file" ]] || return 0
+    python3 - "$file" <<'PY' || return 1
+import pathlib
+import sys
+
+path = pathlib.Path(sys.argv[1])
+text = path.read_text(encoding="utf-8")
+old = "not a path in the target repository."
+new = (
+    "not a path in the target repository. Relative reference paths such as\n"
+    "`blocks/...` and `skill-.../SKILL.md` resolve under the installed skills root:\n"
+    "`portable-skills/` in a repository checkout, or `skills/` inside the Factory\n"
+    "package."
+)
+if text.count(old) != 1:
+    print(f"ERROR: reference-root anchor not found in {path}", file=sys.stderr)
+    raise SystemExit(1)
+path.write_text(text.replace(old, new), encoding="utf-8")
+PY
 }
 
 prepare_target_dir() {
@@ -1125,6 +1201,8 @@ main() {
 
     if $build_portable; then
         write_portable_index "$portable_target" || return 1
+        portable_rewrite_refine_root "$portable_target/skill-refine/SKILL.md" || return 1
+        portable_note_reference_root "$portable_target/blocks/engineering-method-selection.md" || return 1
     fi
 
     echo "build-codex-skills ($TARGET_MODE): $count skills generated, $skipped skipped, $errors errors"

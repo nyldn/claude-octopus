@@ -48,6 +48,7 @@ Run a SINGLE comprehensive detection command:
 ```bash
 echo "=== Provider Detection ==="
 printf "codex:%s\n" "$(command -v codex >/dev/null 2>&1 && echo installed || echo missing)"
+printf "agy:%s\n" "$(command -v agy >/dev/null 2>&1 && echo installed || echo missing)"
 printf "perplexity:%s\n" "$([ -n "${PERPLEXITY_API_KEY:-}" ] && echo configured || echo missing)"
 printf "openrouter:%s\n" "$([ -n "${OPENROUTER_API_KEY:-}" ] && echo configured || echo missing)"
 printf "copilot:%s\n" "$(command -v copilot >/dev/null 2>&1 && echo installed || echo missing)"
@@ -62,7 +63,8 @@ else
   echo "NO_CONFIG"
 fi
 echo "=== Env ==="
-env | grep -E '^OCTOPUS_|^CLAUDE_MODEL=' 2>/dev/null || echo "none"
+# Never print credential values: redact any name that looks like a secret.
+env | grep -E '^OCTOPUS_|^CLAUDE_MODEL=' 2>/dev/null | sed -E '/^[^=]*(TOKEN|KEY|SECRET|PASS|AUTH|CREDENTIAL|WEBHOOK|COOKIE|BEARER)[^=]*=/s/=.*/=<redacted>/' | grep . || echo "none"
 ```
 
 Then display a compact dashboard:

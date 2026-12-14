@@ -17,7 +17,9 @@ hook-free adapter (portable skills, `/octo-*` commands and `octo-*` droids).
 Like `adapters/gemini/` and `adapters/devin/`, it ships no `scripts/`, so it
 needs a local Octopus runtime checkout at `~/.claude-octopus/plugin`, at
 `OCTOPUS_PLUGIN_ROOT`, or reachable through `octopus` on `PATH`. Its commands
-resolve that runtime instead of the Droid plugin cache.
+resolve that runtime instead of the Droid plugin cache. The
+[Factory Droid package index](../adapters/factory/README.md) lists every packaged
+command and droid.
 
 ## Host adapter matrix
 

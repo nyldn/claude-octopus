@@ -748,6 +748,12 @@ FACTORY_MIRRORS = (
     ("skills", "portable-skills"),
     ("droids", "agents/droids"),
 )
+FACTORY_BARE_MODEL_RE = re.compile(r"^model:[ \t]*(opus|sonnet|haiku)?[ \t]*$", re.M)
+FACTORY_COMMAND_FORBIDDEN = (
+    (re.compile(r"\$ARGUMENTS\.[A-Za-z_]"), "uses $ARGUMENTS.<property>, which Droid does not expand"),
+    (re.compile(r"feature-dev:code-reviewer"), "names a Claude-only subagent; use octo-code-reviewer"),
+)
+FACTORY_CLAUDE_SKILL_RE = re.compile(r"/\.claude/skills/([A-Za-z0-9_-]+)(?:/SKILL)?\.md")
 # Droid points CLAUDE_PLUGIN_ROOT at the cached adapters/factory/ copy, which has
 # no scripts/, so Factory commands must resolve the separate Octopus runtime.
 FACTORY_FORBIDDEN_ROOT_RE = re.compile(
@@ -835,10 +841,13 @@ def validate_cursor_factory_packages(root: Path, errors: list[str]) -> None:
     market = load_regular_manifest(root, market_rel, factory_required, errors)
     if market is not None:
         plugins = market.get("plugins")
-        entries = [p for p in plugins if isinstance(p, dict)] if isinstance(plugins, list) else []
-        if not entries:
+        if not (isinstance(plugins, list) and len(plugins) > 0):
             errors.append(f"{market_rel}: plugins must be a non-empty array of objects")
-        for idx, item in enumerate(entries):
+            plugins = []
+        for idx, item in enumerate(plugins):
+            if not isinstance(item, dict):
+                errors.append(f"{market_rel}: plugins[{idx}] must be an object")
+                continue
             if item.get("source") != "./adapters/factory":
                 errors.append(f"{market_rel}: plugins[{idx}].source must be ./adapters/factory")
             for key in HOOK_KEYS:
@@ -849,7 +858,12 @@ def validate_cursor_factory_packages(root: Path, errors: list[str]) -> None:
     factory = load_regular_manifest(root, factory_rel, factory_required, errors)
     if factory is None:
         return
-    if market is not None and entries and factory.get("name") != entries[0].get("name"):
+    if (
+        market is not None
+        and plugins
+        and isinstance(plugins[0], dict)
+        and factory.get("name") != plugins[0].get("name")
+    ):
         errors.append(f"{factory_rel}: name must match {market_rel} plugins[0].name")
     for key in ("skills",) + HOOK_KEYS:
         if key in factory:
@@ -870,10 +884,43 @@ def validate_cursor_factory_packages(root: Path, errors: list[str]) -> None:
     if commands is not None and cursor_commands is not None and set(commands) != set(cursor_commands):
         errors.append("adapters/factory/commands: file names must match .cursor-plugin/commands/; run make sync")
     for name, data in sorted((commands or {}).items()):
-        if FACTORY_FORBIDDEN_ROOT_RE.search(data.decode("utf-8", "replace")):
+        text = data.decode("utf-8", "replace")
+        if FACTORY_FORBIDDEN_ROOT_RE.search(text):
             errors.append(
                 f"adapters/factory/commands/{name}: resolves the runtime from CLAUDE_PLUGIN_ROOT; run make sync"
             )
+        for pattern, reason in FACTORY_COMMAND_FORBIDDEN:
+            if pattern.search(text):
+                errors.append(f"adapters/factory/commands/{name}: {reason}; run make sync")
+        for match in FACTORY_CLAUDE_SKILL_RE.finditer(text):
+            if (package / "skills" / match.group(1) / "SKILL.md").is_file():
+                errors.append(
+                    f"adapters/factory/commands/{name}: reads Claude skill {match.group(1)}; "
+                    "use the packaged skills/ copy; run make sync"
+                )
+    droids = snapshot_tree(root, package / "droids", "adapters/factory/droids", errors)
+    for name, data in sorted((droids or {}).items()):
+        if FACTORY_BARE_MODEL_RE.search(data.decode("utf-8", "replace")):
+            errors.append(f"adapters/factory/droids/{name}: model must not be empty or a bare Claude alias; use inherit")
+    # skills/INDEX.md links ../portable/OCTOPUS.md, so the package carries a copy.
+    portable_src = root / "portable" / "OCTOPUS.md"
+    portable_copy = package / "portable" / "OCTOPUS.md"
+    if portable_src.is_file():
+        if (package / "portable").is_symlink() or portable_copy.is_symlink() or not portable_copy.is_file():
+            errors.append("adapters/factory/portable/OCTOPUS.md: missing or not a regular file; run make sync")
+        elif portable_copy.read_bytes() != portable_src.read_bytes():
+            errors.append("adapters/factory/portable/OCTOPUS.md: must match portable/OCTOPUS.md exactly; run make sync")
+    readme = package / "README.md"
+    if readme.is_symlink() or not readme.is_file():
+        errors.append("adapters/factory/README.md: missing or not a regular file; run make sync")
+    else:
+        readme_text = readme.read_text(encoding="utf-8", errors="replace")
+        links = ["portable/OCTOPUS.md", "skills/INDEX.md"]
+        links += [f"commands/{n}" for n in sorted(commands or {})]
+        links += [f"droids/{n}" for n in sorted(droids or {})]
+        for link in links:
+            if f"]({link})" not in readme_text:
+                errors.append(f"adapters/factory/README.md: must link {link}; run make sync")
 
 
 OPENCODE_SCHEMA_URL = "https://opencode.ai/config.json"

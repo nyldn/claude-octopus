@@ -3,6 +3,11 @@ description: "Toggle discipline mode — auto-invoke verification, brainstorming
 disable-model-invocation: true
 ---
 
+> **Factory Droid Host Notice (Hook-Free Package):** Factory Droid does not run
+> Claude Code's `SessionStart` hook, so saving this setting does not inject the
+> discipline directives into future Droid sessions. They apply only when loaded
+> explicitly in a session; say so when reporting the setting.
+
 # Discipline Mode
 
 Toggle automatic skill invocation for development discipline.
@@ -24,7 +29,7 @@ When **on**, you MUST follow these rules automatically — no user prompt needed
 **1. Brainstorm gate** — Before writing ANY code or making changes, check:
 - Has the approach been discussed/planned? If not, read and follow the
   `skill-thought-partner` or `skill-writing-plans` source under
-  `${OCTOPUS_PLUGIN_ROOT:-$(_r=; command -v octopus >/dev/null 2>&1 && _r=$(octopus root 2>/dev/null) || _r=; printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}/.claude/skills/`.
+  `$(for _c in "${OCTOPUS_PLUGIN_ROOT:-}" "${OCTO_ROOT:-}" "$(_o=$(octopus root 2>/dev/null) && printf %s "$_o")" "${HOME}/.claude-octopus/plugin"; do if [ -f "$_c/scripts/orchestrate.sh" ] && [ -x "$_c/scripts/orchestrate.sh" ]; then printf %s "$_c"; exit 0; fi; done; _c=$(find "${HOME}/.claude/plugins/cache" "${HOME}/Library/Application Support/Claude" "${LOCALAPPDATA:-/dev/null}/Claude" "${XDG_DATA_HOME:-${HOME}/.local/share}/Claude" -maxdepth 8 -path "*/nyldn-plugins/octo/*/scripts/orchestrate.sh" -type f 2>/dev/null | while IFS= read -r _f; do if [ -x "$_f" ]; then printf %s "${_f%/scripts/orchestrate.sh}"; break; fi; done); printf %s "${_c:-${HOME}/.claude-octopus/plugin}")/.claude/skills/`.
 - This applies even for "simple" changes
 
 **2. Verification gate** — Before saying "done", "fixed", "passing", or committing, read and follow `skill-verification-gate`:
@@ -53,14 +58,14 @@ When the user runs `/octo-discipline on`, persist the setting:
 
 ```bash
 mkdir -p ~/.claude-octopus/config
-echo "OCTOPUS_DISCIPLINE=on" > ~/.claude-octopus/config/discipline.conf
+echo "OCTOPUS_DISCIPLINE=on" > ~/.claude-octopus/config/discipline.conf || { echo "Could not save discipline mode; it was not changed." >&2; exit 1; }
 ```
 
 The SessionStart hook reads this file and injects the discipline directive into the session context. The directive is ~30 lines (not 200+) — lightweight enough to not bloat context.
 
 When off:
 ```bash
-echo "OCTOPUS_DISCIPLINE=off" > ~/.claude-octopus/config/discipline.conf
+echo "OCTOPUS_DISCIPLINE=off" > ~/.claude-octopus/config/discipline.conf || { echo "Could not save discipline mode; it was not changed." >&2; exit 1; }
 ```
 
 ## What Discipline Mode Does NOT Do
@@ -86,7 +91,10 @@ mkdir -p "$(dirname "$DISCIPLINE_CONF")"
 
 case "${1:-status}" in
     on)
-        echo "OCTOPUS_DISCIPLINE=on" > "$DISCIPLINE_CONF"
+        if ! echo "OCTOPUS_DISCIPLINE=on" > "$DISCIPLINE_CONF"; then
+            echo "Could not save discipline mode to $DISCIPLINE_CONF; it was not changed." >&2
+            exit 1
+        fi
         echo "🐙 Discipline mode: ON"
         echo "  Development gates:"
         echo "  ✓ 1. Brainstorm — plan before coding"
@@ -100,7 +108,10 @@ case "${1:-status}" in
         echo "  ✓ 8. Intent — lock goals before creative work"
         ;;
     off)
-        echo "OCTOPUS_DISCIPLINE=off" > "$DISCIPLINE_CONF"
+        if ! echo "OCTOPUS_DISCIPLINE=off" > "$DISCIPLINE_CONF"; then
+            echo "Could not save discipline mode to $DISCIPLINE_CONF; it was not changed." >&2
+            exit 1
+        fi
         echo "🐙 Discipline mode: OFF — manual skill invocation only"
         ;;
     status|"")

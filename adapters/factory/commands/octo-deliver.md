@@ -27,7 +27,7 @@ When the user invokes this command (e.g., `/octo-deliver <arguments>`):
 
 **✓ CORRECT - Read the explicit workflow source:**
 ```
-Read ${OCTOPUS_PLUGIN_ROOT:-$(_r=; command -v octopus >/dev/null 2>&1 && _r=$(octopus root 2>/dev/null) || _r=; printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}/.claude/skills/flow-deliver/SKILL.md, then execute it with <user's arguments>
+Read ${DROID_PLUGIN_ROOT:-$(for _c in "${OCTOPUS_PLUGIN_ROOT:-}" "${OCTO_ROOT:-}" "$(_o=$(octopus root 2>/dev/null) && printf %s "$_o")" "${HOME}/.claude-octopus/plugin"; do if [ -f "$_c/scripts/orchestrate.sh" ] && [ -x "$_c/scripts/orchestrate.sh" ]; then printf %s "$_c"; exit 0; fi; done; _c=$(find "${HOME}/.claude/plugins/cache" "${HOME}/Library/Application Support/Claude" "${LOCALAPPDATA:-/dev/null}/Claude" "${XDG_DATA_HOME:-${HOME}/.local/share}/Claude" -maxdepth 8 -path "*/nyldn-plugins/octo/*/scripts/orchestrate.sh" -type f 2>/dev/null | while IFS= read -r _f; do if [ -x "$_f" ]; then printf %s "${_f%/scripts/orchestrate.sh}"; break; fi; done); printf %s "${_c:-${HOME}/.claude-octopus/plugin}")/adapters/factory}/skills/flow-deliver/SKILL.md, then execute it with <user's arguments>
 ```
 
 **✗ INCORRECT:**
@@ -41,7 +41,7 @@ Task(subagent_type: "octo:deliver", ...)  ❌ Wrong! This is a skill, not an age
 **Before presenting results, launch two verification agents in parallel:**
 
 ```
-Agent(model: "sonnet", subagent_type: "feature-dev:code-reviewer", run_in_background: true,
+Agent(model: "sonnet", subagent_type: "octo-code-reviewer", run_in_background: true,
   description: "Code review: deliver phase",
   prompt: "Review code changes from this session. Check git diff. Report only high-confidence bugs, security issues, and convention violations.")
 

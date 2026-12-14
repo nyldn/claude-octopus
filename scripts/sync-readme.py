@@ -324,7 +324,7 @@ def sync_main_readme(text: str, facts: dict[str, object]) -> str:
         text,
     )
     release_body = (
-        f"> 🆕 **v{version}: {summary}.**\n"
+        f"> 🆕 **v{version} — {summary}.**\n"
         ">\n"
         f"> **Default roster:** {opus} leads architecture, planning, security reasoning, "
         f"and final judgment; {codex} is the independent implementation/review peer; "

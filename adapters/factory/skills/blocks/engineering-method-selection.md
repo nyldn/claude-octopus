@@ -27,7 +27,10 @@ portable-skills/blocks/architecture-simplification.md, portable-skills/blocks/do
 or the corresponding portable-skills/skill-tdd, skill-coverage-audit,
 skill-writing-plans, skill-work-slicing, skill-pressure-test, skill-prototype
 or skill-authoring SKILL.md. Use the actual plugin root supplied by the host,
-not a path in the target repository. If a reference or source artifact is
+not a path in the target repository. Relative reference paths such as
+`blocks/...` and `skill-.../SKILL.md` resolve under the installed skills root:
+`portable-skills/` in a repository checkout, or `skills/` inside the Factory
+package. If a reference or source artifact is
 inaccessible, apply the concise requirements above and report the limitation;
 do not claim to have loaded it or verified the artifact.
 

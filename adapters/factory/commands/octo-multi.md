@@ -68,7 +68,7 @@ Use the Bash tool to run the shared live readiness check. This command asks for
 multiple providers, so its provider probe is explicit and bounded:
 
 ```bash
-OCTO_ROOT="${OCTOPUS_PLUGIN_ROOT:-$(_r=; command -v octopus >/dev/null 2>&1 && _r=$(octopus root 2>/dev/null) || _r=; printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}"
+OCTO_ROOT="$(for _c in "${OCTOPUS_PLUGIN_ROOT:-}" "${OCTO_ROOT:-}" "$(_o=$(octopus root 2>/dev/null) && printf %s "$_o")" "${HOME}/.claude-octopus/plugin"; do if [ -f "$_c/scripts/orchestrate.sh" ] && [ -x "$_c/scripts/orchestrate.sh" ]; then printf %s "$_c"; exit 0; fi; done; _c=$(find "${HOME}/.claude/plugins/cache" "${HOME}/Library/Application Support/Claude" "${LOCALAPPDATA:-/dev/null}/Claude" "${XDG_DATA_HOME:-${HOME}/.local/share}/Claude" -maxdepth 8 -path "*/nyldn-plugins/octo/*/scripts/orchestrate.sh" -type f 2>/dev/null | while IFS= read -r _f; do if [ -x "$_f" ]; then printf %s "${_f%/scripts/orchestrate.sh}"; break; fi; done); printf %s "${_c:-${HOME}/.claude-octopus/plugin}")"
 provider_helper="$OCTO_ROOT/scripts/helpers/check-providers.sh"
 if [[ ! -x "$provider_helper" ]]; then
   echo "ERROR: Claude Octopus provider readiness helper is unavailable. Run /octo-setup." >&2
@@ -238,4 +238,4 @@ Then you'll see results from each provider marked with its indicator (for exampl
 - `/octo-debate` - Structured provider debates (better for adversarial analysis)
 - `/octo-research` - Research workflow (auto-triggers multi-provider for research)
 - `/octo-review` - Review workflow (auto-triggers multi-provider for validation)
-- [TRIGGERS.md](../../docs/TRIGGERS.md) - Full guide to what triggers multi-provider mode
+- [OCTOPUS.md](../portable/OCTOPUS.md) - Full guide to what triggers multi-provider mode

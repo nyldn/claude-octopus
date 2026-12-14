@@ -89,7 +89,7 @@ Reading all pages may use 33,750 tokens (~34 API calls).
 check because extraction may use an external provider:
 
 ```bash
-OCTO_ROOT="${OCTOPUS_PLUGIN_ROOT:-$(_r=; command -v octopus >/dev/null 2>&1 && _r=$(octopus root 2>/dev/null) || _r=; printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}"
+OCTO_ROOT="$(for _c in "${OCTOPUS_PLUGIN_ROOT:-}" "${OCTO_ROOT:-}" "$(_o=$(octopus root 2>/dev/null) && printf %s "$_o")" "${HOME}/.claude-octopus/plugin"; do if [ -f "$_c/scripts/orchestrate.sh" ] && [ -x "$_c/scripts/orchestrate.sh" ]; then printf %s "$_c"; exit 0; fi; done; _c=$(find "${HOME}/.claude/plugins/cache" "${HOME}/Library/Application Support/Claude" "${LOCALAPPDATA:-/dev/null}/Claude" "${XDG_DATA_HOME:-${HOME}/.local/share}/Claude" -maxdepth 8 -path "*/nyldn-plugins/octo/*/scripts/orchestrate.sh" -type f 2>/dev/null | while IFS= read -r _f; do if [ -x "$_f" ]; then printf %s "${_f%/scripts/orchestrate.sh}"; break; fi; done); printf %s "${_c:-${HOME}/.claude-octopus/plugin}")"
 provider_helper="$OCTO_ROOT/scripts/helpers/check-providers.sh"
 if [[ ! -x "$provider_helper" ]]; then
   echo "ERROR: Claude Octopus provider readiness helper is unavailable. Run /octo-setup." >&2
@@ -1253,7 +1253,7 @@ View full results: ${config.outputDir}/README.md
 | `--storybook` | `true`, `false` | `true` | Generate Storybook scaffold |
 | `--output` | path | `./octopus-extract` | Output directory |
 | `--ignore` | glob patterns | Common build dirs | Files to exclude |
-| `--multi-ai` | `true`, `false`, `force` | `auto` | Multi-provider mode |
+| `--multi-ai` | `true`, `false` (`off`), `force` | `auto` | Multi-provider mode; `off` keeps analysis local |
 | `--with-debate` | flag | `false` | Enable multi-AI debate for token validation |
 | `--debate-rounds` | number | `2` | Number of debate rounds (requires `--with-debate`) |
 | `--feature` | string | - | Extract tokens for specific feature only |
@@ -1499,8 +1499,12 @@ If providers are not available, the command gracefully degrades to single-provid
 
 ## Safety & Privacy
 
-- **Never exfiltrates secrets**: Automatically redacts `.env`, API keys, tokens
-- **Local-only by default**: Directory analysis stays on your machine
+- **Exclude secrets before sending context**: Callers must exclude `.env` files,
+  key files, and credentials from the input before any context is sent to an
+  external provider. Do not rely on automatic redaction.
+- **Local-only analysis requires `--multi-ai off`**: The default `--multi-ai auto`
+  dispatches context to configured external providers. Use `--multi-ai off` to
+  keep directory analysis on this machine.
 - **URL extraction**: Only fetches public content unless explicitly configured
 - **Safe summary mode**: Available for compliance-sensitive codebases
 

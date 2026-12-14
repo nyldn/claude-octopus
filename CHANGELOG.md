@@ -30,6 +30,26 @@
   manifests ([#1664](https://github.com/nyldn/claude-octopus/pull/1664)) and
   OpenCode/Kilo support
   ([#1669](https://github.com/nyldn/claude-octopus/pull/1669)).
+- `make sync` refuses to rewrite `docs/PLUGIN-COMPATIBILITY.md` unless it is a
+  regular file with exactly one table marker pair, so a missing or symlinked
+  guide is never replaced by the bare table.
+
+### Fixed
+
+- Factory Droid commands find the Octopus runtime from `OCTOPUS_PLUGIN_ROOT`,
+  `OCTO_ROOT`, `octopus root`, `~/.claude-octopus/plugin` or Claude Code's
+  plugin cache, and skip any root without an executable `scripts/orchestrate.sh`.
+  They read packaged skills, use `octo-code-reviewer`, and expand `$ARGUMENTS`.
+  Droids use `model: inherit` instead of bare Claude aliases. Guard, careful,
+  freeze, discipline and schedule commands state what the hook-free package
+  cannot do. The package now carries `portable/OCTOPUS.md` and a `README.md`
+  index.
+- `ensure-plugin-root.sh` requires `scripts/orchestrate.sh` to be a regular
+  executable file, so a partial checkout cannot replace a working
+  `~/.claude-octopus/plugin` link.
+- `/octo:model-config` redacts credential-like environment values and detects
+  `agy`. `/octo:extract` states that callers must exclude secrets and that
+  local-only analysis needs `--multi-ai off`.
 
 ## [11.35.0] - 2026-12-13
 

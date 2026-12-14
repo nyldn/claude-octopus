@@ -40,6 +40,7 @@ assert_no_symlink_components() {
   for rel_path in skills codex-skills portable-skills \
       adapters adapters/factory adapters/factory/.factory-plugin \
       adapters/factory/skills adapters/factory/commands adapters/factory/droids \
+      adapters/factory/portable adapters/factory/portable/OCTOPUS.md adapters/factory/README.md \
       .cursor-plugin .cursor-plugin/commands agents agents/droids; do
     if [[ -L "$PLUGIN_ROOT/$rel_path" ]]; then
       log ERROR "Refusing to use symlinked path component: $rel_path"
@@ -152,7 +153,8 @@ if [[ "${1:-}" == "--clean" ]]; then
   prepare_target_dir "$NATIVE_OUTPUT_DIR"
   # Keep adapters/factory/.factory-plugin/plugin.json; only generated mirrors go.
   rm -rf "$OUTPUT_DIR" "$COMMANDS_OUT" "$DROIDS_OUT" \
-    "$FACTORY_PKG/skills" "$FACTORY_PKG/commands" "$FACTORY_PKG/droids"
+    "$FACTORY_PKG/skills" "$FACTORY_PKG/commands" "$FACTORY_PKG/droids" \
+    "$FACTORY_PKG/portable" "$FACTORY_PKG/README.md"
   log INFO "Done."
   exit 0
 fi
@@ -331,6 +333,10 @@ if [[ -d "$AGENTS_SRC" ]]; then
       exit 2
     fi
     model="$(echo "$frontmatter" | grep "^model:" | head -1 | sed 's/^model: *//')"
+    # Factory Droid rejects bare Claude aliases; inherit the session model instead.
+    case "$model" in
+      ""|opus|sonnet|haiku) model=inherit ;;
+    esac
 
     # Extract body
     body="$(awk 'BEGIN{c=0} /^---$/{c++; if(c==2){found=1; next}} found{print}' "$src")"
@@ -340,7 +346,7 @@ if [[ -d "$AGENTS_SRC" ]]; then
       echo "---"
       echo "name: $out_name"
       printf 'description: %s\n' "$(yaml_quote "$desc")"
-      echo "model: ${model:-inherit}"
+      echo "model: $model"
       echo "---"
       printf '%s\n' "$body"
     } > "$DROIDS_DEST/$out_filename"
@@ -366,7 +372,10 @@ fi
 # CLAUDE_PLUGIN_ROOT and DROID_PLUGIN_ROOT to its cached copy of this package,
 # which has no scripts/, so Factory commands resolve the separate local runtime.
 
-FACTORY_RUNTIME_ROOT='${OCTOPUS_PLUGIN_ROOT:-$(_r=; command -v octopus >/dev/null 2>&1 && _r=$(octopus root 2>/dev/null) || _r=; printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}'
+# Every Factory command resolves the first runtime root whose scripts/orchestrate.sh
+# is a regular executable file: OCTOPUS_PLUGIN_ROOT, OCTO_ROOT, `octopus root`
+# (exit 0 only), ~/.claude-octopus/plugin, then Claude Code's plugin cache.
+FACTORY_RUNTIME_ROOT='$(for _c in "${OCTOPUS_PLUGIN_ROOT:-}" "${OCTO_ROOT:-}" "$(_o=$(octopus root 2>/dev/null) && printf %s "$_o")" "${HOME}/.claude-octopus/plugin"; do if [ -f "$_c/scripts/orchestrate.sh" ] && [ -x "$_c/scripts/orchestrate.sh" ]; then printf %s "$_c"; exit 0; fi; done; _c=$(find "${HOME}/.claude/plugins/cache" "${HOME}/Library/Application Support/Claude" "${LOCALAPPDATA:-/dev/null}/Claude" "${XDG_DATA_HOME:-${HOME}/.local/share}/Claude" -maxdepth 8 -path "*/nyldn-plugins/octo/*/scripts/orchestrate.sh" -type f 2>/dev/null | while IFS= read -r _f; do if [ -x "$_f" ]; then printf %s "${_f%/scripts/orchestrate.sh}"; break; fi; done); printf %s "${_c:-${HOME}/.claude-octopus/plugin}")'
 FACTORY_FORBIDDEN_ROOT_RE='\$\{CLAUDE_PLUGIN_ROOT(\}|:-\$\{)|\$\{?CLAUDE_PLUGIN_ROOT[^[:space:]]*/(scripts|\.claude)/'
 
 generate_factory_commands() {
@@ -377,7 +386,7 @@ generate_factory_commands() {
     log ERROR "python3 is required to generate Factory commands"
     exit 1
   fi
-  FACTORY_RUNTIME_ROOT="$FACTORY_RUNTIME_ROOT" python3 - "$src_dir" "$dest_dir" <<'PY'
+  FACTORY_RUNTIME_ROOT="$FACTORY_RUNTIME_ROOT" python3 - "$src_dir" "$dest_dir" "$PLUGIN_ROOT/portable-skills" <<'PY'
 import os
 import pathlib
 import re
@@ -385,7 +394,9 @@ import sys
 
 src_dir = pathlib.Path(sys.argv[1])
 dest_dir = pathlib.Path(sys.argv[2])
+portable_skills = {p.parent.name for p in pathlib.Path(sys.argv[3]).glob("*/SKILL.md")}
 runtime_root = os.environ["FACTORY_RUNTIME_ROOT"]
+package_root = "${DROID_PLUGIN_ROOT:-" + runtime_root + "/adapters/factory}"
 
 src_files = sorted(p for p in src_dir.glob("*.md") if p.is_file())
 installed_cmds = {
@@ -459,6 +470,45 @@ def rewrite_factory_command_names(text: str, filename: str) -> str:
         out_lines.append(cmd_re.sub(rewrite_cmd, line))
     return "".join(out_lines)
 
+HOOK_FREE_NOTICE = (
+    "> **Factory Droid Host Notice (Hook-Free Package):** This command depends on\n"
+    "> Claude Code `PreToolUse` hooks, which are not bundled in `adapters/factory/`.\n"
+    "> In Factory Droid, stop and tell the user that hook-enforced careful, freeze,\n"
+    "> and guard protection requires Claude Code. Do not write guard state and do\n"
+    "> not claim that any protection is active.\n\n"
+)
+DISCIPLINE_NOTICE = (
+    "> **Factory Droid Host Notice (Hook-Free Package):** Factory Droid does not run\n"
+    "> Claude Code's `SessionStart` hook, so saving this setting does not inject the\n"
+    "> discipline directives into future Droid sessions. They apply only when loaded\n"
+    "> explicitly in a session; say so when reporting the setting.\n\n"
+)
+SCHEDULE_NOTE = (
+    "> **Factory Droid host note:** Choose `coworkd` only when `CronCreate` is exposed\n"
+    "> as an active tool in the current Droid session. Otherwise set `backend: daemon`.\n\n"
+)
+
+def insert_after_frontmatter(text: str, block: str) -> str:
+    if text.startswith("---\n"):
+        end = text.find("\n---\n", 4)
+        if end != -1:
+            cut = end + len("\n---\n")
+            return text[:cut] + "\n" + block + text[cut:].lstrip("\n")
+    return block + text
+
+def require_replace(text: str, old: str, new: str, filename: str) -> str:
+    if old not in text:
+        raise SystemExit(f"ERROR: expected text not found in {filename}: {old[:60]!r}")
+    return text.replace(old, new)
+
+skill_ref_re = re.compile(re.escape(runtime_root) + r"/\.claude/skills/([A-Za-z0-9_-]+)(?:/SKILL)?\.md")
+
+def rewrite_skill_ref(match: re.Match) -> str:
+    name = match.group(1)
+    if name in portable_skills:
+        return f"{package_root}/skills/{name}/SKILL.md"
+    return match.group(0)
+
 for src in src_files:
     text = src.read_text(encoding="utf-8")
     for old, new in root_replacements:
@@ -469,6 +519,65 @@ for src in src_files:
     )
     text = text.replace("If `CLAUDE_PLUGIN_ROOT` is unset, use `", "Use `")
     text = rewrite_factory_command_names(text, src.name)
+    text = re.sub(r"\$ARGUMENTS\.[A-Za-z_][A-Za-z0-9_]*", "$ARGUMENTS", text)
+    text = skill_ref_re.sub(rewrite_skill_ref, text)
+    text = text.replace('subagent_type: "feature-dev:code-reviewer"', 'subagent_type: "octo-code-reviewer"')
+    refine_ref = f"`{package_root}/skills/skill-refine/SKILL.md`"
+    if src.name == "octo-refine.md":
+        text, n = re.subn(
+            r"Read and follow `skills/skill-refine/SKILL\.md` from the installed Octopus\nroot\..*?Do not invoke this command recursively\.",
+            lambda _m: f"Read and follow\n{refine_ref}.\nDo not invoke this command recursively.",
+            text,
+            flags=re.S,
+        )
+        if n != 1:
+            raise SystemExit("ERROR: octo-refine.md skill reference not found")
+    elif src.name == "octo-ladder.md":
+        text, n = re.subn(
+            r"Read `skills/skill-refine/SKILL\.md` from .*? when unset, and execute it with \$ARGUMENTS\.",
+            lambda _m: f"Read {refine_ref}\nand execute it with $ARGUMENTS.",
+            text,
+            flags=re.S,
+        )
+        if n != 1:
+            raise SystemExit("ERROR: octo-ladder.md skill reference not found")
+    elif src.name == "octo-design-ui-ux.md":
+        text = require_replace(text, "`skill-ui-ux-design.md`", "`octopus-ui-ux-design`", src.name)
+    elif src.name == "octo-model-config.md":
+        text = re.sub(
+            r'(?<![/"\w.-])scripts/helpers/octo-model-config\.sh',
+            lambda _m: f'"{runtime_root}/scripts/helpers/octo-model-config.sh"',
+            text,
+        )
+    elif src.name == "octo.md":
+        text = require_replace(text, f"{runtime_root}/commands/auto.md", f"{package_root}/commands/octo-auto.md", src.name)
+    elif src.name == "octo-multi.md":
+        text = require_replace(text, "[TRIGGERS.md](../../docs/TRIGGERS.md)", "[OCTOPUS.md](../portable/OCTOPUS.md)", src.name)
+    elif src.name in ("octo-careful.md", "octo-freeze.md", "octo-unfreeze.md", "octo-guard.md"):
+        text = insert_after_frontmatter(text, HOOK_FREE_NOTICE)
+    elif src.name == "octo-discipline.md":
+        text = insert_after_frontmatter(text, DISCIPLINE_NOTICE)
+        for state in ("on", "off"):
+            text = require_replace(
+                text,
+                f'echo "OCTOPUS_DISCIPLINE={state}" > ~/.claude-octopus/config/discipline.conf\n',
+                f'echo "OCTOPUS_DISCIPLINE={state}" > ~/.claude-octopus/config/discipline.conf || {{ echo "Could not save discipline mode; it was not changed." >&2; exit 1; }}\n',
+                src.name,
+            )
+            text = require_replace(
+                text,
+                f'        echo "OCTOPUS_DISCIPLINE={state}" > "$DISCIPLINE_CONF"\n',
+                f'        if ! echo "OCTOPUS_DISCIPLINE={state}" > "$DISCIPLINE_CONF"; then\n'
+                f'            echo "Could not save discipline mode to $DISCIPLINE_CONF; it was not changed." >&2\n'
+                f'            exit 1\n'
+                f'        fi\n',
+                src.name,
+            )
+    elif src.name == "octo-schedule.md":
+        heading = re.search(r"^### Step 2: Backend Detection[^\n]*\n", text, flags=re.M)
+        if heading is None:
+            raise SystemExit("ERROR: octo-schedule.md backend selection heading not found")
+        text = text[:heading.end()] + "\n" + SCHEDULE_NOTE + text[heading.end():].lstrip("\n")
     if src.name == "octo-setup.md":
         text = text.replace(
             'echo "Octopus installation not found. Reinstall octo@nyldn-plugins, then run /octo-setup again."',
@@ -514,9 +623,48 @@ for pair in "skills:$PLUGIN_ROOT/portable-skills" "commands:$FACTORY_COMMANDS_SR
     cp -R "$src" "$dest"
   fi
 done
+# The package index and the portable instructions it links must resolve inside
+# an installed Factory package, which has no repository root above it.
+write_factory_readme() {
+  local out="$1" commands_dir="$2" droids_dir="$3" f
+  {
+    printf '%s\n' \
+      '# Claude Octopus for Factory AI Droid' '' \
+      'Generated by `scripts/build-factory-skills.sh`; do not edit by hand.' '' \
+      'This hook-free package needs a local Octopus runtime checkout. See' \
+      '[portable/OCTOPUS.md](portable/OCTOPUS.md) for host-neutral instructions and' \
+      '[skills/INDEX.md](skills/INDEX.md) for the packaged skills.' '' '## Commands' ''
+    for f in "$commands_dir"/*.md; do
+      [[ -f "$f" ]] && printf -- '- [%s](commands/%s)\n' "$(basename "$f" .md)" "$(basename "$f")"
+    done
+    printf '\n%s\n\n' '## Droids'
+    for f in "$droids_dir"/*.md; do
+      [[ -f "$f" ]] && printf -- '- [%s](droids/%s)\n' "$(basename "$f" .md)" "$(basename "$f")"
+    done
+  } > "$out"
+}
+
+if $CHECK_MODE; then
+  write_factory_readme "$CHECK_ROOT/factory-README.md" "$FACTORY_COMMANDS_SRC" "$DROIDS_DEST"
+  if [[ -L "$FACTORY_PKG/README.md" ]] || ! cmp -s "$CHECK_ROOT/factory-README.md" "$FACTORY_PKG/README.md"; then
+    log ERROR "CHECK: adapters/factory/README.md is out of date; run make sync"
+    exit 1
+  fi
+  if [[ -L "$FACTORY_PKG/portable" || -L "$FACTORY_PKG/portable/OCTOPUS.md" ]] || \
+     ! cmp -s "$PLUGIN_ROOT/portable/OCTOPUS.md" "$FACTORY_PKG/portable/OCTOPUS.md"; then
+    log ERROR "CHECK: adapters/factory/portable/OCTOPUS.md is out of date; run make sync"
+    exit 1
+  fi
+else
+  rm -rf "$FACTORY_PKG/portable"
+  mkdir -p "$FACTORY_PKG/portable"
+  cp "$PLUGIN_ROOT/portable/OCTOPUS.md" "$FACTORY_PKG/portable/OCTOPUS.md"
+  write_factory_readme "$FACTORY_PKG/README.md" "$FACTORY_PKG/commands" "$FACTORY_PKG/droids"
+fi
+
 if [[ -n "$(find "$FACTORY_PKG" -type l -print -quit)" ]] || \
    [[ -n "$(find "$FACTORY_PKG" \( -name hooks -o -name hooks.json \) -print -quit)" ]]; then
   log ERROR "adapters/factory must contain no symlinks and no hooks/ or hooks.json"
   exit 1
 fi
-log INFO "Factory plugin package: adapters/factory/{skills,commands,droids}"
+log INFO "Factory plugin package: adapters/factory/{skills,commands,droids,portable,README.md}"

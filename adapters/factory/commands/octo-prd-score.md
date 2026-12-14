@@ -5,7 +5,7 @@ disable-model-invocation: true
 
 ## STOP - DO NOT INVOKE /skill OR Skill() AGAIN
 
-This command is already executing. The PRD file to score is: **$ARGUMENTS.file**
+This command is already executing. The PRD file to score is: **$ARGUMENTS**
 
 ## Instructions
 
@@ -13,7 +13,7 @@ Score the PRD against the 100-point AI-optimization framework.
 
 ### Step 1: Load the PRD
 
-Read the file at `$ARGUMENTS.file` using the Read tool.
+Read the file at `$ARGUMENTS` using the Read tool.
 
 ### Step 2: Evaluate Against Framework
 
@@ -115,4 +115,4 @@ After scoring, offer:
 3. Reformat for AI - Convert to AI-optimized structure
 4. Export score - Save report to a file
 
-**BEGIN NOW - read and score the PRD at: $ARGUMENTS.file**
+**BEGIN NOW - read and score the PRD at: $ARGUMENTS**

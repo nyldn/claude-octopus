@@ -18,7 +18,7 @@ disable-model-invocation: true
 
 ## STOP - DO NOT INVOKE /skill OR Skill() AGAIN
 
-This command is already executing. The feature to document is: **$ARGUMENTS.feature**
+This command is already executing. The feature to document is: **$ARGUMENTS**
 
 ---
 
@@ -27,7 +27,7 @@ This command is already executing. The feature to document is: **$ARGUMENTS.feat
 Read the supplied target users, problem, success criteria, constraints, and existing context. Reuse explicit answers. Ask only material unresolved or contradictory fields from this checklist, omitting answered fields:
 
 ```
-I'll create a PRD for: **$ARGUMENTS.feature**
+I'll create a PRD for: **$ARGUMENTS**
 
 To make this PRD highly targeted, please answer briefly:
 
@@ -59,7 +59,7 @@ Bash invocation as this block.
 ```bash
 (
   : "${PRD_FEATURE:?Set PRD_FEATURE to the clarified feature}"
-  OCTO_ROOT="${OCTOPUS_PLUGIN_ROOT:-$(_r=; command -v octopus >/dev/null 2>&1 && _r=$(octopus root 2>/dev/null) || _r=; printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}"
+  OCTO_ROOT="$(for _c in "${OCTOPUS_PLUGIN_ROOT:-}" "${OCTO_ROOT:-}" "$(_o=$(octopus root 2>/dev/null) && printf %s "$_o")" "${HOME}/.claude-octopus/plugin"; do if [ -f "$_c/scripts/orchestrate.sh" ] && [ -x "$_c/scripts/orchestrate.sh" ]; then printf %s "$_c"; exit 0; fi; done; _c=$(find "${HOME}/.claude/plugins/cache" "${HOME}/Library/Application Support/Claude" "${LOCALAPPDATA:-/dev/null}/Claude" "${XDG_DATA_HOME:-${HOME}/.local/share}/Claude" -maxdepth 8 -path "*/nyldn-plugins/octo/*/scripts/orchestrate.sh" -type f 2>/dev/null | while IFS= read -r _f; do if [ -x "$_f" ]; then printf %s "${_f%/scripts/orchestrate.sh}"; break; fi; done); printf %s "${_c:-${HOME}/.claude-octopus/plugin}")"
   OCTO_ROOT=$(cd -- "$OCTO_ROOT" && pwd -P) || exit 1
   if ! command -v codex >/dev/null 2>&1 && ! command -v agy >/dev/null 2>&1; then
     exit 1
@@ -143,7 +143,7 @@ Include these sections:
 **If an external provider is available, dispatch through Octopus routing:**
 
 ```bash
-OCTO_ROOT="${OCTOPUS_PLUGIN_ROOT:-$(_r=; command -v octopus >/dev/null 2>&1 && _r=$(octopus root 2>/dev/null) || _r=; printf %s "${_r:-${HOME}/.claude-octopus/plugin}")}"
+OCTO_ROOT="$(for _c in "${OCTOPUS_PLUGIN_ROOT:-}" "${OCTO_ROOT:-}" "$(_o=$(octopus root 2>/dev/null) && printf %s "$_o")" "${HOME}/.claude-octopus/plugin"; do if [ -f "$_c/scripts/orchestrate.sh" ] && [ -x "$_c/scripts/orchestrate.sh" ]; then printf %s "$_c"; exit 0; fi; done; _c=$(find "${HOME}/.claude/plugins/cache" "${HOME}/Library/Application Support/Claude" "${LOCALAPPDATA:-/dev/null}/Claude" "${XDG_DATA_HOME:-${HOME}/.local/share}/Claude" -maxdepth 8 -path "*/nyldn-plugins/octo/*/scripts/orchestrate.sh" -type f 2>/dev/null | while IFS= read -r _f; do if [ -x "$_f" ]; then printf %s "${_f%/scripts/orchestrate.sh}"; break; fi; done); printf %s "${_c:-${HOME}/.claude-octopus/plugin}")"
 review_provider=""
 command -v codex >/dev/null 2>&1 && review_provider="codex"
 [[ -z "$review_provider" ]] && command -v agy >/dev/null 2>&1 && review_provider="agy"
@@ -199,4 +199,4 @@ Write to user-specified filename or generate one.
 
 ---
 
-**BEGIN PHASE 0 FOR: $ARGUMENTS.feature. Reuse supplied information and ask only about material gaps or contradictions.**
+**BEGIN PHASE 0 FOR: $ARGUMENTS. Reuse supplied information and ask only about material gaps or contradictions.**
