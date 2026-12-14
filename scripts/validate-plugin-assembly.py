@@ -425,6 +425,7 @@ def validate_plugin_manifest(root: Path, errors: list[str]) -> None:
         if not isinstance(hook_entries, list) or not hook_entries:
             errors.append(f"{prefix}: hooks must be a relative path or non-empty list")
         else:
+            seen_hooks: set[Path] = set()
             for entry in hook_entries:
                 if not isinstance(entry, str) or not entry.startswith("./") or not entry.endswith(".json"):
                     errors.append(f"{prefix}: hook path must be a ./ relative .json file: {entry!r}")
@@ -435,6 +436,11 @@ def validate_plugin_manifest(root: Path, errors: list[str]) -> None:
                 target = validate_safe_rel_path(root, f"{prefix} hooks", entry, errors, expect_file=True)
                 if target is None:
                     continue
+                resolved_hook = target.resolve()
+                if resolved_hook in seen_hooks:
+                    errors.append(f"{prefix}: duplicate hook manifest registration: {entry}")
+                    continue
+                seen_hooks.add(resolved_hook)
                 before_errors = len(errors)
                 hook_data = validate_json(root, target, errors)
                 if len(errors) > before_errors:
@@ -466,12 +472,20 @@ def validate_mod_modules(root: Path, hook_manifest: Path, data: dict, errors: li
     if not isinstance(modules, list) or not modules:
         errors.append(f"{prefix}: modules must be a non-empty list")
         return
+    seen_modules: set[Path] = set()
     for module in modules:
         if not isinstance(module, str) or not module.startswith("./") or not module.endswith(MOD_MODULE_SUFFIXES):
             errors.append(f"{prefix}: module must be a ./ relative {'/'.join(MOD_MODULE_SUFFIXES)} file: {module!r}")
             continue
         # Resolved against the hook manifest's directory, which must stay inside it.
-        validate_safe_rel_path(hook_manifest.parent, f"{prefix} modules", module, errors, expect_file=True)
+        mod_target = validate_safe_rel_path(hook_manifest.parent, f"{prefix} modules", module, errors, expect_file=True)
+        if mod_target is None:
+            continue
+        resolved_mod = mod_target.resolve()
+        if resolved_mod in seen_modules:
+            errors.append(f"{prefix}: duplicate module registration: {module}")
+            continue
+        seen_modules.add(resolved_mod)
 
 
 NON_CLAUDE_MANIFESTS = (

@@ -21,7 +21,12 @@ const STATUS_COLOR: Record<string, string> = {
 // userConfig `boolean` may arrive as a boolean or its string form.
 function bandEnabled(options: PluginOptions): boolean {
   const value = options.band_enabled
-  return !(value === false || value === 'false')
+  if (value === false) return false
+  if (typeof value === 'string') {
+    const normalized = value.trim().toLowerCase()
+    if (normalized === 'false' || normalized === '0') return false
+  }
+  return true
 }
 
 // userConfig `multiple: true` arrives as an array or a comma/space separated string.
@@ -35,6 +40,14 @@ function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
+function isNonNegativeFinite(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0
+}
+
+function isAbsolutePath(value: string): boolean {
+  return value.startsWith('/') || /^[A-Za-z]:[\\/]/.test(value) || value.startsWith('\\\\')
+}
+
 // Accepts only the band-state v1 shape the renderer reads; anything else is no band.
 function parseBandState(stdout: string): BandState | null {
   let data: unknown
@@ -46,8 +59,8 @@ function parseBandState(stdout: string): BandState | null {
   if (!isObject(data) || data.schema_version !== 1) return null
   const { workflow, spend, providers, actions } = data
   if (!isObject(workflow) || typeof workflow.active !== 'boolean') return null
-  if (!isObject(spend) || typeof spend.total_cost_usd !== 'number') return null
-  if (spend.budget_usd !== null && typeof spend.budget_usd !== 'number') return null
+  if (!isObject(spend) || !isNonNegativeFinite(spend.total_cost_usd)) return null
+  if (spend.budget_usd !== null && !isNonNegativeFinite(spend.budget_usd)) return null
   if (!Array.isArray(providers) || !providers.every(p => isObject(p) && typeof p.id === 'string' && typeof p.status === 'string')) return null
   if (!Array.isArray(actions) || !actions.every(a => isObject(a) && typeof a.label === 'string' && typeof a.command === 'string' && a.command.startsWith('/'))) return null
   return data as BandState
@@ -57,8 +70,9 @@ async function loadBandState($: EngineInterface): Promise<BandState | null> {
   try {
     const env = await $.process.hookEnv()
     const root = env.CLAUDE_PLUGIN_ROOT
-    if (!root) return null
-    const ran = await $.process.run([`${root}/bin/octopus`, 'band-state', '--json'], {
+    if (!root || !isAbsolutePath(root)) return null
+    const sep = root.endsWith('/') || root.endsWith('\\') ? '' : '/'
+    const ran = await $.process.run([`${root}${sep}bin/octopus`, 'band-state', '--json'], {
       cwd: env.CLAUDE_PROJECT_DIR || undefined,
       env: { ...env, CLAUDE_SESSION_ID: env.CLAUDE_CODE_SESSION_ID ?? '' },
       timeoutMs: RUN_TIMEOUT_MS,
@@ -80,7 +94,8 @@ function money(value: number): string {
 }
 
 function spendBar(spent: number, budget: number): string {
-  const filled = budget > 0 ? Math.min(BAR_CELLS, Math.round((spent / budget) * BAR_CELLS)) : BAR_CELLS
+  const raw = budget > 0 ? Math.round((spent / budget) * BAR_CELLS) : BAR_CELLS
+  const filled = Math.max(0, Math.min(BAR_CELLS, raw))
   return '█'.repeat(filled) + '░'.repeat(BAR_CELLS - filled)
 }
 

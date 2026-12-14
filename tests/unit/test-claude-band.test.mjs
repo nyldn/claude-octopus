@@ -51,7 +51,7 @@ test('register.tsx keeps every $ helper at top level and reads only band-state',
     for (const helper of ['loadBandState', 'refreshBand']) {
         assert.match(source.slice(0, start), new RegExp(`^async function ${helper}\\(\\$: EngineInterface`, 'm'));
     }
-    assert.match(source, /\[`\$\{root\}\/bin\/octopus`, 'band-state', '--json'\]/);
+    assert.match(source, /\[`\$\{root\}\$\{sep\}bin\/octopus`, 'band-state', '--json'\]/);
     assert.equal((source.match(/\$\.process\.run\(/g) ?? []).length, 1, 'one cache-only child per refresh');
     assert.doesNotMatch(source, /\$\.process\.spawn|\$\.http|import\(/);
     assert.doesNotMatch(source, /[\u2013\u2014]/);
@@ -72,6 +72,8 @@ test('register.tsx normalizes band_enabled and providers options', () => {
     assert.equal(bandEnabled({ band_enabled: 'true' }), true);
     assert.equal(bandEnabled({ band_enabled: false }), false);
     assert.equal(bandEnabled({ band_enabled: 'false' }), false);
+    assert.equal(bandEnabled({ band_enabled: 'FALSE' }), false);
+    assert.equal(bandEnabled({ band_enabled: '0' }), false);
     assert.match(source, /if \(!bandEnabled\(options\)\) return\n/);
 
     const providerFilter = loadHelper('providerFilter');
@@ -159,6 +161,20 @@ test('assembly validator rejects unsafe or incomplete mod wiring', t => {
         write(path.join(root, rel), { name: 'fixture', [key]: ['./hooks/band/register.tsx'] });
         assert.ok(validateManifest(root).some(error => error.startsWith(`${rel}: non-Claude manifest`) && error.endsWith(key)), rel);
     }
+
+    const dupHooks = modFixture(t);
+    write(path.join(dupHooks, '.claude-plugin/plugin.json'), {
+        name: 'fixture',
+        hooks: ['./hooks/claude-band.json', './hooks/claude-band.json'],
+        types: './hooks/band/types.d.ts',
+    });
+    assert.ok(validateManifest(dupHooks).some(error => /duplicate hook manifest registration/.test(error)));
+
+    const dupModules = modFixture(t);
+    write(path.join(dupModules, 'hooks/claude-band.json'), {
+        modules: ['./band/register.tsx', './band/register.tsx'],
+    });
+    assert.ok(validateManifest(dupModules).some(error => /duplicate module registration/.test(error)));
 });
 
 function findClaude() {
@@ -200,14 +216,17 @@ test('claude plugin validate --strict passes on the staged package', { skip: SKI
 
 test('claude plugin test renders, fails safe, and hides offline', { skip: SKIP_CLAUDE }, t => {
     const plugin = tmp(t);
-    // The disposable fixture declares the two options the band reads so the kit can set them.
+    // Derive the test manifest directly from the shipped plugin manifest so userConfig stays faithful.
+    const shipped = readJson('.claude-plugin/plugin.json');
+    assert.ok(shipped.userConfig?.band_enabled, 'shipped plugin.json must declare band_enabled');
+    assert.ok(shipped.userConfig?.providers, 'shipped plugin.json must declare providers');
     write(path.join(plugin, '.claude-plugin/plugin.json'), {
-        name: 'octo', version: '0.0.0', description: 'Octopus band test fixture',
-        hooks: ['./hooks/claude-band.json'], types: './hooks/band/types.d.ts',
-        userConfig: {
-            band_enabled: { type: 'boolean', title: 'Band', description: 'Show the Octopus band', default: true },
-            providers: { type: 'string', title: 'Providers', description: 'Providers shown in the band', multiple: true },
-        },
+        name: shipped.name,
+        version: shipped.version,
+        description: shipped.description,
+        hooks: ['./hooks/claude-band.json'],
+        types: shipped.types,
+        userConfig: shipped.userConfig,
     });
     fs.cpSync(path.join(ROOT, 'hooks/claude-band.json'), path.join(plugin, 'hooks/claude-band.json'));
     fs.cpSync(path.join(ROOT, 'hooks/band'), path.join(plugin, 'hooks/band'), { recursive: true });
@@ -215,6 +234,6 @@ test('claude plugin test renders, fails safe, and hides offline', { skip: SKIP_C
     const run = isolatedClaude(t, ['plugin', 'test', plugin], plugin);
     const output = run.stdout + run.stderr;
     assert.equal(run.status, 0, output);
-    assert.match(output, /\b8 pass\b/);
+    assert.match(output, /\b12 pass\b/);
     assert.match(output, /\b0 fail\b/);
 });

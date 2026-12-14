@@ -101,6 +101,9 @@ for (const [name, answer] of [
   ['malformed JSON', () => ran('{not json')],
   ['a wrong schema version', () => ran(JSON.stringify({ ...STATE, schema_version: 2 }))],
   ['a command that cannot start', () => { throw new Error('spawn failed') }],
+  ['negative spend', () => ran(JSON.stringify({ ...STATE, spend: { ...STATE.spend, total_cost_usd: -1, budget_usd: 1 } }))],
+  ['negative budget', () => ran(JSON.stringify({ ...STATE, spend: { ...STATE.spend, total_cost_usd: 1, budget_usd: -5 } }))],
+  ['infinite spend', () => ran(JSON.stringify(STATE).replace('"total_cost_usd":3.5', '"total_cost_usd":1e999'))],
 ] as const) {
   test(`empty band on ${name}`, async ($, on) => {
     on('session.start', (_, e) => ({ cwd: e.cwd }))
@@ -114,6 +117,22 @@ for (const [name, answer] of [
     await ui.unmount()
   })
 }
+
+test('relative CLAUDE_PLUGIN_ROOT skips execution and renders empty band', async ($, on) => {
+  let runs = 0
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('process.hookEnv', () => ({ value: { ...ENV, CLAUDE_PLUGIN_ROOT: '.' } }))
+  on('process.run', () => {
+    runs += 1
+    return ran(JSON.stringify(STATE))
+  })
+
+  await $.session.start({ cwd: '/project', surface: 'terminal', isInteractive: true })
+  const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  expect(runs).toBe(0)
+  expect(await ui.find({ type: 'Button' })).toBeUndefined()
+  await ui.unmount()
+})
 
 test('band_enabled false hides the band and runs nothing', { options: { band_enabled: false } }, async ($, on) => {
   let runs = 0
