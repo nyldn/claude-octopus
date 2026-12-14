@@ -858,22 +858,28 @@ path = pathlib.Path(sys.argv[1])
 text = path.read_text(encoding="utf-8")
 block = r"""```bash
 _octo_refine_root_ok() {
-  local d="${1:-}"
+  local d="${1:-}" c
   [[ -n "$d" && -f "$d/scripts/orchestrate.sh" && -x "$d/scripts/orchestrate.sh" && \
-     -f "$d/scripts/refinement-judge.sh" && \
-     -f "$d/portable-skills/skill-refine/references/phase-2.md" && \
-     -f "$d/portable-skills/skill-refine/references/phase-3.md" && \
-     -f "$d/portable-skills/skill-refine/references/phase-4.md" && \
-     -f "$d/portable-skills/skill-refine/references/phase-5.md" ]]
+     -f "$d/scripts/refinement-judge.sh" && -x "$d/scripts/refinement-judge.sh" ]] || return 1
+  for c in scripts/refinement-pair.py scripts/refinement-score.py scripts/refinement-run.py \
+    scripts/helpers/preflight.sh scripts/helpers/refinement-admission.sh \
+    scripts/helpers/refinement-input-boundary.py scripts/helpers/refinement-codex-policy.py \
+    config/refinement-rubrics.md portable-skills/skill-refine/SKILL.md \
+    portable-skills/skill-refine/references/phase-2.md \
+    portable-skills/skill-refine/references/phase-3.md \
+    portable-skills/skill-refine/references/phase-4.md \
+    portable-skills/skill-refine/references/phase-5.md; do
+    [[ -f "$d/$c" && -r "$d/$c" ]] || return 1
+  done
 }
 OCTO_ROOT_PICK=""
 for cand in "${OCTO_ROOT:-}" "${OCTOPUS_PLUGIN_ROOT:-}" "${CLAUDE_PLUGIN_ROOT:-}"; do
   if _octo_refine_root_ok "$cand"; then OCTO_ROOT_PICK="$cand"; break; fi
 done
 if [[ -z "$OCTO_ROOT_PICK" && "${OCTO_SKILL_FILE:-}" == /* && -f "${OCTO_SKILL_FILE:-}" ]]; then
-  cand="$(cd "$(dirname "$OCTO_SKILL_FILE")" && pwd -P)"
-  while [[ "$cand" != / ]] && ! _octo_refine_root_ok "$cand"; do cand="$(dirname "$cand")"; done
-  _octo_refine_root_ok "$cand" && OCTO_ROOT_PICK="$cand"
+  cand="$(cd -- "$(dirname -- "$OCTO_SKILL_FILE")" && pwd -P)"
+  while [[ "$cand" != / ]] && ! _octo_refine_root_ok "$cand"; do cand="$(dirname -- "$cand")"; done
+  if _octo_refine_root_ok "$cand"; then OCTO_ROOT_PICK="$cand"; fi
 fi
 cand="${CODEX_PLUGIN_ROOT:-}"
 if [[ -z "$OCTO_ROOT_PICK" ]] && _octo_refine_root_ok "$cand"; then
@@ -882,12 +888,17 @@ fi
 if [[ -z "$OCTO_ROOT_PICK" ]] && command -v octopus >/dev/null 2>&1; then
   if cand="$(octopus root 2>/dev/null)" && _octo_refine_root_ok "$cand"; then OCTO_ROOT_PICK="$cand"; fi
 fi
-if [[ -z "$OCTO_ROOT_PICK" ]] && _octo_refine_root_ok "${HOME}/.claude-octopus/plugin"; then
+if [[ -z "$OCTO_ROOT_PICK" ]] && _octo_refine_root_ok "${HOME:-/dev/null}/.claude-octopus/plugin"; then
   OCTO_ROOT_PICK="${HOME}/.claude-octopus/plugin"
 fi
 if [[ -z "$OCTO_ROOT_PICK" ]]; then
-  cand="$(find "${HOME}/.claude/plugins/cache" "${HOME}/Library/Application Support/Claude" "${LOCALAPPDATA:-/dev/null}/Claude" "${XDG_DATA_HOME:-${HOME}/.local/share}/Claude" -maxdepth 8 -path "*/nyldn-plugins/octo/*/scripts/refinement-judge.sh" -type f 2>/dev/null | while IFS= read -r _f; do _d="${_f%/scripts/refinement-judge.sh}"; if _octo_refine_root_ok "$_d"; then printf '%s' "$_d"; break; fi; done)"
-  [[ -n "$cand" ]] && OCTO_ROOT_PICK="$cand"
+  for _cache in "${HOME:-/dev/null}/.claude/plugins/cache" "${HOME:-/dev/null}/Library/Application Support/Claude" "${LOCALAPPDATA:-/dev/null}/Claude" "${XDG_DATA_HOME:-${HOME:-/dev/null}/.local/share}/Claude"; do
+    [[ -d "$_cache" ]] || continue
+    while IFS= read -r _f; do
+      _d="${_f%/scripts/refinement-judge.sh}"
+      if _octo_refine_root_ok "$_d"; then OCTO_ROOT_PICK="$_d"; break 2; fi
+    done < <(find "$_cache" -maxdepth 8 -path "*/nyldn-plugins/octo/*/scripts/refinement-judge.sh" -type f 2>/dev/null || true)
+  done
 fi
 OCTO_ROOT="$OCTO_ROOT_PICK"
 [[ -n "$OCTO_ROOT" && -d "$OCTO_ROOT" ]] || {
@@ -972,15 +983,37 @@ if flow_dev.is_file():
         "validated candidate from the preamble order above (never use a scriptless\n"
         "adapter package root or infer the root from the project directory).\n\n"
         "```bash\n"
+        '_octo_fb_root_ok() {\n'
+        '  local d="${1:-}"\n'
+        '  [[ -n "$d" && -f "$d/scripts/orchestrate.sh" && -x "$d/scripts/orchestrate.sh" && \\\n'
+        '     -f "$d/scripts/helpers/feature-workflow.sh" && -r "$d/scripts/helpers/feature-workflow.sh" ]]\n'
+        '}\n'
         '_octo_fb_root=""\n'
-        'for _octo_cand in "${OCTO_ROOT:-}" "${OCTOPUS_PLUGIN_ROOT:-}" "${CLAUDE_PLUGIN_ROOT:-}" "${CODEX_PLUGIN_ROOT:-}" "$(_r=; command -v octopus >/dev/null 2>&1 && _r=$(octopus root 2>/dev/null) || _r=; printf %s "$_r")" "${HOME}/.claude-octopus/plugin"; do\n'
-        '  if [[ -n "$_octo_cand" && -f "$_octo_cand/scripts/orchestrate.sh" && -x "$_octo_cand/scripts/orchestrate.sh" && -f "$_octo_cand/scripts/helpers/feature-workflow.sh" && -r "$_octo_cand/scripts/helpers/feature-workflow.sh" ]]; then\n'
-        '    _octo_fb_root="$_octo_cand"\n'
-        '    break\n'
-        '  fi\n'
+        'for _octo_cand in "${OCTO_ROOT:-}" "${OCTOPUS_PLUGIN_ROOT:-}" "${CLAUDE_PLUGIN_ROOT:-}"; do\n'
+        '  if _octo_fb_root_ok "$_octo_cand"; then _octo_fb_root="$_octo_cand"; break; fi\n'
         'done\n'
+        'if [[ -z "$_octo_fb_root" && "${OCTO_SKILL_FILE:-}" == /* && -f "${OCTO_SKILL_FILE:-}" ]]; then\n'
+        '  _octo_cand="$(cd -- "$(dirname -- "$OCTO_SKILL_FILE")" && pwd -P)"\n'
+        '  while [[ "$_octo_cand" != / ]] && ! _octo_fb_root_ok "$_octo_cand"; do _octo_cand="$(dirname -- "$_octo_cand")"; done\n'
+        '  if _octo_fb_root_ok "$_octo_cand"; then _octo_fb_root="$_octo_cand"; fi\n'
+        'fi\n'
+        'if [[ -z "$_octo_fb_root" ]] && _octo_fb_root_ok "${CODEX_PLUGIN_ROOT:-}"; then\n'
+        '  _octo_fb_root="${CODEX_PLUGIN_ROOT:-}"\n'
+        'fi\n'
+        'if [[ -z "$_octo_fb_root" ]] && command -v octopus >/dev/null 2>&1; then\n'
+        '  if _octo_cand="$(octopus root 2>/dev/null)" && _octo_fb_root_ok "$_octo_cand"; then _octo_fb_root="$_octo_cand"; fi\n'
+        'fi\n'
+        'if [[ -z "$_octo_fb_root" ]] && _octo_fb_root_ok "${HOME:-/dev/null}/.claude-octopus/plugin"; then\n'
+        '  _octo_fb_root="${HOME}/.claude-octopus/plugin"\n'
+        'fi\n'
         'if [[ -z "$_octo_fb_root" ]]; then\n'
-        '  _octo_fb_root="$(find "${HOME}/.claude/plugins/cache" "${HOME}/Library/Application Support/Claude" "${LOCALAPPDATA:-/dev/null}/Claude" "${XDG_DATA_HOME:-${HOME}/.local/share}/Claude" -maxdepth 8 -path \'*/nyldn-plugins/octo/*/scripts/orchestrate.sh\' -type f 2>/dev/null | while IFS= read -r _f; do _d="${_f%/scripts/orchestrate.sh}"; if [[ -x "$_f" && -f "$_d/scripts/helpers/feature-workflow.sh" && -r "$_d/scripts/helpers/feature-workflow.sh" ]]; then printf %s "$_d"; break; fi; done)"\n'
+        '  for _cache in "${HOME:-/dev/null}/.claude/plugins/cache" "${HOME:-/dev/null}/Library/Application Support/Claude" "${LOCALAPPDATA:-/dev/null}/Claude" "${XDG_DATA_HOME:-${HOME:-/dev/null}/.local/share}/Claude"; do\n'
+        '    [[ -d "$_cache" ]] || continue\n'
+        '    while IFS= read -r _f; do\n'
+        '      _d="${_f%/scripts/orchestrate.sh}"\n'
+        '      if _octo_fb_root_ok "$_d"; then _octo_fb_root="$_d"; break 2; fi\n'
+        '    done < <(find "$_cache" -maxdepth 8 -path \'*/nyldn-plugins/octo/*/scripts/orchestrate.sh\' -type f 2>/dev/null || true)\n'
+        '  done\n'
         'fi\n'
         'OCTO_ROOT="$_octo_fb_root"\n'
         '[[ -n "$OCTO_ROOT" && -f "$OCTO_ROOT/scripts/helpers/feature-workflow.sh" ]] || { echo "Octopus runtime with feature-workflow.sh not found." >&2; exit 1; }\n'

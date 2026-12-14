@@ -29,22 +29,28 @@ supplies no skill path, use its explicit plugin root; stop if neither resolves.
 
 ```bash
 _octo_refine_root_ok() {
-  local d="${1:-}"
+  local d="${1:-}" c
   [[ -n "$d" && -f "$d/scripts/orchestrate.sh" && -x "$d/scripts/orchestrate.sh" && \
-     -f "$d/scripts/refinement-judge.sh" && \
-     -f "$d/portable-skills/skill-refine/references/phase-2.md" && \
-     -f "$d/portable-skills/skill-refine/references/phase-3.md" && \
-     -f "$d/portable-skills/skill-refine/references/phase-4.md" && \
-     -f "$d/portable-skills/skill-refine/references/phase-5.md" ]]
+     -f "$d/scripts/refinement-judge.sh" && -x "$d/scripts/refinement-judge.sh" ]] || return 1
+  for c in scripts/refinement-pair.py scripts/refinement-score.py scripts/refinement-run.py \
+    scripts/helpers/preflight.sh scripts/helpers/refinement-admission.sh \
+    scripts/helpers/refinement-input-boundary.py scripts/helpers/refinement-codex-policy.py \
+    config/refinement-rubrics.md portable-skills/skill-refine/SKILL.md \
+    portable-skills/skill-refine/references/phase-2.md \
+    portable-skills/skill-refine/references/phase-3.md \
+    portable-skills/skill-refine/references/phase-4.md \
+    portable-skills/skill-refine/references/phase-5.md; do
+    [[ -f "$d/$c" && -r "$d/$c" ]] || return 1
+  done
 }
 OCTO_ROOT_PICK=""
 for cand in "${OCTO_ROOT:-}" "${OCTOPUS_PLUGIN_ROOT:-}" "${CLAUDE_PLUGIN_ROOT:-}"; do
   if _octo_refine_root_ok "$cand"; then OCTO_ROOT_PICK="$cand"; break; fi
 done
 if [[ -z "$OCTO_ROOT_PICK" && "${OCTO_SKILL_FILE:-}" == /* && -f "${OCTO_SKILL_FILE:-}" ]]; then
-  cand="$(cd "$(dirname "$OCTO_SKILL_FILE")" && pwd -P)"
-  while [[ "$cand" != / ]] && ! _octo_refine_root_ok "$cand"; do cand="$(dirname "$cand")"; done
-  _octo_refine_root_ok "$cand" && OCTO_ROOT_PICK="$cand"
+  cand="$(cd -- "$(dirname -- "$OCTO_SKILL_FILE")" && pwd -P)"
+  while [[ "$cand" != / ]] && ! _octo_refine_root_ok "$cand"; do cand="$(dirname -- "$cand")"; done
+  if _octo_refine_root_ok "$cand"; then OCTO_ROOT_PICK="$cand"; fi
 fi
 cand="${CODEX_PLUGIN_ROOT:-}"
 if [[ -z "$OCTO_ROOT_PICK" ]] && _octo_refine_root_ok "$cand"; then
@@ -53,12 +59,17 @@ fi
 if [[ -z "$OCTO_ROOT_PICK" ]] && command -v octopus >/dev/null 2>&1; then
   if cand="$(octopus root 2>/dev/null)" && _octo_refine_root_ok "$cand"; then OCTO_ROOT_PICK="$cand"; fi
 fi
-if [[ -z "$OCTO_ROOT_PICK" ]] && _octo_refine_root_ok "${HOME}/.claude-octopus/plugin"; then
+if [[ -z "$OCTO_ROOT_PICK" ]] && _octo_refine_root_ok "${HOME:-/dev/null}/.claude-octopus/plugin"; then
   OCTO_ROOT_PICK="${HOME}/.claude-octopus/plugin"
 fi
 if [[ -z "$OCTO_ROOT_PICK" ]]; then
-  cand="$(find "${HOME}/.claude/plugins/cache" "${HOME}/Library/Application Support/Claude" "${LOCALAPPDATA:-/dev/null}/Claude" "${XDG_DATA_HOME:-${HOME}/.local/share}/Claude" -maxdepth 8 -path "*/nyldn-plugins/octo/*/scripts/refinement-judge.sh" -type f 2>/dev/null | while IFS= read -r _f; do _d="${_f%/scripts/refinement-judge.sh}"; if _octo_refine_root_ok "$_d"; then printf '%s' "$_d"; break; fi; done)"
-  [[ -n "$cand" ]] && OCTO_ROOT_PICK="$cand"
+  for _cache in "${HOME:-/dev/null}/.claude/plugins/cache" "${HOME:-/dev/null}/Library/Application Support/Claude" "${LOCALAPPDATA:-/dev/null}/Claude" "${XDG_DATA_HOME:-${HOME:-/dev/null}/.local/share}/Claude"; do
+    [[ -d "$_cache" ]] || continue
+    while IFS= read -r _f; do
+      _d="${_f%/scripts/refinement-judge.sh}"
+      if _octo_refine_root_ok "$_d"; then OCTO_ROOT_PICK="$_d"; break 2; fi
+    done < <(find "$_cache" -maxdepth 8 -path "*/nyldn-plugins/octo/*/scripts/refinement-judge.sh" -type f 2>/dev/null || true)
+  done
 fi
 OCTO_ROOT="$OCTO_ROOT_PICK"
 [[ -n "$OCTO_ROOT" && -d "$OCTO_ROOT" ]] || {
