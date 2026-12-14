@@ -34,7 +34,7 @@ test('Claude manifest wires the band module and its types contract', () => {
     for (const file of [REGISTER, TYPES]) assert.ok(fs.lstatSync(file).isFile(), file);
     assert.match(fs.readFileSync(TYPES, 'utf8'), /interface PluginState\s*\{\s*octo:\s*\{\s*band: BandState \| null\s*\}/);
     assert.ok(readJson('package.json').files.includes('hooks/'));
-    for (const rel of ['.codex-plugin/plugin.json', '.cursor-plugin/plugin.json', '.factory-plugin/plugin.json',
+    for (const rel of ['.codex-plugin/plugin.json', '.cursor-plugin/plugin.json', 'adapters/factory/.factory-plugin/plugin.json',
         '.github/plugin/plugin.json', 'adapters/devin/.devin-plugin/plugin.json', 'adapters/gemini/gemini-extension.json']) {
         const manifest = readJson(rel);
         for (const key of ['hooks', 'modules', 'types', 'band']) assert.ok(!Object.hasOwn(manifest, key), `${rel} ${key}`);

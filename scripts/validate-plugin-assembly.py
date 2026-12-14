@@ -491,6 +491,7 @@ def validate_mod_modules(root: Path, hook_manifest: Path, data: dict, errors: li
 NON_CLAUDE_MANIFESTS = (
     ".codex-plugin/plugin.json",
     ".cursor-plugin/plugin.json",
+    "adapters/factory/.factory-plugin/plugin.json",
     ".factory-plugin/plugin.json",
     ".github/plugin/plugin.json",
     "adapters/devin/.devin-plugin/plugin.json",
