@@ -563,7 +563,7 @@ export PATH="$HOME/.claude-octopus/plugin/bin:$PATH"
 
 To update an existing `settings.json` `statusLine` entry (run while Claude Code is not editing `settings.json`), choose one path:
 
-Migrate to the native Mod status band (requires Claude Code `v2.1.346+` with `band_enabled` enabled, the default `true`, and not set to `false` in plugin options or `OCTOPUS_BAND_ENABLED=false`, so `--apply` does not remove the legacy `statusLine` entry without registering the native band; backs up `settings.json` first):
+Migrate to the native Mod status band (requires Claude Code `v2.1.346+` with Node.js `>=20` available in Claude Code's hook environment and `band_enabled` enabled, the default `true`, not `false` in plugin options or `OCTOPUS_BAND_ENABLED=false`; confirm the native band renders in Claude Code before running `--apply`, which backs up `settings.json` and removes the legacy `statusLine` entry):
 
 ```bash
 octopus statusline migrate --dry-run
