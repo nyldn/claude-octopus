@@ -309,6 +309,31 @@ for path in (root/'commands').glob('*.md'):
     text = path.read_text()
     if '${HOME}/.claude-octopus/plugin' not in text:
         continue
+    if path.name == 'setup.md':
+        # setup.md resolves verified roots in priority order (CLAUDE_PLUGIN_ROOT
+        # and CODEX_PLUGIN_ROOT ahead of ${HOME}/.claude-octopus/plugin) so a
+        # host root without scripts/ falls through cleanly.
+        block = text.split('### 1. Resolve the installed plugin\n', 1)[1].split('```bash\n', 1)[1].split('\n```', 1)[0]
+        with tempfile.TemporaryDirectory() as tmp:
+            def mkroot(rel):
+                d = Path(tmp) / rel
+                (d / 'scripts' / 'helpers').mkdir(parents=True)
+                (d / 'scripts' / 'helpers' / 'preflight.sh').write_text('')
+                return str(d)
+            claude_r = mkroot('selected-claude')
+            codex_r = mkroot('selected-codex')
+            home_dir = Path(tmp) / 'fixture-home'
+            home_r = mkroot('fixture-home/.claude-octopus/plugin')
+            for pins, expected in [
+                ({'CLAUDE_PLUGIN_ROOT': claude_r, 'CODEX_PLUGIN_ROOT': codex_r}, claude_r),
+                ({'CODEX_PLUGIN_ROOT': codex_r}, codex_r),
+                ({}, home_r),
+            ]:
+                env = {'PATH': '/usr/bin:/bin', 'HOME': str(home_dir), **pins}
+                result = subprocess.run(['bash', '-c', block + '\nprintf "%s" "$OCTO_ROOT"'], env=env, capture_output=True, text=True, check=True)
+                assert result.stdout == expected, (path, pins, result.stdout, expected)
+        checked += 1
+        continue
     allowed = prd_expression if path.name == 'prd.md' else expression
     assert '${HOME}/.claude-octopus/plugin' not in text.replace(allowed, ''), path
     for pins, expected in [({'CLAUDE_PLUGIN_ROOT':'/selected-claude','CODEX_PLUGIN_ROOT':'/other-codex'}, '/selected-claude'), ({'CODEX_PLUGIN_ROOT':'/selected-codex'}, '/selected-codex'), ({}, '/fixture-home/.claude-octopus/plugin')]:

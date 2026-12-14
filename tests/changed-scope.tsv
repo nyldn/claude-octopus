@@ -87,6 +87,7 @@ commands/*.md	tests/unit/test-host-install-boundaries.test.mjs tests/unit/test-c
 README.md	tests/unit/test-readme-release-sync.sh tests/integration/test-readme-compliance.sh
 PRODUCT.md	tests/unit/test-readme-release-sync.sh tests/integration/test-readme-compliance.sh
 docs/KNOWLEDGE-WORKERS.md	tests/unit/test-documented-orchestrate-examples.sh
+docs/PLUGIN-COMPATIBILITY.md	tests/unit/test-adapter-manifests.test.mjs
 .claude/skills/skill-security-audit/SKILL.md	tests/unit/test-documented-orchestrate-examples.sh
 .claude/skills/skill-parallel-agents/SKILL.md	tests/unit/test-documented-orchestrate-examples.sh
 skills/octopus-security-audit/SKILL.md	tests/unit/test-documented-orchestrate-examples.sh

@@ -57,6 +57,7 @@ make_fixture() {
         "$root/.claude-plugin" \
         "$root/.codex-plugin" \
         "$root/.factory-plugin" \
+        "$root/adapters/factory/.factory-plugin" \
         "$root/docs" \
         "$root/agents/droids" \
         "$root/agents/personas" \
@@ -72,7 +73,7 @@ make_fixture() {
     cp "$PROJECT_ROOT/.claude-plugin/plugin-manifest.json" "$root/.claude-plugin/plugin-manifest.json"
     cp "$PROJECT_ROOT/.claude-plugin/README.md" "$root/.claude-plugin/README.md"
     cp "$PROJECT_ROOT/.codex-plugin/plugin.json" "$root/.codex-plugin/plugin.json"
-    cp "$PROJECT_ROOT/.factory-plugin/plugin.json" "$root/.factory-plugin/plugin.json"
+    cp "$PROJECT_ROOT/adapters/factory/.factory-plugin/plugin.json" "$root/adapters/factory/.factory-plugin/plugin.json"
     cp "$PROJECT_ROOT/.factory-plugin/marketplace.json" "$root/.factory-plugin/marketplace.json"
     cp "$PROJECT_ROOT/docs/AGENTS.md" "$root/docs/AGENTS.md"
     cp "$PROJECT_ROOT/docs/COMMAND-REFERENCE.md" "$root/docs/COMMAND-REFERENCE.md"
@@ -177,7 +178,7 @@ for relative_path in (
     "docs/COMMAND-REFERENCE.md",
     "docs/README.md",
     ".codex-plugin/plugin.json",
-    ".factory-plugin/plugin.json",
+    "adapters/factory/.factory-plugin/plugin.json",
     ".factory-plugin/marketplace.json",
 ):
     path = root / relative_path
@@ -352,7 +353,7 @@ if "$SYNC_SCRIPT" --root "$fixture" >"$TEST_TMP_DIR/octo-readme-sync-update.out"
        .components.skills.count == $skills' \
       "$fixture/.claude-plugin/plugin-manifest.json" >/dev/null &&
    cmp -s "$PROJECT_ROOT/.codex-plugin/plugin.json" "$fixture/.codex-plugin/plugin.json" &&
-   grep -q "${CURRENT_PERSONA_COUNT} expert personas, ${CURRENT_COMMAND_COUNT} commands, ${CURRENT_SKILL_COUNT} skills" "$fixture/.factory-plugin/plugin.json" &&
+   grep -q "${CURRENT_PERSONA_COUNT} expert personas, ${CURRENT_COMMAND_COUNT} commands, ${CURRENT_SKILL_COUNT} skills" "$fixture/adapters/factory/.factory-plugin/plugin.json" &&
    grep -q "${CURRENT_PERSONA_COUNT} personas, ${CURRENT_COMMAND_COUNT} commands, ${CURRENT_SKILL_COUNT} skills" "$fixture/.factory-plugin/marketplace.json" &&
    grep -qF "**Traction (as of ${CURRENT_RELEASE_DATE}):**" "$fixture/PRODUCT.md" &&
    grep -qF 'Local CI parity: `make ci-local` runs the same smoke, unit, and integration suites as CI' "$fixture/PRODUCT.md" &&
@@ -425,7 +426,7 @@ if grep -q 'scripts/sync-readme.py' "$PROJECT_ROOT/Makefile" &&
    grep -q '\.claude-plugin/README.md' <<<"$release_commit_block" &&
    grep -q '\.claude-plugin/plugin-manifest.json' <<<"$release_commit_block" &&
    grep -q '\.codex-plugin/plugin.json' <<<"$release_commit_block" &&
-   grep -q '\.factory-plugin/plugin.json' <<<"$release_commit_block" &&
+   grep -q 'adapters/factory/\.factory-plugin/plugin.json' <<<"$release_commit_block" &&
    grep -q '\.factory-plugin/marketplace.json' <<<"$release_commit_block" &&
    [[ -n "$changelog_line" && -n "$sync_line" && "$changelog_line" -lt "$sync_line" ]]; then
     test_pass
@@ -444,7 +445,7 @@ for surface in \
     docs/README.md \
     .claude-plugin/plugin-manifest.json \
     .codex-plugin/plugin.json \
-    .factory-plugin/plugin.json \
+    adapters/factory/.factory-plugin/plugin.json \
     .factory-plugin/marketplace.json; do
     if ! grep -qF "$surface" "$PROJECT_ROOT/RELEASING.md"; then
         release_guide_ok=false

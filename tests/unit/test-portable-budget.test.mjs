@@ -40,6 +40,9 @@ export function stripPortableRootFallbacks(text) {
         '${OCTO_ROOT:-',
         '${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-}}',
         '${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${OCTO_ROOT:-}}}',
+        // Empty-default candidates in a validated root search, as in skill-refine.
+        '${CLAUDE_PLUGIN_ROOT:-}',
+        '${CODEX_PLUGIN_ROOT:-}',
     ];
     let out = '';
     let pos = 0;
