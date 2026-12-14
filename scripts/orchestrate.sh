@@ -170,8 +170,8 @@ OCTOPUS_REMOTE_SESSION="${OCTOPUS_REMOTE_SESSION:-false}"
 if [[ "${CLAUDE_CODE_REMOTE:-}" == "true" || "${CLAUDE_CODE_WEB:-}" == "true" || "${OCTOPUS_REMOTE_SESSION}" == "true" ]]; then
     OCTOPUS_REMOTE_SESSION="true"
     export OCTOPUS_REMOTE_SESSION
-    export CLAUDE_OCTOPUS_AUTONOMY="${CLAUDE_OCTOPUS_AUTONOMY:-${OCTOPUS_AUTONOMY:-autonomous}}"
-    export OCTOPUS_AUTONOMY="${OCTOPUS_AUTONOMY:-$CLAUDE_OCTOPUS_AUTONOMY}"
+    source "${SCRIPT_DIR}/lib/user-config.sh"
+    octo_export_remote_autonomy
     export OCTOPUS_REMOTE_STATUSLINE="${OCTOPUS_REMOTE_STATUSLINE:-minimal}"
     # Discovery applies its remote default without disabling selected dispatch.
     # Preserve the user's explicit probe setting, including an explicit skip.
