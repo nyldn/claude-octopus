@@ -629,7 +629,7 @@ portable_host_preamble() {
     cat <<PREAMBLE || return 1
 
 > **Host: Portable Agent Skill:** This skill is adapted from Claude Octopus for host-neutral Agent Skills runtimes.
-> Before the first helper call or any read of an \`\${OCTO_ROOT}\` path, resolve the absolute Octopus root by checking these candidates in order and selecting the first directory whose \`scripts/orchestrate.sh\` is a regular executable file and that also contains every helper script, template, phase or rubric reference document, or vendored asset required by this skill (for example \`scripts/helpers/check-providers.sh\`, \`scripts/safe-gh-comment.sh\`, \`scripts/refinement-pair.py\`, \`config/templates/ISSUES.md.template\`, \`portable-skills/skill-refine/references/phase-2.md\`, or \`vendors/ui-ux-pro-max-skill/src/ui-ux-pro-max/scripts/search.py\`), with executable permission on any helper script this skill invokes directly: \`OCTOPUS_PLUGIN_ROOT\`; an existing \`OCTO_ROOT\`; this loaded skill's ancestor directory containing \`config/adapters.json\`; the output of \`octopus root\` when \`octopus\` is on \`PATH\` and the command exits 0 (discard its output when it fails); \`~/.claude-octopus/plugin\`; then Claude Code's plugin cache (\`~/.claude/plugins/cache/nyldn-plugins/octo/<version>\`, \`~/Library/Application Support/Claude/.../nyldn-plugins/octo/<version>\` on macOS, \`\${XDG_DATA_HOME:-\$HOME/.local/share}/Claude/.../nyldn-plugins/octo/<version>\` on Linux, and \`\${LOCALAPPDATA}/Claude/.../nyldn-plugins/octo/<version>\` on Windows). Skip any candidate that is unset or missing a required file or executable permission and continue to the next. Then \`export OCTO_ROOT\` to that verified path (or pass \`OCTO_ROOT\` explicitly to child shells), and invoke workflows via \`"\${OCTO_ROOT}/scripts/orchestrate.sh"\` or direct helpers under \`"\${OCTO_ROOT}/scripts/"\` as instructed below. Do not infer the root from the user's project, and re-bind/export \`OCTO_ROOT\` for every independent tool call.
+> Before the first helper call or any read of an \`\${OCTO_ROOT}\` path, resolve the absolute Octopus root by checking these candidates in order and selecting the first directory whose \`scripts/orchestrate.sh\` is a regular executable file, whose \`.claude-plugin/plugin.json\` declares \`"name": "octo"\`, and that also contains every helper script, required library, template, phase or rubric reference document, or vendored asset required by this skill (for example \`scripts/helpers/check-providers.sh\`, \`scripts/safe-gh-comment.sh\`, \`scripts/refinement-pair.py\`, \`config/templates/ISSUES.md.template\`, \`portable-skills/skill-refine/references/phase-2.md\`, or \`vendors/ui-ux-pro-max-skill/src/ui-ux-pro-max/scripts/search.py\`), with executable permission on any helper script this skill invokes directly: \`OCTOPUS_PLUGIN_ROOT\`; an existing \`OCTO_ROOT\`; this loaded skill's ancestor directory containing \`config/adapters.json\`; the output of \`octopus root\` when \`octopus\` is on \`PATH\` and the command exits 0 (discard its output when it fails); \`~/.claude-octopus/plugin\`; then Claude Code's plugin cache (\`~/.claude/plugins/cache/nyldn-plugins/octo/<version>\`, \`~/Library/Application Support/Claude/.../nyldn-plugins/octo/<version>\` on macOS, \`\${XDG_DATA_HOME:-\$HOME/.local/share}/Claude/.../nyldn-plugins/octo/<version>\` on Linux, and \`\${LOCALAPPDATA}/Claude/.../nyldn-plugins/octo/<version>\` on Windows). Skip any candidate that is unset or missing a required file, manifest, or executable permission and continue to the next; if no candidate satisfies all requirements, stop, report the missing required file or asset and its remediation (reinstall Claude Octopus or set \`OCTOPUS_PLUGIN_ROOT\`), and do not use an incomplete runtime. Canonicalize the verified path to an absolute path, \`export OCTO_ROOT\` (or pass \`OCTO_ROOT\` explicitly to child shells), and invoke workflows via \`"\${OCTO_ROOT}/scripts/orchestrate.sh"\` or direct helpers under \`"\${OCTO_ROOT}/scripts/"\` as instructed below. Do not infer the root from the user's project, and re-bind/export \`OCTO_ROOT\` for every independent tool call.
 > Hook-free hosts do not run Claude Code \`PostToolUse\` quality gates automatically; run required verification checks explicitly and report which checks ran.
 > Use the active host's shell, file, and subagent tools. Do not claim a provider, model, or host subagent is available until the current session exposes it.
 > Claude-native tool examples in skill prose are prompt templates to adapt, not literal call signatures. If a required check or tool is unavailable or unauthorized, report that it did not run and stop the affected completion step. Never claim a skipped check passed.
@@ -857,6 +857,10 @@ import sys
 path = pathlib.Path(sys.argv[1])
 text = path.read_text(encoding="utf-8")
 block = r"""```bash
+_octo_refine_canon() {
+  local d="${1:-}"
+  [[ -n "$d" && -d "$d" ]] && (cd -- "$d" 2>/dev/null && pwd -P)
+}
 _octo_refine_root_ok() {
   local d="${1:-}" c
   [[ -n "$d" && -f "$d/scripts/orchestrate.sh" && -x "$d/scripts/orchestrate.sh" && \
@@ -874,29 +878,29 @@ _octo_refine_root_ok() {
 }
 OCTO_ROOT_PICK=""
 for cand in "${OCTO_ROOT:-}" "${OCTOPUS_PLUGIN_ROOT:-}" "${CLAUDE_PLUGIN_ROOT:-}"; do
-  if _octo_refine_root_ok "$cand"; then OCTO_ROOT_PICK="$cand"; break; fi
+  if _octo_refine_root_ok "$cand" && _abs="$(_octo_refine_canon "$cand")" && [[ -n "$_abs" ]]; then OCTO_ROOT_PICK="$_abs"; break; fi
 done
 if [[ -z "$OCTO_ROOT_PICK" && "${OCTO_SKILL_FILE:-}" == /* && -f "${OCTO_SKILL_FILE:-}" ]]; then
   cand="$(cd -- "$(dirname -- "$OCTO_SKILL_FILE")" && pwd -P)"
   while [[ "$cand" != / ]] && ! _octo_refine_root_ok "$cand"; do cand="$(dirname -- "$cand")"; done
-  if _octo_refine_root_ok "$cand"; then OCTO_ROOT_PICK="$cand"; fi
+  if _octo_refine_root_ok "$cand" && _abs="$(_octo_refine_canon "$cand")" && [[ -n "$_abs" ]]; then OCTO_ROOT_PICK="$_abs"; fi
 fi
 cand="${CODEX_PLUGIN_ROOT:-}"
-if [[ -z "$OCTO_ROOT_PICK" ]] && _octo_refine_root_ok "$cand"; then
-  OCTO_ROOT_PICK="$cand"
+if [[ -z "$OCTO_ROOT_PICK" ]] && _octo_refine_root_ok "$cand" && _abs="$(_octo_refine_canon "$cand")" && [[ -n "$_abs" ]]; then
+  OCTO_ROOT_PICK="$_abs"
 fi
 if [[ -z "$OCTO_ROOT_PICK" ]] && command -v octopus >/dev/null 2>&1; then
-  if cand="$(octopus root 2>/dev/null)" && _octo_refine_root_ok "$cand"; then OCTO_ROOT_PICK="$cand"; fi
+  if cand="$(octopus root 2>/dev/null)" && _octo_refine_root_ok "$cand" && _abs="$(_octo_refine_canon "$cand")" && [[ -n "$_abs" ]]; then OCTO_ROOT_PICK="$_abs"; fi
 fi
-if [[ -z "$OCTO_ROOT_PICK" ]] && _octo_refine_root_ok "${HOME:-/dev/null}/.claude-octopus/plugin"; then
-  OCTO_ROOT_PICK="${HOME}/.claude-octopus/plugin"
+if [[ -z "$OCTO_ROOT_PICK" ]] && _octo_refine_root_ok "${HOME:-/dev/null}/.claude-octopus/plugin" && _abs="$(_octo_refine_canon "${HOME:-/dev/null}/.claude-octopus/plugin")" && [[ -n "$_abs" ]]; then
+  OCTO_ROOT_PICK="$_abs"
 fi
 if [[ -z "$OCTO_ROOT_PICK" ]]; then
   for _cache in "${HOME:-/dev/null}/.claude/plugins/cache" "${HOME:-/dev/null}/Library/Application Support/Claude" "${LOCALAPPDATA:-/dev/null}/Claude" "${XDG_DATA_HOME:-${HOME:-/dev/null}/.local/share}/Claude"; do
     [[ -d "$_cache" ]] || continue
     while IFS= read -r _f; do
       _d="${_f%/scripts/refinement-judge.sh}"
-      if _octo_refine_root_ok "$_d"; then OCTO_ROOT_PICK="$_d"; break 2; fi
+      if _octo_refine_root_ok "$_d" && _abs="$(_octo_refine_canon "$_d")" && [[ -n "$_abs" ]]; then OCTO_ROOT_PICK="$_abs"; break 2; fi
     done < <(find "$_cache" -maxdepth 8 -path "*/nyldn-plugins/octo/*/scripts/refinement-judge.sh" -type f 2>/dev/null || true)
   done
 fi
@@ -983,35 +987,44 @@ if flow_dev.is_file():
         "validated candidate from the preamble order above (never use a scriptless\n"
         "adapter package root or infer the root from the project directory).\n\n"
         "```bash\n"
-        '_octo_fb_root_ok() {\n'
+        '_octo_fb_canon() {\n'
         '  local d="${1:-}"\n'
+        '  [[ -n "$d" && -d "$d" ]] && (cd -- "$d" 2>/dev/null && pwd -P)\n'
+        '}\n'
+        '_octo_fb_root_ok() {\n'
+        '  local d="${1:-}" c\n'
         '  [[ -n "$d" && -f "$d/scripts/orchestrate.sh" && -x "$d/scripts/orchestrate.sh" && \\\n'
-        '     -f "$d/scripts/helpers/feature-workflow.sh" && -r "$d/scripts/helpers/feature-workflow.sh" ]]\n'
+        '     -f "$d/scripts/octo-state.sh" && -x "$d/scripts/octo-state.sh" ]] || return 1\n'
+        '  for c in scripts/helpers/feature-workflow.sh scripts/helpers/feature-workflow.py \\\n'
+        '    scripts/lib/feature-workflow.sh scripts/lib/feature-contract.sh \\\n'
+        '    scripts/lib/feature-policy.sh; do\n'
+        '    [[ -f "$d/$c" && -r "$d/$c" ]] || return 1\n'
+        '  done\n'
         '}\n'
         '_octo_fb_root=""\n'
         'for _octo_cand in "${OCTO_ROOT:-}" "${OCTOPUS_PLUGIN_ROOT:-}" "${CLAUDE_PLUGIN_ROOT:-}"; do\n'
-        '  if _octo_fb_root_ok "$_octo_cand"; then _octo_fb_root="$_octo_cand"; break; fi\n'
+        '  if _octo_fb_root_ok "$_octo_cand" && _octo_abs="$(_octo_fb_canon "$_octo_cand")" && [[ -n "$_octo_abs" ]]; then _octo_fb_root="$_octo_abs"; break; fi\n'
         'done\n'
         'if [[ -z "$_octo_fb_root" && "${OCTO_SKILL_FILE:-}" == /* && -f "${OCTO_SKILL_FILE:-}" ]]; then\n'
         '  _octo_cand="$(cd -- "$(dirname -- "$OCTO_SKILL_FILE")" && pwd -P)"\n'
         '  while [[ "$_octo_cand" != / ]] && ! _octo_fb_root_ok "$_octo_cand"; do _octo_cand="$(dirname -- "$_octo_cand")"; done\n'
-        '  if _octo_fb_root_ok "$_octo_cand"; then _octo_fb_root="$_octo_cand"; fi\n'
+        '  if _octo_fb_root_ok "$_octo_cand" && _octo_abs="$(_octo_fb_canon "$_octo_cand")" && [[ -n "$_octo_abs" ]]; then _octo_fb_root="$_octo_abs"; fi\n'
         'fi\n'
-        'if [[ -z "$_octo_fb_root" ]] && _octo_fb_root_ok "${CODEX_PLUGIN_ROOT:-}"; then\n'
-        '  _octo_fb_root="${CODEX_PLUGIN_ROOT:-}"\n'
+        'if [[ -z "$_octo_fb_root" ]] && _octo_fb_root_ok "${CODEX_PLUGIN_ROOT:-}" && _octo_abs="$(_octo_fb_canon "${CODEX_PLUGIN_ROOT:-}")" && [[ -n "$_octo_abs" ]]; then\n'
+        '  _octo_fb_root="$_octo_abs"\n'
         'fi\n'
         'if [[ -z "$_octo_fb_root" ]] && command -v octopus >/dev/null 2>&1; then\n'
-        '  if _octo_cand="$(octopus root 2>/dev/null)" && _octo_fb_root_ok "$_octo_cand"; then _octo_fb_root="$_octo_cand"; fi\n'
+        '  if _octo_cand="$(octopus root 2>/dev/null)" && _octo_fb_root_ok "$_octo_cand" && _octo_abs="$(_octo_fb_canon "$_octo_cand")" && [[ -n "$_octo_abs" ]]; then _octo_fb_root="$_octo_abs"; fi\n'
         'fi\n'
-        'if [[ -z "$_octo_fb_root" ]] && _octo_fb_root_ok "${HOME:-/dev/null}/.claude-octopus/plugin"; then\n'
-        '  _octo_fb_root="${HOME}/.claude-octopus/plugin"\n'
+        'if [[ -z "$_octo_fb_root" ]] && _octo_fb_root_ok "${HOME:-/dev/null}/.claude-octopus/plugin" && _octo_abs="$(_octo_fb_canon "${HOME:-/dev/null}/.claude-octopus/plugin")" && [[ -n "$_octo_abs" ]]; then\n'
+        '  _octo_fb_root="$_octo_abs"\n'
         'fi\n'
         'if [[ -z "$_octo_fb_root" ]]; then\n'
         '  for _cache in "${HOME:-/dev/null}/.claude/plugins/cache" "${HOME:-/dev/null}/Library/Application Support/Claude" "${LOCALAPPDATA:-/dev/null}/Claude" "${XDG_DATA_HOME:-${HOME:-/dev/null}/.local/share}/Claude"; do\n'
         '    [[ -d "$_cache" ]] || continue\n'
         '    while IFS= read -r _f; do\n'
         '      _d="${_f%/scripts/orchestrate.sh}"\n'
-        '      if _octo_fb_root_ok "$_d"; then _octo_fb_root="$_d"; break 2; fi\n'
+        '      if _octo_fb_root_ok "$_d" && _octo_abs="$(_octo_fb_canon "$_d")" && [[ -n "$_octo_abs" ]]; then _octo_fb_root="$_octo_abs"; break 2; fi\n'
         '    done < <(find "$_cache" -maxdepth 8 -path \'*/nyldn-plugins/octo/*/scripts/orchestrate.sh\' -type f 2>/dev/null || true)\n'
         '  done\n'
         'fi\n'
@@ -1023,6 +1036,23 @@ if flow_dev.is_file():
     )
     if old_fb in fd_text:
         flow_dev.write_text(fd_text.replace(old_fb, new_fb, 1), encoding="utf-8")
+
+for renderer_skill in ("skill-deck", "skill-doc-delivery"):
+    rs_path = root / renderer_skill / "SKILL.md"
+    if rs_path.is_file():
+        rs_text = rs_path.read_text(encoding="utf-8")
+        old_rs = (
+            "Set `OCTO_ROOT` to the installed Octopus root identified by this loaded skill or\n"
+            "the host's plugin-root metadata. Verify that it contains\n"
+            "`scripts/helpers/document-renderer.py`"
+        )
+        new_rs = (
+            "Use the verified `OCTO_ROOT` resolved by the portable root-discovery rule above\n"
+            "(do not replace it with a scriptless adapter package root). Verify that it\n"
+            "contains `scripts/helpers/document-renderer.py`"
+        )
+        if old_rs in rs_text:
+            rs_path.write_text(rs_text.replace(old_rs, new_rs, 1), encoding="utf-8")
 PY
 }
 
