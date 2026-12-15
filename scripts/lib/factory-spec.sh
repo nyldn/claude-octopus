@@ -409,7 +409,13 @@ score_nlspec_quality() {
     fi
 
     local spec_content
-    if ! spec_content=$(<"$spec_path"); then
+    if [[ $# -ge 3 ]]; then
+        if ! _factory_saved_spec_matches "$spec_path" "$3"; then
+            log ERROR "Cannot score quality without the saved Factory specification matching the original snapshot: $spec_path"
+            return 1
+        fi
+        spec_content="$3"
+    elif ! spec_content=$(cat -- "$spec_path"); then
         log ERROR "Could not read the specification for NQS scoring: $spec_path"
         return 1
     fi
@@ -442,6 +448,10 @@ ${spec_content}
     for provider in claude-sonnet agy; do
         dispatch_status=0
         nqs_result=$(OCTOPUS_OVERSIZE_STRATEGY=fail run_agent_sync "$provider" "$nqs_prompt" 120 "spec-quality-analyst" "factory" 2>/dev/null) || dispatch_status=$?
+        if [[ $# -ge 3 ]] && ! _factory_saved_spec_matches "$spec_path" "$spec_content"; then
+            log ERROR "Cannot finish quality scoring without the saved Factory specification matching the original snapshot: $spec_path"
+            return 1
+        fi
         [[ -z "$nqs_result" ]] || break
     done
 

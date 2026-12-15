@@ -2037,6 +2037,64 @@ for nqs_prompt_case in full-spec oversize-spec; do
 done
 
 
+for quality_spec_state in unchanged before-scoring during-scoring; do
+    test_case "Factory quality scoring stays bound to its admitted spec: $quality_spec_state"
+    if (
+        source "$PROJECT_ROOT/scripts/lib/factory-spec.sh"
+        fixture="$TEST_TMP_DIR/nqs-snapshot-$quality_spec_state"
+        mkdir -p "$fixture" && cd "$fixture" || exit 1
+        printf '## Purpose\nKeep the original requirements.\n## Behaviors\nCheck the output.\n' > original.md
+        _BOX_TOP='' _BOX_MID='' _BOX_BOT='' MAGENTA='' CYAN=''
+        OCTOPUS_FACTORY_SATISFACTION_TARGET=0.90
+        change_saved_spec() {
+            local saved_specs=(.octo/factory/*/spec.md)
+            printf '## Purpose\nGrade a different spec.\n' > "${saved_specs[0]}"
+        }
+        command() {
+            if [[ "$*" == '-v jq' && "${FUNCNAME[1]}" == score_nlspec_quality &&
+                  "$quality_spec_state" == before-scoring ]]; then
+                change_saved_spec || return 1
+            fi
+            builtin command "$@"
+        }
+        run_agent_sync() {
+            printf '%s\n' "$1" >> providers
+            printf '%s\n' "$2" > prompt
+            if [[ "$quality_spec_state" == during-scoring && "$1" == claude-sonnet ]]; then
+                change_saved_spec || return 1
+                return 42
+            fi
+            jq -nc '["completeness","clarity","testability","feasibility","specificity",
+                "structure","consistency","behavioral_coverage","constraint_clarity",
+                "dependency_completeness","acceptance_criteria","complexity_match"]
+                | map({key: ., value: 1}) | from_entries'
+        }
+        generate_factory_scenarios() { touch scenario-generation; return 1; }
+
+        rc=0
+        factory_run original.md 0.20 0 true > output 2>&1 || rc=$?
+        run_dirs=(.octo/factory/*)
+        scorecard="${run_dirs[0]}/nqs-scores.json"
+        [[ "$rc" == 1 ]] || exit 1
+        case "$quality_spec_state" in
+            unchanged)
+                [[ "$(<providers)" == claude-sonnet && -f scenario-generation ]] &&
+                    grep -Fxq 'Keep the original requirements.' prompt &&
+                    jq -e '.verdict == "PASS"' "$scorecard" >/dev/null
+                ;;
+            before-scoring)
+                [[ ! -e providers && ! -e "$scorecard" && ! -e scenario-generation ]] &&
+                    grep -Fq 'matching the original snapshot' output
+                ;;
+            during-scoring)
+                [[ "$(<providers)" == claude-sonnet && ! -e "$scorecard" && ! -e scenario-generation ]] &&
+                    grep -Fxq 'Keep the original requirements.' prompt &&
+                    grep -Fq 'matching the original snapshot' output
+                ;;
+        esac
+    ); then test_pass; else test_fail "quality scoring used or accepted changed specification evidence"; fi
+done
+
 nqs_cases=(
     failed-provider partial duplicate out-of-range boolean invalid-json
     empty-primary empty-failed-primary invalid-fallback
