@@ -167,7 +167,21 @@ test_plugin_metadata() {
 
     assert_file_exists "hooks/claude-hooks.json" "claude-hooks.json exists"
     assert_valid_json "hooks/claude-hooks.json" "claude-hooks.json is valid JSON"
-    assert_file_contains ".claude-plugin/plugin.json" '"hooks".*claude-hooks\.json' "plugin.json declares claude-hooks.json"
+    TOTAL_TESTS=$((TOTAL_TESTS + 1))
+    if python3 -c '
+import json, sys
+data = json.load(open(sys.argv[1], encoding="utf-8"))
+hooks = data.get("hooks")
+items = [hooks] if isinstance(hooks, str) else hooks if isinstance(hooks, list) else []
+ok = any(isinstance(item, str) and item in ("./hooks/claude-hooks.json", "hooks/claude-hooks.json") for item in items)
+sys.exit(0 if ok else 1)
+' "$PROJECT_ROOT/.claude-plugin/plugin.json" 2>/dev/null; then
+        echo "  ✓ plugin.json declares claude-hooks.json"
+        PASSED_TESTS=$((PASSED_TESTS + 1))
+    else
+        echo "  ✗ plugin.json declares claude-hooks.json (hooks does not reference ./hooks/claude-hooks.json)"
+        FAILED_TESTS=$((FAILED_TESTS + 1))
+    fi
 }
 
 test_essential_documentation() {

@@ -267,16 +267,16 @@ sys.exit(0 if isinstance(d.get('hooks'), dict) and d['hooks'] else 1)
     fail "hooks.json missing standard top-level hooks wrapper"
   fi
 
-  if grep -q "workflow-indicator.sh\|orchestrate-guard.sh\|auto-router-inject.sh" "$hooks_json"; then
+  if grep -q "workflow-indicator.sh\|orchestrate-guard.sh\|auto-router-inject.sh\|session-start-dispatch.sh" "$hooks_json"; then
     pass "hooks.json has orchestrate.sh workflow hooks"
   else
     fail "hooks.json missing orchestrate.sh workflow hooks"
   fi
 
-  if grep -q "codex-exec-guard.sh" "$hooks_json"; then
-    pass "hooks.json has Codex CLI hook"
+  if grep -q "guard.sh" "$hooks_json"; then
+    pass "hooks.json has consolidated PreToolUse safety guard hook"
   else
-    fail "hooks.json missing Codex CLI hook"
+    fail "hooks.json missing consolidated PreToolUse safety guard hook"
   fi
 
   if python3 -c "

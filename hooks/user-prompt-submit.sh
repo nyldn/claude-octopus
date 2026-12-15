@@ -33,6 +33,15 @@ trap _octo_hook_exit EXIT
 
 escape_for_json() {
     local s="$1"
+    if [[ ${#s} -gt 2048 ]]; then
+        if command -v python3 &>/dev/null; then
+            printf '%s' "$s" | python3 -c 'import json, sys; sys.stdout.write(json.dumps(sys.stdin.read(), ensure_ascii=False)[1:-1])'
+            return $?
+        elif command -v jq &>/dev/null; then
+            printf '%s' "$s" | jq -Rsj 'tojson[1:-1]' 2>/dev/null || printf '%s' "$s" | jq -Rsr 'tojson[1:-1]' | tr -d '\n'
+            return $?
+        fi
+    fi
     s="${s//\\/\\\\}"
     s="${s//\"/\\\"}"
     s="${s//$'\n'/\\n}"
@@ -45,14 +54,7 @@ emit_user_prompt_context() {
     local context="$1"
     local escaped
     escaped=$(escape_for_json "$context")
-
-    if [[ -n "${CURSOR_PLUGIN_ROOT:-}" ]]; then
-        printf '{"additional_context":"%s"}\n' "$escaped"
-    elif [[ -n "${CLAUDE_PLUGIN_ROOT:-}" && -z "${COPILOT_CLI:-}" ]]; then
-        printf '{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":"%s"}}\n' "$escaped"
-    else
-        printf '{"additionalContext":"%s"}\n' "$escaped"
-    fi
+    printf '{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":"%s"}}\n' "$escaped"
 }
 
 emit_user_prompt_title() {
@@ -60,6 +62,15 @@ emit_user_prompt_title() {
     local escaped
     escaped=$(escape_for_json "$title")
     printf '{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","sessionTitle":"%s"}}\n' "$escaped"
+}
+
+emit_user_prompt_title_and_context() {
+    local title="$1"
+    local context="$2"
+    local escaped_title escaped_context
+    escaped_title=$(escape_for_json "$title")
+    escaped_context=$(escape_for_json "$context")
+    printf '{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","sessionTitle":"%s","additionalContext":"%s"}}\n' "$escaped_title" "$escaped_context"
 }
 
 normalize_router_mode() {
@@ -100,7 +111,7 @@ else
 fi
 [[ -z "$INPUT" ]] && exit 0
 
-# Fast path for the default-off mode. Avoid starting Python/jq on ordinary
+# Fast path for the default-off mode. Avoid starting Python/jq/grep on ordinary
 # prompts; only explicit /octo:* input needs parsing when no opt-in is present.
 _router_override="${OCTOPUS_AUTO_ROUTER_MODE:-${OCTOPUS_AUTO_INVOKE:-}}"
 _router_setting_present=false
@@ -109,14 +120,20 @@ for _router_file in \
     "${CLAUDE_PLUGIN_ROOT:-.}/.claude-plugin/settings.json" \
     "${HOME}/.claude-octopus/preferences.json"
 do
-    if [[ -r "$_router_file" ]] && grep -qE '"(OCTOPUS_AUTO_ROUTER_MODE|OCTOPUS_AUTO_INVOKE|auto_router_mode|auto_invoke)"' "$_router_file" 2>/dev/null; then
-        _router_setting_present=true
-        break
+    if [[ -r "$_router_file" ]]; then
+        _router_text=""
+        IFS= read -r -d '' _router_text < "$_router_file" || true
+        case "$_router_text" in
+            *'"OCTOPUS_AUTO_ROUTER_MODE"'*|*'"OCTOPUS_AUTO_INVOKE"'*|*'"auto_router_mode"'*|*'"auto_invoke"'*)
+                _router_setting_present=true
+                break
+                ;;
+        esac
     fi
 done
 if [[ -z "$_router_override" && "$_router_setting_present" == "false" ]]; then
     case "$INPUT" in
-        *'"prompt":"/octo:'*|*'"prompt": "/octo:'*|*'"prompt":"octo:'*|*'"prompt": "octo:'*) ;;
+        *[Oo][Cc][Tt][Oo]:*) ;;
         *) exit 0 ;;
     esac
 fi
@@ -135,11 +152,35 @@ fi
 
 [[ -z "$PROMPT" ]] && exit 0
 
+_strip_leading_ws() {
+    local _src="$1" _out_var="$2" _chunk="" _ws="" _res=""
+    if [[ "$_src" == [[:space:]]* ]]; then
+        _chunk="${_src:0:4096}"
+        _ws="${_chunk%%[![:space:]]*}"
+        if [[ ${#_ws} -lt ${#_chunk} ]]; then
+            _src="${_src#"$_ws"}"
+        elif command -v python3 &>/dev/null; then
+            _res="$(printf '%s' "$_src" | python3 -c 'import sys; sys.stdout.write(sys.stdin.read().lstrip() + "x")')"
+            _src="${_res%x}"
+        else
+            while :; do
+                _chunk="${_src:0:4096}"
+                [[ -z "$_chunk" ]] && { _src=""; break; }
+                _ws="${_chunk%%[![:space:]]*}"
+                [[ -z "$_ws" ]] && break
+                _src="${_src#"$_ws"}"
+            done
+        fi
+    fi
+    printf -v "$_out_var" '%s' "$_src"
+}
+
 # ═══════════════════════════════════════════════════════════════════════════════
 # GUARD: Never route on system-generated events (issue #632). Task notifications,
 # system reminders, and other harness-injected turns are not user intent.
 # ═══════════════════════════════════════════════════════════════════════════════
-PROMPT_HEAD="${PROMPT#"${PROMPT%%[![:space:]]*}"}"
+PROMPT_HEAD=""
+_strip_leading_ws "$PROMPT" PROMPT_HEAD
 case "$PROMPT_HEAD" in
     "[SYSTEM NOTIFICATION"*|"<task-notification>"*|"<system-reminder>"*|"<local-command-stdout>"*)
         exit 0
@@ -154,10 +195,37 @@ HOOK_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd 2>/dev/null || echo ".")"
 OCTO_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT:-$(cd "$HOOK_DIR/.." && pwd 2>/dev/null || echo ".")}"
 OCTO_COMMANDS_DIR="${OCTO_PLUGIN_ROOT}/commands"
 OCTO_SKILLS_DIR="${OCTO_PLUGIN_ROOT}/skills"
+OCTO_COMPAT_FILE="${OCTO_PLUGIN_ROOT}/config/command-compatibility.json"
+
+_octo_is_safe_token() {
+    local token="${1:-}"
+    [[ -n "$token" ]] || return 1
+    case "$token" in
+        *[!abcdefghijklmnopqrstuvwxyz0123456789_-]*|-*|_* ) return 1 ;;
+        *) return 0 ;;
+    esac
+}
 
 octo_command_exists() {
     local cmd="$1"
+    _octo_is_safe_token "$cmd" || return 1
     [[ -f "${OCTO_COMMANDS_DIR}/${cmd}.md" ]]
+}
+
+octo_skill_path() {
+    local target="${1:-}" candidate=""
+    _octo_is_safe_token "$target" || return 1
+    if [[ -f "${OCTO_SKILLS_DIR}/${target}/SKILL.md" ]]; then
+        printf '%s\n' "${OCTO_SKILLS_DIR}/${target}/SKILL.md"
+        return 0
+    fi
+    for candidate in "${OCTO_SKILLS_DIR}"/*/"${target}/SKILL.md"; do
+        if [[ -f "$candidate" ]]; then
+            printf '%s\n' "$candidate"
+            return 0
+        fi
+    done
+    return 1
 }
 
 octo_invocable_names() {
@@ -174,17 +242,181 @@ octo_invocable_names() {
     done
 }
 
-octo_alias_for() {
+# Look up an alias from config/command-compatibility.json (data-driven).
+# Prints "<kind>|<target>" where kind is "command" or "skill", and returns 0.
+octo_resolve_alias() {
     local cmd="$1"
-    case "$cmd" in
-        configure|config|init|install|settings|wizard|octopus-configure|sys-setup) echo "setup" ;;
-        ex|extr) echo "extract" ;;
-        cost|usage) echo "costs" ;;
-        optimize|optimise|router|smart) echo "auto" ;;
-        update|update-clis|sys-update) echo "doctor" ;;
-        co-research|co-discover) echo "discover" ;;
-        *) return 1 ;;
+    local result="" kind="" target=""
+    [[ -r "$OCTO_COMPAT_FILE" ]] || return 1
+    _octo_is_safe_token "$cmd" || return 1
+    if command -v python3 &>/dev/null; then
+        result=$(python3 -c '
+import json, sys
+try:
+    with open(sys.argv[1], encoding="utf-8") as f:
+        data = json.load(f)
+    if not isinstance(data, dict):
+        raise SystemExit(1)
+    aliases = data.get("aliases")
+    if not isinstance(aliases, dict) or sys.argv[2] not in aliases:
+        raise SystemExit(1)
+    entry = aliases[sys.argv[2]]
+    if isinstance(entry, str):
+        kind, target = "command", entry
+    elif isinstance(entry, dict):
+        target = entry.get("target", "")
+        kind = entry.get("kind", "command")
+    else:
+        raise SystemExit(1)
+    if kind in ("command", "skill") and isinstance(target, str) and target:
+        print(f"{kind}|{target}")
+    else:
+        raise SystemExit(1)
+except Exception:
+    raise SystemExit(1)
+' "$OCTO_COMPAT_FILE" "$cmd" 2>/dev/null) || return 1
+    elif command -v jq &>/dev/null; then
+        result=$(jq -r --arg cmd "$cmd" '
+            if (type == "object") and (.aliases | type == "object") and (.aliases | has($cmd)) then
+                .aliases[$cmd] |
+                if type == "string" then
+                    "command|" + .
+                elif type == "object" then
+                    (if has("kind") then .kind else "command" end) as $k |
+                    if (.target | type == "string") and (.target | length > 0) and ($k == "command" or $k == "skill") then
+                        $k + "|" + .target
+                    else
+                        empty
+                    end
+                else
+                    empty
+                end
+            else
+                empty
+            end
+        ' "$OCTO_COMPAT_FILE" 2>/dev/null) || return 1
+    else
+        return 1
+    fi
+    [[ -n "$result" ]] || return 1
+    kind="${result%%|*}"
+    target="${result#*|}"
+    [[ "$kind" == "command" || "$kind" == "skill" ]] || return 1
+    _octo_is_safe_token "$target" || return 1
+    printf '%s|%s\n' "$kind" "$target"
+}
+
+# Look up deprecation metadata for a registered command from config/command-compatibility.json.
+# Prints "<destination>|<removal_version>|<replacement>" and returns 0 when deprecated.
+octo_lookup_deprecation() {
+    local cmd="$1"
+    local result="" dest="" rest="" removal="" replacement="" _compat_raw="" _rest="" _probe="" _maybe_dep=false
+    [[ -r "$OCTO_COMPAT_FILE" ]] || return 1
+    _octo_is_safe_token "$cmd" || return 1
+    # Fast pure-Bash pre-filter avoids spawning python3/jq on non-deprecated commands.
+    # Avoids ${var//[[:space:]]/} which is O(N^2) in Bash 3.2 UTF-8 locales on macOS.
+    # Falls back to full JSON parsing if the file exceeds 32 KB, uses \u escapes,
+    # or has >128 bytes of whitespace between "command", ":", and the value.
+    IFS= read -r -d '' _compat_raw < "$OCTO_COMPAT_FILE" || true
+    if [[ ${#_compat_raw} -lt 32768 ]]; then
+        case "$_compat_raw" in
+            *'\u'*) _maybe_dep=true ;;
+            *)
+                _rest="$_compat_raw"
+                while [[ "$_rest" == *'"command"'* ]]; do
+                    _rest="${_rest#*\"command\"}"
+                    _probe="${_rest:0:128}"
+                    while [[ "$_probe" == [[:space:]]* ]]; do _probe="${_probe#?}"; done
+                    if [[ -z "$_probe" ]]; then
+                        _maybe_dep=true
+                        break
+                    fi
+                    [[ "$_probe" == :* ]] || continue
+                    _probe="${_probe#:}"
+                    while [[ "$_probe" == [[:space:]]* ]]; do _probe="${_probe#?}"; done
+                    if [[ -z "$_probe" || "$_probe" == '"'"$cmd"'"'* || ${#_probe} -lt $(( ${#cmd} + 2 )) ]]; then
+                        _maybe_dep=true
+                        break
+                    fi
+                done
+                ;;
+        esac
+    else
+        _maybe_dep=true
+    fi
+    [[ "$_maybe_dep" == true ]] || return 1
+    if command -v python3 &>/dev/null; then
+        result=$(python3 -c '
+import json, sys
+try:
+    with open(sys.argv[1], encoding="utf-8") as f:
+        data = json.load(f)
+    if not isinstance(data, dict):
+        raise SystemExit(1)
+    entries = data.get("entries")
+    if not isinstance(entries, list):
+        raise SystemExit(1)
+    default_removal = data.get("minimum_removal_version")
+    for item in entries:
+        if isinstance(item, dict) and item.get("command") == sys.argv[2]:
+            dest = item.get("destination")
+            removal = item["removal_version"] if "removal_version" in item else default_removal
+            if isinstance(dest, str) and dest and isinstance(removal, str) and removal:
+                repl = item.get("replacement")
+                if not (isinstance(repl, str) and repl):
+                    args = item.get("arguments")
+                    vals = [v for v in args.values() if isinstance(v, str) and v] if isinstance(args, dict) else []
+                    repl = f"/octo:{dest}" + ((" " + " ".join(vals)) if vals else "")
+                print(f"{dest}|{removal}|{repl}")
+                raise SystemExit(0)
+    raise SystemExit(1)
+except Exception:
+    raise SystemExit(1)
+' "$OCTO_COMPAT_FILE" "$cmd" 2>/dev/null) || return 1
+    elif command -v jq &>/dev/null; then
+        result=$(jq -r --arg cmd "$cmd" '
+            if (type == "object") and (.entries | type == "array") then
+                (.minimum_removal_version) as $min |
+                first(
+                    .entries[]
+                    | select(type == "object" and .command == $cmd)
+                    | (if has("removal_version") then .removal_version else $min end) as $rem
+                    | select((.destination | type == "string") and (.destination | length > 0)
+                             and ($rem | type == "string") and ($rem | length > 0))
+                    | (
+                        if (.replacement | type == "string") and (.replacement | length > 0) then
+                            .replacement
+                        else
+                            ([(.arguments | if type == "object" then .[] else empty end) | select(type == "string" and length > 0)] | join(" ")) as $argvals |
+                            "/octo:" + .destination + (if ($argvals | length) > 0 then " " + $argvals else "" end)
+                        end
+                      ) as $repl
+                    | .destination + "|" + $rem + "|" + $repl
+                ) // empty
+            else
+                empty
+            end
+        ' "$OCTO_COMPAT_FILE" 2>/dev/null) || return 1
+    else
+        return 1
+    fi
+    [[ -n "$result" ]] || return 1
+    dest="${result%%|*}"
+    rest="${result#*|}"
+    removal="${rest%%|*}"
+    replacement="${rest#*|}"
+    _octo_is_safe_token "$dest" || return 1
+    case "$removal" in
+        ""|*[!0123456789.]* ) return 1 ;;
     esac
+    case "$replacement" in
+        "/octo:${dest}"|"/octo:${dest} "*) ;;
+        *) replacement="/octo:${dest}" ;;
+    esac
+    case "$replacement" in
+        *[!abcdefghijklmnopqrstuvwxyz0123456789_:/\ -]* ) replacement="/octo:${dest}" ;;
+    esac
+    printf '%s|%s|%s\n' "$dest" "$removal" "$replacement"
 }
 
 octo_log_alias_event() {
@@ -235,16 +467,34 @@ PY
 _OCTO_EXPLICIT=false
 if [[ "$PROMPT_LOWER" == /octo:* ]] || [[ "$PROMPT_LOWER" == "octo:"* ]]; then
     _OCTO_EXPLICIT=true
-    _RAW_CMD=$(printf '%s' "$PROMPT" | sed -E -n '1s|^/?[Oo][Cc][Tt][Oo]:([A-Za-z0-9_-]+).*|\1|p')
+    _HEAD_128="${PROMPT:0:128}"
+    _FIRST_LINE="${_HEAD_128%%$'\n'*}"
+    _RAW_CMD=$(printf '%s\n' "$_FIRST_LINE" | sed -E -n '1s|^/?[Oo][Cc][Tt][Oo]:([A-Za-z0-9_-]+).*|\1|p')
     _CMD=$(printf '%s' "$_RAW_CMD" | tr '[:upper:]' '[:lower:]')
-    _ARGS=$(printf '%s' "$PROMPT" | sed -E 's|^/?[Oo][Cc][Tt][Oo]:[A-Za-z0-9_-]+[[:space:]]*||')
+    if [[ -n "$_RAW_CMD" ]]; then
+        _ARGS="${PROMPT#*:}"
+        _ARGS="${_ARGS#"$_RAW_CMD"}"
+        _strip_leading_ws "$_ARGS" _ARGS
+    else
+        _ARGS=""
+    fi
 
     _KNOWN_CMDS=$(octo_invocable_names)
     if [[ -n "$_CMD" && -n "$_KNOWN_CMDS" ]] && ! grep -qxF -- "$_CMD" <<< "$_KNOWN_CMDS"; then
-        if _ALIAS=$(octo_alias_for "$_CMD") && octo_command_exists "$_ALIAS"; then
-            octo_log_alias_event "alias" "$_RAW_CMD" "$_ALIAS"
-            emit_user_prompt_context "[🐙 Octopus] Alias resolved: /octo:${_RAW_CMD} -> /octo:${_ALIAS}. Treat this explicit invocation as /octo:${_ALIAS}; load and follow ${OCTO_COMMANDS_DIR}/${_ALIAS}.md with arguments \"$(escape_for_json "$_ARGS")\" before responding."
-            exit 0
+        if _ALIAS_ENTRY=$(octo_resolve_alias "$_CMD"); then
+            _ALIAS_KIND="${_ALIAS_ENTRY%%|*}"
+            _ALIAS_TARGET="${_ALIAS_ENTRY#*|}"
+            _ALIAS_PATH=""
+            if [[ "$_ALIAS_KIND" == "command" ]] && octo_command_exists "$_ALIAS_TARGET"; then
+                _ALIAS_PATH="${OCTO_COMMANDS_DIR}/${_ALIAS_TARGET}.md"
+            elif [[ "$_ALIAS_KIND" == "skill" ]] && _ALIAS_PATH=$(octo_skill_path "$_ALIAS_TARGET"); then
+                :
+            fi
+            if [[ -n "$_ALIAS_PATH" ]]; then
+                octo_log_alias_event "alias" "$_RAW_CMD" "$_ALIAS_TARGET"
+                emit_user_prompt_context "[🐙 Octopus] Alias resolved: /octo:${_RAW_CMD} -> /octo:${_ALIAS_TARGET}. Treat this explicit invocation as /octo:${_ALIAS_TARGET}; load and follow ${_ALIAS_PATH} with arguments \"$(escape_for_json "$_ARGS")\" before responding."
+                exit 0
+            fi
         fi
         _SUGGESTIONS=$(octo_fuzzy_suggestions "$_CMD" "$_KNOWN_CMDS" || true)
         if [[ -n "$_SUGGESTIONS" ]]; then
@@ -255,9 +505,26 @@ if [[ "$PROMPT_LOWER" == /octo:* ]] || [[ "$PROMPT_LOWER" == "octo:"* ]]; then
         fi
         emit_user_prompt_context "[🐙 Octopus] Unknown command /octo:${_RAW_CMD}. Do not guess; ask the user which command they meant."
         exit 0
-    elif [[ "$_RAW_CMD" != "$_CMD" ]]; then
+    fi
+
+    _DEP_NOTICE=""
+    if [[ -n "$_CMD" ]] && _DEP_ENTRY=$(octo_lookup_deprecation "$_CMD"); then
+        _DEP_DEST="${_DEP_ENTRY%%|*}"
+        _DEP_REST="${_DEP_ENTRY#*|}"
+        _DEP_REMOVAL="${_DEP_REST%%|*}"
+        _DEP_REPLACEMENT="${_DEP_REST#*|}"
+        if octo_command_exists "$_DEP_DEST"; then
+            _DEP_NOTICE="[🐙 Octopus] Deprecation notice: /octo:${_CMD} is deprecated in favor of ${_DEP_REPLACEMENT} (scheduled for removal in v${_DEP_REMOVAL}). Continuing with /octo:${_CMD} during the compatibility window."
+        fi
+    fi
+
+    if [[ "$_RAW_CMD" != "$_CMD" ]]; then
         octo_log_alias_event "case" "$_RAW_CMD" "$_CMD"
-        emit_user_prompt_context "[🐙 Octopus] Command canonicalized: /octo:${_RAW_CMD} -> /octo:${_CMD}. Treat this invocation as /octo:${_CMD}."
+        _CANON_MSG="[🐙 Octopus] Command canonicalized: /octo:${_RAW_CMD} -> /octo:${_CMD}. Treat this invocation as /octo:${_CMD}."
+        if [[ -n "$_DEP_NOTICE" ]]; then
+            _CANON_MSG="${_CANON_MSG} ${_DEP_NOTICE}"
+        fi
+        emit_user_prompt_context "$_CANON_MSG"
         exit 0
     fi
 
@@ -267,10 +534,19 @@ if [[ "$PROMPT_LOWER" == /octo:* ]] || [[ "$PROMPT_LOWER" == "octo:"* ]]; then
             _TITLE_FILE="${HOME}/.claude-octopus/.session-titled-${_SESSION_ID:-unknown}"
             if [[ ! -f "$_TITLE_FILE" ]]; then
                 touch "$_TITLE_FILE" 2>/dev/null || true
-                emit_user_prompt_title "Octopus: /octo:${_CMD}"
+                if [[ -n "$_DEP_NOTICE" ]]; then
+                    emit_user_prompt_title_and_context "Octopus: /octo:${_CMD}" "$_DEP_NOTICE"
+                else
+                    emit_user_prompt_title "Octopus: /octo:${_CMD}"
+                fi
                 exit 0
             fi
         fi
+    fi
+
+    if [[ -n "$_DEP_NOTICE" ]]; then
+        emit_user_prompt_context "$_DEP_NOTICE"
+        exit 0
     fi
     # Don't exit — fall through for intent tracking, but suppress auto-invoke below
 fi

@@ -315,20 +315,24 @@ check "CLAUDE_PLUGIN_DATA outranks the workspace override and seeds WORKSPACE_DI
 # ════════════════════════════════════════════════════════════════════════════
 # Hook registration and hook robustness.
 # ════════════════════════════════════════════════════════════════════════════
-check "claude-hooks.json is valid JSON with at least 13 events" \
-    bash -c '[[ "$(jq ".hooks | length" "$1")" -ge 13 ]]' _ "$HOOKS_JSON"
-for event in StopFailure CwdChanged PostCompact Elicitation ElicitationResult PreCompact SessionEnd UserPromptSubmit; do
+check "claude-hooks.json is valid JSON with consolidated 10-event / <=11-entry manifest" \
+    bash -c '[[ "$(jq ".hooks | length" "$1")" -eq 10 ]] && [[ "$(jq "[.hooks[][].hooks[]] | length" "$1")" -le 11 ]]' _ "$HOOKS_JSON"
+for event in PreToolUse PostToolUse SessionStart TeammateIdle TaskCompleted ConfigChange SubagentStop PreCompact SessionEnd UserPromptSubmit; do
     check "hook event $event is registered" jq -e --arg e "$event" '.hooks | has($e)' "$HOOKS_JSON"
 done
-for matcher in TaskCreate TaskUpdate EnterPlanMode; do
-    check "hook matcher $matcher is registered" jq -e --arg m "$matcher" '[.. | .matcher? // empty] | index($m) != null' "$HOOKS_JSON"
+for pruned_event in StopFailure CwdChanged TaskCreated PostCompact Elicitation ElicitationResult PermissionDenied InstructionsLoaded; do
+    check "pruned hook event $pruned_event is absent from claude-hooks.json" jq -e --arg e "$pruned_event" '.hooks | has($e) | not' "$HOOKS_JSON"
 done
-for script in stop-failure-log.sh cwd-changed.sh post-compact.sh elicitation-handler.sh pre-compact.sh session-end.sh \
-              user-prompt-submit.sh session-start-memory.sh task-dependency-validator.sh provider-routing-validator.sh \
-              task-completion-checkpoint.sh; do
+for matcher in Bash TaskUpdate EnterPlanMode; do
+    check "hook matcher $matcher is registered" jq -e --arg m "$matcher" '[.. | .matcher? // empty | split("|")[]] | index($m) != null' "$HOOKS_JSON"
+done
+for script in post-compact.sh pre-compact.sh session-end.sh \
+              session-end-dispatch.sh user-prompt-submit.sh user-prompt-dispatch.sh session-start-memory.sh \
+              session-start-dispatch.sh subagent-stop-dispatch.sh config-change-handler.sh \
+              provider-routing-validator.sh task-completion-checkpoint.sh; do
     check "hook script $script is executable" test -x "$HOOKS_DIR/$script"
 done
-for script in pre-compact.sh session-end.sh user-prompt-submit.sh session-start-memory.sh; do
+for script in pre-compact.sh session-end-dispatch.sh user-prompt-dispatch.sh session-start-dispatch.sh subagent-stop-dispatch.sh; do
     check "hooks.json references $script" src_has "$script" "$HOOKS_JSON"
 done
 test_case "every shell hook runs with set -euo pipefail and a shebang"
@@ -341,17 +345,16 @@ for hook in "$HOOKS_DIR"/*.sh; do
 done
 if [[ -z "$weak_hooks" ]]; then test_pass; else test_fail "weak hooks:$weak_hooks"; fi
 
-run_hook() { local hook="$1" input="$2"; shift 2; printf '%s' "$input" | env "$@" bash "$HOOKS_DIR/$hook" >/dev/null 2>&1; }
-for input in '' '{"new_cwd":"/tmp"}' 'not-json' '{"new_cwd":"/nonexistent/path/xyz"}'; do
-    check "cwd-changed.sh exits cleanly for input: ${input:-<empty>}" run_hook cwd-changed.sh "$input"
-done
-plugin_data="$TEST_TMP_DIR/plugin-data"
-mkdir -p "$plugin_data"
-check "stop-failure-log.sh exits cleanly on empty stdin" run_hook stop-failure-log.sh '' "CLAUDE_PLUGIN_DATA=$plugin_data"
-run_hook stop-failure-log.sh '{"error_type":"rate_limit","error_message":"Rate limit exceeded"}' "CLAUDE_PLUGIN_DATA=$plugin_data" || true
-check "stop-failure-log.sh appends the error type to error-log.jsonl" grep -q '"rate_limit"' "$plugin_data/error-log.jsonl"
-check "stop-failure-log.sh falls back when CLAUDE_PLUGIN_DATA is unset" \
-    bash -c 'unset CLAUDE_PLUGIN_DATA; printf "%s" "{\"error_type\":\"auth_failure\"}" | bash "$1"' _ "$HOOKS_DIR/stop-failure-log.sh"
+compact_home="$TEST_TMP_DIR/compact-home"
+mkdir -p "$compact_home/.claude-octopus/.octo"
+printf '{"phase":"develop","workflow":"embrace","autonomy":"supervised","completed_phases":["discover"],"blockers":[]}\n' \
+    > "$compact_home/.claude-octopus/.octo/pre-compact-snapshot.json"
+check "session-start-dispatch.sh recovers PostCompact context when source=compact" \
+    bash -c 'out="$(printf "{\"source\":\"compact\"}" | env HOME="$1" CLAUDE_PLUGIN_ROOT="$2" bash "$2/hooks/session-start-dispatch.sh" 2>/dev/null)" &&
+             [[ "$out" == *"[Octopus PostCompact]"* && "$out" == *"EXECUTION ENFORCEMENT"* ]]' _ "$compact_home" "$PROJECT_ROOT"
+printf '{malformed json\n' > "$compact_home/.claude-octopus/.octo/pre-compact-snapshot.json"
+check "post-compact.sh exits cleanly on malformed pre-compact snapshot" \
+    bash -c 'env HOME="$1" bash "$2/hooks/post-compact.sh" </dev/null >/dev/null 2>&1' _ "$compact_home" "$PROJECT_ROOT"
 check "session-start-memory deploys the managed-settings fragment atomically" \
     bash -c '[[ -f "$1/managed-settings.d/octopus-defaults.json" ]] && grep -q managed-settings.d "$2" &&
              grep -q "_tmp.*SETTINGS_DEST" "$2" && grep -q "mv.*_tmp" "$2"' _ "$PROJECT_ROOT" "$HOOKS_DIR/session-start-memory.sh"

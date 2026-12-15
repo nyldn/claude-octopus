@@ -237,7 +237,7 @@ for lifecycle_code in "$discover_pre_code" "$discover_post_code"; do
     fixture_stage=pre
     [[ "$lifecycle_code" != "$discover_post_code" ]] || fixture_stage=post
     if ! (
-        cd "$persistence_project"
+        cd "$persistence_project" || exit 1
         rm -rf .octo
         HOME="$persistence_home" \
         PATH="$persistence_home/.claude-octopus/plugin/scripts:$PATH" \
@@ -266,7 +266,7 @@ for lifecycle_case in init_project pre_update_state persist_summary post_update_
     fixture_stage=pre
     [[ "$lifecycle_code" != "$discover_post_code" ]] || fixture_stage=post
     if (
-        cd "$persistence_project"
+        cd "$persistence_project" || exit 1
         rm -rf .octo
         HOME="$persistence_home" \
         PATH="$persistence_home/.claude-octopus/plugin/scripts:$PATH" \

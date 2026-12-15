@@ -20,13 +20,74 @@ _octo_hook_exit() { local c=$?; if [[ $c -ne 0 ]]; then echo "[hook:$(basename "
 trap _octo_hook_exit EXIT
 
 # Refresh non-secret install metadata whenever the host, root, version, scope,
-# or context profile changes. This is best-effort and never blocks SessionStart.
-LIFECYCLE_LIB="${CLAUDE_PLUGIN_ROOT:-$(cd "$(dirname "$0")/.." && pwd -P)}/scripts/lib/lifecycle.sh"
-if [[ -r "$LIFECYCLE_LIB" ]]; then
-    # shellcheck source=../scripts/lib/lifecycle.sh
-    source "$LIFECYCLE_LIB" 2>/dev/null || true
-    if declare -f octo_lifecycle_state_valid >/dev/null 2>&1 && ! octo_lifecycle_state_valid; then
-        octo_lifecycle_record_install >/dev/null 2>&1 || true
+# or context profile changes. Check steady-state freshness in pure Bash first so
+# dormant sessions avoid the ~150ms cost of sourcing lifecycle.sh and jq.
+_ssm_plugin_root="${CLAUDE_PLUGIN_ROOT:-$(cd "$(dirname "$0")/.." && pwd -P)}"
+_ssm_plugin_root_phys="$(CDPATH='' cd -P -- "$_ssm_plugin_root" 2>/dev/null && pwd -P)" || _ssm_plugin_root_phys="$_ssm_plugin_root"
+
+_ssm_install_state_fresh() {
+    local _ssm_snapshot
+    source "${BASH_SOURCE[0]%"${BASH_SOURCE[0]##*/}"}../scripts/lib/plugin-config-path.sh"
+    octo_plugin_config_snapshot_path _ssm_snapshot
+    local state_file="${OCTOPUS_INSTALL_STATE_FILE:-${HOME}/.claude-octopus/install-state.json}"
+    local stable_root="${OCTOPUS_STABLE_PLUGIN_ROOT:-${HOME}/.claude-octopus/plugin}"
+    local manifest="${_ssm_plugin_root_phys}/.claude-plugin/plugin.json"
+    [[ -f "$state_file" && ! -L "$state_file" && -r "$state_file" ]] || return 1
+    [[ -z "${OCTOPUS_HOST:-}${OCTOPUS_INSTALL_SCOPE:-}" ]] || return 1
+    [[ -z "${CODEX_THREAD_ID:-}${CODEX_SESSION_ID:-}${CODEX_PLUGIN_ROOT:-}${CODEX_SANDBOX:-}${DROID_PLUGIN_ROOT:-}" ]] || return 1
+    [[ "${OCTOPUS_HOOK_PROFILE:-core}" == core && "${OCTOPUS_CONTEXT_PROFILE:-core}" == core ]] || return 1
+    [[ "${CLAUDE_PLUGIN_OPTION_HOOK_PROFILE:-core}" == core ]] || return 1
+    if [[ -f "$_ssm_snapshot" || -f "${HOME}/.claude-octopus/user-config.json" ]]; then
+        source "${BASH_SOURCE[0]%/*}/../scripts/lib/user-config.sh" || return 1
+        _octo_config_profiles_core || return 1
+    fi
+    local _cand_root=""
+    for _cand_root in "${CLAUDE_PLUGIN_ROOT:-}" "$_ssm_plugin_root" "$_ssm_plugin_root_phys"; do
+        [[ -n "$_cand_root" ]] || continue
+        case "$_cand_root" in */.codex/*|*/codex-skills*) return 1 ;; esac
+        [[ -n "${CODEX_HOME:-}" && "$_cand_root" == "${CODEX_HOME%/}/plugins/cache/"* ]] && return 1
+    done
+    [[ -r "$manifest" ]] || return 1
+
+    local manifest_text="" state_text="" rest="" tail="" bs='\' masked="" prefix="" cur_ver=""
+    IFS= read -r -d '' manifest_text < "$manifest" || true
+    [[ "$manifest_text" == *'"version"'* ]] || return 1
+    rest="${manifest_text#*\"version\"}"
+    while [[ "$rest" == [[:space:]]* ]]; do rest="${rest#?}"; done
+    [[ "$rest" == :* ]] || return 1
+    rest="${rest#:}"
+    while [[ "$rest" == [[:space:]]* ]]; do rest="${rest#?}"; done
+    [[ "$rest" == '"'* ]] || return 1
+    tail="${rest#\"}"
+    masked="${tail//"$bs$bs"/__}"
+    masked="${masked//"$bs"\"/__}"
+    [[ "$masked" == *'"'* ]] || return 1
+    prefix="${masked%%\"*}"
+    cur_ver="${tail:0:${#prefix}}"
+    [[ -n "$cur_ver" ]] || return 1
+
+    IFS= read -r -d '' state_text < "$state_file" || true
+    while [[ "$state_text" == *$'\n' ]]; do state_text="${state_text%$'\n'}"; done
+    [[ -n "$state_text" && "$state_text" != *$'\n'* ]] || return 1
+    [[ "$state_text" == '{'*'}}' && "$state_text" != *'}{'* && "$state_text" != *'} {'* ]] || return 1
+    [[ "$state_text" == *'"schema":2'* && "$state_text" == *'"hosts":{'* ]] || return 1
+
+    local ver_esc="${cur_ver//\\/\\\\}" root_esc="${_ssm_plugin_root_phys//\\/\\\\}" stable_esc="${stable_root//\\/\\\\}"
+    ver_esc="${ver_esc//\"/\\\"}"
+    root_esc="${root_esc//\"/\\\"}"
+    stable_esc="${stable_esc//\"/\\\"}"
+    local expected="\"claude\":{\"host\":\"claude\",\"plugin_version\":\"${ver_esc}\",\"plugin_root\":\"${root_esc}\",\"stable_root\":\"${stable_esc}\",\"install_scope\":\"user\",\"context_profile\":\"core\",\"hook_profile\":\"core\",\"recorded_at\":\""
+    [[ "$state_text" == *"$expected"* ]]
+}
+
+if ! _ssm_install_state_fresh; then
+    LIFECYCLE_LIB="${_ssm_plugin_root}/scripts/lib/lifecycle.sh"
+    if [[ -r "$LIFECYCLE_LIB" ]]; then
+        # shellcheck source=../scripts/lib/lifecycle.sh
+        source "$LIFECYCLE_LIB" 2>/dev/null || true
+        if declare -f octo_lifecycle_state_valid >/dev/null 2>&1 && ! octo_lifecycle_state_valid; then
+            octo_lifecycle_record_install >/dev/null 2>&1 || true
+        fi
     fi
 fi
 
@@ -54,8 +115,8 @@ REMOTE_SESSION=false
 if [[ "${OCTOPUS_REMOTE_SESSION:-false}" == "true" ]]; then
     REMOTE_SESSION=true
     export OCTOPUS_REMOTE_SESSION=true
-    export CLAUDE_OCTOPUS_AUTONOMY="${CLAUDE_OCTOPUS_AUTONOMY:-${OCTOPUS_AUTONOMY:-autonomous}}"
-    export OCTOPUS_AUTONOMY="${OCTOPUS_AUTONOMY:-$CLAUDE_OCTOPUS_AUTONOMY}"
+    source "${BASH_SOURCE[0]%/*}/../scripts/lib/user-config.sh"
+    octo_export_remote_autonomy
 
     if mkdir -p "${HOME}/.claude-octopus" 2>/dev/null; then
         SESSION_FILE="${HOME}/.claude-octopus/session.json"
@@ -138,10 +199,10 @@ PROVIDERS=""
 while IFS= read -r line; do
     case "$line" in
         *"Preferred autonomy:"*)
-            AUTONOMY="${line##*: }"
+            AUTONOMY="${line#*: }"
             ;;
         *"Provider config:"*)
-            PROVIDERS="${line##*: }"
+            PROVIDERS="${line#*: }"
             ;;
     esac
 done < "$PREFS_FILE"
