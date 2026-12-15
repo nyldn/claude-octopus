@@ -816,7 +816,8 @@ for report_state in fresh existing; do
 done
 
 for consumer_case in integer-zero markdown-zero verdict-zero negated-verdict ambiguous-verdict mixed-negated mixed-ambiguous contradictory-score scored-incomplete-verdict incomplete-verdict duplicate-verdict wrong-verdict complete-verdict rounded-verdict precise-verdict out-of-range-verdict duplicate-score malformed-first-score signed-zero retry-score score-write-failure report-write-failure report-state-failure report-session-missing report-session-empty \
-                     report-session-mismatched report-session-directory-before-publish report-score-replaced report-verdict-replaced report-holdout-replaced report-precise-holdout report-success; do
+                     report-session-mismatched report-session-directory-before-publish report-score-replaced report-verdict-replaced report-holdout-replaced \
+                     report-scenarios-removed report-scenarios-changed report-precise-holdout report-success; do
     test_case "factory passes validated $consumer_case to the real satisfaction consumer"
     if (
         source "$PROJECT_ROOT/scripts/lib/factory-spec.sh"
@@ -901,6 +902,10 @@ for consumer_case in integer-zero markdown-zero verdict-zero negated-verdict amb
         run_agent_sync() {
             if [[ "$1" == claude-sonnet ]]; then
                 echo scoring >> scoring-calls
+                case "$consumer_case" in
+                    report-scenarios-removed) rm -- "$run_dir/scenarios-holdout.md" || return 1 ;;
+                    report-scenarios-changed) printf '\n' >> "$run_dir/scenarios-holdout.md" || return 1 ;;
+                esac
                 printf 'behavior_coverage: 1.00\nconstraint_adherence: 1.00\nquality: 1.00\n'
             elif [[ "$consumer_case" == retry-score && -e first-evaluation ]]; then
                 echo 'Score: 1'
@@ -948,6 +953,12 @@ for consumer_case in integer-zero markdown-zero verdict-zero negated-verdict amb
                 [[ "$rc" == 0 && -f "$run_dir/factory-report.md" ]] &&
                     jq -e '.status == "completed" and .verdict == "PASS" and .composite_score == 1' "$run_dir/session.json" >/dev/null &&
                     grep -Fq 'FACTORY COMPLETE' output
+            elif [[ "$consumer_case" == report-scenarios-* ]]; then
+                [[ "$rc" == 1 && ! -e "$run_dir/factory-report.md" && -s "$run_dir/holdout-results.md" ]] &&
+                    grep -Fq 'Cannot publish a Factory report without the original holdout scenarios' output &&
+                    ! grep -Fq 'FACTORY COMPLETE' output &&
+                    ! grep -q '^FACTORY_RUN_DIR=' output &&
+                    jq -e '.status == "initialized"' "$run_dir/session.json" >/dev/null
             elif [[ "$consumer_case" == report-precise-holdout ]]; then
                 [[ "$rc" == 0 && -s "$run_dir/factory-report.md" ]] &&
                     jq -e '.holdout_pass_rate == 0.333333333333333 and .verdict == "WARN"' "$scores" >/dev/null &&

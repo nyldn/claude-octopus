@@ -739,7 +739,7 @@ Focus on fixing the failing scenarios. Do NOT restart from scratch — improve t
     # Provider dispatch is complete even if report publication fails.
     unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
     generate_factory_report "$run_dir" "$satisfaction_target" "$composite" "$verdict" \
-        "$holdout_score" "$spec_content" || {
+        "$holdout_score" "$spec_content" "$holdout_snapshot" || {
         log ERROR "Failed to publish the Factory report and completion state in $run_dir"
         return 1
     }
