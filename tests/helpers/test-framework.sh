@@ -30,6 +30,10 @@ TEST_SUITE_START_TIME=0
 OCTOPUS_TANGLE_RUN_WORKTREE="${OCTOPUS_TANGLE_RUN_WORKTREE:-false}"
 export OCTOPUS_TANGLE_RUN_WORKTREE
 
+# Fixture repos must not inherit the caller's repository (for example from a git
+# hook), or every fixture git command would write to the caller's .git.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY
+
 # Arrays for tracking
 FAILED_TESTS=()
 SKIPPED_TESTS=()
