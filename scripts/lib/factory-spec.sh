@@ -804,6 +804,12 @@ REPORTEOF
             log ERROR "Cannot publish a Factory report without the original holdout scenarios: $run_dir/scenarios-holdout.md"
             exit 1
         fi
+        if [[ $# -ge 8 ]] &&
+           { [[ ! -f "$run_dir/scenarios-visible.md" ]] ||
+             ! cmp -s -- "$run_dir/scenarios-visible.md" <(printf '%s' "$8"); }; then
+            log ERROR "Cannot publish a Factory report without the original visible scenarios: $run_dir/scenarios-visible.md"
+            exit 1
+        fi
         # Publish to the exact path, including when a directory occupies it.
         python3 -I -c 'import os, sys; os.replace(sys.argv[1], sys.argv[2])' \
             "$report_tmp" "$run_dir/factory-report.md"
