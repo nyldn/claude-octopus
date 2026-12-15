@@ -1088,7 +1088,7 @@ for changed_attempt in initial retry binary; do
     ); then test_pass; else test_fail 'Factory evaluated a replacement for its original holdout split'; fi
 done
 
-for production_case in dual-provider long-holdout score-only-multi-holdout oversize failed-primary failed-supplement failed-both failed-all whitespace-all scoring-failed scoring-empty scoring-whitespace scoring-malformed scoring-range scoring-negative scoring-duplicate scoring-bare-behavior scoring-bare-constraint scoring-bare-quality scoring-retry-malformed scoring-asterisk scoring-markdown scoring-fallback holdout-retry-failed holdout-retry-success holdout-retry-missing holdout-retry-blank holdout-retry-nonfile holdout-retry-archive-exists holdout-retry-archive-move-fails; do
+for production_case in dual-provider long-holdout score-only-multi-holdout oversize failed-primary failed-supplement failed-both failed-all whitespace-all scoring-failed scoring-empty scoring-whitespace scoring-malformed scoring-range scoring-negative scoring-duplicate scoring-bare-behavior scoring-bare-constraint scoring-bare-quality scoring-retry-malformed scoring-asterisk scoring-markdown scoring-fallback holdout-retry-failed holdout-retry-success holdout-retry-missing holdout-retry-blank holdout-retry-nonfile holdout-retry-archive-exists holdout-retry-archive-publish-fails holdout-retry-archive-late-file holdout-retry-archive-late-directory; do
     test_case "production generator and evaluator preserve $production_case evidence"
     if (
         source "$PROJECT_ROOT/scripts/lib/factory-spec.sh"
@@ -1113,12 +1113,19 @@ for production_case in dual-provider long-holdout score-only-multi-holdout overs
             touch implemented
         }
         generate_factory_report() { touch reported; }
-        if [[ "$production_case" == holdout-retry-archive-move-fails ]]; then
-            mv() {
-                if [[ "$#" == 3 && "$1" == -- && "$3" == */holdout-results-before-retry-1.md ]]; then
-                    return 42
+        prepare_retry_archive_destination() {
+            case "$production_case" in
+                holdout-retry-archive-publish-fails) return 42 ;;
+                holdout-retry-archive-late-file) printf '%s\n' 'earlier archive' > "$1" ;;
+                holdout-retry-archive-late-directory) mkdir -- "$1" ;;
+            esac
+        }
+        if [[ "$production_case" == holdout-retry-archive-* ]]; then
+            python3() {
+                if [[ "$#" == 5 && "$3" == *os.link* && "$5" == */holdout-results-before-retry-1.md ]]; then
+                    prepare_retry_archive_destination "$5" || return
                 fi
-                command mv "$@"
+                command python3 "$@"
             }
         fi
         if [[ "$production_case" == oversize ]]; then
@@ -1258,12 +1265,16 @@ PYGENERATE
                 exit 1
             fi
             archive="$run_dir/holdout-results-before-retry-1.md"
-            if [[ "$production_case" == holdout-retry-archive-exists ]]; then
-                [[ "$(<"$archive")" == 'earlier archive' ]]
-            else
-                [[ ! -e "$archive" ]]
-            fi
-            exit $?
+            case "$production_case" in
+                holdout-retry-archive-exists|holdout-retry-archive-late-file)
+                    [[ "$(<"$archive")" == 'earlier archive' ]] || exit 1
+                    ;;
+                holdout-retry-archive-late-directory)
+                    [[ -d "$archive" && ! -e "$archive/holdout-results.md" ]] || exit 1
+                    ;;
+                *) [[ ! -e "$archive" ]] || exit 1 ;;
+            esac
+            exit 0
         fi
         if [[ "$production_case" == holdout-retry-* ]]; then
             [[ $(wc -l < implementation-calls) -eq 2 && ! -e stale-holdout ]] || exit 1
