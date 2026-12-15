@@ -4,8 +4,8 @@ import fs from 'node:fs';
 import {createHash} from 'node:crypto';
 import {spawnSync} from 'node:child_process';
 import {canonicalRealpath, detectHostRuntime, installedRoot} from './host-runtime.mjs';
-import {homeDir} from './platform.mjs';
-import {readJson, updateJson} from './json-store.mjs';
+import {childPath, homeDir} from './platform.mjs';
+import {readJson, updateWindowsSetting} from './json-store.mjs';
 
 /** @param {unknown} error @returns {string | undefined} */
 function errorCode(error) {
@@ -28,7 +28,12 @@ export function manifestVersion(root = installedRoot) {
 
 /** @param {string} [root] */
 export function version(root = installedRoot) {
-  try { return manifestVersion(root); } catch { return 'unknown'; }
+  try {
+    // Lifecycle snapshots use jq -r followed by shell command substitution.
+    const value = manifestVersion(root);
+    if (value === false) return 'unknown';
+    return typeof value === 'string' ? value.replace(/\n+$/, '') : JSON.stringify(value, null, 2);
+  } catch { return 'unknown'; }
 }
 
 /** @param {NodeJS.ProcessEnv} [env] @param {string} [project] */
@@ -50,7 +55,7 @@ export function normalizeProfile(value) {
 }
 
 /** @param {NodeJS.ProcessEnv} env */
-function profileFile(env) { return path.join(homeDir(env), '.claude-octopus/user-config.json'); }
+function profileFile(env) { return childPath(homeDir(env), '.claude-octopus/user-config.json'); }
 
 /** @param {unknown} value */
 function scalar(value) {
@@ -77,16 +82,17 @@ function claudeContext(env) {
   return detectHostRuntime('', {...env, CLAUDECODE:marker}) === 'claude';
 }
 
+// Keep diagnostics usable in a partial installation without the optional
+// mirror reader. Its filename rule hashes raw environment bytes on Linux.
+const band = fs.existsSync(new URL('../scripts/band-state.mjs', import.meta.url))
+  ? await import('../scripts/band-state.mjs') : null;
+
 /** @param {NodeJS.ProcessEnv} env */
 function snapshotProfile(env) {
   if (!claudeContext(env)) return '';
-  const dir = env.CLAUDE_CONFIG_DIR;
-  const profile = dir ? dir.replace(/\/+$/, '') || '/' : '';
-  const suffix = profile && profile !== homeDir(env).replace(/\/$/, '') + '/.claude'
-    ? '-' + createHash('sha256').update(profile).digest('hex') : '';
-  const file = env.CLAUDE_PLUGIN_DATA
-    ? path.join(env.CLAUDE_PLUGIN_DATA, 'user-config.json')
-    : path.join(path.dirname(profileFile(env)), 'plugin-user-config' + suffix + '.json');
+  const name = env.CLAUDE_PLUGIN_DATA ? 'user-config.json' : band?.pluginConfigMirrorName(env, homeDir(env));
+  if (!name) return '';
+  const file = childPath(env.CLAUDE_PLUGIN_DATA || path.dirname(profileFile(env)), name);
   try {
     if (!fs.lstatSync(path.dirname(file)).isDirectory()) return '';
     const stat = fs.lstatSync(file);
@@ -117,17 +123,18 @@ export function profileCommand(args, env = process.env) {
   if (args.length > 1) { console.error(usage); return 2; }
   if (action === 'show' || action === 'status') console.log(profile(env));
   else {
-    // Existing POSIX writers share a persistent flock on user-config.json.lock.
-    // Use their transaction when available so mixed runtimes serialize updates.
-    const request = JSON.stringify({schema_version:1, action:'legacy-update', key:'context_profile', value:action});
-    const helper = process.platform !== 'win32' ? spawnSync('python3',
-      [path.join(installedRoot,'scripts/helpers/setup-state.py'),'--input','-'], {input:request, env}) : null;
-    if (!helper || errorCode(helper.error) === 'ENOENT') {
-      updateJson(profileFile(env), value => {
-        if (value !== undefined && (!value || typeof value !== 'object' || Array.isArray(value))) throw Error('Invalid user configuration');
-        return {...value, context_profile: action};
-      });
-    } else if (helper.status !== 0) {
+    if (process.platform === 'win32') {
+      updateWindowsSetting(profileFile(env), 'context_profile', action);
+    } else {
+      // POSIX writers must use the same persistent flock as setup-state.py.
+      const request = JSON.stringify({schema_version:1, action:'legacy-update', key:'context_profile', value:action});
+      const helper = spawnSync('python3', [path.join(installedRoot,'scripts/helpers/setup-state.py'),'--input','-'],
+        {input:request, env});
+      if (errorCode(helper.error) === 'ENOENT') console.error('Saving a context profile requires python3 on POSIX.');
+    }
+    // Bash checks the persisted value even after a rejected write. An
+    // environment override must never make a failed update appear successful.
+    if (legacyProfiles(env)?.context_profile !== action) {
       console.error('Unable to persist context profile: ' + action);
       return 1;
     }

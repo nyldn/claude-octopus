@@ -1,10 +1,14 @@
 // @ts-check
-import path from 'node:path';
 import fs from 'node:fs';
 import {canonicalRealpath, detectHostRuntime, installedRoot} from './host-runtime.mjs';
 import {profile, hookProfile, version} from './config.mjs';
-import {homeDir} from './platform.mjs';
+import {childPath, homeDir} from './platform.mjs';
 import {readJson, updateJson} from './json-store.mjs';
+
+/** @param {NodeJS.ProcessEnv} env */
+export function receiptPath(env) {
+  return env.OCTOPUS_INSTALL_STATE_FILE || childPath(homeDir(env), '.claude-octopus/install-state.json');
+}
 
 /** @param {NodeJS.ProcessEnv} [env] */
 export function snapshot(env = process.env) {
@@ -13,7 +17,7 @@ export function snapshot(env = process.env) {
   const root = canonicalRealpath(candidate) || candidate;
   const context = profile(env);
   return {host, plugin_version: version(root), plugin_root: root,
-    stable_root: env.OCTOPUS_STABLE_PLUGIN_ROOT || path.join(homeDir(env), '.claude-octopus/plugin'),
+    stable_root: env.OCTOPUS_STABLE_PLUGIN_ROOT || childPath(homeDir(env), '.claude-octopus/plugin'),
     install_scope: env.OCTOPUS_INSTALL_SCOPE || 'user', context_profile: context,
     hook_profile: hookProfile(env)};
 }
@@ -29,7 +33,7 @@ export function installState(args, env = process.env) {
   }
   if (args.length > 1) { console.error('Usage: orchestrate.sh install-state [show|record]'); return 2; }
   const expected = snapshot(env);
-  const file = env.OCTOPUS_INSTALL_STATE_FILE || path.join(homeDir(env), '.claude-octopus/install-state.json');
+  const file = receiptPath(env);
   if (action === 'record') {
     const rc = record(expected, file);
     if (rc === 0) console.log('Install state recorded at ' + file);

@@ -8,9 +8,11 @@ export function isWindows(platform = process.platform) {
   return platform === 'win32';
 }
 
-/** @param {string} platform */
-function paths(platform) {
-  return isWindows(platform) ? path.win32 : path.posix;
+// path.join would collapse symlink/.. before POSIX has followed the link.
+/** @param {string} base @param {string} child @param {string} [platform] */
+export function childPath(base, child, platform = process.platform) {
+  if (isWindows(platform)) return path.win32.join(base, child);
+  return base.replace(/\/+$/, '') + '/' + child;
 }
 
 /** @param {NodeJS.ProcessEnv} [env] @param {string} [platform] */
@@ -22,12 +24,12 @@ export function homeDir(env = process.env, platform = process.platform) {
 export function stateRoot(env = process.env, platform = process.platform) {
   const home = homeDir(env, platform);
   const base = (isWindows(platform) && env.LOCALAPPDATA) || env.XDG_DATA_HOME;
-  return base ? paths(platform).join(base, 'claude-octopus') : paths(platform).join(home, '.claude-octopus');
+  return base ? childPath(base, 'claude-octopus', platform) : childPath(home, '.claude-octopus', platform);
 }
 
 /** @param {NodeJS.ProcessEnv} [env] @param {string} [platform] */
 export function codexHome(env = process.env, platform = process.platform) {
-  return env.CODEX_HOME || paths(platform).join(homeDir(env, platform), '.codex');
+  return env.CODEX_HOME || childPath(homeDir(env, platform), '.codex', platform);
 }
 
 /**

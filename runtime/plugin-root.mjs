@@ -2,8 +2,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {canonicalRealpath, isValidPluginRoot} from './host-runtime.mjs';
-import {linkDirectory, homeDir, codexHome} from './platform.mjs';
-import {snapshot, record} from './install-state.mjs';
+import {childPath, linkDirectory, homeDir, codexHome} from './platform.mjs';
+import {snapshot, record, receiptPath} from './install-state.mjs';
 import {version} from './config.mjs';
 
 const pass = 'manifest, runtime, and typed references are valid';
@@ -36,8 +36,8 @@ function contained(root, ref, kind) {
   } catch { return false; }
 }
 
-/** @param {string} candidate @param {string} host */
-export function validateRoot(candidate, host) {
+/** @param {string} candidate @param {string} host @param {string} [platform] */
+export function validateRoot(candidate, host, platform = process.platform) {
   const root = canonicalRealpath(candidate);
   if (!root || !fs.statSync(root).isDirectory()) return 'plugin root is missing or inaccessible';
   const manifest = host === 'codex' ? '.codex-plugin/plugin.json' : '.claude-plugin/plugin.json';
@@ -61,9 +61,10 @@ export function validateRoot(candidate, host) {
     if (!text(ref)) return invalid;
     refs.push([ref, 'file']);
   }
-  const windows = process.platform === 'win32';
+  const windows = platform === 'win32';
   if (!contained(root, windows ? 'runtime/cli.mjs' : 'scripts/orchestrate.sh', windows ? 'file' : 'executable')) {
-    return 'scripts/orchestrate.sh is missing, not executable, or outside the plugin root';
+    return windows ? 'runtime/cli.mjs is missing, unreadable, or outside the plugin root'
+      : 'scripts/orchestrate.sh is missing, not executable, or outside the plugin root';
   }
   for (const [ref, kind] of refs) if (!contained(root, ref, kind)) return 'manifest reference must be a contained ' + kind + ': ' + ref;
   return pass;
@@ -122,7 +123,7 @@ function inspectShims(stable, root, apply = false) {
       const content = fs.readFileSync(dst,'utf8');
       const match = /^#!\/usr\/bin\/env bash\nexec (.+) "\$@"\n$/.exec(content);
       const source = match?.[1].replace(/\\(.)/g,'$1');
-      if (!source?.startsWith('/') || !source.endsWith('/' + rel)) return 'invalid';
+      if (!source?.startsWith('/') || !text(source) || !source.endsWith('/' + rel)) return 'invalid';
       const canonical = bashWrapper(source) === content;
       const bash32 = !canonical && bashWrapper(source, 'bash32') === content;
       if (!canonical && !bash32 && bashWrapper(source, 'legacy') !== content) return 'invalid';
@@ -147,9 +148,14 @@ function inspectShims(stable, root, apply = false) {
   return identical ? 'ok' : 'shim';
 }
 
-/** @param {string} root @param {string} stable @param {string} host */
-export function stableStatus(root, stable, host) {
-  if (validateRoot(root, host) !== pass) return 'invalid-target';
+/** @param {string} root @param {string} stable @param {string} host @param {string} [platform] */
+export function stableStatus(root, stable, host, platform = process.platform) {
+  if (validateRoot(root, host, platform) !== pass) return 'invalid-target';
+  let launcher = 'ok';
+  if (platform === 'win32') {
+    try { launcher = prepareWindowsShim(stable).status; }
+    catch { return 'invalid-launcher'; }
+  }
   let stat;
   try { stat = fs.lstatSync(stable, {throwIfNoEntry:false}); }
   catch (error) {
@@ -162,9 +168,9 @@ export function stableStatus(root, stable, host) {
   catch (error) {
     if (!['ENOENT','ENOTDIR','ELOOP'].includes(errorCode(error) || '')) throw error;
   }
-  if (real === canonicalRealpath(root)) return 'ok';
+  if (real === canonicalRealpath(root)) return launcher;
   if (stat.isSymbolicLink()) return real ? 'mismatch' : 'broken';
-  return stat.isDirectory() ? inspectShims(stable,root) : 'invalid';
+  return platform !== 'win32' && stat.isDirectory() ? inspectShims(stable,root) : 'invalid';
 }
 
 /** @param {unknown} error @returns {string | undefined} */
@@ -183,7 +189,7 @@ export function ensureStablePluginRoot(root, stable, platform = process.platform
   fs.mkdirSync(parent, {recursive:true, mode:0o700});
   const realParent = fs.realpathSync.native(parent);
   const stablePath = path.join(realParent, path.basename(stable));
-  const publishShim = platform === 'win32' ? prepareWindowsShim(stablePath) : undefined;
+  const publishShim = platform === 'win32' ? prepareWindowsShim(stablePath).publish : undefined;
   let currentTarget = '';
   try { currentTarget = fs.realpathSync.native(stablePath); } catch {}
   if (target === currentTarget) {
@@ -194,6 +200,7 @@ export function ensureStablePluginRoot(root, stable, platform = process.platform
   if (current?.isDirectory() && platform !== 'win32' && ['ok','shim'].includes(inspectShims(stablePath,target,true))) return;
   if (current && !current.isSymbolicLink()) throw Error('Unowned stable path');
   const staging = fs.mkdtempSync(path.join(realParent, '.octo-link.'));
+  let keepBackup = false;
   try {
     const link = path.join(staging, 'link');
     linkDirectory(target, link, platform);
@@ -205,14 +212,23 @@ export function ensureStablePluginRoot(root, stable, platform = process.platform
       const old = path.join(staging,'previous');
       fs.renameSync(stablePath,old);
       try { fs.renameSync(link,stablePath); }
-      catch (replacement) { fs.renameSync(old,stablePath); throw replacement; }
+      catch (replacement) {
+        try { fs.renameSync(old,stablePath); }
+        catch {
+          keepBackup = true;
+          throw Object.assign(Error('Restore the previous junction from ' + old), {recoveryPath:old});
+        }
+        throw replacement;
+      }
     }
     publishShim?.();
-  } finally { fs.rmSync(staging, {recursive:true, force:true}); }
+  } finally {
+    if (!keepBackup) fs.rmSync(staging, {recursive:true, force:true});
+  }
 }
 
-/** @param {string[]} args @param {NodeJS.ProcessEnv} [env] */
-export function repair(args, env = process.env) {
+/** @param {string[]} args @param {NodeJS.ProcessEnv} [env] @param {string} [platform] */
+export function repair(args, env = process.env, platform = process.platform) {
   let mode = '';
   for (const arg of args) {
     if (arg === '--json') continue;
@@ -222,26 +238,36 @@ export function repair(args, env = process.env) {
     mode = arg.slice(2);
   }
   mode ||= 'dry-run';
-  const entry = snapshot(env);
-  const {plugin_root,stable_root,host} = entry;
-  let status = stableStatus(plugin_root,stable_root,host);
+  const {plugin_root,stable_root,host} = snapshot(env);
+  let status = stableStatus(plugin_root,stable_root,host,platform);
   const actions = new Map([
     ['missing','create stable plugin root'], ['broken','replace broken stable plugin link'],
     ['mismatch','replace stale stable plugin link'], ['invalid-target','manual review required: plugin target failed validation'],
+    ['launcher-missing','create missing Windows launcher'], ['launcher-mismatch','refresh Windows launcher'],
+    ['invalid-launcher','manual review required: invalid Windows launcher or stable directory name'],
     ['invalid','manual review required: stable path is not an Octopus link or shim']
   ]);
   const action = actions.get(status) || 'none';
+  let recovery_path;
   let result = status.startsWith('invalid') ? 'blocked' : 'ready';
   if (mode === 'apply' && result === 'ready') {
     try {
-      ensureStablePluginRoot(plugin_root, stable_root);
-      status = stableStatus(plugin_root,stable_root,host);
+      ensureStablePluginRoot(plugin_root, stable_root, platform);
+      status = stableStatus(plugin_root,stable_root,host,platform);
       if (!['ok','shim'].includes(status)) result = 'failed';
-      else if (record(entry, env.OCTOPUS_INSTALL_STATE_FILE || path.join(homeDir(env), '.claude-octopus/install-state.json'))) result = 'state-write-failed';
-    } catch { result = 'failed'; }
+      else {
+        const entry = snapshot(env);
+        if (entry.plugin_root !== plugin_root || entry.stable_root !== stable_root || entry.host !== host) result = 'failed';
+        else if (record(entry, receiptPath(env))) result = 'state-write-failed';
+      }
+    } catch (error) {
+      result = 'failed';
+      if (error instanceof Error && 'recoveryPath' in error) recovery_path = error.recoveryPath;
+    }
   }
-  if (args.includes('--json')) console.log(JSON.stringify({schema:1,mode,plugin_root,stable_root,status,action,result}));
+  if (args.includes('--json')) console.log(JSON.stringify({schema:1,mode,plugin_root,stable_root,status,action,result,recovery_path}));
   else console.log(`Claude Octopus repair (${mode})\n  plugin root: ${plugin_root}\n  stable root: ${stable_root}\n  status: ${status}\n  action: ${action}\n  result: ${result}`);
+  if (recovery_path && !args.includes('--json')) console.error('Restore the previous junction from ' + recovery_path);
   return result === 'ready' ? 0 : 1;
 }
 
@@ -257,19 +283,20 @@ export function cacheCheck(args, env = process.env) {
   function add(host, version, role, status, root, detail) { checks.push({host,version,role,status,root,detail}); }
   /** @type {Array<[string, string, string | undefined]>} */
   const cacheSpecs = [
-    ['claude',env.OCTOPUS_CLAUDE_CACHE_DIR || path.join(homeDir(env), '.claude/plugins/cache/nyldn-plugins/octo'), env.CLAUDE_PLUGIN_ROOT],
-    ['codex',env.OCTOPUS_CODEX_CACHE_DIR || path.join(codexHome(env), 'plugins/cache/nyldn-plugins/claude-octopus'), env.CODEX_PLUGIN_ROOT]
+    ['claude',env.OCTOPUS_CLAUDE_CACHE_DIR || childPath(homeDir(env), '.claude/plugins/cache/nyldn-plugins/octo'), env.CLAUDE_PLUGIN_ROOT],
+    ['codex',env.OCTOPUS_CODEX_CACHE_DIR || childPath(codexHome(env), 'plugins/cache/nyldn-plugins/claude-octopus'), env.CODEX_PLUGIN_ROOT]
   ];
   for (const [host,cache,active] of cacheSpecs) {
+    const directory = canonicalRealpath(cache);
     let seen = false;
     /** @type {string[]} */
     let versions = [];
     try {
-      versions = fs.readdirSync(cache, {withFileTypes:true}).filter(e => e.isDirectory() && /^\d+\.\d+\.\d+$/.test(e.name)).map(e => e.name).sort((a,b) => a.localeCompare(b,'en',{numeric:true}));
+      versions = fs.readdirSync(directory, {withFileTypes:true}).filter(e => e.isDirectory() && /^\d+\.\d+\.\d+$/.test(e.name)).map(e => e.name).sort((a,b) => a.localeCompare(b,'en',{numeric:true}));
       if (!versions.length) add(host,'','cache','info',cache,'cache directory has no versions');
     } catch { add(host,'','cache','info',cache,'cache directory is absent'); }
     for (const v of versions) {
-      const dir = path.join(cache,v);
+      const dir = path.join(directory,v);
       let role = v === versions.at(-1) ? 'newest' : 'stale';
       if (active && canonicalRealpath(active) === canonicalRealpath(dir)) { role = 'active'; seen = true; }
       const detail = validateRoot(dir,host);
@@ -297,7 +324,9 @@ export function cacheCheck(args, env = process.env) {
 
 /** @param {string} stableName */
 export function windowsShim(stableName) {
-  if (!stableName || /[\\/:"<>|?*\x00-\x1f]/.test(stableName)) throw Error('Invalid stable directory name');
+  // cmd.exe decodes batch literals using the active code page. The parent
+  // comes from %~dp0, but the embedded basename must be printable ASCII.
+  if (!stableName || /[\\/:"<>|?*]|[^\x20-\x7e]|[. ]$/.test(stableName)) throw Error('Invalid stable directory name');
   const name = stableName.replaceAll('%','%%');
   return '@echo off\r\nsetlocal DisableDelayedExpansion\r\nset "ERRORLEVEL="\r\nnode "%~dp0' + name + '\\runtime\\cli.mjs" %*\r\nexit /b %ERRORLEVEL%\r\n';
 }
@@ -313,7 +342,7 @@ function prepareWindowsShim(stable) {
   if (existing) {
     if (!existing.isFile()) throw Error('Unowned Windows launcher');
     const previous = fs.readFileSync(file,'utf8');
-    if (previous === content) return;
+    if (previous === content) return {status:'ok', publish:undefined};
     const name = /node "%~dp0([^\\\r\n]+)\\runtime\\cli\.mjs"/.exec(previous)?.[1];
     if (!name) throw Error('Unowned Windows launcher');
     const expected = windowsShim(name.replaceAll('%%','%'));
@@ -321,7 +350,7 @@ function prepareWindowsShim(stable) {
       throw Error('Unowned Windows launcher');
     }
   }
-  return () => {
+  function publish() {
     const tmp = fs.mkdtempSync(path.join(parent,'.octo-cmd.'));
     try {
       const staged = path.join(tmp,'octopus.cmd');
@@ -329,5 +358,6 @@ function prepareWindowsShim(stable) {
       if (existing) fs.renameSync(staged,file);
       else fs.linkSync(staged,file);
     } finally { fs.rmSync(tmp,{recursive:true,force:true}); }
-  };
+  }
+  return {status:existing ? 'launcher-mismatch' : 'launcher-missing', publish};
 }

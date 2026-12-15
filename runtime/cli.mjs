@@ -24,7 +24,11 @@ export function main([command = 'help', ...args]) {
     case 'root':
       if (['--help','-h'].includes(args[0])) console.log('Usage: octopus root [--help]\n\nPrint the canonical physical path of the installed Claude Octopus root.');
       else if (args[0]) { console.error('Unknown octopus root option: ' + args[0] + '\nUsage: octopus root [--help]'); return 2; }
-      else console.log(resolvePluginRoot(installedRoot));
+      else {
+        const root = resolvePluginRoot(installedRoot);
+        if (!root) { console.error('Unable to resolve the Octopus plugin root.'); return 1; }
+        console.log(root);
+      }
       return 0;
     case 'profile': return profileCommand(args);
     case 'install-state': return installState(args);
