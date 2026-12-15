@@ -827,6 +827,10 @@ SPEC
         html-block-blank-line html-like-autolink \
         html-standalone-heading html-standalone-attributes html-standalone-closing-tag \
         html-standalone-list-outdent html-compact-pre-tag \
+        quote-lazy quote-lazy-nested quote-lazy-in-list quote-lazy-list-item \
+        quote-blank quote-heading-boundary quote-ordered-boundary quote-setext \
+        quote-fenced-code quote-html-block quote-indented-code \
+        quote-ordered-continuation quote-ordered-sibling-code \
         html-inline-tag html-incomplete-tag html-processing-instruction html-declaration html-cdata \
         autolink-inside-span email-autolink-inside-span whole-bold-field
     do
@@ -1080,6 +1084,45 @@ SPEC
                     ;;
                 html-cdata)
                     field=$'<![CDATA[\n## Example heading\n]]>\nSatisfaction Target: 0.97'
+                    ;;
+                quote-lazy)
+                    field=$'> Example target:\nSatisfaction Target: example\n\nSatisfaction Target: 0.97'
+                    ;;
+                quote-lazy-nested)
+                    field=$'> > Example target:\n=\nSatisfaction Target: example\n\nSatisfaction Target: 0.97'
+                    ;;
+                quote-lazy-in-list)
+                    field=$'- > Example target:\n  Satisfaction Target: example\n\nSatisfaction Target: 0.97'
+                    ;;
+                quote-lazy-list-item)
+                    field=$'> - Example target:\nSatisfaction Target: example\n\nSatisfaction Target: 0.97'
+                    ;;
+                quote-blank)
+                    field=$'> Example target:\n>\nSatisfaction Target: 0.97'
+                    ;;
+                quote-heading-boundary)
+                    field=$'> Example target:\n### Satisfaction Target: 0.97'
+                    ;;
+                quote-ordered-boundary)
+                    field=$'> Example target:\n2. Satisfaction Target: 0.97'
+                    ;;
+                quote-setext)
+                    field=$'> Example target:\n> ---\nSatisfaction Target: 0.97'
+                    ;;
+                quote-fenced-code)
+                    field=$'> ```\n> Example target:\nSatisfaction Target: 0.97'
+                    ;;
+                quote-html-block)
+                    field=$'> <pre>\n> Example target:\nSatisfaction Target: 0.97'
+                    ;;
+                quote-indented-code)
+                    field=$'>     Example target:\nSatisfaction Target: 0.97'
+                    ;;
+                quote-ordered-continuation)
+                    field=$'> Example target:\n> 2. ``` language\nSatisfaction Target: example\n\nSatisfaction Target: 0.97'
+                    ;;
+                quote-ordered-sibling-code)
+                    field=$'> 1. Example target:\n> 2. ``` language\n>    Example output\nSatisfaction Target: 0.97'
                     ;;
                 autolink-inside-span)
                     field=$'The example is `\n<https://example.test>\nSatisfaction Target: example\n` in this paragraph.\n\nSatisfaction Target: 0.97'

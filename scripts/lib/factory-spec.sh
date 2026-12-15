@@ -131,6 +131,10 @@ _factory_spec_target_field() {
         if (substr(marker, 1, 1) == "`" && index(substr(text, RLENGTH + 1), "`")) return ""
         return marker
     }
+    function closes_fence(text, marker) {
+        return match(text, /^(```+|~~~+)/) && index(substr(text, 1, RLENGTH), marker) == 1 &&
+            substr(text, RLENGTH + 1) ~ /^[[:space:]]*$/
+    }
     function is_thematic_break(text) {
         gsub(/[[:blank:]]/, "", text)
         return text ~ /^(---+|[*][*][*]+|___+)$/
@@ -164,6 +168,64 @@ _factory_spec_target_field() {
              (!continues_list_paragraph(text) ||
               (sibling_marker != "" && list_marker_type(text) == sibling_marker))) ||
             atx_level(text) || is_thematic_break(text) || opening_fence(text) != ""
+    }
+    function clear_quote() {
+        quote_depth = 0
+        quote_paragraph = 0
+        quote_block_indent = 0
+        quote_fence = quote_html_end = quote_list_marker = ""
+    }
+    function update_quote(text,    depth, padding, content_indent, prefix, end) {
+        if (list_indent != quote_list_indent) clear_quote()
+        quote_list_indent = list_indent
+        # In quoted fences and HTML blocks, an extra marker is literal text.
+        while (text ~ /^>/ && (depth < quote_depth || (quote_fence == "" && quote_html_end == ""))) {
+            depth++
+            sub(/^>[[:blank:]]?/, "", text)
+            match(text, /^[[:blank:]]*/)
+            padding = indentation_columns(substr(text, 1, RLENGTH), 0)
+            text = substr(text, RLENGTH + 1)
+            if (padding >= 4) break
+        }
+        if (depth != quote_depth) clear_quote()
+        quote_depth = depth
+        if (text != "" && padding < quote_block_indent) {
+            quote_fence = quote_html_end = quote_list_marker = ""
+        }
+        if (quote_fence != "") {
+            if (padding - quote_block_indent < 4 && closes_fence(text, quote_fence)) quote_fence = ""
+            return
+        }
+        if (quote_html_end != "") {
+            if (tolower(text) ~ quote_html_end) quote_html_end = ""
+            return
+        }
+        if (padding >= 4 && text != "") return
+        content_indent = padding
+        while (!is_thematic_break(text) &&
+               (!quote_paragraph || !continues_list_paragraph(text) ||
+                (quote_list_marker != "" && list_marker_type(text) == quote_list_marker)) &&
+               match(text, list_marker "[[:blank:]]+")) {
+            prefix = substr(text, 1, RLENGTH)
+            text = substr(text, RLENGTH + 1)
+            quote_paragraph = 0
+            quote_list_marker = list_marker_type(prefix)
+            match(prefix, /[[:blank:]]+$/)
+            if (indentation_columns(prefix, content_indent) - content_indent - RSTART + 1 > 4) return
+            content_indent = indentation_columns(prefix, content_indent)
+        }
+        end = html_end_pattern(text, quote_paragraph)
+        quote_fence = opening_fence(text)
+        quote_html_end = end != "" && tolower(text) !~ end ? end : ""
+        quote_block_indent = quote_html_end != "" || quote_fence != "" ? content_indent : 0
+        # Only a paragraph may continue without the quote marker.
+        quote_paragraph = text != "" && end == "" && quote_fence == "" &&
+            !atx_level(text) && !is_thematic_break(text) &&
+            !(quote_paragraph && text ~ /^(-+|=+)[[:blank:]]*$/) &&
+            (quote_paragraph || text !~ /^\[[^]]+\]:/) &&
+            (text !~ (list_marker "[[:blank:]]*$") ||
+             (quote_paragraph && list_marker_type(text) != quote_list_marker))
+        if (text == "") quote_list_marker = ""
     }
     function short_comment_width(text) {
         if (substr(text, 1, 5) == "<!-->") return 5
@@ -294,6 +356,9 @@ _factory_spec_target_field() {
                 enclosing_depth--
             }
             enclosing_indent = enclosing_depth ? list_indents[enclosing_depth] : 0
+            if (quote_paragraph && line !~ /^>/ &&
+                (indent - enclosing_indent >= 4 ||
+                 (!starts_block(line, "") && line !~ (list_marker "([[:blank:]]|$)")))) next
             # An outdented continuation can belong to the current list paragraph.
             # The same bullet or ordered delimiter can start a sibling item.
             if (paragraph && enclosing_depth < list_depth &&
@@ -304,6 +369,7 @@ _factory_spec_target_field() {
             }
             list_depth = enclosing_depth
         }
+        if (line !~ /^>/) clear_quote()
         list_indent = list_depth > 0 ? list_indents[list_depth] : 0
         if (fence != "" && line != "" && indent < fence_indent) {
             fence = ""
@@ -317,9 +383,7 @@ _factory_spec_target_field() {
         next
     }
     fence != "" {
-        if (indent >= fence_indent && indent - fence_indent <= 3 &&
-            match(line, /^(```+|~~~+)/) && index(substr(line, 1, RLENGTH), fence) == 1 &&
-            substr(line, RLENGTH + 1) ~ /^[[:space:]]*$/) {
+        if (indent >= fence_indent && indent - fence_indent <= 3 && closes_fence(line, fence)) {
             fence = ""
         }
         next
@@ -376,6 +440,11 @@ _factory_spec_target_field() {
             list_indent = item_indent
             list_indents[++list_depth] = list_indent
         }
+        if (item ~ /^>/) {
+            flush_paragraph()
+            update_quote(item)
+            next
+        }
         html_end = html_end_pattern(item, was_paragraph)
         if (html_end != "") {
             flush_paragraph()
@@ -405,7 +474,7 @@ _factory_spec_target_field() {
             sub(/^[[:blank:]]+/, "", item)
             sub(/[[:blank:]]+#+[[:space:]]*$/, "", item)
             read_target(item)
-        } else if (item != "" && item !~ /^(>|\[[^]]+\]:)/) {
+        } else if (item != "" && item !~ /^\[[^]]+\]:/) {
             paragraph = 1
             paragraph_indent = list_indent
         } else {
