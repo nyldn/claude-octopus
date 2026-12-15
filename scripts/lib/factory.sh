@@ -181,6 +181,20 @@ _factory_filter_holdout_fences() {
             }
             return column
         }
+        function continues_list_paragraph(line, sibling_type,    marker, content) {
+            if (line ~ /^(#{1,6}([[:blank:]]|$)|>|~~~|```+[^`]*$|<(\/?[[:alpha:]]|[!?]))/ ||
+                line ~ /^(-+|=+)[[:blank:]]*$/ || match(line, thematic_pattern) == 1) return 0
+            if (!match(substr(line, 1, 11), list_marker_pattern)) return 1
+            marker = substr(line, 1, RLENGTH)
+            sub(/[[:blank:]]$/, "", marker)
+            if (substr(marker, length(marker)) == sibling_type) return 0
+            content = substr(line, length(marker) + 1)
+            return content !~ /[^[:blank:]]/ || (marker ~ /^[0-9]/ && marker + 0 != 1)
+        }
+        BEGIN {
+            list_marker_pattern = "^([-+*]|[0-9]{1,9}[.)])([[:blank:]]|$)"
+            thematic_pattern = "(-[[:blank:]]*){3,}$|([*][[:blank:]]*){3,}$|(_[[:blank:]]*){3,}$"
+        }
         {
             line = $0
             sub(/\r$/, "", line)
@@ -204,6 +218,9 @@ _factory_filter_holdout_fences() {
             if (!was_fenced && text != "") {
                 previous_depth = depth
                 while (depth && indent < list_columns[depth]) depth--
+                # Lazy paragraph continuations retain the list container.
+                if (depth < previous_depth && paragraph && paragraph_container == list_columns[previous_depth] &&
+                    continues_list_paragraph(text, list_markers[depth + 1])) depth = previous_depth
                 container = depth ? list_columns[depth] : 0
                 if (indent - container <= 3 && text ~ /^(-+|=+)[[:blank:]]*$/) {
                     # Only a root Setext heading can end the current scenario.
@@ -222,11 +239,11 @@ _factory_filter_holdout_fences() {
                 sub(/[[:blank:]]+$/, "", text)
                 size = length(text)
                 # A thematic break takes precedence over nested list markers.
-                thematic = match(text, /(-[[:blank:]]*){3,}$|([*][[:blank:]]*){3,}$|(_[[:blank:]]*){3,}$/)
+                thematic = match(text, thematic_pattern)
                 if (!thematic) thematic = size + 1
                 pos = 1
                 while (indent - container <= 3 && pos < thematic &&
-                    match(substr(text, pos, 11), /^([-+*]|[0-9]{1,9}[.)])([[:blank:]]|$)/)) {
+                    match(substr(text, pos, 11), list_marker_pattern)) {
                     marker = substr(text, pos, RLENGTH)
                     sub(/[[:blank:]]$/, "", marker)
                     marker_type = substr(marker, length(marker))
