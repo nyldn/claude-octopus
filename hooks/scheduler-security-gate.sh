@@ -40,7 +40,12 @@ JOB_FILE="${SCHEDULER_DIR}/jobs/${OCTOPUS_JOB_ID}.json"
 
 # If job file not found, block for safety
 if [[ ! -f "$JOB_FILE" ]]; then
-    echo "{\"decision\": \"block\", \"reason\": \"Scheduler security gate: job file not found for ${OCTOPUS_JOB_ID}\"}"
+    if command -v jq >/dev/null 2>&1; then
+        jq -cn --arg job "$OCTOPUS_JOB_ID" \
+            '{decision: "block", reason: ("Scheduler security gate: job file not found for " + $job)}'
+    else
+        echo '{"decision": "block", "reason": "Scheduler security gate: job file not found"}'
+    fi
     exit 0
 fi
 
@@ -86,7 +91,12 @@ if [[ "$TOOL_NAME" == "Read" ]] || [[ "$TOOL_NAME" == "Write" ]] || [[ "$TOOL_NA
             # Allow access to workspace and octopus config only (not ~/.claude)
             if [[ "$resolved_path" != "${safe_workspace}"* ]] && \
                [[ "$resolved_path" != "${safe_octopus}"* ]]; then
-                echo "{\"decision\": \"block\", \"reason\": \"Scheduler security gate: file access outside workspace blocked: ${FILE_PATH}\"}"
+                if command -v jq >/dev/null 2>&1; then
+                    jq -cn --arg path "$FILE_PATH" \
+                        '{decision: "block", reason: ("Scheduler security gate: file access outside workspace blocked: " + $path)}'
+                else
+                    echo '{"decision": "block", "reason": "Scheduler security gate: file access outside workspace blocked"}'
+                fi
                 exit 0
             fi
         fi

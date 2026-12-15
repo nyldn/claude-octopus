@@ -48,4 +48,12 @@ print('Listing limits, registered starter routes and all skill blurbs checked')
 PY_META
 then test_pass; else test_fail "Codex listing or skill presentation metadata is invalid"; fi
 
+test_case "Codex plugin bundles no hooks and leaves root hooks/hooks.json absent"
+if jq -e 'has("hooks") | not' "$PROJECT_ROOT/.codex-plugin/plugin.json" >/dev/null \
+    && [[ ! -e "$PROJECT_ROOT/hooks/hooks.json" ]]; then
+    test_pass
+else
+    test_fail "Codex plugin must not declare hooks or ship an auto-discovered root hooks/hooks.json"
+fi
+
 test_summary

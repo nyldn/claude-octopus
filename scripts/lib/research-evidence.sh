@@ -354,14 +354,41 @@ research_synthesis_select_draft() {
 research_synthesis_publish() {
     local draft_file="$1" synthesis_file="$2"
     [[ -n "${RESEARCH_RUN_DIR:-}" ]] || return 0
-    if ! research_verify_synthesis "$draft_file"; then
+    # Only 1 authorizes a repair using findings written by this verification.
+    local verification_status=0
+    research_verify_synthesis "$draft_file" || verification_status=$?
+    if [[ "$verification_status" == 1 ]]; then
         research_run_update "verification_failed" "blocked" \
             "report=$RESEARCH_RUN_DIR/verification.json" || true
         log ERROR "Research synthesis failed mechanical evidence verification: $RESEARCH_RUN_DIR/verification.json"
         return 1
     fi
-    cp "$draft_file" "$synthesis_file" || return 1
-    research_run_update "complete" "completed" "synthesis=$synthesis_file"
+    if [[ "$verification_status" != 0 ]]; then
+        research_run_update "verification_unavailable" "blocked" || true
+        log ERROR "Could not write research verification evidence: $RESEARCH_RUN_DIR"
+        return 2
+    fi
+    local destination_dir staging_dir staged
+    destination_dir=$(dirname -- "$synthesis_file") || return 2
+    if ! staging_dir=$(mktemp -d "$destination_dir/.synthesis.XXXXXX"); then
+        printf 'Could not stage research synthesis: %s\n' "$synthesis_file" >&2
+        return 2
+    fi
+    staged="$staging_dir/${synthesis_file##*/}"
+    # Passing the parent to mv makes it rename the staged basename directly.
+    # A directory at the final path causes the rename to fail on GNU and BSD mv.
+    if ! (umask 077; cat -- "$draft_file" > "$staged") ||
+       ! mv -f -- "$staged" "$destination_dir/"; then
+        rm -f -- "$staged"
+        rmdir -- "$staging_dir"
+        printf 'Could not publish research synthesis: %s\n' "$synthesis_file" >&2
+        return 2
+    fi
+    rmdir -- "$staging_dir" || return 2
+    if ! research_run_update "complete" "completed" "synthesis=$synthesis_file"; then
+        printf 'Could not record research completion for: %s\n' "$synthesis_file" >&2
+        return 2
+    fi
 }
 
 research_synthesis_repairable_findings() {
@@ -952,11 +979,12 @@ research_verify_synthesis() {
     local draft="$1" run_dir="${RESEARCH_RUN_DIR:?}"
     local sources="$run_dir/sources.jsonl" claims="$run_dir/claims.jsonl"
     local report="$run_dir/verification.json" findings="$run_dir/.verification-findings.$$"
-    : > "$claims"; : > "$findings"
+    : > "$claims" || return 2
+    : > "$findings" || return 2
     local claim_count=0 failures=0 warnings=0 line_no=0 line plain_line ids id invalid groups group unique_groups
     local in_fence=false
     local probe_header=false invocation_header_pattern='^<!-- octopus-workflow-invocation: [A-Za-z0-9._-]* -->$'
-    local snapshot normalized number quote numbers quotes score source_json groups_json
+    local snapshot normalized number quote numbers quotes score source_json groups_json write_failed=false
     local project_root token resolved local_refs local_files local_ref local_json evidence_file unresolved_refs
     local local_index cached_index cache_bytes cached_bytes=0 cache_error=false
     local max_cache_bytes="${OCTOPUS_RESEARCH_MAX_LOCAL_CACHE_BYTES:-16777216}"
@@ -1122,34 +1150,33 @@ research_verify_synthesis() {
         fi
         printf '{"claim_id":"C%03d","line":%s,"text":%s,"source_ids":[%s],"local_citations":[%s],"independence_groups":[%s],"independence_score":%s}\n' \
             "$claim_count" "$line_no" "$(research_json_string "$line")" \
-            "$source_json" "$local_json" "$groups_json" "$score" >> "$claims"
+            "$source_json" "$local_json" "$groups_json" "$score" >> "$claims" || {
+                write_failed=true
+                break
+            }
         if [[ "$cache_error" == "true" ]]; then
             break
         fi
-    done < "$draft"
+    done < "$draft" || write_failed=true
     local verification_status="passed"
-    [[ "$failures" -gt 0 ]] && verification_status="failed"
-    {
-        printf '{\n'
-        printf '  "status": %s,\n' "$(research_json_string "$verification_status")"
-        printf '  "claims_checked": %s,\n' "$claim_count"
-        printf '  "failures": %s,\n' "$failures"
-        printf '  "warnings": %s,\n' "$warnings"
-        printf '  "checks": [\n'
-        local sep="" kind fline detail
+    [[ "$failures" -gt 0 || "$write_failed" == true ]] && verification_status="failed"
+    (
+        printf '{\n  "status": %s,\n  "claims_checked": %s,\n  "failures": %s,\n  "warnings": %s,\n  "checks": [\n' \
+            "$(research_json_string "$verification_status")" "$claim_count" "$failures" "$warnings" || exit 1
+        sep=""
         while IFS='|' read -r kind fline detail; do
             [[ -n "$kind" ]] || continue
             printf '%s    {"kind":%s,"line":%s,"detail":%s}' "$sep" \
-                "$(research_json_string "$kind")" "${fline:-0}" "$(research_json_string "$detail")"
+                "$(research_json_string "$kind")" "${fline:-0}" "$(research_json_string "$detail")" || exit 1
             sep=$',\n'
-        done < "$findings"
-        [[ -n "$sep" ]] && printf '\n'
-        printf '  ]\n}\n'
-    } > "$report"
+        done < "$findings" || exit 1
+        printf '%s  ]\n}\n' "${sep:+$'\n'}"
+    ) > "$report" || write_failed=true
     rm -f "$findings"
     if [[ ${#normalized_local_files[@]} -gt 0 ]]; then
         rm -f -- "${normalized_local_files[@]}"
     fi
+    [[ "$write_failed" == false ]] || return 2
     research_run_event "$run_dir" "verification.completed" "status=$verification_status failures=$failures warnings=$warnings" || true
     [[ "$failures" -eq 0 ]]
 }
@@ -1161,14 +1188,9 @@ research_resume_run() {
     local final="$RESULTS_DIR/probe-synthesis-${RESEARCH_RUN_ID}.md"
     local draft="$RESEARCH_RUN_DIR/synthesis-draft.md"
     if [[ -r "$draft" ]]; then
-        if research_verify_synthesis "$draft"; then
-            cp "$draft" "$final"
-            research_run_update "complete" "completed" "synthesis=$final"
-            printf '%s\n' "$final"
-            return 0
-        fi
-        research_run_update "verification_failed" "blocked" "report=$RESEARCH_RUN_DIR/verification.json"
-        return 1
+        research_synthesis_publish "$draft" "$final" || return 1
+        printf '%s\n' "$final"
+        return 0
     fi
     research_collect_sources "$RESEARCH_TASK_GROUP" || return 1
     synthesize_probe_results "$RESEARCH_TASK_GROUP" "$RESEARCH_PROMPT" "0"
@@ -1223,13 +1245,7 @@ research_verify_run() {
         research_run_begin "$run_id" "" "standard" || return $?
     research_collect_sources "$RESEARCH_TASK_GROUP" || return 1
     cp "$draft" "$RESEARCH_RUN_DIR/synthesis-draft.md" || return 1
-    if research_verify_synthesis "$RESEARCH_RUN_DIR/synthesis-draft.md"; then
-        local final="$RESULTS_DIR/probe-synthesis-$RESEARCH_RUN_ID.md"
-        cp "$RESEARCH_RUN_DIR/synthesis-draft.md" "$final" || return 1
-        research_run_update "complete" "completed" "synthesis=$final"
-        printf '%s\n' "$final"
-        return 0
-    fi
-    research_run_update "verification_failed" "blocked" "report=$RESEARCH_RUN_DIR/verification.json" || true
-    return 1
+    local final="$RESULTS_DIR/probe-synthesis-$RESEARCH_RUN_ID.md"
+    research_synthesis_publish "$RESEARCH_RUN_DIR/synthesis-draft.md" "$final" || return 1
+    printf '%s\n' "$final"
 }

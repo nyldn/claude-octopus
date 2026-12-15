@@ -414,12 +414,13 @@ export PATH
 unset OCTOPUS_CLAUDE_DIR OCTOPUS_CODEX_DIR OCTO_TEST_CALL_LOG \
     OCTO_TEST_METADATA_UPDATER OCTO_TEST_UPDATE_MODE
 
-test_case "SessionStart registers update advisory"
-if jq -e '.hooks.SessionStart[].hooks[] | select(.command == "\"${CLAUDE_PLUGIN_ROOT}/hooks/plugin-update-advisory.sh\"")' \
-    "$PROJECT_ROOT/hooks/hooks.json" >/dev/null 2>&1; then
+test_case "SessionStart registers update advisory (via session-start-dispatch.sh)"
+if jq -e '.hooks.SessionStart[].hooks[] | select(.command == "\"${CLAUDE_PLUGIN_ROOT}/hooks/session-start-dispatch.sh\"")' \
+    "$PROJECT_ROOT/hooks/claude-hooks.json" >/dev/null 2>&1 \
+    && grep -q 'plugin-update-advisory.sh' "$PROJECT_ROOT/hooks/session-start-dispatch.sh"; then
     test_pass
 else
-    test_fail "SessionStart hook registration is missing"
+    test_fail "SessionStart update advisory registration is missing"
 fi
 
 test_case "orchestrator exposes explicit update-plugin command"
@@ -445,6 +446,31 @@ doctor_check_updates
 
 test_case "doctor exposes plugin update health category"
 if printf '%s\n' "${DOCTOR_RESULTS_CAT[@]}" | grep -qx 'updates'; then test_pass; else test_fail "updates category missing"; fi
+test_case "Claude update health omits Codex hook guidance"
+if ! printf '%s\n' "${DOCTOR_RESULTS_NAME[@]}" | grep -qx 'plugin-codex-hook-review'; then
+    test_pass
+else
+    test_fail "Codex hook guidance appeared for Claude"
+fi
+
+DOCTOR_RESULTS_NAME=()
+DOCTOR_RESULTS_CAT=()
+DOCTOR_RESULTS_STATUS=()
+DOCTOR_RESULTS_MSG=()
+DOCTOR_RESULTS_DETAIL=()
+OCTOPUS_HOST=codex OCTOPUS_CODEX_DIR="$CODEX_DIR" OCTO_TEST_CALL_LOG="$CALL_LOG" \
+    PATH="$FAKE_BIN:$PATH" doctor_check_updates
+
+test_case "Codex update health explains how to review changed plugin hooks"
+doctor_output="$(BOLD= BLUE= NC= GREEN= YELLOW= RED= DIM= doctor_output_human false)"
+if [[ "$doctor_output" == *"/hooks (CLI)"* &&
+      "$doctor_output" == *"Settings → Hooks"* &&
+      "$doctor_output" == *"fresh Codex session"* ]]; then
+    test_pass
+else
+    test_fail "Codex update health omitted the hook review recovery steps"
+fi
+
 test_case "doctor update health performs no CLI or network calls"
 if [[ ! -s "$CALL_LOG" ]]; then test_pass; else test_fail "doctor invoked forbidden tools"; fi
 

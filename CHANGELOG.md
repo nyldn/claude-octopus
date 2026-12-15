@@ -2,6 +2,282 @@
 
 ## [Unreleased]
 
+## [11.36.0] - 2026-12-14
+
+### Added
+
+- Native Claude Code `userConfig` support for eight non-sensitive plugin
+  options (`autonomy`, `cost_mode`, `providers`, `max_cost_usd`,
+  `hook_profile`, `telemetry`, `webhook_url`, `band_enabled`) with five-tier
+  precedence (`env > CLAUDE_PLUGIN_OPTION_* > SessionStart snapshot >
+  ~/.claude-octopus/user-config.json > default`)
+  ([#1679](https://github.com/nyldn/claude-octopus/pull/1679)).
+- Sensitive `webhook_token` keychain `userConfig` scoped to its matching
+  webhook URL source (`OCTOPUS_WEBHOOK_TOKEN` with `OCTOPUS_WEBHOOK_URL`,
+  `CLAUDE_PLUGIN_OPTION_WEBHOOK_TOKEN` with `CLAUDE_PLUGIN_OPTION_WEBHOOK_URL`),
+  never written to snapshots or `CLAUDE_ENV_FILE`, using stdin-based `curl`
+  header transport and environment secret redaction
+  ([#1680](https://github.com/nyldn/claude-octopus/pull/1680)).
+- `octopus band-state --json` CLI and `schemas/band-state.schema.json` to read
+  cached workflow, spend, budget, provider health, and quick-action state
+  without live probes per render
+  ([#1681](https://github.com/nyldn/claude-octopus/pull/1681)).
+- Read-only Claude Code Mod status band (`hooks/claude-band.json`,
+  `hooks/band/register.tsx`) rendering active phase, provider health, live
+  spend/budget status (including oversized-ledger unavailable reporting), and
+  quick actions on Claude Code `2.1.346+`
+  ([#1682](https://github.com/nyldn/claude-octopus/pull/1682)).
+- JSON-safe atomic `octopus statusline migrate` (`--mode band|legacy`,
+  `--dry-run|--apply`) to remove legacy Octopus `statusLine` entries or repair
+  versioned cache paths with backups, plus multi-marketplace and
+  `CLAUDE_CONFIG_DIR` discovery in `hooks/statusline-resolver.sh`
+  ([#1684](https://github.com/nyldn/claude-octopus/pull/1684)).
+- `gpt-6.3-astra` added as an explicit-only Codex model (Codex CLI `0.177.3+`),
+  alongside updated Claude 4.6 context/reasoning and OpenRouter metadata
+  ([#1683](https://github.com/nyldn/claude-octopus/pull/1683)).
+- `docs/PLUGIN-COMPATIBILITY.md` opens with a host adapter matrix for all 19
+  hosts. The table is generated from `config/adapters.json`; `make sync`
+  rewrites it and `make sync-check` fails when it drifts. Only Claude Code and
+  Codex are marked `verified`; every Tier 2 and Tier 3 host is `static` until
+  its own runtime confirms native loading. This completes the adapter work
+  started with `portable-skills/`
+  ([#1661](https://github.com/nyldn/claude-octopus/pull/1661)), the Tier 2
+  manifests ([#1664](https://github.com/nyldn/claude-octopus/pull/1664)),
+  OpenCode/Kilo support
+  ([#1669](https://github.com/nyldn/claude-octopus/pull/1669)), and Cursor /
+  Factory Droid retargeting
+  ([#1676](https://github.com/nyldn/claude-octopus/pull/1676)).
+- `make sync` refuses to rewrite `docs/PLUGIN-COMPATIBILITY.md` unless it is a
+  regular file with exactly one table marker pair, so a missing or symlinked
+  guide is never replaced by the bare table.
+
+### Changed
+
+- Raised the minimum Claude Code requirement to `2.1.346` to support native
+  `userConfig` and the Mod status band manifest
+  ([#1682](https://github.com/nyldn/claude-octopus/pull/1682)).
+- Retired shut-down OpenAI models (`o3`, `o3-pro`, `o3-mini`, `gpt-5.2-codex`,
+  `gpt-5.1-codex-max`) and removed Claude fast models (`claude-opus-4.6-fast`,
+  `claude-opus-4.8-fast`) from automatic selection
+  ([#1683](https://github.com/nyldn/claude-octopus/pull/1683)).
+- Removed `statusline-auto-repair.sh` from `SessionStart` and dropped greedy
+  `sed` rewrites of `settings.json` from statusline helpers
+  ([#1684](https://github.com/nyldn/claude-octopus/pull/1684)).
+- Cursor loads skills from the shared host-neutral `portable-skills/` tree
+  instead of Claude's `skills/`, and keeps its octo-prefixed commands in
+  `.cursor-plugin/commands/`.
+- Factory AI Droid installs from an isolated zero-hook plugin root,
+  `adapters/factory/`. Droid finds plugin components by fixed folder names and
+  ignores a manifest `skills` path, so the root `.factory-plugin/marketplace.json`
+  now points at `./adapters/factory`, which carries `skills/` (a copy of
+  `portable-skills/`), `commands/` (`/octo-<command>`) and `droids/`
+  (`octo-*` droids). The root `.factory-plugin/plugin.json` is gone, so Droid
+  can no longer load Claude's `skills/` or the unprefixed `commands/`.
+  `make sync` regenerates the package, and `scripts/validate-plugin-assembly.py`
+  fails if a Cursor or Factory manifest is missing, symlinked, points back at
+  `./skills/`, declares hooks, or if the package copies drift.
+
+### Fixed
+
+- Factory Droid commands find the Octopus runtime from `OCTOPUS_PLUGIN_ROOT`,
+  `OCTO_ROOT`, `octopus root`, `~/.claude-octopus/plugin` or Claude Code's
+  plugin cache, and skip any root without an executable `scripts/orchestrate.sh`.
+  They read packaged skills, use `octo-code-reviewer`, and expand `$ARGUMENTS`.
+  Droids use `model: inherit` instead of bare Claude aliases. Guard, careful,
+  freeze, discipline and schedule commands state what the hook-free package
+  cannot do. The package now carries `portable/OCTOPUS.md` and a `README.md`
+  index.
+- `ensure-plugin-root.sh` requires `scripts/orchestrate.sh` to be a regular
+  executable file, so a partial checkout cannot replace a working
+  `~/.claude-octopus/plugin` link.
+- `/octo:model-config` redacts credential-like environment values, detects
+  `agy`, and aligns its OpenRouter example context and pricing descriptions with
+  `scripts/lib/models.sh` and `config/model-pricing.tsv`. `/octo:extract` states
+  that callers must exclude secrets and that local-only analysis needs
+  `--multi-ai off`.
+- Factory publishes complete initial session records, scopes dispatch settings
+  to each run, and stages scenario partitions before publishing
+  ([#1674](https://github.com/nyldn/claude-octopus/pull/1674),
+  [#1685](https://github.com/nyldn/claude-octopus/pull/1685),
+  [#1687](https://github.com/nyldn/claude-octopus/pull/1687)).
+
+## [11.35.0] - 2026-12-13
+
+### Added
+
+- `octopus adapt` can install and refresh Octopus rules for Windsurf, Cline,
+  Antigravity, Goose, Kiro, Zed, Amp, Junie, and Jules. `octopus doctor --host`
+  reports when those rules need refreshing. Goose and Amp user rules follow
+  an absolute `XDG_CONFIG_HOME` when set. ([#1671](https://github.com/nyldn/claude-octopus/pull/1671))
+
+### Fixed
+
+- Factory preserves an existing report if a replacement cannot be written. It
+  publishes satisfaction scorecards atomically and retires the previous attempt's
+  score before remediation. ([#1673](https://github.com/nyldn/claude-octopus/pull/1673),
+  [#1666](https://github.com/nyldn/claude-octopus/pull/1666),
+  [#1304](https://github.com/nyldn/claude-octopus/issues/1304))
+- Factory publishes generated test scenarios only after the full scenario file
+  has been saved successfully. ([#1675](https://github.com/nyldn/claude-octopus/pull/1675))
+- Factory validates a holdout evaluation before publishing its results. Rejected
+  replies remain available for diagnosis, and failed writes preserve the prior
+  evidence. ([#1670](https://github.com/nyldn/claude-octopus/pull/1670))
+
+## [11.34.0] - 2026-12-13
+
+### Changed
+
+- Claude Code hooks drop from 42 entries to 11 entries across 10 events, so
+  dormant sessions start fewer processes.
+  ([#1655](https://github.com/nyldn/claude-octopus/pull/1655), [#1656](https://github.com/nyldn/claude-octopus/pull/1656), [#1662](https://github.com/nyldn/claude-octopus/pull/1662), [#1667](https://github.com/nyldn/claude-octopus/pull/1667))
+- PreToolUse Bash guards (direct CLI enforcement, careful safety gates,
+  scheduler safety, and `orchestrate.sh` routing checks) run in one isolated
+  `hooks/guard.sh` entry that blocks on failure. Freeze mode runs in the same
+  entry to guard `Edit` and `Write` calls. Session, prompt, post-tool, and
+  subagent dispatchers run separately.
+  ([#1655](https://github.com/nyldn/claude-octopus/pull/1655))
+- `PostCompact` recovery now runs inside `SessionStart` with `source=compact`.
+  ([#1667](https://github.com/nyldn/claude-octopus/pull/1667))
+- Commands have four tiers in `config/command-compatibility.json` schema 2:
+  12 Core, 19 Supported, 18 Advanced and 7 Deprecated. Prompt aliases come from
+  the same file. Deprecated commands still run, show their replacement, and are
+  scheduled for removal in `v11.36.0`.
+  ([#1668](https://github.com/nyldn/claude-octopus/pull/1668))
+- Skills have three tiers in `config/skill-tiers.json`: 12 public standalone
+  skills, 27 skills that back `/octo:*` commands, and 25 internal helper skills.
+  `octopus guide --skills` lists only the 12 public skills, while
+  `octopus guide --all-skills` and the MCP `octopus_list_skills` tool list all
+  64 registered skills so workflows and explicit invocations stay intact.
+  `scripts/validate-plugin-assembly.py` checks that every registered skill has
+  exactly one tier.
+
+### Removed
+
+- Six unregistered gate scripts. ([#1652](https://github.com/nyldn/claude-octopus/pull/1652))
+- Write-only and duplicate hooks, including the `PermissionDenied` log that
+  wrote `~/.claude-octopus/denied-commands.log`.
+  ([#1667](https://github.com/nyldn/claude-octopus/pull/1667))
+
+### Added
+
+- Golden-input hook parity corpus and runner. ([#1653](https://github.com/nyldn/claude-octopus/pull/1653))
+- Adapter registry `config/adapters.json` and host-neutral instructions in
+  `portable/OCTOPUS.md`. ([#1657](https://github.com/nyldn/claude-octopus/pull/1657))
+- `octopus root`, `octopus adapt` and `octopus doctor --host`. ([#1659](https://github.com/nyldn/claude-octopus/pull/1659))
+- Generated host-neutral skills in `portable-skills/`, checked by the assembly
+  validator. ([#1661](https://github.com/nyldn/claude-octopus/pull/1661))
+- Static Tier 2 manifests with no hooks for Copilot CLI, Gemini and Qwen,
+  Devin, and Pi. ([#1664](https://github.com/nyldn/claude-octopus/pull/1664))
+- OpenCode and Kilo support through `opencode.json` and
+  `octopus adapt opencode`. ([#1669](https://github.com/nyldn/claude-octopus/pull/1669))
+
+## [11.33.6] - 2026-12-11
+
+### Fixed
+
+- `/octo:prd` runs research with compatible Codex and Antigravity CLIs again.
+  ([#1626](https://github.com/nyldn/claude-octopus/pull/1626),
+  [#1624](https://github.com/nyldn/claude-octopus/issues/1624))
+- Factory requires one verdict per evaluated scenario in a multi-scenario holdout.
+  ([#1609](https://github.com/nyldn/claude-octopus/pull/1609))
+- Factory checks satisfaction scorecard completeness and component score ranges.
+  ([#1588](https://github.com/nyldn/claude-octopus/pull/1588))
+- The saved composite, verdict, and holdout score must also match the run values.
+  ([#1588](https://github.com/nyldn/claude-octopus/pull/1588))
+- Factory stops if the holdout differs from the original split at the pre-evaluation check.
+  ([#1618](https://github.com/nyldn/claude-octopus/pull/1618))
+
+These fixes address part of [#1304](https://github.com/nyldn/claude-octopus/issues/1304).
+
+### Changed
+
+- Run OpenCode v2 compatibility tests with bounded parallelism and fewer
+  environment setups.
+  ([#1619](https://github.com/nyldn/claude-octopus/pull/1619))
+- Run Council supersede, deadline, and wait tests faster with controlled
+  timing fixtures.
+  ([#1627](https://github.com/nyldn/claude-octopus/pull/1627))
+- Run Council quote-grounding tests in parallel with Bash 3.2 compatibility.
+  ([#1623](https://github.com/nyldn/claude-octopus/pull/1623))
+- Run Council command tests in parallel with shared fixtures and managed
+  process cleanup.
+  ([#1628](https://github.com/nyldn/claude-octopus/pull/1628))
+- Speed up advisor launch and event tests with controlled clocks and parallel
+  fixtures.
+  ([#1629](https://github.com/nyldn/claude-octopus/pull/1629))
+- Run Doctor early-dispatch tests in parallel with isolated fixtures.
+  ([#1630](https://github.com/nyldn/claude-octopus/pull/1630))
+- Parallelize provider availability parity tests and batch CheaperInference
+  configuration checks.
+  ([#1633](https://github.com/nyldn/claude-octopus/pull/1633))
+- Run feature workflow tests in parallel with isolated fixtures and managed
+  process cleanup.
+  ([#1632](https://github.com/nyldn/claude-octopus/pull/1632))
+- Consolidate agent UX and utility test suites.
+  ([#1635](https://github.com/nyldn/claude-octopus/pull/1635))
+- Run Vibe keyring tests in parallel with managed process cleanup.
+  ([#1634](https://github.com/nyldn/claude-octopus/pull/1634))
+- Add timing reports and a test inventory to the local test runner.
+  ([#1620](https://github.com/nyldn/claude-octopus/pull/1620))
+- Consolidate legacy-root and historical tests into four unit suites.
+  ([#1636](https://github.com/nyldn/claude-octopus/pull/1636))
+- Consolidate Council, Factory, and hook tests into 21 suites.
+  ([#1637](https://github.com/nyldn/claude-octopus/pull/1637))
+
+## [11.33.5] - 2026-12-11
+
+### Fixed
+
+- Factory checks maturity against the saved specification used for the run.
+  ([#1608](https://github.com/nyldn/claude-octopus/pull/1608))
+- Factory stops before implementation if the saved scenario list is missing or
+  differs from the generated scenarios.
+  ([#1612](https://github.com/nyldn/claude-octopus/pull/1612))
+- Factory stops before saving a satisfaction score when an evaluator response
+  exceeds the output cap.
+  ([#1613](https://github.com/nyldn/claude-octopus/pull/1613))
+- When the evaluator provides verdicts, Factory averages them at scoring
+  precision. A rounded summary cannot change that result. A single-scenario
+  holdout can still return only a score.
+  ([#1614](https://github.com/nyldn/claude-octopus/pull/1614))
+
+These fixes address part of [#1304](https://github.com/nyldn/claude-octopus/issues/1304).
+
+## [11.33.4] - 2026-12-10
+
+### Changed
+
+- Stopped bundling plugin hooks in Codex so updates no longer trigger repeated
+  hook review and reapproval prompts. Moved Claude Code's hook manifest from
+  root `hooks/hooks.json` to `hooks/claude-hooks.json`, registered it via the
+  `hooks` field in `.claude-plugin/plugin.json`, and left
+  `.codex-plugin/plugin.json` with zero bundled hooks.
+
+### Documentation
+
+- Documented Codex `/hooks` recovery steps in `docs/PLUGIN-UPDATES.md` and
+  `orchestrate.sh doctor updates` for users upgrading from v11.33.3 or earlier
+  or running local Codex hooks.
+  ([#1606](https://github.com/nyldn/claude-octopus/pull/1606))
+
+## [11.33.3] - 2026-12-10
+
+### Fixed
+
+- Factory rejects saved specifications containing NUL bytes before requesting
+  provider work, so the specification is never silently shortened.
+  ([#1598](https://github.com/nyldn/claude-octopus/pull/1598))
+- Factory stops before a retry if the saved specification is missing or
+  differs from the original snapshot. The previous attempt's evidence
+  remains available for inspection.
+  ([#1593](https://github.com/nyldn/claude-octopus/pull/1593))
+- Before quality scoring, scenario generation, and the first implementation,
+  Factory stops if the saved specification is missing or differs from the
+  original snapshot.
+  ([#1601](https://github.com/nyldn/claude-octopus/pull/1601))
+
+These fixes address part of [#1304](https://github.com/nyldn/claude-octopus/issues/1304).
+
 ## [11.33.2] - 2026-12-09
 
 ### Fixed

@@ -39,6 +39,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       full_unit: ${{ steps.classify.outputs.full_unit }}
+      changed_plan: ${{ steps.classify.outputs.changed_plan }}
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -52,25 +53,39 @@ jobs:
           # runs always prove the complete unit inventory on the tested commit.
           if [[ "${{ github.event_name }}" != "pull_request" ]]; then
             echo "full_unit=true" >> "$GITHUB_OUTPUT"
+            echo "changed_plan=" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           base="${{ github.event.pull_request.base.sha }}"
-          head="${{ github.event.pull_request.head.sha }}"
-          changed="$(git diff --name-only "$base" "$head")"
+          # Derive the plan from the exact tree CI tests (checkout HEAD). On the
+          # default PR merge commit (refs/pull/N/merge), HEAD^1 is the target
+          # branch tip merged with the PR, so target-branch renames that moved a
+          # PR-edited path appear in HEAD^1..HEAD. Fall back to full if diffing
+          # fails or yields no paths.
+          if git rev-parse --verify --quiet HEAD^2 >/dev/null 2>&1; then
+            changed="$(git diff --name-only HEAD^1 HEAD 2>/dev/null || true)"
+          else
+            changed="$(git diff --name-only "$base" HEAD 2>/dev/null || true)"
+          fi
           if [[ -z "$changed" ]]; then
             echo "full_unit=true" >> "$GITHUB_OUTPUT"
+            echo "changed_plan=" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           selector_args=()
           while IFS= read -r file; do
             selector_args+=(--changed "$file")
           done <<< "$changed"
-          selection="$(./scripts/ci-changed.sh --list --unit-only --skip-smoke "${selector_args[@]}")"
+          plan_file="$(mktemp "${RUNNER_TEMP:-/tmp}/changed-scope-plan.XXXXXX")"
+          trap 'rm -f "$plan_file"' EXIT
+          selection="$(./scripts/ci-changed.sh --list --unit-only --skip-smoke --skip-sync-check --write-plan "$plan_file" "${selector_args[@]}")"
           printf '%s\n' "$selection"
-          if grep -qx 'Mode: focused' <<< "$selection"; then
+          if grep -qx 'Mode: focused' <<< "$selection" && [[ -s "$plan_file" ]]; then
             echo "full_unit=false" >> "$GITHUB_OUTPUT"
+            printf 'changed_plan=%s\n' "$(cat "$plan_file")" >> "$GITHUB_OUTPUT"
           else
             echo "full_unit=true" >> "$GITHUB_OUTPUT"
+            echo "changed_plan=" >> "$GITHUB_OUTPUT"
           fi
 
   vendor-freshness:
@@ -98,8 +113,10 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v7
 
-      - name: Verify Codex skills are up to date
-        run: ./scripts/build-codex-skills.sh --check
+      - name: Verify Codex and portable skills are up to date
+        run: |
+          ./scripts/build-codex-skills.sh --check
+          ./scripts/build-codex-skills.sh --target portable --check
 
       - name: Check for GNU-only sed patterns
         run: |
@@ -214,10 +231,25 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Verify archive prerequisites
+        run: |
+          missing=""
+          for tool in npm jq tar python3; do
+            if ! command -v "$tool" >/dev/null 2>&1; then
+              missing="${missing:+$missing, }$tool"
+            fi
+          done
+          if [[ -n "$missing" ]]; then
+            echo "::error::Hosted smoke requires archive validation tools: $missing"
+            exit 1
+          fi
+
       - name: Verify generated artifacts
         run: make sync-check
 
       - name: Run smoke tests
+        env:
+          OCTOPUS_REQUIRE_ARCHIVE_TOOLS: "1"
         run: make test-smoke
 
       - name: Upload logs on failure
@@ -244,16 +276,45 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
+
+      - name: Stage changed-scope plan
+        env:
+          CHANGED_SCOPE_PLAN: ${{ needs.classify-changes.outputs.changed_plan }}
+        run: |
+          [[ -n "$CHANGED_SCOPE_PLAN" ]] || { echo "ERROR: missing changed-scope plan from classify-changes" >&2; exit 2; }
+          printf '%s\n' "$CHANGED_SCOPE_PLAN" > "$RUNNER_TEMP/changed-scope-plan.json"
 
       - name: Install adapter test dependencies
-        run: make test-deps
+        run: |
+          rc=0
+          python3 -I -S - "$RUNNER_TEMP/changed-scope-plan.json" <<'PY' || rc=$?
+          import json
+          import sys
+
+          with open(sys.argv[1], encoding="utf-8") as fh:
+              plan = json.load(fh)
+          if not isinstance(plan, dict):
+              sys.stderr.write("ERROR: changed-scope plan must be a JSON object\n")
+              sys.exit(2)
+          mode = plan.get("mode")
+          suites = plan.get("suites")
+          if mode == "full":
+              sys.exit(0)
+          if mode == "focused" and isinstance(suites, list) and suites and all(isinstance(s, str) for s in suites):
+              sys.exit(0 if "tests/unit/test-mcp-server.sh" in suites else 10)
+          sys.stderr.write(f"ERROR: invalid changed-scope plan for dependency check: mode={mode!r}\n")
+          sys.exit(2)
+          PY
+          if [[ "$rc" -eq 0 ]]; then
+            make test-deps
+          elif [[ "$rc" -eq 10 ]]; then
+            echo "Skipping adapter test dependencies (tests/unit/test-mcp-server.sh not in plan)."
+          else
+            exit "$rc"
+          fi
 
       - name: Run changed-surface unit tests
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: python3 tests/helpers/run-ci-step.py --timeout=1200 --log "$RUNNER_TEMP/octopus-ci-output/unit.log" -- ./scripts/ci-changed.sh --base "$BASE_SHA" --unit-only --skip-smoke --committed-only
+        run: python3 tests/helpers/run-ci-step.py --timeout=1200 --log "$RUNNER_TEMP/octopus-ci-output/unit.log" -- ./scripts/ci-changed.sh --execute-plan "$RUNNER_TEMP/changed-scope-plan.json" --unit-only --skip-smoke --skip-sync-check
 
       - name: Upload logs on failure
         if: failure() || cancelled()
@@ -268,10 +329,11 @@ jobs:
   unit-full:
     name: Unit Tests (full, ${{ matrix.os }}, shard ${{ matrix.shard_index }})
     runs-on: ${{ matrix.os }}
-    # Run every unit suite once per OS. Weighted shards shorten the longest
-    # lane without dropping slow lifecycle contracts or duplicating council.
-    # Six macOS lanes leave room for observed suite durations within the
-    # 1200-second step budget. Linux retains four lanes.
+    # Run every unit suite once per OS. Weighted shards with bounded --jobs=2
+    # concurrency (keeping tests/serial-only-suites.txt non-overlapping) shorten
+    # the longest lane without dropping slow lifecycle contracts or duplicating
+    # council. Six macOS lanes and four Linux lanes keep every shard well inside
+    # the 1200-second step budget.
     timeout-minutes: 30
     needs: [classify-changes, smoke, portability-lint]
     if: github.event_name != 'pull_request' || needs.classify-changes.outputs.full_unit == 'true'
@@ -315,13 +377,26 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Install adapter test dependencies
-        run: make test-deps
+        env:
+          SHARD_INDEX: ${{ matrix.shard_index }}
+          SHARD_COUNT: ${{ matrix.shard_count }}
+        run: |
+          shard_list="$(./tests/run-all.sh unit --shard-index="$SHARD_INDEX" --shard-count="$SHARD_COUNT" --list)"
+          if ! grep -q '^  - unit/' <<< "$shard_list"; then
+            echo "::error::unit shard --list returned no unit suite entries for shard ${SHARD_INDEX}/${SHARD_COUNT}" >&2
+            exit 1
+          fi
+          if grep -Fqx '  - unit/test-mcp-server.sh' <<< "$shard_list"; then
+            make test-deps
+          else
+            echo "Skipping adapter test dependencies (unit/test-mcp-server.sh not in shard ${SHARD_INDEX}/${SHARD_COUNT})."
+          fi
 
       - name: Run full unit shard
         env:
           SHARD_INDEX: ${{ matrix.shard_index }}
           SHARD_COUNT: ${{ matrix.shard_count }}
-        run: python3 tests/helpers/run-ci-step.py --timeout=1200 --log "$RUNNER_TEMP/octopus-ci-output/unit.log" -- ./tests/run-all.sh unit --shard-index="$SHARD_INDEX" --shard-count="$SHARD_COUNT"
+        run: python3 tests/helpers/run-ci-step.py --timeout=1200 --log "$RUNNER_TEMP/octopus-ci-output/unit.log" -- ./tests/run-all.sh unit --jobs=2 --shard-index="$SHARD_INDEX" --shard-count="$SHARD_COUNT"
 
       - name: Upload test results
         if: always()
@@ -362,7 +437,17 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Install adapter test dependencies
-        run: make test-deps
+        run: |
+          suite_list="$(./tests/run-all.sh symlink-sensitive --list)"
+          if ! grep -q '^  - ' <<< "$suite_list"; then
+            echo "::error::symlink-sensitive --list returned no suite entries" >&2
+            exit 1
+          fi
+          if grep -Fqx '  - unit/test-mcp-server.sh' <<< "$suite_list"; then
+            make test-deps
+          else
+            echo "Skipping adapter test dependencies (unit/test-mcp-server.sh not in symlink-sensitive)."
+          fi
 
       - name: Run the proportional unit gate through a symlinked path
         run: |

@@ -13,8 +13,8 @@ Every AI model has blind spots. Claude Octopus supports twelve external provider
 <p align="center">
   <a href="https://claude.ai"><img src="https://img.shields.io/badge/Claude-Built_with_AI-c96442?logo=data:image/svg%2bxml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI+PHBhdGggZmlsbD0iI2ZmZiIgZD0iTTEyIDJhMTAgMTAgMCAxIDAgMCAyMCAxMCAxMCAwIDAgMCAwLTIwbTAgMS44YTEuMiAxLjIgMCAwIDEgLjg1LjM1bDEuNSA0LjVhLjYuNiAwIDAgMCAuMzUuMzVsNC41IDEuNWExLjIgMS4yIDAgMCAxIDAgMi4yN2wtNC41IDEuNWEuNi42IDAgMCAwLS4zNS4zNWwtMS41IDQuNWExLjIgMS4yIDAgMCAxLTIuMjcgMGwtMS41LTQuNWEuNi42IDAgMCAwLS4zNS0uMzVsLTQuNS0xLjVhMS4yIDEuMiAwIDAgMSAwLTIuMjdsNC41LTEuNWEuNi42IDAgMCAwIC4zNS0uMzVsMS41LTQuNUExLjIgMS4yIDAgMCAxIDEyIDMuOCIvPjwvc3ZnPg==&labelColor=333" alt="Built with Claude"></a>
   <a href="https://github.com/nyldn/claude-octopus/actions/workflows/test.yml"><img src="https://github.com/nyldn/claude-octopus/actions/workflows/test.yml/badge.svg" alt="Tests"></a>
-  <img src="https://img.shields.io/badge/Version-11.33.2-blue" alt="Version 11.33.2">
-  <img src="https://img.shields.io/badge/Claude_Code-v2.1.14+_required-blueviolet" alt="Requires Claude Code v2.1.14+">
+  <img src="https://img.shields.io/badge/Version-11.36.0-blue" alt="Version 11.36.0">
+  <img src="https://img.shields.io/badge/Claude_Code-v2.1.346+_required-blueviolet" alt="Requires Claude Code v2.1.346+">
   <img src="https://img.shields.io/badge/License-MIT-green" alt="MIT License">
 </p>
 
@@ -35,6 +35,16 @@ Every AI model has blind spots. Claude Octopus supports twelve external provider
 ---
 
 ## What's New
+
+The Codex plugin now ships with zero bundled hooks, so plugin updates no longer
+trigger Codex hook review and reapproval prompts. Claude Code loads lifecycle
+hooks explicitly from `hooks/claude-hooks.json`, and `doctor updates` documents
+recovery steps for legacy or user-configured local Codex hooks.
+
+Factory rejects specifications containing NUL bytes before contacting a
+provider. It checks the saved copy before quality scoring, scenario generation,
+the first implementation, and retries. A missing or changed copy stops Factory
+before it starts one of those steps.
 
 Factory now shows its cost prompt before sending the specification to a provider.
 Runs without a terminal on stdin and runs using `--ci` skip the prompt.
@@ -147,8 +157,15 @@ Design Shotgun counts usable directions. Start Resume from any subdirectory
 of a checkout to recover the handoff, spec and plan saved for that project.
 Factory checks scenario headings, includes the visible scenarios when building
 the initial implementation prompt, and requires a complete specification
-scorecard. Each run uses its saved specification, and the evaluator returns a
-verdict for every scenario in a multi-scenario holdout.
+scorecard. Factory checks maturity against the saved specification, verifies
+the saved scenario list before splitting it, and stops if satisfaction
+scoring receives a truncated response. When evaluating multiple scenarios,
+Factory assigns each verdict to the latest `### Scenario N` reply heading
+that starts at the beginning of its line. The match ignores letter case.
+Indented headings and headings such as `## Notes` leave that assignment in
+place. A single-scenario holdout also accepts an unheaded verdict or a score alone.
+Factory checks the original blind holdout before each evaluation and
+validates the satisfaction scorecard before publishing its report.
 When you ask to proceed to the next task, Task Management refreshes
 the queue, checks dependencies, and starts work only after confirming the
 task's status. Define checks its validated report before recording completion.
@@ -167,7 +184,7 @@ Workflow state updates preserve the saved state and backup when a phase or
 provider counter cannot be incremented.
 
 <!-- BEGIN CURRENT RELEASE -->
-> 🆕 **v11.33.2 — Factory moves the cost prompt before scoring, preserves scores if holdout archiving fails, and honors high holdout ratios.**
+> 🆕 **v11.36.0 — Native Claude Code userConfig with keychain secrets, read-only Mod status band, JSON-safe statusline migration, Cursor and Factory Droid portable packaging, and 2026-12-14 model catalog refresh.**
 >
 > **Default roster:** Claude Opus 5.5 leads architecture, planning, security reasoning, and final judgment; GPT-6.2 Sol is the independent implementation/review peer; Claude Sonnet 5.5 is the standard Claude seat; Fable 5.1 remains an opt-in judgment escalation. Existing model pins and provider configuration still win, except for the saved Codex model migration that `/octo:model-config` describes; it also lists the settings and files you must update yourself. See [the routing strategy](docs/MODEL-ROUTING-STRATEGY.md).
 <!-- END CURRENT RELEASE -->
@@ -190,7 +207,7 @@ provider counter cannot be incremented.
 
 | Version | Best Features |
 |---------|--------------|
-| **v11.33.2** (new) | Factory moves the cost prompt before scoring, preserves scores if holdout archiving fails, and honors high holdout ratios. |
+| **v11.36.0** (new) | Native Claude Code userConfig with keychain secrets, read-only Mod status band, JSON-safe statusline migration, Cursor and Factory Droid portable packaging, and 2026-12-14 model catalog refresh. |
 | **v9.50** | **Claude Code 2026 compatibility layer** — routines manifest (schedule + GitHub-event automations), SubagentStop quality/cost gate, `/octo:usage` cost attribution, `worktree.bgIsolation` opt-out, Claude Agent SDK seat (introduced with Opus 4.8 and now following the current Opus 5 default), starter skills pack, `/plugin browse` manifest with projected context cost. |
 | **v9.41** | **`/octo:council`** promoted to first-class workflow — structured multi-LLM deliberation with goal modes, adversarial/red-team styles, benchmark-aware persona routing, quorum and critical-veto gates, budget preflight, and gated worktree handoff for approved implementation plans. |
 | **v9** | Up to 10 external provider integrations (Codex, Antigravity CLI, Copilot, Qwen, Ollama, Perplexity, OpenRouter, OrcaRouter, OpenCode, and Grok) alongside the Claude Code host. Structured provider debates and configurable multi-LLM councils. Explicit-only activation by default, with an optional smart router. Agent summary tables show which providers actually contributed. Provider-aware prompt preflight prevents silent oversize failures. Research breadth modes fan out light, standard, or exhaustive investigations. Setup aliases and fuzzy `/octo:*` corrections reduce command friction. Opt-in discipline gates and token compression. Two-stage review. Circuit breakers with automatic provider recovery inside active workflows. Cursor + OpenCode + Codex cross-compatibility. `bin/octopus` CLI. 182 Claude Code capability flags through v2.1.219, including Opus 5, Sonnet 5, and dynamic workflow awareness. |
@@ -314,7 +331,7 @@ lifecycle hooks.
 See [installation health](docs/INSTALLATION-HEALTH.md) for exit codes and stored
 state.
 
-Claude Code **v2.1.14+** is the minimum supported runtime. Newer Claude Code releases unlock additional Octopus diagnostics and release checks automatically; the current plugin tracks 185 Claude Code capability flags through **Claude Code v2.1.284**.
+Claude Code **v2.1.346+** is the minimum supported runtime. Newer Claude Code releases unlock additional Octopus diagnostics and release checks automatically; the current plugin tracks 185 Claude Code capability flags through **Claude Code v2.1.284**.
 
 <details>
 <summary>Install for Codex CLI</summary>
@@ -420,21 +437,58 @@ See [docs/IDE-INTEGRATION.md](docs/IDE-INTEGRATION.md) for the full guide includ
 
 ```bash
 git clone --depth 1 https://github.com/nyldn/claude-octopus.git ~/.opencode/claude-octopus
-mkdir -p ~/.agents/skills
-ln -s ~/.opencode/claude-octopus/skills ~/.agents/skills/claude-octopus
+~/.opencode/claude-octopus/bin/octopus adapt opencode --user   # or --project
+~/.opencode/claude-octopus/bin/octopus doctor --host opencode
+# For Kilo:
+# ~/.opencode/claude-octopus/bin/octopus adapt kilo --user
+# ~/.opencode/claude-octopus/bin/octopus doctor --host kilo
 ```
+
+See [.opencode/INSTALL.md](.opencode/INSTALL.md) for dry runs, project scope, and Kilo.
+</details>
+
+<details>
+<summary>Install rules for Windsurf, Cline, Antigravity, Goose, Kiro, Zed, Amp, Junie, or Jules</summary>
+
+Use `bin/octopus` from a Claude Octopus checkout to add instructions to the host's
+rule file. The [rule-file setup guide](docs/PLUGIN-COMPATIBILITY.md#rule-file-hosts)
+shows how to clone Octopus, preview a rule file, and check the result.
 </details>
 
 <details>
 <summary>Other install methods (Claude Code)</summary>
 
 **From the Claude Code UI:** Type `/plugin` in a session → **Marketplace** tab → install **octo**.
+</details>
 
-**Factory AI (Droid):**
-```bash
-droid plugin marketplace add https://github.com/nyldn/claude-octopus.git
-droid plugin install octo@nyldn-plugins
-```
+<details>
+<summary>Install for Factory AI (Droid)</summary>
+
+The Droid plugin is a lightweight hook-free adapter (`adapters/factory/`:
+portable skills, `/octo-*` commands, and `octo-*` droids), like the Gemini and
+Devin adapters. It ships no `scripts/`, so it needs a local Octopus runtime.
+
+1. Install the local Octopus runtime. Skip this step only when Droid can already
+   discover a runtime: `OCTOPUS_PLUGIN_ROOT` is set, `octopus` is on `PATH`,
+   `~/.claude-octopus/plugin` exists, or Claude Code installed Octopus in its
+   plugin cache. For a checkout in a custom location, such as OpenCode's
+   `~/.opencode/claude-octopus`, export `OCTOPUS_PLUGIN_ROOT` to that checkout
+   (for example `export OCTOPUS_PLUGIN_ROOT="$HOME/.opencode/claude-octopus"`).
+
+   ```bash
+   git clone https://github.com/nyldn/claude-octopus.git ~/.claude-octopus/plugin
+   ```
+
+2. Add the marketplace and install the hook-free Droid plugin:
+
+   ```bash
+   droid plugin marketplace add https://github.com/nyldn/claude-octopus.git
+   # The marketplace registers under the repository name; if you pinned or
+   # aliased it, `droid plugin marketplace list` prints the registered name.
+   droid plugin install claude-octopus@claude-octopus
+   ```
+
+Then run `/octo-setup` in Droid. See the [Factory Droid package index](adapters/factory/README.md) for the packaged commands, skills, droids, and CLI reference.
 </details>
 
 <details>
@@ -490,6 +544,48 @@ export CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY=1
 ```
 
 Claude Code v2.1.129+ also supports `skillOverrides` in Claude settings. Use it to keep rarely used Octopus skills installable while reducing context load, for example by setting niche skills to `name-only` or `user-invocable-only`.
+</details>
+
+<details>
+<summary>Claude Code native userConfig, status band, and statusline migration</summary>
+
+On Claude Code `v2.1.346+`, Octopus declares native `userConfig` fields in `.claude-plugin/plugin.json`: eight non-sensitive options (`autonomy`, `cost_mode`, `providers`, `max_cost_usd`, `hook_profile`, `telemetry`, `webhook_url`, `band_enabled`) plus keychain-backed `webhook_token` (`sensitive: true`).
+
+Non-sensitive options resolve in five tiers: `env > CLAUDE_PLUGIN_OPTION_* > SessionStart snapshot (plugin data / HOME mirror in Claude Code) > ~/.claude-octopus/user-config.json > default`. The sensitive `webhook_token` is never written to SessionStart snapshots or `CLAUDE_ENV_FILE`; `OCTOPUS_WEBHOOK_TOKEN` pairs only with `OCTOPUS_WEBHOOK_URL`, `CLAUDE_PLUGIN_OPTION_WEBHOOK_TOKEN` pairs only with `CLAUDE_PLUGIN_OPTION_WEBHOOK_URL`, and `curl` receives the Authorization header over stdin so tokens stay out of argv.
+
+A read-only Mod status band (`hooks/claude-band.json`, `hooks/band/register.tsx`) renders active phase, provider health, live spend and budget status, and quick actions from cached state via `octopus band-state --json` without running live probes per render.
+
+Terminal CLI prerequisites: `octopus statusline` and `octopus band-state` require Node.js (`>=20`) on `PATH`. After a Claude Code marketplace install, start one Claude Code session so the stable `~/.claude-octopus/plugin` link exists, then invoke `~/.claude-octopus/plugin/bin/octopus` directly, add `~/.claude-octopus/plugin/bin` to your shell `PATH`, or use `./bin/octopus` from a local checkout:
+
+```bash
+export PATH="$HOME/.claude-octopus/plugin/bin:$PATH"
+```
+
+To update an existing `settings.json` `statusLine` entry (run while Claude Code is not editing `settings.json`), choose one path:
+
+Migrate to the native Mod status band (requires Claude Code `v2.1.346+` with Node.js `>=20` available in Claude Code's hook environment and `band_enabled` enabled, the default `true`, not `false` in plugin options or `OCTOPUS_BAND_ENABLED=false`; confirm the native band renders in Claude Code before running `--apply`, which backs up `settings.json` and removes the legacy `statusLine` entry):
+
+```bash
+octopus statusline migrate --dry-run
+octopus statusline migrate --apply
+```
+
+Or keep the legacy shell statusline and repair a stale versioned plugin cache path (installs or refreshes the v2 `~/.claude-octopus/statusline.sh` resolver first). Install the plugin in Claude Code and start one Claude Code session first so both a cached plugin version and `~/.claude-octopus/plugin` exist (or run `./bin/octopus repair --apply` from a local checkout), and ensure Node.js (`>=20`) is on `PATH` so `install-statusline` repairs stale `settings.json` paths instead of only warning:
+
+```bash
+~/.claude-octopus/plugin/scripts/install-deps.sh install-statusline
+# Or, when `octopus` is on PATH:
+"$(octopus root)/scripts/install-deps.sh" install-statusline
+# Or, after the v2 resolver is installed, preview or apply standalone:
+octopus statusline migrate --mode legacy --dry-run
+octopus statusline migrate --mode legacy --apply
+```
+
+Inspect cached band state at any time (with `octopus` on `PATH`, or via `~/.claude-octopus/plugin/bin/octopus`):
+
+```bash
+octopus band-state --json
+```
 </details>
 
 ---
@@ -837,7 +933,7 @@ The effective preflight budget is capped by the summarizer provider input ceilin
 
 ## Trust, Safety, and Limits
 
-**Command namespace** — Slash commands are namespaced under `/octo:*` and the `octo` natural-language prefix routes through the plugin's intent detection. Lifecycle hooks (session start/end, prompt submit, tool use, compaction, plan mode, worktrees, task lifecycle, idle, config change, permission events) also attach to Claude Code so multi-provider routing, freeze/discipline modes, and the work-queue watcher can function. See `hooks/hooks.json` for the full list. Uninstall removes every hook.
+**Command namespace** — Slash commands are namespaced under `/octo:*` and the `octo` natural-language prefix routes through the plugin's intent detection. Lifecycle hooks (session start/end, prompt submit, tool use, compaction, plan mode, worktrees, task lifecycle, idle, config change, permission events) also attach to Claude Code so multi-provider routing, freeze/discipline modes, and the work-queue watcher can function. See `hooks/claude-hooks.json` for the full list. Uninstall removes every hook.
 
 **Data locations** — Results in `~/.claude-octopus/results/`, logs in `~/.claude-octopus/logs/`, project state in `.octo/`. Nothing hidden.
 

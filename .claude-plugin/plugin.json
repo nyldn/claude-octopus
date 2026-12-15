@@ -1,7 +1,7 @@
 {
   "name": "octo",
-  "version": "11.33.2",
-  "description": "v11.33.2 \u2014 Factory moves the cost prompt before scoring, preserves scores if holdout archiving fails, and honors high holdout ratios. Run /octo:setup.",
+  "version": "11.36.0",
+  "description": "v11.36.0 - Native Claude Code userConfig with keychain secrets, read-only Mod status band, JSON-safe statusline migration, Cursor and Factory Droid portable packaging, and 2026-12-14 model catalog refresh. Run /octo:setup.",
   "author": {
     "name": "nyldn",
     "url": "https://github.com/nyldn"
@@ -23,6 +23,11 @@
     "code-review",
     "automation"
   ],
+  "hooks": [
+    "./hooks/claude-hooks.json",
+    "./hooks/claude-band.json"
+  ],
+  "types": "./hooks/band/types.d.ts",
   "skills": [
     "./skills/flow-define",
     "./skills/flow-deliver",
@@ -146,5 +151,77 @@
     "./commands/usage.md",
     "./commands/whats-new.md",
     "./commands/guide.md"
-  ]
+  ],
+  "userConfig": {
+    "autonomy": {
+      "type": "string",
+      "title": "Autonomy",
+      "description": "Choose when workflows ask for approval.",
+      "default": "semi-autonomous",
+      "options": [
+        "supervised",
+        "semi-autonomous",
+        "autonomous"
+      ]
+    },
+    "cost_mode": {
+      "type": "string",
+      "title": "Cost mode",
+      "description": "Choose the model routing budget.",
+      "default": "standard",
+      "options": [
+        "budget",
+        "standard",
+        "premium"
+      ]
+    },
+    "providers": {
+      "type": "string",
+      "title": "Allowed providers",
+      "description": "Separate provider names with commas or spaces. Leave empty to use legacy config or allow all detected providers.",
+      "default": ""
+    },
+    "max_cost_usd": {
+      "type": "number",
+      "title": "Routing cost ceiling (USD)",
+      "description": "Set a USD cost ceiling for frontier routing and the opt-in budget gate hook. Zero disables the limit.",
+      "default": 0,
+      "min": 0
+    },
+    "hook_profile": {
+      "type": "string",
+      "title": "Hook profile",
+      "description": "Choose which optional workflow hooks can run.",
+      "default": "core",
+      "options": [
+        "core",
+        "orchestration",
+        "full"
+      ]
+    },
+    "telemetry": {
+      "type": "boolean",
+      "title": "Telemetry",
+      "description": "Send workflow events through the shell telemetry webhook hook (does not control separately installed native HTTP hooks).",
+      "default": false
+    },
+    "webhook_url": {
+      "type": "string",
+      "title": "Webhook URL",
+      "description": "HTTPS endpoint for workflow events. Leave empty to use legacy config or skip delivery.",
+      "default": ""
+    },
+    "webhook_token": {
+      "type": "string",
+      "title": "Webhook bearer token",
+      "description": "Authenticate workflow events sent to the configured webhook.",
+      "sensitive": true
+    },
+    "band_enabled": {
+      "type": "boolean",
+      "title": "Enable Band",
+      "description": "Enable the Band integration.",
+      "default": true
+    }
+  }
 }

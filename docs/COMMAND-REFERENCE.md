@@ -189,6 +189,31 @@ loads it as a source; ordinary natural-language prompts do not activate them.
 
 ---
 
+## Command and Skill Tiers
+
+Two configuration files organize commands and skills into tiers. Every registered command and skill keeps working; tiers govern guide visibility and deprecation schedules.
+
+**Command tiers** (`config/command-compatibility.json`, schema 2):
+
+| Tier | Count | Meaning |
+|------|-------|---------|
+| Core | 12 | Main workflows such as `/octo:auto`, `/octo:review`, and `/octo:setup` |
+| Supported | 19 | Maintained task commands such as `/octo:debate` and `/octo:prd` |
+| Advanced | 18 | Power-user and session controls such as `/octo:loop` and `/octo:careful` |
+| Deprecated | 7 | Still run, show a replacement notice, and are scheduled for removal in `v11.36.0` |
+
+**Skill tiers** (`config/skill-tiers.json`, schema 1):
+
+| Tier | Count | Meaning |
+|------|-------|---------|
+| Public | 12 | Standalone skills shown by `octopus guide --skills` |
+| Backing | 27 | Skills that implement an `/octo:*` command; the file maps each one to its command |
+| Internal | 25 | Helper skills used inside workflows; hidden from `octopus guide --skills` while remaining registered for workflows, explicit invocation, `octopus guide --all-skills`, and MCP `octopus_list_skills` |
+
+Run `octopus guide --skills` to list public skills, or `octopus guide --all-skills --json` to list every registered skill with its tier and backing command. `scripts/validate-plugin-assembly.py` checks that the skill tiers cover every registered skill exactly once.
+
+---
+
 ## Smart Router
 
 ### `/octo:auto`
@@ -847,7 +872,9 @@ Write an AI-optimized PRD using multi-AI orchestration and 100-point scoring fra
 
 **What it does:**
 1. Clarification phase — target users, core problem, success criteria, constraints
-2. Quick research (2 web searches max)
+2. Runs research with available Codex and Antigravity CLIs in temporary workspaces.
+   Antigravity research requires CLI 1.1.12 or later. If neither seat returns
+   evidence, the command falls back to at most two web searches.
 3. Generates structured PRD with sequential phases, explicit non-goals, FR codes, P0/P1/P2 priorities
 4. Scores against 100-point AI-optimization framework
 5. Saves to file
@@ -1085,7 +1112,8 @@ Each Factory invocation writes its evidence to a separate run directory.
 The command and skill show the report and scores from that invocation. Factory
 stops before parsing the spec if it cannot create the directory. It records
 startup evidence before scoring and stops if it cannot write that evidence.
-Scoring, scenario generation and implementation use the saved specification.
+The maturity check, scoring, scenario generation and implementation use the
+saved specification.
 Edits to the original file take effect on the next run.
 Factory stops before contacting providers if the saved specification contains
 reserved dispatch markers.
@@ -1094,7 +1122,8 @@ request. Declining stops the run before specification scoring. Factory skips
 the prompt when stdin is not a terminal or when you pass `--ci`.
 Scenario generation sends the complete saved specification to each provider
 that can fit its prompt. If no provider can generate scenarios, Factory stops
-before implementation.
+before implementation. It also stops before splitting the scenarios if the
+saved list is missing or differs from what generation returned.
 Satisfaction scoring requires the complete saved specification, including on
 retries. It stops if the specification is missing, unreadable, blank or contains
 reserved dispatch markers. It skips evaluators that cannot fit the full prompt
@@ -1108,15 +1137,21 @@ scorecards and stops if it cannot save a valid scorecard.
 Factory requires at least two structured scenarios with usable bodies before
 implementation, including an independent holdout. Factory rounds the configured
 holdout ratio and keeps at least one scenario in each group. A holdout ratio of
-95% on five scenarios holds out four. Use headings such as
+95% on five scenarios holds out four. The Factory report records the requested
+ratio. The scenario files record the resulting counts. Use headings such as
 `### Scenario 1: example`. Factory stops before writing either scenario split
 or starting implementation if a heading lacks a valid numeric ID. A scenario
 heading starts at the beginning of a line with exactly three hashes and one
 space before `Scenario`. Factory also rejects level-two scenario headings.
-Factory includes the full visible scenario split when building the initial
-implementation prompt. It stops before implementation dispatch if the visible
-split exceeds 8,000 characters. The Embrace prompt contains the complete
-saved specification and the visible scenarios. Factory retries after a `FAIL`
+Factory skips scenario generator responses that exceed the output cap.
+It stops before implementation if no provider returns a complete scenario list.
+Before splitting, Factory checks that the saved scenario list matches the
+generated scenarios. It stops before implementation if that list is missing or
+has changed. The initial Embrace prompt includes the complete saved
+specification and the full visible scenario split. Before implementation,
+Factory checks that both saved splits match what the splitter produced. It
+stops if either split is missing or changed, or if the visible split exceeds
+8,000 characters. Factory retries after a `FAIL`
 verdict on the weighted satisfaction score, within the configured retry limit.
 The retry passes the complete specification and an excerpt from the holdout
 results into Embrace. For both runs, the YAML runtime builds implementation
@@ -1125,33 +1160,55 @@ each prepared provider prompt against its context budget and skips that dispatch
 if the prompt is too large.
 Failed providers cannot supply scenario evidence. Implementation, evaluation,
 and evidence-write failures stop the run. Holdouts with multiple scenarios
-require one verdict per scenario. Scenario text can quote the empty-holdout
-diagnostic. A single-scenario holdout can also use a score from 0 to 1. Use
-`### Scenario N: title` to name each held-out scenario once. When a response
-names a scenario, its verdict must follow that heading and precede the next
-heading at the same or higher level, including underlined headings. Fenced
-code examples do not contribute scores or verdicts. Final scoring preserves
-the validated value, including zero.
+require one verdict per scenario. Factory checks the saved holdout against
+the original split before and after each evaluation, including after
+remediation. Use `### Scenario N: title` at the start of a line to name each
+held-out scenario once. When a reply names a scenario, its verdict must
+precede the next heading at the same or higher level, including underlined
+headings. Fenced examples do not contribute scores or verdicts. A
+single-scenario holdout can return one verdict or a score from 0 to 1
+without naming the scenario. Duplicate or unexpected IDs stop scoring.
+If the dispatcher caps an evaluator reply, Factory discards it and tries the
+next evaluator. If all evaluators fail, Factory publishes no new holdout
+result or score.
+Factory averages validated verdicts before weighting the holdout score. Any
+evaluator summary must agree with that average within the rounding tolerance.
 
-Factory checks the saved specification before quality scoring, scenario
+Factory rejects saved specifications that contain NUL bytes before contacting
+a provider. The maturity check uses the saved specification from the current
+run. Factory checks that copy before quality scoring, scenario
 generation, and the first implementation. If the saved copy is missing or
 its contents changed, Factory stops before starting the next phase. The same
 check before a retry keeps the previous attempt's evidence available for inspection.
+Factory also rechecks the saved specification after implementation or
+remediation before dispatching the holdout tests. After each holdout evaluator
+returns, Factory checks the saved specification against the original snapshot.
+A missing or changed copy stops fallback and publication of that attempt's
+result. Any archived evidence from a prior attempt remains available.
+Satisfaction scoring checks the saved copy again and grades the bytes it
+verified. A change during satisfaction evaluation stops scoring before fallback.
+Before writing the report, Factory checks the saved specification again. If it
+changed after scoring, Factory keeps the score and holdout evidence and leaves
+the run incomplete.
 
 Satisfaction scoring requires one value from 0 to 1 for each dimension. Failed or
-empty evaluator calls try the existing fallback; missing, duplicate or malformed
-dimension scores stop completion without a score record. Factory compares the
-recorded weighted score with the target before assigning a verdict. A remediation
-retry invalidates the previous attempt's score before changing or re-evaluating source.
+empty evaluator calls try the existing fallback. Truncated responses and missing,
+duplicate or malformed dimension scores stop the run before it saves a score.
+Factory compares the recorded weighted score with the target before assigning a
+verdict. A remediation retry invalidates the previous attempt's score before
+changing or re-evaluating source.
 Factory keeps the previous holdout response in `holdout-results-before-retry-N.md`.
-The current `holdout-results.md` appears once the retry returns an evaluation.
+Factory writes the current `holdout-results.md` only after it validates the
+evaluation's score and any scenario verdicts. A rejected evaluation is saved in
+`holdout-rejected.md` for diagnosis.
 If the previous holdout response is missing, unreadable, blank, or cannot be
 archived, Factory stops before dispatching a retry and preserves the previous
 attempt's score.
 
-Factory requires the session record for the current run before writing its
-final report. If the report was saved and recording completion fails, the
-report stays in the run folder.
+Factory checks the saved scorecard against the current run's target, holdout
+score, composite score, and verdict. It requires a valid scorecard and the
+current session record before writing the final report. If the report was saved
+and recording completion fails, the report stays in the run folder.
 
 **Cost:** ~20–30 agent calls (~$0.50–2.00). Requires confirmation before starting.
 
@@ -1486,9 +1543,7 @@ Activate destructive command warnings for the current session.
 | Discard changes | `git checkout .`, `git restore .` |
 | Container/cluster | `kubectl delete`, `docker rm -f`, `docker system prune` |
 
-**Denial audit log (v9.21.0+, CC v2.1.89+):**
-
-When careful mode is active and Claude Code's auto-mode denies a command, the denial is logged to `~/.claude-octopus/denied-commands.log` with the tool name and reason. Arguments are never logged for security. The log rotates at 100KB. Disable with `OCTO_CAREFUL_MODE=off`.
+**Kill switch:** Careful mode asks for confirmation before the destructive commands above. Set `OCTO_CAREFUL_MODE=off` to disable these checks.
 
 **Deactivation:** Automatic at session end, or remove the state file manually.
 

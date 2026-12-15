@@ -19,6 +19,7 @@ _quality_lib_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 source "${_quality_lib_dir}/agent-sync.sh" 2>/dev/null || true
 # shellcheck source=scripts/lib/provider-allowlist.sh
 source "${_quality_lib_dir}/provider-allowlist.sh" 2>/dev/null || true
+source "${_quality_lib_dir}/user-config.sh"
 unset _quality_lib_dir
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -191,7 +192,7 @@ SKIP_SMOKE_TEST="${OCTOPUS_SKIP_SMOKE_TEST:-false}"
 # - semi-autonomous: Auto with quality gates (default)
 # - supervised: Human approval required after each phase
 # - loop-until-approved: Retry failed tasks until quality gate passes
-AUTONOMY_MODE="${CLAUDE_OCTOPUS_AUTONOMY:-semi-autonomous}"
+AUTONOMY_MODE="$(octo_user_config_resolve autonomy)"
 QUALITY_THRESHOLD="${CLAUDE_OCTOPUS_QUALITY_THRESHOLD:-75}"
 MAX_QUALITY_RETRIES="${MAX_QUALITY_RETRIES:-${CLAUDE_OCTOPUS_MAX_RETRIES:-3}}"
 LOOP_UNTIL_APPROVED="${LOOP_UNTIL_APPROVED:-false}"

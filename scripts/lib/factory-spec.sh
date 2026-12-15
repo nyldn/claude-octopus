@@ -75,6 +75,32 @@ _factory_spec_dispatch_is_lossless() {
     [[ "$provider_spec" == "$spec_content" ]]
 }
 
+_factory_archive_spec() {
+    local spec_path="$1" archived_spec="$2" spec_tmp
+
+    # Publish the full copy only if the destination is still vacant.
+    if [[ -e "$archived_spec" || -L "$archived_spec" ]] ||
+       ! (
+           trap '' XFSZ
+           spec_tmp=$(mktemp "${archived_spec%/*}/.spec.XXXXXX") || exit 1
+           # Expand before EXIT so Bash 3.2 can clean up after function locals unwind.
+           # shellcheck disable=SC2064
+           trap "rm -f -- $(builtin printf '%q' "$spec_tmp")" EXIT
+           cp -- "$spec_path" "$spec_tmp" || exit 1
+           python3 -I -c 'import os, sys; os.link(sys.argv[1], sys.argv[2], follow_symlinks=False)' \
+               "$spec_tmp" "$archived_spec"
+       ); then
+        log ERROR "Could not save Factory spec to $archived_spec"
+        return 1
+    fi
+
+    # Bash command substitution drops NUL bytes from an otherwise readable file.
+    if ! LC_ALL=C tr -d '\000' < "$archived_spec" | cmp -s -- "$archived_spec" -; then
+        log ERROR "Cannot validate Factory spec as text without NUL bytes: $archived_spec"
+        return 1
+    fi
+}
+
 parse_factory_spec() {
     local spec_path="$1"
     local run_dir="$2"
@@ -84,9 +110,10 @@ parse_factory_spec() {
     local maturity_json_in="${3:-}"
     local holdout_ratio="${4:-${OCTOPUS_FACTORY_HOLDOUT_RATIO:-0.20}}"
     local max_retries="${5:-${OCTOPUS_FACTORY_MAX_RETRIES:-1}}"
+    local archive_ready="${6:-}"
     [[ -n "$maturity_json_in" ]] || maturity_json_in='{}'
 
-    if [[ ! -f "$spec_path" ]]; then
+    if [[ "$archive_ready" != --use-saved-spec && ! -f "$spec_path" ]]; then
         log ERROR "Factory spec not found: $spec_path"
         return 1
     fi
@@ -108,23 +135,16 @@ parse_factory_spec() {
         return 1
     fi
 
-    # The run directory is private and newly allocated. Refuse an occupied
-    # destination so cp cannot put the archived spec inside another directory.
     local archived_spec="$run_dir/spec.md"
-    if [[ -e "$archived_spec" || -L "$archived_spec" ]] ||
-       ! cp -- "$spec_path" "$archived_spec"; then
-        log ERROR "Could not save Factory spec to $archived_spec"
-        return 1
-    fi
-
-    # Bash command substitution drops NUL bytes from an otherwise readable file.
-    if ! LC_ALL=C tr -d '\000' < "$archived_spec" | cmp -s -- "$archived_spec" -; then
-        log ERROR "Cannot validate Factory spec as text without NUL bytes: $archived_spec"
+    if [[ "$archive_ready" != --use-saved-spec ]] &&
+       ! _factory_archive_spec "$spec_path" "$archived_spec"; then
         return 1
     fi
 
     local spec_content
-    spec_content=$(<"$archived_spec") || return 1
+    if [[ ! -f "$archived_spec" ]] || ! spec_content=$(<"$archived_spec"); then
+        return 1
+    fi
     if ! _factory_spec_dispatch_is_lossless "$spec_content"; then
         log ERROR "Cannot run Factory with reserved dispatch markers in the saved specification"
         return 1
@@ -172,20 +192,29 @@ parse_factory_spec() {
 
     log INFO "Factory spec parsed: complexity=$complexity, satisfaction_target=$satisfaction_target, behaviors=$behavior_count"
 
-    # Encode paths and numbers as JSON before reporting the session ready.
-    local started_at
-    if ! started_at=$(date -u +%Y-%m-%dT%H:%M:%SZ) ||
-       ! jq -n \
-           --arg run_id "${run_dir##*/}" --arg spec_path "$spec_path" \
-           --arg satisfaction_target "$satisfaction_target" --arg complexity "$complexity" \
-           --argjson behavior_count "$behavior_count" --arg holdout_ratio "$holdout_ratio" \
-           --arg max_retries "$max_retries" --argjson maturity "$maturity_json_in" \
-           --arg started_at "$started_at" \
-           '{
-               $run_id, $spec_path, satisfaction_target: ($satisfaction_target | tonumber),
-               $complexity, $behavior_count, holdout_ratio: ($holdout_ratio | tonumber),
-               max_retries: ($max_retries | tonumber), $maturity, status: "initialized", $started_at
-           }' > "$run_dir/session.json"; then
+    # Publish only complete session metadata, even if the JSON write is interrupted.
+    local started_at session_tmp
+    if ! (
+        trap '' XFSZ
+        started_at=$(date -u +%Y-%m-%dT%H:%M:%SZ) || exit 1
+        session_tmp=$(mktemp "$run_dir/.session.XXXXXX") || exit 1
+        # Bash 3.2 can drop function locals before running the EXIT trap.
+        # shellcheck disable=SC2064
+        trap "rm -f -- $(builtin printf '%q' "$session_tmp")" EXIT
+        jq -n \
+            --arg run_id "${run_dir##*/}" --arg spec_path "$spec_path" \
+            --arg satisfaction_target "$satisfaction_target" --arg complexity "$complexity" \
+            --argjson behavior_count "$behavior_count" --arg holdout_ratio "$holdout_ratio" \
+            --arg max_retries "$max_retries" --argjson maturity "$maturity_json_in" \
+            --arg started_at "$started_at" \
+            '{
+                $run_id, $spec_path, satisfaction_target: ($satisfaction_target | tonumber),
+                $complexity, $behavior_count, holdout_ratio: ($holdout_ratio | tonumber),
+                max_retries: ($max_retries | tonumber), $maturity, status: "initialized", $started_at
+            }' > "$session_tmp" || exit 1
+        python3 -I -c 'import os, sys; os.replace(sys.argv[1], sys.argv[2])' \
+            "$session_tmp" "$run_dir/session.json"
+    ); then
         log ERROR "Could not save Factory session metadata to $run_dir/session.json"
         return 1
     fi
@@ -196,10 +225,18 @@ parse_factory_spec() {
 generate_factory_scenarios() {
     local spec_path="$1"
     local run_dir="$2"
-
-    [[ -f "$spec_path" ]] || { log ERROR "Spec not found: $spec_path"; return 1; }
     local spec_content
-    spec_content=$(<"$spec_path")
+
+    if [[ $# -ge 3 ]]; then
+        if ! _factory_saved_spec_matches "$spec_path" "$3"; then
+            log ERROR "Cannot generate scenarios without the saved Factory specification matching the original snapshot: $spec_path"
+            return 1
+        fi
+        spec_content="$3"
+    elif [[ ! -f "$spec_path" ]] || ! spec_content=$(<"$spec_path"); then
+        log ERROR "Could not read the specification for scenario generation: $spec_path"
+        return 1
+    fi
 
     log INFO "Generating test scenarios from spec..."
 
@@ -230,9 +267,10 @@ Generate scenarios that are specific enough to evaluate against an implementatio
 
     local scenarios=""
 
-    # Generate scenarios from the complete spec or skip providers that cannot fit it.
+    # Admit only complete scenario sets from providers that can fit the full spec.
     local provider_scenarios
-    provider_scenarios=$(OCTOPUS_OVERSIZE_STRATEGY=fail run_agent_sync "codex" "$scenario_prompt" 120 "qa-engineer" "factory" 2>/dev/null) || provider_scenarios=""
+    provider_scenarios=$(OCTOPUS_OVERSIZE_STRATEGY=fail run_agent_sync \
+        "codex" "$scenario_prompt" 120 "qa-engineer" "factory" "" require-complete 2>/dev/null) || provider_scenarios=""
 
     if [[ "$provider_scenarios" == *[![:space:]]* ]]; then
         scenarios="$provider_scenarios"
@@ -240,7 +278,8 @@ Generate scenarios that are specific enough to evaluate against an implementatio
 
     # Fallback/supplement with second provider
     local supplemental
-    supplemental=$(OCTOPUS_OVERSIZE_STRATEGY=fail run_agent_sync "agy" "$scenario_prompt" 120 "qa-engineer" "factory" 2>/dev/null) || supplemental=""
+    supplemental=$(OCTOPUS_OVERSIZE_STRATEGY=fail run_agent_sync \
+        "agy" "$scenario_prompt" 120 "qa-engineer" "factory" "" require-complete 2>/dev/null) || supplemental=""
 
     if [[ "$supplemental" == *[![:space:]]* && -n "$scenarios" ]]; then
         # Merge unique scenarios from supplemental
@@ -256,7 +295,8 @@ ${supplemental}"
     # Fallback to Claude if both external providers failed
     if [[ -z "$scenarios" ]]; then
         log WARN "External providers unavailable for scenario generation, using Claude"
-        scenarios=$(OCTOPUS_OVERSIZE_STRATEGY=fail run_agent_sync "claude" "$scenario_prompt" "${TIMEOUT:-300}" "qa-engineer" "factory" 2>/dev/null) || scenarios=""
+        scenarios=$(OCTOPUS_OVERSIZE_STRATEGY=fail run_agent_sync \
+            "claude" "$scenario_prompt" "${TIMEOUT:-300}" "qa-engineer" "factory" "" require-complete 2>/dev/null) || scenarios=""
     fi
 
     if [[ "$scenarios" != *[![:space:]]* ]]; then
@@ -272,10 +312,23 @@ ${supplemental}"
         }
         { print }') || return 1
 
-    echo "$scenarios" > "$run_dir/scenarios-all.md" || return 1
+    if ! (
+        local temporary
+        trap '' XFSZ
+        temporary=$(mktemp "$run_dir/.scenarios-all.XXXXXX") || exit 1
+        # Bash 3.2 can drop function locals before running the EXIT trap.
+        # shellcheck disable=SC2064
+        trap "rm -f -- $(builtin printf '%q' "$temporary")" EXIT
+        printf '%s\n' "$scenarios" > "$temporary" || exit 1
+        python3 -I -c 'import os, sys; os.replace(sys.argv[1], sys.argv[2])' \
+            "$temporary" "$run_dir/scenarios-all.md"
+    ); then
+        log ERROR "Could not save generated Factory scenarios in $run_dir"
+        return 1
+    fi
     log INFO "Scenarios generated and saved to $run_dir/scenarios-all.md"
 
-    echo "$scenarios"
+    printf '%s\n' "$scenarios"
 }
 
 # [EXTRACTED to lib/factory.sh]
@@ -356,7 +409,13 @@ score_nlspec_quality() {
     fi
 
     local spec_content
-    if ! spec_content=$(<"$spec_path"); then
+    if [[ $# -ge 3 ]]; then
+        if ! _factory_saved_spec_matches "$spec_path" "$3"; then
+            log ERROR "Cannot score quality without the saved Factory specification matching the original snapshot: $spec_path"
+            return 1
+        fi
+        spec_content="$3"
+    elif ! spec_content=$(cat -- "$spec_path"); then
         log ERROR "Could not read the specification for NQS scoring: $spec_path"
         return 1
     fi
@@ -389,6 +448,10 @@ ${spec_content}
     for provider in claude-sonnet agy; do
         dispatch_status=0
         nqs_result=$(OCTOPUS_OVERSIZE_STRATEGY=fail run_agent_sync "$provider" "$nqs_prompt" 120 "spec-quality-analyst" "factory" 2>/dev/null) || dispatch_status=$?
+        if [[ $# -ge 3 ]] && ! _factory_saved_spec_matches "$spec_path" "$spec_content"; then
+            log ERROR "Cannot finish quality scoring without the saved Factory specification matching the original snapshot: $spec_path"
+            return 1
+        fi
         [[ -z "$nqs_result" ]] || break
     done
 
@@ -411,7 +474,7 @@ ${spec_content}
 
     local score_summary
     score_summary=$(jq -er '[.composite, .verdict] | join("|")' <<< "$scorecard") || return 1
-    if ! printf '%s\n' "$scorecard" > "$output_dir/nqs-scores.json"; then
+    if ! _factory_publish_json "$output_dir/nqs-scores.json" "$scorecard"; then
         log ERROR "Could not save NQS scorecard in $output_dir"
         return 1
     fi
@@ -419,6 +482,19 @@ ${spec_content}
     log INFO "NQS score: $score_summary"
     printf '%s\n' "$score_summary"
 }
+
+_factory_publish_json() (
+    local destination="$1" filename="${1##*/}" payload="$2" temporary
+    # Turn the file-size signal into a write error only in this subshell.
+    trap '' XFSZ
+    temporary=$(mktemp "${destination%/*}/.${filename%.json}.XXXXXX") || exit 1
+    # Bash 3.2 can drop function locals before running the EXIT trap.
+    # shellcheck disable=SC2064
+    trap "rm -f -- $(builtin printf '%q' "$temporary")" EXIT
+    printf '%s\n' "$payload" > "$temporary" || exit 1
+    # Refuse a directory at the destination instead of moving into it.
+    python3 -I -c 'import os, sys; os.replace(sys.argv[1], sys.argv[2])' "$temporary" "$destination"
+)
 
 _factory_satisfaction_dimensions() {
     awk '
@@ -450,6 +526,10 @@ _factory_satisfaction_dimensions() {
     '
 }
 
+_factory_normalize_holdout_score() {
+    awk -v score="$1" 'BEGIN { printf "%.15g", score }'
+}
+
 score_satisfaction() {
     local run_dir="$1"
     local satisfaction_target="$2"
@@ -463,12 +543,21 @@ score_satisfaction() {
         log ERROR "score_satisfaction requires a validated holdout score"
         return 1
     fi
-    holdout_score=$(awk -v score="$holdout_score" 'BEGIN { printf "%.15g", score }') || return 1
+    holdout_score=$(_factory_normalize_holdout_score "$holdout_score") || return 1
 
     local archived_spec="$run_dir/spec.md"
     local spec_content
-    if [[ ! -f "$archived_spec" ]] || ! spec_content=$(<"$archived_spec") ||
-       [[ "$spec_content" != *[![:space:]]* ]]; then
+    if [[ $# -ge 4 ]]; then
+        # Grade the original snapshot after confirming the saved file still matches it.
+        if ! _factory_saved_spec_matches "$archived_spec" "$4"; then
+            log ERROR "Cannot evaluate satisfaction without the saved Factory specification matching the original snapshot: $archived_spec"
+            return 1
+        fi
+        spec_content="$4"
+    elif [[ ! -f "$archived_spec" ]] || ! spec_content=$(<"$archived_spec"); then
+        spec_content=''
+    fi
+    if [[ "$spec_content" != *[![:space:]]* ]]; then
         log ERROR "Cannot evaluate satisfaction without the saved Factory specification: $archived_spec"
         return 1
     fi
@@ -497,10 +586,21 @@ constraint_adherence: X.XX
 quality: X.XX
 justification: <2-3 sentences>"
 
-    local scoring_result="" evaluator
+    local scoring_result="" evaluator evaluator_status
     for evaluator in claude-sonnet claude; do
-        if scoring_result=$(OCTOPUS_OVERSIZE_STRATEGY=fail run_agent_sync "$evaluator" "$scoring_prompt" 120 "evaluator" "factory" 2>/dev/null) &&
-           [[ "$scoring_result" == *[![:space:]]* ]]; then
+        evaluator_status=0
+        scoring_result=$(OCTOPUS_OVERSIZE_STRATEGY=fail run_agent_sync \
+            "$evaluator" "$scoring_prompt" 120 "evaluator" "factory" "" require-complete 2>/dev/null) ||
+            evaluator_status=$?
+        if [[ $# -ge 4 ]] && ! _factory_saved_spec_matches "$archived_spec" "$spec_content"; then
+            log ERROR "Cannot finish satisfaction evaluation without the saved Factory specification matching the original snapshot: $archived_spec"
+            return 1
+        fi
+        if [[ "$evaluator_status" -eq 65 ]]; then
+            log ERROR "Satisfaction evaluation output was truncated"
+            return 1
+        fi
+        if [[ "$evaluator_status" -eq 0 && "$scoring_result" == *[![:space:]]* ]]; then
             break
         fi
         scoring_result=""
@@ -540,24 +640,28 @@ justification: <2-3 sentences>"
     log INFO "Satisfaction score: $composite (target: $satisfaction_target) -> $verdict"
 
     # Write scores JSON
-    cat > "$run_dir/satisfaction-scores.json" << SCOREEOF || return 1
-{
-  "behavior_coverage": $behavior_score,
-  "constraint_adherence": $constraint_score,
-  "holdout_pass_rate": $holdout_score,
-  "quality": $quality_score,
-  "composite": $composite,
-  "satisfaction_target": $satisfaction_target,
-  "verdict": "$verdict",
-  "weights": {
-    "behavior_coverage": 0.40,
-    "constraint_adherence": 0.20,
-    "holdout_pass_rate": 0.25,
-    "quality": 0.15
+    local scored_at scorecard
+    scored_at=$(date -u +%Y-%m-%dT%H:%M:%SZ) || return 1
+    scorecard="{
+  \"behavior_coverage\": $behavior_score,
+  \"constraint_adherence\": $constraint_score,
+  \"holdout_pass_rate\": $holdout_score,
+  \"quality\": $quality_score,
+  \"composite\": $composite,
+  \"satisfaction_target\": $satisfaction_target,
+  \"verdict\": \"$verdict\",
+  \"weights\": {
+    \"behavior_coverage\": 0.40,
+    \"constraint_adherence\": 0.20,
+    \"holdout_pass_rate\": 0.25,
+    \"quality\": 0.15
   },
-  "scored_at": "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-}
-SCOREEOF
+  \"scored_at\": \"$scored_at\"
+}"
+    if ! _factory_publish_json "$run_dir/satisfaction-scores.json" "$scorecard"; then
+        log ERROR "Could not save satisfaction scorecard in $run_dir"
+        return 1
+    fi
 
     echo "$composite|$verdict"
 }
@@ -565,34 +669,48 @@ SCOREEOF
 generate_factory_report() {
     local run_dir="$1"
     local satisfaction_target="$2"
+    local expected_composite="${3:-null}"
+    local expected_verdict="${4:-}"
+    local expected_holdout=null
+    if [[ $# -ge 5 ]]; then
+        expected_holdout=$(_factory_normalize_holdout_score "$5") || return 1
+    fi
 
     log INFO "Generating factory report..."
 
     local run_id
     run_id=$(basename "$run_dir")
 
-    local composite="N/A"
-    local verdict="UNKNOWN"
-    local behavior_score="N/A"
-    local constraint_score="N/A"
-    local holdout_score="N/A"
-    local quality_score="N/A"
-
-    if [[ -f "$run_dir/satisfaction-scores.json" ]] && command -v jq &>/dev/null; then
-        composite=$(jq -r '.composite' "$run_dir/satisfaction-scores.json" 2>/dev/null || echo "N/A")
-        verdict=$(jq -r '.verdict' "$run_dir/satisfaction-scores.json" 2>/dev/null || echo "UNKNOWN")
-        behavior_score=$(jq -r '.behavior_coverage' "$run_dir/satisfaction-scores.json" 2>/dev/null || echo "N/A")
-        constraint_score=$(jq -r '.constraint_adherence' "$run_dir/satisfaction-scores.json" 2>/dev/null || echo "N/A")
-        holdout_score=$(jq -r '.holdout_pass_rate' "$run_dir/satisfaction-scores.json" 2>/dev/null || echo "N/A")
-        quality_score=$(jq -r '.quality' "$run_dir/satisfaction-scores.json" 2>/dev/null || echo "N/A")
+    local score_file="$run_dir/satisfaction-scores.json"
+    local scorecard composite verdict behavior_score constraint_score holdout_score quality_score
+    if [[ ! -f "$score_file" ]] ||
+       ! scorecard=$(jq -ers --argjson target "$satisfaction_target" \
+           --argjson expected_composite "$expected_composite" --arg expected_verdict "$expected_verdict" \
+           --argjson expected_holdout "$expected_holdout" '
+           def valid_score: type == "number" and . >= 0 and . <= 1;
+           if length == 1 and (.[0] | type == "object" and .satisfaction_target == $target
+               and ([.composite, .behavior_coverage, .constraint_adherence, .holdout_pass_rate, .quality]
+                    | all(valid_score))
+               and (.verdict == "PASS" or .verdict == "WARN" or .verdict == "FAIL")
+               and ($expected_composite == null or
+                    (.composite == $expected_composite and .verdict == $expected_verdict))
+               and ($expected_holdout == null or .holdout_pass_rate == $expected_holdout))
+           then .[0] | [.composite, .verdict, .behavior_coverage, .constraint_adherence,
+                       .holdout_pass_rate, .quality] | @tsv
+           else error("expected one complete Factory scorecard")
+           end
+       ' "$score_file"); then
+        log ERROR "Cannot publish a Factory report without valid satisfaction scores for $run_id"
+        return 1
     fi
+    IFS=$'\t' read -r composite verdict behavior_score constraint_score holdout_score quality_score <<< "$scorecard"
 
     local verdict_emoji="❌"
     if [[ "$verdict" == "PASS" ]]; then verdict_emoji="✅"
     elif [[ "$verdict" == "WARN" ]]; then verdict_emoji="⚠️"; fi
 
     local session_file="$run_dir/session.json"
-    local completed_session started_at
+    local completed_session started_at completed_at
     if [[ ! -f "$session_file" ]] ||
        ! completed_session=$(jq -es --arg id "$run_id" --arg v "$verdict" --arg c "$composite" '
            if length == 1 and (.[0] |
@@ -603,17 +721,38 @@ generate_factory_report() {
            else error("expected the initialized Factory session for this run")
            end
        ' "$session_file") ||
-       ! started_at=$(jq -er '.started_at' <<< "$completed_session"); then
+       ! started_at=$(jq -er '.started_at' <<< "$completed_session") ||
+       ! completed_at=$(jq -er '.completed_at' <<< "$completed_session"); then
         log ERROR "Cannot publish a Factory report without valid session metadata for $run_id"
         return 1
     fi
 
-    cat > "$run_dir/factory-report.md" << REPORTEOF || return 1
+    if [[ $# -ge 6 ]] && ! _factory_saved_spec_matches "$run_dir/spec.md" "$6"; then
+        log ERROR "Cannot publish a Factory report without the saved specification matching the original snapshot: $run_dir/spec.md"
+        return 1
+    fi
+
+    local requested_ratio holdout_note=""
+    requested_ratio=$(jq -r '.holdout_ratio | select(type == "number" and . >= 0 and . <= 1)' \
+        <<< "$completed_session") || return 1
+    if [[ -n "$requested_ratio" ]]; then
+        holdout_note=$'\n'"**Requested holdout ratio:** $requested_ratio"
+    fi
+
+    local report_tmp
+    if ! (
+        # Treat a short write as a failure and leave the published report intact.
+        trap '' XFSZ
+        report_tmp=$(mktemp "$run_dir/.factory-report.XXXXXX") || exit 1
+        # Bash 3.2 can drop function locals before running the EXIT trap.
+        # shellcheck disable=SC2064
+        trap "rm -f -- $(builtin printf '%q' "$report_tmp")" EXIT
+        cat > "$report_tmp" << REPORTEOF || exit 1
 # Dark Factory Report
 
 **Run ID:** $run_id
 **Started:** $started_at
-**Completed:** $(date -u +%Y-%m-%dT%H:%M:%SZ)
+**Completed:** $completed_at${holdout_note}
 
 ## Verdict: $verdict_emoji $verdict
 
@@ -636,7 +775,7 @@ generate_factory_report() {
 | spec.md | Original NLSpec |
 | scenarios-all.md | All generated test scenarios |
 | scenarios-visible.md | Scenarios visible during implementation |
-| scenarios-holdout.md | Blind holdout scenarios (20%) |
+| scenarios-holdout.md | Blind holdout scenarios |
 | holdout-results.md | Holdout evaluation results |
 | satisfaction-scores.json | Structured score data |
 | session.json | Run metadata |
@@ -645,7 +784,7 @@ generate_factory_report() {
 
 1. **Parse Spec** — Extracted behaviors, constraints, satisfaction target
 2. **Generate Scenarios** — Multi-provider scenario generation from spec
-3. **Split Holdout** — 80/20 split with behavior-diverse holdout selection
+3. **Split Holdout** — Rounded the requested ratio, keeping at least one scenario in each group
 4. **Embrace Workflow** — Full 4-phase implementation (discover → define → develop → deliver)
 5. **Holdout Tests** — Blind evaluation against withheld scenarios
 6. **Satisfaction Scoring** — Weighted multi-dimension assessment
@@ -654,9 +793,18 @@ generate_factory_report() {
 ---
 *Generated by Claude Octopus Dark Factory Mode v8.25.0*
 REPORTEOF
+        # Publish to the exact path, including when a directory occupies it.
+        python3 -I -c 'import os, sys; os.replace(sys.argv[1], sys.argv[2])' \
+            "$report_tmp" "$run_dir/factory-report.md"
+    ); then
+        log ERROR "Could not publish the Factory report in $run_dir"
+        return 1
+    fi
 
-    printf '%s\n' "$completed_session" > "$session_file.tmp" || return 1
-    mv "$session_file.tmp" "$session_file" || return 1
+    if ! _factory_publish_json "$session_file" "$completed_session"; then
+        log ERROR "Could not publish the Factory completion session in $run_dir"
+        return 1
+    fi
 
     log INFO "Factory report generated: $run_dir/factory-report.md"
 }

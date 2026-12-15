@@ -34,8 +34,8 @@ else
     add_check shell-syntax fail "$syntax_failures shell file(s) failed bash -n"
 fi
 
-if [[ -f "$ROOT_DIR/hooks/hooks.json" ]] && jq -e 'type == "object" and (.hooks | type == "object")' \
-      "$ROOT_DIR/hooks/hooks.json" >/dev/null 2>&1; then
+if [[ -f "$ROOT_DIR/hooks/claude-hooks.json" ]] && jq -e 'type == "object" and (.hooks | type == "object")' \
+      "$ROOT_DIR/hooks/claude-hooks.json" >/dev/null 2>&1; then
     add_check hooks-manifest pass "hook manifest is valid JSON"
 else
     add_check hooks-manifest fail "hook manifest is missing, invalid, or lacks a hooks object"
@@ -47,7 +47,10 @@ for manifest in \
     "$ROOT_DIR/.claude-plugin/plugin.json" \
     "$ROOT_DIR/.codex-plugin/plugin.json" \
     "$ROOT_DIR/.cursor-plugin/plugin.json" \
-    "$ROOT_DIR/.factory-plugin/plugin.json"; do
+    "$ROOT_DIR/adapters/factory/.factory-plugin/plugin.json" \
+    "$ROOT_DIR/.github/plugin/plugin.json" \
+    "$ROOT_DIR/adapters/gemini/gemini-extension.json" \
+    "$ROOT_DIR/adapters/devin/.devin-plugin/plugin.json"; do
     [[ -e "$manifest" ]] || continue
     manifest_count=$((manifest_count + 1))
     jq -e 'type == "object" and (.name | type == "string") and (.version | type == "string")' \

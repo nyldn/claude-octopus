@@ -1,4 +1,50 @@
 #!/usr/bin/env bash
+set -euo pipefail
+
+# Run each contract in its own shell state and temporary directory. A group can
+# retain its own framework summary, traps, mocks, and errexit behavior.
+suite_tmp_base="${TEST_TMP_DIR:-${TMPDIR:-/tmp}}"
+mkdir -p -- "$suite_tmp_base" || exit 1
+suite_tmp_base="$(CDPATH='' cd -P -- "$suite_tmp_base" && pwd -P)" || exit 1
+suite_tmp="$(mktemp -d "$suite_tmp_base/octo-test.XXXXXX")" || exit 1
+cleanup_suite() {
+    chmod -R u+rwx -- "$suite_tmp" 2>/dev/null || true
+    rm -rf -- "$suite_tmp"
+}
+trap cleanup_suite EXIT
+export PYTHONDONTWRITEBYTECODE=1 OCTOPUS_SKIP_PROVIDER_PROBES=true
+unset CLAUDE_CODE_SESSION_ID CLAUDE_SESSION_ID CLAUDE_CONFIG_DIR CODEX_SESSION_ID CODEX_THREAD_ID
+unset OPENAI_API_KEY ANTHROPIC_API_KEY GEMINI_API_KEY GOOGLE_API_KEY
+
+prepare_group() {
+    local group_root="$suite_tmp/$1"
+    export HOME="$group_root/home" TMPDIR="$group_root/tmp"
+    export TEST_TMP_DIR="$group_root/test" WORKSPACE_DIR="$HOME/.claude-octopus"
+    export CLAUDE_OCTOPUS_WORKSPACE="$WORKSPACE_DIR"
+    export CLAUDE_PLUGIN_DATA="$group_root/plugin-data" CODEX_HOME="$group_root/codex"
+    mkdir -p "$HOME" "$TMPDIR"
+}
+
+group_failures=0
+record_group() {
+    if (( $2 == 130 )); then
+        if ! cleanup_suite; then
+            printf 'Warning: failed to clean up %s after interruption\n' "$suite_tmp" >&2
+        fi
+        trap - EXIT
+        exit 130
+    fi
+    if (( $2 != 0 )); then
+        printf 'Test group %s failed (status %d)\n' "$1" "$2" >&2
+        group_failures=$((group_failures + 1))
+    fi
+}
+
+# Write intent
+set +e
+(
+prepare_group 1 || exit 1
+set +uo pipefail
 # tests/unit/test-write-intent.sh
 # Enforces the write-intent principle (agents/principles/write-intent.md):
 #   - Mode-switch commands MUST carry the idempotence check in their instructions
@@ -130,24 +176,23 @@ test_version_advisory_hook_exists() {
 }
 
 test_version_advisory_wired_in_hooks_json() {
-    test_case "version-advisory.sh registered in SessionStart hooks"
-    local hooks_json="$PROJECT_ROOT/hooks/hooks.json"
+    test_case "version-advisory.sh wired through SessionStart hooks"
+    local hooks_json="$PROJECT_ROOT/hooks/claude-hooks.json"
+    local dispatcher="$PROJECT_ROOT/hooks/session-start-dispatch.sh"
     if command -v jq >/dev/null 2>&1; then
-        # Check that some SessionStart hook references version-advisory.sh
         local found
-        found=$(jq -r '(.hooks // .) | .SessionStart[]?.hooks[]?.command // empty' "$hooks_json" 2>/dev/null | grep -c 'version-advisory\.sh' || true)
+        found=$(jq -r '(.hooks // .) | .SessionStart[]?.hooks[]?.command // empty' "$hooks_json" 2>/dev/null | grep -c 'session-start-dispatch\.sh' || true)
         found=${found:-0}
-        if [[ "$found" -ge 1 ]]; then
+        if [[ "$found" -ge 1 ]] && grep -q 'version-advisory\.sh' "$dispatcher"; then
             test_pass
         else
-            test_fail "hooks.json has no SessionStart entry pointing to version-advisory.sh"
+            test_fail "hooks.json has no SessionStart session-start-dispatch.sh wiring version-advisory.sh"
         fi
     else
-        # jq missing — fall back to grep
-        if grep -q 'version-advisory\.sh' "$hooks_json"; then
+        if grep -q 'session-start-dispatch\.sh' "$hooks_json" && grep -q 'version-advisory\.sh' "$dispatcher"; then
             test_pass
         else
-            test_fail "hooks.json does not reference version-advisory.sh"
+            test_fail "hooks.json does not wire version-advisory.sh via session-start-dispatch.sh"
         fi
     fi
 }
@@ -254,3 +299,9 @@ test_version_advisory_emits_on_version_change
 test_version_advisory_silent_when_no_change
 
 test_summary
+)
+group_status=$?
+set -e
+record_group write-intent "$group_status"
+
+(( group_failures == 0 ))

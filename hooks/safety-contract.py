@@ -18,9 +18,14 @@ def decision(kind, reason):
 
 def codex_host():
     """Detect a Codex hook from host markers or the loaded plugin cache path."""
-    if (os.environ.get("OCTOPUS_HOST") == "codex"
+    host = os.environ.get("OCTOPUS_HOST", "")
+    if host == "claude":
+        return False
+    if (host == "codex"
             or os.environ.get("CODEX_SANDBOX")
-            or os.environ.get("CODEX_PLUGIN_ROOT")):
+            or os.environ.get("CODEX_PLUGIN_ROOT")
+            or os.environ.get("CODEX_THREAD_ID")
+            or os.environ.get("CODEX_SESSION_ID")):
         return True
     # Both hosts set CLAUDE_PLUGIN_ROOT. CODEX_HOME alone can be inherited.
     roots = [str(Path(__file__).resolve())]

@@ -86,6 +86,7 @@ The [Codex refinement skill](../codex-skills/skill-refine/SKILL.md) uses
 | --- | --- | --- |
 | `commands/*.md` | `.cursor-plugin/commands/*.md` | `scripts/build-factory-skills.sh` |
 | `.claude/agents/*.md` | `agents/droids/*.md` | `scripts/build-factory-skills.sh` |
+| `portable-skills/`, `.cursor-plugin/commands/`, `agents/droids/` | `adapters/factory/{skills,commands,droids}/` | `scripts/build-factory-skills.sh` |
 | Plugin metadata and runtime model/capability definitions | Mechanical release facts and counts in READMEs, catalogs and adapter manifests | `scripts/sync-readme.py` |
 | `.claude-plugin/plugin.json` | The local Octopus marketplace entry | `scripts/sync-marketplace.sh` |
 

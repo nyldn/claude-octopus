@@ -38,12 +38,36 @@ PROJECT_ROOT="$(cd -P "$SCRIPT_DIR/../.." && pwd)"
 source "$SCRIPT_DIR/../helpers/test-framework.sh"
 test_suite "Codex hook-manifest compatibility (#766)"
 
-MANIFEST="$PROJECT_ROOT/hooks/hooks.json"
+MANIFEST="$PROJECT_ROOT/hooks/claude-hooks.json"
+ROOT_AUTO_HOOKS="$PROJECT_ROOT/hooks/hooks.json"
+CLAUDE_MANIFEST="$PROJECT_ROOT/.claude-plugin/plugin.json"
+CODEX_MANIFEST="$PROJECT_ROOT/.codex-plugin/plugin.json"
 
 # Codex's limits, named rather than sprinkled as bare numbers.
 CODEX_SESSION_END_CAP=3
 
-test_case "the hook manifest exists and is valid JSON"
+test_case "no root hooks/hooks.json exists for Codex to auto-discover"
+if [[ ! -e "$ROOT_AUTO_HOOKS" ]]; then
+    test_pass
+else
+    test_fail "hooks/hooks.json exists; Codex auto-discovers it and forces users to reapprove hooks across plugin updates"
+fi
+
+test_case "Codex plugin manifest bundles zero hooks"
+if jq -e 'has("hooks") | not' "$CODEX_MANIFEST" >/dev/null 2>&1; then
+    test_pass
+else
+    test_fail ".codex-plugin/plugin.json declares hooks; Codex plugin must ship with zero bundled hooks"
+fi
+
+test_case "Claude plugin manifest explicitly wires hooks/claude-hooks.json"
+if jq -e '(.hooks == "./hooks/claude-hooks.json") or ((.hooks | type == "array") and (.hooks | index("./hooks/claude-hooks.json") != null))' "$CLAUDE_MANIFEST" >/dev/null 2>&1; then
+    test_pass
+else
+    test_fail ".claude-plugin/plugin.json must declare \"./hooks/claude-hooks.json\" in hooks"
+fi
+
+test_case "the Claude hook manifest exists and is valid JSON"
 if [[ -f "$MANIFEST" ]] && jq empty "$MANIFEST" 2>/dev/null; then
     test_pass
 else
@@ -54,10 +78,10 @@ fi
 # manifest shape changed, every assertion after it would trivially succeed.
 test_case "SessionEnd hooks are discoverable in the manifest"
 session_end_count="$(jq '[.hooks.SessionEnd[]?.hooks[]?] | length' "$MANIFEST" 2>/dev/null || echo 0)"
-if [[ "${session_end_count:-0}" -ge 2 ]]; then
+if [[ "${session_end_count:-0}" -ge 1 ]]; then
     test_pass
 else
-    test_fail "found ${session_end_count} SessionEnd hooks; expected at least 2 — the manifest shape changed and the assertions below would be vacuous"
+    test_fail "found ${session_end_count} SessionEnd hooks; expected at least 1 — the manifest shape changed and the assertions below would be vacuous"
 fi
 
 test_case "no SessionEnd hook declares a timeout above Codex's ${CODEX_SESSION_END_CAP}s cap"

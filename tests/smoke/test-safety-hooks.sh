@@ -73,8 +73,9 @@ test_suite "Safety Hooks (careful/freeze/guard)"
 
 CAREFUL_HOOK="$PROJECT_ROOT/hooks/careful-check.sh"
 FREEZE_HOOK="$PROJECT_ROOT/hooks/freeze-check.sh"
+GUARD_HOOK="$PROJECT_ROOT/hooks/guard.sh"
 PLUGIN_JSON="$PROJECT_ROOT/.claude-plugin/plugin.json"
-HOOKS_JSON="$PROJECT_ROOT/hooks/hooks.json"
+HOOKS_JSON="$PROJECT_ROOT/hooks/claude-hooks.json"
 COMMANDS_DIR="$PROJECT_ROOT/commands"
 SKILL_DEBUG="$PROJECT_ROOT/.claude/skills/skill-debug.md"
 if [[ ! -f "$SKILL_DEBUG" ]]; then
@@ -379,20 +380,28 @@ test_commands_registered_in_plugin_json() {
 }
 
 test_hooks_registered_in_hooks_json() {
-    test_case "Hook scripts registered in hooks.json"
-    local missing=0
-    if ! grep -c 'careful-check.sh' "$HOOKS_JSON" >/dev/null 2>&1; then
-        echo "  NOT REGISTERED: careful-check.sh"
-        missing=$((missing + 1))
-    fi
-    if ! grep -c 'freeze-check.sh' "$HOOKS_JSON" >/dev/null 2>&1; then
-        echo "  NOT REGISTERED: freeze-check.sh"
-        missing=$((missing + 1))
-    fi
-    if [[ $missing -eq 0 ]]; then
+    test_case "Consolidated guard.sh safety hook is executable, valid syntax, and registered in claude-hooks.json"
+    if [[ -x "$GUARD_HOOK" ]] && bash -n "$GUARD_HOOK" 2>/dev/null && python3 - "$HOOKS_JSON" <<'PY'
+import json, shlex, sys
+groups = json.load(open(sys.argv[1]))["hooks"]["PreToolUse"]
+matches = [
+    (group.get("matcher", ""), h)
+    for group in groups
+    for h in group.get("hooks", [])
+    if h.get("command") and shlex.split(h["command"])[0].endswith("guard.sh")
+]
+raise SystemExit(
+    0
+    if len(matches) == 1
+    and matches[0][0] == "Bash|Edit|Write"
+    and matches[0][1].get("onFailure") == "block"
+    else 1
+)
+PY
+    then
         test_pass
     else
-        test_fail "$missing hook(s) not registered in hooks.json"
+        test_fail "guard.sh missing, invalid, or not registered in claude-hooks.json on Bash|Edit|Write with onFailure=block"
     fi
 }
 

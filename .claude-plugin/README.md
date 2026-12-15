@@ -98,7 +98,7 @@ Upgrading from v9? Read the [v10 migration guide](../docs/V10-MIGRATION.md).
 
 ## Prerequisites
 
-- Claude Code v2.1.14+
+- Claude Code v2.1.346+
 - Zero external providers needed (Claude is built in)
 - Optional: Codex CLI, Antigravity CLI (`agy`), Copilot, Qwen, Ollama, Perplexity API key, OpenRouter API key, OrcaRouter API key, OpenCode CLI, Cursor CLI (`agent`), xAI API key (Grok), and Kimi Code CLI
 - Five external integrations cost nothing extra when you already have the relevant subscriptions or local runtime (OAuth or local)

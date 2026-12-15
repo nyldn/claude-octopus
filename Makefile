@@ -10,6 +10,8 @@ test-native-evals:
 
 # Explicit bootstrap: ordinary tests remain offline after dependency setup.
 test-deps:
+	@command -v node >/dev/null 2>&1 || { echo "Contributor test suite requires Node.js >= 22.15.0 (>= 23.7.0 / >= 24) (node not found). Direct launcher npm run test:node requires Node.js >= 18.17.0." >&2; exit 2; }
+	@NODE_OPTIONS= node -e 'const [M,m]=process.versions.node.split(".").map(p=>Number.parseInt(p,10)); if (!((M===22&&m>=15)||(M===23&&m>=7)||M>=24)) { console.error("Contributor test suite requires Node.js >= 22.15.0 (>= 23.7.0 / >= 24) for typed node:test case reporting (found " + process.versions.node + "). Direct launcher npm run test:node requires Node.js >= 18.17.0."); process.exit(2); }'
 	@npm --prefix mcp-server install --ignore-scripts --no-audit --no-fund --package-lock=false
 
 # Regenerate ALL derived artifacts (run after changing commands/skills/agents or plugin.json)
@@ -18,12 +20,17 @@ sync:
 	@./scripts/sync-readme.py
 	@./scripts/sync-marketplace.sh
 	@./scripts/build-factory-skills.sh
+	@node scripts/generate-compatibility-table.mjs --require-markers --out docs/PLUGIN-COMPATIBILITY.md
+	@test -f portable/OCTOPUS.md && rm -f adapters/gemini/OCTOPUS.md adapters/devin/AGENTS.md && cp portable/OCTOPUS.md adapters/gemini/OCTOPUS.md && cp portable/OCTOPUS.md adapters/devin/AGENTS.md
 
 # Verify derived artifacts are current (what CI enforces)
 sync-check:
 	@./scripts/sync-readme.py --check
 	@./scripts/sync-marketplace.sh --check
 	@./scripts/build-factory-skills.sh --check
+	@node scripts/generate-compatibility-table.mjs --require-markers --check docs/PLUGIN-COMPATIBILITY.md
+	@test ! -L adapters/gemini/OCTOPUS.md && cmp -s portable/OCTOPUS.md adapters/gemini/OCTOPUS.md || { echo "CHECK: adapters/gemini/OCTOPUS.md is out of date; run make sync" >&2; exit 1; }
+	@test ! -L adapters/devin/AGENTS.md && cmp -s portable/OCTOPUS.md adapters/devin/AGENTS.md || { echo "CHECK: adapters/devin/AGENTS.md is out of date; run make sync" >&2; exit 1; }
 
 # Cheap offline feedback before push. Exact-head hosted gates own merge/release.
 ci-quick: sync-check test-smoke

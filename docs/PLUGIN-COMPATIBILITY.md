@@ -1,7 +1,89 @@
 # Plugin compatibility
 
-Octopus supports local Claude Code and Codex plugin installations. It is not a
-hosted ChatGPT plugin: provider execution requires local CLIs and a filesystem.
+Octopus integrates with coding hosts in three tiers. Tier 1 hosts (Claude Code
+and Codex) load native plugin packages whose installation is checked against the
+host CLI. Tier 2 hosts load static, zero-hook manifests or package keys. Some
+consume the shared `portable-skills/` tree (Cursor, Factory through its isolated
+`adapters/factory/` package, OpenCode/Kilo, Copilot CLI and Pi/omp); others read
+host-neutral instructions synced from `portable/OCTOPUS.md` (OpenCode/Kilo,
+Copilot CLI, Gemini CLI, Qwen Code, Devin and Pi/omp). Tier 3 hosts have no plugin format, so
+`octopus adapt` writes a marker-delimited Octopus block into the host's rule file
+and leaves the rest of that file untouched. Only Claude Code bundles lifecycle
+hooks. Octopus is not a hosted ChatGPT plugin: provider execution requires local
+CLIs and a filesystem.
+
+The Factory AI Droid package under `adapters/factory/` is a lightweight
+hook-free adapter (portable skills, `/octo-*` commands and `octo-*` droids).
+Like `adapters/gemini/` and `adapters/devin/`, it ships no `scripts/`, so it
+needs a local Octopus runtime checkout at `~/.claude-octopus/plugin`, at
+`OCTOPUS_PLUGIN_ROOT`, or reachable through `octopus` on `PATH`. Its commands
+resolve that runtime instead of the Droid plugin cache. The
+[Factory Droid package index](../adapters/factory/README.md) lists every packaged
+command and droid.
+
+## Host adapter matrix
+
+The table below is generated from `config/adapters.json` by
+`scripts/generate-compatibility-table.mjs`; `make sync` rewrites it and
+`make sync-check` fails when it drifts. Do not edit the rows by hand.
+
+The status column is deliberately strict. `verified` means the package was
+discovered and checked by that host's own CLI in this repository's test suites;
+only the Tier 1 hosts qualify. `static` means the manifest, package key or rule
+block is validated by contract tests (paths exist, JSON parses, no hook keys),
+but nobody has confirmed native loading in that host's runtime. Treat a `static`
+row as a supported layout, not as proof that the host behaves as documented.
+
+<!-- BEGIN:ADAPTER_COMPAT_TABLE -->
+| Host | Tier | Integration | Manifest / rule target | Bundled hooks | Invocation | Status |
+| --- | :---: | --- | --- | :---: | --- | --- |
+| Claude Code | Tier 1 | native-plugin | `.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json`, `.claude-plugin/plugin-manifest.json` | yes (`hooks/claude-hooks.json`) | `/octo:<command>` | `verified` |
+| Codex CLI | Tier 1 | native-plugin | `.codex-plugin/plugin.json` | none | `$<skill>` | `verified` |
+| Cursor | Tier 2 | static-manifest | `.cursor-plugin/plugin.json` | none | `/octo-<command>` | `static` |
+| Factory AI Droid | Tier 2 | static-manifest | `.factory-plugin/marketplace.json`, `adapters/factory/.factory-plugin/plugin.json` | none | `/octo-<command>` | `static` |
+| OpenCode / Kilo | Tier 2 | static-manifest | `opencode.json`, `.opencode/INSTALL.md` | none | `scripts/orchestrate.sh embrace "<prompt>"` | `static` |
+| GitHub Copilot CLI | Tier 2 | static-manifest | `.github/plugin/plugin.json`, `.github/plugin/marketplace.json` | none | `scripts/orchestrate.sh embrace "<prompt>"` | `static` |
+| Gemini CLI | Tier 2 | static-manifest | `adapters/gemini/gemini-extension.json` | none | `scripts/orchestrate.sh embrace "<prompt>"` | `static` |
+| Qwen Code | Tier 2 | static-manifest | `adapters/gemini/gemini-extension.json` | none | `scripts/orchestrate.sh embrace "<prompt>"` | `static` |
+| Devin | Tier 2 | static-manifest | `adapters/devin/.devin-plugin/plugin.json` | none | `scripts/orchestrate.sh embrace "<prompt>"` | `static` |
+| Pi / omp | Tier 2 | package-key | `package.json` | none | `scripts/orchestrate.sh embrace "<prompt>"` | `static` |
+| Windsurf | Tier 3 | rule-file | `.windsurf/rules/octopus.md` | none | `scripts/orchestrate.sh embrace "<prompt>"` | `static` |
+| Cline | Tier 3 | rule-file | `.clinerules/octopus.md` | none | `scripts/orchestrate.sh embrace "<prompt>"` | `static` |
+| Antigravity | Tier 3 | rule-file | `GEMINI.md` | none | `scripts/orchestrate.sh embrace "<prompt>"` | `static` |
+| Goose | Tier 3 | rule-file | `.goosehints` | none | `scripts/orchestrate.sh embrace "<prompt>"` | `static` |
+| Kiro | Tier 3 | rule-file | `.kiro/steering/octopus.md` | none | `scripts/orchestrate.sh embrace "<prompt>"` | `static` |
+| Zed | Tier 3 | rule-file | `.rules` | none | `scripts/orchestrate.sh embrace "<prompt>"` | `static` |
+| Amp | Tier 3 | rule-file | `AGENTS.md` | none | `scripts/orchestrate.sh embrace "<prompt>"` | `static` |
+| Junie | Tier 3 | rule-file | `.junie/guidelines.md` | none | `scripts/orchestrate.sh embrace "<prompt>"` | `static` |
+| Jules | Tier 3 | rule-file | `AGENTS.md` | none | `scripts/orchestrate.sh embrace "<prompt>"` | `static` |
+<!-- END:ADAPTER_COMPAT_TABLE -->
+
+## Rule-file hosts
+
+Windsurf, Cline, Antigravity, Goose, Kiro, Zed, Amp, Junie, and Jules can load
+Octopus instructions from a project rule file. Antigravity, Goose, Kiro, and Amp
+also support user scope. The adapter updates its own marked block and preserves
+the surrounding instructions. These adapters ship without hooks.
+
+Rule-file setup requires Node.js 20 or newer. If you already have an Octopus
+checkout, use its path in the commands below. Otherwise, clone the repository.
+
+```bash
+git clone --depth 1 https://github.com/nyldn/claude-octopus.git "$HOME/.local/share/claude-octopus"
+```
+
+From the project you want to configure, preview the Windsurf target, write the
+rules, and verify them with the checkout's executable.
+
+```bash
+"$HOME/.local/share/claude-octopus/bin/octopus" adapt windsurf --project --dry-run
+"$HOME/.local/share/claude-octopus/bin/octopus" adapt windsurf --project
+"$HOME/.local/share/claude-octopus/bin/octopus" doctor --host windsurf
+```
+
+Use `--user` for a supported user scope. Goose and Amp use an absolute
+`XDG_CONFIG_HOME` when set and fall back to `~/.config` otherwise. If the doctor
+reports an outdated rule block, rerun `adapt` with the scope you installed.
 
 ## Process cancellation
 
@@ -83,7 +165,8 @@ command/skill paths. Claude Code automatically discovers native copies in
 `skills/`; manifest paths add to that scan rather than replacing it. Codex
 adaptations live in `codex-skills/`, outside Claude's automatic scan. Council,
 starter-pack entries and the verification alias remain available in both hosts.
-Root `hooks/hooks.json` is discovered by the host. Skills
+Claude Code loads lifecycle hooks from `hooks/claude-hooks.json` through the
+`hooks` field in `.claude-plugin/plugin.json`. Skills
 use `disable-model-invocation: true` to keep provider workflows explicitly
 invoked. Native plugin and marketplace validation passes; Claude's warning
 that root `CLAUDE.md` is not loaded as plugin context is expected. Runtime
@@ -101,15 +184,20 @@ not prove provider login, model entitlement, billing mode, or hosted ChatGPT
 directory eligibility.
 
 `.codex-plugin/plugin.json` retains `claude-octopus`, points to `./codex-skills/`, and
-uses relative icon paths. Codex discovers `hooks/hooks.json` without a redundant
-manifest field. Its runtime supplies `CLAUDE_PLUGIN_ROOT` for compatibility.
-Users must review and trust hook definitions; installation alone does not
-activate them. See [OpenAI's package contract](https://developers.openai.com/plugins/build/plugins)
+uses relative icon paths. The Codex plugin intentionally bundles zero hooks and
+the repository omits root `hooks/hooks.json`, so Codex does not auto-discover
+Claude Code's hook manifest or ask users to review and reapprove hooks across
+plugin updates. See [OpenAI's package contract](https://developers.openai.com/plugins/build/plugins)
 and [hook runtime](https://learn.chatgpt.com/docs/hooks).
 
-Careful mode asks for confirmation in Claude Code. In Codex it denies the
-matched command with an explanation, because Codex does not support the hook
-`ask` decision. Freeze mode checks all Add/Update/Delete/Move paths in Codex
+Careful mode asks for confirmation in Claude Code. If a user explicitly wires
+`hooks/careful-check.sh` or `hooks/freeze-check.sh` into local Codex hooks
+(`~/.codex/hooks.json` or `.codex/hooks.json`), set `OCTOPUS_HOST=codex` in the
+hook command when invoking from outside the Codex plugin cache so careful mode
+always emits Codex's enforced `deny` decision rather than Claude's unsupported
+`ask` decision (Codex runtime markers such as `CODEX_THREAD_ID`,
+`CODEX_SESSION_ID`, `CODEX_SANDBOX`, and `CODEX_PLUGIN_ROOT` also trigger
+`deny`). Freeze mode checks all Add/Update/Delete/Move paths in Codex
 `apply_patch` calls. Both guards parse JSON structurally and need Python 3;
 when active, they fail closed if the helper or input cannot be validated.
 These are opt-in guardrails, not a sandbox for arbitrary shell commands.
