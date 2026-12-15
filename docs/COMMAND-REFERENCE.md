@@ -1161,26 +1161,18 @@ if the prompt is too large.
 Failed providers cannot supply scenario evidence. Implementation, evaluation,
 and evidence-write failures stop the run. Holdouts with multiple scenarios
 require one verdict per scenario. Factory checks the saved holdout against
-the original split before each evaluation, including after remediation.
-Factory assigns each verdict to the nearest preceding `### Scenario N` reply
-heading that starts at the beginning of its line. The match ignores letter case.
-When a reply includes verdicts, coverage validation fails if a line starts
-with `### Scenario` and lacks a valid numeric ID. Indented headings and
-level-two headings such as `## Notes` or `## Scenario 99` leave the previous
-attribution in place. In a single-scenario holdout, a
-verdict with no preceding scenario heading is assigned to the only scenario.
-Duplicate verdicts or verdicts attributed to unexpected IDs stop scoring.
+the original split before and after each evaluation, including after
+remediation. Use `### Scenario N: title` at the start of a line to name each
+held-out scenario once. When a reply names a scenario, its verdict must
+precede the next heading at the same or higher level, including underlined
+headings. Fenced examples do not contribute scores or verdicts. A
+single-scenario holdout can return one verdict or a score from 0 to 1
+without naming the scenario. Duplicate or unexpected IDs stop scoring.
 If the dispatcher caps an evaluator reply, Factory discards it and tries the
 next evaluator. If all evaluators fail, Factory publishes no new holdout
 result or score.
-After the evaluator returns, Factory checks that the saved holdout still
-matches the evaluated copy. A mismatch stops the run before fallback or
-publication. Factory averages the validated verdicts
-before weighing the holdout score. Any evaluator summary must agree with that
-average within the rounding tolerance. Scenario text can quote the
-empty-holdout diagnostic. A single-scenario holdout can
-also use a score from 0 to 1. Final scoring preserves that validated value,
-including zero.
+Factory averages validated verdicts before weighting the holdout score. Any
+evaluator summary must agree with that average within the rounding tolerance.
 
 Factory rejects saved specifications that contain NUL bytes before contacting
 a provider. The maturity check uses the saved specification from the current
