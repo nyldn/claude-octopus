@@ -319,7 +319,7 @@ ${supplemental}"
         # Bash 3.2 can drop function locals before running the EXIT trap.
         # shellcheck disable=SC2064
         trap "rm -f -- $(builtin printf '%q' "$temporary")" EXIT
-        echo "$scenarios" > "$temporary" || exit 1
+        printf '%s\n' "$scenarios" > "$temporary" || exit 1
         python3 -I -c 'import os, sys; os.replace(sys.argv[1], sys.argv[2])' \
             "$temporary" "$run_dir/scenarios-all.md"
     ); then
@@ -328,7 +328,7 @@ ${supplemental}"
     fi
     log INFO "Scenarios generated and saved to $run_dir/scenarios-all.md"
 
-    echo "$scenarios"
+    printf '%s\n' "$scenarios"
 }
 
 # [EXTRACTED to lib/factory.sh]
