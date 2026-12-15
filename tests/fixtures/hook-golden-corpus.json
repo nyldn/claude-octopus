@@ -1,40 +1,18 @@
 {
   "schema_version": 1,
-  "description": "Golden-input hook corpus covering all 33 registered Claude hook entries across all 18 events in hooks/claude-hooks.json. Safety cases enforce PreToolUse decision and reason/stdout substring parity across Phase 1 consolidation and Phase 4 Node porting.",
+  "description": "Golden-input hook corpus covering all 11 registered Claude hook entries across all 10 events in hooks/claude-hooks.json. Safety cases enforce PreToolUse decision and reason/stdout substring parity across Phase 1 consolidation and Phase 4 Node porting.",
   "expected_entries": [
     "PreToolUse::Bash|Edit|Write::\"${CLAUDE_PLUGIN_ROOT}/hooks/guard.sh\"::",
-    "PreToolUse::TaskCreate::\"${CLAUDE_PLUGIN_ROOT}/hooks/task-dependency-validator.sh\"::",
     "PreToolUse::EnterPlanMode::\"${CLAUDE_PLUGIN_ROOT}/hooks/plan-mode-interceptor.sh\"::",
     "PostToolUse::Bash|Agent|Write|Edit|Read|WebFetch|Grep|TaskUpdate::\"${CLAUDE_PLUGIN_ROOT}/hooks/post-tool-dispatch.sh\"::",
-    "SessionStart::*::\"${CLAUDE_PLUGIN_ROOT}/scripts/helpers/ensure-plugin-root.sh\"::",
-    "SessionStart::*::\"${CLAUDE_PLUGIN_ROOT}/hooks/context-reinforcement.sh\"::",
-    "SessionStart::*::\"${CLAUDE_PLUGIN_ROOT}/hooks/auto-router-inject.sh\"::",
-    "SessionStart::*::\"${CLAUDE_PLUGIN_ROOT}/hooks/session-start-memory.sh\"::",
-    "SessionStart::*::\"${CLAUDE_PLUGIN_ROOT}/hooks/statusline-auto-repair.sh\"::",
-    "SessionStart::*::\"${CLAUDE_PLUGIN_ROOT}/hooks/version-advisory.sh\"::",
-    "SessionStart::*::\"${CLAUDE_PLUGIN_ROOT}/hooks/plugin-update-advisory.sh\"::",
-    "SessionStart::*::\"${CLAUDE_PLUGIN_ROOT}/hooks/fable5-inject.sh\"::",
-    "SessionStart::*::\"${CLAUDE_PLUGIN_ROOT}/hooks/discipline-inject.sh\"::",
+    "SessionStart::*::\"${CLAUDE_PLUGIN_ROOT}/hooks/session-start-dispatch.sh\"::",
     "TeammateIdle::*::\"${CLAUDE_PLUGIN_ROOT}/hooks/teammate-idle-dispatch.sh\"::",
     "TaskCompleted::*::\"${CLAUDE_PLUGIN_ROOT}/hooks/task-completed-transition.sh\"::",
     "ConfigChange::*::\"${CLAUDE_PLUGIN_ROOT}/hooks/config-change-handler.sh\"::",
-    "SubagentStop::*::\"${CLAUDE_PLUGIN_ROOT}/hooks/subagent-result-capture.sh\"::",
-    "SubagentStop::*::\"${CLAUDE_PLUGIN_ROOT}/hooks/subagent-stop-gate.sh\"::",
-    "InstructionsLoaded::*::\"${CLAUDE_PLUGIN_ROOT}/hooks/instructions-loaded.sh\"::",
+    "SubagentStop::*::\"${CLAUDE_PLUGIN_ROOT}/hooks/subagent-stop-dispatch.sh\"::",
     "PreCompact::*::\"${CLAUDE_PLUGIN_ROOT}/hooks/pre-compact.sh\"::",
-    "SessionEnd::*::\"${CLAUDE_PLUGIN_ROOT}/hooks/session-end.sh\"::",
-    "SessionEnd::*::\"${CLAUDE_PLUGIN_ROOT}/hooks/workflow-verification.sh\"::",
-    "UserPromptSubmit::*::\"${CLAUDE_PLUGIN_ROOT}/hooks/user-prompt-submit.sh\"::",
-    "UserPromptSubmit::*::\"${CLAUDE_PLUGIN_ROOT}/hooks/done-criteria.sh\"::",
-    "UserPromptSubmit::*::\"${CLAUDE_PLUGIN_ROOT}/hooks/github-work-queue-watch.sh\"::",
-    "StopFailure::*::\"${CLAUDE_PLUGIN_ROOT}/hooks/stop-failure-log.sh\"::",
-    "CwdChanged::*::\"${CLAUDE_PLUGIN_ROOT}/hooks/cwd-changed.sh\"::",
-    "TaskCreated::*::\"${CLAUDE_PLUGIN_ROOT}/hooks/discipline-task-gate.sh\"::",
-    "TaskCreated::*::\"${CLAUDE_PLUGIN_ROOT}/hooks/task-dependency-validator.sh\"::",
-    "PostCompact::*::\"${CLAUDE_PLUGIN_ROOT}/hooks/post-compact.sh\"::",
-    "Elicitation::*::\"${CLAUDE_PLUGIN_ROOT}/hooks/elicitation-handler.sh\"::",
-    "ElicitationResult::*::\"${CLAUDE_PLUGIN_ROOT}/hooks/elicitation-handler.sh\" result::",
-    "PermissionDenied::*::\"${CLAUDE_PLUGIN_ROOT}/hooks/permission-denied-log.sh\"::"
+    "SessionEnd::*::\"${CLAUDE_PLUGIN_ROOT}/hooks/session-end-dispatch.sh\"::",
+    "UserPromptSubmit::*::\"${CLAUDE_PLUGIN_ROOT}/hooks/user-prompt-dispatch.sh\"::"
   ],
   "safety_cases": [
     {
@@ -921,22 +899,6 @@
   ],
   "event_cases": [
     {
-      "id": "event-pretool-taskcreate",
-      "event": "PreToolUse",
-      "tool_name": "TaskCreate",
-      "stdin": {
-        "tool_name": "TaskCreate",
-        "cwd": "$WORKSPACE",
-        "tool_input": {
-          "subject": "Implement helper",
-          "description": "Add focused unit check"
-        }
-      },
-      "expected": {
-        "decision": "allow"
-      }
-    },
-    {
       "id": "event-pretool-enterplanmode",
       "event": "PreToolUse",
       "tool_name": "EnterPlanMode",
@@ -1110,6 +1072,47 @@
       }
     },
     {
+      "id": "event-session-start-compact-dormant",
+      "event": "SessionStart",
+      "stdin": {
+        "session_id": "$SESSION_ID",
+        "source": "compact",
+        "cwd": "$WORKSPACE"
+      },
+      "expected": {
+        "decision": "allow",
+        "stdout_excludes": [
+          "[Octopus PostCompact]",
+          "EXECUTION ENFORCEMENT"
+        ]
+      }
+    },
+    {
+      "id": "event-session-start-compact-active",
+      "event": "SessionStart",
+      "setup": {
+        "post_compact_snapshot": {
+          "phase": "develop",
+          "workflow": "embrace",
+          "autonomy": "supervised",
+          "completed_phases": ["discover", "define"],
+          "blockers": []
+        }
+      },
+      "stdin": {
+        "session_id": "$SESSION_ID",
+        "source": "compact",
+        "cwd": "$WORKSPACE"
+      },
+      "expected": {
+        "decision": "allow",
+        "stdout_includes": [
+          "[Octopus PostCompact]",
+          "EXECUTION ENFORCEMENT"
+        ]
+      }
+    },
+    {
       "id": "event-teammate-idle",
       "event": "TeammateIdle",
       "stdin": {
@@ -1160,18 +1163,6 @@
       }
     },
     {
-      "id": "event-instructions-loaded",
-      "event": "InstructionsLoaded",
-      "stdin": {
-        "session_id": "$SESSION_ID",
-        "cwd": "$WORKSPACE",
-        "file_path": "$WORKSPACE/CLAUDE.md"
-      },
-      "expected": {
-        "decision": "allow"
-      }
-    },
-    {
       "id": "event-pre-compact",
       "event": "PreCompact",
       "stdin": {
@@ -1205,170 +1196,6 @@
       },
       "expected": {
         "decision": "allow"
-      }
-    },
-    {
-      "id": "event-stop-failure",
-      "event": "StopFailure",
-      "stdin": {
-        "session_id": "$SESSION_ID",
-        "cwd": "$WORKSPACE",
-        "error": "rate_limit"
-      },
-      "expected": {
-        "decision": "allow"
-      }
-    },
-    {
-      "id": "event-cwd-changed",
-      "event": "CwdChanged",
-      "stdin": {
-        "session_id": "$SESSION_ID",
-        "cwd": "$WORKSPACE",
-        "old_cwd": "$HOME",
-        "new_cwd": "$WORKSPACE"
-      },
-      "expected": {
-        "decision": "allow"
-      }
-    },
-    {
-      "id": "event-task-created",
-      "event": "TaskCreated",
-      "stdin": {
-        "session_id": "$SESSION_ID",
-        "cwd": "$WORKSPACE",
-        "task_id": "t-2",
-        "task_subject": "Audit hooks"
-      },
-      "expected": {
-        "decision": "allow"
-      }
-    },
-    {
-      "id": "event-task-created-discipline-active",
-      "event": "TaskCreated",
-      "setup": {
-        "discipline_on": true
-      },
-      "stdin": {
-        "session_id": "$SESSION_ID",
-        "cwd": "$WORKSPACE",
-        "task_id": "t-3",
-        "task_subject": "Refactor hooks"
-      },
-      "expected": {
-        "decision": "allow",
-        "additional_context_includes": ["DISCIPLINE BRAINSTORM GATE"]
-      }
-    },
-    {
-      "id": "event-post-compact-dormant",
-      "event": "PostCompact",
-      "stdin": {
-        "session_id": "$SESSION_ID",
-        "cwd": "$WORKSPACE",
-        "trigger": "manual"
-      },
-      "expected": {
-        "decision": "allow",
-        "stdout_empty": true
-      }
-    },
-    {
-      "id": "event-post-compact-active",
-      "event": "PostCompact",
-      "setup": {
-        "post_compact_snapshot": {
-          "phase": "develop",
-          "workflow": "embrace",
-          "autonomy": "supervised",
-          "completed_phases": ["discover", "define"],
-          "blockers": []
-        }
-      },
-      "stdin": {
-        "session_id": "$SESSION_ID",
-        "cwd": "$WORKSPACE",
-        "trigger": "auto"
-      },
-      "expected": {
-        "decision": "allow",
-        "stdout_includes": [
-          "[Octopus PostCompact]",
-          "EXECUTION ENFORCEMENT"
-        ]
-      }
-    },
-    {
-      "id": "event-elicitation",
-      "event": "Elicitation",
-      "stdin": {
-        "session_id": "$SESSION_ID",
-        "cwd": "$WORKSPACE",
-        "mcp_server_name": "test-server"
-      },
-      "expected": {
-        "decision": "allow",
-        "file_contains": {
-          "path": "$HOME/.claude-octopus/logs/elicitation.log",
-          "includes": ["elicitation_request"]
-        }
-      }
-    },
-    {
-      "id": "event-elicitation-result",
-      "event": "ElicitationResult",
-      "stdin": {
-        "session_id": "$SESSION_ID",
-        "cwd": "$WORKSPACE",
-        "mcp_server_name": "test-server",
-        "action": "accept"
-      },
-      "expected": {
-        "decision": "allow",
-        "file_contains": {
-          "path": "$HOME/.claude-octopus/logs/elicitation.log",
-          "includes": ["elicitation_result"]
-        }
-      }
-    },
-    {
-      "id": "event-permission-denied-dormant",
-      "event": "PermissionDenied",
-      "stdin": {
-        "session_id": "$SESSION_ID",
-        "cwd": "$WORKSPACE",
-        "tool_name": "Bash",
-        "reason": "user_rejected"
-      },
-      "expected": {
-        "decision": "allow",
-        "file_absent": ["$HOME/.claude-octopus/denied-commands.log"]
-      }
-    },
-    {
-      "id": "event-permission-denied-active",
-      "event": "PermissionDenied",
-      "setup": {
-        "careful_dotfile": true
-      },
-      "stdin": {
-        "session_id": "$SESSION_ID",
-        "cwd": "$WORKSPACE",
-        "tool_name": "Bash",
-        "tool_input": {
-          "command": "SECRET_TOKEN=super-secret-value rm -rf /tmp/x"
-        },
-        "reason": "user_rejected"
-      },
-      "expected": {
-        "decision": "allow",
-        "file_contains": {
-          "path": "$HOME/.claude-octopus/denied-commands.log",
-          "includes": ["tool=Bash", "reason=user_rejected"],
-          "excludes": ["super-secret-value"]
-        }
       }
     }
   ]

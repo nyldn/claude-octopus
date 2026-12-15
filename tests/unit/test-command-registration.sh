@@ -269,11 +269,171 @@ semver_ge() {
   return 0
 }
 
-test_case "Compatibility table exists and parses"
-if [[ -f "$TABLE" ]] && jq -e '.schema_version == 1 and (.entries | type == "array")' "$TABLE" >/dev/null; then
+test_case "Compatibility table exists and parses as schema 2"
+if [[ -f "$TABLE" ]] && jq -e '
+    .schema_version == 2
+    and (.tiers | type == "object")
+    and (.entries | type == "array")
+    and (.aliases | type == "object")
+' "$TABLE" >/dev/null; then
   test_pass
 else
-  test_fail "config/command-compatibility.json must define schema version 1"
+  test_fail "config/command-compatibility.json must define schema version 2 with tiers, entries, and aliases"
+fi
+
+test_case "Minimum removal version enforces a 2-minor-release window (>= 11.36.0)"
+minimum_removal="$(jq -r '.minimum_removal_version // empty' "$TABLE")"
+if [[ -n "$minimum_removal" ]] && semver_ge "$minimum_removal" "11.36.0"; then
+  test_pass
+else
+  test_fail "minimum_removal_version must be >= 11.36.0, got ${minimum_removal:-<empty>}"
+fi
+
+test_case "Command tiers partition all 56 registered commands (12 core, 19 supported, 18 advanced, 7 deprecated)"
+if python3 - "$TABLE" "$PROJECT_ROOT/.claude-plugin/plugin.json" "$PROJECT_ROOT/commands" <<'PY'
+import json
+from pathlib import Path
+import re
+import sys
+
+table = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+plugin = json.loads(Path(sys.argv[2]).read_text(encoding="utf-8"))
+commands_dir = Path(sys.argv[3])
+
+expected_counts = {"core": 12, "supported": 19, "advanced": 18, "deprecated": 7}
+tiers = table.get("tiers")
+assert isinstance(tiers, dict), "tiers must be an object"
+assert set(tiers.keys()) == set(expected_counts.keys()), f"unexpected tier keys: {sorted(tiers.keys())}"
+
+seen = []
+for tier_name, expected_len in expected_counts.items():
+    items = tiers[tier_name]
+    assert isinstance(items, list), f"tier {tier_name} must be a list"
+    assert len(items) == expected_len, f"tier {tier_name}: expected {expected_len}, got {len(items)}"
+    assert len(set(items)) == len(items), f"tier {tier_name} has duplicates"
+    seen.extend(items)
+
+assert len(seen) == len(set(seen)) == 56, f"expected 56 unique tiered commands, got {len(seen)} ({len(set(seen))} unique)"
+
+manifest_cmds = sorted(Path(p).stem for p in plugin.get("commands", []))
+disk_cmds = sorted(p.stem for p in commands_dir.glob("*.md"))
+assert sorted(seen) == manifest_cmds == disk_cmds, (
+    f"tier mismatch vs manifest/disk: {set(seen) ^ set(manifest_cmds)} / {set(seen) ^ set(disk_cmds)}"
+)
+
+entries = table.get("entries", [])
+entry_cmds = [e["command"] for e in entries]
+assert len(entry_cmds) == len(set(entry_cmds)) == 7, f"expected 7 unique deprecated entries, got {len(entry_cmds)}"
+assert sorted(entry_cmds) == sorted(tiers["deprecated"]), (
+    f"entries mismatch deprecated tier: {set(entry_cmds) ^ set(tiers['deprecated'])}"
+)
+
+active_cmds = set(tiers["core"]) | set(tiers["supported"]) | set(tiers["advanced"])
+for entry in entries:
+    dest = entry["destination"]
+    assert dest in active_cmds, f"deprecated {entry['command']} targets non-active command {dest}"
+    assert isinstance(entry.get("arguments"), dict), f"deprecated {entry['command']} arguments must be an object"
+    assert isinstance(entry.get("deprecated_in"), str) and entry["deprecated_in"], f"missing deprecated_in on {entry['command']}"
+    repl = entry.get("replacement")
+    assert isinstance(repl, str) and (repl == f"/octo:{dest}" or repl.startswith(f"/octo:{dest} ")), (
+        f"deprecated {entry['command']} replacement {repl!r} must start with /octo:{dest}"
+    )
+    dest_text = (commands_dir / f"{dest}.md").read_text(encoding="utf-8").lower()
+    for arg_key, arg_val in entry["arguments"].items():
+        val_str = str(arg_val).lower()
+        assert val_str and re.search(rf"(?<![a-z0-9_-]){re.escape(val_str)}(?![a-z0-9_-])", dest_text), (
+            f"deprecated {entry['command']} -> {dest} claims {arg_key}={arg_val!r}, "
+            f"but commands/{dest}.md does not document whole token {val_str!r}"
+        )
+    for repl_tok in repl.split()[1:]:
+        tok_l = repl_tok.lower()
+        assert re.search(rf"(?<![a-z0-9_-]){re.escape(tok_l)}(?![a-z0-9_-])", dest_text), (
+            f"deprecated {entry['command']} replacement {repl!r} uses token {tok_l!r} not documented in commands/{dest}.md"
+        )
+PY
+then
+  test_pass
+else
+  test_fail "command tier partition, deprecated entry metadata, or destination capability check failed"
+fi
+
+test_case "All 7 deprecated command files carry [deprecated -> <replacement>] descriptions"
+if python3 - "$TABLE" "$PROJECT_ROOT/commands" <<'PY'
+import json
+from pathlib import Path
+import re
+import sys
+
+table = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+commands_dir = Path(sys.argv[2])
+
+for entry in table["entries"]:
+    cmd = entry["command"]
+    repl = entry["replacement"]
+    path = commands_dir / f"{cmd}.md"
+    assert path.is_file(), f"missing deprecated command file {path}"
+    parts = path.read_text(encoding="utf-8").split("---", 2)
+    assert len(parts) == 3 and not parts[0].strip(), f"invalid frontmatter in {path}"
+    match = re.search(r"^description:\s*(.+)$", parts[1], re.MULTILINE)
+    assert match, f"missing description in {path}"
+    desc = match.group(1).strip().strip("\"'")
+    expected_prefix = f"[deprecated -> {repl}]"
+    assert desc.startswith(expected_prefix), f"{cmd}.md description {desc!r} must start with {expected_prefix!r}"
+PY
+then
+  test_pass
+else
+  test_fail "one or more deprecated command files lack the [deprecated -> /octo:<destination>] description prefix"
+fi
+
+test_case "Data-driven aliases map exclusively to active registered commands or skills without collisions"
+if python3 - "$TABLE" "$PROJECT_ROOT/.claude-plugin/plugin.json" "$PROJECT_ROOT/commands" "$PROJECT_ROOT/skills" <<'PY'
+import json
+from pathlib import Path
+import re
+import sys
+
+table = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+plugin = json.loads(Path(sys.argv[2]).read_text(encoding="utf-8"))
+commands_dir = Path(sys.argv[3])
+skills_dir = Path(sys.argv[4])
+
+token_re = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
+registered_cmds = {Path(p).stem for p in plugin.get("commands", [])}
+registered_skills = {Path(p).name for p in plugin.get("skills", [])}
+deprecated_cmds = set(table["tiers"]["deprecated"])
+invocable = registered_cmds | registered_skills
+
+aliases = table.get("aliases")
+assert isinstance(aliases, dict) and aliases, "aliases must be a non-empty object"
+
+for alias, spec in aliases.items():
+    assert token_re.match(alias), f"invalid alias token: {alias!r}"
+    assert alias not in invocable, f"alias {alias!r} collides with an existing command or skill"
+    assert isinstance(spec, dict), f"alias {alias!r} must map to an object with target and kind"
+    kind = spec.get("kind")
+    target = spec.get("target")
+    assert kind in ("command", "skill"), f"alias {alias!r} has invalid kind {kind!r}"
+    assert isinstance(target, str) and token_re.match(target), f"alias {alias!r} has invalid target {target!r}"
+    if kind == "command":
+        assert target in registered_cmds, f"alias {alias!r} targets unregistered command {target!r}"
+        assert target not in deprecated_cmds, f"alias {alias!r} targets deprecated command {target!r}"
+        assert (commands_dir / f"{target}.md").is_file(), f"missing command file for alias {alias!r} -> {target!r}"
+    else:
+        assert target in registered_skills, f"alias {alias!r} targets unregistered skill {target!r}"
+        direct = skills_dir / target / "SKILL.md"
+        nested = list(skills_dir.glob(f"*/{target}/SKILL.md"))
+        assert direct.is_file() or nested, f"missing skill file for alias {alias!r} -> {target!r}"
+
+assert aliases["cost"] == {"target": "usage", "kind": "command"}, aliases["cost"]
+assert "usage" not in aliases, "usage is a registered command and must not be an alias"
+for upd in ("update", "update-clis", "sys-update"):
+    assert aliases[upd] == {"target": "skill-doctor", "kind": "skill"}, (upd, aliases[upd])
+PY
+then
+  test_pass
+else
+  test_fail "alias table contains invalid, colliding, deprecated, or unresolved targets"
 fi
 
 assert_compatibility_entry() {
@@ -309,12 +469,34 @@ assert_compatibility_entry "standard-mode" "model-config" "standard"
 assert_compatibility_entry "premium-mode" "model-config" "premium"
 assert_compatibility_entry "octo" "auto"
 assert_compatibility_entry "costs" "usage"
+assert_compatibility_entry "ladder" "refine"
+assert_compatibility_entry "dev" "km"
 
 test_case "/octo:costs preserves the costs view argument"
 if jq -e '.entries[] | select(.command == "costs") | .arguments.view == "costs"' "$TABLE" >/dev/null; then
   test_pass
 else
   test_fail "costs must redirect to the costs view of usage"
+fi
+
+test_case "/octo:usage preserves banner-free JSON output and supports --view costs"
+usage_cmd="$PROJECT_ROOT/commands/usage.md"
+usage_json_dir="$(mktemp -d "$TEST_TMP_DIR/usage-json.XXXXXX")"
+mkdir -p "$usage_json_dir/usage" "$usage_json_dir/results"
+usage_costs_json_out="$(bash "$PROJECT_ROOT/scripts/helpers/usage-report.sh" \
+  --view costs --format json \
+  --usage-dir "$usage_json_dir/usage" \
+  --results-dir "$usage_json_dir/results")"
+if jq -e '.schema == "claude-code/usage-v1" and .view == "costs"' <<<"$usage_costs_json_out" >/dev/null &&
+   grep -Fq 'For table output, **Your first output line MUST be:**' "$usage_cmd" &&
+   grep -Fq 'emit only the helper output with no banner' "$usage_cmd" &&
+   grep -Fq 'For JSON (`--format json` or machine-readable output) or CSV (`--format csv`), emit only the helper'\''s raw output with no banner' "$usage_cmd" &&
+   grep -Fq -- '--view costs' "$usage_cmd" &&
+   grep -Fq -- '--format json' "$usage_cmd" &&
+   ! grep -Fq '$ARGUMENTS' "$usage_cmd"; then
+  test_pass
+else
+  test_fail "usage.md must preserve standalone JSON output for --view costs and machine-readable requests without relying on \$ARGUMENTS shell substitution"
 fi
 
 for mode in budget standard premium; do
@@ -337,7 +519,7 @@ else
   test_fail "octo must remain a deterministic redirect to auto"
 fi
 
-test_case "Compatibility entries remain registered for v10"
+test_case "All 7 deprecated compatibility entries remain registered during the deprecation window"
 unregistered=0
 while IFS= read -r command_name; do
   if ! jq -e --arg path "./commands/${command_name}.md" '.commands | index($path)' \
@@ -345,12 +527,195 @@ while IFS= read -r command_name; do
     printf 'unregistered compatibility command: %s\n' "$command_name"
     unregistered=$((unregistered + 1))
   fi
-done < <(printf '%s\n' budget-mode standard-mode premium-mode octo costs)
+done < <(jq -r '.entries[].command' "$TABLE")
 
 if [[ "$unregistered" -eq 0 ]]; then
   test_pass
 else
   test_fail "$unregistered compatibility command(s) are unregistered"
+fi
+
+test_case "Skill tiers partition all 64 registered skills (12 public, 27 backing, 25 internal)"
+if python3 - "$PROJECT_ROOT" <<'PY_SKILL_TIERS'
+import json
+import sys
+from pathlib import Path
+root = Path(sys.argv[1])
+data = json.loads((root / "config/skill-tiers.json").read_text())
+manifest = json.loads((root / ".claude-plugin/plugin.json").read_text())
+registered = {Path(path.rstrip("/")).name for path in manifest["skills"]}
+commands = {Path(path).stem for path in manifest["commands"]}
+assert data["schema_version"] == 1, data["schema_version"]
+tiers = data["tiers"]
+assert sorted(tiers) == ["backing", "internal", "public"], sorted(tiers)
+assert [len(tiers[t]) for t in ("public", "backing", "internal")] == [12, 27, 25]
+names = tiers["public"] + tiers["backing"] + tiers["internal"]
+assert len(names) == len(set(names)) == 64 and set(names) == registered, set(names) ^ registered
+assert set(data["backing_commands"]) == set(tiers["backing"])
+missing = sorted(c for c in data["backing_commands"].values() if c not in commands)
+assert not missing, missing
+PY_SKILL_TIERS
+then
+  test_pass
+else
+  test_fail "config/skill-tiers.json does not partition the registered skills"
+fi
+
+test_case "Assembly validator fails closed on damaged skill tiers"
+if python3 - "$PROJECT_ROOT" "$TEST_TMP_DIR" <<'PY_SKILL_TIER_VALIDATION'
+import json
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+root = Path(sys.argv[1])
+with tempfile.TemporaryDirectory(prefix="skill-tiers-", dir=sys.argv[2]) as temporary:
+    fixture = Path(temporary)
+    (fixture / "scripts").mkdir()
+    (fixture / "config").mkdir()
+    shutil.copyfile(root / "scripts/validate-plugin-assembly.py", fixture / "scripts/validate-plugin-assembly.py")
+    shutil.copytree(root / ".claude-plugin", fixture / ".claude-plugin")
+    shutil.copytree(root / ".cursor-plugin", fixture / ".cursor-plugin")
+    shutil.copytree(root / ".factory-plugin", fixture / ".factory-plugin")
+    shutil.copytree(root / "adapters/factory", fixture / "adapters/factory")
+    shutil.copytree(root / "portable-skills", fixture / "portable-skills")
+    shutil.copytree(root / "agents/droids", fixture / "agents/droids")
+    shutil.copytree(root / "skills", fixture / "skills")
+    shutil.copytree(root / ".claude/skills", fixture / ".claude/skills")
+    shutil.copytree(root / "commands", fixture / "commands")
+    (fixture / "hooks").mkdir()
+    shutil.copyfile(root / "hooks/claude-hooks.json", fixture / "hooks/claude-hooks.json")
+    shutil.copyfile(root / "hooks/claude-band.json", fixture / "hooks/claude-band.json")
+    shutil.copytree(root / "hooks/band", fixture / "hooks/band")
+    shutil.copyfile(root / "config/command-compatibility.json", fixture / "config/command-compatibility.json")
+    good = json.loads((root / "config/skill-tiers.json").read_text())
+    target = fixture / "config/skill-tiers.json"
+
+    def run():
+        return subprocess.run([sys.executable, str(fixture / "scripts/validate-plugin-assembly.py"), "--root", str(fixture)],
+                              capture_output=True, text=True)
+
+    target.write_text(json.dumps(good))
+    result = run()
+    assert result.returncode == 0, result.stderr
+
+    def mutated(change):
+        data = json.loads(json.dumps(good))
+        change(data)
+        return data
+
+    cases = {
+        "has no tier": mutated(lambda d: d["tiers"]["internal"].remove("sys-configure")),
+        "duplicate skill": mutated(lambda d: d["tiers"]["public"].append("sys-configure")),
+        "unknown skill": mutated(lambda d: d["tiers"]["public"].append("not-a-skill")),
+        "no backing_commands entry": mutated(lambda d: d["backing_commands"].pop("skill-debate")),
+        "is not a backing skill": mutated(lambda d: d["backing_commands"].update({"skill-ship": "review"})),
+        "unregistered command": mutated(lambda d: d["backing_commands"].update({"skill-debate": "not-a-command"})),
+        "schema_version": mutated(lambda d: d.update({"schema_version": 2})),
+        "schema_version must be 1": mutated(lambda d: d.update({"schema_version": True})),
+        "list of skill names": mutated(lambda d: d["tiers"].update({"public": "skill-ship"})),
+    }
+    for message, data in cases.items():
+        target.write_text(json.dumps(data))
+        result = run()
+        assert result.returncode == 1 and message in result.stderr, (message, result.stderr)
+    target.unlink()
+    result = run()
+    assert result.returncode == 1 and "missing required skill tier table" in result.stderr, result.stderr
+    # Deleting BOTH command-compatibility.json and skill-tiers.json from the Octopus package must still fail closed.
+    compat_copy = fixture / "config/command-compatibility.json"
+    compat_backup = compat_copy.read_text()
+    compat_copy.unlink()
+    result = run()
+    assert result.returncode == 1 and "missing required skill tier table" in result.stderr, result.stderr
+    compat_copy.write_text(compat_backup)
+    # Explicit collection outside ./skills must be discovered: omitted tier fails, adding tier passes.
+    manifest_copy = fixture / ".claude-plugin/plugin.json"
+    orig_manifest = manifest_copy.read_text()
+    extra_skill_dir = fixture / "extra-skills/ext-skill"
+    extra_skill_dir.mkdir(parents=True)
+    (extra_skill_dir / "SKILL.md").write_text(
+        '---\nname: ext-skill\ndescription: "External collection skill"\ndisable-model-invocation: true\n---\n'
+    )
+    coll_manifest = json.loads(orig_manifest)
+    coll_manifest["skills"] = ["./skills", "./extra-skills"]
+    manifest_copy.write_text(json.dumps(coll_manifest))
+    target.write_text(json.dumps(good))
+    result = run()
+    assert result.returncode == 1 and "registered skill ext-skill has no tier" in result.stderr, result.stderr
+    with_extra = mutated(lambda d: d["tiers"]["public"].append("ext-skill"))
+    target.write_text(json.dumps(with_extra))
+    result = run()
+    assert result.returncode == 0, result.stderr
+    # Distinct registered SKILL.md files declaring the same skill name must be rejected.
+    dup_dir = fixture / "extra-skills/dup-skill"
+    dup_dir.mkdir(parents=True)
+    (dup_dir / "SKILL.md").write_text(
+        '---\nname: skill-ship\ndescription: "Duplicate skill name"\ndisable-model-invocation: true\n---\n'
+    )
+    result = run()
+    assert result.returncode == 1 and "duplicate registered skill name skill-ship" in result.stderr, result.stderr
+    shutil.rmtree(fixture / "extra-skills")
+    manifest_copy.write_text(orig_manifest)
+    # Missing backing command file must be rejected even if still listed in plugin.json commands[].
+    debate_cmd = fixture / "commands/debate.md"
+    debate_backup = debate_cmd.read_text()
+    debate_cmd.unlink()
+    target.write_text(json.dumps(good))
+    result = run()
+    assert result.returncode == 1 and "backing_commands.skill-debate names an unregistered command" in result.stderr, result.stderr
+    # Command symlink inside root preserves the manifest filename stem ("debate"), not the symlink target basename.
+    (fixture / "templates").mkdir(exist_ok=True)
+    target_template = fixture / "templates/debate-target.md"
+    target_template.write_text(debate_backup)
+    debate_cmd.symlink_to(target_template)
+    target.write_text(json.dumps(good))
+    result = run()
+    assert result.returncode == 0, result.stderr
+    target.write_text(json.dumps(mutated(lambda d: d["backing_commands"].update({"skill-debate": "debate-target"}))))
+    result = run()
+    assert result.returncode == 1 and "unregistered command" in result.stderr, result.stderr
+    debate_cmd.unlink()
+    target_template.unlink()
+    debate_cmd.write_text(debate_backup)
+    # Invalid UTF-8 bytes in config/skill-tiers.json must report a clean assembly error instead of crashing.
+    target.write_bytes(b"\xff\xfe{}")
+    result = run()
+    assert result.returncode == 1 and "unreadable UTF-8 JSON" in result.stderr and "Traceback" not in result.stderr, result.stderr
+    target.unlink()
+    target.symlink_to(root / "config/skill-tiers.json")
+    result = run()
+    assert result.returncode == 1 and "unsafe skill tier table" in result.stderr, result.stderr
+PY_SKILL_TIER_VALIDATION
+then
+  test_pass
+else
+  test_fail "validate-plugin-assembly.py accepted damaged skill tiers"
+fi
+
+test_case "Phase 1 exit gate: at most 11 Claude hook entries across at most 10 events, and all 56 commands resolve"
+if jq -e '(.hooks | length) <= 10 and ([.hooks[][] | (.hooks // []) | length] | add) <= 11' \
+     "$PROJECT_ROOT/hooks/claude-hooks.json" >/dev/null &&
+   python3 - "$PROJECT_ROOT" <<'PY_PHASE1_GATE'
+import json
+import sys
+from pathlib import Path
+root = Path(sys.argv[1])
+manifest = json.loads((root / ".claude-plugin/plugin.json").read_text())
+table = json.loads((root / "config/command-compatibility.json").read_text())
+tiered = {name for names in table["tiers"].values() for name in names}
+stems = set()
+for relative in manifest["commands"]:
+    path = (root / relative).resolve()
+    assert path.is_relative_to(root) and path.is_file(), relative
+    stems.add(Path(relative).stem)
+assert len(stems) == 56 and stems == tiered, stems ^ tiered
+PY_PHASE1_GATE
+then
+  test_pass
+else
+  test_fail "Phase 1 hook budget exceeded or a registered command no longer resolves"
 fi
 
 test_summary

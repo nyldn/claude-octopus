@@ -1,0 +1,882 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import {
+    MAX_READ_BYTES,
+    budgetStatus,
+    collectBandState,
+    formatSummary,
+    inClaudeContext,
+    main,
+    parseArgs,
+    pluginConfigMirrorName,
+    readCachedFile,
+    reconcileUsageLog,
+    resolveBudget,
+    resolveStateDirs,
+    validateBandState,
+} from '../../scripts/band-state.mjs';
+
+const ROOT = path.resolve(fileURLToPath(new URL('../../', import.meta.url)));
+const SCRIPT = path.join(ROOT, 'scripts', 'band-state.mjs');
+const OCTOPUS_BIN = path.join(ROOT, 'bin', 'octopus');
+const SCHEMA = JSON.parse(fs.readFileSync(path.join(ROOT, 'schemas', 'band-state.schema.json'), 'utf8'));
+const NOW = Date.parse('2026-12-13T12:00:00Z');
+
+function tmp(t) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'octo-band-'));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    return dir;
+}
+
+function write(file, content) {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, typeof content === 'string' ? content : JSON.stringify(content));
+}
+
+function collect(stateDir, home, extra = {}) {
+    return collectBandState({ env: extra.env ?? {}, home, now: NOW, stateDir, sessionId: extra.sessionId });
+}
+
+function cleanEnv(extra = {}) {
+    const env = { ...process.env };
+    for (const key of Object.keys(env)) {
+        if (/^(CLAUDE_|OCTOPUS_|OCTO_)/.test(key) || key === 'WORKSPACE_DIR') delete env[key];
+    }
+    return { ...env, ...extra };
+}
+
+function assertValid(state) {
+    assert.deepEqual(validateBandState(state, SCHEMA), []);
+}
+
+test('schema is draft 2020-12, closed, and versioned', () => {
+    assert.equal(SCHEMA.$schema, 'https://json-schema.org/draft/2020-12/schema');
+    assert.equal(SCHEMA.additionalProperties, false);
+    assert.deepEqual(SCHEMA.properties.schema_version, { const: 1 });
+    assert.deepEqual(SCHEMA.required.sort(),
+        ['actions', 'generated_at', 'providers', 'schema_version', 'spend', 'state_dir', 'workflow']);
+});
+
+test('validator rejects extra properties, bad enums, and wrong types', t => {
+    const state = collect(path.join(tmp(t), 'missing'), tmp(t));
+    assertValid(state);
+    assert.ok(validateBandState({ ...state, extra: 1 }, SCHEMA).some(e => e.includes('additional property')));
+    assert.ok(validateBandState({ ...state, schema_version: 2 }, SCHEMA).length > 0);
+    assert.ok(validateBandState({ ...state, spend: { ...state.spend, budget_status: 'red' } }, SCHEMA).length > 0);
+    assert.ok(validateBandState({ ...state, spend: { ...state.spend, total_calls: 1.5 } }, SCHEMA).length > 0);
+    assert.ok(validateBandState({ ...state, workflow: { ...state.workflow, active: 'yes' } }, SCHEMA).length > 0);
+    assert.ok(validateBandState({ ...state, providers: [{ id: 'x', status: 'ok', source: 's', updated_at: null }] }, SCHEMA).length > 0);
+    assert.ok(validateBandState({ ...state, actions: [{ id: 'deploy', label: 'D', command: 'x' }] }, SCHEMA).length > 0);
+    const { spend, ...missing } = state;
+    assert.ok(validateBandState(missing, SCHEMA).includes('$.spend: required'));
+});
+
+test('missing state directory yields valid idle JSON quickly via the CLI', t => {
+    const home = tmp(t);
+    const started = process.hrtime.bigint();
+    const result = spawnSync(process.execPath, [SCRIPT, '--json', '--state-dir', path.join(home, 'none')], {
+        encoding: 'utf8', env: cleanEnv({ HOME: home }),
+    });
+    const elapsedMs = Number(process.hrtime.bigint() - started) / 1e6;
+    assert.equal(result.status, 0);
+    assert.equal(result.stderr, '');
+    assert.ok(elapsedMs < 200 || process.env.CI, `took ${elapsedMs}ms`);
+    const state = JSON.parse(result.stdout);
+    assertValid(state);
+    assert.equal(state.workflow.active, false);
+    assert.equal(state.spend.total_cost_usd, 0);
+    assert.equal(state.spend.budget_status, 'none');
+    assert.equal(state.spend.source, null);
+    assert.deepEqual(state.providers, []);
+    assert.deepEqual(state.actions.map(a => a.id), ['review', 'council', 'budget', 'details']);
+});
+
+test('active phases, completed phases, and session isolation', t => {
+    const home = tmp(t);
+    const dir = tmp(t);
+    for (const phase of ['probe', 'grasp', 'tangle', 'ink']) {
+        write(path.join(dir, 'session.json'), { current_phase: phase, status: 'in_progress', host_session_id: 'abc' });
+        const state = collect(dir, home, { sessionId: 'abc' });
+        assertValid(state);
+        assert.equal(state.workflow.active, true, phase);
+        assert.equal(state.workflow.phase, phase);
+        assert.equal(state.workflow.session_id, 'abc');
+        assert.match(state.workflow.updated_at, /^\d{4}-/);
+    }
+    assert.equal(collect(dir, home, { sessionId: 'other' }).workflow.active, false);
+    assert.equal(collect(dir, home, { sessionId: 'other', env: { OCTOPUS_ACTIVE_WORKFLOW: 'true' } }).workflow.active, true);
+    assert.equal(collectBandState({ env: { CLAUDE_CODE_SESSION_ID: 'other' }, home, now: NOW, stateDir: dir }).workflow.active, false);
+
+    write(path.join(dir, 'session.json'), { current_phase: 'complete', status: 'in_progress', host_session_id: 'abc' });
+    assert.equal(collect(dir, home, { sessionId: 'abc' }).workflow.active, false);
+    write(path.join(dir, 'session.json'), { current_phase: 'tangle', status: 'failed', updated_at: '2026-12-13T11:00:00Z' });
+    const failed = collect(dir, home);
+    assert.equal(failed.workflow.active, false);
+    assert.equal(failed.workflow.updated_at, '2026-12-13T11:00:00Z');
+});
+
+test('spend from metrics-session.json, usage-session.json, and the usage log', t => {
+    const home = tmp(t);
+    const dir = tmp(t);
+    write(path.join(dir, 'metrics-session.json'), {
+        phases: [{ agent: 'codex', estimated_tokens: 100, estimated_cost_usd: 0.5 }],
+        totals: { estimated_cost_usd: 0.5, agent_calls: 1, estimated_tokens: 100 },
+    });
+    let state = collect(dir, home);
+    assertValid(state);
+    assert.equal(state.spend.source, 'metrics-session.json');
+    assert.equal(state.spend.total_cost_usd, 0.5);
+    assert.deepEqual(state.spend.by_provider, { codex: { cost_usd: 0.5, calls: 1, tokens: 100 } });
+
+    // A freshly initialised usage file with zero totals does not hide real metrics.
+    write(path.join(dir, 'usage-session.json'), { total_calls: 0, total_cost_estimated: 0 });
+    assert.equal(collect(dir, home).spend.source, 'metrics-session.json');
+    write(path.join(dir, 'usage-session.json'), { total_calls: 3, total_cost_estimated: 1.25, total_tokens_estimated: 900 });
+    state = collect(dir, home);
+    assert.equal(state.spend.source, 'usage-session.json');
+    assert.equal(state.spend.total_cost_usd, 1.25);
+    assert.equal(state.spend.total_calls, 3);
+
+    const event = (call, state_, agent, cost, total, ts = '2026-12-13T11:00:00Z') => JSON.stringify({
+        schema: 'octopus/usage-event-v2', call_id: call, state: state_, agent, timestamp: ts,
+        cost_usd: cost, usage: { total },
+    });
+    write(path.join(dir, 'usage-session.json.log'), [
+        event('a', 'reserved', 'codex', null, null),
+        event('a', 'completed', 'codex', 0.2, 1000),
+        event('a', 'completed', 'codex', 9, 9999),
+        event('b', 'completed', 'gemini', 0.3, 500),
+        '{not json',
+        '2026-12-13T10:00:00Z|claude|opus|probe|legacy|1|2|300|0.1|5|x',
+        '',
+    ].join('\n'));
+    state = collect(dir, home);
+    assertValid(state);
+    assert.equal(state.spend.source, 'usage-session.json.log');
+    assert.equal(state.spend.total_calls, 3);
+    assert.equal(state.spend.total_tokens, 1800);
+    assert.equal(state.spend.total_cost_usd, 0.6);
+    assert.deepEqual(Object.keys(state.spend.by_provider), ['claude', 'codex', 'gemini']);
+    assert.deepEqual(state.spend.by_provider.codex, { cost_usd: 0.2, calls: 1, tokens: 1000 });
+});
+
+test('budget thresholds and precedence', t => {
+    assert.equal(budgetStatus(5, null), 'none');
+    assert.equal(budgetStatus(5, 0), 'none');
+    assert.equal(budgetStatus(7.99, 10), 'ok');
+    assert.equal(budgetStatus(8, 10), 'warning');
+    assert.equal(budgetStatus(10, 10), 'over');
+
+    const home = tmp(t);
+    const pluginData = tmp(t);
+    write(path.join(pluginData, 'metrics-session.json'), { totals: { estimated_cost_usd: 8, agent_calls: 1 } });
+    write(path.join(home, '.claude-octopus', 'user-config.json'), { max_cost_usd: 100 });
+    const run = env => collectBandState({ env, home, now: NOW });
+    let state = run({ CLAUDE_PLUGIN_DATA: pluginData });
+    assert.equal(state.spend.budget_usd, 100);
+    assert.equal(state.spend.budget_status, 'ok');
+    write(path.join(pluginData, 'user-config.json'), { max_cost_usd: 10 });
+    state = run({ CLAUDE_PLUGIN_DATA: pluginData });
+    assert.equal(state.spend.budget_usd, 10);
+    assert.equal(state.spend.budget_status, 'warning');
+    state = run({ CLAUDE_PLUGIN_DATA: pluginData, OCTOPUS_MAX_COST_USD: '5' });
+    assert.equal(state.spend.budget_usd, 5);
+    assert.equal(state.spend.budget_status, 'over');
+    assertValid(state);
+});
+
+test('state dir precedence and legacy fallback', t => {
+    const home = tmp(t);
+    const legacy = path.join(home, '.claude-octopus');
+    const a = tmp(t);
+    const b = tmp(t);
+    write(path.join(legacy, 'session.json'), { current_phase: 'probe' });
+    assert.equal(collectBandState({ env: { CLAUDE_OCTOPUS_WORKSPACE: a, WORKSPACE_DIR: b }, home }).state_dir, a);
+    assert.equal(collectBandState({ env: { WORKSPACE_DIR: b }, home }).state_dir, b);
+    assert.equal(collectBandState({ env: {}, home }).state_dir, legacy);
+    // Legacy session.json is used when the resolved dir has none, but not with --state-dir.
+    assert.equal(collectBandState({ env: { CLAUDE_PLUGIN_DATA: a }, home }).workflow.phase, 'probe');
+    assert.equal(collectBandState({ env: { CLAUDE_PLUGIN_DATA: a }, home, stateDir: b }).workflow.phase, null);
+});
+
+test('cached provider health from markers, breakers, and the usage log', t => {
+    const home = tmp(t);
+    const dir = tmp(t);
+    const nowSec = Math.floor(NOW / 1000);
+    write(path.join(dir, 'state', '.provider-quota-dead'), 'agy\ngemini\nexpired\n../bad\n');
+    write(path.join(dir, 'state', '.provider-quota-dead.meta'),
+        `agy\t${nowSec - 7200}\t0\ngemini\t${nowSec - 60}\tdefault\nexpired\t${nowSec - 7200}\t3600\n`);
+    write(path.join(dir, 'provider-state', 'qwen.cooldown'), `${nowSec - 30}\n`);
+    write(path.join(dir, 'provider-state', 'old.cooldown'), `${nowSec - 3600}\n`);
+    write(path.join(dir, 'usage-session.json.log'), [
+        { call_id: '1', state: 'failed', agent: 'codex', timestamp: '2026-12-13T10:00:00Z' },
+        { call_id: '2', state: 'completed', agent: 'codex', timestamp: '2026-12-13T11:00:00Z' },
+        { call_id: '3', state: 'completed', agent: 'agy', timestamp: '2026-12-13T11:00:00Z' },
+        { call_id: '4', state: 'timeout', agent: 'claude', timestamp: '2026-12-13T11:30:00Z' },
+    ].map(e => JSON.stringify({ schema: 'octopus/usage-event-v2', ...e })).join('\n'));
+    const state = collect(dir, home);
+    assertValid(state);
+    assert.deepEqual(state.providers.map(p => [p.id, p.status, p.source]), [
+        ['agy', 'quota_exhausted', 'quota-dead-marker'],
+        ['claude', 'degraded', 'usage-session.json.log'],
+        ['codex', 'available', 'usage-session.json.log'],
+        ['gemini', 'quota_exhausted', 'quota-dead-marker'],
+        ['qwen', 'degraded', 'circuit-breaker'],
+    ]);
+});
+
+test('source has no process, network, or keychain access', () => {
+    const source = fs.readFileSync(SCRIPT, 'utf8');
+    assert.doesNotMatch(source, /from ['"]node:(child_process|net|http|https|dns|tls|dgram|worker_threads)['"]/);
+    assert.doesNotMatch(source, /\b(execSync|execFile|spawn|fetch|keychain)\s*\(/i);
+});
+
+test('CLI never invokes binaries on PATH', t => {
+    const home = tmp(t);
+    const dir = tmp(t);
+    const bin = tmp(t);
+    const sentinel = path.join(home, 'spawned');
+    for (const name of ['jq', 'python3', 'codex', 'gemini', 'agy', 'claude', 'curl', 'security', 'secret-tool', 'git', 'bash', 'sh']) {
+        write(path.join(bin, name), `#!/bin/sh\necho ${name} >> '${sentinel}'\n`);
+        fs.chmodSync(path.join(bin, name), 0o755);
+    }
+    write(path.join(dir, 'session.json'), { current_phase: 'probe', status: 'running' });
+    write(path.join(dir, 'state', '.provider-quota-dead'), 'codex\n');
+    const result = spawnSync(process.execPath, [SCRIPT, '--json', '--state-dir', dir], {
+        encoding: 'utf8', env: cleanEnv({ HOME: home, PATH: bin }),
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(fs.existsSync(sentinel), false, 'a PATH binary was invoked');
+    assertValid(JSON.parse(result.stdout));
+});
+
+test('corrupt, oversized, directory, and FIFO caches degrade cleanly', { skip: process.platform === 'win32' }, t => {
+    const home = tmp(t);
+    const dir = tmp(t);
+    write(path.join(dir, 'session.json'), '{not json');
+    write(path.join(dir, 'metrics-session.json'), '[1,2,3]');
+    write(path.join(dir, 'usage-session.json'), `{"total_calls": 1, "pad": "${'x'.repeat(MAX_READ_BYTES)}"}`);
+    fs.mkdirSync(path.join(dir, 'usage-session.json.log'));
+    fs.mkdirSync(path.join(dir, 'state'));
+    const fifo = path.join(dir, 'state', '.provider-quota-dead');
+    const made = spawnSync('mkfifo', [fifo]);
+    assert.equal(made.status, 0, 'mkfifo unavailable');
+    fs.symlinkSync(fifo, path.join(dir, 'provider-state-link'));
+    assert.equal(readCachedFile(fifo), null);
+    assert.equal(readCachedFile(path.join(dir, 'provider-state-link')), null);
+    assert.equal(readCachedFile(path.join(dir, 'usage-session.json')), null);
+
+    const result = spawnSync(process.execPath, [SCRIPT, '--json', '--state-dir', dir], {
+        encoding: 'utf8', env: cleanEnv({ HOME: home }), timeout: 5000,
+    });
+    assert.equal(result.error, undefined);
+    assert.equal(result.status, 0);
+    assert.equal(result.stderr, '');
+    const state = JSON.parse(result.stdout);
+    assertValid(state);
+    assert.equal(state.workflow.active, false);
+    assert.equal(state.spend.total_cost_usd, 0);
+    assert.deepEqual(state.providers, []);
+});
+
+test('parseArgs and main handle flags, help, and errors', t => {
+    assert.deepEqual(parseArgs(['--json', '--state-dir', '/x', '--session-id', 's']),
+        { ok: true, options: { json: true, help: false, stateDir: '/x', sessionId: 's' } });
+    assert.equal(parseArgs(['--state-dir']).ok, false);
+    assert.equal(parseArgs(['--session-id', '--json']).ok, false);
+    assert.equal(parseArgs(['--nope']).ok, false);
+    let out = '';
+    let err = '';
+    const io = { stdout: s => { out += s; }, stderr: s => { err += s; }, env: {}, home: tmp(t), now: NOW };
+    assert.equal(main(['--bogus'], io), 2);
+    assert.match(err, /unknown option/);
+    assert.equal(main(['--state-dir', path.join(io.home, 'none')], io), 0);
+    assert.match(out, /^octopus: idle \| spend \$0\.00 \(no budget\) \| providers none cached\n$/);
+});
+
+test('bin/octopus dispatches band-state', { skip: process.platform === 'win32' }, t => {
+    const home = tmp(t);
+    const env = cleanEnv({ HOME: home });
+    const json = spawnSync('bash', [OCTOPUS_BIN, 'band-state', '--json', '--state-dir', path.join(home, 'none')], { encoding: 'utf8', env });
+    assert.equal(json.status, 0, json.stderr);
+    assertValid(JSON.parse(json.stdout));
+    const help = spawnSync('bash', [OCTOPUS_BIN, 'band-state', '--help'], { encoding: 'utf8', env });
+    assert.equal(help.status, 0);
+    assert.match(help.stdout, /Usage: octopus band-state/);
+    const bad = spawnSync('bash', [OCTOPUS_BIN, 'band-state', '--state-dir'], { encoding: 'utf8', env });
+    assert.equal(bad.status, 2);
+    assert.match(bad.stderr, /requires a value/);
+    const top = spawnSync('bash', [OCTOPUS_BIN, 'help'], { encoding: 'utf8', env });
+    assert.match(top.stdout, /band-state/);
+});
+
+// Regression tests for the Round 1 cross-family review of PR 3.3.
+
+const ledgerEvent = (call, state, agent, cost, total, ts) => JSON.stringify({
+    schema: 'octopus/usage-event-v2', call_id: call, state, agent, timestamp: ts, cost_usd: cost, usage: { total },
+});
+
+test('provider ids that name Object.prototype members never touch a prototype', t => {
+    const home = tmp(t);
+    const dir = tmp(t);
+    const before = Object.getOwnPropertyNames(Object.prototype).sort();
+    write(path.join(dir, 'usage-session.json.log'), ['__proto__', 'constructor', 'toString'].map((agent, i) =>
+        ledgerEvent(`c${i}`, 'completed', agent, 0.25, 10, '2026-12-13T11:00:00Z')).join('\n'));
+    const state = collect(dir, home);
+    assert.deepEqual(Object.getOwnPropertyNames(Object.prototype).sort(), before);
+    assert.equal(({}).cost_usd, undefined);
+    assert.equal(typeof ({}).toString, 'function');
+    assertValid(state);
+    const parsed = JSON.parse(JSON.stringify(state));
+    assert.deepEqual(Object.keys(parsed.spend.by_provider), ['__proto__', 'constructor', 'toString']);
+    for (const id of ['__proto__', 'constructor', 'toString']) {
+        assert.deepEqual(Object.getOwnPropertyDescriptor(parsed.spend.by_provider, id).value,
+            { cost_usd: 0.25, calls: 1, tokens: 10 }, id);
+    }
+    // Aggregated usage-session.json rows take the same path.
+    fs.rmSync(path.join(dir, 'usage-session.json.log'));
+    write(path.join(dir, 'usage-session.json'),
+        '{"total_calls":2,"total_cost_estimated":1,"by_agent":{"__proto__":{"cost":0.5,"calls":1},"toString":{"cost":0.5,"calls":1}}}');
+    const usage = collect(dir, home);
+    assert.deepEqual(Object.keys(JSON.parse(JSON.stringify(usage)).spend.by_provider), ['__proto__', 'toString']);
+    assert.deepEqual(Object.getOwnPropertyNames(Object.prototype).sort(), before);
+});
+
+test('workflow activation matches hook-activation.sh in both directions', t => {
+    const home = tmp(t);
+    const dir = tmp(t);
+    const missing = path.join(dir, 'none');
+    assert.equal(collect(missing, home, { env: { OCTOPUS_ACTIVE_WORKFLOW: 'true' } }).workflow.active, true);
+    for (const flag of ['1', 'on', 'yes']) {
+        assert.equal(collect(missing, home, { env: { OCTOPUS_ACTIVE_WORKFLOW: flag } }).workflow.active, true, flag);
+    }
+    for (const flag of ['TRUE', 'Yes', 'enabled', '']) {
+        assert.equal(collect(missing, home, { env: { OCTOPUS_ACTIVE_WORKFLOW: flag } }).workflow.active, false, flag);
+    }
+    const session = (value, extra) => { write(path.join(dir, 'session.json'), value); return collect(dir, home, extra).workflow.active; };
+    assert.equal(session({ phase: 'ink' }, { sessionId: 'abc' }), false);
+    assert.equal(session({ phase: 'ink', status: 'running' }, { sessionId: 'abc' }), false, 'no host_session_id');
+    assert.equal(session({ phase: 'ink', host_session_id: 'abc' }, { sessionId: 'abc' }), false, 'no status');
+    assert.equal(session({ phase: 'ink', status: 'running', host_session_id: 'abc' }, {}), false, 'no resolved session');
+    assert.equal(session({ status: 'running', host_session_id: 'abc' }, { sessionId: 'abc' }), true, 'phase omitted');
+    assert.equal(session({ phase: null, workflow_status: 'started', host_session_id: 'abc' }, { sessionId: 'abc' }), true);
+    assert.equal(session({ phase: 'done', status: 'active', host_session_id: 'abc' }, { sessionId: 'abc' }), false);
+    assert.equal(session({ phase: 'ink', status: 'paused', host_session_id: 'abc' }, { sessionId: 'abc' }), false);
+    assert.equal(session([{ status: 'running', host_session_id: 'abc' }], { sessionId: 'abc' }), false, 'array');
+    assert.equal(session({ phase: 'ink', status: 'running', host_session_id: 'abc' },
+        { env: { CLAUDE_SESSION_ID: 'abc' } }), true, 'CLAUDE_SESSION_ID fallback');
+    assert.equal(session({ phase: 'ink', status: 'running', host_session_id: 'abc' },
+        { sessionId: 'abc', env: { CLAUDE_CODE_SESSION_ID: 'zzz' } }), true, '--session-id wins');
+});
+
+test('budget precedence, explicit --state-dir isolation, and disabled values', t => {
+    const home = tmp(t);
+    const pluginData = tmp(t);
+    const explicit = tmp(t);
+    write(path.join(home, '.claude-octopus', 'user-config.json'), { max_cost_usd: 100 });
+    write(path.join(pluginData, 'user-config.json'), { max_cost_usd: 10 });
+    assert.equal(resolveBudget({ CLAUDE_PLUGIN_DATA: pluginData, CLAUDE_PLUGIN_OPTION_MAX_COST_USD: '7' }, home), 7);
+    assert.equal(resolveBudget({ CLAUDE_PLUGIN_DATA: pluginData, CLAUDE_PLUGIN_OPTION_MAX_COST_USD: '7',
+        OCTOPUS_MAX_COST_USD: '3' }, home), 3);
+    // An explicit --state-dir reads only its own user-config.json.
+    assert.equal(resolveBudget({ CLAUDE_PLUGIN_DATA: pluginData }, home, explicit), null);
+    write(path.join(explicit, 'user-config.json'), { max_cost_usd: 4 });
+    assert.equal(resolveBudget({ CLAUDE_PLUGIN_DATA: pluginData }, home, explicit), 4);
+    assert.equal(collectBandState({ env: {}, home, now: NOW, stateDir: explicit }).spend.budget_usd, 4);
+    // Zero, negative, and non-numeric values disable the budget, as in PR 3.1 budget-gate.sh, instead of falling through.
+    for (const value of ['0', '0.0', '-2', 'abc', ' 5', '5abc', '1e999']) {
+        assert.equal(resolveBudget({ OCTOPUS_MAX_COST_USD: value, CLAUDE_PLUGIN_DATA: pluginData }, home), null, value);
+    }
+    assert.equal(resolveBudget({ OCTOPUS_MAX_COST_USD: '1.5e1' }, home), 15);
+    assert.equal(resolveBudget({ OCTOPUS_MAX_COST_USD: '.5', CLAUDE_PLUGIN_DATA: pluginData }, home), 0.5);
+    assert.equal(resolveBudget({ OCTOPUS_MAX_COST_USD: '.5\n', CLAUDE_PLUGIN_DATA: pluginData }, home), 0.5);
+    assert.equal(resolveBudget({ OCTOPUS_MAX_COST_USD: '2.5\n\n', CLAUDE_PLUGIN_DATA: pluginData }, home), 2.5);
+    assert.equal(resolveBudget({ OCTOPUS_MAX_COST_USD: '.5e-400', CLAUDE_PLUGIN_DATA: pluginData }, home), Number.MIN_VALUE);
+    assert.equal(budgetStatus(10, resolveBudget({ OCTOPUS_MAX_COST_USD: '.5e-400' }, home)), 'over');
+    for (const value of ['.0', '.', '..5', '\n', '0.0e-400']) {
+        assert.equal(resolveBudget({ OCTOPUS_MAX_COST_USD: value, CLAUDE_PLUGIN_DATA: pluginData }, home), null, value);
+    }
+    write(path.join(pluginData, 'user-config.json'), { max_cost_usd: 0 });
+    assert.equal(resolveBudget({ CLAUDE_PLUGIN_DATA: pluginData }, home), null, 'config 0 does not fall through to legacy');
+    write(path.join(pluginData, 'user-config.json'), { max_cost_usd: '12.5' });
+    assert.equal(resolveBudget({ CLAUDE_PLUGIN_DATA: pluginData }, home), 12.5);
+    write(path.join(pluginData, 'user-config.json'), { max_cost_usd: true });
+    assert.equal(resolveBudget({ CLAUDE_PLUGIN_DATA: pluginData }, home), null);
+    write(path.join(pluginData, 'user-config.json'), { max_cost_usd: null });
+    assert.equal(resolveBudget({ CLAUDE_PLUGIN_DATA: pluginData }, home), 100, 'null falls through');
+    const link = path.join(tmp(t), 'plugin-link');
+    fs.symlinkSync(explicit, link);
+    assert.equal(resolveBudget({ CLAUDE_PLUGIN_DATA: link }, home), 100, 'symlinked CLAUDE_PLUGIN_DATA is skipped');
+    const state = collectBandState({ env: { OCTOPUS_MAX_COST_USD: '0' }, home, now: NOW, stateDir: explicit });
+    assert.equal(state.spend.budget_usd, null);
+    assert.equal(state.spend.budget_status, 'none');
+    assertValid(state);
+});
+
+test('budget resolves per-CLAUDE_CONFIG_DIR HOME mirror only in Claude context', t => {
+    const home = tmp(t);
+    const legacyDir = path.join(home, '.claude-octopus');
+    const pluginData = tmp(t);
+    const profileDir = path.join(home, 'work-profile');
+    const digest = crypto.createHash('sha256').update(profileDir, 'utf8').digest('hex');
+    const profileMirror = `plugin-user-config-${digest}.json`;
+
+    write(path.join(legacyDir, 'user-config.json'), { max_cost_usd: 100 });
+    write(path.join(legacyDir, 'plugin-user-config.json'), { max_cost_usd: 25 });
+    write(path.join(legacyDir, profileMirror), { max_cost_usd: '.75' });
+    write(path.join(pluginData, 'user-config.json'), { max_cost_usd: 15 });
+
+    // Default profile mirror in Claude context when CLAUDE_PLUGIN_DATA is absent.
+    assert.equal(pluginConfigMirrorName({}, home), 'plugin-user-config.json');
+    assert.equal(pluginConfigMirrorName({ CLAUDE_CONFIG_DIR: `${home}/.claude///` }, home), 'plugin-user-config.json');
+    assert.equal(resolveBudget({ CLAUDECODE: '1' }, home), 25);
+    assert.equal(resolveBudget({ CLAUDECODE: '1', CLAUDE_CONFIG_DIR: `${home}/.claude/` }, home), 25);
+
+    // Custom CLAUDE_CONFIG_DIR with trailing slashes matches plugin-config-path.sh SHA-256 mirror.
+    assert.equal(pluginConfigMirrorName({ CLAUDE_CONFIG_DIR: `${profileDir}///` }, home), profileMirror);
+    assert.equal(resolveBudget({ CLAUDECODE: '1', CLAUDE_CONFIG_DIR: `${profileDir}///` }, home), 0.75);
+
+    // CLAUDE_PLUGIN_DATA wins over the HOME mirror without falling through to the mirror.
+    write(path.join(pluginData, 'user-config.json'), { max_cost_usd: null });
+    assert.equal(resolveBudget({ CLAUDECODE: '1', CLAUDE_PLUGIN_DATA: pluginData }, home), 100);
+
+    // Non-Claude contexts (Codex, Factory, standalone) ignore both HOME mirrors and CLAUDE_PLUGIN_DATA.
+    write(path.join(pluginData, 'user-config.json'), { max_cost_usd: 15 });
+    for (const [label, env] of [
+        ['standalone with CLAUDE_CONFIG_DIR only', { CLAUDE_CONFIG_DIR: profileDir }],
+        ['codex thread', { CLAUDECODE: '1', CODEX_THREAD_ID: 't1', CLAUDE_PLUGIN_DATA: pluginData }],
+        ['factory droid', { CLAUDECODE: '1', DROID_PLUGIN_ROOT: '/opt/factory', CLAUDE_PLUGIN_DATA: pluginData }],
+        ['codex cache CLAUDE_PLUGIN_ROOT', { CLAUDE_PLUGIN_ROOT: '/home/u/.codex/plugins/cache/octo' }],
+        ['CODEX_HOME cache CLAUDE_PLUGIN_ROOT', { CODEX_HOME: '/tmp/ch', CLAUDE_PLUGIN_ROOT: '/tmp/ch/plugins/cache/octo' }],
+        ['explicit OCTOPUS_HOST=codex', { CLAUDECODE: '1', OCTOPUS_HOST: 'codex', CLAUDE_PLUGIN_DATA: pluginData }],
+    ]) {
+        assert.equal(inClaudeContext(env), false, label);
+        assert.equal(resolveBudget(env, home), 100, label);
+    }
+
+    // CODEX_HOME=/ strips its trailing slash to empty like host-runtime.sh, so /plugins/cache/octo stays Claude.
+    assert.equal(inClaudeContext({ CODEX_HOME: '/', CLAUDE_PLUGIN_ROOT: '/plugins/cache/octo' }), true);
+    assert.equal(resolveBudget({ CODEX_HOME: '/', CLAUDE_PLUGIN_ROOT: '/plugins/cache/octo' }, home), 25);
+
+    // Non-UTF-8 POSIX bytes in CLAUDE_CONFIG_DIR hash the raw OS bytes on Linux to match plugin-config-path.sh.
+    if (process.platform === 'linux') {
+        const rawProfile = Buffer.concat([Buffer.from('/tmp/caf', 'utf8'), Buffer.from([0xe9])]);
+        const rawDigest = crypto.createHash('sha256').update(rawProfile).digest('hex');
+        write(path.join(legacyDir, `plugin-user-config-${rawDigest}.json`), { max_cost_usd: 7 });
+        const py = spawnSync('python3', ['-c',
+            'import os, subprocess, sys; env = {"HOME": sys.argv[1], "PATH": os.environ["PATH"], "CLAUDECODE": "1"}; '
+            + 'env_b = {k.encode(): v.encode() for k, v in env.items()}; '
+            + 'env_b[b"CLAUDE_CONFIG_DIR"] = b"/tmp/caf\\xe9"; '
+            + 'r = subprocess.run([sys.argv[2], sys.argv[3], "--json"], env=env_b, capture_output=True); '
+            + 'sys.stdout.buffer.write(r.stdout); sys.exit(r.returncode)',
+            home, process.execPath, SCRIPT], { encoding: 'utf8' });
+        assert.equal(py.status, 0);
+        assert.equal(JSON.parse(py.stdout).spend.budget_usd, 7);
+    }
+
+    // Symlinked mirror file is refused and falls through to legacy user-config.json.
+    const symlinkHome = tmp(t);
+    const symlinkLegacy = path.join(symlinkHome, '.claude-octopus');
+    const outside = path.join(tmp(t), 'secret.json');
+    write(outside, { max_cost_usd: 1 });
+    write(path.join(symlinkLegacy, 'user-config.json'), { max_cost_usd: 88 });
+    fs.symlinkSync(outside, path.join(symlinkLegacy, 'plugin-user-config.json'));
+    assert.equal(resolveBudget({ CLAUDECODE: '1' }, symlinkHome), 88);
+});
+
+test('a completed event with unknown usage replaces the reservation estimate', () => {
+    const records = reconcileUsageLog([
+        ledgerEvent('a', 'reserved', 'codex', 5, 500, 'T1'),
+        ledgerEvent('a', 'completed', 'codex', null, null, 'T2'),
+        ledgerEvent('a', 'failed', 'codex', 9, 900, 'T3'),
+        ledgerEvent('b', 'reserved', 'gemini', 2, 200, 'T1'),
+        ledgerEvent('b', 'failed', 'gemini', null, null, 'T2'),
+    ].join('\n'));
+    assert.deepEqual(records.map(r => [r.state, r.cost_usd, r.total_tokens]), [
+        ['completed', null, null],
+        // usage-ledger.py keeps known values when a non-completed terminal event omits them.
+        ['failed', 2, 200],
+    ]);
+});
+
+test('provider health follows the order calls finished, not reservation order', t => {
+    const home = tmp(t);
+    const dir = tmp(t);
+    write(path.join(dir, 'usage-session.json.log'), [
+        ledgerEvent('A', 'reserved', 'codex', null, null, '2026-12-13T10:00:00Z'),
+        ledgerEvent('B', 'reserved', 'codex', null, null, '2026-12-13T10:01:00Z'),
+        ledgerEvent('B', 'completed', 'codex', 0.1, 10, '2026-12-13T10:02:00Z'),
+        ledgerEvent('A', 'failed', 'codex', null, null, '2026-12-13T10:05:00Z'),
+    ].join('\n'));
+    assert.deepEqual(collect(dir, home).providers,
+        [{ id: 'codex', status: 'degraded', source: 'usage-session.json.log', updated_at: '2026-12-13T10:05:00Z' }]);
+});
+
+test('legacy state never overrides a populated workspace', t => {
+    const home = tmp(t);
+    const legacy = path.join(home, '.claude-octopus');
+    const workspace = tmp(t);
+    write(path.join(legacy, 'usage-session.json.log'), ledgerEvent('x', 'completed', 'claude', 9, 900, 'T'));
+    write(path.join(legacy, 'state', '.provider-quota-dead'), 'codex\n');
+    write(path.join(workspace, 'metrics-session.json'), { totals: { estimated_cost_usd: 1, agent_calls: 1 } });
+    const env = { CLAUDE_PLUGIN_DATA: workspace };
+    let state = collectBandState({ env, home, now: NOW });
+    assert.equal(state.spend.source, 'metrics-session.json');
+    assert.equal(state.spend.total_cost_usd, 1);
+    // Legacy quota marks still apply while the workspace has no marker file at all.
+    assert.deepEqual(state.providers.map(p => p.id), ['codex']);
+    write(path.join(workspace, 'state', '.provider-quota-dead'), '');
+    state = collectBandState({ env, home, now: NOW });
+    assert.deepEqual(state.providers, [], 'an emptied workspace marker is authoritative');
+    // With no workspace spend source at all, legacy spend is the fallback.
+    fs.rmSync(path.join(workspace, 'metrics-session.json'));
+    assert.equal(collectBandState({ env, home, now: NOW }).spend.source, 'usage-session.json.log');
+});
+
+test('symlinks inside a state directory are never followed', t => {
+    const home = tmp(t);
+    const dir = tmp(t);
+    const outside = tmp(t);
+    write(path.join(outside, 'secret.json'), { current_phase: 'leak', status: 'running', host_session_id: 'abc',
+        totals: { estimated_cost_usd: 42, agent_calls: 1 }, max_cost_usd: 1 });
+    write(path.join(outside, 'list'), 'codex\n');
+    for (const name of ['session.json', 'metrics-session.json', 'user-config.json']) {
+        fs.symlinkSync(path.join(outside, 'secret.json'), path.join(dir, name));
+    }
+    fs.mkdirSync(path.join(dir, 'state'));
+    fs.symlinkSync(path.join(outside, 'list'), path.join(dir, 'state', '.provider-quota-dead'));
+    assert.equal(readCachedFile(path.join(dir, 'session.json')), null);
+    const state = collect(dir, home, { sessionId: 'abc' });
+    assert.equal(state.workflow.phase, null);
+    assert.equal(state.spend.total_cost_usd, 0);
+    assert.equal(state.spend.budget_usd, null);
+    assert.equal(state.workflow.active, false);
+    assert.equal(state.providers.length, 0);
+    assert.doesNotMatch(JSON.stringify(state), /leak/);
+});
+
+test('quota markers follow quota-watcher.sh expiry and never throw on bad timestamps', t => {
+    const home = tmp(t);
+    const dir = tmp(t);
+    const nowSec = Math.floor(NOW / 1000);
+    const marker = path.join(dir, 'state', '.provider-quota-dead');
+    const run = (list, meta, { fallback, mtime = nowSec - 10, env = {} } = {}) => {
+        fs.rmSync(path.join(dir, 'state'), { recursive: true, force: true });
+        write(marker, list);
+        if (meta !== undefined) write(`${marker}.meta`, meta);
+        if (fallback !== undefined) write(`${marker}.meta.fallback`, fallback);
+        fs.utimesSync(marker, mtime, mtime);
+        const state = collect(dir, home, { env });
+        assertValid(state);
+        return state.providers.map(p => [p.id, p.updated_at]);
+    };
+    assert.deepEqual(run('agy\n', 'agy\t99999999999999999\t0\n'), [['agy', null]], 'out-of-range timestamp');
+    // A malformed TTL falls back to the marker mtime and the global TTL.
+    assert.deepEqual(run('agy\n', `agy\t${nowSec - 7200}\tabc\n`), [['agy', new Date((nowSec - 10) * 1000).toISOString()]]);
+    assert.deepEqual(run('agy\n', `agy\t${nowSec - 60}\tabc\n`, { mtime: nowSec - 7200 }), []);
+    // "default" with a malformed OCTOPUS_QUOTA_DEAD_TTL stays in force.
+    assert.equal(run('agy\n', `agy\t${nowSec - 99999}\tdefault\n`, { env: { OCTOPUS_QUOTA_DEAD_TTL: 'abc' } }).length, 1);
+    // A malformed global TTL disables mtime expiry.
+    assert.equal(run('agy\n', undefined, { mtime: nowSec - 99999, env: { OCTOPUS_QUOTA_DEAD_TTL: 'x' } }).length, 1);
+    // The fallback sidecar row wins over the main metadata row, and the last row per provider wins.
+    assert.deepEqual(run('agy\n', `agy\t${nowSec}\t0\n`, { fallback: `agy\t${nowSec - 7200}\t3600\n` }), []);
+    assert.equal(run('agy\n', `agy\t${nowSec - 7200}\t3600\nagy\t${nowSec}\t0\n`).length, 1);
+    // grep -qxF matches whole lines only.
+    assert.deepEqual(run(' agy\nagy \n', undefined), []);
+});
+
+test('corrupt ledger text does not hide a valid spend source', t => {
+    const home = tmp(t);
+    const dir = tmp(t);
+    write(path.join(dir, 'metrics-session.json'), { totals: { estimated_cost_usd: 0.5, agent_calls: 2 } });
+    fs.writeFileSync(path.join(dir, 'usage-session.json.log'), Buffer.from('truncated\n\xff\xfe\x00garbage\n{"partial', 'latin1'));
+    const state = collect(dir, home);
+    assert.equal(state.spend.source, 'metrics-session.json');
+    assert.equal(state.spend.total_calls, 2);
+    assert.deepEqual(reconcileUsageLog('truncated\nnot|a|ledger|row'), []);
+});
+
+test('huge finite spend stays finite and the validator ignores inherited keys', t => {
+    const home = tmp(t);
+    const dir = tmp(t);
+    write(path.join(dir, 'metrics-session.json'), {
+        phases: [{ agent: 'codex', estimated_cost_usd: 1e308 }, { agent: 'codex', estimated_cost_usd: 1e308 }],
+        totals: { estimated_cost_usd: 1e305, agent_calls: 2 },
+    });
+    const state = JSON.parse(JSON.stringify(collect(dir, home)));
+    assert.equal(state.spend.total_cost_usd, 1e305);
+    assert.equal(state.spend.by_provider.codex.cost_usd, Number.MAX_VALUE);
+    assertValid(state);
+    assert.ok(validateBandState({ ...state, workflow: { ...state.workflow, constructor: 1 } }, SCHEMA)
+        .includes('$.workflow.constructor: additional property'));
+    assert.ok(validateBandState({ ...state, toString: 'x' }, SCHEMA).includes('$.toString: additional property'));
+    assert.ok(validateBandState(Object.create(state), SCHEMA).includes('$.spend: required'));
+});
+
+test('option-like values, multi-line summaries, and padded cooldowns are rejected', t => {
+    for (const argv of [['--state-dir', '-h'], ['--state-dir', '--json'], ['--session-id', '-x'], ['--state-dir='], ['--session-id', '']]) {
+        assert.equal(parseArgs(argv).ok, false, argv.join(' '));
+    }
+    assert.equal(parseArgs(['--state-dir=-weird']).options.stateDir, '-weird');
+    assert.equal(parseArgs(['--session-id=a=b']).options.sessionId, 'a=b');
+    let err = '';
+    assert.equal(main(['--state-dir', '-h'], { stdout: () => {}, stderr: s => { err += s; }, env: {}, home: tmp(t), now: NOW }), 2);
+    assert.match(err, /--state-dir requires a value/);
+
+    const home = tmp(t);
+    const dir = tmp(t);
+    write(path.join(dir, 'session.json'), { phase: 'ink\r\nINJECTED x' });
+    let out = '';
+    assert.equal(main(['--state-dir', dir], { stdout: s => { out += s; }, env: { OCTOPUS_ACTIVE_WORKFLOW: '1' }, home, now: NOW }), 0);
+    assert.equal(out.split('\n').length, 2, JSON.stringify(out));
+    assert.match(out, /^octopus: active ink INJECTED x \|/);
+
+    const nowSec = Math.floor(NOW / 1000);
+    const breaker = path.join(dir, 'provider-state');
+    write(path.join(breaker, 'a.cooldown'), `${nowSec - 30}\n`);
+    write(path.join(breaker, 'b.cooldown'), ` ${nowSec - 30}`);
+    write(path.join(breaker, 'c.cooldown'), `${nowSec - 30} `);
+    write(path.join(breaker, 'd.cooldown'), `${nowSec - 30}\r\n`);
+    write(path.join(breaker, 'e.cooldown'), `${nowSec + 30}`);
+    assert.deepEqual(collect(dir, home).providers.map(p => p.id), ['a']);
+});
+
+test('symlinked state directories and subdirectories supply no data', { skip: process.platform === 'win32' }, t => {
+    const home = tmp(t);
+    const target = tmp(t);
+    const nowSec = Math.floor(NOW / 1000);
+    write(path.join(target, 'session.json'), { current_phase: 'leak', status: 'running', host_session_id: 'abc' });
+    write(path.join(target, 'metrics-session.json'), { totals: { estimated_cost_usd: 42, agent_calls: 1 } });
+    write(path.join(target, 'user-config.json'), { max_cost_usd: 1 });
+    write(path.join(target, 'state', '.provider-quota-dead'), 'codex\n');
+    write(path.join(target, 'provider-state', 'gemini.cooldown'), `${nowSec - 10}`);
+    const link = path.join(tmp(t), 'plugin-data');
+    fs.symlinkSync(target, link);
+    const empty = state => {
+        assertValid(state);
+        assert.equal(state.workflow.phase, null);
+        assert.equal(state.workflow.active, false);
+        assert.equal(state.spend.source, null);
+        assert.equal(state.spend.budget_usd, null);
+        assert.deepEqual(state.providers, []);
+        assert.equal(state.providers.length, 0);
+        assert.equal(state.spend.total_cost_usd, 0);
+        assert.doesNotMatch(JSON.stringify(state), /leak/);
+    };
+    for (const env of [{ CLAUDE_PLUGIN_DATA: link }, { CLAUDE_PLUGIN_DATA: `${link}/` },
+        { CLAUDE_OCTOPUS_WORKSPACE: link }, { WORKSPACE_DIR: link }]) {
+        empty(collectBandState({ env, home, now: NOW, sessionId: 'abc' }));
+    }
+    empty(collect(link, home, { sessionId: 'abc' }));
+    // A symlinked legacy ~/.claude-octopus is refused the same way.
+    const linkedHome = tmp(t);
+    fs.symlinkSync(target, path.join(linkedHome, '.claude-octopus'));
+    empty(collectBandState({ env: {}, home: linkedHome, now: NOW, sessionId: 'abc' }));
+
+    // Real state directory, symlinked state/ and provider-state/ subdirectories.
+    const dir = tmp(t);
+    fs.symlinkSync(path.join(target, 'state'), path.join(dir, 'state'));
+    fs.symlinkSync(path.join(target, 'provider-state'), path.join(dir, 'provider-state'));
+    assert.deepEqual(collect(dir, home).providers, []);
+    fs.rmSync(path.join(dir, 'state'));
+    fs.rmSync(path.join(dir, 'provider-state'));
+    write(path.join(dir, 'state', '.provider-quota-dead'), 'codex\n');
+    write(path.join(dir, 'provider-state', 'gemini.cooldown'), `${nowSec - 10}`);
+    assert.deepEqual(collect(dir, home).providers.map(p => p.id), ['codex', 'gemini'], 'real directories still work');
+});
+
+test('token totals saturate at MAX_SAFE_INTEGER instead of serializing as null', t => {
+    const home = tmp(t);
+    const dir = tmp(t);
+    write(path.join(dir, 'metrics-session.json'), {
+        phases: [{ agent: 'codex', estimated_tokens: 1e308 }, { agent: 'codex', estimated_tokens: 1e308 }],
+        totals: { estimated_cost_usd: 1, agent_calls: 2, estimated_tokens: 1e308 },
+    });
+    let state = JSON.parse(JSON.stringify(collect(dir, home)));
+    assert.equal(state.spend.total_tokens, Number.MAX_SAFE_INTEGER);
+    assert.equal(state.spend.by_provider.codex.tokens, Number.MAX_SAFE_INTEGER);
+    assertValid(state);
+    write(path.join(dir, 'usage-session.json.log'), [
+        ledgerEvent('a', 'completed', 'codex', 0.1, 1e308, 'T1'),
+        ledgerEvent('b', 'completed', 'codex', 0.1, 1e308, 'T2'),
+    ].join('\n'));
+    state = JSON.parse(JSON.stringify(collect(dir, home)));
+    assert.equal(state.spend.source, 'usage-session.json.log');
+    assert.equal(state.spend.total_tokens, Number.MAX_SAFE_INTEGER);
+    assert.equal(state.spend.by_provider.codex.tokens, Number.MAX_SAFE_INTEGER);
+    assertValid(state);
+});
+
+test('an explicit max_cost_usd of false or another scalar never revives the legacy budget', t => {
+    const home = tmp(t);
+    const pluginData = tmp(t);
+    write(path.join(home, '.claude-octopus', 'user-config.json'), { max_cost_usd: 100 });
+    const budget = value => {
+        write(path.join(pluginData, 'user-config.json'), { max_cost_usd: value });
+        return resolveBudget({ CLAUDE_PLUGIN_DATA: pluginData }, home);
+    };
+    for (const value of [false, true, 0, -5, 'abc', '0']) assert.equal(budget(value), null, JSON.stringify(value));
+    // Matches jq `scalars | select(. != null and . != "")`: these are absent and fall through.
+    for (const value of [null, '', [], {}]) assert.equal(budget(value), 100, JSON.stringify(value));
+    const state = collectBandState({ env: { CLAUDE_PLUGIN_DATA: pluginData }, home, now: NOW });
+    assert.equal(state.spend.budget_usd, 100);
+    budget(false);
+    const disabled = collectBandState({ env: { CLAUDE_PLUGIN_DATA: pluginData }, home, now: NOW });
+    assert.equal(disabled.spend.budget_usd, null);
+    assert.equal(disabled.spend.budget_status, 'none');
+});
+
+test('budget status uses unrounded spend, as budget-gate.sh does', t => {
+    const home = tmp(t);
+    const dir = tmp(t);
+    const status = (cost, limit) => {
+        write(path.join(dir, 'metrics-session.json'), { totals: { estimated_cost_usd: cost, agent_calls: 1 } });
+        return collect(dir, home, { env: { OCTOPUS_MAX_COST_USD: limit } }).spend;
+    };
+    assert.deepEqual([status(0.0000004, '0.0000004').budget_status, status(0.0000004, '0.0000004').total_cost_usd], ['over', 0]);
+    assert.equal(status(0.00000035, '0.0000004').budget_status, 'warning');
+    assert.equal(status(0.0000001, '0.0000004').budget_status, 'ok');
+});
+
+test('invalid UTF-8 and malformed legacy rows do not hide valid spend', t => {
+    const home = tmp(t);
+    const dir = tmp(t);
+    write(path.join(dir, 'usage-session.json'), { total_calls: 3, total_cost_usd: 0.25 });
+    const log = path.join(dir, 'usage-session.json.log');
+    fs.writeFileSync(log, Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from('|a|b|c|d|e|f|g|h\n')]));
+    let state = collect(dir, home);
+    assert.equal(state.spend.source, 'usage-session.json');
+    assert.equal(state.spend.total_calls, 3);
+    const good = '2026-12-13T10:00:00Z|codex|gpt|probe|actual|1|2|3|0.5|10';
+    for (const bad of [
+        'x|a|b|c|d|e|f|g|h',
+        good.replace('2026-12-13T10:00:00Z', 'yesterday'),
+        good.replace('|codex|', '|co dex|'),
+        good.replace('|3|', '|3.5|'),
+        good.replace('|0.5|', '|-0.5|'),
+        good.replace('|10', '|10|acct|extra'),
+        good.replace('gpt', 'g�t'),
+    ]) {
+        assert.deepEqual(reconcileUsageLog(bad), [], bad);
+    }
+    assert.equal(reconcileUsageLog(good).length, 1);
+    assert.equal(reconcileUsageLog(`${good}|acct`).length, 1);
+    assert.equal(reconcileUsageLog(good.replace('|1|2|3|0.5|', '|null|unknown||unknown|')).length, 1);
+    fs.writeFileSync(log, `${good}\n`);
+    state = collect(dir, home);
+    assert.equal(state.spend.source, 'usage-session.json.log');
+    assert.equal(state.spend.total_cost_usd, 0.5);
+});
+
+test('many tiny calls keep their spend per provider and in total', t => {
+    const home = tmp(t);
+    const dir = tmp(t);
+    write(path.join(dir, 'usage-session.json.log'), Array.from({ length: 10 }, (_, i) =>
+        ledgerEvent(`c${i}`, 'completed', 'codex', 0.0000004, 1, `T${i}`)).join('\n'));
+    let state = collect(dir, home);
+    assert.equal(state.spend.total_cost_usd, 0.000004);
+    assert.equal(state.spend.by_provider.codex.cost_usd, 0.000004);
+    fs.rmSync(path.join(dir, 'usage-session.json.log'));
+    write(path.join(dir, 'metrics-session.json'), {
+        phases: Array.from({ length: 10 }, () => ({ agent: 'gemini', estimated_cost_usd: 0.0000004 })),
+        totals: { estimated_cost_usd: 0.000004, agent_calls: 10 },
+    });
+    state = collect(dir, home);
+    assert.equal(state.spend.by_provider.gemini.cost_usd, 0.000004);
+    assertValid(state);
+});
+
+test('workflow activation drops trailing newlines like shell command substitution', t => {
+    const home = tmp(t);
+    const dir = tmp(t);
+    const active = session => {
+        write(path.join(dir, 'session.json'), session);
+        return collect(dir, home, { sessionId: 'abc' }).workflow.active;
+    };
+    assert.equal(active({ status: 'running\n', phase: 'ink', host_session_id: 'abc' }), true);
+    assert.equal(active({ status: 'running', phase: 'done\n', host_session_id: 'abc' }), false);
+    assert.equal(active({ status: 'running', current_phase: 'complete\n\n', host_session_id: 'abc' }), false);
+    assert.equal(active({ workflow_status: 'active\n', host_session_id: 'abc\n' }), true);
+    assert.equal(active({ status: 'running\r\n', phase: 'ink', host_session_id: 'abc' }), false, 'only \\n is dropped');
+    write(path.join(dir, 'session.json'), { status: 'running\n', phase: 'ink', host_session_id: 'abc\n' });
+    assert.equal(collect(dir, home, { sessionId: 'abc\n' }).workflow.active, true, 'caller id from --session-id');
+    for (const env of [{ CLAUDE_CODE_SESSION_ID: 'abc\n' }, { CLAUDE_SESSION_ID: 'abc\n' }]) {
+        assert.equal(collectBandState({ env: { ...env, CLAUDE_PLUGIN_DATA: dir }, home, now: NOW }).workflow.active, true);
+    }
+    assert.equal(collect(dir, home, { sessionId: '\n' }).workflow.active, false, 'newline-only caller id');
+});
+
+test('a JSON ledger row with invalid UTF-8 is skipped, not counted', t => {
+    const home = tmp(t);
+    const dir = tmp(t);
+    write(path.join(dir, 'usage-session.json'), { total_calls: 1, total_cost_usd: 9 });
+    const row = (/** @type {string} */ agent) => Buffer.from(JSON.stringify({
+        schema: 'octopus/usage-event-v2', call_id: `c-${agent}`, agent, state: 'completed', cost_usd: 1, usage: { total: 5 },
+    }));
+    const log = path.join(dir, 'usage-session.json.log');
+    // 0xff inside the agent string: lossy decoding would turn it into a counted U+FFFD row.
+    const bad = row('codex-X');
+    bad[bad.indexOf('-X') + 1] = 0xff;
+    fs.writeFileSync(log, bad);
+    let state = collect(dir, home);
+    assert.equal(state.spend.source, 'usage-session.json');
+    assert.equal(state.spend.total_cost_usd, 9);
+    assert.deepEqual(reconcileUsageLog(bad), []);
+    // A valid line in the same log still counts.
+    fs.writeFileSync(log, Buffer.concat([bad, Buffer.from('\n'), row('gemini'), Buffer.from('\n')]));
+    state = collect(dir, home);
+    assert.equal(state.spend.source, 'usage-session.json.log');
+    assert.equal(state.spend.total_cost_usd, 1);
+    assert.deepEqual(Object.keys(state.spend.by_provider), ['gemini']);
+});
+
+test('PR #1681 review regressions: tilde expansion, snapshot newline fallback, oversized ledger coverage, and linear LF trim', t => {
+    const home = tmp(t);
+    // 1. Expand leading ~ in CLAUDE_PLUGIN_DATA and CLAUDE_OCTOPUS_WORKSPACE, leaving WORKSPACE_DIR and --state-dir literal.
+    assert.equal(resolveStateDirs({ CLAUDE_OCTOPUS_WORKSPACE: '~/octo-ws' }, home).stateDir, path.join(home, 'octo-ws'));
+    assert.equal(resolveStateDirs({ CLAUDE_PLUGIN_DATA: '~/plugin-data', CLAUDE_OCTOPUS_WORKSPACE: '~/octo-ws' }, home).stateDir, path.join(home, 'plugin-data'));
+    assert.equal(resolveStateDirs({ WORKSPACE_DIR: '~/literal-ws' }, home).stateDir, path.resolve('~/literal-ws'));
+    assert.equal(resolveStateDirs({ CLAUDE_OCTOPUS_WORKSPACE: '~/octo-ws' }, home, '~/explicit').stateDir, path.resolve('~/explicit'));
+
+    // 2. Snapshot {"max_cost_usd":"\n"} falls back to legacy budget, while env "\n", 0, and false still disable.
+    const legacyDir = path.join(home, '.claude-octopus');
+    const pluginData = path.join(home, 'plugin-data');
+    write(path.join(legacyDir, 'user-config.json'), { max_cost_usd: 100 });
+    write(path.join(pluginData, 'user-config.json'), { max_cost_usd: '\n' });
+    assert.equal(resolveBudget({ CLAUDE_PLUGIN_DATA: pluginData, CLAUDECODE: '1' }, home), 100);
+    assert.equal(resolveBudget({ OCTOPUS_MAX_COST_USD: '\n', CLAUDE_PLUGIN_DATA: pluginData, CLAUDECODE: '1' }, home), null);
+    write(path.join(pluginData, 'user-config.json'), { max_cost_usd: '0' });
+    assert.equal(resolveBudget({ CLAUDE_PLUGIN_DATA: pluginData, CLAUDECODE: '1' }, home), null);
+    write(path.join(pluginData, 'user-config.json'), { max_cost_usd: false });
+    assert.equal(resolveBudget({ CLAUDE_PLUGIN_DATA: pluginData, CLAUDECODE: '1' }, home), null);
+
+    // 3. Oversized usage-session.json.log reports ledger_coverage='unavailable', preserves fallback source, and blocks legacy fallback.
+    const ws = tmp(t);
+    write(path.join(legacyDir, 'usage-session.json'), { total_calls: 9, total_cost_usd: 99 });
+    fs.writeFileSync(path.join(ws, 'usage-session.json.log'), 'x'.repeat(MAX_READ_BYTES + 1));
+    let state = collectBandState({ env: { CLAUDE_OCTOPUS_WORKSPACE: ws }, home, now: NOW });
+    assertValid(state);
+    assert.equal(state.spend.ledger_coverage, 'unavailable');
+    assert.equal(state.spend.source, null);
+    assert.equal(state.spend.total_cost_usd, 0);
+    assert.ok(formatSummary(state).includes('[ledger unavailable]'));
+    write(path.join(ws, 'usage-session.json'), { total_calls: 2, total_cost_usd: 3.5 });
+    state = collectBandState({ env: { CLAUDE_OCTOPUS_WORKSPACE: ws }, home, now: NOW });
+    assertValid(state);
+    assert.equal(state.spend.ledger_coverage, 'unavailable');
+    assert.equal(state.spend.source, 'usage-session.json');
+    assert.equal(state.spend.total_cost_usd, 3.5);
+
+    // 4. Linear trailing-LF stripping handles long interior LF runs quickly without backtracking.
+    const interiorLfs = `${'\n'.repeat(100_000)}x\n\n`;
+    const started = process.hrtime.bigint();
+    assert.equal(resolveBudget({ OCTOPUS_MAX_COST_USD: interiorLfs }, home), null);
+    const elapsedMs = Number(process.hrtime.bigint() - started) / 1e6;
+    assert.ok(elapsedMs < 200, `trailing LF strip took ${elapsedMs}ms`);
+});

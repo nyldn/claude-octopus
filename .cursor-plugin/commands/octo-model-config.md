@@ -42,12 +42,13 @@ Run a SINGLE comprehensive detection command:
 ```bash
 echo "=== Provider Detection ==="
 printf "codex:%s\n" "$(command -v codex >/dev/null 2>&1 && echo installed || echo missing)"
+printf "agy:%s\n" "$(command -v agy >/dev/null 2>&1 && echo installed || echo missing)"
 printf "perplexity:%s\n" "$([ -n "${PERPLEXITY_API_KEY:-}" ] && echo configured || echo missing)"
 printf "openrouter:%s\n" "$([ -n "${OPENROUTER_API_KEY:-}" ] && echo configured || echo missing)"
 printf "copilot:%s\n" "$(command -v copilot >/dev/null 2>&1 && echo installed || echo missing)"
 printf "qwen:%s\n" "$(command -v qwen >/dev/null 2>&1 && echo installed || echo missing)"
 printf "kimi:%s\n" "$(command -v kimi >/dev/null 2>&1 && echo installed || echo missing)"
-printf "ollama:%s\n" "$(command -v ollama >/dev/null 2>&1 && curl -sf --connect-timeout 1 --max-time 3 http://localhost:11434/api/tags >/dev/null 2>&1 && echo running || command -v ollama >/dev/null 2>&1 && echo installed || echo missing)"
+printf "ollama:%s\n" "$(if command -v ollama >/dev/null 2>&1; then if curl -sf --connect-timeout 1 --max-time 3 http://localhost:11434/api/tags >/dev/null 2>&1; then echo running; else echo installed; fi; else echo missing; fi)"
 printf "opencode:%s\n" "$(command -v opencode >/dev/null 2>&1 && echo installed || echo missing)"
 echo "=== Config ==="
 if [[ -f ~/.claude-octopus/config/providers.json ]]; then
@@ -56,7 +57,22 @@ else
   echo "NO_CONFIG"
 fi
 echo "=== Env ==="
-env | grep -E '^OCTOPUS_|^CLAUDE_MODEL=' 2>/dev/null || echo "none"
+# Never print credential values: inspect os.environ by key and redact sensitive names.
+python3 - <<'PY' || echo "env: python3 unavailable"
+import os, re
+secret = re.compile(r"(TOKEN|KEY|SECRET|PASS|AUTH|CREDENTIAL|WEBHOOK|COOKIE|BEARER|URL)", re.I)
+found = False
+for k in sorted(os.environ):
+    if k == "CLAUDE_MODEL" or k.startswith("OCTOPUS_"):
+        found = True
+        if secret.search(k):
+            print(f"{k}=<redacted>")
+        else:
+            val = os.environ[k].replace("\\", "\\\\").replace("\r", "\\r").replace("\n", "\\n")
+            print(f"{k}={val}")
+if not found:
+    print("none")
+PY
 ```
 
 Then display a compact dashboard:
@@ -196,9 +212,17 @@ change saved role, phase or tier routes, environment pins such as
 `OCTOPUS_CODEX_MODEL`, per-seat pins, or a file selected with
 `OCTOPUS_PROVIDERS_CONFIG`; update any of those that name `gpt-5.6`,
 `gpt-5.6-sol` or `gpt-5.6-terra` yourself.
-OpenAI shuts down `o3` and `o3-pro` on December 11, 2026. Octopus does not
-migrate those pins; they keep their cost estimates until then, so replace them
-yourself.
+OpenAI shut down `o3` and `o3-pro` on December 11, 2026, and earlier shut
+down `o3-mini`, `gpt-5.2-codex` and `gpt-5.1-codex-max`. Octopus does not
+migrate pins to `o3`, `o3-pro` or `o3-mini`. These IDs are no longer offered in
+the picker or selected automatically; existing explicit pins keep their
+historical cost estimates but will fail at the provider, so replace them with
+`gpt-6.2-sol` yourself.
+
+`gpt-6.3-astra` is an explicit-only seat, like `gpt-6.2-astra`, and needs
+Codex CLI 0.177.3 or newer. Codex ships it as its bundled default, but
+Octopus keeps `gpt-6.2-sol` as the default and never selects Astra
+automatically.
 
 `gpt-6-astra` is intentionally absent from persistent provider defaults. For a
 bounded Premium evaluation after Sol fails a hard acceptance test, configure
@@ -217,9 +241,9 @@ AskUserQuestion({
     header: "OpenRouter Models",
     multiSelect: true,
     options: [
-      {label: "z-ai/glm-5", description: "GLM-5 — 203K context, 0.80/2.56 USD per MTok input/output, code review specialist"},
-      {label: "moonshotai/kimi-k2.5", description: "Kimi K2.5 — 262K context, 0.45/2.25 USD per MTok input/output, research & multimodal"},
-      {label: "deepseek/deepseek-v4-pro", description: "DeepSeek V4 Pro — 1M context, 0.435/0.87 USD per MTok input/output, reasoning"},
+      {label: "z-ai/glm-5", description: "GLM-5 - 204K context, 1.00/3.20 USD per MTok input/output, code review specialist"},
+      {label: "moonshotai/kimi-k2.5", description: "Kimi K2.5 - 262K context, 0.50/2.50 USD per MTok input/output, research & multimodal"},
+      {label: "deepseek/deepseek-v4-pro", description: "DeepSeek V4 Pro - 1M context, 0.435/0.87 USD per MTok input/output, reasoning"},
       {label: "Custom", description: "Enter a custom model ID"}
     ]
   }]

@@ -1,0 +1,34 @@
+{
+  "name": "claude-octopus",
+  "version": "11.36.0",
+  "description": "Multi-tentacled orchestrator using Double Diamond methodology. v11.36.0. 31 expert personas, 56 commands, 64 skills. Commands '/octo-*'. Run /octo-setup for guided setup. Hook-free Factory AI Droid adapter; requires a local Octopus runtime (~/.claude-octopus/plugin, OCTOPUS_PLUGIN_ROOT, or octopus on PATH).",
+  "author": {
+    "name": "nyldn"
+  },
+  "license": "MIT",
+  "repository": "https://github.com/nyldn/claude-octopus",
+  "homepage": "https://github.com/nyldn/claude-octopus#readme",
+  "keywords": [
+    "factory-ai",
+    "droid",
+    "claude-code",
+    "multi-agent",
+    "parallel",
+    "codex",
+    "antigravity",
+    "agy",
+    "orchestration",
+    "ai-agents",
+    "double-diamond",
+    "design-thinking",
+    "quality-gates",
+    "multi-provider",
+    "provider-routing",
+    "agent-discovery",
+    "ai-debates",
+    "consensus-building",
+    "knowledge-work",
+    "scheduler",
+    "automation"
+  ]
+}

@@ -32,6 +32,18 @@ trap _octo_hook_exit EXIT
 WORKSPACE_DIR="${OCTOPUS_WORKSPACE:-${HOME}/.claude-octopus}"
 TEAMS_DIR="${WORKSPACE_DIR}/agent-teams"
 
+# Fast exit when no agent-teams instruction JSONs exist (avoids 3 python3 spawns).
+_src_has_team_json=false
+if [[ -d "$TEAMS_DIR" ]]; then
+    for _src_tf in "$TEAMS_DIR"/*.json; do
+        if [[ -f "$_src_tf" ]]; then
+            _src_has_team_json=true
+            break
+        fi
+    done
+fi
+[[ "$_src_has_team_json" == true ]] || exit 0
+
 # Guard: python3 required for JSON parsing
 if ! command -v python3 &>/dev/null; then
     exit 0

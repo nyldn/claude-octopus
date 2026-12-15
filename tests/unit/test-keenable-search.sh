@@ -278,7 +278,7 @@ detect_tier_openai api-key
                     self.assertEqual((root / "tier").read_text(), "plus" if mode == "allowed" else "api-only")
                     if mode == "allowed":
                         self.assertEqual((root / "timeout").read_text(), "5")
-                        self.assertEqual((root / "args").read_text(), "exec\n--skip-git-repo-check\nok\n")
+                        self.assertEqual((root / "args").read_text(), "exec\n--skip-git-repo-check\n--model\ngpt-6.2-sol\nok\n")
 
     def test_untrusted_search_survives_the_actual_persona_and_tool_policy_path(self):
         """Persona and policy formatting must preserve search text and nonce boundaries."""

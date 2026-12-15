@@ -114,8 +114,13 @@ if command -v jq >/dev/null 2>&1; then
     done < <(cat <<'EOF'
 codex-plugin|.codex-plugin/plugin.json|.version
 cursor-plugin|.cursor-plugin/plugin.json|.version
-factory-plugin|.factory-plugin/plugin.json|.version
+factory-plugin|adapters/factory/.factory-plugin/plugin.json|.version
 factory-marketplace|.factory-plugin/marketplace.json|.plugins[] | select(.name == "claude-octopus") | .version // empty
+copilot-plugin|.github/plugin/plugin.json|.version
+copilot-marketplace|.github/plugin/marketplace.json|.plugins[] | select(.name == "claude-octopus") | .version // empty
+copilot-marketplace-meta|.github/plugin/marketplace.json|.metadata.version // empty
+gemini-extension|adapters/gemini/gemini-extension.json|.version
+devin-plugin|adapters/devin/.devin-plugin/plugin.json|.version
 EOF
 )
 
@@ -130,10 +135,15 @@ EOF
 .codex-plugin/
 .cursor-plugin/
 .factory-plugin/
+.github/plugin/
 .opencode/
+opencode.json
+adapters/
 .mcp.json
 bin/
 managed-settings.d/
+portable/
+portable-skills/
 skills/
 docs/
 EOF
