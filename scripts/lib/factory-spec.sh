@@ -30,6 +30,8 @@ assess_spec_maturity() {
     local section_content="${spec_content#$'\xEF\xBB\xBF'}"
     section_content="${section_content//$'\r\n'/$'\n'}"
     section_flags=$(_factory_maturity_section_flags <<< "${section_content//$'\r'/$'\n'}") || return 1
+    local section_flag_pattern='^[01]( [01]){5}$'
+    [[ "$section_flags" =~ $section_flag_pattern ]] || return 1
     local has_purpose has_actors has_behaviors has_constraints has_dependencies has_acceptance
     read -r has_purpose has_actors has_behaviors has_constraints has_dependencies has_acceptance <<< "$section_flags"
 

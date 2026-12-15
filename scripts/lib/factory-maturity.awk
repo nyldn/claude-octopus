@@ -132,7 +132,7 @@ function quoted_paragraph(text, column,    matched, marker_pos, indent, width, p
     in_paragraph = quote_paragraph && matched == quote_containers
     if (matched < quote_containers) {
         marker_end = list_marker_end(text, 1)
-        sibling = marker_end && quote_indents[matched + 1] &&
+        sibling = indent <= 3 && marker_end && quote_indents[matched + 1] &&
             substr(text, marker_end - 1, 1) == quote_list_markers[matched + 1]
         # A marker in the matched parent starts a block there. The old
         # paragraph belongs to the missing container, so it cannot prevent it.
@@ -260,8 +260,10 @@ BEGIN {
     # A new list cannot interrupt a paragraph with an empty item or an ordered start other than one.
     can_interrupt = first_marker_end && first_content <= line_length &&
         (first_marker ~ /[-+*]/ || substr(line, 1, first_marker_end - 2) + 0 == 1)
-    # A type 7 HTML tag cannot interrupt a lazy quote continuation.
-    if (quote_paragraph && line !~ /^>/ && !first_marker_end && thematic > 1 &&
+    # Noninterrupting list markers can continue a root quote. In a list,
+    # a marker can instead start a block in the quote's enclosing item.
+    if (quote_paragraph && line !~ /^>/ &&
+        (!first_marker_end || (!list_depth && !can_interrupt)) && thematic > 1 &&
         !atx_heading(line) && fence_marker(line) == "" && html_block_end(line, 1) == "") next
     if (line !~ /^>/) clear_quote()
     # A list marker after an outdent belongs to the matched container, even

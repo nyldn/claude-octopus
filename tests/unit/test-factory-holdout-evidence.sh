@@ -1613,6 +1613,7 @@ for scoring_case in primary fallback oversize reserved-marker marker-lookalike; 
 done
 
 maturity_cases=(prose nested-heading fenced-example indented-code list-heading assessment-failure assessment-read-failure
+    assessment-empty-scanner-failure assessment-invalid-scanner-failure
     comment-heading raw-html-heading raw-html-tag-heading raw-html-form-feed raw-html-vertical-tab
     draft-nonseparator-form-feed raw-html-closing-heading raw-html-prefix-heading setext-fence mixed-endings
     draft draft-actors draft-bullet-fence draft-ordered-fence
@@ -1629,7 +1630,8 @@ maturity_cases=(prose nested-heading fenced-example indented-code list-heading a
     quote-nested-list-fence-continuation-html quote-list-fence-literal-marker-html quote-thematic-break-html
     quote-deep-thematic-break-html
     draft-quote-list-lazy-html draft-quote-nested-partial-html draft-quote-list-partial-html
-    root-list-ends-quote quoted-list-ends-inner-quote root-list-ends-root-quote draft-ordered-marker-in-quote
+    root-list-ends-quote quoted-list-ends-inner-quote draft-noninterrupting-root-quote
+    root-quote-interrupted-by-ordered-list draft-ordered-marker-in-quote draft-indented-ordered-marker-in-quote
     outer-list-ends-nested-list draft-ordered-marker-in-nested-list
     draft-quote-nested-list-lazy-html
     draft-quote-nested-list-heading-then-paragraph-html draft-quote-list-fence-outdent-html
@@ -1669,6 +1671,14 @@ for maturity_case in "${maturity_cases[@]}"; do
             assessment-failure)
                 printf '## Behaviors\nStore the event.\n' >> spec.md
                 awk() { return 42; }
+                ;;
+            assessment-empty-scanner-failure|assessment-invalid-scanner-failure)
+                printf '## Behaviors\nStore the event.\n' >> spec.md
+                _factory_maturity_section_flags() {
+                    if [[ "$maturity_case" == assessment-invalid-scanner-failure ]]; then
+                        printf '1 0 1 0 0 2\n'
+                    fi
+                }
                 ;;
             assessment-read-failure)
                 printf '## Behaviors\nStore the event.\n' >> spec.md
@@ -1854,11 +1864,17 @@ for maturity_case in "${maturity_cases[@]}"; do
             quoted-list-ends-inner-quote)
                 printf '%s\n' '' '> - > Paragraph' '>   2. ~~~' '<sample>' '## Behaviors' >> spec.md
                 ;;
-            root-list-ends-root-quote)
+            draft-noninterrupting-root-quote)
                 printf '%s\n' '' '> Paragraph' '2. ~~~' '<sample>' '## Behaviors' >> spec.md
+                ;;
+            root-quote-interrupted-by-ordered-list)
+                printf '%s\n' '' '> Paragraph' '1. ~~~' '<sample>' '## Behaviors' >> spec.md
                 ;;
             draft-ordered-marker-in-quote)
                 printf '%s\n' '' '> Paragraph' '> 2. ~~~' '<sample>' '## Behaviors' >> spec.md
+                ;;
+            draft-indented-ordered-marker-in-quote)
+                printf '%s\n' '' '> 100. Paragraph' '>     2. item' '<sample>' '## Behaviors' >> spec.md
                 ;;
             outer-list-ends-nested-list)
                 printf '%s\n' '' '- - Paragraph' '  2. ~~~' '<sample>' '## Behaviors' >> spec.md
