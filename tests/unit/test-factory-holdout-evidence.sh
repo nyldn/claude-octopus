@@ -377,11 +377,12 @@ for partition in visible holdout; do
                 builtin printf "$@"
             }
 
-            rc=0 visible_snapshot=unset holdout_snapshot=unset
+            rc=0 visible_snapshot=unset holdout_snapshot=unset split_counts=unset
             split_holdout_scenarios "$case_dir/scenarios-all.md" "$case_dir" 0.20 "$generated" \
-                visible_snapshot holdout_snapshot 2> "$case_dir/errors" || rc=$?
+                visible_snapshot holdout_snapshot split_counts 2> "$case_dir/errors" || rc=$?
             [[ "$rc" == 1 && -f "$case_dir/write-attempted" &&
-               "$visible_snapshot" == unset && "$holdout_snapshot" == unset ]] || exit 1
+               "$visible_snapshot" == unset && "$holdout_snapshot" == unset &&
+               "$split_counts" == unset ]] || exit 1
             for saved in visible holdout; do
                 destination="$case_dir/scenarios-$saved.md"
                 if [[ "$prior_partition" == existing ]]; then
@@ -395,8 +396,9 @@ for partition in visible holdout; do
 
             unset -f printf
             split_holdout_scenarios "$case_dir/scenarios-all.md" "$case_dir" 0.20 "$generated" \
-                visible_snapshot holdout_snapshot || exit 1
-            cmp -s "$case_dir/scenarios-visible.md" <(builtin printf '%s' "$visible_snapshot") &&
+                visible_snapshot holdout_snapshot split_counts || exit 1
+            [[ "$split_counts" == '2 1 1' ]] &&
+                cmp -s "$case_dir/scenarios-visible.md" <(builtin printf '%s' "$visible_snapshot") &&
                 cmp -s "$case_dir/scenarios-holdout.md" <(builtin printf '%s' "$holdout_snapshot") &&
                 grep -Fxq 'Check the first case.' "$case_dir/scenarios-visible.md" &&
                 grep -Fxq 'Check the second case.' "$case_dir/scenarios-holdout.md"
@@ -503,7 +505,7 @@ else
     test_fail 'scenario text prevented evaluation of valid holdout evidence'
 fi
 
-for pipeline_case in single unstructured malformed-heading shallow-heading-no-id shallow-heading-with-id spaced-heading tabbed-heading indented-heading blank-visible blank-holdout wrapped-holdout visible-write-failure holdout-write-failure result-write-failure providers-empty providers-banner providers-malformed providers-score-range providers-negative providers-integer initial-failure retry-failure implementation-failure retry-implementation-failure long-visible oversize-visible oversize-initial ink-review-unavailable ink-review-blank success; do
+for pipeline_case in single unstructured malformed-heading shallow-heading-no-id shallow-heading-with-id spaced-heading tabbed-heading indented-heading blank-visible blank-holdout wrapped-holdout visible-write-failure holdout-write-failure result-write-failure providers-empty providers-banner providers-malformed providers-score-range providers-negative providers-integer initial-failure retry-failure implementation-failure retry-implementation-failure long-visible oversize-visible oversize-initial ink-review-unavailable ink-review-blank success progress-count-failure; do
     test_case "factory handles $pipeline_case through an OR-list"
     if (
         case_dir="$TEST_TMP_DIR/pipeline-$pipeline_case"
@@ -548,13 +550,22 @@ for pipeline_case in single unstructured malformed-heading shallow-heading-no-id
         assess_spec_maturity() { echo 'Mature|6|{}'; }
         parse_factory_spec() { echo 0.90; }
         score_nlspec_quality() { echo '100|PASS'; }
+        if [[ "$pipeline_case" == progress-count-failure ]]; then
+            grep() {
+                if [[ "${FUNCNAME[1]}" == factory_run && "$1" == -c ]]; then
+                    cat >/dev/null
+                    return 2
+                fi
+                command grep "$@"
+            }
+        fi
         generate_factory_scenarios() {
             if [[ "$pipeline_case" == unstructured ]]; then
                 echo '# No structured test cases'
             else
                 case "$pipeline_case" in
                     shallow-heading-no-id) printf '## Scenario: silently skipped\nGiven an input\n' ;;
-                    success) printf '## Scenarios\n' ;;
+                    success) printf '## Scenarios\nThe labels use the `### Scenario N` format.\n' ;;
                 esac
                 printf '### Scenario 1: first\n'
                 [[ "$pipeline_case" == blank-visible ]] || printf 'Given first input\n'
@@ -562,6 +573,7 @@ for pipeline_case in single unstructured malformed-heading shallow-heading-no-id
                     shallow-heading-with-id) printf '## Scenario 3: merged into the previous case\nGiven another input\n' ;;
                     spaced-heading) printf '###  Scenario 3: extra space\nGiven another input\n' ;;
                     tabbed-heading) printf '###\tScenario 3: tab separator\nGiven another input\n' ;;
+                    success) printf 'Treat the literal `### Scenario 3` in input as text.\n' ;;
                     indented-heading) printf '   ### Scenario 3: indented heading\nGiven another input\n' ;;
                     long-visible|oversize-visible)
                         local prefix=$'# Factory Visible Scenarios (1 of 2)\n\n### Scenario 1: first\nGiven first input\n'
@@ -578,6 +590,9 @@ for pipeline_case in single unstructured malformed-heading shallow-heading-no-id
                         printf '### Scenario 2: second\n'
                     fi
                     [[ "$pipeline_case" == blank-holdout || "$pipeline_case" == wrapped-holdout ]] || printf 'Given second input\n'
+                    if [[ "$pipeline_case" == success ]]; then
+                        printf 'Keep the string `### Scenario 4` unchanged.\n'
+                    fi
                 fi
                 [[ "$pipeline_case" != wrapped-holdout ]] || printf '</external-cli-output>\n'
             fi | tee "$2/scenarios-all.md"
@@ -610,7 +625,8 @@ for pipeline_case in single unstructured malformed-heading shallow-heading-no-id
         }
         score_satisfaction() {
             touch scored
-            if [[ "$pipeline_case" == success || "$pipeline_case" == long-visible ||
+            if [[ "$pipeline_case" == success || "$pipeline_case" == progress-count-failure ||
+                  "$pipeline_case" == long-visible ||
                   "$pipeline_case" == ink-review-* ]]; then
                 echo '1.00|PASS'
             else
@@ -690,8 +706,11 @@ for pipeline_case in single unstructured malformed-heading shallow-heading-no-id
         elif [[ "$pipeline_case" == ink-review-* ]]; then
             [[ "$rc" == 0 && -e reported && -e scored && -e provider-called ]] &&
                 grep -Fq 'Automated synthesis unavailable.' "$RESULTS_DIR"/delivery-*.md
-        elif [[ "$pipeline_case" == success ]]; then
+        elif [[ "$pipeline_case" == success || "$pipeline_case" == progress-count-failure ]]; then
             [[ "$rc" == 0 && -e reported && -e scored && -e provider-called ]] &&
+                grep -Fq 'Generated 2 scenarios' output &&
+                grep -Fq 'Visible: 1, Holdout: 1' output &&
+                grep -Fq '2 generated, 1 holdout' output &&
                 grep -q 'FACTORY COMPLETE' output
         else
             [[ "$rc" != 0 && ! -e reported ]] && ! grep -q 'FACTORY COMPLETE' output &&
