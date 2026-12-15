@@ -104,7 +104,7 @@ git -C "$REPO_DIR" commit -q -m init
 
 test_case "snapshot worktree detection falls back to pwd when PROJECT_ROOT is invalid"
 if (
-    cd "$REPO_DIR"
+    cd "$REPO_DIR" || exit 1
     touch fallback.txt
     snapshot_output=$(PROJECT_ROOT="$TEST_TMP_DIR/missing-project-root" snapshot_tangle_worktree_paths)
     rm -f fallback.txt
@@ -117,7 +117,7 @@ fi
 
 test_case "snapshot fallback resolves to git top-level from a subdirectory"
 if (
-    cd "$REPO_DIR"
+    cd "$REPO_DIR" || exit 1
     mkdir -p src/app
     touch root-only.txt
     snapshot_output=$(
@@ -134,7 +134,7 @@ fi
 
 test_case "snapshot honors existing non-git PROJECT_ROOT instead of unrelated pwd repo"
 if (
-    cd "$REPO_DIR"
+    cd "$REPO_DIR" || exit 1
     mkdir -p "$TEST_TMP_DIR/not-a-repo"
     touch unrelated-repo-change.txt
     snapshot_output=$(PROJECT_ROOT="$TEST_TMP_DIR/not-a-repo" snapshot_tangle_worktree_paths)
@@ -148,7 +148,7 @@ fi
 
 test_case "committed changes remain visible against the immutable start HEAD"
 if (
-    cd "$REPO_DIR"
+    cd "$REPO_DIR" || exit 1
     export PROJECT_ROOT="$REPO_DIR"
     before="$RESULTS_DIR/before-committed.txt"
     snapshot_tangle_worktree_paths > "$before"
@@ -166,7 +166,7 @@ fi
 
 test_case "staged symlink replacement remains visible after the path was in the baseline snapshot"
 if (
-    cd "$REPO_DIR"
+    cd "$REPO_DIR" || exit 1
     export PROJECT_ROOT="$REPO_DIR"
     printf '%s\n' 'outside' > staged-target.txt
     ln -s staged-target.txt staged-link
@@ -187,7 +187,7 @@ fi
 
 test_case "implementation prompt with no worktree change fails validation"
 if (
-    cd "$REPO_DIR"
+    cd "$REPO_DIR" || exit 1
     snapshot_tangle_worktree_paths > "$RESULTS_DIR/before-empty.txt"
     write_success_result "$RESULTS_DIR/codex-tangle-evidence-empty.md" \
         "Implemented src/app/page.tsx conceptually; no files changed."
@@ -204,7 +204,7 @@ fi
 
 test_case "runtime-only .claude-octopus changes do not satisfy implementation evidence"
 if (
-    cd "$REPO_DIR"
+    cd "$REPO_DIR" || exit 1
     PROJECT_ROOT="$REPO_DIR"
     export PROJECT_ROOT
     rm -f "$RESULTS_DIR"/codex-tangle-evidence-*.md "$RESULTS_DIR"/tangle-validation-evidence-*.md
@@ -226,7 +226,7 @@ fi
 
 test_case "blocker output with SUCCESS status fails validation"
 if (
-    cd "$REPO_DIR"
+    cd "$REPO_DIR" || exit 1
     rm -f "$RESULTS_DIR"/codex-tangle-evidence-*.md "$RESULTS_DIR"/tangle-validation-evidence-*.md
     snapshot_tangle_worktree_paths > "$RESULTS_DIR/before-blocker.txt"
     write_success_result "$RESULTS_DIR/codex-tangle-evidence-blocker.md" \
@@ -246,7 +246,7 @@ fi
 
 test_case "implementation prompt with new worktree path passes validation"
 if (
-    cd "$REPO_DIR"
+    cd "$REPO_DIR" || exit 1
     rm -f "$RESULTS_DIR"/codex-tangle-evidence-*.md "$RESULTS_DIR"/tangle-validation-evidence-*.md
     snapshot_tangle_worktree_paths > "$RESULTS_DIR/before-change.txt"
     mkdir -p src/app
@@ -264,7 +264,7 @@ fi
 
 test_case "applied Supabase migration missing from disk fails validation"
 if (
-    cd "$REPO_DIR"
+    cd "$REPO_DIR" || exit 1
     PROJECT_ROOT="$REPO_DIR"
     export PROJECT_ROOT
     rm -f "$RESULTS_DIR"/codex-tangle-evidence-*.md "$RESULTS_DIR"/tangle-validation-evidence-*.md
@@ -310,7 +310,7 @@ fi
 
 test_case "aligned Supabase migration history passes the read-only gate"
 if (
-    cd "$REPO_DIR"
+    cd "$REPO_DIR" || exit 1
     PROJECT_ROOT="$REPO_DIR"
     export PROJECT_ROOT
     PATH="$TEST_TMP_DIR/supabase-bin:$PATH"
@@ -326,7 +326,7 @@ fi
 
 test_case "empty Supabase migration output is not accepted as proof"
 if (
-    cd "$REPO_DIR"
+    cd "$REPO_DIR" || exit 1
     PROJECT_ROOT="$REPO_DIR"
     export PROJECT_ROOT
     PATH="$TEST_TMP_DIR/supabase-bin:$PATH"
@@ -342,7 +342,7 @@ fi
 
 test_case "changed migrations are checked regardless of prompt classification"
 if (
-    cd "$REPO_DIR"
+    cd "$REPO_DIR" || exit 1
     PROJECT_ROOT="$REPO_DIR"
     export PROJECT_ROOT
     rm -f "$RESULTS_DIR"/codex-tangle-evidence-*.md "$RESULTS_DIR"/tangle-validation-evidence-*.md
@@ -367,7 +367,7 @@ fi
 
 test_case "explicit unverified-migration override records the skipped gate"
 if (
-    cd "$REPO_DIR"
+    cd "$REPO_DIR" || exit 1
     PROJECT_ROOT="$REPO_DIR"
     export PROJECT_ROOT
     rm -f "$RESULTS_DIR"/codex-tangle-evidence-*.md "$RESULTS_DIR"/tangle-validation-evidence-*.md
@@ -391,7 +391,7 @@ fi
 
 test_case "analysis prompt does not require worktree changes"
 if (
-    cd "$REPO_DIR"
+    cd "$REPO_DIR" || exit 1
     rm -f "$RESULTS_DIR"/codex-tangle-evidence-*.md "$RESULTS_DIR"/tangle-validation-evidence-*.md
     snapshot_tangle_worktree_paths > "$RESULTS_DIR/before-analysis.txt"
     write_success_result "$RESULTS_DIR/codex-tangle-evidence-analysis.md" \
@@ -407,7 +407,7 @@ fi
 
 test_case "failed quality gate writes validation report before abort"
 if (
-    cd "$REPO_DIR"
+    cd "$REPO_DIR" || exit 1
     rm -f "$RESULTS_DIR"/codex-tangle-evidence-*.md "$RESULTS_DIR"/tangle-validation-evidence-*.md
     snapshot_tangle_worktree_paths > "$RESULTS_DIR/before-abort.txt"
     write_failed_result "$RESULTS_DIR/codex-tangle-evidence-abort.md" \
