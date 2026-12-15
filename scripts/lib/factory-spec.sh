@@ -681,6 +681,11 @@ Inspect this checkout without editing files. Cite concrete evidence from the imp
 }
 
 generate_factory_report() {
+    local implementation_step='**Embrace Workflow** — Full 4-phase implementation (discover → define → develop → deliver)'
+    if [[ "${1:-}" == --supervised ]]; then
+        implementation_step='**External implementation** — Evaluated the checkout supplied by the supervisor'
+        shift
+    fi
     local run_dir="$1"
     local satisfaction_target="$2"
     local expected_composite="${3:-null}"
@@ -758,10 +763,6 @@ generate_factory_report() {
         holdout_note=$'\n'"**Requested holdout ratio:** $requested_ratio"
     fi
 
-    local implementation_step='**Embrace Workflow** — Full 4-phase implementation (discover → define → develop → deliver)'
-    if [[ "${8:-}" == --supervised ]]; then
-        implementation_step='**External implementation** — Evaluated the checkout supplied by the supervisor'
-    fi
     local report_tmp
     if ! (
         # Treat a short write as a failure and leave the published report intact.

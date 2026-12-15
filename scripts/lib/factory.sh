@@ -249,10 +249,10 @@ run_holdout_tests() {
 
     log INFO "Running holdout tests against implementation..."
 
-    # The supervised stage supplies its full checkout manifest after the
-    # expected spec. Keep the existing recent-file hint for autonomous runs.
+    # The supervised stage supplies its checkout manifest after the expected
+    # spec. The autonomous reply-output flag keeps the recent-file hint.
     local impl_context="" recent_files supervised=false
-    if [[ $# -ge 4 ]]; then
+    if [[ $# -ge 4 && "$4" != --include-reply ]]; then
         impl_context="$4"
         supervised=true
     else
