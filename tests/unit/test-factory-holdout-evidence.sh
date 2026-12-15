@@ -430,6 +430,26 @@ for ratio_case in 0:1 0.20:1 0.80:4 0.95:4 1.0:4; do
     fi
 done
 
+for calculation in failed empty nonnumeric; do
+    test_case "Factory leaves both partitions unpublished when the holdout count calculation is $calculation"
+    if (
+        case_dir="$TEST_TMP_DIR/ratio-calculation-$calculation"
+        mkdir -p "$case_dir" || exit 1
+        awk() {
+            case "$calculation" in
+                failed) return 42 ;;
+                empty) return 0 ;;
+                nonnumeric) printf 'invalid' ;;
+            esac
+        }
+        rc=0
+        split_holdout_scenarios "$ratio_input" "$case_dir" 0.80 2> "$case_dir/errors" || rc=$?
+        [[ "$rc" == 1 && ! -e "$case_dir/scenarios-visible.md" &&
+           ! -e "$case_dir/scenarios-holdout.md" ]] &&
+            grep -Fq 'Could not calculate the Factory holdout count' "$case_dir/errors"
+    ); then test_pass; else test_fail 'Factory did not report the failed holdout count calculation'; fi
+done
+
 test_case "multi-scenario holdout still receives independent evaluation"
 case_dir="$TEST_TMP_DIR/valid"
 mkdir -p "$case_dir"
