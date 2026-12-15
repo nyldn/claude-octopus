@@ -679,9 +679,10 @@ ${spec_content}
 
 Focus on fixing the failing scenarios. Do NOT restart from scratch — improve the existing implementation."
 
-        # Keep the prior evaluation for inspection outside the current attempt's path.
+        # Reserve the exact archive path without overwriting existing evidence.
         local prior_holdout="$run_dir/holdout-results-before-retry-$retry_count.md"
-        if [[ -e "$prior_holdout" || -L "$prior_holdout" ]] || ! mv -- "$holdout_path" "$prior_holdout"; then
+        if ! python3 -I -c 'import os, sys; os.link(sys.argv[1], sys.argv[2], follow_symlinks=False)' \
+            "$holdout_path" "$prior_holdout" || ! rm -- "$holdout_path"; then
             log ERROR "Could not archive the previous holdout results in $run_dir"
             unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
             return 1
