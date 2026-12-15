@@ -371,11 +371,13 @@ test_fetch_head_approach_works_when_main_checked_out_elsewhere() {
     local main_wt="$sandbox/main-worktree"
     local release_wt="$sandbox/release-worktree"
 
+    # set -e is ignored in a subshell on the left of ||, so each cd must exit
+    # itself; otherwise a failed setup writes git config into the caller's repo.
     (
         set -e
         git init --quiet --bare -b main "$origin"
         git clone --quiet "$origin" "$main_wt" 2>/dev/null
-        cd "$main_wt"
+        cd "$main_wt" || exit 1
         git config user.email test@example.com
         git config user.name "Test"
         git commit --quiet --allow-empty -m "init"
@@ -389,7 +391,7 @@ test_fetch_head_approach_works_when_main_checked_out_elsewhere() {
         # merge would come from GitHub; a push works the same for this test).
         local merger="$sandbox/merger"
         git clone --quiet "$origin" "$merger"
-        cd "$merger"
+        cd "$merger" || exit 1
         git config user.email test@example.com
         git config user.name "Test"
         git commit --quiet --allow-empty -m "chore: release v9.99.0"

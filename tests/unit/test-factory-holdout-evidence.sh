@@ -284,6 +284,29 @@ for primary_result in failure blank unchanged-failure; do
     fi
 done
 
+test_case "Factory saves and returns literal scenario text with Bash xpg_echo enabled"
+if (
+    case_dir="$TEST_TMP_DIR/literal-scenario-output"
+    mkdir -p "$case_dir" || exit 1
+    printf '## Purpose\nPreserve literal test inputs.\n' > "$case_dir/spec.md" || exit 1
+    run_agent_sync() {
+        [[ "$1" == codex ]] || return 1
+        printf '%s\n' \
+            '### Scenario 8: first' 'Check the literal \t sequence.' \
+            '### Scenario 9: second' 'Keep \c and the trailing text.'
+    }
+    shopt -s xpg_echo
+    generated=$(generate_factory_scenarios "$case_dir/spec.md" "$case_dir" 2> "$case_dir/errors") || exit 1
+    expected=$(printf '%s\n' \
+        '### Scenario 1: first' 'Check the literal \t sequence.' \
+        '### Scenario 2: second' 'Keep \c and the trailing text.')
+    [[ "$generated" == "$expected" ]] &&
+        cmp -s -- "$case_dir/scenarios-all.md" <(printf '%s\n' "$expected") &&
+        split_holdout_scenarios "$case_dir/scenarios-all.md" "$case_dir" 0.20 "$generated" &&
+        grep -Fxq 'Check the literal \t sequence.' "$case_dir/scenarios-visible.md" &&
+        grep -Fxq 'Keep \c and the trailing text.' "$case_dir/scenarios-holdout.md"
+); then test_pass; else test_fail 'scenario evidence changed when Bash echo interpreted backslashes'; fi
+
 for previous_scenarios in absent existing; do
     test_case "Factory scenario generation preserves $previous_scenarios evidence after a short write"
     if (
@@ -298,14 +321,14 @@ for previous_scenarios in absent existing; do
         if [[ "$previous_scenarios" == existing ]]; then
             builtin printf 'Previous scenarios\n' > "$case_dir/scenarios-all.md" || exit 1
         fi
-        echo() {
-            if [[ "$1" == "$generated" ]] &&
+        printf() {
+            if [[ $# -eq 2 && "$1" == '%s\n' && "$2" == "$generated" ]] &&
                 python3 -I -c 'import os, stat, sys; sys.exit(not stat.S_ISREG(os.fstat(1).st_mode))'; then
                 : > "$case_dir/write-attempted"
                 builtin printf 'Partial scenario'
                 return 1
             fi
-            builtin echo "$@"
+            builtin printf "$@"
         }
 
         rc=0
@@ -318,7 +341,7 @@ for previous_scenarios in absent existing; do
         fi
         [[ -z $(find "$case_dir" -name '.scenarios-all.*' -print) ]] || exit 1
 
-        unset -f echo
+        unset -f printf
         result=$(generate_factory_scenarios "$case_dir/spec.md" "$case_dir" 2> "$case_dir/errors") || exit 1
         [[ "$result" == "$generated" ]] &&
             cmp -s -- "$case_dir/scenarios-all.md" <(builtin printf '%s\n' "$generated")
@@ -428,6 +451,26 @@ for ratio_case in 0:1 0.20:1 0.80:4 0.95:4 1.0:4; do
     else
         test_fail "ratio $ratio did not produce two disjoint partitions with the expected counts"
     fi
+done
+
+for calculation in failed empty nonnumeric; do
+    test_case "Factory leaves both partitions unpublished when the holdout count calculation is $calculation"
+    if (
+        case_dir="$TEST_TMP_DIR/ratio-calculation-$calculation"
+        mkdir -p "$case_dir" || exit 1
+        awk() {
+            case "$calculation" in
+                failed) return 42 ;;
+                empty) return 0 ;;
+                nonnumeric) printf 'invalid' ;;
+            esac
+        }
+        rc=0
+        split_holdout_scenarios "$ratio_input" "$case_dir" 0.80 2> "$case_dir/errors" || rc=$?
+        [[ "$rc" == 1 && ! -e "$case_dir/scenarios-visible.md" &&
+           ! -e "$case_dir/scenarios-holdout.md" ]] &&
+            grep -Fq 'Could not calculate the Factory holdout count' "$case_dir/errors"
+    ); then test_pass; else test_fail 'Factory did not report the failed holdout count calculation'; fi
 done
 
 test_case "multi-scenario holdout still receives independent evaluation"
@@ -773,7 +816,8 @@ for report_state in fresh existing; do
 done
 
 for consumer_case in integer-zero markdown-zero verdict-zero negated-verdict ambiguous-verdict mixed-negated mixed-ambiguous contradictory-score scored-incomplete-verdict incomplete-verdict duplicate-verdict wrong-verdict complete-verdict rounded-verdict precise-verdict out-of-range-verdict duplicate-score malformed-first-score signed-zero retry-score score-write-failure report-write-failure report-state-failure report-session-missing report-session-empty \
-                     report-session-mismatched report-session-directory-before-publish report-score-replaced report-verdict-replaced report-holdout-replaced report-precise-holdout report-success; do
+                     report-session-mismatched report-session-directory-before-publish report-score-replaced report-verdict-replaced report-holdout-replaced report-behavior-replaced \
+                     report-scenarios-removed report-scenarios-changed report-precise-holdout report-success; do
     test_case "factory passes validated $consumer_case to the real satisfaction consumer"
     if (
         source "$PROJECT_ROOT/scripts/lib/factory-spec.sh"
@@ -848,6 +892,7 @@ for consumer_case in integer-zero markdown-zero verdict-zero negated-verdict amb
                         report-score-replaced) change='.holdout_pass_rate = 0 | .composite = 0.75 | .verdict = "FAIL"' ;;
                         report-verdict-replaced) change='.verdict = "FAIL"' ;;
                         report-holdout-replaced) change='.holdout_pass_rate = 0' ;;
+                        report-behavior-replaced) change='.behavior_coverage = 0.5' ;;
                     esac
                     jq "$change" "$score_file" > replacement.json &&
                         mv replacement.json "$score_file" || exit 42
@@ -858,6 +903,10 @@ for consumer_case in integer-zero markdown-zero verdict-zero negated-verdict amb
         run_agent_sync() {
             if [[ "$1" == claude-sonnet ]]; then
                 echo scoring >> scoring-calls
+                case "$consumer_case" in
+                    report-scenarios-removed) rm -- "$run_dir/scenarios-holdout.md" || return 1 ;;
+                    report-scenarios-changed) printf '\n' >> "$run_dir/scenarios-holdout.md" || return 1 ;;
+                esac
                 printf 'behavior_coverage: 1.00\nconstraint_adherence: 1.00\nquality: 1.00\n'
             elif [[ "$consumer_case" == retry-score && -e first-evaluation ]]; then
                 echo 'Score: 1'
@@ -905,17 +954,29 @@ for consumer_case in integer-zero markdown-zero verdict-zero negated-verdict amb
                 [[ "$rc" == 0 && -f "$run_dir/factory-report.md" ]] &&
                     jq -e '.status == "completed" and .verdict == "PASS" and .composite_score == 1' "$run_dir/session.json" >/dev/null &&
                     grep -Fq 'FACTORY COMPLETE' output
+            elif [[ "$consumer_case" == report-scenarios-* ]]; then
+                [[ "$rc" == 1 && ! -e "$run_dir/factory-report.md" && -s "$run_dir/holdout-results.md" ]] &&
+                    grep -Fq 'Cannot publish a Factory report without the original holdout scenarios' output &&
+                    ! grep -Fq 'FACTORY COMPLETE' output &&
+                    ! grep -q '^FACTORY_RUN_DIR=' output &&
+                    jq -e '.status == "initialized"' "$run_dir/session.json" >/dev/null
             elif [[ "$consumer_case" == report-precise-holdout ]]; then
                 [[ "$rc" == 0 && -s "$run_dir/factory-report.md" ]] &&
                     jq -e '.holdout_pass_rate == 0.333333333333333 and .verdict == "WARN"' "$scores" >/dev/null &&
                     jq -e '.status == "completed" and .verdict == "WARN"' "$run_dir/session.json" >/dev/null &&
                     grep -Fq '0.333333333333333' "$run_dir/factory-report.md"
             elif [[ "$consumer_case" == report-*-replaced ]]; then
-                if [[ "$consumer_case" == report-holdout-replaced ]]; then
-                    jq -e '.holdout_pass_rate == 0 and .composite == 1 and .verdict == "PASS"' "$scores" >/dev/null || exit 1
-                else
-                    jq -e '.verdict == "FAIL"' "$scores" >/dev/null || exit 1
-                fi
+                case "$consumer_case" in
+                    report-holdout-replaced)
+                        jq -e '.holdout_pass_rate == 0 and .composite == 1 and .verdict == "PASS"' "$scores" >/dev/null || exit 1
+                        ;;
+                    report-behavior-replaced)
+                        jq -e '.behavior_coverage == 0.5 and .composite == 1 and .verdict == "PASS"' "$scores" >/dev/null || exit 1
+                        ;;
+                    *)
+                        jq -e '.verdict == "FAIL"' "$scores" >/dev/null || exit 1
+                        ;;
+                esac
                 [[ "$rc" == 1 && ! -e "$run_dir/factory-report.md" ]] &&
                     grep -Fq 'Score: 1 -> PASS' output &&
                     grep -Fq 'Cannot publish a Factory report without valid satisfaction scores' output &&
@@ -1076,7 +1137,7 @@ for changed_attempt in initial retry binary; do
     ); then test_pass; else test_fail 'Factory evaluated a replacement for its original holdout split'; fi
 done
 
-for production_case in dual-provider long-holdout score-only-multi-holdout oversize failed-primary failed-supplement failed-both failed-all whitespace-all scoring-failed scoring-empty scoring-whitespace scoring-malformed scoring-range scoring-negative scoring-duplicate scoring-bare-behavior scoring-bare-constraint scoring-bare-quality scoring-retry-malformed scoring-asterisk scoring-markdown scoring-fallback holdout-retry-failed holdout-retry-success holdout-retry-missing holdout-retry-blank holdout-retry-nonfile holdout-retry-archive-exists holdout-retry-archive-move-fails; do
+for production_case in dual-provider long-holdout score-only-multi-holdout oversize failed-primary failed-supplement failed-both failed-all whitespace-all scoring-failed scoring-empty scoring-whitespace scoring-malformed scoring-range scoring-negative scoring-duplicate scoring-bare-behavior scoring-bare-constraint scoring-bare-quality scoring-retry-malformed scoring-asterisk scoring-markdown scoring-fallback holdout-retry-failed holdout-retry-success holdout-retry-missing holdout-retry-blank holdout-retry-nonfile holdout-retry-archive-exists holdout-retry-archive-publish-fails holdout-retry-archive-late-file holdout-retry-archive-late-directory; do
     test_case "production generator and evaluator preserve $production_case evidence"
     if (
         source "$PROJECT_ROOT/scripts/lib/factory-spec.sh"
@@ -1101,12 +1162,19 @@ for production_case in dual-provider long-holdout score-only-multi-holdout overs
             touch implemented
         }
         generate_factory_report() { touch reported; }
-        if [[ "$production_case" == holdout-retry-archive-move-fails ]]; then
-            mv() {
-                if [[ "$#" == 3 && "$1" == -- && "$3" == */holdout-results-before-retry-1.md ]]; then
-                    return 42
+        prepare_retry_archive_destination() {
+            case "$production_case" in
+                holdout-retry-archive-publish-fails) return 42 ;;
+                holdout-retry-archive-late-file) printf '%s\n' 'earlier archive' > "$1" ;;
+                holdout-retry-archive-late-directory) mkdir -- "$1" ;;
+            esac
+        }
+        if [[ "$production_case" == holdout-retry-archive-* ]]; then
+            python3() {
+                if [[ "$#" == 5 && "$3" == *os.link* && "$5" == */holdout-results-before-retry-1.md ]]; then
+                    prepare_retry_archive_destination "$5" || return
                 fi
-                command mv "$@"
+                command python3 "$@"
             }
         fi
         if [[ "$production_case" == oversize ]]; then
@@ -1246,12 +1314,16 @@ PYGENERATE
                 exit 1
             fi
             archive="$run_dir/holdout-results-before-retry-1.md"
-            if [[ "$production_case" == holdout-retry-archive-exists ]]; then
-                [[ "$(<"$archive")" == 'earlier archive' ]]
-            else
-                [[ ! -e "$archive" ]]
-            fi
-            exit $?
+            case "$production_case" in
+                holdout-retry-archive-exists|holdout-retry-archive-late-file)
+                    [[ "$(<"$archive")" == 'earlier archive' ]] || exit 1
+                    ;;
+                holdout-retry-archive-late-directory)
+                    [[ -d "$archive" && ! -e "$archive/holdout-results.md" ]] || exit 1
+                    ;;
+                *) [[ ! -e "$archive" ]] || exit 1 ;;
+            esac
+            exit 0
         fi
         if [[ "$production_case" == holdout-retry-* ]]; then
             [[ $(wc -l < implementation-calls) -eq 2 && ! -e stale-holdout ]] || exit 1

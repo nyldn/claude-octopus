@@ -642,7 +642,7 @@ SPEC
         fi
     done
 
-    for scorecard_case in complete missing malformed partial out-of-range invalid-verdict wrong-target multiple; do
+    for scorecard_case in complete missing malformed partial out-of-range invalid-verdict wrong-target mismatched-composite multiple; do
         test_case "Factory report publication checks a $scorecard_case scorecard"
         if (
             run_dir="$TEST_TMP_DIR/scorecard-$scorecard_case"
@@ -657,6 +657,7 @@ SPEC
                 out-of-range) jq '.quality = 1.5' <<< "$valid_scorecard" > "$scores" ;;
                 invalid-verdict) jq '.verdict = "UNKNOWN"' <<< "$valid_scorecard" > "$scores" ;;
                 wrong-target) jq '.satisfaction_target = 0.5' <<< "$valid_scorecard" > "$scores" ;;
+                mismatched-composite) jq '.behavior_coverage = 0.5' <<< "$valid_scorecard" > "$scores" ;;
                 multiple) printf '%s\n%s\n' "$valid_scorecard" '{}' > "$scores" ;;
             esac
             if [[ "$scorecard_case" == complete ]]; then
@@ -673,6 +674,28 @@ SPEC
             test_pass
         else
             test_fail "Factory published inconsistent report or session state for a $scorecard_case scorecard"
+        fi
+    done
+
+    for clock_case in changed unavailable; do
+        test_case "Factory report uses the completion session timestamp when the shell clock is $clock_case"
+        if (
+            run_dir="$TEST_TMP_DIR/completion-clock-$clock_case"
+            mkdir -p "$run_dir" || exit 1
+            target=$(parse_factory_spec "$SPEC" "$run_dir" '{}' 0.20 0) || exit 1
+            printf '%s\n' '{"composite":1,"verdict":"PASS","satisfaction_target":0.90,"behavior_coverage":1,"constraint_adherence":1,"holdout_pass_rate":1,"quality":1}' \
+                > "$run_dir/satisfaction-scores.json"
+            date() {
+                [[ "$clock_case" == changed ]] || return 42
+                printf '%s\n' '2000-01-01T00:00:00Z'
+            }
+            generate_factory_report "$run_dir" "$target" || exit 1
+            completed_at=$(jq -er '.completed_at | strings | select(length > 0)' "$run_dir/session.json") || exit 1
+            grep -Fxq "**Completed:** $completed_at" "$run_dir/factory-report.md"
+        ); then
+            test_pass
+        else
+            test_fail "Factory report and completion session timestamp differ with the $clock_case shell clock"
         fi
     done
 
