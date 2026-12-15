@@ -69,7 +69,12 @@ run_agent_sync() {
                 if [[ "${fixture:-}" == mutate ]]; then echo changed >> test.txt; fi
                 if [[ "${fixture:-}" == eol ]]; then printf 'greeting\r\n' > greeting.txt; fi
                 printf '### Scenario 2: empty name\n**Verdict:** %s\n' "${verdict:-PASS}"
-                if [[ "${fixture:-}" != missing ]]; then echo '**Evidence:** The greeting in greeting.txt covers this case.'; fi
+                case "${fixture:-}" in
+                    missing) ;;
+                    blank-unicode) printf '**Evidence:** \302\240\n' ;;
+                    blank-markdown) printf '**Evidence:** \302\240* \t*\302\240\n' ;;
+                    *) echo '**Evidence:** The greeting in greeting.txt covers this case.' ;;
+                esac
             fi ;;
         *) return 1 ;;
     esac
@@ -212,7 +217,19 @@ if ! fixture=summary evaluate summary &&
     test_pass
 else test_fail "published an accepted holdout result without scenario verdicts"; fi
 
-for problem in missing truncated changed-spec mutate; do
+for problem in missing blank-unicode blank-markdown; do
+    test_case "blank or missing evidence is retained only as a rejected reply ($problem)"
+    if ! fixture="$problem" evaluate "$problem" &&
+        [[ -s "$TEST_TMP_DIR/$problem/holdout-rejected.md" &&
+           ! -e "$TEST_TMP_DIR/$problem/holdout-results.md" &&
+           ! -e "$TEST_TMP_DIR/$problem/evaluation.json" ]]; then
+        test_pass
+    else
+        test_fail "an incomplete reply was not quarantined"
+    fi
+done
+
+for problem in truncated changed-spec mutate; do
     test_case "incomplete or changing evidence cannot produce a result ($problem)"
     if ! fixture="$problem" evaluate "$problem" && [[ ! -e "$TEST_TMP_DIR/$problem/evaluation.json" ]]; then
         test_pass

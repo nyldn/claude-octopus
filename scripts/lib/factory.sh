@@ -328,7 +328,9 @@ $criteria"
     fi
 
     local holdout_score
-    if ! holdout_score=$(_factory_score_holdout_evaluation "$eval_result" "$holdout_content" "$holdout_count" "$supervised"); then
+    if ! holdout_score=$(_factory_score_holdout_evaluation "$eval_result" "$holdout_content" "$holdout_count" "$supervised") ||
+       { [[ "$supervised" == true ]] &&
+         ! python3 -I "${BASH_SOURCE[0]%/*}/factory-stage.py" validate-holdout "$holdout_file" <<< "$eval_result"; }; then
         # Keep the rejected reply for diagnosis without overwriting accepted evidence.
         if ! _factory_publish_holdout_reply "$run_dir/holdout-rejected.md" "$eval_result"; then
             log ERROR "Could not save the rejected Factory holdout evaluation in $run_dir"

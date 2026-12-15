@@ -144,8 +144,8 @@ def checked_inputs(source, expected, copy_to=None):
     return manifest
 
 
-def cases(out, expected):
-    text = read(out / "holdout-results.md").decode().replace("\r\n", "\n")
+def cases(reply, expected):
+    text = reply.decode().replace("\r\n", "\n")
     headings = list(SCENARIO.finditer(text))
     results = []
     for index, match in enumerate(headings):
@@ -153,9 +153,10 @@ def cases(out, expected):
         block = text[match.end():end]
         verdicts = re.findall(r"^[ \t*-]*verdict\**[ \t]*:[ \t*]*(pass|partial|fail)[ \t*]*$", block, re.I | re.M)
         evidence = re.findall(r"^[ \t*-]*evidence\**[ \t]*:[ \t*]*(.+)$", block, re.I | re.M)
-        require(len(verdicts) == 1 and len(evidence) == 1 and evidence[0].strip(" \t*"),
+        evidence_text = evidence[0].strip() if len(evidence) == 1 else ""
+        require(len(verdicts) == 1 and any(not char.isspace() and char != "*" for char in evidence_text),
                 "Each scenario requires one verdict and one evidence line")
-        results.append({"id": match[1], "verdict": verdicts[0].upper(), "evidence": evidence[0].strip()})
+        results.append({"id": match[1], "verdict": verdicts[0].upper(), "evidence": evidence_text})
     require(sorted(case["id"] for case in results) == sorted(expected), "Holdout IDs differ from preparation")
     return results
 
@@ -163,6 +164,10 @@ def cases(out, expected):
 def main(operation, location, *args):
     if operation == "inspect":
         print(json.dumps(checkout(location, *args)))
+        return
+    if operation == "validate-holdout":
+        expected = SCENARIO.findall(read(Path(location)).decode())
+        cases(sys.stdin.buffer.read(), expected)
         return
     out = Path(location).absolute()
     if operation == "new":
@@ -191,7 +196,7 @@ def main(operation, location, *args):
         manifest = checked_inputs(out, expected)
         snapshot = json.loads(context)
         require(checkout(snapshot["base"], snapshot["head"]) == snapshot, "Checkout changed during evaluation")
-        results = cases(out, manifest["holdoutIds"])
+        results = cases(read(out / "holdout-results.md"), manifest["holdoutIds"])
         if operation == "finish":
             scores = json.loads(read(out / "satisfaction-scores.json"))
             rate = sum({"PASS": 1, "PARTIAL": 0.5, "FAIL": 0}[item["verdict"]] for item in results) / len(results)
