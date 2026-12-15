@@ -293,12 +293,14 @@ _factory_spec_target_field() {
                 } else if (char == "<" && substr(text, pos, 4) == "<!--" && escapes % 2 == 0) {
                     width = short_comment_width(substr(text, pos, 6))
                     if (width) {
+                        # A short comment is complete unless its final "-->"
+                        # closes a comment opened earlier in the paragraph.
+                        lengths[++count] = -2
                         pos += width - 1
-                        escapes = 0
-                        continue
+                    } else {
+                        lengths[++count] = -1
+                        pos += 3
                     }
-                    lengths[++count] = -1
-                    pos += 3
                 } else if (char == "-" && substr(text, pos, 3) == "-->") {
                     lengths[++count] = -2
                     pos += 2

@@ -819,7 +819,8 @@ SPEC
         lazy-list-empty-bullet lazy-list-thematic-boundary ordered-sibling-target \
         nested-ordered-sibling-target different-ordered-delimiter ten-digit-list-marker \
         nine-digit-list-marker annotated-heading annotated-setext-heading \
-        annotated-heading-with-text short-html-comments multiline-annotation \
+        annotated-heading-with-text short-html-comments short-comment-close \
+        short-comment-close-extra-dash multiline-annotation \
         multiline-annotations multiline-annotation-with-text \
         reference-inside-span standalone-link-reference empty-sibling-bullet \
         pre-example pre-example-single-line pre-example-list-outdent \
@@ -1008,6 +1009,12 @@ SPEC
                     ;;
                 short-html-comments)
                     field=$'A note <!--> and <!--->\nSatisfaction Target: 0.97\nLoose -->'
+                    ;;
+                short-comment-close)
+                    field=$'A note <!--\nend <!-->\nSatisfaction Target: 0.97\nLoose -->'
+                    ;;
+                short-comment-close-extra-dash)
+                    field=$'A note <!--\nend <!--->\nSatisfaction Target: 0.97\nLoose -->'
                     ;;
                 multiline-annotation)
                     field=$'Satisfaction Target: 0.97 <!-- note\ncontinued -->'
