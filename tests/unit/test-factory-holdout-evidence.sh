@@ -815,8 +815,9 @@ for report_state in fresh existing; do
     ); then test_pass; else test_fail "short write changed the published report or prevented retry"; fi
 done
 
-for consumer_case in integer-zero markdown-zero verdict-zero negated-verdict ambiguous-verdict mixed-negated mixed-ambiguous contradictory-score scored-incomplete-verdict incomplete-verdict duplicate-verdict wrong-verdict complete-verdict rounded-verdict precise-verdict out-of-range-verdict duplicate-score malformed-first-score signed-zero retry-score score-write-failure report-write-failure report-state-failure report-session-missing report-session-empty \
-                     report-session-mismatched report-session-directory-before-publish report-score-replaced report-verdict-replaced report-holdout-replaced report-precise-holdout report-success; do
+for consumer_case in report-evaluation-removed report-evaluation-changed report-evaluation-retry integer-zero markdown-zero verdict-zero negated-verdict ambiguous-verdict mixed-negated mixed-ambiguous contradictory-score scored-incomplete-verdict incomplete-verdict duplicate-verdict wrong-verdict complete-verdict rounded-verdict precise-verdict out-of-range-verdict duplicate-score malformed-first-score signed-zero retry-score score-write-failure report-write-failure report-state-failure report-session-missing report-session-empty \
+                     report-session-mismatched report-session-directory-before-publish report-score-replaced report-verdict-replaced report-holdout-replaced report-behavior-replaced \
+                     report-scenarios-removed report-scenarios-changed report-precise-holdout report-success; do
     test_case "factory passes validated $consumer_case to the real satisfaction consumer"
     if (
         source "$PROJECT_ROOT/scripts/lib/factory-spec.sh"
@@ -891,6 +892,7 @@ for consumer_case in integer-zero markdown-zero verdict-zero negated-verdict amb
                         report-score-replaced) change='.holdout_pass_rate = 0 | .composite = 0.75 | .verdict = "FAIL"' ;;
                         report-verdict-replaced) change='.verdict = "FAIL"' ;;
                         report-holdout-replaced) change='.holdout_pass_rate = 0' ;;
+                        report-behavior-replaced) change='.behavior_coverage = 0.5' ;;
                     esac
                     jq "$change" "$score_file" > replacement.json &&
                         mv replacement.json "$score_file" || exit 42
@@ -900,8 +902,28 @@ for consumer_case in integer-zero markdown-zero verdict-zero negated-verdict amb
         fi
         run_agent_sync() {
             if [[ "$1" == claude-sonnet ]]; then
+                case "$consumer_case" in
+                    report-evaluation-removed) rm -- "$run_dir/holdout-results.md" || return 1 ;;
+                    report-evaluation-changed) printf 'Score: 0\n' > "$run_dir/holdout-results.md" || return 1 ;;
+                    report-evaluation-retry)
+                        if [[ ! -e "$run_dir/holdout-results-before-retry-1.md" ]]; then
+                            printf 'behavior_coverage: 0\nconstraint_adherence: 0\nquality: 0\n'
+                            return 0
+                        fi
+                        ;;
+                esac
                 echo scoring >> scoring-calls
+                case "$consumer_case" in
+                    report-scenarios-removed) rm -- "$run_dir/scenarios-holdout.md" || return 1 ;;
+                    report-scenarios-changed) printf '\n' >> "$run_dir/scenarios-holdout.md" || return 1 ;;
+                esac
                 printf 'behavior_coverage: 1.00\nconstraint_adherence: 1.00\nquality: 1.00\n'
+            elif [[ "$consumer_case" == report-evaluation-retry ]]; then
+                if [[ -e "$run_dir/holdout-results-before-retry-1.md" ]]; then
+                    printf 'Score: 1\nRetry evaluated this implementation.\n'
+                else
+                    printf 'Score: 0\nInitial evaluation.\n'
+                fi
             elif [[ "$consumer_case" == retry-score && -e first-evaluation ]]; then
                 echo 'Score: 1'
             else
@@ -932,7 +954,9 @@ for consumer_case in integer-zero markdown-zero verdict-zero negated-verdict amb
             fi
         }
         retries=0
-        [[ "$consumer_case" != retry-score ]] || retries=1
+        case "$consumer_case" in
+            retry-score|report-evaluation-retry) retries=1 ;;
+        esac
         ratio=0.20
         [[ "$consumer_case" != precise-verdict ]] || ratio=0.30
         rc=0
@@ -948,17 +972,44 @@ for consumer_case in integer-zero markdown-zero verdict-zero negated-verdict amb
                 [[ "$rc" == 0 && -f "$run_dir/factory-report.md" ]] &&
                     jq -e '.status == "completed" and .verdict == "PASS" and .composite_score == 1' "$run_dir/session.json" >/dev/null &&
                     grep -Fq 'FACTORY COMPLETE' output
+            elif [[ "$consumer_case" == report-scenarios-* ]]; then
+                [[ "$rc" == 1 && ! -e "$run_dir/factory-report.md" && -s "$run_dir/holdout-results.md" ]] &&
+                    grep -Fq 'Cannot publish a Factory report without the original holdout scenarios' output &&
+                    ! grep -Fq 'FACTORY COMPLETE' output &&
+                    ! grep -q '^FACTORY_RUN_DIR=' output &&
+                    jq -e '.status == "initialized"' "$run_dir/session.json" >/dev/null
             elif [[ "$consumer_case" == report-precise-holdout ]]; then
                 [[ "$rc" == 0 && -s "$run_dir/factory-report.md" ]] &&
                     jq -e '.holdout_pass_rate == 0.333333333333333 and .verdict == "WARN"' "$scores" >/dev/null &&
                     jq -e '.status == "completed" and .verdict == "WARN"' "$run_dir/session.json" >/dev/null &&
                     grep -Fq '0.333333333333333' "$run_dir/factory-report.md"
+            elif [[ "$consumer_case" == report-evaluation-retry ]]; then
+                [[ "$rc" == 0 && -s "$run_dir/factory-report.md" ]] &&
+                    grep -Fxq 'Initial evaluation.' "$run_dir/holdout-results-before-retry-1.md" &&
+                    grep -Fxq 'Retry evaluated this implementation.' "$run_dir/holdout-results.md" &&
+                    jq -e '.status == "completed" and .verdict == "PASS"' "$run_dir/session.json" >/dev/null
+            elif [[ "$consumer_case" == report-evaluation-* ]]; then
+                case "$consumer_case" in
+                    report-evaluation-removed) [[ ! -e "$run_dir/holdout-results.md" ]] || exit 1 ;;
+                    report-evaluation-changed) [[ "$(<"$run_dir/holdout-results.md")" == 'Score: 0' ]] || exit 1 ;;
+                esac
+                [[ "$rc" == 1 && ! -e "$run_dir/factory-report.md" ]] &&
+                    grep -Fq 'Cannot publish a Factory report without the validated holdout results' output &&
+                    ! grep -Fq 'FACTORY COMPLETE' output &&
+                    ! grep -q '^FACTORY_RUN_DIR=' output &&
+                    jq -e '.status == "initialized"' "$run_dir/session.json" >/dev/null
             elif [[ "$consumer_case" == report-*-replaced ]]; then
-                if [[ "$consumer_case" == report-holdout-replaced ]]; then
-                    jq -e '.holdout_pass_rate == 0 and .composite == 1 and .verdict == "PASS"' "$scores" >/dev/null || exit 1
-                else
-                    jq -e '.verdict == "FAIL"' "$scores" >/dev/null || exit 1
-                fi
+                case "$consumer_case" in
+                    report-holdout-replaced)
+                        jq -e '.holdout_pass_rate == 0 and .composite == 1 and .verdict == "PASS"' "$scores" >/dev/null || exit 1
+                        ;;
+                    report-behavior-replaced)
+                        jq -e '.behavior_coverage == 0.5 and .composite == 1 and .verdict == "PASS"' "$scores" >/dev/null || exit 1
+                        ;;
+                    *)
+                        jq -e '.verdict == "FAIL"' "$scores" >/dev/null || exit 1
+                        ;;
+                esac
                 [[ "$rc" == 1 && ! -e "$run_dir/factory-report.md" ]] &&
                     grep -Fq 'Score: 1 -> PASS' output &&
                     grep -Fq 'Cannot publish a Factory report without valid satisfaction scores' output &&
