@@ -63,7 +63,7 @@ split_holdout_scenarios() {
     local scenario_blocks=()
     local current_block=""
     local in_scenario=false
-    local scenario_heading='^### Scenario[[:space:]]+[0-9]+([[:space:]:]|$)'
+    local scenario_heading='^### Scenario[[:space:]]+[0-9]+([[:blank:]]*:[[:space:]]*|[[:space:]]+|$)'
     local scenario_candidate='^[[:blank:]]{0,3}###?[[:blank:]]+Scenario([[:blank:]:]|$)'
 
     while IFS= read -r line; do
@@ -98,13 +98,39 @@ ${line}"
         return 1
     fi
 
-    # Every case must contain test content before either partition is used.
+    # Reject repeated cases before a visible copy can invalidate a blind check.
+    local -a scenario_keys=()
+    local scenario_pos=0 earlier key title body
+    local scaffold='^[[:space:]]*</?external-cli-output([[:space:]][^>]*)?>[[:space:]]*$|^## Additional Scenarios \(Cross-Provider\)$'
     local scenario_block
     for scenario_block in "${scenario_blocks[@]}"; do
-        if ! printf '%s\n' "$scenario_block" | grep -Ev '^[[:space:]]*</?external-cli-output([[:space:]][^>]*)?>[[:space:]]*$' | grep -Ec '^[[:space:]]*[^#[:space:]]' >/dev/null; then
+        # Normalize provider line endings only in the duplicate-check key.
+        key=${scenario_block//$'\r\n'/$'\n'}
+        key=${key%$'\r'}
+        if ! key=$(grep -Ev "$scaffold" <<< "$key") ||
+           ! grep -Eq '^[[:space:]]*[^#[:space:]]' <<< "$key"; then
             log ERROR "Factory scenario has no body content; split is incomplete"
             return 1
         fi
+        # Ignore provider numbering and blank lines before the first body line.
+        title=${key%%$'\n'*}
+        [[ "$title" =~ $scenario_heading ]] || return 1
+        title=${title#"${BASH_REMATCH[0]}"}
+        title=${title%"${title##*[![:space:]]}"}
+        body=${key#*$'\n'}
+        while [[ "$body" == *$'\n'* && "${body%%$'\n'*}" != *[![:blank:]]* ]]; do
+            body=${body#*$'\n'}
+        done
+        body=${body%"${body##*[![:space:]]}"}
+        key="$title"$'\n'"$body"
+        for (( earlier=0; earlier<scenario_pos; earlier++ )); do
+            if [ "$key" = "${scenario_keys[earlier]}" ]; then
+                log ERROR "Factory scenario repeats an earlier case; review $scenarios_file and generate distinct cases"
+                return 1
+            fi
+        done
+        scenario_keys[scenario_pos]=$key
+        scenario_pos=$((scenario_pos + 1))
     done
 
     # Round the requested ratio while keeping at least one scenario in each partition.
