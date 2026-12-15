@@ -1,5 +1,7 @@
 // @ts-check
 import fs from 'node:fs';
+import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import path from 'node:path';
 import os from 'node:os';
 import {randomUUID} from 'node:crypto';
@@ -59,6 +61,9 @@ export function checkDirectory(dir, create = false, boundary = '') {
 
 /** @param {string} target @param {boolean} [create] @param {string} [boundary] @returns {string} */
 function checkPath(target, create = false, boundary = '') {
+  if (target.endsWith('/') || (process.platform === 'win32' && target.endsWith('\\'))) {
+    throw Error('JSON target must name a file: ' + target);
+  }
   const realParent = checkDirectory(path.dirname(target), create, boundary);
   const realTarget = path.join(realParent, path.basename(target));
   const stat = fs.lstatSync(realTarget, {throwIfNoEntry: false});
@@ -87,6 +92,7 @@ function parseJson(source) {
 }
 
 const ownerPrefix = 'owner-' + hostname + '-';
+const publishReceiptLock = fileURLToPath(new URL('../scripts/helpers/publish-receipt-lock.py', import.meta.url));
 
 /** @param {string} lock @param {string} owner */
 function takeOver(lock, owner) {
@@ -111,6 +117,33 @@ function takeOver(lock, owner) {
   }
 }
 
+/** @param {string} lock @param {string} owner */
+function publishClaim(lock, owner) {
+  const staging = fs.mkdtempSync(path.join(path.dirname(lock), '.octo-claim-'));
+  try {
+    fs.mkdirSync(path.join(staging,owner),{mode:0o700});
+    if (process.platform === 'win32') {
+      // Windows refuses to replace a directory with a directory rename.
+      try { fs.renameSync(staging,lock); }
+      catch (error) {
+        if (errorCode(error) === 'EEXIST' || fs.lstatSync(lock,{throwIfNoEntry:false})?.isDirectory()) return false;
+        throw error;
+      }
+      return true;
+    }
+    // The POSIX receipt path shares the existing lifecycle Python prerequisite.
+    // Ordinary rename can overwrite an empty lock belonging to a Bash creator.
+    const result = spawnSync('python3', [publishReceiptLock, staging, lock], {encoding:'utf8'});
+    if (result.status === 75) return false;
+    if (result.error || result.status !== 0) {
+      throw Object.assign(Error('Cannot publish the receipt lock: ' + (result.error?.message || result.stderr?.trim() || result.status)), {exitCode:6});
+    }
+    return true;
+  } finally {
+    fs.rmSync(staging,{recursive:true,force:true});
+  }
+}
+
 /** @param {string} lock */
 function acquire(lock) {
   // Match Bash _octo_lifecycle_lock's owner-<host>-<pid> name so both runtimes
@@ -118,22 +151,11 @@ function acquire(lock) {
   const owner = ownerPrefix + process.pid;
   const marker = path.join(lock, owner);
   for (let attempt = 0; ; attempt++) {
-    try {
-      fs.mkdirSync(lock, {mode: 0o700});
-      try { fs.mkdirSync(marker, {mode: 0o700}); }
-      catch (error) {
-        try { fs.rmdirSync(lock); } catch {}
-        throw error;
-      }
-      return marker;
-    } catch (error) {
-      if (errorCode(error) !== 'EEXIST') throw error;
-      if (takeOver(lock, owner)) return marker;
-      // Bash publishes its owner after mkdir. Even an old empty lock may
-      // belong to a suspended creator, so only a known dead owner permits takeover.
-      if (attempt >= 100) throw Object.assign(Error('JSON store is locked'), {exitCode: 6});
-      Atomics.wait(pause, 0, 0, 20);
-    }
+    if (!fs.lstatSync(lock,{throwIfNoEntry:false}) && publishClaim(lock,owner)) return marker;
+    if (takeOver(lock, owner)) return marker;
+    // Existing Bash locks may still have an owner in the process of publishing.
+    if (attempt >= 100) throw Object.assign(Error('JSON store is locked: ' + lock), {exitCode: 6});
+    Atomics.wait(pause, 0, 0, 20);
   }
 }
 

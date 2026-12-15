@@ -14,8 +14,27 @@ function errorCode(error) {
     : undefined;
 }
 
-/** @param {string} [root] */
-export function manifestVersion(root = installedRoot) {
+/** @param {string} literal */
+function formatManifestNumber(literal) {
+  const sign = literal.startsWith('-') ? '-' : '';
+  const [mantissa, exponent = '0'] = literal.slice(sign.length).split(/[eE]/);
+  const [whole, fraction = ''] = mantissa.split('.');
+  const digits = (whole + fraction).replace(/^0+(?=\d)/,'');
+  const scale = BigInt(exponent) - BigInt(fraction.length);
+  const adjusted = scale + BigInt(digits.length - 1);
+  // jq's decimal formatting retains significant zeros and uses scientific
+  // notation for positive scales and adjusted exponents below -6.
+  if (scale > 0n || adjusted < -6n) {
+    const coefficient = digits.length === 1 ? digits : digits[0] + '.' + digits.slice(1);
+    return sign + coefficient + 'E' + (adjusted >= 0n ? '+' : '') + adjusted;
+  }
+  if (scale === 0n) return sign + digits;
+  const point = Number(adjusted) + 1;
+  return sign + (point > 0 ? digits.slice(0,point) + '.' + digits.slice(point) : '0.' + '0'.repeat(-point) + digits);
+}
+
+/** @param {string} [root] @param {string} [fallback] */
+export function manifestVersion(root = installedRoot, fallback) {
   const resolved = fs.realpathSync.native(root);
   let raw;
   try { raw = fs.readFileSync(path.join(resolved,'.claude-plugin/plugin.json'),'utf8'); }
@@ -23,16 +42,26 @@ export function manifestVersion(root = installedRoot) {
     if (errorCode(error) !== 'ENOENT') throw error;
     raw = fs.readFileSync(path.join(resolved,'.codex-plugin/plugin.json'),'utf8');
   }
-  return JSON.parse(raw).version ?? 'unknown';
+  const manifest = JSON.parse(raw);
+  if (manifest !== null && (typeof manifest !== 'object' || Array.isArray(manifest))) throw Error('Invalid plugin manifest');
+  const value = manifest?.version;
+  if (value == null || (value === false && fallback !== undefined)) return fallback ?? 'null';
+  if (typeof value === 'string') return value;
+  if (typeof value === 'number') {
+    // Quote numeric tokens before parsing them again, leaving JSON strings
+    // untouched. Node 20 does not expose the original token to a reviver.
+    const exact = JSON.parse(raw.replace(/"(?:\\.|[^"\\])*"|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/g,
+      token => token.startsWith('"') ? token : JSON.stringify(token))).version;
+    return formatManifestNumber(exact);
+  }
+  return JSON.stringify(value, null, 2);
 }
 
 /** @param {string} [root] */
 export function version(root = installedRoot) {
   try {
     // Lifecycle snapshots use jq -r followed by shell command substitution.
-    const value = manifestVersion(root);
-    if (value === false) return 'unknown';
-    return typeof value === 'string' ? value.replace(/\n+$/, '') : JSON.stringify(value, null, 2);
+    return manifestVersion(root, 'unknown').replace(/\n+$/, '');
   } catch { return 'unknown'; }
 }
 

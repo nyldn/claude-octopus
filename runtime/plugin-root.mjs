@@ -36,6 +36,13 @@ function contained(root, ref, kind) {
   } catch { return false; }
 }
 
+const windowsRuntimeFiles = ['cli.mjs','config.mjs','host-runtime.mjs','install-state.mjs','json-store.mjs','platform.mjs','plugin-root.mjs'];
+
+/** @param {string} root */
+function missingWindowsRuntimeFile(root) {
+  return windowsRuntimeFiles.map(file => 'runtime/' + file).find(file => !contained(root,file,'file'));
+}
+
 /** @param {string} candidate @param {string} host @param {string} [platform] */
 export function validateRoot(candidate, host, platform = process.platform) {
   const root = canonicalRealpath(candidate);
@@ -61,10 +68,11 @@ export function validateRoot(candidate, host, platform = process.platform) {
     if (!text(ref)) return invalid;
     refs.push([ref, 'file']);
   }
-  const windows = platform === 'win32';
-  if (!contained(root, windows ? 'runtime/cli.mjs' : 'scripts/orchestrate.sh', windows ? 'file' : 'executable')) {
-    return windows ? 'runtime/cli.mjs is missing, unreadable, or outside the plugin root'
-      : 'scripts/orchestrate.sh is missing, not executable, or outside the plugin root';
+  if (platform === 'win32') {
+    const missing = missingWindowsRuntimeFile(root);
+    if (missing) return missing + ' is missing, unreadable, or outside the plugin root';
+  } else if (!contained(root, 'scripts/orchestrate.sh', 'executable')) {
+    return 'scripts/orchestrate.sh is missing, not executable, or outside the plugin root';
   }
   for (const [ref, kind] of refs) if (!contained(root, ref, kind)) return 'manifest reference must be a contained ' + kind + ': ' + ref;
   return pass;
@@ -89,6 +97,18 @@ function bashWrapper(source, mode = 'canonical') {
   return '#!/usr/bin/env bash\nexec ' + quoted + ' "$@"\n';
 }
 
+/** @param {string} stable @param {string} dst */
+function shimDestination(stable, dst) {
+  if (!fs.lstatSync(stable,{throwIfNoEntry:false})?.isDirectory()) return false;
+  for (let parent = path.dirname(dst); parent !== stable; parent = path.dirname(parent)) {
+    const stat = fs.lstatSync(parent,{throwIfNoEntry:false});
+    if (stat && !stat.isDirectory()) return false;
+  }
+  const entry = fs.lstatSync(dst,{throwIfNoEntry:false});
+  if (!entry) return undefined;
+  return entry.isFile() ? fs.readFileSync(dst,'utf8') : false;
+}
+
 /** @param {string} stable @param {string} root @param {boolean} [apply] */
 function inspectShims(stable, root, apply = false) {
   stable = fs.realpathSync.native(stable);
@@ -111,16 +131,9 @@ function inspectShims(stable, root, apply = false) {
       if (rel === shimScripts[0]) identical = true;
       continue;
     }
-    let parent = path.dirname(dst);
-    while (parent !== stable) {
-      const stat = fs.lstatSync(parent,{throwIfNoEntry:false});
-      if (stat && !stat.isDirectory()) return 'invalid';
-      parent = path.dirname(parent);
-    }
-    const entry = fs.lstatSync(dst,{throwIfNoEntry:false});
-    if (entry) {
-      if (!entry.isFile()) return 'invalid';
-      const content = fs.readFileSync(dst,'utf8');
+    const content = shimDestination(stable,dst);
+    if (content === false) return 'invalid';
+    if (content !== undefined) {
       const match = /^#!\/usr\/bin\/env bash\nexec (.+) "\$@"\n$/.exec(content);
       const source = match?.[1].replace(/\\(.)/g,'$1');
       if (!source?.startsWith('/') || !text(source) || !source.endsWith('/' + rel)) return 'invalid';
@@ -132,17 +145,21 @@ function inspectShims(stable, root, apply = false) {
         catch (error) { if (errorCode(error) !== 'EACCES') throw error; }
       }
     }
-    if (original?.isFile()) updates.push({src,dst});
-    else if (entry) return 'mismatch';
+    if (original?.isFile()) updates.push({src,dst,content});
+    else if (content !== undefined) return 'mismatch';
   }
   if (updates.length && !apply) return 'mismatch';
-  for (const {src,dst} of updates) {
+  for (const {src,dst,content} of updates) {
+    if (shimDestination(stable,dst) !== content) return 'invalid';
     fs.mkdirSync(path.dirname(dst),{recursive:true});
     const tmp = fs.mkdtempSync(path.join(path.dirname(dst),'.octo-shim.'));
     try {
-      fs.writeFileSync(path.join(tmp,'script'),bashWrapper(src),{mode:0o755,flag:'wx'});
-      fs.chmodSync(path.join(tmp,'script'),0o755);
-      fs.renameSync(path.join(tmp,'script'),dst);
+      const script = path.join(tmp,'script');
+      fs.writeFileSync(script,bashWrapper(src),{mode:0o755,flag:'wx'});
+      fs.chmodSync(script,0o755);
+      if (shimDestination(stable,dst) !== content) return 'invalid';
+      if (content === undefined) fs.linkSync(script,dst);
+      else fs.renameSync(script,dst);
     } finally { fs.rmSync(tmp,{recursive:true,force:true}); }
   }
   return identical ? 'ok' : 'shim';
@@ -184,6 +201,10 @@ function errorCode(error) {
 export function ensureStablePluginRoot(root, stable, platform = process.platform) {
   const target = canonicalRealpath(root);
   if (!isValidPluginRoot(target, platform)) throw Error('Invalid plugin target');
+  if (platform === 'win32') {
+    const missing = missingWindowsRuntimeFile(target);
+    if (missing) throw Error('Missing or unsafe Windows runtime file: ' + missing);
+  }
   // Let the OS follow symlinks before interpreting a subsequent '..'.
   const parent = path.dirname(stable);
   fs.mkdirSync(parent, {recursive:true, mode:0o700});
@@ -204,24 +225,35 @@ export function ensureStablePluginRoot(root, stable, platform = process.platform
   try {
     const link = path.join(staging, 'link');
     linkDirectory(target, link, platform);
-    try { fs.renameSync(link, stablePath); }
-    catch (error) {
-      const code = errorCode(error);
-      if (platform !== 'win32' || !current?.isSymbolicLink() ||
-          !code || !['EEXIST','EPERM','ENOTEMPTY','EACCES'].includes(code)) throw error;
-      const old = path.join(staging,'previous');
-      fs.renameSync(stablePath,old);
-      try { fs.renameSync(link,stablePath); }
-      catch (replacement) {
-        try { fs.renameSync(old,stablePath); }
-        catch {
-          keepBackup = true;
-          throw Object.assign(Error('Restore the previous junction from ' + old), {recoveryPath:old});
-        }
-        throw replacement;
-      }
+    if (platform !== 'win32') {
+      fs.renameSync(link,stablePath);
+      return;
     }
-    publishShim?.();
+    const publishedLink = fs.lstatSync(link,{bigint:true});
+    const previous = current ? path.join(staging,'previous') : '';
+    if (previous) fs.renameSync(stablePath,previous);
+    let published = false;
+    try {
+      fs.renameSync(link,stablePath);
+      published = true;
+      publishShim?.();
+    } catch (error) {
+      try {
+        if (published) {
+          const entry = fs.lstatSync(stablePath,{bigint:true,throwIfNoEntry:false});
+          if (entry) {
+            if (entry.dev !== publishedLink.dev || entry.ino !== publishedLink.ino) throw Error('Stable junction changed');
+            fs.renameSync(stablePath,link);
+          }
+        }
+        if (previous) fs.renameSync(previous,stablePath);
+      } catch (rollbackError) {
+        if (!previous) throw rollbackError;
+        keepBackup = true;
+        throw Object.assign(Error('Restore the previous junction from ' + previous), {recoveryPath:previous});
+      }
+      throw error;
+    }
   } finally {
     if (!keepBackup) fs.rmSync(staging, {recursive:true, force:true});
   }
@@ -300,7 +332,7 @@ export function cacheCheck(args, env = process.env) {
       let role = v === versions.at(-1) ? 'newest' : 'stale';
       if (active && canonicalRealpath(active) === canonicalRealpath(dir)) { role = 'active'; seen = true; }
       const detail = validateRoot(dir,host);
-      add(host,v,role,detail === pass ? 'pass' : role === 'stale' ? 'warn' : 'fail',dir,detail);
+      add(host,v,role,detail === pass ? 'pass' : role === 'stale' ? 'warn' : 'fail',cache + '/' + v,detail);
     }
     if (active && !seen) {
       const detail = validateRoot(active,host);

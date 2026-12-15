@@ -120,8 +120,7 @@ test('Windows locations, junction type, and launcher contract', () => {
 test('Windows repair generates an escaped shim next to the stable junction', t => {
   const dir = fixture(t);
   const root = path.join(dir,'target');
-  fs.mkdirSync(path.join(root,'runtime'),{recursive:true});
-  fs.writeFileSync(path.join(root,'runtime','cli.mjs'),'');
+  fs.cpSync(path.join(installedRoot,'runtime'),path.join(root,'runtime'),{recursive:true});
   const stable = path.join(dir,'plugin %PATH%! &');
   ensureStablePluginRoot(root,stable,'win32');
   const content = fs.readFileSync(path.join(dir,'octopus.cmd'),'utf8');
@@ -184,6 +183,25 @@ test('repair refreshes validated Bash wrappers and refuses modified wrappers', r
   assert.equal(JSON.parse(run().stdout).status,'shim');
   fs.appendFileSync(script,'# modified\n');
   assert.equal(JSON.parse(run().stdout).result,'blocked');
+});
+
+test('POSIX repair preserves a destination replaced during a wrapper batch', {skip: process.platform === 'win32' || !test.mock?.method}, t => {
+  const dir = fs.realpathSync(fixture(t));
+  const stable = path.join(dir,'stable');
+  const first = path.join(stable,'scripts/orchestrate.sh');
+  const later = path.join(stable,'scripts/install-deps.sh');
+  fs.mkdirSync(path.dirname(first),{recursive:true});
+  fs.writeFileSync(first,'#!/usr/bin/env bash\nexec /stale/scripts/orchestrate.sh "$@"\n',{mode:0o755});
+  const replacement = '#!/usr/bin/env bash\nprintf "%s\\n" "user-owned script"\n';
+  const rename = fs.renameSync;
+  t.mock.method(fs,'renameSync',(src,dst) => {
+    rename(src,dst);
+    if (dst === first) fs.writeFileSync(later,replacement,{mode:0o755});
+  });
+  const log = t.mock.method(console,'log',() => {});
+  assert.equal(repair(['--apply','--json'],{HOME:dir,OCTOPUS_STABLE_PLUGIN_ROOT:stable}),1);
+  assert.equal(JSON.parse(log.mock.calls.at(-1).arguments[0]).result,'failed');
+  assert.equal(fs.readFileSync(later,'utf8'),replacement);
 });
 
 test('symlinked HOME and dotfile state dir match Bash across profile, install-state, and repair', parity, t => {
@@ -719,7 +737,9 @@ test('receipt, profile, snapshot and both cache overrides follow symlinks before
   assert.equal(receipt.hosts.claude.hook_profile,'full');
   assert.equal(JSON.parse(runCli(env,'install-state','show').stdout).current,true);
   const report = JSON.parse(runCli(env,'cache-check','--json').stdout);
-  assert.deepEqual(report.checks.filter(c => c.role === 'newest').map(c => c.status),['fail','fail']);
+  const newest = report.checks.filter(c => c.role === 'newest');
+  assert.deepEqual(newest.map(c => c.status),['fail','fail']);
+  assert.deepEqual(newest.map(c => c.root),[env.OCTOPUS_CLAUDE_CACHE_DIR,env.OCTOPUS_CODEX_CACHE_DIR].map(cache => cache + '/1.2.3'));
   delete env.OCTOPUS_INSTALL_STATE_FILE;
   assert.equal(runCli(env,'install-state','record').status,0);
   assert.ok(fs.existsSync(path.join(physical,'.claude-octopus/install-state.json')));
@@ -747,15 +767,76 @@ test('contention on a long receipt name waits for the existing writer', {skip: !
   assert.equal(readJson(file),1);
 });
 
+test('lock publication keeps an unfinished claim private and preserves a competing Bash lock', {skip: !test.mock?.method}, t => {
+  const dir = fixture(t);
+  const file = path.join(dir,'receipt.json');
+  const lock = file + '.lock';
+  const mkdir = fs.mkdirSync;
+  let contention = false;
+  t.mock.method(fs,'mkdirSync',(target,options) => {
+    if (!contention && path.basename(path.dirname(target)).startsWith('.octo-claim-')) {
+      assert.equal(fs.existsSync(lock),false);
+      // The old Bash writer publishes an empty directory before its marker.
+      mkdir(lock);
+      contention = true;
+    }
+    return mkdir(target,options);
+  });
+  const waits = t.mock.method(Atomics,'wait',() => {
+    assert.deepEqual(fs.readdirSync(lock),[]);
+    fs.rmdirSync(lock);
+  });
+  updateJson(file,() => {
+    assert.deepEqual(fs.readdirSync(lock),['owner-' + os.hostname().replace(/[^A-Za-z0-9._-]/g,'_') + '-' + process.pid]);
+    return 1;
+  });
+  assert.equal(waits.mock.callCount(),1);
+  assert.deepEqual(fs.readdirSync(dir),['receipt.json']);
+});
+
 test('POSIX backslashes are literal and lifecycle version fields are strings', t => {
   const dir = fixture(t);
   assert.equal(detectHostRuntime('/project\\.claude\\sub',{}),'standalone');
   assert.equal(detectHostRuntime('',{CLAUDE_PLUGIN_ROOT:'/x\\.codex\\plugins\\cache\\p'}),'claude');
   const root = pluginFixture(dir);
-  fs.writeFileSync(path.join(root,'.claude-plugin/plugin.json'),'{"version":123}');
   const env = {HOME:dir,CLAUDE_PLUGIN_ROOT:root,OCTOPUS_HOST:'claude'};
-  assert.equal(runCli(env,'install-state','record').status,0);
-  assert.equal(JSON.parse(runCli(env,'install-state','show').stdout).recorded.plugin_version,'123');
+  for (const [manifest,expected] of [
+    ['{"version":9007199254740993}','9007199254740993'],
+    ['{"version":1.20e+03}','1.20E+3'],
+    ['{"version":0.000000100}','1.00E-7'],
+    ['{"version":"123"}','123'],
+    ['{}','unknown'],
+  ]) {
+    fs.writeFileSync(path.join(root,'.claude-plugin/plugin.json'),manifest);
+    assert.equal(runCli(env,'install-state','record').status,0);
+    assert.equal(JSON.parse(runCli(env,'install-state','show').stdout).recorded.plugin_version,expected);
+  }
+});
+
+test('strict version reports null for missing values and rejects an unreadable manifest', t => {
+  const dir = fixture(t);
+  const root = pluginFixture(dir);
+  fs.cpSync(path.join(installedRoot,'runtime'),path.join(root,'runtime'),{recursive:true});
+  const manifest = path.join(root,'.claude-plugin/plugin.json');
+  const cli = path.join(root,'runtime/cli.mjs');
+  for (const raw of ['{}','{"version":null}']) {
+    fs.writeFileSync(manifest,raw);
+    const result = spawnSync(process.execPath,[cli,'version'],{encoding:'utf8'});
+    assert.equal(result.status,0,result.stderr);
+    assert.equal(result.stdout,'null\n');
+  }
+  fs.writeFileSync(manifest,'{');
+  assert.equal(spawnSync(process.execPath,[cli,'version'],{encoding:'utf8'}).status,1);
+});
+
+test('receipt paths with a trailing separator cannot create or read a regular file', t => {
+  const file = path.join(fixture(t),'receipt.json');
+  const env = {OCTOPUS_INSTALL_STATE_FILE:file + '/'};
+  assert.equal(runCli(env,'install-state','record').status,5);
+  assert.equal(fs.existsSync(file),false);
+  fs.writeFileSync(file,'{}');
+  assert.throws(() => readJson(file + '/'),/must name a file/);
+  assert.equal(fs.readFileSync(file,'utf8'),'{}');
 });
 
 test('root reports a partial install without a usable entrypoint', t => {
@@ -789,7 +870,9 @@ test('repair refreshes profile fields after stable root publication', {skip: !te
   t.mock.method(console,'log',() => {});
   const env = {HOME:dir,OCTOPUS_HOST:'claude',OCTOPUS_STABLE_PLUGIN_ROOT:stable};
   assert.equal(repair(['--apply','--json'],env),0);
-  assert.equal(JSON.parse(runCli(env,'install-state','show').stdout).current,true);
+  const reported = JSON.parse(runCli(env,'install-state','show').stdout);
+  assert.equal(reported.recorded.context_profile,'full');
+  assert.equal(reported.current,true);
 });
 
 test('a POSIX writer never replaces the persistent flock or trusts a profile override', t => {
@@ -849,13 +932,53 @@ test('Linux profile mirror uses the original CLAUDE_CONFIG_DIR bytes', {skip:pro
 function windowsFixture(t) {
   const dir = fs.realpathSync(fixture(t));
   const root = pluginFixture(dir);
-  fs.mkdirSync(path.join(root,'runtime'));
-  fs.writeFileSync(path.join(root,'runtime/cli.mjs'),'');
+  fs.cpSync(path.join(installedRoot,'runtime'),path.join(root,'runtime'),{recursive:true});
   const stable = path.join(dir,'plugin');
   const launcher = path.join(dir,'octopus.cmd');
   const env = {HOME:dir,OCTOPUS_HOST:'claude',CLAUDE_PLUGIN_ROOT:root,OCTOPUS_STABLE_PLUGIN_ROOT:stable};
   return {dir,root,stable,launcher,env};
 }
+
+test('Windows repair blocks a checkout missing a required CLI import', {skip: !test.mock?.method}, t => {
+  const {dir,root,stable,launcher,env} = windowsFixture(t);
+  fs.unlinkSync(path.join(root,'runtime/config.mjs'));
+  const log = t.mock.method(console,'log',() => {});
+  assert.equal(repair(['--apply','--json'],env,'win32'),1);
+  assert.equal(JSON.parse(log.mock.calls.at(-1).arguments[0]).status,'invalid-target');
+  for (const file of [stable,launcher,path.join(dir,'.claude-octopus/install-state.json')]) assert.equal(fs.existsSync(file),false);
+  fs.copyFileSync(path.join(installedRoot,'runtime/config.mjs'),path.join(root,'runtime/config.mjs'));
+  assert.equal(repair(['--apply','--json'],env,'win32'),0);
+});
+
+test('Windows repair restores the previous junction if launcher publication fails', {skip: !test.mock?.method}, t => {
+  const {dir,stable,launcher,env} = windowsFixture(t);
+  const old = path.join(dir,'old');
+  fs.mkdirSync(old);
+  fs.symlinkSync(old,stable,'junction');
+  fs.writeFileSync(launcher,windowsShim('old'));
+  const rename = fs.renameSync;
+  let denyRollback = false;
+  t.mock.method(fs,'renameSync',(src,dst) => {
+    if (dst === launcher) throw Object.assign(Error('launcher busy'),{code:'EPERM'});
+    if (denyRollback && src === stable && path.basename(dst) === 'link') throw Object.assign(Error('junction busy'),{code:'EPERM'});
+    return rename(src,dst);
+  });
+  const log = t.mock.method(console,'log',() => {});
+  assert.equal(repair(['--apply','--json'],env,'win32'),1);
+  const report = JSON.parse(log.mock.calls.at(-1).arguments[0]);
+  assert.equal(report.result,'failed');
+  assert.equal(report.recovery_path,undefined);
+  assert.equal(fs.realpathSync.native(stable),old);
+  assert.equal(fs.readFileSync(launcher,'utf8'),windowsShim('old'));
+  assert.equal(fs.existsSync(path.join(dir,'.claude-octopus/install-state.json')),false);
+
+  denyRollback = true;
+  assert.equal(repair(['--apply','--json'],env,'win32'),1);
+  const failedRollback = JSON.parse(log.mock.calls.at(-1).arguments[0]);
+  assert.equal(failedRollback.result,'failed');
+  assert.equal(fs.realpathSync.native(failedRollback.recovery_path),old);
+  assert.equal(fs.existsSync(path.join(dir,'.claude-octopus/install-state.json')),false);
+});
 
 test('Windows diagnostics check the launcher independently of the junction', {skip: !test.mock?.method}, t => {
   const {dir,root,stable,launcher,env} = windowsFixture(t);
