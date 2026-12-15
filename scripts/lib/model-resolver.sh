@@ -20,6 +20,7 @@ _model_resolver_load_error() {
         printf 'model-resolver: %s\n' "$message" >&2
     fi
 }
+source "${_model_resolver_lib_dir}/user-config.sh"
 source "${_model_resolver_lib_dir}/provider-registry.sh" || { _model_resolver_load_error "failed to load provider-registry.sh"; return 1 2>/dev/null || exit 1; }
 source "${_model_resolver_lib_dir}/atlascloud.sh" || return 1
 source "${_model_resolver_lib_dir}/cheaperinference.sh" || return 1
@@ -356,7 +357,8 @@ _octo_route_value_model_family() {
 
 _octo_effective_cost_mode() {
     local config_file="${1:-}"
-    local mode="${OCTOPUS_COST_MODE:-}"
+    local mode
+    mode="$(octo_user_config_resolve cost_mode "")"
 
     if [[ -z "$mode" && -f "$config_file" ]] && command -v jq >/dev/null 2>&1; then
         mode="$(jq -r '.cost_mode // "standard"' "$config_file" 2>/dev/null || true)"

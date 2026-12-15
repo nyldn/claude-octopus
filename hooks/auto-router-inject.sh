@@ -30,14 +30,7 @@ emit_session_context() {
     local context="$1"
     local escaped
     escaped=$(escape_for_json "$context")
-
-    if [[ -n "${CURSOR_PLUGIN_ROOT:-}" ]]; then
-        printf '{"additional_context":"%s"}\n' "$escaped"
-    elif [[ -n "${CLAUDE_PLUGIN_ROOT:-}" && -z "${COPILOT_CLI:-}" ]]; then
-        printf '{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"%s"}}\n' "$escaped"
-    else
-        printf '{"additionalContext":"%s"}\n' "$escaped"
-    fi
+    printf '{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"%s"}}\n' "$escaped"
 }
 
 normalize_router_mode() {

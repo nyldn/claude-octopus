@@ -476,11 +476,70 @@ else:
         path = resolve(hook_path, "Claude hook manifest")
         if path is not None and not path.is_file():
             missing.append(hook_path)
+claude_types = claude.get("types")
+if claude_types is not None:
+    path = resolve(claude_types, "Claude types contract")
+    if path is not None and not path.is_file():
+        missing.append(str(claude_types))
 
-for manifest_name in (".codex-plugin/plugin.json", ".cursor-plugin/plugin.json"):
+cursor_skills = json.loads((root / ".cursor-plugin/plugin.json").read_text()).get("skills")
+if cursor_skills != "./portable-skills/":
+    missing.append(f".cursor-plugin/plugin.json:skills must be the string ./portable-skills/, got {cursor_skills!r}")
+if (root / ".factory-plugin/plugin.json").exists() or (root / ".factory-plugin/plugin.json").is_symlink():
+    missing.append("root .factory-plugin/plugin.json must not be packaged")
+factory_sources = [p.get("source") for p in json.loads((root / ".factory-plugin/marketplace.json").read_text()).get("plugins", [])]
+if factory_sources != ["./adapters/factory"]:
+    missing.append(f".factory-plugin/marketplace.json:source must be ./adapters/factory, got {factory_sources!r}")
+factory_root = root / "adapters/factory"
+
+def tree(directory):
+    if not directory.is_dir():
+        return None
+    return {p.relative_to(directory).as_posix(): p.read_bytes() for p in directory.rglob("*") if p.is_file()}
+
+if not (factory_root / ".factory-plugin/plugin.json").is_file():
+    missing.append("adapters/factory/.factory-plugin/plugin.json")
+for mirror, source in (("skills", "portable-skills"), ("droids", "agents/droids")):
+    copied = tree(factory_root / mirror)
+    if copied is None or copied != tree(root / source):
+        missing.append(f"adapters/factory/{mirror} must match {source}/")
+# Factory commands are rewritten to resolve the local runtime, so compare names only.
+factory_commands = tree(factory_root / "commands")
+if factory_commands is None or set(factory_commands) != set(tree(root / ".cursor-plugin/commands") or {}):
+    missing.append("adapters/factory/commands file names must match .cursor-plugin/commands/")
+elif any(b"$CLAUDE_PLUGIN_ROOT/" in data or (b"$" + b"{CLAUDE_PLUGIN_ROOT:-$" + b"{") in data for data in factory_commands.values()):
+    missing.append("adapters/factory/commands must resolve the runtime, not CLAUDE_PLUGIN_ROOT")
+if not (factory_root / "commands/octo-setup.md").is_file():
+    missing.append("adapters/factory/commands/octo-setup.md")
+if not any(factory_root.glob("droids/octo-*.md")):
+    missing.append("adapters/factory/droids/octo-*.md")
+import re as _re
+for droid in factory_root.glob("droids/*.md"):
+    if _re.search(r"^model:[ \t]*(opus|sonnet|haiku)?[ \t]*$", droid.read_text(), _re.M):
+        missing.append(f"adapters/factory/droids/{droid.name} must use model: inherit, not a bare Claude alias")
+for data in (factory_commands or {}).values():
+    if _re.search(rb"\$ARGUMENTS\.[A-Za-z_]", data) or b"feature-dev:code-reviewer" in data:
+        missing.append("adapters/factory/commands must use $ARGUMENTS and octo-code-reviewer")
+        break
+portable_copy = factory_root / "portable/OCTOPUS.md"
+if portable_copy.is_symlink() or not portable_copy.is_file() or portable_copy.read_bytes() != (root / "portable/OCTOPUS.md").read_bytes():
+    missing.append("adapters/factory/portable/OCTOPUS.md must match portable/OCTOPUS.md")
+factory_readme = factory_root / "README.md"
+if factory_readme.is_symlink() or not factory_readme.is_file():
+    missing.append("adapters/factory/README.md")
+else:
+    readme_text = factory_readme.read_text()
+    for link in ["portable/OCTOPUS.md", "skills/INDEX.md"] + [f"commands/{n}" for n in (factory_commands or {})] + [f"droids/{d.name}" for d in factory_root.glob("droids/*.md")]:
+        if f"]({link})" not in readme_text:
+            missing.append(f"adapters/factory/README.md must link {link}")
+for entry in factory_root.rglob("*"):
+    if entry.is_symlink() or entry.name in ("hooks", "hooks.json"):
+        missing.append(f"adapters/factory must stay symlink-free and hook-free: {entry.relative_to(root)}")
+
+for manifest_name in (".codex-plugin/plugin.json", ".cursor-plugin/plugin.json", "adapters/factory/.factory-plugin/plugin.json"):
     manifest = json.loads((root / manifest_name).read_text())
-    if manifest_name == ".codex-plugin/plugin.json" and "hooks" in manifest:
-        missing.append(".codex-plugin/plugin.json:unexpected bundled hooks")
+    if "hooks" in manifest:
+        missing.append(f"{manifest_name}:unexpected bundled hooks")
     for field in ("skills", "agents", "commands"):
         relative = manifest.get(field)
         if isinstance(relative, str):
@@ -503,6 +562,9 @@ for required in (
     "scripts/lib/claude-native.sh",
     "scripts/helpers/readiness-contract.py",
     "hooks/claude-hooks.json",
+    "hooks/claude-band.json",
+    "hooks/band/register.tsx",
+    "hooks/band/types.d.ts",
     "config/adapters.json",
     "config/model-pricing.tsv",
     "portable/OCTOPUS.md",

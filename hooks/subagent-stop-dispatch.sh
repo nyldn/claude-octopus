@@ -1,0 +1,134 @@
+#!/usr/bin/env bash
+# Native Windows has no supported Octopus runtime.
+case "$(uname -s 2>/dev/null)" in
+    MINGW*|MSYS*|CYGWIN*) exit 0 ;;
+esac
+# SubagentStop Dispatcher — Consolidated hook runner (Phase 1 E6)
+# Single registered SubagentStop entry for Claude Code:
+#   1. hooks/subagent-result-capture.sh (skipped when $TEAMS_DIR has no *.json files)
+#   2. hooks/subagent-stop-gate.sh (provider attribution, usage logging, optional strict gate)
+#
+# Hook event: SubagentStop
+
+set -euo pipefail
+# EXIT trap — emits diagnostic stderr ONLY when the hook exits non-zero, so
+# the Claude Code harness error "No stderr output" can never recur.
+_octo_hook_exit() { local c=$?; if [[ $c -ne 0 ]]; then echo "[hook:$(basename "$0")] exit $c" >&2 2>/dev/null || true; fi; return 0; }
+trap _octo_hook_exit EXIT
+
+# Require stdin payload.
+[[ -t 0 ]] && exit 0
+if command -v timeout >/dev/null 2>&1; then
+    STDIN_DATA="$(timeout 3 cat 2>/dev/null || true)"
+else
+    STDIN_DATA="$(cat 2>/dev/null || true)"
+fi
+[[ -z "$STDIN_DATA" ]] && exit 0
+
+# Resolve PLUGIN_ROOT in pure Bash when CLAUDE_PLUGIN_ROOT is set.
+if [[ -n "${CLAUDE_PLUGIN_ROOT:-}" ]]; then
+    PLUGIN_ROOT="$CLAUDE_PLUGIN_ROOT"
+else
+    _ssd_src="${BASH_SOURCE[0]}"
+    _ssd_dir="${_ssd_src%/*}"
+    [[ "$_ssd_dir" == "$_ssd_src" ]] && _ssd_dir="."
+    PLUGIN_ROOT="$(CDPATH='' cd -P -- "$_ssd_dir/.." && pwd -P)"
+fi
+HOOKS_DIR="${PLUGIN_ROOT}/hooks"
+
+WORKSPACE_DIR="${OCTOPUS_WORKSPACE:-${HOME}/.claude-octopus}"
+TEAMS_DIR="${WORKSPACE_DIR}/agent-teams"
+
+_sub_run_child() {
+    local secs="$1"
+    shift
+    if command -v timeout >/dev/null 2>&1; then
+        CLAUDE_PLUGIN_ROOT="$PLUGIN_ROOT" timeout -k 1 "$secs" "$@"
+        return $?
+    elif command -v gtimeout >/dev/null 2>&1; then
+        CLAUDE_PLUGIN_ROOT="$PLUGIN_ROOT" gtimeout -k 1 "$secs" "$@"
+        return $?
+    elif command -v python3 >/dev/null 2>&1; then
+        CLAUDE_PLUGIN_ROOT="$PLUGIN_ROOT" python3 -c '
+import os, signal, subprocess, sys
+secs = float(sys.argv[1])
+p = subprocess.Popen(sys.argv[2:], start_new_session=True)
+try:
+    sys.exit(p.wait(timeout=secs))
+except subprocess.TimeoutExpired:
+    try:
+        os.killpg(p.pid, signal.SIGTERM)
+    except OSError:
+        pass
+    try:
+        p.wait(timeout=0.2)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except OSError:
+            pass
+        p.wait()
+    sys.exit(124)
+' "$secs" "$@"
+        return $?
+    fi
+    local _tmp_out=""
+    _tmp_out="$(mktemp "${TMPDIR:-/tmp}/octo-sub-child.XXXXXX" 2>/dev/null || true)"
+    if [[ -n "$_tmp_out" ]]; then
+        local _rc=0
+        (
+            set -m
+            CLAUDE_PLUGIN_ROOT="$PLUGIN_ROOT" "$@" <&3 3<&- >"$_tmp_out" &
+            _pid=$!
+            set +m
+            (
+                exec 3<&- </dev/null >/dev/null 2>&1
+                sleep "$secs" &
+                _spid=$!
+                trap 'kill "$_spid" 2>/dev/null || true; exit 0' TERM INT
+                wait "$_spid" 2>/dev/null || exit 0
+                kill -TERM -- "-$_pid" 2>/dev/null || kill -TERM "$_pid" 2>/dev/null || true
+                sleep 1 2>/dev/null || true
+                kill -KILL -- "-$_pid" 2>/dev/null || kill -KILL "$_pid" 2>/dev/null || true
+            ) &
+            _wd=$!
+            wait "$_pid" 2>/dev/null || _rc=$?
+            kill -TERM "$_wd" 2>/dev/null || true
+            wait "$_wd" 2>/dev/null || true
+            exit "$_rc"
+        ) 3<&0 || _rc=$?
+        cat "$_tmp_out" 2>/dev/null || true
+        rm -f "$_tmp_out" 2>/dev/null || true
+        return "$_rc"
+    fi
+    CLAUDE_PLUGIN_ROOT="$PLUGIN_ROOT" "$@"
+}
+
+# 1. Run subagent-stop-gate.sh FIRST so lock contention in capture can never skip
+#    strict-mode blocking or usage logging, and flush its output immediately.
+_gate_rc=0
+if [[ -x "${HOOKS_DIR}/subagent-stop-gate.sh" ]]; then
+    printf '%s' "$STDIN_DATA" | _sub_run_child 4 "${HOOKS_DIR}/subagent-stop-gate.sh" || _gate_rc=$?
+fi
+
+# 2. Capture subagent output only when agent-teams instruction JSONs actually exist,
+#    bounded strictly within the remaining SubagentStop hook budget.
+_has_team_json=false
+if [[ -d "$TEAMS_DIR" ]]; then
+    for _tf in "$TEAMS_DIR"/*.json; do
+        if [[ -f "$_tf" ]]; then
+            _has_team_json=true
+            break
+        fi
+    done
+fi
+if [[ "$_has_team_json" == true && -x "${HOOKS_DIR}/subagent-result-capture.sh" ]]; then
+    _cap_lock_wait="${OCTO_LOCK_WAIT_SECS:-2}"
+    case "$_cap_lock_wait" in
+        ''|*[!0-9]*) _cap_lock_wait=2 ;;
+        *) [[ "$_cap_lock_wait" -gt 2 ]] && _cap_lock_wait=2 ;;
+    esac
+    printf '%s' "$STDIN_DATA" | OCTO_LOCK_WAIT_SECS="$_cap_lock_wait" _sub_run_child 3 "${HOOKS_DIR}/subagent-result-capture.sh" >/dev/null || true
+fi
+
+exit "$_gate_rc"

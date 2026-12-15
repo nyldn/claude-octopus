@@ -4,6 +4,42 @@
 # Functions: factory_run, split_holdout_scenarios, run_holdout_tests
 # ═══════════════════════════════════════════════════════════════════════════════
 
+_factory_publish_scenario_partitions() {
+    local run_dir="$1" visible_content="$2" holdout_content="$3" visible_source="${4:-}"
+    # Finish both writes before replacing either saved partition.
+    if ! (
+        trap '' XFSZ
+        stage_dir=$(mktemp -d "$run_dir/.scenarios-split.XXXXXX") || exit 1
+        # Bash 3.2 may unwind locals before running the EXIT trap.
+        # shellcheck disable=SC2064
+        trap "rm -rf -- $(builtin printf '%q' "$stage_dir")" EXIT
+        if [[ -n "$visible_source" ]]; then
+            cp -- "$visible_source" "$stage_dir/scenarios-visible.md" || exit 1
+        else
+            printf '%s\n' "$visible_content" > "$stage_dir/scenarios-visible.md" || exit 1
+        fi
+        printf '%s\n' "$holdout_content" > "$stage_dir/scenarios-holdout.md" || exit 1
+        python3 -I -c '
+import os
+import sys
+
+stage, destination = sys.argv[1:]
+partitions = ("scenarios-visible.md", "scenarios-holdout.md")
+for name in partitions:
+    target = os.path.join(destination, name)
+    # A directory cannot be replaced by a file. Check both paths before
+    # replacing either partition, while still allowing replacement of symlinks.
+    if not os.path.islink(target) and os.path.isdir(target):
+        sys.exit(f"Scenario partition destination is a directory: {target}")
+for name in partitions:
+    os.replace(os.path.join(stage, name), os.path.join(destination, name))
+' "$stage_dir" "$run_dir"
+    ); then
+        log ERROR "Could not save Factory scenario partitions in $run_dir"
+        return 1
+    fi
+}
+
 split_holdout_scenarios() {
     local scenarios_file="$1"
     local run_dir="$2"
@@ -57,8 +93,8 @@ ${line}"
     local total=${#scenario_blocks[@]}
     if [[ $total -lt 2 ]]; then
         log ERROR "Factory requires at least two structured scenarios for visible and holdout evidence"
-        cp "$scenarios_file" "$run_dir/scenarios-visible.md"
-        echo "# No structured scenarios to holdout" > "$run_dir/scenarios-holdout.md"
+        # Preserve the original scenario file byte for byte in the diagnostic copy.
+        _factory_publish_scenario_partitions "$run_dir" '' '# No structured scenarios to holdout' "$scenarios_file"
         return 1
     fi
 
@@ -122,8 +158,7 @@ ${scenario_blocks[$i]}
         fi
     done
 
-    printf '%s\n' "$visible_content" > "$run_dir/scenarios-visible.md" || return 1
-    printf '%s\n' "$holdout_content" > "$run_dir/scenarios-holdout.md" || return 1
+    _factory_publish_scenario_partitions "$run_dir" "$visible_content" "$holdout_content" || return 1
 
     # The optional output variable names receive the exact bytes written above.
     if [[ -n "${5:-}" && -n "${6:-}" ]]; then
@@ -271,9 +306,35 @@ After all scenarios, output:
         return 1
     fi
 
-    echo "$eval_result" > "$run_dir/holdout-results.md" || return 1
+    local holdout_score
+    if ! holdout_score=$(_factory_score_holdout_evaluation "$eval_result" "$holdout_content" "$holdout_count"); then
+        # Keep the rejected reply for diagnosis without overwriting accepted evidence.
+        if ! _factory_publish_holdout_reply "$run_dir/holdout-rejected.md" "$eval_result"; then
+            log ERROR "Could not save the rejected Factory holdout evaluation in $run_dir"
+        fi
+        return 1
+    fi
+    if ! _factory_publish_holdout_reply "$run_dir/holdout-results.md" "$eval_result"; then
+        log ERROR "Could not save Factory holdout results in $run_dir"
+        return 1
+    fi
+    log INFO "Holdout test score: $holdout_score"
+    printf '%s\n' "$holdout_score"
+}
 
-    # Extract score from evaluation
+_factory_publish_holdout_reply() (
+    local destination="$1" reply="$2" temporary
+    trap '' XFSZ
+    temporary=$(mktemp "${destination%/*}/.${destination##*/}.tmp.XXXXXX") || exit 1
+    # Bash 3.2 can drop function locals before running the EXIT trap.
+    # shellcheck disable=SC2064
+    trap "rm -f -- $(builtin printf '%q' "$temporary")" EXIT
+    printf '%s\n' "$reply" > "$temporary" || exit 1
+    python3 -I -c 'import os, sys; os.replace(sys.argv[1], sys.argv[2])' "$temporary" "$destination"
+)
+
+_factory_score_holdout_evaluation() {
+    local eval_result="$1" holdout_content="$2" holdout_count="$3"
     local holdout_score
     holdout_score=$(printf '%s\n' "$eval_result" | awk '
         {
@@ -344,8 +405,7 @@ After all scenarios, output:
         return 1
     fi
 
-    log INFO "Holdout test score: $holdout_score"
-    echo "$holdout_score"
+    printf '%s\n' "$holdout_score"
 }
 
 _factory_saved_spec_matches() {
@@ -456,7 +516,7 @@ factory_run() {
     # ── Phase 1b: NQS Quality Score (E25) ────────────────────────────────
     echo -e "${YELLOW}[1b/7]${NC} Scoring spec quality (NQS)..."
     local nqs_result nqs_score nqs_verdict
-    if ! nqs_result=$(score_nlspec_quality "$archived_spec" "$run_dir"); then
+    if ! nqs_result=$(score_nlspec_quality "$archived_spec" "$run_dir" "$spec_content"); then
         log ERROR "Could not complete Factory specification quality scoring"
         return 1
     fi
@@ -483,7 +543,7 @@ factory_run() {
     echo ""
     echo -e "${YELLOW}[2/7]${NC} Generating test scenarios from spec..."
     local scenarios
-    scenarios=$(generate_factory_scenarios "$archived_spec" "$run_dir")
+    scenarios=$(generate_factory_scenarios "$archived_spec" "$run_dir" "$spec_content")
     if [[ $? -ne 0 || -z "$scenarios" ]]; then
         log ERROR "Scenario generation failed"
         return 1
@@ -544,12 +604,12 @@ ${visible_scenarios}
 
 Implement the specification above. Ensure all visible test scenarios pass."
 
-    # Set factory environment flags
-    export OCTOPUS_FACTORY_MODE=true
-    export AUTONOMY_MODE=autonomous
-    export OCTOPUS_SKIP_PHASE_COST_PROMPT=true
+    # Export dispatch settings for this run without changing the caller.
+    local -x OCTOPUS_FACTORY_MODE=true AUTONOMY_MODE=autonomous OCTOPUS_SKIP_PHASE_COST_PROMPT=true
 
-    embrace_full_workflow "$embrace_prompt" || {
+    # Embrace unsets its phase-cost flag from a nested cleanup function.
+    # Give that call its own binding so cleanup cannot remove this run's local.
+    OCTOPUS_SKIP_PHASE_COST_PROMPT=true embrace_full_workflow "$embrace_prompt" || {
         local implementation_status=$?
         unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
         return "$implementation_status"
@@ -640,7 +700,8 @@ Focus on fixing the failing scenarios. Do NOT restart from scratch — improve t
         export OCTOPUS_SKIP_PHASE_COST_PROMPT=true
 
         # Keep the specification and holdout evidence out of lossy preflight.
-        OCTOPUS_OVERSIZE_STRATEGY=fail embrace_full_workflow "$remediation_prompt" || {
+        OCTOPUS_SKIP_PHASE_COST_PROMPT=true OCTOPUS_OVERSIZE_STRATEGY=fail \
+            embrace_full_workflow "$remediation_prompt" || {
             local implementation_status=$?
             unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
             return "$implementation_status"

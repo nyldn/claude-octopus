@@ -716,19 +716,75 @@ export function shellSingleQuote(value) {
 }
 
 /**
- * Resolve the Tier 3 base directory and relative target path without touching disk.
+ * Select the active project rule relative path for a Tier 3 host.
+ * Hosts with first-match-wins discovery (such as Zed and Junie) declare
+ * rule_target.precedence in exact host search order; pick the first existing
+ * entry so adapting never shadows existing team instructions and never writes
+ * to a lower-precedence file that the host ignores.
+ * @param {import('./generate-compatibility-table.mjs').AdapterEntry} adapter
+ * @param {string} projectDir
+ * @returns {string}
+ */
+function resolveTier3ProjectRelPath(adapter, projectDir) {
+    const ruleTarget = adapter.rule_target;
+    if (!ruleTarget) {
+        throw new Error(`Adapter ${adapter.id} does not declare a rule_target`);
+    }
+    const fallback = ruleTarget.project;
+    const precedence = Array.isArray(ruleTarget.precedence) ? ruleTarget.precedence : null;
+    if (!precedence || precedence.length === 0) {
+        return fallback;
+    }
+    for (const candidate of precedence) {
+        let matched = false;
+        try {
+            matched = withAnchoredTarget(projectDir, candidate, { createDirs: false }, (anchored) => {
+                if (!anchored.exists || !anchored.dirPrefix) {
+                    return false;
+                }
+                const st = fs.lstatSync(path.join(anchored.dirPrefix, anchored.leaf), { throwIfNoEntry: false });
+                if (!st) {
+                    return false;
+                }
+                // A directory at a non-default candidate (such as Cline's .clinerules/ folder)
+                // is not a rule file for Zed; keep scanning lower-precedence entries.
+                // A directory at the default fallback still selects fallback so callers fail closed.
+                if (st.isDirectory() && candidate !== fallback) {
+                    return false;
+                }
+                return true;
+            });
+        } catch (e) {
+            const msg = e instanceof Error ? e.message : String(e);
+            if (candidate !== fallback && msg.includes('parent is not a directory')) {
+                continue;
+            }
+            return candidate;
+        }
+        if (matched) {
+            return candidate;
+        }
+    }
+    return fallback;
+}
+
+/**
+ * Resolve the Tier 3 base directory and relative target path without modifying disk.
+ * Honors an absolute XDG_CONFIG_HOME override for user targets under ~/.config/
+ * and host-specific project discovery precedence when declared.
  * @param {import('./generate-compatibility-table.mjs').AdapterEntry} adapter
  * @param {'project' | 'user'} scope
  * @param {string} projectDir
  * @param {string} homeDir
+ * @param {NodeJS.ProcessEnv} [env]
  * @returns {{ baseDir: string, relPath: string }}
  */
-function resolveTier3TargetParts(adapter, scope, projectDir, homeDir) {
+function resolveTier3TargetParts(adapter, scope, projectDir, homeDir, env = process.env) {
     if (!adapter.rule_target) {
         throw new Error(`Adapter ${adapter.id} does not declare a rule_target`);
     }
     if (scope === 'project') {
-        return { baseDir: projectDir, relPath: adapter.rule_target.project };
+        return { baseDir: projectDir, relPath: resolveTier3ProjectRelPath(adapter, projectDir) };
     }
     const userTarget = adapter.rule_target.user;
     if (!userTarget) {
@@ -736,6 +792,12 @@ function resolveTier3TargetParts(adapter, scope, projectDir, homeDir) {
     }
     if (!userTarget.startsWith('~/')) {
         throw new Error(`Unsupported user rule_target format for ${adapter.id}: ${userTarget}`);
+    }
+    if (userTarget.startsWith('~/.config/')) {
+        const rawXdg = typeof env.XDG_CONFIG_HOME === 'string' ? env.XDG_CONFIG_HOME : '';
+        if (rawXdg && path.isAbsolute(rawXdg)) {
+            return { baseDir: rawXdg, relPath: userTarget.slice('~/.config/'.length) };
+        }
     }
     return { baseDir: homeDir, relPath: userTarget.slice(2) };
 }
@@ -746,10 +808,11 @@ function resolveTier3TargetParts(adapter, scope, projectDir, homeDir) {
  * @param {'project' | 'user'} scope
  * @param {string} projectDir
  * @param {string} homeDir
+ * @param {NodeJS.ProcessEnv} [env]
  * @returns {string}
  */
-export function resolveTier3TargetPath(adapter, scope, projectDir, homeDir) {
-    const parts = resolveTier3TargetParts(adapter, scope, projectDir, homeDir);
+export function resolveTier3TargetPath(adapter, scope, projectDir, homeDir, env = process.env) {
+    const parts = resolveTier3TargetParts(adapter, scope, projectDir, homeDir, env);
     return resolveContainedTargetPath(parts.baseDir, parts.relPath);
 }
 
@@ -1011,17 +1074,250 @@ function tsvSafe(value) {
     return String(value).replace(/[\t\r\n]+/g, ' ').trim();
 }
 
+export const OPENCODE_SCHEMA_URL = 'https://opencode.ai/config.json';
+const OPENCODE_LEGACY_SKILLS_KEYS = new Set(['paths', 'urls']);
+
+/**
+ * Return true when the user explicitly requested the Kilo host variant
+ * (which uses ~/.config/kilo/ rather than ~/.config/opencode/ at user scope
+ * and blocks project-scoped skill paths outside the project root).
+ * @param {string} rawHost
+ * @returns {boolean}
+ */
+function isKiloHostVariant(rawHost) {
+    if (typeof rawHost !== 'string') {
+        return false;
+    }
+    const key = rawHost
+        .replace(/^[ \t\r\n\f\v]+|[ \t\r\n\f\v]+$/g, '')
+        .replace(/[A-Z]/g, (c) => String.fromCharCode(c.charCodeAt(0) + 32))
+        .replace(/_/g, '-');
+    return key === 'kilo' || key === 'opencode-kilo';
+}
+
+/**
+ * Return true if candidateAbs resolves inside (or equal to) baseDir.
+ * @param {string} baseDir
+ * @param {string} candidateAbs
+ * @returns {boolean}
+ */
+function isContainedWithinDir(baseDir, candidateAbs) {
+    const baseReal = resolveNearestRealPath(baseDir);
+    const candReal = resolveNearestRealPath(candidateAbs);
+    const rel = path.relative(baseReal, candReal);
+    return !isEscapingRelative(rel);
+}
+
+/**
+ * Resolve the OpenCode/Kilo opencode.json base directory and relative path.
+ * Honors an absolute XDG_CONFIG_HOME override for --user scope, falling back
+ * to <homeDir>/.config per the XDG Base Directory Specification.
+ * @param {'project' | 'user'} scope
+ * @param {string} projectDir
+ * @param {string} homeDir
+ * @param {string} [rawHost]
+ * @param {NodeJS.ProcessEnv} [env]
+ * @returns {{ baseDir: string, relPath: string }}
+ */
+function resolveOpencodeTargetParts(scope, projectDir, homeDir, rawHost = 'opencode', env = process.env) {
+    if (scope === 'user') {
+        const configDirName = isKiloHostVariant(rawHost) ? 'kilo' : 'opencode';
+        const rawXdg = typeof env?.XDG_CONFIG_HOME === 'string' ? env.XDG_CONFIG_HOME : '';
+        if (rawXdg && path.isAbsolute(rawXdg)) {
+            return { baseDir: rawXdg, relPath: path.join(configDirName, 'opencode.json') };
+        }
+        return { baseDir: homeDir, relPath: path.join('.config', configDirName, 'opencode.json') };
+    }
+    return { baseDir: projectDir, relPath: 'opencode.json' };
+}
+
+/**
+ * @param {unknown} value
+ * @returns {value is string[]}
+ */
+function isStringArray(value) {
+    return Array.isArray(value) && value.every((v) => typeof v === 'string');
+}
+
+/**
+ * Strictly parse an existing opencode.json, failing closed on JSONC, trailing
+ * commas, non-object roots, and unsupported instructions/skills shapes.
+ * @param {string} content
+ * @param {string} displayPath
+ * @returns {Record<string, any>}
+ */
+export function parseOpencodeConfig(content, displayPath) {
+    let data;
+    try {
+        data = JSON.parse(content);
+    } catch (e) {
+        throw new Error(
+            `malformed JSON in ${displayPath} (JSONC comments and trailing commas are not supported; fix or convert it first): ${e instanceof Error ? e.message : String(e)}`,
+        );
+    }
+    if (!data || typeof data !== 'object' || Array.isArray(data)) {
+        throw new Error(`${displayPath} must contain a JSON object`);
+    }
+    if (Object.hasOwn(data, 'instructions') && !isStringArray(data.instructions)) {
+        throw new Error(`${displayPath}: instructions must be an array of strings`);
+    }
+    if (Object.hasOwn(data, 'skills')) {
+        const skills = data.skills;
+        if (skills && typeof skills === 'object' && !Array.isArray(skills)) {
+            const unknownKeys = Object.keys(skills).filter((k) => !OPENCODE_LEGACY_SKILLS_KEYS.has(k));
+            if (unknownKeys.length > 0) {
+                throw new Error(`${displayPath}: unsupported key(s) in skills object: ${unknownKeys.join(', ')} (only paths and urls are allowed)`);
+            }
+            if (Object.hasOwn(skills, 'paths') && !isStringArray(skills.paths)) {
+                throw new Error(`${displayPath}: skills.paths must be an array of strings`);
+            }
+            if (Object.hasOwn(skills, 'urls') && !isStringArray(skills.urls)) {
+                throw new Error(`${displayPath}: skills.urls must be an array of strings`);
+            }
+        } else if (!isStringArray(skills)) {
+            throw new Error(`${displayPath}: skills must be an array of strings or an object with paths/urls`);
+        }
+    }
+    return data;
+}
+
+/**
+ * True if list contains absPath. At project scope (allowRelative=true), a
+ * relative entry resolving from configDir to absPath also counts. At user scope
+ * (allowRelative=false), hosts resolve relative entries from the active working
+ * directory, so only absolute entries resolving to absPath count.
+ * @param {string[] | undefined} list
+ * @param {string} absPath
+ * @param {string} configDir
+ * @param {boolean} [allowRelative]
+ * @returns {boolean}
+ */
+function opencodeListHasPath(list, absPath, configDir, allowRelative = true) {
+    return Array.isArray(list) && list.some((e) => {
+        if (e === absPath) {
+            return true;
+        }
+        if (path.isAbsolute(e)) {
+            return path.resolve(e) === absPath;
+        }
+        return allowRelative && !e.startsWith('~') && path.resolve(configDir, e) === absPath;
+    });
+}
+
+/**
+ * Return the skills path list from an already-validated opencode config.
+ * @param {Record<string, any>} data
+ * @returns {string[] | undefined}
+ */
+function opencodeSkillPaths(data) {
+    return Array.isArray(data.skills) ? data.skills : data.skills?.paths;
+}
+
+/**
+ * Non-destructively merge Octopus instructions and skills into opencode.json
+ * content. Unrelated keys are preserved; hook/plugin keys are never emitted.
+ * @param {string | null} existingContent
+ * @param {{ instructionsPath: string, skillsPath: string, configDir: string, displayPath: string, allowRelative?: boolean }} opts
+ * @returns {{ content: string, action: 'create' | 'update' | 'unchanged' }}
+ */
+export function mergeOpencodeConfig(existingContent, opts) {
+    const { instructionsPath, skillsPath, configDir, displayPath, allowRelative = true } = opts;
+    if (existingContent === null) {
+        const fresh = { $schema: OPENCODE_SCHEMA_URL, instructions: [instructionsPath], skills: [skillsPath] };
+        return { content: `${JSON.stringify(fresh, null, 2)}\n`, action: 'create' };
+    }
+    let data = parseOpencodeConfig(existingContent, displayPath);
+    let changed = false;
+    if (!Object.hasOwn(data, '$schema')) {
+        data = { $schema: OPENCODE_SCHEMA_URL, ...data };
+        changed = true;
+    }
+    if (!Object.hasOwn(data, 'instructions')) {
+        data.instructions = [instructionsPath];
+        changed = true;
+    } else if (!opencodeListHasPath(data.instructions, instructionsPath, configDir, allowRelative)) {
+        data.instructions.push(instructionsPath);
+        changed = true;
+    }
+    if (!Object.hasOwn(data, 'skills')) {
+        data.skills = [skillsPath];
+        changed = true;
+    } else if (Array.isArray(data.skills)) {
+        if (!opencodeListHasPath(data.skills, skillsPath, configDir, allowRelative)) {
+            data.skills.push(skillsPath);
+            changed = true;
+        }
+    } else if (!Object.hasOwn(data.skills, 'paths')) {
+        data.skills.paths = [skillsPath];
+        changed = true;
+    } else if (!opencodeListHasPath(data.skills.paths, skillsPath, configDir, allowRelative)) {
+        data.skills.paths.push(skillsPath);
+        changed = true;
+    }
+    if (!changed) {
+        return { content: existingContent, action: 'unchanged' };
+    }
+    return { content: `${JSON.stringify(data, null, 2)}\n`, action: 'update' };
+}
+
+/**
+ * Resolve the absolute portable instructions and skills paths under the Octopus root.
+ * @param {string} physicalRoot
+ * @param {import('./generate-compatibility-table.mjs').AdapterEntry} adapter
+ * @returns {{ instructionsPath: string, skillsPath: string }}
+ */
+function resolveOpencodeSources(physicalRoot, adapter) {
+    const instructionsPath = resolveRepoRelativePath(physicalRoot, adapter.context_file || 'portable/OCTOPUS.md');
+    const skillsPath = resolveRepoRelativePath(physicalRoot, adapter.target_skills_dir || 'portable-skills');
+    if (!fs.statSync(instructionsPath, { throwIfNoEntry: false })?.isFile()) {
+        throw new Error(`portable instructions missing under Octopus root: ${instructionsPath}`);
+    }
+    if (!fs.statSync(skillsPath, { throwIfNoEntry: false })?.isDirectory()) {
+        throw new Error(`portable skills directory missing under Octopus root: ${skillsPath}`);
+    }
+    return { instructionsPath, skillsPath };
+}
+
+/**
+ * Safely quote an argument for POSIX shells when needed.
+ * @param {string} value
+ * @returns {string}
+ */
+function shellQuoteArg(value) {
+    if (/^[A-Za-z0-9_./:@%+=,-]+$/.test(value)) {
+        return value;
+    }
+    return `'${value.replace(/'/g, "'\\''")}'`;
+}
+
 /**
  * Build structured Doctor checks for one host adapter.
  * @param {string} root
  * @param {string} rawHost
- * @param {{ projectDir?: string, homeDir?: string }} [opts]
+ * @param {{ projectDir?: string, homeDir?: string, env?: NodeJS.ProcessEnv, cwd?: string }} [opts]
  * @returns {{ host: string, checks: Array<{ name: string, category: string, status: 'pass' | 'warn' | 'fail' | 'info', message: string, detail: string }> }}
  */
 export function inspectHostAdapter(root, rawHost, opts = {}) {
     const resolvedRoot = resolveNearestRealPath(root);
-    const projectDir = opts.projectDir || process.cwd();
-    const homeDir = opts.homeDir || process.env.HOME || os.homedir();
+    const rawCwd = opts.cwd || process.cwd();
+    const absCwd = path.isAbsolute(rawCwd) ? rawCwd : joinRawPath(process.cwd(), rawCwd);
+    const rawProjectDir = opts.projectDir ? joinRawPath(absCwd, opts.projectDir) : absCwd;
+    let projectDir = rawProjectDir;
+    let projectDirArg = '';
+    try {
+        const physicalProjectDir = resolveNearestRealPath(rawProjectDir, 16, { cwd: absCwd });
+        projectDir = physicalProjectDir;
+        const physicalCwd = resolveNearestRealPath(absCwd);
+        if (physicalProjectDir !== physicalCwd) {
+            projectDirArg = ` --project-dir ${shellQuoteArg(physicalProjectDir)}`;
+        }
+    } catch {
+        if (rawProjectDir !== absCwd) {
+            projectDirArg = ` --project-dir ${shellQuoteArg(rawProjectDir)}`;
+        }
+    }
+    const env = opts.env || process.env;
+    const homeDir = opts.homeDir || env.HOME || os.homedir();
     const canonical = normalizeHostId(rawHost);
     if (!canonical) {
         throw new Error(`Unknown host: ${rawHost}`);
@@ -1142,16 +1438,31 @@ export function inspectHostAdapter(root, rawHost, opts = {}) {
     }
 
     if (adapter.tier === 3 && adapter.rule_target) {
+        let expectedBlock = null;
+        try {
+            const portableAbs = resolveRepoRelativePath(resolvedRoot, adapter.context_file || registry.portable_instructions);
+            expectedBlock = renderRuleBlock(fs.readFileSync(portableAbs, 'utf8'), resolvedRoot);
+        } catch (e) {
+            checks.push({
+                name: 'host-adapter-rule',
+                category: 'installation',
+                status: 'fail',
+                message: `${adapter.name} portable instruction source is unreadable`,
+                detail: e instanceof Error ? e.message : String(e),
+            });
+            return { host: adapter.id, checks };
+        }
+
         /**
          * Inspect one Tier 3 scope target using the same anchored containment,
          * non-blocking UTF-8 reader, and standalone-line marker parser as adapt.
          * @param {'project' | 'user'} targetScope
-         * @returns {{ state: 'absent' | 'valid' | 'malformed' | 'unusable', targetPath: string, reason?: string }}
+         * @returns {{ state: 'absent' | 'valid' | 'stale' | 'malformed' | 'unusable', targetPath: string, reason?: string }}
          */
         const inspectScopeTarget = (targetScope) => {
             let parts;
             try {
-                parts = resolveTier3TargetParts(adapter, targetScope, projectDir, homeDir);
+                parts = resolveTier3TargetParts(adapter, targetScope, projectDir, homeDir, env);
             } catch (e) {
                 return { state: 'unusable', targetPath: '', reason: e instanceof Error ? e.message : String(e) };
             }
@@ -1163,7 +1474,11 @@ export function inspectHostAdapter(root, rawHost, opts = {}) {
                     }
                     const parsed = parseAdapterMarkers(file.content);
                     if (parsed.state === 'valid') {
-                        return { state: 'valid', targetPath: anchored.displayPath };
+                        const spliced = spliceRuleBlock(file.content, expectedBlock);
+                        return {
+                            state: spliced.action === 'unchanged' ? 'valid' : 'stale',
+                            targetPath: anchored.displayPath,
+                        };
                     }
                     if (parsed.state === 'malformed') {
                         return { state: 'malformed', targetPath: anchored.displayPath, reason: parsed.reason };
@@ -1214,6 +1529,22 @@ export function inspectHostAdapter(root, rawHost, opts = {}) {
                 message: `${adapter.name} user rule file has malformed adapter markers`,
                 detail: userState.reason || userState.targetPath || adapter.rule_target.user || '',
             });
+        } else if (projectState.state === 'stale') {
+            checks.push({
+                name: 'host-adapter-rule',
+                category: 'installation',
+                status: 'warn',
+                message: `${adapter.name} project rule file is out of date`,
+                detail: `Run: octopus adapt ${adapter.id} --project${projectDirArg} (target: ${projectState.targetPath || adapter.rule_target.project})`,
+            });
+        } else if (userState.state === 'stale') {
+            checks.push({
+                name: 'host-adapter-rule',
+                category: 'installation',
+                status: 'warn',
+                message: `${adapter.name} user rule file is out of date`,
+                detail: `Run: octopus adapt ${adapter.id} --user (target: ${userState.targetPath || adapter.rule_target.user || ''})`,
+            });
         } else if (projectState.state === 'valid') {
             checks.push({
                 name: 'host-adapter-rule',
@@ -1231,12 +1562,86 @@ export function inspectHostAdapter(root, rawHost, opts = {}) {
                 detail: userState.targetPath || adapter.rule_target.user || '',
             });
         } else {
+            const activeProjectTarget = projectState.targetPath || adapter.rule_target.project;
+            const userHint = adapter.rule_target.user
+                ? ` or --user (${adapter.rule_target.user})`
+                : '';
             checks.push({
                 name: 'host-adapter-rule',
                 category: 'installation',
                 status: 'info',
                 message: `${adapter.name} rule file not yet installed`,
-                detail: `Run: octopus adapt ${adapter.id} --project (target: ${adapter.rule_target.project})`,
+                detail: `Run: octopus adapt ${adapter.id} --project${projectDirArg} (target: ${activeProjectTarget})${userHint}`,
+            });
+        }
+    }
+
+    if (adapter.id === 'opencode') {
+        const kiloRequested = isKiloHostVariant(rawHost);
+        /**
+         * @param {'project' | 'user'} targetScope
+         * @returns {{ state: 'absent' | 'adapted' | 'unusable', targetPath: string, reason?: string }}
+         */
+        const inspectOpencodeScope = (targetScope) => {
+            const parts = resolveOpencodeTargetParts(targetScope, projectDir, homeDir, rawHost, env);
+            try {
+                const { instructionsPath, skillsPath } = resolveOpencodeSources(resolvedRoot, adapter);
+                return withAnchoredTarget(parts.baseDir, parts.relPath, { createDirs: false }, (anchored) => {
+                    const file = readExistingRegularFileUtf8(anchored);
+                    if (!file.exists || file.content === null) {
+                        return { state: 'absent', targetPath: anchored.displayPath };
+                    }
+                    const data = parseOpencodeConfig(file.content, anchored.displayPath);
+                    const configDir = path.dirname(anchored.displayPath);
+                    const allowRelative = targetScope === 'project';
+                    const hasInstr = opencodeListHasPath(data.instructions, instructionsPath, configDir, allowRelative);
+                    const hasSkills = opencodeListHasPath(opencodeSkillPaths(data), skillsPath, configDir, allowRelative);
+                    if (kiloRequested && targetScope === 'project' && hasSkills && !isContainedWithinDir(projectDir, skillsPath)) {
+                        return {
+                            state: 'unusable',
+                            targetPath: anchored.displayPath,
+                            reason: 'Kilo blocks project-scoped skill paths outside the project root; remove the external project skill path and run "octopus adapt kilo --user" (~/.config/kilo/opencode.json) instead.',
+                        };
+                    }
+                    return { state: (hasInstr && hasSkills) ? 'adapted' : 'absent', targetPath: anchored.displayPath };
+                });
+            } catch (e) {
+                return {
+                    state: 'unusable',
+                    targetPath: path.join(parts.baseDir, parts.relPath),
+                    reason: e instanceof Error ? e.message : String(e),
+                };
+            }
+        };
+        const projectState = inspectOpencodeScope('project');
+        const userState = inspectOpencodeScope('user');
+        const bad = [['project', projectState], ['user', userState]].find(([, s]) => s.state === 'unusable');
+        const good = [['project', projectState], ['user', userState]].find(([, s]) => s.state === 'adapted');
+        if (bad) {
+            checks.push({
+                name: 'host-adapter-config',
+                category: 'installation',
+                status: 'fail',
+                message: `${adapter.name} ${bad[0]} opencode.json is unusable`,
+                detail: bad[1].reason || bad[1].targetPath,
+            });
+        } else if (good) {
+            checks.push({
+                name: 'host-adapter-config',
+                category: 'installation',
+                status: 'pass',
+                message: `${adapter.name} ${good[0]} opencode.json is adapted`,
+                detail: good[1].targetPath,
+            });
+        } else {
+            checks.push({
+                name: 'host-adapter-config',
+                category: 'installation',
+                status: 'info',
+                message: `${adapter.name} opencode.json does not load Octopus yet`,
+                detail: kiloRequested
+                    ? 'Run: octopus adapt kilo --user (target: ~/.config/kilo/opencode.json)'
+                    : `Run: octopus adapt opencode --project${projectDirArg} (target: opencode.json)`,
             });
         }
     }
@@ -1254,10 +1659,13 @@ export function adaptUsage() {
         '       octopus adapt --list [--json]',
         '',
         'Options:',
-        '  --project           Target project-scoped rule file for Tier 3 hosts (default)',
-        '  --user              Target user-scoped rule file for Tier 3 hosts (when supported)',
+        '  --project           Target the project-scoped file (default): Tier 3 rule file, or',
+        '                      <project>/opencode.json for OpenCode/Kilo',
+        '  --user              Target the user-scoped file: Tier 3 rule file (when supported),',
+        '                      ~/.config/opencode/opencode.json for OpenCode, or',
+        '                      ~/.config/kilo/opencode.json for Kilo',
         '  --dry-run           Preview planned adapter actions without writing files',
-        '  --target-dir <dir>  Project directory for --project rule targets (default: cwd)',
+        '  --target-dir <dir>  Project directory for --project targets, including opencode.json (default: cwd)',
         '  --list              List all supported hosts by tier',
         '  --json              Emit machine-readable JSON output',
         '  -h, --help          Show this help',
@@ -1273,8 +1681,9 @@ export function adaptUsage() {
 export function main(argv, io = {}) {
     const out = io.stdout || ((s) => process.stdout.write(s));
     const err = io.stderr || ((s) => process.stderr.write(s));
-    const cwd = io.cwd || process.cwd();
-    const homeDir = io.homeDir || process.env.HOME || os.homedir();
+    const cwd = io.cwd ? joinRawPath(process.cwd(), io.cwd) : process.cwd();
+    const env = io.env || process.env;
+    const homeDir = io.homeDir || env.HOME || os.homedir();
 
     let root = DEFAULT_ROOT;
     let projectDir = cwd;
@@ -1376,7 +1785,7 @@ export function main(argv, io = {}) {
 
     if (doctorHost !== null) {
         try {
-            const report = inspectHostAdapter(physicalRoot, doctorHost, { projectDir, homeDir });
+            const report = inspectHostAdapter(physicalRoot, doctorHost, { projectDir, homeDir, env, cwd });
             if (jsonMode) {
                 out(`${JSON.stringify(report, null, 2)}\n`);
             } else if (tsvMode) {
@@ -1450,11 +1859,85 @@ export function main(argv, io = {}) {
 
     const effectiveScope = scope || 'project';
 
-    if (adapter.tier === 1 || adapter.tier === 2) {
-        const manifests = adapter.manifest_paths.map((rel) => {
+    const manifestStatus = () => {
+        return adapter.manifest_paths.map((rel) => {
             const abs = resolveRepoRelativePath(physicalRoot, rel);
             return { path: rel, absolute_path: abs, exists: fs.existsSync(abs) };
         });
+    };
+
+    if (adapter.id === 'opencode') {
+        const kiloRequested = isKiloHostVariant(requestedHost);
+        let outcome;
+        let sources;
+        try {
+            sources = resolveOpencodeSources(physicalRoot, adapter);
+            if (kiloRequested && effectiveScope === 'project' && !isContainedWithinDir(projectDir, sources.skillsPath)) {
+                throw new Error(
+                    `Kilo blocks project-scoped skill paths outside the project root (${sources.skillsPath} is outside ${resolveNearestRealPath(projectDir)}); run "octopus adapt kilo --user" instead to configure ~/.config/kilo/opencode.json`,
+                );
+            }
+            const parts = resolveOpencodeTargetParts(effectiveScope, projectDir, homeDir, requestedHost, env);
+            outcome = withAnchoredTarget(parts.baseDir, parts.relPath, { createDirs: !dryRun }, (anchored) => {
+                const existing = readExistingRegularFileUtf8(anchored);
+                const next = mergeOpencodeConfig(existing.content, {
+                    ...sources,
+                    configDir: path.dirname(anchored.displayPath),
+                    displayPath: anchored.displayPath,
+                    allowRelative: effectiveScope === 'project',
+                });
+                let didWrite = false;
+                if (!dryRun && next.action !== 'unchanged') {
+                    if (!anchored.dirPrefix) {
+                        throw new Error(`unable to anchor parent directory for ${anchored.displayPath}`);
+                    }
+                    commitAnchoredFilePreservingMode(
+                        { dirPrefix: anchored.dirPrefix, leaf: anchored.leaf, verifyBeforeCommit: anchored.verifyBeforeCommit },
+                        next.content,
+                        existing.mode,
+                    );
+                    didWrite = true;
+                }
+                return { targetPath: anchored.displayPath, action: next.action, written: didWrite };
+            });
+        } catch (e) {
+            err(`Error: ${e instanceof Error ? e.message : String(e)}\n`);
+            return 1;
+        }
+        const result = {
+            host: adapter.id,
+            name: adapter.name,
+            tier: adapter.tier,
+            integration_mode: adapter.integration_mode,
+            status: adapter.status,
+            bundled_hooks: false,
+            scope: effectiveScope,
+            dry_run: dryRun,
+            written: outcome.written,
+            action: outcome.action,
+            root: physicalRoot,
+            target_path: outcome.targetPath,
+            invocation: adapter.invocation,
+            instructions_path: sources.instructionsPath,
+            skills_path: sources.skillsPath,
+            manifests: manifestStatus(),
+            notes: adapter.notes,
+        };
+        if (jsonMode) {
+            out(`${JSON.stringify(result, null, 2)}\n`);
+        } else if (dryRun) {
+            out(`[dry-run] ${adapter.name} (${adapter.id}, ${effectiveScope}): would ${outcome.action} ${outcome.targetPath}\n`);
+            out('Bundled hooks: none\n');
+        } else if (outcome.action === 'unchanged') {
+            out(`${adapter.name} (${adapter.id}, ${effectiveScope}): already up to date at ${outcome.targetPath}\n`);
+        } else {
+            out(`${adapter.name} (${adapter.id}, ${effectiveScope}): ${outcome.action}d ${outcome.targetPath}\n`);
+        }
+        return 0;
+    }
+
+    if (adapter.tier === 1 || adapter.tier === 2) {
+        const manifests = manifestStatus();
         const result = {
             host: adapter.id,
             name: adapter.name,
@@ -1496,7 +1979,7 @@ export function main(argv, io = {}) {
     // Tier 3: marker-delimited rule file (project or user scope).
     let targetParts;
     try {
-        targetParts = resolveTier3TargetParts(adapter, effectiveScope, projectDir, homeDir);
+        targetParts = resolveTier3TargetParts(adapter, effectiveScope, projectDir, homeDir, env);
     } catch (e) {
         err(`Error: ${e instanceof Error ? e.message : String(e)}\n`);
         return 1;

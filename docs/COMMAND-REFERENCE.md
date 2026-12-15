@@ -189,6 +189,31 @@ loads it as a source; ordinary natural-language prompts do not activate them.
 
 ---
 
+## Command and Skill Tiers
+
+Two configuration files organize commands and skills into tiers. Every registered command and skill keeps working; tiers govern guide visibility and deprecation schedules.
+
+**Command tiers** (`config/command-compatibility.json`, schema 2):
+
+| Tier | Count | Meaning |
+|------|-------|---------|
+| Core | 12 | Main workflows such as `/octo:auto`, `/octo:review`, and `/octo:setup` |
+| Supported | 19 | Maintained task commands such as `/octo:debate` and `/octo:prd` |
+| Advanced | 18 | Power-user and session controls such as `/octo:loop` and `/octo:careful` |
+| Deprecated | 7 | Still run, show a replacement notice, and are scheduled for removal in `v11.36.0` |
+
+**Skill tiers** (`config/skill-tiers.json`, schema 1):
+
+| Tier | Count | Meaning |
+|------|-------|---------|
+| Public | 12 | Standalone skills shown by `octopus guide --skills` |
+| Backing | 27 | Skills that implement an `/octo:*` command; the file maps each one to its command |
+| Internal | 25 | Helper skills used inside workflows; hidden from `octopus guide --skills` while remaining registered for workflows, explicit invocation, `octopus guide --all-skills`, and MCP `octopus_list_skills` |
+
+Run `octopus guide --skills` to list public skills, or `octopus guide --all-skills --json` to list every registered skill with its tier and backing command. `scripts/validate-plugin-assembly.py` checks that the skill tiers cover every registered skill exactly once.
+
+---
+
 ## Smart Router
 
 ### `/octo:auto`
@@ -1181,7 +1206,9 @@ Factory compares the recorded weighted score with the target before assigning a
 verdict. A remediation retry invalidates the previous attempt's score before
 changing or re-evaluating source.
 Factory keeps the previous holdout response in `holdout-results-before-retry-N.md`.
-The current `holdout-results.md` appears once the retry returns an evaluation.
+Factory writes the current `holdout-results.md` only after it validates the
+evaluation's score and any scenario verdicts. A rejected evaluation is saved in
+`holdout-rejected.md` for diagnosis.
 If the previous holdout response is missing, unreadable, blank, or cannot be
 archived, Factory stops before dispatching a retry and preserves the previous
 attempt's score.
@@ -1524,9 +1551,7 @@ Activate destructive command warnings for the current session.
 | Discard changes | `git checkout .`, `git restore .` |
 | Container/cluster | `kubectl delete`, `docker rm -f`, `docker system prune` |
 
-**Denial audit log (v9.21.0+, CC v2.1.89+):**
-
-When careful mode is active and Claude Code's auto-mode denies a command, the denial is logged to `~/.claude-octopus/denied-commands.log` with the tool name and reason. Arguments are never logged for security. The log rotates at 100KB. Disable with `OCTO_CAREFUL_MODE=off`.
+**Kill switch:** Careful mode asks for confirmation before the destructive commands above. Set `OCTO_CAREFUL_MODE=off` to disable these checks.
 
 **Deactivation:** Automatic at session end, or remove the state file manually.
 

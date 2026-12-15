@@ -12,11 +12,12 @@ _octo_hook_exit() { local c=$?; if [[ $c -ne 0 ]]; then echo "[hook:$(basename "
 trap _octo_hook_exit EXIT
 
 
-# If no budget configured, always continue
-if [[ -z "${OCTOPUS_MAX_COST_USD:-}" ]]; then
-    : # pass-through — current hook schema treats silence as continue
-    exit 0
-fi
+config_lib="${BASH_SOURCE[0]%/*}/../scripts/lib/user-config.sh"
+source "$config_lib"
+budget="$(octo_user_config_resolve max_cost_usd)"
+[[ "$budget" == .* ]] && budget="0$budget"
+[[ "$budget" =~ ^[0-9]+([.][0-9]+)?([eE][+-]?[0-9]+)?$ ]] || exit 0
+[[ "$budget" =~ ^0+([.]0+)?([eE][+-]?[0-9]+)?$ ]] && exit 0
 
 # Read tool input from stdin (not used for budget check but required by hook protocol)
 if command -v timeout &>/dev/null; then
@@ -44,7 +45,7 @@ fi
 current_cost=$(jq -r '.totals.estimated_cost_usd // 0' "$metrics_file" 2>/dev/null || echo "0")
 
 # Compare using awk (portable float comparison)
-budget_status=$(awk -v current="$current_cost" -v budget="$OCTOPUS_MAX_COST_USD" '
+budget_status=$(awk -v current="$current_cost" -v budget="$budget" '
 BEGIN {
     if (current + 0 >= budget + 0) {
         print "over"
@@ -57,10 +58,10 @@ BEGIN {
 
 case "$budget_status" in
     over)
-        echo "{\"decision\": \"block\", \"reason\": \"Session cost \$${current_cost} exceeds budget \$${OCTOPUS_MAX_COST_USD}. Set OCTOPUS_MAX_COST_USD to increase limit.\"}"
+        echo "{\"decision\": \"block\", \"reason\": \"Session cost \$${current_cost} exceeds budget \$${budget}. Set OCTOPUS_MAX_COST_USD to increase limit.\"}"
         ;;
     warning)
-        echo "{\"decision\": \"continue\", \"reason\": \"Budget warning: \$${current_cost} of \$${OCTOPUS_MAX_COST_USD} used (80%+ threshold)\"}"
+        echo "{\"decision\": \"continue\", \"reason\": \"Budget warning: \$${current_cost} of \$${budget} used (80%+ threshold)\"}"
         ;;
     *)
         : # pass-through — current hook schema treats silence as continue
