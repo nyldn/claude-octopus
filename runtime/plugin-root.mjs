@@ -39,8 +39,16 @@ function contained(root, ref, kind) {
 const windowsRuntimeFiles = ['cli.mjs','config.mjs','host-runtime.mjs','install-state.mjs','json-store.mjs','platform.mjs','plugin-root.mjs'];
 
 /** @param {string} root */
-function missingWindowsRuntimeFile(root) {
-  return windowsRuntimeFiles.map(file => 'runtime/' + file).find(file => !contained(root,file,'file'));
+function invalidWindowsRuntimeFile(root) {
+  const missing = windowsRuntimeFiles.map(file => 'runtime/' + file).find(file => !contained(root,file,'file'));
+  if (missing) return missing;
+
+  // config.mjs imports this optional module when its path exists.
+  const band = 'scripts/band-state.mjs';
+  try {
+    if (!fs.lstatSync(path.join(root,band), {throwIfNoEntry:false}) || contained(root,band,'file')) return;
+  } catch {}
+  return band;
 }
 
 /** @param {string} candidate @param {string} host @param {string} [platform] */
@@ -69,7 +77,7 @@ export function validateRoot(candidate, host, platform = process.platform) {
     refs.push([ref, 'file']);
   }
   if (platform === 'win32') {
-    const missing = missingWindowsRuntimeFile(root);
+    const missing = invalidWindowsRuntimeFile(root);
     if (missing) return missing + ' is missing, unreadable, or outside the plugin root';
   } else if (!contained(root, 'scripts/orchestrate.sh', 'executable')) {
     return 'scripts/orchestrate.sh is missing, not executable, or outside the plugin root';
@@ -220,7 +228,7 @@ export function ensureStablePluginRoot(root, stable, platform = process.platform
   const target = canonicalRealpath(root);
   if (!isValidPluginRoot(target, platform)) throw Error('Invalid plugin target');
   if (platform === 'win32') {
-    const missing = missingWindowsRuntimeFile(target);
+    const missing = invalidWindowsRuntimeFile(target);
     if (missing) throw Error('Missing or unsafe Windows runtime file: ' + missing);
   }
   // Let the OS follow symlinks before interpreting a subsequent '..'.
@@ -238,6 +246,11 @@ export function ensureStablePluginRoot(root, stable, platform = process.platform
   const current = fs.lstatSync(stablePath, {bigint:true,throwIfNoEntry:false});
   if (current?.isDirectory() && platform !== 'win32' && ['ok','shim'].includes(inspectShims(stablePath,target,true))) return cleanupPaths;
   if (current && !current.isSymbolicLink()) throw Error('Unowned stable path');
+  if (!current && platform !== 'win32') {
+    // Creating the symlink directly preserves an entry that appears during repair.
+    linkDirectory(target,stablePath,platform);
+    return cleanupPaths;
+  }
   const staging = fs.mkdtempSync(path.join(realParent, '.octo-link.'));
   let keepBackup = false;
   try {

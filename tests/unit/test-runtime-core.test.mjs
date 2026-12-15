@@ -686,9 +686,9 @@ for (const side of ['source', 'destination']) {
 test('failed post-repair verification leaves no install receipt', {skip: !test.mock?.method}, t => {
   const dir = fs.realpathSync(fixture(t));
   const stable = path.join(dir,'plugin');
-  const rename = fs.renameSync;
-  t.mock.method(fs,'renameSync',(src,dst) => {
-    rename(src,dst);
+  const symlink = fs.symlinkSync;
+  t.mock.method(fs,'symlinkSync',(src,dst,type) => {
+    symlink(src,dst,type);
     if (dst === stable) fs.unlinkSync(dst);
   });
   const log = t.mock.method(console,'log',() => {});
@@ -899,13 +899,35 @@ test('an invalid tab in a wrapper yields complete repair and cache diagnostics',
   assert.equal(JSON.parse(runCli(env,'cache-check','--json').stdout).checks.at(-1).status,'fail');
 });
 
+test('POSIX repair preserves a file created at a missing stable path', {skip: process.platform === 'win32' || !test.mock?.method}, t => {
+  const dir = fs.realpathSync(fixture(t));
+  const stable = path.join(dir,'plugin');
+  const env = {HOME:dir,OCTOPUS_HOST:'claude',OCTOPUS_STABLE_PLUGIN_ROOT:stable};
+  const lstat = fs.lstatSync;
+  let fileCreated = false;
+  t.mock.method(fs,'lstatSync',(file,options) => {
+    const stat = lstat(file,options);
+    if (file === stable && options?.bigint && !stat) {
+      fs.writeFileSync(stable,'preserve this file',{flag:'wx'});
+      fileCreated = true;
+    }
+    return stat;
+  });
+  t.mock.method(console,'log',() => {});
+  const status = repair(['--apply','--json'],env);
+  assert.ok(fileCreated);
+  assert.equal(fs.readFileSync(stable,'utf8'),'preserve this file');
+  assert.equal(status,1);
+  assert.equal(fs.existsSync(path.join(dir,'.claude-octopus/install-state.json')),false);
+});
+
 test('repair refreshes profile fields after stable root publication', {skip: !test.mock?.method}, t => {
   const dir = fs.realpathSync(fixture(t));
   const stable = path.join(dir,'plugin');
   fs.mkdirSync(path.join(dir,'.claude-octopus'));
-  const rename = fs.renameSync;
-  t.mock.method(fs,'renameSync',(src,dst) => {
-    rename(src,dst);
+  const symlink = fs.symlinkSync;
+  t.mock.method(fs,'symlinkSync',(src,dst,type) => {
+    symlink(src,dst,type);
     if (dst === stable) fs.writeFileSync(path.join(dir,'.claude-octopus/user-config.json'),'{"context_profile":"full"}');
   });
   t.mock.method(console,'log',() => {});
@@ -1086,6 +1108,26 @@ test('Windows repair blocks a checkout missing a required CLI import', {skip: !t
   for (const file of [stable,launcher,path.join(dir,'.claude-octopus/install-state.json')]) assert.equal(fs.existsSync(file),false);
   fs.copyFileSync(path.join(installedRoot,'runtime/config.mjs'),path.join(root,'runtime/config.mjs'));
   assert.equal(repair(['--apply','--json'],env,'win32'),0);
+});
+
+test('Windows repair rejects an optional band module path that is a directory', {skip: !test.mock?.method}, t => {
+  const {dir,root,stable,launcher,env} = windowsFixture(t);
+  const bandModule = path.join(root,'scripts/band-state.mjs');
+  fs.mkdirSync(bandModule);
+  const log = t.mock.method(console,'log',() => {});
+  assert.equal(repair(['--apply','--json'],env,'win32'),1);
+  assert.equal(JSON.parse(log.mock.calls.at(-1).arguments[0]).status,'invalid-target');
+  assert.throws(() => ensureStablePluginRoot(root,stable,'win32'),/scripts\/band-state\.mjs/);
+  for (const file of [stable,launcher,path.join(dir,'.claude-octopus/install-state.json')]) {
+    assert.equal(fs.existsSync(file),false);
+  }
+
+  fs.rmdirSync(bandModule);
+  fs.copyFileSync(path.join(installedRoot,'scripts/band-state.mjs'),bandModule);
+  assert.equal(repair(['--apply','--json'],env,'win32'),0);
+  const run = spawnSync(process.execPath,[path.join(stable,'runtime/cli.mjs'),'version'],{encoding:'utf8'});
+  assert.equal(run.status,0,run.stderr);
+  assert.equal(run.stdout,'1\n');
 });
 
 test('Windows repair restores the previous junction if launcher publication fails', {skip: !test.mock?.method}, t => {
