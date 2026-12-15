@@ -284,6 +284,29 @@ for primary_result in failure blank unchanged-failure; do
     fi
 done
 
+test_case "Factory saves and returns literal scenario text with Bash xpg_echo enabled"
+if (
+    case_dir="$TEST_TMP_DIR/literal-scenario-output"
+    mkdir -p "$case_dir" || exit 1
+    printf '## Purpose\nPreserve literal test inputs.\n' > "$case_dir/spec.md" || exit 1
+    run_agent_sync() {
+        [[ "$1" == codex ]] || return 1
+        printf '%s\n' \
+            '### Scenario 8: first' 'Check the literal \t sequence.' \
+            '### Scenario 9: second' 'Keep \c and the trailing text.'
+    }
+    shopt -s xpg_echo
+    generated=$(generate_factory_scenarios "$case_dir/spec.md" "$case_dir" 2> "$case_dir/errors") || exit 1
+    expected=$(printf '%s\n' \
+        '### Scenario 1: first' 'Check the literal \t sequence.' \
+        '### Scenario 2: second' 'Keep \c and the trailing text.')
+    [[ "$generated" == "$expected" ]] &&
+        cmp -s -- "$case_dir/scenarios-all.md" <(printf '%s\n' "$expected") &&
+        split_holdout_scenarios "$case_dir/scenarios-all.md" "$case_dir" 0.20 "$generated" &&
+        grep -Fxq 'Check the literal \t sequence.' "$case_dir/scenarios-visible.md" &&
+        grep -Fxq 'Keep \c and the trailing text.' "$case_dir/scenarios-holdout.md"
+); then test_pass; else test_fail 'scenario evidence changed when Bash echo interpreted backslashes'; fi
+
 for previous_scenarios in absent existing; do
     test_case "Factory scenario generation preserves $previous_scenarios evidence after a short write"
     if (
@@ -298,14 +321,14 @@ for previous_scenarios in absent existing; do
         if [[ "$previous_scenarios" == existing ]]; then
             builtin printf 'Previous scenarios\n' > "$case_dir/scenarios-all.md" || exit 1
         fi
-        echo() {
-            if [[ "$1" == "$generated" ]] &&
+        printf() {
+            if [[ $# -eq 2 && "$1" == '%s\n' && "$2" == "$generated" ]] &&
                 python3 -I -c 'import os, stat, sys; sys.exit(not stat.S_ISREG(os.fstat(1).st_mode))'; then
                 : > "$case_dir/write-attempted"
                 builtin printf 'Partial scenario'
                 return 1
             fi
-            builtin echo "$@"
+            builtin printf "$@"
         }
 
         rc=0
@@ -318,7 +341,7 @@ for previous_scenarios in absent existing; do
         fi
         [[ -z $(find "$case_dir" -name '.scenarios-all.*' -print) ]] || exit 1
 
-        unset -f echo
+        unset -f printf
         result=$(generate_factory_scenarios "$case_dir/spec.md" "$case_dir" 2> "$case_dir/errors") || exit 1
         [[ "$result" == "$generated" ]] &&
             cmp -s -- "$case_dir/scenarios-all.md" <(builtin printf '%s\n' "$generated")
