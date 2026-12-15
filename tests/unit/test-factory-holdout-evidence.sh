@@ -816,7 +816,7 @@ for report_state in fresh existing; do
 done
 
 for consumer_case in integer-zero markdown-zero verdict-zero negated-verdict ambiguous-verdict mixed-negated mixed-ambiguous contradictory-score scored-incomplete-verdict incomplete-verdict duplicate-verdict wrong-verdict complete-verdict rounded-verdict precise-verdict out-of-range-verdict duplicate-score malformed-first-score signed-zero retry-score score-write-failure report-write-failure report-state-failure report-session-missing report-session-empty \
-                     report-session-mismatched report-session-directory-before-publish report-score-replaced report-verdict-replaced report-holdout-replaced report-precise-holdout report-success; do
+                     report-session-mismatched report-session-directory-before-publish report-score-replaced report-verdict-replaced report-holdout-replaced report-behavior-replaced report-precise-holdout report-success; do
     test_case "factory passes validated $consumer_case to the real satisfaction consumer"
     if (
         source "$PROJECT_ROOT/scripts/lib/factory-spec.sh"
@@ -891,6 +891,7 @@ for consumer_case in integer-zero markdown-zero verdict-zero negated-verdict amb
                         report-score-replaced) change='.holdout_pass_rate = 0 | .composite = 0.75 | .verdict = "FAIL"' ;;
                         report-verdict-replaced) change='.verdict = "FAIL"' ;;
                         report-holdout-replaced) change='.holdout_pass_rate = 0' ;;
+                        report-behavior-replaced) change='.behavior_coverage = 0.5' ;;
                     esac
                     jq "$change" "$score_file" > replacement.json &&
                         mv replacement.json "$score_file" || exit 42
@@ -954,11 +955,17 @@ for consumer_case in integer-zero markdown-zero verdict-zero negated-verdict amb
                     jq -e '.status == "completed" and .verdict == "WARN"' "$run_dir/session.json" >/dev/null &&
                     grep -Fq '0.333333333333333' "$run_dir/factory-report.md"
             elif [[ "$consumer_case" == report-*-replaced ]]; then
-                if [[ "$consumer_case" == report-holdout-replaced ]]; then
-                    jq -e '.holdout_pass_rate == 0 and .composite == 1 and .verdict == "PASS"' "$scores" >/dev/null || exit 1
-                else
-                    jq -e '.verdict == "FAIL"' "$scores" >/dev/null || exit 1
-                fi
+                case "$consumer_case" in
+                    report-holdout-replaced)
+                        jq -e '.holdout_pass_rate == 0 and .composite == 1 and .verdict == "PASS"' "$scores" >/dev/null || exit 1
+                        ;;
+                    report-behavior-replaced)
+                        jq -e '.behavior_coverage == 0.5 and .composite == 1 and .verdict == "PASS"' "$scores" >/dev/null || exit 1
+                        ;;
+                    *)
+                        jq -e '.verdict == "FAIL"' "$scores" >/dev/null || exit 1
+                        ;;
+                esac
                 [[ "$rc" == 1 && ! -e "$run_dir/factory-report.md" ]] &&
                     grep -Fq 'Score: 1 -> PASS' output &&
                     grep -Fq 'Cannot publish a Factory report without valid satisfaction scores' output &&
