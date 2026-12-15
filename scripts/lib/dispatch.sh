@@ -35,8 +35,9 @@ fi
 # shellcheck source=scripts/lib/json-contract.sh
 source "${_profile_lib_dir}/json-contract.sh" || return 1
 
-#                    gpt-5.2-codex, gpt-5.4-mini (budget), gpt-5 (standard), gpt-5.2, gpt-5.1
-# - OpenAI Reasoning: o3 (API-key only), o3-mini (API-key only)
+#                    gpt-5.4-mini (budget), gpt-5 (standard), gpt-5.2, gpt-5.1
+# - OpenAI explicit-only: gpt-6.3-astra and gpt-6.2-astra (never auto-selected)
+# - OpenAI retired (explicit legacy pins only): o3, o3-pro, o3-mini, gpt-5.2-codex
 # - OpenAI Large Context: gpt-4.1 (1M ctx, API-key only), gpt-5.4 (1M ctx, API-key only)
 # - Google Antigravity CLI: agy --print stdin dispatch, optional OCTOPUS_AGY_MODEL
 # Note: "API-key only" models require OPENAI_API_KEY; they are NOT available via ChatGPT subscription/OAuth.
@@ -182,7 +183,7 @@ _octopus_openai_compatible_runtime_config() {
 # ── Does a resolved codex model name indicate an OSS/local model that codex
 #    serves through ollama (and would silently auto-pull)? codex's built-in OSS
 #    family is gpt-oss*; ollama-served models also carry a size tag like ':120b'.
-#    Cloud codex models (gpt-5.x, o3, gpt-4.1, gpt-5.2-codex) never use that tag
+#    Cloud codex models (gpt-6.x, gpt-5.x, gpt-4.1) never use that tag
 #    form, so this stays conservative and leaves normal codex dispatch untouched.
 #    NOTE: keep in sync with _codex_model_is_oss() in helpers/codex-run.sh. ──
 _codex_dispatch_is_oss_model() {

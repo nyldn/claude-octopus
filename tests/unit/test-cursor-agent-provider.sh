@@ -1126,7 +1126,7 @@ group_retired_gemini_provider() {
       (.interface.longDescription | test("Gemini"; "i") | not)
     ' "$PROJECT_ROOT/.codex-plugin/plugin.json" >/dev/null &&
         jq -e '(.keywords | index("gemini") | not)' \
-            "$PROJECT_ROOT/.factory-plugin/plugin.json" >/dev/null &&
+            "$PROJECT_ROOT/adapters/factory/.factory-plugin/plugin.json" >/dev/null &&
         jq -e '
       .plugins[] | select(.name == "octo") |
       (.keywords | index("gemini") | not) and

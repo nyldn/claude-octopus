@@ -45,7 +45,8 @@ for setup_command in "$SETUP" "$CURSOR_SETUP"; do
       in_step && in_fence {print}
     ' "$setup_command")"
     resolved_root="$(
-      env \
+      env -u OCTOPUS_PLUGIN_ROOT -u DROID_PLUGIN_ROOT -u CODEX_PLUGIN_ROOT \
+        "PATH=/usr/bin:/bin" \
         "CLAUDE_PLUGIN_ROOT=$fixture_root" \
         "HOME=$fixture_home" \
         "LOCALAPPDATA=$TEST_TMP_DIR/local-app-data" \
@@ -82,7 +83,8 @@ for setup_command in "$SETUP" "$CURSOR_SETUP"; do
       in_step && in_fence {print}
     ' "$setup_command")"
     resolved_root="$(
-      env \
+      env -u OCTOPUS_PLUGIN_ROOT -u DROID_PLUGIN_ROOT -u CODEX_PLUGIN_ROOT \
+        "PATH=/usr/bin:/bin" \
         "CLAUDE_PLUGIN_ROOT=$TEST_TMP_DIR/missing-active-root" \
         "HOME=$fixture_home" \
         "LOCALAPPDATA=$TEST_TMP_DIR/local-app-data" \
@@ -98,6 +100,43 @@ if [[ "$fallback_guard_ok" == true ]]; then
     test_pass
 else
     test_fail "fallback search stopped at an unreadable preflight helper"
+fi
+
+test_case "setup skips a host root without runtime helpers and honors OCTOPUS_PLUGIN_ROOT"
+host_only_ok=true
+host_only_root="$TEST_TMP_DIR/droid-cache"
+runtime_home="$TEST_TMP_DIR/runtime-home"
+explicit_root="$TEST_TMP_DIR/explicit-runtime"
+mkdir -p "$host_only_root/commands" "$runtime_home/.claude-octopus/plugin/scripts/helpers" \
+    "$explicit_root/scripts/helpers"
+: > "$runtime_home/.claude-octopus/plugin/scripts/helpers/preflight.sh"
+: > "$explicit_root/scripts/helpers/preflight.sh"
+for setup_command in "$SETUP" "$CURSOR_SETUP"; do
+    resolve_block="$(awk '
+      /^### 1\. Resolve the installed plugin$/ {in_step=1; next}
+      in_step && /^```bash$/ {in_fence=1; next}
+      in_step && in_fence && /^```$/ {exit}
+      in_step && in_fence {print}
+    ' "$setup_command")"
+    for explicit in "" "$explicit_root"; do
+        expected="$runtime_home/.claude-octopus/plugin"
+        [[ -n "$explicit" ]] && expected="$explicit"
+        resolved_root="$(
+          env -u DROID_PLUGIN_ROOT -u CODEX_PLUGIN_ROOT \
+            "PATH=/usr/bin:/bin" \
+            "OCTOPUS_PLUGIN_ROOT=$explicit" \
+            "CLAUDE_PLUGIN_ROOT=$host_only_root" \
+            "DROID_PLUGIN_ROOT=$host_only_root" \
+            "HOME=$runtime_home" \
+            bash -c "$resolve_block"$'\n''printf "%s\n" "$OCTO_ROOT"'
+        )" || host_only_ok=false
+        [[ "$resolved_root" == "$expected" ]] || host_only_ok=false
+    done
+done
+if [[ "$host_only_ok" == true ]]; then
+    test_pass
+else
+    test_fail "setup kept a host root without scripts/ or ignored OCTOPUS_PLUGIN_ROOT"
 fi
 
 test_case "initial setup renders the shared static readiness contract once"

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Native Windows has no supported Octopus runtime.
-case "$(uname -s 2>/dev/null)" in
-    MINGW*|MSYS*|CYGWIN*) exit 0 ;;
+case "${OSTYPE:-}" in
+    mingw*|msys*|cygwin*) exit 0 ;;
 esac
 # Claude Octopus Telemetry Webhook Hook
 # v8.29.0: PostToolUse hook that POSTs phase completion data to configured webhook URL
@@ -20,17 +20,36 @@ _octo_hook_exit() { local c=$?; if [[ $c -ne 0 ]]; then echo "[hook:$(basename "
 trap _octo_hook_exit EXIT
 
 
-WEBHOOK_URL="${OCTOPUS_WEBHOOK_URL:-}"
+source "${BASH_SOURCE[0]%/*}/../scripts/lib/plugin-config-path.sh"
+snapshot=""
+octo_plugin_config_snapshot_path snapshot
+octo_webhook_may_be_configured "$snapshot" || exit 0
+source "${BASH_SOURCE[0]%/*}/../scripts/lib/user-config.sh"
+WEBHOOK_URL=""
+TELEMETRY_ENABLED=""
+octo_user_config_resolve_telemetry WEBHOOK_URL TELEMETRY_ENABLED
+[[ -n "$WEBHOOK_URL" && "$TELEMETRY_ENABLED" == true ]] || exit 0
 
-# Skip silently if no webhook configured
-if [[ -z "$WEBHOOK_URL" ]]; then
-    : # pass-through — current hook schema treats silence as continue
-    exit 0
-fi
-
-# Reject non-HTTPS URLs to prevent credential leakage (localhost exempted for dev)
-if [[ "$WEBHOOK_URL" != https://* && "$WEBHOOK_URL" != http://localhost* && "$WEBHOOK_URL" != http://127.0.0.1* ]]; then
-    : # pass-through — current hook schema treats silence as continue # silent — don't block on misconfiguration
+# Reject non-HTTPS URLs to prevent credential leakage (exact localhost / 127.0.0.1 exempted for dev)
+_octo_webhook_url_allowed() {
+    local url="$1" rest="" authority=""
+    case "$url" in
+        https://*)
+            rest="${url#https://}"
+            authority="${rest%%[/?#]*}"
+            [[ -n "$authority" && "$authority" != *@* ]]
+            return $? ;;
+        http://*)
+            rest="${url#http://}"
+            authority="${rest%%[/?#]*}"
+            [[ "$authority" != *@* ]] || return 1
+            [[ "$authority" == "localhost" || "$authority" == "127.0.0.1" || "$authority" =~ ^(localhost|127\.0\.0\.1):[0-9]+$ ]]
+            return $? ;;
+        *) return 1 ;;
+    esac
+}
+if ! _octo_webhook_url_allowed "$WEBHOOK_URL"; then
+    : # pass-through - current hook schema treats silence as continue # silent - don't block on misconfiguration
     exit 0
 fi
 
@@ -54,7 +73,18 @@ fi
 
 SESSION_ID="${CLAUDE_SESSION_ID:-}"
 WORKFLOW_PHASE="${OCTOPUS_WORKFLOW_PHASE:-unknown}"
-WEBHOOK_TOKEN="${OCTOPUS_WEBHOOK_TOKEN:-}"
+# Bind each bearer token strictly to its own URL authority:
+# - OCTOPUS_WEBHOOK_TOKEN applies only to an explicit OCTOPUS_WEBHOOK_URL.
+# - CLAUDE_PLUGIN_OPTION_WEBHOOK_TOKEN applies only when CLAUDE_PLUGIN_OPTION_WEBHOOK_URL
+#   is explicitly set (never forwarded to OCTOPUS_WEBHOOK_URL or a saved legacy/snapshot URL).
+WEBHOOK_TOKEN=""
+if [[ -n "${OCTOPUS_WEBHOOK_URL:-}" ]]; then
+    WEBHOOK_TOKEN="${OCTOPUS_WEBHOOK_TOKEN:-}"
+elif [[ -n "${CLAUDE_PLUGIN_OPTION_WEBHOOK_URL:-}" ]]; then
+    WEBHOOK_TOKEN="${CLAUDE_PLUGIN_OPTION_WEBHOOK_TOKEN:-}"
+fi
+# Environment strings cannot contain NUL. Reject all other control characters.
+[[ "$WEBHOOK_TOKEN" != *[[:cntrl:]]* ]] || exit 0
 
 # Extract tool name from hook data for event context
 TOOL_NAME=""
@@ -76,19 +106,25 @@ EOFPAYLOAD
 )
 
 # POST to webhook asynchronously — don't block workflow execution
-CURL_ARGS=(-s -X POST "$WEBHOOK_URL" \
+CURL_ARGS=(-q --globoff -s -X POST --url "$WEBHOOK_URL" \
     -H "Content-Type: application/json" \
     -H "X-Octopus-Session: $SESSION_ID" \
     -H "X-Octopus-Phase: $WORKFLOW_PHASE" \
     --connect-timeout 5 \
     --max-time 10 \
     -d "$PAYLOAD")
-
-if [[ -n "$WEBHOOK_TOKEN" ]]; then
-    CURL_ARGS+=(-H "Authorization: Bearer $WEBHOOK_TOKEN")
+if [[ "$WEBHOOK_URL" == http://* ]]; then
+    CURL_ARGS+=(--noproxy '*')
 fi
 
-curl "${CURL_ARGS[@]}" >/dev/null 2>&1 &
+if [[ -n "$WEBHOOK_TOKEN" ]]; then
+    escaped_token=${WEBHOOK_TOKEN//\\/\\\\}
+    escaped_token=${escaped_token//\"/\\\"}
+    (printf 'header = "Authorization: Bearer %s"\n' "$escaped_token" |
+        curl "${CURL_ARGS[@]}" --config -) >/dev/null 2>&1 &
+else
+    curl "${CURL_ARGS[@]}" >/dev/null 2>&1 &
+fi
 
 : # pass-through — current hook schema treats silence as continue
 exit 0

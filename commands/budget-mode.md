@@ -1,7 +1,7 @@
 ---
 command: budget-mode
 disable-model-invocation: true
-description: Switch Octopus model routing to the configured budget tier
+description: "[deprecated -> /octo:model-config cost-mode budget] Switch Octopus model routing to the configured budget tier"
 allowed-tools: Bash
 ---
 
@@ -10,7 +10,7 @@ allowed-tools: Bash
 **Your first output line MUST be:** `🐙 Octopus Cost Mode: Budget`
 
 This compatibility command selects the Budget option from
-`/octo:model-config`. It remains supported as a shortcut.
+`/octo:model-config`. It remains supported as a shortcut (scheduled for removal in v11.36.0 or later).
 
 Run this command with the Bash tool:
 

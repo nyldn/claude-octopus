@@ -84,6 +84,66 @@ else
     test_fail "missing link resolved to ${resolved:-missing}; expected $PROJECT_ROOT"
 fi
 
+test_case "an adapter-only CLAUDE_PLUGIN_ROOT preserves a working stable link"
+ADAPTER_ONLY_ROOT="$TEST_HOME/droid-adapter-cache"
+mkdir -p "$ADAPTER_ONLY_ROOT/.factory-plugin" "$ADAPTER_ONLY_ROOT/commands"
+rm -f "$TEST_HOME/.claude-octopus/plugin"
+ln -s "$NEW_ROOT" "$TEST_HOME/.claude-octopus/plugin"
+rc=0
+HOME="$TEST_HOME" CLAUDE_PLUGIN_ROOT="$ADAPTER_ONLY_ROOT" DROID_PLUGIN_ROOT="$ADAPTER_ONLY_ROOT" \
+    bash "$PROJECT_ROOT/scripts/helpers/ensure-plugin-root.sh" >/dev/null 2>&1 || rc=$?
+resolved="$(cd "$TEST_HOME/.claude-octopus/plugin" 2>/dev/null && pwd -P || true)"
+if [[ "$rc" -eq 0 && "$resolved" == "$NEW_ROOT_PHYSICAL" && -x "$TEST_HOME/.claude-octopus/plugin/scripts/orchestrate.sh" ]]; then
+    test_pass
+else
+    test_fail "adapter-only CLAUDE_PLUGIN_ROOT broke stable link: rc=$rc resolved=${resolved:-missing} expected=$NEW_ROOT_PHYSICAL"
+fi
+
+test_case "an adapter-only CLAUDE_PLUGIN_ROOT repairs a missing link from the runtime checkout"
+rm -f "$TEST_HOME/.claude-octopus/plugin"
+rc=0
+HOME="$TEST_HOME" CLAUDE_PLUGIN_ROOT="$ADAPTER_ONLY_ROOT" DROID_PLUGIN_ROOT="$ADAPTER_ONLY_ROOT" \
+    bash "$PROJECT_ROOT/scripts/helpers/ensure-plugin-root.sh" >/dev/null 2>&1 || rc=$?
+resolved="$(cd "$TEST_HOME/.claude-octopus/plugin" 2>/dev/null && pwd -P || true)"
+if [[ "$rc" -eq 0 && "$resolved" == "$PROJECT_ROOT" && -x "$TEST_HOME/.claude-octopus/plugin/scripts/orchestrate.sh" ]]; then
+    test_pass
+else
+    test_fail "adapter-only CLAUDE_PLUGIN_ROOT failed to repair missing link from runtime: rc=$rc resolved=${resolved:-missing}"
+fi
+
+# A partial checkout whose scripts/orchestrate.sh is a searchable directory
+# passes a bare -x test. Without scripts/lib/plugin-root.sh the helper must
+# fail instead of repointing a working stable link at that checkout.
+PARTIAL_ROOT="$TEST_HOME/partial-checkout"
+mkdir -p "$PARTIAL_ROOT/scripts/orchestrate.sh" "$PARTIAL_ROOT/scripts/helpers"
+cp "$PROJECT_ROOT/scripts/helpers/ensure-plugin-root.sh" "$PARTIAL_ROOT/scripts/helpers/ensure-plugin-root.sh"
+
+test_case "a partial checkout with a directory orchestrate.sh via CLAUDE_PLUGIN_ROOT fails and preserves the stable link"
+rm -f "$TEST_HOME/.claude-octopus/plugin"
+ln -s "$NEW_ROOT" "$TEST_HOME/.claude-octopus/plugin"
+rc=0
+HOME="$TEST_HOME" CLAUDE_PLUGIN_ROOT="$PARTIAL_ROOT" \
+    bash "$PARTIAL_ROOT/scripts/helpers/ensure-plugin-root.sh" >/dev/null 2>&1 || rc=$?
+resolved="$(cd "$TEST_HOME/.claude-octopus/plugin" 2>/dev/null && pwd -P || true)"
+if [[ "$rc" -ne 0 && "$resolved" == "$NEW_ROOT_PHYSICAL" && -f "$TEST_HOME/.claude-octopus/plugin/scripts/orchestrate.sh" ]]; then
+    test_pass
+else
+    test_fail "directory orchestrate.sh via CLAUDE_PLUGIN_ROOT: rc=$rc resolved=${resolved:-missing} expected non-zero and $NEW_ROOT_PHYSICAL"
+fi
+
+test_case "direct invocation from a partial checkout with a directory orchestrate.sh fails and preserves the stable link"
+rm -f "$TEST_HOME/.claude-octopus/plugin"
+ln -s "$NEW_ROOT" "$TEST_HOME/.claude-octopus/plugin"
+rc=0
+env -u CLAUDE_PLUGIN_ROOT "HOME=${TEST_HOME}" \
+    bash "$PARTIAL_ROOT/scripts/helpers/ensure-plugin-root.sh" >/dev/null 2>&1 || rc=$?
+resolved="$(cd "$TEST_HOME/.claude-octopus/plugin" 2>/dev/null && pwd -P || true)"
+if [[ "$rc" -ne 0 && "$resolved" == "$NEW_ROOT_PHYSICAL" && -f "$TEST_HOME/.claude-octopus/plugin/scripts/orchestrate.sh" ]]; then
+    test_pass
+else
+    test_fail "directory orchestrate.sh via direct invocation: rc=$rc resolved=${resolved:-missing} expected non-zero and $NEW_ROOT_PHYSICAL"
+fi
+
 test_summary
 ) </dev/null &
 group_pid=$!

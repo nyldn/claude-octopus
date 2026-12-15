@@ -1,12 +1,12 @@
 ---
-description: "[Legacy] Redirects to /octo:auto — the smart router"
+description: "[deprecated -> /octo:auto] Redirects to /octo:auto, the smart router"
 disable-model-invocation: true
 ---
 
 # /octo:octo → /octo:auto (Legacy Redirect)
 
-This v10 compatibility command delegates to `/octo:auto`. It is scheduled for
-removal in v11.
+This compatibility command delegates to `/octo:auto`. It is scheduled for
+removal in v11.36.0 or later.
 
 ## EXECUTION CONTRACT (Mandatory)
 

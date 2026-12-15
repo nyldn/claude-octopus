@@ -185,6 +185,10 @@ unit/test-post-tool-dispatch.sh	2
 unit/test-probe-result-classification.sh	2
 unit/test-public-reference-integrity.sh	2
 unit/test-release-sh-worktree-flow.sh	2
+unit/test-adapter-manifests.test.mjs	1
+unit/test-octopus-adapt.test.mjs	2
+unit/test-portable-budget.test.mjs	1
+unit/test-rule-copies.test.mjs	2
 unit/test-argument-placeholder-safety.sh	1
 unit/test-cache-hygiene.sh	1
 unit/test-codex-hook-compat.sh	1
@@ -206,3 +210,8 @@ unit/test-research-fanout-static.sh	1
 unit/test-role-mapping-production-reachability.sh	1
 unit/test-tangle-run-worktree.sh	1
 unit/test-write-intent.sh	1
+unit/test-user-config-secrets.test.mjs	2
+unit/test-user-config.test.mjs	4
+unit/test-band-state.test.mjs	1
+unit/test-claude-band.test.mjs	3
+unit/test-statusline-migrate.test.mjs	1

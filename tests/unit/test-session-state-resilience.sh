@@ -123,7 +123,7 @@ printf '{"workflow":"embrace"}\n}\n' > "$sandbox/.claude-octopus/session.json"
 state_reading_hooks=(
     session-end
     workflow-verification
-    instructions-loaded
+    post-compact
     teammate-idle-dispatch
     task-completed-transition
     pre-compact

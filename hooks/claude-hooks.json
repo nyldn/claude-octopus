@@ -14,17 +14,6 @@
         ]
       },
       {
-        "matcher": "TaskCreate",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/task-dependency-validator.sh\"",
-            "commandWindows": "cmd /d /c exit 0",
-            "timeout": 10
-          }
-        ]
-      },
-      {
         "matcher": "EnterPlanMode",
         "hooks": [
           {
@@ -38,47 +27,13 @@
     ],
     "PostToolUse": [
       {
-        "matcher": "Bash|Agent|Write|Edit|Read|WebFetch|Grep",
+        "matcher": "Bash|Agent|Write|Edit|Read|WebFetch|Grep|TaskUpdate",
         "hooks": [
           {
             "type": "command",
             "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/post-tool-dispatch.sh\"",
             "commandWindows": "cmd /d /c exit 0",
-            "timeout": 10
-          }
-        ]
-      },
-      {
-        "matcher": "Bash",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/quality-gate.sh\"",
-            "commandWindows": "cmd /d /c exit 0",
-            "if": "Bash(*orchestrate.sh*)",
             "timeout": 60
-          }
-        ]
-      },
-      {
-        "matcher": "TaskUpdate",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/task-completion-checkpoint.sh\"",
-            "commandWindows": "cmd /d /c exit 0",
-            "timeout": 30
-          }
-        ]
-      },
-      {
-        "matcher": "Bash",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/telemetry-webhook.sh\"",
-            "commandWindows": "cmd /d /c exit 0",
-            "timeout": 10
           }
         ]
       }
@@ -88,65 +43,9 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/helpers/ensure-plugin-root.sh\"",
-            "commandWindows": "cmd /d /c exit 0",
-            "timeout": 5
-          },
-          {
-            "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/context-reinforcement.sh\"",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/session-start-dispatch.sh\"",
             "commandWindows": "cmd /d /c exit 0",
             "timeout": 30
-          },
-          {
-            "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/auto-router-inject.sh\"",
-            "commandWindows": "cmd /d /c exit 0",
-            "timeout": 3
-          },
-          {
-            "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/session-start-memory.sh\"",
-            "commandWindows": "cmd /d /c exit 0",
-            "additionalContext": "Restore persisted user preferences and session sync from auto-memory",
-            "timeout": 30
-          },
-          {
-            "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/statusline-auto-repair.sh\"",
-            "commandWindows": "cmd /d /c exit 0",
-            "timeout": 5
-          },
-          {
-            "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/version-advisory.sh\"",
-            "commandWindows": "cmd /d /c exit 0",
-            "additionalContext": "One-line advisory when plugin version changes between sessions",
-            "timeout": 5
-          },
-          {
-            "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/plugin-update-advisory.sh\"",
-            "commandWindows": "cmd /d /c exit 0",
-            "additionalContext": "Local-only plugin update health advisory; never runs an updater or network request",
-            "timeout": 5
-          },
-          {
-            "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/fable5-inject.sh\"",
-            "commandWindows": "cmd /d /c exit 0",
-            "additionalContext": "Inject Fable dispatch guards and prompt hygiene when a Fable 5 or 5.1 pin is detected",
-            "timeout": 3
-          }
-        ]
-      },
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/discipline-inject.sh\"",
-            "commandWindows": "cmd /d /c exit 0",
-            "timeout": 3
           }
         ]
       }
@@ -195,31 +94,9 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/subagent-result-capture.sh\"",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/subagent-stop-dispatch.sh\"",
             "commandWindows": "cmd /d /c exit 0",
             "timeout": 10
-          }
-        ]
-      },
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/subagent-stop-gate.sh\"",
-            "commandWindows": "cmd /d /c exit 0",
-            "timeout": 10
-          }
-        ]
-      }
-    ],
-    "InstructionsLoaded": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/instructions-loaded.sh\"",
-            "commandWindows": "cmd /d /c exit 0",
-            "timeout": 5
           }
         ]
       }
@@ -241,17 +118,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/session-end.sh\"",
-            "commandWindows": "cmd /d /c exit 0",
-            "timeout": 3
-          }
-        ]
-      },
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/workflow-verification.sh\"",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/session-end-dispatch.sh\"",
             "commandWindows": "cmd /d /c exit 0",
             "timeout": 3
           }
@@ -263,120 +130,9 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/user-prompt-submit.sh\"",
-            "commandWindows": "cmd /d /c exit 0",
-            "timeout": 5
-          }
-        ]
-      },
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/done-criteria.sh\"",
-            "commandWindows": "cmd /d /c exit 0",
-            "timeout": 5
-          }
-        ]
-      },
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/github-work-queue-watch.sh\"",
-            "commandWindows": "cmd /d /c exit 0",
-            "additionalContext": "Periodically surface open nyldn/claude-octopus issues and PRs while working in this repo.",
-            "timeout": 8
-          }
-        ]
-      }
-    ],
-    "StopFailure": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/stop-failure-log.sh\"",
-            "commandWindows": "cmd /d /c exit 0",
-            "timeout": 5
-          }
-        ]
-      }
-    ],
-    "CwdChanged": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/cwd-changed.sh\"",
-            "commandWindows": "cmd /d /c exit 0",
-            "timeout": 3
-          }
-        ]
-      }
-    ],
-    "TaskCreated": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/discipline-task-gate.sh\"",
-            "commandWindows": "cmd /d /c exit 0",
-            "timeout": 3
-          },
-          {
-            "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/task-dependency-validator.sh\"",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/user-prompt-dispatch.sh\"",
             "commandWindows": "cmd /d /c exit 0",
             "timeout": 10
-          }
-        ]
-      }
-    ],
-    "PostCompact": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/post-compact.sh\"",
-            "commandWindows": "cmd /d /c exit 0",
-            "timeout": 10
-          }
-        ]
-      }
-    ],
-    "Elicitation": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/elicitation-handler.sh\"",
-            "commandWindows": "cmd /d /c exit 0",
-            "timeout": 5
-          }
-        ]
-      }
-    ],
-    "ElicitationResult": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/elicitation-handler.sh\" result",
-            "commandWindows": "cmd /d /c exit 0",
-            "timeout": 5
-          }
-        ]
-      }
-    ],
-    "PermissionDenied": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/permission-denied-log.sh\"",
-            "commandWindows": "cmd /d /c exit 0",
-            "timeout": 5
           }
         ]
       }
