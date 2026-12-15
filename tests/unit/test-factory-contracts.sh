@@ -642,7 +642,7 @@ SPEC
         fi
     done
 
-    for scorecard_case in complete missing malformed partial out-of-range invalid-verdict wrong-target multiple; do
+    for scorecard_case in complete missing malformed partial out-of-range invalid-verdict wrong-target mismatched-composite multiple; do
         test_case "Factory report publication checks a $scorecard_case scorecard"
         if (
             run_dir="$TEST_TMP_DIR/scorecard-$scorecard_case"
@@ -657,6 +657,7 @@ SPEC
                 out-of-range) jq '.quality = 1.5' <<< "$valid_scorecard" > "$scores" ;;
                 invalid-verdict) jq '.verdict = "UNKNOWN"' <<< "$valid_scorecard" > "$scores" ;;
                 wrong-target) jq '.satisfaction_target = 0.5' <<< "$valid_scorecard" > "$scores" ;;
+                mismatched-composite) jq '.behavior_coverage = 0.5' <<< "$valid_scorecard" > "$scores" ;;
                 multiple) printf '%s\n%s\n' "$valid_scorecard" '{}' > "$scores" ;;
             esac
             if [[ "$scorecard_case" == complete ]]; then

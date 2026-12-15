@@ -1214,9 +1214,10 @@ archived, Factory stops before dispatching a retry and preserves the previous
 attempt's score.
 
 Factory checks the saved scorecard against the current run's target, holdout
-score, composite score, and verdict. It requires a valid scorecard and the
-current session record before writing the final report. If the report was saved
-and recording completion fails, the report stays in the run folder.
+score, composite score, and verdict. The weighted breakdown must also agree
+with the composite score. Before writing the final report, Factory requires
+a valid scorecard and the current session record. If recording completion
+fails after the report is saved, the report stays in the run folder.
 
 The final report also requires the saved holdout scenarios to match the
 scenarios used for evaluation. A missing or changed file leaves the run
