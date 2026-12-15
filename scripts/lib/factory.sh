@@ -100,7 +100,7 @@ ${line}"
 
     # Reject repeated cases before a visible copy can invalidate a blind check.
     local -a scenario_keys=()
-    local scenario_pos=0 earlier key title
+    local scenario_pos=0 earlier key title body
     local scaffold='^[[:space:]]*</?external-cli-output([[:space:]][^>]*)?>[[:space:]]*$|^## Additional Scenarios \(Cross-Provider\)$'
     local scenario_block
     for scenario_block in "${scenario_blocks[@]}"; do
@@ -109,13 +109,17 @@ ${line}"
             log ERROR "Factory scenario has no body content; split is incomplete"
             return 1
         fi
-        # Ignore provider numbering and whitespace around the title only.
+        # Ignore provider numbering and blank lines before the first body line.
         title=${key%%$'\n'*}
         [[ "$title" =~ $scenario_heading ]] || return 1
         title=${title#"${BASH_REMATCH[0]}"}
         title=${title%"${title##*[![:space:]]}"}
-        key="$title"$'\n'"${key#*$'\n'}"
-        key=${key%"${key##*[![:space:]]}"}
+        body=${key#*$'\n'}
+        while [[ "$body" == *$'\n'* && "${body%%$'\n'*}" != *[![:blank:]]* ]]; do
+            body=${body#*$'\n'}
+        done
+        body=${body%"${body##*[![:space:]]}"}
+        key="$title"$'\n'"$body"
         for (( earlier=0; earlier<scenario_pos; earlier++ )); do
             if [ "$key" = "${scenario_keys[earlier]}" ]; then
                 log ERROR "Factory scenario repeats an earlier case; review $scenarios_file and generate distinct cases"

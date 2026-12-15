@@ -1441,10 +1441,10 @@ PYPRODUCTION
     ); then test_pass; else test_fail "$production_case lost scenario identity or evaluator input"; fi
 done
 
-for title_format in same extra-space spaced-separator; do
-    test_case "Factory stops before implementation when generated cases repeat ($title_format)"
+for case_format in same extra-space spaced-separator blank-before-body; do
+    test_case "Factory stops before implementation when generated cases repeat ($case_format)"
     if (
-        mkdir -p "$TEST_TMP_DIR/duplicate-generated-case-$title_format" && cd "$TEST_TMP_DIR/duplicate-generated-case-$title_format" || exit 1
+        mkdir -p "$TEST_TMP_DIR/duplicate-generated-case-$case_format" && cd "$TEST_TMP_DIR/duplicate-generated-case-$case_format" || exit 1
         printf '## Purpose\nRecord an audit log.\n## Behaviors\nStore the event.\n' > spec.md
         _BOX_TOP='' _BOX_MID='' _BOX_BOT='' MAGENTA='' CYAN=''
         OCTOPUS_FACTORY_SATISFACTION_TARGET=''
@@ -1456,10 +1456,11 @@ for title_format in same extra-space spaced-separator; do
                     printf '### Scenario 2: Reject an invalid event\nGiven invalid input, reject it.\n'
                     ;;
                 agy:qa-engineer)
-                    case "$title_format" in
+                    case "$case_format" in
                         same) printf '### Scenario 7: Store an event\n' ;;
                         extra-space) printf '### Scenario 7:  Store an event\n' ;;
                         spaced-separator) printf '### Scenario 7 :\tStore an event  \n' ;;
+                        blank-before-body) printf '### Scenario 7: Store an event\n\n \t\n' ;;
                     esac
                     printf 'Given a valid event, persist it.\n'
                     ;;
