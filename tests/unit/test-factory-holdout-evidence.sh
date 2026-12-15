@@ -1966,7 +1966,7 @@ for maturity_case in "${maturity_cases[@]}"; do
             saved_specs=(.octo/factory/*/spec.md)
             [[ ! -e provider-called && ! -e "${saved_specs[0]%/*}/session.json" ]] &&
                 cmp -s spec.md "${saved_specs[0]}" &&
-                grep -Fq 'Could not assess Factory specification maturity' output
+                grep -Fxq "ERROR Could not assess Factory specification maturity: ${saved_specs[0]}" output
         else
             [[ ! -e provider-called ]] && grep -Fq 'Spec maturity too low: Skeleton (1/6 sections)' output
         fi
