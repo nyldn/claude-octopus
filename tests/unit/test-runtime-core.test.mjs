@@ -1025,6 +1025,38 @@ test('Windows staging cleanup errors retain the working launcher and junction', 
   assert.ok(fs.existsSync(path.join(dir,'.claude-octopus/install-state.json')));
 });
 
+test('Windows repair reports staging cleanup errors after rolling back a failed launcher publish', {skip: !test.mock?.method}, t => {
+  const {dir,stable,launcher,env} = windowsFixture(t);
+  const old = path.join(dir,'old');
+  fs.mkdirSync(old);
+  fs.symlinkSync(old,stable,'junction');
+  fs.writeFileSync(launcher,windowsShim('old'));
+  const rename = fs.renameSync;
+  t.mock.method(fs,'renameSync',(src,dst) => {
+    if (dst === launcher) throw Object.assign(Error('launcher busy'),{code:'EPERM'});
+    return rename(src,dst);
+  });
+  const rmdir = fs.rmdirSync;
+  let denied = false;
+  t.mock.method(fs,'rmdirSync',(target,options) => {
+    if (!denied && typeof target === 'string' && path.basename(target).startsWith('.octo-cmd.')) {
+      denied = true;
+      throw Object.assign(Error('staging directory busy'),{code:'EPERM'});
+    }
+    return rmdir(target,options);
+  });
+  const log = t.mock.method(console,'log',() => {});
+  assert.equal(repair(['--apply','--json'],env,'win32'),1);
+  const report = JSON.parse(log.mock.calls.at(-1).arguments[0]);
+  assert.equal(report.result,'failed');
+  assert.equal(report.cleanup_paths.length,1);
+  assert.match(path.basename(report.cleanup_paths[0]),/^\.octo-cmd\./);
+  assert.ok(fs.existsSync(report.cleanup_paths[0]));
+  assert.equal(fs.realpathSync.native(stable),old);
+  assert.equal(fs.readFileSync(launcher,'utf8'),windowsShim('old'));
+  assert.equal(fs.existsSync(path.join(dir,'.claude-octopus/install-state.json')),false);
+});
+
 test('Windows repair preserves an edit made to the launcher during junction publication', {skip: !test.mock?.method}, t => {
   const {dir,stable,launcher,env} = windowsFixture(t);
   const old = path.join(dir,'old');
@@ -1083,6 +1115,32 @@ test('Windows repair restores the previous junction if launcher publication fail
   const failedRollback = JSON.parse(log.mock.calls.at(-1).arguments[0]);
   assert.equal(failedRollback.result,'failed');
   assert.equal(fs.realpathSync.native(failedRollback.recovery_path),old);
+  assert.equal(fs.existsSync(path.join(dir,'.claude-octopus/install-state.json')),false);
+});
+
+test('Windows rollback preserves a successor junction captured during the rollback move', {skip: !test.mock?.method}, t => {
+  const {dir,stable,launcher,env} = windowsFixture(t);
+  const old = path.join(dir,'old');
+  const successor = path.join(dir,'successor');
+  fs.mkdirSync(old);
+  fs.mkdirSync(successor);
+  fs.symlinkSync(old,stable,'junction');
+  fs.writeFileSync(launcher,windowsShim('old'));
+  const rename = fs.renameSync;
+  t.mock.method(fs,'renameSync',(src,dst) => {
+    if (dst === launcher) throw Object.assign(Error('launcher busy'),{code:'EPERM'});
+    if (src === stable && path.basename(dst) === 'link') {
+      rename(stable,path.join(dir,'displaced'));
+      fs.symlinkSync(successor,stable,'junction');
+    }
+    return rename(src,dst);
+  });
+  const log = t.mock.method(console,'log',() => {});
+  assert.equal(repair(['--apply','--json'],env,'win32'),1);
+  const report = JSON.parse(log.mock.calls.at(-1).arguments[0]);
+  assert.equal(report.result,'failed');
+  assert.equal(fs.realpathSync.native(report.recovery_path),old);
+  assert.equal(fs.realpathSync.native(stable),successor);
   assert.equal(fs.existsSync(path.join(dir,'.claude-octopus/install-state.json')),false);
 });
 

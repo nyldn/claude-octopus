@@ -215,8 +215,8 @@ function removeRepairStage(directory, entries, cleanupPaths) {
   }
 }
 
-/** @param {string} root @param {string} stable @param {string} [platform] */
-export function ensureStablePluginRoot(root, stable, platform = process.platform) {
+/** @param {string} root @param {string} stable @param {string} [platform] @param {string[]} [cleanupPaths] */
+export function ensureStablePluginRoot(root, stable, platform = process.platform, cleanupPaths = []) {
   const target = canonicalRealpath(root);
   if (!isValidPluginRoot(target, platform)) throw Error('Invalid plugin target');
   if (platform === 'win32') {
@@ -229,8 +229,6 @@ export function ensureStablePluginRoot(root, stable, platform = process.platform
   const realParent = fs.realpathSync.native(parent);
   const stablePath = path.join(realParent, path.basename(stable));
   const publishShim = platform === 'win32' ? prepareWindowsShim(stablePath).publish : undefined;
-  /** @type {string[]} */
-  const cleanupPaths = [];
   let currentTarget = '';
   try { currentTarget = fs.realpathSync.native(stablePath); } catch {}
   if (target === currentTarget) {
@@ -266,12 +264,24 @@ export function ensureStablePluginRoot(root, stable, platform = process.platform
       published = true;
       publishShim?.(cleanupPaths);
     } catch (error) {
+      let recoveryPath = moved ? previous : '';
       try {
         if (published) {
           const entry = fs.lstatSync(stablePath,{bigint:true,throwIfNoEntry:false});
           if (entry) {
             if (!entry.isSymbolicLink() || !sameEntry(entry,publishedLink)) throw Error('Stable junction changed');
             fs.renameSync(stablePath,link);
+            // The path can change between the identity check and the move.
+            // Preserve a successor junction rather than treating it as ours.
+            recoveryPath = link;
+            const captured = fs.lstatSync(link,{bigint:true,throwIfNoEntry:false});
+            if (!captured?.isSymbolicLink() || !sameEntry(captured,publishedLink)) {
+              if (fs.lstatSync(stablePath,{throwIfNoEntry:false})) throw Error('Stable path was replaced during rollback');
+              fs.renameSync(link,stablePath);
+              recoveryPath = moved ? previous : '';
+              throw Error('Preserved a different stable path entry during rollback');
+            }
+            recoveryPath = moved ? previous : '';
           }
         }
         if (moved) {
@@ -279,9 +289,9 @@ export function ensureStablePluginRoot(root, stable, platform = process.platform
           fs.renameSync(previous,stablePath);
         }
       } catch (rollbackError) {
-        if (!moved) throw rollbackError;
+        if (!recoveryPath) throw rollbackError;
         keepBackup = true;
-        throw Object.assign(Error('Restore the previous stable path entry from ' + previous), {recoveryPath:previous});
+        throw Object.assign(Error('Repair backup retained at ' + recoveryPath), {recoveryPath});
       }
       throw error;
     }
@@ -314,12 +324,12 @@ export function repair(args, env = process.env, platform = process.platform) {
   ]);
   const action = actions.get(status) || 'none';
   let recovery_path;
-  let cleanup_paths;
+  /** @type {string[]} */
+  const cleanupPaths = [];
   let result = status.startsWith('invalid') ? 'blocked' : 'ready';
   if (mode === 'apply' && result === 'ready') {
     try {
-      const leftovers = ensureStablePluginRoot(plugin_root, stable_root, platform);
-      if (leftovers.length) cleanup_paths = leftovers;
+      ensureStablePluginRoot(plugin_root, stable_root, platform, cleanupPaths);
       status = stableStatus(plugin_root,stable_root,host,platform);
       if (!['ok','shim'].includes(status)) result = 'failed';
       else {
@@ -332,10 +342,11 @@ export function repair(args, env = process.env, platform = process.platform) {
       if (error instanceof Error && 'recoveryPath' in error) recovery_path = error.recoveryPath;
     }
   }
+  const cleanup_paths = cleanupPaths.length ? cleanupPaths : undefined;
   if (args.includes('--json')) console.log(JSON.stringify({schema:1,mode,plugin_root,stable_root,status,action,result,recovery_path,cleanup_paths}));
   else console.log(`Claude Octopus repair (${mode})\n  plugin root: ${plugin_root}\n  stable root: ${stable_root}\n  status: ${status}\n  action: ${action}\n  result: ${result}`);
   if (!args.includes('--json')) {
-    if (recovery_path) console.error('Restore the previous stable path entry from ' + recovery_path);
+    if (recovery_path) console.error('Repair backup retained at ' + recovery_path);
     if (cleanup_paths) console.error('Repair staging could not be removed: ' + cleanup_paths.join(', '));
   }
   return result === 'ready' ? 0 : 1;
