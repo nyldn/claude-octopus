@@ -1219,6 +1219,10 @@ with the composite score. Before writing the final report, Factory requires
 a valid scorecard and the current session record. If recording completion
 fails after the report is saved, the report stays in the run folder.
 
+The final report also requires the saved holdout scenarios to match the
+scenarios used for evaluation. A missing or changed file leaves the run
+incomplete and its existing evidence available for inspection.
+
 **Cost:** ~20–30 agent calls (~$0.50–2.00). Requires confirmation before starting.
 
 **Requires:** A spec file (create one with `/octo:spec`). Works in Claude-only mode if external providers unavailable.
