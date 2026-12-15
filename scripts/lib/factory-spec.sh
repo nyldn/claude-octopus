@@ -759,7 +759,7 @@ generate_factory_report() {
     fi
 
     local implementation_step='**Embrace Workflow** — Full 4-phase implementation (discover → define → develop → deliver)'
-    if [[ "${7:-}" == --supervised ]]; then
+    if [[ "${8:-}" == --supervised ]]; then
         implementation_step='**External implementation** — Evaluated the checkout supplied by the supervisor'
     fi
     local report_tmp

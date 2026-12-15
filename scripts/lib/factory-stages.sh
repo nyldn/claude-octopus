@@ -92,7 +92,8 @@ factory_stage() (
         score=$(run_holdout_tests "$out" "$holdout" "$snapshot" "$context") || return 1
         python3 -I "$helper" check "$out" "$digest" "$context" || return 1
         result=$(score_satisfaction "$out" "$target" "$score" "$snapshot" "$context") || return 1
-        generate_factory_report "$out" "$target" "${result%%|*}" "${result#*|}" "$score" "$snapshot" --supervised || return 1
+        generate_factory_report "$out" "$target" "${result%%|*}" "${result#*|}" \
+            "$score" "$snapshot" "$holdout" --supervised || return 1
         python3 -I "$helper" finish "$out" "$digest" "$context" || return 1
     fi
     printf 'FACTORY_RUN_DIR=%s\n' "$out"
