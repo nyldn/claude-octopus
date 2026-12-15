@@ -98,13 +98,29 @@ ${line}"
         return 1
     fi
 
-    # Every case must contain test content before either partition is used.
+    # Reject repeated cases before a visible copy can invalidate a blind check.
+    local -a scenario_keys=()
+    local scenario_pos=0 earlier key
+    local scaffold='^[[:space:]]*</?external-cli-output([[:space:]][^>]*)?>[[:space:]]*$|^## Additional Scenarios \(Cross-Provider\)$'
     local scenario_block
     for scenario_block in "${scenario_blocks[@]}"; do
-        if ! printf '%s\n' "$scenario_block" | grep -Ev '^[[:space:]]*</?external-cli-output([[:space:]][^>]*)?>[[:space:]]*$' | grep -Ec '^[[:space:]]*[^#[:space:]]' >/dev/null; then
+        if ! key=$(grep -Ev "$scaffold" <<< "$scenario_block") ||
+           ! grep -Eq '^[[:space:]]*[^#[:space:]]' <<< "$key"; then
             log ERROR "Factory scenario has no body content; split is incomplete"
             return 1
         fi
+        # Providers can give the same title and body different scenario numbers.
+        [[ "$key" =~ $scenario_heading ]] || return 1
+        key=${key#"${BASH_REMATCH[0]}"}
+        key=${key%"${key##*[![:space:]]}"}
+        for (( earlier=0; earlier<scenario_pos; earlier++ )); do
+            if [ "$key" = "${scenario_keys[earlier]}" ]; then
+                log ERROR "Factory scenario repeats an earlier case; review $scenarios_file and generate distinct cases"
+                return 1
+            fi
+        done
+        scenario_keys[scenario_pos]=$key
+        scenario_pos=$((scenario_pos + 1))
     done
 
     # Round the requested ratio while keeping at least one scenario in each partition.

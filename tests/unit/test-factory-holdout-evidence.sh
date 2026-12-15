@@ -1367,6 +1367,46 @@ PYPRODUCTION
     ); then test_pass; else test_fail "$production_case lost scenario identity or evaluator input"; fi
 done
 
+test_case "Factory stops before implementation when generated cases repeat across providers"
+if (
+    mkdir -p "$TEST_TMP_DIR/duplicate-generated-case" && cd "$TEST_TMP_DIR/duplicate-generated-case" || exit 1
+    printf '## Purpose\nRecord an audit log.\n## Behaviors\nStore the event.\n' > spec.md
+    _BOX_TOP='' _BOX_MID='' _BOX_BOT='' MAGENTA='' CYAN=''
+    OCTOPUS_FACTORY_SATISFACTION_TARGET=''
+    score_nlspec_quality() { printf '100|PASS\n'; }
+    run_agent_sync() {
+        case "$1:$4" in
+            codex:qa-engineer)
+                printf '### Scenario 1: Store an event\nGiven a valid event, persist it.\n\n'
+                printf '### Scenario 2: Reject an invalid event\nGiven invalid input, reject it.\n'
+                ;;
+            agy:qa-engineer)
+                printf '### Scenario 7: Store an event\nGiven a valid event, persist it.\n'
+                ;;
+            *) return 42 ;;
+        esac
+    }
+    embrace_full_workflow() { touch implemented; return 42; }
+    status=0
+    factory_run spec.md 0.60 0 true > output 2>&1 || status=$?
+    runs=(.octo/factory/factory-*)
+    [[ "$status" == 1 && ! -e implemented && ${#runs[@]} == 1 &&
+       ! -e "${runs[0]}/scenarios-visible.md" && ! -e "${runs[0]}/scenarios-holdout.md" ]] &&
+        [[ $(grep -c '^### Scenario [0-9]: Store an event$' "${runs[0]}/scenarios-all.md") == 2 ]] &&
+        grep -Fq 'Factory scenario repeats an earlier case' output
+); then test_pass; else test_fail 'Factory split repeated cases into blind evidence'; fi
+
+test_case "Factory can split cases with the same title and distinct test bodies"
+if (
+    run_dir="$TEST_TMP_DIR/shared-case-title"
+    mkdir -p "$run_dir" || exit 1
+    printf '### Scenario 1: Store an event\nGiven a valid event, persist it.\n\n### Scenario 2: Store an event\nGiven invalid input, reject it.\n' \
+        > "$run_dir/scenarios-all.md" || exit 1
+    split_holdout_scenarios "$run_dir/scenarios-all.md" "$run_dir" 0.50 &&
+        grep -Fxq 'Given a valid event, persist it.' "$run_dir/scenarios-visible.md" &&
+        grep -Fxq 'Given invalid input, reject it.' "$run_dir/scenarios-holdout.md"
+); then test_pass; else test_fail 'Factory rejected distinct cases with a shared title'; fi
+
 test_case "scenario generator fails without output when evidence cannot be saved"
 if (
     source "$PROJECT_ROOT/scripts/lib/factory-spec.sh"
@@ -1925,7 +1965,11 @@ if (
                 ;;
             qa-engineer)
                 printf '%s\n' "$2" >> scenario-prompts
-                printf '### Scenario 1: first\nGiven first input\n### Scenario 2: second\nGiven second input\n'
+                case "$1" in
+                    codex) printf '### Scenario 1: first\nGiven first input\n### Scenario 2: second\nGiven second input\n' ;;
+                    agy) printf '### Scenario 1: third\nGiven third input\n' ;;
+                    *) return 42 ;;
+                esac
                 ;;
             qa-reviewer) printf 'Score: 1\n' ;;
             evaluator)
