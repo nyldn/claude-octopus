@@ -683,22 +683,6 @@ for (const side of ['source', 'destination']) {
   });
 }
 
-test('failed post-repair verification leaves no install receipt', {skip: !test.mock?.method}, t => {
-  const dir = fs.realpathSync(fixture(t));
-  const stable = path.join(dir,'plugin');
-  const symlink = fs.symlinkSync;
-  t.mock.method(fs,'symlinkSync',(src,dst,type) => {
-    symlink(src,dst,type);
-    if (dst === stable) fs.unlinkSync(dst);
-  });
-  const log = t.mock.method(console,'log',() => {});
-  assert.equal(repair(['--apply','--json'],{HOME:dir,OCTOPUS_HOST:'claude',OCTOPUS_STABLE_PLUGIN_ROOT:stable}),1);
-  const report = JSON.parse(log.mock.calls[0].arguments[0]);
-  assert.equal(report.result,'failed');
-  assert.equal(report.status,'missing');
-  assert.equal(fs.existsSync(path.join(dir,'.claude-octopus/install-state.json')),false);
-});
-
 const cli = path.join(installedRoot,'runtime/cli.mjs');
 function runCli(env,...args) {
   return spawnSync(process.execPath,[cli,...args],{encoding:'utf8',env:{PATH:process.env.PATH,...env}});
@@ -921,23 +905,6 @@ test('POSIX repair preserves a file created at a missing stable path', {skip: pr
   assert.equal(fs.existsSync(path.join(dir,'.claude-octopus/install-state.json')),false);
 });
 
-test('repair refreshes profile fields after stable root publication', {skip: !test.mock?.method}, t => {
-  const dir = fs.realpathSync(fixture(t));
-  const stable = path.join(dir,'plugin');
-  fs.mkdirSync(path.join(dir,'.claude-octopus'));
-  const symlink = fs.symlinkSync;
-  t.mock.method(fs,'symlinkSync',(src,dst,type) => {
-    symlink(src,dst,type);
-    if (dst === stable) fs.writeFileSync(path.join(dir,'.claude-octopus/user-config.json'),'{"context_profile":"full"}');
-  });
-  t.mock.method(console,'log',() => {});
-  const env = {HOME:dir,OCTOPUS_HOST:'claude',OCTOPUS_STABLE_PLUGIN_ROOT:stable};
-  assert.equal(repair(['--apply','--json'],env),0);
-  const reported = JSON.parse(runCli(env,'install-state','show').stdout);
-  assert.equal(reported.recorded.context_profile,'full');
-  assert.equal(reported.current,true);
-});
-
 test('a POSIX writer never replaces the persistent flock or trusts a profile override', t => {
   const dir = fixture(t);
   const env = {HOME:dir};
@@ -992,7 +959,7 @@ test('Linux profile mirror uses the original CLAUDE_CONFIG_DIR bytes', {skip:pro
   assert.equal(JSON.parse(run.stdout).expected.hook_profile,'full');
 });
 
-function windowsFixture(t) {
+function repairFixture(t) {
   const dir = fs.realpathSync(fixture(t));
   const root = pluginFixture(dir);
   fs.cpSync(path.join(installedRoot,'runtime'),path.join(root,'runtime'),{recursive:true});
@@ -1002,8 +969,50 @@ function windowsFixture(t) {
   return {dir,root,stable,launcher,env};
 }
 
+function afterStableRootPublication(t, stable, platform, callback) {
+  if (platform === 'win32') {
+    const rename = fs.renameSync;
+    t.mock.method(fs,'renameSync',(src,dst) => {
+      rename(src,dst);
+      if (dst === stable) callback();
+    });
+  } else {
+    const symlink = fs.symlinkSync;
+    t.mock.method(fs,'symlinkSync',(src,dst,type) => {
+      symlink(src,dst,type);
+      if (dst === stable) callback();
+    });
+  }
+}
+
+for (const platform of new Set([process.platform,'win32'])) {
+  test(`${platform}: failed post-repair verification leaves no install receipt`, {skip: !test.mock?.method}, t => {
+    const {dir,stable,env} = repairFixture(t);
+    afterStableRootPublication(t, stable, platform, () => fs.unlinkSync(stable));
+    const log = t.mock.method(console,'log',() => {});
+    assert.equal(repair(['--apply','--json'],env,platform),1);
+    const report = JSON.parse(log.mock.calls[0].arguments[0]);
+    assert.equal(report.result,'failed');
+    assert.equal(report.status,'missing');
+    assert.equal(fs.existsSync(path.join(dir,'.claude-octopus/install-state.json')),false);
+  });
+
+  test(`${platform}: repair refreshes profile fields after stable root publication`, {skip: !test.mock?.method}, t => {
+    const {dir,stable,env} = repairFixture(t);
+    fs.mkdirSync(path.join(dir,'.claude-octopus'));
+    afterStableRootPublication(t, stable, platform, () => {
+      fs.writeFileSync(path.join(dir,'.claude-octopus/user-config.json'),'{"context_profile":"full"}');
+    });
+    t.mock.method(console,'log',() => {});
+    assert.equal(repair(['--apply','--json'],env,platform),0);
+    const reported = JSON.parse(runCli(env,'install-state','show').stdout);
+    assert.equal(reported.recorded.context_profile,'full');
+    assert.equal(reported.current,true);
+  });
+}
+
 test('Windows repair preserves a real directory moved in place of the previous junction', {skip: !test.mock?.method}, t => {
-  const {dir,stable,launcher,env} = windowsFixture(t);
+  const {dir,stable,launcher,env} = repairFixture(t);
   const old = path.join(dir,'old');
   fs.mkdirSync(old);
   fs.symlinkSync(old,stable,'junction');
@@ -1026,7 +1035,7 @@ test('Windows repair preserves a real directory moved in place of the previous j
 });
 
 test('Windows staging cleanup errors retain the working launcher and junction', {skip: !test.mock?.method}, t => {
-  const {dir,root,stable,launcher,env} = windowsFixture(t);
+  const {dir,root,stable,launcher,env} = repairFixture(t);
   const rmdir = fs.rmdirSync;
   let denied = false;
   t.mock.method(fs,'rmdirSync',(target,options) => {
@@ -1048,7 +1057,7 @@ test('Windows staging cleanup errors retain the working launcher and junction', 
 });
 
 test('Windows repair reports staging cleanup errors after rolling back a failed launcher publish', {skip: !test.mock?.method}, t => {
-  const {dir,stable,launcher,env} = windowsFixture(t);
+  const {dir,stable,launcher,env} = repairFixture(t);
   const old = path.join(dir,'old');
   fs.mkdirSync(old);
   fs.symlinkSync(old,stable,'junction');
@@ -1080,7 +1089,7 @@ test('Windows repair reports staging cleanup errors after rolling back a failed 
 });
 
 test('Windows repair preserves an edit made to the launcher during junction publication', {skip: !test.mock?.method}, t => {
-  const {dir,stable,launcher,env} = windowsFixture(t);
+  const {dir,stable,launcher,env} = repairFixture(t);
   const old = path.join(dir,'old');
   fs.mkdirSync(old);
   fs.symlinkSync(old,stable,'junction');
@@ -1100,7 +1109,7 @@ test('Windows repair preserves an edit made to the launcher during junction publ
 });
 
 test('Windows repair blocks a checkout missing a required CLI import', {skip: !test.mock?.method}, t => {
-  const {dir,root,stable,launcher,env} = windowsFixture(t);
+  const {dir,root,stable,launcher,env} = repairFixture(t);
   fs.unlinkSync(path.join(root,'runtime/config.mjs'));
   const log = t.mock.method(console,'log',() => {});
   assert.equal(repair(['--apply','--json'],env,'win32'),1);
@@ -1111,7 +1120,7 @@ test('Windows repair blocks a checkout missing a required CLI import', {skip: !t
 });
 
 test('Windows repair rejects an optional band module path that is a directory', {skip: !test.mock?.method}, t => {
-  const {dir,root,stable,launcher,env} = windowsFixture(t);
+  const {dir,root,stable,launcher,env} = repairFixture(t);
   const bandModule = path.join(root,'scripts/band-state.mjs');
   fs.mkdirSync(bandModule);
   const log = t.mock.method(console,'log',() => {});
@@ -1131,7 +1140,7 @@ test('Windows repair rejects an optional band module path that is a directory', 
 });
 
 test('Windows repair restores the previous junction if launcher publication fails', {skip: !test.mock?.method}, t => {
-  const {dir,stable,launcher,env} = windowsFixture(t);
+  const {dir,stable,launcher,env} = repairFixture(t);
   const old = path.join(dir,'old');
   fs.mkdirSync(old);
   fs.symlinkSync(old,stable,'junction');
@@ -1161,7 +1170,7 @@ test('Windows repair restores the previous junction if launcher publication fail
 });
 
 test('Windows rollback preserves a successor junction captured during the rollback move', {skip: !test.mock?.method}, t => {
-  const {dir,stable,launcher,env} = windowsFixture(t);
+  const {dir,stable,launcher,env} = repairFixture(t);
   const old = path.join(dir,'old');
   const successor = path.join(dir,'successor');
   fs.mkdirSync(old);
@@ -1187,7 +1196,7 @@ test('Windows rollback preserves a successor junction captured during the rollba
 });
 
 test('Windows diagnostics check the launcher independently of the junction', {skip: !test.mock?.method}, t => {
-  const {dir,root,stable,launcher,env} = windowsFixture(t);
+  const {dir,root,stable,launcher,env} = repairFixture(t);
   const log = t.mock.method(console,'log',() => {});
   function report(mode, expected) {
     assert.equal(repair([mode,'--json'],env,'win32'),expected);
@@ -1211,7 +1220,7 @@ test('Windows diagnostics check the launcher independently of the junction', {sk
 });
 
 test('failed junction rollback retains and reports the previous junction', {skip: !test.mock?.method}, t => {
-  const {dir,stable,env} = windowsFixture(t);
+  const {dir,stable,env} = repairFixture(t);
   const old = path.join(dir,'old');
   fs.mkdirSync(old);
   fs.symlinkSync(old,stable,'junction');
