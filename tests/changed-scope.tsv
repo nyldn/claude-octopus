@@ -43,7 +43,7 @@ scripts/profile.sh	tests/unit/test-install-readiness.sh
 hooks/context-reinforcement.sh	tests/unit/test-install-readiness.sh tests/unit/test-explicit-activation.sh tests/unit/test-hook-golden-parity.test.mjs
 hooks/post-tool-dispatch.sh	tests/unit/test-install-readiness.sh tests/unit/test-post-tool-dispatch.sh tests/unit/test-hook-golden-parity.test.mjs tests/unit/test-user-config.test.mjs
 hooks/session-start-memory.sh	tests/unit/test-install-readiness.sh tests/unit/test-setup-first-success.sh tests/unit/test-hook-golden-parity.test.mjs tests/unit/test-user-config.test.mjs
-bin/octopus	tests/unit/test-command-discovery.sh tests/unit/test-install-readiness.sh tests/smoke/test-packaging-integrity.sh tests/unit/test-octopus-adapt.test.mjs tests/unit/test-band-state.test.mjs
+bin/octopus	tests/unit/test-command-discovery.sh tests/unit/test-install-readiness.sh tests/smoke/test-packaging-integrity.sh tests/unit/test-octopus-adapt.test.mjs tests/unit/test-band-state.test.mjs tests/unit/test-statusline-migrate.test.mjs
 scripts/helpers/check-providers.sh	tests/unit/test-provider-readiness-contract.sh tests/unit/test-provider-auth-validity.sh tests/unit/test-provider-availability-parity.sh tests/unit/test-agy-provider.sh tests/unit/test-provider-registry.sh
 scripts/helpers/audit-provider-contracts.sh	tests/unit/test-provider-registry.sh
 scripts/helpers/preflight.sh	tests/unit/test-provider-readiness-contract.sh tests/smoke/test-preflight-json.sh tests/unit/test-agy-provider.sh
@@ -70,6 +70,10 @@ hooks/codex-exec-guard.sh	tests/unit/test-codex-exec-guard.sh tests/unit/test-ho
 hooks/post-compact.sh	tests/unit/test-post-compact-snapshot-shapes.sh tests/unit/test-execution-mechanism.sh tests/unit/test-cc-host-sync-contracts.sh tests/unit/test-hook-golden-parity.test.mjs
 hooks/claude-hooks.json	tests/unit/test-codex-hook-compat.sh tests/unit/test-codex-manifest.sh tests/unit/test-explicit-activation.sh tests/unit/test-docs-sync.sh tests/unit/test-hook-err-traps.sh tests/unit/test-install-readiness.sh tests/unit/test-cc-host-sync-contracts.sh tests/unit/test-post-tool-dispatch.sh tests/unit/test-claude-native-integrations.sh tests/unit/test-native-windows-hook-inert.sh tests/smoke/test-safety-hooks.sh tests/smoke/test-packaging-integrity.sh tests/integration/test-plugin-expert-review.sh tests/unit/test-host-manifests.test.mjs tests/unit/test-hook-golden-parity.test.mjs
 hooks/hooks.json	tests/unit/test-host-manifests.test.mjs
+hooks/claude-band.json	tests/unit/test-claude-band.test.mjs tests/unit/test-host-manifests.test.mjs tests/smoke/test-packaging-integrity.sh
+hooks/band/*	tests/unit/test-claude-band.test.mjs tests/unit/test-host-manifests.test.mjs tests/smoke/test-packaging-integrity.sh
+tests/fixtures/claude-band/*	tests/unit/test-claude-band.test.mjs
+hooks/statusline-auto-repair.sh	tests/unit/test-statusline-migrate.test.mjs tests/unit/test-explicit-activation.sh
 hooks/*	@full
 
 AGENTS.md	tests/unit/test-cc-host-sync-contracts.sh tests/integration/test-native-first-docs.sh
@@ -135,7 +139,7 @@ tests/helpers/parallel-suite-runner.py	@full
 tests/helpers/fixture-isolation.sh	tests/unit/test-runner-parallel.sh
 Makefile	@full
 .github/workflows/*	@full
-.claude-plugin/*	tests/smoke/test-packaging-integrity.sh tests/unit/test-readme-release-sync.sh tests/unit/test-host-manifests.test.mjs tests/unit/test-host-install-boundaries.test.mjs tests/unit/test-adapter-manifests.test.mjs
+.claude-plugin/*	tests/unit/test-claude-band.test.mjs tests/smoke/test-packaging-integrity.sh tests/unit/test-readme-release-sync.sh tests/unit/test-host-manifests.test.mjs tests/unit/test-host-install-boundaries.test.mjs tests/unit/test-adapter-manifests.test.mjs
 .codex-plugin/*	tests/smoke/test-packaging-integrity.sh tests/unit/test-readme-release-sync.sh tests/unit/test-host-manifests.test.mjs tests/unit/test-host-install-boundaries.test.mjs tests/unit/test-adapter-manifests.test.mjs
 .cursor-plugin/*	tests/smoke/test-packaging-integrity.sh tests/unit/test-readme-release-sync.sh tests/unit/test-argument-placeholder-safety.sh tests/unit/test-host-shell-bash-blocks.sh tests/unit/test-host-manifests.test.mjs tests/unit/test-host-install-boundaries.test.mjs tests/unit/test-adapter-manifests.test.mjs
 .factory-plugin/*	tests/smoke/test-packaging-integrity.sh tests/unit/test-readme-release-sync.sh tests/unit/test-host-manifests.test.mjs tests/unit/test-host-install-boundaries.test.mjs tests/unit/test-adapter-manifests.test.mjs
@@ -148,6 +152,9 @@ portable/OCTOPUS.md	tests/unit/test-adapter-manifests.test.mjs tests/unit/test-o
 scripts/adapt.mjs	tests/unit/test-octopus-adapt.test.mjs tests/unit/test-rule-copies.test.mjs tests/unit/test-portable-budget.test.mjs tests/smoke/test-packaging-integrity.sh
 scripts/band-state.mjs	tests/unit/test-band-state.test.mjs tests/smoke/test-packaging-integrity.sh
 schemas/band-state.schema.json	tests/unit/test-band-state.test.mjs tests/smoke/test-packaging-integrity.sh
+scripts/statusline-migrate.mjs	tests/unit/test-statusline-migrate.test.mjs tests/smoke/test-packaging-integrity.sh
+hooks/statusline-resolver.sh	tests/unit/test-statusline-migrate.test.mjs tests/smoke/test-packaging-integrity.sh
+scripts/install-deps.sh	tests/unit/test-statusline-migrate.test.mjs tests/unit/test-host-runtime-detection.sh tests/unit/test-cursor-agent-provider.sh
 scripts/generate-compatibility-table.mjs	tests/unit/test-adapter-manifests.test.mjs
 RELEASING.md	tests/unit/test-readme-release-sync.sh
 THIRD_PARTY_NOTICES.md	tests/smoke/test-packaging-integrity.sh
