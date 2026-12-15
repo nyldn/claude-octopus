@@ -63,6 +63,8 @@ run_agent_sync() {
                 return 1
             elif [[ "${fixture:-}" == summary ]]; then
                 printf 'Score: 1\n'
+            elif [[ "${fixture:-}" == crlf ]]; then
+                printf '### Scenario 2: empty name\r\n**Verdict:** PASS\r\n**Evidence:** The greeting covers this case.\r\nScore: 1\r\n'
             else
                 if [[ "${fixture:-}" == mutate ]]; then echo changed >> test.txt; fi
                 if [[ "${fixture:-}" == eol ]]; then printf 'greeting\r\n' > greeting.txt; fi
@@ -112,6 +114,13 @@ if OCTOPUS_REFINEMENT_JUDGE=true verdict=FAIL evaluate retry && jq -e '.scores.v
     [[ $(grep -c '^spec-quality-analyst$' "$TEST_TMP_DIR/calls") == 1 ]]; then
     test_pass
 else test_fail "evaluation replay re-prepared or hid a failing result"; fi
+
+test_case "supervised evaluation accepts complete holdout replies with CRLF line endings"
+if fixture=crlf evaluate crlf &&
+    jq -e '.holdouts == [{"id":"2","verdict":"PASS","evidence":"The greeting covers this case."}]' \
+        "$TEST_TMP_DIR/crlf/evaluation.json" >/dev/null; then
+    test_pass
+else test_fail "complete holdout evidence with CRLF line endings was rejected"; fi
 
 test_case "a Codex-only installation can prepare and evaluate the same checkout"
 if (

@@ -145,7 +145,7 @@ def checked_inputs(source, expected, copy_to=None):
 
 
 def cases(out, expected):
-    text = read(out / "holdout-results.md").decode()
+    text = read(out / "holdout-results.md").decode().replace("\r\n", "\n")
     headings = list(SCENARIO.finditer(text))
     results = []
     for index, match in enumerate(headings):
