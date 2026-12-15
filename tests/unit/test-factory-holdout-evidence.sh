@@ -817,7 +817,8 @@ done
 
 for consumer_case in report-archive-removed report-archive-changed report-archive-extra-newline report-evaluation-removed report-evaluation-changed report-evaluation-retry integer-zero markdown-zero verdict-zero negated-verdict ambiguous-verdict mixed-negated mixed-ambiguous contradictory-score scored-incomplete-verdict incomplete-verdict duplicate-verdict wrong-verdict complete-verdict rounded-verdict precise-verdict out-of-range-verdict duplicate-score malformed-first-score signed-zero retry-score score-write-failure report-write-failure report-state-failure report-session-missing report-session-empty \
                      report-session-mismatched report-session-directory-before-publish report-score-replaced report-verdict-replaced report-holdout-replaced report-behavior-replaced \
-                     report-scenarios-removed report-scenarios-changed report-precise-holdout report-success; do
+                     report-scenarios-removed report-scenarios-changed report-precise-holdout report-success \
+                     report-visible-removed report-visible-changed report-visible-extra-newline; do
     test_case "factory passes validated $consumer_case to the real satisfaction consumer"
     if (
         source "$PROJECT_ROOT/scripts/lib/factory-spec.sh"
@@ -919,6 +920,10 @@ for consumer_case in report-archive-removed report-archive-changed report-archiv
                     report-archive-extra-newline) printf '\n' >> "$run_dir/scenarios-all.md" || return 1 ;;
                     report-scenarios-removed) rm -- "$run_dir/scenarios-holdout.md" || return 1 ;;
                     report-scenarios-changed) printf '\n' >> "$run_dir/scenarios-holdout.md" || return 1 ;;
+                    report-visible-removed) rm -- "$run_dir/scenarios-visible.md" || return 1 ;;
+                    report-visible-changed)
+                        printf '### Scenario 1: unrelated\nCheck a different requirement.\n' > "$run_dir/scenarios-visible.md" || return 1 ;;
+                    report-visible-extra-newline) printf '\n' >> "$run_dir/scenarios-visible.md" || return 1 ;;
                 esac
                 printf 'behavior_coverage: 1.00\nconstraint_adherence: 1.00\nquality: 1.00\n'
             elif [[ "$consumer_case" == report-evaluation-retry ]]; then
@@ -975,6 +980,12 @@ for consumer_case in report-archive-removed report-archive-changed report-archiv
                 [[ "$rc" == 0 && -f "$run_dir/factory-report.md" ]] &&
                     jq -e '.status == "completed" and .verdict == "PASS" and .composite_score == 1' "$run_dir/session.json" >/dev/null &&
                     grep -Fq 'FACTORY COMPLETE' output
+            elif [[ "$consumer_case" == report-visible-* ]]; then
+                [[ "$rc" == 1 && ! -e "$run_dir/factory-report.md" && -s "$run_dir/holdout-results.md" ]] &&
+                    grep -Fq 'Cannot publish a Factory report without the original visible scenarios' output &&
+                    ! grep -Fq 'FACTORY COMPLETE' output &&
+                    ! grep -q '^FACTORY_RUN_DIR=' output &&
+                    jq -e '.status == "initialized"' "$run_dir/session.json" >/dev/null
             elif [[ "$consumer_case" == report-scenarios-* ]]; then
                 [[ "$rc" == 1 && ! -e "$run_dir/factory-report.md" && -s "$run_dir/holdout-results.md" ]] &&
                     grep -Fq 'Cannot publish a Factory report without the original holdout scenarios' output &&
