@@ -688,9 +688,14 @@ generate_factory_report() {
            --argjson expected_composite "$expected_composite" --arg expected_verdict "$expected_verdict" \
            --argjson expected_holdout "$expected_holdout" '
            def valid_score: type == "number" and . >= 0 and . <= 1;
+           def weighted_composite:
+               .behavior_coverage * 0.40 + .constraint_adherence * 0.20
+               + .holdout_pass_rate * 0.25 + .quality * 0.15;
            if length == 1 and (.[0] | type == "object" and .satisfaction_target == $target
                and ([.composite, .behavior_coverage, .constraint_adherence, .holdout_pass_rate, .quality]
                     | all(valid_score))
+               # Allow floating-point noise after the producer rounds to 15 significant digits.
+               and ((.composite - weighted_composite) | fabs <= 1e-14)
                and (.verdict == "PASS" or .verdict == "WARN" or .verdict == "FAIL")
                and ($expected_composite == null or
                     (.composite == $expected_composite and .verdict == $expected_verdict))
