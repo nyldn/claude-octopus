@@ -1661,7 +1661,7 @@ maturity_cases=(prose nested-heading fenced-example indented-code list-heading a
     quote-nested-list-fence-continuation-html quote-list-fence-literal-marker-html quote-thematic-break-html
     quote-deep-thematic-break-html
     draft-quote-list-lazy-html draft-quote-nested-partial-html draft-quote-list-partial-html
-    root-list-ends-quote quoted-list-ends-inner-quote draft-noninterrupting-root-quote
+    root-list-ends-quote quoted-list-ends-inner-quote root-quote-ends-at-ordered-list root-quote-ends-at-empty-list
     root-quote-interrupted-by-ordered-list draft-ordered-marker-in-quote draft-indented-ordered-marker-in-quote
     outer-list-ends-nested-list draft-ordered-marker-in-nested-list
     draft-quote-nested-list-lazy-html
@@ -1895,8 +1895,11 @@ for maturity_case in "${maturity_cases[@]}"; do
             quoted-list-ends-inner-quote)
                 printf '%s\n' '' '> - > Paragraph' '>   2. ~~~' '<sample>' '## Behaviors' >> spec.md
                 ;;
-            draft-noninterrupting-root-quote)
+            root-quote-ends-at-ordered-list)
                 printf '%s\n' '' '> Paragraph' '2. ~~~' '<sample>' '## Behaviors' >> spec.md
+                ;;
+            root-quote-ends-at-empty-list)
+                printf '%s\n' '' '> Paragraph' '+' '<sample>' '## Behaviors' >> spec.md
                 ;;
             root-quote-interrupted-by-ordered-list)
                 printf '%s\n' '' '> Paragraph' '1. ~~~' '<sample>' '## Behaviors' >> spec.md

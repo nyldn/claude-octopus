@@ -260,10 +260,10 @@ BEGIN {
     # A new list cannot interrupt a paragraph with an empty item or an ordered start other than one.
     can_interrupt = first_marker_end && first_content <= line_length &&
         (first_marker ~ /[-+*]/ || substr(line, 1, first_marker_end - 2) + 0 == 1)
-    # Noninterrupting list markers can continue a root quote. In a list,
-    # a marker can instead start a block in the quote's enclosing item.
+    # A list marker without the quote prefix starts a block in the enclosing
+    # container. Only apply list interruption rules within the same paragraph.
     if (quote_paragraph && line !~ /^>/ &&
-        (!first_marker_end || (!list_depth && !can_interrupt)) && thematic > 1 &&
+        !first_marker_end && thematic > 1 &&
         !atx_heading(line) && fence_marker(line) == "" && html_block_end(line, 1) == "") next
     if (line !~ /^>/) clear_quote()
     # A list marker after an outdent belongs to the matched container, even
