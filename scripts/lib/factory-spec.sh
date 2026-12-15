@@ -710,7 +710,7 @@ generate_factory_report() {
     elif [[ "$verdict" == "WARN" ]]; then verdict_emoji="⚠️"; fi
 
     local session_file="$run_dir/session.json"
-    local completed_session started_at
+    local completed_session started_at completed_at
     if [[ ! -f "$session_file" ]] ||
        ! completed_session=$(jq -es --arg id "$run_id" --arg v "$verdict" --arg c "$composite" '
            if length == 1 and (.[0] |
@@ -721,7 +721,8 @@ generate_factory_report() {
            else error("expected the initialized Factory session for this run")
            end
        ' "$session_file") ||
-       ! started_at=$(jq -er '.started_at' <<< "$completed_session"); then
+       ! started_at=$(jq -er '.started_at' <<< "$completed_session") ||
+       ! completed_at=$(jq -er '.completed_at' <<< "$completed_session"); then
         log ERROR "Cannot publish a Factory report without valid session metadata for $run_id"
         return 1
     fi
@@ -751,7 +752,7 @@ generate_factory_report() {
 
 **Run ID:** $run_id
 **Started:** $started_at
-**Completed:** $(date -u +%Y-%m-%dT%H:%M:%SZ)${holdout_note}
+**Completed:** $completed_at${holdout_note}
 
 ## Verdict: $verdict_emoji $verdict
 

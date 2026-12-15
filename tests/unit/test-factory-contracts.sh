@@ -676,6 +676,28 @@ SPEC
         fi
     done
 
+    for clock_case in changed unavailable; do
+        test_case "Factory report uses the completion session timestamp when the shell clock is $clock_case"
+        if (
+            run_dir="$TEST_TMP_DIR/completion-clock-$clock_case"
+            mkdir -p "$run_dir" || exit 1
+            target=$(parse_factory_spec "$SPEC" "$run_dir" '{}' 0.20 0) || exit 1
+            printf '%s\n' '{"composite":1,"verdict":"PASS","satisfaction_target":0.90,"behavior_coverage":1,"constraint_adherence":1,"holdout_pass_rate":1,"quality":1}' \
+                > "$run_dir/satisfaction-scores.json"
+            date() {
+                [[ "$clock_case" == changed ]] || return 42
+                printf '%s\n' '2000-01-01T00:00:00Z'
+            }
+            generate_factory_report "$run_dir" "$target" || exit 1
+            completed_at=$(jq -er '.completed_at | strings | select(length > 0)' "$run_dir/session.json") || exit 1
+            grep -Fxq "**Completed:** $completed_at" "$run_dir/factory-report.md"
+        ); then
+            test_pass
+        else
+            test_fail "Factory report and completion session timestamp differ with the $clock_case shell clock"
+        fi
+    done
+
     test_case "Factory report identifies the configured ratio and points to the actual holdout"
     if (
         source "$PROJECT_ROOT/scripts/lib/factory.sh"
