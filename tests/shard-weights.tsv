@@ -216,3 +216,4 @@ unit/test-user-config-secrets.test.mjs	2
 unit/test-user-config.test.mjs	4
 unit/test-band-state.test.mjs	1
 unit/test-claude-band.test.mjs	3
+unit/test-statusline-migrate.test.mjs	1

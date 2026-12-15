@@ -196,7 +196,14 @@ if [[ "$before" != "$after" ]]; then
 else test_fail "untracked binary change was absent from the identity"; fi
 rm -- "$PROJECT_ROOT/binary.dat"
 
-for problem in summary missing truncated changed-spec mutate; do
+test_case "score-only replies leave only rejected supervised holdout evidence"
+if ! fixture=summary evaluate summary &&
+    grep -Fxq 'Score: 1' "$TEST_TMP_DIR/summary/holdout-rejected.md" &&
+    [[ ! -e "$TEST_TMP_DIR/summary/holdout-results.md" && ! -e "$TEST_TMP_DIR/summary/evaluation.json" ]]; then
+    test_pass
+else test_fail "published an accepted holdout result without scenario verdicts"; fi
+
+for problem in missing truncated changed-spec mutate; do
     test_case "incomplete or changing evidence cannot produce a result ($problem)"
     if ! fixture="$problem" evaluate "$problem" && [[ ! -e "$TEST_TMP_DIR/$problem/evaluation.json" ]]; then
         test_pass
@@ -243,6 +250,19 @@ if (
 ); then test_pass
 else test_fail "an unstaged replacement was refused or missing from the checkout identity"; fi
 rm -- "$PROJECT_ROOT/leaf/settings.json"
+rmdir -- "$PROJECT_ROOT/leaf"
+git -C "$PROJECT_ROOT" restore -- leaf
+
+test_case "checkout identity distinguishes an empty replacement directory from a missing tracked file"
+if (
+    cd "$PROJECT_ROOT" || exit 1
+    rm -- leaf || exit 1
+    missing=$(checkout_identity) || exit 1
+    mkdir -- leaf || exit 1
+    directory=$(checkout_identity) || exit 1
+    [[ "$missing" != "$directory" ]]
+); then test_pass
+else test_fail "an empty replacement directory was missing from the checkout identity"; fi
 rmdir -- "$PROJECT_ROOT/leaf"
 git -C "$PROJECT_ROOT" restore -- leaf
 

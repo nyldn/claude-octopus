@@ -70,14 +70,14 @@ factory_stage() (
         fi
         target=$(parse_factory_spec "$spec" "$out" "${maturity#*|*|}" "$ratio" 0 --use-saved-spec) || return 1
         _factory_saved_spec_matches "$out/spec.md" "$snapshot" || return 1
-        quality=$(score_nlspec_quality "$out/spec.md" "$out" --supervised) || return 1
+        quality=$(score_nlspec_quality "$out/spec.md" "$out" "$snapshot" --supervised) || return 1
         _factory_saved_spec_matches "$out/spec.md" "$snapshot" || return 1
         [[ -s "$out/nqs-scores.json" ]] || return 1
         if [[ "$quality" == *\|FAIL ]]; then
             log ERROR "Factory specification quality is below the admission threshold"
             return 65
         fi
-        scenarios=$(generate_factory_scenarios "$out/spec.md" "$out" --supervised) || return 1
+        scenarios=$(generate_factory_scenarios "$out/spec.md" "$out" "$snapshot" --supervised) || return 1
         split_holdout_scenarios "$out/scenarios-all.md" "$out" "$ratio" "$scenarios" || return 1
         _factory_saved_spec_matches "$out/spec.md" "$snapshot" || return 1
         python3 -I "$helper" seal "$out" "$target" "$quality" || return 1

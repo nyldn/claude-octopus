@@ -74,11 +74,11 @@ def checkout(base, head):
                 # A file replacing a parent directory also deletes this path.
                 continue
             raise
-        if name in tracked and stat.S_ISDIR(mode):
-            # Git reports the new children separately as untracked files.
-            continue
         fingerprint.update(name.encode() + b"\0" + str(mode).encode() + b"\0")
-        if stat.S_ISLNK(mode):
+        if name in tracked and stat.S_ISDIR(mode):
+            # Bind the replacement itself, even when Git lists no children.
+            content = hashlib.sha256()
+        elif stat.S_ISLNK(mode):
             content = hashlib.sha256(os.fsencode(os.readlink(path)))
         else:
             require(stat.S_ISREG(mode), "Unsupported checkout entry")

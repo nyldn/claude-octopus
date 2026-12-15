@@ -76,11 +76,20 @@ _factory_spec_dispatch_is_lossless() {
 }
 
 _factory_archive_spec() {
-    local spec_path="$1" archived_spec="$2"
+    local spec_path="$1" archived_spec="$2" spec_tmp
 
-    # Refuse an occupied destination so cp cannot copy into another directory.
+    # Publish the full copy only if the destination is still vacant.
     if [[ -e "$archived_spec" || -L "$archived_spec" ]] ||
-       ! cp -- "$spec_path" "$archived_spec"; then
+       ! (
+           trap '' XFSZ
+           spec_tmp=$(mktemp "${archived_spec%/*}/.spec.XXXXXX") || exit 1
+           # Expand before EXIT so Bash 3.2 can clean up after function locals unwind.
+           # shellcheck disable=SC2064
+           trap "rm -f -- $(builtin printf '%q' "$spec_tmp")" EXIT
+           cp -- "$spec_path" "$spec_tmp" || exit 1
+           python3 -I -c 'import os, sys; os.link(sys.argv[1], sys.argv[2], follow_symlinks=False)' \
+               "$spec_tmp" "$archived_spec"
+       ); then
         log ERROR "Could not save Factory spec to $archived_spec"
         return 1
     fi
@@ -216,10 +225,18 @@ parse_factory_spec() {
 generate_factory_scenarios() {
     local spec_path="$1"
     local run_dir="$2"
-
-    [[ -f "$spec_path" ]] || { log ERROR "Spec not found: $spec_path"; return 1; }
     local spec_content
-    spec_content=$(<"$spec_path")
+
+    if [[ $# -ge 3 ]]; then
+        if ! _factory_saved_spec_matches "$spec_path" "$3"; then
+            log ERROR "Cannot generate scenarios without the saved Factory specification matching the original snapshot: $spec_path"
+            return 1
+        fi
+        spec_content="$3"
+    elif [[ ! -f "$spec_path" ]] || ! spec_content=$(<"$spec_path"); then
+        log ERROR "Could not read the specification for scenario generation: $spec_path"
+        return 1
+    fi
 
     log INFO "Generating test scenarios from spec..."
 
@@ -276,7 +293,7 @@ ${supplemental}"
     fi
 
     # The supervised stage only runs providers with a read-only launch path.
-    if [[ -z "$scenarios" && "${3:-}" != --supervised ]]; then
+    if [[ -z "$scenarios" && "${4:-}" != --supervised ]]; then
         log WARN "External providers unavailable for scenario generation, using Claude"
         scenarios=$(OCTOPUS_OVERSIZE_STRATEGY=fail run_agent_sync \
             "claude" "$scenario_prompt" "${TIMEOUT:-300}" "qa-engineer" "factory" "" require-complete 2>/dev/null) || scenarios=""
@@ -392,7 +409,13 @@ score_nlspec_quality() {
     fi
 
     local spec_content
-    if ! spec_content=$(<"$spec_path"); then
+    if [[ $# -ge 3 ]]; then
+        if ! _factory_saved_spec_matches "$spec_path" "$3"; then
+            log ERROR "Cannot score quality without the saved Factory specification matching the original snapshot: $spec_path"
+            return 1
+        fi
+        spec_content="$3"
+    elif ! spec_content=$(cat -- "$spec_path"); then
         log ERROR "Could not read the specification for NQS scoring: $spec_path"
         return 1
     fi
@@ -423,10 +446,14 @@ ${spec_content}
     # scorecard must not send the specification to an additional provider.
     local nqs_result provider dispatch_status
     local -a quality_providers=(claude-sonnet agy)
-    if [[ "${3:-}" == --supervised ]]; then quality_providers=(agy codex); fi
+    if [[ "${4:-}" == --supervised ]]; then quality_providers=(agy codex); fi
     for provider in "${quality_providers[@]}"; do
         dispatch_status=0
         nqs_result=$(OCTOPUS_OVERSIZE_STRATEGY=fail run_agent_sync "$provider" "$nqs_prompt" 120 "spec-quality-analyst" "factory" 2>/dev/null) || dispatch_status=$?
+        if [[ $# -ge 3 ]] && ! _factory_saved_spec_matches "$spec_path" "$spec_content"; then
+            log ERROR "Cannot finish quality scoring without the saved Factory specification matching the original snapshot: $spec_path"
+            return 1
+        fi
         # A blocked dispatch writes a diagnostic to stdout, not a scorecard.
         if [[ "$dispatch_status" == 1 && "$nqs_result" == "[Provider "*" unavailable: "*"]" ]]; then continue; fi
         [[ -z "$nqs_result" ]] || break
@@ -451,7 +478,7 @@ ${spec_content}
 
     local score_summary
     score_summary=$(jq -er '[.composite, .verdict] | join("|")' <<< "$scorecard") || return 1
-    if ! _factory_publish_scorecard "$output_dir/nqs-scores.json" "$scorecard"; then
+    if ! _factory_publish_json "$output_dir/nqs-scores.json" "$scorecard"; then
         log ERROR "Could not save NQS scorecard in $output_dir"
         return 1
     fi
@@ -460,17 +487,17 @@ ${spec_content}
     printf '%s\n' "$score_summary"
 }
 
-_factory_publish_scorecard() (
-    local destination="$1" filename="${1##*/}" scorecard="$2" score_tmp
+_factory_publish_json() (
+    local destination="$1" filename="${1##*/}" payload="$2" temporary
     # Turn the file-size signal into a write error only in this subshell.
     trap '' XFSZ
-    score_tmp=$(mktemp "${destination%/*}/.${filename%.json}.XXXXXX") || exit 1
+    temporary=$(mktemp "${destination%/*}/.${filename%.json}.XXXXXX") || exit 1
     # Bash 3.2 can drop function locals before running the EXIT trap.
     # shellcheck disable=SC2064
-    trap "rm -f -- $(builtin printf '%q' "$score_tmp")" EXIT
-    printf '%s\n' "$scorecard" > "$score_tmp" || exit 1
+    trap "rm -f -- $(builtin printf '%q' "$temporary")" EXIT
+    printf '%s\n' "$payload" > "$temporary" || exit 1
     # Refuse a directory at the destination instead of moving into it.
-    python3 -I -c 'import os, sys; os.replace(sys.argv[1], sys.argv[2])' "$score_tmp" "$destination"
+    python3 -I -c 'import os, sys; os.replace(sys.argv[1], sys.argv[2])' "$temporary" "$destination"
 )
 
 _factory_satisfaction_dimensions() {
@@ -645,7 +672,7 @@ Inspect this checkout without editing files. Cite concrete evidence from the imp
   },
   \"scored_at\": \"$scored_at\"
 }"
-    if ! _factory_publish_scorecard "$run_dir/satisfaction-scores.json" "$scorecard"; then
+    if ! _factory_publish_json "$run_dir/satisfaction-scores.json" "$scorecard"; then
         log ERROR "Could not save satisfaction scorecard in $run_dir"
         return 1
     fi
@@ -791,8 +818,10 @@ REPORTEOF
         return 1
     fi
 
-    printf '%s\n' "$completed_session" > "$session_file.tmp" || return 1
-    mv "$session_file.tmp" "$session_file" || return 1
+    if ! _factory_publish_json "$session_file" "$completed_session"; then
+        log ERROR "Could not publish the Factory completion session in $run_dir"
+        return 1
+    fi
 
     log INFO "Factory report generated: $run_dir/factory-report.md"
 }
