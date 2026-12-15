@@ -430,6 +430,26 @@ for ratio_case in 0:1 0.20:1 0.80:4 0.95:4 1.0:4; do
     fi
 done
 
+for calculation in failed empty nonnumeric; do
+    test_case "Factory leaves both partitions unpublished when the holdout count calculation is $calculation"
+    if (
+        case_dir="$TEST_TMP_DIR/ratio-calculation-$calculation"
+        mkdir -p "$case_dir" || exit 1
+        awk() {
+            case "$calculation" in
+                failed) return 42 ;;
+                empty) return 0 ;;
+                nonnumeric) printf 'invalid' ;;
+            esac
+        }
+        rc=0
+        split_holdout_scenarios "$ratio_input" "$case_dir" 0.80 2> "$case_dir/errors" || rc=$?
+        [[ "$rc" == 1 && ! -e "$case_dir/scenarios-visible.md" &&
+           ! -e "$case_dir/scenarios-holdout.md" ]] &&
+            grep -Fq 'Could not calculate the Factory holdout count' "$case_dir/errors"
+    ); then test_pass; else test_fail 'Factory did not report the failed holdout count calculation'; fi
+done
+
 test_case "multi-scenario holdout still receives independent evaluation"
 case_dir="$TEST_TMP_DIR/valid"
 mkdir -p "$case_dir"
@@ -1076,7 +1096,7 @@ for changed_attempt in initial retry binary; do
     ); then test_pass; else test_fail 'Factory evaluated a replacement for its original holdout split'; fi
 done
 
-for production_case in dual-provider long-holdout score-only-multi-holdout oversize failed-primary failed-supplement failed-both failed-all whitespace-all scoring-failed scoring-empty scoring-whitespace scoring-malformed scoring-range scoring-negative scoring-duplicate scoring-bare-behavior scoring-bare-constraint scoring-bare-quality scoring-retry-malformed scoring-asterisk scoring-markdown scoring-fallback holdout-retry-failed holdout-retry-success holdout-retry-missing holdout-retry-blank holdout-retry-nonfile holdout-retry-archive-exists holdout-retry-archive-move-fails; do
+for production_case in dual-provider long-holdout score-only-multi-holdout oversize failed-primary failed-supplement failed-both failed-all whitespace-all scoring-failed scoring-empty scoring-whitespace scoring-malformed scoring-range scoring-negative scoring-duplicate scoring-bare-behavior scoring-bare-constraint scoring-bare-quality scoring-retry-malformed scoring-asterisk scoring-markdown scoring-fallback holdout-retry-failed holdout-retry-success holdout-retry-missing holdout-retry-blank holdout-retry-nonfile holdout-retry-archive-exists holdout-retry-archive-publish-fails holdout-retry-archive-late-file holdout-retry-archive-late-directory; do
     test_case "production generator and evaluator preserve $production_case evidence"
     if (
         source "$PROJECT_ROOT/scripts/lib/factory-spec.sh"
@@ -1101,12 +1121,19 @@ for production_case in dual-provider long-holdout score-only-multi-holdout overs
             touch implemented
         }
         generate_factory_report() { touch reported; }
-        if [[ "$production_case" == holdout-retry-archive-move-fails ]]; then
-            mv() {
-                if [[ "$#" == 3 && "$1" == -- && "$3" == */holdout-results-before-retry-1.md ]]; then
-                    return 42
+        prepare_retry_archive_destination() {
+            case "$production_case" in
+                holdout-retry-archive-publish-fails) return 42 ;;
+                holdout-retry-archive-late-file) printf '%s\n' 'earlier archive' > "$1" ;;
+                holdout-retry-archive-late-directory) mkdir -- "$1" ;;
+            esac
+        }
+        if [[ "$production_case" == holdout-retry-archive-* ]]; then
+            python3() {
+                if [[ "$#" == 5 && "$3" == *os.link* && "$5" == */holdout-results-before-retry-1.md ]]; then
+                    prepare_retry_archive_destination "$5" || return
                 fi
-                command mv "$@"
+                command python3 "$@"
             }
         fi
         if [[ "$production_case" == oversize ]]; then
@@ -1246,12 +1273,16 @@ PYGENERATE
                 exit 1
             fi
             archive="$run_dir/holdout-results-before-retry-1.md"
-            if [[ "$production_case" == holdout-retry-archive-exists ]]; then
-                [[ "$(<"$archive")" == 'earlier archive' ]]
-            else
-                [[ ! -e "$archive" ]]
-            fi
-            exit $?
+            case "$production_case" in
+                holdout-retry-archive-exists|holdout-retry-archive-late-file)
+                    [[ "$(<"$archive")" == 'earlier archive' ]] || exit 1
+                    ;;
+                holdout-retry-archive-late-directory)
+                    [[ -d "$archive" && ! -e "$archive/holdout-results.md" ]] || exit 1
+                    ;;
+                *) [[ ! -e "$archive" ]] || exit 1 ;;
+            esac
+            exit 0
         fi
         if [[ "$production_case" == holdout-retry-* ]]; then
             [[ $(wc -l < implementation-calls) -eq 2 && ! -e stale-holdout ]] || exit 1
@@ -2340,6 +2371,64 @@ for nqs_prompt_case in full-spec oversize-spec; do
     ); then test_pass; else test_fail "quality scoring omitted a late constraint or sent a shortened prompt"; fi
 done
 
+
+for quality_spec_state in unchanged before-scoring during-scoring; do
+    test_case "Factory quality scoring stays bound to its admitted spec: $quality_spec_state"
+    if (
+        source "$PROJECT_ROOT/scripts/lib/factory-spec.sh"
+        fixture="$TEST_TMP_DIR/nqs-snapshot-$quality_spec_state"
+        mkdir -p "$fixture" && cd "$fixture" || exit 1
+        printf '## Purpose\nKeep the original requirements.\n## Behaviors\nCheck the output.\n' > original.md
+        _BOX_TOP='' _BOX_MID='' _BOX_BOT='' MAGENTA='' CYAN=''
+        OCTOPUS_FACTORY_SATISFACTION_TARGET=0.90
+        change_saved_spec() {
+            local saved_specs=(.octo/factory/*/spec.md)
+            printf '## Purpose\nGrade a different spec.\n' > "${saved_specs[0]}"
+        }
+        command() {
+            if [[ "$*" == '-v jq' && "${FUNCNAME[1]}" == score_nlspec_quality &&
+                  "$quality_spec_state" == before-scoring ]]; then
+                change_saved_spec || return 1
+            fi
+            builtin command "$@"
+        }
+        run_agent_sync() {
+            printf '%s\n' "$1" >> providers
+            printf '%s\n' "$2" > prompt
+            if [[ "$quality_spec_state" == during-scoring && "$1" == claude-sonnet ]]; then
+                change_saved_spec || return 1
+                return 42
+            fi
+            jq -nc '["completeness","clarity","testability","feasibility","specificity",
+                "structure","consistency","behavioral_coverage","constraint_clarity",
+                "dependency_completeness","acceptance_criteria","complexity_match"]
+                | map({key: ., value: 1}) | from_entries'
+        }
+        generate_factory_scenarios() { touch scenario-generation; return 1; }
+
+        rc=0
+        factory_run original.md 0.20 0 true > output 2>&1 || rc=$?
+        run_dirs=(.octo/factory/*)
+        scorecard="${run_dirs[0]}/nqs-scores.json"
+        [[ "$rc" == 1 ]] || exit 1
+        case "$quality_spec_state" in
+            unchanged)
+                [[ "$(<providers)" == claude-sonnet && -f scenario-generation ]] &&
+                    grep -Fxq 'Keep the original requirements.' prompt &&
+                    jq -e '.verdict == "PASS"' "$scorecard" >/dev/null
+                ;;
+            before-scoring)
+                [[ ! -e providers && ! -e "$scorecard" && ! -e scenario-generation ]] &&
+                    grep -Fq 'matching the original snapshot' output
+                ;;
+            during-scoring)
+                [[ "$(<providers)" == claude-sonnet && ! -e "$scorecard" && ! -e scenario-generation ]] &&
+                    grep -Fxq 'Keep the original requirements.' prompt &&
+                    grep -Fq 'matching the original snapshot' output
+                ;;
+        esac
+    ); then test_pass; else test_fail "quality scoring used or accepted changed specification evidence"; fi
+done
 
 nqs_cases=(
     failed-provider partial duplicate out-of-range boolean invalid-json

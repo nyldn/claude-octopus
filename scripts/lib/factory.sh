@@ -109,7 +109,11 @@ ${line}"
 
     # Round the requested ratio while keeping at least one scenario in each partition.
     local holdout_count
-    holdout_count=$(echo "$total $holdout_ratio" | awk '{printf "%d", $1 * $2 + 0.5}')
+    if ! holdout_count=$(awk -v total="$total" -v ratio="$holdout_ratio" 'BEGIN { printf "%d", total * ratio + 0.5 }') ||
+       [[ ! "$holdout_count" =~ ^(0|[1-9][0-9]*)$ || ${#holdout_count} -gt ${#total} ]]; then
+        log ERROR "Could not calculate the Factory holdout count"
+        return 1
+    fi
     if [[ $holdout_count -lt 1 ]]; then
         holdout_count=1
     elif [[ $holdout_count -ge $total ]]; then
@@ -519,7 +523,7 @@ factory_run() {
     # ── Phase 1b: NQS Quality Score (E25) ────────────────────────────────
     echo -e "${YELLOW}[1b/7]${NC} Scoring spec quality (NQS)..."
     local nqs_result nqs_score nqs_verdict
-    if ! nqs_result=$(score_nlspec_quality "$archived_spec" "$run_dir"); then
+    if ! nqs_result=$(score_nlspec_quality "$archived_spec" "$run_dir" "$spec_content"); then
         log ERROR "Could not complete Factory specification quality scoring"
         return 1
     fi
@@ -682,9 +686,10 @@ ${spec_content}
 
 Focus on fixing the failing scenarios. Do NOT restart from scratch — improve the existing implementation."
 
-        # Keep the prior evaluation for inspection outside the current attempt's path.
+        # Reserve the exact archive path without overwriting existing evidence.
         local prior_holdout="$run_dir/holdout-results-before-retry-$retry_count.md"
-        if [[ -e "$prior_holdout" || -L "$prior_holdout" ]] || ! mv -- "$holdout_path" "$prior_holdout"; then
+        if ! python3 -I -c 'import os, sys; os.link(sys.argv[1], sys.argv[2], follow_symlinks=False)' \
+            "$holdout_path" "$prior_holdout" || ! rm -- "$holdout_path"; then
             log ERROR "Could not archive the previous holdout results in $run_dir"
             unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
             return 1
