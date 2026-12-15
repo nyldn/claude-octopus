@@ -49,7 +49,9 @@ export function manifestVersion(root = installedRoot, fallback) {
   let raw;
   try { raw = fs.readFileSync(path.join(resolved,'.claude-plugin/plugin.json'),'utf8'); }
   catch (error) {
-    if (errorCode(error) !== 'ENOENT') throw error;
+    const code = errorCode(error);
+    const lifecycleFallback = fallback !== undefined && ['EACCES','EPERM','ENOTDIR'].includes(code ?? '');
+    if (code !== 'ENOENT' && !lifecycleFallback) throw error;
     raw = fs.readFileSync(path.join(resolved,'.codex-plugin/plugin.json'),'utf8');
   }
   const manifest = JSON.parse(raw);
@@ -170,6 +172,7 @@ export function profileCommand(args, env = process.env) {
       const helper = spawnSync('python3', [path.join(installedRoot,'scripts/helpers/setup-state.py'),'--input','-'],
         {input:request, env});
       if (errorCode(helper.error) === 'ENOENT') console.error('Saving a context profile requires python3 on POSIX.');
+      if (helper.stderr?.length) process.stderr.write(helper.stderr);
     }
     // Bash checks the persisted value even after a rejected write. An
     // environment override must never make a failed update appear successful.

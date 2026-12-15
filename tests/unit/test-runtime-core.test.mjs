@@ -379,6 +379,28 @@ test('version fails visibly for broken manifests while diagnostics keep working'
   }
 });
 
+test('lifecycle diagnostics fall back to a readable Codex manifest', {skip: process.platform === 'win32' || process.getuid?.() === 0}, t => {
+  const root = fixture(t);
+  const claude = path.join(root,'.claude-plugin/plugin.json');
+  const codex = path.join(root,'.codex-plugin/plugin.json');
+  for (const manifest of [claude,codex]) fs.mkdirSync(path.dirname(manifest));
+  fs.writeFileSync(claude,'{"version":"1.0.0"}',{mode:0o000});
+  fs.writeFileSync(codex,'{"version":"2.0.0"}');
+  assert.throws(() => fs.readFileSync(claude),{code:'EACCES'});
+  assert.equal(version(root),'2.0.0');
+
+  fs.cpSync(path.join(installedRoot,'runtime'),path.join(root,'runtime'),{recursive:true});
+  const run = spawnSync(process.execPath,[path.join(root,'runtime/cli.mjs'),'version'],{encoding:'utf8'});
+  assert.equal(run.status,1);
+  assert.match(run.stderr,/EACCES/);
+  assert.equal(run.stdout,'');
+
+  fs.chmodSync(claude,0o600);
+  assert.equal(version(root),'1.0.0');
+  fs.writeFileSync(claude,'{"version":');
+  assert.equal(version(root),'unknown');
+});
+
 test('ownerless locks cannot prove abandonment at any age, and Bash reclaims dead Node owners', {skip: !test.mock?.method}, t => {
   const dir = fixture(t);
   const file = path.join(dir,'value');
@@ -905,7 +927,7 @@ test('POSIX repair preserves a file created at a missing stable path', {skip: pr
   assert.equal(fs.existsSync(path.join(dir,'.claude-octopus/install-state.json')),false);
 });
 
-test('a POSIX writer never replaces the persistent flock or trusts a profile override', t => {
+test('a POSIX writer never replaces the persistent flock or trusts a profile override', {skip: process.platform === 'win32'}, t => {
   const dir = fixture(t);
   const env = {HOME:dir};
   const file = path.join(dir,'.claude-octopus/user-config.json');
@@ -922,8 +944,11 @@ test('a POSIX writer never replaces the persistent flock or trusts a profile ove
 
   fs.renameSync(path.dirname(file),path.join(dir,'dotfiles'));
   fs.symlinkSync('dotfiles',path.dirname(file));
-  assert.equal(runCli(env,'profile','full').status,0);
-  assert.equal(runCli({...env,OCTOPUS_CONTEXT_PROFILE:'core'},'profile','core').status,1);
+  const alreadySet = runCli(env,'profile','full');
+  assert.equal(alreadySet.status,0);
+  const rejectedLink = runCli({...env,OCTOPUS_CONTEXT_PROFILE:'core'},'profile','core');
+  assert.equal(rejectedLink.status,1);
+  assert.match(rejectedLink.stderr,/state directory is inaccessible/);
   assert.equal(readJson(file).context_profile,'full');
 });
 
