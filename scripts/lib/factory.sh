@@ -323,7 +323,10 @@ After all scenarios, output:
         return 1
     fi
     log INFO "Holdout test score: $holdout_score"
-    printf '%s\n' "$holdout_score"
+    printf '%s\n' "$holdout_score" || return 1
+    if [[ "${4:-}" == --include-reply ]]; then
+        printf '%s\n' "$eval_result"
+    fi
 }
 
 _factory_publish_holdout_reply() (
@@ -627,12 +630,13 @@ Implement the specification above. Ensure all visible test scenarios pass."
     # ── Phase 5: Holdout tests ───────────────────────────────────────────
     echo ""
     echo -e "${YELLOW}[5/7]${NC} Running holdout tests (blind evaluation)..."
-    local holdout_score
-    holdout_score=$(run_holdout_tests "$run_dir" "$holdout_snapshot" "$spec_content") || {
+    local holdout_evaluation holdout_score
+    holdout_evaluation=$(run_holdout_tests "$run_dir" "$holdout_snapshot" "$spec_content" --include-reply) || {
         local holdout_status=$?
         unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
         return "$holdout_status"
     }
+    holdout_score="${holdout_evaluation%%$'\n'*}"
     echo -e "${GREEN}  ✓${NC} Holdout score: $holdout_score"
 
     # ── Phase 6: Satisfaction scoring ────────────────────────────────────
@@ -718,11 +722,12 @@ Focus on fixing the failing scenarios. Do NOT restart from scratch — improve t
         fi
 
         # Re-evaluate
-        holdout_score=$(run_holdout_tests "$run_dir" "$holdout_snapshot" "$spec_content") || {
+        holdout_evaluation=$(run_holdout_tests "$run_dir" "$holdout_snapshot" "$spec_content" --include-reply) || {
             local holdout_status=$?
             unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
             return "$holdout_status"
         }
+        holdout_score="${holdout_evaluation%%$'\n'*}"
         score_result=$(score_satisfaction "$run_dir" "$satisfaction_target" "$holdout_score" "$spec_content") || {
             local scoring_status=$?
             unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
@@ -738,6 +743,13 @@ Focus on fixing the failing scenarios. Do NOT restart from scratch — improve t
     echo -e "${YELLOW}[7/7]${NC} Generating factory report..."
     # Provider dispatch is complete even if report publication fails.
     unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
+    local results_path="$run_dir/holdout-results.md"
+    # Compare against the latest evaluator reply, not a second read of the evidence.
+    if [[ ! -f "$results_path" ]] ||
+       ! cmp -s -- "$results_path" <(printf '%s\n' "${holdout_evaluation#*$'\n'}"); then
+        log ERROR "Cannot publish a Factory report without the validated holdout results: $results_path"
+        return 1
+    fi
     generate_factory_report "$run_dir" "$satisfaction_target" "$composite" "$verdict" \
         "$holdout_score" "$spec_content" || {
         log ERROR "Failed to publish the Factory report and completion state in $run_dir"
