@@ -815,7 +815,7 @@ for report_state in fresh existing; do
     ); then test_pass; else test_fail "short write changed the published report or prevented retry"; fi
 done
 
-for consumer_case in report-evaluation-removed report-evaluation-changed report-evaluation-retry integer-zero markdown-zero verdict-zero negated-verdict ambiguous-verdict mixed-negated mixed-ambiguous contradictory-score scored-incomplete-verdict incomplete-verdict duplicate-verdict wrong-verdict complete-verdict rounded-verdict precise-verdict out-of-range-verdict duplicate-score malformed-first-score signed-zero retry-score score-write-failure report-write-failure report-state-failure report-session-missing report-session-empty \
+for consumer_case in report-archive-removed report-archive-changed report-archive-extra-newline report-evaluation-removed report-evaluation-changed report-evaluation-retry integer-zero markdown-zero verdict-zero negated-verdict ambiguous-verdict mixed-negated mixed-ambiguous contradictory-score scored-incomplete-verdict incomplete-verdict duplicate-verdict wrong-verdict complete-verdict rounded-verdict precise-verdict out-of-range-verdict duplicate-score malformed-first-score signed-zero retry-score score-write-failure report-write-failure report-state-failure report-session-missing report-session-empty \
                      report-session-mismatched report-session-directory-before-publish report-score-replaced report-verdict-replaced report-holdout-replaced report-behavior-replaced \
                      report-scenarios-removed report-scenarios-changed report-precise-holdout report-success; do
     test_case "factory passes validated $consumer_case to the real satisfaction consumer"
@@ -914,6 +914,9 @@ for consumer_case in report-evaluation-removed report-evaluation-changed report-
                 esac
                 echo scoring >> scoring-calls
                 case "$consumer_case" in
+                    report-archive-removed) rm -- "$run_dir/scenarios-all.md" || return 1 ;;
+                    report-archive-changed) printf 'Replacement scenarios\n' > "$run_dir/scenarios-all.md" || return 1 ;;
+                    report-archive-extra-newline) printf '\n' >> "$run_dir/scenarios-all.md" || return 1 ;;
                     report-scenarios-removed) rm -- "$run_dir/scenarios-holdout.md" || return 1 ;;
                     report-scenarios-changed) printf '\n' >> "$run_dir/scenarios-holdout.md" || return 1 ;;
                 esac
@@ -983,6 +986,14 @@ for consumer_case in report-evaluation-removed report-evaluation-changed report-
                     jq -e '.holdout_pass_rate == 0.333333333333333 and .verdict == "WARN"' "$scores" >/dev/null &&
                     jq -e '.status == "completed" and .verdict == "WARN"' "$run_dir/session.json" >/dev/null &&
                     grep -Fq '0.333333333333333' "$run_dir/factory-report.md"
+            elif [[ "$consumer_case" == report-archive-* ]]; then
+                [[ "$rc" == 1 && ! -e "$run_dir/factory-report.md" &&
+                   -s "$run_dir/holdout-results.md" && -s "$run_dir/scenarios-visible.md" &&
+                   -s "$run_dir/scenarios-holdout.md" ]] &&
+                    grep -Fq 'Cannot publish a Factory report without the original generated scenarios' output &&
+                    ! grep -Fq 'FACTORY COMPLETE' output &&
+                    ! grep -q '^FACTORY_RUN_DIR=' output &&
+                    jq -e '.status == "initialized"' "$run_dir/session.json" >/dev/null
             elif [[ "$consumer_case" == report-evaluation-retry ]]; then
                 [[ "$rc" == 0 && -s "$run_dir/factory-report.md" ]] &&
                     grep -Fxq 'Initial evaluation.' "$run_dir/holdout-results-before-retry-1.md" &&
