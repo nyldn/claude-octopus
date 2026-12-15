@@ -169,6 +169,10 @@ ${scenario_blocks[$i]}
         printf -v "$5" '%s\n' "$visible_content"
         printf -v "$6" '%s\n' "$holdout_content"
     fi
+    # The optional count output follows the order total, visible, holdout.
+    if [[ -n "${7:-}" ]]; then
+        printf -v "$7" '%s %s %s' "$total" "$visible_count" "$holdout_count"
+    fi
     log INFO "Split complete: $run_dir/scenarios-visible.md ($visible_count), $run_dir/scenarios-holdout.md ($holdout_count)"
 }
 
@@ -555,19 +559,16 @@ factory_run() {
         log ERROR "Scenario generation failed"
         return 1
     fi
-    local scenario_count
-    scenario_count=$(printf '%s\n' "$scenarios" | grep -c '^### Scenario') || scenario_count=0
-    echo -e "${GREEN}  ✓${NC} Generated $scenario_count scenarios"
 
     # ── Phase 3: Split holdout ───────────────────────────────────────────
     echo ""
     echo -e "${YELLOW}[3/7]${NC} Splitting holdout scenarios (${holdout_ratio})..."
-    local visible_snapshot holdout_snapshot
+    local visible_snapshot holdout_snapshot split_counts
     split_holdout_scenarios "$run_dir/scenarios-all.md" "$run_dir" "$holdout_ratio" "$scenarios" \
-        visible_snapshot holdout_snapshot || return $?
-    local visible_count holdout_count
-    visible_count=$(printf '%s' "$visible_snapshot" | grep -c '^### Scenario') || visible_count=0
-    holdout_count=$(printf '%s' "$holdout_snapshot" | grep -c '^### Scenario') || holdout_count=0
+        visible_snapshot holdout_snapshot split_counts || return $?
+    local scenario_count visible_count holdout_count
+    IFS=' ' read -r scenario_count visible_count holdout_count <<< "$split_counts"
+    echo -e "${GREEN}  ✓${NC} Generated $scenario_count scenarios"
     echo -e "${GREEN}  ✓${NC} Visible: $visible_count, Holdout: $holdout_count"
 
     if ! _factory_saved_spec_matches "$archived_spec" "$spec_content"; then
