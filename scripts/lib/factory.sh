@@ -4,6 +4,42 @@
 # Functions: factory_run, split_holdout_scenarios, run_holdout_tests
 # ═══════════════════════════════════════════════════════════════════════════════
 
+_factory_publish_scenario_partitions() {
+    local run_dir="$1" visible_content="$2" holdout_content="$3" visible_source="${4:-}"
+    # Finish both writes before replacing either saved partition.
+    if ! (
+        trap '' XFSZ
+        stage_dir=$(mktemp -d "$run_dir/.scenarios-split.XXXXXX") || exit 1
+        # Bash 3.2 may unwind locals before running the EXIT trap.
+        # shellcheck disable=SC2064
+        trap "rm -rf -- $(builtin printf '%q' "$stage_dir")" EXIT
+        if [[ -n "$visible_source" ]]; then
+            cp -- "$visible_source" "$stage_dir/scenarios-visible.md" || exit 1
+        else
+            printf '%s\n' "$visible_content" > "$stage_dir/scenarios-visible.md" || exit 1
+        fi
+        printf '%s\n' "$holdout_content" > "$stage_dir/scenarios-holdout.md" || exit 1
+        python3 -I -c '
+import os
+import sys
+
+stage, destination = sys.argv[1:]
+partitions = ("scenarios-visible.md", "scenarios-holdout.md")
+for name in partitions:
+    target = os.path.join(destination, name)
+    # A directory cannot be replaced by a file. Check both paths before
+    # replacing either partition, while still allowing replacement of symlinks.
+    if not os.path.islink(target) and os.path.isdir(target):
+        sys.exit(f"Scenario partition destination is a directory: {target}")
+for name in partitions:
+    os.replace(os.path.join(stage, name), os.path.join(destination, name))
+' "$stage_dir" "$run_dir"
+    ); then
+        log ERROR "Could not save Factory scenario partitions in $run_dir"
+        return 1
+    fi
+}
+
 split_holdout_scenarios() {
     local scenarios_file="$1"
     local run_dir="$2"
@@ -57,8 +93,8 @@ ${line}"
     local total=${#scenario_blocks[@]}
     if [[ $total -lt 2 ]]; then
         log ERROR "Factory requires at least two structured scenarios for visible and holdout evidence"
-        cp "$scenarios_file" "$run_dir/scenarios-visible.md"
-        echo "# No structured scenarios to holdout" > "$run_dir/scenarios-holdout.md"
+        # Preserve the original scenario file byte for byte in the diagnostic copy.
+        _factory_publish_scenario_partitions "$run_dir" '' '# No structured scenarios to holdout' "$scenarios_file"
         return 1
     fi
 
@@ -73,7 +109,11 @@ ${line}"
 
     # Round the requested ratio while keeping at least one scenario in each partition.
     local holdout_count
-    holdout_count=$(echo "$total $holdout_ratio" | awk '{printf "%d", $1 * $2 + 0.5}')
+    if ! holdout_count=$(awk -v total="$total" -v ratio="$holdout_ratio" 'BEGIN { printf "%d", total * ratio + 0.5 }') ||
+       [[ ! "$holdout_count" =~ ^(0|[1-9][0-9]*)$ || ${#holdout_count} -gt ${#total} ]]; then
+        log ERROR "Could not calculate the Factory holdout count"
+        return 1
+    fi
     if [[ $holdout_count -lt 1 ]]; then
         holdout_count=1
     elif [[ $holdout_count -ge $total ]]; then
@@ -122,27 +162,7 @@ ${scenario_blocks[$i]}
         fi
     done
 
-    # Finish both writes before replacing either saved partition.
-    if ! (
-        trap '' XFSZ
-        stage_dir=$(mktemp -d "$run_dir/.scenarios-split.XXXXXX") || exit 1
-        # Bash 3.2 may unwind locals before running the EXIT trap.
-        # shellcheck disable=SC2064
-        trap "rm -rf -- $(builtin printf '%q' "$stage_dir")" EXIT
-        printf '%s\n' "$visible_content" > "$stage_dir/scenarios-visible.md" || exit 1
-        printf '%s\n' "$holdout_content" > "$stage_dir/scenarios-holdout.md" || exit 1
-        python3 -I -c '
-import os
-import sys
-
-stage, destination = sys.argv[1:]
-for name in ("scenarios-visible.md", "scenarios-holdout.md"):
-    os.replace(os.path.join(stage, name), os.path.join(destination, name))
-' "$stage_dir" "$run_dir"
-    ); then
-        log ERROR "Could not save Factory scenario partitions in $run_dir"
-        return 1
-    fi
+    _factory_publish_scenario_partitions "$run_dir" "$visible_content" "$holdout_content" || return 1
 
     # The optional output variable names receive the exact bytes written above.
     if [[ -n "${5:-}" && -n "${6:-}" ]]; then
@@ -500,7 +520,7 @@ factory_run() {
     # ── Phase 1b: NQS Quality Score (E25) ────────────────────────────────
     echo -e "${YELLOW}[1b/7]${NC} Scoring spec quality (NQS)..."
     local nqs_result nqs_score nqs_verdict
-    if ! nqs_result=$(score_nlspec_quality "$archived_spec" "$run_dir"); then
+    if ! nqs_result=$(score_nlspec_quality "$archived_spec" "$run_dir" "$spec_content"); then
         log ERROR "Could not complete Factory specification quality scoring"
         return 1
     fi
@@ -663,9 +683,10 @@ ${spec_content}
 
 Focus on fixing the failing scenarios. Do NOT restart from scratch — improve the existing implementation."
 
-        # Keep the prior evaluation for inspection outside the current attempt's path.
+        # Reserve the exact archive path without overwriting existing evidence.
         local prior_holdout="$run_dir/holdout-results-before-retry-$retry_count.md"
-        if [[ -e "$prior_holdout" || -L "$prior_holdout" ]] || ! mv -- "$holdout_path" "$prior_holdout"; then
+        if ! python3 -I -c 'import os, sys; os.link(sys.argv[1], sys.argv[2], follow_symlinks=False)' \
+            "$holdout_path" "$prior_holdout" || ! rm -- "$holdout_path"; then
             log ERROR "Could not archive the previous holdout results in $run_dir"
             unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
             return 1
