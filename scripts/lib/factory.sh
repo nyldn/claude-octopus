@@ -104,7 +104,10 @@ ${line}"
     local scaffold='^[[:space:]]*</?external-cli-output([[:space:]][^>]*)?>[[:space:]]*$|^## Additional Scenarios \(Cross-Provider\)$'
     local scenario_block
     for scenario_block in "${scenario_blocks[@]}"; do
-        if ! key=$(grep -Ev "$scaffold" <<< "$scenario_block") ||
+        # Normalize provider line endings only in the duplicate-check key.
+        key=${scenario_block//$'\r\n'/$'\n'}
+        key=${key%$'\r'}
+        if ! key=$(grep -Ev "$scaffold" <<< "$key") ||
            ! grep -Eq '^[[:space:]]*[^#[:space:]]' <<< "$key"; then
             log ERROR "Factory scenario has no body content; split is incomplete"
             return 1

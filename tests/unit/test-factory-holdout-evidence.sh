@@ -1441,7 +1441,7 @@ PYPRODUCTION
     ); then test_pass; else test_fail "$production_case lost scenario identity or evaluator input"; fi
 done
 
-for case_format in same extra-space spaced-separator blank-before-body; do
+for case_format in same extra-space spaced-separator blank-before-body mixed-line-endings; do
     test_case "Factory stops before implementation when generated cases repeat ($case_format)"
     if (
         mkdir -p "$TEST_TMP_DIR/duplicate-generated-case-$case_format" && cd "$TEST_TMP_DIR/duplicate-generated-case-$case_format" || exit 1
@@ -1452,7 +1452,7 @@ for case_format in same extra-space spaced-separator blank-before-body; do
         run_agent_sync() {
             case "$1:$4" in
                 codex:qa-engineer)
-                    printf '### Scenario 1: Store an event\nGiven a valid event, persist it.\n\n'
+                    printf '### Scenario 1: Store an event\nGiven a valid event.\nThen persist it.\n\n'
                     printf '### Scenario 2: Reject an invalid event\nGiven invalid input, reject it.\n'
                     ;;
                 agy:qa-engineer)
@@ -1461,8 +1461,12 @@ for case_format in same extra-space spaced-separator blank-before-body; do
                         extra-space) printf '### Scenario 7:  Store an event\n' ;;
                         spaced-separator) printf '### Scenario 7 :\tStore an event  \n' ;;
                         blank-before-body) printf '### Scenario 7: Store an event\n\n \t\n' ;;
+                        mixed-line-endings)
+                            printf '### Scenario 7: Store an event\r\nGiven a valid event.\r\nThen persist it.\r\n'
+                            return
+                            ;;
                     esac
-                    printf 'Given a valid event, persist it.\n'
+                    printf 'Given a valid event.\nThen persist it.\n'
                     ;;
                 *) return 42 ;;
             esac
@@ -1473,8 +1477,11 @@ for case_format in same extra-space spaced-separator blank-before-body; do
         runs=(.octo/factory/factory-*)
         [[ "$status" == 1 && ! -e implemented && ${#runs[@]} == 1 &&
            ! -e "${runs[0]}/scenarios-visible.md" && ! -e "${runs[0]}/scenarios-holdout.md" ]] &&
-            [[ $(grep -Ec '^### Scenario [0-9]+[[:blank:]]*:[[:blank:]]+Store an event[[:blank:]]*$' "${runs[0]}/scenarios-all.md") == 2 ]] &&
-            grep -Fq 'Factory scenario repeats an earlier case' output
+            [[ $(grep -Ec '^### Scenario [0-9]+[[:blank:]]*:[[:blank:]]+Store an event[[:space:]]*$' "${runs[0]}/scenarios-all.md") == 2 ]] &&
+            grep -Fq 'Factory scenario repeats an earlier case' output || exit 1
+        if [[ "$case_format" == mixed-line-endings ]]; then
+            grep -Fxq $'Given a valid event.\r' "${runs[0]}/scenarios-all.md"
+        fi
     ); then test_pass; else test_fail 'Factory split repeated cases into blind evidence'; fi
 done
 
