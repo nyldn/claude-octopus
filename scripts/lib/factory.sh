@@ -63,7 +63,7 @@ split_holdout_scenarios() {
     local scenario_blocks=()
     local current_block=""
     local in_scenario=false
-    local scenario_heading='^### Scenario[[:space:]]+[0-9]+([[:space:]:]|$)'
+    local scenario_heading='^### Scenario[[:space:]]+[0-9]+([[:blank:]]*:[[:space:]]*|[[:space:]]+|$)'
     local scenario_candidate='^[[:blank:]]{0,3}###?[[:blank:]]+Scenario([[:blank:]:]|$)'
 
     while IFS= read -r line; do
@@ -100,7 +100,7 @@ ${line}"
 
     # Reject repeated cases before a visible copy can invalidate a blind check.
     local -a scenario_keys=()
-    local scenario_pos=0 earlier key
+    local scenario_pos=0 earlier key title
     local scaffold='^[[:space:]]*</?external-cli-output([[:space:]][^>]*)?>[[:space:]]*$|^## Additional Scenarios \(Cross-Provider\)$'
     local scenario_block
     for scenario_block in "${scenario_blocks[@]}"; do
@@ -109,9 +109,12 @@ ${line}"
             log ERROR "Factory scenario has no body content; split is incomplete"
             return 1
         fi
-        # Providers can give the same title and body different scenario numbers.
-        [[ "$key" =~ $scenario_heading ]] || return 1
-        key=${key#"${BASH_REMATCH[0]}"}
+        # Ignore provider numbering and whitespace around the title only.
+        title=${key%%$'\n'*}
+        [[ "$title" =~ $scenario_heading ]] || return 1
+        title=${title#"${BASH_REMATCH[0]}"}
+        title=${title%"${title##*[![:space:]]}"}
+        key="$title"$'\n'"${key#*$'\n'}"
         key=${key%"${key##*[![:space:]]}"}
         for (( earlier=0; earlier<scenario_pos; earlier++ )); do
             if [ "$key" = "${scenario_keys[earlier]}" ]; then

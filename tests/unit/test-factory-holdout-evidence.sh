@@ -1390,34 +1390,41 @@ PYPRODUCTION
     ); then test_pass; else test_fail "$production_case lost scenario identity or evaluator input"; fi
 done
 
-test_case "Factory stops before implementation when generated cases repeat across providers"
-if (
-    mkdir -p "$TEST_TMP_DIR/duplicate-generated-case" && cd "$TEST_TMP_DIR/duplicate-generated-case" || exit 1
-    printf '## Purpose\nRecord an audit log.\n## Behaviors\nStore the event.\n' > spec.md
-    _BOX_TOP='' _BOX_MID='' _BOX_BOT='' MAGENTA='' CYAN=''
-    OCTOPUS_FACTORY_SATISFACTION_TARGET=''
-    score_nlspec_quality() { printf '100|PASS\n'; }
-    run_agent_sync() {
-        case "$1:$4" in
-            codex:qa-engineer)
-                printf '### Scenario 1: Store an event\nGiven a valid event, persist it.\n\n'
-                printf '### Scenario 2: Reject an invalid event\nGiven invalid input, reject it.\n'
-                ;;
-            agy:qa-engineer)
-                printf '### Scenario 7: Store an event\nGiven a valid event, persist it.\n'
-                ;;
-            *) return 42 ;;
-        esac
-    }
-    embrace_full_workflow() { touch implemented; return 42; }
-    status=0
-    factory_run spec.md 0.60 0 true > output 2>&1 || status=$?
-    runs=(.octo/factory/factory-*)
-    [[ "$status" == 1 && ! -e implemented && ${#runs[@]} == 1 &&
-       ! -e "${runs[0]}/scenarios-visible.md" && ! -e "${runs[0]}/scenarios-holdout.md" ]] &&
-        [[ $(grep -c '^### Scenario [0-9]: Store an event$' "${runs[0]}/scenarios-all.md") == 2 ]] &&
-        grep -Fq 'Factory scenario repeats an earlier case' output
-); then test_pass; else test_fail 'Factory split repeated cases into blind evidence'; fi
+for title_format in same extra-space spaced-separator; do
+    test_case "Factory stops before implementation when generated cases repeat ($title_format)"
+    if (
+        mkdir -p "$TEST_TMP_DIR/duplicate-generated-case-$title_format" && cd "$TEST_TMP_DIR/duplicate-generated-case-$title_format" || exit 1
+        printf '## Purpose\nRecord an audit log.\n## Behaviors\nStore the event.\n' > spec.md
+        _BOX_TOP='' _BOX_MID='' _BOX_BOT='' MAGENTA='' CYAN=''
+        OCTOPUS_FACTORY_SATISFACTION_TARGET=''
+        score_nlspec_quality() { printf '100|PASS\n'; }
+        run_agent_sync() {
+            case "$1:$4" in
+                codex:qa-engineer)
+                    printf '### Scenario 1: Store an event\nGiven a valid event, persist it.\n\n'
+                    printf '### Scenario 2: Reject an invalid event\nGiven invalid input, reject it.\n'
+                    ;;
+                agy:qa-engineer)
+                    case "$title_format" in
+                        same) printf '### Scenario 7: Store an event\n' ;;
+                        extra-space) printf '### Scenario 7:  Store an event\n' ;;
+                        spaced-separator) printf '### Scenario 7 :\tStore an event  \n' ;;
+                    esac
+                    printf 'Given a valid event, persist it.\n'
+                    ;;
+                *) return 42 ;;
+            esac
+        }
+        embrace_full_workflow() { touch implemented; return 42; }
+        status=0
+        factory_run spec.md 0.60 0 true > output 2>&1 || status=$?
+        runs=(.octo/factory/factory-*)
+        [[ "$status" == 1 && ! -e implemented && ${#runs[@]} == 1 &&
+           ! -e "${runs[0]}/scenarios-visible.md" && ! -e "${runs[0]}/scenarios-holdout.md" ]] &&
+            [[ $(grep -Ec '^### Scenario [0-9]+[[:blank:]]*:[[:blank:]]+Store an event[[:blank:]]*$' "${runs[0]}/scenarios-all.md") == 2 ]] &&
+            grep -Fq 'Factory scenario repeats an earlier case' output
+    ); then test_pass; else test_fail 'Factory split repeated cases into blind evidence'; fi
+done
 
 test_case "Factory can split cases with the same title and distinct test bodies"
 if (
