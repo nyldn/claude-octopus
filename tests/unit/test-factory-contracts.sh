@@ -351,13 +351,18 @@ STUB
                 if (operation == "factory" && /factory --spec /) found = 1
             }
         ' "$PROJECT_ROOT/$surface" > "$recipe"
-            for approval in decline '' skip approve approve-ci; do
+            approvals=(decline '' skip approve approve-ci)
+            [[ "$operation" != factory ]] || approvals+=(approve-spec)
+            for approval in "${approvals[@]}"; do
                 test_case "$surface $operation with approval '${approval:-missing}'"
                 rm -f "$FACTORY_TEST_DISPATCH" "$FACTORY_TEST_DISPATCH.count" \
                     "$FACTORY_TEST_DISPATCH.evidence" "$FACTORY_TEST_DISPATCH.target"
                 rc=0
                 inherited_target='' stale_target='' custom_target=''
-                if [[ "$operation" == factory ]]; then
+                recipe_approval="$approval"
+                if [[ "$approval" == approve-spec ]]; then
+                    recipe_approval=approve
+                elif [[ "$operation" == factory ]]; then
                     inherited_target=0.94
                     stale_target=0.86
                     [[ "$approval" != approve-ci ]] || custom_target=0.990
@@ -369,9 +374,9 @@ STUB
                 fi
                 FACTORY_CUSTOM_SATISFACTION_TARGET="$stale_target" \
                     OCTOPUS_FACTORY_SATISFACTION_TARGET="$inherited_target" \
-                    FACTORY_COST_APPROVAL="$approval" bash -e "$rendered_recipe" > output 2>&1 || rc=$?
+                    FACTORY_COST_APPROVAL="$recipe_approval" bash -e "$rendered_recipe" > output 2>&1 || rc=$?
                 case "$approval" in
-                    approve|approve-ci)
+                    approve|approve-ci|approve-spec)
                         expected_ci=false
                         actual_ci=false
                         [[ "$operation:$approval" == factory:approve-ci ]] && expected_ci=true
