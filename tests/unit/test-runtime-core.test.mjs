@@ -794,6 +794,44 @@ test('lock publication keeps an unfinished claim private and preserves a competi
   assert.deepEqual(fs.readdirSync(dir),['receipt.json']);
 });
 
+test('Linux receipt helper can publish without the libc renameat2 wrapper', {skip: process.platform !== 'linux'}, t => {
+  const dir = fixture(t);
+  const helper = path.join(installedRoot,'scripts/helpers/publish-receipt-lock.py');
+  const probe = `
+import ctypes
+import errno
+import os
+import runpy
+import sys
+
+helper, directory = sys.argv[1:]
+libc = ctypes.CDLL(None, use_errno=True)
+class WithoutRenameWrapper:
+    syscall = libc.syscall
+
+ctypes.CDLL = lambda *args, **kwargs: WithoutRenameWrapper()
+publish = runpy.run_path(helper)["publish"]
+stage = os.path.join(directory, "stage")
+claim = os.path.join(directory, "receipt.lock")
+os.mkdir(stage)
+os.mkdir(os.path.join(stage, "owner"))
+os.mkdir(claim)
+try:
+    publish(stage, claim)
+except OSError as exc:
+    assert exc.errno == errno.EEXIST, exc
+else:
+    raise AssertionError("Existing lock was replaced")
+assert not os.listdir(claim)
+os.rmdir(claim)
+publish(stage, claim)
+assert os.listdir(claim) == ["owner"]
+assert not os.path.exists(stage)
+`;
+  const res = spawnSync('python3',['-c',probe,helper,dir],{encoding:'utf8'});
+  assert.equal(res.status,0,res.stderr);
+});
+
 test('POSIX backslashes are literal and lifecycle version fields are strings', t => {
   const dir = fixture(t);
   assert.equal(detectHostRuntime('/project\\.claude\\sub',{}),'standalone');
@@ -804,6 +842,9 @@ test('POSIX backslashes are literal and lifecycle version fields are strings', t
     ['{"version":9007199254740993}','9007199254740993'],
     ['{"version":1.20e+03}','1.20E+3'],
     ['{"version":0.000000100}','1.00E-7'],
+    ['{"version":1e9999999999}','1.7976931348623157e+308'],
+    ['{"version":-1e9999999999}','-1.7976931348623157e+308'],
+    ['{"version":0e3}','0E+3'],
     ['{"version":"123"}','123'],
     ['{}','unknown'],
   ]) {
@@ -938,6 +979,71 @@ function windowsFixture(t) {
   const env = {HOME:dir,OCTOPUS_HOST:'claude',CLAUDE_PLUGIN_ROOT:root,OCTOPUS_STABLE_PLUGIN_ROOT:stable};
   return {dir,root,stable,launcher,env};
 }
+
+test('Windows repair preserves a real directory moved in place of the previous junction', {skip: !test.mock?.method}, t => {
+  const {dir,stable,launcher,env} = windowsFixture(t);
+  const old = path.join(dir,'old');
+  fs.mkdirSync(old);
+  fs.symlinkSync(old,stable,'junction');
+  fs.writeFileSync(launcher,windowsShim('old'));
+  const rename = fs.renameSync;
+  t.mock.method(fs,'renameSync',(src,dst) => {
+    if (src === stable && path.basename(dst) === 'previous') {
+      fs.unlinkSync(stable);
+      fs.mkdirSync(stable);
+      fs.writeFileSync(path.join(stable,'data'),'preserve me');
+    }
+    return rename(src,dst);
+  });
+  const log = t.mock.method(console,'log',() => {});
+  assert.equal(repair(['--apply','--json'],env,'win32'),1);
+  assert.equal(JSON.parse(log.mock.calls.at(-1).arguments[0]).result,'failed');
+  assert.equal(fs.readFileSync(path.join(stable,'data'),'utf8'),'preserve me');
+  assert.equal(fs.readFileSync(launcher,'utf8'),windowsShim('old'));
+  assert.equal(fs.existsSync(path.join(dir,'.claude-octopus/install-state.json')),false);
+});
+
+test('Windows staging cleanup errors retain the working launcher and junction', {skip: !test.mock?.method}, t => {
+  const {dir,root,stable,launcher,env} = windowsFixture(t);
+  const rmdir = fs.rmdirSync;
+  let denied = false;
+  t.mock.method(fs,'rmdirSync',(target,options) => {
+    if (!denied && typeof target === 'string' && path.basename(target).startsWith('.octo-cmd.')) {
+      denied = true;
+      throw Object.assign(Error('staging directory busy'),{code:'EPERM'});
+    }
+    return rmdir(target,options);
+  });
+  const log = t.mock.method(console,'log',() => {});
+  assert.equal(repair(['--apply','--json'],env,'win32'),0);
+  const report = JSON.parse(log.mock.calls.at(-1).arguments[0]);
+  assert.equal(report.status,'ok');
+  assert.equal(report.cleanup_paths.length,1);
+  assert.match(path.basename(report.cleanup_paths[0]),/^\.octo-cmd\./);
+  assert.equal(fs.realpathSync.native(stable),root);
+  assert.equal(fs.readFileSync(launcher,'utf8'),windowsShim('plugin'));
+  assert.ok(fs.existsSync(path.join(dir,'.claude-octopus/install-state.json')));
+});
+
+test('Windows repair preserves an edit made to the launcher during junction publication', {skip: !test.mock?.method}, t => {
+  const {dir,stable,launcher,env} = windowsFixture(t);
+  const old = path.join(dir,'old');
+  fs.mkdirSync(old);
+  fs.symlinkSync(old,stable,'junction');
+  fs.writeFileSync(launcher,windowsShim('old'));
+  const rename = fs.renameSync;
+  const edit = '@echo user edited\r\n';
+  t.mock.method(fs,'renameSync',(src,dst) => {
+    rename(src,dst);
+    if (dst === stable && path.basename(src) === 'link') fs.writeFileSync(launcher,edit);
+  });
+  const log = t.mock.method(console,'log',() => {});
+  assert.equal(repair(['--apply','--json'],env,'win32'),1);
+  assert.equal(JSON.parse(log.mock.calls.at(-1).arguments[0]).result,'failed');
+  assert.equal(fs.realpathSync.native(stable),old);
+  assert.equal(fs.readFileSync(launcher,'utf8'),edit);
+  assert.equal(fs.existsSync(path.join(dir,'.claude-octopus/install-state.json')),false);
+});
 
 test('Windows repair blocks a checkout missing a required CLI import', {skip: !test.mock?.method}, t => {
   const {dir,root,stable,launcher,env} = windowsFixture(t);

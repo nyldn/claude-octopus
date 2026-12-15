@@ -197,6 +197,24 @@ function errorCode(error) {
     : undefined;
 }
 
+/** @param {fs.BigIntStats | undefined} actual @param {fs.BigIntStats} expected */
+function sameEntry(actual, expected) {
+  return actual?.dev === expected.dev && actual.ino === expected.ino;
+}
+
+/** @param {string} directory @param {string[]} entries @param {string[]} cleanupPaths */
+function removeRepairStage(directory, entries, cleanupPaths) {
+  try {
+    for (const entry of entries) {
+      try { fs.unlinkSync(path.join(directory,entry)); }
+      catch (error) { if (errorCode(error) !== 'ENOENT') throw error; }
+    }
+    fs.rmdirSync(directory);
+  } catch (error) {
+    if (errorCode(error) !== 'ENOENT') cleanupPaths.push(directory);
+  }
+}
+
 /** @param {string} root @param {string} stable @param {string} [platform] */
 export function ensureStablePluginRoot(root, stable, platform = process.platform) {
   const target = canonicalRealpath(root);
@@ -211,14 +229,16 @@ export function ensureStablePluginRoot(root, stable, platform = process.platform
   const realParent = fs.realpathSync.native(parent);
   const stablePath = path.join(realParent, path.basename(stable));
   const publishShim = platform === 'win32' ? prepareWindowsShim(stablePath).publish : undefined;
+  /** @type {string[]} */
+  const cleanupPaths = [];
   let currentTarget = '';
   try { currentTarget = fs.realpathSync.native(stablePath); } catch {}
   if (target === currentTarget) {
-    publishShim?.();
-    return;
+    publishShim?.(cleanupPaths);
+    return cleanupPaths;
   }
-  const current = fs.lstatSync(stablePath, {throwIfNoEntry:false});
-  if (current?.isDirectory() && platform !== 'win32' && ['ok','shim'].includes(inspectShims(stablePath,target,true))) return;
+  const current = fs.lstatSync(stablePath, {bigint:true,throwIfNoEntry:false});
+  if (current?.isDirectory() && platform !== 'win32' && ['ok','shim'].includes(inspectShims(stablePath,target,true))) return cleanupPaths;
   if (current && !current.isSymbolicLink()) throw Error('Unowned stable path');
   const staging = fs.mkdtempSync(path.join(realParent, '.octo-link.'));
   let keepBackup = false;
@@ -227,35 +247,48 @@ export function ensureStablePluginRoot(root, stable, platform = process.platform
     linkDirectory(target, link, platform);
     if (platform !== 'win32') {
       fs.renameSync(link,stablePath);
-      return;
+      return cleanupPaths;
     }
     const publishedLink = fs.lstatSync(link,{bigint:true});
     const previous = current ? path.join(staging,'previous') : '';
-    if (previous) fs.renameSync(stablePath,previous);
+    let moved = false;
     let published = false;
     try {
+      if (current) {
+        const entry = fs.lstatSync(stablePath,{bigint:true,throwIfNoEntry:false});
+        if (!entry?.isSymbolicLink() || !sameEntry(entry,current)) throw Error('Stable path changed during repair');
+        fs.renameSync(stablePath,previous);
+        moved = true;
+        const captured = fs.lstatSync(previous,{bigint:true,throwIfNoEntry:false});
+        if (!captured?.isSymbolicLink() || !sameEntry(captured,current)) throw Error('A different stable path entry was moved');
+      }
       fs.renameSync(link,stablePath);
       published = true;
-      publishShim?.();
+      publishShim?.(cleanupPaths);
     } catch (error) {
       try {
         if (published) {
           const entry = fs.lstatSync(stablePath,{bigint:true,throwIfNoEntry:false});
           if (entry) {
-            if (entry.dev !== publishedLink.dev || entry.ino !== publishedLink.ino) throw Error('Stable junction changed');
+            if (!entry.isSymbolicLink() || !sameEntry(entry,publishedLink)) throw Error('Stable junction changed');
             fs.renameSync(stablePath,link);
           }
         }
-        if (previous) fs.renameSync(previous,stablePath);
+        if (moved) {
+          if (fs.lstatSync(stablePath,{throwIfNoEntry:false})) throw Error('Stable path was replaced during rollback');
+          fs.renameSync(previous,stablePath);
+        }
       } catch (rollbackError) {
-        if (!previous) throw rollbackError;
+        if (!moved) throw rollbackError;
         keepBackup = true;
-        throw Object.assign(Error('Restore the previous junction from ' + previous), {recoveryPath:previous});
+        throw Object.assign(Error('Restore the previous stable path entry from ' + previous), {recoveryPath:previous});
       }
       throw error;
     }
+    return cleanupPaths;
   } finally {
-    if (!keepBackup) fs.rmSync(staging, {recursive:true, force:true});
+    // A moved entry may be an unrelated directory. Unlink only leaf entries.
+    if (!keepBackup) removeRepairStage(staging,['link','previous'],cleanupPaths);
   }
 }
 
@@ -281,10 +314,12 @@ export function repair(args, env = process.env, platform = process.platform) {
   ]);
   const action = actions.get(status) || 'none';
   let recovery_path;
+  let cleanup_paths;
   let result = status.startsWith('invalid') ? 'blocked' : 'ready';
   if (mode === 'apply' && result === 'ready') {
     try {
-      ensureStablePluginRoot(plugin_root, stable_root, platform);
+      const leftovers = ensureStablePluginRoot(plugin_root, stable_root, platform);
+      if (leftovers.length) cleanup_paths = leftovers;
       status = stableStatus(plugin_root,stable_root,host,platform);
       if (!['ok','shim'].includes(status)) result = 'failed';
       else {
@@ -297,9 +332,12 @@ export function repair(args, env = process.env, platform = process.platform) {
       if (error instanceof Error && 'recoveryPath' in error) recovery_path = error.recoveryPath;
     }
   }
-  if (args.includes('--json')) console.log(JSON.stringify({schema:1,mode,plugin_root,stable_root,status,action,result,recovery_path}));
+  if (args.includes('--json')) console.log(JSON.stringify({schema:1,mode,plugin_root,stable_root,status,action,result,recovery_path,cleanup_paths}));
   else console.log(`Claude Octopus repair (${mode})\n  plugin root: ${plugin_root}\n  stable root: ${stable_root}\n  status: ${status}\n  action: ${action}\n  result: ${result}`);
-  if (recovery_path && !args.includes('--json')) console.error('Restore the previous junction from ' + recovery_path);
+  if (!args.includes('--json')) {
+    if (recovery_path) console.error('Restore the previous stable path entry from ' + recovery_path);
+    if (cleanup_paths) console.error('Repair staging could not be removed: ' + cleanup_paths.join(', '));
+  }
   return result === 'ready' ? 0 : 1;
 }
 
@@ -370,10 +408,12 @@ function prepareWindowsShim(stable) {
   const parent = path.dirname(stable);
   const file = path.join(parent,'octopus.cmd');
   const content = windowsShim(stableName);
-  const existing = fs.lstatSync(file, {throwIfNoEntry:false});
+  const existing = fs.lstatSync(file, {bigint:true,throwIfNoEntry:false});
+  /** @type {string | undefined} */
+  let previous;
   if (existing) {
     if (!existing.isFile()) throw Error('Unowned Windows launcher');
-    const previous = fs.readFileSync(file,'utf8');
+    previous = fs.readFileSync(file,'utf8');
     if (previous === content) return {status:'ok', publish:undefined};
     const name = /node "%~dp0([^\\\r\n]+)\\runtime\\cli\.mjs"/.exec(previous)?.[1];
     if (!name) throw Error('Unowned Windows launcher');
@@ -382,14 +422,20 @@ function prepareWindowsShim(stable) {
       throw Error('Unowned Windows launcher');
     }
   }
-  function publish() {
+  /** @param {string[]} cleanupPaths */
+  function publish(cleanupPaths) {
     const tmp = fs.mkdtempSync(path.join(parent,'.octo-cmd.'));
     try {
       const staged = path.join(tmp,'octopus.cmd');
       fs.writeFileSync(staged, content, {flag:'wx'});
-      if (existing) fs.renameSync(staged,file);
-      else fs.linkSync(staged,file);
-    } finally { fs.rmSync(tmp,{recursive:true,force:true}); }
+      if (existing) {
+        const current = fs.lstatSync(file,{bigint:true,throwIfNoEntry:false});
+        if (!current?.isFile() || !sameEntry(current,existing) || fs.readFileSync(file,'utf8') !== previous) {
+          throw Error('Windows launcher changed during repair');
+        }
+        fs.renameSync(staged,file);
+      } else fs.linkSync(staged,file);
+    } finally { removeRepairStage(tmp,['octopus.cmd'],cleanupPaths); }
   }
   return {status:existing ? 'launcher-mismatch' : 'launcher-missing', publish};
 }

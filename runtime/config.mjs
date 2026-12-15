@@ -22,6 +22,16 @@ function formatManifestNumber(literal) {
   const digits = (whole + fraction).replace(/^0+(?=\d)/,'');
   const scale = BigInt(exponent) - BigInt(fraction.length);
   const adjusted = scale + BigInt(digits.length - 1);
+  const decimalLimit = 999_999_999n;
+  if (adjusted > decimalLimit) {
+    // jq's decimal overflow is printed as the largest finite double.
+    return sign + (digits === '0' ? '0E+' + decimalLimit : String(Number.MAX_VALUE));
+  }
+  if (scale < -decimalLimit) {
+    // Match the installed jq's subnormal formatting when available.
+    const jq = spawnSync('jq',['-r','.'],{input:literal,encoding:'utf8'});
+    if (jq.status === 0) return jq.stdout.trimEnd();
+  }
   // jq's decimal formatting retains significant zeros and uses scientific
   // notation for positive scales and adjusted exponents below -6.
   if (scale > 0n || adjusted < -6n) {
