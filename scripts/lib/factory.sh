@@ -770,13 +770,6 @@ Focus on fixing the failing scenarios. Do NOT restart from scratch — improve t
     echo -e "${YELLOW}[7/7]${NC} Generating factory report..."
     # Provider dispatch is complete even if report publication fails.
     unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
-    local scenario_archive="$run_dir/scenarios-all.md"
-    if [[ ! -f "$scenario_archive" ]] ||
-       ! cmp -s -- "$scenario_archive" <(printf '%s\n' "$scenarios"); then
-        log ERROR "Cannot publish a Factory report without the original generated scenarios: $scenario_archive"
-        return 1
-    fi
-
     local results_path="$run_dir/holdout-results.md"
     # Compare against the latest evaluator reply, not a second read of the evidence.
     if [[ ! -f "$results_path" ]] ||
@@ -785,7 +778,7 @@ Focus on fixing the failing scenarios. Do NOT restart from scratch — improve t
         return 1
     fi
     generate_factory_report "$run_dir" "$satisfaction_target" "$composite" "$verdict" \
-        "$holdout_score" "$spec_content" "$holdout_snapshot" "$visible_snapshot" || {
+        "$holdout_score" "$spec_content" "$holdout_snapshot" "$visible_snapshot" "$scenarios" || {
         log ERROR "Failed to publish the Factory report and completion state in $run_dir"
         return 1
     }
