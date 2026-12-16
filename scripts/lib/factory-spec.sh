@@ -220,8 +220,7 @@ parse_factory_spec() {
                 $complexity, $behavior_count, holdout_ratio: ($holdout_ratio | tonumber),
                 max_retries: ($max_retries | tonumber), $maturity, status: "initialized", $started_at
             }' > "$session_tmp" || exit 1
-        python3 -I -c 'import os, sys; os.replace(sys.argv[1], sys.argv[2])' \
-            "$session_tmp" "$run_dir/session.json"
+        _factory_replace_session "$session_tmp" "$run_dir/session.json"
     ); then
         log ERROR "Could not save Factory session metadata to $run_dir/session.json"
         return 1
@@ -488,6 +487,39 @@ ${spec_content}
     printf '%s\n' "$score_summary"
 }
 
+_factory_replace_session() {
+    # Both Factory session writers hold the same run-directory lock. Keep
+    # the optional comparison and replacement within that critical section.
+    python3 -I -c '
+import fcntl
+import os
+import stat
+import sys
+
+source, destination, *compare = sys.argv[1:]
+
+def open_record(name, flags):
+    return os.open(name, flags | os.O_NONBLOCK, dir_fd=directory)
+
+try:
+    directory = os.open(os.path.dirname(destination), os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        name = os.path.basename(destination)
+        if compare:
+            with open(name, "rb", opener=open_record) as record:
+                if not stat.S_ISREG(os.fstat(record.fileno()).st_mode):
+                    sys.exit("Factory session metadata must be a regular file")
+                if record.read() != sys.stdin.buffer.read():
+                    sys.exit("Factory session metadata changed before replacement")
+        os.replace(os.path.basename(source), name, src_dir_fd=directory, dst_dir_fd=directory)
+    finally:
+        os.close(directory)
+except OSError as error:
+    sys.exit(f"Could not replace Factory session metadata: {error.strerror}")
+' "$1" "$2" "${@:3}"
+}
+
 _factory_publish_json() (
     local destination="$1" filename="${1##*/}" payload="$2" temporary
     # Turn the file-size signal into a write error only in this subshell.
@@ -497,12 +529,12 @@ _factory_publish_json() (
     # shellcheck disable=SC2064
     trap "rm -f -- $(builtin printf '%q' "$temporary")" EXIT
     printf '%s\n' "$payload" > "$temporary" || exit 1
-    if [[ $# -ge 3 ]] &&
-       { [[ ! -f "$destination" ]] || ! cmp -s -- "$destination" <(printf '%s' "$3"); }; then
-        exit 1
+    if [[ $# -ge 3 ]]; then
+        _factory_replace_session "$temporary" "$destination" --compare < <(printf '%s' "$3")
+    else
+        # Refuse a directory at the destination instead of moving into it.
+        python3 -I -c 'import os, sys; os.replace(sys.argv[1], sys.argv[2])' "$temporary" "$destination"
     fi
-    # Refuse a directory at the destination instead of moving into it.
-    python3 -I -c 'import os, sys; os.replace(sys.argv[1], sys.argv[2])' "$temporary" "$destination"
 )
 
 _factory_satisfaction_dimensions() {
