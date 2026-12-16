@@ -99,8 +99,18 @@ function skip_columns(text, width, column,    target, pos) {
 # owns the rest of the line after the last matching container.
 function quoted_paragraph(text, column,    matched, marker_pos, indent, width, padding,
                            position, marker_end, content_start, marker_column, ending,
-                           thematic, text_length, opening, in_paragraph, sibling) {
-    for (matched = 0; matched < quote_containers; matched++) {
+                           thematic, text_length, opening, in_paragraph, sibling, quote_run) {
+    matched = 0
+    if (quote_containers && match(text, /^>>+/)) {
+        quote_run = RLENGTH
+        # Consume consecutive markers by index. Let the normal loop handle
+        # the final marker, which can have space or tab padding after it.
+        while (matched + 1 < quote_run && matched < quote_containers &&
+            !quote_indents[matched + 1]) matched++
+        text = substr(text, matched + 1)
+        column += matched
+    }
+    for (; matched < quote_containers; matched++) {
         match(text, /^[[:blank:]]*/)
         marker_pos = RLENGTH + 1
         indent = indentation_columns(text, 1, marker_pos, column) - column
