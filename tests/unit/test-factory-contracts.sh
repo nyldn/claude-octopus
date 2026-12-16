@@ -497,7 +497,7 @@ SPEC
         multiline-annotation-suffix multiline-code-comment multiline-code-declaration unmatched-backtick \
         list-fence ordered-list-fence list-fence-dedent thematic-break setext-heading \
         ordered-paragraph-continuation list-continuation-fence indented-code \
-        indented-code-preamble; do
+        indented-code-preamble padded-list-code list-comment; do
         test_case "only the declared Factory complexity sets the default target ($complexity_case)"
         declaration='' preamble=$'## Meta\n' expected_class=complex expected_target=0.85 override=''
         case "$complexity_case" in
@@ -605,6 +605,14 @@ SPEC
             indented-code|indented-code-preamble)
                 if [[ "$complexity_case" == indented-code-preamble ]]; then preamble=''; fi
                 declaration=$'\n    <!--\n- Complexity: clear'
+                expected_class=clear; expected_target=0.95
+                ;;
+            padded-list-code)
+                declaration=$'-     <!--\n\n- Complexity: clear'
+                expected_class=clear; expected_target=0.95
+                ;;
+            list-comment)
+                declaration=$'-    <!--\nComplexity: complicated\n-->\n- Complexity: clear'
                 expected_class=clear; expected_target=0.95
                 ;;
         esac

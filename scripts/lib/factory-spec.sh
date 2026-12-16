@@ -173,8 +173,13 @@ parse_factory_spec() {
             if (closing) return (tail ~ /^[[:blank:]]*$/ ? marker : "")
             return (marker ~ /^~/ || !index(tail, "`") ? marker : "")
         }
-        function list_indent(line) {
-            return (match(line, /^ ? ? ?([-+*]|[0-9]+[.)]) +/) ? RLENGTH : 0)
+        function list_indent(line,    padding_end, marker) {
+            if (!match(line, /^ ? ? ?([-+*]|[0-9]+[.)]) +/)) return 0
+            padding_end = RLENGTH
+            marker = substr(line, 1, padding_end)
+            sub(/ +$/, "", marker)
+            # Five or more spaces start indented code after one padding space.
+            return (padding_end - length(marker) > 4 ? length(marker) + 1 : padding_end)
         }
         function thematic_break(line) {
             return line ~ /^ ? ? ?(- *- *-[- ]*|\* *\* *\*[* ]*|_ *_ *_[_ ]*)[[:blank:]]*$/
