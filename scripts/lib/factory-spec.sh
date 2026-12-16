@@ -161,19 +161,54 @@ parse_factory_spec() {
     # Extract satisfaction target from spec (format: "Satisfaction Target: 0.90" or similar)
     local satisfaction_target
     satisfaction_target=$(echo "$spec_content" | grep -oi 'satisfaction.*target[: ]*[0-9]*\.[0-9]*' | head -1 | grep -o '[0-9]*\.[0-9]*' || echo "")
-    # Read the declared class on one line so prose cannot change the default.
+    # Prefer the Meta section. Older specs can declare the class above their
+    # first section. Skip commented and fenced examples in either location.
     local complexity
     complexity=$(LC_ALL=C awk '
+        BEGIN { preamble = 1 }
         {
             field = tolower($0)
             sub(/\r$/, "", field)
+            if (in_comment) {
+                in_comment = !index(field, "-->")
+                next
+            }
+            if (match(field, /^ ? ? ?(```+|~~~+)/)) {
+                marker = substr(field, 1, RLENGTH)
+                suffix = substr(field, RLENGTH + 1)
+                sub(/^ +/, "", marker)
+                if (fence != "") {
+                    if (index(marker, fence) == 1 && suffix ~ /^[[:blank:]]*$/) fence = ""
+                    next
+                }
+                if (marker ~ /^~/ || !index(suffix, "`")) {
+                    fence = marker
+                    next
+                }
+            }
+            if (fence != "") next
+            if (field ~ /^ ? ? ?<!--/) {
+                in_comment = !index(field, "-->")
+                next
+            }
+            if (field ~ /^ ? ? ?##?([[:blank:]]|$)/ && in_meta) exit
+            if (field ~ /^ ? ? ?##([[:blank:]]|$)/) {
+                preamble = 0
+                in_meta = field ~ /^ ? ? ?##[[:blank:]]+meta([[:blank:]]+#+)?[[:blank:]]*$/
+                next
+            }
+            if (!(in_meta || preamble)) next
+            if (field ~ /^ ? ? ?([-+*][[:blank:]]+)?complexity:[[:blank:]]*(clear|complicated|complex)[[:blank:]]*$/) {
+                sub(/^[^:]*:[[:blank:]]*/, "", field)
+                sub(/[[:blank:]]+$/, "", field)
+                if (in_meta) {
+                    declared = field
+                    exit
+                }
+                if (legacy == "") legacy = field
+            }
         }
-        field ~ /^[[:blank:]]*([-+*][[:blank:]]+)?complexity:[[:blank:]]*(clear|complicated|complex)[[:blank:]]*$/ {
-            sub(/^[^:]*:[[:blank:]]*/, "", field)
-            sub(/[[:blank:]]+$/, "", field)
-            print field
-            exit
-        }
+        END { print declared != "" ? declared : legacy }
     ' <<< "$spec_content") || return 1
     complexity="${complexity:-complex}"
 
