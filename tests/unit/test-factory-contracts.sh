@@ -490,6 +490,34 @@ SPEC
         test_fail "session.json did not preserve the effective run parameters"
     fi
 
+    local complexity_case declaration expected_class expected_target override
+    for complexity_case in clear complicated complex missing prose explicit override; do
+        test_case "only the declared Factory complexity sets the default target ($complexity_case)"
+        declaration='' expected_class=complex expected_target=0.85 override=''
+        case "$complexity_case" in
+            clear) declaration='- Complexity: clear'; expected_class=clear; expected_target=0.95 ;;
+            complicated) declaration=$'- COMPLEXITY:\tComplicated\r'; expected_class=complicated; expected_target=0.90 ;;
+            complex) declaration='- Complexity: complex' ;;
+            missing) declaration='- Complexity: unclear' ;;
+            explicit) declaration=$'Complexity: complex\nSatisfaction Target: 0.97'; expected_target=0.97 ;;
+            override) declaration=$'Complexity: complex\nSatisfaction Target: 0.97'; expected_target=0.98; override=0.98 ;;
+        esac
+        RUN_DIR="$TEST_TMP_DIR/complexity-$complexity_case"
+        mkdir -p "$RUN_DIR"
+        printf '# NLSpec\n\n## Meta\n%s\n\n## Purpose\nExplain the complexity and keep a clear audit trail.\n' \
+            "$declaration" > "$RUN_DIR/input.md"
+        if target=$(OCTOPUS_FACTORY_SATISFACTION_TARGET="$override" \
+                parse_factory_spec "$RUN_DIR/input.md" "$RUN_DIR") &&
+           [[ "$target" == "$expected_target" ]] &&
+           jq -e --arg complexity "$expected_class" --argjson target "$expected_target" \
+               '.complexity == $complexity and .satisfaction_target == $target' \
+               "$RUN_DIR/session.json" >/dev/null; then
+            test_pass
+        else
+            test_fail "expected complexity $expected_class and satisfaction target $expected_target"
+        fi
+    done
+
     for previous_session in absent present; do
         test_case "a short write preserves initial Factory session evidence ($previous_session)"
         if (

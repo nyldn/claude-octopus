@@ -161,15 +161,21 @@ parse_factory_spec() {
     # Extract satisfaction target from spec (format: "Satisfaction Target: 0.90" or similar)
     local satisfaction_target
     satisfaction_target=$(echo "$spec_content" | grep -oi 'satisfaction.*target[: ]*[0-9]*\.[0-9]*' | head -1 | grep -o '[0-9]*\.[0-9]*' || echo "")
-    # Extract complexity class (single nocasematch block for both satisfaction + complexity)
-    local complexity="complex"
-    shopt -s nocasematch
-    if [[ "$spec_content" == *complexity*clear* ]]; then
-        complexity="clear"
-    elif [[ "$spec_content" == *complexity*complicated* ]]; then
-        complexity="complicated"
-    fi
-    shopt -u nocasematch
+    # Read the declared class on one line so prose cannot change the default.
+    local complexity
+    complexity=$(LC_ALL=C awk '
+        {
+            field = tolower($0)
+            sub(/\r$/, "", field)
+        }
+        field ~ /^[[:blank:]]*([-+*][[:blank:]]+)?complexity:[[:blank:]]*(clear|complicated|complex)[[:blank:]]*$/ {
+            sub(/^[^:]*:[[:blank:]]*/, "", field)
+            sub(/[[:blank:]]+$/, "", field)
+            print field
+            exit
+        }
+    ' <<< "$spec_content") || return 1
+    complexity="${complexity:-complex}"
 
     if [[ -z "$satisfaction_target" ]]; then
         # Infer from complexity class
