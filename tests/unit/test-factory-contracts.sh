@@ -492,7 +492,9 @@ SPEC
 
     local complexity_case declaration preamble expected_class expected_target override
     for complexity_case in clear complicated complex missing prose explicit override commented fenced meta-precedence legacy \
-        annotated annotated-meta annotation-with-visible-suffix inline-comment; do
+        annotated annotated-meta annotation-with-visible-suffix inline-comment literal-comment-opener \
+        reopened-comment consecutive-comments legacy-consecutive-comments multiline-annotation \
+        multiline-annotation-suffix; do
         test_case "only the declared Factory complexity sets the default target ($complexity_case)"
         declaration='' preamble=$'## Meta\n' expected_class=complex expected_target=0.85 override=''
         case "$complexity_case" in
@@ -532,6 +534,30 @@ SPEC
             inline-comment)
                 declaration=$'Notes <!-- old note --> before this <!--\nComplexity: complicated\n-->\n- Complexity: clear'
                 expected_class=clear; expected_target=0.95
+                ;;
+            literal-comment-opener)
+                declaration=$'Notes: use ``literal ` <!--``, then set the field.\n- Complexity: clear'
+                expected_class=clear; expected_target=0.95
+                ;;
+            reopened-comment)
+                declaration=$'<!-- old\n--> <!-- new\nComplexity: complicated\n-->\n- Complexity: clear'
+                expected_class=clear; expected_target=0.95
+                ;;
+            consecutive-comments)
+                declaration=$'<!-- old --> <!-- new\nComplexity: complicated\n-->\n- Complexity: clear'
+                expected_class=clear; expected_target=0.95
+                ;;
+            legacy-consecutive-comments)
+                preamble=''
+                declaration=$'<!-- old --> <!-- new\nComplexity: complicated\n-->\n- Complexity: clear'
+                expected_class=clear; expected_target=0.95
+                ;;
+            multiline-annotation)
+                declaration=$'- Complexity: clear <!--\nassessment note\n-->'
+                expected_class=clear; expected_target=0.95
+                ;;
+            multiline-annotation-suffix)
+                declaration=$'- Complexity: clear <!--\nassessment note\n--> or complicated'
                 ;;
         esac
         RUN_DIR="$TEST_TMP_DIR/complexity-$complexity_case"

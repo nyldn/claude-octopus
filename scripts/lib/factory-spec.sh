@@ -165,35 +165,59 @@ parse_factory_spec() {
     # first section. Skip commented and fenced examples in either location.
     local complexity
     complexity=$(LC_ALL=C awk '
-        function without_trailing_comments(line,    start, suffix, next_comment, comment_end) {
-            start = index(line, "<!--")
-            if (!start) return line
-            suffix = substr(line, start)
-            while ((next_comment = index(suffix, "<!--"))) {
-                if (next_comment > 1) {
-                    # Keep any visible text between comments in the field.
-                    start = length(line) - length(suffix) + next_comment
-                    suffix = substr(suffix, next_comment)
+        function comment_start(line,    offset, token, rest, scanned) {
+            while (match(line, /<!--|`+|\\[\\<`]/)) {
+                token = substr(line, RSTART, RLENGTH)
+                if (token == "<!--") return offset + RSTART
+                offset += RSTART + RLENGTH - 1
+                line = substr(line, RSTART + RLENGTH)
+                if (token !~ /^`/) continue
+                # A code span ends with a backtick run of the same length.
+                rest = line
+                scanned = 0
+                while (match(rest, /`+/)) {
+                    scanned += RSTART + RLENGTH - 1
+                    if (RLENGTH == length(token)) {
+                        offset += scanned
+                        line = substr(line, scanned + 1)
+                        break
+                    }
+                    rest = substr(rest, RSTART + RLENGTH)
                 }
-                comment_end = index(suffix, "-->")
+            }
+            return 0
+        }
+        function without_trailing_comments(line,    start, suffix, comment_end) {
+            if (!in_comment) {
+                start = comment_start(line)
+                if (!start) return line
+                before_comment = substr(line, 1, start - 1)
+                line = substr(line, start + 4)
+            }
+            while (1) {
+                comment_end = index(line, "-->")
                 if (!comment_end) {
                     in_comment = 1
-                    return line
+                    return ""
                 }
-                suffix = substr(suffix, comment_end + 3)
-                sub(/^[[:blank:]]*/, "", suffix)
+                line = substr(line, comment_end + 3)
+                start = comment_start(line)
+                suffix = (start ? substr(line, 1, start - 1) : line)
+                # Only strip trailing annotations. Visible suffix text must
+                # not turn a partial field into a complete declaration.
+                if (suffix ~ /[^[:blank:]]/) before_comment = before_comment " <!-- --> " suffix
+                if (!start) {
+                    in_comment = 0
+                    return before_comment
+                }
+                line = substr(line, start + 4)
             }
-            return suffix == "" ? substr(line, 1, start - 1) : line
         }
         BEGIN { preamble = 1 }
         {
             field = tolower($0)
             sub(/\r$/, "", field)
-            if (in_comment) {
-                in_comment = !index(field, "-->")
-                next
-            }
-            if (match(field, /^ ? ? ?(```+|~~~+)/)) {
+            if (!in_comment && match(field, /^ ? ? ?(```+|~~~+)/)) {
                 marker = substr(field, 1, RLENGTH)
                 suffix = substr(field, RLENGTH + 1)
                 sub(/^ +/, "", marker)
@@ -207,10 +231,6 @@ parse_factory_spec() {
                 }
             }
             if (fence != "") next
-            if (field ~ /^ ? ? ?<!--/) {
-                in_comment = !index(field, "-->")
-                next
-            }
             field = without_trailing_comments(field)
             if (field ~ /^ ? ? ?##?([[:blank:]]|$)/ && in_meta) exit
             if (field ~ /^ ? ? ?##([[:blank:]]|$)/) {
@@ -229,7 +249,7 @@ parse_factory_spec() {
                 if (legacy == "") legacy = field
             }
         }
-        END { print declared != "" ? declared : legacy }
+        END { print (declared != "" ? declared : legacy) }
     ' <<< "$spec_content") || return 1
     complexity="${complexity:-complex}"
 
