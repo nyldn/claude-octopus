@@ -299,7 +299,10 @@ parse_factory_spec() {
                             quote_paragraph = 0
                         } else {
                             quote_fence = fence_marker(quote_content, 0)
-                            quote_paragraph = continues_paragraph(quote_content) && quote_fence == ""
+                            # Indentation can continue an open paragraph, but
+                            # it cannot start one inside an indented code block.
+                            quote_paragraph = continues_paragraph(quote_content) &&
+                                (quote_paragraph || quote_content !~ /^(    | ? ? ?\t)/)
                         }
                         paragraph = 0
                         continue
