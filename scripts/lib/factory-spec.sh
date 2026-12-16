@@ -441,7 +441,8 @@ Generate scenarios that are specific enough to evaluate against an implementatio
         "agy" "$scenario_prompt" 120 "qa-engineer" "factory" "" require-complete 2>/dev/null) || supplemental=""
 
     if [[ "$supplemental" == *[![:space:]]* && -n "$scenarios" ]]; then
-        # Merge unique scenarios from supplemental
+        # Keep an open fence in the primary reply from consuming the next reply.
+        scenarios=$(_factory_scenario_lines close <<< "$scenarios") || return 1
         scenarios="${scenarios}
 
 ## Additional Scenarios (Cross-Provider)
@@ -465,11 +466,7 @@ ${supplemental}"
 
     # Providers number their lists independently. Assign one stable identity
     # across the combined list before either partition is persisted.
-    scenarios=$(printf '%s\n' "$scenarios" | awk '
-        /^### Scenario[[:space:]]+[0-9]+([[:space:]:]|$)/ {
-            sub(/^### Scenario[[:space:]]+[0-9]+/, "### Scenario " ++scenario_id)
-        }
-        { print }') || return 1
+    scenarios=$(_factory_scenario_lines renumber <<< "$scenarios") || return 1
 
     if ! (
         local temporary
