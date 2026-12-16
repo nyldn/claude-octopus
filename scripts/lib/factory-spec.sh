@@ -724,11 +724,17 @@ generate_factory_report() {
 
     local session_file="$run_dir/session.json"
     local completed_session started_at completed_at
+    # Match the settings used by this run before copying them into its report
+    # and completion record. The report helper also accepts older direct calls.
     if [[ ! -f "$session_file" ]] ||
-       ! completed_session=$(jq -es --arg id "$run_id" --arg v "$verdict" --arg c "$composite" '
+       ! completed_session=$(jq -es --arg id "$run_id" --arg v "$verdict" --arg c "$composite" \
+           --argjson target "$satisfaction_target" --arg ratio "${10:-}" --arg retries "${11:-}" '
            if length == 1 and (.[0] |
                type == "object" and .run_id == $id and .status == "initialized"
-               and (.started_at | type == "string" and length > 0))
+               and (.started_at | type == "string" and length > 0)
+               and ($ratio == "" or (.satisfaction_target == $target
+                   and .holdout_ratio == ($ratio | tonumber)
+                   and .max_retries == ($retries | tonumber))))
            then .[0] | .status = "completed" | .verdict = $v
                | .composite_score = ($c | tonumber) | .completed_at = (now | todate)
            else error("expected the initialized Factory session for this run")
