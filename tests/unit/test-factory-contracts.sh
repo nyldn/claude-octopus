@@ -501,7 +501,8 @@ SPEC
         nested-heading partial-list-dedent nested-declaration lazy-list list-ended-by-blank \
         same-line-nested-list raw-pre-block \
         quoted-fence lazy-quote lazy-quote-code nested-quote quoted-list alternating-quoted-list \
-        quoted-pre-block unclosed-quoted-pre \
+        quoted-pre-block unclosed-quoted-pre quote-fence-dedent quote-fence-literal-marker \
+        quote-list-fence-close quote-pre-dedent quote-comment-dedent quote-comment-close \
         quoted-indented-code quoted-indented-continuation quote-ended-by-heading; do
         test_case "only the declared Factory complexity sets the default target ($complexity_case)"
         declaration='' preamble=$'## Meta\n' expected_class=complex expected_target=0.85 override=''
@@ -690,6 +691,30 @@ SPEC
                 ;;
             unclosed-quoted-pre)
                 declaration=$'> <pre>\n> Example code\nComplexity: clear'
+                expected_class=clear; expected_target=0.95
+                ;;
+            quote-fence-dedent)
+                declaration=$'> > ~~~\n> Example:\nComplexity: complicated\n\n- Complexity: clear'
+                expected_class=clear; expected_target=0.95
+                ;;
+            quote-fence-literal-marker)
+                declaration=$'> ~~~\n> - ~~~\n> Example:\nComplexity: clear'
+                expected_class=clear; expected_target=0.95
+                ;;
+            quote-list-fence-close)
+                declaration=$'> - ~~~\n>   ~~~\n>   Example:\nComplexity: complicated\n\n- Complexity: clear'
+                expected_class=clear; expected_target=0.95
+                ;;
+            quote-pre-dedent)
+                declaration=$'> > <pre>\n> Example:\nComplexity: complicated\n\n- Complexity: clear'
+                expected_class=clear; expected_target=0.95
+                ;;
+            quote-comment-dedent)
+                declaration=$'> <!--\n> Example\nComplexity: clear'
+                expected_class=clear; expected_target=0.95
+                ;;
+            quote-comment-close)
+                declaration=$'> <!--\n> -->\n> Example:\nComplexity: complicated\n\n- Complexity: clear'
                 expected_class=clear; expected_target=0.95
                 ;;
             quoted-indented-code)

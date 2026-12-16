@@ -201,12 +201,36 @@ parse_factory_spec() {
             return line ~ /^ ? ? ?<pre([[:blank:]>]|$)/
         }
         function quoted_body(line,    marker_indent) {
+            quote_depth = 0
             while (1) {
-                if (sub(/^ ? ? ?>[[:blank:]]?/, "", line)) continue
+                if (sub(/^ ? ? ?>[[:blank:]]?/, "", line)) {
+                    quote_path[++quote_depth] = 0
+                    continue
+                }
                 marker_indent = thematic_break(line) ? 0 : list_indent(line)
                 if (!marker_indent) return line
+                quote_path[++quote_depth] = marker_indent
                 line = substr(line, marker_indent + 1)
             }
+        }
+        function quoted_block_body(line,    level, padding) {
+            quote_container_matches = 0
+            for (level = 1; level <= quote_depth; level++) {
+                padding = quote_path[level]
+                if (!padding) {
+                    if (!sub(/^ ? ? ?>[[:blank:]]?/, "", line)) return ""
+                } else {
+                    if (line !~ /^ *$/ && substr(line, 1, padding) ~ /[^ ]/) return ""
+                    line = substr(line, padding + 1)
+                }
+            }
+            quote_container_matches = 1
+            return line
+        }
+        function ends_quoted_block(line) {
+            if (quote_block == "pre") return index(line, "</pre>") != 0
+            if (quote_block == "comment") return index(line, "-->") != 0
+            return index(fence_marker(line, 1), quote_block) == 1
         }
         function continues_paragraph(line) {
             return (line !~ /^[[:blank:]]*$/ &&
@@ -327,25 +351,37 @@ parse_factory_spec() {
                     }
                     # A quoted paragraph can continue without another > marker.
                     if (content ~ /^ ? ? ?>/) {
+                        if (quote_block != "" && quote_owner_indent == item_indent &&
+                            parent_indent == item_indent) {
+                            quote_content = quoted_block_body(content)
+                            if (quote_container_matches) {
+                                if (ends_quoted_block(quote_content)) quote_block = ""
+                                continue
+                            }
+                        }
+                        quote_block = ""
                         quote_content = quoted_body(content)
-                        if (quote_fence != "") {
-                            if (index(fence_marker(quote_content, 1), quote_fence) == 1) quote_fence = ""
-                            quote_paragraph = 0
-                        } else if (quote_preformatted || opens_preformatted_block(quote_content)) {
-                            quote_preformatted = !index(quote_content, "</pre>")
-                            quote_paragraph = 0
+                        quote_owner_indent = item_indent
+                        if (opens_preformatted_block(quote_content)) {
+                            if (!index(quote_content, "</pre>")) quote_block = "pre"
+                        } else if (quote_content ~ /^ ? ? ?<!--/) {
+                            if (!index(quote_content, "-->")) quote_block = "comment"
                         } else {
-                            quote_fence = fence_marker(quote_content, 0)
+                            quote_block = fence_marker(quote_content, 0)
                             # Indentation can continue an open paragraph, but
                             # it cannot start one inside an indented code block.
-                            quote_paragraph = continues_paragraph(quote_content) &&
-                                (quote_paragraph || quote_content !~ /^    /)
+                            if (quote_block == "" && continues_paragraph(quote_content) &&
+                                (quote_paragraph || quote_content !~ /^    /)) {
+                                paragraph = 0
+                                quote_paragraph = 1
+                                continue
+                            }
                         }
                         paragraph = 0
+                        quote_paragraph = 0
                         continue
                     }
-                    quote_fence = ""
-                    quote_preformatted = 0
+                    quote_block = ""
                     if (quote_paragraph && continues_paragraph(field)) continue
                     quote_paragraph = 0
                     if (opens_preformatted_block(content)) {
