@@ -835,7 +835,8 @@ for report_state in fresh existing; do
 done
 
 for consumer_case in report-archive-removed report-archive-changed report-archive-extra-newline report-archive-removed-during-staging report-evaluation-removed report-evaluation-changed report-evaluation-retry integer-zero markdown-zero verdict-zero negated-verdict ambiguous-verdict mixed-negated mixed-ambiguous contradictory-score scored-incomplete-verdict incomplete-verdict duplicate-verdict wrong-verdict complete-verdict rounded-verdict precise-verdict out-of-range-verdict duplicate-score malformed-first-score signed-zero retry-score score-write-failure report-write-failure report-state-failure report-session-missing report-session-empty \
-                     report-session-mismatched report-session-directory-before-publish report-score-replaced report-verdict-replaced report-holdout-replaced report-behavior-replaced \
+                     report-session-mismatched report-session-target report-session-ratio report-session-missing-ratio report-session-retries \
+                     report-session-directory-before-publish report-score-replaced report-verdict-replaced report-holdout-replaced report-behavior-replaced \
                      report-scenarios-removed report-scenarios-changed report-precise-holdout report-success \
                      report-visible-removed report-visible-changed report-visible-extra-newline; do
     test_case "factory passes validated $consumer_case to the real satisfaction consumer"
@@ -850,8 +851,10 @@ for consumer_case in report-archive-removed report-archive-changed report-archiv
         assess_spec_maturity() { echo 'Mature|6|{}'; }
         parse_factory_spec() {
             if [[ "$consumer_case" == report-* ]]; then
-                jq -n --arg run_id "${2##*/}" \
-                    '{$run_id, status:"initialized", started_at:"2026-01-01T00:00:00Z"}' > "$2/session.json"
+                jq -n --arg run_id "${2##*/}" --arg ratio "$4" --arg retries "$5" \
+                    '{$run_id, satisfaction_target:0.85, holdout_ratio:($ratio|tonumber),
+                      max_retries:($retries|tonumber), status:"initialized",
+                      started_at:"2026-01-01T00:00:00Z"}' > "$2/session.json"
             fi
             if [[ "$consumer_case" == rounded-verdict ]]; then
                 echo 1
@@ -878,6 +881,17 @@ for consumer_case in report-archive-removed report-archive-changed report-archiv
                 report-session-mismatched)
                     printf '%s\n' '{"run_id":"another-run","status":"initialized","started_at":"2026-01-01T00:00:00Z"}' \
                         > "$run_dir/session.json"
+                    ;;
+                report-session-target|report-session-ratio|report-session-missing-ratio|report-session-retries)
+                    local change
+                    case "$consumer_case" in
+                        report-session-target) change='.satisfaction_target = 0.95' ;;
+                        report-session-ratio) change='.holdout_ratio = 0.90' ;;
+                        report-session-missing-ratio) change='del(.holdout_ratio)' ;;
+                        report-session-retries) change='.max_retries = 2' ;;
+                    esac
+                    jq "$change" "$run_dir/session.json" > adjusted-session.json &&
+                        cp adjusted-session.json "$run_dir/session.json"
                     ;;
             esac
         }
@@ -991,6 +1005,7 @@ for consumer_case in report-archive-removed report-archive-changed report-archiv
         retries=0
         case "$consumer_case" in
             retry-score|report-evaluation-retry) retries=1 ;;
+            report-success) retries=000 ;;
         esac
         ratio=0.20
         [[ "$consumer_case" != precise-verdict ]] || ratio=0.30
@@ -1006,6 +1021,7 @@ for consumer_case in report-archive-removed report-archive-changed report-archiv
             if [[ "$consumer_case" == report-success ]]; then
                 [[ "$rc" == 0 && -f "$run_dir/factory-report.md" ]] &&
                     jq -e '.status == "completed" and .verdict == "PASS" and .composite_score == 1' "$run_dir/session.json" >/dev/null &&
+                    grep -Eq '^\*\*Requested holdout ratio:\*\* 0\.20?$' "$run_dir/factory-report.md" &&
                     grep -Fq 'FACTORY COMPLETE' output
             elif [[ "$consumer_case" == report-visible-* ]]; then
                 [[ "$rc" == 1 && ! -e "$run_dir/factory-report.md" && -s "$run_dir/holdout-results.md" ]] &&
@@ -1085,6 +1101,11 @@ for consumer_case in report-archive-removed report-archive-changed report-archiv
                     report-session-empty) [[ -f "$run_dir/session.json" && ! -s "$run_dir/session.json" ]] ;;
                     report-session-mismatched)
                         jq -e '.run_id == "another-run" and .status == "initialized"' "$run_dir/session.json" >/dev/null
+                        ;;
+                    report-session-target|report-session-ratio|report-session-missing-ratio|report-session-retries)
+                        grep -Fq 'Cannot publish a Factory report without valid session metadata' output &&
+                            cmp -s adjusted-session.json "$run_dir/session.json" &&
+                            [[ -s "$run_dir/holdout-results.md" ]]
                         ;;
                 esac
             elif [[ "$consumer_case" == report-state-failure ]]; then
