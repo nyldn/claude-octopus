@@ -165,7 +165,44 @@ parse_factory_spec() {
     # first section. Skip commented and fenced examples in either location.
     local complexity
     complexity=$(LC_ALL=C awk '
-        function comment_start(line,    offset, token, rest, scanned) {
+        function fence_marker(line, closing,    marker, tail) {
+            if (!match(line, /^ ? ? ?(```+|~~~+)/)) return ""
+            marker = substr(line, 1, RLENGTH)
+            tail = substr(line, RLENGTH + 1)
+            sub(/^ +/, "", marker)
+            if (closing) return (tail ~ /^[[:blank:]]*$/ ? marker : "")
+            return (marker ~ /^~/ || !index(tail, "`") ? marker : "")
+        }
+        function list_indent(line) {
+            return (match(line, /^ ? ? ?([-+*]|[0-9]+[.)]) +/) ? RLENGTH : 0)
+        }
+        function continues_paragraph(line) {
+            return (line !~ /^[[:blank:]]*$/ &&
+                    line !~ /^ ? ? ?(#+([[:blank:]]|$)|>|<!--)/ &&
+                    !list_indent(line) && fence_marker(line, 0) == "")
+        }
+        function code_span_end(rest, width,    line_number, scanned) {
+            line_number = row
+            while (1) {
+                scanned = 0
+                while (match(rest, /`+/)) {
+                    scanned += RSTART + RLENGTH - 1
+                    if (RLENGTH == width) {
+                        if (line_number == row) return scanned
+                        span_end_row = line_number
+                        span_end_column = scanned + 1
+                        return -1
+                    }
+                    rest = substr(rest, RSTART + RLENGTH)
+                }
+                # Look ahead only within the paragraph. Unmatched runs are
+                # literal and cannot suppress a following comment or field.
+                if (lines[row] ~ /^ ? ? ?#+([[:blank:]]|$)/ ||
+                    ++line_number > NR || !continues_paragraph(lines[line_number])) return 0
+                rest = lines[line_number]
+            }
+        }
+        function comment_start(line,    offset, token, end) {
             while (match(line, /<!--|`+|\\[\\<`]/)) {
                 token = substr(line, RSTART, RLENGTH)
                 if (token == "<!--") return offset + RSTART
@@ -173,17 +210,10 @@ parse_factory_spec() {
                 line = substr(line, RSTART + RLENGTH)
                 if (token !~ /^`/) continue
                 # A code span ends with a backtick run of the same length.
-                rest = line
-                scanned = 0
-                while (match(rest, /`+/)) {
-                    scanned += RSTART + RLENGTH - 1
-                    if (RLENGTH == length(token)) {
-                        offset += scanned
-                        line = substr(line, scanned + 1)
-                        break
-                    }
-                    rest = substr(rest, RSTART + RLENGTH)
-                }
+                end = code_span_end(line, length(token))
+                if (end < 0) return 0
+                offset += end
+                line = substr(line, end + 1)
             }
             return 0
         }
@@ -213,43 +243,52 @@ parse_factory_spec() {
                 line = substr(line, start + 4)
             }
         }
-        BEGIN { preamble = 1 }
         {
-            field = tolower($0)
-            sub(/\r$/, "", field)
-            if (!in_comment && match(field, /^ ? ? ?(```+|~~~+)/)) {
-                marker = substr(field, 1, RLENGTH)
-                suffix = substr(field, RLENGTH + 1)
-                sub(/^ +/, "", marker)
-                if (fence != "") {
-                    if (index(marker, fence) == 1 && suffix ~ /^[[:blank:]]*$/) fence = ""
-                    next
-                }
-                if (marker ~ /^~/ || !index(suffix, "`")) {
-                    fence = marker
-                    next
-                }
-            }
-            if (fence != "") next
-            field = without_trailing_comments(field)
-            if (field ~ /^ ? ? ?##?([[:blank:]]|$)/ && in_meta) exit
-            if (field ~ /^ ? ? ?##([[:blank:]]|$)/) {
-                preamble = 0
-                in_meta = field ~ /^ ? ? ?##[[:blank:]]+meta([[:blank:]]+#+)?[[:blank:]]*$/
-                next
-            }
-            if (!(in_meta || preamble)) next
-            if (field ~ /^ ? ? ?([-+*][[:blank:]]+)?complexity:[[:blank:]]*(clear|complicated|complex)[[:blank:]]*$/) {
-                sub(/^[^:]*:[[:blank:]]*/, "", field)
-                sub(/[[:blank:]]+$/, "", field)
-                if (in_meta) {
-                    declared = field
-                    exit
-                }
-                if (legacy == "") legacy = field
-            }
+            sub(/\r$/, "")
+            lines[NR] = tolower($0)
         }
-        END { print (declared != "" ? declared : legacy) }
+        END {
+            preamble = 1
+            for (row = 1; row <= NR; row++) {
+                field = lines[row]
+                if (row < span_end_row) continue
+                if (row == span_end_row) {
+                    # The closing line still has visible code before any suffix.
+                    field = "." substr(field, span_end_column)
+                }
+                if (!in_comment) {
+                    if (fence != "" && fence_indent &&
+                        match(field, /[^ ]/) && RSTART <= fence_indent &&
+                        field !~ /^[[:blank:]]*$/) fence = ""
+                    if (fence != "") {
+                        marker = fence_marker(substr(field, fence_indent + 1), 1)
+                        if (index(marker, fence) == 1) fence = ""
+                        continue
+                    }
+                    fence_indent = list_indent(field)
+                    fence = fence_marker(substr(field, fence_indent + 1), 0)
+                    if (fence != "") continue
+                }
+                field = without_trailing_comments(field)
+                if (field ~ /^ ? ? ?##?([[:blank:]]|$)/ && in_meta) break
+                if (field ~ /^ ? ? ?##([[:blank:]]|$)/) {
+                    preamble = 0
+                    in_meta = field ~ /^ ? ? ?##[[:blank:]]+meta([[:blank:]]+#+)?[[:blank:]]*$/
+                    continue
+                }
+                if (!(in_meta || preamble)) continue
+                if (field ~ /^ ? ? ?([-+*][[:blank:]]+)?complexity:[[:blank:]]*(clear|complicated|complex)[[:blank:]]*$/) {
+                    sub(/^[^:]*:[[:blank:]]*/, "", field)
+                    sub(/[[:blank:]]+$/, "", field)
+                    if (in_meta) {
+                        declared = field
+                        break
+                    }
+                    if (legacy == "") legacy = field
+                }
+            }
+            print (declared != "" ? declared : legacy)
+        }
     ' <<< "$spec_content") || return 1
     complexity="${complexity:-complex}"
 

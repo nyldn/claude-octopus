@@ -494,7 +494,8 @@ SPEC
     for complexity_case in clear complicated complex missing prose explicit override commented fenced meta-precedence legacy \
         annotated annotated-meta annotation-with-visible-suffix inline-comment literal-comment-opener \
         reopened-comment consecutive-comments legacy-consecutive-comments multiline-annotation \
-        multiline-annotation-suffix; do
+        multiline-annotation-suffix multiline-code-comment multiline-code-declaration unmatched-backtick \
+        list-fence ordered-list-fence list-fence-dedent; do
         test_case "only the declared Factory complexity sets the default target ($complexity_case)"
         declaration='' preamble=$'## Meta\n' expected_class=complex expected_target=0.85 override=''
         case "$complexity_case" in
@@ -558,6 +559,30 @@ SPEC
                 ;;
             multiline-annotation-suffix)
                 declaration=$'- Complexity: clear <!--\nassessment note\n--> or complicated'
+                ;;
+            multiline-code-comment)
+                declaration=$'Notes: `literal\ncontinued <!--`\n- Complexity: clear'
+                expected_class=clear; expected_target=0.95
+                ;;
+            multiline-code-declaration)
+                declaration=$'Notes: `literal\nComplexity: complicated\ncontinued`\n- Complexity: clear'
+                expected_class=clear; expected_target=0.95
+                ;;
+            unmatched-backtick)
+                declaration=$'Notes: unmatched ` before a comment <!--\nComplexity: complicated\n-->\n\nLiteral `\n- Complexity: clear'
+                expected_class=clear; expected_target=0.95
+                ;;
+            list-fence)
+                declaration=$'- ```markdown\n  Complexity: complex\n  ```\n- Complexity: clear'
+                expected_class=clear; expected_target=0.95
+                ;;
+            ordered-list-fence)
+                declaration=$'1. ~~~markdown\n   Complexity: complex\n   ~~~\n- Complexity: clear'
+                expected_class=clear; expected_target=0.95
+                ;;
+            list-fence-dedent)
+                declaration=$'- ```markdown\n  Complexity: complicated\n- Complexity: clear'
+                expected_class=clear; expected_target=0.95
                 ;;
         esac
         RUN_DIR="$TEST_TMP_DIR/complexity-$complexity_case"
