@@ -1919,6 +1919,31 @@ for absent_score in missing empty; do
     ); then test_pass; else test_fail "scorer terminated its caller for $absent_score input"; fi
 done
 
+for example_case in example-only example-and-real; do
+    test_case "Factory scores only the actual satisfaction dimensions ($example_case)"
+    if (
+        case_dir="$TEST_TMP_DIR/satisfaction-$example_case"
+        mkdir -p "$case_dir" && cd "$case_dir" || exit 1
+        printf '# Fixture spec\n' > spec.md || exit 1
+        run_agent_sync() {
+            printf '%s\n' 'Example rubric:' '````text' 'behavior_coverage: 1' '```' \
+                'constraint_adherence: 1' 'quality: 1' '````'
+            if [[ "$example_case" == example-and-real ]]; then
+                printf '%s\n' 'behavior_coverage: 0.5' 'constraint_adherence: 1' 'quality: 1'
+            fi
+        }
+        rc=0
+        result=$(score_satisfaction . 0.90 1 2>errors) || rc=$?
+        if [[ "$example_case" == example-only ]]; then
+            [[ "$rc" == 1 && -z "$result" && ! -e satisfaction-scores.json ]] &&
+                grep -Fq 'missing, duplicate or invalid dimension scores' errors
+        else
+            [[ "$rc" == 0 && "$result" == '0.8|FAIL' ]] &&
+                jq -e '.behavior_coverage == 0.5 and .composite == 0.8' satisfaction-scores.json >/dev/null
+        fi
+    ); then test_pass; else test_fail 'fenced examples influenced Factory satisfaction'; fi
+done
+
 test_case "failed satisfaction publication retains the previous scorecard"
 if (
     source "$PROJECT_ROOT/scripts/lib/factory-spec.sh"

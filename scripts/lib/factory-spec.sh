@@ -538,6 +538,8 @@ _factory_publish_json() (
 )
 
 _factory_satisfaction_dimensions() {
+    local tagged
+    tagged=$(_factory_scenario_lines tag) || return 1
     awk '
         function unmark(value) {
             if (value ~ /^[*][*][^*]*[*][*]$/) return substr(value, 3, length(value) - 4)
@@ -545,7 +547,8 @@ _factory_satisfaction_dimensions() {
             return value
         }
         {
-            line = tolower($0)
+            if (substr($0, 1, 2) != "0\t") next
+            line = tolower(substr($0, 3))
             sub(/^[[:space:]-]+/, "", line)
             sub(/[[:space:]]+$/, "", line)
             line = unmark(line)
@@ -564,7 +567,7 @@ _factory_satisfaction_dimensions() {
             if (bad || seen["behavior_coverage"] != 1 || seen["constraint_adherence"] != 1 || seen["quality"] != 1) exit 1
             printf "%.15g %.15g %.15g\n", scores["behavior_coverage"], scores["constraint_adherence"], scores["quality"]
         }
-    '
+    ' <<< "$tagged"
 }
 
 _factory_normalize_holdout_score() {
@@ -621,7 +624,7 @@ ${spec_content}
 
 Rate each dimension and provide a brief justification.
 
-Output format:
+Output format (plain text outside Markdown code blocks):
 behavior_coverage: X.XX
 constraint_adherence: X.XX
 quality: X.XX
