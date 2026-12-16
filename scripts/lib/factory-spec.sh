@@ -687,9 +687,11 @@ generate_factory_report() {
     run_id=$(basename "$run_dir")
 
     local score_file="$run_dir/satisfaction-scores.json"
-    local scorecard composite verdict behavior_score constraint_score holdout_score quality_score
+    local score_snapshot scorecard composite verdict behavior_score constraint_score holdout_score quality_score
+    # Preserve trailing whitespace so publication can compare the exact bytes parsed here.
     if [[ ! -f "$score_file" ]] ||
-       ! scorecard=$(jq -ers --argjson target "$satisfaction_target" \
+       ! score_snapshot=$(cat -- "$score_file" && printf '.') ||
+       ! scorecard=$(printf '%s' "${score_snapshot%.}" | jq -ers --argjson target "$satisfaction_target" \
            --argjson expected_composite "$expected_composite" --arg expected_verdict "$expected_verdict" \
            --argjson expected_holdout "$expected_holdout" '
            def valid_score: type == "number" and . >= 0 and . <= 1;
@@ -709,7 +711,7 @@ generate_factory_report() {
                        .holdout_pass_rate, .quality] | @tsv
            else error("expected one complete Factory scorecard")
            end
-       ' "$score_file"); then
+       '); then
         log ERROR "Cannot publish a Factory report without valid satisfaction scores for $run_id"
         return 1
     fi
@@ -831,6 +833,10 @@ REPORTEOF
         if [[ $# -ge 12 ]] &&
            { [[ ! -f "$results_path" ]] || ! cmp -s -- "$results_path" <(printf '%s\n' "${12}"); }; then
             log ERROR "Cannot publish a Factory report without the validated holdout results: $results_path"
+            exit 1
+        fi
+        if [[ ! -f "$score_file" ]] || ! cmp -s -- "$score_file" <(printf '%s' "${score_snapshot%.}"); then
+            log ERROR "Cannot publish a Factory report without the validated satisfaction scorecard: $score_file"
             exit 1
         fi
         # Publish to the exact path, including when a directory occupies it.

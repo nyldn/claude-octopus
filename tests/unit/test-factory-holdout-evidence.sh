@@ -898,6 +898,7 @@ done
 for consumer_case in report-spec-removed-during-staging report-spec-changed-during-staging report-archive-removed report-archive-changed report-archive-extra-newline report-archive-removed-during-staging report-evaluation-removed report-evaluation-changed report-evaluation-changed-during-staging report-evaluation-retry integer-zero markdown-zero verdict-zero negated-verdict ambiguous-verdict mixed-negated mixed-ambiguous contradictory-score scored-incomplete-verdict incomplete-verdict duplicate-verdict wrong-verdict complete-verdict rounded-verdict precise-verdict out-of-range-verdict duplicate-score malformed-first-score signed-zero retry-score score-write-failure report-write-failure report-state-failure report-session-missing report-session-empty \
                      report-session-mismatched report-session-target report-session-ratio report-session-missing-ratio report-session-retries \
                      report-session-directory-before-publish report-score-replaced report-verdict-replaced report-holdout-replaced report-behavior-replaced \
+                     report-score-removed-during-staging report-score-changed-during-staging \
                      report-scenarios-removed report-scenarios-changed report-precise-holdout report-success \
                      report-visible-removed report-visible-changed report-visible-extra-newline; do
     test_case "factory passes validated $consumer_case to the real satisfaction consumer"
@@ -986,6 +987,19 @@ for consumer_case in report-spec-removed-during-staging report-spec-changed-duri
                 command mktemp "$@" || return
                 if [[ "${1:-}" == */.factory-report.XXXXXX ]]; then
                     printf 'Score: 0\n' > "${1%/*}/holdout-results.md"
+                fi
+            }
+        fi
+        if [[ "$consumer_case" == report-score-*-during-staging ]]; then
+            mktemp() {
+                command mktemp "$@" || return
+                if [[ "${1:-}" == */.factory-report.XXXXXX ]]; then
+                    local staged_scores="${1%/*}/satisfaction-scores.json"
+                    case "$consumer_case" in
+                        report-score-removed-during-staging) rm -- "$staged_scores" || return 1 ;;
+                        report-score-changed-during-staging) printf '{}\n' > "$staged_scores" || return 1 ;;
+                    esac
+                    touch score-changed-during-staging
                 fi
             }
         fi
@@ -1097,6 +1111,19 @@ for consumer_case in report-spec-removed-during-staging report-spec-changed-duri
         scores=$(find .octo/factory -name satisfaction-scores.json -type f)
         if [[ "$consumer_case" == negated-verdict || "$consumer_case" == ambiguous-verdict || "$consumer_case" == mixed-negated || "$consumer_case" == mixed-ambiguous || "$consumer_case" == contradictory-score || "$consumer_case" == scored-incomplete-verdict || "$consumer_case" == incomplete-verdict || "$consumer_case" == duplicate-verdict || "$consumer_case" == wrong-verdict || "$consumer_case" == out-of-range-verdict || "$consumer_case" == duplicate-score || "$consumer_case" == malformed-first-score ]]; then
             [[ "$rc" != 0 && ! -e reported && ! -e scoring-calls && -z "$scores" ]]
+        elif [[ "$consumer_case" == report-score-*-during-staging ]]; then
+            run_dir=$(find .octo/factory -mindepth 1 -maxdepth 1 -type d)
+            case "$consumer_case" in
+                report-score-removed-during-staging) [[ ! -e "$run_dir/satisfaction-scores.json" ]] || exit 1 ;;
+                report-score-changed-during-staging) [[ "$(<"$run_dir/satisfaction-scores.json")" == '{}' ]] || exit 1 ;;
+            esac
+            [[ -f score-changed-during-staging && "$rc" == 1 && ! -e "$run_dir/factory-report.md" &&
+               -s "$run_dir/holdout-results.md" ]] &&
+                grep -Fq 'Cannot publish a Factory report without the validated satisfaction scorecard' output &&
+                ! grep -Fq 'FACTORY COMPLETE' output &&
+                ! grep -q '^FACTORY_RUN_DIR=' output &&
+                jq -e '.status == "initialized"' "$run_dir/session.json" >/dev/null &&
+                ! compgen -G "$run_dir/.factory-report.*" >/dev/null
         elif [[ "$consumer_case" == report-* ]]; then
             run_dir=${scores%/*}
             [[ -s "$scores" && -z ${OCTOPUS_FACTORY_MODE+x} &&
