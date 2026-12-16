@@ -338,7 +338,9 @@ else test_fail "invalidated context reached evaluation"; fi
 
 test_case "copies across providers cannot put the same scenario into both partitions"
 if ! fixture=overlap prepared="$TEST_TMP_DIR/duplicate" prepare --ci &&
-    [[ -s "$TEST_TMP_DIR/duplicate/scenarios-holdout.md" && ! -e "$TEST_TMP_DIR/duplicate/preparation.json" ]]; then
+    [[ -s "$TEST_TMP_DIR/duplicate/scenarios-all.md" &&
+       ! -e "$TEST_TMP_DIR/duplicate/scenarios-holdout.md" &&
+       ! -e "$TEST_TMP_DIR/duplicate/preparation.json" ]]; then
     test_pass
 else test_fail "sealed duplicate examples across visible and private sets"; fi
 
