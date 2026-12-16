@@ -314,11 +314,7 @@ ${supplemental}"
 
     # Providers number their lists independently. Assign one stable identity
     # across the combined list before either partition is persisted.
-    scenarios=$(printf '%s\n' "$scenarios" | awk '
-        /^### Scenario[[:space:]]+[0-9]+([[:space:]:]|$)/ {
-            sub(/^### Scenario[[:space:]]+[0-9]+/, "### Scenario " ++scenario_id)
-        }
-        { print }') || return 1
+    scenarios=$(_factory_scenario_lines renumber <<< "$scenarios") || return 1
 
     if ! (
         local temporary

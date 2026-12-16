@@ -307,6 +307,35 @@ if (
         grep -Fxq 'Keep \c and the trailing text.' "$case_dir/scenarios-holdout.md"
 ); then test_pass; else test_fail 'scenario evidence changed when Bash echo interpreted backslashes'; fi
 
+for fence_type in backticks tildes; do
+    test_case "Factory treats scenario headings within $fence_type as example text"
+    if (
+        case_dir="$TEST_TMP_DIR/scenario-example-$fence_type"
+        mkdir -p "$case_dir" || exit 1
+        printf '## Purpose\nRender example headings.\n' > "$case_dir/spec.md" || exit 1
+        fence='~~~~'
+        if [[ "$fence_type" == backticks ]]; then fence='````'; fi
+        example=$(printf '  %smarkdown\n### Scenario 88: example text\n%s\nThis shorter fence does not close the block.\n  %s' \
+            "$fence" "${fence:0:3}" "$fence")
+        run_agent_sync() {
+            case "$1:$4" in
+                codex:qa-engineer)
+                    printf '### Scenario 8: first\nCheck rendering.\n### Scenario 9: second\nKeep this example verbatim:\n%s\n' "$example"
+                    ;;
+                agy:qa-reviewer)
+                    printf '### Scenario 2: second\n**Verdict:** PASS\n'
+                    ;;
+                *) return 1 ;;
+            esac
+        }
+        generated=$(generate_factory_scenarios "$case_dir/spec.md" "$case_dir") || exit 1
+        split_holdout_scenarios "$case_dir/scenarios-all.md" "$case_dir" 0.50 "$generated" \
+            visible holdout counts || exit 1
+        [[ "$counts" == "2 1 1" && "$visible" != *'example text'* && "$holdout" == *"$example"* ]] &&
+            [[ "$(run_holdout_tests "$case_dir" "$holdout")" == 1 ]]
+    ); then test_pass; else test_fail 'a fenced example changed the Factory scenario list or verdict coverage'; fi
+done
+
 for previous_scenarios in absent existing; do
     test_case "Factory scenario generation preserves $previous_scenarios evidence after a short write"
     if (
@@ -461,6 +490,10 @@ for calculation in failed empty nonnumeric; do
         case_dir="$TEST_TMP_DIR/ratio-calculation-$calculation"
         mkdir -p "$case_dir" || exit 1
         awk() {
+            if [[ "${2:-}" != total=* ]]; then
+                command awk "$@"
+                return
+            fi
             case "$calculation" in
                 failed) return 42 ;;
                 empty) return 0 ;;
