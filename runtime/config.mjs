@@ -43,16 +43,22 @@ function formatManifestNumber(literal) {
   return sign + (point > 0 ? digits.slice(0,point) + '.' + digits.slice(point) : '0.' + '0'.repeat(-point) + digits);
 }
 
+/** @param {string} file */
+export function readManifestSource(file) {
+  // Match jq's handling of a single leading UTF-8 byte order mark.
+  return fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '');
+}
+
 /** @param {string} [root] @param {string} [fallback] */
 export function manifestVersion(root = installedRoot, fallback) {
   const resolved = fs.realpathSync.native(root);
   let raw;
-  try { raw = fs.readFileSync(path.join(resolved,'.claude-plugin/plugin.json'),'utf8'); }
+  try { raw = readManifestSource(path.join(resolved,'.claude-plugin/plugin.json')); }
   catch (error) {
     const code = errorCode(error);
     const lifecycleFallback = fallback !== undefined && ['EACCES','EPERM','ENOTDIR'].includes(code ?? '');
     if (code !== 'ENOENT' && !lifecycleFallback) throw error;
-    raw = fs.readFileSync(path.join(resolved,'.codex-plugin/plugin.json'),'utf8');
+    raw = readManifestSource(path.join(resolved,'.codex-plugin/plugin.json'));
   }
   const manifest = JSON.parse(raw);
   if (manifest !== null && (typeof manifest !== 'object' || Array.isArray(manifest))) throw Error('Invalid plugin manifest');

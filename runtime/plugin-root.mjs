@@ -4,7 +4,7 @@ import path from 'node:path';
 import {canonicalRealpath, isValidPluginRoot} from './host-runtime.mjs';
 import {childPath, linkDirectory, homeDir, codexHome} from './platform.mjs';
 import {snapshot, record, receiptPath} from './install-state.mjs';
-import {version} from './config.mjs';
+import {readManifestSource, version} from './config.mjs';
 
 const pass = 'manifest, runtime, and typed references are valid';
 /** @param {unknown} x */
@@ -59,7 +59,7 @@ export function validateRoot(candidate, host, platform = process.platform) {
   if (!contained(root, manifest, 'file')) return 'manifest is missing, unreadable, or outside the plugin root';
   const invalid = 'manifest is invalid or has incorrectly typed references';
   let data;
-  try { data = JSON.parse(fs.readFileSync(path.join(root, manifest), 'utf8')); } catch { return invalid; }
+  try { data = JSON.parse(readManifestSource(path.join(root, manifest))); } catch { return invalid; }
   if (!object(data) || !text(data.version) || (data.interface != null && !object(data.interface))) return invalid;
   const refs = [];
   for (const key of ['skills','commands','agents','hooks','mcpServers','lspServers']) {

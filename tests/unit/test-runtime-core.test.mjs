@@ -379,6 +379,37 @@ test('version fails visibly for broken manifests while diagnostics keep working'
   }
 });
 
+test('plugin manifest readers accept one leading UTF-8 BOM', t => {
+  const root = fixture(t);
+  const cli = path.join(root, 'runtime/cli.mjs');
+  const manifest = path.join(root, '.codex-plugin/plugin.json');
+  fs.cpSync(path.join(installedRoot, 'runtime'), path.dirname(cli), {recursive: true});
+  fs.mkdirSync(path.dirname(manifest));
+  const cliVersion = () => spawnSync(process.execPath, [cli, 'version'], {encoding: 'utf8'});
+
+  fs.writeFileSync(manifest, '\uFEFF{"version":"1.2.3"}');
+  const stringVersion = cliVersion();
+  assert.equal(stringVersion.status, 0, stringVersion.stderr);
+  assert.equal(stringVersion.stdout, '1.2.3\n');
+  assert.equal(version(root), '1.2.3');
+  assert.equal(validateRoot(root, 'codex', 'win32'), 'manifest, runtime, and typed references are valid');
+
+  fs.writeFileSync(manifest, '\uFEFF{"version":9007199254740993}');
+  const numericVersion = cliVersion();
+  assert.equal(numericVersion.status, 0, numericVersion.stderr);
+  assert.equal(numericVersion.stdout, '9007199254740993\n');
+  assert.equal(version(root), '9007199254740993');
+
+  for (const invalid of ['\uFEFF{"version":', '\uFEFF\uFEFF{"version":"1.2.3"}']) {
+    fs.writeFileSync(manifest, invalid);
+    const run = cliVersion();
+    assert.equal(run.status, 1);
+    assert.equal(run.stdout, '');
+    assert.equal(version(root), 'unknown');
+    assert.match(validateRoot(root, 'codex', 'win32'), /manifest is invalid/);
+  }
+});
+
 test('lifecycle diagnostics fall back to a readable Codex manifest', {skip: process.platform === 'win32' || process.getuid?.() === 0}, t => {
   const root = fixture(t);
   const claude = path.join(root,'.claude-plugin/plugin.json');
