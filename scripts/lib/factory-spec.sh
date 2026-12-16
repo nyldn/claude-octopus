@@ -184,9 +184,12 @@ parse_factory_spec() {
         function thematic_break(line) {
             return line ~ /^ ? ? ?(- *- *-[- ]*|\* *\* *\*[* ]*|_ *_ *_[_ ]*)[[:blank:]]*$/
         }
+        function atx_heading(line) {
+            return line ~ /^ ? ? ?##?#?#?#?#?([[:blank:]]|$)/
+        }
         function continues_paragraph(line) {
             return (line !~ /^[[:blank:]]*$/ &&
-                    line !~ /^ ? ? ?(#+([[:blank:]]|$)|>|<!--)/ &&
+                    !atx_heading(line) && line !~ /^ ? ? ?(>|<!--)/ &&
                     line !~ /^ ? ? ?(=+|-+)[[:blank:]]*$/ && !thematic_break(line) &&
                     line !~ /^ ? ? ?([-+*]|1[.)])[[:blank:]]+[^[:blank:]]/ &&
                     fence_marker(line, 0) == "")
@@ -207,7 +210,7 @@ parse_factory_spec() {
                 }
                 # Look ahead only within the paragraph. Unmatched runs are
                 # literal and cannot suppress a following comment or field.
-                if (lines[row] ~ /^ ? ? ?#+([[:blank:]]|$)/ ||
+                if (atx_heading(lines[row]) ||
                     ++line_number > NR || !continues_paragraph(lines[line_number])) return 0
                 rest = lines[line_number]
             }
@@ -282,6 +285,11 @@ parse_factory_spec() {
                         content = substr(field, item_indent + 1)
                         paragraph = 0
                     }
+                    # Quoted examples cannot introduce a root metadata field or comment.
+                    if (content ~ /^ ? ? ?>/) {
+                        paragraph = 0
+                        continue
+                    }
                     fence = fence_marker(content, 0)
                     if (fence != "") {
                         fence_indent = item_indent
@@ -292,8 +300,8 @@ parse_factory_spec() {
                 }
                 field = without_trailing_comments(field)
                 paragraph = continues_paragraph(substr(field, item_indent + 1))
-                if (field ~ /^ ? ? ?##?([[:blank:]]|$)/ && in_meta) break
-                if (field ~ /^ ? ? ?##([[:blank:]]|$)/) {
+                if (!item_indent && field ~ /^ ? ? ?##?([[:blank:]]|$)/ && in_meta) break
+                if (!item_indent && field ~ /^ ? ? ?##([[:blank:]]|$)/) {
                     preamble = 0
                     in_meta = field ~ /^ ? ? ?##[[:blank:]]+meta([[:blank:]]+#+)?[[:blank:]]*$/
                     continue

@@ -497,7 +497,8 @@ SPEC
         multiline-annotation-suffix multiline-code-comment multiline-code-declaration unmatched-backtick \
         list-fence ordered-list-fence list-fence-dedent thematic-break setext-heading \
         ordered-paragraph-continuation list-continuation-fence indented-code \
-        indented-code-preamble padded-list-code list-comment; do
+        indented-code-preamble padded-list-code list-comment seven-hash-text \
+        nested-heading quoted-fence; do
         test_case "only the declared Factory complexity sets the default target ($complexity_case)"
         declaration='' preamble=$'## Meta\n' expected_class=complex expected_target=0.85 override=''
         case "$complexity_case" in
@@ -613,6 +614,18 @@ SPEC
                 ;;
             list-comment)
                 declaration=$'-    <!--\nComplexity: complicated\n-->\n- Complexity: clear'
+                expected_class=clear; expected_target=0.95
+                ;;
+            seven-hash-text)
+                declaration=$'Notes: `literal\n####### not a heading\nComplexity: complicated\ncontinued`\n- Complexity: clear'
+                expected_class=clear; expected_target=0.95
+                ;;
+            nested-heading)
+                declaration=$'- Example\n\n  ## Example heading\n\n- Complexity: clear'
+                expected_class=clear; expected_target=0.95
+                ;;
+            quoted-fence)
+                declaration=$'> ```markdown\n> <!--\n> ```\n- Complexity: clear'
                 expected_class=clear; expected_target=0.95
                 ;;
         esac
