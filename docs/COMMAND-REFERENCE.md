@@ -1151,8 +1151,12 @@ has changed. The initial Embrace prompt includes the complete saved
 specification and the full visible scenario split. Before implementation,
 Factory checks that both saved splits match what the splitter produced. It
 stops if either split is missing or changed, or if the visible split exceeds
-8,000 characters. Factory retries after a `FAIL`
+8,000 characters. Repeated generated cases stop the run before implementation.
+Factory keeps the original scenarios in `scenarios-all.md` so you can inspect
+them and rerun with distinct cases. Factory retries after a `FAIL`
 verdict on the weighted satisfaction score, within the configured retry limit.
+The retry limit is a non-negative decimal integer. Factory rejects values above
+`9007199254740991` before scoring so the saved limit and the retry loop agree.
 The retry passes the complete specification and an excerpt from the holdout
 results into Embrace. For both runs, the YAML runtime builds implementation
 requests from up to 8,000 bytes of the preceding Define output. Octopus checks

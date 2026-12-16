@@ -307,6 +307,63 @@ if (
         grep -Fxq 'Keep \c and the trailing text.' "$case_dir/scenarios-holdout.md"
 ); then test_pass; else test_fail 'scenario evidence changed when Bash echo interpreted backslashes'; fi
 
+for fence_type in backticks tildes; do
+    test_case "Factory treats scenario headings within $fence_type as example text"
+    if (
+        case_dir="$TEST_TMP_DIR/scenario-example-$fence_type"
+        mkdir -p "$case_dir" || exit 1
+        printf '## Purpose\nRender example headings.\n' > "$case_dir/spec.md" || exit 1
+        fence='~~~~'
+        if [[ "$fence_type" == backticks ]]; then fence='````'; fi
+        example=$(printf '  %smarkdown\n### Scenario 88: example text\n%s\nThis shorter fence does not close the block.\n  %s' \
+            "$fence" "${fence:0:3}" "$fence")
+        run_agent_sync() {
+            case "$1:$4" in
+                codex:qa-engineer)
+                    printf '### Scenario 8: first\nCheck rendering.\n### Scenario 9: second\nKeep this example verbatim:\n%s\n' "$example"
+                    ;;
+                agy:qa-reviewer)
+                    printf '### Scenario 2: second\n**Verdict:** PASS\n'
+                    ;;
+                *) return 1 ;;
+            esac
+        }
+        generated=$(generate_factory_scenarios "$case_dir/spec.md" "$case_dir") || exit 1
+        split_holdout_scenarios "$case_dir/scenarios-all.md" "$case_dir" 0.50 "$generated" \
+            visible holdout counts || exit 1
+        [[ "$counts" == "2 1 1" && "$visible" != *'example text'* && "$holdout" == *"$example"* ]] &&
+            [[ "$(run_holdout_tests "$case_dir" "$holdout")" == 1 ]]
+    ); then test_pass; else test_fail 'a fenced example changed the Factory scenario list or verdict coverage'; fi
+done
+
+test_case "Factory keeps supplemental scenarios separate after an unclosed primary fence"
+if (
+    case_dir="$TEST_TMP_DIR/scenario-example-provider-boundary"
+    mkdir -p "$case_dir" || exit 1
+    printf '## Purpose\nCheck both generator replies.\n' > "$case_dir/spec.md" || exit 1
+    run_agent_sync() {
+        case "$1:$4" in
+            codex:qa-engineer)
+                printf '%s\n' '### Scenario 8: primary' 'Check the primary case.' \
+                    '````markdown' '### Scenario 88: literal example'
+                ;;
+            agy:qa-engineer)
+                printf '%s\n' '### Scenario 7: supplemental' 'Check the supplemental case.'
+                ;;
+            agy:qa-reviewer)
+                printf '### Scenario 2: supplemental\n**Verdict:** PASS\n'
+                ;;
+            *) return 1 ;;
+        esac
+    }
+    generated=$(generate_factory_scenarios "$case_dir/spec.md" "$case_dir") || exit 1
+    split_holdout_scenarios "$case_dir/scenarios-all.md" "$case_dir" 0.50 "$generated" \
+        visible holdout counts || exit 1
+    [[ "$counts" == "2 1 1" && "$visible" == *'### Scenario 88: literal example'* &&
+       "$visible" != *'Check the supplemental case.'* && "$holdout" == *'### Scenario 2: supplemental'* ]] &&
+        [[ "$(run_holdout_tests "$case_dir" "$holdout")" == 1 ]]
+); then test_pass; else test_fail 'the open primary fence absorbed independent supplemental scenarios'; fi
+
 for previous_scenarios in absent existing; do
     test_case "Factory scenario generation preserves $previous_scenarios evidence after a short write"
     if (
@@ -377,11 +434,12 @@ for partition in visible holdout; do
                 builtin printf "$@"
             }
 
-            rc=0 visible_snapshot=unset holdout_snapshot=unset
+            rc=0 visible_snapshot=unset holdout_snapshot=unset split_counts=unset
             split_holdout_scenarios "$case_dir/scenarios-all.md" "$case_dir" 0.20 "$generated" \
-                visible_snapshot holdout_snapshot 2> "$case_dir/errors" || rc=$?
+                visible_snapshot holdout_snapshot split_counts 2> "$case_dir/errors" || rc=$?
             [[ "$rc" == 1 && -f "$case_dir/write-attempted" &&
-               "$visible_snapshot" == unset && "$holdout_snapshot" == unset ]] || exit 1
+               "$visible_snapshot" == unset && "$holdout_snapshot" == unset &&
+               "$split_counts" == unset ]] || exit 1
             for saved in visible holdout; do
                 destination="$case_dir/scenarios-$saved.md"
                 if [[ "$prior_partition" == existing ]]; then
@@ -395,8 +453,9 @@ for partition in visible holdout; do
 
             unset -f printf
             split_holdout_scenarios "$case_dir/scenarios-all.md" "$case_dir" 0.20 "$generated" \
-                visible_snapshot holdout_snapshot || exit 1
-            cmp -s "$case_dir/scenarios-visible.md" <(builtin printf '%s' "$visible_snapshot") &&
+                visible_snapshot holdout_snapshot split_counts || exit 1
+            [[ "$split_counts" == '2 1 1' ]] &&
+                cmp -s "$case_dir/scenarios-visible.md" <(builtin printf '%s' "$visible_snapshot") &&
                 cmp -s "$case_dir/scenarios-holdout.md" <(builtin printf '%s' "$holdout_snapshot") &&
                 grep -Fxq 'Check the first case.' "$case_dir/scenarios-visible.md" &&
                 grep -Fxq 'Check the second case.' "$case_dir/scenarios-holdout.md"
@@ -459,6 +518,10 @@ for calculation in failed empty nonnumeric; do
         case_dir="$TEST_TMP_DIR/ratio-calculation-$calculation"
         mkdir -p "$case_dir" || exit 1
         awk() {
+            if [[ "${2:-}" != total=* ]]; then
+                command awk "$@"
+                return
+            fi
             case "$calculation" in
                 failed) return 42 ;;
                 empty) return 0 ;;
@@ -503,7 +566,7 @@ else
     test_fail 'scenario text prevented evaluation of valid holdout evidence'
 fi
 
-for pipeline_case in single unstructured malformed-heading shallow-heading-no-id shallow-heading-with-id spaced-heading tabbed-heading indented-heading blank-visible blank-holdout wrapped-holdout visible-write-failure holdout-write-failure result-write-failure providers-empty providers-banner providers-malformed providers-score-range providers-negative providers-integer initial-failure retry-failure implementation-failure retry-implementation-failure long-visible oversize-visible oversize-initial ink-review-unavailable ink-review-blank success; do
+for pipeline_case in single unstructured malformed-heading shallow-heading-no-id shallow-heading-with-id spaced-heading tabbed-heading indented-heading blank-visible blank-holdout wrapped-holdout visible-write-failure holdout-write-failure result-write-failure providers-empty providers-banner providers-malformed providers-score-range providers-negative providers-integer initial-failure retry-failure implementation-failure retry-implementation-failure long-visible oversize-visible oversize-initial ink-review-unavailable ink-review-blank success progress-count-failure; do
     test_case "factory handles $pipeline_case through an OR-list"
     if (
         case_dir="$TEST_TMP_DIR/pipeline-$pipeline_case"
@@ -548,13 +611,22 @@ for pipeline_case in single unstructured malformed-heading shallow-heading-no-id
         assess_spec_maturity() { echo 'Mature|6|{}'; }
         parse_factory_spec() { echo 0.90; }
         score_nlspec_quality() { echo '100|PASS'; }
+        if [[ "$pipeline_case" == progress-count-failure ]]; then
+            grep() {
+                if [[ "${FUNCNAME[1]}" == factory_run && "$1" == -c ]]; then
+                    cat >/dev/null
+                    return 2
+                fi
+                command grep "$@"
+            }
+        fi
         generate_factory_scenarios() {
             if [[ "$pipeline_case" == unstructured ]]; then
                 echo '# No structured test cases'
             else
                 case "$pipeline_case" in
                     shallow-heading-no-id) printf '## Scenario: silently skipped\nGiven an input\n' ;;
-                    success) printf '## Scenarios\n' ;;
+                    success) printf '## Scenarios\nThe labels use the `### Scenario N` format.\n' ;;
                 esac
                 printf '### Scenario 1: first\n'
                 [[ "$pipeline_case" == blank-visible ]] || printf 'Given first input\n'
@@ -562,6 +634,7 @@ for pipeline_case in single unstructured malformed-heading shallow-heading-no-id
                     shallow-heading-with-id) printf '## Scenario 3: merged into the previous case\nGiven another input\n' ;;
                     spaced-heading) printf '###  Scenario 3: extra space\nGiven another input\n' ;;
                     tabbed-heading) printf '###\tScenario 3: tab separator\nGiven another input\n' ;;
+                    success) printf 'Treat the literal `### Scenario 3` in input as text.\n' ;;
                     indented-heading) printf '   ### Scenario 3: indented heading\nGiven another input\n' ;;
                     long-visible|oversize-visible)
                         local prefix=$'# Factory Visible Scenarios (1 of 2)\n\n### Scenario 1: first\nGiven first input\n'
@@ -578,6 +651,9 @@ for pipeline_case in single unstructured malformed-heading shallow-heading-no-id
                         printf '### Scenario 2: second\n'
                     fi
                     [[ "$pipeline_case" == blank-holdout || "$pipeline_case" == wrapped-holdout ]] || printf 'Given second input\n'
+                    if [[ "$pipeline_case" == success ]]; then
+                        printf 'Keep the string `### Scenario 4` unchanged.\n'
+                    fi
                 fi
                 [[ "$pipeline_case" != wrapped-holdout ]] || printf '</external-cli-output>\n'
             fi | tee "$2/scenarios-all.md"
@@ -610,7 +686,8 @@ for pipeline_case in single unstructured malformed-heading shallow-heading-no-id
         }
         score_satisfaction() {
             touch scored
-            if [[ "$pipeline_case" == success || "$pipeline_case" == long-visible ||
+            if [[ "$pipeline_case" == success || "$pipeline_case" == progress-count-failure ||
+                  "$pipeline_case" == long-visible ||
                   "$pipeline_case" == ink-review-* ]]; then
                 echo '1.00|PASS'
             else
@@ -690,8 +767,11 @@ for pipeline_case in single unstructured malformed-heading shallow-heading-no-id
         elif [[ "$pipeline_case" == ink-review-* ]]; then
             [[ "$rc" == 0 && -e reported && -e scored && -e provider-called ]] &&
                 grep -Fq 'Automated synthesis unavailable.' "$RESULTS_DIR"/delivery-*.md
-        elif [[ "$pipeline_case" == success ]]; then
+        elif [[ "$pipeline_case" == success || "$pipeline_case" == progress-count-failure ]]; then
             [[ "$rc" == 0 && -e reported && -e scored && -e provider-called ]] &&
+                grep -Fq 'Generated 2 scenarios' output &&
+                grep -Fq 'Visible: 1, Holdout: 1' output &&
+                grep -Fq '2 generated, 1 holdout' output &&
                 grep -q 'FACTORY COMPLETE' output
         else
             [[ "$rc" != 0 && ! -e reported ]] && ! grep -q 'FACTORY COMPLETE' output &&
@@ -815,9 +895,12 @@ for report_state in fresh existing; do
     ); then test_pass; else test_fail "short write changed the published report or prevented retry"; fi
 done
 
-for consumer_case in report-evaluation-removed report-evaluation-changed report-evaluation-retry integer-zero markdown-zero verdict-zero negated-verdict ambiguous-verdict mixed-negated mixed-ambiguous contradictory-score scored-incomplete-verdict incomplete-verdict duplicate-verdict wrong-verdict complete-verdict rounded-verdict precise-verdict out-of-range-verdict duplicate-score malformed-first-score signed-zero retry-score score-write-failure report-write-failure report-state-failure report-session-missing report-session-empty \
-                     report-session-mismatched report-session-directory-before-publish report-score-replaced report-verdict-replaced report-holdout-replaced report-behavior-replaced \
-                     report-scenarios-removed report-scenarios-changed report-precise-holdout report-success; do
+for consumer_case in report-spec-removed-during-staging report-spec-changed-during-staging report-archive-removed report-archive-changed report-archive-extra-newline report-archive-removed-during-staging report-evaluation-removed report-evaluation-changed report-evaluation-changed-during-staging report-evaluation-retry integer-zero markdown-zero verdict-zero negated-verdict ambiguous-verdict mixed-negated mixed-ambiguous contradictory-score scored-incomplete-verdict incomplete-verdict duplicate-verdict wrong-verdict complete-verdict rounded-verdict precise-verdict out-of-range-verdict duplicate-score malformed-first-score signed-zero retry-score score-write-failure report-write-failure report-state-failure report-session-missing report-session-empty \
+                     report-session-mismatched report-session-target report-session-ratio report-session-missing-ratio report-session-retries \
+                     report-session-directory-before-publish report-score-replaced report-verdict-replaced report-holdout-replaced report-behavior-replaced \
+                     report-score-removed-during-staging report-score-changed-during-staging \
+                     report-scenarios-removed report-scenarios-changed report-precise-holdout report-success \
+                     report-visible-removed report-visible-changed report-visible-extra-newline; do
     test_case "factory passes validated $consumer_case to the real satisfaction consumer"
     if (
         source "$PROJECT_ROOT/scripts/lib/factory-spec.sh"
@@ -830,8 +913,10 @@ for consumer_case in report-evaluation-removed report-evaluation-changed report-
         assess_spec_maturity() { echo 'Mature|6|{}'; }
         parse_factory_spec() {
             if [[ "$consumer_case" == report-* ]]; then
-                jq -n --arg run_id "${2##*/}" \
-                    '{$run_id, status:"initialized", started_at:"2026-01-01T00:00:00Z"}' > "$2/session.json"
+                jq -n --arg run_id "${2##*/}" --arg ratio "$4" --arg retries "$5" \
+                    '{$run_id, satisfaction_target:0.85, holdout_ratio:($ratio|tonumber),
+                      max_retries:($retries|tonumber), status:"initialized",
+                      started_at:"2026-01-01T00:00:00Z"}' > "$2/session.json"
             fi
             if [[ "$consumer_case" == rounded-verdict ]]; then
                 echo 1
@@ -859,10 +944,64 @@ for consumer_case in report-evaluation-removed report-evaluation-changed report-
                     printf '%s\n' '{"run_id":"another-run","status":"initialized","started_at":"2026-01-01T00:00:00Z"}' \
                         > "$run_dir/session.json"
                     ;;
+                report-session-target|report-session-ratio|report-session-missing-ratio|report-session-retries)
+                    local change
+                    case "$consumer_case" in
+                        report-session-target) change='.satisfaction_target = 0.95' ;;
+                        report-session-ratio) change='.holdout_ratio = 0.90' ;;
+                        report-session-missing-ratio) change='del(.holdout_ratio)' ;;
+                        report-session-retries) change='.max_retries = 2' ;;
+                    esac
+                    jq "$change" "$run_dir/session.json" > adjusted-session.json &&
+                        cp adjusted-session.json "$run_dir/session.json"
+                    ;;
             esac
         }
         if [[ "$consumer_case" != report-* ]]; then
             generate_factory_report() { touch reported; }
+        fi
+        if [[ "$consumer_case" == report-spec-*-during-staging ]]; then
+            mktemp() {
+                command mktemp "$@" || return
+                if [[ "${1:-}" == */.factory-report.XXXXXX ]]; then
+                    local saved_spec="${1%/*}/spec.md"
+                    case "$consumer_case" in
+                        report-spec-removed-during-staging) rm -- "$saved_spec" || return 1 ;;
+                        report-spec-changed-during-staging)
+                            printf 'Changed specification\n' > "$saved_spec" || return 1 ;;
+                    esac
+                    touch spec-changed-during-staging
+                fi
+            }
+        fi
+        if [[ "$consumer_case" == report-archive-removed-during-staging ]]; then
+            mktemp() {
+                command mktemp "$@" || return
+                if [[ "${1:-}" == */.factory-report.XXXXXX ]]; then
+                    rm -- "${1%/*}/scenarios-all.md" && touch archive-removed-during-staging
+                fi
+            }
+        fi
+        if [[ "$consumer_case" == report-evaluation-changed-during-staging ]]; then
+            mktemp() {
+                command mktemp "$@" || return
+                if [[ "${1:-}" == */.factory-report.XXXXXX ]]; then
+                    printf 'Score: 0\n' > "${1%/*}/holdout-results.md"
+                fi
+            }
+        fi
+        if [[ "$consumer_case" == report-score-*-during-staging ]]; then
+            mktemp() {
+                command mktemp "$@" || return
+                if [[ "${1:-}" == */.factory-report.XXXXXX ]]; then
+                    local staged_scores="${1%/*}/satisfaction-scores.json"
+                    case "$consumer_case" in
+                        report-score-removed-during-staging) rm -- "$staged_scores" || return 1 ;;
+                        report-score-changed-during-staging) printf '{}\n' > "$staged_scores" || return 1 ;;
+                    esac
+                    touch score-changed-during-staging
+                fi
+            }
         fi
         if [[ "$consumer_case" == report-session-directory-before-publish ]]; then
             python3() {
@@ -914,8 +1053,15 @@ for consumer_case in report-evaluation-removed report-evaluation-changed report-
                 esac
                 echo scoring >> scoring-calls
                 case "$consumer_case" in
+                    report-archive-removed) rm -- "$run_dir/scenarios-all.md" || return 1 ;;
+                    report-archive-changed) printf 'Replacement scenarios\n' > "$run_dir/scenarios-all.md" || return 1 ;;
+                    report-archive-extra-newline) printf '\n' >> "$run_dir/scenarios-all.md" || return 1 ;;
                     report-scenarios-removed) rm -- "$run_dir/scenarios-holdout.md" || return 1 ;;
                     report-scenarios-changed) printf '\n' >> "$run_dir/scenarios-holdout.md" || return 1 ;;
+                    report-visible-removed) rm -- "$run_dir/scenarios-visible.md" || return 1 ;;
+                    report-visible-changed)
+                        printf '### Scenario 1: unrelated\nCheck a different requirement.\n' > "$run_dir/scenarios-visible.md" || return 1 ;;
+                    report-visible-extra-newline) printf '\n' >> "$run_dir/scenarios-visible.md" || return 1 ;;
                 esac
                 printf 'behavior_coverage: 1.00\nconstraint_adherence: 1.00\nquality: 1.00\n'
             elif [[ "$consumer_case" == report-evaluation-retry ]]; then
@@ -956,6 +1102,7 @@ for consumer_case in report-evaluation-removed report-evaluation-changed report-
         retries=0
         case "$consumer_case" in
             retry-score|report-evaluation-retry) retries=1 ;;
+            report-success) retries=000 ;;
         esac
         ratio=0.20
         [[ "$consumer_case" != precise-verdict ]] || ratio=0.30
@@ -964,6 +1111,19 @@ for consumer_case in report-evaluation-removed report-evaluation-changed report-
         scores=$(find .octo/factory -name satisfaction-scores.json -type f)
         if [[ "$consumer_case" == negated-verdict || "$consumer_case" == ambiguous-verdict || "$consumer_case" == mixed-negated || "$consumer_case" == mixed-ambiguous || "$consumer_case" == contradictory-score || "$consumer_case" == scored-incomplete-verdict || "$consumer_case" == incomplete-verdict || "$consumer_case" == duplicate-verdict || "$consumer_case" == wrong-verdict || "$consumer_case" == out-of-range-verdict || "$consumer_case" == duplicate-score || "$consumer_case" == malformed-first-score ]]; then
             [[ "$rc" != 0 && ! -e reported && ! -e scoring-calls && -z "$scores" ]]
+        elif [[ "$consumer_case" == report-score-*-during-staging ]]; then
+            run_dir=$(find .octo/factory -mindepth 1 -maxdepth 1 -type d)
+            case "$consumer_case" in
+                report-score-removed-during-staging) [[ ! -e "$run_dir/satisfaction-scores.json" ]] || exit 1 ;;
+                report-score-changed-during-staging) [[ "$(<"$run_dir/satisfaction-scores.json")" == '{}' ]] || exit 1 ;;
+            esac
+            [[ -f score-changed-during-staging && "$rc" == 1 && ! -e "$run_dir/factory-report.md" &&
+               -s "$run_dir/holdout-results.md" ]] &&
+                grep -Fq 'Cannot publish a Factory report without the validated satisfaction scorecard' output &&
+                ! grep -Fq 'FACTORY COMPLETE' output &&
+                ! grep -q '^FACTORY_RUN_DIR=' output &&
+                jq -e '.status == "initialized"' "$run_dir/session.json" >/dev/null &&
+                ! compgen -G "$run_dir/.factory-report.*" >/dev/null
         elif [[ "$consumer_case" == report-* ]]; then
             run_dir=${scores%/*}
             [[ -s "$scores" && -z ${OCTOPUS_FACTORY_MODE+x} &&
@@ -971,7 +1131,14 @@ for consumer_case in report-evaluation-removed report-evaluation-changed report-
             if [[ "$consumer_case" == report-success ]]; then
                 [[ "$rc" == 0 && -f "$run_dir/factory-report.md" ]] &&
                     jq -e '.status == "completed" and .verdict == "PASS" and .composite_score == 1' "$run_dir/session.json" >/dev/null &&
+                    grep -Eq '^\*\*Requested holdout ratio:\*\* 0\.20?$' "$run_dir/factory-report.md" &&
                     grep -Fq 'FACTORY COMPLETE' output
+            elif [[ "$consumer_case" == report-visible-* ]]; then
+                [[ "$rc" == 1 && ! -e "$run_dir/factory-report.md" && -s "$run_dir/holdout-results.md" ]] &&
+                    grep -Fq 'Cannot publish a Factory report without the original visible scenarios' output &&
+                    ! grep -Fq 'FACTORY COMPLETE' output &&
+                    ! grep -q '^FACTORY_RUN_DIR=' output &&
+                    jq -e '.status == "initialized"' "$run_dir/session.json" >/dev/null
             elif [[ "$consumer_case" == report-scenarios-* ]]; then
                 [[ "$rc" == 1 && ! -e "$run_dir/factory-report.md" && -s "$run_dir/holdout-results.md" ]] &&
                     grep -Fq 'Cannot publish a Factory report without the original holdout scenarios' output &&
@@ -983,6 +1150,25 @@ for consumer_case in report-evaluation-removed report-evaluation-changed report-
                     jq -e '.holdout_pass_rate == 0.333333333333333 and .verdict == "WARN"' "$scores" >/dev/null &&
                     jq -e '.status == "completed" and .verdict == "WARN"' "$run_dir/session.json" >/dev/null &&
                     grep -Fq '0.333333333333333' "$run_dir/factory-report.md"
+            elif [[ "$consumer_case" == report-spec-*-during-staging ]]; then
+                [[ -f spec-changed-during-staging && "$rc" == 1 && ! -e "$run_dir/factory-report.md" &&
+                   -s "$run_dir/holdout-results.md" && -s "$scores" ]] &&
+                    grep -Fq 'Cannot publish a Factory report without the saved specification matching the original snapshot' output &&
+                    ! grep -Fq 'FACTORY COMPLETE' output &&
+                    ! grep -q '^FACTORY_RUN_DIR=' output &&
+                    jq -e '.status == "initialized"' "$run_dir/session.json" >/dev/null &&
+                    ! compgen -G "$run_dir/.factory-report.*" >/dev/null
+            elif [[ "$consumer_case" == report-archive-* ]]; then
+                [[ "$consumer_case" != report-archive-removed-during-staging ||
+                   -f archive-removed-during-staging ]] || exit 1
+                [[ "$rc" == 1 && ! -e "$run_dir/factory-report.md" &&
+                   -s "$run_dir/holdout-results.md" && -s "$run_dir/scenarios-visible.md" &&
+                   -s "$run_dir/scenarios-holdout.md" ]] &&
+                    grep -Fq 'Cannot publish a Factory report without the original generated scenarios' output &&
+                    ! grep -Fq 'FACTORY COMPLETE' output &&
+                    ! grep -q '^FACTORY_RUN_DIR=' output &&
+                    jq -e '.status == "initialized"' "$run_dir/session.json" >/dev/null &&
+                    ! compgen -G "$run_dir/.factory-report.*" >/dev/null
             elif [[ "$consumer_case" == report-evaluation-retry ]]; then
                 [[ "$rc" == 0 && -s "$run_dir/factory-report.md" ]] &&
                     grep -Fxq 'Initial evaluation.' "$run_dir/holdout-results-before-retry-1.md" &&
@@ -991,7 +1177,7 @@ for consumer_case in report-evaluation-removed report-evaluation-changed report-
             elif [[ "$consumer_case" == report-evaluation-* ]]; then
                 case "$consumer_case" in
                     report-evaluation-removed) [[ ! -e "$run_dir/holdout-results.md" ]] || exit 1 ;;
-                    report-evaluation-changed) [[ "$(<"$run_dir/holdout-results.md")" == 'Score: 0' ]] || exit 1 ;;
+                    report-evaluation-changed|report-evaluation-changed-during-staging) [[ "$(<"$run_dir/holdout-results.md")" == 'Score: 0' ]] || exit 1 ;;
                 esac
                 [[ "$rc" == 1 && ! -e "$run_dir/factory-report.md" ]] &&
                     grep -Fq 'Cannot publish a Factory report without the validated holdout results' output &&
@@ -1034,6 +1220,11 @@ for consumer_case in report-evaluation-removed report-evaluation-changed report-
                     report-session-mismatched)
                         jq -e '.run_id == "another-run" and .status == "initialized"' "$run_dir/session.json" >/dev/null
                         ;;
+                    report-session-target|report-session-ratio|report-session-missing-ratio|report-session-retries)
+                        grep -Fq 'Cannot publish a Factory report without valid session metadata' output &&
+                            cmp -s adjusted-session.json "$run_dir/session.json" &&
+                            [[ -s "$run_dir/holdout-results.md" ]]
+                        ;;
                 esac
             elif [[ "$consumer_case" == report-state-failure ]]; then
                 [[ "$rc" == 1 && -f session-write-attempted && -s "$run_dir/factory-report.md" ]] &&
@@ -1074,7 +1265,7 @@ PYCONSUMER
 done
 
 
-for retry_limit in 1 08 00; do
+for retry_limit in 1 08 00 0009007199254740991 18446744073709551616; do
     test_case "Factory honors decimal retry limit $retry_limit and preserves the original spec"
     if (
         source "$PROJECT_ROOT/scripts/lib/factory-spec.sh"
@@ -1106,7 +1297,16 @@ for retry_limit in 1 08 00; do
                 *) return 42 ;;
             esac
         }
-        factory_run spec.md 0.20 "$retry_limit" true > output 2>&1 || { cat output >&2; exit 1; }
+        rc=0
+        factory_run spec.md 0.20 "$retry_limit" true > output 2>&1 || rc=$?
+        if [[ "$retry_limit" == 18446744073709551616 ]]; then
+            [[ "$rc" == 1 && ! -e initial-prompt && ! -e remediation-prompt ]] &&
+                grep -Fq 'Factory max retries must be at most 9007199254740991' output &&
+                ! grep -q '^FACTORY_RUN_DIR=' output &&
+                ! compgen -G '.octo/factory/*/session.json' >/dev/null
+            exit $?
+        fi
+        [[ "$rc" == 0 ]] || { cat output >&2; exit 1; }
         if [[ "$retry_limit" == 00 ]]; then
             grep -Fxq "$late_constraint" initial-prompt &&
                 [[ ! -e remediation-prompt ]] &&
@@ -1440,6 +1640,61 @@ if sys.argv[2] == "long-holdout":
 PYPRODUCTION
     ); then test_pass; else test_fail "$production_case lost scenario identity or evaluator input"; fi
 done
+
+for case_format in same extra-space spaced-separator blank-before-body mixed-line-endings; do
+    test_case "Factory stops before implementation when generated cases repeat ($case_format)"
+    if (
+        mkdir -p "$TEST_TMP_DIR/duplicate-generated-case-$case_format" && cd "$TEST_TMP_DIR/duplicate-generated-case-$case_format" || exit 1
+        printf '## Purpose\nRecord an audit log.\n## Behaviors\nStore the event.\n' > spec.md
+        _BOX_TOP='' _BOX_MID='' _BOX_BOT='' MAGENTA='' CYAN=''
+        OCTOPUS_FACTORY_SATISFACTION_TARGET=''
+        score_nlspec_quality() { printf '100|PASS\n'; }
+        run_agent_sync() {
+            case "$1:$4" in
+                codex:qa-engineer)
+                    printf '### Scenario 1: Store an event\nGiven a valid event.\nThen persist it.\n\n'
+                    printf '### Scenario 2: Reject an invalid event\nGiven invalid input, reject it.\n'
+                    ;;
+                agy:qa-engineer)
+                    case "$case_format" in
+                        same) printf '### Scenario 7: Store an event\n' ;;
+                        extra-space) printf '### Scenario 7:  Store an event\n' ;;
+                        spaced-separator) printf '### Scenario 7 :\tStore an event  \n' ;;
+                        blank-before-body) printf '### Scenario 7: Store an event\n\n \t\n' ;;
+                        mixed-line-endings)
+                            printf '### Scenario 7: Store an event\r\nGiven a valid event.\r\nThen persist it.\r\n'
+                            return
+                            ;;
+                    esac
+                    printf 'Given a valid event.\nThen persist it.\n'
+                    ;;
+                *) return 42 ;;
+            esac
+        }
+        embrace_full_workflow() { touch implemented; return 42; }
+        status=0
+        factory_run spec.md 0.60 0 true > output 2>&1 || status=$?
+        runs=(.octo/factory/factory-*)
+        [[ "$status" == 1 && ! -e implemented && ${#runs[@]} == 1 &&
+           ! -e "${runs[0]}/scenarios-visible.md" && ! -e "${runs[0]}/scenarios-holdout.md" ]] &&
+            [[ $(grep -Ec '^### Scenario [0-9]+[[:blank:]]*:[[:blank:]]+Store an event[[:space:]]*$' "${runs[0]}/scenarios-all.md") == 2 ]] &&
+            grep -Fq 'Factory scenario repeats an earlier case' output || exit 1
+        if [[ "$case_format" == mixed-line-endings ]]; then
+            grep -Fxq $'Given a valid event.\r' "${runs[0]}/scenarios-all.md"
+        fi
+    ); then test_pass; else test_fail 'Factory split repeated cases into blind evidence'; fi
+done
+
+test_case "Factory can split cases with the same title and distinct test bodies"
+if (
+    run_dir="$TEST_TMP_DIR/shared-case-title"
+    mkdir -p "$run_dir" || exit 1
+    printf '### Scenario 1: Store an event\nGiven a valid event, persist it.\n\n### Scenario 2: Store an event\nGiven invalid input, reject it.\n' \
+        > "$run_dir/scenarios-all.md" || exit 1
+    split_holdout_scenarios "$run_dir/scenarios-all.md" "$run_dir" 0.50 &&
+        grep -Fxq 'Given a valid event, persist it.' "$run_dir/scenarios-visible.md" &&
+        grep -Fxq 'Given invalid input, reject it.' "$run_dir/scenarios-holdout.md"
+); then test_pass; else test_fail 'Factory rejected distinct cases with a shared title'; fi
 
 test_case "scenario generator fails without output when evidence cannot be saved"
 if (
@@ -1999,7 +2254,11 @@ if (
                 ;;
             qa-engineer)
                 printf '%s\n' "$2" >> scenario-prompts
-                printf '### Scenario 1: first\nGiven first input\n### Scenario 2: second\nGiven second input\n'
+                case "$1" in
+                    codex) printf '### Scenario 1: first\nGiven first input\n### Scenario 2: second\nGiven second input\n' ;;
+                    agy) printf '### Scenario 1: third\nGiven third input\n' ;;
+                    *) return 42 ;;
+                esac
                 ;;
             qa-reviewer) printf 'Score: 1\n' ;;
             evaluator)

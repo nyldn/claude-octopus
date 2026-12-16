@@ -134,6 +134,14 @@ parse_factory_spec() {
         log ERROR "Factory max retries must be a non-negative integer: $max_retries"
         return 1
     fi
+    # Keep the Bash loop and numeric session metadata in the same exact range,
+    # including on jq builds that store JSON numbers as doubles.
+    max_retries=${max_retries#"${max_retries%%[!0]*}"}
+    max_retries=${max_retries:-0}
+    if (( ${#max_retries} > 16 || 10#$max_retries > 9007199254740991 )); then
+        log ERROR "Factory max retries must be at most 9007199254740991"
+        return 1
+    fi
 
     local archived_spec="$run_dir/spec.md"
     if [[ "$archive_ready" != --use-saved-spec ]] &&
@@ -282,7 +290,8 @@ Generate scenarios that are specific enough to evaluate against an implementatio
         "agy" "$scenario_prompt" 120 "qa-engineer" "factory" "" require-complete 2>/dev/null) || supplemental=""
 
     if [[ "$supplemental" == *[![:space:]]* && -n "$scenarios" ]]; then
-        # Merge unique scenarios from supplemental
+        # Keep an open fence in the primary reply from consuming the next reply.
+        scenarios=$(_factory_scenario_lines close <<< "$scenarios") || return 1
         scenarios="${scenarios}
 
 ## Additional Scenarios (Cross-Provider)
@@ -306,11 +315,7 @@ ${supplemental}"
 
     # Providers number their lists independently. Assign one stable identity
     # across the combined list before either partition is persisted.
-    scenarios=$(printf '%s\n' "$scenarios" | awk '
-        /^### Scenario[[:space:]]+[0-9]+([[:space:]:]|$)/ {
-            sub(/^### Scenario[[:space:]]+[0-9]+/, "### Scenario " ++scenario_id)
-        }
-        { print }') || return 1
+    scenarios=$(_factory_scenario_lines renumber <<< "$scenarios") || return 1
 
     if ! (
         local temporary
@@ -701,9 +706,11 @@ generate_factory_report() {
     run_id=$(basename "$run_dir")
 
     local score_file="$run_dir/satisfaction-scores.json"
-    local scorecard composite verdict behavior_score constraint_score holdout_score quality_score
+    local score_snapshot scorecard composite verdict behavior_score constraint_score holdout_score quality_score
+    # Preserve trailing whitespace so publication can compare the exact bytes parsed here.
     if [[ ! -f "$score_file" ]] ||
-       ! scorecard=$(jq -ers --argjson target "$satisfaction_target" \
+       ! score_snapshot=$(cat -- "$score_file" && printf '.') ||
+       ! scorecard=$(printf '%s' "${score_snapshot%.}" | jq -ers --argjson target "$satisfaction_target" \
            --argjson expected_composite "$expected_composite" --arg expected_verdict "$expected_verdict" \
            --argjson expected_holdout "$expected_holdout" '
            def valid_score: type == "number" and . >= 0 and . <= 1;
@@ -723,7 +730,7 @@ generate_factory_report() {
                        .holdout_pass_rate, .quality] | @tsv
            else error("expected one complete Factory scorecard")
            end
-       ' "$score_file"); then
+       '); then
         log ERROR "Cannot publish a Factory report without valid satisfaction scores for $run_id"
         return 1
     fi
@@ -735,11 +742,17 @@ generate_factory_report() {
 
     local session_file="$run_dir/session.json"
     local completed_session started_at completed_at
+    # Match the settings used by this run before copying them into its report
+    # and completion record. The report helper also accepts older direct calls.
     if [[ ! -f "$session_file" ]] ||
-       ! completed_session=$(jq -es --arg id "$run_id" --arg v "$verdict" --arg c "$composite" '
+       ! completed_session=$(jq -es --arg id "$run_id" --arg v "$verdict" --arg c "$composite" \
+           --argjson target "$satisfaction_target" --arg ratio "${10:-}" --arg retries "${11:-}" '
            if length == 1 and (.[0] |
                type == "object" and .run_id == $id and .status == "initialized"
-               and (.started_at | type == "string" and length > 0))
+               and (.started_at | type == "string" and length > 0)
+               and ($ratio == "" or (.satisfaction_target == $target
+                   and .holdout_ratio == ($ratio | tonumber)
+                   and .max_retries == ($retries | tonumber))))
            then .[0] | .status = "completed" | .verdict = $v
                | .composite_score = ($c | tonumber) | .completed_at = (now | todate)
            else error("expected the initialized Factory session for this run")
@@ -748,11 +761,6 @@ generate_factory_report() {
        ! started_at=$(jq -er '.started_at' <<< "$completed_session") ||
        ! completed_at=$(jq -er '.completed_at' <<< "$completed_session"); then
         log ERROR "Cannot publish a Factory report without valid session metadata for $run_id"
-        return 1
-    fi
-
-    if [[ $# -ge 6 ]] && ! _factory_saved_spec_matches "$run_dir/spec.md" "$6"; then
-        log ERROR "Cannot publish a Factory report without the saved specification matching the original snapshot: $run_dir/spec.md"
         return 1
     fi
 
@@ -817,10 +825,37 @@ generate_factory_report() {
 ---
 *Generated by Claude Octopus Dark Factory Mode v8.25.0*
 REPORTEOF
+        if [[ $# -ge 6 ]] && ! _factory_saved_spec_matches "$run_dir/spec.md" "$6"; then
+            log ERROR "Cannot publish a Factory report without the saved specification matching the original snapshot: $run_dir/spec.md"
+            exit 1
+        fi
         if [[ $# -ge 7 ]] &&
            { [[ ! -f "$run_dir/scenarios-holdout.md" ]] ||
              ! cmp -s -- "$run_dir/scenarios-holdout.md" <(printf '%s' "$7"); }; then
             log ERROR "Cannot publish a Factory report without the original holdout scenarios: $run_dir/scenarios-holdout.md"
+            exit 1
+        fi
+        if [[ $# -ge 8 ]] &&
+           { [[ ! -f "$run_dir/scenarios-visible.md" ]] ||
+             ! cmp -s -- "$run_dir/scenarios-visible.md" <(printf '%s' "$8"); }; then
+            log ERROR "Cannot publish a Factory report without the original visible scenarios: $run_dir/scenarios-visible.md"
+            exit 1
+        fi
+        if [[ $# -ge 9 ]] &&
+           { [[ ! -f "$run_dir/scenarios-all.md" ]] ||
+             ! cmp -s -- "$run_dir/scenarios-all.md" <(printf '%s\n' "$9"); }; then
+            log ERROR "Cannot publish a Factory report without the original generated scenarios: $run_dir/scenarios-all.md"
+            exit 1
+        fi
+        # Compare the saved results to the latest validated evaluator reply.
+        local results_path="$run_dir/holdout-results.md"
+        if [[ $# -ge 12 ]] &&
+           { [[ ! -f "$results_path" ]] || ! cmp -s -- "$results_path" <(printf '%s\n' "${12}"); }; then
+            log ERROR "Cannot publish a Factory report without the validated holdout results: $results_path"
+            exit 1
+        fi
+        if [[ ! -f "$score_file" ]] || ! cmp -s -- "$score_file" <(printf '%s' "${score_snapshot%.}"); then
+            log ERROR "Cannot publish a Factory report without the validated satisfaction scorecard: $score_file"
             exit 1
         fi
         # Publish to the exact path, including when a directory occupies it.
