@@ -498,7 +498,7 @@ SPEC
         list-fence ordered-list-fence list-fence-dedent thematic-break setext-heading \
         ordered-paragraph-continuation list-continuation-fence indented-code \
         indented-code-preamble padded-list-code list-comment seven-hash-text \
-        nested-heading quoted-fence; do
+        nested-heading partial-list-dedent nested-declaration quoted-fence lazy-quote lazy-quote-code quote-ended-by-heading; do
         test_case "only the declared Factory complexity sets the default target ($complexity_case)"
         declaration='' preamble=$'## Meta\n' expected_class=complex expected_target=0.85 override=''
         case "$complexity_case" in
@@ -624,9 +624,29 @@ SPEC
                 declaration=$'- Example\n\n  ## Example heading\n\n- Complexity: clear'
                 expected_class=clear; expected_target=0.95
                 ;;
+            partial-list-dedent)
+                declaration=$'- Example\n  - Nested item\n\n  ## Example heading\n\n- Complexity: clear'
+                expected_class=clear; expected_target=0.95
+                ;;
+            nested-declaration)
+                declaration=$'- Example\n  - Complexity: complicated\n- Complexity: clear'
+                expected_class=clear; expected_target=0.95
+                ;;
             quoted-fence)
                 declaration=$'> ```markdown\n> <!--\n> ```\n- Complexity: clear'
                 expected_class=clear; expected_target=0.95
+                ;;
+            lazy-quote)
+                declaration=$'> Example:\nComplexity: complicated\n\n- Complexity: clear'
+                expected_class=clear; expected_target=0.95
+                ;;
+            lazy-quote-code)
+                declaration=$'> Notes: `literal\ncontinued <!--`\n- Complexity: clear'
+                expected_class=clear; expected_target=0.95
+                ;;
+            quote-ended-by-heading)
+                preamble=$'> Example:\n## Meta\n'
+                declaration='Complexity: clear'; expected_class=clear; expected_target=0.95
                 ;;
         esac
         RUN_DIR="$TEST_TMP_DIR/complexity-$complexity_case"

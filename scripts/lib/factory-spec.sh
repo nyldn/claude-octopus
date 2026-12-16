@@ -277,19 +277,36 @@ parse_factory_spec() {
                         if (index(marker, fence) == 1) fence = ""
                         continue
                     }
-                    if (match(field, /[^[:blank:]]/) && RSTART <= item_indent) item_indent = 0
+                    if (match(field, /[^[:blank:]]/)) {
+                        while (list_depth && RSTART <= item_indent) {
+                            item_indent = parent_indents[list_depth--]
+                        }
+                    }
+                    parent_indent = item_indent
                     content = substr(field, item_indent + 1)
                     marker_indent = thematic_break(content) ? 0 : list_indent(content)
                     if (marker_indent) {
+                        parent_indents[++list_depth] = item_indent
                         item_indent += marker_indent
                         content = substr(field, item_indent + 1)
                         paragraph = 0
                     }
-                    # Quoted examples cannot introduce a root metadata field or comment.
-                    if (content ~ /^ ? ? ?>/) {
+                    # A quoted paragraph can continue without another > marker.
+                    if (match(content, /^ ? ? ?>[[:blank:]]?/)) {
+                        quote_content = substr(content, RLENGTH + 1)
+                        if (quote_fence != "") {
+                            if (index(fence_marker(quote_content, 1), quote_fence) == 1) quote_fence = ""
+                            quote_paragraph = 0
+                        } else {
+                            quote_fence = fence_marker(quote_content, 0)
+                            quote_paragraph = continues_paragraph(quote_content) && quote_fence == ""
+                        }
                         paragraph = 0
                         continue
                     }
+                    quote_fence = ""
+                    if (quote_paragraph && continues_paragraph(field)) continue
+                    quote_paragraph = 0
                     fence = fence_marker(content, 0)
                     if (fence != "") {
                         fence_indent = item_indent
@@ -306,7 +323,7 @@ parse_factory_spec() {
                     in_meta = field ~ /^ ? ? ?##[[:blank:]]+meta([[:blank:]]+#+)?[[:blank:]]*$/
                     continue
                 }
-                if (!(in_meta || preamble)) continue
+                if (parent_indent || !(in_meta || preamble)) continue
                 if (field ~ /^ ? ? ?([-+*][[:blank:]]+)?complexity:[[:blank:]]*(clear|complicated|complex)[[:blank:]]*$/) {
                     sub(/^[^:]*:[[:blank:]]*/, "", field)
                     sub(/[[:blank:]]+$/, "", field)
