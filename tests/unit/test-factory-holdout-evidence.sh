@@ -1834,6 +1834,7 @@ for scoring_case in primary fallback oversize reserved-marker marker-lookalike; 
 done
 
 maturity_cases=(prose nested-heading fenced-example indented-code list-heading assessment-failure assessment-read-failure
+    assessment-clock-failure
     assessment-empty-scanner-failure assessment-invalid-scanner-failure
     comment-heading raw-html-heading raw-html-tag-heading raw-html-form-feed raw-html-vertical-tab
     draft-nonseparator-form-feed raw-html-closing-heading raw-html-prefix-heading setext-fence mixed-endings
@@ -1892,6 +1893,16 @@ for maturity_case in "${maturity_cases[@]}"; do
             assessment-failure)
                 printf '## Behaviors\nStore the event.\n' >> spec.md
                 awk() { return 42; }
+                ;;
+            assessment-clock-failure)
+                printf '## Behaviors\nStore the event.\n' >> spec.md
+                date() {
+                    if [[ "${1:-}" == -u && ! -e maturity-clock-attempted ]]; then
+                        touch maturity-clock-attempted || return 1
+                        return 42
+                    fi
+                    command date "$@"
+                }
                 ;;
             assessment-empty-scanner-failure|assessment-invalid-scanner-failure)
                 printf '## Behaviors\nStore the event.\n' >> spec.md
@@ -2134,6 +2145,7 @@ for maturity_case in "${maturity_cases[@]}"; do
                     .octo/factory/*/session.json >/dev/null
             fi
         elif [[ "$maturity_case" == assessment-*-failure || "$maturity_case" == assessment-failure ]]; then
+            [[ "$maturity_case" != assessment-clock-failure || -e maturity-clock-attempted ]] || exit 1
             saved_specs=(.octo/factory/*/spec.md)
             [[ ! -e provider-called && ! -e "${saved_specs[0]%/*}/session.json" ]] &&
                 cmp -s spec.md "${saved_specs[0]}" &&

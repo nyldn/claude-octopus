@@ -63,11 +63,12 @@ assess_spec_maturity() {
     fi
 
     # Build JSON
-    local json
+    local assessed_at json
+    assessed_at=$(date -u +%Y-%m-%dT%H:%M:%SZ) || return 1
     json=$(cat <<MATEOF
-{"level":"$level","sections":$sections,"quality_markers":$quality_markers,"detail":{"purpose":$has_purpose,"actors":$has_actors,"behaviors":$has_behaviors,"constraints":$has_constraints,"dependencies":$has_dependencies,"acceptance":$has_acceptance,"edge_cases":$has_edge_cases,"preconditions":$has_preconditions,"postconditions":$has_postconditions},"assessed_at":"$(date -u +%Y-%m-%dT%H:%M:%SZ)"}
+{"level":"$level","sections":$sections,"quality_markers":$quality_markers,"detail":{"purpose":$has_purpose,"actors":$has_actors,"behaviors":$has_behaviors,"constraints":$has_constraints,"dependencies":$has_dependencies,"acceptance":$has_acceptance,"edge_cases":$has_edge_cases,"preconditions":$has_preconditions,"postconditions":$has_postconditions},"assessed_at":"$assessed_at"}
 MATEOF
-)
+) || return 1
 
     echo "${level}|${sections}|${json}"
 }
