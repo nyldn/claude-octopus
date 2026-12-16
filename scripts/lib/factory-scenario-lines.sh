@@ -13,13 +13,33 @@ _factory_scenario_lines() {
             if (closing) return (tail ~ /^[[:blank:]]*$/ ? marker : "")
             return (marker ~ /^~/ || !index(tail, "`") ? marker : "")
         }
+        function list_content_indent(line,    prefix, marker, width, indent) {
+            while (match(line, /^ ? ? ?([-+*]|[0-9]+[.)]) +/)) {
+                width = RLENGTH
+                prefix = substr(line, 1, width)
+                marker = prefix
+                sub(/^ +/, "", marker)
+                sub(/ +$/, "", marker)
+                if (length(marker) > 10 || prefix ~ /     $/) break
+                indent += width
+                line = substr(line, width + 1)
+            }
+            return indent + 0
+        }
         {
+            line = $0
+            if (fence != "" && list_indent > 0) {
+                match(line, /^ */)
+                if (RLENGTH >= list_indent) line = substr(line, list_indent + 1)
+                else if (line !~ /^[[:space:]]*$/) fence = ""
+            }
             example = 0
             if (fence != "") {
-                if (index(fence_marker($0, 1), fence) == 1) fence = ""
+                if (index(fence_marker(line, 1), fence) == 1) fence = ""
                 example = 1
             } else {
-                fence = fence_marker($0, 0)
+                list_indent = list_content_indent(line)
+                fence = fence_marker(substr(line, list_indent + 1), 0)
                 example = (fence != "")
             }
             if (mode == "tag") {
@@ -33,6 +53,6 @@ _factory_scenario_lines() {
             }
         }
         END {
-            if (mode == "close" && fence != "") print fence
+            if (mode == "close" && fence != "") printf "%*s%s\n", list_indent, "", fence
         }'
 }

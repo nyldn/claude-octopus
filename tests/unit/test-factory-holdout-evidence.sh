@@ -1929,18 +1929,32 @@ for absent_score in missing empty; do
     ); then test_pass; else test_fail "scorer terminated its caller for $absent_score input"; fi
 done
 
-for example_case in example-only example-and-real; do
+for example_case in example-only example-and-real list-fence ordered-fence nested-fence list-outdent; do
     test_case "Factory scores only the actual satisfaction dimensions ($example_case)"
     if (
         case_dir="$TEST_TMP_DIR/satisfaction-$example_case"
         mkdir -p "$case_dir" && cd "$case_dir" || exit 1
         printf '# Fixture spec\n' > spec.md || exit 1
         run_agent_sync() {
-            printf '%s\n' 'Example rubric:' '````text' 'behavior_coverage: 1' '```' \
-                'constraint_adherence: 1' 'quality: 1' '````'
-            if [[ "$example_case" == example-and-real ]]; then
-                printf '%s\n' 'behavior_coverage: 0.5' 'constraint_adherence: 1' 'quality: 1'
-            fi
+            case "$example_case" in
+                example-*)
+                    printf '%s\n' 'Example rubric:' '````text' 'behavior_coverage: 1' '```' \
+                        'constraint_adherence: 1' 'quality: 1' '````' ;;
+                list-fence)
+                    printf '%s\n' '- ````text' '  behavior_coverage: 1' '  ```' \
+                        '  constraint_adherence: 1' '  quality: 1' '  ````' ;;
+                ordered-fence)
+                    printf '%s\n' '100. ~~~text' '     behavior_coverage: 1' \
+                        '     ```' '     constraint_adherence: 1' '     quality: 1' '     ~~~' ;;
+                nested-fence)
+                    printf '%s\n' '- - ```text' '    behavior_coverage: 1' \
+                        '    constraint_adherence: 1' '    quality: 1' '    ```' ;;
+                list-outdent)
+                    printf '%s\n' '- ```text' '  behavior_coverage: 1' \
+                        '  constraint_adherence: 1' '  quality: 1' ;;
+            esac
+            [[ "$example_case" == example-only ]] ||
+                printf '\n%s\n' 'behavior_coverage: 0.2' 'constraint_adherence: 0.4' 'quality: 0.6'
         }
         rc=0
         result=$(score_satisfaction . 0.90 1 2>errors) || rc=$?
@@ -1948,8 +1962,8 @@ for example_case in example-only example-and-real; do
             [[ "$rc" == 1 && -z "$result" && ! -e satisfaction-scores.json ]] &&
                 grep -Fq 'missing, duplicate or invalid dimension scores' errors
         else
-            [[ "$rc" == 0 && "$result" == '0.8|FAIL' ]] &&
-                jq -e '.behavior_coverage == 0.5 and .composite == 0.8' satisfaction-scores.json >/dev/null
+            [[ "$rc" == 0 && "$result" == '0.5|FAIL' ]] &&
+                jq -e '.behavior_coverage == 0.2 and .composite == 0.5' satisfaction-scores.json >/dev/null
         fi
     ); then test_pass; else test_fail 'fenced examples influenced Factory satisfaction'; fi
 done
