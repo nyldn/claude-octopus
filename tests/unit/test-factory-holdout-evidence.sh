@@ -336,6 +336,34 @@ for fence_type in backticks tildes; do
     ); then test_pass; else test_fail 'a fenced example changed the Factory scenario list or verdict coverage'; fi
 done
 
+test_case "Factory keeps supplemental scenarios separate after an unclosed primary fence"
+if (
+    case_dir="$TEST_TMP_DIR/scenario-example-provider-boundary"
+    mkdir -p "$case_dir" || exit 1
+    printf '## Purpose\nCheck both generator replies.\n' > "$case_dir/spec.md" || exit 1
+    run_agent_sync() {
+        case "$1:$4" in
+            codex:qa-engineer)
+                printf '%s\n' '### Scenario 8: primary' 'Check the primary case.' \
+                    '````markdown' '### Scenario 88: literal example'
+                ;;
+            agy:qa-engineer)
+                printf '%s\n' '### Scenario 7: supplemental' 'Check the supplemental case.'
+                ;;
+            agy:qa-reviewer)
+                printf '### Scenario 2: supplemental\n**Verdict:** PASS\n'
+                ;;
+            *) return 1 ;;
+        esac
+    }
+    generated=$(generate_factory_scenarios "$case_dir/spec.md" "$case_dir") || exit 1
+    split_holdout_scenarios "$case_dir/scenarios-all.md" "$case_dir" 0.50 "$generated" \
+        visible holdout counts || exit 1
+    [[ "$counts" == "2 1 1" && "$visible" == *'### Scenario 88: literal example'* &&
+       "$visible" != *'Check the supplemental case.'* && "$holdout" == *'### Scenario 2: supplemental'* ]] &&
+        [[ "$(run_holdout_tests "$case_dir" "$holdout")" == 1 ]]
+); then test_pass; else test_fail 'the open primary fence absorbed independent supplemental scenarios'; fi
+
 for previous_scenarios in absent existing; do
     test_case "Factory scenario generation preserves $previous_scenarios evidence after a short write"
     if (

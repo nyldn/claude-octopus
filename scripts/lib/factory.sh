@@ -32,10 +32,13 @@ _factory_scenario_lines() {
             } else if (mode == "headings") {
                 if (!example && $0 ~ /^### Scenario/) print
             } else {
-                if (!example && $0 ~ /^### Scenario[[:space:]]+[0-9]+([[:space:]:]|$)/)
+                if (mode == "renumber" && !example && $0 ~ /^### Scenario[[:space:]]+[0-9]+([[:space:]:]|$)/)
                     sub(/^### Scenario[[:space:]]+[0-9]+/, "### Scenario " ++scenario_id)
                 print
             }
+        }
+        END {
+            if (mode == "close" && fence != "") print fence
         }'
 }
 
