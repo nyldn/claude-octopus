@@ -499,7 +499,8 @@ SPEC
         ordered-paragraph-continuation list-continuation-fence indented-code \
         indented-code-preamble padded-list-code list-comment tabbed-list-comment tabbed-list-code seven-hash-text \
         nested-heading partial-list-dedent nested-declaration lazy-list list-ended-by-blank \
-        quoted-fence lazy-quote lazy-quote-code \
+        same-line-nested-list raw-pre-block \
+        quoted-fence lazy-quote lazy-quote-code nested-quote quoted-list \
         quoted-indented-code quoted-indented-continuation quote-ended-by-heading; do
         test_case "only the declared Factory complexity sets the default target ($complexity_case)"
         declaration='' preamble=$'## Meta\n' expected_class=complex expected_target=0.85 override=''
@@ -508,8 +509,8 @@ SPEC
             complicated) declaration=$'- COMPLEXITY:\tComplicated\r'; expected_class=complicated; expected_target=0.90 ;;
             complex) declaration='- Complexity: complex' ;;
             missing) declaration='- Complexity: unclear' ;;
-            explicit) declaration=$'Complexity: complex\nSatisfaction Target: 0.97'; expected_target=0.97 ;;
-            override) declaration=$'Complexity: complex\nSatisfaction Target: 0.97'; expected_target=0.98; override=0.98 ;;
+            explicit) declaration=$'Complexity: clear\nSatisfaction Target: 0.97'; expected_class=clear; expected_target=0.97 ;;
+            override) declaration=$'Complexity: complicated\nSatisfaction Target: 0.97'; expected_class=complicated; expected_target=0.98; override=0.98 ;;
             commented)
                 preamble=$'<!--\nComplexity: complex\n-->\n## Meta\n<!--\nComplexity: complicated\n-->\n'
                 declaration='- Complexity: clear'; expected_class=clear; expected_target=0.95
@@ -650,6 +651,14 @@ SPEC
                 declaration=$'- Example:\n\nComplexity: clear'
                 expected_class=clear; expected_target=0.95
                 ;;
+            same-line-nested-list)
+                declaration=$'- - Example:\nComplexity: complicated\n\n- Complexity: clear'
+                expected_class=clear; expected_target=0.95
+                ;;
+            raw-pre-block)
+                declaration=$'<PRE class="example">\n## Another section\nComplexity: complicated\n</PRE>\n- Complexity: clear'
+                expected_class=clear; expected_target=0.95
+                ;;
             quoted-fence)
                 declaration=$'> ```markdown\n> <!--\n> ```\n- Complexity: clear'
                 expected_class=clear; expected_target=0.95
@@ -660,6 +669,14 @@ SPEC
                 ;;
             lazy-quote-code)
                 declaration=$'> Notes: `literal\ncontinued <!--`\n- Complexity: clear'
+                expected_class=clear; expected_target=0.95
+                ;;
+            nested-quote)
+                declaration=$'> > Example:\nComplexity: complicated\n\n- Complexity: clear'
+                expected_class=clear; expected_target=0.95
+                ;;
+            quoted-list)
+                declaration=$'> - Example:\nComplexity: complicated\n\n- Complexity: clear'
                 expected_class=clear; expected_target=0.95
                 ;;
             quoted-indented-code)

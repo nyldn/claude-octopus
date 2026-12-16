@@ -197,9 +197,13 @@ parse_factory_spec() {
         function atx_heading(line) {
             return line ~ /^ ? ? ?##?#?#?#?#?([[:blank:]]|$)/
         }
+        function opens_preformatted_block(line) {
+            return line ~ /^ ? ? ?<pre([[:blank:]>]|$)/
+        }
         function continues_paragraph(line) {
             return (line !~ /^[[:blank:]]*$/ &&
                     !atx_heading(line) && line !~ /^ ? ? ?(>|<!--)/ &&
+                    !opens_preformatted_block(line) &&
                     line !~ /^ ? ? ?(=+|-+)[[:blank:]]*$/ && !thematic_break(line) &&
                     line !~ /^ ? ? ?([-+*]|1[.)])[[:blank:]]+[^[:blank:]]/ &&
                     fence_marker(line, 0) == "")
@@ -280,6 +284,14 @@ parse_factory_spec() {
                     field = "." substr(field, span_end_column)
                 }
                 if (!in_comment) {
+                    if (in_preformatted) {
+                        if (pre_indent && match(field, /[^[:blank:]]/) && RSTART <= pre_indent) {
+                            in_preformatted = 0
+                        } else {
+                            if (index(field, "</pre>")) in_preformatted = 0
+                            continue
+                        }
+                    }
                     if (fence != "" && fence_indent &&
                         match(field, /[^[:blank:]]/) && RSTART <= fence_indent) fence = ""
                     if (fence != "") {
@@ -299,16 +311,19 @@ parse_factory_spec() {
                     }
                     parent_indent = item_indent
                     content = substr(field, item_indent + 1)
-                    marker_indent = thematic_break(content) ? 0 : list_indent(content)
-                    if (marker_indent) {
+                    while ((marker_indent = thematic_break(content) ? 0 : list_indent(content))) {
                         parent_indents[++list_depth] = item_indent
                         item_indent += marker_indent
                         content = substr(field, item_indent + 1)
                         paragraph = 0
                     }
                     # A quoted paragraph can continue without another > marker.
-                    if (match(content, /^ ? ? ?>[[:blank:]]?/)) {
-                        quote_content = substr(content, RLENGTH + 1)
+                    if (content ~ /^ ? ? ?>/) {
+                        quote_content = content
+                        while (sub(/^ ? ? ?>[[:blank:]]?/, "", quote_content)) {}
+                        while ((marker_indent = thematic_break(quote_content) ? 0 : list_indent(quote_content))) {
+                            quote_content = substr(quote_content, marker_indent + 1)
+                        }
                         if (quote_fence != "") {
                             if (index(fence_marker(quote_content, 1), quote_fence) == 1) quote_fence = ""
                             quote_paragraph = 0
@@ -325,6 +340,12 @@ parse_factory_spec() {
                     quote_fence = ""
                     if (quote_paragraph && continues_paragraph(field)) continue
                     quote_paragraph = 0
+                    if (opens_preformatted_block(content)) {
+                        in_preformatted = !index(content, "</pre>")
+                        pre_indent = item_indent
+                        paragraph = 0
+                        continue
+                    }
                     fence = fence_marker(content, 0)
                     if (fence != "") {
                         fence_indent = item_indent
