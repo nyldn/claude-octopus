@@ -897,7 +897,7 @@ done
 
 for consumer_case in report-spec-removed-during-staging report-spec-changed-during-staging report-archive-removed report-archive-changed report-archive-extra-newline report-archive-removed-during-staging report-evaluation-removed report-evaluation-changed report-evaluation-changed-during-staging report-evaluation-retry integer-zero markdown-zero verdict-zero negated-verdict ambiguous-verdict mixed-negated mixed-ambiguous contradictory-score scored-incomplete-verdict incomplete-verdict duplicate-verdict wrong-verdict complete-verdict rounded-verdict precise-verdict out-of-range-verdict duplicate-score malformed-first-score signed-zero retry-score score-write-failure report-write-failure report-state-failure report-session-missing report-session-empty \
                      report-session-mismatched report-session-target report-session-ratio report-session-missing-ratio report-session-retries \
-                     report-session-directory-before-publish report-score-replaced report-verdict-replaced report-holdout-replaced report-behavior-replaced \
+                     report-session-directory-before-publish report-score-replaced report-verdict-replaced report-holdout-replaced report-behavior-replaced report-breakdown-replaced \
                      report-score-removed-during-staging report-score-changed-during-staging \
                      report-scenarios-removed report-scenarios-changed report-precise-holdout report-success \
                      report-visible-removed report-visible-changed report-visible-extra-newline; do
@@ -1032,6 +1032,7 @@ for consumer_case in report-spec-removed-during-staging report-spec-changed-duri
                         report-verdict-replaced) change='.verdict = "FAIL"' ;;
                         report-holdout-replaced) change='.holdout_pass_rate = 0' ;;
                         report-behavior-replaced) change='.behavior_coverage = 0.5' ;;
+                        report-breakdown-replaced) change='.behavior_coverage = 1 | .constraint_adherence = 0.5' ;;
                     esac
                     jq "$change" "$score_file" > replacement.json &&
                         mv replacement.json "$score_file" || exit 42
@@ -1063,7 +1064,9 @@ for consumer_case in report-spec-removed-during-staging report-spec-changed-duri
                         printf '### Scenario 1: unrelated\nCheck a different requirement.\n' > "$run_dir/scenarios-visible.md" || return 1 ;;
                     report-visible-extra-newline) printf '\n' >> "$run_dir/scenarios-visible.md" || return 1 ;;
                 esac
-                printf 'behavior_coverage: 1.00\nconstraint_adherence: 1.00\nquality: 1.00\n'
+                local behavior=1.00
+                if [[ "$consumer_case" == report-breakdown-replaced ]]; then behavior=0.75; fi
+                printf 'behavior_coverage: %s\nconstraint_adherence: 1.00\nquality: 1.00\n' "$behavior"
             elif [[ "$consumer_case" == report-evaluation-retry ]]; then
                 if [[ -e "$run_dir/holdout-results-before-retry-1.md" ]]; then
                     printf 'Score: 1\nRetry evaluated this implementation.\n'
@@ -1182,6 +1185,13 @@ for consumer_case in report-spec-removed-during-staging report-spec-changed-duri
                 [[ "$rc" == 1 && ! -e "$run_dir/factory-report.md" ]] &&
                     grep -Fq 'Cannot publish a Factory report without the validated holdout results' output &&
                     ! grep -Fq 'FACTORY COMPLETE' output &&
+                    ! grep -q '^FACTORY_RUN_DIR=' output &&
+                    jq -e '.status == "initialized"' "$run_dir/session.json" >/dev/null
+            elif [[ "$consumer_case" == report-breakdown-replaced ]]; then
+                [[ "$rc" == 1 && ! -e "$run_dir/factory-report.md" && -s "$run_dir/holdout-results.md" ]] &&
+                    jq -e '.composite == 0.9 and .verdict == "PASS" and .holdout_pass_rate == 1
+                        and .behavior_coverage == 1 and .constraint_adherence == 0.5' "$scores" >/dev/null &&
+                    grep -Fq 'Cannot publish a Factory report without the original satisfaction scorecard' output &&
                     ! grep -q '^FACTORY_RUN_DIR=' output &&
                     jq -e '.status == "initialized"' "$run_dir/session.json" >/dev/null
             elif [[ "$consumer_case" == report-*-replaced ]]; then

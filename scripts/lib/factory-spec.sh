@@ -668,7 +668,10 @@ justification: <2-3 sentences>"
         return 1
     fi
 
-    echo "$composite|$verdict"
+    printf '%s|%s\n' "$composite" "$verdict" || return 1
+    if [[ "${5:-}" == --include-scorecard ]]; then
+        printf '%s\n' "$scorecard"
+    fi
 }
 
 generate_factory_report() {
@@ -713,6 +716,10 @@ generate_factory_report() {
            end
        '); then
         log ERROR "Cannot publish a Factory report without valid satisfaction scores for $run_id"
+        return 1
+    fi
+    if [[ $# -ge 13 && "$score_snapshot" != "${13}"$'\n.' ]]; then
+        log ERROR "Cannot publish a Factory report without the original satisfaction scorecard: $score_file"
         return 1
     fi
     IFS=$'\t' read -r composite verdict behavior_score constraint_score holdout_score quality_score <<< "$scorecard"
