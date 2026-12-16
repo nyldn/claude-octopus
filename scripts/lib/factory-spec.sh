@@ -176,10 +176,15 @@ parse_factory_spec() {
         function list_indent(line) {
             return (match(line, /^ ? ? ?([-+*]|[0-9]+[.)]) +/) ? RLENGTH : 0)
         }
+        function thematic_break(line) {
+            return line ~ /^ ? ? ?(- *- *-[- ]*|\* *\* *\*[* ]*|_ *_ *_[_ ]*)[[:blank:]]*$/
+        }
         function continues_paragraph(line) {
             return (line !~ /^[[:blank:]]*$/ &&
                     line !~ /^ ? ? ?(#+([[:blank:]]|$)|>|<!--)/ &&
-                    !list_indent(line) && fence_marker(line, 0) == "")
+                    line !~ /^ ? ? ?(=+|-+)[[:blank:]]*$/ && !thematic_break(line) &&
+                    line !~ /^ ? ? ?([-+*]|1[.)])[[:blank:]]+[^[:blank:]]/ &&
+                    fence_marker(line, 0) == "")
         }
         function code_span_end(rest, width,    line_number, scanned) {
             line_number = row
@@ -258,18 +263,30 @@ parse_factory_spec() {
                 }
                 if (!in_comment) {
                     if (fence != "" && fence_indent &&
-                        match(field, /[^ ]/) && RSTART <= fence_indent &&
-                        field !~ /^[[:blank:]]*$/) fence = ""
+                        match(field, /[^[:blank:]]/) && RSTART <= fence_indent) fence = ""
                     if (fence != "") {
                         marker = fence_marker(substr(field, fence_indent + 1), 1)
                         if (index(marker, fence) == 1) fence = ""
                         continue
                     }
-                    fence_indent = list_indent(field)
-                    fence = fence_marker(substr(field, fence_indent + 1), 0)
-                    if (fence != "") continue
+                    if (match(field, /[^[:blank:]]/) && RSTART <= item_indent) item_indent = 0
+                    content = substr(field, item_indent + 1)
+                    marker_indent = thematic_break(content) ? 0 : list_indent(content)
+                    if (marker_indent) {
+                        item_indent += marker_indent
+                        content = substr(field, item_indent + 1)
+                        paragraph = 0
+                    }
+                    fence = fence_marker(content, 0)
+                    if (fence != "") {
+                        fence_indent = item_indent
+                        paragraph = 0
+                        continue
+                    }
+                    if (!paragraph && content ~ /^(    | ? ? ?\t)/) continue
                 }
                 field = without_trailing_comments(field)
+                paragraph = continues_paragraph(substr(field, item_indent + 1))
                 if (field ~ /^ ? ? ?##?([[:blank:]]|$)/ && in_meta) break
                 if (field ~ /^ ? ? ?##([[:blank:]]|$)/) {
                     preamble = 0
