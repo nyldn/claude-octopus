@@ -33,7 +33,8 @@ with schema version 1, the target, quality verdict, requested ratio, visible and
 held-out IDs and SHA-256 digests of the five input files. Keep the digest of
 this manifest in the supervisor's trusted state. Preparation refuses a
 visible and withheld copy of the same scenario after normalizing scenario
-numbers, whitespace and case. Semantic variations still require review.
+numbers and surrounding whitespace. Case and internal spacing are preserved.
+Semantic variations still require review.
 
 Pass the approved specification and `scenarios-visible.md` to the implementer.
 Keep the rest private. Separate directories prevent accidental inclusion in

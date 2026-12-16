@@ -45,7 +45,14 @@ run_agent_sync() {
             printf '%s\n' '{"completeness":1,"clarity":1,"testability":1,"feasibility":1,"specificity":1,"structure":1,"consistency":1,"behavioral_coverage":1,"constraint_clarity":1,"dependency_completeness":1,"acceptance_criteria":1,"complexity_match":1}' ;;
         qa-engineer)
             [[ "$1" == codex || "${fixture:-}" == overlap ]] || return 1
-            printf '### Scenario 1: named greeting\nAccept a name.\n### Scenario 2: empty name\nUse a default name.\n' ;;
+            if [[ "${fixture:-}" == case-sensitive ]]; then
+                printf '### Scenario 1: greet\nSend USER as the input.\n### Scenario 2: greet\nSend user as the input.\n'
+                return
+            fi
+            printf '### Scenario 1: named greeting\nAccept a name.\n### Scenario 2: empty name\nUse a default name.\n'
+            if [[ "${fixture:-}" == fenced-scenario ]]; then
+                printf '%s\n' '  ~~~~markdown' '### Scenario 99: example' '~~~' '  ~~~~'
+            fi ;;
         qa-reviewer|evaluator)
             [[ "$PWD" == "$TEST_TMP_DIR/output" && "$2" == *greeting.txt* && "$2" == *test.txt* ]] || return 1
             [[ "$OCTOPUS_PROJECT_DIR" == "$PWD" ]] || return 1
@@ -71,6 +78,13 @@ run_agent_sync() {
                 printf '### Scenario 2: empty name\n**Verdict:** %s\n' "${verdict:-PASS}"
                 case "${fixture:-}" in
                     missing) ;;
+                    fenced-evidence)
+                        printf '%s\n' '````markdown' '**Evidence:** Just an example.' '````' ;;
+                    summary-evidence)
+                        printf '%s\n' '## Summary' '**Evidence:** General notes.' ;;
+                    real-and-example-evidence)
+                        printf '%s\n' '~~~markdown' '**Evidence:** Just an example.' '~~~' \
+                            '**Evidence:** The greeting covers this case.' ;;
                     blank-unicode) printf '**Evidence:** \302\240\n' ;;
                     blank-markdown) printf '**Evidence:** \302\240* \t*\302\240\n' ;;
                     *) echo '**Evidence:** The greeting in greeting.txt covers this case.' ;;
@@ -126,6 +140,33 @@ if fixture=crlf evaluate crlf &&
         "$TEST_TMP_DIR/crlf/evaluation.json" >/dev/null; then
     test_pass
 else test_fail "complete holdout evidence with CRLF line endings was rejected"; fi
+
+test_case "a fenced scenario heading remains body text across supervised preparation and evaluation"
+if (
+    prepared="$TEST_TMP_DIR/fenced-prepared"
+    fixture=fenced-scenario prepare --ci || exit 1
+    jq -e '.visibleIds == ["1"] and .holdoutIds == ["2"]' "$prepared/preparation.json" >/dev/null || exit 1
+    grep -Fxq '### Scenario 99: example' "$prepared/scenarios-holdout.md" || exit 1
+    digest=$(python3 -I -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$prepared/preparation.json")
+    evaluate fenced-scenario &&
+        jq -e '[.holdouts[].id] == ["2"]' "$TEST_TMP_DIR/fenced-scenario/evaluation.json" >/dev/null
+); then test_pass
+else test_fail "a fenced example was treated as another holdout"; fi
+
+test_case "supervised preparation preserves distinctions between case-sensitive inputs"
+if (
+    prepared="$TEST_TMP_DIR/case-sensitive-prepared"
+    fixture=case-sensitive prepare --ci &&
+        jq -e '.visibleIds == ["1"] and .holdoutIds == ["2"]' "$prepared/preparation.json" >/dev/null
+); then test_pass
+else test_fail "supervised preparation conflated distinct inputs"; fi
+
+test_case "supervised evaluation keeps real evidence alongside a fenced example"
+if fixture=real-and-example-evidence evaluate real-evidence &&
+    jq -e '.holdouts[0].evidence == "The greeting covers this case."' \
+        "$TEST_TMP_DIR/real-evidence/evaluation.json" >/dev/null; then
+    test_pass
+else test_fail "the evaluator confused a fenced example with real evidence"; fi
 
 test_case "a Codex-only installation can prepare and evaluate the same checkout"
 if (
@@ -253,7 +294,7 @@ if ! fixture=summary evaluate summary &&
     test_pass
 else test_fail "published an accepted holdout result without scenario verdicts"; fi
 
-for problem in missing blank-unicode blank-markdown; do
+for problem in missing blank-unicode blank-markdown fenced-evidence summary-evidence; do
     test_case "blank or missing evidence is retained only as a rejected reply ($problem)"
     if ! fixture="$problem" evaluate "$problem" &&
         [[ -s "$TEST_TMP_DIR/$problem/holdout-rejected.md" &&

@@ -13,7 +13,10 @@ import time
 from pathlib import Path
 
 INPUTS = ("spec.md", "nqs-scores.json", "scenarios-all.md", "scenarios-visible.md", "scenarios-holdout.md")
-SCENARIO = re.compile(r"^### Scenario ([1-9][0-9]*):", re.M)
+SCENARIO = re.compile(r"^### Scenario[ \t]+([0-9]+)(?:[ \t]*:[ \t]*|[ \t]+|$)")
+SCENARIO_CANDIDATE = re.compile(r"^[ \t]{0,3}###?[ \t]+Scenario(?:[ \t:]|$)")
+SUMMARY = re.compile(r"^[ \t]{0,3}##[ \t]+Summary[ \t:#]*$", re.I)
+SCENARIO_PARSER = Path(__file__).with_name("factory-scenario-lines.awk")
 
 
 def require(ok, message):
@@ -94,16 +97,48 @@ def checkout(base, head):
             "changedFiles": sorted(set(changes + untracked) - {""})}
 
 
-def scenario_keys(raw):
-    # Two generators may propose the same scenario under different numbers.
-    # Do not expose a withheld case through a copy in the visible partition.
-    keys = set()
-    for block in SCENARIO.split(raw.decode())[2::2]:
-        lines = [line for line in block.splitlines()
-                 if line.strip() != "## Additional Scenarios (Cross-Provider)"
-                 and not re.fullmatch(r"\s*</?external-cli-output(?:\s[^>]*)?>\s*", line)]
-        keys.add(" ".join(" ".join(lines).lower().split()))
-    return keys
+def tagged_lines(raw):
+    tagged = subprocess.run(
+        ["awk", "-v", "mode=tag", "-f", SCENARIO_PARSER],
+        input=raw.replace(b"\r\n", b"\n"), stdout=subprocess.PIPE, check=True,
+        env={**os.environ, "LC_ALL": "C"}, timeout=30,
+    ).stdout.decode()
+    for tagged_line in tagged.split("\n")[:-1]:
+        example, line = tagged_line.split("\t", 1)
+        yield example == "1", line
+
+
+def scenario_blocks(raw, *, reply=False):
+    blocks = {}
+    body = None
+    heading = re.compile(SCENARIO.pattern, re.I) if reply else SCENARIO
+    for example, line in tagged_lines(raw):
+        if not example and reply and SUMMARY.fullmatch(line):
+            break
+        match = heading.match(line) if not example else None
+        if match:
+            scenario_id = match[1]
+            require(scenario_id not in blocks, "Expected unique scenario IDs")
+            body = []
+            blocks[scenario_id] = (line[match.end():], body)
+        elif not example and (line.startswith("### Scenario") or SCENARIO_CANDIDATE.match(line)):
+            raise ValueError("Expected a valid scenario heading")
+        elif body is not None and (not reply or not example):
+            body.append(line)
+    return blocks
+
+
+def scenario_keys(blocks):
+    # Ignore generator scaffolding and edge whitespace, retaining case and
+    # internal whitespace because literal example inputs can depend on both.
+    return {
+        (title.rstrip(), "\n".join(
+            line for line in body
+            if line != "## Additional Scenarios (Cross-Provider)"
+            and not re.fullmatch(r"\s*</?external-cli-output(?:\s[^>]*)?>\s*", line)
+        ).lstrip("\n \t").rstrip())
+        for title, body in blocks.values()
+    }
 
 
 def seal(out, target, quality):
@@ -114,12 +149,12 @@ def seal(out, target, quality):
     require(quality == f"{nqs['composite']}|{nqs['verdict']}" and nqs["verdict"] in ("PASS", "WARN"),
             "Factory admission changed during preparation")
     files = {name: read(out / name) for name in INPUTS}
-    all_ids, visible, holdout = (SCENARIO.findall(files[name].decode()) for name in INPUTS[2:])
+    combined, visible_blocks, holdout_blocks = (scenario_blocks(files[name]) for name in INPUTS[2:])
+    all_ids, visible, holdout = list(combined), list(visible_blocks), list(holdout_blocks)
     require(visible and holdout and sorted(visible + holdout) == sorted(all_ids)
-            and all_ids == [str(i + 1) for i in range(len(all_ids))]
-            and len(all_ids) == len(re.findall(rb"^### Scenario", files["scenarios-all.md"], re.M)),
+            and all_ids == [str(i + 1) for i in range(len(all_ids))],
             "Expected a complete partition of unique scenario IDs")
-    require(scenario_keys(files["scenarios-visible.md"]).isdisjoint(scenario_keys(files["scenarios-holdout.md"])),
+    require(scenario_keys(visible_blocks).isdisjoint(scenario_keys(holdout_blocks)),
             "A withheld scenario also appears in the visible partition")
     write(out / "preparation.json", {
         "schemaVersion": 1, "stage": "prepared", "target": float(target), "quality": nqs["verdict"],
@@ -146,18 +181,15 @@ def checked_inputs(source, expected, copy_to=None):
 
 
 def cases(reply, expected):
-    text = reply.decode().replace("\r\n", "\n")
-    headings = list(SCENARIO.finditer(text))
     results = []
-    for index, match in enumerate(headings):
-        end = headings[index + 1].start() if index + 1 < len(headings) else len(text)
-        block = text[match.end():end]
+    for scenario_id, (_, body) in scenario_blocks(reply, reply=True).items():
+        block = "\n".join(body)
         verdicts = re.findall(r"^[ \t*-]*verdict\**[ \t]*:[ \t*]*(pass|partial|fail)[ \t*]*$", block, re.I | re.M)
         evidence = re.findall(r"^[ \t*-]*evidence\**[ \t]*:[ \t*]*(.+)$", block, re.I | re.M)
         evidence_text = evidence[0].strip() if len(evidence) == 1 else ""
         require(len(verdicts) == 1 and any(not char.isspace() and char != "*" for char in evidence_text),
                 "Each scenario requires one verdict and one evidence line")
-        results.append({"id": match[1], "verdict": verdicts[0].upper(), "evidence": evidence_text})
+        results.append({"id": scenario_id, "verdict": verdicts[0].upper(), "evidence": evidence_text})
     require(sorted(case["id"] for case in results) == sorted(expected), "Holdout IDs differ from preparation")
     return results
 
@@ -167,7 +199,7 @@ def main(operation, location, *args):
         print(json.dumps(checkout(location, *args)))
         return
     if operation == "validate-holdout":
-        expected = SCENARIO.findall(read(Path(location)).decode())
+        expected = scenario_blocks(read(Path(location)))
         cases(sys.stdin.buffer.read(), expected)
         return
     out = Path(location).absolute()
