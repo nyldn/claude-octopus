@@ -895,7 +895,7 @@ for report_state in fresh existing; do
     ); then test_pass; else test_fail "short write changed the published report or prevented retry"; fi
 done
 
-for consumer_case in report-archive-removed report-archive-changed report-archive-extra-newline report-archive-removed-during-staging report-evaluation-removed report-evaluation-changed report-evaluation-changed-during-staging report-evaluation-retry integer-zero markdown-zero verdict-zero negated-verdict ambiguous-verdict mixed-negated mixed-ambiguous contradictory-score scored-incomplete-verdict incomplete-verdict duplicate-verdict wrong-verdict complete-verdict rounded-verdict precise-verdict out-of-range-verdict duplicate-score malformed-first-score signed-zero retry-score score-write-failure report-write-failure report-state-failure report-session-missing report-session-empty \
+for consumer_case in report-spec-removed-during-staging report-spec-changed-during-staging report-archive-removed report-archive-changed report-archive-extra-newline report-archive-removed-during-staging report-evaluation-removed report-evaluation-changed report-evaluation-changed-during-staging report-evaluation-retry integer-zero markdown-zero verdict-zero negated-verdict ambiguous-verdict mixed-negated mixed-ambiguous contradictory-score scored-incomplete-verdict incomplete-verdict duplicate-verdict wrong-verdict complete-verdict rounded-verdict precise-verdict out-of-range-verdict duplicate-score malformed-first-score signed-zero retry-score score-write-failure report-write-failure report-state-failure report-session-missing report-session-empty \
                      report-session-mismatched report-session-target report-session-ratio report-session-missing-ratio report-session-retries \
                      report-session-directory-before-publish report-score-replaced report-verdict-replaced report-holdout-replaced report-behavior-replaced \
                      report-scenarios-removed report-scenarios-changed report-precise-holdout report-success \
@@ -958,6 +958,20 @@ for consumer_case in report-archive-removed report-archive-changed report-archiv
         }
         if [[ "$consumer_case" != report-* ]]; then
             generate_factory_report() { touch reported; }
+        fi
+        if [[ "$consumer_case" == report-spec-*-during-staging ]]; then
+            mktemp() {
+                command mktemp "$@" || return
+                if [[ "${1:-}" == */.factory-report.XXXXXX ]]; then
+                    local saved_spec="${1%/*}/spec.md"
+                    case "$consumer_case" in
+                        report-spec-removed-during-staging) rm -- "$saved_spec" || return 1 ;;
+                        report-spec-changed-during-staging)
+                            printf 'Changed specification\n' > "$saved_spec" || return 1 ;;
+                    esac
+                    touch spec-changed-during-staging
+                fi
+            }
         fi
         if [[ "$consumer_case" == report-archive-removed-during-staging ]]; then
             mktemp() {
@@ -1109,6 +1123,14 @@ for consumer_case in report-archive-removed report-archive-changed report-archiv
                     jq -e '.holdout_pass_rate == 0.333333333333333 and .verdict == "WARN"' "$scores" >/dev/null &&
                     jq -e '.status == "completed" and .verdict == "WARN"' "$run_dir/session.json" >/dev/null &&
                     grep -Fq '0.333333333333333' "$run_dir/factory-report.md"
+            elif [[ "$consumer_case" == report-spec-*-during-staging ]]; then
+                [[ -f spec-changed-during-staging && "$rc" == 1 && ! -e "$run_dir/factory-report.md" &&
+                   -s "$run_dir/holdout-results.md" && -s "$scores" ]] &&
+                    grep -Fq 'Cannot publish a Factory report without the saved specification matching the original snapshot' output &&
+                    ! grep -Fq 'FACTORY COMPLETE' output &&
+                    ! grep -q '^FACTORY_RUN_DIR=' output &&
+                    jq -e '.status == "initialized"' "$run_dir/session.json" >/dev/null &&
+                    ! compgen -G "$run_dir/.factory-report.*" >/dev/null
             elif [[ "$consumer_case" == report-archive-* ]]; then
                 [[ "$consumer_case" != report-archive-removed-during-staging ||
                    -f archive-removed-during-staging ]] || exit 1
