@@ -572,6 +572,11 @@ _factory_normalize_holdout_score() {
 }
 
 score_satisfaction() {
+    local include_scorecard=false
+    if [[ "${1:-}" == --include-scorecard ]]; then
+        include_scorecard=true
+        shift
+    fi
     local run_dir="$1"
     local satisfaction_target="$2"
 
@@ -705,7 +710,7 @@ justification: <2-3 sentences>"
     fi
 
     printf '%s|%s\n' "$composite" "$verdict" || return 1
-    if [[ "${5:-}" == --include-scorecard ]]; then
+    if [[ "$include_scorecard" == true ]]; then
         printf '%s\n' "$scorecard"
     fi
 }

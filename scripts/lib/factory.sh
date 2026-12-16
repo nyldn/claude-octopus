@@ -714,7 +714,7 @@ Implement the specification above. Ensure all visible test scenarios pass."
     echo ""
     echo -e "${YELLOW}[6/7]${NC} Scoring satisfaction..."
     local score_result
-    score_result=$(score_satisfaction "$run_dir" "$satisfaction_target" "$holdout_score" "$spec_content" --include-scorecard) || {
+    score_result=$(score_satisfaction --include-scorecard "$run_dir" "$satisfaction_target" "$holdout_score" "$spec_content") || {
         local scoring_status=$?
         unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
         return "$scoring_status"
@@ -800,7 +800,7 @@ Focus on fixing the failing scenarios. Do NOT restart from scratch — improve t
             return "$holdout_status"
         }
         holdout_score="${holdout_evaluation%%$'\n'*}"
-        score_result=$(score_satisfaction "$run_dir" "$satisfaction_target" "$holdout_score" "$spec_content" --include-scorecard) || {
+        score_result=$(score_satisfaction --include-scorecard "$run_dir" "$satisfaction_target" "$holdout_score" "$spec_content") || {
             local scoring_status=$?
             unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
             return "$scoring_status"
