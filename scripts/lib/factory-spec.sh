@@ -278,7 +278,12 @@ parse_factory_spec() {
                         continue
                     }
                     if (match(field, /[^[:blank:]]/)) {
-                        while (list_depth && RSTART <= item_indent) {
+                        indent = RSTART - 1
+                        # An unindented paragraph continuation remains in the
+                        # list. Blank lines and new blocks end that paragraph.
+                        if (indent < item_indent && (paragraph || quote_paragraph) &&
+                            continues_paragraph(field)) continue
+                        while (list_depth && indent < item_indent) {
                             item_indent = parent_indents[list_depth--]
                         }
                     }

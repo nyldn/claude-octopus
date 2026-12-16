@@ -498,7 +498,8 @@ SPEC
         list-fence ordered-list-fence list-fence-dedent thematic-break setext-heading \
         ordered-paragraph-continuation list-continuation-fence indented-code \
         indented-code-preamble padded-list-code list-comment seven-hash-text \
-        nested-heading partial-list-dedent nested-declaration quoted-fence lazy-quote lazy-quote-code \
+        nested-heading partial-list-dedent nested-declaration lazy-list list-ended-by-blank \
+        quoted-fence lazy-quote lazy-quote-code \
         quoted-indented-code quoted-indented-continuation quote-ended-by-heading; do
         test_case "only the declared Factory complexity sets the default target ($complexity_case)"
         declaration='' preamble=$'## Meta\n' expected_class=complex expected_target=0.85 override=''
@@ -631,6 +632,14 @@ SPEC
                 ;;
             nested-declaration)
                 declaration=$'- Example\n  - Complexity: complicated\n- Complexity: clear'
+                expected_class=clear; expected_target=0.95
+                ;;
+            lazy-list)
+                declaration=$'- Example:\nComplexity: complicated\n\n- Complexity: clear'
+                expected_class=clear; expected_target=0.95
+                ;;
+            list-ended-by-blank)
+                declaration=$'- Example:\n\nComplexity: clear'
                 expected_class=clear; expected_target=0.95
                 ;;
             quoted-fence)
