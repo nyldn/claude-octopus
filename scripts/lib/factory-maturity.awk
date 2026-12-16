@@ -154,26 +154,23 @@ function quoted_paragraph(text, column,    matched, marker_pos, indent, width, p
     if (in_paragraph && text ~ /^(-+|=+)[[:blank:]]*$/) return 0
 
     position = 1
-    thematic = thematic_start(text, length(text))
+    text_length = length(text)
+    thematic = thematic_start(text, text_length)
     while (position < thematic) {
         if (substr(text, position, 1) == ">") {
-            text_length = length(text)
+            position++
             column++
-            text = substr(text, position + 1)
-            if (substr(text, 1, 1) ~ /[[:blank:]]/) {
-                text = skip_columns(text, 1, column)
-                column++
-            }
+            # Consume whitespace in place. The first column is quote padding;
+            # any remaining columns still count toward the content indent.
+            content_start = position
+            while (substr(text, position, 1) ~ /[[:blank:]]/) position++
+            marker_column = indentation_columns(text, content_start, position, column)
+            padding = marker_column - column
+            indent = padding ? padding - 1 : 0
             quote_indents[++quote_containers] = 0
             in_paragraph = 0
-            match(text, /^[[:blank:]]*/)
-            indent = indentation_columns(text, 1, RLENGTH + 1, column) - column
             if (indent >= 4) return 0
-            column += indent
-            position = RLENGTH + 1
-            # Removing a quote marker and padding shifts the same suffix.
-            thematic += length(text) - text_length
-            if (thematic < 1) thematic = 1
+            column = marker_column
             continue
         }
 
