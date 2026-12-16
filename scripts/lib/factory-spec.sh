@@ -200,6 +200,14 @@ parse_factory_spec() {
         function opens_preformatted_block(line) {
             return line ~ /^ ? ? ?<pre([[:blank:]>]|$)/
         }
+        function quoted_body(line,    marker_indent) {
+            while (1) {
+                if (sub(/^ ? ? ?>[[:blank:]]?/, "", line)) continue
+                marker_indent = thematic_break(line) ? 0 : list_indent(line)
+                if (!marker_indent) return line
+                line = substr(line, marker_indent + 1)
+            }
+        }
         function continues_paragraph(line) {
             return (line !~ /^[[:blank:]]*$/ &&
                     !atx_heading(line) && line !~ /^ ? ? ?(>|<!--)/ &&
@@ -319,13 +327,12 @@ parse_factory_spec() {
                     }
                     # A quoted paragraph can continue without another > marker.
                     if (content ~ /^ ? ? ?>/) {
-                        quote_content = content
-                        while (sub(/^ ? ? ?>[[:blank:]]?/, "", quote_content)) {}
-                        while ((marker_indent = thematic_break(quote_content) ? 0 : list_indent(quote_content))) {
-                            quote_content = substr(quote_content, marker_indent + 1)
-                        }
+                        quote_content = quoted_body(content)
                         if (quote_fence != "") {
                             if (index(fence_marker(quote_content, 1), quote_fence) == 1) quote_fence = ""
+                            quote_paragraph = 0
+                        } else if (quote_preformatted || opens_preformatted_block(quote_content)) {
+                            quote_preformatted = !index(quote_content, "</pre>")
                             quote_paragraph = 0
                         } else {
                             quote_fence = fence_marker(quote_content, 0)
@@ -338,6 +345,7 @@ parse_factory_spec() {
                         continue
                     }
                     quote_fence = ""
+                    quote_preformatted = 0
                     if (quote_paragraph && continues_paragraph(field)) continue
                     quote_paragraph = 0
                     if (opens_preformatted_block(content)) {
