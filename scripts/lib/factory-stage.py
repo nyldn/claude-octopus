@@ -34,7 +34,8 @@ def read(path):
 
 def write(path, data):
     # Publish a complete document once. Do not overwrite another stage result.
-    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent) as handle:
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", errors="backslashreplace",
+                                     dir=path.parent) as handle:
         json.dump(data, handle, ensure_ascii=False, allow_nan=False, indent=2)
         handle.write("\n")
         handle.flush()
@@ -59,12 +60,12 @@ def checkout(base, head):
     require(all(not entry or entry.startswith(b"H ") for entry in flags),
             "Supervised Factory requires a fully visible, resolved Git index")
     diff_options = ("--no-ext-diff", "--no-textconv", "--no-relative", "--no-color")
-    changes = git("diff", *diff_options, "--name-only", "--no-renames", "-z", base, "--").decode().split("\0")
-    untracked = git("ls-files", "--others", "--exclude-standard", "-z").decode().split("\0")
+    changes = os.fsdecode(git("diff", *diff_options, "--name-only", "--no-renames", "-z", base, "--")).split("\0")
+    untracked = os.fsdecode(git("ls-files", "--others", "--exclude-standard", "-z")).split("\0")
     # Git normalizes tracked contents before diffing. Tests read the actual
     # bytes on disk. Include the index separately to bind staged changes.
     fingerprint = hashlib.sha256(head.encode() + b"\0" + hashlib.sha256(index).digest())
-    tracked = {entry.split(b"\t", 1)[1].decode() for entry in entries}
+    tracked = {os.fsdecode(entry.split(b"\t", 1)[1]) for entry in entries}
     for name in sorted(tracked.union(untracked) - {""}):
         path = Path(name)
         try:
@@ -74,7 +75,7 @@ def checkout(base, head):
                 # A file replacing a parent directory also deletes this path.
                 continue
             raise
-        fingerprint.update(name.encode() + b"\0" + str(mode).encode() + b"\0")
+        fingerprint.update(os.fsencode(name) + b"\0" + str(mode).encode() + b"\0")
         if name in tracked and stat.S_ISDIR(mode):
             # Bind the replacement itself, even when Git lists no children.
             content = hashlib.sha256()
@@ -172,7 +173,7 @@ def main(operation, location, *args):
     out = Path(location).absolute()
     if operation == "new":
         root = Path.cwd()
-        require(root == Path(git("rev-parse", "--show-toplevel").decode().rstrip("\n")).resolve(),
+        require(root == Path(os.fsdecode(git("rev-parse", "--show-toplevel")).removesuffix("\n")).resolve(),
                 "Run from the root of the supplied checkout")
         require(root != out.resolve() and root not in out.resolve().parents, "Store Factory evidence outside the checkout")
         out.mkdir(mode=0o700)
@@ -189,8 +190,10 @@ def main(operation, location, *args):
                                      "started_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                                      "satisfaction_target": manifest["target"], "holdout_ratio": manifest["holdoutRatio"]})
         context = json.dumps(checkout(base, head), ensure_ascii=False)
-        require(len(context.encode()) < 65536, "Checkout manifest exceeds supervised context limit")
-        print(context)
+        # Escape surrogate-escaped filename bytes while retaining ordinary UTF-8.
+        encoded_context = context.encode("utf-8", errors="backslashreplace")
+        require(len(encoded_context) < 65536, "Checkout manifest exceeds supervised context limit")
+        sys.stdout.buffer.write(encoded_context + b"\n")
     elif operation in ("check", "finish"):
         expected, context = args
         manifest = checked_inputs(out, expected)

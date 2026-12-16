@@ -210,6 +210,42 @@ if [[ "$before" != "$after" ]]; then
 else test_fail "untracked binary change was absent from the identity"; fi
 rm -- "$PROJECT_ROOT/binary.dat"
 
+# macOS filesystems may reject raw bytes that are not valid UTF-8.
+if [[ "$(uname -s)" == Linux ]]; then
+    for path_state in untracked staged; do
+        test_case "checkout identity preserves non-UTF-8 filename bytes ($path_state)"
+        unusual_name=$'data-\377.bin'
+        printf 'original\n' > "$PROJECT_ROOT/$unusual_name"
+        if [[ "$path_state" == staged ]]; then
+            git -C "$PROJECT_ROOT" add -- "$unusual_name"
+        fi
+        if (
+            before=$(checkout_identity) || exit 1
+            evaluate "$path_state-filename" || exit 1
+            python3 -I - "$TEST_TMP_DIR/$path_state-filename/evaluation.json" "$before" <<'CHECK_JSON' || exit 1
+import json
+import os
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as result:
+    checkout = json.load(result)["checkout"]
+assert checkout["fingerprint"] == sys.argv[2]
+assert b"data-\xff.bin" in [os.fsencode(name) for name in checkout["changedFiles"]]
+CHECK_JSON
+            printf 'changed\n' > "$PROJECT_ROOT/$unusual_name" &&
+                after=$(checkout_identity) && [[ "$before" != "$after" ]]
+        ); then
+            test_pass
+        else
+            test_fail "a valid filename was refused or its bytes were missing from the checkout identity"
+        fi
+        if [[ "$path_state" == staged ]]; then
+            git -C "$PROJECT_ROOT" rm --cached -f -- "$unusual_name"
+        fi
+        rm -- "$PROJECT_ROOT/$unusual_name"
+    done
+fi
+
 test_case "score-only replies leave only rejected supervised holdout evidence"
 if ! fixture=summary evaluate summary &&
     grep -Fxq 'Score: 1' "$TEST_TMP_DIR/summary/holdout-rejected.md" &&
