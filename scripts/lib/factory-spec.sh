@@ -827,6 +827,13 @@ REPORTEOF
             log ERROR "Cannot publish a Factory report without the original generated scenarios: $run_dir/scenarios-all.md"
             exit 1
         fi
+        # Compare the saved results to the latest validated evaluator reply.
+        local results_path="$run_dir/holdout-results.md"
+        if [[ $# -ge 12 ]] &&
+           { [[ ! -f "$results_path" ]] || ! cmp -s -- "$results_path" <(printf '%s\n' "${12}"); }; then
+            log ERROR "Cannot publish a Factory report without the validated holdout results: $results_path"
+            exit 1
+        fi
         # Publish to the exact path, including when a directory occupies it.
         python3 -I -c 'import os, sys; os.replace(sys.argv[1], sys.argv[2])' \
             "$report_tmp" "$run_dir/factory-report.md"

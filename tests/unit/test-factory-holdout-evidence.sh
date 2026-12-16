@@ -895,7 +895,7 @@ for report_state in fresh existing; do
     ); then test_pass; else test_fail "short write changed the published report or prevented retry"; fi
 done
 
-for consumer_case in report-archive-removed report-archive-changed report-archive-extra-newline report-archive-removed-during-staging report-evaluation-removed report-evaluation-changed report-evaluation-retry integer-zero markdown-zero verdict-zero negated-verdict ambiguous-verdict mixed-negated mixed-ambiguous contradictory-score scored-incomplete-verdict incomplete-verdict duplicate-verdict wrong-verdict complete-verdict rounded-verdict precise-verdict out-of-range-verdict duplicate-score malformed-first-score signed-zero retry-score score-write-failure report-write-failure report-state-failure report-session-missing report-session-empty \
+for consumer_case in report-archive-removed report-archive-changed report-archive-extra-newline report-archive-removed-during-staging report-evaluation-removed report-evaluation-changed report-evaluation-changed-during-staging report-evaluation-retry integer-zero markdown-zero verdict-zero negated-verdict ambiguous-verdict mixed-negated mixed-ambiguous contradictory-score scored-incomplete-verdict incomplete-verdict duplicate-verdict wrong-verdict complete-verdict rounded-verdict precise-verdict out-of-range-verdict duplicate-score malformed-first-score signed-zero retry-score score-write-failure report-write-failure report-state-failure report-session-missing report-session-empty \
                      report-session-mismatched report-session-target report-session-ratio report-session-missing-ratio report-session-retries \
                      report-session-directory-before-publish report-score-replaced report-verdict-replaced report-holdout-replaced report-behavior-replaced \
                      report-scenarios-removed report-scenarios-changed report-precise-holdout report-success \
@@ -964,6 +964,14 @@ for consumer_case in report-archive-removed report-archive-changed report-archiv
                 command mktemp "$@" || return
                 if [[ "${1:-}" == */.factory-report.XXXXXX ]]; then
                     rm -- "${1%/*}/scenarios-all.md" && touch archive-removed-during-staging
+                fi
+            }
+        fi
+        if [[ "$consumer_case" == report-evaluation-changed-during-staging ]]; then
+            mktemp() {
+                command mktemp "$@" || return
+                if [[ "${1:-}" == */.factory-report.XXXXXX ]]; then
+                    printf 'Score: 0\n' > "${1%/*}/holdout-results.md"
                 fi
             }
         fi
@@ -1120,7 +1128,7 @@ for consumer_case in report-archive-removed report-archive-changed report-archiv
             elif [[ "$consumer_case" == report-evaluation-* ]]; then
                 case "$consumer_case" in
                     report-evaluation-removed) [[ ! -e "$run_dir/holdout-results.md" ]] || exit 1 ;;
-                    report-evaluation-changed) [[ "$(<"$run_dir/holdout-results.md")" == 'Score: 0' ]] || exit 1 ;;
+                    report-evaluation-changed|report-evaluation-changed-during-staging) [[ "$(<"$run_dir/holdout-results.md")" == 'Score: 0' ]] || exit 1 ;;
                 esac
                 [[ "$rc" == 1 && ! -e "$run_dir/factory-report.md" ]] &&
                     grep -Fq 'Cannot publish a Factory report without the validated holdout results' output &&
