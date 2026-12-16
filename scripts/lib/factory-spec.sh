@@ -134,6 +134,14 @@ parse_factory_spec() {
         log ERROR "Factory max retries must be a non-negative integer: $max_retries"
         return 1
     fi
+    # Keep the Bash loop and numeric session metadata in the same exact range,
+    # including on jq builds that store JSON numbers as doubles.
+    max_retries=${max_retries#"${max_retries%%[!0]*}"}
+    max_retries=${max_retries:-0}
+    if (( ${#max_retries} > 16 || 10#$max_retries > 9007199254740991 )); then
+        log ERROR "Factory max retries must be at most 9007199254740991"
+        return 1
+    fi
 
     local archived_spec="$run_dir/spec.md"
     if [[ "$archive_ready" != --use-saved-spec ]] &&
