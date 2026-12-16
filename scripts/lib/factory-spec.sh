@@ -165,6 +165,18 @@ parse_factory_spec() {
     # first section. Skip commented and fenced examples in either location.
     local complexity
     complexity=$(LC_ALL=C awk '
+        function without_trailing_comments(line,    start, suffix, comment_end) {
+            start = index(line, "<!--")
+            if (!start) return line
+            suffix = substr(line, start)
+            while (index(suffix, "<!--") == 1) {
+                comment_end = index(suffix, "-->")
+                if (!comment_end) return line
+                suffix = substr(suffix, comment_end + 3)
+                sub(/^[[:blank:]]*/, "", suffix)
+            }
+            return suffix == "" ? substr(line, 1, start - 1) : line
+        }
         BEGIN { preamble = 1 }
         {
             field = tolower($0)
@@ -191,6 +203,7 @@ parse_factory_spec() {
                 in_comment = !index(field, "-->")
                 next
             }
+            field = without_trailing_comments(field)
             if (field ~ /^ ? ? ?##?([[:blank:]]|$)/ && in_meta) exit
             if (field ~ /^ ? ? ?##([[:blank:]]|$)/) {
                 preamble = 0
