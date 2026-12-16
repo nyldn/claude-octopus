@@ -63,7 +63,7 @@ split_holdout_scenarios() {
     local scenario_blocks=()
     local current_block=""
     local in_scenario=false
-    local scenario_heading='^### Scenario[[:space:]]+[0-9]+([[:space:]:]|$)'
+    local scenario_heading='^### Scenario[[:space:]]+[0-9]+([[:blank:]]*:[[:space:]]*|[[:space:]]+|$)'
     local scenario_candidate='^[[:blank:]]{0,3}###?[[:blank:]]+Scenario([[:blank:]:]|$)'
 
     while IFS= read -r line; do
@@ -98,13 +98,39 @@ ${line}"
         return 1
     fi
 
-    # Every case must contain test content before either partition is used.
+    # Reject repeated cases before a visible copy can invalidate a blind check.
+    local -a scenario_keys=()
+    local scenario_pos=0 earlier key title body
+    local scaffold='^[[:space:]]*</?external-cli-output([[:space:]][^>]*)?>[[:space:]]*$|^## Additional Scenarios \(Cross-Provider\)$'
     local scenario_block
     for scenario_block in "${scenario_blocks[@]}"; do
-        if ! printf '%s\n' "$scenario_block" | grep -Ev '^[[:space:]]*</?external-cli-output([[:space:]][^>]*)?>[[:space:]]*$' | grep -Ec '^[[:space:]]*[^#[:space:]]' >/dev/null; then
+        # Normalize provider line endings only in the duplicate-check key.
+        key=${scenario_block//$'\r\n'/$'\n'}
+        key=${key%$'\r'}
+        if ! key=$(grep -Ev "$scaffold" <<< "$key") ||
+           ! grep -Eq '^[[:space:]]*[^#[:space:]]' <<< "$key"; then
             log ERROR "Factory scenario has no body content; split is incomplete"
             return 1
         fi
+        # Ignore provider numbering and blank lines before the first body line.
+        title=${key%%$'\n'*}
+        [[ "$title" =~ $scenario_heading ]] || return 1
+        title=${title#"${BASH_REMATCH[0]}"}
+        title=${title%"${title##*[![:space:]]}"}
+        body=${key#*$'\n'}
+        while [[ "$body" == *$'\n'* && "${body%%$'\n'*}" != *[![:blank:]]* ]]; do
+            body=${body#*$'\n'}
+        done
+        body=${body%"${body##*[![:space:]]}"}
+        key="$title"$'\n'"$body"
+        for (( earlier=0; earlier<scenario_pos; earlier++ )); do
+            if [ "$key" = "${scenario_keys[earlier]}" ]; then
+                log ERROR "Factory scenario repeats an earlier case; review $scenarios_file and generate distinct cases"
+                return 1
+            fi
+        done
+        scenario_keys[scenario_pos]=$key
+        scenario_pos=$((scenario_pos + 1))
     done
 
     # Round the requested ratio while keeping at least one scenario in each partition.
@@ -168,6 +194,10 @@ ${scenario_blocks[$i]}
     if [[ -n "${5:-}" && -n "${6:-}" ]]; then
         printf -v "$5" '%s\n' "$visible_content"
         printf -v "$6" '%s\n' "$holdout_content"
+    fi
+    # The optional count output follows the order total, visible, holdout.
+    if [[ -n "${7:-}" ]]; then
+        printf -v "$7" '%s %s %s' "$total" "$visible_count" "$holdout_count"
     fi
     log INFO "Split complete: $run_dir/scenarios-visible.md ($visible_count), $run_dir/scenarios-holdout.md ($holdout_count)"
 }
@@ -323,7 +353,10 @@ After all scenarios, output:
         return 1
     fi
     log INFO "Holdout test score: $holdout_score"
-    printf '%s\n' "$holdout_score"
+    printf '%s\n' "$holdout_score" || return 1
+    if [[ "${4:-}" == --include-reply ]]; then
+        printf '%s\n' "$eval_result"
+    fi
 }
 
 _factory_publish_holdout_reply() (
@@ -552,19 +585,16 @@ factory_run() {
         log ERROR "Scenario generation failed"
         return 1
     fi
-    local scenario_count
-    scenario_count=$(printf '%s\n' "$scenarios" | grep -c '### Scenario') || scenario_count=0
-    echo -e "${GREEN}  ✓${NC} Generated $scenario_count scenarios"
 
     # ── Phase 3: Split holdout ───────────────────────────────────────────
     echo ""
     echo -e "${YELLOW}[3/7]${NC} Splitting holdout scenarios (${holdout_ratio})..."
-    local visible_snapshot holdout_snapshot
+    local visible_snapshot holdout_snapshot split_counts
     split_holdout_scenarios "$run_dir/scenarios-all.md" "$run_dir" "$holdout_ratio" "$scenarios" \
-        visible_snapshot holdout_snapshot || return $?
-    local visible_count holdout_count
-    visible_count=$(printf '%s' "$visible_snapshot" | grep -c '### Scenario') || visible_count=0
-    holdout_count=$(printf '%s' "$holdout_snapshot" | grep -c '### Scenario') || holdout_count=0
+        visible_snapshot holdout_snapshot split_counts || return $?
+    local scenario_count visible_count holdout_count
+    IFS=' ' read -r scenario_count visible_count holdout_count <<< "$split_counts"
+    echo -e "${GREEN}  ✓${NC} Generated $scenario_count scenarios"
     echo -e "${GREEN}  ✓${NC} Visible: $visible_count, Holdout: $holdout_count"
 
     if ! _factory_saved_spec_matches "$archived_spec" "$spec_content"; then
@@ -627,12 +657,13 @@ Implement the specification above. Ensure all visible test scenarios pass."
     # ── Phase 5: Holdout tests ───────────────────────────────────────────
     echo ""
     echo -e "${YELLOW}[5/7]${NC} Running holdout tests (blind evaluation)..."
-    local holdout_score
-    holdout_score=$(run_holdout_tests "$run_dir" "$holdout_snapshot" "$spec_content") || {
+    local holdout_evaluation holdout_score
+    holdout_evaluation=$(run_holdout_tests "$run_dir" "$holdout_snapshot" "$spec_content" --include-reply) || {
         local holdout_status=$?
         unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
         return "$holdout_status"
     }
+    holdout_score="${holdout_evaluation%%$'\n'*}"
     echo -e "${GREEN}  ✓${NC} Holdout score: $holdout_score"
 
     # ── Phase 6: Satisfaction scoring ────────────────────────────────────
@@ -718,11 +749,12 @@ Focus on fixing the failing scenarios. Do NOT restart from scratch — improve t
         fi
 
         # Re-evaluate
-        holdout_score=$(run_holdout_tests "$run_dir" "$holdout_snapshot" "$spec_content") || {
+        holdout_evaluation=$(run_holdout_tests "$run_dir" "$holdout_snapshot" "$spec_content" --include-reply) || {
             local holdout_status=$?
             unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
             return "$holdout_status"
         }
+        holdout_score="${holdout_evaluation%%$'\n'*}"
         score_result=$(score_satisfaction "$run_dir" "$satisfaction_target" "$holdout_score" "$spec_content") || {
             local scoring_status=$?
             unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
@@ -738,8 +770,15 @@ Focus on fixing the failing scenarios. Do NOT restart from scratch — improve t
     echo -e "${YELLOW}[7/7]${NC} Generating factory report..."
     # Provider dispatch is complete even if report publication fails.
     unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
+    local results_path="$run_dir/holdout-results.md"
+    # Compare against the latest evaluator reply, not a second read of the evidence.
+    if [[ ! -f "$results_path" ]] ||
+       ! cmp -s -- "$results_path" <(printf '%s\n' "${holdout_evaluation#*$'\n'}"); then
+        log ERROR "Cannot publish a Factory report without the validated holdout results: $results_path"
+        return 1
+    fi
     generate_factory_report "$run_dir" "$satisfaction_target" "$composite" "$verdict" \
-        "$holdout_score" "$spec_content" || {
+        "$holdout_score" "$spec_content" "$holdout_snapshot" "$visible_snapshot" || {
         log ERROR "Failed to publish the Factory report and completion state in $run_dir"
         return 1
     }
