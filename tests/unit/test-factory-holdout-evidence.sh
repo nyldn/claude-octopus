@@ -900,6 +900,7 @@ for consumer_case in report-spec-removed-during-staging report-spec-changed-duri
                      report-session-directory-before-publish report-score-replaced report-verdict-replaced report-holdout-replaced report-behavior-replaced report-breakdown-replaced \
                      report-score-removed-during-staging report-score-changed-during-staging \
                      report-scenarios-removed report-scenarios-changed report-precise-holdout report-success \
+                     report-session-removed-during-report report-session-changed-during-report report-session-changed-during-completion \
                      report-visible-removed report-visible-changed report-visible-extra-newline; do
     test_case "factory passes validated $consumer_case to the real satisfaction consumer"
     if (
@@ -959,6 +960,24 @@ for consumer_case in report-spec-removed-during-staging report-spec-changed-duri
         }
         if [[ "$consumer_case" != report-* ]]; then
             generate_factory_report() { touch reported; }
+        fi
+        if [[ "$consumer_case" == report-session-*-during-* ]]; then
+            mktemp() {
+                command mktemp "$@" || return
+                case "$consumer_case:${1:-}" in
+                    report-session-removed-during-report:*/.factory-report.XXXXXX)
+                        rm -- "${1%/*}/session.json" || return 1
+                        ;;
+                    report-session-changed-during-report:*/.factory-report.XXXXXX|\
+                    report-session-changed-during-completion:*/.session.XXXXXX)
+                        local session="${1%/*}/session.json"
+                        jq '.holdout_ratio = 0.9' "$session" > changed-session.json &&
+                            mv -- changed-session.json "$session" || return 1
+                        ;;
+                    *) return 0 ;;
+                esac
+                touch session-changed-during-staging
+            }
         fi
         if [[ "$consumer_case" == report-spec-*-during-staging ]]; then
             mktemp() {
@@ -1211,6 +1230,24 @@ for consumer_case in report-spec-removed-during-staging report-spec-changed-duri
                     grep -Fq 'Cannot publish a Factory report without valid satisfaction scores' output &&
                     ! grep -q '^FACTORY_RUN_DIR=' output &&
                     jq -e '.status == "initialized"' "$run_dir/session.json" >/dev/null
+            elif [[ "$consumer_case" == report-session-*-during-* ]]; then
+                [[ -f session-changed-during-staging && "$rc" == 1 && -s "$run_dir/holdout-results.md" ]] &&
+                    ! grep -Fq 'FACTORY COMPLETE' output &&
+                    ! grep -q '^FACTORY_RUN_DIR=' output &&
+                    ! compgen -G "$run_dir/.factory-report.*" >/dev/null &&
+                    ! compgen -G "$run_dir/.session.*" >/dev/null || exit 1
+                if [[ "$consumer_case" == report-session-changed-during-completion ]]; then
+                    [[ -s "$run_dir/factory-report.md" ]] &&
+                        grep -Fq 'Could not publish the Factory completion session' output || exit 1
+                else
+                    [[ ! -e "$run_dir/factory-report.md" ]] &&
+                        grep -Fq 'Cannot publish a Factory report without the validated session metadata' output || exit 1
+                fi
+                if [[ "$consumer_case" == report-session-removed-during-report ]]; then
+                    [[ ! -e "$run_dir/session.json" ]]
+                else
+                    jq -e '.status == "initialized" and .holdout_ratio == 0.9' "$run_dir/session.json" >/dev/null
+                fi
             elif [[ "$consumer_case" == report-session-directory-before-publish ]]; then
                 [[ "$rc" == 1 && -s "$run_dir/factory-report.md" && -d "$run_dir/session.json" ]] &&
                     jq -e '.status == "initialized"' "$run_dir/session-before-publication.json" >/dev/null &&
