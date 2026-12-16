@@ -714,14 +714,15 @@ Implement the specification above. Ensure all visible test scenarios pass."
     echo ""
     echo -e "${YELLOW}[6/7]${NC} Scoring satisfaction..."
     local score_result
-    score_result=$(score_satisfaction "$run_dir" "$satisfaction_target" "$holdout_score" "$spec_content") || {
+    score_result=$(score_satisfaction --include-scorecard "$run_dir" "$satisfaction_target" "$holdout_score" "$spec_content") || {
         local scoring_status=$?
         unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
         return "$scoring_status"
     }
-    local composite verdict
-    composite="${score_result%%|*}"
-    verdict="${score_result#*|}"
+    local score_summary composite verdict
+    score_summary="${score_result%%$'\n'*}"
+    composite="${score_summary%%|*}"
+    verdict="${score_summary#*|}"
     echo -e "${GREEN}  ✓${NC} Score: $composite -> $verdict"
 
     # ── Retry logic ──────────────────────────────────────────────────────
@@ -799,13 +800,14 @@ Focus on fixing the failing scenarios. Do NOT restart from scratch — improve t
             return "$holdout_status"
         }
         holdout_score="${holdout_evaluation%%$'\n'*}"
-        score_result=$(score_satisfaction "$run_dir" "$satisfaction_target" "$holdout_score" "$spec_content") || {
+        score_result=$(score_satisfaction --include-scorecard "$run_dir" "$satisfaction_target" "$holdout_score" "$spec_content") || {
             local scoring_status=$?
             unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
             return "$scoring_status"
         }
-        composite="${score_result%%|*}"
-        verdict="${score_result#*|}"
+        score_summary="${score_result%%$'\n'*}"
+        composite="${score_summary%%|*}"
+        verdict="${score_summary#*|}"
         echo -e "${GREEN}  ✓${NC} Retry score: $composite -> $verdict"
     done
 
@@ -816,7 +818,7 @@ Focus on fixing the failing scenarios. Do NOT restart from scratch — improve t
     unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
     generate_factory_report "$run_dir" "$satisfaction_target" "$composite" "$verdict" \
         "$holdout_score" "$spec_content" "$holdout_snapshot" "$visible_snapshot" "$scenarios" \
-        "$holdout_ratio" "$max_retries" "${holdout_evaluation#*$'\n'}" || {
+        "$holdout_ratio" "$max_retries" "${holdout_evaluation#*$'\n'}" "${score_result#*$'\n'}" || {
         log ERROR "Failed to publish the Factory report and completion state in $run_dir"
         return 1
     }
