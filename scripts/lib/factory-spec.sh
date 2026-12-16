@@ -165,6 +165,16 @@ parse_factory_spec() {
     # first section. Skip commented and fenced examples in either location.
     local complexity
     complexity=$(LC_ALL=C awk '
+        function expand_tabs(line,    prefix, tab) {
+            # Markdown indentation uses four-column tab stops. Expand only
+            # this parsing copy so list padding and fences use the same columns.
+            while ((tab = index(line, "\t")) != 0) {
+                prefix = prefix substr(line, 1, tab - 1)
+                prefix = prefix substr("    ", 1, 4 - length(prefix) % 4)
+                line = substr(line, tab + 1)
+            }
+            return prefix line
+        }
         function fence_marker(line, closing,    marker, tail) {
             if (!match(line, /^ ? ? ?(```+|~~~+)/)) return ""
             marker = substr(line, 1, RLENGTH)
@@ -258,7 +268,7 @@ parse_factory_spec() {
         }
         {
             sub(/\r$/, "")
-            lines[NR] = tolower($0)
+            lines[NR] = tolower(expand_tabs($0))
         }
         END {
             preamble = 1
@@ -307,7 +317,7 @@ parse_factory_spec() {
                             # Indentation can continue an open paragraph, but
                             # it cannot start one inside an indented code block.
                             quote_paragraph = continues_paragraph(quote_content) &&
-                                (quote_paragraph || quote_content !~ /^(    | ? ? ?\t)/)
+                                (quote_paragraph || quote_content !~ /^    /)
                         }
                         paragraph = 0
                         continue
@@ -321,7 +331,7 @@ parse_factory_spec() {
                         paragraph = 0
                         continue
                     }
-                    if (!paragraph && content ~ /^(    | ? ? ?\t)/) continue
+                    if (!paragraph && content ~ /^    /) continue
                 }
                 field = without_trailing_comments(field)
                 paragraph = continues_paragraph(substr(field, item_indent + 1))

@@ -497,7 +497,7 @@ SPEC
         multiline-annotation-suffix multiline-code-comment multiline-code-declaration unmatched-backtick \
         list-fence ordered-list-fence list-fence-dedent thematic-break setext-heading \
         ordered-paragraph-continuation list-continuation-fence indented-code \
-        indented-code-preamble padded-list-code list-comment seven-hash-text \
+        indented-code-preamble padded-list-code list-comment tabbed-list-comment tabbed-list-code seven-hash-text \
         nested-heading partial-list-dedent nested-declaration lazy-list list-ended-by-blank \
         quoted-fence lazy-quote lazy-quote-code \
         quoted-indented-code quoted-indented-continuation quote-ended-by-heading; do
@@ -616,6 +616,14 @@ SPEC
                 ;;
             list-comment)
                 declaration=$'-    <!--\nComplexity: complicated\n-->\n- Complexity: clear'
+                expected_class=clear; expected_target=0.95
+                ;;
+            tabbed-list-comment)
+                declaration=$'- \t<!--\nComplexity: complicated\n-->\n\n- Complexity: clear'
+                expected_class=clear; expected_target=0.95
+                ;;
+            tabbed-list-code)
+                declaration=$'- \t \t<!--\n\nComplexity: clear'
                 expected_class=clear; expected_target=0.95
                 ;;
             seven-hash-text)
