@@ -1151,7 +1151,9 @@ has changed. The initial Embrace prompt includes the complete saved
 specification and the full visible scenario split. Before implementation,
 Factory checks that both saved splits match what the splitter produced. It
 stops if either split is missing or changed, or if the visible split exceeds
-8,000 characters. Factory retries after a `FAIL`
+8,000 characters. Repeated generated cases stop the run before implementation.
+Factory keeps the original scenarios in `scenarios-all.md` so you can inspect
+them and rerun with distinct cases. Factory retries after a `FAIL`
 verdict on the weighted satisfaction score, within the configured retry limit.
 The retry passes the complete specification and an excerpt from the holdout
 results into Embrace. For both runs, the YAML runtime builds implementation
@@ -1214,9 +1216,14 @@ archived, Factory stops before dispatching a retry and preserves the previous
 attempt's score.
 
 Factory checks the saved scorecard against the current run's target, holdout
-score, composite score, and verdict. It requires a valid scorecard and the
-current session record before writing the final report. If the report was saved
-and recording completion fails, the report stays in the run folder.
+score, composite score, and verdict. The weighted breakdown must also agree
+with the composite score. Before writing the final report, Factory requires
+a valid scorecard and the current session record. If recording completion
+fails after the report is saved, the report stays in the run folder.
+
+The final report also requires the saved holdout scenarios to match the
+scenarios used for evaluation. A missing or changed file leaves the run
+incomplete and its existing evidence available for inspection.
 
 **Cost:** ~20–30 agent calls (~$0.50–2.00). Requires confirmation before starting.
 
