@@ -771,16 +771,18 @@ generate_factory_report() {
 
     local session_file="$run_dir/session.json"
     local session_snapshot completed_session started_at completed_at
-    # Match the settings used by this run before copying them into its report
-    # and completion record. The report helper also accepts older direct calls.
+    # Match the original spec path and run settings before publishing completion.
+    # The report helper also accepts older direct calls without those inputs.
     if [[ ! -f "$session_file" ]] ||
        ! session_snapshot=$(cat -- "$session_file" && printf '.') ||
        ! completed_session=$(printf '%s' "${session_snapshot%.}" |
            jq -es --arg id "$run_id" --arg v "$verdict" --arg c "$composite" \
-           --argjson target "$satisfaction_target" --arg ratio "${10:-}" --arg retries "${11:-}" '
+           --argjson target "$satisfaction_target" --arg ratio "${10:-}" --arg retries "${11:-}" \
+           --arg spec_path "${14:-}" '
            if length == 1 and (.[0] |
                type == "object" and .run_id == $id and .status == "initialized"
                and (.started_at | type == "string" and length > 0)
+               and ($spec_path == "" or .spec_path == $spec_path)
                and ($ratio == "" or (.satisfaction_target == $target
                    and .holdout_ratio == ($ratio | tonumber)
                    and .max_retries == ($retries | tonumber))))
