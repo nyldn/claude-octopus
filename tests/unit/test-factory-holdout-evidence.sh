@@ -307,6 +307,63 @@ if (
         grep -Fxq 'Keep \c and the trailing text.' "$case_dir/scenarios-holdout.md"
 ); then test_pass; else test_fail 'scenario evidence changed when Bash echo interpreted backslashes'; fi
 
+for fence_type in backticks tildes; do
+    test_case "Factory treats scenario headings within $fence_type as example text"
+    if (
+        case_dir="$TEST_TMP_DIR/scenario-example-$fence_type"
+        mkdir -p "$case_dir" || exit 1
+        printf '## Purpose\nRender example headings.\n' > "$case_dir/spec.md" || exit 1
+        fence='~~~~'
+        if [[ "$fence_type" == backticks ]]; then fence='````'; fi
+        example=$(printf '  %smarkdown\n### Scenario 88: example text\n%s\nThis shorter fence does not close the block.\n  %s' \
+            "$fence" "${fence:0:3}" "$fence")
+        run_agent_sync() {
+            case "$1:$4" in
+                codex:qa-engineer)
+                    printf '### Scenario 8: first\nCheck rendering.\n### Scenario 9: second\nKeep this example verbatim:\n%s\n' "$example"
+                    ;;
+                agy:qa-reviewer)
+                    printf '### Scenario 2: second\n**Verdict:** PASS\n'
+                    ;;
+                *) return 1 ;;
+            esac
+        }
+        generated=$(generate_factory_scenarios "$case_dir/spec.md" "$case_dir") || exit 1
+        split_holdout_scenarios "$case_dir/scenarios-all.md" "$case_dir" 0.50 "$generated" \
+            visible holdout counts || exit 1
+        [[ "$counts" == "2 1 1" && "$visible" != *'example text'* && "$holdout" == *"$example"* ]] &&
+            [[ "$(run_holdout_tests "$case_dir" "$holdout")" == 1 ]]
+    ); then test_pass; else test_fail 'a fenced example changed the Factory scenario list or verdict coverage'; fi
+done
+
+test_case "Factory keeps supplemental scenarios separate after an unclosed primary fence"
+if (
+    case_dir="$TEST_TMP_DIR/scenario-example-provider-boundary"
+    mkdir -p "$case_dir" || exit 1
+    printf '## Purpose\nCheck both generator replies.\n' > "$case_dir/spec.md" || exit 1
+    run_agent_sync() {
+        case "$1:$4" in
+            codex:qa-engineer)
+                printf '%s\n' '### Scenario 8: primary' 'Check the primary case.' \
+                    '````markdown' '### Scenario 88: literal example'
+                ;;
+            agy:qa-engineer)
+                printf '%s\n' '### Scenario 7: supplemental' 'Check the supplemental case.'
+                ;;
+            agy:qa-reviewer)
+                printf '### Scenario 2: supplemental\n**Verdict:** PASS\n'
+                ;;
+            *) return 1 ;;
+        esac
+    }
+    generated=$(generate_factory_scenarios "$case_dir/spec.md" "$case_dir") || exit 1
+    split_holdout_scenarios "$case_dir/scenarios-all.md" "$case_dir" 0.50 "$generated" \
+        visible holdout counts || exit 1
+    [[ "$counts" == "2 1 1" && "$visible" == *'### Scenario 88: literal example'* &&
+       "$visible" != *'Check the supplemental case.'* && "$holdout" == *'### Scenario 2: supplemental'* ]] &&
+        [[ "$(run_holdout_tests "$case_dir" "$holdout")" == 1 ]]
+); then test_pass; else test_fail 'the open primary fence absorbed independent supplemental scenarios'; fi
+
 for previous_scenarios in absent existing; do
     test_case "Factory scenario generation preserves $previous_scenarios evidence after a short write"
     if (
@@ -461,6 +518,10 @@ for calculation in failed empty nonnumeric; do
         case_dir="$TEST_TMP_DIR/ratio-calculation-$calculation"
         mkdir -p "$case_dir" || exit 1
         awk() {
+            if [[ "${2:-}" != total=* ]]; then
+                command awk "$@"
+                return
+            fi
             case "$calculation" in
                 failed) return 42 ;;
                 empty) return 0 ;;
@@ -834,8 +895,9 @@ for report_state in fresh existing; do
     ); then test_pass; else test_fail "short write changed the published report or prevented retry"; fi
 done
 
-for consumer_case in report-archive-removed report-archive-changed report-archive-extra-newline report-archive-removed-during-staging report-evaluation-removed report-evaluation-changed report-evaluation-retry integer-zero markdown-zero verdict-zero negated-verdict ambiguous-verdict mixed-negated mixed-ambiguous contradictory-score scored-incomplete-verdict incomplete-verdict duplicate-verdict wrong-verdict complete-verdict rounded-verdict precise-verdict out-of-range-verdict duplicate-score malformed-first-score signed-zero retry-score score-write-failure report-write-failure report-state-failure report-session-missing report-session-empty \
-                     report-session-mismatched report-session-directory-before-publish report-score-replaced report-verdict-replaced report-holdout-replaced report-behavior-replaced \
+for consumer_case in report-spec-removed-during-staging report-spec-changed-during-staging report-archive-removed report-archive-changed report-archive-extra-newline report-archive-removed-during-staging report-evaluation-removed report-evaluation-changed report-evaluation-changed-during-staging report-evaluation-retry integer-zero markdown-zero verdict-zero negated-verdict ambiguous-verdict mixed-negated mixed-ambiguous contradictory-score scored-incomplete-verdict incomplete-verdict duplicate-verdict wrong-verdict complete-verdict rounded-verdict precise-verdict out-of-range-verdict duplicate-score malformed-first-score signed-zero retry-score score-write-failure report-write-failure report-state-failure report-session-missing report-session-empty \
+                     report-session-mismatched report-session-target report-session-ratio report-session-missing-ratio report-session-retries \
+                     report-session-directory-before-publish report-score-replaced report-verdict-replaced report-holdout-replaced report-behavior-replaced \
                      report-scenarios-removed report-scenarios-changed report-precise-holdout report-success \
                      report-visible-removed report-visible-changed report-visible-extra-newline; do
     test_case "factory passes validated $consumer_case to the real satisfaction consumer"
@@ -850,8 +912,10 @@ for consumer_case in report-archive-removed report-archive-changed report-archiv
         assess_spec_maturity() { echo 'Mature|6|{}'; }
         parse_factory_spec() {
             if [[ "$consumer_case" == report-* ]]; then
-                jq -n --arg run_id "${2##*/}" \
-                    '{$run_id, status:"initialized", started_at:"2026-01-01T00:00:00Z"}' > "$2/session.json"
+                jq -n --arg run_id "${2##*/}" --arg ratio "$4" --arg retries "$5" \
+                    '{$run_id, satisfaction_target:0.85, holdout_ratio:($ratio|tonumber),
+                      max_retries:($retries|tonumber), status:"initialized",
+                      started_at:"2026-01-01T00:00:00Z"}' > "$2/session.json"
             fi
             if [[ "$consumer_case" == rounded-verdict ]]; then
                 echo 1
@@ -879,16 +943,49 @@ for consumer_case in report-archive-removed report-archive-changed report-archiv
                     printf '%s\n' '{"run_id":"another-run","status":"initialized","started_at":"2026-01-01T00:00:00Z"}' \
                         > "$run_dir/session.json"
                     ;;
+                report-session-target|report-session-ratio|report-session-missing-ratio|report-session-retries)
+                    local change
+                    case "$consumer_case" in
+                        report-session-target) change='.satisfaction_target = 0.95' ;;
+                        report-session-ratio) change='.holdout_ratio = 0.90' ;;
+                        report-session-missing-ratio) change='del(.holdout_ratio)' ;;
+                        report-session-retries) change='.max_retries = 2' ;;
+                    esac
+                    jq "$change" "$run_dir/session.json" > adjusted-session.json &&
+                        cp adjusted-session.json "$run_dir/session.json"
+                    ;;
             esac
         }
         if [[ "$consumer_case" != report-* ]]; then
             generate_factory_report() { touch reported; }
+        fi
+        if [[ "$consumer_case" == report-spec-*-during-staging ]]; then
+            mktemp() {
+                command mktemp "$@" || return
+                if [[ "${1:-}" == */.factory-report.XXXXXX ]]; then
+                    local saved_spec="${1%/*}/spec.md"
+                    case "$consumer_case" in
+                        report-spec-removed-during-staging) rm -- "$saved_spec" || return 1 ;;
+                        report-spec-changed-during-staging)
+                            printf 'Changed specification\n' > "$saved_spec" || return 1 ;;
+                    esac
+                    touch spec-changed-during-staging
+                fi
+            }
         fi
         if [[ "$consumer_case" == report-archive-removed-during-staging ]]; then
             mktemp() {
                 command mktemp "$@" || return
                 if [[ "${1:-}" == */.factory-report.XXXXXX ]]; then
                     rm -- "${1%/*}/scenarios-all.md" && touch archive-removed-during-staging
+                fi
+            }
+        fi
+        if [[ "$consumer_case" == report-evaluation-changed-during-staging ]]; then
+            mktemp() {
+                command mktemp "$@" || return
+                if [[ "${1:-}" == */.factory-report.XXXXXX ]]; then
+                    printf 'Score: 0\n' > "${1%/*}/holdout-results.md"
                 fi
             }
         fi
@@ -991,6 +1088,7 @@ for consumer_case in report-archive-removed report-archive-changed report-archiv
         retries=0
         case "$consumer_case" in
             retry-score|report-evaluation-retry) retries=1 ;;
+            report-success) retries=000 ;;
         esac
         ratio=0.20
         [[ "$consumer_case" != precise-verdict ]] || ratio=0.30
@@ -1006,6 +1104,7 @@ for consumer_case in report-archive-removed report-archive-changed report-archiv
             if [[ "$consumer_case" == report-success ]]; then
                 [[ "$rc" == 0 && -f "$run_dir/factory-report.md" ]] &&
                     jq -e '.status == "completed" and .verdict == "PASS" and .composite_score == 1' "$run_dir/session.json" >/dev/null &&
+                    grep -Eq '^\*\*Requested holdout ratio:\*\* 0\.20?$' "$run_dir/factory-report.md" &&
                     grep -Fq 'FACTORY COMPLETE' output
             elif [[ "$consumer_case" == report-visible-* ]]; then
                 [[ "$rc" == 1 && ! -e "$run_dir/factory-report.md" && -s "$run_dir/holdout-results.md" ]] &&
@@ -1024,6 +1123,14 @@ for consumer_case in report-archive-removed report-archive-changed report-archiv
                     jq -e '.holdout_pass_rate == 0.333333333333333 and .verdict == "WARN"' "$scores" >/dev/null &&
                     jq -e '.status == "completed" and .verdict == "WARN"' "$run_dir/session.json" >/dev/null &&
                     grep -Fq '0.333333333333333' "$run_dir/factory-report.md"
+            elif [[ "$consumer_case" == report-spec-*-during-staging ]]; then
+                [[ -f spec-changed-during-staging && "$rc" == 1 && ! -e "$run_dir/factory-report.md" &&
+                   -s "$run_dir/holdout-results.md" && -s "$scores" ]] &&
+                    grep -Fq 'Cannot publish a Factory report without the saved specification matching the original snapshot' output &&
+                    ! grep -Fq 'FACTORY COMPLETE' output &&
+                    ! grep -q '^FACTORY_RUN_DIR=' output &&
+                    jq -e '.status == "initialized"' "$run_dir/session.json" >/dev/null &&
+                    ! compgen -G "$run_dir/.factory-report.*" >/dev/null
             elif [[ "$consumer_case" == report-archive-* ]]; then
                 [[ "$consumer_case" != report-archive-removed-during-staging ||
                    -f archive-removed-during-staging ]] || exit 1
@@ -1043,7 +1150,7 @@ for consumer_case in report-archive-removed report-archive-changed report-archiv
             elif [[ "$consumer_case" == report-evaluation-* ]]; then
                 case "$consumer_case" in
                     report-evaluation-removed) [[ ! -e "$run_dir/holdout-results.md" ]] || exit 1 ;;
-                    report-evaluation-changed) [[ "$(<"$run_dir/holdout-results.md")" == 'Score: 0' ]] || exit 1 ;;
+                    report-evaluation-changed|report-evaluation-changed-during-staging) [[ "$(<"$run_dir/holdout-results.md")" == 'Score: 0' ]] || exit 1 ;;
                 esac
                 [[ "$rc" == 1 && ! -e "$run_dir/factory-report.md" ]] &&
                     grep -Fq 'Cannot publish a Factory report without the validated holdout results' output &&
@@ -1085,6 +1192,11 @@ for consumer_case in report-archive-removed report-archive-changed report-archiv
                     report-session-empty) [[ -f "$run_dir/session.json" && ! -s "$run_dir/session.json" ]] ;;
                     report-session-mismatched)
                         jq -e '.run_id == "another-run" and .status == "initialized"' "$run_dir/session.json" >/dev/null
+                        ;;
+                    report-session-target|report-session-ratio|report-session-missing-ratio|report-session-retries)
+                        grep -Fq 'Cannot publish a Factory report without valid session metadata' output &&
+                            cmp -s adjusted-session.json "$run_dir/session.json" &&
+                            [[ -s "$run_dir/holdout-results.md" ]]
                         ;;
                 esac
             elif [[ "$consumer_case" == report-state-failure ]]; then

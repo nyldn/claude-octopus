@@ -4,6 +4,44 @@
 # Functions: factory_run, split_holdout_scenarios, run_holdout_tests
 # ═══════════════════════════════════════════════════════════════════════════════
 
+# The generator, splitter and holdout scorer need the same scenario boundaries.
+# A heading inside a Markdown fence belongs to its surrounding scenario body.
+_factory_scenario_lines() {
+    LC_ALL=C awk -v mode="$1" '
+        function fence_marker(line, closing,    indentation, marker, tail) {
+            sub(/\r$/, "", line)
+            if (!match(line, /^ ? ? ?(```+|~~~+)/)) return ""
+            indentation = RLENGTH
+            marker = substr(line, 1, indentation)
+            tail = substr(line, indentation + 1)
+            sub(/^ +/, "", marker)
+            if (closing) return (tail ~ /^[[:blank:]]*$/ ? marker : "")
+            return (marker ~ /^~/ || !index(tail, "`") ? marker : "")
+        }
+        {
+            example = 0
+            if (fence != "") {
+                if (index(fence_marker($0, 1), fence) == 1) fence = ""
+                example = 1
+            } else {
+                fence = fence_marker($0, 0)
+                example = (fence != "")
+            }
+            if (mode == "tag") {
+                printf "%d\t%s\n", example, $0
+            } else if (mode == "headings") {
+                if (!example && $0 ~ /^### Scenario/) print
+            } else {
+                if (mode == "renumber" && !example && $0 ~ /^### Scenario[[:space:]]+[0-9]+([[:space:]:]|$)/)
+                    sub(/^### Scenario[[:space:]]+[0-9]+/, "### Scenario " ++scenario_id)
+                print
+            }
+        }
+        END {
+            if (mode == "close" && fence != "") print fence
+        }'
+}
+
 _factory_publish_scenario_partitions() {
     local run_dir="$1" visible_content="$2" holdout_content="$3" visible_source="${4:-}"
     # Finish both writes before replacing either saved partition.
@@ -66,11 +104,14 @@ split_holdout_scenarios() {
     local scenario_heading='^### Scenario[[:space:]]+[0-9]+([[:blank:]]*:[[:space:]]*|[[:space:]]+|$)'
     local scenario_candidate='^[[:blank:]]{0,3}###?[[:blank:]]+Scenario([[:blank:]:]|$)'
 
-    while IFS= read -r line; do
-        if [[ "$line" =~ $scenario_candidate && "$line" != "### Scenario"* ]]; then
+    local tagged_lines tagged_line line
+    tagged_lines=$(_factory_scenario_lines tag <<< "$all_scenarios") || return 1
+    while IFS= read -r tagged_line; do
+        line=${tagged_line#*$'\t'}
+        if [[ "$tagged_line" == 0$'\t'* && "$line" =~ $scenario_candidate && "$line" != "### Scenario"* ]]; then
             log ERROR "Factory scenario headings must use ### Scenario N: title"
             return 1
-        elif [[ "$line" =~ ^###\ Scenario ]]; then
+        elif [[ "$tagged_line" == 0$'\t'* && "$line" == "### Scenario"* ]]; then
             if [[ ! "$line" =~ $scenario_heading ]]; then
                 log ERROR "Factory scenario heading has no valid numeric ID; split is incomplete"
                 return 1
@@ -84,7 +125,7 @@ split_holdout_scenarios() {
             current_block="${current_block}
 ${line}"
         fi
-    done <<< "$all_scenarios"
+    done <<< "$tagged_lines"
     # Capture last block
     if [[ -n "$current_block" ]]; then
         scenario_blocks+=("$current_block")
@@ -266,11 +307,14 @@ run_holdout_tests() {
     fi
 
     # Check the structure. Scenario bodies may quote the empty-set diagnostic.
-    local holdout_count
-    if ! holdout_count=$(grep -c '^### Scenario' <<< "$holdout_content"); then
+    local holdout_headings holdout_count
+    if ! holdout_headings=$(_factory_scenario_lines headings <<< "$holdout_content") ||
+       [[ -z "$holdout_headings" ]]; then
         log ERROR "Holdout set has no scenarios to evaluate"
         return 1
     fi
+    local heading_newlines="${holdout_headings//[!$'\n']/}"
+    holdout_count=$((${#heading_newlines} + 1))
 
     if ! grep -Ev '^[[:space:]]*</?external-cli-output([[:space:]][^>]*)?>[[:space:]]*$' <<< "$holdout_content" | grep -Ec '^[[:space:]]*[^#[:space:]]' >/dev/null; then
         log ERROR "Holdout scenarios have no body content to evaluate"
@@ -341,7 +385,7 @@ After all scenarios, output:
     fi
 
     local holdout_score
-    if ! holdout_score=$(_factory_score_holdout_evaluation "$eval_result" "$holdout_content" "$holdout_count"); then
+    if ! holdout_score=$(_factory_score_holdout_evaluation "$eval_result" "$holdout_headings" "$holdout_count"); then
         # Keep the rejected reply for diagnosis without overwriting accepted evidence.
         if ! _factory_publish_holdout_reply "$run_dir/holdout-rejected.md" "$eval_result"; then
             log ERROR "Could not save the rejected Factory holdout evaluation in $run_dir"
@@ -371,7 +415,7 @@ _factory_publish_holdout_reply() (
 )
 
 _factory_score_holdout_evaluation() {
-    local eval_result="$1" holdout_content="$2" holdout_count="$3"
+    local eval_result="$1" holdout_headings="$2" holdout_count="$3"
     local holdout_score
     holdout_score=$(printf '%s\n' "$eval_result" | awk '
         {
@@ -423,7 +467,7 @@ _factory_score_holdout_evaluation() {
     # The verdicts determine the score. Allow one percentage point of
     # rounding in the evaluator's summary when checking it for consistency.
     if [[ -n "$verdict_score" ]]; then
-        if ! _factory_validate_verdict_coverage "$holdout_content" "$eval_result"; then
+        if ! _factory_validate_verdict_coverage "$holdout_headings" "$eval_result"; then
             log ERROR "Holdout verdict coverage is incomplete or ambiguous"
             return 1
         fi
@@ -773,15 +817,9 @@ Focus on fixing the failing scenarios. Do NOT restart from scratch — improve t
     echo -e "${YELLOW}[7/7]${NC} Generating factory report..."
     # Provider dispatch is complete even if report publication fails.
     unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
-    local results_path="$run_dir/holdout-results.md"
-    # Compare against the latest evaluator reply, not a second read of the evidence.
-    if [[ ! -f "$results_path" ]] ||
-       ! cmp -s -- "$results_path" <(printf '%s\n' "${holdout_evaluation#*$'\n'}"); then
-        log ERROR "Cannot publish a Factory report without the validated holdout results: $results_path"
-        return 1
-    fi
     generate_factory_report "$run_dir" "$satisfaction_target" "$composite" "$verdict" \
-        "$holdout_score" "$spec_content" "$holdout_snapshot" "$visible_snapshot" "$scenarios" || {
+        "$holdout_score" "$spec_content" "$holdout_snapshot" "$visible_snapshot" "$scenarios" \
+        "$holdout_ratio" "$max_retries" "${holdout_evaluation#*$'\n'}" || {
         log ERROR "Failed to publish the Factory report and completion state in $run_dir"
         return 1
     }
