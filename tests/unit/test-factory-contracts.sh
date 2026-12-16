@@ -492,7 +492,7 @@ SPEC
 
     local complexity_case declaration preamble expected_class expected_target override
     for complexity_case in clear complicated complex missing prose explicit override commented fenced meta-precedence legacy \
-        annotated annotated-meta annotation-with-visible-suffix; do
+        annotated annotated-meta annotation-with-visible-suffix inline-comment; do
         test_case "only the declared Factory complexity sets the default target ($complexity_case)"
         declaration='' preamble=$'## Meta\n' expected_class=complex expected_target=0.85 override=''
         case "$complexity_case" in
@@ -528,6 +528,10 @@ SPEC
                 ;;
             annotation-with-visible-suffix)
                 declaration='- Complexity: clear <!-- note --> or complicated <!-- note -->'
+                ;;
+            inline-comment)
+                declaration=$'Notes <!-- old note --> before this <!--\nComplexity: complicated\n-->\n- Complexity: clear'
+                expected_class=clear; expected_target=0.95
                 ;;
         esac
         RUN_DIR="$TEST_TMP_DIR/complexity-$complexity_case"
