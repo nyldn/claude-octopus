@@ -896,7 +896,7 @@ for report_state in fresh existing; do
 done
 
 for consumer_case in report-spec-removed-during-staging report-spec-changed-during-staging report-archive-removed report-archive-changed report-archive-extra-newline report-archive-removed-during-staging report-evaluation-removed report-evaluation-changed report-evaluation-changed-during-staging report-evaluation-retry integer-zero markdown-zero verdict-zero negated-verdict ambiguous-verdict mixed-negated mixed-ambiguous contradictory-score scored-incomplete-verdict incomplete-verdict duplicate-verdict wrong-verdict complete-verdict rounded-verdict precise-verdict out-of-range-verdict duplicate-score malformed-first-score signed-zero retry-score score-write-failure report-write-failure report-state-failure report-session-missing report-session-empty \
-                     report-session-mismatched report-session-target report-session-ratio report-session-missing-ratio report-session-retries report-session-spec-path report-session-missing-spec-path \
+                     report-session-mismatched report-session-target report-session-ratio report-session-missing-ratio report-session-retries report-session-spec-path report-session-missing-spec-path report-session-start-time \
                      report-session-directory-before-publish report-score-replaced report-verdict-replaced report-holdout-replaced report-behavior-replaced report-breakdown-replaced \
                      report-score-removed-during-staging report-score-changed-during-staging \
                      report-scenarios-removed report-scenarios-changed report-precise-holdout report-success \
@@ -912,19 +912,24 @@ for consumer_case in report-spec-removed-during-staging report-spec-changed-duri
         _BOX_TOP='' _BOX_MID='' _BOX_BOT='' MAGENTA='' CYAN=''
         OCTOPUS_FACTORY_HOLDOUT_RATIO=0.20 OCTOPUS_FACTORY_MAX_RETRIES=1
         assess_spec_maturity() { echo 'Mature|6|{}'; }
-        parse_factory_spec() {
-            if [[ "$consumer_case" == report-* ]]; then
-                jq -n --arg run_id "${2##*/}" --arg spec_path "$1" --arg ratio "$4" --arg retries "$5" \
-                    '{$run_id, $spec_path, satisfaction_target:0.85, holdout_ratio:($ratio|tonumber),
-                      max_retries:($retries|tonumber), status:"initialized",
-                      started_at:"2026-01-01T00:00:00Z"}' > "$2/session.json"
-            fi
-            if [[ "$consumer_case" == rounded-verdict ]]; then
-                echo 1
-            else
-                echo 0.85
-            fi
-        }
+        if [[ "$consumer_case" == report-session-start-time || "$consumer_case" == report-success ]]; then
+            OCTOPUS_FACTORY_SATISFACTION_TARGET=0.85
+        else
+            parse_factory_spec() {
+                if [[ "$consumer_case" == report-* ]]; then
+                    jq -n --arg run_id "${2##*/}" --arg spec_path "$1" --arg ratio "$4" --arg retries "$5" \
+                        --arg started_at "${7:-2026-01-01T00:00:00Z}" \
+                        '{$run_id, $spec_path, satisfaction_target:0.85, holdout_ratio:($ratio|tonumber),
+                          max_retries:($retries|tonumber), status:"initialized",
+                          $started_at}' > "$2/session.json"
+                fi
+                if [[ "$consumer_case" == rounded-verdict ]]; then
+                    echo 1
+                else
+                    echo 0.85
+                fi
+            }
+        fi
         score_nlspec_quality() { echo '100|PASS'; }
         generate_factory_scenarios() {
             if [[ "$consumer_case" == *-verdict && "$consumer_case" != negated-verdict && "$consumer_case" != ambiguous-verdict ]]; then
@@ -945,7 +950,7 @@ for consumer_case in report-spec-removed-during-staging report-spec-changed-duri
                     printf '%s\n' '{"run_id":"another-run","status":"initialized","started_at":"2026-01-01T00:00:00Z"}' \
                         > "$run_dir/session.json"
                     ;;
-                report-session-target|report-session-ratio|report-session-missing-ratio|report-session-retries|report-session-spec-path|report-session-missing-spec-path)
+                report-session-target|report-session-ratio|report-session-missing-ratio|report-session-retries|report-session-spec-path|report-session-missing-spec-path|report-session-start-time)
                     local change
                     case "$consumer_case" in
                         report-session-target) change='.satisfaction_target = 0.95' ;;
@@ -954,6 +959,7 @@ for consumer_case in report-spec-removed-during-staging report-spec-changed-duri
                         report-session-retries) change='.max_retries = 2' ;;
                         report-session-spec-path) change='.spec_path = "different.md"' ;;
                         report-session-missing-spec-path) change='del(.spec_path)' ;;
+                        report-session-start-time) change='.started_at = "2000-01-01T00:00:00Z"' ;;
                     esac
                     jq "$change" "$run_dir/session.json" > adjusted-session.json &&
                         cp adjusted-session.json "$run_dir/session.json"
@@ -1269,7 +1275,7 @@ for consumer_case in report-spec-removed-during-staging report-spec-changed-duri
                     report-session-mismatched)
                         jq -e '.run_id == "another-run" and .status == "initialized"' "$run_dir/session.json" >/dev/null
                         ;;
-                    report-session-target|report-session-ratio|report-session-missing-ratio|report-session-retries|report-session-spec-path|report-session-missing-spec-path)
+                    report-session-target|report-session-ratio|report-session-missing-ratio|report-session-retries|report-session-spec-path|report-session-missing-spec-path|report-session-start-time)
                         grep -Fq 'Cannot publish a Factory report without valid session metadata' output &&
                             cmp -s adjusted-session.json "$run_dir/session.json" &&
                             [[ -s "$run_dir/holdout-results.md" ]]
