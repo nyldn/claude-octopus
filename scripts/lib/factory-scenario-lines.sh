@@ -21,23 +21,44 @@ _factory_scenario_lines() {
             if (closing) return (tail ~ /^[[:blank:]]*$/ ? marker : "")
             return (marker ~ /^~/ || !index(tail, "`") ? marker : "")
         }
-        function open_list_items(line, indent,    prefix, marker, width) {
-            while (match(line, /^ ? ? ?([-+*]|[0-9]+[.)]) +/)) {
+        function thematic_break(line) {
+            return (line ~ /^ ? ? ?- *- *-[- ]*$/ ||
+                    line ~ /^ ? ? ?[*] *[*] *[*][* ]*$/ ||
+                    line ~ /^ ? ? ?_ *_ *_[ _]*$/)
+        }
+        function open_list_items(line, indent,    marker, width, padding) {
+            # A thematic break takes precedence over a new list item.
+            pending_empty_item = 0
+            while (!thematic_break(line) && match(line, /^ ? ? ?([-+*]|[0-9]+[.)])( |$)/)) {
                 width = RLENGTH
-                prefix = substr(line, 1, width)
-                marker = prefix
+                marker = substr(line, 1, width)
                 sub(/^ +/, "", marker)
-                sub(/ +$/, "", marker)
-                if (length(marker) > 10 || prefix ~ /     $/) break
+                sub(/ $/, "", marker)
+                if (length(marker) > 10) break
+                if (substr(line, width, 1) != " ") width++
+                line = substr(line, width + 1)
+                match(line, /^ */)
+                padding = RLENGTH
+                if (length(line) == padding) {
+                    # A marker alone permits content only on the next line.
+                    list_indents[++list_depth] = indent + width
+                    pending_empty_item = 1
+                    return indent + width
+                }
+                # Four more spaces are part of indented code, not list padding.
+                if (padding < 4) {
+                    width += padding
+                    line = substr(line, padding + 1)
+                }
                 indent += width
                 list_indents[++list_depth] = indent
-                line = substr(line, width + 1)
             }
             return indent + 0
         }
         {
             # Only the fence parser sees expanded tabs. Emit the original line.
             line = expand_tabs($0)
+            sub(/\r$/, "", line)
             match(line, /^ */)
             indent = RLENGTH
             blank = (line ~ /^[[:space:]]*$/)
@@ -46,7 +67,10 @@ _factory_scenario_lines() {
             if (fence != "") {
                 if (index(fence_marker(substr(line, fence_indent + 1), 1), fence) == 1) fence = ""
                 example = 1
-            } else if (!blank) {
+            } else if (blank) {
+                if (pending_empty_item) list_depth--
+                pending_empty_item = 0
+            } else {
                 # A blank line can separate blocks within the same list item.
                 # On an outdent, keep any enclosing items that still match.
                 while (list_depth > 0 && indent < list_indents[list_depth]) list_depth--
