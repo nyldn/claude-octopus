@@ -77,28 +77,39 @@ _factory_scenario_lines() {
             padding = RLENGTH
             if (interrupting &&
                 (length(line) == width + padding || marker ~ /^[0-9]/ && marker !~ /^0*1[.)]$/)) return 0
+            # A bare marker uses one column of padding on continuation lines.
+            if (length(line) == width && line !~ / $/) return width + 1
             return width + (padding < 4 ? padding : 0)
         }
-        function quoted_paragraph(line, owner, same_item,    depth, continuing, prefix) {
-            while (sub(/^ ? ? ?> ?/, "", line)) depth++
-            continuing = same_item && owner == quote_owner && depth == quote_depth
-            if (!continuing) {
-                quote_fence = quote_html_end = ""
-                quote_list_indent = 0
-            }
+        function quoted_paragraph(line, owner, same_item,    matched, padding, continuing, prefix) {
+            if (!same_item || owner != quote_owner) quote_depth = 0
             quote_owner = owner
-            quote_depth = depth
-            if (!depth) return 0
-            match(line, /^ */)
-            if (quote_list_indent && RLENGTH >= quote_list_indent) {
-                line = substr(line, quote_list_indent + 1)
-            } else if (quote_list_indent && line ~ /[^ ]/ &&
-                       (!in_quoted_paragraph || !paragraph_text(line, 1, 0) || quoted_list_prefix(line))) {
+            if (!quote_depth) quote_fence = quote_html_end = ""
+
+            # Quotes and list items can alternate. Match the previous path
+            # in order so a dedent ends only the blocks in the removed suffix.
+            for (matched = 0; matched < quote_depth; matched++) {
+                padding = quote_path[matched + 1]
+                if (!padding) {
+                    if (!sub(/^ ? ? ?> ?/, "", line)) break
+                } else {
+                    if (line ~ /[^ ]/ && (length(line) < padding || substr(line, 1, padding) ~ /[^ ]/)) break
+                    line = substr(line, padding + 1)
+                }
+            }
+            continuing = quote_depth && in_quoted_paragraph
+            if (matched < quote_depth) {
+                # An ordered sibling ends the item even if its number would
+                # not interrupt a paragraph at the enclosing level.
+                if (continuing && paragraph_text(line, 1, 0) && !quoted_list_prefix(line, !padding))
+                    return 1
+                quote_depth = matched
                 quote_fence = quote_html_end = ""
-                quote_list_indent = 0
                 continuing = 0
             }
-            # Code and HTML within a quote cannot start a lazy paragraph.
+            if (!quote_depth && !sub(/^ ? ? ?> ?/, "", line)) return 0
+            if (!quote_depth) quote_path[++quote_depth] = 0
+
             if (quote_fence != "") {
                 if (index(fence_marker(line, 1), quote_fence) == 1) quote_fence = ""
                 return 0
@@ -107,14 +118,16 @@ _factory_scenario_lines() {
                 if (html_ended(line, quote_html_end)) quote_html_end = ""
                 return 0
             }
-            # Descend through items that start on the same quoted line.
-            while ((prefix = quoted_list_prefix(line, continuing && in_quoted_paragraph)) != 0) {
-                line = substr(line, prefix + 1)
-                quote_list_indent += prefix
+            while (1) {
+                if (sub(/^ ? ? ?> ?/, "", line)) {
+                    quote_path[++quote_depth] = 0
+                } else if ((prefix = quoted_list_prefix(line, continuing)) != 0) {
+                    quote_path[++quote_depth] = prefix
+                    line = substr(line, prefix + 1)
+                } else break
                 continuing = 0
             }
             quote_fence = fence_marker(line, 0)
-            continuing = continuing && in_quoted_paragraph
             quote_html_end = html_terminator(line, !continuing)
             if (quote_html_end != "") {
                 if (html_ended(line, quote_html_end)) quote_html_end = ""

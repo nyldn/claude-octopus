@@ -2132,7 +2132,8 @@ for example_case in example-only example-and-real list-fence ordered-fence neste
     list-thematic-boundary indented-list-underline deep-list-continuation deep-list-outdent \
     code-after-list-blank quoted-list-continuation nested-quote-continuation \
     blank-before-quote-continuation quote-heading-before-continuation quoted-code-before-continuation \
-    quoted-nested-list-continuation quoted-list-code-before-continuation quoted-empty-marker \
+    quoted-nested-list-continuation alternating-quote-list-lazy alternating-quote-list-continuation alternating-quote-list-fence \
+    alternating-quote-list-fence-outdent quoted-list-code-before-continuation quoted-empty-marker \
     quoted-ordered-marker-in-paragraph quoted-ordered-sibling-fence \
     outdented-parent-fence autolink-paragraph inline-html-paragraph \
     ordered-sibling-fence nested-ordered-sibling-fence changed-ordered-delimiter changed-unordered-to-ordered \
@@ -2251,6 +2252,15 @@ for example_case in example-only example-and-real list-fence ordered-fence neste
                     printf '%s\n' '- > ```text' '  > sample payload' 'root paragraph' '' '  ~~~text' '  sample payload' ;;
                 quoted-nested-list-continuation)
                     printf '%s\n' '- > - Example:' 'lazy continuation' '' '  ~~~text' '  sample payload' ;;
+                alternating-quote-list-lazy)
+                    printf '%s\n' '- > - > Example:' 'lazy continuation' '' '  ~~~text' '  sample payload' ;;
+                alternating-quote-list-continuation)
+                    printf '%s\n' '- > - > Example:' '  >   > continued' 'lazy continuation' '' '  ~~~text' '  sample payload' ;;
+                alternating-quote-list-fence)
+                    printf '%s\n' '- > - > ~~~text' '  >   > sample payload' 'root paragraph' '' '  ~~~text' '  sample payload' ;;
+                alternating-quote-list-fence-outdent)
+                    printf '%s\n' '- > - > ~~~text' '  >   > sample payload' '  > Outer paragraph:' \
+                        'lazy continuation' '' '  ~~~text' '  sample payload' ;;
                 quoted-list-code-before-continuation)
                     printf '%s\n' '- > - ```text' '  >   sample payload' 'root paragraph' '' '  ~~~text' '  sample payload' ;;
                 quoted-empty-marker)
@@ -2342,6 +2352,7 @@ for example_case in example-only example-and-real list-fence ordered-fence neste
             "$example_case" == code-after-list-blank || "$example_case" == blank-before-quote-continuation ||
             "$example_case" == quote-heading-before-continuation || "$example_case" == quoted-code-before-continuation ||
             "$example_case" == quoted-list-code-before-continuation ||
+            "$example_case" == alternating-quote-list-fence ||
             "$example_case" == quoted-ordered-sibling-fence ||
             "$example_case" == html-mismatched-raw-close || "$example_case" == html-invalid-slash ||
             "$example_case" == html-self-closing-raw ]]; then
