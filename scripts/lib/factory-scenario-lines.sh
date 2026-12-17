@@ -48,7 +48,9 @@ _factory_scenario_lines() {
                 return "^$"
             return ""
         }
-        function paragraph_text(line, same_container) {
+        function paragraph_text(line, continuing, same_container) {
+            # Indented code cannot interrupt an open paragraph.
+            if (line ~ /^    /) return continuing
             if (line !~ /^ ? ? ?[^ ]/ || thematic_break(line) ||
                 line ~ /^ ? ? ?(##?#?#?#?#?( |$)|>)/ ||
                 fence_marker(line, 0) != "") return 0
@@ -135,27 +137,31 @@ _factory_scenario_lines() {
             } else if (blank) {
                 if (pending_empty_item) list_depth--
                 pending_empty_item = 0
-            } else if (paragraph_indent > indent && paragraph_text(line, 0) &&
-                       line !~ /^ ? ? ?([-+*]|0*1[.)]) +[^ ]/ && !list_sibling(line, indent)) {
-                # Plain text may continue a list paragraph without indentation.
-                next_paragraph_indent = paragraph_indent
             } else {
-                # A blank line can separate blocks within the same list item.
-                # On an outdent, keep any enclosing items that still match.
-                while (list_depth > 0 && indent < list_indents[list_depth]) list_depth--
-                list_indent = list_indents[list_depth] + 0
                 enclosing_depth = list_depth
-                fence_indent = open_list_items(substr(line, list_indent + 1), list_indent)
-                content = substr(line, fence_indent + 1)
-                fence = fence_marker(content, 0)
-                example = (fence != "")
-                if (!example && !pending_empty_item) {
-                    html_end = html_end_pattern(content, paragraph_indent != fence_indent || list_depth > enclosing_depth)
-                    html_indent = fence_indent
-                    if (html_end == "") {
-                        if (paragraph_text(content, paragraph_indent == fence_indent && list_depth == enclosing_depth))
-                            next_paragraph_indent = fence_indent
-                    } else if (tolower(content) ~ html_end) html_end = ""
+                while (enclosing_depth > 0 && indent < list_indents[enclosing_depth]) enclosing_depth--
+                list_indent = list_indents[enclosing_depth] + 0
+                content = substr(line, list_indent + 1)
+                if (paragraph_indent > indent && paragraph_text(content, 1, 0) &&
+                    content !~ /^ ? ? ?([-+*]|0*1[.)]) +[^ ]/ && !list_sibling(line, indent)) {
+                    # A lazy continuation keeps its original owner even on outdent.
+                    next_paragraph_indent = paragraph_indent
+                } else {
+                    # For a new block, retire any list items the outdent ended.
+                    list_depth = enclosing_depth
+                    fence_indent = open_list_items(content, list_indent)
+                    content = substr(line, fence_indent + 1)
+                    fence = fence_marker(content, 0)
+                    example = (fence != "")
+                    if (!example && !pending_empty_item) {
+                        same_paragraph = (paragraph_indent == fence_indent && list_depth == enclosing_depth)
+                        html_end = html_end_pattern(content, !same_paragraph)
+                        html_indent = fence_indent
+                        if (html_end == "") {
+                            if (paragraph_text(content, same_paragraph, same_paragraph))
+                                next_paragraph_indent = fence_indent
+                        } else if (tolower(content) ~ html_end) html_end = ""
+                    }
                 }
             }
             paragraph_indent = next_paragraph_indent

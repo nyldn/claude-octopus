@@ -1986,7 +1986,8 @@ for example_case in example-only example-and-real list-fence ordered-fence neste
     setext-before-fence paragraph-before-fence padded-setext-before-fence \
     padded-paragraph-before-fence empty-item-after-heading bare-empty-item-continuation \
     ordered-paragraph ordered-list-interrupt lazy-list-continuation mixed-list-continuation equals-list-continuation \
-    list-thematic-boundary indented-list-underline autolink-paragraph inline-html-paragraph \
+    list-thematic-boundary indented-list-underline deep-list-continuation deep-list-outdent \
+    code-after-list-blank outdented-parent-fence autolink-paragraph inline-html-paragraph \
     ordered-sibling-fence nested-ordered-sibling-fence html-block-before-fence html-comment-before-fence \
     html-standalone-opener html-standalone-closer html-standalone-attributes html-tag-in-paragraph; do
     test_case "Factory scores only the actual satisfaction dimensions ($example_case)"
@@ -2078,6 +2079,18 @@ for example_case in example-only example-and-real list-fence ordered-fence neste
                 indented-list-underline)
                     printf '%s\n' '- Example:' '  ===' '  *' '    ~~~text' '    sample payload' ''
                     printf '%s\n' '  behavior_coverage: 0.2' '  constraint_adherence: 0.4' '  quality: 0.6' ;;
+                deep-list-continuation)
+                    printf '%s\n' '- Example:' '      continued paragraph' 'lazy continuation' '' \
+                        '  ~~~text' '  behavior_coverage: 1' '  constraint_adherence: 1' '  quality: 1' ;;
+                deep-list-outdent)
+                    printf '%s\n' '10000. Example:' '    lazy continuation' '' \
+                        '       ~~~text' '       behavior_coverage: 1' '       constraint_adherence: 1' '       quality: 1' ;;
+                code-after-list-blank)
+                    printf '%s\n' '- Example:' '' '      indented code' 'root paragraph' '' \
+                        '  ~~~text' '  sample payload' ;;
+                outdented-parent-fence)
+                    printf '%s\n' '- Outer' '' '  10000. Inner' '    ~~~text' '  behavior_coverage: 1' \
+                        '  constraint_adherence: 1' '  quality: 1' '    ~~~' ;;
                 autolink-paragraph|inline-html-paragraph)
                     local_text='<https://example.com>'
                     if [[ "$example_case" == inline-html-paragraph ]]; then local_text='<em>Example</em>'; fi
@@ -2117,7 +2130,8 @@ for example_case in example-only example-and-real list-fence ordered-fence neste
         result=$(score_satisfaction . 0.90 1 2>errors) || rc=$?
         if [[ "$example_case" == example-only || "$example_case" == root-after-list ||
             "$example_case" == ordered-sibling-fence || "$example_case" == html-standalone-opener ||
-            "$example_case" == thematic-break-unclosed || "$example_case" == list-thematic-boundary ]]; then
+            "$example_case" == thematic-break-unclosed || "$example_case" == list-thematic-boundary ||
+            "$example_case" == code-after-list-blank ]]; then
             [[ "$rc" == 1 && -z "$result" && ! -e satisfaction-scores.json ]] &&
                 grep -Fq 'missing, duplicate or invalid dimension scores' errors
         else
