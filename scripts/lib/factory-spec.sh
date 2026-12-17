@@ -204,10 +204,12 @@ parse_factory_spec() {
     log INFO "Factory spec parsed: complexity=$complexity, satisfaction_target=$satisfaction_target, behaviors=$behavior_count"
 
     # Publish only complete session metadata, even if the JSON write is interrupted.
-    local started_at session_tmp
+    local started_at="${7:-}" session_tmp
     if ! (
         trap '' XFSZ
-        started_at=$(date -u +%Y-%m-%dT%H:%M:%SZ) || exit 1
+        if [[ -z "$started_at" ]]; then
+            started_at=$(date -u +%Y-%m-%dT%H:%M:%SZ) || exit 1
+        fi
         session_tmp=$(mktemp "$run_dir/.session.XXXXXX") || exit 1
         # Bash 3.2 can drop function locals before running the EXIT trap.
         # shellcheck disable=SC2064
@@ -777,17 +779,18 @@ generate_factory_report() {
 
     local session_file="$run_dir/session.json"
     local session_snapshot completed_session started_at completed_at
-    # Match the original spec path and run settings before publishing completion.
+    # Match the original spec path, start time and run settings before completion.
     # The report helper also accepts older direct calls without those inputs.
     if [[ ! -f "$session_file" ]] ||
        ! session_snapshot=$(cat -- "$session_file" && printf '.') ||
        ! completed_session=$(printf '%s' "${session_snapshot%.}" |
            jq -es --arg id "$run_id" --arg v "$verdict" --arg c "$composite" \
            --argjson target "$satisfaction_target" --arg ratio "${10:-}" --arg retries "${11:-}" \
-           --arg spec_path "${14:-}" '
+           --arg spec_path "${14:-}" --arg expected_started_at "${15:-}" '
            if length == 1 and (.[0] |
                type == "object" and .run_id == $id and .status == "initialized"
                and (.started_at | type == "string" and length > 0)
+               and ($expected_started_at == "" or .started_at == $expected_started_at)
                and ($spec_path == "" or .spec_path == $spec_path)
                and ($ratio == "" or (.satisfaction_target == $target
                    and .holdout_ratio == ($ratio | tonumber)
