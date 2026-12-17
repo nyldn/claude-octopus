@@ -58,6 +58,32 @@ _factory_scenario_lines() {
             if (same_container && line ~ /^ ? ? ?(-+|=+) *$/) return 0
             return html_end_pattern(line) == ""
         }
+        function quoted_paragraph(line, owner, same_item,    depth, continuing) {
+            while (sub(/^ ? ? ?> ?/, "", line)) depth++
+            continuing = same_item && owner == quote_owner && depth == quote_depth
+            if (!continuing) quote_fence = quote_html_end = ""
+            quote_owner = owner
+            quote_depth = depth
+            if (!depth) return 0
+            # Code and HTML within a quote cannot start a lazy paragraph.
+            if (quote_fence != "") {
+                if (index(fence_marker(line, 1), quote_fence) == 1) quote_fence = ""
+                return 0
+            }
+            if (quote_html_end != "") {
+                if (tolower(line) ~ quote_html_end) quote_html_end = ""
+                return 0
+            }
+            quote_fence = fence_marker(line, 0)
+            continuing = continuing && in_quoted_paragraph
+            quote_html_end = html_end_pattern(line, !continuing)
+            if (quote_html_end != "") {
+                if (tolower(line) ~ quote_html_end) quote_html_end = ""
+                return 0
+            }
+            return quote_fence == "" &&
+                line !~ /^ ? ? ?([-+*]|[0-9]+[.)])( |$)/ && paragraph_text(line, continuing, continuing)
+        }
         function list_sibling(line, indent,    marker, level) {
             if (!match(line, /^ *([-+*]|[0-9]+[.)])( |$)/)) return 0
             marker = substr(line, indent + 1, RLENGTH - indent)
@@ -126,6 +152,7 @@ _factory_scenario_lines() {
             indent = RLENGTH
             blank = (line ~ /^[[:space:]]*$/)
             next_paragraph_indent = -1
+            next_quoted_paragraph = 0
             if (fence != "" && !blank && indent < fence_indent) fence = ""
             if (html_end != "" && (!blank && indent < html_indent || blank && html_end == "^$")) html_end = ""
             example = 0
@@ -137,6 +164,7 @@ _factory_scenario_lines() {
             } else if (blank) {
                 if (pending_empty_item) list_depth--
                 pending_empty_item = 0
+                quote_depth = 0
             } else {
                 enclosing_depth = list_depth
                 while (enclosing_depth > 0 && indent < list_indents[enclosing_depth]) enclosing_depth--
@@ -146,6 +174,7 @@ _factory_scenario_lines() {
                     content !~ /^ ? ? ?([-+*]|0*1[.)]) +[^ ]/ && !list_sibling(line, indent)) {
                     # A lazy continuation keeps its original owner even on outdent.
                     next_paragraph_indent = paragraph_indent
+                    next_quoted_paragraph = in_quoted_paragraph
                 } else {
                     # For a new block, retire any list items the outdent ended.
                     list_depth = enclosing_depth
@@ -154,17 +183,28 @@ _factory_scenario_lines() {
                     fence = fence_marker(content, 0)
                     example = (fence != "")
                     if (!example && !pending_empty_item) {
-                        same_paragraph = (paragraph_indent == fence_indent && list_depth == enclosing_depth)
+                        same_item = (paragraph_indent == fence_indent && list_depth == enclosing_depth)
+                        same_paragraph = same_item && !in_quoted_paragraph
                         html_end = html_end_pattern(content, !same_paragraph)
                         html_indent = fence_indent
                         if (html_end == "") {
-                            if (paragraph_text(content, same_paragraph, same_paragraph))
+                            if (list_depth && quoted_paragraph(content, fence_indent, list_depth == enclosing_depth)) {
+                                # An unmarked continuation can still belong to
+                                # a quoted paragraph inside this list item.
                                 next_paragraph_indent = fence_indent
-                        } else if (tolower(content) ~ html_end) html_end = ""
+                                next_quoted_paragraph = 1
+                            } else if (paragraph_text(content, same_paragraph, same_paragraph))
+                                next_paragraph_indent = fence_indent
+                        } else {
+                            quote_depth = 0
+                            if (tolower(content) ~ html_end) html_end = ""
+                        }
                     }
+                    if (example || pending_empty_item || !list_depth) quote_depth = 0
                 }
             }
             paragraph_indent = next_paragraph_indent
+            in_quoted_paragraph = next_quoted_paragraph
             if (mode == "tag") {
                 printf "%d\t%s\n", example, $0
             } else if (mode == "headings") {
