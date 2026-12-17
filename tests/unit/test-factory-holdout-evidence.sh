@@ -1931,7 +1931,9 @@ for absent_score in missing empty; do
     ); then test_pass; else test_fail "scorer terminated its caller for $absent_score input"; fi
 done
 
-for example_case in example-only example-and-real list-fence ordered-fence nested-fence list-outdent tab-body tab-marker tab-nested; do
+for example_case in example-only example-and-real list-fence ordered-fence nested-fence list-outdent \
+    list-continuation list-continuation-closed parent-list-continuation root-after-list \
+    tab-body tab-marker tab-nested; do
     test_case "Factory scores only the actual satisfaction dimensions ($example_case)"
     if (
         case_dir="$TEST_TMP_DIR/satisfaction-$example_case"
@@ -1954,6 +1956,16 @@ for example_case in example-only example-and-real list-fence ordered-fence neste
                 list-outdent)
                     printf '%s\n' '- ```text' '  behavior_coverage: 1' \
                         '  constraint_adherence: 1' '  quality: 1' ;;
+                list-continuation)
+                    printf '%s\n' '- Example:' '' '  ```text' '  sample payload' ;;
+                list-continuation-closed)
+                    printf '%s\n' '100. Example:' '' '     ~~~text' '     behavior_coverage: 1' \
+                        '     constraint_adherence: 1' '     quality: 1' '     ~~~' ;;
+                parent-list-continuation)
+                    printf '%s\n' '- Outer' '  - Inner' '' '  ~~~text' '  behavior_coverage: 1' \
+                        '  constraint_adherence: 1' '  quality: 1' ;;
+                root-after-list)
+                    printf '%s\n' '- Example:' '' '```text' ;;
                 tab-body)
                     printf '%s\n' '- ```text' $'\tbehavior_coverage: 1' \
                         $'\tconstraint_adherence: 1' $'\tquality: 1' $'\t```' ;;
@@ -1969,7 +1981,7 @@ for example_case in example-only example-and-real list-fence ordered-fence neste
         }
         rc=0
         result=$(score_satisfaction . 0.90 1 2>errors) || rc=$?
-        if [[ "$example_case" == example-only ]]; then
+        if [[ "$example_case" == example-only || "$example_case" == root-after-list ]]; then
             [[ "$rc" == 1 && -z "$result" && ! -e satisfaction-scores.json ]] &&
                 grep -Fq 'missing, duplicate or invalid dimension scores' errors
         else

@@ -21,7 +21,7 @@ _factory_scenario_lines() {
             if (closing) return (tail ~ /^[[:blank:]]*$/ ? marker : "")
             return (marker ~ /^~/ || !index(tail, "`") ? marker : "")
         }
-        function list_content_indent(line,    prefix, marker, width, indent) {
+        function open_list_items(line, indent,    prefix, marker, width) {
             while (match(line, /^ ? ? ?([-+*]|[0-9]+[.)]) +/)) {
                 width = RLENGTH
                 prefix = substr(line, 1, width)
@@ -30,6 +30,7 @@ _factory_scenario_lines() {
                 sub(/ +$/, "", marker)
                 if (length(marker) > 10 || prefix ~ /     $/) break
                 indent += width
+                list_indents[++list_depth] = indent
                 line = substr(line, width + 1)
             }
             return indent + 0
@@ -37,18 +38,21 @@ _factory_scenario_lines() {
         {
             # Only the fence parser sees expanded tabs. Emit the original line.
             line = expand_tabs($0)
-            if (fence != "" && list_indent > 0) {
-                match(line, /^ */)
-                if (RLENGTH >= list_indent) line = substr(line, list_indent + 1)
-                else if (line !~ /^[[:space:]]*$/) fence = ""
-            }
+            match(line, /^ */)
+            indent = RLENGTH
+            blank = (line ~ /^[[:space:]]*$/)
+            if (fence != "" && !blank && indent < fence_indent) fence = ""
             example = 0
             if (fence != "") {
-                if (index(fence_marker(line, 1), fence) == 1) fence = ""
+                if (index(fence_marker(substr(line, fence_indent + 1), 1), fence) == 1) fence = ""
                 example = 1
-            } else {
-                list_indent = list_content_indent(line)
-                fence = fence_marker(substr(line, list_indent + 1), 0)
+            } else if (!blank) {
+                # A blank line can separate blocks within the same list item.
+                # On an outdent, keep any enclosing items that still match.
+                while (list_depth > 0 && indent < list_indents[list_depth]) list_depth--
+                list_indent = list_indents[list_depth] + 0
+                fence_indent = open_list_items(substr(line, list_indent + 1), list_indent)
+                fence = fence_marker(substr(line, fence_indent + 1), 0)
                 example = (fence != "")
             }
             if (mode == "tag") {
@@ -62,6 +66,6 @@ _factory_scenario_lines() {
             }
         }
         END {
-            if (mode == "close" && fence != "") printf "%*s%s\n", list_indent, "", fence
+            if (mode == "close" && fence != "") printf "%*s%s\n", fence_indent, "", fence
         }'
 }
