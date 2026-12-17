@@ -3,6 +3,14 @@
 # Factory evidence parsers share Markdown fence boundaries.
 _factory_scenario_lines() {
     LC_ALL=C awk -v mode="$1" '
+        function expand_tabs(line,    column, tab) {
+            # Markdown tab stops are four columns wide, including list prefixes.
+            while ((tab = index(line, "\t")) != 0) {
+                column = tab - 1
+                line = substr(line, 1, column) sprintf("%*s", 4 - column % 4, "") substr(line, tab + 1)
+            }
+            return line
+        }
         function fence_marker(line, closing,    indentation, marker, tail) {
             sub(/\r$/, "", line)
             if (!match(line, /^ ? ? ?(```+|~~~+)/)) return ""
@@ -27,7 +35,8 @@ _factory_scenario_lines() {
             return indent + 0
         }
         {
-            line = $0
+            # Only the fence parser sees expanded tabs. Emit the original line.
+            line = expand_tabs($0)
             if (fence != "" && list_indent > 0) {
                 match(line, /^ */)
                 if (RLENGTH >= list_indent) line = substr(line, list_indent + 1)

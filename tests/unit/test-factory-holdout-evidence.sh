@@ -1931,7 +1931,7 @@ for absent_score in missing empty; do
     ); then test_pass; else test_fail "scorer terminated its caller for $absent_score input"; fi
 done
 
-for example_case in example-only example-and-real list-fence ordered-fence nested-fence list-outdent; do
+for example_case in example-only example-and-real list-fence ordered-fence nested-fence list-outdent tab-body tab-marker tab-nested; do
     test_case "Factory scores only the actual satisfaction dimensions ($example_case)"
     if (
         case_dir="$TEST_TMP_DIR/satisfaction-$example_case"
@@ -1954,6 +1954,15 @@ for example_case in example-only example-and-real list-fence ordered-fence neste
                 list-outdent)
                     printf '%s\n' '- ```text' '  behavior_coverage: 1' \
                         '  constraint_adherence: 1' '  quality: 1' ;;
+                tab-body)
+                    printf '%s\n' '- ```text' $'\tbehavior_coverage: 1' \
+                        $'\tconstraint_adherence: 1' $'\tquality: 1' $'\t```' ;;
+                tab-marker)
+                    printf '%s\n' $'-\t```text' $'\tbehavior_coverage: 1' \
+                        $'\tconstraint_adherence: 1' $'\tquality: 1' $'\t```' ;;
+                tab-nested)
+                    printf '%s\n' $'- -\t~~~text' $'\tbehavior_coverage: 1' \
+                        $'\tconstraint_adherence: 1' $'\tquality: 1' $'\t~~~' ;;
             esac
             [[ "$example_case" == example-only ]] ||
                 printf '\n%s\n' 'behavior_coverage: 0.2' 'constraint_adherence: 0.4' 'quality: 0.6'
