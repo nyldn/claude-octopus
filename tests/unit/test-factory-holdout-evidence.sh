@@ -2149,7 +2149,9 @@ if (
 test_case "Factory preserves separate evidence for two runs started in the same second"
 if (
     source "$PROJECT_ROOT/scripts/lib/factory-spec.sh"
-    mkdir -p "$TEST_TMP_DIR/same second" && cd "$TEST_TMP_DIR/same second" || exit 1
+    cd "$TEST_TMP_DIR" || exit 1
+    project_dir="$(pwd -P)/"$'same second\n'
+    mkdir -p "$project_dir" && cd "$project_dir" || exit 1
     printf '# First spec\n\n## Behaviors\n### Produce the first artifact\n' > first.md
     printf '# Second spec\n\n## Behaviors\n### Produce the second artifact\n' > second.md
     _BOX_TOP='' _BOX_MID='' _BOX_BOT='' MAGENTA='' CYAN=''
@@ -2186,8 +2188,11 @@ if (
     for spec in first second; do
         report=$(sed -n 's/.*✓.* Report: //p' "$spec-output")
         [[ -n "$report" && -s "$report" ]] || exit 1
-        run_dir=$(sed -n 's/^FACTORY_RUN_DIR=//p' "$spec-output")
-        [[ "$run_dir" == "$(pwd -P)/${report%/*}" ]] || exit 1
+        run_dir="$project_dir/${report%/*}"
+        if [[ "$(< "$spec-output")" != *"FACTORY_RUN_DIR=$run_dir" ]]; then
+            printf '%s evidence location lost project path bytes\n' "$spec" >&2
+            exit 1
+        fi
         cmp -s "$spec.md" "$run_dir/spec.md" || {
             printf '%s report points to another run\n' "$spec" >&2
             exit 1
