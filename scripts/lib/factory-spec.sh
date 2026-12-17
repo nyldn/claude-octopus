@@ -494,9 +494,10 @@ ${spec_content}
 
 _factory_replace_session() {
     # Both Factory session writers hold the same run-directory lock. Keep
-    # the optional comparison and replacement within that critical section.
+    # the optional evidence checks and replacement within that critical section.
     python3 -I -c '
 import fcntl
+import hashlib
 import os
 import stat
 import sys
@@ -517,6 +518,14 @@ try:
                     sys.exit("Factory session metadata must be a regular file")
                 if record.read() != sys.stdin.buffer.read():
                     sys.exit("Factory session metadata changed before replacement")
+            with open("factory-report.md", "rb", opener=open_record) as report:
+                if not stat.S_ISREG(os.fstat(report.fileno()).st_mode):
+                    sys.exit("Factory report must be a regular file")
+                digest = hashlib.sha256()
+                for chunk in iter(lambda: report.read(65536), b""):
+                    digest.update(chunk)
+                if digest.hexdigest() != compare[0]:
+                    sys.exit("Factory report changed before session completion")
         os.replace(os.path.basename(source), name, src_dir_fd=directory, dst_dir_fd=directory)
     finally:
         os.close(directory)
@@ -535,7 +544,7 @@ _factory_publish_json() (
     trap "rm -f -- $(builtin printf '%q' "$temporary")" EXIT
     printf '%s\n' "$payload" > "$temporary" || exit 1
     if [[ $# -ge 3 ]]; then
-        _factory_replace_session "$temporary" "$destination" --compare < <(printf '%s' "$3")
+        _factory_replace_session "$temporary" "$destination" "${4:?missing Factory report digest}" < <(printf '%s' "$3")
     else
         # Refuse a directory at the destination instead of moving into it.
         python3 -I -c 'import os, sys; os.replace(sys.argv[1], sys.argv[2])' "$temporary" "$destination"
@@ -812,8 +821,8 @@ generate_factory_report() {
         holdout_note=$'\n'"**Requested holdout ratio:** $requested_ratio"
     fi
 
-    local report_tmp
-    if ! (
+    local report_tmp report_digest
+    if ! report_digest=$(
         # Treat a short write as a failure and leave the published report intact.
         trap '' XFSZ
         report_tmp=$(mktemp "$run_dir/.factory-report.XXXXXX") || exit 1
@@ -912,14 +921,23 @@ REPORTEOF
             exit 1
         fi
         # Publish to the exact path, including when a directory occupies it.
-        python3 -I -c 'import os, sys; os.replace(sys.argv[1], sys.argv[2])' \
-            "$report_tmp" "$run_dir/factory-report.md"
+        python3 -I -c '
+import hashlib
+import os
+import sys
+
+source, destination = sys.argv[1:]
+with open(source, "rb") as report:
+    digest = hashlib.sha256(report.read()).hexdigest()
+os.replace(source, destination)
+print(digest)
+' "$report_tmp" "$run_dir/factory-report.md"
     ); then
         log ERROR "Could not publish the Factory report in $run_dir"
         return 1
     fi
 
-    if ! _factory_publish_json "$session_file" "$completed_session" "${session_snapshot%.}"; then
+    if ! _factory_publish_json "$session_file" "$completed_session" "${session_snapshot%.}" "$report_digest"; then
         log ERROR "Could not publish the Factory completion session in $run_dir"
         return 1
     fi
