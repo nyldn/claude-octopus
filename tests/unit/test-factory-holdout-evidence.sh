@@ -1989,9 +1989,10 @@ for example_case in example-only example-and-real list-fence ordered-fence neste
     list-thematic-boundary indented-list-underline deep-list-continuation deep-list-outdent \
     code-after-list-blank quoted-list-continuation nested-quote-continuation \
     blank-before-quote-continuation quote-heading-before-continuation quoted-code-before-continuation \
-    quoted-nested-list-continuation quoted-list-code-before-continuation \
+    quoted-nested-list-continuation quoted-list-code-before-continuation quoted-empty-marker \
     outdented-parent-fence autolink-paragraph inline-html-paragraph \
-    ordered-sibling-fence nested-ordered-sibling-fence html-block-before-fence html-comment-before-fence \
+    ordered-sibling-fence nested-ordered-sibling-fence changed-ordered-delimiter changed-unordered-to-ordered \
+    html-block-before-fence html-comment-before-fence \
     html-standalone-opener html-standalone-closer html-standalone-attributes html-tag-in-paragraph \
     html-mismatched-raw-close html-invalid-slash html-self-closing-raw \
     quoted-html-mismatched-raw-close quoted-html-invalid-slash quoted-html-self-closing-raw; do
@@ -2108,6 +2109,8 @@ for example_case in example-only example-and-real list-fence ordered-fence neste
                     printf '%s\n' '- > - Example:' 'lazy continuation' '' '  ~~~text' '  sample payload' ;;
                 quoted-list-code-before-continuation)
                     printf '%s\n' '- > - ```text' '  >   sample payload' 'root paragraph' '' '  ~~~text' '  sample payload' ;;
+                quoted-empty-marker)
+                    printf '%s\n' '- > Example:' '  > *' 'lazy continuation' '' '  ~~~text' '  sample payload' ;;
                 outdented-parent-fence)
                     printf '%s\n' '- Outer' '' '  10000. Inner' '    ~~~text' '  behavior_coverage: 1' \
                         '  constraint_adherence: 1' '  quality: 1' '    ~~~' ;;
@@ -2122,6 +2125,15 @@ for example_case in example-only example-and-real list-fence ordered-fence neste
                 nested-ordered-sibling-fence)
                     printf '%s\n' '- First' '  1) Example' '  2) ~~~text' '     behavior_coverage: 1' \
                         '     constraint_adherence: 1' '     quality: 1' '     ~~~' ;;
+                changed-ordered-delimiter|changed-unordered-to-ordered)
+                    if [[ "$example_case" == changed-ordered-delimiter ]]; then
+                        printf '%s\n' '1. Example'
+                    else
+                        printf '%s\n' '- Example'
+                    fi
+                    printf '%s\n' '2) ~~~text' '   behavior_coverage: 1' \
+                        '   constraint_adherence: 1' '   quality: 1' '   ~~~'
+                    return ;;
                 html-block-before-fence|html-comment-before-fence)
                     if [[ "$example_case" == html-block-before-fence ]]; then
                         printf '%s\n' '<div>' '- Example' ''
@@ -2168,6 +2180,7 @@ for example_case in example-only example-and-real list-fence ordered-fence neste
         result=$(score_satisfaction . 0.90 1 2>errors) || rc=$?
         if [[ "$example_case" == example-only || "$example_case" == root-after-list ||
             "$example_case" == ordered-sibling-fence || "$example_case" == html-standalone-opener ||
+            "$example_case" == changed-ordered-delimiter || "$example_case" == changed-unordered-to-ordered ||
             "$example_case" == thematic-break-unclosed || "$example_case" == list-thematic-boundary ||
             "$example_case" == code-after-list-blank || "$example_case" == blank-before-quote-continuation ||
             "$example_case" == quote-heading-before-continuation || "$example_case" == quoted-code-before-continuation ||

@@ -58,7 +58,7 @@ _factory_scenario_lines() {
             if (same_container && line ~ /^ ? ? ?(-+|=+) *$/) return 0
             return html_end_pattern(line) == ""
         }
-        function quoted_list_prefix(line,    width, marker, padding) {
+        function quoted_list_prefix(line, interrupting,    width, marker, padding) {
             if (thematic_break(line) || !match(line, /^ ? ? ?([-+*]|[0-9]+[.)])( |$)/)) return 0
             width = RLENGTH
             marker = substr(line, 1, width)
@@ -67,6 +67,7 @@ _factory_scenario_lines() {
             if (length(marker) > 10) return 0
             match(substr(line, width + 1), /^ */)
             padding = RLENGTH
+            if (interrupting && length(line) == width + padding) return 0
             return width + (padding < 4 ? padding : 0)
         }
         function quoted_paragraph(line, owner, same_item,    depth, continuing, prefix) {
@@ -97,7 +98,7 @@ _factory_scenario_lines() {
                 return 0
             }
             # Descend through items that start on the same quoted line.
-            while ((prefix = quoted_list_prefix(line)) != 0) {
+            while ((prefix = quoted_list_prefix(line, continuing && in_quoted_paragraph)) != 0) {
                 line = substr(line, prefix + 1)
                 quote_list_indent += prefix
                 continuing = 0
@@ -111,13 +112,14 @@ _factory_scenario_lines() {
             }
             return quote_fence == "" && paragraph_text(line, continuing, continuing)
         }
-        function list_sibling(line, indent,    marker, level) {
+        function at_list_marker_offset(line, indent,    marker, level) {
             if (!match(line, /^ *([-+*]|[0-9]+[.)])( |$)/)) return 0
             marker = substr(line, indent + 1, RLENGTH - indent)
             sub(/ $/, "", marker)
             if (length(marker) > 10) return 0
             for (level = list_depth; level > 0; level--) {
-                if (list_offsets[level] == indent && list_kinds[level] == substr(marker, length(marker))) return 1
+                # A different delimiter begins a new list at the same level.
+                if (list_offsets[level] == indent) return 1
             }
             return 0
         }
@@ -136,12 +138,10 @@ _factory_scenario_lines() {
                 padding = RLENGTH
                 if (indent == paragraph_indent &&
                     (length(line) == padding || marker ~ /^[0-9]/ && marker !~ /^0*1[.)]$/)) break
-                match(marker, /.$/)
                 offset = indent
                 # The marker may be indented relative to its enclosing item.
                 if (width > length(marker) + 1) offset += width - length(marker) - 1
                 list_offsets[list_depth + 1] = offset
-                list_kinds[list_depth + 1] = substr(marker, RSTART)
                 if (length(line) == padding) {
                     # A marker alone permits content only on the next line.
                     list_indents[++list_depth] = indent + width
@@ -198,7 +198,7 @@ _factory_scenario_lines() {
                 list_indent = list_indents[enclosing_depth] + 0
                 content = substr(line, list_indent + 1)
                 if (paragraph_indent > indent && paragraph_text(content, 1, 0) &&
-                    content !~ /^ ? ? ?([-+*]|0*1[.)]) +[^ ]/ && !list_sibling(line, indent)) {
+                    content !~ /^ ? ? ?([-+*]|0*1[.)]) +[^ ]/ && !at_list_marker_offset(line, indent)) {
                     # A lazy continuation keeps its original owner even on outdent.
                     next_paragraph_indent = paragraph_indent
                     next_quoted_paragraph = in_quoted_paragraph
