@@ -515,13 +515,15 @@ factory_run() {
 
     # Allocate an exclusive directory so runs started together keep separate evidence.
     local run_id run_dir timestamp project_dir
-    if ! project_dir=$(pwd -P) ||
+    # Preserve newlines in the physical path for the completion marker.
+    if ! project_dir=$(pwd -P && printf '.') ||
        ! timestamp=$(date +%Y%m%d-%H%M%S) ||
        ! mkdir -p .octo/factory ||
        ! run_dir=$(mktemp -d ".octo/factory/factory-$timestamp.XXXXXXXX"); then
         log ERROR "Could not create Factory run directory under .octo/factory"
         return 1
     fi
+    project_dir=${project_dir%$'\n.'}
     run_id="${run_dir##*/}"
 
     # Assess the saved copy so an edit to the original cannot invalidate admission.
