@@ -48,10 +48,12 @@ _factory_scenario_lines() {
                 return "^$"
             return ""
         }
-        function paragraph_text(line) {
+        function paragraph_text(line, same_container) {
             if (line !~ /^ ? ? ?[^ ]/ || thematic_break(line) ||
-                line ~ /^ ? ? ?(##?#?#?#?#?( |$)|>|[-=]+ *$)/ ||
+                line ~ /^ ? ? ?(##?#?#?#?#?( |$)|>)/ ||
                 fence_marker(line, 0) != "") return 0
+            # A Setext underline can only finish a paragraph in its own container.
+            if (same_container && line ~ /^ ? ? ?(-+|=+) *$/) return 0
             return html_end_pattern(line) == ""
         }
         function list_sibling(line, indent,    marker, level) {
@@ -133,7 +135,7 @@ _factory_scenario_lines() {
             } else if (blank) {
                 if (pending_empty_item) list_depth--
                 pending_empty_item = 0
-            } else if (paragraph_indent > indent && paragraph_text(line) &&
+            } else if (paragraph_indent > indent && paragraph_text(line, 0) &&
                        line !~ /^ ? ? ?([-+*]|0*1[.)]) +[^ ]/ && !list_sibling(line, indent)) {
                 # Plain text may continue a list paragraph without indentation.
                 next_paragraph_indent = paragraph_indent
@@ -151,7 +153,8 @@ _factory_scenario_lines() {
                     html_end = html_end_pattern(content, paragraph_indent != fence_indent || list_depth > enclosing_depth)
                     html_indent = fence_indent
                     if (html_end == "") {
-                        if (paragraph_text(content)) next_paragraph_indent = fence_indent
+                        if (paragraph_text(content, paragraph_indent == fence_indent && list_depth == enclosing_depth))
+                            next_paragraph_indent = fence_indent
                     } else if (tolower(content) ~ html_end) html_end = ""
                 }
             }

@@ -1985,7 +1985,8 @@ for example_case in example-only example-and-real list-fence ordered-fence neste
     nested-thematic-break indented-first-block empty-item empty-item-continuation \
     setext-before-fence paragraph-before-fence padded-setext-before-fence \
     padded-paragraph-before-fence empty-item-after-heading bare-empty-item-continuation \
-    ordered-paragraph ordered-list-interrupt lazy-list-continuation autolink-paragraph inline-html-paragraph \
+    ordered-paragraph ordered-list-interrupt lazy-list-continuation mixed-list-continuation equals-list-continuation \
+    list-thematic-boundary indented-list-underline autolink-paragraph inline-html-paragraph \
     ordered-sibling-fence nested-ordered-sibling-fence html-block-before-fence html-comment-before-fence \
     html-standalone-opener html-standalone-closer html-standalone-attributes html-tag-in-paragraph; do
     test_case "Factory scores only the actual satisfaction dimensions ($example_case)"
@@ -2067,6 +2068,16 @@ for example_case in example-only example-and-real list-fence ordered-fence neste
                     printf '%s\n' 'Example rubric:' '1. Example' '' '   ~~~text' '   sample payload' ;;
                 lazy-list-continuation)
                     printf '%s\n' '- Example:' 'continued paragraph' '' '  ~~~text' '  sample payload' ;;
+                mixed-list-continuation|equals-list-continuation|list-thematic-boundary)
+                    case "$example_case" in
+                        mixed-list-continuation) local_underline='-=' ;;
+                        equals-list-continuation) local_underline='===' ;;
+                        list-thematic-boundary) local_underline='---' ;;
+                    esac
+                    printf '%s\n' '- Example:' "$local_underline" '' '  ~~~text' '  sample payload' ;;
+                indented-list-underline)
+                    printf '%s\n' '- Example:' '  ===' '  *' '    ~~~text' '    sample payload' ''
+                    printf '%s\n' '  behavior_coverage: 0.2' '  constraint_adherence: 0.4' '  quality: 0.6' ;;
                 autolink-paragraph|inline-html-paragraph)
                     local_text='<https://example.com>'
                     if [[ "$example_case" == inline-html-paragraph ]]; then local_text='<em>Example</em>'; fi
@@ -2098,14 +2109,15 @@ for example_case in example-only example-and-real list-fence ordered-fence neste
                     printf '%s\n' 'Example paragraph' '<span>' '- Example' '' '  ~~~text' '  sample payload' ;;
             esac
             [[ "$example_case" == example-only || "$example_case" == thematic-break-unclosed ||
-                "$example_case" == ordered-sibling-fence || "$example_case" == html-standalone-opener ]] ||
+                "$example_case" == ordered-sibling-fence || "$example_case" == html-standalone-opener ||
+                "$example_case" == indented-list-underline ]] ||
                 printf '\n%s\n' 'behavior_coverage: 0.2' 'constraint_adherence: 0.4' 'quality: 0.6'
         }
         rc=0
         result=$(score_satisfaction . 0.90 1 2>errors) || rc=$?
         if [[ "$example_case" == example-only || "$example_case" == root-after-list ||
             "$example_case" == ordered-sibling-fence || "$example_case" == html-standalone-opener ||
-            "$example_case" == thematic-break-unclosed ]]; then
+            "$example_case" == thematic-break-unclosed || "$example_case" == list-thematic-boundary ]]; then
             [[ "$rc" == 1 && -z "$result" && ! -e satisfaction-scores.json ]] &&
                 grep -Fq 'missing, duplicate or invalid dimension scores' errors
         else
