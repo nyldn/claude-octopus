@@ -486,7 +486,10 @@ ${spec_content}
     fi
 
     log INFO "NQS score: $score_summary"
-    printf '%s\n' "$score_summary"
+    printf '%s\n' "$score_summary" || return 1
+    if [[ "${4:-}" == --include-scorecard ]]; then
+        printf '%s\n' "$scorecard"
+    fi
 }
 
 _factory_replace_session() {
@@ -899,6 +902,13 @@ REPORTEOF
         fi
         if [[ ! -f "$score_file" ]] || ! cmp -s -- "$score_file" <(printf '%s' "${score_snapshot%.}"); then
             log ERROR "Cannot publish a Factory report without the validated satisfaction scorecard: $score_file"
+            exit 1
+        fi
+        local quality_file="$run_dir/nqs-scores.json"
+        if [[ $# -ge 17 ]] &&
+           { [[ -z "${17}" || ! -f "$quality_file" ]] ||
+             ! cmp -s -- "$quality_file" <(printf '%s\n' "${17}"); }; then
+            log ERROR "Cannot publish a Factory report without the original specification quality scorecard: $quality_file"
             exit 1
         fi
         # Publish to the exact path, including when a directory occupies it.

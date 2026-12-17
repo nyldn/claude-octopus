@@ -601,13 +601,14 @@ factory_run() {
 
     # ── Phase 1b: NQS Quality Score (E25) ────────────────────────────────
     echo -e "${YELLOW}[1b/7]${NC} Scoring spec quality (NQS)..."
-    local nqs_result nqs_score nqs_verdict
-    if ! nqs_result=$(score_nlspec_quality "$archived_spec" "$run_dir" "$spec_content"); then
+    local nqs_result nqs_summary nqs_score nqs_verdict
+    if ! nqs_result=$(score_nlspec_quality "$archived_spec" "$run_dir" "$spec_content" --include-scorecard); then
         log ERROR "Could not complete Factory specification quality scoring"
         return 1
     fi
-    nqs_score="${nqs_result%%|*}"
-    nqs_verdict="${nqs_result#*|}"
+    nqs_summary="${nqs_result%%$'\n'*}"
+    nqs_score="${nqs_summary%%|*}"
+    nqs_verdict="${nqs_summary#*|}"
 
     if [[ "$nqs_verdict" == "FAIL" ]]; then
         echo -e "${RED}  ✗ NQS Score: ${nqs_score}/100 (minimum 85 required)${NC}"
@@ -832,7 +833,7 @@ Focus on fixing the failing scenarios. Do NOT restart from scratch — improve t
     generate_factory_report "$run_dir" "$satisfaction_target" "$composite" "$verdict" \
         "$holdout_score" "$spec_content" "$holdout_snapshot" "$visible_snapshot" "$scenarios" \
         "$holdout_ratio" "$max_retries" "${holdout_evaluation#*$'\n'}" "${score_result#*$'\n'}" \
-        "$spec_path" "$started_at" "$maturity_json" || {
+        "$spec_path" "$started_at" "$maturity_json" "${nqs_result#*$'\n'}" || {
         log ERROR "Failed to publish the Factory report and completion state in $run_dir"
         return 1
     }
