@@ -2069,7 +2069,7 @@ for example_case in example-only example-and-real list-fence ordered-fence neste
     quoted-ordered-marker-in-paragraph quoted-ordered-sibling-fence \
     outdented-parent-fence autolink-paragraph inline-html-paragraph \
     ordered-sibling-fence nested-ordered-sibling-fence changed-ordered-delimiter changed-unordered-to-ordered \
-    html-block-before-fence html-comment-before-fence \
+    html-block-before-fence html-comment-before-fence html-lowercase-declaration html-uppercase-declaration \
     html-standalone-opener html-standalone-closer html-standalone-attributes html-tag-in-paragraph \
     html-mismatched-raw-close html-invalid-slash html-self-closing-raw \
     quoted-html-mismatched-raw-close quoted-html-invalid-slash quoted-html-self-closing-raw; do
@@ -2223,6 +2223,14 @@ for example_case in example-only example-and-real list-fence ordered-fence neste
                         printf '%s\n' '<!--' '- Example' '-->'
                     fi
                     printf '%s\n' '  ~~~text' 'behavior_coverage: 1' \
+                        'constraint_adherence: 1' 'quality: 1' '  ~~~' ;;
+                html-lowercase-declaration|html-uppercase-declaration)
+                    if [[ "$example_case" == html-lowercase-declaration ]]; then
+                        printf '%s\n' '<!doctype'
+                    else
+                        printf '%s\n' '<!DOCTYPE'
+                    fi
+                    printf '%s\n' '- Example >' '' '  ~~~text' 'behavior_coverage: 1' \
                         'constraint_adherence: 1' 'quality: 1' '  ~~~' ;;
                 html-standalone-opener|html-standalone-closer|html-standalone-attributes)
                     case "$example_case" in

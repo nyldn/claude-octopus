@@ -35,7 +35,7 @@ _factory_scenario_lines() {
             if (line ~ /^<!--/) return "-->"
             if (line ~ /^<[?]/) return "[?]>"
             if (line ~ /^<!\[CDATA\[/) return "\\]\\]>"
-            if (line ~ /^<![A-Z]/) return ">"
+            if (line ~ /^<![A-Za-z]/) return ">"
             if (lower ~ /^<\/?[a-z][a-z0-9]*([ >]|\/>|$)/) {
                 tag = lower
                 sub(/^<\/?/, "", tag)
