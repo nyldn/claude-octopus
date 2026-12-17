@@ -790,6 +790,13 @@ Focus on fixing the failing scenarios. Do NOT restart from scratch — improve t
             unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
             return 1
         fi
+        local score_path="$run_dir/satisfaction-scores.json"
+        if [[ ! -f "$score_path" ]] ||
+           ! cmp -s -- "$score_path" <(printf '%s\n' "${score_result#*$'\n'}"); then
+            log ERROR "Cannot retry Factory with a missing or changed satisfaction scorecard in $run_dir"
+            unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
+            return 1
+        fi
         rm -- "$holdout_path" || {
             log ERROR "Could not retire the previous holdout results in $run_dir"
             unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
@@ -797,7 +804,7 @@ Focus on fixing the failing scenarios. Do NOT restart from scratch — improve t
         }
 
         # Retire the score only after archival succeeds and before remediation changes source.
-        rm -f -- "$run_dir/satisfaction-scores.json" || {
+        rm -- "$score_path" || {
             unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
             return 1
         }
