@@ -26,23 +26,43 @@ _factory_scenario_lines() {
                     line ~ /^ ? ? ?[*] *[*] *[*][* ]*$/ ||
                     line ~ /^ ? ? ?_ *_ *_[ _]*$/)
         }
-        function paragraph_text(line,    html) {
+        function html_end_pattern(line,    tag, lower) {
+            if (!match(line, /^ ? ? ?</)) return ""
+            sub(/^ */, "", line)
+            lower = tolower(line)
+            if (match(lower, /^<(script|pre|style|textarea)([ >]|$)/)) {
+                tag = substr(lower, 2, RLENGTH - 1)
+                sub(/[ >]$/, "", tag)
+                return "</" tag ">"
+            }
+            if (line ~ /^<!--/) return "-->"
+            if (line ~ /^<[?]/) return "[?]>"
+            if (line ~ /^<!\[CDATA\[/) return "\\]\\]>"
+            if (line ~ /^<![A-Z]/) return ">"
+            if (lower ~ /^<\/?[a-z][a-z0-9]*([ >\/]|$)/) {
+                sub(/^<\/?/, "", lower)
+                sub(/[ >\/].*$/, "", lower)
+                if (index(html_block_tags, " " lower " ")) return "^$"
+            }
+            return ""
+        }
+        function paragraph_text(line) {
             if (line !~ /^ ? ? ?[^ ]/ || thematic_break(line) ||
                 line ~ /^ ? ? ?(##?#?#?#?#?( |$)|>|[-=]+ *$)/ ||
                 fence_marker(line, 0) != "") return 0
-            html = tolower(line)
-            sub(/^ */, "", html)
-            # Inline tags and autolinks can start a paragraph. These block
-            # forms can interrupt one.
-            if (html ~ /^<[!?]/) return 0
-            if (html ~ /^<\/?[a-z][a-z0-9]*([ >\/]|$)/) {
-                sub(/^<\/?/, "", html)
-                sub(/[ >\/].*$/, "", html)
-                if (index(html_block_tags, " " html " ")) return 0
-            }
-            return 1
+            return html_end_pattern(line) == ""
         }
-        function open_list_items(line, indent,    marker, width, padding) {
+        function list_sibling(line, indent,    marker, level) {
+            if (!match(line, /^ *([-+*]|[0-9]+[.)])( |$)/)) return 0
+            marker = substr(line, indent + 1, RLENGTH - indent)
+            sub(/ $/, "", marker)
+            if (length(marker) > 10) return 0
+            for (level = list_depth; level > 0; level--) {
+                if (list_offsets[level] == indent && list_kinds[level] == substr(marker, length(marker))) return 1
+            }
+            return 0
+        }
+        function open_list_items(line, indent,    marker, width, padding, offset) {
             # A thematic break takes precedence over a new list item.
             pending_empty_item = 0
             while (!thematic_break(line) && match(line, /^ ? ? ?([-+*]|[0-9]+[.)])( |$)/)) {
@@ -57,6 +77,12 @@ _factory_scenario_lines() {
                 padding = RLENGTH
                 if (indent == paragraph_indent &&
                     (length(line) == padding || marker ~ /^[0-9]/ && marker !~ /^0*1[.)]$/)) break
+                match(marker, /.$/)
+                offset = indent
+                # The marker may be indented relative to its enclosing item.
+                if (width > length(marker) + 1) offset += width - length(marker) - 1
+                list_offsets[list_depth + 1] = offset
+                list_kinds[list_depth + 1] = substr(marker, RSTART)
                 if (length(line) == padding) {
                     # A marker alone permits content only on the next line.
                     list_indents[++list_depth] = indent + width
@@ -89,15 +115,18 @@ _factory_scenario_lines() {
             blank = (line ~ /^[[:space:]]*$/)
             next_paragraph_indent = -1
             if (fence != "" && !blank && indent < fence_indent) fence = ""
+            if (html_end != "" && (!blank && indent < html_indent || blank && html_end == "^$")) html_end = ""
             example = 0
             if (fence != "") {
                 if (index(fence_marker(substr(line, fence_indent + 1), 1), fence) == 1) fence = ""
                 example = 1
+            } else if (html_end != "") {
+                if (tolower(line) ~ html_end) html_end = ""
             } else if (blank) {
                 if (pending_empty_item) list_depth--
                 pending_empty_item = 0
             } else if (paragraph_indent > indent && paragraph_text(line) &&
-                       line !~ /^ ? ? ?([-+*]|0*1[.)]) +[^ ]/) {
+                       line !~ /^ ? ? ?([-+*]|0*1[.)]) +[^ ]/ && !list_sibling(line, indent)) {
                 # Plain text may continue a list paragraph without indentation.
                 next_paragraph_indent = paragraph_indent
             } else {
@@ -109,8 +138,13 @@ _factory_scenario_lines() {
                 content = substr(line, fence_indent + 1)
                 fence = fence_marker(content, 0)
                 example = (fence != "")
-                if (!example && !pending_empty_item && paragraph_text(content))
-                    next_paragraph_indent = fence_indent
+                if (!example && !pending_empty_item) {
+                    html_end = html_end_pattern(content)
+                    html_indent = fence_indent
+                    if (html_end == "") {
+                        if (paragraph_text(content)) next_paragraph_indent = fence_indent
+                    } else if (tolower(content) ~ html_end) html_end = ""
+                }
             }
             paragraph_indent = next_paragraph_indent
             if (mode == "tag") {
