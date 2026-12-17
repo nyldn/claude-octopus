@@ -26,6 +26,22 @@ _factory_scenario_lines() {
                     line ~ /^ ? ? ?[*] *[*] *[*][* ]*$/ ||
                     line ~ /^ ? ? ?_ *_ *_[ _]*$/)
         }
+        function paragraph_text(line,    html) {
+            if (line !~ /^ ? ? ?[^ ]/ || thematic_break(line) ||
+                line ~ /^ ? ? ?(##?#?#?#?#?( |$)|>|[-=]+ *$)/ ||
+                fence_marker(line, 0) != "") return 0
+            html = tolower(line)
+            sub(/^ */, "", html)
+            # Inline tags and autolinks can start a paragraph. These block
+            # forms can interrupt one.
+            if (html ~ /^<[!?]/) return 0
+            if (html ~ /^<\/?[a-z][a-z0-9]*([ >\/]|$)/) {
+                sub(/^<\/?/, "", html)
+                sub(/[ >\/].*$/, "", html)
+                if (index(html_block_tags, " " html " ")) return 0
+            }
+            return 1
+        }
         function open_list_items(line, indent,    marker, width, padding) {
             # A thematic break takes precedence over a new list item.
             pending_empty_item = 0
@@ -39,9 +55,9 @@ _factory_scenario_lines() {
                 line = substr(line, width + 1)
                 match(line, /^ */)
                 padding = RLENGTH
+                if (indent == paragraph_indent &&
+                    (length(line) == padding || marker ~ /^[0-9]/ && marker !~ /^0*1[.)]$/)) break
                 if (length(line) == padding) {
-                    # An empty marker cannot interrupt a paragraph in this container.
-                    if (indent == paragraph_indent) break
                     # A marker alone permits content only on the next line.
                     list_indents[++list_depth] = indent + width
                     pending_empty_item = 1
@@ -57,7 +73,13 @@ _factory_scenario_lines() {
             }
             return indent + 0
         }
-        BEGIN { paragraph_indent = -1 }
+        BEGIN {
+            paragraph_indent = -1
+            html_block_tags = " address article aside base basefont blockquote body caption center col colgroup dd details dialog dir div dl dt"
+            html_block_tags = html_block_tags " fieldset figcaption figure footer form frame frameset h1 h2 h3 h4 h5 h6 head header hr html iframe"
+            html_block_tags = html_block_tags " legend li link main menu menuitem nav noframes ol optgroup option p param pre script search section"
+            html_block_tags = html_block_tags " style summary table tbody td textarea tfoot th thead title tr track ul "
+        }
         {
             # Only the fence parser sees expanded tabs. Emit the original line.
             line = expand_tabs($0)
@@ -74,6 +96,10 @@ _factory_scenario_lines() {
             } else if (blank) {
                 if (pending_empty_item) list_depth--
                 pending_empty_item = 0
+            } else if (paragraph_indent > indent && paragraph_text(line) &&
+                       line !~ /^ ? ? ?([-+*]|0*1[.)]) +[^ ]/) {
+                # Plain text may continue a list paragraph without indentation.
+                next_paragraph_indent = paragraph_indent
             } else {
                 # A blank line can separate blocks within the same list item.
                 # On an outdent, keep any enclosing items that still match.
@@ -83,8 +109,7 @@ _factory_scenario_lines() {
                 content = substr(line, fence_indent + 1)
                 fence = fence_marker(content, 0)
                 example = (fence != "")
-                if (!example && !pending_empty_item && !thematic_break(content) &&
-                    content ~ /^ ? ? ?[^ ]/ && content !~ /^ ? ? ?(##?#?#?#?#?( |$)|[<>]|[-=]+ *$)/)
+                if (!example && !pending_empty_item && paragraph_text(content))
                     next_paragraph_indent = fence_indent
             }
             paragraph_indent = next_paragraph_indent

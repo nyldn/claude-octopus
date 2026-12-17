@@ -1942,7 +1942,8 @@ for example_case in example-only example-and-real list-fence ordered-fence neste
     tab-body tab-marker tab-nested thematic-break thematic-break-unclosed \
     nested-thematic-break indented-first-block empty-item empty-item-continuation \
     setext-before-fence paragraph-before-fence padded-setext-before-fence \
-    padded-paragraph-before-fence empty-item-after-heading bare-empty-item-continuation; do
+    padded-paragraph-before-fence empty-item-after-heading bare-empty-item-continuation \
+    ordered-paragraph ordered-list-interrupt lazy-list-continuation autolink-paragraph inline-html-paragraph; do
     test_case "Factory scores only the actual satisfaction dimensions ($example_case)"
     if (
         case_dir="$TEST_TMP_DIR/satisfaction-$example_case"
@@ -2015,6 +2016,18 @@ for example_case in example-only example-and-real list-fence ordered-fence neste
                         'constraint_adherence: 1' 'quality: 1' '  ~~~' ;;
                 empty-item-after-heading)
                     printf '%s\n' '## Example' '- ' '  ~~~text' '  sample payload' ;;
+                ordered-paragraph)
+                    printf '%s\n' 'Example rubric:' '2. Example' '' '   ~~~text' 'behavior_coverage: 1' \
+                        'constraint_adherence: 1' 'quality: 1' '   ~~~' ;;
+                ordered-list-interrupt)
+                    printf '%s\n' 'Example rubric:' '1. Example' '' '   ~~~text' '   sample payload' ;;
+                lazy-list-continuation)
+                    printf '%s\n' '- Example:' 'continued paragraph' '' '  ~~~text' '  sample payload' ;;
+                autolink-paragraph|inline-html-paragraph)
+                    local_text='<https://example.com>'
+                    if [[ "$example_case" == inline-html-paragraph ]]; then local_text='<em>Example</em>'; fi
+                    printf '%s\n' "$local_text" '*' '  ~~~text' 'behavior_coverage: 1' \
+                        'constraint_adherence: 1' 'quality: 1' '  ~~~' ;;
             esac
             [[ "$example_case" == example-only || "$example_case" == thematic-break-unclosed ]] ||
                 printf '\n%s\n' 'behavior_coverage: 0.2' 'constraint_adherence: 0.4' 'quality: 0.6'
