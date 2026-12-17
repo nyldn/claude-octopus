@@ -897,6 +897,7 @@ done
 
 for consumer_case in report-spec-removed-during-staging report-spec-changed-during-staging report-archive-removed report-archive-changed report-archive-extra-newline report-archive-removed-during-staging report-evaluation-removed report-evaluation-changed report-evaluation-changed-during-staging report-evaluation-retry integer-zero markdown-zero verdict-zero negated-verdict ambiguous-verdict mixed-negated mixed-ambiguous contradictory-score scored-incomplete-verdict incomplete-verdict duplicate-verdict wrong-verdict complete-verdict rounded-verdict precise-verdict out-of-range-verdict duplicate-score malformed-first-score signed-zero retry-score score-write-failure report-write-failure report-state-failure report-session-missing report-session-empty \
                      report-session-mismatched report-session-target report-session-ratio report-session-missing-ratio report-session-retries report-session-spec-path report-session-missing-spec-path report-session-start-time \
+                     report-session-maturity-changed report-session-maturity-missing \
                      report-session-directory-before-publish report-score-replaced report-verdict-replaced report-holdout-replaced report-behavior-replaced report-breakdown-replaced \
                      report-score-removed-during-staging report-score-changed-during-staging \
                      report-scenarios-removed report-scenarios-changed report-precise-holdout report-success \
@@ -911,17 +912,22 @@ for consumer_case in report-spec-removed-during-staging report-spec-changed-duri
         printf '# Fixture spec\n' > spec.md
         _BOX_TOP='' _BOX_MID='' _BOX_BOT='' MAGENTA='' CYAN=''
         OCTOPUS_FACTORY_HOLDOUT_RATIO=0.20 OCTOPUS_FACTORY_MAX_RETRIES=1
-        assess_spec_maturity() { echo 'Mature|6|{}'; }
-        if [[ "$consumer_case" == report-session-start-time || "$consumer_case" == report-success ]]; then
+        if [[ "$consumer_case" == report-session-maturity-* || "$consumer_case" == report-success ]]; then
+            printf '## Purpose\nRecord events.\n## Behaviors\nWrite one event per request.\n' > spec.md
+        else
+            assess_spec_maturity() { echo 'Mature|6|{}'; }
+        fi
+        if [[ "$consumer_case" == report-session-start-time || "$consumer_case" == report-success ||
+            "$consumer_case" == report-session-maturity-* ]]; then
             OCTOPUS_FACTORY_SATISFACTION_TARGET=0.85
         else
             parse_factory_spec() {
                 if [[ "$consumer_case" == report-* ]]; then
                     jq -n --arg run_id "${2##*/}" --arg spec_path "$1" --arg ratio "$4" --arg retries "$5" \
-                        --arg started_at "${7:-2026-01-01T00:00:00Z}" \
+                        --arg started_at "${7:-2026-01-01T00:00:00Z}" --argjson maturity "$3" \
                         '{$run_id, $spec_path, satisfaction_target:0.85, holdout_ratio:($ratio|tonumber),
                           max_retries:($retries|tonumber), status:"initialized",
-                          $started_at}' > "$2/session.json"
+                          $started_at, $maturity}' > "$2/session.json"
                 fi
                 if [[ "$consumer_case" == rounded-verdict ]]; then
                     echo 1
@@ -949,6 +955,15 @@ for consumer_case in report-spec-removed-during-staging report-spec-changed-duri
                 report-session-mismatched)
                     printf '%s\n' '{"run_id":"another-run","status":"initialized","started_at":"2026-01-01T00:00:00Z"}' \
                         > "$run_dir/session.json"
+                    ;;
+                report-session-maturity-changed|report-session-maturity-missing)
+                    local change='del(.maturity)'
+                    if [[ "$consumer_case" == report-session-maturity-changed ]]; then
+                        change='.maturity.level = "Mature"'
+                    fi
+                    jq -e '.maturity.level == "Draft" and .maturity.sections == 2' "$run_dir/session.json" >/dev/null &&
+                        jq "$change" "$run_dir/session.json" > adjusted-session.json &&
+                        cp adjusted-session.json "$run_dir/session.json"
                     ;;
                 report-session-target|report-session-ratio|report-session-missing-ratio|report-session-retries|report-session-spec-path|report-session-missing-spec-path|report-session-start-time)
                     local change
@@ -1160,7 +1175,8 @@ for consumer_case in report-spec-removed-during-staging report-spec-changed-duri
                -z ${OCTOPUS_SKIP_PHASE_COST_PROMPT+x} ]] || exit 1
             if [[ "$consumer_case" == report-success ]]; then
                 [[ "$rc" == 0 && -f "$run_dir/factory-report.md" ]] &&
-                    jq -e '.status == "completed" and .verdict == "PASS" and .composite_score == 1' "$run_dir/session.json" >/dev/null &&
+                    jq -e '.status == "completed" and .verdict == "PASS" and .composite_score == 1
+                        and .maturity.level == "Draft" and .maturity.sections == 2' "$run_dir/session.json" >/dev/null &&
                     grep -Eq '^\*\*Requested holdout ratio:\*\* 0\.20?$' "$run_dir/factory-report.md" &&
                     grep -Fq 'FACTORY COMPLETE' output
             elif [[ "$consumer_case" == report-visible-* ]]; then
@@ -1274,6 +1290,11 @@ for consumer_case in report-spec-removed-during-staging report-spec-changed-duri
                     report-session-empty) [[ -f "$run_dir/session.json" && ! -s "$run_dir/session.json" ]] ;;
                     report-session-mismatched)
                         jq -e '.run_id == "another-run" and .status == "initialized"' "$run_dir/session.json" >/dev/null
+                        ;;
+                    report-session-maturity-*)
+                        grep -Fq 'Cannot publish a Factory report without valid session metadata' output &&
+                            cmp -s adjusted-session.json "$run_dir/session.json" &&
+                            [[ -s "$run_dir/holdout-results.md" && -s "$run_dir/satisfaction-scores.json" ]]
                         ;;
                     report-session-target|report-session-ratio|report-session-missing-ratio|report-session-retries|report-session-spec-path|report-session-missing-spec-path|report-session-start-time)
                         grep -Fq 'Cannot publish a Factory report without valid session metadata' output &&
