@@ -896,7 +896,7 @@ for report_state in fresh existing; do
 done
 
 for consumer_case in report-spec-removed-during-staging report-spec-changed-during-staging report-archive-removed report-archive-changed report-archive-extra-newline report-archive-removed-during-staging report-evaluation-removed report-evaluation-changed report-evaluation-changed-during-staging report-evaluation-retry integer-zero markdown-zero verdict-zero negated-verdict ambiguous-verdict mixed-negated mixed-ambiguous contradictory-score scored-incomplete-verdict incomplete-verdict duplicate-verdict wrong-verdict complete-verdict rounded-verdict precise-verdict out-of-range-verdict duplicate-score malformed-first-score signed-zero retry-score score-write-failure report-write-failure report-state-failure report-session-missing report-session-empty \
-                     report-session-mismatched report-session-target report-session-ratio report-session-missing-ratio report-session-retries \
+                     report-session-mismatched report-session-target report-session-ratio report-session-missing-ratio report-session-retries report-session-spec-path report-session-missing-spec-path \
                      report-session-directory-before-publish report-score-replaced report-verdict-replaced report-holdout-replaced report-behavior-replaced report-breakdown-replaced \
                      report-score-removed-during-staging report-score-changed-during-staging \
                      report-scenarios-removed report-scenarios-changed report-precise-holdout report-success \
@@ -914,8 +914,8 @@ for consumer_case in report-spec-removed-during-staging report-spec-changed-duri
         assess_spec_maturity() { echo 'Mature|6|{}'; }
         parse_factory_spec() {
             if [[ "$consumer_case" == report-* ]]; then
-                jq -n --arg run_id "${2##*/}" --arg ratio "$4" --arg retries "$5" \
-                    '{$run_id, satisfaction_target:0.85, holdout_ratio:($ratio|tonumber),
+                jq -n --arg run_id "${2##*/}" --arg spec_path "$1" --arg ratio "$4" --arg retries "$5" \
+                    '{$run_id, $spec_path, satisfaction_target:0.85, holdout_ratio:($ratio|tonumber),
                       max_retries:($retries|tonumber), status:"initialized",
                       started_at:"2026-01-01T00:00:00Z"}' > "$2/session.json"
             fi
@@ -945,13 +945,15 @@ for consumer_case in report-spec-removed-during-staging report-spec-changed-duri
                     printf '%s\n' '{"run_id":"another-run","status":"initialized","started_at":"2026-01-01T00:00:00Z"}' \
                         > "$run_dir/session.json"
                     ;;
-                report-session-target|report-session-ratio|report-session-missing-ratio|report-session-retries)
+                report-session-target|report-session-ratio|report-session-missing-ratio|report-session-retries|report-session-spec-path|report-session-missing-spec-path)
                     local change
                     case "$consumer_case" in
                         report-session-target) change='.satisfaction_target = 0.95' ;;
                         report-session-ratio) change='.holdout_ratio = 0.90' ;;
                         report-session-missing-ratio) change='del(.holdout_ratio)' ;;
                         report-session-retries) change='.max_retries = 2' ;;
+                        report-session-spec-path) change='.spec_path = "different.md"' ;;
+                        report-session-missing-spec-path) change='del(.spec_path)' ;;
                     esac
                     jq "$change" "$run_dir/session.json" > adjusted-session.json &&
                         cp adjusted-session.json "$run_dir/session.json"
@@ -1267,7 +1269,7 @@ for consumer_case in report-spec-removed-during-staging report-spec-changed-duri
                     report-session-mismatched)
                         jq -e '.run_id == "another-run" and .status == "initialized"' "$run_dir/session.json" >/dev/null
                         ;;
-                    report-session-target|report-session-ratio|report-session-missing-ratio|report-session-retries)
+                    report-session-target|report-session-ratio|report-session-missing-ratio|report-session-retries|report-session-spec-path|report-session-missing-spec-path)
                         grep -Fq 'Cannot publish a Factory report without valid session metadata' output &&
                             cmp -s adjusted-session.json "$run_dir/session.json" &&
                             [[ -s "$run_dir/holdout-results.md" ]]
