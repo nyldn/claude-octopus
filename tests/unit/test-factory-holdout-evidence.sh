@@ -372,6 +372,32 @@ if (
         [[ "$(run_holdout_tests "$case_dir" "$holdout")" == 1 ]]
 ); then test_pass; else test_fail 'the open primary fence absorbed independent supplemental scenarios'; fi
 
+for html_opener in '<pre>' '<!--' '<!doctype' '<![CDATA[' '<?example'; do
+    test_case "Factory separates a supplemental scenario reply after $html_opener"
+    if (
+        case_dir=$(mktemp -d "$TEST_TMP_DIR/scenario-html-boundary.XXXXXX") || exit 1
+        printf '## Purpose\nCheck both generator replies.\n' > "$case_dir/spec.md" || exit 1
+        run_agent_sync() {
+            case "$1:$4" in
+                codex:qa-engineer)
+                    printf '%s\n' '### Scenario 8: primary' 'Check the primary case.' "$html_opener" 'HTML payload'
+                    ;;
+                agy:qa-engineer)
+                    printf '%s\n' '### Scenario 7: supplemental' 'Keep this example verbatim:' \
+                        '```markdown' '### Scenario 99: literal example' '```' \
+                        '### Scenario 11: final' 'Check the final case.'
+                    ;;
+                *) return 1 ;;
+            esac
+        }
+        generated=$(generate_factory_scenarios "$case_dir/spec.md" "$case_dir") || exit 1
+        split_holdout_scenarios "$case_dir/scenarios-all.md" "$case_dir" 0.34 "$generated" \
+            visible holdout counts || exit 1
+        [[ "$counts" == '3 2 1' && "$holdout" == *'### Scenario 2: supplemental'* &&
+           "$holdout" == *'### Scenario 99: literal example'* && "$visible" == *'### Scenario 3: final'* ]]
+    ); then test_pass; else test_fail 'the open primary HTML block changed supplemental scenario boundaries'; fi
+done
+
 for previous_scenarios in absent existing; do
     test_case "Factory scenario generation preserves $previous_scenarios evidence after a short write"
     if (

@@ -26,15 +26,18 @@ _factory_scenario_lines() {
                     line ~ /^ ? ? ?[*] *[*] *[*][* ]*$/ ||
                     line ~ /^ ? ? ?_ *_ *_[ _]*$/)
         }
-        function html_end_pattern(line, allow_standalone,    tag, lower) {
+        function html_terminator(line, allow_standalone,    tag, lower) {
             if (!match(line, /^ ? ? ?</)) return ""
             sub(/^ */, "", line)
             lower = tolower(line)
-            if (lower ~ /^<(script|pre|style|textarea)([ >]|$)/)
-                return "</(script|pre|style|textarea)>"
+            if (match(lower, /^<(script|pre|style|textarea)([ >]|$)/)) {
+                tag = substr(lower, 2, RLENGTH - 1)
+                sub(/[ >]$/, "", tag)
+                return "</" tag ">"
+            }
             if (line ~ /^<!--/) return "-->"
-            if (line ~ /^<[?]/) return "[?]>"
-            if (line ~ /^<!\[CDATA\[/) return "\\]\\]>"
+            if (line ~ /^<[?]/) return "?>"
+            if (line ~ /^<!\[CDATA\[/) return "]]>"
             if (line ~ /^<![A-Za-z]/) return ">"
             if (lower ~ /^<\/?[a-z][a-z0-9]*([ >]|\/>|$)/) {
                 tag = lower
@@ -48,6 +51,11 @@ _factory_scenario_lines() {
                 return "^$"
             return ""
         }
+        function html_ended(line, terminator) {
+            if (terminator == "^$") return line == ""
+            if (terminator ~ /^<\//) return tolower(line) ~ /<\/(script|pre|style|textarea)>/
+            return index(line, terminator) != 0
+        }
         function paragraph_text(line, continuing, same_container) {
             # Indented code cannot interrupt an open paragraph.
             if (line ~ /^    /) return continuing
@@ -56,7 +64,7 @@ _factory_scenario_lines() {
                 fence_marker(line, 0) != "") return 0
             # A Setext underline can only finish a paragraph in its own container.
             if (same_container && line ~ /^ ? ? ?(-+|=+) *$/) return 0
-            return html_end_pattern(line) == ""
+            return html_terminator(line) == ""
         }
         function quoted_list_prefix(line, interrupting,    width, marker, padding) {
             if (thematic_break(line) || !match(line, /^ ? ? ?([-+*]|[0-9]+[.)])( |$)/)) return 0
@@ -96,7 +104,7 @@ _factory_scenario_lines() {
                 return 0
             }
             if (quote_html_end != "") {
-                if (tolower(line) ~ quote_html_end) quote_html_end = ""
+                if (html_ended(line, quote_html_end)) quote_html_end = ""
                 return 0
             }
             # Descend through items that start on the same quoted line.
@@ -107,9 +115,9 @@ _factory_scenario_lines() {
             }
             quote_fence = fence_marker(line, 0)
             continuing = continuing && in_quoted_paragraph
-            quote_html_end = html_end_pattern(line, !continuing)
+            quote_html_end = html_terminator(line, !continuing)
             if (quote_html_end != "") {
-                if (tolower(line) ~ quote_html_end) quote_html_end = ""
+                if (html_ended(line, quote_html_end)) quote_html_end = ""
                 return 0
             }
             return quote_fence == "" && paragraph_text(line, continuing, continuing)
@@ -189,7 +197,7 @@ _factory_scenario_lines() {
                 if (index(fence_marker(substr(line, fence_indent + 1), 1), fence) == 1) fence = ""
                 example = 1
             } else if (html_end != "") {
-                if (tolower(line) ~ html_end) html_end = ""
+                if (html_ended(line, html_end)) html_end = ""
             } else if (blank) {
                 if (pending_empty_item) list_depth--
                 pending_empty_item = 0
@@ -214,7 +222,7 @@ _factory_scenario_lines() {
                     if (!example && !pending_empty_item) {
                         same_item = (paragraph_indent == fence_indent && list_depth == enclosing_depth)
                         same_paragraph = same_item && !in_quoted_paragraph
-                        html_end = html_end_pattern(content, !same_paragraph)
+                        html_end = html_terminator(content, !same_paragraph)
                         html_indent = fence_indent
                         if (html_end == "") {
                             if (list_depth && quoted_paragraph(content, fence_indent, list_depth == enclosing_depth)) {
@@ -226,7 +234,7 @@ _factory_scenario_lines() {
                                 next_paragraph_indent = fence_indent
                         } else {
                             quote_depth = 0
-                            if (tolower(content) ~ html_end) html_end = ""
+                            if (html_ended(content, html_end)) html_end = ""
                         }
                     }
                     if (example || pending_empty_item || !list_depth) quote_depth = 0
@@ -245,6 +253,10 @@ _factory_scenario_lines() {
             }
         }
         END {
-            if (mode == "close" && fence != "") printf "%*s%s\n", fence_indent, "", fence
+            if (mode == "close") {
+                if (fence != "") printf "%*s%s\n", fence_indent, "", fence
+                # A blank separator closes the other HTML block types.
+                if (html_end != "" && html_end != "^$") printf "%*s%s\n", html_indent, "", html_end
+            }
         }'
 }
