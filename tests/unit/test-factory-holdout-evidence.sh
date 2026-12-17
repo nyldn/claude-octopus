@@ -699,8 +699,9 @@ for pipeline_case in single unstructured malformed-heading shallow-heading-no-id
             run_holdout_tests() {
                 if [[ "$pipeline_case" == retry-failure && ! -e first-holdout ]]; then
                     touch first-holdout
+                    [[ "${4:-}" == --include-reply ]] || return 1
                     printf 'Score: 0.00\n' > "$1/holdout-results.md" || return 1
-                    echo 0.00
+                    printf '0.00\nScore: 0.00\n'
                     return 0
                 fi
                 return 42
@@ -1446,7 +1447,7 @@ for changed_attempt in initial retry binary; do
     ); then test_pass; else test_fail 'Factory evaluated a replacement for its original holdout split'; fi
 done
 
-for production_case in dual-provider long-holdout score-only-multi-holdout oversize failed-primary failed-supplement failed-both failed-all whitespace-all scoring-failed scoring-empty scoring-whitespace scoring-malformed scoring-range scoring-negative scoring-duplicate scoring-bare-behavior scoring-bare-constraint scoring-bare-quality scoring-retry-malformed scoring-asterisk scoring-markdown scoring-fallback holdout-retry-failed holdout-retry-success holdout-retry-missing holdout-retry-blank holdout-retry-nonfile holdout-retry-archive-exists holdout-retry-archive-publish-fails holdout-retry-archive-late-file holdout-retry-archive-late-directory; do
+for production_case in dual-provider long-holdout score-only-multi-holdout oversize failed-primary failed-supplement failed-both failed-all whitespace-all scoring-failed scoring-empty scoring-whitespace scoring-malformed scoring-range scoring-negative scoring-duplicate scoring-bare-behavior scoring-bare-constraint scoring-bare-quality scoring-retry-malformed scoring-asterisk scoring-markdown scoring-fallback holdout-retry-failed holdout-retry-success holdout-retry-missing holdout-retry-blank holdout-retry-nonfile holdout-retry-replaced holdout-retry-extra-newline holdout-retry-archive-exists holdout-retry-archive-publish-fails holdout-retry-archive-late-file holdout-retry-archive-late-directory; do
     test_case "production generator and evaluator preserve $production_case evidence"
     if (
         source "$PROJECT_ROOT/scripts/lib/factory-spec.sh"
@@ -1518,7 +1519,7 @@ for production_case in dual-provider long-holdout score-only-multi-holdout overs
                     fi
                     return 0
                     ;;
-                holdout-retry-missing|holdout-retry-blank|holdout-retry-nonfile)
+                holdout-retry-missing|holdout-retry-blank|holdout-retry-nonfile|holdout-retry-replaced|holdout-retry-extra-newline)
                     if [[ $(wc -l < implementation-calls) -eq 1 ]]; then
                         local run_dirs=(.octo/factory/factory-*)
                         local holdout_file="${run_dirs[0]}/holdout-results.md"
@@ -1527,6 +1528,12 @@ for production_case in dual-provider long-holdout score-only-multi-holdout overs
                             holdout-retry-blank) printf ' \n\t\n' > "$holdout_file" || return 42 ;;
                             holdout-retry-nonfile)
                                 rm -- "$holdout_file" && mkdir -- "$holdout_file" || return 42
+                                ;;
+                            holdout-retry-replaced)
+                                printf '%s\n' 'Replacement evaluation' > "$holdout_file" || return 42
+                                ;;
+                            holdout-retry-extra-newline)
+                                printf '\n' >> "$holdout_file" || return 42
                                 ;;
                         esac
                     fi
@@ -1611,6 +1618,20 @@ PYGENERATE
                 exit $?
                 ;;
         esac
+        if [[ "$production_case" == holdout-retry-replaced || "$production_case" == holdout-retry-extra-newline ]]; then
+            run_dirs=(.octo/factory/factory-*)
+            run_dir=${run_dirs[0]}
+            [[ "$rc" == 1 && $(wc -l < implementation-calls) -eq 1 &&
+                ! -e retry-prompt && ! -e reported && ! -e "$run_dir/holdout-results-before-retry-1.md" ]] || exit 1
+            grep -Fq 'Cannot retry Factory with changed holdout results' output || exit 1
+            jq -e '.verdict == "FAIL"' "$run_dir/satisfaction-scores.json" >/dev/null || exit 1
+            if [[ "$production_case" == holdout-retry-replaced ]]; then
+                cmp -s "$run_dir/holdout-results.md" <(printf '%s\n' 'Replacement evaluation')
+            else
+                cmp -s "$run_dir/holdout-results.md" <(cat first-holdout-reply && printf '\n')
+            fi
+            exit $?
+        fi
         if [[ "$production_case" == holdout-retry-archive-* ]]; then
             run_dirs=(.octo/factory/factory-*)
             run_dir=${run_dirs[0]}
