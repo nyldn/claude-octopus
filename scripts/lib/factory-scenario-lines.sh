@@ -40,6 +40,8 @@ _factory_scenario_lines() {
                 match(line, /^ */)
                 padding = RLENGTH
                 if (length(line) == padding) {
+                    # An empty marker cannot interrupt a paragraph in this container.
+                    if (indent == paragraph_indent) break
                     # A marker alone permits content only on the next line.
                     list_indents[++list_depth] = indent + width
                     pending_empty_item = 1
@@ -55,6 +57,7 @@ _factory_scenario_lines() {
             }
             return indent + 0
         }
+        BEGIN { paragraph_indent = -1 }
         {
             # Only the fence parser sees expanded tabs. Emit the original line.
             line = expand_tabs($0)
@@ -62,6 +65,7 @@ _factory_scenario_lines() {
             match(line, /^ */)
             indent = RLENGTH
             blank = (line ~ /^[[:space:]]*$/)
+            next_paragraph_indent = -1
             if (fence != "" && !blank && indent < fence_indent) fence = ""
             example = 0
             if (fence != "") {
@@ -76,9 +80,14 @@ _factory_scenario_lines() {
                 while (list_depth > 0 && indent < list_indents[list_depth]) list_depth--
                 list_indent = list_indents[list_depth] + 0
                 fence_indent = open_list_items(substr(line, list_indent + 1), list_indent)
-                fence = fence_marker(substr(line, fence_indent + 1), 0)
+                content = substr(line, fence_indent + 1)
+                fence = fence_marker(content, 0)
                 example = (fence != "")
+                if (!example && !pending_empty_item && !thematic_break(content) &&
+                    content ~ /^ ? ? ?[^ ]/ && content !~ /^ ? ? ?(##?#?#?#?#?( |$)|[<>]|[-=]+ *$)/)
+                    next_paragraph_indent = fence_indent
             }
+            paragraph_indent = next_paragraph_indent
             if (mode == "tag") {
                 printf "%d\t%s\n", example, $0
             } else if (mode == "headings") {
