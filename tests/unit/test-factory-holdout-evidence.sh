@@ -1992,7 +1992,9 @@ for example_case in example-only example-and-real list-fence ordered-fence neste
     quoted-nested-list-continuation quoted-list-code-before-continuation \
     outdented-parent-fence autolink-paragraph inline-html-paragraph \
     ordered-sibling-fence nested-ordered-sibling-fence html-block-before-fence html-comment-before-fence \
-    html-standalone-opener html-standalone-closer html-standalone-attributes html-tag-in-paragraph; do
+    html-standalone-opener html-standalone-closer html-standalone-attributes html-tag-in-paragraph \
+    html-mismatched-raw-close html-invalid-slash html-self-closing-raw \
+    quoted-html-mismatched-raw-close quoted-html-invalid-slash quoted-html-self-closing-raw; do
     test_case "Factory scores only the actual satisfaction dimensions ($example_case)"
     if (
         case_dir="$TEST_TMP_DIR/satisfaction-$example_case"
@@ -2138,6 +2140,24 @@ for example_case in example-only example-and-real list-fence ordered-fence neste
                         'constraint_adherence: 1' 'quality: 1' '  ~~~' ;;
                 html-tag-in-paragraph)
                     printf '%s\n' 'Example paragraph' '<span>' '- Example' '' '  ~~~text' '  sample payload' ;;
+                html-mismatched-raw-close|html-invalid-slash|html-self-closing-raw)
+                    case "$example_case" in
+                        html-mismatched-raw-close) printf '%s\n' '<pre>' '</ScRiPt>' ;;
+                        html-invalid-slash) printf '%s\n' '<div/x>' ;;
+                        html-self-closing-raw) printf '%s\n' '<pre/>' ;;
+                    esac
+                    printf '%s\n' '~~~text' 'behavior_coverage: 1' 'constraint_adherence: 1' 'quality: 1' '~~~'
+                    return ;;
+                quoted-html-mismatched-raw-close|quoted-html-invalid-slash|quoted-html-self-closing-raw)
+                    case "$example_case" in
+                        quoted-html-mismatched-raw-close) printf '%s\n' '- > <pre>' '  > </script>' ;;
+                        quoted-html-invalid-slash) printf '%s\n' '- > <div/x>' '  > paragraph' ;;
+                        quoted-html-self-closing-raw) printf '%s\n' '- > <pre/>' '  > paragraph' ;;
+                    esac
+                    if [[ "$example_case" == quoted-html-mismatched-raw-close ]]; then
+                        printf '%s\n' '  > paragraph'
+                    fi
+                    printf '%s\n' 'lazy continuation' '' '  ~~~text' '  sample payload' ;;
             esac
             [[ "$example_case" == example-only || "$example_case" == thematic-break-unclosed ||
                 "$example_case" == ordered-sibling-fence || "$example_case" == html-standalone-opener ||
@@ -2151,7 +2171,9 @@ for example_case in example-only example-and-real list-fence ordered-fence neste
             "$example_case" == thematic-break-unclosed || "$example_case" == list-thematic-boundary ||
             "$example_case" == code-after-list-blank || "$example_case" == blank-before-quote-continuation ||
             "$example_case" == quote-heading-before-continuation || "$example_case" == quoted-code-before-continuation ||
-            "$example_case" == quoted-list-code-before-continuation ]]; then
+            "$example_case" == quoted-list-code-before-continuation ||
+            "$example_case" == html-mismatched-raw-close || "$example_case" == html-invalid-slash ||
+            "$example_case" == html-self-closing-raw ]]; then
             [[ "$rc" == 1 && -z "$result" && ! -e satisfaction-scores.json ]] &&
                 grep -Fq 'missing, duplicate or invalid dimension scores' errors
         else

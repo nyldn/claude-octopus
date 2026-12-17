@@ -30,20 +30,20 @@ _factory_scenario_lines() {
             if (!match(line, /^ ? ? ?</)) return ""
             sub(/^ */, "", line)
             lower = tolower(line)
-            if (match(lower, /^<(script|pre|style|textarea)([ >]|$)/)) {
-                tag = substr(lower, 2, RLENGTH - 1)
-                sub(/[ >]$/, "", tag)
-                return "</" tag ">"
-            }
+            if (lower ~ /^<(script|pre|style|textarea)([ >]|$)/)
+                return "</(script|pre|style|textarea)>"
             if (line ~ /^<!--/) return "-->"
             if (line ~ /^<[?]/) return "[?]>"
             if (line ~ /^<!\[CDATA\[/) return "\\]\\]>"
             if (line ~ /^<![A-Z]/) return ">"
-            if (lower ~ /^<\/?[a-z][a-z0-9]*([ >\/]|$)/) {
-                sub(/^<\/?/, "", lower)
-                sub(/[ >\/].*$/, "", lower)
-                if (index(html_block_tags, " " lower " ")) return "^$"
+            if (lower ~ /^<\/?[a-z][a-z0-9]*([ >]|\/>|$)/) {
+                tag = lower
+                sub(/^<\/?/, "", tag)
+                sub(/[ >\/].*$/, "", tag)
+                if (index(html_block_tags, " " tag " ")) return "^$"
             }
+            # A raw-text opening tag can only start a type 1 block.
+            if (lower ~ /^<(script|pre|style|textarea)([^a-z0-9-]|$)/) return ""
             if (allow_standalone && (line ~ html_open_tag || line ~ /^<\/[a-zA-Z][a-zA-Z0-9-]* *> *$/))
                 return "^$"
             return ""
@@ -162,8 +162,8 @@ _factory_scenario_lines() {
             paragraph_indent = -1
             html_block_tags = " address article aside base basefont blockquote body caption center col colgroup dd details dialog dir div dl dt"
             html_block_tags = html_block_tags " fieldset figcaption figure footer form frame frameset h1 h2 h3 h4 h5 h6 head header hr html iframe"
-            html_block_tags = html_block_tags " legend li link main menu menuitem nav noframes ol optgroup option p param pre script search section"
-            html_block_tags = html_block_tags " style summary table tbody td textarea tfoot th thead title tr track ul "
+            html_block_tags = html_block_tags " legend li link main menu menuitem nav noframes ol optgroup option p param search section"
+            html_block_tags = html_block_tags " summary table tbody td tfoot th thead title tr track ul "
             # A complete tag can open an HTML block at a block boundary. Keep
             # quoted attribute values distinct from the closing angle bracket.
             quote = sprintf("%c", 39)
