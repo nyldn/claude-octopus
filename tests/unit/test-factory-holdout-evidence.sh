@@ -2029,6 +2029,7 @@ for example_case in example-only example-and-real list-fence ordered-fence neste
     code-after-list-blank quoted-list-continuation nested-quote-continuation \
     blank-before-quote-continuation quote-heading-before-continuation quoted-code-before-continuation \
     quoted-nested-list-continuation quoted-list-code-before-continuation quoted-empty-marker \
+    quoted-ordered-marker-in-paragraph quoted-ordered-sibling-fence \
     outdented-parent-fence autolink-paragraph inline-html-paragraph \
     ordered-sibling-fence nested-ordered-sibling-fence changed-ordered-delimiter changed-unordered-to-ordered \
     html-block-before-fence html-comment-before-fence \
@@ -2150,6 +2151,11 @@ for example_case in example-only example-and-real list-fence ordered-fence neste
                     printf '%s\n' '- > - ```text' '  >   sample payload' 'root paragraph' '' '  ~~~text' '  sample payload' ;;
                 quoted-empty-marker)
                     printf '%s\n' '- > Example:' '  > *' 'lazy continuation' '' '  ~~~text' '  sample payload' ;;
+                quoted-ordered-marker-in-paragraph)
+                    printf '%s\n' '- > Example:' '  > 2. ~~~text' 'lazy continuation' '' '  ~~~text' '  sample payload' ;;
+                quoted-ordered-sibling-fence)
+                    printf '%s\n' '- > 1. Example:' '  > 2. ~~~text' '  >    sample payload' \
+                        'root paragraph' '' '  ~~~text' '  sample payload' ;;
                 outdented-parent-fence)
                     printf '%s\n' '- Outer' '' '  10000. Inner' '    ~~~text' '  behavior_coverage: 1' \
                         '  constraint_adherence: 1' '  quality: 1' '    ~~~' ;;
@@ -2224,6 +2230,7 @@ for example_case in example-only example-and-real list-fence ordered-fence neste
             "$example_case" == code-after-list-blank || "$example_case" == blank-before-quote-continuation ||
             "$example_case" == quote-heading-before-continuation || "$example_case" == quoted-code-before-continuation ||
             "$example_case" == quoted-list-code-before-continuation ||
+            "$example_case" == quoted-ordered-sibling-fence ||
             "$example_case" == html-mismatched-raw-close || "$example_case" == html-invalid-slash ||
             "$example_case" == html-self-closing-raw ]]; then
             [[ "$rc" == 1 && -z "$result" && ! -e satisfaction-scores.json ]] &&

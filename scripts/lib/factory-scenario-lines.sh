@@ -67,7 +67,8 @@ _factory_scenario_lines() {
             if (length(marker) > 10) return 0
             match(substr(line, width + 1), /^ */)
             padding = RLENGTH
-            if (interrupting && length(line) == width + padding) return 0
+            if (interrupting &&
+                (length(line) == width + padding || marker ~ /^[0-9]/ && marker !~ /^0*1[.)]$/)) return 0
             return width + (padding < 4 ? padding : 0)
         }
         function quoted_paragraph(line, owner, same_item,    depth, continuing, prefix) {
@@ -87,6 +88,7 @@ _factory_scenario_lines() {
                        (!in_quoted_paragraph || !paragraph_text(line, 1, 0) || quoted_list_prefix(line))) {
                 quote_fence = quote_html_end = ""
                 quote_list_indent = 0
+                continuing = 0
             }
             # Code and HTML within a quote cannot start a lazy paragraph.
             if (quote_fence != "") {
