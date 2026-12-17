@@ -58,13 +58,35 @@ _factory_scenario_lines() {
             if (same_container && line ~ /^ ? ? ?(-+|=+) *$/) return 0
             return html_end_pattern(line) == ""
         }
-        function quoted_paragraph(line, owner, same_item,    depth, continuing) {
+        function quoted_list_prefix(line,    width, marker, padding) {
+            if (thematic_break(line) || !match(line, /^ ? ? ?([-+*]|[0-9]+[.)])( |$)/)) return 0
+            width = RLENGTH
+            marker = substr(line, 1, width)
+            sub(/^ +/, "", marker)
+            sub(/ $/, "", marker)
+            if (length(marker) > 10) return 0
+            match(substr(line, width + 1), /^ */)
+            padding = RLENGTH
+            return width + (padding < 4 ? padding : 0)
+        }
+        function quoted_paragraph(line, owner, same_item,    depth, continuing, prefix) {
             while (sub(/^ ? ? ?> ?/, "", line)) depth++
             continuing = same_item && owner == quote_owner && depth == quote_depth
-            if (!continuing) quote_fence = quote_html_end = ""
+            if (!continuing) {
+                quote_fence = quote_html_end = ""
+                quote_list_indent = 0
+            }
             quote_owner = owner
             quote_depth = depth
             if (!depth) return 0
+            match(line, /^ */)
+            if (quote_list_indent && RLENGTH >= quote_list_indent) {
+                line = substr(line, quote_list_indent + 1)
+            } else if (quote_list_indent && line ~ /[^ ]/ &&
+                       (!in_quoted_paragraph || !paragraph_text(line, 1, 0) || quoted_list_prefix(line))) {
+                quote_fence = quote_html_end = ""
+                quote_list_indent = 0
+            }
             # Code and HTML within a quote cannot start a lazy paragraph.
             if (quote_fence != "") {
                 if (index(fence_marker(line, 1), quote_fence) == 1) quote_fence = ""
@@ -74,6 +96,12 @@ _factory_scenario_lines() {
                 if (tolower(line) ~ quote_html_end) quote_html_end = ""
                 return 0
             }
+            # Descend through items that start on the same quoted line.
+            while ((prefix = quoted_list_prefix(line)) != 0) {
+                line = substr(line, prefix + 1)
+                quote_list_indent += prefix
+                continuing = 0
+            }
             quote_fence = fence_marker(line, 0)
             continuing = continuing && in_quoted_paragraph
             quote_html_end = html_end_pattern(line, !continuing)
@@ -81,8 +109,7 @@ _factory_scenario_lines() {
                 if (tolower(line) ~ quote_html_end) quote_html_end = ""
                 return 0
             }
-            return quote_fence == "" &&
-                line !~ /^ ? ? ?([-+*]|[0-9]+[.)])( |$)/ && paragraph_text(line, continuing, continuing)
+            return quote_fence == "" && paragraph_text(line, continuing, continuing)
         }
         function list_sibling(line, indent,    marker, level) {
             if (!match(line, /^ *([-+*]|[0-9]+[.)])( |$)/)) return 0
