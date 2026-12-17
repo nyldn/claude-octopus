@@ -824,7 +824,7 @@ Focus on fixing the failing scenarios. Do NOT restart from scratch — improve t
     generate_factory_report "$run_dir" "$satisfaction_target" "$composite" "$verdict" \
         "$holdout_score" "$spec_content" "$holdout_snapshot" "$visible_snapshot" "$scenarios" \
         "$holdout_ratio" "$max_retries" "${holdout_evaluation#*$'\n'}" "${score_result#*$'\n'}" \
-        "$spec_path" "$started_at" || {
+        "$spec_path" "$started_at" "$maturity_json" || {
         log ERROR "Failed to publish the Factory report and completion state in $run_dir"
         return 1
     }
