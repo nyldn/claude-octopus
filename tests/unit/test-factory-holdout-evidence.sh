@@ -617,7 +617,7 @@ for pipeline_case in single unstructured malformed-heading shallow-heading-no-id
         OCTOPUS_FACTORY_HOLDOUT_RATIO=0.20
         OCTOPUS_FACTORY_MAX_RETRIES=1
         assess_spec_maturity() { echo 'Mature|6|{}'; }
-        parse_factory_spec() { echo 0.90; }
+        parse_factory_spec() { printf '%s\n' 0.90 '{}'; }
         score_nlspec_quality() { stub_passing_nqs "$@"; }
         if [[ "$pipeline_case" == progress-count-failure ]]; then
             grep() {
@@ -907,6 +907,7 @@ done
 for consumer_case in report-spec-removed-during-staging report-spec-changed-during-staging report-archive-removed report-archive-changed report-archive-extra-newline report-archive-removed-during-staging report-evaluation-removed report-evaluation-changed report-evaluation-changed-during-staging report-evaluation-retry integer-zero markdown-zero verdict-zero negated-verdict ambiguous-verdict mixed-negated mixed-ambiguous contradictory-score scored-incomplete-verdict incomplete-verdict duplicate-verdict wrong-verdict complete-verdict rounded-verdict precise-verdict out-of-range-verdict duplicate-score malformed-first-score signed-zero retry-score score-write-failure report-write-failure report-state-failure report-session-missing report-session-empty \
                      report-session-mismatched report-session-target report-session-ratio report-session-missing-ratio report-session-retries report-session-spec-path report-session-missing-spec-path report-session-start-time \
                      report-session-maturity-changed report-session-maturity-missing \
+                     report-session-complexity-changed report-session-behavior-count-changed \
                      report-session-directory-before-publish report-score-replaced report-verdict-replaced report-holdout-replaced report-behavior-replaced report-breakdown-replaced \
                      report-score-removed-during-staging report-score-changed-during-staging \
                      report-quality-removed report-quality-changed report-quality-changed-during-staging report-quality-unchanged \
@@ -929,7 +930,8 @@ for consumer_case in report-spec-removed-during-staging report-spec-changed-duri
             assess_spec_maturity() { echo 'Mature|6|{}'; }
         fi
         if [[ "$consumer_case" == report-session-start-time || "$consumer_case" == report-success ||
-            "$consumer_case" == report-session-maturity-* ]]; then
+            "$consumer_case" == report-session-maturity-* || "$consumer_case" == report-session-complexity-changed ||
+            "$consumer_case" == report-session-behavior-count-changed ]]; then
             OCTOPUS_FACTORY_SATISFACTION_TARGET=0.85
         else
             parse_factory_spec() {
@@ -944,6 +946,11 @@ for consumer_case in report-spec-removed-during-staging report-spec-changed-duri
                     echo 1
                 else
                     echo 0.85
+                fi
+                if [[ "$consumer_case" == report-* ]]; then
+                    cat -- "$2/session.json"
+                else
+                    printf '%s\n' '{}'
                 fi
             }
         fi
@@ -973,6 +980,14 @@ for consumer_case in report-spec-removed-during-staging report-spec-changed-duri
                 report-session-mismatched)
                     printf '%s\n' '{"run_id":"another-run","status":"initialized","started_at":"2026-01-01T00:00:00Z"}' \
                         > "$run_dir/session.json"
+                    ;;
+                report-session-complexity-changed|report-session-behavior-count-changed)
+                    local change='.complexity = "clear"'
+                    if [[ "$consumer_case" == report-session-behavior-count-changed ]]; then
+                        change='.behavior_count += 1'
+                    fi
+                    jq "$change" "$run_dir/session.json" > adjusted-session.json &&
+                        cp adjusted-session.json "$run_dir/session.json"
                     ;;
                 report-session-maturity-changed|report-session-maturity-missing)
                     local change='del(.maturity)'
@@ -1355,7 +1370,7 @@ for consumer_case in report-spec-removed-during-staging report-spec-changed-duri
                     report-session-mismatched)
                         jq -e '.run_id == "another-run" and .status == "initialized"' "$run_dir/session.json" >/dev/null
                         ;;
-                    report-session-maturity-*)
+                    report-session-maturity-*|report-session-complexity-changed|report-session-behavior-count-changed)
                         grep -Fq 'Cannot publish a Factory report without valid session metadata' output &&
                             cmp -s adjusted-session.json "$run_dir/session.json" &&
                             [[ -s "$run_dir/holdout-results.md" && -s "$run_dir/satisfaction-scores.json" ]]
@@ -1473,7 +1488,7 @@ for changed_attempt in initial retry binary; do
         printf '# Fixture spec\n' > spec.md
         _BOX_TOP='' _BOX_MID='' _BOX_BOT='' MAGENTA='' CYAN=''
         assess_spec_maturity() { echo 'Mature|6|{}'; }
-        parse_factory_spec() { echo 0.95; }
+        parse_factory_spec() { printf '%s\n' 0.95 '{}'; }
         score_nlspec_quality() { stub_passing_nqs "$@"; }
         generate_factory_scenarios() {
             printf '### Scenario 1: visible\nCheck normal use.\n### Scenario 2: holdout\nCheck an edge case.\n' |
@@ -1521,7 +1536,7 @@ for production_case in dual-provider long-holdout score-only-multi-holdout overs
         _BOX_TOP='' _BOX_MID='' _BOX_BOT='' MAGENTA='' CYAN=''
         OCTOPUS_FACTORY_HOLDOUT_RATIO=0.20 OCTOPUS_FACTORY_MAX_RETRIES=0
         assess_spec_maturity() { echo 'Mature|6|{}'; }
-        parse_factory_spec() { echo 0.95; }
+        parse_factory_spec() { printf '%s\n' 0.95 '{}'; }
         score_nlspec_quality() { stub_passing_nqs "$@"; }
         embrace_full_workflow() {
             echo called >> implementation-calls
@@ -2702,7 +2717,7 @@ for nqs_case in "${nqs_cases[@]}"; do
         }
         if [[ "$nqs_case" == evidence-failure ]]; then
             assess_spec_maturity() { echo 'Mature|6|{}'; }
-            parse_factory_spec() { mkdir "$2/nqs-scores.json" && echo '0.95'; }
+            parse_factory_spec() { mkdir "$2/nqs-scores.json" && printf '%s\n' 0.95 '{}'; }
             generate_factory_scenarios() { touch scenarios-started; return 1; }
             _BOX_TOP='' _BOX_MID='' _BOX_BOT='' MAGENTA='' CYAN=''
             rc=0
@@ -2819,7 +2834,7 @@ for approval_case in declined approved ci; do
         printf '# Fixture spec\n' > spec.md
         _BOX_TOP='' _BOX_BOT='' MAGENTA='' CYAN=''
         assess_spec_maturity() { printf '%s\n' 'Mature|6|{}'; }
-        parse_factory_spec() { printf '%s\n' 0.90; }
+        parse_factory_spec() { printf '%s\n' 0.90 '{}'; }
         OCTOPUS_MODEL_READ_ONLY=false
         display_workflow_cost_estimate() {
             printf 'approval read-only=%s\n' "$OCTOPUS_MODEL_READ_ONLY" >> events

@@ -574,17 +574,19 @@ factory_run() {
 
     # ── Phase 1: Parse spec ──────────────────────────────────────────────
     echo -e "${YELLOW}[1/7]${NC} Parsing factory spec..."
-    local satisfaction_target started_at
+    local satisfaction_target started_at parsed_session initial_session
     if ! started_at=$(date -u +%Y-%m-%dT%H:%M:%SZ) || [[ -z "$started_at" ]]; then
         log ERROR "Could not determine the Factory session start time"
         return 1
     fi
-    if ! satisfaction_target=$(parse_factory_spec "$spec_path" "$run_dir" "$maturity_json" \
-        "$holdout_ratio" "$max_retries" --use-saved-spec "$started_at"); then
+    if ! parsed_session=$(parse_factory_spec "$spec_path" "$run_dir" "$maturity_json" \
+        "$holdout_ratio" "$max_retries" --use-saved-spec "$started_at" --include-session); then
         log ERROR "Failed to parse factory spec"
         return 1
     fi
-    if [[ -z "$satisfaction_target" ]]; then
+    satisfaction_target=${parsed_session%%$'\n'*}
+    initial_session=${parsed_session#*$'\n'}
+    if [[ -z "$satisfaction_target" || "$parsed_session" != *$'\n'* || -z "$initial_session" ]]; then
         log ERROR "Failed to parse factory spec"
         return 1
     fi
@@ -849,7 +851,7 @@ Focus on fixing the failing scenarios. Do NOT restart from scratch — improve t
     generate_factory_report "$run_dir" "$satisfaction_target" "$composite" "$verdict" \
         "$holdout_score" "$spec_content" "$holdout_snapshot" "$visible_snapshot" "$scenarios" \
         "$holdout_ratio" "$max_retries" "${holdout_evaluation#*$'\n'}" "${score_result#*$'\n'}" \
-        "$spec_path" "$started_at" "$maturity_json" "${nqs_result#*$'\n'}" || {
+        "$spec_path" "$started_at" "$maturity_json" "${nqs_result#*$'\n'}" "$initial_session" || {
         log ERROR "Failed to publish the Factory report and completion state in $run_dir"
         return 1
     }
