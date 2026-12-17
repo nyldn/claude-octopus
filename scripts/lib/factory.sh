@@ -751,13 +751,21 @@ Implement the specification above. Ensure all visible test scenarios pass."
             return 1
         fi
 
+        # The prompt and archive must come from the reply that produced the score.
+        local evaluated_reply="${holdout_evaluation#*$'\n'}"
+        if ! cmp -s -- "$holdout_path" <(printf '%s\n' "$evaluated_reply"); then
+            log ERROR "Cannot retry Factory with changed holdout results in $run_dir"
+            unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
+            return 1
+        fi
+
         local remediation_prompt="## Factory Mode: Remediation Pass ($retry_count/$max_retries)
 
 The initial implementation did not meet the satisfaction target ($satisfaction_target).
 Current score: $composite
 
 ## Failing Holdout Scenarios
-${holdout_results:0:4000}
+${evaluated_reply:0:4000}
 
 ## Original Spec
 ${spec_content}
