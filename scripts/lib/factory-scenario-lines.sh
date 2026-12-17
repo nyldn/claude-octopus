@@ -26,7 +26,7 @@ _factory_scenario_lines() {
                     line ~ /^ ? ? ?[*] *[*] *[*][* ]*$/ ||
                     line ~ /^ ? ? ?_ *_ *_[ _]*$/)
         }
-        function html_end_pattern(line,    tag, lower) {
+        function html_end_pattern(line, allow_standalone,    tag, lower) {
             if (!match(line, /^ ? ? ?</)) return ""
             sub(/^ */, "", line)
             lower = tolower(line)
@@ -44,6 +44,8 @@ _factory_scenario_lines() {
                 sub(/[ >\/].*$/, "", lower)
                 if (index(html_block_tags, " " lower " ")) return "^$"
             }
+            if (allow_standalone && (line ~ html_open_tag || line ~ /^<\/[a-zA-Z][a-zA-Z0-9-]* *> *$/))
+                return "^$"
             return ""
         }
         function paragraph_text(line) {
@@ -105,6 +107,12 @@ _factory_scenario_lines() {
             html_block_tags = html_block_tags " fieldset figcaption figure footer form frame frameset h1 h2 h3 h4 h5 h6 head header hr html iframe"
             html_block_tags = html_block_tags " legend li link main menu menuitem nav noframes ol optgroup option p param pre script search section"
             html_block_tags = html_block_tags " style summary table tbody td textarea tfoot th thead title tr track ul "
+            # A complete tag can open an HTML block at a block boundary. Keep
+            # quoted attribute values distinct from the closing angle bracket.
+            quote = sprintf("%c", 39)
+            html_value = "([^ \042" quote "=<>`]+|\042[^\042]*\042|" quote "[^" quote "]*" quote ")"
+            html_attribute = "[a-zA-Z_:][a-zA-Z0-9_.:-]*( *= *" html_value ")?"
+            html_open_tag = "^<[a-zA-Z][a-zA-Z0-9-]*( +" html_attribute ")* */?> *$"
         }
         {
             # Only the fence parser sees expanded tabs. Emit the original line.
@@ -134,12 +142,13 @@ _factory_scenario_lines() {
                 # On an outdent, keep any enclosing items that still match.
                 while (list_depth > 0 && indent < list_indents[list_depth]) list_depth--
                 list_indent = list_indents[list_depth] + 0
+                enclosing_depth = list_depth
                 fence_indent = open_list_items(substr(line, list_indent + 1), list_indent)
                 content = substr(line, fence_indent + 1)
                 fence = fence_marker(content, 0)
                 example = (fence != "")
                 if (!example && !pending_empty_item) {
-                    html_end = html_end_pattern(content)
+                    html_end = html_end_pattern(content, paragraph_indent != fence_indent || list_depth > enclosing_depth)
                     html_indent = fence_indent
                     if (html_end == "") {
                         if (paragraph_text(content)) next_paragraph_indent = fence_indent

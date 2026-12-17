@@ -1965,7 +1965,8 @@ for example_case in example-only example-and-real list-fence ordered-fence neste
     setext-before-fence paragraph-before-fence padded-setext-before-fence \
     padded-paragraph-before-fence empty-item-after-heading bare-empty-item-continuation \
     ordered-paragraph ordered-list-interrupt lazy-list-continuation autolink-paragraph inline-html-paragraph \
-    ordered-sibling-fence nested-ordered-sibling-fence html-block-before-fence html-comment-before-fence; do
+    ordered-sibling-fence nested-ordered-sibling-fence html-block-before-fence html-comment-before-fence \
+    html-standalone-opener html-standalone-closer html-standalone-attributes html-tag-in-paragraph; do
     test_case "Factory scores only the actual satisfaction dimensions ($example_case)"
     if (
         case_dir="$TEST_TMP_DIR/satisfaction-$example_case"
@@ -2064,15 +2065,25 @@ for example_case in example-only example-and-real list-fence ordered-fence neste
                     fi
                     printf '%s\n' '  ~~~text' 'behavior_coverage: 1' \
                         'constraint_adherence: 1' 'quality: 1' '  ~~~' ;;
+                html-standalone-opener|html-standalone-closer|html-standalone-attributes)
+                    case "$example_case" in
+                        html-standalone-opener) printf '%s\n' '<span>' ;;
+                        html-standalone-closer) printf '%s\n' '</span>' ;;
+                        html-standalone-attributes) printf '%s\n' '<custom-tag title="a > b" data-key='"'reply'"' hidden />' ;;
+                    esac
+                    printf '%s\n' '- Example' '' '  ~~~text' 'behavior_coverage: 1' \
+                        'constraint_adherence: 1' 'quality: 1' '  ~~~' ;;
+                html-tag-in-paragraph)
+                    printf '%s\n' 'Example paragraph' '<span>' '- Example' '' '  ~~~text' '  sample payload' ;;
             esac
             [[ "$example_case" == example-only || "$example_case" == thematic-break-unclosed ||
-                "$example_case" == ordered-sibling-fence ]] ||
+                "$example_case" == ordered-sibling-fence || "$example_case" == html-standalone-opener ]] ||
                 printf '\n%s\n' 'behavior_coverage: 0.2' 'constraint_adherence: 0.4' 'quality: 0.6'
         }
         rc=0
         result=$(score_satisfaction . 0.90 1 2>errors) || rc=$?
         if [[ "$example_case" == example-only || "$example_case" == root-after-list ||
-            "$example_case" == ordered-sibling-fence ||
+            "$example_case" == ordered-sibling-fence || "$example_case" == html-standalone-opener ||
             "$example_case" == thematic-break-unclosed ]]; then
             [[ "$rc" == 1 && -z "$result" && ! -e satisfaction-scores.json ]] &&
                 grep -Fq 'missing, duplicate or invalid dimension scores' errors
