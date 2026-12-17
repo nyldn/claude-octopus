@@ -567,8 +567,13 @@ factory_run() {
 
     # ── Phase 1: Parse spec ──────────────────────────────────────────────
     echo -e "${YELLOW}[1/7]${NC} Parsing factory spec..."
-    local satisfaction_target
-    if ! satisfaction_target=$(parse_factory_spec "$spec_path" "$run_dir" "$maturity_json" "$holdout_ratio" "$max_retries" --use-saved-spec); then
+    local satisfaction_target started_at
+    if ! started_at=$(date -u +%Y-%m-%dT%H:%M:%SZ) || [[ -z "$started_at" ]]; then
+        log ERROR "Could not determine the Factory session start time"
+        return 1
+    fi
+    if ! satisfaction_target=$(parse_factory_spec "$spec_path" "$run_dir" "$maturity_json" \
+        "$holdout_ratio" "$max_retries" --use-saved-spec "$started_at"); then
         log ERROR "Failed to parse factory spec"
         return 1
     fi
@@ -818,7 +823,8 @@ Focus on fixing the failing scenarios. Do NOT restart from scratch — improve t
     unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
     generate_factory_report "$run_dir" "$satisfaction_target" "$composite" "$verdict" \
         "$holdout_score" "$spec_content" "$holdout_snapshot" "$visible_snapshot" "$scenarios" \
-        "$holdout_ratio" "$max_retries" "${holdout_evaluation#*$'\n'}" "${score_result#*$'\n'}" "$spec_path" || {
+        "$holdout_ratio" "$max_retries" "${holdout_evaluation#*$'\n'}" "${score_result#*$'\n'}" \
+        "$spec_path" "$started_at" || {
         log ERROR "Failed to publish the Factory report and completion state in $run_dir"
         return 1
     }
