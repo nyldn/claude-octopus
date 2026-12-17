@@ -210,13 +210,22 @@ class VibeKeyringTest(unittest.TestCase):
             self.fail(f'timed-out probe process {pid} survived cleanup')
 
     def test_automatic_discovery_does_not_load_vibe_code(self):
-        result = self.shell('detect_providers; octo_provider_readiness_all static; '
-                            'octo_provider_ids() { printf "vibe\\n"; }; check_all_providers; '
-                            f'bash {shlex.quote(str(ROOT / "scripts/capabilities.sh"))} --json')
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn('vibe:none', result.stdout)
-        self.assertFalse(self.marker.exists(), 'unselected Vibe code ran during discovery')
-        self.assertFalse(self.import_marker.exists(), 'discovery imported unselected Vibe code')
+        capabilities = shlex.quote(str(ROOT / "scripts/capabilities.sh"))
+        checks = {
+            'provider detection': 'detect_providers',
+            'static readiness': 'octo_provider_readiness_all static',
+            'provider health': 'octo_provider_ids() { printf "vibe\\n"; }; check_all_providers',
+            'capabilities CLI': f'bash {capabilities} --json',
+        }
+        # Keep a deadline for each entry point and identify whichever one fails.
+        for name, command in checks.items():
+            with self.subTest(entry_point=name):
+                result = self.shell(command)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                if name == 'provider detection':
+                    self.assertIn('vibe:none', result.stdout)
+                self.assertFalse(self.marker.exists(), 'unselected Vibe code ran during discovery')
+                self.assertFalse(self.import_marker.exists(), 'discovery imported unselected Vibe code')
 
     def test_preflight_keyring_deferral_names_the_explicit_setup_flow(self):
         """The normal CLI must explain how to authorize the deferred check."""

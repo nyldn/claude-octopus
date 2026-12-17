@@ -204,7 +204,7 @@ parse_factory_spec() {
     log INFO "Factory spec parsed: complexity=$complexity, satisfaction_target=$satisfaction_target, behaviors=$behavior_count"
 
     # Publish only complete session metadata, even if the JSON write is interrupted.
-    local started_at="${7:-}" session_tmp
+    local started_at="${7:-}" session_tmp session_snapshot
     if ! (
         trap '' XFSZ
         if [[ -z "$started_at" ]]; then
@@ -225,13 +225,19 @@ parse_factory_spec() {
                 $complexity, $behavior_count, holdout_ratio: ($holdout_ratio | tonumber),
                 max_retries: ($max_retries | tonumber), $maturity, status: "initialized", $started_at
             }' > "$session_tmp" || exit 1
-        _factory_replace_session "$session_tmp" "$run_dir/session.json"
+        # Capture the staged record before publishing it to the shared run directory.
+        if [[ "${8:-}" == --include-session ]]; then
+            session_snapshot=$(cat -- "$session_tmp" && printf '.') || exit 1
+        fi
+        _factory_replace_session "$session_tmp" "$run_dir/session.json" || exit 1
+        printf '%s\n' "$satisfaction_target" || exit 1
+        if [[ "${8:-}" == --include-session ]]; then
+            printf '%s' "${session_snapshot%.}"
+        fi
     ); then
         log ERROR "Could not save Factory session metadata to $run_dir/session.json"
         return 1
     fi
-
-    echo "$satisfaction_target"
 }
 
 generate_factory_scenarios() {
@@ -791,10 +797,10 @@ generate_factory_report() {
 
     local session_file="$run_dir/session.json"
     local session_snapshot completed_session started_at completed_at
-    # Match the original spec path, maturity, start time and run settings before completion.
-    # The report helper also accepts older direct calls without those inputs.
+    # The report helper also accepts older direct calls without a startup snapshot.
     if [[ ! -f "$session_file" ]] ||
        ! session_snapshot=$(cat -- "$session_file" && printf '.') ||
+       { [[ $# -ge 18 ]] && [[ "$session_snapshot" != "${18}"$'\n.' ]]; } ||
        ! completed_session=$(printf '%s' "${session_snapshot%.}" |
            jq -es --arg id "$run_id" --arg v "$verdict" --arg c "$composite" \
            --argjson target "$satisfaction_target" --arg ratio "${10:-}" --arg retries "${11:-}" \
