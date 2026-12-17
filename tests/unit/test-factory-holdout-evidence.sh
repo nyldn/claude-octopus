@@ -903,6 +903,7 @@ for consumer_case in report-spec-removed-during-staging report-spec-changed-duri
                      report-score-removed-during-staging report-score-changed-during-staging \
                      report-scenarios-removed report-scenarios-changed report-precise-holdout report-success \
                      report-session-removed-during-report report-session-changed-during-report report-session-changed-during-completion \
+                     report-missing-before-completion report-changed-before-completion \
                      report-visible-removed report-visible-changed report-visible-extra-newline; do
     test_case "factory passes validated $consumer_case to the real satisfaction consumer"
     if (
@@ -1001,6 +1002,18 @@ for consumer_case in report-spec-removed-during-staging report-spec-changed-duri
                     *) return 0 ;;
                 esac
                 touch session-changed-during-staging
+            }
+        fi
+        if [[ "$consumer_case" == report-*-before-completion ]]; then
+            mktemp() {
+                command mktemp "$@" || return
+                if [[ "${1:-}" == */.session.XXXXXX && -f "${1%/*}/factory-report.md" ]]; then
+                    case "$consumer_case" in
+                        report-missing-before-completion) rm -- "${1%/*}/factory-report.md" || return 1 ;;
+                        report-changed-before-completion) printf 'Replacement report\n' > "${1%/*}/factory-report.md" || return 1 ;;
+                    esac
+                    touch report-changed-at-completion
+                fi
             }
         fi
         if [[ "$consumer_case" == report-spec-*-during-staging ]]; then
@@ -1255,6 +1268,17 @@ for consumer_case in report-spec-removed-during-staging report-spec-changed-duri
                     grep -Fq 'Cannot publish a Factory report without valid satisfaction scores' output &&
                     ! grep -q '^FACTORY_RUN_DIR=' output &&
                     jq -e '.status == "initialized"' "$run_dir/session.json" >/dev/null
+            elif [[ "$consumer_case" == report-*-before-completion ]]; then
+                [[ -f report-changed-at-completion && "$rc" == 1 && -s "$run_dir/holdout-results.md" ]] &&
+                    ! grep -Fq 'FACTORY COMPLETE' output &&
+                    ! grep -q '^FACTORY_RUN_DIR=' output &&
+                    grep -Fq 'Could not publish the Factory completion session' output &&
+                    jq -e '.status == "initialized"' "$run_dir/session.json" >/dev/null &&
+                    ! compgen -G "$run_dir/.session.*" >/dev/null || exit 1
+                case "$consumer_case" in
+                    report-missing-before-completion) [[ ! -e "$run_dir/factory-report.md" ]] ;;
+                    report-changed-before-completion) grep -Fxq 'Replacement report' "$run_dir/factory-report.md" ;;
+                esac
             elif [[ "$consumer_case" == report-session-*-during-* ]]; then
                 [[ -f session-changed-during-staging && "$rc" == 1 && -s "$run_dir/holdout-results.md" ]] &&
                     ! grep -Fq 'FACTORY COMPLETE' output &&
