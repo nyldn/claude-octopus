@@ -376,7 +376,12 @@ _factory_publish_holdout_reply() (
     # shellcheck disable=SC2064
     trap "rm -f -- $(builtin printf '%q' "$temporary")" EXIT
     printf '%s\n' "$reply" > "$temporary" || exit 1
-    python3 -I -c 'import os, sys; os.replace(sys.argv[1], sys.argv[2])' "$temporary" "$destination"
+    if [[ "${3:-}" == --exclusive ]]; then
+        python3 -I -c 'import os, sys; os.link(sys.argv[1], sys.argv[2], follow_symlinks=False)' \
+            "$temporary" "$destination"
+    else
+        python3 -I -c 'import os, sys; os.replace(sys.argv[1], sys.argv[2])' "$temporary" "$destination"
+    fi
 )
 
 _factory_score_holdout_evaluation() {
@@ -738,14 +743,23 @@ ${spec_content}
 
 Focus on fixing the failing scenarios. Do NOT restart from scratch — improve the existing implementation."
 
-        # Reserve the exact archive path without overwriting existing evidence.
+        # Archive the evaluated bytes independently of the current result file.
         local prior_holdout="$run_dir/holdout-results-before-retry-$retry_count.md"
-        if ! python3 -I -c 'import os, sys; os.link(sys.argv[1], sys.argv[2], follow_symlinks=False)' \
-            "$holdout_path" "$prior_holdout" || ! rm -- "$holdout_path"; then
+        if ! _factory_publish_holdout_reply "$prior_holdout" "$evaluated_reply" --exclusive; then
             log ERROR "Could not archive the previous holdout results in $run_dir"
             unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
             return 1
         fi
+        if [[ ! -f "$holdout_path" ]] || ! cmp -s -- "$holdout_path" <(printf '%s\n' "$evaluated_reply"); then
+            log ERROR "Cannot retry Factory with changed holdout results in $run_dir"
+            unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
+            return 1
+        fi
+        rm -- "$holdout_path" || {
+            log ERROR "Could not retire the previous holdout results in $run_dir"
+            unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
+            return 1
+        }
 
         # Retire the score only after archival succeeds and before remediation changes source.
         rm -f -- "$run_dir/satisfaction-scores.json" || {
