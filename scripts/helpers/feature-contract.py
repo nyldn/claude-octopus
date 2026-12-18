@@ -165,11 +165,18 @@ class Root:
                     data = self.read(path)
                     fd = os.open(backup, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
                                  0o600, dir_fd=parent)
-                    with os.fdopen(fd, 'wb') as output:
-                        output.write(data)
-                        output.flush()
-                        os.fchmod(output.fileno(), stat.S_IMODE(previous.st_mode))
-                        os.fsync(output.fileno())
+                    try:
+                        with os.fdopen(fd, 'wb') as output:
+                            output.write(data)
+                            output.flush()
+                            os.fchmod(output.fileno(), stat.S_IMODE(previous.st_mode))
+                            os.fsync(output.fileno())
+                    except OSError:
+                        try:
+                            os.unlink(backup, dir_fd=parent)
+                        except OSError:
+                            print('Warning: could not remove an Octopus publication backup', file=sys.stderr)
+                        raise
             try:
                 yield
             except (OSError, ValueError):
@@ -180,12 +187,6 @@ class Root:
                         pass
                 else:
                     os.replace(backup, name, src_dir_fd=parent, dst_dir_fd=parent)
-                    try:
-                        os.unlink(backup, dir_fd=parent)
-                    except FileNotFoundError:
-                        pass
-                    except OSError:
-                        print('Warning: could not remove an Octopus publication backup', file=sys.stderr)
                 os.fsync(parent)
                 raise
             else:

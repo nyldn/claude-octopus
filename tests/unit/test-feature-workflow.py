@@ -809,6 +809,24 @@ jq() {
         self.assertEqual(len(self.adapter('boundary', 'plan', export)['batch']), 1)
         self.assertNotIn('Which format should exports use?', (self.root / search / 'spec.md').read_text())
 
+    def test_clarification_refresh_failure_defers_development(self):
+        feature = self.adapter('prepare', 'spec', 'export')['feature']
+        self.adapter('save', 'spec', str(self.spec), 'claude', 'unknown', 'export', feature)
+        self.adapter('boundary', 'develop', feature)
+        (self.root / feature / 'spec.md').unlink()
+        boundary = subprocess.run(['/bin/bash', str(ADAPTER), 'boundary', 'develop', feature],
+                                  cwd=self.root, env=self.env, capture_output=True, text=True, timeout=15)
+        self.assertEqual(boundary.returncode, 1, boundary.stderr)
+        self.assertIn('could not refresh clarification decisions', boundary.stderr)
+
+        direct = subprocess.run(
+            ['/bin/bash', '-c', 'source "$1"; feature_workflow_begin develop feature false false && '
+             'feature_workflow_preimplement', '_', str(LIB)],
+            cwd=self.root, env=dict(self.env, OCTOPUS_FEATURE=feature), capture_output=True, text=True, timeout=15,
+        )
+        self.assertEqual(direct.returncode, 1, direct.stderr)
+        self.assertIn('could not refresh clarification decisions', direct.stderr)
+
     def test_manifest_write_failure_restores_spec_and_metadata(self):
         from argparse import Namespace
 

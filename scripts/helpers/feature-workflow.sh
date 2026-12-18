@@ -39,7 +39,10 @@ case "$operation" in
         [[ "${FEATURE_AMBIGUOUS:-false}" != true ]] || exit 1
         clarification_context=''
         if [[ "${FEATURE_ACTIVE:-false}" == true ]]; then
-            clarification_context="$(feature_workflow_with_spec_lock feature_workflow_publish_clarifications boundary '' '')" || true
+            if ! clarification_context="$(feature_workflow_with_spec_lock feature_workflow_publish_clarifications boundary '' '')"; then
+                feature_workflow_warning 'could not refresh clarification decisions; deferring the workflow'
+                exit 1
+            fi
         fi
         rc=0
         if [[ "$phase" == develop ]]; then
