@@ -2,6 +2,78 @@
 
 ## [Unreleased]
 
+### Changed
+
+- Perplexity Agent API requests identify Claude Octopus with an
+  `X-Pplx-Integration: claude-octopus` header.
+  ([#1725](https://github.com/nyldn/claude-octopus/pull/1725))
+- OpenRouter cost estimates for `deepseek/deepseek-v4-pro` and
+  `deepseek/deepseek-r1-0528` use the current OpenRouter catalog prices.
+  ([#1728](https://github.com/nyldn/claude-octopus/pull/1728))
+- The UberLLM setup section in `docs/PROVIDERS.md` is now titled MartLLM
+  (formerly UberLLM).
+  ([#1711](https://github.com/nyldn/claude-octopus/pull/1711))
+
+### Fixed
+
+- Factory reports completion only after checking that the report, quality
+  scorecard, satisfaction scorecard, visible scenario evidence and holdout
+  replies are the ones the run produced. Completion stays tied to the original
+  session record, start time, specification path and maturity assessment.
+  ([#1701](https://github.com/nyldn/claude-octopus/pull/1701),
+  [#1702](https://github.com/nyldn/claude-octopus/pull/1702),
+  [#1703](https://github.com/nyldn/claude-octopus/pull/1703),
+  [#1704](https://github.com/nyldn/claude-octopus/pull/1704),
+  [#1712](https://github.com/nyldn/claude-octopus/pull/1712),
+  [#1714](https://github.com/nyldn/claude-octopus/pull/1714),
+  [#1716](https://github.com/nyldn/claude-octopus/pull/1716),
+  [#1717](https://github.com/nyldn/claude-octopus/pull/1717),
+  [#1718](https://github.com/nyldn/claude-octopus/pull/1718),
+  [#1721](https://github.com/nyldn/claude-octopus/pull/1721),
+  [#1722](https://github.com/nyldn/claude-octopus/pull/1722),
+  [#1724](https://github.com/nyldn/claude-octopus/pull/1724),
+  [#1304](https://github.com/nyldn/claude-octopus/issues/1304))
+- Factory publishes a report only when its settings, saved specification,
+  holdout results and scenario archive match the completed run. Changed session
+  metadata is preserved, and reports and sessions share one completion
+  timestamp. ([#1696](https://github.com/nyldn/claude-octopus/pull/1696),
+  [#1705](https://github.com/nyldn/claude-octopus/pull/1705),
+  [#1707](https://github.com/nyldn/claude-octopus/pull/1707),
+  [#1709](https://github.com/nyldn/claude-octopus/pull/1709),
+  [#1710](https://github.com/nyldn/claude-octopus/pull/1710),
+  [#1713](https://github.com/nyldn/claude-octopus/pull/1713))
+- Factory scoring, scenario generation and quality scoring use the admitted
+  specification, and specification copies are published only after a complete
+  write. ([#1678](https://github.com/nyldn/claude-octopus/pull/1678),
+  [#1693](https://github.com/nyldn/claude-octopus/pull/1693),
+  [#1695](https://github.com/nyldn/claude-octopus/pull/1695))
+- Before remediation, Factory requires and archives the evaluated holdout reply,
+  keeps retry evidence when the archive path is occupied, and checks the
+  scorecard before retiring the previous attempt's evidence.
+  ([#1694](https://github.com/nyldn/claude-octopus/pull/1694),
+  [#1719](https://github.com/nyldn/claude-octopus/pull/1719),
+  [#1723](https://github.com/nyldn/claude-octopus/pull/1723),
+  [#1726](https://github.com/nyldn/claude-octopus/pull/1726))
+- Factory stops when it cannot publish the completion session or calculate the
+  holdout count, and keeps diagnostics when a scenario write fails.
+  ([#1658](https://github.com/nyldn/claude-octopus/pull/1658),
+  [#1660](https://github.com/nyldn/claude-octopus/pull/1660),
+  [#1691](https://github.com/nyldn/claude-octopus/pull/1691))
+- Factory scenario parsing keeps fenced examples out of scenario boundaries,
+  rejects repeated cases before splitting blind evidence, counts only scenario
+  headings in progress, preserves literal backslashes and paths ending in a
+  newline, and rejects retry limits that cannot be represented exactly.
+  ([#1611](https://github.com/nyldn/claude-octopus/pull/1611),
+  [#1663](https://github.com/nyldn/claude-octopus/pull/1663),
+  [#1697](https://github.com/nyldn/claude-octopus/pull/1697),
+  [#1700](https://github.com/nyldn/claude-octopus/pull/1700),
+  [#1708](https://github.com/nyldn/claude-octopus/pull/1708),
+  [#1720](https://github.com/nyldn/claude-octopus/pull/1720))
+- Test fixtures no longer write git configuration, commits or cleanup into the
+  repository that runs the tests, including when an inherited `GIT_DIR` is set.
+  ([#1698](https://github.com/nyldn/claude-octopus/pull/1698),
+  [#1699](https://github.com/nyldn/claude-octopus/pull/1699))
+
 ## [11.36.0] - 2026-12-14
 
 ### Added
