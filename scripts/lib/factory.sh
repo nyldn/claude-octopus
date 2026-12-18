@@ -808,6 +808,12 @@ Focus on fixing the failing scenarios. Do NOT restart from scratch — improve t
             unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
             return 1
         fi
+        if [[ ! -f "$quality_file" ]] ||
+           ! cmp -s -- "$quality_file" <(printf '%s\n' "$quality_snapshot"); then
+            log ERROR "Cannot retry Factory without the original specification quality scorecard: $quality_file"
+            unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
+            return 1
+        fi
         rm -- "$holdout_path" || {
             log ERROR "Could not retire the previous holdout results in $run_dir"
             unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
