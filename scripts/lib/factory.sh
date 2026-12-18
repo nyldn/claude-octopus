@@ -615,12 +615,13 @@ factory_run() {
 
     # ── Phase 1b: NQS Quality Score (E25) ────────────────────────────────
     echo -e "${YELLOW}[1b/7]${NC} Scoring spec quality (NQS)..."
-    local nqs_result nqs_summary nqs_score nqs_verdict
+    local nqs_result nqs_summary nqs_score nqs_verdict quality_snapshot
     if ! nqs_result=$(score_nlspec_quality "$archived_spec" "$run_dir" "$spec_content" --include-scorecard); then
         log ERROR "Could not complete Factory specification quality scoring"
         return 1
     fi
     nqs_summary="${nqs_result%%$'\n'*}"
+    quality_snapshot="${nqs_result#*$'\n'}"
     nqs_score="${nqs_summary%%|*}"
     nqs_verdict="${nqs_summary#*|}"
 
@@ -680,6 +681,12 @@ factory_run() {
     if [[ ! -f "$holdout_path" ]] ||
        ! cmp -s -- "$holdout_path" <(printf '%s' "$holdout_snapshot"); then
         log ERROR "Saved Factory holdout scenarios are missing or changed: $holdout_path"
+        return 1
+    fi
+    local quality_file="$run_dir/nqs-scores.json"
+    if [[ "$nqs_result" != *$'\n'* || -z "$quality_snapshot" || ! -f "$quality_file" ]] ||
+       ! cmp -s -- "$quality_file" <(printf '%s\n' "$quality_snapshot"); then
+        log ERROR "Cannot start Factory implementation without the original specification quality scorecard: $quality_file"
         return 1
     fi
     # Keep the same prompt formatting and limit as the previous file read.
@@ -874,7 +881,7 @@ Focus on fixing the failing scenarios. Do NOT restart from scratch — improve t
     generate_factory_report "$run_dir" "$satisfaction_target" "$composite" "$verdict" \
         "$holdout_score" "$spec_content" "$holdout_snapshot" "$visible_snapshot" "$scenarios" \
         "$holdout_ratio" "$max_retries" "${holdout_evaluation#*$'\n'}" "${score_result#*$'\n'}" \
-        "$spec_path" "$started_at" "$maturity_json" "${nqs_result#*$'\n'}" "$initial_session" || {
+        "$spec_path" "$started_at" "$maturity_json" "$quality_snapshot" "$initial_session" || {
         log ERROR "Failed to publish the Factory report and completion state in $run_dir"
         return 1
     }
