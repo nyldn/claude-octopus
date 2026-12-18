@@ -2137,10 +2137,10 @@ for example_case in example-only example-and-real list-fence ordered-fence neste
     quoted-ordered-marker-in-paragraph quoted-ordered-sibling-fence \
     outdented-parent-fence autolink-paragraph inline-html-paragraph \
     ordered-sibling-fence nested-ordered-sibling-fence changed-ordered-delimiter changed-unordered-to-ordered \
-    html-block-before-fence html-comment-before-fence html-lowercase-declaration html-uppercase-declaration \
+    html-block-before-fence html-form-feed-before-fence html-comment-before-fence html-lowercase-declaration html-uppercase-declaration \
     html-standalone-opener html-standalone-closer html-standalone-attributes html-tag-in-paragraph \
     html-mismatched-raw-close html-invalid-slash html-self-closing-raw \
-    quoted-html-mismatched-raw-close quoted-html-invalid-slash quoted-html-self-closing-raw; do
+    quoted-html-mismatched-raw-close quoted-html-invalid-slash quoted-html-self-closing-raw quoted-html-blank; do
     test_case "Factory scores only the actual satisfaction dimensions ($example_case)"
     if (
         case_dir="$TEST_TMP_DIR/satisfaction-$example_case"
@@ -2293,12 +2293,12 @@ for example_case in example-only example-and-real list-fence ordered-fence neste
                     printf '%s\n' '2) ~~~text' '   behavior_coverage: 1' \
                         '   constraint_adherence: 1' '   quality: 1' '   ~~~'
                     return ;;
-                html-block-before-fence|html-comment-before-fence)
-                    if [[ "$example_case" == html-block-before-fence ]]; then
-                        printf '%s\n' '<div>' '- Example' ''
-                    else
-                        printf '%s\n' '<!--' '- Example' '-->'
-                    fi
+                html-block-before-fence|html-form-feed-before-fence|html-comment-before-fence)
+                    case "$example_case" in
+                        html-block-before-fence) printf '%s\n' '<div>' '- Example' '' ;;
+                        html-form-feed-before-fence) printf '%s\n' '<div>' $'\f' '- Example' '' ;;
+                        html-comment-before-fence) printf '%s\n' '<!--' '- Example' '-->' ;;
+                    esac
                     printf '%s\n' '  ~~~text' 'behavior_coverage: 1' \
                         'constraint_adherence: 1' 'quality: 1' '  ~~~' ;;
                 html-lowercase-declaration|html-uppercase-declaration)
@@ -2337,6 +2337,9 @@ for example_case in example-only example-and-real list-fence ordered-fence neste
                         printf '%s\n' '  > paragraph'
                     fi
                     printf '%s\n' 'lazy continuation' '' '  ~~~text' '  sample payload' ;;
+                quoted-html-blank)
+                    printf '%s\n' '- > <div>' '  >   ' '  > paragraph' \
+                        'lazy continuation' '' '  ~~~text' '  sample payload' ;;
             esac
             [[ "$example_case" == example-only || "$example_case" == thematic-break-unclosed ||
                 "$example_case" == ordered-sibling-fence || "$example_case" == html-standalone-opener ||

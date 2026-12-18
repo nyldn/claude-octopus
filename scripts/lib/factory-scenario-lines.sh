@@ -52,7 +52,7 @@ _factory_scenario_lines() {
             return ""
         }
         function html_ended(line, terminator) {
-            if (terminator == "^$") return line == ""
+            if (terminator == "^$") return line ~ /^ *$/
             if (terminator ~ /^<\//) return tolower(line) ~ /<\/(script|pre|style|textarea)>/
             return index(line, terminator) != 0
         }
@@ -200,7 +200,7 @@ _factory_scenario_lines() {
             sub(/\r$/, "", line)
             match(line, /^ */)
             indent = RLENGTH
-            blank = (line ~ /^[[:space:]]*$/)
+            blank = (line ~ /^ *$/)
             next_paragraph_indent = -1
             next_quoted_paragraph = 0
             if (fence != "" && !blank && indent < fence_indent) fence = ""
