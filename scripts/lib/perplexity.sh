@@ -432,6 +432,7 @@ EOF
     response=$(curl -sS --max-time "${OCTOPUS_PERPLEXITY_TIMEOUT:-120}" -X POST "https://api.perplexity.ai/v1/agent" \
         -H "Authorization: Bearer ${PERPLEXITY_API_KEY}" \
         -H "Content-Type: application/json" \
+        -H "X-Pplx-Integration: claude-octopus" \
         -H "Connection: keep-alive" \
         -d "$payload") || curl_exit=$?
     if [[ $curl_exit -ne 0 ]]; then

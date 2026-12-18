@@ -4,6 +4,44 @@
 # Functions: factory_run, split_holdout_scenarios, run_holdout_tests
 # ═══════════════════════════════════════════════════════════════════════════════
 
+# The generator, splitter and holdout scorer need the same scenario boundaries.
+# A heading inside a Markdown fence belongs to its surrounding scenario body.
+_factory_scenario_lines() {
+    LC_ALL=C awk -v mode="$1" '
+        function fence_marker(line, closing,    indentation, marker, tail) {
+            sub(/\r$/, "", line)
+            if (!match(line, /^ ? ? ?(```+|~~~+)/)) return ""
+            indentation = RLENGTH
+            marker = substr(line, 1, indentation)
+            tail = substr(line, indentation + 1)
+            sub(/^ +/, "", marker)
+            if (closing) return (tail ~ /^[[:blank:]]*$/ ? marker : "")
+            return (marker ~ /^~/ || !index(tail, "`") ? marker : "")
+        }
+        {
+            example = 0
+            if (fence != "") {
+                if (index(fence_marker($0, 1), fence) == 1) fence = ""
+                example = 1
+            } else {
+                fence = fence_marker($0, 0)
+                example = (fence != "")
+            }
+            if (mode == "tag") {
+                printf "%d\t%s\n", example, $0
+            } else if (mode == "headings") {
+                if (!example && $0 ~ /^### Scenario/) print
+            } else {
+                if (mode == "renumber" && !example && $0 ~ /^### Scenario[[:space:]]+[0-9]+([[:space:]:]|$)/)
+                    sub(/^### Scenario[[:space:]]+[0-9]+/, "### Scenario " ++scenario_id)
+                print
+            }
+        }
+        END {
+            if (mode == "close" && fence != "") print fence
+        }'
+}
+
 _factory_publish_scenario_partitions() {
     local run_dir="$1" visible_content="$2" holdout_content="$3" visible_source="${4:-}"
     # Finish both writes before replacing either saved partition.
@@ -66,11 +104,14 @@ split_holdout_scenarios() {
     local scenario_heading='^### Scenario[[:space:]]+[0-9]+([[:blank:]]*:[[:space:]]*|[[:space:]]+|$)'
     local scenario_candidate='^[[:blank:]]{0,3}###?[[:blank:]]+Scenario([[:blank:]:]|$)'
 
-    while IFS= read -r line; do
-        if [[ "$line" =~ $scenario_candidate && "$line" != "### Scenario"* ]]; then
+    local tagged_lines tagged_line line
+    tagged_lines=$(_factory_scenario_lines tag <<< "$all_scenarios") || return 1
+    while IFS= read -r tagged_line; do
+        line=${tagged_line#*$'\t'}
+        if [[ "$tagged_line" == 0$'\t'* && "$line" =~ $scenario_candidate && "$line" != "### Scenario"* ]]; then
             log ERROR "Factory scenario headings must use ### Scenario N: title"
             return 1
-        elif [[ "$line" =~ ^###\ Scenario ]]; then
+        elif [[ "$tagged_line" == 0$'\t'* && "$line" == "### Scenario"* ]]; then
             if [[ ! "$line" =~ $scenario_heading ]]; then
                 log ERROR "Factory scenario heading has no valid numeric ID; split is incomplete"
                 return 1
@@ -84,7 +125,7 @@ split_holdout_scenarios() {
             current_block="${current_block}
 ${line}"
         fi
-    done <<< "$all_scenarios"
+    done <<< "$tagged_lines"
     # Capture last block
     if [[ -n "$current_block" ]]; then
         scenario_blocks+=("$current_block")
@@ -266,11 +307,14 @@ run_holdout_tests() {
     fi
 
     # Check the structure. Scenario bodies may quote the empty-set diagnostic.
-    local holdout_count
-    if ! holdout_count=$(grep -c '^### Scenario' <<< "$holdout_content"); then
+    local holdout_headings holdout_count
+    if ! holdout_headings=$(_factory_scenario_lines headings <<< "$holdout_content") ||
+       [[ -z "$holdout_headings" ]]; then
         log ERROR "Holdout set has no scenarios to evaluate"
         return 1
     fi
+    local heading_newlines="${holdout_headings//[!$'\n']/}"
+    holdout_count=$((${#heading_newlines} + 1))
 
     if ! grep -Ev '^[[:space:]]*</?external-cli-output([[:space:]][^>]*)?>[[:space:]]*$' <<< "$holdout_content" | grep -Ec '^[[:space:]]*[^#[:space:]]' >/dev/null; then
         log ERROR "Holdout scenarios have no body content to evaluate"
@@ -341,7 +385,7 @@ After all scenarios, output:
     fi
 
     local holdout_score
-    if ! holdout_score=$(_factory_score_holdout_evaluation "$eval_result" "$holdout_content" "$holdout_count"); then
+    if ! holdout_score=$(_factory_score_holdout_evaluation "$eval_result" "$holdout_headings" "$holdout_count"); then
         # Keep the rejected reply for diagnosis without overwriting accepted evidence.
         if ! _factory_publish_holdout_reply "$run_dir/holdout-rejected.md" "$eval_result"; then
             log ERROR "Could not save the rejected Factory holdout evaluation in $run_dir"
@@ -367,11 +411,16 @@ _factory_publish_holdout_reply() (
     # shellcheck disable=SC2064
     trap "rm -f -- $(builtin printf '%q' "$temporary")" EXIT
     printf '%s\n' "$reply" > "$temporary" || exit 1
-    python3 -I -c 'import os, sys; os.replace(sys.argv[1], sys.argv[2])' "$temporary" "$destination"
+    if [[ "${3:-}" == --exclusive ]]; then
+        python3 -I -c 'import os, sys; os.link(sys.argv[1], sys.argv[2], follow_symlinks=False)' \
+            "$temporary" "$destination"
+    else
+        python3 -I -c 'import os, sys; os.replace(sys.argv[1], sys.argv[2])' "$temporary" "$destination"
+    fi
 )
 
 _factory_score_holdout_evaluation() {
-    local eval_result="$1" holdout_content="$2" holdout_count="$3"
+    local eval_result="$1" holdout_headings="$2" holdout_count="$3"
     local holdout_score
     holdout_score=$(printf '%s\n' "$eval_result" | awk '
         {
@@ -423,7 +472,7 @@ _factory_score_holdout_evaluation() {
     # The verdicts determine the score. Allow one percentage point of
     # rounding in the evaluator's summary when checking it for consistency.
     if [[ -n "$verdict_score" ]]; then
-        if ! _factory_validate_verdict_coverage "$holdout_content" "$eval_result"; then
+        if ! _factory_validate_verdict_coverage "$holdout_headings" "$eval_result"; then
             log ERROR "Holdout verdict coverage is incomplete or ambiguous"
             return 1
         fi
@@ -466,13 +515,15 @@ factory_run() {
 
     # Allocate an exclusive directory so runs started together keep separate evidence.
     local run_id run_dir timestamp project_dir
-    if ! project_dir=$(pwd -P) ||
+    # Preserve newlines in the physical path for the completion marker.
+    if ! project_dir=$(pwd -P && printf '.') ||
        ! timestamp=$(date +%Y%m%d-%H%M%S) ||
        ! mkdir -p .octo/factory ||
        ! run_dir=$(mktemp -d ".octo/factory/factory-$timestamp.XXXXXXXX"); then
         log ERROR "Could not create Factory run directory under .octo/factory"
         return 1
     fi
+    project_dir=${project_dir%$'\n.'}
     run_id="${run_dir##*/}"
 
     # Assess the saved copy so an edit to the original cannot invalidate admission.
@@ -523,12 +574,19 @@ factory_run() {
 
     # ── Phase 1: Parse spec ──────────────────────────────────────────────
     echo -e "${YELLOW}[1/7]${NC} Parsing factory spec..."
-    local satisfaction_target
-    if ! satisfaction_target=$(parse_factory_spec "$spec_path" "$run_dir" "$maturity_json" "$holdout_ratio" "$max_retries" --use-saved-spec); then
+    local satisfaction_target started_at parsed_session initial_session
+    if ! started_at=$(date -u +%Y-%m-%dT%H:%M:%SZ) || [[ -z "$started_at" ]]; then
+        log ERROR "Could not determine the Factory session start time"
+        return 1
+    fi
+    if ! parsed_session=$(parse_factory_spec "$spec_path" "$run_dir" "$maturity_json" \
+        "$holdout_ratio" "$max_retries" --use-saved-spec "$started_at" --include-session); then
         log ERROR "Failed to parse factory spec"
         return 1
     fi
-    if [[ -z "$satisfaction_target" ]]; then
+    satisfaction_target=${parsed_session%%$'\n'*}
+    initial_session=${parsed_session#*$'\n'}
+    if [[ -z "$satisfaction_target" || "$parsed_session" != *$'\n'* || -z "$initial_session" ]]; then
         log ERROR "Failed to parse factory spec"
         return 1
     fi
@@ -552,13 +610,14 @@ factory_run() {
 
     # ── Phase 1b: NQS Quality Score (E25) ────────────────────────────────
     echo -e "${YELLOW}[1b/7]${NC} Scoring spec quality (NQS)..."
-    local nqs_result nqs_score nqs_verdict
-    if ! nqs_result=$(score_nlspec_quality "$archived_spec" "$run_dir" "$spec_content"); then
+    local nqs_result nqs_summary nqs_score nqs_verdict
+    if ! nqs_result=$(score_nlspec_quality "$archived_spec" "$run_dir" "$spec_content" --include-scorecard); then
         log ERROR "Could not complete Factory specification quality scoring"
         return 1
     fi
-    nqs_score="${nqs_result%%|*}"
-    nqs_verdict="${nqs_result#*|}"
+    nqs_summary="${nqs_result%%$'\n'*}"
+    nqs_score="${nqs_summary%%|*}"
+    nqs_verdict="${nqs_summary#*|}"
 
     if [[ "$nqs_verdict" == "FAIL" ]]; then
         echo -e "${RED}  ✗ NQS Score: ${nqs_score}/100 (minimum 85 required)${NC}"
@@ -670,14 +729,15 @@ Implement the specification above. Ensure all visible test scenarios pass."
     echo ""
     echo -e "${YELLOW}[6/7]${NC} Scoring satisfaction..."
     local score_result
-    score_result=$(score_satisfaction "$run_dir" "$satisfaction_target" "$holdout_score" "$spec_content") || {
+    score_result=$(score_satisfaction --include-scorecard "$run_dir" "$satisfaction_target" "$holdout_score" "$spec_content") || {
         local scoring_status=$?
         unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
         return "$scoring_status"
     }
-    local composite verdict
-    composite="${score_result%%|*}"
-    verdict="${score_result#*|}"
+    local score_summary composite verdict
+    score_summary="${score_result%%$'\n'*}"
+    composite="${score_summary%%|*}"
+    verdict="${score_summary#*|}"
     echo -e "${GREEN}  ✓${NC} Score: $composite -> $verdict"
 
     # ── Retry logic ──────────────────────────────────────────────────────
@@ -701,30 +761,54 @@ Implement the specification above. Ensure all visible test scenarios pass."
             return 1
         fi
 
+        # The prompt and archive must come from the reply that produced the score.
+        local evaluated_reply="${holdout_evaluation#*$'\n'}"
+        if ! cmp -s -- "$holdout_path" <(printf '%s\n' "$evaluated_reply"); then
+            log ERROR "Cannot retry Factory with changed holdout results in $run_dir"
+            unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
+            return 1
+        fi
+
         local remediation_prompt="## Factory Mode: Remediation Pass ($retry_count/$max_retries)
 
 The initial implementation did not meet the satisfaction target ($satisfaction_target).
 Current score: $composite
 
 ## Failing Holdout Scenarios
-${holdout_results:0:4000}
+${evaluated_reply:0:4000}
 
 ## Original Spec
 ${spec_content}
 
 Focus on fixing the failing scenarios. Do NOT restart from scratch — improve the existing implementation."
 
-        # Reserve the exact archive path without overwriting existing evidence.
+        # Archive the evaluated bytes independently of the current result file.
         local prior_holdout="$run_dir/holdout-results-before-retry-$retry_count.md"
-        if ! python3 -I -c 'import os, sys; os.link(sys.argv[1], sys.argv[2], follow_symlinks=False)' \
-            "$holdout_path" "$prior_holdout" || ! rm -- "$holdout_path"; then
+        if ! _factory_publish_holdout_reply "$prior_holdout" "$evaluated_reply" --exclusive; then
             log ERROR "Could not archive the previous holdout results in $run_dir"
             unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
             return 1
         fi
+        if [[ ! -f "$holdout_path" ]] || ! cmp -s -- "$holdout_path" <(printf '%s\n' "$evaluated_reply"); then
+            log ERROR "Cannot retry Factory with changed holdout results in $run_dir"
+            unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
+            return 1
+        fi
+        local score_path="$run_dir/satisfaction-scores.json"
+        if [[ ! -f "$score_path" ]] ||
+           ! cmp -s -- "$score_path" <(printf '%s\n' "${score_result#*$'\n'}"); then
+            log ERROR "Cannot retry Factory with a missing or changed satisfaction scorecard in $run_dir"
+            unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
+            return 1
+        fi
+        rm -- "$holdout_path" || {
+            log ERROR "Could not retire the previous holdout results in $run_dir"
+            unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
+            return 1
+        }
 
         # Retire the score only after archival succeeds and before remediation changes source.
-        rm -f -- "$run_dir/satisfaction-scores.json" || {
+        rm -- "$score_path" || {
             unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
             return 1
         }
@@ -755,13 +839,14 @@ Focus on fixing the failing scenarios. Do NOT restart from scratch — improve t
             return "$holdout_status"
         }
         holdout_score="${holdout_evaluation%%$'\n'*}"
-        score_result=$(score_satisfaction "$run_dir" "$satisfaction_target" "$holdout_score" "$spec_content") || {
+        score_result=$(score_satisfaction --include-scorecard "$run_dir" "$satisfaction_target" "$holdout_score" "$spec_content") || {
             local scoring_status=$?
             unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
             return "$scoring_status"
         }
-        composite="${score_result%%|*}"
-        verdict="${score_result#*|}"
+        score_summary="${score_result%%$'\n'*}"
+        composite="${score_summary%%|*}"
+        verdict="${score_summary#*|}"
         echo -e "${GREEN}  ✓${NC} Retry score: $composite -> $verdict"
     done
 
@@ -770,15 +855,10 @@ Focus on fixing the failing scenarios. Do NOT restart from scratch — improve t
     echo -e "${YELLOW}[7/7]${NC} Generating factory report..."
     # Provider dispatch is complete even if report publication fails.
     unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
-    local results_path="$run_dir/holdout-results.md"
-    # Compare against the latest evaluator reply, not a second read of the evidence.
-    if [[ ! -f "$results_path" ]] ||
-       ! cmp -s -- "$results_path" <(printf '%s\n' "${holdout_evaluation#*$'\n'}"); then
-        log ERROR "Cannot publish a Factory report without the validated holdout results: $results_path"
-        return 1
-    fi
     generate_factory_report "$run_dir" "$satisfaction_target" "$composite" "$verdict" \
-        "$holdout_score" "$spec_content" "$holdout_snapshot" "$visible_snapshot" || {
+        "$holdout_score" "$spec_content" "$holdout_snapshot" "$visible_snapshot" "$scenarios" \
+        "$holdout_ratio" "$max_retries" "${holdout_evaluation#*$'\n'}" "${score_result#*$'\n'}" \
+        "$spec_path" "$started_at" "$maturity_json" "${nqs_result#*$'\n'}" "$initial_session" || {
         log ERROR "Failed to publish the Factory report and completion state in $run_dir"
         return 1
     }
