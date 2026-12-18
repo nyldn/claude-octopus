@@ -819,6 +819,12 @@ Focus on fixing the failing scenarios. Do NOT restart from scratch — improve t
             unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
             return 1
         fi
+        if [[ ! -f "$quality_file" ]] ||
+           ! cmp -s -- "$quality_file" <(printf '%s\n' "$quality_snapshot"); then
+            log ERROR "Cannot retry Factory without the original specification quality scorecard: $quality_file"
+            unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
+            return 1
+        fi
         if ! _factory_initialized_session_matches "$session_file" "$initial_session"; then
             log ERROR "Cannot retry Factory without the original initialized session: $session_file"
             unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
