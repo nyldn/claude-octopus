@@ -144,8 +144,10 @@ function quoted_paragraph(text, column,    matched, marker_pos, indent, width, p
         marker_end = list_marker_end(text, 1)
         sibling = indent <= 3 && marker_end && quote_indents[matched + 1] &&
             substr(text, marker_end - 1, 1) == quote_list_markers[matched + 1]
-        # A marker in the matched parent starts a block there. The old
-        # paragraph belongs to the missing container, so it cannot prevent it.
+        # A noninterrupting marker can continue a paragraph when an inner
+        # quote marker is omitted. Keep list dedents in their matched parent.
+        if (quote_paragraph && matched && !quote_indents[matched] && !quote_indents[matched + 1] &&
+            marker_end && lazy_quote_text(text)) return 1
         if (quote_paragraph && text != "" && !sibling &&
             (indent >= 4 || (!marker_end && lazy_quote_text(text)))) return 1
         quote_containers = matched

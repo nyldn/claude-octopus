@@ -411,7 +411,12 @@ _factory_publish_holdout_reply() (
     # shellcheck disable=SC2064
     trap "rm -f -- $(builtin printf '%q' "$temporary")" EXIT
     printf '%s\n' "$reply" > "$temporary" || exit 1
-    python3 -I -c 'import os, sys; os.replace(sys.argv[1], sys.argv[2])' "$temporary" "$destination"
+    if [[ "${3:-}" == --exclusive ]]; then
+        python3 -I -c 'import os, sys; os.link(sys.argv[1], sys.argv[2], follow_symlinks=False)' \
+            "$temporary" "$destination"
+    else
+        python3 -I -c 'import os, sys; os.replace(sys.argv[1], sys.argv[2])' "$temporary" "$destination"
+    fi
 )
 
 _factory_score_holdout_evaluation() {
@@ -510,13 +515,15 @@ factory_run() {
 
     # Allocate an exclusive directory so runs started together keep separate evidence.
     local run_id run_dir timestamp project_dir
-    if ! project_dir=$(pwd -P) ||
+    # Preserve newlines in the physical path for the completion marker.
+    if ! project_dir=$(pwd -P && printf '.') ||
        ! timestamp=$(date +%Y%m%d-%H%M%S) ||
        ! mkdir -p .octo/factory ||
        ! run_dir=$(mktemp -d ".octo/factory/factory-$timestamp.XXXXXXXX"); then
         log ERROR "Could not create Factory run directory under .octo/factory"
         return 1
     fi
+    project_dir=${project_dir%$'\n.'}
     run_id="${run_dir##*/}"
 
     # Assess the saved copy so an edit to the original cannot invalidate admission.
@@ -570,12 +577,19 @@ factory_run() {
 
     # ── Phase 1: Parse spec ──────────────────────────────────────────────
     echo -e "${YELLOW}[1/7]${NC} Parsing factory spec..."
-    local satisfaction_target
-    if ! satisfaction_target=$(parse_factory_spec "$spec_path" "$run_dir" "$maturity_json" "$holdout_ratio" "$max_retries" --use-saved-spec); then
+    local satisfaction_target started_at parsed_session initial_session
+    if ! started_at=$(date -u +%Y-%m-%dT%H:%M:%SZ) || [[ -z "$started_at" ]]; then
+        log ERROR "Could not determine the Factory session start time"
+        return 1
+    fi
+    if ! parsed_session=$(parse_factory_spec "$spec_path" "$run_dir" "$maturity_json" \
+        "$holdout_ratio" "$max_retries" --use-saved-spec "$started_at" --include-session); then
         log ERROR "Failed to parse factory spec"
         return 1
     fi
-    if [[ -z "$satisfaction_target" ]]; then
+    satisfaction_target=${parsed_session%%$'\n'*}
+    initial_session=${parsed_session#*$'\n'}
+    if [[ -z "$satisfaction_target" || "$parsed_session" != *$'\n'* || -z "$initial_session" ]]; then
         log ERROR "Failed to parse factory spec"
         return 1
     fi
@@ -599,13 +613,14 @@ factory_run() {
 
     # ── Phase 1b: NQS Quality Score (E25) ────────────────────────────────
     echo -e "${YELLOW}[1b/7]${NC} Scoring spec quality (NQS)..."
-    local nqs_result nqs_score nqs_verdict
-    if ! nqs_result=$(score_nlspec_quality "$archived_spec" "$run_dir" "$spec_content"); then
+    local nqs_result nqs_summary nqs_score nqs_verdict
+    if ! nqs_result=$(score_nlspec_quality "$archived_spec" "$run_dir" "$spec_content" --include-scorecard); then
         log ERROR "Could not complete Factory specification quality scoring"
         return 1
     fi
-    nqs_score="${nqs_result%%|*}"
-    nqs_verdict="${nqs_result#*|}"
+    nqs_summary="${nqs_result%%$'\n'*}"
+    nqs_score="${nqs_summary%%|*}"
+    nqs_verdict="${nqs_summary#*|}"
 
     if [[ "$nqs_verdict" == "FAIL" ]]; then
         echo -e "${RED}  ✗ NQS Score: ${nqs_score}/100 (minimum 85 required)${NC}"
@@ -717,14 +732,15 @@ Implement the specification above. Ensure all visible test scenarios pass."
     echo ""
     echo -e "${YELLOW}[6/7]${NC} Scoring satisfaction..."
     local score_result
-    score_result=$(score_satisfaction "$run_dir" "$satisfaction_target" "$holdout_score" "$spec_content") || {
+    score_result=$(score_satisfaction --include-scorecard "$run_dir" "$satisfaction_target" "$holdout_score" "$spec_content") || {
         local scoring_status=$?
         unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
         return "$scoring_status"
     }
-    local composite verdict
-    composite="${score_result%%|*}"
-    verdict="${score_result#*|}"
+    local score_summary composite verdict
+    score_summary="${score_result%%$'\n'*}"
+    composite="${score_summary%%|*}"
+    verdict="${score_summary#*|}"
     echo -e "${GREEN}  ✓${NC} Score: $composite -> $verdict"
 
     # ── Retry logic ──────────────────────────────────────────────────────
@@ -748,30 +764,54 @@ Implement the specification above. Ensure all visible test scenarios pass."
             return 1
         fi
 
+        # The prompt and archive must come from the reply that produced the score.
+        local evaluated_reply="${holdout_evaluation#*$'\n'}"
+        if ! cmp -s -- "$holdout_path" <(printf '%s\n' "$evaluated_reply"); then
+            log ERROR "Cannot retry Factory with changed holdout results in $run_dir"
+            unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
+            return 1
+        fi
+
         local remediation_prompt="## Factory Mode: Remediation Pass ($retry_count/$max_retries)
 
 The initial implementation did not meet the satisfaction target ($satisfaction_target).
 Current score: $composite
 
 ## Failing Holdout Scenarios
-${holdout_results:0:4000}
+${evaluated_reply:0:4000}
 
 ## Original Spec
 ${spec_content}
 
 Focus on fixing the failing scenarios. Do NOT restart from scratch — improve the existing implementation."
 
-        # Reserve the exact archive path without overwriting existing evidence.
+        # Archive the evaluated bytes independently of the current result file.
         local prior_holdout="$run_dir/holdout-results-before-retry-$retry_count.md"
-        if ! python3 -I -c 'import os, sys; os.link(sys.argv[1], sys.argv[2], follow_symlinks=False)' \
-            "$holdout_path" "$prior_holdout" || ! rm -- "$holdout_path"; then
+        if ! _factory_publish_holdout_reply "$prior_holdout" "$evaluated_reply" --exclusive; then
             log ERROR "Could not archive the previous holdout results in $run_dir"
             unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
             return 1
         fi
+        if [[ ! -f "$holdout_path" ]] || ! cmp -s -- "$holdout_path" <(printf '%s\n' "$evaluated_reply"); then
+            log ERROR "Cannot retry Factory with changed holdout results in $run_dir"
+            unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
+            return 1
+        fi
+        local score_path="$run_dir/satisfaction-scores.json"
+        if [[ ! -f "$score_path" ]] ||
+           ! cmp -s -- "$score_path" <(printf '%s\n' "${score_result#*$'\n'}"); then
+            log ERROR "Cannot retry Factory with a missing or changed satisfaction scorecard in $run_dir"
+            unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
+            return 1
+        fi
+        rm -- "$holdout_path" || {
+            log ERROR "Could not retire the previous holdout results in $run_dir"
+            unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
+            return 1
+        }
 
         # Retire the score only after archival succeeds and before remediation changes source.
-        rm -f -- "$run_dir/satisfaction-scores.json" || {
+        rm -- "$score_path" || {
             unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
             return 1
         }
@@ -802,13 +842,14 @@ Focus on fixing the failing scenarios. Do NOT restart from scratch — improve t
             return "$holdout_status"
         }
         holdout_score="${holdout_evaluation%%$'\n'*}"
-        score_result=$(score_satisfaction "$run_dir" "$satisfaction_target" "$holdout_score" "$spec_content") || {
+        score_result=$(score_satisfaction --include-scorecard "$run_dir" "$satisfaction_target" "$holdout_score" "$spec_content") || {
             local scoring_status=$?
             unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
             return "$scoring_status"
         }
-        composite="${score_result%%|*}"
-        verdict="${score_result#*|}"
+        score_summary="${score_result%%$'\n'*}"
+        composite="${score_summary%%|*}"
+        verdict="${score_summary#*|}"
         echo -e "${GREEN}  ✓${NC} Retry score: $composite -> $verdict"
     done
 
@@ -819,7 +860,8 @@ Focus on fixing the failing scenarios. Do NOT restart from scratch — improve t
     unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
     generate_factory_report "$run_dir" "$satisfaction_target" "$composite" "$verdict" \
         "$holdout_score" "$spec_content" "$holdout_snapshot" "$visible_snapshot" "$scenarios" \
-        "$holdout_ratio" "$max_retries" "${holdout_evaluation#*$'\n'}" || {
+        "$holdout_ratio" "$max_retries" "${holdout_evaluation#*$'\n'}" "${score_result#*$'\n'}" \
+        "$spec_path" "$started_at" "$maturity_json" "${nqs_result#*$'\n'}" "$initial_session" || {
         log ERROR "Failed to publish the Factory report and completion state in $run_dir"
         return 1
     }
