@@ -500,6 +500,11 @@ _factory_saved_spec_matches() {
         cmp -s -- "$archive" <(printf '%s' "$expected")
 }
 
+_factory_initialized_session_matches() {
+    local session_file="$1" expected="$2"
+    [[ -f "$session_file" ]] && cmp -s -- "$session_file" <(printf '%s\n' "$expected")
+}
+
 factory_run() {
     local spec_path="$1"
     local holdout_ratio="${2:-$OCTOPUS_FACTORY_HOLDOUT_RATIO}"
@@ -698,8 +703,7 @@ ${visible_scenarios}
 Implement the specification above. Ensure all visible test scenarios pass."
 
     local session_file="$run_dir/session.json"
-    if [[ ! -f "$session_file" ]] ||
-        ! cmp -s -- "$session_file" <(printf '%s\n' "$initial_session"); then
+    if ! _factory_initialized_session_matches "$session_file" "$initial_session"; then
         log ERROR "Cannot start Factory implementation without the original initialized session: $session_file"
         return 1
     fi
@@ -805,6 +809,11 @@ Focus on fixing the failing scenarios. Do NOT restart from scratch — improve t
         if [[ ! -f "$score_path" ]] ||
            ! cmp -s -- "$score_path" <(printf '%s\n' "${score_result#*$'\n'}"); then
             log ERROR "Cannot retry Factory with a missing or changed satisfaction scorecard in $run_dir"
+            unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
+            return 1
+        fi
+        if ! _factory_initialized_session_matches "$session_file" "$initial_session"; then
+            log ERROR "Cannot retry Factory without the original initialized session: $session_file"
             unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
             return 1
         fi

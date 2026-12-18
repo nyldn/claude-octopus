@@ -1533,7 +1533,8 @@ for changed_attempt in initial retry binary; do
 done
 
 for production_case in dual-provider long-holdout score-only-multi-holdout oversize failed-primary failed-supplement failed-both failed-all whitespace-all scoring-failed scoring-empty scoring-whitespace scoring-malformed scoring-range scoring-negative scoring-duplicate scoring-bare-behavior scoring-bare-constraint scoring-bare-quality scoring-retry-malformed scoring-asterisk scoring-markdown scoring-fallback holdout-retry-failed holdout-retry-success holdout-retry-missing holdout-retry-blank holdout-retry-nonfile holdout-retry-replaced holdout-retry-extra-newline holdout-retry-archive-exists holdout-retry-archive-publish-fails holdout-retry-archive-late-file holdout-retry-archive-late-directory holdout-retry-archive-source-changed \
-                       holdout-retry-archive-score-replaced holdout-retry-archive-score-removed; do
+                       holdout-retry-archive-score-replaced holdout-retry-archive-score-removed \
+                       holdout-retry-archive-session-removed holdout-retry-archive-session-changed; do
     test_case "production generator and evaluator preserve $production_case evidence"
     if (
         source "$PROJECT_ROOT/scripts/lib/factory-spec.sh"
@@ -1569,6 +1570,10 @@ for production_case in dual-provider long-holdout score-only-multi-holdout overs
                     printf '%s\n' '{"replacement":true}' > "${1%/*}/satisfaction-scores.json" ;;
                 holdout-retry-archive-score-removed)
                     rm -- "${1%/*}/satisfaction-scores.json" ;;
+                holdout-retry-archive-session-removed)
+                    rm -- "${1%/*}/session.json" ;;
+                holdout-retry-archive-session-changed)
+                    printf '%s\n' '{"status":"replaced"}' > "${1%/*}/session.json" ;;
             esac
         }
         if [[ "$production_case" == holdout-retry-archive-* ]]; then
@@ -1748,6 +1753,17 @@ PYGENERATE
             else
                 [[ ! -e "$run_dir/satisfaction-scores.json" ]]
             fi
+            exit $?
+        fi
+        if [[ "$production_case" == holdout-retry-archive-session-* ]]; then
+            run_dirs=(.octo/factory/factory-*)
+            run_dir=${run_dirs[0]}
+            [[ "$rc" == 1 && $(wc -l < implementation-calls) -eq 1 &&
+                ! -e retry-prompt && ! -e reported ]] &&
+                grep -Fq 'Cannot retry Factory without the original initialized session' output &&
+                cmp -s "$run_dir/holdout-results.md" first-holdout-reply &&
+                cmp -s "$run_dir/holdout-results-before-retry-1.md" first-holdout-reply &&
+                jq -e '.verdict == "FAIL"' "$run_dir/satisfaction-scores.json" >/dev/null
             exit $?
         fi
         if [[ "$production_case" == holdout-retry-archive-* ]]; then
