@@ -1533,6 +1533,7 @@ for changed_attempt in initial retry binary; do
 done
 
 for production_case in dual-provider long-holdout score-only-multi-holdout oversize failed-primary failed-supplement failed-both failed-all whitespace-all scoring-failed scoring-empty scoring-whitespace scoring-malformed scoring-range scoring-negative scoring-duplicate scoring-bare-behavior scoring-bare-constraint scoring-bare-quality scoring-retry-malformed scoring-asterisk scoring-markdown scoring-fallback holdout-retry-failed holdout-retry-success holdout-retry-missing holdout-retry-blank holdout-retry-nonfile holdout-retry-replaced holdout-retry-extra-newline holdout-retry-archive-exists holdout-retry-archive-publish-fails holdout-retry-archive-late-file holdout-retry-archive-late-directory holdout-retry-archive-source-changed \
+                       holdout-retry-archive-scenarios-replaced holdout-retry-archive-scenarios-removed \
                        holdout-retry-archive-score-replaced holdout-retry-archive-score-removed \
                        holdout-retry-archive-quality-removed holdout-retry-archive-quality-replaced \
                        holdout-retry-archive-spec-replaced holdout-retry-archive-spec-removed \
@@ -1566,6 +1567,10 @@ for production_case in dual-provider long-holdout score-only-multi-holdout overs
                 holdout-retry-archive-publish-fails) return 42 ;;
                 holdout-retry-archive-late-file) printf '%s\n' 'earlier archive' > "$1" ;;
                 holdout-retry-archive-late-directory) mkdir -- "$1" ;;
+                holdout-retry-archive-scenarios-replaced)
+                    printf '%s\n' 'Updated during archive publication' > "${1%/*}/scenarios-holdout.md" ;;
+                holdout-retry-archive-scenarios-removed)
+                    rm -- "${1%/*}/scenarios-holdout.md" ;;
                 holdout-retry-archive-spec-replaced)
                     printf '%s\n' 'Updated during archive publication' > "${1%/*}/spec.md" ;;
                 holdout-retry-archive-spec-removed)
@@ -1736,6 +1741,26 @@ PYGENERATE
                 cmp -s "$run_dir/holdout-results.md" <(printf '%s\n' 'Replacement evaluation')
             else
                 cmp -s "$run_dir/holdout-results.md" <(cat first-holdout-reply && printf '\n')
+            fi
+            exit $?
+        fi
+        if [[ "$production_case" == holdout-retry-archive-scenarios-* ]]; then
+            run_dirs=(.octo/factory/factory-*)
+            run_dir=${run_dirs[0]}
+            if [[ "$rc" != 1 || $(wc -l < implementation-calls) -ne 1 ||
+                  -e retry-prompt || -e reported ]]; then
+                printf 'Expected one dispatch and no report, got %s dispatches and exit %s\n' \
+                    "$(wc -l < implementation-calls)" "$rc" >&2
+                exit 1
+            fi
+            grep -Fq 'Cannot retry Factory with missing or changed saved holdout scenarios' output &&
+                cmp -s "$run_dir/holdout-results.md" first-holdout-reply &&
+                cmp -s "$run_dir/holdout-results-before-retry-1.md" first-holdout-reply &&
+                jq -e '.verdict == "FAIL"' "$run_dir/satisfaction-scores.json" >/dev/null || exit 1
+            if [[ "$production_case" == holdout-retry-archive-scenarios-replaced ]]; then
+                cmp -s "$run_dir/scenarios-holdout.md" <(printf '%s\n' 'Updated during archive publication')
+            else
+                [[ ! -e "$run_dir/scenarios-holdout.md" ]]
             fi
             exit $?
         fi

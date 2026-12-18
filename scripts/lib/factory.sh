@@ -672,15 +672,15 @@ factory_run() {
     echo -e "${YELLOW}[4/7]${NC} Running embrace workflow (4-phase implementation)..."
 
     local visible_path="$run_dir/scenarios-visible.md"
-    local holdout_path="$run_dir/scenarios-holdout.md"
+    local holdout_scenarios_path="$run_dir/scenarios-holdout.md"
     if [[ ! -f "$visible_path" ]] ||
        ! cmp -s -- "$visible_path" <(printf '%s' "$visible_snapshot"); then
         log ERROR "Saved visible Factory scenarios are missing or changed: $visible_path"
         return 1
     fi
-    if [[ ! -f "$holdout_path" ]] ||
-       ! cmp -s -- "$holdout_path" <(printf '%s' "$holdout_snapshot"); then
-        log ERROR "Saved Factory holdout scenarios are missing or changed: $holdout_path"
+    if [[ ! -f "$holdout_scenarios_path" ]] ||
+       ! cmp -s -- "$holdout_scenarios_path" <(printf '%s' "$holdout_snapshot"); then
+        log ERROR "Saved Factory holdout scenarios are missing or changed: $holdout_scenarios_path"
         return 1
     fi
     local quality_file="$run_dir/nqs-scores.json"
@@ -804,6 +804,12 @@ Focus on fixing the failing scenarios. Do NOT restart from scratch — improve t
         local prior_holdout="$run_dir/holdout-results-before-retry-$retry_count.md"
         if ! _factory_publish_holdout_reply "$prior_holdout" "$evaluated_reply" --exclusive; then
             log ERROR "Could not archive the previous holdout results in $run_dir"
+            unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
+            return 1
+        fi
+        if [[ ! -f "$holdout_scenarios_path" ]] ||
+           ! cmp -s -- "$holdout_scenarios_path" <(printf '%s' "$holdout_snapshot"); then
+            log ERROR "Cannot retry Factory with missing or changed saved holdout scenarios: $holdout_scenarios_path"
             unset OCTOPUS_FACTORY_MODE OCTOPUS_SKIP_PHASE_COST_PROMPT
             return 1
         fi
